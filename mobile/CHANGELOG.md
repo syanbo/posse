@@ -3,6 +3,16 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.1.42
+
+- 重构全量通用 UI 图标为 Reicon 描边图标库（24×24 透明外框、18px 光学基准网格、1.5px 统一线宽），并全局启用内置 Geist / GeistMono 字体（中文回退系统苹方，保留 Agent 品牌色块、状态图形与彩色文件类型图标）。
+- 适配 iPhone Duo 折叠屏展开内屏与横屏宽屏显示：使用 iOS 27.1 SDK 构建并统一全部底部弹出面板与确认框撑满可用宽度，不再在宽屏下缩成 640pt/480pt 居中窄框。
+
+### English
+
+- Replaced all general UI icons with normalized Reicon outline icons (24×24 transparent frame, 18px optical grid, 1.5px stroke) and enabled bundled Geist / GeistMono fonts globally (with system CJK fallback, while keeping Agent brand tiles, status glyphs, and colored file type icons).
+- Adapted unfolded iPhone Duo and wide landscape layouts: built with the iOS 27.1 SDK and unified all bottom sheets and confirmation sheets to span the full available width instead of capping at 640pt/480pt.
+
 ## 0.1.41
 
 - 适配 Linux 与无头服务端节点并新增「主机详情」页（从电脑列表进入）：按平台区分服务器/Mac 图标与标签，自动隐藏无头与 Linux 主机的「看桌面」入口；支持查看主机平台、形态、版本、PID、运行时长、各终端内存明细与可展开进程组，以及在线开关托管无头节点的开机自启（需搭配 Posse 0.1.55 或更新版本）。
