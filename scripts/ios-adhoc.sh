@@ -18,6 +18,53 @@ prefix=ios
 base=$(plutil -extract updates.url raw mygo.json)/$prefix
 wrangler() { npx --yes wrangler@4 "$@"; }
 changelog=mobile/CHANGELOG.md
+# 要求 iOS 27.1+ SDK：旧 SDK 打出的包在 iPhone Duo 展开内屏时会落入兼容窗口
+min_ios_sdk=27.1
+sdk_ge() { # sdk_ge <当前版本> <最低版本>
+	awk -v a="$1" -v b="$2" 'BEGIN {
+		split(a, pa, "."); split(b, pb, ".")
+		ma = pa[1] + 0; na = pa[2] + 0
+		mb = pb[1] + 0; nb = pb[2] + 0
+		exit !(ma > mb || (ma == mb && na >= nb))
+	}'
+}
+ios_sdk_of() {
+	if [ $# -gt 0 ] && [ -n "$1" ]; then
+		DEVELOPER_DIR="$1" xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || true
+	else
+		xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || true
+	fi
+}
+if [ -n "${DEVELOPER_DIR:-}" ]; then
+	ios_sdk=$(ios_sdk_of "$DEVELOPER_DIR")
+	if [ -z "$ios_sdk" ] || ! sdk_ge "$ios_sdk" "$min_ios_sdk"; then
+		echo "DEVELOPER_DIR=${DEVELOPER_DIR} 的 iOS SDK 为 ${ios_sdk:-未知}，低于 ${min_ios_sdk}（iPhone Duo 会退回兼容模式）" >&2
+		exit 1
+	fi
+else
+	ios_sdk=$(ios_sdk_of)
+	if [ -z "$ios_sdk" ] || ! sdk_ge "$ios_sdk" "$min_ios_sdk"; then
+		best_dir=
+		best_sdk=
+		for app in /Applications/Xcode*.app; do
+			cand="$app/Contents/Developer"
+			[ -d "$cand" ] || continue
+			ver=$(ios_sdk_of "$cand")
+			[ -n "$ver" ] && sdk_ge "$ver" "$min_ios_sdk" || continue
+			if [ -z "$best_sdk" ] || sdk_ge "$ver" "$best_sdk"; then
+				best_dir=$cand
+				best_sdk=$ver
+			fi
+		done
+		if [ -z "$best_dir" ]; then
+			echo "当前 Xcode 的 iOS SDK 为 ${ios_sdk:-未知}，且 /Applications 下找不到 iOS SDK >= ${min_ios_sdk} 的 Xcode（iPhone Duo 会退回兼容模式）" >&2
+			exit 1
+		fi
+		echo "默认 Xcode 的 iOS SDK 为 ${ios_sdk:-未知}（低于 ${min_ios_sdk}），改用 ${best_dir}（iOS SDK ${best_sdk}）" >&2
+		export DEVELOPER_DIR="$best_dir"
+	fi
+fi
+
 # 先查登录再提交版本号，免得提交了传不上去
 if ! wrangler whoami >/dev/null 2>&1; then
 	echo "wrangler 没有登录：先运行 npx wrangler login" >&2
@@ -81,6 +128,11 @@ mkdir -p "$out"
 	--dart-define=POSSE_VERSION="$version" --dart-define=POSSE_BUILD="$build")
 ipa=$(ls mobile/build/ios/ipa/*.ipa)
 cp "$ipa" "$out/Posse.ipa"
+built_sdk=$(unzip -p "$out/Posse.ipa" Payload/Runner.app/Info.plist | plutil -extract DTPlatformVersion raw - 2>/dev/null || true)
+if [ -z "$built_sdk" ] || ! sdk_ge "$built_sdk" "$min_ios_sdk"; then
+	echo "打出的 Posse.ipa 使用的 iOS SDK 为 ${built_sdk:-未知}，低于 ${min_ios_sdk}，中止上传" >&2
+	exit 1
+fi
 sips -z 57 57 mobile/assets/icon.png --out "$out/icon-57.png" >/dev/null
 cp mobile/assets/icon.png "$out/icon-512.png"
 
