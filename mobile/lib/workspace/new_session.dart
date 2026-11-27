@@ -5,11 +5,11 @@ import 'package:flutter/material.dart';
 import '../app_state.dart';
 import '../chat/transcript.dart' show chatWho;
 import '../l10n/l10n.dart';
-import '../ui/line_icons.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'models.dart';
 import 'workspace.dart';
+import '../ui/reicon.dart';
 
 /// 打开新建会话的面板。[worktree] 为空时先在面板里选工作区。
 Future<void> showNewSession(
@@ -191,8 +191,8 @@ class _NewSessionSheetState extends State<_NewSessionSheet> {
               inset: 48,
               children: [
                 RowTile(
-                  leading: LineIconView(
-                    LineIcon.folder,
+                  leading: ReiconView(
+                    Reicons.folder,
                     size: Ic.button,
                     color: c.accent,
                   ),

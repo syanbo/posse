@@ -7,6 +7,7 @@ import '../ui/theme.dart';
 import 'chrome.dart';
 import 'mods.dart';
 import 'wire.dart';
+import '../ui/reicon.dart';
 
 /// 和终端快捷键栏同一排的高度：40 的按键加 1 的上边线。安全区由外面补。
 const deskKeyBarBody = 40.0;
@@ -94,8 +95,8 @@ class DeskKeyBar extends StatelessWidget {
         onTap: onKeyboard,
         child: SizedBox(
           width: 40,
-          child: Icon(
-            keyboardUp ? Icons.keyboard_hide_rounded : Icons.keyboard_rounded,
+          child: ReiconView(
+            keyboardUp ? Reicons.keyboardHide : Reicons.keyboard,
             size: Ic.button,
             color: c.text,
           ),

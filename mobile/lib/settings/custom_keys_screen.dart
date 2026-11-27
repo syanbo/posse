@@ -8,6 +8,7 @@ import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import '../terminal/frames.dart';
 import 'custom_keys.dart';
+import '../ui/reicon.dart';
 
 /// 设置里的「终端快捷键」：快捷键栏上除键盘开关以外的键都在一张表里，拖右边的把手排序；
 /// 内置的不能改也不能删，自己加的点开修改。
@@ -67,7 +68,7 @@ class CustomKeysScreen extends StatelessWidget {
               IconButton(
                 tooltip: l.keysNew,
                 onPressed: () => _edit(context),
-                icon: const Icon(Icons.add_rounded),
+                icon: const ReiconView(Reicons.add),
               ),
               const SizedBox(width: 4),
             ],
@@ -122,8 +123,8 @@ class CustomKeysScreen extends StatelessWidget {
                   children: [
                     RowTile(
                       chevron: false,
-                      leading: Icon(
-                        Icons.add_circle_outline_rounded,
+                      leading: ReiconView(
+                        Reicons.addCircle,
                         size: Ic.button,
                         color: c.accent,
                       ),
@@ -134,8 +135,8 @@ class CustomKeysScreen extends StatelessWidget {
                     if (_order(keys) != _order(reset))
                       RowTile(
                         chevron: false,
-                        leading: Icon(
-                          Icons.restart_alt_rounded,
+                        leading: ReiconView(
+                          Reicons.restart,
                           size: Ic.button,
                           color: c.accent,
                         ),
@@ -184,9 +185,9 @@ class _KeyRow extends StatelessWidget {
         RowTile(
           chevron: false,
           leading: switch (item.builtin) {
-            'image' => const _KeyCap(icon: Icons.attach_file_rounded),
-            'paste' => const _KeyCap(icon: Icons.content_paste_rounded),
-            'voice' => const _KeyCap(icon: Icons.mic_rounded),
+            'image' => const _KeyCap(icon: Reicons.attach),
+            'paste' => const _KeyCap(icon: Reicons.paste),
+            'voice' => const _KeyCap(icon: Reicons.mic),
             sendNowLabel => _KeyCap(glyph: SendNowGlyph(color: c.text)),
             _ => _KeyCap(
               label: custom?.shown ?? item.termKey?.label(l) ?? item.builtin,
@@ -205,8 +206,8 @@ class _KeyRow extends StatelessWidget {
             index: index,
             child: Padding(
               padding: const EdgeInsets.all(6),
-              child: Icon(
-                Icons.drag_handle_rounded,
+              child: ReiconView(
+                Reicons.dragHandle,
                 size: Ic.button,
                 color: c.faint,
               ),
@@ -252,7 +253,7 @@ class _KeyCap extends StatelessWidget {
   const _KeyCap({this.label, this.icon, this.glyph});
 
   final String? label;
-  final IconData? icon;
+  final ReiconData? icon;
   final Widget? glyph;
 
   @override
@@ -270,7 +271,7 @@ class _KeyCap extends StatelessWidget {
       child: glyph != null
           ? glyph!
           : icon != null
-          ? Icon(icon, size: Ic.medium, color: c.text)
+          ? ReiconView(icon!, size: Ic.medium, color: c.text)
           : Text(
               label ?? '',
               maxLines: 1,

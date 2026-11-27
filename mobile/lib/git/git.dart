@@ -9,12 +9,12 @@ import '../protocol/rpc.dart';
 import '../ui/code.dart';
 import '../ui/file_icons.dart';
 import '../ui/highlight.dart';
-import '../ui/line_icons.dart';
 import '../ui/loading.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'branches.dart';
 import 'status.dart';
+import '../ui/reicon.dart';
 
 String gitWorktree(String id) => id.startsWith('id:') ? id : 'id:$id';
 
@@ -281,7 +281,7 @@ class _GitPaneState extends State<GitPane> {
     if (_loading) return const Center(child: PosseLoader());
     if (_error != null && status == null) {
       return EmptyState(
-        icon: Icons.cloud_off_rounded,
+        icon: Reicons.cloudOff,
         text: _error!,
         error: true,
         action: TextButton(
@@ -314,7 +314,7 @@ class _GitPaneState extends State<GitPane> {
               Padding(
                 padding: const EdgeInsets.only(top: 32),
                 child: EmptyState(
-                  icon: Icons.check_circle_outline_rounded,
+                  icon: Reicons.checkCircle,
                   text: context.l10n.gitClean,
                 ),
               )
@@ -358,7 +358,7 @@ class _GitPaneState extends State<GitPane> {
               Padding(
                 padding: const EdgeInsets.only(top: 32),
                 child: EmptyState(
-                  icon: Icons.check_circle_outline_rounded,
+                  icon: Reicons.checkCircle,
                   text: context.l10n.gitClean,
                 ),
               )
@@ -604,8 +604,8 @@ class _GitPaneState extends State<GitPane> {
               AnimatedRotation(
                 turns: open ? 0.25 : 0,
                 duration: const Duration(milliseconds: 150),
-                child: Icon(
-                  Icons.chevron_right_rounded,
+                child: ReiconView(
+                  Reicons.chevronRight,
                   size: Ic.medium,
                   color: c.faint,
                 ),
@@ -746,7 +746,7 @@ class _ModeSwitch extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = PosseColors.of(context);
-    Widget option(bool value, IconData icon, String label) {
+    Widget option(bool value, ReiconData icon, String label) {
       final on = tree == value;
       return Semantics(
         button: true,
@@ -764,7 +764,7 @@ class _ModeSwitch extends StatelessWidget {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(icon, size: Ic.inline, color: on ? c.accent : c.faint),
+                ReiconView(icon, size: Ic.inline, color: on ? c.accent : c.faint),
                 const SizedBox(width: 4),
                 Text(
                   label,
@@ -790,8 +790,8 @@ class _ModeSwitch extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          option(true, Icons.account_tree_rounded, context.l10n.gitTreeView),
-          option(false, Icons.view_list_rounded, context.l10n.gitFlatView),
+          option(true, Reicons.tree, context.l10n.gitTreeView),
+          option(false, Reicons.list, context.l10n.gitFlatView),
         ],
       ),
     );
@@ -868,13 +868,13 @@ class _BranchCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = PosseColors.of(context);
     final l = context.l10n;
-    final chips = <(IconData, String, Color)>[
+    final chips = <(ReiconData, String, Color)>[
       if (status.ahead > 0)
-        (Icons.arrow_upward_rounded, l.gitAhead(status.ahead), c.muted),
+        (Reicons.arrowUp, l.gitAhead(status.ahead), c.muted),
       if (status.behind > 0)
-        (Icons.arrow_downward_rounded, l.gitBehind(status.behind), c.muted),
+        (Reicons.arrowDown, l.gitBehind(status.behind), c.muted),
       if (status.operation.isNotEmpty)
-        (Icons.warning_amber_rounded, status.operation, c.honey),
+        (Reicons.warning, status.operation, c.honey),
     ];
     // 和上面的分段、下面的列表标题一样隔 12
     return Section(
@@ -894,8 +894,8 @@ class _BranchCard extends StatelessWidget {
                 ],
                 Row(
                   children: [
-                    Icon(
-                      Icons.call_split_rounded,
+                    ReiconView(
+                      Reicons.branch,
                       size: Ic.medium,
                       color: c.accent,
                     ),
@@ -914,8 +914,8 @@ class _BranchCard extends StatelessWidget {
                     ),
                     if (onTap != null) ...[
                       const SizedBox(width: 8),
-                      Icon(
-                        Icons.unfold_more_rounded,
+                      ReiconView(
+                        Reicons.chevronExpandY,
                         size: Ic.medium,
                         color: c.faint,
                       ),
@@ -937,7 +937,7 @@ class _BranchCard extends StatelessWidget {
                         Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(icon, size: Ic.inline, color: color),
+                            ReiconView(icon, size: Ic.inline, color: color),
                             const SizedBox(width: 4),
                             Text(
                               text,
@@ -1019,8 +1019,8 @@ class _NameCard extends StatelessWidget {
                 ),
                 if (onTap != null) ...[
                   const SizedBox(width: 8),
-                  LineIconView(
-                    LineIcon.branch,
+                  ReiconView(
+                    Reicons.branch,
                     size: Ic.medium,
                     color: c.faint,
                   ),
@@ -1085,7 +1085,7 @@ class _DiffViewerState extends State<DiffViewer> {
             IconButton(
               tooltip: context.l10n.gitViewFullFile,
               onPressed: widget.onOpenFile,
-              icon: const Icon(Icons.description_rounded, size: Ic.button),
+              icon: const ReiconView(Reicons.documentText, size: Ic.button),
             )
           else
             const SizedBox(width: 12),
@@ -1100,7 +1100,7 @@ class _DiffViewerState extends State<DiffViewer> {
     final diff = _diff;
     if (_error != null) {
       return EmptyState(
-        icon: Icons.error_outline_rounded,
+        icon: Reicons.error,
         text: _error!,
         error: true,
       );
@@ -1110,14 +1110,14 @@ class _DiffViewerState extends State<DiffViewer> {
     if (images != null) return _ImageDiff(old: images.old, now: images.now);
     if (widget.file.binary) {
       return EmptyState(
-        icon: Icons.insert_drive_file_rounded,
+        icon: Reicons.file,
         text: context.l10n.gitBinaryDiff,
       );
     }
     final rows = parseDiffRows(diff.diff);
     if (rows.isEmpty) {
       return EmptyState(
-        icon: Icons.notes_rounded,
+        icon: Reicons.documentText,
         text: context.l10n.gitNoDifferences,
       );
     }

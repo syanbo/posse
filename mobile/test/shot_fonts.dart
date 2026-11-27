@@ -6,8 +6,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:posse_mobile/ui/theme.dart';
 
 // 离屏截图用的字体。flutter_test 只带一个把字画成方块的 FlutterTest 字体，没装的字族都落到它：
-// 正文的 Roboto 和兜底的 FlutterTest 换成苹方（和 iPhone 一样），等宽的 Menlo 用系统自带的，
-// 终端提示符的图标用 App 自带的 Nerd Font。苹方在 macOS 上是按需下载的资源，找不到时用冬青黑体。
+// 加载 App 内置的 Geist（正文）与 GeistMono（等宽），中文回退苹方（找不到时用冬青黑体），
+// 终端提示符的图标用 App 自带的 Nerd Font。
 Future<void> loadShotFonts(WidgetTester tester) async {
   final root = Platform.environment['FLUTTER_ROOT']!;
   final cjk = [
@@ -15,6 +15,19 @@ Future<void> loadShotFonts(WidgetTester tester) async {
     '/System/Library/Fonts/Hiragino Sans GB.ttc',
     '/Library/Fonts/Arial Unicode.ttf',
   ].where((p) => File(p).existsSync()).firstOrNull;
+  final multiFonts = <String, List<String>>{
+    'Geist': [
+      'assets/fonts/Geist-Regular.ttf',
+      'assets/fonts/Geist-Medium.ttf',
+      'assets/fonts/Geist-SemiBold.ttf',
+      'assets/fonts/Geist-Bold.ttf',
+    ],
+    'GeistMono': [
+      'assets/fonts/GeistMono-Regular.ttf',
+      'assets/fonts/GeistMono-Medium.ttf',
+      'assets/fonts/GeistMono-SemiBold.ttf',
+    ],
+  };
   final fonts = {
     if (cjk != null) ...{'Roboto': cjk, 'FlutterTest': cjk, 'PingFang SC': cjk},
     'Menlo': '/System/Library/Fonts/Menlo.ttc',
@@ -24,6 +37,17 @@ Future<void> loadShotFonts(WidgetTester tester) async {
   };
   // 不是 macOS（找不到的字体跳过）时照常跑，只是截图里的字是方块
   await tester.runAsync(() async {
+    for (final e in multiFonts.entries) {
+      final loader = FontLoader(e.key);
+      var loaded = false;
+      for (final path in e.value) {
+        if (!File(path).existsSync()) continue;
+        final bytes = File(path).readAsBytesSync();
+        loader.addFont(Future.value(ByteData.sublistView(bytes)));
+        loaded = true;
+      }
+      if (loaded) await loader.load();
+    }
     for (final e in fonts.entries) {
       if (!File(e.value).existsSync()) continue;
       final bytes = File(e.value).readAsBytesSync();
@@ -48,10 +72,15 @@ Iterable<String> _pingFang() sync* {
   }
 }
 
-/// 截图用的主题：按钮的字样式不写字体，测试里落到画方块的默认字体（真机落到系统字体），这里补上。
+/// 截图用的主题：沿用 Geist 与中文回退，避免回退到画方块的 FlutterTest 默认字体。
 ThemeData shotTheme(ThemeData base) {
   const label = WidgetStatePropertyAll(
-    TextStyle(fontFamily: 'Roboto', fontSize: Fs.body, fontWeight: Fw.medium),
+    TextStyle(
+      fontFamily: uiFontFamily,
+      fontFamilyFallback: uiFontFallback,
+      fontSize: Fs.body,
+      fontWeight: Fw.medium,
+    ),
   );
   return base.copyWith(
     filledButtonTheme: FilledButtonThemeData(

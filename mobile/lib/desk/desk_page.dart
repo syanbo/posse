@@ -34,6 +34,7 @@ import 'unlock.dart';
 import 'viewport.dart';
 import 'typing.dart';
 import 'wire.dart';
+import '../ui/reicon.dart';
 
 const _markSize = 22.0;
 const _markFade = Duration(milliseconds: 280);
@@ -1748,8 +1749,8 @@ class _DeskPageState extends State<DeskPage>
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(
-              Icons.lock_outline_rounded,
+            ReiconView(
+              Reicons.lock,
               size: Ic.small,
               color: colors.muted,
             ),
@@ -1770,8 +1771,8 @@ class _DeskPageState extends State<DeskPage>
                 ),
                 padding: EdgeInsets.zero,
                 onPressed: unlocking ? null : () => unawaited(_unlock()),
-                icon: Icon(
-                  Icons.key_rounded,
+                icon: ReiconView(
+                  Reicons.key,
                   size: Ic.medium,
                   color: colors.muted,
                 ),
@@ -2218,10 +2219,10 @@ class _DeskPageState extends State<DeskPage>
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(
+              ReiconView(
                 failed
-                    ? Icons.error_outline_rounded
-                    : Icons.desktop_access_disabled_rounded,
+                    ? Reicons.error
+                    : Reicons.desktopOff,
                 size: Ic.large,
                 color: failed ? colors.danger : colors.muted,
               ),
@@ -2250,7 +2251,7 @@ class _DeskPageState extends State<DeskPage>
                   onPressed: () {
                     unawaited(_ensure(force: true));
                   },
-                  icon: const Icon(Icons.refresh_rounded, size: Ic.medium),
+                  icon: const ReiconView(Reicons.refresh, size: Ic.medium),
                   label: Text(
                     _stopped
                         ? context.l10n.deskReconnect
@@ -2396,7 +2397,7 @@ class _DeskPageState extends State<DeskPage>
                       textStyle: statusLineStyle(colors.accent),
                     ),
                     onPressed: () => unawaited(_connectSheet()),
-                    icon: const Icon(Icons.tune_rounded, size: Ic.small),
+                    icon: const ReiconView(Reicons.tune, size: Ic.small),
                     label: Text(l.deskUdpAddress),
                   ),
                 ),

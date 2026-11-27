@@ -3,10 +3,10 @@ import 'package:flutter/material.dart';
 import '../app_state.dart';
 import '../chat/transcript.dart' show agentLabel;
 import '../l10n/l10n.dart';
-import '../ui/line_icons.dart';
 import '../ui/loading.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
+import '../ui/reicon.dart';
 
 /// git.branches 里的一个分支。
 class GitBranch {
@@ -322,8 +322,8 @@ class _BranchSheetState extends State<_BranchSheet> {
                     isDense: true,
                     contentPadding: EdgeInsets.zero,
                     hintText: l.gitBranchesSearch,
-                    prefixIcon: Icon(
-                      Icons.search_rounded,
+                    prefixIcon: ReiconView(
+                      Reicons.search,
                       size: Ic.medium,
                       color: c.muted,
                     ),
@@ -362,7 +362,7 @@ class _BranchSheetState extends State<_BranchSheet> {
     final (local, remote) = branchGroups(list.branches, _query.text);
     if (local.isEmpty && remote.isEmpty) {
       return EmptyState(
-        icon: Icons.search_off_rounded,
+        icon: Reicons.searchOff,
         text: l.gitBranchesNoMatch,
       );
     }
@@ -420,8 +420,8 @@ class _BranchSheetState extends State<_BranchSheet> {
     final dim = !b.current && !enabled && _switching != b;
     return RowTile(
       chevron: false,
-      leading: LineIconView(
-        LineIcon.branch,
+      leading: ReiconView(
+        Reicons.branch,
         size: Ic.button,
         color: b.current ? c.accent : (dim ? c.faint : c.muted),
       ),
@@ -445,9 +445,9 @@ class _BranchSheetState extends State<_BranchSheet> {
       trailing: _switching == b
           ? const HexSpinner()
           : b.current
-          ? Icon(Icons.check_rounded, size: Ic.medium, color: c.accent)
+          ? ReiconView(Reicons.check, size: Ic.medium, color: c.accent)
           : jump
-          ? Icon(Icons.arrow_forward_rounded, size: Ic.medium, color: c.faint)
+          ? ReiconView(Reicons.arrowForward, size: Ic.medium, color: c.faint)
           : null,
       onTap: enabled ? () => _tap(b) : null,
     );

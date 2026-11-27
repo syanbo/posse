@@ -55,9 +55,26 @@ flutter:
   assets:
     - assets/icon.png
     - assets/splash_slogan.png
-  # Nerd Fonts 的纯图标字体（MIT，许可在同目录）：starship、lazygit 等提示符里私有区的图标（如分支 U+E0A0）
-  # 系统字体都没有，不带它在终端里是缺字方框。用 Mono 版，图标按一格宽画，不挤歪后面的字
+  # 全局正文用 Geist，等宽用 GeistMono，终端提示符私有区图标用 Symbols Nerd Font Mono（均为 OFL/MIT，许可在同目录）。
   fonts:
+    - family: Geist
+      fonts:
+        - asset: assets/fonts/Geist-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/Geist-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/Geist-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/Geist-Bold.ttf
+          weight: 700
+    - family: GeistMono
+      fonts:
+        - asset: assets/fonts/GeistMono-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/GeistMono-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/GeistMono-SemiBold.ttf
+          weight: 600
     - family: Symbols Nerd Font Mono
       fonts:
         - asset: assets/fonts/SymbolsNerdFontMono-Regular.ttf

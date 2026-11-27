@@ -7,6 +7,7 @@ import '../chat/latency_label.dart';
 import '../l10n/l10n.dart';
 import '../ui/theme.dart';
 import 'chrome.dart' show deskBarTrack, deskFpsLabel, deskFpsValue;
+import '../ui/reicon.dart';
 
 const deskControlExtent = 40.0;
 
@@ -435,7 +436,7 @@ class DeskBackButton extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: _DeskButton(
         buttonKey: const Key('desk-toolbar-back'),
-        icon: Icons.arrow_back_ios_new_rounded,
+        icon: Reicons.chevronLeft,
         tooltip: context.l10n.deskBack,
         onTap: onBack,
       ),
@@ -516,7 +517,7 @@ class DeskStatusPill extends StatelessWidget {
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(icon, size: Ic.inline, color: color),
+                            ReiconView(icon, size: Ic.inline, color: color),
                             const SizedBox(height: 2),
                             Text(
                               fpsText,
@@ -600,7 +601,7 @@ class DeskToolbar extends StatelessWidget {
       expanded: expanded,
       child: _DeskButton(
         buttonKey: const Key('desk-toolbar-toggle'),
-        icon: expanded ? Icons.close_rounded : Icons.more_horiz_rounded,
+        icon: expanded ? Reicons.close : Reicons.more,
         tooltip: expanded ? l.deskToolbarCollapse : l.deskToolbarExpand,
         onTap: onToggle,
       ),
@@ -617,14 +618,14 @@ class DeskToolbar extends StatelessWidget {
     final icons = <Widget>[
       _DeskButton(
         buttonKey: const Key('desk-toolbar-keyboard'),
-        icon: keyboardUp ? Icons.keyboard_hide_rounded : Icons.keyboard_rounded,
+        icon: keyboardUp ? Reicons.keyboardHide : Reicons.keyboard,
         tooltip: l.deskKeyboard,
         on: keyboardUp,
         onTap: onKeyboard,
       ),
       _DeskButton(
         buttonKey: const Key('desk-toolbar-shortcuts'),
-        icon: Icons.keyboard_command_key_rounded,
+        icon: Reicons.command,
         tooltip: l.deskShortcuts,
         on: shortcuts,
         onTap: onShortcuts,
@@ -632,21 +633,21 @@ class DeskToolbar extends StatelessWidget {
       if (onView case final pick?)
         _DeskButton(
           buttonKey: const Key('desk-toolbar-view'),
-          icon: Icons.desktop_windows_rounded,
+          icon: Reicons.computer,
           tooltip: l.deskViewTip,
           onTap: pick,
         ),
       _DeskButton(
         buttonKey: const Key('desk-toolbar-orientation'),
         icon: landscape
-            ? Icons.stay_current_landscape_rounded
-            : Icons.stay_current_portrait_rounded,
+            ? Reicons.landscape
+            : Reicons.portrait,
         tooltip: landscape ? l.deskToPortrait : l.deskToLandscape,
         onTap: onOrientation,
       ),
       _DeskButton(
         buttonKey: const Key('desk-toolbar-settings'),
-        icon: Icons.settings_rounded,
+        icon: Reicons.settings,
         tooltip: l.settingsTitle,
         onTap: onSettings,
       ),
@@ -697,7 +698,7 @@ class _DeskButton extends StatelessWidget {
   });
 
   final Key buttonKey;
-  final IconData icon;
+  final ReiconData icon;
   final String tooltip;
   final VoidCallback onTap;
   final bool on;
@@ -717,7 +718,7 @@ class _DeskButton extends StatelessWidget {
           child: SizedBox(
             width: deskControlExtent,
             height: deskControlExtent,
-            child: Icon(icon, size: Ic.button, color: on ? c.accent : c.text),
+            child: ReiconView(icon, size: Ic.button, color: on ? c.accent : c.text),
           ),
         ),
       ),

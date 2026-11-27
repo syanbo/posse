@@ -7,6 +7,7 @@ import 'package:posse_mobile/ui/theme.dart';
 import 'package:posse_mobile/chat/latency_label.dart';
 import 'package:posse_mobile/protocol/latency.dart';
 import 'package:posse_mobile/protocol/rpc.dart';
+import 'package:posse_mobile/ui/reicon.dart';
 
 /// 只认 ping 的连接：[reply] 决定每次怎么回。
 class _PingRpc implements PhoneRpc {
@@ -170,7 +171,10 @@ void main() {
   testWidgets(
     'latency label: bars and bare number, green when fast, red when silent',
     (tester) async {
-      Future<Icon> show(Duration? latency, {bool unresponsive = false}) async {
+      Future<ReiconView> show(
+        Duration? latency, {
+        bool unresponsive = false,
+      }) async {
         await tester.pumpWidget(
           MaterialApp(
             theme: posseTheme(Brightness.dark),
@@ -184,14 +188,14 @@ void main() {
             ),
           ),
         );
-        return tester.widget<Icon>(find.byType(Icon).last);
+        return tester.widget<ReiconView>(find.byType(ReiconView).last);
       }
 
       // 还没测到：不占位置
       await tester.pumpWidget(
         const MaterialApp(home: Scaffold(body: LatencyLabel())),
       );
-      expect(find.byType(Icon), findsNothing);
+      expect(find.byType(ReiconView), findsNothing);
       final fast = await show(const Duration(milliseconds: 42));
       // 写数值不写单位，读屏念全
       expect(find.text('42'), findsOneWidget);
@@ -212,15 +216,15 @@ void main() {
   );
 
   test('signal bars drop as latency grows', () {
-    IconData at(int ms) => latencyIcon(Duration(milliseconds: ms));
-    expect(at(40), Icons.signal_cellular_alt_rounded);
-    expect(at(149), Icons.signal_cellular_alt_rounded);
-    expect(at(150), Icons.signal_cellular_alt_2_bar_rounded);
-    expect(at(299), Icons.signal_cellular_alt_2_bar_rounded);
-    expect(at(300), Icons.signal_cellular_alt_1_bar_rounded);
+    ReiconData at(int ms) => latencyIcon(Duration(milliseconds: ms));
+    expect(at(40), Reicons.signalFull);
+    expect(at(149), Reicons.signalFull);
+    expect(at(150), Reicons.signalMedium);
+    expect(at(299), Reicons.signalMedium);
+    expect(at(300), Reicons.signalWeak);
     expect(
       latencyIcon(null, unresponsive: true),
-      Icons.signal_cellular_connected_no_internet_0_bar_rounded,
+      Reicons.signalNone,
     );
   });
 }

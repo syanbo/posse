@@ -13,6 +13,8 @@ import 'package:posse_mobile/workspace/workspace.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'shot_fonts.dart';
+import 'package:posse_mobile/ui/reicon.dart';
+import 'reicon_finder.dart';
 
 // 首页项目带 worktree 时的离屏截图，给人看样子用：
 // POSSE_SHOTS_DIR=/tmp/shots fvm flutter test test/workspace_shots_test.dart
@@ -128,11 +130,11 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       final buttons = find.byType(IconButton);
       final discussion = find.ancestor(
-        of: find.byIcon(Icons.forum_rounded),
+        of: find.byReicon(Reicons.forum),
         matching: buttons,
       );
       final history = find.ancestor(
-        of: find.byIcon(Icons.history_rounded),
+        of: find.byReicon(Reicons.history),
         matching: buttons,
       );
       expect(tester.getSize(discussion), tester.getSize(history));

@@ -6,6 +6,7 @@ import '../l10n/l10n.dart';
 import '../ui/theme.dart';
 import '../voice/voice_bar.dart';
 import '../voice/voice_controller.dart';
+import '../ui/reicon.dart';
 
 /// 对话页底部的输入区：待发的图片、选图按钮、输入框和发送按钮。状态都在对话页里，这里只画。
 class ChatComposer extends StatelessWidget {
@@ -216,8 +217,8 @@ class ChatComposer extends StatelessWidget {
                                         child: SizedBox(
                                           width: 18,
                                           height: 18,
-                                          child: Icon(
-                                            Icons.close_rounded,
+                                          child: ReiconView(
+                                            Reicons.close,
                                             size: Ic.inline,
                                             color: Colors.white,
                                           ),
@@ -237,7 +238,7 @@ class ChatComposer extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
                       ComposerIconButton(
-                        icon: Icons.image_rounded,
+                        icon: Reicons.image,
                         iconSize: Ic.button,
                         tooltip: context.l10n.chatSendImage,
                         onPressed: sending || !connected || busyVoice

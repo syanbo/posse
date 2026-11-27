@@ -11,6 +11,7 @@ import '../background.dart';
 import '../l10n/l10n.dart';
 import '../ui/loading.dart';
 import '../ui/theme.dart';
+import '../ui/reicon.dart';
 
 /// 版本号和构建号由 scripts/ios-adhoc.sh、scripts/android-release.sh 打包时用 --dart-define 写进来；
 /// 构建号是 0 说明不是发布的包（调试、自己编的），不查更新。
@@ -185,8 +186,8 @@ class UpdateBanner extends StatelessWidget {
                 padding: const EdgeInsets.fromLTRB(14, 4, 4, 4),
                 child: Row(
                   children: [
-                    Icon(
-                      Icons.system_update_rounded,
+                    ReiconView(
+                      Reicons.systemUpdate,
                       size: Ic.medium,
                       color: c.accent,
                     ),
@@ -229,8 +230,8 @@ class UpdateBanner extends StatelessWidget {
                         child: SizedBox(
                           width: 36,
                           height: 28,
-                          child: Icon(
-                            Icons.close_rounded,
+                          child: ReiconView(
+                            Reicons.close,
                             size: Ic.small,
                             color: c.muted,
                           ),
@@ -415,7 +416,7 @@ class _UpdateSheetState extends State<_UpdateSheet> {
             onPressed: _busy ? null : _install,
             icon: _busy
                 ? const HexSpinner(size: Ic.small, color: Colors.white)
-                : const Icon(Icons.system_update_rounded, size: Ic.medium),
+                : const ReiconView(Reicons.systemUpdate, size: Ic.medium),
             label: Text(_busy ? _busyLabel(l) : l.updateButton),
           ),
           if (_error case final error?) ...[

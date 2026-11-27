@@ -411,13 +411,7 @@ void main() {
       final key = GlobalKey();
       final base = posseTheme(brightness);
       Widget app(Widget home) => MaterialApp(
-        theme: shotTheme(base).copyWith(
-          appBarTheme: base.appBarTheme.copyWith(
-            titleTextStyle: base.appBarTheme.titleTextStyle!.copyWith(
-              fontFamily: 'Roboto',
-            ),
-          ),
-        ),
+        theme: shotTheme(base),
         locale: const Locale('zh'),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,

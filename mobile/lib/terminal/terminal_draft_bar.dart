@@ -6,6 +6,7 @@ import '../l10n/l10n.dart';
 import '../ui/theme.dart';
 import '../voice/voice_bar.dart';
 import '../voice/voice_controller.dart';
+import '../ui/reicon.dart';
 
 /// 校验并编码终端「仅填入（不回车）」的字节流：
 /// - 手机本地的 DECSET 2004（括号粘贴）状态可能落后于远端 PTY，因此「仅填入」只允许安全单行纯文本，
@@ -178,7 +179,7 @@ class _TerminalDraftBarState extends State<TerminalDraftBar> {
                     if (widget.onCollapse case final onCollapse?)
                       ComposerIconButton(
                         key: const Key('terminal-draft-collapse'),
-                        icon: Icons.keyboard_arrow_down_rounded,
+                        icon: Reicons.chevronDown,
                         tooltip: l.terminalDraftHide,
                         onPressed: busyVoice ? null : onCollapse,
                       )
@@ -231,7 +232,7 @@ class _TerminalDraftBarState extends State<TerminalDraftBar> {
                       // 填入离发送隔一个麦克风：误触的后果是开始录音，不是执行命令
                       ComposerIconButton(
                         key: const Key('terminal-draft-paste'),
-                        icon: Icons.input_rounded,
+                        icon: Reicons.input,
                         tooltip: pasteSafe || !hasText
                             ? l.terminalDraftPaste
                             : l.terminalDraftPasteUnsafe,

@@ -5,12 +5,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:posse_mobile/l10n/l10n.dart';
-import 'package:posse_mobile/ui/line_icons.dart';
 import 'package:posse_mobile/ui/theme.dart';
 import 'package:posse_mobile/ui/widgets.dart';
 import 'package:posse_mobile/usage/usage.dart';
 
 import 'shot_fonts.dart';
+import 'package:posse_mobile/ui/reicon.dart';
 
 // 用量卡片和详情的离屏截图，给人看样子用：
 // POSSE_SHOTS_DIR=/tmp/shots fvm flutter test test/usage_shots_test.dart
@@ -130,22 +130,23 @@ class _Home extends StatelessWidget {
         title: Text(
           'Posse',
           style: TextStyle(
-            fontFamily: 'Roboto',
+            fontFamily: uiFontFamily,
+            fontFamilyFallback: uiFontFallback,
             fontSize: Fs.title,
             fontWeight: Fw.bold,
             color: c.text,
           ),
         ),
         actions: [
-          Icon(Icons.history_rounded, size: Ic.button, color: c.text),
+          ReiconView(Reicons.history, size: Ic.button, color: c.text),
           const SizedBox(width: 16),
-          Icon(
-            Icons.add_circle_outline_rounded,
+          ReiconView(
+            Reicons.addCircle,
             size: Ic.button,
             color: c.text,
           ),
           const SizedBox(width: 16),
-          LineIconView(LineIcon.settings, size: Ic.button, color: c.text),
+          ReiconView(Reicons.settings, size: Ic.button, color: c.text),
           const SizedBox(width: 20),
         ],
       ),
@@ -161,8 +162,8 @@ class _Home extends StatelessWidget {
                 padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
                 child: Row(
                   children: [
-                    LineIconView(
-                      LineIcon.folder,
+                    ReiconView(
+                      Reicons.folder,
                       size: Ic.button,
                       color: c.accent,
                     ),

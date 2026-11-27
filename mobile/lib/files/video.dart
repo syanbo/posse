@@ -11,6 +11,7 @@ import '../l10n/l10n.dart';
 import '../protocol/rpc.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
+import '../ui/reicon.dart';
 
 const videoExts = {'mp4', 'mov', 'm4v', 'webm'};
 
@@ -319,7 +320,7 @@ class _VideoViewState extends State<VideoView> {
     final c = PosseColors.of(context);
     if (_error != null) {
       return EmptyState(
-        icon: Icons.videocam_off_rounded,
+        icon: Reicons.videoOff,
         text: _error!,
         error: true,
         action: _resumable
@@ -405,8 +406,8 @@ class _PlayBadge extends StatelessWidget {
             color: PosseColors.scrim,
             shape: BoxShape.circle,
           ),
-          child: const Icon(
-            Icons.play_arrow_rounded,
+          child: const ReiconView(
+            Reicons.play,
             size: Ic.hero,
             color: Colors.white,
           ),
@@ -439,10 +440,10 @@ class _Controls extends StatelessWidget {
                     : context.l10n.filesPlay,
                 onPressed: () =>
                     value.isPlaying ? player.pause() : player.play(),
-                icon: Icon(
+                icon: ReiconView(
                   value.isPlaying
-                      ? Icons.pause_rounded
-                      : Icons.play_arrow_rounded,
+                      ? Reicons.pause
+                      : Reicons.play,
                   size: Ic.large,
                 ),
               ),

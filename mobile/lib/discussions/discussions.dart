@@ -11,6 +11,7 @@ import 'api.dart';
 import 'forms.dart';
 import 'models.dart';
 import 'room.dart';
+import '../ui/reicon.dart';
 
 class DiscussionsScreen extends StatefulWidget {
   const DiscussionsScreen({
@@ -144,13 +145,13 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
         child: Section(
           children: [
             RowTile(
-              leading: Icon(Icons.add_comment_rounded, color: c.muted),
+              leading: ReiconView(Reicons.addComment, color: c.muted),
               title: Text(l.discNew),
               chevron: false,
               onTap: () => Navigator.pop(sheet, false),
             ),
             RowTile(
-              leading: Icon(Icons.group_add_rounded, color: c.muted),
+              leading: ReiconView(Reicons.groupAdd, color: c.muted),
               title: Text(l.discJoin),
               chevron: false,
               onTap: () => Navigator.pop(sheet, true),
@@ -312,7 +313,7 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
             IconButton(
               tooltip: l.discNew,
               onPressed: add,
-              icon: const Icon(Icons.add_rounded),
+              icon: const ReiconView(Reicons.add),
             ),
         ],
       ),
@@ -340,7 +341,7 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
                           if (rows.isEmpty)
                             SliverToBoxAdapter(
                               child: EmptyState(
-                                icon: Icons.forum_rounded,
+                                icon: Reicons.forum,
                                 text: l.discEmpty,
                                 action: archived
                                     ? null
@@ -360,8 +361,8 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
                               child: Section(
                                 children: [
                                   RowTile(
-                                    leading: Icon(
-                                      Icons.inventory_2_rounded,
+                                    leading: ReiconView(
+                                      Reicons.archive,
                                       size: Ic.medium,
                                       color: PosseColors.of(context).muted,
                                     ),

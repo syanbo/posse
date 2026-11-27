@@ -5,6 +5,7 @@ import '../app_state.dart';
 import '../l10n/l10n.dart';
 import '../protocol/quic_socket.dart';
 import '../ui/theme.dart';
+import '../ui/reicon.dart';
 
 /// 当前连接是经中转、内置 Tailscale 还是直连，没连上时为空。
 /// 会话页状态行在延迟读数后面写它：中转或 DERP 的延迟高，一眼能看出是不是线路的缘故。
@@ -60,7 +61,7 @@ class LatencyLabel extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           SizedBox(width: gap),
-          Icon(
+          ReiconView(
             latencyIcon(latency, unresponsive: unresponsive),
             size: size,
             color: color,
@@ -92,13 +93,13 @@ Color latencyColor(
 
 /// 信号格：一眼看出连接好不好。150 ms 内满格，300 ms 起只剩一格，
 /// 没响应是带感叹号的空格。
-IconData latencyIcon(Duration? latency, {bool unresponsive = false}) {
+ReiconData latencyIcon(Duration? latency, {bool unresponsive = false}) {
   if (unresponsive) {
-    return Icons.signal_cellular_connected_no_internet_0_bar_rounded;
+    return Reicons.signalNone;
   }
   final ms = latency?.inMilliseconds ?? 0;
-  if (ms < 150) return Icons.signal_cellular_alt_rounded;
+  if (ms < 150) return Reicons.signalFull;
   return latencyIsHigh(latency)
-      ? Icons.signal_cellular_alt_1_bar_rounded
-      : Icons.signal_cellular_alt_2_bar_rounded;
+      ? Reicons.signalWeak
+      : Reicons.signalMedium;
 }

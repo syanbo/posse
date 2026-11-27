@@ -8,6 +8,7 @@ import '../l10n/l10n.dart';
 import 'brand_paths.dart';
 import 'svg_path.dart';
 import 'theme.dart';
+import '../ui/reicon.dart';
 
 /// 所在页面的推入动画结束时完成，不在动画里就马上完成。
 ///
@@ -63,7 +64,7 @@ class AgentTile extends StatelessWidget {
       ),
       alignment: Alignment.center,
       child: path == null
-          ? Icon(Icons.terminal_rounded, size: size * 0.58, color: fg)
+          ? ReiconView(Reicons.terminal, size: size * 0.72, color: fg)
           : CustomPaint(
               size: Size.square(size * 0.62),
               painter: _PathPainter(_brand(path), fg),
@@ -658,7 +659,7 @@ class _WarnIconState extends State<_WarnIcon>
     final icon = Container(
       padding: const EdgeInsets.all(8),
       decoration: disc,
-      child: Icon(Icons.warning_amber_rounded, size: Ic.button, color: c.honey),
+      child: ReiconView(Reicons.warning, size: Ic.button, color: c.honey),
     );
     // 光圈只重绘图标这一块
     return RepaintBoundary(
@@ -1021,8 +1022,8 @@ class RowTile extends StatelessWidget {
               if (chevron && onTap != null)
                 Padding(
                   padding: const EdgeInsets.only(left: 4),
-                  child: Icon(
-                    Icons.chevron_right_rounded,
+                  child: ReiconView(
+                    Reicons.chevronRight,
                     size: Ic.medium,
                     color: c.faint,
                   ),
@@ -1121,7 +1122,7 @@ class EmptyState extends StatelessWidget {
     this.error = false,
   });
 
-  final IconData icon;
+  final ReiconData icon;
   final String text;
   final Widget? action;
   final bool error;
@@ -1135,7 +1136,7 @@ class EmptyState extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: Ic.hero, color: error ? c.danger : c.faint),
+            ReiconView(icon, size: Ic.hero, color: error ? c.danger : c.faint),
             const SizedBox(height: 12),
             Text(
               text,
@@ -1191,7 +1192,7 @@ class NoticeBar extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(Icons.error_outline_rounded, size: Ic.medium, color: c.danger),
+          ReiconView(Reicons.error, size: Ic.medium, color: c.danger),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
@@ -1333,12 +1334,12 @@ class SendNowGlyph extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(
-          Icons.keyboard_control_key_rounded,
+        ReiconView(
+          Reicons.chevronUp,
           size: size * 0.85,
           color: color,
         ),
-        Icon(Icons.keyboard_return_rounded, size: size, color: color),
+        ReiconView(Reicons.returnKey, size: size, color: color),
       ],
     );
   }

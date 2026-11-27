@@ -95,14 +95,13 @@ void main() {
     _report(errors, '用 PosseColors 的名字、Brand、DeskColors');
   });
 
-  test('Material 图标统一用 Rounded', () {
+  test('界面通用图标统一用 Reicon，不混用 Material Icons', () {
     final icon = RegExp(r'\bIcons\.([a-z0-9_]+)');
     final errors = <String>[
       for (final s in sources)
         for (final (n, line) in s.lines())
-          for (final m in icon.allMatches(line))
-            if (!m.group(1)!.endsWith('_rounded')) '${s.path}:$n ${m.group(0)}',
+          for (final m in icon.allMatches(line)) '${s.path}:$n ${m.group(0)}',
     ];
-    _report(errors, 'Outlined、Filled 换成对应的 _rounded');
+    _report(errors, '改用 ui/reicon.dart 里的 ReiconView 和 Reicons');
   });
 }

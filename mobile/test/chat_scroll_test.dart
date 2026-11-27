@@ -9,6 +9,8 @@ import 'package:posse_mobile/chat/draft.dart';
 import 'package:posse_mobile/protocol/rpc.dart';
 import 'package:posse_mobile/ui/theme.dart';
 import 'package:posse_mobile/workspace/models.dart';
+import 'package:posse_mobile/ui/reicon.dart';
+import 'reicon_finder.dart';
 
 /// 只实现对话页用到的那几条 RPC：订阅由测试往里推帧。
 class FakeRpc implements PhoneRpc {
@@ -262,7 +264,7 @@ void main() {
     expect(find.text('First draft'), findsNothing);
     await tester.enterText(find.byType(TextField), 'Second message');
     await tester.pump();
-    await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
+    await tester.tap(find.byReicon(Reicons.arrowUp));
     await tester.pumpAndSettle();
     expect(rpc.sentSessions, ['s2']);
 
@@ -286,7 +288,7 @@ void main() {
       final field = find.byType(TextField);
       await tester.enterText(field, 'Original message');
       await tester.pump();
-      await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
+      await tester.tap(find.byReicon(Reicons.arrowUp));
       await tester.pump();
       expect(rpc.sentSessions, ['s1']);
 
@@ -327,7 +329,7 @@ void main() {
     final field = find.byType(TextField);
     await tester.enterText(field, 'Keep this draft');
     await tester.pump();
-    await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
+    await tester.tap(find.byReicon(Reicons.arrowUp));
     await tester.pump();
     expect(rpc.sentSessions, ['s1']);
     reply.completeError(RpcException('method_not_found', 'Unknown method'));
@@ -368,7 +370,7 @@ void main() {
     const caption = '第一行\n第二行';
     await tester.enterText(field, caption);
     await tester.pump();
-    await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
+    await tester.tap(find.byReicon(Reicons.arrowUp));
     await tester.pump();
     final request = rpc.requests.single;
     expect(rpc.uploads, 2);
@@ -395,7 +397,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.widget<TextField>(field).controller!.text, caption);
     rpc.sendReply = null;
-    await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
+    await tester.tap(find.byReicon(Reicons.arrowUp));
     await tester.pumpAndSettle();
     expect(rpc.uploads, 2);
     expect(rpc.requests, [request, request]);

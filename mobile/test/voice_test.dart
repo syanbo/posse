@@ -11,6 +11,7 @@ import 'package:posse_mobile/settings/settings.dart';
 import 'package:posse_mobile/settings/voice_settings_screen.dart';
 import 'package:posse_mobile/terminal/terminal.dart';
 import 'package:posse_mobile/terminal/terminal_draft_bar.dart';
+import 'package:posse_mobile/ui/reicon.dart';
 import 'package:posse_mobile/ui/theme.dart';
 import 'package:posse_mobile/voice/asr_provider.dart';
 import 'package:posse_mobile/voice/voice_bar.dart';
@@ -1362,10 +1363,10 @@ void main() {
         draftBar(text, focus, voice, onPaste: () => pasted++),
       );
       final c = PosseColors.darkColors;
-      Icon pasteIcon() => tester.widget<Icon>(
+      ReiconView pasteIcon() => tester.widget<ReiconView>(
         find.descendant(
           of: find.byKey(const Key('terminal-draft-paste')),
-          matching: find.byType(Icon),
+          matching: find.byType(ReiconView),
         ),
       );
 

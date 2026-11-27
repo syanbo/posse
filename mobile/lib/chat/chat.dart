@@ -34,6 +34,7 @@ import 'tools.dart';
 import '../voice/voice_bar.dart';
 import '../voice/voice_config.dart';
 import '../voice/voice_controller.dart';
+import '../ui/reicon.dart';
 
 export 'bubbles.dart';
 export 'cards.dart';
@@ -901,7 +902,7 @@ class _ChatScreenState extends State<ChatScreen> {
           // 切到终端放进"更多"里，和终端页对称
           IconButton(
             tooltip: context.l10n.commonMore,
-            icon: const Icon(Icons.more_horiz_rounded),
+            icon: const ReiconView(Reicons.more),
             onPressed: () async {
               final nav = Navigator.of(context);
               final action = await showSessionMore(
@@ -910,7 +911,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 switchLabel: widget.onOpenTerminal == null
                     ? null
                     : context.l10n.chatSwitchToTerminal,
-                switchIcon: Icons.terminal_rounded,
+                switchIcon: Reicons.terminal,
                 media: hasMedia(tab),
                 tools: hasTools(tab),
               );
@@ -1197,7 +1198,12 @@ class _ChatScreenState extends State<ChatScreen> {
         padding: const EdgeInsets.symmetric(horizontal: 12),
         backgroundColor: c.card,
         foregroundColor: c.accent,
-        textStyle: const TextStyle(fontSize: Fs.small, fontWeight: Fw.medium),
+        textStyle: const TextStyle(
+          fontFamily: uiFontFamily,
+          fontFamilyFallback: uiFontFallback,
+          fontSize: Fs.small,
+          fontWeight: Fw.medium,
+        ),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(Rd.pill),
           side: BorderSide(color: c.line),

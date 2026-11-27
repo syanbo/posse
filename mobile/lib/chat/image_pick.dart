@@ -7,6 +7,7 @@ import '../app_state.dart';
 import '../l10n/l10n.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
+import '../ui/reicon.dart';
 
 /// 对话一次最多带这么多张，避免一串大图堵住连接。
 const maxChatImages = 9;
@@ -37,8 +38,8 @@ Future<ImageAsk?> askImageSource(BuildContext context) {
             inset: 48,
             children: [
               RowTile(
-                leading: Icon(
-                  Icons.photo_rounded,
+                leading: ReiconView(
+                  Reicons.image,
                   size: Ic.button,
                   color: c.accent,
                 ),
@@ -46,8 +47,8 @@ Future<ImageAsk?> askImageSource(BuildContext context) {
                 onTap: () => Navigator.of(sheet).pop(ImageAsk.gallery),
               ),
               RowTile(
-                leading: Icon(
-                  Icons.photo_camera_rounded,
+                leading: ReiconView(
+                  Reicons.camera,
                   size: Ic.button,
                   color: c.accent,
                 ),
@@ -55,8 +56,8 @@ Future<ImageAsk?> askImageSource(BuildContext context) {
                 onTap: () => Navigator.of(sheet).pop(ImageAsk.camera),
               ),
               RowTile(
-                leading: Icon(
-                  Icons.content_paste_rounded,
+                leading: ReiconView(
+                  Reicons.paste,
                   size: Ic.button,
                   color: c.accent,
                 ),
@@ -64,8 +65,8 @@ Future<ImageAsk?> askImageSource(BuildContext context) {
                 onTap: () => Navigator.of(sheet).pop(ImageAsk.clipboard),
               ),
               RowTile(
-                leading: Icon(
-                  Icons.folder_rounded,
+                leading: ReiconView(
+                  Reicons.folder,
                   size: Ic.button,
                   color: c.accent,
                 ),
@@ -142,9 +143,9 @@ Future<FileAsk?> askFileSource(BuildContext context) {
       final c = PosseColors.of(sheet);
       final keyboard = MediaQuery.viewInsetsOf(sheet).bottom;
       final bottom = keyboard > 0 ? 0.0 : MediaQuery.paddingOf(sheet).bottom;
-      Widget row(FileAsk ask, IconData icon, String title) => RowTile(
+      Widget row(FileAsk ask, ReiconData icon, String title) => RowTile(
         key: Key('file-ask-${ask.name}'),
-        leading: Icon(icon, size: Ic.button, color: c.accent),
+        leading: ReiconView(icon, size: Ic.button, color: c.accent),
         title: Text(title),
         chevron: false,
         onTap: () => Navigator.of(sheet).pop(ask),
@@ -158,17 +159,17 @@ Future<FileAsk?> askFileSource(BuildContext context) {
             children: [
               row(
                 FileAsk.gallery,
-                Icons.photo_library_rounded,
+                Reicons.photoLibrary,
                 sheet.l10n.chatPickFromLibrary,
               ),
               row(
                 FileAsk.camera,
-                Icons.photo_camera_rounded,
+                Reicons.camera,
                 sheet.l10n.chatTakePhoto,
               ),
               row(
                 FileAsk.files,
-                Icons.folder_rounded,
+                Reicons.folder,
                 sheet.l10n.chatPickFromFiles,
               ),
             ],

@@ -9,6 +9,7 @@ import '../l10n/l10n.dart';
 import '../ui/highlight.dart';
 import '../ui/mermaid.dart';
 import '../ui/theme.dart';
+import '../ui/reicon.dart';
 
 class MarkdownView extends StatefulWidget {
   const MarkdownView(
@@ -295,7 +296,7 @@ Widget markdownCodeBlock(
   final copy = copySource && raw.isNotEmpty
       ? IconButton(
           tooltip: context.l10n.chatCopyCode,
-          icon: const Icon(Icons.content_copy_rounded, size: Ic.small),
+          icon: const ReiconView(Reicons.copy, size: Ic.small),
           visualDensity: VisualDensity.compact,
           onPressed: () => unawaited(_copyMarkdownText(context, raw)),
         )

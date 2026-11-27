@@ -16,6 +16,7 @@ import '../ui/widgets.dart';
 import '../workspace/models.dart';
 import '../workspace/workspace.dart';
 import 'models.dart';
+import '../ui/reicon.dart';
 
 /// 电脑上的会话历史：顶上搜索和按 agent 筛选，下面按时间或文件夹分组。照桌面的历史页，只读；点开看对话，
 /// 底部"在电脑上继续"让电脑在这个会话的目录里开终端接着聊。
@@ -161,8 +162,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     );
                     setState(_open.clear);
                   },
-            icon: Icon(
-              byFolder ? Icons.folder_rounded : Icons.schedule_rounded,
+            icon: ReiconView(
+              byFolder ? Reicons.folder : Reicons.clock,
               size: Ic.button,
               color: searching ? c.faint : c.text,
             ),
@@ -190,7 +191,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
         isDense: true,
         contentPadding: EdgeInsets.zero,
         hintText: context.l10n.historySearchHint,
-        prefixIcon: Icon(Icons.search_rounded, size: Ic.medium, color: c.muted),
+        prefixIcon: ReiconView(Reicons.search, size: Ic.medium, color: c.muted),
         prefixIconConstraints: const BoxConstraints.tightFor(
           width: 38,
           height: 38,
@@ -206,8 +207,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
             ? IconButton(
                 tooltip: context.l10n.historyClearSearch,
                 padding: EdgeInsets.zero,
-                icon: Icon(
-                  Icons.cancel_rounded,
+                icon: ReiconView(
+                  Reicons.closeCircle,
                   size: Ic.medium,
                   color: c.faint,
                 ),
@@ -272,7 +273,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
               ? const Center(child: PosseLoader())
               : _sessions.isEmpty && _error == null
               ? EmptyState(
-                  icon: Icons.history_rounded,
+                  icon: Reicons.history,
                   text: searching
                       ? context.l10n.historyNoResults
                       : switch ((widget.cwd == null, agent.isEmpty)) {
@@ -357,8 +358,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
                   AnimatedRotation(
                     turns: open ? 0.25 : 0,
                     duration: const Duration(milliseconds: 150),
-                    child: Icon(
-                      Icons.chevron_right_rounded,
+                    child: ReiconView(
+                      Reicons.chevronRight,
                       size: Ic.medium,
                       color: c.faint,
                     ),
@@ -693,7 +694,7 @@ class _HistorySessionScreenState extends State<HistorySessionScreen> {
                     onPressed: _resuming || widget.model.rpc == null
                         ? null
                         : _resume,
-                    icon: const Icon(Icons.laptop_mac_rounded, size: Ic.medium),
+                    icon: const ReiconView(Reicons.laptop, size: Ic.medium),
                     label: Text(
                       _resuming
                           ? context.l10n.historyOpening

@@ -11,6 +11,7 @@ import '../ui/theme.dart';
 import 'chat_style.dart';
 import 'echo.dart';
 import '../ui/widgets.dart';
+import '../ui/reicon.dart';
 
 /// 自己的话左边至少空出的宽度，和助理正文错开。
 const _bubbleIndent = 48.0;
@@ -62,7 +63,11 @@ class EarlierRow extends StatelessWidget {
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   backgroundColor: Colors.transparent,
                   foregroundColor: c.muted,
-                  textStyle: const TextStyle(fontSize: Fs.small),
+                  textStyle: const TextStyle(
+                    fontFamily: uiFontFamily,
+                    fontFamilyFallback: uiFontFallback,
+                    fontSize: Fs.small,
+                  ),
                 ),
                 onPressed: onLoad,
                 child: Text(context.l10n.chatEarlierMessages),
@@ -297,10 +302,10 @@ class _ThinkingRunState extends State<ThinkingRun> {
                     style: TextStyle(fontSize: Fs.small, color: muted),
                   ),
                   const SizedBox(width: 2),
-                  Icon(
+                  ReiconView(
                     _open
-                        ? Icons.expand_less_rounded
-                        : Icons.expand_more_rounded,
+                        ? Reicons.chevronUp
+                        : Reicons.chevronDown,
                     size: Ic.small,
                     color: muted,
                   ),
@@ -367,17 +372,17 @@ class _ToolRunState extends State<ToolRun> {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.build_rounded, size: Ic.inline, color: muted),
+                  ReiconView(Reicons.tool, size: Ic.inline, color: muted),
                   const SizedBox(width: 6),
                   Text(
                     context.l10n.chatToolCalls(count),
                     style: TextStyle(fontSize: Fs.small, color: muted),
                   ),
                   const SizedBox(width: 2),
-                  Icon(
+                  ReiconView(
                     _open
-                        ? Icons.expand_less_rounded
-                        : Icons.expand_more_rounded,
+                        ? Reicons.chevronUp
+                        : Reicons.chevronDown,
                     size: Ic.small,
                     color: muted,
                   ),

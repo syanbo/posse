@@ -24,13 +24,13 @@ import '../protocol/rpc.dart';
 import '../settings/settings.dart';
 import '../terminal/terminal.dart';
 import '../chat/latency_label.dart';
-import '../ui/line_icons.dart';
 import '../ui/theme.dart';
 import '../update/update.dart';
 import '../ui/widgets.dart';
 import 'models.dart';
 import 'new_session.dart';
 import 'session_actions.dart';
+import '../ui/reicon.dart';
 
 class PairScreen extends StatefulWidget {
   const PairScreen({
@@ -184,8 +184,8 @@ class _PairScreenState extends State<PairScreen> {
             if (canScan) ...[
               FilledButton.icon(
                 onPressed: busy ? null : _scan,
-                icon: const Icon(
-                  Icons.qr_code_scanner_rounded,
+                icon: const ReiconView(
+                  Reicons.qrScan,
                   size: Ic.medium,
                 ),
                 label: Text(busy ? l.pairConnecting : l.pairScanButton),
@@ -194,7 +194,7 @@ class _PairScreenState extends State<PairScreen> {
             ],
             TextButton.icon(
               onPressed: busy ? null : _paste,
-              icon: const Icon(Icons.content_paste_rounded, size: Ic.medium),
+              icon: const ReiconView(Reicons.paste, size: Ic.medium),
               label: Text(l.pairPasteCode),
             ),
             if (note != null) ...[const SizedBox(height: 12), NoticeBar(note)],
@@ -325,8 +325,8 @@ Future<WorktreeRow?> showWorkspacePicker(
               for (final row in worktrees)
                 RowTile(
                   chevron: false,
-                  leading: LineIconView(
-                    LineIcon.folder,
+                  leading: ReiconView(
+                    Reicons.folder,
                     size: Ic.button,
                     color: c.accent,
                   ),
@@ -336,7 +336,7 @@ Future<WorktreeRow?> showWorkspacePicker(
                     style: mono(Fs.small, color: c.muted),
                   ),
                   trailing: row.id == selected
-                      ? Icon(Icons.check_rounded, color: c.accent)
+                      ? ReiconView(Reicons.check, color: c.accent)
                       : null,
                   onTap: () => Navigator.of(sheet).pop(row),
                 ),
@@ -550,13 +550,7 @@ class WorkspaceScreen extends StatelessWidget {
                             builder: (_) => DiscussionsScreen(model: model),
                           ),
                         ),
-                        // 实心双气泡比同排描边图标显大，缩小墨迹但保留图标占位和点击区域。
-                        icon: const SizedBox.square(
-                          dimension: Ic.button,
-                          child: Center(
-                            child: Icon(Icons.forum_rounded, size: Ic.medium),
-                          ),
-                        ),
+                        icon: const ReiconView(Reicons.forum),
                       ),
                       IconButton(
                         tooltip: l.homeHistoryTip,
@@ -566,19 +560,14 @@ class WorkspaceScreen extends StatelessWidget {
                             builder: (_) => HistoryScreen(model: model),
                           ),
                         ),
-                        // 圆形的图标墨迹比方形的小一圈，大两号才和设置看起来一样大
-                        icon: Icon(
-                          Icons.history_rounded,
-                          size: Ic.button,
-                          color: c.text,
-                        ),
+                        icon: const ReiconView(Reicons.history),
                       ),
                       IconButton(
                         tooltip: l.sessionNew,
                         visualDensity: VisualDensity.compact,
                         onPressed: () => showNewSession(context, model),
-                        icon: Icon(
-                          Icons.add_circle_outline_rounded,
+                        icon: ReiconView(
+                          Reicons.addCircle,
                           size: Ic.button,
                           color: c.text,
                         ),
@@ -597,8 +586,8 @@ class WorkspaceScreen extends StatelessWidget {
                 ),
               ),
             ),
-            icon: LineIconView(
-              LineIcon.settings,
+            icon: ReiconView(
+              Reicons.settings,
               size: Ic.button,
               color: c.text,
             ),
@@ -618,8 +607,8 @@ class WorkspaceScreen extends StatelessWidget {
                     )
                   : EmptyState(
                       icon: model.error == null
-                          ? Icons.folder_open_rounded
-                          : Icons.cloud_off_rounded,
+                          ? Reicons.folderOpen
+                          : Reicons.cloudOff,
                       text: model.error == null
                           ? l.homeNoWorkspaces
                           : friendlyError(model.error!, l),
@@ -821,8 +810,8 @@ class WorkspaceScreen extends StatelessWidget {
       child: OverflowBox(
         maxWidth: Ic.button + 2,
         maxHeight: Ic.button + 2,
-        child: LineIconView(
-          LineIcon.folder,
+        child: ReiconView(
+          Reicons.folder,
           size: Ic.button + 2,
           color: c.accent,
         ),
@@ -853,12 +842,12 @@ class WorkspaceScreen extends StatelessWidget {
           child: _ProjectHeader(
             name: title,
             // 照桌面侧栏：主工作区是房子，git worktree 是分支，同一目录上的文件夹工作区是文件夹
-            icon: LineIconView(
+            icon: ReiconView(
               row.isMain
-                  ? LineIcon.home
+                  ? Reicons.home
                   : row.isWorktree
-                  ? LineIcon.branch
-                  : LineIcon.folder,
+                  ? Reicons.branch
+                  : Reicons.folder,
               size: Ic.button,
               color: c.accent,
             ),
@@ -911,7 +900,7 @@ class WorkspaceScreen extends StatelessWidget {
     }
     return Row(
       children: [
-        LineIconView(LineIcon.branch, size: Ic.inline, color: c.muted),
+        ReiconView(Reicons.branch, size: Ic.inline, color: c.muted),
         const SizedBox(width: 4),
         Flexible(
           child: Text(
@@ -1120,8 +1109,8 @@ class _ProjectHeader extends StatelessWidget {
                             turns: collapsed ? -0.25 : 0,
                             // 和下面的 Fold 同时转完
                             duration: const Duration(milliseconds: 220),
-                            child: Icon(
-                              Icons.expand_more_rounded,
+                            child: ReiconView(
+                              Reicons.chevronDown,
                               size: Ic.medium,
                               color: c.faint,
                             ),
@@ -1165,8 +1154,8 @@ class _ProjectHeader extends StatelessWidget {
                   onTap: onOpen,
                   child: SizedBox.square(
                     dimension: 32,
-                    child: Icon(
-                      Icons.chevron_right_rounded,
+                    child: ReiconView(
+                      Reicons.chevronRight,
                       size: Ic.medium,
                       color: c.muted,
                     ),
@@ -1284,8 +1273,8 @@ class _FloatingError extends StatelessWidget {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(
-                        Icons.error_outline_rounded,
+                      ReiconView(
+                        Reicons.error,
                         size: Ic.small,
                         color: c.danger,
                       ),
@@ -1382,7 +1371,7 @@ class _ConnectionLine extends StatelessWidget {
                 ),
               ),
             ),
-            Icon(Icons.expand_more_rounded, size: Ic.small, color: c.faint),
+            ReiconView(Reicons.chevronDown, size: Ic.small, color: c.faint),
           ],
         ),
       ),
@@ -1422,8 +1411,8 @@ class _ComputerSheet extends StatelessWidget {
             children: [
               RowTile(
                 chevron: false,
-                leading: Icon(
-                  Icons.edit_rounded,
+                leading: ReiconView(
+                  Reicons.edit,
                   size: Ic.button,
                   color: c.accent,
                 ),
@@ -1432,8 +1421,8 @@ class _ComputerSheet extends StatelessWidget {
               ),
               RowTile(
                 chevron: false,
-                leading: Icon(
-                  Icons.link_off_rounded,
+                leading: ReiconView(
+                  Reicons.linkOff,
                   size: Ic.button,
                   color: c.danger,
                 ),
@@ -1492,8 +1481,8 @@ class _ComputerSheet extends StatelessWidget {
                 model.settings.deskWatch &&
                 model.currentDeskSupported)
               RowTile(
-                leading: Icon(
-                  Icons.desktop_mac_rounded,
+                leading: ReiconView(
+                  Reicons.desktop,
                   size: Ic.button,
                   color: c.accent,
                 ),
@@ -1502,8 +1491,8 @@ class _ComputerSheet extends StatelessWidget {
               ),
             if (model.rpc != null)
               RowTile(
-                leading: Icon(
-                  Icons.info_outline_rounded,
+                leading: ReiconView(
+                  Reicons.info,
                   size: Ic.button,
                   color: c.accent,
                 ),
@@ -1513,7 +1502,7 @@ class _ComputerSheet extends StatelessWidget {
             for (final computer in model.computers)
               RowTile(
                 chevron: false,
-                leading: Icon(
+                leading: ReiconView(
                   computerIcon(computer),
                   size: Ic.button,
                   color: c.accent,
@@ -1533,7 +1522,7 @@ class _ComputerSheet extends StatelessWidget {
                 trailing: computer.id == active
                     ? (model.connecting
                           ? const HexSpinner(size: Ic.medium)
-                          : Icon(Icons.check_rounded, color: c.accent))
+                          : ReiconView(Reicons.check, color: c.accent))
                     : null,
                 onTap: () {
                   Navigator.of(context).pop();
@@ -1554,7 +1543,7 @@ class _ComputerSheet extends StatelessWidget {
                   Navigator.of(context).pop();
                   unawaited(model.disconnect());
                 },
-                icon: const Icon(Icons.link_off_rounded, size: Ic.medium),
+                icon: const ReiconView(Reicons.linkOff, size: Ic.medium),
                 label: Text(l.homeDisconnect),
               ),
             ),
@@ -1562,7 +1551,7 @@ class _ComputerSheet extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
             child: FilledButton.icon(
               onPressed: onAdd,
-              icon: const Icon(Icons.qr_code_scanner_rounded, size: Ic.medium),
+              icon: const ReiconView(Reicons.qrScan, size: Ic.medium),
               label: Text(l.homeScanToAdd),
             ),
           ),
@@ -1608,8 +1597,8 @@ class _ComputerSheet extends StatelessWidget {
 const _sheetPinnedHeight = 360.0;
 
 /// 按主机平台和形态区分图标：Linux 或无头服务端显示服务器图标，其余显示 Mac 图标。
-IconData computerIcon(SavedComputer computer) =>
-    computer.isServer ? Icons.dns_rounded : Icons.laptop_mac_rounded;
+ReiconData computerIcon(SavedComputer computer) =>
+    computer.isServer ? Reicons.server : Reicons.laptop;
 
 /// 电脑列表副标题：无头/Linux 节点在地址前附简短标识，完整 Mac 只显示地址。
 String computerSubtitle(
@@ -1661,7 +1650,7 @@ class _DisconnectedList extends StatelessWidget {
           children: [
             for (final computer in computers)
               RowTile(
-                leading: Icon(
+                leading: ReiconView(
                   computerIcon(computer),
                   size: Ic.button,
                   color: c.accent,
@@ -1682,7 +1671,7 @@ class _DisconnectedList extends StatelessWidget {
         Center(
           child: TextButton.icon(
             onPressed: onAdd,
-            icon: const Icon(Icons.qr_code_scanner_rounded, size: Ic.medium),
+            icon: const ReiconView(Reicons.qrScan, size: Ic.medium),
             label: Text(context.l10n.homeScanToAdd),
           ),
         ),

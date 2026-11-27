@@ -8,6 +8,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:posse_mobile/chat/markdown_view.dart';
 import 'package:posse_mobile/ui/mermaid.dart';
 import 'package:posse_mobile/ui/theme.dart';
+import 'package:posse_mobile/ui/reicon.dart';
+import 'reicon_finder.dart';
 
 // 经真的 Go 库排版（flutter test 的构建钩子把它编成本机的动态库）
 const _flow =
@@ -60,11 +62,11 @@ void main() {
     // 比屏幕宽的图等比缩小到可用宽度以内
     expect(tester.getSize(find.byType(MermaidDiagram)).width, lessThan(390));
 
-    await tester.tap(find.byIcon(Icons.code_rounded));
+    await tester.tap(find.byReicon(Reicons.code));
     await tester.pump();
     expect(find.byType(MermaidDiagram), findsNothing);
     expect(find.textContaining('常驻进程', findRichText: true), findsOneWidget);
-    await tester.tap(find.byIcon(Icons.visibility_rounded));
+    await tester.tap(find.byReicon(Reicons.eye));
     await tester.pump();
     expect(find.byType(MermaidDiagram), findsOneWidget);
   });

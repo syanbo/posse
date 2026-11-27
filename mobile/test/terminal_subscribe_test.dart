@@ -8,6 +8,8 @@ import 'package:posse_mobile/protocol/rpc.dart';
 import 'package:posse_mobile/terminal/terminal.dart';
 import 'package:posse_mobile/ui/widgets.dart';
 import 'package:posse_mobile/workspace/models.dart';
+import 'package:posse_mobile/ui/reicon.dart';
+import 'reicon_finder.dart';
 
 /// 订阅被常驻进程拒掉：错误回复在订阅返回之后才到，作为流里的错误送来。
 class _RefusingRpc implements PhoneRpc {
@@ -97,12 +99,12 @@ void main() {
     await tester.pump();
     tester
         .widget<IconButton>(
-          find.widgetWithIcon(IconButton, Icons.more_horiz_rounded),
+          find.widgetWithReicon(IconButton, Reicons.more),
         )
         .onPressed!();
     await tester.pump();
     final switchRow = find.ancestor(
-      of: find.byIcon(Icons.chat_bubble_outline_rounded),
+      of: find.byReicon(Reicons.chat),
       matching: find.byType(RowTile),
     );
     tester.widget<RowTile>(switchRow).onTap!();
@@ -157,7 +159,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 10));
     tester
         .widget<IconButton>(
-          find.widgetWithIcon(IconButton, Icons.more_horiz_rounded),
+          find.widgetWithReicon(IconButton, Reicons.more),
         )
         .onPressed!();
     await tester.pump();

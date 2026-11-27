@@ -11,6 +11,8 @@ import 'package:posse_mobile/terminal/terminal.dart';
 import 'package:posse_mobile/ui/theme.dart';
 
 import 'shot_fonts.dart';
+import 'package:posse_mobile/ui/reicon.dart';
+import 'reicon_finder.dart';
 
 void main() {
   for (final brightness in Brightness.values) {
@@ -92,11 +94,11 @@ void main() {
           for (final key in model.settings.barKeys) key.toJson(),
         ];
         final bar = find.byType(ReorderableListView);
-        Finder barIcon(IconData icon) =>
-            find.descendant(of: bar, matching: find.byIcon(icon));
-        final keyboard = barIcon(Icons.keyboard_rounded);
-        final image = barIcon(Icons.attach_file_rounded);
-        final paste = barIcon(Icons.content_paste_rounded);
+        Finder barIcon(ReiconData icon) =>
+            find.descendant(of: bar, matching: find.byReicon(icon));
+        final keyboard = barIcon(Reicons.keyboard);
+        final image = barIcon(Reicons.attach);
+        final paste = barIcon(Reicons.paste);
 
         await showBar(model);
         final barElement = tester.element(find.byType(TerminalKeyBar));
@@ -137,7 +139,7 @@ void main() {
           tester.getCenter(find.text('Esc：中断、退出')).dy,
           lessThan(tester.getCenter(find.text('发送文件（照片、视频、文件）')).dy),
         );
-        final handles = find.byIcon(Icons.drag_handle_rounded);
+        final handles = find.byReicon(Reicons.dragHandle);
         // 设置里把粘贴放到最前，返回的工具条实例未被替换。
         await drag(
           tester.getCenter(handles.at(2)),
@@ -239,7 +241,7 @@ void main() {
     expect(find.text('编辑快捷键'), findsNothing);
 
     // 把 Esc 拖到最上面（前面依次是 image、paste、voice）
-    final handles = find.byIcon(Icons.drag_handle_rounded);
+    final handles = find.byReicon(Reicons.dragHandle);
     final esc = tester.getCenter(handles.at(3));
     final top = tester.getCenter(handles.at(0));
     final drag = await tester.startGesture(esc);

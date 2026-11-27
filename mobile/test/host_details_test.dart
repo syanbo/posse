@@ -7,6 +7,8 @@ import 'package:posse_mobile/host/host_details_screen.dart';
 import 'package:posse_mobile/l10n/l10n.dart';
 import 'package:posse_mobile/protocol/rpc.dart';
 import 'package:posse_mobile/ui/theme.dart';
+import 'package:posse_mobile/ui/reicon.dart';
+import 'reicon_finder.dart';
 
 class _HostFakeRpc implements PhoneRpc {
   _HostFakeRpc(this.handler);
@@ -286,7 +288,7 @@ void main() {
 
       // 网络恢复后点刷新 -> 成功对账后重新解锁开关
       failInfo = false;
-      await tester.tap(find.byIcon(Icons.refresh_rounded));
+      await tester.tap(find.byReicon(Reicons.refresh));
       await tester.pumpAndSettle();
       expect(sw().onChanged, isNotNull);
     },
@@ -431,7 +433,7 @@ void main() {
     expect(sw().onChanged, isNull);
 
     // 手动刷新成功并解锁
-    await tester.tap(find.byIcon(Icons.refresh_rounded));
+    await tester.tap(find.byReicon(Reicons.refresh));
     await tester.pumpAndSettle();
     expect(sw().onChanged, isNotNull);
 

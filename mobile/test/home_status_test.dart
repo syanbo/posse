@@ -3,10 +3,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:posse_mobile/app_state.dart';
 import 'package:posse_mobile/protocol/link.dart';
 import 'package:posse_mobile/protocol/pairing.dart';
-import 'package:posse_mobile/ui/line_icons.dart';
 import 'package:posse_mobile/ui/theme.dart';
 import 'package:posse_mobile/workspace/models.dart';
 import 'package:posse_mobile/workspace/workspace.dart';
+import 'package:posse_mobile/ui/reicon.dart';
 
 void main() {
   testWidgets('project rows show the icon set on the desktop sidebar', (
@@ -46,7 +46,7 @@ void main() {
     expect(find.text('🚀'), findsOneWidget);
     expect(
       find.byWidgetPredicate(
-        (w) => w is LineIconView && w.icon == LineIcon.folder,
+        (w) => w is ReiconView && w.icon == Reicons.folder,
       ),
       findsOneWidget,
     );
@@ -155,7 +155,7 @@ void main() {
       expect(find.text('~/posse'), findsOneWidget);
       expect(
         find.byWidgetPredicate(
-          (w) => w is LineIconView && w.icon == LineIcon.branch,
+          (w) => w is ReiconView && w.icon == Reicons.branch,
         ),
         findsNWidgets(2),
       );

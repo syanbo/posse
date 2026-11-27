@@ -8,6 +8,8 @@ import 'package:posse_mobile/desk/display_picker.dart';
 import 'package:posse_mobile/desk/displays.dart';
 import 'package:posse_mobile/l10n/l10n.dart';
 import 'package:posse_mobile/ui/theme.dart';
+import 'package:posse_mobile/ui/reicon.dart';
+import 'reicon_finder.dart';
 
 // 内建屏在左，一块 4K 外接屏在右边、顶端对齐，和电脑报来的一样
 final _frame = <String, Object?>{
@@ -182,11 +184,11 @@ void main() {
     expect(find.byKey(const Key('desk-display-map-1')), findsNothing);
     expect(find.byKey(const Key('desk-display-1')), findsOneWidget);
     expect(find.byKey(const Key('desk-windows-loading')), findsOneWidget);
-    expect(find.byIcon(Icons.check_rounded), findsNothing);
+    expect(find.byReicon(Reicons.check), findsNothing);
     final sheetHeight = tester.getSize(find.byType(BottomSheet)).height;
     windows.complete(_windows);
     await tester.pumpAndSettle();
-    expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+    expect(find.byReicon(Reicons.check), findsOneWidget);
     // 窗口列表到了面板也不长高，免得弹出途中跳一下
     expect(tester.getSize(find.byType(BottomSheet)).height, sheetHeight);
   });
@@ -260,7 +262,7 @@ void main() {
       expect(
         find.descendant(
           of: find.byKey(const Key('desk-window-42')),
-          matching: find.byIcon(Icons.check_rounded),
+          matching: find.byReicon(Reicons.check),
         ),
         findsOneWidget,
       );
@@ -367,7 +369,7 @@ void main() {
     expect(
       find.descendant(
         of: find.byKey(const Key('desk-window-4')),
-        matching: find.byIcon(Icons.web_asset_rounded),
+        matching: find.byReicon(Reicons.window),
       ),
       findsOneWidget,
     );

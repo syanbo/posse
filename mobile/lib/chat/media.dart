@@ -15,6 +15,7 @@ import '../ui/media_pager.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import '../workspace/models.dart';
+import '../ui/reicon.dart';
 
 /// 能列图片和视频的 agent，同桌面图片面板。
 const mediaAgents = {'claude', 'codex', 'grok', 'cursor', 'antigravity', 'zcode'};
@@ -192,7 +193,7 @@ class _MediaScreenState extends State<MediaScreen> {
     if (list == null) {
       if (_error != null) {
         return EmptyState(
-          icon: Icons.error_outline_rounded,
+          icon: Reicons.error,
           text: _error!,
           error: true,
         );
@@ -201,7 +202,7 @@ class _MediaScreenState extends State<MediaScreen> {
     }
     if (list.isEmpty) {
       return EmptyState(
-        icon: Icons.photo_library_rounded,
+        icon: Reicons.photoLibrary,
         text: context.l10n.chatMediaNone,
       );
     }
@@ -449,10 +450,10 @@ class _MediaTileState extends State<_MediaTile> {
                           gaplessPlayback: true,
                         )
                       else if (_failed)
-                        Icon(
+                        ReiconView(
                           item.video
-                              ? Icons.videocam_off_rounded
-                              : Icons.broken_image_rounded,
+                              ? Reicons.videoOff
+                              : Reicons.brokenImage,
                           color: c.faint,
                         ),
                       if (item.video) const Center(child: _PlayMark()),
@@ -504,8 +505,8 @@ class _PlayMark extends StatelessWidget {
         color: PosseColors.scrim,
         shape: BoxShape.circle,
       ),
-      child: const Icon(
-        Icons.play_arrow_rounded,
+      child: const ReiconView(
+        Reicons.play,
         size: Ic.large,
         color: Colors.white,
       ),
@@ -640,7 +641,7 @@ class _MediaViewerState extends State<MediaViewer> {
           Builder(
             builder: (button) => IconButton(
               tooltip: saveLabel(context.l10n, to),
-              icon: Icon(saveIcon(to)),
+              icon: ReiconView(saveIcon(to)),
               onPressed: file == null
                   ? null
                   : () => saveToPhone(button, file, item.label),
@@ -652,7 +653,7 @@ class _MediaViewerState extends State<MediaViewer> {
       body: SideSafe(
         child: rpc == null
             ? EmptyState(
-                icon: Icons.link_off_rounded,
+                icon: Reicons.linkOff,
                 text: context.l10n.errorNotConnected,
                 error: true,
               )
@@ -747,7 +748,7 @@ class _ImageViewState extends State<_ImageView> {
   Widget build(BuildContext context) {
     if (_error != null) {
       return EmptyState(
-        icon: Icons.broken_image_rounded,
+        icon: Reicons.brokenImage,
         text: _error!,
         error: true,
         action: TextButton(

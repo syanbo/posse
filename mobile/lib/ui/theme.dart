@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 
 // 设计约定和桌面端 internal/app/style.go 一致：暖灰底色分顶栏、画布、卡片几层，靠明度差和 8% 透明细线分层；
@@ -40,8 +39,8 @@ abstract final class Ic {
   static const glyph = 12.0; // 行尾、状态行里的状态图形（蜂巢格、转圈）
   static const inline = 14.0; // 跟在小字旁
   static const small = 16.0; // 跟在正文旁、行尾的小按钮、卡片里的紧凑按钮
-  static const medium = 18.0; // 列表行首、菜单项、输入区里的按钮
-  static const button = 22.0; // 顶栏和工具栏的图标按钮、两行列表行首的图标
+  static const medium = 20.0; // 列表行首、菜单项、输入区里的按钮（20px 透明外框 → 15px 本体）
+  static const button = 24.0; // 顶栏和工具栏的图标按钮、两行列表行首的图标（24px 透明外框 → 18px 本体、1.5px 线宽）
   static const large = 28.0; // 单独的大图标、列表行首的 agent 色块
   static const hero = 36.0; // 整页加载动画、空状态的图标、视频的播放键
 }
@@ -58,16 +57,20 @@ abstract final class Rd {
   static const pill = 999.0; // 胶囊、圆点、圆形按钮
 }
 
-/// 等宽字体。iOS 用 Menlo，中文落到苹方；安卓没有 Menlo，落到 monospace（Droid Sans Mono）。
-/// 不能写 Courier：安卓把它映射成笔画很细的打字机字体 Cutive Mono，代码和终端看着灰蒙蒙的。
-const monoFamily = 'Menlo';
-// Symbols Nerd Font Mono 是 App 自带的，补上终端提示符里 Nerd Font 的图标（见 pubspec.yaml）
-const monoFallback = ['monospace', 'Symbols Nerd Font Mono', 'PingFang SC'];
+/// 全局正文字体用内置 Geist；Geist 不含中文，iOS 回退 PingFang SC 保持中英字重与基线一致。
+const uiFontFamily = 'Geist';
+const uiFontFallback = ['PingFang SC'];
+
+/// 等宽字体用内置 GeistMono，私有区图标回退 Nerd Font Mono，中文回退苹方与系统等宽。
+const monoFamily = 'GeistMono';
+const monoFallback = ['Symbols Nerd Font Mono', 'PingFang SC', 'monospace'];
 
 /// 会话页、终端页标题下面那一行（状态、上下文、延迟）的文字。写明字重：不写会继承顶栏标题的粗体。
 const statusLineGap = 12.0;
 
 TextStyle statusLineStyle(Color color) => TextStyle(
+  fontFamily: uiFontFamily,
+  fontFamilyFallback: uiFontFallback,
   fontSize: Fs.small,
   fontWeight: Fw.body,
   color: color,
@@ -272,15 +275,11 @@ ThemeData posseTheme(Brightness brightness) {
   final buttonShape = RoundedRectangleBorder(
     borderRadius: BorderRadius.circular(Rd.input),
   );
-  // iOS 默认的 CupertinoSystemText 不带中文回退表，混排时中文字重会掉档发细（w500 英文配偏细中文、12pt 副标题发虚）；
-  // 统一走系统内置 PingFang SC，让中英数字字重（Regular / Medium / Semibold）与基线一致，不影响等宽字体与安卓。
-  final uiFont = !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS
-      ? 'PingFang SC'
-      : null;
   return ThemeData(
     useMaterial3: true,
     brightness: brightness,
-    fontFamily: uiFont,
+    fontFamily: uiFontFamily,
+    fontFamilyFallback: uiFontFallback,
     colorScheme: scheme,
     scaffoldBackgroundColor: c.canvas,
     canvasColor: c.canvas,
@@ -301,7 +300,8 @@ ThemeData posseTheme(Brightness brightness) {
       scrolledUnderElevation: 0,
       centerTitle: false,
       titleTextStyle: TextStyle(
-        fontFamily: uiFont,
+        fontFamily: uiFontFamily,
+        fontFamilyFallback: uiFontFallback,
         fontSize: Fs.title,
         fontWeight: Fw.bold,
         color: c.text,
@@ -315,8 +315,9 @@ ThemeData posseTheme(Brightness brightness) {
         disabledForegroundColor: c.faint,
         minimumSize: const Size(0, 44),
         shape: buttonShape,
-        textStyle: TextStyle(
-          fontFamily: uiFont,
+        textStyle: const TextStyle(
+          fontFamily: uiFontFamily,
+          fontFamilyFallback: uiFontFallback,
           fontSize: Fs.body,
           fontWeight: Fw.medium,
         ),
@@ -329,8 +330,9 @@ ThemeData posseTheme(Brightness brightness) {
         backgroundColor: c.fill,
         minimumSize: const Size(0, 44),
         shape: buttonShape,
-        textStyle: TextStyle(
-          fontFamily: uiFont,
+        textStyle: const TextStyle(
+          fontFamily: uiFontFamily,
+          fontFamilyFallback: uiFontFallback,
           fontSize: Fs.body,
           fontWeight: Fw.medium,
         ),
@@ -379,14 +381,16 @@ ThemeData posseTheme(Brightness brightness) {
       surfaceTintColor: Colors.transparent,
       // Material 3 默认标题是 24 号，跳出字号阶梯；左右离屏幕边默认 40，内容被挤窄
       titleTextStyle: TextStyle(
-        fontFamily: uiFont,
+        fontFamily: uiFontFamily,
+        fontFamilyFallback: uiFontFallback,
         fontSize: Fs.title,
         fontWeight: Fw.bold,
         height: Lh.title,
         color: c.text,
       ),
       contentTextStyle: TextStyle(
-        fontFamily: uiFont,
+        fontFamily: uiFontFamily,
+        fontFamilyFallback: uiFontFallback,
         fontSize: Fs.body,
         height: Lh.body,
         color: c.muted,
@@ -403,8 +407,9 @@ ThemeData posseTheme(Brightness brightness) {
     snackBarTheme: SnackBarThemeData(
       behavior: SnackBarBehavior.floating,
       backgroundColor: c.dark ? c.raised : const Color(0xFF2A2A27),
-      contentTextStyle: TextStyle(
-        fontFamily: uiFont,
+      contentTextStyle: const TextStyle(
+        fontFamily: uiFontFamily,
+        fontFamilyFallback: uiFontFallback,
         color: Colors.white,
         fontSize: Fs.body,
       ),

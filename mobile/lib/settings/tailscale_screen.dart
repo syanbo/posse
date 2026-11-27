@@ -13,6 +13,7 @@ import '../protocol/tailscale_service.dart';
 import '../ui/loading.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
+import '../ui/reicon.dart';
 
 /// 外部浏览器打开回调，测试可注入桩替代 `url_launcher`。
 typedef TailscaleUrlLauncher = Future<bool> Function(Uri uri);
@@ -690,8 +691,8 @@ class _TailscaleSettingsScreenState extends State<TailscaleSettingsScreen> {
                                 key: const Key('tailscale-copy-ip'),
                                 tooltip: l.commonCopy,
                                 onPressed: () => _copyText(st.ip),
-                                icon: Icon(
-                                  Icons.content_copy_rounded,
+                                icon: ReiconView(
+                                  Reicons.copy,
                                   size: Ic.small,
                                   color: c.muted,
                                 ),
@@ -736,8 +737,8 @@ class _TailscaleSettingsScreenState extends State<TailscaleSettingsScreen> {
                             onPressed: busy
                                 ? null
                                 : () => _openLogin(st.authUrl),
-                            icon: const Icon(
-                              Icons.open_in_browser_rounded,
+                            icon: const ReiconView(
+                              Reicons.openExternal,
                               size: Ic.small,
                             ),
                             label: Text(l.tailscaleOpenLogin),
@@ -752,8 +753,8 @@ class _TailscaleSettingsScreenState extends State<TailscaleSettingsScreen> {
                                 onPressed: busy
                                     ? null
                                     : () => _copyLoginUrl(st.authUrl),
-                                icon: const Icon(
-                                  Icons.content_copy_rounded,
+                                icon: const ReiconView(
+                                  Reicons.copy,
                                   size: Ic.small,
                                 ),
                                 label: Text(l.tailscaleCopyLoginUrl),
@@ -761,8 +762,8 @@ class _TailscaleSettingsScreenState extends State<TailscaleSettingsScreen> {
                               TextButton.icon(
                                 key: const Key('tailscale-refresh-login'),
                                 onPressed: busy ? null : _refreshLogin,
-                                icon: const Icon(
-                                  Icons.refresh_rounded,
+                                icon: const ReiconView(
+                                  Reicons.refresh,
                                   size: Ic.small,
                                 ),
                                 label: Text(l.tailscaleRefreshLogin),
@@ -775,8 +776,8 @@ class _TailscaleSettingsScreenState extends State<TailscaleSettingsScreen> {
                             child: TextButton.icon(
                               key: const Key('tailscale-refresh-login'),
                               onPressed: busy ? null : _refreshLogin,
-                              icon: const Icon(
-                                Icons.refresh_rounded,
+                              icon: const ReiconView(
+                                Reicons.refresh,
                                 size: Ic.small,
                               ),
                               label: Text(l.tailscaleRefreshLogin),
@@ -828,7 +829,7 @@ class _TailscaleSettingsScreenState extends State<TailscaleSettingsScreen> {
                         const SizedBox(height: 12),
                         _Banner(
                           key: const Key('tailscale-error-banner'),
-                          icon: Icons.error_outline_rounded,
+                          icon: Reicons.error,
                           color: c.danger,
                           background: c.soft(c.danger),
                           text: activeTopError,
@@ -838,7 +839,7 @@ class _TailscaleSettingsScreenState extends State<TailscaleSettingsScreen> {
                         const SizedBox(height: 12),
                         _Banner(
                           key: const Key('tailscale-warning-banner'),
-                          icon: Icons.warning_amber_rounded,
+                          icon: Reicons.warning,
                           color: c.honey,
                           background: c.soft(c.honey),
                           text: _warning!,
@@ -856,10 +857,10 @@ class _TailscaleSettingsScreenState extends State<TailscaleSettingsScreen> {
                   key: const Key('tailscale-advanced-toggle'),
                   chevron: false,
                   title: Text(l.tailscaleAdvanced),
-                  trailing: Icon(
+                  trailing: ReiconView(
                     _advancedExpanded
-                        ? Icons.expand_less_rounded
-                        : Icons.expand_more_rounded,
+                        ? Reicons.chevronUp
+                        : Reicons.chevronDown,
                     size: Ic.medium,
                     color: c.muted,
                   ),
@@ -915,10 +916,10 @@ class _TailscaleSettingsScreenState extends State<TailscaleSettingsScreen> {
                             onPressed: () => setState(
                               () => _obscureAuthKey = !_obscureAuthKey,
                             ),
-                            icon: Icon(
+                            icon: ReiconView(
                               _obscureAuthKey
-                                  ? Icons.visibility_rounded
-                                  : Icons.visibility_off_rounded,
+                                  ? Reicons.eye
+                                  : Reicons.eyeOff,
                               size: Ic.small,
                               color: c.muted,
                             ),
@@ -972,7 +973,7 @@ class _TailscaleSettingsScreenState extends State<TailscaleSettingsScreen> {
                         const SizedBox(height: 12),
                         _Banner(
                           key: const Key('tailscale-advanced-error-banner'),
-                          icon: Icons.error_outline_rounded,
+                          icon: Reicons.error,
                           color: c.danger,
                           background: c.soft(c.danger),
                           text: _advancedError!,
@@ -982,7 +983,7 @@ class _TailscaleSettingsScreenState extends State<TailscaleSettingsScreen> {
                         const SizedBox(height: 12),
                         _Banner(
                           key: const Key('tailscale-advanced-warning-banner'),
-                          icon: Icons.warning_amber_rounded,
+                          icon: Reicons.warning,
                           color: c.honey,
                           background: c.soft(c.honey),
                           text: _warning!,
@@ -998,8 +999,8 @@ class _TailscaleSettingsScreenState extends State<TailscaleSettingsScreen> {
                       TextButton.icon(
                         key: const Key('tailscale-reset-button'),
                         onPressed: busy ? null : _resetIdentity,
-                        icon: Icon(
-                          Icons.restart_alt_rounded,
+                        icon: ReiconView(
+                          Reicons.restart,
                           size: Ic.small,
                           color: busy ? c.faint : c.danger,
                         ),
@@ -1048,7 +1049,7 @@ class _Banner extends StatelessWidget {
     required this.text,
   });
 
-  final IconData icon;
+  final ReiconData icon;
   final Color color;
   final Color background;
   final String text;
@@ -1064,7 +1065,7 @@ class _Banner extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(icon, size: Ic.small, color: color),
+          ReiconView(icon, size: Ic.small, color: color),
           const SizedBox(width: 8),
           Expanded(
             child: Text(

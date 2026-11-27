@@ -4,6 +4,8 @@ import 'package:posse_mobile/chat/image_pick.dart';
 import 'package:posse_mobile/l10n/l10n.dart';
 import 'package:posse_mobile/ui/theme.dart';
 import 'package:posse_mobile/ui/widgets.dart';
+import 'package:posse_mobile/ui/reicon.dart';
+import 'reicon_finder.dart';
 
 Widget host(ValueChanged<bool?> onResult, {bool reduceMotion = false}) {
   return MaterialApp(
@@ -134,7 +136,7 @@ void main() {
       // 确认框统一从底部作为 BottomSheet 弹出，不再是居中 Dialog。
       expect(find.byType(BottomSheet), findsOneWidget);
       expect(find.byType(Dialog), findsNothing);
-      expect(find.byIcon(Icons.warning_amber_rounded), findsOneWidget);
+      expect(find.byReicon(Reicons.warning), findsOneWidget);
       expect(find.text('切换分支？'), findsOneWidget);
       expect(find.text('仍然切换'), findsOneWidget);
       final sheetRect = tester.getRect(find.byType(BottomSheet));

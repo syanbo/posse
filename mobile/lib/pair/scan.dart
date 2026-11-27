@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import '../l10n/l10n.dart';
 import '../protocol/pairing.dart';
 import '../ui/theme.dart';
+import '../ui/reicon.dart';
 
 const qrChannel = MethodChannel('posse/qr');
 
@@ -199,7 +200,7 @@ class _QrScanPageState extends State<QrScanPage> {
         foregroundColor: Colors.white,
         leading: IconButton(
           tooltip: context.l10n.commonClose,
-          icon: const Icon(Icons.close_rounded),
+          icon: const ReiconView(Reicons.close),
           onPressed: () => _finish(const ScanPick.end(ScanEnd.cancelled)),
         ),
       ),
@@ -270,13 +271,13 @@ class _QrScanPageState extends State<QrScanPage> {
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   _action(
-                    Icons.content_paste_rounded,
+                    Reicons.paste,
                     context.l10n.pairPasteCode,
                     _paste,
                   ),
                   const SizedBox(width: 12),
                   _action(
-                    Icons.keyboard_rounded,
+                    Reicons.keyboard,
                     context.l10n.pairManual,
                     () => _finish(const ScanPick.end(ScanEnd.manual)),
                   ),
@@ -289,7 +290,7 @@ class _QrScanPageState extends State<QrScanPage> {
     );
   }
 
-  Widget _action(IconData icon, String label, VoidCallback onTap) {
+  Widget _action(ReiconData icon, String label, VoidCallback onTap) {
     return TextButton.icon(
       style: TextButton.styleFrom(
         foregroundColor: Colors.white,
@@ -298,7 +299,7 @@ class _QrScanPageState extends State<QrScanPage> {
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       ),
       onPressed: onTap,
-      icon: Icon(icon, size: Ic.medium),
+      icon: ReiconView(icon, size: Ic.medium),
       label: Text(label),
     );
   }

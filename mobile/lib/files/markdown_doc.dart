@@ -20,6 +20,7 @@ import '../ui/loading.dart';
 import '../ui/theme.dart';
 import 'markdown_html.dart';
 import 'svg_text.dart';
+import '../ui/reicon.dart';
 
 /// 文件页里渲染一个 Markdown 文件：表格、任务列表、嵌套列表、图片都画出来，正文里的 HTML 照 GitHub 解释
 /// （[HtmlDoc]）。相对链接和图片按这个文件所在的目录算，工作区里的文件在文件页打开、图片向电脑要。
@@ -122,10 +123,10 @@ class _MarkdownDocState extends State<MarkdownDoc>
       imageBuilder: null,
       checkboxBuilder: (checked) => Padding(
         padding: const EdgeInsets.only(right: 6),
-        child: Icon(
+        child: ReiconView(
           checked
-              ? Icons.check_box_rounded
-              : Icons.check_box_outline_blank_rounded,
+              ? Reicons.checkBox
+              : Reicons.checkBoxBlank,
           size: Ic.medium,
           color: checked ? c.accent : c.muted,
         ),
@@ -462,8 +463,8 @@ class _DetailsState extends State<_Details> {
                 AnimatedRotation(
                   turns: _open ? 0.25 : 0,
                   duration: const Duration(milliseconds: 150),
-                  child: Icon(
-                    Icons.chevron_right_rounded,
+                  child: ReiconView(
+                    Reicons.chevronRight,
                     size: Ic.medium,
                     color: c.muted,
                   ),
@@ -600,8 +601,8 @@ class _ImageAlt extends StatelessWidget {
             alignment: PlaceholderAlignment.middle,
             child: loading
                 ? const HexSpinner(size: Ic.small)
-                : Icon(
-                    Icons.broken_image_rounded,
+                : ReiconView(
+                    Reicons.brokenImage,
                     size: Ic.small,
                     color: c.muted,
                   ),

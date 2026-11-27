@@ -127,8 +127,8 @@ extension _DetailsViews on _DiscussionRoomState {
                             ),
                           ),
                           if (editable)
-                            Icon(
-                              Icons.chevron_right_rounded,
+                            ReiconView(
+                              Reicons.chevronRight,
                               size: Ic.medium,
                               color: c.faint,
                             ),
@@ -160,8 +160,8 @@ extension _DetailsViews on _DiscussionRoomState {
                 trailing: writable
                     ? GestureDetector(
                         onTap: () => member(),
-                        child: Icon(
-                          Icons.add_rounded,
+                        child: ReiconView(
+                          Reicons.add,
                           size: Ic.medium,
                           color: c.accent,
                         ),
@@ -172,7 +172,7 @@ extension _DetailsViews on _DiscussionRoomState {
                   for (final m in members) memberRow(m, onTap: memberTap(m)),
                   if (members.isEmpty && writable)
                     RowTile(
-                      leading: Icon(Icons.person_add_rounded, color: c.accent),
+                      leading: ReiconView(Reicons.personAdd, color: c.accent),
                       title: Text(l.discAddMember),
                       onTap: () => member(),
                     ),
@@ -265,8 +265,8 @@ extension _DetailsViews on _DiscussionRoomState {
                   children: [
                     for (final m in state.keys)
                       RowTile(
-                        leading: Icon(
-                          Icons.star_rounded,
+                        leading: ReiconView(
+                          Reicons.star,
                           size: Ic.medium,
                           color: c.honey,
                         ),

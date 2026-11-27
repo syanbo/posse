@@ -38,6 +38,7 @@ import '../chat/tools.dart';
 import '../voice/voice_bar.dart';
 import '../voice/voice_config.dart';
 import '../voice/voice_controller.dart';
+import '../ui/reicon.dart';
 
 /// 完全复位（RIS）并清掉回滚。
 final _resetBytes = Uint8List.fromList('\x1bc\x1b[3J'.codeUnits);
@@ -1226,7 +1227,7 @@ class _TerminalScreenState extends State<TerminalScreen>
           // 切到对话放进"更多"里，顶栏只留文件和更多
           IconButton(
             tooltip: context.l10n.commonMore,
-            icon: const Icon(Icons.more_horiz_rounded),
+            icon: const ReiconView(Reicons.more),
             onPressed: () async {
               final nav = Navigator.of(context);
               final action = await showSessionMore(
@@ -1235,7 +1236,7 @@ class _TerminalScreenState extends State<TerminalScreen>
                 switchLabel: widget.onOpenChat == null || !_liveTab.eligible
                     ? null
                     : context.l10n.terminalSwitchToChat,
-                switchIcon: Icons.chat_bubble_outline_rounded,
+                switchIcon: Reicons.chat,
                 media: hasMedia(_liveTab),
                 tools: hasTools(_liveTab),
                 antigravityCommands: _liveTab.agent == 'antigravity' && !_ended,
@@ -1571,7 +1572,7 @@ class TerminalKeyBar extends StatelessWidget {
 
   Widget _iconKey(
     PosseColors c, {
-    IconData? icon,
+    ReiconData? icon,
     Widget? glyph,
     double size = 18,
     required String label,
@@ -1592,7 +1593,7 @@ class TerminalKeyBar extends StatelessWidget {
                 ? null
                 : const EdgeInsets.symmetric(horizontal: 8),
             alignment: Alignment.center,
-            child: glyph ?? Icon(icon, size: size, color: c.text),
+            child: glyph ?? ReiconView(icon!, size: size, color: c.text),
           ),
         ),
       ),
@@ -1668,8 +1669,8 @@ class TerminalKeyBar extends StatelessWidget {
                 Container(
                   constraints: const BoxConstraints(minWidth: 40),
                   alignment: Alignment.center,
-                  child: Icon(
-                    Icons.mic_rounded,
+                  child: ReiconView(
+                    Reicons.mic,
                     size: Ic.medium,
                     color: lit ? c.accent : c.text,
                   ),
@@ -1699,13 +1700,13 @@ class TerminalKeyBar extends StatelessWidget {
     return key.builtin == 'image'
         ? _iconKey(
             c,
-            icon: Icons.attach_file_rounded,
+            icon: Reicons.attach,
             label: context.l10n.terminalSendFile,
             onTap: onImage,
           )
         : _iconKey(
             c,
-            icon: Icons.content_paste_rounded,
+            icon: Reicons.paste,
             size: _pasteIcon,
             label: context.l10n.commonPaste,
             onTap: onPaste,
@@ -1727,8 +1728,8 @@ class TerminalKeyBar extends StatelessWidget {
         onTap: onKeyboard,
         child: SizedBox(
           width: 40,
-          child: Icon(
-            keyboardUp ? Icons.keyboard_hide_rounded : Icons.keyboard_rounded,
+          child: ReiconView(
+            keyboardUp ? Reicons.keyboardHide : Reicons.keyboard,
             size: _keyboardIcon,
             color: c.text,
           ),

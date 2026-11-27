@@ -14,6 +14,7 @@ import '../ui/widgets.dart';
 import 'voice_config.dart';
 import 'voice_controller.dart';
 import 'voice_service.dart';
+import '../ui/reicon.dart';
 
 /// 将语音错误码映射为界面语言。
 String voiceErrorMessage(AppLocalizations l, String code) => switch (code) {
@@ -121,7 +122,7 @@ class ComposerIconButton extends StatelessWidget {
     this.background,
   });
 
-  final IconData icon;
+  final ReiconData icon;
   final String tooltip;
   final VoidCallback? onPressed;
 
@@ -144,7 +145,7 @@ class ComposerIconButton extends StatelessWidget {
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
         backgroundColor: background,
       ),
-      icon: Icon(
+      icon: ReiconView(
         icon,
         size: iconSize,
         color: color ?? (onPressed == null ? c.faint : c.muted),
@@ -162,14 +163,14 @@ class ComposerSendButton extends StatelessWidget {
     required this.tooltip,
     required this.onPressed,
     this.busy = false,
-    this.icon = Icons.arrow_upward_rounded,
+    this.icon = Reicons.arrowUp,
   });
 
   final bool ready;
   final bool busy;
   final String tooltip;
   final VoidCallback? onPressed;
-  final IconData icon;
+  final ReiconData icon;
 
   @override
   Widget build(BuildContext context) {
@@ -203,7 +204,7 @@ class ComposerSendButton extends StatelessWidget {
                         size: Ic.small,
                         color: c.muted,
                       )
-                    : Icon(
+                    : ReiconView(
                         icon,
                         key: ValueKey(icon),
                         size: Ic.medium,
@@ -363,8 +364,8 @@ class _VoiceMicButtonState extends State<VoiceMicButton> {
               shape: BoxShape.circle,
             ),
             child: Center(
-              child: Icon(
-                holding && cancelArmed ? Icons.close_rounded : Icons.mic_rounded,
+              child: ReiconView(
+                holding && cancelArmed ? Reicons.close : Reicons.mic,
                 size: Ic.medium,
                 color: color,
               ),
@@ -702,7 +703,7 @@ class _VoiceInlineTrailingState extends State<VoiceInlineTrailing> {
         else ...[
           ComposerIconButton(
             key: const Key('voice-cancel-button'),
-            icon: Icons.close_rounded,
+            icon: Reicons.close,
             tooltip: l.voiceCancelTooltip,
             onPressed: () => unawaited(controller.cancel()),
           ),
@@ -711,7 +712,7 @@ class _VoiceInlineTrailingState extends State<VoiceInlineTrailing> {
             key: const Key('voice-finish-button'),
             ready: recording,
             busy: waiting,
-            icon: Icons.check_rounded,
+            icon: Reicons.check,
             tooltip: waiting ? l.voiceTranscribing : l.voiceFinishTooltip,
             onPressed: () => unawaited(controller.finish()),
           ),
@@ -841,10 +842,10 @@ class VoiceRetryStrip extends StatelessWidget {
       ),
       child: Row(
         children: [
-          Icon(
+          ReiconView(
             paused
-                ? Icons.pause_circle_outline_rounded
-                : Icons.error_outline_rounded,
+                ? Reicons.pauseCircle
+                : Reicons.error,
             size: Ic.small,
             color: tone,
           ),
@@ -895,7 +896,7 @@ class VoiceRetryStrip extends StatelessWidget {
               fixedSize: const Size.square(32),
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
-            icon: Icon(Icons.close_rounded, size: Ic.small, color: c.muted),
+            icon: ReiconView(Reicons.close, size: Ic.small, color: c.muted),
           ),
         ],
       ),

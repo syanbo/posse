@@ -12,6 +12,7 @@ import '../protocol/rpc.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'video.dart';
+import '../ui/reicon.dart';
 
 /// 存进相册时放的相簿。
 const album = 'Posse';
@@ -42,9 +43,9 @@ SaveTo saveTarget(String name, {bool image = false}) =>
     ? SaveTo.album
     : (Platform.isAndroid ? SaveTo.downloads : SaveTo.share);
 
-IconData saveIcon(SaveTo to) => to != SaveTo.share
-    ? Icons.download_rounded
-    : (Platform.isIOS ? Icons.ios_share_rounded : Icons.share_rounded);
+ReiconData saveIcon(SaveTo to) => to != SaveTo.share
+    ? Reicons.download
+    : (Platform.isIOS ? Reicons.exportShare : Reicons.share);
 
 String saveLabel(AppLocalizations l, SaveTo to) => switch (to) {
   SaveTo.album => l.filesSaveToAlbum,
@@ -343,7 +344,7 @@ Future<void> showSaveSheet(
       final bottom = MediaQuery.paddingOf(sheet).bottom;
       Widget row(SaveTo to, String subtitle) => RowTile(
         chevron: false,
-        leading: Icon(saveIcon(to), size: Ic.button, color: c.accent),
+        leading: ReiconView(saveIcon(to), size: Ic.button, color: c.accent),
         title: Text(saveLabel(sheet.l10n, to)),
         subtitle: Text(subtitle),
         onTap: () => Navigator.of(sheet).pop(to),

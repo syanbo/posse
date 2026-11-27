@@ -9,6 +9,8 @@ import 'package:posse_mobile/app_state.dart';
 import 'package:posse_mobile/chat/markdown_view.dart';
 import 'package:posse_mobile/files/markdown_doc.dart';
 import 'package:posse_mobile/ui/theme.dart';
+import 'package:posse_mobile/ui/reicon.dart';
+import 'reicon_finder.dart';
 
 const _sample = '''
 # 一级标题 Posse
@@ -129,8 +131,8 @@ void main() {
     await tester.pump();
 
     expect(find.byType(Table), findsOneWidget);
-    expect(find.byIcon(Icons.check_box_rounded), findsOneWidget);
-    expect(find.byIcon(Icons.check_box_outline_blank_rounded), findsOneWidget);
+    expect(find.byReicon(Reicons.checkBox), findsOneWidget);
+    expect(find.byReicon(Reicons.checkBoxBlank), findsOneWidget);
     expect(find.text('◦'), findsOneWidget);
     expect(find.text('▪'), findsOneWidget);
     // 没连电脑时图片画不出来，退成替代文字；图片在文末，只建看得见的块，先滚过去

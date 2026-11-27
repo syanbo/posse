@@ -22,6 +22,7 @@ import '../workspace/workspace.dart';
 import 'markdown_doc.dart';
 import 'save.dart';
 import 'video.dart';
+import '../ui/reicon.dart';
 
 /// 目录里的一项。路径都相对工作区根目录，用 / 分隔。
 class FileEntry {
@@ -565,7 +566,7 @@ class _FilesPaneState extends State<FilesPane> {
             child: Row(
               children: [
                 const SizedBox(width: 12),
-                Icon(Icons.search_rounded, size: Ic.medium, color: c.faint),
+                ReiconView(Reicons.search, size: Ic.medium, color: c.faint),
                 const SizedBox(width: 8),
                 Text(
                   context.l10n.filesFindButton,
@@ -580,7 +581,7 @@ class _FilesPaneState extends State<FilesPane> {
     );
     if (_error != null && rows.isEmpty) {
       return EmptyState(
-        icon: Icons.cloud_off_rounded,
+        icon: Reicons.cloudOff,
         text: _error!,
         error: true,
         action: TextButton(
@@ -593,7 +594,7 @@ class _FilesPaneState extends State<FilesPane> {
       return _loading.contains('')
           ? const Center(child: PosseLoader())
           : EmptyState(
-              icon: Icons.folder_open_rounded,
+              icon: Reicons.folderOpen,
               text: context.l10n.filesEmptyFolder,
             );
     }
@@ -634,8 +635,8 @@ class _FilesPaneState extends State<FilesPane> {
           height: 40,
           child: Row(
             children: [
-              Icon(
-                Icons.error_outline_rounded,
+              ReiconView(
+                Reicons.error,
                 size: Ic.medium,
                 color: c.danger,
               ),
@@ -702,8 +703,8 @@ class _FilesPaneState extends State<FilesPane> {
                             : AnimatedRotation(
                                 turns: open ? 0.25 : 0,
                                 duration: const Duration(milliseconds: 150),
-                                child: Icon(
-                                  Icons.chevron_right_rounded,
+                                child: ReiconView(
+                                  Reicons.chevronRight,
                                   size: Ic.medium,
                                   color: c.faint,
                                 ),
@@ -807,7 +808,7 @@ class _SearchSheetState extends State<_SearchSheet> {
               textInputAction: TextInputAction.search,
               decoration: InputDecoration(
                 hintText: context.l10n.filesFindHint,
-                prefixIcon: const Icon(Icons.search_rounded),
+                prefixIcon: const ReiconView(Reicons.search),
               ),
             ),
           ),
@@ -962,7 +963,7 @@ class _FileViewerState extends State<FileViewer> {
     return Builder(
       builder: (button) => IconButton(
         tooltip: saveLabel(context.l10n, to),
-        icon: Icon(saveIcon(to)),
+        icon: ReiconView(saveIcon(to)),
         onPressed: isVideo && video == null
             ? null
             : () => video != null
@@ -977,7 +978,7 @@ class _FileViewerState extends State<FileViewer> {
   Widget _body(PosseColors c) {
     if (_error != null) {
       return EmptyState(
-        icon: Icons.error_outline_rounded,
+        icon: Reicons.error,
         text: _error!,
         error: true,
       );
@@ -1015,7 +1016,7 @@ class _FileViewerState extends State<FileViewer> {
     }
     if (_binary) {
       return EmptyState(
-        icon: Icons.insert_drive_file_rounded,
+        icon: Reicons.file,
         text: context.l10n.filesBinary,
       );
     }
@@ -1112,14 +1113,14 @@ class _ImageFileState extends State<_ImageFile> {
   Widget build(BuildContext context) {
     if (_error != null) {
       return EmptyState(
-        icon: Icons.error_outline_rounded,
+        icon: Reicons.error,
         text: _error!,
         error: true,
       );
     }
     if (_binary) {
       return EmptyState(
-        icon: Icons.insert_drive_file_rounded,
+        icon: Reicons.file,
         text: context.l10n.filesBinary,
       );
     }
@@ -1254,7 +1255,7 @@ class FilesButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return IconButton(
       tooltip: context.l10n.filesChangesAndFiles,
-      icon: const Icon(Icons.folder_rounded),
+      icon: const ReiconView(Reicons.folder),
       onPressed: () {
         WorktreeRow? row;
         for (final r in model.worktrees) {

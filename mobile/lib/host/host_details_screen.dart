@@ -9,6 +9,7 @@ import '../protocol/rpc.dart';
 import '../ui/loading.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
+import '../ui/reicon.dart';
 
 const _linuxLingerCommand = 'loginctl enable-linger \$USER';
 const _autostartWriteTimeout = Duration(seconds: 45);
@@ -653,7 +654,7 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
               onPressed: refreshing ? null : () => unawaited(_refreshAll()),
               icon: refreshing
                   ? const HexSpinner(size: Ic.medium)
-                  : const Icon(Icons.refresh_rounded),
+                  : const ReiconView(Reicons.refresh),
             ),
         ],
       ),
@@ -790,7 +791,7 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
           ),
-          trailing: Icon(Icons.copy_rounded, size: Ic.small, color: c.muted),
+          trailing: ReiconView(Reicons.copy, size: Ic.small, color: c.muted),
           onTap: () => unawaited(_copyText(info.home)),
         ),
       );
@@ -983,7 +984,7 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
           ),
-          trailing: Icon(Icons.copy_rounded, size: Ic.small, color: c.muted),
+          trailing: ReiconView(Reicons.copy, size: Ic.small, color: c.muted),
           onTap: () => unawaited(_copyText(auto.path)),
         ),
       );
@@ -1155,10 +1156,10 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
                   children: [
                     Row(
                       children: [
-                        Icon(
+                        ReiconView(
                           isOpen
-                              ? Icons.expand_more_rounded
-                              : Icons.chevron_right_rounded,
+                              ? Reicons.chevronDown
+                              : Reicons.chevronRight,
                           size: Ic.small,
                           color: c.faint,
                         ),

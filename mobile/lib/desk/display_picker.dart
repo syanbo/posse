@@ -6,6 +6,7 @@ import '../l10n/l10n.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'displays.dart';
+import '../ui/reicon.dart';
 
 /// 选好的画面：整块屏或一个窗口，[id] 是屏的 ID 或窗口的 ID。
 typedef DeskPick = ({bool window, int id});
@@ -65,8 +66,8 @@ Future<DeskPick?> pickDeskView(
         final fitAction = onFitScreen == null
             ? null
             : RowTile(
-                leading: Icon(
-                  Icons.fit_screen_rounded,
+                leading: ReiconView(
+                  Reicons.fitScreen,
                   size: Ic.medium,
                   color: c.muted,
                 ),
@@ -133,8 +134,8 @@ Future<DeskPick?> pickDeskView(
                             for (final d in displays.list)
                               RowTile(
                                 key: Key('desk-display-${d.id}'),
-                                leading: Icon(
-                                  Icons.desktop_windows_rounded,
+                                leading: ReiconView(
+                                  Reicons.computer,
                                   size: Ic.medium,
                                   color: d.id == displays.current
                                       ? c.accent
@@ -146,8 +147,8 @@ Future<DeskPick?> pickDeskView(
                                 subtitle: Text(_resolution(sheet.l10n, d)),
                                 trailing:
                                     watching == null && d.id == displays.current
-                                    ? Icon(
-                                        Icons.check_rounded,
+                                    ? ReiconView(
+                                        Reicons.check,
                                         size: Ic.medium,
                                         color: c.accent,
                                       )
@@ -198,8 +199,8 @@ Future<DeskPick?> pickDeskView(
                                       overflow: TextOverflow.ellipsis,
                                     ),
                                     trailing: w.id == watching?.id
-                                        ? Icon(
-                                            Icons.check_rounded,
+                                        ? ReiconView(
+                                            Reicons.check,
                                             size: Ic.medium,
                                             color: c.accent,
                                           )
@@ -496,8 +497,8 @@ class _StreamChoice extends StatelessWidget {
                   ? Duration.zero
                   : const Duration(milliseconds: 180),
               curve: Curves.easeOutCubic,
-              child: Icon(
-                Icons.expand_more_rounded,
+              child: ReiconView(
+                Reicons.chevronDown,
                 size: Ic.small,
                 color: expanded ? c.accent : c.faint,
               ),
@@ -609,7 +610,7 @@ class _AppIcon extends StatelessWidget {
   Widget build(BuildContext context) {
     final png = window.icon;
     if (png == null) {
-      return Icon(Icons.web_asset_rounded, size: Ic.button, color: color);
+      return ReiconView(Reicons.window, size: Ic.button, color: color);
     }
     return Image.memory(
       png,
@@ -621,7 +622,7 @@ class _AppIcon extends StatelessWidget {
       filterQuality: FilterQuality.medium,
       gaplessPlayback: true,
       errorBuilder: (_, _, _) =>
-          Icon(Icons.web_asset_rounded, size: Ic.button, color: color),
+          ReiconView(Reicons.window, size: Ic.button, color: color),
     );
   }
 }

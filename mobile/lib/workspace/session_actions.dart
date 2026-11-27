@@ -6,6 +6,7 @@ import '../l10n/l10n.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'models.dart';
+import '../ui/reicon.dart';
 
 /// 确认后关闭一个会话或终端，返回是否关掉了。对话记录还在电脑的会话历史里，关掉的只是终端和里面的程序。
 Future<bool> closeSession(
@@ -50,7 +51,7 @@ Future<String?> showSessionMore(
   BuildContext context, {
   required SessionTab tab,
   String? switchLabel,
-  IconData switchIcon = Icons.swap_horiz_rounded,
+  ReiconData switchIcon = Reicons.swapHorizontal,
   bool? desk,
   ValueChanged<bool>? onDesk,
   bool media = false,
@@ -79,15 +80,15 @@ Future<String?> showSessionMore(
               if (switchLabel != null)
                 RowTile(
                   chevron: false,
-                  leading: Icon(switchIcon, size: Ic.button, color: c.accent),
+                  leading: ReiconView(switchIcon, size: Ic.button, color: c.accent),
                   title: Text(switchLabel),
                   onTap: () => Navigator.of(sheet).pop('switch'),
                 ),
               if (media)
                 RowTile(
                   chevron: false,
-                  leading: Icon(
-                    Icons.photo_library_rounded,
+                  leading: ReiconView(
+                    Reicons.photoLibrary,
                     size: Ic.button,
                     color: c.accent,
                   ),
@@ -98,8 +99,8 @@ Future<String?> showSessionMore(
               if (tools)
                 RowTile(
                   chevron: false,
-                  leading: Icon(
-                    Icons.extension_rounded,
+                  leading: ReiconView(
+                    Reicons.extension,
                     size: Ic.button,
                     color: c.accent,
                   ),
@@ -110,8 +111,8 @@ Future<String?> showSessionMore(
               if (antigravityCommands) ...[
                 RowTile(
                   chevron: false,
-                  leading: Icon(
-                    Icons.content_copy_rounded,
+                  leading: ReiconView(
+                    Reicons.copy,
                     size: Ic.button,
                     color: c.accent,
                   ),
@@ -120,8 +121,8 @@ Future<String?> showSessionMore(
                 ),
                 RowTile(
                   chevron: false,
-                  leading: Icon(
-                    Icons.content_copy_rounded,
+                  leading: ReiconView(
+                    Reicons.copy,
                     size: Ic.button,
                     color: c.accent,
                   ),
@@ -140,8 +141,8 @@ Future<String?> showSessionMore(
 
                     return RowTile(
                       chevron: false,
-                      leading: Icon(
-                        Icons.desktop_mac_rounded,
+                      leading: ReiconView(
+                        Reicons.desktop,
                         size: Ic.button,
                         color: c.accent,
                       ),
@@ -154,8 +155,8 @@ Future<String?> showSessionMore(
                 ),
               RowTile(
                 chevron: false,
-                leading: Icon(
-                  Icons.close_rounded,
+                leading: ReiconView(
+                  Reicons.close,
                   size: Ic.button,
                   color: c.danger,
                 ),

@@ -7,6 +7,7 @@ import 'package:posse_quic/posse_quic.dart' as quic;
 
 import '../l10n/l10n.dart';
 import 'theme.dart';
+import '../ui/reicon.dart';
 
 // Mermaid 代码块画成图。排版在编进 App 的 Go 库里（posse_quic 的 renderMermaid，和桌面同一套 Pele）；
 // 图形是不带文字的 SVG，交给 flutter_svg，文字用 App 的字体自己画。Go 那边量不了手机的字体，
@@ -273,8 +274,8 @@ class _MermaidBlockState extends State<MermaidBlock> {
           onTap: () => setState(() => _showSource = !_showSource),
           child: Padding(
             padding: const EdgeInsets.only(left: 12),
-            child: Icon(
-              _showSource ? Icons.visibility_rounded : Icons.code_rounded,
+            child: ReiconView(
+              _showSource ? Reicons.eye : Reicons.code,
               size: Ic.small,
               color: c.muted,
             ),

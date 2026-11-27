@@ -13,6 +13,7 @@ import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import '../workspace/models.dart';
 import 'media.dart' show mediaAgents;
+import '../ui/reicon.dart';
 
 bool hasTools(SessionTab tab) =>
     mediaAgents.contains(tab.agent) && (tab.sessionId?.isNotEmpty ?? false);
@@ -339,7 +340,7 @@ class _ToolsScreenState extends State<ToolsScreen> {
     if (u == null) {
       if (_error != null) {
         return EmptyState(
-          icon: Icons.error_outline_rounded,
+          icon: Reicons.error,
           text: _error!,
           error: true,
         );
@@ -348,7 +349,7 @@ class _ToolsScreenState extends State<ToolsScreen> {
     }
     if (!u.found) {
       return EmptyState(
-        icon: Icons.extension_rounded,
+        icon: Reicons.extension,
         text: context.l10n.chatToolsNoFile,
       );
     }
@@ -360,7 +361,7 @@ class _ToolsScreenState extends State<ToolsScreen> {
         u.web.isEmpty &&
         u.searches == 0) {
       return EmptyState(
-        icon: Icons.extension_rounded,
+        icon: Reicons.extension,
         text: context.l10n.chatToolsNone,
       );
     }
@@ -422,13 +423,13 @@ class ToolsView extends StatelessWidget {
                   children: [
                     for (final s in u.skills)
                       _Chip(
-                        icon: Icons.auto_awesome_rounded,
+                        icon: Reicons.sparkle,
                         color: c.honey,
                         item: s,
                       ),
                     for (final m in u.mcp)
                       _Chip(
-                        icon: Icons.extension_rounded,
+                        icon: Reicons.extension,
                         color: c.sky,
                         item: m,
                       ),
@@ -455,7 +456,7 @@ class ToolsView extends StatelessWidget {
                   children: [
                     for (final tool in u.tools)
                       _Chip(
-                        icon: Icons.extension_rounded,
+                        icon: Reicons.extension,
                         color: c.sky,
                         item: tool,
                       ),
@@ -473,7 +474,7 @@ class ToolsView extends StatelessWidget {
                         for (final it in u.cli)
                           if (it.source == source)
                             _Chip(
-                              icon: Icons.terminal_rounded,
+                              icon: Reicons.terminal,
                               color: c.teal,
                               item: it,
                             ),
@@ -493,7 +494,7 @@ class ToolsView extends StatelessWidget {
                   children: [
                     for (final it in u.web)
                       _Chip(
-                        icon: Icons.language_rounded,
+                        icon: Reicons.globe,
                         color: c.plum,
                         item: it,
                       ),
@@ -541,7 +542,7 @@ void _copy(BuildContext context, String name) {
 class _Chip extends StatelessWidget {
   const _Chip({required this.icon, required this.color, required this.item});
 
-  final IconData icon;
+  final ReiconData icon;
   final Color color;
   final ToolCount item;
 
@@ -559,7 +560,7 @@ class _Chip extends StatelessWidget {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: Ic.inline, color: color),
+              ReiconView(icon, size: Ic.inline, color: color),
               const SizedBox(width: 4),
               ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 200),

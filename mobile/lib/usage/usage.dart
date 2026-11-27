@@ -12,6 +12,7 @@ import '../protocol/rpc.dart';
 import '../ui/loading.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
+import '../ui/reicon.dart';
 
 // 各 agent 的套餐用量（Posse 扩展 posse.usage.v1 的 usage.get）。电脑上的 Posse 只在 agent 运行时
 // 顺带更新读数，手机这边定时取一次就够了。
@@ -721,8 +722,8 @@ class UsageCardView extends StatelessWidget {
                     ),
                   ),
                 ),
-                Icon(
-                  Icons.chevron_right_rounded,
+                ReiconView(
+                  Reicons.chevronRight,
                   size: Ic.medium,
                   color: c.faint,
                 ),
@@ -1057,8 +1058,8 @@ class _UsageSheetState extends State<UsageSheet> {
                   onPressed: _refreshing ? null : _refresh,
                   icon: _refreshing
                       ? HexSpinner(size: Ic.medium, color: c.muted)
-                      : Icon(
-                          Icons.refresh_rounded,
+                      : ReiconView(
+                          Reicons.refresh,
                           size: Ic.medium,
                           color: c.muted,
                         ),

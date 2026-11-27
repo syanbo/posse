@@ -2,9 +2,10 @@ import 'package:flutter/material.dart';
 
 import '../l10n/l10n.dart';
 import '../ui/theme.dart';
+import '../ui/reicon.dart';
 
 /// 一种手势：做什么、怎么做。
-typedef DeskGestureLine = ({IconData icon, String action, String how});
+typedef DeskGestureLine = ({ReiconData icon, String action, String how});
 
 /// 手势提示：第一次进看桌面时盖一层，之后从悬浮球的「手势」再打开。手势和系统的相反。
 class DeskGestureHint extends StatelessWidget {
@@ -19,32 +20,32 @@ class DeskGestureHint extends StatelessWidget {
 
   static List<DeskGestureLine> trackpadLines(AppLocalizations l) => [
     (
-      icon: Icons.near_me_rounded,
+      icon: Reicons.pointer,
       action: l.deskGestureMovePointer,
       how: l.deskGestureSlideOne,
     ),
     (
-      icon: Icons.touch_app_rounded,
+      icon: Reicons.touch,
       action: l.deskGestureClick,
       how: l.deskGestureTapAtPointer,
     ),
     (
-      icon: Icons.ads_click_rounded,
+      icon: Reicons.pointer,
       action: l.deskGestureRightClick,
       how: l.deskGestureTwoFingerTap,
     ),
     (
-      icon: Icons.open_with_rounded,
+      icon: Reicons.openWith,
       action: l.deskGestureDrag,
       how: l.deskGestureThreeFingerDrag,
     ),
     (
-      icon: Icons.swipe_vertical_rounded,
+      icon: Reicons.swipeVertical,
       action: l.deskGestureScroll,
       how: l.deskGestureTwoFingerDrag,
     ),
     (
-      icon: Icons.pinch_rounded,
+      icon: Reicons.pinch,
       action: l.deskGestureZoom,
       how: l.deskGesturePinch,
     ),
@@ -52,32 +53,32 @@ class DeskGestureHint extends StatelessWidget {
 
   static List<DeskGestureLine> lines(AppLocalizations l) => [
     (
-      icon: Icons.touch_app_rounded,
+      icon: Reicons.touch,
       action: l.deskGestureClick,
       how: l.deskGestureTap,
     ),
     (
-      icon: Icons.ads_click_rounded,
+      icon: Reicons.pointer,
       action: l.deskGestureRightClick,
       how: l.deskGestureTwoFingerTap,
     ),
     (
-      icon: Icons.open_with_rounded,
+      icon: Reicons.openWith,
       action: l.deskGestureDrag,
       how: l.deskGestureLongPressDrag,
     ),
     (
-      icon: Icons.pan_tool_rounded,
+      icon: Reicons.hand,
       action: l.deskGesturePan,
       how: l.deskGestureZoomedDrag,
     ),
     (
-      icon: Icons.swipe_vertical_rounded,
+      icon: Reicons.swipeVertical,
       action: l.deskGestureScroll,
       how: l.deskGestureTwoFingerDrag,
     ),
     (
-      icon: Icons.pinch_rounded,
+      icon: Reicons.pinch,
       action: l.deskGestureZoom,
       how: l.deskGesturePinch,
     ),
@@ -177,7 +178,7 @@ class DeskGestureHint extends StatelessWidget {
             child: SizedBox(
               width: 36,
               height: 36,
-              child: Icon(line.icon, size: Ic.medium, color: c.text),
+              child: ReiconView(line.icon, size: Ic.medium, color: c.text),
             ),
           ),
           const SizedBox(width: 12),

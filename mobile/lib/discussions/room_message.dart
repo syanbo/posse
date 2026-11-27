@@ -104,7 +104,7 @@ extension _MessageViews on _DiscussionRoomState {
           const SizedBox(width: 8),
         ],
         if (m['keyAt'] != null) ...[
-          Icon(Icons.star_rounded, size: Ic.inline, color: c.honey),
+          ReiconView(Reicons.star, size: Ic.inline, color: c.honey),
           const SizedBox(width: 4),
         ],
         Text(
@@ -166,7 +166,7 @@ extension _MessageViews on _DiscussionRoomState {
                       attachment(m, a),
                     if (m['hasReport'] == true)
                       fileChip(
-                        Icons.description_rounded,
+                        Reicons.documentText,
                         context.l10n.discReport,
                         '',
                         () => report(m),
@@ -277,7 +277,7 @@ extension _MessageViews on _DiscussionRoomState {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.format_quote_rounded, size: Ic.inline, color: c.faint),
+            ReiconView(Reicons.quote, size: Ic.inline, color: c.faint),
             const SizedBox(width: 4),
             Flexible(
               child: Text(
@@ -304,7 +304,7 @@ extension _MessageViews on _DiscussionRoomState {
         attachment: a,
         onTap: () => download(m, a),
         fallback: fileChip(
-          Icons.image_rounded,
+          Reicons.image,
           discText(a, 'name'),
           formatBytes(discInt(a, 'size')),
           () => download(m, a),
@@ -312,14 +312,14 @@ extension _MessageViews on _DiscussionRoomState {
       );
     }
     return fileChip(
-      Icons.insert_drive_file_rounded,
+      Reicons.file,
       discText(a, 'name'),
       formatBytes(discInt(a, 'size')),
       () => download(m, a),
     );
   }
 
-  Widget fileChip(IconData icon, String name, String size, VoidCallback onTap) {
+  Widget fileChip(ReiconData icon, String name, String size, VoidCallback onTap) {
     final c = PosseColors.of(context);
     return Material(
       color: c.fill,
@@ -332,7 +332,7 @@ extension _MessageViews on _DiscussionRoomState {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: Ic.small, color: c.muted),
+              ReiconView(icon, size: Ic.small, color: c.muted),
               const SizedBox(width: 6),
               ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 180),
@@ -396,10 +396,10 @@ extension _MessageViews on _DiscussionRoomState {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (tool.isNotEmpty) ...[
-            Icon(
+            ReiconView(
               tool.toLowerCase() == 'bash' || tool.toLowerCase() == 'shell'
-                  ? Icons.terminal_rounded
-                  : Icons.code_rounded,
+                  ? Reicons.terminal
+                  : Reicons.code,
               size: Ic.inline,
               color: c.muted,
             ),
@@ -513,18 +513,18 @@ extension _MessageViews on _DiscussionRoomState {
     final detail = discText(ev, 'detail');
     final count = discInt(ev, 'count');
     final failed = ev['failed'] == true;
-    final (IconData icon, Color iconColor) = switch (kind) {
-      'cli' => (Icons.terminal_rounded, c.teal),
-      'mcp' => (Icons.extension_rounded, c.sky),
-      'skill' => (Icons.auto_awesome_rounded, c.accent),
-      'web' => (Icons.language_rounded, c.plum),
-      'search' => (Icons.search_rounded, c.plum),
-      _ => (Icons.code_rounded, c.muted),
+    final (ReiconData icon, Color iconColor) = switch (kind) {
+      'cli' => (Reicons.terminal, c.teal),
+      'mcp' => (Reicons.extension, c.sky),
+      'skill' => (Reicons.sparkle, c.accent),
+      'web' => (Reicons.globe, c.plum),
+      'search' => (Reicons.search, c.plum),
+      _ => (Reicons.code, c.muted),
     };
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(icon, size: Ic.inline, color: failed ? c.danger : iconColor),
+        ReiconView(icon, size: Ic.inline, color: failed ? c.danger : iconColor),
         const SizedBox(width: 6),
         Text(
           name,
@@ -570,19 +570,19 @@ extension _MessageViews on _DiscussionRoomState {
       'starting' ||
       'running' => (HexSpinner(size: Ic.glyph, color: c.accent), c.muted),
       'waiting' || 'held' || 'blocked' => (
-        Icon(Icons.pending_rounded, size: Ic.inline, color: c.honey),
+        ReiconView(Reicons.pending, size: Ic.inline, color: c.honey),
         c.honey,
       ),
       'done' => (
-        Icon(Icons.check_circle_rounded, size: Ic.inline, color: c.sage),
+        ReiconView(Reicons.checkCircle, size: Ic.inline, color: c.sage),
         c.muted,
       ),
       'failed' || 'interrupted' || 'revoked' => (
-        Icon(Icons.error_rounded, size: Ic.inline, color: c.danger),
+        ReiconView(Reicons.error, size: Ic.inline, color: c.danger),
         c.danger,
       ),
       _ => (
-        Icon(Icons.schedule_rounded, size: Ic.inline, color: c.faint),
+        ReiconView(Reicons.clock, size: Ic.inline, color: c.faint),
         c.muted,
       ),
     };
@@ -705,10 +705,10 @@ extension _MessageViews on _DiscussionRoomState {
                             ),
                           ),
                           const SizedBox(width: 2),
-                          Icon(
+                          ReiconView(
                             traceOpen
-                                ? Icons.expand_more_rounded
-                                : Icons.chevron_right_rounded,
+                                ? Reicons.chevronDown
+                                : Reicons.chevronRight,
                             size: Ic.inline,
                             color: c.accent,
                           ),
@@ -754,17 +754,17 @@ extension _MessageViews on _DiscussionRoomState {
           children: [
             if (writable)
               RowTile(
-                leading: Icon(Icons.format_quote_rounded, color: c.muted),
+                leading: ReiconView(Reicons.quote, color: c.muted),
                 title: Text(l.discQuote),
                 chevron: false,
                 onTap: () => Navigator.pop(sheet, 'quote'),
               ),
             if (writable)
               RowTile(
-                leading: Icon(
+                leading: ReiconView(
                   m['keyAt'] == null
-                      ? Icons.star_outline_rounded
-                      : Icons.star_rounded,
+                      ? Reicons.starOutline
+                      : Reicons.star,
                   color: c.honey,
                 ),
                 title: Text(
@@ -774,7 +774,7 @@ extension _MessageViews on _DiscussionRoomState {
                 onTap: () => Navigator.pop(sheet, 'key'),
               ),
             RowTile(
-              leading: Icon(Icons.copy_rounded, color: c.muted),
+              leading: ReiconView(Reicons.copy, color: c.muted),
               title: Text(l.discCopy),
               chevron: false,
               onTap: () => Navigator.pop(sheet, 'copy'),

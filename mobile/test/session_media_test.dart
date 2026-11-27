@@ -9,6 +9,8 @@ import 'package:posse_mobile/chat/media.dart';
 import 'package:posse_mobile/protocol/rpc.dart';
 import 'package:posse_mobile/ui/media_pager.dart';
 import 'package:posse_mobile/workspace/models.dart';
+import 'package:posse_mobile/ui/reicon.dart';
+import 'reicon_finder.dart';
 
 // 1×1 的 PNG
 final _png = base64Decode(
@@ -164,7 +166,7 @@ void main() {
     expect(find.text('粘贴的'), findsOneWidget);
     expect(find.text('rec.mp4'), findsOneWidget);
     expect(
-      find.byIcon(Icons.play_arrow_rounded),
+      find.byReicon(Reicons.play),
       findsOneWidget,
       reason: '视频盖播放标记',
     );
@@ -230,14 +232,14 @@ void main() {
     );
     await tester.pump();
     await tester.pump();
-    expect(find.byIcon(Icons.broken_image_rounded), findsNWidgets(2));
+    expect(find.byReicon(Reicons.brokenImage), findsNWidgets(2));
 
     final live = _MediaRpc();
     model.swap(live);
     await tester.pump();
     await tester.pump();
     expect(live.calls.where((m) => m == 'session.mediaThumb').length, 3);
-    expect(find.byIcon(Icons.broken_image_rounded), findsNothing);
+    expect(find.byReicon(Reicons.brokenImage), findsNothing);
     await tester.pumpWidget(const SizedBox());
   });
 

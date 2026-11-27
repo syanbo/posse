@@ -19,6 +19,7 @@ import 'voice_settings_screen.dart';
 import '../voice/voice_bar.dart';
 import '../voice/voice_config.dart';
 import '../voice/voice_service.dart';
+import '../ui/reicon.dart';
 
 /// 设置：外观、打开会话的方式、终端字号和快捷键、对话里显示什么，以及配对的电脑。改了立即生效并存在手机上。
 class SettingsScreen extends StatelessWidget {
@@ -231,8 +232,8 @@ class SettingsScreen extends StatelessWidget {
                     inset: 50,
                     children: [
                       RowTile(
-                        leading: Icon(
-                          Icons.laptop_mac_rounded,
+                        leading: ReiconView(
+                          Reicons.laptop,
                           size: Ic.button,
                           color: c.accent,
                         ),
@@ -254,8 +255,8 @@ class SettingsScreen extends StatelessWidget {
                       children: [
                         RowTile(
                           key: const Key('settings-tailscale-entry'),
-                          leading: Icon(
-                            Icons.hub_rounded,
+                          leading: ReiconView(
+                            Reicons.hub,
                             size: Ic.button,
                             color: tailscaleStatusColor(
                               c,
@@ -400,8 +401,8 @@ class SettingsScreen extends StatelessWidget {
                       // 首页的更新提示关掉了也能在这里更新
                       if (updates.latest case final release?)
                         RowTile(
-                          leading: Icon(
-                            Icons.system_update_rounded,
+                          leading: ReiconView(
+                            Reicons.systemUpdate,
                             size: Ic.button,
                             color: c.accent,
                           ),
@@ -462,7 +463,7 @@ class _CheckUpdateState extends State<_CheckUpdate> {
     final checking = widget.checker.checking;
     return RowTile(
       chevron: false,
-      leading: Icon(Icons.refresh_rounded, size: Ic.button, color: c.muted),
+      leading: ReiconView(Reicons.refresh, size: Ic.button, color: c.muted),
       title: Text(context.l10n.settingsCheckUpdate),
       trailing: checking
           ? HexSpinner(size: Ic.small, color: c.muted)
@@ -665,8 +666,8 @@ class _VoiceEntryState extends State<_VoiceEntry> {
     final missing = !engine.isNative && _hasKey == false;
     return RowTile(
       key: const Key('settings-voice-entry'),
-      leading: Icon(
-        Icons.mic_rounded,
+      leading: ReiconView(
+        Reicons.mic,
         size: Ic.button,
         color: missing ? c.honey : c.accent,
       ),

@@ -6,6 +6,7 @@ import 'package:posse_mobile/app_state.dart';
 import 'package:posse_mobile/desk/status.dart';
 import 'package:posse_mobile/l10n/l10n.dart';
 import 'package:posse_mobile/workspace/workspace.dart';
+import 'package:posse_mobile/ui/reicon.dart';
 
 String pairCode(String key, String endpoint) {
   final json = jsonEncode({
@@ -178,9 +179,9 @@ void main() {
 
     final zh = lookupAppLocalizations(const Locale('zh'));
     final en = lookupAppLocalizations(const Locale('en'));
-    expect(computerIcon(back.computers[0]), Icons.dns_rounded);
-    expect(computerIcon(back.computers[1]), Icons.dns_rounded);
-    expect(computerIcon(back.computers[2]), Icons.laptop_mac_rounded);
+    expect(computerIcon(back.computers[0]), Reicons.server);
+    expect(computerIcon(back.computers[1]), Reicons.server);
+    expect(computerIcon(back.computers[2]), Reicons.laptop);
     expect(
       computerSubtitle(zh, back.computers[0], '100.64.0.2:6788'),
       'Linux · 100.64.0.2:6788',

@@ -29,6 +29,7 @@ import 'profile.dart';
 import '../voice/voice_bar.dart';
 import '../voice/voice_config.dart';
 import '../voice/voice_controller.dart';
+import '../ui/reicon.dart';
 
 part 'room_composer.dart';
 part 'room_details.dart';
@@ -909,7 +910,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     if (searchBusy) return const Center(child: HexSpinner(size: Ic.hero));
     if (list == null) return const SizedBox.shrink();
     if (list.isEmpty) {
-      return EmptyState(icon: Icons.search_rounded, text: l.discNoHits);
+      return EmptyState(icon: Reicons.search, text: l.discNoHits);
     }
     return ListView(
       padding: const EdgeInsets.only(top: 8),
@@ -963,8 +964,8 @@ class _DiscussionRoomState extends State<DiscussionRoom>
               decoration: InputDecoration(
                 hintText: l.discSearch,
                 isDense: true,
-                prefixIcon: Icon(
-                  Icons.search_rounded,
+                prefixIcon: ReiconView(
+                  Reicons.search,
                   size: Ic.medium,
                   color: c.faint,
                 ),
@@ -988,12 +989,12 @@ class _DiscussionRoomState extends State<DiscussionRoom>
               IconButton(
                 tooltip: l.discSearch,
                 onPressed: () => setState(() => searching = true),
-                icon: const Icon(Icons.search_rounded),
+                icon: const ReiconView(Reicons.search),
               ),
               IconButton(
                 tooltip: l.discDetails,
                 onPressed: details,
-                icon: const Icon(Icons.more_horiz_rounded),
+                icon: const ReiconView(Reicons.more),
               ),
             ],
           );
@@ -1022,7 +1023,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
                         state.loading
                             ? const Center(child: HexSpinner(size: Ic.hero))
                             : EmptyState(
-                                icon: Icons.forum_rounded,
+                                icon: Reicons.forum,
                                 text: activeMembers.isEmpty && writable
                                     ? l.discNoMembers
                                     : l.discNoMessages,
@@ -1080,8 +1081,8 @@ class _DiscussionRoomState extends State<DiscussionRoom>
                             child: IconButton(
                               tooltip: l.discLatest,
                               onPressed: state.moreAfter ? latest : bottom,
-                              icon: Icon(
-                                Icons.arrow_downward_rounded,
+                              icon: ReiconView(
+                                Reicons.arrowDown,
                                 size: Ic.medium,
                                 color: c.muted,
                               ),

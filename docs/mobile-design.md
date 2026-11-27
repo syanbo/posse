@@ -2,9 +2,9 @@
 
 写 `mobile/lib` 界面时遵守的规则。取向、颜色语义、层级和桌面端一致（见 `docs/design.md` 的「取向」「颜色」「层级和分隔线」），这里只写手机端的取值。取值都在 `mobile/lib/ui/theme.dart`，调用处只用名字；`mobile/test/design_rules_test.dart` 拦下写死的字号、字重、行高、圆角、图标尺寸、颜色，以及不在阶梯上的间距和非 Rounded 的图标。
 
-## 字号
+## 字号与字体
 
-界面文字只有四档（tiny、small、body、title），相邻差 2；等宽字和正文用同一套。
+全局正文统一使用内置 `Geist`（`uiFontFamily`，400/500/600/700，中文回退 `PingFang SC`），等宽代码、路径、终端统一使用内置 `GeistMono`（`monoFamily`，私有区图标回退 `Symbols Nerd Font Mono`，中文回退 `PingFang SC`）。界面文字只有四档（tiny、small、body、title），相邻差 2；等宽字和正文用同一套。
 
 | 名字 | 值 | 用途 |
 |---|---|---|
@@ -39,15 +39,15 @@
 
 ## 图标
 
-Material 图标一律用 `_rounded`。和首页项目行、文件树、Git 树并排的图标用 `LineIcon`（桌面端的描边图形：文件夹、打开的文件夹、文件、分支、主工作区、设置齿轮），实心的 Rounded 放在它们旁边轻重不一；新加这类图标先从 `internal/app/icons.go` 搬形状。
+界面通用 UI 图标一律使用 Reicon 描边图标库（`lib/ui/reicon.dart`、`ReiconView` / `Reicons`，来源 https://reicon.dev/docs），禁止混用 Material `Icons.*`（`mobile/test/design_rules_test.dart` 检查）。图标统一归一化为 **24×24 透明外框、18px 图标本体、1.5px 线条粗细**，按下列档位容器尺寸等比缩放。Agent 品牌色块、状态图形与按扩展名区分的彩色文件类型图标（`file_icons_data.dart`）保持独立。
 
 | 名字 | 值 | 用途 |
 |---|---|---|
 | `Ic.glyph` | 12 | 行尾、状态行里的状态图形（蜂巢格、转圈） |
 | `Ic.inline` | 14 | 跟在小字旁 |
 | `Ic.small` | 16 | 跟在正文旁、行尾小按钮、卡片里的紧凑按钮 |
-| `Ic.medium` | 18 | 列表行首、菜单项、输入区里的按钮 |
-| `Ic.button` | 22 | 顶栏和工具栏的图标按钮、两行列表行首的图标 |
+| `Ic.medium` | 20 | 列表行首、菜单项、输入区里的按钮 |
+| `Ic.button` | 24 | 顶栏和工具栏的图标按钮、两行列表行首的图标（1:1 对应 24×24 外框 / 18px 本体 / 1.5px 线宽） |
 | `Ic.large` | 28 | 单独的大图标、列表行首的 agent 色块 |
 | `Ic.hero` | 36 | 整页加载动画、空状态的图标、视频的播放键 |
 

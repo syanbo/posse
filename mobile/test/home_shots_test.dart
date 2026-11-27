@@ -42,31 +42,7 @@ PosseAppModel _model() {
   return model;
 }
 
-/// 主题里顶栏标题和按钮的字没写字族，测试里落到画方块的 FlutterTest 字体（手机上是系统字体）：截图时补上 Roboto，
-/// 由 shot_fonts.dart 换成苹方。
-ThemeData _shotTheme() {
-  final t = posseTheme(Brightness.light);
-  const font = TextStyle(fontFamily: 'Roboto');
-  ButtonStyle? fix(ButtonStyle? s) => s?.copyWith(
-    textStyle: WidgetStatePropertyAll(
-      (s.textStyle?.resolve({}) ?? const TextStyle()).merge(font),
-    ),
-  );
-  return t.copyWith(
-    appBarTheme: t.appBarTheme.copyWith(
-      titleTextStyle: t.appBarTheme.titleTextStyle?.merge(font),
-    ),
-    filledButtonTheme: FilledButtonThemeData(
-      style: fix(t.filledButtonTheme.style),
-    ),
-    textButtonTheme: TextButtonThemeData(style: fix(t.textButtonTheme.style)),
-    outlinedButtonTheme: OutlinedButtonThemeData(
-      style:
-          fix(t.outlinedButtonTheme.style) ??
-          const ButtonStyle(textStyle: WidgetStatePropertyAll(font)),
-    ),
-  );
-}
+ThemeData _shotTheme() => shotTheme(posseTheme(Brightness.light));
 
 const _tab = SessionTab(
   worktreeId: 'p1::w1',

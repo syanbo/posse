@@ -22,6 +22,8 @@ import 'package:posse_mobile/protocol/rpc.dart';
 import 'package:posse_mobile/ui/theme.dart';
 
 import 'shot_fonts.dart';
+import 'package:posse_mobile/ui/reicon.dart';
+import 'reicon_finder.dart';
 
 final zh = lookupAppLocalizations(const Locale('zh'));
 
@@ -296,8 +298,8 @@ void main() {
       tester.getCenter(shortcuts).dx,
       lessThan(tester.getCenter(settings).dx),
     );
-    expect(find.byIcon(Icons.link_off_rounded), findsNothing);
-    expect(find.byIcon(Icons.speed_rounded), findsNothing);
+    expect(find.byReicon(Reicons.linkOff), findsNothing);
+    expect(find.byReicon(Reicons.speed), findsNothing);
     await tester.tap(toggle);
     await tester.pumpAndSettle();
     expect(shortcuts, findsNothing);
@@ -308,15 +310,15 @@ void main() {
     expect(find.byType(DeskKeyBar), findsOneWidget);
     expect(shortcuts, findsNothing);
 
-    Finder keyBarKeyboard(IconData icon) => find.descendant(
+    Finder keyBarKeyboard(ReiconData icon) => find.descendant(
       of: find.byType(DeskKeyBar),
-      matching: find.byIcon(icon),
+      matching: find.byReicon(icon),
     );
     await _expandToolbar(tester);
-    await tester.tap(keyBarKeyboard(Icons.keyboard_rounded));
+    await tester.tap(keyBarKeyboard(Reicons.keyboard));
     await tester.pumpAndSettle();
     expect(keyboard, findsNothing);
-    await tester.tap(keyBarKeyboard(Icons.keyboard_hide_rounded));
+    await tester.tap(keyBarKeyboard(Reicons.keyboardHide));
     await tester.pumpAndSettle();
 
     await _expandToolbar(tester);
@@ -439,23 +441,23 @@ void main() {
       );
     }
 
-    IconData icon() => tester
-        .widget<Icon>(
+    ReiconData icon() => tester
+        .widget<ReiconView>(
           find.descendant(
             of: find.byKey(const Key('desk-toolbar-orientation')),
-            matching: find.byType(Icon),
+            matching: find.byType(ReiconView),
           ),
         )
-        .icon!;
+        .icon;
 
     await pump(false);
     await tester.pump(const Duration(milliseconds: 200));
-    expect(icon(), Icons.stay_current_portrait_rounded);
+    expect(icon(), Reicons.portrait);
     await tester.tap(find.byKey(const Key('desk-toolbar-orientation')));
     expect(turns, 1);
     await pump(true);
     await tester.pump(const Duration(milliseconds: 200));
-    expect(icon(), Icons.stay_current_landscape_rounded);
+    expect(icon(), Reicons.landscape);
   });
 
   testWidgets('a drag after the bar finishes opening uses the opened width', (

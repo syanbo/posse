@@ -9,6 +9,7 @@ import '../ui/widgets.dart';
 import '../voice/voice_bar.dart';
 import '../voice/voice_config.dart';
 import '../voice/voice_service.dart';
+import '../ui/reicon.dart';
 
 /// 设置 › 语音输入：引擎选择、API Key 安全存储、接口/模型配置、识别语言与编程术语提示词。
 /// 接口地址、模型、明文 HTTP 收在「高级设置」里；自定义引擎没有默认地址，地址放在外面当必填项。
@@ -197,7 +198,7 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen> {
   /// 小字状态：图标加一句话，颜色跟语义走。
   Widget _status(
     PosseColors c, {
-    required IconData icon,
+    required ReiconData icon,
     required Color color,
     required String text,
     Key? key,
@@ -205,7 +206,7 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen> {
     key: key,
     mainAxisSize: MainAxisSize.min,
     children: [
-      Icon(icon, size: Ic.inline, color: color),
+      ReiconView(icon, size: Ic.inline, color: color),
       const SizedBox(width: 4),
       Flexible(
         child: Text(
@@ -309,8 +310,8 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen> {
                           title: Text(voiceEngineLabel(l, item)),
                           subtitle: _engineSubtitle(c, l, item, engine),
                           trailing: item == engine
-                              ? Icon(
-                                  Icons.check_rounded,
+                              ? ReiconView(
+                                  Reicons.check,
                                   size: Ic.medium,
                                   color: c.accent,
                                 )
@@ -351,14 +352,14 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen> {
                                     ? _status(
                                         c,
                                         key: const Key('voice-key-state'),
-                                        icon: Icons.check_circle_rounded,
+                                        icon: Reicons.checkCircle,
                                         color: c.sage,
                                         text: l.voiceKeyStateSaved,
                                       )
                                     : _status(
                                         c,
                                         key: const Key('voice-key-state'),
-                                        icon: Icons.error_outline_rounded,
+                                        icon: Reicons.error,
                                         color: c.honey,
                                         text: l.voiceKeyStateMissing,
                                       ),
@@ -416,8 +417,8 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen> {
                                   c,
                                   key: const Key('voice-key-notice'),
                                   icon: _keyNoticeOk
-                                      ? Icons.check_circle_rounded
-                                      : Icons.error_outline_rounded,
+                                      ? Reicons.checkCircle
+                                      : Reicons.error,
                                   color: _keyNoticeOk ? c.sage : c.danger,
                                   text: notice,
                                 ),
@@ -441,10 +442,10 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen> {
                           key: const Key('voice-advanced-toggle'),
                           chevron: false,
                           title: Text(l.voiceAdvancedSection),
-                          trailing: Icon(
+                          trailing: ReiconView(
                             advancedOpen
-                                ? Icons.expand_less_rounded
-                                : Icons.expand_more_rounded,
+                                ? Reicons.chevronUp
+                                : Reicons.chevronDown,
                             size: Ic.medium,
                             color: c.muted,
                           ),

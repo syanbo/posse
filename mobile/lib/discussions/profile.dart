@@ -13,6 +13,7 @@ import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'api.dart';
 import 'models.dart';
+import '../ui/reicon.dart';
 
 /// 头像按内容的 sha 留在内存里：同一个 sha 的图不会变，取到一次就一直用（每张 256 的 JPEG，几十 KB）。
 /// 取不到的（旧电脑、还没同步到、断线）不留，下次再试。
@@ -346,8 +347,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     Section(
                       children: [
                         RowTile(
-                          leading: Icon(
-                            Icons.photo_library_rounded,
+                          leading: ReiconView(
+                            Reicons.photoLibrary,
                             size: Ic.medium,
                             color: c.accent,
                           ),
@@ -357,8 +358,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         ),
                         if (hasAvatar)
                           RowTile(
-                            leading: Icon(
-                              Icons.delete_outline_rounded,
+                            leading: ReiconView(
+                              Reicons.trash,
                               size: Ic.medium,
                               color: c.danger,
                             ),

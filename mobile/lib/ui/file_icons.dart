@@ -1,8 +1,8 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
-import 'line_icons.dart';
 import 'theme.dart';
+import '../ui/reicon.dart';
 
 part 'file_icons_data.dart';
 
@@ -86,8 +86,8 @@ class FileIconView extends StatelessWidget {
     }
     final kind = dir ? dirKindOf(name) : fileKindOf(name);
     if (kind == null) {
-      return LineIconView(
-        open ? LineIcon.folderOpen : LineIcon.folder,
+      return ReiconView(
+        open ? Reicons.folderOpen : Reicons.folder,
         size: size,
         color: muted ? c.muted : c.accent,
       );

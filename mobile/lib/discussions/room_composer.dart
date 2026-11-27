@@ -221,8 +221,8 @@ extension _ComposerViews on _DiscussionRoomState {
                     if (x.member != null &&
                         x.can &&
                         targets.contains(discText(x.member!, 'id')))
-                      Icon(
-                        Icons.check_rounded,
+                      ReiconView(
+                        Reicons.check,
                         size: Ic.inline,
                         color: c.accent,
                       ),
@@ -275,8 +275,8 @@ extension _ComposerViews on _DiscussionRoomState {
               const SizedBox(width: 2),
               GestureDetector(
                 onTap: onRemove,
-                child: Icon(
-                  Icons.close_rounded,
+                child: ReiconView(
+                  Reicons.close,
                   size: Ic.inline,
                   color: c.faint,
                 ),
@@ -463,7 +463,7 @@ extension _ComposerViews on _DiscussionRoomState {
                             crossAxisAlignment: CrossAxisAlignment.end,
                             children: [
                               ComposerIconButton(
-                                icon: Icons.add_rounded,
+                                icon: Reicons.add,
                                 iconSize: Ic.button,
                                 tooltip: l.discAddFile,
                                 onPressed:
@@ -527,7 +527,7 @@ extension _ComposerViews on _DiscussionRoomState {
                               // 手机键盘打 @ 要切一次键盘：这里一下插进去，弹出候选
                               if (!busyVoice && answering.isEmpty && !locked)
                                 ComposerIconButton(
-                                  icon: Icons.alternate_email_rounded,
+                                  icon: Reicons.atSign,
                                   tooltip: l.discAtButton,
                                   onPressed: insertAt,
                                 ),
@@ -544,8 +544,8 @@ extension _ComposerViews on _DiscussionRoomState {
                                   ready: ready,
                                   busy: sending,
                                   icon: locked
-                                      ? Icons.refresh_rounded
-                                      : Icons.arrow_upward_rounded,
+                                      ? Reicons.refresh
+                                      : Reicons.arrowUp,
                                   tooltip: locked ? l.discRetry : l.discSend,
                                   onPressed: send,
                                 ),
@@ -603,13 +603,13 @@ extension _ComposerViews on _DiscussionRoomState {
             child: Section(
               children: [
                 RowTile(
-                  leading: Icon(Icons.photo_rounded, color: c.muted),
+                  leading: ReiconView(Reicons.image, color: c.muted),
                   title: Text(l.discAddPhoto),
                   chevron: false,
                   onTap: () => Navigator.pop(sheet, true),
                 ),
                 RowTile(
-                  leading: Icon(Icons.insert_drive_file_rounded, color: c.muted),
+                  leading: ReiconView(Reicons.file, color: c.muted),
                   title: Text(l.discAddFile),
                   chevron: false,
                   onTap: () => Navigator.pop(sheet, false),

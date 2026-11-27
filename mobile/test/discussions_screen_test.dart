@@ -20,6 +20,8 @@ import 'package:posse_mobile/ui/theme.dart';
 import 'package:posse_mobile/ui/widgets.dart';
 
 import 'shot_fonts.dart';
+import 'package:posse_mobile/ui/reicon.dart';
+import 'reicon_finder.dart';
 
 class DiscRpc implements PhoneRpc {
   final calls = <({String method, DiscJson params})>[];
@@ -722,7 +724,7 @@ void main() {
       await t.tap(
         find.descendant(
           of: quoteChip,
-          matching: find.byIcon(Icons.close_rounded),
+          matching: find.byReicon(Reicons.close),
         ),
       );
       await t.pumpAndSettle();
