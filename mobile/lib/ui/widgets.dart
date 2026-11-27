@@ -466,7 +466,6 @@ Future<bool> showPosseConfirm(
     sheetAnimationStyle: reduceMotionOf(context)
         ? AnimationStyle.noAnimation
         : null,
-    constraints: const BoxConstraints(maxWidth: 480),
     builder: (_) =>
         PosseConfirm(title: title, body: body, confirm: confirm, tone: tone),
   );

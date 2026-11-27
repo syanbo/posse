@@ -361,6 +361,8 @@ ThemeData posseTheme(Brightness brightness) {
       backgroundColor: c.raised,
       surfaceTintColor: Colors.transparent,
       dragHandleColor: c.faint,
+      // Material 3 默认限制 maxWidth: 640，在折叠屏展开内屏或横屏下会居中留黑边；统一撑满可用宽度。
+      constraints: const BoxConstraints(minWidth: double.infinity),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(Rd.sheet)),
       ),

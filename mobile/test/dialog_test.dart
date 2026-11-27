@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:posse_mobile/chat/image_pick.dart';
 import 'package:posse_mobile/l10n/l10n.dart';
+import 'package:posse_mobile/ui/theme.dart';
 import 'package:posse_mobile/ui/widgets.dart';
 
 Widget host(ValueChanged<bool?> onResult, {bool reduceMotion = false}) {
@@ -290,6 +291,50 @@ void main() {
       await tester.tap(find.byKey(const Key('file-ask-files')));
       await tester.pumpAndSettle();
       expect(picked, FileAsk.files);
+    });
+
+    testWidgets('bottom sheets fill full width on wide screens', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(800, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.light),
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Builder(
+            builder: (context) => Column(
+              children: [
+                TextButton(
+                  onPressed: () => showPosseConfirm(
+                    context,
+                    title: '关闭这个会话？',
+                    confirm: '关闭',
+                  ),
+                  child: const Text('confirm'),
+                ),
+                TextButton(
+                  onPressed: () => askFileSource(context),
+                  child: const Text('file'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      for (final trigger in ['confirm', 'file']) {
+        await tester.tap(find.text(trigger));
+        await tester.pumpAndSettle();
+        final rect = tester.getRect(find.byType(BottomSheet));
+        expect(rect.width, closeTo(800.0, 0.5), reason: trigger);
+        await tester.tapAt(const Offset(4, 4));
+        await tester.pumpAndSettle();
+      }
     });
   });
 }
