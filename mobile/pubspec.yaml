@@ -55,6 +55,10 @@ flutter:
   assets:
     - assets/icon.png
     - assets/splash_slogan.png
+  licenses:
+    - assets/licenses/Reicon-LICENSE.txt
+    - assets/fonts/Geist-LICENSE.txt
+    - assets/fonts/SymbolsNerdFont-LICENSE
   # 全局正文用 Geist，等宽用 GeistMono，终端提示符私有区图标用 Symbols Nerd Font Mono（均为 OFL/MIT，许可在同目录）。
   fonts:
     - family: Geist

@@ -5,6 +5,7 @@ import 'package:posse_mobile/l10n/l10n.dart';
 import 'package:posse_mobile/ui/theme.dart';
 import 'package:posse_mobile/ui/widgets.dart';
 import 'package:posse_mobile/ui/reicon.dart';
+import 'package:posse_mobile/update/update.dart';
 import 'reicon_finder.dart';
 
 Widget host(ValueChanged<bool?> onResult, {bool reduceMotion = false}) {
@@ -295,10 +296,10 @@ void main() {
       expect(picked, FileAsk.files);
     });
 
-    testWidgets('bottom sheets fill full width on wide screens', (
+    testWidgets('bottom sheets fill full width on wide screens with safe area', (
       tester,
     ) async {
-      tester.view.physicalSize = const Size(800, 800);
+      tester.view.physicalSize = const Size(800, 600);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
 
@@ -308,6 +309,12 @@ void main() {
           locale: const Locale('zh'),
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+              padding: const EdgeInsets.only(left: 20, right: 84, bottom: 20),
+            ),
+            child: child!,
+          ),
           home: Builder(
             builder: (context) => Column(
               children: [
@@ -323,17 +330,39 @@ void main() {
                   onPressed: () => askFileSource(context),
                   child: const Text('file'),
                 ),
+                TextButton(
+                  onPressed: () => showUpdateSheet(
+                    context,
+                    const AppRelease(
+                      version: '0.1.42',
+                      build: 1230,
+                      size: '20.9 MB',
+                      notes: ['test'],
+                      install: 'https://example.com',
+                    ),
+                  ),
+                  child: const Text('update'),
+                ),
               ],
             ),
           ),
         ),
       );
 
-      for (final trigger in ['confirm', 'file']) {
+      for (final trigger in ['confirm', 'file', 'update']) {
         await tester.tap(find.text(trigger));
         await tester.pumpAndSettle();
-        final rect = tester.getRect(find.byType(BottomSheet));
-        expect(rect.width, closeTo(800.0, 0.5), reason: trigger);
+        // 测 BottomSheet 内层绘制面板底色的 Material，避免外层容器掩盖 maxWidth 限制。
+        final surface = find
+            .descendant(
+              of: find.byType(BottomSheet),
+              matching: find.byType(Material),
+            )
+            .first;
+        final rect = tester.getRect(surface);
+        expect(rect.left, closeTo(20.0, 0.5), reason: '$trigger left');
+        expect(rect.right, closeTo(716.0, 0.5), reason: '$trigger right');
+        expect(rect.bottom, closeTo(600.0, 0.5), reason: '$trigger bottom');
         await tester.tapAt(const Offset(4, 4));
         await tester.pumpAndSettle();
       }

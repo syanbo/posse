@@ -1,0 +1,74 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:posse_mobile/ui/reicon.dart';
+import 'package:posse_mobile/ui/theme.dart';
+
+void main() {
+  testWidgets('ReiconView keeps target size inside min-size prefixIcon slot', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: posseTheme(Brightness.light),
+        home: const Scaffold(
+          body: TextField(
+            decoration: InputDecoration(
+              prefixIcon: ReiconView(Reicons.search, size: Ic.medium),
+            ),
+          ),
+        ),
+      ),
+    );
+    final svgSize = tester.getSize(find.byType(SvgPicture));
+    expect(svgSize, const Size(Ic.medium, Ic.medium));
+  });
+
+  testWidgets('ReiconView preserves IconTheme opacity, disabled color, and IconButton hit area', (
+    tester,
+  ) async {
+    var tapped = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: posseTheme(Brightness.light),
+        home: Scaffold(
+          body: Column(
+            children: [
+              const IconTheme(
+                data: IconThemeData(color: Color(0xFF102030), opacity: 0.25),
+                child: ReiconView(Reicons.info, size: Ic.small),
+              ),
+              FilledButton.icon(
+                onPressed: null,
+                icon: const ReiconView(Reicons.add),
+                label: const Text('disabled'),
+              ),
+              IconButton(
+                key: const Key('reicon-btn'),
+                onPressed: () => tapped++,
+                icon: const ReiconView(Reicons.settings),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    final svgs = tester.widgetList<SvgPicture>(find.byType(SvgPicture)).toList();
+    // 第一个继承 IconTheme.opacity = 0.25
+    expect(
+      (svgs[0].bytesLoader as SvgStringLoader).theme?.currentColor.a,
+      closeTo(0.25, 0.01),
+    );
+    // 第二个继承禁用 FilledButton 的 disabledForegroundColor (c.faint)
+    expect(
+      (svgs[1].bytesLoader as SvgStringLoader).theme?.currentColor,
+      PosseColors.light.faint,
+    );
+
+    // 点击 IconButton 外缘（不在 SVG 内部）仍应命中按钮热区
+    final btnRect = tester.getRect(find.byKey(const Key('reicon-btn')));
+    await tester.tapAt(btnRect.topLeft + const Offset(2, 2));
+    expect(tapped, 1);
+  });
+}

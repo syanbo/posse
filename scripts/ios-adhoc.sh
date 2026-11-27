@@ -20,12 +20,18 @@ wrangler() { npx --yes wrangler@4 "$@"; }
 changelog=mobile/CHANGELOG.md
 # 要求 iOS 27.1+ SDK：旧 SDK 打出的包在 iPhone Duo 展开内屏时会落入兼容窗口
 min_ios_sdk=27.1
-sdk_ge() { # sdk_ge <当前版本> <最低版本>
+sdk_ge() { # sdk_ge <当前版本> <最低版本>：先验严格数字格式，再按段逐位比较
 	awk -v a="$1" -v b="$2" 'BEGIN {
-		split(a, pa, "."); split(b, pb, ".")
-		ma = pa[1] + 0; na = pa[2] + 0
-		mb = pb[1] + 0; nb = pb[2] + 0
-		exit !(ma > mb || (ma == mb && na >= nb))
+		if (a !~ /^[0-9]+(\.[0-9]+)*$/ || b !~ /^[0-9]+(\.[0-9]+)*$/) exit 1
+		na = split(a, pa, "."); nb = split(b, pb, ".")
+		n = na > nb ? na : nb
+		for (i = 1; i <= n; i++) {
+			va = (i <= na ? pa[i] + 0 : 0)
+			vb = (i <= nb ? pb[i] + 0 : 0)
+			if (va > vb) exit 0
+			if (va < vb) exit 1
+		}
+		exit 0
 	}'
 }
 ios_sdk_of() {
@@ -36,9 +42,17 @@ ios_sdk_of() {
 	fi
 }
 if [ -n "${DEVELOPER_DIR:-}" ]; then
+	if [ ! -d "$DEVELOPER_DIR" ]; then
+		echo "DEVELOPER_DIR=${DEVELOPER_DIR} 路径不存在" >&2
+		exit 1
+	fi
 	ios_sdk=$(ios_sdk_of "$DEVELOPER_DIR")
-	if [ -z "$ios_sdk" ] || ! sdk_ge "$ios_sdk" "$min_ios_sdk"; then
-		echo "DEVELOPER_DIR=${DEVELOPER_DIR} 的 iOS SDK 为 ${ios_sdk:-未知}，低于 ${min_ios_sdk}（iPhone Duo 会退回兼容模式）" >&2
+	if [ -z "$ios_sdk" ]; then
+		echo "DEVELOPER_DIR=${DEVELOPER_DIR} 无法探测 iphoneos SDK（路径无效或缺少 iOS SDK）" >&2
+		exit 1
+	fi
+	if ! sdk_ge "$ios_sdk" "$min_ios_sdk"; then
+		echo "DEVELOPER_DIR=${DEVELOPER_DIR} 的 iOS SDK 为 ${ios_sdk}，低于 ${min_ios_sdk}（iPhone Duo 会退回兼容模式）" >&2
 		exit 1
 	fi
 else
@@ -128,9 +142,34 @@ mkdir -p "$out"
 	--dart-define=POSSE_VERSION="$version" --dart-define=POSSE_BUILD="$build")
 ipa=$(ls mobile/build/ios/ipa/*.ipa)
 cp "$ipa" "$out/Posse.ipa"
-built_sdk=$(unzip -p "$out/Posse.ipa" Payload/Runner.app/Info.plist | plutil -extract DTPlatformVersion raw - 2>/dev/null || true)
-if [ -z "$built_sdk" ] || ! sdk_ge "$built_sdk" "$min_ios_sdk"; then
-	echo "打出的 Posse.ipa 使用的 iOS SDK 为 ${built_sdk:-未知}，低于 ${min_ios_sdk}，中止上传" >&2
+# 分步解包核对 Info.plist（DTSDKName + DTPlatformVersion）与 Runner Mach-O LC_BUILD_VERSION，
+# 防止平台版本与实际构建 SDK 分歧时把旧 SDK 包传上线。
+verify_dir=$(mktemp -d)
+if ! unzip -q "$out/Posse.ipa" Payload/Runner.app/Info.plist Payload/Runner.app/Runner -d "$verify_dir"; then
+	rm -rf "$verify_dir"
+	echo "无法从 Posse.ipa 提取 Info.plist 或 Runner 二进制，中止上传" >&2
+	exit 1
+fi
+built_sdk_name=$(plutil -extract DTSDKName raw "$verify_dir/Payload/Runner.app/Info.plist" 2>/dev/null || true)
+built_sdk_ver=$(printf '%s' "$built_sdk_name" | sed -n 's/^iphoneos\([0-9][0-9.]*\)$/\1/p')
+built_platform_ver=$(plutil -extract DTPlatformVersion raw "$verify_dir/Payload/Runner.app/Info.plist" 2>/dev/null || true)
+macho_build=$(xcrun vtool -show-build "$verify_dir/Payload/Runner.app/Runner" 2>/dev/null || true)
+macho_ios_sdk=$(printf '%s\n' "$macho_build" | awk '
+	$1 == "cmd" && $2 == "LC_BUILD_VERSION" { in_bv = 1; plat = ""; next }
+	in_bv && $1 == "platform" { plat = $2; next }
+	in_bv && $1 == "sdk" && plat == "IOS" { print $2; exit }
+')
+rm -rf "$verify_dir"
+if [ -z "$built_sdk_ver" ] || ! sdk_ge "$built_sdk_ver" "$min_ios_sdk"; then
+	echo "打出的 Posse.ipa DTSDKName 为 ${built_sdk_name:-未知}，低于 iphoneos${min_ios_sdk}，中止上传" >&2
+	exit 1
+fi
+if [ -z "$built_platform_ver" ] || ! sdk_ge "$built_platform_ver" "$min_ios_sdk"; then
+	echo "打出的 Posse.ipa DTPlatformVersion 为 ${built_platform_ver:-未知}，低于 ${min_ios_sdk}，中止上传" >&2
+	exit 1
+fi
+if [ -z "$macho_ios_sdk" ] || ! sdk_ge "$macho_ios_sdk" "$min_ios_sdk"; then
+	echo "打出的 Runner Mach-O LC_BUILD_VERSION (IOS) sdk 为 ${macho_ios_sdk:-未知}，低于 ${min_ios_sdk}，中止上传" >&2
 	exit 1
 fi
 sips -z 57 57 mobile/assets/icon.png --out "$out/icon-57.png" >/dev/null

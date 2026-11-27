@@ -1,6 +1,6 @@
 # Posse 手机端设计规范
 
-写 `mobile/lib` 界面时遵守的规则。取向、颜色语义、层级和桌面端一致（见 `docs/design.md` 的「取向」「颜色」「层级和分隔线」），这里只写手机端的取值。取值都在 `mobile/lib/ui/theme.dart`，调用处只用名字；`mobile/test/design_rules_test.dart` 拦下写死的字号、字重、行高、圆角、图标尺寸、颜色，以及不在阶梯上的间距和非 Rounded 的图标。
+写 `mobile/lib` 界面时遵守的规则。取向、颜色语义、层级和桌面端一致（见 `docs/design.md` 的「取向」「颜色」「层级和分隔线」），这里只写手机端的取值。取值都在 `mobile/lib/ui/theme.dart`，调用处只用名字；`mobile/test/design_rules_test.dart` 拦下写死的字号、字重、行高、圆角、图标尺寸、颜色，以及不在阶梯上的间距和混用的 Material 图标。
 
 ## 字号与字体
 
@@ -39,7 +39,7 @@
 
 ## 图标
 
-界面通用 UI 图标一律使用 Reicon 描边图标库（`lib/ui/reicon.dart`、`ReiconView` / `Reicons`，来源 https://reicon.dev/docs），禁止混用 Material `Icons.*`（`mobile/test/design_rules_test.dart` 检查）。图标统一归一化为 **24×24 透明外框、18px 图标本体、1.5px 线条粗细**，按下列档位容器尺寸等比缩放。Agent 品牌色块、状态图形与按扩展名区分的彩色文件类型图标（`file_icons_data.dart`）保持独立。
+界面通用 UI 图标一律使用 Reicon 描边图标库（`lib/ui/reicon.dart`、`ReiconView` / `Reicons`，来源 https://reicon.dev/docs），业务代码禁止直接混用 Material `Icons.*`（`mobile/test/design_rules_test.dart` 检查）。图标统一归一化为 **24×24 透明外框、18px 光学基准网格、1.5px 线条粗细**（`+`、`×`、箭头等简单符号沿用 Reicon 原画光学比例居中，不强行撑满 18px），按下列档位容器尺寸等比缩放。Agent 品牌色块、状态图形、按扩展名区分的彩色文件类型图标（`file_icons_data.dart`），以及 Flutter 框架控件自带的平台默认图标（如 `AppBar` 自动返回键、`DropdownButtonFormField` 下拉箭头）保持独立。
 
 | 名字 | 值 | 用途 |
 |---|---|---|

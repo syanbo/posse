@@ -33,7 +33,11 @@ class ReiconView extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = IconTheme.of(context);
     final dim = size ?? theme.size ?? Ic.button;
-    final tint = color ?? theme.color ?? PosseColors.of(context).text;
+    var tint = color ?? theme.color ?? PosseColors.of(context).text;
+    final opacity = theme.opacity;
+    if (opacity != null && opacity != 1.0) {
+      tint = tint.withValues(alpha: tint.a * opacity);
+    }
     // 外层 Center(widthFactor: 1, heightFactor: 1) 让 ReiconView 在 TextField.prefixIcon 等
     // 带 minWidth/minHeight 的槽位里居中保形，不被父约束强行拉大。
     return Center(
