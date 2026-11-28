@@ -29,9 +29,10 @@ type Launcher struct {
 	Home string
 }
 
-// Launch 是一次 agent 启动：在交互式登录 shell 里运行的 argv，以及预先确定的会话 ID。
+// Launch 是一次 agent 启动：在交互式登录 shell 里运行的 argv、原始命令串，以及预先确定的会话 ID。
 type Launch struct {
 	Argv      []string
+	Command   string
 	SessionID string
 }
 
@@ -292,7 +293,8 @@ func (l Launcher) Launch(name string, m Model, prompt string) (Launch, error) {
 		}
 		parts = append(parts, Quote(prompt))
 	}
-	return Launch{Argv: ShellArgv(strings.Join(parts, " ")), SessionID: sessionID}, nil
+	cmd := strings.Join(parts, " ")
+	return Launch{Argv: ShellArgv(cmd), Command: cmd, SessionID: sessionID}, nil
 }
 
 // Resume 生成继续某个历史会话的启动命令，hooks 的注入方式与 Launch 相同。
@@ -351,7 +353,7 @@ func (l Launcher) Resume(name, sessionID, dir string) (Launch, error) {
 	if dir != "" {
 		cmd = "cd " + Quote(dir) + " && " + cmd
 	}
-	return Launch{Argv: ShellArgv(cmd), SessionID: sessionID}, nil
+	return Launch{Argv: ShellArgv(cmd), Command: cmd, SessionID: sessionID}, nil
 }
 
 func (l Launcher) hookCommand(agentName, event string) string {
@@ -547,6 +549,13 @@ func codexHookHash(eventKey, matcher, command string, timeout int) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
+// ShellFallback 返回 agent 正常退出后换回用户交互式登录 shell 的 POSIX sh 片段。
+func ShellFallback() string {
+	sh := UserShell()
+	back := "exec " + Quote(sh) + " -l"
+	return `if [ -n "$POSSE_ZDOTDIR" ]; then ZDOTDIR=$POSSE_ZDOTDIR ` + back + `; else ` + back + `; fi`
+}
+
 // ShellArgv 在交互式登录 shell 里执行 cmd（加载用户的 rc，如 nvm），结束后换成新的交互式 shell。
 // cmd 和后面接的脚本是 POSIX sh 的写法：fish、csh 这类 shell 读不懂，交给 /bin/sh 跑（见 shellFamily）。
 func ShellArgv(cmd string) []string {
@@ -556,8 +565,7 @@ func ShellArgv(cmd string) []string {
 	}
 	// agent 退出后换回的 shell 也走 posse 的 zsh 集成（POSSE_ZDOTDIR 只在 zsh 终端里有），
 	// 在里面手动再敲 claude 照样带 hooks
-	back := "exec " + Quote(sh) + " -l"
-	return shellScriptArgv(sh, cmd+`; if [ -n "$POSSE_ZDOTDIR" ]; then ZDOTDIR=$POSSE_ZDOTDIR `+back+"; else "+back+"; fi")
+	return shellScriptArgv(sh, cmd+"; "+ShellFallback())
 }
 
 // ShellCommand 在交互式登录 shell 里执行 cmd（加载用户的 rc）后退出，退出码就是 cmd 的。cmd 是 POSIX sh 的写法。

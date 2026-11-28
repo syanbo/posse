@@ -821,6 +821,11 @@ func (d *Daemon) taskClose(ctx context.Context, raw json.RawMessage) (any, error
 	if err := authorizeCoordinator(t, p.Caller); err != nil {
 		return nil, err
 	}
+	_, finish, err := d.beginWorkspaceOperation(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer finish()
 	// 先改状态，worker 终端退出时就不会再当作意外退出通知派发方。讨论任务的轮次一起记成停止、解开成员绑定，
 	// 下一轮重新启动 worker
 	if t.DiscussionID != "" {
@@ -836,7 +841,7 @@ func (d *Daemon) taskClose(ctx context.Context, raw json.RawMessage) (any, error
 			return nil, err
 		}
 	}
-	d.closeTerminal(t.Worker, 2*time.Second)
+	d.destroyTerminal(t.Worker, 2*time.Second)
 	d.taskNotify()
 	t, _ = d.store.Task(t.ID)
 	return d.taskInfo(t, nil, nil), nil

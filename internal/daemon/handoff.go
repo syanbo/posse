@@ -62,6 +62,9 @@ type handoffTerm struct {
 	AgentTitle         string `json:"agentTitle,omitempty"`
 	ExitedSessionTitle string `json:"exitedSessionTitle,omitempty"`
 	ExitedTitle        string `json:"exitedTitle,omitempty"`
+	Pinned             bool   `json:"pinned,omitempty"`
+	RunGen             int64  `json:"runGen,omitempty"`
+	ResumeToken        string `json:"resumeToken,omitempty"`
 }
 
 // handoffBatch 之后依次跟着监听描述符和每个没结束的终端的 PTY 描述符。
@@ -88,8 +91,9 @@ type handoffState struct {
 }
 
 type pendingExit struct {
-	id   string
-	code int
+	id     string
+	runGen int64
+	code   int
 }
 
 func (h *handoffState) active() bool {
@@ -116,14 +120,14 @@ func (h *handoffState) export(id string) {
 // deferExit 在 PTY 已经交出去的终端退出时记下，返回 true 表示调用方不用处理：
 // 交接成功由新进程盯着（它收不到退出码时记 -1），失败时恢复后补上。
 // 还没交出去的终端照常处理，交过去的是已结束的记录，新进程不再处理它的退出。
-func (h *handoffState) deferExit(id string, code int) bool {
+func (h *handoffState) deferExit(id string, runGen int64, code int) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if !h.exported[id] {
 		return false
 	}
 	if h.on {
-		h.exits = append(h.exits, pendingExit{id, code})
+		h.exits = append(h.exits, pendingExit{id: id, runGen: runGen, code: code})
 	}
 	return true
 }
@@ -257,7 +261,7 @@ func (d *Daemon) daemonHandoff(ctx context.Context, raw json.RawMessage, stop co
 	if err != nil {
 		log.Printf("handoff failed: %v", err)
 		for _, e := range exits {
-			d.onExit(e.id, e.code)
+			d.onExitGen(e.id, e.runGen, e.code)
 		}
 		// 交接期间暂停的讨论派发、协作恢复
 		d.collabPause(true)
@@ -401,7 +405,7 @@ func pauseForHandoff(s *session) (handoffTerm, *os.File, error) {
 		Term: rec, Agent: s.agent, Hooked: s.hooked, HookedPg: s.agentPg, Fg: s.fg, Unread: s.unread,
 		Runtime: s.runtime, DiscussionTurn: s.discussionTurn, CursorDone: s.cursorDone, ZCodeStart: s.zcodeStart,
 		TitleState: true, GrokName: s.grokName, AgentTitle: s.agentTitle,
-		ExitedSessionTitle: s.exitedSessionTitle, ExitedTitle: s.exitedTitle,
+		ExitedSessionTitle: s.exitedSessionTitle, ExitedTitle: s.exitedTitle, Pinned: s.pinned, RunGen: s.runGen, ResumeToken: s.resumeToken,
 	}
 	s.mu.Unlock()
 	return ht, f, nil
@@ -502,12 +506,24 @@ func (in *incoming) close() {
 // adopt 按交接记录重建所有终端。
 func (d *Daemon) adopt(in *incoming) error {
 	for i, ht := range in.batch.Terms {
-		t, err := d.terminalHost().Adopt(host.StartOptions{Scrollback: d.cfg.Scrollback, OnTitle: d.onTitle, OnExit: d.onExit, OnProgramStatus: d.onProgramStatus}, ht.Term, in.ptys[i])
+		// 先读共享数据库拿到最新固定状态、原始目录与运行代次（数据库为准，读取失败时再回退交接快照）。
+		r, rerr := d.store.TerminalResume(ht.Term.ID)
+		runGen := ht.RunGen
+		pinned := ht.Pinned
+		if rerr == nil {
+			runGen = r.RunGen
+			pinned = r.Pinned
+		}
+		t, err := d.terminalHost().Adopt(host.StartOptions{Scrollback: d.cfg.Scrollback, OnTitle: d.onTitle, OnExit: func(tid string, code int) { d.onExitGen(tid, runGen, code) }, OnProgramStatus: d.onProgramStatus}, ht.Term, in.ptys[i])
 		if err != nil {
 			return fmt.Errorf("terminal %s: %w", ht.Term.ID, err)
 		}
 		in.ptys[i] = nil
 		info := t.Info()
+		origDir := info.Dir
+		if rerr == nil && r.Dir != "" {
+			origDir = r.Dir
+		}
 		agentTitle := ht.AgentTitle
 		grokName := ht.GrokName
 		if !ht.TitleState {
@@ -527,12 +543,16 @@ func (d *Daemon) adopt(in *incoming) error {
 		if cursorDone.TaskID != "" {
 			cursorDone.gen = agentGen
 		}
-		s := &session{Terminal: t, ID: info.ID, WorkspaceID: info.WorkspaceID, Dir: info.Dir, Command: info.Command, CreatedAt: info.CreatedAt,
-			agent: ht.Agent, agentGen: agentGen, hooked: ht.Hooked, agentPg: ht.HookedPg, fg: ht.Fg, unread: ht.Unread, runtime: ht.Runtime, discussionTurn: ht.DiscussionTurn,
+		resumeToken := ht.ResumeToken
+		if resumeToken == "" && rerr == nil && r.RunGen == runGen {
+			resumeToken = r.ResumeToken
+		}
+		s := &session{Terminal: t, ID: info.ID, WorkspaceID: info.WorkspaceID, Dir: info.Dir, origDir: origDir, Command: info.Command, CreatedAt: info.CreatedAt, runGen: runGen, resumeToken: resumeToken,
+			agent: ht.Agent, agentGen: agentGen, hooked: ht.Hooked, agentPg: ht.HookedPg, fg: ht.Fg, pinned: pinned, unread: ht.Unread, runtime: ht.Runtime, discussionTurn: ht.DiscussionTurn,
 			cursorDone: cursorDone, zcodeStart: ht.ZCodeStart, zcodeNudge: ht.Agent == "zcode",
 			grokName: grokName, agentTitle: agentTitle, exitedSessionTitle: ht.ExitedSessionTitle, exitedTitle: ht.ExitedTitle}
 		// 标签名和恢复信息不在交接记录里：两边共用一个数据库
-		if r, err := d.store.TerminalResume(s.ID); err == nil {
+		if rerr == nil {
 			fb := lostFallback(r)
 			s.name = r.Title
 			s.saved = resumeRec{agent: r.Agent, sid: r.SessionID, cwd: r.Cwd, label: fb, sessionTitle: r.SessionTitle}
@@ -604,13 +624,35 @@ func (d *Daemon) recordEndedAdopted(terms []handoffTerm) {
 		if !ht.Term.Ended {
 			continue
 		}
-		changed, err := d.store.ExitTerminalIfRunning(ht.Term.ID)
+		runGen := ht.RunGen
+		pinned := ht.Pinned
+		origDir := ht.Term.Dir
+		agentName := ht.Agent
+		if r, err := d.store.TerminalResume(ht.Term.ID); err == nil {
+			runGen = r.RunGen
+			pinned = r.Pinned
+			if r.Dir != "" {
+				origDir = r.Dir
+			}
+			if agentName == "" {
+				agentName = r.Agent
+			}
+		}
+		if pinned && agentName != "" {
+			if ok, err := d.store.ParkRunningTerminal(ht.Term.ID, runGen); err != nil {
+				log.Printf("after handoff: terminal %s: park ended: %v", ht.Term.ID, err)
+			} else if ok {
+				d.markParkedChanged()
+			}
+			continue
+		}
+		changed, err := d.store.ExitTerminalIfRunningGen(ht.Term.ID, runGen)
 		if err != nil {
 			log.Printf("after handoff: terminal %s: record exit: %v", ht.Term.ID, err)
 			continue
 		}
-		if changed {
-			d.dropChatFolder(ht.Term.ID, ht.Term.Dir)
+		if changed && !pinned {
+			d.dropChatFolder(ht.Term.ID, origDir)
 		}
 	}
 }

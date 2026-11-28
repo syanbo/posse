@@ -114,6 +114,9 @@ func buildMobileHostMeta(goos, goarch, edition string, managed bool, version, co
 	if slices.Contains(features, "models.v1") {
 		caps = append(caps, "models")
 	}
+	if slices.Contains(features, "terminal.pin.v1") {
+		caps = append(caps, "pin")
+	}
 	if slices.Contains(features, "autostart.v1") {
 		caps = append(caps, "autostart")
 	}
@@ -220,11 +223,13 @@ func (h mobileHost) State() mobile.State {
 				mw.Shown = head
 			}
 		}
+		seen := make(map[string]bool, len(byWS[w.ID]))
 		for _, s := range byWS[w.ID] {
 			// 手机上只显示还在运行的终端：退出的终端没有输出可看，订阅会立刻结束
 			if !s.Running() {
 				continue
 			}
+			seen[s.ID] = true
 			v := s.snapshotView()
 			a := v.state
 			title := mobileTerminalTitle(v, workerTitles[s.ID])
@@ -235,12 +240,20 @@ func (h mobileHost) State() mobile.State {
 				Running: true, CreatedAt: s.CreatedAt, LastOutput: s.LastOutput(),
 				Tasks:  coordinating[s.ID] && (d.waitingTasks(s.ID) || a.Status == agent.StatusIdle),
 				Unread: a.Status == agent.StatusIdle && v.agent != "" && v.unread,
+				Pinned: v.pinned,
 			})
 		}
-		// 还没恢复的终端也列出来，手机点开时才拉起（mobileHost.Restore）；优先级与运行/退出路径保持一致。
+		// 还没恢复或已固定休眠的终端也列出来，按 ID 去重；lost 点开时拉起，parked 须经 terminal.resume 显式唤醒。
 		for _, t := range lost[w.ID] {
+			if seen[t.ID] {
+				continue
+			}
+			seen[t.ID] = true
 			title := cmp.Or(t.Title, t.SessionTitle, workerTitles[t.ID], lostFallback(t), t.Agent, "shell")
-			mw.Terminals = append(mw.Terminals, mobile.Terminal{ID: t.ID, Title: title, Agent: t.Agent, CreatedAt: t.CreatedAt, Lost: true})
+			mw.Terminals = append(mw.Terminals, mobile.Terminal{
+				ID: t.ID, Title: title, Agent: t.Agent, SessionID: t.SessionID, CreatedAt: t.CreatedAt,
+				Lost: t.State == "lost", Pinned: t.Pinned, Parked: t.State == "parked",
+			})
 		}
 		if len(lost[w.ID]) > 0 {
 			slices.SortStableFunc(mw.Terminals, func(a, b mobile.Terminal) int { return a.CreatedAt.Compare(b.CreatedAt) })
@@ -363,10 +376,23 @@ func (h mobileHost) AgentModels(ctx context.Context, agentName string, refresh b
 }
 
 func (h mobileHost) CloseTerminal(id string) error {
-	if !h.d.closeTerminal(id, 2*time.Second) {
-		return rpc.Errorf(rpc.CodeNotFound, "terminal %s not found", id)
-	}
-	return nil
+	_, err := h.d.closeTerminalRPC(context.Background(), id, 2*time.Second, false)
+	return err
+}
+
+func (h mobileHost) ParkTerminal(id string) error {
+	_, err := h.d.closeTerminalRPC(context.Background(), id, 2*time.Second, true)
+	return err
+}
+
+func (h mobileHost) ResumeTerminal(id string) error {
+	_, err := h.d.resumeParkedTerminal(context.Background(), id, 0, 0)
+	return err
+}
+
+func (h mobileHost) PinTerminal(id string, pinned, ifNotParked bool) error {
+	_, err := h.d.pinTerminal(context.Background(), id, pinned, ifNotParked)
+	return err
 }
 
 func (h mobileHost) Agents() []string {

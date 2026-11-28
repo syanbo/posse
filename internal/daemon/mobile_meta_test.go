@@ -16,7 +16,7 @@ func TestBuildMobileHostMetaAndDeskSupport(t *testing.T) {
 	if fullMac.Platform != "darwin" || fullMac.Edition != "full" || fullMac.Managed {
 		t.Fatalf("unexpected fullMac meta: %+v", fullMac)
 	}
-	if !reflect.DeepEqual(fullMac.Capabilities, []string{"desk", "memory", "models", "autostart"}) {
+	if !reflect.DeepEqual(fullMac.Capabilities, []string{"desk", "memory", "models", "pin", "autostart"}) {
 		t.Fatalf("fullMac caps = %v", fullMac.Capabilities)
 	}
 	if !deskHostSupported("darwin", "full") {
@@ -24,7 +24,7 @@ func TestBuildMobileHostMetaAndDeskSupport(t *testing.T) {
 	}
 
 	headlessMac := buildMobileHostMeta("darwin", "arm64", "headless", true, "0.1.54", "690628d")
-	if !headlessMac.Managed || !reflect.DeepEqual(headlessMac.Capabilities, []string{"memory", "models", "autostart", "autostartWrite"}) {
+	if !headlessMac.Managed || !reflect.DeepEqual(headlessMac.Capabilities, []string{"memory", "models", "pin", "autostart", "autostartWrite"}) {
 		t.Fatalf("headlessMac meta = %+v", headlessMac)
 	}
 	if deskHostSupported("darwin", "headless") {
@@ -32,7 +32,7 @@ func TestBuildMobileHostMetaAndDeskSupport(t *testing.T) {
 	}
 
 	headlessLinux := buildMobileHostMeta("linux", "amd64", "headless", true, "0.1.54", "690628d")
-	if !headlessLinux.Managed || !reflect.DeepEqual(headlessLinux.Capabilities, []string{"memory", "models", "autostart", "autostartWrite"}) {
+	if !headlessLinux.Managed || !reflect.DeepEqual(headlessLinux.Capabilities, []string{"memory", "models", "pin", "autostart", "autostartWrite"}) {
 		t.Fatalf("headlessLinux meta = %+v", headlessLinux)
 	}
 	if deskHostSupported("linux", "headless") || deskHostSupported("linux", "full") {
@@ -40,7 +40,7 @@ func TestBuildMobileHostMetaAndDeskSupport(t *testing.T) {
 	}
 
 	unmanagedLinux := buildMobileHostMeta("linux", "amd64", "headless", false, "0.1.54", "690628d")
-	if unmanagedLinux.Managed || !reflect.DeepEqual(unmanagedLinux.Capabilities, []string{"memory", "models", "autostart"}) {
+	if unmanagedLinux.Managed || !reflect.DeepEqual(unmanagedLinux.Capabilities, []string{"memory", "models", "pin", "autostart"}) {
 		t.Fatalf("unmanagedLinux meta = %+v", unmanagedLinux)
 	}
 }

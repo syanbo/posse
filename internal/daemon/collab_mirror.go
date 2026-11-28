@@ -4,6 +4,7 @@ package daemon
 // 本机先记下授权意图，房主的结果经同步回到本机缓存。
 
 import (
+	"context"
 	"time"
 
 	"posse/internal/collaboration"
@@ -185,7 +186,16 @@ func (d *Daemon) mirrorRetry(disc store.Discussion, x store.Execution, abandon b
 }
 
 // mirrorMemberUpdate 改自己 Agent 的配置：公开的部分交给房主，执行工作区只改本机。
-func (d *Daemon) mirrorMemberUpdate(disc store.Discussion, old, nm store.Member, applyNow bool) (any, error) {
+func (d *Daemon) mirrorMemberUpdate(ctx context.Context, disc store.Discussion, old, nm store.Member, applyNow bool) (any, error) {
+	if applyNow {
+		var finish func()
+		var err error
+		ctx, finish, err = d.beginWorkspaceOperation(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer finish()
+	}
 	rc, err := d.mirrorConn(disc)
 	if err != nil {
 		return nil, err

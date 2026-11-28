@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"log"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"posse/internal/agent"
@@ -27,6 +29,7 @@ type terminalInfo struct {
 	Command         []string         `json:"command"`
 	Dir             string           `json:"dir"`
 	Agent           string           `json:"agent,omitempty"`
+	SessionID       string           `json:"sessionId,omitempty"` // 休眠或未恢复时保留的会话 ID（复制会话 ID / 引用用）
 	AgentState      *host.AgentState `json:"agentState,omitempty"`
 	AntigravityDir  string           `json:"antigravityDir,omitempty"`
 	AntigravityDirs []string         `json:"antigravityDirs,omitempty"`
@@ -42,6 +45,11 @@ type terminalInfo struct {
 	PhoneSized      bool             `json:"phoneSized,omitempty"`   // 手机正看着，终端按手机的尺寸排版
 	// Lost 是上一个常驻进程留下、还没恢复的终端（restore.go）：没有进程，接入或操作它时才拉起
 	Lost bool `json:"lost,omitempty"`
+	// Pinned 是已固定在侧栏的 Agent 会话；Parked 是用户主动关闭标签后留在侧栏的休眠态
+	Pinned bool `json:"pinned,omitempty"`
+	Parked bool `json:"parked,omitempty"`
+	// RunGen 是本次运行代次；同 ID 终端被恢复出新实例时递增，供界面判断是否需要重连。
+	RunGen int64 `json:"runGen,omitempty"`
 	// Unread 是本轮完成了还没看（unread.go）
 	Unread bool `json:"unread,omitempty"`
 }
@@ -53,7 +61,7 @@ func (d *Daemon) terminalInfo(s *session) terminalInfo {
 		ID: s.ID, WorkspaceID: s.WorkspaceID, Title: v.ptyTitle, Name: v.name, Command: s.Command, Dir: s.Dir,
 		Agent: v.agent, Running: s.Running(), Pid: s.Pid(), Cols: cols, Rows: rows,
 		CreatedAt: s.CreatedAt, LastOutputAt: s.LastOutput(), IdleMs: time.Since(s.LastOutput()).Milliseconds(),
-		WaitingTasks: d.waitingTasks(s.ID), PhoneSized: s.SizeHeld(),
+		WaitingTasks: d.waitingTasks(s.ID), PhoneSized: s.SizeHeld(), Pinned: v.pinned, RunGen: s.runGen,
 	}
 	// agent 退出后终端退回普通 shell，最后的状态和会话信息不再给出去，界面、手机都按 shell 显示。
 	// 续接的 codex、cursor 第一轮对话前只有会话 ID、没有状态，也要给出去：技能与工具等面板凭它找会话文件
@@ -162,9 +170,21 @@ func (d *Daemon) launchTerminal(w store.Workspace, argv []string, agentName stri
 	return d.launchTerminalLocked(w, argv, agentName, cols, rows, revive, extraEnv...)
 }
 
+// launchParkedTerminal 启动用于恢复固定休眠会话的真实 PTY，登记本代次候选会话给 hook 路由后再放行执行，
+// 确认目标 CLI 实际启动成功后才提交数据库与内存状态；失败时撤销候选路由并释放临时 PTY，原休眠记录保持不变。
+func (d *Daemon) launchParkedTerminal(ctx context.Context, w store.Workspace, launchArgv, storeArgv []string, agentName string, cols, rows int, revive store.Terminal, receipt *parkedResumeReceipt) (*session, error) {
+	d.handoff.startMu.RLock()
+	defer d.handoff.startMu.RUnlock()
+	return d.launchTerminalWithReceiptLocked(ctx, w, launchArgv, storeArgv, agentName, cols, rows, revive, receipt)
+}
+
 // launchTerminalLocked 是 launchTerminal 去掉加锁：调用方持有 handoff.startMu 的读锁，
 // 把拉起之后的登记（讨论 worker 的任务绑定）也放进同一段，交接取终端快照时不会只拿到终端没有任务。
 func (d *Daemon) launchTerminalLocked(w store.Workspace, argv []string, agentName string, cols, rows int, revive store.Terminal, extraEnv ...string) (*session, error) {
+	return d.launchTerminalWithReceiptLocked(context.Background(), w, argv, argv, agentName, cols, rows, revive, nil, extraEnv...)
+}
+
+func (d *Daemon) launchTerminalWithReceiptLocked(ctx context.Context, w store.Workspace, argv, storeArgv []string, agentName string, cols, rows int, revive store.Terminal, receipt *parkedResumeReceipt, extraEnv ...string) (*session, error) {
 	if d.exiting.Load() {
 		return nil, rpc.Errorf(rpc.CodeRestarting, "daemon is shutting down; retry")
 	}
@@ -232,10 +252,73 @@ func (d *Daemon) launchTerminalLocked(w store.Workspace, argv []string, agentNam
 		earlyMu.Unlock()
 		d.onTitleWithSender(tid, title, sender)
 	}
+	runGen := int64(1)
+	if revive.ID != "" {
+		runGen = revive.RunGen + 1
+		if runGen < 1 {
+			runGen = 1
+		}
+	}
+	origDir := dir
+	if revive.ID != "" && revive.Dir != "" {
+		origDir = revive.Dir
+	}
+	env = append(env, "POSSE_TERMINAL_GEN="+strconv.FormatInt(runGen, 10))
+	if len(storeArgv) == 0 {
+		storeArgv = argv
+	}
+	if receipt != nil {
+		env = append(env,
+			"POSSE_RESUME_DIR="+receipt.dir,
+			"POSSE_RESUME_READY="+receipt.readyPath,
+			"POSSE_RESUME_START="+receipt.startPath,
+			"POSSE_RESUME_EXIT="+receipt.exitPath,
+			"POSSE_RESUME_TOKEN="+receipt.token,
+		)
+	}
+	var earlyStatuses []host.ProgramStatus
+	ptyExited := make(chan struct{})
+	var exitOnce sync.Once
+	var committed, exitDelivered atomic.Bool
+	var exitedCode atomic.Int64
+	if receipt == nil {
+		committed.Store(true)
+	}
+	deliverExit := func(code int) {
+		if exitDelivered.CompareAndSwap(false, true) {
+			d.onExitGen(id, runGen, code)
+		}
+	}
+	onExit := func(_ string, code int) {
+		exitedCode.Store(int64(code))
+		exitOnce.Do(func() { close(ptyExited) })
+		if committed.Load() {
+			deliverExit(code)
+		}
+	}
+	var pendingRef atomic.Pointer[pendingResume]
+	onProgramStatus := d.onProgramStatus
+	if receipt != nil {
+		onProgramStatus = func(tid string, ps host.ProgramStatus) {
+			if p := pendingRef.Load(); p != nil && oscAgent(ps.App) == agentName {
+				if _, started := p.execPID(); started {
+					p.markHookArrived()
+				}
+			}
+			earlyMu.Lock()
+			if !titleReady {
+				earlyStatuses = append(earlyStatuses, ps)
+				earlyMu.Unlock()
+				return
+			}
+			earlyMu.Unlock()
+			d.onProgramStatus(tid, ps)
+		}
+	}
 	t, err := d.terminalHost().Start(host.StartOptions{
 		ID: id, WorkspaceID: w.ID, Dir: dir, Command: argv, Env: env,
 		Cols: cols, Rows: rows, Scrollback: d.cfg.Scrollback, CreatedAt: revive.CreatedAt,
-		OnTitle: onStartTitle, OnTitleMeta: onTitleMeta, OnExit: d.onExit, OnProgramStatus: d.onProgramStatus, Colors: d.window.current(),
+		OnTitle: onStartTitle, OnTitleMeta: onTitleMeta, OnExit: onExit, OnProgramStatus: onProgramStatus, Colors: d.window.current(),
 	})
 	if err != nil {
 		return nil, err
@@ -263,18 +346,78 @@ func (d *Daemon) launchTerminalLocked(w store.Workspace, argv []string, agentNam
 			}
 		}
 	}
-	s := &session{Terminal: t, ID: info.ID, WorkspaceID: info.WorkspaceID, Dir: info.Dir, Command: info.Command, CreatedAt: info.CreatedAt,
-		agent: agentName, agentGen: agentGen, hooked: agentName != "" && agentName != "zcode", name: revive.Title,
+	cmd := info.Command
+	var resumeToken string
+	if receipt != nil {
+		cmd = storeArgv
+		resumeToken = receipt.token
+	}
+	s := &session{Terminal: t, ID: info.ID, WorkspaceID: info.WorkspaceID, Dir: info.Dir, origDir: origDir, Command: cmd, CreatedAt: info.CreatedAt, runGen: runGen, resumeToken: resumeToken,
+		agent: agentName, agentGen: agentGen, hooked: agentName != "" && agentName != "zcode", name: revive.Title, pinned: revive.Pinned,
 		grokName: grokName, agentTitle: agentTitle, exitedSessionTitle: exitedSessionTitle, exitedTitle: exitedTitle,
 		runtime: d.runtime}
+	var pending *pendingResume
+	if receipt != nil {
+		applyRestoredAgentState(s, agentName, receipt.restored)
+		pending = &pendingResume{session: s, token: receipt.token, startPath: receipt.startPath, hookArrived: make(chan struct{})}
+		pendingRef.Store(pending)
+		d.mu.Lock()
+		if d.pending == nil {
+			d.pending = map[string]*pendingResume{}
+		}
+		d.pending[id] = pending
+		d.mu.Unlock()
+		defer func() {
+			d.mu.Lock()
+			if d.pending[id] == pending {
+				delete(d.pending, id)
+			}
+			d.mu.Unlock()
+		}()
+		// 候选会话已就绪可供 hook 路由，放行 Shell 执行目标 CLI。
+		if _, err := receipt.readyFile.Write([]byte("go\n")); err != nil {
+			t.Close(time.Second)
+			return nil, rpc.Errorf(rpc.CodeInternal, "cannot resume pinned session: %v", err)
+		}
+		if err := waitResumeReceipt(ctx, pending, receipt.exitPath, ptyExited, agentName); err != nil {
+			t.Close(time.Second)
+			return nil, err
+		}
+	}
 	s.resumeMu.Lock()
 	d.mu.Lock()
+	prev := d.terms[id]
 	d.terms[id] = s
+	if pending != nil && d.pending[id] == pending {
+		delete(d.pending, id)
+	}
 	d.mu.Unlock()
 	if revive.ID != "" {
-		err = d.store.ReviveTerminal(id, argv, agentName, revive.SessionID, dir, savedFallback, savedSessionTitle)
+		fromState := revive.State
+		if fromState == "" {
+			fromState = "lost"
+		}
+		var ok bool
+		ok, err = d.store.ReviveTerminalGen(id, fromState, runGen, resumeToken, storeArgv, agentName, revive.SessionID, dir, savedFallback, savedSessionTitle)
+		if err != nil || !ok {
+			s.resumeMu.Unlock()
+			t.Close(time.Second)
+			d.mu.Lock()
+			if d.terms[id] == s {
+				if prev != nil {
+					d.terms[id] = prev
+				} else {
+					delete(d.terms, id)
+				}
+			}
+			d.mu.Unlock()
+			if err != nil {
+				return nil, err
+			}
+			return nil, rpc.Errorf(rpc.CodeConflict, "terminal state changed; refresh and try again")
+		}
 	} else {
-		err = d.store.AddTerminal(store.Terminal{ID: id, WorkspaceID: w.ID, Command: argv, Agent: agentName, Cwd: dir, State: "running", CreatedAt: info.CreatedAt})
+		err = d.store.AddTerminal(store.Terminal{ID: id, WorkspaceID: w.ID, Command: storeArgv, Agent: agentName, Cwd: dir, Dir: origDir, RunGen: runGen, State: "running", CreatedAt: info.CreatedAt})
 	}
 	if err != nil {
 		log.Printf("terminal %s: record: %v", id, err)
@@ -286,18 +429,41 @@ func (d *Daemon) launchTerminalLocked(w store.Workspace, argv []string, agentNam
 		s.mu.Unlock()
 	}
 	s.resumeMu.Unlock()
+	if receipt != nil {
+		committed.Store(true)
+		select {
+		case <-pending.hookArrived:
+			// 候选期内已收到启动 hook 时补写一次元数据，确保新上报的会话字段落库。
+			d.saveResume(s, false)
+		default:
+		}
+		select {
+		case <-ptyExited:
+			deliverExit(int(exitedCode.Load()))
+		default:
+		}
+	}
+	if prev != nil && prev != s {
+		// 替换自然退出的同 ID 旧实例后立即释放其 PTY、终端内核与残留接入连接。
+		prev.Close(0)
+	}
 	for {
 		earlyMu.Lock()
-		if len(earlyTitles) == 0 {
+		if len(earlyTitles) == 0 && len(earlyStatuses) == 0 {
 			titleReady = true
 			earlyMu.Unlock()
 			break
 		}
 		batch := earlyTitles
 		earlyTitles = nil
+		statusBatch := earlyStatuses
+		earlyStatuses = nil
 		earlyMu.Unlock()
 		for _, item := range batch {
 			d.onTitleWithSender(id, item.title, item.sender)
+		}
+		for _, ps := range statusBatch {
+			d.onProgramStatus(id, ps)
 		}
 	}
 	return s, nil
@@ -379,15 +545,17 @@ func (d *Daemon) foregroundGen(s *session) (string, uint64) {
 	return name, gen
 }
 
-func (d *Daemon) onExit(id string, code int) {
+func (d *Daemon) onExitGen(id string, runGen int64, code int) {
 	// 交接期间旧进程不处理退出：成功了由新进程盯着，失败了恢复时补上
-	if d.handoff.deferExit(id, code) {
+	if d.handoff.deferExit(id, runGen, code) {
 		return
 	}
 	// 聊天文件夹按启动时的目录认：shell 后来 cd 去的目录可能是别的聊天的。用户关掉的终端已经不在列表里，由 closeSession 清理
 	var dir string
-	if s := d.liveSession(id); s != nil {
-		dir = s.Dir
+	var pinned bool
+	if s := d.liveSession(id); s != nil && s.runGen == runGen {
+		dir = cmp.Or(s.origDir, s.Dir)
+		pinned = s.isPinned()
 	}
 	// 常驻进程退出时关掉的终端留着记录，下次启动后恢复。关机时直接跑命令（不在交互式 shell 里）的终端
 	// 可能比常驻进程先收到 SIGTERM 退出，等 resumeSettle 再记，这期间常驻进程开始退出就留着
@@ -395,10 +563,39 @@ func (d *Daemon) onExit(id string, code int) {
 		if d.exiting.Load() {
 			return
 		}
-		if err := d.store.EndTerminal(id, "exited"); err != nil {
+		unlock := d.lockTerminal(id)
+		defer unlock()
+		if d.exiting.Load() {
+			return
+		}
+		if s := d.liveSession(id); s != nil {
+			if s.runGen != runGen {
+				// 该 ID 已恢复出更新一代的进程，旧进程的延迟退出绝不覆写新记录。
+				return
+			}
+			if s.isPinned() {
+				pinned = true
+				if s.agentName() != "" || s.savedAgent() != "" {
+					// 已固定的 Agent 会话自然退出后暂存为 parked：保留记录以防冷重启被清理，
+					// 用户随后关闭标签时仍可平滑收进侧栏，且不会删掉聊天目录。
+					ok, err := d.store.ParkRunningTerminal(id, runGen)
+					if err != nil {
+						log.Printf("terminal %s: park after natural exit: %v", id, err)
+					} else if ok {
+						d.markParkedChanged()
+					}
+					return
+				}
+			}
+		}
+		// 仅更新同一运行代次且仍为 running 的记录，避免覆盖已转为 parked/lost 或新恢复的实例。
+		changed, err := d.store.ExitTerminalIfRunningGen(id, runGen)
+		if err != nil {
 			log.Printf("terminal %s: record exit: %v", id, err)
 		}
-		d.dropChatFolder(id, dir)
+		if changed && !pinned {
+			d.dropChatFolder(id, dir)
+		}
 	})
 	d.workerGone(id, fmt.Sprintf("worker terminal exited (code %d) before reporting", code))
 	d.refreshAwake()
@@ -460,7 +657,7 @@ func (d *Daemon) terminalList(ctx context.Context, raw json.RawMessage) (any, er
 		}
 		wid = w.ID
 	}
-	return d.terminalInfos(d.sessionsIn(wid), d.lostIn(wid)), nil
+	return d.terminalInfos(d.sessionsIn(wid), d.lostOnlyIn(wid)), nil
 }
 
 type terminalSel struct {
@@ -748,13 +945,13 @@ func (d *Daemon) terminalRename(ctx context.Context, raw json.RawMessage) (any, 
 		return nil, err
 	}
 	name := strings.TrimSpace(p.Name)
-	// 和恢复互斥：恢复中的终端按库里的名字建会话，名字不能在中间改
-	d.restoreMu.Lock()
+	// 和恢复/休眠/关闭串行，避免改名与恢复重建交错
+	unlock := d.lockTerminal(p.Terminal)
+	defer unlock()
 	s := d.liveSession(p.Terminal)
 	if s == nil {
-		defer d.restoreMu.Unlock()
-		// 还没恢复的终端只改记录，不为改名拉起它
-		t, err := d.store.LostTerminal(p.Terminal)
+		// 还没恢复或已休眠的终端只改记录，不为改名拉起它
+		t, err := d.store.DormantTerminal(p.Terminal)
 		if err != nil {
 			return nil, rpc.Errorf(rpc.CodeNotFound, "terminal %s not found", p.Terminal)
 		}
@@ -764,7 +961,6 @@ func (d *Daemon) terminalRename(ctx context.Context, raw json.RawMessage) (any, 
 		t.Title = name
 		return d.lostInfo(t), nil
 	}
-	d.restoreMu.Unlock()
 	if err := d.setTerminalName(s, name); err != nil {
 		return nil, err
 	}
@@ -800,9 +996,172 @@ func (d *Daemon) terminalReclaimSize(ctx context.Context, raw json.RawMessage) (
 	return d.terminalInfo(s), nil
 }
 
+// terminalPin 固定或取消固定一个 Agent 会话；对已休眠（parked）项取消固定会彻底移除记录。
+// IfNotParked 为真时，若目标在锁内已变为 parked（例如另一端刚关闭休眠），拒绝顺手删掉休眠记录。
+func (d *Daemon) terminalPin(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		Terminal    string `json:"terminal"`
+		Pinned      *bool  `json:"pinned"`
+		IfNotParked bool   `json:"ifNotParked,omitempty"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	if p.Pinned == nil {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "pinned boolean required")
+	}
+	return d.pinTerminal(ctx, p.Terminal, *p.Pinned, p.IfNotParked)
+}
+
+func (d *Daemon) pinTerminal(ctx context.Context, id string, pinned, ifNotParked bool) (any, error) {
+	if id == "" {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "terminal id required")
+	}
+	_, finish, err := d.beginWorkspaceOperation(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer finish()
+	unlock := d.lockTerminal(id)
+	defer unlock()
+	s := d.liveSession(id)
+	if s == nil {
+		t, err := d.store.DormantTerminal(id)
+		if err != nil {
+			return nil, rpc.Errorf(rpc.CodeNotFound, "terminal %s not found", id)
+		}
+		if pinned {
+			if t.Agent == "" {
+				return nil, rpc.Errorf(rpc.CodeBadRequest, "only agent sessions can be pinned")
+			}
+			if !t.Pinned {
+				if err := d.store.SetTerminalPinned(t.ID, true); err != nil {
+					return nil, err
+				}
+				t.Pinned = true
+			}
+			return d.lostInfo(t), nil
+		}
+		if t.State == "parked" {
+			if ifNotParked {
+				return nil, rpc.Errorf(rpc.CodeConflict, "terminal state changed; refresh and try again")
+			}
+			if err := d.store.DeleteTerminal(t.ID); err != nil {
+				return nil, err
+			}
+			d.dropChatFolder(t.ID, cmp.Or(t.Dir, t.Cwd))
+			return map[string]any{"removed": t.ID, "pinned": false}, nil
+		}
+		if t.Pinned {
+			if err := d.store.SetTerminalPinned(t.ID, false); err != nil {
+				return nil, err
+			}
+			t.Pinned = false
+		}
+		return d.lostInfo(t), nil
+	}
+	if !pinned && ifNotParked && !s.Running() {
+		// 自然退出后已在库中对外发布为 parked 时，带 ifNotParked 的旧运行态取消固定请求不能顺手清除休眠记录。
+		if _, err := d.store.ParkedTerminal(s.ID); err == nil {
+			return nil, rpc.Errorf(rpc.CodeConflict, "terminal state changed; refresh and try again")
+		}
+	}
+	if err := d.setSessionPinned(s, pinned); err != nil {
+		return nil, err
+	}
+	return d.terminalInfo(s), nil
+}
+
+// setSessionPinned 更新托管终端的固定状态；调用方须已持有该终端生命周期锁。
+func (d *Daemon) setSessionPinned(s *session, pinned bool) error {
+	if pinned {
+		if s.agentName() == "" && s.savedAgent() == "" {
+			return rpc.Errorf(rpc.CodeBadRequest, "only agent sessions can be pinned")
+		}
+		if s.Running() {
+			if err := d.saveResumeErr(s, false); err != nil {
+				return err
+			}
+		}
+	}
+	if err := d.store.SetTerminalPinned(s.ID, pinned); err != nil {
+		return err
+	}
+	if !pinned && !s.Running() {
+		// 自然退出后暂存为 parked 的固定标签被取消固定时，恢复为 exited，避免残留假休眠行。
+		if _, err := d.store.ExitTerminalForGen(s.ID, s.runGen); err != nil {
+			return err
+		}
+	}
+	s.mu.Lock()
+	s.pinned = pinned
+	needResync := !pinned && s.agent == "" && s.saved.agent != ""
+	s.mu.Unlock()
+	if needResync {
+		go d.saveResume(s, true)
+	}
+	return nil
+}
+
 type terminalCloseParams struct {
 	Terminal string `json:"terminal"`
 	GraceMs  int    `json:"graceMs"`
+}
+
+func (d *Daemon) closeTerminalRPC(ctx context.Context, id string, grace time.Duration, forcePin bool) (map[string]any, error) {
+	if id == "" {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "terminal id required")
+	}
+	_, finish, err := d.beginWorkspaceOperation(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer finish()
+	exitCode, found, parked, err := d.closeTerminalLockedOp(id, grace, forcePin)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, rpc.Errorf(rpc.CodeNotFound, "terminal %s not found", id)
+	}
+	res := map[string]any{"closed": id}
+	if exitCode != nil {
+		res["exitCode"] = *exitCode
+	}
+	if parked {
+		res["parked"] = true
+	}
+	return res, nil
+}
+
+// terminalPark 原子执行「固定并关闭」：把 Agent 会话固定并转为侧栏休眠；旧版 daemon 不认识此方法会安全报错。
+func (d *Daemon) terminalPark(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p terminalCloseParams
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	grace := 2 * time.Second
+	if p.GraceMs > 0 {
+		grace = time.Duration(p.GraceMs) * time.Millisecond
+	}
+	return d.closeTerminalRPC(ctx, p.Terminal, grace, true)
+}
+
+// terminalResume 显式唤醒一个已固定休眠的 Agent 会话；普通只读/接入接口绝不隐式唤醒。
+func (d *Daemon) terminalResume(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		Terminal string `json:"terminal"`
+		Cols     int    `json:"cols"`
+		Rows     int    `json:"rows"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	s, err := d.resumeParkedTerminal(ctx, p.Terminal, p.Cols, p.Rows)
+	if err != nil {
+		return nil, err
+	}
+	return d.terminalInfo(s), nil
 }
 
 func (d *Daemon) terminalClose(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -814,26 +1173,37 @@ func (d *Daemon) terminalClose(ctx context.Context, raw json.RawMessage) (any, e
 	if p.GraceMs > 0 {
 		grace = time.Duration(p.GraceMs) * time.Millisecond
 	}
-	// 还没恢复的终端直接删掉记录，不拉起
-	if s := d.liveSession(p.Terminal); s != nil {
-		d.closeSession(s, grace)
-		return map[string]any{"closed": s.ID, "exitCode": s.ExitCode()}, nil
-	}
-	if p.Terminal == "" {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "terminal id required")
-	}
-	if !d.closeTerminal(p.Terminal, grace) {
-		return nil, rpc.Errorf(rpc.CodeNotFound, "terminal %s not found", p.Terminal)
-	}
-	return map[string]any{"closed": p.Terminal}, nil
+	return d.closeTerminalRPC(ctx, p.Terminal, grace, false)
 }
 
 type hookEventParams struct {
-	TerminalID string          `json:"terminalId"`
-	Agent      string          `json:"agent"`
-	Event      string          `json:"event"`
-	Payload    json.RawMessage `json:"payload"`
-	ParentPID  int             `json:"parentPid"`
+	TerminalID  string          `json:"terminalId"`
+	RunGen      int64           `json:"runGen,omitempty"`
+	ResumeToken string          `json:"resumeToken,omitempty"`
+	Agent       string          `json:"agent"`
+	Event       string          `json:"event"`
+	Payload     json.RawMessage `json:"payload"`
+	ParentPID   int             `json:"parentPid"`
+}
+
+func (d *Daemon) hookSession(p hookEventParams) (*session, *pendingResume) {
+	d.mu.Lock()
+	pending := d.pending[p.TerminalID]
+	live := d.terms[p.TerminalID]
+	d.mu.Unlock()
+	if pending != nil && pending.matchesHook(p) {
+		return pending.session, pending
+	}
+	if live != nil {
+		if p.RunGen > 0 && live.runGen != p.RunGen {
+			return nil, nil
+		}
+		if p.ResumeToken != "" && live.resumeToken != p.ResumeToken {
+			return nil, nil
+		}
+		return live, nil
+	}
+	return nil, nil
 }
 
 func (d *Daemon) hookEvent(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -841,15 +1211,21 @@ func (d *Daemon) hookEvent(ctx context.Context, raw json.RawMessage) (any, error
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
-	s := d.liveSession(p.TerminalID)
+	s, pending := d.hookSession(p)
 	if s == nil {
 		return nil, rpc.Errorf(rpc.CodeNotFound, "terminal %s not found", p.TerminalID)
 	}
 	if p.Agent == "zcode" {
+		if pending != nil {
+			pending.markHookArrived()
+		}
 		d.zcodeHook(s, p)
 		return hookEventResult{}, nil
 	}
 	if p.Agent == "antigravity" {
+		if pending != nil {
+			pending.markHookArrived()
+		}
 		return d.antigravityHook(ctx, s, p), nil
 	}
 	// 1. 子 agent 结束事件只交给当前匹配的主 agent 处理；其余子 agent 事件（含带 agent_id 的 SessionEnd）直接忽略，绝不认领终端。
@@ -916,6 +1292,9 @@ func (d *Daemon) hookEvent(ctx context.Context, raw json.RawMessage) (any, error
 	s.hookSeq++
 	seq := s.hookSeq
 	s.mu.Unlock()
+	if pending != nil {
+		pending.markHookArrived()
+	}
 	d.usageHook(p.Agent, p.Event, p.Payload)
 	d.noteToolWrites(s, p.Agent, p.Event, p.Payload)
 	if !ok {
@@ -1005,7 +1384,7 @@ func (d *Daemon) hookPermission(ctx context.Context, raw json.RawMessage) (any, 
 		return nil, err
 	}
 	behavior := ""
-	s := d.liveSession(p.TerminalID)
+	s, _ := d.hookSession(p)
 	if s == nil {
 		return map[string]any{"behavior": behavior}, nil
 	}

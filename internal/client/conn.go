@@ -39,7 +39,11 @@ type Conn struct {
 	exited   atomic.Bool
 	exitCode atomic.Int64
 	readOnly atomic.Bool
+	runGen   atomic.Int64
 }
+
+// RunGen 返回握手时常驻进程回报的终端运行代次（旧常驻进程或尚未握手完成时为 0）。
+func (k *Conn) RunGen() int64 { return k.runGen.Load() }
 
 // attachTimeout 是接入等常驻进程回第一行的期限：常驻进程收了连接却一直不回时，Read 报错，窗口照常重新接入。
 // 回复前要恢复终端（拉起进程）、生成快照，回滚区大、机器忙时要几秒，所以给得宽。
@@ -70,6 +74,7 @@ func (k *Conn) open(cols, rows int) bool {
 			Rows     int   `json:"rows"`
 			ReadOnly bool  `json:"readOnly"`
 			Held     *bool `json:"held"`
+			RunGen   int64 `json:"runGen"`
 		}
 		conn, r, err := k.c.Open(ctx, "terminal.attach", map[string]any{"terminal": k.id, "cols": cols, "rows": rows, "desktop": k.c.Desktop}, &result)
 		k.cols, k.rows = result.Cols, result.Rows
@@ -82,6 +87,7 @@ func (k *Conn) open(cols, rows int) bool {
 			k.pinned = cols > 0 && rows > 0 && (result.Cols != cols || result.Rows != rows)
 		}
 		k.readOnly.Store(result.ReadOnly)
+		k.runGen.Store(result.RunGen)
 		k.wmu.Lock()
 		k.conn, k.r, k.err = conn, r, err
 		k.wmu.Unlock()

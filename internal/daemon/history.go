@@ -454,10 +454,17 @@ func (d *Daemon) historyShow(ctx context.Context, raw json.RawMessage) (any, err
 
 // sessionRunning 找正在运行这个 agent 会话的终端，避免同一会话开两个。
 func (d *Daemon) sessionRunning(s history.Session) *session {
+	return d.runningAgentSession(s.Agent, s.ID)
+}
+
+func (d *Daemon) runningAgentSession(agentName, sid string) *session {
+	if agentName == "" || sid == "" {
+		return nil
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for _, t := range d.terms {
-		if t.agentName() == s.Agent && t.Running() && t.Agent().SessionID == s.ID {
+		if t.agentName() == agentName && t.Running() && t.Agent().SessionID == sid {
 			return t
 		}
 	}
@@ -481,7 +488,12 @@ type historyResumeResult struct {
 func (d *Daemon) historyResume(ctx context.Context, raw json.RawMessage) (any, error) {
 	// 和待恢复终端、历史删除共用边界，检查运行状态后不能插入另一条恢复。
 	d.restoreMu.Lock()
-	defer d.restoreMu.Unlock()
+	locked := true
+	defer func() {
+		if locked {
+			d.restoreMu.Unlock()
+		}
+	}()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -559,6 +571,28 @@ func (d *Daemon) historyResume(ctx context.Context, raw json.RawMessage) (any, e
 	}
 	if err := d.checkEnabled(s.Agent); err != nil {
 		return nil, err
+	}
+	// 完成显式工作区、目录与启用校验后，若目标工作区已有同 Agent + 同会话 ID（且目录一致）的固定休眠终端，优先原地唤醒。
+	if s.Agent != "" && s.ID != "" {
+		if parked, perr := d.store.ParkedTerminals(ws.ID); perr == nil {
+			for _, pt := range parked {
+				if pt.Agent == s.Agent && pt.SessionID == s.ID && (dir == "" || pt.Cwd == "" || samePath(pt.Cwd, dir)) {
+					locked = false
+					d.restoreMu.Unlock()
+					revived, rerr := d.resumeParkedTerminal(ctx, pt.ID, p.Cols, p.Rows)
+					if rerr != nil {
+						var re *rpc.Error
+						if errors.As(rerr, &re) && re.Code == rpc.CodeConflict {
+							if live := d.sessionRunning(s); live != nil {
+								return historyResumeResult{terminalInfo: d.terminalInfo(live), AlreadyOpen: true}, nil
+							}
+						}
+						return nil, rerr
+					}
+					return historyResumeResult{terminalInfo: d.terminalInfo(revived)}, nil
+				}
+			}
+		}
 	}
 	l, err := d.launcher.Resume(s.Agent, s.ID, dir)
 	if err != nil {

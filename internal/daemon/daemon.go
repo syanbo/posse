@@ -2,6 +2,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -52,8 +53,11 @@ type session struct {
 	ID          string
 	WorkspaceID string
 	Dir         string
+	origDir     string // 启动时的原始目录（用于聊天子目录归属，不随恢复后的前台目录改变）
 	Command     []string
 	CreatedAt   time.Time
+	runGen      int64  // 本次运行代次，用于避免旧实例退出/关闭覆盖已恢复的新实例
+	resumeToken string // 本次休眠恢复尝试的唯一令牌，非休眠恢复启动时为空
 
 	nameMu          sync.Mutex // 改名写库单独串行，不能让数据库等待占住 PTY 回调用的 mu
 	resumeMu        sync.Mutex // 恢复记录写库单独串行，避免并发覆盖或持 mu 等 SQLite
@@ -82,6 +86,7 @@ type session struct {
 	exitedSessionTitle string
 	exitedTitle        string
 	name               string    // 用户给标签起的名字（terminal.rename），桌面和手机共用，存在 terminals.title
+	pinned             bool      // 是否已固定在侧栏（terminal.pin），关闭标签后转为休眠态
 	saved              resumeRec // 库里记着的恢复信息（saveResume）
 	savedGen           uint64    // saved 对应的 agentGen；不同实例不借用旧记录的会话 ID 或标题
 	savedSet           bool      // saved 已成功同步到数据库；写库失败时不误认为数据库已一致
@@ -116,6 +121,24 @@ func (s *session) userName() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.name
+}
+
+func (s *session) isPinned() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.pinned
+}
+
+func (s *session) savedAgent() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.saved.agent
+}
+
+func (s *session) savedCwd() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.saved.cwd
 }
 
 // markHooked 在收到 hook 事件时调用：用户在 shell 里经 posse 的同名脚本手动启动的 agent 也带着 hooks，
@@ -232,6 +255,7 @@ type sessionView struct {
 	exitedSessionTitle string
 	exitedTitle        string
 	ptyTitle           string
+	pinned             bool
 	unread             bool
 	agyDir             string
 	agyDirs            []string
@@ -248,6 +272,7 @@ func (s *session) snapshotView() sessionView {
 		confirmedTitle:     s.confirmedAgentTitleLocked(),
 		exitedSessionTitle: s.exitedSessionTitle,
 		exitedTitle:        s.exitedTitle,
+		pinned:             s.pinned,
 		unread:             s.unread,
 		agyDir:             s.agyDir,
 		agyDirs:            slices.Clone(s.agyDirs),
@@ -432,8 +457,9 @@ type Daemon struct {
 	avatarMu sync.Mutex // 头像落盘、改引用和回收不交错（profile.go）
 	chatMu   sync.Mutex // 同时到达的聊天创建只登记一次项目。
 
-	mu    sync.Mutex
-	terms map[string]*session
+	mu      sync.Mutex
+	terms   map[string]*session
+	pending map[string]*pendingResume // 正在校验启动回执的休眠恢复候选会话，仅供 hook 路由，未提交前不对外发布
 	// window 是窗口报来的终端配色，新终端按它起（见 windowColors）
 	window windowColors
 
@@ -444,9 +470,14 @@ type Daemon struct {
 	stopping atomic.Bool
 	// exiting 在常驻进程开始退出（收到信号、daemon.stop）时置上：这之后终端和 agent 的退出都不记，
 	// 留着等下次启动恢复
-	exiting   atomic.Bool
-	restoreMu sync.Mutex  // 恢复终端一个一个来，同一个终端不会拉起两次
-	noLost    atomic.Bool // 已经没有等着恢复的终端了（lostIn）
+	exiting     atomic.Bool
+	restoreMu   sync.Mutex  // 恢复终端一个一个来，同一个终端不会拉起两次
+	noLost      atomic.Bool // 已经没有启动遗留的 lost 终端了（lostOnlyIn）
+	parkedMu    sync.Mutex
+	parkedGen   uint64 // parked 变更代次，防空查询覆写并发写入
+	noParked    bool
+	termLocksMu sync.Mutex
+	termLocks   map[string]*termLockEntry
 
 	history      historyState
 	media        mediaState
@@ -857,6 +888,9 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("terminal.resize", d.terminalResize)
 	srv.Handle("terminal.clear", d.terminalClear)
 	srv.Handle("terminal.rename", d.terminalRename)
+	srv.Handle("terminal.pin", d.terminalPin)
+	srv.Handle("terminal.park", d.terminalPark)
+	srv.Handle("terminal.resume", d.terminalResume)
 	srv.Handle("terminal.seen", d.terminalSeen)
 	srv.Handle("terminal.reclaimSize", d.terminalReclaimSize)
 	srv.Handle("terminal.close", d.terminalClose)
@@ -1161,26 +1195,116 @@ func (x *workspaceIndex) label(w store.Workspace) string {
 	return w.Name
 }
 
-// closeSession 结束终端并从托管列表里移除。
-func (d *Daemon) closeSession(s *session, grace time.Duration) {
-	s.Close(grace)
-	d.mu.Lock()
-	delete(d.terms, s.ID)
-	d.mu.Unlock()
-	// 用户关的马上记成退出（onExit 要等 resumeSettle 才记）；常驻进程退出时关的留着恢复
-	if !d.exiting.Load() {
-		if err := d.store.EndTerminal(s.ID, "exited"); err != nil {
-			log.Printf("terminal %s: record exit: %v", s.ID, err)
+type termLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// lockTerminal 按终端 ID 串行化固定、休眠、关闭、恢复、改名与延迟退出提交，防止并发交错。
+func (d *Daemon) lockTerminal(id string) func() {
+	d.termLocksMu.Lock()
+	if d.termLocks == nil {
+		d.termLocks = map[string]*termLockEntry{}
+	}
+	e := d.termLocks[id]
+	if e == nil {
+		e = &termLockEntry{}
+		d.termLocks[id] = e
+	}
+	e.refs++
+	d.termLocksMu.Unlock()
+	e.mu.Lock()
+	return func() {
+		e.mu.Unlock()
+		d.termLocksMu.Lock()
+		e.refs--
+		if e.refs == 0 && d.termLocks[id] == e {
+			delete(d.termLocks, id)
 		}
-		d.dropChatFolder(s.ID, s.Dir)
+		d.termLocksMu.Unlock()
 	}
 }
 
-// closeSessions 并行关闭多个终端，等全部结束后返回。
+func (d *Daemon) markParkedChanged() {
+	d.parkedMu.Lock()
+	d.parkedGen++
+	d.noParked = false
+	d.parkedMu.Unlock()
+}
+
+// closeSession 结束终端并从托管列表里移除。已固定的 Agent 会话在关闭标签后转为休眠态（parked），
+// 保留恢复记录与聊天文件夹；常驻进程退出时保持 running 等下次启动转 lost。
+func (d *Daemon) closeSession(s *session, grace time.Duration) {
+	if s == nil {
+		return
+	}
+	unlock := d.lockTerminal(s.ID)
+	defer unlock()
+	_, _ = d.closeSessionLocked(s, grace, false, false)
+}
+
+func (d *Daemon) closeSessionLocked(s *session, grace time.Duration, forcePin, destroy bool) (bool, error) {
+	if d.liveSession(s.ID) != s {
+		return false, nil
+	}
+	if forcePin && s.agentName() == "" && s.savedAgent() == "" {
+		return false, rpc.Errorf(rpc.CodeBadRequest, "only agent sessions can be pinned")
+	}
+	park := !destroy && !d.exiting.Load() && (forcePin || s.isPinned()) && (s.agentName() != "" || s.savedAgent() != "")
+	if park {
+		// 进程仍在跑时先同步最新会话信息并校验写库成功，写库失败时不杀进程也不丢内存记录。
+		if s.Running() {
+			if err := d.saveResumeErr(s, false); err != nil {
+				return false, err
+			}
+		}
+		ok, err := d.store.ParkRunningTerminal(s.ID, s.runGen)
+		if err != nil {
+			return false, err
+		}
+		if !ok {
+			return false, rpc.Errorf(rpc.CodeConflict, "terminal state changed; refresh and try again")
+		}
+		s.mu.Lock()
+		s.pinned = true
+		s.mu.Unlock()
+		d.markParkedChanged()
+		s.Close(grace)
+		d.mu.Lock()
+		if d.terms[s.ID] == s {
+			delete(d.terms, s.ID)
+		}
+		d.mu.Unlock()
+		return true, nil
+	}
+	s.Close(grace)
+	d.mu.Lock()
+	if d.terms[s.ID] == s {
+		delete(d.terms, s.ID)
+	}
+	d.mu.Unlock()
+	// 用户关的马上记成退出（onExit 要等 resumeSettle 才记）；常驻进程退出时关的留着恢复
+	if !d.exiting.Load() {
+		changed, err := d.store.ExitTerminalForGen(s.ID, s.runGen)
+		if err != nil {
+			log.Printf("terminal %s: record exit: %v", s.ID, err)
+		}
+		if changed {
+			d.dropChatFolder(s.ID, cmp.Or(s.origDir, s.Dir))
+		}
+	}
+	return false, nil
+}
+
+// closeSessions 并行关闭多个终端（用于移除工作区/项目或退出常驻进程，彻底结束不转为休眠），等全部结束后返回。
 func (d *Daemon) closeSessions(ss []*session, grace time.Duration) {
 	var wg sync.WaitGroup
 	for _, s := range ss {
-		wg.Go(func() { d.closeSession(s, grace) })
+		wg.Go(func() {
+			unlock := d.lockTerminal(s.ID)
+			defer unlock()
+			_, _ = d.closeSessionLocked(s, grace, false, true)
+		})
 	}
 	wg.Wait()
 }

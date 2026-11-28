@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"posse/internal/history"
 	"posse/internal/host"
 	"posse/internal/projicon"
+	"posse/internal/rpc"
 )
 
 // Host 是常驻进程提供给手机的数据和操作。
@@ -37,6 +39,9 @@ type Host interface {
 	// CreateTerminal 开一个终端：agent 非空时启动 agent（可带模型/档位/快速模式与首条提示），否则运行 command，都为空是 shell
 	CreateTerminal(workspaceID, agentName string, model agent.Model, prompt, command string) (string, error)
 	CloseTerminal(id string) error
+	ParkTerminal(id string) error
+	ResumeTerminal(id string) error
+	PinTerminal(id string, pinned, ifNotParked bool) error
 	Agents() []string
 	// AgentModels 查询电脑上某家 agent 的可用模型、档位与快速模式目录（走常驻进程缓存）。
 	AgentModels(ctx context.Context, agentName string, refresh bool) agent.ModelList
@@ -113,8 +118,8 @@ type Terminal struct {
 	Prompt                string // interactivePrompt
 	Running               bool
 	CreatedAt, LastOutput time.Time
-	// 下面三个照桌面侧栏：等它派出去的任务、本轮完成了还没看、上一个常驻进程留下还没恢复（Running 为假）
-	Tasks, Unread, Lost bool
+	// 下面五个照桌面侧栏：等它派出去的任务、本轮完成了还没看、重启待恢复、已固定、已固定休眠（Running 为假）
+	Tasks, Unread, Lost, Pinned, Parked bool
 }
 
 func ms(t time.Time) int64 {
@@ -178,6 +183,8 @@ func agentState(t Terminal) string {
 // posseStatus 是桌面侧栏上的状态，手机照它画；state 只有 Orca 协议的三个取值，不够分，所以单独一个字段。
 func posseStatus(t Terminal) string {
 	switch {
+	case t.Parked:
+		return "parked"
 	case t.Lost:
 		return "lost"
 	case !t.Running:
@@ -360,6 +367,15 @@ func (s *Server) sessionTabs(st State, w Workspace) map[string]any {
 		if ps := posseStatus(t); ps != "" {
 			tab["posseStatus"] = ps
 		}
+		if t.Pinned {
+			tab["pinned"] = true
+		}
+		if t.Parked {
+			tab["parked"] = true
+			if t.SessionID != "" {
+				tab["sessionId"] = t.SessionID
+			}
+		}
 		if t.Agent != "" {
 			tab["launchAgent"] = t.Agent
 			if agentState(t) != "" && t.Running {
@@ -406,7 +422,14 @@ func tabsKey(w Workspace) []string {
 		if t.Running {
 			state = agentState(t)
 		}
-		out = append(out, t.ID+"\x00"+t.Agent+"\x00"+tabTitle(t)+"\x00"+state+"\x00"+posseStatus(t)+"\x00"+t.SessionID+"\x00"+t.ToolName+"\x00"+t.Prompt)
+		flags := ""
+		if t.Pinned {
+			flags += "P"
+		}
+		if t.Parked {
+			flags += "K"
+		}
+		out = append(out, t.ID+"\x00"+t.Agent+"\x00"+tabTitle(t)+"\x00"+state+"\x00"+posseStatus(t)+"\x00"+flags+"\x00"+t.SessionID+"\x00"+t.ToolName+"\x00"+t.Prompt)
 	}
 	return out
 }
@@ -790,6 +813,52 @@ func (c *conn) dispatch(req request) error {
 		return c.async(req.ID, func() error { return c.gitBranches(req.ID, p) })
 	case "git.checkout":
 		return c.async(req.ID, func() error { return c.gitCheckout(req.ID, p) })
+	case "terminal.pin":
+		var a struct {
+			termParams
+			Pinned      *bool `json:"pinned"`
+			IfNotParked bool  `json:"ifNotParked"`
+		}
+		if err := json.Unmarshal(p, &a); err != nil {
+			return errorf("invalid_params", "invalid params: %v", err)
+		}
+		if a.Pinned == nil {
+			return errorf("invalid_params", "pinned boolean required")
+		}
+		if err := s.host.PinTerminal(a.Terminal, *a.Pinned, a.IfNotParked); err != nil {
+			var re *rpc.Error
+			if errors.As(err, &re) {
+				return errorf(re.Code, "%s", re.Message)
+			}
+			return errorf("not_found", "%v", err)
+		}
+		return c.reply(req.ID, map[string]any{"pinned": *a.Pinned})
+	case "terminal.park":
+		var a termParams
+		if err := json.Unmarshal(p, &a); err != nil {
+			return errorf("invalid_params", "invalid params: %v", err)
+		}
+		if err := s.host.ParkTerminal(a.Terminal); err != nil {
+			var re *rpc.Error
+			if errors.As(err, &re) {
+				return errorf(re.Code, "%s", re.Message)
+			}
+			return errorf("not_found", "%v", err)
+		}
+		return c.reply(req.ID, map[string]any{"closed": true, "parked": true})
+	case "terminal.resume":
+		var a termParams
+		if err := json.Unmarshal(p, &a); err != nil {
+			return errorf("invalid_params", "invalid params: %v", err)
+		}
+		if err := s.host.ResumeTerminal(a.Terminal); err != nil {
+			var re *rpc.Error
+			if errors.As(err, &re) {
+				return errorf(re.Code, "%s", re.Message)
+			}
+			return errorf("not_found", "%v", err)
+		}
+		return c.reply(req.ID, map[string]any{"terminal": a.Terminal, "resumed": true})
 	case "terminal.close", "session.tabs.close":
 		var a struct {
 			termParams
@@ -801,6 +870,10 @@ func (c *conn) dispatch(req request) error {
 			id, _, _ = strings.Cut(strings.TrimPrefix(a.TabID, "tab-"), "::")
 		}
 		if err := s.host.CloseTerminal(id); err != nil {
+			var re *rpc.Error
+			if errors.As(err, &re) {
+				return errorf(re.Code, "%s", re.Message)
+			}
 			return errorf("not_found", "%v", err)
 		}
 		return c.reply(req.ID, map[string]any{"closed": true})

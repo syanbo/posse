@@ -15,11 +15,11 @@ func RemoteFeatures(goos, edition string) []string {
 	switch goos {
 	case "darwin":
 		if edition == "headless" {
-			return []string{"autostart.v1", "autostart.write.v1", "awake.v1", "media.thumbs.v1", "memory.v1", "mobile.pair.quic.v1", "mobile.v1", "models.v1", "procmem.v1", "tailscale.v1", "trash.v1"}
+			return []string{"autostart.v1", "autostart.write.v1", "awake.v1", "media.thumbs.v1", "memory.v1", "mobile.pair.quic.v1", "mobile.v1", "models.v1", "procmem.v1", "tailscale.v1", "terminal.pin.v1", "trash.v1"}
 		}
-		return []string{"autostart.v1", "autostart.write.v1", "awake.v1", "desk.v1", "media.thumbs.v1", "memory.v1", "mobile.pair.quic.v1", "mobile.v1", "models.v1", "procmem.v1", "tailscale.v1", "trash.v1"}
+		return []string{"autostart.v1", "autostart.write.v1", "awake.v1", "desk.v1", "media.thumbs.v1", "memory.v1", "mobile.pair.quic.v1", "mobile.v1", "models.v1", "procmem.v1", "tailscale.v1", "terminal.pin.v1", "trash.v1"}
 	case "linux":
-		return []string{"autostart.v1", "autostart.write.v1", "memory.v1", "mobile.pair.quic.v1", "mobile.v1", "models.v1", "procmem.v1", "tailscale.v1"}
+		return []string{"autostart.v1", "autostart.write.v1", "memory.v1", "mobile.pair.quic.v1", "mobile.v1", "models.v1", "procmem.v1", "tailscale.v1", "terminal.pin.v1"}
 	default:
 		return nil
 	}

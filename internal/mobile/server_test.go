@@ -127,7 +127,10 @@ func (h *fakeHost) BeginGitWrite(ctx context.Context, target GitWriteTarget) (co
 	return ctx, func() {}, nil
 }
 
-func (h *fakeHost) CloseTerminal(id string) error { return nil }
+func (h *fakeHost) CloseTerminal(id string) error                         { return nil }
+func (h *fakeHost) ParkTerminal(id string) error                          { return nil }
+func (h *fakeHost) ResumeTerminal(id string) error                        { return nil }
+func (h *fakeHost) PinTerminal(id string, pinned, ifNotParked bool) error { return nil }
 func (h *fakeHost) RecordGit(r GitRecord) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

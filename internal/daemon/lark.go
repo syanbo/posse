@@ -237,7 +237,7 @@ func (d *Daemon) larkStatus(_ context.Context, _ json.RawMessage) (any, error) {
 	return map[string]any{"revision": cfg.Revision, "ownerOpenId": cfg.OwnerOpenID, "statuses": statuses}, nil
 }
 
-func (d *Daemon) larkBotSave(_ context.Context, raw json.RawMessage) (any, error) {
+func (d *Daemon) larkBotSave(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
 		OwnerOpenID   string         `json:"ownerOpenId,omitempty"`
 		Bot           lark.BotConfig `json:"bot"`
@@ -304,12 +304,21 @@ func (d *Daemon) larkBotSave(_ context.Context, raw json.RawMessage) (any, error
 			}
 		}
 	}
+	if hasPrev {
+		var finish func()
+		var err error
+		ctx, finish, err = d.beginWorkspaceOperation(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer finish()
+	}
 	cfg.Revision++
 	if err := lark.SaveConfig(d.cfg.Home, cfg); err != nil {
 		return nil, err
 	}
 	if hasPrev {
-		d.reconcileLarkBotChanges(prevBot, bot)
+		d.reconcileLarkBotChanges(ctx, prevBot, bot)
 	}
 	if gw := d.larkGateway(); gw != nil {
 		gw.Reload(cfg)
@@ -510,12 +519,17 @@ func (d *Daemon) mutateLarkChatOverrideOpts(botID, chatID string, createOnly boo
 	if err := d.validateEffectiveLarkBot(nextBot); err != nil {
 		return lark.BotConfig{}, rpc.Errorf(rpc.CodeBadRequest, "%s", err.Error())
 	}
+	opCtx, finish, err := d.beginWorkspaceOperation(context.Background())
+	if err != nil {
+		return lark.BotConfig{}, err
+	}
+	defer finish()
 	cfg.Bots[idx] = nextBot
 	cfg.Revision++
 	if err := lark.SaveConfig(d.cfg.Home, cfg); err != nil {
 		return lark.BotConfig{}, err
 	}
-	d.reconcileLarkChatBindings(prevBot, nextBot, chatID)
+	d.reconcileLarkChatBindings(opCtx, prevBot, nextBot, chatID)
 	if gw := d.larkGateway(); gw != nil {
 		gw.Reload(cfg)
 	}
@@ -552,12 +566,17 @@ func (d *Daemon) deleteLarkChatOverride(botID, chatID string, expectedRev int64)
 	}
 	nextBot.Chats = out
 	nextBot = lark.NormalizeBot(nextBot)
+	opCtx, finish, err := d.beginWorkspaceOperation(context.Background())
+	if err != nil {
+		return lark.BotConfig{}, err
+	}
+	defer finish()
 	cfg.Bots[idx] = nextBot
 	cfg.Revision++
 	if err := lark.SaveConfig(d.cfg.Home, cfg); err != nil {
 		return lark.BotConfig{}, err
 	}
-	d.reconcileLarkChatBindings(prevBot, nextBot, chatID)
+	d.reconcileLarkChatBindings(opCtx, prevBot, nextBot, chatID)
 	if gw := d.larkGateway(); gw != nil {
 		gw.Reload(cfg)
 	}
@@ -575,7 +594,7 @@ func larkEffectiveRuntimeChanged(a, b lark.BotConfig) bool {
 		a.SessionMode != b.SessionMode
 }
 
-func (d *Daemon) reconcileLarkBotChanges(prevBot, nextBot lark.BotConfig) {
+func (d *Daemon) reconcileLarkBotChanges(ctx context.Context, prevBot, nextBot lark.BotConfig) {
 	bindings, err := d.store.ListLarkBindings(nextBot.ID)
 	if err != nil || len(bindings) == 0 {
 		return
@@ -586,19 +605,24 @@ func (d *Daemon) reconcileLarkBotChanges(prevBot, nextBot lark.BotConfig) {
 			continue
 		}
 		seen[b.ChatID] = true
-		d.reconcileLarkChatBindings(prevBot, nextBot, b.ChatID)
+		d.reconcileLarkChatBindings(ctx, prevBot, nextBot, b.ChatID)
 	}
 }
 
 // reconcileLarkChatBindings 在群分身或上级默认配置发生实质变更（profile、工作区、Agent、角色、权限、会话粒度）时，
 // 先取消该群旧讨论中尚未启动的排队轮次（防止旧队列在绑定退役后退回全局默认权限启动），
 // 再退役旧活跃绑定并清理旧 worker 审批缓存，使下一条消息按新配置与新启动参数生效。
-func (d *Daemon) reconcileLarkChatBindings(prevBot, nextBot lark.BotConfig, chatID string) {
+func (d *Daemon) reconcileLarkChatBindings(ctx context.Context, prevBot, nextBot lark.BotConfig, chatID string) {
 	prevEff, _ := prevBot.EffectiveForChat(chatID)
 	nextEff, _ := nextBot.EffectiveForChat(chatID)
 	if !larkEffectiveRuntimeChanged(prevEff, nextEff) {
 		return
 	}
+	_, finish, err := d.beginWorkspaceOperation(ctx)
+	if err != nil {
+		return
+	}
+	defer finish()
 	bindings, err := d.store.ListLarkBindings(nextBot.ID)
 	if err != nil {
 		return
@@ -623,7 +647,7 @@ func (d *Daemon) reconcileLarkChatBindings(prevBot, nextBot lark.BotConfig, chat
 		if m, err := d.store.Member(b.MemberID); err == nil && m.Worker != "" {
 			d.perms.ClearTerminal(m.Worker)
 			if !hasRunning {
-				d.closeTerminal(m.Worker, 2*time.Second)
+				d.destroyTerminal(m.Worker, 2*time.Second)
 			}
 		}
 		if !hasRunning {
@@ -837,13 +861,18 @@ func (h larkHost) SwitchAgent(b store.LarkBinding, agentName, model string) (sto
 	if model != "" {
 		m.Model = model
 	}
+	_, finish, err := h.d.beginWorkspaceOperation(context.Background())
+	if err != nil {
+		return b, err
+	}
+	defer finish()
 	old, _, err := h.d.store.UpdateMemberApplyNow(m)
 	if err != nil {
 		return b, err
 	}
 	if old.Worker != "" {
 		h.d.perms.ClearTerminal(old.Worker)
-		h.d.closeTerminal(old.Worker, 2*time.Second)
+		h.d.destroyTerminal(old.Worker, 2*time.Second)
 	}
 	b.Agent = agentName
 	if err := h.d.store.SaveLarkBinding(b); err != nil {
@@ -862,6 +891,11 @@ func (h larkHost) SwitchWorkspace(b store.LarkBinding, query string) (store.Lark
 	if err != nil {
 		return b, err
 	}
+	_, finish, err := h.d.beginWorkspaceOperation(context.Background())
+	if err != nil {
+		return b, err
+	}
+	defer finish()
 	m.WorkspaceID = w.ID
 	old, _, err := h.d.store.UpdateMemberApplyNow(m)
 	if err != nil {
@@ -869,7 +903,7 @@ func (h larkHost) SwitchWorkspace(b store.LarkBinding, query string) (store.Lark
 	}
 	if old.Worker != "" {
 		h.d.perms.ClearTerminal(old.Worker)
-		h.d.closeTerminal(old.Worker, 2*time.Second)
+		h.d.destroyTerminal(old.Worker, 2*time.Second)
 	}
 	b.WorkspaceID = w.ID
 	if err := h.d.store.SaveLarkBinding(b); err != nil {
@@ -880,10 +914,15 @@ func (h larkHost) SwitchWorkspace(b store.LarkBinding, query string) (store.Lark
 }
 
 func (h larkHost) ResetBinding(botID, chatID, threadKey string) error {
+	_, finish, err := h.d.beginWorkspaceOperation(context.Background())
+	if err != nil {
+		return err
+	}
+	defer finish()
 	if b, err := h.d.store.ActiveLarkBinding(botID, chatID, threadKey); err == nil {
 		if m, err := h.d.store.Member(b.MemberID); err == nil && m.Worker != "" {
 			h.d.perms.ClearTerminal(m.Worker)
-			h.d.closeTerminal(m.Worker, 2*time.Second)
+			h.d.destroyTerminal(m.Worker, 2*time.Second)
 		}
 		_ = h.d.store.SetArchived(b.DiscussionKey, true, time.Now())
 	}
@@ -985,10 +1024,15 @@ func (h larkHost) StopExecution(execID string) error {
 	if !store.ExecActive(x.State) {
 		return nil
 	}
+	_, finish, err := h.d.beginWorkspaceOperation(context.Background())
+	if err != nil {
+		return err
+	}
+	defer finish()
 	h.d.freezeExecModel(x.ID, x.Agent, x.Worker)
 	h.d.finalizeTraceAsync(x.ID, x.Worker)
 	h.d.store.EndTask(x.TaskID, store.TaskStopped, nil, store.ExecStopped, "stopped by the user", false, time.Now())
-	h.d.closeTerminal(x.Worker, 2*time.Second)
+	h.d.destroyTerminal(x.Worker, 2*time.Second)
 	h.d.taskNotify()
 	h.d.discKick()
 	h.d.larkOnExecFinished(x.Discussion, x.ID, store.ExecStopped, "stopped by the user")

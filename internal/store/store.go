@@ -73,10 +73,14 @@ type Terminal struct {
 	Agent         string     `json:"agent,omitempty"`
 	SessionID     string     `json:"sessionId,omitempty"`     // agent 的会话，重启后按它续接
 	Cwd           string     `json:"cwd,omitempty"`           // 前台程序最后所在的目录，重启后在这里恢复
+	Dir           string     `json:"dir,omitempty"`           // 启动时的原始目录（用于聊天子目录归属，不随前台 cd 改变）
 	Label         string     `json:"label,omitempty"`         // 旧版可读的显示名（显式会话标题优先，否则兜底标题）
 	SessionTitle  string     `json:"sessionTitle,omitempty"`  // 显式会话标题，优先级高于任务标题
 	FallbackTitle string     `json:"fallbackTitle,omitempty"` // 原始兜底标题（OSC / Grok / 退出兜底），优先级低于任务标题
-	State         string     `json:"state"`                   // running | exited | lost（上一个常驻进程留下、等着恢复）
+	Pinned        bool       `json:"pinned,omitempty"`        // 已固定在侧栏：关闭标签后停进程并保留为 parked，点击再恢复
+	RunGen        int64      `json:"-"`                       // 运行代次：每次启动或恢复递增，防止旧进程退出/关闭覆盖新实例
+	ResumeToken   string     `json:"-"`                       // 本次休眠恢复尝试的唯一令牌，随热交接和共享库保留
+	State         string     `json:"state"`                   // running | exited | lost（重启待恢复）| parked（固定休眠）
 	ExitCode      *int       `json:"exitCode,omitempty"`
 	CreatedAt     time.Time  `json:"createdAt"`
 	EndedAt       *time.Time `json:"endedAt,omitempty"`
@@ -138,7 +142,7 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
-	for _, c := range [][2]string{{"tasks", "model"}, {"tasks", "effort"}, {"tasks", "discussion_id"}, {"terminals", "session_id"}, {"terminals", "cwd"}, {"terminals", "label"}, {"terminals", "session_title"}, {"terminals", "fallback_title"}, {"terminals", "session_title_key"}, {"messages", "outcome"}} {
+	for _, c := range [][2]string{{"tasks", "model"}, {"tasks", "effort"}, {"tasks", "discussion_id"}, {"terminals", "session_id"}, {"terminals", "cwd"}, {"terminals", "dir"}, {"terminals", "label"}, {"terminals", "session_title"}, {"terminals", "fallback_title"}, {"terminals", "session_title_key"}, {"terminals", "resume_token"}, {"messages", "outcome"}} {
 		if err := addColumn(db, c[0], c[1], "TEXT NOT NULL DEFAULT ''"); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("migrate: %w", err)
@@ -147,6 +151,12 @@ func Open(path string) (*Store, error) {
 	if err := addColumn(db, "tasks", "fast", "INTEGER"); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
+	}
+	for _, c := range [][3]string{{"terminals", "pinned", "INTEGER NOT NULL DEFAULT 0"}, {"terminals", "run_gen", "INTEGER NOT NULL DEFAULT 0"}} {
+		if err := addColumn(db, c[0], c[1], c[2]); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrate: %w", err)
+		}
 	}
 	if _, err := db.Exec(`INSERT OR IGNORE INTO antigravity_session_dirs(session_id,cwd) ` + antigravityTerminalDirs); err != nil {
 		db.Close()
@@ -380,8 +390,16 @@ func (s *Store) FindWorkspaces(sel string) ([]Workspace, error) {
 
 func (s *Store) AddTerminal(t Terminal) error {
 	cmd, _ := json.Marshal(t.Command)
-	_, err := s.db.Exec(`INSERT INTO terminals(id,workspace_id,title,command,agent,session_id,cwd,state,created_at) VALUES(?,?,?,?,?,?,?,?,?)`,
-		t.ID, t.WorkspaceID, t.Title, string(cmd), t.Agent, t.SessionID, t.Cwd, t.State, ms(t.CreatedAt))
+	dir := t.Dir
+	if dir == "" {
+		dir = t.Cwd
+	}
+	runGen := t.RunGen
+	if runGen <= 0 {
+		runGen = 1
+	}
+	_, err := s.db.Exec(`INSERT INTO terminals(id,workspace_id,title,command,agent,session_id,cwd,dir,pinned,run_gen,state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+		t.ID, t.WorkspaceID, t.Title, string(cmd), t.Agent, t.SessionID, t.Cwd, dir, t.Pinned, runGen, t.State, ms(t.CreatedAt))
 	return err
 }
 
@@ -406,7 +424,26 @@ func (s *Store) SetTerminalResume(id, agent, sessionID, cwd, fallback, sessionTi
 	return err
 }
 
-// ReviveTerminal 把恢复了的终端改回运行中，并同步更新目录、标题与校验键；名字和创建时间不变。
+// SetTerminalResumeGen 仅在终端仍处于指定运行代次且为 running 时更新恢复元数据，防止旧进程回调覆写恢复后的新会话。
+func (s *Store) SetTerminalResumeGen(id string, runGen int64, agent, sessionID, cwd, fallback, sessionTitle string) (bool, error) {
+	displayLabel := sessionTitle
+	if displayLabel == "" {
+		displayLabel = fallback
+	}
+	var key string
+	if sessionTitle != "" || fallback != "" {
+		key = resumeTitleKey(agent, sessionID, displayLabel)
+	}
+	res, err := s.db.Exec(`UPDATE terminals SET agent=?, session_id=?, cwd=?, label=?, session_title=?, fallback_title=?, session_title_key=? WHERE id=? AND run_gen=? AND state='running'`,
+		agent, sessionID, cwd, displayLabel, sessionTitle, fallback, key, id, runGen)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// ReviveTerminal 把恢复了的终端改回运行中，并同步更新目录、标题与校验键；名字、原始目录和创建时间不变。
 func (s *Store) ReviveTerminal(id string, command []string, agent, sessionID, cwd, fallback, sessionTitle string) error {
 	cmd, _ := json.Marshal(command)
 	displayLabel := sessionTitle
@@ -417,21 +454,67 @@ func (s *Store) ReviveTerminal(id string, command []string, agent, sessionID, cw
 	if sessionTitle != "" || fallback != "" {
 		key = resumeTitleKey(agent, sessionID, displayLabel)
 	}
-	_, err := s.db.Exec(`UPDATE terminals SET command=?, agent=?, session_id=?, cwd=?, label=?, session_title=?, fallback_title=?, session_title_key=?, state='running' WHERE id=? AND state='lost'`,
+	_, err := s.db.Exec(`UPDATE terminals SET command=?, agent=?, session_id=?, cwd=?, label=?, session_title=?, fallback_title=?, session_title_key=?, run_gen=run_gen+1, state='running' WHERE id=? AND state IN ('lost','parked')`,
 		string(cmd), agent, sessionID, cwd, displayLabel, sessionTitle, fallback, key, id)
 	return err
 }
 
-// LostTerminals 是等着恢复的终端（工作区还在的），按创建时间排序；workspaceID 为空时是全部。
-func (s *Store) LostTerminals(workspaceID string) ([]Terminal, error) {
-	if workspaceID == "" {
-		return s.lostTerminals("")
+// ReviveTerminalGen 按预期状态与目标代次恢复终端，防止并发恢复或重复唤醒覆盖新代次；原始目录 dir 不变。
+func (s *Store) ReviveTerminalGen(id, fromState string, nextGen int64, resumeToken string, command []string, agent, sessionID, cwd, fallback, sessionTitle string) (bool, error) {
+	cmd, _ := json.Marshal(command)
+	displayLabel := sessionTitle
+	if displayLabel == "" {
+		displayLabel = fallback
 	}
-	return s.lostTerminals(` AND t.workspace_id=?`, workspaceID)
+	var key string
+	if sessionTitle != "" || fallback != "" {
+		key = resumeTitleKey(agent, sessionID, displayLabel)
+	}
+	res, err := s.db.Exec(`UPDATE terminals SET command=?, agent=?, session_id=?, cwd=?, label=?, session_title=?, fallback_title=?, session_title_key=?, run_gen=?, resume_token=?, state='running' WHERE id=? AND state=?`,
+		string(cmd), agent, sessionID, cwd, displayLabel, sessionTitle, fallback, key, nextGen, resumeToken, id, fromState)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
-func (s *Store) LostTerminal(id string) (Terminal, error) {
-	ts, err := s.lostTerminals(` AND t.id=?`, id)
+// SetTerminalPinned 设置终端是否固定在侧栏。
+func (s *Store) SetTerminalPinned(id string, pinned bool) error {
+	_, err := s.db.Exec(`UPDATE terminals SET pinned=? WHERE id=?`, pinned, id)
+	return err
+}
+
+// ParkRunningTerminal 把指定运行代次的终端原子转为休眠态（含自然退出后尚未关闭的同代次标签），防止旧实例覆盖已恢复的新实例。
+func (s *Store) ParkRunningTerminal(id string, runGen int64) (bool, error) {
+	res, err := s.db.Exec(`UPDATE terminals SET state='parked', pinned=1 WHERE id=? AND run_gen=? AND state IN ('running','exited','lost','parked')`, id, runGen)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// ParkLostTerminal 把重启待恢复的终端原子转为固定休眠态。
+func (s *Store) ParkLostTerminal(id string) (bool, error) {
+	res, err := s.db.Exec(`UPDATE terminals SET state='parked', pinned=1 WHERE id=? AND state='lost'`, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// ParkedTerminals 返回固定休眠（parked）的终端，按创建时间排序；workspaceID 为空时是全部。
+func (s *Store) ParkedTerminals(workspaceID string) ([]Terminal, error) {
+	if workspaceID == "" {
+		return s.restorableTerminals(`t.state='parked'`, "")
+	}
+	return s.restorableTerminals(`t.state='parked'`, ` AND t.workspace_id=?`, workspaceID)
+}
+
+func (s *Store) ParkedTerminal(id string) (Terminal, error) {
+	ts, err := s.restorableTerminals(`t.state='parked'`, ` AND t.id=?`, id)
 	if err != nil {
 		return Terminal{}, err
 	}
@@ -441,9 +524,71 @@ func (s *Store) LostTerminal(id string) (Terminal, error) {
 	return ts[0], nil
 }
 
-func (s *Store) lostTerminals(cond string, args ...any) ([]Terminal, error) {
-	rows, err := s.db.Query(`SELECT t.id,t.workspace_id,t.title,t.command,t.agent,t.session_id,t.cwd,t.label,t.session_title,t.fallback_title,t.session_title_key,t.created_at FROM terminals t
-		JOIN workspaces w ON w.id=t.workspace_id WHERE t.state='lost'`+cond+` ORDER BY t.created_at`, args...)
+// LostTerminals 是上一个常驻进程留下、等着恢复的终端（工作区还在的），按创建时间排序；workspaceID 为空时是全部。
+func (s *Store) LostTerminals(workspaceID string) ([]Terminal, error) {
+	if workspaceID == "" {
+		return s.restorableTerminals(`t.state='lost'`, "")
+	}
+	return s.restorableTerminals(`t.state='lost'`, ` AND t.workspace_id=?`, workspaceID)
+}
+
+func (s *Store) LostTerminal(id string) (Terminal, error) {
+	ts, err := s.restorableTerminals(`t.state='lost'`, ` AND t.id=?`, id)
+	if err != nil {
+		return Terminal{}, err
+	}
+	if len(ts) == 0 {
+		return Terminal{}, ErrNotFound
+	}
+	return ts[0], nil
+}
+
+// ActiveTerminalDirs 返回除 excludeID 外所有未彻底结束终端（running/lost/parked）的原始目录与恢复目录，
+// 供聊天子目录清理使用，避免状态切换或自然退出等待期误删其他会话仍在引用的目录。
+func (s *Store) ActiveTerminalDirs(excludeID string) ([]string, error) {
+	rows, err := s.db.Query(`SELECT dir, cwd FROM terminals WHERE id != ? AND state IN ('running','lost','parked')`, excludeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var dir, cwd string
+		if err := rows.Scan(&dir, &cwd); err != nil {
+			return nil, err
+		}
+		if dir != "" {
+			out = append(out, dir)
+		}
+		if cwd != "" {
+			out = append(out, cwd)
+		}
+	}
+	return out, rows.Err()
+}
+
+// DormantTerminals 返回所有未运行但可恢复的终端（重启待恢复的 lost 与固定休眠的 parked），按创建时间排序。
+func (s *Store) DormantTerminals(workspaceID string) ([]Terminal, error) {
+	if workspaceID == "" {
+		return s.restorableTerminals(`t.state IN ('lost','parked')`, "")
+	}
+	return s.restorableTerminals(`t.state IN ('lost','parked')`, ` AND t.workspace_id=?`, workspaceID)
+}
+
+func (s *Store) DormantTerminal(id string) (Terminal, error) {
+	ts, err := s.restorableTerminals(`t.state IN ('lost','parked')`, ` AND t.id=?`, id)
+	if err != nil {
+		return Terminal{}, err
+	}
+	if len(ts) == 0 {
+		return Terminal{}, ErrNotFound
+	}
+	return ts[0], nil
+}
+
+func (s *Store) restorableTerminals(stateCond, cond string, args ...any) ([]Terminal, error) {
+	rows, err := s.db.Query(`SELECT t.id,t.workspace_id,t.title,t.command,t.agent,t.session_id,t.cwd,t.dir,t.label,t.session_title,t.fallback_title,t.session_title_key,t.pinned,t.run_gen,t.state,t.created_at FROM terminals t
+		JOIN workspaces w ON w.id=t.workspace_id WHERE `+stateCond+cond+` ORDER BY t.created_at`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -453,14 +598,14 @@ func (s *Store) lostTerminals(cond string, args ...any) ([]Terminal, error) {
 		var t Terminal
 		var cmd, titleKey string
 		var at int64
-		if err := rows.Scan(&t.ID, &t.WorkspaceID, &t.Title, &cmd, &t.Agent, &t.SessionID, &t.Cwd, &t.Label, &t.SessionTitle, &t.FallbackTitle, &titleKey, &at); err != nil {
+		if err := rows.Scan(&t.ID, &t.WorkspaceID, &t.Title, &cmd, &t.Agent, &t.SessionID, &t.Cwd, &t.Dir, &t.Label, &t.SessionTitle, &t.FallbackTitle, &titleKey, &t.Pinned, &t.RunGen, &t.State, &at); err != nil {
 			return nil, err
 		}
 		if (t.SessionTitle != "" || t.FallbackTitle != "") && titleKey != resumeTitleKey(t.Agent, t.SessionID, t.Label) {
 			t.SessionTitle, t.FallbackTitle = "", ""
 		}
 		json.Unmarshal([]byte(cmd), &t.Command)
-		t.State, t.CreatedAt = "lost", fromMS(at)
+		t.CreatedAt = fromMS(at)
 		out = append(out, t)
 	}
 	return out, rows.Err()
@@ -476,11 +621,11 @@ func (s *Store) SetTerminalTitle(id, title string) error {
 	return err
 }
 
-// TerminalResume 读终端的名字和恢复信息（交接过来的终端用，两边共用一个数据库）。
+// TerminalResume 读终端的名字、固定标记、原始目录、代次、恢复令牌和恢复信息（交接过来的终端用，两边共用一个数据库）。
 func (s *Store) TerminalResume(id string) (Terminal, error) {
 	t := Terminal{ID: id}
 	var titleKey string
-	err := s.db.QueryRow(`SELECT title,agent,session_id,cwd,label,session_title,fallback_title,session_title_key FROM terminals WHERE id=?`, id).Scan(&t.Title, &t.Agent, &t.SessionID, &t.Cwd, &t.Label, &t.SessionTitle, &t.FallbackTitle, &titleKey)
+	err := s.db.QueryRow(`SELECT title,agent,session_id,cwd,dir,label,session_title,fallback_title,session_title_key,pinned,run_gen,resume_token FROM terminals WHERE id=?`, id).Scan(&t.Title, &t.Agent, &t.SessionID, &t.Cwd, &t.Dir, &t.Label, &t.SessionTitle, &t.FallbackTitle, &titleKey, &t.Pinned, &t.RunGen, &t.ResumeToken)
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, ErrNotFound
 	}
@@ -498,6 +643,26 @@ func (s *Store) EndTerminal(id, state string) error {
 // ExitTerminalIfRunning 把还记着 running 的终端记为已退出，报告改没改（已经记过退出、lost 的不动）。
 func (s *Store) ExitTerminalIfRunning(id string) (bool, error) {
 	res, err := s.db.Exec(`UPDATE terminals SET state='exited' WHERE id=? AND state='running'`, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// ExitTerminalIfRunningGen 仅把仍处于指定运行代次且 running 的终端记为已退出，防止旧进程延迟回调覆盖已恢复的新进程。
+func (s *Store) ExitTerminalIfRunningGen(id string, runGen int64) (bool, error) {
+	res, err := s.db.Exec(`UPDATE terminals SET state='exited' WHERE id=? AND state='running' AND run_gen=?`, id, runGen)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// ExitTerminalForGen 把指定运行代次的终端（含自然退出后暂存为 parked 的同代次标签）记为 exited，用于取消固定或彻底销毁。
+func (s *Store) ExitTerminalForGen(id string, runGen int64) (bool, error) {
+	res, err := s.db.Exec(`UPDATE terminals SET state='exited' WHERE id=? AND run_gen=? AND state IN ('running','parked')`, id, runGen)
 	if err != nil {
 		return false, err
 	}

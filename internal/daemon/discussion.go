@@ -1280,8 +1280,16 @@ func (d *Daemon) discMemberUpdate(ctx context.Context, raw json.RawMessage) (any
 	}
 	nm := store.Member{ID: old.ID, Name: p.Name, Role: strings.TrimSpace(p.Role), Agent: p.Agent, Model: p.Model, Effort: p.Effort,
 		WorkspaceID: w.ID, WorkspaceLabel: label, Access: access}
+	if p.ApplyNow {
+		var finish func()
+		ctx, finish, err = d.beginWorkspaceOperation(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer finish()
+	}
 	if disc.Mirror {
-		return d.mirrorMemberUpdate(disc, old, nm, p.ApplyNow)
+		return d.mirrorMemberUpdate(ctx, disc, old, nm, p.ApplyNow)
 	}
 	if p.ApplyNow {
 		// 检查没有请求、改配置、解开旧 worker 在一个事务里：有请求时什么都不改
@@ -1299,6 +1307,11 @@ func (d *Daemon) discMemberUpdate(ctx context.Context, raw json.RawMessage) (any
 
 // releaseWorker 解开成员的 worker 并关掉它的终端（专用 worker，关掉会丢掉它的上下文）。
 func (d *Daemon) releaseWorker(memberID string, force bool) error {
+	_, finish, err := d.beginWorkspaceOperation(context.Background())
+	if err != nil {
+		return err
+	}
+	defer finish()
 	old, err := d.store.ReleaseWorker(memberID, force)
 	if err != nil {
 		return discError(err)
@@ -1312,7 +1325,7 @@ func (d *Daemon) closeDiscWorker(taskID, worker string) {
 		d.store.EndTask(taskID, store.TaskStopped, nil, store.ExecStopped, "worker closed", false, time.Now())
 	}
 	if worker != "" {
-		d.closeTerminal(worker, 2*time.Second)
+		d.destroyTerminal(worker, 2*time.Second)
 	}
 	d.taskNotify()
 }
@@ -1332,6 +1345,11 @@ func (d *Daemon) discMemberRemove(ctx context.Context, raw json.RawMessage) (any
 	if !d.mine(cur.Owner) {
 		return nil, notYours(cur.Name)
 	}
+	_, finish, err := d.beginWorkspaceOperation(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer finish()
 	if disc, err := d.discussion(cur.Discussion); err == nil && disc.Mirror {
 		rc, err := d.mirrorConn(disc)
 		if err != nil {
@@ -1704,10 +1722,15 @@ func (d *Daemon) discStop(ctx context.Context, raw json.RawMessage) (any, error)
 	if x.State == store.ExecStarting {
 		return nil, rpc.Errorf(rpc.CodeConflict, "execution %s is still starting; try again in a moment", x.ID)
 	}
+	_, finish, err := d.beginWorkspaceOperation(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer finish()
 	d.freezeExecModel(x.ID, x.Agent, x.Worker)
 	d.finalizeTraceAsync(x.ID, x.Worker)
 	d.store.EndTask(x.TaskID, store.TaskStopped, nil, store.ExecStopped, "stopped by the user", false, time.Now())
-	d.closeTerminal(x.Worker, 2*time.Second)
+	d.destroyTerminal(x.Worker, 2*time.Second)
 	d.taskNotify()
 	d.discKick()
 	d.larkOnExecFinished(x.Discussion, x.ID, store.ExecStopped, "stopped by the user")
@@ -1789,6 +1812,11 @@ func (d *Daemon) discIsolate(ctx context.Context, raw json.RawMessage) (any, err
 	if err != nil {
 		return nil, err
 	}
+	ctx, finish, err := d.beginWorkspaceOperation(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer finish()
 	name := strings.TrimSpace(p.Worktree)
 	if name == "" {
 		name = "discuss-" + strings.ToLower(strings.TrimPrefix(m.ID, "dmb_"))[:8]

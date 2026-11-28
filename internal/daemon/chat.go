@@ -140,11 +140,25 @@ func (d *Daemon) dropChatFolder(id, dir string) {
 	if ps, err := d.store.Projects(); err != nil || slices.ContainsFunc(ps, func(p store.Project) bool { return samePath(p.Path, dir) }) {
 		return
 	}
-	var others []string
+	// 先从数据库一次取齐所有 running/lost/parked 终端的原始目录与恢复目录，再补充内存中的运行中与已固定终端，
+	// 避免自然退出等待期（running 且 !Running()）或运行↔休眠切换间隙漏掉引用而误删聊天目录。
+	others, err := d.store.ActiveTerminalDirs(id)
+	if err != nil {
+		// 查库失败时保守不删，避免误删其他会话仍在使用的聊天目录。
+		return
+	}
 	d.mu.Lock()
 	for _, s := range d.terms {
-		if s.ID != id && s.Running() {
-			others = append(others, s.Dir)
+		if s.ID != id && (s.Running() || s.isPinned()) {
+			if s.origDir != "" {
+				others = append(others, s.origDir)
+			}
+			if s.Dir != "" {
+				others = append(others, s.Dir)
+			}
+			if cwd := s.savedCwd(); cwd != "" {
+				others = append(others, cwd)
+			}
 		}
 	}
 	d.mu.Unlock()

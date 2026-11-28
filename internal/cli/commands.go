@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -715,9 +716,17 @@ func cmdHook(e *env, args []string) error {
 	if socket == "" {
 		socket = e.socket
 	}
-	params := map[string]any{"terminalId": id, "agent": args[0], "event": args[1]}
-	if args[0] == "zcode" {
-		params["parentPid"] = os.Getppid()
+	params := map[string]any{
+		"terminalId": id,
+		"agent":      args[0],
+		"event":      args[1],
+		"parentPid":  os.Getppid(),
+	}
+	if gen, err := strconv.ParseInt(os.Getenv("POSSE_TERMINAL_GEN"), 10, 64); err == nil && gen > 0 {
+		params["runGen"] = gen
+	}
+	if tok := os.Getenv("POSSE_RESUME_TOKEN"); tok != "" {
+		params["resumeToken"] = tok
 	}
 	if json.Valid(payload) {
 		params["payload"] = json.RawMessage(payload)
