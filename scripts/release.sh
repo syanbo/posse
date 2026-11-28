@@ -261,5 +261,11 @@ if [ -n "$server_targets" ]; then
 	fi
 fi
 
+if [ -n "$archs" ]; then
+	if ! scripts/homebrew-cask.sh "$version"; then
+		echo "Homebrew Cask 同步失败，可稍后补跑：scripts/homebrew-cask.sh $version" >&2
+	fi
+fi
+
 echo "已发布 ${version}：$url/Posse.dmg（Intel：$url/Posse-Intel.dmg）"
 echo "推送提交和标签，再发 GitHub Release：git push && git push origin v$version && scripts/github-release.sh"

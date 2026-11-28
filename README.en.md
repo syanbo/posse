@@ -91,7 +91,11 @@ Also: arbitrarily nested split panes, completion alerts and Dock badges, quick c
 
 ## Install
 
-**Mac** (macOS 13 or later): download [Posse.dmg](https://posse.shaoyan.uk/Posse.dmg) for Apple silicon or [Posse-Intel.dmg](https://posse.shaoyan.uk/Posse-Intel.dmg) for Intel, and drag it into Applications; it updates itself from then on.
+**Mac** (macOS 13 or later): download [Posse.dmg](https://posse.shaoyan.uk/Posse.dmg) for Apple silicon or [Posse-Intel.dmg](https://posse.shaoyan.uk/Posse-Intel.dmg) for Intel, and drag it into Applications; it updates itself from then on. Or install via Homebrew (which also links the `posse` CLI into your PATH):
+
+```sh
+brew install --cask syanbo/tap/posse
+```
 
 **Android**: open <https://posse.shaoyan.uk/android/index.html> in your phone’s browser to download and install.
 

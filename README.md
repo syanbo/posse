@@ -91,7 +91,11 @@ Posse 自己的大部分功能，就是作者在手机上随时随地给 agent �
 
 ## 安装
 
-**Mac**（macOS 13 起）：Apple 芯片下载 [Posse.dmg](https://posse.shaoyan.uk/Posse.dmg)，Intel 芯片下载 [Posse-Intel.dmg](https://posse.shaoyan.uk/Posse-Intel.dmg)，拖进「应用程序」，之后自动更新。
+**Mac**（macOS 13 起）：Apple 芯片下载 [Posse.dmg](https://posse.shaoyan.uk/Posse.dmg)，Intel 芯片下载 [Posse-Intel.dmg](https://posse.shaoyan.uk/Posse-Intel.dmg)，拖进「应用程序」，之后自动更新。也可以用 Homebrew 安装（同时把 `posse` 命令装进 PATH）：
+
+```sh
+brew install --cask syanbo/tap/posse
+```
 
 **安卓**：手机浏览器打开 <https://posse.shaoyan.uk/android/index.html> 下载安装。
 
