@@ -125,7 +125,7 @@ func TestTargetGitContentHeadAndFailure(t *testing.T) {
 	targetGitContentHandler(t, f, discovery.Repos[0].Identity, []byte("committed\n"), []byte("disk\n"))
 	g := discoverTargetGit(t, a, v)
 	g.status = &gitx.Status{Commit: strings.Repeat("a", 40)}
-	d := &fileDoc{path: filepath.Join(v.root, "same.txt"), kind: docText, ed: editor.State{Buffer: editor.NewBuffer("unsaved\n")}}
+	d := &fileDoc{fileDocument: &fileDocument{path: filepath.Join(v.root, "same.txt"), kind: docText}, ed: editor.State{Buffer: editor.NewBuffer("unsaved\n")}}
 	v.insertDoc(d)
 	a.loadHead(v, d)
 	settleTargetGit(t, a, func() bool { return !d.headLoading })

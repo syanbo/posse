@@ -113,7 +113,7 @@ func localDesktopDocument(t *testing.T, a *app) (*filesView, *fileDoc) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := &fileDoc{path: path, kind: docText, base: base.Stamp, baseVersion: base, ed: editor.State{Buffer: editor.NewBuffer("base")}}
+	d := &fileDoc{fileDocument: &fileDocument{path: path, kind: docText, base: base.Stamp, baseVersion: base}, ed: editor.State{Buffer: editor.NewBuffer("base")}}
 	d.ed.Buffer.Set("submitted")
 	v := &filesView{wsID: "w", root: root, tree: files.NewTree(root), docs: []*fileDoc{d}, listAt: time.Now()}
 	newGitStates(v)

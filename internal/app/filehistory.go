@@ -71,7 +71,7 @@ func (a *app) selectHistory(v *filesView, d *fileDoc, ci gitx.CommitInfo) {
 	spec := diffSpec{root: d.log.root, rel: d.log.filter.Path, oldRev: parent, newRev: ci.Hash}
 	df := &diffDoc{diffSpec: spec, first: true}
 	df.state = editor.DiffState{Layout: h.layout, IgnoreWhitespace: h.ignoreWS}
-	hd := &fileDoc{path: "history:" + ci.Hash + ":" + spec.rel, diff: df, started: true}
+	hd := &fileDoc{fileDocument: &fileDocument{path: "history:" + ci.Hash + ":" + spec.rel, started: true}, diff: df}
 	if v.remote {
 		a.loadTargetHistory(v, d, ci, hd)
 		return

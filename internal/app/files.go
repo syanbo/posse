@@ -58,16 +58,14 @@ const (
 )
 
 // fileDoc 是文件标签里打开的一个文件。
-type fileDoc struct {
+// fileDocument 按工作区和路径共享。编辑器各有一份 State，但 Buffer 和磁盘版本只有一份。
+type fileDocument struct {
 	path        string
 	kind        docKind
 	loadSeq     uint64 // 旧读取不能覆盖重载或路径迁移后的文档。
 	loadCancel  context.CancelFunc
 	baseVersion files.Version
 	save        *fileSave
-	// transient 是预览标签（照 Orca）：文件树里单击打开，再单击别的文件就被换掉；双击、改了内容就常驻
-	transient bool
-	ed        editor.State
 	// base 是编辑器内容所依据的磁盘版本，保存前比对它，防止覆盖 agent 刚写的内容；
 	// seen 是轮询最近看到的磁盘版本，变了才重读。两者在冲突时不同。
 	base, seen files.Stamp
@@ -79,25 +77,34 @@ type fileDoc struct {
 	img        *ui.Bitmap
 	anim       *animPlayer // 动图：img 是它的位图
 	imgInfo    imageInfo
-	iv         imageView
-	preview    bool      // Markdown 和网页显示预览：打开时默认是，跳到某一行时切回源码
-	page       *htmlPage // 网页预览的页面，第一次显示预览时建，关掉标签时销毁
 	md         []mdBlock
 	mdVer      uint64
-	mdImgs     *mdImages      // 预览里的图片，关掉标签就释放
-	mdScroll   ui.ScrollState // 预览的滚动位置：切走后元素状态被回收，回来靠它接着看
-	find       docFind        // Markdown 预览和 Annotate 的查找栏（编辑器有自己的）
+	mdImgs     *mdImages // 最后一份视图关闭时释放预览图片。
 	// 未保存判断按缓冲区版本缓存：Modified 在有改动时要整份比较文本
 	modVer   uint64
 	modStale bool
 	modified bool
+	started  bool       // 已经开始读文件
+	views    []*fileDoc // 只有拆出额外的视图时才登记，从此跟踪仍然打开的视图。
+}
+
+type fileDoc struct {
+	*fileDocument
+	viewID int // 普通标签沿用路径键，额外拆出的视图有独立的键。
+	// transient 是预览标签（照 Orca）：文件树里单击打开，再单击别的文件就被换掉；双击、改了内容就常驻
+	transient bool
+	ed        editor.State
+	iv        imageView
+	preview   bool           // Markdown 和网页显示预览：打开时默认是，跳到某一行时切回源码
+	page      *htmlPage      // 网页预览的页面，第一次显示预览时建，关掉标签时销毁
+	mdScroll  ui.ScrollState // 预览的滚动位置：切走后元素状态被回收，回来靠它接着看
+	find      docFind        // Markdown 预览和 Annotate 的查找栏（编辑器有自己的）
 	// gotoLine、gotoSpan 是加载后要跳到的行（从 1 起）和要选中的字节范围（行内），0 表示不跳
 	gotoLine int
 	gotoSpan [2]int
 	shown    int  // 编辑器建过几帧：第一帧还没有尺寸，跳行要等到第二帧
 	focus    bool // 下一帧把焦点给编辑器
 	edRef    ui.Ref
-	started  bool // 已经开始读文件
 	// diff 不为空时这是一个 diff 标签页，path 是 diffKey；comp 不为空时是分支比较，path 是 compareKey
 	diff *diffDoc
 	comp *compareDoc
@@ -114,6 +121,39 @@ type fileDoc struct {
 	// hint 是编辑器顶上一闪而过的提示（没找到定义），hintAt 是开始显示的时间
 	hint   string
 	hintAt time.Time
+}
+
+func newFileDoc(path string) *fileDoc {
+	return &fileDoc{fileDocument: &fileDocument{path: path}, preview: hasPreview(path)}
+}
+
+func (d *fileDoc) addView(id int) *fileDoc {
+	view := &fileDoc{fileDocument: d.fileDocument, viewID: id, preview: d.preview}
+	view.ed = editor.State{Buffer: d.ed.Buffer, ReadOnly: d.readOnly, Label: filepath.Base(d.path)}
+	if d.views == nil {
+		d.views = []*fileDoc{d}
+	}
+	d.views = append(d.views, view)
+	return view
+}
+
+func (d *fileDoc) documentViews() []*fileDoc {
+	if d.views == nil {
+		return []*fileDoc{d}
+	}
+	return d.views
+}
+
+func (d *fileDoc) releaseView() {
+	if d.views != nil {
+		d.views = slices.DeleteFunc(d.views, func(view *fileDoc) bool { return view == d })
+	}
+	if len(d.views) == 0 {
+		closeWeb(d)
+	} else {
+		closeHTMLPage(d)
+	}
+	d.closeBlame()
 }
 
 func (d *fileDoc) name(m locales.Messages) string {
@@ -259,6 +299,7 @@ type filesView struct {
 	listGen      int      // 每起一遍列文件加一：只认最后起的那遍
 	listWait     []func() // 等着正在列的那遍的回调
 	docs         []*fileDoc
+	nextDocView  int
 	cur          *fileDoc
 	side         int // 文件栏：sideFiles、sideChanges
 	search       fileSearch
@@ -308,13 +349,7 @@ func (a *app) filesFor(w *workspace) *filesView {
 			v.tree.SetExpanded(d, true)
 		}
 	}
-	for _, p := range saved.Open {
-		d := &fileDoc{path: p, preview: hasPreview(p)}
-		v.docs = append(v.docs, d)
-		if p == saved.Current {
-			v.cur = d
-		}
-	}
+	v.restoreDocs(saved)
 	if v.cur == nil && len(v.docs) > 0 {
 		v.cur = v.docs[len(v.docs)-1]
 	}
@@ -322,22 +357,60 @@ func (a *app) filesFor(w *workspace) *filesView {
 	return v
 }
 
+func (v *filesView) restoreDocs(saved filesState) {
+	tabs := saved.Tabs
+	if len(tabs) == 0 {
+		for _, p := range saved.Open {
+			tabs = append(tabs, fileTabState{Path: p})
+		}
+	}
+	byPath := make(map[string]*fileDoc)
+	seen := make(map[string]bool)
+	for _, t := range tabs {
+		if t.Path == "" || t.View < 0 {
+			continue
+		}
+		d := &fileDoc{fileDocument: &fileDocument{path: t.Path}, viewID: t.View, preview: hasPreview(t.Path)}
+		key := docKey(d)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		if first := byPath[t.Path]; first != nil {
+			d = first.addView(t.View)
+		} else {
+			byPath[t.Path] = d
+		}
+		v.docs = append(v.docs, d)
+		v.nextDocView = max(v.nextDocView, t.View)
+		if t.Path == saved.Current && t.View == saved.CurrentView {
+			v.cur = d
+		}
+	}
+}
+
 // carryDocs 把旧目录下打开的文档搬到新目录下（同一个文档对象，编辑器里没保存的改动不丢），
 // 分栏里的标签跟着改名。diff、比较、日志依据旧目录的仓库状态，关掉；网页标签不在目录下，照旧。
 func (a *app) carryDocs(w *workspace, old, v *filesView) {
 	rename := map[string]string{}
+	moved := make(map[*fileDocument]bool)
+	v.nextDocView = old.nextDocView
 	for _, d := range old.docs {
 		switch {
 		case d.web != nil:
 		case d.virtual():
 			continue
 		default:
-			if rel, err := filepath.Rel(old.root, d.path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				from := docKey(d)
+			if rel, err := filepath.Rel(old.root, d.path); !moved[d.fileDocument] && err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				moved[d.fileDocument] = true
+				from := docKeyPrefix + d.path
 				d.cancelLoad()
+				for _, view := range d.documentViews() {
+					closeHTMLPage(view)
+				}
 				d.path = filepath.Join(v.root, rel)
 				d.baseVersion.Path = ""
-				rename[from] = docKey(d)
+				rename[from] = docKeyPrefix + d.path
 				// 旧路径消失时轮询记下的"没了"不算数：新路径按打开时的磁盘戳比，只是挪了目录的文件戳不变
 				d.seen, d.deleted = d.base, false
 			}
@@ -411,13 +484,23 @@ func (a *app) leaveFiles(w *workspace) {
 // saveFilesState 把打开的文件和展开的目录记进 ui.json。
 func (a *app) saveFilesState(v *filesView) {
 	st := filesState{Expanded: v.tree.Expansions()}
+	hasExtraView := false
+	seen := make(map[string]bool)
 	for _, d := range v.docs {
 		if !d.virtual() {
-			st.Open = append(st.Open, d.path)
+			st.Tabs = append(st.Tabs, fileTabState{Path: d.path, View: d.viewID})
+			hasExtraView = hasExtraView || d.viewID != 0
+			if !seen[d.path] {
+				st.Open = append(st.Open, d.path)
+				seen[d.path] = true
+			}
 		}
 	}
+	if !hasExtraView {
+		st.Tabs = nil
+	}
 	if v.cur != nil && !v.cur.virtual() {
-		st.Current = v.cur.path
+		st.Current, st.CurrentView = v.cur.path, v.cur.viewID
 	}
 	if a.state.Files == nil {
 		a.state.Files = map[string]filesState{}
@@ -597,14 +680,24 @@ func (a *app) openDoc(w *workspace, path string, line int, span [2]int, preview 
 		}
 	}
 	var d *fileDoc
+	// 分了栏时只换掉焦点格里的预览标签：别的格里的留着，新的进焦点格
+	inFocus := func(x *fileDoc) bool {
+		return w.ID != a.selected || !a.splitShown() || a.colOf(docKey(x)) == a.pane
+	}
 	for _, x := range v.docs {
-		if x.path == path {
+		if x.path != path {
+			continue
+		}
+		if d == nil {
 			d = x
 		}
+		if inFocus(x) {
+			d = x
+			break
+		}
 	}
-	// 分了栏时只换掉焦点格里的预览标签：别的格里的留着，新的进焦点格
 	replaceable := func(x *fileDoc) bool {
-		return x.isPreview() && (w.ID != a.selected || !a.splitShown() || a.colOf(docKey(x)) == a.pane)
+		return x.isPreview() && inFocus(x)
 	}
 	switch {
 	case d != nil:
@@ -612,13 +705,15 @@ func (a *app) openDoc(w *workspace, path string, line int, span [2]int, preview 
 		d.transient = d.transient && preview
 	case preview && slices.ContainsFunc(v.docs, replaceable):
 		i := slices.IndexFunc(v.docs, replaceable)
-		closeWeb(v.docs[i])
-		d = &fileDoc{path: path, transient: true, preview: hasPreview(path)}
+		v.docs[i].releaseView()
+		d = newFileDoc(path)
+		d.transient = true
 		// 分栏里原地换：被换掉的是这格唯一的标签时，先删旧的会把这格收掉、新的跑到别格
 		a.renameColumnKey(w.ID, docKey(v.docs[i]), docKey(d))
 		v.docs[i] = d
 	default:
-		d = &fileDoc{path: path, transient: preview, preview: hasPreview(path)}
+		d = newFileDoc(path)
+		d.transient = preview
 		v.insertDoc(d)
 	}
 	v.cur = d
@@ -785,23 +880,33 @@ func (a *app) applyContent(d *fileDoc, c files.Content, err error) {
 	}
 	d.readOnly = c.ReadOnly
 	if d.kind == docText && d.ed.Buffer != nil {
-		d.ed.ReadOnly = c.ReadOnly
 		// 重载：光标留在原来的行列上
-		pos := d.ed.CursorPos()
+		views := d.documentViews()
+		positions := make([]editor.Pos, len(views))
+		for i, view := range views {
+			positions[i] = view.ed.CursorPos()
+		}
 		d.ed.Buffer.Reset(c.Text)
 		snap := d.ed.Buffer.Snapshot()
-		pos.Line = min(pos.Line, snap.LineCount()-1)
-		pos.Col = min(pos.Col, len(snap.Line(pos.Line)))
-		off := snap.Offset(pos)
-		d.ed.Select(off, off)
+		for i, view := range views {
+			pos := positions[i]
+			pos.Line = min(pos.Line, snap.LineCount()-1)
+			pos.Col = min(pos.Col, len(snap.Line(pos.Line)))
+			off := snap.Offset(pos)
+			view.ed.ReadOnly = c.ReadOnly
+			view.ed.Select(off, off)
+		}
 		d.modStale = true
 		return
 	}
 	d.kind = docText
-	d.ed = editor.State{Buffer: editor.NewBuffer(c.Text), ReadOnly: c.ReadOnly, Label: filepath.Base(d.path)}
-	d.ed.Buffer.SetLanguage(editor.LanguageFor(d.path))
+	buf := editor.NewBuffer(c.Text)
+	buf.SetLanguage(editor.LanguageFor(d.path))
+	for _, view := range d.documentViews() {
+		view.ed = editor.State{Buffer: buf, ReadOnly: c.ReadOnly, Label: filepath.Base(d.path)}
+		view.shown = 0
+	}
 	d.modStale = true
-	d.shown = 0
 }
 
 // readError 是读文件失败时文件标签显示的报错：认得的两种给 Posse 自己的说明，其余经 errtext。
@@ -829,7 +934,9 @@ func (a *app) diskChanged(d *fileDoc, st files.Stamp, c files.Content, err error
 		return
 	}
 	d.seen = st
-	invalidateHTMLDocument(d)
+	for _, view := range d.documentViews() {
+		invalidateHTMLDocument(view)
+	}
 	switch {
 	case st.Missing:
 		d.deleted = true
@@ -848,17 +955,24 @@ func (a *app) reloadDoc(d *fileDoc) {
 
 // closeDoc 关闭文档，有未保存的改动时先问。
 func (a *app) closeDoc(v *filesView, d *fileDoc) {
-	if d.needsSave() {
-		a.askUnsaved([]*fileDoc{d}, func() { a.dropDoc(v, d) })
-		return
-	}
-	a.dropDoc(v, d)
+	a.closeDocs(v, []*fileDoc{d})
 }
 
 // closeDocs 关闭几个文档，其中有未保存改动的先一起问一次。
 func (a *app) closeDocs(v *filesView, docs []*fileDoc) {
-	var dirty []*fileDoc
+	var dirty, lastViews []*fileDoc
+	keep := make(map[*fileDocument]bool)
+	for _, d := range v.docs {
+		if !slices.Contains(docs, d) {
+			keep[d.fileDocument] = true
+		}
+	}
 	for _, d := range docs {
+		if keep[d.fileDocument] {
+			continue
+		}
+		keep[d.fileDocument] = true
+		lastViews = append(lastViews, d)
 		if d.needsSave() {
 			dirty = append(dirty, d)
 		}
@@ -870,7 +984,7 @@ func (a *app) closeDocs(v *filesView, docs []*fileDoc) {
 	}
 	if len(dirty) > 0 {
 		a.askUnsaved(dirty, drop)
-		a.unsaved.checkDocs = slices.Clone(docs)
+		a.unsaved.checkDocs = lastViews
 		return
 	}
 	drop()
@@ -895,7 +1009,7 @@ func (a *app) dropDoc(v *filesView, d *fileDoc) {
 	if v.repos.followDoc == d {
 		v.repos.followDoc = nil
 	}
-	if d.imgInfo.w*d.imgInfo.h > imageBigPixels && d.img != nil {
+	if len(d.documentViews()) == 1 && d.imgInfo.w*d.imgInfo.h > imageBigPixels && d.img != nil {
 		// 等这一帧画完、不再引用它的位图，再把内存还给系统
 		time.AfterFunc(time.Second, debug.FreeOSMemory)
 	}
@@ -904,7 +1018,7 @@ func (a *app) dropDoc(v *filesView, d *fileDoc) {
 		if _, ok := a.layoutOf(w.ID); ok {
 			a.dropColumnKey(w, docKey(d))
 			v.docs = slices.Delete(v.docs, i, i+1)
-			closeWeb(d)
+			d.releaseView()
 			if v.cur == d {
 				v.cur = nil
 			}
@@ -913,7 +1027,7 @@ func (a *app) dropDoc(v *filesView, d *fileDoc) {
 		}
 	}
 	v.docs = slices.Delete(v.docs, i, i+1)
-	closeWeb(d)
+	d.releaseView()
 	if v.cur == d {
 		v.cur = nil
 		if len(v.docs) > 0 {
@@ -931,10 +1045,12 @@ func (a *app) dropDoc(v *filesView, d *fileDoc) {
 // dirtyDocs 是所有工作区里有未保存改动的文档。
 func (a *app) dirtyDocs() []*fileDoc {
 	var out []*fileDoc
+	seen := make(map[*fileDocument]bool)
 	for _, v := range a.files {
 		for _, d := range v.docs {
-			if d.needsSave() {
+			if d.needsSave() && !seen[d.fileDocument] {
 				out = append(out, d)
+				seen[d.fileDocument] = true
 			}
 		}
 	}
@@ -1236,7 +1352,7 @@ func (a *app) pruneFiles() {
 		}
 		if !slices.ContainsFunc(v.docs, (*fileDoc).needsSave) {
 			for _, d := range v.docs {
-				closeWeb(d)
+				d.releaseView()
 			}
 			v.cancelGitReads()
 			delete(a.files, id)

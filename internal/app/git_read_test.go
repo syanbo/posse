@@ -279,7 +279,7 @@ func TestTargetGitWriteAndReadGuards(t *testing.T) {
 			if len(a.fetchAt) != 0 {
 				t.Fatal("remote auto fetch changed state")
 			}
-			d := &fileDoc{path: filepath.Join(v.root, "same.txt"), kind: docText, ed: editor.State{Buffer: editor.NewBuffer("keep")}}
+			d := &fileDoc{fileDocument: &fileDocument{path: filepath.Join(v.root, "same.txt"), kind: docText}, ed: editor.State{Buffer: editor.NewBuffer("keep")}}
 			a.loadHead(v, d)
 			a.gitChanged(g, nil)
 			if d.headFor != "" || d.headBuf != nil {

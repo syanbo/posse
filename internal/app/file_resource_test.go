@@ -39,7 +39,7 @@ func TestPreviewTargetImage(t *testing.T) {
 
 func TestTargetMarkdownRejectsLocalhost(t *testing.T) {
 	a, _, _, _ := remoteFileFixture(t, "target")
-	l := a.docImages(&fileDoc{path: "/repo/readme.md"}, "/repo")
+	l := a.docImages(&fileDoc{fileDocument: &fileDocument{path: "/repo/readme.md"}}, "/repo")
 	defer l.close()
 	for _, src := range []string{"http://localhost/image.png", "http://preview.localhost:8080/image.png", "https://LOCALHOST./image.png", "http://127.0.0.1/image.png", "http://[::1]/image.png", "http://0.0.0.0/image.png"} {
 		if _, _, err := l.read(src); err == nil || !strings.Contains(err.Error(), "files.httpResource") {
@@ -57,7 +57,7 @@ func TestTargetMarkdownRejectsLocalhost(t *testing.T) {
 
 func TestTargetMarkdownCloseCancelsRead(t *testing.T) {
 	a, f, _, _ := remoteFileFixture(t, "target")
-	l := a.docImages(&fileDoc{path: "/repo/readme.md"}, "/repo")
+	l := a.docImages(&fileDoc{fileDocument: &fileDocument{path: "/repo/readme.md"}}, "/repo")
 	defer l.close()
 	entered := make(chan struct{})
 	f.mu.Lock()
@@ -159,7 +159,7 @@ func TestTargetImageDocument(t *testing.T) {
 				return rpc.FileRangeResult{Data: encoded.Bytes(), Stamp: st, EOF: true}, nil
 			}
 			f.mu.Unlock()
-			d := &fileDoc{path: path, kind: docLoading, started: true}
+			d := &fileDoc{fileDocument: &fileDocument{path: path, kind: docLoading, started: true}}
 			if mode == "failure" {
 				d.kind, d.seen = docImage, files.Stamp{Ino: 7}
 			}
@@ -198,7 +198,7 @@ func TestTargetImageDocument(t *testing.T) {
 
 func TestTargetMarkdownResource(t *testing.T) {
 	a, f, _, _ := remoteFileFixture(t, "target")
-	d := &fileDoc{path: "/repo/docs/readme.md", ed: editor.State{Buffer: editor.NewBuffer("before")}}
+	d := &fileDoc{fileDocument: &fileDocument{path: "/repo/docs/readme.md"}, ed: editor.State{Buffer: editor.NewBuffer("before")}}
 	l := a.docImages(d, "/repo")
 	defer func() { d.mdImgs.close() }()
 	f.mu.Lock()

@@ -209,7 +209,7 @@ func TestTargetGitPathsHunk(t *testing.T) {
 			}
 			f.mu.Unlock()
 			// 编辑器缓冲区与逐段回滚各自保存版本，不能顺便把旧缓冲区标成已保存。
-			ed := &fileDoc{path: df.abs(), kind: docText, baseVersion: version, base: stamp, ed: editor.State{Buffer: editor.NewBuffer(old)}}
+			ed := &fileDoc{fileDocument: &fileDocument{path: df.abs(), kind: docText, baseVersion: version, base: stamp}, ed: editor.State{Buffer: editor.NewBuffer(old)}}
 			v.docs = append(v.docs, ed)
 			a.revertHunk(appL(), v, d, 0)
 			switch mode {

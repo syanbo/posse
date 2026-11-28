@@ -37,7 +37,7 @@ func hostViewsFixture(t *testing.T) (*hostViews, *app, *app) {
 func hostDirtyDoc(path, text string) *fileDoc {
 	b := editor.NewBuffer("base")
 	b.Set(text)
-	return &fileDoc{path: path, kind: docText, ed: editor.State{Buffer: b}, base: files.Stamp{Missing: true}}
+	return &fileDoc{fileDocument: &fileDocument{path: path, kind: docText, base: files.Stamp{Missing: true}}, ed: editor.State{Buffer: b}}
 }
 
 func TestHostViewsKeepDocumentsAndLayout(t *testing.T) {

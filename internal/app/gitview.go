@@ -435,7 +435,7 @@ func (a *app) openDiff(w *workspace, s diffSpec, siblings []diffSpec, first bool
 		a.loadDiff(v, d)
 		return
 	}
-	d := &fileDoc{path: key, diff: df}
+	d := &fileDoc{fileDocument: &fileDocument{path: key}, diff: df}
 	v.insertDoc(d)
 	d.started = true
 	a.loadDiff(v, d)

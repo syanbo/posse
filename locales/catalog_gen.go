@@ -24021,6 +24021,22 @@ func (msgs Messages) TabShowSessionButtons() string {
 	return Catalog.Format(msgs.locale, "tabShowSessionButtons", nil)
 }
 
+// TabSplitDown says "Split Down"
+// in the language the app shows.
+//
+// File tab context menu item: opens a second view of the file in a new pane
+// below.
+func TabSplitDown() string { return In(i18n.Locale()).TabSplitDown() }
+
+// TabSplitDown says "Split Down"
+// in the language of msgs.
+//
+// File tab context menu item: opens a second view of the file in a new pane
+// below.
+func (msgs Messages) TabSplitDown() string {
+	return Catalog.Format(msgs.locale, "tabSplitDown", nil)
+}
+
 // TabSplitMax says "Up to four panes"
 // in the language the app shows.
 //
@@ -24051,6 +24067,36 @@ func (msgs Messages) TabSplitMaxBody() string {
 	return Catalog.Format(msgs.locale, "tabSplitMaxBody", nil)
 }
 
+// TabSplitMoveDown says "Split and Move Down"
+// in the language the app shows.
+//
+// File tab context menu item: moves the current view into a new pane below.
+func TabSplitMoveDown() string { return In(i18n.Locale()).TabSplitMoveDown() }
+
+// TabSplitMoveDown says "Split and Move Down"
+// in the language of msgs.
+//
+// File tab context menu item: moves the current view into a new pane below.
+func (msgs Messages) TabSplitMoveDown() string {
+	return Catalog.Format(msgs.locale, "tabSplitMoveDown", nil)
+}
+
+// TabSplitMoveRight says "Split and Move Right"
+// in the language the app shows.
+//
+// File tab context menu item: moves the current view into a new pane to the
+// right.
+func TabSplitMoveRight() string { return In(i18n.Locale()).TabSplitMoveRight() }
+
+// TabSplitMoveRight says "Split and Move Right"
+// in the language of msgs.
+//
+// File tab context menu item: moves the current view into a new pane to the
+// right.
+func (msgs Messages) TabSplitMoveRight() string {
+	return Catalog.Format(msgs.locale, "tabSplitMoveRight", nil)
+}
+
 // TabSplitPlacedHere says "The new terminal was put in the current pane"
 // in the language the app shows.
 //
@@ -24065,6 +24111,22 @@ func TabSplitPlacedHere() string { return In(i18n.Locale()).TabSplitPlacedHere()
 // into the focused pane.
 func (msgs Messages) TabSplitPlacedHere() string {
 	return Catalog.Format(msgs.locale, "tabSplitPlacedHere", nil)
+}
+
+// TabSplitRight says "Split Right"
+// in the language the app shows.
+//
+// File tab context menu item: opens a second view of the file in a new pane
+// to the right.
+func TabSplitRight() string { return In(i18n.Locale()).TabSplitRight() }
+
+// TabSplitRight says "Split Right"
+// in the language of msgs.
+//
+// File tab context menu item: opens a second view of the file in a new pane
+// to the right.
+func (msgs Messages) TabSplitRight() string {
+	return Catalog.Format(msgs.locale, "tabSplitRight", nil)
 }
 
 // TabSplitTooSmall says "This pane is too small to split"

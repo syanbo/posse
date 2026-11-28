@@ -20,7 +20,7 @@ func TestFileWindowRawVersion(t *testing.T) {
 	if err := os.WriteFile(path, []byte(text), 0o640); err != nil {
 		t.Fatal(err)
 	}
-	d := &fileDoc{path: path, kind: docLoading}
+	d := &fileDoc{fileDocument: &fileDocument{path: path, kind: docLoading}}
 	a.loadDoc(d)
 	waitFileUpdate(t, a)
 	a.runPending()
@@ -35,7 +35,7 @@ func TestFileWindowVersionFailurePreservesDocument(t *testing.T) {
 	for _, poll := range []bool{false, true} {
 		t.Run(map[bool]string{false: "reload", true: "poll"}[poll], func(t *testing.T) {
 			a, f, path, _ := remoteFileFixture(t, "target contents")
-			d := &fileDoc{path: path, kind: docText, base: files.Stamp{Ino: 1}, baseVersion: files.Version{Path: "/before", Hash: "before"}, ed: editor.State{Buffer: editor.NewBuffer("keep")}}
+			d := &fileDoc{fileDocument: &fileDocument{path: path, kind: docText, base: files.Stamp{Ino: 1}, baseVersion: files.Version{Path: "/before", Hash: "before"}}, ed: editor.State{Buffer: editor.NewBuffer("keep")}}
 			before := d.baseVersion
 			f.mu.Lock()
 			normal := f.desktopCall
@@ -64,7 +64,7 @@ func TestFileWindowVersionRejectsStaleRead(t *testing.T) {
 	for _, poll := range []bool{false, true} {
 		t.Run(map[bool]string{false: "reload", true: "poll"}[poll], func(t *testing.T) {
 			a, _, path, st := remoteFileFixture(t, "target contents")
-			d := &fileDoc{path: path, kind: docText, base: st, ed: editor.State{Buffer: editor.NewBuffer("keep")}}
+			d := &fileDoc{fileDocument: &fileDocument{path: path, kind: docText, base: st}, ed: editor.State{Buffer: editor.NewBuffer("keep")}}
 			if poll {
 				a.pollFiles(&filesView{tree: files.NewTree(filepath.Dir(path)), docs: []*fileDoc{d}})
 			} else {

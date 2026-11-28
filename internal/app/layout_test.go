@@ -198,7 +198,7 @@ func docsApp(t *testing.T, a *app, w *workspace, paths ...string) (*filesView, [
 	v := &filesView{wsID: "w1", root: "/r", tree: files.NewTree("/r")}
 	var docs []*fileDoc
 	for _, p := range paths {
-		docs = append(docs, &fileDoc{path: "/r/" + p})
+		docs = append(docs, &fileDoc{fileDocument: &fileDocument{path: "/r/" + p}})
 	}
 	v.docs = slices.Clone(docs)
 	a.files = map[string]*filesView{"w1": v}

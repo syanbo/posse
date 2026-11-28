@@ -199,7 +199,7 @@ func (a *app) refreshWorktreeDiff(w *workspace, v *filesView, d *fileDoc) {
 		}
 	}
 	// 原比较标签已经关闭；仍使用该 diff 所属仓库，不借当前仓库的路径。
-	owner := &fileDoc{path: key, started: true, comp: &compareDoc{root: s.root, other: s.worktreeBase.revision, files: true}}
+	owner := &fileDoc{fileDocument: &fileDocument{path: key, started: true}, comp: &compareDoc{root: s.root, other: s.worktreeBase.revision, files: true}}
 	v.insertDoc(owner)
 	a.loadCompare(v, owner)
 }

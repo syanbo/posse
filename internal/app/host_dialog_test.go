@@ -338,7 +338,7 @@ func TestRemoteDisconnectedCardAndStatusBar(t *testing.T) {
 
 	// 有已打开的内存文档标签时，保留文档视图不遮挡草稿。
 	v := b.filesFor(&b.workspaces[0])
-	doc := &fileDoc{path: "/home/dev/ai/draft.md", kind: docText}
+	doc := &fileDoc{fileDocument: &fileDocument{path: "/home/dev/ai/draft.md", kind: docText}}
 	v.docs = []*fileDoc{doc}
 	b.activeTerm["w1"] = docKey(doc)
 	if !b.hasActiveDocTab(&b.workspaces[0]) {

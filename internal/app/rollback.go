@@ -211,7 +211,7 @@ func (a *app) rollbackShow(e gitx.Entry, first bool) {
 	} else {
 		a.rollbackDiffBox.reset()
 	}
-	r.detail = &fileDoc{path: diffKey(df.abs(), df.diffSpec), diff: df, kind: docLoading, started: true}
+	r.detail = &fileDoc{fileDocument: &fileDocument{path: diffKey(df.abs(), df.diffSpec), kind: docLoading, started: true}, diff: df}
 	a.loadDiff(r.v, r.detail)
 }
 

@@ -56,7 +56,7 @@ func saveFixture(t *testing.T) (*app, *hostControlFixture, *fileDoc) {
 	a, f, path, _ := remoteFileFixture(t, "base")
 	takeRequestTestControl(t, a)
 	base := fileSaveVersion("/target/real.txt", "base")
-	d := &fileDoc{path: path, kind: docText, base: base.Stamp, baseVersion: base, ed: editor.State{Buffer: editor.NewBuffer("base")}}
+	d := &fileDoc{fileDocument: &fileDocument{path: path, kind: docText, base: base.Stamp, baseVersion: base}, ed: editor.State{Buffer: editor.NewBuffer("base")}}
 	d.ed.Buffer.Set("submitted")
 	a.files = map[string]*filesView{"w": {docs: []*fileDoc{d}}}
 	return a, f, d
@@ -163,7 +163,7 @@ func TestAsyncFileSaveConflict(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			d := &fileDoc{path: path, kind: docText, base: base.Stamp, baseVersion: base, ed: editor.State{Buffer: editor.NewBuffer("base")}}
+			d := &fileDoc{fileDocument: &fileDocument{path: path, kind: docText, base: base.Stamp, baseVersion: base}, ed: editor.State{Buffer: editor.NewBuffer("base")}}
 			d.ed.Buffer.Set("mine")
 			if err := os.WriteFile(path, []byte("other"), 0600); err != nil {
 				t.Fatal(err)

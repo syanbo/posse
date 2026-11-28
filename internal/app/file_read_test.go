@@ -74,7 +74,7 @@ func TestTargetFileWindowReads(t *testing.T) {
 	if rows := v.tree.Rows(); len(rows) != 1 || rows[0].Name != "target-only.txt" {
 		t.Fatalf("target tree: %+v", rows)
 	}
-	d := &fileDoc{path: path, kind: docLoading, started: true}
+	d := &fileDoc{fileDocument: &fileDocument{path: path, kind: docLoading, started: true}}
 	a.loadDoc(d)
 	waitFileUpdate(t, a)
 	a.runPending()
@@ -90,7 +90,7 @@ func TestTargetFileLoadDiscardsStaleResults(t *testing.T) {
 	for _, mode := range []string{"edit", "new-load", "path", "identity"} {
 		t.Run(mode, func(t *testing.T) {
 			a, _, path, _ := remoteFileFixture(t, "target contents")
-			d := &fileDoc{path: path, kind: docText, started: true, ed: editor.State{Buffer: editor.NewBuffer("keep")}}
+			d := &fileDoc{fileDocument: &fileDocument{path: path, kind: docText, started: true}, ed: editor.State{Buffer: editor.NewBuffer("keep")}}
 			a.loadDoc(d)
 			waitFileUpdate(t, a)
 			switch mode {
@@ -116,7 +116,7 @@ func TestTargetFilePollPreservesOnErrors(t *testing.T) {
 	for _, mode := range []string{"offline", "permission", "range"} {
 		t.Run(mode, func(t *testing.T) {
 			a, f, path, st := remoteFileFixture(t, "target contents")
-			d := &fileDoc{path: path, kind: docText, base: files.Stamp{Ino: 1}, ed: editor.State{Buffer: editor.NewBuffer("keep")}}
+			d := &fileDoc{fileDocument: &fileDocument{path: path, kind: docText, base: files.Stamp{Ino: 1}}, ed: editor.State{Buffer: editor.NewBuffer("keep")}}
 			if mode != "range" {
 				d.ed.Insert("draft")
 			}
@@ -166,7 +166,7 @@ func TestTargetFilePollRejectsChangedBaseline(t *testing.T) {
 	for _, mode := range []string{"save", "reload", "edit", "identity"} {
 		t.Run(mode, func(t *testing.T) {
 			a, _, path, _ := remoteFileFixture(t, "target contents")
-			d := &fileDoc{path: path, kind: docText, base: files.Stamp{Ino: 1}, ed: editor.State{Buffer: editor.NewBuffer("keep")}}
+			d := &fileDoc{fileDocument: &fileDocument{path: path, kind: docText, base: files.Stamp{Ino: 1}}, ed: editor.State{Buffer: editor.NewBuffer("keep")}}
 			v := &filesView{tree: files.NewTree(filepath.Dir(path)), docs: []*fileDoc{d}}
 			a.pollFiles(v)
 			waitFileUpdate(t, a)
@@ -194,7 +194,7 @@ func TestTargetFilePollRejectsChangedBaseline(t *testing.T) {
 
 func TestTargetFileEditorControl(t *testing.T) {
 	a, _, path, _ := remoteFileFixture(t, "{}")
-	d := &fileDoc{path: path + ".json", kind: docText, ed: editor.State{Buffer: editor.NewBuffer(`{"x":1}`)}}
+	d := &fileDoc{fileDocument: &fileDocument{path: path + ".json", kind: docText}, ed: editor.State{Buffer: editor.NewBuffer(`{"x":1}`)}}
 	if a.canEditDoc(d) {
 		t.Fatal("viewer may edit")
 	}

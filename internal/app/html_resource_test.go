@@ -198,7 +198,7 @@ func TestRemoteHTMLCancellation(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer s.close()
-			d := &fileDoc{path: "/repo/index.html", kind: docText, seen: st, ed: editor.State{Buffer: editor.NewBuffer("source")}}
+			d := &fileDoc{fileDocument: &fileDocument{path: "/repo/index.html", kind: docText, seen: st}, ed: editor.State{Buffer: editor.NewBuffer("source")}}
 			pg := &htmlPage{remote: true, seen: st, request: a.request(), resource: s}
 			d.page = pg
 			a.files = map[string]*filesView{"w": {docs: []*fileDoc{d}}}
@@ -273,7 +273,7 @@ func TestHTMLLocalAndRemoteLoad(t *testing.T) {
 	c := *a.request().client
 	c.Remote = false
 	local := &app{c: &c}
-	pg := local.newHTMLPage(&workspace{Path: "/local"}, &fileDoc{path: "/local/index.html"})
+	pg := local.newHTMLPage(&workspace{Path: "/local"}, &fileDoc{fileDocument: &fileDocument{path: "/local/index.html"}})
 	if pg.remote || pg.resource != nil {
 		t.Fatal("local preview acquired target resources")
 	}
@@ -305,7 +305,7 @@ func TestRemoteHTMLFailureKeepsPage(t *testing.T) {
 	// 没有原生窗口也能验证失败不会碰已经展示的 WebView。
 	view := &mygo.WebView{}
 	pg := &htmlPage{remote: true, view: view, seen: st, resource: s}
-	d := &fileDoc{seen: st, ed: editor.State{Buffer: editor.NewBuffer("original source")}}
+	d := &fileDoc{fileDocument: &fileDocument{seen: st}, ed: editor.State{Buffer: editor.NewBuffer("original source")}}
 	a.finishRemoteHTML(d, pg, s, errors.New("unavailable"))
 	if pg.view != view || pg.resource != nil || pg.err == "" || a.err == "" || d.ed.Buffer.String() != "original source" {
 		t.Fatal("failure replaced successful page/source")

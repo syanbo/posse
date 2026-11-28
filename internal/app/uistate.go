@@ -148,9 +148,16 @@ func cloneAgentLaunch(m map[string]agentLaunchPref) map[string]agentLaunchPref {
 
 // filesState 是一个工作区的文件标签，路径都是绝对路径。
 type filesState struct {
-	Open     []string `json:"open,omitempty"`
-	Current  string   `json:"current,omitempty"`
-	Expanded []string `json:"expanded,omitempty"`
+	Open        []string       `json:"open,omitempty"`
+	Current     string         `json:"current,omitempty"`
+	Expanded    []string       `json:"expanded,omitempty"`
+	Tabs        []fileTabState `json:"tabs,omitempty"` // 有额外视图时保留每个标签的顺序和身份。
+	CurrentView int            `json:"currentView,omitempty"`
+}
+
+type fileTabState struct {
+	Path string `json:"path"`
+	View int    `json:"view,omitempty"`
 }
 
 // cloneFilesState 深拷贝，交给写 ui.json 的协程，界面线程接着改原来的不会有数据竞争。
@@ -160,7 +167,10 @@ func cloneFilesState(m map[string]filesState) map[string]filesState {
 	}
 	out := make(map[string]filesState, len(m))
 	for k, v := range m {
-		out[k] = filesState{Open: slices.Clone(v.Open), Current: v.Current, Expanded: slices.Clone(v.Expanded)}
+		v.Open = slices.Clone(v.Open)
+		v.Expanded = slices.Clone(v.Expanded)
+		v.Tabs = slices.Clone(v.Tabs)
+		out[k] = v
 	}
 	return out
 }

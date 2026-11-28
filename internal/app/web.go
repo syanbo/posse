@@ -78,7 +78,7 @@ func (a *app) openWebTab(w *workspace, link string, focus bool) (*webDoc, *fileD
 	v := a.showFiles(w)
 	webSeq++
 	wd := &webDoc{id: webSeq, url: link, addr: link, loading: true}
-	d := &fileDoc{path: "web:" + strconv.Itoa(webSeq), web: wd, started: true, focus: focus}
+	d := &fileDoc{fileDocument: &fileDocument{path: "web:" + strconv.Itoa(webSeq), started: true}, web: wd, focus: focus}
 	v.insertDoc(d)
 	if a.win == nil {
 		d.kind, d.errMsg = docError, locales.Messages.WebUnavailable
@@ -255,6 +255,10 @@ func closeWeb(d *fileDoc) {
 		d.web.view.Destroy()
 		d.web.view = nil
 	}
+	closeHTMLPage(d)
+}
+
+func closeHTMLPage(d *fileDoc) {
 	if d.page != nil {
 		d.page.destroy()
 		d.page = nil

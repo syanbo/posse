@@ -100,7 +100,7 @@ func TestTargetListStaleAndFailure(t *testing.T) {
 
 func TestTargetSearchQueryAndOverlay(t *testing.T) {
 	a, f, v := targetSearchFixture(t)
-	d := &fileDoc{path: filepath.Join(v.root, "target.txt"), kind: docText, ed: editor.State{Buffer: editor.NewBuffer("original")}}
+	d := &fileDoc{fileDocument: &fileDocument{path: filepath.Join(v.root, "target.txt"), kind: docText}, ed: editor.State{Buffer: editor.NewBuffer("original")}}
 	d.ed.Insert("draft")
 	v.docs = []*fileDoc{d}
 	v.search.query = files.Query{Text: "draft", Dir: "ignored", Regex: true, MatchCase: true, Include: "*.txt", Exclude: "old*"}

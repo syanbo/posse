@@ -168,7 +168,7 @@ func TestTargetGitCommitViewerAndAmend(t *testing.T) {
 			if !controlled {
 				v.ch.message = "keep"
 				a.commit(appL(), v)
-				d := &fileDoc{}
+				d := &fileDoc{fileDocument: &fileDocument{}}
 				a.targetCommitChange(appL(), v, d, &changePop{}, "same.txt", []byte("x"), "message")
 				if reads.Load() != 0 || calls.Load() != 0 || a.err != "" {
 					t.Fatal("viewer invoked RPC")
@@ -189,7 +189,7 @@ func TestTargetGitCommitChangeGuard(t *testing.T) {
 				return commitResultFixture(p, rpc.GitFetchSucceeded), nil
 			})
 			cp := &changePop{}
-			d := &fileDoc{path: filepath.Join(v.root, "same.txt"), kind: docText, headFor: v.git.status.Commit, headBuf: editor.NewBuffer("base\n"), ed: editor.State{Buffer: editor.NewBuffer("working\n")}, change: cp}
+			d := &fileDoc{fileDocument: &fileDocument{path: filepath.Join(v.root, "same.txt"), kind: docText}, headFor: v.git.status.Commit, headBuf: editor.NewBuffer("base\n"), ed: editor.State{Buffer: editor.NewBuffer("working\n")}, change: cp}
 			v.docs = []*fileDoc{d}
 			if modified {
 				d.ed.Buffer.Set("unsaved\n")

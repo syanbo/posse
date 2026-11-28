@@ -8056,6 +8056,10 @@
   "@tabShowSessionButtons": {
     "description": "Top right of an agent terminal: handle that brings back the session buttons."
   },
+  "tabSplitDown": "Split Down",
+  "@tabSplitDown": {
+    "description": "File tab context menu item: opens a second view of the file in a new pane below."
+  },
   "tabSplitMax": "Up to four panes",
   "@tabSplitMax": {
     "description": "Warning toast title: a split was requested but the tab area already has four panes."
@@ -8064,9 +8068,21 @@
   "@tabSplitMaxBody": {
     "description": "Warning toast body under “Up to four panes”."
   },
+  "tabSplitMoveDown": "Split and Move Down",
+  "@tabSplitMoveDown": {
+    "description": "File tab context menu item: moves the current view into a new pane below."
+  },
+  "tabSplitMoveRight": "Split and Move Right",
+  "@tabSplitMoveRight": {
+    "description": "File tab context menu item: moves the current view into a new pane to the right."
+  },
   "tabSplitPlacedHere": "The new terminal was put in the current pane",
   "@tabSplitPlacedHere": {
     "description": "Warning toast body: a split could not be made, so the new terminal went into the focused pane."
+  },
+  "tabSplitRight": "Split Right",
+  "@tabSplitRight": {
+    "description": "File tab context menu item: opens a second view of the file in a new pane to the right."
   },
   "tabSplitTooSmall": "This pane is too small to split",
   "@tabSplitTooSmall": {

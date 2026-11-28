@@ -38,7 +38,7 @@ func TestTargetFileUpload(t *testing.T) {
 			}
 			target := filepath.Join(v.root, "file.bin")
 			base := files.Version{Path: target, Stamp: files.Stamp{Missing: mode == "missing"}}
-			doc := &fileDoc{path: target, kind: docText, ed: editor.State{Buffer: editor.NewBuffer("base")}}
+			doc := &fileDoc{fileDocument: &fileDocument{path: target, kind: docText}, ed: editor.State{Buffer: editor.NewBuffer("base")}}
 			doc.ed.Buffer.Set("unsaved")
 			v.docs = []*fileDoc{doc}
 			var uploads atomic.Int32

@@ -197,7 +197,7 @@ func TestFormatJSONDoc(t *testing.T) {
 }
 
 func TestStepTabCrossesWorkspaces(t *testing.T) {
-	doc := &fileDoc{}
+	doc := &fileDoc{fileDocument: &fileDocument{}}
 	a := &app{
 		activeTerm: map[string]string{},
 		files:      map[string]*filesView{"w3": {root: ".", docs: []*fileDoc{doc}}},

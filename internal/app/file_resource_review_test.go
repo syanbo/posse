@@ -39,7 +39,7 @@ func TestDocumentReadInvalidationKeepsPolling(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			d := &fileDoc{path: path, kind: docText, base: version.Stamp, seen: version.Stamp, baseVersion: version, ed: editor.State{Buffer: editor.NewBuffer("before")}}
+			d := &fileDoc{fileDocument: &fileDocument{path: path, kind: docText, base: version.Stamp, seen: version.Stamp, baseVersion: version}, ed: editor.State{Buffer: editor.NewBuffer("before")}}
 			v := &filesView{wsID: "w", root: root, tree: files.NewTree(root), docs: []*fileDoc{d}, cur: d}
 			a := &app{home: t.TempDir(), files: map[string]*filesView{"w": v}}
 			a.loadDoc(d)
@@ -110,7 +110,7 @@ func TestTargetImageDNS(t *testing.T) {
 func TestTargetImageCloseCancelsRead(t *testing.T) {
 	a, f, local, _ := remoteFileFixture(t, "target")
 	path := filepath.Join(filepath.Dir(local), "image.png")
-	d := &fileDoc{path: path, kind: docLoading, started: true}
+	d := &fileDoc{fileDocument: &fileDocument{path: path, kind: docLoading, started: true}}
 	v := &filesView{root: filepath.Dir(path), wsID: "w", tree: files.NewTree(filepath.Dir(path)), docs: []*fileDoc{d}, cur: d}
 	entered, cancelled := make(chan struct{}), make(chan struct{})
 	f.mu.Lock()
@@ -150,7 +150,7 @@ func TestTargetImageReloadRetries(t *testing.T) {
 	old := files.Stamp{Ino: 7, Mode: 0600}
 	current := files.Stamp{Ino: 42, Size: int64(encoded.Len()), Mode: 0600}
 	dirStamp := files.Stamp{Mode: os.ModeDir | 0700, Ino: 1}
-	d := &fileDoc{path: path, kind: docImage, base: old, seen: old}
+	d := &fileDoc{fileDocument: &fileDocument{path: path, kind: docImage, base: old, seen: old}}
 	v := &filesView{root: filepath.Dir(path), wsID: "w", tree: files.NewTree(filepath.Dir(path)), docs: []*fileDoc{d}, cur: d}
 	v.tree.Set(v.root, nil, dirStamp, nil)
 	a.files = map[string]*filesView{"w": v}

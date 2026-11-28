@@ -26,7 +26,7 @@ func updateFlowApp(t *testing.T) (*app, *ui.Tester, *int) {
 	if err := os.WriteFile(path, []byte("# Posse\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	d := &fileDoc{path: path, started: true}
+	d := &fileDoc{fileDocument: &fileDocument{path: path, started: true}}
 	c, err := files.ReadFile(path)
 	a.applyContent(d, c, err)
 	a.files = map[string]*filesView{"w1": {wsID: "w1", root: root, tree: files.NewTree(root), docs: []*fileDoc{d}, cur: d}}

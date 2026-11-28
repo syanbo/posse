@@ -149,7 +149,7 @@ func TestMDImagesClosedDocStopsQueue(t *testing.T) {
 
 // 关掉文档（dropDoc、换掉预览标签、工作区没了都经 closeWeb）时它预览里的图跟着关。
 func TestCloseDocClosesMDImages(t *testing.T) {
-	d := &fileDoc{mdImgs: newMDImages(t.TempDir(), "")}
+	d := &fileDoc{fileDocument: &fileDocument{mdImgs: newMDImages(t.TempDir(), "")}}
 	closeWeb(d)
 	select {
 	case <-d.mdImgs.closed:

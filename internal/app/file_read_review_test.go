@@ -18,7 +18,7 @@ func TestFileReloadDoesNotUndoSave(t *testing.T) {
 	if err := os.WriteFile(path, []byte("old"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	d := &fileDoc{path: path, kind: docText, base: files.StatFile(path), ed: editor.State{Buffer: editor.NewBuffer("old")}}
+	d := &fileDoc{fileDocument: &fileDocument{path: path, kind: docText, base: files.StatFile(path)}, ed: editor.State{Buffer: editor.NewBuffer("old")}}
 	d.ed.Insert("draft")
 	a.reloadDoc(d)
 	waitFileUpdate(t, a)
@@ -111,7 +111,7 @@ func TestTargetDirtyPollSkipsContent(t *testing.T) {
 	for _, undo := range []bool{false, true} {
 		t.Run(map[bool]string{false: "dirty", true: "undo-while-reading"}[undo], func(t *testing.T) {
 			a, f, path, st := remoteFileFixture(t, "target")
-			d := &fileDoc{path: path, kind: docText, base: files.Stamp{Ino: 1}, ed: editor.State{Buffer: editor.NewBuffer("keep")}}
+			d := &fileDoc{fileDocument: &fileDocument{path: path, kind: docText, base: files.Stamp{Ino: 1}}, ed: editor.State{Buffer: editor.NewBuffer("keep")}}
 			d.ed.Insert("draft")
 			v := &filesView{tree: files.NewTree(filepath.Dir(path)), docs: []*fileDoc{d}}
 			var ranges atomic.Int32

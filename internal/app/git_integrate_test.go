@@ -507,7 +507,7 @@ func TestTargetGitIntegrateProductionMenus(t *testing.T) {
 				w := &a.workspaces[0]
 				b, cur := g.branches.list[1], g.branches.list[0]
 				ci := gitx.CommitInfo{Hash: b.OID, Parents: []string{cur.OID}, Subject: "topic"}
-				d := &fileDoc{log: &logDoc{root: g.repo}}
+				d := &fileDoc{fileDocument: &fileDocument{}, log: &logDoc{root: g.repo}}
 				tt := newTester(func(c *ui.Context) {
 					menuButton(c, ui.Button(c, "Open"), func(menu *popMenu) {
 						if action == "cherry-pick" || action == "revert" {

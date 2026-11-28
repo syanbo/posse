@@ -17,7 +17,7 @@ import (
 func TestTargetSymbolsQuery(t *testing.T) {
 	a, f, v := targetSearchFixture(t)
 	v.search.query.Dir = "ignored"
-	d := &fileDoc{path: filepath.Join(v.root, "draft.go"), kind: docText, ed: editor.State{Buffer: editor.NewBuffer("package main")}}
+	d := &fileDoc{fileDocument: &fileDocument{path: filepath.Join(v.root, "draft.go"), kind: docText}, ed: editor.State{Buffer: editor.NewBuffer("package main")}}
 	d.ed.Insert("type Target struct{}\n")
 	v.docs = []*fileDoc{d}
 	a.quick = quickOpen{open: true, ws: v.wsID, tab: quickSymbols, query: "Target"}
@@ -88,7 +88,7 @@ func targetDefinitionFixture(t *testing.T, text string) (*app, *hostControlFixtu
 	a.indexWorkspaces()
 	v.wsID = w.ID
 	a.files = map[string]*filesView{w.ID: v}
-	d := &fileDoc{path: filepath.Join(v.root, "main.go"), kind: docText, ed: editor.State{Buffer: editor.NewBuffer(text)}}
+	d := &fileDoc{fileDocument: &fileDocument{path: filepath.Join(v.root, "main.go"), kind: docText}, ed: editor.State{Buffer: editor.NewBuffer(text)}}
 	v.docs, v.cur = []*fileDoc{d}, d
 	v.tree.Set(v.root, []files.Entry{{Name: "main.go"}, {Name: "target.go"}, {Name: "other.go"}}, files.Stamp{Ino: 1}, nil)
 	if err := os.WriteFile(filepath.Join(v.root, "target.go"), []byte("package main\nfunc localOnly() {}"), 0600); err != nil {
@@ -162,7 +162,7 @@ func TestTargetDefinitionStale(t *testing.T) {
 			case "path":
 				d.path += ".moved"
 			case "new-tab":
-				v.cur = &fileDoc{path: filepath.Join(v.root, "new.go")}
+				v.cur = &fileDoc{fileDocument: &fileDocument{path: filepath.Join(v.root, "new.go")}}
 			}
 			before := v.cur
 			a.runPending()

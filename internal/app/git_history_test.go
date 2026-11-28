@@ -314,7 +314,7 @@ func TestTargetGitHistoryProductionMenu(t *testing.T) {
 		t.Run(map[bool]string{true: "control", false: "viewer"}[controlled], func(t *testing.T) {
 			a, _, v := historyAppFixture(t, controlled, func(rpc.GitHistoryParams) (any, error) { t.Error("menu sent without click"); return nil, nil })
 			w := &a.workspaces[0]
-			d := &fileDoc{log: &logDoc{root: v.git.repo}}
+			d := &fileDoc{fileDocument: &fileDocument{}, log: &logDoc{root: v.git.repo}}
 			ci := historyInfo(v)
 			tt := newTester(func(c *ui.Context) {
 				menuButton(c, ui.Button(c, "Open"), func(menu *popMenu) { a.commitMenu(c, menu, w, v, d, ci) })

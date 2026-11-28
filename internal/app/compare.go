@@ -87,7 +87,7 @@ func (a *app) openCompare(w *workspace, other, cur string, files bool) {
 			return
 		}
 	}
-	d := &fileDoc{path: key, comp: &compareDoc{root: v.git.repo, other: other, cur: cur, files: files}, started: true}
+	d := &fileDoc{fileDocument: &fileDocument{path: key, started: true}, comp: &compareDoc{root: v.git.repo, other: other, cur: cur, files: files}}
 	v.insertDoc(d)
 	a.loadCompare(v, d)
 }
@@ -1409,7 +1409,7 @@ func (a *app) pushShow(v *filesView, ps *pushState, i int, first bool) {
 		df.state.Layout, df.state.IgnoreWhitespace = old.diff.state.Layout, old.diff.state.IgnoreWhitespace
 	}
 	ps.clearDetail()
-	ps.detail = &fileDoc{path: diffKey(df.abs(), df.diffSpec), diff: df, kind: docLoading, started: true}
+	ps.detail = &fileDoc{fileDocument: &fileDocument{path: diffKey(df.abs(), df.diffSpec), kind: docLoading, started: true}, diff: df}
 	a.loadDiff(v, ps.detail)
 }
 

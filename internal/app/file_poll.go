@@ -48,7 +48,12 @@ func (a *app) pollFileChanges(v *filesView) {
 		dirs = append(dirs, dirRequest{dir, st, v.dirSeq[dir]})
 		paths = append(paths, dir)
 	}
+	seen := make(map[*fileDocument]bool)
 	for _, d := range v.docs {
+		if seen[d.fileDocument] {
+			continue
+		}
+		seen[d.fileDocument] = true
 		if s := d.save; s != nil && !s.busy && r.bound() {
 			r.checkSave(appL(), d, s, nil)
 		}

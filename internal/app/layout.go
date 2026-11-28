@@ -117,7 +117,12 @@ type nodeView struct {
 // 文件标签在分栏里的键：路径加前缀，和终端 ID（t_ 开头）、filesTabID 都不会冲突。
 const docKeyPrefix = "doc:"
 
-func docKey(d *fileDoc) string { return docKeyPrefix + d.path }
+func docKey(d *fileDoc) string {
+	if d.viewID != 0 {
+		return docKeyPrefix + "view:" + strconv.Itoa(d.viewID)
+	}
+	return docKeyPrefix + d.path
+}
 
 func isDocKey(k string) bool { return strings.HasPrefix(k, docKeyPrefix) }
 
@@ -144,9 +149,8 @@ func (a *app) docByKey(w *workspace, key string) *fileDoc {
 	if v == nil || !isDocKey(key) {
 		return nil
 	}
-	path := strings.TrimPrefix(key, docKeyPrefix)
 	for _, d := range v.docs {
-		if d.path == path {
+		if docKey(d) == key {
 			return d
 		}
 	}
@@ -686,22 +690,23 @@ func (a *app) moveTab(w *workspace, key string, target int, side dropSide) {
 	if target < 0 || target >= len(a.cols) || side == sideNone {
 		return
 	}
-	saved, ok := a.layoutOf(w.ID)
-	var st layoutState
-	id := a.cols[target].id
-	if ok && id != "" {
-		st = saved.clone()
-	} else {
-		if side == sideIn {
+	d := a.docByKey(w, key)
+	if side == sideIn {
+		if _, ok := a.layoutOf(w.ID); !ok || a.cols[target].id == "" {
 			return
 		}
-		// 还没分栏：所有标签都在一格
-		st = layoutState{Root: paneNode{ID: "p1", Tabs: a.tabKeys(w), Active: a.currentKey(w)}}
-		id = "p1"
+		for _, k := range a.cols[target].tabs {
+			if other := a.docByKey(w, k); d != nil && other != nil && other != d && other.fileDocument == d.fileDocument {
+				a.dropDoc(a.files[w.ID], d)
+				a.selectKey(w, k, true)
+				return
+			}
+		}
 	}
+	st, id := a.layoutForPane(w, target)
 	a.removeKey(w, &st, key)
 	// 跨格移动的文件转成常驻：预览标签换格后还被下一次单击换掉，就像被关掉了
-	if d := a.docByKey(w, key); d != nil {
+	if d != nil {
 		d.transient = false
 	}
 	dest := id
@@ -719,15 +724,62 @@ func (a *app) moveTab(w *workspace, key string, target int, side dropSide) {
 	a.selectKey(w, key, true)
 }
 
+func (a *app) layoutForPane(w *workspace, i int) (layoutState, string) {
+	id := a.cols[i].id
+	saved, ok := a.layoutOf(w.ID)
+	if ok && id != "" {
+		return saved.clone(), id
+	}
+	return layoutState{Root: paneNode{ID: "p1", Tabs: a.tabKeys(w), Active: a.currentKey(w)}}, "p1"
+}
+
+func (a *app) splitFileTab(w *workspace, d *fileDoc, i int, side dropSide) {
+	if !a.canSplitFile(i, side) {
+		return
+	}
+	v := a.files[w.ID]
+	at := slices.Index(v.docs, d)
+	if at < 0 || d.virtual() || !slices.Contains(a.cols[i].tabs, docKey(d)) {
+		return
+	}
+	st, id := a.layoutForPane(w, i)
+	dest := st.newID()
+	v.nextDocView++
+	view := d.addView(v.nextDocView)
+	d.transient = false
+	v.docs = slices.Insert(v.docs, at+1, view)
+	st.leaf(id).Active = docKey(d)
+	key := docKey(view)
+	insertBeside(&st.Root, id, side, paneNode{ID: dest, Tabs: []string{key}, Active: key})
+	st.Focus = dest
+	prune(&st, a.presentKeep(w))
+	a.setLayout(w.ID, st)
+	a.selectKey(w, key, true)
+}
+
 // 一格最窄多宽、最矮多高：拖分隔线拖不过它，拆不出比它小的格。
 func colMinWidth() float32  { return sz(240) }
 func rowMinHeight() float32 { return sz(140) }
+
+func (a *app) paneFitsSplit(i int, side dropSide) bool {
+	if i < 0 || i >= len(a.cols) {
+		return false
+	}
+	size := a.cellSize[i]
+	return size == (ui.Point{}) ||
+		(side.axis() == splitH && size.X >= 2*colMinWidth()) ||
+		(side.axis() == splitV && size.Y >= 2*rowMinHeight())
+}
+
+func (a *app) canSplitFile(i int, side dropSide) bool {
+	return len(a.cols) < maxColumns && a.paneFitsSplit(i, side)
+}
 
 // canSplitWith 报告把 key 拖到第 i 格 side 那一边能不能拆出新的一格：不超过 maxColumns（它原来那格会空掉、收起的不算），
 // 拆开后两半都不小于最小尺寸；它是第 i 格唯一的标签时不行（拿出来再放回去还是这样）；
 // 它所在的格正好就挨在第 i 格那一边、只有它一个标签时也不行（放下去还是原样，只改了比例）。
 func (a *app) canSplitWith(key string, i int, side dropSide) bool {
-	if i < 0 || i >= len(a.cols) {
+	if !a.paneFitsSplit(i, side) {
 		return false
 	}
 	from := a.colOf(key)
@@ -737,13 +789,6 @@ func (a *app) canSplitWith(key string, i int, side dropSide) bool {
 	}
 	if len(a.cols) >= maxColumns && !(alone && from != i) {
 		return false
-	}
-	// 拆完两半都不能太小。a.cols 不超过 maxColumns 格，i 不会越界：新格只经 moveTab 拆出，
-	// 它先收起暂时不显示的格（presentKeep）再插，终端回来后也凑不出第五格（TestSplitWhileCellHiddenStaysWithinMax）
-	if size := a.cellSize[i]; size != (ui.Point{}) {
-		if side.axis() == splitH && size.X < 2*colMinWidth() || side.axis() == splitV && size.Y < 2*rowMinHeight() {
-			return false
-		}
 	}
 	if alone && from >= 0 {
 		if st, ok := a.layoutOf(a.selected); ok && adjacent(&st.Root, a.cols[i].id, a.cols[from].id, side) {
@@ -861,9 +906,22 @@ func (a *app) splitNew(m locales.Messages, w *workspace, side dropSide) {
 	}()
 }
 
-// mergeColumns 是「合并所有分栏」：所有标签合回一格，一个都不关，留下焦点格选中的那个。
+// mergeColumns 是「合并所有分栏」：同一文件留一份视图，优先保留选中的。
 func (a *app) mergeColumns(w *workspace) {
 	a.dropLayout(w.ID)
+	if v := a.files[w.ID]; v != nil {
+		keep := make(map[*fileDocument]*fileDoc)
+		if v.cur != nil {
+			keep[v.cur.fileDocument] = v.cur
+		}
+		for _, d := range slices.Clone(v.docs) {
+			if other := keep[d.fileDocument]; other != nil && other != d {
+				a.dropDoc(v, d)
+			} else {
+				keep[d.fileDocument] = d
+			}
+		}
+	}
 	a.selectKey(w, a.currentKey(w), true)
 }
 
@@ -930,10 +988,24 @@ func (a *app) columnMenu(lm locales.Messages, m *popMenu, w *workspace, key stri
 	if i < 0 {
 		return
 	}
-	if m.Item(lm.TabMoveRight()).Icon(iconSplitRight).Disabled(!a.canSplitWith(key, i, sideRight)).Chosen() {
+	d := a.docByKey(w, key)
+	canCopy := d != nil && !d.virtual()
+	right, down := lm.TabMoveRight(), lm.TabMoveDown()
+	rightMoveIcon, downMoveIcon := iconSplitRight, iconSplitDown
+	if canCopy {
+		if m.Item(lm.TabSplitRight()).Icon(iconSplitRight).Disabled(!a.canSplitFile(i, sideRight)).Chosen() {
+			a.splitFileTab(w, d, i, sideRight)
+		}
+		right, down = lm.TabSplitMoveRight(), lm.TabSplitMoveDown()
+		rightMoveIcon, downMoveIcon = nil, nil
+	}
+	if m.Item(right).Icon(rightMoveIcon).Disabled(!a.canSplitWith(key, i, sideRight)).Chosen() {
 		a.moveTab(w, key, i, sideRight)
 	}
-	if m.Item(lm.TabMoveDown()).Icon(iconSplitDown).Disabled(!a.canSplitWith(key, i, sideBottom)).Chosen() {
+	if canCopy && m.Item(lm.TabSplitDown()).Icon(iconSplitDown).Disabled(!a.canSplitFile(i, sideBottom)).Chosen() {
+		a.splitFileTab(w, d, i, sideBottom)
+	}
+	if m.Item(down).Icon(downMoveIcon).Disabled(!a.canSplitWith(key, i, sideBottom)).Chosen() {
 		a.moveTab(w, key, i, sideBottom)
 	}
 	if a.splitShown() && m.Item(lm.TabMergePanes()).Icon(iconPane).Keys(a.keyText("closeSplit")).Chosen() {
@@ -1327,9 +1399,13 @@ func (a *app) columnStrip(c *ui.Context, w *workspace, i int) {
 		docs := map[string]*fileDoc{}
 		names := map[string]int{} // 同名文件的个数：同名的标签后面带上级目录名
 		if v := a.files[w.ID]; v != nil {
+			seen := make(map[*fileDocument]bool)
 			for _, d := range v.docs {
 				docs[docKey(d)] = d
-				names[d.name(L(c))]++
+				if !seen[d.fileDocument] {
+					names[d.name(L(c))]++
+					seen[d.fileDocument] = true
+				}
 			}
 		}
 		strip.Children(func() {

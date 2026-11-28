@@ -87,7 +87,7 @@ func TestTargetFileOpenCopy(t *testing.T) {
 				return nil
 			}
 			if mode == "success" {
-				d := &fileDoc{path: target, kind: docBinary}
+				d := &fileDoc{fileDocument: &fileDocument{path: target, kind: docBinary}}
 				tt := newTester(func(c *ui.Context) { a.docMessage(c, v, d, L(c).FilesBinaryNoContent()) }, 600, 400)
 				settle(tt)
 				if err := tt.Click(messages.FilesOpenCopy()); err != nil {

@@ -629,7 +629,7 @@ func TestReopenDiffKeepsTerminal(t *testing.T) {
 	v := a.filesFor(w)
 	a.activeTerm[w.ID] = "t1"
 	v.prevTerm = "t3"
-	cur := &fileDoc{path: filepath.Join(w.Path, "notes.txt"), kind: docText}
+	cur := &fileDoc{fileDocument: &fileDocument{path: filepath.Join(w.Path, "notes.txt"), kind: docText}}
 	v.docs = []*fileDoc{cur}
 	v.cur = cur
 	a.reopenDiff(w, v, diffSpec{root: t.TempDir(), rel: "a.txt", oldRev: "HEAD", newRev: "HEAD"}, nil, true)
@@ -647,7 +647,7 @@ func TestReloadBlameClearsLoading(t *testing.T) {
 	root := branchWorkspace(t, a)
 	w := &a.workspaces[0]
 	v := a.filesFor(w)
-	d := &fileDoc{path: filepath.Join(root, "main.go"), kind: docText}
+	d := &fileDoc{fileDocument: &fileDocument{path: filepath.Join(root, "main.go"), kind: docText}}
 	v.docs = []*fileDoc{d}
 	v.cur = d
 	d.blame = &blameDoc{root: root, rel: "main.go", path: d.path, loading: true, epoch: 50}
@@ -663,13 +663,13 @@ func TestPushClickDropsStaleFollow(t *testing.T) {
 	a := previewApp(t)
 	ps := &pushState{root: t.TempDir(), plan: gitx.PushPlan{Commits: []gitx.CommitInfo{{Hash: "new"}, {Hash: "old"}}}}
 	ps.followFrom, ps.followGen = "old", 1
-	ps.detail = &fileDoc{diff: &diffDoc{diffSpec: diffSpec{newRev: "other", rel: "a.go"}}}
+	ps.detail = &fileDoc{fileDocument: &fileDocument{}, diff: &diffDoc{diffSpec: diffSpec{newRev: "other", rel: "a.go"}}}
 	a.followPushTip(ps, "new")
 	if ps.followGen != 1 || ps.followFrom != "" || ps.detail == nil || ps.detail.diff.newRev != "other" {
 		t.Fatalf("follow %d %q detail %v", ps.followGen, ps.followFrom, ps.detail)
 	}
 	ps.followFrom = "old"
-	ps.detail = &fileDoc{diff: &diffDoc{diffSpec: diffSpec{newRev: "old", rel: "a.go"}}}
+	ps.detail = &fileDoc{fileDocument: &fileDocument{}, diff: &diffDoc{diffSpec: diffSpec{newRev: "old", rel: "a.go"}}}
 	ps.clearDetail()
 	if ps.followGen != 1 || ps.followFrom != "" || ps.detail != nil {
 		t.Fatal("clearDetail reused the generation")
@@ -718,7 +718,7 @@ func TestRetargetDropsClickBack(t *testing.T) {
 	oldHash := gitRun(t, root, "rev-parse", "HEAD~1")
 	ps := &pushState{view: a.filesFor(w), ws: w.ID, root: root}
 	a.push = ps
-	kept := &fileDoc{diff: &diffDoc{diffSpec: diffSpec{root: root, rel: "main.go", newRev: oldHash}}}
+	kept := &fileDoc{fileDocument: &fileDocument{}, diff: &diffDoc{diffSpec: diffSpec{root: root, rel: "main.go", newRev: oldHash}}}
 	ps.detail = kept
 	ps.followFrom = oldHash
 	a.retargetPushDetail(ps, gitx.CommitInfo{Hash: newHash}, "main.go")

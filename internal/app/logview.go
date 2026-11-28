@@ -118,7 +118,7 @@ func (a *app) openLogIn(w *workspace, g *gitState, branch, path string) {
 			return
 		}
 	}
-	d := &fileDoc{path: key, log: &logDoc{root: g.repo, filter: f, head: head}, started: true}
+	d := &fileDoc{fileDocument: &fileDocument{path: key, started: true}, log: &logDoc{root: g.repo, filter: f, head: head}}
 	// 整个仓库的日志排在最前面，文件历史按打开的先后排在后面
 	if path == "" {
 		v.logs = slices.Insert(v.logs, 0, d)

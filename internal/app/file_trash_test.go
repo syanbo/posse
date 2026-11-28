@@ -96,9 +96,9 @@ func TestTargetFileTrash(t *testing.T) {
 			a, f, path, _ := remoteFileFixture(t, "target")
 			takeRequestTestControl(t, a)
 			entry := files.EntryVersion{Path: "/target/item", Device: 12, Stamp: files.Stamp{Ino: 42, Size: 6, Mode: 0600}}
-			dirty := &fileDoc{path: path, kind: docText, ed: editor.State{Buffer: editor.NewBuffer("base")}}
+			dirty := &fileDoc{fileDocument: &fileDocument{path: path, kind: docText}, ed: editor.State{Buffer: editor.NewBuffer("base")}}
 			dirty.ed.Buffer.Set("draft")
-			pending := &fileDoc{path: path, kind: docText, ed: editor.State{Buffer: editor.NewBuffer("clean")}, save: &fileSave{busy: true}}
+			pending := &fileDoc{fileDocument: &fileDocument{path: path, kind: docText, save: &fileSave{busy: true}}, ed: editor.State{Buffer: editor.NewBuffer("clean")}}
 			v := &filesView{root: filepath.Dir(path), tree: files.NewTree(filepath.Dir(path)), docs: []*fileDoc{dirty, pending}, listAt: time.Now()}
 			var calls atomic.Int32
 			f.mu.Lock()

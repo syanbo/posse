@@ -87,7 +87,7 @@ func TestRemoteFileActionsRejected(t *testing.T) {
 
 func TestRemoteHTMLPreviewUnavailableKeepsSource(t *testing.T) {
 	a := &app{viewID: "remote"}
-	d := &fileDoc{path: filepath.Join(t.TempDir(), "index.html"), kind: docText, preview: true}
+	d := &fileDoc{fileDocument: &fileDocument{path: filepath.Join(t.TempDir(), "index.html"), kind: docText}, preview: true}
 	d.ed.Buffer = editor.NewBuffer("<h1>remote source</h1>")
 	pg := a.newHTMLPage(&workspace{ID: "remote-w"}, d)
 	if !pg.remote || pg.err != appL().WebUnavailable() {

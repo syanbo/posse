@@ -9,7 +9,7 @@ import (
 )
 
 func imageDocForTest(w, h int) *fileDoc {
-	d := &fileDoc{kind: docImage, img: ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, w, h)))}
+	d := &fileDoc{fileDocument: &fileDocument{kind: docImage, img: ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, w, h)))}}
 	d.imgInfo = imageInfo{w: w, h: h}
 	d.iv.vw, d.iv.vh, d.iv.dpr = 800, 600, 2
 	return d

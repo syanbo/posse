@@ -17,7 +17,7 @@ import (
 func TestAsyncCloseGroupChecksInitiallyCleanDoc(t *testing.T) {
 	a, f, d := saveFixture(t)
 	v := a.files["w"]
-	clean := &fileDoc{path: d.path + ".clean", kind: docText, ed: editor.State{Buffer: editor.NewBuffer("clean")}}
+	clean := &fileDoc{fileDocument: &fileDocument{path: d.path + ".clean", kind: docText}, ed: editor.State{Buffer: editor.NewBuffer("clean")}}
 	v.docs = append(v.docs, clean)
 	base := d.baseVersion
 	entered, release := make(chan struct{}), make(chan struct{})
@@ -131,7 +131,7 @@ func TestAsyncSaveMovedPathCanRecover(t *testing.T) {
 	if err := os.Rename(old, moved); err != nil {
 		t.Fatal(err)
 	}
-	d := &fileDoc{path: filepath.Join(moved, "file.txt"), kind: docText, loadSeq: 1, base: version.Stamp, baseVersion: version, ed: editor.State{Buffer: buffer}, save: s}
+	d := &fileDoc{fileDocument: &fileDocument{path: filepath.Join(moved, "file.txt"), kind: docText, loadSeq: 1, base: version.Stamp, baseVersion: version, save: s}, ed: editor.State{Buffer: buffer}}
 	d.baseVersion.Path = ""
 	if waitSave(t, []*app{a}, func(done func(bool)) { a.saveDoc(appL(), d, done) }) || d.save != nil || !d.isModified() || !d.conflict {
 		t.Fatal("old path left the document stuck")
@@ -159,7 +159,7 @@ func TestAsyncSaveConflictsAreSequential(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				d := &fileDoc{path: path, kind: docText, base: version.Stamp, baseVersion: version, ed: editor.State{Buffer: editor.NewBuffer("base")}}
+				d := &fileDoc{fileDocument: &fileDocument{path: path, kind: docText, base: version.Stamp, baseVersion: version}, ed: editor.State{Buffer: editor.NewBuffer("base")}}
 				d.ed.Buffer.Set("mine")
 				if err := os.WriteFile(path, []byte("outside"), 0600); err != nil {
 					t.Fatal(err)
