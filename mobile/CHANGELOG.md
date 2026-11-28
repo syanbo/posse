@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.1.45
+
+- 新建会话面板支持选择 Agent 模型、思考深度与快速模式（`posse.models.v1`，需搭配 Posse 0.1.57 或更新版本）：Agent 选择栏改为横向滚动卡片列，支持可搜索、可刷新与自定义 ID 的模型底部选择器、动态思考深度与快速模式切换芯片，按 Agent 本地记住配置并适配冷启动与跨电脑切换，连接旧版电脑时自动兼容隐藏。
+- 支持通过主 Mac 一键发现、配对与原位刷新 SSH 远程主机（`posse.remote.v1`）：电脑列表新增主 Mac 的 SSH 远程机分组，底部配对面板支持密码输入、主机指纹确认与安全密钥触摸提示及预签发 QUIC 首连竞速，长按已关联远程机可一键原位刷新连接信息。
+- 优化视觉与交互细节：统一顶栏返回键为 Reicon 图标、加粗三格信号图标，并对齐远程配对面板关闭按钮尺寸与密码输入属性。
+
+### English
+
+- Added Agent model, reasoning effort, and fast-mode selection in the New Session sheet (`posse.models.v1`, requires Posse 0.1.57 or later): horizontally scrollable agent cards, a searchable/refreshable model picker sheet with custom model ID support, dynamic effort and fast-mode chips, per-agent persisted preferences with cold-start and cross-host adaptation, and silent fallback on older hosts.
+- Added one-tap discovery, interactive pairing, and in-place refresh for SSH remote hosts via a primary Mac (`posse.remote.v1`): grouped remote hosts in the computer picker, interactive password/fingerprint/security-key pairing sheet with pre-issued QUIC racing, and long-press in-place route refresh for linked remote hosts.
+- Polished UI details: unified the top-bar back button with Reicon, thickened the 3-tier signal icon, and aligned the remote pairing sheet close button size and password input attributes.
+
 ## 0.1.44
 
 - 统一文件与历史两个搜索 UI：共用单行 `38px` 吸顶搜索框（实时清除键、加载转圈与大字体单行横向滚动），文件页移除底部搜索弹窗改为就地卡片展示结果并支持长按保存与重试，同时修复短屏弹出键盘时的空态溢出。
