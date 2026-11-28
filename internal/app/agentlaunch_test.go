@@ -3,9 +3,11 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,6 +18,7 @@ import (
 	"posse/internal/agent"
 	"posse/internal/client"
 	"posse/internal/rpc"
+	"posse/locales"
 )
 
 func boolPtr(v bool) *bool { return &v }
@@ -322,6 +325,79 @@ func TestAgentLaunchMenuDirectAndPanel(t *testing.T) {
 	}
 	if a.launchPanel.prompt != "" {
 		t.Fatalf("prompt should be cleared after launch, got %q", a.launchPanel.prompt)
+	}
+}
+
+func TestAgentLaunchModelWrap(t *testing.T) {
+	const first = "GPT-6.2-Sol"
+	const long = "GPT Experimental Preview with Extended Context and Long-Running Tool Sessions"
+	list := agent.ModelList{
+		Agent: "codex", DefaultModel: "gpt-6.2-sol",
+		Models: []agent.ModelOption{
+			{ID: "gpt-6.2-sol", Label: first, Efforts: []string{"low", "medium", "high", "xhigh", "max", "ultra"}, SupportsFast: true},
+			{ID: "experimental", Label: long},
+			{ID: "gpt-6.2-astra", Label: "GPT-6.2-Astra"},
+			{ID: "gpt-6.1-terra", Label: "GPT-6.1 Terra"},
+		},
+	}
+	for i := range 16 {
+		id := fmt.Sprintf("gpt-preview-%02d", i)
+		list.Models = append(list.Models, agent.ModelOption{ID: id, Label: fmt.Sprintf("GPT Preview %02d", i)})
+	}
+	a := previewApp(t)
+	a.daemon.Agents = []string{"codex"}
+	a.modelCatalogs = map[string]agent.ModelList{"codex": list}
+	tt := newPreviewTesterSize(a, true, minWindowWidth, minWindowHeight)
+	if err := tt.Click("新建终端"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(0, ui.KeyDown)
+	tt.Key(0, ui.KeyRight)
+	settleMenu(tt)
+	find := func(label string) ui.Rect {
+		t.Helper()
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("missing %q in model picker: %v", label, tt.Texts())
+		}
+		return r
+	}
+	defaultChip, firstChip, longChip := find("默认"), find(first), find(long)
+	if firstChip.Y != defaultChip.Y || firstChip.X <= defaultChip.X || longChip.Y <= firstChip.Y || longChip.H <= firstChip.H {
+		t.Fatalf("model layout: default=%+v first=%+v long=%+v", defaultChip, firstChip, longChip)
+	}
+	if err := tt.Click(first); err != nil {
+		t.Fatal(err)
+	}
+	settleMenu(tt)
+	if pref := a.agentPref("codex"); pref.Model != "gpt-6.2-sol" || find(long) != longChip {
+		t.Fatalf("selection moved model chips or selected the wrong model: pref=%+v", pref)
+	}
+
+	refresh := find("刷新")
+	barX := refresh.X + refresh.W + launchPanelPad - 4
+	barY := firstChip.Y + 10
+	tt.Move(barX, barY)
+	tt.Frame()
+	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
+		savePNG(t, tt, "agent-launch-model-blocks-dark.png")
+	}
+	tt.Press(barX, barY)
+	tt.Move(barX, barY+sz(216))
+	tt.Release(barX, barY+sz(216))
+	if err := tt.Click("GPT Preview 15"); err != nil {
+		t.Fatalf("cannot select last model after dragging the scrollbar: %v", err)
+	}
+	if pref := a.agentPref("codex"); pref.Model != "gpt-preview-15" {
+		t.Fatalf("last model was not selected: pref=%+v", pref)
+	}
+
+	custom := strings.Repeat("custom-model-id-", 8) + "v1"
+	a.launchPanel.query = custom
+	tt.Frame()
+	customChip := find(locales.In("zh-Hans").LaunchUseCustomModel(custom))
+	if customChip.W > longChip.W || customChip.H <= firstChip.H {
+		t.Fatalf("long custom model should wrap within the list: %+v", customChip)
 	}
 }
 

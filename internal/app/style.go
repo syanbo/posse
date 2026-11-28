@@ -132,6 +132,15 @@ const (
 const hostLandingPad = 24
 
 const (
+	launchPanelPad          = 6
+	launchModelGap          = 6
+	launchModelPadX         = 6
+	launchModelPadY         = 4
+	launchModelCheckGap     = 4
+	launchModelScrollGutter = 12
+)
+
+const (
 	usageSummaryInset   = 4
 	usageSummaryGap     = 6
 	usageGroupGap       = 4

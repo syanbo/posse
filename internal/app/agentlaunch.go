@@ -423,7 +423,7 @@ func (a *app) agentLaunchOverlay(c *ui.Context, anchor ui.Element, opts agentLau
 	}
 	ui.Overlay(c, func() {
 		panel := ui.Column(c.Key("launch-panel-"+opts.key)).Role(ui.RolePopup).AttachTo(anchor, from, to).Margin(0, 0, 0, 4).Cursor(ui.CursorDefault)
-		floating(c, panel).Width(sz(340)).Padding(6).Gap(6)
+		floating(c, panel).Width(sz(340)).Padding(launchPanelPad).Gap(6)
 		hovered = panel.Hovered()
 		if opts.onEscape != nil && (panel.OverlayShortcut(0, ui.KeyEscape) || panel.Shortcut(0, ui.KeyEscape) || opts.closeOnOutside && !opts.fresh && panel.PressedOutside()) {
 			a.launchPanel = launchPanelState{}
@@ -497,7 +497,7 @@ func (a *app) drawAgentLaunchContent(c *ui.Context, panel ui.Element, opts agent
 			}
 		})
 
-		// 2. 模型列表（可滚动，首项为「默认」）
+		// 2. 模型列表（首项为「默认」，按可用宽度换行）
 		query := strings.TrimSpace(a.launchPanel.query)
 		lowQ := strings.ToLower(query)
 		exactMatch := false
@@ -565,10 +565,12 @@ func (a *app) drawAgentLaunchContent(c *ui.Context, panel ui.Element, opts agent
 			}
 		}
 
-		ui.Scroll(c.Key("model-scroll-" + name)).MaxHeight(sz(216)).Children(func() {
-			ui.Column(c).Gap(2).Children(func() {
+		// 让滚动区域延伸到浮层右缘，并给覆盖式滚动条留出独立的操作空间。
+		ui.Scroll(c.Key("model-scroll-"+name)).MaxHeight(sz(216)).Gap(launchModelGap).
+			Margin(0, -launchPanelPad, 0, 0).Padding(0, launchModelScrollGutter, 0, 0).Children(func() {
+			ui.Row(c).Gap(launchModelGap).Wrap().Role(ui.RoleRadioGroup).Children(func() {
 				if lowQ == "" {
-					drawModelRow(c, "default", m.CommonDefault(), defaultHint, selID == "", func() {
+					drawModelChip(c, "default", m.CommonDefault(), defaultHint, selID == "", func() {
 						next := pref
 						next.Model, next.ModelLabel = "", ""
 						if name == "cursor" {
@@ -591,30 +593,30 @@ func (a *app) drawAgentLaunchContent(c *ui.Context, panel ui.Element, opts agent
 					if opt.Default && defaultHint == "" {
 						note = m.CommonDefault()
 					}
-					drawModelRow(c, opt.ID, opt.Label, note, selected, func() {
+					drawModelChip(c, "model:"+opt.ID, opt.Label, note, selected, func() {
 						selectOption(opt)
 					})
 				}
 				if query != "" && !exactMatch {
 					selected := strings.EqualFold(pref.Model, query)
-					drawModelRow(c, "custom:"+query, m.LaunchUseCustomModel(query), "", selected, func() {
+					drawModelChip(c, "custom:"+query, m.LaunchUseCustomModel(query), "", selected, func() {
 						selectCustom(query)
 					})
 				}
-				if loading && len(models) == 0 {
-					ui.Row(c).Padding(6, 8).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Spinner(c).Size(smallIcon(), smallIcon())
-						ui.Text(c, m.CommonLoading()).FontSize(fsSmall).TextColor(t.TextMuted)
-					})
-				} else if list.Error != "" && len(models) == 0 {
-					ui.Row(c).Padding(6, 8).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, m.LaunchLoadModelsError()).FontSize(fsSmall).TextColor(t.TextMuted).Grow(1).SingleLine()
-						if pressable(textButton(c.Key("model-retry-"+name), m.CommonRetry())).Clicked() {
-							a.ensureAgentModels(name, true)
-						}
-					})
-				}
 			})
+			if loading && len(models) == 0 {
+				ui.Row(c).Padding(6, 8).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Spinner(c).Size(smallIcon(), smallIcon())
+					ui.Text(c, m.CommonLoading()).FontSize(fsSmall).TextColor(t.TextMuted)
+				})
+			} else if list.Error != "" && len(models) == 0 {
+				ui.Row(c).Padding(6, 8).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, m.LaunchLoadModelsError()).FontSize(fsSmall).TextColor(t.TextMuted).Grow(1).SingleLine()
+					if pressable(textButton(c.Key("model-retry-"+name), m.CommonRetry())).Clicked() {
+						a.ensureAgentModels(name, true)
+					}
+				})
+			}
 		})
 
 		// 3. 档位与快速模式芯片行（模型留「默认」且已知 DefaultModel 时按真实默认模型判定）
@@ -715,31 +717,32 @@ func (a *app) drawAgentLaunchContent(c *ui.Context, panel ui.Element, opts agent
 	return searchFocused || promptFocused || strings.TrimSpace(a.launchPanel.query) != "" || strings.TrimSpace(a.launchPanel.prompt) != ""
 }
 
-func drawModelRow(c *ui.Context, key, label, note string, selected bool, onClick func()) {
+func drawModelChip(c *ui.Context, key, label, note string, selected bool, onClick func()) {
 	t, p := c.Theme(), colors(c.Theme())
-	row := ui.Row(c.Key("m-"+key)).Height(sz(28)).Padding(0, 8).Gap(6).Radius(rRow).AlignItems(ui.Center).Focusable().Role(ui.RoleButton).Label(label)
-	bg := ui.Transparent
+	chip := ui.Row(c.Key("m-"+key)).MaxWidthPercent(100).Padding(launchModelPadY, launchModelPadX).
+		Gap(launchModelCheckGap).Radius(rRow).AlignItems(ui.Center).Focusable().Role(ui.RoleRadio).Label(label).Checked(selected)
+	bg, fg := p.fill, t.Text
 	switch {
 	case selected:
-		bg = p.tint
-	case row.Hovered():
-		bg = p.wash
+		bg, fg = p.tint, t.Accent
+	case chip.Hovered():
+		bg = p.fillHi
 	}
-	row.Background(row.AnimateColor("bg", bg, hover))
-	row.Children(func() {
-		fg := t.Text
-		if selected {
-			fg = t.Accent
+	pressable(chip.Background(chip.AnimateColor("bg", bg, hover))).Children(func() {
+		var text ui.Element
+		if note == "" {
+			text = ui.Text(c, label)
+		} else {
+			text = ui.RichText(c, ui.Span{Text: label}, ui.Span{Text: "  " + note, Size: fsSmall, Color: t.TextMuted})
 		}
-		ui.Text(c, label).FontSize(fsBody).TextColor(fg).Grow(1).Shrink(1).SingleLine()
-		if note != "" {
-			ui.Text(c, note).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(0)
-		}
-		if selected {
-			ui.Icon(c, iconCheck).FontSize(smallIcon()).TextColor(t.Accent).Shrink(0)
+		text.FontSize(fsBody).TextColor(fg).Wrap().Shrink(1).MinWidth(0)
+		// 给对勾预留宽度，切换选中状态时整行不会重新排版。
+		check := ui.Icon(c, iconCheck).FontSize(fsSmall).TextColor(t.Accent).Shrink(0)
+		if !selected {
+			check.Opacity(0)
 		}
 	})
-	if row.Clicked() {
+	if chip.Clicked() {
 		onClick()
 	}
 }

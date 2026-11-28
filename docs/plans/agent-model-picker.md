@@ -133,7 +133,7 @@
 - **右侧配置浮层布局**：
   - 独立 `ui.Overlay` + `.AttachTo(anchor, ui.AnchorTopRight, ui.AnchorTopLeft)`（空间不足自动翻到左侧，**不撑宽左栏**，维持 `PressedOutside` 锚点链），外框调 `floating(c, panel).Width(sz(340)).Padding(6).Gap(6).Cursor(ui.CursorDefault)`；
   - **顶部搜索行**：填充底搜索框（`搜索 <Agent> 模型或输入自定义 ID…`）+ 行尾紧凑刷新按钮（`iconRefresh`，加载中换 `ui.Spinner`）；
-  - **模型列表**（最大高度约 `sz(216)`，可滚动，行圆角 `rRow`）：首项「默认」（已知 `DefaultModel` 时行尾次要色显示默认模型名），其后按 `DisplayModels` 过滤展示；选中项垫 `tint` 底 + 行尾 `iconCheck`（`Accent`）；搜无精确匹配时末尾追加「使用自定义模型 `<query>`」；
+  - **模型列表**（最大高度约 `sz(216)`）：模型按名称宽度排成可换行的选择块，过长的名称在块内折行。首项「默认」旁用次要色显示已知的默认模型名，选中块用强调色淡底和对勾。搜索无精确匹配时末尾提供「使用自定义模型 `<query>`」，内容溢出时可在浮层右缘滚动；
   - **档位 + 快速模式行**（按选中模型能力动态渲染）：
     - 左侧横向芯片组：`默认` + 当前模型支持的 `Efforts`（`fsSmall`、`rRow`，选中 `tint` 底 + `Accent` 文字）；切换模型时若原档位不在新列表内自动回退默认；
     - 右侧 `iconBolt`（新增描边图标到 [icons.go](file:///Users/dengbo/Desktop/AI/Apps/posse/internal/app/icons.go)）+ 「快速」切换芯片，仅当 `OptionSupportsFast(list, opt, eff)` 为真时显示；遵循本机默认态展示，用户未点选时保持 `Fast == nil`，点选后才显式覆盖 `true/false`；
