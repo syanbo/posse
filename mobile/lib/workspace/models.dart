@@ -50,6 +50,8 @@ class SessionTab {
     this.toolName,
     this.prompt,
     this.posse,
+    this.pinned = false,
+    this.parked = false,
   });
 
   final String worktreeId;
@@ -62,13 +64,18 @@ class SessionTab {
   final String? toolName;
   final String? prompt;
 
-  /// 和桌面侧栏一样的状态（starting、tasks、unread、lost 等），旧常驻进程不给。只用来显示，见 [shownStateOf]。
+  /// 和桌面侧栏一样的状态（starting、tasks、unread、lost、parked 等），旧常驻进程不给。只用来显示，见 [shownStateOf]。
   final String? posse;
+
+  /// 已固定在工作区的 Agent 会话；[parked] 为关闭后保留在列表里的休眠态，点开即恢复。
+  final bool pinned;
+  final bool parked;
 
   /// 首页和会话顶栏画的状态。
   AgentState get shown => shownStateOf(state, posse);
 
   bool get eligible =>
+      !parked &&
       agent != null &&
       chatAgents.contains(agent) &&
       (sessionId?.isNotEmpty ?? false);
@@ -145,6 +152,7 @@ List<SessionTab> parseTabs(String worktreeId, Object? raw) {
         transcriptPath = provider['transcriptPath'] as String?;
       }
     }
+    sessionId ??= item['sessionId'] as String?;
     out.add(
       SessionTab(
         worktreeId: worktreeId,
@@ -157,6 +165,8 @@ List<SessionTab> parseTabs(String worktreeId, Object? raw) {
         toolName: toolName,
         prompt: prompt,
         posse: item['posseStatus'] as String?,
+        pinned: item['pinned'] == true,
+        parked: item['parked'] == true || item['posseStatus'] == 'parked',
       ),
     );
   }

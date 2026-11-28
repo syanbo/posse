@@ -76,7 +76,12 @@ class SessionTitle extends StatelessWidget {
       children: [
         Row(
           children: [
-            AgentTile(agent: tab.agent, size: Ic.medium),
+            AgentTile(
+              agent: tab.agent,
+              size: Ic.medium,
+              pinned: tab.pinned,
+              parked: tab.parked,
+            ),
             const SizedBox(width: 6),
             Expanded(
               child: Text(

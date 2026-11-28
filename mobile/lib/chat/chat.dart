@@ -420,8 +420,12 @@ class _ChatScreenState extends State<ChatScreen> {
     final next = nextTabs
         .where((t) => t.terminalId == widget.tab.terminalId)
         .firstOrNull;
-    if (next == null && _ended) return;
-    _ended = next == null;
+    if ((next == null || next.parked) && _ended) {
+      if (next != null) _tab = next;
+      setState(() {});
+      return;
+    }
+    _ended = next == null || next.parked;
     if (next != null) _tab = next;
     if (_session != identity) {
       _switchSession(identity);
@@ -905,17 +909,19 @@ class _ChatScreenState extends State<ChatScreen> {
             icon: const ReiconView(Reicons.more),
             onPressed: () async {
               final nav = Navigator.of(context);
+              final openedRpc = widget.model.rpc;
               final action = await showSessionMore(
                 context,
                 tab: tab,
-                switchLabel: widget.onOpenTerminal == null
+                switchLabel: widget.onOpenTerminal == null || _ended || tab.parked
                     ? null
                     : context.l10n.chatSwitchToTerminal,
                 switchIcon: Reicons.terminal,
                 media: hasMedia(tab),
+                supportsPin: widget.model.supportsPin,
                 tools: hasTools(tab),
               );
-              if (!mounted) return;
+              if (!mounted || !identical(openedRpc, widget.model.rpc)) return;
               if (action == 'media') {
                 nav.push(
                   MaterialPageRoute<void>(
@@ -931,8 +937,24 @@ class _ChatScreenState extends State<ChatScreen> {
                 );
               }
               if (action == 'switch') widget.onOpenTerminal?.call(tab);
-              if (action == 'close' &&
-                  await closeSession(this.context, widget.model, tab)) {
+              final current = _tab ?? tab;
+              if (action == 'pin') {
+                await pinSession(
+                  this.context,
+                  widget.model,
+                  current,
+                  pinned: true,
+                );
+              } else if (action == 'unpin' && !current.parked) {
+                await pinSession(
+                  this.context,
+                  widget.model,
+                  current,
+                  pinned: false,
+                  ifNotParked: true,
+                );
+              } else if (action == 'close' &&
+                  await closeSession(this.context, widget.model, current)) {
                 nav.pop();
               }
             },

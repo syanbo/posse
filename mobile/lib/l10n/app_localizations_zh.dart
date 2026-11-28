@@ -1750,6 +1750,16 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sessionCloseSession => '关闭会话';
 
   @override
+  String sessionClosePinOfferBody(String agent) {
+    return '$agent 会被结束。选择「固定并关闭」可将其保留在工作区，点击可随时恢复。';
+  }
+
+  @override
+  String sessionClosePinnedBody(String agent) {
+    return '$agent 会被结束。这个已固定的会话会保留在工作区，点击可随时恢复。';
+  }
+
+  @override
   String sessionCloseSessionBody(String agent) {
     return '$agent 会被结束，还没做完的事会中断。对话记录留在电脑的会话历史里，之后可以在桌面端恢复。';
   }
@@ -1784,6 +1794,21 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get sessionDetailLost => '未恢复，点开时拉起';
+
+  @override
+  String get sessionDetailParked => '已固定，点开查看或恢复';
+
+  @override
+  String get sessionOpen => '打开会话';
+
+  @override
+  String get sessionPin => '固定会话';
+
+  @override
+  String get sessionPinAndClose => '固定并关闭';
+
+  @override
+  String get sessionUnpin => '取消固定';
 
   @override
   String get sessionDetailTerminalOnly => '只能看终端';

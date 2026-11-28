@@ -3152,6 +3152,18 @@ abstract class AppLocalizations {
   /// **'Close Session'**
   String get sessionCloseSession;
 
+  /// Body of the dialog confirming closing an unpinned agent session, offering to pin it before closing.
+  ///
+  /// In en, this message translates to:
+  /// **'{agent} will be stopped. Choose “Pin and Close” to keep it in the workspace so you can resume it anytime.'**
+  String sessionClosePinOfferBody(String agent);
+
+  /// Body of the dialog confirming closing a pinned agent session.
+  ///
+  /// In en, this message translates to:
+  /// **'{agent} will be stopped. This pinned session stays in the workspace so you can resume it anytime.'**
+  String sessionClosePinnedBody(String agent);
+
   /// Body of the dialog confirming closing an agent session. agent is the agent’s name, e.g. Claude.
   ///
   /// In en, this message translates to:
@@ -3211,6 +3223,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Not Restored: starts when you open it'**
   String get sessionDetailLost;
+
+  /// Home session row: a pinned agent session that was closed to save memory; tapping it resumes the session.
+  ///
+  /// In en, this message translates to:
+  /// **'Pinned: tap to view or resume'**
+  String get sessionDetailParked;
+
+  /// Session actions sheet: opens and resumes a parked pinned session.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Session'**
+  String get sessionOpen;
+
+  /// Session actions sheet: pins an agent session so it stays in the workspace after closing.
+  ///
+  /// In en, this message translates to:
+  /// **'Pin Session'**
+  String get sessionPin;
+
+  /// Close confirmation sheet: pins an agent session and closes the running process.
+  ///
+  /// In en, this message translates to:
+  /// **'Pin and Close'**
+  String get sessionPinAndClose;
+
+  /// Session actions sheet: unpins a pinned agent session.
+  ///
+  /// In en, this message translates to:
+  /// **'Unpin Session'**
+  String get sessionUnpin;
 
   /// Home session row: an idle agent without a saved chat, only the terminal can be viewed.
   ///

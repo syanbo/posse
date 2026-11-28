@@ -36,12 +36,24 @@ final _brandPaths = <String, Path>{};
 
 Path _brand(String d) => _brandPaths.putIfAbsent(d, () => parseSvgPath(d));
 
+const _pinBadgePath =
+    'M14.7 3.3a1 1 0 0 1 1.4 0l4.6 4.6a1 1 0 0 1 0 1.4l-2 2a1 1 0 0 1-.86.28l-1.3-.2-2.6 2.6.38 1.9a1 1 0 0 1-.27.9l-1.2 1.2a1 1 0 0 1-1.42 0l-2.72-2.72-3.7 3.7a1 1 0 1 1-1.42-1.42l3.7-3.7-2.72-2.72a1 1 0 0 1 0-1.42l1.2-1.2a1 1 0 0 1 .9-.27l1.9.38 2.6-2.6-.2-1.3a1 1 0 0 1 .28-.86z';
+
 /// agent 的色块图标，颜色和桌面端 agentTile 一致；不是 agent 的终端画成中性底的提示符。
+/// [pinned] 为真时在右上角叠加带卡片底衬的小图钉角标，[parked] 为真时降低底层色块透明度。
 class AgentTile extends StatelessWidget {
-  const AgentTile({super.key, required this.agent, this.size = 32});
+  const AgentTile({
+    super.key,
+    required this.agent,
+    this.size = 32,
+    this.pinned = false,
+    this.parked = false,
+  });
 
   final String? agent;
   final double size;
+  final bool pinned;
+  final bool parked;
 
   @override
   Widget build(BuildContext context) {
@@ -55,7 +67,7 @@ class AgentTile extends StatelessWidget {
       'zcode' => (brandZCodePath, Brand.zcode, Colors.white),
       _ => (null, c.fill, c.muted),
     };
-    return Container(
+    Widget tile = Container(
       width: size,
       height: size,
       decoration: BoxDecoration(
@@ -71,6 +83,50 @@ class AgentTile extends StatelessWidget {
               size: Size.square(size * 0.62),
               painter: _PathPainter(_brand(path), fg),
             ),
+    );
+    if (parked) {
+      tile = Opacity(opacity: 0.55, child: tile);
+    }
+    if (!pinned) return tile;
+    final badge = (size * 0.34).clamp(7.5, 14.0);
+    final ring = badge + 2;
+    final offset = -ring * 0.24;
+    return SizedBox.square(
+      dimension: size,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          tile,
+          Positioned(
+            top: offset,
+            right: offset,
+            child: IgnorePointer(
+              child: Container(
+                width: ring,
+                height: ring,
+                decoration: BoxDecoration(
+                  color: c.card,
+                  shape: BoxShape.circle,
+                ),
+                alignment: Alignment.center,
+                child: Container(
+                  width: badge,
+                  height: badge,
+                  decoration: BoxDecoration(
+                    color: c.accent,
+                    shape: BoxShape.circle,
+                  ),
+                  alignment: Alignment.center,
+                  child: CustomPaint(
+                    size: Size.square(badge * 0.68),
+                    painter: _PathPainter(_brand(_pinBadgePath), Colors.white),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -124,6 +180,7 @@ AgentState shownStateOf(String? state, String? posse) => switch (posse) {
   'tasks' => AgentState.tasks,
   'unread' => AgentState.unread,
   'lost' => AgentState.lost,
+  'parked' => AgentState.none,
   _ => agentStateOf(state),
 };
 
@@ -452,6 +509,9 @@ class _PosseDialogRoute<T> extends RawDialogRoute<T> {
 /// 确认框的语气：普通确认、有风险（琥珀色警示图标）、删除类（红色按钮）。
 enum ConfirmTone { normal, warning, danger }
 
+/// 三选项确认面板的结果：取消、主操作、次操作（如「固定并关闭」）。
+enum ConfirmChoice { cancel, primary, secondary }
+
 /// 弹出底部确认面板（与套餐额度一致从底部滑出、背景延伸至安全区并用 padding 避让底部安全区与实时软键盘）。
 /// 确认返回 true，取消或点遮罩返回 false。
 Future<bool> showPosseConfirm(
@@ -461,7 +521,26 @@ Future<bool> showPosseConfirm(
   required String confirm,
   ConfirmTone tone = ConfirmTone.normal,
 }) async {
-  final ok = await showModalBottomSheet<bool>(
+  final choice = await showPosseConfirmChoice(
+    context,
+    title: title,
+    body: body,
+    confirm: confirm,
+    tone: tone,
+  );
+  return choice == ConfirmChoice.primary;
+}
+
+/// 弹出支持额外次操作按钮的底部确认面板；点遮罩或取消返回 [ConfirmChoice.cancel]。
+Future<ConfirmChoice> showPosseConfirmChoice(
+  BuildContext context, {
+  required String title,
+  String? body,
+  required String confirm,
+  String? secondary,
+  ConfirmTone tone = ConfirmTone.normal,
+}) async {
+  final choice = await showModalBottomSheet<ConfirmChoice>(
     context: context,
     showDragHandle: true,
     isScrollControlled: true,
@@ -469,13 +548,18 @@ Future<bool> showPosseConfirm(
     sheetAnimationStyle: reduceMotionOf(context)
         ? AnimationStyle.noAnimation
         : null,
-    builder: (_) =>
-        PosseConfirm(title: title, body: body, confirm: confirm, tone: tone),
+    builder: (_) => PosseConfirm(
+      title: title,
+      body: body,
+      confirm: confirm,
+      secondary: secondary,
+      tone: tone,
+    ),
   );
-  return ok == true;
+  return choice ?? ConfirmChoice.cancel;
 }
 
-/// 底部确认面板：警示图标（风险操作）、标题、说明可独立滚动，底部两个等宽按钮，取消在左；
+/// 底部确认面板：警示图标（风险操作）、标题、说明可独立滚动，底部取消与确认两个等宽按钮（可选上方全宽次按钮）；
 /// 高度受软键盘或大字挤压时退化为整张滚动，避免按钮溢出。
 class PosseConfirm extends StatelessWidget {
   const PosseConfirm({
@@ -483,12 +567,14 @@ class PosseConfirm extends StatelessWidget {
     required this.title,
     this.body,
     required this.confirm,
+    this.secondary,
     this.tone = ConfirmTone.normal,
   });
 
   final String title;
   final String? body;
   final String confirm;
+  final String? secondary;
   final ConfirmTone tone;
 
   @override
@@ -540,33 +626,60 @@ class PosseConfirm extends StatelessWidget {
       ),
     );
 
+    final secondary = this.secondary;
     final actions = Padding(
       padding: EdgeInsets.fromLTRB(20, topActionPad, 20, bottomPad),
-      child: Row(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Expanded(
-            child: _Press(
-              child: TextButton(
-                onPressed: () => Navigator.pop(context, false),
-                child: Text(l.commonCancel),
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: _Press(
+          if (secondary != null && secondary.isNotEmpty) ...[
+            _Press(
               child: FilledButton(
-                style: tone == ConfirmTone.danger
-                    ? FilledButton.styleFrom(backgroundColor: c.danger)
-                    : null,
-                onPressed: () => Navigator.pop(context, true),
+                style: FilledButton.styleFrom(
+                  backgroundColor: c.fill,
+                  foregroundColor: c.text,
+                ),
+                onPressed: () =>
+                    Navigator.pop(context, ConfirmChoice.secondary),
                 child: Text(
-                  confirm,
+                  secondary,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
             ),
+            const SizedBox(height: 8),
+          ],
+          Row(
+            children: [
+              Expanded(
+                child: _Press(
+                  child: TextButton(
+                    onPressed: () =>
+                        Navigator.pop(context, ConfirmChoice.cancel),
+                    child: Text(l.commonCancel),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _Press(
+                  child: FilledButton(
+                    style: tone == ConfirmTone.danger
+                        ? FilledButton.styleFrom(backgroundColor: c.danger)
+                        : null,
+                    onPressed: () =>
+                        Navigator.pop(context, ConfirmChoice.primary),
+                    child: Text(
+                      confirm,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
         ],
       ),

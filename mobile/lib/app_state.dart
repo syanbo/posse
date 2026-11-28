@@ -686,6 +686,8 @@ class HostStatusInfo {
       (capabilities?.contains('models') ?? false) ||
       (serverCapabilities?.contains('posse.models.v1') ?? false);
 
+  bool get pinSupported => capabilities?.contains('pin') ?? false;
+
   bool get isServer => platform == 'linux' || edition == 'headless';
 }
 
@@ -2050,6 +2052,13 @@ class PosseAppModel extends ChangeNotifier {
     final info = hostStatus;
     if (info == null) return false;
     return info.modelsSupported;
+  }
+
+  /// 当前连接的服务端是否支持 Agent 会话固定与休眠（terminal.pin / terminal.park / terminal.resume）。
+  /// 未拿到 `status.get` 能力确认前保守返回 false，避免对旧电脑误发固定操作。
+  bool get supportsPin {
+    if (_disposed || rpc == null) return false;
+    return hostStatus?.pinSupported ?? false;
   }
 
   AgentModelList? modelCatalog(String agent) {

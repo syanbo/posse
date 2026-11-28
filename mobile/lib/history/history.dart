@@ -13,6 +13,7 @@ import '../ui/loading.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import '../workspace/models.dart';
+import '../workspace/session_actions.dart';
 import '../workspace/workspace.dart';
 import 'models.dart';
 import '../ui/reicon.dart';
@@ -419,16 +420,20 @@ class _HistoryScreenState extends State<HistoryScreen> {
   }
 }
 
-/// 一个历史会话的对话，只读。列表和对话页一样（往上翻自动读更早的），只有底部换成"在电脑上继续"。
+/// 一个历史会话的对话，只读。列表和对话页一样（往上翻自动读更早的），只有底部换成"在电脑上继续"（或固定休眠项的原地恢复）。
 class HistorySessionScreen extends StatefulWidget {
   const HistorySessionScreen({
     super.key,
     required this.model,
     required this.session,
+    this.parkedTab,
   });
 
   final PosseAppModel model;
   final HistorySession session;
+
+  /// 非空时表示这是工作区里已固定休眠的会话：底部主按钮原地恢复该固定终端，保留原 ID 与固定状态。
+  final SessionTab? parkedTab;
 
   @override
   State<HistorySessionScreen> createState() => _HistorySessionScreenState();
@@ -475,6 +480,7 @@ class _HistorySessionScreenState extends State<HistorySessionScreen> {
     if (rpc == null || _loading) return;
     if (!initial && (!_window.hasMore || _window.beforeOffset == null)) return;
     final s = widget.session;
+    if (s.id.isEmpty) return;
     setState(() => _loading = true);
     try {
       final page = await rpc.call('nativeChat.readSession', {
@@ -500,8 +506,34 @@ class _HistorySessionScreenState extends State<HistorySessionScreen> {
     }
   }
 
-  /// 让电脑在会话目录所在的工作区里开终端接着这个会话；已经开着的直接用那个终端。
+  /// 让电脑在会话目录所在的工作区里开终端接着这个会话；固定休眠项则经显式 terminal.resume 原地恢复。
   Future<void> _resume() async {
+    final parked = widget.parkedTab;
+    if (parked != null) {
+      if (_resuming) return;
+      setState(() {
+        _resuming = true;
+        _error = null;
+      });
+      final err = await resumeParkedSession(
+        widget.model,
+        parked,
+        context.l10n,
+      );
+      if (!mounted) return;
+      setState(() => _resuming = false);
+      if (err != null) {
+        setState(() => _error = err);
+        return;
+      }
+      final live =
+          widget.model.tabs[parked.worktreeId]
+              ?.where((t) => t.terminalId == parked.terminalId)
+              .firstOrNull ??
+          parked;
+      openSession(context, widget.model, live, direct: true, replace: true);
+      return;
+    }
     final rpc = widget.model.rpc;
     if (rpc == null || _resuming) return;
     setState(() => _resuming = true);
@@ -600,7 +632,12 @@ class _HistorySessionScreenState extends State<HistorySessionScreen> {
           children: [
             Row(
               children: [
-                AgentTile(agent: s.agent, size: Ic.medium),
+                AgentTile(
+                  agent: s.agent,
+                  size: Ic.medium,
+                  pinned: widget.parkedTab?.pinned == true,
+                  parked: widget.parkedTab != null,
+                ),
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
@@ -623,6 +660,25 @@ class _HistorySessionScreenState extends State<HistorySessionScreen> {
             ),
           ],
         ),
+        actions: [
+          if (widget.parkedTab != null)
+            IconButton(
+              tooltip: context.l10n.sessionUnpin,
+              icon: const ReiconView(Reicons.pin),
+              onPressed: () async {
+                final nav = Navigator.of(context);
+                if (await pinSession(
+                      context,
+                      widget.model,
+                      widget.parkedTab!,
+                      pinned: false,
+                    ) &&
+                    mounted) {
+                  nav.pop();
+                }
+              },
+            ),
+        ],
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(1),
           child: Divider(height: 1, color: c.line),
@@ -635,6 +691,20 @@ class _HistorySessionScreenState extends State<HistorySessionScreen> {
             Expanded(
               child: _loading && entries.isEmpty
                   ? const Center(child: PosseLoader())
+                  : entries.isEmpty && widget.parkedTab != null
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Text(
+                          context.l10n.sessionDetailParked,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: Fs.body,
+                            color: c.muted,
+                          ),
+                        ),
+                      ),
+                    )
                   : SelectionArea(
                       child: Scrollbar(
                         controller: _scroll,
@@ -666,11 +736,18 @@ class _HistorySessionScreenState extends State<HistorySessionScreen> {
                     onPressed: _resuming || widget.model.rpc == null
                         ? null
                         : _resume,
-                    icon: const ReiconView(Reicons.laptop, size: Ic.medium),
+                    icon: ReiconView(
+                      widget.parkedTab != null
+                          ? Reicons.terminal
+                          : Reicons.laptop,
+                      size: Ic.medium,
+                    ),
                     label: Text(
-                      _resuming
-                          ? context.l10n.historyOpening
-                          : context.l10n.historyContinueOnComputer,
+                      widget.parkedTab != null
+                          ? context.l10n.sessionOpen
+                          : (_resuming
+                                ? context.l10n.historyOpening
+                                : context.l10n.historyContinueOnComputer),
                     ),
                   ),
                 ),

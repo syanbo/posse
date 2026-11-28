@@ -453,7 +453,13 @@ class _TerminalScreenState extends State<TerminalScreen>
   AgentState? _agentState;
 
   void _onModel() {
-    if (widget.model.rpc != _bound) _schedule();
+    final ended = _ended;
+    if (ended) {
+      _resizeTimer?.cancel();
+      if (_stream != null) unawaited(_detach());
+    } else if (widget.model.rpc != _bound) {
+      _schedule();
+    }
     // 标题或状态变了才重建，轮询没变化时不动终端视图
     final tab = _liveTab;
     // agent 停下来（一轮做完、等人）时按电脑上的画面重来一遍：手机上偶尔会和电脑对不上，
@@ -462,25 +468,27 @@ class _TerminalScreenState extends State<TerminalScreen>
     final agentState = agentStateOf(tab.state);
     final name = tab.agent ?? '';
     var yieldedNow = false;
-    if (name != '') {
-      _sawAgent = true;
-      if (_yieldDesktop) {
-        _yieldDesktop = false;
+    if (!ended) {
+      if (name != '') {
+        _sawAgent = true;
+        if (_yieldDesktop) {
+          _yieldDesktop = false;
+          _resizeTimer?.cancel();
+          if (mounted) setState(() {});
+          _schedule(fresh: true);
+        }
+      } else if (_sawAgent && !_yieldDesktop && !_desk) {
+        _yieldDesktop = true;
+        yieldedNow = true;
         _resizeTimer?.cancel();
         if (mounted) setState(() {});
         _schedule(fresh: true);
       }
-    } else if (_sawAgent && !_yieldDesktop && !_desk) {
-      _yieldDesktop = true;
-      yieldedNow = true;
-      _resizeTimer?.cancel();
-      if (mounted) setState(() {});
-      _schedule(fresh: true);
-    }
-    if (!yieldedNow &&
-        _agentState == AgentState.working &&
-        agentState != AgentState.working) {
-      _schedule(fresh: true);
+      if (!yieldedNow &&
+          _agentState == AgentState.working &&
+          agentState != AgentState.working) {
+        _schedule(fresh: true);
+      }
     }
     _agentState = agentState;
     final pinned = _draftPinned;
@@ -496,7 +504,7 @@ class _TerminalScreenState extends State<TerminalScreen>
       }
     }
     final key =
-        '${tab.title}|${tab.agent}|${tab.sessionId}|${tab.state}|${tab.toolName}|${widget.model.settings.terminalFontSize}|$pinned|$_ended|${widget.model.rpc == null}';
+        '${tab.title}|${tab.agent}|${tab.sessionId}|${tab.state}|${tab.toolName}|${tab.pinned}|${tab.parked}|${widget.model.settings.terminalFontSize}|$pinned|$ended|${widget.model.rpc == null}';
     if (key != _titleKey && mounted) setState(() => _titleKey = key);
   }
 
@@ -562,6 +570,7 @@ class _TerminalScreenState extends State<TerminalScreen>
 
   /// [fresh] 时尺寸没变也重新订阅，拿一份新快照。
   void _schedule({bool fresh = false}) {
+    if (_ended) return;
     // 尺寸还在变（推入动画、从后台回来时重新布局）：等它停下来那次订阅，现在按旧尺寸订一份只会多一次错位
     if (fresh && (_resizeTimer?.isActive ?? false)) return;
     _gate = _gate.then((_) => _open(fresh: fresh)).catchError((Object _) {});
@@ -569,7 +578,7 @@ class _TerminalScreenState extends State<TerminalScreen>
 
   Future<void> _open({bool fresh = false}) async {
     final rpc = widget.model.rpc;
-    if (!mounted || rpc == null || _cols < 20 || _rows < 8) return;
+    if (!mounted || rpc == null || _ended || _cols < 20 || _rows < 8) return;
     final desk = _fitDesktop;
     if (!fresh &&
         identical(rpc, _bound) &&
@@ -1178,7 +1187,7 @@ class _TerminalScreenState extends State<TerminalScreen>
     List<List<int>>? keys,
   }) async {
     final rpc = widget.model.rpc;
-    if (rpc == null || (bytes.isEmpty && keys == null)) return;
+    if (rpc == null || _ended || (bytes.isEmpty && keys == null)) return;
     final outcome = await sendTerminal(
       rpc,
       terminal: widget.tab.terminalId,
@@ -1192,12 +1201,15 @@ class _TerminalScreenState extends State<TerminalScreen>
     _flash(note);
   }
 
-  /// 连着电脑、工作区列表也回来了，却找不到这个终端：它已经关掉了（或者常驻进程重启过）。
+  /// 连着电脑、工作区列表也回来了，却找不到这个终端或已转为休眠态（parked）：它已经关掉了，不再输入或自动重订。
   bool get _ended {
     final model = widget.model;
     if (model.rpc == null || model.worktrees.isEmpty) return false;
     final tabs = model.tabs[widget.tab.worktreeId] ?? const <SessionTab>[];
-    return !tabs.any((t) => t.terminalId == widget.tab.terminalId);
+    final current = tabs
+        .where((t) => t.terminalId == widget.tab.terminalId)
+        .firstOrNull;
+    return current == null || current.parked;
   }
 
   /// 首页每 3 秒刷新的那份标签里找这个终端，状态跟着变；找不到就用打开时的。
@@ -1230,15 +1242,21 @@ class _TerminalScreenState extends State<TerminalScreen>
             icon: const ReiconView(Reicons.more),
             onPressed: () async {
               final nav = Navigator.of(context);
+              final openedRpc = widget.model.rpc;
               final action = await showSessionMore(
                 context,
                 tab: _liveTab,
-                switchLabel: widget.onOpenChat == null || !_liveTab.eligible
+                switchLabel:
+                    widget.onOpenChat == null ||
+                        !_liveTab.eligible ||
+                        _ended ||
+                        _liveTab.parked
                     ? null
                     : context.l10n.terminalSwitchToChat,
                 switchIcon: Reicons.chat,
                 media: hasMedia(_liveTab),
                 tools: hasTools(_liveTab),
+                supportsPin: widget.model.supportsPin,
                 // 打开时终端保持电脑的尺寸，手机左右滑着看；关着时按手机屏幕重排
                 // agent 退出后临时按电脑布局看时开关也显示开着；只关掉这次让位时不改全局设置
                 desk: _fitDesktop,
@@ -1253,7 +1271,7 @@ class _TerminalScreenState extends State<TerminalScreen>
                   _schedule();
                 },
               );
-              if (!mounted) return;
+              if (!mounted || !identical(openedRpc, widget.model.rpc)) return;
               if (action == 'media') {
                 nav.push(
                   MaterialPageRoute<void>(
@@ -1273,8 +1291,23 @@ class _TerminalScreenState extends State<TerminalScreen>
               if (action == 'switch' && _liveTab.eligible) {
                 widget.onOpenChat?.call(_liveTab);
               }
-              if (action == 'close' &&
-                  await closeSession(this.context, widget.model, widget.tab)) {
+              if (action == 'pin') {
+                await pinSession(
+                  this.context,
+                  widget.model,
+                  _liveTab,
+                  pinned: true,
+                );
+              } else if (action == 'unpin' && !_liveTab.parked) {
+                await pinSession(
+                  this.context,
+                  widget.model,
+                  _liveTab,
+                  pinned: false,
+                  ifNotParked: true,
+                );
+              } else if (action == 'close' &&
+                  await closeSession(this.context, widget.model, _liveTab)) {
                 nav.pop();
               }
             },

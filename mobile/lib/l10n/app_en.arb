@@ -2479,6 +2479,24 @@
   "@sessionCloseSession": {
     "description": "Session More sheet: closes an agent session."
   },
+  "sessionClosePinOfferBody": "{agent} will be stopped. Choose “Pin and Close” to keep it in the workspace so you can resume it anytime.",
+  "@sessionClosePinOfferBody": {
+    "description": "Body of the dialog confirming closing an unpinned agent session, offering to pin it before closing.",
+    "placeholders": {
+      "agent": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionClosePinnedBody": "{agent} will be stopped. This pinned session stays in the workspace so you can resume it anytime.",
+  "@sessionClosePinnedBody": {
+    "description": "Body of the dialog confirming closing a pinned agent session.",
+    "placeholders": {
+      "agent": {
+        "type": "String"
+      }
+    }
+  },
   "sessionCloseSessionBody": "{agent} will be stopped and unfinished work interrupted. The conversation stays in the Mac’s session history and can be resumed on the Mac later.",
   "@sessionCloseSessionBody": {
     "description": "Body of the dialog confirming closing an agent session. agent is the agent’s name, e.g. Claude.",
@@ -2533,6 +2551,26 @@
   "sessionDetailLost": "Not Restored: starts when you open it",
   "@sessionDetailLost": {
     "description": "Home session row: the terminal wasn’t restored after the Mac restarted; opening it starts it."
+  },
+  "sessionDetailParked": "Pinned: tap to view or resume",
+  "@sessionDetailParked": {
+    "description": "Home session row: a pinned agent session that was closed to save memory; tapping it resumes the session."
+  },
+  "sessionOpen": "Open Session",
+  "@sessionOpen": {
+    "description": "Session actions sheet: opens and resumes a parked pinned session."
+  },
+  "sessionPin": "Pin Session",
+  "@sessionPin": {
+    "description": "Session actions sheet: pins an agent session so it stays in the workspace after closing."
+  },
+  "sessionPinAndClose": "Pin and Close",
+  "@sessionPinAndClose": {
+    "description": "Close confirmation sheet: pins an agent session and closes the running process."
+  },
+  "sessionUnpin": "Unpin Session",
+  "@sessionUnpin": {
+    "description": "Session actions sheet: unpins a pinned agent session."
   },
   "sessionDetailTerminalOnly": "Terminal only",
   "@sessionDetailTerminalOnly": {

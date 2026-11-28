@@ -1849,6 +1849,16 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sessionCloseSession => 'Close Session';
 
   @override
+  String sessionClosePinOfferBody(String agent) {
+    return '$agent will be stopped. Choose “Pin and Close” to keep it in the workspace so you can resume it anytime.';
+  }
+
+  @override
+  String sessionClosePinnedBody(String agent) {
+    return '$agent will be stopped. This pinned session stays in the workspace so you can resume it anytime.';
+  }
+
+  @override
   String sessionCloseSessionBody(String agent) {
     return '$agent will be stopped and unfinished work interrupted. The conversation stays in the Mac’s session history and can be resumed on the Mac later.';
   }
@@ -1884,6 +1894,21 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get sessionDetailLost => 'Not Restored: starts when you open it';
+
+  @override
+  String get sessionDetailParked => 'Pinned: tap to view or resume';
+
+  @override
+  String get sessionOpen => 'Open Session';
+
+  @override
+  String get sessionPin => 'Pin Session';
+
+  @override
+  String get sessionPinAndClose => 'Pin and Close';
+
+  @override
+  String get sessionUnpin => 'Unpin Session';
 
   @override
   String get sessionDetailTerminalOnly => 'Terminal only';

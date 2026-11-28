@@ -1,5 +1,6 @@
 import '../discussions/discussions.dart';
 import '../history/history.dart';
+import '../history/models.dart';
 import '../host/host_details_screen.dart';
 import '../host/remote_pair.dart';
 import '../host/remote_pair_sheet.dart';
@@ -350,9 +351,42 @@ Future<WorktreeRow?> showWorkspacePicker(
   },
 );
 
-/// 打开一个会话：有原生存档的 agent 进对话页（右上角能切到终端），其余直接进终端。
-void openSession(BuildContext context, PosseAppModel model, SessionTab tab) {
+/// 打开一个会话：固定休眠项默认先开只读历史详情（底部按钮再原地恢复）；有原生存档的 agent 进对话页，其余直接进终端。
+void openSession(
+  BuildContext context,
+  PosseAppModel model,
+  SessionTab tab, {
+  bool direct = false,
+  bool replace = false,
+}) {
   final nav = Navigator.of(context);
+  if (tab.parked && !direct) {
+    final row = model.worktrees
+        .where((w) => w.id == tab.worktreeId)
+        .firstOrNull;
+    final route = MaterialPageRoute<void>(
+      builder: (_) => HistorySessionScreen(
+        model: model,
+        parkedTab: tab,
+        session: HistorySession(
+          agent: tab.agent ?? '',
+          id: tab.sessionId ?? '',
+          title: cleanTitle(tab.title),
+          cwd: row?.path ?? '',
+          branch: row?.branch ?? '',
+          updatedAt: null,
+          messages: 0,
+          path: tab.transcriptPath ?? '',
+        ),
+      ),
+    );
+    if (replace) {
+      nav.pushReplacement(route);
+    } else {
+      nav.push(route);
+    }
+    return;
+  }
   // 对话和终端二选一：顶栏的按钮在两者之间替换当前页，返回时回到打开会话之前的页面
   late Route<void> Function(SessionTab) chat;
   late Route<void> Function(SessionTab) terminal;
@@ -370,15 +404,19 @@ void openSession(BuildContext context, PosseAppModel model, SessionTab tab) {
       onOpenChat: (live) => nav.pushReplacement(chat(live)),
     ),
   );
-  nav.push(
-    !tab.eligible || model.settings.openMode == 'terminal'
-        ? terminal(tab)
-        : chat(tab),
-  );
+  final route = !tab.eligible || model.settings.openMode == 'terminal'
+      ? terminal(tab)
+      : chat(tab);
+  if (replace) {
+    nav.pushReplacement(route);
+  } else {
+    nav.push(route);
+  }
 }
 
 /// 会话这一刻在做什么，一行话。
 String sessionDetail(AppLocalizations l, SessionTab tab) {
+  if (tab.parked) return l.sessionDetailParked;
   final tool = tab.toolName;
   return switch (tab.shown) {
     AgentState.waiting =>
@@ -1005,8 +1043,16 @@ class WorkspaceScreen extends StatelessWidget {
       detail = tab.posse == 'lost' ? l.sessionDetailLost : l.sessionTerminal;
     }
     return RowTile(
-      leading: AgentTile(agent: tab.agent, size: _sessionTile),
-      title: Text(cleanTitle(tab.title)),
+      leading: AgentTile(
+        agent: tab.agent,
+        size: _sessionTile,
+        pinned: tab.pinned,
+        parked: tab.parked,
+      ),
+      title: Text(
+        cleanTitle(tab.title),
+        style: tab.parked ? TextStyle(color: c.muted) : null,
+      ),
       subtitle: Text(
         where == null ? detail : '$where · $detail',
         style: TextStyle(
@@ -1015,9 +1061,59 @@ class WorkspaceScreen extends StatelessWidget {
               : null,
         ),
       ),
-      trailing: tab.agent == null ? null : _sessionState(context, tab),
+      trailing: tab.agent == null || tab.parked
+          ? null
+          : _sessionState(context, tab),
       onTap: () => openSession(context, model, tab),
-      onLongPress: () => closeSession(context, model, tab),
+      onLongPress: () async {
+        if (tab.agent == null ||
+            (!model.supportsPin && !tab.pinned && !tab.parked)) {
+          await closeSession(context, model, tab);
+          return;
+        }
+        final openedRpc = model.rpc;
+        final action = await showSessionRowActions(
+          context,
+          tab,
+          supportsPin: model.supportsPin,
+        );
+        if (!context.mounted || !identical(openedRpc, model.rpc)) return;
+        switch (action) {
+          case 'open':
+            final err = await resumeParkedSession(model, tab, context.l10n);
+            if (!context.mounted) return;
+            if (err != null) {
+              ScaffoldMessenger.of(context)
+                  .showSnackBar(SnackBar(content: Text(err)));
+              return;
+            }
+            final live =
+                model.tabs[tab.worktreeId]
+                    ?.where((t) => t.terminalId == tab.terminalId)
+                    .firstOrNull ??
+                tab;
+            openSession(context, model, live, direct: true);
+          case 'pin':
+            await pinSession(context, model, tab, pinned: true);
+          case 'unpin':
+            final latest =
+                model.tabs[tab.worktreeId]
+                    ?.where((t) => t.terminalId == tab.terminalId)
+                    .firstOrNull ??
+                tab;
+            // 打开时未休眠却在等待期间被另一端休眠的会话，不经旧面板的取消固定顺手删掉休眠记录。
+            if (!tab.parked && latest.parked) return;
+            await pinSession(
+              context,
+              model,
+              latest,
+              pinned: false,
+              ifNotParked: !tab.parked,
+            );
+          case 'close':
+            await closeSession(context, model, tab);
+        }
+      },
     );
   }
 
@@ -1037,7 +1133,7 @@ class WorkspaceScreen extends StatelessWidget {
             ? name
             : '$name · ${row.isMain ? context.l10n.workspaceMain : row.name}';
         for (final tab in model.tabs[row.id] ?? const <SessionTab>[]) {
-          if (tab.agent == null) continue;
+          if (tab.agent == null || tab.parked) continue;
           byId[tab.terminalId] = (tab, where);
           natural.add(tab.terminalId);
         }
