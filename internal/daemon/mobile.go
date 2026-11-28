@@ -104,12 +104,15 @@ func (h mobileHost) CancelRemotePair(jobID, ownerKey string) error {
 func buildMobileHostMeta(goos, goarch, edition string, managed bool, version, commit string) mobile.HostMeta {
 	isManaged := edition == "headless" && managed
 	features := rpc.RemoteFeatures(goos, edition)
-	caps := make([]string, 0, 4)
+	caps := make([]string, 0, 5)
 	if slices.Contains(features, "desk.v1") {
 		caps = append(caps, "desk")
 	}
 	if slices.Contains(features, "memory.v1") {
 		caps = append(caps, "memory")
+	}
+	if slices.Contains(features, "models.v1") {
+		caps = append(caps, "models")
 	}
 	if slices.Contains(features, "autostart.v1") {
 		caps = append(caps, "autostart")
@@ -338,14 +341,14 @@ func (h mobileHost) View(id string) func() {
 	return func() {}
 }
 
-func (h mobileHost) CreateTerminal(workspaceID, agentName, prompt, command string) (string, error) {
+func (h mobileHost) CreateTerminal(workspaceID, agentName string, model agent.Model, prompt, command string) (string, error) {
 	w, err := h.d.workspace(workspaceID)
 	if err != nil {
 		return "", err
 	}
 	var s *session
 	if agentName != "" {
-		s, err = h.d.startUserAgent(w, agentName, agent.Model{}, prompt, 0, 0)
+		s, err = h.d.startUserAgent(w, agentName, model, prompt, 0, 0)
 	} else {
 		s, err = h.d.startTerminal(w, agent.ShellArgv(command), "", 0, 0)
 	}
@@ -353,6 +356,10 @@ func (h mobileHost) CreateTerminal(workspaceID, agentName, prompt, command strin
 		return "", err
 	}
 	return s.ID, nil
+}
+
+func (h mobileHost) AgentModels(ctx context.Context, agentName string, refresh bool) agent.ModelList {
+	return h.d.fetchAgentModels(ctx, agent.NormalizeName(agentName), refresh)
 }
 
 func (h mobileHost) CloseTerminal(id string) error {

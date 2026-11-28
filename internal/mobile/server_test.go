@@ -22,6 +22,7 @@ import (
 	"golang.org/x/crypto/nacl/box"
 	"golang.org/x/crypto/nacl/secretbox"
 
+	"posse/internal/agent"
 	"posse/internal/host"
 	"posse/internal/projicon"
 	"posse/internal/rpc"
@@ -112,7 +113,7 @@ func (h *fakeHost) TerminalSessionID(id string) string {
 	return ""
 }
 
-func (h *fakeHost) CreateTerminal(wid, agent, prompt, command string) (string, error) {
+func (h *fakeHost) CreateTerminal(wid, agentName string, model agent.Model, prompt, command string) (string, error) {
 	return "", errors.New("not supported")
 }
 
@@ -132,9 +133,12 @@ func (h *fakeHost) RecordGit(r GitRecord) {
 	defer h.mu.Unlock()
 	h.gitRecs = append(h.gitRecs, r)
 }
-func (h *fakeHost) Restore(id string) host.Terminal                            { return nil }
-func (h *fakeHost) View(id string) func()                                      { return func() {} }
-func (h *fakeHost) Agents() []string                                           { return []string{"claude"} }
+func (h *fakeHost) Restore(id string) host.Terminal { return nil }
+func (h *fakeHost) View(id string) func()           { return func() {} }
+func (h *fakeHost) Agents() []string                { return []string{"claude"} }
+func (h *fakeHost) AgentModels(ctx context.Context, agentName string, refresh bool) agent.ModelList {
+	return agent.ModelList{Agent: agentName}
+}
 func (h *fakeHost) RefreshUsage(context.Context, json.RawMessage) (any, error) { return h.Usage(), nil }
 func (h *fakeHost) Usage() any {
 	return map[string]any{"usages": []map[string]any{{"agent": "codex", "windows": []map[string]any{{"percent": 7, "minutes": 300}}}}}

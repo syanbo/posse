@@ -156,7 +156,7 @@ func (d *Daemon) fetchAgentModels(ctx context.Context, name string, refresh bool
 					s.cache = map[string]cachedModelList{}
 				}
 				ttl := agentModelsCacheTTL
-				if res.Error != "" {
+				if res.Error != "" || (name == "claude" && res.Source == "static") {
 					ttl = agentModelsErrCacheTTL
 				}
 				s.cache[name] = cachedModelList{list: res, expires: time.Now().Add(ttl)}
@@ -204,7 +204,7 @@ func (d *Daemon) queryAgentModels(ctx context.Context, name string) agent.ModelL
 	home := d.agentDataHome()
 	switch name {
 	case "claude":
-		return agent.ClaudeModels(home)
+		return d.queryClaudeModels(ctx, home)
 	case "codex":
 		return agent.CodexModels(home)
 	case "antigravity", "cursor", "grok":
@@ -212,6 +212,34 @@ func (d *Daemon) queryAgentModels(ctx context.Context, name string) agent.ModelL
 	default:
 		return agent.ModelList{Agent: name}
 	}
+}
+
+func (d *Daemon) queryClaudeModels(ctx context.Context, home string) agent.ModelList {
+	d.agents.mu.Lock()
+	path := d.agents.path
+	d.agents.mu.Unlock()
+	if path == "" {
+		path = os.Getenv("PATH")
+	}
+	cmdName := agent.Command["claude"]
+	exe := agent.LookPathAfter(cmdName, path, agent.ShimDir(d.cfg.Home))
+	if exe == "" {
+		return agent.ClaudeModels(home)
+	}
+	out, stderr, err := runModelListCmd(ctx, exe, agent.ClaudeListModelsArgs(true), path, home, agent.ClaudeListModelsStdin)
+	if err != nil && ctx.Err() == nil && strings.Contains(stderr+"\n"+out, agent.ClaudeEnterpriseMCPRefusal) {
+		out, stderr, err = runModelListCmd(ctx, exe, agent.ClaudeListModelsArgs(false), path, home, agent.ClaudeListModelsStdin)
+	}
+	// 调用方主动取消时及时返回取消错误；内部探测超时或 CLI 失败则静默回退静态别名列表，确保启动器可用
+	if ctx.Err() == context.Canceled {
+		return agent.ModelList{Agent: "claude", Efforts: agent.DefaultEfforts("claude"), Error: ctx.Err().Error()}
+	}
+	if err == nil && ctx.Err() == nil {
+		if models := agent.ParseClaudeListModels(out); len(models) > 0 {
+			return agent.MergeClaudeUserSettings(models, home, "cli")
+		}
+	}
+	return agent.ClaudeModels(home)
 }
 
 func (d *Daemon) queryCLIModels(ctx context.Context, name string) agent.ModelList {
@@ -237,7 +265,7 @@ func (d *Daemon) queryCLIModels(ctx context.Context, name string) agent.ModelLis
 		return list
 	}
 
-	out, stderr, err := runModelListCmd(ctx, exe, []string{"models"}, path)
+	out, stderr, err := runModelListCmd(ctx, exe, []string{"models"}, path, d.agentDataHome(), "")
 	if err != nil {
 		if ctx.Err() != nil {
 			list.Error = ctx.Err().Error()
@@ -253,8 +281,15 @@ func (d *Daemon) queryCLIModels(ctx context.Context, name string) agent.ModelLis
 		list.Models = agent.ParseAntigravityModels(out)
 	case "cursor":
 		list.Models = agent.ParseCursorModels(out)
+		list.Groups = agent.GroupCursorModels(list.Models)
 	case "grok":
 		list.Models = agent.ParseGrokModels(out)
+	}
+	for _, m := range agent.DisplayModels(list) {
+		if m.Default {
+			list.DefaultModel = m.ID
+			break
+		}
 	}
 	if len(list.Models) == 0 {
 		list.Error = "no models returned by CLI"
@@ -284,8 +319,9 @@ func compactCLIError(stderr, stdout string, err error) string {
 	return msg
 }
 
-func runModelListCmd(ctx context.Context, exe string, args []string, path string) (stdout, stderr string, err error) {
+func runModelListCmd(ctx context.Context, exe string, args []string, path, home, stdin string) (stdout, stderr string, err error) {
 	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd.Dir = os.TempDir()
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		if cmd.Process != nil {
@@ -299,7 +335,13 @@ func runModelListCmd(ctx context.Context, exe string, args []string, path string
 	if path != "" {
 		env = setEnvVar(env, "PATH", path)
 	}
+	if home != "" {
+		env = setEnvVar(env, "HOME", home)
+	}
 	cmd.Env = env
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf

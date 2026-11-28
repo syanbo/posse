@@ -17,8 +17,9 @@ type Task struct {
 	WorkspaceID string `json:"workspaceId"`
 	Worker      string `json:"worker"`
 	Agent       string `json:"agent,omitempty"`
-	Model       string `json:"model,omitempty"` // 模型和思考深度，为空是 agent 自己的默认设置
+	Model       string `json:"model,omitempty"` // 模型、思考深度与快速模式，为空是 agent 自己的默认设置
 	Effort      string `json:"effort,omitempty"`
+	Fast        *bool  `json:"fast,omitempty"`
 	Group       string `json:"group,omitempty"` // 同一次派发给多个 agent 的任务共用
 	// DiscussionID 是讨论成员专用 worker 的任务所属的讨论（roomKey），普通任务为空。
 	// 不放进 Coordinator：那是派发方终端，讨论任务的派发方是用户
@@ -90,18 +91,22 @@ CREATE INDEX IF NOT EXISTS messages_task ON messages(task_id);
 CREATE INDEX IF NOT EXISTS messages_reply ON messages(reply_to);
 `
 
-const taskCols = `id,title,spec,coordinator,workspace_id,worker,agent,model,effort,grp,status,summary,report,created_at,ended_at,discussion_id`
+const taskCols = `id,title,spec,coordinator,workspace_id,worker,agent,model,effort,fast,grp,status,summary,report,created_at,ended_at,discussion_id`
 
 func scanTask(row interface{ Scan(...any) error }) (Task, error) {
 	var t Task
 	var created int64
-	var ended sql.NullInt64
-	err := row.Scan(&t.ID, &t.Title, &t.Spec, &t.Coordinator, &t.WorkspaceID, &t.Worker, &t.Agent, &t.Model, &t.Effort, &t.Group,
+	var fast, ended sql.NullInt64
+	err := row.Scan(&t.ID, &t.Title, &t.Spec, &t.Coordinator, &t.WorkspaceID, &t.Worker, &t.Agent, &t.Model, &t.Effort, &fast, &t.Group,
 		&t.Status, &t.Summary, &t.Report, &created, &ended, &t.DiscussionID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, ErrNotFound
 	}
 	t.CreatedAt = fromMS(created)
+	if fast.Valid {
+		v := fast.Int64 != 0
+		t.Fast = &v
+	}
 	if ended.Valid {
 		at := fromMS(ended.Int64)
 		t.EndedAt = &at
@@ -116,8 +121,16 @@ type execer interface {
 }
 
 func addTask(db execer, t Task) error {
-	_, err := db.Exec(`INSERT INTO tasks(`+taskCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)`,
-		t.ID, t.Title, t.Spec, t.Coordinator, t.WorkspaceID, t.Worker, t.Agent, t.Model, t.Effort, t.Group, t.Status, t.Summary, t.Report, ms(t.CreatedAt), t.DiscussionID)
+	var fast any
+	if t.Fast != nil {
+		if *t.Fast {
+			fast = 1
+		} else {
+			fast = 0
+		}
+	}
+	_, err := db.Exec(`INSERT INTO tasks(`+taskCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)`,
+		t.ID, t.Title, t.Spec, t.Coordinator, t.WorkspaceID, t.Worker, t.Agent, t.Model, t.Effort, fast, t.Group, t.Status, t.Summary, t.Report, ms(t.CreatedAt), t.DiscussionID)
 	return err
 }
 

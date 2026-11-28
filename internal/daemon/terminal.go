@@ -84,24 +84,56 @@ func (d *Daemon) startAgent(w store.Workspace, name string, model agent.Model, p
 	return d.startAgentIn(w, "", name, model, prompt, cols, rows, env...)
 }
 
+// startAgentValidated 供已在建工作区前做过快速能力预检的入口调用，请求内复用预检结果，避免 setup 期间目录刷新造成 worktree 残留。
+func (d *Daemon) startAgentValidated(w store.Workspace, name string, model agent.Model, prompt string, cols, rows int, env ...string) (*session, error) {
+	return d.startAgentWith(d.launchTerminal, w, "", name, model, prompt, cols, rows, false, env...)
+}
+
 // startAgentIn 同 startAgent，dir 不为空时在这个目录启动（聊天工作区的子文件夹），否则在工作区目录。
 func (d *Daemon) startAgentIn(w store.Workspace, dir, name string, model agent.Model, prompt string, cols, rows int, env ...string) (*session, error) {
-	return d.startAgentWith(d.launchTerminal, w, dir, name, model, prompt, cols, rows, env...)
+	return d.startAgentWith(d.launchTerminal, w, dir, name, model, prompt, cols, rows, true, env...)
 }
 
 // startAgentLocked 同 startAgentIn，调用方已经持有 handoff.startMu 的读锁（读锁不可重入）。
 func (d *Daemon) startAgentLocked(w store.Workspace, dir, name string, model agent.Model, prompt string, cols, rows int, env ...string) (*session, error) {
-	return d.startAgentWith(d.launchTerminalLocked, w, dir, name, model, prompt, cols, rows, env...)
+	return d.startAgentWith(d.launchTerminalLocked, w, dir, name, model, prompt, cols, rows, true, env...)
+}
+
+// startAgentLockedValidated 同 startAgentLocked，供 taskStart 在已做过前置预检后复用，避免并发刷新留下 worktree。
+func (d *Daemon) startAgentLockedValidated(w store.Workspace, dir, name string, model agent.Model, prompt string, cols, rows int, env ...string) (*session, error) {
+	return d.startAgentWith(d.launchTerminalLocked, w, dir, name, model, prompt, cols, rows, false, env...)
 }
 
 type launchFunc func(w store.Workspace, argv []string, agentName string, cols, rows int, revive store.Terminal, extraEnv ...string) (*session, error)
 
-func (d *Daemon) startAgentWith(launch launchFunc, w store.Workspace, dir, name string, model agent.Model, prompt string, cols, rows int, env ...string) (*session, error) {
+// validateLaunchConfig 在建工作区、建 worktree 或拉起 PTY 之前无副作用地校验 agent 与模型/档位/快速模式配置。
+func (d *Daemon) validateLaunchConfig(name string, model agent.Model, prompt string) error {
+	return d.validateLaunchConfigWith(name, model, prompt, true)
+}
+
+func (d *Daemon) validateLaunchConfigWith(name string, model agent.Model, prompt string, checkCatalogFast bool) error {
 	if err := d.checkEnabled(name); err != nil {
-		return nil, err
+		return err
 	}
 	if name == "zcode" && !d.agentInstalled(name) {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "ZCode interactive CLI is not available on this Mac")
+		return rpc.Errorf(rpc.CodeBadRequest, "ZCode interactive CLI is not available on this Mac")
+	}
+	if err := d.launcher.ValidateLaunch(name, model, prompt); err != nil {
+		return rpc.Errorf(rpc.CodeBadRequest, "%v", err)
+	}
+	if checkCatalogFast && model.Fast != nil && *model.Fast {
+		if cat, ok := d.cachedAgentModels(name); ok {
+			if err := agent.ValidateFastWithCatalog(name, model, &cat); err != nil {
+				return rpc.Errorf(rpc.CodeBadRequest, "%v", err)
+			}
+		}
+	}
+	return nil
+}
+
+func (d *Daemon) startAgentWith(launch launchFunc, w store.Workspace, dir, name string, model agent.Model, prompt string, cols, rows int, checkCatalogFast bool, env ...string) (*session, error) {
+	if err := d.validateLaunchConfigWith(name, model, prompt, checkCatalogFast); err != nil {
+		return nil, err
 	}
 	l, err := d.launcher.Launch(name, model, prompt)
 	if err != nil {
@@ -396,8 +428,8 @@ func (d *Daemon) terminalCreate(ctx context.Context, raw json.RawMessage) (any, 
 	switch {
 	case p.Agent != "" && len(p.Command) > 0:
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "agent and command are exclusive")
-	case p.Agent == "" && p.Model != (agent.Model{}):
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "model and effort require agent")
+	case p.Agent == "" && !p.Model.IsZero():
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "model, effort, and fast mode require agent")
 	case p.Agent != "":
 		s, err = d.startUserAgent(w, p.Agent, p.Model, p.Prompt, p.Cols, p.Rows)
 	case len(p.Command) > 0:

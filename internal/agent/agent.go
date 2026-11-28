@@ -35,10 +35,12 @@ type Launch struct {
 	SessionID string
 }
 
-// Model 是派发时指定的模型和思考深度，为空的项用 agent 自己的默认设置；值原样交给 agent 核对。
+// Model 是派发时指定的模型、思考深度与快速模式，为空的项用 agent 自己的默认设置；值原样交给 agent 核对。
 type Model struct {
 	Name   string `json:"model,omitempty"`
 	Effort string `json:"effort,omitempty"`
+	// Fast 控制是否显式覆盖快速模式：nil 沿用 agent 默认设置，true 开启，false 关闭。
+	Fast *bool `json:"fast,omitempty"`
 	// Worker 表示是 posse task 派出去的 worker：终端前面没人守着，Cursor 加 --trust，
 	// 不然在没信任过的目录（新建的 worktree）里卡在工作区信任框上，hooks 也还没起作用，不会报待处理
 	Worker bool `json:"-"`
@@ -49,34 +51,87 @@ type Model struct {
 	ExternalApproval bool `json:"-"`
 }
 
-// ValidateModel 校验某家 agent 与指定模型/思考深度的组合是否合法（供配置保存与界面拦截）。
+// IsZero 报告是否未指定任何模型、思考深度或快速模式覆盖。
+func (m Model) IsZero() bool {
+	return strings.TrimSpace(m.Name) == "" && strings.TrimSpace(m.Effort) == "" && m.Fast == nil
+}
+
+// ValidateModel 校验某家 agent 与指定模型/思考深度/快速模式的组合是否合法（供配置保存与界面拦截）。
 func ValidateModel(agentName string, m Model) error {
 	name := NormalizeName(agentName)
 	model := strings.TrimSpace(m.Name)
 	effort := strings.ToLower(strings.TrimSpace(m.Effort))
 	switch name {
 	case "zcode":
-		if model != "" || effort != "" {
-			return fmt.Errorf("select the model and effort in the ZCode terminal")
+		if !m.IsZero() {
+			return fmt.Errorf("select the model, effort, or fast mode in the ZCode terminal")
 		}
 	case "cursor":
 		if effort != "" {
 			return fmt.Errorf("cursor selects reasoning effort via the model ID; leave effort empty")
 		}
+		if m.Fast != nil {
+			return fmt.Errorf("cursor selects fast mode via the model ID; leave fast empty")
+		}
 	case "antigravity":
+		if m.Fast != nil {
+			return fmt.Errorf("%s does not support fast mode", name)
+		}
 		if model != "" && effort != "" {
 			if _, suf, ok := SplitAntigravityModelEffort(model); ok && !strings.EqualFold(suf, effort) {
 				return fmt.Errorf("model %q conflicts with effort %q", model, effort)
 			}
 		}
+	case "grok":
+		if m.Fast != nil {
+			return fmt.Errorf("%s does not support fast mode", name)
+		}
 	}
 	return nil
 }
 
-// ValidateModelWithCatalog 结合已发现的模型目录校验已知模型是否支持指定思考深度；
+// ValidateFastWithCatalog 结合已发现的模型目录校验显式开启 Fast==true 时目标模型是否支持快速模式。
+// 模型名为空且目录已知默认模型时按默认项校验；未知自定义模型、未知默认项及显式关闭（Fast==false）放行。
+func ValidateFastWithCatalog(agentName string, m Model, catalog *ModelList) error {
+	if m.Fast == nil || !*m.Fast || catalog == nil || len(catalog.Models) == 0 {
+		return nil
+	}
+	model := strings.TrimSpace(m.Name)
+	if model == "" {
+		for _, opt := range catalog.Models {
+			if opt.Default || (catalog.DefaultModel != "" && OptionMatchesID(opt, catalog.DefaultModel)) {
+				if !opt.FastUnknown && !opt.SupportsFast {
+					return fmt.Errorf("model %q does not support fast mode", opt.ID)
+				}
+				return nil
+			}
+		}
+		return nil
+	}
+	lookup := model
+	if NormalizeName(agentName) == "antigravity" {
+		if base, _, ok := SplitAntigravityModelEffort(model); ok {
+			lookup = base
+		}
+	}
+	for _, opt := range catalog.Models {
+		if OptionMatchesID(opt, lookup) {
+			if !opt.FastUnknown && !opt.SupportsFast {
+				return fmt.Errorf("model %q does not support fast mode", opt.ID)
+			}
+			return nil
+		}
+	}
+	return nil
+}
+
+// ValidateModelWithCatalog 结合已发现的模型目录校验已知模型是否支持指定思考深度与快速模式；
 // 目录未加载或模型不在目录中（自定义模型）时放行，仅校验基础规则。
 func ValidateModelWithCatalog(agentName string, m Model, catalog *ModelList) error {
 	if err := ValidateModel(agentName, m); err != nil {
+		return err
+	}
+	if err := ValidateFastWithCatalog(agentName, m, catalog); err != nil {
 		return err
 	}
 	if catalog == nil || len(catalog.Models) == 0 {
@@ -94,7 +149,7 @@ func ValidateModelWithCatalog(agentName string, m Model, catalog *ModelList) err
 		}
 	}
 	for _, opt := range catalog.Models {
-		if strings.EqualFold(opt.ID, lookup) {
+		if OptionMatchesID(opt, lookup) {
 			if len(opt.Efforts) == 0 {
 				return fmt.Errorf("model %q does not support reasoning effort", opt.ID)
 			}
@@ -119,30 +174,64 @@ func (m Model) args(agentName string) ([]string, error) {
 		}
 		model += "[effort=" + m.Effort + "]"
 	}
+	if m.Fast != nil {
+		switch agentName {
+		case "cursor":
+			return nil, fmt.Errorf("cursor selects fast mode via the model ID; leave fast empty")
+		case "grok", "antigravity":
+			return nil, fmt.Errorf("%s does not support fast mode", agentName)
+		}
+	}
 	if model != "" {
 		parts = append(parts, "--model", Quote(model))
 	}
-	if m.Effort == "" {
-		return parts, nil
+	if m.Effort != "" {
+		switch agentName {
+		case "claude", "antigravity":
+			parts = append(parts, "--effort", Quote(m.Effort))
+		case "codex":
+			v, _ := json.Marshal(m.Effort)
+			parts = append(parts, "-c", Quote("model_reasoning_effort="+string(v)))
+		case "grok":
+			parts = append(parts, "--reasoning-effort", Quote(m.Effort))
+		}
 	}
-	switch agentName {
-	case "claude", "antigravity":
-		parts = append(parts, "--effort", Quote(m.Effort))
-	case "codex":
-		v, _ := json.Marshal(m.Effort)
-		parts = append(parts, "-c", Quote("model_reasoning_effort="+string(v)))
-	case "grok":
-		parts = append(parts, "--reasoning-effort", Quote(m.Effort))
+	if m.Fast != nil && agentName == "codex" {
+		if *m.Fast {
+			parts = append(parts, "-c", Quote(`service_tier="fast"`))
+		} else {
+			// Codex app-server 实测：空字符串清空 service_tier 为 null，可靠覆盖 config.toml 中的 service_tier="fast"
+			parts = append(parts, "-c", Quote(`service_tier=""`))
+		}
 	}
 	return parts, nil
+}
+
+// ValidateLaunch 无副作用地校验启动参数组合（供建工作区/worktree 前拦截，不写配置文件也不分配会话 ID）。
+func (l Launcher) ValidateLaunch(name string, m Model, prompt string) error {
+	if name == "zcode" && (prompt != "" || m.Worker) {
+		return fmt.Errorf("ZCode requires entering the initial prompt in its terminal")
+	}
+	if name == "zcode" && !m.IsZero() {
+		return fmt.Errorf("select the model, effort, or fast mode in the ZCode terminal")
+	}
+	if _, err := m.args(name); err != nil {
+		return err
+	}
+	switch name {
+	case "claude", "codex", "grok", "antigravity", "zcode", "cursor":
+		return nil
+	default:
+		return fmt.Errorf("unknown agent %q (known: %s)", name, strings.Join(Known, ", "))
+	}
 }
 
 func (l Launcher) Launch(name string, m Model, prompt string) (Launch, error) {
 	if name == "zcode" && (prompt != "" || m.Worker) {
 		return Launch{}, fmt.Errorf("ZCode requires entering the initial prompt in its terminal")
 	}
-	if name == "zcode" && (m.Name != "" || m.Effort != "") {
-		return Launch{}, fmt.Errorf("select the model and effort in the ZCode terminal")
+	if name == "zcode" && !m.IsZero() {
+		return Launch{}, fmt.Errorf("select the model, effort, or fast mode in the ZCode terminal")
 	}
 	margs, err := m.args(name)
 	if err != nil {
@@ -152,7 +241,7 @@ func (l Launcher) Launch(name string, m Model, prompt string) (Launch, error) {
 	var sessionID string
 	switch name {
 	case "claude":
-		settings, err := l.claudeSettings()
+		settings, err := l.claudeSettingsFor(m.Fast)
 		if err != nil {
 			return Launch{}, err
 		}
@@ -279,6 +368,12 @@ var claudeEvents = []string{
 // claudeSettings 写出只含 posse hooks 的 settings 文件，经 --settings 与用户配置合并。
 // 不设 async：异步 hook 可能乱序到达。
 func (l Launcher) claudeSettings() (string, error) {
+	return l.claudeSettingsFor(nil)
+}
+
+// claudeSettingsFor 按可选 fastMode 写出对应的合并 settings 文件，仍只传单个 --settings，
+// 避免覆盖 hooks 或修改用户 ~/.claude/settings.json；未显式指定 fast 时不写 fastMode，避免锁死会话内 /fast。
+func (l Launcher) claudeSettingsFor(fast *bool) (string, error) {
 	type handler struct {
 		Type    string `json:"type"`
 		Command string `json:"command"`
@@ -318,15 +413,58 @@ func (l Launcher) claudeSettings() (string, error) {
 		sl["type"], sl["command"] = "command", Quote(l.Exe)+" statusline"
 		doc["statusLine"] = sl
 	}
+	name := "claude-hooks.json"
+	if fast != nil {
+		doc["fastMode"] = *fast
+		if *fast {
+			name = "claude-hooks-fast.json"
+		} else {
+			name = "claude-hooks-nofast.json"
+		}
+	}
 	b, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return "", err
 	}
-	path := filepath.Join(l.Home, "claude-hooks.json")
+	path := filepath.Join(l.Home, name)
 	if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, b) {
 		return path, nil
 	}
-	return path, os.WriteFile(path, b, 0o600)
+	return path, writeFileAtomic(path, b, 0o600)
+}
+
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".posse-tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Chmod(perm); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	ok = true
+	return nil
 }
 
 // claudeUserSettings 是 Claude 的用户级设置文件，测试里换掉。

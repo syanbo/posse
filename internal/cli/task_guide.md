@@ -7,13 +7,13 @@
 ## Pick your role
 
 - The user wants work supervised, parallelized or fanned out, with results coming back to you: you are the coordinator; use `posse task` as below.
-- The user only wants another agent to take something over: start it with `posse terminal create <workspace> --agent <name> --prompt "..."` or `posse workspace create <project> <name> --agent <name> --prompt "..."` (both also take `--model` and `--effort`, as below). Create no task and do not wait for it.
+- The user only wants another agent to take something over: start it with `posse terminal create <workspace> --agent <name> --prompt "..."` or `posse workspace create <project> <name> --agent <name> --prompt "..."` (both also take `--model`, `--effort`, and `--fast`/`--no-fast`, as below). Create no task and do not wait for it.
 - `POSSE_TASK_ID` is set: you are a worker. Follow the instructions you were started with; you may dispatch sub-workers only for work inside your own task.
 
 ## Dispatch
 
 ```sh
-posse task start --agent codex [--model <model>] [--effort <level>] --title "short title" [--worktree <name>] --spec-file - <<'SPEC'
+posse task start --agent codex [--model <model>] [--effort <level>] [--fast|--no-fast] --title "short title" [--worktree <name>] --spec-file - <<'SPEC'
 <self-contained task spec>
 SPEC
 ```
@@ -26,12 +26,12 @@ A spec must stand on its own; the worker cannot see your conversation. Name:
 - **Ownership:** which files the worker may edit.
 - **Acceptance:** the test, output or evidence that proves it is done.
 
-`--model` and `--effort` pick the worker's model and reasoning effort; leave them out and the agent uses its own defaults. Set them when the user names a model or effort, and otherwise only when the work clearly needs a stronger or a cheaper setting. Values go to the agent unchanged, so use its own names:
+`--model`, `--effort`, and `--fast`/`--no-fast` pick the worker's model, reasoning effort, and fast mode; leave them out and the agent uses its own defaults. Set them when the user names a model or effort, and otherwise only when the work clearly needs a stronger or a cheaper setting. Values go to the agent unchanged, so use its own names:
 
-- claude: `opus`, `sonnet`, `haiku` or a full model ID; effort `low`, `medium`, `high`, `xhigh` or `max`.
-- codex: an OpenAI model ID such as `gpt-5.5`; effort as in codex's `model_reasoning_effort`, e.g. `low`, `medium`, `high`, `xhigh`.
+- claude: `opus`, `sonnet`, `haiku`, `fable` or a full model ID; effort `low`, `medium`, `high`, `xhigh` or `max`; `--fast`/`--no-fast` overrides fast mode.
+- codex: an OpenAI model ID such as `gpt-5.5`; effort as in codex's `model_reasoning_effort`, e.g. `low`, `medium`, `high`, `xhigh`; `--fast`/`--no-fast` sets `service_tier`.
 - grok: a model from `grok models`; effort as in grok's `--reasoning-effort`.
-- cursor: a model from `cursor-agent models`; `--effort` needs `--model` and becomes `<model>[effort=<level>]`.
+- cursor: a model from `cursor-agent models` (fast variants end in `-fast`); `--effort` needs `--model` and becomes `<model>[effort=<level>]`.
 - zcode: use `--agent zcode` with its configured default model and effort. If model setup is still required, the initial prompt waits for the ZCode terminal to be ready.
 
 A wrong name usually makes the worker fail at startup; `posse task show <task>` then shows the agent's error.

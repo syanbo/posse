@@ -313,8 +313,14 @@ func cmdWorkspaceCreate(e *env, args []string) error {
 	agentName := fs.String("agent", "", "")
 	model := fs.String("model", "", "")
 	effort := fs.String("effort", "", "")
+	fast := fs.Bool("fast", false, "")
+	noFast := fs.Bool("no-fast", false, "")
 	prompt := fs.String("prompt", "", "")
 	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	fastOpt, err := parseFastFlag(*fast, *noFast)
 	if err != nil {
 		return err
 	}
@@ -329,6 +335,9 @@ func cmdWorkspaceCreate(e *env, args []string) error {
 	var w workspaceInfo
 	params := map[string]any{"project": absPath(pos[0]), "name": pos[1], "mode": *mode, "branch": *branch, "base": *base, "path": *path,
 		"noSetup": *noSetup, "agent": *agentName, "model": *model, "effort": *effort, "prompt": *prompt, "repos": splitList(*repos)}
+	if fastOpt != nil {
+		params["fast"] = *fastOpt
+	}
 	return e.do("workspace.create", params, &w, func() {
 		fmt.Fprintf(e.out, "created %s workspace %s (%s) at %s\n", w.Kind, w.Label, w.ID, w.Path)
 		switch {
@@ -466,15 +475,36 @@ func cmdWorkspaceRm(e *env, args []string) error {
 
 // --- terminals
 
+func parseFastFlag(fast, noFast bool) (*bool, error) {
+	if fast && noFast {
+		return nil, fmt.Errorf("--fast and --no-fast are exclusive")
+	}
+	if fast {
+		v := true
+		return &v, nil
+	}
+	if noFast {
+		v := false
+		return &v, nil
+	}
+	return nil, nil
+}
+
 func cmdTerminalCreate(e *env, args []string) error {
 	fs := flag.NewFlagSet("terminal create", flag.ContinueOnError)
 	agentName := fs.String("agent", "", "")
 	model := fs.String("model", "", "")
 	effort := fs.String("effort", "", "")
+	fast := fs.Bool("fast", false, "")
+	noFast := fs.Bool("no-fast", false, "")
 	prompt := fs.String("prompt", "", "")
 	cols := fs.Int("cols", 0, "")
 	rows := fs.Int("rows", 0, "")
 	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	fastOpt, err := parseFastFlag(*fast, *noFast)
 	if err != nil {
 		return err
 	}
@@ -483,6 +513,9 @@ func cmdTerminalCreate(e *env, args []string) error {
 	}
 	var t terminalInfo
 	params := map[string]any{"workspace": pos[0], "command": pos[1:], "agent": *agentName, "model": *model, "effort": *effort, "prompt": *prompt, "cols": *cols, "rows": *rows}
+	if fastOpt != nil {
+		params["fast"] = *fastOpt
+	}
 	return e.do("terminal.create", params, &t, func() {
 		fmt.Fprintf(e.out, "%s\n", t.ID)
 	})

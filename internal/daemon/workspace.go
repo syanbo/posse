@@ -267,21 +267,13 @@ func (d *Daemon) workspaceCreate(ctx context.Context, raw json.RawMessage) (any,
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
-	if p.Agent == "" && p.Model != (agent.Model{}) {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "model and effort require agent")
+	if p.Agent == "" && !p.Model.IsZero() {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "model, effort, and fast mode require agent")
 	}
 	if p.Agent != "" {
-		// 先挡关掉的 agent，免得工作区建好了 agent 却起不来
-		if err := d.checkEnabled(p.Agent); err != nil {
+		// 建工作区/worktree 之前先无副作用校验 agent 与模型/档位/快速模式，避免失败后遗留工作区或分支
+		if err := d.validateLaunchConfig(p.Agent, p.Model, p.Prompt); err != nil {
 			return nil, err
-		}
-	}
-	if p.Agent == "zcode" {
-		if !d.agentInstalled(p.Agent) {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "ZCode interactive CLI is not available on this Mac")
-		}
-		if _, err := d.launcher.Launch(p.Agent, p.Model, p.Prompt); err != nil {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
 		}
 	}
 	proj, err := d.project(p.Project)
@@ -294,7 +286,7 @@ func (d *Daemon) workspaceCreate(ctx context.Context, raw json.RawMessage) (any,
 	}
 	info := workspaceInfo{Workspace: w, Project: proj.Name, Label: proj.Name + "/" + w.Name, Terminals: []terminalInfo{}, Setup: setup}
 	if p.Agent != "" {
-		s, err := d.startAgent(w, p.Agent, p.Model, p.Prompt, 0, 0)
+		s, err := d.startAgentValidated(w, p.Agent, p.Model, p.Prompt, 0, 0)
 		if err != nil {
 			return nil, err
 		}

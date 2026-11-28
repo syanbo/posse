@@ -144,6 +144,10 @@ func Open(path string) (*Store, error) {
 			return nil, fmt.Errorf("migrate: %w", err)
 		}
 	}
+	if err := addColumn(db, "tasks", "fast", "INTEGER"); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate: %w", err)
+	}
 	if _, err := db.Exec(`INSERT OR IGNORE INTO antigravity_session_dirs(session_id,cwd) ` + antigravityTerminalDirs); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)

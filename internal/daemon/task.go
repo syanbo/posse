@@ -145,10 +145,10 @@ func (d *Daemon) taskStart(ctx context.Context, raw json.RawMessage) (any, error
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "agent required (%s)", strings.Join(agent.Known, ", "))
 	case p.Agent != "" && len(p.Command) > 0:
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "agent and command are exclusive")
-	case p.Agent == "zcode" && (p.Model.Name != "" || p.Model.Effort != ""):
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "select the model and effort in the ZCode terminal")
-	case p.Model != (agent.Model{}) && p.Agent == "":
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "model and effort require agent")
+	case p.Agent == "zcode" && !p.Model.IsZero():
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "select the model, effort, or fast mode in the ZCode terminal")
+	case !p.Model.IsZero() && p.Agent == "":
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "model, effort, and fast mode require agent")
 	case p.Agent != "" && d.checkEnabled(p.Agent) != nil:
 		return nil, d.checkEnabled(p.Agent)
 	case p.Agent != "" && slices.Contains(agent.Known, p.Agent) && !d.agentInstalled(p.Agent):
@@ -158,6 +158,12 @@ func (d *Daemon) taskStart(ctx context.Context, raw json.RawMessage) (any, error
 		}
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "%s is not installed on this Mac (installed: %s)", p.Agent, have)
 	}
+	if p.Agent != "" {
+		// 建 worktree 前校验模型/档位/快速模式配置，避免参数无效却残留 worktree
+		if err := d.validateLaunchConfig(p.Agent, p.Model, ""); err != nil {
+			return nil, err
+		}
+	}
 	if depth := d.taskDepth(p.Caller); depth >= maxTaskDepth {
 		return nil, rpc.Errorf(rpc.CodeConflict, "workers are already nested %d deep; do this task yourself", depth)
 	}
@@ -166,7 +172,7 @@ func (d *Daemon) taskStart(ctx context.Context, raw json.RawMessage) (any, error
 		return nil, err
 	}
 	t := store.Task{ID: store.NewID("k_"), Title: p.Title, Spec: p.Spec, Coordinator: p.Caller, WorkspaceID: w.ID,
-		Agent: p.Agent, Model: p.Model.Name, Effort: p.Model.Effort, Group: p.Group, Status: store.TaskRunning, CreatedAt: time.Now()}
+		Agent: p.Agent, Model: p.Model.Name, Effort: p.Model.Effort, Fast: p.Model.Fast, Group: p.Group, Status: store.TaskRunning, CreatedAt: time.Now()}
 	if t.Title == "" {
 		t.Title = firstLine(p.Spec, 60)
 	}
@@ -182,13 +188,13 @@ func (d *Daemon) taskStart(ctx context.Context, raw json.RawMessage) (any, error
 	var s *session
 	switch p.Agent {
 	case "zcode":
-		s, err = d.startAgentLocked(w, dir, p.Agent, p.Model, "", p.Cols, p.Rows, env...)
+		s, err = d.startAgentLockedValidated(w, dir, p.Agent, p.Model, "", p.Cols, p.Rows, env...)
 	case "":
 		s, err = d.launchTerminalLocked(w, p.Command, "", p.Cols, p.Rows, store.Terminal{Cwd: dir}, env...)
 	default:
 		m := p.Model
 		m.Worker = true
-		s, err = d.startAgentLocked(w, dir, p.Agent, m, workerPrompt(t, w), p.Cols, p.Rows, env...)
+		s, err = d.startAgentLockedValidated(w, dir, p.Agent, m, workerPrompt(t, w), p.Cols, p.Rows, env...)
 	}
 	if err != nil {
 		return nil, err

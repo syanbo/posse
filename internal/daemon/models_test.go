@@ -250,3 +250,144 @@ func TestLarkModelValidationReconcileAndSwitchAgent(t *testing.T) {
 		t.Fatalf("SwitchAgent same agent with new model must clear old effort, got: %+v", m2)
 	}
 }
+
+func TestClaudeModelsCLIProbeEnterpriseRetryAndFallback(t *testing.T) {
+	binDir := t.TempDir()
+	logFile := filepath.Join(t.TempDir(), "claude.args")
+	fakeClaude := filepath.Join(binDir, "claude")
+	// 首次带 --strict-mcp-config 时模拟企业策略拒绝，第二次去掉后返回 control_response
+	script := `#!/bin/sh
+echo "$@" >> "` + logFile + `"
+for arg in "$@"; do
+  if [ "$arg" = "--strict-mcp-config" ]; then
+    echo "You cannot use --strict-mcp-config when an enterprise MCP config is present" >&2
+    exit 1
+  fi
+done
+cat >/dev/null
+printf '{"type":"control_response","response":{"subtype":"success","request_id":"posse-models","response":{"models":[{"value":"default","resolvedModel":"claude-opus-5-5"},{"value":"opus","resolvedModel":"claude-opus-5-5","displayName":"Opus","description":"Opus 5.5 · Best","supportsEffort":true,"supportedEffortLevels":["low","high"],"supportsFastMode":true}]}}}\n'
+`
+	if err := os.WriteFile(fakeClaude, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	d, _ := newTestDaemon(t)
+	d.agents.mu.Lock()
+	d.agents.installed = []string{"claude"}
+	d.agents.path = binDir + ":" + os.Getenv("PATH")
+	d.agents.mu.Unlock()
+
+	res := d.fetchAgentModels(context.Background(), "claude", true)
+	if res.Error != "" || res.Source != "cli" || len(res.Models) != 1 || res.Models[0].ID != "claude-opus-5-5" || !res.Models[0].SupportsFast {
+		t.Fatalf("expected enterprise retry to succeed: %+v", res)
+	}
+	rawLog, _ := os.ReadFile(logFile)
+	if countLines(string(rawLog)) != 2 {
+		t.Fatalf("expected 2 invocations (strict then fallback), got:\n%s", string(rawLog))
+	}
+
+	// CLI 彻底失败时应回退静态列表而非阻断界面
+	if err := os.WriteFile(fakeClaude, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fb := d.fetchAgentModels(context.Background(), "claude", true)
+	if fb.Error != "" || fb.Source != "static" || len(fb.Models) < 4 {
+		t.Fatalf("expected static fallback when CLI fails: %+v", fb)
+	}
+
+	// 内部探测超时（DeadlineExceeded）应回退静态列表而非返回空目录
+	if err := os.WriteFile(fakeClaude, []byte("#!/bin/sh\nsleep 5\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	timeoutCtx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer cancel()
+	timedOut := d.queryClaudeModels(timeoutCtx, d.agentDataHome())
+	if timedOut.Error != "" || timedOut.Source != "static" || len(timedOut.Models) < 4 {
+		t.Fatalf("expected static fallback on probe timeout: %+v", timedOut)
+	}
+}
+
+func TestLaunchRejectsInvalidFastBeforeCreatingWorkspaceOrTask(t *testing.T) {
+	d, w := newTestDaemon(t)
+	d.agents.mu.Lock()
+	d.agents.installed = []string{"claude", "cursor", "grok"}
+	d.agents.mu.Unlock()
+	d.models.mu.Lock()
+	if d.models.cache == nil {
+		d.models.cache = map[string]cachedModelList{}
+	}
+	d.models.cache["claude"] = cachedModelList{
+		list: agent.ModelList{
+			Agent:        "claude",
+			DefaultModel: "claude-sonnet-5-5",
+			Models: []agent.ModelOption{
+				{ID: "claude-sonnet-5-5", Label: "Sonnet 5.5", Default: true, SupportsFast: false},
+			},
+		},
+		expires: time.Now().Add(time.Minute),
+	}
+	d.models.mu.Unlock()
+
+	fastOn := true
+	// 1. 已知不支持 fast 的显式模型与默认模型均在启动前被拒
+	if err := d.validateLaunchConfig("claude", agent.Model{Name: "claude-sonnet-5-5", Fast: &fastOn}, ""); err == nil {
+		t.Fatal("expected explicit non-fast model to be rejected")
+	}
+	if err := d.validateLaunchConfig("claude", agent.Model{Fast: &fastOn}, ""); err == nil {
+		t.Fatal("expected default non-fast model to be rejected")
+	}
+	// 2. workspace.create 传入无效 fast 不得残留工作区记录
+	rawWS, _ := json.Marshal(map[string]any{"project": w.ProjectID, "name": "bad-fast-ws", "mode": "folder", "agent": "grok", "fast": true})
+	if _, err := d.workspaceCreate(context.Background(), rawWS); err == nil {
+		t.Fatal("expected workspaceCreate to reject grok fast=true")
+	}
+	wsList, err := d.store.Workspaces(w.ProjectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range wsList {
+		if item.Name == "bad-fast-ws" {
+			t.Fatalf("failed workspaceCreate left dangling workspace: %+v", item)
+		}
+	}
+	// 3. task.start 传入无效 fast 不得残留任务记录
+	rawTask, _ := json.Marshal(map[string]any{"workspace": w.ID, "agent": "cursor", "fast": true, "spec": "do it"})
+	if _, err := d.taskStart(context.Background(), rawTask); err == nil {
+		t.Fatal("expected taskStart to reject cursor fast=true")
+	}
+	tasks, err := d.store.Tasks(store.TaskFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tasks) != 0 {
+		t.Fatalf("failed taskStart left dangling tasks: %+v", tasks)
+	}
+}
+
+func TestStoreTaskFastRoundTrip(t *testing.T) {
+	d, w := newTestDaemon(t)
+	fastTrue, fastFalse := true, false
+	for _, tc := range []struct {
+		id   string
+		fast *bool
+	}{
+		{"k_nil", nil},
+		{"k_on", &fastTrue},
+		{"k_off", &fastFalse},
+	} {
+		if err := d.store.AddTask(store.Task{
+			ID: tc.id, Title: tc.id, Spec: "spec", WorkspaceID: w.ID, Worker: "t_1",
+			Agent: "codex", Model: "gpt-6.2-sol", Effort: "high", Fast: tc.fast,
+			Status: store.TaskRunning, CreatedAt: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := d.store.Task(tc.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (tc.fast == nil) != (got.Fast == nil) || (tc.fast != nil && *tc.fast != *got.Fast) {
+			t.Fatalf("%s: fast mismatch got=%v want=%v", tc.id, got.Fast, tc.fast)
+		}
+	}
+}

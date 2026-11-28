@@ -25,6 +25,7 @@ type taskMessage struct {
 
 type taskInfo struct {
 	ID, Title, Spec, Coordinator, WorkspaceID, Worker, Agent, Model, Effort, Group, Status, Summary, Report string
+	Fast                                                                                                    *bool
 	DiscussionID                                                                                            string
 	Workspace, WorkspaceKind, Branch, BaseRef                                                               string
 	CreatedAt                                                                                               time.Time
@@ -48,6 +49,8 @@ func cmdTaskStart(e *env, args []string) error {
 	agentName := fs.String("agent", "", "")
 	model := fs.String("model", "", "")
 	effort := fs.String("effort", "", "")
+	fast := fs.Bool("fast", false, "")
+	noFast := fs.Bool("no-fast", false, "")
 	title := fs.String("title", "", "")
 	spec := fs.String("spec", "", "")
 	specFile := fs.String("spec-file", "", "")
@@ -56,6 +59,10 @@ func cmdTaskStart(e *env, args []string) error {
 	base := fs.String("base", "", "")
 	repos := fs.String("repos", "", "")
 	pos, command, err := splitCommand(fs, args)
+	if err != nil {
+		return err
+	}
+	fastOpt, err := parseFastFlag(*fast, *noFast)
 	if err != nil {
 		return err
 	}
@@ -69,6 +76,9 @@ func cmdTaskStart(e *env, args []string) error {
 	cwd, _ := os.Getwd()
 	params := map[string]any{"caller": caller(), "cwd": cwd, "agent": *agentName, "model": *model, "effort": *effort, "command": command, "title": *title,
 		"spec": text, "workspace": *ws, "worktree": *worktree, "base": *base, "repos": splitList(*repos)}
+	if fastOpt != nil {
+		params["fast"] = *fastOpt
+	}
 	var t taskInfo
 	return e.do("task.start", params, &t, func() { e.printStarted(t) })
 }
@@ -108,7 +118,7 @@ func (e *env) printStarted(t taskInfo) {
 // retryable 是可以重试的任务状态：worker 已经确定不在做了。
 var retryable = []string{"failed", "exited", "lost", "stopped"}
 
-// agentLabel 是 agent 名，带上指定的模型和思考深度，如 codex:gpt-5.5/high。
+// agentLabel 是 agent 名，带上指定的模型、思考深度与快速模式，如 codex:gpt-5.5/high+fast。
 func agentLabel(t taskInfo) string {
 	s := dash(t.Agent)
 	if t.Model != "" {
@@ -116,6 +126,13 @@ func agentLabel(t taskInfo) string {
 	}
 	if t.Effort != "" {
 		s += "/" + t.Effort
+	}
+	if t.Fast != nil {
+		if *t.Fast {
+			s += "+fast"
+		} else {
+			s += "-fast"
+		}
 	}
 	return s
 }
@@ -125,9 +142,15 @@ func cmdTaskRetry(e *env, args []string) error {
 	fs := flag.NewFlagSet("task retry", flag.ContinueOnError)
 	model := fs.String("model", "", "")
 	effort := fs.String("effort", "", "")
+	fast := fs.Bool("fast", false, "")
+	noFast := fs.Bool("no-fast", false, "")
 	spec := fs.String("spec", "", "")
 	specFile := fs.String("spec-file", "", "")
 	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	fastOpt, err := parseFastFlag(*fast, *noFast)
 	if err != nil {
 		return err
 	}
@@ -142,7 +165,7 @@ func cmdTaskRetry(e *env, args []string) error {
 		// 讨论 worker 的请求按成员排队：在讨论里重试那一轮，或重新启动成员
 		return fmt.Errorf("task %s is a discussion worker; retry its request in the discussion (posse discussion retry <execution>, or posse discussion restart <member>; see posse discussion show %s)", old.ID, old.DiscussionID)
 	}
-	params, err := retryParams(old, *model, *effort, *spec, *specFile)
+	params, err := retryParams(old, *model, *effort, fastOpt, *spec, *specFile)
 	if err != nil {
 		return err
 	}
@@ -153,7 +176,7 @@ func cmdTaskRetry(e *env, args []string) error {
 	})
 }
 
-func retryParams(old taskInfo, model, effort, spec, specFile string) (map[string]any, error) {
+func retryParams(old taskInfo, model, effort string, fast *bool, spec, specFile string) (map[string]any, error) {
 	if !slices.Contains(retryable, old.Status) {
 		return nil, fmt.Errorf("task %s is %s; only %s tasks can be retried", old.ID, old.Status, strings.Join(retryable, ", "))
 	}
@@ -171,15 +194,22 @@ func retryParams(old taskInfo, model, effort, spec, specFile string) (map[string
 	if !strings.HasSuffix(title, " (retry)") {
 		title += " (retry)"
 	}
-	// 只换模型时沿用原来的思考深度，换不同家的模型时可能要一起改
+	// 只换模型时沿用原来的思考深度与快速模式，换不同家的模型时可能要一起改
 	if model == "" {
 		model = old.Model
 	}
 	if effort == "" {
 		effort = old.Effort
 	}
+	if fast == nil {
+		fast = old.Fast
+	}
 	cwd, _ := os.Getwd()
-	return map[string]any{"caller": caller(), "cwd": cwd, "agent": old.Agent, "model": model, "effort": effort, "title": title, "spec": text, "workspace": old.WorkspaceID}, nil
+	params := map[string]any{"caller": caller(), "cwd": cwd, "agent": old.Agent, "model": model, "effort": effort, "title": title, "spec": text, "workspace": old.WorkspaceID}
+	if fast != nil {
+		params["fast"] = *fast
+	}
+	return params, nil
 }
 
 // splitCommand 把 "--" 之后的部分当作 worker 要运行的命令，之前的照常解析。

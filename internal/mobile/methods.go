@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"posse/internal/agent"
 	"posse/internal/history"
 	"posse/internal/host"
 	"posse/internal/projicon"
@@ -33,10 +34,12 @@ type Host interface {
 	Restore(id string) host.Terminal
 	// View 记下手机开始看这个会话（终端页或会话页），算看过；返回的函数在不看时调用
 	View(id string) func()
-	// CreateTerminal 开一个终端：agent 非空时启动 agent（可带首条提示），否则运行 command，都为空是 shell
-	CreateTerminal(workspaceID, agent, prompt, command string) (string, error)
+	// CreateTerminal 开一个终端：agent 非空时启动 agent（可带模型/档位/快速模式与首条提示），否则运行 command，都为空是 shell
+	CreateTerminal(workspaceID, agentName string, model agent.Model, prompt, command string) (string, error)
 	CloseTerminal(id string) error
 	Agents() []string
+	// AgentModels 查询电脑上某家 agent 的可用模型、档位与快速模式目录（走常驻进程缓存）。
+	AgentModels(ctx context.Context, agentName string, refresh bool) agent.ModelList
 	// History 调常驻进程的会话历史接口：history.list、history.search 原样返回；
 	// history.resume 返回 ResumeResult。错误可以是 *rpc.Error，带上它的错误码
 	History(ctx context.Context, method string, params json.RawMessage) (any, error)
@@ -737,6 +740,28 @@ func (c *conn) dispatch(req request) error {
 		return c.async(req.ID, func() error { return c.discussion(req.ID, req.Method, p) })
 	case "history.list", "history.search", "history.resume":
 		return c.async(req.ID, func() error { return c.history(req.ID, req.Method, p) })
+	case "agent.models":
+		if !c.hasCapability("posse.models.v1") {
+			return errorf("method_not_found", "Unknown method: %s", req.Method)
+		}
+		var a struct {
+			Agent   string `json:"agent"`
+			Refresh bool   `json:"refresh"`
+		}
+		if err := json.Unmarshal(p, &a); err != nil {
+			return errorf("invalid_params", "%v", err)
+		}
+		name := agent.NormalizeName(a.Agent)
+		if name == "" {
+			return errorf("invalid_params", "agent is required")
+		}
+		go func() {
+			ctx, cancel := context.WithTimeout(c.ctx, 16*time.Second)
+			defer cancel()
+			res := c.srv.host.AgentModels(ctx, name, a.Refresh)
+			c.reply(req.ID, res)
+		}()
+		return nil
 	case "usage.get":
 		// Posse 扩展：声明了 posse.usage.v1 的连接才有，手机首页的用量卡片用
 		if !c.hasCapability("posse.usage.v1") {
@@ -1000,6 +1025,9 @@ func (c *conn) createTerminal(id string, p json.RawMessage) error {
 		wtParams
 		Agent       string `json:"agent"`
 		LaunchAgent string `json:"launchAgent"`
+		Model       string `json:"model"`
+		Effort      string `json:"effort"`
+		Fast        *bool  `json:"fast"`
 		AgentPrompt string `json:"agentPrompt"`
 		Command     string `json:"command"`
 	}
@@ -1011,16 +1039,20 @@ func (c *conn) createTerminal(id string, p json.RawMessage) error {
 	if !ok {
 		return errorf("not_found", "workspace %s not found", a.Worktree)
 	}
-	agent := a.Agent
-	if agent == "" {
-		agent = a.LaunchAgent
+	agentName := a.Agent
+	if agentName == "" {
+		agentName = a.LaunchAgent
 	}
-	tid, err := s.host.CreateTerminal(w.ID, agent, a.AgentPrompt, a.Command)
+	m := agent.Model{Name: a.Model, Effort: a.Effort, Fast: a.Fast}
+	if agentName == "" && !m.IsZero() {
+		return errorf("invalid_params", "model, effort, and fast mode require agent")
+	}
+	tid, err := s.host.CreateTerminal(w.ID, agentName, m, a.AgentPrompt, a.Command)
 	if err != nil {
 		return errorf("create_failed", "%v", err)
 	}
 	s.setActive(w.ID, tid)
-	title := agent
+	title := agentName
 	if title == "" {
 		title = "shell"
 	}
