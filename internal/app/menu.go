@@ -23,22 +23,23 @@ type popMenu struct {
 }
 
 type menuItem struct {
-	m        *popMenu
-	seq      int
-	label    string
-	tip      string
-	keys     string
-	icon     *ui.SVG
-	lead     func() // 自己画最左边（agent 图标），优先于 icon
-	tail     func() // 行尾附加信息（如已记住的模型/档位/快速摘要），画在快捷键或箭头前
-	panel    func(anchor ui.Element, inst uint64, closePanel, closeMenu func()) (locked, hovered bool)
-	sep      bool
-	disabled bool
-	spin     bool  // 行首图标换成转圈，行高不变
-	keep     bool  // 点了不关菜单，转圈留在这一项上
-	danger   bool  // 文字和图标用警示色（关闭这类要确认的操作）
-	checked  *bool // 不为 nil 时是可勾选的项
-	sub      *popMenu
+	m         *popMenu
+	seq       int
+	label     string
+	tip       string
+	keys      string
+	icon      *ui.SVG
+	lead      func() // 自己画最左边（agent 图标），优先于 icon
+	tail      func() // 行尾附加信息（如已记住的模型/档位/快速摘要），画在快捷键或箭头前
+	panel     func(anchor ui.Element, inst uint64, closePanel, closeMenu func()) (locked, hovered bool)
+	panelOnly bool
+	sep       bool
+	disabled  bool
+	spin      bool  // 行首图标换成转圈，行高不变
+	keep      bool  // 点了不关菜单，转圈留在这一项上
+	danger    bool  // 文字和图标用警示色（关闭这类要确认的操作）
+	checked   *bool // 不为 nil 时是可勾选的项
+	sub       *popMenu
 }
 
 func newPopMenu(seq *int, chosen int) *popMenu { return &popMenu{seq: seq, chosen: chosen} }
@@ -73,6 +74,7 @@ func (it *menuItem) Panel(draw func(anchor ui.Element, inst uint64, closePanel, 
 	it.panel = draw
 	return it
 }
+func (it *menuItem) PanelOnly() *menuItem      { it.panelOnly = true; return it }
 func (it *menuItem) Disabled(d bool) *menuItem { it.disabled = d; return it }
 func (it *menuItem) Checked(on bool) *menuItem { it.checked = &on; return it }
 func (it *menuItem) Danger() *menuItem         { it.danger = true; return it }
@@ -169,12 +171,13 @@ func menuButton(c *ui.Context, b ui.Element, build func(m *popMenu)) {
 }
 
 // menuAt 把菜单锚定到指定元素并按 st.open 决定显示，不拦截该元素自己的点击。
-func menuAt(c *ui.Context, anchor ui.Element, st *menuState, build func(m *popMenu)) {
+func menuAt(c *ui.Context, anchor ui.Element, st *menuState, build func(m *popMenu)) ui.Element {
+	var panel ui.Element
 	if !st.open {
-		return
+		return panel
 	}
 	ui.Overlay(c, func() {
-		panel := ui.Box(c.Key("posse-menu-pop")).Role(ui.RolePopup).AttachTo(anchor, ui.AnchorBottomStart, ui.AnchorTopStart).Margin(4, 0, 0, 0).Cursor(ui.CursorDefault)
+		panel = ui.Box(c.Key("posse-menu-pop")).Role(ui.RolePopup).AttachTo(anchor, ui.AnchorBottomStart, ui.AnchorTopStart).Margin(4, 0, 0, 0).Cursor(ui.CursorDefault)
 		fresh := !st.focused
 		showMenu(c, panel, st, build)
 		if !fresh && panel.PressedOutside() || !st.panelEscaped && (panel.Shortcut(0, ui.KeyEscape) || panel.OverlayShortcut(0, ui.KeyEscape)) {
@@ -182,6 +185,7 @@ func menuAt(c *ui.Context, anchor ui.Element, st *menuState, build func(m *popMe
 			st.setPanel(0)
 		}
 	})
+	return panel
 }
 
 // menuAtRight 把菜单锚定到指定元素的右侧弹出（不遮挡左侧导航栏下方磁贴）。
@@ -380,6 +384,9 @@ func menuKeys(panel ui.Element, st *menuState, m *popMenu) int {
 		case it == nil || it.disabled:
 		case it.sub != nil:
 			st.sub, st.subHot = it.seq, 0
+		case it.panelOnly:
+			st.setPanel(it.seq)
+			st.hoverSeq, st.hoverDismissed = 0, 0
 		default:
 			return it.seq
 		}
@@ -563,6 +570,14 @@ func drawMenuItems(c *ui.Context, leftPanel ui.Element, m *popMenu, st *menuStat
 				})
 			})
 		}
+		if !it.disabled && it.sub == nil && !chevronClicked && row.Clicked() {
+			if it.panelOnly {
+				st.setPanel(it.seq)
+				st.hoverSeq, st.hoverDismissed = 0, 0
+			} else {
+				picked = it.seq
+			}
+		}
 		if it.panel != nil && st.panelSeq == it.seq && !it.disabled {
 			seq := it.seq
 			locked, hovered := it.panel(row, st.panelInst, func() {
@@ -579,9 +594,6 @@ func drawMenuItems(c *ui.Context, leftPanel ui.Element, m *popMenu, st *menuStat
 			if hovered {
 				st.hoverSeq = 0
 			}
-		}
-		if !it.disabled && it.sub == nil && !chevronClicked && row.Clicked() {
-			picked = it.seq
 		}
 	}
 	return picked

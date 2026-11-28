@@ -290,8 +290,9 @@ type app struct {
 	restoreAll   bool          // 常驻进程启动时恢复全部终端，也在 agents.json
 	chatDir      string        // 聊天磁贴的目录，也在 agents.json（chat.go）
 	chatAdding   *appRequest   // 正在登记聊天项目的固定请求，旧结果不清掉后来的请求。
-	home         string        // $POSSE_HOME，ui.json 所在目录；为空时不保存
-	state        uiState       // 写进 ui.json 的界面状态
+	chatPicker   *chatLaunchPicker
+	home         string  // $POSSE_HOME，ui.json 所在目录；为空时不保存
+	state        uiState // 写进 ui.json 的界面状态
 
 	// 任务总览
 	taskHome bool // 只要总览：不自动打开上次看的任务
@@ -1430,6 +1431,7 @@ func (a *app) saveStateFile() {
 	s.DiscRead = maps.Clone(s.DiscRead)
 	s.Panes = clonePanes(s.Panes)
 	s.AgentLaunch = cloneAgentLaunch(s.AgentLaunch)
+	s.ChatLaunch.agentLaunchPref = s.ChatLaunch.agentLaunchPref.clone()
 	// 编号在这里取：协程开始的先后不等于发起的先后
 	seq := uiSaveSeq.Add(1)
 	go saveUIStateSeq(a.home, s, seq)

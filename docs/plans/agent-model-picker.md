@@ -142,7 +142,7 @@
 
 ### 3. 双栏菜单、MyGo 焦点与防误触机制
 - **规避 `popMenu` 双遍 `build` 冲突**：自定义子面板渲染回调**仅在绘制遍调用一次**，绝不在 `acted` 触发遍重复执行（防 `Tester` 重复 Key panic）。
-- **左栏行结构**：主区为 `agentIcon` + Agent 名称 + 已自定义配置摘要（`ui.Row(c).Gap(6)` 排布模型名、档位与 `iconBolt`，不用中点串/Emoji），点击直接用该 Agent 的记忆配置启动；行尾为 `iconChevron` 展开槽。
+- **左栏行结构**：主区为 `agentIcon` + Agent 名称 + 已自定义配置摘要（`ui.Row(c).Gap(6)` 排布模型名、档位与 `iconBolt`，不用中点串/Emoji），点击直接用该 Agent 的记忆配置启动。左栏显示上次保存的配置，右栏里的修改点启动后才写入记忆；关闭整个菜单丢弃草稿。行尾为 `iconChevron` 展开槽。
 - **定时悬停展开与斜移宽限**：在 `menuState` 记录 `(hoverSeq, hoverSince)`，每帧计算剩余时间 `rem := delay - time.Since(hoverSince)` 并调 `c.After(rem)` 预约重绘：
   - 移入 `>` 槽立即展开，移入整行停顿 ~160ms 自动展开；
   - 已展开右栏时移入左栏相邻行等待 ~220ms 切换，进入右栏区域取消计时；
@@ -156,7 +156,7 @@
 1. **标签栏 `+`**（[view.go](file:///Users/dengbo/Desktop/AI/Apps/posse/internal/app/view.go#L1762-L1782) `newTerminalButton`）：双栏自动展开浮层；普通终端保持 `⌘T`、无 `>`。
 2. **侧栏工作区右键菜单**（[view.go](file:///Users/dengbo/Desktop/AI/Apps/posse/internal/app/view.go#L1151-L1165) `workspaceMenu`）：各 Agent 项接入同款右侧自动展开浮层（`!writable` 时禁展开）。
 3. **空工作区启动卡片**（[view.go](file:///Users/dengbo/Desktop/AI/Apps/posse/internal/app/view.go#L2175-L2198) `launchTile`）：外层相对定位容器**并列承载**整卡本体按钮（点击直接按记忆/默认启动，副标在已自定义时用 `Row.Gap(6)` 显示配置摘要）与右上角 `Absolute().Top(6).Right(6)` 的 `compactBox()` 配置按钮（悬停可见，避免冒泡触发整卡点击），卡片同时支持右键弹出同一浮层；ZCode 与普通终端无配置按钮。
-4. **聊天侧栏 `+` 与快捷启动**（[chat.go](file:///Users/dengbo/Desktop/AI/Apps/posse/internal/app/chat.go#L91-L125)）：按记忆配置启动上次聊天的 Agent，聊天标签栏 `+` / 空工作区 / 右键自动复用 1–3。
+4. **聊天侧栏 `+` 与快捷启动**（[chat.go](file:///Users/dengbo/Desktop/AI/Apps/posse/internal/app/chat.go#L91-L125)）：用按主机保存的聊天默认配置启动。没有可用默认值时，复用 Agent 菜单和模型浮层，点「设为默认并启动」后保存；右键「聊天默认模型」只保存。左栏显示已保存的配置，编辑中的模型和档位留在右侧。
 5. **新建工作区弹窗**（[view.go](file:///Users/dengbo/Desktop/AI/Apps/posse/internal/app/view.go#L2771-L2852) `newWorkspaceDialog`）：打开时从 `a.state.AgentLaunch` 拷贝初值到弹窗局部草稿，点击配置行弹出无提示词版浮层；**点取消不落盘**；提交时带 `model/effort/fast` 传给 `workspace.create` 并更新全局记忆。
 6. **任务派发弹窗**（[tasks.go](file:///Users/dengbo/Desktop/AI/Apps/posse/internal/app/tasks.go#L907-L983) `dispatchDialog`）：打开时按 Agent 从全局记忆拷贝初值到弹窗局部映射，每个勾选的非 ZCode Agent 显示紧凑配置芯片可独立调整；**仅作本次派发覆写，不覆盖标签栏 `+` 的日常主会话记忆**；提交时逐个随 `task.start` 透传。
 7. **飞书设置页**（[lark.go](file:///Users/dengbo/Desktop/AI/Apps/posse/internal/app/lark.go#L1214-L1490)）：匹配模型时同时核对 `opt.ID` 与 `opt.Aliases`，确保既有短别名配置无回归且展示具体版本号。

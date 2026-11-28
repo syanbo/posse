@@ -164,6 +164,7 @@ func (v *hostViews) show(id string) bool {
 	old.confirming, old.creating = false, false
 	old.confirmDo, old.confirmAltDo = nil, nil
 	old.promptDlg, old.unsaved, old.branchPop = nil, nil, nil
+	old.chatPicker = nil
 	old.renaming = ""
 	if old.host == nil {
 		old.nameSent = nil

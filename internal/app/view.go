@@ -165,11 +165,17 @@ func (a *app) build(c *ui.Context) {
 	// 应用名固定在红绿灯右边，不跟着侧栏滑动。侧栏开关展开时在侧栏顶栏最右边，
 	// 侧栏不占位置时跟在应用名后面，好再点开
 	ui.Row(c).Absolute().Top(0).Left(c.TitleBar().Left + titleGap).Height(titleHeight(c)).Gap(appNameGap).AlignItems(ui.Center).Children(func() {
-		titleText(c, appName(), fsBody).Width(appNameWidth(c)).Shrink(0)
+		name := titleText(c, appName(), fsBody).Width(appNameWidth(c)).Shrink(0)
+		if a.state.SidebarHidden {
+			a.chatPickerView(c, name)
+		}
 		if a.hasContextSidebar() && !a.sidebarSlot() {
 			a.sidebarButton(c)
 		}
 	})
+	if a.chatPicker != nil && a.selected != a.chatPicker.workspace {
+		a.chatPicker = nil
+	}
 	for _, v := range a.files {
 		if v.remote {
 			for _, g := range v.repos.list {
@@ -2182,7 +2188,7 @@ func (a *app) launchTile(c *ui.Context, w *workspace, ag, note string) {
 			ui.Column(c).Gap(2).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, name).FontSize(fsBody).FontWeight(fwMedium)
 				if canCfg && !pref.isEmpty() {
-					a.drawLaunchSummary(c, ag, pref)
+					drawLaunchSummary(c, pref)
 				} else {
 					ui.Text(c, note).FontSize(fsSmall).TextColor(t.TextMuted)
 				}
@@ -2213,15 +2219,17 @@ func (a *app) launchTile(c *ui.Context, w *workspace, ag, note string) {
 		}
 	})
 	if canCfg && *cfgOpen {
-		cur := a.agentPref(ag)
+		draft := ui.Local(wrap, "launch-cfg-draft", pref.clone)
+		if !wasOpen {
+			*draft = pref.clone()
+		}
 		a.agentLaunchOverlay(c, wrap, agentLaunchPanelOpts{
 			key:            fmt.Sprintf("tile-%s-%s-%d", w.ID, ag, *cfgInst),
 			agent:          ag,
-			pref:           &cur,
+			pref:           draft,
 			showPrompt:     true,
 			closeOnOutside: true,
 			fresh:          !wasOpen,
-			onChange:       func(next agentLaunchPref) { a.saveAgentPref(ag, next) },
 			onLaunch: func(next agentLaunchPref, prompt string) {
 				a.saveAgentPref(ag, next)
 				a.startTerminalWith(w.ID, ag, a.resolvedPrefModel(ag, next), prompt)

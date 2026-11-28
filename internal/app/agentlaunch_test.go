@@ -266,7 +266,7 @@ func TestAgentLaunchMenuDirectAndPanel(t *testing.T) {
 		t.Fatalf("direct start payload = %+v", got)
 	}
 
-	// 2. 打开菜单 -> 方向键选中第一项并按 → 展开右栏 -> 改选模型与提示词 -> 分层 Esc 先关右栏再关菜单 -> 点启动传提示词
+	// 2. 改右栏草稿时左栏继续显示旧配置，关闭菜单丢弃草稿。
 	if err := tt.Click("新建终端"); err != nil {
 		t.Fatal(err)
 	}
@@ -276,13 +276,20 @@ func TestAgentLaunchMenuDirectAndPanel(t *testing.T) {
 	if !tt.HasText("启动终端") {
 		t.Fatalf("right panel did not open on KeyRight, texts=%v", tt.Texts())
 	}
+	left, ok := tt.Find("Claude")
+	if !ok {
+		t.Fatal("missing menu item")
+	}
 	// 切到 Sonnet 5.5（不支持快速模式，应自动清掉 Fast）
 	if err := tt.Click("Sonnet 5.5"); err != nil {
 		t.Fatalf("click Sonnet 5.5: %v", err)
 	}
 	pref := a.agentPref("claude")
-	if pref.Model != "claude-sonnet-5-5" || pref.Fast != nil {
-		t.Fatalf("expected Fast cleared for non-fast model, pref=%+v", pref)
+	if pref.Model != "claude-opus-5-5" || pref.Fast == nil || !*pref.Fast {
+		t.Fatalf("draft replaced the saved preference: %+v", pref)
+	}
+	if got, ok := tt.Find("Claude"); !ok || got != left {
+		t.Fatalf("menu item moved from %+v to %+v while editing", left, got)
 	}
 	// 第一下 Esc 只关右栏，不关外层菜单
 	tt.Key(0, ui.KeyEscape)
@@ -307,6 +314,12 @@ func TestAgentLaunchMenuDirectAndPanel(t *testing.T) {
 	tt.Key(0, ui.KeyDown)
 	tt.Key(0, ui.KeyRight)
 	tt.Frame()
+	if !tt.HasText("快速") {
+		t.Fatal("reopened menu did not load the last saved model")
+	}
+	if err := tt.Click("Sonnet 5.5"); err != nil {
+		t.Fatal(err)
+	}
 	a.launchPanel.prompt = "fix tests"
 	tt.Frame()
 	if err := tt.Click("启动终端"); err != nil {
@@ -323,8 +336,44 @@ func TestAgentLaunchMenuDirectAndPanel(t *testing.T) {
 	if got2.Agent != "claude" || got2.Model != "claude-sonnet-5-5" || got2.Effort != "high" || got2.Fast != nil || got2.Prompt != "fix tests" {
 		t.Fatalf("panel start payload = %+v", got2)
 	}
+	if pref := a.agentPref("claude"); pref.Model != "claude-sonnet-5-5" || pref.Fast != nil {
+		t.Fatalf("launch did not save the draft: %+v", pref)
+	}
 	if a.launchPanel.prompt != "" {
 		t.Fatalf("prompt should be cleared after launch, got %q", a.launchPanel.prompt)
+	}
+}
+
+func TestAgentLaunchDialogSummaryStaysStable(t *testing.T) {
+	a := &app{modelCatalogs: map[string]agent.ModelList{"claude": sampleClaudeCatalog()}}
+	pref := agentLaunchPref{Model: "claude-opus-5-5", ModelLabel: "Opus 5.5", Effort: "max", Fast: boolPtr(true)}
+	open := false
+	label := locales.In("zh-Hans").LaunchConfigureAgent("Claude")
+	tt := newTester(func(c *ui.Context) {
+		ui.Box(c).Padding(16).AlignItems(ui.Start).Children(func() {
+			a.dialogModelChip(c, "test-picker", "claude", &pref, &open)
+		})
+	}, 900, 600)
+	settle(tt)
+	if err := tt.Click(label); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	before, ok := tt.Find(label)
+	if !ok {
+		t.Fatal("missing configuration button")
+	}
+	if err := tt.Click("Sonnet 5.5"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if after, ok := tt.Find(label); !ok || !open || after != before {
+		t.Fatalf("configuration button moved from %+v to %+v while editing", before, after)
+	}
+	tt.Key(0, ui.KeyEscape)
+	settle(tt)
+	if open || pref.Model != "claude-sonnet-5-5" || !tt.HasText("Sonnet 5.5") {
+		t.Fatalf("configuration button did not show the dialog choice after closing: %+v", pref)
 	}
 }
 
@@ -370,8 +419,8 @@ func TestAgentLaunchModelWrap(t *testing.T) {
 		t.Fatal(err)
 	}
 	settleMenu(tt)
-	if pref := a.agentPref("codex"); pref.Model != "gpt-6.2-sol" || find(long) != longChip {
-		t.Fatalf("selection moved model chips or selected the wrong model: pref=%+v", pref)
+	if pref := a.agentPref("codex"); !pref.isEmpty() || find(long) != longChip {
+		t.Fatalf("selection moved model chips or saved the draft before launch: pref=%+v", pref)
 	}
 
 	refresh := find("刷新")
@@ -388,9 +437,6 @@ func TestAgentLaunchModelWrap(t *testing.T) {
 	if err := tt.Click("GPT Preview 15"); err != nil {
 		t.Fatalf("cannot select last model after dragging the scrollbar: %v", err)
 	}
-	if pref := a.agentPref("codex"); pref.Model != "gpt-preview-15" {
-		t.Fatalf("last model was not selected: pref=%+v", pref)
-	}
 
 	custom := strings.Repeat("custom-model-id-", 8) + "v1"
 	a.launchPanel.query = custom
@@ -398,6 +444,12 @@ func TestAgentLaunchModelWrap(t *testing.T) {
 	customChip := find(locales.In("zh-Hans").LaunchUseCustomModel(custom))
 	if customChip.W > longChip.W || customChip.H <= firstChip.H {
 		t.Fatalf("long custom model should wrap within the list: %+v", customChip)
+	}
+	if err := tt.Click("启动终端"); err != nil {
+		t.Fatal(err)
+	}
+	if pref := a.agentPref("codex"); pref.Model != "gpt-preview-15" {
+		t.Fatalf("scrolling and selecting the last model did not set the draft: %+v", pref)
 	}
 }
 
@@ -1236,6 +1288,10 @@ func TestPreviewAgentLaunch(t *testing.T) {
 		tt.Key(0, ui.KeyRight)
 		pass(tt, 160*time.Millisecond)
 		tt.Frame()
+		if err := tt.Click("Sonnet 5.5"); err != nil {
+			t.Fatal(err)
+		}
+		settleMenu(tt)
 		savePNG(t, tt, "agent-launch-menu-"+suffix+".png")
 
 		// 空工作区磁贴带记忆摘要 + 右键打开配置浮层

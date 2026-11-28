@@ -61,7 +61,7 @@ func TestHostChatViewerAndDiscovery(t *testing.T) {
 }
 
 func TestHostChatCreateResult(t *testing.T) {
-	for _, mode := range []string{"success", "unknown", "late"} {
+	for _, mode := range []string{"success", "fresh", "unknown", "late"} {
 		t.Run(mode, func(t *testing.T) {
 			a, f := requestTestApp(t, "remote")
 			takeRequestTestControl(t, a)
@@ -98,7 +98,7 @@ func TestHostChatCreateResult(t *testing.T) {
 			}
 			f.mu.Unlock()
 			// a.c 故意为空，调用必须使用捕获的 host Client。
-			a.openChat(appL(), false)
+			a.openChat(appL(), mode == "fresh")
 			waitConnectionEvent(t, entered)
 			a.openChat(appL(), false)
 			if mode == "late" {
@@ -111,11 +111,15 @@ func TestHostChatCreateResult(t *testing.T) {
 			if writes.Load() != 1 {
 				t.Fatal("chat creation was replayed")
 			}
-			if mode == "success" && a.selected != location.WorkspaceID {
+			success := mode == "success" || mode == "fresh"
+			if success && a.selected != location.WorkspaceID {
 				t.Fatal("created chat was not selected")
 			}
-			if mode != "success" && a.selected != historyBoardID {
+			if !success && a.selected != historyBoardID {
 				t.Fatal("failed or stale result selected chat")
+			}
+			if picker := a.chatPicker; (picker != nil) != (mode == "fresh") || picker != nil && (!picker.launch || picker.workspace != location.WorkspaceID) {
+				t.Fatalf("unexpected picker after creating chat: %+v", picker)
 			}
 			if mode == "unknown" && a.err == "" {
 				t.Fatal("unknown outcome was hidden")

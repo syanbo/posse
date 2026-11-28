@@ -5377,6 +5377,22 @@ func (msgs Messages) ChatConvertProject() string {
 	return Catalog.Format(msgs.locale, "chatConvertProject", nil)
 }
 
+// ChatDefaultModel says "Default Chat Model"
+// in the language the app shows.
+//
+// Chat sidebar plus button’s context-menu action and the title of its
+// default model picker.
+func ChatDefaultModel() string { return In(i18n.Locale()).ChatDefaultModel() }
+
+// ChatDefaultModel says "Default Chat Model"
+// in the language of msgs.
+//
+// Chat sidebar plus button’s context-menu action and the title of its
+// default model picker.
+func (msgs Messages) ChatDefaultModel() string {
+	return Catalog.Format(msgs.locale, "chatDefaultModel", nil)
+}
+
 // ChatGrokNote says "Grok asks for confirmation in each untrusted folder. Press y on the first screen of a new chat."
 // in the language the app shows.
 //
@@ -5421,6 +5437,20 @@ func ChatOpenFolderError(error string) string { return In(i18n.Locale()).ChatOpe
 // OpenFolderError. Values: error.
 func (msgs Messages) ChatOpenFolderError(error string) string {
 	return Catalog.Format(msgs.locale, "chatOpenFolderError", map[string]any{"error": error})
+}
+
+// ChatSaveDefaultAndStart says "Set as Default and Start"
+// in the language the app shows.
+//
+// Button that saves the default chat model and starts a new chat with it.
+func ChatSaveDefaultAndStart() string { return In(i18n.Locale()).ChatSaveDefaultAndStart() }
+
+// ChatSaveDefaultAndStart says "Set as Default and Start"
+// in the language of msgs.
+//
+// Button that saves the default chat model and starts a new chat with it.
+func (msgs Messages) ChatSaveDefaultAndStart() string {
+	return Catalog.Format(msgs.locale, "chatSaveDefaultAndStart", nil)
 }
 
 // ChatSettingsNote says "Chat at the top of the sidebar opens this folder and adds it as a project on first use. Each agent session gets a sub…"
@@ -14389,13 +14419,13 @@ func (msgs Messages) KeysNewChatLabel() string {
 	return Catalog.Format(msgs.locale, "keysNewChatLabel", nil)
 }
 
-// KeysNewChatNote says "Opens Chat in the sidebar and starts another session with the last chat agent. If there is no previous chat, only ope…"
+// KeysNewChatNote says "Opens Chat and starts a session with the default chat model. If no default is available, opens the model picker."
 // in the language the app shows.
 //
 // Keyboard Shortcuts settings: explanation for NewChatNote.
 func KeysNewChatNote() string { return In(i18n.Locale()).KeysNewChatNote() }
 
-// KeysNewChatNote says "Opens Chat in the sidebar and starts another session with the last chat agent. If there is no previous chat, only ope…"
+// KeysNewChatNote says "Opens Chat and starts a session with the default chat model. If no default is available, opens the model picker."
 // in the language of msgs.
 //
 // Keyboard Shortcuts settings: explanation for NewChatNote.

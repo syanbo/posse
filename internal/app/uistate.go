@@ -112,6 +112,12 @@ type uiState struct {
 	DiscRead map[string]int64 `json:"discRead,omitempty"`
 	// AgentLaunch 按 agent 记住上次选定的模型、思考深度与快速模式（启动器 A2 策略）。
 	AgentLaunch map[string]agentLaunchPref `json:"agentLaunch,omitempty"`
+	ChatLaunch  chatLaunchPref             `json:"chatLaunch,omitzero"`
+}
+
+type chatLaunchPref struct {
+	Agent string `json:"agent"`
+	agentLaunchPref
 }
 
 // agentLaunchPref 是某家 agent 记住的启动配置；全为空时沿用 agent 自身默认。

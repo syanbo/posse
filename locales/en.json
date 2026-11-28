@@ -1532,6 +1532,10 @@
   "@chatConvertProject": {
     "description": "Chat sidebar tile, settings card, or folder action: label for ConvertProject."
   },
+  "chatDefaultModel": "Default Chat Model",
+  "@chatDefaultModel": {
+    "description": "Chat sidebar plus button’s context-menu action and the title of its default model picker."
+  },
   "chatGrokNote": "Grok asks for confirmation in each untrusted folder. Press y on the first screen of a new chat.",
   "@chatGrokNote": {
     "description": "Chat sidebar tile, settings card, or folder action: explanation for GrokNote."
@@ -1548,6 +1552,10 @@
         "type": "String"
       }
     }
+  },
+  "chatSaveDefaultAndStart": "Set as Default and Start",
+  "@chatSaveDefaultAndStart": {
+    "description": "Button that saves the default chat model and starts a new chat with it."
   },
   "chatSettingsNote": "Chat at the top of the sidebar opens this folder and adds it as a project on first use. Each agent session gets a subfolder named by time; empty folders are deleted when the session closes. Choose Convert to Project from a session’s context menu to add its folder as a separate project. Changing this folder keeps the previous project in the list.",
   "@chatSettingsNote": {
@@ -4735,7 +4743,7 @@
   "@keysNewChatLabel": {
     "description": "Keyboard Shortcuts settings: label for NewChatLabel."
   },
-  "keysNewChatNote": "Opens Chat in the sidebar and starts another session with the last chat agent. If there is no previous chat, only opens Chat.",
+  "keysNewChatNote": "Opens Chat and starts a session with the default chat model. If no default is available, opens the model picker.",
   "@keysNewChatNote": {
     "description": "Keyboard Shortcuts settings: explanation for NewChatNote."
   },

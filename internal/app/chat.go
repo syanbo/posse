@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"time"
@@ -19,6 +20,13 @@ import (
 // 在里面开的 agent 由常驻进程各自放进一个新的子文件夹（internal/agent/chat.go），普通终端在聊天目录本身。
 
 const chatBoardID = "chat"
+
+type chatLaunchPicker struct {
+	request   appRequest
+	workspace string
+	launch    bool
+	menu      menuState
+}
 
 // 远端目录只来自目标状态，不能把本机 home 或默认目录当作远端配置。
 func (a *app) chatPath() string {
@@ -87,27 +95,39 @@ func (a *app) chatSidebarItem(c *ui.Context) ui.Element {
 	return tile
 }
 
-// chatHeader 是聊天侧栏的标题行：右边的加号用上一次聊天的 agent 再开一个，右键是聊天工作区的菜单。
 func (a *app) chatHeader(c *ui.Context) {
 	l := L(c)
 	w := a.chatWorkspace()
+	writable := a.request().canWrite() && len(a.agentChoices()) > 0
 	header := a.moduleHeader(c, a.moduleLabel(c, chatBoardID, l.ChatTitle()), func() {
-		last := ""
-		if w != nil {
-			last = lastChatAgent(w)
-		}
-		writable := a.request().canWrite()
-		if iconButton(c, iconPlus, a.withKey(l.KeysNewChatLabel(), "newChat")).Disabled(!writable || last == "").Clicked() && writable && last != "" {
+		plus := iconButton(c.Key("chat-plus"), iconPlus, a.withKey(l.KeysNewChatLabel(), "newChat")).Disabled(!writable)
+		if plus.Clicked() && writable {
 			a.openChat(l, true)
+		}
+		if !a.state.SidebarHidden {
+			a.chatPickerView(c, plus)
 		}
 	})
 	if w != nil {
-		contextMenu(c, header, func(m *popMenu) { a.workspaceMenu(c, m, *w) })
+		contextMenu(c, header, func(m *popMenu) {
+			if writable {
+				item := m.Item(l.ChatDefaultModel()).Icon(iconSliders)
+				if pref := a.state.ChatLaunch; pref.Agent != "" {
+					item.Tail(func() {
+						ui.Text(c, agentTitle(pref.Agent)).FontSize(fsSmall).TextColor(c.Theme().TextMuted).Shrink(0)
+					})
+				}
+				if item.Chosen() {
+					a.openChatPicker(w.ID, false)
+				}
+				m.Separator()
+			}
+			a.workspaceMenu(c, m, *w)
+		})
 	}
 }
 
-// openChat 切到聊天工作区（停在上次看的标签），fresh 时再开一个新聊天：沿用最近一次聊天的 agent，
-// 还没聊过时只切过去，空工作区里有选 agent 的卡片。聊天目录还不是项目时先建目录、加成项目。
+// openChat 切到聊天工作区。fresh 时用聊天默认值再开一个，或先打开选择器。
 func (a *app) openChat(l locales.Messages, fresh bool) {
 	a.showModuleReady(chatBoardID, func(target *app) {
 		target.openChatReady(l, fresh)
@@ -118,9 +138,7 @@ func (a *app) openChatReady(l locales.Messages, fresh bool) {
 	if w := a.chatWorkspace(); w != nil {
 		a.selected = w.ID
 		if fresh {
-			if ag := lastChatAgent(w); ag != "" {
-				a.startAgentWithPref(w.ID, ag)
-			}
+			a.startChat(w.ID)
 		}
 		return
 	}
@@ -152,19 +170,103 @@ func (a *app) openChatReady(l locales.Messages, fresh bool) {
 			}
 			if w := a.workspace(location.WorkspaceID); w != nil {
 				a.selected = w.ID
+				if fresh {
+					a.startChat(w.ID)
+				}
 			}
 		})
 	}()
 }
 
-// lastChatAgent 是聊天工作区里最近开的 agent 会话用的 agent。
-func lastChatAgent(w *workspace) string {
-	for _, t := range slices.Backward(w.Terminals) {
-		if t.Agent != "" {
-			return t.Agent
+func (a *app) startChat(workspaceID string) {
+	if !a.request().canWrite() {
+		return
+	}
+	if picker := a.chatPicker; picker != nil && picker.workspace == workspaceID && picker.request.canWrite() {
+		return
+	}
+	pref := a.state.ChatLaunch
+	choices := a.agentChoices()
+	if slices.Contains(choices, pref.Agent) && (pref.isEmpty() || a.modelsSupported()) {
+		a.startTerminalWith(workspaceID, pref.Agent, a.resolvedPrefModel(pref.Agent, pref.agentLaunchPref), "")
+	} else if len(choices) > 0 {
+		a.openChatPicker(workspaceID, true)
+	}
+}
+
+func (a *app) openChatPicker(workspaceID string, launch bool) {
+	r := a.request()
+	if !r.canWrite() {
+		return
+	}
+	a.chatPicker = &chatLaunchPicker{
+		request: r, workspace: workspaceID, launch: launch, menu: menuState{open: true},
+	}
+}
+
+func (a *app) chatPickerView(c *ui.Context, anchor ui.Element) {
+	picker := a.chatPicker
+	if picker == nil {
+		return
+	}
+	choices := a.agentChoices()
+	if a.selected != picker.workspace || !a.isChat(picker.workspace) || !picker.request.canWrite() || len(choices) == 0 {
+		a.chatPicker = nil
+		return
+	}
+
+	l := L(c)
+	label := l.CommonSave()
+	if picker.launch {
+		label = l.ChatSaveDefaultAndStart()
+	}
+	save := func(ag string, pref agentLaunchPref) {
+		if a.chatPicker != picker || !picker.request.canWrite() {
+			return
+		}
+		a.state.ChatLaunch = chatLaunchPref{Agent: ag, agentLaunchPref: pref}
+		a.saveState()
+		a.chatPicker = nil
+		if picker.launch {
+			a.startChat(picker.workspace)
 		}
 	}
-	return ""
+	models := a.modelsSupported()
+	saved := a.state.ChatLaunch
+	hasDefault := slices.Contains(choices, saved.Agent)
+	panel := menuAt(c, anchor, &picker.menu, func(m *popMenu) {
+		for _, ag := range choices {
+			configurable := models && agentCanConfigureModel(ag)
+			var pref agentLaunchPref
+			if configurable && saved.Agent == ag {
+				pref = saved.agentLaunchPref
+			}
+			item := agentMenuItem(c, m, ag, agentTitle(ag), pref)
+			if hasDefault {
+				item.Checked(saved.Agent == ag)
+			}
+			if configurable {
+				item.PanelOnly().Panel(func(row ui.Element, inst uint64, closePanel, closeMenu func()) (bool, bool) {
+					return a.agentLaunchOverlay(c, row, agentLaunchPanelOpts{
+						key: fmt.Sprintf("chat-default-%s-%d", ag, inst), agent: ag, pref: agentMenuDraft(row, ag, pref), submitLabel: label,
+						onLaunch: func(next agentLaunchPref, _ string) {
+							save(ag, next)
+							closeMenu()
+						},
+						onEscape: closePanel,
+					})
+				})
+			} else if item.Chosen() {
+				save(ag, pref)
+			}
+		}
+	})
+	if !picker.menu.open {
+		a.chatPicker = nil
+	} else if c.FocusWithin(a.termAreaRef[a.pane]) {
+		// 从别的页面切入聊天时，晚到的终端会自动取焦点，导致 Esc 被发进终端。
+		panel.Focus()
+	}
 }
 
 // chatFolderMenu 是聊天会话的右键菜单项：打开它的文件夹，或者把聊天里做出来的东西转成一个项目（原地登记，不挪目录）。

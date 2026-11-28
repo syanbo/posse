@@ -286,28 +286,13 @@ func effortLabel(m locales.Messages, ef string) string {
 	}
 }
 
-func (a *app) prefModelDisplayLabel(ag string, pref agentLaunchPref) string {
-	id := strings.TrimSpace(pref.Model)
-	if id == "" {
-		return ""
-	}
-	name := agent.NormalizeName(ag)
-	if opt := agent.FindDisplayModel(a.modelCatalogs[name], id); opt != nil && opt.Label != "" {
-		return opt.Label
-	}
-	if strings.TrimSpace(pref.ModelLabel) != "" {
-		return strings.TrimSpace(pref.ModelLabel)
-	}
-	return id
-}
-
 // drawLaunchSummary 用间距和图标排布已记住的自定义模型、档位与快速模式（遵守 design.md：不用「A · B」中点串与 Emoji）。
-func (a *app) drawLaunchSummary(c *ui.Context, ag string, pref agentLaunchPref) {
-	if pref.isEmpty() || !a.modelsSupported() {
-		return
-	}
+func drawLaunchSummary(c *ui.Context, pref agentLaunchPref) {
 	t, m := c.Theme(), L(c)
-	modelLbl := a.prefModelDisplayLabel(ag, pref)
+	modelLbl := strings.TrimSpace(pref.Model)
+	if saved := strings.TrimSpace(pref.ModelLabel); modelLbl != "" && saved != "" {
+		modelLbl = saved
+	}
 	ef := strings.TrimSpace(pref.Effort)
 	fastOn := pref.Fast != nil && *pref.Fast
 	fastOff := pref.Fast != nil && !*pref.Fast
@@ -330,7 +315,8 @@ func (a *app) drawLaunchSummary(c *ui.Context, ag string, pref agentLaunchPref) 
 // 点击主区按记住的配置直接启动（A2）；悬停或点右侧「>」展开模型、思考深度、快速模式与提示词浮层。
 func (a *app) addAgentMenuItems(c *ui.Context, m *popMenu, w workspace, paneIdx int, withShell bool, writable bool, useStartLabel bool) {
 	lm := L(c)
-	if writable && a.modelsSupported() {
+	models := a.modelsSupported()
+	if writable && models {
 		a.prewarmAgentModels()
 	}
 	agents := a.agentChoices()
@@ -340,20 +326,19 @@ func (a *app) addAgentMenuItems(c *ui.Context, m *popMenu, w workspace, paneIdx 
 		if useStartLabel {
 			title = lm.TermStart(title)
 		}
-		it := m.Item(title).Lead(func() { agentIcon(c, ag, iconSize) }).Disabled(!writable)
-		if agentCanConfigureModel(ag) && a.modelsSupported() {
-			pref := a.agentPref(ag)
-			if !pref.isEmpty() {
-				it.Tail(func() { a.drawLaunchSummary(c, ag, pref) })
-			}
+		configurable := models && agentCanConfigureModel(ag)
+		var pref agentLaunchPref
+		if configurable {
+			pref = a.agentPref(ag)
+		}
+		it := agentMenuItem(c, m, ag, title, pref).Disabled(!writable)
+		if configurable {
 			it.Panel(func(anchor ui.Element, inst uint64, closePanel, closeMenu func()) (bool, bool) {
-				cur := a.agentPref(ag)
 				return a.agentLaunchOverlay(c, anchor, agentLaunchPanelOpts{
 					key:        fmt.Sprintf("menu-%s-%s-%d", w.ID, ag, inst),
 					agent:      ag,
-					pref:       &cur,
+					pref:       agentMenuDraft(anchor, ag, pref),
 					showPrompt: true,
-					onChange:   func(next agentLaunchPref) { a.saveAgentPref(ag, next) },
 					onLaunch: func(next agentLaunchPref, prompt string) {
 						a.saveAgentPref(ag, next)
 						if paneIdx >= 0 && paneIdx != a.pane {
@@ -394,16 +379,29 @@ func (a *app) addAgentMenuItems(c *ui.Context, m *popMenu, w workspace, paneIdx 
 	}
 }
 
+func agentMenuItem(c *ui.Context, m *popMenu, ag, title string, pref agentLaunchPref) *menuItem {
+	it := m.Item(title).Lead(func() { agentIcon(c, ag, iconSize) })
+	if !pref.isEmpty() {
+		it.Tail(func() { drawLaunchSummary(c, pref) })
+	}
+	return it
+}
+
+// 草稿随菜单行存活，悬停切换后还能回来继续编辑，整张菜单关闭时丢弃。
+func agentMenuDraft(row ui.Element, ag string, saved agentLaunchPref) *agentLaunchPref {
+	return ui.Local(row, "launch-draft-"+ag, saved.clone)
+}
+
 type agentLaunchPanelOpts struct {
 	key            string
 	agent          string
 	pref           *agentLaunchPref
+	submitLabel    string
 	showPrompt     bool
 	closeOnOutside bool
 	fresh          bool
 	attach         ui.Anchor // 零值默认右侧展开
 	target         ui.Anchor
-	onChange       func(agentLaunchPref)
 	onLaunch       func(agentLaunchPref, string)
 	onEscape       func()
 }
@@ -465,9 +463,6 @@ func (a *app) drawAgentLaunchContent(c *ui.Context, panel ui.Element, opts agent
 			}
 		}
 		*opts.pref = next.clone()
-		if opts.onChange != nil {
-			opts.onChange(next)
-		}
 	}
 
 	var searchFocused, searchSubmitted, searchComposing, promptFocused bool
@@ -678,7 +673,7 @@ func (a *app) drawAgentLaunchContent(c *ui.Context, panel ui.Element, opts agent
 			})
 		}
 
-		// 4. 可选初始提示词与底部操作栏（仅启动器模式）
+		// 4. 可选初始提示词与底部操作栏
 		if opts.showPrompt {
 			hline(c)
 			area := fieldArea(c.Key("launch-prompt-"+name), &a.launchPanel.prompt, m.LaunchPromptPlaceholder(), sz(56))
@@ -687,29 +682,32 @@ func (a *app) drawAgentLaunchContent(c *ui.Context, panel ui.Element, opts agent
 				doLaunch()
 				return
 			}
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+		}
+		if opts.onLaunch != nil || !pref.isEmpty() {
+			if !opts.showPrompt {
+				hline(c)
+			}
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Justify(ui.End).Children(func() {
 				if !pref.isEmpty() {
 					if pressable(textButton(c.Key("launch-reset-"+name), m.CommonResetToDefault())).Clicked() {
 						applyChange(agentLaunchPref{}, nil)
 					}
 				}
-				ui.Spacer(c)
-				startBtn := pressable(accentButton(c.Key("launch-go-"+name), m.LaunchStartTerminal())).Tooltip(a.withKey(m.LaunchStartTerminal(), "sendMessage"))
-				if startBtn.Clicked() {
-					doLaunch()
-				}
-			})
-		} else if !pref.isEmpty() {
-			hline(c)
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if pressable(textButton(c.Key("picker-reset-"+name), m.CommonResetToDefault())).Clicked() {
-					applyChange(agentLaunchPref{}, nil)
+				if opts.onLaunch != nil {
+					ui.Spacer(c)
+					label := opts.submitLabel
+					if label == "" {
+						label = m.LaunchStartTerminal()
+					}
+					if pressable(accentButton(c.Key("launch-go-"+name), label)).Tooltip(a.withKey(label, "sendMessage")).Clicked() {
+						doLaunch()
+					}
 				}
 			})
 		}
 	})
 
-	if opts.showPrompt && !promptFocused && !searchComposing && a.pressedIn(panel, "sendMessage") {
+	if opts.onLaunch != nil && !promptFocused && !searchComposing && a.pressedIn(panel, "sendMessage") {
 		doLaunch()
 	}
 
@@ -779,6 +777,7 @@ func (a *app) dialogModelChip(c *ui.Context, key, ag string, pref *agentLaunchPr
 	t, p, m := c.Theme(), colors(c.Theme()), L(c)
 	b := ui.Row(c.Key(key)).Height(sz(28)).Padding(0, 8).Gap(6).Radius(rControl).AlignItems(ui.Center).Focusable().Role(ui.RoleButton).Label(m.LaunchConfigureAgent(agentTitle(ag)))
 	chipInst := ui.Local(b, "launch-chip-inst", func() uint64 { return 0 })
+	summary := ui.Local(b, "launch-chip-summary", pref.clone)
 	if b.Hovered() {
 		// 悬停到配置按钮时提前预热该 agent 模型目录，不影响未碰按钮的弹窗调用序列
 		a.ensureAgentModels(ag, false)
@@ -791,11 +790,14 @@ func (a *app) dialogModelChip(c *ui.Context, key, ag string, pref *agentLaunchPr
 	}
 	b.Background(b.AnimateColor("bg", bg, hover))
 	pressable(b)
+	if !*open {
+		*summary = pref.clone()
+	}
 	b.Children(func() {
-		if pref.isEmpty() {
+		if summary.isEmpty() {
 			ui.Text(c, m.CommonDefault()).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
 		} else {
-			a.drawLaunchSummary(c, ag, *pref)
+			drawLaunchSummary(c, *summary)
 		}
 		ui.Icon(c, iconChevron).FontSize(fsSmall).TextColor(p.faint).Shrink(0)
 	})
