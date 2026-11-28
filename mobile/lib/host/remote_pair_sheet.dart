@@ -313,7 +313,7 @@ class _RemotePairSheetState extends State<RemotePairSheet> {
                 IconButton(
                   tooltip: l.remotePairCancel,
                   onPressed: _cancelAndClose,
-                  icon: ReiconView(Reicons.close, size: Ic.medium, color: c.muted),
+                  icon: ReiconView(Reicons.close, size: Ic.button, color: c.muted),
                 ),
               ],
             ),
@@ -527,6 +527,7 @@ class _RemotePairSheetState extends State<RemotePairSheet> {
         obscureText: _obscureSecret,
         autocorrect: false,
         enableSuggestions: false,
+        enableIMEPersonalizedLearning: false,
         enabled: !disabled,
         textInputAction: TextInputAction.done,
         onSubmitted: (_) {
