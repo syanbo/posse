@@ -3,6 +3,20 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.1.44
+
+- 统一文件与历史两个搜索 UI：共用单行 `38px` 吸顶搜索框（实时清除键、加载转圈与大字体单行横向滚动），文件页移除底部搜索弹窗改为就地卡片展示结果并支持长按保存与重试，同时修复短屏弹出键盘时的空态溢出。
+- 协调三格 Wi-Fi 信号与上下文进度环：信号图标精简为 3 格（2 条扇形弧 + 底部圆点，1.5px 描边）并在首页、会话与看桌面统一 `Ic.small`（16px）尺寸，会话详情上下文进度环调为 `10.5px / 1.35px` 与同行图标粗细一致。
+- 升级 18 枚 Reicon 24×24 圆润主族图标并柔化状态图形：将列表右箭头、关闭、刷新、相机、眼睛、指针、更新等 18 枚 18px 锋锐旧款替换为 Reicon 圆润主族，并将 `StatusHex` 与 `HexSpinner` 统一为圆角六边形。
+- 终端默认快捷键栏新增内置 `⌥M`（Alt + M，排在 `⇧Tab` 后），方便一键触发追问。
+
+### English
+
+- Unified the Files and History search UI with a shared sticky 38px single-line search bar (live clear button, loading spinner, horizontal scroll for large text, and keyboard-safe empty/error states), replacing the Files search sheet with in-place result cards, long-press save, and retry.
+- Harmonized the Wi-Fi signal icon and session context ring: simplified signal icons to 3 tiers (2 arcs + dot, 1.5px stroke) at a consistent `Ic.small` (16px) size across Home, Session, and Remote Desktop, and adjusted the context ring to `10.5px / 1.35px` to match adjacent status glyphs.
+- Upgraded 18 sharp 18px icons (chevrons, close, refresh, camera, eye, pointer, update, etc.) to Reicon's native 24×24 rounded family and softened `StatusHex` and `HexSpinner` with rounded hexagon corners.
+- Added built-in `⌥M` (Alt + M) to the default terminal key bar right after `⇧Tab` to trigger follow-ups quickly.
+
 ## 0.1.43
 
 - 重构「主机详情」页：新增连接线路与延迟行，移除顶栏手动刷新键改用下拉刷新与 10 秒静默刷新，完整版 macOS 隐藏无头自启项，资源视图拆分为总内存概览与按工作区分组的可展开终端卡片（支持显示会话标题、打开与关闭会话，并优化右边缘对齐与大字体适配）。
