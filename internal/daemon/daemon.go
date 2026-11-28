@@ -33,7 +33,7 @@ import (
 	"posse/internal/writecoord"
 )
 
-const Version = "0.1.55"
+const Version = "0.1.56"
 
 type Config struct {
 	Home       string

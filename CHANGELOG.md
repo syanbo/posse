@@ -3,6 +3,14 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.56
+
+- 修复常驻进程 `daemon.memory` 内存明细接口在终端未手动命名时返回原始终端 ID 的问题：改为复用 Agent 会话标题与终端标题解析逻辑，使手机端「主机详情」与远端主机内存视图可直接展示可读的会话名称。
+
+### English
+
+- Fixed the daemon `daemon.memory` RPC returning raw terminal IDs when a terminal has no manual name: it now resolves readable agent session and terminal titles so mobile Host Details and remote memory views display meaningful session names.
+
 ## 0.1.55
 
 - 新增 macOS / Linux 无头服务端（`headless`）与远端 SSH 主机可视化管理：支持四平台无头包 R2 签名发布、SSH 自动推送安装与重连自动无损热升级；重构左下角远端主机磁贴与管理弹窗（自定义图标、状态点、主动断开记忆与离线重连卡片、远端目录搜索与新建文件夹、兼容无 Git / 无 Agent 环境）。
