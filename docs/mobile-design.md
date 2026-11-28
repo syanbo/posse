@@ -39,7 +39,7 @@
 
 ## 图标
 
-界面通用 UI 图标一律使用 Reicon 描边图标库（`lib/ui/reicon.dart`、`ReiconView` / `Reicons`，来源 https://reicon.dev/docs），业务代码禁止直接混用 Material `Icons.*`（`mobile/test/design_rules_test.dart` 检查）。图标统一归一化为 **24×24 透明外框、18px 光学基准网格、1.5px 线条粗细**（`+`、`×`、箭头等简单符号沿用 Reicon 原画光学比例居中，不强行撑满 18px），按下列档位容器尺寸等比缩放。Agent 品牌色块、状态图形、按扩展名区分的彩色文件类型图标（`file_icons_data.dart`），以及 Flutter 框架控件自带的平台默认图标（如 `AppBar` 自动返回键、`DropdownButtonFormField` 下拉箭头）保持独立。
+界面通用 UI 图标一律使用 Reicon 描边图标库（`lib/ui/reicon.dart`、`ReiconView` / `Reicons`，来源 https://reicon.dev/docs），业务代码禁止直接混用 Material `Icons.*`（`mobile/test/design_rules_test.dart` 检查）。图标统一归一化为 **24×24 透明外框、18px 光学基准网格、1.5px 线条粗细**，优先选用 Reicon 24×24 圆润主族；`theme.dart` 通过 `ActionIconThemeData` 全局将 `AppBar` 自动返回键（按文本方向自动取 `Reicons.chevronLeft` / `Reicons.chevronRight`）与关闭键统一到 `Reicons`，按下列档位容器尺寸等比缩放。三格 Wi-Fi 信号状态图形（`Reicons.signal*`）按状态行小字号场景采用 **2px SVG 线宽**（在 `Ic.small` 下实绘 `1.33pt`，与同行 `ContextMeter` 进度环 `1.35pt` 保持一致）。Agent 品牌色块、状态图形、按扩展名区分的彩色文件类型图标（`file_icons_data.dart`），以及其余平台下拉箭头（如 `DropdownButtonFormField`）保持独立。
 
 | 名字 | 值 | 用途 |
 |---|---|---|

@@ -30,7 +30,7 @@ typedef ContextSender = Future<SendOutcome> Function(
   List<int> raw,
 );
 
-// 与同行的 StatusHex（12px）、三格 Wi-Fi 信号（Ic.small，视觉本体 ~11.5×9px）和 12px 数字字干协调。
+// 与同行的 StatusHex（12px）、三格 Wi-Fi 信号（Ic.small，视觉本体 ~12.45×9.53px、实绘线宽 1.33pt）和 12px 数字字干协调。
 const _contextRingDiameter = 10.5;
 const _contextRingStroke = 1.35;
 

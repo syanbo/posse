@@ -105,6 +105,15 @@ void main() {
       expect(icon.svg, isNot(contains('clip-path')));
       expect(icon.svg, isNot(contains('translate(3')));
     }
+    for (final signal in [
+      Reicons.signalFull,
+      Reicons.signalMedium,
+      Reicons.signalWeak,
+      Reicons.signalNone,
+    ]) {
+      // 状态行三格信号用 2px SVG 线宽对齐 ContextMeter 1.35pt 圆环
+      expect(signal.svg, contains('stroke-width="2"'));
+    }
     await tester.pumpWidget(
       MaterialApp(
         theme: posseTheme(Brightness.dark),
@@ -119,5 +128,91 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.byType(SvgPicture), findsNWidgets(upgraded.length));
+  });
+
+  testWidgets('posseTheme replaces AppBar back and close icons with Reicons', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: posseTheme(Brightness.dark),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: Column(
+              children: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => Scaffold(appBar: AppBar()),
+                    ),
+                  ),
+                  child: const Text('push'),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      fullscreenDialog: true,
+                      builder: (_) => Scaffold(appBar: AppBar()),
+                    ),
+                  ),
+                  child: const Text('modal'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('push'));
+    await tester.pumpAndSettle();
+    expect(
+      find.byWidgetPredicate(
+        (w) => w is ReiconView && w.icon == Reicons.chevronLeft,
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('modal'));
+    await tester.pumpAndSettle();
+    expect(
+      find.byWidgetPredicate(
+        (w) => w is ReiconView && w.icon == Reicons.close,
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.byType(CloseButton));
+    await tester.pumpAndSettle();
+
+    // RTL 环境下自动返回键切换为向右箭头
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: posseTheme(Brightness.dark),
+        builder: (_, child) =>
+            Directionality(textDirection: TextDirection.rtl, child: child!),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => Scaffold(appBar: AppBar()),
+                ),
+              ),
+              child: const Text('push-rtl'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('push-rtl'));
+    await tester.pumpAndSettle();
+    expect(
+      find.byWidgetPredicate(
+        (w) => w is ReiconView && w.icon == Reicons.chevronRight,
+      ),
+      findsOneWidget,
+    );
   });
 }

@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'reicon.dart';
+
 // 设计约定和桌面端 internal/app/style.go 一致：暖灰底色分顶栏、画布、卡片几层，靠明度差和 8% 透明细线分层；
 // 单闭合边框（卡片里的按钮和输入不再加框，用填充底）；陶土色给主按钮、焦点、链接、图标，选中项是它的淡底加陶土字；
 // 只有"待处理"用琥珀色加文字；状态用蜂巢格形状区分（实心工作中、空心带点待处理、空心完成）；
@@ -306,6 +308,16 @@ ThemeData posseTheme(Brightness brightness) {
         fontWeight: Fw.bold,
         color: c.text,
       ),
+    ),
+    actionIconTheme: ActionIconThemeData(
+      backButtonIconBuilder: (context) => ReiconView(
+        Directionality.of(context) == TextDirection.rtl
+            ? Reicons.chevronRight
+            : Reicons.chevronLeft,
+        size: Ic.button,
+      ),
+      closeButtonIconBuilder: (_) =>
+          const ReiconView(Reicons.close, size: Ic.button),
     ),
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
