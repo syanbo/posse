@@ -78,6 +78,7 @@ void main() {
     const upgraded = [
       Reicons.archive,
       Reicons.atSign,
+      Reicons.bolt,
       Reicons.camera,
       Reicons.chevronDown,
       Reicons.chevronExpandY,

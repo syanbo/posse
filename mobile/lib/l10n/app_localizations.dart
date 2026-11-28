@@ -5941,6 +5941,108 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Reject'**
   String get remotePairReject;
+
+  /// New Session: label for the agent model picker row.
+  ///
+  /// In en, this message translates to:
+  /// **'Model'**
+  String get sessionModel;
+
+  /// New Session: default model or effort chip label.
+  ///
+  /// In en, this message translates to:
+  /// **'Default'**
+  String get sessionModelDefault;
+
+  /// New Session: default model row label showing the agent's current default model.
+  ///
+  /// In en, this message translates to:
+  /// **'Default ({model})'**
+  String sessionModelDefaultWith(String model);
+
+  /// New Session: title of the nested model picker bottom sheet.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose {agent} Model'**
+  String sessionPickModel(String agent);
+
+  /// New Session: search field placeholder in the model picker bottom sheet.
+  ///
+  /// In en, this message translates to:
+  /// **'Search models or enter ID…'**
+  String get sessionSearchModels;
+
+  /// New Session: option to use a typed model ID not in the discovered list.
+  ///
+  /// In en, this message translates to:
+  /// **'Use custom model “{model}”'**
+  String sessionUseCustomModel(String model);
+
+  /// New Session: inline error message when fetching agent models fails.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t load models'**
+  String get sessionLoadModelsError;
+
+  /// New Session: section label above reasoning effort chips.
+  ///
+  /// In en, this message translates to:
+  /// **'Effort'**
+  String get sessionEffort;
+
+  /// New Session: toggle chip label for fast mode.
+  ///
+  /// In en, this message translates to:
+  /// **'Fast'**
+  String get sessionFast;
+
+  /// Effort chip label for none.
+  ///
+  /// In en, this message translates to:
+  /// **'None'**
+  String get sessionEffortNone;
+
+  /// Effort chip label for minimal.
+  ///
+  /// In en, this message translates to:
+  /// **'Min'**
+  String get sessionEffortMinimal;
+
+  /// Effort chip label for low.
+  ///
+  /// In en, this message translates to:
+  /// **'Low'**
+  String get sessionEffortLow;
+
+  /// Effort chip label for medium.
+  ///
+  /// In en, this message translates to:
+  /// **'Med'**
+  String get sessionEffortMedium;
+
+  /// Effort chip label for high.
+  ///
+  /// In en, this message translates to:
+  /// **'High'**
+  String get sessionEffortHigh;
+
+  /// Effort chip label for extra high.
+  ///
+  /// In en, this message translates to:
+  /// **'XHigh'**
+  String get sessionEffortXHigh;
+
+  /// Effort chip label for max.
+  ///
+  /// In en, this message translates to:
+  /// **'Max'**
+  String get sessionEffortMax;
+
+  /// Effort chip label for ultra.
+  ///
+  /// In en, this message translates to:
+  /// **'Ultra'**
+  String get sessionEffortUltra;
 }
 
 class _AppLocalizationsDelegate

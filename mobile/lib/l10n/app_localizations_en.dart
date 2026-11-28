@@ -3529,4 +3529,61 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get remotePairReject => 'Reject';
+
+  @override
+  String get sessionModel => 'Model';
+
+  @override
+  String get sessionModelDefault => 'Default';
+
+  @override
+  String sessionModelDefaultWith(String model) {
+    return 'Default ($model)';
+  }
+
+  @override
+  String sessionPickModel(String agent) {
+    return 'Choose $agent Model';
+  }
+
+  @override
+  String get sessionSearchModels => 'Search models or enter ID…';
+
+  @override
+  String sessionUseCustomModel(String model) {
+    return 'Use custom model “$model”';
+  }
+
+  @override
+  String get sessionLoadModelsError => 'Couldn’t load models';
+
+  @override
+  String get sessionEffort => 'Effort';
+
+  @override
+  String get sessionFast => 'Fast';
+
+  @override
+  String get sessionEffortNone => 'None';
+
+  @override
+  String get sessionEffortMinimal => 'Min';
+
+  @override
+  String get sessionEffortLow => 'Low';
+
+  @override
+  String get sessionEffortMedium => 'Med';
+
+  @override
+  String get sessionEffortHigh => 'High';
+
+  @override
+  String get sessionEffortXHigh => 'XHigh';
+
+  @override
+  String get sessionEffortMax => 'Max';
+
+  @override
+  String get sessionEffortUltra => 'Ultra';
 }

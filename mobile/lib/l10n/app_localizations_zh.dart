@@ -3334,4 +3334,61 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get remotePairReject => '拒绝';
+
+  @override
+  String get sessionModel => '模型';
+
+  @override
+  String get sessionModelDefault => '默认';
+
+  @override
+  String sessionModelDefaultWith(String model) {
+    return '默认（$model）';
+  }
+
+  @override
+  String sessionPickModel(String agent) {
+    return '选择 $agent 模型';
+  }
+
+  @override
+  String get sessionSearchModels => '搜索模型或输入 ID…';
+
+  @override
+  String sessionUseCustomModel(String model) {
+    return '使用自定义模型「$model」';
+  }
+
+  @override
+  String get sessionLoadModelsError => '模型列表加载失败';
+
+  @override
+  String get sessionEffort => '思考深度';
+
+  @override
+  String get sessionFast => '快速';
+
+  @override
+  String get sessionEffortNone => '无';
+
+  @override
+  String get sessionEffortMinimal => '极简';
+
+  @override
+  String get sessionEffortLow => 'Low';
+
+  @override
+  String get sessionEffortMedium => 'Med';
+
+  @override
+  String get sessionEffortHigh => 'High';
+
+  @override
+  String get sessionEffortXHigh => 'XHigh';
+
+  @override
+  String get sessionEffortMax => 'Max';
+
+  @override
+  String get sessionEffortUltra => 'Ultra';
 }

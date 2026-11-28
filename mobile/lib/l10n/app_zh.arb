@@ -973,5 +973,22 @@
   "remotePairErrorConnectionLost": "配对期间与主 Mac 断开连接。",
   "remotePairErrorKeyMismatch": "远程主机返回的身份公钥与已保存记录不一致，已中止刷新以保护现有配置。",
   "remotePairErrorTargetMissing": "已保存的电脑已被移除，已中止刷新。",
-  "remotePairReject": "拒绝"
+  "remotePairReject": "拒绝",
+  "sessionModel": "模型",
+  "sessionModelDefault": "默认",
+  "sessionModelDefaultWith": "默认（{model}）",
+  "sessionPickModel": "选择 {agent} 模型",
+  "sessionSearchModels": "搜索模型或输入 ID…",
+  "sessionUseCustomModel": "使用自定义模型「{model}」",
+  "sessionLoadModelsError": "模型列表加载失败",
+  "sessionEffort": "思考深度",
+  "sessionFast": "快速",
+  "sessionEffortNone": "无",
+  "sessionEffortMinimal": "极简",
+  "sessionEffortLow": "Low",
+  "sessionEffortMedium": "Med",
+  "sessionEffortHigh": "High",
+  "sessionEffortXHigh": "XHigh",
+  "sessionEffortMax": "Max",
+  "sessionEffortUltra": "Ultra"
 }

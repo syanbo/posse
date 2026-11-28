@@ -4673,5 +4673,88 @@
   "remotePairReject": "Reject",
   "@remotePairReject": {
     "description": "Button to reject a single SSH host key or password prompt without closing the pairing sheet."
+  },
+  "sessionModel": "Model",
+  "@sessionModel": {
+    "description": "New Session: label for the agent model picker row."
+  },
+  "sessionModelDefault": "Default",
+  "@sessionModelDefault": {
+    "description": "New Session: default model or effort chip label."
+  },
+  "sessionModelDefaultWith": "Default ({model})",
+  "@sessionModelDefaultWith": {
+    "description": "New Session: default model row label showing the agent's current default model.",
+    "placeholders": {
+      "model": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionPickModel": "Choose {agent} Model",
+  "@sessionPickModel": {
+    "description": "New Session: title of the nested model picker bottom sheet.",
+    "placeholders": {
+      "agent": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionSearchModels": "Search models or enter ID…",
+  "@sessionSearchModels": {
+    "description": "New Session: search field placeholder in the model picker bottom sheet."
+  },
+  "sessionUseCustomModel": "Use custom model “{model}”",
+  "@sessionUseCustomModel": {
+    "description": "New Session: option to use a typed model ID not in the discovered list.",
+    "placeholders": {
+      "model": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionLoadModelsError": "Couldn’t load models",
+  "@sessionLoadModelsError": {
+    "description": "New Session: inline error message when fetching agent models fails."
+  },
+  "sessionEffort": "Effort",
+  "@sessionEffort": {
+    "description": "New Session: section label above reasoning effort chips."
+  },
+  "sessionFast": "Fast",
+  "@sessionFast": {
+    "description": "New Session: toggle chip label for fast mode."
+  },
+  "sessionEffortNone": "None",
+  "@sessionEffortNone": {
+    "description": "Effort chip label for none."
+  },
+  "sessionEffortMinimal": "Min",
+  "@sessionEffortMinimal": {
+    "description": "Effort chip label for minimal."
+  },
+  "sessionEffortLow": "Low",
+  "@sessionEffortLow": {
+    "description": "Effort chip label for low."
+  },
+  "sessionEffortMedium": "Med",
+  "@sessionEffortMedium": {
+    "description": "Effort chip label for medium."
+  },
+  "sessionEffortHigh": "High",
+  "@sessionEffortHigh": {
+    "description": "Effort chip label for high."
+  },
+  "sessionEffortXHigh": "XHigh",
+  "@sessionEffortXHigh": {
+    "description": "Effort chip label for extra high."
+  },
+  "sessionEffortMax": "Max",
+  "@sessionEffortMax": {
+    "description": "Effort chip label for max."
+  },
+  "sessionEffortUltra": "Ultra",
+  "@sessionEffortUltra": {
+    "description": "Effort chip label for ultra."
   }
 }

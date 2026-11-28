@@ -19,6 +19,7 @@ import 'push/push.dart';
 import 'settings/custom_keys.dart';
 import 'settings/phone_model.dart';
 import 'terminal/frames.dart';
+import 'workspace/agent_models.dart';
 import 'workspace/models.dart';
 
 /// App 切到了后台（hidden、paused；只到 inactive 的控制中心不算）。定时轮询这时不发请求：
@@ -238,11 +239,13 @@ class AppSettings {
     Map<String, int>? deskDisplays,
     Map<String, int>? deskFps,
     Map<String, int>? deskResolution,
+    Map<String, AgentLaunchPref>? agentLaunchPrefs,
     List<BarKey>? barKeys,
   }) : barKeys = barKeys ?? defaultBarKeys(),
        deskDisplays = deskDisplays ?? {},
        deskFps = deskFps ?? {},
-       deskResolution = deskResolution ?? {};
+       deskResolution = deskResolution ?? {},
+       agentLaunchPrefs = agentLaunchPrefs ?? {};
 
   /// dark、light 或 system。默认深色。
   String theme;
@@ -307,6 +310,9 @@ class AppSettings {
 
   /// 按电脑公钥保存的清晰度，缺省为自动，与帧率独立。
   Map<String, int> deskResolution;
+
+  /// 按 agent 保存上次启动选中的模型、思考深度与快速模式偏好。
+  Map<String, AgentLaunchPref> agentLaunchPrefs;
 
   /// 这台手机的安装 ID，第一次启动时生成。电脑靠它把同一台手机扫过的几个码认成一台。
   String phoneId;
@@ -381,6 +387,11 @@ class AppSettings {
     'deskDisplays': deskDisplays,
     'deskFps': deskFps,
     'deskResolution': deskResolution,
+    if (agentLaunchPrefs.isNotEmpty)
+      'agentLaunchPrefs': {
+        for (final MapEntry(:key, :value) in agentLaunchPrefs.entries)
+          if (!value.isEmpty) key: value.toJson(),
+      },
     'phoneId': phoneId,
     'pushEnabled': pushEnabled,
     'badgeEnabled': badgeEnabled,
@@ -518,6 +529,19 @@ class AppSettings {
                 deskResolutionChoices.contains(value))
               key: value,
         };
+      }
+      final launchPrefs = map['agentLaunchPrefs'];
+      if (launchPrefs is Map) {
+        final parsed = <String, AgentLaunchPref>{};
+        for (final MapEntry(:key, :value) in launchPrefs.entries) {
+          if (key is! String || value is! Map) continue;
+          final k = normalizeAgentName(key);
+          final pref = AgentLaunchPref.fromJson(
+            Map<String, Object?>.from(value),
+          );
+          if (k.isNotEmpty && !pref.isEmpty) parsed[k] = pref;
+        }
+        out.agentLaunchPrefs = parsed;
       }
       final phoneId = map['phoneId'];
       if (phoneId is String) out.phoneId = phoneId;
@@ -657,6 +681,10 @@ class HostStatusInfo {
   bool get remoteSupported =>
       (capabilities?.contains('remote') ?? false) ||
       (serverCapabilities?.contains('posse.remote.v1') ?? false);
+
+  bool get modelsSupported =>
+      (capabilities?.contains('models') ?? false) ||
+      (serverCapabilities?.contains('posse.models.v1') ?? false);
 
   bool get isServer => platform == 'linux' || edition == 'headless';
 }
@@ -1933,6 +1961,7 @@ class PosseAppModel extends ChangeNotifier {
     tabs = const {};
     runOrder = null;
     hostStatus = null;
+    _resetModelCatalogs(null);
     remoteHosts = const [];
     remoteHostsLoading = false;
     remoteHostsError = null;
@@ -1989,6 +2018,193 @@ class PosseAppModel extends ChangeNotifier {
     computer.projectOrder = List.of(names);
     unawaited(store.write(saved.encode()));
     notifyListeners();
+  }
+
+  /// 模型目录与不支持降级标记严格绑定到当前 [PhoneRpc] 实例，重连或切电脑自动失效。
+  PhoneRpc? _modelsRpc;
+  Map<String, AgentModelList> _modelCatalogs = {};
+  Map<String, bool> _modelLoading = {};
+  Map<String, int> _modelReqSeq = {};
+  bool _modelsUnsupported = false;
+
+  void _resetModelCatalogs(PhoneRpc? targetRpc) {
+    _modelsRpc = targetRpc;
+    _modelCatalogs = {};
+    _modelLoading = {};
+    _modelReqSeq = {};
+    _modelsUnsupported = false;
+  }
+
+  void _syncModelsRpc() {
+    final current = rpc;
+    if (!identical(_modelsRpc, current)) {
+      _resetModelCatalogs(current);
+    }
+  }
+
+  /// 当前连接的服务端是否支持 `agent.models` 与按模型/思考深度/快速模式启动。
+  /// 未拿到 `status.get` 能力确认前保守返回 false，避免对尚未确认能力的旧电脑误发新字段。
+  bool get supportsModels {
+    _syncModelsRpc();
+    if (_disposed || rpc == null || _modelsUnsupported) return false;
+    final info = hostStatus;
+    if (info == null) return false;
+    return info.modelsSupported;
+  }
+
+  AgentModelList? modelCatalog(String agent) {
+    _syncModelsRpc();
+    final name = normalizeAgentName(agent);
+    return _modelCatalogs[name];
+  }
+
+  bool isLoadingModels(String agent) {
+    _syncModelsRpc();
+    final name = normalizeAgentName(agent);
+    return _modelLoading[name] == true;
+  }
+
+  /// 向当前连接的电脑拉取指定 agent 的模型列表，与当前 [PhoneRpc] 实例绑定避免串台。
+  Future<void> ensureAgentModels(String agent, {bool refresh = false}) async {
+    _syncModelsRpc();
+    final name = normalizeAgentName(agent);
+    final current = rpc;
+    if (_disposed ||
+        !canConfigureAgentModel(name) ||
+        current == null ||
+        !supportsModels) {
+      return;
+    }
+    if (_modelLoading[name] == true) return;
+    if (!refresh && _modelCatalogs.containsKey(name)) return;
+    final seq = (_modelReqSeq[name] ?? 0) + 1;
+    _modelReqSeq[name] = seq;
+    _modelLoading[name] = true;
+    // 异步微任务通知加载态，避免由 initState 同步触发上层监听器在 build 期间调用 setState。
+    scheduleMicrotask(() {
+      if (_disposed ||
+          !identical(current, rpc) ||
+          !identical(_modelsRpc, current) ||
+          _modelReqSeq[name] != seq) {
+        return;
+      }
+      notifyListeners();
+    });
+    try {
+      final res = await current.call('agent.models', {
+        'agent': name,
+        'refresh': refresh,
+      });
+      if (_disposed ||
+          !identical(current, rpc) ||
+          !identical(_modelsRpc, current) ||
+          _modelReqSeq[name] != seq) {
+        return;
+      }
+      _modelLoading[name] = false;
+      _modelCatalogs[name] = AgentModelList.fromJson(res);
+      notifyListeners();
+    } on RpcException catch (error) {
+      if (_disposed ||
+          !identical(current, rpc) ||
+          !identical(_modelsRpc, current) ||
+          _modelReqSeq[name] != seq) {
+        return;
+      }
+      _modelLoading[name] = false;
+      if (error.missingMethod) {
+        _modelsUnsupported = true;
+      } else if (!_modelCatalogs.containsKey(name) || refresh) {
+        _modelCatalogs[name] = AgentModelList(
+          agent: name,
+          error: error.message,
+        );
+      }
+      notifyListeners();
+    } catch (error) {
+      if (_disposed ||
+          !identical(current, rpc) ||
+          !identical(_modelsRpc, current) ||
+          _modelReqSeq[name] != seq) {
+        return;
+      }
+      _modelLoading[name] = false;
+      if (!_modelCatalogs.containsKey(name) || refresh) {
+        _modelCatalogs[name] = AgentModelList(
+          agent: name,
+          error: error.toString(),
+        );
+      }
+      notifyListeners();
+    }
+  }
+
+  /// 记录本次进程内各 agent 偏好最后是在哪条 [PhoneRpc] 上保存的，
+  /// 用于在未设置 activeId 的场景或切机后目录尚未返回时，区分「同机冷启动」与「跨机旧变体」。
+  final Map<String, PhoneRpc> _prefSavedRpc = {};
+
+  AgentLaunchPref agentLaunchPref(String agent) {
+    final name = normalizeAgentName(agent);
+    return settings.agentLaunchPrefs[name] ?? const AgentLaunchPref();
+  }
+
+  /// 提取物理主机身份标识（优先主机公钥，兼容带 `@endpoint` 的 `computerId` 写法），
+  /// 避免同一台 Mac 的局域网与远程配对地址被误判为两台不同电脑。
+  static String _normalizeHostIdentity(String raw) {
+    final s = raw.trim();
+    if (s.isEmpty) return '';
+    final at = s.indexOf('@');
+    return at > 0 ? s.substring(0, at) : s;
+  }
+
+  String get _currentHostIdentity {
+    final pub = offer?.publicKeyB64.trim() ?? '';
+    if (pub.isNotEmpty) return pub;
+    return _normalizeHostIdentity(activeId ?? '');
+  }
+
+  /// 报告已记住的偏好是否来自与当前连接不同的另一台电脑。
+  bool isLaunchPrefFromDifferentHost(String agent) {
+    final name = normalizeAgentName(agent);
+    final pref = agentLaunchPref(name);
+    final savedHost = _normalizeHostIdentity(pref.hostId);
+    final curHost = _currentHostIdentity;
+    if (savedHost.isNotEmpty && curHost.isNotEmpty) {
+      return savedHost != curHost;
+    }
+    final savedRpc = _prefSavedRpc[name];
+    final curRpc = rpc;
+    if (savedRpc != null && curRpc != null && !identical(savedRpc, curRpc)) {
+      return true;
+    }
+    return false;
+  }
+
+  void setAgentLaunchPref(String agent, AgentLaunchPref pref) {
+    final name = normalizeAgentName(agent);
+    if (!canConfigureAgentModel(name)) return;
+    final curHost = _currentHostIdentity;
+    final curRpc = rpc;
+    // 在当前主机编辑保存偏好时，始终以当前主机身份覆盖旧 hostId，避免 B 机修改仍沿用 A 机来源标记。
+    final stamped = pref.isEmpty
+        ? pref
+        : pref.copyWith(
+            hostId: curHost.isNotEmpty
+                ? curHost
+                : _normalizeHostIdentity(pref.hostId),
+          );
+    if (stamped.isEmpty) {
+      _prefSavedRpc.remove(name);
+    } else if (curRpc != null) {
+      _prefSavedRpc[name] = curRpc;
+    }
+    updateSettings((s) {
+      if (stamped.isEmpty) {
+        s.agentLaunchPrefs.remove(name);
+      } else {
+        s.agentLaunchPrefs[name] = stamped;
+      }
+    });
   }
 
   /// 向电脑要一次能用的 agent：每条新连接一次，打开新建会话面板时再一次（电脑上刚改了开关）。
@@ -2253,6 +2469,7 @@ class PosseAppModel extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _resetModelCatalogs(null);
     _connectGen++;
     _poll?.cancel();
     for (final t in _iconRetry.values) {
