@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.1.43
+
+- 重构「主机详情」页：新增连接线路与延迟行，移除顶栏手动刷新键改用下拉刷新与 10 秒静默刷新，完整版 macOS 隐藏无头自启项，资源视图拆分为总内存概览与按工作区分组的可展开终端卡片（支持显示会话标题、打开与关闭会话，并优化右边缘对齐与大字体适配）。
+- 改版延迟信号与看桌面状态胶囊：信号图标更换为 3 弧扇形 Wi-Fi 样式并统一显示 `Nms`（直连省略线路后缀，非直连追加线路名），覆盖首页顶栏、会话详情与看桌面状态胶囊；看桌面状态胶囊改为单行展示延迟与实时 FPS / 静止状态，会话详情上下文进度环粗细对齐相邻图标。
+- 优化多处界面与图标细节：终端页移除顶栏、草稿栏与快捷键栏多余细分隔线并精简 Antigravity 更多菜单；文件树文件夹图标统一桌面端轮廓；首页历史入口与历史空态改用时钟图标；套餐用量顶部刷新按钮与积分明细行样式统一；校准横竖屏、相机、预览、信息、断链与显示器等多处 Reicon 图标居中与线宽。
+
+### English
+
+- Redesigned the Host Details screen: added a Connection (route and latency) row, replaced the top refresh button with pull-to-refresh and 10s silent auto-refresh, hid headless autostart controls on full macOS editions, and split Resources into a total-memory summary plus per-workspace expandable terminal cards with readable session titles, Open/Close actions, flush right-edge alignment, and large-text layout safety.
+- Updated latency indicators and the Remote Desktop status pill: switched signal icons to a 3-arc Wi-Fi wave style showing `Nms` (omitting "Direct" and appending route labels only when relayed or over Tailscale) across the Home top bar, session header, and Remote Desktop pill; streamlined the Remote Desktop status pill into a single row with latency plus live FPS / Still status, and aligned the session context ring stroke with adjacent icons.
+- Refined UI and icon consistency: removed extra hairline dividers on the Terminal header, draft bar, and key bar and streamlined Antigravity's More sheet; unified file-tree folder outlines with the desktop app; switched Home history and empty-state icons to the clock icon; aligned the Plan Usage refresh button and inline credits action; and recentered/normalized Reicon strokes across portrait/landscape, camera, eye, info, link-off, and display icons.
+
 ## 0.1.42
 
 - 重构全量通用 UI 图标为 Reicon 描边图标库（24×24 透明外框、18px 光学基准网格、1.5px 统一线宽），并全局启用内置 Geist / GeistMono 字体（中文回退系统苹方，保留 Agent 品牌色块、状态图形与彩色文件类型图标）。
