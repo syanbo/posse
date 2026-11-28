@@ -5779,6 +5779,168 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Draft / Voice, unsent draft'**
   String get terminalKeyVoiceHasDraft;
+
+  /// Computer switcher section header listing unpaired SSH remote hosts configured on the connected host Mac.
+  ///
+  /// In en, this message translates to:
+  /// **'SSH Remote Hosts on {host}'**
+  String remoteHostsSectionTitle(String host);
+
+  /// Placeholder row shown while fetching the host Mac's SSH remote host list.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading remote hosts…'**
+  String get remoteHostsLoading;
+
+  /// Long-press action on a saved remote computer to re-fetch fresh pairing and QUIC credentials via the connected host Mac.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh connection via {host}'**
+  String remoteRefreshViaHost(String host);
+
+  /// Title of the bottom sheet that pairs and connects to a remote SSH host via the host Mac.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect Remote Host'**
+  String get remotePairTitle;
+
+  /// Title of the bottom sheet when refreshing credentials for an already-saved remote SSH host.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh Remote Connection'**
+  String get remotePairRefreshTitle;
+
+  /// Progress label while the host Mac is opening and authenticating the SSH connection.
+  ///
+  /// In en, this message translates to:
+  /// **'Authenticating via SSH on host Mac…'**
+  String get remotePairStageAuth;
+
+  /// Progress label while probing whether Posse is installed and running on the remote host.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking remote Posse service…'**
+  String get remotePairStageProbe;
+
+  /// Progress label while starting the Posse daemon on the remote host.
+  ///
+  /// In en, this message translates to:
+  /// **'Starting remote Posse daemon…'**
+  String get remotePairStageStart;
+
+  /// Progress label while forwarding the remote Unix socket and handshaking with the remote daemon.
+  ///
+  /// In en, this message translates to:
+  /// **'Handshaking with remote Posse…'**
+  String get remotePairStageHandshake;
+
+  /// Progress label while the remote host issues a dedicated pairing ticket and QUIC/relay route.
+  ///
+  /// In en, this message translates to:
+  /// **'Issuing direct connection credentials…'**
+  String get remotePairStagePairing;
+
+  /// Progress label while the phone establishes a direct connection to the remote host.
+  ///
+  /// In en, this message translates to:
+  /// **'Connecting directly to remote host…'**
+  String get remotePairStageConnecting;
+
+  /// Progress label while re-attaching to the active pairing job after the phone switches transport.
+  ///
+  /// In en, this message translates to:
+  /// **'Reconnecting to host Mac…'**
+  String get remotePairStageReattaching;
+
+  /// Header for a password or key passphrase prompt forwarded from the host Mac's SSH client.
+  ///
+  /// In en, this message translates to:
+  /// **'SSH Authentication Required'**
+  String get remotePairPromptSecretTitle;
+
+  /// Placeholder text inside the obscured SSH password/passphrase field.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter password or passphrase'**
+  String get remotePairPromptSecretHint;
+
+  /// Header for a first-time SSH host fingerprint confirmation prompt.
+  ///
+  /// In en, this message translates to:
+  /// **'Verify SSH Host Key'**
+  String get remotePairPromptConfirmTitle;
+
+  /// Confirm button to trust a new SSH host key fingerprint.
+  ///
+  /// In en, this message translates to:
+  /// **'Trust & Continue'**
+  String get remotePairPromptConfirmTrust;
+
+  /// Header shown when SSH is waiting for hardware security key user presence on the host Mac.
+  ///
+  /// In en, this message translates to:
+  /// **'Security Key Confirmation'**
+  String get remotePairPromptNotifyTitle;
+
+  /// Instruction under the hardware security key notification prompt.
+  ///
+  /// In en, this message translates to:
+  /// **'Touch or confirm your security key on the host Mac to continue.'**
+  String get remotePairPromptNotifyHint;
+
+  /// Button to submit an SSH password or passphrase reply.
+  ///
+  /// In en, this message translates to:
+  /// **'Submit'**
+  String get remotePairSubmit;
+
+  /// Button to cancel an in-progress remote host pairing job.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel'**
+  String get remotePairCancel;
+
+  /// Button to retry remote host pairing or direct connection after a failure.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry'**
+  String get remotePairRetry;
+
+  /// Button to dismiss the remote pairing sheet.
+  ///
+  /// In en, this message translates to:
+  /// **'Close'**
+  String get remotePairClose;
+
+  /// Diagnostic hint shown when direct connection fails and the remote host has neither Tailscale nor relay ready.
+  ///
+  /// In en, this message translates to:
+  /// **'Direct connection failed. Neither Tailscale nor relay is ready on this remote host for off-LAN access.'**
+  String get remotePairNoOffLanHint;
+
+  /// Error shown when the phone loses connection to the host Mac and cannot re-attach to the pairing job.
+  ///
+  /// In en, this message translates to:
+  /// **'Lost connection to the host Mac during pairing.'**
+  String get remotePairErrorConnectionLost;
+
+  /// Error shown when refreshing a saved remote host receives a mismatched public key.
+  ///
+  /// In en, this message translates to:
+  /// **'The remote host returned a different identity key; refresh aborted to protect your saved host.'**
+  String get remotePairErrorKeyMismatch;
+
+  /// Error shown when refreshing a saved remote computer that was already removed.
+  ///
+  /// In en, this message translates to:
+  /// **'The saved computer was removed; refresh aborted.'**
+  String get remotePairErrorTargetMissing;
+
+  /// Button to reject a single SSH host key or password prompt without closing the pairing sheet.
+  ///
+  /// In en, this message translates to:
+  /// **'Reject'**
+  String get remotePairReject;
 }
 
 class _AppLocalizationsDelegate

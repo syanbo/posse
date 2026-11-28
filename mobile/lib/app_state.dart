@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 import 'package:posse_quic/posse_quic.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'host/remote_pair.dart';
 import 'l10n/l10n.dart';
 import 'protocol/e2ee.dart';
 import 'protocol/link.dart';
@@ -27,8 +28,22 @@ bool get appAway {
   return state == AppLifecycleState.hidden || state == AppLifecycleState.paused;
 }
 
+/// 原位刷新已保存远程机时，远端返回的身份公钥与原记录不一致，中止替换防止覆盖错机。
+class RemoteKeyMismatchException implements Exception {
+  const RemoteKeyMismatchException();
+}
+
+/// 原位刷新已保存远程机时，目标记录已被用户移除，中止刷新防止静默新建或误写。
+class RemoteTargetMissingException implements Exception {
+  const RemoteTargetMissingException();
+}
+
 /// 把连接、协议层的报错换成看得懂的话；认不出的原样给出，方便排查。
 String friendlyError(Object error, AppLocalizations l) {
+  if (error is RemoteKeyMismatchException) return l.remotePairErrorKeyMismatch;
+  if (error is RemoteTargetMissingException) {
+    return l.remotePairErrorTargetMissing;
+  }
   if (error is TimeoutException) return l.errorTimeout;
   if (error is FirstConnectFailed) return l.errorFirstConnect;
   if (error is HostTooOld) return l.errorDesktopTooOld;
@@ -70,7 +85,8 @@ String friendlyError(Object error, AppLocalizations l) {
   }
   if (text.contains('SocketException') ||
       text.contains('Connection refused') ||
-      text.contains('WebSocketChannelException')) {
+      text.contains('WebSocketChannelException') ||
+      text.contains('no reachable endpoint')) {
     return l.errorCantConnect;
   }
   if (error is TailscaleException) {
@@ -617,6 +633,7 @@ class HostStatusInfo {
     this.version = '',
     this.commit = '',
     this.capabilities,
+    this.serverCapabilities,
   });
 
   final String platform;
@@ -626,12 +643,17 @@ class HostStatusInfo {
   final String version;
   final String commit;
   final Set<String>? capabilities;
+  final Set<String>? serverCapabilities;
 
   bool get deskSupported {
     final caps = capabilities;
     if (caps != null) return caps.contains('desk');
     return platform != 'linux' && edition != 'headless';
   }
+
+  bool get remoteSupported =>
+      (capabilities?.contains('remote') ?? false) ||
+      (serverCapabilities?.contains('posse.remote.v1') ?? false);
 
   bool get isServer => platform == 'linux' || edition == 'headless';
 }
@@ -647,6 +669,8 @@ class SavedComputer {
     this.managed = false,
     this.version = '',
     this.deskAvailable,
+    this.sourceHostKey = '',
+    this.sourceRemoteId = '',
     List<String>? projectOrder,
     List<String>? collapsed,
     List<String>? collapsedWorkspaces,
@@ -674,7 +698,19 @@ class SavedComputer {
   /// 最近一次从 status.get 确认的是否支持看桌面；null 表示旧版电脑未宣告。
   bool? deskAvailable;
 
+  /// 通过某台主 Mac 一键接入时记录的来源主机公钥与远端机 ID，供长按原位刷新连接信息。
+  String sourceHostKey;
+  String sourceRemoteId;
+
   bool get isServer => platform == 'linux' || edition == 'headless';
+
+  String get publicKeyB64 {
+    try {
+      return PairingOffer.parse(code).publicKeyB64;
+    } catch (_) {
+      return id.split('@').first;
+    }
+  }
 
   /// 首页项目的顺序（项目名），在手机上拖动排好的。没列到的项目排在后面。
   List<String> projectOrder;
@@ -693,7 +729,9 @@ class SavedComputer {
     if (customName.isNotEmpty) return customName;
     if (name.isNotEmpty) return name;
     try {
-      return Uri.parse(PairingOffer.parse(code).endpoint).host;
+      final ep = PairingOffer.parse(code).endpoint;
+      if (isRelayPlaceholderEndpoint(ep)) return '';
+      return Uri.parse(ep).host;
     } catch (_) {
       return '';
     }
@@ -709,6 +747,8 @@ class SavedComputer {
     if (managed) 'managed': managed,
     if (version.isNotEmpty) 'version': version,
     if (deskAvailable != null) 'deskAvailable': deskAvailable,
+    if (sourceHostKey.isNotEmpty) 'sourceHostKey': sourceHostKey,
+    if (sourceRemoteId.isNotEmpty) 'sourceRemoteId': sourceRemoteId,
     'projectOrder': projectOrder,
     'collapsed': collapsed,
     'collapsedWorkspaces': collapsedWorkspaces,
@@ -734,6 +774,8 @@ class SavedComputer {
       deskAvailable: raw['deskAvailable'] is bool
           ? raw['deskAvailable'] as bool
           : null,
+      sourceHostKey: raw['sourceHostKey'] as String? ?? '',
+      sourceRemoteId: raw['sourceRemoteId'] as String? ?? '',
       projectOrder: order is List ? order.whereType<String>().toList() : null,
       collapsed: collapsed is List
           ? collapsed.whereType<String>().toList()
@@ -908,6 +950,9 @@ class PosseAppModel extends ChangeNotifier {
 
   /// 第一次配对时连不上，每隔 [firstConnectRetry] 重试，App 在前台累计 [firstConnectWindow] 为止，见 [_start]。
   Duration firstConnectWindow = const Duration(seconds: 30);
+
+  /// 通过主 Mac 首次接入含局域网私网地址的远程机时的有限重试窗口（兼容 iOS 首次本地网络权限弹窗）。
+  Duration remoteLanConnectWindow = const Duration(seconds: 15);
   Duration firstConnectRetry = const Duration(seconds: 1);
 
   /// 系统权限弹窗开着时 App 不在前台（inactive）。测试里替换。
@@ -984,11 +1029,110 @@ class PosseAppModel extends ChangeNotifier {
   /// 最近一次连接或刷新的报错（原样的异常），显示时经 [friendlyError] 按界面语言写。
   Object? error;
   HostStatusInfo? hostStatus;
+  List<RemoteHostSummary> remoteHosts = const [];
+  var remoteHostsLoading = false;
+  Object? remoteHostsError;
+  var _remoteHostsSeq = 0;
   Timer? _poll;
   var _connectGen = 0;
   var saved = SavedComputers();
 
   PhoneRpc? get rpc => link?.rpc;
+
+  /// 当前已连接主机的公钥，未连接时为 null。
+  String? get currentPublicKey => offer?.publicKeyB64;
+
+  /// 当前连接的主机是否支持暴露 SSH 远程机清单与托管配对作业。
+  bool get currentRemoteSupported =>
+      rpc != null && (hostStatus?.remoteSupported ?? false);
+
+  /// 本地已保存电脑的全部公钥集合（按公钥去重，兼容同机多地址条目）。
+  Set<String> get savedPublicKeys => {
+    for (final c in saved.computers)
+      if (c.publicKeyB64.isNotEmpty) c.publicKeyB64,
+  };
+
+  /// 当前主 Mac 上尚未在手机配对的 SSH 远程机。
+  List<RemoteHostSummary> get unpairedRemoteHosts {
+    final known = savedPublicKeys;
+    return [
+      for (final h in remoteHosts)
+        if (h.remotePublicKey.isEmpty || !known.contains(h.remotePublicKey)) h,
+    ];
+  }
+
+  /// 查找与已保存远程机关联的当前主 Mac SSH 主机条目，供长按原位「经主 Mac 刷新连接信息」。
+  RemoteHostSummary? linkedRemoteHostFor(SavedComputer computer) {
+    if (!currentRemoteSupported) return null;
+    final curKey = currentPublicKey;
+    if (curKey == null || curKey.isEmpty) return null;
+    final targetKey = computer.publicKeyB64;
+    if (targetKey == curKey) return null;
+    if (computer.sourceHostKey == curKey &&
+        computer.sourceRemoteId.isNotEmpty) {
+      for (final h in remoteHosts) {
+        if (h.id == computer.sourceRemoteId) return h;
+      }
+    }
+    if (targetKey.isNotEmpty) {
+      for (final h in remoteHosts) {
+        if (h.remotePublicKey == targetKey) return h;
+      }
+    }
+    return null;
+  }
+
+  /// 从当前支持 `posse.remote.v1` 的主 Mac 拉取只读 SSH 远程机清单（按请求代次防乱序覆盖）。
+  Future<void> refreshRemoteHosts() async {
+    final targetLink = link;
+    final targetRpc = targetLink?.rpc;
+    final gen = _connectGen;
+    if (targetLink == null || targetRpc == null || !currentRemoteSupported) {
+      return;
+    }
+    final seq = ++_remoteHostsSeq;
+    remoteHostsLoading = true;
+    remoteHostsError = null;
+    notifyListeners();
+    try {
+      final res = await targetRpc.call(
+        'posse.remote.list',
+        const {},
+        timeout: const Duration(seconds: 6),
+      );
+      if (seq != _remoteHostsSeq ||
+          gen != _connectGen ||
+          !identical(link, targetLink) ||
+          !identical(targetLink.rpc, targetRpc)) {
+        return;
+      }
+      final raw = res['hosts'];
+      final next = <RemoteHostSummary>[];
+      if (raw is List) {
+        for (final item in raw) {
+          final parsed = RemoteHostSummary.fromJson(item);
+          if (parsed != null) next.add(parsed);
+        }
+      }
+      remoteHosts = next;
+      remoteHostsError = null;
+    } catch (caught) {
+      if (seq != _remoteHostsSeq ||
+          gen != _connectGen ||
+          !identical(link, targetLink) ||
+          !identical(targetLink.rpc, targetRpc)) {
+        return;
+      }
+      remoteHostsError = caught;
+    } finally {
+      if (seq == _remoteHostsSeq &&
+          gen == _connectGen &&
+          identical(link, targetLink)) {
+        remoteHostsLoading = false;
+        notifyListeners();
+      }
+    }
+  }
 
   /// 当前连接或选中的电脑是否支持看桌面；旧版电脑未宣告能力时默认支持，不破坏向后兼容。
   bool get currentDeskSupported {
@@ -1022,15 +1166,20 @@ class PosseAppModel extends ChangeNotifier {
   /// 列表里显示的名字：同一台电脑存了几个地址（远程、局域网）时，没改过名的后面带上地址区分。
   String labelOf(SavedComputer? c, AppLocalizations l) {
     if (c == null) return '';
-    if (c.customName.isNotEmpty) return c.label;
+    final base = c.label.isNotEmpty ? c.label : l.homeAddressRelay;
+    if (c.customName.isNotEmpty) return base;
     final key = c.id.split('@').first;
     final twins = saved.computers.where((o) => o.id.split('@').first == key);
-    if (twins.length < 2) return c.label;
+    if (twins.length < 2) return base;
     try {
-      final uri = Uri.parse(PairingOffer.parse(c.code).endpoint);
-      return l.homeComputerWithHost(c.label, uri.host);
+      final ep = PairingOffer.parse(c.code).endpoint;
+      if (isRelayPlaceholderEndpoint(ep)) {
+        return l.homeComputerWithHost(base, l.homeAddressRelay);
+      }
+      final uri = Uri.parse(ep);
+      return l.homeComputerWithHost(base, uri.host);
     } catch (_) {
-      return c.label;
+      return base;
     }
   }
 
@@ -1099,16 +1248,48 @@ class PosseAppModel extends ChangeNotifier {
   }
 
   /// 连一台电脑：新配对码或已保存的电脑都走这里。连上之后才断开原来那台，连不上时原来的连接不受影响。
+  /// 支持通过 [initialQuicUrls] 在首连竞速直接投入预签发 QUIC/中转地址，
+  /// 以及通过 [existingComputerId] 原位刷新已有远程机并保留自定义名称、项目排序与折叠状态。
   /// 返回这次有没有连上；连不上的原因在 [error]。
-  Future<bool> connectCode(String raw) async {
+  Future<bool> connectCode(
+    String raw, {
+    List<String>? initialQuicUrls,
+    String? existingComputerId,
+    String? sourceHostKey,
+    String? sourceRemoteId,
+    String? preferredName,
+    String? preferredPlatform,
+    String? preferredEdition,
+    bool? preferredManaged,
+    String? preferredVersion,
+    bool isNewRemotePair = false,
+    CancelToken? cancelToken,
+  }) async {
     final gen = ++_connectGen;
     connecting = true;
     disconnected = false;
     error = null;
     notifyListeners();
     PosseLink? next;
+    void Function()? onCancelDirect;
     try {
+      if (cancelToken?.cancelled ?? false) {
+        throw const RaceCancelled();
+      }
       final parsed = PairingOffer.parse(raw);
+      final targetExisting = existingComputerId == null
+          ? null
+          : saved.computers
+                .where((c) => c.id == existingComputerId)
+                .firstOrNull;
+      if (existingComputerId != null && targetExisting == null) {
+        throw const RemoteTargetMissingException();
+      }
+      if (targetExisting != null &&
+          targetExisting.publicKeyB64.isNotEmpty &&
+          targetExisting.publicKeyB64 != parsed.publicKeyB64) {
+        throw const RemoteKeyMismatchException();
+      }
       final created = PosseLink(
         offer: parsed,
         connect: connect,
@@ -1122,11 +1303,21 @@ class PosseAppModel extends ChangeNotifier {
       );
       next = created;
       final id = computerId(parsed);
-      created.quicUrls = List.of(
-        saved.computers.where((c) => c.id == id).firstOrNull?.quic ?? const [],
-      );
+      final seededQuic = initialQuicUrls != null && initialQuicUrls.isNotEmpty
+          ? List.of(initialQuicUrls)
+          : List.of(
+              saved.computers.where((c) => c.id == id).firstOrNull?.quic ??
+                  targetExisting?.quic ??
+                  const <String>[],
+            );
+      created.quicUrls = seededQuic;
       created.punch = punch;
       created.onQuicUrls = (urls) {
+        if (gen != _connectGen ||
+            !identical(link, created) ||
+            offer?.deviceToken != parsed.deviceToken) {
+          return;
+        }
         final computer = saved.computers.where((c) => c.id == id).firstOrNull;
         if (computer == null || listEquals(computer.quic, urls)) return;
         computer.quic = List.of(urls);
@@ -1166,33 +1357,103 @@ class PosseAppModel extends ChangeNotifier {
         if (gen == _connectGen && identical(link, created)) notifyListeners();
       };
       _connectingLink = created;
+      if (cancelToken != null) {
+        onCancelDirect = () {
+          if (gen == _connectGen && identical(_connectingLink, created)) {
+            _connectGen++;
+            _connectingLink = null;
+            connecting = false;
+            error = null;
+            created.cancelPendingOpen();
+            notifyListeners();
+          }
+        };
+        cancelToken.onCancel(onCancelDirect);
+      }
+      final isFirstEver = saved.computers.isEmpty;
+      final retryWindow = isFirstEver
+          ? firstConnectWindow
+          : (isNewRemotePair &&
+                _hasPrivateLanAddress(parsed, created.quicUrls))
+          ? remoteLanConnectWindow
+          : null;
+      final budget = retryWindow == null ? null : _ForegroundBudget(retryWindow);
       var tsRetried = false;
       while (true) {
         _tsReadyDuringConnect = false;
         try {
-          // 首次配对即使被 TS 就绪打断重跑，仍须保留首次配对的本地网络权限重试窗口
-          await _start(created, gen, first: saved.computers.isEmpty);
+          // 首次配对或新接入含私网局域网地址的远程机，即使被 TS 就绪打断重跑也共享剩余前台预算
+          await _start(
+            created,
+            gen,
+            budget: budget,
+            firstEver: isFirstEver,
+            cancelToken: cancelToken,
+          );
           break;
         } catch (caught) {
           if (tsRetried ||
               !_tsReadyDuringConnect ||
               gen != _connectGen ||
               disconnected ||
+              (cancelToken?.cancelled ?? false) ||
               !tailscale.isRunning ||
               caught is HostTooOld ||
-              caught is E2eeException) {
+              caught is E2eeException ||
+              caught is RpcException) {
             rethrow;
           }
           tsRetried = true;
         }
       }
       if (identical(_connectingLink, created)) _connectingLink = null;
-      if (gen != _connectGen) {
+      if (gen != _connectGen ||
+          disconnected ||
+          (cancelToken?.cancelled ?? false)) {
         await created.close();
         return false;
       }
+      // 原位刷新提交前复查目标条目仍在，防止建连期间被删除后静默新建。
+      if (existingComputerId != null &&
+          !saved.computers.any((c) => c.id == existingComputerId)) {
+        await created.close();
+        throw const RemoteTargetMissingException();
+      }
       final previous = link;
       final switched = offer?.publicKeyB64 != parsed.publicKeyB64;
+      // 先完成旧连接收尾并复核代次与断开态，再提交新连接与持久化，防止 disconnect() 或新尝试被迟到建连改写。
+      await previous?.close();
+      if (gen != _connectGen ||
+          disconnected ||
+          (cancelToken?.cancelled ?? false)) {
+        await created.close();
+        return false;
+      }
+      if (existingComputerId != null &&
+          !saved.computers.any((c) => c.id == existingComputerId)) {
+        await created.close();
+        throw const RemoteTargetMissingException();
+      }
+      // 先落盘新记录与 QUIC 路由，确认写盘成功后再上报新 token 集（避免写盘失败但远端已作废旧 token）。
+      await _remember(
+        parsed,
+        raw.trim(),
+        quicUrls: created.quicUrls,
+        existingComputerId: existingComputerId,
+        sourceHostKey: sourceHostKey,
+        sourceRemoteId: sourceRemoteId,
+        preferredName: preferredName,
+        preferredPlatform: preferredPlatform,
+        preferredEdition: preferredEdition,
+        preferredManaged: preferredManaged,
+        preferredVersion: preferredVersion,
+      );
+      if (gen != _connectGen ||
+          disconnected ||
+          (cancelToken?.cancelled ?? false)) {
+        await created.close();
+        return false;
+      }
       link = next;
       offer = parsed;
       // 无论是否同公钥（同主机不同地址也算切换），一律清理旧实时能力，先回退目标已保存数据
@@ -1202,10 +1463,11 @@ class PosseAppModel extends ChangeNotifier {
         worktrees = const [];
         tabs = const {};
         runOrder = null;
+        remoteHosts = const [];
+        remoteHostsError = null;
+        _remoteHostsSeq++;
       }
-      await previous?.close();
-      _remember(parsed, raw.trim());
-      // 新扫的码顶掉了同一项里的旧码：再报一次，电脑那边马上作废旧码
+      // 新扫的码或原位刷新的码顶掉了同一项里的旧码：落盘确认后再报一次，电脑那边安全作废旧码与旧中转出口
       unawaited(
         created.rpc
             ?.declareCapabilities(phone: _phoneInfo(parsed))
@@ -1228,9 +1490,14 @@ class PosseAppModel extends ChangeNotifier {
       return true;
     } catch (caught) {
       if (!identical(link, next)) await next?.close();
-      if (gen == _connectGen) error = caught;
+      if (gen == _connectGen && !(cancelToken?.cancelled ?? false)) {
+        error = caught;
+      }
       return false;
     } finally {
+      if (onCancelDirect != null) {
+        cancelToken?.removeListener(onCancelDirect);
+      }
       if (identical(_connectingLink, next)) _connectingLink = null;
       if (gen == _connectGen) {
         connecting = false;
@@ -1251,34 +1518,108 @@ class PosseAppModel extends ChangeNotifier {
   }
 
   /// iOS 在 App 第一次连局域网地址时才弹「本地网络」权限，弹窗开着时连接直接失败。
-  /// 所以第一次配对连不上时接着重试，等用户点完允许自然连上。
-  /// 弹窗开着时 App 不在前台，这段时间不算进时限，用户看多久都行；点允许前后网络状态不变，
-  /// 等不到网络变化的通知。配对过的电脑权限早就点过了，只连一次。
-  Future<void> _start(PosseLink link, int gen, {required bool first}) async {
-    if (!first) {
+  /// 所以第一次配对或首次接入局域网远程机时保留有限重试窗口，等用户点完允许自然连上。
+  /// 弹窗开着时 App 不在前台，这段时间不算进时限，用户看多久都行；前景预算耗尽时立即中断在途拨号，
+  /// 防止单次长超时跨过预算上限。已配对电脑常规切换只连一次。
+  Future<void> _start(
+    PosseLink link,
+    int gen, {
+    _ForegroundBudget? budget,
+    required bool firstEver,
+    CancelToken? cancelToken,
+  }) async {
+    if (budget == null) {
       await link.start();
       return;
     }
-    var left = firstConnectWindow;
+    Object? lastFailure;
     while (true) {
-      final started = DateTime.now();
+      if (gen != _connectGen || (cancelToken?.cancelled ?? false)) {
+        throw const RaceCancelled();
+      }
+      if (budget.exhausted) {
+        if (firstEver) throw const FirstConnectFailed();
+        throw lastFailure ?? TimeoutException('connect');
+      }
+      var budgetExpired = false;
+      var lastTick = DateTime.now();
+      final watcher = Timer.periodic(const Duration(milliseconds: 25), (t) {
+        final now = DateTime.now();
+        final dt = now.difference(lastTick);
+        lastTick = now;
+        if (inForeground()) {
+          budget.consume(dt);
+          if (budget.exhausted) {
+            budgetExpired = true;
+            t.cancel();
+            link.cancelPendingOpen();
+          }
+        }
+      });
       try {
         await link.start();
+        watcher.cancel();
         return;
       } catch (error) {
-        // 电脑回了话（密钥不对、拒绝能力声明），等多久都一样
+        watcher.cancel();
+        final now = DateTime.now();
+        if (inForeground()) {
+          budget.consume(now.difference(lastTick));
+        }
+        if (budgetExpired || budget.exhausted) {
+          if (error is E2eeException ||
+              error is RpcException ||
+              error is HostTooOld) {
+            rethrow;
+          }
+          if (firstEver) throw const FirstConnectFailed();
+          throw lastFailure ?? TimeoutException('connect');
+        }
+        // 电脑回了话（密钥不对、拒绝能力声明、版本过旧），等多久都一样
         if (error is E2eeException ||
             error is RpcException ||
+            error is HostTooOld ||
             error is RaceCancelled) {
           rethrow;
         }
-        if (gen != _connectGen) rethrow;
+        if (gen != _connectGen || (cancelToken?.cancelled ?? false)) rethrow;
+        lastFailure = error;
       }
+      final sleepStarted = DateTime.now();
       await Future<void>.delayed(firstConnectRetry);
-      if (gen != _connectGen) throw const RaceCancelled();
-      if (inForeground()) left -= DateTime.now().difference(started);
-      if (left <= Duration.zero) throw const FirstConnectFailed();
+      if (gen != _connectGen || (cancelToken?.cancelled ?? false)) {
+        throw const RaceCancelled();
+      }
+      if (inForeground()) {
+        budget.consume(DateTime.now().difference(sleepStarted));
+      }
+      if (budget.exhausted) {
+        if (firstEver) throw const FirstConnectFailed();
+        throw lastFailure;
+      }
     }
+  }
+
+  static bool _hasPrivateLanAddress(PairingOffer offer, List<String> quicUrls) {
+    final urls = [...offer.dialUrls, ...quicUrls];
+    for (final raw in urls) {
+      if (isRelayQuicUrl(raw) || isPunchedQuicUrl(raw) || isTsQuicUrl(raw)) {
+        continue;
+      }
+      final host = Uri.tryParse(raw)?.host.toLowerCase() ?? '';
+      if (host.isEmpty || isTailscaleIp(host)) continue;
+      if (host.endsWith('.local')) return true;
+      final parts = host.split('.');
+      if (parts.length == 4) {
+        final a = int.tryParse(parts[0]);
+        final b = int.tryParse(parts[1]);
+        if (a == 10) return true;
+        if (a == 192 && b == 168) return true;
+        if (a == 172 && b != null && b >= 16 && b <= 31) return true;
+        if (a == 169 && b == 254) return true;
+      }
+    }
+    return false;
   }
 
   String? _phoneName;
@@ -1300,16 +1641,131 @@ class PosseAppModel extends ChangeNotifier {
     };
   }
 
-  void _remember(PairingOffer offer, String code) {
+  Future<void> _remember(
+    PairingOffer offer,
+    String code, {
+    List<String> quicUrls = const [],
+    String? existingComputerId,
+    String? sourceHostKey,
+    String? sourceRemoteId,
+    String? preferredName,
+    String? preferredPlatform,
+    String? preferredEdition,
+    bool? preferredManaged,
+    String? preferredVersion,
+  }) async {
+    final rollback = saved.encode();
     final id = computerId(offer);
-    final existing = saved.computers.where((c) => c.id == id).firstOrNull;
-    if (existing == null) {
-      saved.computers.add(SavedComputer(id: id, code: code));
+    SavedComputer target;
+    final oldIdx = existingComputerId == null
+        ? -1
+        : saved.computers.indexWhere((c) => c.id == existingComputerId);
+    final newIdx = saved.computers.indexWhere((c) => c.id == id);
+
+    if (oldIdx >= 0 && oldIdx != newIdx) {
+      // 原位刷新且目标主地址发生变化（例如从局域网切到纯中转）：
+      // 始终以用户主动长按选中的 old 条目偏好（自定义名、项目排序、折叠态、来源关联）优先，
+      // 即使目标地址已存在旧条目也不静默吞掉用户选中项的偏好。
+      final old = saved.computers[oldIdx];
+      if (newIdx >= 0) {
+        final other = saved.computers[newIdx];
+        final merged = SavedComputer(
+          id: id,
+          code: code,
+          name: old.name.isNotEmpty ? old.name : other.name,
+          customName: old.customName.isNotEmpty
+              ? old.customName
+              : other.customName,
+          platform: old.platform.isNotEmpty ? old.platform : other.platform,
+          edition: old.edition.isNotEmpty ? old.edition : other.edition,
+          managed: old.managed || other.managed,
+          version: old.version.isNotEmpty ? old.version : other.version,
+          deskAvailable: old.deskAvailable ?? other.deskAvailable,
+          sourceHostKey: old.sourceHostKey.isNotEmpty
+              ? old.sourceHostKey
+              : other.sourceHostKey,
+          sourceRemoteId: old.sourceRemoteId.isNotEmpty
+              ? old.sourceRemoteId
+              : other.sourceRemoteId,
+          projectOrder: List.of(
+            old.projectOrder.isNotEmpty ? old.projectOrder : other.projectOrder,
+          ),
+          collapsed: List.of(
+            old.collapsed.isNotEmpty ? old.collapsed : other.collapsed,
+          ),
+          collapsedWorkspaces: List.of(
+            old.collapsedWorkspaces.isNotEmpty
+                ? old.collapsedWorkspaces
+                : other.collapsedWorkspaces,
+          ),
+          quic: List.of(old.quic.isNotEmpty ? old.quic : other.quic),
+        );
+        saved.computers[oldIdx] = merged;
+        saved.computers.removeAt(newIdx);
+        target = merged;
+      } else {
+        final migrated = SavedComputer(
+          id: id,
+          code: code,
+          name: old.name,
+          customName: old.customName,
+          platform: old.platform,
+          edition: old.edition,
+          managed: old.managed,
+          version: old.version,
+          deskAvailable: old.deskAvailable,
+          sourceHostKey: old.sourceHostKey,
+          sourceRemoteId: old.sourceRemoteId,
+          projectOrder: List.of(old.projectOrder),
+          collapsed: List.of(old.collapsed),
+          collapsedWorkspaces: List.of(old.collapsedWorkspaces),
+          quic: List.of(old.quic),
+        );
+        saved.computers[oldIdx] = migrated;
+        target = migrated;
+      }
+    } else if (newIdx >= 0) {
+      target = saved.computers[newIdx];
+      target.code = code;
     } else {
-      existing.code = code;
+      target = SavedComputer(id: id, code: code);
+      saved.computers.add(target);
+    }
+
+    // 合并建连阶段预置或 _learnQuic 已早于 _remember 返回的 QUIC 地址，避免新节点首连丢盘。
+    if (quicUrls.isNotEmpty) {
+      target.quic = List.of(quicUrls);
+    }
+    if (sourceHostKey != null && sourceHostKey.isNotEmpty) {
+      target.sourceHostKey = sourceHostKey;
+    }
+    if (sourceRemoteId != null && sourceRemoteId.isNotEmpty) {
+      target.sourceRemoteId = sourceRemoteId;
+    }
+    if (preferredName != null &&
+        preferredName.isNotEmpty &&
+        target.name.isEmpty) {
+      target.name = preferredName;
+    }
+    if (preferredPlatform != null && preferredPlatform.isNotEmpty) {
+      target.platform = preferredPlatform;
+    }
+    if (preferredEdition != null && preferredEdition.isNotEmpty) {
+      target.edition = preferredEdition;
+    }
+    if (preferredManaged != null) {
+      target.managed = preferredManaged;
+    }
+    if (preferredVersion != null && preferredVersion.isNotEmpty) {
+      target.version = preferredVersion;
     }
     saved.active = id;
-    unawaited(store.write(saved.encode()));
+    try {
+      await store.write(saved.encode());
+    } catch (_) {
+      saved = SavedComputers.decode(rollback);
+      rethrow;
+    }
   }
 
   /// 电脑名与主机元信息取自 status.get，桌面端报的是 "Posse 主机名"。
@@ -1340,6 +1796,10 @@ class PosseAppModel extends ChangeNotifier {
       final Set<String>? caps = rawCaps is List
           ? rawCaps.whereType<String>().toSet()
           : null;
+      final rawServerCaps = status['capabilities'];
+      final Set<String>? serverCaps = rawServerCaps is List
+          ? rawServerCaps.whereType<String>().toSet()
+          : null;
       final info = HostStatusInfo(
         platform: platform,
         arch: arch,
@@ -1348,8 +1808,15 @@ class PosseAppModel extends ChangeNotifier {
         version: version,
         commit: commit,
         capabilities: caps,
+        serverCapabilities: serverCaps,
       );
       hostStatus = info;
+      if (info.remoteSupported) {
+        unawaited(refreshRemoteHosts());
+      } else if (remoteHosts.isNotEmpty || remoteHostsError != null) {
+        remoteHosts = const [];
+        remoteHostsError = null;
+      }
 
       final computer = saved.computers.where((c) => c.id == id).firstOrNull;
       var persisted = false;
@@ -1460,6 +1927,10 @@ class PosseAppModel extends ChangeNotifier {
     tabs = const {};
     runOrder = null;
     hostStatus = null;
+    remoteHosts = const [];
+    remoteHostsLoading = false;
+    remoteHostsError = null;
+    _remoteHostsSeq++;
     error = null;
     connecting = false;
     notifyListeners();
@@ -1786,5 +2257,20 @@ class PosseAppModel extends ChangeNotifier {
     tailscale.onBecameRunning = null;
     tailscale.dispose();
     super.dispose();
+  }
+}
+
+/// 跨多轮重试与 Tailscale 触发重跑共享的前台耗时预算，仅在 App 处于前台时扣减。
+class _ForegroundBudget {
+  _ForegroundBudget(this.remaining);
+
+  Duration remaining;
+
+  bool get exhausted => remaining <= Duration.zero;
+
+  void consume(Duration dt) {
+    if (dt > Duration.zero) {
+      remaining -= dt;
+    }
   }
 }

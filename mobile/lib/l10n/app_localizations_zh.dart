@@ -3248,4 +3248,90 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get terminalKeyVoiceHasDraft => '草稿 / 语音，有未发送的草稿';
+
+  @override
+  String remoteHostsSectionTitle(String host) {
+    return '$host 的 SSH 远程机';
+  }
+
+  @override
+  String get remoteHostsLoading => '正在加载远程主机…';
+
+  @override
+  String remoteRefreshViaHost(String host) {
+    return '经 $host 刷新连接信息';
+  }
+
+  @override
+  String get remotePairTitle => '接入远程主机';
+
+  @override
+  String get remotePairRefreshTitle => '刷新远程主机连接';
+
+  @override
+  String get remotePairStageAuth => '正在通过主 Mac 进行 SSH 认证…';
+
+  @override
+  String get remotePairStageProbe => '正在探测远端 Posse 服务…';
+
+  @override
+  String get remotePairStageStart => '正在启动远端 Posse 常驻进程…';
+
+  @override
+  String get remotePairStageHandshake => '正在与远端 Posse 握手…';
+
+  @override
+  String get remotePairStagePairing => '正在签发手机直连凭据…';
+
+  @override
+  String get remotePairStageConnecting => '正在直连远程主机…';
+
+  @override
+  String get remotePairStageReattaching => '正在续连主 Mac 配对任务…';
+
+  @override
+  String get remotePairPromptSecretTitle => '需要 SSH 认证';
+
+  @override
+  String get remotePairPromptSecretHint => '输入密码或密钥口令';
+
+  @override
+  String get remotePairPromptConfirmTitle => '确认 SSH 主机指纹';
+
+  @override
+  String get remotePairPromptConfirmTrust => '信任并继续';
+
+  @override
+  String get remotePairPromptNotifyTitle => '等待安全密钥确认';
+
+  @override
+  String get remotePairPromptNotifyHint => '请在主 Mac 上轻触或确认您的安全密钥以继续。';
+
+  @override
+  String get remotePairSubmit => '提交';
+
+  @override
+  String get remotePairCancel => '取消';
+
+  @override
+  String get remotePairRetry => '重试';
+
+  @override
+  String get remotePairClose => '关闭';
+
+  @override
+  String get remotePairNoOffLanHint =>
+      '直连失败。该远程主机尚未就绪 Tailscale 或外网中转，跨网可能无法直连。';
+
+  @override
+  String get remotePairErrorConnectionLost => '配对期间与主 Mac 断开连接。';
+
+  @override
+  String get remotePairErrorKeyMismatch => '远程主机返回的身份公钥与已保存记录不一致，已中止刷新以保护现有配置。';
+
+  @override
+  String get remotePairErrorTargetMissing => '已保存的电脑已被移除，已中止刷新。';
+
+  @override
+  String get remotePairReject => '拒绝';
 }

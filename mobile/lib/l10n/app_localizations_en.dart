@@ -3439,4 +3439,94 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get terminalKeyVoiceHasDraft => 'Draft / Voice, unsent draft';
+
+  @override
+  String remoteHostsSectionTitle(String host) {
+    return 'SSH Remote Hosts on $host';
+  }
+
+  @override
+  String get remoteHostsLoading => 'Loading remote hosts…';
+
+  @override
+  String remoteRefreshViaHost(String host) {
+    return 'Refresh connection via $host';
+  }
+
+  @override
+  String get remotePairTitle => 'Connect Remote Host';
+
+  @override
+  String get remotePairRefreshTitle => 'Refresh Remote Connection';
+
+  @override
+  String get remotePairStageAuth => 'Authenticating via SSH on host Mac…';
+
+  @override
+  String get remotePairStageProbe => 'Checking remote Posse service…';
+
+  @override
+  String get remotePairStageStart => 'Starting remote Posse daemon…';
+
+  @override
+  String get remotePairStageHandshake => 'Handshaking with remote Posse…';
+
+  @override
+  String get remotePairStagePairing => 'Issuing direct connection credentials…';
+
+  @override
+  String get remotePairStageConnecting => 'Connecting directly to remote host…';
+
+  @override
+  String get remotePairStageReattaching => 'Reconnecting to host Mac…';
+
+  @override
+  String get remotePairPromptSecretTitle => 'SSH Authentication Required';
+
+  @override
+  String get remotePairPromptSecretHint => 'Enter password or passphrase';
+
+  @override
+  String get remotePairPromptConfirmTitle => 'Verify SSH Host Key';
+
+  @override
+  String get remotePairPromptConfirmTrust => 'Trust & Continue';
+
+  @override
+  String get remotePairPromptNotifyTitle => 'Security Key Confirmation';
+
+  @override
+  String get remotePairPromptNotifyHint =>
+      'Touch or confirm your security key on the host Mac to continue.';
+
+  @override
+  String get remotePairSubmit => 'Submit';
+
+  @override
+  String get remotePairCancel => 'Cancel';
+
+  @override
+  String get remotePairRetry => 'Retry';
+
+  @override
+  String get remotePairClose => 'Close';
+
+  @override
+  String get remotePairNoOffLanHint =>
+      'Direct connection failed. Neither Tailscale nor relay is ready on this remote host for off-LAN access.';
+
+  @override
+  String get remotePairErrorConnectionLost =>
+      'Lost connection to the host Mac during pairing.';
+
+  @override
+  String get remotePairErrorKeyMismatch =>
+      'The remote host returned a different identity key; refresh aborted to protect your saved host.';
+
+  @override
+  String get remotePairErrorTargetMissing =>
+      'The saved computer was removed; refresh aborted.';
+
+  @override
+  String get remotePairReject => 'Reject';
 }

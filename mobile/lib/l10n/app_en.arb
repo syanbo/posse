@@ -4555,5 +4555,123 @@
   "terminalKeyVoiceHasDraft": "Draft / Voice, unsent draft",
   "@terminalKeyVoiceHasDraft": {
     "description": "Accessibility label of the terminal key bar Draft / Voice key when the draft bar is collapsed with unsent text or a recording waiting for retry."
+  },
+  "remoteHostsSectionTitle": "SSH Remote Hosts on {host}",
+  "@remoteHostsSectionTitle": {
+    "description": "Computer switcher section header listing unpaired SSH remote hosts configured on the connected host Mac.",
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "remoteHostsLoading": "Loading remote hosts…",
+  "@remoteHostsLoading": {
+    "description": "Placeholder row shown while fetching the host Mac's SSH remote host list."
+  },
+  "remoteRefreshViaHost": "Refresh connection via {host}",
+  "@remoteRefreshViaHost": {
+    "description": "Long-press action on a saved remote computer to re-fetch fresh pairing and QUIC credentials via the connected host Mac.",
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "remotePairTitle": "Connect Remote Host",
+  "@remotePairTitle": {
+    "description": "Title of the bottom sheet that pairs and connects to a remote SSH host via the host Mac."
+  },
+  "remotePairRefreshTitle": "Refresh Remote Connection",
+  "@remotePairRefreshTitle": {
+    "description": "Title of the bottom sheet when refreshing credentials for an already-saved remote SSH host."
+  },
+  "remotePairStageAuth": "Authenticating via SSH on host Mac…",
+  "@remotePairStageAuth": {
+    "description": "Progress label while the host Mac is opening and authenticating the SSH connection."
+  },
+  "remotePairStageProbe": "Checking remote Posse service…",
+  "@remotePairStageProbe": {
+    "description": "Progress label while probing whether Posse is installed and running on the remote host."
+  },
+  "remotePairStageStart": "Starting remote Posse daemon…",
+  "@remotePairStageStart": {
+    "description": "Progress label while starting the Posse daemon on the remote host."
+  },
+  "remotePairStageHandshake": "Handshaking with remote Posse…",
+  "@remotePairStageHandshake": {
+    "description": "Progress label while forwarding the remote Unix socket and handshaking with the remote daemon."
+  },
+  "remotePairStagePairing": "Issuing direct connection credentials…",
+  "@remotePairStagePairing": {
+    "description": "Progress label while the remote host issues a dedicated pairing ticket and QUIC/relay route."
+  },
+  "remotePairStageConnecting": "Connecting directly to remote host…",
+  "@remotePairStageConnecting": {
+    "description": "Progress label while the phone establishes a direct connection to the remote host."
+  },
+  "remotePairStageReattaching": "Reconnecting to host Mac…",
+  "@remotePairStageReattaching": {
+    "description": "Progress label while re-attaching to the active pairing job after the phone switches transport."
+  },
+  "remotePairPromptSecretTitle": "SSH Authentication Required",
+  "@remotePairPromptSecretTitle": {
+    "description": "Header for a password or key passphrase prompt forwarded from the host Mac's SSH client."
+  },
+  "remotePairPromptSecretHint": "Enter password or passphrase",
+  "@remotePairPromptSecretHint": {
+    "description": "Placeholder text inside the obscured SSH password/passphrase field."
+  },
+  "remotePairPromptConfirmTitle": "Verify SSH Host Key",
+  "@remotePairPromptConfirmTitle": {
+    "description": "Header for a first-time SSH host fingerprint confirmation prompt."
+  },
+  "remotePairPromptConfirmTrust": "Trust & Continue",
+  "@remotePairPromptConfirmTrust": {
+    "description": "Confirm button to trust a new SSH host key fingerprint."
+  },
+  "remotePairPromptNotifyTitle": "Security Key Confirmation",
+  "@remotePairPromptNotifyTitle": {
+    "description": "Header shown when SSH is waiting for hardware security key user presence on the host Mac."
+  },
+  "remotePairPromptNotifyHint": "Touch or confirm your security key on the host Mac to continue.",
+  "@remotePairPromptNotifyHint": {
+    "description": "Instruction under the hardware security key notification prompt."
+  },
+  "remotePairSubmit": "Submit",
+  "@remotePairSubmit": {
+    "description": "Button to submit an SSH password or passphrase reply."
+  },
+  "remotePairCancel": "Cancel",
+  "@remotePairCancel": {
+    "description": "Button to cancel an in-progress remote host pairing job."
+  },
+  "remotePairRetry": "Retry",
+  "@remotePairRetry": {
+    "description": "Button to retry remote host pairing or direct connection after a failure."
+  },
+  "remotePairClose": "Close",
+  "@remotePairClose": {
+    "description": "Button to dismiss the remote pairing sheet."
+  },
+  "remotePairNoOffLanHint": "Direct connection failed. Neither Tailscale nor relay is ready on this remote host for off-LAN access.",
+  "@remotePairNoOffLanHint": {
+    "description": "Diagnostic hint shown when direct connection fails and the remote host has neither Tailscale nor relay ready."
+  },
+  "remotePairErrorConnectionLost": "Lost connection to the host Mac during pairing.",
+  "@remotePairErrorConnectionLost": {
+    "description": "Error shown when the phone loses connection to the host Mac and cannot re-attach to the pairing job."
+  },
+  "remotePairErrorKeyMismatch": "The remote host returned a different identity key; refresh aborted to protect your saved host.",
+  "@remotePairErrorKeyMismatch": {
+    "description": "Error shown when refreshing a saved remote host receives a mismatched public key."
+  },
+  "remotePairErrorTargetMissing": "The saved computer was removed; refresh aborted.",
+  "@remotePairErrorTargetMissing": {
+    "description": "Error shown when refreshing a saved remote computer that was already removed."
+  },
+  "remotePairReject": "Reject",
+  "@remotePairReject": {
+    "description": "Button to reject a single SSH host key or password prompt without closing the pairing sheet."
   }
 }

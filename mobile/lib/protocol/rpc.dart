@@ -27,6 +27,7 @@ const posseCapabilities = [
   'posse.push.v1',
   'posse.termcolors.v1',
   'posse.host.v1',
+  'posse.remote.v1',
 ];
 
 /// 大块数据的二进制帧（电脑的 internal/mobile/bulk.go）：u8 0x62、u8 版本 1、u8 操作、u8 0、

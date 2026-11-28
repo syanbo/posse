@@ -228,7 +228,7 @@ class PosseLink {
     ];
     final dialUrls = [
       for (final u in offer.dialUrls)
-        if (!isTsQuicUrl(u)) u,
+        if (!isTsQuicUrl(u) && !isRelayPlaceholderEndpoint(u)) u,
     ];
     final baseUrls = [...quic, ...dialUrls];
     final tsUrls = (tailscaleRunning?.call() ?? false)
@@ -249,6 +249,9 @@ class PosseLink {
       for (final u in tsUrls)
         if (derpDelayed.contains(u)) u,
     ];
+    if (candidates.isEmpty) {
+      throw StateError('no reachable endpoint');
+    }
 
     final activeTokens = <CancelToken>[];
     final abortCompleter = Completer<RaceResult<PhoneRpc>>();
@@ -281,8 +284,17 @@ class PosseLink {
           return _timedAttempt(url, cancel);
         },
         abandon: (value) => value.close(),
-        // 同一台电脑的哪个地址都会这么答
-        decisive: (error) => error is HostTooOld,
+        // 同一台电脑确认后的明确协议/鉴权拒绝（版本过旧、令牌被拒、RPC 错）立刻终止其余慢地址；
+        // 其他 E2EE 错误（例如失效局域网 IP 撞到别的机器公钥）仍让其余地址继续竞速，但全部失败时保留它避免被网络错误覆盖。
+        decisive: (error) =>
+            error is HostTooOld ||
+            error is RpcException ||
+            (error is E2eeException &&
+                error.message == 'authentication rejected'),
+        preserveError: (error) =>
+            error is HostTooOld ||
+            error is E2eeException ||
+            error is RpcException,
       );
       raceFuture.ignore();
       final won = await Future.any([raceFuture, abortCompleter.future]);
@@ -471,8 +483,23 @@ class PosseLink {
       return;
     }
     if (_closed || epoch != _epoch) return;
-    quicUrls = urls;
-    onQuicUrls?.call(urls);
+    var nextUrls = urls;
+    if (offer.dialUrls.isEmpty) {
+      // 纯中转占位节点没有其他普通地址：
+      // 若本次 posse.quic 偶发返回空列表，或只给了非中转地址（如手机未启用的 Tailscale IP），
+      // 保留当前已验证可用的中转出口作为保底，防止覆盖后下次冷启动无路可拨。
+      if (nextUrls.isEmpty && quicUrls.isNotEmpty) return;
+      if (!nextUrls.any(isRelayQuicUrl)) {
+        final verifiedRelay = (url != null && isRelayQuicUrl(url!))
+            ? url!
+            : quicUrls.where(isRelayQuicUrl).firstOrNull;
+        if (verifiedRelay != null) {
+          nextUrls = [...nextUrls, verifiedRelay];
+        }
+      }
+    }
+    quicUrls = nextUrls;
+    onQuicUrls?.call(nextUrls);
     if (!upgrade) return;
     final tsUrls = (tailscaleRunning?.call() ?? false)
         ? deriveTsQuicUrls(urls)

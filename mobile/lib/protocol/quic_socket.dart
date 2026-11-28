@@ -89,12 +89,18 @@ List<String> quicUrlsOf(Map<String, Object?> info) {
   }
   final relay = info['relay'];
   final token = info['relayToken'];
-  if (relay is String &&
-      relay.isNotEmpty &&
-      token is String &&
-      token.isNotEmpty) {
-    final raw = base64.decode(token);
-    out.add('$quicScheme://$relay?relay=${base64Url.encode(raw)}');
+  if (relay is String && relay.isNotEmpty) {
+    Uint8List? raw;
+    if (token is Uint8List && token.isNotEmpty) {
+      raw = token;
+    } else if (token is String && token.isNotEmpty) {
+      try {
+        raw = base64.decode(token);
+      } catch (_) {}
+    }
+    if (raw != null && raw.isNotEmpty) {
+      out.add('$quicScheme://$relay?relay=${base64Url.encode(raw)}');
+    }
   }
   return out;
 }

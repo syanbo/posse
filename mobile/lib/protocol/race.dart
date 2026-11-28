@@ -45,6 +45,7 @@ Future<RaceResult<T>> raceEndpoints<T>({
   required Future<T> Function(String url, CancelToken cancel) attempt,
   required Future<void> Function(T value) abandon,
   bool Function(Object error)? decisive,
+  bool Function(Object error)? preserveError,
 }) {
   if (urls.isEmpty) {
     throw StateError('no endpoints');
@@ -54,6 +55,7 @@ Future<RaceResult<T>> raceEndpoints<T>({
   var pending = urls.length;
   var won = false;
   Object? lastError;
+  Object? preferredError;
 
   for (var i = 0; i < urls.length; i++) {
     final token = tokens[i];
@@ -74,6 +76,9 @@ Future<RaceResult<T>> raceEndpoints<T>({
         })
         .catchError((Object error) {
           lastError = error;
+          if (preferredError == null && (preserveError?.call(error) ?? false)) {
+            preferredError = error;
+          }
           pending--;
           if (!won &&
               !completer.isCompleted &&
@@ -86,7 +91,7 @@ Future<RaceResult<T>> raceEndpoints<T>({
           }
           if (!won && pending == 0 && !completer.isCompleted) {
             completer.completeError(
-              lastError ?? StateError('all endpoints failed'),
+              preferredError ?? lastError ?? StateError('all endpoints failed'),
             );
           }
         });

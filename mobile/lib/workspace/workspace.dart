@@ -1,6 +1,8 @@
 import '../discussions/discussions.dart';
 import '../history/history.dart';
 import '../host/host_details_screen.dart';
+import '../host/remote_pair.dart';
+import '../host/remote_pair_sheet.dart';
 import '../l10n/l10n.dart';
 import '../ui/loading.dart';
 import '../usage/usage.dart';
@@ -437,6 +439,9 @@ class WorkspaceScreen extends StatelessWidget {
   }
 
   void _showComputers(BuildContext context) {
+    if (model.currentRemoteSupported) {
+      unawaited(model.refreshRemoteHosts());
+    }
     showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
@@ -461,6 +466,31 @@ class WorkspaceScreen extends StatelessWidget {
           Navigator.of(context).push(
             MaterialPageRoute<void>(
               builder: (_) => HostDetailsScreen(model: model),
+            ),
+          );
+        },
+        onConnectRemote: (host) {
+          final sourceKey = model.currentPublicKey;
+          Navigator.of(context).pop();
+          unawaited(
+            showRemotePairSheet(
+              context,
+              model: model,
+              host: host,
+              sourceHostKey: sourceKey,
+            ),
+          );
+        },
+        onRefreshRemote: (host, existing) {
+          final sourceKey = model.currentPublicKey;
+          Navigator.of(context).pop();
+          unawaited(
+            showRemotePairSheet(
+              context,
+              model: model,
+              host: host,
+              existingComputer: existing,
+              sourceHostKey: sourceKey,
             ),
           );
         },
@@ -1411,15 +1441,21 @@ class _ComputerSheet extends StatelessWidget {
     required this.onAdd,
     required this.onDesk,
     required this.onHostDetails,
+    required this.onConnectRemote,
+    required this.onRefreshRemote,
   });
 
   final PosseAppModel model;
   final VoidCallback onAdd;
   final VoidCallback onDesk;
   final VoidCallback onHostDetails;
+  final void Function(RemoteHostSummary host) onConnectRemote;
+  final void Function(RemoteHostSummary host, SavedComputer existing)
+  onRefreshRemote;
 
-  /// 长按一台电脑：改名或者忘掉它。
+  /// 长按一台电脑：经主 Mac 刷新连接信息（若关联）、改名或者忘掉它。
   Future<void> _actions(BuildContext context, SavedComputer computer) async {
+    final linked = model.linkedRemoteHostFor(computer);
     final action = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
@@ -1427,13 +1463,26 @@ class _ComputerSheet extends StatelessWidget {
       useSafeArea: true,
       builder: (sheet) {
         final c = PosseColors.of(sheet);
+        final sl = sheet.l10n;
         final bottom = MediaQuery.paddingOf(sheet).bottom;
+        final mainLabel = model.labelOf(model.current, sl);
         return SingleChildScrollView(
           padding: EdgeInsets.only(bottom: bottom),
           child: Section(
-            title: model.labelOf(computer, sheet.l10n),
+            title: model.labelOf(computer, sl),
             inset: 48,
             children: [
+              if (linked != null)
+                RowTile(
+                  chevron: false,
+                  leading: ReiconView(
+                    Reicons.refresh,
+                    size: Ic.button,
+                    color: c.accent,
+                  ),
+                  title: Text(sl.remoteRefreshViaHost(mainLabel)),
+                  onTap: () => Navigator.of(sheet).pop('refresh'),
+                ),
               RowTile(
                 chevron: false,
                 leading: ReiconView(
@@ -1464,6 +1513,9 @@ class _ComputerSheet extends StatelessWidget {
     );
     if (!context.mounted) return;
     switch (action) {
+      case 'refresh':
+        final live = model.linkedRemoteHostFor(computer);
+        if (live != null) onRefreshRemote(live, computer);
       case 'rename':
         await _rename(context, computer);
       case 'remove':
@@ -1540,7 +1592,7 @@ class _ComputerSheet extends StatelessWidget {
                     computer,
                     computer.id == active && model.connectedUrl != null
                         ? hostOf(l, model.connectedUrl) ?? ''
-                        : computerEndpoint(computer),
+                        : computerEndpoint(computer, l),
                   ),
                   style: mono(Fs.small, color: c.muted),
                 ),
@@ -1554,6 +1606,65 @@ class _ComputerSheet extends StatelessWidget {
                   model.switchTo(computer.id);
                 },
                 onLongPress: () => _actions(context, computer),
+              ),
+          ],
+        );
+        final unpairedRemotes = model.currentRemoteSupported
+            ? model.unpairedRemoteHosts
+            : const <RemoteHostSummary>[];
+        final showRemoteSection =
+            model.currentRemoteSupported &&
+            (unpairedRemotes.isNotEmpty ||
+                (model.remoteHostsLoading && model.remoteHosts.isEmpty) ||
+                (model.remoteHostsError != null && model.remoteHosts.isEmpty));
+        final mainLabel = model.labelOf(model.current, l);
+        final listContent = Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            list,
+            if (showRemoteSection)
+              Section(
+                title: l.remoteHostsSectionTitle(mainLabel),
+                inset: 50,
+                children: [
+                  if (model.remoteHostsLoading && model.remoteHosts.isEmpty)
+                    RowTile(
+                      chevron: false,
+                      leading: const HexSpinner(size: Ic.medium),
+                      title: Text(
+                        l.remoteHostsLoading,
+                        style: TextStyle(color: c.muted),
+                      ),
+                    )
+                  else if (model.remoteHostsError != null &&
+                      model.remoteHosts.isEmpty)
+                    RowTile(
+                      chevron: false,
+                      leading: ReiconView(
+                        Reicons.refresh,
+                        size: Ic.button,
+                        color: c.muted,
+                      ),
+                      title: Text(friendlyError(model.remoteHostsError!, l)),
+                      onTap: () => unawaited(model.refreshRemoteHosts()),
+                    )
+                  else
+                    for (final host in unpairedRemotes)
+                      RowTile(
+                        leading: ReiconView(
+                          Reicons.server,
+                          size: Ic.button,
+                          color: c.accent,
+                        ),
+                        title: Text(host.displayName),
+                        subtitle: Text(
+                          host.displayTarget,
+                          style: mono(Fs.small, color: c.muted),
+                        ),
+                        onTap: () => onConnectRemote(host),
+                      ),
+                ],
               ),
           ],
         );
@@ -1599,7 +1710,7 @@ class _ComputerSheet extends StatelessWidget {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [list, ...footer],
+                  children: [listContent, ...footer],
                 ),
               );
             }
@@ -1607,7 +1718,7 @@ class _ComputerSheet extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Flexible(child: SingleChildScrollView(child: list)),
+                Flexible(child: SingleChildScrollView(child: listContent)),
                 ...footer,
               ],
             );
@@ -1642,10 +1753,14 @@ String computerSubtitle(
   return l.homeHostSubtitleWithTag(tag, endpoint);
 }
 
-/// 配对码里的主地址（host:port），电脑列表的副标题。
-String computerEndpoint(SavedComputer computer) {
+/// 配对码里的主地址（host:port），电脑列表的副标题；纯中转占位显示本地化「经外网中转」。
+String computerEndpoint(SavedComputer computer, [AppLocalizations? l]) {
   try {
-    final uri = Uri.parse(PairingOffer.parse(computer.code).endpoint);
+    final ep = PairingOffer.parse(computer.code).endpoint;
+    if (isRelayPlaceholderEndpoint(ep)) {
+      return l?.homeAddressRelay ?? '';
+    }
+    final uri = Uri.parse(ep);
     return uri.hasPort ? '${uri.host}:${uri.port}' : uri.host;
   } catch (_) {
     return '';
@@ -1685,7 +1800,7 @@ class _DisconnectedList extends StatelessWidget {
                   computerSubtitle(
                     context.l10n,
                     computer,
-                    computerEndpoint(computer),
+                    computerEndpoint(computer, context.l10n),
                   ),
                   style: mono(Fs.small, color: c.muted),
                 ),
