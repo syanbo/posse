@@ -298,7 +298,12 @@ String planLabel(AppLocalizations l, String plan) =>
 
 /// 详情里窗口下面的几行，和桌面端 planFacts 一致。
 /// 和整家的读数不是同一份的，后面写上是多久前的。
-List<String> usageFacts(AppLocalizations l, AgentUsage u, DateTime now) {
+List<String> usageFacts(
+  AppLocalizations l,
+  AgentUsage u,
+  DateTime now, {
+  bool includeCredits = true,
+}) {
   String stale(DateTime? at) =>
       at != null && u.updatedAt.difference(at) > const Duration(minutes: 10)
       ? l.usageStaleReading(agoText(l, at, now))
@@ -339,11 +344,22 @@ List<String> usageFacts(AppLocalizations l, AgentUsage u, DateTime now) {
           : l.usageResetCards(rs, stale(u.resetsAt)),
     );
   }
-  final credits = u.aiCredits;
-  if (credits != null) {
-    out.add(l.usageAICreditBalance(credits, stale(u.aiCreditsAt)));
+  if (includeCredits) {
+    final credit = _creditBalanceText(l, u, now);
+    if (credit != null) out.add(credit);
   }
   return out;
+}
+
+String? _creditBalanceText(AppLocalizations l, AgentUsage u, DateTime now) {
+  final credits = u.aiCredits;
+  if (credits == null) return null;
+  final at = u.aiCreditsAt;
+  final stale =
+      at != null && u.updatedAt.difference(at) > const Duration(minutes: 10)
+      ? l.usageStaleReading(agoText(l, at, now))
+      : '';
+  return l.usageAICreditBalance(credits, stale);
 }
 
 List<AgentUsage> parseUsages(Map<String, Object?> res) => [
@@ -1051,19 +1067,34 @@ class _UsageSheetState extends State<UsageSheet> {
                   ),
                 ),
               ),
-              if (widget.onRefresh != null)
-                IconButton(
-                  tooltip: l.commonRefresh,
-                  visualDensity: VisualDensity.compact,
-                  onPressed: _refreshing ? null : _refresh,
-                  icon: _refreshing
-                      ? HexSpinner(size: Ic.medium, color: c.muted)
-                      : ReiconView(
-                          Reicons.refresh,
-                          size: Ic.medium,
-                          color: c.muted,
+              if (widget.onRefresh != null) ...[
+                // 与右侧 Segmented 保持同一高度（36）、填充底和圆角。
+                Tooltip(
+                  message: l.commonRefresh,
+                  child: Material(
+                    color: c.fill,
+                    borderRadius: BorderRadius.circular(Rd.input),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      onTap: _refreshing ? null : _refresh,
+                      highlightColor: c.wash,
+                      child: SizedBox.square(
+                        dimension: 36,
+                        child: Center(
+                          child: _refreshing
+                              ? HexSpinner(size: Ic.small, color: c.muted)
+                              : ReiconView(
+                                  Reicons.refresh,
+                                  size: Ic.medium,
+                                  color: c.muted,
+                                ),
                         ),
+                      ),
+                    ),
+                  ),
                 ),
+                const SizedBox(width: 8),
+              ],
               SizedBox(
                 width: segmentedWidth,
                 child: Segmented(
@@ -1183,24 +1214,22 @@ class _UsageSheetState extends State<UsageSheet> {
                   percentWidth,
                 ),
               ],
-            for (final f in usageFacts(l, u, now)) ...[
+            for (final f in usageFacts(
+              l,
+              u,
+              now,
+              includeCredits: u.agent != 'antigravity',
+            )) ...[
               const SizedBox(height: 8),
               Text(
                 f,
                 style: TextStyle(fontSize: Fs.small, color: c.muted),
               ),
             ],
-            if (u.agent == 'antigravity')
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton(
-                  onPressed: () => launchUrl(
-                    Uri.https('one.google.com', '/ai/activity'),
-                    mode: LaunchMode.externalApplication,
-                  ),
-                  child: Text(l.usageAICreditActivity),
-                ),
-              ),
+            if (u.agent == 'antigravity') ...[
+              const SizedBox(height: 8),
+              _antigravityCreditsRow(c, l, _creditBalanceText(l, u, now)),
+            ],
           ],
           const SizedBox(height: 20),
           Text(
@@ -1215,6 +1244,49 @@ class _UsageSheetState extends State<UsageSheet> {
       ),
     );
   }
+
+  Widget _antigravityCreditsRow(
+    PosseColors c,
+    AppLocalizations l,
+    String? balanceText,
+  ) => Row(
+    children: [
+      if (balanceText != null)
+        Expanded(
+          child: Text(
+            balanceText,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: Fs.small, color: c.muted),
+          ),
+        )
+      else
+        const Spacer(),
+      const SizedBox(width: 8),
+      Material(
+        color: c.tint,
+        borderRadius: BorderRadius.circular(Rd.button),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => launchUrl(
+            Uri.https('one.google.com', '/ai/activity'),
+            mode: LaunchMode.externalApplication,
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            child: Text(
+              l.usageAICreditActivity,
+              style: TextStyle(
+                fontSize: Fs.small,
+                fontWeight: Fw.medium,
+                color: c.accent,
+              ),
+            ),
+          ),
+        ),
+      ),
+    ],
+  );
 
   List<Widget> _windowRows(
     BuildContext context,

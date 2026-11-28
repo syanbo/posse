@@ -134,7 +134,7 @@ void main() {
         matching: buttons,
       );
       final history = find.ancestor(
-        of: find.byReicon(Reicons.history),
+        of: find.byReicon(Reicons.clock),
         matching: buttons,
       );
       expect(tester.getSize(discussion), tester.getSize(history));

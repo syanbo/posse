@@ -25,9 +25,20 @@ String? routeLabel(
   return isRelayQuicUrl(url) ? l.chatRouteRelay : l.chatRouteDirect;
 }
 
-/// 和电脑的往返时间（[PosseAppModel.latency]）：信号格加毫秒数，不写单位，省出胶囊里电脑名的位置。
+/// 顶栏与状态行用的精简线路名：普通直连省略不写，仅非直连（中转或 Tailscale）时显示。
+String? nonDirectRouteLabel(
+  AppLocalizations l,
+  String? url, {
+  TailscalePeerRoute? peerRoute,
+}) {
+  if (url == null) return null;
+  if (!isTsQuicUrl(url) && !isRelayQuicUrl(url)) return null;
+  return routeLabel(l, url, peerRoute: peerRoute);
+}
+
+/// 和电脑的往返时间（[PosseAppModel.latency]）：Wi-Fi 扇形信号波加毫秒数（如 `9ms`）。
 /// 满格绿色，两格灰色，一格（300 ms 起，经跨境隧道连电脑时常见）琥珀色；ping 超时、期间也没收到
-/// 任何请求的回复是红色空格加「无响应」。还没测到时不占位置。会话页状态行末尾和首页电脑胶囊里都用它。
+/// 任何请求的回复是红色断链扇形加「无响应」。还没测到时不占位置。会话页状态行末尾、首页顶栏和主机详情页共用。
 class LatencyLabel extends StatelessWidget {
   const LatencyLabel({
     super.key,
@@ -68,7 +79,7 @@ class LatencyLabel extends StatelessWidget {
           ),
           const SizedBox(width: 4),
           Text(
-            unresponsive ? context.l10n.chatLatencyUnresponsive : '$ms',
+            unresponsive ? context.l10n.chatLatencyUnresponsive : '${ms}ms',
             style: statusLineStyle(color),
           ),
         ],

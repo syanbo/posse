@@ -159,10 +159,8 @@ func (d *Daemon) queryDaemonMemory(ctx context.Context, rawExpanded []string) (r
 		}
 		runningSet[s.ID] = true
 		view := s.snapshotView()
-		title := view.name
-		if title == "" {
-			title = view.confirmedTitle
-		}
+		// 与手机首页共用标题优先级（自定义名 → 会话标题 → 确认标题 → 退出前标题 → PTY 标题），避免只露出内部 ID。
+		title := mobileTerminalTitle(view, "")
 		if title == "" {
 			title = view.ptyTitle
 		}

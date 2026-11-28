@@ -52,6 +52,9 @@ void main() {
           children: [
             for (final k in FileKind.values)
               SvgPicture.string(k.svg, width: Ic.medium, height: Ic.medium),
+            const FileIconView('lib', size: Ic.medium, dir: true),
+            const FileIconView('alias', size: Ic.medium, dir: true, link: true),
+            const FileIconView('README.md', size: Ic.medium, link: true),
           ],
         ),
       ),

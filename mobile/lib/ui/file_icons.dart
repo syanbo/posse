@@ -2,7 +2,6 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import 'theme.dart';
-import '../ui/reicon.dart';
 
 part 'file_icons_data.dart';
 
@@ -51,7 +50,7 @@ Color fileKindColor(PosseColors c, FileKind kind) => switch (kind.color) {
   _ => c.muted,
 };
 
-/// 文件或目录的图标。目录是强调色的文件夹（展开时是打开的文件夹），Xcode 的包目录用各自的图标；
+/// 文件或目录的图标。目录是强调色的文件夹（和桌面文件树、符号链接文件夹同一套轮廓），Xcode 的包目录用各自的图标；
 /// 符号链接照桌面不按类型，是带拐弯箭头的文件夹（强调色）和纸（次要色）。
 class FileIconView extends StatelessWidget {
   const FileIconView(
@@ -59,7 +58,6 @@ class FileIconView extends StatelessWidget {
     super.key,
     required this.size,
     this.dir = false,
-    this.open = false,
     this.link = false,
     this.muted = false,
   });
@@ -67,7 +65,6 @@ class FileIconView extends StatelessWidget {
   final String name;
   final double size;
   final bool dir;
-  final bool open;
   final bool link;
 
   /// 不按类型上色，画成次要色（Git 改动页删除的文件）。
@@ -86,10 +83,11 @@ class FileIconView extends StatelessWidget {
     }
     final kind = dir ? dirKindOf(name) : fileKindOf(name);
     if (kind == null) {
-      return ReiconView(
-        open ? Reicons.folderOpen : Reicons.folder,
-        size: size,
-        color: muted ? c.muted : c.accent,
+      return SvgPicture.string(
+        _folderSvg,
+        width: size,
+        height: size,
+        theme: SvgTheme(currentColor: muted ? c.muted : c.accent),
       );
     }
     return SvgPicture.string(

@@ -273,7 +273,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
               ? const Center(child: PosseLoader())
               : _sessions.isEmpty && _error == null
               ? EmptyState(
-                  icon: Reicons.history,
+                  icon: Reicons.clock,
                   text: searching
                       ? context.l10n.historyNoResults
                       : switch ((widget.cwd == null, agent.isEmpty)) {

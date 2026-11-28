@@ -138,7 +138,7 @@ class _Home extends StatelessWidget {
           ),
         ),
         actions: [
-          ReiconView(Reicons.history, size: Ic.button, color: c.text),
+          ReiconView(Reicons.clock, size: Ic.button, color: c.text),
           const SizedBox(width: 16),
           ReiconView(
             Reicons.addCircle,

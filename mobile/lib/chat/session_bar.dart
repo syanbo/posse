@@ -165,7 +165,7 @@ extension on SessionTitle {
                       unresponsive: model.unresponsive,
                       gap: 12,
                     ),
-                    if (routeLabel(
+                    if (nonDirectRouteLabel(
                           l,
                           model.connectedUrl,
                           peerRoute: model.tailscalePeerRoute,
@@ -173,7 +173,7 @@ extension on SessionTitle {
                         case final route?)
                       Padding(
                         padding: const EdgeInsets.only(left: 4),
-                        child: Text(route, style: statusLineStyle(c.muted)),
+                        child: Text('· $route', style: statusLineStyle(c.muted)),
                       ),
                   ],
                 ),

@@ -126,7 +126,7 @@ void main() {
     expect(deskFpsLabel(zh, 0, video: false), '— fps');
     expect(deskFpsLabel(zh, -1, video: true), '— fps');
     expect(deskFpsLabel(zh, 0, video: true, still: true), '静止');
-    expect(deskFpsValue(zh, 59.6, video: true), '60');
+    expect(deskFpsValue(zh, 59.6, video: true), '60fps');
     expect(deskFpsValue(zh, 0, video: false), '—');
     expect(deskFpsValue(zh, -1, video: true), '—');
     expect(deskFpsValue(zh, 0, video: true, still: true), '静止');
@@ -223,6 +223,7 @@ void main() {
       double fps = 59.6,
       bool video = true,
       bool still = false,
+      String? path = 'lan',
     }) => tester.pumpWidget(
       MaterialApp(
         theme: posseTheme(Brightness.dark),
@@ -235,6 +236,7 @@ void main() {
             fps: fps,
             video: video,
             still: still,
+            path: path,
             onTap: () {},
           ),
         ),
@@ -242,18 +244,24 @@ void main() {
     );
     final status = find.byKey(const Key('desk-status'));
     await pump(299);
-    expect(tester.getSize(status), const Size.square(deskControlExtent));
-    expect(find.text('60'), findsOneWidget);
-    expect(find.text(zh.deskHighLatency), findsNothing);
+    expect(tester.getSize(status).height, deskControlExtent);
+    expect(find.text('299ms'), findsOneWidget);
+    expect(find.text('60fps'), findsOneWidget);
+    expect(find.text(zh.deskPathLan), findsNothing);
+    expect(find.text(zh.deskPathRelay), findsNothing);
+    await pump(48, fps: 30, path: 'relay');
+    expect(find.text('48ms'), findsOneWidget);
+    expect(find.text('30fps'), findsOneWidget);
+    expect(find.text(zh.deskPathRelay), findsOneWidget);
     await pump(299, fps: 0, still: true);
-    expect(tester.getSize(status), const Size.square(deskControlExtent));
+    expect(tester.getSize(status).height, deskControlExtent);
     expect(find.text(zh.deskFpsStill), findsOneWidget);
     await pump(299, fps: 0, video: false);
-    expect(tester.getSize(status), const Size.square(deskControlExtent));
+    expect(tester.getSize(status).height, deskControlExtent);
     expect(find.text('—'), findsOneWidget);
     await pump(300);
-    expect(find.text('60'), findsOneWidget);
-    expect(find.text(zh.deskHighLatency), findsOneWidget);
+    expect(find.text('300ms'), findsOneWidget);
+    expect(find.text('60fps'), findsOneWidget);
     await pump(300, unresponsive: true);
     expect(find.text(zh.chatLatencyUnresponsive), findsOneWidget);
     await pump(null, reconnecting: true);
@@ -916,10 +924,10 @@ void main() {
       await tester.pumpAndSettle();
 
       Rect rect(String key) => tester.getRect(find.byKey(Key(key)));
-      // 默认位置保持在安全区内，返回和 FPS 按钮大小一致
+      // 默认位置保持在安全区内，返回和状态胶囊等高
       expect(rect('desk-toolbar-back').topLeft, const Offset(32, 47));
       expect(rect('desk-status').topRight, const Offset(368, 47));
-      expect(rect('desk-status').size, rect('desk-toolbar-back').size);
+      expect(rect('desk-status').height, rect('desk-toolbar-back').height);
       expect(
         rect('desk-toolbar').topRight,
         const Offset(368, 47 + deskControlExtent + 8),
@@ -1090,8 +1098,8 @@ void main() {
       );
       expect(tester.takeException(), isNull);
       expect(
-        tester.getSize(find.byKey(const Key('desk-status'))),
-        const Size.square(deskControlExtent),
+        tester.getSize(find.byKey(const Key('desk-status'))).height,
+        deskControlExtent,
       );
     }
   });

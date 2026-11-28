@@ -70,7 +70,8 @@ func TestMobileFileIcons(t *testing.T) {
 		fmt.Fprintf(&b, "  ('%s', '%s', FileKind.%s),\n", r.prefix, r.suffix, mobileKindNames[r.kind])
 	}
 	b.WriteString("];\n")
-	// 符号链接不按类型，和桌面文件树一样是带拐弯箭头的纸和文件夹
+	// 普通文件夹和符号链接与桌面文件树共用同一套轮廓（folderShape / fileShape）
+	fmt.Fprintf(&b, "\nconst _folderSvg =\n    r'''%s''';\n", svgSource[iconFolder])
 	fmt.Fprintf(&b, "\nconst _fileLinkSvg =\n    r'''%s''';\n", svgSource[iconFileLink])
 	fmt.Fprintf(&b, "\nconst _folderLinkSvg =\n    r'''%s''';\n", svgSource[iconFolderLink])
 	want := b.String()

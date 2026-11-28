@@ -135,7 +135,7 @@ Future<DeskPick?> pickDeskView(
                               RowTile(
                                 key: Key('desk-display-${d.id}'),
                                 leading: ReiconView(
-                                  Reicons.computer,
+                                  Reicons.desktop,
                                   size: Ic.medium,
                                   color: d.id == displays.current
                                       ? c.accent

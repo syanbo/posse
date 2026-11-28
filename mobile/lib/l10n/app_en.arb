@@ -1894,10 +1894,6 @@
   "@hostDetailsTitle": {
     "description": "Host details page title and entry in the computer sheet."
   },
-  "hostDetailRefresh": "Refresh",
-  "@hostDetailRefresh": {
-    "description": "Host details: tooltip for refresh button."
-  },
   "hostDetailDisconnected": "Connect to a host to inspect server details, resource usage, and startup settings.",
   "@hostDetailDisconnected": {
     "description": "Host details: empty state when not connected."
@@ -1925,6 +1921,10 @@
   "hostSectionAutostart": "Startup Service",
   "@hostSectionAutostart": {
     "description": "Host details: autostart service section header."
+  },
+  "hostFieldConnection": "Connection",
+  "@hostFieldConnection": {
+    "description": "Host details: row label for current transport route and latency."
   },
   "hostFieldEdition": "Edition",
   "@hostFieldEdition": {
@@ -1976,6 +1976,10 @@
   "@hostFieldDataDir": {
     "description": "Host details: daemon data directory label."
   },
+  "hostResTotalMem": "Total Memory",
+  "@hostResTotalMem": {
+    "description": "Host details: combined daemon and terminal memory row label."
+  },
   "hostResDaemonMem": "Daemon Memory",
   "@hostResDaemonMem": {
     "description": "Host details: daemon footprint memory row label."
@@ -1999,6 +2003,18 @@
   "hostResTermsMem": "Terminal Processes",
   "@hostResTermsMem": {
     "description": "Host details: total memory used by terminal process trees."
+  },
+  "hostResCounting": "Counting…",
+  "@hostResCounting": {
+    "description": "Host details: inline loading label while collecting terminal child processes."
+  },
+  "hostResNoProcs": "No child processes",
+  "@hostResNoProcs": {
+    "description": "Host details: inline empty label when an expanded terminal has no child process breakdown."
+  },
+  "hostResOpenSession": "Open",
+  "@hostResOpenSession": {
+    "description": "Host details: action button to jump to the expanded terminal session."
   },
   "hostResTruncated": "Some deep process trees were truncated to keep responses fast.",
   "@hostResTruncated": {
@@ -2613,12 +2629,6 @@
     "description": "Session More sheet: row that opens the skills and tools the session used."
   },
   "sessionToolsNote": "Skills, MCP servers, and command-line tools used",
-  "sessionAntigravityCopySkills": "Copy /skills",
-  "@sessionAntigravityCopySkills": {"description": "Copy the native Antigravity list skills command."},
-  "sessionAntigravityCopyMcp": "Copy /mcp",
-  "@sessionAntigravityCopyMcp": {"description": "Copy the native Antigravity MCP command."},
-  "sessionAntigravityMcpNote": "Run it at the Antigravity prompt for live connection status",
-  "@sessionAntigravityMcpNote": {"description": "Where to run the native Antigravity MCP command."},
   "@sessionToolsNote": {
     "description": "Session More sheet: subtitle of Skills & Tools."
   },
@@ -3315,9 +3325,9 @@
   "@usageOldPosse": {
     "description": "Plan Usage sheet: error when the computer can’t refresh usage."
   },
-  "usageAICreditActivity": "View credit activity on Google One",
+  "usageAICreditActivity": "Activity",
   "@usageAICreditActivity": {
-    "description": "Plan usage details: opens the official Google One AI credits activity page."
+    "description": "Plan usage details: compact button opening the official Google One AI credits activity page."
   },
   "usageAICreditBalance": "AI credits remaining {count}{stale}",
   "@usageAICreditBalance": {

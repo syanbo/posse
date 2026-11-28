@@ -4,15 +4,23 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../app_state.dart';
+import '../chat/latency_label.dart';
+import '../chat/transcript.dart' show chatWho;
 import '../l10n/l10n.dart';
 import '../protocol/rpc.dart';
+import '../ui/file_icons.dart';
 import '../ui/loading.dart';
+import '../ui/reicon.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
-import '../ui/reicon.dart';
+import '../workspace/models.dart';
+import '../workspace/workspace.dart' show openSession;
 
 const _linuxLingerCommand = 'loginctl enable-linger \$USER';
 const _autostartWriteTimeout = Duration(seconds: 45);
+const _autoRefreshInterval = Duration(seconds: 10);
+// 对齐终端行标题起点：行左内边距 14 + 展开箭头 + 6 + AgentTile + 10。
+const _termRowDividerInset = 14.0 + Ic.small + 6.0 + Ic.medium + 10.0;
 
 /// 手机端「主机详情」数据模型：对应服务端 posse.host.info / posse.host.memory / posse.host.autostartSet。
 class HostDetailsData {
@@ -278,8 +286,14 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
   String? _infoComputerId;
 
   HostMemoryData? _memory;
+  PhoneRpc? _memoryRpc;
+  String? _memoryComputerId;
   bool _loadingInfo = true;
   bool _loadingMemory = false;
+  bool _infoInFlight = false;
+  bool _memoryInFlight = false;
+  bool _memoryQueued = false;
+  bool _memoryQueuedSilent = true;
   bool _infoUnsupported = false;
   bool _memoryUnsupported = false;
 
@@ -288,16 +302,22 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
   Object? _autostartError;
 
   final Set<String> _expanded = {};
+  final Set<String> _loadedExpanded = {};
+  final Set<String> _loadingTerminals = {};
+  final Map<String, Object> _terminalExpandErrors = {};
+  Timer? _pollTimer;
   int _loadGen = 0;
   int _memGen = 0;
 
-  // 自启写入按页面电脑代次 + 精确令牌追踪，彻底隔离 A→B→A 迟到旧回执；写失败或服务端仍忙时不误解锁。
+  // 自启写入按页面电脑代次 + 写代次 + 精确令牌追踪，彻底隔离 A→B→A 迟到旧回执与写前旧读；
+  // 写失败或服务端仍忙时不误解锁，且旧读绝不作废写后的权威对账。
   int _computerEpoch = 0;
   int _writeTokenSeq = 0;
   final Set<int> _inFlightWriteTokens = {};
   int _reconcileSeq = 0;
   bool _autostartNeedsReconcile = false;
   int _autostartVersion = 0;
+  int _autostartWriteEpoch = 0;
 
   PhoneRpc? _boundRpc;
   String? _boundComputerId;
@@ -310,11 +330,28 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
     _boundRpc = widget.model.rpc;
     _boundComputerId = widget.model.activeId;
     widget.model.addListener(_onModelChanged);
+    _pollTimer = Timer.periodic(_autoRefreshInterval, (_) {
+      if (!mounted ||
+          widget.model.rpc == null ||
+          _infoInFlight ||
+          _memoryInFlight ||
+          _autostartBusy ||
+          _autostartNeedsReconcile ||
+          (_infoUnsupported && _memoryUnsupported)) {
+        return;
+      }
+      // 页面被其它路由（如打开的会话页）盖住时暂停后台采样。
+      if (ModalRoute.of(context)?.isCurrent == false) {
+        return;
+      }
+      unawaited(_refreshAll(silent: true));
+    });
     unawaited(_refreshAll());
   }
 
   @override
   void dispose() {
+    _pollTimer?.cancel();
     widget.model.removeListener(_onModelChanged);
     _loadGen++;
     _memGen++;
@@ -347,15 +384,28 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
       _infoRpc = null;
       _infoComputerId = null;
       _memory = null;
+      _memoryRpc = null;
+      _memoryComputerId = null;
+      _infoInFlight = false;
+      _memoryInFlight = false;
+      _memoryQueued = false;
       _expanded.clear();
+      _loadedExpanded.clear();
+      _loadingTerminals.clear();
+      _terminalExpandErrors.clear();
       _infoUnsupported = false;
       _memoryUnsupported = false;
       _infoError = null;
       _memoryError = null;
       _autostartError = null;
-    } else if (rpcChanged && _inFlightWriteTokens.isNotEmpty) {
-      // 同机换传输时旧写仍在途：标记需要待旧写结束后再按新连接对账，禁止提前重复提交。
-      _autostartNeedsReconcile = true;
+    } else if (rpcChanged) {
+      _infoInFlight = false;
+      _memoryInFlight = false;
+      _memoryQueued = false;
+      if (_inFlightWriteTokens.isNotEmpty) {
+        // 同机换传输时旧写仍在途：标记需要待旧写结束后再按新连接对账，禁止提前重复提交。
+        _autostartNeedsReconcile = true;
+      }
     }
 
     if (nowRpc != null) {
@@ -366,38 +416,73 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
       setState(() {
         _loadingInfo = false;
         _loadingMemory = false;
+        _infoInFlight = false;
+        _memoryInFlight = false;
+        _memoryQueued = false;
+        _loadingTerminals.clear();
       });
     }
   }
 
-  Future<void> _refreshAll() async {
+  Future<void> _refreshAll({bool silent = false}) async {
     final rpc = widget.model.rpc;
     final computerId = widget.model.activeId;
-    final gen = ++_loadGen;
-    final memGen = ++_memGen;
     if (rpc == null) {
       if (mounted) {
         setState(() {
           _loadingInfo = false;
           _loadingMemory = false;
+          _infoInFlight = false;
+          _memoryInFlight = false;
+          _memoryQueued = false;
+          _loadingTerminals.clear();
         });
       }
       return;
     }
-    if (mounted) {
+    if (silent && (_infoInFlight || _memoryInFlight)) {
+      return;
+    }
+    final gen = ++_loadGen;
+    if (mounted && !silent) {
       setState(() {
         _loadingInfo = true;
         _loadingMemory = true;
         _infoError = null;
         _memoryError = null;
+        _terminalExpandErrors.clear();
       });
     }
     final epoch = _computerEpoch;
-    final expanded = _expanded.toList()..sort();
-    await Future.wait([
-      _fetchInfo(rpc, computerId, epoch, gen, _autostartVersion),
-      _fetchMemory(rpc, computerId, gen, memGen, expanded),
-    ]);
+    final futures = <Future<void>>[
+      _fetchInfo(
+        rpc,
+        computerId,
+        epoch,
+        gen,
+        _autostartVersion,
+        _autostartWriteEpoch,
+        silent: silent,
+      ),
+    ];
+    if (_memoryInFlight) {
+      _memoryQueued = true;
+      _memoryQueuedSilent = _memoryQueuedSilent && silent;
+    } else {
+      final memGen = ++_memGen;
+      final expanded = _expanded.toList()..sort();
+      futures.add(
+        _fetchMemory(
+          rpc,
+          computerId,
+          epoch,
+          memGen,
+          expanded,
+          silent: silent,
+        ),
+      );
+    }
+    await Future.wait(futures);
   }
 
   Future<void> _fetchInfo(
@@ -406,7 +491,10 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
     int epoch,
     int gen,
     int autostartVersionAtStart,
-  ) async {
+    int writeEpochAtStart, {
+    required bool silent,
+  }) async {
+    _infoInFlight = true;
     try {
       final raw = await rpc.call('posse.host.info', const {});
       if (!mounted ||
@@ -417,17 +505,21 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
         return;
       }
       var parsed = HostDetailsData.fromJson(raw);
-      // 若本次读取期间已完成更新的自启写入，不让较早发出的读回执覆盖较新的自启状态。
-      if (autostartVersionAtStart < _autostartVersion &&
-          _info != null &&
-          _infoComputerId == computerId) {
+      // 凡是在最近一次自启写入之前发出的读回执（无论写入成功还是失败），绝不能覆盖较新的自启状态、
+      // 绝不能递增 _reconcileSeq 作废写后的权威对账、也绝不能提前解锁待对账开关。
+      final predatesWrite =
+          writeEpochAtStart < _autostartWriteEpoch ||
+          autostartVersionAtStart < _autostartVersion;
+      if (predatesWrite && _info != null && _infoComputerId == computerId) {
         parsed = parsed.copyWith(
           autostart: _info!.autostart,
           autostartError: _info!.autostartError,
         );
       }
       final autostartReady =
-          parsed.autostart != null && parsed.autostartError.isEmpty;
+          !predatesWrite &&
+          parsed.autostart != null &&
+          parsed.autostartError.isEmpty;
       setState(() {
         if (autostartReady) _reconcileSeq++;
         _info = parsed;
@@ -442,6 +534,7 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
       });
     } catch (err) {
       if (!mounted ||
+          epoch != _computerEpoch ||
           gen != _loadGen ||
           !identical(widget.model.rpc, rpc) ||
           widget.model.activeId != computerId) {
@@ -452,41 +545,68 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
         if (err is RpcException && err.missingMethod) {
           _infoUnsupported = true;
           _infoError = null;
-        } else {
+        } else if (!silent || _info == null) {
           _infoError = err;
         }
       });
+    } finally {
+      if (mounted &&
+          epoch == _computerEpoch &&
+          gen == _loadGen &&
+          identical(widget.model.rpc, rpc) &&
+          widget.model.activeId == computerId) {
+        _infoInFlight = false;
+      }
     }
   }
 
   Future<void> _fetchMemory(
     PhoneRpc rpc,
     String? computerId,
-    int loadGen,
+    int epoch,
     int memGen,
-    List<String> expanded,
-  ) async {
+    List<String> expanded, {
+    required bool silent,
+    Set<String> requestedExpandIds = const {},
+  }) async {
+    _memoryInFlight = true;
     try {
       final raw = await rpc.call(
         'posse.host.memory',
         expanded.isEmpty ? const {} : {'expanded': expanded},
       );
       if (!mounted ||
-          loadGen != _loadGen ||
+          epoch != _computerEpoch ||
           memGen != _memGen ||
           !identical(widget.model.rpc, rpc) ||
           widget.model.activeId != computerId) {
         return;
       }
+      final parsed = HostMemoryData.fromJson(raw);
+      final liveIds = <String>{
+        for (final ws in parsed.workspaces)
+          for (final t in ws.terminals) t.id,
+      };
       setState(() {
-        _memory = HostMemoryData.fromJson(raw);
+        _memory = parsed;
+        _memoryRpc = rpc;
+        _memoryComputerId = computerId;
         _memoryUnsupported = false;
         _memoryError = null;
         _loadingMemory = false;
+        _loadedExpanded
+          ..retainAll(liveIds)
+          ..addAll(expanded.where(liveIds.contains));
+        _loadingTerminals.removeAll(expanded);
+        _loadingTerminals.retainAll(liveIds);
+        for (final id in expanded) {
+          _terminalExpandErrors.remove(id);
+        }
+        _terminalExpandErrors.removeWhere((id, _) => !liveIds.contains(id));
       });
     } catch (err) {
       if (!mounted ||
-          loadGen != _loadGen ||
+          epoch != _computerEpoch ||
           memGen != _memGen ||
           !identical(widget.model.rpc, rpc) ||
           widget.model.activeId != computerId) {
@@ -494,30 +614,178 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
       }
       setState(() {
         _loadingMemory = false;
+        _loadingTerminals.removeAll(expanded);
         if (err is RpcException && err.missingMethod) {
           _memoryUnsupported = true;
           _memoryError = null;
         } else {
-          _memoryError = err;
+          for (final id in requestedExpandIds) {
+            if (_expanded.contains(id)) {
+              _terminalExpandErrors[id] = err;
+            }
+          }
+          if ((!silent || _memory == null) && requestedExpandIds.isEmpty) {
+            _memoryError = err;
+          }
         }
       });
+    } finally {
+      final stillCurrent =
+          mounted &&
+          epoch == _computerEpoch &&
+          memGen == _memGen &&
+          identical(widget.model.rpc, rpc) &&
+          widget.model.activeId == computerId;
+      if (stillCurrent) {
+        _memoryInFlight = false;
+        if (_memoryQueued && !_memoryUnsupported) {
+          _memoryQueued = false;
+          final nextSilent = _memoryQueuedSilent;
+          _memoryQueuedSilent = true;
+          final nextGen = ++_memGen;
+          final nextExpanded = _expanded.toList()..sort();
+          final pendingIds = Set<String>.of(_loadingTerminals);
+          unawaited(
+            _fetchMemory(
+              rpc,
+              computerId,
+              epoch,
+              nextGen,
+              nextExpanded,
+              silent: nextSilent,
+              requestedExpandIds: pendingIds,
+            ),
+          );
+        }
+      }
     }
   }
 
-  Future<void> _toggleTerminal(String termId) async {
+  Future<void> _toggleTerminal(HostMemoryTerminal term) async {
+    if (_expanded.contains(term.id)) {
+      setState(() {
+        _expanded.remove(term.id);
+        _loadingTerminals.remove(term.id);
+        _terminalExpandErrors.remove(term.id);
+      });
+      return;
+    }
     final rpc = widget.model.rpc;
     final computerId = widget.model.activeId;
     if (rpc == null) return;
     setState(() {
-      if (!_expanded.remove(termId)) {
-        _expanded.add(termId);
+      _expanded.add(term.id);
+      _terminalExpandErrors.remove(term.id);
+      if (term.procs.isEmpty) {
+        _loadingTerminals.add(term.id);
       }
-      _loadingMemory = true;
-      _memoryError = null;
     });
+    // 已有内存采样在途时排队等待其结束再按最新 _expanded 补发，避免同时发出第 3 条请求撞服务端 2 席限流。
+    if (_memoryInFlight) {
+      _memoryQueued = true;
+      _memoryQueuedSilent = false;
+      return;
+    }
+    final epoch = _computerEpoch;
     final memGen = ++_memGen;
     final expanded = _expanded.toList()..sort();
-    await _fetchMemory(rpc, computerId, _loadGen, memGen, expanded);
+    await _fetchMemory(
+      rpc,
+      computerId,
+      epoch,
+      memGen,
+      expanded,
+      silent: false,
+      requestedExpandIds: {term.id},
+    );
+  }
+
+  Future<void> _closeTerminal(
+    BuildContext context,
+    HostMemoryTerminal term,
+    SessionTab? tab,
+    String? agent,
+    String label, {
+    required PhoneRpc expectedRpc,
+    required String? expectedComputerId,
+    required int expectedEpoch,
+  }) async {
+    final l = context.l10n;
+    final who = agent == null ? null : chatWho(l, 'assistant', agent);
+    final ok = await showPosseConfirm(
+      context,
+      title: who == null
+          ? l.sessionCloseTerminalConfirm
+          : l.sessionCloseSessionConfirm,
+      body: who == null
+          ? l.sessionCloseTerminalBody(label)
+          : l.sessionCloseSessionBody(who),
+      confirm: l.commonClose,
+      tone: ConfirmTone.danger,
+    );
+    if (!ok || !mounted) return;
+    // 确认面板展示期间若已切换主机或连接代次，直接放弃发送，绝不把旧终端 ID 发给新主机。
+    if (_computerEpoch != expectedEpoch ||
+        widget.model.activeId != expectedComputerId ||
+        !identical(widget.model.rpc, expectedRpc)) {
+      return;
+    }
+    try {
+      await expectedRpc.call('terminal.close', {'terminal': term.id});
+    } catch (error) {
+      if (mounted &&
+          _computerEpoch == expectedEpoch &&
+          widget.model.activeId == expectedComputerId &&
+          identical(widget.model.rpc, expectedRpc)) {
+        ScaffoldMessenger.of(this.context).showSnackBar(
+          SnackBar(content: Text(friendlyError(error, this.context.l10n))),
+        );
+      }
+      return;
+    }
+    if (!mounted ||
+        _computerEpoch != expectedEpoch ||
+        widget.model.activeId != expectedComputerId ||
+        !identical(widget.model.rpc, expectedRpc)) {
+      return;
+    }
+    setState(() {
+      _expanded.remove(term.id);
+      _loadedExpanded.remove(term.id);
+      _loadingTerminals.remove(term.id);
+      _terminalExpandErrors.remove(term.id);
+    });
+    if (tab != null) {
+      unawaited(widget.model.refreshWorktrees());
+    }
+    unawaited(_refreshAll(silent: true));
+  }
+
+  SessionTab? _tabForTerminal(String termId) {
+    for (final list in widget.model.tabs.values) {
+      for (final tab in list) {
+        if (tab.terminalId == termId) return tab;
+      }
+    }
+    return null;
+  }
+
+  String _terminalLabel(
+    AppLocalizations l,
+    HostMemoryTerminal term,
+    SessionTab? tab,
+    String? agent,
+  ) {
+    if (tab != null) {
+      final cleaned = cleanTitle(tab.title);
+      if (cleaned.isNotEmpty) return cleaned;
+    }
+    final fromServer = cleanTitle(term.title);
+    if (fromServer.isNotEmpty) return fromServer;
+    if (agent != null && agent.isNotEmpty) {
+      return chatWho(l, 'assistant', agent);
+    }
+    return l.sessionTerminal;
   }
 
   /// 仅当开关绑定的电脑 ID 与当前活跃 RPC 完全一致、且无待对账/在途写时才允许提交修改，防切主机误写与并发叠写。
@@ -534,6 +802,8 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
     final epoch = _computerEpoch;
     final token = ++_writeTokenSeq;
     setState(() {
+      _autostartWriteEpoch++;
+      _autostartVersion++;
       _reconcileSeq++;
       _inFlightWriteTokens.add(token);
       _autostartError = null;
@@ -642,21 +912,10 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
     final computer = widget.model.current;
     final title = widget.model.labelOf(computer, l);
     final connected = widget.model.rpc != null;
-    final refreshing = _loadingInfo || _loadingMemory;
 
     return Scaffold(
       appBar: AppBar(
         title: Text(title.isEmpty ? l.hostDetailsTitle : title),
-        actions: [
-          if (connected)
-            IconButton(
-              tooltip: l.hostDetailRefresh,
-              onPressed: refreshing ? null : () => unawaited(_refreshAll()),
-              icon: refreshing
-                  ? const HexSpinner(size: Ic.medium)
-                  : const ReiconView(Reicons.refresh),
-            ),
-        ],
       ),
       body: SideSafe(
         child: !connected
@@ -688,22 +947,12 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
                     if (!_infoUnsupported && _info != null)
                       _buildAutostartSection(context, c, l, _info!),
                     if (!_memoryUnsupported)
-                      _buildMemorySection(context, c, l)
+                      ..._buildResourceSections(context, c, l)
                     else if (!_infoUnsupported)
                       Section(
                         title: l.hostSectionResources,
                         children: [
-                          Padding(
-                            padding: const EdgeInsets.all(14),
-                            child: Text(
-                              l.hostDetailLegacyNote,
-                              style: TextStyle(
-                                fontSize: Fs.small,
-                                height: Lh.body,
-                                color: c.muted,
-                              ),
-                            ),
-                          ),
+                          _fullWidthNote(c, l.hostDetailLegacyNote),
                         ],
                       ),
                   ],
@@ -754,6 +1003,64 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
         : version;
 
     final rows = <Widget>[];
+    final route = routeLabel(
+      l,
+      widget.model.connectedUrl,
+      peerRoute: widget.model.tailscalePeerRoute,
+    );
+    final hasLatency =
+        widget.model.latency != null || widget.model.unresponsive;
+    if (route != null || hasLatency) {
+      rows.add(
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  l.hostFieldConnection,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: Fs.body, color: c.muted),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                flex: 2,
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: Wrap(
+                    alignment: WrapAlignment.end,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 2,
+                    children: [
+                      if (route != null)
+                        Text(
+                          route,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: Fs.body, color: c.text),
+                        ),
+                      if (hasLatency)
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerRight,
+                          child: LatencyLabel(
+                            latency: widget.model.latency,
+                            unresponsive: widget.model.unresponsive,
+                            gap: 0,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     if (editionLabel.isNotEmpty) {
       rows.add(_kvRow(c, l.hostFieldEdition, editionLabel));
     }
@@ -778,23 +1085,7 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
       rows.add(_kvRow(c, l.hostFieldProcess, procText, monospace: true));
     }
     if (info != null && info.home.isNotEmpty) {
-      rows.add(
-        RowTile(
-          chevron: false,
-          title: Text(
-            l.hostFieldDataDir,
-            style: TextStyle(fontSize: Fs.small, color: c.muted),
-          ),
-          subtitle: Text(
-            info.home,
-            style: mono(Fs.small, color: c.text),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-          ),
-          trailing: ReiconView(Reicons.copy, size: Ic.small, color: c.muted),
-          onTap: () => unawaited(_copyText(info.home)),
-        ),
-      );
+      rows.add(_copyPathRow(c, l.hostFieldDataDir, info.home));
     }
     if (rows.isEmpty && _loadingInfo) {
       rows.add(
@@ -804,9 +1095,13 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
             children: [
               const HexSpinner(size: Ic.medium),
               const SizedBox(width: 8),
-              Text(
-                l.hostDetailLoading,
-                style: TextStyle(fontSize: Fs.body, color: c.muted),
+              Expanded(
+                child: Text(
+                  l.hostDetailLoading,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: Fs.body, color: c.muted),
+                ),
               ),
             ],
           ),
@@ -822,53 +1117,27 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
     AppLocalizations l,
     HostDetailsData info,
   ) {
-    final auto = info.autostart;
-    final rows = <Widget>[];
-    if (_autostartError != null) {
-      rows.add(
-        Padding(
-          padding: const EdgeInsets.fromLTRB(14, 12, 14, 4),
-          child: Text(
-            friendlyError(_autostartError!, l),
-            style: TextStyle(
-              fontSize: Fs.small,
-              height: Lh.body,
-              color: c.danger,
-            ),
-          ),
-        ),
+    // 完整版 Posse.app 走 macOS 系统登录项，不走无头版的 LaunchAgent plist；只给明确提示，避免误导。
+    if (info.edition == 'full') {
+      return Section(
+        title: l.hostSectionAutostart,
+        children: [_fullWidthNote(c, l.hostAutostartFullNote)],
       );
     }
+
+    final auto = info.autostart;
+    final rows = <Widget>[];
+    String? footerNote;
+
+    if (_autostartError != null) {
+      rows.add(_fullWidthNote(c, friendlyError(_autostartError!, l), color: c.danger));
+    }
     if (info.autostartError.isNotEmpty) {
-      rows.add(
-        Padding(
-          padding: const EdgeInsets.all(14),
-          child: Text(
-            info.autostartError,
-            style: TextStyle(
-              fontSize: Fs.small,
-              height: Lh.body,
-              color: c.danger,
-            ),
-          ),
-        ),
-      );
+      rows.add(_fullWidthNote(c, info.autostartError, color: c.danger));
       return Section(title: l.hostSectionAutostart, children: rows);
     }
     if (auto == null || !auto.supported) {
-      rows.add(
-        Padding(
-          padding: const EdgeInsets.all(14),
-          child: Text(
-            l.hostAutostartUnsupported,
-            style: TextStyle(
-              fontSize: Fs.small,
-              height: Lh.body,
-              color: c.muted,
-            ),
-          ),
-        ),
-      );
+      rows.add(_fullWidthNote(c, l.hostAutostartUnsupported));
       return Section(title: l.hostSectionAutostart, children: rows);
     }
 
@@ -920,9 +1189,8 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
                 const HexSpinner(size: Ic.medium),
                 const SizedBox(width: 8),
               ],
-              Switch.adaptive(
+              PosseSwitch(
                 value: auto.enabled,
-                activeTrackColor: c.accent,
                 onChanged: (_autostartBusy || !canWriteNow)
                     ? null
                     : (v) => unawaited(
@@ -937,57 +1205,14 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
           ),
         ),
       );
-      rows.add(
-        Padding(
-          padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
-          child: Text(
-            l.hostAutostartToggleNote,
-            style: TextStyle(
-              fontSize: Fs.small,
-              height: Lh.body,
-              color: c.muted,
-            ),
-          ),
-        ),
-      );
+      footerNote = l.hostAutostartToggleNote;
     } else {
       rows.add(_kvRow(c, serviceKind, statusText));
-      final note = info.edition == 'full'
-          ? l.hostAutostartFullNote
-          : l.hostAutostartCustomNote;
-      rows.add(
-        Padding(
-          padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
-          child: Text(
-            note,
-            style: TextStyle(
-              fontSize: Fs.small,
-              height: Lh.body,
-              color: c.muted,
-            ),
-          ),
-        ),
-      );
+      footerNote = l.hostAutostartCustomNote;
     }
 
     if (auto.path.isNotEmpty) {
-      rows.add(
-        RowTile(
-          chevron: false,
-          title: Text(
-            l.hostAutostartFieldPath,
-            style: TextStyle(fontSize: Fs.small, color: c.muted),
-          ),
-          subtitle: Text(
-            auto.path,
-            style: mono(Fs.small, color: c.text),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-          ),
-          trailing: ReiconView(Reicons.copy, size: Ic.small, color: c.muted),
-          onTap: () => unawaited(_copyText(auto.path)),
-        ),
-      );
+      rows.add(_copyPathRow(c, l.hostAutostartFieldPath, auto.path));
     }
 
     if (auto.noteCode == 'aqua_inactive') {
@@ -999,62 +1224,96 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
     if (auto.kind == 'systemd' &&
         (auto.linger == 'no' || auto.noteCode == 'systemd_linger_disabled')) {
       rows.add(
-        Padding(
-          padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
-          child: Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: c.soft(c.honey),
-              borderRadius: BorderRadius.circular(Rd.input),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  l.hostAutostartNoteLinger,
-                  style: TextStyle(
-                    fontSize: Fs.small,
-                    height: Lh.body,
-                    color: c.text,
+        SizedBox(
+          width: double.infinity,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
+            child: Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: c.soft(c.honey),
+                borderRadius: BorderRadius.circular(Rd.input),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    l.hostAutostartNoteLinger,
+                    style: TextStyle(
+                      fontSize: Fs.small,
+                      height: Lh.body,
+                      color: c.text,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        _linuxLingerCommand,
-                        style: mono(Fs.small, color: c.text),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _linuxLingerCommand,
+                          style: mono(Fs.small, color: c.text),
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    TextButton(
-                      onPressed: () =>
-                          unawaited(_copyText(_linuxLingerCommand)),
-                      child: Text(l.hostAutostartCopyLinger),
-                    ),
-                  ],
-                ),
-              ],
+                      const SizedBox(width: 8),
+                      TextButton(
+                        onPressed: () =>
+                            unawaited(_copyText(_linuxLingerCommand)),
+                        child: Text(l.hostAutostartCopyLinger),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
         ),
       );
     }
 
-    return Section(title: l.hostSectionAutostart, children: rows);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Section(
+          title: l.hostSectionAutostart,
+          margin: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+          children: rows,
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+          child: Text(
+            footerNote,
+            style: TextStyle(
+              fontSize: Fs.small,
+              height: Lh.body,
+              color: c.muted,
+            ),
+          ),
+        ),
+      ],
+    );
   }
 
-  Widget _buildMemorySection(
+  List<Widget> _buildResourceSections(
     BuildContext context,
     PosseColors c,
     AppLocalizations l,
   ) {
     final info = _info;
     final mem = _memory;
-    final rows = <Widget>[];
+    final summaryRows = <Widget>[];
+    if (info != null && mem != null && info.daemonMemoryKB > 0) {
+      summaryRows.add(
+        _kvRow(
+          c,
+          l.hostResTotalMem,
+          _formatMemoryKB(info.daemonMemoryKB + mem.totalKB),
+          monospace: true,
+          emphasize: true,
+        ),
+      );
+    }
     if (info != null && info.daemonMemoryKB > 0) {
-      rows.add(
+      summaryRows.add(
         _kvRow(
           c,
           l.hostResDaemonMem,
@@ -1063,17 +1322,8 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
         ),
       );
     }
-    if (info != null) {
-      rows.add(
-        _kvRow(
-          c,
-          l.hostResTerminals,
-          l.hostResTerminalsCount(info.runningTerminals, info.terminals),
-        ),
-      );
-    }
     if (mem != null) {
-      rows.add(
+      summaryRows.add(
         _kvRow(
           c,
           l.hostResTermsMem,
@@ -1082,150 +1332,72 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
         ),
       );
     }
-    if (_memoryError != null) {
-      rows.add(
-        Padding(
-          padding: const EdgeInsets.all(14),
-          child: Text(
-            friendlyError(_memoryError!, l),
-            style: TextStyle(
-              fontSize: Fs.small,
-              height: Lh.body,
-              color: c.danger,
-            ),
-          ),
+    if (info != null) {
+      summaryRows.add(
+        _kvRow(
+          c,
+          l.hostResTerminals,
+          l.hostResTerminalsCount(info.runningTerminals, info.terminals),
         ),
       );
+    }
+    if (_memoryError != null) {
+      summaryRows.add(
+        _fullWidthNote(c, friendlyError(_memoryError!, l), color: c.danger),
+      );
     } else if (_loadingMemory && mem == null) {
-      rows.add(
+      summaryRows.add(
         Padding(
           padding: const EdgeInsets.all(14),
           child: Row(
             children: [
               const HexSpinner(size: Ic.medium),
               const SizedBox(width: 8),
-              Text(
-                l.hostDetailLoading,
-                style: TextStyle(fontSize: Fs.small, color: c.muted),
+              Expanded(
+                child: Text(
+                  l.hostDetailLoading,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: Fs.small, color: c.muted),
+                ),
               ),
             ],
           ),
         ),
       );
     }
-    if (mem != null) {
-      for (final ws in mem.workspaces) {
-        rows.add(
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 10, 14, 4),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    ws.label,
-                    style: TextStyle(
-                      fontSize: Fs.small,
-                      fontWeight: Fw.medium,
-                      color: c.muted,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  _formatMemoryKB(ws.kb),
-                  style: mono(Fs.small, color: c.muted),
-                ),
-              ],
-            ),
+
+    final sections = <Widget>[
+      Section(
+        title: l.hostSectionResources,
+        margin: EdgeInsets.fromLTRB(
+          16,
+          0,
+          16,
+          mem != null && mem.workspaces.isNotEmpty ? 12 : 20,
+        ),
+        children: summaryRows,
+      ),
+    ];
+
+    if (mem != null && mem.workspaces.isNotEmpty) {
+      for (var i = 0; i < mem.workspaces.length; i++) {
+        final ws = mem.workspaces[i];
+        final isLast = i == mem.workspaces.length - 1;
+        sections.add(
+          _buildWorkspaceCard(
+            context,
+            c,
+            l,
+            ws,
+            bottomMargin: isLast && mem.truncated ? 6 : 12,
           ),
         );
-        for (final term in ws.terminals) {
-          final isOpen = _expanded.contains(term.id);
-          rows.add(
-            InkWell(
-              onTap: () => unawaited(_toggleTerminal(term.id)),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 10,
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        ReiconView(
-                          isOpen
-                              ? Reicons.chevronDown
-                              : Reicons.chevronRight,
-                          size: Ic.small,
-                          color: c.faint,
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            term.title.isEmpty ? term.id : term.title,
-                            style: TextStyle(fontSize: Fs.body, color: c.text),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          _formatMemoryKB(term.kb),
-                          style: mono(Fs.small, color: c.muted),
-                        ),
-                      ],
-                    ),
-                    if (isOpen && term.procs.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(left: 20, top: 6),
-                        child: Column(
-                          children: [
-                            for (final proc in term.procs)
-                              Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 2,
-                                ),
-                                child: Row(
-                                  children: [
-                                    Expanded(
-                                      child: Text(
-                                        proc.count > 1
-                                            ? l.hostResProcGroup(
-                                                proc.name,
-                                                proc.count,
-                                              )
-                                            : proc.name,
-                                        style: mono(Fs.small, color: c.muted),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Text(
-                                      _formatMemoryKB(proc.kb),
-                                      style: mono(Fs.small, color: c.faint),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-          );
-        }
       }
       if (mem.truncated) {
-        rows.add(
+        sections.add(
           Padding(
-            padding: const EdgeInsets.fromLTRB(14, 6, 14, 12),
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
             child: Text(
               l.hostResTruncated,
               style: TextStyle(
@@ -1238,7 +1410,344 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
         );
       }
     }
-    return Section(title: l.hostSectionResources, children: rows);
+    return sections;
+  }
+
+  Widget _buildWorkspaceCard(
+    BuildContext context,
+    PosseColors c,
+    AppLocalizations l,
+    HostMemoryWorkspace ws, {
+    required double bottomMargin,
+  }) {
+    final memMaxW = MediaQuery.sizeOf(context).width * 0.35;
+    return Column(
+      key: ValueKey('host-ws-${ws.id}'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 6),
+          child: Row(
+            children: [
+              FileIconView(ws.label, size: Ic.small, dir: true),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  ws.label,
+                  style: TextStyle(
+                    fontSize: Fs.small,
+                    fontWeight: Fw.medium,
+                    color: c.muted,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: 8),
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: memMaxW),
+                child: Text(
+                  _formatMemoryKB(ws.kb),
+                  textAlign: TextAlign.end,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: mono(Fs.small, color: c.muted),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Section(
+          inset: _termRowDividerInset,
+          margin: EdgeInsets.fromLTRB(16, 0, 16, bottomMargin),
+          children: [
+            for (final term in ws.terminals)
+              _buildTerminalRow(context, c, l, term),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTerminalRow(
+    BuildContext context,
+    PosseColors c,
+    AppLocalizations l,
+    HostMemoryTerminal term,
+  ) {
+    final isOpen = _expanded.contains(term.id);
+    final expandErr = _terminalExpandErrors[term.id];
+    final isCounting =
+        _loadingTerminals.contains(term.id) ||
+        (isOpen &&
+            term.procs.isEmpty &&
+            expandErr == null &&
+            !_loadedExpanded.contains(term.id));
+    final tab = _tabForTerminal(term.id);
+    final agent = (tab?.agent?.isNotEmpty == true)
+        ? tab!.agent
+        : (term.agent.isNotEmpty ? term.agent : null);
+    final label = _terminalLabel(l, term, tab, agent);
+    final memRpc = _memoryRpc;
+    final memComputerId = _memoryComputerId;
+    final canClose =
+        memRpc != null &&
+        identical(widget.model.rpc, memRpc) &&
+        widget.model.activeId == memComputerId;
+    final epoch = _computerEpoch;
+    final memMaxW = MediaQuery.sizeOf(context).width * 0.35;
+
+    return InkWell(
+      onTap: () => unawaited(_toggleTerminal(term)),
+      highlightColor: c.wash,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                AnimatedRotation(
+                  turns: isOpen ? 0.25 : 0,
+                  duration: reduceMotionOf(context)
+                      ? Duration.zero
+                      : const Duration(milliseconds: 150),
+                  child: ReiconView(
+                    Reicons.chevronRight,
+                    size: Ic.small,
+                    color: c.faint,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                AgentTile(agent: agent, size: Ic.medium),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    label,
+                    style: TextStyle(fontSize: Fs.body, color: c.text),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: memMaxW),
+                  child: Text(
+                    _formatMemoryKB(term.kb),
+                    textAlign: TextAlign.end,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: mono(Fs.small, color: c.muted),
+                  ),
+                ),
+              ],
+            ),
+            if (isOpen)
+              Padding(
+                padding: const EdgeInsets.only(left: 24, top: 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (isCounting && term.procs.isEmpty)
+                      Row(
+                        children: [
+                          const HexSpinner(size: Ic.glyph),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              l.hostResCounting,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: Fs.small,
+                                color: c.muted,
+                              ),
+                            ),
+                          ),
+                        ],
+                      )
+                    else if (term.procs.isNotEmpty)
+                      for (final proc in term.procs)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 2),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  proc.count > 1
+                                      ? l.hostResProcGroup(
+                                          proc.name,
+                                          proc.count,
+                                        )
+                                      : proc.name,
+                                  style: mono(Fs.small, color: c.muted),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              ConstrainedBox(
+                                constraints: BoxConstraints(maxWidth: memMaxW),
+                                child: Text(
+                                  _formatMemoryKB(proc.kb),
+                                  textAlign: TextAlign.end,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: mono(Fs.small, color: c.faint),
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                    else if (expandErr != null)
+                      Text(
+                        friendlyError(expandErr, l),
+                        style: TextStyle(
+                          fontSize: Fs.small,
+                          height: Lh.body,
+                          color: c.danger,
+                        ),
+                      )
+                    else
+                      Text(
+                        l.hostResNoProcs,
+                        style: TextStyle(fontSize: Fs.small, color: c.faint),
+                      ),
+                    if (tab != null || canClose) ...[
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          if (tab != null)
+                            _termActionChip(
+                              icon: Reicons.openWith,
+                              label: l.hostResOpenSession,
+                              fg: c.accent,
+                              bg: c.tint,
+                              onTap: () =>
+                                  openSession(context, widget.model, tab),
+                            ),
+                          if (canClose)
+                            _termActionChip(
+                              icon: Reicons.close,
+                              label: l.commonClose,
+                              fg: c.danger,
+                              bg: c.soft(c.danger),
+                              onTap: () => unawaited(
+                                _closeTerminal(
+                                  context,
+                                  term,
+                                  tab,
+                                  agent,
+                                  label,
+                                  expectedRpc: memRpc,
+                                  expectedComputerId: memComputerId,
+                                  expectedEpoch: epoch,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _termActionChip({
+    required ReiconData icon,
+    required String label,
+    required Color fg,
+    required Color bg,
+    required VoidCallback onTap,
+  }) {
+    return Material(
+      color: bg,
+      borderRadius: BorderRadius.circular(Rd.button),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ReiconView(icon, size: Ic.inline, color: fg),
+              const SizedBox(width: 4),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: Fs.small,
+                    fontWeight: Fw.medium,
+                    color: fg,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _copyPathRow(PosseColors c, String label, String path) {
+    return InkWell(
+      onTap: () => unawaited(_copyText(path)),
+      highlightColor: c.wash,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    label,
+                    style: TextStyle(fontSize: Fs.small, color: c.muted),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    path,
+                    style: mono(Fs.small, color: c.text),
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 12),
+            ReiconView(Reicons.copy, size: Ic.small, color: c.muted),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _fullWidthNote(PosseColors c, String text, {Color? color}) {
+    return SizedBox(
+      width: double.infinity,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Text(
+          text,
+          style: TextStyle(
+            fontSize: Fs.small,
+            height: Lh.body,
+            color: color ?? c.muted,
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _kvRow(
@@ -1246,21 +1755,42 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
     String label,
     String value, {
     bool monospace = false,
+    bool emphasize = false,
   }) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       child: Row(
         children: [
-          Text(label, style: TextStyle(fontSize: Fs.body, color: c.muted)),
+          Expanded(
+            flex: 2,
+            child: Text(
+              label,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: Fs.body,
+                fontWeight: emphasize ? Fw.medium : Fw.body,
+                color: emphasize ? c.text : c.muted,
+              ),
+            ),
+          ),
           const SizedBox(width: 12),
           Expanded(
+            flex: 3,
             child: Text(
               value,
               textAlign: TextAlign.end,
               style: monospace
-                  ? mono(Fs.small, color: c.text)
-                  : TextStyle(fontSize: Fs.body, color: c.text),
-              maxLines: 1,
+                  ? mono(
+                      Fs.small,
+                      color: c.text,
+                    ).copyWith(fontWeight: emphasize ? Fw.medium : Fw.body)
+                  : TextStyle(
+                      fontSize: Fs.body,
+                      fontWeight: emphasize ? Fw.medium : Fw.body,
+                      color: c.text,
+                    ),
+              maxLines: 2,
               overflow: TextOverflow.ellipsis,
             ),
           ),
@@ -1270,17 +1800,20 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
   }
 
   Widget _noteBanner(PosseColors c, Color tone, String text) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(14, 8, 14, 12),
-      child: Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: c.soft(tone),
-          borderRadius: BorderRadius.circular(Rd.input),
-        ),
-        child: Text(
-          text,
-          style: TextStyle(fontSize: Fs.small, height: Lh.body, color: c.text),
+    return SizedBox(
+      width: double.infinity,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: c.soft(tone),
+            borderRadius: BorderRadius.circular(Rd.input),
+          ),
+          child: Text(
+            text,
+            style: TextStyle(fontSize: Fs.small, height: Lh.body, color: c.text),
+          ),
         ),
       ),
     );

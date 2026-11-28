@@ -60,7 +60,13 @@ void main() {
       ),
     );
     expect(find.text('AI 积分余额 0'), findsOneWidget);
-    expect(find.text('在 Google One 查看积分明细'), findsOneWidget);
+    expect(find.text('积分明细'), findsOneWidget);
+    expect(
+      (tester.getCenter(find.text('AI 积分余额 0')).dy -
+              tester.getCenter(find.text('积分明细')).dy)
+          .abs(),
+      lessThan(2),
+    );
     expect(find.byType(UsageBar), findsNothing);
   });
 

@@ -37,10 +37,10 @@ DraftKeyAction draftKeyAction({
   };
 }
 
-/// 单行草稿/语音栏的基准高度：上边线 1 + 外边距 6×2 + 胶囊边框 1×2 + 胶囊内边距 4×2 + 34 按钮行 = 57。
+/// 单行草稿/语音栏的基准高度：外边距 6×2 + 胶囊边框 1×2 + 胶囊内边距 4×2 + 34 按钮行 = 56。
 /// 常驻模式下终端可视高度直接扣掉这部分，首帧就刚好停在语音条上方、不遮挡底部会话也不裁切顶部；
 /// 多行输入、实时预览或重试条多出的高度仍并入 covered 走 keyboardLift，不触发 PTY resize。
-const terminalDraftBarBaseHeight = 57.0;
+const terminalDraftBarBaseHeight = 56.0;
 
 /// 终端页底部的草稿输入栏（Staged Input）：
 /// 浮在 [TerminalKeyBar] 正上方，通过 [onHeightChanged] 把实际高度回报给终端页，
@@ -146,10 +146,7 @@ class _TerminalDraftBarState extends State<TerminalDraftBar> {
 
     return Container(
       key: _boxKey,
-      decoration: BoxDecoration(
-        color: c.band,
-        border: Border(top: BorderSide(color: c.line)),
-      ),
+      color: c.band,
       child: SafeArea(
         top: false,
         bottom: false,

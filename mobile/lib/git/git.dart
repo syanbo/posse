@@ -403,7 +403,7 @@ class _GitPaneState extends State<GitPane> {
         child: LayoutBuilder(
           builder: (context, box) => Row(
             children: [
-              FileIconView(repo.name, size: Ic.medium, dir: true, open: open),
+              FileIconView(repo.name, size: Ic.medium, dir: true),
               const SizedBox(width: 8),
               // 仓库名最多占一半多，剩下的给分支；进行中的操作和报错写在分支前面，不被截掉
               ConstrainedBox(
@@ -629,7 +629,7 @@ class _GitPaneState extends State<GitPane> {
       depth: row.depth + 1,
       child: Row(
         children: [
-          FileIconView(row.label, size: Ic.medium, dir: true, open: open),
+          FileIconView(row.label, size: Ic.medium, dir: true),
           const SizedBox(width: 8),
           Flexible(
             child: Text(

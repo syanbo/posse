@@ -2,11 +2,13 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:posse_quic/posse_quic.dart' show TailscalePeerRoute;
 
 import '../chat/latency_label.dart';
 import '../l10n/l10n.dart';
 import '../ui/theme.dart';
-import 'chrome.dart' show deskBarTrack, deskFpsLabel, deskFpsValue;
+import 'chrome.dart'
+    show deskBarTrack, deskFpsLabel, deskFpsValue, deskNonDirectPathLabel;
 import '../ui/reicon.dart';
 
 const deskControlExtent = 40.0;
@@ -455,6 +457,8 @@ class DeskStatusPill extends StatelessWidget {
     this.fps = -1,
     this.video = false,
     this.still = false,
+    this.path,
+    this.peerRoute,
   });
 
   final Duration? latency;
@@ -465,18 +469,18 @@ class DeskStatusPill extends StatelessWidget {
   final double fps;
   final bool video;
   final bool still;
+  final String? path;
+  final TailscalePeerRoute? peerRoute;
 
   @override
   Widget build(BuildContext context) {
     final c = PosseColors.of(context);
     final l = context.l10n;
     final unknown = latency == null && !unresponsive;
-    final label = reconnecting
+    final alert = reconnecting
         ? l.deskReconnecting
         : unresponsive
         ? l.chatLatencyUnresponsive
-        : latencyIsHigh(latency)
-        ? l.deskHighLatency
         : null;
     final icon = reconnecting
         ? latencyIcon(null, unresponsive: true)
@@ -488,6 +492,10 @@ class DeskStatusPill extends StatelessWidget {
         : latencyColor(c, latency, unresponsive: unresponsive);
     final fpsText = deskFpsValue(l, fps, video: video, still: still);
     final fpsSemantic = deskFpsLabel(l, fps, video: video, still: still);
+    final route = alert == null
+        ? deskNonDirectPathLabel(l, path, peerRoute: peerRoute)
+        : null;
+    final maxW = MediaQuery.sizeOf(context).width * 0.65;
     return Tooltip(
       message: l.deskConnectionDetails,
       child: Semantics(
@@ -503,52 +511,58 @@ class DeskStatusPill extends StatelessWidget {
             onTap: onTap,
             child: ConstrainedBox(
               constraints: BoxConstraints(
-                maxWidth: MediaQuery.sizeOf(context).width / 2,
+                minHeight: deskControlExtent,
+                maxHeight: deskControlExtent,
+                maxWidth: maxW,
               ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  SizedBox.square(
-                    dimension: deskControlExtent,
-                    child: Padding(
-                      padding: const EdgeInsets.all(2),
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            ReiconView(icon, size: Ic.inline, color: color),
-                            const SizedBox(height: 2),
-                            Text(
-                              fpsText,
-                              maxLines: 1,
-                              softWrap: false,
-                              style: TextStyle(
-                                fontSize: Fs.tiny,
-                                fontWeight: Fw.medium,
-                                color: color,
-                                fontFeatures: const [
-                                  FontFeature.tabularFigures(),
-                                ],
-                              ),
-                            ),
-                          ],
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.center,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      ReiconView(icon, size: Ic.inline, color: color),
+                      if (alert != null) ...[
+                        const SizedBox(width: 6),
+                        Text(
+                          alert,
+                          maxLines: 1,
+                          softWrap: false,
+                          style: statusLineStyle(color),
                         ),
-                      ),
-                    ),
+                      ] else ...[
+                        if (latency != null) ...[
+                          const SizedBox(width: 4),
+                          Text(
+                            '${latency!.inMilliseconds}ms',
+                            maxLines: 1,
+                            softWrap: false,
+                            style: statusLineStyle(color),
+                          ),
+                        ],
+                        const SizedBox(width: 8),
+                        Text(
+                          fpsText,
+                          maxLines: 1,
+                          softWrap: false,
+                          style: statusLineStyle(c.muted),
+                        ),
+                        if (route != null) ...[
+                          const SizedBox(width: 8),
+                          Text(
+                            route,
+                            maxLines: 1,
+                            softWrap: false,
+                            style: statusLineStyle(c.faint),
+                          ),
+                        ],
+                      ],
+                    ],
                   ),
-                  if (label != null) ...[
-                    Flexible(
-                      child: Text(
-                        label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: statusLineStyle(c.text),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                  ],
-                ],
+                ),
               ),
             ),
           ),
@@ -633,7 +647,7 @@ class DeskToolbar extends StatelessWidget {
       if (onView case final pick?)
         _DeskButton(
           buttonKey: const Key('desk-toolbar-view'),
-          icon: Reicons.computer,
+          icon: Reicons.desktop,
           tooltip: l.deskViewTip,
           onTap: pick,
         ),

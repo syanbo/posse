@@ -1239,7 +1239,6 @@ class _TerminalScreenState extends State<TerminalScreen>
                 switchIcon: Reicons.chat,
                 media: hasMedia(_liveTab),
                 tools: hasTools(_liveTab),
-                antigravityCommands: _liveTab.agent == 'antigravity' && !_ended,
                 // 打开时终端保持电脑的尺寸，手机左右滑着看；关着时按手机屏幕重排
                 // agent 退出后临时按电脑布局看时开关也显示开着；只关掉这次让位时不改全局设置
                 desk: _fitDesktop,
@@ -1255,11 +1254,6 @@ class _TerminalScreenState extends State<TerminalScreen>
                 },
               );
               if (!mounted) return;
-              if (action != null && (action == '/skills' || action == '/mcp')) {
-                await Clipboard.setData(ClipboardData(text: action));
-                if (mounted) _flash(this.context.l10n.commonCopied);
-                return;
-              }
               if (action == 'media') {
                 nav.push(
                   MaterialPageRoute<void>(
@@ -1287,10 +1281,6 @@ class _TerminalScreenState extends State<TerminalScreen>
           ),
           const SizedBox(width: 4),
         ],
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(1),
-          child: Divider(height: 1, color: c.line),
-        ),
       ),
       // 键盘弹出时终端不跟着变矮：行数不变，电脑上的 agent 不用按新尺寸重画。
       // 快捷键栏贴着键盘，终端整体往上挪到最后一行内容露出来，挪出顶端的部分裁掉
@@ -1515,8 +1505,8 @@ TerminalTheme terminalTheme(
 /// 加上程序自己的缩进（grok 左边 2 到 5 列）显得空，所以只留一点。
 const _termPadding = EdgeInsets.fromLTRB(4, 4, 4, 0);
 
-/// 快捷键栏不算底部安全区的高度：40 的按键行加 1 的上边线。
-const _keyBarHeight = 41.0;
+/// 快捷键栏不算底部安全区的高度：40 的按键行。
+const _keyBarHeight = 40.0;
 
 /// grok 左右各自留的空白列数（46 列宽时实测）。
 const _grokMargin = 2;
@@ -1749,14 +1739,11 @@ class TerminalKeyBar extends StatelessWidget {
     final c = PosseColors.of(context);
     final shown = _visibleKeys;
     return Container(
-      decoration: BoxDecoration(
-        color: c.band,
-        border: Border(top: BorderSide(color: c.line)),
-      ),
+      color: c.band,
       child: SafeArea(
         top: false,
         child: SizedBox(
-          height: _keyBarHeight - 1,
+          height: _keyBarHeight,
           child: ReorderableListView.builder(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),

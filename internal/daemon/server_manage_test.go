@@ -19,12 +19,13 @@ type fakeMemTerm struct {
 	host.Terminal
 	pid   int
 	title string
+	agent host.AgentState
 }
 
 func (f fakeMemTerm) Running() bool          { return true }
 func (f fakeMemTerm) Pid() int               { return f.pid }
 func (f fakeMemTerm) Title() string          { return f.title }
-func (f fakeMemTerm) Agent() host.AgentState { return host.AgentState{} }
+func (f fakeMemTerm) Agent() host.AgentState { return f.agent }
 
 func TestDaemonMemoryReadOnlyNoArgvLeakAndStableTotal(t *testing.T) {
 	d := &Daemon{
@@ -83,6 +84,34 @@ func TestDaemonMemoryReadOnlyNoArgvLeakAndStableTotal(t *testing.T) {
 	}
 	if len(resPlain.Workspaces) != 1 {
 		t.Fatalf("plain workspaces = %+v", resPlain)
+	}
+}
+
+func TestDaemonMemoryUsesAgentSessionTitle(t *testing.T) {
+	d := &Daemon{
+		instanceID: "one",
+		terms: map[string]*session{
+			"t_agy": {
+				Terminal: fakeMemTerm{
+					pid:   os.Getpid(),
+					agent: host.AgentState{Title: "API Quota Consultation"},
+				},
+				ID:          "t_agy",
+				WorkspaceID: "ws_1",
+				agent:       "antigravity",
+			},
+		},
+	}
+	res, err := d.queryDaemonMemory(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("queryDaemonMemory failed: %v", err)
+	}
+	if len(res.Workspaces) != 1 || len(res.Workspaces[0].Terminals) != 1 {
+		t.Fatalf("unexpected workspaces: %+v", res)
+	}
+	got := res.Workspaces[0].Terminals[0]
+	if got.Title != "API Quota Consultation" || got.Agent != "antigravity" {
+		t.Fatalf("got title=%q agent=%q, want session title and agent", got.Title, got.Agent)
 	}
 }
 

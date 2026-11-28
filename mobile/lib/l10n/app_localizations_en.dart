@@ -1417,9 +1417,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get hostDetailsTitle => 'Host Details';
 
   @override
-  String get hostDetailRefresh => 'Refresh';
-
-  @override
   String get hostDetailDisconnected =>
       'Connect to a host to inspect server details, resource usage, and startup settings.';
 
@@ -1441,6 +1438,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get hostSectionAutostart => 'Startup Service';
+
+  @override
+  String get hostFieldConnection => 'Connection';
 
   @override
   String get hostFieldEdition => 'Edition';
@@ -1477,6 +1477,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get hostFieldDataDir => 'Data Directory';
 
   @override
+  String get hostResTotalMem => 'Total Memory';
+
+  @override
   String get hostResDaemonMem => 'Daemon Memory';
 
   @override
@@ -1489,6 +1492,15 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get hostResTermsMem => 'Terminal Processes';
+
+  @override
+  String get hostResCounting => 'Counting…';
+
+  @override
+  String get hostResNoProcs => 'No child processes';
+
+  @override
+  String get hostResOpenSession => 'Open';
 
   @override
   String get hostResTruncated =>
@@ -1945,16 +1957,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get sessionToolsNote =>
       'Skills, MCP servers, and command-line tools used';
-
-  @override
-  String get sessionAntigravityCopySkills => 'Copy /skills';
-
-  @override
-  String get sessionAntigravityCopyMcp => 'Copy /mcp';
-
-  @override
-  String get sessionAntigravityMcpNote =>
-      'Run it at the Antigravity prompt for live connection status';
 
   @override
   String get sessionWorkspace => 'Workspace';
@@ -2510,7 +2512,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'Posse on the computer is too old. Update it to refresh.';
 
   @override
-  String get usageAICreditActivity => 'View credit activity on Google One';
+  String get usageAICreditActivity => 'Activity';
 
   @override
   String usageAICreditBalance(int count, String stale) {

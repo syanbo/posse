@@ -1339,9 +1339,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get hostDetailsTitle => '主机详情';
 
   @override
-  String get hostDetailRefresh => '刷新';
-
-  @override
   String get hostDetailDisconnected => '连接主机后可查看服务端详情、资源占用与开机自启配置。';
 
   @override
@@ -1361,6 +1358,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get hostSectionAutostart => '开机自启';
+
+  @override
+  String get hostFieldConnection => '连接';
 
   @override
   String get hostFieldEdition => '形态';
@@ -1397,6 +1397,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get hostFieldDataDir => '数据目录';
 
   @override
+  String get hostResTotalMem => '总内存';
+
+  @override
   String get hostResDaemonMem => '常驻进程内存';
 
   @override
@@ -1409,6 +1412,15 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get hostResTermsMem => '终端进程';
+
+  @override
+  String get hostResCounting => '正在统计…';
+
+  @override
+  String get hostResNoProcs => '无子进程明细';
+
+  @override
+  String get hostResOpenSession => '打开会话';
 
   @override
   String get hostResTruncated => '部分深层进程树已截断，以保证响应速度。';
@@ -1842,15 +1854,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get sessionToolsNote => '用到的技能、MCP 和命令行程序';
-
-  @override
-  String get sessionAntigravityCopySkills => '复制 /skills';
-
-  @override
-  String get sessionAntigravityCopyMcp => '复制 /mcp';
-
-  @override
-  String get sessionAntigravityMcpNote => '在 Antigravity 的输入框运行，查看实时连接状态';
 
   @override
   String get sessionWorkspace => '工作区';
@@ -2374,7 +2377,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get usageOldPosse => '电脑上的 Posse 太旧，更新后才能刷新';
 
   @override
-  String get usageAICreditActivity => '在 Google One 查看积分明细';
+  String get usageAICreditActivity => '积分明细';
 
   @override
   String usageAICreditBalance(int count, String stale) {

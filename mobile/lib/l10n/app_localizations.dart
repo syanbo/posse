@@ -2402,12 +2402,6 @@ abstract class AppLocalizations {
   /// **'Host Details'**
   String get hostDetailsTitle;
 
-  /// Host details: tooltip for refresh button.
-  ///
-  /// In en, this message translates to:
-  /// **'Refresh'**
-  String get hostDetailRefresh;
-
   /// Host details: empty state when not connected.
   ///
   /// In en, this message translates to:
@@ -2449,6 +2443,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Startup Service'**
   String get hostSectionAutostart;
+
+  /// Host details: row label for current transport route and latency.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection'**
+  String get hostFieldConnection;
 
   /// Host details: edition row label.
   ///
@@ -2510,6 +2510,12 @@ abstract class AppLocalizations {
   /// **'Data Directory'**
   String get hostFieldDataDir;
 
+  /// Host details: combined daemon and terminal memory row label.
+  ///
+  /// In en, this message translates to:
+  /// **'Total Memory'**
+  String get hostResTotalMem;
+
   /// Host details: daemon footprint memory row label.
   ///
   /// In en, this message translates to:
@@ -2533,6 +2539,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Terminal Processes'**
   String get hostResTermsMem;
+
+  /// Host details: inline loading label while collecting terminal child processes.
+  ///
+  /// In en, this message translates to:
+  /// **'Counting…'**
+  String get hostResCounting;
+
+  /// Host details: inline empty label when an expanded terminal has no child process breakdown.
+  ///
+  /// In en, this message translates to:
+  /// **'No child processes'**
+  String get hostResNoProcs;
+
+  /// Host details: action button to jump to the expanded terminal session.
+  ///
+  /// In en, this message translates to:
+  /// **'Open'**
+  String get hostResOpenSession;
 
   /// Host details: note shown when process memory tree was truncated.
   ///
@@ -3319,24 +3343,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Skills, MCP servers, and command-line tools used'**
   String get sessionToolsNote;
-
-  /// Copy the native Antigravity list skills command.
-  ///
-  /// In en, this message translates to:
-  /// **'Copy /skills'**
-  String get sessionAntigravityCopySkills;
-
-  /// Copy the native Antigravity MCP command.
-  ///
-  /// In en, this message translates to:
-  /// **'Copy /mcp'**
-  String get sessionAntigravityCopyMcp;
-
-  /// Where to run the native Antigravity MCP command.
-  ///
-  /// In en, this message translates to:
-  /// **'Run it at the Antigravity prompt for live connection status'**
-  String get sessionAntigravityMcpNote;
 
   /// New Session: title of the workspace section.
   ///
@@ -4196,10 +4202,10 @@ abstract class AppLocalizations {
   /// **'Posse on the computer is too old. Update it to refresh.'**
   String get usageOldPosse;
 
-  /// Plan usage details: opens the official Google One AI credits activity page.
+  /// Plan usage details: compact button opening the official Google One AI credits activity page.
   ///
   /// In en, this message translates to:
-  /// **'View credit activity on Google One'**
+  /// **'Activity'**
   String get usageAICreditActivity;
 
   /// Plan usage details: remaining Antigravity AI credits with optional age of the reading.

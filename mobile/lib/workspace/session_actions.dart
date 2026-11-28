@@ -56,7 +56,6 @@ Future<String?> showSessionMore(
   ValueChanged<bool>? onDesk,
   bool media = false,
   bool tools = false,
-  bool antigravityCommands = false,
 }) {
   // 放在 builder 外面：拨开关会改设置、整个 App 重建，面板的 builder 跟着重跑，放在里面就被打回初值
   var on = desk ?? false;
@@ -108,29 +107,6 @@ Future<String?> showSessionMore(
                   subtitle: Text(l.sessionToolsNote),
                   onTap: () => Navigator.of(sheet).pop('tools'),
                 ),
-              if (antigravityCommands) ...[
-                RowTile(
-                  chevron: false,
-                  leading: ReiconView(
-                    Reicons.copy,
-                    size: Ic.button,
-                    color: c.accent,
-                  ),
-                  title: Text(l.sessionAntigravityCopySkills),
-                  onTap: () => Navigator.of(sheet).pop('/skills'),
-                ),
-                RowTile(
-                  chevron: false,
-                  leading: ReiconView(
-                    Reicons.copy,
-                    size: Ic.button,
-                    color: c.accent,
-                  ),
-                  title: Text(l.sessionAntigravityCopyMcp),
-                  subtitle: Text(l.sessionAntigravityMcpNote),
-                  onTap: () => Navigator.of(sheet).pop('/mcp'),
-                ),
-              ],
               if (desk != null)
                 StatefulBuilder(
                   builder: (context, setSheet) {

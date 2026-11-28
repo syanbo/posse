@@ -197,8 +197,8 @@ void main() {
       );
       expect(find.byType(ReiconView), findsNothing);
       final fast = await show(const Duration(milliseconds: 42));
-      // 写数值不写单位，读屏念全
-      expect(find.text('42'), findsOneWidget);
+      // 带紧凑 ms 单位，读屏念全
+      expect(find.text('42ms'), findsOneWidget);
       expect(find.bySemanticsLabel('和电脑的延迟 42 毫秒'), findsOneWidget);
       final c = PosseColors.of(tester.element(find.byType(LatencyLabel)));
       expect(fast.color, c.sage);

@@ -102,6 +102,23 @@ String deskPathLabel(
   };
 }
 
+/// 看桌面状态胶囊用的精简链路名：直连（局域网、打洞直连、Tailscale 直连）省字不写，仅中转或非直连时显示。
+String? deskNonDirectPathLabel(
+  AppLocalizations l,
+  String? path, {
+  TailscalePeerRoute? peerRoute,
+}) {
+  if (path == 'relay') return l.deskPathRelay;
+  if (path == 'tailscale') {
+    if (peerRoute?.isDerp == true) return l.deskPathTailscaleDerp;
+    if (peerRoute?.isDirect == true || peerRoute?.isPeerRelay == true) {
+      return null;
+    }
+    return l.deskPathTailscale;
+  }
+  return null;
+}
+
 /// 还没收到视频、还没满 1 秒的读数（fps 为负）时不写 0；画面没动、没有新帧时写「静止」，免得看成卡住了。
 String deskFpsLabel(
   AppLocalizations l,
@@ -114,7 +131,7 @@ String deskFpsLabel(
   return '${fps.toStringAsFixed(0)} fps';
 }
 
-/// 状态按钮里的紧凑帧率文字：只写数字（或「静止」「—」），让按钮保持和返回键一样大。
+/// 状态胶囊里的紧凑帧率文字：带紧凑 fps 单位（或「静止」「—」），避免和延迟数字混淆。
 String deskFpsValue(
   AppLocalizations l,
   double fps, {
@@ -123,7 +140,7 @@ String deskFpsValue(
 }) {
   if (!video || fps < 0) return '—';
   if (still) return l.deskFpsStill;
-  return fps.toStringAsFixed(0);
+  return '${fps.toStringAsFixed(0)}fps';
 }
 
 /// 键盘弹出时画面上移多少：当前操作位置露在被盖住的部分上面，

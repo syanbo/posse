@@ -38,7 +38,7 @@ truncated_fields 触发按 step_index、type、created_at 核验的完整日志�
 
 `skills.json` 支持 entries/inherits、直接技能路径、嵌套 include_only 和精确 exclude，继承设深度与循环保护。发现采用[官方规则](https://antigravity.google/docs/customization-discovery/)的精确名称或相对路径匹配。CLI 专属两个技能目录优先且不受 exclude 影响。标准全局或 `.agents/skills` 下的技能可按目录名改对应 `skills.json` 的 exclude，保存前显示差异。由其他清单排除的、CLI 专属、插件和自带技能保持只读。
 
-全局、项目和 `plugins.json` 注册的插件按插件目录 ID 显示 `<插件>:<技能>` 和 `<插件>_<MCP 服务>`。插件技能只列真实子目录，与 agy 1.5.14 的插件列表一致。`config.json` 的显式开关优先于插件清单的默认状态。MCP 详情展示配置推算的启用状态，可手动对本地 stdio 或远程 Streamable HTTP 服务发起一次 `initialize` 握手。测试前重读有效配置和插件开关，按 stdio 的 `cwd` 启动。结果描述该次连接，OAuth 登录和当前 agy 会话的状态以 `/mcp` 为准。手机的 Antigravity 终端「更多」可复制 `/skills` 和 `/mcp`。
+全局、项目和 `plugins.json` 注册的插件按插件目录 ID 显示 `<插件>:<技能>` 和 `<插件>_<MCP 服务>`。插件技能只列真实子目录，与 agy 1.5.14 的插件列表一致。`config.json` 的显式开关优先于插件清单的默认状态。MCP 详情展示配置推算的启用状态，可手动对本地 stdio 或远程 Streamable HTTP 服务发起一次 `initialize` 握手。测试前重读有效配置和插件开关，按 stdio 的 `cwd` 启动。结果描述该次连接，OAuth 登录和当前 agy 会话的状态以 `/mcp` 为准。
 
 安装 Posse 自带技能时，在 `~/.gemini/config/skills` 建立相对链接至 `~/.agents/skills`；用户已有同名对象保留。补链接由安装终端执行，关闭窗口后仍继续，失败以命令退出码呈现。内部技能内容版本递增，已有安装可按更新流程补齐链接。
 

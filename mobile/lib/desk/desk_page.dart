@@ -2091,6 +2091,8 @@ class _DeskPageState extends State<DeskPage>
         fps: stats.fps,
         video: stats.video,
         still: stats.still,
+        path: stats.path,
+        peerRoute: _tsPeerRoute,
         onTap: _toggleDebug,
       ),
     ),

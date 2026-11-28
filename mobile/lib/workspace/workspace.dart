@@ -535,11 +535,36 @@ class WorkspaceScreen extends StatelessWidget {
                       if (!model.connecting)
                         Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 8),
-                          child: LatencyLabel(
-                            latency: model.latency,
-                            unresponsive: model.unresponsive,
-                            gap: 0,
-                            size: Ic.inline,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              LatencyLabel(
+                                latency: model.latency,
+                                unresponsive: model.unresponsive,
+                                gap: 0,
+                                size: Ic.inline,
+                              ),
+                              if (nonDirectRouteLabel(
+                                    l,
+                                    model.connectedUrl,
+                                    peerRoute: model.tailscalePeerRoute,
+                                  )
+                                  case final route?)
+                                Padding(
+                                  padding: const EdgeInsets.only(left: 4),
+                                  child: ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      maxWidth: 84,
+                                    ),
+                                    child: Text(
+                                      '· $route',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: statusLineStyle(c.muted),
+                                    ),
+                                  ),
+                                ),
+                            ],
                           ),
                         ),
                       IconButton(
@@ -560,7 +585,7 @@ class WorkspaceScreen extends StatelessWidget {
                             builder: (_) => HistoryScreen(model: model),
                           ),
                         ),
-                        icon: const ReiconView(Reicons.history),
+                        icon: const ReiconView(Reicons.clock),
                       ),
                       IconButton(
                         tooltip: l.sessionNew,

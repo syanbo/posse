@@ -236,6 +236,7 @@ const _kindByExt = <String, FileKind>{
   '.dmg': FileKind.archive,
   '.entitlements': FileKind.data,
   '.env': FileKind.data,
+  '.ets': FileKind.ts,
   '.ex': FileKind.code,
   '.exs': FileKind.code,
   '.fish': FileKind.shell,
@@ -373,6 +374,9 @@ const _kindByAffix = <(String, String, FileKind)>[
   ('', '.gradle.kts', FileKind.gradle),
   ('.env.', '', FileKind.data),
 ];
+
+const _folderSvg =
+    r'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.5a2 2 0 0 1 2-2h3.6l2 2h7.4a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>''';
 
 const _fileLinkSvg =
     r'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.75 3.75h6.5l4 4v11.5c0 .55-.45 1-1 1h-9.5c-.55 0-1-.45-1-1V4.75c0-.55.45-1 1-1z"/><path d="M13.25 3.75v4h4"/><path d="M9 17v-.75A2.25 2.25 0 0 1 11.25 14h3"/><path d="m12.75 12 2 2-2 2"/></svg>''';

@@ -717,7 +717,6 @@ class _FilesPaneState extends State<FilesPane> {
                   e.name,
                   size: Ic.medium,
                   dir: e.dir,
-                  open: open,
                   link: e.link,
                 ),
                 const SizedBox(width: 10),
