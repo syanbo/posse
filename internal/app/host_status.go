@@ -256,19 +256,25 @@ func (a *app) remoteLandingCard(c *ui.Context, w *workspace) bool {
 	if !offline || a.hasActiveDocTab(w) {
 		return false
 	}
+	width, _ := c.Size()
+	available := width - navigationWidth() - 2*hostLandingPad
+	if a.sidebarSlot() {
+		available -= a.sidebarWidth() + 1
+	}
+	minWidth := min(hostStatusCardMinWidth(), max(0, available))
 	ui.Column(c.Key("remote-landing")).Grow(1).Children(func() {
 		ui.Box(c).Height(titleHeight(c)).Shrink(0).DragWindow()
-		ui.Column(c).Grow(1).Center().Padding(24).Children(func() {
-			a.remoteStatusCard(c)
+		ui.Column(c).Grow(1).Center().Padding(hostLandingPad).Children(func() {
+			a.remoteStatusCard(c, minWidth)
 		})
 	})
 	return true
 }
 
-func (a *app) remoteStatusCard(c *ui.Context) {
+func (a *app) remoteStatusCard(c *ui.Context, minWidth float32) {
 	t, p, m := c.Theme(), colors(c.Theme()), L(c)
 	name := a.hostName(m)
-	card := ui.Column(c).MaxWidth(hostDialogWidth()).Padding(24).Gap(12).Radius(rCard).Background(p.card).AlignItems(ui.Center)
+	card := ui.Column(c).MinWidth(minWidth).MaxWidth(hostDialogWidth()).Padding(24).Gap(12).Radius(rCard).Background(p.card).AlignItems(ui.Center)
 	elevCard(c, card)
 	card.Children(func() {
 		if a.upgrading.Load() {

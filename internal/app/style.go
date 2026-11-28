@@ -60,6 +60,7 @@ func sidebarMin() float32                  { return sz(224) }
 func sidebarMax() float32                  { return sz(420) }
 func sshAuthWidth() float32                { return sz(420) }
 func hostDialogWidth() float32             { return sz(460) }
+func hostStatusCardMinWidth() float32      { return sz(216) }
 func hostChipNameMax() float32             { return sz(160) }
 func targetDirectoryWidth() float32        { return sz(520) }
 func targetDirectoryHeight() float32       { return sz(260) }
@@ -127,6 +128,8 @@ const (
 	guideRoom  = 3   // 连线拐过来停在状态图形、agent 图标前留的空
 	shadowDim  = 0.6 // 侧栏影子行（派到别的工作区的 worker）的不透明度
 )
+
+const hostLandingPad = 24
 
 const (
 	usageSummaryInset   = 4

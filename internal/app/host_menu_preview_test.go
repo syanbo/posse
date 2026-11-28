@@ -8,8 +8,35 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/client"
+	"posse/internal/remote"
 	"posse/internal/rpc"
 )
+
+func TestPreviewHostConnecting(t *testing.T) {
+	if os.Getenv("POSSE_PREVIEW_DIR") == "" {
+		t.Skip("set POSSE_PREVIEW_DIR to render previews")
+	}
+	v, local, a := hostViewsFixture(t)
+	h := remoteTestHost(a.viewID)
+	h.Name = "bwh"
+	writeHostMenuConfig(t, local, h)
+	a.loadHostMenu()
+	v.activate(a.viewID)
+	a.connecting, a.connectStage = true, remote.StageHandshake
+
+	tt := newTester(v.build, minWindowWidth, minWindowHeight)
+	tt.SetTitleBar(ui.TitleBar{Height: 40, Left: 70})
+	tt.SetDark(true)
+	tt.SetScale(2)
+	settleMenu(tt)
+	savePNG(t, tt, "host-connecting-dark.png")
+
+	t.Cleanup(func() { setUIType(defaultUIFontSize, 0, 0) })
+	setUIType(maxUIFontSize, 0, 0)
+	a.state.SidebarWidth = sidebarMax()
+	settleMenu(tt)
+	savePNG(t, tt, "host-connecting-narrow-dark.png")
+}
 
 func TestPreviewHostMenu(t *testing.T) {
 	if os.Getenv("POSSE_PREVIEW_DIR") == "" {

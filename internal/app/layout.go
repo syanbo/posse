@@ -1272,7 +1272,7 @@ func (a *app) columnBody(c *ui.Context, w *workspace, i int) {
 		if term == nil || i >= maxColumns || a.panes[i] == nil {
 			if a.remoteOffline() {
 				ui.Column(c.Key("pane-remote-offline")).Grow(1).Center().Padding(24).Children(func() {
-					a.remoteStatusCard(c)
+					a.remoteStatusCard(c, 0)
 				})
 				return
 			}
