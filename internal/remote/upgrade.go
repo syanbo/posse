@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"posse/internal/daemon"
+	"posse/internal/buildinfo"
 	"posse/internal/rpc"
 )
 
@@ -60,7 +60,7 @@ func CheckServerUpgrade(ctx context.Context, info rpc.RemoteInfo, opts Options) 
 		Source:         "none",
 		CurrentVersion: info.Version,
 		CurrentCommit:  curCommit,
-		DesktopVersion: daemon.Version,
+		DesktopVersion: buildinfo.Version,
 		CheckedAt:      time.Now(),
 	}
 
@@ -100,13 +100,13 @@ func CheckServerUpgrade(ctx context.Context, info rpc.RemoteInfo, opts Options) 
 	res.TargetVersion = m.Version
 	res.TargetCommit = strings.TrimSpace(m.Commit)
 	newerThanRemote := compareSemver(m.Version, info.Version) > 0
-	withinDesktop := compareSemver(daemon.Version, m.Version) >= 0
+	withinDesktop := compareSemver(buildinfo.Version, m.Version) >= 0
 	switch {
 	case newerThanRemote && withinDesktop:
 		res.Available = true
 	case newerThanRemote && !withinDesktop:
 		res.DesktopTooOld = true
-		res.UpToDate = compareSemver(info.Version, daemon.Version) >= 0
+		res.UpToDate = compareSemver(info.Version, buildinfo.Version) >= 0
 	default:
 		res.UpToDate = true
 	}
@@ -365,7 +365,7 @@ func (s *Session) maybeUpgradeHeadlessLocked(ctx context.Context, h Host, opts O
 	localOpts.DisableRemoteDownload = true
 	pkg, err := localOpts.resolveServer(ctx, cur.Platform, cur.Arch)
 	if err != nil {
-		if opts.DisableRemoteDownload || compareSemver(daemon.Version, cur.Version) <= 0 {
+		if opts.DisableRemoteDownload || compareSemver(buildinfo.Version, cur.Version) <= 0 {
 			return nil
 		}
 		dlCtx, cancel := context.WithTimeout(ctx, 20*time.Second)

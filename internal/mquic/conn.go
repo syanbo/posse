@@ -162,22 +162,98 @@ func (p *Prepared) Close() { p.rc.Close() }
 // PunchFor 是两边打洞包连发多久：比手机打洞拨号的时限长一点。
 const PunchFor = 4 * time.Second
 
-// waitAck 等中转回执。Transport 还没开始读 socket，自己读。
+const phoneWaitAckRetry = 300 * time.Millisecond
+
+// waitAck 等中转回执。Transport 还没开始读 socket，自己读；前 1.5s 内每 300ms 补发一次登记包对抗首包丢包。
 func waitAck(ctx context.Context, r *RelayConn) error {
+	if err := ctx.Err(); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return ErrRelayTimeout
+		}
+		return err
+	}
 	deadline := time.Now().Add(1500 * time.Millisecond)
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d
 	}
-	r.conn.SetReadDeadline(deadline)
-	defer r.conn.SetReadDeadline(time.Time{})
+
+	var dlMu sync.Mutex
+	var cancelled bool
+	afterDone := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(afterDone)
+		dlMu.Lock()
+		cancelled = true
+		r.conn.SetReadDeadline(time.Now())
+		dlMu.Unlock()
+	})
+	defer func() {
+		// 先等取消回调彻底退出再清除读期限，避免回调在清零之后再写回过期时间。
+		if !stop() {
+			<-afterDone
+		}
+		dlMu.Lock()
+		r.conn.SetReadDeadline(time.Time{})
+		dlMu.Unlock()
+	}()
+
 	buf := make([]byte, 64)
+	nextRetry := time.Now().Add(phoneWaitAckRetry)
 	for {
+		if err := ctx.Err(); err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				return ErrRelayTimeout
+			}
+			return err
+		}
+		now := time.Now()
+		if !now.Before(deadline) {
+			return ErrRelayTimeout
+		}
+		step := nextRetry
+		if deadline.Before(step) {
+			step = deadline
+		}
+		dlMu.Lock()
+		if cancelled {
+			dlMu.Unlock()
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return ErrRelayTimeout
+			}
+			return ctx.Err()
+		}
+		r.conn.SetReadDeadline(step)
+		dlMu.Unlock()
+
 		n, addr, err := r.conn.ReadFromUDP(buf)
 		if err != nil {
-			return fmt.Errorf("mquic: relay %s did not answer", r.relay)
+			if cerr := ctx.Err(); cerr != nil {
+				if errors.Is(cerr, context.DeadlineExceeded) {
+					return ErrRelayTimeout
+				}
+				return cerr
+			}
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				if !time.Now().Before(deadline) {
+					return ErrRelayTimeout
+				}
+				if _, werr := r.conn.WriteToUDP(r.reg(), r.relay); werr != nil {
+					return werr
+				}
+				nextRetry = time.Now().Add(phoneWaitAckRetry)
+				continue
+			}
+			return err
 		}
-		if addr.Port == r.relay.Port && addr.IP.Equal(r.relay.IP) && deskrelay.IsAck(buf[:n], deskrelay.RolePhone) {
+		if addr.Port != r.relay.Port || !addr.IP.Equal(r.relay.IP) {
+			continue
+		}
+		if deskrelay.IsAck(buf[:n], deskrelay.RolePhone) {
 			return nil
+		}
+		if deskrelay.IsDenied(buf[:n], deskrelay.RolePhone) {
+			return ErrRelayDenied
 		}
 	}
 }

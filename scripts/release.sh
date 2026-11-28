@@ -3,7 +3,7 @@
 # （方案见 docs/plans/mac-update.md）。
 #
 #   scripts/release.sh 0.2.0   先在 CHANGELOG.md 写好 "## 0.2.0" 一节（可以不提交），脚本把版本号
-#                              写进 mygo.json 和 internal/daemon/daemon.go，连同 CHANGELOG.md 提交、打标签，再发布
+#                              写进 mygo.json 和 internal/buildinfo/version.go，连同 CHANGELOG.md 提交、打标签，再发布
 #   scripts/release.sh         发布 mygo.json 里现在的版本（上次打包或上传失败后重试）
 #
 # 打包输出到 build/release/<版本>，不碰日常在用的 build/darwin-arm64/Posse.app。
@@ -49,8 +49,8 @@ else
 		exit 1
 	fi
 	version=$current
-	if ! grep -q "^const Version = \"$version\"\$" internal/daemon/daemon.go; then
-		echo "internal/daemon/daemon.go 的 Version 和 mygo.json 的 $version 不一致" >&2
+	if ! grep -q "^const Version = \"$version\"\$" internal/buildinfo/version.go; then
+		echo "internal/buildinfo/version.go 的 Version 和 mygo.json 的 $version 不一致" >&2
 		exit 1
 	fi
 	if git rev-parse -q --verify "refs/tags/v$version" >/dev/null 2>&1; then
@@ -160,12 +160,12 @@ fi
 
 if [ -n "$bump" ]; then
 	sed -i '' "s/^  \"version\": \"$current\",\$/  \"version\": \"$version\",/" mygo.json
-	sed -i '' "s/^const Version = \"$current\"\$/const Version = \"$version\"/" internal/daemon/daemon.go
-	if [ "$(plutil -extract version raw mygo.json)" != "$version" ] || ! grep -q "^const Version = \"$version\"\$" internal/daemon/daemon.go; then
-		echo "改版本号失败，检查 mygo.json 和 internal/daemon/daemon.go" >&2
+	sed -i '' "s/^const Version = \"$current\"\$/const Version = \"$version\"/" internal/buildinfo/version.go
+	if [ "$(plutil -extract version raw mygo.json)" != "$version" ] || ! grep -q "^const Version = \"$version\"\$" internal/buildinfo/version.go; then
+		echo "改版本号失败，检查 mygo.json 和 internal/buildinfo/version.go" >&2
 		exit 1
 	fi
-	git add mygo.json internal/daemon/daemon.go CHANGELOG.md
+	git add mygo.json internal/buildinfo/version.go CHANGELOG.md
 	git commit -q -m "chore(release): 发布 $version"
 	git tag "v$version"
 	echo "已提交并打标签 v$version"

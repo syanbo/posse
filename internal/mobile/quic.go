@@ -59,9 +59,19 @@ type quicState struct {
 
 	// 中转按令牌配对两端、一个令牌只记一台手机的地址，所以每台手机（设备 ID）各用一个令牌和 socket，
 	// 共用一个时两台手机会互相抢走对方的包。第一次调 posse.quic 时开，解除配对、换了中转地址或密钥时关
-	relayAt deskrelay.Config
-	relays  map[string]*relayPath
+	relayAt       deskrelay.Config
+	relays        map[string]*relayPath
+	retiredRelays []time.Time // 已关闭但中转服务端尚在 2 分钟空闲回收窗口内的估算占位，防止短期高频签发打满 16 上限
+	relayCooldown time.Duration
+	maxRelaySlots int
 }
+
+const (
+	defaultRelayCooldown = 2*time.Minute + 5*time.Second
+	defaultMaxRelaySlots = 12
+)
+
+var errRelayCapacity = errors.New("too many recent pairing attempts; wait a moment and try again")
 
 type relayPath struct {
 	token []byte
@@ -308,7 +318,7 @@ func (s *Server) pairEndpoints() []string {
 		tsIP = s.q.tsIP
 	}
 	s.q.mu.Unlock()
-	return prependUniqueHost(tsIP, LocalEndpoints())
+	return prependUniqueHost(tsIP, s.localAddrs())
 }
 
 // openRelaysLocked 给拿过令牌的手机都开好中转出口：常驻进程重启、交接后，或改了中转设置，
@@ -332,6 +342,32 @@ func (s *Server) RelayChanged() {
 	}
 }
 
+func (s *Server) pruneRetiredRelaysLocked(now time.Time) {
+	q := &s.q
+	if len(q.retiredRelays) == 0 {
+		return
+	}
+	cooldown := q.relayCooldown
+	if cooldown <= 0 {
+		cooldown = defaultRelayCooldown
+	}
+	cutoff := now.Add(-cooldown)
+	keep := q.retiredRelays[:0]
+	for _, ts := range q.retiredRelays {
+		if ts.After(cutoff) {
+			keep = append(keep, ts)
+		}
+	}
+	q.retiredRelays = keep
+}
+
+func (s *Server) relaySlotLimitLocked() int {
+	if s.q.maxRelaySlots > 0 {
+		return s.q.maxRelaySlots
+	}
+	return defaultMaxRelaySlots
+}
+
 // syncRelayLocked 重读中转设置，变了就关掉所有中转出口。调用时持有 q.mu。
 func (s *Server) syncRelayLocked() deskrelay.Config {
 	q := &s.q
@@ -340,8 +376,15 @@ func (s *Server) syncRelayLocked() deskrelay.Config {
 		cfg = q.opts.Relay()
 	}
 	if cfg != q.relayAt {
+		now := time.Now()
 		for _, p := range q.relays {
 			p.close()
+			if q.relayAt.Relay != "" && q.relayAt.Relay == cfg.Relay {
+				q.retiredRelays = append(q.retiredRelays, now)
+			}
+		}
+		if q.relayAt.Relay != cfg.Relay {
+			q.retiredRelays = nil
 		}
 		q.relays, q.relayAt = nil, cfg
 	}
@@ -351,26 +394,39 @@ func (s *Server) syncRelayLocked() deskrelay.Config {
 // relayLocked 返回这台手机的中转出口，没有就开一个。没配中转或开不了时为 nil，开不了的下次再试。
 // 调用时持有 q.mu。
 func (s *Server) relayLocked(device string) *relayPath {
+	rp, _ := s.relayLockedWithErr(device, false)
+	return rp
+}
+
+// relayLockedWithErr 在 checkCap 为真时结合中转 2 分钟冷却估算名额做有界准入，避免高频签发撞满中转 16 上限。
+func (s *Server) relayLockedWithErr(device string, checkCap bool) (*relayPath, error) {
 	q := &s.q
 	if q.closed {
-		return nil
+		return nil, nil
 	}
 	cfg := s.syncRelayLocked()
 	addr := cfg.Relay
 	if addr == "" || q.tls == nil {
-		return nil
+		return nil, nil
 	}
 	if p := q.relays[device]; p != nil {
-		return p
+		return p, nil
+	}
+	if checkCap {
+		now := time.Now()
+		s.pruneRetiredRelaysLocked(now)
+		if len(q.relays)+len(q.retiredRelays) >= s.relaySlotLimitLocked() {
+			return nil, errRelayCapacity
+		}
 	}
 	token := s.pair.relayToken(device)
 	if token == nil {
-		return nil
+		return nil, errors.New("relay is unavailable")
 	}
 	raddr, err := net.ResolveUDPAddr("udp4", addr)
 	if err != nil {
 		log.Printf("mobile: quic relay %s: %v", addr, err)
-		return nil
+		return nil, errors.New("relay is unavailable")
 	}
 	var out *net.UDPConn
 	if q.opts.ListenOut != nil {
@@ -381,7 +437,7 @@ func (s *Server) relayLocked(device string) *relayPath {
 	if out == nil {
 		if out, err = net.ListenUDP("udp4", nil); err != nil {
 			log.Printf("mobile: quic relay: %v", err)
-			return nil
+			return nil, errors.New("relay is unavailable")
 		}
 	}
 	rc := mquic.NewRelayConn(out, raddr, deskrelay.RoleMac, token, cfg.Credential(), relayKeepalive)
@@ -397,7 +453,7 @@ func (s *Server) relayLocked(device string) *relayPath {
 	if err != nil {
 		rc.Close()
 		log.Printf("mobile: quic relay: %v", err)
-		return nil
+		return nil, errors.New("relay is unavailable")
 	}
 	p := &relayPath{token: token, rc: rc, tr: tr}
 	if q.relays == nil {
@@ -406,19 +462,39 @@ func (s *Server) relayLocked(device string) *relayPath {
 	q.relays[device] = p
 	go s.acceptQUIC(ln, raddr)
 	log.Printf("mobile: quic registered at relay %s (%d phones)", addr, len(q.relays))
-	return p
+	return p, nil
 }
 
-// dropRelays 关掉这些设备的中转出口（解除配对、并进同一台手机的旧 token）。
+// dropRelays 关掉这些设备的中转出口（解除配对、并进同一台手机的旧 token、票据淘汰/过期）。
 func (s *Server) dropRelays(ids []string) {
 	q := &s.q
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	now := time.Now()
+	s.pruneRetiredRelaysLocked(now)
 	for _, id := range ids {
 		if p := q.relays[id]; p != nil {
 			p.close()
 			delete(q.relays, id)
+			q.retiredRelays = append(q.retiredRelays, now)
 		}
+	}
+}
+
+// dropRelayIfSame 仅当当前登记的出口仍为本次等待关联的同一实例时关闭，避免误杀期间经 RelayChanged 重建的新出口。
+func (s *Server) dropRelayIfSame(id string, target *relayPath) {
+	if target == nil {
+		return
+	}
+	q := &s.q
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if cur := q.relays[id]; cur == target {
+		now := time.Now()
+		s.pruneRetiredRelaysLocked(now)
+		cur.close()
+		delete(q.relays, id)
+		q.retiredRelays = append(q.retiredRelays, now)
 	}
 }
 
@@ -519,19 +595,24 @@ type QUICInfo struct {
 }
 
 func (s *Server) quicInfo(device string) (QUICInfo, error) {
+	info, _, err, _ := s.quicInfoWithRelay(device, false)
+	return info, err
+}
+
+func (s *Server) quicInfoWithRelay(device string, checkCap bool) (QUICInfo, *relayPath, error, error) {
 	q := &s.q
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.closed {
-		return QUICInfo{}, errorf("unavailable", "quic is not running")
+		return QUICInfo{}, nil, errorf("unavailable", "quic is not running"), nil
 	}
 	// 若 TS UDP 之前局部失败，趁查询时主动补开一次（不触碰 s.mu）
 	if q.tsTr == nil && q.opts.Tailscale != nil && q.port > 0 {
 		s.syncTailscaleLocked(nil)
 	}
-	relayPath := s.relayLocked(device)
-	if q.lan == nil && q.tsTr == nil && relayPath == nil {
-		return QUICInfo{}, errorf("unavailable", "quic is not running")
+	rp, rerr := s.relayLockedWithErr(device, checkCap)
+	if q.lan == nil && q.tsTr == nil && rp == nil {
+		return QUICInfo{}, nil, errorf("unavailable", "quic is not running"), rerr
 	}
 	port := 0
 	if q.lan != nil {
@@ -546,16 +627,16 @@ func (s *Server) quicInfo(device string) (QUICInfo, error) {
 	}
 	var hosts []string
 	if q.lan != nil {
-		hosts = prependUniqueHost(tsIP, LocalEndpoints())
+		hosts = prependUniqueHost(tsIP, s.localAddrs())
 	} else if tsIP != "" {
 		hosts = []string{tsIP}
 	}
 	info := QUICInfo{Port: port, Hosts: hosts, TSHost: tsIP}
-	if relayPath != nil {
+	if rp != nil {
 		info.Relay = q.relayAt.Relay
-		info.RelayToken = relayPath.token
+		info.RelayToken = rp.token
 	}
-	return info, nil
+	return info, rp, nil, rerr
 }
 
 // quicWire 让 QUIC 的流满足 wire：ctx 换成读写期限。

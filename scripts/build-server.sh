@@ -104,8 +104,8 @@ if ! echo "$commit" | grep -Eq '^[0-9A-Za-z._-]{1,64}$'; then
 	echo "错误: 非法 commit 标识: $commit" >&2
 	exit 2
 fi
-if [ "$require_signing" -eq 1 ] && ! grep -q "^const Version = \"$version\"\$" internal/daemon/daemon.go; then
-	echo "错误: internal/daemon/daemon.go 的 Version 与构建版本 $version 不一致" >&2
+if [ "$require_signing" -eq 1 ] && ! grep -q "^const Version = \"$version\"\$" internal/buildinfo/version.go; then
+	echo "错误: internal/buildinfo/version.go 的 Version 与构建版本 $version 不一致" >&2
 	exit 1
 fi
 if [ "$require_signing" -eq 1 ] && [ "$force_adhoc" -eq 1 ]; then

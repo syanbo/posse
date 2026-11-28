@@ -129,7 +129,7 @@ func TestRemoveDeviceReturnsPersistErrorAndKeepsState(t *testing.T) {
 	}
 	srv.port = 0
 	defer srv.Close()
-	dev, err := srv.pair.pending(false)
+	dev, _, err := srv.pair.pending(false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -73,6 +73,9 @@ func (d *Daemon) relaySet(ctx context.Context, raw json.RawMessage) (any, error)
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
+	if !d.mobileReady.Load() {
+		return nil, rpc.Errorf(rpc.CodeRestarting, "daemon is still starting mobile service; retry shortly")
+	}
 	cfg, err := deskrelay.ParseCode(p.Code)
 	if err != nil {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
@@ -87,6 +90,9 @@ func (d *Daemon) relaySet(ctx context.Context, raw json.RawMessage) (any, error)
 }
 
 func (d *Daemon) relayClear(ctx context.Context, _ json.RawMessage) (any, error) {
+	if !d.mobileReady.Load() {
+		return nil, rpc.Errorf(rpc.CodeRestarting, "daemon is still starting mobile service; retry shortly")
+	}
 	if err := deskrelay.SaveConfig(d.cfg.Home, deskrelay.Config{}); err != nil {
 		return nil, rpc.Errorf(rpc.CodeInternal, "%v", err)
 	}

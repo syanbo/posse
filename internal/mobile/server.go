@@ -24,6 +24,7 @@ import (
 	"github.com/coder/websocket"
 
 	"posse/internal/errtext"
+	"posse/internal/mquic"
 	"posse/internal/projicon"
 	"posse/internal/rpc"
 )
@@ -57,15 +58,54 @@ type Server struct {
 	icons projicon.Cache
 
 	hostInFlight atomic.Int32
+
+	closing             atomic.Bool
+	ticketStop          chan struct{}
+	ticketSweepOnce     sync.Once
+	ticketStopOnce      sync.Once
+	sweepWg             sync.WaitGroup
+	ticketSweepInterval time.Duration
+	ticketTTL           time.Duration
+	localEndpoints      func() []string
+}
+
+// ErrInvalidPairOptions 表示调用方传入了不被允许的配对选项组合（如仅传 includeQuic 而不启用 dedicated）。
+var ErrInvalidPairOptions = errors.New("includeQuic requires dedicated pairing ticket")
+
+func (s *Server) localAddrs() []string {
+	if s.localEndpoints != nil {
+		return s.localEndpoints()
+	}
+	return LocalEndpoints()
+}
+
+// RelayPlaceholderEndpoint 用于无局域网/Tailscale IP 但外网中转或内置 TS QUIC 就绪时的占位主地址，不泄露中转域名与令牌。
+const RelayPlaceholderEndpoint = "posse://relay"
+
+const (
+	ticketSweepInterval = time.Minute
+	pairRelayAckTimeout = 2 * time.Second
+)
+
+// PairOptions 控制 mobile.pair 的配对行为。
+type PairOptions struct {
+	Rotate      bool
+	Address     string
+	Dedicated   bool
+	IncludeQuic bool
 }
 
 // PairInfo 是给界面和 CLI 显示的配对信息。
 type PairInfo struct {
-	URL       string   `json:"url"` // orca://pair?code=…，二维码内容
-	Code      string   `json:"code"`
-	Endpoint  string   `json:"endpoint"`
-	Endpoints []string `json:"endpoints,omitempty"`
-	Locals    []string `json:"locals,omitempty"` // 本机（目标主机）检测到的 Tailscale / 局域网地址
+	URL        string    `json:"url"` // orca://pair?code=…，二维码内容
+	Code       string    `json:"code"`
+	Endpoint   string    `json:"endpoint"`
+	Endpoints  []string  `json:"endpoints,omitempty"`
+	Locals     []string  `json:"locals,omitempty"` // 本机（目标主机）检测到的 Tailscale / 局域网地址
+	PublicKey  string    `json:"publicKey,omitempty"`
+	Quic       *QUICInfo `json:"quic,omitempty"`
+	QuicError  string    `json:"quicError,omitempty"`
+	RelayError string    `json:"relayError,omitempty"`
 }
 
 func New(home string, host Host, port int) (*Server, error) {
@@ -77,25 +117,79 @@ func New(home string, host Host, port int) (*Server, error) {
 		port = DefaultPort
 	}
 	return &Server{host: host, home: home, pair: p, port: port, epoch: "posse:" + newUUID(),
-		conns: map[*conn]struct{}{}, tabs: map[string]*tabState{}}, nil
+		conns: map[*conn]struct{}{}, tabs: map[string]*tabState{}, ticketStop: make(chan struct{})}, nil
 }
 
-// Start 在已有配对过的手机时开始监听；还没有手机时等到生成配对码再监听，免得平白对局域网开端口。
+// Start 在拿到锁后先刷新磁盘最终配对状态并清扫过期票据；有正式设备或未过期独立票据时开始监听。
 func (s *Server) Start() error {
-	if !s.pair.paired() {
+	if s.closing.Load() {
+		return nil
+	}
+	s.mu.Lock()
+	alreadyListening := s.ln != nil
+	s.mu.Unlock()
+	if !alreadyListening {
+		if err := s.pair.reload(); err != nil {
+			log.Printf("mobile: reload pairing state: %v", err)
+		}
+	}
+	if expired := s.pair.pruneExpiredDedicated(time.Now()); len(expired) > 0 {
+		s.dropRelays(expired)
+	}
+	s.startTicketSweeper()
+	if !s.pair.paired() && !s.pair.hasActiveDedicated(time.Now()) {
 		return nil
 	}
 	return s.listen()
 }
 
+func (s *Server) startTicketSweeper() {
+	s.mu.Lock()
+	if s.closing.Load() {
+		s.mu.Unlock()
+		return
+	}
+	s.ticketSweepOnce.Do(func() {
+		interval := s.ticketSweepInterval
+		if interval <= 0 {
+			interval = ticketSweepInterval
+		}
+		s.sweepWg.Add(1)
+		go func() {
+			defer s.sweepWg.Done()
+			t := time.NewTicker(interval)
+			defer t.Stop()
+			for {
+				select {
+				case <-s.ticketStop:
+					return
+				case now := <-t.C:
+					if s.closing.Load() {
+						return
+					}
+					if expired := s.pair.pruneExpiredDedicated(now); len(expired) > 0 {
+						s.dropRelays(expired)
+					}
+				}
+			}
+		}()
+	})
+	s.mu.Unlock()
+}
+
 func (s *Server) listen() error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	if s.closing.Load() {
+		s.mu.Unlock()
+		return errPairingClosed
+	}
 	if s.ln != nil {
+		s.mu.Unlock()
 		return nil
 	}
 	ln, err := net.Listen("tcp", ":"+strconv.Itoa(s.port))
 	if err != nil {
+		s.mu.Unlock()
 		return fmt.Errorf("mobile: listen on port %d: %w", s.port, err)
 	}
 	s.ln = ln
@@ -103,6 +197,8 @@ func (s *Server) listen() error {
 	go s.srv.Serve(ln)
 	log.Printf("mobile: listening on %s", ln.Addr())
 	s.startQUIC(ln.Addr().(*net.TCPAddr).Port, s.srv)
+	s.mu.Unlock()
+	s.startTicketSweeper()
 	return nil
 }
 
@@ -117,7 +213,19 @@ func (s *Server) Port() int {
 }
 
 func (s *Server) Close() {
-	// 关停伊始立即禁止新 TS 监听，避免关闭握手期间的异步回调再开端口。
+	// 关停伊始立即拒绝新请求与磁盘写入、停止票据清扫并在锁外等清扫协程彻底退出，再关端口与连接。
+	s.mu.Lock()
+	s.closing.Store(true)
+	s.mu.Unlock()
+	if s.pair != nil {
+		s.pair.close()
+	}
+	s.ticketStopOnce.Do(func() {
+		if s.ticketStop != nil {
+			close(s.ticketStop)
+		}
+	})
+	s.sweepWg.Wait()
 	s.markClosing()
 	s.mu.Lock()
 	srv := s.srv
@@ -189,6 +297,23 @@ const closeGrace = 300 * time.Millisecond
 // addr 为空时自动选 Tailscale 或局域网地址，写法见 ResolveEndpoint。
 // 主 endpoint 是选中的这条地址，手机按公钥加主地址认电脑；endpoints 再加上本机其余可达地址，给手机并发握手。
 func (s *Server) Pair(rotate bool, addr string) (PairInfo, error) {
+	return s.PairWithOptions(context.Background(), PairOptions{Rotate: rotate, Address: addr})
+}
+
+// PairWithOptions 支持独立配对票据（Dedicated）与预签发 QUIC/中转路由（IncludeQuic）。
+func (s *Server) PairWithOptions(ctx context.Context, opts PairOptions) (PairInfo, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return PairInfo{}, err
+	}
+	if s.closing.Load() {
+		return PairInfo{}, errPairingClosed
+	}
+	if opts.IncludeQuic && !opts.Dedicated {
+		return PairInfo{}, ErrInvalidPairOptions
+	}
 	if err := s.listen(); err != nil {
 		return PairInfo{}, err
 	}
@@ -196,8 +321,8 @@ func (s *Server) Pair(rotate bool, addr string) (PairInfo, error) {
 	s.TailscaleChanged()
 	port := s.Port()
 	var primary string
-	if addr != "" {
-		ep, err := ResolveEndpoint(addr, port)
+	if opts.Address != "" {
+		ep, err := ResolveEndpoint(opts.Address, port)
 		if err != nil {
 			return PairInfo{}, err
 		}
@@ -216,19 +341,143 @@ func (s *Server) Pair(rotate bool, addr string) (PairInfo, error) {
 		}
 		extras = append(extras, ep)
 	}
-	if primary == "" {
-		if len(extras) == 0 {
-			return PairInfo{}, errors.New("no LAN or Tailscale address found; connect to a network first")
-		}
+	if primary == "" && len(extras) > 0 {
 		primary = extras[0]
 	}
-	eps := uniqueEndpoints(primary, extras)
-	d, err := s.pair.pending(rotate)
-	if err != nil {
-		return PairInfo{}, err
+	if primary == "" && !opts.IncludeQuic {
+		return PairInfo{}, errors.New("no LAN or Tailscale address found; connect to a network first")
 	}
+
+	var d Device
+	var err error
+	if opts.Dedicated {
+		var expired []string
+		d, expired, err = s.pair.newDedicated(time.Now(), s.ticketTTL)
+		if err != nil {
+			return PairInfo{}, err
+		}
+		defer s.pair.finishIssuing(d.ID)
+		if len(expired) > 0 {
+			s.dropRelays(expired)
+		}
+	} else {
+		var oldID string
+		d, oldID, err = s.pair.pending(opts.Rotate)
+		if err != nil {
+			return PairInfo{}, err
+		}
+		if oldID != "" {
+			s.dropRelays([]string{oldID})
+		}
+	}
+
+	rollbackTicket := func(rp *relayPath) {
+		if opts.Dedicated {
+			s.pair.deleteTicket(d.ID)
+		}
+		s.dropRelayIfSame(d.ID, rp)
+	}
+
+	var quicPtr *QUICInfo
+	var quicErrStr, relayErrStr string
+	var boundRelay *relayPath
+	if opts.IncludeQuic {
+		qinfo, rp, qerr, rerr := s.quicInfoWithRelay(d.ID, true)
+		boundRelay = rp
+		if rerr != nil {
+			relayErrStr = relayErrorMessage(rerr)
+		}
+		if qerr != nil {
+			quicErrStr = plainRPCErrorMessage(qerr)
+		} else {
+			if rp != nil {
+				ackCtx, ackCancel := context.WithTimeout(ctx, pairRelayAckTimeout)
+				aerr := rp.rc.WaitAck(ackCtx)
+				ackCancel()
+				if cerr := ctx.Err(); cerr != nil {
+					rollbackTicket(rp)
+					return PairInfo{}, cerr
+				}
+				if s.closing.Load() {
+					rollbackTicket(rp)
+					return PairInfo{}, errPairingClosed
+				}
+				if aerr != nil {
+					relayErrStr = relayErrorMessage(aerr)
+					qinfo.Relay = ""
+					qinfo.RelayToken = nil
+					s.dropRelayIfSame(d.ID, rp)
+					boundRelay = nil
+				}
+			}
+			if len(qinfo.Hosts) > 0 || qinfo.TSHost != "" || (qinfo.Relay != "" && len(qinfo.RelayToken) > 0) {
+				quicPtr = &qinfo
+			}
+		}
+	}
+
+	// 锁外等待后复核取消、关停与票据有效性，杜绝返回已失效或被取消的凭据。
+	if cerr := ctx.Err(); cerr != nil {
+		rollbackTicket(boundRelay)
+		return PairInfo{}, cerr
+	}
+	if s.closing.Load() {
+		rollbackTicket(boundRelay)
+		return PairInfo{}, errPairingClosed
+	}
+	if opts.Dedicated && !s.pair.isActiveTicket(d.ID, time.Now()) {
+		s.dropRelayIfSame(d.ID, boundRelay)
+		return PairInfo{}, errors.New("pairing ticket expired before delivery; retry")
+	}
+
+	var eps []string
+	if primary != "" {
+		eps = uniqueEndpoints(primary, extras)
+	} else {
+		hasExternal := quicPtr != nil && (quicPtr.TSHost != "" || (quicPtr.Relay != "" && len(quicPtr.RelayToken) > 0))
+		if !hasExternal {
+			rollbackTicket(boundRelay)
+			if relayErrStr != "" {
+				return PairInfo{}, errors.New(relayErrStr)
+			}
+			return PairInfo{}, errors.New("no LAN or Tailscale address found; connect to a network first")
+		}
+		primary = RelayPlaceholderEndpoint
+	}
+
 	code := offerCode(primary, eps, d.Token, s.pair.pub, d.ID)
-	return PairInfo{URL: "orca://pair?code=" + code, Code: code, Endpoint: primary, Endpoints: eps, Locals: LocalEndpoints()}, nil
+	return PairInfo{
+		URL:        "orca://pair?code=" + code,
+		Code:       code,
+		Endpoint:   primary,
+		Endpoints:  eps,
+		Locals:     s.localAddrs(),
+		PublicKey:  b64(s.pair.pub),
+		Quic:       quicPtr,
+		QuicError:  quicErrStr,
+		RelayError: relayErrStr,
+	}, nil
+}
+
+func plainRPCErrorMessage(err error) string {
+	var re *rpcError
+	if errors.As(err, &re) {
+		return re.msg
+	}
+	return err.Error()
+}
+
+func relayErrorMessage(err error) string {
+	switch {
+	case errors.Is(err, errRelayCapacity):
+		return errRelayCapacity.Error()
+	case errors.Is(err, mquic.ErrRelayDenied):
+		return "relay denied registration"
+	case errors.Is(err, mquic.ErrRelayTimeout):
+		return "relay did not answer"
+	default:
+		return "relay is unavailable"
+	}
 }
 
 // Devices 列出配对过的手机，标出现在连着的。

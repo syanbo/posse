@@ -20,7 +20,7 @@ import (
 	"strings"
 	"time"
 
-	"posse/internal/daemon"
+	"posse/internal/buildinfo"
 )
 
 const (
@@ -127,7 +127,7 @@ func ResolveServerPackage(ctx context.Context, opts ServerResolveOptions) (Serve
 	}
 	ver := opts.Version
 	if ver == "" {
-		ver = daemon.Version
+		ver = buildinfo.Version
 	}
 	if opts.ExplicitFile != "" {
 		return inspectAndSnapshot(ctx, opts.ExplicitFile, ver, goos, goarch, "")

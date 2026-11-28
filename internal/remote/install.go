@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"posse/internal/daemon"
+	"posse/internal/buildinfo"
 	"posse/internal/rpc"
 	"posse/internal/spawn"
 )
@@ -369,7 +369,7 @@ func (opts Options) resolveServer(ctx context.Context, targetOS, targetArch stri
 	return ResolveServerPackage(ctx, ServerResolveOptions{
 		TargetOS:         targetOS,
 		TargetArch:       targetArch,
-		MaxRemoteVersion: daemon.Version,
+		MaxRemoteVersion: buildinfo.Version,
 		LocalHome:        opts.LocalHome,
 		ExplicitFile:     opts.ServerArchive,
 		SearchDirs:       opts.ServerSearch,

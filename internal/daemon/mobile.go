@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
@@ -129,12 +130,12 @@ func (d *Daemon) newMobile() {
 
 func (d *Daemon) startMobile() {
 	d.startTailscale()
-	if d.mobile == nil {
-		return
+	if d.mobile != nil {
+		if err := d.mobile.Start(); err != nil {
+			log.Printf("%v", err)
+		}
 	}
-	if err := d.mobile.Start(); err != nil {
-		log.Printf("%v", err)
-	}
+	d.mobileReady.Store(true)
 }
 
 func (h mobileHost) State() mobile.State {
@@ -400,8 +401,10 @@ func (h mobileHost) History(ctx context.Context, method string, params json.RawM
 }
 
 type mobilePairParams struct {
-	Rotate  bool   `json:"rotate"`
-	Address string `json:"address"`
+	Rotate      bool   `json:"rotate"`
+	Address     string `json:"address"`
+	Dedicated   bool   `json:"dedicated"`
+	IncludeQuic bool   `json:"includeQuic"`
 }
 
 func (d *Daemon) mobilePair(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -409,11 +412,28 @@ func (d *Daemon) mobilePair(ctx context.Context, raw json.RawMessage) (any, erro
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
+	if p.IncludeQuic && !p.Dedicated {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", mobile.ErrInvalidPairOptions)
+	}
+	if !d.mobileReady.Load() {
+		return nil, rpc.Errorf(rpc.CodeRestarting, "daemon is still starting mobile service; retry shortly")
+	}
 	if d.mobile == nil {
 		return nil, rpc.Errorf(rpc.CodeInternal, "mobile service unavailable, see daemon log")
 	}
-	info, err := d.mobile.Pair(p.Rotate, p.Address)
+	info, err := d.mobile.PairWithOptions(ctx, mobile.PairOptions{
+		Rotate:      p.Rotate,
+		Address:     p.Address,
+		Dedicated:   p.Dedicated,
+		IncludeQuic: p.IncludeQuic,
+	})
 	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, err
+		}
+		if errors.Is(err, mobile.ErrInvalidPairOptions) {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
+		}
 		return nil, rpc.Errorf(rpc.CodeInternal, "%v", err)
 	}
 	return info, nil
@@ -438,6 +458,9 @@ func (d *Daemon) mobileRm(ctx context.Context, raw json.RawMessage) (any, error)
 	var p mobileRmParams
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
+	}
+	if !d.mobileReady.Load() {
+		return nil, rpc.Errorf(rpc.CodeRestarting, "daemon is still starting mobile service; retry shortly")
 	}
 	if d.mobile == nil {
 		return nil, rpc.Errorf(rpc.CodeNotFound, "device %q not found", p.Device)

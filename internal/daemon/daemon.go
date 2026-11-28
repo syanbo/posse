@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"posse/internal/agent"
+	"posse/internal/buildinfo"
 	"posse/internal/history"
 	"posse/internal/host"
 	"posse/internal/mobile"
@@ -33,7 +34,7 @@ import (
 	"posse/internal/writecoord"
 )
 
-const Version = "0.1.56"
+const Version = buildinfo.Version
 
 type Config struct {
 	Home       string
@@ -450,6 +451,7 @@ type Daemon struct {
 	history      historyState
 	media        mediaState
 	mobile       *mobile.Server
+	mobileReady  atomic.Bool
 	tsMu         sync.Mutex
 	tsAllowed    bool
 	tsStopped    bool
@@ -729,6 +731,7 @@ func Run(ctx context.Context, cfg Config) error {
 	err = srv.Serve(ctx, d.ln)
 	d.larkStop()
 	d.collabStop()
+	d.mobileReady.Store(false)
 	if d.mobile != nil {
 		d.mobile.Close()
 	}

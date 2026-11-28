@@ -38,10 +38,18 @@ type Device struct {
 	// RelayToken 是这台手机经 UDP 中转连 QUIC 用的令牌（hex），第一次用到时生成。存盘是为了常驻进程
 	// 重启、交接后不变：手机记着它，冷启动直接经中转拨号，不用先连 WebSocket
 	RelayToken string `json:"relayToken,omitempty"`
+	// Dedicated 标记一次性直连配对票据（与桌面静态二维码 pending 槽隔离），带 ExpiresAt TTL，首次认证成功后转正并清零。
+	Dedicated bool      `json:"dedicated,omitempty"`
+	ExpiresAt time.Time `json:"expiresAt,omitzero"`
 	// 以下只在列表里给出，不存盘：合进来的 token 个数，和是否有连接开着
 	Links  int  `json:"links,omitempty"`
 	Online bool `json:"online,omitempty"`
 }
+
+const (
+	dedicatedTicketTTL  = 10 * time.Minute
+	maxDedicatedTickets = 8
+)
 
 // state 是 $POSSE_HOME/mobile.json：主机的长期密钥对和配对过的手机。手机把公钥记为这台主机的身份，
 // 换密钥等于所有手机都要重新配对。
@@ -54,49 +62,105 @@ type state struct {
 }
 
 type pairing struct {
-	path string
-	mu   sync.Mutex
-	st   state
-	pub  [32]byte
-	priv [32]byte
+	path           string
+	mu             sync.Mutex
+	st             state
+	pub            [32]byte
+	priv           [32]byte
+	closed         bool
+	issuing        map[string]bool
+	revokedTickets map[string]bool
 }
 
+var (
+	errPairingClosed          = errors.New("mobile service is shutting down")
+	errTooManyPairingInFlight = errors.New("too many pairing requests in progress; retry shortly")
+)
+
 func openPairing(home string) (*pairing, error) {
-	p := &pairing{path: filepath.Join(home, "mobile.json")}
+	p := &pairing{
+		path:           filepath.Join(home, "mobile.json"),
+		issuing:        map[string]bool{},
+		revokedTickets: map[string]bool{},
+	}
+	if err := p.loadLocked(); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+func (p *pairing) loadLocked() error {
+	var st state
 	b, err := os.ReadFile(p.path)
 	switch {
 	case err == nil:
-		if err := json.Unmarshal(b, &p.st); err != nil {
-			return nil, fmt.Errorf("%s: %w", p.path, err)
+		if err := json.Unmarshal(b, &st); err != nil {
+			return fmt.Errorf("%s: %w", p.path, err)
 		}
 	case !errors.Is(err, os.ErrNotExist):
-		return nil, err
+		return err
 	}
-	pub, ok1 := decode32(p.st.PublicKey)
-	priv, ok2 := decode32(p.st.SecretKey)
+	pub, ok1 := decode32(st.PublicKey)
+	priv, ok2 := decode32(st.SecretKey)
 	if !ok1 || !ok2 {
 		pk, sk, err := box.GenerateKey(rand.Reader)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		pub, priv = *pk, *sk
-		p.st = state{PublicKey: b64(pub), SecretKey: b64(priv)}
-		if err := p.save(); err != nil {
-			return nil, err
+		st = state{PublicKey: b64(pub), SecretKey: b64(priv)}
+		if err := p.commitStateLocked(st); err != nil {
+			return err
 		}
 	}
+	p.st = st
 	p.pub, p.priv = pub, priv
-	return p, nil
+	return nil
+}
+
+// reload 在交接拿到 possed.lock 后重新载入磁盘最终状态，避免覆盖旧进程退出前完成的转正或撤销。
+func (p *pairing) reload() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return nil
+	}
+	return p.loadLocked()
+}
+
+// close 阻止关停后的延迟写盘（如清扫协程在关闭瞬间越过边界）。
+func (p *pairing) close() {
+	p.mu.Lock()
+	p.closed = true
+	p.mu.Unlock()
 }
 
 func b64(b [32]byte) string { return base64.StdEncoding.EncodeToString(b[:]) }
 
-// save 在持有 mu 时调用（或在创建时）。
+// save 在持有 mu 时提交当前内存快照到磁盘并同步清理已撤销的未落盘票据。
 func (p *pairing) save() error {
-	return p.saveState(p.st)
+	return p.commitStateLocked(p.st)
 }
 
 func (p *pairing) saveState(st state) error {
+	return p.commitStateLocked(st)
+}
+
+// commitStateLocked 在持有 p.mu 时先滤掉内存已撤销票据再原子写盘，落盘成功后用同一份已过滤快照更新内存并清空撤销表。
+func (p *pairing) commitStateLocked(st state) error {
+	if p.closed {
+		return errPairingClosed
+	}
+	if len(p.revokedTickets) > 0 {
+		clean := make([]Device, 0, len(st.Devices))
+		for _, d := range st.Devices {
+			if p.revokedTickets[d.ID] {
+				continue
+			}
+			clean = append(clean, d)
+		}
+		st.Devices = clean
+	}
 	b, _ := json.MarshalIndent(st, "", "  ")
 	f, err := os.CreateTemp(filepath.Dir(p.path), ".mobile.json.*")
 	if err != nil {
@@ -121,6 +185,10 @@ func (p *pairing) saveState(st state) error {
 		os.Remove(tmp)
 		return err
 	}
+	p.st = st
+	if len(p.revokedTickets) > 0 {
+		p.revokedTickets = map[string]bool{}
+	}
 	return nil
 }
 
@@ -139,55 +207,283 @@ func newUUID() string {
 	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
 }
 
-// pending 返回等待手机扫码的设备，没有就新建一条；rotate 时作废旧的待配对设备。
-func (p *pairing) pending(rotate bool) (Device, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	i := slices.IndexFunc(p.st.Devices, func(d Device) bool { return d.LastSeen.IsZero() })
-	if i >= 0 && !rotate {
-		return p.st.Devices[i], nil
-	}
-	if i >= 0 {
-		p.st.Devices = slices.Delete(p.st.Devices, i, i+1)
-	}
-	d := Device{ID: newUUID(), Token: randHex(24), PairedAt: time.Now()}
-	p.st.Devices = append(p.st.Devices, d)
-	return d, p.save()
+func isExpiredDedicated(d Device, now time.Time) bool {
+	return d.Dedicated && d.LastSeen.IsZero() && (d.ExpiresAt.IsZero() || !d.ExpiresAt.After(now))
 }
 
-// auth 按 token 找设备并记下连接时间；第一次连上的设备从这时起算配对完成。
+func (p *pairing) isTicketRevokedLocked(id string) bool {
+	return p.revokedTickets[id]
+}
+
+// pending 返回等待手机扫码的常规桌面设备（忽略 Dedicated 票据），没有就新建一条；
+// rotate 时先原子写盘再切换内存，并返回旧设备 ID 供回收中转出口。
+func (p *pairing) pending(rotate bool) (Device, string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return Device{}, "", errPairingClosed
+	}
+	i := slices.IndexFunc(p.st.Devices, func(d Device) bool { return !d.Dedicated && d.LastSeen.IsZero() })
+	if i >= 0 && !rotate {
+		return p.st.Devices[i], "", nil
+	}
+	var oldID string
+	devs := slices.Clone(p.st.Devices)
+	if i >= 0 {
+		oldID = devs[i].ID
+		devs = slices.Delete(devs, i, i+1)
+	}
+	d := Device{ID: newUUID(), Token: randHex(24), PairedAt: time.Now()}
+	devs = append(devs, d)
+	next := p.st
+	next.Devices = devs
+	if err := p.commitStateLocked(next); err != nil {
+		return Device{}, "", err
+	}
+	return d, oldID, nil
+}
+
+// newDedicated 创建独立的一次性配对票据（不触碰常规桌面 pending 槽），清扫已过期与超限的非在途旧票据，
+// 并将新票据记入 issuing 防止在途等待 ACK 期间被其他请求淘汰。
+func (p *pairing) newDedicated(now time.Time, ttl time.Duration) (Device, []string, error) {
+	if ttl <= 0 {
+		ttl = dedicatedTicketTTL
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return Device{}, nil, errPairingClosed
+	}
+	var expired []string
+	keep := make([]Device, 0, len(p.st.Devices)+1)
+	var evictableIdx []int
+	activeCount := 0
+	for _, d := range p.st.Devices {
+		if p.isTicketRevokedLocked(d.ID) {
+			expired = append(expired, d.ID)
+			continue
+		}
+		if d.Dedicated && d.LastSeen.IsZero() {
+			if isExpiredDedicated(d, now) {
+				expired = append(expired, d.ID)
+				continue
+			}
+			activeCount++
+			if !p.issuing[d.ID] {
+				evictableIdx = append(evictableIdx, len(keep))
+			}
+		}
+		keep = append(keep, d)
+	}
+	if over := activeCount - (maxDedicatedTickets - 1); over > 0 {
+		if len(evictableIdx) < over {
+			return Device{}, nil, errTooManyPairingInFlight
+		}
+		slices.SortFunc(evictableIdx, func(a, b int) int {
+			return keep[a].PairedAt.Compare(keep[b].PairedAt)
+		})
+		drop := map[int]bool{}
+		for _, idx := range evictableIdx[:over] {
+			drop[idx] = true
+			expired = append(expired, keep[idx].ID)
+		}
+		trimmed := make([]Device, 0, len(keep)-over+1)
+		for i, d := range keep {
+			if !drop[i] {
+				trimmed = append(trimmed, d)
+			}
+		}
+		keep = trimmed
+	}
+	d := Device{
+		ID:        newUUID(),
+		Token:     randHex(24),
+		PairedAt:  now,
+		Dedicated: true,
+		ExpiresAt: now.Add(ttl),
+	}
+	keep = append(keep, d)
+	next := p.st
+	next.Devices = keep
+	if err := p.commitStateLocked(next); err != nil {
+		return Device{}, nil, err
+	}
+	p.issuing[d.ID] = true
+	return d, expired, nil
+}
+
+func (p *pairing) finishIssuing(id string) {
+	if id == "" {
+		return
+	}
+	p.mu.Lock()
+	delete(p.issuing, id)
+	p.mu.Unlock()
+}
+
+func (p *pairing) isActiveTicket(id string, now time.Time) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || p.isTicketRevokedLocked(id) {
+		return false
+	}
+	return slices.ContainsFunc(p.st.Devices, func(d Device) bool {
+		return d.ID == id && (!d.Dedicated || !isExpiredDedicated(d, now))
+	})
+}
+
+// pruneExpiredDedicated 清扫已过期及超上限的未认领独立配对票据（跳过在途票据），返回被移除的设备 ID 供释放中转出口。
+func (p *pairing) pruneExpiredDedicated(now time.Time) []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return nil
+	}
+	var expired []string
+	keep := make([]Device, 0, len(p.st.Devices))
+	var evictableIdx []int
+	activeCount := 0
+	for _, d := range p.st.Devices {
+		if p.isTicketRevokedLocked(d.ID) {
+			expired = append(expired, d.ID)
+			continue
+		}
+		if d.Dedicated && d.LastSeen.IsZero() {
+			if isExpiredDedicated(d, now) {
+				expired = append(expired, d.ID)
+				continue
+			}
+			activeCount++
+			if !p.issuing[d.ID] {
+				evictableIdx = append(evictableIdx, len(keep))
+			}
+		}
+		keep = append(keep, d)
+	}
+	if over := activeCount - maxDedicatedTickets; over > 0 {
+		if over > len(evictableIdx) {
+			over = len(evictableIdx)
+		}
+		slices.SortFunc(evictableIdx, func(a, b int) int {
+			return keep[a].PairedAt.Compare(keep[b].PairedAt)
+		})
+		drop := map[int]bool{}
+		for _, idx := range evictableIdx[:over] {
+			drop[idx] = true
+			expired = append(expired, keep[idx].ID)
+		}
+		trimmed := make([]Device, 0, len(keep)-over)
+		for i, d := range keep {
+			if !drop[i] {
+				trimmed = append(trimmed, d)
+			}
+		}
+		keep = trimmed
+	}
+	if len(expired) == 0 {
+		return nil
+	}
+	next := p.st
+	next.Devices = keep
+	if err := p.commitStateLocked(next); err != nil {
+		log.Printf("mobile: prune expired tickets: %v", err)
+		return nil
+	}
+	return expired
+}
+
+// deleteTicket 回滚尚未交付的独立配对票据；若写盘失败仍立即在内存中撤销，禁止后续认证与重开中转。
+func (p *pairing) deleteTicket(id string) {
+	if id == "" {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.issuing, id)
+	i := slices.IndexFunc(p.st.Devices, func(d Device) bool { return d.ID == id && d.Dedicated && d.LastSeen.IsZero() })
+	if i < 0 {
+		return
+	}
+	p.revokedTickets[id] = true
+	next := p.st
+	next.Devices = slices.Delete(slices.Clone(p.st.Devices), i, i+1)
+	if err := p.commitStateLocked(next); err != nil {
+		log.Printf("mobile: rollback ticket %s: %v", id, err)
+		return
+	}
+}
+
+func (p *pairing) hasActiveDedicated(now time.Time) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.ContainsFunc(p.st.Devices, func(d Device) bool {
+		return d.Dedicated && d.LastSeen.IsZero() && !p.isTicketRevokedLocked(d.ID) && !isExpiredDedicated(d, now)
+	})
+}
+
+// auth 按 token 找设备并记下连接时间；首次认领必须先持久化成功才转正并放行，避免重启后丢失正式配对状态。
 func (p *pairing) auth(token string) (Device, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.closed {
+		return Device{}, false
+	}
+	now := time.Now()
 	for i := range p.st.Devices {
-		d := &p.st.Devices[i]
+		d := p.st.Devices[i]
 		if subtle.ConstantTimeCompare([]byte(d.Token), []byte(token)) != 1 {
 			continue
 		}
-		now := time.Now()
-		if d.LastSeen.IsZero() {
+		if p.isTicketRevokedLocked(d.ID) || isExpiredDedicated(d, now) {
+			return Device{}, false
+		}
+		first := d.LastSeen.IsZero()
+		if first {
 			d.PairedAt = now
+			d.Dedicated = false
+			d.ExpiresAt = time.Time{}
+			d.LastSeen = now
 			// 默认名字存下来给窗口和手机看，这时还不知道手机的语言，按用户在 Posse 里选的语言写
 			d.Name = errtext.MessageIn(errtext.SystemLang(), "Phone") + " " + now.Format("01-02 15:04")
+			next := p.st
+			next.Devices = slices.Clone(p.st.Devices)
+			next.Devices[i] = d
+			if err := p.commitStateLocked(next); err != nil {
+				log.Printf("mobile: persist first auth for %s: %v", d.ID, err)
+				return Device{}, false
+			}
+			return d, true
 		}
-		// 只在第一次和每隔一阵写盘，免得每次重连都写
-		if d.LastSeen.IsZero() || now.Sub(d.LastSeen) > time.Hour {
-			d.LastSeen = now
-			p.save()
+		needSave := now.Sub(d.LastSeen) > time.Hour
+		d.LastSeen = now
+		if needSave {
+			next := p.st
+			next.Devices = slices.Clone(p.st.Devices)
+			next.Devices[i] = d
+			if err := p.commitStateLocked(next); err != nil {
+				p.st.Devices[i].LastSeen = now
+			}
 		} else {
-			d.LastSeen = now
+			p.st.Devices[i].LastSeen = now
 		}
-		return *d, true
+		return d, true
 	}
 	return Device{}, false
 }
 
-// valid 检查 token 是否仍然有效：设备被移除后，已经连着的手机下一个请求就会被拒。
+// valid 检查 token 是否仍然有效：设备被移除或独立票据过期/撤销后，已经连着的手机下一个请求就会被拒。
 func (p *pairing) valid(token string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	now := time.Now()
 	return slices.ContainsFunc(p.st.Devices, func(d Device) bool {
-		return subtle.ConstantTimeCompare([]byte(d.Token), []byte(token)) == 1
+		if subtle.ConstantTimeCompare([]byte(d.Token), []byte(token)) != 1 {
+			return false
+		}
+		if p.isTicketRevokedLocked(d.ID) || isExpiredDedicated(d, now) {
+			return false
+		}
+		return true
 	})
 }
 
@@ -272,34 +568,49 @@ func (p *pairing) devices() []Device {
 
 func (p *pairing) paired() bool { return len(p.devices()) > 0 }
 
-// relayDevices 是已经拿过中转令牌的设备。
+// relayDevices 是已经拿过中转令牌的有效设备（仅限正式已配对设备与未过期的独立配对票据）。
 func (p *pairing) relayDevices() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	now := time.Now()
 	var out []string
 	for _, d := range p.st.Devices {
-		if d.RelayToken != "" {
+		if d.RelayToken == "" || p.isTicketRevokedLocked(d.ID) {
+			continue
+		}
+		if !d.LastSeen.IsZero() || (d.Dedicated && !isExpiredDedicated(d, now)) {
 			out = append(out, d.ID)
 		}
 	}
 	return out
 }
 
-// relayToken 返回这个设备的中转令牌，还没有就生成并存盘。设备不在了返回 nil。
+// relayToken 返回这个设备的中转令牌，还没有就生成并先原子存盘再更新内存；写盘失败绝不对外发未持久化令牌。
 func (p *pairing) relayToken(id string) []byte {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.closed || p.isTicketRevokedLocked(id) {
+		return nil
+	}
+	now := time.Now()
 	for i := range p.st.Devices {
-		d := &p.st.Devices[i]
+		d := p.st.Devices[i]
 		if d.ID != id {
 			continue
+		}
+		if isExpiredDedicated(d, now) {
+			return nil
 		}
 		if b, err := hex.DecodeString(d.RelayToken); err == nil && len(b) == deskrelay.TokenLen {
 			return b
 		}
 		d.RelayToken = randHex(deskrelay.TokenLen)
-		if err := p.save(); err != nil {
+		next := p.st
+		next.Devices = slices.Clone(p.st.Devices)
+		next.Devices[i] = d
+		if err := p.commitStateLocked(next); err != nil {
 			log.Printf("mobile: save relay token: %v", err)
+			return nil
 		}
 		b, _ := hex.DecodeString(d.RelayToken)
 		return b
@@ -335,10 +646,9 @@ func (p *pairing) remove(id string) ([]string, error) {
 			next.Push = append(next.Push, t)
 		}
 	}
-	if err := p.saveState(next); err != nil {
+	if err := p.commitStateLocked(next); err != nil {
 		return nil, err
 	}
-	p.st = next
 	return removed, nil
 }
 

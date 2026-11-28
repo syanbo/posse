@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"posse/internal/daemon"
+	"posse/internal/buildinfo"
 	"posse/internal/rpc"
 )
 
@@ -111,7 +111,7 @@ func startUpgradeMockRPC(t *testing.T, handlers map[string]rpc.Handler) string {
 }
 
 func TestCheckServerUpgradeLocalAndRemoteManifestNoTarball(t *testing.T) {
-	desktopVer := daemon.Version
+	desktopVer := buildinfo.Version
 	baseInfo := rpc.RemoteInfo{
 		Version:  "0.1.0",
 		Build:    "8370eac 2026-11-27T10:00:00Z",
@@ -389,7 +389,7 @@ func TestUpgradeHeadlessTwoStageCtxAndRecovery(t *testing.T) {
 }
 
 func TestConnectionsPinAndUpgradeActiveMutex(t *testing.T) {
-	desktopVer := daemon.Version
+	desktopVer := buildinfo.Version
 	bundleDir := t.TempDir()
 	_, _ = makeTestServerArchive(t, bundleDir, desktopVer, "linux", "amd64")
 

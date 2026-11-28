@@ -14,6 +14,20 @@ import (
 	"posse/internal/deskrelay"
 )
 
+// ErrRelayDenied 表示中转拒绝了本次登记（密钥错误、已停用或时钟偏差）。
+var ErrRelayDenied = errors.New("mquic: relay denied registration")
+
+// ErrRelayTimeout 表示在超时窗口内未收到中转回执。
+var ErrRelayTimeout = errors.New("mquic: relay did not answer")
+
+const (
+	relayAckPending = 0
+	relayAckOK      = 1
+	relayAckDenied  = 2
+
+	waitAckRetryInterval = 250 * time.Millisecond
+)
+
 // RelayConn 是交给 quic-go 的 UDP socket：定时向中转登记（不登记的只用来探测和打洞），
 // 收包时滤掉所有控制包：中转的回执、探测的回包、对方的打洞包。
 // 不嵌入 *net.UDPConn：quic-go 见到 ReadMsgUDP 会绕过 ReadFrom 直接读，回执就漏给它了。
@@ -27,6 +41,10 @@ type RelayConn struct {
 	once   sync.Once
 	denied atomic.Bool
 	public atomic.Pointer[netip.AddrPort] // 最近一次探测回来的公网地址
+
+	ackMu    sync.Mutex
+	ackState int32
+	ackCh    chan struct{}
 
 	// OnPeerPunch 在收到对方的打洞包时调用（排查用：收得到说明这边的 NAT 放进了对方的包）。
 	// 在开始收包前设好
@@ -45,6 +63,7 @@ func NewRelayConn(conn *net.UDPConn, relay *net.UDPAddr, role byte, token []byte
 		role:  role,
 		reg:   reg,
 		done:  make(chan struct{}),
+		ackCh: make(chan struct{}),
 	}
 	go r.keepalive(every)
 	return r
@@ -93,12 +112,88 @@ func (r *RelayConn) control(b []byte, from *net.UDPAddr) {
 	}
 	if r.reg != nil && deskrelay.IsAck(b, r.role) {
 		r.denied.Store(false)
+		r.setAckState(relayAckOK)
 	}
-	if r.reg != nil && deskrelay.IsDenied(b, r.role) && !r.denied.Swap(true) {
-		log.Printf("mquic: relay %s denied the registration: key invalid or revoked", r.relay)
+	if r.reg != nil && deskrelay.IsDenied(b, r.role) {
+		if !r.denied.Swap(true) {
+			log.Printf("mquic: relay %s denied the registration: key invalid or revoked", r.relay)
+		}
+		r.setAckState(relayAckDenied)
 	}
 	if a, ok := deskrelay.ParseProbeReply(b); ok {
 		r.public.Store(&a)
+	}
+}
+
+func (r *RelayConn) setAckState(st int32) {
+	r.ackMu.Lock()
+	if r.ackCh == nil {
+		r.ackMu.Unlock()
+		return
+	}
+	r.ackState = st
+	close(r.ackCh)
+	r.ackCh = make(chan struct{})
+	r.ackMu.Unlock()
+}
+
+// WaitAck 等待中转确认本次登记（用于 Mac 侧预签发中转令牌时确认会话已建好）。
+// 期间每 250ms 补发一次登记包，避免首包 UDP 丢包干等 10s keepalive。
+func (r *RelayConn) WaitAck(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return ErrRelayTimeout
+		}
+		return err
+	}
+	select {
+	case <-r.done:
+		return net.ErrClosed
+	default:
+	}
+	if r.reg == nil {
+		return nil
+	}
+	snapshot := func() (int32, <-chan struct{}) {
+		r.ackMu.Lock()
+		st, ch := r.ackState, r.ackCh
+		r.ackMu.Unlock()
+		return st, ch
+	}
+	st, ch := snapshot()
+	if ch == nil {
+		return nil
+	}
+	if st == relayAckOK {
+		return nil
+	}
+	if st == relayAckDenied {
+		return ErrRelayDenied
+	}
+	t := time.NewTicker(waitAckRetryInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ch:
+			st, ch = snapshot()
+			if st == relayAckOK {
+				return nil
+			}
+			if st == relayAckDenied {
+				return ErrRelayDenied
+			}
+		case <-r.done:
+			return net.ErrClosed
+		case <-ctx.Done():
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return ErrRelayTimeout
+			}
+			return ctx.Err()
+		case <-t.C:
+			if _, err := r.conn.WriteToUDP(r.reg(), r.relay); err != nil {
+				return err
+			}
+		}
 	}
 }
 
