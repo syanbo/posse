@@ -178,6 +178,8 @@ class RemotePairJobController extends ChangeNotifier {
   String errorMessage = '';
   bool replying = false;
   Object? replyError;
+  // 每次提示被明确撤下、替换或作业重置/终止时递增，界面据此清空密码框；同一提示在换线续订期间不递增以保留已输入内容。
+  int promptClearSeq = 0;
 
   PhoneRpc? _boundRpc;
   RpcStream? _stream;
@@ -187,6 +189,7 @@ class RemotePairJobController extends ChangeNotifier {
   StreamSubscription<Map<String, Object?>>? _retiringSub;
   Timer? _reattachTimer;
   Timer? _firstFrameTimer;
+  Timer? _reconcilePromptTimer;
   var _jobGen = 0;
   var _streamGen = 0;
   var _listening = false;
@@ -204,6 +207,7 @@ class RemotePairJobController extends ChangeNotifier {
     _cancelled = false;
     jobId = null;
     activePrompt = null;
+    promptClearSeq++;
     result = null;
     errorCode = '';
     errorMessage = '';
@@ -307,6 +311,7 @@ class RemotePairJobController extends ChangeNotifier {
     _detachModelListener();
     _cleanupStreams();
     activePrompt = null;
+    promptClearSeq++;
     replying = false;
     phase = RemotePairPhase.cancelled;
     if (!_disposed) notifyListeners();
@@ -487,9 +492,33 @@ class RemotePairJobController extends ChangeNotifier {
     switch (type) {
       case 'started':
         if (isAttach) {
-          // 以新流快照为准：先清旧提示，若提示仍活跃，服务端紧随 started 排入的 prompt 帧会立刻恢复它。
-          activePrompt = null;
-          replyError = null;
+          final snapPromptId = frame['promptId'] as String? ?? '';
+          _reconcilePromptTimer?.cancel();
+          _reconcilePromptTimer = null;
+          if (snapPromptId.isNotEmpty &&
+              activePrompt != null &&
+              activePrompt!.promptId == snapPromptId) {
+            // 服务端权威首帧确认同一提示仍活跃：保留界面提示与用户输入，不闪烁清屏。
+            replyError = null;
+          } else {
+            // 权威快照无提示或指向其他提示：立刻隐藏旧提示阻止误操作；
+            // 若未携带 promptId（兼容旧/模拟服务端），稍候 150ms 无同 promptId 回放再递增 promptClearSeq 清空密码缓冲。
+            final hadPrompt = activePrompt != null;
+            activePrompt = null;
+            replyError = null;
+            if (snapPromptId.isNotEmpty) {
+              promptClearSeq++;
+            } else if (hadPrompt) {
+              final genAtStart = _jobGen;
+              _reconcilePromptTimer = Timer(const Duration(milliseconds: 150), () {
+                if (_disposed || genAtStart != _jobGen || activePrompt != null) {
+                  return;
+                }
+                promptClearSeq++;
+                notifyListeners();
+              });
+            }
+          }
           if (phase == RemotePairPhase.reattaching) {
             phase = RemotePairPhase.running;
           }
@@ -521,6 +550,8 @@ class RemotePairJobController extends ChangeNotifier {
         final kind = frame['kind'] as String? ?? 'secret';
         final text = frame['text'] as String? ?? '';
         if (pid.isNotEmpty) {
+          _reconcilePromptTimer?.cancel();
+          _reconcilePromptTimer = null;
           activePrompt = RemotePairPrompt(
             promptId: pid,
             kind: kind,
@@ -533,13 +564,17 @@ class RemotePairJobController extends ChangeNotifier {
         final pid = frame['promptId'] as String? ?? '';
         if (activePrompt != null &&
             (pid.isEmpty || activePrompt!.promptId == pid)) {
+          _reconcilePromptTimer?.cancel();
+          _reconcilePromptTimer = null;
           activePrompt = null;
+          promptClearSeq++;
           notifyListeners();
         }
       case 'paired':
         if (_terminalReceived) return;
         _terminalReceived = true;
         activePrompt = null;
+        promptClearSeq++;
         replying = false;
         result = RemotePairResult.fromJson(frame);
         phase = RemotePairPhase.paired;
@@ -617,6 +652,7 @@ class RemotePairJobController extends ChangeNotifier {
     if (_terminalReceived) return;
     _terminalReceived = true;
     activePrompt = null;
+    promptClearSeq++;
     replying = false;
     errorCode = code;
     errorMessage = message;
@@ -632,6 +668,8 @@ class RemotePairJobController extends ChangeNotifier {
     _reattachTimer = null;
     _firstFrameTimer?.cancel();
     _firstFrameTimer = null;
+    _reconcilePromptTimer?.cancel();
+    _reconcilePromptTimer = null;
   }
 
   void _cleanupActiveStream() {

@@ -69,6 +69,7 @@ type pairing struct {
 	priv           [32]byte
 	closed         bool
 	issuing        map[string]bool
+	staged         map[string]Device
 	revokedTickets map[string]bool
 }
 
@@ -81,6 +82,7 @@ func openPairing(home string) (*pairing, error) {
 	p := &pairing{
 		path:           filepath.Join(home, "mobile.json"),
 		issuing:        map[string]bool{},
+		staged:         map[string]Device{},
 		revokedTickets: map[string]bool{},
 	}
 	if err := p.loadLocked(); err != nil {
@@ -310,6 +312,108 @@ func (p *pairing) newDedicated(now time.Time, ttl time.Duration) (Device, []stri
 	}
 	p.issuing[d.ID] = true
 	return d, expired, nil
+}
+
+// prepareDedicated 仅在内存中预留一条候选独立配对票据，不落盘、不淘汰已有票据；
+// 待中转确认与路线检查通过后再由 commitDedicated 原子落盘并按上限淘汰旧票据，避免失败请求误伤已交付票据。
+func (p *pairing) prepareDedicated(now time.Time, ttl time.Duration) (Device, error) {
+	if ttl <= 0 {
+		ttl = dedicatedTicketTTL
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return Device{}, errPairingClosed
+	}
+	for id, cand := range p.staged {
+		if isExpiredDedicated(cand, now) {
+			delete(p.staged, id)
+		}
+	}
+	if len(p.staged) >= maxDedicatedTickets {
+		return Device{}, errTooManyPairingInFlight
+	}
+	d := Device{
+		ID:        newUUID(),
+		Token:     randHex(24),
+		PairedAt:  now,
+		Dedicated: true,
+		ExpiresAt: now.Add(ttl),
+	}
+	p.staged[d.ID] = d
+	return d, nil
+}
+
+// abortDedicated 清理尚未提交的候选独立票据（若已提交则为空操作），不影响任何已持久化票据。
+func (p *pairing) abortDedicated(id string) {
+	if id == "" {
+		return
+	}
+	p.mu.Lock()
+	delete(p.staged, id)
+	p.mu.Unlock()
+}
+
+// commitDedicated 将已验证路由的候选独立票据原子写入 mobile.json，并在超上限时淘汰最旧的未认领票据。
+func (p *pairing) commitDedicated(id string, now time.Time) ([]string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	cand, ok := p.staged[id]
+	delete(p.staged, id)
+	if p.closed {
+		return nil, errPairingClosed
+	}
+	if !ok || isExpiredDedicated(cand, now) {
+		return nil, errors.New("pairing ticket expired before delivery; retry")
+	}
+	var expired []string
+	keep := make([]Device, 0, len(p.st.Devices)+1)
+	var evictableIdx []int
+	activeCount := 0
+	for _, d := range p.st.Devices {
+		if p.isTicketRevokedLocked(d.ID) {
+			expired = append(expired, d.ID)
+			continue
+		}
+		if d.Dedicated && d.LastSeen.IsZero() {
+			if isExpiredDedicated(d, now) {
+				expired = append(expired, d.ID)
+				continue
+			}
+			activeCount++
+			if !p.issuing[d.ID] {
+				evictableIdx = append(evictableIdx, len(keep))
+			}
+		}
+		keep = append(keep, d)
+	}
+	if over := activeCount - (maxDedicatedTickets - 1); over > 0 {
+		if len(evictableIdx) < over {
+			return nil, errTooManyPairingInFlight
+		}
+		slices.SortFunc(evictableIdx, func(a, b int) int {
+			return keep[a].PairedAt.Compare(keep[b].PairedAt)
+		})
+		drop := map[int]bool{}
+		for _, idx := range evictableIdx[:over] {
+			drop[idx] = true
+			expired = append(expired, keep[idx].ID)
+		}
+		trimmed := make([]Device, 0, len(keep)-over+1)
+		for i, d := range keep {
+			if !drop[i] {
+				trimmed = append(trimmed, d)
+			}
+		}
+		keep = trimmed
+	}
+	keep = append(keep, cand)
+	next := p.st
+	next.Devices = keep
+	if err := p.commitStateLocked(next); err != nil {
+		return nil, err
+	}
+	return expired, nil
 }
 
 func (p *pairing) finishIssuing(id string) {
@@ -593,6 +697,18 @@ func (p *pairing) relayToken(id string) []byte {
 		return nil
 	}
 	now := time.Now()
+	if cand, ok := p.staged[id]; ok {
+		if isExpiredDedicated(cand, now) {
+			return nil
+		}
+		if b, err := hex.DecodeString(cand.RelayToken); err == nil && len(b) == deskrelay.TokenLen {
+			return b
+		}
+		cand.RelayToken = randHex(deskrelay.TokenLen)
+		p.staged[id] = cand
+		b, _ := hex.DecodeString(cand.RelayToken)
+		return b
+	}
 	for i := range p.st.Devices {
 		d := p.st.Devices[i]
 		if d.ID != id {

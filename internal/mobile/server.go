@@ -351,15 +351,12 @@ func (s *Server) PairWithOptions(ctx context.Context, opts PairOptions) (PairInf
 	var d Device
 	var err error
 	if opts.Dedicated {
-		var expired []string
-		d, expired, err = s.pair.newDedicated(time.Now(), s.ticketTTL)
+		// 先在内存预留候选票据，不淘汰既有票据、不写盘；待路线与中转确认通过后再原子提交。
+		d, err = s.pair.prepareDedicated(time.Now(), s.ticketTTL)
 		if err != nil {
 			return PairInfo{}, err
 		}
-		defer s.pair.finishIssuing(d.ID)
-		if len(expired) > 0 {
-			s.dropRelays(expired)
-		}
+		defer s.pair.abortDedicated(d.ID)
 	} else {
 		var oldID string
 		d, oldID, err = s.pair.pending(opts.Rotate)
@@ -373,7 +370,7 @@ func (s *Server) PairWithOptions(ctx context.Context, opts PairOptions) (PairInf
 
 	rollbackTicket := func(rp *relayPath) {
 		if opts.Dedicated {
-			s.pair.deleteTicket(d.ID)
+			s.pair.abortDedicated(d.ID)
 		}
 		s.dropRelayIfSame(d.ID, rp)
 	}
@@ -416,7 +413,7 @@ func (s *Server) PairWithOptions(ctx context.Context, opts PairOptions) (PairInf
 		}
 	}
 
-	// 锁外等待后复核取消、关停与票据有效性，杜绝返回已失效或被取消的凭据。
+	// 锁外等待后复核取消、关停与至少一条可用路线，确认成功后再提交独立票据并淘汰超限旧票据。
 	if cerr := ctx.Err(); cerr != nil {
 		rollbackTicket(boundRelay)
 		return PairInfo{}, cerr
@@ -424,10 +421,6 @@ func (s *Server) PairWithOptions(ctx context.Context, opts PairOptions) (PairInf
 	if s.closing.Load() {
 		rollbackTicket(boundRelay)
 		return PairInfo{}, errPairingClosed
-	}
-	if opts.Dedicated && !s.pair.isActiveTicket(d.ID, time.Now()) {
-		s.dropRelayIfSame(d.ID, boundRelay)
-		return PairInfo{}, errors.New("pairing ticket expired before delivery; retry")
 	}
 
 	var eps []string
@@ -443,6 +436,17 @@ func (s *Server) PairWithOptions(ctx context.Context, opts PairOptions) (PairInf
 			return PairInfo{}, errors.New("no LAN or Tailscale address found; connect to a network first")
 		}
 		primary = RelayPlaceholderEndpoint
+	}
+
+	if opts.Dedicated {
+		expired, cerr := s.pair.commitDedicated(d.ID, time.Now())
+		if cerr != nil {
+			s.dropRelayIfSame(d.ID, boundRelay)
+			return PairInfo{}, cerr
+		}
+		if len(expired) > 0 {
+			s.dropRelays(expired)
+		}
 	}
 
 	code := offerCode(primary, eps, d.Token, s.pair.pub, d.ID)

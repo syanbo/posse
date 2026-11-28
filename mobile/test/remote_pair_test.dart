@@ -407,6 +407,7 @@ void main() {
     final model = PosseAppModel(
       store: MemoryPairingStore(),
       settingsStore: MemorySettingsStore(),
+      networkSignatures: const Stream.empty(),
       connect: (url, cancel) async {
         attempts++;
         if (attempts < 3) {
@@ -485,6 +486,7 @@ void main() {
     final model = PosseAppModel(
       store: MemoryPairingStore(),
       settingsStore: MemorySettingsStore(),
+      networkSignatures: const Stream.empty(),
       connect: (url, cancel) async {
         final myConn = ++connNum;
         methodsByConn[myConn] = [];
@@ -888,6 +890,7 @@ void main() {
     final model = PosseAppModel(
       store: MemoryPairingStore(),
       settingsStore: MemorySettingsStore(),
+      networkSignatures: const Stream.empty(),
       connect: (url, cancel) async {
         final myConn = ++connNum;
         final (client, host) = pipePair();
@@ -1143,6 +1146,7 @@ void main() {
     final model = PosseAppModel(
       store: MemoryPairingStore(),
       settingsStore: MemorySettingsStore(),
+      networkSignatures: const Stream.empty(),
       connect: (url, cancel) async {
         attempts++;
         if (url.contains('1.20')) {
@@ -1204,6 +1208,247 @@ void main() {
     expect(ok2, isFalse);
     expect(sw.elapsedMilliseconds, lessThan(400));
   });
+
+  test('Stage4 P1-1: cancel during store.write rolls back disk and keeps primary Mac connected', () async {
+    final mainKeys = generateKeyPair();
+    final mainPub = b64(mainKeys.publicKey);
+    final mainCode = _makeOfferCode(
+      publicKeyB64: mainPub,
+      endpoint: 'ws://10.0.0.1:6788',
+      token: 'tok-main',
+    );
+    final remoteKeys = generateKeyPair();
+    final remotePub = b64(remoteKeys.publicKey);
+    final remoteCode = _makeOfferCode(
+      publicKeyB64: remotePub,
+      endpoint: 'ws://10.0.0.2:6788',
+      token: 'tok-remote',
+    );
+
+    final writePaused = Completer<void>();
+    final releaseWrite = Completer<void>();
+    var pauseNextWrite = false;
+    final store = _GatedPairingStore(
+      shouldPause: () => pauseNextWrite,
+      onPaused: () {
+        if (!writePaused.isCompleted) writePaused.complete();
+      },
+      release: () => releaseWrite.future,
+    );
+    final model = PosseAppModel(
+      store: store,
+      settingsStore: MemorySettingsStore(),
+      connect: (url, cancel) async {
+        final (client, host) = pipePair();
+        if (url.contains('10.0.0.2')) {
+          unawaited(_serveFakeDesktop(host, remoteKeys, 'tok-remote'));
+        } else {
+          unawaited(_serveFakeDesktop(host, mainKeys, 'tok-main'));
+        }
+        return client;
+      },
+    );
+
+    expect(await model.connectCode(mainCode), isTrue);
+    final mainRpc = model.rpc;
+    expect(mainRpc, isNotNull);
+    expect(model.saved.computers, hasLength(1));
+
+    // 暂停第二次写盘（写入新远程机），在写盘期间取消 CancelToken
+    pauseNextWrite = true;
+    final cancel = CancelToken();
+    final connectFut = model.connectCode(remoteCode, cancelToken: cancel);
+    await writePaused.future.timeout(const Duration(seconds: 2));
+    pauseNextWrite = false;
+    cancel.cancel();
+    releaseWrite.complete();
+
+    expect(await connectFut, isFalse);
+    // 主 Mac 连接完好无损，内存与磁盘都只保留原来的 1 台主 Mac
+    expect(identical(model.rpc, mainRpc), isTrue);
+    expect(model.saved.computers, hasLength(1));
+    expect(model.saved.computers.single.publicKeyB64, mainPub);
+    final onDisk = SavedComputers.decode(await store.read());
+    expect(onDisk.computers, hasLength(1));
+    expect(onDisk.computers.single.publicKeyB64, mainPub);
+    expect(onDisk.active, model.saved.computers.single.id);
+
+    await model.disconnect();
+  });
+
+  testWidgets(
+    'Stage4 P1-2: WS->QUIC attach with same promptId preserves typed password text',
+    timeout: const Timeout(Duration(seconds: 15)),
+    (tester) async {
+      final mainKeys = generateKeyPair();
+      final mainPub = b64(mainKeys.publicKey);
+      final mainCode = _makeOfferCode(
+        publicKeyB64: mainPub,
+        endpoint: 'ws://10.0.0.1:6788',
+        token: 'tok-main',
+      );
+
+      late PosseAppModel model;
+      late RemotePairJobController ctrl;
+      late Completer<void> quicUpgrade;
+      late Completer<void> attached2;
+      const host = RemoteHostSummary(id: 'h_pw', name: 'Box', target: 'u@box');
+
+      await tester.runAsync(() async {
+        var connNum = 0;
+        quicUpgrade = Completer<void>();
+        attached2 = Completer<void>();
+        model = PosseAppModel(
+          store: MemoryPairingStore(),
+          settingsStore: MemorySettingsStore(),
+          networkSignatures: const Stream.empty(),
+          connect: (url, cancel) async {
+            final myConn = ++connNum;
+            final (client, hostSock) = pipePair();
+            unawaited(
+              _serveFakeDesktop(
+                hostSock,
+                mainKeys,
+                'tok-main',
+                onRequest: (id, method, params, send) async {
+                  switch (method) {
+                    case 'status.get':
+                      await send({
+                        'id': id,
+                        'ok': true,
+                        'result': {
+                          'protocolVersion': 3,
+                          'machineName': 'Posse Main',
+                          'capabilities': ['posse.remote.v1'],
+                          'hostCapabilities': ['remote'],
+                        },
+                      });
+                    case 'posse.quic':
+                      if (myConn == 1) {
+                        unawaited(
+                          quicUpgrade.future.then((_) async {
+                            await send({
+                              'id': id,
+                              'ok': true,
+                              'result': {
+                                'port': 6788,
+                                'hosts': ['10.0.0.1'],
+                              },
+                            });
+                          }),
+                        );
+                      } else {
+                        await send({
+                          'id': id,
+                          'ok': true,
+                          'result': {
+                            'port': 6788,
+                            'hosts': ['10.0.0.1'],
+                          },
+                        });
+                      }
+                    case 'posse.remote.pair':
+                      await send({
+                        'id': id,
+                        'ok': true,
+                        'streaming': true,
+                        'result': {'type': 'started', 'jobId': 'rp_pw_1'},
+                      });
+                      await send({
+                        'id': id,
+                        'ok': true,
+                        'streaming': true,
+                        'result': {
+                          'type': 'prompt',
+                          'jobId': 'rp_pw_1',
+                          'promptId': 'pr_pw_1',
+                          'kind': 'secret',
+                          'text': 'Password:',
+                        },
+                      });
+                    case 'posse.remote.attach':
+                      await send({
+                        'id': id,
+                        'ok': true,
+                        'streaming': true,
+                        'result': {
+                          'type': 'started',
+                          'jobId': 'rp_pw_1',
+                          'promptId': 'pr_pw_1',
+                        },
+                      });
+                      await send({
+                        'id': id,
+                        'ok': true,
+                        'streaming': true,
+                        'result': {
+                          'type': 'prompt',
+                          'jobId': 'rp_pw_1',
+                          'promptId': 'pr_pw_1',
+                          'kind': 'secret',
+                          'text': 'Password:',
+                        },
+                      });
+                      if (!attached2.isCompleted) attached2.complete();
+                    default:
+                      await _defaultReply(id, method, send);
+                  }
+                },
+              ),
+            );
+            return client;
+          },
+        );
+        expect(await model.connectCode(mainCode), isTrue);
+        ctrl = RemotePairJobController(model: model, host: host);
+        await ctrl.start();
+        for (var i = 0; i < 40 && ctrl.activePrompt == null; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.light),
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: RemotePairSheet(model: model, host: host, controller: ctrl),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.byType(TextField), findsOneWidget);
+
+      await tester.enterText(find.byType(TextField), 'half-typed-secret');
+      await tester.pump();
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller?.text,
+        'half-typed-secret',
+      );
+
+      // 触发 WS→QUIC 换线，服务端回放同一 promptId，已输入的密码必须保留不清空
+      await tester.runAsync(() async {
+        quicUpgrade.complete();
+        await attached2.future.timeout(const Duration(seconds: 3));
+        await Future<void>.delayed(const Duration(milliseconds: 40));
+      });
+      await tester.pump();
+      expect(ctrl.activePrompt?.promptId, 'pr_pw_1');
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller?.text,
+        'half-typed-secret',
+      );
+
+      // 先卸载组件再清理真实异步连接，避免 FakeAsync 收尾挂起
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(() async {
+        ctrl.dispose();
+        await model.disconnect();
+      });
+    },
+  );
 }
 
 class _FailingPairingStore extends MemoryPairingStore {
@@ -1217,3 +1462,23 @@ class _FailingPairingStore extends MemoryPairingStore {
   }
 }
 
+class _GatedPairingStore extends MemoryPairingStore {
+  _GatedPairingStore({
+    required this.shouldPause,
+    required this.onPaused,
+    required this.release,
+  });
+
+  final bool Function() shouldPause;
+  final void Function() onPaused;
+  final Future<void> Function() release;
+
+  @override
+  Future<void> write(String? data) async {
+    if (shouldPause()) {
+      onPaused();
+      await release();
+    }
+    await super.write(data);
+  }
+}

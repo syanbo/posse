@@ -98,6 +98,7 @@ func (s *Session) unlockUpgrade() {
 func (s *Session) Done() <-chan struct{} { return s.done }
 
 // Close 只停止 Posse 自己的 ssh master；不发送 daemon.stop 或 terminal.close。
+// 进程组回收统一由 openMaster 的退出等待协程在 cmd.Wait 返回瞬间执行，避免延迟关闭误伤复用的 PGID。
 func (s *Session) Close() {
 	s.closeOnce.Do(func() {
 		if s.cancel != nil {
@@ -105,9 +106,6 @@ func (s *Session) Close() {
 		}
 		if s.done != nil {
 			<-s.done
-		}
-		if s.pgid > 0 {
-			_ = syscall.Kill(-s.pgid, syscall.SIGKILL)
 		}
 		if s.dir != "" {
 			os.RemoveAll(s.dir)

@@ -349,12 +349,17 @@ func (d *Daemon) attachRemotePair(jobID, ownerKey string) (*mobile.RemotePairStr
 		gen: gen,
 		ch:  make(chan mobile.RemotePairEvent, remotePairEventBuf),
 	}
-	// 在持锁状态下原子排入快照帧（started 严格居首），再挂入 job.sub，防止并发终态或进度帧乱序超车。
+	// 在持锁状态下原子排入快照帧（started 严格居首，若存在活跃提示附带 promptId 便于手机端保留输入），再挂入 job.sub。
+	var activePID string
+	if !job.finished && job.activePrompt != nil {
+		activePID = job.activePrompt.id
+	}
 	sub.pushLocked(mobile.RemotePairEvent{
 		Type:     "started",
 		JobID:    job.id,
 		HostID:   job.host.ID,
 		HostName: job.host.Name,
+		PromptID: activePID,
 	})
 	if job.finished {
 		sub.pushLocked(*job.terminal)
@@ -813,7 +818,8 @@ func (d *Daemon) runRemotePairJob(job *remotePairJob) {
 	if err != nil {
 		stopWatch()
 		code, msg := classifyRemotePairError(err, watchTimeoutKind.Load(), job.isCanceled(), job.ctx.Err())
-		log.Printf("mobile remote pair: device=%s host=%s status=failed code=%s err=%v", job.deviceID, job.host.ID, code, err)
+		// 审计日志仅记录本地分类码与阶段，不写入原始 SSH stderr 或外部报错原文，杜绝凭据或私密参数进日志。
+		log.Printf("mobile remote pair: device=%s host=%s stage=ssh status=failed code=%s", job.deviceID, job.host.ID, code)
 		job.finish(mobile.RemotePairEvent{
 			Type:    "error",
 			JobID:   job.id,
@@ -843,7 +849,7 @@ func (d *Daemon) runRemotePairJob(job *remotePairJob) {
 		stopWatch()
 		sess.Close()
 		code, msg := classifyRemotePairError(err, watchTimeoutKind.Load(), job.isCanceled(), job.ctx.Err())
-		log.Printf("mobile remote pair: device=%s host=%s remoteInstance=%s status=failed code=%s err=%v", job.deviceID, job.host.ID, info.InstanceID, code, err)
+		log.Printf("mobile remote pair: device=%s host=%s remoteInstance=%s stage=pair status=failed code=%s", job.deviceID, job.host.ID, info.InstanceID, code)
 		job.finish(mobile.RemotePairEvent{
 			Type:    "error",
 			JobID:   job.id,
@@ -891,9 +897,9 @@ func (d *Daemon) runRemotePairJob(job *remotePairJob) {
 		return
 	}
 
-	pubKey, err := validateRemotePairInfo(pairInfo)
-	if err != nil {
-		log.Printf("mobile remote pair: device=%s host=%s remoteInstance=%s status=invalid_response err=%v", job.deviceID, job.host.ID, info.InstanceID, err)
+	pubKey, reason := validateRemotePairInfo(pairInfo)
+	if reason != "" {
+		log.Printf("mobile remote pair: device=%s host=%s remoteInstance=%s status=invalid_response reason=%s", job.deviceID, job.host.ID, info.InstanceID, reason)
 		job.finish(mobile.RemotePairEvent{
 			Type:    "error",
 			JobID:   job.id,
@@ -976,36 +982,36 @@ func (d *Daemon) runRemotePairJob(job *remotePairJob) {
 	})
 }
 
-func validateRemotePairInfo(info mobile.PairInfo) (string, error) {
+func validateRemotePairInfo(info mobile.PairInfo) (pubKey string, reason string) {
 	code := strings.TrimSpace(info.Code)
 	if code == "" {
-		return "", errors.New("empty pairing code")
+		return "", "empty_code"
 	}
 	codePub := remote.PublicKeyFromOfferCode(code)
 	if !remote.ValidMobilePublicKey(codePub) {
-		return "", errors.New("invalid public key inside pairing code")
+		return "", "invalid_code_pubkey"
 	}
 	topPub := strings.TrimSpace(info.PublicKey)
 	if topPub != "" {
 		if !remote.ValidMobilePublicKey(topPub) {
-			return "", errors.New("invalid top-level public key")
+			return "", "invalid_top_pubkey"
 		}
 		if topPub != codePub {
-			return "", errors.New("public key mismatch between response and pairing code")
+			return "", "pubkey_mismatch"
 		}
 	}
 	ep := strings.TrimSpace(info.Endpoint)
 	if ep == "" {
-		return "", errors.New("empty pairing endpoint")
+		return "", "empty_endpoint"
 	}
 	if ep == mobile.RelayPlaceholderEndpoint {
 		hasTS := info.Quic != nil && strings.TrimSpace(info.Quic.TSHost) != ""
 		hasRelay := info.Quic != nil && strings.TrimSpace(info.Quic.Relay) != "" && len(info.Quic.RelayToken) > 0
 		if !hasTS && !hasRelay {
-			return "", errors.New("relay placeholder endpoint without usable QUIC route")
+			return "", "missing_route"
 		}
 	}
-	return codePub, nil
+	return codePub, ""
 }
 
 func callRemoteMobilePair(ctx context.Context, socket string, params map[string]any, interval, window time.Duration) (mobile.PairInfo, error) {

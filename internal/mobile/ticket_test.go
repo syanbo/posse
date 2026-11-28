@@ -714,3 +714,52 @@ func TestRevokedTicketNeverRevivesOnFollowUpSave(t *testing.T) {
 		})
 	}
 }
+
+func TestFailedDedicatedPairDoesNotEvictExistingTickets(t *testing.T) {
+	home := t.TempDir()
+	relayAddr := startFakeRelay(t, false)
+	deniedRelayAddr := startFakeRelay(t, true)
+	srv, err := New(home, &fakeHost{}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.port = 0
+	defer srv.Close()
+	srv.localEndpoints = func() []string { return nil }
+	var useDenied atomic.Bool
+	srv.SetQUIC(QUICOptions{Relay: func() deskrelay.Config {
+		if useDenied.Load() {
+			return deskrelay.Config{Relay: deniedRelayAddr}
+		}
+		return deskrelay.Config{Relay: relayAddr}
+	}})
+
+	// 1. 签满 8 条纯中转未认领独立票据
+	tokens := make([]string, 0, maxDedicatedTickets)
+	for range maxDedicatedTickets {
+		info, err := srv.PairWithOptions(context.Background(), PairOptions{
+			Dedicated:   true,
+			IncludeQuic: true,
+		})
+		if err != nil {
+			t.Fatalf("seed dedicated pair failed: %v", err)
+		}
+		tok := decodeOfferPayload(t, info.Code)["deviceToken"].(string)
+		tokens = append(tokens, tok)
+	}
+
+	// 2. 第 9 次纯中转配对被中转拒签而失败：不得淘汰先前 8 条中任何一条（包括最旧的第 1 条）
+	useDenied.Store(true)
+	if _, err := srv.PairWithOptions(context.Background(), PairOptions{
+		Dedicated:   true,
+		IncludeQuic: true,
+	}); err == nil {
+		t.Fatal("expected 9th pair to fail when relay denies registration")
+	}
+
+	for i, tok := range tokens {
+		if _, ok := srv.pair.auth(tok); !ok {
+			t.Fatalf("preexisting issued ticket #%d was evicted by failed new pair", i)
+		}
+	}
+}

@@ -65,6 +65,7 @@ class _RemotePairSheetState extends State<RemotePairSheet> {
   final _secretController = TextEditingController();
   var _obscureSecret = true;
   String? _secretPromptId;
+  var _seenClearSeq = 0;
 
   var _connectingDirect = false;
   CancelToken? _directCancel;
@@ -83,6 +84,10 @@ class _RemotePairSheetState extends State<RemotePairSheet> {
           expectedSourceHostKey: widget.sourceHostKey,
         );
     _controller.addListener(_onControllerChanged);
+    _seenClearSeq = _controller.promptClearSeq;
+    _secretPromptId = _controller.activePrompt?.kind == 'secret'
+        ? _controller.activePrompt!.promptId
+        : null;
     if (_controller.phase == RemotePairPhase.idle) {
       unawaited(_controller.start());
     } else if (_controller.phase == RemotePairPhase.paired &&
@@ -106,16 +111,24 @@ class _RemotePairSheetState extends State<RemotePairSheet> {
 
   void _onControllerChanged() {
     if (!mounted) return;
-    final prompt = _controller.activePrompt;
-    if (prompt == null || prompt.kind != 'secret') {
-      if (_secretController.text.isNotEmpty) {
-        _secretController.clear();
-      }
-      _secretPromptId = null;
-    } else if (_secretPromptId != prompt.promptId) {
+    if (_seenClearSeq != _controller.promptClearSeq) {
+      _seenClearSeq = _controller.promptClearSeq;
       _secretController.clear();
       _obscureSecret = true;
-      _secretPromptId = prompt.promptId;
+      _secretPromptId = null;
+    }
+    final prompt = _controller.activePrompt;
+    if (prompt != null) {
+      if (prompt.kind != 'secret') {
+        if (_secretController.text.isNotEmpty) {
+          _secretController.clear();
+        }
+        _secretPromptId = null;
+      } else if (_secretPromptId != prompt.promptId) {
+        _secretController.clear();
+        _obscureSecret = true;
+        _secretPromptId = prompt.promptId;
+      }
     }
 
     if (_controller.phase == RemotePairPhase.paired &&

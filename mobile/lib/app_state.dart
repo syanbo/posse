@@ -168,11 +168,14 @@ class PrefsPairingStore implements PairingStore {
   @override
   Future<void> write(String? data) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_legacyKey);
     if (data == null) {
-      await prefs.remove(_key);
+      final ok = await prefs.remove(_key);
+      if (!ok) throw StateError('failed to clear saved computers');
+      await prefs.remove(_legacyKey);
     } else {
-      await prefs.setString(_key, data);
+      final ok = await prefs.setString(_key, data);
+      if (!ok) throw StateError('failed to persist saved computers');
+      await prefs.remove(_legacyKey);
     }
   }
 }
@@ -1033,6 +1036,7 @@ class PosseAppModel extends ChangeNotifier {
   var remoteHostsLoading = false;
   Object? remoteHostsError;
   var _remoteHostsSeq = 0;
+  var _storeSeq = 0;
   Timer? _poll;
   var _connectGen = 0;
   var saved = SavedComputers();
@@ -1321,6 +1325,7 @@ class PosseAppModel extends ChangeNotifier {
         final computer = saved.computers.where((c) => c.id == id).firstOrNull;
         if (computer == null || listEquals(computer.quic, urls)) return;
         computer.quic = List.of(urls);
+        _storeSeq++;
         unawaited(store.write(saved.encode()));
       };
       PhoneRpc? seen;
@@ -1406,7 +1411,6 @@ class PosseAppModel extends ChangeNotifier {
           tsRetried = true;
         }
       }
-      if (identical(_connectingLink, created)) _connectingLink = null;
       if (gen != _connectGen ||
           disconnected ||
           (cancelToken?.cancelled ?? false)) {
@@ -1419,23 +1423,9 @@ class PosseAppModel extends ChangeNotifier {
         await created.close();
         throw const RemoteTargetMissingException();
       }
-      final previous = link;
-      final switched = offer?.publicKeyB64 != parsed.publicKeyB64;
-      // 先完成旧连接收尾并复核代次与断开态，再提交新连接与持久化，防止 disconnect() 或新尝试被迟到建连改写。
-      await previous?.close();
-      if (gen != _connectGen ||
-          disconnected ||
-          (cancelToken?.cancelled ?? false)) {
-        await created.close();
-        return false;
-      }
-      if (existingComputerId != null &&
-          !saved.computers.any((c) => c.id == existingComputerId)) {
-        await created.close();
-        throw const RemoteTargetMissingException();
-      }
-      // 先落盘新记录与 QUIC 路由，确认写盘成功后再上报新 token 集（避免写盘失败但远端已作废旧 token）。
-      await _remember(
+      // 先在副本计算新存储并落盘，期间保持原连接与内存状态不变；
+      // 写盘失败或写盘期间用户取消/断开时回滚磁盘（若无更新写入抢占）并保留原连接与旧列表。
+      final nextSaved = _buildRemembered(
         parsed,
         raw.trim(),
         quicUrls: created.quicUrls,
@@ -1448,12 +1438,31 @@ class PosseAppModel extends ChangeNotifier {
         preferredManaged: preferredManaged,
         preferredVersion: preferredVersion,
       );
+      final prevEncoded = saved.computers.isEmpty ? null : saved.encode();
+      final writeSeq = ++_storeSeq;
+      await store.write(nextSaved.encode());
       if (gen != _connectGen ||
           disconnected ||
-          (cancelToken?.cancelled ?? false)) {
+          (cancelToken?.cancelled ?? false) ||
+          (existingComputerId != null &&
+              !saved.computers.any((c) => c.id == existingComputerId))) {
+        if (writeSeq == _storeSeq) {
+          try {
+            await store.write(prevEncoded);
+          } catch (_) {}
+        }
         await created.close();
+        if (existingComputerId != null &&
+            !saved.computers.any((c) => c.id == existingComputerId)) {
+          throw const RemoteTargetMissingException();
+        }
         return false;
       }
+      // 提交点：已确认写盘成功且仍为当前尝试，同步切换内存列表与连接，再异步收尾旧连接并上报新 token 集。
+      if (identical(_connectingLink, created)) _connectingLink = null;
+      final previous = link;
+      final switched = offer?.publicKeyB64 != parsed.publicKeyB64;
+      saved = nextSaved;
       link = next;
       offer = parsed;
       // 无论是否同公钥（同主机不同地址也算切换），一律清理旧实时能力，先回退目标已保存数据
@@ -1467,6 +1476,7 @@ class PosseAppModel extends ChangeNotifier {
         remoteHostsError = null;
         _remoteHostsSeq++;
       }
+      unawaited(previous?.close().catchError((Object _) {}));
       // 新扫的码或原位刷新的码顶掉了同一项里的旧码：落盘确认后再报一次，电脑那边安全作废旧码与旧中转出口
       unawaited(
         created.rpc
@@ -1641,7 +1651,7 @@ class PosseAppModel extends ChangeNotifier {
     };
   }
 
-  Future<void> _remember(
+  SavedComputers _buildRemembered(
     PairingOffer offer,
     String code, {
     List<String> quicUrls = const [],
@@ -1653,22 +1663,22 @@ class PosseAppModel extends ChangeNotifier {
     String? preferredEdition,
     bool? preferredManaged,
     String? preferredVersion,
-  }) async {
-    final rollback = saved.encode();
+  }) {
+    final nextSaved = SavedComputers.decode(saved.encode());
     final id = computerId(offer);
     SavedComputer target;
     final oldIdx = existingComputerId == null
         ? -1
-        : saved.computers.indexWhere((c) => c.id == existingComputerId);
-    final newIdx = saved.computers.indexWhere((c) => c.id == id);
+        : nextSaved.computers.indexWhere((c) => c.id == existingComputerId);
+    final newIdx = nextSaved.computers.indexWhere((c) => c.id == id);
 
     if (oldIdx >= 0 && oldIdx != newIdx) {
       // 原位刷新且目标主地址发生变化（例如从局域网切到纯中转）：
       // 始终以用户主动长按选中的 old 条目偏好（自定义名、项目排序、折叠态、来源关联）优先，
       // 即使目标地址已存在旧条目也不静默吞掉用户选中项的偏好。
-      final old = saved.computers[oldIdx];
+      final old = nextSaved.computers[oldIdx];
       if (newIdx >= 0) {
-        final other = saved.computers[newIdx];
+        final other = nextSaved.computers[newIdx];
         final merged = SavedComputer(
           id: id,
           code: code,
@@ -1700,8 +1710,8 @@ class PosseAppModel extends ChangeNotifier {
           ),
           quic: List.of(old.quic.isNotEmpty ? old.quic : other.quic),
         );
-        saved.computers[oldIdx] = merged;
-        saved.computers.removeAt(newIdx);
+        nextSaved.computers[oldIdx] = merged;
+        nextSaved.computers.removeAt(newIdx);
         target = merged;
       } else {
         final migrated = SavedComputer(
@@ -1721,18 +1731,18 @@ class PosseAppModel extends ChangeNotifier {
           collapsedWorkspaces: List.of(old.collapsedWorkspaces),
           quic: List.of(old.quic),
         );
-        saved.computers[oldIdx] = migrated;
+        nextSaved.computers[oldIdx] = migrated;
         target = migrated;
       }
     } else if (newIdx >= 0) {
-      target = saved.computers[newIdx];
+      target = nextSaved.computers[newIdx];
       target.code = code;
     } else {
       target = SavedComputer(id: id, code: code);
-      saved.computers.add(target);
+      nextSaved.computers.add(target);
     }
 
-    // 合并建连阶段预置或 _learnQuic 已早于 _remember 返回的 QUIC 地址，避免新节点首连丢盘。
+    // 合并建连阶段预置或 _learnQuic 已早于提交返回的 QUIC 地址，避免新节点首连丢盘。
     if (quicUrls.isNotEmpty) {
       target.quic = List.of(quicUrls);
     }
@@ -1759,13 +1769,8 @@ class PosseAppModel extends ChangeNotifier {
     if (preferredVersion != null && preferredVersion.isNotEmpty) {
       target.version = preferredVersion;
     }
-    saved.active = id;
-    try {
-      await store.write(saved.encode());
-    } catch (_) {
-      saved = SavedComputers.decode(rollback);
-      rethrow;
-    }
+    nextSaved.active = id;
+    return nextSaved;
   }
 
   /// 电脑名与主机元信息取自 status.get，桌面端报的是 "Posse 主机名"。
@@ -1886,6 +1891,7 @@ class PosseAppModel extends ChangeNotifier {
     saved.computers.removeWhere((c) => c.id == id);
     final wasActive = activeId == id || saved.active == id;
     if (wasActive) saved.active = null;
+    _storeSeq++;
     await store.write(saved.computers.isEmpty ? null : saved.encode());
     if (!wasActive) {
       notifyListeners();

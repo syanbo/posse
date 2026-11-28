@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -785,5 +786,61 @@ func TestRemotePairAuthTimeoutNotInstalledDetachGenAndShutdownClose(t *testing.T
 	}
 	if err := d.replyRemoteAuth(stClose.JobID, "d:1", "pr_1", true, ""); err == nil {
 		t.Fatal("expected replyRemoteAuth rejected after Close")
+	}
+}
+
+func TestRemotePairAuditLogRedactsRawExternalErrors(t *testing.T) {
+	home := t.TempDir()
+	h, err := remote.Put(home, remote.Host{Name: "audit-box", Target: "u@audit.local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logBuf bytes.Buffer
+	oldOut := log.Writer()
+	log.SetOutput(&logBuf)
+	t.Cleanup(func() { log.SetOutput(oldOut) })
+
+	// 1. SSH 错误携带合成敏感标记：日志与手机事件均不得出现该标记
+	d := &Daemon{cfg: Config{Home: home}}
+	d.remotePairs.connect = func(ctx context.Context, h remote.Host, opts remote.Options) (*remote.Session, error) {
+		return nil, errors.New("SSH connection failed: SECRET_SSH_MARKER_999")
+	}
+	st1, err := d.startRemotePair("d:1", "d1", h.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evs1 := collectStreamEvents(t, st1, true)
+	<-st1.Done
+	if last := evs1[len(evs1)-1]; last.Type != "error" || strings.Contains(last.Message, "SECRET_SSH_MARKER_999") {
+		t.Fatalf("SSH error leaked to phone: %+v", last)
+	}
+	if strings.Contains(logBuf.String(), "SECRET_SSH_MARKER_999") {
+		t.Fatalf("SSH raw error leaked into daemon audit log: %s", logBuf.String())
+	}
+
+	// 2. 远端 mobile.pair RPC 错误携带合成敏感标记：日志与手机事件均不得出现该标记
+	logBuf.Reset()
+	sock := startFakeRemoteRPC(t, func(srv *rpc.Server) {
+		srv.Handle("mobile.pair", func(ctx context.Context, raw json.RawMessage) (any, error) {
+			return nil, rpc.Errorf("failed", "remote failure SECRET_RPC_MARKER_888")
+		})
+	})
+	d.remotePairs.connect = func(ctx context.Context, h remote.Host, opts remote.Options) (*remote.Session, error) {
+		return remote.NewTestSession(h, sock, rpc.RemoteInfo{
+			Protocol: rpc.RemoteProtocol, InstanceID: "inst-audit", Platform: "linux", Arch: "amd64",
+			Features: rpc.RemoteFeatures("linux", "headless"),
+		}, nil), nil
+	}
+	st2, err := d.startRemotePair("d:1", "d1", h.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evs2 := collectStreamEvents(t, st2, true)
+	<-st2.Done
+	if last := evs2[len(evs2)-1]; last.Type != "error" || strings.Contains(last.Message, "SECRET_RPC_MARKER_888") {
+		t.Fatalf("RPC error leaked to phone: %+v", last)
+	}
+	if strings.Contains(logBuf.String(), "SECRET_RPC_MARKER_888") {
+		t.Fatalf("RPC raw error leaked into daemon audit log: %s", logBuf.String())
 	}
 }
