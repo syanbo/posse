@@ -405,6 +405,10 @@
   "@appCloseAllBody": {
     "description": "Confirmation body before closing several terminals."
   },
+  "appCloseAllPinnedBody": "Programs running in them will be terminated. Pinned sessions stay in the sidebar so you can resume them anytime.",
+  "@appCloseAllPinnedBody": {
+    "description": "Confirmation body before closing several terminals when at least one is a pinned agent session."
+  },
   "appCloseAllConfirm": "{count, plural, one {Close # terminal?} other {Close # terminals?}}",
   "@appCloseAllConfirm": {
     "description": "Confirmation title before closing several terminals (Close Other / Close to the Right).",
@@ -417,6 +421,18 @@
   "appCloseBody": "The program running in it will be terminated.",
   "@appCloseBody": {
     "description": "Confirmation body before closing one terminal."
+  },
+  "appClosePinOfferBody": "The program running in it will be terminated. Choose “Pin and Close” to keep it in the sidebar for quick resume.",
+  "@appClosePinOfferBody": {
+    "description": "Confirmation body before closing an unpinned running agent session, offering to pin it before closing."
+  },
+  "appClosePinnedBody": "The program running in it will be terminated. This pinned session stays in the sidebar so you can resume it anytime.",
+  "@appClosePinnedBody": {
+    "description": "Confirmation body before closing a pinned running agent session."
+  },
+  "appPinAndClose": "Pin and Close",
+  "@appPinAndClose": {
+    "description": "Secondary confirmation button when closing an unpinned running agent session: pins it to the sidebar and closes the tab."
   },
   "appCloseConfirm": "Close {name}?",
   "@appCloseConfirm": {
@@ -6674,6 +6690,10 @@
   "@sidebarCloseSession": {
     "description": "Sidebar: session row context menu item."
   },
+  "sidebarPinnedParkedTip": "Pinned: click to view history and resume",
+  "@sidebarPinnedParkedTip": {
+    "description": "Tooltip on a parked pinned session in the sidebar."
+  },
   "sidebarConnectError": "Can’t connect to the daemon: {error}",
   "@sidebarConnectError": {
     "description": "Sidebar: shown when the daemon cannot be reached.",
@@ -8040,9 +8060,21 @@
   "@tabRemoveFromPosse": {
     "description": "Button for a workspace whose folder is gone: removes its record."
   },
+  "tabOpenSession": "Open Session",
+  "@tabOpenSession": {
+    "description": "Sidebar context menu item on a parked pinned session to open and resume it."
+  },
+  "tabPin": "Pin",
+  "@tabPin": {
+    "description": "Context menu item to pin an agent session to the sidebar."
+  },
   "tabRename": "Rename…",
   "@tabRename": {
     "description": "Tab context menu item."
+  },
+  "tabUnpin": "Unpin",
+  "@tabUnpin": {
+    "description": "Context menu item to unpin a pinned agent session."
   },
   "tabRenameLabel": "Tab Name",
   "@tabRenameLabel": {

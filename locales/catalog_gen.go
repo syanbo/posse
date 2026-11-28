@@ -2833,6 +2833,22 @@ func (msgs Messages) AppCloseAllBody() string {
 	return Catalog.Format(msgs.locale, "appCloseAllBody", nil)
 }
 
+// AppCloseAllPinnedBody says "Programs running in them will be terminated. Pinned sessions stay in the sidebar so you can resume them anytime."
+// in the language the app shows.
+//
+// Confirmation body before closing several terminals when at least one is a
+// pinned agent session.
+func AppCloseAllPinnedBody() string { return In(i18n.Locale()).AppCloseAllPinnedBody() }
+
+// AppCloseAllPinnedBody says "Programs running in them will be terminated. Pinned sessions stay in the sidebar so you can resume them anytime."
+// in the language of msgs.
+//
+// Confirmation body before closing several terminals when at least one is a
+// pinned agent session.
+func (msgs Messages) AppCloseAllPinnedBody() string {
+	return Catalog.Format(msgs.locale, "appCloseAllPinnedBody", nil)
+}
+
 // AppCloseAllConfirm says "{count, plural, one {Close # terminal?} other {Close # terminals?}}"
 // in the language the app shows.
 //
@@ -2861,6 +2877,52 @@ func AppCloseBody() string { return In(i18n.Locale()).AppCloseBody() }
 // Confirmation body before closing one terminal.
 func (msgs Messages) AppCloseBody() string {
 	return Catalog.Format(msgs.locale, "appCloseBody", nil)
+}
+
+// AppClosePinOfferBody says "The program running in it will be terminated. Choose “Pin and Close” to keep it in the sidebar for quick resume."
+// in the language the app shows.
+//
+// Confirmation body before closing an unpinned running agent session,
+// offering to pin it before closing.
+func AppClosePinOfferBody() string { return In(i18n.Locale()).AppClosePinOfferBody() }
+
+// AppClosePinOfferBody says "The program running in it will be terminated. Choose “Pin and Close” to keep it in the sidebar for quick resume."
+// in the language of msgs.
+//
+// Confirmation body before closing an unpinned running agent session,
+// offering to pin it before closing.
+func (msgs Messages) AppClosePinOfferBody() string {
+	return Catalog.Format(msgs.locale, "appClosePinOfferBody", nil)
+}
+
+// AppClosePinnedBody says "The program running in it will be terminated. This pinned session stays in the sidebar so you can resume it anytime."
+// in the language the app shows.
+//
+// Confirmation body before closing a pinned running agent session.
+func AppClosePinnedBody() string { return In(i18n.Locale()).AppClosePinnedBody() }
+
+// AppClosePinnedBody says "The program running in it will be terminated. This pinned session stays in the sidebar so you can resume it anytime."
+// in the language of msgs.
+//
+// Confirmation body before closing a pinned running agent session.
+func (msgs Messages) AppClosePinnedBody() string {
+	return Catalog.Format(msgs.locale, "appClosePinnedBody", nil)
+}
+
+// AppPinAndClose says "Pin and Close"
+// in the language the app shows.
+//
+// Secondary confirmation button when closing an unpinned running agent
+// session: pins it to the sidebar and closes the tab.
+func AppPinAndClose() string { return In(i18n.Locale()).AppPinAndClose() }
+
+// AppPinAndClose says "Pin and Close"
+// in the language of msgs.
+//
+// Secondary confirmation button when closing an unpinned running agent
+// session: pins it to the sidebar and closes the tab.
+func (msgs Messages) AppPinAndClose() string {
+	return Catalog.Format(msgs.locale, "appPinAndClose", nil)
 }
 
 // AppCloseConfirm says "Close {name}?"
@@ -20419,6 +20481,20 @@ func (msgs Messages) SidebarCloseSession() string {
 	return Catalog.Format(msgs.locale, "sidebarCloseSession", nil)
 }
 
+// SidebarPinnedParkedTip says "Pinned: click to view history and resume"
+// in the language the app shows.
+//
+// Tooltip on a parked pinned session in the sidebar.
+func SidebarPinnedParkedTip() string { return In(i18n.Locale()).SidebarPinnedParkedTip() }
+
+// SidebarPinnedParkedTip says "Pinned: click to view history and resume"
+// in the language of msgs.
+//
+// Tooltip on a parked pinned session in the sidebar.
+func (msgs Messages) SidebarPinnedParkedTip() string {
+	return Catalog.Format(msgs.locale, "sidebarPinnedParkedTip", nil)
+}
+
 // SidebarConnectError says "Can’t connect to the daemon: {error}"
 // in the language the app shows.
 //
@@ -23961,6 +24037,36 @@ func (msgs Messages) TabRemoveFromPosse() string {
 	return Catalog.Format(msgs.locale, "tabRemoveFromPosse", nil)
 }
 
+// TabOpenSession says "Open Session"
+// in the language the app shows.
+//
+// Sidebar context menu item on a parked pinned session to open and resume
+// it.
+func TabOpenSession() string { return In(i18n.Locale()).TabOpenSession() }
+
+// TabOpenSession says "Open Session"
+// in the language of msgs.
+//
+// Sidebar context menu item on a parked pinned session to open and resume
+// it.
+func (msgs Messages) TabOpenSession() string {
+	return Catalog.Format(msgs.locale, "tabOpenSession", nil)
+}
+
+// TabPin says "Pin"
+// in the language the app shows.
+//
+// Context menu item to pin an agent session to the sidebar.
+func TabPin() string { return In(i18n.Locale()).TabPin() }
+
+// TabPin says "Pin"
+// in the language of msgs.
+//
+// Context menu item to pin an agent session to the sidebar.
+func (msgs Messages) TabPin() string {
+	return Catalog.Format(msgs.locale, "tabPin", nil)
+}
+
 // TabRename says "Rename…"
 // in the language the app shows.
 //
@@ -23973,6 +24079,20 @@ func TabRename() string { return In(i18n.Locale()).TabRename() }
 // Tab context menu item.
 func (msgs Messages) TabRename() string {
 	return Catalog.Format(msgs.locale, "tabRename", nil)
+}
+
+// TabUnpin says "Unpin"
+// in the language the app shows.
+//
+// Context menu item to unpin a pinned agent session.
+func TabUnpin() string { return In(i18n.Locale()).TabUnpin() }
+
+// TabUnpin says "Unpin"
+// in the language of msgs.
+//
+// Context menu item to unpin a pinned agent session.
+func (msgs Messages) TabUnpin() string {
+	return Catalog.Format(msgs.locale, "tabUnpin", nil)
 }
 
 // TabRenameLabel says "Tab Name"

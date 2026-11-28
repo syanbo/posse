@@ -41,6 +41,30 @@ func (a *app) eachPane(fn func(v *termView)) {
 	}
 }
 
+// paneMatchesGen 核对已接入视图的运行代次是否仍与当前终端列表一致；
+// 同 ID 的自然退出固定终端被手机或另一端原地恢复出新代次时返回 false，促使桌面断开旧连接并重新接入。
+func (a *app) paneMatchesGen(v *termView, id string) bool {
+	_, t := a.findTerminal(id)
+	if t == nil {
+		return true
+	}
+	got := v.runGen
+	if v.conn != nil {
+		if cg := v.conn.RunGen(); cg != 0 {
+			got = cg
+		}
+	}
+	if t.RunGen != 0 && got != 0 {
+		return got == t.RunGen
+	}
+	if v.conn != nil {
+		if exited, _ := v.conn.Exited(); exited && t.Running {
+			return false
+		}
+	}
+	return true
+}
+
 // ensurePanes 让各格接入的终端与 ids 一致：换掉的断开（释放界面侧内存），接入新的；
 // 同一个终端换到另一格时沿用原来的视图，不重新接入。
 func (a *app) ensurePanes(ids [maxColumns]string) {
@@ -48,7 +72,7 @@ func (a *app) ensurePanes(ids [maxColumns]string) {
 	var next [maxColumns]*termView
 	for i, id := range ids {
 		for j, v := range old {
-			if id != "" && v != nil && v.id == id && v.current() {
+			if id != "" && v != nil && v.id == id && v.current() && a.paneMatchesGen(v, id) {
 				next[i], old[j] = v, nil
 				break
 			}
@@ -56,7 +80,7 @@ func (a *app) ensurePanes(ids [maxColumns]string) {
 	}
 	for _, v := range old {
 		if v != nil {
-			if !v.current() && slices.Contains(ids[:], v.id) {
+			if (!v.current() || !a.paneMatchesGen(v, v.id)) && slices.Contains(ids[:], v.id) {
 				a.rememberFind(v)
 			}
 			v.term.Close()

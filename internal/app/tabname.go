@@ -39,7 +39,7 @@ func (a *app) defaultTaskTitle(term terminalInfo) string {
 // 优先级与手机一致：手动名 > 会话标题 > 任务标题 > 终端标题 / agent 名 / 默认「终端」。
 func (a *app) terminalDisplay(m locales.Messages, term terminalInfo) (string, string) {
 	name, detail := fullLabel(m, term)
-	exited := !term.Running && !term.Lost
+	exited := !term.Running && !term.Lost && !term.Parked
 	if title := a.defaultTaskTitle(term); title != "" {
 		if term.Agent == "" {
 			name = title
@@ -59,7 +59,7 @@ func (a *app) startRename(m locales.Messages, term terminalInfo) {
 	a.renameRequest = r
 	name, detail := a.terminalDisplay(m, term)
 	// 退出的终端 detail 是"已退出"，不是标题，不拿来当名字
-	exited := !term.Running && !term.Lost
+	exited := !term.Running && !term.Lost && !term.Parked
 	switch {
 	case term.Name != "":
 		name = term.Name

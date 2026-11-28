@@ -665,6 +665,35 @@ func agentTile(c *ui.Context, agent string, size float32) ui.Element {
 	return agentIcon(c, agent, size).Tooltip(agentTitle(agent))
 }
 
+const parkedTileOpacity = 0.55
+
+// pinnedAgentTile 同 agentTile；parked 时降低底层色块透明度，pinned 时在右上角叠加带底衬的小图钉角标。
+func pinnedAgentTile(c *ui.Context, agent string, size float32, pinned, parked bool, ringBg ui.Color) ui.Element {
+	if !pinned && !parked {
+		return agentTile(c, agent, size)
+	}
+	t := c.Theme()
+	wrap := ui.Box(c).Size(size, size).Shrink(0)
+	wrap.Children(func() {
+		base := agentTile(c, agent, size)
+		if parked {
+			base.Opacity(parkedTileOpacity)
+		}
+		if pinned {
+			// 右上角精致小圆底角标，外圈用所在区域底色抠出细边，避免与各家品牌色块混在一起。
+			badge := min(max(float32(7), size*0.42), float32(16))
+			ring := badge + 1.5
+			offset := -ring * 0.26
+			ui.Box(c).Absolute().Top(offset).Right(offset).Size(ring, ring).Radius(full(ring)).Background(ringBg).Center().PassThrough().Children(func() {
+				ui.Box(c).Size(badge, badge).Radius(full(badge)).Background(t.Accent).Center().Children(func() {
+					ui.Icon(c, iconPinBadge).FontSize(badge * 0.72).TextColor(white)
+				})
+			})
+		}
+	})
+	return wrap
+}
+
 // agentIcon 是不带悬停提示的 agentTile，用在旁边已经写着名字或用不着提示的地方。
 func agentIcon(c *ui.Context, agent string, size float32) ui.Element {
 	t := c.Theme()

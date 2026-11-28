@@ -52,6 +52,7 @@ type agentState struct {
 
 type terminalInfo struct {
 	ID, WorkspaceID, Title, Agent string
+	SessionID                     string // 休眠或未恢复时保留的会话 ID
 	SessionTitle                  string // 退出或未恢复时保留的显式会话标题，优先级高于任务标题
 	FallbackTitle                 string // 退出或恢复 shell 时保留的兜底标题，优先级低于任务标题
 	Dir                           string // 终端启动时的目录
@@ -65,6 +66,9 @@ type terminalInfo struct {
 	PhoneSized                    bool   // 手机正看着，终端按手机的尺寸排版（旧常驻进程没有这个字段）
 	Name                          string // 用户改的标签名，常驻进程记着（terminal.rename），手机也用它
 	Lost                          bool   // 上一个常驻进程留下、还没恢复：接入时常驻进程才拉起它
+	Pinned                        bool   // 已固定在侧栏的 Agent 会话
+	Parked                        bool   // 已固定且关闭标签后的休眠态：只留在侧栏，点击再拉起
+	RunGen                        int64  // 终端运行代次：同 ID 原地恢复出新进程时递增，界面据此断开旧连接重连
 	Unread                        bool   // 本轮完成了还没看，常驻进程记着（旧常驻进程没有这个字段）
 }
 
@@ -150,6 +154,8 @@ type daemonStatus struct {
 type termView struct {
 	id      string
 	term    *terminal.Terminal
+	conn    *client.Conn
+	runGen  int64
 	request appRequest
 	// dir 是 shell 报告的当前目录（OSC 7），每帧取一次：终端的回调持着终端的锁，不能再调 term.Dir
 	dir string
@@ -236,19 +242,22 @@ type app struct {
 	runningFor  map[string]int    // 派发方终端 ID → 它还在进行中的任务数
 	navProjects []project         // 侧栏这一帧遍历的项目，复用底层数组
 
-	selected     string            // 侧栏选中的工作区 ID
-	revealSel    bool              // 下一帧把选中项滚进可见区
-	activeTerm   map[string]string // 工作区 ID → 选中的终端 ID
-	sectionsOpen map[string]*bool  // 项目 ID → 侧栏分组是否展开
-	workersOpen  map[string]*bool  // 派发方终端 ID → 侧栏里它的 worker 是否展开（默认展开，不记进 ui.json）
-	runOrder     []string          // 侧栏「运行中」里会话的顺序（终端 ID），nil 表示下一帧按状态重排
-	pollDown     bool              // 最近一次轮询连不上常驻进程，侧栏的会话列表是旧的
-	navOrder     []navTarget       // 侧栏看得见、可选中的行，按显示顺序，供方向键移动
-	navCur       int               // navOrder 里当前选中的行，没有时为 -1
-	lastStatus   map[string]string // 终端 ID → 上次看到的 agent 状态，用于通知
-	badge        int               // Dock 角标现在显示的数，只由窗口 owner 持有
-	setBadge     func(int)         // 测试替换系统角标输出，nil 时调用 MyGo
-	lastTask     map[string]string // 任务 ID → 上次看到的状态和待回复数，用于通知
+	selected       string                // 侧栏选中的工作区 ID
+	revealSel      bool                  // 下一帧把选中项滚进可见区
+	activeTerm     map[string]string     // 工作区 ID → 选中的终端 ID
+	resumingSeq    uint64                // 显式唤醒请求序号
+	resumingParked map[string]parkResume // 正在显式唤醒（terminal.resume）的固定休眠会话，绑定请求身份防跨主机残留
+	parkedPreview  parkedPreviewView     // 当前工作区主区域正在只读预览的固定休眠会话
+	sectionsOpen   map[string]*bool      // 项目 ID → 侧栏分组是否展开
+	workersOpen    map[string]*bool      // 派发方终端 ID → 侧栏里它的 worker 是否展开（默认展开，不记进 ui.json）
+	runOrder       []string              // 侧栏「运行中」里会话的顺序（终端 ID），nil 表示下一帧按状态重排
+	pollDown       bool                  // 最近一次轮询连不上常驻进程，侧栏的会话列表是旧的
+	navOrder       []navTarget           // 侧栏看得见、可选中的行，按显示顺序，供方向键移动
+	navCur         int                   // navOrder 里当前选中的行，没有时为 -1
+	lastStatus     map[string]string     // 终端 ID → 上次看到的 agent 状态，用于通知
+	badge          int                   // Dock 角标现在显示的数，只由窗口 owner 持有
+	setBadge       func(int)             // 测试替换系统角标输出，nil 时调用 MyGo
+	lastTask       map[string]string     // 任务 ID → 上次看到的状态和待回复数，用于通知
 	// 轮询上次交给界面的数据，没变就不更新界面；refreshMu 保护
 	lastPoll       *pollResult
 	lastPollClient *client.Client       // 换身份后的首轮必须重新提交，旧回调可能在主线程排队时失效
@@ -312,32 +321,33 @@ type app struct {
 	wantMu   sync.Mutex
 	wantTask string
 
-	history       historyView
-	usage         usageView             // 右侧"技能与工具"面板
-	cheat         cheatView             // 右侧"命令速查"面板
-	panelShown    float32               // 右侧面板滑入的进度，1 是停稳了
-	recent        recentView            // 右侧历史面板
-	skills        skillsView            // 侧栏的「技能」页
-	skillsTab     skillsPanelView       // 文件栏的「技能」页签
-	skillChange   skillChangeView       // 开关技能的确认框
-	skillInstall  skillInstallView      // 安装技能的对话框
-	skillRun      skillRunView          // 技能的安装、更新、删除：对话框里嵌终端跑命令
-	hiddenTerms   map[string]bool       // 不进标签栏和侧栏的终端（技能命令的对话框里那个）
-	skillNew      skillNewView          // 新建项目技能的对话框
-	posseSkills   posseSkillsView       // Posse 自带技能装了没有（posseskills.go）
-	images        imagesView            // 右侧图片面板
-	mobile        mobileView            // 侧栏「手机」页：配对码和已配对的手机
-	mem           memView               // 底栏的内存浮窗
-	planOpen      bool                  // 状态栏的套餐用量详情
-	emptyHeight   float32               // 空工作区页滚动区上一帧的高度
-	emptyWidth    float32               // 空工作区页滚动区上一帧的宽度
-	files         map[string]*filesView // 工作区 ID → 文件标签
-	quick         quickOpen             // ⌘P 快速打开
-	defPick       defPick               // 几处同名定义的选择对话框（definition.go）
-	unsaved       *unsavedAsk           // 问要不要保存修改的对话框
-	unsavedSeq    uint64
-	confirmCancel func()
-	confirmSeq    uint64
+	history            historyView
+	usage              usageView             // 右侧"技能与工具"面板
+	cheat              cheatView             // 右侧"命令速查"面板
+	panelShown         float32               // 右侧面板滑入的进度，1 是停稳了
+	recent             recentView            // 右侧历史面板
+	skills             skillsView            // 侧栏的「技能」页
+	skillsTab          skillsPanelView       // 文件栏的「技能」页签
+	skillChange        skillChangeView       // 开关技能的确认框
+	skillInstall       skillInstallView      // 安装技能的对话框
+	skillRun           skillRunView          // 技能的安装、更新、删除：对话框里嵌终端跑命令
+	hiddenTerms        map[string]bool       // 不进标签栏和侧栏的终端（技能命令的对话框里那个）
+	skillNew           skillNewView          // 新建项目技能的对话框
+	posseSkills        posseSkillsView       // Posse 自带技能装了没有（posseskills.go）
+	images             imagesView            // 右侧图片面板
+	mobile             mobileView            // 侧栏「手机」页：配对码和已配对的手机
+	mem                memView               // 底栏的内存浮窗
+	planOpen           bool                  // 状态栏的套餐用量详情
+	emptyHeight        float32               // 空工作区页滚动区上一帧的高度
+	emptyWidth         float32               // 空工作区页滚动区上一帧的宽度
+	files              map[string]*filesView // 工作区 ID → 文件标签
+	quick              quickOpen             // ⌘P 快速打开
+	defPick            defPick               // 几处同名定义的选择对话框（definition.go）
+	unsaved            *unsavedAsk           // 问要不要保存修改的对话框
+	unsavedSeq         uint64
+	confirmCancel      func()
+	confirmSeq         uint64
+	confirmFocusCancel bool // 三按钮确认框（如关闭未固定会话）打开时仍聚焦取消，防误按回车
 	// 菜单的 ⌘W 记在这里，下一帧再关标签
 	menuCloseTab bool
 	// 快捷键（keymap.go）：keyRec 是设置页里正在录的一项，keysVer 在改了快捷键后加一，edBind 是按它缓存的编辑器按键
@@ -1005,6 +1015,15 @@ func (a *app) apply(ps []project, ws []workspace) {
 			delete(a.state.TermNameBases, id)
 		}
 	}
+	for id, entry := range a.resumingParked {
+		if !entry.req.current() {
+			delete(a.resumingParked, id)
+			continue
+		}
+		if _, t := a.findTerminal(id); t == nil || !t.Parked {
+			delete(a.resumingParked, id)
+		}
+	}
 	a.prunePanes(time.Now())
 	for _, p := range ps {
 		if a.sectionsOpen[p.ID] == nil {
@@ -1024,6 +1043,9 @@ func (a *app) apply(ps []project, ws []workspace) {
 	seen := map[string]bool{}
 	for _, w := range ws {
 		for _, t := range w.Terminals {
+			if t.Parked {
+				continue
+			}
 			a.noticeStatus(w, t)
 			seen[t.ID] = true
 			if !t.Unread {
@@ -1183,6 +1205,7 @@ func (a *app) findTerminal(id string) (*workspace, *terminalInfo) {
 
 // openTerminal 选中工作区并切到其中的终端，侧栏滚到它。
 func (a *app) openTerminal(workspaceID, terminalID string) {
+	a.clearParkedPreview()
 	a.selected, a.revealSel = workspaceID, true
 	a.activeTerm[workspaceID] = terminalID
 }
@@ -1250,13 +1273,17 @@ func (a *app) accel(id string) string {
 	return ""
 }
 
-// closeTab 是 ⌘W：文件标签里关当前文件（没有文件时回到终端），否则关当前终端（先问）。
+// closeTab 是 ⌘W：预览休眠项时先退出预览；文件标签里关当前文件（没有文件时回到终端），否则关当前终端（先问）。
 func (a *app) closeTab(m locales.Messages) {
 	if isBoard(a.selected) {
 		a.closeBoard()
 		return
 	}
 	w := a.workspace(a.selected)
+	if a.previewingParked(w) != nil {
+		a.clearParkedPreview()
+		return
+	}
 	if a.filesActive(w) {
 		if v := a.filesFor(w); v.cur != nil {
 			a.closeDoc(v, v.cur)
@@ -1270,7 +1297,92 @@ func (a *app) closeTab(m locales.Messages) {
 	}
 }
 
-// currentTerminal 返回选中工作区里应显示的终端，记住的那个不在了就换成第一个；选中文件标签时为 nil。
+// supportsPin 报告当前目标主机是否支持 Agent 会话固定与休眠（terminal.pin.v1）。
+// 远端旧常驻进程未宣告该特性时隐藏固定入口与「固定并关闭」，避免误把关闭发给旧服务。
+func (a *app) supportsPin() bool {
+	if a.remoteInfo != nil {
+		curGen := uint64(0)
+		if a.host != nil {
+			curGen = a.host.snapshot().Generation
+		}
+		if curGen == 0 || a.remoteInfoGen == 0 || a.remoteInfoGen == curGen {
+			return slices.Contains(a.remoteInfo.Features, "terminal.pin.v1")
+		}
+	}
+	return !a.remoteHost()
+}
+
+// isOpenTab 报告终端是否应显示在标签栏和分屏里：休眠中的固定项只在侧栏展示。
+func (a *app) isOpenTab(t terminalInfo) bool {
+	return !t.Parked
+}
+
+// openTerminals 返回工作区里显示在标签栏上的终端（不含侧栏里休眠中的固定项）。
+func (a *app) openTerminals(w *workspace) []terminalInfo {
+	if w == nil || len(w.Terminals) == 0 {
+		return nil
+	}
+	var out []terminalInfo
+	for _, t := range w.Terminals {
+		if a.isOpenTab(t) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+type parkResume struct {
+	req appRequest
+	seq uint64
+}
+
+// openParked 经显式 terminal.resume 唤醒固定休眠会话，成功刷新后再退出预览并切到标签页；只读查看态不拉起进程。
+func (a *app) openParked(wsID string, term terminalInfo) {
+	r := a.request()
+	if !r.mayWrite() {
+		return
+	}
+	if prev, ok := a.resumingParked[term.ID]; ok && prev.req.current() {
+		return
+	}
+	if a.resumingParked == nil {
+		a.resumingParked = map[string]parkResume{}
+	}
+	a.resumingSeq++
+	seq := a.resumingSeq
+	a.resumingParked[term.ID] = parkResume{req: r, seq: seq}
+	// 记住点击时的导航现场：等待期间若用户已切去别的工作区、预览或标签，恢复成功后只刷新列表、不抢焦点。
+	wantWS := a.selected
+	wantPreview := a.parkedPreview.termID
+	wantActive := a.activeTerm[wsID]
+	go func() {
+		var resumed terminalInfo
+		err := r.call("terminal.resume", map[string]any{"terminal": term.ID}, &resumed, 10*time.Second)
+		if err == nil {
+			r.refresh()
+		}
+		r.update(func() {
+			if cur, ok := a.resumingParked[term.ID]; ok && cur.seq == seq {
+				delete(a.resumingParked, term.ID)
+			}
+			if err != nil {
+				return
+			}
+			stillHere := a.selected == wantWS && a.parkedPreview.termID == wantPreview && a.activeTerm[wsID] == wantActive
+			if !stillHere {
+				return
+			}
+			a.clearParkedPreview()
+			id := resumed.ID
+			if id == "" {
+				id = term.ID
+			}
+			a.openTerminal(wsID, id)
+		})
+	}()
+}
+
+// currentTerminal 返回选中工作区里应显示的终端，记住的那个不在了就换成第一个打开的标签；选中文件标签或只有休眠项时为 nil。
 func (a *app) currentTerminal(w *workspace) *terminalInfo {
 	if w == nil || len(w.Terminals) == 0 {
 		return nil
@@ -1280,23 +1392,29 @@ func (a *app) currentTerminal(w *workspace) *terminalInfo {
 		return nil
 	}
 	for i := range w.Terminals {
-		if w.Terminals[i].ID == id {
+		if w.Terminals[i].ID == id && a.isOpenTab(w.Terminals[i]) {
 			return &w.Terminals[i]
 		}
 	}
 	// 焦点格一时看不见（交接时它的终端不在列表里）：画面上的第一格当焦点格，不改记下的选中
 	if a.focusHidden && w.ID == a.selected && len(a.cols) > 0 {
 		for i := range w.Terminals {
-			if w.Terminals[i].ID == a.cols[0].active {
+			if w.Terminals[i].ID == a.cols[0].active && a.isOpenTab(w.Terminals[i]) {
 				return &w.Terminals[i]
 			}
 		}
 		return nil
 	}
-	// 还没选过（刚打开窗口）或选的没了：分了栏时选焦点格选中的终端，否则第一个
-	pick := 0
+	// 还没选过（刚打开窗口）或选的没了：分了栏时选焦点格选中的终端，否则第一个打开的标签
+	pick := -1
 	if f := a.splitFocusTerm(w); f != "" {
-		pick = slices.IndexFunc(w.Terminals, func(t terminalInfo) bool { return t.ID == f })
+		pick = slices.IndexFunc(w.Terminals, func(t terminalInfo) bool { return t.ID == f && a.isOpenTab(t) })
+	}
+	if pick < 0 {
+		pick = slices.IndexFunc(w.Terminals, func(t terminalInfo) bool { return a.isOpenTab(t) })
+	}
+	if pick < 0 {
+		return nil
 	}
 	a.activeTerm[w.ID] = w.Terminals[pick].ID
 	return &w.Terminals[pick]
@@ -1309,7 +1427,11 @@ func (a *app) attachView(id string) *termView {
 		return nil
 	}
 	conn := r.client.Attach(id)
-	v := &termView{id: id, attached: time.Now(), request: r}
+	var initGen int64
+	if _, ti := a.findTerminal(id); ti != nil {
+		initGen = ti.RunGen
+	}
+	v := &termView{id: id, conn: conn, runGen: initGen, attached: time.Now(), request: r}
 	if f, ok := a.carryFind[id]; ok {
 		v.find = f
 	}
@@ -1498,6 +1620,10 @@ func (a *app) startTerminalWith(workspaceID, agentName string, model agent.Model
 
 func (a *app) askClose(m locales.Messages, t terminalInfo) {
 	r := a.request()
+	// 普通关闭绝不删除已休眠的固定会话，避免重复点关闭误删记录；删除只走显式「取消固定」。
+	if t.Parked {
+		return
+	}
 	if !t.Running || a.state.CloseNoConfirm {
 		go r.closeTerminal(t.ID)
 		return
@@ -1506,21 +1632,49 @@ func (a *app) askClose(m locales.Messages, t terminalInfo) {
 	if name == "" {
 		name = m.TermName()
 	}
-	a.confirm(m.AppCloseConfirm(name), m.AppCloseBody(), m.CommonClose(), func() { r.closeTerminal(t.ID) })
+	if t.Agent != "" && !t.Pinned && a.supportsPin() {
+		a.confirmCancelChoice(m.AppCloseConfirm(name), m.AppClosePinOfferBody(), m.CommonClose(), func() { r.closeTerminal(t.ID) }, m.AppPinAndClose(), func() { r.parkTerminal(t.ID) })
+		return
+	}
+	body := m.AppCloseBody()
+	if t.Agent != "" && t.Pinned {
+		body = m.AppClosePinnedBody()
+	}
+	a.confirm(m.AppCloseConfirm(name), body, m.CommonClose(), func() { r.closeTerminal(t.ID) })
 }
 
-// askCloseAll 一次关掉几个终端：有程序在运行时只问一次。
+// askCloseAll 一次关掉几个终端：有程序在运行时只问一次；跳过已休眠项，已固定的运行中会话会一起休眠保留在侧栏。
 func (a *app) askCloseAll(m locales.Messages, terms []terminalInfo) {
 	r := a.request()
-	terms = slices.Clone(terms)
+	var targets []terminalInfo
 	running := 0
+	hasPinned := false
 	for _, t := range terms {
+		if t.Parked {
+			continue
+		}
+		targets = append(targets, t)
 		if t.Running {
 			running++
 		}
+		if t.Pinned && t.Agent != "" {
+			hasPinned = true
+		}
+	}
+	if len(targets) == 0 {
+		return
 	}
 	closeAll := func() {
-		for _, t := range terms {
+		if r.host == nil || r.snapshot.Controlled {
+			r.update(func() {
+				for _, t := range targets {
+					if w, _ := a.findTerminal(t.ID); w != nil {
+						a.dropColumnKey(w, t.ID)
+					}
+				}
+			})
+		}
+		for _, t := range targets {
 			r.call("terminal.close", map[string]any{"terminal": t.ID}, nil, 10*time.Second)
 			if !r.current() {
 				break
@@ -1532,7 +1686,11 @@ func (a *app) askCloseAll(m locales.Messages, terms []terminalInfo) {
 		go closeAll()
 		return
 	}
-	a.confirm(m.AppCloseAllConfirm(len(terms)), m.AppCloseAllBody(), m.CommonClose(), closeAll)
+	body := m.AppCloseAllBody()
+	if hasPinned {
+		body = m.AppCloseAllPinnedBody()
+	}
+	a.confirm(m.AppCloseAllConfirm(len(targets)), body, m.CommonClose(), closeAll)
 }
 
 func (r appRequest) closeTerminal(id string) {
@@ -1546,6 +1704,36 @@ func (r appRequest) closeTerminal(id string) {
 		})
 	}
 	r.call("terminal.close", map[string]any{"terminal": id}, nil, 10*time.Second)
+	r.refresh()
+}
+
+// parkTerminal 发送独立的 terminal.park RPC 固定并关闭会话，连旧 daemon 时会被安全拒绝而不会静默删掉会话；
+// 确认服务端成功提交休眠后再调整分栏，失败或结果未知时保留原布局。
+func (r appRequest) parkTerminal(id string) {
+	a := r.app
+	if err := r.call("terminal.park", map[string]any{"terminal": id}, nil, 10*time.Second); err != nil {
+		r.refresh()
+		return
+	}
+	if r.host == nil || r.snapshot.Controlled {
+		r.update(func() {
+			if w, _ := a.findTerminal(id); w != nil {
+				a.dropColumnKey(w, id)
+			}
+		})
+	}
+	r.refresh()
+}
+
+func (r appRequest) pinTerminal(id string, pinned, ifNotParked bool) {
+	if !r.mayWrite() {
+		return
+	}
+	params := map[string]any{"terminal": id, "pinned": pinned}
+	if ifNotParked {
+		params["ifNotParked"] = true
+	}
+	r.call("terminal.pin", params, nil, 10*time.Second)
 	r.refresh()
 }
 
@@ -1739,6 +1927,7 @@ func (a *app) confirm(title, body, verb string, do func()) {
 	a.confirmSeq++
 	a.confirmTitle, a.confirmBody, a.confirmVerb, a.confirmDo = title, body, verb, do
 	a.confirmAltVerb, a.confirmAltDo = "", nil
+	a.confirmFocusCancel = false
 	a.confirming = true
 }
 
@@ -1746,6 +1935,12 @@ func (a *app) confirm(title, body, verb string, do func()) {
 func (a *app) confirmChoice(title, body, verb string, do func(), altVerb string, alt func()) {
 	a.confirm(title, body, verb, do)
 	a.confirmAltVerb, a.confirmAltDo = altVerb, alt
+}
+
+// confirmCancelChoice 同 confirmChoice，但打开时默认聚焦在取消按钮（关闭类确认防误按回车）。
+func (a *app) confirmCancelChoice(title, body, verb string, do func(), altVerb string, alt func()) {
+	a.confirmChoice(title, body, verb, do, altVerb, alt)
+	a.confirmFocusCancel = true
 }
 
 func (a *app) addProject(m locales.Messages) {

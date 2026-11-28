@@ -129,11 +129,13 @@ func isDocKey(k string) bool { return strings.HasPrefix(k, docKeyPrefix) }
 // isTermKey 报告标签键是终端。
 func isTermKey(k string) bool { return k != "" && k != filesTabID && !isDocKey(k) }
 
-// tabKeys 是工作区所有的标签，按标签栏的顺序：先是终端，再是打开的文件。
+// tabKeys 是工作区所有打开的标签，按标签栏的顺序：先是未休眠的终端，再是打开的文件。
 func (a *app) tabKeys(w *workspace) []string {
 	keys := make([]string, 0, len(w.Terminals))
 	for _, t := range w.Terminals {
-		keys = append(keys, t.ID)
+		if a.isOpenTab(t) {
+			keys = append(keys, t.ID)
+		}
 	}
 	if v := a.files[w.ID]; v != nil {
 		for _, d := range v.docs {
@@ -166,7 +168,7 @@ func (a *app) currentKey(w *workspace) string {
 		}
 		return ""
 	}
-	if slices.ContainsFunc(w.Terminals, func(t terminalInfo) bool { return t.ID == id }) {
+	if slices.ContainsFunc(w.Terminals, func(t terminalInfo) bool { return t.ID == id && a.isOpenTab(t) }) {
 		return id
 	}
 	return ""
@@ -255,7 +257,7 @@ func (a *app) prunePanes(now time.Time) {
 		drop := false
 		for _, leaf := range st.Root.leaves(nil) {
 			leaf.Tabs = slices.DeleteFunc(leaf.Tabs, func(k string) bool {
-				if !isTermKey(k) || slices.ContainsFunc(w.Terminals, func(t terminalInfo) bool { return t.ID == k }) {
+				if !isTermKey(k) || slices.ContainsFunc(w.Terminals, func(t terminalInfo) bool { return t.ID == k && a.isOpenTab(t) }) {
 					return false
 				}
 				if a.paneGone == nil {
@@ -582,7 +584,7 @@ func (a *app) splitFocusTerm(w *workspace) string {
 	if l == nil {
 		return ""
 	}
-	if id := l.Active; isTermKey(id) && slices.ContainsFunc(w.Terminals, func(t terminalInfo) bool { return t.ID == id }) {
+	if id := l.Active; isTermKey(id) && slices.ContainsFunc(w.Terminals, func(t terminalInfo) bool { return t.ID == id && a.isOpenTab(t) }) {
 		return id
 	}
 	return ""
@@ -851,6 +853,9 @@ func (a *app) focusColumn(w *workspace, i int, focus bool) {
 	if st, ok := a.layoutOf(w.ID); ok && col.id != "" && st.Focus != col.id {
 		st.Focus = col.id
 		a.setLayout(w.ID, st)
+	}
+	if focus {
+		a.clearParkedPreview()
 	}
 	a.selectKey(w, col.active, focus)
 }
@@ -1394,7 +1399,9 @@ func (a *app) columnStrip(c *ui.Context, w *workspace, i int) {
 		focused := i == a.pane
 		terms := map[string]terminalInfo{}
 		for _, t := range w.Terminals {
-			terms[t.ID] = t
+			if a.isOpenTab(t) {
+				terms[t.ID] = t
+			}
 		}
 		docs := map[string]*fileDoc{}
 		names := map[string]int{} // 同名文件的个数：同名的标签后面带上级目录名

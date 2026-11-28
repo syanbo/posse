@@ -60,11 +60,19 @@ func (a *app) build(c *ui.Context) {
 		}
 	}
 	a.cols, a.split, a.pane = a.cols[:0], false, 0
+	if a.parkedPreview.termID != "" && (w == nil || a.parkedPreview.wsID != w.ID) {
+		a.clearParkedPreview()
+	}
 	if w != nil {
 		a.syncColumns(w)
 	}
 	cur := a.currentTerminal(w)
-	a.ensurePanes(a.paneIDs(cur))
+	if a.previewingParked(w) != nil {
+		// 预览休眠会话期间暂停后台终端接入，避免顺带拉起默认 lost 终端或白占内核。
+		a.ensurePanes([maxColumns]string{})
+	} else {
+		a.ensurePanes(a.paneIDs(cur))
+	}
 	// 拖着的分隔线上一帧没画（那一层收起、变了样、切走）：松手的那一帧不会再画它，拖的状态在这里放掉
 	if strings.HasPrefix(a.resizingSplit, "split") && !a.gripDrawn {
 		a.resizingSplit, a.splitDrag = "", 0
@@ -604,7 +612,14 @@ func (a *app) sidebarKeys(nav ui.Element) {
 			}
 			a.selected = a.navOrder[to].ws
 			if term := a.navOrder[to].term; term != "" {
-				a.activeTerm[a.selected] = term
+				if _, ti := a.findTerminal(term); ti != nil && ti.Parked {
+					a.previewParked(a.selected, *ti)
+				} else {
+					a.clearParkedPreview()
+					a.activeTerm[a.selected] = term
+				}
+			} else {
+				a.clearParkedPreview()
 			}
 		}
 	}
@@ -806,24 +821,30 @@ func agentSessions(ts []terminalInfo) []terminalInfo {
 	return out
 }
 
-// sidebarSessions 是侧栏列出的会话：运行中的终端（agent 和普通 shell），以及等着恢复的 agent 会话。
+// sidebarSessions 是侧栏列出的会话：运行中的终端（agent 和普通 shell），以及等着恢复或已固定休眠的 agent 会话。
 // 等着恢复的 shell 只在标签栏：常驻进程重启后所有 shell 都等着恢复，全列出来会把侧栏挤满。
 func sidebarSessions(ts []terminalInfo) []terminalInfo {
 	var out []terminalInfo
 	for _, t := range ts {
-		if t.Running || t.Lost && t.Agent != "" {
+		if t.Running || (t.Lost || t.Parked) && t.Agent != "" {
 			out = append(out, t)
 		}
 	}
 	return out
 }
 
-// selectedSession 返回工作区当前显示的、侧栏里列着的会话；当前是文件、不在侧栏里的终端或没有终端时为空。
+// selectedSession 返回工作区当前显示的、侧栏里列着的会话；当前正在预览休眠项时返回该项 ID；当前是文件、不在侧栏里的终端或没有终端时为空。
 func (a *app) selectedSession(w *workspace) string {
-	if w == nil || a.filesActive(w) {
+	if w == nil {
 		return ""
 	}
-	if cur := a.currentTerminal(w); cur != nil && (cur.Running || cur.Lost && cur.Agent != "") {
+	if pt := a.previewingParked(w); pt != nil {
+		return pt.ID
+	}
+	if a.filesActive(w) {
+		return ""
+	}
+	if cur := a.currentTerminal(w); cur != nil && (cur.Running || (cur.Lost || cur.Parked) && cur.Agent != "") {
 		return cur.ID
 	}
 	return ""
@@ -899,6 +920,7 @@ func (a *app) sidebarItem(c *ui.Context, w workspace, label string, nested, coll
 	}
 	item := a.navRowAt(c, w.ID, selected, icon, label, sub, branch, trailing)
 	if item.Clicked() {
+		a.clearParkedPreview()
 		a.selected = w.ID
 	}
 	if a.revealSel && selected {
@@ -1052,11 +1074,14 @@ func (a *app) navSession(c *ui.Context, w workspace, term terminalInfo, selected
 	// 行首一直是 agent 图标，忙起来也认得出是谁；状态画在图标左边的槽里，对着上一层行首图标的中线。
 	// 点击、拖动和悬停都按包着状态槽的整行算；底色从第一个可见图形前 navPad 处开始：
 	// 有状态图形时铺满整行，状态不会飘在底色外面，槽空着时跳过缩进和空槽，从 agent 图标前开始
-	icon := func() { agentTile(c, term.Agent, smallIcon()).Tooltip(name) }
+	icon := func() {
+		pinnedAgentTile(c, term.Agent, smallIcon(), term.Pinned, term.Parked, colors(c.Theme()).side).Tooltip(name)
+	}
 	key := "line-" + term.ID
 	if shadow {
 		key = "shadow-" + term.ID
 	}
+	renamingParked := term.Parked && a.renaming == term.ID
 	line := ui.Row(c.Key(key)).AlignItems(ui.Center).Radius(rControl).Shrink(0).Label(detail).Role(ui.RoleButton)
 	var bg ui.Color
 	if status != "" {
@@ -1089,27 +1114,44 @@ func (a *app) navSession(c *ui.Context, w workspace, term terminalInfo, selected
 				a.statusIcon(c, statusID, status, smallIcon())
 			}
 		})
-		content := a.navRowSized(c, term.ID, false, icon, detail, fsSmall, where, "", trailing).Grow(1).Shrink(1).Basis(0).Background(ui.Transparent).Role(ui.RoleNone)
+		var content ui.Element
+		if renamingParked {
+			content = ui.Row(c.Key(term.ID)).Height(sz(32)).Padding(0, navPad).Gap(8).Radius(rControl).Grow(1).Shrink(1).Basis(0).AlignItems(ui.Center).
+				Border(focusRing, c.Theme().Focus).Children(func() {
+				icon()
+				a.renameInput(c, term)
+			})
+		} else {
+			content = a.navRowSizedMuted(c, term.ID, false, icon, detail, fsSmall, where, "", trailing, term.Parked).Grow(1).Shrink(1).Basis(0).Background(ui.Transparent).Role(ui.RoleNone)
+		}
 		if shadow {
 			slot.Opacity(shadowDim)
 			content.Opacity(shadowDim)
 		}
 	})
 	row := line
-	if where == "" {
+	if term.Parked && !renamingParked {
+		row.Tooltip(L(c).SidebarPinnedParkedTip())
+	}
+	if where == "" && !renamingParked {
 		if ws := a.workspace(w.ID); ws != nil {
 			a.reorderableTab(c, row, ws, term.ID, -1)
 		}
 	}
-	if row.Clicked() {
-		viewing := a.selected == w.ID && a.activeTerm[w.ID] == term.ID
-		if open != nil {
-			*open = !*open || !viewing
-		}
-		a.selected = w.ID
-		a.activeTerm[w.ID] = term.ID
-		if shadow {
-			a.revealSel = true
+	if row.Clicked() && !renamingParked {
+		if term.Parked {
+			a.previewParked(w.ID, term)
+		} else {
+			a.clearParkedPreview()
+			viewing := a.selected == w.ID && a.activeTerm[w.ID] == term.ID
+			if open != nil {
+				*open = !*open || !viewing
+			}
+			a.selected = w.ID
+			a.activeTerm[w.ID] = term.ID
+			if shadow {
+				a.revealSel = true
+			}
 		}
 	}
 	if a.revealSel && selected {
@@ -1118,6 +1160,24 @@ func (a *app) navSession(c *ui.Context, w workspace, term terminalInfo, selected
 	}
 	contextMenu(c, row, func(m *popMenu) {
 		l := L(c)
+		canWrite := a.request().canWrite()
+		canPin := canWrite && a.supportsPin()
+		if term.Parked {
+			if canPin {
+				if m.Item(l.TabOpenSession()).Icon(iconOpen).Chosen() {
+					a.openParked(w.ID, term)
+				}
+				m.Separator()
+			}
+			a.sessionMenu(l, m, term, nil)
+			if canPin {
+				m.Separator()
+				if m.Item(l.TabUnpin()).Icon(iconPin).Danger().Chosen() {
+					go a.request().pinTerminal(term.ID, false, false)
+				}
+			}
+			return
+		}
 		a.sessionMenu(l, m, term, func() {
 			// 名字在标签上改：先照单击切到这个会话，标签才看得见
 			a.selected = w.ID
@@ -1329,6 +1389,10 @@ func (a *app) navRowAt(c *ui.Context, key string, selected bool, icon func(), la
 
 // navRowSized 同 navRowAt，名称用 size 字号：agent 会话行照 Orca 用小一号的字。
 func (a *app) navRowSized(c *ui.Context, key string, selected bool, icon func(), label string, size float32, sub, branch string, trailing func()) ui.Element {
+	return a.navRowSizedMuted(c, key, selected, icon, label, size, sub, branch, trailing, false)
+}
+
+func (a *app) navRowSizedMuted(c *ui.Context, key string, selected bool, icon func(), label string, size float32, sub, branch string, trailing func(), muted bool) ui.Element {
 	t := c.Theme()
 	height, gap := sz(32), float32(2)
 	switch {
@@ -1343,8 +1407,11 @@ func (a *app) navRowSized(c *ui.Context, key string, selected bool, icon func(),
 	row.Children(func() {
 		icon()
 		ui.Column(c).Gap(gap).Grow(1).Shrink(1).Children(func() {
-			// 选中只靠底色区分，文字不加粗
-			ui.Text(c, label).FontSize(size).SingleLine()
+			// 选中只靠底色区分，文字不加粗；休眠项用次要色
+			txt := ui.Text(c, label).FontSize(size).SingleLine()
+			if muted {
+				txt.TextColor(t.TextMuted)
+			}
 			// 分支独占一行，路径在它下面
 			if branch != "" {
 				ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
@@ -1752,7 +1819,24 @@ func (a *app) main(c *ui.Context, w *workspace, cur *terminalInfo) {
 func (a *app) mainColumn(c *ui.Context, w *workspace, cur *terminalInfo) {
 	// 各格自带标签栏，贴着顶边的那几格的标签栏在标题栏的位置；浮层盖在标签栏下面
 	ui.Column(c.Key("main-area")).Grow(1).MinHeight(0).Children(func() {
-		a.columnsView(c, w)
+		if pt := a.previewingParked(w); pt != nil {
+			if len(a.cols) == 1 {
+				a.columnStrip(c, w, 0)
+			} else {
+				a.band(c, func() {
+					name, detail := a.terminalDisplay(L(c), *pt)
+					titleText(c, cmp.Or(detail, name), fsTitle).MaxLines(1).Shrink(1).MinWidth(0)
+					ui.Spacer(c)
+					if iconButton(c.Key("close-parked-preview"), iconClose, a.withKey(L(c).CommonClose(), "closeTab")).Clicked() {
+						a.clearParkedPreview()
+					}
+					a.tabBarButtons(c, w)
+				})
+			}
+			a.parkedSessionPreview(c, w, *pt)
+		} else {
+			a.columnsView(c, w)
+		}
 		a.mainBody(c, w, cur)
 	})
 }
@@ -2332,7 +2416,7 @@ func (a *app) tab(c *ui.Context, w *workspace, term terminalInfo, i int, active,
 		// agent 终端用图标代替名字（悬停提示是名字）；还没有标题时照旧写名字，标签不至于只剩图标。
 		// 图标和左边的状态格一样大
 		if term.Agent != "" {
-			agentTile(c, term.Agent, smallIcon())
+			pinnedAgentTile(c, term.Agent, smallIcon(), term.Pinned, false, colors(t).band)
 		}
 		if renaming {
 			a.renameInput(c, term)
@@ -2377,6 +2461,7 @@ func (a *app) tab(c *ui.Context, w *workspace, term terminalInfo, i int, active,
 		a.reorderableTab(c, row, w, term.ID, i)
 	}
 	if row.Clicked() {
+		a.clearParkedPreview()
 		a.selectKey(w, term.ID, a.splitShown())
 	}
 	// 双击改名，和 iTerm、Ghostty 一样
@@ -2443,12 +2528,13 @@ func (a *app) tabMenu(l locales.Messages, m *popMenu, w *workspace, term termina
 	if m.Item(l.CommonClose()).Icon(iconClose).Keys(a.keyText("closeTab")).Chosen() {
 		a.askClose(l, term)
 	}
-	i := slices.IndexFunc(w.Terminals, func(t terminalInfo) bool { return t.ID == term.ID })
+	open := a.openTerminals(w)
+	i := slices.IndexFunc(open, func(t terminalInfo) bool { return t.ID == term.ID })
 	if i < 0 {
 		return
 	}
-	others := slices.Concat(w.Terminals[:i], w.Terminals[i+1:])
-	right := slices.Clone(w.Terminals[i+1:])
+	others := slices.Concat(open[:i], open[i+1:])
+	right := slices.Clone(open[i+1:])
 	if m.Item(l.TabCloseOthers()).Disabled(len(others) == 0).Chosen() {
 		a.askCloseAll(l, others)
 	}
@@ -2457,19 +2543,32 @@ func (a *app) tabMenu(l locales.Messages, m *popMenu, w *workspace, term termina
 	}
 }
 
-// sessionMenu 是终端标签和侧栏会话行右键菜单共有的几项：改名、复制引用和各个 ID、聊天会话的文件夹。
+// sessionMenu 是终端标签和侧栏会话行右键菜单共有的几项：固定、改名、复制引用和各个 ID、聊天会话的文件夹。
 // reveal 在开始改名前调用（侧栏里要先切到这个会话），为 nil 时不调。
 func (a *app) sessionMenu(l locales.Messages, m *popMenu, term terminalInfo, reveal func()) {
-	if m.Item(l.TabRename()).Icon(iconPencil).Chosen() {
-		if reveal != nil {
-			reveal()
+	canWrite := a.request().canWrite()
+	if term.Agent != "" && !term.Parked && canWrite && a.supportsPin() {
+		label := l.TabPin()
+		if term.Pinned {
+			label = l.TabUnpin()
 		}
-		a.startRename(l, term)
+		if m.Item(label).Icon(iconPin).Chosen() {
+			go a.request().pinTerminal(term.ID, !term.Pinned, term.Pinned && !term.Parked)
+		}
+		m.Separator()
 	}
-	if term.Name != "" && m.Item(l.TabResetName()).Icon(iconRollback).Chosen() {
-		a.renameTerminal(term.ID, "")
+	if !term.Parked || canWrite {
+		if m.Item(l.TabRename()).Icon(iconPencil).Chosen() {
+			if reveal != nil {
+				reveal()
+			}
+			a.startRename(l, term)
+		}
+		if term.Name != "" && m.Item(l.TabResetName()).Icon(iconRollback).Chosen() {
+			a.renameTerminal(term.ID, "")
+		}
+		m.Separator()
 	}
-	m.Separator()
 	task := a.taskByWorker(term.ID)
 	if m.Item(l.TabCopyRef()).Icon(iconCopy).Chosen() {
 		writeClipboard(tabRef(l, term, task))
@@ -2509,10 +2608,10 @@ func tabRef(m locales.Messages, t terminalInfo, task *taskInfo) string {
 }
 
 func sessionID(t terminalInfo) string {
-	if t.AgentState == nil {
-		return ""
+	if t.AgentState != nil && t.AgentState.SessionID != "" {
+		return t.AgentState.SessionID
 	}
-	return t.AgentState.SessionID
+	return t.SessionID
 }
 
 // revealTab 在标签刚变成当前的那一帧把它滚进可见范围：标签多了要左右滚动时，切过去的那个不会藏在外面。
@@ -2580,8 +2679,8 @@ func fullLabel(m locales.Messages, t terminalInfo) (string, string) {
 	case title != "" && !strings.EqualFold(title, name) && title != "Claude Code":
 		detail = title
 	}
-	// 还没恢复的照旧写原来的名字，「未恢复」是状态图标
-	if !t.Running && !t.Lost {
+	// 还没恢复或已固定休眠的照旧写原来的名字
+	if !t.Running && !t.Lost && !t.Parked {
 		detail = m.TermExited()
 	}
 	return name, detail
@@ -2758,7 +2857,7 @@ func (a *app) confirmDialog(c *ui.Context) {
 					}
 				}
 				ok := confirmButton(c, pressable(accentButton(c, a.confirmVerb)))
-				if a.confirmDo == nil || a.confirmAltDo != nil {
+				if a.confirmDo == nil || (a.confirmAltDo != nil && !a.confirmFocusCancel) {
 					ok.AutoFocus()
 				}
 				if ok.Clicked() {

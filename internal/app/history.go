@@ -1219,29 +1219,36 @@ func (a *app) sessionDetail(c *ui.Context) {
 			})
 		})
 	})
-	msgs := d.visible(h.tools, h.hitSeq)
+	a.renderTranscriptCard(c, d, h.tools, &h.messages, &h.placed, h.hitSeq, h.resQuery, h.detailReq)
+}
+
+// renderTranscriptCard 画会话对话卡片，供历史页和固定休眠会话预览共用。
+func (a *app) renderTranscriptCard(c *ui.Context, d *historyDetail, tools bool, list *ui.ListState, placed *bool, hitSeq int, query string, imageReq uint64) {
+	t := c.Theme()
+	s := d.Session
+	msgs := d.visible(tools, hitSeq)
 	if len(msgs) == 0 {
 		card(c).Children(func() {
 			a.historyEmpty(c, L(c).HistoryNoMessages(), L(c).HistoryNoMessagesBody())
 		})
 		return
 	}
-	ns := queryWords(h.resQuery)
-	h.messages.Key = func(i int) any { return [2]any{msgs[i].msg.Seq, msgs[i].tools != nil} }
-	if !h.placed {
+	ns := queryWords(query)
+	list.Key = func(i int) any { return [2]any{msgs[i].msg.Seq, msgs[i].tools != nil} }
+	if !*placed {
 		// 从搜索结果打开时定位到命中的消息，否则从第一句读起
-		h.placed = true
-		h.messages.ScrollTo(0, ui.Start)
+		*placed = true
+		list.ScrollTo(0, ui.Start)
 		for i, it := range msgs {
-			if it.tools == nil && it.msg.Seq == h.hitSeq {
-				h.messages.ScrollTo(i, ui.Center)
+			if it.tools == nil && it.msg.Seq == hitSeq {
+				list.ScrollTo(i, ui.Center)
 				break
 			}
 		}
 	}
 	// 对话装进卡片，和上面的会话信息一样一层底色，和画布分得开；铺满卡片宽，两边只留卡片内边距
 	card(c).Grow(1).Shrink(1).Clip().Children(func() {
-		transcript := ui.List(c, &h.messages, len(msgs), func(i int) {
+		transcript := ui.List(c, list, len(msgs), func(i int) {
 			it := msgs[i]
 			if it.tools != nil {
 				expanded := i+1 < len(msgs) && msgs[i+1].tools == nil && msgs[i+1].msg.Seq == it.tools[0].Seq
@@ -1252,9 +1259,9 @@ func (a *app) sessionDetail(c *ui.Context) {
 				}
 				return
 			}
-			a.messageView(c, s, it.msg, ns, it.msg.Seq == h.hitSeq)
+			a.messageViewOf(c, d, s, it.msg, ns, it.msg.Seq == hitSeq, imageReq)
 		}).Grow(1).Padding(cardPad-8, 0, 32, 0).Gap(6) // 第一条消息框上内边距 8，文字离卡片顶也是 cardPad
-		fadeEdges(transcript, &h.messages, colors(t).card)
+		fadeEdges(transcript, list, colors(t).card)
 	})
 }
 
@@ -1339,6 +1346,10 @@ func (a *app) subagentButtons(c *ui.Context, parent history.Session, msgs []hist
 }
 
 func (a *app) messageView(c *ui.Context, s history.Session, m history.Message, ns []string, hit bool) {
+	a.messageViewOf(c, a.history.detail, s, m, ns, hit, a.history.detailReq)
+}
+
+func (a *app) messageViewOf(c *ui.Context, d *historyDetail, s history.Session, m history.Message, ns []string, hit bool, imageReq uint64) {
 	t := c.Theme()
 	who := roleName(L(c), m.Role, s.Agent)
 	whoColor := t.TextMuted
@@ -1371,7 +1382,7 @@ func (a *app) messageView(c *ui.Context, s history.Session, m history.Message, n
 		case "assistant":
 			// agent 的回复按 Markdown 显示；用户自己打的字原样显示
 			ui.Column(c).Selectable().Children(func() {
-				mdView{words: ns, size: a.mdSize(), imgs: a.historyImages(s)}.page(c, a.markdown(m))
+				mdView{words: ns, size: a.mdSize(), imgs: a.historyImagesFor(d, s, imageReq)}.page(c, markdownOf(d, m))
 			})
 		default:
 			highlighted(c, text, ns).FontSize(a.mdSize()).LineHeight(1.55).Selectable()
@@ -1379,9 +1390,8 @@ func (a *app) messageView(c *ui.Context, s history.Session, m history.Message, n
 	})
 }
 
-// markdown 返回消息解析好的 Markdown，按消息序号缓存在当前打开的会话上。
-func (a *app) markdown(m history.Message) []mdBlock {
-	d := a.history.detail
+// markdownOf 返回消息解析好的 Markdown，按消息序号缓存在对应详情对象上。
+func markdownOf(d *historyDetail, m history.Message) []mdBlock {
 	if d.md == nil {
 		d.md = map[int][]mdBlock{}
 	}

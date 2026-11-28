@@ -464,13 +464,14 @@ func (a *app) showFiles(w *workspace) *filesView {
 	return v
 }
 
-// leaveFiles 从文件标签切回之前的终端；没有终端时留在文件标签。
+// leaveFiles 从文件标签切回之前的终端；没有打开的终端时留在文件标签。
 func (a *app) leaveFiles(w *workspace) {
-	if len(w.Terminals) == 0 {
+	open := a.openTerminals(w)
+	if len(open) == 0 {
 		return
 	}
 	v := a.files[w.ID]
-	if v != nil && slices.ContainsFunc(w.Terminals, func(t terminalInfo) bool { return t.ID == v.prevTerm }) {
+	if v != nil && slices.ContainsFunc(open, func(t terminalInfo) bool { return t.ID == v.prevTerm }) {
 		a.activeTerm[w.ID] = v.prevTerm
 		return
 	}
@@ -478,7 +479,7 @@ func (a *app) leaveFiles(w *workspace) {
 		a.activeTerm[w.ID] = f
 		return
 	}
-	a.activeTerm[w.ID] = w.Terminals[0].ID
+	a.activeTerm[w.ID] = open[0].ID
 }
 
 // saveFilesState 把打开的文件和展开的目录记进 ui.json。

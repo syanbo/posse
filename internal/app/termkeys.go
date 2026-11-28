@@ -158,8 +158,9 @@ type tabStop struct {
 // （worker 跟在派发它的会话后面，和 sessionRows 一样）。
 func (a *app) tabOrder(w *workspace) []tabStop {
 	var tabs []tabStop
-	sessions := sidebarSessions(w.Terminals)
-	for _, t := range w.Terminals {
+	open := a.openTerminals(w)
+	sessions := sidebarSessions(open)
+	for _, t := range open {
 		if !slices.ContainsFunc(sessions, func(s terminalInfo) bool { return s.ID == t.ID }) {
 			tabs = append(tabs, tabStop{term: t.ID})
 		}
@@ -185,6 +186,7 @@ func (a *app) tabOrder(w *workspace) []tabStop {
 }
 
 func (a *app) selectTab(w *workspace, t tabStop) {
+	a.clearParkedPreview()
 	if t.doc != nil {
 		a.showFiles(w).cur = t.doc
 		return
