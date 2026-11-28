@@ -71,4 +71,53 @@ void main() {
     await tester.tapAt(btnRect.topLeft + const Offset(2, 2));
     expect(tapped, 1);
   });
+
+  testWidgets('upgraded 24x24 rounded Reicons and 3-tier Wi-Fi signals render cleanly', (
+    tester,
+  ) async {
+    const upgraded = [
+      Reicons.archive,
+      Reicons.atSign,
+      Reicons.camera,
+      Reicons.chevronDown,
+      Reicons.chevronExpandY,
+      Reicons.chevronLeft,
+      Reicons.chevronRight,
+      Reicons.chevronUp,
+      Reicons.close,
+      Reicons.computer,
+      Reicons.extension,
+      Reicons.eye,
+      Reicons.history,
+      Reicons.list,
+      Reicons.pointer,
+      Reicons.refresh,
+      Reicons.sparkle,
+      Reicons.systemUpdate,
+      Reicons.signalFull,
+      Reicons.signalMedium,
+      Reicons.signalWeak,
+      Reicons.signalNone,
+    ];
+    for (final icon in upgraded) {
+      expect(icon.svg, contains('viewBox="0 0 24 24"'));
+      expect(icon.svg, isNot(contains('<mask')));
+      expect(icon.svg, isNot(contains('clip-path')));
+      expect(icon.svg, isNot(contains('translate(3')));
+    }
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: posseTheme(Brightness.dark),
+        home: Scaffold(
+          body: Wrap(
+            children: [
+              for (final icon in upgraded) ReiconView(icon, size: Ic.small),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(SvgPicture), findsNWidgets(upgraded.length));
+  });
 }

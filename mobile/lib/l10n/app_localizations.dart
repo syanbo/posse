@@ -1688,17 +1688,11 @@ abstract class AppLocalizations {
   /// **'Getting the video from the Mac  {done} / {total}'**
   String filesFetchingVideoProgress(String done, String total);
 
-  /// Files: placeholder of the search button above the file tree.
+  /// Files: placeholder of the inline search field above the file tree.
   ///
   /// In en, this message translates to:
   /// **'Find by name or path'**
   String get filesFindButton;
-
-  /// Files: placeholder of the search field on the find page.
-  ///
-  /// In en, this message translates to:
-  /// **'File name or path'**
-  String get filesFindHint;
 
   /// Save: error when the photo library permission was denied.
   ///
@@ -2755,6 +2749,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'e.g. b, f, .'**
   String get keysAltHint;
+
+  /// Key bar settings: built-in Alt+M key.
+  ///
+  /// In en, this message translates to:
+  /// **'Alt + M: trigger follow-up'**
+  String get keysAltM;
 
   /// Key editor: label of the Alt key field.
   ///

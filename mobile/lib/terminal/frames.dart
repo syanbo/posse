@@ -188,6 +188,8 @@ const termKeys = <TermKey>[
   // 键帽照它的默认绑定 Ctrl+Enter 写，但那要 kitty 键盘协议，手机终端发不出来，发的是同样绑定的 Ctrl+X Ctrl+S
   TermKey(sendNowLabel, [0x18, 0x13]),
   TermKey('⇧Tab', [0x1b, 0x5b, 0x5a]),
+  // Alt+M（ESC m）：触发 agent 追问
+  TermKey('⌥M', [0x1b, 0x6d]),
   TermKey('^C', [0x03]),
   // 清空输入框，实际发的见 [clearLines]。不用 ^C：agent 干活时它是打断
   TermKey(clearInputKey, [0x05, 0x15]),

@@ -45,7 +45,7 @@ class LatencyLabel extends StatelessWidget {
     this.latency,
     this.unresponsive = false,
     this.gap = 10,
-    this.size = Ic.glyph,
+    this.size = Ic.small,
   });
 
   /// 读数，来自 [PosseAppModel.latency]、[PosseAppModel.unresponsive]。
@@ -77,7 +77,7 @@ class LatencyLabel extends StatelessWidget {
             size: size,
             color: color,
           ),
-          const SizedBox(width: 4),
+          const SizedBox(width: 2),
           Text(
             unresponsive ? context.l10n.chatLatencyUnresponsive : '${ms}ms',
             style: statusLineStyle(color),

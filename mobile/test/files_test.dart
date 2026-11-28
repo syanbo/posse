@@ -5,12 +5,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:posse_mobile/app_state.dart';
 import 'package:posse_mobile/files/files.dart';
+import 'package:posse_mobile/history/history.dart';
 import 'package:posse_mobile/protocol/rpc.dart';
+import 'package:posse_mobile/ui/loading.dart';
 import 'package:posse_mobile/ui/media_pager.dart';
+import 'package:posse_mobile/ui/reicon.dart';
 import 'package:posse_mobile/ui/theme.dart';
+import 'package:posse_mobile/ui/widgets.dart';
 
 void main() {
   _treeStatusTests();
+  _searchTests();
   _mediaPagerTests();
   test('directories come first and paths join the parent', () {
     final rows = parseDir('lib', [
@@ -58,6 +63,11 @@ class _FilesRpc implements PhoneRpc {
   bool gitUnavailable = false;
   bool splitTree = false;
   final dirReads = <String>[];
+  final searches = <String>[];
+  final stats = <String>[];
+  List<String> searchHits = const ['src/main.go', 'notes.md'];
+  Completer<Map<String, Object?>>? pendingSearch;
+  bool failSearch = false;
   Completer<Map<String, Object?>>? pendingTree;
   Completer<Map<String, Object?>>? pendingDir;
 
@@ -136,9 +146,26 @@ class _FilesRpc implements PhoneRpc {
             if (extraFile) {'name': 'new.txt', 'isDirectory': false},
           ],
         };
+      case 'files.searchPaths':
+        searches.add(params['query'] as String);
+        if (pendingSearch case final pending?) {
+          pendingSearch = null;
+          return pending.future;
+        }
+        if (failSearch) throw RpcException('timeout', 'search failed');
+        return {
+          'files': [
+            for (final p in searchHits) {'relativePath': p},
+          ],
+        };
+      case 'files.stat':
+        stats.add(params['relativePath'] as String);
+        throw RpcException('io', 'simulated stop after stat');
       case 'files.readPreview':
         previews.add(params['relativePath'] as String);
         return {'isImage': true, 'content': base64Encode(_png)};
+      case 'history.list':
+        return {'sessions': const []};
     }
     return {};
   }
@@ -371,6 +398,224 @@ void _treeStatusTests() {
     expect(tester.widget<Text>(find.text('notes.md')).style?.color, c.sage);
     await tester.pumpWidget(const SizedBox());
   });
+}
+
+void _searchTests() {
+  testWidgets('files and history share the 38px PosseSearchField inline', (
+    tester,
+  ) async {
+    final rpc = _FilesRpc();
+    final model = _Model(rpc);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: posseTheme(Brightness.dark),
+        home: Scaffold(
+          body: Column(
+            children: [
+              Expanded(child: FilesPane(model: model, worktree: 'w')),
+              Expanded(child: HistoryScreen(model: model, cwd: '/repo')),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final fields = find.byType(PosseSearchField);
+    expect(fields, findsNWidgets(2));
+    expect(tester.getSize(fields.at(0)).height, 38);
+    expect(tester.getSize(fields.at(1)).height, 38);
+    expect(
+      tester.getRect(fields.at(0)).left,
+      tester.getRect(fields.at(1)).left,
+    );
+    expect(
+      tester.getRect(fields.at(0)).right,
+      tester.getRect(fields.at(1)).right,
+    );
+
+    await tester.enterText(
+      find.descendant(of: fields.at(0), matching: find.byType(TextField)),
+      'main',
+    );
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pumpAndSettle();
+    expect(rpc.searches, ['main']);
+    expect(find.text('main.go'), findsOneWidget);
+    expect(find.text('src'), findsOneWidget);
+    expect(find.byType(SliverSection), findsOneWidget);
+
+    await tester.tap(
+      find.descendant(
+        of: fields.at(0),
+        matching: find.byWidgetPredicate(
+          (w) => w is ReiconView && w.icon == Reicons.closeCircle,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('a.png'), findsOneWidget);
+
+    rpc.searchHits = const [];
+    await tester.enterText(
+      find.descendant(of: fields.at(0), matching: find.byType(TextField)),
+      'missing',
+    );
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pumpAndSettle();
+    expect(
+      find.byWidgetPredicate(
+        (w) => w is ReiconView && w.icon == Reicons.searchOff,
+      ),
+      findsOneWidget,
+    );
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+    'stale search reply during debounce is dropped and failed search offers retry without stale rows',
+    (tester) async {
+      final rpc = _FilesRpc();
+      final model = _Model(rpc);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          home: Scaffold(body: FilesPane(model: model, worktree: 'w')),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final input = find.byType(TextField);
+      final stale = Completer<Map<String, Object?>>();
+      rpc.pendingSearch = stale;
+      await tester.enterText(input, 'old');
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(rpc.searches, ['old']);
+
+      // 新输入立即令防抖窗口内的旧请求失效
+      rpc.failSearch = true;
+      await tester.enterText(input, 'new');
+      stale.complete({
+        'files': [
+          {'relativePath': 'stale-old.go'},
+        ],
+      });
+      await tester.pump();
+      expect(find.text('stale-old.go'), findsNothing);
+
+      // 新请求失败时展示可重试错误态，且不保留旧结果
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pumpAndSettle();
+      expect(find.text('stale-old.go'), findsNothing);
+      expect(find.text('重试'), findsOneWidget);
+
+      rpc.failSearch = false;
+      rpc.searchHits = const ['fresh.go'];
+      await tester.tap(find.text('重试'));
+      await tester.pumpAndSettle();
+      expect(find.text('fresh.go'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'short screen with keyboard open and narrow 2x text scale keep search single-line without overflow',
+    (tester) async {
+      final rpc = _FilesRpc()..failSearch = true;
+      final model = _Model(rpc);
+      tester.view.physicalSize = const Size(320, 568);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+              textScaler: const TextScaler.linear(2.0),
+              viewInsets: const EdgeInsets.only(bottom: 300),
+            ),
+            child: child!,
+          ),
+          home: Scaffold(
+            resizeToAvoidBottomInset: true,
+            body: FilesPane(model: model, worktree: 'w'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final field = tester.widget<TextField>(find.byType(TextField));
+      expect(field.maxLines, 1);
+      await tester.enterText(
+        find.byType(TextField),
+        'very_long_search_query_that_must_scroll_horizontally_on_narrow_screen',
+      );
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pumpAndSettle();
+      expect(find.text('重试'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      // 退化尺寸加载器不抛出或产生 NaN
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(body: HexSpinner(size: 0)),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'long-press save sheet survives search rows unmounting before confirmation',
+    (tester) async {
+      final rpc = _FilesRpc()..searchHits = const ['src/main.go'];
+      final model = _Model(rpc);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          home: Scaffold(body: FilesPane(model: model, worktree: 'w')),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField), 'main');
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pumpAndSettle();
+      expect(find.text('main.go'), findsOneWidget);
+
+      // 启动下一次返回空结果的搜索（同一查询，在途期间旧行仍在），长按旧行弹出保存面板，
+      // 再让空结果落回卸载旧行，最后点确认保存：必须使用页面级 context 且不抛 deactivated 错。
+      final pendingEmpty = Completer<Map<String, Object?>>();
+      rpc.pendingSearch = pendingEmpty;
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pump();
+      await tester.longPress(find.text('main.go'));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.byType(BottomSheet), findsOneWidget);
+
+      pendingEmpty.complete({'files': const []});
+      await tester.pump();
+      expect(find.text('main.go'), findsNothing);
+
+      // 同一连接下确认保存：即使原结果行已卸载，仍用页面级 context 正常触发 files.stat 且不抛异常
+      await tester.tap(
+        find
+            .descendant(
+              of: find.byType(BottomSheet),
+              matching: find.byType(RowTile),
+            )
+            .first,
+      );
+      await tester.pumpAndSettle();
+      expect(rpc.stats, ['src/main.go']);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 }
 
 void _mediaPagerTests() {

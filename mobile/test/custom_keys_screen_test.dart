@@ -256,6 +256,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(model.settings.barKeys.first.builtin, 'Esc');
 
+    await tester.ensureVisible(find.text('恢复默认顺序'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('恢复默认顺序'));
     await tester.pumpAndSettle();
     expect([for (final k in model.settings.barKeys) k.builtin], builtinBarKeys);

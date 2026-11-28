@@ -75,6 +75,8 @@ void main() {
     expect(byLabel[sendNowLabel], [0x18, 0x13]);
     expect(labels.indexOf(sendNowLabel), labels.indexOf('Enter') + 1);
     expect(byLabel['⇧Tab'], [0x1b, 0x5b, 0x5a]);
+    expect(byLabel['⌥M'], [0x1b, 0x6d]);
+    expect(labels.indexOf('⌥M'), labels.indexOf('⇧Tab') + 1);
     expect(byLabel['^C'], [0x03]);
     expect(byLabel['↑'], [0x1b, 0x5b, 0x41]);
     expect(byLabel['↓'], [0x1b, 0x5b, 0x42]);

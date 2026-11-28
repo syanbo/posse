@@ -522,9 +522,11 @@ void main() {
       expect(find.text('12ms'), findsOneWidget);
       expect(find.text('总内存'), findsOneWidget);
 
-      // 「进程」键值右边缘与「数据目录」复制图标右边缘严格对齐
+      // 「连接」「进程」键值右边缘与「数据目录」复制图标右边缘严格对齐
+      final connRight = tester.getTopRight(find.text('12ms')).dx;
       final pidRight = tester.getTopRight(find.text('PID 1234')).dx;
       final copyRight = tester.getTopRight(find.byReicon(Reicons.copy)).dx;
+      expect((connRight - copyRight).abs(), lessThan(1.0));
       expect((pidRight - copyRight).abs(), lessThan(1.0));
 
       // 完整版只提示在目标机 Posse.app 管理，不误导展示无头 LaunchAgent 与 plist 路径

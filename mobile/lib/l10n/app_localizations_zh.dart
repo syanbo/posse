@@ -935,9 +935,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get filesFindButton => '按文件名或路径找';
 
   @override
-  String get filesFindHint => '文件名或路径';
-
-  @override
   String get filesNoAlbumAccess => '没有相册权限：在系统设置里允许 Posse 访问照片';
 
   @override
@@ -1538,6 +1535,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get keysAltHint => '例如 b、f、.';
+
+  @override
+  String get keysAltM => 'Alt + M：触发追问';
 
   @override
   String get keysAltWhich => 'Alt 加哪个键';

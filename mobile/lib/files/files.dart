@@ -221,6 +221,15 @@ class _FilesPaneState extends State<FilesPane> {
   int _generation = 0;
   final _queued = <String>{};
 
+  final _searchQuery = TextEditingController();
+  Timer? _searchDebounce;
+  List<String> _searchResults = const [];
+  String _searchResultQuery = '';
+  var _searchSeq = 0;
+  var _searchLoading = false;
+  var _searchDone = false;
+  String? _searchError;
+
   @override
   void initState() {
     super.initState();
@@ -255,6 +264,8 @@ class _FilesPaneState extends State<FilesPane> {
   void dispose() {
     widget.model.removeListener(_onModel);
     _poll?.cancel();
+    _searchDebounce?.cancel();
+    _searchQuery.dispose();
     super.dispose();
   }
 
@@ -273,6 +284,8 @@ class _FilesPaneState extends State<FilesPane> {
     _treeSupported = true;
     _reading = false;
     _queued.clear();
+    _searchDebounce?.cancel();
+    _searchSeq++;
     setState(() {
       _loading.clear();
       if (clear) {
@@ -281,8 +294,17 @@ class _FilesPaneState extends State<FilesPane> {
         _failed.clear();
         _error = null;
         _gitError = null;
+        _searchQuery.clear();
+        _searchResults = const [];
+        _searchResultQuery = '';
+        _searchLoading = false;
+        _searchDone = false;
+        _searchError = null;
       }
     });
+    if (!clear && _searchQuery.text.trim().isNotEmpty) {
+      unawaited(_runSearch(_searchQuery.text));
+    }
     _tick();
   }
 
@@ -518,17 +540,99 @@ class _FilesPaneState extends State<FilesPane> {
     );
   }
 
-  Future<void> _search() async {
-    final rpc = widget.model.rpc;
-    if (rpc == null) return;
-    final path = await showModalBottomSheet<String>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      useSafeArea: true,
-      builder: (_) => _SearchSheet(rpc: rpc, worktree: widget.worktree),
+  void _onSearchChanged(String text) {
+    _searchDebounce?.cancel();
+    // 输入变化立即令上一轮在途请求失效，避免防抖窗口内旧回复抢写列表
+    _searchSeq++;
+    final q = text.trim();
+    if (q.isEmpty) {
+      _clearSearch();
+      return;
+    }
+    setState(() {
+      if (_searchResultQuery != q) {
+        _searchResults = const [];
+        _searchResultQuery = '';
+      }
+      _searchLoading = false;
+      _searchDone = false;
+      _searchError = null;
+    });
+    _searchDebounce = Timer(
+      const Duration(milliseconds: 200),
+      () => unawaited(_runSearch(text)),
     );
-    if (path != null && mounted) _openFile(path);
+  }
+
+  void _clearSearch() {
+    _searchDebounce?.cancel();
+    _searchSeq++;
+    if (_searchQuery.text.isNotEmpty) _searchQuery.clear();
+    setState(() {
+      _searchResults = const [];
+      _searchResultQuery = '';
+      _searchLoading = false;
+      _searchDone = false;
+      _searchError = null;
+    });
+  }
+
+  Future<void> _runSearch(String text) async {
+    final q = text.trim();
+    final seq = ++_searchSeq;
+    if (q.isEmpty) {
+      _clearSearch();
+      return;
+    }
+    final rpc = widget.model.rpc;
+    if (rpc == null) {
+      setState(() {
+        _searchResults = const [];
+        _searchResultQuery = '';
+        _searchLoading = false;
+        _searchDone = false;
+        _searchError = context.l10n.errorNotConnected;
+      });
+      return;
+    }
+    setState(() {
+      if (_searchResultQuery != q) {
+        _searchResults = const [];
+        _searchResultQuery = '';
+      }
+      _searchLoading = true;
+      _searchError = null;
+    });
+    try {
+      final res = await rpc.call('files.searchPaths', {
+        'worktree': widget.worktree,
+        'query': q,
+        'limit': 32,
+      });
+      if (!mounted || seq != _searchSeq) return;
+      final files = res['files'];
+      setState(() {
+        _searchResults = [
+          if (files is List)
+            for (final f in files)
+              if (f is Map && f['relativePath'] is String)
+                f['relativePath'] as String,
+        ];
+        _searchResultQuery = q;
+        _searchLoading = false;
+        _searchDone = true;
+        _searchError = null;
+      });
+    } catch (e) {
+      if (!mounted || seq != _searchSeq) return;
+      setState(() {
+        _searchResults = const [];
+        _searchResultQuery = '';
+        _searchLoading = false;
+        _searchDone = false;
+        _searchError = friendlyError(e, context.l10n);
+      });
+    }
   }
 
   /// 展开的树按显示顺序摊平成行。读失败的目录下面是一行报错（项为空，第三项是那个目录）。
@@ -549,36 +653,84 @@ class _FilesPaneState extends State<FilesPane> {
     return out;
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final c = PosseColors.of(context);
-    final rows = _rows();
-    final search = Padding(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-      child: Material(
-        color: c.fill,
-        borderRadius: BorderRadius.circular(Rd.input),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(Rd.input),
-          onTap: _search,
-          child: SizedBox(
-            height: 40,
-            child: Row(
-              children: [
-                const SizedBox(width: 12),
-                ReiconView(Reicons.search, size: Ic.medium, color: c.faint),
-                const SizedBox(width: 8),
-                Text(
-                  context.l10n.filesFindButton,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: c.faint),
-                ),
-              ],
-            ),
-          ),
+  Widget _searchBody(PosseColors c) {
+    final pageContext = context;
+    final computerId = _computer;
+    final worktree = widget.worktree;
+    final rpc = widget.model.rpc;
+    if (_searchError != null) {
+      return EmptyState(
+        icon: Reicons.cloudOff,
+        text: _searchError!,
+        error: true,
+        action: TextButton(
+          onPressed: () => unawaited(_runSearch(_searchQuery.text)),
+          child: Text(pageContext.l10n.commonRetry),
         ),
+      );
+    }
+    if (_searchLoading && _searchResults.isEmpty) {
+      return const Center(child: PosseLoader());
+    }
+    if (_searchDone && _searchResults.isEmpty) {
+      return EmptyState(
+        icon: Reicons.searchOff,
+        text: pageContext.l10n.historyNoResults,
+      );
+    }
+    return CustomScrollView(
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      physics: const BouncingScrollPhysics(
+        parent: AlwaysScrollableScrollPhysics(),
       ),
+      slivers: [
+        const SliverToBoxAdapter(child: SizedBox(height: 4)),
+        SliverSection(
+          inset: 14 + Ic.medium + 12,
+          itemCount: _searchResults.length,
+          itemBuilder: (itemContext, i) {
+            final path = _searchResults[i];
+            final slash = path.lastIndexOf('/');
+            return RowTile(
+              chevron: false,
+              leading: FileIconView(path, size: Ic.medium),
+              title: Text(slash < 0 ? path : path.substring(slash + 1)),
+              subtitle: slash < 0
+                  ? null
+                  : Text(
+                      path.substring(0, slash),
+                      style: mono(Fs.small, color: c.muted),
+                    ),
+              onTap: () => _openFile(path),
+              onLongPress: () => showSaveSheet(
+                pageContext,
+                to: saveTarget(path),
+                onSave: (to) async {
+                  // 结果行可能已因刷新卸载，确认时核对页面仍在当前电脑与工作区
+                  if (!mounted ||
+                      _computer != computerId ||
+                      widget.worktree != worktree ||
+                      !identical(widget.model.rpc, rpc)) {
+                    return;
+                  }
+                  await _download(
+                    pageContext,
+                    widget.model,
+                    worktree,
+                    path,
+                    to: to,
+                  );
+                },
+              ),
+            );
+          },
+        ),
+        const SliverToBoxAdapter(child: SizedBox(height: 24)),
+      ],
     );
+  }
+
+  Widget _treeBody(PosseColors c, List<(FileEntry?, int, String)> rows) {
     if (_error != null && rows.isEmpty) {
       return EmptyState(
         icon: Reicons.cloudOff,
@@ -598,26 +750,51 @@ class _FilesPaneState extends State<FilesPane> {
               text: context.l10n.filesEmptyFolder,
             );
     }
-    return ListView.builder(
-      padding: const EdgeInsets.only(bottom: 32),
-      itemCount: rows.length + 1,
-      itemBuilder: (context, i) {
-        if (i == 0) {
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              search,
-              if (_gitError case final error?)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                  child: Text(error, style: TextStyle(color: c.danger)),
-                ),
-            ],
-          );
-        }
-        final (e, depth, dir) = rows[i - 1];
-        return e == null ? _failedRow(c, dir, depth) : _row(c, e, depth);
-      },
+    return Column(
+      children: [
+        if (_gitError case final error?)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Text(error, style: TextStyle(color: c.danger)),
+          ),
+        Expanded(
+          child: ListView.builder(
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            padding: const EdgeInsets.only(bottom: 32),
+            itemCount: rows.length,
+            itemBuilder: (context, i) {
+              final (e, depth, dir) = rows[i];
+              return e == null ? _failedRow(c, dir, depth) : _row(c, e, depth);
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = PosseColors.of(context);
+    final rows = _rows();
+    final searching = _searchQuery.text.trim().isNotEmpty;
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          child: PosseSearchField(
+            controller: _searchQuery,
+            hintText: context.l10n.filesFindButton,
+            loading: searching && _searchLoading && _searchResults.isNotEmpty,
+            onChanged: _onSearchChanged,
+            onSubmitted: (text) {
+              _searchDebounce?.cancel();
+              unawaited(_runSearch(text));
+            },
+            onClear: _clearSearch,
+          ),
+        ),
+        Expanded(child: searching ? _searchBody(c) : _treeBody(c, rows)),
+      ],
     );
   }
 
@@ -732,112 +909,6 @@ class _FilesPaneState extends State<FilesPane> {
             ),
           ),
         ),
-      ),
-    );
-  }
-}
-
-/// 按路径模糊找文件，和桌面端的快速打开一样。
-class _SearchSheet extends StatefulWidget {
-  const _SearchSheet({required this.rpc, required this.worktree});
-
-  final PhoneRpc rpc;
-  final String worktree;
-
-  @override
-  State<_SearchSheet> createState() => _SearchSheetState();
-}
-
-class _SearchSheetState extends State<_SearchSheet> {
-  final _query = TextEditingController();
-  var _results = const <String>[];
-  Timer? _debounce;
-  var _seq = 0;
-
-  @override
-  void dispose() {
-    _debounce?.cancel();
-    _query.dispose();
-    super.dispose();
-  }
-
-  void _changed(String text) {
-    _debounce?.cancel();
-    _debounce = Timer(const Duration(milliseconds: 200), () => _run(text));
-  }
-
-  Future<void> _run(String text) async {
-    final seq = ++_seq;
-    if (text.trim().isEmpty) {
-      setState(() => _results = const []);
-      return;
-    }
-    try {
-      final res = await widget.rpc.call('files.searchPaths', {
-        'worktree': widget.worktree,
-        'query': text.trim(),
-        'limit': 32,
-      });
-      if (!mounted || seq != _seq) return;
-      final files = res['files'];
-      setState(() {
-        _results = [
-          if (files is List)
-            for (final f in files)
-              if (f is Map && f['relativePath'] is String)
-                f['relativePath'] as String,
-        ];
-      });
-    } catch (_) {}
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final c = PosseColors.of(context);
-    return SizedBox(
-      height: MediaQuery.sizeOf(context).height * 0.8,
-      child: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-            child: TextField(
-              controller: _query,
-              autofocus: true,
-              onChanged: _changed,
-              textInputAction: TextInputAction.search,
-              decoration: InputDecoration(
-                hintText: context.l10n.filesFindHint,
-                prefixIcon: const ReiconView(Reicons.search),
-              ),
-            ),
-          ),
-          Expanded(
-            child: ListView.builder(
-              padding: EdgeInsets.only(
-                bottom:
-                    MediaQuery.paddingOf(context).bottom +
-                    MediaQuery.viewInsetsOf(context).bottom,
-              ),
-              itemCount: _results.length,
-              itemBuilder: (context, i) {
-                final path = _results[i];
-                final slash = path.lastIndexOf('/');
-                return RowTile(
-                  chevron: false,
-                  leading: FileIconView(path, size: Ic.medium),
-                  title: Text(slash < 0 ? path : path.substring(slash + 1)),
-                  subtitle: slash < 0
-                      ? null
-                      : Text(
-                          path.substring(0, slash),
-                          style: mono(Fs.small, color: c.muted),
-                        ),
-                  onTap: () => Navigator.of(context).pop(path),
-                );
-              },
-            ),
-          ),
-        ],
       ),
     );
   }

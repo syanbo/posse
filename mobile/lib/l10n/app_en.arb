@@ -1314,11 +1314,7 @@
   },
   "filesFindButton": "Find by name or path",
   "@filesFindButton": {
-    "description": "Files: placeholder of the search button above the file tree."
-  },
-  "filesFindHint": "File name or path",
-  "@filesFindHint": {
-    "description": "Files: placeholder of the search field on the find page."
+    "description": "Files: placeholder of the inline search field above the file tree."
   },
   "filesNoAlbumAccess": "Posse can’t access Photos. Allow access to Photos in Settings.",
   "@filesNoAlbumAccess": {
@@ -2181,6 +2177,10 @@
   "keysAltHint": "e.g. b, f, .",
   "@keysAltHint": {
     "description": "Key editor: placeholder of the Alt key field."
+  },
+  "keysAltM": "Alt + M: trigger follow-up",
+  "@keysAltM": {
+    "description": "Key bar settings: built-in Alt+M key."
   },
   "keysAltWhich": "Alt plus which key",
   "@keysAltWhich": {

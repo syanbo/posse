@@ -154,7 +154,7 @@ extension on SessionTitle {
           if (model != null && !ended)
             Flexible(
               child: SizedBox(
-                height: line,
+                height: line < Ic.small ? Ic.small : line,
                 child: Wrap(
                   crossAxisAlignment: WrapCrossAlignment.center,
                   clipBehavior: Clip.hardEdge,

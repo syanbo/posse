@@ -524,9 +524,9 @@ class DeskStatusPill extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      ReiconView(icon, size: Ic.inline, color: color),
+                      ReiconView(icon, size: Ic.small, color: color),
                       if (alert != null) ...[
-                        const SizedBox(width: 6),
+                        const SizedBox(width: 4),
                         Text(
                           alert,
                           maxLines: 1,

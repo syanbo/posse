@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../app_state.dart';
 import '../chat/anchor.dart';
@@ -136,7 +135,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
         children: [
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: SizedBox(height: 38, child: _searchField(c, searching)),
+            child: _searchField(),
           ),
           Expanded(child: _body(c, searching, groups, agent, now)),
         ],
@@ -146,8 +145,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
       // 顶栏：返回、搜索框、分组方式。筛选只留一行 agent 小标签，不用两条整宽的分段
       appBar: AppBar(
         titleSpacing: 0,
-        // 高度钉死 38：清除按钮、转圈出现时框不变高
-        title: SizedBox(height: 38, child: _searchField(c, searching)),
+        title: _searchField(),
         actions: [
           // 和桌面一样：分组方式记住；图标是现在的分组，点一下换另一种。搜索结果按相关度排、不分组
           IconButton(
@@ -175,50 +173,22 @@ class _HistoryScreenState extends State<HistoryScreen> {
     );
   }
 
-  Widget _searchField(PosseColors c, bool searching) {
-    return TextField(
+  Widget _searchField() {
+    return PosseSearchField(
       controller: _query,
+      hintText: context.l10n.historySearchHint,
+      // 已有结果时重读，转圈放在搜索框里，不挤动下面的列表
+      loading: _loading && _sessions.isNotEmpty,
       onChanged: _onQuery,
-      textInputAction: TextInputAction.search,
-      onSubmitted: (_) => _load(),
-      // expands 要求多行，粘贴进来的换行去掉，框里始终一行
-      expands: true,
-      maxLines: null,
-      inputFormatters: [FilteringTextInputFormatter.deny('\n')],
-      textAlignVertical: TextAlignVertical.center,
-      style: TextStyle(fontSize: Fs.body, color: c.text),
-      decoration: InputDecoration(
-        isDense: true,
-        contentPadding: EdgeInsets.zero,
-        hintText: context.l10n.historySearchHint,
-        prefixIcon: ReiconView(Reicons.search, size: Ic.medium, color: c.muted),
-        prefixIconConstraints: const BoxConstraints.tightFor(
-          width: 38,
-          height: 38,
-        ),
-        suffixIconConstraints: const BoxConstraints.tightFor(
-          width: 38,
-          height: 38,
-        ),
-        // 已有结果时重读，转圈放在搜索框里，不挤动下面的列表
-        suffixIcon: _loading && _sessions.isNotEmpty
-            ? const Center(widthFactor: 1, child: HexSpinner())
-            : searching
-            ? IconButton(
-                tooltip: context.l10n.historyClearSearch,
-                padding: EdgeInsets.zero,
-                icon: ReiconView(
-                  Reicons.closeCircle,
-                  size: Ic.medium,
-                  color: c.faint,
-                ),
-                onPressed: () {
-                  _query.clear();
-                  unawaited(_load());
-                },
-              )
-            : null,
-      ),
+      onSubmitted: (_) {
+        _debounce?.cancel();
+        unawaited(_load());
+      },
+      onClear: () {
+        _debounce?.cancel();
+        _query.clear();
+        unawaited(_load());
+      },
     );
   }
 
@@ -290,6 +260,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
                         },
                 )
               : CustomScrollView(
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.onDrag,
                   physics: const BouncingScrollPhysics(
                     parent: AlwaysScrollableScrollPhysics(),
                   ),

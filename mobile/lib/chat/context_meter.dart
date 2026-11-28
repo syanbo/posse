@@ -30,9 +30,9 @@ typedef ContextSender = Future<SendOutcome> Function(
   List<int> raw,
 );
 
-// 对齐 Reicon 规范（24×24 外框、18px 光学本体、1.5px 描边）在 Ic.glyph 下的等比尺寸。
-const _contextRingDiameter = Ic.glyph * 18 / 24;
-const _contextRingStroke = Ic.glyph * 1.5 / 24;
+// 与同行的 StatusHex（12px）、三格 Wi-Fi 信号（Ic.small，视觉本体 ~11.5×9px）和 12px 数字字干协调。
+const _contextRingDiameter = 10.5;
+const _contextRingStroke = 1.35;
 
 /// 标题下面状态行末尾的上下文用量：小圆环加「42%」，圆环已经说明是用量，不再写字。手机终端太窄，Claude 自己状态栏里的百分比常被截掉。
 /// 读到百分比就画圆环，只有 token 数时显示读数；点它可以压缩会话。

@@ -542,7 +542,7 @@ class WorkspaceScreen extends StatelessWidget {
                                 latency: model.latency,
                                 unresponsive: model.unresponsive,
                                 gap: 0,
-                                size: Ic.inline,
+                                size: Ic.small,
                               ),
                               if (nonDirectRouteLabel(
                                     l,

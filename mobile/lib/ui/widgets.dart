@@ -3,9 +3,11 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../l10n/l10n.dart';
 import 'brand_paths.dart';
+import 'loading.dart';
 import 'svg_path.dart';
 import 'theme.dart';
 import '../ui/reicon.dart';
@@ -125,7 +127,7 @@ AgentState shownStateOf(String? state, String? posse) => switch (posse) {
   _ => agentStateOf(state),
 };
 
-final _hex = parseSvgPath('M12 2.75 20 7.375v9.25L12 21.25 4 16.625v-9.25z');
+final _hex = roundHex(const Offset(12, 12), 9.25, 9.25 * 0.22);
 
 /// [StatusHex] 是否画得出东西；画不出时不必给它留位置的地方（顶栏、项目行）就省掉。
 bool hasGlyph(AgentState state) =>
@@ -1130,27 +1132,43 @@ class EmptyState extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = PosseColors.of(context);
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ReiconView(icon, size: Ic.hero, color: error ? c.danger : c.faint),
-            const SizedBox(height: 12),
-            Text(
-              text,
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: Fs.body,
-                height: Lh.body,
-                color: error ? c.danger : c.muted,
-              ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final content = Center(
+          child: Padding(
+            padding: const EdgeInsets.all(32),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ReiconView(
+                  icon,
+                  size: Ic.hero,
+                  color: error ? c.danger : c.faint,
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  text,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: Fs.body,
+                    height: Lh.body,
+                    color: error ? c.danger : c.muted,
+                  ),
+                ),
+                if (action != null) ...[const SizedBox(height: 16), action!],
+              ],
             ),
-            if (action != null) ...[const SizedBox(height: 16), action!],
-          ],
-        ),
-      ),
+          ),
+        );
+        if (!constraints.hasBoundedHeight) return content;
+        return SingleChildScrollView(
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight),
+            child: content,
+          ),
+        );
+      },
     );
   }
 }
@@ -1355,4 +1373,93 @@ class SideSafe extends StatelessWidget {
   @override
   Widget build(BuildContext context) =>
       SafeArea(top: false, bottom: false, child: child);
+}
+
+/// 文件与历史共用的单行搜索框：固定 38 高度，避免加载转圈和清除键切换时抖动。
+class PosseSearchField extends StatelessWidget {
+  const PosseSearchField({
+    super.key,
+    required this.controller,
+    required this.hintText,
+    this.onChanged,
+    this.onSubmitted,
+    this.onClear,
+    this.loading = false,
+    this.autofocus = false,
+    this.clearTooltip,
+  });
+
+  final TextEditingController controller;
+  final String hintText;
+  final ValueChanged<String>? onChanged;
+  final ValueChanged<String>? onSubmitted;
+  final VoidCallback? onClear;
+  final bool loading;
+  final bool autofocus;
+  final String? clearTooltip;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = PosseColors.of(context);
+    return ValueListenableBuilder<TextEditingValue>(
+      valueListenable: controller,
+      builder: (context, value, _) {
+        final hasText = value.text.trim().isNotEmpty;
+        final hasSuffix = loading || hasText;
+        return ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 38),
+          child: TextField(
+            controller: controller,
+            autofocus: autofocus,
+            onChanged: onChanged,
+            textInputAction: TextInputAction.search,
+            onSubmitted: onSubmitted,
+            maxLines: 1,
+            inputFormatters: [FilteringTextInputFormatter.deny('\n')],
+            textAlignVertical: TextAlignVertical.center,
+            style: TextStyle(fontSize: Fs.body, color: c.text),
+            decoration: InputDecoration(
+              isDense: true,
+              contentPadding: hasSuffix
+                  ? EdgeInsets.zero
+                  : const EdgeInsets.only(right: 12),
+              hintText: hintText,
+              prefixIcon: ReiconView(
+                Reicons.search,
+                size: Ic.medium,
+                color: c.muted,
+              ),
+              prefixIconConstraints: const BoxConstraints.tightFor(
+                width: 38,
+                height: 38,
+              ),
+              suffixIconConstraints: const BoxConstraints.tightFor(
+                width: 38,
+                height: 38,
+              ),
+              suffixIcon: loading
+                  ? const Center(widthFactor: 1, child: HexSpinner())
+                  : hasText
+                  ? IconButton(
+                      tooltip: clearTooltip ?? context.l10n.historyClearSearch,
+                      padding: EdgeInsets.zero,
+                      icon: ReiconView(
+                        Reicons.closeCircle,
+                        size: Ic.medium,
+                        color: c.faint,
+                      ),
+                      onPressed:
+                          onClear ??
+                          () {
+                            controller.clear();
+                            onChanged?.call('');
+                          },
+                    )
+                  : null,
+            ),
+          ),
+        );
+      },
+    );
+  }
 }

@@ -988,9 +988,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get filesFindButton => 'Find by name or path';
 
   @override
-  String get filesFindHint => 'File name or path';
-
-  @override
   String get filesNoAlbumAccess =>
       'Posse can’t access Photos. Allow access to Photos in Settings.';
 
@@ -1625,6 +1622,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get keysAltHint => 'e.g. b, f, .';
+
+  @override
+  String get keysAltM => 'Alt + M: trigger follow-up';
 
   @override
   String get keysAltWhich => 'Alt plus which key';

@@ -238,6 +238,7 @@ String describeBuiltin(AppLocalizations l, String name) => switch (name) {
   'Enter' => l.keysEnter,
   sendNowLabel => l.keysSendNow,
   '⇧Tab' => l.keysShiftTab,
+  '⌥M' => l.keysAltM,
   '^C' => l.keysCtrlC,
   clearInputKey => l.keysClear,
   exitAgentLabel => l.keysExit,

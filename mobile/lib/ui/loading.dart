@@ -119,11 +119,13 @@ Offset hexCorner(Offset c, double r, int i) {
 /// 圆角六边形：每个角从两边各退 [round] 处用贝塞尔连过去，填充一次就成形，
 /// 半透明的颜色不会因为填充和描边叠在一起出现一圈深色。
 Path roundHex(Offset c, double r, double round) {
+  if (!r.isFinite || r <= 0) return Path();
+  final clamped = round.clamp(0.0, r * 0.45);
   final path = Path();
   for (var i = 0; i < 6; i++) {
     final v = hexCorner(c, r, i);
-    final from = Offset.lerp(v, hexCorner(c, r, i + 5), round / r)!;
-    final to = Offset.lerp(v, hexCorner(c, r, i + 1), round / r)!;
+    final from = Offset.lerp(v, hexCorner(c, r, i + 5), clamped / r)!;
+    final to = Offset.lerp(v, hexCorner(c, r, i + 1), clamped / r)!;
     i == 0 ? path.moveTo(from.dx, from.dy) : path.lineTo(from.dx, from.dy);
     path.quadraticBezierTo(v.dx, v.dy, to.dx, to.dy);
   }
@@ -178,6 +180,7 @@ class _TracePainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final r = size.shortestSide / 2 - width / 2;
+    if (!r.isFinite || r <= 0) return;
     final c = size.center(Offset.zero);
     final paint = Paint()
       ..style = PaintingStyle.stroke
@@ -185,28 +188,32 @@ class _TracePainter extends CustomPainter {
       ..strokeJoin = StrokeJoin.round
       ..strokeCap = StrokeCap.round
       ..color = color.withValues(alpha: 0.2);
-    final outline = Path()
-      ..addPolygon([for (var i = 0; i < 6; i++) hexCorner(c, r, i)], true);
+    final outline = roundHex(c, r, r * 0.22);
     canvas.drawPath(outline, paint);
 
-    // 位置按边数算（0 到 6 是一圈），亮段占两条边。整段一笔画完再用扫描渐变
-    // 由淡到亮：分几截画的话，每截的圆头叠在一起像一串珠子。
-    Offset at(double s) {
-      final i = s.floor();
-      return Offset.lerp(hexCorner(c, r, i), hexCorner(c, r, i + 1), s - i)!;
-    }
-
-    final head = clock.value * 6 + 6;
-    final tail = head - 2;
+    // 亮段占整圈的 1/3（两格边），沿圆角六边形路径提取并用扫描渐变由淡到亮，
+    // 整段一笔画完，避免多截圆头叠在一起像珠子。
+    final metrics = outline.computeMetrics().toList();
+    if (metrics.isEmpty) return;
+    final metric = metrics.first;
+    final total = metric.length;
+    if (total <= 0) return;
+    final span = total / 3;
+    final headDist = (clock.value % 1.0) * total;
+    final tailDist = (headDist - span + total) % total;
     final seg = Path();
-    final start = at(tail);
-    seg.moveTo(start.dx, start.dy);
-    for (var v = tail.floor() + 1; v < head; v++) {
-      final p = hexCorner(c, r, v);
-      seg.lineTo(p.dx, p.dy);
+    if (tailDist < headDist) {
+      seg.addPath(metric.extractPath(tailDist, headDist), Offset.zero);
+    } else {
+      if (total > tailDist) {
+        seg.addPath(metric.extractPath(tailDist, total), Offset.zero);
+      }
+      if (headDist > 0) {
+        seg.addPath(metric.extractPath(0, headDist), Offset.zero);
+      }
     }
-    final end = at(head);
-    seg.lineTo(end.dx, end.dy);
+    final start = metric.getTangentForOffset(tailDist)?.position ?? c;
+    final end = metric.getTangentForOffset(headDist)?.position ?? c;
 
     double angle(Offset p) => math.atan2(p.dy - c.dy, p.dx - c.dx);
     final from = angle(start);
