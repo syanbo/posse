@@ -28,6 +28,8 @@ type Options struct {
 	BeforeHandoff         func(context.Context) error
 	Start                 bool
 	AutoInstall           bool
+	DisableAutoUpgrade    bool
+	Env                   []string
 	LocalHome             string
 	ServerArchive         string
 	ServerSearch          []string
@@ -46,6 +48,7 @@ type Session struct {
 	Info             rpc.RemoteInfo
 	Socket           string
 	dir, control     string
+	pgid             int
 	cancel           context.CancelFunc
 	done             chan struct{}
 	stderr           boundedOutput
@@ -96,7 +99,38 @@ func (s *Session) Done() <-chan struct{} { return s.done }
 
 // Close 只停止 Posse 自己的 ssh master；不发送 daemon.stop 或 terminal.close。
 func (s *Session) Close() {
-	s.closeOnce.Do(func() { s.cancel(); <-s.done; os.RemoveAll(s.dir) })
+	s.closeOnce.Do(func() {
+		if s.cancel != nil {
+			s.cancel()
+		}
+		if s.done != nil {
+			<-s.done
+		}
+		if s.pgid > 0 {
+			_ = syscall.Kill(-s.pgid, syscall.SIGKILL)
+		}
+		if s.dir != "" {
+			os.RemoveAll(s.dir)
+		}
+	})
+}
+
+// NewTestSession 供跨包单元测试构造指向本地模拟 Unix socket 的假 SSH 会话。
+func NewTestSession(h Host, socket string, info rpc.RemoteInfo, onClose func()) *Session {
+	done := make(chan struct{})
+	s := &Session{
+		Host:   h,
+		Socket: socket,
+		Info:   info,
+		done:   done,
+	}
+	s.cancel = func() {
+		if onClose != nil {
+			onClose()
+		}
+		close(done)
+	}
+	return s
 }
 
 func openMaster(ctx context.Context, h Host, opts Options) (_ *Session, err error) {
@@ -140,13 +174,21 @@ func openMaster(ctx context.Context, h Host, opts Options) (_ *Session, err erro
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = 2 * time.Second
-	cmd.Env = authEnv(auth)
+	cmd.Env = authEnv(auth, opts.Env)
 	cmd.Stderr = &s.stderr
 	if err = cmd.Start(); err != nil {
 		cancel()
 		return nil, err
 	}
-	go func() { cmd.Wait(); close(s.done) }()
+	s.pgid = cmd.Process.Pid
+	go func() {
+		_ = cmd.Wait()
+		// 即使 ssh 主进程自行提前退出，也强制回收整个进程组，防止 ProxyCommand / ProxyJump 遗留孤儿进程。
+		if s.pgid > 0 {
+			_ = syscall.Kill(-s.pgid, syscall.SIGKILL)
+		}
+		close(s.done)
+	}()
 	defer func() {
 		if err != nil {
 			s.Close()
@@ -244,9 +286,9 @@ func Connect(ctx context.Context, h Host, opts Options) (_ *Session, err error) 
 		return nil, fmt.Errorf("remote daemon handshake failed; check socket forwarding and update remote Posse if needed: %w", err)
 	}
 	if err = validateInfo(s.Probe, s.Info, opts.Required); err != nil {
-		// 仅对托管的 headless 节点在缺少必需能力时尝试热升级交接，绝不降级且保留真实错误
+		// 仅对托管的 headless 节点在缺少必需能力且未禁用自动升级时尝试热升级交接，绝不降级且保留真实错误
 		var capErr *MissingCapabilityError
-		if errors.As(err, &capErr) && opts.AutoInstall && h.Executable == "" && isManagedHeadless(s.Info) {
+		if errors.As(err, &capErr) && opts.AutoInstall && !opts.DisableAutoUpgrade && h.Executable == "" && isManagedHeadless(s.Info) {
 			opts.report(StagePackage, 0)
 			pkg, rerr := opts.resolveServer(ctx, s.Info.Platform, s.Info.Arch)
 			if rerr != nil {
@@ -265,9 +307,11 @@ func Connect(ctx context.Context, h Host, opts Options) (_ *Session, err error) 
 		}
 		return nil, err
 	}
-	// 托管的 headless 节点若存在更新版本（或同版本新 commit），重连时自动无损热升级并保留终端
-	if err = s.maybeUpgradeHeadless(ctx, h, opts); err != nil {
-		return nil, err
+	// 托管的 headless 节点若存在更新版本（或同版本新 commit），重连时自动无损热升级并保留终端；禁用自动升级时跳过
+	if !opts.DisableAutoUpgrade {
+		if err = s.maybeUpgradeHeadless(ctx, h, opts); err != nil {
+			return nil, err
+		}
 	}
 	return s, nil
 }
@@ -291,9 +335,12 @@ func baseArgs(h Host) []string {
 	return args
 }
 
-func authEnv(a *askpass) []string {
+func authEnv(a *askpass, base []string) []string {
+	if len(base) == 0 {
+		base = os.Environ()
+	}
 	var env []string
-	for _, e := range os.Environ() {
+	for _, e := range base {
 		key, _, _ := strings.Cut(e, "=")
 		if strings.HasPrefix(key, "POSSE_ASKPASS_") || strings.HasPrefix(key, "SSH_ASKPASS") || key == "DISPLAY" {
 			continue

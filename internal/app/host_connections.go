@@ -151,6 +151,7 @@ func (k *hostConnections) connectRemoteReady(h remote.Host, start bool, onReady 
 				k.failed(r, err)
 				return
 			}
+			a.connectedHost = h
 			if transport.client != nil && transport.client.Platform != "" {
 				a.platform = transport.client.Platform
 			}
@@ -202,6 +203,7 @@ func (k *hostConnections) failed(r *hostAttempt, err error) {
 	a.viewGeneration.Add(1)
 	a.closeTargetPreviews()
 	a.connecting = false
+	a.connectedHost = remote.Host{}
 	a.ensurePanes([maxColumns]string{})
 	a.detachSkillRun()
 	a.closeImages()

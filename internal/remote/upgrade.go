@@ -332,7 +332,7 @@ func (s *Session) upgradeHeadless(ctx context.Context, opts Options, pkg ServerP
 // 优先查本地包（零网络开销）；无本地包时仅在主 Mac 版本高于远端版本时才检查 R2。
 // 仅在尚未切换实例且原实例（InstanceID 相同）通过完整握手与能力复检时才降级保留原会话；已交接但激活失败会明确报错。
 func (s *Session) maybeUpgradeHeadless(ctx context.Context, h Host, opts Options) error {
-	if !opts.AutoInstall || h.Executable != "" {
+	if !opts.AutoInstall || opts.DisableAutoUpgrade || h.Executable != "" {
 		return nil
 	}
 	// 与手动 UpgradeActive 互斥：若该会话已有热升级正在执行，自动检查直接让路而不并发重复升级。
@@ -344,7 +344,7 @@ func (s *Session) maybeUpgradeHeadless(ctx context.Context, h Host, opts Options
 }
 
 func (s *Session) maybeUpgradeHeadlessLocked(ctx context.Context, h Host, opts Options) error {
-	if !opts.AutoInstall || h.Executable != "" {
+	if !opts.AutoInstall || opts.DisableAutoUpgrade || h.Executable != "" {
 		return nil
 	}
 	s.mu.Lock()

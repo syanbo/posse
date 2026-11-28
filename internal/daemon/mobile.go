@@ -81,6 +81,26 @@ func (h mobileHost) SetHostAutostart(ctx context.Context, enabled bool) (rpc.Aut
 	return h.d.applyAutostartSet(ctx, enabled)
 }
 
+func (h mobileHost) ListRemoteHosts(context.Context) ([]mobile.RemoteHostSummary, error) {
+	return h.d.listRemoteHosts()
+}
+
+func (h mobileHost) StartRemotePair(ownerKey, deviceID, hostID string) (*mobile.RemotePairStream, error) {
+	return h.d.startRemotePair(ownerKey, deviceID, hostID)
+}
+
+func (h mobileHost) AttachRemotePair(jobID, ownerKey string) (*mobile.RemotePairStream, error) {
+	return h.d.attachRemotePair(jobID, ownerKey)
+}
+
+func (h mobileHost) ReplyRemoteAuth(jobID, ownerKey, promptID string, accepted bool, answer string) error {
+	return h.d.replyRemoteAuth(jobID, ownerKey, promptID, accepted, answer)
+}
+
+func (h mobileHost) CancelRemotePair(jobID, ownerKey string) error {
+	return h.d.cancelRemotePair(jobID, ownerKey)
+}
+
 func buildMobileHostMeta(goos, goarch, edition string, managed bool, version, commit string) mobile.HostMeta {
 	isManaged := edition == "headless" && managed
 	features := rpc.RemoteFeatures(goos, edition)

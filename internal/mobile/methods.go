@@ -420,10 +420,15 @@ func (s *Server) status() map[string]any {
 	name = strings.TrimSuffix(name, ".local")
 	platform := runtime.GOOS
 	arch := runtime.GOARCH
+	caps := []string{}
+	_, hasRemote := s.host.(RemoteHostProvider)
+	if hasRemote {
+		caps = append(caps, "posse.remote.v1")
+	}
 	out := map[string]any{
 		"runtimeId": s.epoch, "protocolVersion": 3, "minCompatibleMobileVersion": 2,
 		"runtimeProtocolVersion": 3, "minCompatibleRuntimeClientVersion": 2,
-		"appVersion": "posse", "capabilities": []string{}, "hostPlatform": platform,
+		"appVersion": "posse", "capabilities": caps, "hostPlatform": platform,
 		"hostArch":    arch,
 		"machineName": "Posse " + name, "graphStatus": "ready", "floatingWorkspaceEnabled": false,
 	}
@@ -446,9 +451,25 @@ func (s *Server) status() map[string]any {
 			out["posseCommit"] = meta.Commit
 		}
 		if meta.Capabilities != nil {
-			caps := make([]string, len(meta.Capabilities))
-			copy(caps, meta.Capabilities)
-			out["hostCapabilities"] = caps
+			hc := make([]string, len(meta.Capabilities))
+			copy(hc, meta.Capabilities)
+			out["hostCapabilities"] = hc
+		}
+	}
+	if hasRemote {
+		if existing, ok := out["hostCapabilities"].([]string); ok {
+			found := false
+			for _, v := range existing {
+				if v == "remote" {
+					found = true
+					break
+				}
+			}
+			if !found {
+				out["hostCapabilities"] = append(existing, "remote")
+			}
+		} else {
+			out["hostCapabilities"] = []string{"remote"}
 		}
 	}
 	return out
@@ -558,6 +579,16 @@ func (c *conn) dispatch(req request) error {
 		return c.dispatchHostMemory(req.ID, p)
 	case "posse.host.autostartSet":
 		return c.dispatchHostAutostartSet(req.ID, p)
+	case "posse.remote.list":
+		return c.dispatchRemoteList(req.ID, p)
+	case "posse.remote.pair":
+		return c.dispatchRemotePair(req.ID, p)
+	case "posse.remote.attach":
+		return c.dispatchRemoteAttach(req.ID, p)
+	case "posse.remote.authReply":
+		return c.dispatchRemoteAuthReply(req.ID, p)
+	case "posse.remote.cancel":
+		return c.dispatchRemoteCancel(req.ID, p)
 	case "runtime.ping":
 		// Posse 扩展：手机按往返时间显示延迟，连着几次不回就当连接死了重连。不做任何事，回得越快越准
 		return c.reply(req.ID, map[string]any{})

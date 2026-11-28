@@ -170,6 +170,7 @@ type app struct {
 	hostMenu          hostMenuState
 	hostDlg           hostDialogState // 窗口共用，只由 windowOwner 持有
 	connecting        bool
+	connectedHost     remote.Host      // 当前已连上 SSH 隧道时的真实主机快照（独立于弹窗编辑草稿）
 	platform          string           // 最近一次连上目标 daemon 时的操作系统（darwin/linux），断开后保留判断
 	remoteInfo        *rpc.RemoteInfo  // 最近一次通过 daemon.info 读取到的远端节点快照（仅内存，供非活动或断开态概览参考）
 	autostartGen      uint64           // 自启读写共享代次：发起写入立刻作废更早的只读查询回包

@@ -452,6 +452,7 @@ type Daemon struct {
 	media        mediaState
 	mobile       *mobile.Server
 	mobileReady  atomic.Bool
+	remotePairs  remotePairManager
 	tsMu         sync.Mutex
 	tsAllowed    bool
 	tsStopped    bool
@@ -732,6 +733,8 @@ func Run(ctx context.Context, cfg Config) error {
 	d.larkStop()
 	d.collabStop()
 	d.mobileReady.Store(false)
+	// 先停远程配对作业，让仍在连的手机流收到 restarting 帧并回收 SSH 进程组，再关闭手机传输层。
+	d.remotePairs.Close()
 	if d.mobile != nil {
 		d.mobile.Close()
 	}

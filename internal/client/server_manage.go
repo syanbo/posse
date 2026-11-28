@@ -14,6 +14,7 @@ type MobilePairResult struct {
 	Endpoint  string   `json:"endpoint"`
 	Endpoints []string `json:"endpoints,omitempty"`
 	Locals    []string `json:"locals,omitempty"`
+	PublicKey string   `json:"publicKey,omitempty"`
 }
 
 type MobileDevice struct {

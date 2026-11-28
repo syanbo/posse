@@ -14,6 +14,7 @@ import (
 	"posse/internal/client"
 	"posse/internal/errtext"
 	"posse/internal/mobile"
+	"posse/internal/remote"
 	"posse/internal/rpc"
 	"posse/internal/tslink"
 	"posse/locales"
@@ -147,6 +148,7 @@ func (a *app) refreshHostMobile(owner *app, d *hostDialogState, rotate bool, pol
 	// 在 UI 线程一次性快照全部输入，后台 goroutine 绝不触碰任何可变对话框字段（避免数据竞争）。
 	fetchPair := controlled && (!poll || !d.mobile.pairFetched)
 	addr := strings.TrimSpace(d.mobile.addr)
+	localHome := owner.home
 	now := time.Now()
 	needTS := !poll || !d.mobile.tsLoaded || now.Sub(d.mobile.tsAt) >= hostMobileTailscalePoll
 	needRelay := !poll || !d.mobile.relayLoaded || now.Sub(d.mobile.relayAt) >= hostMobileRelayPoll
@@ -261,9 +263,41 @@ func (a *app) refreshHostMobile(owner *app, d *hostDialogState, rotate bool, pol
 				if !poll && addr != "" && addr == strings.TrimSpace(ms.custom) {
 					ms.custom = ""
 				}
+				// 仅在视图与会话代次均验证有效后，以真实连接快照持久化公钥映射，避免弹窗编辑草稿或失效会话写脏缓存。
+				if pub := verifiedMobilePublicKey(pairInfo); pub != "" {
+					connHost := target.connectedHost
+					if connHost.ID != hostID {
+						if saved, ok := owner.findSavedHost(hostID); ok {
+							connHost = saved
+						}
+					}
+					if connHost.ID == hostID {
+						go func(home string, h remote.Host, key string) {
+							_ = remote.SaveMobileKey(home, h, key)
+						}(localHome, connHost, pub)
+					}
+				}
 			}
 		})
 	}()
+}
+
+func verifiedMobilePublicKey(info client.MobilePairResult) string {
+	codePub := remote.PublicKeyFromOfferCode(info.Code)
+	topPub := strings.TrimSpace(info.PublicKey)
+	if topPub != "" {
+		if !remote.ValidMobilePublicKey(topPub) {
+			return ""
+		}
+		if codePub != "" && codePub != topPub {
+			return ""
+		}
+		return topPub
+	}
+	if remote.ValidMobilePublicKey(codePub) {
+		return codePub
+	}
+	return ""
 }
 
 // removeHostMobileDevice 在打开确认框前冻结主机、实例、控制代次与绑定原身份的请求快照，
