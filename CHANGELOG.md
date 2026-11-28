@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.57
+
+- 新增 Agent 模型、思考深度与快速模式选择体验：标签栏 `+`、工作区右键、空工作区启动卡片、聊天、新建工作区与任务派发统一接入双栏启动浮层（悬停自动展开、支持搜索与自定义模型 ID、可选初始提示词），按 Agent 记住上次配置一键直启；支持 Claude `list_models` 具体版本探测、Codex `models_cache.json`/`config.toml`、Cursor 变体分组与精确反查，以及三家快速模式开关与 CLI `--fast`/`--no-fast`，同时开放远端 SSH `models.v1` 与手机端 `posse.models.v1` 协议。
+- 支持通过主 Mac 托管手机端一键接入 SSH 远程机（`posse.remote.v1` 与 `mobile.pair.quic.v1`）：提供远端独立配对票据、预签发 QUIC 路由与主 Mac 短作业托管认证交互，并自动同步公钥映射供手机原位刷新连接信息。
+- 优化自动更新就绪提示去重、全局导航栏与远端主机磁贴布局排序、Cursor 会话图片扫描及编辑器行号跳转体验。
+
+### English
+
+- Added unified Agent model, reasoning effort, and fast-mode selection across the tab bar `+`, workspace context menu, empty workspace launch tiles, Chat, New Workspace, and Task Dispatch: hover-to-expand dual-pane launcher with search, custom model IDs, optional initial prompt, and remembered one-click launch per agent; added Claude `list_models` versioned discovery, Codex `models_cache.json`/`config.toml` parsing, Cursor variant grouping and exact reverse lookup, fast-mode flags (`--fast`/`--no-fast`) across Claude/Codex/Cursor and CLI, plus remote SSH `models.v1` and mobile `posse.models.v1` support.
+- Added host-managed mobile pairing for SSH remote machines via the primary Mac (`posse.remote.v1` and `mobile.pair.quic.v1`): dedicated remote pairing tickets, pre-issued QUIC routes, interactive auth relay jobs, and synced host public-key mappings for in-place mobile refresh.
+- Improved update-ready notice deduplication, global navigation and remote host tile layout/sorting, Cursor session image scanning, and editor line-number navigation.
+
 ## 0.1.56
 
 - 修复常驻进程 `daemon.memory` 内存明细接口在终端未手动命名时返回原始终端 ID 的问题：改为复用 Agent 会话标题与终端标题解析逻辑，使手机端「主机详情」与远端主机内存视图可直接展示可读的会话名称。
