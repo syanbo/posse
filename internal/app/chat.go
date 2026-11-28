@@ -96,7 +96,8 @@ func (a *app) chatHeader(c *ui.Context) {
 		if w != nil {
 			last = lastChatAgent(w)
 		}
-		if iconButton(c, iconPlus, a.withKey(l.KeysNewChatLabel(), "newChat")).Disabled(last == "").Clicked() && last != "" {
+		writable := a.request().canWrite()
+		if iconButton(c, iconPlus, a.withKey(l.KeysNewChatLabel(), "newChat")).Disabled(!writable || last == "").Clicked() && writable && last != "" {
 			a.openChat(l, true)
 		}
 	})
@@ -118,7 +119,7 @@ func (a *app) openChatReady(l locales.Messages, fresh bool) {
 		a.selected = w.ID
 		if fresh {
 			if ag := lastChatAgent(w); ag != "" {
-				a.startTerminal(w.ID, ag)
+				a.startAgentWithPref(w.ID, ag)
 			}
 		}
 		return
@@ -128,7 +129,7 @@ func (a *app) openChatReady(l locales.Messages, fresh bool) {
 		return
 	}
 	r := a.request()
-	if !r.mayWrite() {
+	if !r.canWrite() {
 		return
 	}
 	params := rpc.ChatEnsureParams{ExpectedPath: a.chatPath(), Name: l.ChatTitle()}

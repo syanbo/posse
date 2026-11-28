@@ -3,9 +3,14 @@ package app
 import (
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
+
+// launchPanelSeq 全局单调递增的面板实例号，确保同一工作区多个分栏/入口展开同一 agent 绝不复用旧输入态。
+var launchPanelSeq atomic.Uint64
 
 // popMenu 是 Posse 自己画的菜单，代替系统菜单（NSMenu）：系统菜单的悬停高亮是系统强调色、底板是毛玻璃，都改不了。
 // 用法照 ui.Menu：build 里 Item(...).Shortcut().Disabled().Checked().Chosen()、Separator、Submenu。
@@ -25,6 +30,8 @@ type menuItem struct {
 	keys     string
 	icon     *ui.SVG
 	lead     func() // 自己画最左边（agent 图标），优先于 icon
+	tail     func() // 行尾附加信息（如已记住的模型/档位/快速摘要），画在快捷键或箭头前
+	panel    func(anchor ui.Element, inst uint64, closePanel, closeMenu func()) (locked, hovered bool)
 	sep      bool
 	disabled bool
 	spin     bool  // 行首图标换成转圈，行高不变
@@ -61,9 +68,14 @@ func (it *menuItem) Icon(icon *ui.SVG) *menuItem { it.icon = icon; return it }
 func (it *menuItem) Spin(on bool) *menuItem      { it.spin = on; return it }
 func (it *menuItem) Keep() *menuItem             { it.keep = true; return it }
 func (it *menuItem) Lead(draw func()) *menuItem  { it.lead = draw; return it }
-func (it *menuItem) Disabled(d bool) *menuItem   { it.disabled = d; return it }
-func (it *menuItem) Checked(on bool) *menuItem   { it.checked = &on; return it }
-func (it *menuItem) Danger() *menuItem           { it.danger = true; return it }
+func (it *menuItem) Tail(draw func()) *menuItem  { it.tail = draw; return it }
+func (it *menuItem) Panel(draw func(anchor ui.Element, inst uint64, closePanel, closeMenu func()) (locked, hovered bool)) *menuItem {
+	it.panel = draw
+	return it
+}
+func (it *menuItem) Disabled(d bool) *menuItem { it.disabled = d; return it }
+func (it *menuItem) Checked(on bool) *menuItem { it.checked = &on; return it }
+func (it *menuItem) Danger() *menuItem         { it.danger = true; return it }
 func (it *menuItem) Tooltip(tip string) *menuItem {
 	it.tip = tip
 	return it
@@ -117,15 +129,29 @@ func shortcutText(mods ui.Modifiers, key ui.Key) string {
 	return b.String()
 }
 
+const (
+	menuPanelOpenDelay   = 160 * time.Millisecond
+	menuPanelSwitchDelay = 220 * time.Millisecond
+)
+
 // menuState 是一个菜单开着时的状态，挂在打开它的元素上（ui.Local）。
 type menuState struct {
-	open    bool
-	focused bool    // 已经把焦点交给菜单：终端开着时方向键要给菜单
-	x, y    float32 // 右键菜单弹出的位置（窗口坐标）
-	hot     int     // 第一层高亮的项（编号），0 是没有
-	ptr     int     // 上一帧指针停着的第一层项，指针换了项才改 hot，免得盖掉方向键
-	sub     int     // 展开着子菜单的项
-	subHot  int     // 子菜单里高亮的项
+	open           bool
+	focused        bool      // 已经把焦点交给菜单：终端开着时方向键要给菜单
+	x, y           float32   // 右键菜单弹出的位置（窗口坐标）
+	hot            int       // 第一层高亮的项（编号），0 是没有
+	ptr            int       // 上一帧指针停着的第一层项，指针换了项才改 hot，免得盖掉方向键
+	sub            int       // 展开着子菜单的项
+	subHot         int       // 子菜单里高亮的项
+	panelSeq       int       // 展开着自定义右栏面板的项（如模型/档位浮层）
+	panelInst      uint64    // 每次切换或关闭右栏面板时全局递增，用于隔离重开或同工作区分栏间的临时输入态
+	panelLocked    bool      // 右栏面板内输入框聚焦或有内容时锁定当前项，不随左栏悬停切换
+	panelHovered   bool      // 指针停在右栏面板里，取消左栏待切换计时
+	panelEscaped   bool      // 这一帧由右栏消费了 Esc，外层菜单本帧不关闭
+	panelOpenedAt  time.Time // 右栏由悬停打开的时刻，防止刚悬停到「>」随即点击时误关
+	hoverSeq       int       // 悬停计时针对的左栏项（-1 表示无面板项待收起）
+	hoverSince     time.Time // 悬停开始时刻，配合 c.After 预约重绘
+	hoverDismissed int       // 由 Esc 或 ← 手动收起面板的项；指针未离开该项前不再自动悬停重开
 }
 
 func menuStateOf(e ui.Element) *menuState {
@@ -147,8 +173,14 @@ func menuAt(c *ui.Context, anchor ui.Element, st *menuState, build func(m *popMe
 	if !st.open {
 		return
 	}
-	ui.PopoverBase(c, anchor, &st.open, func(panel ui.Element) {
+	ui.Overlay(c, func() {
+		panel := ui.Box(c.Key("posse-menu-pop")).Role(ui.RolePopup).AttachTo(anchor, ui.AnchorBottomStart, ui.AnchorTopStart).Margin(4, 0, 0, 0).Cursor(ui.CursorDefault)
+		fresh := !st.focused
 		showMenu(c, panel, st, build)
+		if !fresh && panel.PressedOutside() || !st.panelEscaped && (panel.Shortcut(0, ui.KeyEscape) || panel.OverlayShortcut(0, ui.KeyEscape)) {
+			st.open = false
+			st.setPanel(0)
+		}
 	})
 }
 
@@ -158,11 +190,12 @@ func menuAtRight(c *ui.Context, anchor ui.Element, st *menuState, build func(m *
 		return
 	}
 	ui.Overlay(c, func() {
-		panel := ui.Box(c.Key("posse-menu-right")).Role(ui.RolePopup).AttachTo(anchor, ui.AnchorTopLeft, ui.AnchorTopRight).Margin(0, 0, 0, 4)
+		panel := ui.Box(c.Key("posse-menu-right")).Role(ui.RolePopup).AttachTo(anchor, ui.AnchorTopLeft, ui.AnchorTopRight).Margin(0, 0, 0, 4).Cursor(ui.CursorDefault)
 		fresh := !st.focused
 		showMenu(c, panel, st, build)
-		if !fresh && panel.PressedOutside() || panel.Shortcut(0, ui.KeyEscape) || panel.OverlayShortcut(0, ui.KeyEscape) {
+		if !fresh && panel.PressedOutside() || !st.panelEscaped && (panel.Shortcut(0, ui.KeyEscape) || panel.OverlayShortcut(0, ui.KeyEscape)) {
 			st.open = false
+			st.setPanel(0)
 		}
 	})
 }
@@ -185,23 +218,44 @@ func contextMenuAt(c *ui.Context, st *menuState, build func(m *popMenu)) {
 	ui.Overlay(c, func() {
 		// 零大小的锚点放在指针处，菜单贴着它；放不下时 AttachTo 会翻到另一边
 		anchor := ui.Box(c.Key("posse-menu-at")).Absolute().Left(st.x).Top(st.y).Size(0, 0)
-		panel := ui.Box(c.Key("posse-menu")).Role(ui.RolePopup).AttachTo(anchor, ui.AnchorTopLeft, ui.AnchorTopLeft)
+		panel := ui.Box(c.Key("posse-menu")).Role(ui.RolePopup).AttachTo(anchor, ui.AnchorTopLeft, ui.AnchorTopLeft).Cursor(ui.CursorDefault)
 		// 弹出菜单的那一下右键也算"在菜单外面按下"，弹出的这一帧不能据此关掉它
 		fresh := !st.focused
 		showMenu(c, panel, st, build)
-		if !fresh && panel.PressedOutside() || panel.Shortcut(0, ui.KeyEscape) || panel.OverlayShortcut(0, ui.KeyEscape) {
+		if !fresh && panel.PressedOutside() || !st.panelEscaped && (panel.Shortcut(0, ui.KeyEscape) || panel.OverlayShortcut(0, ui.KeyEscape)) {
 			st.open = false
+			st.setPanel(0)
 		}
 	})
 }
 
-func (st *menuState) reset() { st.focused, st.hot, st.ptr, st.sub, st.subHot = false, 0, 0, 0, 0 }
+func (st *menuState) setPanel(seq int) {
+	if st.panelSeq != seq {
+		st.panelSeq = seq
+		st.panelInst = launchPanelSeq.Add(1)
+	}
+}
+
+func (st *menuState) reset() {
+	st.focused, st.hot, st.ptr, st.sub, st.subHot = false, 0, 0, 0, 0
+	st.setPanel(0)
+	st.panelLocked, st.panelHovered, st.panelEscaped = false, false, false
+	st.panelOpenedAt = time.Time{}
+	st.hoverSeq, st.hoverSince, st.hoverDismissed = 0, time.Time{}, 0
+}
 
 // showMenu 收集菜单项、画在 panel 里、处理键盘，点了哪一项就在这一帧执行它。
 func showMenu(c *ui.Context, panel ui.Element, st *menuState, build func(m *popMenu)) {
+	st.panelEscaped = false
 	seq := 0
 	m := newPopMenu(&seq, -1)
 	build(m)
+	if st.panelSeq != 0 {
+		if it := findItem(m.items, st.panelSeq); it == nil || it.panel == nil || it.disabled {
+			st.setPanel(0)
+			st.panelLocked, st.panelHovered = false, false
+		}
+	}
 	floating(c, panel).Padding(4).MinWidth(200).MaxWidth(360).Role(ui.RoleMenu).Focusable()
 	if !st.focused {
 		panel.Focus()
@@ -210,7 +264,7 @@ func showMenu(c *ui.Context, panel ui.Element, st *menuState, build func(m *popM
 	picked := menuKeys(panel, st, m)
 	hover := 0
 	panel.Children(func() {
-		if p := drawMenuItems(c, m, st, 0, &hover); p != 0 {
+		if p := drawMenuItems(c, panel, m, st, 0, &hover); p != 0 {
 			picked = p
 		}
 	})
@@ -220,12 +274,19 @@ func showMenu(c *ui.Context, panel ui.Element, st *menuState, build func(m *popM
 			st.hot = hover
 		}
 	}
+	if hover == 0 && !st.panelHovered {
+		st.hoverSeq, st.hoverSince = 0, time.Time{}
+	}
+	if st.hoverDismissed != 0 && hover != st.hoverDismissed {
+		st.hoverDismissed = 0
+	}
 	if picked != 0 {
 		seq = 0
 		acted := newPopMenu(&seq, picked)
 		build(acted)
 		if !menuKeepsOpen(acted, picked) {
 			st.open = false
+			st.setPanel(0)
 		}
 	}
 }
@@ -243,8 +304,21 @@ func menuKeepsOpen(m *popMenu, seq int) bool {
 	return false
 }
 
-// menuKeys 处理方向键和回车：↑↓ 在第一层或展开的子菜单里移动，→ 展开子菜单、← 收起，回车选中。返回选中的项。
+// menuKeys 处理方向键和回车：↑↓ 在第一层或展开的子菜单里移动，→ 展开子菜单或自定义面板、← 收起，回车选中。返回选中的项。
 func menuKeys(panel ui.Element, st *menuState, m *popMenu) int {
+	// 左栏持有焦点且右栏展开时，优先消费 Esc 仅收起右栏，避免穿透关掉整张外层菜单
+	if st.panelSeq != 0 && panel.Shortcut(0, ui.KeyEscape) {
+		prev := st.panelSeq
+		st.setPanel(0)
+		st.panelLocked, st.panelHovered, st.panelEscaped = false, false, true
+		st.hoverSeq, st.hoverSince, st.hoverDismissed = 0, time.Time{}, prev
+		panel.Focus()
+		return 0
+	}
+	// 右栏自定义面板聚焦输入框或锁定时，不抢占任何菜单级快捷键（空格、方向键、回车留给输入框）
+	if st.panelSeq != 0 && (st.panelLocked || !panel.Focused()) {
+		return 0
+	}
 	items, hot := m.items, &st.hot
 	if st.sub != 0 {
 		if it := findItem(m.items, st.sub); it != nil && it.sub != nil {
@@ -283,14 +357,29 @@ func menuKeys(panel ui.Element, st *menuState, m *popMenu) int {
 	case panel.Shortcut(0, ui.KeyUp):
 		move(-1)
 	case panel.Shortcut(0, ui.KeyLeft):
-		st.sub, st.subHot = 0, 0
-	case panel.Shortcut(0, ui.KeyRight), panel.Shortcut(0, ui.KeyEnter), panel.Shortcut(0, ui.KeySpace):
+		if st.panelSeq != 0 {
+			prev := st.panelSeq
+			st.setPanel(0)
+			st.panelLocked, st.hoverSeq, st.hoverDismissed = false, 0, prev
+		} else {
+			st.sub, st.subHot = 0, 0
+		}
+	case panel.Shortcut(0, ui.KeyRight):
 		it := findItem(items, *hot)
 		switch {
 		case it == nil || it.disabled:
 		case it.sub != nil:
 			st.sub, st.subHot = it.seq, 0
-		case panel.Shortcut(0, ui.KeyRight):
+		case it.panel != nil:
+			st.setPanel(it.seq)
+			st.hoverSeq, st.hoverDismissed = 0, 0
+		}
+	case panel.Shortcut(0, ui.KeyEnter), panel.Shortcut(0, ui.KeySpace):
+		it := findItem(items, *hot)
+		switch {
+		case it == nil || it.disabled:
+		case it.sub != nil:
+			st.sub, st.subHot = it.seq, 0
 		default:
 			return it.seq
 		}
@@ -308,7 +397,7 @@ func findItem(items []*menuItem, seq int) *menuItem {
 }
 
 // drawMenuItems 画一层菜单项，返回这一帧点了的项。level 0 是第一层，1 是子菜单。
-func drawMenuItems(c *ui.Context, m *popMenu, st *menuState, level int, pointed *int) int {
+func drawMenuItems(c *ui.Context, leftPanel ui.Element, m *popMenu, st *menuState, level int, pointed *int) int {
 	t := c.Theme()
 	p := colors(t)
 	// 勾选标记与图标共用行首槽；只有同一项兼有两者时才另外留出勾选列。
@@ -334,7 +423,7 @@ func drawMenuItems(c *ui.Context, m *popMenu, st *menuState, level int, pointed 
 			continue
 		}
 		prevSep = false
-		row := ui.Row(c.Key(it.seq)).Height(sz(28)).Margin(2, 0, 0, 0).Padding(0, 12, 0, 8).Gap(8).Radius(rRow).AlignItems(ui.Center).
+		row := ui.Row(c.Key(it.seq)).Height(sz(28)).Margin(2, 0, 0, 0).Padding(0, 8, 0, 8).Gap(8).Radius(rRow).AlignItems(ui.Center).
 			Role(ui.RoleMenuItem).Label(it.label)
 		if it.tip != "" {
 			row.Tooltip(it.tip)
@@ -346,16 +435,51 @@ func drawMenuItems(c *ui.Context, m *popMenu, st *menuState, level int, pointed 
 				*pointed = it.seq
 				if it.sub != nil {
 					st.sub = it.seq
+					st.setPanel(0)
 				} else if st.sub != 0 {
 					st.sub, st.subHot = 0, 0
+				}
+				if it.panel != nil {
+					if st.panelSeq == it.seq {
+						st.hoverSeq = 0
+					} else if !st.panelLocked && !st.panelHovered && st.hoverDismissed != it.seq {
+						delay := menuPanelOpenDelay
+						if st.panelSeq != 0 {
+							delay = menuPanelSwitchDelay
+						}
+						if st.hoverSeq != it.seq {
+							st.hoverSeq, st.hoverSince = it.seq, time.Now()
+							c.After(delay)
+						} else if rem := delay - time.Since(st.hoverSince); rem > 0 {
+							c.After(rem)
+						} else {
+							st.setPanel(it.seq)
+							st.hoverSeq = 0
+						}
+					}
+				} else if st.panelSeq != 0 && !st.panelLocked && !st.panelHovered {
+					if st.hoverSeq != -1 {
+						st.hoverSeq, st.hoverSince = -1, time.Now()
+						c.After(menuPanelSwitchDelay)
+					} else if rem := menuPanelSwitchDelay - time.Since(st.hoverSince); rem > 0 {
+						c.After(rem)
+					} else {
+						st.setPanel(0)
+						st.hoverSeq = 0
+					}
 				}
 			} else {
 				st.subHot = it.seq
 			}
 		}
 		bg := ui.Transparent
-		if !it.disabled && (it.seq == hot || it.sub != nil && st.sub == it.seq) {
-			bg = p.wash
+		if !it.disabled {
+			switch {
+			case it.panel != nil && st.panelSeq == it.seq:
+				bg = p.fill
+			case it.seq == hot || it.sub != nil && st.sub == it.seq:
+				bg = p.wash
+			}
 		}
 		row.Background(row.AnimateColor("bg", bg, hover))
 		fg, muted, iconFg := t.Text, p.faint, t.TextMuted
@@ -365,6 +489,7 @@ func drawMenuItems(c *ui.Context, m *popMenu, st *menuState, level int, pointed 
 		case it.danger:
 			fg, iconFg = t.Danger, t.Danger
 		}
+		chevronClicked := false
 		row.Children(func() {
 			drawCheck := func() {
 				if it.checked != nil && *it.checked {
@@ -393,25 +518,69 @@ func drawMenuItems(c *ui.Context, m *popMenu, st *menuState, level int, pointed 
 				})
 			}
 			ui.Text(c, it.label).FontSize(fsBody).TextColor(fg).Grow(1).Shrink(1).SingleLine()
+			if it.tail != nil {
+				it.tail()
+			}
 			if it.keys != "" {
 				ui.Text(c, it.keys).FontSize(fsSmall).TextColor(muted).Shrink(0)
 			}
 			if it.sub != nil {
 				ui.Icon(c, iconChevron).FontSize(fsSmall).TextColor(muted).Shrink(0)
+			} else if it.panel != nil {
+				ch := ui.Box(c.Key("chev")).Size(miniBox(), miniBox()).Radius(rSmall).Center().Shrink(0)
+				if !it.disabled {
+					if ch.Hovered() {
+						ch.Background(p.fill)
+						if !st.panelLocked && st.panelSeq != it.seq && st.hoverDismissed != it.seq {
+							st.setPanel(it.seq)
+							st.hoverSeq, st.panelOpenedAt = 0, time.Now()
+						}
+					}
+					if ch.Clicked() {
+						chevronClicked = true
+						if st.panelSeq == it.seq && time.Since(st.panelOpenedAt) >= 400*time.Millisecond {
+							st.setPanel(0)
+							st.panelLocked, st.hoverSeq, st.hoverDismissed = false, 0, it.seq
+						} else {
+							st.setPanel(it.seq)
+							st.panelLocked, st.hoverSeq, st.hoverDismissed, st.panelOpenedAt = false, 0, 0, time.Time{}
+						}
+					}
+				}
+				ch.Children(func() {
+					ui.Icon(c, iconChevron).FontSize(fsSmall).TextColor(muted)
+				})
 			}
 		})
 		if it.sub != nil && st.sub == it.seq {
 			ui.Overlay(c, func() {
-				panel := ui.Column(c.Key("posse-submenu")).Role(ui.RoleMenu).AttachTo(row, ui.AnchorTopRight, ui.AnchorTopLeft).Margin(-4, 0, 0, 2)
+				panel := ui.Column(c.Key("posse-submenu")).Role(ui.RoleMenu).AttachTo(row, ui.AnchorTopRight, ui.AnchorTopLeft).Margin(-4, 0, 0, 2).Cursor(ui.CursorDefault)
 				floating(c, panel).Padding(4).MinWidth(180).MaxWidth(360)
 				panel.Children(func() {
-					if p := drawMenuItems(c, it.sub, st, 1, pointed); p != 0 {
+					if p := drawMenuItems(c, leftPanel, it.sub, st, 1, pointed); p != 0 {
 						picked = p
 					}
 				})
 			})
 		}
-		if !it.disabled && it.sub == nil && row.Clicked() {
+		if it.panel != nil && st.panelSeq == it.seq && !it.disabled {
+			seq := it.seq
+			locked, hovered := it.panel(row, st.panelInst, func() {
+				st.setPanel(0)
+				st.panelLocked, st.panelHovered, st.panelEscaped = false, false, true
+				st.hoverSeq, st.hoverSince, st.hoverDismissed = 0, time.Time{}, seq
+				leftPanel.Focus()
+			}, func() {
+				st.open = false
+				st.setPanel(0)
+			})
+			st.panelLocked = locked
+			st.panelHovered = hovered
+			if hovered {
+				st.hoverSeq = 0
+			}
+		}
+		if !it.disabled && it.sub == nil && !chevronClicked && row.Clicked() {
 			picked = it.seq
 		}
 	}

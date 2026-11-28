@@ -1299,7 +1299,7 @@ func (a *app) larkModelEffortFields(
 		mLabels = append(mLabels, lbl)
 		mModes = append(mModes, 2)
 		mIDs = append(mIDs, opt.ID)
-		if *modelMode == 2 && *modelText == opt.ID {
+		if *modelMode == 2 && agent.OptionMatchesID(opt, *modelText) {
 			selectedIdx = idx
 			matchedOpt = &list.Models[i]
 		}
@@ -1412,7 +1412,7 @@ func (a *app) larkModelEffortFields(
 			}
 		}
 		for i := range list.Models {
-			if strings.EqualFold(list.Models[i].ID, lookup) {
+			if agent.OptionMatchesID(list.Models[i], lookup) {
 				effMatchedOpt = &list.Models[i]
 				break
 			}

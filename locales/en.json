@@ -11144,5 +11144,77 @@
   "larkChatEffectHint": "Changes to workspace, agent, role, or approval mode take effect on the next message in a fresh session.",
   "@larkChatEffectHint": {
     "description": "Note explaining when group persona changes take effect."
+  },
+  "launchSearchModels": "Search {agent} models or enter ID…",
+  "@launchSearchModels": {
+    "description": "Search input placeholder in the agent model launcher panel."
+  },
+  "launchUseCustomModel": "Use custom model \"{model}\"",
+  "@launchUseCustomModel": {
+    "description": "Option shown in the model picker when the typed query does not match any listed model."
+  },
+  "launchFast": "Fast",
+  "@launchFast": {
+    "description": "Toggle chip label for fast mode in the agent launcher panel."
+  },
+  "launchFastOff": "Standard",
+  "@launchFastOff": {
+    "description": "Compact summary label shown when fast mode is explicitly turned off on an agent that enables fast mode by default."
+  },
+  "launchPromptPlaceholder": "Add a prompt (optional)…",
+  "@launchPromptPlaceholder": {
+    "description": "Optional initial prompt placeholder in the agent launcher panel."
+  },
+  "launchStartTerminal": "Start Terminal",
+  "@launchStartTerminal": {
+    "description": "Primary launch button in the agent model launcher panel."
+  },
+  "launchConfigureAgent": "Configure {agent} model and effort",
+  "@launchConfigureAgent": {
+    "description": "Tooltip and accessible label for the configure button on an agent launch tile."
+  },
+  "launchLoadModelsError": "Couldn’t load models",
+  "@launchLoadModelsError": {
+    "description": "Inline message shown when fetching the model list fails."
+  },
+  "launchModelOption": "Model",
+  "@launchModelOption": {
+    "description": "Field label for the model and effort picker row in dialogs."
+  },
+  "launchEffortLabel": "Effort",
+  "@launchEffortLabel": {
+    "description": "Label before the reasoning effort chips."
+  },
+  "launchEffortNone": "None",
+  "@launchEffortNone": {
+    "description": "Effort chip label for none."
+  },
+  "launchEffortMinimal": "Min",
+  "@launchEffortMinimal": {
+    "description": "Effort chip label for minimal."
+  },
+  "launchEffortLow": "Low",
+  "@launchEffortLow": {
+    "description": "Effort chip label for low."
+  },
+  "launchEffortMedium": "Med",
+  "@launchEffortMedium": {
+    "description": "Effort chip label for medium."
+  },
+  "launchEffortHigh": "High",
+  "@launchEffortHigh": {
+    "description": "Effort chip label for high."
+  },
+  "launchEffortXHigh": "XHigh",
+  "@launchEffortXHigh": {
+    "description": "Effort chip label for extra high."
+  },
+  "launchEffortMax": "Max",
+  "@launchEffortMax": {
+    "description": "Effort chip label for max."
+  },
+  "launchEffortUltra": "Ultra",
+  "@launchEffortUltra": {
+    "description": "Effort chip label for ultra."
   }
 }

@@ -230,7 +230,7 @@ func (a *app) shortcuts(c *ui.Context, w *workspace, cur *terminalInfo) {
 	if w != nil && a.pressed(c, "newTerminal") {
 		a.startTerminal(w.ID, "")
 	}
-	if a.pressed(c, "newChat") {
+	if a.request().canWrite() && a.pressed(c, "newChat") {
 		a.openChat(L(c), true)
 	}
 	// 双击 ⇧（设置里打开）：mygo 数着单独连按两下修饰键的次数，这一帧比上次多了就是又按了一次。
@@ -327,7 +327,7 @@ func (a *app) shortcuts(c *ui.Context, w *workspace, cur *terminalInfo) {
 	if w != nil && a.pressed(c, "jumpForward") {
 		a.jumpForward(w)
 	}
-	if a.pressed(c, "newWorkspace") {
+	if a.request().canWrite() && a.pressed(c, "newWorkspace") {
 		a.openNewWorkspace()
 	}
 	if a.pressed(c, "toggleSidebar") {
@@ -1155,14 +1155,7 @@ func (a *app) workspaceMenu(c *ui.Context, m *popMenu, w workspace) {
 		s := a.host.snapshot()
 		writable = !s.Connected || s.Controlled
 	}
-	for _, ag := range a.agentChoices() {
-		if m.Item(lm.TermStart(agentTitle(ag))).Lead(func() { agentIcon(c, ag, iconSize) }).Disabled(!writable).Chosen() {
-			a.startTerminal(w.ID, ag)
-		}
-	}
-	if m.Item(lm.SidebarOpenTerminal()).Lead(func() { agentIcon(c, "", iconSize) }).Disabled(!writable).Chosen() {
-		a.startTerminal(w.ID, "")
-	}
+	a.addAgentMenuItems(c, m, w, -1, true, writable, true)
 	if !a.remoteHost() {
 		m.Separator()
 		if m.Item(lm.CommonOpenInFinder()).Icon(iconFolder).Chosen() {
@@ -1758,26 +1751,13 @@ func (a *app) mainColumn(c *ui.Context, w *workspace, cur *terminalInfo) {
 	})
 }
 
-// newTerminalButton 是第 i 格标签后面的"+"，选 agent 或普通终端，新终端放进这一格。
+// newTerminalButton 是第 i 格标签后面的"+"，选 agent（可展开右侧选模型、档位、快速模式与提示词）或普通终端，新终端放进这一格。
 func (a *app) newTerminalButton(c *ui.Context, w *workspace, i int) {
+	if !a.request().canWrite() {
+		return
+	}
 	menuButton(c, iconButton(c.Key("new"), iconPlus, L(c).TabNewTerminal()), func(m *popMenu) {
-		for _, ag := range slices.Concat(a.agentChoices(), []string{""}) {
-			name := agentTitle(ag)
-			if ag == "" {
-				name = L(c).TermName()
-			}
-			it := m.Item(name).Lead(func() { agentIcon(c, ag, iconSize) })
-			if ag == "" {
-				it.Keys(a.keyText("newTerminal"))
-			}
-			if it.Chosen() {
-				// 新标签放进焦点格：先把焦点换到这一格
-				if i != a.pane {
-					a.focusColumn(w, i, false)
-				}
-				a.startTerminal(w.ID, ag)
-			}
-		}
+		a.addAgentMenuItems(c, m, *w, i, true, true, false)
 	})
 }
 
@@ -2171,29 +2151,84 @@ func launchColumns(n int, width, minW float32) int {
 	return (n + rows - 1) / rows
 }
 
-// launchTile 是空工作区里启动 agent 的一格：agent 的色块图标和名字。
-func (a *app) launchTile(c *ui.Context, w *workspace, agent, note string) {
+// launchTile 是空工作区里启动 agent 的一格：整卡点击按记忆/默认启动；
+// 外层相对定位容器并列承载卡片本体与右上角配置按钮（不嵌套点击冒泡），右键卡片也弹出同一模型/档位浮层。
+func (a *app) launchTile(c *ui.Context, w *workspace, ag, note string) {
 	t := c.Theme()
-	name := agentTitle(agent)
-	if agent == "" {
-		name = L(c).TermName()
+	lm := L(c)
+	writable := a.request().canWrite()
+	name := agentTitle(ag)
+	if ag == "" {
+		name = lm.TermName()
 	}
-	b := ui.Column(c.Key("launch-"+agent)).Padding(16, 8, 16, 8).Gap(8).Radius(rCard).AlignItems(ui.Center).Label(L(c).TermStart(name)).Role(ui.RoleButton)
-	bg := colors(t).wash
-	if b.Hovered() {
-		bg = t.SurfaceHover
-	}
-	b.Background(b.AnimateColor("bg", bg, hover))
-	pressable(b)
-	b.Children(func() {
-		agentTile(c, agent, tileLarge()).Tooltip("")
-		ui.Column(c).Gap(2).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, name).FontSize(fsBody).FontWeight(fwMedium)
-			ui.Text(c, note).FontSize(fsSmall).TextColor(t.TextMuted)
+	canCfg := writable && agentCanConfigureModel(ag) && a.modelsSupported()
+	pref := a.agentPref(ag)
+	wrap := ui.Box(c.Key("launch-wrap-" + ag))
+	cfgOpen := ui.Local(wrap, "launch-cfg-open", func() bool { return false })
+	cfgInst := ui.Local(wrap, "launch-cfg-inst", func() uint64 { return 0 })
+	wasOpen := *cfgOpen
+	wrap.Children(func() {
+		b := ui.Column(c.Key("launch-"+ag)).Padding(16, 8, 16, 8).Gap(8).Radius(rCard).AlignItems(ui.Center).Label(lm.TermStart(name)).Role(ui.RoleButton).Disabled(!writable)
+		bg := colors(t).wash
+		if writable && (b.Hovered() || *cfgOpen) {
+			bg = t.SurfaceHover
+		}
+		b.Background(b.AnimateColor("bg", bg, hover))
+		if writable {
+			pressable(b)
+		}
+		b.Children(func() {
+			agentTile(c, ag, tileLarge()).Tooltip("")
+			ui.Column(c).Gap(2).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, name).FontSize(fsBody).FontWeight(fwMedium)
+				if canCfg && !pref.isEmpty() {
+					a.drawLaunchSummary(c, ag, pref)
+				} else {
+					ui.Text(c, note).FontSize(fsSmall).TextColor(t.TextMuted)
+				}
+			})
 		})
+		if writable && b.Clicked() {
+			a.startAgentWithPref(w.ID, ag)
+		}
+		if canCfg {
+			if _, _, ok := b.ContextMenuAsked(); ok {
+				if !*cfgOpen {
+					*cfgInst = launchPanelSeq.Add(1)
+				}
+				*cfgOpen = true
+			}
+			if wrap.Hovered() || *cfgOpen {
+				cfgBtn := iconButtonSized(c.Key("launch-cfg-"+ag), iconSliders, lm.LaunchConfigureAgent(name), compactBox(), smallIcon()).Absolute().Top(6).Right(6)
+				if *cfgOpen {
+					cfgBtn.Background(colors(t).tint)
+				}
+				if pressable(cfgBtn).Clicked() {
+					*cfgOpen = !*cfgOpen
+					if *cfgOpen {
+						*cfgInst = launchPanelSeq.Add(1)
+					}
+				}
+			}
+		}
 	})
-	if b.Clicked() {
-		a.startTerminal(w.ID, agent)
+	if canCfg && *cfgOpen {
+		cur := a.agentPref(ag)
+		a.agentLaunchOverlay(c, wrap, agentLaunchPanelOpts{
+			key:            fmt.Sprintf("tile-%s-%s-%d", w.ID, ag, *cfgInst),
+			agent:          ag,
+			pref:           &cur,
+			showPrompt:     true,
+			closeOnOutside: true,
+			fresh:          !wasOpen,
+			onChange:       func(next agentLaunchPref) { a.saveAgentPref(ag, next) },
+			onLaunch: func(next agentLaunchPref, prompt string) {
+				a.saveAgentPref(ag, next)
+				a.startTerminalWith(w.ID, ag, a.resolvedPrefModel(ag, next), prompt)
+				*cfgOpen = false
+			},
+			onEscape: func() { *cfgOpen = false },
+		})
 	}
 }
 
@@ -2827,13 +2862,36 @@ func (a *app) newWorkspaceDialog(c *ui.Context) {
 			labels[0] = m.NewWorkspaceOnly()
 			segmented(c, &a.newAgent, m.NewWorkspaceStartWith(), labels...)
 			if a.newAgent != 0 {
+				selAg := choices[a.newAgent]
+				if agentCanConfigureModel(selAg) && a.modelsSupported() {
+					if a.newLaunch == nil {
+						a.newLaunch = map[string]agentLaunchPref{}
+					}
+					pref := a.newLaunch[selAg]
+					var pickerEscaped bool
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, m.LaunchModelOption()).FontSize(fsBody).TextColor(t.TextMuted).Shrink(0)
+						ui.Spacer(c)
+						pickerEscaped = a.dialogModelChip(c, "newws-model-"+selAg, selAg, &pref, &a.newLaunchOpen)
+					})
+					a.newLaunch[selAg] = pref
+					if pickerEscaped {
+						// 右栏模型浮层消费 Esc 后不关闭外层新建工作区 Modal
+						a.creating = true
+					}
+				} else {
+					a.newLaunchOpen = false
+				}
 				if fieldInput(c.Key("prompt"), &a.newPrompt, m.NewWorkspacePromptPlaceholder()).Submitted() {
 					submitted = true
 				}
+			} else {
+				a.newLaunchOpen = false
 			}
 			ui.Row(c).Gap(8).Justify(ui.End).Padding(8, 0, 0, 0).Children(func() {
 				if pressable(textButton(c, m.CommonCancel())).Clicked() {
 					a.creating = false
+					a.newLaunchOpen = false
 				}
 				if pressable(accentButton(c, m.NewWorkspaceCreate())).Clicked() {
 					submitted = true
@@ -2841,7 +2899,26 @@ func (a *app) newWorkspaceDialog(c *ui.Context) {
 			})
 			if submitted && strings.TrimSpace(a.newName) != "" {
 				a.creating = false
-				params := map[string]any{"project": a.newProject, "name": strings.TrimSpace(a.newName), "agent": choices[a.newAgent], "prompt": a.newPrompt}
+				a.newLaunchOpen = false
+				if !a.newRequest.canWrite() {
+					return
+				}
+				selAg := choices[a.newAgent]
+				params := map[string]any{"project": a.newProject, "name": strings.TrimSpace(a.newName), "agent": selAg, "prompt": a.newPrompt}
+				if agentCanConfigureModel(selAg) && a.modelsSupported() {
+					pref := a.newLaunch[selAg]
+					a.saveAgentPref(selAg, pref)
+					lm := a.resolvedPrefModel(selAg, pref)
+					if lm.Name != "" {
+						params["model"] = lm.Name
+					}
+					if lm.Effort != "" {
+						params["effort"] = lm.Effort
+					}
+					if lm.Fast != nil {
+						params["fast"] = *lm.Fast
+					}
+				}
 				if len(picked) > 0 {
 					params["repos"] = picked
 				}

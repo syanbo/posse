@@ -444,24 +444,40 @@ type app struct {
 	overBranchButton bool
 
 	// 派发任务对话框
-	dispatching bool
-	dWorkspace  string // 工作区显示名
-	dTitle      string
-	dSpec       string
-	dAgents     map[string]bool // 勾选了的 agent
-	dMode       int             // 0 当前目录，1 各自新建 worktree
-	dBranch     string
+	dispatching  bool
+	dWorkspace   string // 工作区显示名
+	dTitle       string
+	dSpec        string
+	dAgents      map[string]bool            // 勾选了的 agent
+	dLaunch      map[string]agentLaunchPref // 派发弹窗按 agent 暂存的本次模型/档位/快速覆写（不回写全局记忆）
+	dLaunchAgent string                     // 派发弹窗当前打开配置浮层的 agent
+	dMode        int                        // 0 当前目录，1 各自新建 worktree
+	dBranch      string
 
 	// 新建工作区对话框
-	creating   bool
-	newRequest appRequest
-	newProject string
-	newName    string
-	newAgent   int // newAgentChoices 的序号，0 是不启动 agent
-	newPrompt  string
+	creating      bool
+	newRequest    appRequest
+	newProject    string
+	newName       string
+	newAgent      int // newAgentChoices 的序号，0 是不启动 agent
+	newPrompt     string
+	newLaunch     map[string]agentLaunchPref // 新建工作区弹窗局部配置草稿，取消不落盘
+	newLaunchOpen bool
 	// 多仓库目录的项目上勾的仓库（在项目目录里的相对路径）：勾了就给它们各建 worktree，不勾是同一目录上的工作区
 	newRepos    map[string]bool
 	newReposFor string // newRepos 是哪个项目的，换了项目重来
+
+	// 当前主机视图的 agent 模型目录缓存（按主机实例隔离，切主机不串台）
+	modelCatalogs     map[string]agent.ModelList
+	modelLoading      map[string]bool
+	modelReqGen       map[string]uint64
+	modelsUnsupported bool
+	modelsHostGen     uint64
+	modelsSeenInfo    *rpc.RemoteInfo
+	modelsStaleInfo   *rpc.RemoteInfo
+	remoteInfoGen     uint64
+	// 共享的右侧启动配置面板临时编辑态（搜索词、提示词、打开的 agent）
+	launchPanel launchPanelState
 
 	confirming   bool
 	confirmTitle string
@@ -1413,6 +1429,7 @@ func (a *app) saveStateFile() {
 	s.Keys = cloneKeyBindings(s.Keys)
 	s.DiscRead = maps.Clone(s.DiscRead)
 	s.Panes = clonePanes(s.Panes)
+	s.AgentLaunch = cloneAgentLaunch(s.AgentLaunch)
 	// 编号在这里取：协程开始的先后不等于发起的先后
 	seq := uiSaveSeq.Add(1)
 	go saveUIStateSeq(a.home, s, seq)
@@ -1444,11 +1461,31 @@ func (a *app) call(method string, params any, out any, timeout time.Duration) er
 	return a.request().call(method, params, out, timeout)
 }
 
-func (a *app) startTerminal(workspaceID, agent string) {
+func (a *app) startTerminal(workspaceID, agentName string) {
+	a.startTerminalWith(workspaceID, agentName, agent.Model{}, "")
+}
+
+func (a *app) startTerminalWith(workspaceID, agentName string, model agent.Model, prompt string) {
 	r := a.request()
+	if !r.canWrite() {
+		return
+	}
+	params := map[string]any{"workspace": workspaceID, "agent": agentName}
+	if strings.TrimSpace(model.Name) != "" {
+		params["model"] = strings.TrimSpace(model.Name)
+	}
+	if strings.TrimSpace(model.Effort) != "" {
+		params["effort"] = strings.TrimSpace(model.Effort)
+	}
+	if model.Fast != nil {
+		params["fast"] = *model.Fast
+	}
+	if strings.TrimSpace(prompt) != "" {
+		params["prompt"] = strings.TrimSpace(prompt)
+	}
 	go func() {
 		var t terminalInfo
-		err := r.call("terminal.create", map[string]any{"workspace": workspaceID, "agent": agent}, &t, 10*time.Second)
+		err := r.call("terminal.create", params, &t, 10*time.Second)
 		// 先刷新让新终端进列表再选中：列表里还没有它时 currentTerminal 会把选中换回第一个
 		r.refresh()
 		if err == nil {
@@ -1752,9 +1789,14 @@ func (r appRequest) addProject(m locales.Messages) {
 }
 
 func (a *app) openNewWorkspace() {
+	if !a.request().canWrite() {
+		return
+	}
 	a.newRequest = a.request()
 	a.creating = true
 	a.newName, a.newPrompt, a.newAgent = "", "", 1
+	a.newLaunch = cloneAgentLaunch(a.state.AgentLaunch)
+	a.newLaunchOpen = false
 	a.newRepos, a.newReposFor = map[string]bool{}, ""
 	if w := a.workspace(a.selected); w != nil {
 		a.newProject = w.Project

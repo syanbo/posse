@@ -32694,3 +32694,261 @@ func LarkChatEffectHint() string { return In(i18n.Locale()).LarkChatEffectHint()
 func (msgs Messages) LarkChatEffectHint() string {
 	return Catalog.Format(msgs.locale, "larkChatEffectHint", nil)
 }
+
+// LaunchSearchModels says "Search {agent} models or enter ID…"
+// in the language the app shows.
+//
+// Search input placeholder in the agent model launcher panel.
+func LaunchSearchModels(agent string) string { return In(i18n.Locale()).LaunchSearchModels(agent) }
+
+// LaunchSearchModels says "Search {agent} models or enter ID…"
+// in the language of msgs.
+//
+// Search input placeholder in the agent model launcher panel.
+func (msgs Messages) LaunchSearchModels(agent string) string {
+	return Catalog.Format(msgs.locale, "launchSearchModels", map[string]any{"agent": agent})
+}
+
+// LaunchUseCustomModel says "Use custom model \"{model}\""
+// in the language the app shows.
+//
+// Option shown in the model picker when the typed query does not match any
+// listed model.
+func LaunchUseCustomModel(model string) string { return In(i18n.Locale()).LaunchUseCustomModel(model) }
+
+// LaunchUseCustomModel says "Use custom model \"{model}\""
+// in the language of msgs.
+//
+// Option shown in the model picker when the typed query does not match any
+// listed model.
+func (msgs Messages) LaunchUseCustomModel(model string) string {
+	return Catalog.Format(msgs.locale, "launchUseCustomModel", map[string]any{"model": model})
+}
+
+// LaunchFast says "Fast"
+// in the language the app shows.
+//
+// Toggle chip label for fast mode in the agent launcher panel.
+func LaunchFast() string { return In(i18n.Locale()).LaunchFast() }
+
+// LaunchFast says "Fast"
+// in the language of msgs.
+//
+// Toggle chip label for fast mode in the agent launcher panel.
+func (msgs Messages) LaunchFast() string {
+	return Catalog.Format(msgs.locale, "launchFast", nil)
+}
+
+// LaunchFastOff says "Standard"
+// in the language the app shows.
+//
+// Compact summary label shown when fast mode is explicitly turned off on an
+// agent that enables fast mode by default.
+func LaunchFastOff() string { return In(i18n.Locale()).LaunchFastOff() }
+
+// LaunchFastOff says "Standard"
+// in the language of msgs.
+//
+// Compact summary label shown when fast mode is explicitly turned off on an
+// agent that enables fast mode by default.
+func (msgs Messages) LaunchFastOff() string {
+	return Catalog.Format(msgs.locale, "launchFastOff", nil)
+}
+
+// LaunchPromptPlaceholder says "Add a prompt (optional)…"
+// in the language the app shows.
+//
+// Optional initial prompt placeholder in the agent launcher panel.
+func LaunchPromptPlaceholder() string { return In(i18n.Locale()).LaunchPromptPlaceholder() }
+
+// LaunchPromptPlaceholder says "Add a prompt (optional)…"
+// in the language of msgs.
+//
+// Optional initial prompt placeholder in the agent launcher panel.
+func (msgs Messages) LaunchPromptPlaceholder() string {
+	return Catalog.Format(msgs.locale, "launchPromptPlaceholder", nil)
+}
+
+// LaunchStartTerminal says "Start Terminal"
+// in the language the app shows.
+//
+// Primary launch button in the agent model launcher panel.
+func LaunchStartTerminal() string { return In(i18n.Locale()).LaunchStartTerminal() }
+
+// LaunchStartTerminal says "Start Terminal"
+// in the language of msgs.
+//
+// Primary launch button in the agent model launcher panel.
+func (msgs Messages) LaunchStartTerminal() string {
+	return Catalog.Format(msgs.locale, "launchStartTerminal", nil)
+}
+
+// LaunchConfigureAgent says "Configure {agent} model and effort"
+// in the language the app shows.
+//
+// Tooltip and accessible label for the configure button on an agent launch
+// tile.
+func LaunchConfigureAgent(agent string) string { return In(i18n.Locale()).LaunchConfigureAgent(agent) }
+
+// LaunchConfigureAgent says "Configure {agent} model and effort"
+// in the language of msgs.
+//
+// Tooltip and accessible label for the configure button on an agent launch
+// tile.
+func (msgs Messages) LaunchConfigureAgent(agent string) string {
+	return Catalog.Format(msgs.locale, "launchConfigureAgent", map[string]any{"agent": agent})
+}
+
+// LaunchLoadModelsError says "Couldn’t load models"
+// in the language the app shows.
+//
+// Inline message shown when fetching the model list fails.
+func LaunchLoadModelsError() string { return In(i18n.Locale()).LaunchLoadModelsError() }
+
+// LaunchLoadModelsError says "Couldn’t load models"
+// in the language of msgs.
+//
+// Inline message shown when fetching the model list fails.
+func (msgs Messages) LaunchLoadModelsError() string {
+	return Catalog.Format(msgs.locale, "launchLoadModelsError", nil)
+}
+
+// LaunchModelOption says "Model"
+// in the language the app shows.
+//
+// Field label for the model and effort picker row in dialogs.
+func LaunchModelOption() string { return In(i18n.Locale()).LaunchModelOption() }
+
+// LaunchModelOption says "Model"
+// in the language of msgs.
+//
+// Field label for the model and effort picker row in dialogs.
+func (msgs Messages) LaunchModelOption() string {
+	return Catalog.Format(msgs.locale, "launchModelOption", nil)
+}
+
+// LaunchEffortLabel says "Effort"
+// in the language the app shows.
+//
+// Label before the reasoning effort chips.
+func LaunchEffortLabel() string { return In(i18n.Locale()).LaunchEffortLabel() }
+
+// LaunchEffortLabel says "Effort"
+// in the language of msgs.
+//
+// Label before the reasoning effort chips.
+func (msgs Messages) LaunchEffortLabel() string {
+	return Catalog.Format(msgs.locale, "launchEffortLabel", nil)
+}
+
+// LaunchEffortNone says "None"
+// in the language the app shows.
+//
+// Effort chip label for none.
+func LaunchEffortNone() string { return In(i18n.Locale()).LaunchEffortNone() }
+
+// LaunchEffortNone says "None"
+// in the language of msgs.
+//
+// Effort chip label for none.
+func (msgs Messages) LaunchEffortNone() string {
+	return Catalog.Format(msgs.locale, "launchEffortNone", nil)
+}
+
+// LaunchEffortMinimal says "Min"
+// in the language the app shows.
+//
+// Effort chip label for minimal.
+func LaunchEffortMinimal() string { return In(i18n.Locale()).LaunchEffortMinimal() }
+
+// LaunchEffortMinimal says "Min"
+// in the language of msgs.
+//
+// Effort chip label for minimal.
+func (msgs Messages) LaunchEffortMinimal() string {
+	return Catalog.Format(msgs.locale, "launchEffortMinimal", nil)
+}
+
+// LaunchEffortLow says "Low"
+// in the language the app shows.
+//
+// Effort chip label for low.
+func LaunchEffortLow() string { return In(i18n.Locale()).LaunchEffortLow() }
+
+// LaunchEffortLow says "Low"
+// in the language of msgs.
+//
+// Effort chip label for low.
+func (msgs Messages) LaunchEffortLow() string {
+	return Catalog.Format(msgs.locale, "launchEffortLow", nil)
+}
+
+// LaunchEffortMedium says "Med"
+// in the language the app shows.
+//
+// Effort chip label for medium.
+func LaunchEffortMedium() string { return In(i18n.Locale()).LaunchEffortMedium() }
+
+// LaunchEffortMedium says "Med"
+// in the language of msgs.
+//
+// Effort chip label for medium.
+func (msgs Messages) LaunchEffortMedium() string {
+	return Catalog.Format(msgs.locale, "launchEffortMedium", nil)
+}
+
+// LaunchEffortHigh says "High"
+// in the language the app shows.
+//
+// Effort chip label for high.
+func LaunchEffortHigh() string { return In(i18n.Locale()).LaunchEffortHigh() }
+
+// LaunchEffortHigh says "High"
+// in the language of msgs.
+//
+// Effort chip label for high.
+func (msgs Messages) LaunchEffortHigh() string {
+	return Catalog.Format(msgs.locale, "launchEffortHigh", nil)
+}
+
+// LaunchEffortXHigh says "XHigh"
+// in the language the app shows.
+//
+// Effort chip label for extra high.
+func LaunchEffortXHigh() string { return In(i18n.Locale()).LaunchEffortXHigh() }
+
+// LaunchEffortXHigh says "XHigh"
+// in the language of msgs.
+//
+// Effort chip label for extra high.
+func (msgs Messages) LaunchEffortXHigh() string {
+	return Catalog.Format(msgs.locale, "launchEffortXHigh", nil)
+}
+
+// LaunchEffortMax says "Max"
+// in the language the app shows.
+//
+// Effort chip label for max.
+func LaunchEffortMax() string { return In(i18n.Locale()).LaunchEffortMax() }
+
+// LaunchEffortMax says "Max"
+// in the language of msgs.
+//
+// Effort chip label for max.
+func (msgs Messages) LaunchEffortMax() string {
+	return Catalog.Format(msgs.locale, "launchEffortMax", nil)
+}
+
+// LaunchEffortUltra says "Ultra"
+// in the language the app shows.
+//
+// Effort chip label for ultra.
+func LaunchEffortUltra() string { return In(i18n.Locale()).LaunchEffortUltra() }
+
+// LaunchEffortUltra says "Ultra"
+// in the language of msgs.
+//
+// Effort chip label for ultra.
+func (msgs Messages) LaunchEffortUltra() string {
+	return Catalog.Format(msgs.locale, "launchEffortUltra", nil)
+}

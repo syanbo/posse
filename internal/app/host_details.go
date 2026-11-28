@@ -186,6 +186,9 @@ func (a *app) refreshHostDetails(owner *app, d *hostDialogState) {
 			cp := info
 			owner.hostDlg.detail.info = &cp
 			target.remoteInfo = &cp
+			if target.host != nil {
+				target.remoteInfoGen = target.host.snapshot().Generation
+			}
 			if info.Platform != "" {
 				target.platform = info.Platform
 			}

@@ -441,6 +441,9 @@ func (k *hostConnections) upgradeRemote(hostID string) {
 			if handedOff {
 				cp := newInfo
 				a.remoteInfo = &cp
+				if a.host != nil {
+					a.remoteInfoGen = a.host.snapshot().Generation
+				}
 				a.upgradeCheck = nil
 				a.upgradeCheckKey = ""
 				a.upgradeCheckErr = ""

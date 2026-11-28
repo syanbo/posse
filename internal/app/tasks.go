@@ -217,9 +217,14 @@ func elapsed(m locales.Messages, t time.Time) string {
 // --- 动作
 
 func (a *app) openDispatch() {
+	if !a.request().canWrite() {
+		return
+	}
 	a.dispatching = true
 	a.dTitle, a.dSpec, a.dMode = "", "", 0
 	a.dBranch = "task-" + randomSuffix()
+	a.dLaunch = cloneAgentLaunch(a.state.AgentLaunch)
+	a.dLaunchAgent = ""
 	choices := a.agentChoices()
 	if !slices.ContainsFunc(choices, func(ag string) bool { return a.dAgents[ag] }) && len(choices) > 0 {
 		a.dAgents = map[string]bool{choices[0]: true}
@@ -254,7 +259,7 @@ func (a *app) projectOf(w *workspace) *project {
 }
 
 // dispatch 把同一个任务派给选中的每个 agent；各自建 worktree 时分支名加上 agent 后缀。
-func (r appRequest) dispatch(workspaceID, title, spec, branch string, agents []string) {
+func (r appRequest) dispatch(workspaceID, title, spec, branch string, agents []string, models map[string]agent.Model) {
 	a := r.app
 	group := ""
 	if len(agents) > 1 {
@@ -263,6 +268,17 @@ func (r appRequest) dispatch(workspaceID, title, spec, branch string, agents []s
 	first := ""
 	for _, ag := range agents {
 		params := map[string]any{"workspace": workspaceID, "agent": ag, "title": title, "spec": spec, "group": group}
+		if m, ok := models[ag]; ok {
+			if m.Name != "" {
+				params["model"] = m.Name
+			}
+			if m.Effort != "" {
+				params["effort"] = m.Effort
+			}
+			if m.Fast != nil {
+				params["fast"] = *m.Fast
+			}
+		}
 		if branch != "" {
 			name := branch
 			if len(agents) > 1 {
@@ -427,8 +443,10 @@ func (a *app) taskBoard(c *ui.Context) {
 func (a *app) taskSidebar(c *ui.Context) {
 	t, m := c.Theme(), L(c)
 	a.moduleHeader(c, a.moduleLabel(c, taskBoardID, m.TasksTitle()), func() {
-		if iconButton(c, iconPlus, m.TasksDispatchEllipsis()).Clicked() {
-			a.openDispatch()
+		if a.request().canWrite() {
+			if iconButton(c, iconPlus, m.TasksDispatchEllipsis()).Clicked() {
+				a.openDispatch()
+			}
 		}
 	})
 	// 可以聚焦：点过列表后方向键归它，不被别处拿走（和历史页一样）
@@ -632,11 +650,13 @@ func (a *app) emptyBoard(c *ui.Context) {
 				titleText(c, m.TasksEmptyTitle(), fsPage)
 				ui.Text(c, m.TasksEmptyBody()).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.5)
 			})
-			ui.Row(c).Gap(8).Children(func() {
-				if pressable(accentButton(c, m.TasksDispatchEllipsis())).Clicked() {
-					a.openDispatch()
-				}
-			})
+			if a.request().canWrite() {
+				ui.Row(c).Gap(8).Children(func() {
+					if pressable(accentButton(c, m.TasksDispatchEllipsis())).Clicked() {
+						a.openDispatch()
+					}
+				})
+			}
 			ui.Row(c).Gap(6).Children(func() {
 				ui.Text(c, "posse task guide").FontSize(fsSmall).Font(monoFont).TextColor(t.Text).Padding(2, 6).Radius(rSmall).Background(t.Surface)
 				ui.Text(c, m.TasksGuideNote()).FontSize(fsSmall).TextColor(t.TextMuted)
@@ -959,23 +979,70 @@ func (a *app) dispatchDialog(c *ui.Context) {
 					agents = append(agents, name)
 				}
 			}
-			ready := w != nil && len(agents) > 0 && strings.TrimSpace(a.dSpec) != "" && (!isGit || a.dMode == 0 || strings.TrimSpace(a.dBranch) != "")
+			// 为已勾选的可配置 agent 提供独立的临时模型/档位/快速覆写入口（不改全局日常记忆）
+			if a.modelsSupported() {
+				var configurable []string
+				for _, ag := range agents {
+					if agentCanConfigureModel(ag) {
+						configurable = append(configurable, ag)
+					}
+				}
+				if len(configurable) > 0 {
+					if a.dLaunch == nil {
+						a.dLaunch = map[string]agentLaunchPref{}
+					}
+					ui.Column(c).Gap(6).Children(func() {
+						for _, ag := range configurable {
+							ag := ag
+							pref := a.dLaunch[ag]
+							open := a.dLaunchAgent == ag
+							var escaped bool
+							ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+								agentIcon(c, ag, smallIcon())
+								ui.Text(c, agentTitle(ag)).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+								ui.Spacer(c)
+								escaped = a.dialogModelChip(c, "dispatch-model-"+ag, ag, &pref, &open)
+							})
+							a.dLaunch[ag] = pref
+							if open {
+								a.dLaunchAgent = ag
+							} else if a.dLaunchAgent == ag {
+								a.dLaunchAgent = ""
+							}
+							if escaped {
+								a.dispatching = true
+							}
+						}
+					})
+				} else {
+					a.dLaunchAgent = ""
+				}
+			}
+			ready := a.request().canWrite() && w != nil && len(agents) > 0 && strings.TrimSpace(a.dSpec) != "" && (!isGit || a.dMode == 0 || strings.TrimSpace(a.dBranch) != "")
 			ui.Row(c).Gap(8).Justify(ui.End).Padding(8, 0, 0, 0).Children(func() {
 				if pressable(textButton(c, m.CommonCancel())).Clicked() {
 					a.dispatching = false
+					a.dLaunchAgent = ""
 				}
 				verb := m.TasksDispatch()
 				if len(agents) > 1 {
 					verb = m.TasksDispatchTo(len(agents))
 				}
 				btn := accentButton(c, verb).Disabled(!ready)
-				if pressable(btn).Clicked() && ready {
+				if pressable(btn).Clicked() && ready && a.request().canWrite() {
 					a.dispatching = false
+					a.dLaunchAgent = ""
 					branch := ""
 					if isGit && a.dMode == 1 {
 						branch = strings.TrimSpace(a.dBranch)
 					}
-					go a.request().dispatch(w.ID, strings.TrimSpace(a.dTitle), strings.TrimSpace(a.dSpec), branch, agents)
+					models := map[string]agent.Model{}
+					for _, ag := range agents {
+						if agentCanConfigureModel(ag) && a.modelsSupported() {
+							models[ag] = a.resolvedPrefModel(ag, a.dLaunch[ag])
+						}
+					}
+					go a.request().dispatch(w.ID, strings.TrimSpace(a.dTitle), strings.TrimSpace(a.dSpec), branch, agents, models)
 				}
 			})
 		})

@@ -110,6 +110,40 @@ type uiState struct {
 	// DiscRead 是各讨论看到的最新消息序号（未读按它算），键是讨论的 roomKey。
 	// 窗口自己的阅读位置，和 agent 的接收记录无关
 	DiscRead map[string]int64 `json:"discRead,omitempty"`
+	// AgentLaunch 按 agent 记住上次选定的模型、思考深度与快速模式（启动器 A2 策略）。
+	AgentLaunch map[string]agentLaunchPref `json:"agentLaunch,omitempty"`
+}
+
+// agentLaunchPref 是某家 agent 记住的启动配置；全为空时沿用 agent 自身默认。
+type agentLaunchPref struct {
+	Model      string `json:"model,omitempty"`
+	ModelLabel string `json:"modelLabel,omitempty"`
+	Effort     string `json:"effort,omitempty"`
+	Fast       *bool  `json:"fast,omitempty"`
+}
+
+func (p agentLaunchPref) isEmpty() bool {
+	return strings.TrimSpace(p.Model) == "" && strings.TrimSpace(p.Effort) == "" && p.Fast == nil
+}
+
+func (p agentLaunchPref) clone() agentLaunchPref {
+	out := p
+	if p.Fast != nil {
+		v := *p.Fast
+		out.Fast = &v
+	}
+	return out
+}
+
+func cloneAgentLaunch(m map[string]agentLaunchPref) map[string]agentLaunchPref {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]agentLaunchPref, len(m))
+	for k, v := range m {
+		out[k] = v.clone()
+	}
+	return out
 }
 
 // filesState 是一个工作区的文件标签，路径都是绝对路径。
