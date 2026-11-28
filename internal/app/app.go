@@ -387,7 +387,8 @@ type app struct {
 	// imagesDrawn 是这一帧画没画图片面板，没画就放掉它的位图
 	imagesDrawn bool
 	// linkCard 是终端里点击文件链接或路径后弹出的卡片
-	linkCard *linkCard
+	linkCard    *linkCard
+	linkOpenSeq uint64 // 每次点击终端链接递增，丢弃同一主机上迟到的远端路径查询回调
 	// linkChecks 缓存终端里的链接能不能打开（文件还在不在），悬停时每帧都要问
 	linkChecks map[string]linkCheck
 	// viewed 按终端记 Codex 会话看过的图片路径，终端里只打印了文件名时靠它找到文件，见 viewed.go

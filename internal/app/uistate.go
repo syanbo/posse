@@ -243,14 +243,15 @@ func moveTerminal(ts []terminalInfo, id, target string) []string {
 	return moveID(order, id, target)
 }
 
-// moveID 把 order 里的 id 挪到 target 的位置。
+// moveID 把 order 里的 id 挪到 target 的位置，不修改入参底层数组。
 func moveID(order []string, id, target string) []string {
 	from, to := slices.Index(order, id), slices.Index(order, target)
 	if from < 0 || to < 0 || from == to {
-		return order
+		return slices.Clone(order)
 	}
-	order = slices.Delete(order, from, from+1)
-	return slices.Insert(order, to, id)
+	out := slices.Clone(order)
+	out = slices.Delete(out, from, from+1)
+	return slices.Insert(out, to, id)
 }
 
 // projectIndex 是项目在当前顺序里的位置，找不到为 -1。

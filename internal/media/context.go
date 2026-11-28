@@ -68,7 +68,10 @@ func (s *Scanner) ScanContext(ctx context.Context) (pasted, made []Item, err err
 				return nil, nil, err
 			}
 		}
-		p, m := SessionItems(s.images.Path(), imgs)
+		p, m, itemErr := SessionItemsContext(ctx, s.images.Path(), imgs)
+		if itemErr != nil {
+			return nil, nil, itemErr
+		}
 		pasted, made = append(pasted, p...), append(made, m...)
 		if s.videos == nil {
 			s.videos = history.NewVideoScanner(s.agent, s.images.Path())

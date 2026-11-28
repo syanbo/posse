@@ -16,10 +16,13 @@ var urlPattern = regexp.MustCompile(`(?:https?|ftp|file)://[^\s"'<>` + "`" + `\x
 // (Posse)
 const fullWidthPunct = "。，、；：！？（）【】「」『』〈〉《》…“”‘’"
 
+// pathLineSuffix matches :line, :line:col, :line-line, :line:col-line:col, or #Lline / #Lline-Lline. (Posse)
+const pathLineSuffix = `(?::\d+(?::\d+)?(?:-\d+(?::\d+)?)?|#[Ll]\d+(?:[Cc]\d+)?(?:-[Ll]?\d+(?:[Cc]\d+)?)?)?`
+
 // pathPattern finds the file paths programs print as text: absolute, from
 // ~, ./ or ../, with a slash, or a file name with an extension; each may end in
-// :line or :line:col.
-var pathPattern = regexp.MustCompile(`(?:(?:~|\.{1,2})?/[^\s"'<>` + "`" + `\x00-\x1f:` + fullWidthPunct + `]+|[\w.@+-]+(?:/[\w.@+-]+)+/?)(?::\d+(?::\d+)?)?|[\w@+-][\w.@+-]*\.\w+(?::\d+(?::\d+)?)?`)
+// :line, :line:col, :line-line, or #Lline-Lline.
+var pathPattern = regexp.MustCompile(`(?:(?:~|\.{1,2})?/[^\s"'<>` + "`" + `\x00-\x1f:` + fullWidthPunct + `]+|[\w.@+-]+(?:/[\w.@+-]+)+/?)` + pathLineSuffix + `|[\w@+-][\w.@+-]*\.\w+` + pathLineSuffix)
 
 // urlAt returns the URL of text, a row whose runes are in columns cols, at
 // column col, and the columns it spans, x0 up to x1, or "".

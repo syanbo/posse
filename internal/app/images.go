@@ -8,7 +8,9 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -271,6 +273,16 @@ func decodeBig(it media.Item) (*animPlayer, *image.RGBA, imageInfo, error) {
 	return nil, img, info, nil
 }
 
+// hasParentSegment 报告路径里是否包含真正的 ".." 目录段（排除 "a..b.png" 这类普通文件名）。
+func hasParentSegment(path string) bool {
+	for _, seg := range strings.FieldsFunc(path, func(r rune) bool { return r == '/' || r == filepath.Separator }) {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
 // withImagePath 拿到原图或视频的路径后在主线程调用 f。工具返回的图片只在会话文件里，先写到临时目录：
 // 读的那个文件之后可能被改掉，打开的是 agent 当时看到的样子。
 func (a *app) withImagePath(it imageItem, f func(path string) error) {
@@ -279,7 +291,17 @@ func (a *app) withImagePath(it imageItem, f func(path string) error) {
 		return
 	}
 	if it.Tool == nil && it.InlineMime == "" {
-		if err := f(it.Path); err != nil {
+		path := it.Path
+		// 路径含父目录段 ".." 时按文件系统解析；若原目标已删则报错终止，绝不回退词法 Clean 打开同名文件
+		if hasParentSegment(path) {
+			real, err := filepath.EvalSymlinks(path)
+			if err != nil {
+				a.err = errtext.Text(err)
+				return
+			}
+			path = real
+		}
+		if err := f(path); err != nil {
 			a.err = errtext.Text(err)
 		}
 		return

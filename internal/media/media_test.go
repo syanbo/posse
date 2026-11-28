@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"image"
 	"image/color"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -287,5 +289,110 @@ func TestDecodePreviewNoCopySamePixels(t *testing.T) {
 		if !bytes.Equal(pi.Img.Pix, want.Pix) || pi.Img.Rect != want.Rect || pi.Size != src.Bounds().Size() {
 			t.Fatalf("%T: pixels differ", src)
 		}
+	}
+}
+
+func TestCursorScannerReadImages(t *testing.T) {
+	dir := t.TempDir()
+	transcript := filepath.Join(dir, "session.jsonl")
+	pastedPath := filepath.Join(dir, "pasted.png")
+	shotPath := filepath.Join(dir, "13-host.png")
+	_, raw1 := pngBase64(t, 8, 8)
+	_, raw2 := pngBase64(t, 12, 8)
+	if err := os.WriteFile(pastedPath, raw1, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shotPath, raw1, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lines := []string{
+		`{"role":"user","message":{"content":[{"type":"text","text":"<image_files>\n1. ` + pastedPath + `\n</image_files>"}]}}`,
+		`{"role":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"path":"` + pastedPath + `"}},{"type":"tool_use","name":"Read","input":{"path":"` + shotPath + `"}},{"type":"tool_use","name":"Read","input":{"path":"` + shotPath + `"}}]}}`,
+	}
+	if err := os.WriteFile(transcript, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s := NewScanner("cursor", "sid", transcript)
+	pasted, made := s.Scan()
+	if len(pasted) != 1 || pasted[0].Path != pastedPath {
+		t.Fatalf("pasted = %+v", pasted)
+	}
+	if len(made) != 1 || made[0].Path != shotPath || made[0].Label != "13-host.png" || made[0].Tool != nil {
+		t.Fatalf("made = %+v", made)
+	}
+	oldKey := made[0].Key
+
+	// 覆盖文件且修改时间变化后 Key 应刷新，触发缩略图重绘
+	if err := os.WriteFile(shotPath, raw2, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nextTime := time.Now().Add(2 * time.Second)
+	if err := os.Chtimes(shotPath, nextTime, nextTime); err != nil {
+		t.Fatal(err)
+	}
+	_, made = s.Scan()
+	if len(made) != 1 || made[0].Key == oldKey {
+		t.Fatalf("expected refreshed key after overwrite: old=%q new=%+v", oldKey, made)
+	}
+
+	// 删除磁盘文件后应从「生成」列表消失
+	if err := os.Remove(shotPath); err != nil {
+		t.Fatal(err)
+	}
+	_, made = s.Scan()
+	if len(made) != 0 {
+		t.Fatalf("expected deleted file to vanish, got %+v", made)
+	}
+
+	// 符号链接别名指向粘贴图应按真实文件身份去重；link/../image.png 保留原路径语义；FIFO 在扫描与解码阶段都不阻塞
+	otherDir := filepath.Join(dir, "other")
+	subDir := filepath.Join(otherDir, "sub")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "image.png"), raw1, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(otherDir, "image.png"), raw2, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(subDir, filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	aliasPath := filepath.Join(dir, "alias.png")
+	if err := os.Symlink(pastedPath, aliasPath); err != nil {
+		t.Fatal(err)
+	}
+	fifoPath := filepath.Join(dir, "pipe.png")
+	if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkParent := filepath.Join(dir, "link") + "/../image.png"
+	transcript2 := filepath.Join(dir, "session2.jsonl")
+	lines2 := []string{
+		`{"role":"user","message":{"content":[{"type":"text","text":"<image_files>\n1. ` + pastedPath + `\n</image_files>"}]}}`,
+		`{"role":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"path":"` + aliasPath + `"}},{"type":"tool_use","name":"Read","input":{"path":"` + linkParent + `"}},{"type":"tool_use","name":"Read","input":{"path":"` + fifoPath + `"}}]}}`,
+	}
+	if err := os.WriteFile(transcript2, []byte(strings.Join(lines2, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s2 := NewScanner("cursor", "sid2", transcript2)
+	p2, m2, err := s2.ScanContext(context.Background())
+	if err != nil || len(p2) != 1 || len(m2) != 1 || m2[0].Path != linkParent {
+		t.Fatalf("ScanContext symlink/fifo got pasted=%+v made=%+v err=%v", p2, m2, err)
+	}
+	gotBytes, err := ReadImage(m2[0])
+	if err != nil || !bytes.Equal(gotBytes, raw2) {
+		t.Fatalf("ReadImage symlink parent got err=%v len=%d want %d", err, len(gotBytes), len(raw2))
+	}
+	if _, err := Decode(Item{Path: fifoPath}, 64); err == nil {
+		t.Fatal("Decode should reject FIFO without blocking")
+	}
+	// SessionItemsContext 应响应已取消的 context
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := SessionItemsContext(canceled, transcript2, []history.ToolImage{{Path: linkParent, OnDisk: true}}); err == nil {
+		t.Fatal("SessionItemsContext should respect canceled context")
 	}
 }

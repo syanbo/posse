@@ -12,10 +12,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"posse/internal/files"
+	"posse/internal/media"
 	"posse/locales"
 )
 
@@ -131,4 +133,75 @@ func TestClosedImageDocCollected(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("closed image document never collected")
+}
+
+// 本机点击带 "link/../image.png" 的图片卡片，应按真实文件系统打开目标文件而非被词法 Clean 折到上层同名文件。
+func TestOpenImageResolvesSymlinkParent(t *testing.T) {
+	a := previewApp(t)
+	root := filesWorkspace(t, a)
+	other := filepath.Join(root, "other")
+	sub := filepath.Join(other, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var wrongBuf, rightBuf bytes.Buffer
+	png.Encode(&wrongBuf, image.NewNRGBA(image.Rect(0, 0, 10, 10)))
+	png.Encode(&rightBuf, image.NewNRGBA(image.Rect(0, 0, 24, 16)))
+	if err := os.WriteFile(filepath.Join(root, "image.png"), wrongBuf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(other, "image.png")
+	if err := os.WriteFile(target, rightBuf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(sub, filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	linkParent := filepath.Join(root, "link") + "/../image.png"
+	realTarget, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	a.openImage(imageItem{Item: media.Item{Path: linkParent, Label: "image.png"}})
+	fv := a.files[a.selected]
+	if fv == nil || fv.cur == nil || fv.cur.path != realTarget {
+		t.Fatalf("openImage opened %+v, want %q", fv, realTarget)
+	}
+
+	// 原目标被删除后点击旧卡片：应报错并拒绝打开上层同名文件
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+	delete(a.files, a.selected)
+	a.err = ""
+	a.openImage(imageItem{Item: media.Item{Path: linkParent, Label: "image.png"}})
+	if a.err == "" {
+		t.Fatal("openImage should report an error when symlink target was deleted")
+	}
+	if fv := a.files[a.selected]; fv != nil && fv.cur != nil {
+		t.Fatalf("openImage should not open wrong parent file after deletion: %+v", fv.cur.path)
+	}
+}
+
+// 已列出的图片被替换成 FIFO 后，悬停放大的 imageFileInfo 与 decodeBig 都必须非阻塞快速失败。
+func TestDecodeBigRejectsFIFOWithoutBlocking(t *testing.T) {
+	dir := t.TempDir()
+	fifo := filepath.Join(dir, "pipe.png")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, _, _, err := decodeBig(media.Item{Path: fifo})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("decodeBig should fail on FIFO")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("decodeBig blocked on FIFO")
+	}
 }

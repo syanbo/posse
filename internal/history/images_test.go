@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -143,15 +144,73 @@ func TestCursorImageScanner(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "s.jsonl")
 	a, b := filepath.Join(dir, "image-1-0.jpg"), filepath.Join(dir, "image-1-1.jpg")
+	shot := filepath.Join(dir, "13-host.png")
+	webp := filepath.Join(dir, "crop.webp")
+	txt := filepath.Join(dir, "notes.txt")
+	missing := filepath.Join(dir, "gone.png")
 	os.WriteFile(a, []byte("a"), 0o644)
-	line := `{"role":"user","message":{"content":[{"type":"text","text":"[Image]\n<image_files>\nThe following images were provided by the user and saved to disk for future use:\n1. ` + a + `\n2. ` + b + `\n\nThese files can be read with tools.\n</image_files>\n<user_query>\n[Image #1] [Image #2] 这是什么\n</user_query>"}]}}`
-	os.WriteFile(path, []byte(line+"\n"), 0o644)
+	os.WriteFile(shot, []byte("pngdata"), 0o644)
+	os.WriteFile(webp, []byte("webpdata"), 0o644)
+	os.WriteFile(txt, []byte("text"), 0o644)
+	lines := []string{
+		`{"role":"user","message":{"content":[{"type":"text","text":"[Image]\n<image_files>\nThe following images were provided by the user and saved to disk for future use:\n1. ` + a + `\n2. ` + b + `\n\nThese files can be read with tools.\n</image_files>\n<user_query>\n[Image #1] [Image #2] 这是什么\n</user_query>"}]}}`,
+		`{"role":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"path":"` + shot + `"}},{"type":"tool_use","name":"ReadFile","input":{"file_path":"` + webp + `"}},{"type":"tool_use","name":"Read","input":{"path":"` + txt + `"}},{"type":"tool_use","name":"Read","input":{"path":"` + missing + `"}},{"type":"tool_use","name":"Read","input":{"path":"relative/a.png"}},{"type":"tool_use","name":"Write","input":{"path":"` + shot + `"}}]}}`,
+	}
+	os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
 	got, err := NewImageScanner("cursor", path).Scan()
-	if err != nil || len(got) != 2 || got[0].N != 1 || got[1].N != 2 || got[1].Path != b || !got[0].Pasted || got[0].At.IsZero() {
+	if err != nil || len(got) != 4 {
 		t.Fatalf("got %+v %v", got, err)
 	}
+	if got[0].N != 1 || got[1].N != 2 || got[1].Path != b || !got[0].Pasted || got[0].At.IsZero() {
+		t.Fatalf("pasted got %+v", got[:2])
+	}
+	if got[2].Pasted || !got[2].OnDisk || got[2].Tool != "Read" || got[2].Path != shot || got[2].Media != "image/png" || got[2].At.IsZero() {
+		t.Fatalf("read png got %+v", got[2])
+	}
+	if got[3].Pasted || !got[3].OnDisk || got[3].Tool != "ReadFile" || got[3].Path != webp || got[3].Media != "image/webp" {
+		t.Fatalf("read webp got %+v", got[3])
+	}
 	if data, err := ReadToolImage(path, got[0]); err != nil || string(data) != "a" {
-		t.Fatalf("read %q %v", data, err)
+		t.Fatalf("read pasted %q %v", data, err)
+	}
+	if data, err := ReadToolImage(path, got[2]); err != nil || string(data) != "pngdata" {
+		t.Fatalf("read tool png %q %v", data, err)
+	}
+
+	// 符号链接后的 ".." 不能词法折叠成另一张图，FIFO 不能进入扫描结果或阻塞读取
+	otherDir := filepath.Join(dir, "other")
+	subDir := filepath.Join(otherDir, "sub")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "image.png"), []byte("wrong"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(otherDir, "image.png"), []byte("requested"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(subDir, filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	linkParent := filepath.Join(dir, "link") + "/../image.png"
+	fifoPath := filepath.Join(dir, "pipe.png")
+	if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	extra := `{"role":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"path":"` + linkParent + `"}},{"type":"tool_use","name":"Read","input":{"path":"` + fifoPath + `"}}]}}`
+	path2 := filepath.Join(dir, "s2.jsonl")
+	if err := os.WriteFile(path2, []byte(extra+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got2, err := NewImageScanner("cursor", path2).Scan()
+	if err != nil || len(got2) != 1 || got2[0].Path != linkParent {
+		t.Fatalf("symlink/fifo scan got %+v %v", got2, err)
+	}
+	if data, err := ReadToolImage(path2, got2[0]); err != nil || string(data) != "requested" {
+		t.Fatalf("symlink parent read %q %v, want requested", data, err)
+	}
+	if _, err := ReadToolImage(path2, ToolImage{Path: fifoPath, OnDisk: true}); err == nil {
+		t.Fatal("ReadToolImage should reject FIFO without blocking")
 	}
 }
 

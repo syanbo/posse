@@ -91,7 +91,7 @@ agent 色块：跟在小字旁用 `smallIcon()`，单行列表行首用 `iconSiz
 
 ## 尺寸
 
-行高、按钮高、输入框高和跟着文字的列宽写成 `sz(v)`，按正文字号等比缩放（`v` 是 13 号正文时的值）。同一类列表用同一个行高。已有的：侧栏行 `sz(32)`、`sz(46)`、`sz(64)`（一到三行），`logRowH()`、`fontRowHeight()`、`appNameWidth()`。全局导航宽 `navigationWidth()`（`sz(48)`），按钮 `navigationBox()`（`sz(36)`）、图标 `navigationIcon()`（`iconSize+6`）；模块侧栏默认 `sidebarDefault()`（`sz(248)`）、最窄 `sidebarMin()`（`sz(224)`）、最宽 `sidebarMax()`（`sz(420)`）。
+行高、按钮高、输入框高和跟着文字的列宽写成 `sz(v)`，按正文字号等比缩放（`v` 是 13 号正文时的值）。同一类列表用同一个行高。已有的：侧栏行 `sz(32)`、`sz(46)`、`sz(64)`（一到三行），`logRowH()`、`fontRowHeight()`、`appNameWidth()`。全局导航宽 `navigationWidth()`（`sz(41)`），按钮 `navigationBox()`（`sz(32)`）、图标 `navigationIcon()`（`iconSize+4`）；模块侧栏默认 `sidebarDefault()`（`sz(248)`）、最窄 `sidebarMin()`（`sz(224)`）、最宽 `sidebarMax()`（`sz(420)`）。
 
 ## 圆角
 

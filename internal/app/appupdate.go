@@ -39,16 +39,19 @@ const (
 
 // selfUpdate 是检查、下载的进度，检查协程写、界面线程读，都经 mu。
 type selfUpdate struct {
-	mu        sync.Mutex
-	phase     updatePhase
-	busy      bool   // 正在检查或下载：同一时间只跑一次
-	installed bool   // 已经换过包（重启更新或退出时），不再换第二次
-	version   string // 正在下载的版本
-	done      int64
-	total     int64
-	err       string
-	checkedAt time.Time // 上次成功检查的时间，存在 ui.json
-	staged    *mygo.Staged
+	mu         sync.Mutex
+	phase      updatePhase
+	busy       bool   // 正在检查或下载：同一时间只跑一次
+	manual     bool   // 本次在途检查包含用户手动触发（含下载期间从菜单触发的重叠检查）
+	installed  bool   // 已经换过包（重启更新或退出时），不再换第二次
+	version    string // 正在下载的版本
+	done       int64
+	total      int64
+	err        string
+	checkedAt  time.Time // 上次成功检查的时间，存在 ui.json
+	staged     *mygo.Staged
+	seq        uint64 // 每次检查完成递增，界面线程据此忽略迟到的旧回调
+	appliedSeq uint64 // 界面线程已写回的最新 seq（仅在界面线程读写）
 
 	// writable 是能不能写 app 所在的目录：mygo 每问一次都在里面建、删一个临时目录，设置页每帧都要用，只探一次
 	writable func() bool
@@ -180,53 +183,111 @@ func (a *app) checkUpdate(manual bool) {
 	if reason, _ := a.updateUnavailable(); reason != "" {
 		return
 	}
+	a.runUpdateCheck(manual, func() (string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		up, err := mygo.Updater.Check(ctx)
+		cancel()
+		if err == nil && up != nil && !a.alreadyStaged(up.Version) {
+			err = a.stageUpdate(up)
+		}
+		return "", err
+	})
+}
+
+// runUpdateCheck 执行一次互斥的版本检查并在结束后把结果排回界面线程。
+// 若后台检查进行中收到手动检查，则并入本次在途检查并保留手动来源，避免用户在「关于」页等到就绪后离开又弹重复提示。
+func (a *app) runUpdateCheck(manual bool, run func() (stagedVersion string, err error)) {
 	u := &a.upd
 	u.mu.Lock()
-	if u.busy || u.installed || !u.due(manual, time.Now()) {
+	if u.installed {
 		u.mu.Unlock()
 		return
 	}
-	u.busy, u.err = true, ""
+	if u.busy {
+		if manual {
+			u.manual = true
+		}
+		u.mu.Unlock()
+		return
+	}
+	if !u.due(manual, time.Now()) {
+		u.mu.Unlock()
+		return
+	}
+	u.busy, u.manual, u.err = true, manual, ""
 	if u.phase != updateReady {
 		u.phase = updateChecking
 	}
 	u.mu.Unlock()
 	a.update(func() {})
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	up, err := mygo.Updater.Check(ctx)
-	cancel()
-	if err == nil && up != nil && !a.alreadyStaged(up.Version) {
-		err = a.stageUpdate(up)
-	}
+	stagedVer, err := run()
 
 	u.mu.Lock()
-	u.busy = false
+	wasManual := u.manual
+	u.busy, u.manual = false, false
+	if u.staged != nil {
+		stagedVer = u.staged.Version
+	} else if u.installed {
+		stagedVer = ""
+	}
 	switch {
 	case err != nil:
 		u.err = errtext.Text(err)
 		if u.staged == nil {
 			u.phase = updateFailed
 		}
-	case u.staged != nil:
+	case stagedVer != "":
 		u.phase = updateReady
+		u.version = stagedVer
 	default:
 		u.phase = updateIdle
 	}
 	if err == nil {
 		u.checkedAt = time.Now()
 	}
+	u.seq++
+	seq := u.seq
 	checked := u.checkedAt
+	readyVersion := ""
+	if err == nil && stagedVer != "" {
+		readyVersion = stagedVer
+	}
 	u.mu.Unlock()
 	if err != nil {
 		log.Printf("posse: checking for updates: %v", err)
 	}
-	a.update(func() {
-		if !checked.Equal(a.state.UpdateCheckedAt) {
-			a.state.UpdateCheckedAt = checked
-			a.saveState()
+	a.update(func() { a.finishUpdateCheck(seq, wasManual, checked, readyVersion) })
+}
+
+// viewingAbout 表示当前窗口正停在「设置 → 关于」页（多主机视图下按当前显示的主机判断）。
+func (a *app) viewingAbout() bool {
+	d := a.displayed()
+	return d != nil && d.selected == settingsBoardID && d.settingsTab == "about"
+}
+
+// finishUpdateCheck 在界面线程写回检查时间；若用户在「设置 → 关于」页手动查到新版并等到就绪，
+// 直接标为已看过该版本提示，切回其他页面后不再弹重复的底部卡片。
+// seq 用来拒绝乱序迟到的旧回调，防止把较新检查的时间和已关闭版本改回旧值。
+func (a *app) finishUpdateCheck(seq uint64, manual bool, checked time.Time, readyVersion string) {
+	if seq != 0 {
+		if seq <= a.upd.appliedSeq {
+			return
 		}
-	})
+		a.upd.appliedSeq = seq
+	}
+	changed := false
+	if !checked.Equal(a.state.UpdateCheckedAt) {
+		a.state.UpdateCheckedAt = checked
+		changed = true
+	}
+	if manual && readyVersion != "" && a.viewingAbout() && a.state.UpdateDismissed != readyVersion {
+		a.state.UpdateDismissed = readyVersion
+		changed = true
+	}
+	if changed {
+		a.saveState()
+	}
 }
 
 func (a *app) alreadyStaged(version string) bool {
@@ -392,9 +453,10 @@ func (a *app) installOnQuit() {
 	}
 }
 
-// updateBar 是侧栏底部的"新版本已就绪"卡片，关掉后这个版本不再出现，设置页里照样能更新。
+// updateBar 是侧栏底部的"新版本已就绪"卡片，关掉后这个版本不再出现，设置页里照样能更新；
+// 停在「设置 → 关于」页时不显示，免得和页内的更新卡片重复。
 func (a *app) updateBar(c *ui.Context) {
-	if !a.loaded || a.staleApp {
+	if !a.loaded || a.staleApp || a.viewingAbout() {
 		return
 	}
 	v := a.upd.view()

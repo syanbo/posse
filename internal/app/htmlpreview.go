@@ -118,8 +118,8 @@ func (a *app) openPreviewLink(wsID, link string) {
 	case w != nil && isWebURL(link):
 		a.openWeb(w, link)
 	case w != nil && isFileURL(link):
-		if path := fileURLPath(link); path != "" {
-			a.openFile(w, path, 0, [2]int{})
+		if path, line := parseFileURL(link); path != "" {
+			a.openFile(w, path, line, [2]int{})
 		}
 	default:
 		mygo.Shell.OpenExternal(link)

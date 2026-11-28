@@ -1,6 +1,9 @@
 package app
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"image"
 	"net/url"
 	"os"
@@ -8,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -27,7 +31,54 @@ func (a *app) openLink(v *termView, link string, mods ui.Modifiers) bool {
 	if a.state.LinkSwapSystem {
 		direct, system = system, direct
 	}
-	path, local := a.linkPath(v, link)
+	a.linkOpenSeq++
+	seq := a.linkOpenSeq
+	if a.remoteHost() {
+		if exact, stripped, strippedLine := remoteLinkCandidates(link, a.linkBase(v)); exact != "" && stripped != "" && exact != stripped {
+			r, ws, termID := a.request(), a.termWorkspace(v), v.id
+			if r.client == nil {
+				return true
+			}
+			go func() {
+				ctx, cancel := context.WithTimeout(a.windowContext(), 5*time.Second)
+				defer cancel()
+				stats, err := r.fileStats(ctx, []string{exact, stripped})
+				if ctx.Err() != nil {
+					return
+				}
+				r.update(func() {
+					if seq != a.linkOpenSeq {
+						return
+					}
+					if err != nil {
+						a.err = errtext.Text(err)
+						return
+					}
+					if len(stats) < 2 {
+						a.err = errtext.Text(errors.New("invalid file stat response"))
+						return
+					}
+					if stats[0].Error != nil {
+						a.err = errtext.Text(filePathError(stats[0].Path, stats[0].Error))
+						return
+					}
+					if !stats[0].Stamp.Missing {
+						a.openResolvedLink(ws, termID, exact, 0, direct, system)
+						return
+					}
+					if stats[1].Error != nil {
+						a.err = errtext.Text(filePathError(stats[1].Path, stats[1].Error))
+						return
+					}
+					if !stats[1].Stamp.Missing {
+						a.openResolvedLink(ws, termID, stripped, strippedLine, direct, system)
+					}
+				})
+			}()
+			return true
+		}
+	}
+	path, line, local := a.linkTarget(v, link)
 	if !local {
 		switch {
 		case system:
@@ -47,8 +98,13 @@ func (a *app) openLink(v *termView, link string, mods ui.Modifiers) bool {
 	if path == "" {
 		return true
 	}
-	card := a.newLinkCard(path, linkLine(link))
-	card.ws, card.term = a.termWorkspace(v), v.id
+	a.openResolvedLink(a.termWorkspace(v), v.id, path, line, direct, system)
+	return true
+}
+
+func (a *app) openResolvedLink(ws *workspace, termID, path string, line int, direct, system bool) {
+	card := a.newLinkCard(path, line)
+	card.ws, card.term = ws, termID
 	switch {
 	case system && !a.remoteHost():
 		a.openPathExternal(card)
@@ -63,7 +119,6 @@ func (a *app) openLink(v *termView, link string, mods ui.Modifiers) bool {
 		// 没有工作区能放这个文件、目录不在文件栏的树上：弹卡片，不让这一下没反应
 		a.showLinkCard(card)
 	}
-	return true
 }
 
 // posseKeys 是在 Posse 里直接打开链接的按法，systemKeys 是交给系统的，卡片里写在对应的操作右边。
@@ -91,16 +146,38 @@ func (a *app) linkKeys(m locales.Messages) (direct, system string) {
 	return m.LinksCmdClick(), m.LinksShiftCmdClick()
 }
 
-// linkLine 是打印出来的路径末尾 :行 或 :行:列 里的行号，没有是 0。file:// 链接不带行号，文件名里的 :数字 是名字的一部分。
+// fileFragLine 是 file:// 链接 fragment 里的行号锚点，如 #L305、#L305-L307、#L305C4-L307C8。
+var fileFragLine = regexp.MustCompile(`^[Ll](\d+)(?:[Cc]\d+)?(?:-[Ll]?\d+(?:[Cc]\d+)?)?$`)
+
+func parseFileFragmentLine(fragment string) int {
+	m := fileFragLine.FindStringSubmatch(fragment)
+	if len(m) < 2 {
+		return 0
+	}
+	n, _ := strconv.Atoi(m[1])
+	return n
+}
+
+// linkLine 提取路径末尾或 file:// fragment（#L行 / #L行-L行）里的起始行号，没有是 0。
+// file:// 路径本体里的 :数字 是文件名的一部分，不当行号。
 func linkLine(link string) int {
-	if len(link) >= len("file://") && strings.EqualFold(link[:len("file://")], "file://") {
+	s := strings.TrimSpace(link)
+	if len(s) >= len("file://") && strings.EqualFold(s[:len("file://")], "file://") {
+		u, err := url.Parse(s)
+		if err != nil {
+			return 0
+		}
+		return parseFileFragmentLine(u.Fragment)
+	}
+	m := linePos.FindStringSubmatch(s)
+	if len(m) < 3 {
 		return 0
 	}
-	m := linePos.FindString(strings.TrimSpace(link))
-	if m == "" {
-		return 0
+	raw := m[1]
+	if raw == "" {
+		raw = m[2]
 	}
-	n, _ := strconv.Atoi(strings.Split(m, ":")[1])
+	n, _ := strconv.Atoi(raw)
 	return n
 }
 
@@ -162,28 +239,37 @@ func (a *app) termWorkspace(v *termView) *workspace {
 
 // linkPath 是链接指向的本地文件：file:// 链接取路径，网址返回 ok=false，路径按终端目录解析，不存在返回空。
 func (a *app) linkPath(v *termView, link string) (path string, local bool) {
+	path, _, local = a.linkTarget(v, link)
+	return path, local
+}
+
+// linkTarget 一次解析链接的路径与行号，避免本机存在带 :行 或 #L 后缀的真实文件名时被误截断，
+// 也避免带编码井号（%23）的标准 file:// URI 丢失独立 fragment 行号。
+func (a *app) linkTarget(v *termView, link string) (path string, line int, local bool) {
 	if a.remoteHost() {
 		if len(link) >= len("file://") && strings.EqualFold(link[:len("file://")], "file://") {
-			return remoteFileURLPath(link), true
+			p, l := parseRemoteFileURL(link)
+			return p, l, true
 		}
 		if strings.Contains(link, "://") || strings.HasPrefix(link, "mailto:") {
-			return "", false
+			return "", 0, false
 		}
-		return resolveRemoteLinkPath(link, a.linkBase(v)), true
+		return resolveRemoteLinkPath(link, a.linkBase(v)), linkLine(link), true
 	}
 	if m := imageTagRe.FindStringSubmatch(link); m != nil {
-		return a.pastedImage(v, m[1]), true
+		return a.pastedImage(v, m[1]), 0, true
 	}
 	if len(link) >= len("file://") && strings.EqualFold(link[:len("file://")], "file://") {
-		return fileURLPath(link), true
+		p, l := parseFileURL(link)
+		return p, l, true
 	}
 	if strings.Contains(link, "://") || strings.HasPrefix(link, "mailto:") {
-		return "", false
+		return "", 0, false
 	}
-	if p := resolveLinkPath(link, a.linkBase(v)); p != "" {
-		return p, true
+	if p, l := resolveLinkPathLine(link, a.linkBase(v)); p != "" {
+		return p, l, true
 	}
-	return a.viewedImage(v, link), true
+	return a.viewedImage(v, link), 0, true
 }
 
 // imageTagRe 是 agent 输入框里粘贴的图片占位（终端插件认出的 [Image #N]）。发出去以后 Claude 把它输出成 OSC 8 链接，那时走 file://。
@@ -209,23 +295,29 @@ func (a *app) pastedImage(v *termView, n string) string {
 	return ""
 }
 
-// fileURLPath 是 file:// 链接指向的、存在的文件，不存在返回空。程序在 OSC 8 里常直接拼绝对路径、不做百分号编码：
-// 文件名里的 # 和 ? 会被 url.Parse 当成 fragment、query 截掉，单独的 % 让它直接报错。
-// 先按解码后的路径找，找不到（或解析失败）再按原文取一次。
+// fileURLPath 是 file:// 链接指向的、存在的文件，不存在返回空。
 func fileURLPath(link string) string {
+	p, _ := parseFileURL(link)
+	return p
+}
+
+// parseFileURL 解析 file:// 链接指向的存在文件及独立 fragment 里的行号。
+// 先按标准 URI 解码路径（此时 %23 解成 # 属于文件名，独立 #L 行号仍保留）；
+// 找不到或解析失败时按原文兜底（未编码的 # 属于文件名，不按锚点解析行号）。
+func parseFileURL(link string) (string, int) {
 	if u, err := url.Parse(link); err == nil {
 		if _, err := os.Stat(u.Path); err == nil {
-			return u.Path
+			return u.Path, parseFileFragmentLine(u.Fragment)
 		}
 	}
 	raw := link[len("file://"):]
 	if i := strings.IndexByte(raw, '/'); i >= 0 {
 		raw = raw[i:] // 去掉主机名（file://localhost/…）
 		if _, err := os.Stat(raw); err == nil {
-			return raw
+			return raw, 0
 		}
 	}
-	return ""
+	return "", 0
 }
 
 // linkUsable 告诉终端一个链接能不能打开：网址都能，文件链接和路径要文件还在。
@@ -268,13 +360,33 @@ func (a *app) linkBase(v *termView) string {
 	return w.Path
 }
 
-// linePos 是路径末尾的 :行 或 :行:列。
-var linePos = regexp.MustCompile(`(:\d+){1,2}$`)
+// linePos 是路径末尾的 :行、:行:列、:行-行、:行:列-行:列，或 #L行 / #L行-L行。
+var linePos = regexp.MustCompile(`(?::(\d+)(?::\d+)?(?:-\d+(?::\d+)?)?|#[Ll](\d+)(?:[Cc]\d+)?(?:-[Ll]?\d+(?:[Cc]\d+)?)?)$`)
 
-// resolveLinkPath 把终端里打印的路径变成存在的绝对路径：去掉 :行:列，展开 ~，相对路径接在 base 后面。
-// 不存在返回空。
+// resolveLinkPath 把终端里打印的路径变成存在的绝对路径，不存在返回空。
 func resolveLinkPath(link, base string) string {
-	p := linePos.ReplaceAllString(strings.TrimSpace(link), "")
+	p, _ := resolveLinkPathLine(link, base)
+	return p
+}
+
+// resolveLinkPathLine 先按完整原文查找磁盘文件（避免命中真实带 :行 或 #L 后缀的文件名），
+// 找不到再剥离行号后缀查找并返回对应的起始行号。
+func resolveLinkPathLine(link, base string) (string, int) {
+	s := strings.TrimSpace(link)
+	if p := statLocalPath(s, base); p != "" {
+		return p, 0
+	}
+	stripped := linePos.ReplaceAllString(s, "")
+	if stripped == s {
+		return "", 0
+	}
+	if p := statLocalPath(stripped, base); p != "" {
+		return p, linkLine(s)
+	}
+	return "", 0
+}
+
+func statLocalPath(p, base string) string {
 	if p == "" {
 		return ""
 	}
@@ -296,23 +408,45 @@ func resolveLinkPath(link, base string) string {
 	return p
 }
 
-func remoteFileURLPath(link string) string {
+func parseRemoteFileURL(link string) (string, int) {
 	if u, err := url.Parse(link); err == nil && filepath.IsAbs(u.Path) && !strings.ContainsRune(u.Path, 0) {
-		return u.Path
+		return u.Path, parseFileFragmentLine(u.Fragment)
 	}
 	raw := link[len("file://"):]
 	if i := strings.IndexByte(raw, '/'); i >= 0 {
 		raw = raw[i:]
 		if filepath.IsAbs(raw) && !strings.ContainsRune(raw, 0) {
-			return raw
+			return raw, 0
 		}
 	}
-	return ""
+	return "", 0
 }
 
 // resolveRemoteLinkPath 不在本机访问同名文件，只解析带明确路径特征的目标路径。
 func resolveRemoteLinkPath(link, base string) string {
-	p := linePos.ReplaceAllString(strings.TrimSpace(link), "")
+	exact, stripped, _ := remoteLinkCandidates(link, base)
+	if stripped != "" {
+		return stripped
+	}
+	return exact
+}
+
+// remoteLinkCandidates 给出远端纯文本路径的完整原文路径与剥离行号后缀后的候选路径（不碰本机磁盘）。
+func remoteLinkCandidates(link, base string) (exact, stripped string, line int) {
+	s := strings.TrimSpace(link)
+	if s == "" || strings.Contains(s, "://") || strings.HasPrefix(s, "mailto:") {
+		return "", "", 0
+	}
+	exact = resolveRemotePathRaw(s, base)
+	noSuffix := linePos.ReplaceAllString(s, "")
+	if noSuffix != s {
+		stripped = resolveRemotePathRaw(noSuffix, base)
+		line = linkLine(s)
+	}
+	return exact, stripped, line
+}
+
+func resolveRemotePathRaw(p, base string) string {
 	if p == "" || p == "~" || strings.HasPrefix(p, "~/") || strings.ContainsRune(p, 0) {
 		return ""
 	}
@@ -486,7 +620,11 @@ func (a *app) linkCardHead(c *ui.Context, text, value, label string) {
 
 // pathCardItems 是文件链接和路径卡片的内容。
 func (a *app) pathCardItems(c *ui.Context, card *linkCard, width float32) {
-	a.linkCardHead(c, shortPath(card.path), card.path, L(c).CommonCopyPath())
+	head := shortPath(card.path)
+	if card.line > 0 {
+		head = fmt.Sprintf("%s:%d", head, card.line)
+	}
+	a.linkCardHead(c, head, card.path, L(c).CommonCopyPath())
 	if card.preview != nil {
 		// 高图按 linkCardView 算的上限压低，竖图居中
 		iw, ih := card.preview.Size()
@@ -644,19 +782,19 @@ func (a *app) hoverPreviewView(c *ui.Context, area ui.Element, termID string) {
 	})
 }
 
-// imageFileInfo 读原图的像素和文件大小，不把整张图再解一遍。
+// imageFileInfo 读原图的像素和文件大小，不把整张图再解一遍；非阻塞打开并核对普通文件，避免命中 FIFO 时阻塞。
 func imageFileInfo(path string) imageInfo {
 	var info imageInfo
-	st, err := os.Stat(path)
-	if err != nil {
-		return info
-	}
-	info.bytes = st.Size()
-	f, err := os.Open(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return info
 	}
 	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		return info
+	}
+	info.bytes = st.Size()
 	cfg, format, err := image.DecodeConfig(f)
 	if err != nil {
 		return info

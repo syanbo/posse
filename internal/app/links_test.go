@@ -2,6 +2,8 @@ package app
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
 	"image"
 	"image/png"
@@ -15,6 +17,8 @@ import (
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
+	"posse/internal/files"
+	"posse/internal/rpc"
 )
 
 func TestResolveLinkPath(t *testing.T) {
@@ -25,15 +29,19 @@ func TestResolveLinkPath(t *testing.T) {
 	os.WriteFile(filepath.Join(base, "internal/app/view.go"), nil, 0o644)
 	file := filepath.Join(base, "internal/app/view.go")
 	for link, want := range map[string]string{
-		"internal/app/view.go":        file,
-		"internal/app/view.go:42":     file,
-		"internal/app/view.go:42:7":   file,
-		"./internal/app/view.go":      file,
-		"../proj/internal/app":        filepath.Join(base, "internal/app"),
-		file:                          file,
-		"~/proj/internal/app/view.go": file,
-		"~/proj":                      base,
-		"internal/app/missing.go":     "",
+		"internal/app/view.go":            file,
+		"internal/app/view.go:42":         file,
+		"internal/app/view.go:42:7":       file,
+		"internal/app/view.go:42-48":      file,
+		"internal/app/view.go:42:7-48:10": file,
+		"internal/app/view.go#L42":        file,
+		"internal/app/view.go#L42-L48":    file,
+		"./internal/app/view.go":          file,
+		"../proj/internal/app":            filepath.Join(base, "internal/app"),
+		file:                              file,
+		"~/proj/internal/app/view.go":     file,
+		"~/proj":                          base,
+		"internal/app/missing.go":         "",
 	} {
 		if got := resolveLinkPath(link, base); got != want {
 			t.Errorf("resolveLinkPath(%q) = %q, want %q", link, got, want)
@@ -277,14 +285,255 @@ func TestClickOpensLinkCard(t *testing.T) {
 
 func TestLinkLine(t *testing.T) {
 	for link, want := range map[string]int{
-		"/tmp/a.go:12":         12,
-		"a.go:3:4":             3,
-		"/tmp/a.go":            0,
-		"file:///tmp/log:2024": 0,
+		"/tmp/a.go:12":                   12,
+		"a.go:3:4":                       3,
+		"a.go:305-307":                   305,
+		"a.go:305:4-307:8":               305,
+		"a.go#L305":                      305,
+		"a.go#L305-L307":                 305,
+		"/tmp/a.go":                      0,
+		"file:///tmp/log:2024":           0,
+		"file:///tmp/a#L10.png":          0,
+		"file:///tmp/a.go#L305":          305,
+		"file:///tmp/a.go#L305-L307":     305,
+		"file:///tmp/a.go#L305-307":      305,
+		"file:///tmp/a.go#L305C4-L307C9": 305,
 	} {
 		if got := linkLine(link); got != want {
 			t.Errorf("linkLine(%q) = %d, want %d", link, got, want)
 		}
+	}
+}
+
+func TestClickFileLinkJumpsToLine(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "mobile.go")
+	if err := os.WriteFile(file, []byte("1\n2\n3\n4\n5 target\n6\n7\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	literalHash := filepath.Join(dir, "foo#L5")
+	if err := os.WriteFile(literalHash, []byte("ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := previewApp(t)
+	v := &termView{id: "t1"}
+
+	// file:// 带 #L5-L7：弹出卡片带行号并在「在文件标签中打开」时跳到第 5 行
+	a.openLink(v, "file://"+file+"#L5-L7", 0)
+	if a.linkCard == nil || a.linkCard.path != file || a.linkCard.line != 5 {
+		t.Fatalf("file://#L5-L7 card = %+v", a.linkCard)
+	}
+	if !a.openLinkFile(a.linkCard) {
+		t.Fatal("openLinkFile failed")
+	}
+	if fv := a.files[a.selected]; fv == nil || fv.cur == nil || fv.cur.path != file || fv.cur.gotoLine != 5 {
+		t.Fatalf("openLinkFile doc = %+v", fv)
+	}
+
+	// 普通路径带 :5-7 直接 Cmd+点击打开也跳到第 5 行
+	delete(a.files, a.selected)
+	a.linkCard = nil
+	a.openLink(v, file+":5-7", ui.Cmd)
+	if fv := a.files[a.selected]; a.linkCard != nil || fv == nil || fv.cur == nil || fv.cur.gotoLine != 5 {
+		t.Fatalf("Cmd+click path:5-7 card=%+v files=%+v", a.linkCard, fv)
+	}
+
+	// 磁盘文件名本身含 #L5 时不当作行号锚点
+	a.linkCard = nil
+	a.openLink(v, "file://"+literalHash, 0)
+	if a.linkCard == nil || a.linkCard.path != literalHash || a.linkCard.line != 0 {
+		t.Fatalf("literal #L5 file card = %+v", a.linkCard)
+	}
+
+	// 同目录存在真实文件名 mobile.go#L5 和 mobile.go:5-7 时，纯文本路径优先打开真实文件而非截断到 mobile.go:5
+	for _, name := range []string{"mobile.go#L5", "mobile.go:5-7"} {
+		exact := filepath.Join(dir, name)
+		if err := os.WriteFile(exact, []byte("exact\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		a.linkCard = nil
+		a.openLink(v, exact, 0)
+		if a.linkCard == nil || a.linkCard.path != exact || a.linkCard.line != 0 {
+			t.Fatalf("literal plain path %q card = %+v, want exact file with line 0", exact, a.linkCard)
+		}
+	}
+
+	// 标准 file:// URI 路径含百分号编码井号（%23）且带独立 #L5-L7 锚点：保留真实文件并跳到第 5 行
+	hashName := filepath.Join(dir, "foo#bar.go")
+	if err := os.WriteFile(hashName, []byte("1\n2\n3\n4\n5\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	encodedURI := "file://" + filepath.Join(dir, "foo%23bar.go") + "#L5-L7"
+	a.linkCard = nil
+	a.openLink(v, encodedURI, 0)
+	if a.linkCard == nil || a.linkCard.path != hashName || a.linkCard.line != 5 {
+		t.Fatalf("encoded hash URI card = %+v, want %q line 5", a.linkCard, hashName)
+	}
+	delete(a.files, a.selected)
+	a.openPreviewLink(a.selected, encodedURI)
+	if fv := a.files[a.selected]; fv == nil || fv.cur == nil || fv.cur.path != hashName || fv.cur.gotoLine != 5 {
+		t.Fatalf("openPreviewLink encoded hash URI doc = %+v", fv)
+	}
+}
+
+// 远端工作区同时存在 source.go#L5 和 source.go 时，先经目标 files.stat 核对完整文件名，避免误截断打开另一文件。
+func TestRemotePlainLinkChecksExactTargetFile(t *testing.T) {
+	a, f := requestTestApp(t, "remote")
+	const repo = "/remote/repo"
+	a.files = map[string]*filesView{}
+	a.activeTerm = map[string]string{"w1": "t1"}
+	a.workspaces = []workspace{{ID: "w1", Path: repo, Terminals: []terminalInfo{{ID: "t1", Dir: repo}}}}
+	a.indexWorkspaces()
+	a.selected = "w1"
+	v := &termView{id: "t1", dir: repo}
+
+	existing := map[string]files.Stamp{
+		repo + "/source.go":    {Size: 16, Ino: 1, Mode: 0o600},
+		repo + "/source.go#L5": {Size: 22, Ino: 2, Mode: 0o600},
+	}
+	f.mu.Lock()
+	f.desktopCall = func(_ context.Context, p rpc.DesktopCall) (any, error) {
+		if p.Method != "files.stat" {
+			return nil, rpc.Errorf(rpc.CodeUnknown, "unexpected %s", p.Method)
+		}
+		var args rpc.FilePathsParams
+		if err := json.Unmarshal(p.Params, &args); err != nil {
+			return nil, err
+		}
+		out := make([]rpc.FileStatResult, len(args.Paths))
+		for i, path := range args.Paths {
+			if st, ok := existing[path]; ok {
+				out[i] = rpc.FileStatResult{Path: path, Stamp: st}
+			} else {
+				out[i] = rpc.FileStatResult{Path: path, Stamp: files.Stamp{Missing: true}}
+			}
+		}
+		return out, nil
+	}
+	f.mu.Unlock()
+
+	// 1. 目标存在真实文件 source.go#L5：单击卡片与 Cmd+点击都保留原名、行号为 0
+	if !a.openLink(v, "source.go#L5", 0) {
+		t.Fatal("openLink(source.go#L5) returned false")
+	}
+	waitFileUpdate(t, a)
+	a.runPending()
+	if a.linkCard == nil || a.linkCard.path != repo+"/source.go#L5" || a.linkCard.line != 0 {
+		t.Fatalf("remote literal #L5 card = %+v", a.linkCard)
+	}
+
+	a.linkCard = nil
+	delete(a.files, "w1")
+	if !a.openLink(v, "source.go#L5", ui.Cmd) {
+		t.Fatal("Cmd+click openLink(source.go#L5) returned false")
+	}
+	waitFileUpdate(t, a)
+	a.runPending()
+	if fv := a.files["w1"]; fv == nil || fv.cur == nil || fv.cur.path != repo+"/source.go#L5" || fv.cur.gotoLine != 0 {
+		t.Fatalf("remote literal #L5 doc = %+v", fv)
+	}
+
+	// 2. 目标不存在 source.go#L3-L6，但存在 source.go：剥离后缀并跳到第 3 行
+	a.linkCard = nil
+	delete(a.files, "w1")
+	if !a.openLink(v, "source.go#L3-L6", ui.Cmd) {
+		t.Fatal("Cmd+click openLink(source.go#L3-L6) returned false")
+	}
+	waitFileUpdate(t, a)
+	a.runPending()
+	if fv := a.files["w1"]; fv == nil || fv.cur == nil || fv.cur.path != repo+"/source.go" || fv.cur.gotoLine != 3 {
+		t.Fatalf("remote line range doc = %+v", fv)
+	}
+
+	// 3. 目标不存在 source.go:5-7，但存在 source.go：剥离后缀并跳到第 5 行
+	a.linkCard = nil
+	delete(a.files, "w1")
+	if !a.openLink(v, "source.go:5-7", 0) {
+		t.Fatal("openLink(source.go:5-7) returned false")
+	}
+	waitFileUpdate(t, a)
+	a.runPending()
+	if a.linkCard == nil || a.linkCard.path != repo+"/source.go" || a.linkCard.line != 5 {
+		t.Fatalf("remote :5-7 card = %+v", a.linkCard)
+	}
+
+	// 4. 目标查询完整路径权限拒绝 / 整批 RPC 失败 / 两项都缺失：不静默回退到另一文件
+	f.mu.Lock()
+	f.desktopCall = func(_ context.Context, p rpc.DesktopCall) (any, error) {
+		var args rpc.FilePathsParams
+		_ = json.Unmarshal(p.Params, &args)
+		return []rpc.FileStatResult{
+			{Path: args.Paths[0], Error: rpc.Errorf(rpc.CodePermissionDenied, "permission denied")},
+			{Path: args.Paths[1], Stamp: existing[repo+"/source.go"]},
+		}, nil
+	}
+	f.mu.Unlock()
+	a.linkCard, a.err = nil, ""
+	a.openLink(v, "source.go#L5", 0)
+	waitFileUpdate(t, a)
+	a.runPending()
+	if a.linkCard != nil || a.err == "" {
+		t.Fatalf("permission error should report error and not open stripped file: card=%+v err=%q", a.linkCard, a.err)
+	}
+
+	f.mu.Lock()
+	f.desktopCall = func(_ context.Context, _ rpc.DesktopCall) (any, error) {
+		return nil, rpc.Errorf(rpc.CodeInternal, "stat failed")
+	}
+	f.mu.Unlock()
+	a.linkCard, a.err = nil, ""
+	a.openLink(v, "source.go#L5", 0)
+	waitFileUpdate(t, a)
+	a.runPending()
+	if a.linkCard != nil || a.err == "" {
+		t.Fatalf("batch stat error should report error and not open stripped file: card=%+v err=%q", a.linkCard, a.err)
+	}
+
+	f.mu.Lock()
+	f.desktopCall = func(_ context.Context, p rpc.DesktopCall) (any, error) {
+		var args rpc.FilePathsParams
+		_ = json.Unmarshal(p.Params, &args)
+		return []rpc.FileStatResult{
+			{Path: args.Paths[0], Stamp: files.Stamp{Missing: true}},
+			{Path: args.Paths[1], Stamp: files.Stamp{Missing: true}},
+		}, nil
+	}
+	f.mu.Unlock()
+	a.linkCard, a.err = nil, ""
+	a.openLink(v, "missing.go:5", 0)
+	waitFileUpdate(t, a)
+	a.runPending()
+	if a.linkCard != nil || a.err != "" {
+		t.Fatalf("both missing should stay silent with no card: card=%+v err=%q", a.linkCard, a.err)
+	}
+
+	// 5. 同一主机上较早的慢查询晚于后续点击返回时，不能覆盖较新的链接卡片
+	started := make(chan struct{})
+	release := make(chan struct{})
+	f.mu.Lock()
+	f.desktopCall = func(_ context.Context, p rpc.DesktopCall) (any, error) {
+		close(started)
+		<-release
+		var args rpc.FilePathsParams
+		_ = json.Unmarshal(p.Params, &args)
+		return []rpc.FileStatResult{
+			{Path: args.Paths[0], Stamp: files.Stamp{Missing: true}},
+			{Path: args.Paths[1], Stamp: existing[repo+"/source.go"]},
+		}, nil
+	}
+	f.mu.Unlock()
+	a.linkCard, a.err = nil, ""
+	a.openLink(v, "first.go:5", 0)
+	<-started
+	a.openLink(v, "second.go", 0)
+	if a.linkCard == nil || a.linkCard.path != repo+"/second.go" {
+		t.Fatalf("second click card = %+v", a.linkCard)
+	}
+	close(release)
+	waitFileUpdate(t, a)
+	a.runPending()
+	if a.linkCard == nil || a.linkCard.path != repo+"/second.go" {
+		t.Fatalf("stale slow click overwrote newer card: %+v", a.linkCard)
 	}
 }
 

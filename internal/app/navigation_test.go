@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -235,5 +236,138 @@ func TestChatHiddenFromWorkspaceTree(t *testing.T) {
 	tt.Frame()
 	if !a.isChat(a.selected) {
 		t.Fatal("chat workspace not recognized")
+	}
+}
+
+// 手机磁贴：绿点放右下角（与远端主机在线绿点一致），多台时台数放右上角（与任务计数一致），互不重叠。
+func TestMobileBadgeTopRightAndDotBottomRight(t *testing.T) {
+	a := previewApp(t)
+	a.daemon.MobileOnline = []string{"iPhone 12 Pro", "Pixel"}
+	tt := newPreviewTester(a, true)
+
+	tile, ok := tt.Find("手机")
+	if !ok {
+		t.Fatal("mobile tile missing")
+	}
+	dot, ok := tt.Find("iPhone 12 Pro、Pixel 正连着")
+	if !ok {
+		t.Fatal("mobile online dot missing")
+	}
+	count, ok := tt.Find("2")
+	if !ok {
+		t.Fatal("mobile count badge missing")
+	}
+	midX, midY := tile.X+tile.W/2, tile.Y+tile.H/2
+	if count.X+count.W/2 <= midX || count.Y+count.H/2 >= midY {
+		t.Fatalf("count badge not in top-right quadrant: tile=%v count=%v", tile, count)
+	}
+	if dot.X+dot.W/2 <= midX || dot.Y+dot.H/2 <= midY {
+		t.Fatalf("online dot not in bottom-right quadrant: tile=%v dot=%v", tile, dot)
+	}
+	if count.Y+count.H > dot.Y {
+		t.Fatalf("count badge overlaps online dot: count=%v dot=%v", count, dot)
+	}
+}
+
+// 全局导航栏拖动排序：无缝热区落在磁贴间隙也能生效，跨分组不交换，远端主机磁贴同样支持无缝排序。
+func TestNavigationDragReorderAndGaplessDrop(t *testing.T) {
+	a := previewApp(t)
+	a.home = t.TempDir()
+	h1Cfg, h2Cfg := remoteTestHost("h1"), remoteTestHost("h2")
+	h1Cfg.Name, h2Cfg.Name = "Alpha", "Beta"
+	writeHostMenuConfig(t, a, h1Cfg, h2Cfg)
+	a.loadHostMenu()
+	tt := newPreviewTester(a, true)
+
+	drag := func(fromX, fromY, toX, toY float32) {
+		tt.Press(fromX, fromY)
+		tt.Frame()
+		tt.Move(fromX, fromY+8)
+		tt.Frame()
+		tt.Move(toX, toY)
+		tt.Frame()
+		tt.Release(toX, toY)
+		tt.Frame()
+	}
+
+	// 1. 主分组内向下拖：把「讨论」拖到「任务」上方 2px 的间隙里（属于任务槽位的上内边距），应成功换位
+	disc, ok := tt.Find("讨论")
+	if !ok {
+		t.Fatal("discussion tile missing")
+	}
+	task, ok := tt.Find("任务")
+	if !ok {
+		t.Fatal("task tile missing")
+	}
+	drag(disc.X+disc.W/2, disc.Y+disc.H/2, task.X+task.W/2, task.Y-2)
+	wantMain := []string{chatBoardID, taskBoardID, discBoardID, historyBoardID, skillsBoardID, mobileBoardID}
+	if !slices.Equal(a.state.NavigationOrder, wantMain) {
+		t.Fatalf("after gap drop NavigationOrder = %v, want %v", a.state.NavigationOrder, wantMain)
+	}
+
+	// 1b. 主分组内向上拖：把「讨论」拖回「聊天」上，不能在同帧重复构建目标或排错，且渲染位置立刻生效
+	disc, _ = tt.Find("讨论")
+	chat, ok := tt.Find("聊天")
+	if !ok {
+		t.Fatal("chat tile missing")
+	}
+	drag(disc.X+disc.W/2, disc.Y+disc.H/2, chat.X+chat.W/2, chat.Y+chat.H/2)
+	wantMainUp := []string{discBoardID, chatBoardID, taskBoardID, historyBoardID, skillsBoardID, mobileBoardID}
+	if !slices.Equal(a.state.NavigationOrder, wantMainUp) {
+		t.Fatalf("after upward drop NavigationOrder = %v, want %v", a.state.NavigationOrder, wantMainUp)
+	}
+	discAfter, _ := tt.Find("讨论")
+	chatAfter, _ := tt.Find("聊天")
+	if !(discAfter.Y < chatAfter.Y) {
+		t.Fatalf("after upward drop expected 讨论 above 聊天: disc=%v chat=%v", discAfter, chatAfter)
+	}
+
+	// 2. 跨分组（主分组拖到次级分组「技能」）：不应改变顺序
+	disc, _ = tt.Find("讨论")
+	skills, ok := tt.Find("技能")
+	if !ok {
+		t.Fatal("skills tile missing")
+	}
+	drag(disc.X+disc.W/2, disc.Y+disc.H/2, skills.X+skills.W/2, skills.Y+skills.H/2)
+	if !slices.Equal(a.state.NavigationOrder, wantMainUp) {
+		t.Fatalf("cross-group drop mutated NavigationOrder = %v, want %v", a.state.NavigationOrder, wantMainUp)
+	}
+
+	// 3. 次级分组内向下拖再向上拖：先换为 [mobile, skills]，再拖回 [skills, mobile]
+	skills, _ = tt.Find("技能")
+	mobile, ok := tt.Find("手机")
+	if !ok {
+		t.Fatal("mobile tile missing")
+	}
+	drag(skills.X+skills.W/2, skills.Y+skills.H/2, mobile.X+mobile.W/2, mobile.Y+mobile.H+2)
+	wantSecondary := []string{discBoardID, chatBoardID, taskBoardID, historyBoardID, mobileBoardID, skillsBoardID}
+	if !slices.Equal(a.state.NavigationOrder, wantSecondary) {
+		t.Fatalf("after secondary gap drop NavigationOrder = %v, want %v", a.state.NavigationOrder, wantSecondary)
+	}
+	skills, _ = tt.Find("技能")
+	mobile, _ = tt.Find("手机")
+	drag(skills.X+skills.W/2, skills.Y+skills.H/2, mobile.X+mobile.W/2, mobile.Y-2)
+	if !slices.Equal(a.state.NavigationOrder, wantMainUp) {
+		t.Fatalf("after secondary upward drop NavigationOrder = %v, want %v", a.state.NavigationOrder, wantMainUp)
+	}
+
+	// 4. 远端主机磁贴：向下拖再向上拖，应更新 HostOrder 与实际位置
+	h1, ok := tt.Find("Alpha")
+	if !ok {
+		t.Fatal("Alpha host tile missing")
+	}
+	h2, ok := tt.Find("Beta")
+	if !ok {
+		t.Fatal("Beta host tile missing")
+	}
+	drag(h1.X+h1.W/2, h1.Y+h1.H/2, h2.X+h2.W/2, h2.Y-2)
+	if !slices.Equal(a.state.HostOrder, []string{"h2", "h1"}) {
+		t.Fatalf("after host gap drop HostOrder = %v, want [h2 h1]", a.state.HostOrder)
+	}
+	h1, _ = tt.Find("Alpha")
+	h2, _ = tt.Find("Beta")
+	drag(h1.X+h1.W/2, h1.Y+h1.H/2, h2.X+h2.W/2, h2.Y+h2.H/2)
+	if !slices.Equal(a.state.HostOrder, []string{"h1", "h2"}) {
+		t.Fatalf("after host upward drop HostOrder = %v, want [h1 h2]", a.state.HostOrder)
 	}
 }

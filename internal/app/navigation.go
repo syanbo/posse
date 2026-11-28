@@ -125,7 +125,7 @@ func (a *app) navigation(c *ui.Context) {
 	// 顶栏的底线和右边的分隔线都避开红绿灯：底线接上侧栏和主区域顶栏的线，竖线从顶栏下面开始
 	ui.Column(c.Key("global-navigation")).Width(navigationWidth()).Shrink(0).Background(p.side).Children(func() {
 		ui.Box(c).Height(titleHeight(c)).Shrink(0).DragWindow().BorderWidth(0, 0, hairline, 0).BorderColor(p.line)
-		ui.Column(c).Grow(1).MinHeight(0).Padding(8, 6).Gap(8).AlignItems(ui.Center).BorderWidth(0, hairline, 0, 0).BorderColor(p.line).Children(func() {
+		ui.Column(c).Grow(1).MinHeight(0).Padding(8, 4).Gap(8).AlignItems(ui.Center).BorderWidth(0, hairline, 0, 0).BorderColor(p.line).Children(func() {
 			a.navigationItems(c, local, target)
 		})
 	})
@@ -146,78 +146,93 @@ func (a *app) navigationItems(c *ui.Context, local, target *app) {
 		}
 	}
 	onWorkspaces := a.workspaceModule()
+	order := a.navigationOrder()
 	ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
-		ui.Column(c).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Column(c).AlignItems(ui.Center).Children(func() {
 			secondary := false
-			for _, id := range a.navigationOrder() {
+			for _, id := range order {
 				if !secondary && (id == skillsBoardID || id == mobileBoardID) {
 					secondary = true
-					hline(c).AlignSelf(ui.Stretch).Margin(4, 0)
+					hline(c).AlignSelf(ui.Stretch).Margin(8, 0)
 				}
-				var item ui.Element
-				switch id {
-				case workspacesBoardID:
-					st := tileNormal
-					if targetID == localHostID {
-						if onWorkspaces && activeID == localHostID {
-							st = tileSelected
-						} else {
-							st = tileCurrentHost
+				if id == workspacesBoardID {
+					ui.Box(c).Padding(0, 0, 4, 0).Shrink(0).Children(func() {
+						st := tileNormal
+						if targetID == localHostID {
+							if onWorkspaces && activeID == localHostID {
+								st = tileSelected
+							} else {
+								st = tileCurrentHost
+							}
 						}
-					}
-					var badge func()
-					if activeID == localHostID {
-						badge = local.workspacesBadge(c)
-					}
-					item = navigationTile(c, id, iconTerminal, "", m.SidebarWorkspaces(), st, badge)
-					if item.Clicked() {
-						a.selectLocalHost()
-						local.openWorkspaces()
-					}
-					var localBuild func(*popMenu)
-					contextMenu(c, item, func(menu *popMenu) {
-						if localBuild == nil {
-							localBuild = a.hostActionsBuild(m, remote.Host{ID: localHostID, Name: m.HostLocal()}, activeID == localHostID)
+						var badge func()
+						if activeID == localHostID {
+							badge = local.workspacesBadge(c)
 						}
-						localBuild(menu)
+						item := navigationTile(c, id, iconTerminal, "", m.SidebarWorkspaces(), st, badge, nil)
+						if item.Clicked() {
+							a.selectLocalHost()
+							local.openWorkspaces()
+						}
+						var localBuild func(*popMenu)
+						contextMenu(c, item, func(menu *popMenu) {
+							if localBuild == nil {
+								localBuild = a.hostActionsBuild(m, remote.Host{ID: localHostID, Name: m.HostLocal()}, activeID == localHostID)
+							}
+							localBuild(menu)
+						})
+						hasTargetTile := false
+						for _, h := range hosts {
+							if h.ID == targetID {
+								hasTargetTile = true
+								break
+							}
+						}
+						if targetID == localHostID || !hasTargetTile {
+							a.consumeHostSwitchMenu(c, item, m)
+						}
 					})
-					hasTargetTile := false
-					for _, h := range hosts {
-						if h.ID == targetID {
-							hasTargetTile = true
-							break
-						}
-					}
-					if targetID == localHostID || !hasTargetTile {
-						a.consumeHostSwitchMenu(c, item, m)
-					}
 					// 远端 SSH 主机紧跟在 >_ 下方平级排开，有远端时画一条分隔线
 					if len(hosts) > 0 {
 						for _, h := range hosts {
 							a.remoteHostTile(c, m, h, monograms[h.ID], hosts, activeID, targetID, onWorkspaces)
 						}
-						hline(c).AlignSelf(ui.Stretch).Margin(4, 0)
+						hline(c).AlignSelf(ui.Stretch).Margin(8, 0)
 					}
-				case discBoardID:
-					item = local.discSidebarItem(c)
-				case chatBoardID:
-					item = target.chatSidebarItem(c)
-				case taskBoardID:
-					item = target.taskSidebarItem(c)
-				case historyBoardID:
-					item = target.historySidebarItem(c)
-				case skillsBoardID:
-					item = local.skillsSidebarItem(c)
-				case mobileBoardID:
-					item = local.mobileSidebarItem(c)
-				}
-				if id == workspacesBoardID {
 					continue
 				}
+				var item ui.Element
+				// 用带上下内边距的外层槽位承接 DragOver/Drop，视觉间距保持 8px 同时消除磁贴间缝隙脱靶
+				slot := ui.Box(c.Key("navigation-slot-"+id)).Padding(4, 0).Shrink(0).Children(func() {
+					switch id {
+					case discBoardID:
+						item = local.discSidebarItem(c)
+					case chatBoardID:
+						item = target.chatSidebarItem(c)
+					case taskBoardID:
+						item = target.taskSidebarItem(c)
+					case historyBoardID:
+						item = target.historySidebarItem(c)
+					case skillsBoardID:
+						item = local.skillsSidebarItem(c)
+					case mobileBoardID:
+						item = local.mobileSidebarItem(c)
+					}
+				})
 				item.Drag(navigationDrag{id})
-				if d, ok := ui.Drop[navigationDrag](item); ok && (d.id == skillsBoardID || d.id == mobileBoardID) == secondary {
-					a.state.NavigationOrder = moveID(a.navigationOrder()[1:], d.id, id)
+				if item.Dragging() {
+					item.Opacity(0.4)
+				}
+				sameGroup := func(dragID string) bool {
+					return (dragID == skillsBoardID || dragID == mobileBoardID) == secondary
+				}
+				if d, over := ui.DragOver[navigationDrag](slot); over && d.id != id && sameGroup(d.id) {
+					navDropMark(c, slot, slices.Index(order, d.id) < slices.Index(order, id))
+				}
+				if d, ok := ui.Drop[navigationDrag](slot); ok && d.id != id && sameGroup(d.id) {
+					a.state.NavigationOrder = moveID(order[1:], d.id, id)
 					a.saveState()
+					c.AnimationFrame()
 				}
 			}
 		})
@@ -248,43 +263,55 @@ func (a *app) remoteHostTile(c *ui.Context, m locales.Messages, h remote.Host, m
 	}
 	connState := a.remoteHostConnState(h.ID)
 	t, p := c.Theme(), colors(c.Theme())
-	tile := ui.Box(c.Key("navigation-host-"+h.ID)).Size(navigationBox(), navigationBox()).Shrink(0).Radius(rControl).Center().Label(h.Name).Role(ui.RoleButton).Focusable()
-	fg, bg, border := t.TextMuted, p.fill, p.line
-	switch st {
-	case tileSelected:
-		fg, bg, border = t.Accent, p.tint, t.Accent
-	case tileCurrentHost:
-		fg, border = t.Accent, t.Accent
-		if tile.Hovered() {
-			bg = p.wash
+	var tile ui.Element
+	slot := ui.Box(c.Key("navigation-host-slot-"+h.ID)).Padding(4, 0).Shrink(0).Children(func() {
+		tile = ui.Box(c.Key("navigation-host-"+h.ID)).Size(navigationBox(), navigationBox()).Shrink(0).Radius(rControl).Center().Label(h.Name).Role(ui.RoleButton).Focusable()
+		fg, bg, border := t.TextMuted, p.fill, p.line
+		switch st {
+		case tileSelected:
+			fg, bg, border = t.Accent, p.tint, t.Accent
+		case tileCurrentHost:
+			fg, border = t.Accent, t.Accent
+			if tile.Hovered() {
+				bg = p.wash
+			}
+		default:
+			if tile.Hovered() {
+				fg, bg = t.Text, p.wash
+			}
 		}
-	default:
-		if tile.Hovered() {
-			fg, bg = t.Text, p.wash
+		tile.Background(tile.AnimateColor("bg", bg, hover)).BorderWidth(hairline).BorderColor(border).Children(func() {
+			a.hostTileGlyph(c, h, monogram, fg)
+			if badge != nil {
+				ui.Row(c).Absolute().Top(0).Right(0).AlignItems(ui.Center).Children(badge)
+			}
+			a.remoteHostStatusDot(c, connState)
+		})
+		if tile.Clicked() {
+			a.openHost(h)
 		}
-	}
-	tile.Background(tile.AnimateColor("bg", bg, hover)).BorderWidth(hairline).BorderColor(border).Children(func() {
-		a.hostTileGlyph(c, h, monogram, fg)
-		if badge != nil {
-			ui.Row(c).Absolute().Top(0).Right(0).AlignItems(ui.Center).Children(badge)
+		var tileBuild func(*popMenu)
+		contextMenu(c, tile, func(menu *popMenu) {
+			if tileBuild == nil {
+				tileBuild = a.hostActionsBuild(m, h, activeID == h.ID)
+			}
+			tileBuild(menu)
+		})
+		if targetID == h.ID {
+			a.consumeHostSwitchMenu(c, tile, m)
 		}
-		a.remoteHostStatusDot(c, connState)
 	})
-	if tile.Clicked() {
-		a.openHost(h)
-	}
-	var tileBuild func(*popMenu)
-	contextMenu(c, tile, func(menu *popMenu) {
-		if tileBuild == nil {
-			tileBuild = a.hostActionsBuild(m, h, activeID == h.ID)
-		}
-		tileBuild(menu)
-	})
-	if targetID == h.ID {
-		a.consumeHostSwitchMenu(c, tile, m)
-	}
 	tile.Drag(hostDrag{h.ID})
-	if d, ok := ui.Drop[hostDrag](tile); ok && d.id != h.ID {
+	if tile.Dragging() {
+		tile.Opacity(0.4)
+	}
+	hostIndex := func(id string) int {
+		return slices.IndexFunc(ordered, func(item remote.Host) bool { return item.ID == id })
+	}
+	if d, over := ui.DragOver[hostDrag](slot); over && d.id != h.ID {
+		navDropMark(c, slot, hostIndex(d.id) < hostIndex(h.ID))
+	}
+	if d, ok := ui.Drop[hostDrag](slot); ok && d.id != h.ID {
 		owner := a.windowOwner()
 		ids := make([]string, len(ordered))
 		for i, item := range ordered {
@@ -292,6 +319,7 @@ func (a *app) remoteHostTile(c *ui.Context, m locales.Messages, h remote.Host, m
 		}
 		owner.state.HostOrder = moveID(ids, d.id, h.ID)
 		owner.saveState()
+		c.AnimationFrame()
 	}
 }
 
@@ -403,15 +431,31 @@ func (a *app) workspacesBadge(c *ui.Context) func() {
 	return func() { statusGlyph(c, status, smallIcon()) }
 }
 
+// navDropMark 在全局导航磁贴的无间隙槽位边缘画强调色落点线，视觉语义与项目列表一致。
+func navDropMark(c *ui.Context, slot ui.Element, after bool) {
+	accent := c.Theme().Accent
+	slot.DrawOver(func(p *ui.Painter, r ui.Rect) {
+		y := r.Y
+		if after {
+			y = r.Y + r.H - 2
+		}
+		p.Fill(ui.Rect{X: r.X + 4, Y: y, W: r.W - 8, H: 2}, accent, 1)
+	})
+}
+
 func navigationButton(c *ui.Context, key string, glyph *ui.SVG, label string, selected bool, badge func()) ui.Element {
+	return navigationButtonCorner(c, key, glyph, label, selected, badge, nil)
+}
+
+func navigationButtonCorner(c *ui.Context, key string, glyph *ui.SVG, label string, selected bool, badge, corner func()) ui.Element {
 	st := tileNormal
 	if selected {
 		st = tileSelected
 	}
-	return navigationTile(c, key, glyph, "", label, st, badge)
+	return navigationTile(c, key, glyph, "", label, st, badge, corner)
 }
 
-func navigationTile(c *ui.Context, key string, glyph *ui.SVG, text, label string, st tileState, badge func()) ui.Element {
+func navigationTile(c *ui.Context, key string, glyph *ui.SVG, text, label string, st tileState, badge, corner func()) ui.Element {
 	t, p := c.Theme(), colors(c.Theme())
 	b := ui.Box(c.Key("navigation-"+key)).Size(navigationBox(), navigationBox()).Shrink(0).Radius(rControl).Center().Label(label).Role(ui.RoleButton).Focusable()
 	fg, bg := t.TextMuted, ui.Transparent
@@ -441,6 +485,9 @@ func navigationTile(c *ui.Context, key string, glyph *ui.SVG, text, label string
 		}
 		if badge != nil {
 			ui.Row(c).Absolute().Top(0).Right(0).AlignItems(ui.Center).Children(badge)
+		}
+		if corner != nil {
+			corner()
 		}
 	})
 	return b

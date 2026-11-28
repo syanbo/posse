@@ -1311,7 +1311,11 @@ func dropMark(c *ui.Context, e ui.Element, after, across bool) {
 
 // navTile 的接收方是模块所属主机，隐藏主机的选中项不能点亮当前导航。
 func (a *app) navTile(c *ui.Context, id string, icon *ui.SVG, label string, badge func()) ui.Element {
-	tile := navigationButton(c, id, icon, a.moduleLabel(c, id, label), a.displayed() == a && a.selected == id, badge)
+	return a.navTileCorner(c, id, icon, label, badge, nil)
+}
+
+func (a *app) navTileCorner(c *ui.Context, id string, icon *ui.SVG, label string, badge, corner func()) ui.Element {
+	tile := navigationButtonCorner(c, id, icon, a.moduleLabel(c, id, label), a.displayed() == a && a.selected == id, badge, corner)
 	if tile.Clicked() {
 		a.openBoard(id)
 	}

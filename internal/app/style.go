@@ -47,9 +47,9 @@ func buttonBox() float32  { return iconSize + 12 }
 func compactBox() float32 { return iconSize + 8 }
 
 // 全局导航保持窄栏，图标比普通工具按钮大一档。
-func navigationWidth() float32             { return sz(48) }
-func navigationBox() float32               { return sz(36) }
-func navigationIcon() float32              { return iconSize + 6 }
+func navigationWidth() float32             { return sz(41) }
+func navigationBox() float32               { return sz(32) }
+func navigationIcon() float32              { return iconSize + 4 }
 func hostStatusDot() float32               { return sz(10) }
 func hostStatusDotInner() float32          { return sz(6) }
 func hostStatusDotInset() float32          { return -2 }

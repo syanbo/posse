@@ -8,9 +8,11 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -35,7 +37,7 @@ type ToolImage struct {
 //   - claude：工具返回的（粘贴的另在会话的图片目录里）
 //   - codex：用户粘贴和工具返回的内嵌图片；生成目录里的图片由 media 合并
 //   - grok：工具返回的，和粘贴的（存在会话目录的 assets 里，用户消息的 <image_files> 列出路径）
-//   - cursor：只有粘贴的（存在项目的 assets 里，同样列在 <image_files>）；工具输出不进会话文件
+//   - cursor：用户粘贴的（列在 <image_files>），以及助手 Read / ReadFile 查看的磁盘图片（工具输出不进 jsonl）
 type ImageScanner struct {
 	agent  string
 	path   string
@@ -61,7 +63,7 @@ var imageMarkers = map[string][][]byte{
 	"claude":      {[]byte(`"type":"image"`), []byte(`"type": "image"`), []byte(`"tool_use"`)},
 	"codex":       {[]byte(`"input_image"`), []byte(`"custom_tool_call"`), []byte(`"function_call"`), []byte(`"custom_tool_call_output"`), []byte(`"function_call_output"`)},
 	"grok":        {[]byte(`"tool_calls"`), []byte(`"tool_result"`), []byte(`"type":"image"`), []byte(`<image_files>`)},
-	"cursor":      {[]byte(`<image_files>`)},
+	"cursor":      {[]byte(`<image_files>`), []byte(`"tool_use"`)},
 }
 
 // Scan 读文件新增的完整行，返回到目前为止的图片，按会话里的顺序。
@@ -364,17 +366,84 @@ func (s *ImageScanner) cursorLine(b []byte, offset int64) {
 	var l struct {
 		Role    string `json:"role"`
 		Message struct {
-			Content []grokImage `json:"content"`
+			Content json.RawMessage `json:"content"`
 		} `json:"message"`
 	}
-	if json.Unmarshal(b, &l) != nil || l.Role != "user" {
+	if json.Unmarshal(b, &l) != nil {
 		return
 	}
-	for _, bl := range l.Message.Content {
-		if bl.Type == "text" {
-			s.add(imageFiles(bl.Text), offset)
+	switch l.Role {
+	case "user":
+		var blocks []grokImage
+		if json.Unmarshal(l.Message.Content, &blocks) != nil {
+			return
+		}
+		for _, bl := range blocks {
+			if bl.Type == "text" {
+				s.add(imageFiles(bl.Text), offset)
+			}
+		}
+	case "assistant":
+		var blocks []struct {
+			Type  string `json:"type"`
+			Name  string `json:"name"`
+			Input struct {
+				Path       string `json:"path"`
+				FilePath   string `json:"file_path"`
+				TargetFile string `json:"target_file"`
+			} `json:"input"`
+		}
+		if json.Unmarshal(l.Message.Content, &blocks) != nil {
+			return
+		}
+		for _, bl := range blocks {
+			if bl.Type != "tool_use" {
+				continue
+			}
+			switch bl.Name {
+			case "Read", "ReadFile", "read_file":
+			default:
+				continue
+			}
+			p := strings.TrimSpace(bl.Input.Path)
+			if p == "" {
+				p = strings.TrimSpace(bl.Input.FilePath)
+			}
+			if p == "" {
+				p = strings.TrimSpace(bl.Input.TargetFile)
+			}
+			media := imageExtMedia(p)
+			if !filepath.IsAbs(p) || media == "" {
+				continue
+			}
+			// 保留原始路径不做词法 Clean，避免把符号链接后的 ".." 折叠成另一张图；只收普通文件避免 FIFO 阻塞
+			fi, err := os.Stat(p)
+			if err != nil || !fi.Mode().IsRegular() {
+				continue
+			}
+			s.add([]ToolImage{{
+				At:     fi.ModTime(),
+				Tool:   bl.Name,
+				Path:   p,
+				Media:  media,
+				OnDisk: true,
+			}}, offset)
 		}
 	}
+}
+
+func imageExtMedia(path string) string {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".gif":
+		return "image/gif"
+	case ".webp":
+		return "image/webp"
+	}
+	return ""
 }
 
 // imageFilesRe 认 grok、cursor 在用户消息前面写的粘贴图片清单：
@@ -439,7 +508,19 @@ var errImageGone = errors.New("the session file no longer has this image")
 // ReadToolImage 读回 Scan 找到的一张图片的内容。
 func ReadToolImage(path string, img ToolImage) ([]byte, error) {
 	if img.OnDisk {
-		return os.ReadFile(img.Path)
+		f, err := os.OpenFile(img.Path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		fi, err := f.Stat()
+		if err != nil {
+			return nil, err
+		}
+		if !fi.Mode().IsRegular() {
+			return nil, errors.New("not a regular file")
+		}
+		return io.ReadAll(f)
 	}
 	f, _, err := openScanFile(path, os.Open)
 	if err != nil {

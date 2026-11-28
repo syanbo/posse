@@ -3,6 +3,7 @@
 //     Grok、Cursor 存在自己的 assets 目录、会话文件里列出路径；
 //   - agent 生成的：Claude、Grok 工具返回的图片（截图、读进来的图片文件），内嵌在会话文件里；
 //     Codex 工具返回的内嵌图片，以及 ~/.codex/generated_images/<会话 ID>/ 中没有内嵌副本的图片；
+//     Cursor 助手通过 Read / ReadFile 查看且仍在磁盘上的图片文件；
 //     Claude、Codex、Grok 工具输出里提到的视频文件（录屏工具返回的路径等），缩略图由 Quick Look 取第一帧。
 package media
 
@@ -26,6 +27,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/image/draw"
@@ -329,6 +331,54 @@ func IsImageFile(name string) bool {
 // 粘贴的标上序号（agent 每次启动序号从 #1 重新数，所以 Key 用位置或文件路径），
 // 生成的标上读的文件名或工具名。
 func SessionItems(src string, imgs []history.ToolImage) (pasted, made []Item) {
+	pasted, made, _ = SessionItemsContext(context.Background(), src, imgs)
+	return pasted, made
+}
+
+type diskFileKey struct {
+	dev uint64
+	ino uint64
+}
+
+func diskFileIdentity(fi os.FileInfo) (diskFileKey, bool) {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return diskFileKey{}, false
+	}
+	return diskFileKey{dev: uint64(st.Dev), ino: uint64(st.Ino)}, true
+}
+
+// SessionItemsContext 支持取消检查，供目标媒体扫描在逐项 Stat 磁盘文件时响应取消。
+func SessionItemsContext(ctx context.Context, src string, imgs []history.ToolImage) (pasted, made []Item, err error) {
+	pastedKeys := map[diskFileKey]bool{}
+	seenKeys := map[diskFileKey]bool{}
+	var pastedFallback, seenFallback []os.FileInfo
+	pastedPaths := map[string]bool{}
+	seenPaths := map[string]bool{}
+	for _, im := range imgs {
+		if !im.Pasted || !im.OnDisk || im.Path == "" {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		pastedPaths[im.Path] = true
+		if fi, statErr := os.Stat(im.Path); statErr == nil && fi.Mode().IsRegular() {
+			if k, ok := diskFileIdentity(fi); ok {
+				pastedKeys[k] = true
+			} else {
+				pastedFallback = append(pastedFallback, fi)
+			}
+		}
+	}
+	sameAsAny := func(infos []os.FileInfo, fi os.FileInfo) bool {
+		for _, other := range infos {
+			if os.SameFile(other, fi) {
+				return true
+			}
+		}
+		return false
+	}
 	for i := len(imgs) - 1; i >= 0; i-- {
 		im := imgs[i]
 		it := Item{Key: fmt.Sprintf("%s:%d:%d", src, im.Offset, im.Index), At: im.At, Tool: &im, Src: src}
@@ -348,6 +398,34 @@ func SessionItems(src string, imgs []history.ToolImage) (pasted, made []Item) {
 			pasted = append(pasted, it)
 			continue
 		}
+		if im.OnDisk {
+			if err := ctx.Err(); err != nil {
+				return nil, nil, err
+			}
+			// 保留原始路径不做词法 Clean，按真实文件身份去重（含符号链接别名），只放行普通文件避免 FIFO 阻塞
+			if pastedPaths[im.Path] || seenPaths[im.Path] {
+				continue
+			}
+			fi, statErr := os.Stat(im.Path)
+			if statErr != nil || !fi.Mode().IsRegular() {
+				continue
+			}
+			if k, ok := diskFileIdentity(fi); ok {
+				if pastedKeys[k] || seenKeys[k] {
+					continue
+				}
+				seenKeys[k] = true
+			} else {
+				if sameAsAny(pastedFallback, fi) || sameAsAny(seenFallback, fi) {
+					continue
+				}
+				seenFallback = append(seenFallback, fi)
+			}
+			seenPaths[im.Path] = true
+			it.Path = im.Path
+			it.At = fi.ModTime()
+			it.Key = fmt.Sprintf("%s@%d", im.Path, fi.ModTime().UnixNano())
+		}
 		it.Label = im.Tool
 		if im.Path != "" {
 			it.Label = filepath.Base(im.Path)
@@ -357,12 +435,29 @@ func SessionItems(src string, imgs []history.ToolImage) (pasted, made []Item) {
 		}
 		made = append(made, it)
 	}
-	return pasted, made
+	return pasted, made, ctx.Err()
+}
+
+// readRegularFile 非阻塞打开并核对为普通文件后再读取，避免命中命名管道（FIFO）时卡死缩略图或预览队列。
+func readRegularFile(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
+	return io.ReadAll(f)
 }
 
 // ScaledImage 解码图片并缩到最宽 width 像素；本来就更小的不放大。
 func ScaledImage(path string, width int) (*image.RGBA, error) {
-	b, err := os.ReadFile(path)
+	b, err := readRegularFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -373,7 +468,7 @@ func ScaledImage(path string, width int) (*image.RGBA, error) {
 // FittedImage 解码图片并等比缩到宽不超过 maxW、高不超过 maxH 像素；本来就更小的不放大。
 // 悬浮预览用它，长截图按宽缩完还有上万像素高，只缩宽会白占几十 MB。
 func FittedImage(path string, maxW, maxH int) (*image.RGBA, error) {
-	b, err := os.ReadFile(path)
+	b, err := readRegularFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -389,7 +484,7 @@ func ScaledImageBytes(b []byte, width int) (*image.RGBA, image.Point, error) {
 // PNGBytes 读图片文件，返回 PNG 编码的内容（剪贴板的图片只认 PNG）：本来就是 PNG 的原样返回，
 // 别的格式（JPEG、WebP、GIF 取第一帧）按原分辨率解码后重新编码。
 func PNGBytes(path string) ([]byte, error) {
-	b, err := os.ReadFile(path)
+	b, err := readRegularFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -421,7 +516,7 @@ type PreviewImage struct {
 
 // DecodePreview 解码文件标签里预览的图片：按原分辨率，超过 maxPixels 个像素才等比缩小，放大看细节时还是原来的像素。
 func DecodePreview(path string, maxPixels int) (PreviewImage, error) {
-	b, err := os.ReadFile(path)
+	b, err := readRegularFile(path)
 	if err != nil {
 		return PreviewImage{}, err
 	}
@@ -535,7 +630,7 @@ func ReadImage(it Item) ([]byte, error) {
 		return ReadInlineImage(context.Background(), it)
 	}
 	if it.Tool == nil {
-		return os.ReadFile(it.Path)
+		return readRegularFile(it.Path)
 	}
 	return history.ReadToolImage(it.Src, *it.Tool)
 }

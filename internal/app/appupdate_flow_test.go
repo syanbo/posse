@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"posse/internal/files"
 
@@ -70,11 +71,143 @@ func TestUpdateNoticeStaysCompactWithoutSidebar(t *testing.T) {
 	if a.selected != settingsBoardID || a.settingsTab != "about" {
 		t.Fatal("release notes did not open About")
 	}
+	// 停在「设置 → 关于」时不重复显示底部就绪卡片
+	if tt.HasText("Posse 0.1.42 已就绪") {
+		t.Fatal("update notice should be hidden on Settings > About")
+	}
+	// 切到其他设置分类时仍紧凑显示在提示区，关掉后不再出现
+	a.settingsTab = "general"
+	tt.Frame()
 	checkNotice()
 	click(t, tt, "关闭提示")
 	if a.state.UpdateDismissed != a.upd.version || tt.HasText("Posse 0.1.42 已就绪") {
 		t.Fatal("update notice still shown after dismissal")
 	}
+}
+
+func TestManualUpdateInAboutSuppressesNotice(t *testing.T) {
+	t.Run("manual ready while viewing about suppresses notice after leaving", func(t *testing.T) {
+		a := previewApp(t)
+		a.openAbout()
+		a.runUpdateCheck(true, func() (string, error) { return "0.1.57", nil })
+		tt := newPreviewTester(a, false)
+		if a.state.UpdateDismissed != "0.1.57" {
+			t.Fatalf("UpdateDismissed = %q, want 0.1.57", a.state.UpdateDismissed)
+		}
+		if a.state.UpdateCheckedAt.IsZero() {
+			t.Fatal("UpdateCheckedAt should be stamped")
+		}
+		if tt.HasText("Posse 0.1.57 已就绪") {
+			t.Fatal("update notice should stay hidden on Settings > About")
+		}
+		// 切回工作区后也不再弹出底部卡片
+		a.selected = "w1"
+		tt.Frame()
+		if tt.HasText("Posse 0.1.57 已就绪") {
+			t.Fatal("update notice shown after manual update finished in About")
+		}
+	})
+
+	t.Run("manual check joins in-flight auto download and suppresses when finished in about", func(t *testing.T) {
+		a := previewApp(t)
+		started := make(chan struct{})
+		release := make(chan struct{})
+		done := make(chan struct{})
+		go func() {
+			a.runUpdateCheck(false, func() (string, error) {
+				close(started)
+				<-release
+				return "0.1.57", nil
+			})
+			close(done)
+		}()
+		<-started
+		// 模拟菜单「检查更新…」：打开「关于」并向在途检查发起手动检查
+		a.openAbout()
+		a.runUpdateCheck(true, func() (string, error) {
+			t.Error("manual check should join in-flight download instead of starting another")
+			return "", nil
+		})
+		close(release)
+		<-done
+
+		tt := newPreviewTester(a, false)
+		if a.state.UpdateDismissed != "0.1.57" {
+			t.Fatalf("UpdateDismissed = %q, want 0.1.57", a.state.UpdateDismissed)
+		}
+		if tt.HasText("Posse 0.1.57 已就绪") {
+			t.Fatal("update notice should stay hidden while viewing About")
+		}
+		a.selected = "w1"
+		tt.Frame()
+		if tt.HasText("Posse 0.1.57 已就绪") {
+			t.Fatal("update notice shown after leaving About when menu joined auto download")
+		}
+	})
+
+	t.Run("manual check joining auto download still notifies if user leaves about mid-download", func(t *testing.T) {
+		a := previewApp(t)
+		started := make(chan struct{})
+		release := make(chan struct{})
+		done := make(chan struct{})
+		go func() {
+			a.runUpdateCheck(false, func() (string, error) {
+				close(started)
+				<-release
+				return "0.1.57", nil
+			})
+			close(done)
+		}()
+		<-started
+		a.openAbout()
+		a.runUpdateCheck(true, func() (string, error) { return "", nil })
+		// 下载途中切回工作区
+		a.selected = "w1"
+		close(release)
+		<-done
+
+		tt := newPreviewTester(a, false)
+		if a.state.UpdateDismissed != "" {
+			t.Fatalf("UpdateDismissed = %q, want empty", a.state.UpdateDismissed)
+		}
+		if !tt.HasText("Posse 0.1.57 已就绪") {
+			t.Fatal("update notice missing when user left About during download")
+		}
+	})
+
+	t.Run("auto check ready while viewing about hides on about but keeps notice after leaving", func(t *testing.T) {
+		a := previewApp(t)
+		a.openAbout()
+		a.runUpdateCheck(false, func() (string, error) { return "0.1.57", nil })
+		tt := newPreviewTester(a, false)
+		if a.state.UpdateDismissed != "" {
+			t.Fatalf("UpdateDismissed = %q, want empty for auto check", a.state.UpdateDismissed)
+		}
+		if tt.HasText("Posse 0.1.57 已就绪") {
+			t.Fatal("update notice should stay hidden while viewing About")
+		}
+		a.selected = "w1"
+		tt.Frame()
+		if !tt.HasText("Posse 0.1.57 已就绪") {
+			t.Fatal("update notice should appear after leaving About for auto check")
+		}
+	})
+
+	t.Run("stale out-of-order finishUpdateCheck callback is ignored", func(t *testing.T) {
+		a := previewApp(t)
+		a.openAbout()
+		older := time.Date(2026, 11, 28, 15, 0, 0, 0, time.UTC)
+		newer := older.Add(time.Minute)
+		// 新回调先到达界面线程，旧回调迟到
+		a.finishUpdateCheck(2, true, newer, "0.1.58")
+		a.finishUpdateCheck(1, true, older, "0.1.57")
+		if !a.state.UpdateCheckedAt.Equal(newer) {
+			t.Fatalf("UpdateCheckedAt = %v, want %v", a.state.UpdateCheckedAt, newer)
+		}
+		if a.state.UpdateDismissed != "0.1.58" {
+			t.Fatalf("UpdateDismissed = %q, want 0.1.58", a.state.UpdateDismissed)
+		}
+	})
 }
 
 // 换完包、重开前问未保存文件时点了取消：再点「重启更新」、存好文件后要接着重开，不能没反应。

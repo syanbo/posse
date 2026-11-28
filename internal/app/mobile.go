@@ -290,12 +290,22 @@ func (a *app) dropDevices(ds []mobileDevice) {
 
 // mobileSidebarItem 是侧栏顶上的「手机」磁贴。
 func (a *app) mobileSidebarItem(c *ui.Context) ui.Element {
-	// 有手机连着时右上角一个绿点（几台时带数字），悬停写是哪几台
-	var badge func()
+	// 有手机连着时右下角画绿点，连着不止一台时右上角写台数，悬停写是哪几台
+	var badge, corner func()
+	var tip string
 	if on := a.daemon.MobileOnline; len(on) > 0 {
-		badge = func() { mobileOnlineMark(c, on) }
+		tip = L(c).MobileOnlineTip(strings.Join(on, L(c).MobileListSeparator()))
+		if len(on) > 1 {
+			badge = func() {
+				ui.Text(c, strconv.Itoa(len(on))).FontSize(fsSmall).FontFeatures("tnum").TextColor(c.Theme().TextMuted).Tooltip(tip)
+			}
+		}
+		corner = func() { mobileOnlineDot(c, tip) }
 	}
-	item := a.navTile(c, mobileBoardID, iconPhone, L(c).MobileTitle(), badge)
+	item := a.navTileCorner(c, mobileBoardID, iconPhone, L(c).MobileTitle(), badge, corner)
+	if tip != "" {
+		item.Description(tip)
+	}
 	if a.revealSel && a.selected == mobileBoardID {
 		item.ScrollIntoView()
 		a.revealSel = false
@@ -303,17 +313,13 @@ func (a *app) mobileSidebarItem(c *ui.Context) ui.Element {
 	return item
 }
 
-// mobileOnlineMark 是侧栏「手机」磁贴角上的连接标识：绿点，连着不止一台时前面写台数。
-func mobileOnlineMark(c *ui.Context, names []string) {
-	t := c.Theme()
-	green := colors(t).sage
-	tip := L(c).MobileOnlineTip(strings.Join(names, L(c).MobileListSeparator()))
-	ui.Row(c).Gap(4).AlignItems(ui.Center).Label(tip).Tooltip(tip).Children(func() {
-		if len(names) > 1 {
-			ui.Text(c, strconv.Itoa(len(names))).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted)
-		}
-		ui.Box(c).Size(7, 7).Radius(full(7)).Background(green)
-	})
+// mobileOnlineDot 画在「手机」磁贴右下角，尺寸、配色和外圈切口与远端主机在线绿点一致。
+func mobileOnlineDot(c *ui.Context, tip string) {
+	p := colors(c.Theme())
+	outer := hostStatusDot()
+	inset := hostStatusDotInset()
+	ui.Box(c).Absolute().Bottom(inset).Right(inset).Size(outer, outer).Radius(full(outer)).
+		Background(p.sage).BorderWidth(hostStatusDotRing()).BorderColor(p.side).Label(tip).Tooltip(tip)
 }
 
 // mobileBoard 是主区域的手机页，顶栏和任务、历史一样。内容是居中的一栏：上面配对新手机
