@@ -3,6 +3,14 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.1.46
+
+- 支持 Agent 会话固定、休眠详情预览与原地恢复（`posse.pin.v1`，需搭配 Posse 0.1.58 或更新版本）：工作区列表与会话更多菜单新增「固定会话 / 取消固定」和「固定并关闭」入口，已固定会话关闭后以低占用休眠态保留在工作区；点开休眠会话可直接查看历史对话并一键恢复运行，连接旧版电脑时自动兼容隐藏。
+
+### English
+
+- Added Agent session pinning, parked-session detail preview, and in-place resume (`posse.pin.v1`, requires Posse 0.1.58 or later): pin/unpin sessions or choose "Pin and Close" from the workspace list and session actions sheet to keep closed sessions parked in the workspace; tap a parked session to inspect its history and resume it in place, with automatic fallback on older hosts.
+
 ## 0.1.45
 
 - 新建会话面板支持选择 Agent 模型、思考深度与快速模式（`posse.models.v1`，需搭配 Posse 0.1.57 或更新版本）：Agent 选择栏改为横向滚动卡片列，支持可搜索、可刷新与自定义 ID 的模型底部选择器、动态思考深度与快速模式切换芯片，按 Agent 本地记住配置并适配冷启动与跨电脑切换，连接旧版电脑时自动兼容隐藏。
