@@ -1090,7 +1090,7 @@ func (a *app) reloadBlame(v *filesView, d *fileDoc) {
 	}()
 }
 
-func (a *app) blameView(c *ui.Context, w *workspace, v *filesView, d *fileDoc) {
+func (a *app) blameView(c *ui.Context, w *workspace, v *filesView, d *fileDoc, scope ui.Element) {
 	t := c.Theme()
 	bd := d.blame
 	bd.drawn = true
@@ -1110,7 +1110,7 @@ func (a *app) blameView(c *ui.Context, w *workspace, v *filesView, d *fileDoc) {
 		return
 	}
 	f := &d.find
-	f.shortcuts(c, a)
+	f.shortcuts(c, a, scope)
 	bd.findHits(f)
 	ui.Row(c).Grow(1).AlignItems(ui.Stretch).Children(func() {
 		bd.list.Key = func(i int) any { return i }
@@ -1146,7 +1146,7 @@ func (a *app) blameView(c *ui.Context, w *workspace, v *filesView, d *fileDoc) {
 					blameLine(c, bd, f, i).FontSize(a.editorSize).Font(fontStack(a.editorFamily, editorFontFamily)).SingleLine().Shrink(1)
 				})
 			}).Fill()
-			f.bar(c, a)
+			f.bar(c, a, scope)
 		})
 		if bd.sel != nil {
 			a.paneDivider(c, "log-detail-grip", &a.state.LogDetailWidth, logDetailPane, -1)

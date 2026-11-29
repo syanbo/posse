@@ -210,6 +210,10 @@ func (a *app) layoutOf(wsID string) (layoutState, bool) {
 
 // setLayout 记下分栏，不到两格就删掉记录（回到一格）。焦点格不在了换成第一格。
 func (a *app) setLayout(wsID string, st layoutState) {
+	a.setLayoutState(wsID, st, true)
+}
+
+func (a *app) setLayoutState(wsID string, st layoutState, save bool) {
 	ls := st.Root.leaves(nil)
 	if len(ls) < 2 {
 		a.dropLayout(wsID)
@@ -222,7 +226,9 @@ func (a *app) setLayout(wsID string, st layoutState) {
 		a.state.Panes = map[string]layoutState{}
 	}
 	a.state.Panes[wsID] = st
-	a.saveState()
+	if save {
+		a.saveState()
+	}
 }
 
 func (a *app) dropLayout(wsID string) {
@@ -1076,14 +1082,22 @@ func (a *app) columnDrop(c *ui.Context, w *workspace, e ui.Element, i int) {
 	}
 }
 
-// gripKey 是分割树里一条分隔线的键：它所在那层的位置和它左边（上边）子节点的序号。
-func gripKey(n *nodeView, i int) string {
+// splitGripWidth 是分栏分隔线的透明拖拽热区宽度（围绕 hairline 居中对称分布）。
+const splitGripWidth float32 = 9
+
+// gripKey 是分割树里一条分隔线的键：含工作区 ID、层路径和两侧可见子节点的键，避免切工作区或中间格隐藏时串用拖拽态。
+func gripKey(wsID string, n *nodeView, i int) string {
 	var b strings.Builder
-	b.WriteString("split")
+	b.WriteString("split:")
+	b.WriteString(wsID)
 	for _, p := range n.path {
 		b.WriteString("/" + strconv.Itoa(p))
 	}
-	return b.String() + ":" + strconv.Itoa(i)
+	b.WriteString(":" + strconv.Itoa(i))
+	if i >= 0 && i+1 < len(n.kids) {
+		b.WriteString(":" + n.kids[i].key + "|" + n.kids[i+1].key)
+	}
+	return b.String()
 }
 
 // gripShift 是把 n 层第 i 条分隔线拖动 d 之后实际挪的距离：两边都不小于最小尺寸。size 是这一层去掉分隔线后的长度。
@@ -1112,19 +1126,28 @@ func layoutNode(st *layoutState, path []int) *paneNode {
 	return n
 }
 
-// resizeSplit 在松手时按拖动的距离改 n 层第 i、i+1 个子节点的比例。只改显示着的子节点，按它们原来的比例总和换算：
+// resizeSplit 按拖动的距离改 n 层第 i、i+1 个子节点的比例并保存。只改显示着的子节点，按它们原来的比例总和换算：
 // 没显示的格（终端一时不在列表里）回来时还是原来那么大。
 func (a *app) resizeSplit(w *workspace, n *nodeView, i int, d, size float32) {
+	a.applySplitResize(w, n, i, d, size, true)
+}
+
+// applySplitResize 按拖动的距离 d 调整 n 层第 i、i+1 个子节点的比例，返回比例是否发生变化。
+// 拖动过程中 save 为 false（只改内存、实时重排），松手时再统一写 ui.json。
+func (a *app) applySplitResize(w *workspace, n *nodeView, i int, d, size float32, save bool) bool {
 	st, ok := a.layoutOf(w.ID)
 	if !ok || i+1 >= len(n.kids) || size <= 0 {
-		return
+		return false
+	}
+	shift := gripShift(n, i, d, size) / size
+	if shift == 0 {
+		return false
 	}
 	st = st.clone()
 	node := layoutNode(&st, n.path)
 	if node == nil || node.Split == "" {
-		return
+		return false
 	}
-	shift := gripShift(n, i, d, size) / size
 	sum := float32(0)
 	for _, j := range n.at {
 		sum += node.Kids[j].weight()
@@ -1139,7 +1162,8 @@ func (a *app) resizeSplit(w *workspace, n *nodeView, i int, d, size float32) {
 		}
 		node.Kids[j].Share = wt * sum
 	}
-	a.setLayout(w.ID, st)
+	a.setLayoutState(w.ID, st, save)
+	return true
 }
 
 // equalizeSplit 把 n 层显示着的子节点平分。
@@ -1167,13 +1191,12 @@ func (a *app) equalizeSplit(w *workspace, n *nodeView) {
 func (a *app) columnsView(c *ui.Context, w *workspace) {
 	// 各格的内容区，按下时看按在哪格
 	var boxes []ui.Element
-	ui.Column(c.Key("cols")).Grow(1).MinHeight(0).Children(func() { a.nodeView(c, w, a.tree, &boxes) })
+	ui.Column(c.Key("cols:" + w.ID)).Grow(1).MinHeight(0).Children(func() { a.nodeView(c, w, a.tree, &boxes) })
 	a.columnPressed(w, boxes)
 }
 
 // nodeView 画分割树的一层：子节点按比例左右或上下排开，中间是可以拖的分隔线。
-// 拖分隔线时各格先不变，只画一条跟着指针的线，松手才改比例：终端大小一变，程序就要按新的行列重排输出，
-// 跟着每一帧变会重排几十次。
+// 拖分隔线时实时调整比例（不写盘，松手才写 ui.json），拖拽热区放在各格之后，避免被右/下侧分栏遮挡半边。
 func (a *app) nodeView(c *ui.Context, w *workspace, n *nodeView, boxes *[]ui.Element) {
 	if n.cell >= 0 {
 		a.cellView(c, w, n.cell, boxes)
@@ -1192,12 +1215,16 @@ func (a *app) nodeView(c *ui.Context, w *workspace, n *nodeView, boxes *[]ui.Ele
 	if !h {
 		size = b.H
 	}
-	// 分隔线各占 1 像素，算比例时去掉
-	size -= float32(len(n.kids) - 1)
+	// 分隔线各占 hairline（0.5pt），算比例时去掉
+	size -= hairline * float32(len(n.kids)-1)
 	box.Children(func() {
 		for i, kid := range n.kids {
 			if i > 0 {
-				a.splitGrip(c, w, n, i-1, size)
+				if h {
+					vline(c)
+				} else {
+					hline(c)
+				}
 			}
 			var e ui.Element
 			if h {
@@ -1205,77 +1232,83 @@ func (a *app) nodeView(c *ui.Context, w *workspace, n *nodeView, boxes *[]ui.Ele
 			} else {
 				e = ui.Column(c.Key("k-" + kid.key))
 			}
-			if i < len(n.kids)-1 {
-				e.BasisPercent(n.weight[i] * 100).Grow(0).Shrink(1)
-			} else {
-				e.Grow(1).Shrink(1).Basis(0)
-			}
-			e.MinWidth(0).MinHeight(0).AlignItems(ui.Stretch).Children(func() { a.nodeView(c, w, kid, boxes) })
-		}
-	})
-	for i := range n.kids {
-		if key := gripKey(n, i); a.resizingSplit == key && size > 0 {
-			at := float32(i)
-			for j := 0; j <= i; j++ {
-				at += n.weight[j] * size
-			}
-			at += gripShift(n, i, a.splitDrag, size)
-			accent := c.Theme().Accent
-			box.DrawOver(func(pt *ui.Painter, r ui.Rect) {
-				if h {
-					pt.Fill(ui.Rect{X: r.X + at - 1, Y: r.Y, W: 2, H: r.H}, accent, 0)
-				} else {
-					pt.Fill(ui.Rect{X: r.X, Y: r.Y + at - 1, W: r.W, H: 2}, accent, 0)
-				}
+			e.Grow(n.weight[i]).Shrink(1).Basis(0).MinWidth(0).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+				a.nodeView(c, w, kid, boxes)
 			})
 		}
-	}
+		// 拖拽把手放在所有子格之后，盖在相邻两格上方，确保两侧热区对称可点
+		at := float32(0)
+		for i := 0; i < len(n.kids)-1; i++ {
+			at += n.weight[i] * max(size, 0)
+			a.splitGrip(c, w, box, n, i, at, size)
+			at += hairline
+		}
+	})
 }
 
-// splitGrip 是 n 层第 i 和第 i+1 个子节点之间的分隔线，双击平分这一层。
-func (a *app) splitGrip(c *ui.Context, w *workspace, n *nodeView, i int, size float32) {
-	key := gripKey(n, i)
+// splitGrip 是 n 层第 i 和第 i+1 个子节点之间的分隔线把手：实时拖动调比例、双击平分这一层。
+// KeepFocus 避免按住分隔线拖完后清空终端或编辑器的键盘焦点。
+func (a *app) splitGrip(c *ui.Context, w *workspace, box ui.Element, n *nodeView, i int, at, size float32) {
+	key := gripKey(w.ID, n, i)
 	h := n.split == splitH
-	line := vline(c)
-	if !h {
-		line = hline(c)
+	mid := at + hairline/2
+	grip := ui.Box(c.Key(key)).KeepFocus()
+	if h {
+		grip.Absolute().Top(0).Bottom(0).Left(mid - splitGripWidth/2).Width(splitGripWidth).Cursor(ui.CursorResizeEW)
+	} else {
+		grip.Absolute().Left(0).Right(0).Top(mid - splitGripWidth/2).Height(splitGripWidth).Cursor(ui.CursorResizeNS)
 	}
-	line.Children(func() {
-		grip := ui.Box(c.Key(key))
-		if h {
-			grip.Absolute().Top(0).Bottom(0).Left(-3).Width(7).Cursor(ui.CursorResizeEW)
-		} else {
-			grip.Absolute().Left(0).Right(0).Top(-3).Height(7).Cursor(ui.CursorResizeNS)
-		}
-		if dx, dy, held := grip.Dragged(); held {
-			if h {
-				a.splitDrag += dx
-			} else {
-				a.splitDrag += dy
+	dx, dy, held := grip.Dragged()
+	if grip.DoubleClicked() {
+		a.resizingSplit, a.splitGrab, a.splitDirty = "", 0, false
+		a.splitDbl = key
+		a.equalizeSplit(w, n)
+	} else if held {
+		// 双击平分的第二下按压尚未松手时，抑制同帧 Pass 1 或轻微晃动重新进入拖拽态
+		if a.splitDbl != key {
+			px, py, _ := box.PointerPosition()
+			pos, move := px, dx
+			if !h {
+				pos, move = py, dy
 			}
-			a.resizingSplit = key
-		} else if a.resizingSplit == key {
-			a.resizingSplit = ""
-			a.resizeSplit(w, n, i, a.splitDrag, size)
-			a.splitDrag = 0
+			if a.resizingSplit != key {
+				a.resizingSplit = key
+				a.splitGrab = (pos - move) - at
+			}
+			if move != 0 && size > 0 {
+				delta := (pos - a.splitGrab) - at
+				if delta > 0.01 || delta < -0.01 {
+					if a.applySplitResize(w, n, i, delta, size, false) {
+						a.splitDirty = true
+					}
+				}
+			}
 		}
-		if grip.DoubleClicked() {
-			a.equalizeSplit(w, n)
+	} else {
+		if a.splitDbl == key {
+			a.splitDbl = ""
 		}
 		if a.resizingSplit == key {
-			a.gripDrawn = true
+			a.resizingSplit, a.splitGrab = "", 0
+			if a.splitDirty {
+				a.splitDirty = false
+				a.saveState()
+			}
 		}
-		if grip.Hovered() || a.resizingSplit == key {
-			accent := c.Theme().Accent
-			grip.Draw(func(pt *ui.Painter, r ui.Rect) {
-				if h {
-					pt.Fill(ui.Rect{X: r.X + r.W/2 - 1, Y: r.Y, W: 2, H: r.H}, accent, 0)
-				} else {
-					pt.Fill(ui.Rect{X: r.X, Y: r.Y + r.H/2 - 1, W: r.W, H: 2}, accent, 0)
-				}
-			})
-		}
-	})
+	}
+	if a.resizingSplit == key || a.splitDbl == key {
+		a.gripDrawn = true
+	}
+	if grip.Hovered() || a.resizingSplit == key {
+		accent := c.Theme().Accent
+		grip.Draw(func(pt *ui.Painter, r ui.Rect) {
+			if h {
+				pt.Fill(ui.Rect{X: r.X + r.W/2 - 1, Y: r.Y, W: 2, H: r.H}, accent, 0)
+			} else {
+				pt.Fill(ui.Rect{X: r.X, Y: r.Y + r.H/2 - 1, W: r.W, H: 2}, accent, 0)
+			}
+		})
+	}
 }
 
 // cellView 画一格：标签栏和下面的内容。内容接住拖来的标签，按下时换焦点格。
@@ -1288,6 +1321,9 @@ func (a *app) cellView(c *ui.Context, w *workspace, i int, boxes *[]ui.Element) 
 			a.missingBar(c, w)
 		}
 		body := ui.Column(c.Key("body")).Grow(1).MinHeight(0)
+		if i < maxColumns {
+			body.Ref(&a.paneRef[i])
+		}
 		if b := body.Bounds(); i < maxColumns {
 			a.cellSize[i] = ui.Point{X: b.W, Y: b.H}
 		}
@@ -1338,7 +1374,7 @@ func (a *app) columnBody(c *ui.Context, w *workspace, i int) {
 		// 能拿焦点：Markdown 预览、图片这些没有编辑器的，选中时（d.focus）也把键盘焦点从别格的终端拿过来
 		box := ui.Column(c.Key(col.active)).Grow(1).Shrink(1).MinHeight(0).Background(c.Theme().Background).Focusable()
 		box.Children(func() {
-			a.docArea(c, w, v, d)
+			a.docArea(c, w, v, d, box)
 		})
 		if d.focus && i == a.pane {
 			d.focus = false

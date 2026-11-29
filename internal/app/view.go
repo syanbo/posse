@@ -74,8 +74,12 @@ func (a *app) build(c *ui.Context) {
 		a.ensurePanes(a.paneIDs(cur))
 	}
 	// 拖着的分隔线上一帧没画（那一层收起、变了样、切走）：松手的那一帧不会再画它，拖的状态在这里放掉
-	if strings.HasPrefix(a.resizingSplit, "split") && !a.gripDrawn {
-		a.resizingSplit, a.splitDrag = "", 0
+	if (strings.HasPrefix(a.resizingSplit, "split") || a.splitDbl != "") && !a.gripDrawn {
+		a.resizingSplit, a.splitGrab, a.splitDbl = "", 0, ""
+		if a.splitDirty {
+			a.splitDirty = false
+			a.saveState()
+		}
 	}
 	a.gripDrawn = false
 
@@ -279,10 +283,8 @@ func (a *app) shortcuts(c *ui.Context, w *workspace, cur *terminalInfo) {
 			a.searchIn(w, dir)
 		}
 		// 窗口的快捷键先于焦点拿到按键。⌘L 照旧开关文件栏（编辑器的"选中整行"让出），
-		// ⇧⌘G 在编辑器有焦点、Markdown 预览、Annotate 或终端开着查找栏时让给它们的"查找上一个"
-		doc := a.filesFor(w).cur
-		editing := a.filesActive(w) && doc != nil && (c.FocusWithin(doc.edRef) || doc.finding()) ||
-			!a.filesActive(w) && a.termFinding(c)
+		// ⇧⌘G 在任意可见分栏格的编辑器有焦点，或 Markdown 预览、Annotate、终端开着查找栏时让给它们的"查找上一个"
+		editing := a.paneFindActive(c, w)
 		if a.pressed(c, "filesPanel") {
 			if a.filesPanelOpen() {
 				a.closeFilesPanel()
@@ -290,9 +292,7 @@ func (a *app) shortcuts(c *ui.Context, w *workspace, cur *terminalInfo) {
 				a.openFilesPanel(w, a.filesFor(w).side)
 			}
 		}
-		if !a.filesActive(w) {
-			a.termFindKeys(c)
-		}
+		a.termFindKeys(c)
 		if !editing && a.pressed(c, "changes") {
 			a.toggleFilesPanel(w, sideChanges)
 		}

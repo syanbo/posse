@@ -1669,48 +1669,77 @@ func TestColumnsReorderInColumn(t *testing.T) {
 	}
 }
 
-// 拖分栏线：拖动途中各栏不变，松手才改；拖过头停在最小宽度；双击平分。
+// 拖分栏线：拖动途中实时改比例且不写盘、右侧热区也能抓中；拖过头停在最小宽度且回拉不空拖；松手写盘；双击平分且微动不回拉。
 func TestColumnsDividerDrag(t *testing.T) {
 	a, tt := twoColumnTester(t)
+	a.home = t.TempDir()
+	stateFile := filepath.Join(a.home, "ui.json")
 	// 模块侧栏收起后，主区域仍需让出常驻图标栏。
 	left := navigationWidth()
-	inner := 1200 - left - 1
+	inner := 1200 - left - hairline
 	line := func() float32 { return left + a.tree.weight[0]*inner }
 	gx := line()
 	before := a.tree.weight[0]
-	tt.Press(gx, 400)
+	// 从分隔线右侧 3px 抓起（以前会被右格遮挡点空），拖动途中比例立即变化但不写 ui.json
+	seqBefore := uiSaveSeq.Load()
+	tt.Press(gx+3, 400)
 	tt.Frame()
-	tt.Move(gx-60, 400)
+	tt.Move(gx+3-60, 400)
 	tt.Frame()
-	if a.tree.weight[0] != before || !strings.HasPrefix(a.resizingSplit, "split") {
-		t.Fatalf("while dragging: weight %v → %v resizing %q", before, a.tree.weight[0], a.resizingSplit)
+	if a.tree.weight[0] >= before || !strings.HasPrefix(a.resizingSplit, "split") || !a.splitDirty {
+		t.Fatalf("while dragging: weight %v → %v resizing %q dirty %v", before, a.tree.weight[0], a.resizingSplit, a.splitDirty)
 	}
-	tt.Release(gx-60, 400)
-	tt.Frame()
-	tt.Frame()
-	if a.tree.weight[0] >= before {
-		t.Fatalf("after release: weight %v, was %v", a.tree.weight[0], before)
+	if uiSaveSeq.Load() != seqBefore {
+		t.Fatalf("dragging divider should not save ui.json before release: seq %d → %d", seqBefore, uiSaveSeq.Load())
 	}
-	// 往左拖过头：停在最小宽度
+	want := before - 60/inner
+	if d := a.tree.weight[0] - want; d > 0.01 || d < -0.01 {
+		t.Fatalf("while dragging: weight %v, want %v", a.tree.weight[0], want)
+	}
+	tt.Release(gx+3-60, 400)
+	tt.Frame()
+	if a.resizingSplit != "" || a.splitDirty {
+		t.Fatalf("after release: resizing %q dirty %v", a.resizingSplit, a.splitDirty)
+	}
+	if uiSaveSeq.Load() == seqBefore {
+		t.Fatal("release should trigger saveState")
+	}
+	until(t, tt, "ui.json persisted", func() bool {
+		_, err := os.Stat(stateFile)
+		return err == nil
+	})
+	// 往左拖过头停在最小宽度，再往右拉回到最小宽度右方时立刻跟手，不累积空拖死区
 	gx = line()
 	tt.Press(gx, 400)
 	tt.Frame()
 	tt.Move(gx-800, 400)
 	tt.Frame()
-	tt.Release(gx-800, 400)
-	tt.Frame()
-	tt.Frame()
 	if w := a.tree.weight[0] * inner; w < colMinWidth()-2 || w > colMinWidth()+2 {
-		t.Fatalf("min width: %v, want %v", w, colMinWidth())
+		t.Fatalf("min width while dragging: %v, want %v", w, colMinWidth())
 	}
-	// 双击平分
+	// 指针移回最小宽度 + 40px 处，分隔线直接跟到 minWidth + 40px
+	backX := left + colMinWidth() + 40
+	tt.Move(backX, 400)
+	tt.Frame()
+	if w := a.tree.weight[0] * inner; w < colMinWidth()+38 || w > colMinWidth()+42 {
+		t.Fatalf("drag back from clamp: %v, want %v", w, colMinWidth()+40)
+	}
+	tt.Release(backX, 400)
+	tt.Frame()
+	// 双击平分（含第二下按压松手前微动 3px，不应撤回平分或重新进入拖拽态）
 	gx = line()
 	tt.ClickAt(gx, 400)
-	tt.ClickAt(gx, 400)
+	tt.Press(gx, 400)
 	tt.Frame()
+	tt.Move(gx+3, 400)
 	tt.Frame()
-	if d := a.tree.weight[0] - a.tree.weight[1]; d > 0.01 || d < -0.01 {
-		t.Fatalf("equalize: %v %v", a.tree.weight[0], a.tree.weight[1])
+	if a.resizingSplit != "" {
+		t.Fatalf("double-click hold jitter should not enter drag: %q", a.resizingSplit)
+	}
+	tt.Release(gx+3, 400)
+	tt.Frame()
+	if d := a.tree.weight[0] - a.tree.weight[1]; d > 0.01 || d < -0.01 || a.splitDbl != "" {
+		t.Fatalf("equalize: %v %v dbl=%q", a.tree.weight[0], a.tree.weight[1], a.splitDbl)
 	}
 }
 
@@ -1751,11 +1780,11 @@ func TestColumnsDragTabToBottom(t *testing.T) {
 // 正在拖的分隔线没了（那一层收起、变了样）：拖的状态放掉，不留到下一条同名的线上。
 func TestStaleGripDragReleased(t *testing.T) {
 	a, tt := twoColumnTester(t)
-	a.resizingSplit, a.splitDrag = "split/9:0", 50
+	a.resizingSplit, a.splitGrab, a.splitDirty, a.splitDbl = "split:w1/9:0", 2, true, "split:w1/9:0"
 	tt.Frame()
 	tt.Frame()
-	if a.resizingSplit != "" || a.splitDrag != 0 {
-		t.Fatalf("resizing %q drag %v", a.resizingSplit, a.splitDrag)
+	if a.resizingSplit != "" || a.splitGrab != 0 || a.splitDirty || a.splitDbl != "" {
+		t.Fatalf("resizing %q grab %v dirty %v dbl %q", a.resizingSplit, a.splitGrab, a.splitDirty, a.splitDbl)
 	}
 }
 

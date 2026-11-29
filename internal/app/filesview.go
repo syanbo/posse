@@ -437,7 +437,7 @@ func toggleChipPad(c *ui.Context, label, tip string, on bool, pad float32) bool 
 // --- 打开的文件
 
 // docArea 画一格里打开的文件 d。文件树、检索和改动在右边的文件栏里。
-func (a *app) docArea(c *ui.Context, w *workspace, v *filesView, d *fileDoc) {
+func (a *app) docArea(c *ui.Context, w *workspace, v *filesView, d *fileDoc, scope ui.Element) {
 	t := c.Theme()
 	d.ed.ReadOnly = !a.canEditDoc(d)
 	if d.web != nil {
@@ -499,11 +499,11 @@ func (a *app) docArea(c *ui.Context, w *workspace, v *filesView, d *fileDoc) {
 	case docText:
 		// Annotate 开着时在这个标签里显示逐行作者，关掉回到编辑器
 		if d.blame != nil {
-			a.blameView(c, w, v, d)
+			a.blameView(c, w, v, d, scope)
 			return
 		}
 		if d.mdPreview() {
-			a.markdownPreview(c, w, d)
+			a.markdownPreview(c, w, d, scope)
 			return
 		}
 		if d.htmlPreview() {
@@ -880,13 +880,13 @@ func isMarkdown(path string) bool {
 
 // markdownPreview 用历史页的 Markdown 渲染显示文档，只在内容变了之后重新解析。
 // 版心随字号等比放宽，放大后一行的字数不变。
-func (a *app) markdownPreview(c *ui.Context, w *workspace, d *fileDoc) {
+func (a *app) markdownPreview(c *ui.Context, w *workspace, d *fileDoc, scope ui.Element) {
 	if v := d.ed.Buffer.Version(); d.md == nil || v != d.mdVer {
 		d.md, d.mdVer = parseMarkdownDoc(d.ed.Buffer.String()), v
 	}
 	a.docImages(d, w.Path)
 	f := &d.find
-	f.shortcuts(c, a)
+	f.shortcuts(c, a, scope)
 	ui.Box(c).Grow(1).Children(func() {
 		f.begin()
 		ui.Scroll(c.Key("md:" + d.path)).Fill().TrackScroll(&d.mdScroll).Children(func() {
@@ -899,7 +899,7 @@ func (a *app) markdownPreview(c *ui.Context, w *workspace, d *fileDoc) {
 			})
 		})
 		f.end()
-		f.bar(c, a)
+		f.bar(c, a, scope)
 	})
 }
 

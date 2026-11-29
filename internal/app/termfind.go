@@ -88,19 +88,29 @@ func (a *app) closeTermFind(v *termView) {
 	a.focusTerm = true
 }
 
-// termFinding 报告终端的查找栏开着、焦点在终端区域里（终端或查找栏），这时 ⌘G、⇧⌘G 归它。
+// focusedFindingTerm 返回当前键盘焦点所在、且查找栏开着的终端视图（含 Tab 切到非焦点格的情况）。
+func (a *app) focusedFindingTerm(c *ui.Context) *termView {
+	for i := range min(len(a.cols), maxColumns) {
+		if v := a.panes[i]; v != nil && v.find.open && c.FocusWithin(a.termAreaRef[i]) {
+			return v
+		}
+	}
+	return nil
+}
+
+// termFinding 报告有终端的查找栏开着且键盘焦点在它的区域里（终端或查找栏），这时 ⌘G、⇧⌘G 归它。
 func (a *app) termFinding(c *ui.Context) bool {
-	v := a.focusView()
-	return v != nil && v.find.open && c.FocusWithin(a.termAreaRef[a.pane])
+	return a.focusedFindingTerm(c) != nil
 }
 
 // termFindKeys 在查找栏开着时处理跳转：⌘G 往上（更早的输出），⇧⌘G 往下。按键跟着编辑器的查找下一个、上一个。
 // 窗口的快捷键先于焦点拿到按键，焦点在终端里或输入框里都认。
 func (a *app) termFindKeys(c *ui.Context) {
-	if !a.termFinding(c) {
+	v := a.focusedFindingTerm(c)
+	if v == nil {
 		return
 	}
-	switch v := a.focusView(); {
+	switch {
 	case a.pressed(c, "editor.findNext"):
 		v.term.SearchNext()
 	case a.pressed(c, "editor.findPrevious"):

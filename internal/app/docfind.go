@@ -29,19 +29,64 @@ func (f *docFind) words() []string {
 }
 
 // shortcuts 在视图搭内容之前调用：⌘F 打开，栏开着时 ⌘G、⇧⌘G 跳。按键跟着编辑器的查找（快捷键表里的 editor.find 等）。
-func (f *docFind) shortcuts(c *ui.Context, a *app) {
-	if a.pressed(c, "editor.find") {
+// 分栏时只有焦点格（且键盘焦点不在其它格里）才注册窗口级快捷键，其余格只绑定在自身容器 scope 上，避免抢走终端或编辑器的 ⌘F。
+func (f *docFind) shortcuts(c *ui.Context, a *app, scope ui.Element) {
+	if a.docFindPressed(c, scope, "editor.find") {
 		f.open, f.focus, f.scroll = true, true, true
 	}
 	if !f.open {
 		return
 	}
 	switch {
-	case a.pressed(c, "editor.findNext"):
+	case a.docFindPressed(c, scope, "editor.findNext"):
 		f.step(1)
-	case a.pressed(c, "editor.findPrevious"):
+	case a.docFindPressed(c, scope, "editor.findPrevious"):
 		f.step(-1)
 	}
+}
+
+func (a *app) docFindPressed(c *ui.Context, scope ui.Element, id string) bool {
+	// 始终先注册元素级快捷键：焦点在当前文档格或查找栏内时优先命中自身，
+	// 避免另一格已打开查找栏的代码编辑器抢走窗口级 ⌘G / ⇧⌘G。
+	inScope := scope != (ui.Element{}) && a.pressedIn(scope, id)
+	if a.docFocusPane && !a.focusInOtherPane(c) {
+		win := a.pressed(c, id)
+		return inScope || win
+	}
+	return inScope
+}
+
+// focusInOtherPane 报告键盘焦点是否在非焦点格的内容区中（例如用 Tab 移到另一格终端或编辑器时）。
+func (a *app) focusInOtherPane(c *ui.Context) bool {
+	for i := range min(len(a.cols), maxColumns) {
+		if i != a.pane && c.FocusWithin(a.paneRef[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+// paneFindActive 报告当前是否应把 ⇧⌘G 让给任意可见分栏格的编辑器或查找栏，不触发开关改动页。
+func (a *app) paneFindActive(c *ui.Context, w *workspace) bool {
+	if a.termFinding(c) {
+		return true
+	}
+	for i, col := range a.cols {
+		if i >= maxColumns {
+			break
+		}
+		d := a.docByKey(w, col.active)
+		if d == nil {
+			continue
+		}
+		if c.FocusWithin(d.edRef) {
+			return true
+		}
+		if d.finding() && (i == a.pane && !a.focusInOtherPane(c) || c.FocusWithin(a.paneRef[i])) {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *docFind) step(d int) {
@@ -75,7 +120,8 @@ func (f *docFind) reveal(el ui.Element, from int) ui.Element {
 }
 
 // bar 画浮在视图右上角的查找栏，放在视图最外层的容器里、内容之后。
-func (f *docFind) bar(c *ui.Context, a *app) {
+// 关闭时把键盘焦点还给所属文档容器 scope，避免焦点归零后再次按 ⌘F 或方向键失效。
+func (f *docFind) bar(c *ui.Context, a *app, scope ui.Element) {
 	if !f.open {
 		return
 	}
@@ -86,7 +132,12 @@ func (f *docFind) bar(c *ui.Context, a *app) {
 		submit:  func() { f.step(1) }, submitBack: func() { f.step(-1) },
 		up: func() { f.step(-1) }, down: func() { f.step(1) },
 		upTip: a.withKey(L(c).FilesFindPrevious(), "editor.findPrevious"), downTip: a.withKey(L(c).FilesFindNext(), "editor.findNext"),
-		close: func() { f.open = false },
+		close: func() {
+			f.open = false
+			if scope != (ui.Element{}) {
+				scope.Focus()
+			}
+		},
 		status: func() string {
 			switch {
 			case f.query == "":

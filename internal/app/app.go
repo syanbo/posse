@@ -278,7 +278,9 @@ type app struct {
 	tree  *nodeView // 这一帧显示的分割树
 	// cellSize 是各格内容区上一帧的大小，判断还分不分得开
 	cellSize [maxColumns]ui.Point
-	// docFocusPane 是正在画的文件在不在焦点格里（columnBody 设，docArea 用）
+	// paneRef 是各分栏格内容区的句柄，用于判断键盘焦点是否在其它分栏格中
+	paneRef [maxColumns]ui.Ref
+	// docFocusPane 是正在画的文件所在格是否为焦点格（columnBody 设，docArea / docFind 用）
 	docFocusPane bool
 	// carryFind 是被常驻进程断开、等着重新接入的终端的查找栏，键是终端 ID
 	carryFind    map[string]termFind
@@ -436,8 +438,10 @@ type app struct {
 	resizingPanel   bool            // 正在拖文件栏的左边缘，松手时写 ui.json
 	resizingBranch  bool            // 正在拖分支弹窗的右边缘，松手时写 ui.json
 	resizingSide    bool            // 正在拖侧栏的右边缘，松手时写 ui.json
-	resizingSplit   string          // 正在拖的分栏线（paneDivider 的 key），松手时写 ui.json
-	splitDrag       float32         // 拖分隔线时累计的距离，松手才改比例
+	resizingSplit   string          // 正在拖的分栏线（gripKey），松手时写 ui.json
+	splitGrab       float32         // 拖分隔线时指针相对分隔线的按下偏移
+	splitDirty      bool            // 拖分隔线时已改动比例，松手或中止时写 ui.json
+	splitDbl        string          // 双击平分的分隔线键，在本次按压松手前抑制进入拖拽态
 	gripDrawn       bool            // 这一帧画了正在拖的分隔线
 	split           bool            // 这一帧主区域分成了几格（syncColumns 定）
 	focusHidden     bool            // 这一帧焦点格看不见（它的终端一时不在列表里）

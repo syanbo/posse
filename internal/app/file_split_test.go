@@ -8,9 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/files"
+	"posse/internal/gitx"
 )
 
 func TestFileTabSplitMenu(t *testing.T) {
@@ -178,5 +180,297 @@ func TestFileSplitRestoreAndMerge(t *testing.T) {
 	frame(b, restored)
 	if b.splitShown() || len(bv.docs) != 2 || bv.cur != remaining || !remaining.isModified() || b.unsaved != nil {
 		t.Fatal("merging should retain the selected view and its draft")
+	}
+}
+
+func interactivePreviewShell(t *testing.T, a *app, v *termView) *terminal.Terminal {
+	t.Helper()
+	light, dark := terminalThemes()
+	term, err := terminal.New(terminal.Options{
+		Conn:      nopConn{make(chan struct{})},
+		Font:      terminal.Font{Family: termFontFamily, Size: defaultFontSize},
+		Theme:     light,
+		DarkTheme: dark,
+		OnKey:     func(mods ui.Modifiers, key ui.Key) bool { return a.termKey(v, v.id, mods, key) },
+		OnText:    func(text string) bool { return a.termFindText(v, text) },
+	})
+	if err != nil {
+		t.Skip("terminal unavailable:", err)
+	}
+	t.Cleanup(func() { term.Close() })
+	term.Feed([]byte("hello from left terminal\r\nsecond line hello\r\n"))
+	return term
+}
+
+// 分栏后左侧终端、右侧 Markdown 预览：⌘F 按当前焦点格生效，右侧预览不再抢走左侧终端的 ⌘F。
+func TestSplitTermAndMarkdownFind(t *testing.T) {
+	a := previewApp(t)
+	root := filesWorkspace(t, a)
+	a.selected = "w2"
+	a.state.SidebarHidden = true
+	w := a.workspace("w2")
+	w.Terminals = []terminalInfo{{ID: "t_left", Agent: "claude", Running: true, Title: "Chat"}}
+	a.activeTerm[w.ID] = "t_left"
+	vLeft := &termView{id: "t_left"}
+	vLeft.term = interactivePreviewShell(t, a, vLeft)
+	a.panes = [maxColumns]*termView{vLeft}
+
+	readmePath := filepath.Join(root, "README.md")
+	a.openFile(w, readmePath, 0, [2]int{})
+	fv := a.files[w.ID]
+	mdDoc := fv.cur
+	a.state.Panes = map[string]layoutState{w.ID: twoCols([]string{"t_left"}, []string{docKey(mdDoc)}, 0)}
+	a.activeTerm[w.ID] = "t_left"
+	a.focusTerm = true
+
+	tt := newTester(a.build, 1200, 760)
+	until(t, tt, "README loaded", func() bool { return mdDoc.kind == docText && mdDoc.mdPreview() })
+	tt.Frame()
+
+	// 焦点在左侧终端，按 ⌘F 应打开左侧终端查找栏，而不是右侧 Markdown 查找栏
+	tt.Key(ui.Cmd, ui.KeyF)
+	tt.Frame()
+	if !vLeft.find.open || mdDoc.find.open {
+		t.Fatalf("left term Cmd+F: termFind=%v docFind=%v pane=%d", vLeft.find.open, mdDoc.find.open, a.pane)
+	}
+	// Esc 关闭左侧终端查找栏
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if vLeft.find.open {
+		t.Fatal("Escape should close left terminal find bar")
+	}
+
+	// 点击右侧 Markdown 预览区域，按 ⌘F 应打开右侧 Markdown 查找栏
+	tt.ClickAt(950, 360)
+	tt.Frame()
+	tt.Key(ui.Cmd, ui.KeyF)
+	tt.Frame()
+	if !mdDoc.find.open || vLeft.find.open || a.pane != 1 {
+		t.Fatalf("right md Cmd+F: termFind=%v docFind=%v pane=%d", vLeft.find.open, mdDoc.find.open, a.pane)
+	}
+
+	// 右侧查找栏仍开着时点回左侧终端，再按 ⌘F 应打开左侧终端查找栏
+	tt.ClickAt(300, 360)
+	tt.Frame()
+	tt.Key(ui.Cmd, ui.KeyF)
+	tt.Frame()
+	if !vLeft.find.open || a.pane != 0 {
+		t.Fatalf("back to left term Cmd+F: termFind=%v docFind=%v pane=%d", vLeft.find.open, mdDoc.find.open, a.pane)
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if vLeft.find.open {
+		t.Fatal("Escape should close left terminal find bar again")
+	}
+
+	// 拖完中间分隔线后不重新点回左格，直接按 ⌘F 仍应命中左侧终端（KeepFocus 保持焦点）
+	left := navigationWidth()
+	inner := 1200 - left - hairline
+	gx := left + a.tree.weight[0]*inner
+	tt.Press(gx, 400)
+	tt.Frame()
+	tt.Move(gx-40, 400)
+	tt.Frame()
+	tt.Release(gx-40, 400)
+	tt.Frame()
+	tt.Key(ui.Cmd, ui.KeyF)
+	tt.Frame()
+	if !vLeft.find.open || a.pane != 0 {
+		t.Fatalf("Cmd+F after dragging divider: termFind=%v pane=%d", vLeft.find.open, a.pane)
+	}
+}
+
+// 分栏后左侧终端、右侧 Annotate（blameView）：右侧也不应抢走左侧终端的 ⌘F。
+func TestSplitTermAndBlameFind(t *testing.T) {
+	a := previewApp(t)
+	root := filesWorkspace(t, a)
+	a.selected = "w2"
+	a.state.SidebarHidden = true
+	w := a.workspace("w2")
+	w.Terminals = []terminalInfo{{ID: "t_left", Agent: "claude", Running: true, Title: "Chat"}}
+	vLeft := &termView{id: "t_left"}
+	vLeft.term = interactivePreviewShell(t, a, vLeft)
+	a.panes = [maxColumns]*termView{vLeft}
+
+	goPath := filepath.Join(root, "main.go")
+	a.openFile(w, goPath, 0, [2]int{})
+	fv := a.files[w.ID]
+	doc := fv.cur
+	doc.blame = &blameDoc{
+		root:   root,
+		loaded: true,
+		lines:  []gitx.BlameLine{{Hash: "1234567890abcdef", Author: "dev", Summary: "init", Text: "package main"}},
+	}
+	a.state.Panes = map[string]layoutState{w.ID: twoCols([]string{"t_left"}, []string{docKey(doc)}, 0)}
+	a.activeTerm[w.ID] = "t_left"
+	a.focusTerm = true
+
+	tt := newTester(a.build, 1200, 760)
+	until(t, tt, "main.go loaded", func() bool { return doc.kind == docText })
+	tt.Frame()
+
+	tt.Key(ui.Cmd, ui.KeyF)
+	tt.Frame()
+	if !vLeft.find.open || doc.find.open {
+		t.Fatalf("left term Cmd+F with right blame: termFind=%v docFind=%v", vLeft.find.open, doc.find.open)
+	}
+}
+
+// 两侧都是 Markdown 预览分栏：⌘F 只打开当前焦点格的查找栏。
+func TestSplitTwoMarkdownFind(t *testing.T) {
+	a := previewApp(t)
+	root := filesWorkspace(t, a)
+	a.selected = "w2"
+	a.state.SidebarHidden = true
+	w := a.workspace("w2")
+	readmePath := filepath.Join(root, "README.md")
+	a.openFile(w, readmePath, 0, [2]int{})
+	fv := a.files[w.ID]
+	leftDoc := fv.cur
+	tt := newTester(a.build, 1200, 760)
+	until(t, tt, "README loaded", func() bool { return leftDoc.kind == docText && leftDoc.mdPreview() })
+
+	a.splitFileTab(w, leftDoc, 0, sideRight)
+	tt.Frame()
+	rightDoc := fv.cur
+	if rightDoc == leftDoc || !rightDoc.mdPreview() || a.pane != 1 {
+		t.Fatalf("split setup failed: pane=%d same=%v preview=%v", a.pane, rightDoc == leftDoc, rightDoc.mdPreview())
+	}
+
+	// 焦点在右格，按 ⌘F 只开右格查找栏
+	tt.Key(ui.Cmd, ui.KeyF)
+	tt.Frame()
+	if !rightDoc.find.open || leftDoc.find.open {
+		t.Fatalf("right md Cmd+F: left=%v right=%v", leftDoc.find.open, rightDoc.find.open)
+	}
+
+	// 点进左格，按 ⌘F 打开左格查找栏
+	tt.ClickAt(300, 360)
+	tt.Frame()
+	tt.Key(ui.Cmd, ui.KeyF)
+	tt.Frame()
+	if !leftDoc.find.open || a.pane != 0 {
+		t.Fatalf("left md Cmd+F: left=%v right=%v pane=%d", leftDoc.find.open, rightDoc.find.open, a.pane)
+	}
+}
+
+// 左侧代码编辑器 + 右侧 Markdown 预览：
+// 1. 焦点在左侧编辑器按 ⌘F 正向打开编辑器查找，不被右侧预览抢走；
+// 2. 左侧编辑器查找栏保持打开时，切到右侧 Markdown 打开查找栏，⌘G / ⇧⌘G 仍命中右侧预览，不被左侧编辑器抢走；
+// 3. 右侧预览按 Esc 关闭查找栏后归还焦点给自身容器。
+func TestSplitEditorAndMarkdownFind(t *testing.T) {
+	a := previewApp(t)
+	root := filesWorkspace(t, a)
+	a.selected = "w2"
+	a.state.SidebarHidden = true
+	w := a.workspace("w2")
+	a.openFile(w, filepath.Join(root, "main.go"), 0, [2]int{})
+	fv := a.files[w.ID]
+	goDoc := fv.cur
+	a.openFile(w, filepath.Join(root, "README.md"), 0, [2]int{})
+	mdDoc := fv.cur
+	a.state.Panes = map[string]layoutState{w.ID: twoCols([]string{docKey(goDoc)}, []string{docKey(mdDoc)}, 0)}
+	fv.cur = goDoc
+
+	tt := newTester(a.build, 1200, 760)
+	until(t, tt, "both loaded", func() bool { return goDoc.kind == docText && mdDoc.kind == docText && mdDoc.mdPreview() })
+	// 点进已加载完成的左格代码编辑器，按 ⌘F 并输入搜索词，正向验证编辑器查找栏打开且有命中
+	tt.ClickAt(300, 360)
+	tt.Frame()
+	tt.Key(ui.Cmd, ui.KeyF)
+	tt.Frame()
+	tt.Type("main")
+	tt.Frame()
+	edMatches, _ := goDoc.ed.FindMatches()
+	if edMatches == 0 || mdDoc.find.open {
+		t.Fatalf("left editor Cmd+F: edMatches=%d mdFind=%v", edMatches, mdDoc.find.open)
+	}
+
+	// 左格编辑器查找栏仍开着时点进右格 Markdown 预览，按 ⌘F 搜多次出现的词，再测 ⌘G / ⇧⌘G
+	tt.ClickAt(950, 360)
+	tt.Frame()
+	tt.Key(ui.Cmd, ui.KeyF)
+	tt.Frame()
+	tt.Type("true")
+	tt.Frame()
+	tt.Frame()
+	if !mdDoc.find.open || mdDoc.find.n < 2 || mdDoc.find.cur != 0 {
+		t.Fatalf("right md find: open=%v n=%d cur=%d", mdDoc.find.open, mdDoc.find.n, mdDoc.find.cur)
+	}
+	tt.Key(ui.Cmd, ui.KeyG)
+	tt.Frame()
+	if mdDoc.find.cur != 1 {
+		t.Fatalf("right md Cmd+G stolen or ignored: cur=%d, want 1", mdDoc.find.cur)
+	}
+	tt.Key(ui.Shift|ui.Cmd, ui.KeyG)
+	tt.Frame()
+	if mdDoc.find.cur != 0 || a.filesPanelOpen() {
+		t.Fatalf("right md Shift+Cmd+G: cur=%d filesPanelOpen=%v", mdDoc.find.cur, a.filesPanelOpen())
+	}
+	// Esc 关闭右格查找栏，焦点归还给右格文档容器
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if mdDoc.find.open {
+		t.Fatal("Escape should close right md find bar")
+	}
+	tt.Key(ui.Cmd, ui.KeyF)
+	tt.Frame()
+	if !mdDoc.find.open {
+		t.Fatal("Cmd+F after closing md find bar should reopen it")
+	}
+}
+
+// 键盘焦点在非焦点格（如 Tab 跨格）时：⌘F、⌘G、⇧⌘G 均归实际持焦点的分栏格，⇧⌘G 不误开右侧改动页。
+func TestSplitTabFocusFindAndNext(t *testing.T) {
+	a := previewApp(t)
+	root := filesWorkspace(t, a)
+	a.selected = "w2"
+	a.state.SidebarHidden = true
+	w := a.workspace("w2")
+	w.Terminals = []terminalInfo{{ID: "t_left", Agent: "claude", Running: true, Title: "Chat"}}
+	vLeft := &termView{id: "t_left"}
+	vLeft.term = interactivePreviewShell(t, a, vLeft)
+	a.panes = [maxColumns]*termView{vLeft}
+
+	a.openFile(w, filepath.Join(root, "README.md"), 0, [2]int{})
+	fv := a.files[w.ID]
+	mdDoc := fv.cur
+	// 初始点击左格终端拿到键盘焦点，再把逻辑焦点格设为右格 Markdown 预览，模拟键盘焦点留在非焦点格（同 Tab 跨格）
+	a.state.Panes = map[string]layoutState{w.ID: twoCols([]string{"t_left"}, []string{docKey(mdDoc)}, 0)}
+	a.activeTerm[w.ID] = "t_left"
+	a.focusTerm = true
+	tt := newTester(a.build, 1200, 760)
+	until(t, tt, "README loaded", func() bool { return mdDoc.kind == docText && mdDoc.mdPreview() })
+	tt.Frame()
+
+	// 切换逻辑焦点格到右格但不抢走左格键盘焦点（等同 Tab 跨格后的状态：a.pane==1 但焦点在 paneRef[0] 内的左终端）
+	mdDoc.focus = false
+	a.focusColumn(w, 1, false)
+	tt.Frame()
+	if a.pane != 1 || !a.filesActive(w) {
+		t.Fatalf("setup: pane=%d filesActive=%v", a.pane, a.filesActive(w))
+	}
+
+	// 按 ⌘F 打开左格终端查找栏，输入 "hello"
+	tt.Key(ui.Cmd, ui.KeyF)
+	tt.Frame()
+	if !vLeft.find.open || mdDoc.find.open {
+		t.Fatalf("cross-pane Cmd+F: termFind=%v mdFind=%v", vLeft.find.open, mdDoc.find.open)
+	}
+	tt.Type("hello")
+	tt.Frame()
+	until(t, tt, "terminal matches", func() bool { return vLeft.term.SearchStatus().Total >= 2 })
+
+	// ⌘G 和 ⇧⌘G 归左格终端查找，不误开右侧改动页
+	tt.Key(ui.Cmd, ui.KeyG)
+	tt.Frame()
+	selAfterNext := vLeft.term.SearchStatus().Selected
+	tt.Key(ui.Shift|ui.Cmd, ui.KeyG)
+	tt.Frame()
+	if a.filesPanelOpen() {
+		t.Fatal("Shift+Cmd+G in cross-pane terminal find should not open git changes panel")
+	}
+	if selAfterNext == 0 {
+		t.Fatalf("Cmd+G in cross-pane terminal find did not select a match: %+v", vLeft.term.SearchStatus())
 	}
 }
