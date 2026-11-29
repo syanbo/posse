@@ -5359,17 +5359,17 @@ func (msgs Messages) BranchWorkspaceName() string {
 	return Catalog.Format(msgs.locale, "branchWorkspaceName", nil)
 }
 
-// ChatAddProjectError says "Could not add the chat folder as a project: {error}"
+// ChatAddProjectError says "Could not add the drafts folder as a project: {error}"
 // in the language the app shows.
 //
-// Chat sidebar tile, settings card, or folder action: error message for
+// Drafts sidebar row, settings card, or folder action: error message for
 // AddProjectError. Values: error.
 func ChatAddProjectError(error string) string { return In(i18n.Locale()).ChatAddProjectError(error) }
 
-// ChatAddProjectError says "Could not add the chat folder as a project: {error}"
+// ChatAddProjectError says "Could not add the drafts folder as a project: {error}"
 // in the language of msgs.
 //
-// Chat sidebar tile, settings card, or folder action: error message for
+// Drafts sidebar row, settings card, or folder action: error message for
 // AddProjectError. Values: error.
 func (msgs Messages) ChatAddProjectError(error string) string {
 	return Catalog.Format(msgs.locale, "chatAddProjectError", map[string]any{"error": error})
@@ -5378,14 +5378,14 @@ func (msgs Messages) ChatAddProjectError(error string) string {
 // ChatChangeFolderButton says "Change…"
 // in the language the app shows.
 //
-// Chat sidebar tile, settings card, or folder action: label for
+// Drafts sidebar row, settings card, or folder action: label for
 // CommonChangeEllipsis.
 func ChatChangeFolderButton() string { return In(i18n.Locale()).ChatChangeFolderButton() }
 
 // ChatChangeFolderButton says "Change…"
 // in the language of msgs.
 //
-// Chat sidebar tile, settings card, or folder action: label for
+// Drafts sidebar row, settings card, or folder action: label for
 // CommonChangeEllipsis.
 func (msgs Messages) ChatChangeFolderButton() string {
 	return Catalog.Format(msgs.locale, "chatChangeFolderButton", nil)
@@ -5394,30 +5394,30 @@ func (msgs Messages) ChatChangeFolderButton() string {
 // ChatChooseButton says "Choose"
 // in the language the app shows.
 //
-// Chat sidebar tile, settings card, or folder action: label for
+// Drafts sidebar row, settings card, or folder action: label for
 // CommonChoose.
 func ChatChooseButton() string { return In(i18n.Locale()).ChatChooseButton() }
 
 // ChatChooseButton says "Choose"
 // in the language of msgs.
 //
-// Chat sidebar tile, settings card, or folder action: label for
+// Drafts sidebar row, settings card, or folder action: label for
 // CommonChoose.
 func (msgs Messages) ChatChooseButton() string {
 	return Catalog.Format(msgs.locale, "chatChooseButton", nil)
 }
 
-// ChatChooseFolderTitle says "Choose Chat Folder"
+// ChatChooseFolderTitle says "Choose Drafts Folder"
 // in the language the app shows.
 //
-// Chat sidebar tile, settings card, or folder action: heading for
+// Drafts sidebar row, settings card, or folder action: heading for
 // ChooseFolderTitle.
 func ChatChooseFolderTitle() string { return In(i18n.Locale()).ChatChooseFolderTitle() }
 
-// ChatChooseFolderTitle says "Choose Chat Folder"
+// ChatChooseFolderTitle says "Choose Drafts Folder"
 // in the language of msgs.
 //
-// Chat sidebar tile, settings card, or folder action: heading for
+// Drafts sidebar row, settings card, or folder action: heading for
 // ChooseFolderTitle.
 func (msgs Messages) ChatChooseFolderTitle() string {
 	return Catalog.Format(msgs.locale, "chatChooseFolderTitle", nil)
@@ -5426,46 +5426,46 @@ func (msgs Messages) ChatChooseFolderTitle() string {
 // ChatConvertProject says "Convert to Project"
 // in the language the app shows.
 //
-// Chat sidebar tile, settings card, or folder action: label for
+// Drafts sidebar row, settings card, or folder action: label for
 // ConvertProject.
 func ChatConvertProject() string { return In(i18n.Locale()).ChatConvertProject() }
 
 // ChatConvertProject says "Convert to Project"
 // in the language of msgs.
 //
-// Chat sidebar tile, settings card, or folder action: label for
+// Drafts sidebar row, settings card, or folder action: label for
 // ConvertProject.
 func (msgs Messages) ChatConvertProject() string {
 	return Catalog.Format(msgs.locale, "chatConvertProject", nil)
 }
 
-// ChatDefaultModel says "Default Chat Model"
+// ChatDefaultModel says "Default Draft Model"
 // in the language the app shows.
 //
-// Chat sidebar plus button’s context-menu action and the title of its
-// default model picker.
+// Drafts sidebar row context-menu action and the title of its default model
+// picker.
 func ChatDefaultModel() string { return In(i18n.Locale()).ChatDefaultModel() }
 
-// ChatDefaultModel says "Default Chat Model"
+// ChatDefaultModel says "Default Draft Model"
 // in the language of msgs.
 //
-// Chat sidebar plus button’s context-menu action and the title of its
-// default model picker.
+// Drafts sidebar row context-menu action and the title of its default model
+// picker.
 func (msgs Messages) ChatDefaultModel() string {
 	return Catalog.Format(msgs.locale, "chatDefaultModel", nil)
 }
 
-// ChatGrokNote says "Grok asks for confirmation in each untrusted folder. Press y on the first screen of a new chat."
+// ChatGrokNote says "Grok asks for confirmation in each untrusted folder. Press y on the first screen of a new draft session."
 // in the language the app shows.
 //
-// Chat sidebar tile, settings card, or folder action: explanation for
+// Drafts sidebar row, settings card, or folder action: explanation for
 // GrokNote.
 func ChatGrokNote() string { return In(i18n.Locale()).ChatGrokNote() }
 
-// ChatGrokNote says "Grok asks for confirmation in each untrusted folder. Press y on the first screen of a new chat."
+// ChatGrokNote says "Grok asks for confirmation in each untrusted folder. Press y on the first screen of a new draft session."
 // in the language of msgs.
 //
-// Chat sidebar tile, settings card, or folder action: explanation for
+// Drafts sidebar row, settings card, or folder action: explanation for
 // GrokNote.
 func (msgs Messages) ChatGrokNote() string {
 	return Catalog.Format(msgs.locale, "chatGrokNote", nil)
@@ -5474,13 +5474,15 @@ func (msgs Messages) ChatGrokNote() string {
 // ChatOpenFolder says "Open Folder in Finder"
 // in the language the app shows.
 //
-// Chat sidebar tile, settings card, or folder action: label for OpenFolder.
+// Drafts sidebar row, settings card, or folder action: label for
+// OpenFolder.
 func ChatOpenFolder() string { return In(i18n.Locale()).ChatOpenFolder() }
 
 // ChatOpenFolder says "Open Folder in Finder"
 // in the language of msgs.
 //
-// Chat sidebar tile, settings card, or folder action: label for OpenFolder.
+// Drafts sidebar row, settings card, or folder action: label for
+// OpenFolder.
 func (msgs Messages) ChatOpenFolder() string {
 	return Catalog.Format(msgs.locale, "chatOpenFolder", nil)
 }
@@ -5488,14 +5490,14 @@ func (msgs Messages) ChatOpenFolder() string {
 // ChatOpenFolderError says "Could not open in Finder: {error}"
 // in the language the app shows.
 //
-// Chat sidebar tile, settings card, or folder action: error message for
+// Drafts sidebar row, settings card, or folder action: error message for
 // OpenFolderError. Values: error.
 func ChatOpenFolderError(error string) string { return In(i18n.Locale()).ChatOpenFolderError(error) }
 
 // ChatOpenFolderError says "Could not open in Finder: {error}"
 // in the language of msgs.
 //
-// Chat sidebar tile, settings card, or folder action: error message for
+// Drafts sidebar row, settings card, or folder action: error message for
 // OpenFolderError. Values: error.
 func (msgs Messages) ChatOpenFolderError(error string) string {
 	return Catalog.Format(msgs.locale, "chatOpenFolderError", map[string]any{"error": error})
@@ -5504,43 +5506,45 @@ func (msgs Messages) ChatOpenFolderError(error string) string {
 // ChatSaveDefaultAndStart says "Set as Default and Start"
 // in the language the app shows.
 //
-// Button that saves the default chat model and starts a new chat with it.
+// Button that saves the default draft model and starts a new draft session
+// with it.
 func ChatSaveDefaultAndStart() string { return In(i18n.Locale()).ChatSaveDefaultAndStart() }
 
 // ChatSaveDefaultAndStart says "Set as Default and Start"
 // in the language of msgs.
 //
-// Button that saves the default chat model and starts a new chat with it.
+// Button that saves the default draft model and starts a new draft session
+// with it.
 func (msgs Messages) ChatSaveDefaultAndStart() string {
 	return Catalog.Format(msgs.locale, "chatSaveDefaultAndStart", nil)
 }
 
-// ChatSettingsNote says "Chat at the top of the sidebar opens this folder and adds it as a project on first use. Each agent session gets a sub…"
+// ChatSettingsNote says "Drafts at the top of the project list opens this folder and adds it as a project on first use. Each agent session get…"
 // in the language the app shows.
 //
-// Chat sidebar tile, settings card, or folder action: explanation for
+// Drafts sidebar row, settings card, or folder action: explanation for
 // SettingsNote.
 func ChatSettingsNote() string { return In(i18n.Locale()).ChatSettingsNote() }
 
-// ChatSettingsNote says "Chat at the top of the sidebar opens this folder and adds it as a project on first use. Each agent session gets a sub…"
+// ChatSettingsNote says "Drafts at the top of the project list opens this folder and adds it as a project on first use. Each agent session get…"
 // in the language of msgs.
 //
-// Chat sidebar tile, settings card, or folder action: explanation for
+// Drafts sidebar row, settings card, or folder action: explanation for
 // SettingsNote.
 func (msgs Messages) ChatSettingsNote() string {
 	return Catalog.Format(msgs.locale, "chatSettingsNote", nil)
 }
 
-// ChatTitle says "Chat"
+// ChatTitle says "Drafts"
 // in the language the app shows.
 //
-// Chat sidebar tile, settings card, or folder action: heading for Title.
+// Drafts sidebar row, settings card, or folder action: heading for Title.
 func ChatTitle() string { return In(i18n.Locale()).ChatTitle() }
 
-// ChatTitle says "Chat"
+// ChatTitle says "Drafts"
 // in the language of msgs.
 //
-// Chat sidebar tile, settings card, or folder action: heading for Title.
+// Drafts sidebar row, settings card, or folder action: heading for Title.
 func (msgs Messages) ChatTitle() string {
 	return Catalog.Format(msgs.locale, "chatTitle", nil)
 }
@@ -14467,13 +14471,13 @@ func (msgs Messages) KeysNewBranchLabel() string {
 	return Catalog.Format(msgs.locale, "keysNewBranchLabel", nil)
 }
 
-// KeysNewChatLabel says "New Chat"
+// KeysNewChatLabel says "New Draft"
 // in the language the app shows.
 //
 // Keyboard Shortcuts settings: label for NewChatLabel.
 func KeysNewChatLabel() string { return In(i18n.Locale()).KeysNewChatLabel() }
 
-// KeysNewChatLabel says "New Chat"
+// KeysNewChatLabel says "New Draft"
 // in the language of msgs.
 //
 // Keyboard Shortcuts settings: label for NewChatLabel.
@@ -14481,13 +14485,13 @@ func (msgs Messages) KeysNewChatLabel() string {
 	return Catalog.Format(msgs.locale, "keysNewChatLabel", nil)
 }
 
-// KeysNewChatNote says "Opens Chat and starts a session with the default chat model. If no default is available, opens the model picker."
+// KeysNewChatNote says "Opens Drafts and starts a session with the default draft model. If no default is available, opens the model picker."
 // in the language the app shows.
 //
 // Keyboard Shortcuts settings: explanation for NewChatNote.
 func KeysNewChatNote() string { return In(i18n.Locale()).KeysNewChatNote() }
 
-// KeysNewChatNote says "Opens Chat and starts a session with the default chat model. If no default is available, opens the model picker."
+// KeysNewChatNote says "Opens Drafts and starts a session with the default draft model. If no default is available, opens the model picker."
 // in the language of msgs.
 //
 // Keyboard Shortcuts settings: explanation for NewChatNote.

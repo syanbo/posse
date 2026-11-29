@@ -6085,6 +6085,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Ultra'**
   String get sessionEffortUltra;
+
+  /// Pinned scratch workspace row at the top of the home projects list.
+  ///
+  /// In en, this message translates to:
+  /// **'Drafts'**
+  String get homeDrafts;
+
+  /// Tooltip for starting a new session in the pinned Drafts workspace.
+  ///
+  /// In en, this message translates to:
+  /// **'New Draft'**
+  String get homeNewDraft;
 }
 
 class _AppLocalizationsDelegate

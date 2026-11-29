@@ -3611,4 +3611,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get sessionEffortUltra => 'Ultra';
+
+  @override
+  String get homeDrafts => 'Drafts';
+
+  @override
+  String get homeNewDraft => 'New Draft';
 }

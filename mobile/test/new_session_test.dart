@@ -1397,4 +1397,210 @@ void main() {
       expect(call.$2['fast'], isFalse);
     },
   );
+
+  // 草稿面板保持打开时电脑改了草稿目录：启动前必须向服务端核对最新草稿工作区，不能落到旧目录
+  testWidgets(
+    'forChat new session verifies current chat directory on server after chatDir changes',
+    (tester) async {
+      final wOld = const WorktreeRow(
+        id: 'pA::wA',
+        repo: 'OldDrafts',
+        name: 'OldDrafts',
+        path: '/Users/x/OldDrafts',
+        branch: '',
+        live: 0,
+        isMain: true,
+        isChat: true,
+        lastActivityAt: 1700000000,
+      );
+      final rpc = _FakeRpc((method, params) async {
+        if (method == 'preflight.detectAgents') {
+          return {
+            'value': ['claude'],
+          };
+        }
+        if (method == 'posse.chat.ensure') {
+          return {
+            'worktree': {
+              'worktreeId': 'pB::wB',
+              'repo': 'NewDrafts',
+              'displayName': 'NewDrafts',
+              'path': '/Users/x/NewDrafts',
+              'isMainWorktree': true,
+              'isChat': true,
+            },
+          };
+        }
+        if (method == 'worktree.ps') {
+          return {
+            'worktrees': [
+              {
+                'worktreeId': 'pA::wA',
+                'repo': 'OldDrafts',
+                'displayName': 'OldDrafts',
+                'path': '/Users/x/OldDrafts',
+                'isMainWorktree': true,
+                'isChat': false,
+              },
+              {
+                'worktreeId': 'pB::wB',
+                'repo': 'NewDrafts',
+                'displayName': 'NewDrafts',
+                'path': '/Users/x/NewDrafts',
+                'isMainWorktree': true,
+                'isChat': true,
+              },
+            ],
+          };
+        }
+        if (method == 'session.tabs.createTerminal') {
+          return {'terminalId': 't-new'};
+        }
+        return const {};
+      });
+      final m = _TestAppModel(fakeRpc: rpc)
+        ..agents = const ['claude']
+        ..worktrees = [wOld]
+        ..hostStatus = const HostStatusInfo(
+          serverCapabilities: {'posse.chat.v1'},
+        );
+      final ctx = GlobalKey();
+      await tester.pumpWidget(_wrapApp(ctx, null));
+      showNewSession(ctx.currentContext!, m, forChat: true).ignore();
+      await tester.pumpAndSettle();
+
+      final startBtn = find.text('Start Chat with Claude');
+      await tester.ensureVisible(startBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(startBtn);
+      await tester.pumpAndSettle();
+
+      expect(
+        rpc.calls.where((c) => c.$1 == 'posse.chat.ensure'),
+        hasLength(1),
+      );
+      final create = rpc.calls
+          .where((c) => c.$1 == 'session.tabs.createTerminal')
+          .single;
+      expect(create.$2['worktree'], 'pB::wB');
+      expect(create.$2['requireChat'], isTrue);
+    },
+  );
+
+  // ensure 返回旧目录 A、紧接着刷新表明草稿已改到 B 时，必须中止本次启动，绝不能在 A 启动 Agent
+  testWidgets(
+    'forChat aborts launch when refresh reveals ensured workspace is no longer chat',
+    (tester) async {
+      final wOld = const WorktreeRow(
+        id: 'pA::wA',
+        repo: 'OldDrafts',
+        name: 'OldDrafts',
+        path: '/Users/x/OldDrafts',
+        branch: '',
+        live: 0,
+        isMain: true,
+        isChat: true,
+        lastActivityAt: 1700000000,
+      );
+      final rpc = _FakeRpc((method, params) async {
+        if (method == 'preflight.detectAgents') {
+          return {
+            'value': ['claude'],
+          };
+        }
+        if (method == 'posse.chat.ensure') {
+          return {
+            'worktree': {
+              'worktreeId': 'pA::wA',
+              'repo': 'OldDrafts',
+              'displayName': 'OldDrafts',
+              'path': '/Users/x/OldDrafts',
+              'isMainWorktree': true,
+              'isChat': true,
+            },
+          };
+        }
+        if (method == 'worktree.ps') {
+          return {
+            'worktrees': [
+              {
+                'worktreeId': 'pA::wA',
+                'repo': 'OldDrafts',
+                'displayName': 'OldDrafts',
+                'path': '/Users/x/OldDrafts',
+                'isMainWorktree': true,
+                'isChat': false,
+              },
+              {
+                'worktreeId': 'pB::wB',
+                'repo': 'NewDrafts',
+                'displayName': 'NewDrafts',
+                'path': '/Users/x/NewDrafts',
+                'isMainWorktree': true,
+                'isChat': true,
+              },
+            ],
+          };
+        }
+        return const {};
+      });
+      final m = _TestAppModel(fakeRpc: rpc)
+        ..agents = const ['claude']
+        ..worktrees = [wOld]
+        ..hostStatus = const HostStatusInfo(
+          serverCapabilities: {'posse.chat.v1'},
+        );
+      final ctx = GlobalKey();
+      await tester.pumpWidget(_wrapApp(ctx, null));
+      showNewSession(ctx.currentContext!, m, forChat: true).ignore();
+      await tester.pumpAndSettle();
+
+      final startBtn = find.text('Start Chat with Claude');
+      await tester.ensureVisible(startBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(startBtn);
+      await tester.pumpAndSettle();
+
+      expect(
+        rpc.calls.where((c) => c.$1 == 'session.tabs.createTerminal'),
+        isEmpty,
+      );
+    },
+  );
+
+  // 重连后主机能力尚未返回（hostStatus == null）时，草稿模式禁用启动，防止跳过服务端核对落到旧目录
+  testWidgets(
+    'forChat disables start while hostStatus is pending after reconnect',
+    (tester) async {
+      final wOld = const WorktreeRow(
+        id: 'pA::wA',
+        repo: 'OldDrafts',
+        name: 'OldDrafts',
+        path: '/Users/x/OldDrafts',
+        branch: '',
+        live: 0,
+        isMain: true,
+        isChat: true,
+        lastActivityAt: 1700000000,
+      );
+      final rpc = _FakeRpc((method, params) async {
+        if (method == 'preflight.detectAgents') {
+          return {
+            'value': ['claude'],
+          };
+        }
+        return const {};
+      });
+      final m = _TestAppModel(fakeRpc: rpc)
+        ..agents = const ['claude']
+        ..worktrees = [wOld];
+      final ctx = GlobalKey();
+      await tester.pumpWidget(_wrapApp(ctx, null));
+      showNewSession(ctx.currentContext!, m, forChat: true).ignore();
+      await tester.pumpAndSettle();
+
+      final btn = tester.widget<FilledButton>(find.byType(FilledButton));
+      expect(btn.onPressed, isNull);
+    },
+  );
 }

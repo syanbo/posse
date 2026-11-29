@@ -3416,4 +3416,10 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get sessionEffortUltra => 'Ultra';
+
+  @override
+  String get homeDrafts => '草稿';
+
+  @override
+  String get homeNewDraft => '新草稿';
 }

@@ -603,9 +603,10 @@ func (d *Daemon) onExitGen(id string, runGen int64, code int) {
 }
 
 type terminalCreateParams struct {
-	Workspace string   `json:"workspace"`
-	Command   []string `json:"command"`
-	Agent     string   `json:"agent"`
+	Workspace   string   `json:"workspace"`
+	RequireChat bool     `json:"requireChat,omitempty"`
+	Command     []string `json:"command"`
+	Agent       string   `json:"agent"`
 	agent.Model
 	Prompt string `json:"prompt"`
 	Cols   int    `json:"cols"`
@@ -620,6 +621,9 @@ func (d *Daemon) terminalCreate(ctx context.Context, raw json.RawMessage) (any, 
 	w, err := d.workspace(p.Workspace)
 	if err != nil {
 		return nil, err
+	}
+	if p.RequireChat && (w.Kind != "main" || !samePath(w.Path, agent.ChatDir(d.cfg.Home))) {
+		return nil, rpc.Errorf(rpc.CodeConflict, "chat directory changed; refresh before starting a chat")
 	}
 	var s *session
 	switch {

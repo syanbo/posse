@@ -61,6 +61,28 @@ func TestHostChatViewerAndDiscovery(t *testing.T) {
 }
 
 func TestHostChatCreateResult(t *testing.T) {
+	// 仅切换到未创建的草稿页不发 chat.ensure、不提前写盘。
+	{
+		a, f := requestTestApp(t, "remote")
+		takeRequestTestControl(t, a)
+		a.loaded = true
+		a.chatDir = filepath.Join(t.TempDir(), "not-on-client")
+		var writes atomic.Int32
+		f.mu.Lock()
+		f.desktopCall = func(_ context.Context, p rpc.DesktopCall) (any, error) {
+			if write, _ := rpc.DesktopMethod(p.Method); write {
+				writes.Add(1)
+			}
+			return nil, nil
+		}
+		f.mu.Unlock()
+		a.openChat(appL(), false)
+		a.runPending()
+		if writes.Load() != 0 || a.chatAdding != nil || a.selected != chatVirtualID {
+			t.Fatalf("selecting empty remote drafts wrote to target: writes=%d adding=%v sel=%q", writes.Load(), a.chatAdding != nil, a.selected)
+		}
+	}
+
 	for _, mode := range []string{"success", "fresh", "unknown", "late"} {
 		t.Run(mode, func(t *testing.T) {
 			a, f := requestTestApp(t, "remote")
@@ -98,9 +120,13 @@ func TestHostChatCreateResult(t *testing.T) {
 			}
 			f.mu.Unlock()
 			// a.c 故意为空，调用必须使用捕获的 host Client。
-			a.openChat(appL(), mode == "fresh")
+			if mode == "fresh" {
+				a.openChat(appL(), true)
+			} else {
+				a.ensureChatAnd(appL(), nil)
+			}
 			waitConnectionEvent(t, entered)
-			a.openChat(appL(), false)
+			a.openChat(appL(), true)
 			if mode == "late" {
 				takeRequestTestControl(t, a)
 			}
@@ -142,7 +168,18 @@ func TestHostChatFolderMenu(t *testing.T) {
 	f.mu.Lock()
 	f.desktopCall = func(_ context.Context, p rpc.DesktopCall) (any, error) { writes.Add(1); return nil, nil }
 	f.mu.Unlock()
+
+	// 只读查看端既不提供本机访达入口，也隐藏「转为项目」写入口。
 	seq := 0
+	viewerMenu := newPopMenu(&seq, -1)
+	a.chatFolderMenu(appL(), viewerMenu, term)
+	if len(viewerMenu.items) != 0 {
+		t.Fatalf("viewer saw remote chat folder actions: %+v", viewerMenu.items)
+	}
+
+	// 接管控制权后显示「转为项目」，仍不提供本机访达入口。
+	takeRequestTestControl(t, a)
+	seq = 0
 	menu := newPopMenu(&seq, -1)
 	a.chatFolderMenu(appL(), menu, term)
 	var convert int
@@ -155,12 +192,6 @@ func TestHostChatFolderMenu(t *testing.T) {
 		}
 	}
 	if convert == 0 {
-		t.Fatal("convert action missing")
-	}
-	seq = 0
-	a.chatFolderMenu(appL(), newPopMenu(&seq, convert), term)
-	a.runPending()
-	if writes.Load() != 0 || a.err == "" {
-		t.Fatal("viewer converted chat to project")
+		t.Fatal("convert action missing for controller")
 	}
 }

@@ -13,6 +13,7 @@ class WorktreeRow {
     this.terminals = 0,
     this.isMain = false,
     this.isWorktree = false,
+    this.isChat = false,
     this.lastActivityAt = 0,
     this.iconText = '',
     this.iconImage = '',
@@ -31,6 +32,9 @@ class WorktreeRow {
 
   /// git worktree：posse 建的，或从别处加进来的。和桌面一样用分支图标。
   final bool isWorktree;
+
+  /// 草稿目录主工作区：首页置顶单行展示，不显示路径副标题。
+  final bool isChat;
   final int lastActivityAt;
 
   /// 桌面侧栏给项目设的图标：文字或 emoji，或者一张图片的文件名（经 posse.projectIcon 取）。都空是默认的文件夹。
@@ -81,47 +85,50 @@ class SessionTab {
       (sessionId?.isNotEmpty ?? false);
 }
 
+WorktreeRow? parseWorktree(Object? item) {
+  if (item is! Map) return null;
+  final id = item['worktreeId'];
+  if (id is! String || id.isEmpty) return null;
+  return WorktreeRow(
+    id: id,
+    repo: item['repo'] as String? ?? '',
+    name: item['displayName'] as String? ?? id,
+    path: item['path'] as String? ?? '',
+    branch: item['branch'] as String? ?? '',
+    live: item['liveTerminalCount'] is num
+        ? (item['liveTerminalCount'] as num).toInt()
+        : 0,
+    terminals: switch (item['posseTerminalCount'] ?? item['liveTerminalCount']) {
+      final num n => n.toInt(),
+      _ => 0,
+    },
+    isMain: item['isMainWorktree'] == true,
+    // 旧常驻进程不报，按有没有分支猜
+    isWorktree: item['isWorktree'] is bool
+        ? item['isWorktree'] as bool
+        : item['isMainWorktree'] != true &&
+              (item['branch'] as String? ?? '').isNotEmpty,
+    isChat: item['isChat'] == true,
+    lastActivityAt: item['lastActivityAt'] is num
+        ? (item['lastActivityAt'] as num).toInt()
+        : 0,
+    iconText: switch (item['repoIcon']) {
+      {'text': final String text} => text,
+      _ => '',
+    },
+    iconImage: switch (item['repoIcon']) {
+      {'image': final String image} => image,
+      _ => '',
+    },
+  );
+}
+
 List<WorktreeRow> parseWorktrees(Object? raw) {
   if (raw is! List) return const [];
   final out = <WorktreeRow>[];
   for (final item in raw) {
-    if (item is! Map) continue;
-    final id = item['worktreeId'];
-    if (id is! String || id.isEmpty) continue;
-    out.add(
-      WorktreeRow(
-        id: id,
-        repo: item['repo'] as String? ?? '',
-        name: item['displayName'] as String? ?? id,
-        path: item['path'] as String? ?? '',
-        branch: item['branch'] as String? ?? '',
-        live: item['liveTerminalCount'] is num
-            ? (item['liveTerminalCount'] as num).toInt()
-            : 0,
-        terminals: switch (item['posseTerminalCount'] ??
-            item['liveTerminalCount']) {
-          final num n => n.toInt(),
-          _ => 0,
-        },
-        isMain: item['isMainWorktree'] == true,
-        // 旧常驻进程不报，按有没有分支猜
-        isWorktree: item['isWorktree'] is bool
-            ? item['isWorktree'] as bool
-            : item['isMainWorktree'] != true &&
-                  (item['branch'] as String? ?? '').isNotEmpty,
-        lastActivityAt: item['lastActivityAt'] is num
-            ? (item['lastActivityAt'] as num).toInt()
-            : 0,
-        iconText: switch (item['repoIcon']) {
-          {'text': final String text} => text,
-          _ => '',
-        },
-        iconImage: switch (item['repoIcon']) {
-          {'image': final String image} => image,
-          _ => '',
-        },
-      ),
-    );
+    final row = parseWorktree(item);
+    if (row != null) out.add(row);
   }
   return out;
 }

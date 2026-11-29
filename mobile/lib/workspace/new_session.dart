@@ -13,19 +13,24 @@ import 'agent_models.dart';
 import 'models.dart';
 import 'workspace.dart';
 
-/// 打开新建会话的面板。[worktree] 为空时先在面板里选工作区。
+/// 打开新建会话的面板。[worktree] 为空且非 [forChat] 时先在面板里选工作区。
 Future<void> showNewSession(
   BuildContext context,
   PosseAppModel model, {
   WorktreeRow? worktree,
+  bool forChat = false,
 }) {
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
     showDragHandle: true,
     useSafeArea: true,
-    builder: (_) =>
-        _NewSessionSheet(model: model, worktree: worktree, host: context),
+    builder: (_) => _NewSessionSheet(
+      model: model,
+      worktree: worktree,
+      forChat: forChat,
+      host: context,
+    ),
   );
 }
 
@@ -33,11 +38,13 @@ class _NewSessionSheet extends StatefulWidget {
   const _NewSessionSheet({
     required this.model,
     required this.worktree,
+    required this.forChat,
     required this.host,
   });
 
   final PosseAppModel model;
   final WorktreeRow? worktree;
+  final bool forChat;
 
   /// 面板外面的页面：建好以后从这里打开会话。
   final BuildContext host;
@@ -48,7 +55,18 @@ class _NewSessionSheet extends StatefulWidget {
 
 class _NewSessionSheetState extends State<_NewSessionSheet> {
   final _prompt = TextEditingController();
-  late WorktreeRow? _worktree = widget.worktree ?? _defaultWorktree();
+  late var _forChat =
+      widget.forChat ||
+      (widget.worktree != null && widget.worktree!.isChat) ||
+      (widget.worktree == null &&
+          widget.model.worktrees.isEmpty &&
+          widget.model.supportsChat);
+  late WorktreeRow? _worktree = widget.forChat
+      ? widget.model.worktrees.where((w) => w.isChat).firstOrNull
+      : widget.worktree ??
+            (_forChat
+                ? widget.model.worktrees.where((w) => w.isChat).firstOrNull
+                : _defaultWorktree());
 
   /// 选中的 agent，null 是普通终端；没点过时跟着电脑给的列表选第一个。
   late String? _agent = widget.model.agents.firstOrNull;
@@ -58,6 +76,7 @@ class _NewSessionSheetState extends State<_NewSessionSheet> {
   late List<String> _shown = widget.model.agents;
   late PhoneRpc? _shownRpc = widget.model.rpc;
   late bool _supportsModels = widget.model.supportsModels;
+  late bool _supportsChat = widget.model.supportsChat;
   AgentModelList? _shownCatalog;
   var _shownLoading = false;
   AgentLaunchPref _shownPref = const AgentLaunchPref();
@@ -117,24 +136,51 @@ class _NewSessionSheetState extends State<_NewSessionSheet> {
       if (!keep && !_busy) nextAgent = agents.firstOrNull;
     }
     var nextWorktree = _worktree;
+    var nextForChat = _forChat;
     final rows = widget.model.worktrees;
-    if (widget.worktree != null) {
+    if (widget.forChat) {
+      // 草稿入口始终跟踪当前草稿工作区，不锁死旧目录 ID。
+      nextForChat = true;
+      nextWorktree = rows.where((r) => r.isChat).firstOrNull;
+    } else if (widget.worktree != null) {
       // 固定工作区模式：始终按原工作区 ID 在当前连接的最新工作区列表里重绑。
       // 切机/重连清空列表时先置空禁启，待新连接补回同 ID 工作区后自动恢复可启动。
       final fixedId = widget.worktree!.id;
       final matched = rows.where((r) => r.id == fixedId).firstOrNull;
       if (matched != null) {
         nextWorktree = matched;
+        nextForChat = matched.isChat;
       } else if (rpcChanged || _worktree == null) {
         nextWorktree = null;
+        nextForChat = false;
+      }
+    } else if (nextForChat) {
+      final chatRow = rows.where((r) => r.isChat).firstOrNull;
+      if (chatRow != null) {
+        nextWorktree = chatRow;
+      } else if (widget.model.supportsChat) {
+        nextWorktree = null;
+      } else {
+        nextForChat = false;
+        nextWorktree = _defaultWorktree();
       }
     } else {
       final matched = nextWorktree == null
           ? null
           : rows.where((r) => r.id == nextWorktree!.id).firstOrNull;
-      nextWorktree = matched ?? _defaultWorktree();
+      if (matched != null) {
+        nextWorktree = matched;
+        nextForChat = matched.isChat;
+      } else {
+        nextWorktree = _defaultWorktree();
+        nextForChat =
+            nextWorktree == null &&
+            rows.isEmpty &&
+            widget.model.supportsChat;
+      }
     }
     final nextSupport = widget.model.supportsModels;
+    final nextChatSupport = widget.model.supportsChat;
     final cfg = nextAgent != null && canConfigureAgentModel(nextAgent);
     final nextCatalog = cfg ? widget.model.modelCatalog(nextAgent) : null;
     final nextLoading = cfg ? widget.model.isLoadingModels(nextAgent) : false;
@@ -145,6 +191,8 @@ class _NewSessionSheetState extends State<_NewSessionSheet> {
     if (!agentsChanged &&
         !rpcChanged &&
         nextWorktree?.id == _worktree?.id &&
+        nextForChat == _forChat &&
+        nextChatSupport == _supportsChat &&
         nextAgent == _agent &&
         nextSupport == _supportsModels &&
         identical(nextCatalog, _shownCatalog) &&
@@ -157,6 +205,8 @@ class _NewSessionSheetState extends State<_NewSessionSheet> {
       _shown = agents;
       _shownRpc = widget.model.rpc;
       _worktree = nextWorktree;
+      _forChat = nextForChat;
+      _supportsChat = nextChatSupport;
       _agent = nextAgent;
       _supportsModels = nextSupport;
       _shownCatalog = nextCatalog;
@@ -182,15 +232,32 @@ class _NewSessionSheetState extends State<_NewSessionSheet> {
     final picked = await showWorkspacePicker(
       context,
       widget.model.worktrees,
-      selected: _worktree?.id,
+      selected: _forChat && _worktree == null
+          ? virtualChatWorktreeId
+          : _worktree?.id,
+      includeVirtualChat: widget.model.supportsChat,
     );
     if (picked == null || !mounted) return;
     // 切换电脑后丢弃旧选择器回来的过期工作区，仅接受仍属于当前连接列表的工作区。
     if (!identical(widget.model.rpc, openedRpc)) return;
+    if (picked.id == virtualChatWorktreeId) {
+      if (!widget.model.supportsChat) return;
+      final existing = widget.model.worktrees.where((r) => r.isChat).firstOrNull;
+      setState(() {
+        _forChat = true;
+        _worktree = existing;
+      });
+      return;
+    }
     final current = widget.model.worktrees
         .where((r) => r.id == picked.id)
         .firstOrNull;
-    if (current != null) setState(() => _worktree = current);
+    if (current != null) {
+      setState(() {
+        _forChat = current.isChat;
+        _worktree = current;
+      });
+    }
   }
 
   void _savePref(
@@ -264,17 +331,36 @@ class _NewSessionSheetState extends State<_NewSessionSheet> {
 
   Future<void> _start() async {
     final startRpc = widget.model.rpc;
-    final row = _worktree;
+    var row = _worktree;
+    // 重连后主机能力尚未返回时，草稿模式不能跳过服务端核对而直接使用缓存工作区。
+    if (_forChat && widget.model.hostStatus == null) return;
+    final verifyChat = _forChat && widget.model.supportsChat;
     // 防同一帧重绘前连续双击重复发出多次 createTerminal。
-    if (_busy || startRpc == null || row == null) return;
+    if (_busy || startRpc == null || (row == null && !verifyChat)) return;
+    final draftName = context.l10n.homeDrafts;
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
+      if (verifyChat) {
+        // 始终向服务端核对当下草稿工作区，避免打开面板期间电脑改过草稿目录而落到旧目录。
+        row = await widget.model.ensureChatWorktree(
+          draftName,
+          expectedRpc: startRpc,
+          verifyServer: true,
+        );
+        if (!mounted || row == null || !identical(widget.model.rpc, startRpc)) {
+          if (mounted) setState(() => _busy = false);
+          return;
+        }
+        _worktree = row;
+      }
+      if (row == null) return;
       final prompt = _prompt.text.trim();
       final params = <String, Object?>{
         'worktree': row.id,
+        if (_forChat) 'requireChat': true,
         'agent': ?_agent,
         if (_agent != null && _agent != 'zcode' && prompt.isNotEmpty)
           'agentPrompt': prompt,
@@ -433,6 +519,14 @@ class _NewSessionSheetState extends State<_NewSessionSheet> {
     final c = PosseColors.of(context);
     final l = context.l10n;
     final row = _worktree;
+    final virtualChat = row == null && _forChat && _supportsChat;
+    final isChatTarget = (row?.isChat ?? false) || virtualChat;
+    final chatHostReady = !_forChat || widget.model.hostStatus != null;
+    final canStart =
+        !_busy &&
+        chatHostReady &&
+        (row != null || virtualChat) &&
+        widget.model.rpc != null;
     final keyboard = MediaQuery.viewInsetsOf(context).bottom;
     final safeBottom = keyboard > 0
         ? 0.0
@@ -466,14 +560,18 @@ class _NewSessionSheetState extends State<_NewSessionSheet> {
               children: [
                 RowTile(
                   leading: ReiconView(
-                    Reicons.folder,
+                    isChatTarget ? Reicons.edit : Reicons.folder,
                     size: Ic.button,
                     color: c.accent,
                   ),
                   title: Text(
-                    row == null ? l.sessionNoWorkspaces : worktreeLabel(row),
+                    virtualChat
+                        ? l.homeDrafts
+                        : row == null
+                        ? l.sessionNoWorkspaces
+                        : worktreeLabel(row, l),
                   ),
-                  subtitle: row == null
+                  subtitle: row == null || row.isChat
                       ? null
                       : Text(
                           row.branch.isNotEmpty
@@ -481,8 +579,8 @@ class _NewSessionSheetState extends State<_NewSessionSheet> {
                               : tildePath(row.path),
                           style: mono(Fs.small, color: c.muted),
                         ),
-                  // 从工作区详情页进来时工作区已经定了；启动进行中禁止再拉起选择器
-                  onTap: widget.worktree == null && !_busy
+                  // 从工作区详情页或置顶草稿 + 进来时工作区已经定了；启动进行中禁止再拉起选择器
+                  onTap: widget.worktree == null && !widget.forChat && !_busy
                       ? _pickWorktree
                       : null,
                 ),
@@ -527,9 +625,7 @@ class _NewSessionSheetState extends State<_NewSessionSheet> {
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
               child: FilledButton(
-                onPressed: _busy || row == null || widget.model.rpc == null
-                    ? null
-                    : _start,
+                onPressed: canStart ? _start : null,
                 child: Text(
                   _busy
                       ? l.sessionStarting

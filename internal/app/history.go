@@ -223,11 +223,32 @@ func (a *app) folderGroup(cwd string) string {
 			name, best = label, len(root)
 		}
 	}
+	chatPath := a.chatPath()
+	cleanChat := ""
+	if chatPath != "" {
+		cleanChat = filepath.Clean(chatPath)
+	}
+	chatID := ""
+	if cw := a.chatWorkspace(); cw != nil {
+		chatID = cw.ID
+	}
+	chatLabel := appL().ChatTitle()
 	for _, p := range a.projects {
-		match(p.Path, p.Name)
+		label := p.Name
+		if cleanChat != "" && filepath.Clean(p.Path) == cleanChat {
+			label = chatLabel
+		}
+		match(p.Path, label)
 	}
 	for _, w := range a.workspaces {
-		match(w.Path, w.Project)
+		label := w.Project
+		if w.ID == chatID {
+			label = chatLabel
+		}
+		match(w.Path, label)
+	}
+	if chatPath != "" {
+		match(chatPath, chatLabel)
 	}
 	if name == "" {
 		name = filepath.Base(cwd)

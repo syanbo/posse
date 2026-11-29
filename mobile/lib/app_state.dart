@@ -688,6 +688,9 @@ class HostStatusInfo {
 
   bool get pinSupported => capabilities?.contains('pin') ?? false;
 
+  bool get chatSupported =>
+      serverCapabilities?.contains('posse.chat.v1') ?? false;
+
   bool get isServer => platform == 'linux' || edition == 'headless';
 }
 
@@ -2059,6 +2062,54 @@ class PosseAppModel extends ChangeNotifier {
   bool get supportsPin {
     if (_disposed || rpc == null) return false;
     return hostStatus?.pinSupported ?? false;
+  }
+
+  bool get supportsChat {
+    if (_disposed || rpc == null) return false;
+    return hostStatus?.chatSupported ?? false;
+  }
+
+  /// 当前正在打开草稿详情页的连接，防止服务端响应前连续双击叠出多层页面。
+  PhoneRpc? _openingDraftsRpc;
+  bool isOpeningDraftsFor(PhoneRpc? targetRpc) =>
+      targetRpc != null && identical(_openingDraftsRpc, targetRpc);
+  void setOpeningDrafts(PhoneRpc? targetRpc) {
+    _openingDraftsRpc = targetRpc;
+  }
+
+  /// 按需创建或获取当前连接电脑的草稿工作区，绑定发起时的 [expectedRpc]。
+  /// [verifyServer] 为 true 时始终向服务端确认当前草稿目录，防止电脑改目录后落到旧目录。
+  Future<WorktreeRow?> ensureChatWorktree(
+    String preferredName, {
+    PhoneRpc? expectedRpc,
+    bool verifyServer = false,
+  }) async {
+    final targetRpc = expectedRpc ?? rpc;
+    if (_disposed || targetRpc == null || !identical(rpc, targetRpc)) {
+      return null;
+    }
+    if (!verifyServer) {
+      final existing = worktrees.where((w) => w.isChat).firstOrNull;
+      if (existing != null) return existing;
+    }
+    final res = await targetRpc.call('posse.chat.ensure', {
+      if (preferredName.trim().isNotEmpty) 'name': preferredName.trim(),
+    });
+    if (_disposed || !identical(rpc, targetRpc)) return null;
+    final created = parseWorktree(res['worktree']);
+    await refreshWorktrees();
+    if (_disposed || !identical(rpc, targetRpc)) return null;
+    final currentChat = worktrees.where((w) => w.isChat).firstOrNull;
+    if (created != null) {
+      // 刷新后必须核对 created 仍是当前草稿工作区；若服务端已改到新目录，绝不返回旧目录。
+      final matched = worktrees.where((w) => w.id == created.id).firstOrNull;
+      if (matched != null) {
+        return matched.isChat ? matched : null;
+      }
+      if (currentChat != null) return null;
+      return created.isChat ? created : null;
+    }
+    return currentChat;
   }
 
   AgentModelList? modelCatalog(String agent) {

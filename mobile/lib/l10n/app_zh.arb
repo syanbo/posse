@@ -997,5 +997,7 @@
   "sessionEffortHigh": "High",
   "sessionEffortXHigh": "XHigh",
   "sessionEffortMax": "Max",
-  "sessionEffortUltra": "Ultra"
+  "sessionEffortUltra": "Ultra",
+  "homeDrafts": "草稿",
+  "homeNewDraft": "新草稿"
 }

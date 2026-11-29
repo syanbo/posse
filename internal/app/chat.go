@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -16,16 +17,17 @@ import (
 	"posse/locales"
 )
 
-// 聊天导航切到目标主机的聊天工作区；第一次创建由目标常驻进程建目录、登记项目。
-// 在里面开的 agent 由常驻进程各自放进一个新的子文件夹（internal/agent/chat.go），普通终端在聊天目录本身。
+// 工作区侧栏顶部的「草稿」入口：切到目标主机的草稿工作区，首次启动会话时由目标常驻进程建目录并登记项目。
+// 在里面开的 agent 由常驻进程各自放进一个新的子文件夹（internal/agent/chat.go），普通终端在草稿目录本身。
 
-const chatBoardID = "chat"
+const chatVirtualID = "__posse_chat_virtual__"
 
 type chatLaunchPicker struct {
-	request   appRequest
-	workspace string
-	launch    bool
-	menu      menuState
+	request        appRequest
+	workspace      string
+	openedSelected string
+	launch         bool
+	menu           menuState
 }
 
 // 远端目录只来自目标状态，不能把本机 home 或默认目录当作远端配置。
@@ -63,82 +65,237 @@ func (a *app) isChat(id string) bool {
 	return w != nil && w.ID == id
 }
 
-// chatOnly 报告项目是不是只有聊天工作区：它在全局图标栏有自己的入口，不再列进项目树和「运行中」。
-// 聊天项目里另加了工作区时照常列出，免得那些工作区找不到。
+// chatOnly 报告项目是不是只有草稿主工作区：它在项目树顶部单独置顶展示，不再重复列进下方项目树。
+// 草稿项目里另加了其他工作区时照常在项目树完整列出，免得那些工作区找不到。
 func (a *app) chatOnly(ws []workspace) bool {
 	return len(ws) == 1 && a.isChat(ws[0].ID)
 }
 
-// chatSidebarItem 是顶上的「聊天」磁贴。
-func (a *app) chatSidebarItem(c *ui.Context) ui.Element {
-	l := L(c)
-	var badge func()
-	w := a.chatWorkspace()
-	if w != nil {
-		if _, status := a.terminalSummary(w.Terminals); status != "" {
-			badge = func() { statusGlyph(c, status, smallIcon()) }
-		}
+func scratchPlusButton(c *ui.Context, tip string, rightmost bool) ui.Element {
+	t := c.Theme()
+	b := ui.Box(c.Key("chat-plus")).Size(miniBox(), miniBox()).Radius(rSmall).Center().Shrink(0).Role(ui.RoleButton).Label(tip).Tooltip(tip)
+	bg, fg := ui.Transparent, t.TextMuted
+	if b.Hovered() {
+		bg, fg = t.SurfaceHover, t.Text
 	}
-	tile := navigationButton(c, chatBoardID, iconChat, l.ChatTitle(), a.displayed() == a && a.isChat(a.selected), badge)
-	if w != nil {
-		contextMenu(c, tile, func(m *popMenu) {
-			// 收集菜单项不能切页面；执行选中动作时先经 showModule 显示或恢复所属主机。
-			if m.chosen >= 0 && a.views != nil {
-				a.showModule(chatBoardID)
-			}
-			a.workspaceMenu(c, m, *w)
-		})
+	b.Background(b.AnimateColor("bg", bg, hover))
+	b.Children(func() {
+		ui.Icon(c, iconPlus).FontSize(fsSmall).TextColor(fg)
+	})
+	if rightmost {
+		shift := navEnd + navPad + miniBox()/2 - sideIconCenter()
+		b.Margin(0, -shift, 0, 0)
 	}
-	if tile.Clicked() {
-		a.openChat(L(c), false)
-	}
-	return tile
+	return b
 }
 
-func (a *app) chatHeader(c *ui.Context) {
+func (a *app) chatContextMenu(c *ui.Context, target ui.Element, w *workspace, writable bool) {
+	if !writable && w == nil {
+		return
+	}
 	l := L(c)
-	w := a.chatWorkspace()
-	writable := a.request().canWrite() && len(a.agentChoices()) > 0
-	header := a.moduleHeader(c, a.moduleLabel(c, chatBoardID, l.ChatTitle()), func() {
-		plus := iconButton(c.Key("chat-plus"), iconPlus, a.withKey(l.KeysNewChatLabel(), "newChat")).Disabled(!writable)
-		if plus.Clicked() && writable {
-			a.openChat(l, true)
+	contextMenu(c, target, func(m *popMenu) {
+		if m.chosen >= 0 && a.views != nil {
+			a.showModule(workspacesBoardID)
 		}
-		if !a.state.SidebarHidden {
-			a.chatPickerView(c, plus)
-		}
-	})
-	if w != nil {
-		contextMenu(c, header, func(m *popMenu) {
-			if writable {
-				item := m.Item(l.ChatDefaultModel()).Icon(iconSliders)
-				if pref := a.state.ChatLaunch; pref.Agent != "" {
-					item.Tail(func() {
-						ui.Text(c, agentTitle(pref.Agent)).FontSize(fsSmall).TextColor(c.Theme().TextMuted).Shrink(0)
-					})
+		if writable {
+			item := m.Item(l.ChatDefaultModel()).Icon(iconSliders)
+			if pref := a.state.ChatLaunch; pref.Agent != "" {
+				item.Tail(func() {
+					ui.Text(c, agentTitle(pref.Agent)).FontSize(fsSmall).TextColor(c.Theme().TextMuted).Shrink(0)
+				})
+			}
+			if item.Chosen() {
+				wsID := ""
+				if w != nil {
+					wsID = w.ID
 				}
-				if item.Chosen() {
-					a.openChatPicker(w.ID, false)
-				}
+				a.openChatPicker(wsID, false)
+			}
+			if w != nil {
 				m.Separator()
 			}
+		}
+		if w != nil {
 			a.workspaceMenu(c, m, *w)
-		})
-	}
+		}
+	})
 }
 
-// openChat 切到聊天工作区。fresh 时用聊天默认值再开一个，或先打开选择器。
+// scratchPinned 报告工作区侧栏「项目」视图顶部当前是否渲染了置顶草稿行。
+func (a *app) scratchPinned() bool {
+	if w := a.chatWorkspace(); w != nil {
+		return len(a.byProject[w.ProjectID]) <= 1
+	}
+	return a.loaded && a.request().canWrite() && a.chatPath() != ""
+}
+
+// scratchItem 在项目列表顶部画单行紧凑的「草稿」置顶入口，返回是否渲染了该分组。
+func (a *app) scratchItem(c *ui.Context) bool {
+	if !a.scratchPinned() {
+		return false
+	}
+	w := a.chatWorkspace()
+	if w != nil && a.selected == chatVirtualID {
+		a.selected = w.ID
+	}
+
+	l, t := L(c), c.Theme()
+	writable := a.request().canWrite() && len(a.agentChoices()) > 0
+	newTip := a.withKey(l.KeysNewChatLabel(), "newChat")
+
+	if w == nil {
+		var plus ui.Element
+		plusClicked := false
+		var trailing func()
+		if writable {
+			trailing = func() {
+				plus = scratchPlusButton(c, newTip, true)
+				if plus.Clicked() {
+					plusClicked = true
+					a.openChat(l, true)
+				}
+				a.chatContextMenu(c, plus, nil, writable)
+			}
+		}
+		selected := a.selected == chatVirtualID
+		icon := func() { ui.Icon(c, iconScratch).FontSize(iconSize).TextColor(t.Accent).Shrink(0) }
+		row := a.navRowAt(c, "chat-scratch", selected, icon, l.ChatTitle(), "", "", trailing)
+		if row.Clicked() && !plusClicked {
+			// 单击未创建的草稿行仅切到虚拟启动页，不提前写盘建目录；真正启动会话时才创建。
+			a.clearParkedPreview()
+			a.selected, a.revealSel = chatVirtualID, true
+		}
+		if a.revealSel && selected {
+			row.ScrollIntoView()
+			a.revealSel = false
+		}
+		a.chatContextMenu(c, row, nil, writable)
+		if !a.state.SidebarHidden {
+			anchor := row
+			if plus != (ui.Element{}) {
+				anchor = plus
+			}
+			a.chatPickerView(c, anchor)
+		}
+		return true
+	}
+
+	open := a.sectionsOpen[w.ProjectID]
+	if open == nil {
+		open = new(bool)
+		*open = true
+		a.sectionsOpen[w.ProjectID] = open
+	}
+	sessions := sidebarSessions(w.Terminals)
+	if a.revealSel && a.selected == w.ID && !*open && a.selectedSession(w) != "" {
+		*open = true
+	}
+	collapsed := !*open
+	selected := a.selected == w.ID && (collapsed || a.selectedSession(w) == "")
+	if selected || collapsed || len(sessions) == 0 {
+		a.navOrder = append(a.navOrder, navTarget{ws: w.ID})
+		if selected {
+			a.navCur = len(a.navOrder) - 1
+		}
+	}
+	running, status := a.terminalSummary(w.Terminals)
+	if !collapsed && len(sessions) > 0 {
+		status = ""
+	}
+
+	group := ui.Column(c.Key("scratch:" + w.ProjectID)).Gap(2).Shrink(0)
+	target := float32(0)
+	if *open {
+		target = 1
+	}
+	shown := group.AnimateTo("open", target, ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut})
+	group.Children(func() {
+		var plus ui.Element
+		plusClicked, discToggled := false, false
+		var trailing func()
+		if status != "" || running > 0 || writable || len(sessions) > 0 {
+			trailing = func() {
+				summaryTrailing(c, running, status)
+				if writable || len(sessions) > 0 {
+					ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+						if writable {
+							plus = scratchPlusButton(c, newTip, len(sessions) == 0)
+							if plus.Clicked() {
+								plusClicked = true
+								a.openChat(l, true)
+							}
+							a.chatContextMenu(c, plus, w, writable)
+						}
+						if len(sessions) > 0 {
+							before := *open
+							navDisclosure(c, open, l.SidebarShowSessions(len(sessions)), l.SidebarHideSessions(len(sessions)))
+							discToggled = *open != before
+						}
+					})
+				}
+			}
+		}
+		icon := func() { a.projectGlyph(c, a.projIcons[w.ProjectID], iconScratch) }
+		wasSelected := a.selected == w.ID
+		row := a.navRowAt(c, w.ID, selected, icon, l.ChatTitle(), "", "", trailing)
+		if row.Clicked() && !plusClicked && !discToggled {
+			a.clearParkedPreview()
+			a.selected = w.ID
+			if len(sessions) > 0 {
+				*open = !*open || !wasSelected
+			}
+		}
+		if a.revealSel && selected {
+			row.ScrollIntoView()
+			a.revealSel = false
+		}
+		a.chatContextMenu(c, row, w, writable)
+		if !a.state.SidebarHidden {
+			anchor := row
+			if plus != (ui.Element{}) {
+				anchor = plus
+			}
+			a.chatPickerView(c, anchor)
+		}
+		collapsible(c, shown, func() { a.sessionRows(c, *w, sessions, nil) })
+	})
+	return true
+}
+
+// openChat 切到草稿工作区。fresh 时用草稿默认值再开一个，或先打开选择器。
 func (a *app) openChat(l locales.Messages, fresh bool) {
-	a.showModuleReady(chatBoardID, func(target *app) {
+	a.showModuleReady(workspacesBoardID, func(target *app) {
 		target.openChatReady(l, fresh)
 	})
 }
 
 func (a *app) openChatReady(l locales.Messages, fresh bool) {
 	if w := a.chatWorkspace(); w != nil {
-		a.selected = w.ID
+		a.selected, a.revealSel = w.ID, true
 		if fresh {
 			a.startChat(w.ID)
+		}
+		return
+	}
+	if !fresh {
+		// 仅切换到未创建的草稿页时停在虚拟启动页，不提前建目录或登记项目。
+		if a.loaded && a.request().canWrite() && a.chatPath() != "" {
+			a.clearParkedPreview()
+			a.selected, a.revealSel = chatVirtualID, true
+		}
+		return
+	}
+	a.ensureChatAnd(l, func(wsID string) {
+		a.startChat(wsID)
+	})
+}
+
+func (a *app) ensureChatAnd(l locales.Messages, onReady func(wsID string)) {
+	if w := a.chatWorkspace(); w != nil {
+		a.selected, a.revealSel = w.ID, true
+		if onReady != nil {
+			onReady(w.ID)
 		}
 		return
 	}
@@ -168,11 +325,13 @@ func (a *app) openChatReady(l locales.Messages, fresh bool) {
 				a.err = l.ChatAddProjectError(errtext.Text(err))
 				return
 			}
-			if w := a.workspace(location.WorkspaceID); w != nil {
-				a.selected = w.ID
-				if fresh {
-					a.startChat(w.ID)
+			if w := a.workspace(location.WorkspaceID); w != nil && a.isChat(w.ID) {
+				a.selected, a.revealSel = w.ID, true
+				if onReady != nil {
+					onReady(w.ID)
 				}
+			} else if onReady != nil {
+				a.err = l.ChatAddProjectError(errtext.Text(errors.New("chat directory changed; refresh before starting a chat")))
 			}
 		})
 	}()
@@ -200,7 +359,7 @@ func (a *app) openChatPicker(workspaceID string, launch bool) {
 		return
 	}
 	a.chatPicker = &chatLaunchPicker{
-		request: r, workspace: workspaceID, launch: launch, menu: menuState{open: true},
+		request: r, workspace: workspaceID, openedSelected: a.selected, launch: launch, menu: menuState{open: true},
 	}
 }
 
@@ -210,7 +369,7 @@ func (a *app) chatPickerView(c *ui.Context, anchor ui.Element) {
 		return
 	}
 	choices := a.agentChoices()
-	if a.selected != picker.workspace || !a.isChat(picker.workspace) || !picker.request.canWrite() || len(choices) == 0 {
+	if a.selected != picker.openedSelected || (picker.workspace != "" && !a.isChat(picker.workspace)) || !picker.request.canWrite() || len(choices) == 0 {
 		a.chatPicker = nil
 		return
 	}
@@ -228,7 +387,11 @@ func (a *app) chatPickerView(c *ui.Context, anchor ui.Element) {
 		a.saveState()
 		a.chatPicker = nil
 		if picker.launch {
-			a.startChat(picker.workspace)
+			if picker.workspace != "" {
+				a.startChat(picker.workspace)
+			} else {
+				a.openChat(l, true)
+			}
 		}
 	}
 	models := a.modelsSupported()
@@ -269,18 +432,23 @@ func (a *app) chatPickerView(c *ui.Context, anchor ui.Element) {
 	}
 }
 
-// chatFolderMenu 是聊天会话的右键菜单项：打开它的文件夹，或者把聊天里做出来的东西转成一个项目（原地登记，不挪目录）。
+// chatFolderMenu 是草稿会话的右键菜单项：打开它的文件夹，或者把草稿里做出来的东西转成一个项目（原地登记，不挪目录）。
 func (a *app) chatFolderMenu(l locales.Messages, m *popMenu, term terminalInfo) {
 	if a.chatPath() == "" || !agent.IsChatFolder(a.chatPath(), term.Dir) {
 		return
 	}
+	canOpen := !a.remoteHost()
+	canConvert := a.request().canWrite()
+	if !canOpen && !canConvert {
+		return
+	}
 	m.Separator()
-	if !a.remoteHost() && m.Item(l.ChatOpenFolder()).Icon(iconFolder).Chosen() {
+	if canOpen && m.Item(l.ChatOpenFolder()).Icon(iconFolder).Chosen() {
 		if err := mygo.Shell.OpenPath(term.Dir); err != nil {
 			a.err = l.ChatOpenFolderError(errtext.Text(err))
 		}
 	}
-	if m.Item(l.ChatConvertProject()).Icon(iconFolderLink).Chosen() {
+	if canConvert && m.Item(l.ChatConvertProject()).Icon(iconFolderLink).Chosen() {
 		r := a.request()
 		if !r.mayWrite() {
 			return

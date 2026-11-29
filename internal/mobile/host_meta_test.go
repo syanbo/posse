@@ -1,11 +1,13 @@
 package mobile
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -16,6 +18,21 @@ type metaFakeHost struct {
 }
 
 func (m *metaFakeHost) HostMeta() HostMeta { return m.meta }
+
+type chatFakeHost struct {
+	*fakeHost
+	ensuredName string
+	state       State
+}
+
+func (h *chatFakeHost) State() State { return h.state }
+
+func (h *chatFakeHost) EnsureChat(_ context.Context, name string) (string, error) {
+	h.ensuredName = name
+	h.state.Projects = append(h.state.Projects, Project{ID: "p-chat", Name: name, Path: "/tmp/Posse"})
+	h.state.Workspaces = append(h.state.Workspaces, Workspace{ID: "w-chat", ProjectID: "p-chat", Name: "main", Path: "/tmp/Posse", Kind: "main", Chat: true})
+	return "w-chat", nil
+}
 
 func TestStatusReportsHostMetaAndFallback(t *testing.T) {
 	// 1. 未实现 HostMetaProvider 时按当前运行平台回退，不再写死 darwin。
@@ -168,5 +185,55 @@ func TestRemoveDeviceReturnsPersistErrorAndKeepsState(t *testing.T) {
 	}
 	if reloaded.valid(dev.Token) || len(reloaded.devices()) != 0 {
 		t.Fatalf("reloaded pairing file %s still accepts removed token", filepath.Join(dir, "mobile.json"))
+	}
+}
+
+func TestChatProviderEnsureAndIsChatFlag(t *testing.T) {
+	h := &chatFakeHost{fakeHost: &fakeHost{}}
+	srv, err := New(t.TempDir(), h, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.port = 0
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	info, err := srv.Pair(false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := dialPhone(t, srv, info)
+
+	st := result(t, p.next(p.call("status.get", nil)))
+	rawCaps, _ := st["capabilities"].([]any)
+	foundCap := slices.ContainsFunc(rawCaps, func(v any) bool { return v == "posse.chat.v1" })
+	if !foundCap {
+		t.Fatalf("expected posse.chat.v1 in status capabilities, got %v", st["capabilities"])
+	}
+
+	// 未声明 posse.chat.v1 时拒绝调用
+	unauth := p.next(p.call("posse.chat.ensure", map[string]any{"name": "Drafts"}))
+	if unauth["ok"] == true {
+		t.Fatalf("expected method_not_found without capability, got %v", unauth)
+	}
+
+	p.next(p.call("runtime.clientCapabilities.update", map[string]any{
+		"client": "posse-flutter", "version": 1, "capabilities": []string{"posse.chat.v1"},
+	}))
+	ensured := result(t, p.next(p.call("posse.chat.ensure", map[string]any{"name": "Drafts"})))
+	wt, ok := ensured["worktree"].(map[string]any)
+	if !ok || wt["worktreeId"] != "p-chat::w-chat" || wt["isChat"] != true || h.ensuredName != "Drafts" {
+		t.Fatalf("unexpected ensure result: %v (name=%q)", ensured, h.ensuredName)
+	}
+
+	// requireChat=true 且目标不再是草稿工作区时直接返回 conflict
+	h.state.Workspaces = append(h.state.Workspaces, Workspace{ID: "w-old", ProjectID: "p-old", Name: "old", Chat: false})
+	stale := p.next(p.call("session.tabs.createTerminal", map[string]any{
+		"worktree": "w-old", "requireChat": true,
+	}))
+	if stale["ok"] == true {
+		t.Fatalf("expected conflict for stale chat workspace, got %v", stale)
 	}
 }

@@ -2,7 +2,7 @@ package app
 
 import "slices"
 
-var globalTiles = []string{discBoardID, chatBoardID, taskBoardID, historyBoardID, skillsBoardID, mobileBoardID}
+var globalTiles = []string{discBoardID, taskBoardID, historyBoardID, skillsBoardID, mobileBoardID}
 
 // 旧磁贴只拆一次：全局入口留在导航顺序里，工作区 id 仍记在 pinnedWorkspaces，界面不再显示。
 func migrateNavigation(s *uiState) {

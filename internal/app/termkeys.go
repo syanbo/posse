@@ -194,18 +194,27 @@ func (a *app) selectTab(w *workspace, t tabStop) {
 	a.activeTerm[w.ID] = t.term
 }
 
-// stepWorkspace 按侧栏的顺序（项目，再是项目里的工作区）找 w 之后 / 之前第一个有标签的工作区，到头了绕回来；
+// stepWorkspace 按侧栏的顺序（置顶草稿，再是各项目及其工作区）找 w 之后 / 之前第一个有标签的工作区，到头了绕回来；
 // 没有别的就返回 nil。
 func (a *app) stepWorkspace(w *workspace, dir int) *workspace {
 	var order []*workspace
 	at := -1
+	add := func(item *workspace) {
+		if item.ID == w.ID {
+			at = len(order)
+		}
+		order = append(order, item)
+	}
+	if cw := a.chatWorkspace(); cw != nil && a.chatOnly(a.byProject[cw.ProjectID]) {
+		add(cw)
+	}
 	for _, p := range a.projects {
 		ws := a.byProject[p.ID]
+		if a.chatOnly(ws) {
+			continue
+		}
 		for i := range ws {
-			if ws[i].ID == w.ID {
-				at = len(order)
-			}
-			order = append(order, &ws[i])
+			add(&ws[i])
 		}
 	}
 	if at < 0 {

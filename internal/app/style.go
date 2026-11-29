@@ -565,8 +565,11 @@ func (a *app) isWorktree(w *workspace) bool {
 	return len(ws) > 0 && ws[0].Kind == "main" && filepath.Clean(ws[0].Path) != filepath.Clean(w.Path)
 }
 
-// wsIcon 是侧栏、空工作区页里工作区的图标：worktree（含加进来的）是分支，其余是文件夹。
+// wsIcon 是侧栏、空工作区页里工作区的图标：草稿用写字笔，worktree（含加进来的）是分支，其余是文件夹。
 func (a *app) wsIcon(w *workspace) *ui.SVG {
+	if w != nil && (w.ID == chatVirtualID || a.isChat(w.ID)) {
+		return iconScratch
+	}
 	if a.isWorktree(w) {
 		return iconBranch
 	}

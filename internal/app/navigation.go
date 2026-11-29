@@ -38,7 +38,7 @@ func (a *app) navigationOrder() []string {
 	return order
 }
 
-func (a *app) workspaceModule() bool { return !isBoard(a.selected) && !a.isChat(a.selected) }
+func (a *app) workspaceModule() bool { return !isBoard(a.selected) }
 func (a *app) hasContextSidebar() bool {
 	switch a.selected {
 	case discBoardID, taskBoardID, historyBoardID:
@@ -107,13 +107,16 @@ func (a *app) moduleLabel(c *ui.Context, id, label string) string {
 func (a *app) openWorkspaces() {
 	a = a.showModule(workspacesBoardID)
 	id := a.state.LastWorkspace
-	if a.workspace(id) == nil || a.isChat(id) {
+	if a.workspace(id) == nil {
 		id = ""
 		for _, w := range a.workspaces {
 			if !a.isChat(w.ID) {
 				id = w.ID
 				break
 			}
+		}
+		if id == "" && len(a.workspaces) > 0 {
+			id = a.workspaces[0].ID
 		}
 	}
 	a.selected, a.revealSel = id, true
@@ -207,8 +210,6 @@ func (a *app) navigationItems(c *ui.Context, local, target *app) {
 					switch id {
 					case discBoardID:
 						item = local.discSidebarItem(c)
-					case chatBoardID:
-						item = target.chatSidebarItem(c)
 					case taskBoardID:
 						item = target.taskSidebarItem(c)
 					case historyBoardID:
@@ -414,13 +415,10 @@ func (a *app) remoteHostBadge(c *ui.Context) func() {
 	return a.workspacesBadge(c)
 }
 
-// workspacesBadge 汇总聊天以外所有工作区的会话状态，聊天磁贴自己显示聊天的。
+// workspacesBadge 汇总所有工作区的会话状态。
 func (a *app) workspacesBadge(c *ui.Context) func() {
 	status := ""
 	for _, w := range a.workspaces {
-		if a.isChat(w.ID) {
-			continue
-		}
 		if _, s := a.terminalSummary(w.Terminals); statusRank(s) > statusRank(status) {
 			status = s
 		}

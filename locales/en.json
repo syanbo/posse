@@ -1523,9 +1523,9 @@
   "@branchWorkspaceName": {
     "description": "Placeholder of the name field in the New Workspace dialog opened from a branch."
   },
-  "chatAddProjectError": "Could not add the chat folder as a project: {error}",
+  "chatAddProjectError": "Could not add the drafts folder as a project: {error}",
   "@chatAddProjectError": {
-    "description": "Chat sidebar tile, settings card, or folder action: error message for AddProjectError. Values: error.",
+    "description": "Drafts sidebar row, settings card, or folder action: error message for AddProjectError. Values: error.",
     "placeholders": {
       "error": {
         "type": "String"
@@ -1534,35 +1534,35 @@
   },
   "chatChangeFolderButton": "Change…",
   "@chatChangeFolderButton": {
-    "description": "Chat sidebar tile, settings card, or folder action: label for CommonChangeEllipsis."
+    "description": "Drafts sidebar row, settings card, or folder action: label for CommonChangeEllipsis."
   },
   "chatChooseButton": "Choose",
   "@chatChooseButton": {
-    "description": "Chat sidebar tile, settings card, or folder action: label for CommonChoose."
+    "description": "Drafts sidebar row, settings card, or folder action: label for CommonChoose."
   },
-  "chatChooseFolderTitle": "Choose Chat Folder",
+  "chatChooseFolderTitle": "Choose Drafts Folder",
   "@chatChooseFolderTitle": {
-    "description": "Chat sidebar tile, settings card, or folder action: heading for ChooseFolderTitle."
+    "description": "Drafts sidebar row, settings card, or folder action: heading for ChooseFolderTitle."
   },
   "chatConvertProject": "Convert to Project",
   "@chatConvertProject": {
-    "description": "Chat sidebar tile, settings card, or folder action: label for ConvertProject."
+    "description": "Drafts sidebar row, settings card, or folder action: label for ConvertProject."
   },
-  "chatDefaultModel": "Default Chat Model",
+  "chatDefaultModel": "Default Draft Model",
   "@chatDefaultModel": {
-    "description": "Chat sidebar plus button’s context-menu action and the title of its default model picker."
+    "description": "Drafts sidebar row context-menu action and the title of its default model picker."
   },
-  "chatGrokNote": "Grok asks for confirmation in each untrusted folder. Press y on the first screen of a new chat.",
+  "chatGrokNote": "Grok asks for confirmation in each untrusted folder. Press y on the first screen of a new draft session.",
   "@chatGrokNote": {
-    "description": "Chat sidebar tile, settings card, or folder action: explanation for GrokNote."
+    "description": "Drafts sidebar row, settings card, or folder action: explanation for GrokNote."
   },
   "chatOpenFolder": "Open Folder in Finder",
   "@chatOpenFolder": {
-    "description": "Chat sidebar tile, settings card, or folder action: label for OpenFolder."
+    "description": "Drafts sidebar row, settings card, or folder action: label for OpenFolder."
   },
   "chatOpenFolderError": "Could not open in Finder: {error}",
   "@chatOpenFolderError": {
-    "description": "Chat sidebar tile, settings card, or folder action: error message for OpenFolderError. Values: error.",
+    "description": "Drafts sidebar row, settings card, or folder action: error message for OpenFolderError. Values: error.",
     "placeholders": {
       "error": {
         "type": "String"
@@ -1571,15 +1571,15 @@
   },
   "chatSaveDefaultAndStart": "Set as Default and Start",
   "@chatSaveDefaultAndStart": {
-    "description": "Button that saves the default chat model and starts a new chat with it."
+    "description": "Button that saves the default draft model and starts a new draft session with it."
   },
-  "chatSettingsNote": "Chat at the top of the sidebar opens this folder and adds it as a project on first use. Each agent session gets a subfolder named by time; empty folders are deleted when the session closes. Choose Convert to Project from a session’s context menu to add its folder as a separate project. Changing this folder keeps the previous project in the list.",
+  "chatSettingsNote": "Drafts at the top of the project list opens this folder and adds it as a project on first use. Each agent session gets a subfolder named by time; empty folders are deleted when the session closes. Choose Convert to Project from a session’s context menu to add its folder as a separate project. Changing this folder keeps the previous project in the list.",
   "@chatSettingsNote": {
-    "description": "Chat sidebar tile, settings card, or folder action: explanation for SettingsNote."
+    "description": "Drafts sidebar row, settings card, or folder action: explanation for SettingsNote."
   },
-  "chatTitle": "Chat",
+  "chatTitle": "Drafts",
   "@chatTitle": {
-    "description": "Chat sidebar tile, settings card, or folder action: heading for Title."
+    "description": "Drafts sidebar row, settings card, or folder action: heading for Title."
   },
   "cheatsheetAgentWaiting": "{agent} is waiting for your confirmation. Handle it, then insert the command.",
   "@cheatsheetAgentWaiting": {
@@ -4755,11 +4755,11 @@
   "@keysNewBranchLabel": {
     "description": "Keyboard Shortcuts settings: label for NewBranchLabel."
   },
-  "keysNewChatLabel": "New Chat",
+  "keysNewChatLabel": "New Draft",
   "@keysNewChatLabel": {
     "description": "Keyboard Shortcuts settings: label for NewChatLabel."
   },
-  "keysNewChatNote": "Opens Chat and starts a session with the default chat model. If no default is available, opens the model picker.",
+  "keysNewChatNote": "Opens Drafts and starts a session with the default draft model. If no default is available, opens the model picker.",
   "@keysNewChatNote": {
     "description": "Keyboard Shortcuts settings: explanation for NewChatNote."
   },

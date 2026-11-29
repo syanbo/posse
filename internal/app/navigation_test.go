@@ -201,9 +201,14 @@ func TestTaskAndHistorySidebar(t *testing.T) {
 	}
 }
 
-// 聊天有自己的入口，不再列进工作区的项目树和「运行中」；聊天侧栏照常列它的会话。
-func TestChatHiddenFromWorkspaceTree(t *testing.T) {
+// 草稿置顶在工作区项目列表最上方，不再在下方项目树重复列出；切换到「运行中」时草稿会话一并列出。
+func TestChatPinnedAtTopAndIncludedInRunning(t *testing.T) {
 	a := previewApp(t)
+	for i := range a.workspaces {
+		if a.workspaces[i].ID == "w2" {
+			a.workspaces[i].Terminals = []terminalInfo{{ID: "t-draft", Agent: "claude", Title: "整理草稿方案", Running: true, AgentState: state("working")}}
+		}
+	}
 	a.selected = a.workspaces[0].ID
 	tt := newTester(func(c *ui.Context) {
 		ui.Column(c).Fill().Children(func() { a.sidebar(c) })
@@ -213,24 +218,39 @@ func TestChatHiddenFromWorkspaceTree(t *testing.T) {
 		t.Fatal("fixture project missing")
 	}
 	if !tt.HasText("Chat") {
-		t.Fatal("chat project should be listed before chat dir is set")
+		t.Fatal("chat project should be listed as regular project before chat dir matches")
 	}
 	a.chatDir = "/Users/x/Chat"
 	tt.Frame()
 	if tt.HasText("Chat") {
-		t.Fatal("chat project still listed in workspace tree")
+		t.Fatal("chat project still duplicated under old name in workspace tree")
+	}
+	draftRect, ok := tt.Find("草稿")
+	if !ok {
+		t.Fatal("pinned Drafts row missing at top of project tree")
+	}
+	appsRect, ok := tt.Find("Apps")
+	if !ok {
+		t.Fatal("Apps project missing")
+	}
+	if !(draftRect.Y < appsRect.Y) {
+		t.Fatalf("expected 草稿 pinned above Apps: draft=%v apps=%v", draftRect, appsRect)
 	}
 	a.state.SidebarGroup = sidebarByStatus
 	a.runOrder = nil
 	tt.Frame()
+	foundChatSession := false
 	for _, w := range a.workspaces {
 		if w.ID == "w2" {
 			for _, term := range w.Terminals {
-				if term.Title != "" && tt.HasText(term.Title) {
-					t.Fatalf("chat session %q listed in running view", term.Title)
+				if term.Agent != "" && term.Title != "" && tt.HasText(term.Title) {
+					foundChatSession = true
 				}
 			}
 		}
+	}
+	if !foundChatSession || !tt.HasText("草稿") {
+		t.Fatal("draft session or its 草稿 label missing in running view")
 	}
 	a.selected = "w2"
 	tt.Frame()
@@ -290,36 +310,36 @@ func TestNavigationDragReorderAndGaplessDrop(t *testing.T) {
 		tt.Frame()
 	}
 
-	// 1. 主分组内向下拖：把「讨论」拖到「任务」上方 2px 的间隙里（属于任务槽位的上内边距），应成功换位
+	// 1. 主分组内向下拖：把「讨论」拖到「历史」下方 2px 的边缘里，应成功换位
 	disc, ok := tt.Find("讨论")
 	if !ok {
 		t.Fatal("discussion tile missing")
 	}
+	hist, ok := tt.Find("历史")
+	if !ok {
+		t.Fatal("history tile missing")
+	}
+	drag(disc.X+disc.W/2, disc.Y+disc.H/2, hist.X+hist.W/2, hist.Y+hist.H+2)
+	wantMain := []string{taskBoardID, historyBoardID, discBoardID, skillsBoardID, mobileBoardID}
+	if !slices.Equal(a.state.NavigationOrder, wantMain) {
+		t.Fatalf("after gap drop NavigationOrder = %v, want %v", a.state.NavigationOrder, wantMain)
+	}
+
+	// 1b. 主分组内向上拖：把「讨论」拖回「任务」上，不能在同帧重复构建目标或排错，且渲染位置立刻生效
+	disc, _ = tt.Find("讨论")
 	task, ok := tt.Find("任务")
 	if !ok {
 		t.Fatal("task tile missing")
 	}
 	drag(disc.X+disc.W/2, disc.Y+disc.H/2, task.X+task.W/2, task.Y-2)
-	wantMain := []string{chatBoardID, taskBoardID, discBoardID, historyBoardID, skillsBoardID, mobileBoardID}
-	if !slices.Equal(a.state.NavigationOrder, wantMain) {
-		t.Fatalf("after gap drop NavigationOrder = %v, want %v", a.state.NavigationOrder, wantMain)
-	}
-
-	// 1b. 主分组内向上拖：把「讨论」拖回「聊天」上，不能在同帧重复构建目标或排错，且渲染位置立刻生效
-	disc, _ = tt.Find("讨论")
-	chat, ok := tt.Find("聊天")
-	if !ok {
-		t.Fatal("chat tile missing")
-	}
-	drag(disc.X+disc.W/2, disc.Y+disc.H/2, chat.X+chat.W/2, chat.Y+chat.H/2)
-	wantMainUp := []string{discBoardID, chatBoardID, taskBoardID, historyBoardID, skillsBoardID, mobileBoardID}
+	wantMainUp := []string{discBoardID, taskBoardID, historyBoardID, skillsBoardID, mobileBoardID}
 	if !slices.Equal(a.state.NavigationOrder, wantMainUp) {
 		t.Fatalf("after upward drop NavigationOrder = %v, want %v", a.state.NavigationOrder, wantMainUp)
 	}
 	discAfter, _ := tt.Find("讨论")
-	chatAfter, _ := tt.Find("聊天")
-	if !(discAfter.Y < chatAfter.Y) {
-		t.Fatalf("after upward drop expected 讨论 above 聊天: disc=%v chat=%v", discAfter, chatAfter)
+	taskAfter, _ := tt.Find("任务")
+	if !(discAfter.Y < taskAfter.Y) {
+		t.Fatalf("after upward drop expected 讨论 above 任务: disc=%v task=%v", discAfter, taskAfter)
 	}
 
 	// 2. 跨分组（主分组拖到次级分组「技能」）：不应改变顺序
@@ -340,7 +360,7 @@ func TestNavigationDragReorderAndGaplessDrop(t *testing.T) {
 		t.Fatal("mobile tile missing")
 	}
 	drag(skills.X+skills.W/2, skills.Y+skills.H/2, mobile.X+mobile.W/2, mobile.Y+mobile.H+2)
-	wantSecondary := []string{discBoardID, chatBoardID, taskBoardID, historyBoardID, mobileBoardID, skillsBoardID}
+	wantSecondary := []string{discBoardID, taskBoardID, historyBoardID, mobileBoardID, skillsBoardID}
 	if !slices.Equal(a.state.NavigationOrder, wantSecondary) {
 		t.Fatalf("after secondary gap drop NavigationOrder = %v, want %v", a.state.NavigationOrder, wantSecondary)
 	}

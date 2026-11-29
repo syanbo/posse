@@ -1031,8 +1031,14 @@ func (a *app) apply(ps []project, ws []workspace) {
 			a.sectionsOpen[p.ID] = &open
 		}
 	}
-	// 只在选中的工作区被删掉时换到第一个；任务、历史、手机和设置不是工作区，要保留
-	if !isBoard(a.selected) && a.workspace(a.selected) == nil && len(ws) > 0 {
+	// 只在选中的工作区被删掉时换到第一个；任务、历史、手机、设置和尚未建盘的虚拟草稿页不是工作区，要保留
+	if a.selected == chatVirtualID {
+		if w := a.chatWorkspace(); w != nil {
+			a.selected = w.ID
+		} else if !a.scratchPinned() && len(ws) > 0 {
+			a.selected, a.revealSel = ws[0].ID, true
+		}
+	} else if !isBoard(a.selected) && a.workspace(a.selected) == nil && len(ws) > 0 {
 		a.selected, a.revealSel = ws[0].ID, true
 	}
 	a.migratePanels()
@@ -1590,11 +1596,20 @@ func (a *app) startTerminal(workspaceID, agentName string) {
 }
 
 func (a *app) startTerminalWith(workspaceID, agentName string, model agent.Model, prompt string) {
+	if workspaceID == chatVirtualID {
+		a.ensureChatAnd(appL(), func(wsID string) {
+			a.startTerminalWith(wsID, agentName, model, prompt)
+		})
+		return
+	}
 	r := a.request()
 	if !r.canWrite() {
 		return
 	}
 	params := map[string]any{"workspace": workspaceID, "agent": agentName}
+	if w := a.workspace(workspaceID); w != nil && a.isChat(w.ID) {
+		params["requireChat"] = true
+	}
 	if strings.TrimSpace(model.Name) != "" {
 		params["model"] = strings.TrimSpace(model.Name)
 	}

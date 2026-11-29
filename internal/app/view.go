@@ -54,7 +54,7 @@ func (a *app) build(c *ui.Context) {
 	}
 	if w != nil {
 		a.lastWS = w.ID
-		if !a.isChat(w.ID) && a.state.LastWorkspace != w.ID {
+		if a.state.LastWorkspace != w.ID {
 			a.state.LastWorkspace = w.ID
 			a.saveState()
 		}
@@ -174,14 +174,14 @@ func (a *app) build(c *ui.Context) {
 	// 侧栏不占位置时跟在应用名后面，好再点开
 	ui.Row(c).Absolute().Top(0).Left(c.TitleBar().Left + titleGap).Height(titleHeight(c)).Gap(appNameGap).AlignItems(ui.Center).Children(func() {
 		name := titleText(c, appName(), fsBody).Width(appNameWidth(c)).Shrink(0)
-		if a.state.SidebarHidden {
+		if a.state.SidebarHidden || !a.workspaceModule() || a.state.SidebarGroup == sidebarByStatus || !a.scratchPinned() {
 			a.chatPickerView(c, name)
 		}
 		if a.hasContextSidebar() && !a.sidebarSlot() {
 			a.sidebarButton(c)
 		}
 	})
-	if a.chatPicker != nil && a.selected != a.chatPicker.workspace {
+	if a.chatPicker != nil && a.selected != a.chatPicker.openedSelected {
 		a.chatPicker = nil
 	}
 	for _, v := range a.files {
@@ -241,8 +241,12 @@ func (a *app) shortcuts(c *ui.Context, w *workspace, cur *terminalInfo) {
 	if a.keyRec != nil && (a.selected != settingsBoardID || a.settingsTab != "keys") {
 		a.keyRec = nil
 	}
-	if w != nil && a.pressed(c, "newTerminal") {
-		a.startTerminal(w.ID, "")
+	if a.pressed(c, "newTerminal") {
+		if w != nil {
+			a.startTerminal(w.ID, "")
+		} else if a.selected == chatVirtualID && a.loaded && a.request().canWrite() && a.chatPath() != "" {
+			a.startTerminal(chatVirtualID, "")
+		}
 	}
 	if a.request().canWrite() && a.pressed(c, "newChat") {
 		a.openChat(L(c), true)
@@ -557,19 +561,6 @@ func (a *app) sidebar(c *ui.Context) {
 		a.historySidebar(c)
 		return
 	}
-	if a.isChat(a.selected) {
-		a.chatHeader(c)
-		nav := ui.Scroll(c).Grow(1).MinHeight(0).Focusable().Label(L(c).ChatTitle())
-		nav.Children(func() {
-			ui.Column(c).Padding(0, navEnd, 12, trafficLightX-navPad).Children(func() {
-				if w := a.chatWorkspace(); w != nil {
-					a.sessionRows(c, *w, sidebarSessions(w.Terminals), nil)
-				}
-			})
-		})
-		a.sidebarKeys(nav)
-		return
-	}
 	a.sidebarGroupSwitch(c)
 	nav := ui.Scroll(c).Grow(1).Focusable().Label(L(c).SidebarWorkspaces())
 	a.projectDrop(c, nav)
@@ -579,6 +570,7 @@ func (a *app) sidebar(c *ui.Context) {
 				a.runningList(c)
 				return
 			}
+			hasScratch := a.scratchItem(c)
 			// 要定位的工作区所在的项目
 			reveal := ""
 			if w := a.workspace(a.selected); a.revealSel && w != nil {
@@ -586,8 +578,13 @@ func (a *app) sidebar(c *ui.Context) {
 			}
 			// 遍历拷贝：拖放排序会在这一帧里改 a.projects
 			a.navProjects = append(a.navProjects[:0], a.projects...)
+			hasProject := false
 			for _, p := range a.navProjects {
 				if ws := a.byProject[p.ID]; len(ws) > 0 && !a.chatOnly(ws) {
+					if hasScratch && !hasProject {
+						hline(c).Margin(4, 0, 4, navPad)
+					}
+					hasProject = true
 					a.projectItem(c, p, ws, reveal == p.ID)
 				}
 			}
@@ -596,7 +593,7 @@ func (a *app) sidebar(c *ui.Context) {
 	a.sidebarKeys(nav)
 }
 
-// 聊天和项目树共用焦点路由，方向键只在当前列表的可见行之间移动。
+// 侧栏列表共用焦点路由，方向键只在当前列表的可见行之间移动。
 func (a *app) sidebarKeys(nav ui.Element) {
 	if n := len(a.navOrder); n > 0 {
 		i, to := a.navCur, -1
@@ -757,7 +754,12 @@ func (a *app) projectHeader(c *ui.Context, p project, ws []workspace, open *bool
 	if row.Clicked() {
 		*open = !*open
 	}
-	contextMenu(c, row, func(m *popMenu) { a.workspaceMenu(c, m, ws[0]) })
+	if a.isChat(ws[0].ID) {
+		w0 := ws[0]
+		a.chatContextMenu(c, row, &w0, a.request().canWrite())
+	} else {
+		contextMenu(c, row, func(m *popMenu) { a.workspaceMenu(c, m, ws[0]) })
+	}
 }
 
 // navDisclosure 是侧栏行尾的展开箭头：行尾的内容离行边 navPad、行离列表边 navEnd，箭头要再往右挪一点，
@@ -927,7 +929,12 @@ func (a *app) sidebarItem(c *ui.Context, w workspace, label string, nested, coll
 		item.ScrollIntoView()
 		a.revealSel = false
 	}
-	contextMenu(c, item, func(m *popMenu) { a.workspaceMenu(c, m, w) })
+	if a.isChat(w.ID) {
+		wc := w
+		a.chatContextMenu(c, item, &wc, a.request().canWrite())
+	} else {
+		contextMenu(c, item, func(m *popMenu) { a.workspaceMenu(c, m, w) })
+	}
 	return item
 }
 
@@ -1016,6 +1023,9 @@ func (a *app) sessionRows(c *ui.Context, w workspace, sessions []terminalInfo, l
 
 // whereOf 是工作区的「项目 · 工作区」，影子行的第二行写它。
 func (a *app) whereOf(c *ui.Context, w workspace) string {
+	if a.isChat(w.ID) && len(a.byProject[w.ProjectID]) <= 1 {
+		return L(c).ChatTitle()
+	}
 	p := a.projectByID(w.ProjectID)
 	if p == nil {
 		return cmp.Or(w.Shown, w.Name)
@@ -1775,6 +1785,12 @@ func (a *app) main(c *ui.Context, w *workspace, cur *terminalInfo) {
 	t := c.Theme()
 	p := colors(t)
 	if w == nil {
+		if a.selected == chatVirtualID && a.loaded && a.request().canWrite() && a.chatPath() != "" {
+			vw := workspace{ID: chatVirtualID, Kind: "main", Path: a.chatPath()}
+			a.band(c, func() {})
+			a.emptyWorkspace(c, &vw)
+			return
+		}
 		a.band(c, func() {})
 		if a.loaded && len(a.projects) == 0 {
 			a.firstRun(c)
@@ -2192,7 +2208,7 @@ func (a *app) emptyWorkspace(c *ui.Context, w *workspace) {
 				ui.Row(c).Gap(16).Padding(0, 4).AlignItems(ui.Center).Children(func() {
 					tile(c, a.wsIcon(w), 52, p.tint, t.Accent)
 					ui.Column(c).Gap(6).Grow(1).Shrink(1).Children(func() {
-						titleText(c, displayName(w), fsPage).MaxLines(1)
+						titleText(c, a.workspaceTitle(L(c), w), fsPage).MaxLines(1)
 						var branch func()
 						// 加进来的 worktree 标题已经是分支
 						if w.Branch != "" && w.Branch != w.Shown {
@@ -2215,7 +2231,9 @@ func (a *app) emptyWorkspace(c *ui.Context, w *workspace) {
 					shortcutHint(c, a.keyText("newTerminal"), L(c).EmptyNewTerminal())
 					shortcutHint(c, a.keyText("newWorkspace"), L(c).EmptyNewWorkspace())
 					shortcutHint(c, keyActionByID("selectTab").text, L(c).EmptySwitchTerminal())
-					shortcutHint(c, a.keyText("quickOpen"), L(c).EmptyOpenFile())
+					if w.ID != chatVirtualID {
+						shortcutHint(c, a.keyText("quickOpen"), L(c).EmptyOpenFile())
+					}
 				})
 			})
 		})
@@ -2726,6 +2744,13 @@ func displayName(w *workspace) string {
 		return w.Project + "/" + w.Shown
 	}
 	return w.Label
+}
+
+func (a *app) workspaceTitle(l locales.Messages, w *workspace) string {
+	if w != nil && (w.ID == chatVirtualID || a.isChat(w.ID)) {
+		return l.ChatTitle()
+	}
+	return displayName(w)
 }
 
 func agentTitle(agent string) string {

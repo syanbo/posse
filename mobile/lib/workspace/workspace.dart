@@ -298,8 +298,14 @@ String? hostOf(AppLocalizations l, String? url) {
   return isQuicUrl(url) ? '$host · QUIC' : host;
 }
 
-/// 工作区在列表里的名字：主工作区和项目同名时只写项目名。
-String worktreeLabel(WorktreeRow row) {
+/// 尚未在服务端创建的虚拟草稿工作区占位 ID，仅用于工作区选择器。
+const virtualChatWorktreeId = '__posse_virtual_chat__';
+
+const _draftsCollapseKey = '__posse_chat__';
+
+/// 工作区在列表里的名字：主工作区和项目同名时只写项目名，草稿工作区固定显示本地化的「草稿」。
+String worktreeLabel(WorktreeRow row, [AppLocalizations? l]) {
+  if (row.isChat && l != null) return l.homeDrafts;
   if (row.repo.isEmpty || row.name == row.repo) return row.name;
   return '${row.repo} / ${row.name}';
 }
@@ -308,6 +314,7 @@ Future<WorktreeRow?> showWorkspacePicker(
   BuildContext context,
   List<WorktreeRow> worktrees, {
   String? selected,
+  bool includeVirtualChat = false,
 }) => showModalBottomSheet<WorktreeRow>(
   context: context,
   isScrollControlled: true,
@@ -315,29 +322,50 @@ Future<WorktreeRow?> showWorkspacePicker(
   useSafeArea: true,
   builder: (sheet) {
     final c = PosseColors.of(sheet);
+    final l = sheet.l10n;
     final bottom = MediaQuery.paddingOf(sheet).bottom;
+    final hasChat = worktrees.any((w) => w.isChat);
+    final ordered = [
+      if (includeVirtualChat && !hasChat)
+        WorktreeRow(
+          id: virtualChatWorktreeId,
+          repo: '',
+          name: l.homeDrafts,
+          path: '',
+          branch: '',
+          live: 0,
+          isMain: true,
+          isChat: true,
+        ),
+      ...worktrees.where((w) => w.isChat),
+      ...worktrees.where((w) => !w.isChat),
+    ];
     return SizedBox(
       height: MediaQuery.sizeOf(sheet).height * 0.7,
       child: ListView(
         padding: EdgeInsets.only(bottom: bottom),
         children: [
           Section(
-            title: sheet.l10n.sessionPickWorkspace,
+            title: l.sessionPickWorkspace,
             inset: 48,
             children: [
-              for (final row in worktrees)
+              for (final row in ordered)
                 RowTile(
                   chevron: false,
                   leading: ReiconView(
-                    Reicons.folder,
+                    row.isChat ? Reicons.edit : Reicons.folder,
                     size: Ic.button,
                     color: c.accent,
                   ),
-                  title: Text(worktreeLabel(row)),
-                  subtitle: Text(
-                    row.branch.isNotEmpty ? row.branch : tildePath(row.path),
-                    style: mono(Fs.small, color: c.muted),
-                  ),
+                  title: Text(worktreeLabel(row, l)),
+                  subtitle: row.isChat
+                      ? null
+                      : Text(
+                          row.branch.isNotEmpty
+                              ? row.branch
+                              : tildePath(row.path),
+                          style: mono(Fs.small, color: c.muted),
+                        ),
                   trailing: row.id == selected
                       ? ReiconView(Reicons.check, color: c.accent)
                       : null,
@@ -544,6 +572,35 @@ class WorkspaceScreen extends StatelessWidget {
     );
   }
 
+  Future<void> _openDraftsDetail(BuildContext context) async {
+    final startRpc = model.rpc;
+    if (startRpc == null || model.isOpeningDraftsFor(startRpc)) return;
+    final l = context.l10n;
+    model.setOpeningDrafts(startRpc);
+    try {
+      final row = await model.ensureChatWorktree(
+        l.homeDrafts,
+        expectedRpc: startRpc,
+      );
+      if (!context.mounted ||
+          !(ModalRoute.of(context)?.isCurrent ?? true) ||
+          row == null ||
+          !identical(model.rpc, startRpc)) {
+        return;
+      }
+      _openWorkspace(context, row);
+    } catch (error) {
+      if (!context.mounted || !identical(model.rpc, startRpc)) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(friendlyError(error, l))));
+    } finally {
+      if (model.isOpeningDraftsFor(startRpc)) {
+        model.setOpeningDrafts(null);
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = PosseColors.of(context);
@@ -554,6 +611,23 @@ class WorkspaceScreen extends StatelessWidget {
           .putIfAbsent(row.repo.isEmpty ? row.name : row.repo, () => [])
           .add(row);
     }
+    final hasAnyChat = model.worktrees.any((w) => w.isChat);
+    WorktreeRow? chatRow;
+    for (final entry in projects.entries.toList()) {
+      if (entry.value.length == 1 && entry.value.single.isChat) {
+        chatRow = entry.value.single;
+        projects.remove(entry.key);
+        break;
+      }
+    }
+    // 草稿项目另加了其他工作区时已在下方项目列表完整显示，顶部不再重复画空草稿卡片。
+    final showDrafts =
+        chatRow != null ||
+        (!hasAnyChat &&
+            model.rpc != null &&
+            !model.connecting &&
+            model.error == null &&
+            model.supportsChat);
     final names = model.orderProjects(projects.keys.toList());
     final byStatus = model.settings.homeByStatus;
     var waiting = 0;
@@ -689,7 +763,7 @@ class WorkspaceScreen extends StatelessWidget {
         ],
       ),
       body: SideSafe(
-        child: model.worktrees.isEmpty
+        child: model.worktrees.isEmpty && !showDrafts
             // 断线重连时还不知道电脑上有没有工作区，不说「还没有工作区」
             ? (model.connecting || (model.rpc == null && model.link != null)
                   ? const Center(child: PosseLoader())
@@ -754,9 +828,18 @@ class WorkspaceScreen extends StatelessWidget {
                       ),
                       if (byStatus)
                         SliverToBoxAdapter(
-                          child: _running(context, names, projects),
+                          child: _running(context, chatRow, names, projects),
                         )
-                      else
+                      else ...[
+                        if (showDrafts)
+                          SliverToBoxAdapter(
+                            child: Section(
+                              inset: _dividerInset,
+                              margin: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+                              folded: model.isCollapsed(_draftsCollapseKey),
+                              children: _draftsSection(context, chatRow),
+                            ),
+                          ),
                         SliverReorderableList(
                           itemCount: names.length,
                           proxyDecorator: (child, _, animation) =>
@@ -808,6 +891,7 @@ class WorkspaceScreen extends StatelessWidget {
                                 ),
                               ),
                         ),
+                      ],
                       const SliverToBoxAdapter(child: SizedBox(height: 32)),
                     ],
                   ),
@@ -823,12 +907,64 @@ class WorkspaceScreen extends StatelessWidget {
     );
   }
 
+  List<Widget> _draftsSection(BuildContext context, WorktreeRow? row) {
+    final c = PosseColors.of(context);
+    final l = context.l10n;
+    final collapsed = model.isCollapsed(_draftsCollapseKey);
+    final sessions = row == null
+        ? const <Widget>[]
+        : _sessions(context, row, indent: 48);
+    final addAction = model.rpc == null
+        ? null
+        : Tooltip(
+            message: l.homeNewDraft,
+            child: Material(
+              color: c.fill,
+              shape: const CircleBorder(),
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: () => showNewSession(
+                  context,
+                  model,
+                  forChat: true,
+                ),
+                child: SizedBox.square(
+                  dimension: 32,
+                  child: ReiconView(
+                    Reicons.add,
+                    size: Ic.medium,
+                    color: c.muted,
+                  ),
+                ),
+              ),
+            ),
+          );
+    return [
+      _ProjectHeader(
+        name: l.homeDrafts,
+        icon: _projectIcon(c, row, fallback: Reicons.edit),
+        count: row?.live ?? 0,
+        expandable: sessions.isNotEmpty,
+        collapsed: collapsed,
+        state: row == null ? AgentState.none : _projectState([row]),
+        extraAction: addAction,
+        onToggle: () => model.toggleProject(_draftsCollapseKey),
+        onOpen: () => row != null
+            ? _openWorkspace(context, row)
+            : unawaited(_openDraftsDetail(context)),
+      ),
+      ...sessions,
+    ];
+  }
+
   List<Widget> _project(
     BuildContext context,
     String name,
     List<WorktreeRow> rows,
   ) {
     final c = PosseColors.of(context);
+    final l = context.l10n;
+    final displayTitle = rows.any((r) => r.isChat) ? l.homeDrafts : name;
     final collapsed = model.isCollapsed(name);
     // 只有主工作区：项目这一行就是工作区，会话直接挂在下面
     if (rows.length == 1) {
@@ -836,7 +972,7 @@ class WorkspaceScreen extends StatelessWidget {
       final sessions = _sessions(context, row, indent: 48);
       return [
         _ProjectHeader(
-          name: name,
+          name: displayTitle,
           icon: _projectIcon(c, row),
           subtitle: model.settings.projectMetaHidden ? null : _where(c, row),
           count: row.live,
@@ -852,9 +988,13 @@ class WorkspaceScreen extends StatelessWidget {
     final main = rows.firstWhere((r) => r.isMain, orElse: () => rows.first);
     return [
       _ProjectHeader(
-        name: name,
-        icon: _projectIcon(c, main),
-        subtitle: model.settings.projectMetaHidden
+        name: displayTitle,
+        icon: _projectIcon(
+          c,
+          main,
+          fallback: main.isChat ? Reicons.edit : Reicons.folder,
+        ),
+        subtitle: model.settings.projectMetaHidden || main.isChat
             ? null
             : Text(tildePath(main.path), style: mono(Fs.small, color: c.muted)),
         count: rows.fold(0, (n, r) => n + r.live),
@@ -868,9 +1008,13 @@ class WorkspaceScreen extends StatelessWidget {
     ];
   }
 
-  /// 项目行首的图标，照桌面侧栏：设了文字或图片就用它，否则是文件夹。
-  Widget _projectIcon(PosseColors c, WorktreeRow row) {
-    if (row.iconText.isNotEmpty) {
+  /// 项目行首的图标，照桌面侧栏：设了文字或图片就用它，否则是文件夹（草稿为写字笔）。
+  Widget _projectIcon(
+    PosseColors c,
+    WorktreeRow? row, {
+    ReiconData fallback = Reicons.folder,
+  }) {
+    if (row != null && row.iconText.isNotEmpty) {
       return SizedBox.square(
         dimension: Ic.button,
         child: FittedBox(
@@ -883,7 +1027,7 @@ class WorkspaceScreen extends StatelessWidget {
         ),
       );
     }
-    if (row.iconImage.isNotEmpty) {
+    if (row != null && row.iconImage.isNotEmpty) {
       if (model.projectIcon(row.iconImage) case final bytes?) {
         return ClipRRect(
           borderRadius: BorderRadius.circular(Rd.small),
@@ -904,7 +1048,7 @@ class WorkspaceScreen extends StatelessWidget {
         maxWidth: Ic.button + 2,
         maxHeight: Ic.button + 2,
         child: ReiconView(
-          Reicons.folder,
+          fallback,
           size: Ic.button + 2,
           color: c.accent,
         ),
@@ -1117,21 +1261,31 @@ class WorkspaceScreen extends StatelessWidget {
     );
   }
 
-  /// 「运行中」：所有项目的 agent 会话平铺在一张卡片里，顺序见 [updateRunOrder]。
+  /// 「运行中」：所有项目的 agent 会话平铺在一张卡片里，置顶草稿排在最前，顺序见 [updateRunOrder]。
   Widget _running(
     BuildContext context,
+    WorktreeRow? chatRow,
     List<String> names,
     Map<String, List<WorktreeRow>> projects,
   ) {
     final c = PosseColors.of(context);
+    final l = context.l10n;
     final byId = <String, (SessionTab, String)>{};
     final natural = <String>[];
+    if (chatRow != null) {
+      for (final tab in model.tabs[chatRow.id] ?? const <SessionTab>[]) {
+        if (tab.agent == null || tab.parked) continue;
+        byId[tab.terminalId] = (tab, l.homeDrafts);
+        natural.add(tab.terminalId);
+      }
+    }
     for (final name in names) {
       final rows = projects[name]!;
+      final projTitle = rows.any((r) => r.isChat) ? l.homeDrafts : name;
       for (final row in rows) {
         final where = rows.length == 1
-            ? name
-            : '$name · ${row.isMain ? context.l10n.workspaceMain : row.name}';
+            ? projTitle
+            : '$projTitle · ${row.isMain ? l.workspaceMain : row.name}';
         for (final tab in model.tabs[row.id] ?? const <SessionTab>[]) {
           if (tab.agent == null || tab.parked) continue;
           byId[tab.terminalId] = (tab, where);
@@ -1207,6 +1361,7 @@ class _ProjectHeader extends StatelessWidget {
     required this.expandable,
     required this.collapsed,
     required this.state,
+    this.extraAction,
     required this.onToggle,
     required this.onOpen,
   });
@@ -1220,6 +1375,7 @@ class _ProjectHeader extends StatelessWidget {
   final bool expandable;
   final bool collapsed;
   final AgentState state;
+  final Widget? extraAction;
   final VoidCallback onToggle;
   final VoidCallback onOpen;
 
@@ -1294,6 +1450,10 @@ class _ProjectHeader extends StatelessWidget {
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
+              ],
+              if (extraAction case final action?) ...[
+                const SizedBox(width: 8),
+                action,
               ],
               const SizedBox(width: 8),
               // 进详情的按钮单独一块点击区，和展开收起分开
@@ -2006,7 +2166,7 @@ class _TabScreenState extends State<TabScreen> {
                   else
                     GitPane(
                       active: _page == 0,
-                      title: worktreeLabel(row),
+                      title: worktreeLabel(row, context.l10n),
                       path: tildePath(row.path),
                       loadStatus: () =>
                           _git((rpc) => loadGitStatus(rpc, row.id)),
@@ -2026,7 +2186,9 @@ class _TabScreenState extends State<TabScreen> {
                         ),
                         workspaceName: (id) {
                           for (final w in widget.model.worktrees) {
-                            if (w.id == id) return worktreeLabel(w);
+                            if (w.id == id) {
+                              return worktreeLabel(w, context.l10n);
+                            }
                           }
                           return null;
                         },

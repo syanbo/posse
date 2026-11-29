@@ -22,7 +22,7 @@ func (a *app) sidebarGroupSwitch(c *ui.Context) {
 		title = L(c).RunningTitle()
 	}
 	a.moduleHeader(c, a.moduleLabel(c, workspacesBoardID, title), func() {
-		if len(a.projects) == 0 {
+		if len(a.projects) == 0 && !on {
 			return
 		}
 		if toggleIconButton(c, "sidebar-group", iconFilter, L(c).RunningFilterTip(), on) {
@@ -77,18 +77,27 @@ type runEntry struct {
 // 免得一列会话跟着状态来回跳；切进这个看法、重开窗口时才整列按状态重排。
 func (a *app) runningList(c *ui.Context) {
 	entries := map[string]runEntry{}
-	var natural []string // 照「项目」看法里的先后
+	var natural []string // 照「项目」看法里的先后：置顶草稿在最前
+	addWorkspace := func(w workspace, where string) {
+		for _, t := range a.sessionsInTree(agentSessions(w.Terminals)) {
+			entries[t.ID] = runEntry{w: w, term: t, where: where}
+			natural = append(natural, t.ID)
+		}
+	}
+	if w := a.chatWorkspace(); w != nil && a.chatOnly(a.byProject[w.ProjectID]) {
+		addWorkspace(*w, L(c).ChatTitle())
+	}
 	for _, p := range a.projects {
 		ws := a.byProject[p.ID]
 		if a.chatOnly(ws) {
 			continue
 		}
+		proj := p
+		if len(ws) > 0 && a.isChat(ws[0].ID) {
+			proj.Name = L(c).ChatTitle()
+		}
 		for _, w := range ws {
-			where := workspaceWhere(L(c), p, ws, w)
-			for _, t := range a.sessionsInTree(agentSessions(w.Terminals)) {
-				entries[t.ID] = runEntry{w: w, term: t, where: where}
-				natural = append(natural, t.ID)
-			}
+			addWorkspace(w, workspaceWhere(L(c), proj, ws, w))
 		}
 	}
 	rank := func(id string) int { return runRank(a.sessionStatus(entries[id].term)) }

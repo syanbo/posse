@@ -32,34 +32,38 @@ func (d *Daemon) chatLocation() (rpc.ChatLocation, error) {
 	return location, nil
 }
 
-// chatEnsure 的目录只从目标配置取；客户端的路径用于核对，不能指定新的聊天目录。
+// chatEnsure 的目录只从目标配置取；客户端的路径用于核对，不能指定新的草稿目录。
 func (d *Daemon) chatEnsure(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p rpc.ChatEnsureParams
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
+	return d.ensureChatWorkspace(ctx, p.ExpectedPath, true, p.Name)
+}
+
+func (d *Daemon) ensureChatWorkspace(ctx context.Context, expectedPath string, checkExpected bool, preferredName string) (rpc.ChatLocation, error) {
 	d.chatMu.Lock()
 	defer d.chatMu.Unlock()
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return rpc.ChatLocation{}, err
 	}
 	location, err := d.chatLocation()
 	if err != nil {
-		return nil, err
+		return rpc.ChatLocation{}, err
 	}
-	if p.ExpectedPath == "" || !samePath(p.ExpectedPath, location.Path) {
-		return nil, rpc.Errorf(rpc.CodeConflict, "chat directory changed; refresh before creating a chat workspace")
+	if checkExpected && (expectedPath == "" || !samePath(expectedPath, location.Path)) {
+		return rpc.ChatLocation{}, rpc.Errorf(rpc.CodeConflict, "chat directory changed; refresh before creating a chat workspace")
 	}
 	if location.WorkspaceID != "" {
 		return location, nil
 	}
-	name := p.Name
+	name := preferredName
 	if name == "" {
 		name = filepath.Base(location.Path)
 	}
 	ps, err := d.store.Projects()
 	if err != nil {
-		return nil, err
+		return rpc.ChatLocation{}, err
 	}
 	for _, p := range ps {
 		if p.Name == name {
@@ -68,10 +72,10 @@ func (d *Daemon) chatEnsure(ctx context.Context, raw json.RawMessage) (any, erro
 		}
 	}
 	if err := validName(name); err != nil {
-		return nil, err
+		return rpc.ChatLocation{}, err
 	}
 	if err := os.MkdirAll(location.Path, 0o755); err != nil {
-		return nil, rpc.Errorf(rpc.CodeInternal, "create chat folder: %v", err)
+		return rpc.ChatLocation{}, rpc.Errorf(rpc.CodeInternal, "create chat folder: %v", err)
 	}
 	params, _ := json.Marshal(projectAddParams{Path: location.Path, Name: name})
 	_, err = d.projectAdd(ctx, params)
@@ -81,12 +85,12 @@ func (d *Daemon) chatEnsure(ctx context.Context, raw json.RawMessage) (any, erro
 		return current, nil
 	}
 	if err != nil {
-		return nil, err
+		return rpc.ChatLocation{}, err
 	}
 	if readErr != nil {
-		return nil, readErr
+		return rpc.ChatLocation{}, readErr
 	}
-	return nil, rpc.Errorf(rpc.CodeConflict, "chat directory changed; refresh before creating a chat workspace")
+	return rpc.ChatLocation{}, rpc.Errorf(rpc.CodeConflict, "chat directory changed; refresh before creating a chat workspace")
 }
 
 // startUserAgent 启动用户开的 agent 会话（窗口、手机、CLI 的 terminal create）：在聊天工作区里先建一个子文件夹。

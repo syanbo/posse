@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/remote"
+	"posse/internal/rpc"
 )
 
 func TestHostNavigationModuleOwners(t *testing.T) {
@@ -224,11 +225,16 @@ func TestHostNavigationLocalDevicePageRoundTrip(t *testing.T) {
 func TestHostNavigationNewMenu(t *testing.T) {
 	for _, label := range []string{"新建工作区…", "派发任务…", "连接手机…"} {
 		t.Run(label, func(t *testing.T) {
-			v, a, b := hostViewsFixture(t)
+			k, a, b, _, _, _ := connectionFixture(t)
+			v := k.views
+			h := remoteTestHost("remote")
+			writeHostMenuConfig(t, a, h)
+			a.loadHostMenu()
 			b.projects = []project{{ID: "remote-p", Name: "Remote project"}}
 			b.workspaces = []workspace{{ID: "remote-w", Project: "Remote project", Label: "Remote project/main"}}
 			b.selected = "remote-w"
-			v.activate("remote")
+			a.selectRemoteHost(h)
+			awaitHostUpdate(t, b)
 			b.openSettings()
 			tt := newTester(func(c *ui.Context) {
 				ui.Row(c).Fill().Children(func() { v.active.Load().navigation(c) })
@@ -245,6 +251,10 @@ func TestHostNavigationNewMenu(t *testing.T) {
 				t.Fatal(err)
 			}
 			settle(tt)
+			for i := 0; i < 4 && b.connecting; i++ {
+				awaitHostUpdate(t, b)
+				settle(tt)
+			}
 			switch label {
 			case "新建工作区…":
 				if v.active.Load() != b || !b.creating || b.newRequest.app != b || b.newProject != "Remote project" || a.creating {
@@ -265,27 +275,41 @@ func TestHostNavigationNewMenu(t *testing.T) {
 
 func TestHostNavigationChatContextMenu(t *testing.T) {
 	v, a, b := hostViewsFixture(t)
+	b.loaded = true
 	b.chatDir = "/remote/chat"
-	b.workspaces = []workspace{{ID: "chat-w", Project: "Remote chat", Kind: "main", Path: b.chatDir}}
 	v.activate("remote")
-	b.openSettings()
-	tt := newTester(func(c *ui.Context) {
-		ui.Row(c).Fill().Children(func() { v.active.Load().navigation(c) })
-	}, 900, 560)
+	b.selected = "remote-w"
+	b.workspaces = []workspace{{ID: "remote-w", Project: "Remote app", Kind: "main", Path: "/remote/app"}}
+	b.projects = []project{{ID: "p1", Name: "Remote app", Path: "/remote/app"}}
+	b.indexWorkspaces()
+
+	// 1. 只读查看模式且远端尚未建过草稿工作区：侧栏顶部不渲染空的草稿入口
+	ttViewer := newTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() { b.sidebar(c) })
+	}, 320, 560)
+	settle(ttViewer)
+	if _, ok := ttViewer.Find("草稿"); ok {
+		t.Fatal("viewer rendered empty remote Drafts entry before creation")
+	}
+
+	// 2. 远端已有草稿工作区时：侧栏顶部渲染「草稿」，右键可执行远端工作区菜单操作
+	b.c.Desktop = &rpc.DesktopIdentity{}
+	b.host.current = hostSnapshot{HostID: "remote", Client: b.c, Connected: true, Controlled: true}
+	b.projects = append(b.projects, project{ID: "p-chat", Name: "Remote chat", Path: b.chatDir})
+	b.workspaces = append(b.workspaces, workspace{ID: "chat-w", ProjectID: "p-chat", Project: "Remote chat", Kind: "main", Path: b.chatDir})
+	b.indexWorkspaces()
+	tt := newTester(v.build, 1000, 640)
 	settle(tt)
-	if err := tt.RightClick("聊天"); err != nil {
+	if err := tt.RightClick("草稿"); err != nil {
 		t.Fatal(err)
 	}
 	settle(tt)
-	if v.active.Load() != a {
-		t.Fatal("opening context menu switched host")
-	}
 	if err := tt.Click("在此项目新建工作区…"); err != nil {
 		t.Fatal(err)
 	}
 	settle(tt)
 	if v.active.Load() != b || !b.creating || b.newRequest.app != b || b.newProject != "Remote chat" || a.creating {
-		t.Fatal("chat menu opened a hidden or local dialog")
+		t.Fatal("drafts menu opened a hidden or local dialog")
 	}
 }
 

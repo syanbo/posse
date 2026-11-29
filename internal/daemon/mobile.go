@@ -101,6 +101,14 @@ func (h mobileHost) CancelRemotePair(jobID, ownerKey string) error {
 	return h.d.cancelRemotePair(jobID, ownerKey)
 }
 
+func (h mobileHost) EnsureChat(ctx context.Context, name string) (string, error) {
+	loc, err := h.d.ensureChatWorkspace(ctx, "", false, name)
+	if err != nil {
+		return "", err
+	}
+	return loc.WorkspaceID, nil
+}
+
 func buildMobileHostMeta(goos, goarch, edition string, managed bool, version, commit string) mobile.HostMeta {
 	isManaged := edition == "headless" && managed
 	features := rpc.RemoteFeatures(goos, edition)
@@ -205,6 +213,7 @@ func (h mobileHost) State() mobile.State {
 			}
 		}
 	}
+	chatDir := agent.ChatDir(d.cfg.Home)
 	for _, w := range ws {
 		// 数据库里的分支只在建工作区时记一次，main 工作区切分支后就过时了；和界面一样以 HEAD 为准
 		// 多仓库的 worktree 工作区根目录不是仓库（HeadRef 会往上找到别的仓库），分支用记下的那个
@@ -216,7 +225,10 @@ func (h mobileHost) State() mobile.State {
 		if head != "" {
 			w.Branch = head
 		}
-		mw := mobile.Workspace{ID: w.ID, ProjectID: w.ProjectID, Name: w.Name, Path: w.Path, Kind: w.Kind, Branch: w.Branch, CreatedAt: w.CreatedAt}
+		mw := mobile.Workspace{
+			ID: w.ID, ProjectID: w.ProjectID, Name: w.Name, Path: w.Path, Kind: w.Kind, Branch: w.Branch, CreatedAt: w.CreatedAt,
+			Chat: w.Kind == "main" && chatDir != "" && samePath(w.Path, chatDir),
+		}
 		if p, ok := projectPath[w.ProjectID]; ok && w.Kind == "folder" && filepath.Clean(w.Path) != p {
 			mw.Attached = true
 			if !detached {

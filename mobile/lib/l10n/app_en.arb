@@ -4794,5 +4794,13 @@
   "sessionEffortUltra": "Ultra",
   "@sessionEffortUltra": {
     "description": "Effort chip label for ultra."
+  },
+  "homeDrafts": "Drafts",
+  "@homeDrafts": {
+    "description": "Pinned scratch workspace row at the top of the home projects list."
+  },
+  "homeNewDraft": "New Draft",
+  "@homeNewDraft": {
+    "description": "Tooltip for starting a new session in the pinned Drafts workspace."
   }
 }

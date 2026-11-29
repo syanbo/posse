@@ -1,12 +1,49 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:posse_mobile/app_state.dart';
 import 'package:posse_mobile/protocol/link.dart';
 import 'package:posse_mobile/protocol/pairing.dart';
+import 'package:posse_mobile/protocol/rpc.dart';
 import 'package:posse_mobile/ui/theme.dart';
 import 'package:posse_mobile/workspace/models.dart';
 import 'package:posse_mobile/workspace/workspace.dart';
 import 'package:posse_mobile/ui/reicon.dart';
+
+class _HomeFakeRpc implements PhoneRpc {
+  _HomeFakeRpc(this.handler);
+
+  final Future<Map<String, Object?>> Function(
+    String method,
+    Map<String, Object?> params,
+  )
+  handler;
+  final calls = <(String, Map<String, Object?>)>[];
+
+  @override
+  Future<Map<String, Object?>> call(
+    String method,
+    Map<String, Object?> params, {
+    Duration timeout = const Duration(seconds: 20),
+  }) {
+    calls.add((method, Map<String, Object?>.from(params)));
+    return handler(method, params);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _HomeTestModel extends PosseAppModel {
+  _HomeTestModel({this.fakeRpc})
+    : super(store: MemoryPairingStore(), settingsStore: MemorySettingsStore());
+
+  PhoneRpc? fakeRpc;
+
+  @override
+  PhoneRpc? get rpc => fakeRpc;
+}
 
 void main() {
   testWidgets('project rows show the icon set on the desktop sidebar', (
@@ -37,12 +74,15 @@ void main() {
     ]);
     expect(model.worktrees[1].iconImage, 'p2-1.png');
     await tester.pumpWidget(
-      MaterialApp(
-        theme: posseTheme(Brightness.dark),
-        home: WorkspaceScreen(model: model),
+      ListenableBuilder(
+        listenable: model,
+        builder: (_, _) => MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          home: WorkspaceScreen(model: model),
+        ),
       ),
     );
-    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
     expect(find.text('🚀'), findsOneWidget);
     expect(
       find.byWidgetPredicate(
@@ -343,12 +383,15 @@ void main() {
     );
     model.error = 'QuicException: context deadline exceeded';
     await tester.pumpWidget(
-      MaterialApp(
-        theme: posseTheme(Brightness.dark),
-        home: WorkspaceScreen(model: model),
+      ListenableBuilder(
+        listenable: model,
+        builder: (_, _) => MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          home: WorkspaceScreen(model: model),
+        ),
       ),
     );
-    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
     expect(model.failed, isTrue);
     expect(find.text('公司 · 连不上'), findsOneWidget);
     expect(find.text('连接断开，正在重连…'), findsNothing);
@@ -374,12 +417,15 @@ void main() {
       active: 'k0',
     );
     await tester.pumpWidget(
-      MaterialApp(
-        theme: posseTheme(Brightness.dark),
-        home: WorkspaceScreen(model: model),
+      ListenableBuilder(
+        listenable: model,
+        builder: (_, _) => MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          home: WorkspaceScreen(model: model),
+        ),
       ),
     );
-    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('电脑0 · 连不上'));
     await tester.pump(const Duration(milliseconds: 400));
     await tester.pump(const Duration(milliseconds: 400));
@@ -406,12 +452,15 @@ void main() {
     );
     model.disconnected = true;
     await tester.pumpWidget(
-      MaterialApp(
-        theme: posseTheme(Brightness.dark),
-        home: WorkspaceScreen(model: model),
+      ListenableBuilder(
+        listenable: model,
+        builder: (_, _) => MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          home: WorkspaceScreen(model: model),
+        ),
       ),
     );
-    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
     expect(find.text('已断开'), findsOneWidget);
     expect(find.text('连接断开，正在重连…'), findsNothing);
     expect(find.textContaining('可以连接的电脑 0 台'), findsOneWidget);
@@ -427,12 +476,15 @@ void main() {
       settingsStore: MemorySettingsStore(),
     );
     await tester.pumpWidget(
-      MaterialApp(
-        theme: posseTheme(Brightness.dark),
-        home: WorkspaceScreen(model: model),
+      ListenableBuilder(
+        listenable: model,
+        builder: (_, _) => MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          home: WorkspaceScreen(model: model),
+        ),
       ),
     );
-    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('连不上'));
     // 正在连时多出「断开连接」，再加一条报错：固定的几行就占满了横屏的面板高度
     model.connecting = true;
@@ -448,6 +500,299 @@ void main() {
     );
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('Drafts workspace is pinned above projects and included in running', (
+    tester,
+  ) async {
+    final model = PosseAppModel(
+      store: MemoryPairingStore(),
+      settingsStore: MemorySettingsStore(),
+    );
+    model.worktrees = parseWorktrees([
+      {
+        'worktreeId': 'p1::w1',
+        'repo': 'posse',
+        'displayName': 'posse',
+        'path': '/Users/x/posse',
+        'isMainWorktree': true,
+      },
+      {
+        'worktreeId': 'p2::w2',
+        'repo': '聊天',
+        'displayName': '聊天',
+        'path': '/Users/x/Posse',
+        'isMainWorktree': true,
+        'isChat': true,
+        'liveTerminalCount': 1,
+      },
+    ]);
+    model.tabs = {
+      'p2::w2': const [
+        SessionTab(
+          worktreeId: 'p2::w2',
+          title: '排查脚本',
+          terminalId: 't-draft',
+          agent: 'claude',
+          state: 'working',
+        ),
+      ],
+    };
+
+    await tester.pumpWidget(
+      ListenableBuilder(
+        listenable: model,
+        builder: (_, _) => MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          home: WorkspaceScreen(model: model),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 旧库项目名「聊天」不再显示，改以「草稿」单行置顶在 posse 之前，且隐藏 ~/Posse 路径副标题
+    expect(find.text('聊天'), findsNothing);
+    expect(find.text('/Users/x/Posse'), findsNothing);
+    expect(find.text('~/Posse'), findsNothing);
+    final draftPos = tester.getTopLeft(find.text('草稿'));
+    final possePos = tester.getTopLeft(find.text('posse'));
+    expect(draftPos.dy, lessThan(possePos.dy));
+    expect(
+      find.byWidgetPredicate(
+        (w) => w is ReiconView && w.icon == Reicons.edit,
+      ),
+      findsOneWidget,
+    );
+
+    // 切到「运行中」页签：草稿会话正常列出，且归属显示为「草稿」
+    await tester.tap(find.text('运行中'));
+    await tester.pumpAndSettle();
+    expect(find.text('排查脚本'), findsOneWidget);
+    expect(find.text('草稿 · 等连上电脑'), findsOneWidget);
+  });
+
+  // 草稿项目有多个工作区时，只在下方项目列表完整显示一次，顶部不重复渲染空「草稿」卡片
+  testWidgets(
+    'Drafts project with multiple worktrees does not show duplicate empty top card',
+    (tester) async {
+      final rpc = _HomeFakeRpc((method, params) async => const {});
+      final model = _HomeTestModel(fakeRpc: rpc)
+        ..hostStatus = const HostStatusInfo(
+          serverCapabilities: {'posse.chat.v1'},
+        )
+        ..worktrees = parseWorktrees([
+          {
+            'worktreeId': 'p2::w2',
+            'repo': '草稿',
+            'displayName': '草稿',
+            'path': '/Users/x/Posse',
+            'isMainWorktree': true,
+            'isChat': true,
+          },
+          {
+            'worktreeId': 'p2::w3',
+            'repo': '草稿',
+            'displayName': 'feature',
+            'path': '/Users/x/Posse-feature',
+            'isMainWorktree': false,
+            'isChat': false,
+          },
+        ]);
+
+      await tester.pumpWidget(
+        ListenableBuilder(
+          listenable: model,
+          builder: (_, _) => MaterialApp(
+            theme: posseTheme(Brightness.dark),
+            home: WorkspaceScreen(model: model),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 只在下方项目列表出现一次「草稿」及其编辑图标，顶部不重复渲染空草稿卡片
+      expect(
+        find.byWidgetPredicate(
+          (w) => w is ReiconView && w.icon == Reicons.edit,
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('草稿'), findsOneWidget);
+    },
+  );
+
+  // 首次点击空草稿行等待服务端响应时连点两次，只发一次 posse.chat.ensure 且只推入一层详情页
+  testWidgets(
+    'double tapping empty Drafts row only triggers one ensure and pushes one detail page',
+    (tester) async {
+      final gate = Completer<void>();
+      final rpc = _HomeFakeRpc((method, params) async {
+        if (method == 'posse.chat.ensure') {
+          await gate.future;
+          return {
+            'worktree': {
+              'worktreeId': 'p2::w2',
+              'repo': '草稿',
+              'displayName': '草稿',
+              'path': '/Users/x/Posse',
+              'isMainWorktree': true,
+              'isChat': true,
+            },
+          };
+        }
+        if (method == 'worktree.ps') {
+          return {
+            'worktrees': [
+              {
+                'worktreeId': 'p2::w2',
+                'repo': '草稿',
+                'displayName': '草稿',
+                'path': '/Users/x/Posse',
+                'isMainWorktree': true,
+                'isChat': true,
+              },
+            ],
+          };
+        }
+        if (method == 'session.tabs.list') {
+          return {'tabs': const <Object>[]};
+        }
+        return const {};
+      });
+      final model = _HomeTestModel(fakeRpc: rpc)
+        ..hostStatus = const HostStatusInfo(
+          serverCapabilities: {'posse.chat.v1'},
+        );
+      var pushCount = 0;
+      final observer = _PushCountingObserver(() => pushCount++);
+
+      await tester.pumpWidget(
+        ListenableBuilder(
+          listenable: model,
+          builder: (_, _) => MaterialApp(
+            theme: posseTheme(Brightness.dark),
+            navigatorObservers: [observer],
+            home: WorkspaceScreen(model: model),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      // 忽略初始 home 路由的 push
+      pushCount = 0;
+
+      await tester.tap(find.text('草稿'));
+      await tester.pump();
+      await tester.tap(find.text('草稿'));
+      await tester.pump();
+
+      gate.complete();
+      await tester.pumpAndSettle();
+
+      expect(
+        rpc.calls.where((c) => c.$1 == 'posse.chat.ensure'),
+        hasLength(1),
+      );
+      expect(pushCount, 1);
+    },
+  );
+
+  // 首次点草稿等待服务端响应期间若已切进其他项目，迟到的草稿响应不再把详情页盖到当前页面
+  testWidgets(
+    'late Drafts ensure does not push over another project route',
+    (tester) async {
+      final gate = Completer<void>();
+      final rpc = _HomeFakeRpc((method, params) async {
+        if (method == 'posse.chat.ensure') {
+          await gate.future;
+          return {
+            'worktree': {
+              'worktreeId': 'p2::w2',
+              'repo': '草稿',
+              'displayName': '草稿',
+              'path': '/Users/x/Posse',
+              'isMainWorktree': true,
+              'isChat': true,
+            },
+          };
+        }
+        if (method == 'worktree.ps') {
+          return {
+            'worktrees': [
+              {
+                'worktreeId': 'p1::w1',
+                'repo': 'posse',
+                'displayName': 'posse',
+                'path': '/Users/x/posse',
+                'isMainWorktree': true,
+              },
+              {
+                'worktreeId': 'p2::w2',
+                'repo': '草稿',
+                'displayName': '草稿',
+                'path': '/Users/x/Posse',
+                'isMainWorktree': true,
+                'isChat': true,
+              },
+            ],
+          };
+        }
+        if (method == 'session.tabs.list') {
+          return {'tabs': const <Object>[]};
+        }
+        return const {};
+      });
+      final model = _HomeTestModel(fakeRpc: rpc)
+        ..hostStatus = const HostStatusInfo(
+          serverCapabilities: {'posse.chat.v1'},
+        )
+        ..worktrees = parseWorktrees([
+          {
+            'worktreeId': 'p1::w1',
+            'repo': 'posse',
+            'displayName': 'posse',
+            'path': '/Users/x/posse',
+            'isMainWorktree': true,
+          },
+        ]);
+      var pushCount = 0;
+      final observer = _PushCountingObserver(() => pushCount++);
+
+      await tester.pumpWidget(
+        ListenableBuilder(
+          listenable: model,
+          builder: (_, _) => MaterialApp(
+            theme: posseTheme(Brightness.dark),
+            navigatorObservers: [observer],
+            home: WorkspaceScreen(model: model),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      pushCount = 0;
+
+      // 点草稿发起异步 ensure，响应前先进入 posse 项目
+      await tester.tap(find.text('草稿'));
+      await tester.pump();
+      await tester.tap(find.text('posse'));
+      await tester.pumpAndSettle();
+      expect(pushCount, 1);
+
+      gate.complete();
+      await tester.pumpAndSettle();
+      // 迟到的草稿响应不得再推入第二层页面
+      expect(pushCount, 1);
+    },
+  );
+}
+
+class _PushCountingObserver extends NavigatorObserver {
+  _PushCountingObserver(this.onPush);
+  final VoidCallback onPush;
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    onPush();
+    super.didPush(route, previousRoute);
+  }
 }
 
 /// 连上过又断了的连接：后台在重连，[PosseLink.rpc] 为空。不会真的去连。

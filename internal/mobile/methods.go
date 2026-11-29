@@ -79,6 +79,11 @@ type HostMetaProvider interface {
 	HostMeta() HostMeta
 }
 
+// ChatProvider 是可选接口，供常驻进程向手机暴露草稿工作区的按需创建能力。
+type ChatProvider interface {
+	EnsureChat(ctx context.Context, name string) (string, error)
+}
+
 // ResumeResult 是在电脑上继续一个历史会话的结果：会话所在的终端和工作区（手机上的 ID）。
 type ResumeResult struct {
 	Terminal    string `json:"terminal"`
@@ -101,6 +106,7 @@ type Workspace struct {
 	// Attached 是从别处加进来的 worktree（记成 folder，目录不是项目目录）；
 	// Shown 是它显示的名字：当前分支，游离时为空。和桌面侧栏的 isWorktree、showBranches 一样
 	Attached  bool
+	Chat      bool
 	Shown     string
 	CreatedAt time.Time
 	Terminals []Terminal // 按创建时间排序
@@ -315,7 +321,7 @@ func worktreeRow(st State, w Workspace, now time.Time) map[string]any {
 		"liveTerminalCount": live, "posseTerminalCount": len(w.Terminals), "hasAttachedPty": live > 0, "unread": false, "isPinned": false,
 		"linkedPR": nil, "linkedIssue": nil, "linkedLinearIssue": nil, "linkedGitLabMR": nil, "linkedGitLabIssue": nil,
 		"status": status, "agents": agents, "isActive": false, "workspaceKind": kind,
-		"isMainWorktree": w.Kind == "main", "isWorktree": w.Kind == "worktree" || w.Attached, "isArchived": false, "hasHostSidebarActivity": live > 0,
+		"isMainWorktree": w.Kind == "main", "isWorktree": w.Kind == "worktree" || w.Attached, "isChat": w.Chat, "isArchived": false, "hasHostSidebarActivity": live > 0,
 		"parentWorktreeId": nil, "childWorktreeIds": []string{}, "workspaceStatus": "in-progress",
 		"sortOrder": 0, "lastActivityAt": ms(last), "createdAt": ms(w.CreatedAt), "lastOutputAt": ms(last),
 		"comment": "", "preview": "",
@@ -450,6 +456,9 @@ func (s *Server) status() map[string]any {
 	_, hasRemote := s.host.(RemoteHostProvider)
 	if hasRemote {
 		caps = append(caps, "posse.remote.v1")
+	}
+	if _, ok := s.host.(ChatProvider); ok {
+		caps = append(caps, "posse.chat.v1")
 	}
 	out := map[string]any{
 		"runtimeId": s.epoch, "protocolVersion": 3, "minCompatibleMobileVersion": 2,
@@ -813,6 +822,40 @@ func (c *conn) dispatch(req request) error {
 		return c.async(req.ID, func() error { return c.gitBranches(req.ID, p) })
 	case "git.checkout":
 		return c.async(req.ID, func() error { return c.gitCheckout(req.ID, p) })
+	case "posse.chat.ensure":
+		if !c.hasCapability("posse.chat.v1") {
+			return errorf("method_not_found", "Unknown method: %s", req.Method)
+		}
+		cp, ok := s.host.(ChatProvider)
+		if !ok {
+			return errorf("method_not_found", "Unknown method: %s", req.Method)
+		}
+		var a struct {
+			Name string `json:"name"`
+		}
+		if len(p) > 0 {
+			if err := json.Unmarshal(p, &a); err != nil {
+				return errorf("invalid_params", "%v", err)
+			}
+		}
+		return c.async(req.ID, func() error {
+			ctx, cancel := context.WithTimeout(c.ctx, 15*time.Second)
+			defer cancel()
+			wid, err := cp.EnsureChat(ctx, strings.TrimSpace(a.Name))
+			if err != nil {
+				return err
+			}
+			st := s.host.State()
+			w, found := workspaceOf(st, wid)
+			if !found {
+				return errorf("not_found", "workspace %s not found", wid)
+			}
+			row := worktreeRow(st, w, time.Now())
+			if icon, ok := s.icons.Load(s.home)[w.ProjectID]; ok {
+				row["repoIcon"] = icon
+			}
+			return c.reply(req.ID, map[string]any{"worktree": row})
+		})
 	case "terminal.pin":
 		var a struct {
 			termParams
@@ -1096,6 +1139,7 @@ func pasteText(text string, bracketed bool) []byte {
 func (c *conn) createTerminal(id string, p json.RawMessage) error {
 	var a struct {
 		wtParams
+		RequireChat bool   `json:"requireChat"`
 		Agent       string `json:"agent"`
 		LaunchAgent string `json:"launchAgent"`
 		Model       string `json:"model"`
@@ -1111,6 +1155,9 @@ func (c *conn) createTerminal(id string, p json.RawMessage) error {
 	w, ok := workspaceOf(s.host.State(), a.Worktree)
 	if !ok {
 		return errorf("not_found", "workspace %s not found", a.Worktree)
+	}
+	if a.RequireChat && !w.Chat {
+		return errorf("conflict", "chat directory changed; refresh before starting a chat")
 	}
 	agentName := a.Agent
 	if agentName == "" {

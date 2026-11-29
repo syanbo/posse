@@ -183,9 +183,11 @@ func (a *app) loadMemory() {
 	}
 	type job struct {
 		ws    workspace
+		label string
 		terms []terminalInfo
 	}
 	var jobs []job
+	l := appL()
 	for _, w := range a.workspaces {
 		var ts []terminalInfo
 		for _, t := range w.Terminals {
@@ -194,7 +196,7 @@ func (a *app) loadMemory() {
 			}
 		}
 		if len(ts) > 0 {
-			jobs = append(jobs, job{w, ts})
+			jobs = append(jobs, job{ws: w, label: a.workspaceTitle(l, &w), terms: ts})
 		}
 	}
 	// 进程明细要逐个读 argv，只给展开了的终端算
@@ -203,7 +205,7 @@ func (a *app) loadMemory() {
 		rows := []memWorkspace{} // 非 nil：nil 表示还没统计完
 		var total int64
 		for _, j := range jobs {
-			r := memWorkspace{id: j.ws.ID, label: displayName(&j.ws)}
+			r := memWorkspace{id: j.ws.ID, label: j.label}
 			for _, t := range j.terms {
 				kb := int64(procmem.TreeFootprint(t.Pid) >> 10)
 				r.kb += kb

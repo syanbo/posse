@@ -22,26 +22,34 @@ func TestNavigationMigration(t *testing.T) {
 func TestChatNavigation(t *testing.T) {
 	a := previewApp(t)
 	offlineClient(t, a)
+	a.state.NavigationOrder = []string{"chat", discBoardID, taskBoardID}
 	w := &a.workspaces[0]
 	a.chatDir = w.Path
 	a.selected = "w6"
 	tt := newTester(a.build, 1200, 1400)
 	tt.Frame()
 	tt.Frame()
-	if err := tt.Click("聊天"); err != nil {
+	if _, ok := tt.Find("聊天"); ok {
+		t.Fatal("legacy chat navigation tile still rendered")
+	}
+	if err := tt.Click("草稿"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	tt.Frame()
-	if a.selected != w.ID {
-		t.Fatalf("chat selected=%q", a.selected)
+	if a.selected != w.ID || !a.workspaceModule() {
+		t.Fatalf("drafts selected=%q workspaceModule=%v", a.selected, a.workspaceModule())
 	}
+	if err := tt.Click("历史"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	if err := tt.Click("工作区"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if a.selected != "w6" {
-		t.Fatalf("workspace selected=%q", a.selected)
+	if a.selected != w.ID {
+		t.Fatalf("returning to workspaces selected=%q, want %q", a.selected, w.ID)
 	}
 }
 

@@ -148,3 +148,27 @@ func TestChatEnsureChangedAndFailure(t *testing.T) {
 		t.Fatalf("failed creation registered a project: %v, %v", ps, err)
 	}
 }
+
+func TestTerminalCreateRequireChatRejectsChangedDir(t *testing.T) {
+	d, _ := newTestDaemon(t)
+	dirA, dirB := filepath.Join(d.cfg.Home, "chat-a"), filepath.Join(d.cfg.Home, "chat-b")
+	if err := agent.SetChatDir(d.cfg.Home, dirA); err != nil {
+		t.Fatal(err)
+	}
+	params, _ := json.Marshal(rpc.ChatEnsureParams{ExpectedPath: dirA, Name: "Drafts"})
+	v, err := d.chatEnsure(context.Background(), params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsA := v.(rpc.ChatLocation).WorkspaceID
+	// 服务端草稿目录切换到 dirB 后，带 requireChat=true 仍提交 wsA 必须被拒绝
+	if err := agent.SetChatDir(d.cfg.Home, dirB); err != nil {
+		t.Fatal(err)
+	}
+	createRaw, _ := json.Marshal(terminalCreateParams{Workspace: wsA, RequireChat: true})
+	_, err = d.terminalCreate(context.Background(), createRaw)
+	desktopErrorCode(t, err, rpc.CodeConflict)
+	if len(d.sessionsByWorkspace()[wsA]) != 0 {
+		t.Fatal("stale chat workspace unexpectedly started a terminal")
+	}
+}

@@ -127,7 +127,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
         widget.cwd == null && widget.model.settings.historyByFolder;
     final groups = byFolder
         ? groupHistoryByFolder(context.l10n, _sessions, [
-            for (final w in widget.model.worktrees) (w.path, w.repo),
+            for (final w in widget.model.worktrees)
+              (w.path, w.isChat ? context.l10n.homeDrafts : w.repo),
           ])
         : groupHistory(context.l10n, _sessions, now);
     final agent = historyAgents[_agent];
