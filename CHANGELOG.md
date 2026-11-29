@@ -3,6 +3,20 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.58
+
+- 新增 Agent 会话固定与休眠体验：支持在桌面标签、侧栏与 CLI 固定 Agent 会话，关闭标签后自动进入低占用休眠态并保留在侧栏；点开休眠会话可直接预览历史记录并一键原地继续（按原 ID、标题与代次保护恢复 PTY），支持对已休眠会话取消固定彻底移除，并同步开放手机端 `posse.pin.v1` 协议。
+- 支持文件标签拆分与并排查看：可在同一工作区内将打开的文件标签拆分为左右两栏并排浏览、编辑与对比。
+- 新增聊天默认模型配置，支持在设置中配置各 Agent 的默认聊天模型并优化模型选择块换行展示与远端主机连接卡片宽度，同时调整设置「关于」页排序。
+- 支持通过 Homebrew Cask（`brew install --cask syanbo/tap/posse`）安装与升级，发布流程自动同步更新 Homebrew Tap；加固开发版与日常目录（`~/.posse`）隔离护栏。
+
+### English
+
+- Added Agent session pinning and hibernation: pin Agent sessions from desktop tabs, the sidebar, or the CLI so closing a tab parks the session in a low-memory hibernated state in the sidebar; open a parked session to preview its history and resume in place with original ID, title, and generation-guarded handoff, unpin to remove parked records cleanly, and sync with mobile via `posse.pin.v1`.
+- Added split file tabs for side-by-side viewing: split open file tabs into two panes within the same workspace to browse, edit, and compare files side by side.
+- Added default Chat model preferences per agent, refined model-picker pill wrapping and remote host connection card width, and reordered sections in Settings → About.
+- Added Homebrew Cask distribution (`brew install --cask syanbo/tap/posse`) with automatic tap sync on release, and strengthened isolation guards between development builds and the daily `~/.posse` home.
+
 ## 0.1.57
 
 - 新增 Agent 模型、思考深度与快速模式选择体验：标签栏 `+`、工作区右键、空工作区启动卡片、聊天、新建工作区与任务派发统一接入双栏启动浮层（悬停自动展开、支持搜索与自定义模型 ID、可选初始提示词），按 Agent 记住上次配置一键直启；支持 Claude `list_models` 具体版本探测、Codex `models_cache.json`/`config.toml`、Cursor 变体分组与精确反查，以及三家快速模式开关与 CLI `--fast`/`--no-fast`，同时开放远端 SSH `models.v1` 与手机端 `posse.models.v1` 协议。
