@@ -14,6 +14,7 @@ import (
 )
 
 func resolveServerHomeFlag(raw string) string {
+	raw = strings.TrimSpace(raw)
 	if raw == "" || strings.HasPrefix(raw, "~/") {
 		return daemon.ResolveHome(raw)
 	}
@@ -40,11 +41,15 @@ func cmdServerInstall(e *env, args []string) error {
 	if *systemd && runtime.GOOS != "linux" {
 		return errors.New("--systemd is only supported on Linux")
 	}
+	targetHome := resolveServerHomeFlag(*home)
+	if err := daemon.CheckDailyHomeGuard("server install", targetHome); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if *systemd {
 		st, err := spawn.InstallSystemdUser(ctx, spawn.SystemdUserOptions{
-			Home:     resolveServerHomeFlag(*home),
+			Home:     targetHome,
 			Interval: *interval,
 			NoStart:  *noStart,
 		})
@@ -66,7 +71,7 @@ func cmdServerInstall(e *env, args []string) error {
 		})
 	}
 	st, err := spawn.InstallLaunchAgent(ctx, spawn.LaunchAgentOptions{
-		Home:     resolveServerHomeFlag(*home),
+		Home:     targetHome,
 		Interval: *interval,
 	})
 	if err != nil {
@@ -102,10 +107,14 @@ func cmdServerUninstall(e *env, args []string) error {
 	if *systemd && runtime.GOOS != "linux" {
 		return errors.New("--systemd is only supported on Linux")
 	}
+	targetHome := resolveServerHomeFlag(*home)
+	if err := daemon.CheckDailyHomeGuard("server uninstall", targetHome); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if *systemd {
-		st, err := spawn.UninstallSystemdUser(ctx, spawn.SystemdUserOptions{Home: resolveServerHomeFlag(*home)})
+		st, err := spawn.UninstallSystemdUser(ctx, spawn.SystemdUserOptions{Home: targetHome})
 		if err != nil {
 			return err
 		}
@@ -113,7 +122,7 @@ func cmdServerUninstall(e *env, args []string) error {
 			fmt.Fprintf(e.out, "systemd user service removed\nunit: %s\nservice: %s\ntimer: %s\n", st.Unit, st.ServicePath, st.TimerPath)
 		})
 	}
-	st, err := spawn.UninstallLaunchAgent(ctx, spawn.LaunchAgentOptions{Home: resolveServerHomeFlag(*home)})
+	st, err := spawn.UninstallLaunchAgent(ctx, spawn.LaunchAgentOptions{Home: targetHome})
 	if err != nil {
 		return err
 	}
@@ -182,7 +191,11 @@ func cmdServerCommit(e *env, args []string) error {
 	if len(pos) != 0 || *stage == "" || *tag == "" || *lib == "" {
 		return errors.New("usage: posse server commit --stage DIR --tag TAG --lib NAME [--home DIR] [--posse-sha SHA] [--lib-sha SHA]")
 	}
-	exe, err := spawn.CommitServerVersion(*home, *stage, *tag, *lib, *posseSHA, *libSHA)
+	targetHome := resolveServerHomeFlag(*home)
+	if err := daemon.CheckDailyHomeGuard("server commit", targetHome); err != nil {
+		return err
+	}
+	exe, err := spawn.CommitServerVersion(targetHome, *stage, *tag, *lib, *posseSHA, *libSHA)
 	if err != nil {
 		return err
 	}
@@ -201,7 +214,11 @@ func cmdServerActivate(e *env, args []string) error {
 	if len(pos) != 0 || *tag == "" {
 		return errors.New("usage: posse server activate --tag TAG [--home DIR]")
 	}
-	exe, err := spawn.ActivateServerVersion(*home, *tag)
+	targetHome := resolveServerHomeFlag(*home)
+	if err := daemon.CheckDailyHomeGuard("server activate", targetHome); err != nil {
+		return err
+	}
+	exe, err := spawn.ActivateServerVersion(targetHome, *tag)
 	if err != nil {
 		return err
 	}

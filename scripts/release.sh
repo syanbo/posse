@@ -209,6 +209,8 @@ if [ -n "$archs" ]; then
 	put install.sh "$out/darwin-$1/install.sh" application/octet-stream
 	for arch in $archs; do
 		put "update-darwin-$arch.json" "$out/darwin-$arch/update-darwin-$arch.json" application/json no-cache
+		# 裸 .app 已打进 dmg 和 tar.gz 且当前架构清单已上传，立刻清理避免分架构重试遗留或污染 Spotlight
+		rm -rf "$out/darwin-$arch/Posse.app" || echo "警告：清理 $out/darwin-$arch/Posse.app 失败" >&2
 	done
 fi
 

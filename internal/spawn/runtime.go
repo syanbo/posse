@@ -348,6 +348,33 @@ func Collect(own, home string, keep []string) ([]string, error) {
 	return collect(filepath.Dir(own), home, append(keep, own), runningIn, time.Now())
 }
 
+// PruneHome 在调用方已确认 home 的常驻进程及终端全部停止后，注销 home 在 bundleID 下已过宽限期的副本登记，
+// 并回收没有任何其他 home 登记、也没有进程正在运行的副本。
+func PruneHome(bundleID, home string) ([]string, error) {
+	if bundleID == "" || bundleID == "." || bundleID == ".." || strings.Contains(bundleID, "/") {
+		return nil, fmt.Errorf("invalid bundle id %q", bundleID)
+	}
+	root := RuntimeRoot()
+	if root == "" {
+		return nil, nil
+	}
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		root = resolved
+	}
+	base := filepath.Join(root, bundleID)
+	fi, err := os.Lstat(base)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("runtime base %s is not a real directory", base)
+	}
+	return collect(base, home, nil, runningIn, time.Now())
+}
+
 func collect(base, home string, keep []string, running func(dirs []string) map[string]bool, now time.Time) ([]string, error) {
 	unlock, err := lockDir(base)
 	if err != nil {
@@ -395,11 +422,23 @@ func collect(base, home string, keep []string, running func(dirs []string) map[s
 			addRef(path, home)
 			continue
 		}
-		ref := filepath.Join(path, "refs", refName(home))
-		if fi, err := os.Stat(ref); err == nil && now.Sub(fi.ModTime()) >= refGrace {
-			os.Remove(ref)
+		refsDir := filepath.Join(path, "refs")
+		if rfi, err := os.Lstat(refsDir); err == nil {
+			// refs 不是普通真实目录（例如意外变成软链）时跳过，防止删到目录外
+			if !rfi.IsDir() || rfi.Mode()&os.ModeSymlink != 0 {
+				continue
+			}
+			ownRef := filepath.Join(refsDir, refName(home))
+			if fi, err := os.Lstat(ownRef); err == nil && fi.Mode().IsRegular() && now.Sub(fi.ModTime()) >= refGrace {
+				if err := os.Remove(ownRef); err != nil && !errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			continue
 		}
-		refs, err := os.ReadDir(filepath.Join(path, "refs"))
+		// 删除后重新读取 refs 目录：仍有其他 home 登记、或无法确认时一律保留
+		refs, err := os.ReadDir(refsDir)
 		if err != nil && !errors.Is(err, os.ErrNotExist) || len(refs) > 0 {
 			continue
 		}

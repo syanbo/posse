@@ -178,30 +178,61 @@ func cmdDaemonStatus(e *env, args []string) error {
 }
 
 func cmdDaemonStop(e *env, args []string) error {
+	pos, err := parse(flag.NewFlagSet("daemon stop", flag.ContinueOnError), args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 0 {
+		return errors.New("usage: posse daemon stop")
+	}
 	if !e.daemonUp() {
 		return e.emit(map[string]bool{"running": false}, func() { fmt.Fprintln(e.out, "daemon not running") })
 	}
-	var st struct{ Pid int }
+	var st struct {
+		Pid  int
+		Home string
+	}
 	if err := e.call("daemon.status", nil, &st); err != nil {
 		return err
+	}
+	if st.Home != "" {
+		if err := daemon.CheckDailyHomeGuard("daemon stop", st.Home); err != nil {
+			return err
+		}
 	}
 	if err := e.call("daemon.stop", nil, nil); err != nil {
 		return err
 	}
 	// 等进程真正退出：它在关闭终端期间 socket 已经消失
-	for i := 0; i < 150 && syscall.Kill(st.Pid, 0) == nil; i++ {
+	for i := 0; i < 150 && st.Pid > 0 && syscall.Kill(st.Pid, 0) == nil; i++ {
 		time.Sleep(100 * time.Millisecond)
+	}
+	if st.Pid > 0 && syscall.Kill(st.Pid, 0) == nil {
+		return fmt.Errorf("daemon (pid %d) did not exit within 15s", st.Pid)
 	}
 	return e.emit(map[string]bool{"stopped": true}, func() { fmt.Fprintln(e.out, "daemon stopped") })
 }
 
 // cmdDaemonHandoff 让正在运行的常驻进程把终端交给用这个 posse 启动的新进程。
 func cmdDaemonHandoff(e *env, args []string) error {
-	if _, err := parse(flag.NewFlagSet("daemon handoff", flag.ContinueOnError), args); err != nil {
+	pos, err := parse(flag.NewFlagSet("daemon handoff", flag.ContinueOnError), args)
+	if err != nil {
 		return err
+	}
+	if len(pos) != 0 {
+		return errors.New("usage: posse daemon handoff")
 	}
 	if !e.daemonUp() {
 		return e.emit(map[string]bool{"running": false}, func() { fmt.Fprintln(e.out, "daemon not running") })
+	}
+	var st struct{ Home string }
+	if err := e.call("daemon.status", nil, &st); err != nil {
+		return err
+	}
+	if st.Home != "" {
+		if err := daemon.CheckDailyHomeGuard("daemon handoff", st.Home); err != nil {
+			return err
+		}
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -215,8 +246,58 @@ func cmdDaemonHandoff(e *env, args []string) error {
 		exe = rt
 	}
 	var r struct{ Pid, Terminals int }
-	return e.do("daemon.handoff", map[string]string{"exe": exe}, &r, func() {
+	params := map[string]any{"exe": exe}
+	if os.Getenv("POSSE_ALLOW_DAILY") == "1" {
+		params["allowDaily"] = true
+	}
+	return e.do("daemon.handoff", params, &r, func() {
 		fmt.Fprintf(e.out, "handed %d terminals to the new daemon (pid %d)\n", r.Terminals, r.Pid)
+	})
+}
+
+// cmdDaemonPruneRuntimes 在确认当前 home 常驻进程已完全停止（持 possed.lock）后，
+// 经包级锁注销当前 home 的副本引用并回收无引用且无运行进程的副本。
+func cmdDaemonPruneRuntimes(e *env, args []string) error {
+	pos, err := parse(flag.NewFlagSet("daemon prune-runtimes", flag.ContinueOnError), args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 0 {
+		return errors.New("usage: posse daemon prune-runtimes")
+	}
+	if e.daemonUp() {
+		return fmt.Errorf("daemon is still running for %s; stop it before pruning runtimes", e.home)
+	}
+	// 如果 home 存在，必须能拿到 possed.lock 才确认没有正在退出或运行中的 daemon；
+	// Stat 返回非 NotExist 的错误时绝不跳过锁检查。
+	if _, err := os.Stat(e.home); err == nil {
+		lockPath := filepath.Join(e.home, "possed.lock")
+		lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			return fmt.Errorf("open daemon lock: %w", err)
+		}
+		defer lf.Close()
+		if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			return fmt.Errorf("daemon lock is still held for %s; stop it before pruning runtimes", e.home)
+		}
+		defer syscall.Flock(int(lf.Fd()), syscall.LOCK_UN)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("stat home %s: %w", e.home, err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	id := spawn.BundleID(exe)
+	if id == "" {
+		return e.emit(map[string]any{"removed": []string{}}, func() { fmt.Fprintln(e.out, "removed 0 runtime copies") })
+	}
+	removed, err := spawn.PruneHome(id, e.home)
+	if err != nil {
+		return err
+	}
+	return e.emit(map[string]any{"removed": removed}, func() {
+		fmt.Fprintf(e.out, "removed %d runtime copies\n", len(removed))
 	})
 }
 

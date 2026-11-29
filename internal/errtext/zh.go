@@ -288,6 +288,8 @@ var zh = [][2]string{
 	{"save avatar: %v", "保存头像失败：{1}"},
 
 	// 本包自己给出的说明
+	{"refusing to run %q against daily home %s from PosseDev.app; use ~/.posse-dev or set POSSE_ALLOW_DAILY=1", "禁止从 PosseDev.app 对日常目录 {2} 执行 {1}；请使用 ~/.posse-dev 或设置 POSSE_ALLOW_DAILY=1"},
+	{"refusing to run %q against daily home %s from an unbundled binary; use scripts/dev.sh (PosseDev.app), set a temporary POSSE_HOME, or set POSSE_ALLOW_DAILY=1", "禁止从未打包的二进制对日常目录 {2} 执行 {1}；请改用 scripts/dev.sh（PosseDev.app）、指定临时 POSSE_HOME 或设置 POSSE_ALLOW_DAILY=1"},
 	{srcOldDaemon, "常驻进程是旧版，不认识这个操作：到设置 › 关于 更新常驻进程，终端不会断开"},
 	{srcTimeout, "常驻进程没有及时回应，稍后再试"},
 	{srcCanceled, "操作已取消"},

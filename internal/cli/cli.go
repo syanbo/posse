@@ -53,6 +53,7 @@ func init() {
 		{"daemon status", "Show daemon status", "", cmdDaemonStatus},
 		{"daemon stop", "Stop the daemon and every terminal it hosts", "", cmdDaemonStop},
 		{"daemon handoff", "Restart the daemon from this posse binary, keeping every terminal running", "", cmdDaemonHandoff},
+		{"daemon prune-runtimes", "Release and collect idle runtime copies for this stopped home", "", cmdDaemonPruneRuntimes},
 		{"remote add", "Save an SSH host (use --id to update it)", "<name> <target> [--user U] [--port N] [--home DIR] [--executable PATH] [--id ID]", cmdRemoteAdd},
 		{"remote list", "List saved SSH hosts", "", cmdRemoteList},
 		{"remote rm", "Forget an SSH host (remote data stays)", "<host>", cmdRemoteRemove},
@@ -221,10 +222,24 @@ func Main(args []string) int {
 		fmt.Fprintf(e.out, "Usage: posse %s\n\n%s\n", cmd.usage(), cmd.summary)
 		return 0
 	}
+	if guardsDailyHome(cmd.name) {
+		if err := daemon.CheckDailyHomeGuard(cmd.name, e.home); err != nil {
+			return e.fail(err)
+		}
+	}
 	if err := cmd.run(e, cargs); err != nil {
 		return e.fail(err)
 	}
 	return 0
+}
+
+// guardsDailyHome 列出非 .app 二进制不得直接对日常 ~/.posse 执行的高危命令。
+func guardsDailyHome(name string) bool {
+	switch name {
+	case "app", "daemon start", "daemon run", "daemon stop", "daemon handoff", "daemon prune-runtimes":
+		return true
+	}
+	return false
 }
 
 // wantsHelp 报告参数里（"--" 之前）有没有 -h 或 --help。

@@ -157,9 +157,10 @@ func TestCollectRuntimes(t *testing.T) {
 		return dir
 	}
 	own := copyOf("own", "/home/a")
-	idle := copyOf("idle", "/home/a")   // 这个 home 不再用，回收
-	other := copyOf("other", "/home/a") // 另一个 home 也在用，只去掉自己的登记
-	addRef(other, "/home/b")            // 刚登记的也不动
+	idle := copyOf("idle", "/home/a") // 这个 home 不再用，回收
+	otherHome := tempDir(t)
+	other := copyOf("other", "/home/a") // 另一个真实存在的 home 也在用，只去掉自己的登记
+	addRef(other, otherHome)            // 刚登记的也不动
 	term := copyOf("term", "/home/a")   // 还有终端，留着
 	fresh := copyOf("fresh", "/home/a") // 刚准备好、常驻进程还没起来
 	busy := copyOf("busy", "/home/a")   // 还有进程从里面运行
@@ -206,6 +207,71 @@ func TestCollectRuntimes(t *testing.T) {
 	removed, err = collect(base, "/home/a", []string{own}, func([]string) map[string]bool { return nil }, now.Add(2*refGrace))
 	if err != nil || len(removed) != 2 { // term 和登记过了宽限期的 fresh
 		t.Fatalf("second pass removed %v %v", removed, err)
+	}
+}
+
+func TestCollectPruneOwnWithGrace(t *testing.T) {
+	src, root := tempDir(t), tempDir(t)
+	now := time.Now()
+	past := now.Add(-2 * refGrace)
+	base := filepath.Join(root, "com.example.posse")
+	homeA, homeB := tempDir(t), tempDir(t)
+
+	// 仅 homeA 刚登记的副本：宽限期内保留，避免并发启动刚登记未起进程就被误删
+	freshExe, err := prepare(root, fakeApp(t, src, "fresh"), homeA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := runtimeDir(root, freshExe)
+
+	// 超过宽限期且仅 homeA 使用的副本：释放并回收
+	onlyAExe, err := prepare(root, fakeApp(t, src, "onlyA"), homeA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	onlyA := runtimeDir(root, onlyAExe)
+	os.Chtimes(filepath.Join(onlyA, "refs", refName(homeA)), past, past)
+
+	// homeA 与 homeB 共用的副本：只移除 homeA 的过期登记，保留副本给 homeB
+	sharedExe, err := prepare(root, fakeApp(t, src, "shared"), homeA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared := runtimeDir(root, sharedExe)
+	os.Chtimes(filepath.Join(shared, "refs", refName(homeA)), past, past)
+	if err := addRef(shared, homeB); err != nil {
+		t.Fatal(err)
+	}
+
+	// 仍有进程从里运行的副本：移除 homeA 登记但不删副本
+	busyExe, err := prepare(root, fakeApp(t, src, "busy"), homeA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	busy := runtimeDir(root, busyExe)
+	os.Chtimes(filepath.Join(busy, "refs", refName(homeA)), past, past)
+
+	removed, err := collect(base, homeA, nil, func([]string) map[string]bool { return map[string]bool{busy: true} }, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(removed) != 1 || removed[0] != onlyA {
+		t.Fatalf("removed %v, want [%s]", removed, onlyA)
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Fatalf("fresh copy within grace removed: %v", err)
+	}
+	if _, err := os.Stat(onlyA); !os.IsNotExist(err) {
+		t.Fatalf("onlyA still exists: %v", err)
+	}
+	if _, err := os.Stat(shared); err != nil {
+		t.Fatalf("shared copy removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(shared, "refs", refName(homeB))); err != nil {
+		t.Fatalf("homeB ref removed: %v", err)
+	}
+	if _, err := os.Stat(busy); err != nil {
+		t.Fatalf("busy copy removed: %v", err)
 	}
 }
 

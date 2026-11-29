@@ -200,6 +200,8 @@ type daemonHandoffParams struct {
 	// ExpectedInstanceID / ExpectedEdition 非空时校验目标实例与构建形态，防止误交接或跨形态覆盖
 	ExpectedInstanceID string `json:"expectedInstanceId,omitempty"`
 	ExpectedEdition    string `json:"expectedEdition,omitempty"`
+	// AllowDaily 在调用方显式设置 POSSE_ALLOW_DAILY=1 时透传给本次交接的新进程
+	AllowDaily bool `json:"allowDaily,omitempty"`
 }
 
 type daemonHandoffResult struct {
@@ -247,7 +249,7 @@ func (d *Daemon) daemonHandoff(ctx context.Context, raw json.RawMessage, stop co
 	// 协作端口和到房主的连接先停：新进程拿到锁之后再接上，免得两代进程同时接受写入
 	d.collabPause(false)
 
-	n, pid, err := d.handOver(exe)
+	n, pid, err := d.handOver(exe, p.AllowDaily)
 	h.mu.Lock()
 	h.on = false
 	exits := h.exits
@@ -273,7 +275,7 @@ func (d *Daemon) daemonHandoff(ctx context.Context, raw json.RawMessage, stop co
 	return daemonHandoffResult{Pid: pid, Terminals: n}, nil
 }
 
-func (d *Daemon) handOver(exe string) (n, pid int, err error) {
+func (d *Daemon) handOver(exe string, allowDaily bool) (n, pid int, err error) {
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
 	if err != nil {
 		return 0, 0, err
@@ -300,6 +302,9 @@ func (d *Daemon) handOver(exe string) (n, pid int, err error) {
 	cmd := exec.Command(exe, "daemon", "run", "--scrollback-mb", strconv.Itoa(d.cfg.Scrollback>>20))
 	cmd.Dir = d.cfg.Home
 	cmd.Env = append(os.Environ(), "POSSE_HOME="+d.cfg.Home, handoffEnv+"=3")
+	if allowDaily {
+		cmd.Env = append(cmd.Env, "POSSE_ALLOW_DAILY=1")
+	}
 	cmd.ExtraFiles = []*os.File{theirs}
 	// 和 EnsureDaemon 一样重新打开日志、太大先轮转：一直交接下去常驻进程不重启，不能一直沿用旧的
 	if logf, lerr := OpenLog(d.cfg.Home); lerr == nil {

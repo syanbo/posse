@@ -107,6 +107,9 @@ func (c *Client) EnsureDaemonContext(ctx context.Context) error {
 	if c.Remote {
 		return fmt.Errorf("remote SSH connection is unavailable; reconnect to the host")
 	}
+	if err := daemon.CheckDailyHomeGuard("daemon start", c.Home); err != nil {
+		return err
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err
