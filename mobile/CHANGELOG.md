@@ -3,6 +3,14 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.1.47
+
+- 新增首页置顶「草稿」入口（`posse.chat.v1`，需搭配 Posse 0.1.59 或更新版本）：将聊天工作区固定置顶在项目列表最上方，行尾提供 `+` 按钮可直接按需创建草稿目录并启动会话，并在「运行中」视图与历史记录中同步展示草稿会话。
+
+### English
+
+- Added a pinned "Scratchpad" entry at the top of the home workspace list (`posse.chat.v1`, requires Posse 0.1.59 or later): keeps the chat workspace pinned above projects with a trailing `+` button to initialize the scratchpad directory on demand and launch sessions, and shows scratchpad sessions across the Running view and History.
+
 ## 0.1.46
 
 - 支持 Agent 会话固定、休眠详情预览与原地恢复（`posse.pin.v1`，需搭配 Posse 0.1.58 或更新版本）：工作区列表与会话更多菜单新增「固定会话 / 取消固定」和「固定并关闭」入口，已固定会话关闭后以低占用休眠态保留在工作区；点开休眠会话可直接查看历史对话并一键恢复运行，连接旧版电脑时自动兼容隐藏。
