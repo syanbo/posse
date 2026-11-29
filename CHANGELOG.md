@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.59
+
+- 整合聊天入口为工作区侧栏顶部的「草稿」置顶入口：精简全局导航栏，草稿会话直接归入工作区侧栏并支持固定、休眠、切换默认目录与快捷键新建（`⇧⌘N`），同步适配远端主机与手机端协议。
+- 修复分栏快捷键搜索冲突：左侧对话/终端或代码编辑器与右侧 Markdown 预览、Annotate 并排分栏时，`⌘F`、`⌘G`、`⇧⌘G` 按当前焦点格生效，不再被右侧预览抢走，并支持 `Tab` 跨格跳转与关闭查找栏后归还焦点。
+- 优化分栏分隔线拖拽手感：将拖拽热区置顶并对称扩展至 9pt 避免右侧遮挡，拖动时实时跟手调整各格宽度（松手才落盘 `ui.json`），消除拖影双线、越界回拉死区与拖完失焦问题，并防抖双击平分。
+
+### English
+
+- Consolidated Chat into a pinned Scratchpad entry at the top of the workspace sidebar: simplified the global navigation rail, brought scratchpad sessions into the workspace sidebar with pinning, hibernation, custom directory selection, and `⇧⌘N` creation, with matching remote host and mobile protocol updates.
+- Fixed split-pane search shortcut conflicts: when viewing a terminal/chat or code editor alongside a Markdown preview or Annotate pane, `⌘F`, `⌘G`, and `⇧⌘G` now target the active pane instead of being intercepted by the preview pane, including cross-pane `Tab` focus and returning focus on close.
+- Improved split-pane divider dragging: placed a symmetric 9pt hit handle above adjacent panes so the right/bottom pane no longer occludes half the grip, resized panes smoothly in real time during drag (persisting `ui.json` only on release), removed double-line ghosting, overshoot dead zones, and focus loss, and guarded double-click equalization against release jitter.
+
 ## 0.1.58
 
 - 新增 Agent 会话固定与休眠体验：支持在桌面标签、侧栏与 CLI 固定 Agent 会话，关闭标签后自动进入低占用休眠态并保留在侧栏；点开休眠会话可直接预览历史记录并一键原地继续（按原 ID、标题与代次保护恢复 PTY），支持对已休眠会话取消固定彻底移除，并同步开放手机端 `posse.pin.v1` 协议。
