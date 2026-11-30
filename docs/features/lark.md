@@ -28,7 +28,7 @@ Posse 常驻进程原生托管多个本机 `lark-cli` profile 长连接（无需
       - 环境变量全量打印（`env`、`printenv`）、`bsk`、`npx`/`uvx`/`pip`、`python -c` 与任何 GraphQL 均保持审批。
     - **人工审批与同类规则键**：其余写文件/改代码/MCP/非只读命令（含 `$()`、反引号、后台 `&`、越界重定向、`lark-cli` 写操作与 `rm`）挂起等待飞书审批；卡片提供 `[允许]`、`[本会话允许同类]`、`[拒绝]` 三个按钮，`deriveCommandRuleKeys` 与 CLI 共用严格展开校验，跳过已证明安全的只读段（含当前机器人 `trustedScripts`/`readOnlyHosts`）并仅记录裸命令名需审批段（`posse` 与 `lark-cli` 均记两级），若需审批段以带 `/` 的路径（绝对或相对）给出、属于通用解释器/包装命令或高风险排查工具未放行分支（大小写不敏感匹配 `bash`/`sh`/`zsh`/`fish`/`python`/`python3`/`node`/`deno`/`bun`/`ruby`/`perl`/`php`/`osascript`/`eval`/`sudo`/`xargs`/`npx`/`uvx`/`pipx`/`env`/`printenv`/`curl`/`glab`/`aliyun`/`ossutil`/`tccli`）、含任何重定向、无法可靠解析（含 glob/花括号）、前置环境变量或携带越界/隐式写盘输出目标，则整条命令不生成同类规则键（仅单次允许）；点「本会话允许同类」后当前工位内后续同类操作自动放行（不因桌面窗口聚焦/滚轮误取消）；3 分钟超时显式返回 `deny`（绝不自动放行）；Claude 通过 `PermissionRequest` 挂起最多 3 分钟，超时或桌面键入交回终端 TUI。
     - **边界与已知取舍**：命令经 shell 执行时依赖宿主 `PATH`/别名；`git` 读取仓库与用户配置（`core.pager`/`fsmonitor`/`diff.external`）、`rg` 的 `RIPGREP_CONFIG_PATH`、`~/.curlrc` 以及本机云 CLI（`glab`/`aliyun`/`ossutil`/`tccli`）既有配置均由主人环境决定（agent 修改这些配置本身需审批）；hook 预检查与真实写入分属两进程存在 TOCTOU 边界；daemon 侧跳过只读段读取常驻进程自身 `POSSE_NOTES` 环境（仅更保守）；飞书审批卡片摘要展示为既有行为。
-- **选项问答**：worker 调用 `posse task ask --choice` 时自动发选项按钮 + 自定义输入表单卡片，点击或提交直接调用 `answerDiscussion` 并同步桌面/手机。
+- **选项问答**：worker 调用 `posse task ask --choice` 时自动发选项按钮 + 自定义输入表单卡片（短选项横排，超过 3 项或文字较长自动转纵向全宽按钮避免截断）；加 `--multi` 时渲染为 `form` 表单内的纵向 `checker` 复选框列表（关闭删除线样式）+ 底部可选附言输入框 + 统一提交按钮，支持仅勾选、仅输入或勾选加附言一次提交；点击或提交直接调用 `answerDiscussion` 并同步桌面/手机，热交接后也能从 `lark_cards` 与问题记录兜底映射并收拢卡片状态。
 - **同事工作群安全边界**：
   - `[允许]` / `[拒绝]` 权限审批、`[停止]`、`[重试]` 与切换 Agent/工作区按钮强制校验 `operator_id == ownerOpenId`；
   - 反向同步规则：**群聊只将 Agent 的最终回复同步回飞书群，不把桌面/手机发给 Agent 的内部追问刷到同事群**；**单聊（`p2p`）双向全同步**。
