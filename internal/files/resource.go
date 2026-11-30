@@ -81,7 +81,7 @@ func readResource(ctx context.Context, root, path string, expected *Stamp, read 
 	if !filepath.IsAbs(root) || strings.ContainsRune(root, 0) || len(root) > 4096 {
 		return errors.New("file path must be absolute and contain no NUL")
 	}
-	if path == "" || filepath.IsAbs(path) || strings.ContainsRune(path, 0) || len(path) > 4096 {
+	if !validResourcePath(path) {
 		return ErrResourcePath
 	}
 	realRoot, err := filepath.EvalSymlinks(root)
@@ -173,6 +173,35 @@ func readResource(ctx context.Context, root, path string, expected *Stamp, read 
 		return err
 	}
 	return ctx.Err()
+}
+
+// ResolveResourcePath 逐级解析根内链接并保留调用者的根目录写法，让目录树与文件标签使用同一条路径。
+func ResolveResourcePath(root, path string) (string, error) {
+	if !filepath.IsAbs(root) || strings.ContainsRune(root, 0) || len(root) > 4096 || !validResourcePath(path) {
+		return "", ErrResourcePath
+	}
+	base, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", err
+	}
+	target, err := resourceTarget(base, path)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
+		return "", err
+	}
+	if rel == "." {
+		return root, nil
+	}
+	// 根目录自身也可能包含 link/..，Join 会把实际已校验的根换成另一个目录。
+	return strings.TrimRight(root, string(filepath.Separator)) + string(filepath.Separator) + rel, nil
+}
+
+func validResourcePath(path string) bool {
+	// .. 是否越界取决于前面的软链指向哪一层，由 resourceTarget 逐段判断。
+	return path != "" && !filepath.IsAbs(path) && !strings.ContainsRune(path, 0) && len(path) <= 4096
 }
 
 func resourceTarget(root, path string) (string, error) {

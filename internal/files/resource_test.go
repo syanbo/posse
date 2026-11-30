@@ -8,9 +8,62 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 )
+
+func TestResolveResourcePath(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	write(t, filepath.Join(root, "notes", "drafts", "draft.md"), "draft")
+	write(t, filepath.Join(root, "SKILL.md"), "skill")
+	write(t, filepath.Join(outside, "other.md"), "outside")
+	alias := filepath.Join(t.TempDir(), "skill")
+	for link, target := range map[string]string{
+		alias:                            root,
+		filepath.Join(root, "shortcut"):  "notes/drafts",
+		filepath.Join(root, "other-dir"): outside,
+	} {
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		path, want string
+		wantErr    error
+	}{
+		{"SKILL.md", "SKILL.md", nil},
+		{".", ".", nil},
+		{"notes/drafts", "notes/drafts", nil},
+		{"shortcut/draft.md", "notes/drafts/draft.md", nil},
+		{"shortcut/..", "notes", nil},
+		{"shortcut/../../SKILL.md", "SKILL.md", nil},
+		{"other-dir/other.md", "", ErrResourcePath},
+		{"other-dir/../SKILL.md", "", ErrResourcePath},
+		{"../" + filepath.Base(root) + "/SKILL.md", "", ErrResourcePath},
+		{"shortcut/../../../other.md", "", ErrResourcePath},
+		{"missing", "", os.ErrNotExist},
+		{"missing/../SKILL.md", "", os.ErrNotExist},
+		{"", "", ErrResourcePath},
+		{filepath.Join(root, "SKILL.md"), "", ErrResourcePath},
+		{"notes/\x00", "", ErrResourcePath},
+		{strings.Repeat("a", 4097), "", ErrResourcePath},
+	} {
+		for _, base := range []string{root, alias, root + "/shortcut/../.."} {
+			got, err := ResolveResourcePath(base, tc.path)
+			want := ""
+			if tc.wantErr == nil {
+				want = base
+				if tc.want != "." {
+					want += "/" + tc.want
+				}
+			}
+			if !errors.Is(err, tc.wantErr) || got != want {
+				t.Errorf("ResolveResourcePath(%q, %.100q) = %q, %v; want %q, %v", base, tc.path, got, err, want, tc.wantErr)
+			}
+		}
+	}
+}
 
 func TestReadResourceVersionRawBytes(t *testing.T) {
 	for _, data := range [][]byte{nil, []byte("first\r\nsecond\r\n"), bytes.Repeat([]byte{0, 0xff, '\r', '\n', 0xfe}, RangeLimit/5+10)} {

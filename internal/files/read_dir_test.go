@@ -39,7 +39,7 @@ func TestReadDirBudgetStopsDuringEnumeration(t *testing.T) {
 		}
 		return batch, nil
 	}
-	entries, used, err := readDirEntries(context.Background(), "", 128*70, read)
+	entries, used, err := readDirEntries(context.Background(), "", 128*70, read, os.Stat, os.Readlink)
 	if !errors.Is(err, ErrDirectoryLimit) || entries != nil || used != 0 {
 		t.Fatalf("partial result: %v, %d, %v", entries, used, err)
 	}
@@ -80,7 +80,7 @@ func TestReadDirCancellationStopsEnumeration(t *testing.T) {
 				}
 				return batch, nil
 			}
-			entries, used, err := readDirEntries(ctx, "", 4<<20, read)
+			entries, used, err := readDirEntries(ctx, "", 4<<20, read, os.Stat, os.Readlink)
 			if !errors.Is(err, context.Canceled) || entries != nil || used != 0 {
 				t.Fatalf("cancellation lost: %v, %d, %v", entries, used, err)
 			}
@@ -107,7 +107,7 @@ func TestReadDirBudgetBoundaries(t *testing.T) {
 			entries, used, err := readDirEntries(context.Background(), "", tc.budget, func(int) ([]os.DirEntry, error) {
 				calls++
 				return []os.DirEntry{listingDirEntry{name: ".git"}, listingDirEntry{name: ".DS_Store"}, listingDirEntry{name: "x"}}, io.EOF
-			})
+			}, os.Stat, os.Readlink)
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("error: %v", err)
 			}

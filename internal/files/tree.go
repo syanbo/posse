@@ -53,11 +53,11 @@ func ReadDirContext(ctx context.Context, dir string, budget int) ([]Entry, Stamp
 		return nil, stamp, 0, err
 	}
 	defer f.Close()
-	entries, used, err := readDirEntries(ctx, dir, budget, f.ReadDir)
+	entries, used, err := readDirEntries(ctx, dir, budget, f.ReadDir, os.Stat, os.Readlink)
 	return entries, stamp, used, err
 }
 
-func readDirEntries(ctx context.Context, dir string, budget int, read func(int) ([]os.DirEntry, error)) ([]Entry, int, error) {
+func readDirEntries(ctx context.Context, dir string, budget int, read func(int) ([]os.DirEntry, error), stat func(string) (os.FileInfo, error), readlink func(string) (string, error)) ([]Entry, int, error) {
 	out := make([]Entry, 0)
 	used := 0
 	for {
@@ -90,13 +90,13 @@ func readDirEntries(ctx context.Context, dir string, budget int, read func(int) 
 			isDir, link := de.IsDir(), ""
 			if de.Type()&os.ModeSymlink != 0 {
 				p := filepath.Join(dir, name)
-				if fi, err := os.Stat(p); err == nil {
+				if fi, err := stat(p); err == nil {
 					isDir = fi.IsDir()
 				}
 				if err := ctx.Err(); err != nil {
 					return nil, 0, err
 				}
-				if link, _ = os.Readlink(p); link == "" {
+				if link, _ = readlink(p); link == "" {
 					link = LinkUnreadable
 				}
 			}
