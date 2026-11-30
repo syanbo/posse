@@ -956,6 +956,8 @@
   "terminalKeyVoiceHasDraft": "草稿 / 语音，有未发送的草稿",
   "remoteHostsSectionTitle": "{host} 的 SSH 远程机",
   "remoteHostsLoading": "正在加载远程主机…",
+  "remoteHostsSync": "同步",
+  "remoteHostPaired": "已配对",
   "remoteRefreshViaHost": "经 {host} 刷新连接信息",
   "remotePairTitle": "接入远程主机",
   "remotePairRefreshTitle": "刷新远程主机连接",

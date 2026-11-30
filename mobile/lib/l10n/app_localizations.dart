@@ -5834,6 +5834,18 @@ abstract class AppLocalizations {
   /// **'Loading remote hosts…'**
   String get remoteHostsLoading;
 
+  /// Action button in the SSH remote hosts section header to manually refresh the list from the connected host Mac.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync'**
+  String get remoteHostsSync;
+
+  /// Trailing status label on an SSH remote host row that is already paired on this phone.
+  ///
+  /// In en, this message translates to:
+  /// **'Paired'**
+  String get remoteHostPaired;
+
   /// Long-press action on a saved remote computer to re-fetch fresh pairing and QUIC credentials via the connected host Mac.
   ///
   /// In en, this message translates to:

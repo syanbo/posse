@@ -1091,11 +1091,34 @@ class PosseAppModel extends ChangeNotifier {
 
   /// 当前主 Mac 上尚未在手机配对的 SSH 远程机。
   List<RemoteHostSummary> get unpairedRemoteHosts {
-    final known = savedPublicKeys;
     return [
       for (final h in remoteHosts)
-        if (h.remotePublicKey.isEmpty || !known.contains(h.remotePublicKey)) h,
+        if (h.remotePublicKey != currentPublicKey &&
+            pairedComputerForRemoteHost(h) == null)
+          h,
     ];
+  }
+
+  /// 查找主 Mac 的某台 SSH 远程机是否已在手机配对，返回对应的已保存电脑。
+  SavedComputer? pairedComputerForRemoteHost(RemoteHostSummary host) {
+    final curKey = currentPublicKey;
+    if (host.remotePublicKey.isNotEmpty) {
+      if (host.remotePublicKey == curKey) return null;
+      for (final c in saved.computers) {
+        if (c.publicKeyB64 == host.remotePublicKey) return c;
+      }
+      return null;
+    }
+    if (curKey != null && curKey.isNotEmpty) {
+      for (final c in saved.computers) {
+        if (c.sourceHostKey == curKey &&
+            c.sourceRemoteId == host.id &&
+            c.publicKeyB64 != curKey) {
+          return c;
+        }
+      }
+    }
+    return null;
   }
 
   /// 查找与已保存远程机关联的当前主 Mac SSH 主机条目，供长按原位「经主 Mac 刷新连接信息」。
@@ -1108,7 +1131,13 @@ class PosseAppModel extends ChangeNotifier {
     if (computer.sourceHostKey == curKey &&
         computer.sourceRemoteId.isNotEmpty) {
       for (final h in remoteHosts) {
-        if (h.id == computer.sourceRemoteId) return h;
+        if (h.id == computer.sourceRemoteId &&
+            h.remotePublicKey != curKey &&
+            (h.remotePublicKey.isEmpty ||
+                targetKey.isEmpty ||
+                h.remotePublicKey == targetKey)) {
+          return h;
+        }
       }
     }
     if (targetKey.isNotEmpty) {
@@ -1148,7 +1177,9 @@ class PosseAppModel extends ChangeNotifier {
       if (raw is List) {
         for (final item in raw) {
           final parsed = RemoteHostSummary.fromJson(item);
-          if (parsed != null) next.add(parsed);
+          if (parsed != null && parsed.remotePublicKey != currentPublicKey) {
+            next.add(parsed);
+          }
         }
       }
       remoteHosts = next;

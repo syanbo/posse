@@ -3283,6 +3283,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get remoteHostsLoading => '正在加载远程主机…';
 
   @override
+  String get remoteHostsSync => '同步';
+
+  @override
+  String get remoteHostPaired => '已配对';
+
+  @override
   String remoteRefreshViaHost(String host) {
     return '经 $host 刷新连接信息';
   }

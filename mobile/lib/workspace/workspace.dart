@@ -1865,14 +1865,14 @@ class _ComputerSheet extends StatelessWidget {
               ),
           ],
         );
-        final unpairedRemotes = model.currentRemoteSupported
-            ? model.unpairedRemoteHosts
+        final remoteHosts = model.currentRemoteSupported
+            ? model.remoteHosts
             : const <RemoteHostSummary>[];
         final showRemoteSection =
             model.currentRemoteSupported &&
-            (unpairedRemotes.isNotEmpty ||
-                (model.remoteHostsLoading && model.remoteHosts.isEmpty) ||
-                (model.remoteHostsError != null && model.remoteHosts.isEmpty));
+            (remoteHosts.isNotEmpty ||
+                model.remoteHostsLoading ||
+                model.remoteHostsError != null);
         final mainLabel = model.labelOf(model.current, l);
         final listContent = Column(
           mainAxisSize: MainAxisSize.min,
@@ -1882,9 +1882,41 @@ class _ComputerSheet extends StatelessWidget {
             if (showRemoteSection)
               Section(
                 title: l.remoteHostsSectionTitle(mainLabel),
+                trailing: model.remoteHostsLoading
+                    ? const HexSpinner(size: Ic.inline)
+                    : InkWell(
+                        key: const Key('remote-hosts-sync'),
+                        borderRadius: BorderRadius.circular(Rd.small),
+                        onTap: () => unawaited(model.refreshRemoteHosts()),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 2,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              ReiconView(
+                                Reicons.refresh,
+                                size: Ic.inline,
+                                color: c.muted,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                l.remoteHostsSync,
+                                style: TextStyle(
+                                  fontSize: Fs.small,
+                                  fontWeight: Fw.medium,
+                                  color: c.muted,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                 inset: 50,
                 children: [
-                  if (model.remoteHostsLoading && model.remoteHosts.isEmpty)
+                  if (model.remoteHostsLoading && remoteHosts.isEmpty)
                     RowTile(
                       chevron: false,
                       leading: const HexSpinner(size: Ic.medium),
@@ -1894,7 +1926,7 @@ class _ComputerSheet extends StatelessWidget {
                       ),
                     )
                   else if (model.remoteHostsError != null &&
-                      model.remoteHosts.isEmpty)
+                      remoteHosts.isEmpty)
                     RowTile(
                       chevron: false,
                       leading: ReiconView(
@@ -1905,21 +1937,74 @@ class _ComputerSheet extends StatelessWidget {
                       title: Text(friendlyError(model.remoteHostsError!, l)),
                       onTap: () => unawaited(model.refreshRemoteHosts()),
                     )
-                  else
-                    for (final host in unpairedRemotes)
+                  else ...[
+                    if (model.remoteHostsError != null)
                       RowTile(
+                        chevron: false,
                         leading: ReiconView(
-                          Reicons.server,
+                          Reicons.refresh,
                           size: Ic.button,
-                          color: c.accent,
+                          color: c.muted,
                         ),
-                        title: Text(host.displayName),
-                        subtitle: Text(
-                          host.displayTarget,
-                          style: mono(Fs.small, color: c.muted),
-                        ),
-                        onTap: () => onConnectRemote(host),
+                        title: Text(friendlyError(model.remoteHostsError!, l)),
+                        onTap: () => unawaited(model.refreshRemoteHosts()),
                       ),
+                    for (final host in remoteHosts)
+                      Builder(
+                        builder: (context) {
+                          final paired = model.pairedComputerForRemoteHost(
+                            host,
+                          );
+                          if (paired != null) {
+                            final pairedLabel = model.labelOf(paired, l);
+                            final sub = pairedLabel != host.displayName
+                                ? l.homeHostSubtitleWithTag(
+                                    host.displayTarget,
+                                    pairedLabel,
+                                  )
+                                : host.displayTarget;
+                            return RowTile(
+                              chevron: false,
+                              leading: ReiconView(
+                                Reicons.server,
+                                size: Ic.button,
+                                color: c.muted,
+                              ),
+                              title: Text(host.displayName),
+                              subtitle: Text(
+                                sub,
+                                style: mono(Fs.small, color: c.muted),
+                              ),
+                              trailing: Text(
+                                l.remoteHostPaired,
+                                style: TextStyle(
+                                  fontSize: Fs.small,
+                                  color: c.muted,
+                                ),
+                              ),
+                              onTap: () {
+                                Navigator.of(context).pop();
+                                model.switchTo(paired.id);
+                              },
+                              onLongPress: () => _actions(context, paired),
+                            );
+                          }
+                          return RowTile(
+                            leading: ReiconView(
+                              Reicons.server,
+                              size: Ic.button,
+                              color: c.accent,
+                            ),
+                            title: Text(host.displayName),
+                            subtitle: Text(
+                              host.displayTarget,
+                              style: mono(Fs.small, color: c.muted),
+                            ),
+                            onTap: () => onConnectRemote(host),
+                          );
+                        },
+                      ),
+                  ],
                 ],
               ),
           ],

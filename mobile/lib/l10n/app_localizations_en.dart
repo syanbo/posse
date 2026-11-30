@@ -3474,6 +3474,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String get remoteHostsLoading => 'Loading remote hosts…';
 
   @override
+  String get remoteHostsSync => 'Sync';
+
+  @override
+  String get remoteHostPaired => 'Paired';
+
+  @override
   String remoteRefreshViaHost(String host) {
     return 'Refresh connection via $host';
   }

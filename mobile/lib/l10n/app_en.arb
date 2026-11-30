@@ -4607,6 +4607,14 @@
   "@remoteHostsLoading": {
     "description": "Placeholder row shown while fetching the host Mac's SSH remote host list."
   },
+  "remoteHostsSync": "Sync",
+  "@remoteHostsSync": {
+    "description": "Action button in the SSH remote hosts section header to manually refresh the list from the connected host Mac."
+  },
+  "remoteHostPaired": "Paired",
+  "@remoteHostPaired": {
+    "description": "Trailing status label on an SSH remote host row that is already paired on this phone."
+  },
   "remoteRefreshViaHost": "Refresh connection via {host}",
   "@remoteRefreshViaHost": {
     "description": "Long-press action on a saved remote computer to re-fetch fresh pairing and QUIC credentials via the connected host Mac.",

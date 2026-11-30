@@ -673,7 +673,7 @@ void main() {
     await model.disconnect();
   });
 
-  test('deduplication by publicKeyB64 and linkedRemoteHostFor matching', () {
+  test('remote hosts use public keys before legacy SSH provenance', () {
     final mainKey = b64(repeated(1, 32));
     final gpuKey = b64(repeated(2, 32));
     final officeKey = b64(repeated(3, 32));
@@ -699,10 +699,17 @@ void main() {
     );
     model.saved = SavedComputers(
       computers: [
-        SavedComputer(id: computerId(PairingOffer.parse(mainCode)), code: mainCode),
+        SavedComputer(
+          id: computerId(PairingOffer.parse(mainCode)),
+          code: mainCode,
+          sourceHostKey: mainKey,
+          sourceRemoteId: 'h_self',
+        ),
         SavedComputer(
           id: computerId(PairingOffer.parse(gpuCodeLan)),
           code: gpuCodeLan,
+          sourceHostKey: mainKey,
+          sourceRemoteId: 'h_gpu_legacy',
         ),
         SavedComputer(
           id: computerId(PairingOffer.parse(gpuCodeRelay)),
@@ -729,9 +736,29 @@ void main() {
         name: 'Fresh Box',
         target: 'ubuntu@fresh.local',
       ),
+      const RemoteHostSummary(id: 'h_gpu_legacy', name: 'GPU', target: 'gpu'),
+      RemoteHostSummary(
+        id: 'h_self',
+        name: 'Local',
+        target: 'localhost',
+        remotePublicKey: mainKey,
+      ),
     ];
 
-    // GPU 虽有两个地址条目，但按 publicKeyB64 去重后不再出现在未配对列表中
+    final gpu = model.saved.computers[1];
+    expect(model.pairedComputerForRemoteHost(model.remoteHosts[0]), same(gpu));
+    expect(model.pairedComputerForRemoteHost(model.remoteHosts[3]), same(gpu));
+    expect(model.pairedComputerForRemoteHost(model.remoteHosts[4]), isNull);
+    expect(
+      model.pairedComputerForRemoteHost(
+        const RemoteHostSummary(
+          id: 'h_self',
+          name: 'Local',
+          target: 'localhost',
+        ),
+      ),
+      isNull,
+    );
     expect(
       model.unpairedRemoteHosts.map((h) => h.id).toList(),
       ['h_office', 'h_fresh'],
@@ -1447,6 +1474,157 @@ void main() {
         ctrl.dispose();
         await model.disconnect();
       });
+    },
+  );
+
+  testWidgets(
+    'computer sheet shows already-paired SSH hosts with label and manual sync button',
+    (tester) async {
+      final mainKeys = generateKeyPair();
+      final idleKeys = generateKeyPair();
+      final mainKeyB64 = b64(mainKeys.publicKey);
+      final idleKeyB64 = b64(idleKeys.publicKey);
+      final mainCode = _makeOfferCode(
+        publicKeyB64: mainKeyB64,
+        endpoint: 'ws://127.0.0.1:6788',
+        token: 'tok-main',
+      );
+      final idleCode = _makeOfferCode(
+        publicKeyB64: idleKeyB64,
+        endpoint: 'ws://192.168.50.50:6788',
+        token: 'tok-idle',
+      );
+
+      var rotated = false;
+      final replacementKey = b64(generateKeyPair().publicKey);
+      Future<ByteSocket> connect(String url, CancelToken cancel) async {
+        final (client, hostSock) = pipePair();
+        unawaited(
+          _serveFakeDesktop(
+            hostSock,
+            mainKeys,
+            'tok-main',
+            onRequest: (id, method, params, reply) async {
+              if (method == 'status.get') {
+                await reply({
+                  'id': id,
+                  'ok': true,
+                  'result': {
+                    'protocolVersion': 3,
+                    'machineName': 'Posse VPS',
+                    'capabilities': ['posse.remote.v1'],
+                    'hostCapabilities': ['remote'],
+                  },
+                });
+              } else if (method == 'posse.remote.list') {
+                final hosts = <Map<String, Object?>>[
+                  {
+                    'id': 'h_self',
+                    'name': 'self-alias',
+                    'target': 'localhost',
+                    'remotePublicKey': mainKeyB64,
+                  },
+                  {'id': 'h_bwh', 'name': 'bwh', 'target': 'bwh'},
+                  {'id': 'h_mini', 'name': 'pur-mac-mini', 'target': 'mac-mini'},
+                  {
+                    'id': 'h_idle',
+                    'name': 'idle',
+                    'target': 'idle',
+                    'remotePublicKey': rotated ? replacementKey : idleKeyB64,
+                  },
+                  if (rotated)
+                    {'id': 'h_new', 'name': 'new-box', 'target': 'new-box'},
+                ];
+                await reply({
+                  'id': id,
+                  'ok': true,
+                  'result': {'hosts': hosts},
+                });
+              } else {
+                await _defaultReply(id, method, reply);
+              }
+            },
+          ),
+        );
+        return client;
+      }
+
+      final model = PosseAppModel(
+        store: MemoryPairingStore(),
+        settingsStore: MemorySettingsStore(),
+        networkSignatures: const Stream.empty(),
+        connect: connect,
+      );
+      model.saved = SavedComputers(
+        computers: [
+          SavedComputer(
+            id: computerId(PairingOffer.parse(mainCode)),
+            code: mainCode,
+            name: 'VPS',
+          ),
+          SavedComputer(
+            id: computerId(PairingOffer.parse(idleCode)),
+            code: idleCode,
+            name: 'SyanMacBook-Pro',
+            sourceHostKey: mainKeyB64,
+            sourceRemoteId: 'h_idle',
+          ),
+        ],
+        active: computerId(PairingOffer.parse(mainCode)),
+      );
+      await tester.runAsync(() async {
+        await model.connectCode(mainCode);
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.light),
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: WorkspaceScreen(model: model),
+        ),
+      );
+      await tester.pump();
+
+      // 点顶栏电脑胶囊打开电脑列表弹窗
+      await tester.tap(find.text('VPS').first);
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      await tester.pumpAndSettle();
+
+      // 3 台 SSH 远程机全部可见，已配对的 idle 标「已配对」并带对应电脑名
+      expect(find.text('bwh'), findsNWidgets(2));
+      expect(find.text('pur-mac-mini'), findsOneWidget);
+      expect(find.text('idle'), findsOneWidget);
+      expect(
+        find.text(_zh.homeHostSubtitleWithTag('idle', 'SyanMacBook-Pro')),
+        findsOneWidget,
+      );
+      expect(find.text('self-alias'), findsNothing);
+      expect(find.text(_zh.remoteHostPaired), findsOneWidget);
+      expect(find.text('new-box'), findsNothing);
+      final idle = model.saved.computers.singleWhere(
+        (c) => c.publicKeyB64 == idleKeyB64,
+      );
+      expect(model.linkedRemoteHostFor(idle)?.id, 'h_idle');
+
+      // 远端换钥与新增主机在同步后同时生效。
+      rotated = true;
+      await tester.tap(find.byKey(const Key('remote-hosts-sync')));
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('new-box'), findsNWidgets(2));
+      expect(find.text(_zh.remoteHostPaired), findsNothing);
+      expect(model.linkedRemoteHostFor(idle), isNull);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(() => model.disconnect());
     },
   );
 }
