@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,13 +18,14 @@ import (
 )
 
 type relayPusher struct {
-	result byte
+	result atomic.Uint32
 	got    chan deskrelay.Push
 }
 
 func (r *relayPusher) Send(p deskrelay.Push) byte {
+	result := byte(r.result.Load())
 	r.got <- p
-	return r.result
+	return result
 }
 
 func openPush(t *testing.T, key, sealed []byte) pushBody {
@@ -62,7 +64,8 @@ func TestPushNotify(t *testing.T) {
 	}
 	defer rc.Close()
 	relay := deskrelay.NewServer(rc)
-	pusher := &relayPusher{result: deskrelay.PushOK, got: make(chan deskrelay.Push, 4)}
+	pusher := &relayPusher{got: make(chan deskrelay.Push, 4)}
+	pusher.result.Store(uint32(deskrelay.PushOK))
 	relay.SetPusher(pusher)
 	go relay.Serve()
 	srv.SetQUIC(QUICOptions{Relay: func() deskrelay.Config { return deskrelay.Config{Relay: rc.LocalAddr().String()} }})
@@ -169,7 +172,7 @@ func TestPushNotify(t *testing.T) {
 	result(t, p.next(p.call("posse.push.configure", reg)))
 
 	// APNs 说 token 失效：删掉这条注册
-	pusher.result = deskrelay.PushBadToken
+	pusher.result.Store(uint32(deskrelay.PushBadToken))
 	srv.Notify("t_1", PushWaiting)
 	<-pusher.got
 	deadline := time.Now().Add(2 * time.Second)

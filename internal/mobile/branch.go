@@ -187,7 +187,7 @@ func (c *conn) gitCheckout(id string, p json.RawMessage) error {
 	args := gitx.CheckoutArgs(ctx, root, b)
 	start := time.Now()
 	err = gitx.Checkout(ctx, root, b)
-	rec := GitRecord{WorkspaceID: w.ID, Dir: root, Args: args, Start: start, Took: time.Since(start), Device: c.device.Name}
+	rec := GitRecord{WorkspaceID: w.ID, Dir: root, Args: args, Start: start, Took: time.Since(start), Device: c.srv.pair.device(c.deviceID).Name}
 	var ge *gitx.Error
 	if errors.As(err, &ge) {
 		rec.Args, rec.Err = ge.Args, ge.Msg

@@ -847,7 +847,12 @@ func onlyConn(t *testing.T, srv *Server) *conn {
 }
 
 func TestPhoneIdentityMergesTokens(t *testing.T) {
-	srv, err := New(t.TempDir(), &fakeHost{terms: map[string]*term.Terminal{}}, -1)
+	requester := make(chan string, 1)
+	h := &fakeHost{desk: func(_ context.Context, req DeskRequest, _ func(DeskEvent)) (DeskReady, error) {
+		requester <- req.Device
+		return DeskReady{Port: 4321, Codec: "hevc"}, nil
+	}}
+	srv, err := New(t.TempDir(), h, -1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -890,6 +895,23 @@ func TestPhoneIdentityMergesTokens(t *testing.T) {
 	ds = srv.Devices()
 	if len(ds) != 1 || ds[0].Links != 2 {
 		t.Fatalf("after claim %+v", ds)
+	}
+	// 手机上报新名字时，同一安装 ID 下所有保留 token 一并更新，避免残留旧名称。
+	result(t, p2.next(p2.call("runtime.clientCapabilities.update", map[string]any{
+		"client": "posse-flutter", "version": 1, "capabilities": []string{},
+		"phone": map[string]any{"id": "install-1", "name": "iPhone Duo", "tokens": []string{p2.token, p3.token}},
+	})))
+	for _, p := range []*phone{p2, p3} {
+		result(t, p.next(p.call("runtime.clientCapabilities.update", map[string]any{
+			"client": "posse-flutter", "version": 1, "capabilities": []string{"posse.desk.v1"},
+		})))
+		result(t, p.next(p.call("desk.subscribe", map[string]any{"width": 1024, "height": 768})))
+		if got := <-requester; got != "iPhone Duo" {
+			t.Fatalf("desk request from active connection shows %q", got)
+		}
+	}
+	if got := srv.Devices(); len(got) != 1 || got[0].Name != "iPhone Duo" || !got[0].Online {
+		t.Fatalf("renamed device listing: %+v", got)
 	}
 	if ok, err := srv.RemoveDevice(ds[0].ID); err != nil || !ok || len(srv.Devices()) != 0 || srv.pair.valid(p2.token) || srv.pair.valid(p3.token) {
 		t.Fatal("remove did not drop every token of the phone")

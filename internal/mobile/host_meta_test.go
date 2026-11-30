@@ -183,7 +183,7 @@ func TestRemoveDeviceReturnsPersistErrorAndKeepsState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reloaded.valid(dev.Token) || len(reloaded.devices()) != 0 {
+	if reloaded.valid(dev.Token) || len(reloaded.devices(nil)) != 0 {
 		t.Fatalf("reloaded pairing file %s still accepts removed token", filepath.Join(dir, "mobile.json"))
 	}
 }

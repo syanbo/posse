@@ -79,12 +79,9 @@ type RemoteHostProvider interface {
 }
 
 // remoteOwnerKey 严格绑定 E2EE 握手认证的设备 ID，不采信客户端在 capabilities 中自报的 phone.id。
-// 同一配对令牌在 WS 与 QUIC 间切线时 c.device.ID 保持一致，可直接续订。
+// 同一配对令牌在 WS 与 QUIC 间切线时 c.deviceID 保持一致，可直接续订。
 func (c *conn) remoteOwnerKey() (ownerKey string, deviceID string) {
-	c.srv.mu.Lock()
-	devID := c.device.ID
-	c.srv.mu.Unlock()
-	return "d:" + devID, devID
+	return "d:" + c.deviceID, c.deviceID
 }
 
 func (c *conn) remoteProvider(method string) (RemoteHostProvider, error) {

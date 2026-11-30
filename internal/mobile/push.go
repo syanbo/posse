@@ -92,9 +92,7 @@ func (c *conn) registerPush(id string, raw json.RawMessage) error {
 		return c.fail(id, "bad_params", "push registration")
 	}
 	s := c.srv
-	s.mu.Lock()
-	phone := c.device.Phone
-	s.mu.Unlock()
+	phone := s.pair.device(c.deviceID).Phone
 	if phone == "" {
 		return c.fail(id, "bad_params", "push needs the phone's install ID")
 	}
@@ -126,7 +124,7 @@ func (s *Server) phoneInFront(phone string) bool {
 	defer s.mu.Unlock()
 	now := time.Now().UnixNano()
 	for c := range s.conns {
-		if c.device.Phone == phone && !c.background.Load() && now-c.lastRead.Load() < int64(presenceFresh) {
+		if !c.background.Load() && now-c.lastRead.Load() < int64(presenceFresh) && s.pair.device(c.deviceID).Phone == phone {
 			return true
 		}
 	}

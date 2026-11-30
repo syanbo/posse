@@ -522,15 +522,31 @@ func TestCanceledPairInFlightProtectionAndRelayGeneration(t *testing.T) {
 		return deskrelay.Config{Relay: silent.LocalAddr().String()}
 	}})
 	doneCh := make(chan error, 1)
+	var switched PairInfo
 	go func() {
-		_, err := srv.PairWithOptions(context.Background(), PairOptions{Address: "127.0.0.1", Dedicated: true, IncludeQuic: true})
+		var err error
+		switched, err = srv.PairWithOptions(context.Background(), PairOptions{Address: "127.0.0.1", Dedicated: true, IncludeQuic: true})
 		doneCh <- err
 	}()
-	time.Sleep(150 * time.Millisecond)
+	for deadline := time.Now().Add(time.Second); ; {
+		srv.q.mu.Lock()
+		registered := len(srv.q.relays) > 0
+		srv.q.mu.Unlock()
+		if registered {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("pair did not register at the old relay")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	useGood.Store(true)
 	srv.RelayChanged()
 	if err := <-doneCh; err != nil {
-		t.Fatalf("expected graceful LAN pair after relay switched, got %v", err)
+		t.Fatalf("pairing after relay changed: %v", err)
+	}
+	if switched.Quic == nil || switched.Quic.Relay != goodRelay || len(switched.Quic.RelayToken) == 0 {
+		t.Fatal("pairing did not deliver the newly acknowledged relay")
 	}
 	srv.q.mu.Lock()
 	liveRelays := len(srv.q.relays)

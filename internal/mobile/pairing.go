@@ -626,6 +626,8 @@ func (p *pairing) identify(id, phone, name string, held []string) (removed []str
 			removed = append(removed, d.ID)
 			changed = true
 			continue
+		case d.Phone == phone:
+			claim(&d)
 		case d.Phone == "" && holds(d.Token):
 			claim(&d)
 		}
@@ -638,8 +640,19 @@ func (p *pairing) identify(id, phone, name string, held []string) (removed []str
 	return removed
 }
 
+func (p *pairing) device(id string) Device {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, d := range p.st.Devices {
+		if d.ID == id {
+			return d
+		}
+	}
+	return Device{}
+}
+
 // devices 列出配对过的手机：同一台手机的 token 合成一项，ID 取最近连过的那个，配对时间取最早的。
-func (p *pairing) devices() []Device {
+func (p *pairing) devices(online map[string]bool) []Device {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	var out []Device
@@ -649,6 +662,7 @@ func (p *pairing) devices() []Device {
 			continue
 		}
 		d.Token, d.RelayToken = "", ""
+		d.Online = online[d.ID]
 		d.Links = 1
 		i, ok := at[d.Phone]
 		if d.Phone == "" || !ok {
@@ -660,6 +674,7 @@ func (p *pairing) devices() []Device {
 		}
 		g := &out[i]
 		g.Links++
+		g.Online = g.Online || d.Online
 		if d.PairedAt.Before(g.PairedAt) {
 			g.PairedAt = d.PairedAt
 		}
@@ -670,7 +685,7 @@ func (p *pairing) devices() []Device {
 	return out
 }
 
-func (p *pairing) paired() bool { return len(p.devices()) > 0 }
+func (p *pairing) paired() bool { return len(p.devices(nil)) > 0 }
 
 // relayDevices 是已经拿过中转令牌的有效设备（仅限正式已配对设备与未过期的独立配对票据）。
 func (p *pairing) relayDevices() []string {

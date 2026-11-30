@@ -36,7 +36,7 @@ func TestCloseRealWebsocket(t *testing.T) {
 				defer ws.CloseNow()
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
-				c := &conn{ws: ws, ctx: ctx, cancel: cancel, abort: keep.abort, device: Device{ID: "phone"}}
+				c := &conn{ws: ws, ctx: ctx, cancel: cancel, abort: keep.abort, deviceID: "phone"}
 				s.mu.Lock()
 				s.conns[c] = struct{}{}
 				s.mu.Unlock()

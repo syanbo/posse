@@ -599,6 +599,28 @@ func (s *Server) quicInfo(device string) (QUICInfo, error) {
 	return info, err
 }
 
+// 换中转会关掉旧出口。尚未交付的票据不在自动恢复列表里，签发方在原时限内确认新出口。
+func (s *Server) pairQUICInfo(ctx context.Context, device string) (QUICInfo, *relayPath, error, error) {
+	wait, cancel := context.WithTimeout(ctx, pairRelayAckTimeout)
+	defer cancel()
+	for {
+		info, path, quicErr, relayErr := s.quicInfoWithRelay(device, true)
+		if path == nil {
+			return info, nil, quicErr, relayErr
+		}
+		err := path.rc.WaitAck(wait)
+		if err == nil {
+			return info, path, nil, nil
+		}
+		s.dropRelayIfSame(device, path)
+		if errors.Is(err, net.ErrClosed) && wait.Err() == nil && !s.closing.Load() {
+			continue
+		}
+		info.Relay, info.RelayToken = "", nil
+		return info, nil, nil, err
+	}
+}
+
 func (s *Server) quicInfoWithRelay(device string, checkCap bool) (QUICInfo, *relayPath, error, error) {
 	q := &s.q
 	q.mu.Lock()

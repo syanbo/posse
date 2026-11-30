@@ -379,37 +379,15 @@ func (s *Server) PairWithOptions(ctx context.Context, opts PairOptions) (PairInf
 	var quicErrStr, relayErrStr string
 	var boundRelay *relayPath
 	if opts.IncludeQuic {
-		qinfo, rp, qerr, rerr := s.quicInfoWithRelay(d.ID, true)
+		qinfo, rp, qerr, rerr := s.pairQUICInfo(ctx, d.ID)
 		boundRelay = rp
 		if rerr != nil {
 			relayErrStr = relayErrorMessage(rerr)
 		}
 		if qerr != nil {
 			quicErrStr = plainRPCErrorMessage(qerr)
-		} else {
-			if rp != nil {
-				ackCtx, ackCancel := context.WithTimeout(ctx, pairRelayAckTimeout)
-				aerr := rp.rc.WaitAck(ackCtx)
-				ackCancel()
-				if cerr := ctx.Err(); cerr != nil {
-					rollbackTicket(rp)
-					return PairInfo{}, cerr
-				}
-				if s.closing.Load() {
-					rollbackTicket(rp)
-					return PairInfo{}, errPairingClosed
-				}
-				if aerr != nil {
-					relayErrStr = relayErrorMessage(aerr)
-					qinfo.Relay = ""
-					qinfo.RelayToken = nil
-					s.dropRelayIfSame(d.ID, rp)
-					boundRelay = nil
-				}
-			}
-			if len(qinfo.Hosts) > 0 || qinfo.TSHost != "" || (qinfo.Relay != "" && len(qinfo.RelayToken) > 0) {
-				quicPtr = &qinfo
-			}
+		} else if len(qinfo.Hosts) > 0 || qinfo.TSHost != "" || (qinfo.Relay != "" && len(qinfo.RelayToken) > 0) {
+			quicPtr = &qinfo
 		}
 	}
 
@@ -486,20 +464,13 @@ func relayErrorMessage(err error) string {
 
 // Devices 列出配对过的手机，标出现在连着的。
 func (s *Server) Devices() []Device {
-	out := s.pair.devices()
 	s.mu.Lock()
 	online := map[string]bool{}
 	for c := range s.conns {
-		online[c.device.ID] = true
-		if c.device.Phone != "" {
-			online[c.device.Phone] = true
-		}
+		online[c.deviceID] = true
 	}
 	s.mu.Unlock()
-	for i, d := range out {
-		out[i].Online = online[d.ID] || d.Phone != "" && online[d.Phone]
-	}
-	return out
+	return s.pair.devices(online)
 }
 
 // RemoveDevice 移除配对并持久化，成功后再断开这台手机现有的连接。
@@ -523,7 +494,7 @@ func (s *Server) dropDevices(ids []string) {
 	s.mu.Lock()
 	var drop []*conn
 	for c := range s.conns {
-		if slices.Contains(ids, c.device.ID) {
+		if slices.Contains(ids, c.deviceID) {
 			drop = append(drop, c)
 		}
 	}
@@ -625,10 +596,10 @@ type conn struct {
 	ws  wire
 	ctx context.Context
 	// cancel 结束这条连接的 ctx（请求、流跟着停）；abort 直接关掉底层连接（WebSocket 才有）
-	cancel context.CancelFunc
-	abort  func()
-	sess   *session
-	device Device
+	cancel   context.CancelFunc
+	abort    func()
+	sess     *session
+	deviceID string // 只记握手身份，名称和安装 ID 按当前配对记录读取。
 
 	wmu sync.Mutex // 加密计数器和发送顺序必须一致，发送整体串行
 
@@ -741,7 +712,7 @@ func (c *conn) handshake() error {
 		c.ws.Close(4001, "Unauthorized")
 		return errors.New("unknown device")
 	}
-	c.device = d
+	c.deviceID = d.ID
 	return c.sendJSON(map[string]any{"type": "e2ee_authenticated", "v": 2, "transcriptHashB64": th})
 }
 

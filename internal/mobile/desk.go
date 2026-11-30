@@ -93,7 +93,7 @@ func (c *conn) deskSubscribe(id string, raw json.RawMessage) error {
 	nonce := make([]byte, 16)
 	rand.Read(nonce)
 	req := DeskRequest{
-		Device:     c.device.Name,
+		Device:     c.srv.pair.device(c.deviceID).Name,
 		Secret:     c.sess.deskSecret(),
 		Nonce:      nonce,
 		LongEdge:   max(p.Width, p.Height),

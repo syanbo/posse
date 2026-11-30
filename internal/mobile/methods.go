@@ -550,10 +550,7 @@ func (c *conn) dispatch(req request) error {
 			if len([]rune(name)) > 64 {
 				name = string([]rune(name)[:64])
 			}
-			removed := s.pair.identify(c.device.ID, ph.ID, name, ph.Tokens)
-			s.mu.Lock()
-			c.device.Phone = ph.ID
-			s.mu.Unlock()
+			removed := s.pair.identify(c.deviceID, ph.ID, name, ph.Tokens)
 			s.dropDevices(removed)
 		}
 		return c.reply(req.ID, map[string]any{})
@@ -589,12 +586,12 @@ func (c *conn) dispatch(req request) error {
 		json.Unmarshal(p, &a)
 		// 探测要等中转回一趟，不占住这条连接的请求队列
 		go func() {
-			info, err := s.punch(c.device.ID, a.Addr)
+			info, err := s.punch(c.deviceID, a.Addr)
 			c.replyOrFail(req.ID, info, err)
 		}()
 		return nil
 	case "posse.quic":
-		info, err := s.quicInfo(c.device.ID)
+		info, err := s.quicInfo(c.deviceID)
 		c.replyOrFail(req.ID, info, err)
 		return nil
 	case "posse.projectIcon":

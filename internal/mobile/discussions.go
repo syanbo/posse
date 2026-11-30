@@ -19,7 +19,7 @@ func (c *conn) discussion(id, method string, params json.RawMessage) error {
 	}
 	ctx, cancel := context.WithTimeout(c.ctx, 10*time.Minute)
 	defer cancel()
-	res, err := h.Discussions(ctx, c.device.ID, method, params)
+	res, err := h.Discussions(ctx, c.deviceID, method, params)
 	translateDiscussion(res, c.language())
 	c.replyBulk(id, res, err)
 	return nil

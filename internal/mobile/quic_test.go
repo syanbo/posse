@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/quic-go/quic-go"
 	"golang.org/x/crypto/nacl/box"
 
 	"posse/internal/deskrelay"
@@ -434,22 +435,16 @@ func TestQUICCloseTellsPhone(t *testing.T) {
 	ws := dialPhone(t, srv, info)
 	defer ws.ws.CloseNow()
 	q := quicInfoOf(t, ws)
-	p := handshakePhone(t, dialQUIC(t, "127.0.0.1:"+strconv.Itoa(q.Port), nil), parseTestOffer(t, info))
+	wire := dialQUIC(t, "127.0.0.1:"+strconv.Itoa(q.Port), nil)
+	p := handshakePhone(t, wire, parseTestOffer(t, info))
 	defer p.ws.CloseNow()
 	result(t, p.next(p.call("runtime.ping", map[string]any{})))
 
-	start := time.Now()
-	srv.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	closed, cancel := context.WithTimeout(wire.c.Context(), time.Second)
 	defer cancel()
-	for {
-		_, _, err := p.ws.Read(ctx)
-		if err == nil {
-			continue
-		}
-		if d := time.Since(start); d > time.Second {
-			t.Fatalf("phone told after %v: %v", d, err)
-		}
-		return
+	srv.Close()
+	<-closed.Done()
+	if err := context.Cause(closed); !errors.Is(err, &quic.ApplicationError{Remote: true, ErrorCode: 0}) {
+		t.Fatalf("expected a clean QUIC close from the host within one second, got %v", err)
 	}
 }

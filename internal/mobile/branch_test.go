@@ -49,7 +49,10 @@ func TestGitCheckout(t *testing.T) {
 	}
 	p := dialPhone(t, srv, info)
 	caps := func(c ...string) {
-		result(t, p.next(p.call("runtime.clientCapabilities.update", map[string]any{"client": "posse-flutter", "version": 1, "capabilities": c})))
+		result(t, p.next(p.call("runtime.clientCapabilities.update", map[string]any{
+			"client": "posse-flutter", "version": 1, "capabilities": c,
+			"phone": map[string]any{"id": "install-1", "name": "iPhone Duo"},
+		})))
 	}
 	errCode := func(resp map[string]any) string {
 		t.Helper()
@@ -105,7 +108,7 @@ func TestGitCheckout(t *testing.T) {
 	h.mu.Lock()
 	recs := slices.Clone(h.gitRecs)
 	h.mu.Unlock()
-	if len(recs) != 1 || !slices.Equal(recs[0].Args, []string{"switch", "--track", "origin/r1"}) || recs[0].Err != "" || recs[0].WorkspaceID != "w1" {
+	if len(recs) != 1 || !slices.Equal(recs[0].Args, []string{"switch", "--track", "origin/r1"}) || recs[0].Err != "" || recs[0].WorkspaceID != "w1" || recs[0].Device != "iPhone Duo" {
 		t.Fatalf("records %+v", recs)
 	}
 
