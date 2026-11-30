@@ -263,7 +263,7 @@ func (a *app) remoteLandingCard(c *ui.Context, w *workspace) bool {
 	}
 	minWidth := min(hostStatusCardMinWidth(), max(0, available))
 	ui.Column(c.Key("remote-landing")).Grow(1).Children(func() {
-		ui.Box(c).Height(titleHeight(c)).Shrink(0).DragWindow()
+		a.band(c, func() {})
 		ui.Column(c).Grow(1).Center().Padding(hostLandingPad).Children(func() {
 			a.remoteStatusCard(c, minWidth)
 		})

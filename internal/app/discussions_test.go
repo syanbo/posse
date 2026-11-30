@@ -127,6 +127,258 @@ func discTester(t *testing.T, extra ...map[string]rpc.Handler) (*app, *ui.Tester
 	return a, tt, f
 }
 
+func TestDiscussionTitleBar(t *testing.T) {
+	a := previewApp(t)
+	previewDiscussion(a)
+	a.disc.panel = false
+	tt := newPreviewTesterSize(a, true, 1512, 864)
+	countSize, ok := tt.Find("2 个成员")
+	if !ok || countSize.W <= 0 {
+		t.Fatal("discussion member count missing")
+	}
+	title := "[Feishu] 登录流程排查 · https://example.com/record/" + strings.Repeat("0123456789abcdef", 8)
+	a.disc.list[0].Title, a.disc.d.info.Title = title, title
+	tt.Frame()
+	closeLabel := a.withKey("关闭", "closeTab")
+	checkBar := func(width int) {
+		t.Helper()
+		var titles int
+		for _, text := range tt.Texts() {
+			if text == title {
+				titles++
+			}
+		}
+		// 左边讨论列表占一份，右边主区域只应出现一次标题。
+		if titles != 2 {
+			t.Fatalf("found %d copies of the selected title in the window", titles)
+		}
+		closeButton := center(t, tt, closeLabel)
+		if count, ok := tt.Find("2 个成员"); !ok || count.W < countSize.W || count.Y+count.H > 2*closeButton.Y {
+			t.Fatalf("member count clipped or outside title bar: %+v, needs width %g", count, countSize.W)
+		}
+		var right float32
+		for _, label := range []string{"显示详情", "更多", closeLabel} {
+			r, ok := tt.Find(label)
+			if !ok || r.W <= 0 || r.H <= 0 || r.X < right || r.X+r.W > float32(width) || closeButton.Y < r.Y || closeButton.Y >= r.Y+r.H {
+				t.Fatalf("title bar action %q at %+v, previous right %g, close at %+v", label, r, right, closeButton)
+			}
+			right = r.X + r.W
+		}
+	}
+	checkBar(1512)
+	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
+		savePNG(t, tt, "discussion-title-bar-dark.png")
+	}
+	a.state.SidebarWidth = sidebarMax()
+	tt.SetSize(minWindowWidth, minWindowHeight)
+	tt.Frame()
+	checkBar(minWindowWidth)
+	if _, ok := tt.Find("搜索"); ok {
+		t.Fatal("search is still in the title bar")
+	}
+	click(t, tt, "显示详情")
+	tt.Advance(250 * time.Millisecond)
+	if _, ok := tt.Find("成员"); !ok || !tt.HasText("搜索这个讨论") {
+		t.Fatal("compact details panel did not open with search and members")
+	}
+	click(t, tt, "隐藏详情")
+	if a.disc.panel {
+		t.Fatal("compact details panel did not close from the title bar")
+	}
+	click(t, tt, "更多")
+	if !tt.HasText("编辑讨论…") {
+		t.Fatal("discussion menu did not open")
+	}
+	tt.Key(0, ui.KeyEscape)
+	click(t, tt, closeLabel)
+	if a.selected == discBoardID {
+		t.Fatal("discussion page did not close")
+	}
+}
+
+func TestDiscussionPanelRemountLayout(t *testing.T) {
+	for _, width := range []int{460, 1120} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			a := previewApp(t)
+			previewDiscussion(a)
+			d := a.disc.d
+			d.msgs = d.msgs[:1]
+			mounted := false
+			tt := newTester(func(c *ui.Context) {
+				if mounted {
+					a.discBoard(c)
+				}
+			}, width, 700)
+			tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+			mounted = true
+			tt.Frame()
+			tt.Advance(40 * time.Millisecond)
+			if !tt.HasText("搜索这个讨论") {
+				t.Fatal("open details missing after mount")
+			}
+			title, okTitle := tt.Find(d.info.Title)
+			count, okCount := tt.Find("2 个成员")
+			if !okTitle || !okCount {
+				t.Fatal("header missing title or member count")
+			}
+			if width == 460 {
+				if count.Y < title.Y+title.H-1 || !tt.HasText("关闭") || a.disc.seen != 0 {
+					t.Fatalf("compact header or overlay: title=%+v count=%+v seen=%d", title, count, a.disc.seen)
+				}
+			} else if a.disc.seen != d.msgs[0].Seq {
+				t.Fatalf("open side panel hid a visible message: seen=%d", a.disc.seen)
+			}
+		})
+	}
+}
+
+func TestDiscussionHeaderAfterDetailLoads(t *testing.T) {
+	a := previewApp(t)
+	previewDiscussion(a)
+	d := a.disc.d
+	loaded := false
+	tt := newTester(func(c *ui.Context) {
+		a.band(c, func() {
+			if loaded {
+				a.discHeaderInfo(c, d)
+			}
+		})
+	}, 320, 100)
+	loaded = true
+	tt.Frame()
+	tt.Advance(40 * time.Millisecond)
+	title, okTitle := tt.Find(d.info.Title)
+	count, okCount := tt.Find("2 个成员")
+	if !okTitle || !okCount || count.Y < title.Y+title.H-1 {
+		t.Fatalf("loaded header did not wrap: title=%+v count=%+v", title, count)
+	}
+}
+
+func TestDiscussionPanelSlide(t *testing.T) {
+	for _, width := range []int{1400, minWindowWidth} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			a := previewApp(t)
+			previewDiscussion(a)
+			a.disc.panel = false
+			tt := newTester(a.build, width, 700)
+			tt.Frame()
+			fieldX := func() float32 {
+				t.Helper()
+				r, ok := tt.Find("搜索这个讨论")
+				if !ok || r.W <= 0 || r.X >= float32(width) {
+					t.Fatalf("search field outside visible panel: %+v", r)
+				}
+				return r.X
+			}
+			click(t, tt, "显示详情")
+			tt.Advance(70 * time.Millisecond)
+			opening := fieldX()
+			tt.Advance(180 * time.Millisecond)
+			open := fieldX()
+			if opening <= open {
+				t.Fatalf("panel did not slide in from the right: mid %v, end %v", opening, open)
+			}
+			if (open < float32(width)/2) != (width == minWindowWidth) {
+				t.Fatalf("panel opened at %v in a %d-wide window", open, width)
+			}
+			click(t, tt, "隐藏详情")
+			tt.Advance(55 * time.Millisecond)
+			closing := fieldX()
+			click(t, tt, "显示详情")
+			tt.Advance(55 * time.Millisecond)
+			reopened := fieldX()
+			if !(open < reopened && reopened < closing) {
+				t.Fatalf("panel did not reverse in motion: open %v, closing %v, reopening %v", open, closing, reopened)
+			}
+			tt.Advance(180 * time.Millisecond)
+			click(t, tt, "隐藏详情")
+			tt.Advance(250 * time.Millisecond)
+			if tt.HasText("搜索这个讨论") {
+				t.Fatal("closed panel still exposes its search field")
+			}
+			tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+			click(t, tt, "显示详情")
+			if x := fieldX(); x != open {
+				t.Fatalf("reduced motion opened at %v, want %v", x, open)
+			}
+			click(t, tt, "隐藏详情")
+			if tt.HasText("搜索这个讨论") {
+				t.Fatal("reduced motion left the closing panel visible")
+			}
+		})
+	}
+}
+
+func TestDiscussionPanelResize(t *testing.T) {
+	const wide = 1600
+	windowWidth := wide
+	a := previewApp(t)
+	previewDiscussion(a)
+	a.home = t.TempDir()
+	tt := newPreviewTesterSize(a, true, wide, 760)
+	thread := a.disc.view
+	if width := wide - thread.X - thread.W; width != 260 {
+		t.Fatalf("initial details width = %v", width)
+	}
+	fieldX := func() float32 {
+		t.Helper()
+		r, ok := tt.Find("搜索这个讨论")
+		if !ok {
+			t.Fatal("details search field missing")
+		}
+		return r.X
+	}
+	fieldInset := fieldX() - (thread.X + thread.W)
+	drag := func(offset, delta, wantWidth float32) {
+		t.Helper()
+		x := fieldX() - fieldInset + offset
+		tt.Move(x, 320)
+		tt.Frame()
+		if tt.Cursor() != ui.CursorResizeEW {
+			t.Fatalf("missing resize cursor at %v", x)
+		}
+		saves := uiSaveSeq.Load()
+		tt.Press(x, 320)
+		tt.Frame()
+		tt.Move(x+delta, 320)
+		tt.Frame()
+		tt.Frame()
+		if width := float32(windowWidth) - fieldX() + fieldInset; width != wantWidth {
+			t.Fatalf("details width during drag = %v, want %v", width, wantWidth)
+		}
+		if uiSaveSeq.Load() != saves {
+			t.Fatal("details width saved before release")
+		}
+		tt.Release(x+delta, 320)
+		tt.Frame()
+		waitState(t, a.home, func(s uiState) bool { return s.DiscPanelWidth == wantWidth })
+	}
+	drag(-2, 90, filesPanelMin)
+	drag(2, -500, filesPanelMax)
+
+	resize := func(width int) {
+		windowWidth = width
+		tt.SetSize(width, 760)
+		settle(tt)
+	}
+	resize(1200)
+	if width := a.disc.view.W; width != discMinMessages() {
+		t.Fatalf("message width beside constrained panel = %v, want %v", width, discMinMessages())
+	}
+	resize(minWindowWidth)
+	if x := fieldX(); x >= minWindowWidth/2 {
+		t.Fatalf("compact details did not cover the thread: field at %v", x)
+	}
+	resize(wide)
+	if width := wide - fieldX() + fieldInset; width != filesPanelMax {
+		t.Fatalf("widening the window restored details width %v, want %v", width, filesPanelMax)
+	}
+	// 窗口暂时把详情栏压窄时，再拖动要从眼前的分隔线位置起算。
+	resize(1200)
+	current := float32(windowWidth) - fieldX() + fieldInset
+	drag(2, 50, current-50)
+}
+
 // 选接收者、打字、⌘↩ 发送：发出的请求带着成员 ID 和客户端请求 ID；发送失败重试沿用同一个 ID。
 func TestDiscussionComposerSendsToMember(t *testing.T) {
 	a, tt, f := discTester(t)
@@ -289,45 +541,52 @@ func shiftSeqs(a *app) {
 
 // 搜索命中还没读进来的旧消息：先往前取到它，再定位、高亮。
 func TestDiscussionSearchJumpsToOlder(t *testing.T) {
-	hit := discMessage{ID: "old20", Seq: 20, Kind: "user", Body: "旧消息 20", CreatedAt: time.Now().Add(-48 * time.Hour)}
-	a, tt, f := discTester(t, map[string]rpc.Handler{
-		"discussion.search": func(context.Context, json.RawMessage) (any, error) { return []discMessage{hit}, nil },
-		"discussion.show":   msgPages(100),
-	})
-	shiftSeqs(a)
-	tt.Frame()
-	if err := tt.Click("搜索"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	tt.Type("旧消息 20")
-	tt.Key(0, ui.KeyEnter)
-	waitCall(t, tt, f, "discussion.search")
-	for range 5 {
-		tt.Frame()
-	}
-	if len(a.disc.hits) != 1 {
-		t.Fatalf("hits %+v", a.disc.hits)
-	}
-	if err := tt.Click("旧消息 20"); err != nil {
-		t.Fatal(err)
-	}
-	p := waitCall(t, tt, f, "discussion.show")
-	if p["around"] != float64(20) {
-		t.Fatalf("jump request %+v", p)
-	}
-	deadline := time.Now().Add(3 * time.Second)
-	for a.disc.d.msg("old20") == nil && time.Now().Before(deadline) {
-		tt.Frame()
-		time.Sleep(10 * time.Millisecond)
-	}
-	tt.Frame()
-	if a.disc.d.msg("old20") == nil || a.disc.revealed != "old20" || a.disc.flash != "old20" {
-		t.Fatalf("not jumped: loaded %v revealed %q flash %q", a.disc.d.msg("old20") != nil, a.disc.revealed, a.disc.flash)
-	}
-	tt.Frame()
-	if !tt.HasText("旧消息 20") {
-		t.Fatal("jumped message not shown")
+	for _, width := range []int{1400, minWindowWidth} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			hit := discMessage{ID: "old20", Seq: 20, Kind: "user", Body: "旧消息 20", CreatedAt: time.Now().Add(-48 * time.Hour)}
+			a, tt, f := discTester(t, map[string]rpc.Handler{
+				"discussion.search": func(_ context.Context, raw json.RawMessage) (any, error) {
+					var req struct{ Query string }
+					if err := json.Unmarshal(raw, &req); err != nil {
+						return nil, err
+					}
+					if req.Query == "旧消息" {
+						return []discMessage{hit}, nil
+					}
+					return []discMessage{}, nil
+				},
+				"discussion.show": msgPages(100),
+			})
+			shiftSeqs(a)
+			tt.SetSize(width, 760)
+			click(t, tt, "显示详情")
+			tt.Advance(250 * time.Millisecond)
+			click(t, tt, "搜索这个讨论")
+			tt.Type("没有这个词")
+			click(t, tt, "搜索")
+			until(t, tt, "empty results", func() bool { return tt.HasText("没有结果") })
+			click(t, tt, "清空")
+			if _, ok := tt.Find("成员"); !ok || tt.HasText("没有结果") {
+				t.Fatal("clearing search did not restore the details panel")
+			}
+			click(t, tt, "搜索这个讨论")
+			tt.Type("旧消息")
+			tt.Key(0, ui.KeyEnter)
+			until(t, tt, "search result", func() bool { return tt.HasText(hit.Body) })
+			click(t, tt, hit.Body)
+			p := waitCall(t, tt, f, "discussion.show")
+			if p["around"] != float64(20) {
+				t.Fatalf("jump request %+v", p)
+			}
+			tt.Advance(250 * time.Millisecond)
+			until(t, tt, "jumped message", func() bool { return a.disc.revealed == hit.ID })
+			if a.disc.d.msg(hit.ID) == nil || a.disc.flash != hit.ID || !tt.HasText(hit.Body) {
+				t.Fatalf("jumped message missing, flash %q", a.disc.flash)
+			}
+			if a.disc.panel != (width == 1400) {
+				t.Fatalf("panel open after following result: %t", a.disc.panel)
+			}
+		})
 	}
 }
 
@@ -750,14 +1009,21 @@ func TestDiscussionAtOthersAgent(t *testing.T) {
 // 开着右栏时在列表上点另一个讨论：同一帧里当前讨论已清掉，右栏不能拿空的详情去画（曾在这里崩溃）。
 func TestDiscussionSwitchWithPanelOpen(t *testing.T) {
 	a, tt, _ := discTester(t)
-	a.disc.panel = true
-	tt.Frame()
+	a.disc.searchSeq, a.disc.searchQ = 4, "same query"
+	click(t, tt, "显示详情")
+	tt.Advance(70 * time.Millisecond)
 	if err := tt.Click("IM 重连路径梳理"); err != nil {
 		t.Fatalf("click list row: %v; texts %v", err, tt.Texts())
 	}
 	tt.Frame()
 	if a.disc.sel != "fp/d_2" {
 		t.Fatalf("selected %q", a.disc.sel)
+	}
+	if a.disc.searchSeq != 4 || a.disc.searchQ != "" {
+		t.Fatalf("switch reused an old search generation or query: %d %q", a.disc.searchSeq, a.disc.searchQ)
+	}
+	if tt.HasText("更多") || tt.HasText("2 个成员") || tt.HasText("搜索这个讨论") {
+		t.Fatal("previous discussion's actions survived the switch")
 	}
 }
 

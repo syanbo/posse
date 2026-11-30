@@ -58,6 +58,7 @@ func hostStatusDotStroke() float32         { return 1.5 }
 func sidebarDefault() float32              { return sz(248) }
 func sidebarMin() float32                  { return sz(224) }
 func sidebarMax() float32                  { return sz(420) }
+func discHeaderMetaMin() float32           { return sz(160) }
 func sshAuthWidth() float32                { return sz(420) }
 func hostDialogWidth() float32             { return sz(460) }
 func hostStatusCardMinWidth() float32      { return sz(216) }
@@ -120,7 +121,7 @@ var spaceScale = []float32{0, 2, 4, 6, 8, 12, 16, 20, 24, 32}
 
 const (
 	cardPad    = 16
-	pageGap    = 12 // 卡片式页面（任务、历史、技能、MCP）四周、两栏之间、卡片之间都是它，三处一样宽才整齐
+	pageGap    = 12 // 任务页的外边距、栏间距与卡片间距一致
 	treeIndent = 16
 	hairline   = 0.5 // 分隔线的粗细：2 倍屏上一个物理像素，1pt 显粗；对齐时要让出它
 	focusRing  = 1   // 聚焦框的粗细：要一眼看得见，不跟着分隔线变细
@@ -130,6 +131,11 @@ const (
 )
 
 const hostLandingPad = 24
+
+const (
+	discContentInset = 12
+	discMessagePadX  = 8
+)
 
 const (
 	launchPanelPad          = 6
@@ -174,9 +180,8 @@ type palette struct {
 	side   ui.Color   // 侧栏、窗口底
 	canvas ui.Color   // 主区域的底，卡片放在上面
 	card   ui.Color   // 卡片，和主题的 Background、终端底色一致
-	band   ui.Color   // 顶栏
+	band   ui.Color   // 窗口主区域的顶栏、状态栏及内容区工具条
 	raised ui.Color   // 浮层：比卡片再高一层
-	shade  ui.Color   // 底栏：压暗一层
 	code   ui.Color   // 代码块的底
 	line   ui.Color   // 分隔线；深色下也是卡片、浮层的内高光
 	guide  ui.Color   // 侧栏 worker 连线：分隔线叠在侧栏底上的不透明色，相邻两行的线接头处不叠深
@@ -199,7 +204,7 @@ func colors(t *ui.Theme) palette {
 		p := palette{
 			honey: ui.Hex("#F2AA2E"), sage: ui.Hex("#8DBB92"), gitUntracked: ui.Hex("#E88F89"),
 			side: ui.Hex("#2A2A27"), canvas: ui.Hex("#171716"), card: t.Background, band: ui.Hex("#1C1C1B"), raised: ui.Hex("#2A2A27"),
-			shade: ui.RGBA(0, 0, 0, 0.18), code: ui.Hex("#141413"),
+			code: ui.Hex("#141413"),
 			line: ui.RGBA(255, 255, 255, 0.08), wash: ui.RGBA(255, 255, 255, 0.05),
 			fill: ui.RGBA(255, 255, 255, 0.09), fillHi: ui.RGBA(255, 255, 255, 0.14), faint: ui.Hex("#7D7B76"),
 			shadow: ui.RGBA(0, 0, 0, 0.35), scrim: ui.RGBA(0, 0, 0, 0.55),
@@ -210,7 +215,7 @@ func colors(t *ui.Theme) palette {
 	p := palette{
 		honey: ui.Hex("#B5700E"), sage: ui.Hex("#3E8A4C"), gitUntracked: ui.Hex("#B23247"),
 		side: ui.Hex("#F3F2EF"), canvas: ui.Hex("#F4F3F0"), card: t.Background, band: ui.Hex("#F8F7F5"), raised: ui.Hex("#FFFFFF"),
-		shade: ui.RGBA(0, 0, 0, 0.03), code: ui.Hex("#F5F4F1"),
+		code: ui.Hex("#F5F4F1"),
 		line: ui.RGBA(0, 0, 0, 0.08), wash: ui.RGBA(0, 0, 0, 0.04),
 		fill: ui.RGBA(0, 0, 0, 0.06), fillHi: ui.RGBA(0, 0, 0, 0.1), faint: ui.Hex("#999793"),
 		shadow: ui.RGBA(0, 0, 0, 0.08), scrim: ui.RGBA(0, 0, 0, 0.55),
@@ -521,7 +526,7 @@ func (a *app) composer(c *ui.Context, value *string, placeholder, verb string, m
 	return sent && strings.TrimSpace(*value) != ""
 }
 
-// composerFocus 画发送输入区的聚焦框；讨论页自己排输入区时也用它。
+// composerFocus 画独立发送框的聚焦描边。
 func composerFocus(c *ui.Context, box ui.Element, focused bool) {
 	t := c.Theme()
 	if focused {

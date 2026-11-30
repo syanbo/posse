@@ -156,27 +156,26 @@ func initial(name string) string {
 // --- 顶栏、横幅
 
 // collabMeta 是顶栏元信息里协作的一项：房主写已分享，加入者写房主和连接状态。
-func (a *app) collabMeta(c *ui.Context, d *discDetail) func() {
-	t, m := c.Theme(), L(c)
+func (a *app) collabMeta(c *ui.Context, d *discDetail) {
 	cb := d.collab
 	if cb == nil {
-		return nil
+		return
 	}
-	return func() {
-		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-			if d.info.Mirror {
-				color := t.TextMuted
-				if cb.Connected {
-					color = colors(t).sage
-				}
-				dot(c, color)
-				ui.Text(c, m.CollabHostedBy(cb.HostName)).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(1)
-				return
+	t, m := c.Theme(), L(c)
+	ui.Row(c).Gap(4).MinWidth(0).Shrink(1).Children(func() {
+		if d.info.Mirror {
+			color := t.TextMuted
+			if cb.Connected {
+				color = colors(t).sage
 			}
-			ui.Icon(c, iconShare).FontSize(fsSmall).TextColor(t.Accent)
-			ui.Text(c, m.CollabSharedBadge()).FontSize(fsSmall).TextColor(t.Accent)
-		})
-	}
+			dot(c, color)
+			label := m.CollabHostedBy(cb.HostName)
+			ui.Text(c, label).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(1).Shrink(1).MinWidth(0).Tooltip(label)
+			return
+		}
+		ui.Icon(c, iconShare).FontSize(fsSmall).TextColor(t.Accent).Shrink(0)
+		ui.Text(c, m.CollabSharedBadge()).FontSize(fsSmall).TextColor(t.Accent).MaxLines(1).Shrink(1).MinWidth(0)
+	})
 }
 
 // collabBanner 在输入区上面说清楚加入的讨论现在能不能发言：等批准、被移除、离线。返回输入区要不要隐藏。
@@ -187,7 +186,7 @@ func (a *app) collabBanner(c *ui.Context, d *discDetail) (hide bool) {
 		return false
 	}
 	banner := func(key string, ic *ui.SVG, color ui.Color, title, body string, act func()) {
-		ui.Row(c.Key(key)).Gap(8).Padding(8, 12).Radius(rControl).Background(soft(t, color)).AlignItems(ui.Center).Children(func() {
+		elevSheet(c, ui.Row(c.Key(key))).Gap(8).Padding(8, cardPad).Background(soft(t, color)).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, ic).FontSize(fsBody).TextColor(color)
 			ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 				ui.Text(c, title).FontSize(fsSmall).FontWeight(fwMedium).LineHeight(1.45)
@@ -249,7 +248,8 @@ func (a *app) collabBanner(c *ui.Context, d *discDetail) (hide bool) {
 		if cb.Rejected > 0 {
 			parts = append(parts, m.CollabOutboxRejected(cb.Rejected))
 		}
-		ui.Text(c.Key("collab-outbox"), strings.Join(parts, m.DiscColon())).FontSize(fsSmall).TextColor(t.TextMuted).Padding(0, 4)
+		hline(c)
+		ui.Text(c.Key("collab-outbox"), strings.Join(parts, m.DiscColon())).FontSize(fsSmall).TextColor(t.TextMuted).Padding(4, cardPad)
 	}
 	return false
 }

@@ -267,7 +267,7 @@ func (a *app) filesPanel(c *ui.Context, w *workspace) {
 	col.Children(func() {
 		// 右边距和标签栏一样，开关按钮打开前后不挪位置
 		ui.Row(c).Height(titleHeight(c)).Shrink(0).Padding(0, 16, 0, 12).Gap(4).AlignItems(ui.Center).
-			BorderWidth(0, 0, hairline, 0).BorderColor(p.line).DragWindow().Children(func() {
+			Background(p.band).BorderWidth(0, 0, hairline, 0).BorderColor(p.line).DragWindow().Children(func() {
 			tab := a.state.FilesPanelTab
 			if panelTab(c, iconHistory, L(c).FilesPanelHistoryTab(), tab == tabHistory) {
 				a.setFilesPanelTab(tabHistory)
@@ -384,6 +384,46 @@ func (a *app) filesPanelGrip(c *ui.Context) {
 		accent := c.Theme().Accent
 		grip.Draw(func(pt *ui.Painter, r ui.Rect) {
 			pt.Fill(ui.Rect{X: r.X + r.W/2 - 1, Y: r.Y, W: 2, H: r.H}, accent, 0)
+		})
+	}
+}
+
+type rightPanelDrag struct {
+	start, width, grabX float32
+}
+
+func (a *app) rightPanelGrip(c *ui.Context, drag *rightPanelDrag, width, maxWidth float32, preferred *float32) {
+	grip := ui.Box(c).Absolute().Top(0).Bottom(0).Right(width - splitGripWidth/2).
+		Width(splitGripWidth).Cursor(ui.CursorResizeEW).KeepFocus()
+	grip.HandleInput(func(ev ui.InputEvent) bool {
+		if ev.Button != 0 {
+			return false
+		}
+		switch ev.Kind {
+		case ui.InputPointerDown:
+			*drag = rightPanelDrag{start: width, width: width, grabX: ev.X}
+		case ui.InputPointerMove, ui.InputPointerUp:
+			if drag.start == 0 {
+				return false
+			}
+			// 把手会跟着栏移动；用当前画出的宽度和最初抓住的位置算，松手前的最后一段也算进去。
+			drag.width = min(max(width+drag.grabX-ev.X, filesPanelMin), maxWidth)
+			if ev.Kind == ui.InputPointerUp {
+				if drag.width != drag.start {
+					*preferred = drag.width
+					a.saveState()
+				}
+				*drag = rightPanelDrag{}
+			}
+		default:
+			return false
+		}
+		return true
+	})
+	if grip.Hovered() || drag.start != 0 {
+		accent := c.Theme().Accent
+		grip.Draw(func(pt *ui.Painter, r ui.Rect) {
+			pt.Fill(ui.Rect{X: r.X + r.W/2 - focusRing, Y: r.Y, W: 2 * focusRing, H: r.H}, accent, 0)
 		})
 	}
 }

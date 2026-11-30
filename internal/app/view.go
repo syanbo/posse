@@ -1544,9 +1544,6 @@ func (a *app) staleDot(c *ui.Context) {
 // footHeight 是侧栏底栏和主区域状态栏的高度：两条并排，看起来是贯穿窗口的一条。
 const footHeight = 30
 
-// footShade 是底栏的底色，比侧栏深一层。
-func footShade(t *ui.Theme) ui.Color { return colors(t).shade }
-
 // mb 把 KB 写成界面上的内存：1 GB 以上用 GB、一位小数，以下用整数 MB。
 func mb(kb int64) string {
 	switch {

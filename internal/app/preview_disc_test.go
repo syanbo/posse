@@ -100,7 +100,7 @@ func renderDiscussionPreviews(t *testing.T, dark bool, suffix string) {
 	a = previewApp(t)
 	previewDiscussion(a)
 	a.disc.answerQ, a.disc.text = "q1", "保留，但放到“其他登录方式”里。"
-	a.disc.searchQ, a.disc.search = "search", "钥匙串"
+	a.disc.searchQ, a.disc.search = "钥匙串", "钥匙串"
 	a.disc.hits = []discMessage{a.disc.d.msgs[0], a.disc.d.msgs[2]}
 	savePNG(t, newPreviewTester(a, dark), "discussions-answer-search-"+suffix+".png")
 

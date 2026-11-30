@@ -109,7 +109,9 @@ type uiState struct {
 	Splits map[string]legacySplit `json:"splits,omitempty"`
 	// DiscRead 是各讨论看到的最新消息序号（未读按它算），键是讨论的 roomKey。
 	// 窗口自己的阅读位置，和 agent 的接收记录无关
-	DiscRead map[string]int64 `json:"discRead,omitempty"`
+	DiscRead        map[string]int64 `json:"discRead,omitempty"`
+	DiscPanelWidth  float32          `json:"discPanelWidth,omitempty"`  // 讨论详情栏的首选宽度，0 表示默认
+	SkillPanelWidth float32          `json:"skillPanelWidth,omitempty"` // 技能文件栏的首选宽度
 	// AgentLaunch 按 agent 记住上次选定的模型、思考深度与快速模式（启动器 A2 策略）。
 	AgentLaunch map[string]agentLaunchPref `json:"agentLaunch,omitempty"`
 	ChatLaunch  chatLaunchPref             `json:"chatLaunch,omitzero"`

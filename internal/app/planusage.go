@@ -125,7 +125,7 @@ func (a *app) shownWord(m locales.Messages) string {
 // chipPad 是状态栏里文字按钮（用量、内存、防休眠）的左右内边距。
 const chipPad = 8
 
-// statusBar 是主区域最下面的状态栏，和侧栏的底栏同高同色，并排看是贯穿窗口的一条。
+// statusBar 位于主区域底部，与页面顶栏共用底色。
 // 左边是当前工作区的分支和 Git 日志开关（w 为 nil 或设置里放在标签栏时不画，见 branchButton）。右边是套餐用量（分支不在这里时在左边），每家只占一小段：图标和一个窗口（有 5 小时就是它，否则是第一个）的百分比，合起来是一个按钮，
 // 点开的浮窗里是各家所有窗口、重置时间这些详情和"已用 / 剩余"切换；最右边是终端和内存、防休眠。
 func (a *app) statusBar(c *ui.Context, w *workspace) {
@@ -134,7 +134,7 @@ func (a *app) statusBar(c *ui.Context, w *workspace) {
 	st := a.daemon.Usage
 	// 两头的按钮自带 chipPad 的左右内边距，文字离边 trafficLightX，和上面顶栏的图标对齐
 	ui.Row(c).Height(footHeight).Padding(0, trafficLightX-chipPad).Shrink(0).AlignItems(ui.Center).Clip().
-		Background(footShade(t)).BorderWidth(hairline, 0, 0, 0).BorderColor(p.line).Children(func() {
+		Background(p.band).BorderWidth(hairline, 0, 0, 0).BorderColor(p.line).Children(func() {
 		a.overBranchButton = false
 		offline := a.remoteOffline()
 		inBar := !a.state.GitInTabBar

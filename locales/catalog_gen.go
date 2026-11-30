@@ -2223,22 +2223,6 @@ func (msgs Messages) HostDetailCopied() string {
 	return Catalog.Format(msgs.locale, "hostDetailCopied", nil)
 }
 
-// HostTileTip says "{name}\n{target}"
-// in the language the app shows.
-//
-// Tooltip for a remote host tile in the navigation rail.
-func HostTileTip(name string, target string) string {
-	return In(i18n.Locale()).HostTileTip(name, target)
-}
-
-// HostTileTip says "{name}\n{target}"
-// in the language of msgs.
-//
-// Tooltip for a remote host tile in the navigation rail.
-func (msgs Messages) HostTileTip(name string, target string) string {
-	return Catalog.Format(msgs.locale, "hostTileTip", map[string]any{"name": name, "target": target})
-}
-
 // FetchManual says "Fetch from all remotes"
 // in the language the app shows.
 //
@@ -29730,13 +29714,13 @@ func (msgs Messages) DiscRolePlaceholder() string {
 // DiscSearch says "Search"
 // in the language the app shows.
 //
-// Discussion header: search button tooltip.
+// Discussion details panel: submit the search field.
 func DiscSearch() string { return In(i18n.Locale()).DiscSearch() }
 
 // DiscSearch says "Search"
 // in the language of msgs.
 //
-// Discussion header: search button tooltip.
+// Discussion details panel: submit the search field.
 func (msgs Messages) DiscSearch() string {
 	return Catalog.Format(msgs.locale, "discSearch", nil)
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -21,9 +22,9 @@ func collabTester(t *testing.T, host bool) (*app, *fakeDaemon, func() *ui.Tester
 	previewCollab(a, host)
 	a.disc.quote = ""
 	return a, f, func() *ui.Tester {
-		for range 3 {
-			tt.Frame()
-		}
+		tt.Frame()
+		tt.Advance(250 * time.Millisecond)
+		tt.Frame()
 		return tt
 	}
 }

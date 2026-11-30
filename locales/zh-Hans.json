@@ -151,7 +151,6 @@
   "hostUptimeSeconds": "不足 1 分钟",
   "hostDetailLoading": "正在读取…",
   "hostDetailCopied": "已复制",
-  "hostTileTip": "{name}\n{target}",
   "fetchManual": "Fetch：获取所有远端更新",
   "fetchUnknown": "上次 Fetch 结果未知。可查询原操作，或刷新仓库当前状态核对。",
   "fetchQuery": "查询原操作",

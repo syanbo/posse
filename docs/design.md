@@ -101,7 +101,7 @@ agent 色块：跟在小字旁用 `smallIcon()`，单行列表行首用 `iconSiz
 | `rRow` | 列表行、菜单行 |
 | `rControl` | 按钮、输入框、分段控件、文件标签、侧栏行、面板里的内嵌块（也是 mygo 控件的默认圆角） |
 | `rCard` | 卡片、浮层、磁贴、图片卡片、代码块 |
-| `rComposer` | 发送输入区 |
+| `rComposer` | 独立的发送输入框 |
 | `full(h)` | 圆点、胶囊、圆形按钮、细竖条 |
 
 - 嵌套时外圆角 = 内圆角 + 内边距，内外同心：`rCard` 的容器内边距 6 → 行 `rRow`；内边距 8 → `rSmall`；`rControl` 的分段控件内边距 2 → 选项 `rRow`。
@@ -117,7 +117,7 @@ agent 色块：跟在小字旁用 `smallIcon()`，单行列表行首用 `iconSiz
 | 文字 | `Text`、`TextMuted`、`faint` | 正文、次要、最弱（占位、禁用、不重要的计数），只有三档 |
 | 强调 | `Accent`、`AccentHover`、`AccentPressed` | 见「取向」 |
 | 语义 | `honey`、`sage`、`sky`、`Danger` | 待处理和提醒、完成和新增、信息（传入的提交、MCP）、错误和冲突 |
-| 底色 | `side`、`canvas`、`band`、`card`、`raised`、`shade`、`code` | 侧栏、主区域、顶栏、卡片（和终端同色）、浮层、底栏、代码块 |
+| 底色 | `side`、`canvas`、`band`、`card`、`raised`、`code` | 侧栏、主区域、窗口顶栏和状态栏及内容区工具条、卡片（和终端同色）、浮层、代码块 |
 | 叠加 | `line`、`wash`、`fill`、`fillHi` | 分隔线和内高光、悬停底、次级按钮底和它的悬停 |
 | 淡底 | `soft(t, 色)`、`tint`、`mark`、`markOn` | 语义色的淡底；`tint` 是选中；`mark` 是搜索命中，`markOn` 是查找栏当前那个 |
 | 投影和遮罩 | `shadow`、`scrim` | 浮层的投影；压在图片、视频上的深色底 |

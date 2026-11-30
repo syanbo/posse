@@ -303,8 +303,6 @@
   "@hostDetailLoading": {"description": "Inline loading indicator inside remote host details."},
   "hostDetailCopied": "Copied",
   "@hostDetailCopied": {"description": "Temporary feedback after copying a path or command."},
-  "hostTileTip": "{name}\n{target}",
-  "@hostTileTip": {"description": "Tooltip for a remote host tile in the navigation rail.", "placeholders": {"name": {"type": "String", "example": "Office Mac"}, "target": {"type": "String", "example": "user@office.local"}}},
   "fetchManual": "Fetch from all remotes",
   "@fetchManual": {"description": "Manually fetch all remotes on this host; automatic fetching is not available through this connection."},
   "fetchUnknown": "The previous Fetch result is unknown. Query the original operation or refresh the current repository state.",
@@ -10108,7 +10106,7 @@
   },
   "discSearch": "Search",
   "@discSearch": {
-    "description": "Discussion header: search button tooltip."
+    "description": "Discussion details panel: submit the search field."
   },
   "discSearchPlaceholder": "Search this discussion",
   "@discSearchPlaceholder": {
