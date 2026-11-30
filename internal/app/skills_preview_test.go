@@ -77,6 +77,11 @@ func previewSkillsBoard(a *app, sel string) {
 	}
 }
 
+func previewSkillIssues(a *app) {
+	previewSkillsBoard(a, "")
+	a.skills.issues = true
+}
+
 // previewMCP 是 MCP 分页的样例：四家都配的、只有一家配的、插件带的、关着的，几份写法不一样的和启动命令不在的。
 func previewMCP(home string) skills.MCPCatalog {
 	claude, cursor := home+"/.claude.json", home+"/.cursor/mcp.json"

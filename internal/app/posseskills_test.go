@@ -13,6 +13,7 @@ func TestPosseSkillsBar(t *testing.T) {
 	findGrok = func(string) string { return "" }
 	t.Cleanup(func() { skillsWork.Wait(); findCodex, findGrok = skills.FindCodex, skills.FindGrok })
 	a := previewApp(t)
+	a.skills.page, a.state.SidebarHidden = 1, true
 	tt := newPreviewTester(a, false)
 	// 没读过安装情况（测试不开窗口）时不出提示
 	if tt.HasText("安装 Posse 技能") {
@@ -28,9 +29,10 @@ func TestPosseSkillsBar(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if a.selected != skillsBoardID {
-		t.Fatalf("selected %q", a.selected)
+	if a.selected != skillsBoardID || a.skills.page != 0 || a.state.SidebarHidden {
+		t.Fatalf("selected %q, page %d, sidebar hidden %v", a.selected, a.skills.page, a.state.SidebarHidden)
 	}
+	settle(tt)
 	// 扫描读回来的安装情况（空目录：都没装）交给界面之后再往下改状态，免得后到的结果盖掉
 	for range 2 {
 		skillsWork.Wait()

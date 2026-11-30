@@ -117,7 +117,7 @@ func (a *app) build(c *ui.Context) {
 	root := ui.Row(c).Fill().AlignItems(ui.Stretch)
 	// 收起、展开时侧栏从左边缘滑出滑进。主区域只在展开开始、收起结束时改一次宽度，
 	// 免得终端里的程序跟着动画反复按新列数重排（和右边的文件栏一样）
-	// 有没有模块侧栏各用一路动画：在技能、手机、设置这类没有侧栏的页面和工作区之间切换时换了一路，直接到位不滑动，
+	// 有没有模块侧栏各用一路动画：在手机、设置这类没有侧栏的页面和工作区之间切换时换了一路，直接到位不滑动，
 	// 只有点开关收起、展开才滑
 	open, slide := float32(1), "sidebar"
 	if !a.hasContextSidebar() {
@@ -357,32 +357,13 @@ func (a *app) shortcuts(c *ui.Context, w *workspace, cur *terminalInfo) {
 	if w != nil && a.gitBranch(w) != "" && a.pressed(c, "gitLog") {
 		a.toggleLogPanel(w)
 	}
-	// 图片标签在前台时 ⌘= ⌘- ⌘0 缩放图片，文件标签（Markdown 预览也是）、历史页和任务页调编辑器的字号，终端调终端的
-	img := a.frontImage(w)
-	size, def, setSize := a.fontSize, float32(defaultFontSize), a.setFontSize
-	if a.filesActive(w) || a.selected == historyBoardID && a.history.detail != nil || a.selected == taskBoardID && a.task(a.taskSel) != nil && !a.taskHome {
-		size, def, setSize = a.editorSize, defaultEditorFontSize, a.setEditorFontSize
-	}
-	if a.pressed(c, "zoomIn") {
-		if img != nil {
-			img.zoomStep(true)
-		} else {
-			setSize(size + 1)
-		}
-	}
-	if a.pressed(c, "zoomOut") {
-		if img != nil {
-			img.zoomStep(false)
-		} else {
-			setSize(size - 1)
-		}
-	}
-	if a.pressed(c, "zoomReset") {
-		if img != nil {
-			img.setZoom(0, 0, 0)
-		} else {
-			setSize(def)
-		}
+	switch {
+	case a.pressed(c, "zoomIn"):
+		a.zoomActiveView(w, 1)
+	case a.pressed(c, "zoomOut"):
+		a.zoomActiveView(w, -1)
+	case a.pressed(c, "zoomReset"):
+		a.zoomActiveView(w, 0)
 	}
 	if w != nil {
 		if a.pressed(c, "nextTab") {
@@ -400,6 +381,27 @@ func (a *app) shortcuts(c *ui.Context, w *workspace, cur *terminalInfo) {
 				}
 			}
 		}
+	}
+}
+
+// 图片按比例缩放，其他内容调整当前阅读器使用的字号。step 为零时恢复默认值。
+func (a *app) zoomActiveView(w *workspace, step float32) {
+	if img := a.frontImage(w); img != nil {
+		if step == 0 {
+			img.setZoom(0, 0, 0)
+		} else {
+			img.zoomStep(step > 0)
+		}
+		return
+	}
+	size, def, setSize := a.fontSize, float32(defaultFontSize), a.setFontSize
+	if a.filesActive(w) || a.skillFileActive() || a.selected == historyBoardID && a.history.detail != nil || a.selected == taskBoardID && a.task(a.taskSel) != nil && !a.taskHome {
+		size, def, setSize = a.editorSize, defaultEditorFontSize, a.setEditorFontSize
+	}
+	if step == 0 {
+		setSize(def)
+	} else {
+		setSize(size + step)
 	}
 }
 
@@ -559,6 +561,9 @@ func (a *app) sidebar(c *ui.Context) {
 		return
 	case historyBoardID:
 		a.historySidebar(c)
+		return
+	case skillsBoardID:
+		a.skillsSidebar(c)
 		return
 	}
 	a.sidebarGroupSwitch(c)

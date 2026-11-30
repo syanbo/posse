@@ -64,8 +64,12 @@ func TestPreviewZCode(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.skills.cat = skills.Scan(skills.Options{Home: home})
-	a.skills.sel = skillDir
+	a.selectSkillDetail(a.skills.cat.Skills[0])
 	tt = newPreviewTester(a, false)
+	if err := tt.Click("按 agent 筛选"); err != nil {
+		t.Fatal(err)
+	}
+	settleMenu(tt)
 	if _, ok := tt.Find("ZCode"); !ok {
 		t.Fatal("missing ZCode skills filter")
 	}

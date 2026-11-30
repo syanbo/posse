@@ -22148,15 +22148,15 @@ func (msgs Messages) SkillsNeedProject() string {
 // SkillsNeverUsed says "No usage recorded"
 // in the language the app shows.
 //
-// Skills and MCP lists: usage line when the indexed sessions contain no
-// usage records.
+// Usage line in a skill list row when the indexed sessions contain no usage
+// records.
 func SkillsNeverUsed() string { return In(i18n.Locale()).SkillsNeverUsed() }
 
 // SkillsNeverUsed says "No usage recorded"
 // in the language of msgs.
 //
-// Skills and MCP lists: usage line when the indexed sessions contain no
-// usage records.
+// Usage line in a skill list row when the indexed sessions contain no usage
+// records.
 func (msgs Messages) SkillsNeverUsed() string {
 	return Catalog.Format(msgs.locale, "skillsNeverUsed", nil)
 }
@@ -22393,18 +22393,76 @@ func (msgs Messages) SkillsNotReadReads(dir string, dirs string) string {
 	return Catalog.Format(msgs.locale, "skillsNotReadReads", map[string]any{"dir": dir, "dirs": dirs})
 }
 
-// SkillsOpenFile says "Open SKILL.md"
+// SkillsFileActions says "Skill Actions"
 // in the language the app shows.
 //
-// Skill details: button that opens SKILL.md in a File Tab.
-func SkillsOpenFile() string { return In(i18n.Locale()).SkillsOpenFile() }
+// Accessible group label for the actions in the selected skill’s details.
+func SkillsFileActions() string { return In(i18n.Locale()).SkillsFileActions() }
 
-// SkillsOpenFile says "Open SKILL.md"
+// SkillsFileActions says "Skill Actions"
 // in the language of msgs.
 //
-// Skill details: button that opens SKILL.md in a File Tab.
-func (msgs Messages) SkillsOpenFile() string {
-	return Catalog.Format(msgs.locale, "skillsOpenFile", nil)
+// Accessible group label for the actions in the selected skill’s details.
+func (msgs Messages) SkillsFileActions() string {
+	return Catalog.Format(msgs.locale, "skillsFileActions", nil)
+}
+
+// SkillsListActions says "Skill Directory Actions"
+// in the language the app shows.
+//
+// Menu to rescan skills and check for updates.
+func SkillsListActions() string { return In(i18n.Locale()).SkillsListActions() }
+
+// SkillsListActions says "Skill Directory Actions"
+// in the language of msgs.
+//
+// Menu to rescan skills and check for updates.
+func (msgs Messages) SkillsListActions() string {
+	return Catalog.Format(msgs.locale, "skillsListActions", nil)
+}
+
+// SkillsInfo says "Skill Info"
+// in the language the app shows.
+//
+// Shows usage, origin and agent status for the current skill.
+func SkillsInfo() string { return In(i18n.Locale()).SkillsInfo() }
+
+// SkillsInfo says "Skill Info"
+// in the language of msgs.
+//
+// Shows usage, origin and agent status for the current skill.
+func (msgs Messages) SkillsInfo() string {
+	return Catalog.Format(msgs.locale, "skillsInfo", nil)
+}
+
+// SkillsClosePage says "Close Skills Page"
+// in the language the app shows.
+//
+// Closes the entire skills page while a file tab is open.
+func SkillsClosePage() string { return In(i18n.Locale()).SkillsClosePage() }
+
+// SkillsClosePage says "Close Skills Page"
+// in the language of msgs.
+//
+// Closes the entire skills page while a file tab is open.
+func (msgs Messages) SkillsClosePage() string {
+	return Catalog.Format(msgs.locale, "skillsClosePage", nil)
+}
+
+// SkillsDetailTab says "Details"
+// in the language the app shows.
+//
+// Permanent tab showing the selected skill's description, usage and agent
+// status.
+func SkillsDetailTab() string { return In(i18n.Locale()).SkillsDetailTab() }
+
+// SkillsDetailTab says "Details"
+// in the language of msgs.
+//
+// Permanent tab showing the selected skill's description, usage and agent
+// status.
+func (msgs Messages) SkillsDetailTab() string {
+	return Catalog.Format(msgs.locale, "skillsDetailTab", nil)
 }
 
 // SkillsOpenNodejs says "Open nodejs.org"
@@ -22426,13 +22484,13 @@ func (msgs Messages) SkillsOpenNodejs() string {
 // SkillsOpenSourcePage says "Open Source Page"
 // in the language the app shows.
 //
-// Skill details: icon button tooltip that opens the source web page.
+// Skill detail button that opens the source web page.
 func SkillsOpenSourcePage() string { return In(i18n.Locale()).SkillsOpenSourcePage() }
 
 // SkillsOpenSourcePage says "Open Source Page"
 // in the language of msgs.
 //
-// Skill details: icon button tooltip that opens the source web page.
+// Skill detail button that opens the source web page.
 func (msgs Messages) SkillsOpenSourcePage() string {
 	return Catalog.Format(msgs.locale, "skillsOpenSourcePage", nil)
 }
@@ -22440,14 +22498,14 @@ func (msgs Messages) SkillsOpenSourcePage() string {
 // SkillsPageLabel says "Skills or MCP"
 // in the language the app shows.
 //
-// Skills page toolbar: accessibility label of the Skills / MCP segmented
+// Module sidebar: accessibility label of the Skills / MCP segmented
 // control.
 func SkillsPageLabel() string { return In(i18n.Locale()).SkillsPageLabel() }
 
 // SkillsPageLabel says "Skills or MCP"
 // in the language of msgs.
 //
-// Skills page toolbar: accessibility label of the Skills / MCP segmented
+// Module sidebar: accessibility label of the Skills / MCP segmented
 // control.
 func (msgs Messages) SkillsPageLabel() string {
 	return Catalog.Format(msgs.locale, "skillsPageLabel", nil)

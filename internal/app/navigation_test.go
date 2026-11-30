@@ -38,7 +38,7 @@ func TestNavigationModulesAndNotices(t *testing.T) {
 	}
 	settle(tt)
 	if a.sidebarSlot() {
-		t.Fatal("unrelated sidebar shown on skills page")
+		t.Fatal("unrelated sidebar shown on settings page")
 	}
 	if err := tt.Click("工作区"); err != nil {
 		t.Fatal(err)
@@ -146,12 +146,12 @@ func TestPreviewNavigation(t *testing.T) {
 func TestModuleSwitchSidebarNoSlide(t *testing.T) {
 	a := previewApp(t)
 	tt := newPreviewTester(a, true)
-	if err := tt.Click("技能"); err != nil {
+	if err := tt.Click(a.withKey("设置", "settings")); err != nil {
 		t.Fatal(err)
 	}
 	settle(tt)
 	if a.sidebarShown != 0 {
-		t.Fatalf("sidebar shown on skills page: %v", a.sidebarShown)
+		t.Fatalf("sidebar shown on settings page: %v", a.sidebarShown)
 	}
 	if err := tt.Click("工作区"); err != nil {
 		t.Fatal(err)

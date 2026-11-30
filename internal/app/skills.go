@@ -28,9 +28,6 @@ import (
 // skillsBoardID 是侧栏里「技能」一项的 ID；工作区 ID 都以 w_ 开头，不会冲突。
 const skillsBoardID = "skills"
 
-// skillIssuesKey 是技能页列表里「体检」一行的选中键；技能的选中键是目录，不会和它相同。
-const skillIssuesKey = "issues"
-
 // skillsView 是技能页的状态。
 type skillsView struct {
 	visible bool
@@ -38,16 +35,24 @@ type skillsView struct {
 	req     int // 每次扫描加一，过时的结果不要
 	cat     skills.Catalog
 	loaded  bool
-	sel     string // 选中技能的目录，或 skillIssuesKey
+	sel     string // 选中技能的真实目录
 	reveal  bool   // 方向键换了选中：下一帧把它滚进视野
+	list    ui.ListState
 	query   string
 	agent   int // 0 全部，其余是 skills.Agents[agent-1] 用得上的
 	byUse   int // 列表排序：0 按名字，1 按用量（多的在前）
 	page    int // 0 技能，1 MCP
 
-	mcp      skills.MCPCatalog
-	mcpProbe *mcpProbeView
-	mcpSel   string // 选中的 MCP 服务名，或 skillIssuesKey
+	reader skillReaderView
+	tree   skillTreeView
+	issues bool
+
+	mcpQuery  string
+	mcpAgent  int
+	mcpBrowse mcpBrowseView
+	mcp       skills.MCPCatalog
+	mcpProbe  *mcpProbeView
+	mcpSel    string // 选中的 MCP 服务名
 
 	// 检查更新：点了才查（要联网），结果一直留着，更新后锁文件里的版本对上了标记自然消失
 	updates     *skills.Updates
@@ -131,6 +136,11 @@ func (a *app) scanSkills() {
 				return
 			}
 			s.cat, s.loaded, s.loading = cat, true, false
+			s.tree.rescan(cat.Skills)
+			a.rescanSkillDocuments(cat.Skills)
+			if len(cat.Issues) == 0 {
+				s.issues = false
+			}
 		})
 		a.update(a.readPosseSkills)
 	}()
@@ -187,7 +197,9 @@ func (s *skillsView) updateCount() int {
 func (a *app) releaseSkills() {
 	s := &a.skills
 	s.req++
-	*s = skillsView{req: s.req, query: s.query, agent: s.agent, byUse: s.byUse, page: s.page,
+	s.reader.close()
+	s.tree.release()
+	*s = skillsView{req: s.req, query: s.query, agent: s.agent, byUse: s.byUse, page: s.page, mcpQuery: s.mcpQuery, mcpAgent: s.mcpAgent,
 		updates: s.updates, checking: s.checking, checkReq: s.checkReq, onlyUpdates: s.onlyUpdates,
 		statsLoading: s.statsLoading, statsDone: s.statsDone, statsTotal: s.statsTotal}
 }
@@ -243,28 +255,24 @@ func scopeLabel(m locales.Messages, sc skills.Scope) string {
 	return string(sc)
 }
 
+func (s *skillsView) matchesSkill(sk skills.Skill, query string) bool {
+	if sk.Scope == skills.ScopeProject || s.onlyUpdates && !s.updates.HasUpdate(sk) {
+		return false
+	}
+	if s.agent > 0 && sk.Agents[skills.Agents[s.agent-1]].State == skills.Unseen {
+		return false
+	}
+	return query == "" || strings.Contains(strings.ToLower(sk.Name), query) || strings.Contains(strings.ToLower(sk.Description), query)
+}
+
 // shownSkills 是技能页列出的技能：不含项目级（文件栏里看），按搜索词和 agent 筛过。
 func (s *skillsView) shownSkills() []skills.Skill {
-	// 更新完最后一个就没有可看的了：回到全部，不然列表空着、也没有那一行可以点回去
-	if s.onlyUpdates && s.updateCount() == 0 {
-		s.onlyUpdates = false
-	}
 	q := strings.ToLower(strings.TrimSpace(s.query))
 	var out []skills.Skill
 	for _, sk := range s.cat.Skills {
-		if sk.Scope == skills.ScopeProject {
-			continue
+		if s.matchesSkill(sk, q) {
+			out = append(out, sk)
 		}
-		if s.agent > 0 && sk.Agents[skills.Agents[s.agent-1]].State == skills.Unseen {
-			continue
-		}
-		if q != "" && !strings.Contains(strings.ToLower(sk.Name), q) && !strings.Contains(strings.ToLower(sk.Description), q) {
-			continue
-		}
-		if s.onlyUpdates && !s.updates.HasUpdate(sk) {
-			continue
-		}
-		out = append(out, sk)
 	}
 	order := func(sc skills.Scope) int {
 		return slices.IndexFunc(scopeLabels, func(x struct {
@@ -296,7 +304,7 @@ func (a *app) refreshButton(c *ui.Context) {
 		refresh.Disabled(true).Opacity(0.5)
 	}
 	refresh.Children(func() {
-		if iconButton(c.Key("skills-refresh"), iconRefresh, L(c).SkillsRescan()).Clicked() {
+		if iconButtonSized(c.Key("skills-refresh"), iconRefresh, L(c).SkillsRescan(), compactBox(), smallIcon()).Clicked() {
 			a.scanSkills()
 		}
 	})
@@ -308,139 +316,6 @@ func (s *skillsView) uses(name string) int {
 		return st.Count
 	}
 	return 0
-}
-
-func (a *app) skillsBoard(c *ui.Context) {
-	s := &a.skills
-	m := L(c)
-	a.band(c, func() {
-		// 分页兼作标题：侧栏里叫「技能」，这里分技能和 MCP
-		segmented(c, &s.page, m.SkillsPageLabel(), a.moduleLabel(c, skillsBoardID, m.SkillsTitle()), a.moduleLabel(c, skillsBoardID, "MCP"))
-		placeholder := m.SkillsSearchSkills()
-		agents := skills.Agents[:]
-		if s.page == 1 {
-			placeholder = m.SkillsSearchMCP()
-			agents = skills.Agents[:skills.ZCode]
-			if s.agent > len(agents) {
-				s.agent = 0
-			}
-		}
-		fieldInputSized(c, &s.query, placeholder, 280, 100).Label(m.SkillsSearchLabel())
-		ui.Spacer(c)
-		segmented(c, &s.agent, m.SkillsAgentFilter(), skillAgentLabels(m, agents)...)
-		if s.page == 1 {
-			a.refreshButton(c)
-			a.closeBoardButton(c)
-			return
-		}
-		if pressable(textButton(c, m.SkillsInstallEllipsis())).Clicked() {
-			a.openSkillInstall(m, a.skillsWorkspace(), true)
-		}
-		check := ui.Box(c).Shrink(0)
-		label := m.SkillsCheckUpdates()
-		if s.checking {
-			label = m.SkillsChecking()
-			check.Disabled(true).Opacity(0.5)
-		}
-		check.Children(func() {
-			if pressable(textButton(c, label)).Clicked() {
-				a.checkSkillUpdates()
-			}
-		})
-		a.refreshButton(c)
-		a.closeBoardButton(c)
-	})
-	if s.page == 1 {
-		a.mcpBody(c)
-		return
-	}
-	list := s.shownSkills()
-	if s.sel == "" || s.sel != skillIssuesKey && !slices.ContainsFunc(list, func(sk skills.Skill) bool { return sk.Dir == s.sel }) {
-		s.sel = ""
-		if len(list) > 0 {
-			s.sel = list[0].Dir
-		}
-	}
-	ui.Row(c).Grow(1).AlignItems(ui.Stretch).Padding(pageGap).Gap(pageGap).Children(func() {
-		// 可以聚焦：点过列表后方向键归它，不被侧栏拿走
-		card(c).Width(380).Shrink(0).Clip().Focusable().FocusRing(false).Label(m.SkillsListLabel()).Children(func() {
-			a.skillTotals(c)
-			ui.Scroll(c).Grow(1).Children(func() {
-				ui.Column(c).Padding(4, 8, 16, 8).Gap(2).Children(func() {
-					if !s.loaded {
-						usageNote(c, m.CommonScanning())
-						return
-					}
-					if len(list) == 0 {
-						usageNote(c, m.SkillsNoMatch())
-					}
-					var group skills.Scope
-					for _, sk := range list {
-						if listScope(sk) != group {
-							group = listScope(sk)
-							n := 0
-							for _, x := range list {
-								if listScope(x) == group {
-									n++
-								}
-							}
-							skillGroupHeader(c, scopeLabel(m, group), n)
-						}
-						row := a.skillRow(c, sk, s.sel == sk.Dir, func() { s.sel = sk.Dir })
-						if s.reveal && s.sel == sk.Dir {
-							row.ScrollIntoView()
-							s.reveal = false
-						}
-					}
-				})
-			})
-		})
-		ui.Column(c).Grow(1).Shrink(1).Gap(pageGap).Children(func() {
-			if s.sel == skillIssuesKey {
-				a.skillIssues(c)
-				return
-			}
-			for _, sk := range list {
-				if sk.Dir == s.sel {
-					a.skillDetail(c, sk)
-				}
-			}
-		})
-	})
-	keys := make([]string, len(list))
-	for i, sk := range list {
-		keys[i] = sk.Dir
-	}
-	a.skillsArrowKeys(c, keys, &s.sel)
-}
-
-// skillsArrowKeys 让上下方向键在列表里换选中（技能和 MCP 共用）；焦点在搜索框里、列表上或哪儿都不在时都管用，
-// 对话框开着时不管。
-func (a *app) skillsArrowKeys(c *ui.Context, keys []string, sel *string) {
-	if a.skillInstall.open || a.skillChange.open || a.skillRun.open || a.skillNew.open || a.confirming {
-		return
-	}
-	switch {
-	case c.Shortcut(0, ui.KeyDown):
-		a.skills.step(keys, sel, 1)
-	case c.Shortcut(0, ui.KeyUp):
-		a.skills.step(keys, sel, -1)
-	}
-}
-
-// step 选中 keys 里的下一个（step 为 1）或上一个；在看体检时下键选第一个、上键不动。到头了不动。
-func (s *skillsView) step(keys []string, sel *string, step int) {
-	cur := slices.Index(keys, *sel)
-	j := cur + step
-	if cur < 0 {
-		j = 0
-		if step < 0 {
-			return
-		}
-	}
-	if j >= 0 && j < len(keys) {
-		*sel, s.reveal = keys[j], true
-	}
 }
 
 // skillUpdatesLine 是检查更新的结果：有新版本时点一下只看它们（再点回到全部），都是最新的写一句，
@@ -478,21 +353,21 @@ func (a *app) skillUpdatesLine(c *ui.Context) {
 		if failed != "" {
 			text = m.SkillsUpToDateWith(failed)
 		}
-		e := ui.Text(c, text).FontSize(fsSmall).TextColor(t.TextMuted).Margin(0, 20, 8, 20)
+		e := ui.Text(c, text).FontSize(fsSmall).TextColor(t.TextMuted).Margin(0, iconBarPad(), 8, trafficLightX)
 		if failed != "" {
 			e.Tooltip(why)
 		}
 		return
 	}
-	row := ui.Row(c.Key("skill-updates")).Margin(0, 8, 4, 8).Padding(8, 12).Gap(8).Radius(rControl).AlignItems(ui.Center).Role(ui.RoleButton).Label(m.SkillsUpdatesLabel())
+	row := ui.Column(c.Key("skill-updates")).Margin(0, navEnd, 4, trafficLightX-navPad).Padding(6, navPad).Gap(2).Radius(rControl).Role(ui.RoleButton).Label(m.SkillsUpdatesLabel())
 	selectedBg(c, row, s.onlyUpdates)
 	row.Children(func() {
-		ui.Icon(c, iconFetch).FontSize(iconSize).TextColor(t.Accent).Shrink(0)
-		// 计数不折行，挤不下时让右边的说明折行
-		ui.Text(c, m.SkillsUpdatesCount(n)).FontSize(fsBody).FontFeatures("tnum").Shrink(0)
-		ui.Spacer(c)
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, iconFetch).FontSize(iconSize).TextColor(t.Accent).Shrink(0)
+			ui.Text(c, m.SkillsUpdatesCount(n)).FontSize(fsBody).FontFeatures("tnum")
+		})
 		if failed != "" {
-			ui.Text(c, failed).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(1).Tooltip(why)
+			ui.Text(c, failed).FontSize(fsSmall).TextColor(t.TextMuted).Tooltip(why)
 		}
 	})
 	if s.onlyUpdates {
@@ -505,7 +380,7 @@ func (a *app) skillUpdatesLine(c *ui.Context) {
 	}
 }
 
-// skillTotals 是列表顶上的总计：技能数、各家用得上的数，和体检发现的问题（点开看）。
+// skillTotals 在目录上方显示总数、排序、更新和体检结果。
 func (a *app) skillTotals(c *ui.Context) {
 	t := c.Theme()
 	m := L(c)
@@ -514,99 +389,47 @@ func (a *app) skillTotals(c *ui.Context) {
 		return
 	}
 	n := 0
-	var byAgent [skills.NumAgents]int
 	for _, sk := range s.cat.Skills {
-		if sk.Scope == skills.ScopeProject {
-			continue
-		}
-		n++
-		for _, ag := range skills.Agents {
-			if st := sk.Agents[ag].State; st == skills.On || st == skills.Manual {
-				byAgent[ag]++
-			}
+		if sk.Scope != skills.ScopeProject {
+			n++
 		}
 	}
-	ui.Column(c).Padding(12, 20, 8, 20).Gap(8).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, m.SkillsCount(n)).FontSize(fsBody).FontWeight(fwMedium).FontFeatures("tnum").Grow(1)
-			if s.statsLoading && s.stats == nil {
-				note := m.SkillsCountingUsage()
-				if s.statsTotal > 0 {
-					note = m.SkillsCountingUsageProgress(s.statsDone, s.statsTotal)
-				}
-				ui.Text(c, note).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted)
-			} else {
-				segmented(c, &s.byUse, m.SkillsSortLabel(), m.SkillsSortName(), m.SkillsSortUsage())
-			}
+	ui.Column(c).Padding(0, iconBarPad(), 8, trafficLightX).Gap(4).Children(func() {
+		ui.Row(c).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, m.SkillsCount(n)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).Grow(1)
+			segmentedTight(c, &s.byUse, m.SkillsSortLabel(), m.SkillsSortName(), m.SkillsSortUsage())
 		})
-		ui.Row(c).Gap(12).Wrap().Children(func() {
-			for _, ag := range skills.Agents {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					agentIcon(c, ag.String(), smallIcon())
-					ui.Text(c, fmt.Sprint(byAgent[ag])).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted)
-				}).Tooltip(m.SkillsAgentCountTip(agentTitle(ag.String())))
+		if s.statsLoading && s.stats == nil {
+			note := m.SkillsCountingUsage()
+			if s.statsTotal > 0 {
+				note = m.SkillsCountingUsageProgress(s.statsDone, s.statsTotal)
 			}
-		})
+			ui.Text(c, note).FontSize(fsSmall).TextColor(t.TextMuted)
+		}
 	})
 	a.skillUpdatesLine(c)
 	a.posseSkillsLine(c)
 	if k := len(s.cat.Issues); k > 0 {
-		row := ui.Row(c.Key("skill-issues")).Margin(0, 8, 4, 8).Padding(8, 12).Gap(8).Radius(rControl).AlignItems(ui.Center).Role(ui.RoleButton).Label(m.SkillsIssuesLabel())
-		selectedBg(c, row, s.sel == skillIssuesKey)
+		row := ui.Row(c.Key("skill-issues")).Margin(0, navEnd, 4, trafficLightX-navPad).Padding(8, navPad).Gap(8).Radius(rControl).AlignItems(ui.Center).Role(ui.RoleButton).Label(m.SkillsIssuesLabel())
+		selectedBg(c, row, s.issues)
 		row.Children(func() {
 			ui.Icon(c, iconInfo).FontSize(iconSize).TextColor(colors(t).honey).Shrink(0)
 			ui.Text(c, m.SkillsIssuesFound(k)).FontSize(fsBody).FontFeatures("tnum").Grow(1)
 			ui.Icon(c, iconForward).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
 		})
 		if row.Clicked() {
-			s.sel = skillIssuesKey
+			s.issues = !s.issues
 		}
 	}
-	hline(c).Margin(0, 20)
+	hline(c).Margin(0, iconBarPad(), 0, trafficLightX)
 }
 
 func skillGroupHeader(c *ui.Context, label string, n int) {
 	t := c.Theme()
-	ui.Row(c).Padding(12, 12, 4, 12).Gap(6).Children(func() {
+	ui.Row(c).Padding(12, navPad, 4, navPad).Gap(6).Children(func() {
 		ui.Text(c, label).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
 		ui.Text(c, fmt.Sprint(n)).FontSize(fsSmall).FontFeatures("tnum").TextColor(colors(t).faint)
 	})
-}
-
-// skillRow 是列表里的一个技能：名字和说明，行尾是四家的状态。
-func (a *app) skillRow(c *ui.Context, sk skills.Skill, selected bool, onClick func()) ui.Element {
-	t := c.Theme()
-	row := ui.Column(c.Key(sk.Dir)).Padding(8, 12).Gap(2).Radius(rControl).Role(ui.RoleButton).Label(sk.Name)
-	selectedBg(c, row, selected)
-	row.Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, sk.Name).FontSize(fsBody).FontWeight(fwMedium).SingleLine().Grow(1).Shrink(1)
-			skillMarks(c, sk, nil)
-		})
-		if sk.Description != "" {
-			ui.Text(c, oneLine(sk.Description)).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(2).LineHeight(1.35)
-		}
-		manual := sk.Meta.ModelOff || sk.Meta.UserHidden
-		update := a.skills.updates.HasUpdate(sk)
-		if a.skills.stats != nil || manual || update {
-			ui.Row(c).Gap(12).Children(func() {
-				if update {
-					ui.Text(c, L(c).SkillsHasUpdate()).FontSize(fsSmall).TextColor(t.Accent)
-				}
-				// 默认是自动触发，列表里只标例外，免得每行都多两个字
-				if manual {
-					skillTrigger(c, sk.Meta)
-				}
-				if a.skills.stats != nil {
-					skillUseLine(c, a.skills.stats[sk.Name])
-				}
-			})
-		}
-	})
-	if row.Clicked() {
-		onClick()
-	}
-	return row
 }
 
 // skillMarks 是一行末尾四家的状态：用得上的是 agent 的色块，只能手动调用的淡一些，关了的更淡，
@@ -691,30 +514,13 @@ func skillStateTip(m locales.Messages, ag skills.Agent, st skills.Status) string
 func (a *app) skillDetail(c *ui.Context, sk skills.Skill) {
 	t := c.Theme()
 	m := L(c)
-	card(c).Padding(cardPad).Gap(12).Shrink(0).Children(func() {
-		ui.Row(c).Gap(12).AlignItems(ui.Start).Children(func() {
-			tile(c, iconSkill, tileLarge(), colors(t).tint, t.Accent)
-			ui.Column(c).Gap(8).Grow(1).Shrink(1).Children(func() {
-				titleText(c, sk.Name, fsPage).LineHeight(1.3).MaxLines(2).Selectable()
-				var source func()
-				if sk.Source != "" {
-					source = metaMono(c, nil, sk.Source, m.SkillsSourceTip())
-				}
-				metaRow(c, meta(c, scopeLabel(m, listScope(sk))), source, metaMono(c, iconFolder, shortPath(sk.Dir), sk.Dir))
-			})
-			ui.Row(c).Gap(4).Shrink(0).Children(func() {
-				if pressable(textButton(c, m.SkillsOpenFile())).Clicked() {
-					a.openSkillFile(sk.File)
-				}
-				a.skillActions(c, sk, a.skillsWorkspace(), true)
-				if sk.SourceURL != "" && pressable(iconButton(c.Key("skill-source"), iconOpen, m.SkillsOpenSourcePage())).Clicked() {
-					c.OpenURL(sk.SourceURL)
-				}
-				if pressable(iconButton(c.Key("skill-reveal"), iconFolder, m.CommonRevealInFinder())).Clicked() {
-					mygo.Shell.ShowItemInFolder(sk.File)
-				}
-			})
-		})
+	ui.Column(c).Padding(cardPad).Gap(8).Shrink(0).Children(func() {
+		titleText(c, sk.Name, fsTitle).SingleLine().Selectable().Tooltip(sk.Name)
+		var source func()
+		if sk.Source != "" {
+			source = metaMono(c, nil, sk.Source, m.SkillsSourceTip())
+		}
+		metaRow(c, meta(c, scopeLabel(m, listScope(sk))), source, metaMono(c, iconFolder, shortPath(sk.Dir), sk.Dir))
 		if a.skills.updates.IsGone(sk) {
 			ui.Text(c, m.SkillsGoneNote()).
 				FontSize(fsSmall).TextColor(colors(t).honey).LineHeight(1.45)
@@ -722,11 +528,14 @@ func (a *app) skillDetail(c *ui.Context, sk skills.Skill) {
 		if sk.Description != "" {
 			ui.Text(c, sk.Description).FontSize(fsBody).LineHeight(1.55).Selectable()
 		}
+		a.skillDetailActions(c, sk)
 	})
 	if a.skills.stats != nil {
+		hline(c)
 		skillUseCard(c, a.skills.stats[sk.Name])
 	}
-	card(c).Padding(cardPad).Gap(4).Shrink(0).Children(func() {
+	hline(c)
+	ui.Column(c).Padding(cardPad).Gap(4).Shrink(0).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Margin(0, 0, 4, 0).Children(func() {
 			cardTitle(c, m.SkillsAgentStatus())
 			skillTrigger(c, sk.Meta)
@@ -738,6 +547,58 @@ func (a *app) skillDetail(c *ui.Context, sk skills.Skill) {
 			a.skillAgentRow(c, sk, ag, skills.Options{Home: homeDir})
 		}
 	})
+}
+
+func (a *app) skillDetailActions(c *ui.Context, sk skills.Skill) {
+	t, m := c.Theme(), L(c)
+	ui.Row(c.Key("skill-actions")).Wrap().Gap(8).AlignItems(ui.Center).Role(ui.RoleGroup).Label(m.SkillsFileActions()).Children(func() {
+		if skillDetailButton(c.Key("reveal"), iconFolder, m.CommonRevealInFinder(), t.Text) {
+			mygo.Shell.ShowItemInFolder(sk.Dir)
+		}
+		if sk.SourceURL != "" && skillDetailButton(c.Key("source"), iconOpen, m.SkillsOpenSourcePage(), t.Text) {
+			c.OpenURL(sk.SourceURL)
+		}
+		bundled := listScope(sk) == scopePosse
+		if bundled {
+			if slices.Contains(a.posseSkills.st.Outdated, sk.Name) && skillDetailButton(c.Key("update"), iconFetch, m.SkillsUpdate(), t.Accent) {
+				a.installPosseSkills(m)
+			}
+		} else if sk.Source != "" {
+			color := t.Text
+			if a.skills.updates.HasUpdate(sk) {
+				color = t.Accent
+			}
+			if skillDetailButton(c.Key("update"), iconFetch, m.SkillsUpdate(), color) {
+				args, err := skills.UpdateArgs([]string{sk.Name}, true)
+				if err != nil {
+					a.err = errtext.Text(err)
+				} else {
+					a.askSkillCommand(m, m.SkillsUpdateConfirm(sk.Name), m.SkillsUpdateBody(sk.Source), skills.ShellLine(args), a.skillsWorkspace(), false)
+				}
+			}
+		}
+		if sk.Source != "" {
+			if skillDetailButton(c.Key("remove"), iconTrash, m.CommonDelete(), t.Danger) {
+				a.askSkillRemove(m, sk, a.skillsWorkspace(), true)
+			}
+		} else if sk.Scope == skills.ScopeUser && skillDetailButton(c.Key("trash"), iconTrash, m.CommonMoveToTrash(), t.Danger) {
+			a.askTrashSkill(m, sk)
+		}
+	})
+}
+
+func skillDetailButton(c *ui.Context, icon *ui.SVG, label string, fg ui.Color) bool {
+	p := colors(c.Theme())
+	b := ui.ButtonBase(c).Height(buttonBox()).Padding(0, 8).Gap(4).Radius(rControl).Role(ui.RoleButton).Label(label)
+	bg := p.fill
+	if b.Hovered() {
+		bg = p.fillHi
+	}
+	b.Background(b.AnimateColor("bg", bg, hover)).Children(func() {
+		ui.Icon(c, icon).FontSize(smallIcon()).TextColor(fg)
+		ui.Text(c, label).FontSize(fsBody).TextColor(fg).SingleLine()
+	})
+	return pressable(b).Clicked()
 }
 
 // skillAgentRow 是详情里一家的状态：色块、名字、状态，下面一行是原因和读到它的路径；能开关的行尾有开关。
@@ -813,7 +674,7 @@ func (a *app) skillIssues(c *ui.Context) {
 	t := c.Theme()
 	m := L(c)
 	ui.Scroll(c).Grow(1).Children(func() {
-		ui.Column(c).Gap(pageGap).Children(func() {
+		ui.Column(c).Children(func() {
 			for _, k := range issueKinds {
 				var items []skills.Issue
 				for _, is := range a.skills.cat.Issues {
@@ -824,7 +685,7 @@ func (a *app) skillIssues(c *ui.Context) {
 				if len(items) == 0 {
 					continue
 				}
-				card(c).Padding(cardPad).Gap(8).Shrink(0).Children(func() {
+				ui.Column(c).Padding(cardPad).Gap(8).Shrink(0).Children(func() {
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 						cardTitle(c, k.title(m))
 						ui.Text(c, fmt.Sprint(len(items))).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted)
@@ -894,19 +755,6 @@ func (a *app) issueRow(c *ui.Context, is skills.Issue) {
 		}
 		ui.Text(c, line).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).MaxLines(3)
 	})
-}
-
-// openSkillFile 在上次看的工作区的文件标签里打开 SKILL.md（Markdown 预览会把头部画成属性列表）。
-func (a *app) openSkillFile(path string) {
-	w := a.workspace(a.lastWS)
-	if w == nil && len(a.workspaces) > 0 {
-		w = &a.workspaces[0]
-	}
-	if w == nil {
-		return
-	}
-	a.selected, a.revealSel = w.ID, true
-	a.openFile(w, path, 0, [2]int{})
 }
 
 // --- 文件栏的「技能」页签
@@ -1184,48 +1032,6 @@ func (a *app) skillsWorkspace() *workspace {
 		return &a.workspaces[0]
 	}
 	return nil
-}
-
-// skillActions 是详情顶上的更新、删除：npx skills 装的交给它（删除不进废纸篓，连同各家的链接）；
-// 自己放的用户级技能移到废纸篓，连同指向它的链接。插件、系统自带和账号同步的归各家自己管。
-func (a *app) skillActions(c *ui.Context, sk skills.Skill, w *workspace, global bool) {
-	m := L(c)
-	switch {
-	case listScope(sk) == scopePosse:
-		// npx 不查本地来源的更新：和这一版不同时给显眼的更新，按 Posse 的办法再装一次
-		if global && slices.Contains(a.posseSkills.st.Outdated, sk.Name) && pressable(accentButton(c.Key("skill-update"), m.SkillsUpdate())).Clicked() {
-			a.installPosseSkills(m)
-		}
-		if sk.Source != "" {
-			if pressable(iconButton(c.Key("skill-remove"), iconTrash, m.CommonDelete())).Clicked() {
-				a.askSkillRemove(m, sk, w, global)
-			}
-		} else if pressable(iconButton(c.Key("skill-trash"), iconTrash, m.CommonMoveToTrash())).Clicked() {
-			a.askTrashSkill(m, sk)
-		}
-	case sk.Source != "":
-		// 查到有新版本时换成显眼的按钮
-		var update ui.Element
-		if a.skills.updates.HasUpdate(sk) {
-			update = accentButton(c.Key("skill-update"), m.SkillsUpdate())
-		} else {
-			update = iconButton(c.Key("skill-update"), iconFetch, m.SkillsUpdate())
-		}
-		if pressable(update).Clicked() {
-			if args, err := skills.UpdateArgs([]string{sk.Name}, global); err != nil {
-				a.err = errtext.Text(err)
-			} else {
-				a.askSkillCommand(m, m.SkillsUpdateConfirm(sk.Name), m.SkillsUpdateBody(sk.Source), skills.ShellLine(args), w, false)
-			}
-		}
-		if pressable(iconButton(c.Key("skill-remove"), iconTrash, m.CommonDelete())).Clicked() {
-			a.askSkillRemove(m, sk, w, global)
-		}
-	case sk.Scope == skills.ScopeUser || sk.Scope == skills.ScopeProject:
-		if pressable(iconButton(c.Key("skill-trash"), iconTrash, m.CommonMoveToTrash())).Clicked() {
-			a.askTrashSkill(m, sk)
-		}
-	}
 }
 
 // askSkillRemove 确认后用 npx skills 删掉它装的技能，连同各家的链接。
@@ -1696,18 +1502,6 @@ func (a *app) skillNewDialog(c *ui.Context) {
 
 // --- 跨会话的用量
 
-// skillUseLine 是列表行最下面的用量：用过几次、最后一次多久以前；没用过的写出来，好清理。
-func skillUseLine(c *ui.Context, st *history.SkillStat) {
-	t := c.Theme()
-	m := L(c)
-	if st == nil || st.Count == 0 {
-		ui.Text(c, m.SkillsNeverUsed()).FontSize(fsSmall).TextColor(colors(t).faint)
-		return
-	}
-	ui.Text(c, m.SkillsUsedTimes(st.Count)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted)
-	ui.Text(c, ago(m, st.Last)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).Tooltip(m.SkillsLastUsed(m.AppDateTime(st.Last.Local())))
-}
-
 // skillTriggerText 是技能怎么被调起来：SKILL.md 头部的 disable-model-invocation、user-invocable。
 func skillTriggerText(l locales.Messages, m skills.Meta) (text, tip string) {
 	switch {
@@ -1734,7 +1528,7 @@ func skillTrigger(c *ui.Context, m skills.Meta) {
 func skillUseCard(c *ui.Context, st *history.SkillStat) {
 	t := c.Theme()
 	m := L(c)
-	card(c).Padding(cardPad).Gap(8).Shrink(0).Children(func() {
+	ui.Column(c).Padding(cardPad).Gap(8).Shrink(0).Children(func() {
 		cardTitle(c, m.SkillsUsageTitle())
 		if st == nil || st.Count == 0 {
 			ui.Text(c, m.SkillsNeverUsedNote()).FontSize(fsBody).TextColor(t.TextMuted)

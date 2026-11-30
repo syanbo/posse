@@ -751,7 +751,12 @@ func (r mdView) image(c *ui.Context, im *mdImg, link string, alone bool) {
 		}
 		el = img
 	}
-	if webURL(link) {
+	if open := r.localLink(link); open != nil {
+		el.Cursor(ui.CursorPointer)
+		if el.Clicked() {
+			open()
+		}
+	} else if webURL(link) {
 		el.Cursor(ui.CursorPointer)
 		if el.Clicked() {
 			c.OpenURL(link)

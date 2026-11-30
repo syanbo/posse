@@ -69,15 +69,14 @@ func (a *app) mcpProbeButton(c *ui.Context, sv skills.MCPServer) {
 	})
 }
 
-// 技能页的 MCP 分页：四家用户级的 MCP 服务按名字合在一起，每行挂四家的状态，详情写各家从哪读到、
-// 每份配置怎么启动。只看不改：环境变量和请求头只列名字，值里常有密钥。扫描见 skills.ScanMCP。
+// MCP 配置的环境变量和请求头只展示名字，值里常有密钥。扫描见 skills.ScanMCP。
 
 // shownMCP 是按搜索和 agent 筛过、排好序的服务。
 func (s *skillsView) shownMCP() []skills.MCPServer {
-	q := strings.ToLower(strings.TrimSpace(s.query))
+	q := strings.ToLower(strings.TrimSpace(s.mcpQuery))
 	var out []skills.MCPServer
 	for _, sv := range s.mcp.Servers {
-		if s.agent > 0 && sv.Agents[skills.Agents[s.agent-1]].State == skills.Unseen {
+		if s.mcpAgent > 0 && sv.Agents[skills.Agents[s.mcpAgent-1]].State == skills.Unseen {
 			continue
 		}
 		if q != "" && !strings.Contains(strings.ToLower(sv.Name), q) && !slices.ContainsFunc(sv.Defs, func(d skills.MCPDef) bool {
@@ -129,60 +128,103 @@ func mcpTransportLabel(m locales.Messages, t string) string {
 	return m.McpTransportStdio()
 }
 
-func (a *app) mcpBody(c *ui.Context) {
+type mcpBrowseView struct {
+	issues                   bool
+	listScroll, detailScroll ui.ScrollState
+	scrollName               string
+}
+
+func (s *skillsView) selectMCP(name string) {
+	s.mcpSel, s.mcpBrowse.issues = name, false
+}
+
+func (s *skillsView) currentMCPIndex(list []skills.MCPServer) int {
+	if len(s.mcp.Issues) == 0 {
+		s.mcpBrowse.issues = false
+	}
+	if s.mcpBrowse.issues {
+		return -1
+	}
+	if i := slices.IndexFunc(list, func(sv skills.MCPServer) bool { return sv.Name == s.mcpSel }); i >= 0 {
+		return i
+	}
+	if len(list) == 0 {
+		s.mcpSel = ""
+		return -1
+	}
+	s.mcpSel = list[0].Name
+	return 0
+}
+
+func (s *skillsView) mcpHeading(m locales.Messages) string {
+	s.currentMCPIndex(s.shownMCP())
+	if s.mcpBrowse.issues {
+		return m.McpIssuesLabel()
+	}
+	return s.mcpSel
+}
+
+func (a *app) mcpSidebarList(c *ui.Context) {
 	s := &a.skills
 	m := L(c)
+	a.mcpTotals(c)
 	list := s.shownMCP()
-	issues := s.mcpSel == skillIssuesKey && len(s.mcp.Issues) > 0
-	if !issues && !slices.ContainsFunc(list, func(sv skills.MCPServer) bool { return sv.Name == s.mcpSel }) {
-		s.mcpSel = ""
-		if len(list) > 0 {
-			s.mcpSel = list[0].Name
+	cur := s.currentMCPIndex(list)
+	nav := ui.Scroll(c.Key("mcp-services")).Grow(1).MinHeight(0).TrackScroll(&s.mcpBrowse.listScroll).
+		Focusable().FocusRing(false).Label(m.McpListLabel())
+	nav.Children(func() {
+		if len(list) == 0 {
+			note := m.McpNoMatch()
+			if !s.loaded {
+				note = m.CommonScanning()
+			}
+			ui.Column(c).Padding(4, iconBarPad(), cardPad, trafficLightX).Children(func() { usageNote(c, note) })
+			return
 		}
-	}
-	ui.Row(c).Grow(1).AlignItems(ui.Stretch).Padding(pageGap).Gap(pageGap).Children(func() {
-		// 可以聚焦：点过列表后方向键归它，不被侧栏拿走
-		card(c).Width(380).Shrink(0).Clip().Focusable().FocusRing(false).Label(m.McpListLabel()).Children(func() {
-			a.mcpTotals(c)
-			ui.Scroll(c).Grow(1).Children(func() {
-				ui.Column(c).Padding(4, 8, 16, 8).Gap(2).Children(func() {
-					if !s.loaded {
-						usageNote(c, m.CommonScanning())
-						return
-					}
-					if len(list) == 0 {
-						usageNote(c, m.McpNoMatch())
-					}
-					for _, sv := range list {
-						row := a.mcpRow(c, sv, s.mcpSel == sv.Name)
-						if s.reveal && s.mcpSel == sv.Name {
-							row.ScrollIntoView()
-							s.reveal = false
-						}
-					}
-				})
-			})
-		})
-		// 配置多的服务详情很长，单独滚动
-		ui.Scroll(c.Key("mcp-detail")).Grow(1).Shrink(1).Children(func() {
-			ui.Column(c).Gap(pageGap).Children(func() {
-				if s.mcpSel == skillIssuesKey {
-					a.mcpIssues(c)
-					return
+		ui.Column(c).Padding(4, navEnd, cardPad, trafficLightX-navPad).Gap(2).Children(func() {
+			for i, sv := range list {
+				row := a.mcpRow(c, sv, cur == i)
+				if s.reveal && cur == i {
+					row.ScrollIntoView()
+					s.reveal = false
 				}
-				for _, sv := range list {
-					if sv.Name == s.mcpSel {
-						a.mcpDetail(c, sv)
-					}
-				}
-			})
+			}
 		})
 	})
-	keys := make([]string, len(list))
-	for i, sv := range list {
-		keys[i] = sv.Name
+	switch {
+	case nav.Shortcut(0, ui.KeyDown) && cur+1 < len(list):
+		cur++
+	case nav.Shortcut(0, ui.KeyUp) && cur > 0:
+		cur--
+	default:
+		return
 	}
-	a.skillsArrowKeys(c, keys, &s.mcpSel)
+	s.selectMCP(list[cur].Name)
+	s.reveal = true
+}
+
+func (a *app) mcpBody(c *ui.Context) {
+	s := &a.skills
+	b := &s.mcpBrowse
+	if b.issues {
+		ui.Scroll(c.Key("mcp-health")).Grow(1).MinHeight(0).Background(colors(c.Theme()).card).Children(func() {
+			a.mcpIssues(c)
+		})
+		return
+	}
+	if b.scrollName != s.mcpSel {
+		b.scrollName, b.detailScroll = s.mcpSel, ui.ScrollState{}
+	}
+	ui.Scroll(c.Key("mcp-detail:" + s.mcpSel)).Grow(1).MinHeight(0).TrackScroll(&b.detailScroll).
+		Background(colors(c.Theme()).card).Children(func() {
+		if i := slices.IndexFunc(s.mcp.Servers, func(sv skills.MCPServer) bool { return sv.Name == s.mcpSel }); i >= 0 {
+			a.mcpDetail(c, s.mcp.Servers[i])
+		} else if !s.loaded {
+			usageNote(c, L(c).CommonScanning())
+		} else {
+			usageNote(c, L(c).McpNoMatch())
+		}
+	})
 }
 
 // mcpTotals 是列表顶上的总计：服务数、各家用得上的数，和体检发现的问题（点开看）。
@@ -201,11 +243,11 @@ func (a *app) mcpTotals(c *ui.Context) {
 			}
 		}
 	}
-	ui.Column(c).Padding(12, 20, 8, 20).Gap(8).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, m.McpCount(len(s.mcp.Servers))).FontSize(fsBody).FontWeight(fwMedium).FontFeatures("tnum").Grow(1)
+	ui.Column(c).Padding(0, iconBarPad(), 8, trafficLightX).Gap(4).Children(func() {
+		ui.Row(c).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, m.McpCount(len(s.mcp.Servers))).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).Grow(1)
 			if s.mcpStats != nil {
-				segmented(c, &s.byUse, m.SkillsSortLabel(), m.SkillsSortName(), m.SkillsSortUsage())
+				segmentedTight(c, &s.byUse, m.SkillsSortLabel(), m.SkillsSortName(), m.SkillsSortUsage())
 			}
 		})
 		ui.Row(c).Gap(12).Wrap().Children(func() {
@@ -218,86 +260,75 @@ func (a *app) mcpTotals(c *ui.Context) {
 		})
 	})
 	if k := len(s.mcp.Issues); k > 0 {
-		row := ui.Row(c.Key("mcp-issues")).Margin(0, 8, 4, 8).Padding(8, 12).Gap(8).Radius(rControl).AlignItems(ui.Center).Role(ui.RoleButton).Label(m.McpIssuesLabel())
-		selectedBg(c, row, s.mcpSel == skillIssuesKey)
+		row := ui.Row(c.Key("mcp-issues")).Margin(0, navEnd, 4, trafficLightX-navPad).Padding(8, navPad).Gap(8).Radius(rControl).AlignItems(ui.Center).Role(ui.RoleButton).Label(m.McpIssuesLabel())
+		selectedBg(c, row, s.mcpBrowse.issues)
 		row.Children(func() {
 			ui.Icon(c, iconInfo).FontSize(iconSize).TextColor(colors(t).honey).Shrink(0)
 			ui.Text(c, m.SkillsIssuesFound(k)).FontSize(fsBody).FontFeatures("tnum").Grow(1)
 			ui.Icon(c, iconForward).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
 		})
 		if row.Clicked() {
-			s.mcpSel = skillIssuesKey
+			s.mcpBrowse.issues = !s.mcpBrowse.issues
 		}
 	}
-	hline(c).Margin(0, 20)
+	hline(c).Margin(0, iconBarPad(), 0, trafficLightX)
 }
 
-// mcpRow 是列表的一行：名字和四家的状态，下面是怎么启动（几份配置不同时取第一份），再下面是用量。
+// 服务行只放名称和连接信息，各家的详细状态在主区列出。
 func (a *app) mcpRow(c *ui.Context, sv skills.MCPServer, selected bool) ui.Element {
 	t := c.Theme()
-	s := &a.skills
-	row := ui.Column(c.Key("mcp:"+sv.Name)).Padding(12, 12).Gap(4).Radius(rControl).Role(ui.RoleButton).Label(sv.Name)
+	row := ui.Column(c.Key("mcp:"+sv.Name)).Padding(8, navPad).Gap(2).Radius(rControl).Role(ui.RoleButton).Label(sv.Name)
 	selectedBg(c, row, selected)
 	row.Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, sv.Name).FontSize(fsBody).FontWeight(fwMedium).SingleLine().Grow(1).Shrink(1)
-			agentMarks(c, skills.Agents[:skills.ZCode], sv.Agents, nil, nil)
-		})
+		ui.Text(c, sv.Name).FontSize(fsBody).FontWeight(fwMedium).SingleLine()
 		if len(sv.Defs) > 0 {
-			ui.Text(c, mcpLaunch(sv.Defs[0])).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).SingleLine()
-		}
-		if s.mcpStats != nil {
-			ui.Row(c).Gap(12).Children(func() { skillUseLine(c, s.mcpStats[sv.Name]) })
+			launch := mcpLaunch(sv.Defs[0])
+			ui.Text(c, launch).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).SingleLine().Tooltip(launch)
 		}
 	})
 	if row.Clicked() {
-		s.mcpSel = sv.Name
+		a.skills.selectMCP(sv.Name)
 	}
 	return row
 }
 
-// mcpDetail 是右边的详情：名字、连接方式，用量，各家状态（从哪个文件读到），各份配置。
 func (a *app) mcpDetail(c *ui.Context, sv skills.MCPServer) {
 	t := c.Theme()
 	m := L(c)
 	s := &a.skills
-	card(c).Padding(cardPad).Gap(12).Shrink(0).Children(func() {
-		ui.Row(c).Gap(12).AlignItems(ui.Start).Children(func() {
-			tile(c, iconExtensions, tileLarge(), colors(t).tint, t.Accent)
-			ui.Column(c).Gap(8).Grow(1).Shrink(1).Children(func() {
-				titleText(c, sv.Name, fsPage).LineHeight(1.3).MaxLines(2).Selectable()
-				transport := m.McpTransportStdio()
-				if len(sv.Defs) > 0 {
-					transport = mcpTransportLabel(m, sv.Defs[0].Transport)
-				}
-				var issues func()
-				if n := len(mcpIssuesOf(s.mcp.Issues, sv.Name)); n > 0 {
-					issues = func() {
-						ui.Text(c, m.McpIssueCount(n)).FontSize(fsSmall).TextColor(colors(t).honey)
-					}
-				}
-				metaRow(c, meta(c, transport), meta(c, m.McpConfigCount(len(sv.Defs))), issues)
-			})
-		})
+	issues := mcpIssuesOf(s.mcp.Issues, sv.Name)
+	ui.Column(c).Padding(cardPad).Gap(4).Shrink(0).Children(func() {
+		transport := m.McpTransportStdio()
+		if len(sv.Defs) > 0 {
+			transport = mcpTransportLabel(m, sv.Defs[0].Transport)
+		}
+		var count func()
+		if len(issues) > 0 {
+			count = func() {
+				ui.Text(c, m.McpIssueCount(len(issues))).FontSize(fsSmall).TextColor(colors(t).honey)
+			}
+		}
+		metaRow(c, meta(c, transport), meta(c, m.McpConfigCount(len(sv.Defs))), count)
+		for _, issue := range issues {
+			ui.Text(c, mcpIssueText(m, issue)).FontSize(fsSmall).TextColor(colors(t).honey).LineHeight(1.45)
+		}
 	})
 	if s.mcpStats != nil {
+		hline(c)
 		skillUseCard(c, s.mcpStats[sv.Name])
 	}
-	card(c).Padding(cardPad).Gap(4).Shrink(0).Children(func() {
-		cardTitle(c, m.SkillsAgentStatus()).Margin(0, 0, 4, 0)
-		for i, ag := range skills.Agents[:skills.ZCode] {
-			if i > 0 {
-				hline(c)
-			}
+	hline(c)
+	ui.Column(c).Padding(cardPad).Gap(4).Shrink(0).Children(func() {
+		cardTitle(c, m.SkillsAgentStatus())
+		for _, ag := range skills.Agents[:skills.ZCode] {
 			mcpAgentRow(c, sv, ag)
 		}
 		a.mcpProbeButton(c, sv)
 	})
-	card(c).Padding(cardPad).Gap(4).Shrink(0).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Margin(0, 0, 8, 0).Children(func() {
-			cardTitle(c, m.McpConfigTitle())
-			ui.Text(c, m.McpConfigNote()).FontSize(fsSmall).TextColor(colors(t).faint)
-		})
+	hline(c)
+	ui.Column(c).Padding(cardPad).Gap(4).Shrink(0).Children(func() {
+		cardTitle(c, m.McpConfigTitle())
+		ui.Text(c, m.McpConfigNote()).FontSize(fsSmall).TextColor(colors(t).faint)
 		for i, d := range sv.Defs {
 			if i > 0 {
 				hline(c)
@@ -305,9 +336,6 @@ func (a *app) mcpDetail(c *ui.Context, sv skills.MCPServer) {
 			mcpDefRow(c, d)
 		}
 	})
-	for _, is := range mcpIssuesOf(s.mcp.Issues, sv.Name) {
-		ui.Text(c, mcpIssueText(m, is)).FontSize(fsSmall).TextColor(colors(t).honey).LineHeight(1.45).Padding(0, 4)
-	}
 }
 
 // mcpAgentRow 是一家的状态：用不用，从哪个文件读到它。
@@ -402,8 +430,7 @@ func (a *app) mcpIssues(c *ui.Context) {
 	t := c.Theme()
 	m := L(c)
 	s := &a.skills
-	card(c).Padding(cardPad).Gap(8).Shrink(0).Children(func() {
-		cardTitle(c, m.McpIssuesLabel())
+	ui.Column(c).Padding(cardPad).Gap(8).Shrink(0).Children(func() {
 		ui.Text(c, m.McpIssuesNote()).FontSize(fsSmall).TextColor(t.TextMuted)
 		ui.Column(c).Gap(2).Children(func() {
 			for i, is := range s.mcp.Issues {
@@ -414,7 +441,11 @@ func (a *app) mcpIssues(c *ui.Context) {
 					ui.Text(c, mcpIssueText(m, is)).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.45)
 				})
 				if row.Clicked() {
-					s.mcpSel = is.Name
+					if !slices.ContainsFunc(s.shownMCP(), func(sv skills.MCPServer) bool { return sv.Name == is.Name }) {
+						s.mcpQuery, s.mcpAgent = "", 0
+					}
+					s.selectMCP(is.Name)
+					s.reveal = true
 				}
 			}
 		})

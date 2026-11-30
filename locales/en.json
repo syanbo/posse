@@ -7357,7 +7357,7 @@
   },
   "skillsNeverUsed": "No usage recorded",
   "@skillsNeverUsed": {
-    "description": "Skills and MCP lists: usage line when the indexed sessions contain no usage records."
+    "description": "Usage line in a skill list row when the indexed sessions contain no usage records."
   },
   "skillsNeverUsedNote": "The indexed sessions contain no usage records.",
   "@skillsNeverUsedNote": {
@@ -7447,9 +7447,25 @@
       }
     }
   },
-  "skillsOpenFile": "Open SKILL.md",
-  "@skillsOpenFile": {
-    "description": "Skill details: button that opens SKILL.md in a File Tab."
+  "skillsFileActions": "Skill Actions",
+  "@skillsFileActions": {
+    "description": "Accessible group label for the actions in the selected skill’s details."
+  },
+  "skillsListActions": "Skill Directory Actions",
+  "@skillsListActions": {
+    "description": "Menu to rescan skills and check for updates."
+  },
+  "skillsInfo": "Skill Info",
+  "@skillsInfo": {
+    "description": "Shows usage, origin and agent status for the current skill."
+  },
+  "skillsClosePage": "Close Skills Page",
+  "@skillsClosePage": {
+    "description": "Closes the entire skills page while a file tab is open."
+  },
+  "skillsDetailTab": "Details",
+  "@skillsDetailTab": {
+    "description": "Permanent tab showing the selected skill's description, usage and agent status."
   },
   "skillsOpenNodejs": "Open nodejs.org",
   "@skillsOpenNodejs": {
@@ -7457,11 +7473,11 @@
   },
   "skillsOpenSourcePage": "Open Source Page",
   "@skillsOpenSourcePage": {
-    "description": "Skill details: icon button tooltip that opens the source web page."
+    "description": "Skill detail button that opens the source web page."
   },
   "skillsPageLabel": "Skills or MCP",
   "@skillsPageLabel": {
-    "description": "Skills page toolbar: accessibility label of the Skills / MCP segmented control."
+    "description": "Module sidebar: accessibility label of the Skills / MCP segmented control."
   },
   "skillsPanelEmpty": "This workspace has no project skills. Skills in .claude/skills, .agents/skills, .grok/skills or .cursor/skills are listed here.",
   "@skillsPanelEmpty": {

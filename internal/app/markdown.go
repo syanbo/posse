@@ -362,13 +362,14 @@ func wikiLinks(ins []mdInline) []mdInline {
 
 // mdView 把解析好的 Markdown 搭成界面，words 是要标出来的搜索词。
 type mdView struct {
-	words []string
-	depth int                 // 列表嵌套层数
-	find  *docFind            // 文件预览的查找栏：命中按搭界面的顺序编号，当前那个换深底色、滚进视野
-	size  float32             // 正文字号（编辑器字号），0 跟界面字号；标题、代码按它的倍数
-	text  float32             // 当前这段文字的字号（标题里是标题字号），行内代码这类按它的倍数；0 是正文
-	wiki  func(target string) // 点 [[名字]] 时打开它；为空时只上色、点不了
-	imgs  *mdImages           // 文件预览载入图片；为空时图片只显示说明文字
+	words    []string
+	depth    int                 // 列表嵌套层数
+	find     *docFind            // 文件预览的查找栏：命中按搭界面的顺序编号，当前那个换深底色、滚进视野
+	size     float32             // 正文字号（编辑器字号），0 跟界面字号；标题、代码按它的倍数
+	text     float32             // 当前这段文字的字号（标题里是标题字号），行内代码这类按它的倍数；0 是正文
+	wiki     func(target string) // 点 [[名字]] 时打开它；为空时只上色、点不了
+	fileLink func(string) func() // 文件阅读区可接管文档里的相对路径。
+	imgs     *mdImages           // 文件预览载入图片；为空时图片只显示说明文字
 }
 
 // 排版照 GitHub 的 Markdown 样式（github-markdown-css）：那里正文 16px，其余字号、间距多写成正文的倍数，
@@ -810,7 +811,7 @@ func (r mdView) item(c *ui.Context, bs []mdBlock) {
 	})
 }
 
-// inline 把一段行内内容搭成一个段落；只有 http 链接能点，相对路径之类的只上色。
+// inline 把一段行内内容搭成一个段落。
 func (r mdView) inline(c *ui.Context, ins []mdInline) ui.Element {
 	if r.find != nil {
 		from := r.find.total
@@ -819,20 +820,35 @@ func (r mdView) inline(c *ui.Context, ins []mdInline) ui.Element {
 	return r.inlineEl(c, ins)
 }
 
+func (r mdView) localLink(url string) func() {
+	if target, ok := strings.CutPrefix(url, "wiki:"); ok && r.wiki != nil {
+		return func() { r.wiki(target) }
+	}
+	if url != "" && r.fileLink != nil && !webURL(url) {
+		return r.fileLink(url)
+	}
+	return nil
+}
+
 func (r mdView) inlineEl(c *ui.Context, ins []mdInline) ui.Element {
 	for _, in := range ins {
-		if webURL(in.url) || r.wiki != nil && strings.HasPrefix(in.url, "wiki:") {
+		if webURL(in.url) || r.localLink(in.url) != nil {
 			return ui.RichText(c).Children(func() {
 				for _, in := range ins {
-					if target, ok := strings.CutPrefix(in.url, "wiki:"); ok && r.wiki != nil {
-						// 链接照 GitHub 一直带下划线
-						if ui.Text(c, in.text).TextColor(c.Theme().Accent).Underline().Clicked() {
-							r.wiki(target)
-						}
-					} else if webURL(in.url) {
-						ui.Link(c, in.text, in.url).Underline()
-					} else {
-						ui.RichText(c, r.spans(c, in)...)
+					spans := r.spans(c, in)
+					open := r.localLink(in.url)
+					if open == nil && !webURL(in.url) {
+						ui.RichText(c, spans...)
+						continue
+					}
+					url := in.url
+					if open != nil {
+						url = "" // 本地链接交给当前阅读器处理。
+					}
+					link := ui.Link(c, "", url).Label(in.text).Underline()
+					link.Children(func() { ui.RichText(c, spans...) })
+					if open != nil && link.Clicked() {
+						open()
 					}
 				}
 			})
@@ -867,7 +883,7 @@ func (r mdView) spans(c *ui.Context, in mdInline) []ui.Span {
 	case in.style&mdSmall != 0:
 		base.Size = r.textSize() * 0.9
 	}
-	// 走到这里的链接点不了（能点的由 inlineEl 交给 ui.Link），只上色不加下划线，免得看着像能点
+	// 下划线由可点击的 Link 绘制。
 	if in.url != "" {
 		base.Color = t.Accent
 	}

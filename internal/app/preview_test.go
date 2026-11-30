@@ -894,7 +894,7 @@ func TestPreview(t *testing.T) {
 		}
 		savePNG(t, newPreviewTester(a, dark), "recent-"+suffix+".png")
 
-		// 技能页：全局技能按来源分组，行尾四家的状态；右边是选中技能的详情。体检结果另一张
+		// 技能页的正文阅读、各家状态和体检结果分别取图。
 		a = previewApp(t)
 		previewSkillsBoard(a, "")
 		savePNG(t, newPreviewTester(a, dark), "skills-"+suffix+".png")
@@ -910,7 +910,7 @@ func TestPreview(t *testing.T) {
 		previewSkillsBoard(a, homeDir+"/.agents/skills/hypit")
 		savePNG(t, newPreviewTester(a, dark), "skills-unseen-"+suffix+".png")
 		a = previewApp(t)
-		previewSkillsBoard(a, skillIssuesKey)
+		previewSkillIssues(a)
 		savePNG(t, newPreviewTester(a, dark), "skills-issues-"+suffix+".png")
 		// 开关技能的确认框：改哪个文件、diff
 		a = previewApp(t)

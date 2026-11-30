@@ -1285,6 +1285,10 @@ func (a *app) accel(id string) string {
 
 // closeTab 是 ⌘W：预览休眠项时先退出预览；文件标签里关当前文件（没有文件时回到终端），否则关当前终端（先问）。
 func (a *app) closeTab(m locales.Messages) {
+	if a.skillFileActive() {
+		a.closeSkillDocument(a.skills.reader.path)
+		return
+	}
 	if isBoard(a.selected) {
 		a.closeBoard()
 		return

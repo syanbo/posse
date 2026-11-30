@@ -229,28 +229,6 @@ func TestSkillStatsOneRunAcrossReopen(t *testing.T) {
 	}
 }
 
-func TestSkillStep(t *testing.T) {
-	keys := []string{"a", "b", "c"}
-	s := &skillsView{sel: "b"}
-	s.step(keys, &s.sel, 1)
-	if s.sel != "c" || !s.reveal {
-		t.Fatalf("下键：%q %v", s.sel, s.reveal)
-	}
-	s.step(keys, &s.sel, 1)
-	if s.sel != "c" {
-		t.Errorf("到底了不动：%q", s.sel)
-	}
-	s.sel = skillIssuesKey
-	s.step(keys, &s.sel, -1)
-	if s.sel != skillIssuesKey {
-		t.Errorf("看体检时上键不动：%q", s.sel)
-	}
-	s.step(keys, &s.sel, 1)
-	if s.sel != "a" {
-		t.Errorf("看体检时下键选第一个：%q", s.sel)
-	}
-}
-
 // 技能命令对话框里的终端：不进工作区的终端列表，跑完后对话框拿到退出码。
 func TestSkillRunHidden(t *testing.T) {
 	a := previewApp(t)

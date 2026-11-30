@@ -66,32 +66,8 @@ func (a *app) treeView(c *ui.Context, w *workspace, v *filesView) {
 	ui.Column(c).Grow(1).MinHeight(0).Focusable().FocusRing(false).Ref(&v.treeRef).Children(func() {
 		ui.List(c, &v.treeList, len(rows), func(i int) {
 			r := rows[i]
-			// 尺寸照 WebStorm 的项目树（界面字号 13、行高 24、每层缩进约 18）量出来的
-			row := ui.Row(c.Key(r.Path)).Height(sz(24)).Margin(2, 6, 0, 6).Padding(0, 8, 0, 6+float32(r.Depth)*treeIndent).Gap(6).Radius(rRow).
-				AlignItems(ui.Center).Role(ui.RoleButton).Label(r.Name)
-			selectedBg(c, row, r.Path == curPath)
 			ignored := v.list.Ignored(r.Path, r.Dir)
-			row.Children(func() {
-				if r.Dir {
-					turn := float32(0)
-					if v.tree.Expanded(r.Path) {
-						turn = 90
-					}
-					ui.Icon(c, iconChevron).FontSize(fsSmall).TextColor(t.TextMuted).Rotate(turn).Shrink(0)
-					icon, color := dirIcon(t, r.Name)
-					if r.Link != "" {
-						icon, color = iconFolderLink, t.Accent
-					}
-					ui.Icon(c, icon).FontSize(iconSize).TextColor(color).Shrink(0)
-				} else {
-					ui.Box(c).Width(12).Shrink(0)
-					if r.Link != "" {
-						ui.Icon(c, iconFileLink).FontSize(iconSize).TextColor(t.TextMuted).Shrink(0)
-					} else {
-						fileGlyph(c, r.Name, iconSize)
-					}
-				}
-				name := ui.Text(c, r.Name).FontSize(fsBody).SingleLine().Shrink(1).Grow(1)
+			row := fileTreeRow(c, r, v.tree.Expanded(r.Path), r.Path == curPath, func(name ui.Element) {
 				if mark, ok := marks[r.Path]; ok && !ignored {
 					name.TextColor(letterColor(c, mark))
 					if !r.Dir {
@@ -107,13 +83,6 @@ func (a *app) treeView(c *ui.Context, w *workspace, v *filesView) {
 			})
 			if ignored {
 				row.Opacity(0.7)
-			}
-			if r.Link != "" {
-				link := r.Link
-				if link == files.LinkUnreadable {
-					link = errtext.Message(link)
-				}
-				row.Tooltip(L(c).FilesSymlinkTip(link))
 			}
 			if row.Clicked() {
 				v.reveal = ""
@@ -134,6 +103,47 @@ func (a *app) treeView(c *ui.Context, w *workspace, v *filesView) {
 			}
 		}).Grow(1).Padding(0, 0, 8, 0)
 	})
+}
+
+// fileTreeRow 统一项目和技能文件树的缩进、箭头、图标和选中底色。
+func fileTreeRow(c *ui.Context, r files.Row, expanded, selected bool, decorate func(ui.Element)) ui.Element {
+	t := c.Theme()
+	row := ui.Row(c.Key(r.Path)).Height(sz(24)).Margin(2, 6, 0, 6).Padding(0, 8, 0, 6+float32(r.Depth)*treeIndent).Gap(6).Radius(rRow).
+		AlignItems(ui.Center).Role(ui.RoleButton).Label(r.Name)
+	selectedBg(c, row, selected)
+	row.Children(func() {
+		if r.Dir {
+			turn := float32(0)
+			if expanded {
+				turn = 90
+			}
+			ui.Icon(c, iconChevron).FontSize(fsSmall).TextColor(t.TextMuted).Rotate(turn).Shrink(0)
+			icon, color := dirIcon(t, r.Name)
+			if r.Link != "" {
+				icon, color = iconFolderLink, t.Accent
+			}
+			ui.Icon(c, icon).FontSize(iconSize).TextColor(color).Shrink(0)
+		} else {
+			ui.Box(c).Width(12).Shrink(0)
+			if r.Link != "" {
+				ui.Icon(c, iconFileLink).FontSize(iconSize).TextColor(t.TextMuted).Shrink(0)
+			} else {
+				fileGlyph(c, r.Name, iconSize)
+			}
+		}
+		name := ui.Text(c, r.Name).FontSize(fsBody).SingleLine().Shrink(1).Grow(1)
+		if decorate != nil {
+			decorate(name)
+		}
+	})
+	if r.Link != "" {
+		link := r.Link
+		if link == files.LinkUnreadable {
+			link = errtext.Message(link)
+		}
+		row.Tooltip(L(c).FilesSymlinkTip(link))
+	}
+	return row
 }
 
 // pathMenu 是文件树和检索结果里一行的右键菜单；在 git 仓库里的文件多了文件历史和 Annotate。
@@ -613,29 +623,24 @@ func docIcon(t *ui.Theme, d *fileDoc) (*ui.SVG, ui.Color) {
 	return fileIcon(t, d.path)
 }
 
-// docTab 是第 i 格标签栏里的一个文件，样子和终端标签一样；active 是这格选中的，focused 表示这格是焦点格。
-func (a *app) docTab(c *ui.Context, w *workspace, v *filesView, d *fileDoc, detail string, i int, active, focused bool) {
-	t := c.Theme()
-	tip := shortPath(d.path)
-	if d.web != nil {
-		tip = d.web.url
-	}
-	// 文件名短，不跟着收缩：放不下时先缩终端标签里的标题
-	row := ui.Row(c.Key(docKey(d))).Height(sz(28)).Padding(0, 4, 0, 8).Gap(6).Radius(rControl).Shrink(0).
-		AlignItems(ui.Center).Role(ui.RoleButton).Label(d.name(L(c))).Tooltip(tip)
-	hovered := row.Hovered()
+// documentTabRow 是项目和技能的文件标签共用的外观；点击、拖动和关闭由各自的标签栏处理。
+func documentTabRow(c *ui.Context, label string, active bool) ui.Element {
+	row := ui.Row(c).Height(sz(28)).Padding(0, 4, 0, 8).Gap(6).Radius(rControl).Shrink(0).
+		AlignItems(ui.Center).Role(ui.RoleButton).Label(label)
 	bg := ui.Transparent
 	switch {
 	case active:
-		bg = t.SurfacePressed
-	case hovered:
-		bg = colors(t).wash
+		bg = c.Theme().SurfacePressed
+	case row.Hovered():
+		bg = colors(c.Theme()).wash
 	}
-	a.revealTab(row, i, docKey(d), active)
-	if active && focused && a.splitShown() {
-		tabMark(c, row)
-	}
-	row.Background(row.AnimateColor("bg", bg, hover))
+	return row.Background(row.AnimateColor("bg", bg, hover))
+}
+
+func (a *app) documentTab(c *ui.Context, d *fileDoc, detail, tip string, active bool) (ui.Element, bool) {
+	t := c.Theme()
+	row := documentTabRow(c, d.name(L(c)), active).Tooltip(tip)
+	hovered, closeClicked := row.Hovered(), false
 	modified := d.isModified()
 	row.Children(func() {
 		svg, color := docIcon(t, d)
@@ -665,9 +670,26 @@ func (a *app) docTab(c *ui.Context, w *workspace, v *filesView, d *fileDoc, deta
 			}
 		})
 		if (active || hovered) && btn.Clicked() {
-			a.closeDoc(v, d)
+			closeClicked = true
 		}
 	})
+	return row, closeClicked
+}
+
+// docTab 是第 i 格标签栏里的一个文件，样子和终端标签一样；active 是这格选中的，focused 表示这格是焦点格。
+func (a *app) docTab(c *ui.Context, w *workspace, v *filesView, d *fileDoc, detail string, i int, active, focused bool) {
+	tip := shortPath(d.path)
+	if d.web != nil {
+		tip = d.web.url
+	}
+	row, closed := a.documentTab(c.Key(docKey(d)), d, detail, tip, active)
+	a.revealTab(row, i, docKey(d), active)
+	if active && focused && a.splitShown() {
+		tabMark(c, row)
+	}
+	if closed {
+		a.closeDoc(v, d)
+	}
 	// 双击预览标签让它常驻
 	if d.transient && row.DoubleClicked() {
 		d.transient = false
@@ -881,21 +903,25 @@ func isMarkdown(path string) bool {
 // markdownPreview 用历史页的 Markdown 渲染显示文档，只在内容变了之后重新解析。
 // 版心随字号等比放宽，放大后一行的字数不变。
 func (a *app) markdownPreview(c *ui.Context, w *workspace, d *fileDoc, scope ui.Element) {
+	m := L(c)
+	a.markdownFileView(c, d, scope, mdView{
+		imgs: a.docImages(d, w.Path),
+		wiki: func(target string) { a.openWiki(m, w, d.path, target) },
+	})
+}
+
+func (a *app) markdownFileView(c *ui.Context, d *fileDoc, scope ui.Element, view mdView) {
 	if v := d.ed.Buffer.Version(); d.md == nil || v != d.mdVer {
 		d.md, d.mdVer = parseMarkdownDoc(d.ed.Buffer.String()), v
 	}
-	a.docImages(d, w.Path)
 	f := &d.find
 	f.shortcuts(c, a, scope)
+	view.find, view.size = f, a.mdSize()
 	ui.Box(c).Grow(1).Children(func() {
 		f.begin()
 		ui.Scroll(c.Key("md:" + d.path)).Fill().TrackScroll(&d.mdScroll).Children(func() {
 			ui.Row(c).Padding(20, 24, 32, 24).Justify(ui.Center).Children(func() {
-				size := a.mdSize()
-				ui.Column(c).Grow(1).Shrink(1).MaxWidth(820 * size / defaultEditorFontSize).Selectable().Children(func() {
-					m := L(c)
-					mdView{find: f, size: size, imgs: d.mdImgs, wiki: func(target string) { a.openWiki(m, w, d.path, target) }}.page(c, d.md)
-				})
+				ui.Column(c).Grow(1).Shrink(1).MaxWidth(820 * view.size / defaultEditorFontSize).Selectable().Children(func() { view.page(c, d.md) })
 			})
 		})
 		f.end()

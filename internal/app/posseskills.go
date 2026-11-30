@@ -118,6 +118,11 @@ func (a *app) posseSkillsBar(c *ui.Context) {
 			}
 			if pressable(textButton(c, m.SidebarPosseSkillsView())).Clicked() {
 				a.openBoard(skillsBoardID)
+				owner := a.moduleOwner(skillsBoardID)
+				owner.skills.page = 0
+				if owner.state.SidebarHidden {
+					owner.toggleSidebar()
+				}
 			}
 		})
 	})
@@ -135,7 +140,7 @@ func (a *app) posseSkillsLine(c *ui.Context) {
 	if !pending && len(st.Taken) == 0 {
 		return
 	}
-	ui.Column(c).Margin(0, 8, 4, 8).Padding(8, 12).Gap(6).Radius(rControl).Background(colors(t).tint).Children(func() {
+	ui.Column(c).Margin(0, navEnd, 4, trafficLightX-navPad).Padding(8, navPad).Gap(6).Radius(rControl).Background(colors(t).tint).Children(func() {
 		if pending {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, iconSkill).FontSize(iconSize).TextColor(t.Accent).Shrink(0)

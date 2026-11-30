@@ -28,7 +28,7 @@ func TestPreview5A(t *testing.T) {
 		{name: "skills", setup: board("")},
 		{name: "skills-off", setup: board(homeDir + "/.agents/skills/lark-calendar")},
 		{name: "skills-unseen", setup: board(homeDir + "/.agents/skills/hypit")},
-		{name: "skills-issues", setup: board(skillIssuesKey)},
+		{name: "skills-issues", setup: func(a *app, _ locales.Messages) { previewSkillIssues(a) }},
 		{name: "skills-confirm", setup: func(a *app, m locales.Messages) {
 			previewSkillsBoard(a, homeDir+"/.agents/skills/lark-calendar")
 			before := "{\n  \"skillOverrides\": {\n    \"lark-calendar\": \"off\"\n  },\n  \"theme\": \"dark\"\n}\n"
@@ -36,7 +36,7 @@ func TestPreview5A(t *testing.T) {
 			a.skillChange = skillChangeView{open: true, ch: skills.Change{Agent: skills.Claude, Skill: "lark-calendar", Enable: true, File: homeDir + "/.claude/settings.json", Before: before, After: after}}
 		}},
 		{name: "skills-trash-links", setup: func(a *app, m locales.Messages) {
-			previewSkillsBoard(a, skillIssuesKey)
+			previewSkillIssues(a)
 			var items []skills.Issue
 			for _, is := range a.skills.cat.Issues {
 				if is.Kind == skills.RedundantLink || is.Kind == skills.BrokenLink {
@@ -90,7 +90,7 @@ func TestPreview5A(t *testing.T) {
 		}},
 		{name: "skills-mcp-issues", setup: func(a *app, m locales.Messages) {
 			previewSkillsBoard(a, "")
-			a.skills.page, a.skills.mcpSel = 1, skillIssuesKey
+			a.skills.page, a.skills.mcpBrowse.issues = 1, true
 		}},
 		{name: "skills-panel", setup: func(a *app, m locales.Messages) { previewSkillsTab(a) }},
 		{name: "traces", setup: func(a *app, m locales.Messages) {

@@ -41,7 +41,7 @@ func (a *app) navigationOrder() []string {
 func (a *app) workspaceModule() bool { return !isBoard(a.selected) }
 func (a *app) hasContextSidebar() bool {
 	switch a.selected {
-	case discBoardID, taskBoardID, historyBoardID:
+	case discBoardID, taskBoardID, historyBoardID, skillsBoardID:
 		return true
 	}
 	return !isBoard(a.selected)

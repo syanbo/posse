@@ -175,13 +175,24 @@ func previewResourceRoot(path, workspaceRoot string) string {
 func targetImagePath(dir, root, src string) (string, error) {
 	rel, err := filepath.Rel(root, dir)
 	if err != nil {
-		return "", errors.New("file resource is outside the preview root")
+		return "", errOutsidePreviewRoot
 	}
 	return targetResourcePath(rel, root, src)
 }
 
-// dir 是根内的原始相对目录，不能 Clean：CSS 本身也可能经 link/.. 打开。
+var errOutsidePreviewRoot = errors.New("file resource is outside the preview root")
+
 func targetResourcePath(dir, root, src string) (string, error) {
+	path, err := resourceReferencePath(dir, root, src)
+	if err == nil && !filepath.IsLocal(path) {
+		return "", errOutsidePreviewRoot
+	}
+	return path, err
+}
+
+// dir 是根内的原始相对目录，不能 Clean：CSS 本身也可能经 link/.. 打开。
+// 返回的相对路径保留 ..，读取前须按资源根校验。
+func resourceReferencePath(dir, root, src string) (string, error) {
 	u, err := url.Parse(src)
 	if err != nil || u.Scheme != "" && u.Scheme != "file" || u.Host != "" && u.Host != "localhost" {
 		return "", errors.New("unsupported image url")
@@ -193,32 +204,25 @@ func targetResourcePath(dir, root, src string) (string, error) {
 			return "", errors.New("unsupported image url")
 		}
 	}
-	outside := errors.New("file resource is outside the preview root")
 	if strings.HasPrefix(path, "~/") || strings.ContainsRune(path, '\x00') {
-		return "", outside
+		return "", errOutsidePreviewRoot
 	}
 	if filepath.IsAbs(path) {
 		prefix := strings.TrimRight(root, string(filepath.Separator)) + string(filepath.Separator)
 		if rel, ok := strings.CutPrefix(path, prefix); ok {
-			if !filepath.IsLocal(rel) {
-				return "", outside
-			}
 			return rel, nil
 		}
 		if u.Scheme == "file" {
-			return "", outside
+			return "", errOutsidePreviewRoot
 		}
 		// Markdown 的 /images/x.png 按仓库根目录解释，不借此读取根外的绝对路径。
 		path = strings.TrimLeft(path, string(filepath.Separator))
 	} else {
 		if !filepath.IsLocal(dir) {
-			return "", outside
+			return "", errOutsidePreviewRoot
 		}
 		// 保留 link/.. 给目标按文件系统语义解析，不在窗口提前 Clean。
 		path = dir + string(filepath.Separator) + path
-	}
-	if !filepath.IsLocal(path) {
-		return "", outside
 	}
 	return path, nil
 }
