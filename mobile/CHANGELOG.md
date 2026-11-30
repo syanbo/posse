@@ -3,6 +3,16 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.1.48
+
+- 首页电脑列表现在可以手动同步主 Mac 的 SSH 远程机。已配对的电脑会显示「已配对」，点一下即可切换，长按可刷新连接信息。远程机更换密钥后可以重新配对，指向主 Mac 自身的 SSH 别名会自动隐藏。
+- 改进 iPhone 和 iPad 的机型识别。配对时能识别 iPhone Duo、M3 iPad Air 等机型，尚未收录的新机型会显示硬件型号标识。
+
+### English
+
+- You can now refresh the host Mac’s SSH computers from the Home screen. Paired computers are marked in the list. Tap one to switch to it, or press and hold to refresh its connection details. You can pair a computer again after its key changes. SSH aliases for the host Mac itself are hidden.
+- Pairing now recognizes more iPhone and iPad models, including iPhone Duo and iPad Air with M3. New models that Posse doesn’t recognize yet show their hardware identifier.
+
 ## 0.1.47
 
 - 新增首页置顶「草稿」入口（`posse.chat.v1`，需搭配 Posse 0.1.59 或更新版本）：将聊天工作区固定置顶在项目列表最上方，行尾提供 `+` 按钮可直接按需创建草稿目录并启动会话，并在「运行中」视图与历史记录中同步展示草稿会话。
