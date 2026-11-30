@@ -2828,6 +2828,15 @@ class AppLocalizationsEn extends AppLocalizations {
   String get discAnswer => 'Answer';
 
   @override
+  String get discSubmitAnswer => 'Submit';
+
+  @override
+  String get discMultiAddNote => 'Add note…';
+
+  @override
+  String get discMultiNoteHint => 'Optional note or another answer…';
+
+  @override
   String get discSend => 'Send';
 
   @override

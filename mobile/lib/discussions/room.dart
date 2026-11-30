@@ -77,6 +77,10 @@ class _DiscussionRoomState extends State<DiscussionRoom>
 
   /// 正在回答的问题（question ID）和提问的 Agent 名字：输入框此时发的是回答。
   String answering = '', answerTo = '';
+
+  /// 多选问题的未提交勾选下标与可选附言（按任务问题 ID 索引，随消息保留在内存）。
+  final multiSelected = <String, Set<int>>{};
+  final multiNotes = <String, String>{};
   final focus = FocusNode();
   final searchInput = TextEditingController();
   bool searching = false, searchBusy = false;
@@ -242,8 +246,27 @@ class _DiscussionRoomState extends State<DiscussionRoom>
   }
 
   void changed() {
+    pruneAnsweredMultiDrafts();
     syncClock();
     if (mounted) setState(() {});
+  }
+
+  bool isQuestionAnswered(String question) =>
+      question.isNotEmpty &&
+      state.messages.any(
+        (m) => m['kind'] == 'answer' && discText(m, 'question') == question,
+      );
+
+  /// 收到其他端或本机回传的答案消息后，仅清理已确认回答的多选草稿。
+  void pruneAnsweredMultiDrafts() {
+    if (multiSelected.isEmpty && multiNotes.isEmpty) return;
+    for (final m in state.messages) {
+      if (m['kind'] != 'answer') continue;
+      final q = discText(m, 'question');
+      if (q.isEmpty) continue;
+      multiSelected.remove(q);
+      multiNotes.remove(q);
+    }
   }
 
   /// 仅当存在带 startedAt 的进行中执行时开启 1 秒耗时刷新，其余时刻不挂定时器。
@@ -733,6 +756,80 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     }
   }
 
+  /// 切换多选题的某一项勾选。
+  void toggleMultiChoice(String question, int index) {
+    setState(() {
+      final picked = multiSelected.putIfAbsent(question, () => <int>{});
+      if (!picked.remove(index)) {
+        picked.add(index);
+      }
+    });
+  }
+
+  /// 打开多选题的可选附言弹窗，避开 ListView.builder 内每秒重绘与长按手势冲突；
+  /// 控制器由弹窗自身 StatefulWidget 持有并在退场动画结束销毁。
+  Future<void> editMultiNote(DiscJson m) async {
+    final question = discText(m, 'question');
+    final saved = await showPosseDialog<String>(
+      context: context,
+      builder: (_) => _MultiNoteDialog(
+        initial: multiNotes[question] ?? '',
+        title: context.l10n.discMultiAddNote,
+        hint: context.l10n.discMultiNoteHint,
+        cancelLabel: context.l10n.commonCancel,
+        saveLabel: context.l10n.commonSave,
+      ),
+    );
+    if (saved == null || !mounted || isQuestionAnswered(question)) return;
+    setState(() {
+      final trimmed = saved.trim();
+      if (trimmed.isEmpty) {
+        multiNotes.remove(question);
+      } else {
+        multiNotes[question] = trimmed;
+      }
+    });
+  }
+
+  /// 提交多选题的勾选项与可选附言，clientId 用定长摘要保重试幂等且不超长。
+  Future<void> answerMulti(DiscJson m) async {
+    final choices = discStrings(m['choices']);
+    final question = discText(m, 'question');
+    final body = formatMultiAnswer(
+      choices,
+      multiSelected[question] ?? const <int>{},
+      multiNotes[question] ?? '',
+    );
+    if (sending || pending != null || body.isEmpty) return;
+    final digest = sha256.convert(utf8.encode(body)).toString().substring(0, 16);
+    setState(() {
+      sending = true;
+      error = null;
+    });
+    try {
+      await widget.api.call('answer', {
+        'question': question,
+        'body': body,
+        'clientId': 'multi-$question-$digest',
+      });
+      if (!mounted) return;
+      setState(() {
+        multiSelected.remove(question);
+        multiNotes.remove(question);
+        if (answering == question) {
+          answering = '';
+          answerTo = '';
+        }
+      });
+      await save();
+      await latest();
+    } catch (e) {
+      if (mounted) setState(() => error = e);
+    } finally {
+      if (mounted) setState(() => sending = false);
+    }
+  }
+
   /// 点「回答」：输入框换成回答这个问题，发出去走 answer。
   void answer(DiscJson m) {
     // 上一条还没确认发没发出去时不能换成回答：重试发的仍是那一条
@@ -1113,4 +1210,76 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       ),
     );
   }
+}
+
+/// 独立持有附言输入框控制器，确保在弹窗退场动画完成后才释放。
+class _MultiNoteDialog extends StatefulWidget {
+  const _MultiNoteDialog({
+    required this.initial,
+    required this.title,
+    required this.hint,
+    required this.cancelLabel,
+    required this.saveLabel,
+  });
+
+  final String initial;
+  final String title;
+  final String hint;
+  final String cancelLabel;
+  final String saveLabel;
+
+  @override
+  State<_MultiNoteDialog> createState() => _MultiNoteDialogState();
+}
+
+class _MultiNoteDialogState extends State<_MultiNoteDialog> {
+  late final TextEditingController ctl = TextEditingController(
+    text: widget.initial,
+  );
+
+  @override
+  void dispose() {
+    ctl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.title),
+    content: TextField(
+      controller: ctl,
+      autofocus: true,
+      maxLines: 4,
+      minLines: 2,
+      decoration: InputDecoration(hintText: widget.hint),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: Text(widget.cancelLabel),
+      ),
+      FilledButton(
+        onPressed: () => Navigator.pop(context, ctl.text),
+        child: Text(widget.saveLabel),
+      ),
+    ],
+  );
+}
+
+/// 按与 Go 端 store.FormatMultiAnswer 一致的规则拼接多选勾选项与可选附言。
+String formatMultiAnswer(
+  List<String> choices,
+  Set<int> selected,
+  String note,
+) {
+  final trimmed = note.trim();
+  final picked = <String>[
+    for (var i = 0; i < choices.length; i++)
+      if (selected.contains(i)) choices[i],
+  ];
+  if (picked.isEmpty) return trimmed;
+  if (picked.length == 1 && trimmed.isEmpty) return picked.first;
+  final body = picked.map((c) => '- $c').join('\n');
+  if (trimmed.isEmpty) return body;
+  return '$body\n\n$trimmed';
 }

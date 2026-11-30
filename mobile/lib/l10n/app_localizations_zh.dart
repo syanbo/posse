@@ -2666,6 +2666,15 @@ class AppLocalizationsZh extends AppLocalizations {
   String get discAnswer => '回答';
 
   @override
+  String get discSubmitAnswer => '提交';
+
+  @override
+  String get discMultiAddNote => '补充说明…';
+
+  @override
+  String get discMultiNoteHint => '补充说明或其他回答（可选）…';
+
+  @override
   String get discSend => '发送';
 
   @override

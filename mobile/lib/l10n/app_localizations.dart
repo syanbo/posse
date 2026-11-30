@@ -4682,6 +4682,24 @@ abstract class AppLocalizations {
   /// **'Answer'**
   String get discAnswer;
 
+  /// Mobile discussions: submit button for a multi-select question
+  ///
+  /// In en, this message translates to:
+  /// **'Submit'**
+  String get discSubmitAnswer;
+
+  /// Mobile discussions: button that opens an optional note dialog for a multi-select question
+  ///
+  /// In en, this message translates to:
+  /// **'Add note…'**
+  String get discMultiAddNote;
+
+  /// Mobile discussions: hint inside the optional note dialog for a multi-select question
+  ///
+  /// In en, this message translates to:
+  /// **'Optional note or another answer…'**
+  String get discMultiNoteHint;
+
   /// Mobile discussions: Send
   ///
   /// In en, this message translates to:

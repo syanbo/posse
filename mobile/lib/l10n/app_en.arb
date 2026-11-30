@@ -3757,6 +3757,18 @@
   "@discAnswer": {
     "description": "Mobile discussions: Answer"
   },
+  "discSubmitAnswer": "Submit",
+  "@discSubmitAnswer": {
+    "description": "Mobile discussions: submit button for a multi-select question"
+  },
+  "discMultiAddNote": "Add note…",
+  "@discMultiAddNote": {
+    "description": "Mobile discussions: button that opens an optional note dialog for a multi-select question"
+  },
+  "discMultiNoteHint": "Optional note or another answer…",
+  "@discMultiNoteHint": {
+    "description": "Mobile discussions: hint inside the optional note dialog for a multi-select question"
+  },
   "discSend": "Send",
   "@discSend": {
     "description": "Mobile discussions: Send"

@@ -177,36 +177,132 @@ extension _MessageViews on _DiscussionRoomState {
             if (canAnswer)
               Padding(
                 padding: indent(8),
-                // 选项是一键回答，放不下就换行；「回答」留给选项之外的答案
-                child: Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final (i, choice) in discStrings(m['choices']).indexed)
-                      FilledButton.tonal(
-                        style: answerStyle,
-                        onPressed: sending ? null : () => answerChoice(m, i),
-                        child: Text(choice),
+                child: m['multi'] == true && discStrings(m['choices']).isNotEmpty
+                    ? multiChoicePanel(m, c)
+                    // 选项是一键回答，放不下就换行；「回答」留给选项之外的答案
+                    : Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final (i, choice) in discStrings(m['choices']).indexed)
+                            FilledButton.tonal(
+                              style: answerStyle,
+                              onPressed: sending ? null : () => answerChoice(m, i),
+                              child: Text(choice),
+                            ),
+                          discStrings(m['choices']).isEmpty
+                              ? FilledButton(
+                                  style: answerStyle,
+                                  onPressed: () => answer(m),
+                                  child: Text(context.l10n.discAnswer),
+                                )
+                              : TextButton(
+                                  style: answerStyle,
+                                  onPressed: () => answer(m),
+                                  child: Text(context.l10n.discAnswer),
+                                ),
+                        ],
                       ),
-                    discStrings(m['choices']).isEmpty
-                        ? FilledButton(
-                            style: answerStyle,
-                            onPressed: () => answer(m),
-                            child: Text(context.l10n.discAnswer),
-                          )
-                        : TextButton(
-                            style: answerStyle,
-                            onPressed: () => answer(m),
-                            child: Text(context.l10n.discAnswer),
-                          ),
-                  ],
-                ),
               ),
             for (final x in xs)
               Padding(padding: indent(6), child: execution(x, mine)),
           ],
         ),
       ),
+    );
+  }
+
+  /// 多选问题交互区：纵向自绘勾选行（选中用 tint 底 + accent 图标）+ 附言预览 + 提交与补充说明按钮。
+  Widget multiChoicePanel(DiscJson m, PosseColors c) {
+    final choices = discStrings(m['choices']);
+    final question = discText(m, 'question');
+    final picked = multiSelected[question] ?? const <int>{};
+    final note = (multiNotes[question] ?? '').trim();
+    final ready = formatMultiAnswer(choices, picked, note).isNotEmpty && !sending;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final (i, choice) in choices.indexed)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(Rd.button),
+              onTap: sending ? null : () => toggleMultiChoice(question, i),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: picked.contains(i) ? c.tint : c.fill,
+                  borderRadius: BorderRadius.circular(Rd.button),
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 16,
+                      height: 16,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: picked.contains(i) ? c.tint : Colors.transparent,
+                        borderRadius: BorderRadius.circular(Rd.small),
+                        border: Border.all(
+                          color: picked.contains(i) ? c.accent : c.line,
+                        ),
+                      ),
+                      child: picked.contains(i)
+                          ? ReiconView(Reicons.check, size: Ic.glyph, color: c.accent)
+                          : null,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        choice,
+                        style: TextStyle(
+                          fontSize: Fs.body,
+                          fontWeight: picked.contains(i) ? Fw.medium : Fw.body,
+                          color: picked.contains(i) ? c.accent : c.text,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        if (note.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(Rd.button),
+              onTap: sending ? null : () => editMultiNote(m),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: c.fill,
+                  borderRadius: BorderRadius.circular(Rd.button),
+                ),
+                child: Text(
+                  note,
+                  style: TextStyle(fontSize: Fs.small, color: c.muted),
+                ),
+              ),
+            ),
+          ),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            FilledButton(
+              style: answerStyle,
+              onPressed: ready ? () => answerMulti(m) : null,
+              child: Text(context.l10n.discSubmitAnswer),
+            ),
+            TextButton(
+              style: answerStyle,
+              onPressed: sending ? null : () => editMultiNote(m),
+              child: Text(context.l10n.discMultiAddNote),
+            ),
+          ],
+        ),
+      ],
     );
   }
 
