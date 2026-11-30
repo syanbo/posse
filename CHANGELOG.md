@@ -3,6 +3,22 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.60
+
+- 技能和 MCP 现在从左栏切换。点技能看详情，展开右侧文件栏可在独立标签里阅读 Markdown、脚本和配置文件。目录树和正文链接打开同一文件时会复用标签，并保留阅读位置。
+- 讨论页把标题、项目和成员数合并到顶栏。右侧详情栏可以拖宽，也可以直接搜索当前讨论，点结果跳到原消息。历史页新增同步按钮，可立即更新本机或已接管主机的会话索引并查看进度。
+- 右键「草稿」或行尾加号可选默认模型，也可直接启动指定 Agent。历史恢复、工作区确认框和 Git 提示会显示草稿副工作区的名称。
+- 修复 Cursor 在同一终端内切换会话后，工具事件把会话标题和恢复目标切回旧会话的问题。
+- 已配对手机的多个连接会合并显示最新设备名和在线状态。生成手机配对票据时若切换中转，主机会在剩余时间内确认新中转地址。
+
+### English
+
+- Switch between Skills and MCP in the sidebar. Select a skill for its details, or open the file panel on the right to read Markdown, scripts and configuration files in tabs. The file tree and links in a document share the same tab for each file and preserve your reading position.
+- Discussions now show the title, project and member count in the top bar. Resize the details panel or search the discussion there and select a result to jump to the message. The History sidebar has a sync button to update the session index on this Mac or a host you control and follow its progress.
+- Right-click Drafts or its plus button to choose a default model or launch a specific agent. History restore, workspace confirmations and Git messages now show the names of additional Drafts workspaces.
+- Fixed an issue where Cursor tool events could restore the previous session title and resume target after switching sessions in the same terminal.
+- Multiple connections from a paired phone now appear together with its latest device name and online status. If the relay changes while a pairing ticket is being issued, the host checks the new relay within the time remaining.
+
 ## 0.1.59
 
 - 整合聊天入口为工作区侧栏顶部的「草稿」置顶入口：精简全局导航栏，草稿会话直接归入工作区侧栏并支持固定、休眠、切换默认目录与快捷键新建（`⇧⌘N`），同步适配远端主机与手机端协议。
