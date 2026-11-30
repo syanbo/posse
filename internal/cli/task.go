@@ -468,13 +468,17 @@ func cmdTaskAsk(e *env, args []string) error {
 	exec := fs.String("execution", "", "")
 	var choices multiFlag
 	fs.Var(&choices, "choice", "")
+	multi := fs.Bool("multi", false, "")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
 	}
+	if *resume == "" && *multi && len(choices) == 0 {
+		return fmt.Errorf("multi-choice requires at least one --choice")
+	}
 	task, pos := splitTaskArg(pos)
 	params := map[string]any{"task": task, "caller": caller(), "question": strings.Join(pos, " "), "resume": *resume,
-		"timeoutMs": timeout.Milliseconds(), "execution": *exec, "choices": []string(choices)}
+		"timeoutMs": timeout.Milliseconds(), "execution": *exec, "choices": []string(choices), "multi": *multi}
 	var r struct{ Answer string }
 	return e.doWait("task.ask", params, &r, func() { fmt.Fprintln(e.out, r.Answer) })
 }

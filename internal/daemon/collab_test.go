@@ -515,6 +515,78 @@ func TestCollabChoicesOldHost(t *testing.T) {
 	})
 }
 
+// 房主能力矩阵：仅有 FeatureChoices（旧版 6 项单选房主）时，多选和 >6 项降级写正文，<=6 单选保留按钮；
+// 具备 FeatureMultiChoice 时完整保留 Multi=true 与 10 个选项。
+func TestCollabMultiChoiceHostCompat(t *testing.T) {
+	p := newCollabPair(t)
+	h, m := p.host, p.member
+	bob := call(t, m.discMemberAdd, map[string]any{"discussion": p.disc.Key, "name": "Bob", "agent": "codex", "workspace": p.mw.ID}).(store.Member)
+	r := call(t, m.discPost, map[string]any{"discussion": p.disc.Key, "body": "q?", "target": bob.ID, "clientId": "c-multi-1"}).(discPostResult)
+	var x store.Execution
+	waitFor(t, "running", func() bool {
+		m.dispatchAll()
+		x, _ = m.store.Execution(r.Execution.ID)
+		return x.State == store.ExecRunning
+	})
+	// 1. 仅具备 FeatureChoices 的旧房主：多选题降级写进正文
+	if err := m.store.SetHostFeatures(p.disc.Key, []string{store.FeatureChoices}); err != nil {
+		t.Fatal(err)
+	}
+	go callErr(m.taskAsk, map[string]any{"task": x.TaskID, "caller": x.Worker, "execution": x.ID, "question": "assign who?", "timeoutMs": 2000,
+		"choices": []string{"Alice", "Bob"}, "multi": true})
+	var q1 store.DiscMessage
+	waitFor(t, "degraded multi question on host", func() bool {
+		msgs, _ := h.store.DiscMessages(p.disc.Key, 0, 100)
+		for _, mm := range msgs {
+			if mm.Kind == store.DiscQuestion {
+				q1 = mm
+				return true
+			}
+		}
+		return false
+	})
+	if len(q1.Choices) != 0 || q1.Multi || q1.Body != "assign who?\n\nOptions (select one or more):\n1. Alice\n2. Bob" {
+		t.Fatalf("unexpected degraded question: body=%q choices=%q multi=%v", q1.Body, q1.Choices, q1.Multi)
+	}
+	call(t, m.discAnswer, map[string]any{"question": q1.Question, "body": "Alice"})
+	waitFor(t, "running again", func() bool {
+		x, _ = m.store.Execution(r.Execution.ID)
+		return x.State == store.ExecRunning
+	})
+
+	// 2. 具备 FeatureMultiChoice 的新版房主：保留 Multi=true 与 10 个选项
+	if err := m.store.SetHostFeatures(p.disc.Key, store.HostFeatures); err != nil {
+		t.Fatal(err)
+	}
+	ten := []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10"}
+	go callErr(m.taskAsk, map[string]any{"task": x.TaskID, "caller": x.Worker, "execution": x.ID, "question": "pick many?", "timeoutMs": 2000,
+		"choices": ten, "multi": true})
+	var q2 store.DiscMessage
+	waitFor(t, "multi question on new host", func() bool {
+		msgs, _ := h.store.DiscMessages(p.disc.Key, 0, 100)
+		for _, mm := range msgs {
+			if mm.Kind == store.DiscQuestion && mm.ID != q1.ID {
+				q2 = mm
+				return true
+			}
+		}
+		return false
+	})
+	if !q2.Multi || !slices.Equal(q2.Choices, ten) {
+		t.Fatalf("new host lost multi/choices: multi=%v choices=%q", q2.Multi, q2.Choices)
+	}
+
+	// 3. 加入的协作讨论里原样重试同一 clientId 应幂等成功，不同正文继续报冲突
+	call(t, m.discAnswer, map[string]any{"question": q2.Question, "body": "- 1\n- 2", "clientId": "multi-q2-retry"})
+	call(t, m.discAnswer, map[string]any{"question": q2.Question, "body": "- 1\n- 2", "clientId": "multi-q2-retry"})
+	if _, err := callErr(m.discAnswer, map[string]any{"question": q2.Question, "body": "- 3", "clientId": "multi-q2-retry"}); err == nil {
+		t.Fatal("different body with same clientId accepted in mirror discussion")
+	}
+	if _, err := callErr(m.discAnswer, map[string]any{"question": q2.Question, "body": "- 1\n- 2", "clientId": "multi-q2-other"}); err == nil {
+		t.Fatal("different clientId accepted after already answered in mirror discussion")
+	}
+}
+
 // 跨电脑的成员 @ 成员：成员电脑上的 Bob @ 同一台电脑上的 Carol（照自己发的请求领取），再 @ 房主放开的 Alice（房主执行）；
 // 没放开的 @ 不了；房主是旧版（没报这项能力）时拒绝，不把它发成这个人自己的请求。
 func TestCollabMemberMention(t *testing.T) {

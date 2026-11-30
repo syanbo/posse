@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"posse/internal/errtext"
+	"posse/internal/store"
 )
 
 const maxCardMarkdownBytes = 18000 // 给 Card 2.0 外壳和按钮留足余量，保证整卡远小于飞书 30 KB 限制
@@ -362,28 +363,116 @@ func BuildPermissionCard(botID, botName, agentName, wsLabel, permID, tool, summa
 	return card20(cardTitle(botName, agentName, wsLabel, status), template, []any{mdElement(strings.Join(lines, "\n"))})
 }
 
-// BuildQuestionCard 生成 Agent 提问卡片（支持选项按钮与自由文本表单，已回答时刷新为已答态）。
-func BuildQuestionCard(botID, botName, agentName, questionID, question string, choices []string, answeredBody string) string {
+// shouldStackChoices 判断单选选项是否应改为纵向全宽按钮：
+// 选项超过 3 个、任一项较长或总宽度在窄屏飞书卡片里会溢出时纵向排布，避免截断和横向滚动。
+func shouldStackChoices(choices []string) bool {
+	if len(choices) > 3 {
+		return true
+	}
+	total := 0
+	for _, ch := range choices {
+		w := displayWidth(ch)
+		if w > 16 {
+			return true
+		}
+		total += w
+	}
+	return total > 30
+}
+
+func displayWidth(s string) int {
+	w := 0
+	for _, r := range s {
+		if r <= 0x7f {
+			w++
+		} else {
+			w += 2
+		}
+	}
+	return w
+}
+
+// BuildQuestionCard 生成 Agent 提问卡片（支持单选自适应横/纵按钮、多选复选表单与自由文本输入，已回答时刷新为已答态）。
+func BuildQuestionCard(botID, botName, agentName, questionID, question string, choices []string, multi bool, answeredBody string) string {
 	elems := []any{mdElement(strings.TrimSpace(question))}
 	if answeredBody != "" {
-		elems = append(elems, mdElement("**"+tr("Answered")+":** "+answeredBody))
+		if strings.Contains(answeredBody, "\n") {
+			elems = append(elems, mdElement("**"+tr("Answered")+":**\n"+answeredBody))
+		} else {
+			elems = append(elems, mdElement("**"+tr("Answered")+":** "+answeredBody))
+		}
 		return card20(cardTitle(botName, agentName, "", tr("Answered")), "green", elems)
 	}
-	if len(choices) > 0 {
-		btns := make([]map[string]any, 0, len(choices))
+	if multi && len(choices) > 0 {
+		formElems := make([]any, 0, len(choices)+2)
 		for i, ch := range choices {
-			typ := "default"
-			if i == 0 {
-				typ = "primary_filled"
-			}
-			btns = append(btns, cbButton(oneLine(ch, 60), typ, map[string]any{
-				"action":     "answer_choice",
-				"botId":      botID,
-				"questionId": questionID,
-				"choice":     ch,
-			}))
+			formElems = append(formElems, map[string]any{
+				"tag":     "checker",
+				"name":    fmt.Sprintf("choice_%d", i),
+				"checked": false,
+				"text": map[string]any{
+					"tag":     "plain_text",
+					"content": oneLine(ch, store.MaxChoiceLen),
+				},
+				"checked_style": map[string]any{
+					"show_strikethrough": false,
+				},
+			})
 		}
-		elems = append(elems, buttonRow(btns...))
+		formElems = append(formElems,
+			map[string]any{
+				"tag":         "input",
+				"name":        "answer_text",
+				"width":       "fill",
+				"required":    false,
+				"placeholder": map[string]any{"tag": "plain_text", "content": tr("Add a note or another answer (optional)…")},
+			},
+			map[string]any{
+				"tag":              "button",
+				"name":             "submit_answer",
+				"form_action_type": "submit",
+				"type":             "primary_filled",
+				"size":             "small",
+				"width":            "fill",
+				"text":             map[string]any{"tag": "plain_text", "content": tr("Submit answer")},
+			},
+		)
+		elems = append(elems, map[string]any{
+			"tag":      "form",
+			"name":     "answer_form_" + safeFormName(questionID),
+			"elements": formElems,
+		})
+		return card20(cardTitle(botName, agentName, "", tr("Question")), "orange", elems)
+	}
+	if len(choices) > 0 {
+		stacked := shouldStackChoices(choices)
+		if stacked {
+			for _, ch := range choices {
+				btn := cbButton(oneLine(ch, store.MaxChoiceLen), "default", map[string]any{
+					"action":     "answer_choice",
+					"botId":      botID,
+					"questionId": questionID,
+					"choice":     ch,
+				})
+				btn["width"] = "fill"
+				elems = append(elems, btn)
+			}
+		} else {
+			btns := make([]map[string]any, 0, len(choices))
+			for i, ch := range choices {
+				typ := "default"
+				if i == 0 && len(choices) <= 2 {
+					typ = "primary_filled"
+				}
+				btns = append(btns, cbButton(oneLine(ch, store.MaxChoiceLen), typ, map[string]any{
+					"action":     "answer_choice",
+					"botId":      botID,
+					"questionId": questionID,
+					"choice":     ch,
+				}))
+			}
+			elems = append(elems, buttonRow(btns...))
+		}
 	}
 	// 提供自定义回答表单，方便选项之外补充说明
 	elems = append(elems, map[string]any{
@@ -393,6 +482,7 @@ func BuildQuestionCard(botID, botName, agentName, questionID, question string, c
 			map[string]any{
 				"tag":         "input",
 				"name":        "answer_text",
+				"width":       "fill",
 				"required":    true,
 				"placeholder": map[string]any{"tag": "plain_text", "content": tr("Type another answer…")},
 			},

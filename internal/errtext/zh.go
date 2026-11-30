@@ -746,6 +746,7 @@ var zh = [][2]string{
 	{"Handled in desktop terminal", "已在桌面终端处理"},
 	{"Answered", "已回答"},
 	{"Type another answer…", "输入其他回答…"},
+	{"Add a note or another answer (optional)…", "补充说明或其他回答（可选）…"},
 	{"Submit answer", "提交回答"},
 	{"Question", "Agent 提问"},
 	{"Current agent", "当前 Agent"},

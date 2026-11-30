@@ -188,6 +188,7 @@ type fakeHost struct {
 	termBinding  map[string]store.LarkBinding
 	nextExecID   string
 	nextExecStat string
+	questions    map[string]QuestionSnap
 }
 
 func newFakeHost() *fakeHost {
@@ -199,6 +200,7 @@ func newFakeHost() *fakeHost {
 		decided:     map[string]string{},
 		execSnaps:   map[string]ExecSnap{},
 		termBinding: map[string]store.LarkBinding{},
+		questions:   map[string]QuestionSnap{},
 	}
 }
 
@@ -364,6 +366,18 @@ func (h *fakeHost) CardByMessageID(cardMsgID string) (store.LarkCard, error) {
 	}
 	return store.LarkCard{}, store.ErrNotFound
 }
+func (h *fakeHost) QuestionSnapshot(questionID string) (QuestionSnap, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.questions == nil {
+		return QuestionSnap{}, false
+	}
+	q, ok := h.questions[questionID]
+	if ok && q.Answer == "" {
+		q.Answer = h.answered[questionID]
+	}
+	return q, ok
+}
 func (h *fakeHost) MarkEvent(botID, eventKey string) (bool, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -458,7 +472,7 @@ func TestGatewayMessageSecurityCommandsAndReverseSync(t *testing.T) {
 	}
 
 	// 6. 问答卡片表单提交
-	gw.OnQuestion("self/d_oc_grp1", "x_1", "q_1", "antigravity", "Which env?", []string{"prod", "staging"})
+	gw.OnQuestion("self/d_oc_grp1", "x_1", "q_1", "antigravity", "Which env?", []string{"prod", "staging"}, false)
 	qCard, err := fh.GetCard("question", "q_1")
 	if err != nil {
 		t.Fatal(err)
@@ -1773,5 +1787,164 @@ func TestFormatModelLabel(t *testing.T) {
 		if got := FormatModelLabel(tc.agent, tc.model, tc.effort); got != tc.want {
 			t.Errorf("FormatModelLabel(%q, %q, %q) = %q, want %q", tc.agent, tc.model, tc.effort, got, tc.want)
 		}
+	}
+}
+
+func TestQuestionCardLayoutAndMultiForm(t *testing.T) {
+	// 1. 单选短选项横排（column_set），长选项或多于 3 项自动转纵向全宽按钮
+	shortCard := BuildQuestionCard("b1", "Bot", "agy", "q_short", "Deploy?", []string{"prod", "staging"}, false, "")
+	if !strings.Contains(shortCard, `"tag":"column_set"`) || !strings.Contains(shortCard, `"type":"primary_filled"`) {
+		t.Fatalf("short choices should render horizontal buttonRow with primary_filled: %s", shortCard)
+	}
+	longChoices := []string{"A 宋保 | 历史同问题处理人", "B 翁杰杰 | 近90天该仓高频提交", "不分配"}
+	stackedCard := BuildQuestionCard("b1", "Bot", "agy", "q_long", "Assign who?", longChoices, false, "")
+	if strings.Contains(stackedCard, `"tag":"column_set"`) {
+		t.Fatalf("long choices should stack vertically without column_set: %s", stackedCard)
+	}
+	if !strings.Contains(stackedCard, `"width":"fill"`) || strings.Contains(stackedCard, `"type":"primary_filled"`) {
+		t.Fatalf("stacked choices should use full-width default buttons: %s", stackedCard)
+	}
+
+	// 2. 多选卡片：form 内嵌 checker（无删除线）+ 非必填 input + 统一提交按钮
+	multiCard := BuildQuestionCard("b1", "Bot", "agy", "q_multi", "Assign who?", longChoices, true, "")
+	for _, want := range []string{`"tag":"checker"`, `"name":"choice_0"`, `"show_strikethrough":false`, `"required":false`, `"form_action_type":"submit"`} {
+		if !strings.Contains(multiCard, want) {
+			t.Fatalf("multi card missing %s: %s", want, multiCard)
+		}
+	}
+
+	// 3. 已答态多行答案换行渲染，避免破坏 Markdown 列表
+	answeredCard := BuildQuestionCard("b1", "Bot", "agy", "q_multi", "Assign who?", longChoices, true, "- A\n- B")
+	if !strings.Contains(answeredCard, `:**\n- A\n- B`) {
+		t.Fatalf("multiline answered card should put newline before list: %s", answeredCard)
+	}
+
+	// 4. 网关回调：全空拦截、勾选多项+附言、嵌套 form_value + "true" 字符串、热交接清空 qCards 后兜底恢复与幂等收拢
+	fc := &fakeClient{}
+	fh := newFakeHost()
+	gw := NewGateway(t.TempDir(), fc, fh)
+	bot := NormalizeBot(BotConfig{ID: "b1", Name: "Bot", Profile: "p1", Agent: "antigravity", Enabled: true, TriggerPolicy: TriggerSelf})
+	gw.cfg = Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}}
+	_, _ = fh.EnsureDiscussion(bot, "oc_grp1", "group", "", "grp")
+
+	gw.OnQuestion("self/d_oc_grp1", "x_1", "q_m1", "antigravity", "Assign who?", longChoices, true)
+	qCard, err := fh.GetCard("question", "q_m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fh.questions["q_m1"] = QuestionSnap{
+		Discussion: "self/d_oc_grp1", Execution: "x_1", Agent: "antigravity",
+		Body: "Assign who?", Choices: longChoices, Multi: true,
+	}
+
+	// 4a. 全空提交应被忽略
+	gw.HandleCardAction(context.Background(), bot, CardActionEvent{
+		EventID: "ev_empty", OperatorID: "ou_owner", MessageID: qCard.CardMsgID,
+		FormValue: `{"choice_0":false,"choice_1":false,"answer_text":"   "}`,
+	})
+	if fh.answered["q_m1"] != "" {
+		t.Fatalf("empty multi form should be ignored, got %q", fh.answered["q_m1"])
+	}
+
+	// 4b. 模拟 daemon handoff 清空内存 qCards，并发送嵌套 form_value + 字符串 "true" + 附言
+	gw.mu.Lock()
+	delete(gw.qCards, "q_m1")
+	gw.mu.Unlock()
+	patchedBefore := len(fc.patched)
+	gw.HandleCardAction(context.Background(), bot, CardActionEvent{
+		EventID: "ev_multi_ok", OperatorID: "ou_owner", MessageID: qCard.CardMsgID,
+		FormValue: `{"answer_form_q_m1":{"choice_0":"true","choice_1":true,"answer_text":"明天中午前"}}`,
+	})
+	wantAns := "- A 宋保 | 历史同问题处理人\n- B 翁杰杰 | 近90天该仓高频提交\n\n明天中午前"
+	if fh.answered["q_m1"] != wantAns {
+		t.Fatalf("multi form answer = %q, want %q", fh.answered["q_m1"], wantAns)
+	}
+	if len(fc.patched) != patchedBefore+1 {
+		t.Fatalf("expected 1 card patch after handoff fallback, got %d", len(fc.patched)-patchedBefore)
+	}
+	if updated, _ := fh.GetCard("question", "q_m1"); updated.Status != "answered" {
+		t.Fatalf("expected lark_cards status=answered, got %q", updated.Status)
+	}
+	// 重复调用 OnQuestionAnswered 不应触发第二次 PatchCard
+	gw.OnQuestionAnswered("q_m1", wantAns)
+	if len(fc.patched) != patchedBefore+1 {
+		t.Fatalf("expected idempotent OnQuestionAnswered, got %d patches", len(fc.patched)-patchedBefore)
+	}
+
+	// 4c. 勾选了越界索引时绝不静默只交附言
+	gw.OnQuestion("self/d_oc_grp1", "x_1", "q_m2", "antigravity", "Pick?", []string{"A", "B"}, true)
+	qCard2, _ := fh.GetCard("question", "q_m2")
+	gw.HandleCardAction(context.Background(), bot, CardActionEvent{
+		EventID: "ev_oob", OperatorID: "ou_owner", MessageID: qCard2.CardMsgID,
+		FormValue: `{"choice_9":true,"answer_text":"should not submit alone"}`,
+	})
+	if fh.answered["q_m2"] != "" {
+		t.Fatalf("out-of-range choice should abort instead of submitting note only, got %q", fh.answered["q_m2"])
+	}
+
+	// 4d. 负索引、错误嵌套表单名、单选表单带 choice_ 均拒绝提交；BOM 附言与 Dart trim 一致
+	gw.HandleCardAction(context.Background(), bot, CardActionEvent{
+		EventID: "ev_neg", OperatorID: "ou_owner", MessageID: qCard2.CardMsgID,
+		FormValue: `{"choice_-1":true,"answer_text":"should not submit"}`,
+	})
+	gw.HandleCardAction(context.Background(), bot, CardActionEvent{
+		EventID: "ev_wrong_form", OperatorID: "ou_owner", MessageID: qCard2.CardMsgID,
+		FormValue: `{"other_form":{"choice_0":true}}`,
+	})
+	if fh.answered["q_m2"] != "" {
+		t.Fatalf("malformed form_value should be rejected, got %q", fh.answered["q_m2"])
+	}
+	gw.HandleCardAction(context.Background(), bot, CardActionEvent{
+		EventID: "ev_bom", OperatorID: "ou_owner", MessageID: qCard2.CardMsgID,
+		FormValue: `{"choice_0":true,"answer_text":"\uFEFF  "}`,
+	})
+	if fh.answered["q_m2"] != "A" {
+		t.Fatalf("BOM-only note should trim to empty and return single choice, got %q", fh.answered["q_m2"])
+	}
+
+	gw.OnQuestion("self/d_oc_grp1", "x_1", "q_single", "antigravity", "Single?", []string{"X", "Y"}, false)
+	qCardSingle, _ := fh.GetCard("question", "q_single")
+	gw.HandleCardAction(context.Background(), bot, CardActionEvent{
+		EventID: "ev_single_choice_field", OperatorID: "ou_owner", MessageID: qCardSingle.CardMsgID,
+		FormValue: `{"choice_0":true,"answer_text":"note"}`,
+	})
+	if fh.answered["q_single"] != "" {
+		t.Fatalf("single-choice form must reject choice_ fields, got %q", fh.answered["q_single"])
+	}
+
+	// 5. 先答后发：答案早于发卡到达时，OnQuestion 落库后应立即补刷收拢
+	fh.questions["q_early"] = QuestionSnap{
+		Discussion: "self/d_oc_grp1", Execution: "x_1", Agent: "antigravity",
+		Body: "Early?", Choices: []string{"A", "B"}, Multi: true, Answer: "A",
+	}
+	gw.OnQuestionAnswered("q_early", "A") // 卡片尚未发，不锁死
+	patchesBeforeEarly := len(fc.patched)
+	gw.OnQuestion("self/d_oc_grp1", "x_1", "q_early", "antigravity", "Early?", []string{"A", "B"}, true)
+	if len(fc.patched) != patchesBeforeEarly+1 {
+		t.Fatalf("expected immediate patch when answered before card saved, got %d", len(fc.patched)-patchesBeforeEarly)
+	}
+	if c, _ := fh.GetCard("question", "q_early"); c.Status != "answered" {
+		t.Fatalf("expected early-answered card status=answered, got %q", c.Status)
+	}
+
+	// 6. Patch 首次失败后保留 waiting 状态，后续补刷可重试成功
+	gw.OnQuestion("self/d_oc_grp1", "x_1", "q_retry_patch", "antigravity", "Retry?", []string{"A", "B"}, true)
+	fc.mu.Lock()
+	fc.patchErr = context.DeadlineExceeded
+	fc.mu.Unlock()
+	gw.OnQuestionAnswered("q_retry_patch", "B")
+	if c, _ := fh.GetCard("question", "q_retry_patch"); c.Status != "waiting" {
+		t.Fatalf("failed patch must keep waiting status, got %q", c.Status)
+	}
+	fc.mu.Lock()
+	fc.patchErr = nil
+	patchesBeforeRetry := len(fc.patched)
+	fc.mu.Unlock()
+	gw.OnQuestionAnswered("q_retry_patch", "B")
+	if len(fc.patched) != patchesBeforeRetry+1 {
+		t.Fatalf("expected retry patch to succeed, got %d", len(fc.patched)-patchesBeforeRetry)
+	}
+	if c, _ := fh.GetCard("question", "q_retry_patch"); c.Status != "answered" {
+		t.Fatalf("expected retried card status=answered, got %q", c.Status)
 	}
 }

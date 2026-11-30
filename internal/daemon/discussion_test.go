@@ -264,8 +264,12 @@ func TestDiscussionQuestion(t *testing.T) {
 		t.Fatalf("choices %q body %q", q.Choices, q.Body)
 	}
 	if _, err := callErr(d.taskAsk, map[string]any{"task": x.TaskID, "caller": x.Worker, "execution": x.ID, "question": "q",
-		"choices": []string{"1", "2", "3", "4", "5", "6", "7"}}); err == nil {
-		t.Fatal("seven choices accepted")
+		"choices": []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"}}); err == nil {
+		t.Fatal("eleven choices accepted")
+	}
+	if _, err := callErr(d.taskAsk, map[string]any{"task": x.TaskID, "caller": x.Worker, "execution": x.ID, "question": "q",
+		"choices": []string{"   "}, "multi": true}); err == nil {
+		t.Fatal("multi-choice without non-empty choices accepted")
 	}
 	if _, err := callErr(d.taskAsk, map[string]any{"task": x.TaskID, "caller": x.Worker, "execution": x.ID, "question": "q",
 		"choices": []string{strings.Repeat("x", store.MaxChoiceLen+1)}}); err == nil {

@@ -267,7 +267,7 @@ func workerPrompt(t store.Task, w store.Workspace) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "You are a worker dispatched through Posse. Task ID: %s.\n", t.ID)
 	fmt.Fprintf(&b, "Your coordinator is %s. It cannot see this terminal, so reach it only with these shell commands:\n\n", who)
-	fmt.Fprintf(&b, "posse task ask %s \"<question>\"\n", t.ID)
+	fmt.Fprintf(&b, "posse task ask %s [--choice \"<option>\"]... [--multi] \"<question>\"\n", t.ID)
 	b.WriteString("  Ask the coordinator and wait; the command prints the answer. Use it instead of asking here or with a question tool: nobody is watching this terminal. It waits up to 9 minutes, so give your shell tool a 10-minute timeout; if it times out, run the command it prints to keep waiting on the same question.\n\n")
 	fmt.Fprintf(&b, "posse task check %s\n", t.ID)
 	b.WriteString("  Read follow-up notes from the coordinator. Run it at natural checkpoints and once more right before reporting.\n\n")
@@ -473,6 +473,8 @@ type taskAskParams struct {
 	Execution string `json:"execution"` // 讨论任务必带
 	// Choices 是可选答案：讨论里画成按钮，别的任务写进问题正文
 	Choices []string `json:"choices"`
+	// Multi 标记是否允许同时选多项（需搭配 Choices 使用）
+	Multi bool `json:"multi"`
 }
 
 type taskAskResult struct {
@@ -494,9 +496,6 @@ func (d *Daemon) taskAsk(ctx context.Context, raw json.RawMessage) (any, error) 
 	if err := authorizeWorker(t, p.Caller); err != nil {
 		return nil, err
 	}
-	if p.Choices, err = store.NormalizeChoices(p.Choices); err != nil {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
-	}
 	var q store.Message
 	if p.Resume != "" {
 		q, err = d.store.Message(p.Resume)
@@ -508,32 +507,40 @@ func (d *Daemon) taskAsk(ctx context.Context, raw json.RawMessage) (any, error) 
 				return nil, discRoundErr(t, p.Execution)
 			}
 		}
-	} else if t.DiscussionID != "" {
-		if t.Status != store.TaskRunning {
-			return nil, rpc.Errorf(rpc.CodeConflict, "task %s is already %s", t.ID, t.Status)
-		}
-		if p.Question = strings.TrimSpace(p.Question); p.Question == "" {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "question required")
-		}
-		if q, err = d.discAsk(t, p); err != nil {
-			return nil, err
-		}
 	} else {
-		if t.Status != store.TaskRunning {
-			return nil, rpc.Errorf(rpc.CodeConflict, "task %s is already %s", t.ID, t.Status)
+		if p.Choices, err = store.NormalizeChoices(p.Choices); err != nil {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
 		}
-		if p.Question = strings.TrimSpace(p.Question); p.Question == "" {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "question required")
+		if p.Multi && len(p.Choices) == 0 {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "multi-choice requires at least one --choice")
 		}
-		if len(p.Choices) > 0 {
-			p.Question += "\n\n" + store.ChoiceList(p.Choices)
+		if t.DiscussionID != "" {
+			if t.Status != store.TaskRunning {
+				return nil, rpc.Errorf(rpc.CodeConflict, "task %s is already %s", t.ID, t.Status)
+			}
+			if p.Question = strings.TrimSpace(p.Question); p.Question == "" {
+				return nil, rpc.Errorf(rpc.CodeBadRequest, "question required")
+			}
+			if q, err = d.discAsk(t, p); err != nil {
+				return nil, err
+			}
+		} else {
+			if t.Status != store.TaskRunning {
+				return nil, rpc.Errorf(rpc.CodeConflict, "task %s is already %s", t.ID, t.Status)
+			}
+			if p.Question = strings.TrimSpace(p.Question); p.Question == "" {
+				return nil, rpc.Errorf(rpc.CodeBadRequest, "question required")
+			}
+			if len(p.Choices) > 0 {
+				p.Question += "\n\n" + store.ChoiceList(p.Choices, p.Multi)
+			}
+			q = store.Message{ID: store.NewID("m_"), TaskID: t.ID, Kind: "question", Body: p.Question, CreatedAt: time.Now()}
+			if err := d.store.AddMessage(q); err != nil {
+				return nil, err
+			}
+			d.taskNotify()
+			go d.deliver(t.Coordinator)
 		}
-		q = store.Message{ID: store.NewID("m_"), TaskID: t.ID, Kind: "question", Body: p.Question, CreatedAt: time.Now()}
-		if err := d.store.AddMessage(q); err != nil {
-			return nil, err
-		}
-		d.taskNotify()
-		go d.deliver(t.Coordinator)
 	}
 	timeout := defaultAskTimeout
 	if p.TimeoutMs > 0 {
@@ -550,15 +557,19 @@ func (d *Daemon) taskAsk(ctx context.Context, raw json.RawMessage) (any, error) 
 		if cur, err := d.store.Task(t.ID); err == nil && cur.Status != store.TaskRunning {
 			return nil, rpc.Errorf(rpc.CodeConflict, "task %s was %s before an answer arrived", t.ID, cur.Status)
 		}
+		resumeCmd := fmt.Sprintf("posse task ask %s --resume %s", t.ID, q.ID)
+		if p.Execution != "" {
+			resumeCmd = fmt.Sprintf("posse task ask %s --execution %s --resume %s", t.ID, p.Execution, q.ID)
+		}
 		select {
 		case <-changed:
 		case <-ctx.Done():
 			// 常驻进程退出时问题已经记下了，调用方要改成 resume 接着等，不能再问一遍
-			e := rpc.Errorf(rpc.CodeRestarting, "daemon is shutting down; keep waiting with: posse task ask %s --resume %s", t.ID, q.ID)
+			e := rpc.Errorf(rpc.CodeRestarting, "daemon is shutting down; keep waiting with: %s", resumeCmd)
 			e.Data, _ = json.Marshal(map[string]string{"resume": q.ID})
 			return nil, e
 		case <-deadline.C:
-			return nil, rpc.Errorf(rpc.CodeTimeout, "no answer yet to question %s; keep waiting with: posse task ask %s --resume %s", q.ID, t.ID, q.ID)
+			return nil, rpc.Errorf(rpc.CodeTimeout, "no answer yet to question %s; keep waiting with: %s", q.ID, resumeCmd)
 		}
 	}
 }

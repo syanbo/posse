@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -33,6 +34,17 @@ type ExecSnap struct {
 	TraceCount int
 }
 
+// QuestionSnap 是重启/交接后从存储恢复提问卡片所需的快照信息。
+type QuestionSnap struct {
+	Discussion string
+	Execution  string
+	Agent      string
+	Body       string
+	Choices    []string
+	Multi      bool
+	Answer     string
+}
+
 // Host 由 Daemon 实现，连接飞书网关与 Posse 讨论/权限/工作区能力。
 type Host interface {
 	EnabledAgents() []string
@@ -54,6 +66,7 @@ type Host interface {
 	SaveCard(c store.LarkCard) error
 	GetCard(kind, refID string) (store.LarkCard, error)
 	CardByMessageID(cardMsgID string) (store.LarkCard, error)
+	QuestionSnapshot(questionID string) (QuestionSnap, bool)
 	MarkEvent(botID, eventKey string) (bool, error)
 }
 
@@ -208,6 +221,7 @@ type Gateway struct {
 	promptBriefs map[string]string            // execID -> 原提问简短摘要，供重试后继续带出引用简介
 	activePerms  map[string]*activePerm       // permID -> 正在等待审批的权限卡
 	qCards       map[string]questionMem       // questionID -> 提问卡片上下文
+	patchingQ    map[string]bool              // questionID -> 正在执行 PatchCard，防并发双重刷新；结束后释放
 	staged       map[stagedKey]*stagedBatch   // 单聊纯附件暂存，等待后续指令一并提交
 	debounced    map[stagedKey]*debounceBatch // 连续短文本入站防抖缓存
 	loopCancel   context.CancelFunc
@@ -221,6 +235,7 @@ type questionMem struct {
 	agentName string
 	question  string
 	choices   []string
+	multi     bool
 	cardMsgID string
 }
 
@@ -234,6 +249,7 @@ func NewGateway(home string, client Client, host Host) *Gateway {
 		activeCards: map[string]*activeCard{},
 		activePerms: map[string]*activePerm{},
 		qCards:      map[string]questionMem{},
+		patchingQ:   map[string]bool{},
 		staged:      map[stagedKey]*stagedBatch{},
 		debounced:   map[stagedKey]*debounceBatch{},
 	}
@@ -1354,15 +1370,14 @@ func (g *Gateway) HandleCardAction(ctx context.Context, bot BotConfig, ev CardAc
 		_ = json.Unmarshal([]byte(ev.ActionValue), &val)
 	}
 	action := val["action"]
-	// 表单提交：从 form_value 里读 answer_text，并通过 card_msg_id 反查对应的 questionId
+	// 表单提交：从 form_value 里读勾选项（choice_i）与附言（answer_text），通过 card_msg_id 反查对应的 questionId
 	if action == "" && ev.FormValue != "" {
-		var fv map[string]string
-		if json.Unmarshal([]byte(ev.FormValue), &fv) == nil && strings.TrimSpace(fv["answer_text"]) != "" {
-			if card, err := g.host.CardByMessageID(ev.MessageID); err == nil && card.Kind == "question" {
+		if card, err := g.host.CardByMessageID(ev.MessageID); err == nil && card.Kind == "question" {
+			if ans, ok := g.buildFormAnswer(card.RefID, ev.FormValue); ok {
 				action = "answer_form"
 				val = map[string]string{
 					"questionId": card.RefID,
-					"choice":     strings.TrimSpace(fv["answer_text"]),
+					"choice":     ans,
 				}
 			}
 		}
@@ -1495,6 +1510,9 @@ func (g *Gateway) HandleCardAction(ctx context.Context, bot BotConfig, ev CardAc
 		}
 		if err := g.host.AnswerQuestion(qid, ans); err == nil {
 			g.OnQuestionAnswered(qid, ans)
+		} else if snap, ok := g.host.QuestionSnapshot(qid); ok && strings.TrimSpace(snap.Answer) != "" {
+			// 问题已在其他端回答或早先答过但卡片未收拢时，补刷为已答态
+			g.OnQuestionAnswered(qid, snap.Answer)
 		}
 
 	case "switch_agent":
@@ -1901,7 +1919,7 @@ func (g *Gateway) OnDesktopUserMessage(discKey, body string) {
 }
 
 // OnQuestion 当讨论里的 worker 发起 `posse task ask` 提问时，在飞书发送选项/表单卡片。
-func (g *Gateway) OnQuestion(discKey, execID, questionID, agentName, question string, choices []string) {
+func (g *Gateway) OnQuestion(discKey, execID, questionID, agentName, question string, choices []string, multi bool) {
 	binding, err := g.host.BindingByDiscussion(discKey)
 	if err != nil {
 		return
@@ -1912,7 +1930,7 @@ func (g *Gateway) OnQuestion(discKey, execID, questionID, agentName, question st
 	}
 	effBot, _ := bot.EffectiveForChat(binding.ChatID)
 	agentLabel := g.execAgentLabel(execID, agentName, effBot.Model, effBot.Effort)
-	cardJSON := BuildQuestionCard(effBot.ID, effBot.Name, agentLabel, questionID, question, choices, "")
+	cardJSON := BuildQuestionCard(effBot.ID, effBot.Name, agentLabel, questionID, question, choices, multi, "")
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -1941,24 +1959,198 @@ func (g *Gateway) OnQuestion(discKey, execID, questionID, agentName, question st
 	g.mu.Lock()
 	g.qCards[questionID] = questionMem{
 		botID: effBot.ID, chatID: binding.ChatID, profile: effBot.Profile, botName: effBot.Name,
-		agentName: agentLabel, question: question, choices: choices, cardMsgID: cardMsgID,
+		agentName: agentLabel, question: question, choices: choices, multi: multi, cardMsgID: cardMsgID,
 	}
 	g.mu.Unlock()
+	// 发卡与回答并发（先答后发）：落库后再核对一次答案，若已答立即补刷收拢
+	if snap, ok := g.host.QuestionSnapshot(questionID); ok && strings.TrimSpace(snap.Answer) != "" {
+		g.OnQuestionAnswered(questionID, snap.Answer)
+	}
+}
+
+// buildFormAnswer 解析飞书表单回调的 form_value，支持多选 checker（choice_i）与可选附言（answer_text）。
+func (g *Gateway) buildFormAnswer(questionID, raw string) (string, bool) {
+	formName := "answer_form_" + safeFormName(questionID)
+	checked, hasChoiceField, note, ok := parseQuestionFormValue(raw, formName)
+	if !ok {
+		return "", false
+	}
+	choices, multi, known := g.questionMeta(questionID)
+	if hasChoiceField {
+		if !known || !multi || len(choices) == 0 {
+			log.Printf("lark question %s: rejecting choice form fields (known=%v multi=%v choices=%d)", questionID, known, multi, len(choices))
+			return "", false
+		}
+		selected := make([]bool, len(choices))
+		for idx := range checked {
+			if idx < 0 || idx >= len(choices) {
+				log.Printf("lark question %s: checked choice index %d out of range (%d)", questionID, idx, len(choices))
+				return "", false
+			}
+			selected[idx] = true
+		}
+		ans := store.FormatMultiAnswer(choices, selected, note)
+		if ans == "" {
+			return "", false
+		}
+		return ans, true
+	}
+	if note == "" {
+		return "", false
+	}
+	return note, true
+}
+
+func (g *Gateway) questionMeta(questionID string) (choices []string, multi bool, ok bool) {
+	g.mu.Lock()
+	qm, hit := g.qCards[questionID]
+	g.mu.Unlock()
+	if hit {
+		return qm.choices, qm.multi, true
+	}
+	if snap, hit := g.host.QuestionSnapshot(questionID); hit {
+		return snap.Choices, snap.Multi, true
+	}
+	return nil, false, false
+}
+
+// parseQuestionFormValue 兼容扁平与按精确 form 名嵌套的 form_value，校验 choice_i 索引与布尔值合法性。
+func parseQuestionFormValue(raw, expectedFormName string) (checked map[int]bool, hasChoiceField bool, note string, ok bool) {
+	var top map[string]any
+	if err := json.Unmarshal([]byte(raw), &top); err != nil || len(top) == 0 {
+		return nil, false, "", false
+	}
+	fields := top
+	if !hasQuestionFormKeys(fields) {
+		sub, isMap := top[expectedFormName].(map[string]any)
+		if !isMap || !hasQuestionFormKeys(sub) {
+			return nil, false, "", false
+		}
+		fields = sub
+	}
+	checked = map[int]bool{}
+	for k, v := range fields {
+		if k == "answer_text" {
+			if v == nil {
+				continue
+			}
+			s, isStr := v.(string)
+			if !isStr {
+				return nil, false, "", false
+			}
+			note = strings.TrimSpace(strings.Trim(s, "\uFEFF"))
+			continue
+		}
+		if idxStr, found := strings.CutPrefix(k, "choice_"); found {
+			hasChoiceField = true
+			idx, err := strconv.Atoi(idxStr)
+			if err != nil || idx < 0 {
+				return nil, false, "", false
+			}
+			val, valid := parseFormBool(v)
+			if !valid {
+				return nil, false, "", false
+			}
+			if val {
+				checked[idx] = true
+			}
+		}
+	}
+	return checked, hasChoiceField, note, true
+}
+
+func hasQuestionFormKeys(m map[string]any) bool {
+	for k := range m {
+		if k == "answer_text" || strings.HasPrefix(k, "choice_") {
+			return true
+		}
+	}
+	return false
+}
+
+func parseFormBool(v any) (val bool, ok bool) {
+	switch x := v.(type) {
+	case bool:
+		return x, true
+	case string:
+		s := strings.TrimSpace(x)
+		if strings.EqualFold(s, "true") {
+			return true, true
+		}
+		if strings.EqualFold(s, "false") {
+			return false, true
+		}
+	}
+	return false, false
 }
 
 // OnQuestionAnswered 在问题被飞书、桌面或手机任意一端回答后，刷新飞书问答卡片为「已回答」。
 func (g *Gateway) OnQuestionAnswered(questionID, answer string) {
 	g.mu.Lock()
-	qm, ok := g.qCards[questionID]
-	delete(g.qCards, questionID)
-	g.mu.Unlock()
-	if !ok || qm.cardMsgID == "" {
+	if g.patchingQ[questionID] {
+		g.mu.Unlock()
 		return
 	}
-	cardJSON := BuildQuestionCard(qm.botID, qm.botName, qm.agentName, questionID, qm.question, qm.choices, answer)
+	g.patchingQ[questionID] = true
+	qm, ok := g.qCards[questionID]
+	g.mu.Unlock()
+	defer func() {
+		g.mu.Lock()
+		delete(g.patchingQ, questionID)
+		g.mu.Unlock()
+	}()
+
+	var storedCard store.LarkCard
+	hasCard := false
+	if c, err := g.host.GetCard("question", questionID); err == nil {
+		storedCard, hasCard = c, true
+	}
+	if hasCard && storedCard.Status == "answered" {
+		g.mu.Lock()
+		delete(g.qCards, questionID)
+		g.mu.Unlock()
+		return
+	}
+	if !ok {
+		// 热交接/重启后内存 qCards 为空：从持久化卡片表和问题记录兜底恢复，确保卡片能收拢
+		if !hasCard || storedCard.CardMsgID == "" {
+			return
+		}
+		bot, found := g.botByID(storedCard.BotID)
+		if !found {
+			return
+		}
+		effBot, _ := bot.EffectiveForChat(storedCard.ChatID)
+		snap, _ := g.host.QuestionSnapshot(questionID)
+		qm = questionMem{
+			botID:     effBot.ID,
+			chatID:    storedCard.ChatID,
+			profile:   effBot.Profile,
+			botName:   effBot.Name,
+			agentName: g.execAgentLabel(snap.Execution, snap.Agent, effBot.Model, effBot.Effort),
+			question:  snap.Body,
+			choices:   snap.Choices,
+			multi:     snap.Multi,
+			cardMsgID: storedCard.CardMsgID,
+		}
+	}
+	if qm.cardMsgID == "" {
+		return
+	}
+	cardJSON := BuildQuestionCard(qm.botID, qm.botName, qm.agentName, questionID, qm.question, qm.choices, qm.multi, answer)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_ = g.client.PatchCard(ctx, qm.profile, qm.cardMsgID, cardJSON)
+	if err := g.client.PatchCard(ctx, qm.profile, qm.cardMsgID, cardJSON); err != nil {
+		// Patch 失败保留 qCards 与 waiting 状态，允许后续重试或再次补刷
+		return
+	}
+	g.mu.Lock()
+	delete(g.qCards, questionID)
+	g.mu.Unlock()
+	if hasCard && storedCard.Status != "answered" {
+		storedCard.Status = "answered"
+		_ = g.host.SaveCard(storedCard)
+	}
 }
 
 // WatchPermission 供 Daemon 的 permissionHub 调用：判断终端是否属于启用了审批的飞书绑定，若是则推送审批卡并返回 true。

@@ -278,6 +278,8 @@ type OwnerEvent struct {
 	At       int64  `json:"at,omitempty"`
 	// Choices 是问题的可选答案。房主有 FeatureChoices 才带：旧版房主解不出这个字段，摘要会对不上
 	Choices []string `json:"choices,omitempty"`
+	// Multi 标记该问题是否允许同时选多项。房主有 FeatureMultiChoice 才带
+	Multi bool `json:"multi,omitempty"`
 }
 
 // 房主在 hello 里报的能力：加入者按它决定能不能用新加的事件字段和方法，没报的按旧版对待。
@@ -290,10 +292,12 @@ const (
 	FeatureGuest = "guest"
 	// FeatureMultiTarget：单条消息支持同时 @ 多位成员，各自排一轮并行执行
 	FeatureMultiTarget = "multi_target"
+	// FeatureMultiChoice：问题支持多选以及最多 10 个选项
+	FeatureMultiChoice = "multi_choice"
 )
 
 // HostFeatures 是这一版房主支持的能力。
-var HostFeatures = []string{FeatureChoices, FeatureSummary, FeatureDelegate, FeatureGuest, FeatureMultiTarget}
+var HostFeatures = []string{FeatureChoices, FeatureSummary, FeatureDelegate, FeatureGuest, FeatureMultiTarget, FeatureMultiChoice}
 
 // hostHas 报告加入的讨论的房主（上次连上时）有没有这项能力。
 func hostHas(tx querier, room, feature string) bool {
@@ -313,8 +317,9 @@ func (s *Store) SetHostFeatures(room string, features []string) error {
 
 // MaxChoices、MaxChoiceLen 是一个问题最多带的选项数和每个选项的长度（字符）。
 const (
-	MaxChoices   = 6
-	MaxChoiceLen = 80
+	MaxChoices       = 10
+	legacyMaxChoices = 6 // 不支持 FeatureMultiChoice 的旧版房主最多只认 6 个选项
+	MaxChoiceLen     = 80
 )
 
 // NormalizeChoices 去掉空的、重复的选项；太多或太长时报错。
@@ -337,13 +342,59 @@ func NormalizeChoices(in []string) ([]string, error) {
 }
 
 // ChoiceList 把选项写成正文里的一段（没有按钮的地方用）。
-func ChoiceList(choices []string) string {
+func ChoiceList(choices []string, multi bool) string {
 	var b strings.Builder
-	b.WriteString("Options:")
+	if multi {
+		b.WriteString("Options (select one or more):")
+	} else {
+		b.WriteString("Options:")
+	}
 	for i, c := range choices {
 		fmt.Fprintf(&b, "\n%d. %s", i+1, c)
 	}
 	return b.String()
+}
+
+// FormatMultiAnswer 按统一格式把多选勾选项与可选附言拼成最终答案（飞书与桌面端共用）。
+// 仅选 1 项且无附言时返回原文；其余带勾选的情况每项占一行（"- <choice>"），若有附言空一行接在后面。
+func FormatMultiAnswer(choices []string, selected []bool, note string) string {
+	note = trimAnswerNote(note)
+	var picked []string
+	for i, c := range choices {
+		if i < len(selected) && selected[i] {
+			picked = append(picked, c)
+		}
+	}
+	if len(picked) == 0 {
+		return note
+	}
+	if len(picked) == 1 && note == "" {
+		return picked[0]
+	}
+	var b strings.Builder
+	for i, c := range picked {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString("- ")
+		b.WriteString(c)
+	}
+	if note != "" {
+		b.WriteString("\n\n")
+		b.WriteString(note)
+	}
+	return b.String()
+}
+
+// trimAnswerNote 剔除首尾 Unicode 空白及 BOM（U+FEFF），与 Dart String.trim() 行为一致。
+func trimAnswerNote(s string) string {
+	for {
+		next := strings.TrimSpace(strings.Trim(s, "\uFEFF"))
+		if next == s {
+			return s
+		}
+		s = next
+	}
 }
 
 // 执行事件的种类
@@ -571,15 +622,25 @@ func answerMirror(tx querier, in AnswerInput) (bool, error) {
 	if x.State != ExecWaiting && x.State != ExecRunning {
 		return true, fmt.Errorf("%w: execution is %s", ErrStaleRound, x.State)
 	}
-	var n int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM messages WHERE reply_to=? AND kind='answer'`, in.Question).Scan(&n); err != nil {
-		return true, err
-	}
-	if n > 0 {
+	var prevClientID, prevBody string
+	err = tx.QueryRow(`SELECT client_id, body FROM messages WHERE reply_to=? AND kind='answer' LIMIT 1`, in.Question).Scan(&prevClientID, &prevBody)
+	if err == nil {
+		// 加入的协作讨论里同一 clientId 原样重试幂等返回，不同请求或不同正文继续报冲突
+		if in.ClientID != "" && prevClientID == in.ClientID && prevBody == in.Body {
+			return true, nil
+		}
 		return true, fmt.Errorf("%w: question already answered", ErrConflict)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return true, err
 	}
 	if err := addMessage(tx, in.TaskMsg); err != nil {
 		return true, err
+	}
+	if in.ClientID != "" {
+		if _, err := tx.Exec(`UPDATE messages SET client_id=? WHERE id=?`, in.ClientID, in.TaskMsg.ID); err != nil {
+			return true, err
+		}
 	}
 	if _, err := tx.Exec(`UPDATE messages SET read_at=? WHERE id=? AND read_at IS NULL`, ms(in.At), in.Question); err != nil {
 		return true, err
@@ -1348,8 +1409,11 @@ func (s *Store) ApplyOwnerEvent(ev HostEvent) error {
 			if err != nil {
 				return fmt.Errorf("%w: %v", ErrConflict, err)
 			}
+			if e.Multi && len(choices) == 0 {
+				return fmt.Errorf("%w: multi-choice requires at least one choice", ErrConflict)
+			}
 			q := DiscMessage{ID: NewID("dm_") + NewID(""), Discussion: ev.Room, Kind: DiscQuestion, AuthorMember: m.ID, AuthorName: m.Name, AuthorAgent: m.Agent,
-				Body: e.Body, Execution: x.ID, Question: e.Question, Choices: choices, Rev: rev, CreatedAt: fromMS(at)}
+				Body: e.Body, Execution: x.ID, Question: e.Question, Choices: choices, Multi: e.Multi, Rev: rev, CreatedAt: fromMS(at)}
 			if err := insertDiscMessage(tx, &q); err != nil {
 				return err
 			}

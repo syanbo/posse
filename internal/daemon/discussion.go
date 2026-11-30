@@ -386,8 +386,8 @@ func discWorkerPrompt(disc store.Discussion, m store.Member, t store.Task, x sto
 	fmt.Fprintf(&b, "Current execution: %s\n\n", x.ID)
 	fmt.Fprintf(&b, "posse discussion read --execution %s\n", x.ID)
 	b.WriteString("  Get the request with its context. Long context comes in pages: run the command it prints with --cursor until it says the context is complete. You cannot report before reading all of it.\n\n")
-	fmt.Fprintf(&b, "posse task ask %s --execution %s [--choice \"<option>\"]... \"<question>\"\n", t.ID, x.ID)
-	b.WriteString("  Ask the user and wait; the command prints the answer. When the answer is one of a few options, pass each as --choice: the user answers with one click (they can still type something else). It waits up to 9 minutes, so give your shell tool a 10-minute timeout; if it times out, run the command it prints to keep waiting.\n\n")
+	fmt.Fprintf(&b, "posse task ask %s --execution %s [--choice \"<option>\"]... [--multi] \"<question>\"\n", t.ID, x.ID)
+	b.WriteString("  Ask the user and wait; the command prints the answer. When the answer is one of a few options, pass each as --choice: the user answers with one click (they can still type something else). Add --multi when the user may pick multiple options (and optionally add a note) in one submit, instead of creating combination choices. It waits up to 9 minutes, so give your shell tool a 10-minute timeout; if it times out, run the command it prints to keep waiting.\n\n")
 	fmt.Fprintf(&b, "posse discussion summarize --execution %s --body-file <file>\n", x.ID)
 	fmt.Fprintf(&b, "  Only when the request asks you to summarize the discussion: save the summary (Markdown, at most %d bytes) so that later requests start from it instead of the whole history. Keep decisions, open questions and who is doing what; then report with posse task done as usual.\n\n", store.MaxSummary)
 	fmt.Fprintf(&b, "posse discussion mention --execution %s --to \"<member name>\" --body-file <file>\n", x.ID)
@@ -472,7 +472,7 @@ func (d *Daemon) renderContext(src store.ContextSource) (string, []store.Context
 			b.WriteString("\n")
 		}
 		if len(m.Choices) > 0 {
-			b.WriteString(store.ChoiceList(m.Choices) + "\n")
+			b.WriteString(store.ChoiceList(m.Choices, m.Multi) + "\n")
 		}
 		for _, a := range m.Attachments {
 			path := filepath.Join(src.ProjectPath, a.Path)
@@ -2440,14 +2440,14 @@ func (d *Daemon) discAsk(t store.Task, p taskAskParams) (store.Message, error) {
 		return store.Message{}, discRoundErr(t, "")
 	}
 	q := store.Message{ID: store.NewID("m_"), TaskID: t.ID, Kind: "question", Body: p.Question, CreatedAt: time.Now()}
-	if _, err := d.store.AskExecution(store.AskInput{RoundCheck: store.RoundCheck{Exec: p.Execution, TaskID: t.ID, Worker: p.Caller}, TaskMsg: q, Choices: p.Choices, At: time.Now()}); err != nil {
+	if _, err := d.store.AskExecution(store.AskInput{RoundCheck: store.RoundCheck{Exec: p.Execution, TaskID: t.ID, Worker: p.Caller}, TaskMsg: q, Choices: p.Choices, Multi: p.Multi, At: time.Now()}); err != nil {
 		if errors.Is(err, store.ErrStaleRound) {
 			return q, discRoundErr(t, p.Execution)
 		}
 		return q, discError(err)
 	}
 	d.taskNotify()
-	d.larkOnQuestion(t.DiscussionID, p.Execution, q.ID, t.Agent, p.Question, p.Choices)
+	d.larkOnQuestion(t.DiscussionID, p.Execution, q.ID, t.Agent, p.Question, p.Choices, p.Multi)
 	return q, nil
 }
 

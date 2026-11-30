@@ -171,9 +171,9 @@ func (d *Daemon) larkOnExecFinished(discKey, execID, outcome, body string) {
 	}
 }
 
-func (d *Daemon) larkOnQuestion(discKey, execID, questionID, agentName, question string, choices []string) {
+func (d *Daemon) larkOnQuestion(discKey, execID, questionID, agentName, question string, choices []string, multi bool) {
 	if gw := d.larkGateway(); gw != nil && discKey != "" && questionID != "" {
-		go gw.OnQuestion(discKey, execID, questionID, agentName, question, choices)
+		go gw.OnQuestion(discKey, execID, questionID, agentName, question, choices, multi)
 	}
 }
 
@@ -1114,6 +1114,24 @@ func (h larkHost) GetCard(kind, refID string) (store.LarkCard, error) {
 }
 func (h larkHost) CardByMessageID(cardMsgID string) (store.LarkCard, error) {
 	return h.d.store.LarkCardByMessageID(cardMsgID)
+}
+func (h larkHost) QuestionSnapshot(questionID string) (lark.QuestionSnap, bool) {
+	q, err := h.d.store.QuestionByTaskMessage(questionID)
+	if err != nil {
+		return lark.QuestionSnap{}, false
+	}
+	snap := lark.QuestionSnap{
+		Discussion: q.Discussion,
+		Execution:  q.Execution,
+		Agent:      q.AuthorAgent,
+		Body:       q.Body,
+		Choices:    q.Choices,
+		Multi:      q.Multi,
+	}
+	if a, err := h.d.store.Answer(questionID); err == nil {
+		snap.Answer = a.Body
+	}
+	return snap, true
 }
 func (h larkHost) MarkEvent(botID, eventKey string) (bool, error) {
 	return h.d.store.MarkLarkEvent(botID, eventKey, time.Now())

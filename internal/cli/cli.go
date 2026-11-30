@@ -97,7 +97,7 @@ func init() {
 		{"task retry", "Start a failed, exited, lost or stopped task again in a new worker", "<task> [--model M] [--effort E] [--fast|--no-fast] [--spec S | --spec-file F|-]", cmdTaskRetry},
 		{"task close", "Close a worker terminal (stops the task if still running)", "<task>", cmdTaskClose},
 		{"task clear", "Forget finished tasks", "", cmdTaskClear},
-		{"task ask", "Worker: ask the coordinator and wait for the answer", "<task> [--execution X] [--choice OPTION]... <question> [--resume MSG]", cmdTaskAsk},
+		{"task ask", "Worker: ask the coordinator and wait for the answer", "<task> [--execution X] [--choice OPTION]... [--multi] <question> [--resume MSG]", cmdTaskAsk},
 		{"task check", "Worker: read new messages from the coordinator", "<task> [--execution X]", cmdTaskCheck},
 		{"task done", "Worker: report the outcome (again after each follow-up); discussion workers pass --execution and the full reply", "<task> --summary S [--report FILE] [--failed] [--execution X (--body-file F|- | --body B)]", cmdTaskDone},
 		{"discussion list", "List discussions", "", cmdDiscussionList},

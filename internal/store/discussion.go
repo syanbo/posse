@@ -94,6 +94,7 @@ CREATE TABLE IF NOT EXISTS disc_messages (
 	key_by TEXT NOT NULL DEFAULT '',
 	choices TEXT NOT NULL DEFAULT '',
 	targets TEXT NOT NULL DEFAULT '',
+	multi INTEGER NOT NULL DEFAULT 0,
 	UNIQUE(discussion, seq)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS disc_messages_client ON disc_messages(discussion, client_id) WHERE client_id != '';
@@ -360,6 +361,8 @@ type DiscMessage struct {
 	KeyBy       string `json:"keyBy,omitempty"` // 标关键的人
 	// Choices 是问题附带的可选答案：界面画成按钮，点了就用这段文字回答；也可以不选、自己写
 	Choices []string `json:"choices,omitempty"`
+	// Multi 标记问题是否支持多选（有 Choices 时生效）
+	Multi bool `json:"multi,omitempty"`
 }
 
 // TargetList 返回这条消息 @ 的全部成员（兼容只填了旧单值 Target 的历史消息）。
@@ -456,7 +459,7 @@ func scanMember(row interface{ Scan(...any) error }) (Member, error) {
 	return m, err
 }
 
-const dmsgCols = `id,discussion,seq,kind,author_member,author_name,author_agent,body,quote,target,target_name,execution,question,report,outcome,attachments,client_id,key_at,rev,created_at,author_id,mention,mention_name,key_by,choices,targets`
+const dmsgCols = `id,discussion,seq,kind,author_member,author_name,author_agent,body,quote,target,target_name,execution,question,report,outcome,attachments,client_id,key_at,rev,created_at,author_id,mention,mention_name,key_by,choices,targets,multi`
 
 func scanDiscMessage(row interface{ Scan(...any) error }) (DiscMessage, error) {
 	var m DiscMessage
@@ -464,7 +467,7 @@ func scanDiscMessage(row interface{ Scan(...any) error }) (DiscMessage, error) {
 	var key sql.NullInt64
 	var atts, choices, targets string
 	err := row.Scan(&m.ID, &m.Discussion, &m.Seq, &m.Kind, &m.AuthorMember, &m.AuthorName, &m.AuthorAgent, &m.Body, &m.Quote, &m.Target, &m.TargetName,
-		&m.Execution, &m.Question, &m.Report, &m.Outcome, &atts, &m.ClientID, &key, &m.Rev, &created, &m.AuthorID, &m.Mention, &m.MentionName, &m.KeyBy, &choices, &targets)
+		&m.Execution, &m.Question, &m.Report, &m.Outcome, &atts, &m.ClientID, &key, &m.Rev, &created, &m.AuthorID, &m.Mention, &m.MentionName, &m.KeyBy, &choices, &targets, &m.Multi)
 	if errors.Is(err, sql.ErrNoRows) {
 		return m, ErrNotFound
 	}
@@ -1226,10 +1229,11 @@ func insertDiscMessageAt(tx querier, m *DiscMessage, source string) error {
 		b, _ := json.Marshal(m.Targets)
 		targets = string(b)
 	}
-	_, err := tx.Exec(`INSERT INTO disc_messages(id,discussion,seq,kind,author_member,author_name,author_agent,body,quote,target,target_name,execution,question,report,outcome,attachments,client_id,source,rev,created_at,author_id,mention,mention_name,key_at,key_by,choices,targets)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	multi := m.Multi && len(m.Choices) > 0
+	_, err := tx.Exec(`INSERT INTO disc_messages(id,discussion,seq,kind,author_member,author_name,author_agent,body,quote,target,target_name,execution,question,report,outcome,attachments,client_id,source,rev,created_at,author_id,mention,mention_name,key_at,key_by,choices,targets,multi)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		m.ID, m.Discussion, m.Seq, m.Kind, m.AuthorMember, m.AuthorName, m.AuthorAgent, m.Body, m.Quote, m.Target, m.TargetName, m.Execution, m.Question,
-		m.Report, m.Outcome, atts, m.ClientID, source, m.Rev, ms(m.CreatedAt), m.AuthorID, m.Mention, m.MentionName, key, m.KeyBy, choices, targets)
+		m.Report, m.Outcome, atts, m.ClientID, source, m.Rev, ms(m.CreatedAt), m.AuthorID, m.Mention, m.MentionName, key, m.KeyBy, choices, targets, multi)
 	if isUnique(err) {
 		return fmt.Errorf("%w: duplicate message", ErrConflict)
 	}
@@ -2225,6 +2229,7 @@ type AskInput struct {
 	RoundCheck
 	TaskMsg Message  // 任务的 question 消息
 	Choices []string // 可选答案（已规整）
+	Multi   bool     // 是否允许同时选多项
 	At      time.Time
 }
 
@@ -2257,15 +2262,18 @@ func (s *Store) AskExecution(in AskInput) (DiscMessage, error) {
 			if _, err := tx.Exec(`UPDATE disc_executions SET state='waiting', rev=? WHERE id=?`, rev, x.ID); err != nil {
 				return err
 			}
-			ev := OwnerEvent{Kind: EventQuestion, Question: in.TaskMsg.ID, Body: in.TaskMsg.Body, Choices: in.Choices, At: ms(in.At)}
-			if len(in.Choices) > 0 && !hostHas(tx, x.Discussion, FeatureChoices) {
-				// 旧版房主不认 choices（事件摘要会对不上）：选项写进正文，照常能答
-				ev.Choices, ev.Body = nil, in.TaskMsg.Body+"\n\n"+ChoiceList(in.Choices)
+			multi := in.Multi && len(in.Choices) > 0
+			ev := OwnerEvent{Kind: EventQuestion, Question: in.TaskMsg.ID, Body: in.TaskMsg.Body, Choices: in.Choices, Multi: multi, At: ms(in.At)}
+			if len(in.Choices) > 0 && (!hostHas(tx, x.Discussion, FeatureChoices) ||
+				((multi || len(in.Choices) > legacyMaxChoices) && !hostHas(tx, x.Discussion, FeatureMultiChoice))) {
+				// 旧版房主不认 choices / multi_choice（事件摘要会对不上或超 6 项被拒）：选项写进正文，照常能答
+				ev.Choices, ev.Multi = nil, false
+				ev.Body = in.TaskMsg.Body + "\n\n" + ChoiceList(in.Choices, multi)
 			}
 			return addOutbox(tx, x.Discussion, x.ID, ev)
 		}
 		q = DiscMessage{ID: NewID("dm_") + NewID(""), Discussion: x.Discussion, Kind: DiscQuestion, AuthorMember: m.ID, AuthorName: m.Name, AuthorAgent: m.Agent,
-			Body: in.TaskMsg.Body, Execution: x.ID, Question: in.TaskMsg.ID, Choices: in.Choices, Rev: rev, CreatedAt: in.At}
+			Body: in.TaskMsg.Body, Execution: x.ID, Question: in.TaskMsg.ID, Choices: in.Choices, Multi: in.Multi && len(in.Choices) > 0, Rev: rev, CreatedAt: in.At}
 		if err := insertDiscMessageSrc(tx, &q, in.TaskMsg.ID); err != nil {
 			return err
 		}

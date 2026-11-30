@@ -51,6 +51,7 @@ type discMsg struct {
 	Targets                                                                                                                 []discTargetRef
 	Attachments                                                                                                             []struct{ Name, Path string }
 	Choices                                                                                                                 []string
+	Multi                                                                                                                   bool
 	KeyAt                                                                                                                   *time.Time
 	CreatedAt                                                                                                               time.Time
 }
@@ -205,6 +206,9 @@ func cmdDiscussionShow(e *env, args []string) error {
 				}
 			}
 			fmt.Fprintf(e.out, "%s (%s)\n%s\n", line, m.ID, indent2(m.Body, "    "))
+			if len(m.Choices) > 0 && m.Multi {
+				fmt.Fprintf(e.out, "    (multi-select)\n")
+			}
 			for i, c := range m.Choices {
 				fmt.Fprintf(e.out, "    %d. %s\n", i+1, c)
 			}
