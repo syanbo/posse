@@ -22421,20 +22421,6 @@ func (msgs Messages) SkillsListActions() string {
 	return Catalog.Format(msgs.locale, "skillsListActions", nil)
 }
 
-// SkillsInfo says "Skill Info"
-// in the language the app shows.
-//
-// Shows usage, origin and agent status for the current skill.
-func SkillsInfo() string { return In(i18n.Locale()).SkillsInfo() }
-
-// SkillsInfo says "Skill Info"
-// in the language of msgs.
-//
-// Shows usage, origin and agent status for the current skill.
-func (msgs Messages) SkillsInfo() string {
-	return Catalog.Format(msgs.locale, "skillsInfo", nil)
-}
-
 // SkillsClosePage says "Close Skills Page"
 // in the language the app shows.
 //
@@ -22447,22 +22433,6 @@ func SkillsClosePage() string { return In(i18n.Locale()).SkillsClosePage() }
 // Closes the entire skills page while a file tab is open.
 func (msgs Messages) SkillsClosePage() string {
 	return Catalog.Format(msgs.locale, "skillsClosePage", nil)
-}
-
-// SkillsDetailTab says "Details"
-// in the language the app shows.
-//
-// Permanent tab showing the selected skill's description, usage and agent
-// status.
-func SkillsDetailTab() string { return In(i18n.Locale()).SkillsDetailTab() }
-
-// SkillsDetailTab says "Details"
-// in the language of msgs.
-//
-// Permanent tab showing the selected skill's description, usage and agent
-// status.
-func (msgs Messages) SkillsDetailTab() string {
-	return Catalog.Format(msgs.locale, "skillsDetailTab", nil)
 }
 
 // SkillsOpenNodejs says "Open nodejs.org"

@@ -311,14 +311,14 @@ func TestSkillFileTabsSelectionAndLifetime(t *testing.T) {
 		ui.Row(c).Fill().Children(func() { a.skillTabs(c, alpha) })
 	}, 580, 50)
 	tt.Frame()
-	if r.path != "" || len(r.tabs[alpha.Dir]) != 2 || !tt.HasText("详情") || !tt.HasText("notes.md") {
-		t.Fatal("returning to a skill should show details with its file tabs")
+	if r.path != "" || len(r.tabs[alpha.Dir]) != 2 || !tt.HasText(alpha.Name) || tt.HasText("详情") || !tt.HasText("notes.md") {
+		t.Fatal("returning to a skill should show its name tab with its file tabs")
 	}
 	if err := tt.Click("SKILL.md"); err != nil || r.doc != first || first.preview {
 		t.Fatalf("clicking an existing tab lost its source view: %v", err)
 	}
-	if err := tt.Click("详情"); err != nil || r.doc != nil {
-		t.Fatalf("could not return to pinned details: %v", err)
+	if err := tt.Click(alpha.Name); err != nil || r.doc != nil {
+		t.Fatalf("could not return to pinned skill details: %v", err)
 	}
 	if err := tt.Click("notes.md"); err != nil || r.doc != second || r.doc.mdScroll.Y != 85 {
 		t.Fatalf("could not restore the second file: %v", err)

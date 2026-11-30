@@ -63,15 +63,29 @@ func TestSkillBrowserNavigation(t *testing.T) {
 		t.Fatal("Skills / MCP switch must be in the left sidebar")
 	}
 	actions := []string{m.CommonRevealInFinder(), m.SkillsOpenSourcePage(), m.SkillsUpdate(), m.CommonDelete()}
-	detailTab, ok := tt.Find(m.SkillsDetailTab())
+	if tt.HasText("详情") {
+		t.Fatal("skill detail tab should display the skill name instead of 详情")
+	}
+	mainLeft := navigationWidth() + a.sidebarWidth()
+	panelRect, ok := tt.Find(panelLabel)
 	if !ok {
-		t.Fatal("missing details tab")
+		t.Fatal("missing file panel toggle button")
 	}
 	for _, label := range actions {
 		r, found := tt.Find(label)
-		if !found || r.X < navigationWidth()+a.sidebarWidth() || r.Y < detailTab.Y+detailTab.H {
+		if !found || r.X < mainLeft || r.Y < panelRect.Y+panelRect.H {
 			t.Fatalf("skill action %q is missing from the detail body: %+v", label, r)
 		}
+	}
+	// 详情正文顶部不再重复渲染技能名称，只在顶栏首个标签展示
+	detailOnly := newTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() { a.skillDetail(c, sk) })
+	}, 640, 640)
+	if _, dup := detailOnly.Find(sk.Name); dup {
+		t.Fatalf("skill detail body still renders duplicate skill title %q", sk.Name)
+	}
+	if !detailOnly.HasText(scopeLabel(m, skills.ScopeUser)) || !detailOnly.HasText(sk.Description) {
+		t.Fatal("skill detail body missing metadata or description")
 	}
 	click(panelLabel)
 	settle(tt)
@@ -178,7 +192,7 @@ func TestSkillBrowserCompactToolbar(t *testing.T) {
 	previewSkillGuide(a)
 	a.state.SidebarWidth = sidebarMax()
 	tt := newPreviewTesterSize(a, true, minWindowWidth, minWindowHeight)
-	for _, label := range []string{"详情", "查看源码", a.withKey("开关文件栏", "filesPanel"), "关闭技能页"} {
+	for _, label := range []string{"archify", "查看源码", a.withKey("开关文件栏", "filesPanel"), "关闭技能页"} {
 		r, ok := tt.Find(label)
 		if !ok || r.X+r.W > minWindowWidth || r.W <= 0 {
 			t.Fatalf("%s does not fit: %+v", label, r)
@@ -192,6 +206,16 @@ func TestSkillBrowserCompactToolbar(t *testing.T) {
 	}
 	if a.skills.reader.doc.preview {
 		t.Fatal("compact toolbar did not switch the file to source")
+	}
+	// 超长技能名在窄工具栏里应被截断省略，不把右侧工具按钮顶出窗口
+	longName := "plugin-namespace:very-long-skill-name-that-must-truncate-in-toolbar"
+	a.skills.cat.Skills[0].Name = longName
+	tt.Frame()
+	for _, label := range []string{"预览", a.withKey("开关文件栏", "filesPanel"), "关闭技能页"} {
+		r, ok := tt.Find(label)
+		if !ok || r.X+r.W > minWindowWidth || r.W <= 0 {
+			t.Fatalf("%s pushed out by long skill name: %+v", label, r)
+		}
 	}
 }
 

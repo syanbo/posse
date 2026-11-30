@@ -43,9 +43,12 @@ type skillsView struct {
 	byUse   int // 列表排序：0 按名字，1 按用量（多的在前）
 	page    int // 0 技能，1 MCP
 
-	reader skillReaderView
-	tree   skillTreeView
-	issues bool
+	reader         skillReaderView
+	tree           skillTreeView
+	issues         bool
+	groupCollapsed map[skills.Scope]bool // 手动收起的技能分组；空时全部展开
+	filterKey      string                // 搜索或只看更新期间的临时折叠键，条件变化时重置
+	filterClosed   map[skills.Scope]bool // 搜索或只看更新期间临时收起的分组
 
 	mcpQuery  string
 	mcpAgent  int
@@ -199,7 +202,8 @@ func (a *app) releaseSkills() {
 	s.req++
 	s.reader.close()
 	s.tree.release()
-	*s = skillsView{req: s.req, query: s.query, agent: s.agent, byUse: s.byUse, page: s.page, mcpQuery: s.mcpQuery, mcpAgent: s.mcpAgent,
+	*s = skillsView{req: s.req, query: s.query, agent: s.agent, byUse: s.byUse, page: s.page,
+		groupCollapsed: s.groupCollapsed, mcpQuery: s.mcpQuery, mcpAgent: s.mcpAgent,
 		updates: s.updates, checking: s.checking, checkReq: s.checkReq, onlyUpdates: s.onlyUpdates,
 		statsLoading: s.statsLoading, statsDone: s.statsDone, statsTotal: s.statsTotal}
 }
@@ -424,12 +428,29 @@ func (a *app) skillTotals(c *ui.Context) {
 	hline(c).Margin(0, iconBarPad(), 0, trafficLightX)
 }
 
-func skillGroupHeader(c *ui.Context, label string, n int) {
+func skillGroupHeader(c *ui.Context, scope skills.Scope, label string, n int, open, topGap bool) bool {
 	t := c.Theme()
-	ui.Row(c).Padding(12, navPad, 4, navPad).Gap(6).Children(func() {
-		ui.Text(c, label).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
-		ui.Text(c, fmt.Sprint(n)).FontSize(fsSmall).FontFeatures("tnum").TextColor(colors(t).faint)
+	head := ui.Row(c.Key("skill-group:"+string(scope))).Padding(6, navPad).Gap(4).Radius(rRow).AlignItems(ui.Center).
+		Role(ui.RoleButton).Label(label)
+	if topGap {
+		head.Margin(6, 0, 0, 0)
+	}
+	bg := ui.Transparent
+	if head.Hovered() {
+		bg = colors(t).wash
+	}
+	head.Background(head.AnimateColor("bg", bg, hover))
+	head.Children(func() {
+		turn := float32(0)
+		if open {
+			turn = 90
+		}
+		chev := ui.Icon(c, iconChevron).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+		chev.Rotate(chev.AnimateWith("turn", turn, 150*time.Millisecond, ui.EaseOut))
+		ui.Text(c, label).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted).SingleLine().Shrink(1).MinWidth(0)
+		ui.Text(c, fmt.Sprint(n)).FontSize(fsSmall).FontFeatures("tnum").TextColor(colors(t).faint).Shrink(0)
 	})
+	return head.Clicked()
 }
 
 // skillMarks 是一行末尾四家的状态：用得上的是 agent 的色块，只能手动调用的淡一些，关了的更淡，
@@ -510,12 +531,11 @@ func skillStateTip(m locales.Messages, ag skills.Agent, st skills.Status) string
 	return tip
 }
 
-// skillDetail 是右边的详情：名字、来源和位置，各家的状态，完整的说明。
+// skillDetail 是右边的详情：来源和位置、完整说明、操作、用量和各家状态（技能名称显示在顶栏首个标签上）。
 func (a *app) skillDetail(c *ui.Context, sk skills.Skill) {
 	t := c.Theme()
 	m := L(c)
 	ui.Column(c).Padding(cardPad).Gap(8).Shrink(0).Children(func() {
-		titleText(c, sk.Name, fsTitle).SingleLine().Selectable().Tooltip(sk.Name)
 		var source func()
 		if sk.Source != "" {
 			source = metaMono(c, nil, sk.Source, m.SkillsSourceTip())

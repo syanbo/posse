@@ -8,14 +8,14 @@ import (
 	"posse/internal/skills"
 )
 
-// 详情固定在标签栏开头。文件多时只滚动文件标签，右侧面板开关留在滚动区外。
+// 技能名称固定在标签栏开头，点它回到该技能详情。文件多时只滚动文件标签，右侧面板开关留在滚动区外。
 func (a *app) skillTabs(c *ui.Context, sk skills.Skill) {
 	r, m := &a.skills.reader, L(c)
-	detail := documentTabRow(c.Key("skill-detail-tab"), m.SkillsDetailTab(), r.doc == nil).
+	detail := documentTabRow(c.Key("skill-detail-tab"), sk.Name, r.doc == nil).
 		Role(ui.RoleTab).Checked(r.doc == nil).AlignSelf(ui.Center).
-		Padding(0, 8).Tooltip(m.SkillsInfo())
+		Padding(0, 8).Tooltip(sk.Name).MinWidth(0).Shrink(0.1)
 	detail.Children(func() {
-		tabText(c, ui.Text(c, m.SkillsDetailTab()).FontSize(fsSmall).SingleLine(), r.doc == nil)
+		tabText(c, ui.Text(c, sk.Name).FontSize(fsSmall).SingleLine().MaxWidth(sz(220)).MinWidth(0).Shrink(1), r.doc == nil)
 	})
 	if detail.Clicked() {
 		a.selectSkillDetail(sk)

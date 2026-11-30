@@ -7455,17 +7455,9 @@
   "@skillsListActions": {
     "description": "Menu to rescan skills and check for updates."
   },
-  "skillsInfo": "Skill Info",
-  "@skillsInfo": {
-    "description": "Shows usage, origin and agent status for the current skill."
-  },
   "skillsClosePage": "Close Skills Page",
   "@skillsClosePage": {
     "description": "Closes the entire skills page while a file tab is open."
-  },
-  "skillsDetailTab": "Details",
-  "@skillsDetailTab": {
-    "description": "Permanent tab showing the selected skill's description, usage and agent status."
   },
   "skillsOpenNodejs": "Open nodejs.org",
   "@skillsOpenNodejs": {

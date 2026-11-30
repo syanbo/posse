@@ -1,11 +1,58 @@
 package app
 
 import (
+	"strings"
+
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/history"
 	"posse/internal/skills"
 )
+
+// skillCatalogRow 是技能目录的一行：分组标题（skill 为 -1）或一个技能。
+type skillCatalogRow struct {
+	scope skills.Scope
+	count int
+	skill int
+}
+
+func (s *skillsView) skillFilterKey() string {
+	q := strings.ToLower(strings.TrimSpace(s.query))
+	if q == "" && !s.onlyUpdates {
+		return ""
+	}
+	if s.onlyUpdates {
+		return "u:" + q
+	}
+	return "q:" + q
+}
+
+func (s *skillsView) isSkillGroupOpen(sc skills.Scope) bool {
+	if fk := s.skillFilterKey(); fk != "" {
+		if s.filterKey != fk {
+			return true
+		}
+		return !s.filterClosed[sc]
+	}
+	return !s.groupCollapsed[sc]
+}
+
+func (s *skillsView) toggleSkillGroup(sc skills.Scope) {
+	if fk := s.skillFilterKey(); fk != "" {
+		if s.filterKey != fk {
+			s.filterKey, s.filterClosed = fk, nil
+		}
+		if s.filterClosed == nil {
+			s.filterClosed = map[skills.Scope]bool{}
+		}
+		s.filterClosed[sc] = !s.filterClosed[sc]
+		return
+	}
+	if s.groupCollapsed == nil {
+		s.groupCollapsed = map[skills.Scope]bool{}
+	}
+	s.groupCollapsed[sc] = !s.groupCollapsed[sc]
+}
 
 func (a *app) skillCatalogList(c *ui.Context) {
 	s, m := &a.skills, L(c)
@@ -19,42 +66,74 @@ func (a *app) skillCatalogList(c *ui.Context) {
 		ui.Column(c).Padding(4, iconBarPad(), cardPad, trafficLightX).Children(func() { usageNote(c, message) })
 		return
 	}
-	counts := make(map[skills.Scope]int)
-	cur := -1
-	for i, sk := range list {
-		counts[listScope(sk)]++
-		if sk.Dir == s.sel {
-			cur = i
+	var (
+		rows        []skillCatalogRow
+		visible     []int
+		curRow      = -1
+		curVis      = -1
+		selGroupRow = -1
+	)
+	for i := 0; i < len(list); {
+		group, j := listScope(list[i]), i
+		for j < len(list) && listScope(list[j]) == group {
+			j++
 		}
+		headRow := len(rows)
+		rows = append(rows, skillCatalogRow{scope: group, count: j - i, skill: -1})
+		open := s.isSkillGroupOpen(group)
+		for k := i; k < j; k++ {
+			if list[k].Dir == s.sel {
+				selGroupRow = headRow
+			}
+			if !open {
+				continue
+			}
+			if list[k].Dir == s.sel {
+				curRow = len(rows)
+				curVis = len(visible)
+			}
+			rows = append(rows, skillCatalogRow{scope: group, skill: k})
+			visible = append(visible, k)
+		}
+		i = j
 	}
-	s.list.Key = func(i int) any { return list[i].Dir }
-	if s.reveal && cur >= 0 {
-		s.list.ScrollIntoView(cur)
+	s.list.Key = func(i int) any {
+		if r := rows[i]; r.skill >= 0 {
+			return list[r.skill].Dir
+		}
+		return "group:" + string(rows[i].scope)
+	}
+	if s.reveal {
+		if curRow >= 0 {
+			s.list.ScrollIntoView(curRow)
+		} else if selGroupRow >= 0 {
+			s.list.ScrollIntoView(selGroupRow)
+		}
 		s.reveal = false
 	}
-	ui.List(c.Key("skill-catalog"), &s.list, len(list), func(i int) {
-		sk := list[i]
-		group := listScope(sk)
-		ui.Column(c).Padding(0, navEnd, 2, trafficLightX-navPad).Children(func() {
-			if i == 0 || group != listScope(list[i-1]) {
-				skillGroupHeader(c, scopeLabel(m, group), counts[group])
+	ui.List(c.Key("skill-catalog"), &s.list, len(rows), func(i int) {
+		r := rows[i]
+		if r.skill < 0 {
+			if skillGroupHeader(c, r.scope, scopeLabel(m, r.scope), r.count, s.isSkillGroupOpen(r.scope), i > 0) {
+				s.toggleSkillGroup(r.scope)
 			}
-			a.skillRow(c, sk, cur == i && !s.issues)
-		})
-	}).Grow(1).MinHeight(0).Focusable().FocusRing(false).Label(m.SkillsListLabel())
+			return
+		}
+		a.skillRow(c, list[r.skill], curRow == i && !s.issues)
+	}).Grow(1).MinHeight(0).Padding(4, navEnd, 8, trafficLightX-navPad).Gap(2).Focusable().FocusRing(false).Label(m.SkillsListLabel())
 	if s.issues {
-		cur = -1
+		curVis = -1
 	}
 	switch {
-	case s.list.Shortcut(c, 0, ui.KeyDown) && cur+1 < len(list):
-		cur++
-	case s.list.Shortcut(c, 0, ui.KeyUp) && cur > 0:
-		cur--
-	case s.list.Shortcut(c, 0, ui.KeyEnter) && cur >= 0:
+	case s.list.Shortcut(c, 0, ui.KeyDown) && curVis+1 < len(visible):
+		curVis++
+	case s.list.Shortcut(c, 0, ui.KeyUp) && curVis > 0:
+		curVis--
+	case s.list.Shortcut(c, 0, ui.KeyEnter) && curVis >= 0:
 	default:
 		return
 	}
-	a.selectSkillDetail(list[cur])
+	a.selectSkillDetail(list[visible[curVis]])
 	s.reveal = true
 }
 
