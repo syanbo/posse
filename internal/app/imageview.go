@@ -342,9 +342,9 @@ func (a *app) imageBar(c *ui.Context, d *fileDoc) {
 	})
 }
 
-// frontImage 返回前台的图片文档：工作区选中文件标签、当前文件是图片；没有就是 nil。
+// frontImage 返回前台的图片文档：工作区选中文件标签、当前文件是图片且未被休眠预览覆盖；没有就是 nil。
 func (a *app) frontImage(w *workspace) *fileDoc {
-	if !a.filesActive(w) {
+	if a.parkedPreviewFocused(w) || !a.filesActive(w) {
 		return nil
 	}
 	if d := a.filesFor(w).cur; d != nil && d.kind == docImage && d.diff == nil && d.comp == nil {

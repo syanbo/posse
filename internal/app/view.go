@@ -67,12 +67,14 @@ func (a *app) build(c *ui.Context) {
 		a.syncColumns(w)
 	}
 	cur := a.currentTerminal(w)
+	ids := a.paneIDs(cur)
 	if a.previewingParked(w) != nil {
-		// 预览休眠会话期间暂停后台终端接入，避免顺带拉起默认 lost 终端或白占内核。
-		a.ensurePanes([maxColumns]string{})
-	} else {
-		a.ensurePanes(a.paneIDs(cur))
+		// 预览休眠会话所在格暂停后台终端接入，避免顺带拉起默认 lost 终端或白占内核。
+		if pi := a.parkedPreviewCol(w); pi >= 0 && pi < maxColumns {
+			ids[pi] = ""
+		}
 	}
+	a.ensurePanes(ids)
 	// 拖着的分隔线上一帧没画（那一层收起、变了样、切走）：松手的那一帧不会再画它，拖的状态在这里放掉
 	if (strings.HasPrefix(a.resizingSplit, "split") || a.splitDbl != "") && !a.gripDrawn {
 		a.resizingSplit, a.splitGrab, a.splitDbl = "", 0, ""
@@ -395,7 +397,7 @@ func (a *app) zoomActiveView(w *workspace, step float32) {
 		return
 	}
 	size, def, setSize := a.fontSize, float32(defaultFontSize), a.setFontSize
-	if a.filesActive(w) || a.skillFileActive() || a.selected == historyBoardID && a.history.detail != nil || a.selected == taskBoardID && a.task(a.taskSel) != nil && !a.taskHome {
+	if a.filesActive(w) || a.skillFileActive() || a.selected == historyBoardID && a.history.detail != nil || a.selected == taskBoardID && a.task(a.taskSel) != nil && !a.taskHome || a.parkedPreviewFocused(w) && a.parkedPreview.detail != nil {
 		size, def, setSize = a.editorSize, defaultEditorFontSize, a.setEditorFontSize
 	}
 	if step == 0 {
@@ -845,7 +847,7 @@ func (a *app) selectedSession(w *workspace) string {
 	if w == nil {
 		return ""
 	}
-	if pt := a.previewingParked(w); pt != nil {
+	if pt := a.previewingParked(w); pt != nil && a.parkedPreviewFocused(w) {
 		return pt.ID
 	}
 	if a.filesActive(w) {
@@ -1096,7 +1098,9 @@ func (a *app) navSession(c *ui.Context, w workspace, term terminalInfo, selected
 	if shadow {
 		key = "shadow-" + term.ID
 	}
-	renamingParked := term.Parked && a.renaming == term.ID
+	// 正在当前工作区顶部预览标签中展示时由预览标签承载原地改名，避免侧栏隐藏时无输入框或出现双输入框。
+	previewTabShown := a.selected == w.ID && a.parkedPreview.wsID == w.ID && a.parkedPreview.termID == term.ID
+	renamingParked := term.Parked && a.renaming == term.ID && !previewTabShown
 	line := ui.Row(c.Key(key)).AlignItems(ui.Center).Radius(rControl).Shrink(0).Label(detail).Role(ui.RoleButton)
 	var bg ui.Color
 	if status != "" {
@@ -1837,24 +1841,7 @@ func (a *app) main(c *ui.Context, w *workspace, cur *terminalInfo) {
 func (a *app) mainColumn(c *ui.Context, w *workspace, cur *terminalInfo) {
 	// 各格自带标签栏，贴着顶边的那几格的标签栏在标题栏的位置；浮层盖在标签栏下面
 	ui.Column(c.Key("main-area")).Grow(1).MinHeight(0).Children(func() {
-		if pt := a.previewingParked(w); pt != nil {
-			if len(a.cols) == 1 {
-				a.columnStrip(c, w, 0)
-			} else {
-				a.band(c, func() {
-					name, detail := a.terminalDisplay(L(c), *pt)
-					titleText(c, cmp.Or(detail, name), fsTitle).MaxLines(1).Shrink(1).MinWidth(0)
-					ui.Spacer(c)
-					if iconButton(c.Key("close-parked-preview"), iconClose, a.withKey(L(c).CommonClose(), "closeTab")).Clicked() {
-						a.clearParkedPreview()
-					}
-					a.tabBarButtons(c, w)
-				})
-			}
-			a.parkedSessionPreview(c, w, *pt)
-		} else {
-			a.columnsView(c, w)
-		}
+		a.columnsView(c, w)
 		a.mainBody(c, w, cur)
 	})
 }
@@ -2481,7 +2468,9 @@ func (a *app) tab(c *ui.Context, w *workspace, term terminalInfo, i int, active,
 		a.reorderableTab(c, row, w, term.ID, i)
 	}
 	if row.Clicked() {
-		a.clearParkedPreview()
+		if i == a.parkedPreviewCol(w) {
+			a.clearParkedPreview()
+		}
 		a.selectKey(w, term.ID, a.splitShown())
 	}
 	// 双击改名，和 iTerm、Ghostty 一样

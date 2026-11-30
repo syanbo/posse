@@ -1314,7 +1314,7 @@ func (a *app) sessionDetail(c *ui.Context) {
 	a.renderTranscript(c, ui.Column(c).Grow(1).MinHeight(0).Background(colors(t).card), d, h.tools, &h.messages, &h.placed, h.hitSeq, h.resQuery, h.detailReq)
 }
 
-// 历史页把对话铺满主栏，固定休眠会话放在卡片里，两边共用同一套消息列表。
+// 历史详情和固定休眠会话预览都把对话铺满主栏，共用同一套消息列表。
 func (a *app) renderTranscript(c *ui.Context, pane ui.Element, d *historyDetail, tools bool, list *ui.ListState, placed *bool, hitSeq int, query string, imageReq uint64) {
 	t := c.Theme()
 	s := d.Session

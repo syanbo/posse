@@ -145,6 +145,8 @@ func (a *app) stepTab(w *workspace, dir int) {
 	}
 	if len(tabs) > 1 {
 		a.selectTab(w, tabs[(cur+dir+len(tabs))%len(tabs)])
+	} else if len(tabs) == 1 && a.parkedPreviewFocused(w) {
+		a.selectTab(w, tabs[0])
 	}
 }
 

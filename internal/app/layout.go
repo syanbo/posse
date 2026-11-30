@@ -287,7 +287,8 @@ func (a *app) prunePanes(now time.Time) {
 			}
 		}
 		if drop {
-			prune(&st, func(l *paneNode) bool { return len(l.Tabs) > 0 })
+			previewPane := a.parkedPreviewPaneID(w)
+			prune(&st, func(l *paneNode) bool { return len(l.Tabs) > 0 || (previewPane != "" && l.ID == previewPane) })
 			a.setLayout(wsID, st)
 		}
 	}
@@ -411,18 +412,20 @@ func (a *app) syncColumns(w *workspace) {
 	}
 	st := saved.clone()
 	changed := false
+	previewPane := a.parkedPreviewPaneID(w)
+	keepLeaf := func(l *paneNode) bool { return len(l.Tabs) > 0 || (previewPane != "" && l.ID == previewPane) }
 	// 关掉、被预览替换掉的文件不留在格里（打开的文件就在窗口进程里，不会像终端列表那样一时不全）；
-	// 格里什么都不剩了就收起
+	// 格里什么都不剩了（且没有休眠预览撑着）就收起
 	files := a.files[w.ID] != nil
 	for _, l := range st.Root.leaves(nil) {
 		n := len(l.Tabs)
 		if files {
 			l.Tabs = slices.DeleteFunc(l.Tabs, func(k string) bool { return isDocKey(k) && !slices.Contains(keys, k) })
 		}
-		changed = changed || len(l.Tabs) != n || len(l.Tabs) == 0
+		changed = changed || len(l.Tabs) != n || !keepLeaf(l)
 	}
 	if changed {
-		prune(&st, func(l *paneNode) bool { return len(l.Tabs) > 0 })
+		prune(&st, keepLeaf)
 	}
 	ls := st.Root.leaves(nil)
 	if len(ls) < 2 {
@@ -441,7 +444,7 @@ func (a *app) syncColumns(w *workspace) {
 		focus, changed = ls[0], true
 	}
 	cur := a.currentKey(w)
-	if l, ok := where[cur]; ok && l != focus {
+	if l, ok := where[cur]; ok && l != focus && !(previewPane != "" && focus.ID == previewPane && len(focus.Tabs) == 0) {
 		focus, changed = l, true
 	}
 	for _, k := range keys {
@@ -451,7 +454,7 @@ func (a *app) syncColumns(w *workspace) {
 			changed = true
 		}
 	}
-	if cur != "" && focus.Active != cur {
+	if cur != "" && slices.Contains(focus.Tabs, cur) && focus.Active != cur {
 		focus.Active, changed = cur, true
 	}
 	if st.Focus != focus.ID {
@@ -464,7 +467,7 @@ func (a *app) syncColumns(w *workspace) {
 	for _, k := range keys {
 		present[k] = true
 	}
-	a.tree = a.buildView(&st.Root, nil, keys, present, true, true, true)
+	a.tree = a.buildView(&st.Root, nil, keys, present, previewPane, true, true, true)
 	if len(a.cols) == 0 {
 		single()
 		return
@@ -478,13 +481,17 @@ func (a *app) syncColumns(w *workspace) {
 		return
 	}
 	// 选中的不在了（关掉、刚打开窗口）：换成焦点格选中的那个
-	if active := a.cols[a.pane].active; a.currentKey(w) != active {
+	if active := a.cols[a.pane].active; active != "" && a.currentKey(w) != active {
 		a.selectKey(w, active, false)
+	}
+	// 跨工作区或单格转分屏进入休眠预览时，在目标布局同步后绑定真实焦点格 ID。
+	if a.previewingParked(w) != nil && a.parkedPreview.paneID == "" && a.cols[a.pane].id != "" {
+		a.parkedPreview.paneID = a.cols[a.pane].id
 	}
 }
 
-// buildView 把保存的树 n 变成这一帧显示的树，顺带按顺序把各格放进 a.cols。没有一个标签还在的格不显示。
-func (a *app) buildView(n *paneNode, path []int, keys []string, present map[string]bool, top, left, right bool) *nodeView {
+// buildView 把保存的树 n 变成这一帧显示的树，顺带按顺序把各格放进 a.cols。没有一个标签还在且未被休眠预览占用的格不显示。
+func (a *app) buildView(n *paneNode, path []int, keys []string, present map[string]bool, previewPane string, top, left, right bool) *nodeView {
 	if n.Split == "" {
 		var tabs []string
 		for _, k := range keys {
@@ -492,11 +499,13 @@ func (a *app) buildView(n *paneNode, path []int, keys []string, present map[stri
 				tabs = append(tabs, k)
 			}
 		}
-		if len(tabs) == 0 {
+		if len(tabs) == 0 && (previewPane == "" || n.ID != previewPane) {
 			return nil
 		}
 		active := n.Active
-		if !slices.Contains(tabs, active) {
+		if len(tabs) == 0 {
+			active = ""
+		} else if !slices.Contains(tabs, active) {
 			active = tabs[0]
 		}
 		a.cols = append(a.cols, colView{id: n.ID, tabs: tabs, active: active, top: top, left: left, right: right})
@@ -506,7 +515,7 @@ func (a *app) buildView(n *paneNode, path []int, keys []string, present map[stri
 	// 先看哪些子节点还显示，才知道谁是第一个、最后一个
 	var shown []int
 	for i := range n.Kids {
-		if hasPresent(&n.Kids[i], present) {
+		if hasPresent(&n.Kids[i], present, previewPane) {
 			shown = append(shown, i)
 		}
 	}
@@ -519,7 +528,7 @@ func (a *app) buildView(n *paneNode, path []int, keys []string, present map[stri
 		} else {
 			kt = top && first
 		}
-		kid := a.buildView(&n.Kids[i], append(slices.Clone(path), i), keys, present, kt, kl, kr)
+		kid := a.buildView(&n.Kids[i], append(slices.Clone(path), i), keys, present, previewPane, kt, kl, kr)
 		if kid == nil {
 			continue
 		}
@@ -541,8 +550,11 @@ func (a *app) buildView(n *paneNode, path []int, keys []string, present map[stri
 	return v
 }
 
-func hasPresent(n *paneNode, present map[string]bool) bool {
+func hasPresent(n *paneNode, present map[string]bool, previewPane string) bool {
 	for _, l := range n.leaves(nil) {
+		if previewPane != "" && l.ID == previewPane {
+			return true
+		}
 		if slices.ContainsFunc(l.Tabs, func(k string) bool { return present[k] }) {
 			return true
 		}
@@ -836,13 +848,18 @@ func (a *app) dropColumnKey(w *workspace, key string) {
 		return
 	}
 	focused := st.Focus == from.ID
-	// 只收起这样空掉的格：别的格里一时不在列表里的终端（交接）还要回到原来那格
-	prune(&st, func(l *paneNode) bool { return len(l.Tabs) > 0 })
+	previewPane := a.parkedPreviewPaneID(w)
+	// 只收起这样空掉且未被休眠预览占用的格：别的格里一时不在列表里的终端（交接）还要回到原来那格
+	prune(&st, func(l *paneNode) bool { return len(l.Tabs) > 0 || (previewPane != "" && l.ID == previewPane) })
 	next := ""
 	if l := st.leaf(st.Focus); l != nil {
 		next = l.Active
 	}
 	a.setLayout(w.ID, st)
+	// 休眠预览格刚关掉最后一个底层标签时，保留预览与当前焦点格，不把选中切走。
+	if previewPane != "" && from.ID == previewPane && len(from.Tabs) == 0 && st.Focus == previewPane {
+		return
+	}
 	if focused || a.currentKey(w) == key {
 		a.selectKey(w, next, true)
 	}
@@ -860,8 +877,15 @@ func (a *app) focusColumn(w *workspace, i int, focus bool) {
 		st.Focus = col.id
 		a.setLayout(w.ID, st)
 	}
-	if focus {
-		a.clearParkedPreview()
+	if i == a.parkedPreviewCol(w) {
+		// 同步底层选择保证 syncColumns 维持该格焦点，但不把键盘焦点给被预览覆盖的终端或文件。
+		if col.active != "" {
+			a.selectKey(w, col.active, false)
+		}
+		if focus {
+			a.parkedPreview.focus = true
+		}
+		return
 	}
 	a.selectKey(w, col.active, focus)
 }
@@ -1317,7 +1341,7 @@ func (a *app) cellView(c *ui.Context, w *workspace, i int, boxes *[]ui.Element) 
 	ui.Column(c.Key("cell-" + col.id)).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
 		a.columnStrip(c, w, i)
 		// 目录不在了：提示条在第一格的标签栏下面；空工作区页自己有这些按钮
-		if w.Missing && i == 0 && (a.splitShown() || col.active == filesTabID || isDocKey(col.active) || a.panes[0] != nil) {
+		if w.Missing && i == 0 && (a.splitShown() || col.active == filesTabID || isDocKey(col.active) || a.panes[0] != nil || a.parkedPreviewCol(w) == 0) {
 			a.missingBar(c, w)
 		}
 		body := ui.Column(c.Key("body")).Grow(1).MinHeight(0)
@@ -1353,8 +1377,12 @@ func (a *app) columnPressed(w *workspace, boxes []ui.Element) {
 	}
 }
 
-// columnBody 画第 i 格的内容：选中的终端、文件，或空工作区。
+// columnBody 画第 i 格的内容：休眠历史预览、选中的终端、文件，或空工作区。
 func (a *app) columnBody(c *ui.Context, w *workspace, i int) {
+	if pt := a.previewingParked(w); pt != nil && i == a.parkedPreviewCol(w) {
+		a.parkedSessionPreview(c, w, *pt)
+		return
+	}
 	col := a.cols[i]
 	switch {
 	case col.active == filesTabID:
@@ -1451,16 +1479,21 @@ func (a *app) columnStrip(c *ui.Context, w *workspace, i int) {
 				}
 			}
 		}
+		pt := a.previewingParked(w)
+		previewing := pt != nil && i == a.parkedPreviewCol(w)
 		strip.Children(func() {
 			ui.Row(c).Height(titleHeight(c)).Gap(2).AlignItems(ui.Center).Children(func() {
 				// 拖动排序会在这次遍历里重排终端和文件：遍历副本
 				for _, key := range slices.Clone(col.tabs) {
-					active := key == col.active
+					active := !previewing && key == col.active
 					if d := docs[key]; d != nil {
 						a.docTab(c, w, a.filesFor(w), d, docDetail(L(c), d, names), i, active, focused)
 					} else if term, ok := terms[key]; ok {
 						a.tab(c, w, term, i, active, focused)
 					}
+				}
+				if previewing {
+					a.parkedTab(c, w, *pt, i, true, focused)
 				}
 			})
 		})

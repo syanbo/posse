@@ -700,7 +700,9 @@ func (a *app) docTab(c *ui.Context, w *workspace, v *filesView, d *fileDoc, deta
 	contextMenu(c, row, func(m *popMenu) { a.docTabMenu(c, m, v, d) })
 	a.reorderableTab(c, row, w, docKey(d), i)
 	if row.Clicked() && !(active && focused) {
-		a.clearParkedPreview()
+		if i == a.parkedPreviewCol(w) {
+			a.clearParkedPreview()
+		}
 		a.selectKey(w, docKey(d), true)
 	}
 }

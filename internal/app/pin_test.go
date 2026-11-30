@@ -119,7 +119,30 @@ func TestParkedPreviewLayoutSyncCancelAndViewerQuiet(t *testing.T) {
 		t.Fatalf("leaving workspace must clear parkedPreview and cancel request: termID=%q canceled=%v", a.parkedPreview.termID, canceled)
 	}
 
-	// 3. SSH 查看态渲染休眠预览与菜单必须安静（绝不写 a.err）且隐藏写操作
+	// 3. 预览休眠会话时，顶部保留已有标签并在标签栏中展示休眠预览标签与关闭按钮，下方以历史详情布局展示模型名
+	a.selected = w.ID
+	a.parkedPreview = parkedPreviewView{
+		wsID:   w.ID,
+		termID: "t-parked",
+		detail: &historyDetail{Session: history.Session{
+			Agent: "codex", ID: "sid-v1", Title: "休眠会话", Model: "gpt-5.4",
+		}},
+	}
+	m := locales.In("zh-Hans")
+	ttBand := newTester(a.build, 1000, 700)
+	ttBand.Frame()
+	if !ttBand.HasText("运行中") || !ttBand.HasText("休眠会话") || !ttBand.HasText(shortModel("gpt-5.4")) {
+		t.Fatalf("parked preview must render running tab, parked preview tab, and model in history-detail layout")
+	}
+	if err := ttBand.Click(a.withKey(m.CommonClose(), "closeTab")); err != nil {
+		t.Fatalf("expected close button in parked preview tab: %v", err)
+	}
+	ttBand.Frame()
+	if a.previewingParked(w) != nil {
+		t.Fatalf("clicking close button on parked preview tab must clear parked preview")
+	}
+
+	// 4. SSH 查看态渲染休眠预览与菜单必须安静（绝不写 a.err）且隐藏写操作
 	viewerApp, _ := requestTestApp(t, "remote-1")
 	a.host = viewerApp.host
 	a.remoteInfo = &rpc.RemoteInfo{Features: []string{"terminal.pin.v1"}}
@@ -130,7 +153,6 @@ func TestParkedPreviewLayoutSyncCancelAndViewerQuiet(t *testing.T) {
 		termID: "t-parked",
 		detail: &historyDetail{Session: history.Session{Agent: "codex", ID: "sid-v1", Title: "休眠会话"}},
 	}
-	m := locales.In("zh-Hans")
 	tt2 := newTester(func(c *ui.Context) {
 		a.parkedSessionPreview(c, w, w.Terminals[1])
 		pm := newPopMenu(new(int), -1)
@@ -147,6 +169,237 @@ func TestParkedPreviewLayoutSyncCancelAndViewerQuiet(t *testing.T) {
 	}
 	if tt2.HasText(m.HistoryContinueInPosse()) || tt2.HasText(m.TabUnpin()) {
 		t.Fatal("viewer parked preview must hide Continue and Unpin buttons")
+	}
+}
+
+func TestParkedPreviewSplitFocusEmptyPaneCrossWorkspaceAndZoom(t *testing.T) {
+	a := previewApp(t)
+	w := &a.workspaces[0]
+	w.Terminals = []terminalInfo{
+		{ID: "t-left", WorkspaceID: w.ID, Agent: "claude", Name: "左侧终端", Running: true},
+		{ID: "t-right", WorkspaceID: w.ID, Agent: "codex", Name: "右侧终端", Running: true},
+		{ID: "t-parked", WorkspaceID: w.ID, Agent: "codex", Name: "休眠预览项", SessionID: "sid-split", Pinned: true, Parked: true},
+	}
+	a.indexWorkspaces()
+	a.selected = w.ID
+	a.activeTerm[w.ID] = "t-left"
+	a.state.Panes = map[string]layoutState{
+		w.ID: {
+			Focus: "p1",
+			Root: paneNode{
+				Split: splitH,
+				Kids: []paneNode{
+					{ID: "p1", Tabs: []string{"t-left"}, Active: "t-left", Share: 1},
+					{ID: "p2", Tabs: []string{"t-right"}, Active: "t-right", Share: 1},
+				},
+			},
+		},
+	}
+	m := locales.In("zh-Hans")
+	tt := newTester(a.build, 1200, 700)
+	tt.Frame()
+
+	// 1. 左格打开休眠预览 -> 点右格标签 -> 再点回左格预览标签 -> ⌘W 必须关闭左格预览而非右格终端
+	a.previewParked(w.ID, w.Terminals[2])
+	a.parkedPreview.detail = &historyDetail{Session: history.Session{Agent: "codex", ID: "sid-split", Title: "休眠预览项"}}
+	tt.Frame()
+	if a.parkedPreview.paneID != "p1" || !a.parkedPreviewFocused(w) {
+		t.Fatalf("expected preview anchored & focused on p1, got paneID=%q pane=%d", a.parkedPreview.paneID, a.pane)
+	}
+	// 切去右格（模拟点右格运行中标签或键盘切格）
+	a.focusColumn(w, 1, true)
+	tt.Frame()
+	if a.pane != 1 || a.previewingParked(w) == nil || a.parkedPreviewFocused(w) {
+		t.Fatalf("focusing right pane must keep left parked preview intact: pane=%d preview=%v focused=%v", a.pane, a.previewingParked(w) != nil, a.parkedPreviewFocused(w))
+	}
+	// 点击左格预览标签切回左格，再渲染一帧验证 syncColumns 不会把焦点拉回右格
+	if err := tt.Click("休眠预览项"); err != nil {
+		t.Fatalf("click parked preview tab: %v", err)
+	}
+	tt.Frame()
+	if a.pane != 0 || !a.parkedPreviewFocused(w) {
+		t.Fatalf("clicking back to parked preview tab must keep focus on p1 after next frame: pane=%d", a.pane)
+	}
+	a.closeTab(m)
+	if a.previewingParked(w) != nil || a.confirming {
+		t.Fatalf("Cmd+W on focused parked preview must close preview without touching right terminal: preview=%v confirming=%v", a.previewingParked(w) != nil, a.confirming)
+	}
+
+	// 2. 预览覆盖左格最后一个普通标签时，移除该底层标签不应把预览挪到右格；关闭预览后再收起空格
+	a.focusColumn(w, 0, true)
+	tt.Frame()
+	a.previewParked(w.ID, w.Terminals[2])
+	a.parkedPreview.detail = &historyDetail{Session: history.Session{Agent: "codex", ID: "sid-split", Title: "休眠预览项"}}
+	tt.Frame()
+	w.Terminals = []terminalInfo{
+		{ID: "t-right", WorkspaceID: w.ID, Agent: "codex", Name: "右侧终端", Running: true},
+		{ID: "t-parked", WorkspaceID: w.ID, Agent: "codex", Name: "休眠预览项", SessionID: "sid-split", Pinned: true, Parked: true},
+	}
+	a.dropColumnKey(w, "t-left")
+	tt.Frame()
+	if len(a.cols) != 2 || a.parkedPreviewCol(w) != 0 || a.cols[1].active != "t-right" {
+		t.Fatalf("closing last underlying tab must keep preview in p1 and leave right pane untouched: cols=%+v pcol=%d", a.cols, a.parkedPreviewCol(w))
+	}
+	a.clearParkedPreview()
+	tt.Frame()
+	if len(a.cols) != 1 || a.cols[0].active != "t-right" {
+		t.Fatalf("clearing preview must collapse empty pane back to single pane: cols=%+v", a.cols)
+	}
+
+	// 3. 跨工作区打开休眠预览应锚定目标工作区的焦点格（p2），而非来源工作区的焦点格（p1）
+	w2 := &a.workspaces[1]
+	w2.Terminals = []terminalInfo{
+		{ID: "w2-left", WorkspaceID: w2.ID, Agent: "claude", Name: "目标左", Running: true},
+		{ID: "w2-right", WorkspaceID: w2.ID, Agent: "codex", Name: "目标右", Running: true},
+		{ID: "w2-parked", WorkspaceID: w2.ID, Agent: "codex", Name: "目标休眠", SessionID: "sid-w2", Pinned: true, Parked: true},
+	}
+	a.indexWorkspaces()
+	a.state.Panes[w2.ID] = layoutState{
+		Focus: "p2",
+		Root: paneNode{
+			Split: splitH,
+			Kids: []paneNode{
+				{ID: "p1", Tabs: []string{"w2-left"}, Active: "w2-left", Share: 1},
+				{ID: "p2", Tabs: []string{"w2-right"}, Active: "w2-right", Share: 1},
+			},
+		},
+	}
+	a.activeTerm[w2.ID] = "w2-right"
+	a.selected = w.ID
+	tt.Frame()
+	a.previewParked(w2.ID, w2.Terminals[2])
+	tt.Frame()
+	if a.parkedPreview.paneID != "p2" || a.parkedPreviewCol(w2) != 1 {
+		t.Fatalf("cross-workspace preview must bind to target focus pane p2, got paneID=%q col=%d", a.parkedPreview.paneID, a.parkedPreviewCol(w2))
+	}
+	a.clearParkedPreview()
+
+	// 4. 预览覆盖图片标签时，字号缩放只调编辑器/Markdown 字号，不缩放隐藏的图片
+	a.selected = w.ID
+	v := a.filesFor(w)
+	imgDoc := &fileDoc{fileDocument: &fileDocument{path: "a.png", kind: docImage}, iv: imageView{zoom: 2}}
+	v.docs = []*fileDoc{imgDoc}
+	v.cur = imgDoc
+	a.activeTerm[w.ID] = filesTabID
+	a.editorSize = 16
+	a.parkedPreview = parkedPreviewView{
+		wsID:   w.ID,
+		termID: "t-parked",
+		detail: &historyDetail{Session: history.Session{Agent: "codex", ID: "sid-split", Title: "休眠预览项"}},
+	}
+	tt.Frame()
+	a.zoomActiveView(w, 0)
+	if imgDoc.iv.zoom != 2 {
+		t.Fatalf("zoom while parked preview covers image must not touch hidden image zoom, got %v", imgDoc.iv.zoom)
+	}
+	if a.editorSize != defaultEditorFontSize {
+		t.Fatalf("zoom reset while parked preview focused must reset editorSize, got %v", a.editorSize)
+	}
+
+	// 5. 只有一个普通标签且无其他工作区有标签时，stepTab 也能退出聚焦的休眠预览
+	w2.Terminals = nil
+	v.docs = nil
+	v.cur = nil
+	a.activeTerm[w.ID] = "t-right"
+	a.stepTab(w, 1)
+	if a.previewingParked(w) != nil || a.activeTerm[w.ID] != "t-right" {
+		t.Fatalf("stepTab with single normal tab must exit focused parked preview: preview=%v active=%q", a.previewingParked(w) != nil, a.activeTerm[w.ID])
+	}
+
+	// 6. 隐藏侧栏时，在休眠预览标签上发起重命名仍渲染输入框并响应键盘取消
+	a.state.SidebarHidden = true
+	a.parkedPreview = parkedPreviewView{
+		wsID:   w.ID,
+		termID: "t-parked",
+		detail: &historyDetail{Session: history.Session{Agent: "codex", ID: "sid-split", Title: "休眠预览项"}},
+	}
+	a.startRename(m, w.Terminals[1])
+	tt.Frame()
+	if a.renaming != "t-parked" {
+		t.Fatalf("renaming state cleared unexpectedly: %q", a.renaming)
+	}
+	if _, hasInput := tt.Find(m.TabRenameLabel()); !hasInput {
+		t.Fatalf("expected inline rename input %q to be exposed in accessibility tree when sidebar is hidden", m.TabRenameLabel())
+	}
+	if _, hasClose := tt.Find(a.withKey(m.CommonClose(), "closeTab")); hasClose {
+		t.Fatalf("expected inline rename input to replace static parked preview tab body when sidebar is hidden")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if a.renaming != "" {
+		t.Fatalf("expected rename input in parked preview tab to handle Escape and exit renaming, got %q", a.renaming)
+	}
+}
+
+func TestOpenParkedDoesNotStealFocusAfterSwitchingFileAcrossPanes(t *testing.T) {
+	a := previewApp(t)
+	reqApp, f := requestTestApp(t, "remote-open-parked")
+	takeRequestTestControl(t, reqApp)
+	a.host = reqApp.host
+	w := &a.workspaces[0]
+	w.Terminals = []terminalInfo{
+		{ID: "t-parked", WorkspaceID: w.ID, Agent: "codex", Name: "休眠项", SessionID: "sid-r", Pinned: true, Parked: true},
+	}
+	a.indexWorkspaces()
+	a.selected = w.ID
+	v := a.filesFor(w)
+	doc1 := &fileDoc{fileDocument: &fileDocument{path: "a.go", kind: docText, started: true}}
+	doc2 := &fileDoc{fileDocument: &fileDocument{path: "b.go", kind: docText, started: true}}
+	v.docs = []*fileDoc{doc1, doc2}
+	v.cur = doc1
+	a.activeTerm[w.ID] = filesTabID
+	a.state.Panes = map[string]layoutState{
+		w.ID: {
+			Focus: "p1",
+			Root: paneNode{
+				Split: splitH,
+				Kids: []paneNode{
+					{ID: "p1", Tabs: []string{docKey(doc1)}, Active: docKey(doc1), Share: 1},
+					{ID: "p2", Tabs: []string{docKey(doc2)}, Active: docKey(doc2), Share: 1},
+				},
+			},
+		},
+	}
+
+	// 拦截 terminal.resume，让恢复请求在我们切到右格文件后再返回
+	gate := make(chan struct{})
+	called := make(chan struct{})
+	f.mu.Lock()
+	f.desktopCall = func(_ context.Context, call rpc.DesktopCall) (any, error) {
+		if call.Method == "terminal.resume" {
+			close(called)
+			<-gate
+			return terminalInfo{ID: "t-parked", WorkspaceID: w.ID, Agent: "codex", Name: "休眠项", Running: true, Pinned: true}, nil
+		}
+		return nil, nil
+	}
+	f.mu.Unlock()
+
+	tt := newTester(a.build, 1200, 700)
+	tt.Frame()
+	a.previewParked(w.ID, w.Terminals[0])
+	tt.Frame()
+	a.openParked(w.ID, w.Terminals[0])
+	<-called
+
+	// 等待恢复期间切去右格的另一个文件标签（两边 activeTerm 都是 filesTabID）
+	a.focusColumn(w, 1, true)
+	tt.Frame()
+	close(gate)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		a.runPending()
+		if _, busy := a.resumingParked["t-parked"]; !busy {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, busy := a.resumingParked["t-parked"]; busy {
+		t.Fatal("openParked did not finish in time")
+	}
+	if a.activeTerm[w.ID] != filesTabID || v.cur != doc2 || a.pane != 1 {
+		t.Fatalf("resuming parked session must not steal focus from right pane file: active=%q cur=%v pane=%d", a.activeTerm[w.ID], v.cur, a.pane)
 	}
 }
 
@@ -250,9 +503,10 @@ func TestPreviewPinned(t *testing.T) {
 		termID: "t-parked",
 		detail: &historyDetail{
 			Session: history.Session{
-				Agent: "codex", ID: "sid-parked-1", Title: "性能优化讨论",
+				Agent: "codex", ID: "sid-parked-1", Title: "性能优化讨论", Model: "gpt-5.4",
 				Cwd: w.Path, Branch: "main", Messages: 2, UpdatedAt: time.Now().Add(-20 * time.Minute),
 			},
+			Context: &history.Context{Used: 48000, Window: 200000},
 			Messages: []history.Message{
 				{Seq: 1, Role: "user", Text: "帮我看下侧栏和标签栏固定后怎么省内存？", At: time.Now().Add(-22 * time.Minute)},
 				{Seq: 2, Role: "assistant", Text: "关闭已固定标签时结束进程转入 `parked` 休眠态，侧栏保留原位入口，点击先只读展示历史详情，需要继续时点按钮原地恢复。", At: time.Now().Add(-20 * time.Minute)},
@@ -262,6 +516,9 @@ func TestPreviewPinned(t *testing.T) {
 	tt := newPreviewTester(a, false)
 	tt.Frame()
 	savePNG(t, tt, "pinned-preview.png")
+	ttDark := newPreviewTester(a, true)
+	ttDark.Frame()
+	savePNG(t, ttDark, "pinned-preview-dark.png")
 
 	a.clearParkedPreview()
 	a.state.CloseNoConfirm = false

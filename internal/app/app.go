@@ -1294,7 +1294,7 @@ func (a *app) closeTab(m locales.Messages) {
 		return
 	}
 	w := a.workspace(a.selected)
-	if a.previewingParked(w) != nil {
+	if a.parkedPreviewFocused(w) {
 		a.clearParkedPreview()
 		return
 	}
@@ -1369,10 +1369,21 @@ func (a *app) openParked(wsID string, term terminalInfo) {
 	a.resumingSeq++
 	seq := a.resumingSeq
 	a.resumingParked[term.ID] = parkResume{req: r, seq: seq}
-	// 记住点击时的导航现场：等待期间若用户已切去别的工作区、预览或标签，恢复成功后只刷新列表、不抢焦点。
+	// 记住点击时的完整导航现场（含真实标签键与分屏焦点格）：等待期间若用户已切去别的工作区、格、预览或标签，恢复成功后只刷新列表、不抢焦点。
 	wantWS := a.selected
 	wantPreview := a.parkedPreview.termID
+	wantPreviewPane := a.parkedPreview.paneID
 	wantActive := a.activeTerm[wsID]
+	wantKey := ""
+	wantPreviewFocused := false
+	if w := a.workspace(wsID); w != nil {
+		wantKey = a.currentKey(w)
+		wantPreviewFocused = a.parkedPreviewFocused(w)
+	}
+	wantFocusPane := ""
+	if a.pane >= 0 && a.pane < len(a.cols) {
+		wantFocusPane = a.cols[a.pane].id
+	}
 	go func() {
 		var resumed terminalInfo
 		err := r.call("terminal.resume", map[string]any{"terminal": term.ID}, &resumed, 10*time.Second)
@@ -1386,7 +1397,23 @@ func (a *app) openParked(wsID string, term terminalInfo) {
 			if err != nil {
 				return
 			}
-			stillHere := a.selected == wantWS && a.parkedPreview.termID == wantPreview && a.activeTerm[wsID] == wantActive
+			curKey := ""
+			curPreviewFocused := false
+			if w := a.workspace(wsID); w != nil {
+				curKey = a.currentKey(w)
+				curPreviewFocused = a.parkedPreviewFocused(w)
+			}
+			curFocusPane := ""
+			if a.pane >= 0 && a.pane < len(a.cols) {
+				curFocusPane = a.cols[a.pane].id
+			}
+			stillHere := a.selected == wantWS &&
+				a.parkedPreview.termID == wantPreview &&
+				a.parkedPreview.paneID == wantPreviewPane &&
+				a.activeTerm[wsID] == wantActive &&
+				curKey == wantKey &&
+				curFocusPane == wantFocusPane &&
+				curPreviewFocused == wantPreviewFocused
 			if !stillHere {
 				return
 			}
