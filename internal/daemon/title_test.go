@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -229,6 +230,74 @@ func TestSessionTitleZCodeOnlyChangesBoundSession(t *testing.T) {
 	}
 	if err := db.QueryRow(`SELECT title FROM session WHERE id = ?`, other).Scan(&title); err != nil || title != "Other" {
 		t.Fatalf("another title changed to %q: %v", title, err)
+	}
+}
+
+func TestSessionTitleCursorPreservedAcrossStaleToolHooks(t *testing.T) {
+	d, w := newTestDaemon(t)
+	s, err := d.startTerminal(w, []string{"/bin/cat"}, "cursor", 80, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sendHook := func(event, sid, transcript string) {
+		t.Helper()
+		payload := map[string]string{"session_id": sid}
+		if transcript != "" {
+			payload["transcript_path"] = transcript
+		}
+		b, _ := json.Marshal(payload)
+		res := call(t, d.hookEvent, map[string]any{
+			"terminalId": s.ID, "agent": "cursor", "event": event, "payload": json.RawMessage(b),
+		}).(hookEventResult)
+		if stored := s.Agent(); !reflect.DeepEqual(res.AgentState, stored) {
+			t.Fatalf("%s reply = %+v, stored = %+v", event, res.AgentState, stored)
+		}
+	}
+	// 初始还没有会话 ID 时，工具 hook 照常补填会话归属。
+	sendHook("postToolUse", "cur-init", "/tmp/cur-init.jsonl")
+	if st := s.Agent(); st.SessionID != "cur-init" || st.TranscriptPath != "/tmp/cur-init.jsonl" {
+		t.Fatalf("initial backfill: %+v", st)
+	}
+	// 同一 cursor-agent 进程内切到新会话 cur-new（首轮 beforeSubmitPrompt 可能尚未落盘 transcript）。
+	sendHook("beforeSubmitPrompt", "cur-new", "")
+	if st := s.Agent(); st.SessionID != "cur-new" || st.TranscriptPath != "" {
+		t.Fatalf("after beforeSubmitPrompt switch: %+v", st)
+	}
+	// 工具执行完上报进程启动时的旧 session_id（cur-init），不得把会话归属翻回旧会话。
+	sendHook("postToolUse", "cur-init", "/tmp/cur-init.jsonl")
+	if st := s.Agent(); st.SessionID != "cur-new" || st.TranscriptPath != "" {
+		t.Fatalf("stale postToolUse overwrote session: %+v", st)
+	}
+	// 随后执行 posse session title 绑定到 cur-new；紧接着的旧工具 hook 与本轮 stop 都应保留标题。
+	r := call(t, d.sessionTitle, map[string]any{"terminal": s.ID, "title": "调研｜派活对照 Swarm 优化"}).(sessionTitleResult)
+	sendHook("postToolUse", "cur-init", "/tmp/cur-init.jsonl")
+	sendHook("postToolUseFailure", "cur-init", "/tmp/cur-init.jsonl")
+	sendHook("stop", "cur-new", "/tmp/cur-new.jsonl")
+	if st := s.Agent(); st.SessionID != "cur-new" || st.Title != r.Title || st.TranscriptPath != "/tmp/cur-new.jsonl" {
+		t.Fatalf("after rename and stop: %+v, want title %q", st, r.Title)
+	}
+	if rec, err := d.store.TerminalResume(s.ID); err != nil || rec.SessionID != "cur-new" || rec.SessionTitle != r.Title {
+		t.Fatalf("persisted resume = %+v, err=%v", rec, err)
+	}
+	// 下一轮继续执行工具也不冲掉标题与 transcriptPath。
+	sendHook("beforeSubmitPrompt", "cur-new", "/tmp/cur-new.jsonl")
+	sendHook("postToolUse", "cur-init", "/tmp/cur-init.jsonl")
+	sendHook("stop", "cur-new", "/tmp/cur-new.jsonl")
+	if st := s.Agent(); st.SessionID != "cur-new" || st.Title != r.Title || st.TranscriptPath != "/tmp/cur-new.jsonl" {
+		t.Fatalf("next turn lost title or transcript: %+v", st)
+	}
+	// 真正切到第三个会话时，beforeSubmitPrompt 仍正常切换并清掉旧标题与旧 transcript。
+	sendHook("beforeSubmitPrompt", "cur-third", "")
+	if st := s.Agent(); st.SessionID != "cur-third" || st.Title != "" || st.TranscriptPath != "" {
+		t.Fatalf("real session switch kept old metadata: %+v", st)
+	}
+	_, gen := s.agentIdentity()
+	s.markHooked("claude", "next-agent")
+	for _, status := range []string{agent.StatusWorking, agent.StatusExited} {
+		old := term.AgentState{SessionID: "cur-init", Status: status}
+		if reply := d.setAgentFor(s, old, gen); !reflect.DeepEqual(reply, s.Agent()) || reply.SessionID != "next-agent" {
+			t.Fatalf("rejected generation reported %+v", reply)
+		}
 	}
 }
 

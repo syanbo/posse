@@ -50,11 +50,11 @@ func TestEmptyTitleClears(t *testing.T) {
 }
 
 func TestTitleIsNotDeliveredToDifferentHookSession(t *testing.T) {
-	tm := &Terminal{}
+	tm := &Terminal{agent: AgentState{SessionID: "environment-session", TranscriptPath: "/old/transcript.jsonl"}}
 	tm.SetTitle("pending title", "environment-session", true)
-	// hook 确认属于另一个会话时，不能把环境里那个会话的标题交给它。
+	// hook 确认属于另一个会话时，不能把环境里那个会话的标题和 transcript 带过去。
 	tm.SetAgent(AgentState{SessionID: "hook-session", Status: "working"})
-	if st := tm.Agent(); st.SessionID != "hook-session" || st.Title != "" || st.TitlePending {
+	if st := tm.Agent(); st.SessionID != "hook-session" || st.Title != "" || st.TitlePending || st.TranscriptPath != "" {
 		t.Fatalf("title crossed sessions: %+v", st)
 	}
 	if title := tm.TakeTitle(); title != "" {

@@ -709,7 +709,7 @@ func (t *Terminal) mergeAgent(s AgentState) AgentState {
 	if s.SessionID == "" {
 		s.SessionID = t.agent.SessionID
 	}
-	if s.TranscriptPath == "" {
+	if s.TranscriptPath == "" && s.SessionID == t.agent.SessionID {
 		s.TranscriptPath = t.agent.TranscriptPath
 	}
 	// 标题跟着会话走：同一个会话的后续事件沿用，换了会话（新开的 agent、/clear）就不再是它的标题

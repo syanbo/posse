@@ -190,15 +190,15 @@ func (s *session) markHooked(name, sessionID string) uint64 {
 
 // clearAgentWithState 在同一 session.mu 临界区内校验代际/进程组/会话 ID、保留退出前标题、摘掉 agent 并写入退出态，
 // 遵循 session.mu → Terminal.mu 锁序，避免与新启动 agent 或同进程换会话交错覆盖。
-func (s *session) clearAgentWithState(pg int, wantGen uint64, wantSessionID string, st host.AgentState, trustCurTitle bool) (host.AgentState, bool) {
+func (s *session) clearAgentWithState(pg int, wantGen uint64, wantSessionID string, st host.AgentState, trustCurTitle bool) (prev, next host.AgentState, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.agent == "" || pg != 0 && pg != s.agentPg || wantGen != 0 && s.agentGen != wantGen {
-		return host.AgentState{}, false
+		return prev, next, false
 	}
-	prev := s.Agent()
+	prev = s.Agent()
 	if wantSessionID != "" && prev.SessionID != "" && prev.SessionID != wantSessionID {
-		return host.AgentState{}, false
+		return prev, next, false
 	}
 	s.exitedSessionTitle = prev.Title
 	s.exitedTitle = exitedAgentTitle(s.agent, s.grokName, s.agentTitle)
@@ -207,21 +207,32 @@ func (s *session) clearAgentWithState(pg int, wantGen uint64, wantSessionID stri
 	s.agentTitle, s.grokName = "", ""
 	s.agyDir, s.agyDirs = "", nil
 	s.discussionTurn = discussionTurn{}
-	s.SetAgent(st)
-	return prev, true
+	return s.UpdateAgent(func(host.AgentState) (host.AgentState, bool) { return st, true })
+}
+
+// isCursorToolEvent 报告事件是否为 Cursor 的工具类 hook。
+// cursor-agent 2026.11.22 在进程启动时把初始会话 ID 静态绑定到工具执行器，进程内切到新会话后
+// 这些事件仍会上报旧的 session_id 与 transcript_path，不能覆盖已建立的当前会话归属。
+func isCursorToolEvent(agentName, event string) bool {
+	if agentName != "cursor" {
+		return false
+	}
+	switch event {
+	case "postToolUse", "postToolUseFailure", "preToolUse", "afterShellExecution":
+		return true
+	}
+	return false
 }
 
 // setAgentIfGen 在同一 session.mu 临界区内校验代际并写入非退出态，防止旧实例覆盖新实例的状态。
 func (s *session) setAgentIfGen(st host.AgentState, wantGen uint64) (prev, next host.AgentState, ok bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if wantGen != 0 && s.agentGen != wantGen {
-		return host.AgentState{}, host.AgentState{}, false
-	}
-	prev = s.Agent()
-	next = keepWorking(st, prev)
-	s.SetAgent(next)
-	return prev, next, true
+	return s.updateAgentIfGen(wantGen, func(cur host.AgentState) (host.AgentState, bool) {
+		if isCursorToolEvent(s.agent, st.Event) && cur.SessionID != "" && st.SessionID != "" && st.SessionID != cur.SessionID {
+			st.SessionID = cur.SessionID
+			st.TranscriptPath = cur.TranscriptPath
+		}
+		return keepWorking(st, cur), true
+	})
 }
 
 // updateAgentIfGen 在同一 session.mu 临界区内校验代际并按 fn 更新终端状态。

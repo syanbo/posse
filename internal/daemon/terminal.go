@@ -1333,7 +1333,7 @@ func (d *Daemon) hookEvent(ctx context.Context, raw json.RawMessage) (any, error
 	if p.Agent == "cursor" && (p.Event == "stop" || p.Event == "beforeSubmitPrompt") {
 		s.clearCursorDone()
 	}
-	d.setAgentFor(s, st, gen)
+	res.AgentState = d.setAgentFor(s, st, gen)
 	if p.Agent == "codex" && (p.Event == "Stop" || p.Event == "Interrupt") {
 		d.discKick()
 	}
@@ -1344,7 +1344,6 @@ func (d *Daemon) hookEvent(ctx context.Context, raw json.RawMessage) (any, error
 		res.SessionTitle = s.TakeTitle()
 	}
 	res.Brief = d.sessionBrief(ctx, s, p)
-	res.AgentState = st
 	return res, nil
 }
 
@@ -1426,27 +1425,28 @@ func (d *Daemon) setAgent(s *session, st host.AgentState) {
 }
 
 // setAgentFor 校验实例代际后再记下 agent 状态，防止上一轮 agent 的事件串扰新启动的 agent。
-func (d *Daemon) setAgentFor(s *session, st host.AgentState, wantGen uint64) {
+func (d *Daemon) setAgentFor(s *session, st host.AgentState, wantGen uint64) host.AgentState {
 	if st.Status == agent.StatusExited {
-		d.exitAgentFor(s, st, wantGen, st.SessionID, true)
-		return
+		return d.exitAgentFor(s, st, wantGen, st.SessionID, true)
 	}
 	prev, next, ok := s.setAgentIfGen(st, wantGen)
 	if !ok {
-		return
+		return s.Agent()
 	}
 	d.afterAgent(s, prev, next)
+	return next
 }
 
-func (d *Daemon) exitAgentFor(s *session, st host.AgentState, wantGen uint64, wantSID string, trustCurTitle bool) {
-	prev, ok := s.clearAgentWithState(0, wantGen, wantSID, st, trustCurTitle)
+func (d *Daemon) exitAgentFor(s *session, st host.AgentState, wantGen uint64, wantSID string, trustCurTitle bool) host.AgentState {
+	prev, next, ok := s.clearAgentWithState(0, wantGen, wantSID, st, trustCurTitle)
 	if !ok {
-		return
+		return s.Agent()
 	}
 	s.noteStatus(prev.Status, st.Status)
 	d.schedulePush(s, prev.Status, st.Status)
 	d.refreshAwake()
 	go d.workerGone(s.ID, "worker agent exited before reporting")
+	return next
 }
 
 // keepWorking：主线程停下时后台子 agent 还在跑，不算本轮完成（防休眠、terminal wait、界面和手机都按工作中）。
@@ -1516,7 +1516,7 @@ func (d *Daemon) checkAgentGone(s *session) {
 		return
 	}
 	st := host.AgentState{Status: agent.StatusExited, Event: "process", At: time.Now()}
-	if _, ok := s.clearAgentWithState(pg, gen, "", st, false); !ok {
+	if _, _, ok := s.clearAgentWithState(pg, gen, "", st, false); !ok {
 		return
 	}
 	_, args := agent.OfProcess(pg)
