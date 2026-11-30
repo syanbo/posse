@@ -19,6 +19,7 @@ import (
 
 	"posse/internal/agent"
 	"posse/internal/errtext"
+	"posse/internal/store"
 	"posse/locales"
 )
 
@@ -70,6 +71,7 @@ type discMessage struct {
 	CreatedAt                                                                                                                          time.Time
 	AuthorID, Mention, MentionName, KeyBy                                                                                              string
 	Choices                                                                                                                            []string
+	Multi                                                                                                                              bool
 }
 
 func (m discMessage) targetList() []discTargetRef {
@@ -479,6 +481,13 @@ func (a *app) applyDiscussions(p *discPoll) {
 			b.d.collab = v.Collab
 		}
 		if b.d != nil {
+			if len(b.multiAnswers) > 0 {
+				for _, msg := range b.d.msgs {
+					if msg.Kind == "answer" && msg.Question != "" {
+						delete(b.multiAnswers, msg.Question)
+					}
+				}
+			}
 			a.advanceWantedDisc(b.sel, b.d.rev, p.gen)
 		}
 	}
@@ -1196,19 +1205,53 @@ func (a *app) discMessageRow(c *ui.Context, d *discDetail, msg discMessage) {
 			})
 			a.discMessageBody(c, d, msg)
 			if msg.Kind == "question" && !archived && d.execs[msg.Execution].State == "waiting" && !answered(d, msg) && d.mine(d.execs[msg.Execution].Owner) {
-				// 选项是一键回答，放不下就换行；最后的「回答…」留给选项之外的答案
-				ui.Row(c).Gap(8).Wrap().Children(func() {
-					for i, choice := range msg.Choices {
-						if pressable(textButton(c.Key(fmt.Sprint("choice-", msg.ID, "-", i)), choice)).Clicked() && !b.sending {
-							b.sending = true
-							a.sendDiscAnswer(msg.Question, choice, false)
+				if msg.Multi && len(msg.Choices) > 0 {
+					// 多选题自带可选附言框，清掉可能残留的底部回答态，避免双入口冲突
+					if b.answerQ == msg.Question {
+						b.answerQ = ""
+					}
+					draft := b.multiDraft(msg.Question, len(msg.Choices))
+					changed := false
+					ui.Column(c).Gap(6).Children(func() {
+						for i, choice := range msg.Choices {
+							on := draft.selected[i]
+							if ui.Checkbox(c.Key(fmt.Sprint("mchoice-", msg.ID, "-", i)), &on, choice).Disabled(b.sending).Changed() {
+								draft.selected[i] = on
+								changed = true
+							}
 						}
+						prevNote := draft.note
+						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+							fieldInput(c.Key("mnote-"+msg.ID), &draft.note, m.DiscMultiNotePlaceholder()).Grow(1)
+							if draft.note != prevNote {
+								changed = true
+							}
+							ans := store.FormatMultiAnswer(msg.Choices, draft.selected, draft.note)
+							ready := ans != "" && !b.sending
+							if pressable(accentButton(c.Key("msubmit-"+msg.ID), m.DiscSubmitAnswer()).Disabled(!ready)).Clicked() && ready {
+								b.setMultiDraft(msg.Question, draft)
+								a.sendDiscAnswer(msg.Question, ans, false)
+							}
+						})
+					})
+					if changed {
+						b.setMultiDraft(msg.Question, draft)
 					}
-					if pressable(textButton(c.Key("answer-"+msg.ID), m.DiscAnswerEllipsis())).Clicked() {
-						b.answerQ, b.quote = msg.Question, ""
-						b.clearRecipients()
-					}
-				})
+				} else {
+					// 选项是一键回答，放不下就换行；最后的「回答…」留给选项之外的答案
+					ui.Row(c).Gap(8).Wrap().Children(func() {
+						for i, choice := range msg.Choices {
+							if pressable(textButton(c.Key(fmt.Sprint("choice-", msg.ID, "-", i)), choice)).Clicked() && !b.sending {
+								b.sending = true
+								a.sendDiscAnswer(msg.Question, choice, false)
+							}
+						}
+						if pressable(textButton(c.Key("answer-"+msg.ID), m.DiscAnswerEllipsis())).Clicked() {
+							b.answerQ, b.quote = msg.Question, ""
+							b.clearRecipients()
+						}
+					})
+				}
 			}
 			// 请求下面跟它的执行状态：用户发的，和成员 @ 成员的
 			if msg.Kind == "user" || msg.Kind == "delegate" {

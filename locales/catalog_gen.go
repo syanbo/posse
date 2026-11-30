@@ -28431,6 +28431,38 @@ func (msgs Messages) DiscAnswerEllipsis() string {
 	return Catalog.Format(msgs.locale, "discAnswerEllipsis", nil)
 }
 
+// DiscMultiNotePlaceholder says "Add a note or another answer (optional)…"
+// in the language the app shows.
+//
+// Discussion message: optional note input below multi-select question
+// checkboxes.
+func DiscMultiNotePlaceholder() string { return In(i18n.Locale()).DiscMultiNotePlaceholder() }
+
+// DiscMultiNotePlaceholder says "Add a note or another answer (optional)…"
+// in the language of msgs.
+//
+// Discussion message: optional note input below multi-select question
+// checkboxes.
+func (msgs Messages) DiscMultiNotePlaceholder() string {
+	return Catalog.Format(msgs.locale, "discMultiNotePlaceholder", nil)
+}
+
+// DiscSubmitAnswer says "Submit"
+// in the language the app shows.
+//
+// Discussion message: button that submits selected checkboxes and optional
+// note for a multi-select question.
+func DiscSubmitAnswer() string { return In(i18n.Locale()).DiscSubmitAnswer() }
+
+// DiscSubmitAnswer says "Submit"
+// in the language of msgs.
+//
+// Discussion message: button that submits selected checkboxes and optional
+// note for a multi-select question.
+func (msgs Messages) DiscSubmitAnswer() string {
+	return Catalog.Format(msgs.locale, "discSubmitAnswer", nil)
+}
+
 // DiscAnsweringTo says "Answering {name}"
 // in the language the app shows.
 //

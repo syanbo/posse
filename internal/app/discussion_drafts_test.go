@@ -279,3 +279,29 @@ func TestDiscussionDraftPasteReturnsToOrigin(t *testing.T) {
 		t.Fatalf("successful send did not remove pasted file: %v", err)
 	}
 }
+
+func TestDiscussionMultiDraftSurvivesSwitch(t *testing.T) {
+	a := &app{}
+	switchDraft(a, "a")
+	a.disc.setMultiDraft("q1", multiAnswerDraft{selected: []bool{true, false, true}, note: "明天中午前"})
+	switchDraft(a, "b")
+	if got := a.disc.multiDraft("q1", 3); got.note != "" || got.selected[0] {
+		t.Fatalf("multi draft leaked to another discussion: %+v", got)
+	}
+	switchDraft(a, "a")
+	got := a.disc.multiDraft("q1", 3)
+	if !slices.Equal(got.selected, []bool{true, false, true}) || got.note != "明天中午前" {
+		t.Fatalf("multi draft lost after switch: %+v", got)
+	}
+	// 发送失败保留草稿，发送成功才清理
+	req := a.disc.beginSend("q1", "- A\n- C\n\n明天中午前", false)
+	a.disc.finishSend("a", req, false)
+	if afterFail := a.disc.multiDraft("q1", 3); afterFail.note != "明天中午前" {
+		t.Fatalf("multi draft cleared on failed send: %+v", afterFail)
+	}
+	req2 := a.disc.beginSend("q1", "- A\n- C\n\n明天中午前", false)
+	a.disc.finishSend("a", req2, true)
+	if afterOK := a.disc.multiDraft("q1", 3); afterOK.note != "" || afterOK.selected[0] {
+		t.Fatalf("multi draft not cleared on successful send: %+v", afterOK)
+	}
+}

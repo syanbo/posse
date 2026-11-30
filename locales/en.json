@@ -9662,6 +9662,14 @@
   "@discAnswerEllipsis": {
     "description": "Discussion message: button under a member's open question that switches the input to answering it."
   },
+  "discMultiNotePlaceholder": "Add a note or another answer (optional)…",
+  "@discMultiNotePlaceholder": {
+    "description": "Discussion message: optional note input below multi-select question checkboxes."
+  },
+  "discSubmitAnswer": "Submit",
+  "@discSubmitAnswer": {
+    "description": "Discussion message: button that submits selected checkboxes and optional note for a multi-select question."
+  },
   "discAnsweringTo": "Answering {name}",
   "@discAnsweringTo": {
     "description": "Discussion input: header while answering a member's question. name is the member's name.",

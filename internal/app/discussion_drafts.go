@@ -60,11 +60,34 @@ func (d *discDraftContent) setMention(fp string) {
 	d.mention, d.targets, d.autoTarget = fp, nil, ""
 }
 
+type multiAnswerDraft struct {
+	selected []bool
+	note     string
+}
+
 type discDraft struct {
 	discDraftContent
-	clientID string // 同一份内容失败后重试沿用；编辑后换 ID，避免被去重成旧消息。
-	sending  bool
-	request  *discDraftRequest
+	multiAnswers map[string]multiAnswerDraft // 多选问题的未提交勾选与附言（按任务问题 ID 索引）
+	clientID     string                      // 同一份内容失败后重试沿用；编辑后换 ID，避免被去重成旧消息。
+	sending      bool
+	request      *discDraftRequest
+}
+
+func (d *discDraft) multiDraft(question string, n int) multiAnswerDraft {
+	var cur multiAnswerDraft
+	if d.multiAnswers != nil {
+		cur = d.multiAnswers[question]
+	}
+	sel := make([]bool, n)
+	copy(sel, cur.selected)
+	return multiAnswerDraft{selected: sel, note: cur.note}
+}
+
+func (d *discDraft) setMultiDraft(question string, cur multiAnswerDraft) {
+	if d.multiAnswers == nil {
+		d.multiAnswers = make(map[string]multiAnswerDraft)
+	}
+	d.multiAnswers[question] = multiAnswerDraft{selected: slices.Clone(cur.selected), note: cur.note}
 }
 
 type discDraftRequest struct {
@@ -145,6 +168,9 @@ func (b *discBoard) finishSend(key string, request *discDraftRequest, success bo
 			}
 		} else if d.answerQ == request.question {
 			d.answerQ = ""
+		}
+		if request.question != "" && d.multiAnswers != nil {
+			delete(d.multiAnswers, request.question)
 		}
 	})
 }

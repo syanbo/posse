@@ -115,6 +115,20 @@ func renderDiscussionPreviews(t *testing.T, dark bool, suffix string) {
 	}
 	savePNG(t, tt, "discussions-choices-"+suffix+".png")
 
+	// 多选问题：纵向勾选框 + 可选附言输入 + 提交按钮
+	a = previewApp(t)
+	previewDiscussion(a)
+	a.disc.quote = ""
+	a.disc.d.msgs[4].Multi = true
+	a.disc.d.msgs[4].Choices = []string{"A 宋保 | 历史同问题处理人", "B 翁杰杰 | 近90天该仓高频提交", "C 杨俊杰 | 同平台同组件负责"}
+	a.disc.setMultiDraft("q1", multiAnswerDraft{selected: []bool{true, true, false}, note: "明天中午前先看"})
+	a.disc.reveal = "m5"
+	tt = newPreviewTester(a, dark)
+	for range 3 {
+		tt.Frame()
+	}
+	savePNG(t, tt, "discussions-multi-choices-"+suffix+".png")
+
 	// 成员 @ 成员：消息署成员的名字，带 @ 标签，下面是对方那一轮的状态
 	a = previewApp(t)
 	previewDiscussion(a)

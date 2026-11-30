@@ -1916,6 +1916,8 @@
   "discAgent": "Agent",
   "discAndMore": "还有 {count} 个",
   "discAnswerEllipsis": "回答…",
+  "discMultiNotePlaceholder": "补充说明或其他回答（可选）…",
+  "discSubmitAnswer": "提交",
   "discAnsweringTo": "回答 {name} 的问题",
   "discAnswerLabel": "回答",
   "discAnswerPlaceholder": "你的回答",
