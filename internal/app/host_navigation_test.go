@@ -292,9 +292,10 @@ func TestHostNavigationChatContextMenu(t *testing.T) {
 		t.Fatal("viewer rendered empty remote Drafts entry before creation")
 	}
 
-	// 2. 远端已有草稿工作区时：侧栏顶部渲染「草稿」，右键可执行远端工作区菜单操作
+	// 2. 远端已有草稿工作区时：侧栏顶部渲染「草稿」，右键可执行远端草稿菜单操作且不混入普通项目项
 	b.c.Desktop = &rpc.DesktopIdentity{}
 	b.host.current = hostSnapshot{HostID: "remote", Client: b.c, Connected: true, Controlled: true}
+	b.daemon.Agents = []string{"claude"}
 	b.projects = append(b.projects, project{ID: "p-chat", Name: "Remote chat", Path: b.chatDir})
 	b.workspaces = append(b.workspaces, workspace{ID: "chat-w", ProjectID: "p-chat", Project: "Remote chat", Kind: "main", Path: b.chatDir})
 	b.indexWorkspaces()
@@ -304,12 +305,17 @@ func TestHostNavigationChatContextMenu(t *testing.T) {
 		t.Fatal(err)
 	}
 	settle(tt)
-	if err := tt.Click("在此项目新建工作区…"); err != nil {
+	for _, unwanted := range []string{"在此项目新建工作区…", "移除项目…", "在访达中打开", "更换图标…"} {
+		if tt.HasText(unwanted) {
+			t.Fatalf("remote drafts menu should not contain %q", unwanted)
+		}
+	}
+	if err := tt.Click("草稿默认模型"); err != nil {
 		t.Fatal(err)
 	}
 	settle(tt)
-	if v.active.Load() != b || !b.creating || b.newRequest.app != b || b.newProject != "Remote chat" || a.creating {
-		t.Fatal("drafts menu opened a hidden or local dialog")
+	if v.active.Load() != b || b.chatPicker == nil || b.chatPicker.request.app != b || b.chatPicker.workspace != "chat-w" || a.chatPicker != nil {
+		t.Fatal("drafts menu opened a hidden or local picker")
 	}
 }
 

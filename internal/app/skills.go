@@ -1442,7 +1442,7 @@ func (a *app) skillInstallDialog(c *ui.Context) {
 			where := m.SkillsInstallGlobalNote()
 			if !v.global && w != nil {
 				title = m.SkillsInstallProjectTitle()
-				where = m.SkillsInstallProjectNote(w.Label)
+				where = m.SkillsInstallProjectNote(a.workspaceTitle(m, w))
 			}
 			titleText(c, title, fsTitle)
 			ui.Text(c, where).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.45)
@@ -1653,7 +1653,7 @@ func (a *app) skillNewDialog(c *ui.Context) {
 		ui.Column(c).Width(420).Gap(12).Children(func() {
 			titleText(c, m.SkillsNewTitle(), fsTitle)
 			if w != nil {
-				ui.Text(c, m.SkillsNewNote(w.Label)).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.45)
+				ui.Text(c, m.SkillsNewNote(a.workspaceTitle(m, w))).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.45)
 			}
 			submitted := fieldInput(c, &v.name, m.SkillsNewPlaceholder()).AutoFocus().Submitted()
 			name := strings.TrimSpace(v.name)

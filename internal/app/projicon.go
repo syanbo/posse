@@ -191,8 +191,8 @@ func (a *app) editProjectIcon(p project) {
 }
 
 // pickProjectIcon 让用户选一张图片导入成草稿；在后台调用，系统对话框会等用户选完。
-func (a *app) pickProjectIcon(m locales.Messages, p project) {
-	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.win, Title: m.ProjectIconPickTitle(p.Name), ButtonLabel: m.ProjectIconPickButton(),
+func (a *app) pickProjectIcon(m locales.Messages, p project, displayName string) {
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.win, Title: m.ProjectIconPickTitle(displayName), ButtonLabel: m.ProjectIconPickButton(),
 		DefaultPath: p.Path, Filters: []mygo.FileFilter{{Name: m.ProjectIconImages(), Extensions: []string{"png", "jpg", "jpeg", "gif", "webp", "svg"}}}})
 	var name string
 	if err == nil && len(paths) > 0 {
@@ -261,16 +261,22 @@ func (a *app) pruneProjectIcons(ps []project) {
 	}
 }
 
-// projectIconDialog 是右键项目行"更换图标…"打开的对话框：填文字或 emoji、选一张图片，或恢复默认的文件夹。
+// projectIconDialog 是右键项目或草稿行"更换图标…"打开的对话框：填文字或 emoji、选一张图片，或恢复默认图标。
 func (a *app) projectIconDialog(c *ui.Context) {
 	e := &a.iconEdit
 	if !e.open {
 		return
 	}
 	t, m := c.Theme(), L(c)
+	displayName := a.projectTitle(m, e.project)
+	defaultIcon := a.projectDefaultIcon(e.project.ID)
 	cancel := func() {
 		e.open = false
 		a.dropIconFile(e.image, e.project.ID)
+	}
+	if !a.request().canWrite() {
+		cancel()
+		return
 	}
 	open := true
 	ui.Modal(c, &open, func() {
@@ -278,8 +284,8 @@ func (a *app) projectIconDialog(c *ui.Context) {
 			titleText(c, m.ProjectIconTitle(), fsTitle)
 			// 照侧栏项目行的样子预览
 			ui.Row(c).Height(sz(32)).Padding(0, navPad).Gap(8).Radius(rControl).Background(colors(t).fill).AlignItems(ui.Center).Children(func() {
-				a.projectGlyph(c, e.draft(), iconFolder)
-				ui.Text(c, e.project.Name).FontSize(fsBody).SingleLine()
+				a.projectGlyph(c, e.draft(), defaultIcon)
+				ui.Text(c, displayName).FontSize(fsBody).SingleLine()
 			})
 			submitted := fieldInput(c, &e.text, m.ProjectIconTextPlaceholder()).AutoFocus().Submitted()
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -289,7 +295,7 @@ func (a *app) projectIconDialog(c *ui.Context) {
 				}
 				if pressable(textButton(c, label)).Clicked() && !e.picking {
 					e.picking = true
-					go a.pickProjectIcon(m, e.project)
+					go a.pickProjectIcon(m, e.project, displayName)
 				}
 				if e.draft() != (projectIcon{}) && pressable(textButton(c, m.CommonResetToDefault())).Clicked() {
 					a.dropIconFile(e.image, e.project.ID)

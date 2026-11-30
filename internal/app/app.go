@@ -1121,9 +1121,9 @@ func (a *app) noticeStatus(w workspace, t terminalInfo) {
 	if a.win.IsFocused() && a.selected == w.ID && a.showing(t.ID) {
 		return
 	}
-	body := w.Label
+	body := a.workspaceTitle(m, &w)
 	if t.AgentState != nil && t.AgentState.Message != "" {
-		body = m.AppNoticeBody(w.Label, truncate(t.AgentState.Message, 120))
+		body = m.AppNoticeBody(body, truncate(t.AgentState.Message, 120))
 	}
 	n := mygo.NewNotification(mygo.NotificationOptions{ID: "posse:" + w.ID + ":" + t.ID, Title: title, Body: body, Group: w.ID})
 	go func() {
@@ -1760,6 +1760,7 @@ func (r appRequest) pinTerminal(id string, pinned, ifNotParked bool) {
 // 常驻进程要求先删掉 worktree 工作区，这里先挡住并说明要删哪些。
 func (a *app) askRemoveProject(m locales.Messages, w workspace) {
 	r := a.request()
+	projectName := a.workspaceProjectTitle(m, w)
 	var worktrees []string
 	for _, x := range a.byProject[w.ProjectID] {
 		if x.Kind == "worktree" {
@@ -1787,18 +1788,18 @@ func (a *app) askRemoveProject(m locales.Messages, w workspace) {
 			}
 		}
 		if len(paths) == 0 {
-			a.confirm(m.AppRemoveProjectConfirm(w.Project), m.AppRemoveProjectBody(), m.CommonRemove(), remove(false))
+			a.confirm(m.AppRemoveProjectConfirm(projectName), m.AppRemoveProjectBody(), m.CommonRemove(), remove(false))
 			return
 		}
-		a.confirmChoice(m.AppOrphanProjectTitle(w.Project), m.AppOrphanProjectBody(strings.Join(paths, "\n")),
+		a.confirmChoice(m.AppOrphanProjectTitle(projectName), m.AppOrphanProjectBody(strings.Join(paths, "\n")),
 			m.AppOrphanKeepFiles(), remove(false), m.AppOrphanDeleteFiles(), remove(true))
 		return
 	}
 	if len(worktrees) > 0 {
-		a.err = m.AppRemoveWorktreesFirst(w.Project, strings.Join(worktrees, m.AppListSeparator()))
+		a.err = m.AppRemoveWorktreesFirst(projectName, strings.Join(worktrees, m.AppListSeparator()))
 		return
 	}
-	a.confirm(m.AppRemoveProjectConfirm(w.Project), m.AppRemoveProjectBody(), m.CommonRemove(), func() {
+	a.confirm(m.AppRemoveProjectConfirm(projectName), m.AppRemoveProjectBody(), m.CommonRemove(), func() {
 		r.call("project.rm", map[string]any{"project": w.ProjectID, "force": true}, nil, 30*time.Second)
 		r.refresh()
 	})
@@ -1865,7 +1866,7 @@ func (a *app) askRemoveOrphan(m locales.Messages, w workspace) {
 			r.refresh()
 		}
 	}
-	a.confirmChoice(m.AppOrphanWorkspaceTitle(displayName(&w)), m.AppOrphanWorkspaceBody(w.Path),
+	a.confirmChoice(m.AppOrphanWorkspaceTitle(a.workspaceTitle(m, &w)), m.AppOrphanWorkspaceBody(w.Path),
 		m.AppOrphanKeepFiles(), remove(false), m.AppOrphanDeleteFiles(), remove(true))
 }
 
@@ -1882,7 +1883,7 @@ func (a *app) askRemoveMissing(m locales.Messages, w workspace) {
 			repo = x.Path
 		}
 	}
-	a.confirm(m.AppRemoveWorkspaceConfirm(displayName(&w)), m.AppRemoveWorkspaceBody(), m.CommonRemove(), func() {
+	a.confirm(m.AppRemoveWorkspaceConfirm(a.workspaceTitle(m, &w)), m.AppRemoveWorkspaceBody(), m.CommonRemove(), func() {
 		if r.call("workspace.rm", map[string]any{"workspace": w.ID, "force": true}, nil, 30*time.Second) != nil {
 			return
 		}
@@ -1899,26 +1900,26 @@ func (a *app) askRemoveMissing(m locales.Messages, w workspace) {
 // relocateWorkspace 给目录已经不在的工作区重新选目录（目录在外面挪了地方）。
 func (a *app) relocateWorkspace(m locales.Messages, w workspace) {
 	r := a.request()
+	title := m.AppRelocateTitle(a.workspaceTitle(m, &w))
+	relocate := func(path string) {
+		if r.call("workspace.relocate", map[string]any{"workspace": w.ID, "path": path}, nil, 30*time.Second) == nil {
+			r.refresh()
+		}
+	}
 	if r.client != nil && r.client.Remote {
-		r.chooseTargetDirectory(m.AppRelocateTitle(displayName(&w)), m.AppRelocateButton(), filepath.Dir(w.Path), func(path string) {
-			if r.call("workspace.relocate", map[string]any{"workspace": w.ID, "path": path}, nil, 30*time.Second) == nil {
-				r.refresh()
-			}
-		})
+		r.chooseTargetDirectory(title, m.AppRelocateButton(), filepath.Dir(w.Path), relocate)
 		return
 	}
 	if !r.canChooseLocalDirectory() {
 		return
 	}
-	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.win, Title: m.AppRelocateTitle(displayName(&w)), ButtonLabel: m.AppRelocateButton(),
-		DefaultPath: nearestDir(w.Path), Directory: true})
-	if err != nil || len(paths) == 0 {
-		return
-	}
-	if r.call("workspace.relocate", map[string]any{"workspace": w.ID, "path": paths[0]}, nil, 30*time.Second) != nil {
-		return
-	}
-	r.refresh()
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.win, Title: title, ButtonLabel: m.AppRelocateButton(),
+			DefaultPath: nearestDir(w.Path), Directory: true})
+		if err == nil && len(paths) > 0 {
+			relocate(paths[0])
+		}
+	}()
 }
 
 // nearestDir 是 path 往上第一个还在的目录，选目录的对话框从这里开始。
@@ -2121,20 +2122,29 @@ func (a *app) dropGoneWorktreesRequest(ctx context.Context, ws []workspace, q ap
 	if len(gone) == 0 {
 		return ws
 	}
-	var names []string
+	var removed []workspace
 	for _, w := range gone {
 		if q.invoke(ctx, "workspace.rm", map[string]any{"workspace": w.ID, "force": true}, nil) != nil {
 			keep = append(keep, w)
 			continue
 		}
-		names = append(names, displayName(&w))
+		removed = append(removed, w)
 		if p := mainPath[w.ProjectID]; p != "" && q.current() {
 			gitx.PruneWorktrees(ctx, p)
 		}
 	}
-	if len(names) > 0 && a.win != nil {
-		m := appL()
-		q.update(func() { a.notify(m.AppWorkspacesRemoved(strings.Join(names, m.AppListSeparator())), "", nil) })
+	if len(removed) > 0 {
+		q.update(func() {
+			m := appL()
+			// 首次轮询时窗口还没有工作区列表，用本轮取得的主工作区判定草稿归属。
+			chatDir := filepath.Clean(a.chatPath())
+			names := make([]string, 0, len(removed))
+			for _, w := range removed {
+				root := mainPath[w.ProjectID]
+				names = append(names, w.title(m, root != "" && filepath.Clean(root) == chatDir))
+			}
+			a.notify(m.AppWorkspacesRemoved(strings.Join(names, m.AppListSeparator())), "", nil)
+		})
 	}
 	return keep
 }

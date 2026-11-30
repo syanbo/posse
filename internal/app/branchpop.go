@@ -717,7 +717,7 @@ func (a *app) branchRow(c *ui.Context, w *workspace, v *filesView, b gitx.Branch
 		ui.Spacer(c)
 		switch {
 		case inOther && otherWs != nil:
-			ui.Text(c, L(c).BranchInWorkspace(displayName(otherWs))).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(1)
+			ui.Text(c, L(c).BranchInWorkspace(a.workspaceTitle(L(c), otherWs))).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(1)
 		case inOther:
 			// 不是 posse 建的 worktree（别的工具或命令行建的）：报目录名，悬停看完整路径
 			ui.Text(c, "worktree · "+filepath.Base(other)).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(1).Tooltip(other)
@@ -780,7 +780,7 @@ func (a *app) branchMenu(c *ui.Context, m *popMenu, w *workspace, v *filesView, 
 			if !b.Current {
 				switch {
 				case inOther && otherWs != nil:
-					if m.Item(L(c).BranchSwitchToWorkspace(displayName(otherWs))).Chosen() {
+					if m.Item(L(c).BranchSwitchToWorkspace(a.workspaceTitle(L(c), otherWs))).Chosen() {
 						a.checkoutBranch(L(c), w, v, b)
 					}
 				case inOther:
@@ -866,7 +866,7 @@ func (a *app) branchMenu(c *ui.Context, m *popMenu, w *workspace, v *filesView, 
 	if a.branchControls() && !b.Current {
 		switch {
 		case inOther && otherWs != nil:
-			if m.Item(lm.BranchSwitchToWorkspace(displayName(otherWs))).Chosen() {
+			if m.Item(lm.BranchSwitchToWorkspace(a.workspaceTitle(lm, otherWs))).Chosen() {
 				done()
 				a.selected, a.revealSel = otherWs.ID, true
 			}

@@ -65,6 +65,99 @@ func (a *app) isChat(id string) bool {
 	return w != nil && w.ID == id
 }
 
+func (a *app) isChatProject(projectID string) bool {
+	w := a.chatWorkspace()
+	return w != nil && w.ProjectID == projectID
+}
+
+func (a *app) projectDefaultIcon(projectID string) *ui.SVG {
+	if a.isChatProject(projectID) {
+		return iconScratch
+	}
+	return iconFolder
+}
+
+func (a *app) projectTitle(l locales.Messages, p project) string {
+	if a.isChatProject(p.ID) {
+		return l.ChatTitle()
+	}
+	return p.Name
+}
+
+func (a *app) workspaceProjectTitle(l locales.Messages, w workspace) string {
+	if a.isChat(w.ID) || a.isChatProject(w.ProjectID) {
+		return l.ChatTitle()
+	}
+	return w.Project
+}
+
+// 历史记录和远端快照可能包含已移除的工作区；只有当前主机还能确认草稿身份时才替换记录里的名称。
+func (a *app) workspaceRecordLabel(m locales.Messages, id, label string) string {
+	if w := a.workspace(id); w != nil {
+		return w.recordLabel(m, a.chatWorkspace(), label)
+	}
+	return label
+}
+
+func (w *workspace) recordLabel(m locales.Messages, scratch *workspace, fallback string) string {
+	if scratch != nil && w.ProjectID == scratch.ProjectID {
+		return w.title(m, true)
+	}
+	return fallback
+}
+
+type workspaceChoice struct {
+	id, value, title string
+}
+
+// 下拉框按显示文字选项，表单仍保存常驻进程的原值；同名选项附上 ID 以免选中另一工作区或项目。
+func chooseWorkspaceTitle(c *ui.Context, value *string, choices []workspaceChoice) bool {
+	counts := make(map[string]int, len(choices))
+	for _, item := range choices {
+		counts[item.title]++
+	}
+	titles := make([]string, len(choices))
+	selected := *value
+	for i, item := range choices {
+		title := item.title
+		if counts[title] > 1 && item.id != "" {
+			for counts[title] > 0 {
+				title += " (" + item.id + ")"
+			}
+			counts[title] = 1
+		}
+		titles[i] = title
+		if item.value == *value {
+			selected = title
+		}
+	}
+	if ui.Select(c, &selected, titles).Changed() {
+		if i := slices.Index(titles, selected); i >= 0 {
+			*value = choices[i].value
+			return true
+		}
+	}
+	return false
+}
+
+func (a *app) projectSelect(c *ui.Context, value *string) bool {
+	m := L(c)
+	choices := make([]workspaceChoice, 0, len(a.projects))
+	for _, p := range a.projects {
+		choices = append(choices, workspaceChoice{p.ID, p.Name, a.projectTitle(m, p)})
+	}
+	return chooseWorkspaceTitle(c, value, choices)
+}
+
+func (a *app) workspaceChoices(m locales.Messages, list []workspace) []workspaceChoice {
+	choices := make([]workspaceChoice, 0, len(list))
+	scratch := a.chatWorkspace()
+	for _, w := range list {
+		choices = append(choices, workspaceChoice{w.ID, w.Label, w.recordLabel(m, scratch, w.Label)})
+	}
+	return choices
+}
+
 // chatOnly 报告项目是不是只有草稿主工作区：它在项目树顶部单独置顶展示，不再重复列进下方项目树。
 // 草稿项目里另加了其他工作区时照常在项目树完整列出，免得那些工作区找不到。
 func (a *app) chatOnly(ws []workspace) bool {
@@ -89,8 +182,30 @@ func scratchPlusButton(c *ui.Context, tip string, rightmost bool) ui.Element {
 	return b
 }
 
-func (a *app) chatContextMenu(c *ui.Context, target ui.Element, w *workspace, writable bool) {
-	if !writable && w == nil {
+func (a *app) addChatDefaultModelItem(c *ui.Context, m *popMenu, w *workspace) {
+	l := L(c)
+	item := m.Item(l.ChatDefaultModel()).Icon(iconSliders)
+	if pref := a.state.ChatLaunch; pref.Agent != "" {
+		item.Tail(func() {
+			ui.Text(c, agentTitle(pref.Agent)).FontSize(fsSmall).TextColor(c.Theme().TextMuted).Shrink(0)
+		})
+	}
+	if item.Chosen() {
+		wsID := ""
+		if w != nil {
+			wsID = w.ID
+		}
+		a.openChatPicker(wsID, false)
+	}
+}
+
+// scratchContextMenu 是置顶「草稿」行及行尾加号的右键菜单：只保留草稿适用的启动、目录、图标与痕迹清理操作，
+// 不混入多 Git 仓库、新建工作区和移除项目等普通项目菜单项。
+func (a *app) scratchContextMenu(c *ui.Context, target ui.Element, w *workspace) {
+	canWrite := a.request().canWrite()
+	hasAgents := len(a.agentChoices()) > 0
+	hasLocal := !a.remoteHost() && w != nil
+	if !canWrite && !hasLocal {
 		return
 	}
 	l := L(c)
@@ -98,20 +213,48 @@ func (a *app) chatContextMenu(c *ui.Context, target ui.Element, w *workspace, wr
 		if m.chosen >= 0 && a.views != nil {
 			a.showModule(workspacesBoardID)
 		}
-		if writable {
-			item := m.Item(l.ChatDefaultModel()).Icon(iconSliders)
-			if pref := a.state.ChatLaunch; pref.Agent != "" {
-				item.Tail(func() {
-					ui.Text(c, agentTitle(pref.Agent)).FontSize(fsSmall).TextColor(c.Theme().TextMuted).Shrink(0)
-				})
+		if canWrite && hasAgents {
+			a.addChatDefaultModelItem(c, m, w)
+			m.Separator()
+		}
+		if canWrite {
+			targetWS := workspace{ID: chatVirtualID, Kind: "main", Path: a.chatPath()}
+			if w != nil {
+				targetWS = *w
 			}
-			if item.Chosen() {
-				wsID := ""
-				if w != nil {
-					wsID = w.ID
+			a.addAgentMenuItems(c, m, targetWS, -1, true, true, true)
+		}
+		if hasLocal {
+			if canWrite {
+				m.Separator()
+			}
+			if m.Item(l.CommonOpenInFinder()).Icon(iconFolder).Chosen() {
+				if err := mygo.Shell.OpenPath(w.Path); err != nil {
+					a.err = l.SidebarOpenInFinderError(errtext.Text(err))
 				}
-				a.openChatPicker(wsID, false)
 			}
+			if p := a.projectByID(w.ProjectID); p != nil && m.Item(l.SidebarChangeIcon()).Icon(iconImage).Disabled(!canWrite).Chosen() {
+				a.editProjectIcon(*p)
+			}
+			if m.Item(l.SidebarCleanTraces()).Icon(iconEraser).Disabled(!canWrite).Chosen() {
+				a.askCleanTraces(l, *w)
+			}
+		}
+	})
+}
+
+// chatContextMenu 用于草稿项目包含多个工作区、退回下方项目树展示时的右键菜单。
+func (a *app) chatContextMenu(c *ui.Context, target ui.Element, w *workspace, writable bool) {
+	canPick := writable && len(a.agentChoices()) > 0
+	if !canPick && w == nil {
+		return
+	}
+	contextMenu(c, target, func(m *popMenu) {
+		if m.chosen >= 0 && a.views != nil {
+			a.showModule(workspacesBoardID)
+		}
+		if canPick {
+			a.addChatDefaultModelItem(c, m, w)
 			if w != nil {
 				m.Separator()
 			}
@@ -155,7 +298,7 @@ func (a *app) scratchItem(c *ui.Context) bool {
 					plusClicked = true
 					a.openChat(l, true)
 				}
-				a.chatContextMenu(c, plus, nil, writable)
+				a.scratchContextMenu(c, plus, nil)
 			}
 		}
 		selected := a.selected == chatVirtualID
@@ -170,7 +313,7 @@ func (a *app) scratchItem(c *ui.Context) bool {
 			row.ScrollIntoView()
 			a.revealSel = false
 		}
-		a.chatContextMenu(c, row, nil, writable)
+		a.scratchContextMenu(c, row, nil)
 		if !a.state.SidebarHidden {
 			anchor := row
 			if plus != (ui.Element{}) {
@@ -185,6 +328,9 @@ func (a *app) scratchItem(c *ui.Context) bool {
 	if open == nil {
 		open = new(bool)
 		*open = true
+		if a.sectionsOpen == nil {
+			a.sectionsOpen = map[string]*bool{}
+		}
 		a.sectionsOpen[w.ProjectID] = open
 	}
 	sessions := sidebarSessions(w.Terminals)
@@ -225,7 +371,7 @@ func (a *app) scratchItem(c *ui.Context) bool {
 								plusClicked = true
 								a.openChat(l, true)
 							}
-							a.chatContextMenu(c, plus, w, writable)
+							a.scratchContextMenu(c, plus, w)
 						}
 						if len(sessions) > 0 {
 							before := *open
@@ -250,7 +396,7 @@ func (a *app) scratchItem(c *ui.Context) bool {
 			row.ScrollIntoView()
 			a.revealSel = false
 		}
-		a.chatContextMenu(c, row, w, writable)
+		a.scratchContextMenu(c, row, w)
 		if !a.state.SidebarHidden {
 			anchor := row
 			if plus != (ui.Element{}) {

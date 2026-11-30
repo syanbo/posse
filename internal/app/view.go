@@ -745,12 +745,12 @@ func (a *app) projectHeader(c *ui.Context, p project, ws []workspace, open *bool
 		}
 		navDisclosure(c, open, L(c).SidebarShowWorkspaces(len(ws)), L(c).SidebarHideWorkspaces(len(ws)))
 	}
-	icon := func() { a.projectGlyph(c, a.projIcons[p.ID], iconFolder) }
+	icon := func() { a.projectGlyph(c, a.projIcons[p.ID], a.projectDefaultIcon(p.ID)) }
 	sub := shortPath(ws[0].Path)
 	if a.state.ProjectMetaHidden {
 		sub = ""
 	}
-	row := a.navRowAt(c, "head", false, icon, p.Name, sub, "", trailing)
+	row := a.navRowAt(c, "head", false, icon, a.projectTitle(L(c), p), sub, "", trailing)
 	if row.Clicked() {
 		*open = !*open
 	}
@@ -1030,7 +1030,7 @@ func (a *app) whereOf(c *ui.Context, w workspace) string {
 	if p == nil {
 		return cmp.Or(w.Shown, w.Name)
 	}
-	return workspaceWhere(L(c), *p, a.byProject[w.ProjectID], w)
+	return workspaceWhere(L(c), a.projectTitle(L(c), *p), a.byProject[w.ProjectID], w)
 }
 
 // navRowGap 是侧栏会话行之间的间隔，连接线要跨过它。
@@ -1252,7 +1252,7 @@ func (a *app) workspaceMenu(c *ui.Context, m *popMenu, w workspace) {
 		}
 	}
 	m.Separator()
-	if !a.remoteHost() && w.Kind == "main" && m.Item(lm.SidebarChangeIcon()).Icon(iconImage).Chosen() {
+	if !a.remoteHost() && w.Kind == "main" && m.Item(lm.SidebarChangeIcon()).Icon(iconImage).Disabled(!a.request().canWrite()).Chosen() {
 		if p := a.projectByID(w.ProjectID); p != nil {
 			a.editProjectIcon(*p)
 		}
@@ -1995,7 +1995,7 @@ func (a *app) missingBar(c *ui.Context, w *workspace) {
 		ui.Text(c, m.TabMissingFolder(shortPath(w.Path))).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(1).Tooltip(w.Path)
 		ui.Spacer(c)
 		if pressable(textButton(c, m.TabLocateFolder())).Clicked() {
-			go a.relocateWorkspace(m, *w)
+			a.relocateWorkspace(m, *w)
 		}
 		if pressable(textButton(c, missingRemoveLabel(m, w))).Clicked() {
 			a.askRemoveMissing(m, *w)
@@ -2015,7 +2015,7 @@ func (a *app) missingActions(c *ui.Context, w *workspace) {
 			FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.5)
 		ui.Row(c).Gap(8).Children(func() {
 			if pressable(accentButton(c, m.TabLocateFolder())).Clicked() {
-				go a.relocateWorkspace(m, *w)
+				a.relocateWorkspace(m, *w)
 			}
 			if pressable(textButton(c, missingRemoveLabel(m, w))).Clicked() {
 				a.askRemoveMissing(m, *w)
@@ -2746,9 +2746,19 @@ func displayName(w *workspace) string {
 	return w.Label
 }
 
-func (a *app) workspaceTitle(l locales.Messages, w *workspace) string {
-	if w != nil && (w.ID == chatVirtualID || a.isChat(w.ID)) {
-		return l.ChatTitle()
+func (a *app) workspaceTitle(m locales.Messages, w *workspace) string {
+	if w == nil {
+		return ""
+	}
+	return w.title(m, a.isChatProject(w.ProjectID))
+}
+
+func (w *workspace) title(m locales.Messages, scratch bool) string {
+	if w.ID == chatVirtualID || scratch && w.Kind == "main" {
+		return m.ChatTitle()
+	}
+	if scratch {
+		return m.ChatTitle() + "/" + cmp.Or(w.Shown, w.Name)
 	}
 	return displayName(w)
 }
@@ -2941,13 +2951,9 @@ func (a *app) newWorkspaceDialog(c *ui.Context) {
 		// 英文的 agent 选择条（"Workspace Only" 加四家 agent）在 380 里放不下
 		ui.Column(c).Width(440).Gap(12).Children(func() {
 			titleText(c, m.NewWorkspaceTitle(), fsTitle)
-			var names []string
 			kind := ""
-			for _, p := range a.projects {
-				names = append(names, p.Name)
-				if p.Name == a.newProject {
-					kind = p.Kind
-				}
+			if p := a.projectByName(a.newProject); p != nil {
+				kind = p.Kind
 			}
 			// 不是仓库的项目目录下有仓库（Works 这种）：勾上的仓库各建一个 worktree
 			var repos, picked []string
@@ -2963,7 +2969,7 @@ func (a *app) newWorkspaceDialog(c *ui.Context) {
 				}
 			}
 			ui.Column(c).Gap(6).Children(func() {
-				ui.Select(c, &a.newProject, names)
+				a.projectSelect(c, &a.newProject)
 				hint := m.NewWorkspaceFolderHint()
 				switch {
 				case kind == "git":

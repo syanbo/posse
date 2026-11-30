@@ -77,7 +77,7 @@ func (a *app) stashTake(m locales.Messages, v *filesView, g *gitState, s gitx.St
 	}
 	where := m.GitStashWhereBranch(other)
 	if owner != nil {
-		where = m.GitStashWhereWorkspace(displayName(owner), other)
+		where = m.GitStashWhereWorkspace(a.workspaceTitle(m, owner), other)
 	}
 	a.confirm(m.GitStashOtherConfirm(what), m.GitStashOtherBody(where, what), m.GitOperationAnyway(what), func() { a.update(send) })
 }

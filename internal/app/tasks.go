@@ -609,7 +609,7 @@ func (a *app) taskRow(c *ui.Context, task taskInfo) {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				// 图标代替 agent 名字，悬停提示是名字
 				agentTile(c, task.Agent, smallIcon())
-				ui.Text(c, task.Workspace).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(1).Shrink(1)
+				ui.Text(c, a.workspaceRecordLabel(m, task.WorkspaceID, task.Workspace)).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(1).Shrink(1)
 			})
 			preview, color := taskStatusText(m, task), t.TextMuted
 			switch {
@@ -687,7 +687,7 @@ func (a *app) taskDetailView(c *ui.Context, task taskInfo) {
 							ui.Text(c, taskStatusText(m, task)).FontSize(fsSmall).TextColor(color).MaxLines(1)
 						})
 					}
-					metaRow(c, status, meta(c, agentTitle(task.Agent)), metaMono(c, workspaceIcon(task.WorkspaceKind), task.Workspace, ""),
+					metaRow(c, status, meta(c, agentTitle(task.Agent)), metaMono(c, workspaceIcon(task.WorkspaceKind), a.workspaceRecordLabel(m, task.WorkspaceID, task.Workspace), ""),
 						meta(c, a.coordinatorLabel(m, task)), meta(c, L(c).AppDateTime(task.CreatedAt)))
 				})
 			})
@@ -929,10 +929,6 @@ func (a *app) dispatchDialog(c *ui.Context) {
 	ui.Modal(c, &a.dispatching, func() {
 		ui.Column(c).Width(460).Gap(12).Children(func() {
 			titleText(c, m.TasksDispatchTitle(), fsTitle)
-			var labels []string
-			for _, w := range a.workspaces {
-				labels = append(labels, w.Label)
-			}
 			w := a.workspaceByLabel(a.dWorkspace)
 			isGit := false
 			if w != nil {
@@ -941,7 +937,7 @@ func (a *app) dispatchDialog(c *ui.Context) {
 				}
 			}
 			ui.Column(c).Gap(6).Children(func() {
-				ui.Select(c, &a.dWorkspace, labels)
+				chooseWorkspaceTitle(c, &a.dWorkspace, a.workspaceChoices(m, a.workspaces))
 				hint := m.TasksDirHint()
 				if isGit && a.dMode == 1 {
 					hint = m.TasksWorktreeHint()

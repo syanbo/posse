@@ -508,7 +508,7 @@ func (a *app) stashRow(c *ui.Context, v *filesView, g *gitState, s gitx.Stash) {
 	}
 	owner := a.stashOwner(v, other)
 	menuButton(c, row, func(m *popMenu) {
-		if owner != nil && m.Item(lm.GitSwitchToWorkspace(displayName(owner))).Chosen() {
+		if owner != nil && m.Item(lm.GitSwitchToWorkspace(a.workspaceTitle(lm, owner))).Chosen() {
 			a.selected, a.revealSel = owner.ID, true
 			a.openFilesPanel(owner, sideChanges).ch.tab = 1
 		}

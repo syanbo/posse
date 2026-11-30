@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -40,12 +41,12 @@ func TestDropGoneWorktrees(t *testing.T) {
 
 	repo := filepath.Join(dir, "repo")
 	os.MkdirAll(repo, 0o755)
-	a := &app{c: &client.Client{Socket: sock}}
+	a := &app{chatDir: repo, c: &client.Client{Socket: sock}}
 	ws := []workspace{
 		{ID: "m", ProjectID: "p", Kind: "main", Path: repo},
 		{ID: "f", ProjectID: "p", Kind: "folder", Path: repo},
-		{ID: "posse", ProjectID: "p", Kind: "worktree", Path: filepath.Join(dir, "gone-a")},
-		{ID: "attached", ProjectID: "p", Kind: "folder", Path: filepath.Join(dir, "gone-b")},
+		{ID: "posse", ProjectID: "p", Kind: "worktree", Project: "聊天", Label: "聊天/feat", Name: "feat", Path: filepath.Join(dir, "gone-a")},
+		{ID: "attached", ProjectID: "p", Kind: "folder", Project: "聊天", Label: "聊天/attached", Name: "attached", Shown: "branch", Path: filepath.Join(dir, "gone-b")},
 		{ID: "busy", ProjectID: "p", Kind: "worktree", Path: filepath.Join(dir, "gone-c"), Terminals: []terminalInfo{{Running: true}}},
 		{ID: "unmounted", ProjectID: "p", Kind: "worktree", Path: filepath.Join(dir, "no-volume", "wt")},
 	}
@@ -57,6 +58,15 @@ func TestDropGoneWorktrees(t *testing.T) {
 	if got, want := ids, []string{"m", "f", "busy", "unmounted"}; !slices.Equal(got, want) {
 		t.Fatalf("kept %v, want %v", got, want)
 	}
+	// 首次轮询时窗口没有旧的工作区列表，两种目录的通知都从本轮快照识别草稿项目。
+	a.runPending()
+	m := appL()
+	want := m.AppWorkspacesRemoved(strings.Join([]string{m.ChatTitle() + "/feat", m.ChatTitle() + "/branch"}, m.AppListSeparator()))
+	if len(a.toasts) != 1 || a.toasts[0].Title != want {
+		t.Fatalf("removed notifications %v, want %q", a.toasts, want)
+	}
+	mu.Lock()
+	defer mu.Unlock()
 	if !slices.Equal(removed, []string{"posse", "attached"}) {
 		t.Fatalf("removed %v", removed)
 	}

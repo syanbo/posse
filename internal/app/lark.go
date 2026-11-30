@@ -560,7 +560,7 @@ func (a *app) larkSettings(c *ui.Context) {
 						a.deleteLarkBot(bot.ID)
 					}
 				})
-				wsLabel := a.larkWorkspaceLabel(bot.WorkspaceID)
+				wsLabel := a.larkWorkspaceLabel(m, bot.WorkspaceID)
 				ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, bot.Profile).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted)
 					if wsLabel != "" {
@@ -614,7 +614,7 @@ func (a *app) larkSettings(c *ui.Context) {
 									}
 								})
 								ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-									if wl := a.larkWorkspaceLabel(eff.WorkspaceID); wl != "" {
+									if wl := a.larkWorkspaceLabel(m, eff.WorkspaceID); wl != "" {
 										ui.Text(c, wl).FontSize(fsSmall).TextColor(t.TextMuted)
 									}
 									ui.Text(c, agentTitle(eff.Agent)).FontSize(fsSmall).TextColor(t.TextMuted)
@@ -652,11 +652,9 @@ func (a *app) larkSettings(c *ui.Context) {
 	}
 }
 
-func (a *app) larkWorkspaceLabel(id string) string {
-	for _, w := range a.workspaces {
-		if w.ID == id {
-			return w.Label
-		}
+func (a *app) larkWorkspaceLabel(m locales.Messages, id string) string {
+	if w := a.workspace(id); w != nil {
+		return w.recordLabel(m, a.chatWorkspace(), w.Label)
 	}
 	return id
 }
@@ -1512,50 +1510,24 @@ type larkPickToken struct {
 
 func (a *app) larkWorkspaceRow(c *ui.Context, key string, allowInherit bool, wsID *string, picking bool, wsErr string, onPick func()) {
 	t, m := c.Theme(), L(c)
-	capN := len(a.workspaces)
+	choices := a.workspaceChoices(m, a.workspaces)
+	for i := range choices {
+		choices[i].value = choices[i].id
+	}
 	if allowInherit {
-		capN++
+		choices = slices.Insert(choices, 0, workspaceChoice{title: m.LarkInherit()})
 	}
-	wsLabels := make([]string, 0, capN)
-	wsIDs := make([]string, 0, capN)
-	wsSel := ""
-	if allowInherit {
-		wsLabels = append(wsLabels, m.LarkInherit())
-		wsIDs = append(wsIDs, "")
-		wsSel = wsLabels[0]
-	}
-	labelSeen := map[string]int{}
-	for _, w := range a.workspaces {
-		labelSeen[w.Label]++
-	}
-	for _, w := range a.workspaces {
-		lbl := w.Label
-		if labelSeen[w.Label] > 1 {
-			lbl = w.Label + " (" + shortChatID(w.ID) + ")"
-		}
-		wsLabels = append(wsLabels, lbl)
-		wsIDs = append(wsIDs, w.ID)
-		if w.ID == *wsID {
-			wsSel = lbl
-		}
-	}
-	if wsSel == "" && len(wsLabels) > 0 {
-		wsSel = wsLabels[0]
+	selected := *wsID
+	if len(choices) > 0 && !slices.ContainsFunc(choices, func(item workspaceChoice) bool { return item.value == selected }) {
+		selected = choices[0].value
 	}
 	r := a.request()
 	canPick := r.canWrite() && !a.remoteHost()
 	ui.Column(c).Gap(2).Children(func() {
 		settingsRow(c, m.LarkFieldWorkspace(), func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				if len(wsLabels) > 0 {
-					if ui.Select(c.Key(key), &wsSel, wsLabels).Changed() {
-						for i, lbl := range wsLabels {
-							if lbl == wsSel {
-								*wsID = wsIDs[i]
-								break
-							}
-						}
-					}
+				if len(choices) > 0 && chooseWorkspaceTitle(c.Key(key), &selected, choices) {
+					*wsID = selected
 				}
 				if canPick {
 					if pressable(textButton(c.Key(key+"-pick"), m.LarkChooseFolder())).Clicked() && !picking {

@@ -714,7 +714,7 @@ func (a *app) hostOverviewResourcesSection(c *ui.Context, owner *app, d *hostDia
 						ui.Column(c.Key("dm-ws-" + ws.ID)).Gap(2).Children(func() {
 							ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 								ui.Icon(c, iconFolder).FontSize(fsSmall).TextColor(t.Accent).Shrink(0)
-								ui.Text(c, ws.Label).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Text).Grow(1).Shrink(1).SingleLine().Ellipsis("…")
+								ui.Text(c, target.workspaceRecordLabel(m, ws.ID, ws.Label)).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Text).Grow(1).Shrink(1).SingleLine().Ellipsis("…")
 								ui.Text(c, mb(ws.KB)).FontSize(fsSmall).FontWeight(fwMedium).FontFeatures("tnum").TextColor(t.Text).Shrink(0)
 							})
 							for _, term := range ws.Terminals {

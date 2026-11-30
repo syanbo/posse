@@ -109,6 +109,26 @@ func TestCreateProjectSkill(t *testing.T) {
 	}
 }
 
+func TestSkillProjectDialogsUseScratchTitle(t *testing.T) {
+	a := &app{chatDir: t.TempDir()}
+	a.workspaces = []workspace{
+		{ID: "main", ProjectID: "p", Kind: "main", Path: a.chatDir, Project: "聊天"},
+		{ID: "feat", ProjectID: "p", Kind: "folder", Name: "feat", Project: "聊天", Label: "聊天/feat"},
+	}
+	m := locales.In("zh-Hans")
+	want := m.ChatTitle() + "/feat"
+	a.openSkillInstall(m, a.workspace("feat"), false)
+	install := newTester(a.skillInstallDialog, 800, 600)
+	if !install.HasText(m.SkillsInstallProjectNote(want)) {
+		t.Errorf("skill install dialog missing workspace %q", want)
+	}
+	a.skillNew = skillNewView{open: true, ws: "feat"}
+	create := newTester(a.skillNewDialog, 800, 600)
+	if !create.HasText(m.SkillsNewNote(want)) {
+		t.Errorf("new skill dialog missing workspace %q", want)
+	}
+}
+
 // 第一次统计用量还没算完时重扫（确认开关、刷新）：用量照样算完显示出来，不停在「正在统计」。
 func TestSkillStatsSurviveRescan(t *testing.T) {
 	home := t.TempDir()

@@ -228,9 +228,9 @@ func (a *app) folderGroup(cwd string) string {
 	if chatPath != "" {
 		cleanChat = filepath.Clean(chatPath)
 	}
-	chatID := ""
+	chatProjectID := ""
 	if cw := a.chatWorkspace(); cw != nil {
-		chatID = cw.ID
+		chatProjectID = cw.ProjectID
 	}
 	chatLabel := appL().ChatTitle()
 	for _, p := range a.projects {
@@ -242,7 +242,7 @@ func (a *app) folderGroup(cwd string) string {
 	}
 	for _, w := range a.workspaces {
 		label := w.Project
-		if w.ID == chatID {
+		if chatProjectID != "" && w.ProjectID == chatProjectID {
 			label = chatLabel
 		}
 		match(w.Path, label)
@@ -569,7 +569,7 @@ func (a *app) historyResumeDialog(c *ui.Context) {
 						}
 						any = true
 						icon := func() { ui.Icon(c, iconFolder).FontSize(iconSize).TextColor(t.TextMuted) }
-						if a.navRowAt(c, "history-resume:"+w.ID, false, icon, w.Label, shortPath(w.Path), "", nil).Clicked() {
+						if a.navRowAt(c, "history-resume:"+w.ID, false, icon, a.workspaceTitle(m, &w), shortPath(w.Path), "", nil).Clicked() {
 							open = false
 							p.request.resumeSession(m, p.session, w.ID)
 						}

@@ -426,7 +426,7 @@ func (a *app) memoryTermRows(c *ui.Context, m *memView) {
 					ui.Column(c.Key(r.id)).Children(func() {
 						memLine(c, "ws", func() {
 							ui.Icon(c, iconFolder).FontSize(fsBody).TextColor(t.Accent).Shrink(0)
-						}, r.label, mb(r.kb), 0)
+						}, a.workspaceRecordLabel(l, r.id, r.label), mb(r.kb), 0)
 						for _, x := range r.terms {
 							name, detail := tabLabel(L(c), x.term)
 							if detail != "" {

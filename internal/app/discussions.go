@@ -1533,7 +1533,7 @@ func (a *app) execCard(c *ui.Context, d *discDetail, x discExec, showMember bool
 			}
 			if mine && x.WorkspaceLabel != "" {
 				ui.Icon(c, iconBranch).FontSize(fsSmall).TextColor(t.TextMuted)
-				ui.Text(c, x.WorkspaceLabel).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).MaxLines(1).Shrink(1)
+				ui.Text(c, a.workspaceRecordLabel(m, x.WorkspaceID, x.WorkspaceLabel)).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).MaxLines(1).Shrink(1)
 			}
 			if x.RetryOf != "" {
 				ui.Text(c, m.DiscRetried()).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
@@ -2430,7 +2430,7 @@ func (a *app) memberRow(c *ui.Context, d *discDetail, mem discMember) {
 			if !d.mine(mem.Owner) {
 				ui.Text(c, m.CollabOwnedBy(d.ownerName(mem.Owner))).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(1)
 			} else {
-				ui.Text(c, mem.WorkspaceLabel).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).MaxLines(1)
+				ui.Text(c, a.workspaceRecordLabel(m, mem.WorkspaceID, mem.WorkspaceLabel)).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).MaxLines(1)
 			}
 			if d.mine(mem.Owner) && mem.TaskID != "" && mem.WorkerConfig != 0 && mem.WorkerConfig != mem.ConfigVersion {
 				ui.Text(c, m.DiscConfigPending()).FontSize(fsSmall).TextColor(colors(t).honey).LineHeight(1.45)
@@ -2597,15 +2597,6 @@ func (a *app) projectByName(name string) *project {
 	return nil
 }
 
-// projectWorkspaces 是项目的工作区标签（成员执行工作区只能在讨论的项目里选）。
-func (a *app) projectWorkspaces(projectID string) []string {
-	var out []string
-	for _, w := range a.byProject[projectID] {
-		out = append(out, w.Label)
-	}
-	return out
-}
-
 func (a *app) newDiscussionDialog(c *ui.Context) {
 	t, m := c.Theme(), L(c)
 	b := &a.disc
@@ -2614,25 +2605,21 @@ func (a *app) newDiscussionDialog(c *ui.Context) {
 			titleText(c, m.DiscNewTitle(), fsTitle)
 			fieldInput(c, &b.newTitle, m.DiscTitlePlaceholder()).AutoFocus()
 			fieldArea(c, &b.newDesc, m.DiscDescPlaceholder(), 72)
-			var names []string
-			for _, p := range a.projects {
-				names = append(names, p.Name)
-			}
 			ui.Column(c).Gap(6).Children(func() {
 				ui.Text(c, m.DiscProject()).FontSize(fsSmall).TextColor(t.TextMuted)
-				if ui.Select(c, &b.newProj, names).Changed() {
+				if a.projectSelect(c, &b.newProj) {
 					b.newWS = ""
 				}
 			})
 			p := a.projectByName(b.newProj)
 			if p != nil {
-				labels := a.projectWorkspaces(p.ID)
-				if !slices.Contains(labels, b.newWS) && len(labels) > 0 {
-					b.newWS = labels[0]
+				workspaces := a.byProject[p.ID]
+				if len(workspaces) > 0 && !slices.ContainsFunc(workspaces, func(w workspace) bool { return w.Label == b.newWS }) {
+					b.newWS = workspaces[0].Label
 				}
 				ui.Column(c).Gap(6).Children(func() {
 					ui.Text(c, m.DiscDefaultWorkspace()).FontSize(fsSmall).TextColor(t.TextMuted)
-					ui.Select(c, &b.newWS, labels)
+					chooseWorkspaceTitle(c, &b.newWS, a.workspaceChoices(m, workspaces))
 					ui.Text(c, m.DiscDefaultWorkspaceNote()).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.45)
 				})
 			}
@@ -2678,7 +2665,7 @@ func (a *app) editDiscussionDialog(c *ui.Context) {
 			fieldArea(c, &f.desc, m.DiscDescPlaceholder(), 72)
 			ui.Column(c).Gap(6).Children(func() {
 				ui.Text(c, m.DiscDefaultWorkspace()).FontSize(fsSmall).TextColor(t.TextMuted)
-				ui.Select(c, &f.ws, a.projectWorkspaces(d.info.ProjectID))
+				chooseWorkspaceTitle(c, &f.ws, a.workspaceChoices(m, a.byProject[d.info.ProjectID]))
 			})
 			ready := strings.TrimSpace(f.title) != ""
 			ui.Row(c).Gap(8).Justify(ui.End).Padding(8, 0, 0, 0).Children(func() {
@@ -2812,15 +2799,15 @@ func (a *app) memberDialog(c *ui.Context) {
 					ui.Box(c).Grow(1).Basis(0).Children(func() { fieldInput(c, &f.model, m.DiscModelPlaceholder()) })
 					ui.Box(c).Grow(1).Basis(0).Children(func() { fieldInput(c, &f.effort, m.DiscEffortPlaceholder()) })
 				})
-				wsChoices := a.projectWorkspaces(d.info.ProjectID)
+				wsChoices := a.byProject[d.info.ProjectID]
 				if d.info.Mirror {
 					// 加入的讨论：工作区在这台电脑上任选，只存本机
 					wsChoices = nil
 					for _, p := range a.projects {
-						wsChoices = append(wsChoices, a.projectWorkspaces(p.ID)...)
+						wsChoices = append(wsChoices, a.byProject[p.ID]...)
 					}
 					if f.ws == "" && len(wsChoices) > 0 {
-						f.ws = wsChoices[0]
+						f.ws = wsChoices[0].Label
 					}
 				}
 				ui.Column(c).Gap(6).Children(func() {
@@ -2831,7 +2818,7 @@ func (a *app) memberDialog(c *ui.Context) {
 						fieldInput(c, &f.worktree, m.TasksBranchPlaceholder())
 						ui.Text(c, m.DiscWorktreeNote()).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.45)
 					} else {
-						ui.Select(c, &f.ws, wsChoices)
+						chooseWorkspaceTitle(c, &f.ws, a.workspaceChoices(m, wsChoices))
 						note := m.DiscSharedDirNote()
 						switch {
 						case d.info.Mirror:

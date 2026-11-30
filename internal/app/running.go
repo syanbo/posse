@@ -56,15 +56,15 @@ func runRank(status string) int {
 }
 
 // workspaceWhere 是会话所在的「项目 · 工作区」，项目只有一个工作区时只写项目名。
-func workspaceWhere(l locales.Messages, p project, ws []workspace, w workspace) string {
+func workspaceWhere(l locales.Messages, projectName string, ws []workspace, w workspace) string {
 	if len(ws) <= 1 {
-		return p.Name
+		return projectName
 	}
 	label := cmp.Or(w.Shown, w.Name)
 	if w.Kind == "main" {
 		label = l.RunningMainWorkspace()
 	}
-	return p.Name + " · " + label
+	return projectName + " · " + label
 }
 
 type runEntry struct {
@@ -92,12 +92,9 @@ func (a *app) runningList(c *ui.Context) {
 		if a.chatOnly(ws) {
 			continue
 		}
-		proj := p
-		if len(ws) > 0 && a.isChat(ws[0].ID) {
-			proj.Name = L(c).ChatTitle()
-		}
+		projectName := a.projectTitle(L(c), p)
 		for _, w := range ws {
-			addWorkspace(w, workspaceWhere(L(c), proj, ws, w))
+			addWorkspace(w, workspaceWhere(L(c), projectName, ws, w))
 		}
 	}
 	rank := func(id string) int { return runRank(a.sessionStatus(entries[id].term)) }

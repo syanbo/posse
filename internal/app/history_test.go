@@ -33,7 +33,7 @@ func TestHistoryResumeWorkspacePicker(t *testing.T) {
 	a.history.resumePicker = &historyResumePicker{request: a.request(), session: history.Session{ID: "agy"}}
 	tt := newTester(a.build, 900, 600)
 	tt.Frame()
-	if !tt.HasText("选择工作区") || !tt.HasText(a.workspaces[0].Label) {
+	if !tt.HasText("选择工作区") || !tt.HasText(a.workspaceTitle(appL(), &a.workspaces[0])) {
 		t.Fatalf("workspace picker not shown: %v", tt.Texts())
 	}
 	if err := tt.Click("取消"); err != nil {

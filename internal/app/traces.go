@@ -114,7 +114,8 @@ func (a *app) askRemoveWorkspace(m locales.Messages, w workspace) {
 	if w.Kind == "worktree" {
 		body = m.TracesRemoveWorktreeBody()
 	}
-	title := m.TracesRemoveTitle(displayName(&w))
+	name := a.workspaceTitle(m, &w)
+	title := m.TracesRemoveTitle(name)
 	remove := func() bool {
 		if !r.current() || !r.mayWrite() {
 			return false
@@ -132,7 +133,7 @@ func (a *app) askRemoveWorkspace(m locales.Messages, w workspace) {
 				r.update(func() {
 					switch {
 					case strings.Contains(msg, "uncommitted changes"):
-						a.err = m.TracesRemoveDirty(displayName(&w))
+						a.err = m.TracesRemoveDirty(name)
 					case strings.Contains(msg, "no longer exists; pass force to remove the workspace anyway"):
 						a.askRemoveOrphan(m, w)
 					default:
@@ -159,7 +160,7 @@ func (a *app) askRemoveWorkspace(m locales.Messages, w workspace) {
 			}
 			cancel()
 			if err == nil && out != "" {
-				r.update(func() { a.err = m.TracesRemoveDirty(displayName(&w)) })
+				r.update(func() { a.err = m.TracesRemoveDirty(name) })
 				return false
 			}
 			if err != nil && len(w.Repos) > 0 {
@@ -197,14 +198,15 @@ func (a *app) askCleanTraces(m locales.Messages, w workspace) {
 	if a.remoteHost() || !a.request().canWrite() {
 		return
 	}
+	projectName := a.workspaceProjectTitle(m, w)
 	go func() {
 		items := a.fetchTraces(map[string]any{"project": w.ProjectID})
 		a.update(func() {
 			if len(items) == 0 {
-				a.confirm(m.TracesNoneTitle(), m.TracesNoneBody(w.Project), m.CommonOk(), nil)
+				a.confirm(m.TracesNoneTitle(), m.TracesNoneBody(projectName), m.CommonOk(), nil)
 				return
 			}
-			a.openTraces(m.TracesCleanTitle(w.Project), m.TracesCleanBody(), m.TracesCleanButton(), items, true, nil)
+			a.openTraces(m.TracesCleanTitle(projectName), m.TracesCleanBody(), m.TracesCleanButton(), items, true, nil)
 		})
 	}()
 }

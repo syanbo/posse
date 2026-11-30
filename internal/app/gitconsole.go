@@ -485,7 +485,7 @@ func (a *app) consoleTab(c *ui.Context, w *workspace, v *filesView) {
 
 // gitConsole 是工作区所在项目的操作记录：最新的在最下面，有新命令时滚到底。
 func (a *app) gitConsole(c *ui.Context, w *workspace, v *filesView) {
-	t := c.Theme()
+	t, m := c.Theme(), L(c)
 	a.projectConsoleErr(w.ProjectID, true)
 	runs := a.projectRuns(w.ProjectID)
 	ops := foldGitOps(groupGitRuns(runs))
@@ -502,7 +502,7 @@ func (a *app) gitConsole(c *ui.Context, w *workspace, v *filesView) {
 	ops = append(ops, targetOps...)
 	slices.SortStableFunc(ops, func(a, b gitOpRecord) int { return a.since.Compare(b.since) })
 	ui.Row(c).Height(sz(30)).Shrink(0).Padding(0, 8, 0, 16).Gap(4).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, L(c).GitConsoleWorkspaces(w.Project)).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(1)
+		ui.Text(c, m.GitConsoleWorkspaces(a.workspaceProjectTitle(m, *w))).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(1)
 		ui.Icon(c, iconInfo).FontSize(smallIcon()).TextColor(t.TextMuted).Shrink(0).
 			Tooltip(L(c).GitConsoleInfo())
 		ui.Spacer(c)
