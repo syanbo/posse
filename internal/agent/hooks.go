@@ -411,6 +411,8 @@ func DeliveryOutput(agentName, event, text string) string {
 		v = map[string]any{"injectSteps": []map[string]map[string]string{
 			{"systemMessage": {"systemMessage": text}},
 		}}
+	case agentName == "antigravity" && event == "Stop":
+		v = map[string]string{"decision": "continue", "reason": text}
 	// Claude 的 Stop 也用 additionalContext：decision: block 会显示成 "Stop hook error"
 	default:
 		v = map[string]any{"hookSpecificOutput": map[string]string{"hookEventName": event, "additionalContext": text}}

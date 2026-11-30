@@ -906,7 +906,7 @@ func (d *Daemon) workerGone(terminalID, reason string) {
 // deliver 在终端里的 agent 空闲时输入一行提醒，告诉它有未读的任务消息。hook 已经交过的不再输入。
 // agent 正在工作时什么也不做，等它空闲（hooks 或标题报告 idle）时会再调用。
 func (d *Daemon) deliver(terminalID string) {
-	if terminalID == "" || d.stopping.Load() {
+	if terminalID == "" || d.stopping.Load() || d.handoff.active() {
 		return
 	}
 	s := d.liveSession(terminalID)

@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"log"
+	"strings"
 	"time"
 
 	"posse/internal/agent"
@@ -15,6 +17,18 @@ import (
 const (
 	eventOSC        = "osc"
 	eventOSCStopped = "osc-stop"
+
+	// Antigravity 写出计划产物后即便回合已回到空输入框，仍会保留 OSC blocked ("Approve plan")；
+	// 满足屏幕与静默条件时降回空闲，单独记事件名以便与正常 OSC 区分。
+	antigravityApprovePlanMsg       = "Approve plan"
+	eventAntigravityApprovePlanIdle = "antigravity-approve-plan-idle"
+)
+
+// antigravityApprovePlanQuiet 是未挂载 Stop hook 的 Antigravity 会话报 OSC blocked ("Approve plan") 后，
+// 等待收尾输出和界面稳定再判定回空闲的静默窗口；antigravityStopGrace 是 Stop hook 到随后的 OSC 之间的关联窗口。
+var (
+	antigravityApprovePlanQuiet = 3 * time.Second
+	antigravityStopGrace        = 3 * time.Second
 )
 
 // oscAgent 是报告者对应的 agent 名，认不出的不改 agent 状态。
@@ -55,22 +69,98 @@ func (d *Daemon) onProgramStatus(id string, ps host.ProgramStatus) {
 		return
 	}
 	if ps.State == "clear" {
-		s.setOSC("", "")
+		s.mu.Lock()
+		if s.agent == name && s.agentGen == gen {
+			s.setOSCLocked("", "", "")
+			s.agyStoppedAt, s.agyStoppedGen, s.agyStoppedNormal = time.Time{}, 0, false
+			s.agyBackgroundBusy = false
+			s.agyPlanFromWorking = false
+			s.agyPlanCleared = true
+		}
+		s.mu.Unlock()
 		return
 	}
-	status := oscStatus(ps.State)
-	// 只跟状态的变化走：同一状态下的说明更新（Claude、Grok 工作中一直在报）不动 agent 状态。
-	// hook 记下的等待也因此不会被这期间的工作中冲掉：Claude 的 PermissionRequest 挂着等手机时还在报工作中
-	if prev := s.setOSC(name, status); prev == status {
+	rawStatus := oscStatus(ps.State)
+	isAgy := name == "antigravity"
+	isApprovePlan := isAgy && rawStatus == agent.StatusWaiting && strings.TrimSpace(ps.Msg) == antigravityApprovePlanMsg
+
+	var (
+		prev, next     host.AgentState
+		ok             bool
+		unmarkIDs      []string
+		armPlanCheck   bool
+		needDeliverNow bool
+	)
+
+	at := time.Now()
+	s.mu.Lock()
+	if s.agent != name || s.agentGen != gen {
+		s.mu.Unlock()
 		return
+	}
+	prevOSC, prevMsg := s.setOSCLocked(name, rawStatus, ps.Msg)
+	s.agyPlanCleared = false
+
+	// Antigravity 区分「计划提示（Approve plan）」与「其他真正阻塞」，跨类别切换时不能按同状态去重。
+	prevWasPlan := isAgy && prevOSC == agent.StatusWaiting && strings.TrimSpace(prevMsg) == antigravityApprovePlanMsg
+	crossBlockedKind := isAgy && rawStatus == agent.StatusWaiting && prevOSC == agent.StatusWaiting && prevWasPlan != isApprovePlan
+
+	hasFreshStop := isAgy && s.agyStoppedGen == gen && !s.agyStoppedAt.IsZero() && time.Since(s.agyStoppedAt) <= antigravityStopGrace
+	hasPendingDelivery := isAgy && len(s.agyDelivery.IDs) > 0 && s.agyDelivery.gen == gen
+
+	if prevOSC == rawStatus && !crossBlockedKind {
+		// Approve plan 已折算/降回空闲后重发继续忽略；若此前有未消费的 Stop/待确认续跑则继续流转处理。
+		if !(isApprovePlan && (hasFreshStop || hasPendingDelivery)) {
+			s.mu.Unlock()
+			return
+		}
+	}
+
+	// Stop 返回 continue 后的待确认提醒：若 agy 直接停下（idle/done/error 或 Approve plan），说明未续跑，立刻退回 nudged_at 补发；
+	// 若进入真正阻塞（提问/授权/信任），说明续跑已推进到交互步骤，结清待确认记录。
+	stoppedByDeliveryFail := false
+	if hasPendingDelivery {
+		switch {
+		case rawStatus == agent.StatusIdle || isApprovePlan:
+			unmarkIDs = s.agyDelivery.IDs
+			s.agyDelivery = antigravityStopDelivery{}
+			stoppedByDeliveryFail = true
+		case rawStatus == agent.StatusWaiting:
+			s.agyDelivery = antigravityStopDelivery{}
+		}
+	}
+
+	approvePlanStopped := false
+	stoppedNormal := false
+	switch {
+	case isApprovePlan:
+		if hasFreshStop || stoppedByDeliveryFail {
+			approvePlanStopped = true
+			stoppedNormal = s.agyStoppedNormal || stoppedByDeliveryFail
+			s.agyStoppedAt, s.agyStoppedGen, s.agyStoppedNormal = time.Time{}, 0, false
+		}
+	default:
+		// 任何非 Approve plan 的 OSC（working、done/idle/error、真实 blocked）立即作废旧 Stop 标记。
+		s.agyStoppedAt, s.agyStoppedGen, s.agyStoppedNormal = time.Time{}, 0, false
+		s.agyBackgroundBusy = false
+		s.agyPlanFromWorking = false
+	}
+
+	status := rawStatus
+	if approvePlanStopped {
+		status = agent.StatusIdle
 	}
 	// 一轮的开始以 hook 或键入为准（见 oscTurnBegun）：Codex 启动时会先报两秒工作中，当成一轮的话刚开的终端就成了未读、还会推送
-	if status == agent.StatusWorking && !s.oscTurnBegun() {
+	if status == agent.StatusWorking && !s.oscTurnBegunLocked() {
+		s.mu.Unlock()
+		if len(unmarkIDs) > 0 {
+			d.store.UnmarkNudged(unmarkIDs)
+		}
 		return
 	}
-	at := time.Now()
-	prev, next, ok := s.updateAgentIfGen(gen, func(cur host.AgentState) (host.AgentState, bool) {
-		if cur.Status == status {
+
+	prev, next, ok = s.UpdateAgent(func(cur host.AgentState) (host.AgentState, bool) {
+		if cur.Status == status && !(crossBlockedKind && status == agent.StatusWaiting) {
 			return cur, false
 		}
 		st := cur
@@ -82,7 +172,11 @@ func (d *Daemon) onProgramStatus(id string, ps host.ProgramStatus) {
 		}
 		switch status {
 		case agent.StatusIdle:
-			st.Event = eventOSCStopped
+			if approvePlanStopped {
+				st.Event = eventAntigravityApprovePlanIdle
+			} else {
+				st.Event = eventOSCStopped
+			}
 		case agent.StatusWorking:
 			st.Message = ""
 		case agent.StatusWaiting:
@@ -92,8 +186,124 @@ func (d *Daemon) onProgramStatus(id string, ps host.ProgramStatus) {
 		return keepWorking(st, cur), true
 	})
 	if ok {
-		d.afterAgent(s, prev, next)
+		switch {
+		case isApprovePlan && next.Status == agent.StatusWaiting:
+			// 仅首次从 working 进入 Approve plan 时记下前态，供反序 Stop 或屏幕兜底保留完成副作用。
+			if prev.Status == agent.StatusWorking {
+				s.agyPlanFromWorking = true
+			} else if crossBlockedKind {
+				s.agyPlanFromWorking = false
+			}
+			armPlanCheck = !s.agyBackgroundBusy
+		case approvePlanStopped && next.Status == agent.StatusIdle:
+			if stoppedNormal && prev.Status == agent.StatusWaiting && s.agyPlanFromWorking {
+				prev.Status = agent.StatusWorking
+			}
+			s.agyPlanFromWorking = false
+		default:
+			s.agyPlanFromWorking = false
+		}
+	} else if len(unmarkIDs) > 0 && s.Agent().Status == agent.StatusIdle {
+		needDeliverNow = true
 	}
+	s.mu.Unlock()
+
+	if len(unmarkIDs) > 0 {
+		d.store.UnmarkNudged(unmarkIDs)
+	}
+	if ok {
+		d.afterAgent(s, prev, next)
+		if armPlanCheck {
+			time.AfterFunc(antigravityApprovePlanQuiet, func() { d.checkAntigravityApprovePlanIdle(s) })
+		}
+	} else if needDeliverNow {
+		go d.deliver(s.ID)
+	}
+}
+
+func isAntigravityApprovePlanWaiting(st host.AgentState) bool {
+	return st.Status == agent.StatusWaiting &&
+		st.Event == eventOSC &&
+		strings.TrimSpace(st.Message) == antigravityApprovePlanMsg
+}
+
+// checkAntigravityApprovePlanIdle 仅作未收到 Stop hook 的兜底：当 Antigravity 报 OSC blocked ("Approve plan") 后
+// 回合已结束、屏幕底部停在空输入框且可见标准产物提示条，静默满窗口后降回空闲并借 afterAgent 补发未提醒的任务消息。
+func (d *Daemon) checkAntigravityApprovePlanIdle(s *session) {
+	if s == nil || d.stopping.Load() || d.handoff.active() || !s.Running() {
+		return
+	}
+	s.mu.Lock()
+	curAgent, gen := s.agent, s.agentGen
+	bgBusy, cleared := s.agyBackgroundBusy, s.agyPlanCleared
+	oscApp, oscSt, oscMsg := s.osc, s.oscStatus, s.oscMsg
+	s.mu.Unlock()
+	if curAgent != "antigravity" || bgBusy || cleared {
+		return
+	}
+	if oscApp != "" && (oscApp != "antigravity" || oscSt != agent.StatusWaiting || strings.TrimSpace(oscMsg) != antigravityApprovePlanMsg) {
+		return
+	}
+	st := s.Agent()
+	if !isAntigravityApprovePlanWaiting(st) {
+		return
+	}
+	now := time.Now()
+	if !st.At.IsZero() && now.Sub(st.At) < antigravityApprovePlanQuiet {
+		return
+	}
+	lastOut := s.LastOutput()
+	if !lastOut.IsZero() && now.Sub(lastOut) < antigravityApprovePlanQuiet {
+		return
+	}
+	lastIn := s.LastInput()
+	if !agent.AntigravityApprovePlanIdlePrompt(s.Screen()) {
+		return
+	}
+	// 写回前复查交接态、键入与输出时间戳，避免读屏与改状态之间刚发生交接、键入或新输出。
+	if d.handoff.active() || !s.LastInput().Equal(lastIn) || !s.LastOutput().Equal(lastOut) {
+		return
+	}
+	if curOut := s.LastOutput(); !curOut.IsZero() && time.Since(curOut) < antigravityApprovePlanQuiet {
+		return
+	}
+
+	var prev, next host.AgentState
+	var ok bool
+	var unmarkIDs []string
+	s.mu.Lock()
+	if s.agent == "antigravity" && s.agentGen == gen && !s.agyBackgroundBusy && !s.agyPlanCleared &&
+		(s.osc == "" || (s.osc == "antigravity" && s.oscStatus == agent.StatusWaiting && strings.TrimSpace(s.oscMsg) == antigravityApprovePlanMsg)) {
+		fromWorking := s.agyPlanFromWorking
+		prev, next, ok = s.UpdateAgent(func(cur host.AgentState) (host.AgentState, bool) {
+			if !isAntigravityApprovePlanWaiting(cur) || !cur.At.Equal(st.At) {
+				return cur, false
+			}
+			idle := cur
+			idle.Status, idle.Event, idle.At = agent.StatusIdle, eventAntigravityApprovePlanIdle, time.Now()
+			idle.Message, idle.ToolName, idle.ToolInput, idle.Prompt = "", "", "", ""
+			return keepWorking(idle, cur), true
+		})
+		if ok {
+			s.agyPlanFromWorking = false
+			if fromWorking {
+				prev.Status = agent.StatusWorking
+			}
+			if len(s.agyDelivery.IDs) > 0 && s.agyDelivery.gen == gen {
+				unmarkIDs = s.agyDelivery.IDs
+				s.agyDelivery = antigravityStopDelivery{}
+			}
+		}
+	}
+	s.mu.Unlock()
+	if !ok {
+		return
+	}
+	if len(unmarkIDs) > 0 {
+		d.store.UnmarkNudged(unmarkIDs)
+	}
+	log.Printf("terminal %s: antigravity approve-plan idle fallback", s.ID)
+	d.afterAgent(s, prev, next)
 }
 
 // titleWaiting 是报过 7501 之后对标题仅剩的用处：Codex、Grok 等批准时标题含 Action Required，
@@ -131,14 +341,19 @@ func (d *Daemon) titleWaiting(s *session, name string, gen uint64, title string)
 func (s *session) setOSC(name, status string) (prev string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	prev, _ = s.setOSCLocked(name, status, "")
+	return prev
+}
+
+func (s *session) setOSCLocked(name, status, msg string) (prev, prevMsg string) {
 	if s.osc == name && s.osc == s.agent {
-		prev = s.oscStatus
+		prev, prevMsg = s.oscStatus, s.oscMsg
 	} else {
 		// hook 已经开了一轮（比如交接后的新常驻进程在一轮中间才收到第一条报告）就接着算
 		s.oscAt, s.oscTurn = time.Now(), s.Agent().Status == agent.StatusWorking
 	}
-	s.osc, s.oscStatus = name, status
-	return prev
+	s.osc, s.oscStatus, s.oscMsg = name, status, msg
+	return prev, prevMsg
 }
 
 // oscTurnBegun 报告 7501 报的工作中能不能算数：没有 hooks 的 agent（Grok，posse 派的、没人键入也一样）只有 7501；有 hooks 的和 Codex

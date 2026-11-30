@@ -31,7 +31,8 @@ func TestAntigravityLaunch(t *testing.T) {
 	}
 	hooks, err := os.ReadFile(filepath.Join(hookDir, ".agents", "hooks.json"))
 	if err != nil || !strings.Contains(string(hooks), "hook antigravity SessionStart") ||
-		!strings.Contains(string(hooks), "hook antigravity PostToolUse") {
+		!strings.Contains(string(hooks), "hook antigravity PostToolUse") ||
+		!strings.Contains(string(hooks), "hook antigravity Stop") {
 		t.Fatal(string(hooks), err)
 	}
 	if fromProcess("/bin/agy", []string{"agy"}) != "antigravity" {
@@ -191,5 +192,161 @@ func TestAntigravityExternalApprovalIsolatesPreToolUse(t *testing.T) {
 	}
 	if !IsAntigravityHookDir(AntigravityHookDir(l.Home)) || !IsAntigravityHookDir(larkDir) {
 		t.Fatalf("IsAntigravityHookDir should recognize both hook dirs")
+	}
+}
+
+func TestAntigravityApprovePlanIdlePrompt(t *testing.T) {
+	cases := []struct {
+		name   string
+		screen []string
+		want   bool
+	}{
+		{
+			name: "standard empty prompt with artifact review line",
+			screen: []string{
+				"计划已写完，审查完成后会自动提醒。",
+				"                                          1 artifact · /artifact to review",
+				"──────────────────────────────────────────────────────────────────────────",
+				">",
+				"──────────────────────────────────────────────────────────────────────────",
+				"~/Desktop/AI/Apps/posse git:(main) [auto]",
+				"5h 44% 17:56 | Gemini 4 Neon medium 9% | reviewing",
+			},
+			want: true,
+		},
+		{
+			name: "without reviewing in status line still matches",
+			screen: []string{
+				"2 artifacts · /artifact to review",
+				"──────────────────────────────────",
+				">",
+				"──────────────────────────────────",
+				"~/repo git:(main)",
+			},
+			want: true,
+		},
+		{
+			name: "inline right-aligned artifact hint on prompt row",
+			screen: []string{
+				"──────────────────────────────────",
+				">                                  1 artifact · /artifact to review",
+				"──────────────────────────────────",
+			},
+			want: true,
+		},
+		{
+			name: "empty prompt showing shift+tab mode placeholder",
+			screen: []string{
+				"1 artifact · /artifact to review",
+				"──────────────────────────────────",
+				"> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+				"──────────────────────────────────",
+			},
+			want: true,
+		},
+		{
+			name: "user draft ending with shift+tab suffix is not empty prompt",
+			screen: []string{
+				"1 artifact · /artifact to review",
+				"──────────────────────────────────",
+				"> Please update the help text (shift+tab to cycle)",
+				"──────────────────────────────────",
+			},
+			want: false,
+		},
+		{
+			name: "body prose mentioning /artifact to review is not artifact bar",
+			screen: []string{
+				"The screen shows 1 artifact · /artifact to review when ready.",
+				"──────────────────────────────────",
+				">",
+				"──────────────────────────────────",
+			},
+			want: false,
+		},
+		{
+			name: "empty prompt without artifact review hint",
+			screen: []string{
+				"──────────────────────────────────",
+				">",
+				"──────────────────────────────────",
+				"Gemini 4 Neon medium 9% | reviewing",
+			},
+			want: false,
+		},
+		{
+			name: "user typing draft in prompt",
+			screen: []string{
+				"1 artifact · /artifact to review",
+				"──────────────────────────────────",
+				"> 请改一下第二点",
+				"──────────────────────────────────",
+			},
+			want: false,
+		},
+		{
+			name: "user typing /artifact to review in prompt",
+			screen: []string{
+				"──────────────────────────────────",
+				"> /artifact to review",
+				"──────────────────────────────────",
+			},
+			want: false,
+		},
+		{
+			name: "approval menu selected row is not empty prompt",
+			screen: []string{
+				"1 artifact · /artifact to review",
+				"> Proceed",
+				"  Request changes",
+				"Enter to confirm · Esc to cancel",
+			},
+			want: false,
+		},
+		{
+			name: "body empty quote above non-empty bottom prompt",
+			screen: []string{
+				">",
+				"1 artifact · /artifact to review",
+				"──────────────────────────────────",
+				"> Proceed",
+			},
+			want: false,
+		},
+		{
+			name: "running command above empty prompt",
+			screen: []string{
+				"1 artifact · /artifact to review",
+				"● Running (go test ./...) (ctrl+o to expand)",
+				"⣷  Running command...",
+				"──────────────────────────────────",
+				">",
+				"──────────────────────────────────",
+			},
+			want: false,
+		},
+		{
+			name: "confirmation footer alongside empty prompt",
+			screen: []string{
+				"1 artifact · /artifact to review",
+				">",
+				"Enter to confirm · Esc to cancel",
+			},
+			want: false,
+		},
+		{
+			name: "artifact hint scrolled above bottom window",
+			screen: []string{
+				"1 artifact · /artifact to review",
+				"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11",
+				">",
+			},
+			want: false,
+		},
+	}
+	for _, tc := range cases {
+		if got := AntigravityApprovePlanIdlePrompt(tc.screen); got != tc.want {
+			t.Errorf("%s: AntigravityApprovePlanIdlePrompt() = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

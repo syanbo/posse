@@ -59,24 +59,32 @@ type session struct {
 	runGen      int64  // 本次运行代次，用于避免旧实例退出/关闭覆盖已恢复的新实例
 	resumeToken string // 本次休眠恢复尝试的唯一令牌，非休眠恢复启动时为空
 
-	nameMu          sync.Mutex // 改名写库单独串行，不能让数据库等待占住 PTY 回调用的 mu
-	resumeMu        sync.Mutex // 恢复记录写库单独串行，避免并发覆盖或持 mu 等 SQLite
-	mu              sync.Mutex
-	agent           string // 终端里的 agent：启动时指定的，或之后在前台认出来的
-	agentGen        uint64 // agent 实例代际，启动、切换或退出递增，用来挡住过期的退出和标题事件
-	hooked          bool   // agent 是 posse 启动的那个，带着注入的 hooks
-	agentPg         int    // agent 的进程组（组长就是 agent 进程），在前台认出它或收到 hook 时记下，0 是还不知道
-	fg              int    // 上次检查时的前台进程组
-	agyDir          string
-	agyDirs         []string
-	agyRecordedSID  string
-	agyReportMu     sync.Mutex
-	agyReportPG     int
-	agyReportAt     time.Time
-	agyReportSID    string
-	agyReportTitle  string
-	agyReportModel  string
-	agyReportEffort string
+	nameMu             sync.Mutex // 改名写库单独串行，不能让数据库等待占住 PTY 回调用的 mu
+	resumeMu           sync.Mutex // 恢复记录写库单独串行，避免并发覆盖或持 mu 等 SQLite
+	mu                 sync.Mutex
+	agent              string // 终端里的 agent：启动时指定的，或之后在前台认出来的
+	agentGen           uint64 // agent 实例代际，启动、切换或退出递增，用来挡住过期的退出和标题事件
+	hooked             bool   // agent 是 posse 启动的那个，带着注入的 hooks
+	agentPg            int    // agent 的进程组（组长就是 agent 进程），在前台认出它或收到 hook 时记下，0 是还不知道
+	fg                 int    // 上次检查时的前台进程组
+	agyDir             string
+	agyDirs            []string
+	agyRecordedSID     string
+	agyStoppedAt       time.Time // 最近一次经 Antigravity Stop hook（fullyIdle=true）确认回合结束的时间
+	agyStoppedGen      uint64
+	agyStoppedNormal   bool                    // 这次 Stop 是否为正常完成（NO_TOOL_CALL），决定反序降级时是否保留完成语义
+	agyBackgroundBusy  bool                    // Stop 明确报 fullyIdle=false：有后台子任务仍在跑，禁止屏幕兜底误降为空闲
+	agyPlanFromWorking bool                    // 当前 Approve plan waiting 来自 working，降回 idle 时可还原完成副作用
+	agyPlanCleared     bool                    // 收到 OSC clear 后置位，阻止已排队的屏幕兜底复用旧 AgentState
+	agyDelivery        antigravityStopDelivery // Stop 返回 continue 后的待确认提醒
+	agyDeliveryToken   uint64
+	agyReportMu        sync.Mutex
+	agyReportPG        int
+	agyReportAt        time.Time
+	agyReportSID       string
+	agyReportTitle     string
+	agyReportModel     string
+	agyReportEffort    string
 	// grok 上次空闲时标题里的会话名：工作中的标题只是状态，手机的标签名用它
 	grokName string
 	// agentTitle 是当前 agent 运行期间看到过的最后一个非空终端标题，agent 退出回 shell 时用来留住手机标签名。
@@ -94,9 +102,10 @@ type session struct {
 	unread             bool      // 本轮完成了还没看（unread.go）
 	viewers            int       // 正看着它的手机页面数
 	runtime            string    // 拉起这个终端的常驻进程所在的副本目录，不在副本里运行时为空；它活着副本就不能删
-	// osc 是经 OSC 7501 报过状态的 agent（不是当前 agent 时不算），oscStatus 是它最近报的、折成 posse 的状态（progstatus.go）
+	// osc 是经 OSC 7501 报过状态的 agent（不是当前 agent 时不算），oscStatus/oscMsg 是它最近报的状态与说明（progstatus.go）
 	osc       string
 	oscStatus string
+	oscMsg    string
 	oscAt     time.Time // 开始以 7501 为准的时间
 	oscTurn   bool      // 这之后 hook 报过工作中
 
@@ -155,12 +164,13 @@ func (s *session) markHooked(name, sessionID string) uint64 {
 	defer s.mu.Unlock()
 	if name != s.agent || (isAgent && s.agentPg != 0 && s.agentPg != pg) {
 		s.agentGen++
-		s.agentPg, s.osc = 0, ""
+		s.agentPg, s.osc, s.oscStatus, s.oscMsg = 0, "", "", ""
 		s.agentTitle, s.grokName = "", ""
 		s.exitedSessionTitle, s.exitedTitle = "", ""
 		s.settleGen = 0
 		s.unread = false
 		s.agyDir, s.agyDirs = "", nil
+		s.resetAntigravityTransientLocked()
 		s.discussionTurn = discussionTurn{}
 		s.cursorDone = cursorDoneWatch{}
 		// 切到新 agent 实例时清空上个实例残留的退出态、会话 ID 与标题（session.mu → Terminal.mu）。
@@ -203,9 +213,10 @@ func (s *session) clearAgentWithState(pg int, wantGen uint64, wantSessionID stri
 	s.exitedSessionTitle = prev.Title
 	s.exitedTitle = exitedAgentTitle(s.agent, s.grokName, s.agentTitle)
 	s.agentGen++
-	s.agent, s.hooked, s.agentPg, s.osc = "", false, 0, ""
+	s.agent, s.hooked, s.agentPg, s.osc, s.oscStatus, s.oscMsg = "", false, 0, "", "", ""
 	s.agentTitle, s.grokName = "", ""
 	s.agyDir, s.agyDirs = "", nil
+	s.resetAntigravityTransientLocked()
 	s.discussionTurn = discussionTurn{}
 	return s.UpdateAgent(func(host.AgentState) (host.AgentState, bool) { return st, true })
 }
@@ -434,12 +445,13 @@ func (s *session) detectAgent() (name string, hooked, changed bool, sid string, 
 		s.agentPg = pg
 	case found != s.agent || s.hooked || (s.agentPg != 0 && s.agentPg != pg):
 		s.agentGen++
-		s.agent, s.hooked, s.agentPg, s.osc, changed = found, false, pg, "", true
+		s.agent, s.hooked, s.agentPg, s.osc, s.oscStatus, s.oscMsg, changed = found, false, pg, "", "", "", true
 		s.agentTitle, s.grokName = "", ""
 		s.exitedSessionTitle, s.exitedTitle = "", ""
 		s.settleGen = 0
 		s.unread = false
 		s.agyDir, s.agyDirs = "", nil
+		s.resetAntigravityTransientLocked()
 		s.discussionTurn = discussionTurn{}
 		s.cursorDone = cursorDoneWatch{}
 		sid = agent.SessionFromArgs(found, args)

@@ -175,6 +175,94 @@ func TestHookDeliverBeatsBrief(t *testing.T) {
 	}
 }
 
+func TestHookAntigravityStopStdout(t *testing.T) {
+	deliver := "Posse: k_1 finished. Run `posse task inbox` to read."
+	cases := []struct {
+		name     string
+		termID   string
+		reply    map[string]any
+		closed   bool
+		wantLine string
+	}{
+		{
+			name:     "deliver returns single continue json",
+			termID:   "t_1",
+			reply:    map[string]any{"deliver": deliver},
+			wantLine: `{"decision":"continue","reason":` + mustJSONString(t, deliver) + `}`,
+		},
+		{
+			name:     "empty reply returns single empty json",
+			termID:   "t_1",
+			reply:    map[string]any{},
+			wantLine: `{}`,
+		},
+		{
+			name:     "rpc unavailable returns single empty json",
+			termID:   "t_1",
+			closed:   true,
+			wantLine: `{}`,
+		},
+		{
+			name:     "missing terminal id returns single empty json",
+			termID:   "",
+			wantLine: `{}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, err := os.MkdirTemp("", "hk")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.RemoveAll(dir) })
+			sock := filepath.Join(dir, "s.sock")
+			if !tc.closed {
+				ln, err := net.Listen("unix", sock)
+				if err != nil {
+					t.Fatal(err)
+				}
+				srv := rpc.NewServer()
+				srv.Handle("hook.event", func(_ context.Context, raw json.RawMessage) (any, error) {
+					return tc.reply, nil
+				})
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				go srv.Serve(ctx, ln)
+			}
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			w.Close()
+			defer func(f *os.File) { os.Stdin = f }(os.Stdin)
+			os.Stdin = r
+			t.Setenv("POSSE_TERMINAL_ID", tc.termID)
+			t.Setenv("POSSE_SOCKET", sock)
+			var out, errOut bytes.Buffer
+			if err := cmdHook(&env{out: &out, errOut: &errOut}, []string{"antigravity", "Stop"}); err != nil {
+				t.Fatal(err)
+			}
+			if out.String() != tc.wantLine+"\n" {
+				t.Fatalf("stdout = %q, want %q", out.String(), tc.wantLine+"\n")
+			}
+			var doc map[string]any
+			if err := json.Unmarshal([]byte(strings.TrimSpace(out.String())), &doc); err != nil {
+				t.Fatalf("invalid json: %v (%q)", err, out.String())
+			}
+		})
+	}
+}
+
+func mustJSONString(t *testing.T, s string) string {
+	t.Helper()
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
 // 极大的截断 JSON 或不是对象的 JSON：解析时只读到 maxHookInput 为止，剩下的读掉不留，不带 payload。
 func TestHookInputHardCap(t *testing.T) {
 	defer func(n int) { maxHookInput = n }(maxHookInput)

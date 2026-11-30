@@ -5,12 +5,15 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"posse/internal/agent"
 	"posse/internal/history"
+	"posse/internal/host"
 	"posse/internal/procmem"
+	"posse/internal/store"
 	"posse/internal/usage"
 )
 
@@ -235,4 +238,272 @@ func TestAntigravityOpenSession(t *testing.T) {
 			t.Errorf("%q: got %q, want %q", c.files, got, c.want)
 		}
 	}
+}
+
+func startFakeAntigravityWithLock(t *testing.T, d *Daemon, w store.Workspace, sid string) *session {
+	t.Helper()
+	home := t.TempDir()
+	d.cfg.HistoryRoots = &history.Roots{Home: home}
+	presence := filepath.Join(history.AntigravityBase(home), "presence")
+	if err := os.MkdirAll(presence, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lock := filepath.Join(presence, sid+".lock")
+	if err := os.WriteFile(lock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "agy")
+	if err := os.Symlink("/bin/cat", bin); err != nil {
+		t.Fatal(err)
+	}
+	// /bin/cat 保持 stdin 读 PTY（能回显 deliver 注入内容），同时用 fd 3 持有 presence 锁供 procmem 识别会话。
+	cmd := "exec " + agent.Quote(bin) + " 3<" + agent.Quote(lock)
+	s, err := d.startTerminal(w, []string{"/bin/sh", "-c", cmd}, "antigravity", 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		pg := s.Foreground()
+		if found, _ := agent.OfProcess(pg); found == "antigravity" &&
+			history.AntigravityOpenSession(home, procmem.OpenFiles(pg)) == sid {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("fake agy with presence lock never reached foreground")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return s
+}
+
+func TestAntigravityStopHookApprovePlanAndDeliver(t *testing.T) {
+	const sid = "ce5e30fa-8b92-42ae-8769-e19e80bdc9da"
+	d, w := newTestDaemon(t)
+	s := startFakeAntigravityWithLock(t, d, w, sid)
+
+	stopHook := func(reason string, fullyIdle bool) hookEventResult {
+		t.Helper()
+		res := call(t, d.hookEvent, map[string]any{
+			"terminalId": s.ID,
+			"agent":      "antigravity",
+			"event":      "Stop",
+			"payload": map[string]any{
+				"conversationId":    sid,
+				"terminationReason": reason,
+				"fullyIdle":         fullyIdle,
+			},
+		})
+		return res.(hookEventResult)
+	}
+
+	// 1. 正常顺序（实测 agy 1.5.20）：Stop 先到，5~15ms 后 OSC blocked ("Approve plan") 到达，直接折算为 idle 且记未读，不闪 waiting。
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "working", App: "antigravity"})
+	if res := stopHook("NO_TOOL_CALL", true); res.Deliver != "" {
+		t.Fatalf("unexpected deliver with empty inbox: %+v", res)
+	}
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "blocked", App: "antigravity", Msg: "Approve plan"})
+	st := wantStatus(t, s, agent.StatusIdle)
+	if st.Event != eventAntigravityApprovePlanIdle || st.Message != "" {
+		t.Fatalf("unexpected state after Stop + Approve plan: %+v", st)
+	}
+	if !s.isUnread() {
+		t.Fatal("expected finished turn after Stop + Approve plan to be marked unread")
+	}
+
+	// 随后 worker 完成任务，因派发方已空闲，提醒立刻送达。
+	task1 := call(t, d.taskStart, map[string]any{
+		"caller": s.ID, "workspace": w.ID, "title": "t1", "spec": "do t1", "command": []string{"/bin/cat"},
+	}).(taskInfo)
+	call(t, d.taskDone, map[string]any{"task": task1.ID, "caller": task1.Worker, "summary": "t1 ok"})
+	waitScreen(t, s, "Posse: "+task1.ID+" finished")
+
+	// 重发同一 Approve plan 不反弹；其他真正 blocked 仍升回 waiting。
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "blocked", App: "antigravity", Msg: "Approve plan"})
+	wantStatus(t, s, agent.StatusIdle)
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "blocked", App: "antigravity", Msg: "Approve Bash: ls"})
+	wantStatus(t, s, agent.StatusWaiting)
+
+	// 2. 反转顺序：OSC blocked ("Approve plan") 先到，Stop 紧随其后到达 -> 立即降回 idle、保留完成未读并补发任务提醒。
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "working", App: "antigravity"})
+	task2 := call(t, d.taskStart, map[string]any{
+		"caller": s.ID, "workspace": w.ID, "title": "t2", "spec": "do t2", "command": []string{"/bin/cat"},
+	}).(taskInfo)
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "blocked", App: "antigravity", Msg: "Approve plan"})
+	wantStatus(t, s, agent.StatusWaiting)
+	call(t, d.taskDone, map[string]any{"task": task2.ID, "caller": task2.Worker, "summary": "t2 ok"})
+	// 正常完成反序时先由 Stop 直接续跑，无未读消息时则降回 idle 并保留未读；这里用 USER_CANCELED 验证不续跑但降回 idle 且经 deliver 补发。
+	if res := stopHook("USER_CANCELED", true); res.Deliver != "" {
+		t.Fatalf("USER_CANCELED should not continue: %+v", res)
+	}
+	if st := wantStatus(t, s, agent.StatusIdle); st.Event != eventAntigravityApprovePlanIdle {
+		t.Fatalf("reverse order did not clear waiting: %+v", st)
+	}
+	waitScreen(t, s, "Posse: "+task2.ID+" finished")
+
+	// 正常完成的反序（无待发消息）：working -> Approve plan -> Stop(NO_TOOL_CALL, fullyIdle=true) 应保留未读铃铛。
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "working", App: "antigravity"})
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "blocked", App: "antigravity", Msg: "Approve plan"})
+	wantStatus(t, s, agent.StatusWaiting)
+	if res := stopHook("NO_TOOL_CALL", true); res.Deliver != "" {
+		t.Fatalf("unexpected deliver: %+v", res)
+	}
+	if st := wantStatus(t, s, agent.StatusIdle); st.Event != eventAntigravityApprovePlanIdle {
+		t.Fatalf("normal reverse stop did not clear waiting: %+v", st)
+	}
+	if !s.isUnread() {
+		t.Fatal("reverse normal stop lost unread state")
+	}
+
+	// 3. 回合期间 worker 完成任务：fullyIdle=false 不续跑且抑制屏幕兜底；NO_TOOL_CALL + fullyIdle=true 直接由 Stop 返回 continue 提醒。
+	setFastAntigravityApprovePlanQuiet(t, 40*time.Millisecond)
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "working", App: "antigravity"})
+	task3 := call(t, d.taskStart, map[string]any{
+		"caller": s.ID, "workspace": w.ID, "title": "t3", "spec": "do t3", "command": []string{"/bin/cat"},
+	}).(taskInfo)
+	call(t, d.taskDone, map[string]any{"task": task3.ID, "caller": task3.Worker, "summary": "t3 ok"})
+	if res := stopHook("NO_TOOL_CALL", false); res.Deliver != "" {
+		t.Fatalf("fullyIdle=false should not deliver: %+v", res)
+	}
+	// fullyIdle=false 后即便屏幕是空输入框 + /artifact to review，也不应由屏幕兜底降回空闲。
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "blocked", App: "antigravity", Msg: "Approve plan"})
+	emitToScreen(t, s, "\r\n  1 artifact · /artifact to review\r\n  >\r\n")
+	waitScreen(t, s, "/artifact to review")
+	time.Sleep(70 * time.Millisecond)
+	d.checkAntigravityApprovePlanIdle(s)
+	wantStatus(t, s, agent.StatusWaiting)
+
+	// 缺 fullyIdle 字段或未知终止原因不续跑、也不折算 Approve plan。
+	if res := call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "antigravity", "event": "Stop",
+		"payload": map[string]any{"conversationId": sid, "terminationReason": "NO_TOOL_CALL"},
+	}).(hookEventResult); res.Deliver != "" {
+		t.Fatalf("missing fullyIdle should not deliver: %+v", res)
+	}
+	wantStatus(t, s, agent.StatusWaiting)
+
+	res := stopHook("NO_TOOL_CALL", true)
+	if res.Deliver == "" || !strings.Contains(res.Deliver, task3.ID+" finished") {
+		t.Fatalf("expected Stop hook to deliver task3 completion, got: %+v", res)
+	}
+	if unnudged, err := d.store.Inbox(store.Inbox{Coordinator: &s.ID, Unread: true, Unnudged: true}); err != nil || len(unnudged) != 0 {
+		t.Fatalf("task3 message not marked nudged: %+v (err=%v)", unnudged, err)
+	}
+}
+
+func TestAntigravityStopDeliveryRecoveryAndGuards(t *testing.T) {
+	const sid = "ce5e30fa-8b92-42ae-8769-e19e80bdc9da"
+	oldGrace := stopDeliveryGrace
+	stopDeliveryGrace = 80 * time.Millisecond
+	t.Cleanup(func() { stopDeliveryGrace = oldGrace })
+
+	t.Run("lost RPC reply recovered immediately on trailing OSC done or Approve plan", func(t *testing.T) {
+		for _, trailing := range []host.ProgramStatus{
+			{State: "done", App: "antigravity", Msg: "done"},
+			{State: "blocked", App: "antigravity", Msg: "Approve plan"},
+		} {
+			d, w := newTestDaemon(t)
+			s := startFakeAntigravityWithLock(t, d, w, sid)
+			d.onProgramStatus(s.ID, host.ProgramStatus{State: "working", App: "antigravity"})
+			task := call(t, d.taskStart, map[string]any{
+				"caller": s.ID, "workspace": w.ID, "title": "lost-rpc", "spec": "do it", "command": []string{"/bin/cat"},
+			}).(taskInfo)
+			call(t, d.taskDone, map[string]any{"task": task.ID, "caller": task.Worker, "summary": "done"})
+
+			res := call(t, d.hookEvent, map[string]any{
+				"terminalId": s.ID, "agent": "antigravity", "event": "Stop",
+				"payload": map[string]any{"conversationId": sid, "terminationReason": "NO_TOOL_CALL", "fullyIdle": true},
+			}).(hookEventResult)
+			if res.Deliver == "" {
+				t.Fatal("expected Stop to claim pending task nudge")
+			}
+			// 模拟 RPC 写回断开、CLI 回 {}，agy 10ms 后发收尾输出与 OSC done / Approve plan。
+			emitToScreen(t, s, "\r\n  turn ended\r\n")
+			waitScreen(t, s, "turn ended")
+			d.onProgramStatus(s.ID, trailing)
+
+			wantStatus(t, s, agent.StatusIdle)
+			waitScreen(t, s, "Posse: "+task.ID+" finished")
+		}
+	})
+
+	t.Run("timeout fallback reschedules on output and respects real waiting or agent change", func(t *testing.T) {
+		d, w := newTestDaemon(t)
+		s := startFakeAntigravityWithLock(t, d, w, sid)
+		d.onProgramStatus(s.ID, host.ProgramStatus{State: "working", App: "antigravity"})
+		task := call(t, d.taskStart, map[string]any{
+			"caller": s.ID, "workspace": w.ID, "title": "timeout", "spec": "do it", "command": []string{"/bin/cat"},
+		}).(taskInfo)
+		call(t, d.taskDone, map[string]any{"task": task.ID, "caller": task.Worker, "summary": "done"})
+
+		res := call(t, d.hookEvent, map[string]any{
+			"terminalId": s.ID, "agent": "antigravity", "event": "Stop",
+			"payload": map[string]any{"conversationId": sid, "terminationReason": "NO_TOOL_CALL", "fullyIdle": true},
+		}).(hookEventResult)
+		if res.Deliver == "" {
+			t.Fatal("expected Deliver")
+		}
+		// 续跑进入真实审批阻塞，超过 stopDeliveryGrace 也绝不能把 waiting 强改回 idle。
+		d.onProgramStatus(s.ID, host.ProgramStatus{State: "blocked", App: "antigravity", Msg: "Approve Bash: rm"})
+		time.Sleep(130 * time.Millisecond)
+		if st := wantStatus(t, s, agent.StatusWaiting); st.Message != "Approve Bash: rm" {
+			t.Fatalf("real blocked was clobbered: %+v", st)
+		}
+
+		// 再开一轮：收尾有短暂输出后彻底静默，定时器自动续约并在静默满窗口后回退并补发。
+		d.onProgramStatus(s.ID, host.ProgramStatus{State: "working", App: "antigravity"})
+		task2 := call(t, d.taskStart, map[string]any{
+			"caller": s.ID, "workspace": w.ID, "title": "reschedule", "spec": "do it", "command": []string{"/bin/cat"},
+		}).(taskInfo)
+		call(t, d.taskDone, map[string]any{"task": task2.ID, "caller": task2.Worker, "summary": "done2"})
+		res = call(t, d.hookEvent, map[string]any{
+			"terminalId": s.ID, "agent": "antigravity", "event": "Stop",
+			"payload": map[string]any{"conversationId": sid, "terminationReason": "NO_TOOL_CALL", "fullyIdle": true},
+		}).(hookEventResult)
+		if res.Deliver == "" {
+			t.Fatal("expected Deliver for task2")
+		}
+		time.Sleep(40 * time.Millisecond)
+		emitToScreen(t, s, "\r\n  brief tail output\r\n")
+		waitScreen(t, s, "brief tail output")
+		// 定时回调在第一次触发时距最后输出不足 80ms，应续约并在随后自动补发。
+		waitScreen(t, s, "Posse: "+task2.ID+" finished")
+		wantStatus(t, s, agent.StatusIdle)
+	})
+
+	t.Run("handoff pauses old daemon callbacks and carries pending delivery", func(t *testing.T) {
+		setFastAntigravityApprovePlanQuiet(t, 40*time.Millisecond)
+		d, w := newTestDaemon(t)
+		s := startFakeAntigravityWithLock(t, d, w, sid)
+		d.onProgramStatus(s.ID, host.ProgramStatus{State: "working", App: "antigravity"})
+		task := call(t, d.taskStart, map[string]any{
+			"caller": s.ID, "workspace": w.ID, "title": "handoff", "spec": "do it", "command": []string{"/bin/cat"},
+		}).(taskInfo)
+		call(t, d.taskDone, map[string]any{"task": task.ID, "caller": task.Worker, "summary": "done"})
+		res := call(t, d.hookEvent, map[string]any{
+			"terminalId": s.ID, "agent": "antigravity", "event": "Stop",
+			"payload": map[string]any{"conversationId": sid, "terminationReason": "NO_TOOL_CALL", "fullyIdle": true},
+		}).(hookEventResult)
+		if res.Deliver == "" {
+			t.Fatal("expected Deliver")
+		}
+		// 模拟交接进行中：旧进程回调不得改状态或向 PTY 写入。
+		d.handoff.mu.Lock()
+		d.handoff.on = true
+		d.handoff.mu.Unlock()
+		time.Sleep(120 * time.Millisecond)
+		wantStatus(t, s, agent.StatusWorking)
+
+		// 导出快照包含待确认的 AntigravityDelivery。
+		ht, ptyFile, err := pauseForHandoff(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ptyFile != nil {
+			ptyFile.Close()
+		}
+		if len(ht.AntigravityDelivery.IDs) != 1 || ht.AntigravityDelivery.SessionID != sid {
+			t.Fatalf("handoffTerm missing AntigravityDelivery: %+v", ht.AntigravityDelivery)
+		}
+	})
 }

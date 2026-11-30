@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 var antigravityValueFlags = []string{"--add-dir", "--agent", "--conversation", "--effort", "-i", "--prompt-interactive", "--input-format", "--json-schema", "--log-file", "--mode", "--model", "--output-format", "--print-timeout", "--project", "--settings"}
@@ -151,6 +153,7 @@ func (l Launcher) writeAntigravityHooks() (string, error) {
 				"matcher": antigravityWriteTools,
 				"hooks":   []any{handler("PostToolUse", 3)},
 			}},
+			"Stop": []any{handler("Stop", 3)},
 		},
 	}, "", "  ")
 	if err != nil {
@@ -301,4 +304,110 @@ func AntigravityAddedDirs(args []string, cwd string) []string {
 		}
 	}
 	return dirs
+}
+
+// antigravityPromptLines 是 Antigravity 底部输入区、产物提示与状态栏的扫描范围。
+const antigravityPromptLines = 12
+
+var (
+	antigravityArtifactHintRe = regexp.MustCompile(`(?i)^\d+\s+artifacts?\s*[·•]\s*/artifact to review$`)
+	antigravityPlaceholderRe  = regexp.MustCompile(`(?i)^(auto|plan|review|ask|strict)\s+mode:\s+.+\(shift\+tab to cycle\)$`)
+	antigravityBusyHints      = []string{
+		"esc to cancel",
+		"esc to interrupt",
+		"ctrl+c to stop",
+		"ctrl+c to cancel",
+		"enter to confirm",
+		"enter to select",
+		"enter to submit",
+		"y to confirm",
+		"waiting for decision",
+		"approve plan?",
+		"trust this workspace",
+		"do you trust",
+	}
+)
+
+// AntigravityApprovePlanIdlePrompt 判断 Antigravity 屏幕底部是否已停在空输入框，
+// 且能看到标准格式的产物审阅提示（如 "1 artifact · /artifact to review"）、没有正在运行或交互确认提示。
+// 不依赖状态栏的 reviewing 文案，也不读取计划文件元数据。
+func AntigravityApprovePlanIdlePrompt(screen []string) bool {
+	end := len(screen)
+	for end > 0 && strings.TrimSpace(screen[end-1]) == "" {
+		end--
+	}
+	if end == 0 {
+		return false
+	}
+	start := max(end-antigravityPromptLines, 0)
+	hasArtifactReview := false
+	foundPrompt := false
+	promptEmpty := false
+	for i := end - 1; i >= start; i-- {
+		line := screen[i]
+		if isAntigravityBusyLine(line) {
+			return false
+		}
+		trimmed := trimAntigravityPromptFrame(line)
+		if isAntigravityArtifactHintLine(trimmed) {
+			hasArtifactReview = true
+		}
+		if !foundPrompt && strings.HasPrefix(trimmed, ">") {
+			foundPrompt = true
+			promptEmpty = isAntigravityEmptyPromptLine(trimmed)
+		}
+	}
+	return foundPrompt && promptEmpty && hasArtifactReview
+}
+
+func trimAntigravityPromptFrame(line string) string {
+	s := strings.TrimSpace(line)
+	return strings.TrimSpace(strings.Trim(s, "│"))
+}
+
+func isAntigravityArtifactHintLine(trimmed string) bool {
+	if antigravityArtifactHintRe.MatchString(trimmed) {
+		return true
+	}
+	if !strings.HasPrefix(trimmed, ">") {
+		return false
+	}
+	rest := strings.TrimSpace(strings.TrimPrefix(trimmed, ">"))
+	return antigravityArtifactHintRe.MatchString(rest)
+}
+
+func isAntigravityEmptyPromptLine(trimmed string) bool {
+	if trimmed == ">" {
+		return true
+	}
+	if !strings.HasPrefix(trimmed, ">") {
+		return false
+	}
+	rest := strings.TrimSpace(strings.TrimPrefix(trimmed, ">"))
+	return antigravityArtifactHintRe.MatchString(rest) ||
+		antigravityPlaceholderRe.MatchString(rest)
+}
+
+func isAntigravityBusyLine(line string) bool {
+	trimmed := trimAntigravityPromptFrame(line)
+	if trimmed == "" {
+		return false
+	}
+	if strings.HasPrefix(trimmed, "● Running ") || strings.HasPrefix(trimmed, "● Running(") {
+		return true
+	}
+	if r, size := utf8.DecodeRuneInString(trimmed); r >= 0x2800 && r <= 0x28FF {
+		// 盲文旋转指示器（如 "⣷  Running command..."）后跟空白，表示仍在执行中。
+		rest := trimmed[size:]
+		if rest != "" && strings.TrimLeft(rest, " \t") != rest {
+			return true
+		}
+	}
+	lower := strings.ToLower(trimmed)
+	for _, hint := range antigravityBusyHints {
+		if strings.Contains(lower, hint) {
+			return true
+		}
+	}
+	return false
 }

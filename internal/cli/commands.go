@@ -877,7 +877,7 @@ func cmdHook(e *env, args []string) error {
 	}
 	// 常驻进程交来的任务提醒：工具做完时进上下文，本轮结束时让 agent 接着处理
 	if out.Deliver != "" {
-		if args[0] == "cursor" {
+		if args[0] == "cursor" || args[0] == "antigravity" {
 			hookReply = agent.DeliveryOutput(args[0], args[1], out.Deliver)
 		} else {
 			fmt.Fprintln(e.out, agent.DeliveryOutput(args[0], args[1], out.Deliver))
