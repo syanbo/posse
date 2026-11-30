@@ -4073,6 +4073,10 @@
   "@historySwitchToTerminal": {
     "description": "History: button for a session that is already running in a terminal."
   },
+  "historySync": "Sync session history",
+  "@historySync": {
+    "description": "History sidebar button to scan this host for new or changed sessions."
+  },
   "historyTitle": "History",
   "@historyTitle": {
     "description": "Sidebar tile and page title of History."

@@ -803,6 +803,7 @@
   "historyShowToolCalls": "显示工具调用",
   "historySnippetRole": "{who}：",
   "historySwitchToTerminal": "切到正在运行的终端",
+  "historySync": "同步会话历史",
   "historyTitle": "历史",
   "historyToolCalls": "工具调用 {count, plural, other {# 次}}",
   "historyTopMatches": "前 {count} 个匹配的会话",

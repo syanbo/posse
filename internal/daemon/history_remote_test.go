@@ -69,13 +69,26 @@ func TestDesktopHistoryRead(t *testing.T) {
 		t.Fatal("history query took control")
 	}
 	for _, method := range []string{"history.index", "history.resume"} {
-		_, allowed := rpc.DesktopMethod(method)
-		if method == "history.index" && allowed {
-			t.Fatal("forced indexing was exposed as a read")
-		}
-		if method == "history.resume" {
-			err := rpc.Call(ctx, socket, "desktop.call", rpc.DesktopCall{Desktop: viewer, Method: method, Sequence: 1, Params: json.RawMessage(`{"session":"` + sid + `"}`)}, nil)
-			desktopErrorCode(t, err, rpc.CodeReadOnly)
-		}
+		err := rpc.Call(ctx, socket, "desktop.call", rpc.DesktopCall{Desktop: viewer, Method: method, Sequence: 1, Params: json.RawMessage(`{"session":"` + sid + `"}`)}, nil)
+		desktopErrorCode(t, err, rpc.CodeReadOnly)
+	}
+
+	// 首次读取刚建好索引，普通查询仍在新鲜期；只有主动同步才会立即发现追加的消息。
+	body += `{"type":"user","sessionId":"` + sid + `","timestamp":"2026-11-14T10:01:00Z","message":{"role":"user","content":"freshmarker"}}` + "\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	query("history.search", map[string]any{"query": "freshmarker"}, &search)
+	if len(search.Hits) != 0 {
+		t.Fatal("search unexpectedly skipped the fresh index")
+	}
+	p := rpc.DesktopCall{Desktop: desktopTakeTest(t, d, "controller"), Method: "history.index", Sequence: 1}
+	var st historyStatus
+	if err := rpc.Call(ctx, socket, "desktop.call", p, &st); err != nil {
+		t.Fatal(err)
+	}
+	query("history.search", map[string]any{"query": "freshmarker"}, &search)
+	if len(search.Hits) != 1 || search.Hits[0].ID != sid || search.Status.Messages != 3 {
+		t.Fatalf("search after forced index = %+v", search)
 	}
 }

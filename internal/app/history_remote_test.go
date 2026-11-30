@@ -11,6 +11,7 @@ import (
 
 	"posse/internal/history"
 	"posse/internal/rpc"
+	"posse/locales"
 )
 
 func TestPreviewHostHistory(t *testing.T) {
@@ -101,6 +102,96 @@ func TestHostHistoryQueryIdentity(t *testing.T) {
 				t.Fatal("wrong search")
 			}
 		})
+	}
+}
+
+func TestHostHistorySync(t *testing.T) {
+	a, f := requestTestApp(t, "remote")
+	tt := newTester(func(c *ui.Context) { a.historySidebar(c) }, 480, 600)
+	label := locales.In("zh-Hans").HistorySync()
+	a.remoteInfo = &rpc.RemoteInfo{Features: []string{"history.index.v1"}}
+	settle(tt)
+	if _, ok := tt.Find(label); ok {
+		t.Fatal("viewer offered indexing")
+	}
+	takeRequestTestControl(t, a)
+	a.remoteInfo = &rpc.RemoteInfo{}
+	settle(tt)
+	if _, ok := tt.Find(label); ok {
+		t.Fatal("older target offered indexing")
+	}
+	a.remoteInfo = &rpc.RemoteInfo{Features: []string{"history.index.v1"}}
+	identity := *a.request().client.Desktop
+	session := history.Session{ID: "target-session", Path: "/target/session"}
+	h := &a.history
+	h.sel, h.detail = sessionKey(session), &historyDetail{Session: session, opened: map[int]bool{1: true}}
+	h.query = "old query"
+	entered, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	f.mu.Lock()
+	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
+		if p.Desktop != identity {
+			t.Error("sync changed target")
+		}
+		switch p.Method {
+		case "history.index":
+			if calls.Add(1) != 1 || p.Sequence == 0 {
+				t.Error("expected a single controlled indexing request")
+			} else {
+				close(entered)
+			}
+			<-release
+			return historyStatus{Indexing: true}, nil
+		case "history.search":
+			var params struct{ Query, Agent string }
+			if err := rpc.Decode(p.Params, &params); err != nil || params.Query != "new query" || params.Agent != "claude" {
+				t.Errorf("search after sync = %s", p.Params)
+			}
+			return map[string]any{"hits": []history.Hit{{Session: session}}, "status": historyStatus{Sessions: 2}}, nil
+		case "history.show":
+			return historyDetail{Session: session, Messages: []history.Message{{Role: "assistant", Text: "updated"}}}, nil
+		}
+		t.Errorf("unexpected method %s", p.Method)
+		return nil, nil
+	}
+	f.mu.Unlock()
+	settle(tt)
+	if err := tt.Click(label); err != nil {
+		t.Fatal(err)
+	}
+	waitConnectionEvent(t, entered)
+	a.syncHistory()
+	h.query, h.agent = "new query", 1
+	close(release)
+	waitUntil(t, a, func() bool { return h.detail != nil && len(h.detail.Messages) == 1 && len(h.hits) == 1 }, "sync did not update search and open session")
+	if h.syncBusy() || h.status.Sessions != 2 || !h.detail.opened[1] || h.hits[0].ID != session.ID || a.err != "" {
+		t.Fatal("sync did not preserve displayed session and filter")
+	}
+}
+
+func TestHistorySyncFailure(t *testing.T) {
+	for _, closePage := range []bool{false, true} {
+		a, f := requestTestApp(t, "remote")
+		takeRequestTestControl(t, a)
+		a.remoteInfo = &rpc.RemoteInfo{Features: []string{"history.index.v1"}}
+		entered, release := make(chan struct{}), make(chan struct{})
+		f.mu.Lock()
+		f.desktopCall = func(context.Context, rpc.DesktopCall) (any, error) {
+			close(entered)
+			<-release
+			return nil, rpc.Errorf(rpc.CodeConflict, "index unavailable")
+		}
+		f.mu.Unlock()
+		a.syncHistory()
+		waitConnectionEvent(t, entered)
+		if closePage {
+			a.releaseHistory()
+		}
+		close(release)
+		awaitHostUpdate(t, a)
+		if (a.err == "") != closePage || a.history.syncBusy() {
+			t.Fatalf("closed=%t: error %q, busy=%t", closePage, a.err, a.history.syncBusy())
+		}
 	}
 }
 

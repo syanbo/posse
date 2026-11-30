@@ -12273,6 +12273,20 @@ func (msgs Messages) HistorySwitchToTerminal() string {
 	return Catalog.Format(msgs.locale, "historySwitchToTerminal", nil)
 }
 
+// HistorySync says "Sync session history"
+// in the language the app shows.
+//
+// History sidebar button to scan this host for new or changed sessions.
+func HistorySync() string { return In(i18n.Locale()).HistorySync() }
+
+// HistorySync says "Sync session history"
+// in the language of msgs.
+//
+// History sidebar button to scan this host for new or changed sessions.
+func (msgs Messages) HistorySync() string {
+	return Catalog.Format(msgs.locale, "historySync", nil)
+}
+
 // HistoryTitle says "History"
 // in the language the app shows.
 //

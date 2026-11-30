@@ -18,6 +18,15 @@ import (
 	"posse/internal/rpc"
 )
 
+func TestHistoryUntitledSessionRow(t *testing.T) {
+	a := previewApp(t)
+	s := history.Session{Agent: "codex", ID: "untitled-session", Title: "  "}
+	tt := newTester(func(c *ui.Context) { a.sessionRow(c, s, nil, 0) }, 300, 100)
+	if !tt.HasText(s.ID) {
+		t.Fatal("untitled history row did not show its session ID")
+	}
+}
+
 func TestHandoffText(t *testing.T) {
 	got := handoffText(history.Session{ID: "abc", Cwd: "/work/shop"})
 	if !strings.Contains(got, "session: abc") || !strings.Contains(got, "directory: /work/shop") || !strings.Contains(got, "posse history show abc") {
@@ -77,6 +86,30 @@ func TestHistoryArrowKeys(t *testing.T) {
 	h.groupOpen = map[string]bool{h.groups[2]: true}
 	step(ui.KeyDown, "grok:s2")
 	step(ui.KeyDown, "codex:s3")
+}
+
+func TestHistoryNestedRowTimeStaysInSidebar(t *testing.T) {
+	a := previewApp(t)
+	previewHistory(a, "")
+	a.state.SidebarWidth = sidebarMin()
+	parent := a.history.sessions[0]
+	parent.UpdatedAt = time.Now()
+	parent.Children = []history.Session{{
+		ID: "child", Agent: "codex", Title: strings.Repeat("long_session_name_", 8),
+		Cwd: "/work/very_long_directory_name", UpdatedAt: time.Now().Add(-10 * time.Minute),
+	}}
+	a.history.setSessions([]history.Session{parent})
+	tt := newTester(a.build, 900, 600)
+	tt.Frame()
+	root, ok := tt.Find("刚刚")
+	child, childOK := tt.Find("10 分钟前")
+	if !ok || !childOK || root.W == 0 || child.W == 0 {
+		t.Fatalf("missing session time: %v", tt.Texts())
+	}
+	right := navigationWidth() + a.sidebarWidth() - navEnd
+	if child.X+child.W > right || !near(child.X+child.W, root.X+root.W) {
+		t.Fatalf("time outside its sidebar column: root %v, child %v, right edge %v", root, child, right)
+	}
 }
 
 // 搜索时顶上的总计换成搜索结果的数目。

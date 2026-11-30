@@ -1310,13 +1310,17 @@ func (a *app) closeTab(m locales.Messages) {
 // supportsPin 报告当前目标主机是否支持 Agent 会话固定与休眠（terminal.pin.v1）。
 // 远端旧常驻进程未宣告该特性时隐藏固定入口与「固定并关闭」，避免误把关闭发给旧服务。
 func (a *app) supportsPin() bool {
+	return a.supportsTargetFeature("terminal.pin.v1")
+}
+
+func (a *app) supportsTargetFeature(feature string) bool {
 	if a.remoteInfo != nil {
 		curGen := uint64(0)
 		if a.host != nil {
 			curGen = a.host.snapshot().Generation
 		}
 		if curGen == 0 || a.remoteInfoGen == 0 || a.remoteInfoGen == curGen {
-			return slices.Contains(a.remoteInfo.Features, "terminal.pin.v1")
+			return slices.Contains(a.remoteInfo.Features, feature)
 		}
 	}
 	return !a.remoteHost()

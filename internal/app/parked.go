@@ -206,6 +206,6 @@ func (a *app) parkedSessionPreview(c *ui.Context, w *workspace, term terminalInf
 			})
 			return
 		}
-		a.renderTranscriptCard(c, d, p.tools, &p.messages, &p.placed, -1, "", p.req)
+		a.renderTranscript(c, card(c), d, p.tools, &p.messages, &p.placed, -1, "", p.req)
 	})
 }
