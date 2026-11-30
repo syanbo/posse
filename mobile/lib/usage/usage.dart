@@ -208,10 +208,7 @@ class AgentUsage {
         case WindowKind.other:
       }
     }
-    final out = <UsageWindow>[
-      if (shortW != null) shortW,
-      if (longW != null) longW,
-    ];
+    final out = <UsageWindow>[?shortW, ?longW];
     return out.isEmpty ? [primary.first] : out;
   }
 }
