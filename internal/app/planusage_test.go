@@ -24,8 +24,13 @@ func TestCursorPools(t *testing.T) {
 	if len(ws) != 2 || windowName(locales.In("zh-Hans"), ws[0]) != "Cursor 模型" || windowName(locales.In("zh-Hans"), ws[1]) != "其他模型" {
 		t.Fatalf("windows = %+v", ws)
 	}
-	if h := headWindow(u); h.Name != "API" {
+	if h := headWindow(u); h.Name != "Auto" || h.Percent != 0.2 {
 		t.Fatalf("head = %+v", h)
+	}
+	// 没有 Auto 池时回退到 API 池
+	apiOnly := usage.Usage{Agent: "cursor", Windows: []usage.Window{{Percent: 77, Minutes: 44640, Name: "API"}}}
+	if h := headWindow(apiOnly); h.Name != "API" || h.Percent != 77 {
+		t.Fatalf("apiOnly head = %+v", h)
 	}
 	// 只有总额度的旧读数照常显示
 	u.Windows = u.Windows[:1]
@@ -129,21 +134,24 @@ func TestAntigravityHeadWindows(t *testing.T) {
 	if hs := headWindows(extraOnly); len(hs) != 0 {
 		t.Fatalf("extra-only should not appear in status bar: %+v", hs)
 	}
-	// 状态栏渲染核对：展示主力天与周，不展示三方 56%；Cursor 的月仍正常显示。
+	// 状态栏渲染核对：展示主力天与周，不展示三方 95%；Cursor 优先展示自家 Auto 池（41%），不展示其他模型 100%。
 	a := previewApp(t)
 	a.daemon.Usage = &planStatus{Usages: []usage.Usage{
 		{Agent: "cursor", UpdatedAt: now.UnixMilli(), Windows: []usage.Window{
-			{Name: "Auto", Minutes: 43200, Percent: 35},
+			{Name: "Auto", Minutes: 43200, Percent: 41},
 			{Name: "API", Minutes: 43200, Percent: 100},
 		}},
 		daily,
 	}}
 	tt := newTester(func(c *ui.Context) { a.planButton(c, a.daemon.Usage) }, 600, 80)
 	tt.Frame()
-	for _, want := range []string{"月", "100%", "天", "35%", "周", "22%"} {
+	for _, want := range []string{"月", "41%", "天", "35%", "周", "22%"} {
 		if _, ok := tt.Find(want); !ok {
 			t.Fatalf("status bar missing %q", want)
 		}
+	}
+	if _, ok := tt.Find("100%"); ok {
+		t.Fatal("status bar leaked Cursor API pool percentage")
 	}
 	if _, ok := tt.Find("95%"); ok {
 		t.Fatal("status bar leaked extra 3p pool percentage")

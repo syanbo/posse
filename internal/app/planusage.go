@@ -264,7 +264,9 @@ func planWindows(u usage.Usage) []usage.Window {
 	return pools
 }
 
-// headWindow 是状态栏里代表这一家的窗口：总额度里有 5 小时就是它；只有分池时取用得最多的一池，否则是第一个。
+// headWindow 是状态栏里代表这一家的窗口：总额度里有 5 小时就是它；
+// Cursor 优先展示自家的 Auto 池（Cursor 模型），没有时再回退到其余池；
+// 其余只有分池时取用得最多的一池，否则是第一个。
 // Claude 的套餐都有 5 小时窗口，读数里没有就是这个窗口里还没用过，照样写 5 小时，不换成每周。
 func headWindow(u usage.Usage) usage.Window {
 	ws := planWindows(u)
@@ -278,6 +280,13 @@ func headWindow(u usage.Usage) usage.Window {
 	}
 	if len(ws) == 0 {
 		return usage.Window{Unknown: true}
+	}
+	if u.Agent == "cursor" {
+		for _, w := range ws {
+			if w.Name == "Auto" {
+				return w
+			}
+		}
 	}
 	head := ws[0]
 	if head.Name != "" {

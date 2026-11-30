@@ -728,9 +728,11 @@ void main() {
           home: Scaffold(body: UsageCardView(usages: [cursor, agy])),
         ),
       );
-      // 首页卡片展示 Cursor 月和 Antigravity 主力的天+周，不泄露额外池 92% / 41%。
+      // 首页卡片优先展示 Cursor 自家 Auto 池（34%）和 Antigravity 主力的天+周，不泄露其他模型 100% / 额外池 92% / 41%。
+      expect(cursor.headWindow.name, 'Auto');
       expect(find.text('月'), findsOneWidget);
-      expect(find.text('100%'), findsOneWidget);
+      expect(find.text('34%'), findsOneWidget);
+      expect(find.text('100%'), findsNothing);
       expect(find.text('天'), findsOneWidget);
       expect(find.text('35%'), findsOneWidget);
       expect(find.text('周'), findsOneWidget);

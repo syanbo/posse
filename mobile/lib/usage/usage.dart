@@ -161,7 +161,8 @@ class AgentUsage {
   }
 
   /// 首页卡片代表这一家的窗口，和桌面状态栏一致：总额度里有 5 小时就是它；
-  /// 只有分池时取用得最多的一池，否则是第一个。Claude 读数里没有 5 小时就是这个窗口里
+  /// Cursor 优先展示自家的 Auto 池（Cursor 模型），没有时再回退到其余池；
+  /// 其余只有分池时取用得最多的一池，否则是第一个。Claude 读数里没有 5 小时就是这个窗口里
   /// 还没用过，照样写 5 小时，不换成每周。
   UsageWindow get headWindow {
     final ws = shownWindows;
@@ -172,6 +173,11 @@ class AgentUsage {
       }
     }
     if (agent == 'claude') return const UsageWindow(percent: 0, minutes: 300);
+    if (agent == 'cursor') {
+      for (final w in ws) {
+        if (w.name == 'Auto') return w;
+      }
+    }
     if (ws.first.name.isEmpty) return ws.first;
     return ws.reduce((a, b) => b.percent > a.percent ? b : a);
   }
