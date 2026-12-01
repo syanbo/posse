@@ -1412,8 +1412,15 @@ func TestPreview(t *testing.T) {
 		// 底栏的内存浮窗
 		a = previewApp(t)
 		w := a.workspaces[0]
-		claude := []memProc{{"claude", 420 << 10, 1}, {"@sentry/mcp-server", 115 << 10, 1}, {"@mobilenext/mobile-mcp", 91 << 10, 1},
-			{"codex-cu-mcp", 30 << 10, 1}, {"iphone-use-mcp", 7 << 10, 2}, {"androidmirror-mcp-server", 5 << 10, 1}, {"zsh", 5 << 10, 1}}
+		claude := []memProc{
+			{name: "claude", path: "/Users/dev/.local/bin/claude", kb: 420 << 10, n: 1},
+			{name: "@sentry/mcp-server", path: "/Users/dev/.nvm/versions/node/v22.14.0/bin/node", kb: 115 << 10, n: 1},
+			{name: "@mobilenext/mobile-mcp", path: "/Users/dev/.nvm/versions/node/v22.14.0/bin/node", kb: 91 << 10, n: 1},
+			{name: "codex-cu-mcp", path: "/Users/dev/.local/bin/codex-cu-mcp", kb: 30 << 10, n: 1},
+			{name: "iphone-use-mcp", path: "/Applications/iPhoneUse.app/Contents/MacOS/iphone-use-mcp", kb: 7 << 10, n: 2},
+			{name: "androidmirror-mcp-server", path: "/Applications/DroidMirror.app/Contents/MacOS/androidmirror-mcp-server", kb: 5 << 10, n: 1},
+			{name: "zsh", path: "/bin/zsh", kb: 5 << 10, n: 1},
+		}
 		a.mem = memView{open: true, poll: panelPoll{at: time.Now().Add(time.Hour)}, terms: 1460 << 10, expanded: map[string]bool{"t1": true},
 			rows: []memWorkspace{
 				{id: w.ID, label: displayName(&w), kb: 1210 << 10, terms: []memTerminal{

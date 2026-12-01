@@ -81,6 +81,9 @@ func TestDaemonMemoryReadOnlyNoArgvLeakAndStableTotal(t *testing.T) {
 		if len(p.Name) > daemonMemoryMaxNameBytes || strings.Contains(p.Name, "-test.") || strings.Contains(p.Name, " ") {
 			t.Fatalf("proc name leaked argv or exceeded cap: %q", p.Name)
 		}
+		if p.Path == "" || len(p.Path) > daemonMemoryMaxPathBytes || strings.Contains(p.Path, "-test.") || !strings.HasSuffix(p.Path, "/"+p.Name) {
+			t.Fatalf("proc path invalid or leaked argv: name=%q path=%q", p.Name, p.Path)
+		}
 	}
 	if len(resPlain.Workspaces) != 1 {
 		t.Fatalf("plain workspaces = %+v", resPlain)
@@ -149,12 +152,40 @@ func TestDaemonMemoryBudgetUTF8AndWireCap(t *testing.T) {
 			ID:    fmt.Sprintf("t_%04d", i),
 			Title: strings.Repeat("a", 64),
 			KB:    int64(i),
-			Procs: []rpc.DaemonMemoryProc{{Name: strings.Repeat("p", 64), KB: 1, Count: 1}},
+			Procs: []rpc.DaemonMemoryProc{{Name: strings.Repeat("p", 64), Path: "/" + strings.Repeat("x", 256), KB: 1, Count: 1}},
 		}
 	}
 	enforceDaemonMemorySizeBudget(&big, nil)
 	if !big.Truncated || daemonMemoryWireSize(&big) > daemonMemoryMaxWireBytes {
 		t.Fatalf("wire size budget exceeded: truncated=%v wire=%d", big.Truncated, daemonMemoryWireSize(&big))
+	}
+
+	// 若仅因 Path 超预算，优先清理 Path 保留进程名与内存明细。
+	pathOnly := rpc.DaemonMemoryResult{
+		TotalKB: 100,
+		Workspaces: []rpc.DaemonMemoryWorkspace{{
+			ID: "w1", Label: "ws", KB: 100,
+			Terminals: []rpc.DaemonMemoryTerminal{{
+				ID: "t_1", Title: "shell", KB: 100,
+				Procs: make([]rpc.DaemonMemoryProc, 160),
+			}},
+		}},
+	}
+	for i := range pathOnly.Workspaces[0].Terminals[0].Procs {
+		pathOnly.Workspaces[0].Terminals[0].Procs[i] = rpc.DaemonMemoryProc{
+			Name:  fmt.Sprintf("p%d", i),
+			Path:  "/" + strings.Repeat("d", 420),
+			KB:    1,
+			Count: 1,
+		}
+	}
+	enforceDaemonMemorySizeBudget(&pathOnly, map[string]bool{"t_1": true})
+	if !pathOnly.Truncated || daemonMemoryWireSize(&pathOnly) > daemonMemoryMaxWireBytes {
+		t.Fatalf("path-trim wire size exceeded: truncated=%v wire=%d", pathOnly.Truncated, daemonMemoryWireSize(&pathOnly))
+	}
+	if len(pathOnly.Workspaces[0].Terminals[0].Procs) != 160 || pathOnly.Workspaces[0].Terminals[0].Procs[0].Path != "" {
+		t.Fatalf("expected paths cleared while preserving procs: len=%d first=%+v",
+			len(pathOnly.Workspaces[0].Terminals[0].Procs), pathOnly.Workspaces[0].Terminals[0].Procs[0])
 	}
 }
 

@@ -759,10 +759,13 @@ func (a *app) hostOverviewResourcesSection(c *ui.Context, owner *app, d *hostDia
 										if pr.Count > 1 {
 											name = fmt.Sprintf("%s ×%d", pr.Name, pr.Count)
 										}
-										ui.Row(c.Key(fmt.Sprintf("dm-p-%s-%d", term.ID, i))).Padding(0, 6, 0, 24).Gap(8).AlignItems(ui.Center).Children(func() {
+										row := ui.Row(c.Key(fmt.Sprintf("dm-p-%s-%d", term.ID, i))).Padding(0, 6, 0, 24).Gap(8).AlignItems(ui.Center).Children(func() {
 											ui.Text(c, name).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).Grow(1).Shrink(1).SingleLine().Ellipsis("…")
 											ui.Text(c, mb(pr.KB)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).Shrink(0)
 										})
+										if pr.Path != "" {
+											row.Tooltip(pr.Path)
+										}
 									}
 								}
 							}

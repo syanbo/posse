@@ -108,6 +108,7 @@ type DaemonMemoryTerminal struct {
 
 type DaemonMemoryProc struct {
 	Name  string `json:"name"`
+	Path  string `json:"path,omitempty"`
 	KB    int64  `json:"kb"`
 	Count int    `json:"count"`
 }

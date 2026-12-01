@@ -106,3 +106,108 @@ func TestArgsAndName(t *testing.T) {
 		t.Errorf("retitled npm: %q", got)
 	}
 }
+
+func TestNameAndPathAndDescribe(t *testing.T) {
+	cases := []struct {
+		exe      string
+		args     []string
+		cwd      string
+		wantName string
+		wantPath string
+	}{
+		{
+			exe:      "/Users/x/.local/bin/agy",
+			args:     []string{"agy", "--model", "gemini"},
+			wantName: "agy",
+			wantPath: "/Users/x/.local/bin/agy",
+		},
+		{
+			exe:      "/bin/zsh",
+			args:     []string{"-zsh"},
+			wantName: "-zsh",
+			wantPath: "/bin/zsh",
+		},
+		{
+			exe:      "/Users/x/.nvm/versions/node/v22/bin/node",
+			args:     []string{"node", "/Users/x/.npm/_npx/3d5/node_modules/.bin/sentry-mcp"},
+			wantName: "sentry-mcp",
+			wantPath: "/Users/x/.npm/_npx/3d5/node_modules/.bin/sentry-mcp",
+		},
+		{
+			exe:      "/usr/bin/python3",
+			args:     []string{"/usr/bin/python3", "-I", "/Users/x/.local/bin/codex-cu-mcp"},
+			wantName: "codex-cu-mcp",
+			wantPath: "/Users/x/.local/bin/codex-cu-mcp",
+		},
+		{
+			exe:      "/opt/homebrew/bin/node",
+			args:     []string{"node", "dist/index.js"},
+			cwd:      "/Users/x/work/app",
+			wantName: "index",
+			wantPath: "/Users/x/work/app/dist/index.js",
+		},
+		{
+			exe:      "/opt/homebrew/bin/node",
+			args:     []string{"node", "cli.js"},
+			cwd:      "/Users/x/work/app",
+			wantName: "cli",
+			wantPath: "/Users/x/work/app/cli.js",
+		},
+		{
+			exe:      "/opt/homebrew/bin/node",
+			args:     []string{"node", "-e", "console.log('/a/b')"},
+			cwd:      "/Users/x/work/app",
+			wantName: "b')",
+			wantPath: "/opt/homebrew/bin/node",
+		},
+		{
+			exe:      "/Users/x/.nvm/versions/node/v22/bin/node",
+			args:     []string{"npm exec @sentry/mcp-server@0.42.0", "", ""},
+			wantName: "@sentry/mcp-server",
+			wantPath: "/Users/x/.nvm/versions/node/v22/bin/node",
+		},
+		{
+			exe:      "./bin/posse",
+			args:     []string{"./bin/posse", "daemon"},
+			cwd:      "/Users/x/posse",
+			wantName: "posse",
+			wantPath: "/Users/x/posse/bin/posse",
+		},
+		{
+			exe:      "/Applications/DroidMirror.app/Contents/MacOS/mcp-server",
+			args:     []string{"/Applications/DroidMirror.app/Contents/MacOS/mcp-server"},
+			wantName: "mcp-server",
+			wantPath: "/Applications/DroidMirror.app/Contents/MacOS/mcp-server",
+		},
+		{
+			exe:      "/Applications/My App/Contents/MacOS/tool",
+			args:     []string{"/Applications/My App/Contents/MacOS/tool"},
+			wantName: "tool",
+			wantPath: "/Applications/My App/Contents/MacOS/tool",
+		},
+	}
+	for _, tc := range cases {
+		gotName, gotPath := NameAndPath(tc.exe, tc.args, tc.cwd)
+		if gotName != tc.wantName || gotPath != tc.wantPath {
+			t.Errorf("NameAndPath(%q, %q, %q) = (%q, %q), want (%q, %q)",
+				tc.exe, tc.args, tc.cwd, gotName, gotPath, tc.wantName, tc.wantPath)
+		}
+	}
+
+	if got := SafeExePath(" /usr/local/bin/../bin/node "); got != "/usr/local/bin/node" {
+		t.Fatalf("SafeExePath = %q, want /usr/local/bin/node", got)
+	}
+	if got := SafeExePath("bad\npath"); got != "" {
+		t.Fatalf("SafeExePath newline = %q, want empty", got)
+	}
+
+	cmd := exec.Command("/bin/sleep", "30")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer cmd.Process.Kill()
+	name, path := Describe(cmd.Process.Pid)
+	if name != "sleep" || !strings.HasSuffix(path, "/bin/sleep") {
+		t.Fatalf("Describe(sleep) = (%q, %q), want sleep and /bin/sleep", name, path)
+	}
+}

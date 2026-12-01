@@ -72,9 +72,18 @@ func TruncateName(s string, maxBytes int) string {
 	return s[:i]
 }
 
+// SafeExePath 规范化内核可执行文件完整路径，不读取任何启动参数，用于远端只读 RPC 防参数/凭据泄露。
+func SafeExePath(exe string) string {
+	exe = strings.TrimSpace(strings.ToValidUTF8(exe, ""))
+	if exe == "" || strings.ContainsAny(exe, "\x00\r\n") {
+		return ""
+	}
+	return filepath.Clean(exe)
+}
+
 // SafeExeName 只从内核可执行路径提取短名，不解析任何启动参数，用于远端只读 RPC 防参数/凭据泄露。
 func SafeExeName(exe string) string {
-	exe = strings.TrimSpace(strings.ToValidUTF8(exe, ""))
+	exe = SafeExePath(exe)
 	if exe == "" {
 		return ""
 	}
@@ -97,14 +106,90 @@ var launchers = map[string]bool{
 	"pnpm": true, "yarn": true, "env": true, "exec": true, "run": true, "-c": true,
 }
 
+func isFilePathArg(a string) bool {
+	if a == "" || strings.ContainsAny(a, "\x00\r\n") {
+		return false
+	}
+	if strings.HasPrefix(a, "/") || strings.HasPrefix(a, "./") || strings.HasPrefix(a, "../") {
+		return true
+	}
+	return strings.Contains(a, "/") && !strings.ContainsAny(a, " \t'\"()[]{};=&|<>") && !strings.Contains(a, "://")
+}
+
+func isScriptFileArg(a string) bool {
+	if a == "" || strings.ContainsAny(a, "/\x00\r\n \t'\"()[]{};=&|<>") {
+		return false
+	}
+	switch strings.ToLower(filepath.Ext(a)) {
+	case ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".py":
+		return true
+	}
+	return false
+}
+
 // Name 给进程起个短名字：argv 里第一个不是启动器、解释器或选项的参数，取最后一段路径，去掉版本号。
 func Name(args []string) string {
-	// npm 这类程序会改写进程标题：整条命令挤在第一个参数里，后面的参数清成空串
-	args = slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == "" })
-	if len(args) == 1 && strings.Contains(args[0], " ") {
-		args = strings.Fields(args[0])
+	name, _ := nameAndPath("", args, nil)
+	return name
+}
+
+// NameAndPath 同时返回进程的短名字与完整路径：经启动器或解释器拉起的脚本优先返回脚本路径，其余返回可执行文件路径。
+// 命中相对路径且 cwd 为绝对路径时拼出完整路径。
+func NameAndPath(exe string, args []string, cwd string) (name, path string) {
+	return nameAndPath(exe, args, func() string { return cwd })
+}
+
+// Describe 返回进程的短名字与完整路径；仅在需要补全相对路径时才查询进程当前目录。
+func Describe(pid int) (name, path string) {
+	exe, args := ExeArgs(pid)
+	return nameAndPath(exe, args, func() string { return Cwd(pid) })
+}
+
+func nameAndPath(exe string, args []string, getCwd func() string) (name, path string) {
+	exe = SafeExePath(exe)
+	var (
+		cwdLoaded bool
+		cwdVal    string
+	)
+	cwd := func() string {
+		if !cwdLoaded {
+			cwdLoaded = true
+			if getCwd != nil {
+				cwdVal = SafeExePath(getCwd())
+			}
+		}
+		return cwdVal
 	}
-	for i, a := range args {
+	resolve := func(p string) string {
+		p = SafeExePath(p)
+		if p == "" {
+			return ""
+		}
+		if !filepath.IsAbs(p) {
+			if dir := cwd(); dir != "" && filepath.IsAbs(dir) {
+				return filepath.Join(dir, p)
+			}
+		}
+		return p
+	}
+	fallbackPath := func(rawArgs []string) string {
+		if exe != "" {
+			return resolve(exe)
+		}
+		if len(rawArgs) > 0 && isFilePathArg(rawArgs[0]) {
+			return resolve(rawArgs[0])
+		}
+		return ""
+	}
+
+	// npm 这类程序会改写进程标题：整条命令挤在第一个参数里，后面的参数清成空串
+	clean := slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == "" })
+	retitled := false
+	if len(clean) == 1 && strings.Contains(clean[0], " ") && !strings.HasPrefix(clean[0], "/") {
+		clean = strings.Fields(clean[0])
+		retitled = true
+	}
+	for i, a := range clean {
 		base := filepath.Base(a)
 		if strings.HasPrefix(a, "-") || launchers[base] || strings.HasPrefix(base, "python") || strings.HasPrefix(base, "Python") {
 			continue
@@ -114,14 +199,25 @@ func Name(args []string) string {
 			if at := strings.LastIndex(a, "@"); at > 0 {
 				a = a[:at]
 			}
-			return a
+			return a, fallbackPath(clean)
 		}
 		if i == 0 || strings.Contains(a, "/") || !strings.Contains(a, " ") {
-			return strings.TrimSuffix(strings.TrimSuffix(base, ".js"), ".py")
+			name = strings.TrimSuffix(strings.TrimSuffix(base, ".js"), ".py")
+			if i > 0 && !retitled {
+				if isFilePathArg(a) {
+					return name, resolve(a)
+				}
+				if isScriptFileArg(a) {
+					if dir := cwd(); dir != "" && filepath.IsAbs(dir) {
+						return name, filepath.Join(dir, a)
+					}
+				}
+			}
+			return name, fallbackPath(clean)
 		}
 	}
-	if len(args) > 0 {
-		return filepath.Base(args[0])
+	if len(clean) > 0 {
+		return filepath.Base(clean[0]), fallbackPath(clean)
 	}
-	return ""
+	return SafeExeName(exe), fallbackPath(nil)
 }

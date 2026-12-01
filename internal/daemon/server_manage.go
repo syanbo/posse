@@ -29,6 +29,7 @@ const (
 	daemonMemorySummaryBudget = 2048
 	daemonMemoryExpandBudget  = 1024
 	daemonMemoryMaxNameBytes  = 64
+	daemonMemoryMaxPathBytes  = 512
 	daemonMemoryMaxWireBytes  = 64 << 10
 	daemonMemoryMaxConcurrent = 2
 	daemonMemoryMaxParamBytes = 16 << 10
@@ -357,7 +358,7 @@ func (d *Daemon) collectDaemonMemory(ctx context.Context, allSnaps []memTermSnap
 	return out, nil
 }
 
-// daemonMemBreakdown 只返回内核可执行文件短名（SafeName）、KB 和计数，绝不读取 argv 防止参数或凭据泄露。
+// daemonMemBreakdown 只返回内核可执行文件短名、完整路径（不读 argv）、KB 和计数，防止参数或凭据泄露。
 func daemonMemBreakdown(ctx context.Context, shell int, budget *int) ([]rpc.DaemonMemoryProc, bool) {
 	if ctx.Err() != nil || *budget <= 0 {
 		return nil, true
@@ -371,17 +372,31 @@ func daemonMemBreakdown(ctx context.Context, shell int, budget *int) ([]rpc.Daem
 		*budget--
 		return int64(procmem.Footprint(pid) >> 10)
 	}
-	shortName := func(pid int) string {
-		if n := procmem.SafeName(pid); n != "" {
-			return procmem.TruncateName(n, daemonMemoryMaxNameBytes)
+	procIdentity := func(pid int) (name, path string) {
+		exe, _ := procmem.ExeArgs(pid)
+		path = procmem.SafeExePath(exe)
+		if path != "" && !filepath.IsAbs(path) {
+			if cwd := procmem.SafeExePath(procmem.Cwd(pid)); cwd != "" && filepath.IsAbs(cwd) {
+				path = filepath.Join(cwd, path)
+			}
 		}
-		return fmt.Sprintf("pid %d", pid)
+		if path != "" {
+			path = procmem.TruncateName(path, daemonMemoryMaxPathBytes)
+		}
+		if n := procmem.SafeExeName(exe); n != "" {
+			name = procmem.TruncateName(n, daemonMemoryMaxNameBytes)
+		} else {
+			name = fmt.Sprintf("pid %d", pid)
+		}
+		return name, path
 	}
-	procs := []rpc.DaemonMemoryProc{{Name: shortName(shell), KB: kb(shell), Count: 1}}
+	shellName, shellPath := procIdentity(shell)
+	procs := []rpc.DaemonMemoryProc{{Name: shellName, Path: shellPath, KB: kb(shell), Count: 1}}
 	kids := procmem.Children(shell)
 	if len(kids) == 1 && *budget > 0 && ctx.Err() == nil {
 		main := kids[0]
-		procs = append(procs, rpc.DaemonMemoryProc{Name: shortName(main), KB: kb(main), Count: 1})
+		mainName, mainPath := procIdentity(main)
+		procs = append(procs, rpc.DaemonMemoryProc{Name: mainName, Path: mainPath, KB: kb(main), Count: 1})
 		kids = procmem.Children(main)
 	}
 	for _, k := range kids {
@@ -393,8 +408,8 @@ func daemonMemBreakdown(ctx context.Context, shell int, budget *int) ([]rpc.Daem
 		if hit {
 			truncated = true
 		}
-		name := shortName(k)
-		if idx := slices.IndexFunc(procs, func(x rpc.DaemonMemoryProc) bool { return x.Name == name }); idx >= 0 {
+		name, path := procIdentity(k)
+		if idx := slices.IndexFunc(procs, func(x rpc.DaemonMemoryProc) bool { return x.Name == name && x.Path == path }); idx >= 0 {
 			procs[idx].KB += int64(b >> 10)
 			procs[idx].Count++
 			continue
@@ -403,7 +418,7 @@ func daemonMemBreakdown(ctx context.Context, shell int, budget *int) ([]rpc.Daem
 			truncated = true
 			continue
 		}
-		procs = append(procs, rpc.DaemonMemoryProc{Name: name, KB: int64(b >> 10), Count: 1})
+		procs = append(procs, rpc.DaemonMemoryProc{Name: name, Path: path, KB: int64(b >> 10), Count: 1})
 	}
 	slices.SortStableFunc(procs, func(a, b rpc.DaemonMemoryProc) int { return cmp.Compare(b.KB, a.KB) })
 	return procs, truncated
@@ -426,7 +441,18 @@ func enforceDaemonMemorySizeBudget(res *rpc.DaemonMemoryResult, expanded map[str
 		return
 	}
 	res.Truncated = true
-	// 1. 先逐个清理展开的进程明细。
+	// 0. 先清掉展开进程里的完整路径，尽量保留进程名与内存明细。
+	for i := range res.Workspaces {
+		for j := range res.Workspaces[i].Terminals {
+			for k := range res.Workspaces[i].Terminals[j].Procs {
+				res.Workspaces[i].Terminals[j].Procs[k].Path = ""
+			}
+		}
+	}
+	if daemonMemoryWireSize(res) <= daemonMemoryMaxWireBytes {
+		return
+	}
+	// 1. 再逐个清理展开的进程明细。
 	for i := range res.Workspaces {
 		for j := range res.Workspaces[i].Terminals {
 			res.Workspaces[i].Terminals[j].Procs = nil

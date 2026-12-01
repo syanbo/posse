@@ -46,9 +46,10 @@ type memTerminal struct {
 	procs []memProc
 }
 
-// memProc 是终端里的一个程序：shell、agent 本体，或 agent 拉起的一棵子进程（同名的合在一起）。
+// memProc 是终端里的一个程序：shell、agent 本体，或 agent 拉起的一棵子进程（同名同路径的合在一起）。
 type memProc struct {
 	name string
+	path string
 	kb   int64
 	n    int
 }
@@ -58,22 +59,23 @@ type memProc struct {
 func memBreakdown(shell int) []memProc {
 	kb := func(pid int) int64 { return int64(procmem.Footprint(pid) >> 10) }
 	tree := func(pid int) int64 { return int64(procmem.TreeFootprint(pid) >> 10) }
-	name := func(pid int) string {
-		if n := procmem.Name(procmem.Args(pid)); n != "" {
-			return n
+	proc := func(pid int, memKB int64) memProc {
+		n, p := procmem.Describe(pid)
+		if n == "" {
+			n = fmt.Sprint("pid ", pid)
 		}
-		return fmt.Sprint("pid ", pid)
+		return memProc{name: n, path: p, kb: memKB, n: 1}
 	}
-	procs := []memProc{{name: name(shell), kb: kb(shell), n: 1}}
+	procs := []memProc{proc(shell, kb(shell))}
 	kids := procmem.Children(shell)
 	if len(kids) == 1 {
 		main := kids[0]
-		procs = append(procs, memProc{name: name(main), kb: kb(main), n: 1})
+		procs = append(procs, proc(main, kb(main)))
 		kids = procmem.Children(main)
 	}
 	for _, k := range kids {
-		p := memProc{name: name(k), kb: tree(k), n: 1}
-		if i := slices.IndexFunc(procs, func(x memProc) bool { return x.name == p.name }); i >= 0 {
+		p := proc(k, tree(k))
+		if i := slices.IndexFunc(procs, func(x memProc) bool { return x.name == p.name && x.path == p.path }); i >= 0 {
 			procs[i].kb += p.kb
 			procs[i].n++
 			continue
@@ -327,7 +329,7 @@ func remoteMemoryRows(res rpc.DaemonMemoryResult) []memWorkspace {
 			if len(t.Procs) > 0 {
 				procs = make([]memProc, 0, len(t.Procs))
 				for _, p := range t.Procs {
-					procs = append(procs, memProc{name: p.Name, kb: p.KB, n: p.Count})
+					procs = append(procs, memProc{name: p.Name, path: p.Path, kb: p.KB, n: p.Count})
 				}
 			}
 			row.terms = append(row.terms, memTerminal{
@@ -466,7 +468,10 @@ func (a *app) memoryTermRows(c *ui.Context, m *memView) {
 									if pr.n > 1 {
 										label = fmt.Sprintf("%s ×%d", pr.name, pr.n)
 									}
-									memLine(c, fmt.Sprint(x.term.ID, "-", i), nil, label, mb(pr.kb), 3)
+									row := memLine(c, fmt.Sprint(x.term.ID, "-", i), nil, label, mb(pr.kb), 3)
+									if pr.path != "" {
+										row.Tooltip(pr.path)
+									}
 								}
 							}
 						}

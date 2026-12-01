@@ -124,7 +124,12 @@ func TestPreview5A(t *testing.T) {
 		}},
 		{name: "memory", setup: func(a *app, m locales.Messages) {
 			w := a.workspaces[0]
-			claude := []memProc{{"claude", 420 << 10, 1}, {"@sentry/mcp-server", 115 << 10, 1}, {"iphone-use-mcp", 7 << 10, 2}, {"zsh", 5 << 10, 1}}
+			claude := []memProc{
+				{name: "claude", path: "/Users/dev/.local/bin/claude", kb: 420 << 10, n: 1},
+				{name: "@sentry/mcp-server", path: "/Users/dev/.nvm/versions/node/v22.14.0/bin/node", kb: 115 << 10, n: 1},
+				{name: "iphone-use-mcp", path: "/Applications/iPhoneUse.app/Contents/MacOS/iphone-use-mcp", kb: 7 << 10, n: 2},
+				{name: "zsh", path: "/bin/zsh", kb: 5 << 10, n: 1},
+			}
 			a.mem = memView{open: true, poll: panelPoll{at: time.Now().Add(time.Hour)}, terms: 1460 << 10, expanded: map[string]bool{"t1": true},
 				rows: []memWorkspace{
 					{id: w.ID, label: displayName(&w), kb: 1210 << 10, terms: []memTerminal{
