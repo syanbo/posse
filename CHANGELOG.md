@@ -3,6 +3,24 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.62
+
+- SSH 远程主机升级为多桌面并发协作与单终端尺寸协商（`desktop.concurrent.v1`）：取消整机互斥接管，两台电脑可同时操作同一台主机上的不同项目与终端，各自按本机屏幕独立应用字体与字号；同时查看同一终端时仍可直接输入，并提供顶部提示条一键「适配此窗口」切换该终端尺寸主权；多端不同深浅主题不再互相覆盖抖动。
+- 项目列表排序服务端化并跨端同步（`project.order.v1`）：侧栏拖拽排好的项目顺序存入常驻进程数据库，SSH 远端连接自动保持一致，旧版 `ui.json` 顺序首次升级自动迁移。
+- 新增内置 Android 真机投屏与设备控制：内置 ADB 与 scrcpy-server，支持多机全局停靠窗口、USB 热插拔监听、无线配对、无 APK UI 树采集以及原生 CLI 按需授权控制。
+- 文件编辑器支持 Markdown 实时预览编辑与三态切换（源码 / 实时编辑 / 预览），并支持在文件标签页内嵌预览视频。
+- 内存浮窗与主机详情优化：进程明细悬停显示完整路径，浮窗滚动条贴边，支持在内存浮窗与会话标签上快速重启会话。
+- 优化手机看桌面奇偶恢复、长期参考帧与输入延迟；为飞书分身终端的 Agent 图标左下角叠加官方飞书角标；异步缓存工作区 Git HEAD 避免外接盘阻塞轮询，修复数据拖放接管时的残留状态。
+
+### English
+
+- Upgraded SSH remote hosts to concurrent multi-desktop sessions with per-terminal size ownership (`desktop.concurrent.v1`): removed host-wide exclusive takeover so multiple Macs can operate different projects and terminals simultaneously with independent per-screen fonts and sizes; shared terminals stay writable with a top bar to click "Fit This Window" on demand, and differing light/dark themes no longer flap across clients.
+- Persisted sidebar project ordering on the daemon (`project.order.v1`): drag-reordered project order now syncs across SSH clients, with one-time automatic migration from local `ui.json`.
+- Added built-in Android device mirroring and control with bundled ADB and scrcpy-server: global docked multi-device window, hot-plug monitoring, wireless pairing, APK-free UI tree capture, and on-demand CLI authorization.
+- Added live Markdown preview editing with three-state switching (Source / Live / Preview) and inline video preview in file tabs.
+- Improved the Memory popover and Host Details: hover process rows for full paths, flush-right scrollbar, and quick session restart from both the Memory popover and session tabs.
+- Improved Remote Desktop parity recovery, long-term reference frames, and input latency; added official Feishu badges to Feishu-clone agent icons; asynchronously cached workspace Git HEAD to avoid blocking polls on external drives; and fixed stale file-drop state during data drag handoff.
+
 ## 0.1.61
 
 - 改版全局历史与项目历史体验：会话卡片采用定高三段布局，展示两行最新消息预览（短回复自动补前一条）、气泡消息数、模型与思考深度（支持 Claude/Codex/Cursor/Antigravity）以及左缘淡化的悬浮删除按钮；子会话默认收起，点子会话按钮或再次点击已选中的父卡片展开；项目右侧历史页签新增项目内搜索与按 Agent 筛选，单击卡片直接在当前工作区顶部标签栏以预览标签查看消息（双击常驻、恢复后自动关闭、右键可跳去历史页）。
