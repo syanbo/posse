@@ -25,8 +25,10 @@ import 'gestures.dart';
 import 'hint.dart';
 import 'key_bar.dart';
 import 'keys.dart';
+import 'laptop_deck.dart';
 import 'mods.dart';
 import 'plugin.dart';
+import 'posture.dart';
 import 'status.dart';
 import 'toolbar.dart';
 import 'settings_sheet.dart';
@@ -51,10 +53,16 @@ class DeskRoute extends MaterialPageRoute<void> {
 
 /// 看 Mac 桌面。进页面订阅，UDP 用这条连接派生的密钥。
 class DeskPage extends StatefulWidget {
-  const DeskPage({super.key, required this.model, this.receiver});
+  const DeskPage({
+    super.key,
+    required this.model,
+    this.receiver,
+    this.postureChannel,
+  });
 
   final PosseAppModel model;
   final DeskReceiver? receiver;
+  final DeskPostureChannel? postureChannel;
 
   @override
   State<DeskPage> createState() => _DeskPageState();
@@ -75,7 +83,14 @@ class _DeskPageState extends State<DeskPage>
   static Future<void>? _lastWatchClosed;
 
   late final DeskReceiver _receiver = widget.receiver ?? DeskReceiver();
+  late final DeskPostureChannel _postureChannel =
+      widget.postureChannel ?? DeskPostureChannel();
   late final DeskGestures _gestures;
+  late final DeskGestures _padGestures;
+  final _postureTracker = DeskPostureTracker();
+  DeskNativePosture? _nativePosture;
+  StreamSubscription<DeskNativePosture>? _postureSub;
+  var _padOnly = false;
   final _log = DeskEventLog();
   final _mods = DeskMods();
   final _watch = Stopwatch();
@@ -226,11 +241,20 @@ class _DeskPageState extends State<DeskPage>
       onEvent: _onGesture,
       onArm: _holdFeedback,
     );
+    _padGestures = DeskGestures(
+      width: 1,
+      height: 1,
+      aspect: 16 / 9,
+      onEvent: (event) => _onGesture(event, fromPad: true),
+      onArm: _holdFeedback,
+    )..trackpad = true;
+    _postureSub = _postureChannel.snapshots().listen(_onNativePosture);
     _watch.start();
     // 跟指针事件共用这块表。Ticker 自己的时间在停掉再开时会从零开始。
     _ticker = createTicker((_) {
       if (!mounted) return;
       _gestures.advance(_now);
+      _advancePad();
       _marks.removeWhere((mark) {
         final at = mark.fadeAt;
         return at != null && _now - at > _markFade;
@@ -265,6 +289,7 @@ class _DeskPageState extends State<DeskPage>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     widget.model.removeListener(_followComputer);
+    unawaited(_postureSub?.cancel());
     _noteTimer?.cancel();
     _ticker.dispose();
     _frame.dispose();
@@ -518,13 +543,13 @@ class _DeskPageState extends State<DeskPage>
 
   bool get _immersive => _stats.video && !_background;
 
-  void _onGesture(DeskEvent event) {
+  void _onGesture(DeskEvent event, {bool fromPad = false}) {
     if (deskHapticFor(event)) unawaited(HapticFeedback.lightImpact());
     _log.add(event);
     switch (event) {
       case DeskTapEvent(:final at, :final clicks):
         _click(at, deskButtonLeft, clicks);
-        if (!_gestures.trackpad) _lastDirectTap = at;
+        if (!fromPad && !_gestures.trackpad) _lastDirectTap = at;
       case DeskRightClickEvent(:final at):
         _click(at, deskButtonRight, 1);
       case DeskDragEvent(:final phase, :final at):
@@ -1492,8 +1517,38 @@ class _DeskPageState extends State<DeskPage>
     }
   }
 
+  void _onNativePosture(DeskNativePosture next) {
+    if (!mounted || next == _nativePosture) return;
+    setState(() => _nativePosture = next);
+  }
+
+  void _syncPadFromStage() {
+    _padGestures.resize(_gestures.width, _gestures.height, _gestures.aspect);
+    _padGestures.cursor = _gestures.cursor;
+    _padGestures.viewport
+      ..zoom = _gestures.viewport.zoom
+      ..panX = _gestures.viewport.panX
+      ..panY = _gestures.viewport.panY;
+  }
+
+  void _syncStageFromPad() {
+    _gestures.cursor = _padGestures.cursor;
+    _gestures.viewport
+      ..zoom = _padGestures.viewport.zoom
+      ..panX = _padGestures.viewport.panX
+      ..panY = _padGestures.viewport.panY;
+  }
+
+  void _advancePad() {
+    if (!_padGestures.needsTick) return;
+    _syncPadFromStage();
+    _padGestures.advance(_now);
+    _syncStageFromPad();
+  }
+
   void _syncTicker() {
-    final need = _gestures.needsTick || _marks.isNotEmpty;
+    final need =
+        _gestures.needsTick || _padGestures.needsTick || _marks.isNotEmpty;
     if (need) {
       if (!_ticker.isActive) _ticker.start();
     } else if (_ticker.isActive) {
@@ -1565,6 +1620,85 @@ class _DeskPageState extends State<DeskPage>
       mark.solid = false;
       mark.fadeAt = _now;
     });
+  }
+
+  void _padDown(PointerDownEvent event) {
+    _pointer(() {
+      _syncPadFromStage();
+      _padGestures.trackpad = true;
+      _padGestures.down(
+        event.pointer,
+        event.localPosition.dx,
+        event.localPosition.dy,
+        _now,
+      );
+      _syncStageFromPad();
+    });
+  }
+
+  void _padMove(PointerMoveEvent event) {
+    _pointer(() {
+      _syncPadFromStage();
+      _padGestures.move(
+        event.pointer,
+        event.localPosition.dx,
+        event.localPosition.dy,
+        _now,
+      );
+      _syncStageFromPad();
+    });
+  }
+
+  void _padUp(PointerUpEvent event) {
+    _pointer(() {
+      _syncPadFromStage();
+      _padGestures.up(
+        event.pointer,
+        event.localPosition.dx,
+        event.localPosition.dy,
+        _now,
+      );
+      _syncStageFromPad();
+    });
+  }
+
+  void _padCancel(PointerCancelEvent event) {
+    _pointer(() {
+      _syncPadFromStage();
+      _padGestures.cancel(event.pointer, _now);
+      _syncStageFromPad();
+    });
+  }
+
+  void _togglePadOnly() {
+    setState(() => _padOnly = !_padOnly);
+  }
+
+  void _pressBackspace() {
+    final mods = _mods.consume();
+    final bits = deskModBits(mods);
+    _link.batch(() {
+      _link.keyDown(deskBackspaceHid, bits);
+      _link.keyUp(deskBackspaceHid, bits);
+    });
+    setState(() => _log.add(DeskKeyEvent(deskChord(mods, '⌫'))));
+    _noteInput();
+  }
+
+  void _typeDeckChar(String base, String shifted) {
+    final mods = _mods.consume();
+    final hasCommandLike = mods.any((mod) => mod != DeskMod.shift);
+    if (hasCommandLike) {
+      // 含 ⌃/⌥/⌘ 时发送基础字符与修饰位，让 Mac 端反查键码并应用完整修饰标志。
+      _link.text(base, deskModBits(mods));
+      _log.add(DeskKeyEvent(deskChord(mods, base)));
+    } else {
+      final out = mods.contains(DeskMod.shift) ? shifted : base;
+      _link.text(out, 0);
+      _log.add(DeskTextEvent(out));
+    }
+    _noteInput();
+    if (mounted) setState(() {});
   }
 
   /// ⌃ 加一个键，切空间、开调度中心用。只带 ⌃，不动快捷键栏上点过、锁着的修饰键。
@@ -1828,52 +1962,118 @@ class _DeskPageState extends State<DeskPage>
         if (mounted) _syncSystemUi();
       });
     }
+    final screenSize = MediaQuery.sizeOf(context);
+    final displayFeatures = MediaQuery.displayFeaturesOf(context);
+    final posture = _postureTracker.resolve(
+      size: screenSize,
+      native: _nativePosture,
+      displayFeatures: displayFeatures,
+    );
     final landscape =
         MediaQuery.orientationOf(context) == Orientation.landscape;
     final keys = _chrome.keysVisible(_keyboardUp);
     // 键盘和快捷键栏盖在画面上，画面不跟着缩：缩了整张桌面变小，字更难看清
     final keyboard = MediaQuery.viewInsetsOf(context).bottom;
     _keyboardVisible = keyboard > 0;
-    final covered =
-        keyboard +
-        (keys
-            ? (landscape ? deskKeyBarDense : deskKeyBarBody) +
-                  1 +
-                  MediaQuery.paddingOf(context).bottom
-            : 0);
+    final isLaptop = posture.isLaptop && posture.topBounds != null;
+    final topBounds = posture.topBounds;
+    final bottomBounds = posture.bottomBounds;
+    final stageHeight = isLaptop ? topBounds!.height : screenSize.height;
+    final stageBottomOffset = isLaptop
+        ? math.max(0.0, screenSize.height - topBounds!.height)
+        : 0.0;
+    final covered = isLaptop
+        ? 0.0
+        : keyboard +
+              (keys
+                  ? (landscape ? deskKeyBarDense : deskKeyBarBody) +
+                        1 +
+                        MediaQuery.paddingOf(context).bottom
+                  : 0);
     return Scaffold(
       backgroundColor: DeskColors.letterbox,
       resizeToAvoidBottomInset: false,
       body: Stack(
         children: [
-          Positioned.fill(child: _stage(colors, landscape, covered)),
           Positioned(
             left: 0,
+            top: 0,
             right: 0,
-            bottom: keyboard,
-            child: AnimatedSize(
-              duration: const Duration(milliseconds: 160),
-              curve: Curves.easeOutCubic,
-              alignment: Alignment.bottomCenter,
-              child: keys
-                  ? DeskKeyBar(
-                      mods: _mods,
-                      keyboardUp: _keyboardUp,
-                      dense: landscape,
-                      onKeyboard: _toggleKeyboard,
-                      onKey: _press,
-                      onModTap: (mod) => setState(() => _mods.tap(mod)),
-                      onModLock: (mod) => setState(() => _mods.lock(mod)),
-                    )
-                  : const SizedBox.shrink(),
+            bottom: stageBottomOffset,
+            child: _stage(
+              colors,
+              landscape,
+              covered,
+              posture: posture,
+              stageSize: Size(screenSize.width, stageHeight),
             ),
           ),
+          if (!isLaptop)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: keyboard,
+              child: AnimatedSize(
+                duration: const Duration(milliseconds: 160),
+                curve: Curves.easeOutCubic,
+                alignment: Alignment.bottomCenter,
+                child: keys
+                    ? DeskKeyBar(
+                        mods: _mods,
+                        keyboardUp: _keyboardUp,
+                        dense: landscape,
+                        onKeyboard: _toggleKeyboard,
+                        onKey: _press,
+                        onModTap: (mod) => setState(() => _mods.tap(mod)),
+                        onModLock: (mod) => setState(() => _mods.lock(mod)),
+                      )
+                    : const SizedBox.shrink(),
+              ),
+            ),
+          if (isLaptop && bottomBounds != null)
+            Positioned(
+              left: 0,
+              right: 0,
+              top: bottomBounds.top,
+              bottom: keyboard > 0
+                  ? math.min(
+                      keyboard,
+                      math.max(0.0, screenSize.height - bottomBounds.top - 44),
+                    )
+                  : 0,
+              child: DeskLaptopDeck(
+                mods: _mods,
+                systemKeyboardUp: _keyboardUp || _keyboardVisible,
+                systemKeyboardVisible: _keyboardVisible,
+                padOnly: _padOnly,
+                bottomSafePadding: keyboard > 0
+                    ? 0
+                    : MediaQuery.paddingOf(context).bottom,
+                onToggleSystemKeyboard: _toggleKeyboard,
+                onTogglePadOnly: _togglePadOnly,
+                onKey: _press,
+                onBackspace: _pressBackspace,
+                onChar: _typeDeckChar,
+                onModTap: (mod) => setState(() => _mods.tap(mod)),
+                onModLock: (mod) => setState(() => _mods.lock(mod)),
+                onPadDown: _padDown,
+                onPadMove: _padMove,
+                onPadUp: _padUp,
+                onPadCancel: _padCancel,
+              ),
+            ),
         ],
       ),
     );
   }
 
-  Widget _stage(PosseColors colors, bool landscape, double covered) {
+  Widget _stage(
+    PosseColors colors,
+    bool landscape,
+    double covered, {
+    required DeskPosture posture,
+    required Size stageSize,
+  }) {
     final banner = _banner();
     // 状态栏藏起来之后 padding 会变 0，刘海还在，用 viewPadding 把胶囊让开。
     final pad = MediaQuery.viewPaddingOf(context);
@@ -1883,15 +2083,20 @@ class _DeskPageState extends State<DeskPage>
     );
     final top = pad.top < 8 ? 8.0 : pad.top;
     final controlsTop = top + deskControlExtent + 8;
-    final bottom = math.max(8.0, pad.bottom);
+    final bottom = posture.isLaptop ? 8.0 : math.max(8.0, pad.bottom);
     final toolbarRoom =
-        MediaQuery.sizeOf(context).height -
-        controlsTop -
-        math.max(bottom, covered + 8);
+        stageSize.height - controlsTop - math.max(bottom, covered + 8);
     final compactToolbar = toolbarRoom < deskControlExtent + 8;
     final locked = _macLocked && _stats.video && !_background;
     final panelTop =
         controlsTop + (compactToolbar ? 0 : deskControlExtent + 16);
+    final stageRect = Offset.zero & stageSize;
+    final stageAvoidBounds = [
+      for (final rect in posture.avoidBounds)
+        if (!rect.intersect(stageRect).isEmpty) rect.intersect(stageRect),
+    ];
+    final bookLeft = posture.isBook ? posture.leftBounds : null;
+    final showLaptopCursor = posture.isLaptop;
     return ClipRect(
       child: Stack(
         fit: StackFit.expand,
@@ -1902,7 +2107,7 @@ class _DeskPageState extends State<DeskPage>
             child: LayoutBuilder(
               builder: (context, constraints) {
                 _fitStage(constraints.maxWidth, constraints.maxHeight);
-                final focus = !_keyboardVisible
+                final focus = !_keyboardVisible || posture.isLaptop
                     ? null
                     : widget.model.settings.deskTrackpad
                     ? _gestures.cursor
@@ -1931,8 +2136,11 @@ class _DeskPageState extends State<DeskPage>
                     children: [
                       AnimatedBuilder(
                         animation: _frame,
-                        builder: (context, _) =>
-                            _pictureLayer(colors, constraints.biggest),
+                        builder: (context, _) => _pictureLayer(
+                          colors,
+                          constraints.biggest,
+                          showLaptopCursor: showLaptopCursor,
+                        ),
                       ),
                       Listener(
                         behavior: HitTestBehavior.opaque,
@@ -1942,28 +2150,49 @@ class _DeskPageState extends State<DeskPage>
                         onPointerCancel: _cancel,
                         child: const SizedBox.expand(),
                       ),
-                      // 只有卡片本身接点击，旁边的手势照常到画面
+                      // 只有卡片本身接点击，旁边的手势照常到画面；竖向半折时在左半屏居中避免压折痕。
                       if (banner != null)
-                        Center(child: _bannerView(colors, banner)),
+                        if (bookLeft != null)
+                          Positioned(
+                            left: 0,
+                            top: 0,
+                            bottom: 0,
+                            width: math.max(
+                              0.0,
+                              bookLeft.width - picturePad.left,
+                            ),
+                            child: Center(
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                ),
+                                child: _bannerView(colors, banner),
+                              ),
+                            ),
+                          )
+                        else
+                          Center(child: _bannerView(colors, banner)),
                     ],
                   ),
                 );
               },
             ),
           ),
-          // 临时面板避开默认的横排工具条。
+          // 临时面板避开默认的横排工具条；竖向半折时限制在左半屏内避免压折痕。
           if (locked || _debugOpen)
             Positioned(
               top: panelTop,
-              left: 64 + pad.left,
-              right: 64 + pad.right,
+              left: bookLeft != null ? math.max(16.0, pad.left + 16) : 64 + pad.left,
+              right: bookLeft != null
+                  ? math.max(0.0, stageSize.width - bookLeft.right) + 16
+                  : 64 + pad.right,
               child: Align(
                 alignment: Alignment.topCenter,
                 child: ConstrainedBox(
                   constraints: BoxConstraints(
                     maxHeight: math.max(
                       0,
-                      MediaQuery.sizeOf(context).height -
+                      stageSize.height -
                           panelTop -
                           math.max(bottom, covered + 8),
                     ),
@@ -2013,6 +2242,7 @@ class _DeskPageState extends State<DeskPage>
               child: DeskFloatingLayer(
                 key: ValueKey(landscape),
                 bottomInset: covered > 0 ? covered + 8 : 0,
+                avoidBounds: stageAvoidBounds,
                 items: [
                   DeskFloatingItem(
                     id: 'back',
@@ -2065,12 +2295,35 @@ class _DeskPageState extends State<DeskPage>
             ),
           ),
           if (_hintOpen || !widget.model.settings.deskGesturesSeen)
-            Positioned.fill(
-              child: DeskGestureHint(
-                onDismiss: _dismissHint,
-                trackpad: widget.model.settings.deskTrackpad,
+            if (bookLeft != null) ...[
+              Positioned(
+                left: 0,
+                top: 0,
+                bottom: 0,
+                width: bookLeft.width,
+                child: DeskGestureHint(
+                  onDismiss: _dismissHint,
+                  trackpad: widget.model.settings.deskTrackpad,
+                ),
               ),
-            ),
+              Positioned(
+                left: bookLeft.width,
+                top: 0,
+                right: 0,
+                bottom: 0,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: _dismissHint,
+                  child: const ColoredBox(color: PosseColors.scrim),
+                ),
+              ),
+            ] else
+              Positioned.fill(
+                child: DeskGestureHint(
+                  onDismiss: _dismissHint,
+                  trackpad: widget.model.settings.deskTrackpad,
+                ),
+              ),
         ],
       ),
     );
@@ -2111,9 +2364,16 @@ class _DeskPageState extends State<DeskPage>
   );
 
   /// 手指移动和惯性只重建这一层。顶栏、快捷键栏、调试浮层不在这里。
-  Widget _pictureLayer(PosseColors colors, Size size) {
+  Widget _pictureLayer(
+    PosseColors colors,
+    Size size, {
+    bool showLaptopCursor = false,
+  }) {
     final frame = fitContain(size.width, size.height, _aspect);
     final image = deskImageRect(frame, _gestures.viewport);
+    final showCursor =
+        (widget.model.settings.deskTrackpad && _texture != null) ||
+        (showLaptopCursor && (_texture != null || _stats.video));
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -2139,8 +2399,7 @@ class _DeskPageState extends State<DeskPage>
                 : Texture(textureId: _texture!),
           ),
         for (final mark in _marks) _dot(colors, mark),
-        if (widget.model.settings.deskTrackpad && _texture != null)
-          _cursorRing(colors),
+        if (showCursor) _cursorRing(colors),
       ],
     );
   }
@@ -2271,7 +2530,8 @@ class _DeskPageState extends State<DeskPage>
     final at = _gestures.cursorView;
     final color = colors.accent.withValues(alpha: 0.85);
     // 实心是左键按着，空心是只移指针；松手等续拖时实心慢慢变淡，淡完松开
-    final left = _gestures.graceLeft(_now);
+    final held = _gestures.buttonHeld || _padGestures.buttonHeld;
+    final left = _padGestures.graceLeft(_now) ?? _gestures.graceLeft(_now);
     return Positioned(
       left: at.dx - _cursorRingSize / 2,
       top: at.dy - _cursorRingSize / 2,
@@ -2282,7 +2542,7 @@ class _DeskPageState extends State<DeskPage>
           height: _cursorRingSize,
           decoration: BoxDecoration(
             shape: BoxShape.circle,
-            color: !_gestures.buttonHeld
+            color: !held
                 ? null
                 : left == null
                 ? color

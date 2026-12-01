@@ -717,6 +717,30 @@ class AppLocalizationsZh extends AppLocalizations {
   String get deskKeyboard => '键盘';
 
   @override
+  String get deskLaptopBackspace => '退格';
+
+  @override
+  String get deskLaptopForwardDelete => '向后删除';
+
+  @override
+  String get deskLaptopPadOnly => '大触控板';
+
+  @override
+  String get deskLaptopReturn => '回车';
+
+  @override
+  String get deskLaptopShowKeyboard => '内置键盘';
+
+  @override
+  String get deskLaptopSpace => '空格';
+
+  @override
+  String get deskLaptopSystemKeyboard => '系统键盘';
+
+  @override
+  String get deskLaptopTrackpad => '触控板';
+
+  @override
   String get deskListingWindows => '正在列出窗口…';
 
   @override

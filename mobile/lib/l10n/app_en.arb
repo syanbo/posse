@@ -1015,6 +1015,38 @@
   "@deskKeyboard": {
     "description": "Remote Desktop: floating bar button tooltip."
   },
+  "deskLaptopBackspace": "Delete",
+  "@deskLaptopBackspace": {
+    "description": "Remote Desktop › laptop deck: tooltip for the backspace key."
+  },
+  "deskLaptopForwardDelete": "Forward Delete",
+  "@deskLaptopForwardDelete": {
+    "description": "Remote Desktop › laptop deck: tooltip for the forward delete key."
+  },
+  "deskLaptopPadOnly": "Large Trackpad",
+  "@deskLaptopPadOnly": {
+    "description": "Remote Desktop › laptop deck: button tooltip to collapse the built-in keyboard into a large trackpad."
+  },
+  "deskLaptopReturn": "Return",
+  "@deskLaptopReturn": {
+    "description": "Remote Desktop › laptop deck: tooltip for the Return key."
+  },
+  "deskLaptopShowKeyboard": "Built-in Keyboard",
+  "@deskLaptopShowKeyboard": {
+    "description": "Remote Desktop › laptop deck: button tooltip to restore the built-in compact keyboard."
+  },
+  "deskLaptopSpace": "Space",
+  "@deskLaptopSpace": {
+    "description": "Remote Desktop › laptop deck: label on the Space bar."
+  },
+  "deskLaptopSystemKeyboard": "System Keyboard",
+  "@deskLaptopSystemKeyboard": {
+    "description": "Remote Desktop › laptop deck: button tooltip to toggle the system IME keyboard."
+  },
+  "deskLaptopTrackpad": "Trackpad",
+  "@deskLaptopTrackpad": {
+    "description": "Remote Desktop › laptop deck: subtle watermark label on the dedicated trackpad area."
+  },
   "deskListingWindows": "Listing windows…",
   "@deskListingWindows": {
     "description": "Remote Desktop › screen picker: loading note."

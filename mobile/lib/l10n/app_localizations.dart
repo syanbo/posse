@@ -1274,6 +1274,54 @@ abstract class AppLocalizations {
   /// **'Keyboard'**
   String get deskKeyboard;
 
+  /// Remote Desktop › laptop deck: tooltip for the backspace key.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete'**
+  String get deskLaptopBackspace;
+
+  /// Remote Desktop › laptop deck: tooltip for the forward delete key.
+  ///
+  /// In en, this message translates to:
+  /// **'Forward Delete'**
+  String get deskLaptopForwardDelete;
+
+  /// Remote Desktop › laptop deck: button tooltip to collapse the built-in keyboard into a large trackpad.
+  ///
+  /// In en, this message translates to:
+  /// **'Large Trackpad'**
+  String get deskLaptopPadOnly;
+
+  /// Remote Desktop › laptop deck: tooltip for the Return key.
+  ///
+  /// In en, this message translates to:
+  /// **'Return'**
+  String get deskLaptopReturn;
+
+  /// Remote Desktop › laptop deck: button tooltip to restore the built-in compact keyboard.
+  ///
+  /// In en, this message translates to:
+  /// **'Built-in Keyboard'**
+  String get deskLaptopShowKeyboard;
+
+  /// Remote Desktop › laptop deck: label on the Space bar.
+  ///
+  /// In en, this message translates to:
+  /// **'Space'**
+  String get deskLaptopSpace;
+
+  /// Remote Desktop › laptop deck: button tooltip to toggle the system IME keyboard.
+  ///
+  /// In en, this message translates to:
+  /// **'System Keyboard'**
+  String get deskLaptopSystemKeyboard;
+
+  /// Remote Desktop › laptop deck: subtle watermark label on the dedicated trackpad area.
+  ///
+  /// In en, this message translates to:
+  /// **'Trackpad'**
+  String get deskLaptopTrackpad;
+
   /// Remote Desktop › screen picker: loading note.
   ///
   /// In en, this message translates to:

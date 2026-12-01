@@ -31,6 +31,8 @@ const deskKeyHid = {
   'Esc': 0x29,
   'Tab': 0x2B,
   'Enter': 0x28,
+  'Space': 0x2C,
+  'ForwardDelete': 0x4C,
   '→': 0x4F,
   '←': 0x50,
   '↓': 0x51,

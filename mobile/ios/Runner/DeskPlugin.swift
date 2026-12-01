@@ -105,6 +105,7 @@ final class DeskPlugin: NSObject, FlutterStreamHandler {
     events.setStreamHandler(self)
     DeskEdges.install(messenger: messenger)
     DeskOrientation.install(messenger: messenger)
+    DeskPosture.install(messenger: messenger)
     DeskPassword.install(messenger: messenger)
   }
 

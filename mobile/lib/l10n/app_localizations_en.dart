@@ -753,6 +753,30 @@ class AppLocalizationsEn extends AppLocalizations {
   String get deskKeyboard => 'Keyboard';
 
   @override
+  String get deskLaptopBackspace => 'Delete';
+
+  @override
+  String get deskLaptopForwardDelete => 'Forward Delete';
+
+  @override
+  String get deskLaptopPadOnly => 'Large Trackpad';
+
+  @override
+  String get deskLaptopReturn => 'Return';
+
+  @override
+  String get deskLaptopShowKeyboard => 'Built-in Keyboard';
+
+  @override
+  String get deskLaptopSpace => 'Space';
+
+  @override
+  String get deskLaptopSystemKeyboard => 'System Keyboard';
+
+  @override
+  String get deskLaptopTrackpad => 'Trackpad';
+
+  @override
   String get deskListingWindows => 'Listing windows…';
 
   @override

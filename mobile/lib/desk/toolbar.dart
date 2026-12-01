@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:posse_quic/posse_quic.dart' show TailscalePeerRoute;
 
@@ -24,6 +25,7 @@ class DeskBarSlot extends StatefulWidget {
     this.defaultPosition,
     this.bottomInset = 0,
     this.toggleAlignment,
+    this.avoidBounds = const [],
     required this.child,
   });
 
@@ -32,6 +34,7 @@ class DeskBarSlot extends StatefulWidget {
   final DeskSlotDefaultPosition? defaultPosition;
   final double bottomInset;
   final Alignment? toggleAlignment;
+  final List<Rect> avoidBounds;
   final Widget child;
 
   @override
@@ -70,6 +73,7 @@ class _DeskBarSlotState extends State<DeskBarSlot> {
           widget.defaultPosition,
           widget.bottomInset,
           widget.toggleAlignment,
+          widget.avoidBounds,
         ),
         child: child,
       ),
@@ -91,13 +95,15 @@ class _DeskBarSlotState extends State<DeskBarSlot> {
             widget.defaultPosition,
             widget.bottomInset,
             widget.toggleAlignment,
+            widget.avoidBounds,
           );
-          final at = layout.constrainPosition(
+          final rawAt = layout.clampToBounds(
             slot.size,
             bar.size,
             from + details.delta,
           );
-          _dragAt = at;
+          final at = layout.constrainPosition(slot.size, bar.size, rawAt);
+          _dragAt = rawAt;
           widget.anchor.value = layout.anchorAfterDrag(
             slot.size,
             bar.size,
@@ -123,13 +129,15 @@ class _BarLayout extends SingleChildLayoutDelegate {
     this.anchor,
     this.defaultPosition,
     this.bottomInset,
-    this.toggleAlignment,
-  );
+    this.toggleAlignment, [
+    this.avoidBounds = const [],
+  ]);
 
   final Offset? anchor;
   final DeskSlotDefaultPosition? defaultPosition;
   final double bottomInset;
   final Alignment? toggleAlignment;
+  final List<Rect> avoidBounds;
 
   Size _anchorSize(Size bar) =>
       toggleAlignment == null ? bar : const Size.square(deskControlExtent);
@@ -140,13 +148,25 @@ class _BarLayout extends SingleChildLayoutDelegate {
       ) ??
       Offset.zero;
 
-  Offset constrainPosition(Size size, Size bar, Offset position) => Offset(
+  Offset clampToBounds(Size size, Size bar, Offset position) => Offset(
     position.dx.clamp(0.0, math.max(0.0, size.width - bar.width)),
     position.dy.clamp(
       0.0,
       math.max(0.0, size.height - bar.height - bottomInset),
     ),
   );
+
+  Offset constrainPosition(Size size, Size bar, Offset position) {
+    final clamped = clampToBounds(size, bar, position);
+    if (avoidBounds.isEmpty) return clamped;
+    return _resolveNonOverlapping(
+      size: size,
+      childSize: bar,
+      desired: clamped,
+      placed: avoidBounds,
+      constrain: (p) => clampToBounds(size, bar, p),
+    );
+  }
 
   Offset anchorAfterDrag(Size size, Size bar, Offset from, Offset at) {
     final reference = _anchorSize(bar);
@@ -197,7 +217,8 @@ class _BarLayout extends SingleChildLayoutDelegate {
       anchor != oldDelegate.anchor ||
       defaultPosition != oldDelegate.defaultPosition ||
       bottomInset != oldDelegate.bottomInset ||
-      toggleAlignment != oldDelegate.toggleAlignment;
+      toggleAlignment != oldDelegate.toggleAlignment ||
+      !listEquals(avoidBounds, oldDelegate.avoidBounds);
 }
 
 /// 一个可拖动浮动控件的规格，供 [DeskFloatingLayer] 统一排布并避免互相遮挡。
@@ -219,17 +240,19 @@ class DeskFloatingItem {
   final Widget child;
 }
 
-/// 共同排布多个可拖动浮动控件：在拖放、重开、键盘挤压或状态胶囊变宽时自动避开重叠，
+/// 共同排布多个可拖动浮动控件：在拖放、重开、键盘挤压、折痕避让或状态胶囊变宽时自动避开重叠，
 /// 确保每个控件都保持可点击。空白区域不拦截手势，触摸照常透传给下层桌面画面。
 class DeskFloatingLayer extends StatefulWidget {
   const DeskFloatingLayer({
     super.key,
     required this.items,
     this.bottomInset = 0,
+    this.avoidBounds = const [],
   });
 
   final List<DeskFloatingItem> items;
   final double bottomInset;
+  final List<Rect> avoidBounds;
 
   @override
   State<DeskFloatingLayer> createState() => _DeskFloatingLayerState();
@@ -271,7 +294,11 @@ class _DeskFloatingLayerState extends State<DeskFloatingLayer> {
       listenable: listenable,
       builder: (context, _) => CustomMultiChildLayout(
         key: _layerKey,
-        delegate: _FloatingLayout(widget.items, widget.bottomInset),
+        delegate: _FloatingLayout(
+          widget.items,
+          widget.bottomInset,
+          widget.avoidBounds,
+        ),
         children: [
           for (final item in widget.items)
             LayoutId(
@@ -305,13 +332,19 @@ class _DeskFloatingLayerState extends State<DeskFloatingLayer> {
                     item.defaultPosition,
                     widget.bottomInset,
                     item.toggleAlignment,
+                    widget.avoidBounds,
                   );
-                  final at = layout.constrainPosition(
+                  final rawAt = layout.clampToBounds(
                     layer.size,
                     box.size,
                     from + details.delta,
                   );
-                  _dragAt[item.id] = at;
+                  final at = layout.constrainPosition(
+                    layer.size,
+                    box.size,
+                    rawAt,
+                  );
+                  _dragAt[item.id] = rawAt;
                   item.anchor.value = layout.anchorAfterDrag(
                     layer.size,
                     box.size,
@@ -335,17 +368,18 @@ class _DeskFloatingLayerState extends State<DeskFloatingLayer> {
 }
 
 class _FloatingLayout extends MultiChildLayoutDelegate {
-  _FloatingLayout(this.items, this.bottomInset);
+  _FloatingLayout(this.items, this.bottomInset, [this.avoidBounds = const []]);
 
   final List<DeskFloatingItem> items;
   final double bottomInset;
+  final List<Rect> avoidBounds;
 
   @override
   void performLayout(Size size) {
     final childConstraints = BoxConstraints.loose(
       Size(size.width, math.max(0, size.height - bottomInset)),
     );
-    final placed = <Rect>[];
+    final placed = <Rect>[...avoidBounds];
     for (final item in items) {
       final childSize = layoutChild(item.id, childConstraints);
       final single = _BarLayout(
@@ -353,6 +387,7 @@ class _FloatingLayout extends MultiChildLayoutDelegate {
         item.defaultPosition,
         bottomInset,
         item.toggleAlignment,
+        avoidBounds,
       );
       final desired = single.getPositionForChild(size, childSize);
       final pos = _resolveNonOverlapping(
@@ -360,68 +395,68 @@ class _FloatingLayout extends MultiChildLayoutDelegate {
         childSize: childSize,
         desired: desired,
         placed: placed,
-        constrain: (p) => single.constrainPosition(size, childSize, p),
+        constrain: (p) => single.clampToBounds(size, childSize, p),
       );
       positionChild(item.id, pos);
       placed.add(pos & childSize);
     }
   }
 
-  static Offset _resolveNonOverlapping({
-    required Size size,
-    required Size childSize,
-    required Offset desired,
-    required List<Rect> placed,
-    required Offset Function(Offset) constrain,
-  }) {
-    bool free(Offset p) {
-      final rect = p & childSize;
-      for (final other in placed) {
-        if (rect.overlaps(other)) return false;
-      }
-      return true;
-    }
-
-    if (free(desired)) return desired;
-    final candidates = <Offset>[];
-    void addAround(Rect r, Offset ref) {
-      candidates.addAll([
-        constrain(Offset(r.left - childSize.width, ref.dy)),
-        constrain(Offset(r.right, ref.dy)),
-        constrain(Offset(ref.dx, r.top - childSize.height)),
-        constrain(Offset(ref.dx, r.bottom)),
-        constrain(Offset(r.left - childSize.width, r.top)),
-        constrain(Offset(r.right, r.top)),
-        constrain(Offset(r.left, r.top - childSize.height)),
-        constrain(Offset(r.left, r.bottom)),
-      ]);
-    }
-
-    for (final r in placed) {
-      addAround(r, desired);
-    }
-    // 三个控件挤在同一角时，从第一轮贴边位置再外扩一步，确保都能错开。
-    final firstWave = List<Offset>.from(candidates);
-    for (final c in firstWave) {
-      for (final r in placed) {
-        addAround(r, c);
-      }
-    }
-    Offset? best;
-    var bestDist = double.infinity;
-    for (final c in candidates) {
-      if (!free(c)) continue;
-      final d = (c - desired).distanceSquared;
-      if (d < bestDist) {
-        bestDist = d;
-        best = c;
-      }
-    }
-    return best ?? desired;
-  }
-
   @override
   bool shouldRelayout(_FloatingLayout oldDelegate) => true;
+}
+
+Offset _resolveNonOverlapping({
+  required Size size,
+  required Size childSize,
+  required Offset desired,
+  required List<Rect> placed,
+  required Offset Function(Offset) constrain,
+}) {
+  bool free(Offset p) {
+    final rect = p & childSize;
+    for (final other in placed) {
+      if (rect.overlaps(other)) return false;
+    }
+    return true;
+  }
+
+  if (free(desired)) return desired;
+  final candidates = <Offset>[];
+  void addAround(Rect r, Offset ref) {
+    candidates.addAll([
+      constrain(Offset(r.left - childSize.width, ref.dy)),
+      constrain(Offset(r.right, ref.dy)),
+      constrain(Offset(ref.dx, r.top - childSize.height)),
+      constrain(Offset(ref.dx, r.bottom)),
+      constrain(Offset(r.left - childSize.width, r.top)),
+      constrain(Offset(r.right, r.top)),
+      constrain(Offset(r.left, r.top - childSize.height)),
+      constrain(Offset(r.left, r.bottom)),
+    ]);
+  }
+
+  for (final r in placed) {
+    addAround(r, desired);
+  }
+  // 多个控件或折痕挤在一起时，从第一轮贴边位置再外扩一步，确保都能错开。
+  final firstWave = List<Offset>.from(candidates);
+  for (final c in firstWave) {
+    for (final r in placed) {
+      addAround(r, c);
+    }
+  }
+  Offset? best;
+  var bestDist = double.infinity;
+  for (final c in candidates) {
+    if (!free(c)) continue;
+    final d = (c - desired).distanceSquared;
+    if (d < bestDist) {
+      bestDist = d;
+      best = c;
+    }
+  }
+  return best ?? desired;
 }
 
 class DeskBackButton extends StatelessWidget {
