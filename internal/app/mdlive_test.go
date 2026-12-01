@@ -1,0 +1,623 @@
+package app
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
+
+	"posse/internal/files"
+	"posse/locales"
+)
+
+func TestParseMDLiveDoc(t *testing.T) {
+	src := strings.Join([]string{
+		"---",
+		"title: 实时编辑文档",
+		"tags: [posse, markdown]",
+		"---",
+		"",
+		"# 一级标题",
+		"",
+		"正文含 **加粗**、*斜体*、~~删除~~、`code`、[链接](https://example.com)、[[架构|设计文档]] 和 foo_bar_baz。",
+		"",
+		"- 无序项",
+		"- [ ] 待办事项",
+		"- [x] 已完成",
+		"1. 有序一项",
+		"",
+		"> [!NOTE]",
+		"> 提示内容",
+		"",
+		"| 列一 | 列二 |",
+		"| :--- | ---: |",
+		"| 甲 | 乙 |",
+		"",
+		"```go",
+		"func main() {}",
+		"```",
+		"",
+		"```mermaid",
+		"flowchart LR",
+		"  A --> B",
+		"```",
+		"",
+		"---",
+		"",
+		"![示意图](diagram.png)",
+	}, "\n")
+
+	doc := parseMDLiveDoc(src)
+	if doc.fmEndLine != 3 || len(doc.fmFields) != 2 {
+		t.Fatalf("frontmatter = end:%d fields:%+v, want end:3 len:2", doc.fmEndLine, doc.fmFields)
+	}
+	if h := doc.info[5]; h.kind != liveLineHeading || h.headingLevel != 1 || h.prefixRunes != 2 {
+		t.Fatalf("heading info = %+v, want level=1 prefixRunes=2", h)
+	}
+
+	// 验证正文行内语法（含中文多字节 rune 偏移）
+	inlines := doc.inlines[7]
+	kinds := map[mdLiveInlineKind]int{}
+	for _, in := range inlines {
+		kinds[in.kind]++
+	}
+	for _, want := range []mdLiveInlineKind{inlineBold, inlineItalic, inlineStrike, inlineCode, inlineLink, inlineWiki} {
+		if kinds[want] != 1 {
+			t.Fatalf("line 7 inline kind %d count = %d, want 1 (all=%+v)", want, kinds[want], inlines)
+		}
+	}
+	// 验证任务列表精确 taskRune 指向 [ ] / [x] 中间那格
+	todoLine := doc.info[10]
+	if todoLine.kind != liveLineList || todoLine.taskCheck != 1 {
+		t.Fatalf("todo info = %+v, want taskCheck=1", todoLine)
+	}
+	runes := []rune(src)
+	if runes[todoLine.taskRune] != ' ' {
+		t.Fatalf("todo taskRune points to %q, want ' '", runes[todoLine.taskRune])
+	}
+	doneLine := doc.info[11]
+	if doneLine.kind != liveLineList || doneLine.taskCheck != 2 || runes[doneLine.taskRune] != 'x' {
+		t.Fatalf("done info = %+v rune=%q, want taskCheck=2 rune='x'", doneLine, runes[doneLine.taskRune])
+	}
+	// Callout
+	if q := doc.info[14]; q.kind != liveLineQuote || q.quoteAlert != alertNote || !q.alertHeader {
+		t.Fatalf("callout header = %+v", q)
+	}
+	if q := doc.info[15]; q.kind != liveLineQuote || q.quoteAlert != alertNote || q.alertHeader {
+		t.Fatalf("callout body = %+v", q)
+	}
+	// 表格
+	if len(doc.tables) != 1 || doc.tables[0].startLine != 17 || doc.tables[0].endLine != 19 {
+		t.Fatalf("tables = %+v, want 1 table lines 17..19", doc.tables)
+	}
+	// 围栏代码块（Go 高亮 + Mermaid）
+	if len(doc.fences) != 2 {
+		t.Fatalf("fences = %d, want 2", len(doc.fences))
+	}
+	if doc.fences[0].isMermaid || doc.fences[0].lang != "go" || len(doc.fences[0].tokens) != 1 || len(doc.fences[0].tokens[0]) == 0 {
+		t.Fatalf("go fence = %+v", doc.fences[0])
+	}
+	if !doc.fences[1].isMermaid {
+		t.Fatalf("second fence should be mermaid: %+v", doc.fences[1])
+	}
+	// 分割线和独立图片
+	if doc.info[30].kind != liveLineRule {
+		t.Fatalf("line 30 kind = %d, want liveLineRule", doc.info[30].kind)
+	}
+	if len(doc.images) != 1 || doc.images[0].img.src != "diagram.png" {
+		t.Fatalf("images = %+v", doc.images)
+	}
+}
+
+func TestMinimalTextDiffAndBufferSync(t *testing.T) {
+	orig := "# 标题\n\n原始正文内容。\n"
+	d := newFileDoc("/tmp/sample.md")
+	d.kind = docText
+	d.ed = editor.State{Buffer: editor.NewBuffer(orig)}
+	d.syncLiveFromEditor()
+
+	if d.isModified() {
+		t.Fatal("freshly synced doc should not be modified")
+	}
+
+	// 在实时编辑缓冲区插入中文并同步回 editor.Buffer（"# 标题\n\n" 共 6 个 rune）
+	d.liveBuf.Replace(6, 6, "补充")
+	if !d.syncEditorFromLive() {
+		t.Fatal("syncEditorFromLive returned false after edit")
+	}
+	want := "# 标题\n\n补充原始正文内容。\n"
+	if got := d.ed.Buffer.String(); got != want {
+		t.Fatalf("editor.Buffer = %q, want %q", got, want)
+	}
+	if !d.isModified() {
+		t.Fatal("doc should be modified after live edit")
+	}
+
+	// 改回原文后未保存标记自动清除
+	d.liveBuf.Replace(6, 8, "")
+	d.syncEditorFromLive()
+	if d.isModified() {
+		t.Fatal("doc should become clean after reverting to original text")
+	}
+}
+
+func TestMDLiveContinueList(t *testing.T) {
+	cases := []struct {
+		name   string
+		src    string
+		caret  int
+		wantIn string
+		ok     bool
+	}{
+		{"unordered", "- first item", len([]rune("- first item")), "\n- ", true},
+		{"ordered", "  2. second", len([]rune("  2. second")), "\n  3. ", true},
+		{"task", "- [x] done", len([]rune("- [x] done")), "\n- [ ] ", true},
+		{"empty-exit", "- ", 2, "", true},
+		{"normal-line", "plain text", 5, "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := parseMDLiveDoc(tc.src)
+			_, _, ins, ok := mdLiveContinueList(doc, tc.caret)
+			if ok != tc.ok || ins != tc.wantIn {
+				t.Fatalf("got (ins=%q, ok=%v), want (%q, %v)", ins, ok, tc.wantIn, tc.ok)
+			}
+		})
+	}
+}
+
+func TestMDLiveThreeModesAndEditing(t *testing.T) {
+	root := t.TempDir()
+	mdPath := filepath.Join(root, "NOTE.md")
+	initial := "# 标题\n\n这里有 **粗体** 和一段文字。\n\n- [ ] 待办任务\n"
+	if err := os.WriteFile(mdPath, []byte(initial), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a := previewApp(t)
+	w := &a.workspaces[0]
+	w.Path = root
+	a.selected = w.ID
+	a.openFile(w, mdPath, 0, [2]int{})
+
+	tt := newTester(func(c *ui.Context) { a.build(c) }, 1100, 760)
+	v := a.filesFor(w)
+	until(t, tt, "md loaded", func() bool {
+		return v.cur != nil && v.cur.kind == docText && v.cur.ed.Buffer != nil
+	})
+	d := v.cur
+	if !d.preview || d.mdReadOnly {
+		t.Fatalf("default mode: preview=%v mdReadOnly=%v, want live edit (true, false)", d.preview, d.mdReadOnly)
+	}
+
+	// 实时编辑态直接修改缓冲区，同步到 editor.Buffer 并点亮保存按钮
+	d.liveBuf.Replace(0, 0, "")
+	d.liveBuf.Replace(d.liveBuf.Len(), d.liveBuf.Len(), "\n追加一行")
+	tt.Frame()
+	if !strings.Contains(d.ed.Buffer.String(), "追加一行") || !d.isModified() {
+		t.Fatalf("live edit did not sync to editor.Buffer: text=%q modified=%v", d.ed.Buffer.String(), d.isModified())
+	}
+
+	// 顶栏三态切换：切到纯预览 -> 切到源码 -> 切回实时编辑
+	m := locales.In("zh-Hans")
+	if err := tt.Click(m.CommonPreview()); err != nil {
+		t.Fatalf("switch to preview: %v", err)
+	}
+	tt.Frame()
+	if !d.preview || !d.mdReadOnly {
+		t.Fatalf("after clicking preview: preview=%v mdReadOnly=%v", d.preview, d.mdReadOnly)
+	}
+	if err := tt.Click(m.FilesViewSource()); err != nil {
+		t.Fatalf("switch to source: %v", err)
+	}
+	tt.Frame()
+	if d.preview {
+		t.Fatal("expected source mode after clicking View Source")
+	}
+	if err := tt.Click(m.FilesLiveEdit()); err != nil {
+		t.Fatalf("switch back to live: %v", err)
+	}
+	tt.Frame()
+	if !d.preview || d.mdReadOnly {
+		t.Fatalf("after clicking live edit: preview=%v mdReadOnly=%v", d.preview, d.mdReadOnly)
+	}
+}
+
+func TestParseMDLiveEdgeCases(t *testing.T) {
+	// 无末尾换行符的 YAML frontmatter
+	fmDoc := parseMDLiveDoc("---\ntitle: demo\n---")
+	if fmDoc.fmEndLine != 2 || len(fmDoc.fmFields) != 1 || fmDoc.fmFields[0].value != "demo" {
+		t.Fatalf("no-newline frontmatter: end=%d fields=%+v", fmDoc.fmEndLine, fmDoc.fmFields)
+	}
+
+	// 单列 GFM 表格且遇标题/分割线立即截断
+	tblSrc := "| only |\n| --- |\n| cell |\n# Next\n---\n"
+	tblDoc := parseMDLiveDoc(tblSrc)
+	if len(tblDoc.tables) != 1 || tblDoc.tables[0].startLine != 0 || tblDoc.tables[0].endLine != 2 {
+		t.Fatalf("single-column table: %+v", tblDoc.tables)
+	}
+	if tblDoc.info[3].kind != liveLineHeading || tblDoc.info[4].kind != liveLineRule {
+		t.Fatalf("lines after table: line3=%+v line4=%+v", tblDoc.info[3], tblDoc.info[4])
+	}
+
+	// 链接前导空格、多字节转义 \中、以及斜体/粗斜体嵌套行内代码
+	inlineSrc := "[go]( https://go.dev ) \\中 *斜体 `c` 尾* ***粗斜 `d` 尾***"
+	inDoc := parseMDLiveDoc(inlineSrc)
+	var gotURL string
+	codeCount := 0
+	for _, in := range inDoc.inlines[0] {
+		if in.kind == inlineLink {
+			gotURL = in.url
+		}
+		if in.kind == inlineCode {
+			codeCount++
+		}
+	}
+	if gotURL != "https://go.dev" {
+		t.Fatalf("link with leading space url = %q, want https://go.dev", gotURL)
+	}
+	if codeCount != 2 {
+		t.Fatalf("nested inline code count = %d, want 2 (all=%+v)", codeCount, inDoc.inlines[0])
+	}
+
+	// 多行列表的实时文本续行/缩进与 mdLiveContinueList 全局偏移
+	multi := "intro\n- item one"
+	caret := len([]rune(multi))
+	from, to, ins, ok := mdLiveContinueListAtText(multi, caret)
+	if !ok || from != caret || to != caret || ins != "\n- " {
+		t.Fatalf("mdLiveContinueListAtText = (%d,%d,%q,%v)", from, to, ins, ok)
+	}
+	docMulti := parseMDLiveDoc(multi)
+	from2, to2, ins2, ok2 := mdLiveContinueList(docMulti, caret)
+	if !ok2 || from2 != caret || to2 != caret || ins2 != "\n- " {
+		t.Fatalf("mdLiveContinueList global offset = (%d,%d,%q,%v), want caret=%d", from2, to2, ins2, ok2, caret)
+	}
+	if ifrom, ito, iins, icaret, iok := mdLiveIndentListAtText(multi, caret, false); !iok || ifrom != 6 || ito != 6 || iins != "  " || icaret != caret+2 {
+		t.Fatalf("mdLiveIndentListAtText indent = (%d,%d,%q,%d,%v)", ifrom, ito, iins, icaret, iok)
+	}
+
+	// 标题锚点匹配（ASCII 与中文）
+	anchorDoc := parseMDLiveDoc("# Hello World\n\n## 三、技术架构\n")
+	if pos, ok := mdLiveHeadingAnchor(anchorDoc, "#hello-world"); !ok || pos != 2 {
+		t.Fatalf("ascii anchor = (%d, %v), want (2, true)", pos, ok)
+	}
+	if pos, ok := mdLiveHeadingAnchor(anchorDoc, "#三、技术架构"); !ok || pos != len([]rune("# Hello World\n\n## ")) {
+		t.Fatalf("zh anchor = (%d, %v)", pos, ok)
+	}
+
+	// 含 Unicode 大小写长度变化字符（İ U+0130）时查找 rune 偏移仍精确
+	var lv mdLiveView
+	buf := ui.NewTextBuffer("İfoo bar FOO")
+	lv.updateFindHits(buf, "foo")
+	if len(lv.findHits) != 2 || lv.findHits[0] != [2]int{1, 4} || lv.findHits[1] != [2]int{9, 12} {
+		t.Fatalf("unicode find hits = %+v, want [[1 4] [9 12]]", lv.findHits)
+	}
+}
+
+func TestMDLiveCheckboxClickAndUndo(t *testing.T) {
+	root := t.TempDir()
+	mdPath := filepath.Join(root, "TODO.md")
+	initial := "# 清单\n\n- [ ] 第一项\n- [x] 第二项\n"
+	if err := os.WriteFile(mdPath, []byte(initial), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a := previewApp(t)
+	w := &a.workspaces[0]
+	w.Path = root
+	a.selected = w.ID
+	a.openFile(w, mdPath, 0, [2]int{})
+
+	var elRect ui.Rect
+	tt := newTester(func(c *ui.Context) {
+		a.build(c)
+		if v := a.filesFor(w); v != nil && v.cur != nil {
+			elRect = v.cur.mdLive.ref.Bounds(c)
+		}
+	}, 1100, 760)
+	v := a.filesFor(w)
+	until(t, tt, "md loaded", func() bool {
+		return v.cur != nil && v.cur.kind == docText && v.cur.ed.Buffer != nil && len(v.cur.mdLive.checkboxes) == 2 && elRect.W > 0
+	})
+	d := v.cur
+	cb := d.mdLive.checkboxes[0]
+	ox, oy, _ := d.mdLive.lines.ContentOrigin()
+	clickX := elRect.X + ox + cb.rect.X + cb.rect.W/2
+	clickY := elRect.Y + oy - d.mdLive.lines.Scroll() + cb.rect.Y + cb.rect.H/2
+
+	tt.ClickAt(clickX, clickY)
+	settle(tt)
+	if !strings.Contains(d.ed.Buffer.String(), "- [x] 第一项") {
+		t.Fatalf("clicking checkbox did not toggle task: %q", d.ed.Buffer.String())
+	}
+	if len(d.mdLive.checkboxes) != 2 {
+		t.Fatalf("clicking checkbox unfolded task marker instead of keeping rendered box: checkboxes=%d", len(d.mdLive.checkboxes))
+	}
+
+	// ⌘Z 撤销复选框切换
+	tt.Key(ui.Cmd, ui.KeyZ)
+	settle(tt)
+	if !strings.Contains(d.ed.Buffer.String(), "- [ ] 第一项") {
+		t.Fatalf("Cmd+Z did not undo checkbox toggle: %q", d.ed.Buffer.String())
+	}
+}
+
+func TestMDLiveLinkClickAnchorWikiAndMargin(t *testing.T) {
+	root := t.TempDir()
+	mdPath := filepath.Join(root, "MAIN.md")
+	otherPath := filepath.Join(root, "OTHER.md")
+	if err := os.WriteFile(otherPath, []byte("# Other\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	initial := strings.Join([]string{
+		"[TargetSection](#target-section)",
+		"",
+		"[[OTHER]]",
+		"",
+		"[TailLink](https://example.com)",
+		"",
+		"## Target Section",
+		"",
+		"正文内容",
+	}, "\n")
+	if err := os.WriteFile(mdPath, []byte(initial), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a := previewApp(t)
+	w := &a.workspaces[0]
+	w.Path = root
+	a.selected = w.ID
+	a.openFile(w, mdPath, 0, [2]int{})
+
+	var elRect ui.Rect
+	tt := newTester(func(c *ui.Context) {
+		a.build(c)
+		if v := a.filesFor(w); v != nil && v.cur != nil {
+			elRect = v.cur.mdLive.ref.Bounds(c)
+		}
+	}, 1100, 760)
+	v := a.filesFor(w)
+	until(t, tt, "md loaded", func() bool {
+		return v.cur != nil && v.cur.kind == docText && v.cur.mdLive.lines.Ready() && elRect.W > 0
+	})
+	d := v.cur
+	ox, oy, cw := d.mdLive.lines.ContentOrigin()
+
+	// 1. ⌘+点击行尾链接右侧空白处不触发外部打开（即使仅超出可见链接文字 20pt）
+	r4 := d.mdLive.lines.ParaRect(4)
+	tt.ClickAtWith(ui.Cmd, elRect.X+ox+r4.X+r4.W+20, elRect.Y+oy+r4.Y+r4.H/2)
+	settle(tt)
+	if urls := tt.OpenedURLs(); len(urls) != 0 {
+		t.Fatalf("⌘+Click in right margin unexpectedly opened URL: %v", urls)
+	}
+	_ = cw
+
+	// 2. ⌘+点击 #target-section 应跳到标题而不是报 Wiki 找不到
+	a.err = ""
+	r0 := d.mdLive.lines.ParaRect(0)
+	tt.ClickAtWith(ui.Cmd, elRect.X+ox+24, elRect.Y+oy+r0.Y+r0.H/2)
+	settle(tt)
+	if a.err != "" {
+		t.Fatalf("#anchor ⌘+Click set error: %s", a.err)
+	}
+	if v.cur.path != mdPath {
+		t.Fatalf("#anchor ⌘+Click switched file to %q", v.cur.path)
+	}
+
+	// 3. ⌘+点击 [[OTHER]] 打开 OTHER.md
+	r2 := d.mdLive.lines.ParaRect(2)
+	tt.ClickAtWith(ui.Cmd, elRect.X+ox+24, elRect.Y+oy-d.mdLive.lines.Scroll()+r2.Y+r2.H/2)
+	until(t, tt, "wiki opened", func() bool {
+		return v.cur != nil && v.cur.path == otherPath
+	})
+}
+
+func TestMDLiveModeSwitchTopStaysAtTop(t *testing.T) {
+	root := t.TempDir()
+	mdPath := filepath.Join(root, "LONG.md")
+	var b strings.Builder
+	b.WriteString("# 顶部标题\n\n")
+	for i := range 90 {
+		b.WriteString("第 ")
+		b.WriteString(strings.Repeat("正文", 4))
+		b.WriteString(" 行 ")
+		b.WriteRune(rune('A' + i%26))
+		b.WriteString("\n\n")
+	}
+	if err := os.WriteFile(mdPath, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a := previewApp(t)
+	w := &a.workspaces[0]
+	w.Path = root
+	a.selected = w.ID
+	a.openFile(w, mdPath, 0, [2]int{})
+
+	tt := newTester(func(c *ui.Context) { a.build(c) }, 1100, 640)
+	v := a.filesFor(w)
+	until(t, tt, "long md loaded", func() bool {
+		return v.cur != nil && v.cur.kind == docText && v.cur.mdLive.lines.Ready()
+	})
+	d := v.cur
+	settle(tt)
+	if d.mdScroll.Y != 0 {
+		t.Fatalf("initial scrollY = %v, want 0", d.mdScroll.Y)
+	}
+
+	m := locales.In("zh-Hans")
+	if err := tt.Click(m.FilesViewSource()); err != nil {
+		t.Fatalf("to source: %v", err)
+	}
+	settle(tt)
+	if err := tt.Click(m.FilesLiveEdit()); err != nil {
+		t.Fatalf("back to live: %v", err)
+	}
+	settle(tt)
+	if d.mdScroll.Y != 0 {
+		t.Fatalf("scrollY jumped after Live->Source->Live at top: got %v, want 0", d.mdScroll.Y)
+	}
+}
+
+func TestMDLiveFindKeepsFoldedBlockExpanded(t *testing.T) {
+	root := t.TempDir()
+	mdPath := filepath.Join(root, "TABLE.md")
+	initial := strings.Join([]string{
+		"# 顶部",
+		"",
+		"| 名称 | 密钥 |",
+		"| :--- | :--- |",
+		"| 服务 | needleToken |",
+		"",
+		"结尾段落",
+	}, "\n")
+	if err := os.WriteFile(mdPath, []byte(initial), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a := previewApp(t)
+	w := &a.workspaces[0]
+	w.Path = root
+	a.selected = w.ID
+	a.openFile(w, mdPath, 0, [2]int{})
+
+	tt := newTester(func(c *ui.Context) { a.build(c) }, 1100, 760)
+	v := a.filesFor(w)
+	until(t, tt, "table md loaded", func() bool {
+		return v.cur != nil && v.cur.kind == docText && v.cur.mdLive.lines.Ready()
+	})
+	d := v.cur
+	settle(tt)
+	// 初始未聚焦时，表格 2..4 行被折叠：第 3 行高度应为 0
+	if h := d.mdLive.lines.LineHeight(3); h != 0 {
+		t.Fatalf("initial folded table row 3 height = %v, want 0", h)
+	}
+
+	// 打开查找栏搜索表格单元格里的关键词（焦点留在查找栏输入，不聚焦正文）
+	d.find.open = true
+	d.find.query = "needleToken"
+	d.find.scroll = true
+	tt.Frame()
+	// 再跑两帧模拟用户继续停留在查找栏里，表格必须保持展开而不重新折叠
+	tt.Frame()
+	tt.Frame()
+	if h := d.mdLive.lines.LineHeight(3); h <= 0 {
+		t.Fatalf("table re-folded while find match remained active: row 3 height = %v", h)
+	}
+}
+
+func TestMDLiveSyncModifiedReloadAndImages(t *testing.T) {
+	d := newFileDoc("/tmp/sync.md")
+	d.kind = docText
+	d.ed = editor.State{Buffer: editor.NewBuffer("# Old\n")}
+	d.syncLiveFromEditor()
+
+	// 未渲染 markdownLiveView 直接调 isModified，必须立刻感知 liveBuf 改动
+	d.liveBuf.Replace(d.liveBuf.Len(), d.liveBuf.Len(), "edited")
+	if !d.isModified() {
+		t.Fatal("isModified() returned false before markdownLiveView frame ran")
+	}
+
+	// 模拟磁盘重载 applyContent：liveBuf 必须同步重置为磁盘新内容，不能反向覆盖
+	a := previewApp(t)
+	a.applyContent(d, files.Content{Text: "# Disk Reloaded\n"}, nil)
+	if got := d.liveBuf.String(); got != "# Disk Reloaded\n" {
+		t.Fatalf("liveBuf after applyContent reload = %q, want %q", got, "# Disk Reloaded\n")
+	}
+
+	// 远端主机的实时编辑打字不应反复清空 d.mdImgs，只有 loadSeq 变化（重载）才重建
+	ra, _, _, _ := remoteFileFixture(t, "target")
+	imgs1 := ra.docImages(d, "/tmp")
+	defer func() { d.mdImgs.close() }()
+	d.liveBuf.Replace(d.liveBuf.Len(), d.liveBuf.Len(), "x")
+	d.syncEditorFromLive()
+	imgs2 := ra.docImages(d, "/tmp")
+	if imgs1 != imgs2 {
+		t.Fatal("docImages rebuilt image cache on live keystroke")
+	}
+	d.loadSeq++
+	imgs3 := ra.docImages(d, "/tmp")
+	if imgs3 == imgs1 {
+		t.Fatal("docImages did not rebuild after loadSeq bump")
+	}
+}
+
+// TestPreviewMDLive 生成 Markdown 实时编辑器的离屏预览图供视觉验收。
+func TestPreviewMDLive(t *testing.T) {
+	dir := os.Getenv("POSSE_PREVIEW_DIR")
+	if dir == "" {
+		return
+	}
+	root := t.TempDir()
+	mdPath := filepath.Join(root, "LIVE.md")
+	sample := strings.Join([]string{
+		"---",
+		"title: Posse Markdown 实时编辑",
+		"status: draft",
+		"---",
+		"",
+		"# Posse 实时预览编辑",
+		"",
+		"这是一段包含 **加粗文字**、*斜体*、~~删除线~~、`inline code`、[官网链接](https://example.com) 和 [[design|设计规范]] 的正文。",
+		"",
+		"## 任务与列表",
+		"",
+		"- 普通列表项一",
+		"  - 嵌套子项",
+		"- [ ] 待完成：表格单格内联编辑",
+		"- [x] 已完成：标题悬挂与 Span 级展开",
+		"",
+		"> [!NOTE]",
+		"> 光标进入任意元素时，原地展开源码标记，移出即回到渲染态。",
+		"",
+		"## 表格与代码",
+		"",
+		"| 能力 | 实时编辑 | 说明 |",
+		"| :--- | :---: | ---: |",
+		"| 标题悬挂 | 支持 | 零横向跳动 |",
+		"| 表格卡片 | 支持 | 焦点切等宽源码 |",
+		"",
+		"```go",
+		"func greet(name string) string {",
+		`    return "hello " + name`,
+		"}",
+		"```",
+		"",
+		"---",
+		"",
+		"末尾段落。",
+	}, "\n")
+	if err := os.WriteFile(mdPath, []byte(sample), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	render := func(name string, dark, focusHeading bool) {
+		a := previewApp(t)
+		w := &a.workspaces[0]
+		w.Path = root
+		a.selected = w.ID
+		a.openFile(w, mdPath, 0, [2]int{})
+		tt := newTester(func(c *ui.Context) { a.build(c) }, 1180, 860)
+		tt.SetScale(2)
+		tt.SetDark(dark)
+		v := a.filesFor(w)
+		until(t, tt, "loaded", func() bool { return v.cur != nil && v.cur.kind == docText && v.cur.ed.Buffer != nil })
+		settle(tt)
+		if focusHeading {
+			d := v.cur
+			// 点击标题行，展示聚焦悬挂 # 展开态
+			ox, oy, _ := d.mdLive.lines.ContentOrigin()
+			topH1 := d.mdLive.lines.Top(5)
+			tt.ClickAt(280+ox+40, 70+oy+topH1+16)
+			settle(tt)
+		}
+		savePNG(t, tt, name+".png")
+	}
+	render("mdlive-dark", true, false)
+	render("mdlive-dark-focus", true, true)
+	render("mdlive-light", false, false)
+}

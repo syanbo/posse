@@ -70,19 +70,24 @@ type fileDocument struct {
 	save        *fileSave
 	// base 是编辑器内容所依据的磁盘版本，保存前比对它，防止覆盖 agent 刚写的内容；
 	// seen 是轮询最近看到的磁盘版本，变了才重读。两者在冲突时不同。
-	base, seen files.Stamp
-	readOnly   bool
-	conflict   bool // 磁盘上改了，自己也有未保存的改动
-	deleted    bool
-	err        string
-	errMsg     func(locales.Messages) string // Posse 自己写的报错（err 为空时用），显示时按界面语言取
-	img        *ui.Bitmap
-	anim       *animPlayer  // 动图：img 是它的位图
-	video      *videoPlayer // 视频：img 是它的位图
-	imgInfo    imageInfo
-	md         []mdBlock
-	mdVer      uint64
-	mdImgs     *mdImages // 最后一份视图关闭时释放预览图片。
+	base, seen     files.Stamp
+	readOnly       bool
+	conflict       bool // 磁盘上改了，自己也有未保存的改动
+	deleted        bool
+	err            string
+	errMsg         func(locales.Messages) string // Posse 自己写的报错（err 为空时用），显示时按界面语言取
+	img            *ui.Bitmap
+	anim           *animPlayer  // 动图：img 是它的位图
+	video          *videoPlayer // 视频：img 是它的位图
+	imgInfo        imageInfo
+	md             []mdBlock
+	mdVer          uint64
+	mdImgs         *mdImages      // 最后一份视图关闭时释放预览图片。
+	liveBuf        *ui.TextBuffer // Markdown 实时编辑共享缓冲区，与 ed.Buffer 双向增量同步
+	liveSyncEdVer  uint64
+	liveSyncBufVer uint64
+	liveDoc        *mdLiveDoc
+	liveDocVer     uint64
 	// 未保存判断按缓冲区版本缓存：Modified 在有改动时要整份比较文本
 	modVer   uint64
 	modStale bool
@@ -95,14 +100,16 @@ type fileDoc struct {
 	*fileDocument
 	viewID int // 普通标签沿用路径键，额外拆出的视图有独立的键。
 	// transient 是预览标签（照 Orca）：文件树里单击打开，再单击别的文件就被换掉；双击、改了内容就常驻
-	transient bool
-	ed        editor.State
-	iv        imageView
-	vv        videoView
-	preview   bool           // Markdown 和网页显示预览：打开时默认是，跳到某一行时切回源码
-	page      *htmlPage      // 网页预览的页面，第一次显示预览时建，关掉标签时销毁
-	mdScroll  ui.ScrollState // 预览的滚动位置：切走后元素状态被回收，回来靠它接着看
-	find      docFind        // Markdown 预览和 Annotate 的查找栏（编辑器有自己的）
+	transient  bool
+	ed         editor.State
+	iv         imageView
+	vv         videoView
+	preview    bool           // Markdown 和网页处于渲染态（非源码）：打开时默认是，跳到某一行时切回源码
+	mdReadOnly bool           // Markdown 在 preview 为真时，true 为纯只读预览，false 为实时预览编辑
+	mdLive     mdLiveView     // Markdown 实时编辑每视图状态
+	page       *htmlPage      // 网页预览的页面，第一次显示预览时建，关掉标签时销毁
+	mdScroll   ui.ScrollState // 预览的滚动位置：切走后元素状态被回收，回来靠它接着看
+	find       docFind        // Markdown 预览和 Annotate 的查找栏（编辑器有自己的）
 	// gotoLine、gotoSpan 是加载后要跳到的行（从 1 起）和要选中的字节范围（行内），0 表示不跳
 	gotoLine int
 	gotoSpan [2]int
@@ -133,7 +140,7 @@ func newFileDoc(path string) *fileDoc {
 }
 
 func (d *fileDoc) addView(id int) *fileDoc {
-	view := &fileDoc{fileDocument: d.fileDocument, viewID: id, preview: d.preview}
+	view := &fileDoc{fileDocument: d.fileDocument, viewID: id, preview: d.preview, mdReadOnly: d.mdReadOnly}
 	view.ed = editor.State{Buffer: d.ed.Buffer, ReadOnly: d.readOnly, Label: filepath.Base(d.path)}
 	if d.views == nil {
 		d.views = []*fileDoc{d}
@@ -221,6 +228,7 @@ func (d *fileDoc) isModified() bool {
 	if d.kind != docText || d.ed.Buffer == nil {
 		return false
 	}
+	d.syncEditorFromLive()
 	if v := d.ed.Buffer.Version(); d.modStale || v != d.modVer {
 		d.modVer, d.modStale = v, false
 		d.modified = d.ed.Buffer.Modified()
@@ -931,15 +939,19 @@ func (a *app) applyContent(d *fileDoc, c files.Content, err error) {
 	case err != nil:
 		d.kind = docError
 		d.err, d.errMsg = readError(err)
+		d.liveBuf, d.liveDoc = nil, nil
 		return
 	case c.Kind == files.Binary:
 		d.kind = docBinary
+		d.liveBuf, d.liveDoc = nil, nil
 		return
 	case c.Kind == files.TooLarge:
 		d.kind = docTooLarge
+		d.liveBuf, d.liveDoc = nil, nil
 		return
 	case c.Kind == files.Directory:
 		d.kind, d.err, d.errMsg = docError, "", locales.Messages.FilesIsDirectory
+		d.liveBuf, d.liveDoc = nil, nil
 		return
 	}
 	d.readOnly = c.ReadOnly
@@ -951,6 +963,7 @@ func (a *app) applyContent(d *fileDoc, c files.Content, err error) {
 			positions[i] = view.ed.CursorPos()
 		}
 		d.ed.Buffer.Reset(c.Text)
+		d.resetLiveFromEditor()
 		snap := d.ed.Buffer.Snapshot()
 		for i, view := range views {
 			pos := positions[i]
@@ -970,6 +983,7 @@ func (a *app) applyContent(d *fileDoc, c files.Content, err error) {
 		view.ed = editor.State{Buffer: buf, ReadOnly: c.ReadOnly, Label: filepath.Base(d.path)}
 		view.shown = 0
 	}
+	d.resetLiveFromEditor()
 	d.modStale = true
 }
 

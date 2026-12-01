@@ -11349,6 +11349,22 @@ func (msgs Messages) FilesUnsavedTitleMany(count int) string {
 	return Catalog.Format(msgs.locale, "filesUnsavedTitleMany", map[string]any{"count": count})
 }
 
+// FilesLiveEdit says "Live Edit"
+// in the language the app shows.
+//
+// Tooltip of the button in a Markdown file tab that switches to live
+// preview editing mode.
+func FilesLiveEdit() string { return In(i18n.Locale()).FilesLiveEdit() }
+
+// FilesLiveEdit says "Live Edit"
+// in the language of msgs.
+//
+// Tooltip of the button in a Markdown file tab that switches to live
+// preview editing mode.
+func (msgs Messages) FilesLiveEdit() string {
+	return Catalog.Format(msgs.locale, "filesLiveEdit", nil)
+}
+
 // FilesUseDisk says "Use Disk Version"
 // in the language the app shows.
 //

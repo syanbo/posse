@@ -56,13 +56,14 @@ func TestFileTabSplitMenu(t *testing.T) {
 				t.Fatalf("split did not open a focused view of the same file: %+v", a.cols)
 			}
 
-			// 两边预览可以切换到不同模式，源码改动会立即出现在另一边。
+			// 两边可以切换到不同模式，源码改动会立即同步到另一边实时编辑缓冲区。
 			copyView.preview = false
 			tt.Frame()
 			tt.Key(ui.Cmd, ui.KeyA)
 			tt.Type("# Split draft")
 			tt.Frame()
-			if !original.mdPreview() || copyView.mdPreview() || !tt.HasText("Split draft") ||
+			if !original.mdPreview() || copyView.mdPreview() ||
+				original.liveBuf == nil || original.liveBuf.String() != "# Split draft" ||
 				original.ed.Buffer.String() != "# Split draft" || !original.isModified() {
 				t.Fatalf("split edit or preview state was lost: %q", original.ed.Buffer.String())
 			}

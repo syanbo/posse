@@ -119,7 +119,10 @@ func (a *app) docImages(d *fileDoc, workspaceRoot string) *mdImages {
 		root = previewResourceRoot(d.path, workspaceRoot)
 	}
 	var version uint64
-	if d.ed.Buffer != nil {
+	if d.liveBuf != nil {
+		// 实时编辑态每次敲字都会递增 Buffer.Version()，仅在磁盘重载（loadSeq 变化）或主机/路径变化时作废远端图片缓存。
+		version = d.loadSeq
+	} else if d.ed.Buffer != nil {
 		version = d.ed.Buffer.Version()
 	}
 	l := d.mdImgs

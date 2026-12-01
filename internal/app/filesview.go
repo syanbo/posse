@@ -450,6 +450,7 @@ func toggleChipPad(c *ui.Context, label, tip string, on bool, pad float32) bool 
 func (a *app) docArea(c *ui.Context, w *workspace, v *filesView, d *fileDoc, scope ui.Element) {
 	t := c.Theme()
 	d.ed.ReadOnly = !a.canEditDoc(d)
+	d.syncEditorFromLive()
 	if d.hist != nil {
 		a.historyDocView(c, w, v, d)
 		return
@@ -517,7 +518,11 @@ func (a *app) docArea(c *ui.Context, w *workspace, v *filesView, d *fileDoc, sco
 			return
 		}
 		if d.mdPreview() {
-			a.markdownPreview(c, w, d, scope)
+			if !d.mdReadOnly && a.canEditDoc(d) {
+				a.markdownLiveView(c, w, d, scope)
+			} else {
+				a.markdownPreview(c, w, d, scope)
+			}
 			return
 		}
 		if d.htmlPreview() {
@@ -790,13 +795,17 @@ func (a *app) docBar(c *ui.Context, w *workspace, v *filesView, d *fileDoc) {
 			a.videoBar(c, v, d)
 		}
 		if d.kind == docText && hasPreview(d.path) {
-			// 图标是点了之后去的那一边：预览时显示源码，源码时显示预览
-			icon, label := iconEye, L(c).CommonPreview()
-			if d.preview {
-				icon, label = iconCode, L(c).FilesViewSource()
-			}
-			if pressable(iconButtonSized(c, icon, label, compactBox(), smallIcon())).Clicked() {
-				d.preview = !d.preview
+			if isMarkdown(d.path) && a.canEditDoc(d) {
+				a.mdModeSwitch(c, d)
+			} else {
+				// HTML 与只读 Markdown 保留预览与源码两态切换
+				icon, label := iconEye, L(c).CommonPreview()
+				if d.preview {
+					icon, label = iconCode, L(c).FilesViewSource()
+				}
+				if pressable(iconButtonSized(c, icon, label, compactBox(), smallIcon())).Clicked() {
+					d.preview = !d.preview
+				}
 			}
 		}
 		if d.kind == docText && a.canEditDoc(d) && d.blame == nil && isJSON(d.path) {
@@ -897,9 +906,45 @@ func (d *fileDoc) finding() bool {
 	return d.find.open && (d.mdPreview() || d.diff == nil && d.comp == nil && d.kind == docText && d.blame != nil)
 }
 
-// mdPreview 报告这个文件显示成 Markdown 预览：搭界面和 ⌘= 调哪个字号都按它。
+// mdPreview 报告这个文件处于 Markdown 渲染态（实时编辑或纯预览）：搭界面和 ⌘= 调哪个字号都按它。
 func (d *fileDoc) mdPreview() bool {
 	return d.kind == docText && d.diff == nil && d.comp == nil && d.blame == nil && d.preview && isMarkdown(d.path)
+}
+
+// mdModeSwitch 画 Markdown 文件顶栏的三态分段切换：源码 / 实时编辑 / 预览。
+func (a *app) mdModeSwitch(c *ui.Context, d *fileDoc) {
+	t := c.Theme()
+	p := colors(t)
+	m := L(c)
+	items := [3]struct {
+		key    string
+		icon   *ui.SVG
+		label  string
+		active bool
+		apply  func()
+	}{
+		{"src", iconCode, m.FilesViewSource(), !d.preview, func() { d.preview = false }},
+		{"live", iconPencil, m.FilesLiveEdit(), d.preview && !d.mdReadOnly, func() { d.preview, d.mdReadOnly = true, false }},
+		{"prev", iconEye, m.CommonPreview(), d.preview && d.mdReadOnly, func() { d.preview, d.mdReadOnly = true, true }},
+	}
+	ui.Row(c.Key("md-mode")).Padding(2).Gap(2).Radius(rControl).Background(p.fill).AlignItems(ui.Center).Shrink(0).Children(func() {
+		for _, it := range items {
+			btn := ui.Box(c.Key(it.key)).Size(miniBox(), miniBox()).Radius(rRow).Center().Shrink(0).
+				Role(ui.RoleButton).Label(it.label).Tooltip(it.label).Checked(it.active)
+			bg, fg := ui.Transparent, t.TextMuted
+			switch {
+			case it.active:
+				bg, fg = p.tint, t.Accent
+			case btn.Hovered():
+				bg, fg = p.wash, t.Text
+			}
+			btn.Background(btn.AnimateColor("bg", bg, hover))
+			btn.Children(func() { ui.Icon(c, it.icon).FontSize(smallIcon()).TextColor(fg) })
+			if btn.Clicked() {
+				it.apply()
+			}
+		}
+	})
 }
 
 // htmlPreview 报告这个文件显示成网页预览。

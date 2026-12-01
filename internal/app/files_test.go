@@ -421,6 +421,7 @@ func TestWikiLinkOpens(t *testing.T) {
 	tt := newTester(a.build, 1200, 760)
 	a.openFile(w, filepath.Join(dir, "status.md"), 0, [2]int{})
 	v := a.files[w.ID]
+	v.cur.mdReadOnly = true
 	until(t, tt, "preview", func() bool { return v.cur != nil && v.cur.mdPreview() && tt.HasText("ui-taste") })
 	if err := tt.Click("ui-taste"); err != nil {
 		t.Fatal(err)
@@ -1086,7 +1087,7 @@ func TestMarkdownPreviewKeepsScroll(t *testing.T) {
 	readme := filepath.Join(root, "README.md")
 	a.openFile(w, readme, 0, [2]int{})
 	d := a.files[w.ID].doc(readme)
-	until(t, tt, "loaded", func() bool { return d.kind == docText && d.md != nil })
+	until(t, tt, "loaded", func() bool { return d.kind == docText && d.ed.Buffer != nil })
 	tt.Frame()
 	if d.mdScroll.MaxY <= 0 {
 		t.Fatal("README should overflow the preview")
@@ -1101,7 +1102,7 @@ func TestMarkdownPreviewKeepsScroll(t *testing.T) {
 	plan := filepath.Join(root, "docs", "plan.md")
 	a.openFile(w, plan, 0, [2]int{})
 	p := a.files[w.ID].doc(plan)
-	until(t, tt, "plan loaded", func() bool { return p.kind == docText && p.md != nil })
+	until(t, tt, "plan loaded", func() bool { return p.kind == docText && p.ed.Buffer != nil })
 	tt.Frame()
 	if p.mdScroll.Y != 0 {
 		t.Fatalf("another document took the scroll: y = %v", p.mdScroll.Y)
@@ -1129,7 +1130,7 @@ func TestMarkdownPreviewFind(t *testing.T) {
 	a.openFile(w, readme, 0, [2]int{})
 	v := a.files[w.ID]
 	d := v.doc(readme)
-	until(t, tt, "loaded", func() bool { return d.kind == docText && d.md != nil })
+	until(t, tt, "loaded", func() bool { return d.kind == docText && d.ed.Buffer != nil })
 	tt.Key(ui.Cmd, ui.KeyF)
 	tt.Frame()
 	if !d.find.open {

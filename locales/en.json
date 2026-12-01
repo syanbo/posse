@@ -3025,6 +3025,10 @@
       }
     }
   },
+  "filesLiveEdit": "Live Edit",
+  "@filesLiveEdit": {
+    "description": "Tooltip of the button in a Markdown file tab that switches to live preview editing mode."
+  },
   "filesUseDisk": "Use Disk Version",
   "@filesUseDisk": {
     "description": "Button in the file conflict banner: reload the file from disk."

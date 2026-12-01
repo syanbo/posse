@@ -75,6 +75,7 @@ func (r appRequest) saveDoc(m locales.Messages, d *fileDoc, done func(bool)) {
 		saveDone(done, false)
 		return
 	}
+	d.syncEditorFromLive()
 	if s := d.save; s != nil {
 		if s.busy {
 			r.saveError(m, d, errors.New("file save is still running"))

@@ -758,6 +758,7 @@
   "filesUnsavedTip": "有未保存的修改",
   "filesUnsavedTitle": "保存对 {name} 的修改？",
   "filesUnsavedTitleMany": "有 {count, plural, other {# 个文件}}的修改还没保存",
+  "filesLiveEdit": "实时编辑",
   "filesUseDisk": "用磁盘上的",
   "filesViewSource": "查看源码",
   "filesWikiNotFound": "找不到 [[{target}]] 指向的文件：{path}",
