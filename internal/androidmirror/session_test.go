@@ -106,7 +106,7 @@ func TestSessionHandshakeAndCancellation(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 			defer cancel()
 			devices, err := c.Devices(ctx)
-			if err != nil || len(devices) != 2 || devices[0] != (Device{"usb1", "Pixel Test", "device"}) || devices[1].State != "unauthorized" {
+			if err != nil || len(devices) != 2 || devices[0] != (Device{ID: "usb1", Name: "Pixel Test", State: "device", Transport: TransportUSB}) || devices[1].State != "unauthorized" {
 				t.Fatalf("devices = %+v, %v", devices, err)
 			}
 			type peer struct {

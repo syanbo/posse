@@ -29,29 +29,16 @@ type Client struct {
 	bridgePort          int
 }
 type VideoOptions struct{ MaxSize, MaxFPS, BitRate int }
-type Device struct{ ID, Name, State string }
+type Device struct {
+	ID, Name, State, Transport string
+}
 
 func (c Client) Devices(ctx context.Context) ([]Device, error) {
 	out, err := c.adb(ctx, "devices", "-l")
 	if err != nil {
 		return nil, err
 	}
-	var devices []Device
-	for _, line := range strings.Split(out, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 2 || strings.HasPrefix(line, "List of devices attached") || strings.HasPrefix(line, "*") {
-			continue
-		}
-		d := Device{ID: fields[0], Name: fields[0], State: fields[1]}
-		for _, field := range fields[2:] {
-			if model, ok := strings.CutPrefix(field, "model:"); ok && model != "" {
-				d.Name = strings.ReplaceAll(model, "_", " ")
-				break
-			}
-		}
-		devices = append(devices, d)
-	}
-	return devices, nil
+	return parseDevices(out), nil
 }
 
 func (c Client) command(setup, lifetime context.Context, args ...string) (*exec.Cmd, error) {
@@ -117,6 +104,34 @@ func (c Client) DeviceCommand(ctx context.Context, serial string, args ...string
 		return "", errors.New("select an Android device")
 	}
 	return c.adb(ctx, append([]string{"-s", serial}, args...)...)
+}
+
+// DeviceExec 校验本机桥接协议并构造带 -L 与 -s 的受控 adb 命令，避免绕过版本检查误杀外部 adb server。
+func (c Client) DeviceExec(setup, lifetime context.Context, serial string, args ...string) (*exec.Cmd, error) {
+	if serial == "" {
+		return nil, errors.New("select an Android device")
+	}
+	return c.command(setup, lifetime, append([]string{"-s", serial}, args...)...)
+}
+
+// DeviceRaw 经受控桥接执行返回二进制输出的设备命令（如 exec-out screencap -p）。
+func (c Client) DeviceRaw(ctx context.Context, serial string, args ...string) ([]byte, error) {
+	cmd, err := c.DeviceExec(ctx, ctx, serial, args...)
+	if err != nil {
+		return nil, err
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && len(bytes.TrimSpace(exit.Stderr)) > 0 {
+			return nil, fmt.Errorf("Android bridge: %s", bytes.TrimSpace(exit.Stderr))
+		}
+		return nil, fmt.Errorf("Android bridge: %w", err)
+	}
+	return out, nil
 }
 
 type Session struct {
