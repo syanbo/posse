@@ -1630,6 +1630,7 @@
   "tabRemoveFromPosse": "从 Posse 移除…",
   "tabOpenSession": "打开会话",
   "tabPin": "固定",
+  "tabQuickRestart": "快速重启会话",
   "tabRename": "重命名…",
   "tabUnpin": "取消固定",
   "tabRenameLabel": "标签名",

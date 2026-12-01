@@ -421,9 +421,10 @@ func (a *app) memoryTermRows(c *ui.Context, m *memView) {
 			ui.Text(c, l.MemoryNoTerminals()).FontSize(fsSmall).TextColor(t.TextMuted).Padding(6, 0)
 			return
 		}
-		// 滚动区向两边扩到浮窗的内边距里，内容再缩回来：滚动条落在右边的留白上，不压着数字
-		ui.Scroll(c).MaxHeight(380).Margin(0, -8).Children(func() {
-			ui.Column(c).Gap(8).Padding(0, 8).Children(func() {
+		// 滚动区扩到 Popover 外框边缘让滚动条贴边，内容再缩回来对齐标题并与滚动条留出间距
+		edge := 8 + t.Space(1)
+		ui.Scroll(c).MaxHeight(380).Margin(0, -edge).Children(func() {
+			ui.Column(c).Gap(8).Padding(0, edge).Children(func() {
 				for _, r := range m.rows {
 					ui.Column(c.Key(r.id)).Children(func() {
 						memLine(c, "ws", func() {
@@ -458,6 +459,29 @@ func (a *app) memoryTermRows(c *ui.Context, m *memView) {
 								if !open && x.procs == nil && !m.poll.busy {
 									m.poll.at = time.Time{} // 马上统计这个终端的明细
 								}
+							}
+							if a.request().canWrite() {
+								term := x.term
+								if _, full := a.findTerminal(x.term.ID); full != nil {
+									term = *full
+								} else {
+									term.Running = true
+								}
+								contextMenu(c, row, func(pm *popMenu) {
+									if !term.Parked && a.supportsRestart() {
+										if pm.Item(l.TabQuickRestart()).Icon(iconRefresh).Disabled(a.restarting[term.ID]).Chosen() {
+											a.restartTerminal(term)
+										}
+										pm.Separator()
+									}
+									if pm.Item(l.CommonClose()).Icon(iconClose).Danger().Chosen() {
+										a.askClose(l, term)
+										if a.confirming {
+											m.open = false
+											a.cancelMemoryLoad()
+										}
+									}
+								})
 							}
 							if open && x.procs == nil {
 								memLine(c, x.term.ID+"-loading", nil, l.MemoryCounting(), "", 3)

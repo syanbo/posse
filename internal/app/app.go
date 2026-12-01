@@ -247,6 +247,7 @@ type app struct {
 	activeTerm     map[string]string     // 工作区 ID → 选中的终端 ID
 	resumingSeq    uint64                // 显式唤醒请求序号
 	resumingParked map[string]parkResume // 正在显式唤醒（terminal.resume）的固定休眠会话，绑定请求身份防跨主机残留
+	restarting     map[string]bool       // 正在快速重启（terminal.restart）的终端 ID，防重复触发
 	parkedPreview  parkedPreviewView     // 当前工作区主区域正在只读预览的固定休眠会话
 	sectionsOpen   map[string]*bool      // 项目 ID → 侧栏分组是否展开
 	workersOpen    map[string]*bool      // 派发方终端 ID → 侧栏里它的 worker 是否展开（默认展开，不记进 ui.json）
@@ -1319,6 +1320,11 @@ func (a *app) supportsPin() bool {
 	return a.supportsTargetFeature("terminal.pin.v1")
 }
 
+// supportsRestart 报告当前目标主机是否支持原地快速重启会话（terminal.restart.v1）。
+func (a *app) supportsRestart() bool {
+	return a.supportsTargetFeature("terminal.restart.v1")
+}
+
 func (a *app) supportsTargetFeature(feature string) bool {
 	if a.remoteInfo != nil {
 		curGen := uint64(0)
@@ -1762,6 +1768,37 @@ func (r appRequest) closeTerminal(id string) {
 	}
 	r.call("terminal.close", map[string]any{"terminal": id}, nil, 10*time.Second)
 	r.refresh()
+	r.update(func() {
+		if a.mem.open {
+			a.mem.poll.at = time.Time{}
+		}
+	})
+}
+
+// restartTerminal 立即原地重启终端：关闭旧进程树释放内存并复用原 ID 续接会话，完成后刷新列表与内存浮窗。
+func (a *app) restartTerminal(term terminalInfo) {
+	if term.ID == "" || term.Parked {
+		return
+	}
+	r := a.request()
+	if !r.canWrite() || !a.supportsRestart() || a.restarting[term.ID] {
+		return
+	}
+	if a.restarting == nil {
+		a.restarting = map[string]bool{}
+	}
+	a.restarting[term.ID] = true
+	go func() {
+		var restarted terminalInfo
+		_ = r.call("terminal.restart", map[string]any{"terminal": term.ID}, &restarted, 15*time.Second)
+		r.refresh()
+		a.update(func() {
+			delete(a.restarting, term.ID)
+			if a.mem.open {
+				a.mem.poll.at = time.Time{}
+			}
+		})
+	}()
 }
 
 // parkTerminal 发送独立的 terminal.park RPC 固定并关闭会话，连旧 daemon 时会被安全拒绝而不会静默删掉会话；
@@ -1780,6 +1817,11 @@ func (r appRequest) parkTerminal(id string) {
 		})
 	}
 	r.refresh()
+	r.update(func() {
+		if a.mem.open {
+			a.mem.poll.at = time.Time{}
+		}
+	})
 }
 
 func (r appRequest) pinTerminal(id string, pinned, ifNotParked bool) {

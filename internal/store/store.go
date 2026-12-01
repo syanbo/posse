@@ -481,6 +481,27 @@ func (s *Store) ReviveTerminalGen(id, fromState string, nextGen int64, resumeTok
 	return n > 0, err
 }
 
+// RestartTerminalGen 按当前运行代次原地重启终端（涵盖运行中、自然退出及自然退出后暂存为 parked 的同代次标签），
+// 保留名称、固定状态、原始目录和创建时间不变，并递增运行代次防止旧进程延迟退出覆盖新实例。
+func (s *Store) RestartTerminalGen(id string, expectedGen, nextGen int64, resumeToken string, command []string, agent, sessionID, cwd, fallback, sessionTitle string) (bool, error) {
+	cmd, _ := json.Marshal(command)
+	displayLabel := sessionTitle
+	if displayLabel == "" {
+		displayLabel = fallback
+	}
+	var key string
+	if sessionTitle != "" || fallback != "" {
+		key = resumeTitleKey(agent, sessionID, displayLabel)
+	}
+	res, err := s.db.Exec(`UPDATE terminals SET command=?, agent=?, session_id=?, cwd=?, label=?, session_title=?, fallback_title=?, session_title_key=?, run_gen=?, resume_token=?, state='running' WHERE id=? AND run_gen=? AND state IN ('running','exited','parked')`,
+		string(cmd), agent, sessionID, cwd, displayLabel, sessionTitle, fallback, key, nextGen, resumeToken, id, expectedGen)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 // SetTerminalPinned 设置终端是否固定在侧栏。
 func (s *Store) SetTerminalPinned(id string, pinned bool) error {
 	_, err := s.db.Exec(`UPDATE terminals SET pinned=? WHERE id=?`, pinned, id)

@@ -393,12 +393,16 @@ func (d *Daemon) launchTerminalWithReceiptLocked(ctx context.Context, w store.Wo
 	}
 	d.mu.Unlock()
 	if revive.ID != "" {
-		fromState := revive.State
-		if fromState == "" {
-			fromState = "lost"
-		}
 		var ok bool
-		ok, err = d.store.ReviveTerminalGen(id, fromState, runGen, resumeToken, storeArgv, agentName, revive.SessionID, dir, savedFallback, savedSessionTitle)
+		if revive.State == "restart" {
+			ok, err = d.store.RestartTerminalGen(id, revive.RunGen, runGen, resumeToken, storeArgv, agentName, revive.SessionID, dir, savedFallback, savedSessionTitle)
+		} else {
+			fromState := revive.State
+			if fromState == "" {
+				fromState = "lost"
+			}
+			ok, err = d.store.ReviveTerminalGen(id, fromState, runGen, resumeToken, storeArgv, agentName, revive.SessionID, dir, savedFallback, savedSessionTitle)
+		}
 		if err != nil || !ok {
 			s.resumeMu.Unlock()
 			t.Close(time.Second)
@@ -554,6 +558,9 @@ func (d *Daemon) onExitGen(id string, runGen int64, code int) {
 	var dir string
 	var pinned bool
 	if s := d.liveSession(id); s != nil && s.runGen == runGen {
+		if s.restarting.Load() {
+			return
+		}
 		dir = cmp.Or(s.origDir, s.Dir)
 		pinned = s.isPinned()
 	}
@@ -1162,6 +1169,28 @@ func (d *Daemon) terminalResume(ctx context.Context, raw json.RawMessage) (any, 
 		return nil, err
 	}
 	s, err := d.resumeParkedTerminal(ctx, p.Terminal, p.Cols, p.Rows)
+	if err != nil {
+		return nil, err
+	}
+	return d.terminalInfo(s), nil
+}
+
+// terminalRestart 原地快速重启终端：先保存最新会话信息并关闭旧进程树，再以同一 ID 续接原会话或重开 Shell。
+func (d *Daemon) terminalRestart(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		Terminal string `json:"terminal"`
+		Cols     int    `json:"cols"`
+		Rows     int    `json:"rows"`
+		GraceMs  int    `json:"graceMs"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	grace := 2 * time.Second
+	if p.GraceMs > 0 {
+		grace = time.Duration(p.GraceMs) * time.Millisecond
+	}
+	s, err := d.restartTerminal(ctx, p.Terminal, p.Cols, p.Rows, grace)
 	if err != nil {
 		return nil, err
 	}

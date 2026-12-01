@@ -8100,6 +8100,10 @@
   "@tabPin": {
     "description": "Context menu item to pin an agent session to the sidebar."
   },
+  "tabQuickRestart": "Quick Restart Session",
+  "@tabQuickRestart": {
+    "description": "Context menu item on a terminal tab, sidebar session row, or memory popover session row to restart the terminal in place and resume its session."
+  },
   "tabRename": "Rename…",
   "@tabRename": {
     "description": "Tab context menu item."

@@ -24147,6 +24147,24 @@ func (msgs Messages) TabPin() string {
 	return Catalog.Format(msgs.locale, "tabPin", nil)
 }
 
+// TabQuickRestart says "Quick Restart Session"
+// in the language the app shows.
+//
+// Context menu item on a terminal tab, sidebar session row, or memory
+// popover session row to restart the terminal in place and resume its
+// session.
+func TabQuickRestart() string { return In(i18n.Locale()).TabQuickRestart() }
+
+// TabQuickRestart says "Quick Restart Session"
+// in the language of msgs.
+//
+// Context menu item on a terminal tab, sidebar session row, or memory
+// popover session row to restart the terminal in place and resume its
+// session.
+func (msgs Messages) TabQuickRestart() string {
+	return Catalog.Format(msgs.locale, "tabQuickRestart", nil)
+}
+
 // TabRename says "Rename…"
 // in the language the app shows.
 //

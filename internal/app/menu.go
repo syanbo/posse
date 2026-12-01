@@ -141,6 +141,7 @@ type menuState struct {
 	open           bool
 	focused        bool      // 已经把焦点交给菜单：终端开着时方向键要给菜单
 	x, y           float32   // 右键菜单弹出的位置（窗口坐标）
+	dx, dy         float32   // 相对触发元素左上角的偏移（用于挂在触发元素上，保留外层 Popover 的锚点归属）
 	hot            int       // 第一层高亮的项（编号），0 是没有
 	ptr            int       // 上一帧指针停着的第一层项，指针换了项才改 hot，免得盖掉方向键
 	sub            int       // 展开着子菜单的项
@@ -208,20 +209,32 @@ func menuAtRight(c *ui.Context, anchor ui.Element, st *menuState, build func(m *
 func contextMenu(c *ui.Context, e ui.Element, build func(m *popMenu)) {
 	st := menuStateOf(e)
 	if x, y, ok := e.ContextMenuAsked(); ok {
+		b := e.Bounds()
 		st.open, st.x, st.y = true, x, y
+		st.dx, st.dy = x-b.X, y-b.Y
 		st.reset()
 	}
-	contextMenuAt(c, st, build)
+	contextMenuOverlay(c, &e, st, build)
 }
 
 // contextMenuAt 在 st 记下的位置画开着的右键菜单：没有元素可挂的地方（终端插件交来的位置）用它。
 func contextMenuAt(c *ui.Context, st *menuState, build func(m *popMenu)) {
+	contextMenuOverlay(c, nil, st, build)
+}
+
+func contextMenuOverlay(c *ui.Context, owner *ui.Element, st *menuState, build func(m *popMenu)) {
 	if !st.open {
 		return
 	}
 	ui.Overlay(c, func() {
-		// 零大小的锚点放在指针处，菜单贴着它；放不下时 AttachTo 会翻到另一边
-		anchor := ui.Box(c.Key("posse-menu-at")).Absolute().Left(st.x).Top(st.y).Size(0, 0)
+		// 挂在触发元素上时用 AttachTo(owner) 保持锚点链可回溯到外层 Popover，
+		// 避免点击菜单项被外层 Popover 的 PressedOutside 误判为点击外部而提前关闭。
+		var anchor ui.Element
+		if owner != nil {
+			anchor = ui.Box(c.Key("posse-menu-at")).Size(0, 0).AttachTo(*owner, ui.AnchorTopLeft, ui.AnchorTopLeft).Margin(st.dy, 0, 0, st.dx)
+		} else {
+			anchor = ui.Box(c.Key("posse-menu-at")).Absolute().Left(st.x).Top(st.y).Size(0, 0)
+		}
 		panel := ui.Box(c.Key("posse-menu")).Role(ui.RolePopup).AttachTo(anchor, ui.AnchorTopLeft, ui.AnchorTopLeft).Cursor(ui.CursorDefault)
 		// 弹出菜单的那一下右键也算"在菜单外面按下"，弹出的这一帧不能据此关掉它
 		fresh := !st.focused

@@ -56,8 +56,9 @@ type session struct {
 	origDir     string // 启动时的原始目录（用于聊天子目录归属，不随恢复后的前台目录改变）
 	Command     []string
 	CreatedAt   time.Time
-	runGen      int64  // 本次运行代次，用于避免旧实例退出/关闭覆盖已恢复的新实例
-	resumeToken string // 本次休眠恢复尝试的唯一令牌，非休眠恢复启动时为空
+	runGen      int64       // 本次运行代次，用于避免旧实例退出/关闭覆盖已恢复的新实例
+	resumeToken string      // 本次休眠恢复尝试的唯一令牌，非休眠恢复启动时为空
+	restarting  atomic.Bool // 正在原地重启并关闭旧进程：抑制旧进程 onExitGen 的延迟退库与误报 workerGone
 
 	nameMu             sync.Mutex // 改名写库单独串行，不能让数据库等待占住 PTY 回调用的 mu
 	resumeMu           sync.Mutex // 恢复记录写库单独串行，避免并发覆盖或持 mu 等 SQLite
@@ -914,6 +915,7 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("terminal.pin", d.terminalPin)
 	srv.Handle("terminal.park", d.terminalPark)
 	srv.Handle("terminal.resume", d.terminalResume)
+	srv.Handle("terminal.restart", d.terminalRestart)
 	srv.Handle("terminal.seen", d.terminalSeen)
 	srv.Handle("terminal.reclaimSize", d.terminalReclaimSize)
 	srv.Handle("terminal.close", d.terminalClose)

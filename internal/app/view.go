@@ -2564,10 +2564,11 @@ func (a *app) tabMenu(l locales.Messages, m *popMenu, w *workspace, term termina
 	}
 }
 
-// sessionMenu 是终端标签和侧栏会话行右键菜单共有的几项：固定、改名、复制引用和各个 ID、聊天会话的文件夹。
+// sessionMenu 是终端标签和侧栏会话行右键菜单共有的几项：固定、快速重启、改名、复制引用和各个 ID、聊天会话的文件夹。
 // reveal 在开始改名前调用（侧栏里要先切到这个会话），为 nil 时不调。
 func (a *app) sessionMenu(l locales.Messages, m *popMenu, term terminalInfo, reveal func()) {
 	canWrite := a.request().canWrite()
+	topGroup := false
 	if term.Agent != "" && !term.Parked && canWrite && a.supportsPin() {
 		label := l.TabPin()
 		if term.Pinned {
@@ -2576,6 +2577,15 @@ func (a *app) sessionMenu(l locales.Messages, m *popMenu, term terminalInfo, rev
 		if m.Item(label).Icon(iconPin).Chosen() {
 			go a.request().pinTerminal(term.ID, !term.Pinned, term.Pinned && !term.Parked)
 		}
+		topGroup = true
+	}
+	if !term.Parked && canWrite && a.supportsRestart() {
+		if m.Item(l.TabQuickRestart()).Icon(iconRefresh).Disabled(a.restarting[term.ID]).Chosen() {
+			a.restartTerminal(term)
+		}
+		topGroup = true
+	}
+	if topGroup {
 		m.Separator()
 	}
 	if !term.Parked || canWrite {

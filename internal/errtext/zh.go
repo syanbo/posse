@@ -60,6 +60,9 @@ var zh = [][2]string{
 	{"session is already open in another terminal", "该会话已在另一个终端中打开"},
 	{"cannot resume pinned session: %v", "无法继续已固定的会话：{1}"},
 	{"cannot resume pinned session", "无法继续已固定的会话"},
+	{"cannot restart session: %v", "无法重启会话：{1}"},
+	{"cannot restart session", "无法重启会话"},
+	{"terminal is parked; resume it instead", "该会话已固定休眠，请直接打开继续"},
 	{"terminal state changed; refresh and try again", "终端状态已变化，请刷新后重试"},
 	{"SSH connection closed", "SSH 连接已关闭"},
 	{"daemon instance changed; reconnect before making desktop requests", "常驻进程已更换，请重新连接后操作"},
@@ -589,6 +592,7 @@ var zh = [][2]string{
 	{"this computer supports none of the codecs the phone reported", "手机报的编码电脑都不支持"},
 	{"Phone", "手机"},
 	{"— Posse restored the previous terminal —", "— Posse 已恢复上次的终端 —"},
+	{"— Posse restarted the session —", "— Posse 已重新启动会话 —"},
 
 	// 外网中转
 	{"this computer is not the relay’s admin", "这台电脑不是中转的管理员"},

@@ -824,6 +824,186 @@ func restoreBanner() string {
 
 const srcRestored = "— Posse restored the previous terminal —"
 
+func restartBanner() string {
+	return `printf '\033[2m` + errtext.MessageIn(errtext.SystemLang(), srcRestarted) + `\033[0m\n'`
+}
+
+const srcRestarted = "— Posse restarted the session —"
+
+// restartTerminal 原地快速重启终端：先保存当前会话状态并构造重启命令，再关闭旧进程树释放内存并以原 ID 重新拉起。
+// 保留标签 ID、位置、自定义名称、固定状态和原始目录；已固定休眠（parked）的终端拒绝重启并提示直接打开。
+func (d *Daemon) restartTerminal(ctx context.Context, id string, cols, rows int, grace time.Duration) (*session, error) {
+	if id == "" {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "terminal id required")
+	}
+	_, finish, err := d.beginWorkspaceOperation(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer finish()
+	unlock := d.lockTerminal(id)
+	defer unlock()
+	d.restoreMu.Lock()
+	defer d.restoreMu.Unlock()
+
+	if s := d.liveSession(id); s != nil {
+		if d.exiting.Load() {
+			return nil, rpc.Errorf(rpc.CodeRestarting, "daemon is shutting down; retry")
+		}
+		if d.handoff.active() {
+			return nil, rpc.Errorf(rpc.CodeConflict, "daemon is handing off to a new version, try again")
+		}
+		if s.Running() {
+			if s.agentName() == "antigravity" && s.Agent().SessionID == "" {
+				d.syncAntigravity(s)
+			}
+			if err := d.saveResumeErr(s, false); err != nil {
+				return nil, err
+			}
+		}
+		w, err := d.store.Workspace(s.WorkspaceID)
+		if err != nil {
+			return nil, err
+		}
+		s.mu.Lock()
+		name := s.name
+		pinned := s.pinned
+		rec := s.saved
+		savedSet := s.savedSet
+		liveAgent := s.agent
+		liveState := s.Agent()
+		confirmed := s.confirmedAgentTitleLocked()
+		exitedSession, exitedTitle := s.exitedSessionTitle, s.exitedTitle
+		s.mu.Unlock()
+		if !savedSet {
+			rec = resumeRec{agent: liveAgent, cwd: s.Dir}
+			if liveAgent != "" {
+				rec.sid, rec.sessionTitle = liveState.SessionID, liveState.Title
+				if confirmed != "" && confirmed != liveAgent {
+					rec.label = confirmed
+				}
+			} else {
+				rec.sessionTitle, rec.label = exitedSession, exitedTitle
+			}
+		}
+		if fi, err := os.Stat(rec.cwd); rec.cwd == "" || err != nil || !fi.IsDir() {
+			rec.cwd = w.Path
+		}
+		revive := store.Terminal{
+			ID:            s.ID,
+			WorkspaceID:   s.WorkspaceID,
+			Title:         name,
+			Dir:           cmp.Or(s.origDir, s.Dir),
+			Cwd:           rec.cwd,
+			Agent:         rec.agent,
+			SessionID:     rec.sid,
+			Label:         cmp.Or(rec.sessionTitle, rec.label),
+			FallbackTitle: rec.label,
+			SessionTitle:  rec.sessionTitle,
+			Pinned:        pinned,
+			RunGen:        s.runGen,
+			State:         "restart",
+			CreatedAt:     s.CreatedAt,
+		}
+		launchAgent, argv, st, err := d.restartCommand(&revive)
+		if err != nil {
+			return nil, err
+		}
+		curCols, curRows := s.Size()
+		if cols <= 0 {
+			cols = curCols
+		}
+		if rows <= 0 {
+			rows = curRows
+		}
+		// 先停掉旧进程树，让原 agent 落盘会话并释放会话锁和内存，再以递增 runGen 启动新进程。
+		s.restarting.Store(true)
+		s.Close(grace)
+		ns, err := d.launchTerminal(w, argv, launchAgent, cols, rows, revive)
+		if err != nil {
+			s.restarting.Store(false)
+			return nil, err
+		}
+		applyRestoredAgentState(ns, launchAgent, st)
+		log.Printf("terminal %s: restarted (agent %q, session %q)", id, launchAgent, revive.SessionID)
+		return ns, nil
+	}
+
+	t, err := d.store.DormantTerminal(id)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, rpc.Errorf(rpc.CodeNotFound, "terminal %s not found", id)
+	} else if err != nil {
+		return nil, err
+	}
+	if t.State == "parked" {
+		return nil, rpc.Errorf(rpc.CodeConflict, "terminal is parked; resume it instead")
+	}
+	if t.State != "lost" {
+		return nil, rpc.Errorf(rpc.CodeNotFound, "terminal %s not found", id)
+	}
+	w, err := d.store.Workspace(t.WorkspaceID)
+	if err != nil {
+		return nil, err
+	}
+	if fi, err := os.Stat(t.Cwd); t.Cwd == "" || err != nil || !fi.IsDir() {
+		t.Cwd = w.Path
+	}
+	launchAgent, argv, st := d.restoreCommand(&t)
+	ns, err := d.launchTerminal(w, argv, launchAgent, cols, rows, t)
+	if err != nil {
+		return nil, err
+	}
+	applyRestoredAgentState(ns, launchAgent, st)
+	log.Printf("terminal %s: restarted lost terminal (agent %q, session %q)", id, launchAgent, t.SessionID)
+	return ns, nil
+}
+
+// restartCommand 为快速重启构造命令：Agent 会话在关闭旧进程前完成可用性检查与命令构造，失败时不杀死原终端。
+func (d *Daemon) restartCommand(t *store.Terminal) (string, []string, *host.AgentState, error) {
+	name := t.Agent
+	if name == "" {
+		t.SessionID = ""
+		return "", agent.ShellArgv(restartBanner()), nil, nil
+	}
+	if err := d.checkEnabled(name); err != nil {
+		return "", nil, nil, err
+	}
+	var l agent.Launch
+	var err error
+	if t.SessionID != "" {
+		l, err = d.launcher.Resume(name, t.SessionID, t.Cwd)
+	} else {
+		l, err = d.launcher.Launch(name, agent.Model{}, "")
+	}
+	if err != nil {
+		return "", nil, nil, rpc.Errorf(rpc.CodeInternal, "cannot restart session: %v", err)
+	}
+	if len(l.Argv) == 0 {
+		return "", nil, nil, rpc.Errorf(rpc.CodeInternal, "cannot restart session")
+	}
+	resumed := t.SessionID != ""
+	sid := t.SessionID
+	if sid == "" {
+		sid = l.SessionID
+	}
+	t.SessionID = sid
+	argv := slices.Clone(l.Argv)
+	argv[len(argv)-1] = restartBanner() + "; " + argv[len(argv)-1]
+	st := &host.AgentState{Status: agent.StatusStarting, SessionID: sid, At: time.Now()}
+	if name == "codex" || name == "cursor" || name == "antigravity" || name == "zcode" {
+		st.Status = ""
+	}
+	if resumed {
+		st.Title = t.SessionTitle
+		if st.Title == "" && name == "zcode" {
+			st.Title = t.Label
+		}
+	} else {
+		t.Label, t.FallbackTitle, t.SessionTitle = "", "", ""
+	}
+	return name, argv, st, nil
+}
+
 // restoreCommand 决定恢复 t 时运行什么；t.SessionID 改成实际用的会话（新开的 agent 是新会话）。
 func (d *Daemon) restoreCommand(t *store.Terminal) (string, []string, *host.AgentState) {
 	name := t.Agent
