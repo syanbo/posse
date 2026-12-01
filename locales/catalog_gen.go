@@ -33276,3 +33276,89 @@ func LaunchEffortUltra() string { return In(i18n.Locale()).LaunchEffortUltra() }
 func (msgs Messages) LaunchEffortUltra() string {
 	return Catalog.Format(msgs.locale, "launchEffortUltra", nil)
 }
+
+// FilesVideoUnsupported says "This video format can’t be previewed here"
+// in the language the app shows.
+//
+// Message shown in a file tab when the video codec or container cannot be
+// decoded inline.
+func FilesVideoUnsupported() string { return In(i18n.Locale()).FilesVideoUnsupported() }
+
+// FilesVideoUnsupported says "This video format can’t be previewed here"
+// in the language of msgs.
+//
+// Message shown in a file tab when the video codec or container cannot be
+// decoded inline.
+func (msgs Messages) FilesVideoUnsupported() string {
+	return Catalog.Format(msgs.locale, "filesVideoUnsupported", nil)
+}
+
+// VideoSeek says "Playback Position"
+// in the language the app shows.
+//
+// Accessibility label for the video progress slider.
+func VideoSeek() string { return In(i18n.Locale()).VideoSeek() }
+
+// VideoSeek says "Playback Position"
+// in the language of msgs.
+//
+// Accessibility label for the video progress slider.
+func (msgs Messages) VideoSeek() string {
+	return Catalog.Format(msgs.locale, "videoSeek", nil)
+}
+
+// VideoSpeed says "Playback Speed"
+// in the language the app shows.
+//
+// Label and tooltip for the video playback speed menu.
+func VideoSpeed() string { return In(i18n.Locale()).VideoSpeed() }
+
+// VideoSpeed says "Playback Speed"
+// in the language of msgs.
+//
+// Label and tooltip for the video playback speed menu.
+func (msgs Messages) VideoSpeed() string {
+	return Catalog.Format(msgs.locale, "videoSpeed", nil)
+}
+
+// VideoLoop says "Loop"
+// in the language the app shows.
+//
+// Label and tooltip for the video loop playback toggle.
+func VideoLoop() string { return In(i18n.Locale()).VideoLoop() }
+
+// VideoLoop says "Loop"
+// in the language of msgs.
+//
+// Label and tooltip for the video loop playback toggle.
+func (msgs Messages) VideoLoop() string {
+	return Catalog.Format(msgs.locale, "videoLoop", nil)
+}
+
+// VideoMute says "Mute"
+// in the language the app shows.
+//
+// Label and tooltip for muting video audio.
+func VideoMute() string { return In(i18n.Locale()).VideoMute() }
+
+// VideoMute says "Mute"
+// in the language of msgs.
+//
+// Label and tooltip for muting video audio.
+func (msgs Messages) VideoMute() string {
+	return Catalog.Format(msgs.locale, "videoMute", nil)
+}
+
+// VideoUnmute says "Unmute"
+// in the language the app shows.
+//
+// Label and tooltip for unmuting video audio.
+func VideoUnmute() string { return In(i18n.Locale()).VideoUnmute() }
+
+// VideoUnmute says "Unmute"
+// in the language of msgs.
+//
+// Label and tooltip for unmuting video audio.
+func (msgs Messages) VideoUnmute() string {
+	return Catalog.Format(msgs.locale, "videoUnmute", nil)
+}

@@ -175,7 +175,7 @@ var kindByExt = map[string]fileKind{
 	".txt": kindText, ".log": kindText, ".rst": kindText,
 	".png": kindImage, ".jpg": kindImage, ".jpeg": kindImage, ".gif": kindImage, ".webp": kindImage,
 	".svg": kindImage, ".ico": kindImage, ".heic": kindImage, ".icns": kindImage, ".bmp": kindImage, ".tiff": kindImage,
-	".mp4": kindVideo, ".mov": kindVideo, ".webm": kindVideo, ".mkv": kindVideo, ".avi": kindVideo,
+	".mp4": kindVideo, ".mov": kindVideo, ".m4v": kindVideo, ".webm": kindVideo, ".mkv": kindVideo, ".avi": kindVideo,
 	".mp3": kindAudio, ".wav": kindAudio, ".m4a": kindAudio, ".flac": kindAudio, ".aac": kindAudio, ".ogg": kindAudio,
 	".csv": kindTable, ".tsv": kindTable, ".xlsx": kindTable, ".xls": kindTable, ".numbers": kindTable,
 	".sql": kindDatabase, ".db": kindDatabase, ".sqlite": kindDatabase, ".sqlite3": kindDatabase,

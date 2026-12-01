@@ -376,7 +376,7 @@ func (a *app) copyImage(m locales.Messages, it imageItem) {
 	})
 }
 
-// openImage 是点卡片：图片在文件标签里预览（可缩放），视频和找不到工作区的用默认应用打开。
+// openImage 是点卡片：本机图片与视频在文件标签里预览，找不到工作区的用默认应用打开。
 func (a *app) openImage(it imageItem) {
 	if a.remoteHost() {
 		a.openTargetImage(it, false)
@@ -385,10 +385,10 @@ func (a *app) openImage(it imageItem) {
 	a.withImagePath(it, func(path string) error {
 		// 和终端里的链接一样，开在正看着的工作区里：放进图片所属的工作区（比如 worktree）就看不见了
 		w := a.workspace(a.selected)
-		if it.Video || w == nil {
+		if w == nil {
 			return mygo.Shell.OpenPath(path)
 		}
-		// 文件标签盖住了终端，面板留着会挡住图
+		// 文件标签盖住了终端，面板留着会挡住预览
 		a.state.RightPanel = ""
 		a.saveState()
 		a.previewFile(w, path)
@@ -555,9 +555,9 @@ func (a *app) imageGroup(c *ui.Context, items []imageItem) {
 	}
 }
 
-// playBadge 是盖在视频缩略图正中的播放标记，深色圆底让它在亮暗画面上都看得见。
+// playBadge 是盖在视频缩略图或视口正中的播放标记，深色圆底让它在亮暗画面上都看得见。
 func playBadge(c *ui.Context) {
-	ui.Box(c).Absolute().Top(0).Right(0).Bottom(0).Left(0).Center().Children(func() {
+	ui.Box(c).Absolute().Top(0).Right(0).Bottom(0).Left(0).Center().IgnoreInput(true).Children(func() {
 		ui.Box(c).Size(36, 36).Radius(full(36)).Center().Background(colors(c.Theme()).scrim).Children(func() {
 			ui.Icon(c, iconPlay).FontSize(sz(22)).TextColor(white)
 		})

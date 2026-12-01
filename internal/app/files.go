@@ -12,6 +12,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -48,6 +49,7 @@ const (
 	docLoading docKind = iota
 	docText
 	docImage
+	docVideo
 	docBinary
 	docImageDiff // 图片的 diff：左右两张图（gitpanel.go 的 imageDiffView）
 	docTooLarge
@@ -75,7 +77,8 @@ type fileDocument struct {
 	err        string
 	errMsg     func(locales.Messages) string // Posse 自己写的报错（err 为空时用），显示时按界面语言取
 	img        *ui.Bitmap
-	anim       *animPlayer // 动图：img 是它的位图
+	anim       *animPlayer  // 动图：img 是它的位图
+	video      *videoPlayer // 视频：img 是它的位图
 	imgInfo    imageInfo
 	md         []mdBlock
 	mdVer      uint64
@@ -95,6 +98,7 @@ type fileDoc struct {
 	transient bool
 	ed        editor.State
 	iv        imageView
+	vv        videoView
 	preview   bool           // Markdown 和网页显示预览：打开时默认是，跳到某一行时切回源码
 	page      *htmlPage      // 网页预览的页面，第一次显示预览时建，关掉标签时销毁
 	mdScroll  ui.ScrollState // 预览的滚动位置：切走后元素状态被回收，回来靠它接着看
@@ -146,6 +150,12 @@ func (d *fileDoc) documentViews() []*fileDoc {
 }
 
 func (d *fileDoc) releaseView() {
+	if d.vv.scrubbing {
+		d.vv.scrubbing = false
+		if d.video != nil && d.video.scrubCount > 0 {
+			d.video.scrubCount--
+		}
+	}
 	if d.views != nil {
 		d.views = slices.DeleteFunc(d.views, func(view *fileDoc) bool { return view == d })
 	}
@@ -410,6 +420,10 @@ func (a *app) carryDocs(w *workspace, old, v *filesView) {
 				moved[d.fileDocument] = true
 				from := docKeyPrefix + d.path
 				d.cancelLoad()
+				if d.video != nil {
+					closeVideo(d)
+					d.kind, d.img = docLoading, nil
+				}
 				for _, view := range d.documentViews() {
 					closeHTMLPage(view)
 				}
@@ -811,6 +825,49 @@ func (a *app) loadDoc(d *fileDoc) {
 			})
 			return
 		}
+		if isVideoPath(path) {
+			st, vp, err := r.readDocVideo(ctx, path)
+			a.update(func() {
+				adopted := false
+				defer func() {
+					if !adopted && vp != nil {
+						vp.close()
+					}
+				}()
+				if d.loadSeq != seq || d.path != path {
+					return
+				}
+				d.started, d.loadCancel = false, nil
+				if !r.current() || !d.base.Same(base) || !d.baseVersion.Same(baseVersion) || d.ed.Buffer != nil && d.ed.Buffer.Version() != version {
+					return
+				}
+				if err != nil && r.targetFiles() && d.kind == docVideo {
+					a.err = errtext.Text(err)
+					return
+				}
+				closeVideo(d)
+				d.base, d.seen, d.deleted = st, st, false
+				switch {
+				case errors.Is(err, errVideoTooLarge):
+					d.kind, d.img, d.imgInfo = docTooLarge, nil, imageInfo{}
+					return
+				case errors.Is(err, media.ErrUnsupportedVideo):
+					d.kind, d.img, d.err, d.errMsg = docError, nil, "", locales.Messages.FilesVideoUnsupported
+					return
+				case errors.Is(err, syscall.EISDIR):
+					d.kind, d.img, d.err, d.errMsg = docError, nil, "", locales.Messages.FilesIsDirectory
+					return
+				case err != nil:
+					d.kind, d.img = docError, nil
+					d.err, d.errMsg = readError(err)
+					return
+				}
+				d.kind, d.video, d.img, d.anim = docVideo, vp, vp.bm, nil
+				d.imgInfo = imageInfo{w: vp.info.Size.X, h: vp.info.Size.Y, format: vp.info.Format, bytes: st.Size}
+				adopted = true
+			})
+			return
+		}
 		c, diskVersion, err := r.readFile(ctx, path)
 		finish(func() {
 			if err != nil && d.kind == docText {
@@ -867,6 +924,7 @@ func decodeDocImageBytes(b []byte) (media.PreviewImage, *animPlayer, error) {
 
 // applyContent 把读到的内容放进文档：第一次打开，或磁盘上变了、自己没有未保存的改动时重载。
 func (a *app) applyContent(d *fileDoc, c files.Content, err error) {
+	closeVideo(d)
 	d.baseVersion = files.Version{}
 	d.base, d.seen, d.conflict, d.deleted = c.Stamp, c.Stamp, false, false
 	switch {
@@ -933,8 +991,8 @@ func (a *app) pollFiles(v *filesView) {
 
 // diskChanged 处理轮询发现的磁盘变化：没有未保存的改动就重载，有就标出冲突，文件没了标出已删除。
 func (a *app) diskChanged(d *fileDoc, st files.Stamp, c files.Content, err error) {
-	if d.kind == docImage && !st.Missing {
-		// 图片下载成功才确认 seen；否则一次网络失败会让后续轮询永远跳过新版本。
+	if (d.kind == docImage || d.kind == docVideo) && !st.Missing {
+		// 媒体下载成功才确认 seen；否则一次网络失败会让后续轮询永远跳过新版本。
 		d.deleted = false
 		a.loadDoc(d)
 		return

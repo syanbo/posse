@@ -277,6 +277,7 @@ const _kindByExt = <String, FileKind>{
   '.lua': FileKind.code,
   '.m': FileKind.objc,
   '.m4a': FileKind.audio,
+  '.m4v': FileKind.video,
   '.markdown': FileKind.markdown,
   '.md': FileKind.markdown,
   '.mdx': FileKind.markdown,

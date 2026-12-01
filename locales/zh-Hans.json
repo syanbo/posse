@@ -2250,5 +2250,11 @@
   "launchEffortHigh": "High",
   "launchEffortXHigh": "XHigh",
   "launchEffortMax": "Max",
-  "launchEffortUltra": "Ultra"
+  "launchEffortUltra": "Ultra",
+  "filesVideoUnsupported": "暂不支持在此预览该视频格式",
+  "videoSeek": "播放进度",
+  "videoSpeed": "倍速",
+  "videoLoop": "循环播放",
+  "videoMute": "静音",
+  "videoUnmute": "取消静音"
 }

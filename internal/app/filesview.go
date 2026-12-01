@@ -560,6 +560,8 @@ func (a *app) docArea(c *ui.Context, w *workspace, v *filesView, d *fileDoc, sco
 		}
 	case docImage:
 		a.imageDocView(c, d)
+	case docVideo:
+		a.videoDocView(c, d)
 	case docBinary:
 		a.docMessage(c, v, d, L(c).FilesBinaryNoContent())
 	case docTooLarge:
@@ -783,6 +785,9 @@ func (a *app) docBar(c *ui.Context, w *workspace, v *filesView, d *fileDoc) {
 		ui.Spacer(c)
 		if d.kind == docImage {
 			a.imageBar(c, d)
+		}
+		if d.kind == docVideo {
+			a.videoBar(c, v, d)
 		}
 		if d.kind == docText && hasPreview(d.path) {
 			// 图标是点了之后去的那一边：预览时显示源码，源码时显示预览

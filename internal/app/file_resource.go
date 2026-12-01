@@ -6,8 +6,10 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"posse/internal/files"
@@ -39,6 +41,75 @@ func (r appRequest) readDocImage(ctx context.Context, path string) (files.Stamp,
 		return st, media.PreviewImage{}, nil, err
 	}
 	return st, pi, anim, err
+}
+
+func (r appRequest) readDocVideo(ctx context.Context, path string) (files.Stamp, *videoPlayer, error) {
+	if !r.targetFiles() {
+		st, err := files.Stat(path)
+		if err != nil {
+			return st, nil, err
+		}
+		if st.Missing {
+			return st, nil, os.ErrNotExist
+		}
+		if st.Mode.IsDir() {
+			return st, nil, &os.PathError{Op: "open", Path: path, Err: syscall.EISDIR}
+		}
+		info, first, err := media.ProbeVideo(path, videoMaxPixels)
+		if err != nil {
+			return st, nil, err
+		}
+		return st, newVideoPlayer(info, first, path, ""), nil
+	}
+	if !r.current() || r.client == nil {
+		return files.Stamp{}, nil, context.Canceled
+	}
+	if stats, err := r.fileStats(ctx, []string{path}); err == nil && len(stats) == 1 && stats[0].Error == nil {
+		if !stats[0].Stamp.Missing && stats[0].Stamp.Size > files.MaxSize {
+			return stats[0].Stamp, nil, errVideoTooLarge
+		}
+	}
+	data, st, err := r.client.ReadResource(ctx, string(filepath.Separator), strings.TrimPrefix(path, string(filepath.Separator)), files.MaxSize)
+	if err != nil {
+		if strings.Contains(err.Error(), "file exceeds the maximum size") {
+			return st, nil, errVideoTooLarge
+		}
+		return st, nil, err
+	}
+	if !r.current() {
+		return st, nil, context.Canceled
+	}
+	if err := ctx.Err(); err != nil {
+		return st, nil, err
+	}
+	tmpDir, err := os.MkdirTemp("", "posse-video-*")
+	if err != nil {
+		return st, nil, err
+	}
+	_ = os.Chmod(tmpDir, 0o700)
+	tmpPath := filepath.Join(tmpDir, "preview"+filepath.Ext(path))
+	if err := os.WriteFile(tmpPath, data, 0o600); err != nil {
+		os.RemoveAll(tmpDir)
+		return st, nil, err
+	}
+	if !r.current() {
+		os.RemoveAll(tmpDir)
+		return st, nil, context.Canceled
+	}
+	if err := ctx.Err(); err != nil {
+		os.RemoveAll(tmpDir)
+		return st, nil, err
+	}
+	info, first, err := media.ProbeVideo(tmpPath, videoMaxPixels)
+	if err != nil {
+		os.RemoveAll(tmpDir)
+		return st, nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		os.RemoveAll(tmpDir)
+		return st, nil, err
+	}
+	return st, newVideoPlayer(info, first, tmpPath, tmpDir), nil
 }
 
 func (a *app) docImages(d *fileDoc, workspaceRoot string) *mdImages {

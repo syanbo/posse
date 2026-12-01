@@ -11312,5 +11312,29 @@
   "launchEffortUltra": "Ultra",
   "@launchEffortUltra": {
     "description": "Effort chip label for ultra."
+  },
+  "filesVideoUnsupported": "This video format can’t be previewed here",
+  "@filesVideoUnsupported": {
+    "description": "Message shown in a file tab when the video codec or container cannot be decoded inline."
+  },
+  "videoSeek": "Playback Position",
+  "@videoSeek": {
+    "description": "Accessibility label for the video progress slider."
+  },
+  "videoSpeed": "Playback Speed",
+  "@videoSpeed": {
+    "description": "Label and tooltip for the video playback speed menu."
+  },
+  "videoLoop": "Loop",
+  "@videoLoop": {
+    "description": "Label and tooltip for the video loop playback toggle."
+  },
+  "videoMute": "Mute",
+  "@videoMute": {
+    "description": "Label and tooltip for muting video audio."
+  },
+  "videoUnmute": "Unmute",
+  "@videoUnmute": {
+    "description": "Label and tooltip for unmuting video audio."
   }
 }

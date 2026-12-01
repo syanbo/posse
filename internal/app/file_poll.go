@@ -58,7 +58,7 @@ func (a *app) pollFileChanges(v *filesView) {
 			r.checkSave(appL(), d, s, nil)
 		}
 		if d.kind != docLoading && !d.virtual() && d.save == nil && d.loadCancel == nil {
-			docs = append(docs, docRequest{d, d.path, d.seen, d.base, d.baseVersion, d.loadSeq, d.kind == docImage, d.isModified()})
+			docs = append(docs, docRequest{d, d.path, d.seen, d.base, d.baseVersion, d.loadSeq, d.kind == docImage || d.kind == docVideo, d.isModified()})
 			paths = append(paths, d.path)
 		}
 	}

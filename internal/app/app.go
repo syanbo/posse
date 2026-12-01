@@ -282,6 +282,8 @@ type app struct {
 	paneRef [maxColumns]ui.Ref
 	// docFocusPane 是正在画的文件所在格是否为焦点格（columnBody 设，docArea / docFind 用）
 	docFocusPane bool
+	// frameSeq 每帧 build 递增，用于识别本帧未渲染的视频并自动暂停。
+	frameSeq uint64
 	// carryFind 是被常驻进程断开、等着重新接入的终端的查找栏，键是终端 ID
 	carryFind    map[string]termFind
 	fontSize     float32

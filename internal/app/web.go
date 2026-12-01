@@ -244,9 +244,10 @@ func (a *app) reloadWeb(wd *webDoc) {
 // webPoll 是看得见时最多隔多久再画一帧、对一次导航状态：pushState、hash 跳转不发页面事件，停止载入有时也不发。
 const webPoll = time.Second
 
-// closeWeb 销毁网页标签和网页预览的页面。
+// closeWeb 销毁网页标签、网页预览的页面及视频播放会话。
 func closeWeb(d *fileDoc) {
 	d.cancelLoad()
+	closeVideo(d)
 	// 文档不要了：预览里还在排队的远程图片不再下载
 	if d.mdImgs != nil {
 		d.mdImgs.close()

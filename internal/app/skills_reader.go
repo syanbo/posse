@@ -3,17 +3,20 @@ package app
 import (
 	"context"
 	"errors"
+	"image"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
 	"posse/internal/errtext"
 	"posse/internal/files"
+	"posse/internal/media"
 	"posse/internal/skills"
 	"posse/locales"
 )
@@ -145,6 +148,98 @@ func (a *app) loadSkillDocument(root string, d *fileDoc) {
 	skillsWork.Go(func() {
 		defer cancel()
 		rel, err := filepath.Rel(root, path)
+		if err == nil && isVideoPath(path) {
+			var st files.Stamp
+			var vp *videoPlayer
+			resolved, rerr := files.ResolveResourcePath(root, rel)
+			if rerr != nil {
+				err = rerr
+			} else if st, err = files.Stat(resolved); err == nil {
+				if st.Missing {
+					err = os.ErrNotExist
+				} else if st.Mode.IsDir() {
+					err = &os.PathError{Op: "open", Path: resolved, Err: syscall.EISDIR}
+				} else {
+					var info media.VideoInfo
+					var first *image.RGBA
+					info, first, err = media.ProbeVideo(resolved, videoMaxPixels)
+					if err == nil {
+						vp = newVideoPlayer(info, first, resolved, "")
+					}
+				}
+			}
+			a.update(func() {
+				adopted := false
+				defer func() {
+					if !adopted && vp != nil {
+						vp.close()
+					}
+				}()
+				if d.loadSeq != seq {
+					return
+				}
+				d.loadCancel = nil
+				closeVideo(d)
+				d.base, d.seen, d.deleted = st, st, false
+				switch {
+				case errors.Is(err, media.ErrUnsupportedVideo):
+					d.kind, d.img, d.err, d.errMsg = docError, nil, "", locales.Messages.FilesVideoUnsupported
+				case errors.Is(err, syscall.EISDIR):
+					d.kind, d.img, d.err, d.errMsg = docError, nil, "", locales.Messages.FilesIsDirectory
+				case err != nil:
+					d.kind, d.img = docError, nil
+					d.err, d.errMsg = readError(err)
+				default:
+					d.kind, d.video, d.img, d.anim = docVideo, vp, vp.bm, nil
+					d.imgInfo = imageInfo{w: vp.info.Size.X, h: vp.info.Size.Y, format: vp.info.Format, bytes: st.Size}
+					adopted = true
+				}
+			})
+			return
+		}
+		if err == nil && isImagePath(path) {
+			var st files.Stamp
+			var pi media.PreviewImage
+			var anim *animPlayer
+			resolved, rerr := files.ResolveResourcePath(root, rel)
+			if rerr != nil {
+				err = rerr
+			} else if st, err = files.Stat(resolved); err == nil {
+				if st.Missing {
+					err = os.ErrNotExist
+				} else if st.Mode.IsDir() {
+					err = &os.PathError{Op: "open", Path: resolved, Err: syscall.EISDIR}
+				} else {
+					pi, anim, err = decodeDocImage(resolved)
+				}
+			}
+			a.update(func() {
+				if d.loadSeq != seq {
+					return
+				}
+				d.loadCancel = nil
+				closeVideo(d)
+				d.base, d.seen, d.deleted = st, st, false
+				if big, ok := err.(imageTooLarge); ok {
+					d.kind, d.img, d.imgInfo = docTooLarge, nil, imageInfo{w: big.w, h: big.h, bytes: st.Size}
+					return
+				}
+				if err != nil {
+					d.kind, d.img = docError, nil
+					d.err, d.errMsg = readError(err)
+					return
+				}
+				d.kind, d.anim = docImage, anim
+				if anim != nil {
+					d.img = anim.bm
+				} else {
+					d.img = ui.NewBitmap(pi.Img)
+				}
+				d.img.Pixelated()
+				d.imgInfo = imageInfo{w: pi.Size.X, h: pi.Size.Y, format: pi.Format, bytes: st.Size, alpha: !pi.Img.Opaque()}
+			})
+			return
+		}
 		var content files.Content
 		if err == nil {
 			var data []byte
@@ -228,9 +323,19 @@ func (a *app) skillDocumentView(c *ui.Context, sk skills.Skill) {
 	case docError:
 		note = d.errText(m)
 	case docTooLarge:
-		note = m.FilesTooLarge(files.MaxSize >> 20)
+		if d.imgInfo.w > 0 {
+			note = m.FilesImageTooLarge(d.imgInfo.w, d.imgInfo.h)
+		} else {
+			note = m.FilesTooLarge(files.MaxSize >> 20)
+		}
 	case docBinary:
 		note = m.FilesBinaryNoContent()
+	case docImage:
+		a.imageDocView(c, d)
+		return
+	case docVideo:
+		a.videoDocView(c, d)
+		return
 	}
 	if note != "" {
 		ui.Text(c, note).FontSize(fsBody).TextColor(c.Theme().TextMuted).Padding(cardPad).Selectable()

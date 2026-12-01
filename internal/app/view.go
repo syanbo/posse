@@ -21,6 +21,7 @@ import (
 )
 
 func (a *app) build(c *ui.Context) {
+	a.frameSeq++
 	a.runPending()
 	c.SetTheme(posseTheme(c.Theme().Dark))
 	a.shade.Store(map[bool]int32{false: 1, true: 2}[c.Theme().Dark])
@@ -240,6 +241,7 @@ func (a *app) build(c *ui.Context) {
 	a.targetDirectoryDialog(c)
 	a.hostDialog(c)
 	a.sshAuthDialog(c)
+	a.pauseHiddenVideos()
 }
 
 func (a *app) shortcuts(c *ui.Context, w *workspace, cur *terminalInfo) {
@@ -386,7 +388,7 @@ func (a *app) shortcuts(c *ui.Context, w *workspace, cur *terminalInfo) {
 	}
 }
 
-// 图片按比例缩放，其他内容调整当前阅读器使用的字号。step 为零时恢复默认值。
+// 图片和视频按比例缩放，其他内容调整当前阅读器使用的字号。step 为零时恢复默认值。
 func (a *app) zoomActiveView(w *workspace, step float32) {
 	if img := a.frontImage(w); img != nil {
 		if step == 0 {
@@ -395,6 +397,16 @@ func (a *app) zoomActiveView(w *workspace, step float32) {
 			img.zoomStep(step > 0)
 		}
 		return
+	}
+	if a.skillFileActive() {
+		if d := a.skills.reader.doc; d != nil && (d.kind == docImage || d.kind == docVideo) {
+			if step == 0 {
+				d.setZoom(0, 0, 0)
+			} else {
+				d.zoomStep(step > 0)
+			}
+			return
+		}
 	}
 	size, def, setSize := a.fontSize, float32(defaultFontSize), a.setFontSize
 	if a.filesActive(w) || a.skillFileActive() || a.selected == historyBoardID && a.history.detail != nil || a.selected == taskBoardID && a.task(a.taskSel) != nil && !a.taskHome || a.parkedPreviewFocused(w) && a.parkedPreview.detail != nil {

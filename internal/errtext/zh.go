@@ -867,5 +867,6 @@ var zh = [][2]string{
 	{"SSH authentication failed on the remote host", "远程主机 SSH 认证失败"},
 	{"remote Posse daemon could not be started", "无法启动远程主机上的 Posse 常驻进程"},
 	{"invalid remote mobile public key", "远程主机手机公钥无效"},
+	{"unsupported video format", "暂不支持预览该视频格式"},
 	{"not found", "找不到"},
 }
