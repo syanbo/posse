@@ -35,6 +35,2196 @@ type Messages struct{ locale string }
 // source language.
 func In(locale string) Messages { return Messages{locale} }
 
+// AndroidFPS says "{fps} FPS"
+// in the language the app shows.
+//
+// Compact frame rate shown in the Android mirror status bar corner
+func AndroidFPS(fps int) string { return In(i18n.Locale()).AndroidFPS(fps) }
+
+// AndroidFPS says "{fps} FPS"
+// in the language of msgs.
+//
+// Compact frame rate shown in the Android mirror status bar corner
+func (msgs Messages) AndroidFPS(fps int) string {
+	return Catalog.Format(msgs.locale, "androidFPS", map[string]any{"fps": fps})
+}
+
+// AndroidAgentGrantTo says "Hand off to {terminal}"
+// in the language the app shows.
+//
+// Button to hand Android device control to the named bound terminal
+func AndroidAgentGrantTo(terminal string) string {
+	return In(i18n.Locale()).AndroidAgentGrantTo(terminal)
+}
+
+// AndroidAgentGrantTo says "Hand off to {terminal}"
+// in the language of msgs.
+//
+// Button to hand Android device control to the named bound terminal
+func (msgs Messages) AndroidAgentGrantTo(terminal string) string {
+	return Catalog.Format(msgs.locale, "androidAgentGrantTo", map[string]any{"terminal": terminal})
+}
+
+// AndroidAgentActive says "{terminal} in control"
+// in the language the app shows.
+//
+// Status indicator showing which terminal currently controls the Android
+// device
+func AndroidAgentActive(terminal string) string {
+	return In(i18n.Locale()).AndroidAgentActive(terminal)
+}
+
+// AndroidAgentActive says "{terminal} in control"
+// in the language of msgs.
+//
+// Status indicator showing which terminal currently controls the Android
+// device
+func (msgs Messages) AndroidAgentActive(terminal string) string {
+	return Catalog.Format(msgs.locale, "androidAgentActive", map[string]any{"terminal": terminal})
+}
+
+// AndroidAgentSwitch says "Change bound terminal"
+// in the language the app shows.
+//
+// Menu header or tooltip for choosing which terminal receives Android
+// control
+func AndroidAgentSwitch() string { return In(i18n.Locale()).AndroidAgentSwitch() }
+
+// AndroidAgentSwitch says "Change bound terminal"
+// in the language of msgs.
+//
+// Menu header or tooltip for choosing which terminal receives Android
+// control
+func (msgs Messages) AndroidAgentSwitch() string {
+	return Catalog.Format(msgs.locale, "androidAgentSwitch", nil)
+}
+
+// AndroidViewOnly says "View-only mode"
+// in the language the app shows.
+//
+// Menu item to reconnect the Android mirror without touch/key control
+func AndroidViewOnly() string { return In(i18n.Locale()).AndroidViewOnly() }
+
+// AndroidViewOnly says "View-only mode"
+// in the language of msgs.
+//
+// Menu item to reconnect the Android mirror without touch/key control
+func (msgs Messages) AndroidViewOnly() string {
+	return Catalog.Format(msgs.locale, "androidViewOnly", nil)
+}
+
+// AndroidStatusKey says "Key sent"
+// in the language the app shows.
+//
+// Transient status bar confirmation after sending an Android navigation or
+// power key
+func AndroidStatusKey() string { return In(i18n.Locale()).AndroidStatusKey() }
+
+// AndroidStatusKey says "Key sent"
+// in the language of msgs.
+//
+// Transient status bar confirmation after sending an Android navigation or
+// power key
+func (msgs Messages) AndroidStatusKey() string {
+	return Catalog.Format(msgs.locale, "androidStatusKey", nil)
+}
+
+// AndroidStatusText says "Text sent"
+// in the language the app shows.
+//
+// Transient status bar confirmation after pasting text to Android
+func AndroidStatusText() string { return In(i18n.Locale()).AndroidStatusText() }
+
+// AndroidStatusText says "Text sent"
+// in the language of msgs.
+//
+// Transient status bar confirmation after pasting text to Android
+func (msgs Messages) AndroidStatusText() string {
+	return Catalog.Format(msgs.locale, "androidStatusText", nil)
+}
+
+// AndroidStatusScreenshot says "Screenshot saved"
+// in the language the app shows.
+//
+// Transient status bar confirmation after saving an Android screenshot
+func AndroidStatusScreenshot() string { return In(i18n.Locale()).AndroidStatusScreenshot() }
+
+// AndroidStatusScreenshot says "Screenshot saved"
+// in the language of msgs.
+//
+// Transient status bar confirmation after saving an Android screenshot
+func (msgs Messages) AndroidStatusScreenshot() string {
+	return Catalog.Format(msgs.locale, "androidStatusScreenshot", nil)
+}
+
+// AndroidStatusRecording says "Recording {duration}"
+// in the language the app shows.
+//
+// Status bar indicator while recording the Android screen
+func AndroidStatusRecording(duration string) string {
+	return In(i18n.Locale()).AndroidStatusRecording(duration)
+}
+
+// AndroidStatusRecording says "Recording {duration}"
+// in the language of msgs.
+//
+// Status bar indicator while recording the Android screen
+func (msgs Messages) AndroidStatusRecording(duration string) string {
+	return Catalog.Format(msgs.locale, "androidStatusRecording", map[string]any{"duration": duration})
+}
+
+// AndroidStatusRecorded says "Recording saved"
+// in the language the app shows.
+//
+// Transient status bar confirmation after stopping an Android screen
+// recording
+func AndroidStatusRecorded() string { return In(i18n.Locale()).AndroidStatusRecorded() }
+
+// AndroidStatusRecorded says "Recording saved"
+// in the language of msgs.
+//
+// Transient status bar confirmation after stopping an Android screen
+// recording
+func (msgs Messages) AndroidStatusRecorded() string {
+	return Catalog.Format(msgs.locale, "androidStatusRecorded", nil)
+}
+
+// AndroidStatusRotated says "Screen rotated"
+// in the language the app shows.
+//
+// Transient status bar confirmation after rotating the Android screen
+func AndroidStatusRotated() string { return In(i18n.Locale()).AndroidStatusRotated() }
+
+// AndroidStatusRotated says "Screen rotated"
+// in the language of msgs.
+//
+// Transient status bar confirmation after rotating the Android screen
+func (msgs Messages) AndroidStatusRotated() string {
+	return Catalog.Format(msgs.locale, "androidStatusRotated", nil)
+}
+
+// AndroidStatusDisplayOff says "Phone screen off"
+// in the language the app shows.
+//
+// Transient status bar confirmation after turning the Android screen off
+// while mirroring
+func AndroidStatusDisplayOff() string { return In(i18n.Locale()).AndroidStatusDisplayOff() }
+
+// AndroidStatusDisplayOff says "Phone screen off"
+// in the language of msgs.
+//
+// Transient status bar confirmation after turning the Android screen off
+// while mirroring
+func (msgs Messages) AndroidStatusDisplayOff() string {
+	return Catalog.Format(msgs.locale, "androidStatusDisplayOff", nil)
+}
+
+// AndroidStatusDisplayOn says "Phone screen on"
+// in the language the app shows.
+//
+// Transient status bar confirmation after turning the Android screen back
+// on
+func AndroidStatusDisplayOn() string { return In(i18n.Locale()).AndroidStatusDisplayOn() }
+
+// AndroidStatusDisplayOn says "Phone screen on"
+// in the language of msgs.
+//
+// Transient status bar confirmation after turning the Android screen back
+// on
+func (msgs Messages) AndroidStatusDisplayOn() string {
+	return Catalog.Format(msgs.locale, "androidStatusDisplayOn", nil)
+}
+
+// AndroidStatusClipboard says "Clipboard sync active"
+// in the language the app shows.
+//
+// Status bar note when automatic Android clipboard sync is enabled
+func AndroidStatusClipboard() string { return In(i18n.Locale()).AndroidStatusClipboard() }
+
+// AndroidStatusClipboard says "Clipboard sync active"
+// in the language of msgs.
+//
+// Status bar note when automatic Android clipboard sync is enabled
+func (msgs Messages) AndroidStatusClipboard() string {
+	return Catalog.Format(msgs.locale, "androidStatusClipboard", nil)
+}
+
+// AndroidToolbarText says "Send text"
+// in the language the app shows.
+//
+// Button label to toggle the on-demand Android text input bar
+func AndroidToolbarText() string { return In(i18n.Locale()).AndroidToolbarText() }
+
+// AndroidToolbarText says "Send text"
+// in the language of msgs.
+//
+// Button label to toggle the on-demand Android text input bar
+func (msgs Messages) AndroidToolbarText() string {
+	return Catalog.Format(msgs.locale, "androidToolbarText", nil)
+}
+
+// AndroidToolbarTextTip says "Type text to send to Android (or press ⌘V while focused)"
+// in the language the app shows.
+//
+// Tooltip for toggling the on-demand Android text input bar
+func AndroidToolbarTextTip() string { return In(i18n.Locale()).AndroidToolbarTextTip() }
+
+// AndroidToolbarTextTip says "Type text to send to Android (or press ⌘V while focused)"
+// in the language of msgs.
+//
+// Tooltip for toggling the on-demand Android text input bar
+func (msgs Messages) AndroidToolbarTextTip() string {
+	return Catalog.Format(msgs.locale, "androidToolbarTextTip", nil)
+}
+
+// AndroidScreenOff says "Device screen is off"
+// in the language the app shows.
+//
+// Overlay title shown when the connected Android device screen is asleep
+func AndroidScreenOff() string { return In(i18n.Locale()).AndroidScreenOff() }
+
+// AndroidScreenOff says "Device screen is off"
+// in the language of msgs.
+//
+// Overlay title shown when the connected Android device screen is asleep
+func (msgs Messages) AndroidScreenOff() string {
+	return Catalog.Format(msgs.locale, "androidScreenOff", nil)
+}
+
+// AndroidScreenWaking says "Waking screen…"
+// in the language the app shows.
+//
+// Overlay status while sending wake commands to a sleeping Android device
+func AndroidScreenWaking() string { return In(i18n.Locale()).AndroidScreenWaking() }
+
+// AndroidScreenWaking says "Waking screen…"
+// in the language of msgs.
+//
+// Overlay status while sending wake commands to a sleeping Android device
+func (msgs Messages) AndroidScreenWaking() string {
+	return Catalog.Format(msgs.locale, "androidScreenWaking", nil)
+}
+
+// AndroidScreenProtected says "This screen is protected by the system"
+// in the language the app shows.
+//
+// Banner shown when Android outputs black frames due to FLAG_SECURE or
+// secure keyboard
+func AndroidScreenProtected() string { return In(i18n.Locale()).AndroidScreenProtected() }
+
+// AndroidScreenProtected says "This screen is protected by the system"
+// in the language of msgs.
+//
+// Banner shown when Android outputs black frames due to FLAG_SECURE or
+// secure keyboard
+func (msgs Messages) AndroidScreenProtected() string {
+	return Catalog.Format(msgs.locale, "androidScreenProtected", nil)
+}
+
+// AndroidStatusReclaimed says "Control reclaimed"
+// in the language the app shows.
+//
+// Transient status when the user clicks the Android canvas to take control
+// back from an agent
+func AndroidStatusReclaimed() string { return In(i18n.Locale()).AndroidStatusReclaimed() }
+
+// AndroidStatusReclaimed says "Control reclaimed"
+// in the language of msgs.
+//
+// Transient status when the user clicks the Android canvas to take control
+// back from an agent
+func (msgs Messages) AndroidStatusReclaimed() string {
+	return Catalog.Format(msgs.locale, "androidStatusReclaimed", nil)
+}
+
+// AndroidStatusCopiedFromPhone says "Copied from phone"
+// in the language the app shows.
+//
+// Transient status after pressing Cmd+C on the focused Android screen
+func AndroidStatusCopiedFromPhone() string { return In(i18n.Locale()).AndroidStatusCopiedFromPhone() }
+
+// AndroidStatusCopiedFromPhone says "Copied from phone"
+// in the language of msgs.
+//
+// Transient status after pressing Cmd+C on the focused Android screen
+func (msgs Messages) AndroidStatusCopiedFromPhone() string {
+	return Catalog.Format(msgs.locale, "androidStatusCopiedFromPhone", nil)
+}
+
+// AndroidStatusCopiedImage says "Screenshot copied"
+// in the language the app shows.
+//
+// Transient status after copying a saved Android screenshot image to the
+// Mac clipboard
+func AndroidStatusCopiedImage() string { return In(i18n.Locale()).AndroidStatusCopiedImage() }
+
+// AndroidStatusCopiedImage says "Screenshot copied"
+// in the language of msgs.
+//
+// Transient status after copying a saved Android screenshot image to the
+// Mac clipboard
+func (msgs Messages) AndroidStatusCopiedImage() string {
+	return Catalog.Format(msgs.locale, "androidStatusCopiedImage", nil)
+}
+
+// AndroidDropAlbum says "Add to phone Photos"
+// in the language the app shows.
+//
+// Upper drop zone title when dragging media onto the Android mirror canvas
+func AndroidDropAlbum() string { return In(i18n.Locale()).AndroidDropAlbum() }
+
+// AndroidDropAlbum says "Add to phone Photos"
+// in the language of msgs.
+//
+// Upper drop zone title when dragging media onto the Android mirror canvas
+func (msgs Messages) AndroidDropAlbum() string {
+	return Catalog.Format(msgs.locale, "androidDropAlbum", nil)
+}
+
+// AndroidDropDownload says "Save to Downloads"
+// in the language the app shows.
+//
+// Lower drop zone title when dragging files onto the Android mirror canvas
+func AndroidDropDownload() string { return In(i18n.Locale()).AndroidDropDownload() }
+
+// AndroidDropDownload says "Save to Downloads"
+// in the language of msgs.
+//
+// Lower drop zone title when dragging files onto the Android mirror canvas
+func (msgs Messages) AndroidDropDownload() string {
+	return Catalog.Format(msgs.locale, "androidDropDownload", nil)
+}
+
+// AndroidDropMixed says "Drop app packages separately from other files"
+// in the language the app shows.
+//
+// Error shown when dragging both APK packages and ordinary files onto
+// Android at once
+func AndroidDropMixed() string { return In(i18n.Locale()).AndroidDropMixed() }
+
+// AndroidDropMixed says "Drop app packages separately from other files"
+// in the language of msgs.
+//
+// Error shown when dragging both APK packages and ordinary files onto
+// Android at once
+func (msgs Messages) AndroidDropMixed() string {
+	return Catalog.Format(msgs.locale, "androidDropMixed", nil)
+}
+
+// AndroidDropSending says "Sending to phone…"
+// in the language the app shows.
+//
+// Status bar message while uploading dropped files to Android
+func AndroidDropSending() string { return In(i18n.Locale()).AndroidDropSending() }
+
+// AndroidDropSending says "Sending to phone…"
+// in the language of msgs.
+//
+// Status bar message while uploading dropped files to Android
+func (msgs Messages) AndroidDropSending() string {
+	return Catalog.Format(msgs.locale, "androidDropSending", nil)
+}
+
+// AndroidDropSent says "Sent to phone"
+// in the language the app shows.
+//
+// Transient status after uploading dropped files to Android
+func AndroidDropSent() string { return In(i18n.Locale()).AndroidDropSent() }
+
+// AndroidDropSent says "Sent to phone"
+// in the language of msgs.
+//
+// Transient status after uploading dropped files to Android
+func (msgs Messages) AndroidDropSent() string {
+	return Catalog.Format(msgs.locale, "androidDropSent", nil)
+}
+
+// AndroidPreviewReveal says "Reveal in Finder"
+// in the language the app shows.
+//
+// Button tooltip on the Android saved media floating preview card
+func AndroidPreviewReveal() string { return In(i18n.Locale()).AndroidPreviewReveal() }
+
+// AndroidPreviewReveal says "Reveal in Finder"
+// in the language of msgs.
+//
+// Button tooltip on the Android saved media floating preview card
+func (msgs Messages) AndroidPreviewReveal() string {
+	return Catalog.Format(msgs.locale, "androidPreviewReveal", nil)
+}
+
+// AndroidPreviewOpen says "Open (or drag to a terminal or other app)"
+// in the language the app shows.
+//
+// Button tooltip to open or drag the saved Android screenshot or recording
+func AndroidPreviewOpen() string { return In(i18n.Locale()).AndroidPreviewOpen() }
+
+// AndroidPreviewOpen says "Open (or drag to a terminal or other app)"
+// in the language of msgs.
+//
+// Button tooltip to open or drag the saved Android screenshot or recording
+func (msgs Messages) AndroidPreviewOpen() string {
+	return Catalog.Format(msgs.locale, "androidPreviewOpen", nil)
+}
+
+// AndroidToolbarSaveAs says "Save screenshot as…"
+// in the language the app shows.
+//
+// Menu item to save an Android screenshot with a file picker dialog
+func AndroidToolbarSaveAs() string { return In(i18n.Locale()).AndroidToolbarSaveAs() }
+
+// AndroidToolbarSaveAs says "Save screenshot as…"
+// in the language of msgs.
+//
+// Menu item to save an Android screenshot with a file picker dialog
+func (msgs Messages) AndroidToolbarSaveAs() string {
+	return Catalog.Format(msgs.locale, "androidToolbarSaveAs", nil)
+}
+
+// AndroidProxyReading says "Current Wi-Fi network"
+// in the language the app shows.
+//
+// Connected Wi-Fi proxy, Current Wi-Fi network
+func AndroidProxyReading() string { return In(i18n.Locale()).AndroidProxyReading() }
+
+// AndroidProxyReading says "Current Wi-Fi network"
+// in the language of msgs.
+//
+// Connected Wi-Fi proxy, Current Wi-Fi network
+func (msgs Messages) AndroidProxyReading() string {
+	return Catalog.Format(msgs.locale, "androidProxyReading", nil)
+}
+
+// AndroidProxyPhoneSettings says "Open Wi-Fi settings on phone"
+// in the language the app shows.
+//
+// Connected Wi-Fi proxy, Open Wi-Fi settings on phone
+func AndroidProxyPhoneSettings() string { return In(i18n.Locale()).AndroidProxyPhoneSettings() }
+
+// AndroidProxyPhoneSettings says "Open Wi-Fi settings on phone"
+// in the language of msgs.
+//
+// Connected Wi-Fi proxy, Open Wi-Fi settings on phone
+func (msgs Messages) AndroidProxyPhoneSettings() string {
+	return Catalog.Format(msgs.locale, "androidProxyPhoneSettings", nil)
+}
+
+// AndroidProxyReplace says "Replace the proxy for the connected Wi-Fi network?"
+// in the language the app shows.
+//
+// Connected Wi-Fi proxy, Replace the proxy for the connected Wi-Fi network?
+func AndroidProxyReplace() string { return In(i18n.Locale()).AndroidProxyReplace() }
+
+// AndroidProxyReplace says "Replace the proxy for the connected Wi-Fi network?"
+// in the language of msgs.
+//
+// Connected Wi-Fi proxy, Replace the proxy for the connected Wi-Fi network?
+func (msgs Messages) AndroidProxyReplace() string {
+	return Catalog.Format(msgs.locale, "androidProxyReplace", nil)
+}
+
+// AndroidMirrorOverrideField says "Override {field} for this device"
+// in the language the app shows.
+//
+// Accessibility label for a device override checkbox.
+func AndroidMirrorOverrideField(field string) string {
+	return In(i18n.Locale()).AndroidMirrorOverrideField(field)
+}
+
+// AndroidMirrorOverrideField says "Override {field} for this device"
+// in the language of msgs.
+//
+// Accessibility label for a device override checkbox.
+func (msgs Messages) AndroidMirrorOverrideField(field string) string {
+	return Catalog.Format(msgs.locale, "androidMirrorOverrideField", map[string]any{"field": field})
+}
+
+// AndroidMirrorClipboardStart says "Clipboard sync on connection"
+// in the language the app shows.
+//
+// Clipboard synchronization direction when starting an Android mirror
+func AndroidMirrorClipboardStart() string { return In(i18n.Locale()).AndroidMirrorClipboardStart() }
+
+// AndroidMirrorClipboardStart says "Clipboard sync on connection"
+// in the language of msgs.
+//
+// Clipboard synchronization direction when starting an Android mirror
+func (msgs Messages) AndroidMirrorClipboardStart() string {
+	return Catalog.Format(msgs.locale, "androidMirrorClipboardStart", nil)
+}
+
+// AndroidToolsInstallHint says "Select apps or a base APK and its matching splits. Supported files: APK, APKS, APKM, XAPK."
+// in the language the app shows.
+//
+// Message above Android package selection in the macOS file picker
+func AndroidToolsInstallHint() string { return In(i18n.Locale()).AndroidToolsInstallHint() }
+
+// AndroidToolsInstallHint says "Select apps or a base APK and its matching splits. Supported files: APK, APKS, APKM, XAPK."
+// in the language of msgs.
+//
+// Message above Android package selection in the macOS file picker
+func (msgs Messages) AndroidToolsInstallHint() string {
+	return Catalog.Format(msgs.locale, "androidToolsInstallHint", nil)
+}
+
+// AndroidToolsInstalled says "Installed"
+// in the language the app shows.
+//
+// Successful installation of this Android app
+func AndroidToolsInstalled() string { return In(i18n.Locale()).AndroidToolsInstalled() }
+
+// AndroidToolsInstalled says "Installed"
+// in the language of msgs.
+//
+// Successful installation of this Android app
+func (msgs Messages) AndroidToolsInstalled() string {
+	return Catalog.Format(msgs.locale, "androidToolsInstalled", nil)
+}
+
+// AndroidToolsInstallFailed says "Failed"
+// in the language the app shows.
+//
+// Failed installation of this Android app
+func AndroidToolsInstallFailed() string { return In(i18n.Locale()).AndroidToolsInstallFailed() }
+
+// AndroidToolsInstallFailed says "Failed"
+// in the language of msgs.
+//
+// Failed installation of this Android app
+func (msgs Messages) AndroidToolsInstallFailed() string {
+	return Catalog.Format(msgs.locale, "androidToolsInstallFailed", nil)
+}
+
+// AndroidToolsDataFailed says "Expansion data failed after installation"
+// in the language the app shows.
+//
+// Distinguish failure of additional Android OBB data after APK installation
+func AndroidToolsDataFailed() string { return In(i18n.Locale()).AndroidToolsDataFailed() }
+
+// AndroidToolsDataFailed says "Expansion data failed after installation"
+// in the language of msgs.
+//
+// Distinguish failure of additional Android OBB data after APK installation
+func (msgs Messages) AndroidToolsDataFailed() string {
+	return Catalog.Format(msgs.locale, "androidToolsDataFailed", nil)
+}
+
+// AndroidClipBoth says "Sync both ways"
+// in the language the app shows.
+//
+// Synchronize future clipboard changes in both directions
+func AndroidClipBoth() string { return In(i18n.Locale()).AndroidClipBoth() }
+
+// AndroidClipBoth says "Sync both ways"
+// in the language of msgs.
+//
+// Synchronize future clipboard changes in both directions
+func (msgs Messages) AndroidClipBoth() string {
+	return Catalog.Format(msgs.locale, "androidClipBoth", nil)
+}
+
+// AndroidClipToAndroid says "Sync only to Android"
+// in the language the app shows.
+//
+// Send new Mac copies to the Android clipboard
+func AndroidClipToAndroid() string { return In(i18n.Locale()).AndroidClipToAndroid() }
+
+// AndroidClipToAndroid says "Sync only to Android"
+// in the language of msgs.
+//
+// Send new Mac copies to the Android clipboard
+func (msgs Messages) AndroidClipToAndroid() string {
+	return Catalog.Format(msgs.locale, "androidClipToAndroid", nil)
+}
+
+// AndroidClipToMac says "Sync only to Mac"
+// in the language the app shows.
+//
+// Receive new Android text on the Mac clipboard
+func AndroidClipToMac() string { return In(i18n.Locale()).AndroidClipToMac() }
+
+// AndroidClipToMac says "Sync only to Mac"
+// in the language of msgs.
+//
+// Receive new Android text on the Mac clipboard
+func (msgs Messages) AndroidClipToMac() string {
+	return Catalog.Format(msgs.locale, "androidClipToMac", nil)
+}
+
+// AndroidClipOff says "Turn sync off"
+// in the language the app shows.
+//
+// Stop clipboard synchronization
+func AndroidClipOff() string { return In(i18n.Locale()).AndroidClipOff() }
+
+// AndroidClipOff says "Turn sync off"
+// in the language of msgs.
+//
+// Stop clipboard synchronization
+func (msgs Messages) AndroidClipOff() string {
+	return Catalog.Format(msgs.locale, "androidClipOff", nil)
+}
+
+// AndroidMirrorPreferences says "Device settings…"
+// in the language the app shows.
+//
+// Android mirroring settings, Device settings…
+func AndroidMirrorPreferences() string { return In(i18n.Locale()).AndroidMirrorPreferences() }
+
+// AndroidMirrorPreferences says "Device settings…"
+// in the language of msgs.
+//
+// Android mirroring settings, Device settings…
+func (msgs Messages) AndroidMirrorPreferences() string {
+	return Catalog.Format(msgs.locale, "androidMirrorPreferences", nil)
+}
+
+// AndroidMirrorSettingsScope says "Edit settings for"
+// in the language the app shows.
+//
+// Android mirroring settings, Edit settings for
+func AndroidMirrorSettingsScope() string { return In(i18n.Locale()).AndroidMirrorSettingsScope() }
+
+// AndroidMirrorSettingsScope says "Edit settings for"
+// in the language of msgs.
+//
+// Android mirroring settings, Edit settings for
+func (msgs Messages) AndroidMirrorSettingsScope() string {
+	return Catalog.Format(msgs.locale, "androidMirrorSettingsScope", nil)
+}
+
+// AndroidMirrorSettingsDefault says "All devices"
+// in the language the app shows.
+//
+// Android mirroring settings, All devices
+func AndroidMirrorSettingsDefault() string { return In(i18n.Locale()).AndroidMirrorSettingsDefault() }
+
+// AndroidMirrorSettingsDefault says "All devices"
+// in the language of msgs.
+//
+// Android mirroring settings, All devices
+func (msgs Messages) AndroidMirrorSettingsDefault() string {
+	return Catalog.Format(msgs.locale, "androidMirrorSettingsDefault", nil)
+}
+
+// AndroidMirrorSettingsDevice says "This device"
+// in the language the app shows.
+//
+// Android mirroring settings, This device
+func AndroidMirrorSettingsDevice() string { return In(i18n.Locale()).AndroidMirrorSettingsDevice() }
+
+// AndroidMirrorSettingsDevice says "This device"
+// in the language of msgs.
+//
+// Android mirroring settings, This device
+func (msgs Messages) AndroidMirrorSettingsDevice() string {
+	return Catalog.Format(msgs.locale, "androidMirrorSettingsDevice", nil)
+}
+
+// AndroidMirrorSettingsOverride says "Override for this device"
+// in the language the app shows.
+//
+// Android mirroring settings, Override for this device
+func AndroidMirrorSettingsOverride() string { return In(i18n.Locale()).AndroidMirrorSettingsOverride() }
+
+// AndroidMirrorSettingsOverride says "Override for this device"
+// in the language of msgs.
+//
+// Android mirroring settings, Override for this device
+func (msgs Messages) AndroidMirrorSettingsOverride() string {
+	return Catalog.Format(msgs.locale, "androidMirrorSettingsOverride", nil)
+}
+
+// AndroidMirrorSettingsClear says "Clear device overrides"
+// in the language the app shows.
+//
+// Android mirroring settings, Clear device overrides
+func AndroidMirrorSettingsClear() string { return In(i18n.Locale()).AndroidMirrorSettingsClear() }
+
+// AndroidMirrorSettingsClear says "Clear device overrides"
+// in the language of msgs.
+//
+// Android mirroring settings, Clear device overrides
+func (msgs Messages) AndroidMirrorSettingsClear() string {
+	return Catalog.Format(msgs.locale, "androidMirrorSettingsClear", nil)
+}
+
+// AndroidMirrorAudioStart says "Play device audio on connection"
+// in the language the app shows.
+//
+// Android mirroring settings, Play device audio on connection
+func AndroidMirrorAudioStart() string { return In(i18n.Locale()).AndroidMirrorAudioStart() }
+
+// AndroidMirrorAudioStart says "Play device audio on connection"
+// in the language of msgs.
+//
+// Android mirroring settings, Play device audio on connection
+func (msgs Messages) AndroidMirrorAudioStart() string {
+	return Catalog.Format(msgs.locale, "androidMirrorAudioStart", nil)
+}
+
+// AndroidMirrorAudioMute says "Start muted"
+// in the language the app shows.
+//
+// Android mirroring settings, Start muted
+func AndroidMirrorAudioMute() string { return In(i18n.Locale()).AndroidMirrorAudioMute() }
+
+// AndroidMirrorAudioMute says "Start muted"
+// in the language of msgs.
+//
+// Android mirroring settings, Start muted
+func (msgs Messages) AndroidMirrorAudioMute() string {
+	return Catalog.Format(msgs.locale, "androidMirrorAudioMute", nil)
+}
+
+// AndroidMirrorAudioVolume says "Mac playback volume (%)"
+// in the language the app shows.
+//
+// Android mirroring settings, Mac playback volume (%)
+func AndroidMirrorAudioVolume() string { return In(i18n.Locale()).AndroidMirrorAudioVolume() }
+
+// AndroidMirrorAudioVolume says "Mac playback volume (%)"
+// in the language of msgs.
+//
+// Android mirroring settings, Mac playback volume (%)
+func (msgs Messages) AndroidMirrorAudioVolume() string {
+	return Catalog.Format(msgs.locale, "androidMirrorAudioVolume", nil)
+}
+
+// AndroidFeedbackAlways says "Always show"
+// in the language the app shows.
+//
+// Android mirroring settings, Always show
+func AndroidFeedbackAlways() string { return In(i18n.Locale()).AndroidFeedbackAlways() }
+
+// AndroidFeedbackAlways says "Always show"
+// in the language of msgs.
+//
+// Android mirroring settings, Always show
+func (msgs Messages) AndroidFeedbackAlways() string {
+	return Catalog.Format(msgs.locale, "androidFeedbackAlways", nil)
+}
+
+// AndroidFeedbackRecord says "Show only while recording"
+// in the language the app shows.
+//
+// Android mirroring settings, Show only while recording
+func AndroidFeedbackRecord() string { return In(i18n.Locale()).AndroidFeedbackRecord() }
+
+// AndroidFeedbackRecord says "Show only while recording"
+// in the language of msgs.
+//
+// Android mirroring settings, Show only while recording
+func (msgs Messages) AndroidFeedbackRecord() string {
+	return Catalog.Format(msgs.locale, "androidFeedbackRecord", nil)
+}
+
+// AndroidFeedbackOff says "Off"
+// in the language the app shows.
+//
+// Android mirroring settings, Off
+func AndroidFeedbackOff() string { return In(i18n.Locale()).AndroidFeedbackOff() }
+
+// AndroidFeedbackOff says "Off"
+// in the language of msgs.
+//
+// Android mirroring settings, Off
+func (msgs Messages) AndroidFeedbackOff() string {
+	return Catalog.Format(msgs.locale, "androidFeedbackOff", nil)
+}
+
+// AndroidFeedbackSystem says "Android system touch indicator…"
+// in the language the app shows.
+//
+// Android mirroring settings, Android system touch indicator…
+func AndroidFeedbackSystem() string { return In(i18n.Locale()).AndroidFeedbackSystem() }
+
+// AndroidFeedbackSystem says "Android system touch indicator…"
+// in the language of msgs.
+//
+// Android mirroring settings, Android system touch indicator…
+func (msgs Messages) AndroidFeedbackSystem() string {
+	return Catalog.Format(msgs.locale, "androidFeedbackSystem", nil)
+}
+
+// AndroidMirrorVolumeInvalid says "Use a volume between 0 and 100."
+// in the language the app shows.
+//
+// Android mirroring settings, Use a volume between 0 and 100.
+func AndroidMirrorVolumeInvalid() string { return In(i18n.Locale()).AndroidMirrorVolumeInvalid() }
+
+// AndroidMirrorVolumeInvalid says "Use a volume between 0 and 100."
+// in the language of msgs.
+//
+// Android mirroring settings, Use a volume between 0 and 100.
+func (msgs Messages) AndroidMirrorVolumeInvalid() string {
+	return Catalog.Format(msgs.locale, "androidMirrorVolumeInvalid", nil)
+}
+
+// AndroidToolsProxyHost says "Proxy host"
+// in the language the app shows.
+//
+// Android mirror device tools: Proxy host
+func AndroidToolsProxyHost() string { return In(i18n.Locale()).AndroidToolsProxyHost() }
+
+// AndroidToolsProxyHost says "Proxy host"
+// in the language of msgs.
+//
+// Android mirror device tools: Proxy host
+func (msgs Messages) AndroidToolsProxyHost() string {
+	return Catalog.Format(msgs.locale, "androidToolsProxyHost", nil)
+}
+
+// AndroidToolsProxyPort says "Port"
+// in the language the app shows.
+//
+// Android mirror device tools: Port
+func AndroidToolsProxyPort() string { return In(i18n.Locale()).AndroidToolsProxyPort() }
+
+// AndroidToolsProxyPort says "Port"
+// in the language of msgs.
+//
+// Android mirror device tools: Port
+func (msgs Messages) AndroidToolsProxyPort() string {
+	return Catalog.Format(msgs.locale, "androidToolsProxyPort", nil)
+}
+
+// AndroidToolsProxyBypass says "Bypass domains (comma-separated)"
+// in the language the app shows.
+//
+// Android mirror device tools: Bypass domains (comma-separated)
+func AndroidToolsProxyBypass() string { return In(i18n.Locale()).AndroidToolsProxyBypass() }
+
+// AndroidToolsProxyBypass says "Bypass domains (comma-separated)"
+// in the language of msgs.
+//
+// Android mirror device tools: Bypass domains (comma-separated)
+func (msgs Messages) AndroidToolsProxyBypass() string {
+	return Catalog.Format(msgs.locale, "androidToolsProxyBypass", nil)
+}
+
+// AndroidToolsProxyDetect says "Detect again"
+// in the language the app shows.
+//
+// Android mirror device tools: Detect again
+func AndroidToolsProxyDetect() string { return In(i18n.Locale()).AndroidToolsProxyDetect() }
+
+// AndroidToolsProxyDetect says "Detect again"
+// in the language of msgs.
+//
+// Android mirror device tools: Detect again
+func (msgs Messages) AndroidToolsProxyDetect() string {
+	return Catalog.Format(msgs.locale, "androidToolsProxyDetect", nil)
+}
+
+// AndroidToolsProxyEnable says "Enable proxy"
+// in the language the app shows.
+//
+// Android mirror device tools: Enable proxy
+func AndroidToolsProxyEnable() string { return In(i18n.Locale()).AndroidToolsProxyEnable() }
+
+// AndroidToolsProxyEnable says "Enable proxy"
+// in the language of msgs.
+//
+// Android mirror device tools: Enable proxy
+func (msgs Messages) AndroidToolsProxyEnable() string {
+	return Catalog.Format(msgs.locale, "androidToolsProxyEnable", nil)
+}
+
+// AndroidToolsProxyOn says "Proxy enabled for this Wi-Fi network"
+// in the language the app shows.
+//
+// Android mirror device tools: Android global proxy is enabled
+func AndroidToolsProxyOn() string { return In(i18n.Locale()).AndroidToolsProxyOn() }
+
+// AndroidToolsProxyOn says "Proxy enabled for this Wi-Fi network"
+// in the language of msgs.
+//
+// Android mirror device tools: Android global proxy is enabled
+func (msgs Messages) AndroidToolsProxyOn() string {
+	return Catalog.Format(msgs.locale, "androidToolsProxyOn", nil)
+}
+
+// AndroidToolsProxyOff says "No proxy on this Wi-Fi network"
+// in the language the app shows.
+//
+// Android mirror device tools: Android global proxy is off
+func AndroidToolsProxyOff() string { return In(i18n.Locale()).AndroidToolsProxyOff() }
+
+// AndroidToolsProxyOff says "No proxy on this Wi-Fi network"
+// in the language of msgs.
+//
+// Android mirror device tools: Android global proxy is off
+func (msgs Messages) AndroidToolsProxyOff() string {
+	return Catalog.Format(msgs.locale, "androidToolsProxyOff", nil)
+}
+
+// AndroidToolsProxyMac says "Mac HTTP proxy candidates"
+// in the language the app shows.
+//
+// Android mirror device tools: Mac HTTP proxy candidates
+func AndroidToolsProxyMac() string { return In(i18n.Locale()).AndroidToolsProxyMac() }
+
+// AndroidToolsProxyMac says "Mac HTTP proxy candidates"
+// in the language of msgs.
+//
+// Android mirror device tools: Mac HTTP proxy candidates
+func (msgs Messages) AndroidToolsProxyMac() string {
+	return Catalog.Format(msgs.locale, "androidToolsProxyMac", nil)
+}
+
+// AndroidToolsProxyNoMac says "No manual HTTP proxy found on this Mac"
+// in the language the app shows.
+//
+// Android mirror device tools: No manual HTTP proxy found on this Mac
+func AndroidToolsProxyNoMac() string { return In(i18n.Locale()).AndroidToolsProxyNoMac() }
+
+// AndroidToolsProxyNoMac says "No manual HTTP proxy found on this Mac"
+// in the language of msgs.
+//
+// Android mirror device tools: No manual HTTP proxy found on this Mac
+func (msgs Messages) AndroidToolsProxyNoMac() string {
+	return Catalog.Format(msgs.locale, "androidToolsProxyNoMac", nil)
+}
+
+// AndroidToolsProxyMacLoopback says "For a proxy running on this Mac, enable LAN access and connect both devices to the same network."
+// in the language the app shows.
+//
+// Android mirror device tools: For a proxy running on this Mac, enable LAN
+// access and connect both devices to the same network.
+func AndroidToolsProxyMacLoopback() string { return In(i18n.Locale()).AndroidToolsProxyMacLoopback() }
+
+// AndroidToolsProxyMacLoopback says "For a proxy running on this Mac, enable LAN access and connect both devices to the same network."
+// in the language of msgs.
+//
+// Android mirror device tools: For a proxy running on this Mac, enable LAN
+// access and connect both devices to the same network.
+func (msgs Messages) AndroidToolsProxyMacLoopback() string {
+	return Catalog.Format(msgs.locale, "androidToolsProxyMacLoopback", nil)
+}
+
+// AndroidToolsSystemApps says "System apps"
+// in the language the app shows.
+//
+// Android mirror device tools: System apps
+func AndroidToolsSystemApps() string { return In(i18n.Locale()).AndroidToolsSystemApps() }
+
+// AndroidToolsSystemApps says "System apps"
+// in the language of msgs.
+//
+// Android mirror device tools: System apps
+func (msgs Messages) AndroidToolsSystemApps() string {
+	return Catalog.Format(msgs.locale, "androidToolsSystemApps", nil)
+}
+
+// AndroidToolsSearchFiles says "Search this folder"
+// in the language the app shows.
+//
+// Android mirror device tools: Search this folder
+func AndroidToolsSearchFiles() string { return In(i18n.Locale()).AndroidToolsSearchFiles() }
+
+// AndroidToolsSearchFiles says "Search this folder"
+// in the language of msgs.
+//
+// Android mirror device tools: Search this folder
+func (msgs Messages) AndroidToolsSearchFiles() string {
+	return Catalog.Format(msgs.locale, "androidToolsSearchFiles", nil)
+}
+
+// AndroidToolsNoFiles says "No matching files"
+// in the language the app shows.
+//
+// Android mirror device tools: No matching files
+func AndroidToolsNoFiles() string { return In(i18n.Locale()).AndroidToolsNoFiles() }
+
+// AndroidToolsNoFiles says "No matching files"
+// in the language of msgs.
+//
+// Android mirror device tools: No matching files
+func (msgs Messages) AndroidToolsNoFiles() string {
+	return Catalog.Format(msgs.locale, "androidToolsNoFiles", nil)
+}
+
+// AndroidHotspotOn says "Hotspot is on"
+// in the language the app shows.
+//
+// Android mirror hotspot panel, Hotspot is on
+func AndroidHotspotOn() string { return In(i18n.Locale()).AndroidHotspotOn() }
+
+// AndroidHotspotOn says "Hotspot is on"
+// in the language of msgs.
+//
+// Android mirror hotspot panel, Hotspot is on
+func (msgs Messages) AndroidHotspotOn() string {
+	return Catalog.Format(msgs.locale, "androidHotspotOn", nil)
+}
+
+// AndroidHotspotOff says "Hotspot is off"
+// in the language the app shows.
+//
+// Android mirror hotspot panel, Hotspot is off
+func AndroidHotspotOff() string { return In(i18n.Locale()).AndroidHotspotOff() }
+
+// AndroidHotspotOff says "Hotspot is off"
+// in the language of msgs.
+//
+// Android mirror hotspot panel, Hotspot is off
+func (msgs Messages) AndroidHotspotOff() string {
+	return Catalog.Format(msgs.locale, "androidHotspotOff", nil)
+}
+
+// AndroidHotspotName says "Network name"
+// in the language the app shows.
+//
+// Android mirror hotspot panel, Network name
+func AndroidHotspotName() string { return In(i18n.Locale()).AndroidHotspotName() }
+
+// AndroidHotspotName says "Network name"
+// in the language of msgs.
+//
+// Android mirror hotspot panel, Network name
+func (msgs Messages) AndroidHotspotName() string {
+	return Catalog.Format(msgs.locale, "androidHotspotName", nil)
+}
+
+// AndroidHotspotPassword says "Password"
+// in the language the app shows.
+//
+// Android mirror hotspot panel, Password
+func AndroidHotspotPassword() string { return In(i18n.Locale()).AndroidHotspotPassword() }
+
+// AndroidHotspotPassword says "Password"
+// in the language of msgs.
+//
+// Android mirror hotspot panel, Password
+func (msgs Messages) AndroidHotspotPassword() string {
+	return Catalog.Format(msgs.locale, "androidHotspotPassword", nil)
+}
+
+// AndroidHotspotSecurity says "Security"
+// in the language the app shows.
+//
+// Android mirror hotspot panel, Security
+func AndroidHotspotSecurity() string { return In(i18n.Locale()).AndroidHotspotSecurity() }
+
+// AndroidHotspotSecurity says "Security"
+// in the language of msgs.
+//
+// Android mirror hotspot panel, Security
+func (msgs Messages) AndroidHotspotSecurity() string {
+	return Catalog.Format(msgs.locale, "androidHotspotSecurity", nil)
+}
+
+// AndroidHotspotBand says "Frequency band"
+// in the language the app shows.
+//
+// Android mirror hotspot panel, Frequency band
+func AndroidHotspotBand() string { return In(i18n.Locale()).AndroidHotspotBand() }
+
+// AndroidHotspotBand says "Frequency band"
+// in the language of msgs.
+//
+// Android mirror hotspot panel, Frequency band
+func (msgs Messages) AndroidHotspotBand() string {
+	return Catalog.Format(msgs.locale, "androidHotspotBand", nil)
+}
+
+// AndroidHotspotOpen says "Open network"
+// in the language the app shows.
+//
+// Android mirror hotspot panel, Open network
+func AndroidHotspotOpen() string { return In(i18n.Locale()).AndroidHotspotOpen() }
+
+// AndroidHotspotOpen says "Open network"
+// in the language of msgs.
+//
+// Android mirror hotspot panel, Open network
+func (msgs Messages) AndroidHotspotOpen() string {
+	return Catalog.Format(msgs.locale, "androidHotspotOpen", nil)
+}
+
+// AndroidHotspotAuto says "Automatic"
+// in the language the app shows.
+//
+// Android mirror hotspot panel, Automatic
+func AndroidHotspotAuto() string { return In(i18n.Locale()).AndroidHotspotAuto() }
+
+// AndroidHotspotAuto says "Automatic"
+// in the language of msgs.
+//
+// Android mirror hotspot panel, Automatic
+func (msgs Messages) AndroidHotspotAuto() string {
+	return Catalog.Format(msgs.locale, "androidHotspotAuto", nil)
+}
+
+// AndroidHotspotEnable says "Turn on hotspot"
+// in the language the app shows.
+//
+// Android mirror hotspot panel, Turn on hotspot
+func AndroidHotspotEnable() string { return In(i18n.Locale()).AndroidHotspotEnable() }
+
+// AndroidHotspotEnable says "Turn on hotspot"
+// in the language of msgs.
+//
+// Android mirror hotspot panel, Turn on hotspot
+func (msgs Messages) AndroidHotspotEnable() string {
+	return Catalog.Format(msgs.locale, "androidHotspotEnable", nil)
+}
+
+// AndroidHotspotDisable says "Turn off hotspot"
+// in the language the app shows.
+//
+// Android mirror hotspot panel, Turn off hotspot
+func AndroidHotspotDisable() string { return In(i18n.Locale()).AndroidHotspotDisable() }
+
+// AndroidHotspotDisable says "Turn off hotspot"
+// in the language of msgs.
+//
+// Android mirror hotspot panel, Turn off hotspot
+func (msgs Messages) AndroidHotspotDisable() string {
+	return Catalog.Format(msgs.locale, "androidHotspotDisable", nil)
+}
+
+// AndroidHotspotPhoneSettings says "Open settings on phone"
+// in the language the app shows.
+//
+// Android mirror hotspot panel, Open settings on phone
+func AndroidHotspotPhoneSettings() string { return In(i18n.Locale()).AndroidHotspotPhoneSettings() }
+
+// AndroidHotspotPhoneSettings says "Open settings on phone"
+// in the language of msgs.
+//
+// Android mirror hotspot panel, Open settings on phone
+func (msgs Messages) AndroidHotspotPhoneSettings() string {
+	return Catalog.Format(msgs.locale, "androidHotspotPhoneSettings", nil)
+}
+
+// AndroidHotspotShare says "Scan to connect to this hotspot"
+// in the language the app shows.
+//
+// Android mirror hotspot panel, Scan to connect to this hotspot
+func AndroidHotspotShare() string { return In(i18n.Locale()).AndroidHotspotShare() }
+
+// AndroidHotspotShare says "Scan to connect to this hotspot"
+// in the language of msgs.
+//
+// Android mirror hotspot panel, Scan to connect to this hotspot
+func (msgs Messages) AndroidHotspotShare() string {
+	return Catalog.Format(msgs.locale, "androidHotspotShare", nil)
+}
+
+// AndroidHotspotUnsupported says "Manage the hotspot in Android settings if this device restricts access."
+// in the language the app shows.
+//
+// Android mirror hotspot panel, Manage the hotspot in Android settings if
+// this device restricts access.
+func AndroidHotspotUnsupported() string { return In(i18n.Locale()).AndroidHotspotUnsupported() }
+
+// AndroidHotspotUnsupported says "Manage the hotspot in Android settings if this device restricts access."
+// in the language of msgs.
+//
+// Android mirror hotspot panel, Manage the hotspot in Android settings if
+// this device restricts access.
+func (msgs Messages) AndroidHotspotUnsupported() string {
+	return Catalog.Format(msgs.locale, "androidHotspotUnsupported", nil)
+}
+
+// AndroidToolsInstall says "Install APK…"
+// in the language the app shows.
+//
+// Android device action or dialog: Install APK
+func AndroidToolsInstall() string { return In(i18n.Locale()).AndroidToolsInstall() }
+
+// AndroidToolsInstall says "Install APK…"
+// in the language of msgs.
+//
+// Android device action or dialog: Install APK
+func (msgs Messages) AndroidToolsInstall() string {
+	return Catalog.Format(msgs.locale, "androidToolsInstall", nil)
+}
+
+// AndroidToolsProxy says "Network proxy…"
+// in the language the app shows.
+//
+// Android device action or dialog: Network proxy
+func AndroidToolsProxy() string { return In(i18n.Locale()).AndroidToolsProxy() }
+
+// AndroidToolsProxy says "Network proxy…"
+// in the language of msgs.
+//
+// Android device action or dialog: Network proxy
+func (msgs Messages) AndroidToolsProxy() string {
+	return Catalog.Format(msgs.locale, "androidToolsProxy", nil)
+}
+
+// AndroidToolsHotspot says "Phone hotspot…"
+// in the language the app shows.
+//
+// Android device action or dialog: Hotspot settings on device
+func AndroidToolsHotspot() string { return In(i18n.Locale()).AndroidToolsHotspot() }
+
+// AndroidToolsHotspot says "Phone hotspot…"
+// in the language of msgs.
+//
+// Android device action or dialog: Hotspot settings on device
+func (msgs Messages) AndroidToolsHotspot() string {
+	return Catalog.Format(msgs.locale, "androidToolsHotspot", nil)
+}
+
+// AndroidToolsReboot says "Restart device…"
+// in the language the app shows.
+//
+// Android device action or dialog: Restart device
+func AndroidToolsReboot() string { return In(i18n.Locale()).AndroidToolsReboot() }
+
+// AndroidToolsReboot says "Restart device…"
+// in the language of msgs.
+//
+// Android device action or dialog: Restart device
+func (msgs Messages) AndroidToolsReboot() string {
+	return Catalog.Format(msgs.locale, "androidToolsReboot", nil)
+}
+
+// AndroidToolsRestart says "Restart"
+// in the language the app shows.
+//
+// Android device action or dialog: Restart
+func AndroidToolsRestart() string { return In(i18n.Locale()).AndroidToolsRestart() }
+
+// AndroidToolsRestart says "Restart"
+// in the language of msgs.
+//
+// Android device action or dialog: Restart
+func (msgs Messages) AndroidToolsRestart() string {
+	return Catalog.Format(msgs.locale, "androidToolsRestart", nil)
+}
+
+// AndroidToolsRestartBody says "Restart this Android device? Its apps will close and the mirror will disconnect."
+// in the language the app shows.
+//
+// Android device action or dialog: Restart this Android device? Its apps
+// will close and the mirror will disconnect
+func AndroidToolsRestartBody() string { return In(i18n.Locale()).AndroidToolsRestartBody() }
+
+// AndroidToolsRestartBody says "Restart this Android device? Its apps will close and the mirror will disconnect."
+// in the language of msgs.
+//
+// Android device action or dialog: Restart this Android device? Its apps
+// will close and the mirror will disconnect
+func (msgs Messages) AndroidToolsRestartBody() string {
+	return Catalog.Format(msgs.locale, "androidToolsRestartBody", nil)
+}
+
+// AndroidToolsApps says "Launch app…"
+// in the language the app shows.
+//
+// Android device action or dialog: Launch app
+func AndroidToolsApps() string { return In(i18n.Locale()).AndroidToolsApps() }
+
+// AndroidToolsApps says "Launch app…"
+// in the language of msgs.
+//
+// Android device action or dialog: Launch app
+func (msgs Messages) AndroidToolsApps() string {
+	return Catalog.Format(msgs.locale, "androidToolsApps", nil)
+}
+
+// AndroidToolsFiles says "Device files…"
+// in the language the app shows.
+//
+// Android device action or dialog: Device files
+func AndroidToolsFiles() string { return In(i18n.Locale()).AndroidToolsFiles() }
+
+// AndroidToolsFiles says "Device files…"
+// in the language of msgs.
+//
+// Android device action or dialog: Device files
+func (msgs Messages) AndroidToolsFiles() string {
+	return Catalog.Format(msgs.locale, "androidToolsFiles", nil)
+}
+
+// AndroidToolsClipboard says "Clipboard"
+// in the language the app shows.
+//
+// Android device action or dialog: Clipboard
+func AndroidToolsClipboard() string { return In(i18n.Locale()).AndroidToolsClipboard() }
+
+// AndroidToolsClipboard says "Clipboard"
+// in the language of msgs.
+//
+// Android device action or dialog: Clipboard
+func (msgs Messages) AndroidToolsClipboard() string {
+	return Catalog.Format(msgs.locale, "androidToolsClipboard", nil)
+}
+
+// AndroidToolsCopyToPhone says "Copy Mac text to device"
+// in the language the app shows.
+//
+// Android device action or dialog: Copy Mac text to device
+func AndroidToolsCopyToPhone() string { return In(i18n.Locale()).AndroidToolsCopyToPhone() }
+
+// AndroidToolsCopyToPhone says "Copy Mac text to device"
+// in the language of msgs.
+//
+// Android device action or dialog: Copy Mac text to device
+func (msgs Messages) AndroidToolsCopyToPhone() string {
+	return Catalog.Format(msgs.locale, "androidToolsCopyToPhone", nil)
+}
+
+// AndroidToolsCopyToMac says "Copy device text to Mac"
+// in the language the app shows.
+//
+// Android device action or dialog: Copy device text to Mac
+func AndroidToolsCopyToMac() string { return In(i18n.Locale()).AndroidToolsCopyToMac() }
+
+// AndroidToolsCopyToMac says "Copy device text to Mac"
+// in the language of msgs.
+//
+// Android device action or dialog: Copy device text to Mac
+func (msgs Messages) AndroidToolsCopyToMac() string {
+	return Catalog.Format(msgs.locale, "androidToolsCopyToMac", nil)
+}
+
+// AndroidToolsTouches says "Touch indicators"
+// in the language the app shows.
+//
+// Android device action or dialog: Touch indicators
+func AndroidToolsTouches() string { return In(i18n.Locale()).AndroidToolsTouches() }
+
+// AndroidToolsTouches says "Touch indicators"
+// in the language of msgs.
+//
+// Android device action or dialog: Touch indicators
+func (msgs Messages) AndroidToolsTouches() string {
+	return Catalog.Format(msgs.locale, "androidToolsTouches", nil)
+}
+
+// AndroidToolsTouchesOn says "Show touch indicators"
+// in the language the app shows.
+//
+// Android device action or dialog: Show touch indicators
+func AndroidToolsTouchesOn() string { return In(i18n.Locale()).AndroidToolsTouchesOn() }
+
+// AndroidToolsTouchesOn says "Show touch indicators"
+// in the language of msgs.
+//
+// Android device action or dialog: Show touch indicators
+func (msgs Messages) AndroidToolsTouchesOn() string {
+	return Catalog.Format(msgs.locale, "androidToolsTouchesOn", nil)
+}
+
+// AndroidToolsProxyClear says "Clear proxy"
+// in the language the app shows.
+//
+// Android device action or dialog: Clear proxy
+func AndroidToolsProxyClear() string { return In(i18n.Locale()).AndroidToolsProxyClear() }
+
+// AndroidToolsProxyClear says "Clear proxy"
+// in the language of msgs.
+//
+// Android device action or dialog: Clear proxy
+func (msgs Messages) AndroidToolsProxyClear() string {
+	return Catalog.Format(msgs.locale, "androidToolsProxyClear", nil)
+}
+
+// AndroidToolsSearchApps says "Search apps by package or activity"
+// in the language the app shows.
+//
+// Android device action or dialog: Search apps by package or activity
+func AndroidToolsSearchApps() string { return In(i18n.Locale()).AndroidToolsSearchApps() }
+
+// AndroidToolsSearchApps says "Search apps by package or activity"
+// in the language of msgs.
+//
+// Android device action or dialog: Search apps by package or activity
+func (msgs Messages) AndroidToolsSearchApps() string {
+	return Catalog.Format(msgs.locale, "androidToolsSearchApps", nil)
+}
+
+// AndroidToolsNoApps says "No matching launcher apps"
+// in the language the app shows.
+//
+// Android device action or dialog: No matching launcher apps
+func AndroidToolsNoApps() string { return In(i18n.Locale()).AndroidToolsNoApps() }
+
+// AndroidToolsNoApps says "No matching launcher apps"
+// in the language of msgs.
+//
+// Android device action or dialog: No matching launcher apps
+func (msgs Messages) AndroidToolsNoApps() string {
+	return Catalog.Format(msgs.locale, "androidToolsNoApps", nil)
+}
+
+// AndroidToolsUp says "Parent folder"
+// in the language the app shows.
+//
+// Android device action or dialog: Parent folder
+func AndroidToolsUp() string { return In(i18n.Locale()).AndroidToolsUp() }
+
+// AndroidToolsUp says "Parent folder"
+// in the language of msgs.
+//
+// Android device action or dialog: Parent folder
+func (msgs Messages) AndroidToolsUp() string {
+	return Catalog.Format(msgs.locale, "androidToolsUp", nil)
+}
+
+// AndroidToolsUpload says "Upload a file here…"
+// in the language the app shows.
+//
+// Android device action or dialog: Upload a file here
+func AndroidToolsUpload() string { return In(i18n.Locale()).AndroidToolsUpload() }
+
+// AndroidToolsUpload says "Upload a file here…"
+// in the language of msgs.
+//
+// Android device action or dialog: Upload a file here
+func (msgs Messages) AndroidToolsUpload() string {
+	return Catalog.Format(msgs.locale, "androidToolsUpload", nil)
+}
+
+// AndroidToolsTransferring says "Working…"
+// in the language the app shows.
+//
+// Android device action or dialog: Working
+func AndroidToolsTransferring() string { return In(i18n.Locale()).AndroidToolsTransferring() }
+
+// AndroidToolsTransferring says "Working…"
+// in the language of msgs.
+//
+// Android device action or dialog: Working
+func (msgs Messages) AndroidToolsTransferring() string {
+	return Catalog.Format(msgs.locale, "androidToolsTransferring", nil)
+}
+
+// AndroidToolsEmptyClipboard says "The Mac clipboard has no text."
+// in the language the app shows.
+//
+// Android device action or dialog: The Mac clipboard has no text
+func AndroidToolsEmptyClipboard() string { return In(i18n.Locale()).AndroidToolsEmptyClipboard() }
+
+// AndroidToolsEmptyClipboard says "The Mac clipboard has no text."
+// in the language of msgs.
+//
+// Android device action or dialog: The Mac clipboard has no text
+func (msgs Messages) AndroidToolsEmptyClipboard() string {
+	return Catalog.Format(msgs.locale, "androidToolsEmptyClipboard", nil)
+}
+
+// AndroidQualitySettings says "Mirror settings"
+// in the language the app shows.
+//
+// Mirror settings submenu.
+func AndroidQualitySettings() string { return In(i18n.Locale()).AndroidQualitySettings() }
+
+// AndroidQualitySettings says "Mirror settings"
+// in the language of msgs.
+//
+// Mirror settings submenu.
+func (msgs Messages) AndroidQualitySettings() string {
+	return Catalog.Format(msgs.locale, "androidQualitySettings", nil)
+}
+
+// AndroidQualityOriginal says "Original"
+// in the language the app shows.
+//
+// Native device dimensions and frame rate.
+func AndroidQualityOriginal() string { return In(i18n.Locale()).AndroidQualityOriginal() }
+
+// AndroidQualityOriginal says "Original"
+// in the language of msgs.
+//
+// Native device dimensions and frame rate.
+func (msgs Messages) AndroidQualityOriginal() string {
+	return Catalog.Format(msgs.locale, "androidQualityOriginal", nil)
+}
+
+// AndroidQualitySharp says "Sharp"
+// in the language the app shows.
+//
+// High-definition mirror preset.
+func AndroidQualitySharp() string { return In(i18n.Locale()).AndroidQualitySharp() }
+
+// AndroidQualitySharp says "Sharp"
+// in the language of msgs.
+//
+// High-definition mirror preset.
+func (msgs Messages) AndroidQualitySharp() string {
+	return Catalog.Format(msgs.locale, "androidQualitySharp", nil)
+}
+
+// AndroidQualityBalanced says "Balanced"
+// in the language the app shows.
+//
+// Balanced mirror preset.
+func AndroidQualityBalanced() string { return In(i18n.Locale()).AndroidQualityBalanced() }
+
+// AndroidQualityBalanced says "Balanced"
+// in the language of msgs.
+//
+// Balanced mirror preset.
+func (msgs Messages) AndroidQualityBalanced() string {
+	return Catalog.Format(msgs.locale, "androidQualityBalanced", nil)
+}
+
+// AndroidQualitySmooth says "Low bandwidth"
+// in the language the app shows.
+//
+// Lower bitrate mirror preset.
+func AndroidQualitySmooth() string { return In(i18n.Locale()).AndroidQualitySmooth() }
+
+// AndroidQualitySmooth says "Low bandwidth"
+// in the language of msgs.
+//
+// Lower bitrate mirror preset.
+func (msgs Messages) AndroidQualitySmooth() string {
+	return Catalog.Format(msgs.locale, "androidQualitySmooth", nil)
+}
+
+// AndroidQualityCustom says "Custom quality…"
+// in the language the app shows.
+//
+// Open custom mirror quality controls.
+func AndroidQualityCustom() string { return In(i18n.Locale()).AndroidQualityCustom() }
+
+// AndroidQualityCustom says "Custom quality…"
+// in the language of msgs.
+//
+// Open custom mirror quality controls.
+func (msgs Messages) AndroidQualityCustom() string {
+	return Catalog.Format(msgs.locale, "androidQualityCustom", nil)
+}
+
+// AndroidQualitySize says "Longest edge in pixels (0 for native)"
+// in the language the app shows.
+//
+// Video size input label.
+func AndroidQualitySize() string { return In(i18n.Locale()).AndroidQualitySize() }
+
+// AndroidQualitySize says "Longest edge in pixels (0 for native)"
+// in the language of msgs.
+//
+// Video size input label.
+func (msgs Messages) AndroidQualitySize() string {
+	return Catalog.Format(msgs.locale, "androidQualitySize", nil)
+}
+
+// AndroidQualityFPS says "Maximum FPS (0 for unlimited)"
+// in the language the app shows.
+//
+// Video frame rate input label.
+func AndroidQualityFPS() string { return In(i18n.Locale()).AndroidQualityFPS() }
+
+// AndroidQualityFPS says "Maximum FPS (0 for unlimited)"
+// in the language of msgs.
+//
+// Video frame rate input label.
+func (msgs Messages) AndroidQualityFPS() string {
+	return Catalog.Format(msgs.locale, "androidQualityFPS", nil)
+}
+
+// AndroidQualityRate says "Bit rate (Mbps)"
+// in the language the app shows.
+//
+// Video bit rate input label.
+func AndroidQualityRate() string { return In(i18n.Locale()).AndroidQualityRate() }
+
+// AndroidQualityRate says "Bit rate (Mbps)"
+// in the language of msgs.
+//
+// Video bit rate input label.
+func (msgs Messages) AndroidQualityRate() string {
+	return Catalog.Format(msgs.locale, "androidQualityRate", nil)
+}
+
+// AndroidQualityInvalid says "Use 0 or 128–8192 pixels, 0–240 FPS and 0.1–100 Mbps."
+// in the language the app shows.
+//
+// Validation for custom mirror settings.
+func AndroidQualityInvalid() string { return In(i18n.Locale()).AndroidQualityInvalid() }
+
+// AndroidQualityInvalid says "Use 0 or 128–8192 pixels, 0–240 FPS and 0.1–100 Mbps."
+// in the language of msgs.
+//
+// Validation for custom mirror settings.
+func (msgs Messages) AndroidQualityInvalid() string {
+	return Catalog.Format(msgs.locale, "androidQualityInvalid", nil)
+}
+
+// AndroidRecordingSave says "Save Android recording"
+// in the language the app shows.
+//
+// Destination sheet for Android screen recordings.
+func AndroidRecordingSave() string { return In(i18n.Locale()).AndroidRecordingSave() }
+
+// AndroidRecordingSave says "Save Android recording"
+// in the language of msgs.
+//
+// Destination sheet for Android screen recordings.
+func (msgs Messages) AndroidRecordingSave() string {
+	return Catalog.Format(msgs.locale, "androidRecordingSave", nil)
+}
+
+// AndroidRecordingExtension says "Choose a file ending in .mov for the recording."
+// in the language the app shows.
+//
+// Message for an unsupported recording filename.
+func AndroidRecordingExtension() string { return In(i18n.Locale()).AndroidRecordingExtension() }
+
+// AndroidRecordingExtension says "Choose a file ending in .mov for the recording."
+// in the language of msgs.
+//
+// Message for an unsupported recording filename.
+func (msgs Messages) AndroidRecordingExtension() string {
+	return Catalog.Format(msgs.locale, "androidRecordingExtension", nil)
+}
+
+// AndroidChooseAgain says "Choose another device"
+// in the language the app shows.
+//
+// Let the user explicitly choose a different phone after a disconnection.
+func AndroidChooseAgain() string { return In(i18n.Locale()).AndroidChooseAgain() }
+
+// AndroidChooseAgain says "Choose another device"
+// in the language of msgs.
+//
+// Let the user explicitly choose a different phone after a disconnection.
+func (msgs Messages) AndroidChooseAgain() string {
+	return Catalog.Format(msgs.locale, "androidChooseAgain", nil)
+}
+
+// AndroidAgentTerminal says "Controlled by {terminal}"
+// in the language the app shows.
+//
+// Name of the terminal granted Android control.
+func AndroidAgentTerminal(terminal string) string {
+	return In(i18n.Locale()).AndroidAgentTerminal(terminal)
+}
+
+// AndroidAgentTerminal says "Controlled by {terminal}"
+// in the language of msgs.
+//
+// Name of the terminal granted Android control.
+func (msgs Messages) AndroidAgentTerminal(terminal string) string {
+	return Catalog.Format(msgs.locale, "androidAgentTerminal", map[string]any{"terminal": terminal})
+}
+
+// AndroidToolbarPin says "Keep Posse window on top"
+// in the language the app shows.
+//
+// Android mirror toolbar action: Keep Posse window on top.
+func AndroidToolbarPin() string { return In(i18n.Locale()).AndroidToolbarPin() }
+
+// AndroidToolbarPin says "Keep Posse window on top"
+// in the language of msgs.
+//
+// Android mirror toolbar action: Keep Posse window on top.
+func (msgs Messages) AndroidToolbarPin() string {
+	return Catalog.Format(msgs.locale, "androidToolbarPin", nil)
+}
+
+// AndroidToolbarUnpin says "Turn off Posse window pinning"
+// in the language the app shows.
+//
+// Android mirror toolbar action: Turn off Posse window pinning.
+func AndroidToolbarUnpin() string { return In(i18n.Locale()).AndroidToolbarUnpin() }
+
+// AndroidToolbarUnpin says "Turn off Posse window pinning"
+// in the language of msgs.
+//
+// Android mirror toolbar action: Turn off Posse window pinning.
+func (msgs Messages) AndroidToolbarUnpin() string {
+	return Catalog.Format(msgs.locale, "androidToolbarUnpin", nil)
+}
+
+// AndroidToolbarReconnect says "Reconnect device"
+// in the language the app shows.
+//
+// Android mirror toolbar action: Reconnect device.
+func AndroidToolbarReconnect() string { return In(i18n.Locale()).AndroidToolbarReconnect() }
+
+// AndroidToolbarReconnect says "Reconnect device"
+// in the language of msgs.
+//
+// Android mirror toolbar action: Reconnect device.
+func (msgs Messages) AndroidToolbarReconnect() string {
+	return Catalog.Format(msgs.locale, "androidToolbarReconnect", nil)
+}
+
+// AndroidToolbarScreenshot says "Save device screenshot"
+// in the language the app shows.
+//
+// Android mirror toolbar action: Save device screenshot.
+func AndroidToolbarScreenshot() string { return In(i18n.Locale()).AndroidToolbarScreenshot() }
+
+// AndroidToolbarScreenshot says "Save device screenshot"
+// in the language of msgs.
+//
+// Android mirror toolbar action: Save device screenshot.
+func (msgs Messages) AndroidToolbarScreenshot() string {
+	return Catalog.Format(msgs.locale, "androidToolbarScreenshot", nil)
+}
+
+// AndroidToolbarStopRecord says "Stop screen recording"
+// in the language the app shows.
+//
+// Android mirror toolbar action: Stop screen recording.
+func AndroidToolbarStopRecord() string { return In(i18n.Locale()).AndroidToolbarStopRecord() }
+
+// AndroidToolbarStopRecord says "Stop screen recording"
+// in the language of msgs.
+//
+// Android mirror toolbar action: Stop screen recording.
+func (msgs Messages) AndroidToolbarStopRecord() string {
+	return Catalog.Format(msgs.locale, "androidToolbarStopRecord", nil)
+}
+
+// AndroidToolbarRecord says "Start screen recording"
+// in the language the app shows.
+//
+// Android mirror toolbar action: Start screen recording.
+func AndroidToolbarRecord() string { return In(i18n.Locale()).AndroidToolbarRecord() }
+
+// AndroidToolbarRecord says "Start screen recording"
+// in the language of msgs.
+//
+// Android mirror toolbar action: Start screen recording.
+func (msgs Messages) AndroidToolbarRecord() string {
+	return Catalog.Format(msgs.locale, "androidToolbarRecord", nil)
+}
+
+// AndroidToolbarMute says "Mute local audio"
+// in the language the app shows.
+//
+// Android mirror toolbar action: Mute local audio.
+func AndroidToolbarMute() string { return In(i18n.Locale()).AndroidToolbarMute() }
+
+// AndroidToolbarMute says "Mute local audio"
+// in the language of msgs.
+//
+// Android mirror toolbar action: Mute local audio.
+func (msgs Messages) AndroidToolbarMute() string {
+	return Catalog.Format(msgs.locale, "androidToolbarMute", nil)
+}
+
+// AndroidToolbarListen says "Play device audio on this Mac"
+// in the language the app shows.
+//
+// Android mirror toolbar action: Play device audio on this Mac.
+func AndroidToolbarListen() string { return In(i18n.Locale()).AndroidToolbarListen() }
+
+// AndroidToolbarListen says "Play device audio on this Mac"
+// in the language of msgs.
+//
+// Android mirror toolbar action: Play device audio on this Mac.
+func (msgs Messages) AndroidToolbarListen() string {
+	return Catalog.Format(msgs.locale, "androidToolbarListen", nil)
+}
+
+// AndroidToolbarPower says "Press the phone power button"
+// in the language the app shows.
+//
+// Android mirror toolbar action: Press the phone power button.
+func AndroidToolbarPower() string { return In(i18n.Locale()).AndroidToolbarPower() }
+
+// AndroidToolbarPower says "Press the phone power button"
+// in the language of msgs.
+//
+// Android mirror toolbar action: Press the phone power button.
+func (msgs Messages) AndroidToolbarPower() string {
+	return Catalog.Format(msgs.locale, "androidToolbarPower", nil)
+}
+
+// AndroidToolbarNotifications says "Notification panel"
+// in the language the app shows.
+//
+// Android mirror toolbar action: Notification panel.
+func AndroidToolbarNotifications() string { return In(i18n.Locale()).AndroidToolbarNotifications() }
+
+// AndroidToolbarNotifications says "Notification panel"
+// in the language of msgs.
+//
+// Android mirror toolbar action: Notification panel.
+func (msgs Messages) AndroidToolbarNotifications() string {
+	return Catalog.Format(msgs.locale, "androidToolbarNotifications", nil)
+}
+
+// AndroidToolbarExpand says "Expand notification panel"
+// in the language the app shows.
+//
+// Android mirror toolbar action: Expand notification panel.
+func AndroidToolbarExpand() string { return In(i18n.Locale()).AndroidToolbarExpand() }
+
+// AndroidToolbarExpand says "Expand notification panel"
+// in the language of msgs.
+//
+// Android mirror toolbar action: Expand notification panel.
+func (msgs Messages) AndroidToolbarExpand() string {
+	return Catalog.Format(msgs.locale, "androidToolbarExpand", nil)
+}
+
+// AndroidToolbarCollapse says "Collapse notification panel"
+// in the language the app shows.
+//
+// Android mirror toolbar action: Collapse notification panel.
+func AndroidToolbarCollapse() string { return In(i18n.Locale()).AndroidToolbarCollapse() }
+
+// AndroidToolbarCollapse says "Collapse notification panel"
+// in the language of msgs.
+//
+// Android mirror toolbar action: Collapse notification panel.
+func (msgs Messages) AndroidToolbarCollapse() string {
+	return Catalog.Format(msgs.locale, "androidToolbarCollapse", nil)
+}
+
+// AndroidToolbarDisplayOff says "Turn off phone display and keep controlling"
+// in the language the app shows.
+//
+// Android mirror toolbar action: Turn off phone display and keep
+// controlling.
+func AndroidToolbarDisplayOff() string { return In(i18n.Locale()).AndroidToolbarDisplayOff() }
+
+// AndroidToolbarDisplayOff says "Turn off phone display and keep controlling"
+// in the language of msgs.
+//
+// Android mirror toolbar action: Turn off phone display and keep
+// controlling.
+func (msgs Messages) AndroidToolbarDisplayOff() string {
+	return Catalog.Format(msgs.locale, "androidToolbarDisplayOff", nil)
+}
+
+// AndroidToolbarDisplayOn says "Turn phone display back on"
+// in the language the app shows.
+//
+// Android mirror toolbar action: Turn phone display back on.
+func AndroidToolbarDisplayOn() string { return In(i18n.Locale()).AndroidToolbarDisplayOn() }
+
+// AndroidToolbarDisplayOn says "Turn phone display back on"
+// in the language of msgs.
+//
+// Android mirror toolbar action: Turn phone display back on.
+func (msgs Messages) AndroidToolbarDisplayOn() string {
+	return Catalog.Format(msgs.locale, "androidToolbarDisplayOn", nil)
+}
+
+// AndroidToolbarRotate says "Rotate device"
+// in the language the app shows.
+//
+// Android mirror toolbar action: Rotate device.
+func AndroidToolbarRotate() string { return In(i18n.Locale()).AndroidToolbarRotate() }
+
+// AndroidToolbarRotate says "Rotate device"
+// in the language of msgs.
+//
+// Android mirror toolbar action: Rotate device.
+func (msgs Messages) AndroidToolbarRotate() string {
+	return Catalog.Format(msgs.locale, "androidToolbarRotate", nil)
+}
+
+// AndroidToolbarPan says "Fit screen to pane. Hold Option and scroll to pan at actual size."
+// in the language the app shows.
+//
+// Tooltip for returning to fit mode and panning the actual-size image.
+func AndroidToolbarPan() string { return In(i18n.Locale()).AndroidToolbarPan() }
+
+// AndroidToolbarPan says "Fit screen to pane. Hold Option and scroll to pan at actual size."
+// in the language of msgs.
+//
+// Tooltip for returning to fit mode and panning the actual-size image.
+func (msgs Messages) AndroidToolbarPan() string {
+	return Catalog.Format(msgs.locale, "androidToolbarPan", nil)
+}
+
+// AndroidToolbarFit says "Fit screen to pane"
+// in the language the app shows.
+//
+// Android mirror toolbar action: Fit screen to pane.
+func AndroidToolbarFit() string { return In(i18n.Locale()).AndroidToolbarFit() }
+
+// AndroidToolbarFit says "Fit screen to pane"
+// in the language of msgs.
+//
+// Android mirror toolbar action: Fit screen to pane.
+func (msgs Messages) AndroidToolbarFit() string {
+	return Catalog.Format(msgs.locale, "androidToolbarFit", nil)
+}
+
+// AndroidToolbarActual says "View at actual pixel size"
+// in the language the app shows.
+//
+// Android mirror toolbar action: View at actual pixel size.
+func AndroidToolbarActual() string { return In(i18n.Locale()).AndroidToolbarActual() }
+
+// AndroidToolbarActual says "View at actual pixel size"
+// in the language of msgs.
+//
+// Android mirror toolbar action: View at actual pixel size.
+func (msgs Messages) AndroidToolbarActual() string {
+	return Catalog.Format(msgs.locale, "androidToolbarActual", nil)
+}
+
+// AndroidToolbarMore says "More device actions"
+// in the language the app shows.
+//
+// Android mirror toolbar action: More device actions.
+func AndroidToolbarMore() string { return In(i18n.Locale()).AndroidToolbarMore() }
+
+// AndroidToolbarMore says "More device actions"
+// in the language of msgs.
+//
+// Android mirror toolbar action: More device actions.
+func (msgs Messages) AndroidToolbarMore() string {
+	return Catalog.Format(msgs.locale, "androidToolbarMore", nil)
+}
+
+// AndroidMirrorFPS says "Decoded {decoded} FPS, displayed {shown} FPS"
+// in the language the app shows.
+//
+// Mirror frames decoded and submitted to the visible pane per second.
+func AndroidMirrorFPS(decoded int, shown int) string {
+	return In(i18n.Locale()).AndroidMirrorFPS(decoded, shown)
+}
+
+// AndroidMirrorFPS says "Decoded {decoded} FPS, displayed {shown} FPS"
+// in the language of msgs.
+//
+// Mirror frames decoded and submitted to the visible pane per second.
+func (msgs Messages) AndroidMirrorFPS(decoded int, shown int) string {
+	return Catalog.Format(msgs.locale, "androidMirrorFPS", map[string]any{"decoded": decoded, "shown": shown})
+}
+
+// AndroidAgentGrant says "Give session control"
+// in the language the app shows.
+//
+// Allow the terminal that opened the Android screen to operate the
+// connected device.
+func AndroidAgentGrant() string { return In(i18n.Locale()).AndroidAgentGrant() }
+
+// AndroidAgentGrant says "Give session control"
+// in the language of msgs.
+//
+// Allow the terminal that opened the Android screen to operate the
+// connected device.
+func (msgs Messages) AndroidAgentGrant() string {
+	return Catalog.Format(msgs.locale, "androidAgentGrant", nil)
+}
+
+// AndroidAgentReclaim says "Take back control"
+// in the language the app shows.
+//
+// Stop agent input and return Android control to the user.
+func AndroidAgentReclaim() string { return In(i18n.Locale()).AndroidAgentReclaim() }
+
+// AndroidAgentReclaim says "Take back control"
+// in the language of msgs.
+//
+// Stop agent input and return Android control to the user.
+func (msgs Messages) AndroidAgentReclaim() string {
+	return Catalog.Format(msgs.locale, "androidAgentReclaim", nil)
+}
+
+// AndroidControlStart says "Control phone"
+// in the language the app shows.
+//
+// Toolbar button that starts interacting with a local Android device.
+func AndroidControlStart() string { return In(i18n.Locale()).AndroidControlStart() }
+
+// AndroidControlStart says "Control phone"
+// in the language of msgs.
+//
+// Toolbar button that starts interacting with a local Android device.
+func (msgs Messages) AndroidControlStart() string {
+	return Catalog.Format(msgs.locale, "androidControlStart", nil)
+}
+
+// AndroidControlChoose says "Choose an Android device"
+// in the language the app shows.
+//
+// Heading displayed when several Android devices are connected.
+func AndroidControlChoose() string { return In(i18n.Locale()).AndroidControlChoose() }
+
+// AndroidControlChoose says "Choose an Android device"
+// in the language of msgs.
+//
+// Heading displayed when several Android devices are connected.
+func (msgs Messages) AndroidControlChoose() string {
+	return Catalog.Format(msgs.locale, "androidControlChoose", nil)
+}
+
+// AndroidControlConnecting says "Connecting to the phone…"
+// in the language the app shows.
+//
+// Status while opening the Android device screen for input.
+func AndroidControlConnecting() string { return In(i18n.Locale()).AndroidControlConnecting() }
+
+// AndroidControlConnecting says "Connecting to the phone…"
+// in the language of msgs.
+//
+// Status while opening the Android device screen for input.
+func (msgs Messages) AndroidControlConnecting() string {
+	return Catalog.Format(msgs.locale, "androidControlConnecting", nil)
+}
+
+// AndroidControlBack says "Back"
+// in the language the app shows.
+//
+// Android system Back navigation button.
+func AndroidControlBack() string { return In(i18n.Locale()).AndroidControlBack() }
+
+// AndroidControlBack says "Back"
+// in the language of msgs.
+//
+// Android system Back navigation button.
+func (msgs Messages) AndroidControlBack() string {
+	return Catalog.Format(msgs.locale, "androidControlBack", nil)
+}
+
+// AndroidControlHome says "Home"
+// in the language the app shows.
+//
+// Android system Home navigation button.
+func AndroidControlHome() string { return In(i18n.Locale()).AndroidControlHome() }
+
+// AndroidControlHome says "Home"
+// in the language of msgs.
+//
+// Android system Home navigation button.
+func (msgs Messages) AndroidControlHome() string {
+	return Catalog.Format(msgs.locale, "androidControlHome", nil)
+}
+
+// AndroidControlRecent says "Recent apps"
+// in the language the app shows.
+//
+// Android system recent apps navigation button.
+func AndroidControlRecent() string { return In(i18n.Locale()).AndroidControlRecent() }
+
+// AndroidControlRecent says "Recent apps"
+// in the language of msgs.
+//
+// Android system recent apps navigation button.
+func (msgs Messages) AndroidControlRecent() string {
+	return Catalog.Format(msgs.locale, "androidControlRecent", nil)
+}
+
+// AndroidControlText says "Text for the phone"
+// in the language the app shows.
+//
+// Placeholder for text to send to the focused Android field.
+func AndroidControlText() string { return In(i18n.Locale()).AndroidControlText() }
+
+// AndroidControlText says "Text for the phone"
+// in the language of msgs.
+//
+// Placeholder for text to send to the focused Android field.
+func (msgs Messages) AndroidControlText() string {
+	return Catalog.Format(msgs.locale, "androidControlText", nil)
+}
+
+// AndroidControlPasteHint says "If the text does not appear, press and hold the field on the phone and choose Paste."
+// in the language the app shows.
+//
+// How to finish entering text when the Android input method leaves it on
+// the phone clipboard.
+func AndroidControlPasteHint() string { return In(i18n.Locale()).AndroidControlPasteHint() }
+
+// AndroidControlPasteHint says "If the text does not appear, press and hold the field on the phone and choose Paste."
+// in the language of msgs.
+//
+// How to finish entering text when the Android input method leaves it on
+// the phone clipboard.
+func (msgs Messages) AndroidControlPasteHint() string {
+	return Catalog.Format(msgs.locale, "androidControlPasteHint", nil)
+}
+
+// AndroidControlSend says "Send"
+// in the language the app shows.
+//
+// Button to send the text draft to the Android device.
+func AndroidControlSend() string { return In(i18n.Locale()).AndroidControlSend() }
+
+// AndroidControlSend says "Send"
+// in the language of msgs.
+//
+// Button to send the text draft to the Android device.
+func (msgs Messages) AndroidControlSend() string {
+	return Catalog.Format(msgs.locale, "androidControlSend", nil)
+}
+
+// AndroidMirrorTitle says "Android device screen"
+// in the language the app shows.
+//
+// Workspace menu and tab showing a local Android device screen.
+func AndroidMirrorTitle() string { return In(i18n.Locale()).AndroidMirrorTitle() }
+
+// AndroidMirrorTitle says "Android device screen"
+// in the language of msgs.
+//
+// Workspace menu and tab showing a local Android device screen.
+func (msgs Messages) AndroidMirrorTitle() string {
+	return Catalog.Format(msgs.locale, "androidMirrorTitle", nil)
+}
+
+// AndroidMirrorWaiting says "Waiting for the Android screen…"
+// in the language the app shows.
+//
+// Status while waiting for the first frame of the Android device screen.
+func AndroidMirrorWaiting() string { return In(i18n.Locale()).AndroidMirrorWaiting() }
+
+// AndroidMirrorWaiting says "Waiting for the Android screen…"
+// in the language of msgs.
+//
+// Status while waiting for the first frame of the Android device screen.
+func (msgs Messages) AndroidMirrorWaiting() string {
+	return Catalog.Format(msgs.locale, "androidMirrorWaiting", nil)
+}
+
+// AndroidMirrorWakeHint says "The phone may be asleep. Click to wake the screen."
+// in the language the app shows.
+//
+// Hint shown while waiting for the first Android video frame when the phone
+// screen may be off.
+func AndroidMirrorWakeHint() string { return In(i18n.Locale()).AndroidMirrorWakeHint() }
+
+// AndroidMirrorWakeHint says "The phone may be asleep. Click to wake the screen."
+// in the language of msgs.
+//
+// Hint shown while waiting for the first Android video frame when the phone
+// screen may be off.
+func (msgs Messages) AndroidMirrorWakeHint() string {
+	return Catalog.Format(msgs.locale, "androidMirrorWakeHint", nil)
+}
+
+// AndroidMirrorWakeButton says "Wake screen"
+// in the language the app shows.
+//
+// Button to send a wake key to a sleeping Android device while waiting for
+// the first frame.
+func AndroidMirrorWakeButton() string { return In(i18n.Locale()).AndroidMirrorWakeButton() }
+
+// AndroidMirrorWakeButton says "Wake screen"
+// in the language of msgs.
+//
+// Button to send a wake key to a sleeping Android device while waiting for
+// the first frame.
+func (msgs Messages) AndroidMirrorWakeButton() string {
+	return Catalog.Format(msgs.locale, "androidMirrorWakeButton", nil)
+}
+
+// AndroidMirrorHint says "Connect the phone via USB and allow USB debugging on the phone."
+// in the language the app shows.
+//
+// How to authorize a local Android device for USB mirroring.
+func AndroidMirrorHint() string { return In(i18n.Locale()).AndroidMirrorHint() }
+
+// AndroidMirrorHint says "Connect the phone via USB and allow USB debugging on the phone."
+// in the language of msgs.
+//
+// How to authorize a local Android device for USB mirroring.
+func (msgs Messages) AndroidMirrorHint() string {
+	return Catalog.Format(msgs.locale, "androidMirrorHint", nil)
+}
+
 // PushUnknown says "The previous Push result is unknown. Query the original operation or refresh the repository state to check."
 // in the language the app shows.
 //

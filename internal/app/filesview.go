@@ -454,6 +454,10 @@ func (a *app) docArea(c *ui.Context, w *workspace, v *filesView, d *fileDoc, sco
 		a.historyDocView(c, w, v, d)
 		return
 	}
+	if d.android {
+		a.androidMirrorView(c, d)
+		return
+	}
 	if d.web != nil {
 		if d.web.view == nil {
 			a.docMessage(c, v, d, d.errText(L(c)))
@@ -623,6 +627,8 @@ func docDetail(m locales.Messages, d *fileDoc, names map[string]int) string {
 // docIcon 是文件标签的图标：分支比较用分支图标，网页用地球，其余（包括 diff）按文件类型。
 func docIcon(t *ui.Theme, d *fileDoc) (*ui.SVG, ui.Color) {
 	switch {
+	case d.android:
+		return iconPhone, t.TextMuted
 	case d.comp != nil:
 		return iconBranch, t.TextMuted
 	case d.web != nil:
@@ -691,6 +697,9 @@ func (a *app) documentTab(c *ui.Context, d *fileDoc, detail, tip string, active 
 // docTab 是第 i 格标签栏里的一个文件，样子和终端标签一样；active 是这格选中的，focused 表示这格是焦点格。
 func (a *app) docTab(c *ui.Context, w *workspace, v *filesView, d *fileDoc, detail string, i int, active, focused bool) {
 	tip := shortPath(d.path)
+	if d.android {
+		tip = L(c).AndroidMirrorTitle()
+	}
 	if d.web != nil {
 		tip = d.web.url
 	} else if d.hist != nil {

@@ -139,6 +139,7 @@ func init() {
 		{"collab quota", "Show or set the total size of attachments members may upload to discussions you host", "[MiB]", cmdCollabQuota},
 		{"session title", "Name the agent session running in this terminal", "'<MMDD｜类型｜摘要>'", cmdSessionTitle},
 		{"session guide", "How to draft a session title (for agents)", "", cmdSessionGuide},
+		{"android mcp", "Serve Android controls for this Posse terminal over MCP stdio", "", cmdAndroidMCP},
 		{"web", "Drive the web tabs of the Posse window: open, snapshot, click, fill, screenshot (posse web guide)", "<command>", cmdWeb},
 		{"web guide", "How agents drive web pages with posse web", "", cmdWebGuide},
 		{"web open", "Open a web tab in this workspace", "<url> [--reuse [--tab N]] [--workspace W] [--timeout 30s]", cmdWebOpen},

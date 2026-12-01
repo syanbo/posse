@@ -40,9 +40,10 @@ func TestFormatsStillInSource(t *testing.T) {
 	}
 }
 
-// 译文里的 {n} 不能超过原文的参数个数（对人没意义的参数，如媒体 ID，可以不用）。
+// 译文里的 {n} 不能超过原文的参数个数（对人没意义的参数，如媒体 ID，可以不用）；同时不能误写 printf 动词。
 func TestPlaceholders(t *testing.T) {
 	ph := regexp.MustCompile(`\{(\d+)\}`)
+	printfVerb := regexp.MustCompile(`%[sdqv]`)
 	for lang, c := range catalogs {
 		for _, e := range c.entries {
 			for _, m := range ph.FindAllStringSubmatch(e.text, -1) {
@@ -50,6 +51,9 @@ func TestPlaceholders(t *testing.T) {
 				if n < 1 || n > len(e.verbs) {
 					t.Errorf("%s: %q uses {%d}, the source has %d arguments", lang, e.text, n, len(e.verbs))
 				}
+			}
+			if len(e.verbs) > 0 && printfVerb.MatchString(e.text) {
+				t.Errorf("%s: %q uses printf verb instead of {n} placeholder", lang, e.text)
 			}
 		}
 	}
@@ -67,6 +71,9 @@ func TestMessage(t *testing.T) {
 		{"nothing merged:\nworktree b has uncommitted changes; commit them first\nrepository a is on branch dev, not main; switch it before merging",
 			"一个仓库都没有合并：\nworktree b 有未提交的改动，先提交\n仓库 a 在分支 dev 上，不是 main，先切过去再合并"},
 		{"a: worktree removed but branch not found\nb: git failed", "a：worktree 删掉了，但是branch not found\nb: git failed"},
+		{"Android recording target changed; recording saved to /tmp/demo.mov", "录屏目标文件有改动，本次录屏已另存到 /tmp/demo.mov"},
+		{"Android movie writer error 3", "Android 录屏文件写入出错（3）"},
+		{"Android movie encoder error -12903", "Android 录屏编码器出错（-12903）"},
 	}
 	for _, c := range cases {
 		if got := MessageIn(ZH, c.in); got != c.want {

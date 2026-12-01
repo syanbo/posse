@@ -55,7 +55,9 @@ func (a *app) watchFocus() {
 	})
 	a.win.OnBlur(func() {
 		a.windowFocused.Store(false)
-		a.displayed().focused.Store(false)
+		shown := a.displayed()
+		shown.focused.Store(false)
+		a.win.Update(shown.cancelAndroidPointer)
 	})
 }
 

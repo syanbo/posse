@@ -1,0 +1,13 @@
+scrcpy-server 4.1
+Copyright (C) 2018 Genymobile
+Copyright (C) 2018-2026 Romain Vimont
+Apache License 2.0. See scrcpy-LICENSE.
+https://github.com/Genymobile/scrcpy/releases/tag/v4.1
+
+Android Debug Bridge 35.0.2 (12147458)
+Copyright (c) 2006-2009, The Android Open Source Project
+Copyright 2006, Brian Swetland
+Posse ships the matching architecture of the upstream macOS executable,
+signed for the Posse application. Its notices and third-party licenses are
+included in platform-tools-NOTICE.txt.gz (gzip-compressed plain text).
+https://android.googlesource.com/platform/packages/modules/adb/

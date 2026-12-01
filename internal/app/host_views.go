@@ -172,6 +172,7 @@ func (v *hostViews) show(id string) bool {
 	old.closeQuick()
 	old.closeTargetDirectory()
 	old.closeImages()
+	old.stopAndroidMirror()
 	old.setWantedTask("")
 	old.setWantedDisc("", 0)
 	old.setHistoryVisible(false)

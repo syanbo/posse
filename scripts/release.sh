@@ -177,6 +177,7 @@ put() { # put <键> <文件> <类型> [缓存]
 }
 
 if [ -n "$archs" ]; then
+	scripts/android-tools.sh verify
 	# 只清这次要重打的平台：重试时已发布平台的 dmg 还要留给 scripts/github-release.sh
 	for arch in $archs; do
 		rm -rf "$out/darwin-$arch"

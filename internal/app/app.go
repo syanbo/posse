@@ -348,9 +348,11 @@ type app struct {
 	emptyHeight        float32               // 空工作区页滚动区上一帧的高度
 	emptyWidth         float32               // 空工作区页滚动区上一帧的宽度
 	files              map[string]*filesView // 工作区 ID → 文件标签
-	quick              quickOpen             // ⌘P 快速打开
-	defPick            defPick               // 几处同名定义的选择对话框（definition.go）
-	unsaved            *unsavedAsk           // 问要不要保存修改的对话框
+	androidMirror      *androidMirrorStream
+	androidStreams     sync.WaitGroup
+	quick              quickOpen   // ⌘P 快速打开
+	defPick            defPick     // 几处同名定义的选择对话框（definition.go）
+	unsaved            *unsavedAsk // 问要不要保存修改的对话框
 	unsavedSeq         uint64
 	confirmCancel      func()
 	confirmSeq         uint64
@@ -631,6 +633,12 @@ func Run(c *client.Client) error {
 			Content:              ui.View(views.build),
 		})
 		a.watchClose()
+		mygo.App.OnQuit(a.finishAndroidMirrors)
+		a.win.OnHide(a.stopAndroidMirror)
+		a.win.OnMinimize(a.stopAndroidMirror)
+		a.win.OnClosed(a.stopAndroidMirror)
+		a.win.OnRestore(a.win.Invalidate)
+		a.win.OnShow(a.win.Invalidate)
 		a.startLocale()
 		a.installMenu()
 		a.watchFocus()
@@ -1247,14 +1255,14 @@ func (a *app) installMenu() {
 		{Role: mygo.RoleEditMenu},
 		// 网页有焦点时键盘在 WebKit 手里，窗口的快捷键收不到；macOS 先把按键交给菜单，放这里网页里也认
 		{Label: locales.MenuView(), Submenu: []*mygo.MenuItem{
-			{Label: locales.MenuReloadPage(), Accelerator: a.accel("webReload"), Click: func(*mygo.MenuItem, *mygo.Window) {
+			{Label: locales.MenuReloadPage(), Accelerator: a.androidAwareWebAccel("webReload"), Click: func(*mygo.MenuItem, *mygo.Window) {
 				a.win.Update(func() { a.displayed().menuWeb("reload") })
 			}},
-			{Label: locales.MenuForceReloadPage(), Accelerator: a.accel("webHardReload"), Click: func(*mygo.MenuItem, *mygo.Window) {
+			{Label: locales.MenuForceReloadPage(), Accelerator: a.androidAwareWebAccel("webHardReload"), Click: func(*mygo.MenuItem, *mygo.Window) {
 				a.win.Update(func() { a.displayed().menuWeb("hardReload") })
 			}},
 			mygo.Separator(),
-			{Label: locales.MenuMobilePreview(), Accelerator: a.accel("webMobile"), Click: func(*mygo.MenuItem, *mygo.Window) {
+			{Label: locales.MenuMobilePreview(), Accelerator: a.androidAwareWebAccel("webMobile"), Click: func(*mygo.MenuItem, *mygo.Window) {
 				a.win.Update(func() { a.displayed().menuWeb("mobile") })
 			}},
 		}},

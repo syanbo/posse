@@ -117,6 +117,9 @@ func (a *app) build(c *ui.Context) {
 	a.dirtyCount.Store(int32(len(a.dirtyDocs())))
 
 	a.imagesDrawn = false
+	if a.androidMirror != nil {
+		a.androidMirror.drawn = false
+	}
 	root := ui.Row(c).Fill().AlignItems(ui.Stretch)
 	// 收起、展开时侧栏从左边缘滑出滑进。主区域只在展开开始、收起结束时改一次宽度，
 	// 免得终端里的程序跟着动画反复按新列数重排（和右边的文件栏一样）
@@ -214,6 +217,9 @@ func (a *app) build(c *ui.Context) {
 	// 图片面板这一帧没画（收起了、换到别的页面或普通终端）就放掉位图
 	if !a.imagesDrawn && a.images.term != "" {
 		a.closeImages()
+	}
+	if a.androidMirror != nil && !a.androidMirror.drawn {
+		a.stopAndroidMirror()
 	}
 	a.newWorkspaceDialog(c)
 	a.historyResumeDialog(c)
@@ -1864,11 +1870,25 @@ func (a *app) mainColumn(c *ui.Context, w *workspace, cur *terminalInfo) {
 
 // newTerminalButton 是第 i 格标签后面的"+"，选 agent（可展开右侧选模型、档位、快速模式与提示词）或普通终端，新终端放进这一格。
 func (a *app) newTerminalButton(c *ui.Context, w *workspace, i int) {
-	if !a.request().canWrite() {
+	writable := a.request().canWrite()
+	local := !a.remoteHost()
+	if !writable && !local {
 		return
 	}
-	menuButton(c, iconButton(c.Key("new"), iconPlus, L(c).TabNewTerminal()), func(m *popMenu) {
-		a.addAgentMenuItems(c, m, *w, i, true, true, false)
+	label := L(c).TabNewTerminal()
+	if !writable {
+		label = L(c).CommonNew()
+	}
+	menuButton(c, iconButton(c.Key("new"), iconPlus, label), func(m *popMenu) {
+		if writable {
+			a.addAgentMenuItems(c, m, *w, i, true, true, false)
+			if local {
+				m.Separator()
+			}
+		}
+		if local && m.Item(L(c).AndroidMirrorTitle()).Icon(iconPhone).Chosen() {
+			a.openAndroidMirror(w, i)
+		}
 	})
 }
 

@@ -110,11 +110,14 @@ type fileDoc struct {
 	focus    bool // 下一帧把焦点给编辑器
 	edRef    ui.Ref
 	// diff 不为空时这是一个 diff 标签页，path 是 diffKey；comp 不为空时是分支比较，path 是 compareKey；hist 不为空时是历史会话标签
-	diff *diffDoc
-	comp *compareDoc
-	log  *logDoc
-	web  *webDoc
-	hist *historyDoc
+	diff                              *diffDoc
+	comp                              *compareDoc
+	log                               *logDoc
+	web                               *webDoc
+	hist                              *historyDoc
+	android                           bool
+	androidTerminal, androidWorkspace string
+	androidDevice, androidDeviceName  string
 	// change 是编辑器行号旁改动标记弹出的卡片（changepop.go），nil 是没开
 	change *changePop
 	blame  *blameDoc
@@ -172,6 +175,12 @@ func (d *fileDoc) name(m locales.Messages) string {
 	if d.hist != nil {
 		return d.hist.name()
 	}
+	if d.android {
+		if d.androidDeviceName != "" {
+			return d.androidDeviceName
+		}
+		return m.AndroidMirrorTitle()
+	}
 	if d.web != nil {
 		return d.web.name(m)
 	}
@@ -203,7 +212,7 @@ func (d *fileDoc) errText(m locales.Messages) string {
 
 // virtual 报告这个标签页不对应磁盘上的文件（diff、比较、网页、历史会话）：不轮询磁盘，不记进 ui.json。
 func (d *fileDoc) virtual() bool {
-	return d.diff != nil || d.comp != nil || d.log != nil || d.web != nil || d.hist != nil
+	return d.diff != nil || d.comp != nil || d.log != nil || d.web != nil || d.hist != nil || d.android
 }
 
 // isPreview 报告文档还是预览标签。改过内容就转为常驻，保存或撤销回原样之后也不会被下一次单击换掉。
@@ -412,7 +421,7 @@ func (a *app) carryDocs(w *workspace, old, v *filesView) {
 	v.nextDocView = old.nextDocView
 	for _, d := range old.docs {
 		switch {
-		case d.web != nil, d.hist != nil:
+		case d.web != nil, d.hist != nil, d.android:
 		case d.virtual():
 			continue
 		default:
@@ -1068,6 +1077,9 @@ func (a *app) dropDoc(v *filesView, d *fileDoc) {
 	i := slices.Index(v.docs, d)
 	if i < 0 {
 		return
+	}
+	if a.androidMirror != nil && a.androidMirror.doc == d {
+		a.stopAndroidMirror()
 	}
 	// followDoc 只用来看当前标签换了没有：最后一个文件关掉后它不再更新，会一直拽着关掉的文档（大图的位图上百 MB）
 	if v.repos.followDoc == d {
