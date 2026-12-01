@@ -463,7 +463,7 @@ class _TerminalScreenState extends State<TerminalScreen>
       }
     }
     final key =
-        '${tab.title}|${tab.agent}|${tab.sessionId}|${tab.state}|${tab.toolName}|${tab.pinned}|${tab.parked}|${widget.model.settings.terminalFontSize}|$pinned|$ended|${widget.model.rpc == null}';
+        '${tab.title}|${tab.agent}|${tab.sessionId}|${tab.state}|${tab.toolName}|${tab.pinned}|${tab.parked}|${tab.lark}|${widget.model.settings.terminalFontSize}|$pinned|$ended|${widget.model.rpc == null}';
     if (key != _titleKey && mounted) setState(() => _titleKey = key);
   }
 

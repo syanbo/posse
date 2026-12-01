@@ -99,3 +99,26 @@ func TestSessionTabsVersionChangesWhenAgentExitsWithSameTitle(t *testing.T) {
 		t.Fatalf("tab after exit = %+v", tabs[0])
 	}
 }
+
+// 飞书来源标记随标签快照传给手机，状态切换时刷新快照版本。
+func TestSessionTabsLarkFlagAndVersion(t *testing.T) {
+	srv := &Server{tabs: map[string]*tabState{}}
+	w := Workspace{ID: "w1", ProjectID: "p1", Terminals: []Terminal{
+		{ID: "t1", Title: "群讨论", Agent: "antigravity", Running: true},
+	}}
+	res1 := srv.sessionTabs(State{}, w)
+	v1 := res1["snapshotVersion"].(int)
+	if res1["tabs"].([]map[string]any)[0]["lark"] != nil {
+		t.Fatalf("plain tab should omit lark: %+v", res1["tabs"])
+	}
+
+	w.Terminals[0].Lark = true
+	res2 := srv.sessionTabs(State{}, w)
+	v2 := res2["snapshotVersion"].(int)
+	if v2 == v1 {
+		t.Fatalf("snapshotVersion did not change when lark flipped: v1=%d v2=%d", v1, v2)
+	}
+	if res2["tabs"].([]map[string]any)[0]["lark"] != true {
+		t.Fatalf("lark tab missing lark=true: %+v", res2["tabs"])
+	}
+}

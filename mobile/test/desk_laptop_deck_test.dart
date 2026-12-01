@@ -68,16 +68,45 @@ void main() {
       expect(pictureBefore.bottom, lessThanOrEqualTo(hinge.top + 0.01));
       expect(deckRect.top, closeTo(hinge.bottom, 0.01));
 
-      // 1. 用内置紧凑键盘打字：a、⇧+b（产出 B 且自动熄灭单次 ⇧）、Space、⌘+c、⌫、⌦
+      // 校验 MacBook ANSI 键盘错位与等宽：1 -> q (0.5u)、q -> a (0.25u)、a -> z (0.5u)
+      final rect1 = tester.getRect(find.byKey(const Key('desk-laptop-key-1')));
+      final rectQ = tester.getRect(find.byKey(const Key('desk-laptop-key-q')));
+      final rectA = tester.getRect(find.byKey(const Key('desk-laptop-key-a')));
+      final rectZ = tester.getRect(find.byKey(const Key('desk-laptop-key-z')));
+      expect(rectQ.width, closeTo(rect1.width, 0.5));
+      expect(rectA.width, closeTo(rect1.width, 0.5));
+      expect(rectZ.width, closeTo(rect1.width, 0.5));
+      expect(rectQ.left, greaterThan(rect1.left + rect1.width * 0.35));
+      expect(rectA.left, greaterThan(rectQ.left + rect1.width * 0.15));
+      expect(rectZ.left, greaterThan(rectA.left + rect1.width * 0.35));
+      expect(find.byKey(const Key('desk-laptop-key-tab')), findsOneWidget);
+      expect(find.byKey(const Key('desk-laptop-key-capslock')), findsOneWidget);
+      expect(
+        find.byKey(const Key('desk-laptop-key-shift-right')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('desk-laptop-key-input-source')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('desk-laptop-key-left')), findsOneWidget);
+      expect(find.byKey(const Key('desk-laptop-key-up')), findsOneWidget);
+      expect(find.byKey(const Key('desk-laptop-key-down')), findsOneWidget);
+      expect(find.byKey(const Key('desk-laptop-key-right')), findsOneWidget);
+
+      // 1. 用内置 Mac 键盘打字：a、⇧+b（均走原生 HID 键码以支持 Mac 中文输入法）、🌐 切输入法、
+      //    Space、⌘+c、⌫、⌦
       await tester.tap(find.byKey(const Key('desk-laptop-key-a')));
       await tester.pump();
-      await tester.tap(find.byKey(const Key('desk-laptop-mod-shift')));
+      await tester.tap(find.byKey(const Key('desk-laptop-key-shift')));
       await tester.pump();
       expect(find.text('B'), findsOneWidget);
       await tester.tap(find.byKey(const Key('desk-laptop-key-b')));
       await tester.pump();
       // 单次 Shift 消费后字母回到小写
       expect(find.text('b'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('desk-laptop-key-input-source')));
+      await tester.pump();
       await tester.tap(find.byKey(const Key('desk-laptop-key-space')));
       await tester.pump();
       await tester.tap(find.byKey(const Key('desk-laptop-mod-command')));
@@ -121,21 +150,31 @@ void main() {
       await tester.tap(find.byKey(const Key('desk-laptop-key-return')));
       await tester.pumpAndSettle();
 
-      // 验证完整输入事件顺序：前半段打字 -> 指针移动与点击 -> 后半段打字
+      // 验证完整输入事件顺序：全部走原生 HID 键码，前半段打字 -> 切输入法 -> 指针移动与点击 -> 后半段打字
       final events = receiver.timeline;
+      expect(events.where((e) => e.kind == deskEventText), isEmpty);
       final idxA = events.indexWhere(
-        (e) => e.kind == deskEventText && e.text == 'a' && e.mods == 0,
+        (e) => e.kind == deskEventKeyDown && e.hid == deskCharHid['a'] && e.mods == 0,
       );
       final idxUpperB = events.indexWhere(
-        (e) => e.kind == deskEventText && e.text == 'B' && e.mods == 0,
+        (e) =>
+            e.kind == deskEventKeyDown &&
+            e.hid == deskCharHid['b'] &&
+            e.mods == deskModBit(DeskMod.shift),
+      );
+      final idxSwitchInput = events.indexWhere(
+        (e) =>
+            e.kind == deskEventKeyDown &&
+            e.hid == 0x2C &&
+            e.mods == deskModBit(DeskMod.control),
       );
       final idxSpace = events.indexWhere(
         (e) => e.kind == deskEventKeyDown && e.hid == 0x2C && e.mods == 0,
       );
       final idxCmdC = events.indexWhere(
         (e) =>
-            e.kind == deskEventText &&
-            e.text == 'c' &&
+            e.kind == deskEventKeyDown &&
+            e.hid == deskCharHid['c'] &&
             e.mods == deskModBit(DeskMod.command),
       );
       final idxBackspace = events.indexWhere(
@@ -152,7 +191,7 @@ void main() {
         (e) => e.kind == deskEventUp && e.button == deskButtonLeft,
       );
       final idxZ = events.indexWhere(
-        (e) => e.kind == deskEventText && e.text == 'z' && e.mods == 0,
+        (e) => e.kind == deskEventKeyDown && e.hid == deskCharHid['z'] && e.mods == 0,
       );
       final idxReturn = events.indexWhere(
         (e) => e.kind == deskEventKeyDown && e.hid == 0x28,
@@ -160,7 +199,8 @@ void main() {
 
       expect(idxA, greaterThanOrEqualTo(0));
       expect(idxUpperB, greaterThan(idxA));
-      expect(idxSpace, greaterThan(idxUpperB));
+      expect(idxSwitchInput, greaterThan(idxUpperB));
+      expect(idxSpace, greaterThan(idxSwitchInput));
       expect(idxCmdC, greaterThan(idxSpace));
       expect(idxBackspace, greaterThan(idxCmdC));
       expect(idxFwdDel, greaterThan(idxBackspace));

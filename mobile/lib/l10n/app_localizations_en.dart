@@ -771,6 +771,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get deskLaptopBackspace => 'Delete';
 
   @override
+  String get deskLaptopCapsLock => 'Caps Lock';
+
+  @override
   String get deskLaptopForwardDelete => 'Forward Delete';
 
   @override
@@ -911,6 +914,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String get deskShortcutSwitchAppTip => 'Switch App (⌘Tab)';
 
   @override
+  String get deskShortcutSwitchInput => '⌃␣';
+
+  @override
+  String get deskShortcutSwitchInputTip => 'Switch Input Source (⌃Space)';
+
+  @override
   String get deskSpaceLeft => '◀ Space';
 
   @override
@@ -939,13 +948,20 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get deskToolbarHiddenHint =>
-      'Controls hidden. Tap with 3 fingers, press ⌃⌥⌘T, or tap the edge handle to restore.';
+      'Controls hidden. Tap the right-edge button or 3-finger tap to restore.';
 
   @override
-  String get deskToolbarHide => 'Hide Controls';
+  String get deskToolbarHide => 'Hide Floating Controls';
+
+  @override
+  String get deskToolbarHideNote =>
+      'Hide back, status, and toolbar; keep an edge button to restore';
 
   @override
   String get deskToolbarRestore => 'Show Controls';
+
+  @override
+  String get deskToolbarRestoreAction => 'Restore';
 
   @override
   String get deskUdpAddress => 'UDP Address';
@@ -1506,11 +1522,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get hostDetailDisconnected =>
-      'Connect to a host to inspect server details, resource usage, and startup settings.';
+      'Connect to a host to inspect server details and resource usage.';
 
   @override
   String get hostDetailLegacyNote =>
-      'Update Posse on this host to view resource breakdown and startup settings.';
+      'Update Posse on this host to view resource breakdown.';
 
   @override
   String get hostDetailLoading => 'Loading…';
@@ -1523,9 +1539,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get hostSectionResources => 'Resources';
-
-  @override
-  String get hostSectionAutostart => 'Startup Service';
 
   @override
   String get hostFieldConnection => 'Connection';
@@ -1598,61 +1611,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String hostResProcGroup(String name, int count) {
     return '$name ×$count';
   }
-
-  @override
-  String get hostAutostartLaunchd => 'macOS LaunchAgent';
-
-  @override
-  String get hostAutostartSystemd => 'Linux systemd --user';
-
-  @override
-  String get hostAutostartOff => 'Off';
-
-  @override
-  String get hostAutostartLoaded => 'Loaded';
-
-  @override
-  String get hostAutostartTimerActive => 'Timer active';
-
-  @override
-  String get hostAutostartInstalledPending => 'Installed (not loaded)';
-
-  @override
-  String get hostAutostartUpdating => 'Updating…';
-
-  @override
-  String get hostAutostartFieldPath => 'Config File';
-
-  @override
-  String get hostAutostartToggleNote =>
-      'Turning this off only disables autostart without stopping running terminals.';
-
-  @override
-  String get hostAutostartFullNote =>
-      'Manage startup settings inside Posse.app on this Mac.';
-
-  @override
-  String get hostAutostartCustomNote =>
-      'Only managed headless servers support toggling autostart here.';
-
-  @override
-  String get hostAutostartUnsupported =>
-      'Startup service management is not available on this host.';
-
-  @override
-  String get hostAutostartNoteAqua =>
-      'No active macOS GUI session; LaunchAgent will load on the next GUI login.';
-
-  @override
-  String get hostAutostartNoteSystemdBus =>
-      'No active systemd user bus; takes effect after login or enabling linger.';
-
-  @override
-  String get hostAutostartNoteLinger =>
-      'Linger is disabled; systemd services may stop after the last SSH session exits.';
-
-  @override
-  String get hostAutostartCopyLinger => 'Copy';
 
   @override
   String get hostUptimeSeconds => '<1m';

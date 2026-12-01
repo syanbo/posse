@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"time"
@@ -190,7 +191,40 @@ func (d *Daemon) usageSnapshot(refresh bool) *usageStatus {
 		codexError, codexReading = "", false
 	}
 	list := slices.DeleteFunc(d.usage.store.List(time.Now()), func(u usage.Usage) bool { return slices.Contains(off, u.Agent) })
+	sortUsagesByOrder(list, loadUIUsageOrder(d.cfg.Home))
 	return &usageStatus{Usages: list, CursorOff: d.usage.store.CursorOff(), CodexOff: d.usage.store.CodexOff(), CodexError: codexError, CodexReading: codexReading}
+}
+
+// loadUIUsageOrder 只读加载本机 ui.json 里桌面端拖动保存的 usageOrder，供手机端与 CLI 同步套餐展示顺序。
+func loadUIUsageOrder(home string) []string {
+	if home == "" {
+		return nil
+	}
+	b, err := os.ReadFile(filepath.Join(home, "ui.json"))
+	if err != nil {
+		return nil
+	}
+	var st struct {
+		UsageOrder []string `json:"usageOrder"`
+	}
+	if json.Unmarshal(b, &st) != nil {
+		return nil
+	}
+	return st.UsageOrder
+}
+
+// sortUsagesByOrder 按桌面端保存的顺序稳定排列各家用量，未列出的新 agent 保持原有顺序排在后面。
+func sortUsagesByOrder(list []usage.Usage, order []string) {
+	if len(order) == 0 || len(list) < 2 {
+		return
+	}
+	rank := func(ag string) int {
+		if i := slices.Index(order, ag); i >= 0 {
+			return i
+		}
+		return len(order)
+	}
+	slices.SortStableFunc(list, func(a, b usage.Usage) int { return rank(a.Agent) - rank(b.Agent) })
 }
 
 // usageHook 在 hook 事件之后看要不要更新用量；都在后台做，不拖慢 hook。

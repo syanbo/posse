@@ -1192,6 +1192,7 @@ class WorkspaceScreen extends StatelessWidget {
         size: _sessionTile,
         pinned: tab.pinned,
         parked: tab.parked,
+        lark: tab.lark,
       ),
       title: Text(
         cleanTitle(tab.title),

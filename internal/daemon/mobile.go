@@ -204,6 +204,7 @@ func (h mobileHost) State() mobile.State {
 		}
 	}
 	workerTitles, _ := d.store.WorkerTitles(termIDs)
+	larkIDs := d.larkTerminalIDs()
 	// 和桌面侧栏一样：有进行中的任务、又阻塞在 posse task wait 上或停着，是在等派出去的任务
 	coordinating := map[string]bool{}
 	if ts, err := d.store.Tasks(store.TaskFilter{Running: true}); err == nil {
@@ -253,6 +254,7 @@ func (h mobileHost) State() mobile.State {
 				Tasks:  coordinating[s.ID] && (d.waitingTasks(s.ID) || a.Status == agent.StatusIdle),
 				Unread: a.Status == agent.StatusIdle && v.agent != "" && v.unread,
 				Pinned: v.pinned,
+				Lark:   larkIDs[s.ID],
 			})
 		}
 		// 还没恢复或已固定休眠的终端也列出来，按 ID 去重；lost 点开时拉起，parked 须经 terminal.resume 显式唤醒。
@@ -264,7 +266,7 @@ func (h mobileHost) State() mobile.State {
 			title := cmp.Or(t.Title, t.SessionTitle, workerTitles[t.ID], lostFallback(t), t.Agent, "shell")
 			mw.Terminals = append(mw.Terminals, mobile.Terminal{
 				ID: t.ID, Title: title, Agent: t.Agent, SessionID: t.SessionID, CreatedAt: t.CreatedAt,
-				Lost: t.State == "lost", Pinned: t.Pinned, Parked: t.State == "parked",
+				Lost: t.State == "lost", Pinned: t.Pinned, Parked: t.State == "parked", Lark: larkIDs[t.ID],
 			})
 		}
 		if len(lost[w.ID]) > 0 {

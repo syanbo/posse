@@ -178,27 +178,52 @@ void main() {
       receiver.emitVideo();
       await tester.pumpAndSettle();
 
-      Future<void> hideViaToolbar() async {
+      Future<void> hideViaSettings() async {
         await tester.tap(find.byKey(const Key('desk-toolbar-toggle')));
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const Key('desk-toolbar-hide')));
+        // 悬浮工具条不再放无文字的小眼睛按钮，防止误触
+        expect(find.byKey(const Key('desk-toolbar-hide')), findsNothing);
+        await tester.tap(find.byKey(const Key('desk-toolbar-settings')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('desk-settings-hide-chrome')));
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('desk-toolbar')), findsNothing);
         expect(find.byKey(const Key('desk-toolbar-back')), findsNothing);
         expect(find.byKey(const Key('desk-status')), findsNothing);
         expect(find.byKey(const Key('desk-chrome-restore')), findsOneWidget);
+        expect(find.byKey(const Key('desk-chrome-hidden-pill')), findsOneWidget);
       }
 
-      // 1. 通过侧边恢复把手恢复
-      await hideViaToolbar();
+      // 1. 通过右侧恢复钮恢复（并验证支持沿右边上下拖动）
+      await hideViaSettings();
       expect(find.text(_zh.deskToolbarHiddenHint), findsOneWidget);
+      final handleBefore = tester.getCenter(
+        find.byKey(const Key('desk-chrome-restore')),
+      );
+      await tester.drag(
+        find.byKey(const Key('desk-chrome-restore')),
+        const Offset(0, 60),
+      );
+      await tester.pumpAndSettle();
+      final handleAfter = tester.getCenter(
+        find.byKey(const Key('desk-chrome-restore')),
+      );
+      expect(handleAfter.dy, greaterThan(handleBefore.dy + 20));
       await tester.tap(find.byKey(const Key('desk-chrome-restore')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('desk-toolbar')), findsOneWidget);
+      expect(find.byKey(const Key('desk-chrome-restore')), findsNothing);
+      expect(find.byKey(const Key('desk-chrome-hidden-pill')), findsNothing);
+
+      // 1b. 通过毛玻璃提示胶囊里的「恢复」按钮立即撤销隐藏
+      await hideViaSettings();
+      await tester.tap(find.byKey(const Key('desk-chrome-restore-undo')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('desk-toolbar')), findsOneWidget);
       expect(find.byKey(const Key('desk-chrome-restore')), findsNothing);
 
       // 2. 通过三指轻点恢复，且不向 Mac 发送任何鼠标/滚轮输入包
-      await hideViaToolbar();
+      await hideViaSettings();
       receiver.timeline.clear();
       final f1 = await tester.startGesture(const Offset(300, 200), pointer: 11);
       final f2 = await tester.startGesture(const Offset(360, 200), pointer: 12);
@@ -299,7 +324,7 @@ void main() {
           (deskEventKeyDown, deskModHid(DeskMod.command), deskModBit(DeskMod.command)),
           (deskEventKeyDown, 0x2B, deskModBit(DeskMod.command)),
           (deskEventKeyUp, 0x2B, deskModBit(DeskMod.command)),
-          (deskEventKeyUp, deskModHid(DeskMod.command), deskModBit(DeskMod.command)),
+          (deskEventKeyUp, deskModHid(DeskMod.command), 0),
         ],
       );
 
@@ -313,7 +338,7 @@ void main() {
           (deskEventKeyDown, deskModHid(DeskMod.command), deskModBit(DeskMod.command)),
           (deskEventKeyDown, 0x2C, deskModBit(DeskMod.command)),
           (deskEventKeyUp, 0x2C, deskModBit(DeskMod.command)),
-          (deskEventKeyUp, deskModHid(DeskMod.command), deskModBit(DeskMod.command)),
+          (deskEventKeyUp, deskModHid(DeskMod.command), 0),
         ],
       );
 
@@ -327,7 +352,7 @@ void main() {
           (deskEventKeyDown, deskModHid(DeskMod.control), deskModBit(DeskMod.control)),
           (deskEventKeyDown, 0x51, deskModBit(DeskMod.control)),
           (deskEventKeyUp, 0x51, deskModBit(DeskMod.control)),
-          (deskEventKeyUp, deskModHid(DeskMod.control), deskModBit(DeskMod.control)),
+          (deskEventKeyUp, deskModHid(DeskMod.control), 0),
         ],
       );
 
@@ -341,7 +366,7 @@ void main() {
           (deskEventKeyDown, deskModHid(DeskMod.shift), deskModBit(DeskMod.shift)),
           (deskEventKeyDown, 0x2B, deskModBit(DeskMod.shift)),
           (deskEventKeyUp, 0x2B, deskModBit(DeskMod.shift)),
-          (deskEventKeyUp, deskModHid(DeskMod.shift), deskModBit(DeskMod.shift)),
+          (deskEventKeyUp, deskModHid(DeskMod.shift), 0),
         ],
       );
 
@@ -506,13 +531,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('desk-observe-switch')));
       await tester.pumpAndSettle();
-      Navigator.of(
-        tester.element(find.byKey(const Key('desk-observe-switch'))),
-      ).pop();
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('desk-toolbar-toggle')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('desk-toolbar-hide')));
+      await tester.tap(find.byKey(const Key('desk-settings-hide-chrome')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('desk-toolbar')), findsNothing);
       expect(find.byKey(const Key('desk-observe-pill')), findsOneWidget);
@@ -594,6 +613,60 @@ void main() {
 
       await tester.pumpWidget(const SizedBox.shrink());
       await _flush(tester);
+    },
+  );
+
+  testWidgets(
+    'hidden text field keeps autocorrect and suggestions enabled for iOS Chinese IMEs',
+    (tester) async {
+      addTearDown(tester.view.reset);
+      _mockChannels(tester);
+      _setSurface(tester, const Size(400, 840));
+
+      final rpc = _FakeRpc();
+      final receiver = _FakeReceiver();
+      final model = _FakeModel(rpc);
+      addTearDown(model.dispose);
+      addTearDown(rpc.frames.close);
+      addTearDown(receiver.frames.close);
+      model.updateSettings((s) => s.deskGesturesSeen = true);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: const Locale('zh'),
+          home: DeskPage(model: model, receiver: receiver),
+        ),
+      );
+      await tester.pump();
+      receiver.emitVideo();
+      await tester.pumpAndSettle();
+
+      // 隐藏输入框保留自动纠错与候选建议，避免 iOS 第三方输入法（如微信输入法）锁死「中/英」键
+      final editable = tester.widget<EditableText>(
+        find.byType(EditableText).first,
+      );
+      expect(editable.autocorrect, isTrue);
+      expect(editable.enableSuggestions, isTrue);
+
+      // 展开悬浮工具条并点亮快捷键按钮，确认高亮底色相对外框保留内缩留白而非贴边撑满
+      await tester.tap(find.byKey(const Key('desk-toolbar-toggle')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('desk-toolbar-shortcuts')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('desk-toolbar-toggle')));
+      await tester.pumpAndSettle();
+
+      final keysBtn = find.byKey(const Key('desk-toolbar-shortcuts'));
+      final padding = tester.widget<Padding>(
+        find.descendant(of: keysBtn, matching: find.byType(Padding)).first,
+      );
+      expect(padding.padding, const EdgeInsets.all(4));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
     },
   );
 }

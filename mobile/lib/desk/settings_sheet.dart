@@ -13,6 +13,7 @@ Future<bool?> showDeskSettings(
   required Future<void> Function() forgetPasswords,
   bool observeOnly = false,
   ValueChanged<bool>? onObserveOnlyChanged,
+  VoidCallback? onHideChrome,
 }) => showModalBottomSheet<bool>(
   context: context,
   showDragHandle: true,
@@ -23,6 +24,7 @@ Future<bool?> showDeskSettings(
     forgetPasswords: forgetPasswords,
     observeOnly: observeOnly,
     onObserveOnlyChanged: onObserveOnlyChanged,
+    onHideChrome: onHideChrome,
   ),
 );
 
@@ -32,12 +34,14 @@ class _DeskSettings extends StatefulWidget {
     required this.forgetPasswords,
     required this.observeOnly,
     required this.onObserveOnlyChanged,
+    required this.onHideChrome,
   });
 
   final PosseAppModel model;
   final Future<void> Function() forgetPasswords;
   final bool observeOnly;
   final ValueChanged<bool>? onObserveOnlyChanged;
+  final VoidCallback? onHideChrome;
 
   @override
   State<_DeskSettings> createState() => _DeskSettingsState();
@@ -155,6 +159,16 @@ class _DeskSettingsState extends State<_DeskSettings> {
                               widget.onObserveOnlyChanged!(value);
                             },
                           ),
+                        ),
+                      if (widget.onHideChrome != null)
+                        RowTile(
+                          key: const Key('desk-settings-hide-chrome'),
+                          title: Text(l.deskToolbarHide),
+                          subtitle: Text(l.deskToolbarHideNote),
+                          onTap: () {
+                            Navigator.of(context).pop();
+                            widget.onHideChrome!();
+                          },
                         ),
                     ],
                   ),

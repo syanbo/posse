@@ -129,9 +129,6 @@ void main() {
     expect(info.platform, 'linux');
     expect(info.edition, 'headless');
     expect(info.managed, isTrue);
-    expect(info.autostart?.kind, 'systemd');
-    expect(info.autostart?.writable, isTrue);
-    expect(info.autostart?.linger, 'no');
 
     final mem = HostMemoryData.fromJson({
       'totalKB': 131072,
@@ -184,291 +181,7 @@ void main() {
   });
 
   testWidgets(
-    'same-computer transport swap reconciles after late write finishes',
-    (tester) async {
-      var serverEnabled = true;
-      final writeCompleter = Completer<Map<String, Object?>>();
-
-      final wsRpc = _HostFakeRpc((method, params) async {
-        if (method == 'posse.host.info') {
-          return _hostInfoPayload(enabled: serverEnabled);
-        }
-        if (method == 'posse.host.memory') {
-          return {'totalKB': 0, 'workspaces': []};
-        }
-        if (method == 'posse.host.autostartSet') {
-          return writeCompleter.future;
-        }
-        return {};
-      });
-
-      var quicInfoReads = 0;
-      final quicRpc = _HostFakeRpc((method, params) async {
-        if (method == 'posse.host.info') {
-          quicInfoReads++;
-          return _hostInfoPayload(enabled: serverEnabled);
-        }
-        if (method == 'posse.host.memory') {
-          return {'totalKB': 0, 'workspaces': []};
-        }
-        return {};
-      });
-
-      final model = _HostFakeModel(rpc: wsRpc, computerId: 'comp-a');
-      await tester.pumpWidget(
-        MaterialApp(
-          locale: const Locale('zh'),
-          theme: posseTheme(Brightness.light),
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-          home: HostDetailsScreen(model: model),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      // 初始为开启
-      Switch sw() => tester.widget<Switch>(find.byType(Switch));
-      expect(sw().value, isTrue);
-      expect(sw().onChanged, isNotNull);
-
-      // 在 WS 上触发关闭写入（保持在途）
-      await tester.tap(find.byType(Switch));
-      await tester.pump();
-      expect(sw().onChanged, isNull);
-
-      // 同机切换传输 WS -> QUIC；QUIC 首次读先返回仍为开启（写还没落盘）
-      model.swapTransport(quicRpc);
-      await tester.pump();
-      await tester.pump();
-      expect(quicInfoReads, 1);
-      // 旧写未结束前开关必须保持锁定，防止重复提交
-      expect(sw().onChanged, isNull);
-
-      // 随后旧 WS 写操作落盘成功，把服务端改为关闭
-      serverEnabled = false;
-      writeCompleter.complete(
-        (_hostInfoPayload(enabled: false)['autostart'] as Map<String, Object?>),
-      );
-      await tester.pumpAndSettle();
-
-      // 应自动在 QUIC 新连接上重拉对账，显示真实状态 false 并解锁开关
-      expect(quicInfoReads, 2);
-      expect(sw().value, isFalse);
-      expect(sw().onChanged, isNotNull);
-    },
-  );
-
-  testWidgets(
-    'failed autostart write with failed reconcile keeps switch locked until refresh',
-    (tester) async {
-      var failInfo = false;
-      final rpc = _HostFakeRpc((method, params) async {
-        if (method == 'posse.host.info') {
-          if (failInfo) throw Exception('network lost');
-          return _hostInfoPayload(enabled: true);
-        }
-        if (method == 'posse.host.memory') {
-          return {'totalKB': 0, 'workspaces': []};
-        }
-        if (method == 'posse.host.autostartSet') {
-          failInfo = true;
-          throw Exception('timeout');
-        }
-        return {};
-      });
-
-      final model = _HostFakeModel(rpc: rpc, computerId: 'comp-a');
-      await tester.pumpWidget(
-        MaterialApp(
-          locale: const Locale('zh'),
-          theme: posseTheme(Brightness.light),
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-          home: HostDetailsScreen(model: model),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      Switch sw() => tester.widget<Switch>(find.byType(Switch));
-      expect(sw().onChanged, isNotNull);
-
-      // 写失败且随后的对账读也失败 -> 开关应保持禁用，不拿未知终态误解锁
-      await tester.tap(find.byType(Switch));
-      await tester.pumpAndSettle();
-      expect(sw().onChanged, isNull);
-
-      // 网络恢复后下拉刷新 -> 成功对账后重新解锁开关
-      failInfo = false;
-      final refresh = tester
-          .state<RefreshIndicatorState>(find.byType(RefreshIndicator))
-          .show();
-      await tester.pumpAndSettle();
-      await refresh;
-      await tester.pumpAndSettle();
-      expect(sw().onChanged, isNotNull);
-    },
-  );
-
-  testWidgets(
-    'switching A -> B -> A isolates stale write reply from first visit to A',
-    (tester) async {
-      final oldWriteA = Completer<Map<String, Object?>>();
-      final newWriteA = Completer<Map<String, Object?>>();
-      var writeCallsA = 0;
-
-      final rpcA1 = _HostFakeRpc((method, params) async {
-        if (method == 'posse.host.info') {
-          return _hostInfoPayload(enabled: true);
-        }
-        if (method == 'posse.host.memory') {
-          return {'totalKB': 0, 'workspaces': []};
-        }
-        if (method == 'posse.host.autostartSet') {
-          writeCallsA++;
-          return oldWriteA.future;
-        }
-        return {};
-      });
-      final rpcB = _HostFakeRpc((method, params) async {
-        if (method == 'posse.host.info') {
-          return _hostInfoPayload(enabled: false);
-        }
-        if (method == 'posse.host.memory') {
-          return {'totalKB': 0, 'workspaces': []};
-        }
-        return {};
-      });
-      final rpcA2 = _HostFakeRpc((method, params) async {
-        if (method == 'posse.host.info') {
-          return _hostInfoPayload(enabled: true);
-        }
-        if (method == 'posse.host.memory') {
-          return {'totalKB': 0, 'workspaces': []};
-        }
-        if (method == 'posse.host.autostartSet') {
-          writeCallsA++;
-          return newWriteA.future;
-        }
-        return {};
-      });
-
-      final model = _HostFakeModel(rpc: rpcA1, computerId: 'comp-a');
-      await tester.pumpWidget(
-        MaterialApp(
-          locale: const Locale('zh'),
-          theme: posseTheme(Brightness.light),
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-          home: HostDetailsScreen(model: model),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      Switch sw() => tester.widget<Switch>(find.byType(Switch));
-
-      // 第 1 次在 A 发起写入（挂起）
-      await tester.tap(find.byType(Switch));
-      await tester.pump();
-      expect(writeCallsA, 1);
-
-      // 切到 B，再切回 A（新代次）
-      model.switchComputer('comp-b', rpcB);
-      await tester.pumpAndSettle();
-      model.switchComputer('comp-a', rpcA2);
-      await tester.pumpAndSettle();
-
-      // 第 2 次在 A 发起新写入（挂起）
-      await tester.tap(find.byType(Switch));
-      await tester.pump();
-      expect(writeCallsA, 2);
-      expect(sw().onChanged, isNull);
-
-      // 此时第 1 次旧 A 写入迟到返回 -> 绝不能消耗第 2 次写入的锁定状态
-      oldWriteA.complete(
-        (_hostInfoPayload(enabled: false)['autostart'] as Map<String, Object?>),
-      );
-      await tester.pump();
-      await tester.pump();
-      expect(sw().onChanged, isNull);
-
-      // 第 2 次新 A 写入真正完成后才解锁
-      newWriteA.complete(
-        (_hostInfoPayload(enabled: false)['autostart'] as Map<String, Object?>),
-      );
-      await tester.pumpAndSettle();
-      expect(sw().value, isFalse);
-      expect(sw().onChanged, isNotNull);
-    },
-  );
-
-  testWidgets('a late reconcile cannot overwrite a more recent write', (
-    tester,
-  ) async {
-    var infoCall = 0;
-    var writeCall = 0;
-    final staleReconcile = Completer<Map<String, Object?>>();
-
-    final rpc = _HostFakeRpc((method, params) async {
-      if (method == 'posse.host.info') {
-        infoCall++;
-        // 第 1 次初始读返回开启；第 2 次自动对账挂起；第 3 次手动刷新返回开启。
-        if (infoCall == 2) return staleReconcile.future;
-        return _hostInfoPayload(enabled: true);
-      }
-      if (method == 'posse.host.memory') {
-        return {'totalKB': 0, 'workspaces': []};
-      }
-      if (method == 'posse.host.autostartSet') {
-        writeCall++;
-        if (writeCall == 1) throw Exception('first write failed');
-        return (_hostInfoPayload(enabled: false)['autostart']
-            as Map<String, Object?>);
-      }
-      return {};
-    });
-
-    final model = _HostFakeModel(rpc: rpc, computerId: 'comp-a');
-    await tester.pumpWidget(
-      MaterialApp(
-        locale: const Locale('zh'),
-        theme: posseTheme(Brightness.light),
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
-        supportedLocales: AppLocalizations.supportedLocales,
-        home: HostDetailsScreen(model: model),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    Switch sw() => tester.widget<Switch>(find.byType(Switch));
-
-    // 第 1 次写失败 -> 触发自动对账（挂起）
-    await tester.tap(find.byType(Switch));
-    await tester.pump();
-    await tester.pump();
-    expect(sw().onChanged, isNull);
-
-    // 下拉刷新成功并解锁
-    final refresh = tester
-        .state<RefreshIndicatorState>(find.byType(RefreshIndicator))
-        .show();
-    await tester.pumpAndSettle();
-    await refresh;
-    await tester.pumpAndSettle();
-    expect(sw().onChanged, isNotNull);
-
-    // 第 2 次写成功关闭自启
-    await tester.tap(find.byType(Switch));
-    await tester.pumpAndSettle();
-    expect(sw().value, isFalse);
-
-    // 第 1 次失败写留下的旧对账此刻迟到返回开启 -> 绝不能覆盖第 2 次成功写入
-    staleReconcile.complete(_hostInfoPayload(enabled: true));
-    await tester.pumpAndSettle();
-    expect(sw().value, isFalse);
-  });
-
-  testWidgets(
-    'full macOS edition hides headless LaunchAgent status and plist path',
+    'host details shows overview and resources without autostart section',
     (tester) async {
       final rpc = _HostFakeRpc((method, params) async {
         if (method == 'posse.host.info') {
@@ -486,11 +199,11 @@ void main() {
             'autostart': {
               'supported': true,
               'kind': 'launchd',
-              'managed': false,
-              'writable': false,
-              'installed': false,
-              'enabled': false,
-              'active': false,
+              'managed': true,
+              'writable': true,
+              'installed': true,
+              'enabled': true,
+              'active': true,
               'path':
                   '/Users/dev/Library/LaunchAgents/com.dengbo.posse.server.plist',
             },
@@ -529,8 +242,9 @@ void main() {
       expect((connRight - copyRight).abs(), lessThan(1.0));
       expect((pidRight - copyRight).abs(), lessThan(1.0));
 
-      // 完整版只提示在目标机 Posse.app 管理，不误导展示无头 LaunchAgent 与 plist 路径
-      expect(find.textContaining('Posse.app'), findsWidgets);
+      // 主机详情页不再展示开机自启区块与开关
+      expect(find.text('开机自启'), findsNothing);
+      expect(find.byType(PosseSwitch), findsNothing);
       expect(find.text('macOS LaunchAgent'), findsNothing);
       expect(find.textContaining('com.dengbo.posse.server.plist'), findsNothing);
     },
@@ -603,8 +317,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // 托管自启使用统一的 PosseSwitch
-      expect(find.byType(PosseSwitch), findsOneWidget);
+      // 不再渲染开机自启开关
+      expect(find.byType(PosseSwitch), findsNothing);
 
       // 滚到终端列表：限定在工作区卡片内验证，不显示裸 ID，匹配到的会话显示清洗后的标题，普通无标题终端回退为「终端」
       final wsCard = find.byKey(const ValueKey('host-ws-w1'));
@@ -756,70 +470,6 @@ void main() {
 
       expect(closedOnA, isEmpty);
       expect(closedOnB, isEmpty);
-    },
-  );
-
-  testWidgets(
-    'poll started before a failed autostart write cannot unlock switch or discard reconcile',
-    (tester) async {
-      final stalePoll = Completer<Map<String, Object?>>();
-      final reconcile = Completer<Map<String, Object?>>();
-      var infoCall = 0;
-
-      final rpc = _HostFakeRpc((method, params) async {
-        if (method == 'posse.host.info') {
-          infoCall++;
-          if (infoCall == 1) return _hostInfoPayload(enabled: true);
-          if (infoCall == 2) return stalePoll.future; // 写前发出的后台轮询
-          return reconcile.future; // 写失败后的权威对账
-        }
-        if (method == 'posse.host.memory') {
-          return {'totalKB': 0, 'workspaces': []};
-        }
-        if (method == 'posse.host.autostartSet') {
-          throw Exception('write failed');
-        }
-        return {};
-      });
-
-      final model = _HostFakeModel(rpc: rpc, computerId: 'comp-a');
-      await tester.pumpWidget(
-        MaterialApp(
-          locale: const Locale('zh'),
-          theme: posseTheme(Brightness.dark),
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-          home: HostDetailsScreen(model: model),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      Switch sw() => tester.widget<Switch>(find.byType(Switch));
-      expect(sw().value, isTrue);
-
-      // 推进 10s 触发一轮静默轮询（挂起在 stalePoll）
-      await tester.pump(const Duration(seconds: 10));
-      expect(infoCall, 2);
-
-      // 轮询在途期间发起写自启 -> 写失败并启动对账（挂起在 reconcile）
-      await tester.tap(find.byType(Switch));
-      await tester.pump();
-      await tester.pump();
-      expect(infoCall, 3);
-      expect(sw().onChanged, isNull);
-
-      // 写前旧轮询此刻返回 enabled=false -> 绝不能提前解锁开关，也不能作废 reconcile
-      stalePoll.complete(_hostInfoPayload(enabled: false));
-      await tester.pump();
-      await tester.pump();
-      expect(sw().onChanged, isNull);
-      expect(sw().value, isTrue);
-
-      // 权威对账返回 enabled=true -> 正确保持 true 并解锁开关
-      reconcile.complete(_hostInfoPayload(enabled: true));
-      await tester.pumpAndSettle();
-      expect(sw().value, isTrue);
-      expect(sw().onChanged, isNotNull);
     },
   );
 

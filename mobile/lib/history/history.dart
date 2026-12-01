@@ -638,6 +638,7 @@ class _HistorySessionScreenState extends State<HistorySessionScreen> {
                   size: Ic.medium,
                   pinned: widget.parkedTab?.pinned == true,
                   parked: widget.parkedTab != null,
+                  lark: widget.parkedTab?.lark == true,
                 ),
                 const SizedBox(width: 6),
                 Expanded(

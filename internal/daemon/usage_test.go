@@ -188,3 +188,35 @@ func TestContextWriteFailureKeepsPlanUsage(t *testing.T) {
 		t.Fatalf("plan usage lost: %+v", got)
 	}
 }
+
+// 桌面在 ui.json 调整过的 usageOrder 会同步到常驻进程输出的套餐列表顺序，未列出的项保持原顺序排在后面。
+func TestUsageOrderFromUIState(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	d := &Daemon{cfg: Config{Home: home}}
+	d.agents.path = home
+	d.usage.store = usage.Open(home)
+	d.usage.store.SetCursorOff(true)
+	d.usage.store.SetCodexOff(true)
+	now := time.Now().UnixMilli()
+	for _, name := range []string{"claude", "codex", "cursor", "antigravity"} {
+		d.usage.store.Update(usage.Usage{
+			Agent:     name,
+			Windows:   []usage.Window{{Percent: 10, Minutes: 300}},
+			UpdatedAt: now,
+		})
+	}
+	uiJSON := `{"usageOrder":["antigravity","cursor","unknown","antigravity"]}`
+	if err := os.WriteFile(filepath.Join(home, "ui.json"), []byte(uiJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := d.usageSnapshot(false)
+	var got []string
+	for _, u := range st.Usages {
+		got = append(got, u.Agent)
+	}
+	want := []string{"antigravity", "cursor", "claude", "codex"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("usage order = %v, want %v", got, want)
+	}
+}

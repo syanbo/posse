@@ -9,21 +9,23 @@ import 'key_bar.dart' show deskModHold;
 import 'mods.dart';
 import 'wire.dart' show deskShortcutTooltip, deskSpaceLabel;
 
-/// 操控台展示内置紧凑键盘所需的最低下半屏可用高度（保证触控板仍有约 110 pt）。
+/// 操控台展示内置 Mac 键盘所需的最低下半屏可用高度（保证触控板仍有约 110 pt）。
 const deskLaptopMinKeyboardHeight = 280.0;
 
 const _topBarHeightNormal = 36.0;
 const _topBarHeightTight = 32.0;
 const _minTrackpadHeight = 110.0;
 const _keyRowHeightMin = 22.0;
-const _keyRowHeightMax = 36.0;
+const _keyRowHeightMax = 40.0;
 const _controlMinWidth = 36.0;
+const _ansiTotalUnits = 14.5;
 
 class _CharKey {
-  const _CharKey(this.base, this.shifted);
+  const _CharKey(this.base, this.shifted, {this.isLetter = false});
 
   final String base;
   final String shifted;
+  final bool isLetter;
 }
 
 const _rowDigits = [
@@ -43,43 +45,43 @@ const _rowDigits = [
 ];
 
 const _rowTop = [
-  _CharKey('q', 'Q'),
-  _CharKey('w', 'W'),
-  _CharKey('e', 'E'),
-  _CharKey('r', 'R'),
-  _CharKey('t', 'T'),
-  _CharKey('y', 'Y'),
-  _CharKey('u', 'U'),
-  _CharKey('i', 'I'),
-  _CharKey('o', 'O'),
-  _CharKey('p', 'P'),
+  _CharKey('q', 'Q', isLetter: true),
+  _CharKey('w', 'W', isLetter: true),
+  _CharKey('e', 'E', isLetter: true),
+  _CharKey('r', 'R', isLetter: true),
+  _CharKey('t', 'T', isLetter: true),
+  _CharKey('y', 'Y', isLetter: true),
+  _CharKey('u', 'U', isLetter: true),
+  _CharKey('i', 'I', isLetter: true),
+  _CharKey('o', 'O', isLetter: true),
+  _CharKey('p', 'P', isLetter: true),
   _CharKey('[', '{'),
   _CharKey(']', '}'),
   _CharKey(r'\', '|'),
 ];
 
 const _rowHome = [
-  _CharKey('a', 'A'),
-  _CharKey('s', 'S'),
-  _CharKey('d', 'D'),
-  _CharKey('f', 'F'),
-  _CharKey('g', 'G'),
-  _CharKey('h', 'H'),
-  _CharKey('j', 'J'),
-  _CharKey('k', 'K'),
-  _CharKey('l', 'L'),
+  _CharKey('a', 'A', isLetter: true),
+  _CharKey('s', 'S', isLetter: true),
+  _CharKey('d', 'D', isLetter: true),
+  _CharKey('f', 'F', isLetter: true),
+  _CharKey('g', 'G', isLetter: true),
+  _CharKey('h', 'H', isLetter: true),
+  _CharKey('j', 'J', isLetter: true),
+  _CharKey('k', 'K', isLetter: true),
+  _CharKey('l', 'L', isLetter: true),
   _CharKey(';', ':'),
   _CharKey("'", '"'),
 ];
 
 const _rowBottom = [
-  _CharKey('z', 'Z'),
-  _CharKey('x', 'X'),
-  _CharKey('c', 'C'),
-  _CharKey('v', 'V'),
-  _CharKey('b', 'B'),
-  _CharKey('n', 'N'),
-  _CharKey('m', 'M'),
+  _CharKey('z', 'Z', isLetter: true),
+  _CharKey('x', 'X', isLetter: true),
+  _CharKey('c', 'C', isLetter: true),
+  _CharKey('v', 'V', isLetter: true),
+  _CharKey('b', 'B', isLetter: true),
+  _CharKey('n', 'N', isLetter: true),
+  _CharKey('m', 'M', isLetter: true),
   _CharKey(',', '<'),
   _CharKey('.', '>'),
   _CharKey('/', '?'),
@@ -92,13 +94,28 @@ const _deckModOrder = [
   DeskMod.command,
 ];
 
-const _deckActionKeys = [
+/// 内置 Mac 键盘展开时，顶排仅放不与主键盘重复的功能/系统快捷键。
+const _deckUtilityKeys = [
+  'Esc',
+  'ForwardDelete',
+  'switchInput',
+  'spaceLeft',
+  'spaceRight',
+  'missionControl',
+  'switchApp',
+  'spotlight',
+  'appWindows',
+];
+
+/// 收起内置键盘（大触控板或系统软键盘）时，顶排补回常用导航与修饰键。
+const _deckCollapsedActionKeys = [
   'Esc',
   'Tab',
   '←',
   '↓',
   '↑',
   '→',
+  'switchInput',
   'spaceLeft',
   'spaceRight',
   'missionControl',
@@ -108,7 +125,7 @@ const _deckActionKeys = [
 ];
 
 /// 横向半折（笔记本姿态）的下半屏操控台：
-/// 顶排控制条 + 中段内置紧凑 Mac 键盘（可切换系统键盘或大触控板收起） + 底段独立矩形触控板。
+/// 顶排功能条 + 中段按真实 14.5u MacBook ANSI 排布的 5 排键盘 + 底段独立矩形触控板。
 class DeskLaptopDeck extends StatelessWidget {
   const DeskLaptopDeck({
     super.key,
@@ -164,6 +181,7 @@ class DeskLaptopDeck extends StatelessWidget {
         child: LayoutBuilder(
           builder: (context, constraints) {
             final maxH = constraints.maxHeight;
+            final maxW = constraints.maxWidth;
             final tight = maxH < 320;
             final outerV = tight ? 4.0 : 6.0;
             final sectionGap = tight ? 6.0 : 8.0;
@@ -198,7 +216,12 @@ class DeskLaptopDeck extends StatelessWidget {
                 children: [
                   SizedBox(
                     height: topBarH,
-                    child: _buildControlBar(c, l),
+                    child: _buildControlBar(
+                      c,
+                      l,
+                      showKeyboard: showKeyboard,
+                      compactToggle: maxW < 420,
+                    ),
                   ),
                   if (showKeyboard) ...[
                     SizedBox(height: tight ? 6 : 8),
@@ -223,7 +246,13 @@ class DeskLaptopDeck extends StatelessWidget {
     );
   }
 
-  Widget _buildControlBar(PosseColors c, AppLocalizations l) {
+  Widget _buildControlBar(
+    PosseColors c,
+    AppLocalizations l, {
+    required bool showKeyboard,
+    required bool compactToggle,
+  }) {
+    final actions = showKeyboard ? _deckUtilityKeys : _deckCollapsedActionKeys;
     return Row(
       children: [
         Expanded(
@@ -231,24 +260,34 @@ class DeskLaptopDeck extends StatelessWidget {
             scrollDirection: Axis.horizontal,
             child: Row(
               children: [
-                for (var i = 0; i < _deckModOrder.length; i++) ...[
-                  if (i > 0) const SizedBox(width: 4),
-                  _DeckModButton(
-                    buttonKey: Key('desk-laptop-mod-${_deckModOrder[i].name}'),
-                    label: deskModMark[_deckModOrder[i]]!,
-                    mode: mods.mode(_deckModOrder[i]),
-                    onTap: () => onModTap(_deckModOrder[i]),
-                    onLock: () => onModLock(_deckModOrder[i]),
-                  ),
+                if (!showKeyboard) ...[
+                  for (var i = 0; i < _deckModOrder.length; i++) ...[
+                    if (i > 0) const SizedBox(width: 4),
+                    _DeckModButton(
+                      buttonKey: Key(
+                        'desk-laptop-mod-${_deckModOrder[i].name}',
+                      ),
+                      label: deskModMark[_deckModOrder[i]]!,
+                      mode: mods.mode(_deckModOrder[i]),
+                      onTap: () => onModTap(_deckModOrder[i]),
+                      onLock: () => onModLock(_deckModOrder[i]),
+                    ),
+                  ],
+                  const SizedBox(width: 6),
                 ],
-                const SizedBox(width: 6),
-                for (var i = 0; i < _deckActionKeys.length; i++) ...[
+                for (var i = 0; i < actions.length; i++) ...[
                   if (i > 0) const SizedBox(width: 4),
                   _DeckChipButton(
-                    buttonKey: Key('desk-laptop-action-${_deckActionKeys[i]}'),
-                    label: deskSpaceLabel(l, _deckActionKeys[i]),
-                    tooltip: deskShortcutTooltip(l, _deckActionKeys[i]),
-                    onTap: () => onKey(_deckActionKeys[i]),
+                    buttonKey: actions[i] == 'ForwardDelete'
+                        ? const Key('desk-laptop-key-forward-delete')
+                        : Key('desk-laptop-action-${actions[i]}'),
+                    label: actions[i] == 'ForwardDelete'
+                        ? '⌦'
+                        : deskSpaceLabel(l, actions[i]),
+                    tooltip: actions[i] == 'ForwardDelete'
+                        ? l.deskLaptopForwardDelete
+                        : deskShortcutTooltip(l, actions[i]),
+                    onTap: () => onKey(actions[i]),
                   ),
                 ],
               ],
@@ -258,7 +297,8 @@ class DeskLaptopDeck extends StatelessWidget {
         const SizedBox(width: 6),
         _DeckIconToggle(
           buttonKey: const Key('desk-laptop-ime'),
-          icon: systemKeyboardUp ? Reicons.keyboardHide : Reicons.globe,
+          icon: systemKeyboardUp ? Reicons.keyboardHide : Reicons.keyboard,
+          label: compactToggle ? null : l.deskLaptopSystemKeyboard,
           tooltip: l.deskLaptopSystemKeyboard,
           active: systemKeyboardUp,
           onTap: onToggleSystemKeyboard,
@@ -282,129 +322,280 @@ class DeskLaptopDeck extends StatelessWidget {
     required double rowHeight,
     required double rowGap,
   }) {
-    final gap = rowGap == 2.0 ? const SizedBox(height: 2) : const SizedBox(height: 4);
-    final colGap = const SizedBox(width: 4);
+    final gap = rowGap == 2.0
+        ? const SizedBox(height: 2)
+        : const SizedBox(height: 4);
 
-    Widget charKey(_CharKey spec) {
-      final label = shifted ? spec.shifted : spec.base;
-      return Expanded(
-        flex: 10,
-        child: _DeckKeyCap(
-          keyCapKey: Key('desk-laptop-key-${spec.base}'),
-          label: label,
-          height: rowHeight,
-          color: c.raised,
-          textColor: c.text,
-          onTap: () => onChar(spec.base, spec.shifted),
-        ),
-      );
-    }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final availW = constraints.maxWidth;
+        final colGap = availW < 460 ? 2.0 : 4.0;
+        final colSpacer = colGap == 2.0
+            ? const SizedBox(width: 2)
+            : const SizedBox(width: 4);
+        // 真实 MacBook ANSI 14.5u 网格：pitch = (W + g) / 14.5，任意 k u 键宽 k*pitch - g。
+        // 每行最后一个键交由 Expanded 吸收浮点尾差，所有 1u 字符键跨行等宽并保持 0.5u/0.25u/0.5u 错位。
+        final pitch = (availW + colGap) / _ansiTotalUnits;
+        double keyW(double units) =>
+            (units * pitch - colGap).clamp(0.0, availW);
 
-    Widget actionKey({
-      required Key keyCapKey,
-      required String label,
-      required String tooltip,
-      required int flex,
-      required VoidCallback onTap,
-    }) {
-      return Expanded(
-        flex: flex,
-        child: Tooltip(
-          message: tooltip,
-          child: _DeckKeyCap(
-            keyCapKey: keyCapKey,
-            label: label,
-            height: rowHeight,
-            color: c.fill,
-            textColor: c.text,
-            onTap: onTap,
-          ),
-        ),
-      );
-    }
+        Widget sizedCell(double units, Widget child, {bool fillLast = false}) {
+          if (fillLast) return Expanded(child: child);
+          return SizedBox(width: keyW(units), child: child);
+        }
 
-    Widget row(List<Widget> cells) {
-      return Row(
-        children: [
-          for (var i = 0; i < cells.length; i++) ...[
-            if (i > 0) colGap,
-            cells[i],
-          ],
-        ],
-      );
-    }
-
-    return Column(
-      key: const Key('desk-laptop-keyboard'),
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        row([
-          for (final spec in _rowDigits) charKey(spec),
-          actionKey(
-            keyCapKey: const Key('desk-laptop-key-backspace'),
-            label: '⌫',
-            tooltip: l.deskLaptopBackspace,
-            flex: 15,
-            onTap: onBackspace,
-          ),
-        ]),
-        gap,
-        row([
-          for (final spec in _rowTop) charKey(spec),
-          actionKey(
-            keyCapKey: const Key('desk-laptop-key-forward-delete'),
-            label: '⌦',
-            tooltip: l.deskLaptopForwardDelete,
-            flex: 13,
-            onTap: () => onKey('ForwardDelete'),
-          ),
-        ]),
-        gap,
-        row([
-          for (final spec in _rowHome) charKey(spec),
-          actionKey(
-            keyCapKey: const Key('desk-laptop-key-return'),
-            label: '⏎',
-            tooltip: l.deskLaptopReturn,
-            flex: 18,
-            onTap: () => onKey('Enter'),
-          ),
-        ]),
-        gap,
-        row([
-          Expanded(
-            flex: 15,
-            child: _DeckModButton(
-              buttonKey: const Key('desk-laptop-key-shift'),
-              label: deskModMark[DeskMod.shift]!,
-              mode: mods.mode(DeskMod.shift),
+        Widget charKey(_CharKey spec, {bool fillLast = false}) {
+          final showDual = !spec.isLetter && rowHeight >= 32;
+          return sizedCell(
+            1.0,
+            _DeckKeyCap(
+              keyCapKey: Key('desk-laptop-key-${spec.base}'),
+              label: shifted ? spec.shifted : spec.base,
+              secondaryLabel: showDual
+                  ? (shifted ? spec.base : spec.shifted)
+                  : null,
+              largeLabel: spec.isLetter && rowHeight >= 32,
               height: rowHeight,
-              compactRadius: true,
-              onTap: () => onModTap(DeskMod.shift),
-              onLock: () => onModLock(DeskMod.shift),
+              color: c.raised,
+              borderColor: c.line,
+              textColor: c.text,
+              secondaryColor: c.faint,
+              onTap: () => onChar(spec.base, spec.shifted),
             ),
-          ),
-          for (final spec in _rowBottom) charKey(spec),
-        ]),
-        gap,
-        Row(
-          children: [
-            const Spacer(flex: 2),
-            Expanded(
-              flex: 8,
+            fillLast: fillLast,
+          );
+        }
+
+        Widget actionKey({
+          required Key keyCapKey,
+          required String label,
+          required String tooltip,
+          required double units,
+          required VoidCallback onTap,
+          bool fillLast = false,
+          Color? fillColor,
+          Color? inkColor,
+        }) {
+          return sizedCell(
+            units,
+            Tooltip(
+              message: tooltip,
               child: _DeckKeyCap(
-                keyCapKey: const Key('desk-laptop-key-space'),
-                label: l.deskLaptopSpace,
+                keyCapKey: keyCapKey,
+                label: label,
                 height: rowHeight,
-                color: c.raised,
-                textColor: c.muted,
-                onTap: () => onKey('Space'),
+                color: fillColor ?? c.fill,
+                borderColor: c.line,
+                textColor: inkColor ?? c.text,
+                onTap: onTap,
               ),
             ),
-            const Spacer(flex: 2),
+            fillLast: fillLast,
+          );
+        }
+
+        Widget modKey({
+          required Key buttonKey,
+          required DeskMod mod,
+          required double units,
+          bool fillLast = false,
+        }) {
+          return sizedCell(
+            units,
+            _DeckModButton(
+              buttonKey: buttonKey,
+              label: deskModMark[mod]!,
+              mode: mods.mode(mod),
+              height: rowHeight,
+              compactRadius: true,
+              bordered: true,
+              onTap: () => onModTap(mod),
+              onLock: () => onModLock(mod),
+            ),
+            fillLast: fillLast,
+          );
+        }
+
+        Widget row(List<Widget> cells) {
+          return Row(
+            children: [
+              for (var i = 0; i < cells.length; i++) ...[
+                if (i > 0) colSpacer,
+                cells[i],
+              ],
+            ],
+          );
+        }
+
+        final arrowHalfH = ((rowHeight - 2) / 2).clamp(10.0, rowHeight);
+
+        return Column(
+          key: const Key('desk-laptop-keyboard'),
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // 第 1 排：数字与符号 + ⌫（13 × 1u + 1.5u = 14.5u）
+            row([
+              for (final spec in _rowDigits) charKey(spec),
+              actionKey(
+                keyCapKey: const Key('desk-laptop-key-backspace'),
+                label: '⌫',
+                tooltip: l.deskLaptopBackspace,
+                units: 1.5,
+                fillLast: true,
+                onTap: onBackspace,
+              ),
+            ]),
+            gap,
+            // 第 2 排：⇥ Tab + QWERTYUIOP[]\（1.5u + 13 × 1u = 14.5u）
+            row([
+              actionKey(
+                keyCapKey: const Key('desk-laptop-key-tab'),
+                label: '⇥',
+                tooltip: 'Tab',
+                units: 1.5,
+                onTap: () => onKey('Tab'),
+              ),
+              for (var i = 0; i < _rowTop.length; i++)
+                charKey(_rowTop[i], fillLast: i == _rowTop.length - 1),
+            ]),
+            gap,
+            // 第 3 排：⇪ CapsLock + ASDFGHJKL;' + ⏎ Return（1.75u + 11 × 1u + 1.75u = 14.5u）
+            row([
+              actionKey(
+                keyCapKey: const Key('desk-laptop-key-capslock'),
+                label: '⇪',
+                tooltip: l.deskLaptopCapsLock,
+                units: 1.75,
+                onTap: () => onKey('CapsLock'),
+              ),
+              for (final spec in _rowHome) charKey(spec),
+              actionKey(
+                keyCapKey: const Key('desk-laptop-key-return'),
+                label: '⏎',
+                tooltip: l.deskLaptopReturn,
+                units: 1.75,
+                fillLast: true,
+                onTap: () => onKey('Enter'),
+              ),
+            ]),
+            gap,
+            // 第 4 排：左 ⇧ + ZXCVBNM,./ + 右 ⇧（2.25u + 10 × 1u + 2.25u = 14.5u）
+            row([
+              modKey(
+                buttonKey: const Key('desk-laptop-key-shift'),
+                mod: DeskMod.shift,
+                units: 2.25,
+              ),
+              for (final spec in _rowBottom) charKey(spec),
+              modKey(
+                buttonKey: const Key('desk-laptop-key-shift-right'),
+                mod: DeskMod.shift,
+                units: 2.25,
+                fillLast: true,
+              ),
+            ]),
+            gap,
+            // 第 5 排：🌐 ⌃ ⌥ ⌘ Space ⌘ ⌥ ← ↑/↓ →（1+1+1+1.25+5+1.25+1+1+1+1 = 14.5u）
+            row([
+              sizedCell(
+                1.0,
+                Tooltip(
+                  message: l.deskShortcutSwitchInputTip,
+                  child: _DeckKeyCap(
+                    keyCapKey: const Key('desk-laptop-key-input-source'),
+                    icon: Reicons.globe,
+                    height: rowHeight,
+                    color: c.fill,
+                    borderColor: c.line,
+                    textColor: c.text,
+                    onTap: () => onKey('switchInput'),
+                  ),
+                ),
+              ),
+              modKey(
+                buttonKey: const Key('desk-laptop-mod-control'),
+                mod: DeskMod.control,
+                units: 1.0,
+              ),
+              modKey(
+                buttonKey: const Key('desk-laptop-mod-option'),
+                mod: DeskMod.option,
+                units: 1.0,
+              ),
+              modKey(
+                buttonKey: const Key('desk-laptop-mod-command'),
+                mod: DeskMod.command,
+                units: 1.25,
+              ),
+              actionKey(
+                keyCapKey: const Key('desk-laptop-key-space'),
+                label: l.deskLaptopSpace,
+                tooltip: l.deskLaptopSpace,
+                units: 5.0,
+                fillColor: c.raised,
+                inkColor: c.muted,
+                onTap: () => onKey('Space'),
+              ),
+              modKey(
+                buttonKey: const Key('desk-laptop-mod-command-right'),
+                mod: DeskMod.command,
+                units: 1.25,
+              ),
+              modKey(
+                buttonKey: const Key('desk-laptop-mod-option-right'),
+                mod: DeskMod.option,
+                units: 1.0,
+              ),
+              actionKey(
+                keyCapKey: const Key('desk-laptop-key-left'),
+                label: '←',
+                tooltip: '←',
+                units: 1.0,
+                onTap: () => onKey('←'),
+              ),
+              sizedCell(
+                1.0,
+                SizedBox(
+                  height: rowHeight,
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      _DeckKeyCap(
+                        keyCapKey: const Key('desk-laptop-key-up'),
+                        label: '↑',
+                        compactFont: true,
+                        height: arrowHalfH,
+                        color: c.fill,
+                        borderColor: c.line,
+                        textColor: c.text,
+                        onTap: () => onKey('↑'),
+                      ),
+                      _DeckKeyCap(
+                        keyCapKey: const Key('desk-laptop-key-down'),
+                        label: '↓',
+                        compactFont: true,
+                        height: arrowHalfH,
+                        color: c.fill,
+                        borderColor: c.line,
+                        textColor: c.text,
+                        onTap: () => onKey('↓'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              actionKey(
+                keyCapKey: const Key('desk-laptop-key-right'),
+                label: '→',
+                tooltip: '→',
+                units: 1.0,
+                fillLast: true,
+                onTap: () => onKey('→'),
+              ),
+            ]),
           ],
-        ),
-      ],
+        );
+      },
     );
   }
 
@@ -475,44 +666,105 @@ class DeskLaptopDeck extends StatelessWidget {
 class _DeckKeyCap extends StatelessWidget {
   const _DeckKeyCap({
     required this.keyCapKey,
-    required this.label,
+    this.label,
+    this.secondaryLabel,
+    this.icon,
+    this.largeLabel = false,
+    this.compactFont = false,
     required this.height,
     required this.color,
+    required this.borderColor,
     required this.textColor,
+    this.secondaryColor,
     required this.onTap,
   });
 
   final Key keyCapKey;
-  final String label;
+  final String? label;
+  final String? secondaryLabel;
+  final ReiconData? icon;
+  final bool largeLabel;
+  final bool compactFont;
   final double height;
   final Color color;
+  final Color borderColor;
   final Color textColor;
+  final Color? secondaryColor;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
+    Widget body;
+    if (icon case final iconData?) {
+      body = Center(
+        child: ReiconView(
+          iconData,
+          size: height < 28 ? Ic.inline : Ic.small,
+          color: textColor,
+        ),
+      );
+    } else if (secondaryLabel case final secondary?) {
+      body = Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Text(
+                secondary,
+                maxLines: 1,
+                softWrap: false,
+                style: TextStyle(
+                  fontSize: Fs.tiny,
+                  color: secondaryColor ?? textColor,
+                ),
+              ),
+              Text(
+                label ?? '',
+                maxLines: 1,
+                softWrap: false,
+                style: TextStyle(
+                  fontSize: Fs.small,
+                  fontWeight: Fw.medium,
+                  color: textColor,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    } else {
+      body = Center(
+        child: Text(
+          label ?? '',
+          maxLines: 1,
+          softWrap: false,
+          style: TextStyle(
+            fontSize: compactFont
+                ? Fs.tiny
+                : largeLabel
+                ? Fs.body
+                : Fs.small,
+            fontWeight: Fw.medium,
+            color: textColor,
+          ),
+        ),
+      );
+    }
+
     return Material(
       color: color,
-      borderRadius: BorderRadius.circular(Rd.small),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(Rd.small),
+        side: BorderSide(color: borderColor),
+      ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         key: keyCapKey,
         onTap: onTap,
-        child: SizedBox(
-          height: height,
-          child: Center(
-            child: Text(
-              label,
-              maxLines: 1,
-              softWrap: false,
-              style: TextStyle(
-                fontSize: Fs.small,
-                fontWeight: Fw.medium,
-                color: textColor,
-              ),
-            ),
-          ),
-        ),
+        child: SizedBox(height: height, child: body),
       ),
     );
   }
@@ -570,10 +822,12 @@ class _DeckIconToggle extends StatelessWidget {
     required this.tooltip,
     required this.active,
     required this.onTap,
+    this.label,
   });
 
   final Key buttonKey;
   final ReiconData icon;
+  final String? label;
   final String tooltip;
   final bool active;
   final VoidCallback onTap;
@@ -581,6 +835,7 @@ class _DeckIconToggle extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = PosseColors.of(context);
+    final ink = active ? c.accent : c.text;
     return Tooltip(
       message: tooltip,
       child: Material(
@@ -594,11 +849,25 @@ class _DeckIconToggle extends StatelessWidget {
             constraints: const BoxConstraints(minWidth: _controlMinWidth),
             padding: const EdgeInsets.symmetric(horizontal: 8),
             alignment: Alignment.center,
-            child: ReiconView(
-              icon,
-              size: Ic.medium,
-              color: active ? c.accent : c.text,
-            ),
+            child: label == null
+                ? ReiconView(icon, size: Ic.medium, color: ink)
+                : Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ReiconView(icon, size: Ic.small, color: ink),
+                      const SizedBox(width: 4),
+                      Text(
+                        label!,
+                        maxLines: 1,
+                        softWrap: false,
+                        style: TextStyle(
+                          fontSize: Fs.small,
+                          fontWeight: Fw.medium,
+                          color: ink,
+                        ),
+                      ),
+                    ],
+                  ),
           ),
         ),
       ),
@@ -615,6 +884,7 @@ class _DeckModButton extends StatefulWidget {
     required this.onLock,
     this.height,
     this.compactRadius = false,
+    this.bordered = false,
   });
 
   final Key buttonKey;
@@ -624,6 +894,7 @@ class _DeckModButton extends StatefulWidget {
   final VoidCallback onLock;
   final double? height;
   final bool compactRadius;
+  final bool bordered;
 
   @override
   State<_DeckModButton> createState() => _DeckModButtonState();
@@ -668,7 +939,12 @@ class _DeckModButtonState extends State<_DeckModButton> {
     final radius = widget.compactRadius ? Rd.small : Rd.button;
     return Material(
       color: fill,
-      borderRadius: BorderRadius.circular(radius),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(radius),
+        side: widget.bordered
+            ? BorderSide(color: locked ? c.accent : c.line)
+            : BorderSide.none,
+      ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         key: widget.buttonKey,
@@ -677,8 +953,10 @@ class _DeckModButtonState extends State<_DeckModButton> {
         onTapCancel: _cancel,
         child: Container(
           height: widget.height,
-          constraints: const BoxConstraints(minWidth: _controlMinWidth),
-          padding: const EdgeInsets.symmetric(horizontal: 8),
+          constraints: widget.bordered
+              ? null
+              : const BoxConstraints(minWidth: _controlMinWidth),
+          padding: EdgeInsets.symmetric(horizontal: widget.bordered ? 2 : 8),
           alignment: Alignment.center,
           child: Text(
             widget.label,

@@ -43,10 +43,11 @@ const _markFade = Duration(milliseconds: 280);
 const _cursorRingSize = 16.0;
 const _viewportHudHold = Duration(milliseconds: 1200);
 const _viewportHudWidth = 56.0;
-const _restoreHandleWidth = 24.0;
-const _restoreHandleHeight = 48.0;
-const _restoreBarWidth = 4.0;
-const _restoreBarHeight = 32.0;
+const _chromeHideHintHold = Duration(seconds: 5);
+const _restoreHandleWidth = 44.0;
+const _restoreHandleHeight = 56.0;
+const _restoreTabWidth = 28.0;
+const _restoreTabHeight = 44.0;
 
 /// 左缘拖动是画面平移，Listener 不参与手势竞争，和页面返回会一起发生。
 /// 返回用画面上方的独立按钮。
@@ -129,6 +130,7 @@ class _DeskPageState extends State<DeskPage>
   // 记桌面坐标，键盘打开前后缩放和转屏都能定位到同一处。
   DeskPoint? _lastDirectTap;
   var _keyboardVisible = false;
+  var _hadSystemKeyboard = false;
 
   StreamSubscription<DeskStats>? _statsSub;
   StreamSubscription<Map<String, Object?>>? _deskFrames;
@@ -220,6 +222,9 @@ class _DeskPageState extends State<DeskPage>
   var _toolbarToggleAlignment = Alignment.topLeft;
   var _debugOpen = false;
   var _chromeHidden = false;
+  var _chromeHideHint = false;
+  Timer? _chromeHideHintTimer;
+  var _restoreHandleY = 0.5;
   var _observeOnly = false;
   var _consecutiveFails = 0;
   var _viewportHudVisible = false;
@@ -307,6 +312,8 @@ class _DeskPageState extends State<DeskPage>
     widget.model.removeListener(_followComputer);
     unawaited(_postureSub?.cancel());
     _noteTimer?.cancel();
+    _chromeHideHintTimer?.cancel();
+    _chromeHideHintTimer = null;
     _viewportHudTimer?.cancel();
     _viewportHudTimer = null;
     _ticker.dispose();
@@ -635,16 +642,20 @@ class _DeskPageState extends State<DeskPage>
   }
 
   void _modsDown(Set<DeskMod> mods, int bits) {
+    var held = 0;
     for (final mod in deskModPressOrder) {
       if (!mods.contains(mod)) continue;
-      _link.keyDown(deskModHid(mod), bits);
+      held |= deskModBit(mod);
+      _link.keyDown(deskModHid(mod), held);
     }
   }
 
   void _modsUp(Set<DeskMod> mods, int bits) {
+    var held = bits;
     for (final mod in deskModPressOrder.reversed) {
       if (!mods.contains(mod)) continue;
-      _link.keyUp(deskModHid(mod), bits);
+      held &= ~deskModBit(mod);
+      _link.keyUp(deskModHid(mod), held);
     }
   }
 
@@ -769,17 +780,28 @@ class _DeskPageState extends State<DeskPage>
   }
 
   void _hideChrome() {
+    _chromeHideHintTimer?.cancel();
     setState(() {
       _chromeHidden = true;
+      _chromeHideHint = true;
       _toolbarOpen = false;
       _debugOpen = false;
     });
-    _note(context.l10n.deskToolbarHiddenHint);
+    _chromeHideHintTimer = Timer(_chromeHideHintHold, () {
+      _chromeHideHintTimer = null;
+      if (!mounted) return;
+      setState(() => _chromeHideHint = false);
+    });
   }
 
   void _restoreChrome() {
     if (!_chromeHidden) return;
-    setState(() => _chromeHidden = false);
+    _chromeHideHintTimer?.cancel();
+    _chromeHideHintTimer = null;
+    setState(() {
+      _chromeHidden = false;
+      _chromeHideHint = false;
+    });
   }
 
   bool _onHardwareKey(KeyEvent event) {
@@ -851,6 +873,7 @@ class _DeskPageState extends State<DeskPage>
       widget.model,
       observeOnly: _observeOnly,
       onObserveOnlyChanged: _setObserveOnly,
+      onHideChrome: _hideChrome,
       forgetPasswords: () async {
         _pendingSave = null;
         await _passwords.forgetAll();
@@ -884,6 +907,8 @@ class _DeskPageState extends State<DeskPage>
     final up = _keyboard.hasFocus;
     if (up) {
       if (_typing.reopened(_input.text) case final pad?) _input.value = pad;
+    } else {
+      _hadSystemKeyboard = false;
     }
     if (!mounted || up == _keyboardUp) return;
     setState(() {
@@ -1847,9 +1872,21 @@ class _DeskPageState extends State<DeskPage>
   void _typeDeckChar(String base, String shifted) {
     if (_observeOnly) return;
     final mods = _mods.consume();
+    final hid = deskCharHid[base];
+    if (hid != null) {
+      // 发送原生 USB HID 键码（不走 CGEventKeyboardSetUnicodeString），让 Mac 端中英文输入法正常接管。
+      _sendChordKey(hid, mods);
+      _log.add(
+        DeskKeyEvent(
+          deskChord(mods, mods.contains(DeskMod.shift) ? shifted : base),
+        ),
+      );
+      _noteInput();
+      if (mounted) setState(() {});
+      return;
+    }
     final hasCommandLike = mods.any((mod) => mod != DeskMod.shift);
     if (hasCommandLike) {
-      // 含 ⌃/⌥/⌘ 时发送基础字符与修饰位，让 Mac 端反查键码并应用完整修饰标志。
       _link.text(base, deskModBits(mods));
       _log.add(DeskKeyEvent(deskChord(mods, base)));
     } else {
@@ -2102,10 +2139,15 @@ class _DeskPageState extends State<DeskPage>
   }
 
   void _toggleKeyboard() {
-    if (_keyboard.hasFocus) {
+    if (_keyboardVisible || (_keyboard.hasFocus && !_hadSystemKeyboard)) {
+      _hadSystemKeyboard = false;
       _keyboard.unfocus();
     } else {
       _keyboard.requestFocus();
+      // 焦点仍在但系统键盘已被外部收起时，主动请系统重新拉起输入法。
+      unawaited(
+        SystemChannels.textInput.invokeMethod<void>('TextInput.show'),
+      );
     }
   }
 
@@ -2140,6 +2182,9 @@ class _DeskPageState extends State<DeskPage>
     // 键盘和快捷键栏盖在画面上，画面不跟着缩：缩了整张桌面变小，字更难看清
     final keyboard = MediaQuery.viewInsetsOf(context).bottom;
     _keyboardVisible = keyboard > 0;
+    if (_keyboardVisible) _hadSystemKeyboard = true;
+    final systemKeyboardActive =
+        _keyboardVisible || (_keyboardUp && !_hadSystemKeyboard);
     final isLaptop = posture.isLaptop && posture.topBounds != null;
     final topBounds = posture.topBounds;
     final bottomBounds = posture.bottomBounds;
@@ -2208,7 +2253,7 @@ class _DeskPageState extends State<DeskPage>
                   : 0,
               child: DeskLaptopDeck(
                 mods: _mods,
-                systemKeyboardUp: _keyboardUp || _keyboardVisible,
+                systemKeyboardUp: systemKeyboardActive,
                 systemKeyboardVisible: _keyboardVisible,
                 padOnly: _padOnly,
                 bottomSafePadding: keyboard > 0
@@ -2254,11 +2299,18 @@ class _DeskPageState extends State<DeskPage>
     final compactToolbar = toolbarRoom < deskControlExtent + 8;
     final locked = _macLocked && _stats.video && !_background;
     final showObservePill = _observeOnly && !_background;
+    final showChromeHiddenPill =
+        _chromeHidden && _chromeHideHint && !_background;
     final showNoAccessPill = _noAccess && _stats.video && !_background;
     final showTopStack =
-        locked || showObservePill || showNoAccessPill || _debugOpen;
-    final panelTop =
-        controlsTop + (compactToolbar ? 0 : deskControlExtent + 16);
+        locked ||
+        showObservePill ||
+        showChromeHiddenPill ||
+        showNoAccessPill ||
+        _debugOpen;
+    final panelTop = _chromeHidden
+        ? top
+        : controlsTop + (compactToolbar ? 0 : deskControlExtent + 16);
     final stageRect = Offset.zero & stageSize;
     final stageAvoidBounds = [
       for (final rect in posture.avoidBounds)
@@ -2384,6 +2436,13 @@ class _DeskPageState extends State<DeskPage>
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
+                        if (showChromeHiddenPill) _chromeHiddenPill(colors),
+                        if (showChromeHiddenPill &&
+                            (showObservePill ||
+                                showNoAccessPill ||
+                                locked ||
+                                _debugOpen))
+                          const SizedBox(height: 8),
                         if (showObservePill) _observePill(colors),
                         if (showObservePill &&
                             (showNoAccessPill || locked || _debugOpen))
@@ -2412,11 +2471,13 @@ class _DeskPageState extends State<DeskPage>
           if (_chromeHidden)
             Positioned(
               right: pad.right,
-              top: 0,
-              bottom: covered,
-              child: Align(
-                alignment: Alignment.centerRight,
-                child: _restoreHandle(colors),
+              top: top,
+              bottom: math.max(bottom, covered + 8),
+              child: LayoutBuilder(
+                builder: (context, constraints) => Align(
+                  alignment: Alignment(1, _restoreHandleY * 2 - 1),
+                  child: _restoreHandle(colors, constraints.maxHeight),
+                ),
               ),
             )
           else if (compactToolbar)
@@ -2485,8 +2546,7 @@ class _DeskPageState extends State<DeskPage>
             child: TextField(
               focusNode: _keyboard,
               controller: _input,
-              autocorrect: false,
-              enableSuggestions: false,
+              // 不禁 autocorrect / enableSuggestions：iOS 微信输入法等第三方键盘见 UITextAutocorrectionTypeNo 会灰掉「中/英」锁死英文。
               decoration: const InputDecoration(border: InputBorder.none),
               onSubmitted: (_) {
                 _press('Enter');
@@ -2561,10 +2621,60 @@ class _DeskPageState extends State<DeskPage>
     onOrientation: _toolbarAction(_toggleOrientation),
     onKeyboard: _toolbarAction(_toggleKeyboard),
     onShortcuts: _toolbarAction(_toggleShortcuts),
-    onHide: _toolbarAction(_hideChrome),
     onSettings: _toolbarAction(() => unawaited(_showSettings())),
     onView: _canPickView ? _toolbarAction(() => unawaited(_pickView())) : null,
   );
+
+  /// 隐藏控件后短暂显示的毛玻璃提示胶囊：在浅色/深色桌面上均清晰可读，并附带一键「恢复」防误触。
+  Widget _chromeHiddenPill(PosseColors colors) {
+    final l = context.l10n;
+    return Material(
+      key: const Key('desk-chrome-hidden-pill'),
+      color: colors.glass,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(Rd.pill),
+        side: BorderSide(color: colors.line),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ReiconView(Reicons.eyeOff, size: Ic.small, color: colors.muted),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                l.deskToolbarHiddenHint,
+                style: TextStyle(
+                  fontSize: Fs.small,
+                  fontWeight: Fw.medium,
+                  color: colors.text,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            FilledButton(
+              key: const Key('desk-chrome-restore-undo'),
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(0, 32),
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                shape: const StadiumBorder(),
+              ),
+              onPressed: _restoreChrome,
+              child: Text(
+                l.deskToolbarRestoreAction,
+                style: const TextStyle(
+                  fontSize: Fs.small,
+                  fontWeight: Fw.medium,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   /// 观察模式顶部胶囊：提示当前只看不控，提供一键切回控制。
   Widget _observePill(PosseColors colors) {
@@ -2636,30 +2746,51 @@ class _DeskPageState extends State<DeskPage>
     );
   }
 
-  /// 隐藏浮动控件后的侧边恢复把手，兼顾合盖外屏单手点按唤回。
-  Widget _restoreHandle(PosseColors colors) {
+  /// 隐藏浮动控件后的右侧边缘恢复钮：带明确眼睛图标与描边，浅深桌面均易辨认，支持沿右边上下拖动避让。
+  Widget _restoreHandle(PosseColors colors, double availableHeight) {
+    final track = math.max(1.0, availableHeight - _restoreHandleHeight);
     return Tooltip(
       message: context.l10n.deskToolbarRestore,
-      child: GestureDetector(
-        key: const Key('desk-chrome-restore'),
-        behavior: HitTestBehavior.opaque,
-        onTap: _restoreChrome,
-        child: SizedBox(
-          width: _restoreHandleWidth,
-          height: _restoreHandleHeight,
-          child: Align(
-            alignment: Alignment.centerRight,
-            child: Padding(
-              padding: const EdgeInsets.only(right: 4),
+      child: Semantics(
+        button: true,
+        label: context.l10n.deskToolbarRestore,
+        child: GestureDetector(
+          key: const Key('desk-chrome-restore'),
+          behavior: HitTestBehavior.opaque,
+          onTap: _restoreChrome,
+          onVerticalDragUpdate: (details) {
+            setState(() {
+              _restoreHandleY = (_restoreHandleY + details.delta.dy / track)
+                  .clamp(0.0, 1.0);
+            });
+          },
+          child: SizedBox(
+            width: _restoreHandleWidth,
+            height: _restoreHandleHeight,
+            child: Align(
+              alignment: Alignment.centerRight,
               child: DecoratedBox(
                 decoration: BoxDecoration(
-                  color: colors.glass.withValues(alpha: 0.72),
-                  borderRadius: BorderRadius.circular(Rd.pill),
-                  border: Border.all(color: colors.line),
+                  color: colors.glass,
+                  borderRadius: const BorderRadius.horizontal(
+                    left: Radius.circular(Rd.pill),
+                  ),
+                  border: Border(
+                    left: BorderSide(color: colors.line),
+                    top: BorderSide(color: colors.line),
+                    bottom: BorderSide(color: colors.line),
+                  ),
                 ),
-                child: const SizedBox(
-                  width: _restoreBarWidth,
-                  height: _restoreBarHeight,
+                child: SizedBox(
+                  width: _restoreTabWidth,
+                  height: _restoreTabHeight,
+                  child: Center(
+                    child: ReiconView(
+                      Reicons.eye,
+                      size: Ic.small,
+                      color: colors.text,
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -2883,15 +3014,22 @@ class _DeskPageState extends State<DeskPage>
         ),
       );
     }
-    // 有画面时的短暂提示（窗口消失、控件已隐藏等）只是一行字，不挡操作
+    // 有画面时的短暂提示（窗口消失、密码已记住等）包毛玻璃胶囊，浅色桌面上也清晰可读，不挡操作
     if (_stats.video) {
       return IgnorePointer(
-        child: Text(
-          text,
-          textAlign: TextAlign.center,
-          style: const TextStyle(
-            fontSize: Fs.body,
-            color: DeskColors.onPicture,
+        child: Material(
+          color: colors.glass,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(Rd.pill),
+            side: BorderSide(color: colors.line),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            child: Text(
+              text,
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: Fs.small, color: colors.text),
+            ),
           ),
         ),
       );

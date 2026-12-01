@@ -81,6 +81,7 @@ class SessionTitle extends StatelessWidget {
               size: Ic.medium,
               pinned: tab.pinned,
               parked: tab.parked,
+              lark: tab.lark,
             ),
             const SizedBox(width: 6),
             Expanded(

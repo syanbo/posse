@@ -124,8 +124,8 @@ type Terminal struct {
 	Prompt                string // interactivePrompt
 	Running               bool
 	CreatedAt, LastOutput time.Time
-	// 下面五个照桌面侧栏：等它派出去的任务、本轮完成了还没看、重启待恢复、已固定、已固定休眠（Running 为假）
-	Tasks, Unread, Lost, Pinned, Parked bool
+	// 下面六个照桌面侧栏：等它派出去的任务、本轮完成了还没看、重启待恢复、已固定、已固定休眠（Running 为假）、飞书分身绑定终端
+	Tasks, Unread, Lost, Pinned, Parked, Lark bool
 }
 
 func ms(t time.Time) int64 {
@@ -382,6 +382,9 @@ func (s *Server) sessionTabs(st State, w Workspace) map[string]any {
 				tab["sessionId"] = t.SessionID
 			}
 		}
+		if t.Lark {
+			tab["lark"] = true
+		}
 		if t.Agent != "" {
 			tab["launchAgent"] = t.Agent
 			if agentState(t) != "" && t.Running {
@@ -434,6 +437,9 @@ func tabsKey(w Workspace) []string {
 		}
 		if t.Parked {
 			flags += "K"
+		}
+		if t.Lark {
+			flags += "L"
 		}
 		out = append(out, t.ID+"\x00"+t.Agent+"\x00"+tabTitle(t)+"\x00"+state+"\x00"+posseStatus(t)+"\x00"+flags+"\x00"+t.SessionID+"\x00"+t.ToolName+"\x00"+t.Prompt)
 	}

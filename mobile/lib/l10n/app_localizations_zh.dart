@@ -735,6 +735,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get deskLaptopBackspace => '退格';
 
   @override
+  String get deskLaptopCapsLock => '大写锁定';
+
+  @override
   String get deskLaptopForwardDelete => '向后删除';
 
   @override
@@ -873,6 +876,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get deskShortcutSwitchAppTip => '切换 App (⌘Tab)';
 
   @override
+  String get deskShortcutSwitchInput => '中/英';
+
+  @override
+  String get deskShortcutSwitchInputTip => '切换电脑输入法 (⌃Space)';
+
+  @override
   String get deskSpaceLeft => '◀ 空间';
 
   @override
@@ -900,13 +909,19 @@ class AppLocalizationsZh extends AppLocalizations {
   String get deskToolbarExpand => '展开工具条';
 
   @override
-  String get deskToolbarHiddenHint => '已隐藏控件，三指轻点、按 ⌃⌥⌘T 或点侧边把手恢复';
+  String get deskToolbarHiddenHint => '已隐藏浮动控件，点右侧恢复钮或三指轻点恢复';
 
   @override
-  String get deskToolbarHide => '隐藏控件';
+  String get deskToolbarHide => '隐藏浮动控件';
+
+  @override
+  String get deskToolbarHideNote => '隐藏返回、状态与工具条，留出右侧恢复钮';
 
   @override
   String get deskToolbarRestore => '恢复控件';
+
+  @override
+  String get deskToolbarRestoreAction => '恢复';
 
   @override
   String get deskUdpAddress => 'UDP 地址';
@@ -1426,10 +1441,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get hostDetailsTitle => '主机详情';
 
   @override
-  String get hostDetailDisconnected => '连接主机后可查看服务端详情、资源占用与开机自启配置。';
+  String get hostDetailDisconnected => '连接主机后可查看服务端详情与资源占用。';
 
   @override
-  String get hostDetailLegacyNote => '升级电脑端 Posse 后可查看内存明细与开机自启设置。';
+  String get hostDetailLegacyNote => '升级电脑端 Posse 后可查看内存明细。';
 
   @override
   String get hostDetailLoading => '正在读取…';
@@ -1442,9 +1457,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get hostSectionResources => '资源占用';
-
-  @override
-  String get hostSectionAutostart => '开机自启';
 
   @override
   String get hostFieldConnection => '连接';
@@ -1516,57 +1528,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String hostResProcGroup(String name, int count) {
     return '$name ×$count';
   }
-
-  @override
-  String get hostAutostartLaunchd => 'macOS LaunchAgent';
-
-  @override
-  String get hostAutostartSystemd => 'Linux systemd --user';
-
-  @override
-  String get hostAutostartOff => '未开启';
-
-  @override
-  String get hostAutostartLoaded => '已加载';
-
-  @override
-  String get hostAutostartTimerActive => '定时器运行中';
-
-  @override
-  String get hostAutostartInstalledPending => '已安装（未加载）';
-
-  @override
-  String get hostAutostartUpdating => '正在更新…';
-
-  @override
-  String get hostAutostartFieldPath => '配置文件';
-
-  @override
-  String get hostAutostartToggleNote => '关闭仅取消开机自启，不停止当前常驻进程和终端。';
-
-  @override
-  String get hostAutostartFullNote => '完整版请在目标机的 Posse.app 中管理开机自启。';
-
-  @override
-  String get hostAutostartCustomNote => '仅托管无头服务端支持在此开关开机自启。';
-
-  @override
-  String get hostAutostartUnsupported => '当前主机不支持托管开机自启服务。';
-
-  @override
-  String get hostAutostartNoteAqua =>
-      '当前无活跃 macOS 图形登录会话，LaunchAgent 将在下次图形登录后自动加载。';
-
-  @override
-  String get hostAutostartNoteSystemdBus =>
-      '当前无活跃 systemd 用户总线，登录后或开启 linger 后生效。';
-
-  @override
-  String get hostAutostartNoteLinger =>
-      '未开启 linger，最后一个 SSH 会话退出后定时器与服务可能被系统回收。';
-
-  @override
-  String get hostAutostartCopyLinger => '复制命令';
 
   @override
   String get hostUptimeSeconds => '不足 1 分钟';

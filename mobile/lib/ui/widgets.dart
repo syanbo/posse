@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 
 import '../l10n/l10n.dart';
 import 'brand_paths.dart';
@@ -40,7 +41,8 @@ const _pinBadgePath =
     'M14.7 3.3a1 1 0 0 1 1.4 0l4.6 4.6a1 1 0 0 1 0 1.4l-2 2a1 1 0 0 1-.86.28l-1.3-.2-2.6 2.6.38 1.9a1 1 0 0 1-.27.9l-1.2 1.2a1 1 0 0 1-1.42 0l-2.72-2.72-3.7 3.7a1 1 0 1 1-1.42-1.42l3.7-3.7-2.72-2.72a1 1 0 0 1 0-1.42l1.2-1.2a1 1 0 0 1 .9-.27l1.9.38 2.6-2.6-.2-1.3a1 1 0 0 1 .28-.86z';
 
 /// agent 的色块图标，颜色和桌面端 agentTile 一致；不是 agent 的终端画成中性底的提示符。
-/// [pinned] 为真时在右上角叠加带卡片底衬的小图钉角标，[parked] 为真时降低底层色块透明度。
+/// [pinned] 为真时在右上角叠加带卡片底衬的小图钉角标，[lark] 为真时在左下角叠加官方三色飞书角标，
+/// [parked] 为真时降低底层色块透明度。
 class AgentTile extends StatelessWidget {
   const AgentTile({
     super.key,
@@ -48,12 +50,14 @@ class AgentTile extends StatelessWidget {
     this.size = 32,
     this.pinned = false,
     this.parked = false,
+    this.lark = false,
   });
 
   final String? agent;
   final double size;
   final bool pinned;
   final bool parked;
+  final bool lark;
 
   @override
   Widget build(BuildContext context) {
@@ -87,44 +91,84 @@ class AgentTile extends StatelessWidget {
     if (parked) {
       tile = Opacity(opacity: 0.55, child: tile);
     }
-    if (!pinned) return tile;
+    if (!pinned && !lark) return tile;
     final badge = (size * 0.34).clamp(7.5, 14.0);
     final ring = badge + 2;
     final offset = -ring * 0.24;
+    final larkSize = (size * 0.5).clamp(8.0, 16.0);
+    final larkRing = larkSize + 2;
+    final larkOffset = -larkRing * 0.28;
+    final isLight = Theme.of(context).brightness == Brightness.light;
     return SizedBox.square(
       dimension: size,
       child: Stack(
         clipBehavior: Clip.none,
         children: [
           tile,
-          Positioned(
-            top: offset,
-            right: offset,
-            child: IgnorePointer(
-              child: Container(
-                width: ring,
-                height: ring,
-                decoration: BoxDecoration(
-                  color: c.card,
-                  shape: BoxShape.circle,
-                ),
-                alignment: Alignment.center,
+          if (pinned)
+            Positioned(
+              top: offset,
+              right: offset,
+              child: IgnorePointer(
                 child: Container(
-                  width: badge,
-                  height: badge,
+                  width: ring,
+                  height: ring,
                   decoration: BoxDecoration(
-                    color: c.accent,
+                    color: c.card,
                     shape: BoxShape.circle,
                   ),
                   alignment: Alignment.center,
-                  child: CustomPaint(
-                    size: Size.square(badge * 0.68),
-                    painter: _PathPainter(_brand(_pinBadgePath), Colors.white),
+                  child: Container(
+                    width: badge,
+                    height: badge,
+                    decoration: BoxDecoration(
+                      color: c.accent,
+                      shape: BoxShape.circle,
+                    ),
+                    alignment: Alignment.center,
+                    child: CustomPaint(
+                      size: Size.square(badge * 0.68),
+                      painter: _PathPainter(
+                        _brand(_pinBadgePath),
+                        Colors.white,
+                      ),
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
+          if (lark)
+            Positioned(
+              key: const Key('agent-tile-lark-badge'),
+              bottom: larkOffset,
+              left: larkOffset,
+              child: IgnorePointer(
+                child: Container(
+                  width: larkRing,
+                  height: larkRing,
+                  decoration: BoxDecoration(
+                    color: c.card,
+                    shape: BoxShape.circle,
+                  ),
+                  alignment: Alignment.center,
+                  child: Container(
+                    width: larkSize,
+                    height: larkSize,
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      shape: BoxShape.circle,
+                      border: isLight ? Border.all(color: c.line) : null,
+                    ),
+                    alignment: Alignment.center,
+                    child: SvgPicture.string(
+                      brandLarkBadgeSvg,
+                      width: larkSize * 0.76,
+                      height: larkSize * 0.76,
+                    ),
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     );

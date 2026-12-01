@@ -600,4 +600,16 @@ func TestLarkTerminalFlagInLists(t *testing.T) {
 	if info := d.lostInfo(store.Terminal{ID: plainTerm.ID, WorkspaceID: w.ID, State: "lost"}); info.Lark {
 		t.Fatalf("lostInfo expected Lark=false for plain terminal")
 	}
+
+	// 手机端 State() 同样同步飞书来源标记
+	mState := (mobileHost{d: d}).State()
+	mSeen := map[string]bool{}
+	for _, mw := range mState.Workspaces {
+		for _, mt := range mw.Terminals {
+			mSeen[mt.ID] = mt.Lark
+		}
+	}
+	if !mSeen[larkWorker.ID] || mSeen[plainTerm.ID] || mSeen[normalDiscWorker.ID] {
+		t.Fatalf("mobileHost.State lark flags mismatch: lark=%v plain=%v normalDisc=%v", mSeen[larkWorker.ID], mSeen[plainTerm.ID], mSeen[normalDiscWorker.ID])
+	}
 }

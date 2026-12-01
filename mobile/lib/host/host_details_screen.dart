@@ -16,13 +16,11 @@ import '../ui/widgets.dart';
 import '../workspace/models.dart';
 import '../workspace/workspace.dart' show openSession;
 
-const _linuxLingerCommand = 'loginctl enable-linger \$USER';
-const _autostartWriteTimeout = Duration(seconds: 45);
 const _autoRefreshInterval = Duration(seconds: 10);
 // 对齐终端行标题起点：行左内边距 14 + 展开箭头 + 6 + AgentTile + 10。
 const _termRowDividerInset = 14.0 + Ic.small + 6.0 + Ic.medium + 10.0;
 
-/// 手机端「主机详情」数据模型：对应服务端 posse.host.info / posse.host.memory / posse.host.autostartSet。
+/// 手机端「主机详情」数据模型：对应服务端 posse.host.info / posse.host.memory。
 class HostDetailsData {
   const HostDetailsData({
     required this.version,
@@ -38,8 +36,6 @@ class HostDetailsData {
     required this.terminals,
     required this.runningTerminals,
     required this.daemonMemoryKB,
-    this.autostart,
-    this.autostartError = '',
   });
 
   final String version;
@@ -55,11 +51,8 @@ class HostDetailsData {
   final int terminals;
   final int runningTerminals;
   final int daemonMemoryKB;
-  final HostAutostartData? autostart;
-  final String autostartError;
 
   static HostDetailsData fromJson(Map<String, Object?> raw) {
-    final autoRaw = raw['autostart'];
     return HostDetailsData(
       version: raw['version'] as String? ?? '',
       commit: raw['commit'] as String? ?? '',
@@ -74,78 +67,8 @@ class HostDetailsData {
       terminals: (raw['terminals'] as num?)?.toInt() ?? 0,
       runningTerminals: (raw['runningTerminals'] as num?)?.toInt() ?? 0,
       daemonMemoryKB: (raw['daemonMemoryKB'] as num?)?.toInt() ?? 0,
-      autostart: autoRaw is Map<String, Object?>
-          ? HostAutostartData.fromJson(autoRaw)
-          : autoRaw is Map
-          ? HostAutostartData.fromJson(Map<String, Object?>.from(autoRaw))
-          : null,
-      autostartError: raw['autostartError'] as String? ?? '',
     );
   }
-
-  HostDetailsData copyWith({
-    HostAutostartData? autostart,
-    String? autostartError,
-  }) => HostDetailsData(
-    version: version,
-    commit: commit,
-    build: build,
-    platform: platform,
-    arch: arch,
-    edition: edition,
-    managed: managed,
-    pid: pid,
-    startedAtMs: startedAtMs,
-    home: home,
-    terminals: terminals,
-    runningTerminals: runningTerminals,
-    daemonMemoryKB: daemonMemoryKB,
-    autostart: autostart ?? this.autostart,
-    autostartError: autostartError ?? this.autostartError,
-  );
-}
-
-class HostAutostartData {
-  const HostAutostartData({
-    required this.supported,
-    required this.kind,
-    required this.managed,
-    required this.writable,
-    required this.installed,
-    required this.enabled,
-    required this.active,
-    required this.unit,
-    required this.path,
-    required this.linger,
-    required this.noteCode,
-  });
-
-  final bool supported;
-  final String kind;
-  final bool managed;
-  final bool writable;
-  final bool installed;
-  final bool enabled;
-  final bool active;
-  final String unit;
-  final String path;
-  final String linger;
-  final String noteCode;
-
-  static HostAutostartData fromJson(Map<String, Object?> raw) =>
-      HostAutostartData(
-        supported: raw['supported'] == true,
-        kind: raw['kind'] as String? ?? '',
-        managed: raw['managed'] == true,
-        writable: raw['writable'] == true,
-        installed: raw['installed'] == true,
-        enabled: raw['enabled'] == true,
-        active: raw['active'] == true,
-        unit: raw['unit'] as String? ?? '',
-        path: raw['path'] as String? ?? '',
-        linger: raw['linger'] as String? ?? '',
-        noteCode: raw['noteCode'] as String? ?? '',
-      );
 }
 
 class HostMemoryData {
@@ -282,8 +205,6 @@ class HostDetailsScreen extends StatefulWidget {
 
 class _HostDetailsScreenState extends State<HostDetailsScreen> {
   HostDetailsData? _info;
-  PhoneRpc? _infoRpc;
-  String? _infoComputerId;
 
   HostMemoryData? _memory;
   PhoneRpc? _memoryRpc;
@@ -299,7 +220,6 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
 
   Object? _infoError;
   Object? _memoryError;
-  Object? _autostartError;
 
   final Set<String> _expanded = {};
   final Set<String> _loadedExpanded = {};
@@ -308,21 +228,10 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
   Timer? _pollTimer;
   int _loadGen = 0;
   int _memGen = 0;
-
-  // 自启写入按页面电脑代次 + 写代次 + 精确令牌追踪，彻底隔离 A→B→A 迟到旧回执与写前旧读；
-  // 写失败或服务端仍忙时不误解锁，且旧读绝不作废写后的权威对账。
   int _computerEpoch = 0;
-  int _writeTokenSeq = 0;
-  final Set<int> _inFlightWriteTokens = {};
-  int _reconcileSeq = 0;
-  bool _autostartNeedsReconcile = false;
-  int _autostartVersion = 0;
-  int _autostartWriteEpoch = 0;
 
   PhoneRpc? _boundRpc;
   String? _boundComputerId;
-
-  bool get _autostartBusy => _inFlightWriteTokens.isNotEmpty;
 
   @override
   void initState() {
@@ -335,8 +244,6 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
           widget.model.rpc == null ||
           _infoInFlight ||
           _memoryInFlight ||
-          _autostartBusy ||
-          _autostartNeedsReconcile ||
           (_infoUnsupported && _memoryUnsupported)) {
         return;
       }
@@ -371,18 +278,12 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
 
     _boundRpc = nowRpc;
     _boundComputerId = nowComputerId;
-    // 切换电脑时递增页面代次并清空旧主机数据与写令牌，确保 A→B→A 时旧 A 回执绝不干扰新 A 状态；
-    // 同电脑更换传输（如 WS→QUIC）或断线时保留同代次在途写令牌，待旧写结束后再用当前 RPC 对账。
+    // 切换电脑时递增页面代次并清空旧主机数据，确保迟到旧回执绝不干扰新主机状态。
     if (computerChanged) {
       _computerEpoch++;
       _loadGen++;
       _memGen++;
-      _reconcileSeq++;
-      _inFlightWriteTokens.clear();
-      _autostartNeedsReconcile = false;
       _info = null;
-      _infoRpc = null;
-      _infoComputerId = null;
       _memory = null;
       _memoryRpc = null;
       _memoryComputerId = null;
@@ -397,15 +298,10 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
       _memoryUnsupported = false;
       _infoError = null;
       _memoryError = null;
-      _autostartError = null;
     } else if (rpcChanged) {
       _infoInFlight = false;
       _memoryInFlight = false;
       _memoryQueued = false;
-      if (_inFlightWriteTokens.isNotEmpty) {
-        // 同机换传输时旧写仍在途：标记需要待旧写结束后再按新连接对账，禁止提前重复提交。
-        _autostartNeedsReconcile = true;
-      }
     }
 
     if (nowRpc != null) {
@@ -455,15 +351,7 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
     }
     final epoch = _computerEpoch;
     final futures = <Future<void>>[
-      _fetchInfo(
-        rpc,
-        computerId,
-        epoch,
-        gen,
-        _autostartVersion,
-        _autostartWriteEpoch,
-        silent: silent,
-      ),
+      _fetchInfo(rpc, computerId, epoch, gen, silent: silent),
     ];
     if (_memoryInFlight) {
       _memoryQueued = true;
@@ -489,9 +377,7 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
     PhoneRpc rpc,
     String? computerId,
     int epoch,
-    int gen,
-    int autostartVersionAtStart,
-    int writeEpochAtStart, {
+    int gen, {
     required bool silent,
   }) async {
     _infoInFlight = true;
@@ -504,33 +390,12 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
           widget.model.activeId != computerId) {
         return;
       }
-      var parsed = HostDetailsData.fromJson(raw);
-      // 凡是在最近一次自启写入之前发出的读回执（无论写入成功还是失败），绝不能覆盖较新的自启状态、
-      // 绝不能递增 _reconcileSeq 作废写后的权威对账、也绝不能提前解锁待对账开关。
-      final predatesWrite =
-          writeEpochAtStart < _autostartWriteEpoch ||
-          autostartVersionAtStart < _autostartVersion;
-      if (predatesWrite && _info != null && _infoComputerId == computerId) {
-        parsed = parsed.copyWith(
-          autostart: _info!.autostart,
-          autostartError: _info!.autostartError,
-        );
-      }
-      final autostartReady =
-          !predatesWrite &&
-          parsed.autostart != null &&
-          parsed.autostartError.isEmpty;
+      final parsed = HostDetailsData.fromJson(raw);
       setState(() {
-        if (autostartReady) _reconcileSeq++;
         _info = parsed;
-        _infoRpc = rpc;
-        _infoComputerId = computerId;
         _infoUnsupported = false;
         _infoError = null;
         _loadingInfo = false;
-        if (_inFlightWriteTokens.isEmpty && autostartReady) {
-          _autostartNeedsReconcile = false;
-        }
       });
     } catch (err) {
       if (!mounted ||
@@ -788,112 +653,6 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
     return l.sessionTerminal;
   }
 
-  /// 仅当开关绑定的电脑 ID 与当前活跃 RPC 完全一致、且无待对账/在途写时才允许提交修改，防切主机误写与并发叠写。
-  Future<void> _setAutostart(
-    bool enabled, {
-    required PhoneRpc expectedRpc,
-    required String? expectedComputerId,
-  }) async {
-    if (_autostartBusy || _autostartNeedsReconcile) return;
-    if (!identical(widget.model.rpc, expectedRpc) ||
-        widget.model.activeId != expectedComputerId) {
-      return;
-    }
-    final epoch = _computerEpoch;
-    final token = ++_writeTokenSeq;
-    setState(() {
-      _autostartWriteEpoch++;
-      _autostartVersion++;
-      _reconcileSeq++;
-      _inFlightWriteTokens.add(token);
-      _autostartError = null;
-    });
-    try {
-      final raw = await expectedRpc.call('posse.host.autostartSet', {
-        'enabled': enabled,
-      }, timeout: _autostartWriteTimeout);
-      if (!mounted ||
-          epoch != _computerEpoch ||
-          !_inFlightWriteTokens.remove(token)) {
-        return;
-      }
-      final updated = HostAutostartData.fromJson(raw);
-      final sameRpc = identical(widget.model.rpc, expectedRpc);
-      if (sameRpc) {
-        setState(() {
-          _reconcileSeq++;
-          _autostartVersion++;
-          _autostartError = null;
-          if (_inFlightWriteTokens.isEmpty) {
-            _autostartNeedsReconcile = false;
-          }
-          if (_info != null && _infoComputerId == expectedComputerId) {
-            _info = _info!.copyWith(autostart: updated, autostartError: '');
-          }
-        });
-        return;
-      }
-      // 同电脑切换了传输（如 WS→QUIC）：旧连接写操作可能晚于新连接首读才生效，必须在当前连接重新拉取权威状态。
-      setState(() {
-        _autostartNeedsReconcile = true;
-      });
-      await _reconcileAutostartOnCurrentRpc(expectedComputerId, epoch);
-    } catch (err) {
-      if (!mounted ||
-          epoch != _computerEpoch ||
-          !_inFlightWriteTokens.remove(token)) {
-        return;
-      }
-      setState(() {
-        _autostartError = err;
-        _autostartNeedsReconcile = true;
-      });
-      // 写失败、连接中断或超时后用当前连接对账真实状态；仅在服务端返回无错的终态快照时解锁开关。
-      await _reconcileAutostartOnCurrentRpc(expectedComputerId, epoch);
-    }
-  }
-
-  Future<void> _reconcileAutostartOnCurrentRpc(
-    String? computerId,
-    int epoch,
-  ) async {
-    final curRpc = widget.model.rpc;
-    if (curRpc == null ||
-        epoch != _computerEpoch ||
-        widget.model.activeId != computerId) {
-      return;
-    }
-    final seq = ++_reconcileSeq;
-    final versionAtStart = _autostartVersion;
-    try {
-      final fresh = await curRpc.call('posse.host.info', const {});
-      if (!mounted ||
-          epoch != _computerEpoch ||
-          seq != _reconcileSeq ||
-          versionAtStart != _autostartVersion ||
-          widget.model.activeId != computerId ||
-          !identical(widget.model.rpc, curRpc)) {
-        return;
-      }
-      final parsed = HostDetailsData.fromJson(fresh);
-      final autostartReady =
-          parsed.autostart != null && parsed.autostartError.isEmpty;
-      setState(() {
-        _autostartVersion++;
-        _info = parsed;
-        _infoRpc = curRpc;
-        _infoComputerId = computerId;
-        _infoUnsupported = false;
-        _infoError = null;
-        if (_inFlightWriteTokens.isEmpty && autostartReady) {
-          _autostartNeedsReconcile = false;
-        }
-      });
-    } catch (_) {
-      // 对账失败时保持 _autostartNeedsReconcile = true，避免拿过时或未知终态继续提交写操作。
-    }
-  }
-
   Future<void> _copyText(String text) async {
     await Clipboard.setData(ClipboardData(text: text));
     if (!mounted) return;
@@ -944,8 +703,6 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
                     if (_infoError != null)
                       NoticeBar(friendlyError(_infoError!, l)),
                     _buildOverviewSection(context, c, l),
-                    if (!_infoUnsupported && _info != null)
-                      _buildAutostartSection(context, c, l, _info!),
                     if (!_memoryUnsupported)
                       ..._buildResourceSections(context, c, l)
                     else if (!_infoUnsupported)
@@ -1109,188 +866,6 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
       );
     }
     return Section(title: l.hostSectionServer, children: rows);
-  }
-
-  Widget _buildAutostartSection(
-    BuildContext context,
-    PosseColors c,
-    AppLocalizations l,
-    HostDetailsData info,
-  ) {
-    // 完整版 Posse.app 走 macOS 系统登录项，不走无头版的 LaunchAgent plist；只给明确提示，避免误导。
-    if (info.edition == 'full') {
-      return Section(
-        title: l.hostSectionAutostart,
-        children: [_fullWidthNote(c, l.hostAutostartFullNote)],
-      );
-    }
-
-    final auto = info.autostart;
-    final rows = <Widget>[];
-    String? footerNote;
-
-    if (_autostartError != null) {
-      rows.add(_fullWidthNote(c, friendlyError(_autostartError!, l), color: c.danger));
-    }
-    if (info.autostartError.isNotEmpty) {
-      rows.add(_fullWidthNote(c, info.autostartError, color: c.danger));
-      return Section(title: l.hostSectionAutostart, children: rows);
-    }
-    if (auto == null || !auto.supported) {
-      rows.add(_fullWidthNote(c, l.hostAutostartUnsupported));
-      return Section(title: l.hostSectionAutostart, children: rows);
-    }
-
-    final serviceKind = switch (auto.kind) {
-      'launchd' => l.hostAutostartLaunchd,
-      'systemd' => l.hostAutostartSystemd,
-      _ => auto.kind,
-    };
-    final statusText = _autostartStatusLabel(l, auto);
-    final boundRpc = _infoRpc;
-    final boundComputerId = _infoComputerId;
-    // 只有当前快照确实来自当前活跃 RPC 与同一电脑、且无在途写或待对账状态时才允许操作开关。
-    final canWriteNow =
-        auto.managed &&
-        auto.writable &&
-        !_autostartBusy &&
-        !_autostartNeedsReconcile &&
-        boundRpc != null &&
-        identical(widget.model.rpc, boundRpc) &&
-        widget.model.activeId == boundComputerId;
-
-    if (auto.managed && auto.writable) {
-      rows.add(
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      serviceKind,
-                      style: TextStyle(
-                        fontSize: Fs.body,
-                        fontWeight: Fw.medium,
-                        color: c.text,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      _autostartBusy ? l.hostAutostartUpdating : statusText,
-                      style: TextStyle(fontSize: Fs.small, color: c.muted),
-                    ),
-                  ],
-                ),
-              ),
-              if (_autostartBusy) ...[
-                const HexSpinner(size: Ic.medium),
-                const SizedBox(width: 8),
-              ],
-              PosseSwitch(
-                value: auto.enabled,
-                onChanged: (_autostartBusy || !canWriteNow)
-                    ? null
-                    : (v) => unawaited(
-                        _setAutostart(
-                          v,
-                          expectedRpc: boundRpc,
-                          expectedComputerId: boundComputerId,
-                        ),
-                      ),
-              ),
-            ],
-          ),
-        ),
-      );
-      footerNote = l.hostAutostartToggleNote;
-    } else {
-      rows.add(_kvRow(c, serviceKind, statusText));
-      footerNote = l.hostAutostartCustomNote;
-    }
-
-    if (auto.path.isNotEmpty) {
-      rows.add(_copyPathRow(c, l.hostAutostartFieldPath, auto.path));
-    }
-
-    if (auto.noteCode == 'aqua_inactive') {
-      rows.add(_noteBanner(c, c.honey, l.hostAutostartNoteAqua));
-    } else if (auto.noteCode == 'systemd_bus_inactive') {
-      rows.add(_noteBanner(c, c.honey, l.hostAutostartNoteSystemdBus));
-    }
-
-    if (auto.kind == 'systemd' &&
-        (auto.linger == 'no' || auto.noteCode == 'systemd_linger_disabled')) {
-      rows.add(
-        SizedBox(
-          width: double.infinity,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
-            child: Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: c.soft(c.honey),
-                borderRadius: BorderRadius.circular(Rd.input),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    l.hostAutostartNoteLinger,
-                    style: TextStyle(
-                      fontSize: Fs.small,
-                      height: Lh.body,
-                      color: c.text,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          _linuxLingerCommand,
-                          style: mono(Fs.small, color: c.text),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      TextButton(
-                        onPressed: () =>
-                            unawaited(_copyText(_linuxLingerCommand)),
-                        child: Text(l.hostAutostartCopyLinger),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Section(
-          title: l.hostSectionAutostart,
-          margin: const EdgeInsets.fromLTRB(16, 0, 16, 6),
-          children: rows,
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-          child: Text(
-            footerNote,
-            style: TextStyle(
-              fontSize: Fs.small,
-              height: Lh.body,
-              color: c.muted,
-            ),
-          ),
-        ),
-      ],
-    );
   }
 
   List<Widget> _buildResourceSections(
@@ -1519,7 +1094,12 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
                   ),
                 ),
                 const SizedBox(width: 6),
-                AgentTile(agent: agent, size: Ic.medium),
+                AgentTile(
+                  agent: agent,
+                  size: Ic.medium,
+                  pinned: tab?.pinned == true,
+                  lark: tab?.lark == true,
+                ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
@@ -1798,26 +1378,6 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
       ),
     );
   }
-
-  Widget _noteBanner(PosseColors c, Color tone, String text) {
-    return SizedBox(
-      width: double.infinity,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
-        child: Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: c.soft(tone),
-            borderRadius: BorderRadius.circular(Rd.input),
-          ),
-          child: Text(
-            text,
-            style: TextStyle(fontSize: Fs.small, height: Lh.body, color: c.text),
-          ),
-        ),
-      ),
-    );
-  }
 }
 
 String _formatPlatform(String platform, String arch) {
@@ -1849,15 +1409,4 @@ String _formatUptime(AppLocalizations l, Duration d) {
   if (days > 0) return l.hostUptimeDays(days, hours);
   if (hours > 0) return l.hostUptimeHours(hours, mins);
   return l.hostUptimeMins(mins);
-}
-
-String _autostartStatusLabel(AppLocalizations l, HostAutostartData st) {
-  if (!st.installed) return l.hostAutostartOff;
-  if (!st.enabled) return l.hostAutostartOff;
-  if (st.active) {
-    return st.kind == 'systemd'
-        ? l.hostAutostartTimerActive
-        : l.hostAutostartLoaded;
-  }
-  return l.hostAutostartInstalledPending;
 }

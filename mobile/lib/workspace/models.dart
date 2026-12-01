@@ -56,6 +56,7 @@ class SessionTab {
     this.posse,
     this.pinned = false,
     this.parked = false,
+    this.lark = false,
   });
 
   final String worktreeId;
@@ -71,9 +72,10 @@ class SessionTab {
   /// 和桌面侧栏一样的状态（starting、tasks、unread、lost、parked 等），旧常驻进程不给。只用来显示，见 [shownStateOf]。
   final String? posse;
 
-  /// 已固定在工作区的 Agent 会话；[parked] 为关闭后保留在列表里的休眠态，点开即恢复。
+  /// 已固定在工作区的 Agent 会话；[parked] 为关闭后保留在列表里的休眠态，点开即恢复；[lark] 为飞书分身绑定终端。
   final bool pinned;
   final bool parked;
+  final bool lark;
 
   /// 首页和会话顶栏画的状态。
   AgentState get shown => shownStateOf(state, posse);
@@ -174,6 +176,7 @@ List<SessionTab> parseTabs(String worktreeId, Object? raw) {
         posse: item['posseStatus'] as String?,
         pinned: item['pinned'] == true,
         parked: item['parked'] == true || item['posseStatus'] == 'parked',
+        lark: item['lark'] == true,
       ),
     );
   }

@@ -1039,6 +1039,10 @@
   "@deskLaptopBackspace": {
     "description": "Remote Desktop › laptop deck: tooltip for the backspace key."
   },
+  "deskLaptopCapsLock": "Caps Lock",
+  "@deskLaptopCapsLock": {
+    "description": "Remote Desktop › laptop deck: tooltip for the Caps Lock key."
+  },
   "deskLaptopForwardDelete": "Forward Delete",
   "@deskLaptopForwardDelete": {
     "description": "Remote Desktop › laptop deck: tooltip for the forward delete key."
@@ -1227,6 +1231,14 @@
   "@deskShortcutSwitchAppTip": {
     "description": "Remote Desktop › shortcut bar: tooltip for Switch App."
   },
+  "deskShortcutSwitchInput": "⌃␣",
+  "@deskShortcutSwitchInput": {
+    "description": "Remote Desktop › shortcut bar: compact label for switching Mac input source (Control+Space)."
+  },
+  "deskShortcutSwitchInputTip": "Switch Input Source (⌃Space)",
+  "@deskShortcutSwitchInputTip": {
+    "description": "Remote Desktop › shortcut bar: tooltip for switching Mac input source."
+  },
   "deskSpaceLeft": "◀ Space",
   "@deskSpaceLeft": {
     "description": "Remote Desktop › shortcut bar: key that moves one space left."
@@ -1263,17 +1275,25 @@
   "@deskToolbarExpand": {
     "description": "Remote Desktop: floating toolbar button tooltip when collapsed."
   },
-  "deskToolbarHiddenHint": "Controls hidden. Tap with 3 fingers, press ⌃⌥⌘T, or tap the edge handle to restore.",
+  "deskToolbarHiddenHint": "Controls hidden. Tap the right-edge button or 3-finger tap to restore.",
   "@deskToolbarHiddenHint": {
     "description": "Remote Desktop: brief hint shown immediately after hiding floating controls."
   },
-  "deskToolbarHide": "Hide Controls",
+  "deskToolbarHide": "Hide Floating Controls",
   "@deskToolbarHide": {
-    "description": "Remote Desktop: floating toolbar button tooltip to hide floating controls."
+    "description": "Remote Desktop › settings: action title to hide floating controls."
+  },
+  "deskToolbarHideNote": "Hide back, status, and toolbar; keep an edge button to restore",
+  "@deskToolbarHideNote": {
+    "description": "Remote Desktop › settings: subtitle explaining how to restore hidden floating controls."
   },
   "deskToolbarRestore": "Show Controls",
   "@deskToolbarRestore": {
-    "description": "Remote Desktop: tooltip for the edge handle that restores hidden controls."
+    "description": "Remote Desktop: tooltip for the edge button that restores hidden controls."
+  },
+  "deskToolbarRestoreAction": "Restore",
+  "@deskToolbarRestoreAction": {
+    "description": "Remote Desktop: button label inside the hidden-controls toast to restore controls immediately."
   },
   "deskUdpAddress": "UDP Address",
   "@deskUdpAddress": {
@@ -2010,11 +2030,11 @@
   "@hostDetailsTitle": {
     "description": "Host details page title and entry in the computer sheet."
   },
-  "hostDetailDisconnected": "Connect to a host to inspect server details, resource usage, and startup settings.",
+  "hostDetailDisconnected": "Connect to a host to inspect server details and resource usage.",
   "@hostDetailDisconnected": {
     "description": "Host details: empty state when not connected."
   },
-  "hostDetailLegacyNote": "Update Posse on this host to view resource breakdown and startup settings.",
+  "hostDetailLegacyNote": "Update Posse on this host to view resource breakdown.",
   "@hostDetailLegacyNote": {
     "description": "Host details: notice when connected to an older host without posse.host.v1."
   },
@@ -2033,10 +2053,6 @@
   "hostSectionResources": "Resources",
   "@hostSectionResources": {
     "description": "Host details: memory and terminal resources section header."
-  },
-  "hostSectionAutostart": "Startup Service",
-  "@hostSectionAutostart": {
-    "description": "Host details: autostart service section header."
   },
   "hostFieldConnection": "Connection",
   "@hostFieldConnection": {
@@ -2147,70 +2163,6 @@
         "type": "int"
       }
     }
-  },
-  "hostAutostartLaunchd": "macOS LaunchAgent",
-  "@hostAutostartLaunchd": {
-    "description": "Host details: macOS LaunchAgent autostart label."
-  },
-  "hostAutostartSystemd": "Linux systemd --user",
-  "@hostAutostartSystemd": {
-    "description": "Host details: Linux systemd user service autostart label."
-  },
-  "hostAutostartOff": "Off",
-  "@hostAutostartOff": {
-    "description": "Host details: autostart disabled status."
-  },
-  "hostAutostartLoaded": "Loaded",
-  "@hostAutostartLoaded": {
-    "description": "Host details: macOS LaunchAgent loaded status."
-  },
-  "hostAutostartTimerActive": "Timer active",
-  "@hostAutostartTimerActive": {
-    "description": "Host details: Linux systemd timer active status."
-  },
-  "hostAutostartInstalledPending": "Installed (not loaded)",
-  "@hostAutostartInstalledPending": {
-    "description": "Host details: autostart installed but currently inactive."
-  },
-  "hostAutostartUpdating": "Updating…",
-  "@hostAutostartUpdating": {
-    "description": "Host details: autostart toggle in progress."
-  },
-  "hostAutostartFieldPath": "Config File",
-  "@hostAutostartFieldPath": {
-    "description": "Host details: autostart config file path row."
-  },
-  "hostAutostartToggleNote": "Turning this off only disables autostart without stopping running terminals.",
-  "@hostAutostartToggleNote": {
-    "description": "Host details: reassurance note under the autostart toggle."
-  },
-  "hostAutostartFullNote": "Manage startup settings inside Posse.app on this Mac.",
-  "@hostAutostartFullNote": {
-    "description": "Host details: note when connected to a full desktop Posse.app."
-  },
-  "hostAutostartCustomNote": "Only managed headless servers support toggling autostart here.",
-  "@hostAutostartCustomNote": {
-    "description": "Host details: note when connected to an unmanaged headless server."
-  },
-  "hostAutostartUnsupported": "Startup service management is not available on this host.",
-  "@hostAutostartUnsupported": {
-    "description": "Host details: note when autostart is unsupported."
-  },
-  "hostAutostartNoteAqua": "No active macOS GUI session; LaunchAgent will load on the next GUI login.",
-  "@hostAutostartNoteAqua": {
-    "description": "Host details: macOS Aqua inactive notice."
-  },
-  "hostAutostartNoteSystemdBus": "No active systemd user bus; takes effect after login or enabling linger.",
-  "@hostAutostartNoteSystemdBus": {
-    "description": "Host details: Linux systemd bus inactive notice."
-  },
-  "hostAutostartNoteLinger": "Linger is disabled; systemd services may stop after the last SSH session exits.",
-  "@hostAutostartNoteLinger": {
-    "description": "Host details: Linux linger disabled warning."
-  },
-  "hostAutostartCopyLinger": "Copy",
-  "@hostAutostartCopyLinger": {
-    "description": "Host details: button to copy loginctl enable-linger command."
   },
   "hostUptimeSeconds": "<1m",
   "@hostUptimeSeconds": {

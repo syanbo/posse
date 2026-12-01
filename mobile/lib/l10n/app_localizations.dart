@@ -1310,6 +1310,12 @@ abstract class AppLocalizations {
   /// **'Delete'**
   String get deskLaptopBackspace;
 
+  /// Remote Desktop › laptop deck: tooltip for the Caps Lock key.
+  ///
+  /// In en, this message translates to:
+  /// **'Caps Lock'**
+  String get deskLaptopCapsLock;
+
   /// Remote Desktop › laptop deck: tooltip for the forward delete key.
   ///
   /// In en, this message translates to:
@@ -1580,6 +1586,18 @@ abstract class AppLocalizations {
   /// **'Switch App (⌘Tab)'**
   String get deskShortcutSwitchAppTip;
 
+  /// Remote Desktop › shortcut bar: compact label for switching Mac input source (Control+Space).
+  ///
+  /// In en, this message translates to:
+  /// **'⌃␣'**
+  String get deskShortcutSwitchInput;
+
+  /// Remote Desktop › shortcut bar: tooltip for switching Mac input source.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch Input Source (⌃Space)'**
+  String get deskShortcutSwitchInputTip;
+
   /// Remote Desktop › shortcut bar: key that moves one space left.
   ///
   /// In en, this message translates to:
@@ -1637,20 +1655,32 @@ abstract class AppLocalizations {
   /// Remote Desktop: brief hint shown immediately after hiding floating controls.
   ///
   /// In en, this message translates to:
-  /// **'Controls hidden. Tap with 3 fingers, press ⌃⌥⌘T, or tap the edge handle to restore.'**
+  /// **'Controls hidden. Tap the right-edge button or 3-finger tap to restore.'**
   String get deskToolbarHiddenHint;
 
-  /// Remote Desktop: floating toolbar button tooltip to hide floating controls.
+  /// Remote Desktop › settings: action title to hide floating controls.
   ///
   /// In en, this message translates to:
-  /// **'Hide Controls'**
+  /// **'Hide Floating Controls'**
   String get deskToolbarHide;
 
-  /// Remote Desktop: tooltip for the edge handle that restores hidden controls.
+  /// Remote Desktop › settings: subtitle explaining how to restore hidden floating controls.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide back, status, and toolbar; keep an edge button to restore'**
+  String get deskToolbarHideNote;
+
+  /// Remote Desktop: tooltip for the edge button that restores hidden controls.
   ///
   /// In en, this message translates to:
   /// **'Show Controls'**
   String get deskToolbarRestore;
+
+  /// Remote Desktop: button label inside the hidden-controls toast to restore controls immediately.
+  ///
+  /// In en, this message translates to:
+  /// **'Restore'**
+  String get deskToolbarRestoreAction;
 
   /// Remote Desktop › debug panel: button that opens connection settings.
   ///
@@ -2579,13 +2609,13 @@ abstract class AppLocalizations {
   /// Host details: empty state when not connected.
   ///
   /// In en, this message translates to:
-  /// **'Connect to a host to inspect server details, resource usage, and startup settings.'**
+  /// **'Connect to a host to inspect server details and resource usage.'**
   String get hostDetailDisconnected;
 
   /// Host details: notice when connected to an older host without posse.host.v1.
   ///
   /// In en, this message translates to:
-  /// **'Update Posse on this host to view resource breakdown and startup settings.'**
+  /// **'Update Posse on this host to view resource breakdown.'**
   String get hostDetailLegacyNote;
 
   /// Host details: loading placeholder.
@@ -2611,12 +2641,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Resources'**
   String get hostSectionResources;
-
-  /// Host details: autostart service section header.
-  ///
-  /// In en, this message translates to:
-  /// **'Startup Service'**
-  String get hostSectionAutostart;
 
   /// Host details: row label for current transport route and latency.
   ///
@@ -2743,102 +2767,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{name} ×{count}'**
   String hostResProcGroup(String name, int count);
-
-  /// Host details: macOS LaunchAgent autostart label.
-  ///
-  /// In en, this message translates to:
-  /// **'macOS LaunchAgent'**
-  String get hostAutostartLaunchd;
-
-  /// Host details: Linux systemd user service autostart label.
-  ///
-  /// In en, this message translates to:
-  /// **'Linux systemd --user'**
-  String get hostAutostartSystemd;
-
-  /// Host details: autostart disabled status.
-  ///
-  /// In en, this message translates to:
-  /// **'Off'**
-  String get hostAutostartOff;
-
-  /// Host details: macOS LaunchAgent loaded status.
-  ///
-  /// In en, this message translates to:
-  /// **'Loaded'**
-  String get hostAutostartLoaded;
-
-  /// Host details: Linux systemd timer active status.
-  ///
-  /// In en, this message translates to:
-  /// **'Timer active'**
-  String get hostAutostartTimerActive;
-
-  /// Host details: autostart installed but currently inactive.
-  ///
-  /// In en, this message translates to:
-  /// **'Installed (not loaded)'**
-  String get hostAutostartInstalledPending;
-
-  /// Host details: autostart toggle in progress.
-  ///
-  /// In en, this message translates to:
-  /// **'Updating…'**
-  String get hostAutostartUpdating;
-
-  /// Host details: autostart config file path row.
-  ///
-  /// In en, this message translates to:
-  /// **'Config File'**
-  String get hostAutostartFieldPath;
-
-  /// Host details: reassurance note under the autostart toggle.
-  ///
-  /// In en, this message translates to:
-  /// **'Turning this off only disables autostart without stopping running terminals.'**
-  String get hostAutostartToggleNote;
-
-  /// Host details: note when connected to a full desktop Posse.app.
-  ///
-  /// In en, this message translates to:
-  /// **'Manage startup settings inside Posse.app on this Mac.'**
-  String get hostAutostartFullNote;
-
-  /// Host details: note when connected to an unmanaged headless server.
-  ///
-  /// In en, this message translates to:
-  /// **'Only managed headless servers support toggling autostart here.'**
-  String get hostAutostartCustomNote;
-
-  /// Host details: note when autostart is unsupported.
-  ///
-  /// In en, this message translates to:
-  /// **'Startup service management is not available on this host.'**
-  String get hostAutostartUnsupported;
-
-  /// Host details: macOS Aqua inactive notice.
-  ///
-  /// In en, this message translates to:
-  /// **'No active macOS GUI session; LaunchAgent will load on the next GUI login.'**
-  String get hostAutostartNoteAqua;
-
-  /// Host details: Linux systemd bus inactive notice.
-  ///
-  /// In en, this message translates to:
-  /// **'No active systemd user bus; takes effect after login or enabling linger.'**
-  String get hostAutostartNoteSystemdBus;
-
-  /// Host details: Linux linger disabled warning.
-  ///
-  /// In en, this message translates to:
-  /// **'Linger is disabled; systemd services may stop after the last SSH session exits.'**
-  String get hostAutostartNoteLinger;
-
-  /// Host details: button to copy loginctl enable-linger command.
-  ///
-  /// In en, this message translates to:
-  /// **'Copy'**
-  String get hostAutostartCopyLinger;
 
   /// Host details: uptime under one minute.
   ///
