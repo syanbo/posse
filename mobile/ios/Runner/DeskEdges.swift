@@ -275,8 +275,11 @@ enum DeskOrientation {
     }
   }
 
-  /// 铰链进入或离开半折状态时刷新方向支持；离开半折时按当前方向锁规则恢复目标方向。
+  /// 铰链进入或离开半折状态时刷新方向支持；仅在看桌面方向锁生效期间干预方向。
   static func syncForHingeChange(partiallyOpen: Bool) {
+    guard let mask = PosseFlutterViewController.deskOrientations else {
+      return
+    }
     if partiallyOpen {
       for scene in UIApplication.shared.connectedScenes {
         guard let windowScene = scene as? UIWindowScene else { continue }
@@ -288,7 +291,7 @@ enum DeskOrientation {
       }
       return
     }
-    applyMask(PosseFlutterViewController.deskOrientations)
+    applyMask(mask)
   }
 
   private static func applyMask(_ mask: UIInterfaceOrientationMask?) {

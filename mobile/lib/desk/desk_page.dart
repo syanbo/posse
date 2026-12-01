@@ -261,6 +261,7 @@ class _DeskPageState extends State<DeskPage>
       onEvent: (event) => _onGesture(event, fromPad: true),
       onArm: _holdFeedback,
       onThreeFingerTap: _restoreChrome,
+      zoomAtCursor: true,
     )..trackpad = true;
     _postureSub = _postureChannel.snapshots().listen(_onNativePosture);
     _watch.start();
@@ -690,6 +691,7 @@ class _DeskPageState extends State<DeskPage>
   }
 
   void _holdFeedback() {
+    if (_observeOnly) return;
     unawaited(HapticFeedback.lightImpact());
   }
 
@@ -782,10 +784,15 @@ class _DeskPageState extends State<DeskPage>
 
   bool _onHardwareKey(KeyEvent event) {
     if (!mounted || event is! KeyDownEvent) return false;
+    if (ModalRoute.of(context)?.isCurrent == false) return false;
     if (event.logicalKey != LogicalKeyboardKey.keyT) return false;
     final hw = HardwareKeyboard.instance;
     if (hw.isControlPressed && hw.isAltPressed && hw.isMetaPressed) {
-      if (_chromeHidden) _restoreChrome();
+      if (_chromeHidden) {
+        _restoreChrome();
+      } else {
+        _hideChrome();
+      }
       return true;
     }
     return false;
@@ -1650,7 +1657,7 @@ class _DeskPageState extends State<DeskPage>
   }
 
   void _syncStageFromPad() {
-    _gestures.cursor = _padGestures.cursor;
+    if (!_observeOnly) _gestures.cursor = _padGestures.cursor;
     _gestures.viewport
       ..zoom = _padGestures.viewport.zoom
       ..panX = _padGestures.viewport.panX
@@ -1760,7 +1767,7 @@ class _DeskPageState extends State<DeskPage>
   }
 
   void _padDown(PointerDownEvent event) {
-    if (_observeOnly) return;
+    if (_observeOnly && !_chromeHidden) return;
     _pointer(() {
       _gestures.releaseGrace();
       _syncPadFromStage();
@@ -1776,7 +1783,7 @@ class _DeskPageState extends State<DeskPage>
   }
 
   void _padMove(PointerMoveEvent event) {
-    if (_observeOnly) return;
+    if (_observeOnly && !_chromeHidden && !_padGestures.needsTick) return;
     _pointer(() {
       _syncPadFromStage();
       _padGestures.move(
@@ -1790,7 +1797,7 @@ class _DeskPageState extends State<DeskPage>
   }
 
   void _padUp(PointerUpEvent event) {
-    if (_observeOnly) return;
+    if (_observeOnly && !_chromeHidden && !_padGestures.needsTick) return;
     _pointer(() {
       _syncPadFromStage();
       _padGestures.up(
@@ -1799,12 +1806,13 @@ class _DeskPageState extends State<DeskPage>
         event.localPosition.dy,
         _now,
       );
+      if (_observeOnly) _padGestures.releaseGrace();
       _syncStageFromPad();
     });
   }
 
   void _padCancel(PointerCancelEvent event) {
-    if (_observeOnly) return;
+    if (_observeOnly && !_chromeHidden && !_padGestures.needsTick) return;
     _pointer(() {
       _syncPadFromStage();
       _padGestures.cancel(event.pointer, _now);
@@ -2339,6 +2347,20 @@ class _DeskPageState extends State<DeskPage>
               },
             ),
           ),
+          // 放大视口定位框放在舞台层：软键盘或快捷键栏弹出时避开底部遮挡，竖向半折时留在左半屏左下角。
+          Positioned(
+            left: pad.left + 12,
+            bottom: math.max(bottom, covered + 12),
+            child: AnimatedBuilder(
+              animation: _frame,
+              builder: (context, _) {
+                if (!_viewportHudVisible || _gestures.viewport.zoom <= 1.01) {
+                  return const SizedBox.shrink();
+                }
+                return _viewportHud(colors);
+              },
+            ),
+          ),
           // 临时面板与顶部非阻塞状态胶囊避开默认工具条；竖向半折时限制在左半屏内避免压折痕。
           if (showTopStack)
             Positioned(
@@ -2662,64 +2684,60 @@ class _DeskPageState extends State<DeskPage>
         .clamp(0.0, math.max(0.0, boxH - subH))
         .toDouble();
 
-    return Positioned(
-      left: 12,
-      bottom: 12,
-      child: IgnorePointer(
-        child: DecoratedBox(
-          key: const Key('desk-viewport-hud'),
-          decoration: BoxDecoration(
-            color: colors.glass,
-            borderRadius: BorderRadius.circular(Rd.button),
-            border: Border.all(color: colors.line),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: colors.fill,
-                    borderRadius: BorderRadius.circular(Rd.small),
-                    border: Border.all(color: colors.line),
-                  ),
-                  child: SizedBox(
-                    width: boxW,
-                    height: boxH,
-                    child: Stack(
-                      children: [
-                        Positioned(
-                          left: subLeft,
-                          top: subTop,
-                          width: subW,
-                          height: subH,
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              color: colors.tint,
-                              borderRadius: BorderRadius.circular(Rd.small),
-                              border: Border.all(
-                                color: colors.accent,
-                                width: 1.5,
-                              ),
+    return IgnorePointer(
+      child: DecoratedBox(
+        key: const Key('desk-viewport-hud'),
+        decoration: BoxDecoration(
+          color: colors.glass,
+          borderRadius: BorderRadius.circular(Rd.button),
+          border: Border.all(color: colors.line),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: colors.fill,
+                  borderRadius: BorderRadius.circular(Rd.small),
+                  border: Border.all(color: colors.line),
+                ),
+                child: SizedBox(
+                  width: boxW,
+                  height: boxH,
+                  child: Stack(
+                    children: [
+                      Positioned(
+                        left: subLeft,
+                        top: subTop,
+                        width: subW,
+                        height: subH,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: colors.tint,
+                            borderRadius: BorderRadius.circular(Rd.small),
+                            border: Border.all(
+                              color: colors.accent,
+                              width: 1.5,
                             ),
                           ),
                         ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
                 ),
-                const SizedBox(width: 6),
-                Text(
-                  '${zoom.toStringAsFixed(1)}×',
-                  style: TextStyle(
-                    fontSize: Fs.tiny,
-                    fontWeight: Fw.medium,
-                    color: colors.text,
-                  ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                '${zoom.toStringAsFixed(1)}×',
+                style: TextStyle(
+                  fontSize: Fs.tiny,
+                  fontWeight: Fw.medium,
+                  color: colors.text,
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),
@@ -2738,7 +2756,6 @@ class _DeskPageState extends State<DeskPage>
         !_observeOnly &&
         ((widget.model.settings.deskTrackpad && _texture != null) ||
             (showLaptopCursor && (_texture != null || _stats.video)));
-    final showHud = _viewportHudVisible && _gestures.viewport.zoom > 1.01;
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -2766,7 +2783,6 @@ class _DeskPageState extends State<DeskPage>
         if (!_observeOnly)
           for (final mark in _marks) _dot(colors, mark),
         if (showCursor) _cursorRing(colors),
-        if (showHud) _viewportHud(colors),
       ],
     );
   }

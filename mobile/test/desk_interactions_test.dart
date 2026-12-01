@@ -126,6 +126,25 @@ void main() {
     expect(find.byKey(const Key('desk-viewport-hud')), findsOneWidget);
     expect(find.textContaining('×'), findsOneWidget);
 
+    // 弹出软键盘与快捷键栏时，HUD 应留在覆盖区域上方不被遮挡
+    await tester.tap(find.byKey(const Key('desk-toolbar-toggle')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('desk-toolbar-shortcuts')));
+    tester.view.viewInsets = const FakeViewPadding(bottom: 160);
+    await tester.pump();
+    // 轻挪视口再次唤起 HUD，核验其位于软键盘与快捷键栏之上
+    final p1 = await tester.startGesture(const Offset(360, 100), pointer: 3);
+    final p2 = await tester.startGesture(const Offset(440, 100), pointer: 4);
+    await p1.moveBy(const Offset(-20, 0));
+    await p2.moveBy(const Offset(20, 0));
+    await p1.up();
+    await p2.up();
+    await tester.pump();
+    expect(find.byKey(const Key('desk-viewport-hud')), findsOneWidget);
+    final hudRect = tester.getRect(find.byKey(const Key('desk-viewport-hud')));
+    expect(hudRect.bottom, lessThanOrEqualTo(400 - 160));
+    tester.view.viewInsets = FakeViewPadding.zero;
+
     // 静止超过 1.2s 后自动收起
     await tester.pump(const Duration(milliseconds: 1300));
     expect(find.byKey(const Key('desk-viewport-hud')), findsNothing);
@@ -192,20 +211,43 @@ void main() {
       expect(find.byKey(const Key('desk-toolbar')), findsOneWidget);
       expect(receiver.timeline, isEmpty);
 
-      // 3. 通过外接键盘 ⌃⌥⌘T 恢复且拦截不发给 Mac
-      await hideViaToolbar();
+      Future<void> sendCtrlOptCmdT() async {
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.keyT);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.keyT);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await tester.pumpAndSettle();
+      }
+
+      // 3. 通过外接键盘 ⌃⌥⌘T 双向切换隐藏与恢复，且拦截不发给 Mac
       receiver.timeline.clear();
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyT);
-      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyT);
-      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
-      await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
-      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await sendCtrlOptCmdT();
+      expect(find.byKey(const Key('desk-toolbar')), findsNothing);
+      expect(find.byKey(const Key('desk-chrome-restore')), findsOneWidget);
+      expect(receiver.timeline, isEmpty);
+
+      await sendCtrlOptCmdT();
+      expect(find.byKey(const Key('desk-toolbar')), findsOneWidget);
+      expect(find.byKey(const Key('desk-chrome-restore')), findsNothing);
+      expect(receiver.timeline, isEmpty);
+
+      // 4. 模态底部面板打开时，⌃⌥⌘T 不被下层页面误拦截切换控件显隐
+      await tester.tap(find.byKey(const Key('desk-toolbar-toggle')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('desk-toolbar-settings')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('desk-observe-switch')), findsOneWidget);
+      await sendCtrlOptCmdT();
+      Navigator.of(
+        tester.element(find.byKey(const Key('desk-observe-switch'))),
+      ).pop();
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('desk-toolbar')), findsOneWidget);
-      expect(receiver.timeline, isEmpty);
+      expect(find.byKey(const Key('desk-chrome-restore')), findsNothing);
 
       await tester.pumpWidget(const SizedBox.shrink());
       await _flush(tester);
@@ -456,6 +498,42 @@ void main() {
       await tester.tapAt(const Offset(300, 220));
       await tester.pump();
       expect(receiver.timeline.where((e) => e.kind == deskEventUp), isNotEmpty);
+
+      // 3. 观察模式 + 隐藏控件时，在下半屏独立触控板三指轻点仍可唤回控件且不发远端输入
+      await tester.tap(find.byKey(const Key('desk-toolbar-toggle')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('desk-toolbar-settings')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('desk-observe-switch')));
+      await tester.pumpAndSettle();
+      Navigator.of(
+        tester.element(find.byKey(const Key('desk-observe-switch'))),
+      ).pop();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('desk-toolbar-toggle')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('desk-toolbar-hide')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('desk-toolbar')), findsNothing);
+      expect(find.byKey(const Key('desk-observe-pill')), findsOneWidget);
+
+      receiver.timeline.clear();
+      final t1 = await tester.startGesture(
+        padCenter + const Offset(-40, 0),
+        pointer: 31,
+      );
+      final t2 = await tester.startGesture(padCenter, pointer: 32);
+      final t3 = await tester.startGesture(
+        padCenter + const Offset(40, 0),
+        pointer: 33,
+      );
+      await tester.pump(const Duration(milliseconds: 60));
+      await t1.up();
+      await t2.up();
+      await t3.up();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('desk-toolbar')), findsOneWidget);
+      expect(receiver.timeline, isEmpty);
 
       await tester.pumpWidget(const SizedBox.shrink());
       await _flush(tester);

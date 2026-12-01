@@ -100,6 +100,7 @@ class DeskGestures {
     required this.onEvent,
     this.onArm,
     this.onThreeFingerTap,
+    this.zoomAtCursor = false,
   });
 
   double width;
@@ -112,6 +113,9 @@ class DeskGestures {
 
   /// 三指同时轻点（未滑动、未触发拖动、总时长短于 [deskLongPress]）且全部抬起时触发，不向 Mac 发事件。
   final void Function()? onThreeFingerTap;
+
+  /// 为真时（独立触控板），双指捏合始终围绕当前远端指针位置缩放，不把触控板局部坐标映射成画面坐标。
+  bool zoomAtCursor;
   final viewport = DeskViewport();
 
   final Map<int, _Finger> _fingers = {};
@@ -142,6 +146,7 @@ class DeskGestures {
   var _samples = <DeskSample>[];
   double _zoom0 = 1;
   DeskPoint? _focal;
+  Offset? _zoomAnchor;
   Offset? _scrollFrom;
   _Flick? _flick;
   Duration? _edgeAt;
@@ -514,9 +519,15 @@ class DeskGestures {
     _zoom0 = viewport.zoom;
     _scrollFrom = null;
     _focal = null;
+    _zoomAnchor = null;
     _pushSample(time);
-    final start = _samples.first;
-    _focal = _map(start.centroid.dx, start.centroid.dy);
+    if (zoomAtCursor) {
+      _focal = cursor;
+      _zoomAnchor = cursorView;
+    } else {
+      final start = _samples.first;
+      _focal = _map(start.centroid.dx, start.centroid.dy);
+    }
   }
 
   void _pushSample(Duration time) {
@@ -550,7 +561,9 @@ class DeskGestures {
     final span = _samples.last.span;
     viewport.zoom = (_zoom0 * (span / base)).clamp(deskMinZoom, deskMaxZoom);
     final focal = _focal;
-    final c = _samples.last.centroid;
+    final c = zoomAtCursor
+        ? (_zoomAnchor ?? cursorView)
+        : _samples.last.centroid;
     final frame = fit;
     if (focal != null && frame.width > 0 && frame.height > 0) {
       viewport.panX =
@@ -590,6 +603,8 @@ class DeskGestures {
     _two = null;
     _samples = [];
     _scrollFrom = null;
+    _focal = null;
+    _zoomAnchor = null;
   }
 
   void _rightClick() {

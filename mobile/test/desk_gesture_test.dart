@@ -705,6 +705,42 @@ void main() {
       expect(taps, 1);
     }
   });
+
+  test('trackpad: zoomAtCursor anchors pinch at cursor even in letterbox area', () {
+    final events = <DeskEvent>[];
+    // 200x400 容器配 2:1 画面，fit 在 y=[150, 250]，y=20 处于顶部黑边区域。
+    final g = DeskGestures(
+      width: 200,
+      height: 400,
+      aspect: 2,
+      onEvent: events.add,
+      zoomAtCursor: true,
+    )..trackpad = true;
+    g.cursor = const DeskPoint(0.25, 0.3);
+    final anchorBefore = g.cursorView;
+
+    // 模拟下半屏独立触控板在局部顶部 (y=20) 双指捏合放大并伴随中点漂移。
+    g.down(1, 40, 20, Duration.zero);
+    g.down(2, 80, 20, Duration.zero);
+    g.move(1, 20, 30, const Duration(milliseconds: 20));
+    g.move(2, 120, 30, const Duration(milliseconds: 30));
+    g.up(1, 20, 30, const Duration(milliseconds: 50));
+    g.up(2, 120, 30, const Duration(milliseconds: 50));
+
+    expect(g.viewport.zoom, closeTo(2.5, 1e-9));
+    expect(events, isEmpty);
+    // 远端指针在视图中的落点保持在捏合前的锚点位置（不随触控板手指中点偏移）。
+    expect(g.cursorView.dx, closeTo(anchorBefore.dx, 1e-6));
+    expect(g.cursorView.dy, closeTo(anchorBefore.dy, 1e-6));
+    final under = mapDesktop(
+      x: anchorBefore.dx,
+      y: anchorBefore.dy,
+      fit: g.fit,
+      viewport: g.viewport,
+    )!;
+    expect(under.x, closeTo(0.25, 1e-6));
+    expect(under.y, closeTo(0.3, 1e-6));
+  });
 }
 
 void _threeDrag(_Harness g, {bool lift = true, int moveAt = 200}) {
