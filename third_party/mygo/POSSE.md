@@ -61,6 +61,8 @@ github.com/egoist/mygo v0.7.4 的副本，go.mod 用 replace 指向这里。去�
 
 `ui/text_layout.go`：加 `TextGeneration`，导出文本系统的代数：字体超过 512 个时整批释放、代数加一，之前 `ShapeText` 排好的 `TextLayout` 不能再画（Core Text 的字体已释放，画了会崩）。Posse 的 Mermaid 图按缩放缓存标签的排版，用它判断要不要重排。
 
+`internal/text/layout.go`、`internal/text/coretext_darwin.go`、`ui/textinput.go`、`ui/editor.go`、`ui/editor_layout.go`、`ui/editor_navigation.go`、`ui/textarea.go`、`ui/textbuffer.go`、`ui/editor_input.go`、`ui/textlines.go`、`ui/text_layout.go`、`ui/api_gen.go`：为 Markdown 实时预览编辑扩展 `TextArea` 排版原语——`text.Span.Hidden` 把语法标记折叠为零宽不绘制对象且保留字符索引；`TextRange` 补齐 `Background`、`Radius`、`Font`、`Size`、`Italic`、`Underline`、`Strikethrough`、`Hidden` 及内联对象占位；新增 `TextGap`/`Element.TextGaps`（段前段后间距、左右缩进、悬挂偏移 `Hang`、行高覆盖）、`TextBlock`/`Element.TextBlocks`（将多行折叠为定高或零高块，`paragraph.measured` 区分零高与未测，编辑时按行号增量平移 `appliedGaps`/`appliedBlocks` 保留缓存并准确清理失效折叠块）与 `Element.ReplaceText`（保留撤销栈的就地替换）；`area.moveVertical` 逐视觉行跨 `TextGap` 与折叠/零高块上下导航；`editor.dragMoved` 避免静止点击在每帧重建清空 `ranges` 时误触发 `drag` 造成偏移选区；`TextKey` 新增 `Selection`/`Replace`/`SetSelection` 支持可撤销按键辅助；`area.layout` 仅在首次重建恢复外部保存的 `ScrollState.Y` 时量上方段落并取消初始光标自动 reveal；`TextLines` 新增 `Ready`、`Visible`、`Scroll`、`ContentOrigin`、`LineHeight`、`ParaRect`、`LineObjects`、`IndexAt`。测试见 `ui/posse_textarea_live_test.go`。
+
 `ui/modtap.go`：加 `Context.DoubleTap`，认出单独连按两下同一个修饰键（每下按住不超过 350ms、两下间隔不超过 450ms，中间没按别的键、没按鼠标），返回那个修饰键和累计次数。`input.go` 的 `modsChanged` 喂给它，`keyDownPhysical` 和按下鼠标时清掉进行中的；`api_gen.go` 的包装是手加的（`go generate ./ui` 会冲掉其他手改的包装）。Posse 的双击 ⇧ 打开随处搜索用它：界面只能逐帧读 `Modifiers`，两下按松可能落在同一帧之间，也看不到交给焦点元素的按键。
 
 `ui/frame.go`：加 `Context.ModalOpen`，报告上一帧有没有对话框在最上层；Posse 的菜单项（⌘W 关闭标签）在帧外触发，用它和快捷键一样在对话框打开时不动作。

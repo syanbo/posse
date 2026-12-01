@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -45,6 +46,12 @@ type area struct {
 	wrappedParams  text.Params
 	wrappedVersion uint64
 	wrappedCompose string
+	// appliedGaps and appliedBlocks remember the gaps and folded blocks
+	// currently reflected in hs and paragraph caches. everLaid distinguishes
+	// initial restoration of a saved ScrollState.Y from user scrolling. (Posse)
+	appliedGaps   []TextGap
+	appliedBlocks []TextBlock
+	everLaid      bool
 }
 
 // wrappedHeight returns the height of the text, with an input method's
@@ -101,13 +108,51 @@ func (a *area) edited(b *buffer, first int, old []paragraph, after int) {
 		a.version = b.version
 		if len(old) == after {
 			for k, o := range old {
-				if o.h > 0 {
+				if o.measured {
 					a.hs.add(first+k, -float64(o.h), 1)
 				}
 			}
 		} else {
 			a.hs.reset(b.paras)
 		}
+		// 按行号增量平移 appliedGaps/appliedBlocks，保留未改段落缓存并在 sync 准确撤销失效块 (Posse)
+		oldEnd := first + len(old)
+		delta := after - len(old)
+		w := 0
+		for _, g := range a.appliedGaps {
+			if g.Line < first {
+				a.appliedGaps[w] = g
+				w++
+			} else if g.Line >= oldEnd {
+				g.Line += delta
+				a.appliedGaps[w] = g
+				w++
+			}
+		}
+		a.appliedGaps = a.appliedGaps[:w]
+		w = 0
+		for _, blk := range a.appliedBlocks {
+			if blk.Last < first {
+				a.appliedBlocks[w] = blk
+				w++
+			} else if blk.First >= oldEnd {
+				blk.First += delta
+				blk.Last += delta
+				a.appliedBlocks[w] = blk
+				w++
+			} else {
+				// 跨越被改区间的折叠块，留下未受改动的残留行待下一帧 sync 清理
+				if blk.First < first {
+					a.appliedBlocks[w] = TextBlock{First: blk.First, Last: first - 1, Height: blk.Height}
+					w++
+				}
+				if blk.Last >= oldEnd {
+					a.appliedBlocks[w] = TextBlock{First: first + after, Last: blk.Last + delta, Height: 0}
+					w++
+				}
+			}
+		}
+		a.appliedBlocks = a.appliedBlocks[:w]
 	}
 	switch {
 	case a.anchor >= first+len(old):
@@ -118,16 +163,56 @@ func (a *area) edited(b *buffer, first int, old []paragraph, after int) {
 	a.reveal = true
 }
 
+func (a *area) setParaHeight(b *buffer, p int, h float32, measured bool) {
+	if p < 0 || p >= len(b.paras) {
+		return
+	}
+	pr := &b.paras[p]
+	var dm float64
+	var du int32
+	if pr.measured {
+		dm -= float64(pr.h)
+		du++
+	}
+	if measured {
+		dm += float64(h)
+		du--
+	}
+	pr.h, pr.measured = h, measured
+	if dm != 0 || du != 0 {
+		a.hs.add(p, dm, du)
+	}
+}
+
+func (a *area) dropPara(b *buffer, p int) {
+	if p < 0 || p >= len(b.paras) {
+		return
+	}
+	if b.paras[p].layout != nil {
+		b.paras[p].layout = nil
+		a.laid--
+	}
+	a.setParaHeight(b, p, 0, false)
+}
+
+func (a *area) paraX(ed *editor, p int) float32 {
+	gap := ed.gapAt(p)
+	return gap.Left - gap.Hang
+}
+
 // sync gets the heights in step with the buffer and the layouts' params,
-// which a new width or style changes.
-func (a *area) sync(b *buffer, params text.Params) {
+// which a new width, style, TextGaps or TextBlocks changes.
+func (a *area) sync(ed *editor, params text.Params) {
+	b := &ed.buf
 	if params != a.params {
 		for i := range b.paras {
-			b.paras[i].layout, b.paras[i].h = nil, 0
+			b.paras[i].layout, b.paras[i].h, b.paras[i].measured = nil, 0, false
 		}
 		a.laid = 0
 		a.params = params
 		a.version = 0
+		a.appliedGaps = a.appliedGaps[:0]
+		a.appliedBlocks = a.appliedBlocks[:0]
 		empty := params
 		empty.Text = ""
 		a.line = textSystem().Layout(empty).Lines[0]
@@ -139,13 +224,77 @@ func (a *area) sync(b *buffer, params text.Params) {
 		a.hs.reset(b.paras)
 		a.version = b.version
 		a.anchor = min(a.anchor, len(b.paras)-1)
+		a.appliedGaps = a.appliedGaps[:0]
+		a.appliedBlocks = a.appliedBlocks[:0]
+	}
+	ed.ensureGaps()
+	ed.ensureBlocks()
+	if !slices.Equal(a.appliedGaps, ed.gaps) {
+		i, j := 0, 0
+		for i < len(a.appliedGaps) || j < len(ed.gaps) {
+			switch {
+			case j >= len(ed.gaps) || (i < len(a.appliedGaps) && a.appliedGaps[i].Line < ed.gaps[j].Line):
+				a.dropPara(b, a.appliedGaps[i].Line)
+				i++
+			case i >= len(a.appliedGaps) || ed.gaps[j].Line < a.appliedGaps[i].Line:
+				a.dropPara(b, ed.gaps[j].Line)
+				j++
+			default:
+				if a.appliedGaps[i] != ed.gaps[j] {
+					a.dropPara(b, ed.gaps[j].Line)
+				}
+				i++
+				j++
+			}
+		}
+		a.appliedGaps = append(a.appliedGaps[:0], ed.gaps...)
+	}
+	if !slices.Equal(a.appliedBlocks, ed.blocks) {
+		n := len(b.paras)
+		for _, blk := range a.appliedBlocks {
+			for p := max(blk.First, 0); p <= min(blk.Last, n-1); p++ {
+				a.dropPara(b, p)
+			}
+		}
+		for _, blk := range ed.blocks {
+			for p := max(blk.First, 0); p <= min(blk.Last, n-1); p++ {
+				if b.paras[p].layout != nil {
+					b.paras[p].layout = nil
+					a.laid--
+				}
+				h := float32(0)
+				if p == blk.First {
+					h = blk.Height
+				}
+				a.setParaHeight(b, p, h, true)
+			}
+		}
+		a.appliedBlocks = append(a.appliedBlocks[:0], ed.blocks...)
 	}
 	m, unknown := a.hs.totals()
-	if n := len(b.paras) - unknown; n > 0 {
+	if n := len(b.paras) - unknown; n > 0 && m > 0 {
 		a.hs.est = m / float64(n)
 	} else {
 		a.hs.est = float64(a.line.Height)
 	}
+}
+
+// paraHeight returns the total height of paragraph p (including TextGap or
+// TextBlock), laying it out only when not folded into a TextBlock. (Posse)
+func (a *area) paraHeight(ed *editor, p int) float64 {
+	b := &ed.buf
+	if blk, ok := ed.blockOf(p); ok {
+		h := float32(0)
+		if p == blk.First {
+			h = blk.Height
+		}
+		if !b.paras[p].measured || b.paras[p].h != h {
+			a.setParaHeight(b, p, h, true)
+		}
+		return float64(h)
+	}
+	a.paraLayout(ed, p)
+	return float64(b.paras[p].h)
 }
 
 // paraLayout returns the layout of paragraph p, with the composition of an
@@ -158,7 +307,8 @@ func (a *area) paraLayout(ed *editor, p int) *text.Layout {
 		compose = ed.compose
 	}
 	spans := ed.rangeKey(b.start(p), b.end(p))
-	if pr.layout != nil && pr.compose == compose && pr.spans == spans {
+	gap := ed.gapAt(p)
+	if pr.layout != nil && pr.compose == compose && pr.spans == spans && pr.gap == gap {
 		return pr.layout
 	}
 	t := b.text(p)
@@ -167,6 +317,12 @@ func (a *area) paraLayout(ed *editor, p int) *text.Layout {
 		t = t[:at] + compose + t[at:]
 	}
 	params := a.params
+	if gap.Left != 0 || gap.Right != 0 {
+		params.Width = max(a.params.Width-gap.Left-gap.Right, 1)
+	}
+	if gap.LineHeight > 0 {
+		params.Style.LineHeight = gap.LineHeight
+	}
 	// A paragraph's layout outlives edits elsewhere. Its text must not
 	// pin the old document when the buffer replaces it with a new string.
 	if !b.indexed && len(t) < b.byteLen() {
@@ -177,12 +333,10 @@ func (a *area) paraLayout(ed *editor, p int) *text.Layout {
 	if pr.layout == nil {
 		a.laid++
 	}
-	if pr.h > 0 {
-		a.hs.add(p, float64(l.Height-pr.h), 0)
-	} else {
-		a.hs.add(p, float64(l.Height), -1)
+	pr.layout, pr.compose, pr.spans, pr.gap = l, compose, spans, gap
+	if _, blocked := ed.blockOf(p); !blocked {
+		a.setParaHeight(b, p, gap.Before+l.Height+gap.After, true)
 	}
-	pr.layout, pr.compose, pr.spans, pr.h = l, compose, spans, l.Height
 	return l
 }
 
@@ -216,13 +370,17 @@ func (a *area) global(ed *editor, p, l int) int {
 // composition there: its x, top and height in the content.
 func (a *area) caretAt(ed *editor, i, extra int) (x float32, y float64, h float32) {
 	p := ed.buf.para(i)
+	if blk, ok := ed.blockOf(p); ok {
+		return 0, a.hs.top(blk.First), max(blk.Height, a.line.Height)
+	}
 	l := a.paraLayout(ed, p)
+	gap := ed.gapAt(p)
 	affinity := text.Downstream
 	if i == ed.caret {
 		affinity = ed.caretAffinity
 	}
 	x, ly, h := l.CaretAt(text.CaretPosition{Index: a.local(ed, p, i) + extra, Affinity: affinity})
-	return x, a.hs.top(p) + float64(ly), h
+	return x + gap.Left - gap.Hang, a.hs.top(p) + float64(gap.Before) + float64(ly), h
 }
 
 // lineEdges returns the edges of the visual line holding rune i.
@@ -231,6 +389,83 @@ func (a *area) lineEdges(ed *editor, i int) (int, int) {
 	l := a.paraLayout(ed, p)
 	line := &l.Lines[l.LineAt(a.local(ed, p, i))]
 	return a.global(ed, p, line.Start), a.global(ed, p, line.End)
+}
+
+// moveVertical moves the caret vertically by visual lines (lines = ±1 for
+// Up/Down, larger magnitudes for PageUp/PageDown), stepping cleanly across
+// TextGap vertical padding and folded/zero-height TextBlocks. (Posse)
+func (a *area) moveVertical(ed *editor, lines int, desiredX float32) text.CaretPosition {
+	n := len(ed.buf.paras)
+	if n == 0 {
+		return text.CaretPosition{}
+	}
+	if lines == -1 || lines == 1 {
+		p := ed.buf.para(ed.caret)
+		if _, blocked := ed.blockOf(p); !blocked {
+			l := a.paraLayout(ed, p)
+			gap := ed.gapAt(p)
+			local := text.CaretPosition{Index: a.local(ed, p, ed.caret), Affinity: ed.caretAffinity}
+			li := l.LineAt(local.Index)
+			if local.Affinity == text.Upstream && li > 0 && l.Lines[li].Start == local.Index && l.Lines[li-1].End == local.Index {
+				li--
+			}
+			nextLine := li + lines
+			if nextLine >= 0 && nextLine < len(l.Lines) {
+				row := &l.Lines[nextLine]
+				pos := l.PositionAt(desiredX-(gap.Left-gap.Hang), row.Y+row.Height/2)
+				pos.Index = a.global(ed, p, pos.Index)
+				return pos
+			}
+		}
+		q := p + lines
+		if blk, ok := ed.blockOf(p); ok {
+			if lines > 0 {
+				q = blk.Last + 1
+			} else {
+				q = blk.First - 1
+			}
+		}
+		for q >= 0 && q < n {
+			if blk, ok := ed.blockOf(q); ok {
+				if blk.Height > 0 {
+					if lines < 0 {
+						return text.CaretPosition{Index: ed.buf.start(blk.Last)}
+					}
+					return text.CaretPosition{Index: ed.buf.start(blk.First)}
+				}
+				if lines > 0 {
+					q = blk.Last + 1
+				} else {
+					q = blk.First - 1
+				}
+				continue
+			}
+			l := a.paraLayout(ed, q)
+			gap := ed.gapAt(q)
+			rowIdx := 0
+			if lines < 0 && len(l.Lines) > 0 {
+				rowIdx = len(l.Lines) - 1
+			}
+			row := &l.Lines[rowIdx]
+			pos := l.PositionAt(desiredX-(gap.Left-gap.Hang), row.Y+row.Height/2)
+			pos.Index = a.global(ed, q, pos.Index)
+			return pos
+		}
+		if lines < 0 {
+			return text.CaretPosition{Index: 0}
+		}
+		return text.CaretPosition{Index: ed.buf.n, Affinity: text.Upstream}
+	}
+	_, y, h := a.caretAt(ed, ed.caret, 0)
+	target := y + float64(h)/2 + float64(lines)*float64(h)
+	switch {
+	case target < 0:
+		return text.CaretPosition{Index: 0}
+	case target > a.hs.top(n):
+		return text.CaretPosition{Index: ed.buf.n, Affinity: text.Upstream}
+	default:
+		return a.positionAt(ed, desiredX, target)
+	}
 }
 
 // firstLine returns the first line of the text, or a line of an empty text
@@ -262,15 +497,24 @@ func (a *area) hitPosition(ed *editor, x float32, y float64, virtual bool) text.
 	p := a.hs.at(y)
 	// Laying the paragraph out may show it is not as high as estimated.
 	for range n {
-		l := a.paraLayout(ed, p)
+		h := a.paraHeight(ed, p)
 		top := a.hs.top(p)
 		switch {
 		case y < top && p > 0:
 			p--
-		case y >= top+float64(l.Height) && p < n-1:
+		case y >= top+h && p < n-1:
 			p++
 		default:
-			position := l.PositionAt(x, float32(y-top))
+			if blk, ok := ed.blockOf(p); ok {
+				idx := ed.buf.start(blk.First)
+				if virtual && ed.compose != "" && blk.First > ed.buf.para(ed.caret) {
+					idx += utf8.RuneCountInString(ed.compose)
+				}
+				return text.CaretPosition{Index: idx}
+			}
+			l := a.paraLayout(ed, p)
+			gap := ed.gapAt(p)
+			position := l.PositionAt(x-(gap.Left-gap.Hang), float32(y-top-float64(gap.Before)))
 			if virtual {
 				position.Index += ed.buf.start(p)
 				if ed.compose != "" && p > ed.buf.para(ed.caret) {
@@ -301,12 +545,23 @@ func (a *area) layout(e *node, cw, ch float32) {
 	b := &ed.buf
 	params := e.textParams(cw)
 	params.KeepSpaces, params.MaxLines = true, 0
-	a.sync(b, params)
+	a.sync(ed, params)
 
 	st := e.st
 	if st.scrollY != a.lastScroll {
+		if !a.everLaid && st.scrollY > 0 {
+			// 仅首次重建恢复外部保存的滚动位置时量上方段落并取消初始光标 reveal，不影响普通滚动 (Posse)
+			for p := 0; p < len(b.paras) && p < 500; p++ {
+				if a.hs.top(p) >= st.scrollY {
+					break
+				}
+				a.paraHeight(ed, p)
+			}
+			a.reveal = false
+		}
 		a.setScroll(st.scrollY) // the wheel or the scroll bar
 	}
+	a.everLaid = true
 	// The text shows through the padding, inside the border.
 	above, below := e.pad[0], e.pad[2]
 	a.place(ed, ch, above, below)
@@ -322,7 +577,7 @@ func (a *area) layout(e *node, cw, ch float32) {
 			// heights were estimated.
 			p := b.para(ed.caret)
 			for q, room := p-1, y+float64(h)-a.hs.top(p); q >= 0 && room < float64(ch); q-- {
-				room += float64(a.paraLayout(ed, q).Height)
+				room += a.paraHeight(ed, q)
 			}
 			_, y, h = a.caretAt(ed, ed.caret, ed.composeCaret)
 			a.setScroll(y + float64(h) - float64(ch))
@@ -349,11 +604,11 @@ func (a *area) layout(e *node, cw, ch float32) {
 func (a *area) place(ed *editor, ch, above, below float32) {
 	n := len(ed.buf.paras)
 	a.anchor = max(0, min(a.anchor, n-1))
-	a.paraLayout(ed, a.anchor)
+	a.paraHeight(ed, a.anchor)
 	a.first = a.anchor
 	for a.first > 0 && a.hs.top(a.anchor)+a.anchorOff-a.hs.top(a.first) < float64(above) {
 		a.first--
-		a.paraLayout(ed, a.first)
+		a.paraHeight(ed, a.first)
 	}
 	// The heights from the first paragraph shown are known now: the place
 	// is by the paragraph the offset falls in.
@@ -361,7 +616,7 @@ func (a *area) place(ed *editor, ch, above, below float32) {
 	y := a.hs.top(a.first)
 	p := a.first
 	for ; p < n; p++ {
-		y += float64(a.paraLayout(ed, p).Height)
+		y += a.paraHeight(ed, p)
 		if y >= a.scroll+float64(ch+below) {
 			break
 		}
@@ -391,11 +646,25 @@ func (a *area) paint(e *node, p *Painter, ox, oy float32) {
 	focused := e.Focused()
 	last := len(b.paras) - 1
 	for i := a.first; i <= a.last; i++ {
-		l := a.paraLayout(ed, i)
 		y := oy + float32(a.hs.top(i)-a.scroll)
+		if blk, ok := ed.blockOf(i); ok {
+			if i == blk.First && blk.Height > 0 && focused {
+				bStart, bEnd := b.start(blk.First), b.end(min(blk.Last, last))
+				for _, selected := range ed.selectedRanges() {
+					if selected.Start != selected.End && selected.Start < bEnd && selected.End > bStart {
+						p.Fill(Rect{ox, y, ed.contentW, blk.Height}, ts.selectionColor(t), 0)
+						break
+					}
+				}
+			}
+			continue
+		}
+		l := a.paraLayout(ed, i)
+		gap := ed.gapAt(i)
+		px, py := ox+gap.Left-gap.Hang, y+gap.Before
 		start, end := b.start(i), b.end(i)
 		_, sp := ed.rangeSpans(start, end)
-		p.textBackgrounds(l, ox, y, ts, sp)
+		p.textBackgrounds(l, px, py, ts, sp)
 		if focused {
 			for _, selected := range ed.selectedRanges() {
 				sa, sz := selected.Start, selected.End
@@ -404,15 +673,15 @@ func (a *area) paint(e *node, p *Painter, ox, oy float32) {
 				}
 				from, to := a.local(ed, i, max(sa, start)), a.local(ed, i, min(sz, end))
 				for _, r := range l.SelectionVisual(from, to, sz > end && i < last) {
-					p.Fill(Rect{ox + r.X, y + r.Y, r.W, r.H}, ts.selectionColor(t), 0)
+					p.Fill(Rect{px + r.X, py + r.Y, r.W, r.H}, ts.selectionColor(t), 0)
 				}
 			}
 		}
-		p.textForeground(l, ox, y, ts.color, ts, sp)
+		p.textForeground(l, px, py, ts.color, ts, sp)
 		if ed.compose != "" && b.para(ed.caret) == i {
 			c := ed.caret - start
 			for _, r := range l.Selection(c, c+utf8.RuneCountInString(ed.compose)) {
-				p.Fill(Rect{ox + r.X, y + r.Y + r.H - 2, r.W, 1}, ts.color, 0)
+				p.Fill(Rect{px + r.X, py + r.Y + r.H - 2, r.W, 1}, ts.color, 0)
 			}
 		}
 	}

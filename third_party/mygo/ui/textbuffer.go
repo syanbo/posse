@@ -70,10 +70,12 @@ type paragraph struct {
 	rune, byte, units int
 	layout            *text.Layout
 	compose           string
-	// spans are the weights of the TextRanges in the paragraph, as its
+	// spans are the styles of the TextRanges in the paragraph, as its
 	// layout took them.
-	spans string
-	h     float32
+	spans    string
+	gap      TextGap // TextGap applied to layout (Posse)
+	h        float32
+	measured bool // distinguishes measured 0-height folded lines from unmeasured (Posse)
 }
 
 func (b *buffer) set(s string) {
@@ -469,7 +471,7 @@ func (h *heights) reset(paras []paragraph) {
 	h.unknown = slices.Grow(h.unknown[:0], n+1)[:n+1]
 	h.measured[0], h.unknown[0] = 0, 0
 	for i, p := range paras {
-		if p.h > 0 {
+		if p.measured {
 			h.measured[i+1], h.unknown[i+1] = float64(p.h), 0
 		} else {
 			h.measured[i+1], h.unknown[i+1] = 0, 1

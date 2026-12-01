@@ -123,19 +123,11 @@ func (ed *editor) textIndex(i int) int {
 // vertical moves the caret up or down lines, keeping its x.
 func (ed *editor) vertical(lines int, extend bool) {
 	if a := ed.area; a != nil {
-		x, y, h := a.caretAt(ed, ed.caret, 0)
+		x, _, _ := a.caretAt(ed, ed.caret, 0)
 		if !ed.hasDesired {
 			ed.desiredX, ed.hasDesired = x, true
 		}
-		target := y + float64(h)/2 + float64(lines)*float64(h)
-		switch {
-		case target < 0:
-			ed.move(0, extend)
-		case target > a.hs.top(len(ed.buf.paras)):
-			ed.move(ed.buf.n, extend)
-		default:
-			ed.movePosition(a.positionAt(ed, ed.desiredX, target), extend)
-		}
+		ed.movePosition(a.moveVertical(ed, lines, ed.desiredX), extend)
 		return
 	}
 	if ed.layout == nil {
@@ -384,6 +376,7 @@ func (ed *editor) press(x, y float32, clicks, button int) {
 	p := ed.hitPosition(x, y)
 	i := p.Index
 	ed.dragging = true
+	ed.dragMoved = false
 	ed.hasDesired = false
 	ed.dragUnit = min(clicks, 3)
 	if ed.dragUnit != 1 {

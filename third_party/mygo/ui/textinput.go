@@ -57,6 +57,8 @@ func textInputBase(c *context, value *string, multiline bool) *node {
 	}
 	ed.rebuild()
 	ed.ranges = ed.ranges[:0]
+	ed.gaps = ed.gaps[:0]
+	ed.blocks = ed.blocks[:0]
 	e.onValueInput(stringInput)
 
 	return e
@@ -213,6 +215,81 @@ func (k TextKey) SetText(s string) {
 	}
 }
 
+// Selection returns the current selection as rune offsets while OnTextKey runs. (Posse)
+func (k TextKey) Selection() (start, end int) {
+	return k.valid().selection()
+}
+
+// Replace replaces runes [from, to) with s as an undoable edit and places the
+// caret after the inserted text. (Posse)
+func (k TextKey) Replace(from, to int, s string) {
+	ed := k.valid()
+	if ed.readOnly {
+		return
+	}
+	n := ed.buf.n
+	from, to = min(max(from, 0), n), min(max(to, 0), n)
+	if from > to {
+		from, to = to, from
+	}
+	ed.record(false)
+	ed.replace(from, to, s)
+	ed.hasDesired = false
+	if ed.area != nil {
+		ed.area.reveal = true
+	}
+	if w := ed.client; w != nil {
+		w.publish()
+		w.rt.consumed = true
+		w.rt.requestFrame()
+	}
+}
+
+// SetTextSelection sets the selection as rune offsets while OnTextKey runs. (Posse)
+func (k TextKey) SetSelection(start, end int) {
+	ed := k.valid()
+	n := ed.buf.n
+	start, end = min(max(start, 0), n), min(max(end, 0), n)
+	ed.editorSelection = editorSelection{anchor: start, caret: end}
+	ed.hasDesired = false
+	if ed.area != nil {
+		ed.area.reveal = true
+	}
+	if w := ed.client; w != nil {
+		w.rt.requestFrame()
+	}
+}
+
+// ReplaceText replaces runes [from, to) of a text input as an undoable edit,
+// publishing to its bound value or TextBuffer without clearing undo history. (Posse)
+func (e *node) ReplaceText(from, to int, s string) *node {
+	ed := e.st.editor
+	if ed == nil || e.flags&flagEditable == 0 || ed.readOnly {
+		return e
+	}
+	n := ed.buf.n
+	from, to = min(max(from, 0), n), min(max(to, 0), n)
+	if from > to {
+		from, to = to, from
+	}
+	ed.commitCompose()
+	ed.record(false)
+	ed.replace(from, to, s)
+	ed.hasDesired = false
+	if ed.area != nil {
+		ed.area.reveal = true
+	}
+	if ed.client != nil {
+		ed.client.publish()
+	}
+	if ed.document == nil && ed.value != nil {
+		*ed.value = ed.buf.s
+		ed.nativeDirty = false
+	}
+	e.c.rt.requestFrame()
+	return e
+}
+
 // Lines makes a text area as high as its text, wrapped at its width, from
 // min lines up to max, past which it scrolls, as a message field grows with
 // what is typed: TextArea(c, &draft).Lines(1, 8). Without it, a text area is
@@ -348,20 +425,52 @@ func (e *node) Unselectable() *node {
 	return e
 }
 
-// TextRange styles runes Start up to End of a text input's text: their
-// color, when its alpha is not zero, and their weight, when Weight is set,
-// as a message field shows the mentions in what is typed.
+// TextRange styles runes Start up to End of a text input's text: color,
+// background, font, size, weight, italic, underline, strikethrough, hidden
+// markers (zero-width, non-drawing), and inline object placeholders. (Posse)
 type TextRange struct {
-	Start, End int
-	Color      Color
-	Weight     int
+	Start, End    int
+	Color         Color
+	Background    Color
+	Radius        float32
+	Font          string
+	Size          float32
+	Weight        int
+	Italic        bool
+	Underline     bool
+	Strikethrough bool
+	Hidden        bool
+	ObjectWidth   float32
+	ObjectHeight  float32
+	ObjectDescent float32
+}
+
+// TextGap adjusts the layout of a paragraph in a TextArea: vertical space
+// before and after it, horizontal insets, a hanging negative x-offset (such
+// as Markdown heading "#" markers), and an optional line-height override. (Posse)
+type TextGap struct {
+	Line       int
+	Before     float32
+	After      float32
+	Left       float32
+	Right      float32
+	Hang       float32
+	LineHeight float32
+}
+
+// TextBlock folds paragraphs First through Last (inclusive) of a TextArea
+// into a single block of height Height (which may be 0 to hide lines such as
+// code fences). The app paints the block's contents using TextLines. (Posse)
+type TextBlock struct {
+	First, Last int
+	Height      float32
 }
 
 // TextRanges styles runs of a text input's text, in the frames that call
 // it. Ranges may overlap and nest, as the attributes of an attributed
-// string do: where they do, each of Color and Weight is that of the last
-// range given that sets it, across the calls of the frame. They follow the
-// text as it is: an app that finds them in the text finds them again as it
+// string do: where they do, each attribute set is that of the last range
+// given that sets it, across the calls of the frame. They follow the text
+// as it is: an app that finds them in the text finds them again as it
 // changes. A password shows none; an input method's composition shows
 // unstyled between them.
 func (e *node) TextRanges(ranges ...TextRange) *node {
@@ -378,20 +487,132 @@ func (e *node) TextRanges(ranges ...TextRange) *node {
 	return e
 }
 
+// TextGaps sets per-paragraph layout gaps and insets for a TextArea in this
+// frame. When two gaps name the same line, the later one wins. (Posse)
+func (e *node) TextGaps(gaps ...TextGap) *node {
+	ed := e.st.editor
+	if ed == nil || e.flags&flagEditable == 0 || !ed.multiline {
+		return e
+	}
+	for _, g := range gaps {
+		if g.Line >= 0 {
+			ed.gaps = append(ed.gaps, g)
+			ed.gapsSorted = false
+		}
+	}
+	return e
+}
+
+// TextBlocks folds line ranges of a TextArea into fixed-height blocks in this
+// frame. Blocks must be non-overlapping; overlapping later blocks are ignored. (Posse)
+func (e *node) TextBlocks(blocks ...TextBlock) *node {
+	ed := e.st.editor
+	if ed == nil || e.flags&flagEditable == 0 || !ed.multiline {
+		return e
+	}
+	for _, b := range blocks {
+		if b.First >= 0 && b.Last >= b.First {
+			b.Height = max(b.Height, 0)
+			ed.blocks = append(ed.blocks, b)
+			ed.blocksSort = false
+		}
+	}
+	return e
+}
+
+func (ed *editor) ensureGaps() {
+	if ed.gapsSorted {
+		return
+	}
+	ed.gapsSorted = true
+	if len(ed.gaps) <= 1 {
+		return
+	}
+	if !slices.IsSortedFunc(ed.gaps, func(a, b TextGap) int { return a.Line - b.Line }) {
+		slices.SortStableFunc(ed.gaps, func(a, b TextGap) int { return a.Line - b.Line })
+	}
+	// Keep the last gap given for each line.
+	w := 0
+	for i := range ed.gaps {
+		if w > 0 && ed.gaps[w-1].Line == ed.gaps[i].Line {
+			ed.gaps[w-1] = ed.gaps[i]
+		} else {
+			ed.gaps[w] = ed.gaps[i]
+			w++
+		}
+	}
+	ed.gaps = ed.gaps[:w]
+}
+
+func (ed *editor) gapAt(line int) TextGap {
+	if len(ed.gaps) == 0 {
+		return TextGap{}
+	}
+	ed.ensureGaps()
+	i, ok := slices.BinarySearchFunc(ed.gaps, line, func(g TextGap, target int) int { return g.Line - target })
+	if !ok {
+		return TextGap{}
+	}
+	return ed.gaps[i]
+}
+
+func (ed *editor) ensureBlocks() {
+	if ed.blocksSort {
+		return
+	}
+	ed.blocksSort = true
+	if len(ed.blocks) == 0 {
+		return
+	}
+	if !slices.IsSortedFunc(ed.blocks, func(a, b TextBlock) int { return a.First - b.First }) {
+		slices.SortStableFunc(ed.blocks, func(a, b TextBlock) int { return a.First - b.First })
+	}
+	w := 0
+	for _, b := range ed.blocks {
+		if w > 0 && b.First <= ed.blocks[w-1].Last {
+			continue
+		}
+		ed.blocks[w] = b
+		w++
+	}
+	ed.blocks = ed.blocks[:w]
+}
+
+func (ed *editor) blockOf(line int) (TextBlock, bool) {
+	if len(ed.blocks) == 0 {
+		return TextBlock{}, false
+	}
+	ed.ensureBlocks()
+	i, _ := slices.BinarySearchFunc(ed.blocks, line, func(b TextBlock, target int) int {
+		if b.Last < target {
+			return -1
+		}
+		if b.First > target {
+			return 1
+		}
+		return 0
+	})
+	if i < len(ed.blocks) && ed.blocks[i].First <= line && line <= ed.blocks[i].Last {
+		return ed.blocks[i], true
+	}
+	return TextBlock{}, false
+}
+
 // rangeMerge is what sortRanges reuses from frame to frame.
 type rangeMerge struct {
 	given          []TextRange
 	points, starts []int
-	all, colors    rangeHeap
-	weights        rangeHeap
+	active         []int
+}
+
+func sameRangeStyle(a, b TextRange) bool {
+	a.Start, a.End, b.Start, b.End = 0, 0, 0, 0
+	return a == b
 }
 
 // sortRanges splits the ranges into runs apart, sorted by start, where
-// each of Color and Weight is that of the last range given setting it, as
-// TextRanges says, once the frame has given them all: a frame calling
-// TextRanges for each range merges them once. It takes O(n log n) for n
-// ranges: a sweep over their ends, with the ranges covering it on heaps
-// by the order they were given in.
+// each attribute is that of the last range given setting it, as TextRanges
+// says, once the frame has given them all.
 func (ed *editor) sortRanges() {
 	m := &ed.merge
 	given := append(m.given[:0], ed.ranges...)
@@ -403,83 +624,78 @@ func (ed *editor) sortRanges() {
 	slices.Sort(points)
 	points = slices.Compact(points)
 	slices.SortFunc(starts, func(a, b int) int { return given[a].Start - given[b].Start })
-	m.all, m.colors, m.weights = m.all[:0], m.colors[:0], m.weights[:0]
+	active := m.active[:0]
 	out, next := ed.ranges[:0], 0
 	for k := 0; k+1 < len(points); k++ {
 		from, to := points[k], points[k+1]
-		for ; next < len(starts) && given[starts[next]].Start <= from; next++ {
-			i := starts[next]
-			m.all.push(i)
-			if given[i].Color.A > 0 {
-				m.colors.push(i)
-			}
-			if given[i].Weight != 0 {
-				m.weights.push(i)
+		// Drop ranges that ended by from.
+		w := 0
+		for _, idx := range active {
+			if given[idx].End > from {
+				active[w] = idx
+				w++
 			}
 		}
-		if _, ok := m.all.top(given, from); !ok {
+		active = active[:w]
+		// Insert ranges starting by from, keeping active sorted by order given.
+		for ; next < len(starts) && given[starts[next]].Start <= from; next++ {
+			idx := starts[next]
+			if given[idx].End <= from {
+				continue
+			}
+			active = append(active, idx)
+			for j := len(active) - 1; j > 0 && active[j-1] > active[j]; j-- {
+				active[j-1], active[j] = active[j], active[j-1]
+			}
+		}
+		if len(active) == 0 {
 			continue // between ranges
 		}
 		r := TextRange{Start: from, End: to}
-		if i, ok := m.colors.top(given, from); ok {
-			r.Color = given[i].Color
+		for _, idx := range active {
+			g := given[idx]
+			if g.Color.A > 0 {
+				r.Color = g.Color
+			}
+			if g.Background.A > 0 {
+				r.Background = g.Background
+			}
+			if g.Radius > 0 {
+				r.Radius = g.Radius
+			}
+			if g.Font != "" {
+				r.Font = g.Font
+			}
+			if g.Size > 0 {
+				r.Size = g.Size
+			}
+			if g.Weight != 0 {
+				r.Weight = g.Weight
+			}
+			if g.Italic {
+				r.Italic = true
+			}
+			if g.Underline {
+				r.Underline = true
+			}
+			if g.Strikethrough {
+				r.Strikethrough = true
+			}
+			if g.Hidden {
+				r.Hidden = true
+			}
+			if g.ObjectWidth > 0 {
+				r.ObjectWidth = g.ObjectWidth
+				r.ObjectHeight = g.ObjectHeight
+				r.ObjectDescent = g.ObjectDescent
+			}
 		}
-		if i, ok := m.weights.top(given, from); ok {
-			r.Weight = given[i].Weight
-		}
-		if n := len(out); n > 0 && out[n-1].End == from && out[n-1].Color == r.Color && out[n-1].Weight == r.Weight {
+		if n := len(out); n > 0 && out[n-1].End == from && sameRangeStyle(out[n-1], r) {
 			out[n-1].End = to // a run as one, as an attributed string's
 			continue
 		}
 		out = append(out, r)
 	}
-	m.given, m.points, m.starts = given[:0], points[:0], starts[:0]
+	m.given, m.points, m.starts, m.active = given[:0], points[:0], starts[:0], active[:0]
 	ed.ranges, ed.apart = out, true
-}
-
-// rangeHeap is a heap of ranges by the order they were given in, the last
-// on top.
-type rangeHeap []int
-
-func (h *rangeHeap) push(i int) {
-	*h = append(*h, i)
-	s := *h
-	for j := len(s) - 1; j > 0; {
-		p := (j - 1) / 2
-		if s[p] >= s[j] {
-			break
-		}
-		s[p], s[j] = s[j], s[p]
-		j = p
-	}
-}
-
-// top returns the last range given that covers at, taking off those that
-// end by it, which cover nothing after it either.
-func (h *rangeHeap) top(given []TextRange, at int) (int, bool) {
-	s := *h
-	for len(s) > 0 && given[s[0]].End <= at {
-		n := len(s) - 1
-		s[0] = s[n]
-		s = s[:n]
-		for j := 0; ; {
-			c := 2*j + 1
-			if c >= n {
-				break
-			}
-			if c+1 < n && s[c+1] > s[c] {
-				c++
-			}
-			if s[j] >= s[c] {
-				break
-			}
-			s[j], s[c] = s[c], s[j]
-			j = c
-		}
-	}
-	*h = s
-	if len(s) == 0 {
-		return 0, false
-	}
-	return s[0], true
 }

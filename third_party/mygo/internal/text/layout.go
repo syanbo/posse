@@ -138,6 +138,9 @@ type Span struct {
 	// above the baseline, or lowers them when negative, as superscripts
 	// and subscripts are; the line makes room for them.
 	BaselineShift float32
+	// Hidden collapses the span's runes to zero-width non-drawing objects
+	// while preserving their rune indices in the layout. (Posse)
+	Hidden bool
 }
 
 // style returns the style of the span's runes in a text of style base.
@@ -188,6 +191,9 @@ func EncodeSpans(spans []Span) string {
 		}
 		if sp.BaselineShift != 0 {
 			flags |= 2
+		}
+		if sp.Hidden {
+			flags |= 4
 		}
 		b = append(b, flags)
 		if sp.BaselineShift != 0 {
@@ -253,6 +259,7 @@ func DecodeSpans(s string) []Span {
 		if flags&2 != 0 {
 			sp.BaselineShift = f32()
 		}
+		sp.Hidden = flags&4 != 0
 		sp.LetterSpacing = f32()
 		sp.Features = str()
 		sp.ObjectWidth = f32()
@@ -1130,6 +1137,8 @@ func line(p Params, text []rune, sl shapedLine, offset int, rtl bool, m lineMetr
 					// the room they need with it.
 					shift := sp.BaselineShift
 					switch {
+					case sp.Hidden:
+						g.Object, g.Advance, g.ID = true, 0, 0
 					case sp.ObjectWidth > 0:
 						// An inline object stands on the baseline, as high
 						// as it is and as deep, whatever font its run took.
@@ -1173,7 +1182,7 @@ func line(p Params, text []rune, sl shapedLine, offset int, rtl bool, m lineMetr
 // shifts it off the baseline, else nil.
 func spanAt(spans []Span, i int) *Span {
 	k := spanIndex(spans, i)
-	if k < len(spans) && (spans[k].ObjectWidth > 0 || spans[k].BaselineShift != 0) {
+	if k < len(spans) && (spans[k].Hidden || spans[k].ObjectWidth > 0 || spans[k].BaselineShift != 0) {
 		return &spans[k]
 	}
 	return nil

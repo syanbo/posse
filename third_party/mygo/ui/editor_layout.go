@@ -257,8 +257,16 @@ func (ed *editor) spansOf(ranges []TextRange, start, end int) (string, *spanPain
 	return ed.styleRanges(ranges, start, end, true)
 }
 
+func rangeAffectsLayout(r TextRange) bool {
+	return r.Font != "" || r.Size > 0 || r.Weight > 0 || r.Italic || r.Hidden || r.ObjectWidth > 0
+}
+
+func rangeAffectsPaint(r TextRange) bool {
+	return r.Color.A > 0 || r.Background.A > 0 || r.Underline || r.Strikethrough
+}
+
 // styleRanges is spansOf, building how to paint the ranges only if paint
-// is set. Without it, it builds nothing unless a range sets a weight.
+// is set. Without it, it builds nothing unless a range sets a layout style.
 func (ed *editor) styleRanges(ranges []TextRange, start, end int, paint bool) (string, *spanPaint) {
 	reach := len(ranges)
 	if !paint {
@@ -268,7 +276,7 @@ func (ed *editor) styleRanges(ranges []TextRange, start, end int, paint bool) (s
 				reach = i
 				break
 			}
-			weighted = weighted || r.Weight > 0 && max(r.Start, start) < min(r.End, end)
+			weighted = weighted || rangeAffectsLayout(r) && max(r.Start, start) < min(r.End, end)
 		}
 		if !weighted {
 			return "", nil
@@ -304,9 +312,32 @@ func (ed *editor) styleRanges(ranges []TextRange, start, end int, paint bool) (s
 				spans = append(spans, Span{})
 			}
 		}
-		styles = append(styles, text.Span{End: to, Weight: r.Weight})
+		styles = append(styles, text.Span{
+			End:           to,
+			Family:        r.Font,
+			Size:          r.Size,
+			Weight:        r.Weight,
+			Italic:        r.Italic,
+			Hidden:        r.Hidden,
+			ObjectWidth:   r.ObjectWidth,
+			ObjectHeight:  r.ObjectHeight,
+			ObjectDescent: r.ObjectDescent,
+		})
 		if paint {
-			spans = append(spans, Span{Color: r.Color, Weight: r.Weight})
+			spans = append(spans, Span{
+				Color:         r.Color,
+				Background:    r.Background,
+				Radius:        r.Radius,
+				Font:          r.Font,
+				Size:          r.Size,
+				Weight:        r.Weight,
+				Italic:        r.Italic,
+				Underline:     r.Underline,
+				Strikethrough: r.Strikethrough,
+				ObjectWidth:   r.ObjectWidth,
+				ObjectHeight:  r.ObjectHeight,
+				ObjectDescent: r.ObjectDescent,
+			})
 		}
 		at = to
 	}
@@ -325,8 +356,8 @@ func (ed *editor) styleRanges(ranges []TextRange, start, end int, paint bool) (s
 		} else {
 			add(local(from, true), local(to, false), r)
 		}
-		weighted = weighted || r.Weight > 0
-		colored = colored || r.Color.A > 0
+		weighted = weighted || rangeAffectsLayout(r)
+		colored = colored || rangeAffectsPaint(r)
 	}
 	key := ""
 	if weighted {

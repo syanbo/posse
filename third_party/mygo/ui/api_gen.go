@@ -5990,6 +5990,42 @@ func (_handle Element) TextColor(c Color) Element {
 	return wrapElement(_node.TextColor(c))
 }
 
+// ReplaceText replaces runes [from, to) of a text input as an undoable edit,
+// publishing to its bound value or TextBuffer without clearing undo history. (Posse)
+func (_handle Element) ReplaceText(from, to int, s string) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.ReplaceText(from, to, s))
+}
+
+// TextBlocks folds line ranges of a TextArea into fixed-height blocks in this
+// frame. Blocks must be non-overlapping; overlapping later blocks are ignored. (Posse)
+func (_handle Element) TextBlocks(blocks ...TextBlock) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.TextBlocks(blocks...))
+}
+
+// TextGaps sets per-paragraph layout gaps and insets for a TextArea in this
+// frame. When two gaps name the same line, the later one wins. (Posse)
+func (_handle Element) TextGaps(gaps ...TextGap) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.TextGaps(gaps...))
+}
+
 // TextRanges styles runs of a text input's text, in the frames that call
 // it. Ranges may overlap and nest, as the attributes of an attributed
 // string do: where they do, each of Color and Weight is that of the last

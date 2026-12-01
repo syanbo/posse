@@ -81,6 +81,12 @@ type editor struct {
 	ranges []TextRange
 	apart  bool
 	merge  rangeMerge
+	// gaps and blocks adjust per-paragraph metrics and fold line spans in a
+	// TextArea (TextGaps, TextBlocks). (Posse)
+	gaps       []TextGap
+	gapsSorted bool
+	blocks     []TextBlock
+	blocksSort bool
 	// paintStyles, paintSpans and painted hold what rangeSpans returns to
 	// paint a text, used again for the next: painting keeps none.
 	paintStyles []text.Span
@@ -106,7 +112,8 @@ type editor struct {
 	now       func() time.Time
 	coalesce  bool
 	dragging  bool
-	dragUnit  int // 1 rune, 2 word, 3 line
+	dragMoved bool // Posse: avoid re-hit-testing stationary clicks against cleared per-frame ranges
+	dragUnit  int  // 1 rune, 2 word, 3 line
 	dragStart [2]int
 	pressMods Modifiers
 	contentW  float32
@@ -244,6 +251,9 @@ func (ed *editor) process(c *context, e *node) {
 	if ed.dragging && st.pressed {
 		rt := c.rt
 		x, y := st.local(rt.pointerX, rt.pointerY)
-		ed.drag(x, y)
+		if ed.dragMoved || x != st.pressX || y != st.pressY {
+			ed.dragMoved = true
+			ed.drag(x, y)
+		}
 	}
 }

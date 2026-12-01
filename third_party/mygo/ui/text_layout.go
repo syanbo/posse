@@ -189,7 +189,7 @@ func (t *TextLayout) Objects() []TextObject {
 	var spans []text.Span
 	for _, line := range t.l.Lines {
 		for _, g := range line.Glyphs {
-			if !g.Object {
+			if !g.Object || g.Advance <= 0 {
 				continue
 			}
 			if spans == nil {

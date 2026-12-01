@@ -757,7 +757,7 @@ func (e *coreText) styleSpans(attributed uintptr, style Style, spans []Span, tex
 	}
 	objects := 0
 	for i, sp := range spans {
-		if sp.ObjectWidth > 0 {
+		if sp.Hidden || sp.ObjectWidth > 0 {
 			start := 0
 			if i > 0 {
 				start = spans[i-1].End
@@ -776,11 +776,15 @@ func (e *coreText) styleSpans(attributed uintptr, style Style, spans []Span, tex
 		if r.length == 0 {
 			continue
 		}
-		if sp.ObjectWidth > 0 {
+		if sp.Hidden || sp.ObjectWidth > 0 {
 			// Each rune is an object of its own: a run Core Text sizes by
-			// its delegate.
+			// its delegate (0x0 for Hidden spans). (Posse)
+			w, h, desc := sp.ObjectWidth, sp.ObjectHeight, sp.ObjectDescent
+			if sp.Hidden {
+				w, h, desc = 0, 0, 0
+			}
 			for k := start; k < to; k++ {
-				if d := runDelegates.delegate(objects, sp.ObjectWidth, sp.ObjectHeight, sp.ObjectDescent); d != 0 {
+				if d := runDelegates.delegate(objects, w, h, desc); d != 0 {
 					ct.attributedSet(styled, cfRange{at[k], at[k+1] - at[k]}, runDelegates.attribute, d)
 					ct.release(d)
 				}
