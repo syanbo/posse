@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.1.49
+
+- 讨论页支持多选提问与附言弹窗：收到支持多选的提问时可同时勾选多个选项并补充说明，回复自动汇总提交。
+- 修复终端退出 agent 后回退到电脑排版的问题，保持手机布局并修正电脑布局快照的写入时机。
+- 套餐用量摘要卡片优先显示 Cursor 自家模型池（Cursor 模型），并在 Antigravity 详情标题旁展示套餐名称。
+
+### English
+
+- Discussions now support multi-select questions and an optional note sheet: select multiple options and add context before replying.
+- Fixed an issue where exiting an agent in a terminal could revert from mobile layout to desktop layout, and corrected when desktop layout snapshots are recorded.
+- The Plan Usage summary card now prioritizes Cursor’s own model pool (Cursor models), and the detail sheet shows the plan name next to Antigravity.
+
 ## 0.1.48
 
 - 首页电脑列表现在可以手动同步主 Mac 的 SSH 远程机。已配对的电脑会显示「已配对」，点一下即可切换，长按可刷新连接信息。远程机更换密钥后可以重新配对，指向主 Mac 自身的 SSH 别名会自动隐藏。
