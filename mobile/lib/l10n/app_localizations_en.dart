@@ -725,7 +725,22 @@ class AppLocalizationsEn extends AppLocalizations {
   String get deskGestureThreeFingerDrag => 'Slide three fingers';
 
   @override
+  String get deskGestureSwitchDirect => 'Try Direct';
+
+  @override
+  String get deskGestureSwitchTrackpad => 'Try Trackpad';
+
+  @override
   String get deskGestureTitle => 'Gestures';
+
+  @override
+  String get deskGestureTryDirect => 'Tap the target to try';
+
+  @override
+  String get deskGestureTryDone => 'Got it!';
+
+  @override
+  String get deskGestureTryTrackpad => 'Slide pointer to target, then tap';
 
   @override
   String get deskGestureTwoFingerDrag => 'Drag two fingers';
@@ -799,6 +814,21 @@ class AppLocalizationsEn extends AppLocalizations {
       'View only. Turn on Accessibility for Posse on the Mac to control it.';
 
   @override
+  String get deskFallbackAutoRetry => 'Reset to Auto & Retry';
+
+  @override
+  String get deskObserveBadge => 'Observing';
+
+  @override
+  String get deskObserveExit => 'Control';
+
+  @override
+  String get deskObserveNote => 'View only without controlling the Mac.';
+
+  @override
+  String get deskObserveTitle => 'Observe Mode';
+
+  @override
   String get deskNoComputer => 'No computer connected';
 
   @override
@@ -863,10 +893,37 @@ class AppLocalizationsEn extends AppLocalizations {
   String get deskShortcuts => 'Shortcuts';
 
   @override
+  String get deskShortcutAppWindows => '⌃↓';
+
+  @override
+  String get deskShortcutAppWindowsTip => 'App Windows (⌃↓)';
+
+  @override
+  String get deskShortcutSpotlight => '⌘␣';
+
+  @override
+  String get deskShortcutSpotlightTip => 'Spotlight (⌘Space)';
+
+  @override
+  String get deskShortcutSwitchApp => '⌘⇥';
+
+  @override
+  String get deskShortcutSwitchAppTip => 'Switch App (⌘Tab)';
+
+  @override
   String get deskSpaceLeft => '◀ Space';
 
   @override
   String get deskSpaceRight => 'Space ▶';
+
+  @override
+  String get deskStepChannel => 'Channel';
+
+  @override
+  String get deskStepConnect => 'Connect';
+
+  @override
+  String get deskStepPicture => 'Picture';
 
   @override
   String get deskToLandscape => 'Switch to Landscape';
@@ -879,6 +936,16 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get deskToolbarExpand => 'Expand Toolbar';
+
+  @override
+  String get deskToolbarHiddenHint =>
+      'Controls hidden. Tap with 3 fingers, press ⌃⌥⌘T, or tap the edge handle to restore.';
+
+  @override
+  String get deskToolbarHide => 'Hide Controls';
+
+  @override
+  String get deskToolbarRestore => 'Show Controls';
 
   @override
   String get deskUdpAddress => 'UDP Address';

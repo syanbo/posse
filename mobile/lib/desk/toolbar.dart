@@ -621,6 +621,7 @@ class DeskToolbar extends StatelessWidget {
     required this.onKeyboard,
     required this.onShortcuts,
     required this.onSettings,
+    this.onHide,
     this.onView,
   });
 
@@ -637,6 +638,9 @@ class DeskToolbar extends StatelessWidget {
   final VoidCallback onKeyboard;
   final VoidCallback onShortcuts;
   final VoidCallback onSettings;
+
+  /// 隐藏悬浮控件（三指轻点 / 侧边把手 / ⌃⌥⌘T 恢复）。
+  final VoidCallback? onHide;
 
   /// 有屏幕可选或画面已放大时才显示入口。
   final VoidCallback? onView;
@@ -694,6 +698,13 @@ class DeskToolbar extends StatelessWidget {
         tooltip: landscape ? l.deskToPortrait : l.deskToLandscape,
         onTap: onOrientation,
       ),
+      if (onHide case final hide?)
+        _DeskButton(
+          buttonKey: const Key('desk-toolbar-hide'),
+          icon: Reicons.eyeOff,
+          tooltip: l.deskToolbarHide,
+          onTap: hide,
+        ),
       _DeskButton(
         buttonKey: const Key('desk-toolbar-settings'),
         icon: Reicons.settings,

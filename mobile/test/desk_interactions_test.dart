@@ -1,0 +1,655 @@
+import 'dart:async';
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:posse_mobile/app_state.dart';
+import 'package:posse_mobile/desk/desk_page.dart';
+import 'package:posse_mobile/desk/mods.dart';
+import 'package:posse_mobile/desk/plugin.dart';
+import 'package:posse_mobile/desk/wire.dart';
+import 'package:posse_mobile/l10n/l10n.dart';
+import 'package:posse_mobile/protocol/pairing.dart';
+import 'package:posse_mobile/protocol/rpc.dart';
+import 'package:posse_mobile/ui/theme.dart';
+
+final _zh = lookupAppLocalizations(const Locale('zh'));
+
+void main() {
+  testWidgets(
+    'gesture hint supports interactive practice, live mode switch, and center-tap dismiss',
+    (tester) async {
+      addTearDown(tester.view.reset);
+      _mockChannels(tester);
+      _setSurface(tester, const Size(400, 844));
+
+      final model = PosseAppModel(
+        store: MemoryPairingStore(),
+        settingsStore: MemorySettingsStore(),
+      );
+      addTearDown(model.dispose);
+      model.updateSettings((s) {
+        s.deskTrackpad = false;
+        s.deskGesturesSeen = false;
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          home: DeskPage(model: model),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. 直接点按模式：点击目标进入完成态，不关闭引导
+      expect(find.byKey(const Key('desk-gesture-hint')), findsOneWidget);
+      expect(find.byKey(const Key('desk-gesture-try')), findsOneWidget);
+      expect(find.text(_zh.deskGestureTryDirect), findsOneWidget);
+      await tester.tap(find.byKey(const Key('desk-gesture-try-target')));
+      await tester.pump();
+      expect(find.text(_zh.deskGestureTryDone), findsOneWidget);
+      expect(find.byKey(const Key('desk-gesture-hint')), findsOneWidget);
+
+      // 2. 顶部切换模式到触控板：不关闭引导、同步设置、重置练习框
+      await tester.tap(find.byKey(const Key('desk-gesture-switch-mode')));
+      await tester.pump();
+      expect(model.settings.deskTrackpad, isTrue);
+      expect(find.text(_zh.deskModeTrackpad), findsOneWidget);
+      expect(find.text(_zh.deskGestureTryTrackpad), findsOneWidget);
+      expect(find.byKey(const Key('desk-gesture-hint')), findsOneWidget);
+
+      // 拖动迷你指针向右侧目标移动并轻点完成
+      final tryBox = tester.getRect(find.byKey(const Key('desk-gesture-try')));
+      final cursorStart = tester.getCenter(
+        find.byKey(const Key('desk-gesture-try-cursor')),
+      );
+      final targetCenter = tester.getCenter(
+        find.byKey(const Key('desk-gesture-try-target')),
+      );
+      final slide = await tester.startGesture(tryBox.center);
+      await slide.moveBy(targetCenter - cursorStart);
+      await slide.up();
+      await tester.pump();
+      await tester.tapAt(tryBox.center);
+      await tester.pump();
+      expect(find.text(_zh.deskGestureTryDone), findsOneWidget);
+      expect(find.byKey(const Key('desk-gesture-hint')), findsOneWidget);
+
+      // 3. 点击几何中心（落在手势说明行上）照常关闭引导
+      await tester.tap(find.byKey(const Key('desk-gesture-hint')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('desk-gesture-hint')), findsNothing);
+      expect(model.settings.deskGesturesSeen, isTrue);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets('viewport HUD appears while zoomed and fades out cleanly', (
+    tester,
+  ) async {
+    addTearDown(tester.view.reset);
+    _mockChannels(tester);
+    _setSurface(tester, const Size(800, 400));
+
+    final rpc = _FakeRpc();
+    final receiver = _FakeReceiver();
+    final model = _FakeModel(rpc);
+    addTearDown(model.dispose);
+    addTearDown(rpc.frames.close);
+    addTearDown(receiver.frames.close);
+    model.updateSettings((s) => s.deskGesturesSeen = true);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: posseTheme(Brightness.dark),
+        home: DeskPage(model: model, receiver: receiver),
+      ),
+    );
+    await tester.pump();
+    receiver.emitVideo();
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('desk-viewport-hud')), findsNothing);
+
+    // 双指捏合放大 -> 出现定位框与倍率文字
+    final left = await tester.startGesture(const Offset(360, 200), pointer: 1);
+    final right = await tester.startGesture(const Offset(440, 200), pointer: 2);
+    await left.moveBy(const Offset(-80, 0));
+    await right.moveBy(const Offset(80, 0));
+    await left.up();
+    await right.up();
+    await tester.pump();
+
+    expect(find.byKey(const Key('desk-viewport-hud')), findsOneWidget);
+    expect(find.textContaining('×'), findsOneWidget);
+
+    // 静止超过 1.2s 后自动收起
+    await tester.pump(const Duration(milliseconds: 1300));
+    expect(find.byKey(const Key('desk-viewport-hud')), findsNothing);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _flush(tester);
+  });
+
+  testWidgets(
+    'hiding controls restores via edge handle, three-finger tap, and Ctrl+Opt+Cmd+T',
+    (tester) async {
+      addTearDown(tester.view.reset);
+      _mockChannels(tester);
+      _setSurface(tester, const Size(800, 400));
+
+      final rpc = _FakeRpc();
+      final receiver = _FakeReceiver();
+      final model = _FakeModel(rpc);
+      addTearDown(model.dispose);
+      addTearDown(rpc.frames.close);
+      addTearDown(receiver.frames.close);
+      model.updateSettings((s) => s.deskGesturesSeen = true);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          home: DeskPage(model: model, receiver: receiver),
+        ),
+      );
+      await tester.pump();
+      receiver.emitVideo();
+      await tester.pumpAndSettle();
+
+      Future<void> hideViaToolbar() async {
+        await tester.tap(find.byKey(const Key('desk-toolbar-toggle')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('desk-toolbar-hide')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('desk-toolbar')), findsNothing);
+        expect(find.byKey(const Key('desk-toolbar-back')), findsNothing);
+        expect(find.byKey(const Key('desk-status')), findsNothing);
+        expect(find.byKey(const Key('desk-chrome-restore')), findsOneWidget);
+      }
+
+      // 1. 通过侧边恢复把手恢复
+      await hideViaToolbar();
+      expect(find.text(_zh.deskToolbarHiddenHint), findsOneWidget);
+      await tester.tap(find.byKey(const Key('desk-chrome-restore')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('desk-toolbar')), findsOneWidget);
+      expect(find.byKey(const Key('desk-chrome-restore')), findsNothing);
+
+      // 2. 通过三指轻点恢复，且不向 Mac 发送任何鼠标/滚轮输入包
+      await hideViaToolbar();
+      receiver.timeline.clear();
+      final f1 = await tester.startGesture(const Offset(300, 200), pointer: 11);
+      final f2 = await tester.startGesture(const Offset(360, 200), pointer: 12);
+      final f3 = await tester.startGesture(const Offset(420, 200), pointer: 13);
+      await tester.pump(const Duration(milliseconds: 60));
+      await f1.up();
+      await f2.up();
+      await f3.up();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('desk-toolbar')), findsOneWidget);
+      expect(receiver.timeline, isEmpty);
+
+      // 3. 通过外接键盘 ⌃⌥⌘T 恢复且拦截不发给 Mac
+      await hideViaToolbar();
+      receiver.timeline.clear();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyT);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyT);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('desk-toolbar')), findsOneWidget);
+      expect(receiver.timeline, isEmpty);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _flush(tester);
+    },
+  );
+
+  testWidgets(
+    'system shortcuts emit full modifier down/key/up batches without consuming user mods',
+    (tester) async {
+      addTearDown(tester.view.reset);
+      _mockChannels(tester);
+      _setSurface(tester, const Size(900, 400));
+
+      final rpc = _FakeRpc();
+      final receiver = _FakeReceiver();
+      final model = _FakeModel(rpc);
+      addTearDown(model.dispose);
+      addTearDown(rpc.frames.close);
+      addTearDown(receiver.frames.close);
+      model.updateSettings((s) => s.deskGesturesSeen = true);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          home: DeskPage(model: model, receiver: receiver),
+        ),
+      );
+      await tester.pump();
+      receiver.emitVideo();
+      await tester.pumpAndSettle();
+
+      // 展开快捷键栏
+      await tester.tap(find.byKey(const Key('desk-toolbar-toggle')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('desk-toolbar-shortcuts')));
+      await tester.pumpAndSettle();
+
+      // 先点亮一次 Shift，验证点击系统快捷键不会消耗掉它
+      await tester.tap(find.text('⇧'));
+      await tester.pump();
+
+      // 点 ⌘Tab（switchApp）
+      receiver.timeline.clear();
+      await tester.tap(find.byKey(const Key('desk-key-switchApp')));
+      await tester.pump();
+      expect(
+        receiver.timeline.map((e) => (e.kind, e.hid, e.mods)).toList(),
+        [
+          (deskEventKeyDown, deskModHid(DeskMod.command), deskModBit(DeskMod.command)),
+          (deskEventKeyDown, 0x2B, deskModBit(DeskMod.command)),
+          (deskEventKeyUp, 0x2B, deskModBit(DeskMod.command)),
+          (deskEventKeyUp, deskModHid(DeskMod.command), deskModBit(DeskMod.command)),
+        ],
+      );
+
+      // 点 ⌘Space（spotlight）
+      receiver.timeline.clear();
+      await tester.tap(find.byKey(const Key('desk-key-spotlight')));
+      await tester.pump();
+      expect(
+        receiver.timeline.map((e) => (e.kind, e.hid, e.mods)).toList(),
+        [
+          (deskEventKeyDown, deskModHid(DeskMod.command), deskModBit(DeskMod.command)),
+          (deskEventKeyDown, 0x2C, deskModBit(DeskMod.command)),
+          (deskEventKeyUp, 0x2C, deskModBit(DeskMod.command)),
+          (deskEventKeyUp, deskModHid(DeskMod.command), deskModBit(DeskMod.command)),
+        ],
+      );
+
+      // 点 ⌃↓（appWindows）
+      receiver.timeline.clear();
+      await tester.tap(find.byKey(const Key('desk-key-appWindows')));
+      await tester.pump();
+      expect(
+        receiver.timeline.map((e) => (e.kind, e.hid, e.mods)).toList(),
+        [
+          (deskEventKeyDown, deskModHid(DeskMod.control), deskModBit(DeskMod.control)),
+          (deskEventKeyDown, 0x51, deskModBit(DeskMod.control)),
+          (deskEventKeyUp, 0x51, deskModBit(DeskMod.control)),
+          (deskEventKeyUp, deskModHid(DeskMod.control), deskModBit(DeskMod.control)),
+        ],
+      );
+
+      // 之前点亮的 ⇧ 仍然有效，按 Tab 应带完整 Shift 按下/松开批次并随后消耗
+      receiver.timeline.clear();
+      await tester.tap(find.byKey(const Key('desk-key-Tab')));
+      await tester.pump();
+      expect(
+        receiver.timeline.map((e) => (e.kind, e.hid, e.mods)).toList(),
+        [
+          (deskEventKeyDown, deskModHid(DeskMod.shift), deskModBit(DeskMod.shift)),
+          (deskEventKeyDown, 0x2B, deskModBit(DeskMod.shift)),
+          (deskEventKeyUp, 0x2B, deskModBit(DeskMod.shift)),
+          (deskEventKeyUp, deskModHid(DeskMod.shift), deskModBit(DeskMod.shift)),
+        ],
+      );
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _flush(tester);
+    },
+  );
+
+  testWidgets(
+    'observe mode blocks remote input while allowing local zoom, and exits cleanly',
+    (tester) async {
+      addTearDown(tester.view.reset);
+      _mockChannels(tester);
+      _setSurface(tester, const Size(800, 400));
+
+      final rpc = _FakeRpc();
+      final receiver = _FakeReceiver();
+      final model = _FakeModel(rpc);
+      addTearDown(model.dispose);
+      addTearDown(rpc.frames.close);
+      addTearDown(receiver.frames.close);
+      model.updateSettings((s) => s.deskGesturesSeen = true);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          home: DeskPage(model: model, receiver: receiver),
+        ),
+      );
+      await tester.pump();
+      receiver.emitVideo();
+      await tester.pumpAndSettle();
+
+      // 从设置面板开启观察模式并关闭底部面板
+      await tester.tap(find.byKey(const Key('desk-toolbar-toggle')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('desk-toolbar-settings')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('desk-observe-switch')));
+      await tester.pumpAndSettle();
+      Navigator.of(
+        tester.element(find.byKey(const Key('desk-observe-switch'))),
+      ).pop();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('desk-observe-switch')), findsNothing);
+
+      expect(find.byKey(const Key('desk-observe-pill')), findsOneWidget);
+      expect(find.byKey(const Key('desk-cursor-ring')), findsNothing);
+
+      // 观察模式下点击与快捷键均不向 Mac 发包
+      receiver.timeline.clear();
+      await tester.tapAt(const Offset(400, 200));
+      await tester.pump();
+      expect(receiver.timeline, isEmpty);
+
+      // 本地双指捏合缩放照常生效
+      final beforeW = tester.getSize(find.byKey(const Key('desk-picture'))).width;
+      final left = await tester.startGesture(const Offset(360, 200), pointer: 1);
+      final right = await tester.startGesture(const Offset(440, 200), pointer: 2);
+      await left.moveBy(const Offset(-60, 0));
+      await right.moveBy(const Offset(60, 0));
+      await left.up();
+      await right.up();
+      await tester.pump();
+      expect(
+        tester.getSize(find.byKey(const Key('desk-picture'))).width,
+        greaterThan(beforeW),
+      );
+      expect(receiver.timeline, isEmpty);
+
+      // 点击「切回控制」退出观察模式，恢复远端点击
+      await tester.tap(find.byKey(const Key('desk-observe-exit')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('desk-observe-pill')), findsNothing);
+
+      await tester.tapAt(const Offset(400, 200));
+      await tester.pump();
+      expect(
+        receiver.timeline.any((e) => e.kind == deskEventDown),
+        isTrue,
+      );
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _flush(tester);
+    },
+  );
+
+  testWidgets(
+    'no-accessibility pill appears over video and stage/pad release drag grace mutually',
+    (tester) async {
+      addTearDown(tester.view.reset);
+      _mockChannels(tester);
+      const duoSize = Size(669, 951);
+      const hinge = Rect.fromLTWH(0, 465, 669, 20);
+      _setSurface(tester, duoSize);
+
+      final rpc = _FakeRpc();
+      final receiver = _FakeReceiver();
+      final model = _FakeModel(rpc);
+      addTearDown(model.dispose);
+      addTearDown(rpc.frames.close);
+      addTearDown(receiver.frames.close);
+      model.updateSettings((s) => s.deskGesturesSeen = true);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          builder: (context, inner) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+              displayFeatures: const [
+                ui.DisplayFeature(
+                  bounds: hinge,
+                  type: ui.DisplayFeatureType.hinge,
+                  state: ui.DisplayFeatureState.postureHalfOpened,
+                ),
+              ],
+            ),
+            child: inner!,
+          ),
+          home: DeskPage(model: model, receiver: receiver),
+        ),
+      );
+      await _waitSubscribed(tester, rpc);
+      receiver.emitVideo();
+      await tester.pumpAndSettle();
+
+      // 1. 缺辅助功能改为顶部非阻塞胶囊，保留原文字，恢复后消失
+      rpc.frames.add({'type': 'state', 'state': 'no_accessibility'});
+      await _flush(tester);
+      expect(find.byKey(const Key('desk-no-access-pill')), findsOneWidget);
+      expect(find.text(_zh.deskNoAccessibility), findsOneWidget);
+      rpc.frames.add({'type': 'state', 'state': 'accessibility'});
+      await _flush(tester);
+      expect(find.byKey(const Key('desk-no-access-pill')), findsNothing);
+
+      // 2. 下半屏触控板三指拖动松手进入 1s 续拖宽限 -> 点上半屏立即先释放左键
+      final padCenter = tester.getCenter(
+        find.byKey(const Key('desk-laptop-trackpad')),
+      );
+      final p1 = await tester.startGesture(padCenter + const Offset(-40, 0), pointer: 21);
+      final p2 = await tester.startGesture(padCenter, pointer: 22);
+      final p3 = await tester.startGesture(padCenter + const Offset(40, 0), pointer: 23);
+      await p1.moveBy(const Offset(30, 0));
+      await p2.moveBy(const Offset(30, 0));
+      await p3.moveBy(const Offset(30, 0));
+      await p1.up();
+      await p2.up();
+      await p3.up();
+      await tester.pump();
+      expect(receiver.timeline.where((e) => e.kind == deskEventDown), isNotEmpty);
+      expect(receiver.timeline.where((e) => e.kind == deskEventUp), isEmpty);
+
+      // 立即触摸上半屏舞台 -> 应同步释放触控板的续拖宽限（发出 buttonUp）
+      await tester.tapAt(const Offset(300, 220));
+      await tester.pump();
+      expect(receiver.timeline.where((e) => e.kind == deskEventUp), isNotEmpty);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _flush(tester);
+    },
+  );
+
+  testWidgets(
+    'waiting banner shows connection steps and consecutive failures offer auto-fallback retry',
+    (tester) async {
+      addTearDown(tester.view.reset);
+      _mockChannels(tester);
+      _setSurface(tester, const Size(400, 800));
+
+      final rpc = _FakeRpc()..failSubscribe = false;
+      final receiver = _FakeReceiver();
+      final model = _FakeModel(rpc, keyB64: 'test-computer-key');
+      addTearDown(model.dispose);
+      addTearDown(rpc.frames.close);
+      addTearDown(receiver.frames.close);
+      model.updateSettings((s) {
+        s.deskGesturesSeen = true;
+        s.deskResolution['test-computer-key'] = 1440;
+        s.deskFps['test-computer-key'] = 60;
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          home: DeskPage(model: model, receiver: receiver),
+        ),
+      );
+      await _waitSubscribed(tester, rpc);
+
+      // 1. 首连等待显示三步状态行
+      expect(find.byKey(const Key('desk-connect-steps')), findsOneWidget);
+      expect(find.text(_zh.deskStepConnect), findsOneWidget);
+      expect(find.text(_zh.deskStepChannel), findsOneWidget);
+      expect(find.text(_zh.deskStepPicture), findsOneWidget);
+
+      // 2. 连续两次失败后出现一键回退自动设置并重试按钮
+      rpc.frames.addError(RpcException('capture_failed', 'boom'));
+      await _flush(tester);
+      expect(find.byKey(const Key('desk-retry')), findsOneWidget);
+      expect(find.byKey(const Key('desk-fallback-retry')), findsNothing);
+
+      rpc.failSubscribe = true;
+      await tester.tap(find.byKey(const Key('desk-retry')));
+      await _flush(tester);
+      expect(find.byKey(const Key('desk-fallback-retry')), findsOneWidget);
+
+      // 点降级重试：清空手动清晰度/帧率覆盖并重新发起订阅
+      rpc.failSubscribe = false;
+      await tester.tap(find.byKey(const Key('desk-fallback-retry')));
+      await _flush(tester);
+      expect(model.settings.deskResolution['test-computer-key'], isNull);
+      expect(model.settings.deskFps['test-computer-key'], isNull);
+      expect(rpc.subscribeCount, 3);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _flush(tester);
+    },
+  );
+}
+
+void _setSurface(WidgetTester tester, Size size) {
+  tester.view.physicalSize = size;
+  tester.view.devicePixelRatio = 1;
+  tester.view.viewPadding = FakeViewPadding.zero;
+  tester.view.padding = FakeViewPadding.zero;
+  tester.view.viewInsets = FakeViewPadding.zero;
+}
+
+void _mockChannels(WidgetTester tester) {
+  const orientation = MethodChannel('posse/desk/orientation');
+  const edges = MethodChannel('posse/desk/edges');
+  const password = MethodChannel('posse/desk/password');
+  final messenger = tester.binding.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(orientation, (_) async => null);
+  messenger.setMockMethodCallHandler(edges, (_) async => null);
+  messenger.setMockMethodCallHandler(password, (call) async {
+    if (call.method == 'count') return 0;
+    return null;
+  });
+  addTearDown(() {
+    messenger.setMockMethodCallHandler(orientation, null);
+    messenger.setMockMethodCallHandler(edges, null);
+    messenger.setMockMethodCallHandler(password, null);
+  });
+}
+
+Future<void> _waitSubscribed(WidgetTester tester, _FakeRpc rpc) async {
+  for (var i = 0; i < 20; i++) {
+    await tester.pump();
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    if (rpc.frames.hasListener) break;
+  }
+  await tester.pump();
+}
+
+Future<void> _flush(WidgetTester tester) async {
+  for (var i = 0; i < 4; i++) {
+    await tester.pump();
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+  }
+  await tester.pump();
+}
+
+class _FakeReceiver extends DeskReceiver {
+  final frames = StreamController<DeskStats>.broadcast();
+  final timeline = <DeskWireEvent>[];
+  final _seenSeq = <int>{};
+  var _ack = 0;
+
+  void emitVideo() {
+    frames.add(DeskStats(video: true, width: 1600, height: 900, ack: _ack));
+  }
+
+  @override
+  Stream<DeskStats> stats() => frames.stream;
+
+  @override
+  Future<void> sendInput(Uint8List plain) async {
+    final decoded = decodeDeskInput(plain);
+    if (decoded == null) return;
+    var maxSeq = _ack;
+    for (final event in decoded) {
+      if (event.kind == deskEventMove) {
+        timeline.add(event);
+      } else if (_seenSeq.add(event.seq)) {
+        timeline.add(event);
+        if (event.seq > maxSeq) maxSeq = event.seq;
+      }
+    }
+    if (maxSeq > _ack) {
+      _ack = maxSeq;
+      emitVideo();
+    }
+  }
+
+  @override
+  Future<void> stop() async {}
+}
+
+class _FakeRpc implements PhoneRpc {
+  final frames = StreamController<Map<String, Object?>>.broadcast();
+  var failSubscribe = false;
+  var subscribeCount = 0;
+
+  @override
+  Future<RpcStream> subscribe(
+    String method,
+    Map<String, Object?> params,
+  ) async {
+    subscribeCount++;
+    if (failSubscribe) throw RpcException('capture_failed', 'failed');
+    return RpcStream(method, frames.stream, () async {});
+  }
+
+  @override
+  Future<Map<String, Object?>> call(
+    String method,
+    Map<String, Object?> params, {
+    Duration? timeout,
+  }) async {
+    if (method == 'desk.unsubscribe') {
+      frames.add({'type': 'end', 'reason': 'unsubscribed'});
+    }
+    return {};
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _FakeModel extends PosseAppModel {
+  _FakeModel(this.rpc, {String? keyB64})
+    : _offer = keyB64 == null
+          ? null
+          : PairingOffer(
+              endpoint: 'ws://127.0.0.1:6789',
+              endpoints: const ['ws://127.0.0.1:6789'],
+              publicKeyB64: keyB64,
+              deviceToken: 'tok',
+            ),
+      super(store: MemoryPairingStore(), settingsStore: MemorySettingsStore());
+
+  @override
+  final PhoneRpc rpc;
+
+  final PairingOffer? _offer;
+
+  @override
+  PairingOffer? get offer => _offer;
+
+  @override
+  String get connectedUrl => 'ws://127.0.0.1:6789';
+}

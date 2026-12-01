@@ -41,6 +41,12 @@ import '../ui/reicon.dart';
 const _markSize = 22.0;
 const _markFade = Duration(milliseconds: 280);
 const _cursorRingSize = 16.0;
+const _viewportHudHold = Duration(milliseconds: 1200);
+const _viewportHudWidth = 56.0;
+const _restoreHandleWidth = 24.0;
+const _restoreHandleHeight = 48.0;
+const _restoreBarWidth = 4.0;
+const _restoreBarHeight = 32.0;
 
 /// 左缘拖动是画面平移，Listener 不参与手势竞争，和页面返回会一起发生。
 /// 返回用画面上方的独立按钮。
@@ -213,6 +219,11 @@ class _DeskPageState extends State<DeskPage>
   // 展开时选定按钮在工具条的哪一端，免得拖过屏幕中线时换边。
   var _toolbarToggleAlignment = Alignment.topLeft;
   var _debugOpen = false;
+  var _chromeHidden = false;
+  var _observeOnly = false;
+  var _consecutiveFails = 0;
+  var _viewportHudVisible = false;
+  Timer? _viewportHudTimer;
 
   /// 悬浮工具条里点「手势」重新打开的提示，和第一次进页面的是同一层。
   var _hintOpen = false;
@@ -233,6 +244,7 @@ class _DeskPageState extends State<DeskPage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    HardwareKeyboard.instance.addHandler(_onHardwareKey);
     widget.model.addListener(_followComputer);
     _gestures = DeskGestures(
       width: 1,
@@ -240,6 +252,7 @@ class _DeskPageState extends State<DeskPage>
       aspect: 16 / 9,
       onEvent: _onGesture,
       onArm: _holdFeedback,
+      onThreeFingerTap: _restoreChrome,
     );
     _padGestures = DeskGestures(
       width: 1,
@@ -247,6 +260,7 @@ class _DeskPageState extends State<DeskPage>
       aspect: 16 / 9,
       onEvent: (event) => _onGesture(event, fromPad: true),
       onArm: _holdFeedback,
+      onThreeFingerTap: _restoreChrome,
     )..trackpad = true;
     _postureSub = _postureChannel.snapshots().listen(_onNativePosture);
     _watch.start();
@@ -288,9 +302,12 @@ class _DeskPageState extends State<DeskPage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    HardwareKeyboard.instance.removeHandler(_onHardwareKey);
     widget.model.removeListener(_followComputer);
     unawaited(_postureSub?.cancel());
     _noteTimer?.cancel();
+    _viewportHudTimer?.cancel();
+    _viewportHudTimer = null;
     _ticker.dispose();
     _frame.dispose();
     _statsTick.dispose();
@@ -544,6 +561,7 @@ class _DeskPageState extends State<DeskPage>
   bool get _immersive => _stats.video && !_background;
 
   void _onGesture(DeskEvent event, {bool fromPad = false}) {
+    if (_observeOnly) return;
     if (deskHapticFor(event)) unawaited(HapticFeedback.lightImpact());
     _log.add(event);
     switch (event) {
@@ -723,6 +741,72 @@ class _DeskPageState extends State<DeskPage>
       _gestures.viewport.zoom = deskMinZoom;
       _gestures.viewport.panX = 0;
       _gestures.viewport.panY = 0;
+      _hideViewportHud();
+    });
+  }
+
+  void _hideViewportHud() {
+    _viewportHudTimer?.cancel();
+    _viewportHudTimer = null;
+    _viewportHudVisible = false;
+  }
+
+  void _pingViewportHud() {
+    if (_gestures.viewport.zoom <= 1.01) {
+      _hideViewportHud();
+      return;
+    }
+    _viewportHudVisible = true;
+    _viewportHudTimer?.cancel();
+    _viewportHudTimer = Timer(_viewportHudHold, () {
+      _viewportHudTimer = null;
+      if (!mounted) return;
+      _viewportHudVisible = false;
+      _frame.value++;
+    });
+  }
+
+  void _hideChrome() {
+    setState(() {
+      _chromeHidden = true;
+      _toolbarOpen = false;
+      _debugOpen = false;
+    });
+    _note(context.l10n.deskToolbarHiddenHint);
+  }
+
+  void _restoreChrome() {
+    if (!_chromeHidden) return;
+    setState(() => _chromeHidden = false);
+  }
+
+  bool _onHardwareKey(KeyEvent event) {
+    if (!mounted || event is! KeyDownEvent) return false;
+    if (event.logicalKey != LogicalKeyboardKey.keyT) return false;
+    final hw = HardwareKeyboard.instance;
+    if (hw.isControlPressed && hw.isAltPressed && hw.isMetaPressed) {
+      if (_chromeHidden) _restoreChrome();
+      return true;
+    }
+    return false;
+  }
+
+  void _setObserveOnly(bool on) {
+    if (_observeOnly == on) return;
+    setState(() {
+      _observeOnly = on;
+      if (on) _marks.clear();
+    });
+    if (on) {
+      _keyboard.unfocus();
+      unawaited(_releaseHeld());
+    }
+  }
+
+  void _setTrackpadFromHint(bool trackpad) {
+    widget.model.updateSettings((s) => s.deskTrackpad = trackpad);
+    setState(() {
+      if (!_observeOnly) _gestures.trackpad = trackpad;
     });
   }
 
@@ -758,6 +842,8 @@ class _DeskPageState extends State<DeskPage>
     final help = await showDeskSettings(
       context,
       widget.model,
+      observeOnly: _observeOnly,
+      onObserveOnlyChanged: _setObserveOnly,
       forgetPasswords: () async {
         _pendingSave = null;
         await _passwords.forgetAll();
@@ -766,7 +852,7 @@ class _DeskPageState extends State<DeskPage>
     );
     if (!mounted) return;
     setState(() {
-      _gestures.trackpad = widget.model.settings.deskTrackpad;
+      _gestures.trackpad = !_observeOnly && widget.model.settings.deskTrackpad;
       if (help == true) _hintOpen = true;
     });
   }
@@ -837,6 +923,7 @@ class _DeskPageState extends State<DeskPage>
         stats.view != _stats.view;
     _stats = stats;
     _statsTick.value = stats;
+    if (stats.video) _consecutiveFails = 0;
     if (relayout) setState(() {});
     if (!_background &&
         !_preparingTsBridge &&
@@ -956,6 +1043,7 @@ class _DeskPageState extends State<DeskPage>
     }
     final gen = ++_gen;
     final switchedComputer = !identical(rpc, _rpcNow) || host != _hostNow;
+    if (switchedComputer) _consecutiveFails = 0;
     _rpcNow = rpc;
     _hostNow = host;
     _stats = const DeskStats();
@@ -1003,6 +1091,7 @@ class _DeskPageState extends State<DeskPage>
       );
     } on Object {
       if (!mounted || gen != _gen) return;
+      _consecutiveFails++;
       setState(() => _fail = 'rpc');
       return;
     }
@@ -1344,6 +1433,11 @@ class _DeskPageState extends State<DeskPage>
     _lastReadyFrame = null;
     _keys = null;
     if (!mounted) return;
+    if (code != 'permission_screen' &&
+        code != 'locked' &&
+        code != 'no_plugin') {
+      _consecutiveFails++;
+    }
     setState(() {
       _fail = code;
       _endNote = null;
@@ -1351,6 +1445,28 @@ class _DeskPageState extends State<DeskPage>
       _texture = null;
     });
     if (code == 'locked' && !_stopped && !_background) _armLockRetry();
+  }
+
+  bool get _hasManualOverrides {
+    if (_custom) return true;
+    final key = _computerKey;
+    if (key == null) return false;
+    final s = widget.model.settings;
+    return (s.deskResolution[key] ?? 0) != 0 || (s.deskFps[key] ?? 0) != 0;
+  }
+
+  void _fallbackAndRetry() {
+    _customHost = null;
+    _customPort = null;
+    final key = _computerKey;
+    if (key != null) {
+      widget.model.updateSettings((s) {
+        s.deskResolution.remove(key);
+        s.deskFps.remove(key);
+      });
+    }
+    _consecutiveFails = 0;
+    unawaited(_ensure(force: true));
   }
 
   void _armLockRetry() {
@@ -1363,6 +1479,8 @@ class _DeskPageState extends State<DeskPage>
   }
 
   Future<void> _releaseHeld() async {
+    _gestures.releaseGrace();
+    _padGestures.releaseGrace();
     _link.release();
     await _sendTail;
     await _drainPackets();
@@ -1558,7 +1676,22 @@ class _DeskPageState extends State<DeskPage>
 
   void _pointer(void Function() body) {
     final hadView = _canPickView;
+    final prevZoom = _gestures.viewport.zoom;
+    final prevPanX = _gestures.viewport.panX;
+    final prevPanY = _gestures.viewport.panY;
+    final prevCursor = _gestures.cursor;
     body();
+    final viewChanged =
+        _gestures.viewport.zoom != prevZoom ||
+        _gestures.viewport.panX != prevPanX ||
+        _gestures.viewport.panY != prevPanY ||
+        _gestures.cursor.x != prevCursor.x ||
+        _gestures.cursor.y != prevCursor.y;
+    if (_gestures.viewport.zoom <= 1.01) {
+      _hideViewportHud();
+    } else if (viewChanged) {
+      _pingViewportHud();
+    }
     _frame.value++;
     _syncTicker();
     if (_toolbarOpen && hadView != _canPickView) setState(() {});
@@ -1573,11 +1706,15 @@ class _DeskPageState extends State<DeskPage>
 
   void _down(PointerDownEvent event) {
     _pointer(() {
+      _padGestures.releaseGrace();
       final local = event.localPosition;
-      _gestures.trackpad = widget.model.settings.deskTrackpad;
-      // 触控板模式下点按落在指针上，不在手指下面画点
+      // 观察模式下统一按直接模式允许本地双指缩放和放大后单指平移视口，同时拦截所有远端事件。
+      _gestures.trackpad = !_observeOnly && widget.model.settings.deskTrackpad;
+      // 触控板模式或观察模式下不在手指下面画点
       final onPicture =
-          !_gestures.trackpad && _gestures.map(local.dx, local.dy) != null;
+          !_observeOnly &&
+          !_gestures.trackpad &&
+          _gestures.map(local.dx, local.dy) != null;
       _gestures.down(event.pointer, local.dx, local.dy, _now);
       if (onPicture) _marks.add(_Mark(event.pointer, local));
     });
@@ -1623,7 +1760,9 @@ class _DeskPageState extends State<DeskPage>
   }
 
   void _padDown(PointerDownEvent event) {
+    if (_observeOnly) return;
     _pointer(() {
+      _gestures.releaseGrace();
       _syncPadFromStage();
       _padGestures.trackpad = true;
       _padGestures.down(
@@ -1637,6 +1776,7 @@ class _DeskPageState extends State<DeskPage>
   }
 
   void _padMove(PointerMoveEvent event) {
+    if (_observeOnly) return;
     _pointer(() {
       _syncPadFromStage();
       _padGestures.move(
@@ -1650,6 +1790,7 @@ class _DeskPageState extends State<DeskPage>
   }
 
   void _padUp(PointerUpEvent event) {
+    if (_observeOnly) return;
     _pointer(() {
       _syncPadFromStage();
       _padGestures.up(
@@ -1663,6 +1804,7 @@ class _DeskPageState extends State<DeskPage>
   }
 
   void _padCancel(PointerCancelEvent event) {
+    if (_observeOnly) return;
     _pointer(() {
       _syncPadFromStage();
       _padGestures.cancel(event.pointer, _now);
@@ -1674,18 +1816,28 @@ class _DeskPageState extends State<DeskPage>
     setState(() => _padOnly = !_padOnly);
   }
 
-  void _pressBackspace() {
-    final mods = _mods.consume();
+  /// 按完整修饰键按下 -> 主键按下/松开 -> 修饰键松开批次发送组合键，
+  /// 确保依赖修饰键抬起确认的系统快捷键（如 ⌘Tab、⌘Space、⌃↓）在 macOS 稳定生效。
+  void _sendChordKey(int hid, Set<DeskMod> mods) {
     final bits = deskModBits(mods);
     _link.batch(() {
-      _link.keyDown(deskBackspaceHid, bits);
-      _link.keyUp(deskBackspaceHid, bits);
+      if (mods.isNotEmpty) _modsDown(mods, bits);
+      _link.keyDown(hid, bits);
+      _link.keyUp(hid, bits);
+      if (mods.isNotEmpty) _modsUp(mods, bits);
     });
+  }
+
+  void _pressBackspace() {
+    if (_observeOnly) return;
+    final mods = _mods.consume();
+    _sendChordKey(deskBackspaceHid, mods);
     setState(() => _log.add(DeskKeyEvent(deskChord(mods, '⌫'))));
     _noteInput();
   }
 
   void _typeDeckChar(String base, String shifted) {
+    if (_observeOnly) return;
     final mods = _mods.consume();
     final hasCommandLike = mods.any((mod) => mod != DeskMod.shift);
     if (hasCommandLike) {
@@ -1703,27 +1855,30 @@ class _DeskPageState extends State<DeskPage>
 
   /// ⌃ 加一个键，切空间、开调度中心用。只带 ⌃，不动快捷键栏上点过、锁着的修饰键。
   void _control(String key) {
+    if (_observeOnly) return;
     final hid = deskKeyHid[key];
     if (hid == null) return;
-    final bits = deskModBits({DeskMod.control});
-    _link.batch(() {
-      _link.keyDown(hid, bits);
-      _link.keyUp(hid, bits);
-    });
-    setState(() => _log.add(DeskKeyEvent(deskChord({DeskMod.control}, key))));
+    const mods = {DeskMod.control};
+    _sendChordKey(hid, mods);
+    setState(() => _log.add(DeskKeyEvent(deskChord(mods, key))));
     _noteInput();
   }
 
   void _press(String key) {
+    if (_observeOnly) return;
     if (deskSpaceKeys[key] case final arrow?) return _control(arrow);
+    if (deskSystemShortcuts[key] case final combo?) {
+      final hid = deskKeyHid[combo.key];
+      if (hid == null) return;
+      _sendChordKey(hid, combo.mods);
+      setState(() => _log.add(DeskKeyEvent(deskChord(combo.mods, combo.key))));
+      _noteInput();
+      return;
+    }
     final hid = deskKeyHid[key];
     if (hid == null) return;
     final mods = _mods.consume();
-    final bits = deskModBits(mods);
-    _link.batch(() {
-      _link.keyDown(hid, bits);
-      _link.keyUp(hid, bits);
-    });
+    _sendChordKey(hid, mods);
     setState(() => _log.add(DeskKeyEvent(deskChord(mods, key))));
     _noteInput();
   }
@@ -1732,6 +1887,7 @@ class _DeskPageState extends State<DeskPage>
     final (:deleted, added: text, :reset) = _typing.take(_input.value);
     // 给 _input 赋值会当场再进一次这个回调，DeskTyping 认得这一次
     if (reset != null) _input.value = reset;
+    if (_observeOnly) return;
     if (deleted == 0 && text.isEmpty) return;
     if (deleted > 0) {
       _link.batch(() {
@@ -1844,6 +2000,7 @@ class _DeskPageState extends State<DeskPage>
 
   /// 返回是否发了出去。密码不进事件记录（调试面板会显示）。
   bool _sendPassword(String password) {
+    if (_observeOnly) return false;
     if (!_passwordEvent) return false;
     // 输密码的工夫 Mac 在本地解开了：发了 Mac 也会丢掉，这里先说
     if (!_macLocked) {
@@ -2088,6 +2245,10 @@ class _DeskPageState extends State<DeskPage>
         stageSize.height - controlsTop - math.max(bottom, covered + 8);
     final compactToolbar = toolbarRoom < deskControlExtent + 8;
     final locked = _macLocked && _stats.video && !_background;
+    final showObservePill = _observeOnly && !_background;
+    final showNoAccessPill = _noAccess && _stats.video && !_background;
+    final showTopStack =
+        locked || showObservePill || showNoAccessPill || _debugOpen;
     final panelTop =
         controlsTop + (compactToolbar ? 0 : deskControlExtent + 16);
     final stageRect = Offset.zero & stageSize;
@@ -2178,8 +2339,8 @@ class _DeskPageState extends State<DeskPage>
               },
             ),
           ),
-          // 临时面板避开默认的横排工具条；竖向半折时限制在左半屏内避免压折痕。
-          if (locked || _debugOpen)
+          // 临时面板与顶部非阻塞状态胶囊避开默认工具条；竖向半折时限制在左半屏内避免压折痕。
+          if (showTopStack)
             Positioned(
               top: panelTop,
               left: bookLeft != null ? math.max(16.0, pad.left + 16) : 64 + pad.left,
@@ -2201,6 +2362,13 @@ class _DeskPageState extends State<DeskPage>
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
+                        if (showObservePill) _observePill(colors),
+                        if (showObservePill &&
+                            (showNoAccessPill || locked || _debugOpen))
+                          const SizedBox(height: 8),
+                        if (showNoAccessPill) _noAccessPill(colors),
+                        if (showNoAccessPill && (locked || _debugOpen))
+                          const SizedBox(height: 8),
                         if (locked) _lockPill(colors),
                         if (locked && _debugOpen) const SizedBox(height: 8),
                         if (_debugOpen)
@@ -2219,7 +2387,17 @@ class _DeskPageState extends State<DeskPage>
                 ),
               ),
             ),
-          if (compactToolbar)
+          if (_chromeHidden)
+            Positioned(
+              right: pad.right,
+              top: 0,
+              bottom: covered,
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: _restoreHandle(colors),
+              ),
+            )
+          else if (compactToolbar)
             Positioned(
               top: top,
               left: pad.left + 8,
@@ -2304,6 +2482,7 @@ class _DeskPageState extends State<DeskPage>
                 child: DeskGestureHint(
                   onDismiss: _dismissHint,
                   trackpad: widget.model.settings.deskTrackpad,
+                  onTrackpadChanged: _setTrackpadFromHint,
                 ),
               ),
               Positioned(
@@ -2322,6 +2501,7 @@ class _DeskPageState extends State<DeskPage>
                 child: DeskGestureHint(
                   onDismiss: _dismissHint,
                   trackpad: widget.model.settings.deskTrackpad,
+                  onTrackpadChanged: _setTrackpadFromHint,
                 ),
               ),
         ],
@@ -2359,9 +2539,192 @@ class _DeskPageState extends State<DeskPage>
     onOrientation: _toolbarAction(_toggleOrientation),
     onKeyboard: _toolbarAction(_toggleKeyboard),
     onShortcuts: _toolbarAction(_toggleShortcuts),
+    onHide: _toolbarAction(_hideChrome),
     onSettings: _toolbarAction(() => unawaited(_showSettings())),
     onView: _canPickView ? _toolbarAction(() => unawaited(_pickView())) : null,
   );
+
+  /// 观察模式顶部胶囊：提示当前只看不控，提供一键切回控制。
+  Widget _observePill(PosseColors colors) {
+    final l = context.l10n;
+    return Material(
+      key: const Key('desk-observe-pill'),
+      color: colors.glass,
+      borderRadius: BorderRadius.circular(Rd.pill),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ReiconView(Reicons.eye, size: Ic.small, color: colors.muted),
+            const SizedBox(width: 6),
+            Text(
+              l.deskObserveBadge,
+              style: TextStyle(
+                fontSize: Fs.small,
+                fontWeight: Fw.medium,
+                color: colors.text,
+              ),
+            ),
+            const SizedBox(width: 8),
+            FilledButton(
+              key: const Key('desk-observe-exit'),
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(0, 32),
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                shape: const StadiumBorder(),
+              ),
+              onPressed: () => _setObserveOnly(false),
+              child: Text(
+                l.deskObserveExit,
+                style: const TextStyle(fontSize: Fs.small, fontWeight: Fw.medium),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 缺少 Mac 辅助功能权限时的顶部非阻塞提示胶囊。
+  Widget _noAccessPill(PosseColors colors) {
+    return IgnorePointer(
+      child: Material(
+        key: const Key('desk-no-access-pill'),
+        color: colors.glass,
+        borderRadius: BorderRadius.circular(Rd.pill),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ReiconView(Reicons.warning, size: Ic.small, color: colors.honey),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  context.l10n.deskNoAccessibility,
+                  style: TextStyle(fontSize: Fs.small, color: colors.text),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 隐藏浮动控件后的侧边恢复把手，兼顾合盖外屏单手点按唤回。
+  Widget _restoreHandle(PosseColors colors) {
+    return Tooltip(
+      message: context.l10n.deskToolbarRestore,
+      child: GestureDetector(
+        key: const Key('desk-chrome-restore'),
+        behavior: HitTestBehavior.opaque,
+        onTap: _restoreChrome,
+        child: SizedBox(
+          width: _restoreHandleWidth,
+          height: _restoreHandleHeight,
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: Padding(
+              padding: const EdgeInsets.only(right: 4),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: colors.glass.withValues(alpha: 0.72),
+                  borderRadius: BorderRadius.circular(Rd.pill),
+                  border: Border.all(color: colors.line),
+                ),
+                child: const SizedBox(
+                  width: _restoreBarWidth,
+                  height: _restoreBarHeight,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 放大后的紧凑视口定位框：展示当前可见子矩形在整屏中的位置与倍率。
+  Widget _viewportHud(PosseColors colors) {
+    final view = _gestures.viewport;
+    final zoom = view.zoom;
+    final boxW = _viewportHudWidth;
+    final boxH = (boxW / _aspect).clamp(28.0, 44.0);
+    final subW = (boxW / zoom).clamp(4.0, boxW).toDouble();
+    final subH = (boxH / zoom).clamp(4.0, boxH).toDouble();
+    final subLeft = (view.panX * boxW)
+        .clamp(0.0, math.max(0.0, boxW - subW))
+        .toDouble();
+    final subTop = (view.panY * boxH)
+        .clamp(0.0, math.max(0.0, boxH - subH))
+        .toDouble();
+
+    return Positioned(
+      left: 12,
+      bottom: 12,
+      child: IgnorePointer(
+        child: DecoratedBox(
+          key: const Key('desk-viewport-hud'),
+          decoration: BoxDecoration(
+            color: colors.glass,
+            borderRadius: BorderRadius.circular(Rd.button),
+            border: Border.all(color: colors.line),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: colors.fill,
+                    borderRadius: BorderRadius.circular(Rd.small),
+                    border: Border.all(color: colors.line),
+                  ),
+                  child: SizedBox(
+                    width: boxW,
+                    height: boxH,
+                    child: Stack(
+                      children: [
+                        Positioned(
+                          left: subLeft,
+                          top: subTop,
+                          width: subW,
+                          height: subH,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: colors.tint,
+                              borderRadius: BorderRadius.circular(Rd.small),
+                              border: Border.all(
+                                color: colors.accent,
+                                width: 1.5,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  '${zoom.toStringAsFixed(1)}×',
+                  style: TextStyle(
+                    fontSize: Fs.tiny,
+                    fontWeight: Fw.medium,
+                    color: colors.text,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 
   /// 手指移动和惯性只重建这一层。顶栏、快捷键栏、调试浮层不在这里。
   Widget _pictureLayer(
@@ -2372,8 +2735,10 @@ class _DeskPageState extends State<DeskPage>
     final frame = fitContain(size.width, size.height, _aspect);
     final image = deskImageRect(frame, _gestures.viewport);
     final showCursor =
-        (widget.model.settings.deskTrackpad && _texture != null) ||
-        (showLaptopCursor && (_texture != null || _stats.video));
+        !_observeOnly &&
+        ((widget.model.settings.deskTrackpad && _texture != null) ||
+            (showLaptopCursor && (_texture != null || _stats.video)));
+    final showHud = _viewportHudVisible && _gestures.viewport.zoom > 1.01;
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -2398,8 +2763,10 @@ class _DeskPageState extends State<DeskPage>
                 ? const DeskSurfaceView()
                 : Texture(textureId: _texture!),
           ),
-        for (final mark in _marks) _dot(colors, mark),
+        if (!_observeOnly)
+          for (final mark in _marks) _dot(colors, mark),
         if (showCursor) _cursorRing(colors),
+        if (showHud) _viewportHud(colors),
       ],
     );
   }
@@ -2409,10 +2776,10 @@ class _DeskPageState extends State<DeskPage>
     final l = context.l10n;
     if (_background) return _Banner(l.deskPaused);
     if (_viewNote != null) return _Banner(_viewNote!);
-    if (_noAccess && (_stats.video || _up)) {
+    if (_stats.video) return null;
+    if (_noAccess && _up) {
       return _Banner(l.deskNoAccessibility);
     }
-    if (_stats.video) return null;
     if (_indirect) return _Banner(l.deskIndirect, failed: true);
     if (_fail case final code?) {
       return _Banner(deskFailText(l, code), failed: true);
@@ -2425,6 +2792,56 @@ class _DeskPageState extends State<DeskPage>
     }
     if (!_up) return _Banner(l.deskConnecting, waiting: true);
     return _Banner(l.deskWaitingPicture, waiting: true);
+  }
+
+  Widget _connectSteps(PosseColors colors) {
+    final l = context.l10n;
+    final activeStep = _up
+        ? 2
+        : _deskSub != null
+        ? 1
+        : 0;
+    final labels = [l.deskStepConnect, l.deskStepChannel, l.deskStepPicture];
+    return Wrap(
+      key: const Key('desk-connect-steps'),
+      alignment: WrapAlignment.center,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 4,
+      runSpacing: 4,
+      children: [
+        for (var i = 0; i < labels.length; i++) ...[
+          if (i > 0)
+            ReiconView(
+              Reicons.chevronRight,
+              size: Ic.glyph,
+              color: colors.faint,
+            ),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ReiconView(
+                i < activeStep ? Reicons.checkCircle : Reicons.pending,
+                size: Ic.glyph,
+                color: i < activeStep
+                    ? colors.sage
+                    : i == activeStep
+                    ? colors.accent
+                    : colors.faint,
+              ),
+              const SizedBox(width: 4),
+              Text(
+                labels[i],
+                style: TextStyle(
+                  fontSize: Fs.tiny,
+                  fontWeight: i == activeStep ? Fw.medium : Fw.body,
+                  color: i <= activeStep ? DeskColors.onPicture : colors.faint,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
   }
 
   Widget _bannerView(PosseColors colors, _Banner banner) {
@@ -2444,11 +2861,13 @@ class _DeskPageState extends State<DeskPage>
                 color: DeskColors.onPicture,
               ),
             ),
+            const SizedBox(height: 8),
+            _connectSteps(colors),
           ],
         ),
       );
     }
-    // 有画面时的提示（缺辅助功能）只是一行字，不挡操作
+    // 有画面时的短暂提示（窗口消失、控件已隐藏等）只是一行字，不挡操作
     if (_stats.video) {
       return IgnorePointer(
         child: Text(
@@ -2463,6 +2882,7 @@ class _DeskPageState extends State<DeskPage>
     }
     final retry =
         !_background && (_fail != null || _endNote != null || _stopped);
+    final showFallback = retry && _consecutiveFails >= 2 && _hasManualOverrides;
     final hint = _fail == 'permission_screen'
         ? context.l10n.deskScreenPermissionHint
         : null;
@@ -2516,6 +2936,14 @@ class _DeskPageState extends State<DeskPage>
                         : context.l10n.commonRetry,
                   ),
                 ),
+                if (showFallback) ...[
+                  const SizedBox(height: 8),
+                  TextButton(
+                    key: const Key('desk-fallback-retry'),
+                    onPressed: _fallbackAndRetry,
+                    child: Text(context.l10n.deskFallbackAutoRetry),
+                  ),
+                ],
               ],
             ],
           ),

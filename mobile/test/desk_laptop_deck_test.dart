@@ -291,7 +291,7 @@ void main() {
       final hintCard = find.descendant(
         of: find.byKey(const Key('desk-gesture-hint')),
         matching: find.byType(Material),
-      );
+      ).first;
       expect(hintCard, findsOneWidget);
       expect(tester.getRect(hintCard).right, lessThanOrEqualTo(crease.left));
       // 点右半屏遮罩同样能关闭提示

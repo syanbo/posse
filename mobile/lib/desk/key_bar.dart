@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 
 import '../l10n/l10n.dart';
 import '../ui/theme.dart';
@@ -14,6 +15,10 @@ const deskKeyBarBody = 40.0;
 
 /// 点按和长按的分界，和画面上的长按拖动一样。
 const deskModHold = Duration(milliseconds: 300);
+
+/// 快捷键栏按键最小宽度，兼顾宽屏 900 pt 下中英文均完整铺开无截断。
+const _keyMinWidth = 28.0;
+const _keyboardKeyWidth = 32.0;
 
 class DeskKeyBar extends StatelessWidget {
   const DeskKeyBar({
@@ -40,6 +45,7 @@ class DeskKeyBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = PosseColors.of(context);
+    final l = context.l10n;
     const keys = [
       'Esc',
       'Tab',
@@ -50,6 +56,9 @@ class DeskKeyBar extends StatelessWidget {
       'spaceLeft',
       'spaceRight',
       'missionControl',
+      'switchApp',
+      'spotlight',
+      'appWindows',
     ];
     final color = dense ? c.band.withValues(alpha: 0.86) : c.band;
     return Container(
@@ -69,8 +78,10 @@ class DeskKeyBar extends StatelessWidget {
               for (final key in keys)
                 _textKey(
                   c,
-                  deskSpaceLabel(context.l10n, key),
-                  () => onKey(key),
+                  key: key,
+                  label: deskSpaceLabel(l, key),
+                  tooltip: deskShortcutTooltip(l, key),
+                  onTap: () => onKey(key),
                 ),
               for (final mod in DeskMod.values)
                 _ModKey(
@@ -94,7 +105,7 @@ class DeskKeyBar extends StatelessWidget {
         borderRadius: BorderRadius.circular(Rd.button),
         onTap: onKeyboard,
         child: SizedBox(
-          width: 40,
+          width: _keyboardKeyWidth,
           child: ReiconView(
             keyboardUp ? Reicons.keyboardHide : Reicons.keyboard,
             size: Ic.button,
@@ -105,16 +116,23 @@ class DeskKeyBar extends StatelessWidget {
     );
   }
 
-  Widget _textKey(PosseColors c, String label, VoidCallback onTap) {
-    return Material(
+  Widget _textKey(
+    PosseColors c, {
+    required String key,
+    required String label,
+    String? tooltip,
+    required VoidCallback onTap,
+  }) {
+    final button = Material(
       color: c.fill,
       borderRadius: BorderRadius.circular(Rd.button),
       child: InkWell(
+        key: Key('desk-key-$key'),
         borderRadius: BorderRadius.circular(Rd.button),
         onTap: onTap,
         child: Container(
-          constraints: const BoxConstraints(minWidth: 40),
-          padding: const EdgeInsets.symmetric(horizontal: 10),
+          constraints: const BoxConstraints(minWidth: _keyMinWidth),
+          padding: const EdgeInsets.symmetric(horizontal: 4),
           alignment: Alignment.center,
           child: Text(
             label,
@@ -128,6 +146,8 @@ class DeskKeyBar extends StatelessWidget {
         ),
       ),
     );
+    if (tooltip == null) return button;
+    return Tooltip(message: tooltip, child: button);
   }
 }
 
@@ -154,6 +174,14 @@ class _DeskKeyStripState extends State<_DeskKeyStrip> {
     if (metrics.axis != Axis.horizontal) return;
     final more = metrics.extentAfter > 1;
     if (more == _more) return;
+    // ScrollMetricsNotification 在首帧 layout 期间派发，避免在布局阶段同步调用 setState。
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _more != more) setState(() => _more = more);
+      });
+      return;
+    }
     setState(() => _more = more);
   }
 
@@ -174,11 +202,11 @@ class _DeskKeyStripState extends State<_DeskKeyStrip> {
           ListView.separated(
             scrollDirection: Axis.horizontal,
             padding: EdgeInsets.symmetric(
-              horizontal: 8,
+              horizontal: 4,
               vertical: widget.dense ? 2 : 4,
             ),
             itemCount: widget.children.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 6),
+            separatorBuilder: (_, _) => const SizedBox(width: 4),
             itemBuilder: (context, i) => widget.children[i],
           ),
           if (_more)
@@ -266,8 +294,8 @@ class _ModKeyState extends State<_ModKey> {
         onTapUp: _up,
         onTapCancel: _cancel,
         child: Container(
-          constraints: const BoxConstraints(minWidth: 40),
-          padding: const EdgeInsets.symmetric(horizontal: 10),
+          constraints: const BoxConstraints(minWidth: _keyMinWidth),
+          padding: const EdgeInsets.symmetric(horizontal: 4),
           alignment: Alignment.center,
           child: Text(
             widget.label,

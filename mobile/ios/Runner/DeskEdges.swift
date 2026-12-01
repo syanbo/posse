@@ -105,7 +105,7 @@ final class PosseFlutterViewController: FlutterViewController {
   static var hingePartiallyOpen = false
 
   override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
-    if Self.hingePartiallyOpen {
+    if Self.deskOrientations != nil && Self.hingePartiallyOpen {
       return .allButUpsideDown
     }
     return Self.deskOrientations ?? super.supportedInterfaceOrientations

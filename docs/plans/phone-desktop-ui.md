@@ -4,6 +4,8 @@
 
 ## 各家怎么做
 
+Ferry 在 iPhone Duo 半折时怎样安排远端画面、键盘和触控板，以及两种触控模式的手势差异，见 [Ferry 的 iPhone 交互调研](phone-desktop-ferry-interactions.md)。
+
 **Windows App**（[触控](https://learn.microsoft.com/en-us/windows-app/input-keyboard-mouse-touch-pen)、[连接条](https://learn.microsoft.com/en-us/previous-versions/remote-desktop-client/remote-desktop-ios-ipados)）。直接点按：点哪就是点哪，不画指针；右键是长按。指针模式才用双指轻点当右键，捏合只缩放本地画面。连接条在顶上，按住可拖到顶边或侧边；上面有缩放、键盘、会话名。键盘图标开关系统键盘，键盘出来时平移控件跟着出现。
 
 **Jump Desktop**（[手势](https://support.jumpdesktop.com/hc/en-us/articles/216423503-Getting-Started-Jump-Desktop-Controls-and-Gesture-Reference)、[键盘](https://support.jumpdesktop.com/hc/en-us/articles/216423643-Keyboard-Input)）。点按单击，双击双击，长按或双指轻点右键，点两下按住再拖是左键拖动，双指滑滚动，捏合缩放。iPhone 右上角键盘图标或三指轻点开系统键盘；键盘旁有一排扩展键（方向、功能键、修饰键），可以滑着换组。另有触控板、笔、直接点按三种配置。虚拟显示器跟设备分辨率走，转屏跟着转。

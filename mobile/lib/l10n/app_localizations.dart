@@ -1220,11 +1220,41 @@ abstract class AppLocalizations {
   /// **'Slide three fingers'**
   String get deskGestureThreeFingerDrag;
 
+  /// Remote Desktop › gesture help: button to switch to direct touch mode.
+  ///
+  /// In en, this message translates to:
+  /// **'Try Direct'**
+  String get deskGestureSwitchDirect;
+
+  /// Remote Desktop › gesture help: button to switch to trackpad mode.
+  ///
+  /// In en, this message translates to:
+  /// **'Try Trackpad'**
+  String get deskGestureSwitchTrackpad;
+
   /// Remote Desktop: title of the gesture help and tooltip of its button in the floating bar.
   ///
   /// In en, this message translates to:
   /// **'Gestures'**
   String get deskGestureTitle;
+
+  /// Remote Desktop › gesture help: prompt in the interactive practice box for direct touch mode.
+  ///
+  /// In en, this message translates to:
+  /// **'Tap the target to try'**
+  String get deskGestureTryDirect;
+
+  /// Remote Desktop › gesture help: completion state in the interactive practice box.
+  ///
+  /// In en, this message translates to:
+  /// **'Got it!'**
+  String get deskGestureTryDone;
+
+  /// Remote Desktop › gesture help: prompt in the interactive practice box for trackpad mode.
+  ///
+  /// In en, this message translates to:
+  /// **'Slide pointer to target, then tap'**
+  String get deskGestureTryTrackpad;
 
   /// Remote Desktop › gesture help: how to scroll.
   ///
@@ -1364,6 +1394,36 @@ abstract class AppLocalizations {
   /// **'View only. Turn on Accessibility for Posse on the Mac to control it.'**
   String get deskNoAccessibility;
 
+  /// Remote Desktop: fallback retry button after consecutive failures when manual quality or address overrides are active.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset to Auto & Retry'**
+  String get deskFallbackAutoRetry;
+
+  /// Remote Desktop: top pill label while observe-only mode is active.
+  ///
+  /// In en, this message translates to:
+  /// **'Observing'**
+  String get deskObserveBadge;
+
+  /// Remote Desktop: button on the observing pill to resume controlling the Mac.
+  ///
+  /// In en, this message translates to:
+  /// **'Control'**
+  String get deskObserveExit;
+
+  /// Remote Desktop › settings sheet: description of observe-only mode.
+  ///
+  /// In en, this message translates to:
+  /// **'View only without controlling the Mac.'**
+  String get deskObserveNote;
+
+  /// Remote Desktop › settings sheet: toggle title for observe-only mode.
+  ///
+  /// In en, this message translates to:
+  /// **'Observe Mode'**
+  String get deskObserveTitle;
+
   /// Remote Desktop: banner and connection settings note when no computer is connected.
   ///
   /// In en, this message translates to:
@@ -1484,6 +1544,42 @@ abstract class AppLocalizations {
   /// **'Shortcuts'**
   String get deskShortcuts;
 
+  /// Remote Desktop › shortcut bar: compact label for App Windows (Control+Down).
+  ///
+  /// In en, this message translates to:
+  /// **'⌃↓'**
+  String get deskShortcutAppWindows;
+
+  /// Remote Desktop › shortcut bar: tooltip for App Windows.
+  ///
+  /// In en, this message translates to:
+  /// **'App Windows (⌃↓)'**
+  String get deskShortcutAppWindowsTip;
+
+  /// Remote Desktop › shortcut bar: compact label for Spotlight (Command+Space).
+  ///
+  /// In en, this message translates to:
+  /// **'⌘␣'**
+  String get deskShortcutSpotlight;
+
+  /// Remote Desktop › shortcut bar: tooltip for Spotlight.
+  ///
+  /// In en, this message translates to:
+  /// **'Spotlight (⌘Space)'**
+  String get deskShortcutSpotlightTip;
+
+  /// Remote Desktop › shortcut bar: compact label for Switch App (Command+Tab).
+  ///
+  /// In en, this message translates to:
+  /// **'⌘⇥'**
+  String get deskShortcutSwitchApp;
+
+  /// Remote Desktop › shortcut bar: tooltip for Switch App.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch App (⌘Tab)'**
+  String get deskShortcutSwitchAppTip;
+
   /// Remote Desktop › shortcut bar: key that moves one space left.
   ///
   /// In en, this message translates to:
@@ -1495,6 +1591,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Space ▶'**
   String get deskSpaceRight;
+
+  /// Remote Desktop: step 2 in initial connection progress.
+  ///
+  /// In en, this message translates to:
+  /// **'Channel'**
+  String get deskStepChannel;
+
+  /// Remote Desktop: step 1 in initial connection progress.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect'**
+  String get deskStepConnect;
+
+  /// Remote Desktop: step 3 in initial connection progress.
+  ///
+  /// In en, this message translates to:
+  /// **'Picture'**
+  String get deskStepPicture;
 
   /// Remote Desktop: floating bar button tooltip.
   ///
@@ -1519,6 +1633,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Expand Toolbar'**
   String get deskToolbarExpand;
+
+  /// Remote Desktop: brief hint shown immediately after hiding floating controls.
+  ///
+  /// In en, this message translates to:
+  /// **'Controls hidden. Tap with 3 fingers, press ⌃⌥⌘T, or tap the edge handle to restore.'**
+  String get deskToolbarHiddenHint;
+
+  /// Remote Desktop: floating toolbar button tooltip to hide floating controls.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide Controls'**
+  String get deskToolbarHide;
+
+  /// Remote Desktop: tooltip for the edge handle that restores hidden controls.
+  ///
+  /// In en, this message translates to:
+  /// **'Show Controls'**
+  String get deskToolbarRestore;
 
   /// Remote Desktop › debug panel: button that opens connection settings.
   ///

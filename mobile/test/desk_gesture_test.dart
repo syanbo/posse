@@ -638,6 +638,73 @@ void main() {
       expect(tap.gestures.cursor.x, 0.5);
     },
   );
+
+  test('releaseGrace releases an active drag grace immediately', () {
+    final g = _gestures()..gestures.trackpad = true;
+    _threeDrag(g);
+    expect(g.gestures.buttonHeld, isTrue);
+    g.events.clear();
+    g.gestures.releaseGrace();
+    expect(g.gestures.buttonHeld, isFalse);
+    expect(g.events.length, 1);
+    expect((g.events.single as DeskDragEvent).phase, DeskDragPhase.up);
+  });
+
+  test('onThreeFingerTap fires cleanly in both direct and trackpad modes without Mac events', () {
+    for (final trackpad in [false, true]) {
+      var taps = 0;
+      late _Harness g;
+      g = _Harness._(
+        DeskGestures(
+          width: 400,
+          height: 200,
+          aspect: 2,
+          onEvent: (event) => g.events.add(event),
+          onThreeFingerTap: () => taps++,
+        )..trackpad = trackpad,
+      );
+
+      // 合法三指轻点（位移 <= slop、总时长 < 300ms）
+      for (final id in [1, 2, 3]) {
+        g.down(id, 100.0 + id * 30, 100, Duration(milliseconds: id * 10));
+      }
+      for (final id in [1, 2, 3]) {
+        g.up(id, 100.0 + id * 30, 100, Duration(milliseconds: 120 + id * 10));
+      }
+      expect(taps, 1);
+      expect(g.events, isEmpty);
+
+      // 超时（>= 300ms）不触发
+      for (final id in [1, 2, 3]) {
+        g.down(id, 100.0 + id * 30, 100, const Duration(milliseconds: 500));
+      }
+      for (final id in [1, 2, 3]) {
+        g.up(id, 100.0 + id * 30, 100, const Duration(milliseconds: 850));
+      }
+      expect(taps, 1);
+
+      // 四指轻点不触发
+      for (final id in [1, 2, 3, 4]) {
+        g.down(id, 80.0 + id * 25, 100, const Duration(milliseconds: 1000));
+      }
+      for (final id in [1, 2, 3, 4]) {
+        g.up(id, 80.0 + id * 25, 100, const Duration(milliseconds: 1100));
+      }
+      expect(taps, 1);
+
+      // 滑过 slop 不触发
+      for (final id in [1, 2, 3]) {
+        g.down(id, 100.0 + id * 30, 100, const Duration(milliseconds: 1500));
+      }
+      for (final id in [1, 2, 3]) {
+        g.move(id, 130.0 + id * 30, 100, const Duration(milliseconds: 1560));
+      }
+      for (final id in [1, 2, 3]) {
+        g.up(id, 130.0 + id * 30, 100, const Duration(milliseconds: 1600));
+      }
+      expect(taps, 1);
+    }
+  });
 }
 
 void _threeDrag(_Harness g, {bool lift = true, int moveAt = 200}) {

@@ -690,7 +690,22 @@ class AppLocalizationsZh extends AppLocalizations {
   String get deskGestureThreeFingerDrag => '三指滑动';
 
   @override
+  String get deskGestureSwitchDirect => '换直接点按';
+
+  @override
+  String get deskGestureSwitchTrackpad => '换触控板';
+
+  @override
   String get deskGestureTitle => '手势';
+
+  @override
+  String get deskGestureTryDirect => '点一下右侧目标试试';
+
+  @override
+  String get deskGestureTryDone => '成功！';
+
+  @override
+  String get deskGestureTryTrackpad => '滑指针到目标再轻点';
 
   @override
   String get deskGestureTwoFingerDrag => '双指拖动';
@@ -762,6 +777,21 @@ class AppLocalizationsZh extends AppLocalizations {
   String get deskNoAccessibility => '能看不能操作，请到 Mac 上打开辅助功能';
 
   @override
+  String get deskFallbackAutoRetry => '回退自动设置并重试';
+
+  @override
+  String get deskObserveBadge => '观察模式';
+
+  @override
+  String get deskObserveExit => '切回控制';
+
+  @override
+  String get deskObserveNote => '只看画面，不操作电脑';
+
+  @override
+  String get deskObserveTitle => '观察模式';
+
+  @override
   String get deskNoComputer => '没有连着的电脑';
 
   @override
@@ -825,10 +855,37 @@ class AppLocalizationsZh extends AppLocalizations {
   String get deskShortcuts => '快捷键';
 
   @override
+  String get deskShortcutAppWindows => '窗口';
+
+  @override
+  String get deskShortcutAppWindowsTip => '应用窗口 (⌃↓)';
+
+  @override
+  String get deskShortcutSpotlight => '搜索';
+
+  @override
+  String get deskShortcutSpotlightTip => '聚焦搜索 (⌘Space)';
+
+  @override
+  String get deskShortcutSwitchApp => '切换';
+
+  @override
+  String get deskShortcutSwitchAppTip => '切换 App (⌘Tab)';
+
+  @override
   String get deskSpaceLeft => '◀ 空间';
 
   @override
   String get deskSpaceRight => '空间 ▶';
+
+  @override
+  String get deskStepChannel => '建立通道';
+
+  @override
+  String get deskStepConnect => '连接电脑';
+
+  @override
+  String get deskStepPicture => '等待画面';
 
   @override
   String get deskToLandscape => '切到横屏';
@@ -841,6 +898,15 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get deskToolbarExpand => '展开工具条';
+
+  @override
+  String get deskToolbarHiddenHint => '已隐藏控件，三指轻点、按 ⌃⌥⌘T 或点侧边把手恢复';
+
+  @override
+  String get deskToolbarHide => '隐藏控件';
+
+  @override
+  String get deskToolbarRestore => '恢复控件';
 
   @override
   String get deskUdpAddress => 'UDP 地址';

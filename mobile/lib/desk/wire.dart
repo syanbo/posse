@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import '../l10n/l10n.dart';
+import 'mods.dart';
 
 /// 和 internal/desk/input.go 的 EncodeInput 同一条明文。小端，版本 1。
 const deskEventMove = 1;
@@ -48,11 +49,29 @@ const deskSpaceKeys = {
   'missionControl': '↑',
 };
 
+/// 常被 iOS/iPadOS 拦截的 macOS 系统组合快捷键：发送完整修饰键按下/按键/释放批次，
+/// 不消耗用户当前点亮的修饰键。
+const deskSystemShortcuts = <String, ({String key, Set<DeskMod> mods})>{
+  'switchApp': (key: 'Tab', mods: {DeskMod.command}),
+  'spotlight': (key: 'Space', mods: {DeskMod.command}),
+  'appWindows': (key: '↓', mods: {DeskMod.control}),
+};
+
 String deskSpaceLabel(AppLocalizations l, String key) => switch (key) {
   'spaceLeft' => l.deskSpaceLeft,
   'spaceRight' => l.deskSpaceRight,
   'missionControl' => l.deskMissionControl,
+  'switchApp' => l.deskShortcutSwitchApp,
+  'spotlight' => l.deskShortcutSpotlight,
+  'appWindows' => l.deskShortcutAppWindows,
   _ => key,
+};
+
+String? deskShortcutTooltip(AppLocalizations l, String key) => switch (key) {
+  'switchApp' => l.deskShortcutSwitchAppTip,
+  'spotlight' => l.deskShortcutSpotlightTip,
+  'appWindows' => l.deskShortcutAppWindowsTip,
+  _ => null,
 };
 
 /// 整屏 0–1 换成绝对坐标 0–65535。

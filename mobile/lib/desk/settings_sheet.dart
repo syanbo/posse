@@ -11,19 +11,33 @@ Future<bool?> showDeskSettings(
   BuildContext context,
   PosseAppModel model, {
   required Future<void> Function() forgetPasswords,
+  bool observeOnly = false,
+  ValueChanged<bool>? onObserveOnlyChanged,
 }) => showModalBottomSheet<bool>(
   context: context,
   showDragHandle: true,
   isScrollControlled: true,
   useSafeArea: true,
-  builder: (_) => _DeskSettings(model: model, forgetPasswords: forgetPasswords),
+  builder: (_) => _DeskSettings(
+    model: model,
+    forgetPasswords: forgetPasswords,
+    observeOnly: observeOnly,
+    onObserveOnlyChanged: onObserveOnlyChanged,
+  ),
 );
 
 class _DeskSettings extends StatefulWidget {
-  const _DeskSettings({required this.model, required this.forgetPasswords});
+  const _DeskSettings({
+    required this.model,
+    required this.forgetPasswords,
+    required this.observeOnly,
+    required this.onObserveOnlyChanged,
+  });
 
   final PosseAppModel model;
   final Future<void> Function() forgetPasswords;
+  final bool observeOnly;
+  final ValueChanged<bool>? onObserveOnlyChanged;
 
   @override
   State<_DeskSettings> createState() => _DeskSettingsState();
@@ -33,6 +47,7 @@ class _DeskSettingsState extends State<_DeskSettings> {
   final _passwords = const DeskPasswordStore();
   int _count = 0;
   bool _forgetting = false;
+  late bool _observeOnly = widget.observeOnly;
   Object? _error;
 
   @override
@@ -127,6 +142,20 @@ class _DeskSettingsState extends State<_DeskSettings> {
                         title: Text(l.deskGestureTitle),
                         onTap: () => Navigator.of(context).pop(true),
                       ),
+                      if (widget.onObserveOnlyChanged != null)
+                        RowTile(
+                          chevron: false,
+                          title: Text(l.deskObserveTitle),
+                          subtitle: Text(l.deskObserveNote),
+                          trailing: Switch.adaptive(
+                            key: const Key('desk-observe-switch'),
+                            value: _observeOnly,
+                            onChanged: (value) {
+                              setState(() => _observeOnly = value);
+                              widget.onObserveOnlyChanged!(value);
+                            },
+                          ),
+                        ),
                     ],
                   ),
                   Section(

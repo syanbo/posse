@@ -99,6 +99,7 @@ class DeskGestures {
     required this.aspect,
     required this.onEvent,
     this.onArm,
+    this.onThreeFingerTap,
   });
 
   double width;
@@ -108,6 +109,9 @@ class DeskGestures {
 
   /// 即将按下左键开始拖动时调用一次：长按满 300 ms，或触控板模式开始拖动。界面用来给轻触感。
   final void Function()? onArm;
+
+  /// 三指同时轻点（未滑动、未触发拖动、总时长短于 [deskLongPress]）且全部抬起时触发，不向 Mac 发事件。
+  final void Function()? onThreeFingerTap;
   final viewport = DeskViewport();
 
   final Map<int, _Finger> _fingers = {};
@@ -145,6 +149,13 @@ class DeskGestures {
 
   /// 触控板模式三指按下、还没滑开时的中点。滑过 slop 开始拖动。
   Offset? _three;
+
+  /// 单次触摸周期（从 0 指落起到全部抬起）内的三指轻点检测状态。
+  var _touchPeak = 0;
+  Duration? _touchStart;
+  var _touchMoved = false;
+  var _touchDragged = false;
+  var _touchCancelled = false;
 
   int _clicks = 0;
   Offset? _lastTapScreen;
@@ -193,10 +204,19 @@ class DeskGestures {
   void down(int id, double x, double y, Duration time) {
     final grace = _graceFrom;
     if (grace != null && time - grace > deskDragGrace) _releaseGrace();
+    if (_fingers.isEmpty) {
+      _touchPeak = 0;
+      _touchStart = time;
+      _touchMoved = false;
+      _touchDragged = false;
+      _touchCancelled = false;
+    }
     _fingers[id] = _Finger(x, y, time);
+    if (_fingers.length > _touchPeak) _touchPeak = _fingers.length;
     if (_ignore) return;
     _flick = null;
     if (_pad) {
+      _touchDragged = true;
       _preparePadRemainder(time);
       _padFrom = _centroid();
       if (_fingers.length > 3) {
@@ -208,6 +228,7 @@ class DeskGestures {
     }
     // 三指的 down 逐个到来；先辨认手指数，不能第一指落下就接着拖。
     if (_graceFrom != null && _fingers.length == 3) {
+      _touchDragged = true;
       _endTwo(time, still: false, abandon: true);
       _clearOne();
       _graceFrom = null;
@@ -246,11 +267,13 @@ class DeskGestures {
 
   void move(int id, double x, double y, Duration time) {
     final finger = _fingers[id];
-    if (finger == null || _ignore) return;
+    if (finger == null) return;
     final dx = x - finger.x;
     final dy = y - finger.y;
     finger.x = x;
     finger.y = y;
+    if (finger.distanceFromOrigin() > deskSlop) _touchMoved = true;
+    if (_ignore) return;
     if (_pad) {
       if (_fingers.length == 3) {
         if (finger.distanceFromOrigin() > deskSlop) _padMoved = true;
@@ -308,7 +331,9 @@ class DeskGestures {
     if (finger == null) return;
     finger.x = x;
     finger.y = y;
+    if (finger.distanceFromOrigin() > deskSlop) _touchMoved = true;
     if (_pad) {
+      _touchDragged = true;
       if (_fingers.length == 3) {
         if (finger.distanceFromOrigin() > deskSlop) _padMoved = true;
         _padStep(time);
@@ -321,14 +346,16 @@ class DeskGestures {
       }
       _endPad(time);
       _ignore = false;
+      _finishTouchCycle(time);
       return;
     }
     _releaseGrace();
     if (_three != null) {
-      // 三指还没滑开就抬起一根：这一下不认
+      // 三指还没滑开就抬起一根：不向 Mac 发事件，但保留整轮周期以识别三指轻点。
       _fingers.remove(id);
       _three = null;
       _ignore = _fingers.isNotEmpty;
+      if (_fingers.isEmpty) _finishTouchCycle(time);
       return;
     }
     if (_two != null) {
@@ -336,16 +363,23 @@ class DeskGestures {
       _pushSample(time);
       _endTwo(time, still: _pairStill());
       _fingers.remove(id);
-      if (_fingers.isEmpty) _ignore = false;
+      if (_fingers.isEmpty) {
+        _ignore = false;
+        _finishTouchCycle(time);
+      }
       return;
     }
     _fingers.remove(id);
     if (_oneId == id) _endOne(finger, time);
-    if (_fingers.isEmpty) _ignore = false;
+    if (_fingers.isEmpty) {
+      _ignore = false;
+      _finishTouchCycle(time);
+    }
   }
 
   void cancel(int id, Duration time) {
     final finger = _fingers.remove(id);
+    _touchCancelled = true;
     _releaseGrace();
     if (_pad) {
       _clearOne();
@@ -369,6 +403,26 @@ class DeskGestures {
       _clearOne();
     }
     if (_fingers.isEmpty) _ignore = false;
+  }
+
+  /// 若当前正处于松手续拖宽限期，立即释放左键。跨主舞台/独立触控板切换或暂停时调用。
+  void releaseGrace() => _releaseGrace();
+
+  void _finishTouchCycle(Duration time) {
+    final start = _touchStart;
+    final fire =
+        _touchPeak == 3 &&
+        !_touchMoved &&
+        !_touchDragged &&
+        !_touchCancelled &&
+        start != null &&
+        time - start < deskLongPress;
+    _touchPeak = 0;
+    _touchStart = null;
+    _touchMoved = false;
+    _touchDragged = false;
+    _touchCancelled = false;
+    if (fire) onThreeFingerTap?.call();
   }
 
   /// 长按计时、边缘跟手、松手后的惯性。视图没有新的指针事件时也要调用。
@@ -398,6 +452,7 @@ class DeskGestures {
 
   /// 触控板模式在指针处按下左键，指针再从 [from] 跟到手指现在的中点。
   void _startPad(Offset from, Duration time) {
+    _touchDragged = true;
     onArm?.call();
     _revealCursor();
     _pad = true;
@@ -614,6 +669,7 @@ class DeskGestures {
   }
 
   void _startDrag(_Finger finger, Duration time) {
+    _touchDragged = true;
     _one = _One.dragging;
     _edgeAt = time;
     // 越过 slop 时手指已经离开原点。按下记落下的位置，这一下的移动另发。

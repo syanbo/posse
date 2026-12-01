@@ -7,7 +7,7 @@ import '../ui/reicon.dart';
 import '../ui/theme.dart';
 import 'key_bar.dart' show deskModHold;
 import 'mods.dart';
-import 'wire.dart' show deskSpaceLabel;
+import 'wire.dart' show deskShortcutTooltip, deskSpaceLabel;
 
 /// 操控台展示内置紧凑键盘所需的最低下半屏可用高度（保证触控板仍有约 110 pt）。
 const deskLaptopMinKeyboardHeight = 280.0;
@@ -102,6 +102,9 @@ const _deckActionKeys = [
   'spaceLeft',
   'spaceRight',
   'missionControl',
+  'switchApp',
+  'spotlight',
+  'appWindows',
 ];
 
 /// 横向半折（笔记本姿态）的下半屏操控台：
@@ -242,7 +245,9 @@ class DeskLaptopDeck extends StatelessWidget {
                 for (var i = 0; i < _deckActionKeys.length; i++) ...[
                   if (i > 0) const SizedBox(width: 4),
                   _DeckChipButton(
+                    buttonKey: Key('desk-laptop-action-${_deckActionKeys[i]}'),
                     label: deskSpaceLabel(l, _deckActionKeys[i]),
+                    tooltip: deskShortcutTooltip(l, _deckActionKeys[i]),
                     onTap: () => onKey(_deckActionKeys[i]),
                   ),
                 ],
@@ -514,19 +519,27 @@ class _DeckKeyCap extends StatelessWidget {
 }
 
 class _DeckChipButton extends StatelessWidget {
-  const _DeckChipButton({required this.label, required this.onTap});
+  const _DeckChipButton({
+    required this.buttonKey,
+    required this.label,
+    required this.onTap,
+    this.tooltip,
+  });
 
+  final Key buttonKey;
   final String label;
+  final String? tooltip;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final c = PosseColors.of(context);
-    return Material(
+    final child = Material(
       color: c.fill,
       borderRadius: BorderRadius.circular(Rd.button),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
+        key: buttonKey,
         onTap: onTap,
         child: Container(
           constraints: const BoxConstraints(minWidth: _controlMinWidth),
@@ -545,6 +558,8 @@ class _DeckChipButton extends StatelessWidget {
         ),
       ),
     );
+    if (tooltip == null) return child;
+    return Tooltip(message: tooltip!, child: child);
   }
 }
 

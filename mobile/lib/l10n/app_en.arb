@@ -979,9 +979,29 @@
   "@deskGestureThreeFingerDrag": {
     "description": "Remote Desktop › gesture help: how to drag in trackpad mode."
   },
+  "deskGestureSwitchDirect": "Try Direct",
+  "@deskGestureSwitchDirect": {
+    "description": "Remote Desktop › gesture help: button to switch to direct touch mode."
+  },
+  "deskGestureSwitchTrackpad": "Try Trackpad",
+  "@deskGestureSwitchTrackpad": {
+    "description": "Remote Desktop › gesture help: button to switch to trackpad mode."
+  },
   "deskGestureTitle": "Gestures",
   "@deskGestureTitle": {
     "description": "Remote Desktop: title of the gesture help and tooltip of its button in the floating bar."
+  },
+  "deskGestureTryDirect": "Tap the target to try",
+  "@deskGestureTryDirect": {
+    "description": "Remote Desktop › gesture help: prompt in the interactive practice box for direct touch mode."
+  },
+  "deskGestureTryDone": "Got it!",
+  "@deskGestureTryDone": {
+    "description": "Remote Desktop › gesture help: completion state in the interactive practice box."
+  },
+  "deskGestureTryTrackpad": "Slide pointer to target, then tap",
+  "@deskGestureTryTrackpad": {
+    "description": "Remote Desktop › gesture help: prompt in the interactive practice box for trackpad mode."
   },
   "deskGestureTwoFingerDrag": "Drag two fingers",
   "@deskGestureTwoFingerDrag": {
@@ -1075,6 +1095,26 @@
   "@deskNoAccessibility": {
     "description": "Remote Desktop: note over the picture when Posse lacks the Accessibility permission on the Mac."
   },
+  "deskFallbackAutoRetry": "Reset to Auto & Retry",
+  "@deskFallbackAutoRetry": {
+    "description": "Remote Desktop: fallback retry button after consecutive failures when manual quality or address overrides are active."
+  },
+  "deskObserveBadge": "Observing",
+  "@deskObserveBadge": {
+    "description": "Remote Desktop: top pill label while observe-only mode is active."
+  },
+  "deskObserveExit": "Control",
+  "@deskObserveExit": {
+    "description": "Remote Desktop: button on the observing pill to resume controlling the Mac."
+  },
+  "deskObserveNote": "View only without controlling the Mac.",
+  "@deskObserveNote": {
+    "description": "Remote Desktop › settings sheet: description of observe-only mode."
+  },
+  "deskObserveTitle": "Observe Mode",
+  "@deskObserveTitle": {
+    "description": "Remote Desktop › settings sheet: toggle title for observe-only mode."
+  },
   "deskNoComputer": "No computer connected",
   "@deskNoComputer": {
     "description": "Remote Desktop: banner and connection settings note when no computer is connected."
@@ -1163,6 +1203,30 @@
   "@deskShortcuts": {
     "description": "Remote Desktop: floating bar button tooltip that shows the shortcut key bar."
   },
+  "deskShortcutAppWindows": "⌃↓",
+  "@deskShortcutAppWindows": {
+    "description": "Remote Desktop › shortcut bar: compact label for App Windows (Control+Down)."
+  },
+  "deskShortcutAppWindowsTip": "App Windows (⌃↓)",
+  "@deskShortcutAppWindowsTip": {
+    "description": "Remote Desktop › shortcut bar: tooltip for App Windows."
+  },
+  "deskShortcutSpotlight": "⌘␣",
+  "@deskShortcutSpotlight": {
+    "description": "Remote Desktop › shortcut bar: compact label for Spotlight (Command+Space)."
+  },
+  "deskShortcutSpotlightTip": "Spotlight (⌘Space)",
+  "@deskShortcutSpotlightTip": {
+    "description": "Remote Desktop › shortcut bar: tooltip for Spotlight."
+  },
+  "deskShortcutSwitchApp": "⌘⇥",
+  "@deskShortcutSwitchApp": {
+    "description": "Remote Desktop › shortcut bar: compact label for Switch App (Command+Tab)."
+  },
+  "deskShortcutSwitchAppTip": "Switch App (⌘Tab)",
+  "@deskShortcutSwitchAppTip": {
+    "description": "Remote Desktop › shortcut bar: tooltip for Switch App."
+  },
   "deskSpaceLeft": "◀ Space",
   "@deskSpaceLeft": {
     "description": "Remote Desktop › shortcut bar: key that moves one space left."
@@ -1170,6 +1234,18 @@
   "deskSpaceRight": "Space ▶",
   "@deskSpaceRight": {
     "description": "Remote Desktop › shortcut bar: key that moves one space right."
+  },
+  "deskStepChannel": "Channel",
+  "@deskStepChannel": {
+    "description": "Remote Desktop: step 2 in initial connection progress."
+  },
+  "deskStepConnect": "Connect",
+  "@deskStepConnect": {
+    "description": "Remote Desktop: step 1 in initial connection progress."
+  },
+  "deskStepPicture": "Picture",
+  "@deskStepPicture": {
+    "description": "Remote Desktop: step 3 in initial connection progress."
   },
   "deskToLandscape": "Switch to Landscape",
   "@deskToLandscape": {
@@ -1186,6 +1262,18 @@
   "deskToolbarExpand": "Expand Toolbar",
   "@deskToolbarExpand": {
     "description": "Remote Desktop: floating toolbar button tooltip when collapsed."
+  },
+  "deskToolbarHiddenHint": "Controls hidden. Tap with 3 fingers, press ⌃⌥⌘T, or tap the edge handle to restore.",
+  "@deskToolbarHiddenHint": {
+    "description": "Remote Desktop: brief hint shown immediately after hiding floating controls."
+  },
+  "deskToolbarHide": "Hide Controls",
+  "@deskToolbarHide": {
+    "description": "Remote Desktop: floating toolbar button tooltip to hide floating controls."
+  },
+  "deskToolbarRestore": "Show Controls",
+  "@deskToolbarRestore": {
+    "description": "Remote Desktop: tooltip for the edge handle that restores hidden controls."
   },
   "deskUdpAddress": "UDP Address",
   "@deskUdpAddress": {
