@@ -3,6 +3,16 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.1.50
+
+- 支持 iPhone Duo 半折笔记本布局与折痕避让：展开与半折态自动避开折痕并适配屏幕比例，同步修正折叠方向锁边界、触控板缩放锚点与键盘遮挡问题。
+- 完善手机看桌面交互体验：新增手势练习引导、隐藏找回、只读观察模式与常用系统快捷键，并配合桌面端优化奇偶恢复、长期参考帧与输入延迟。
+
+### English
+
+- Added iPhone Duo half-folded laptop layout with crease avoidance, plus fixes for fold orientation lock boundaries, trackpad zoom anchor, and keyboard occlusion.
+- Improved Remote Desktop interactions with gesture practice, hide-and-recover controls, observe mode, and common system shortcuts, paired with desktop-side parity recovery, long-term reference frame, and input latency optimizations.
+
 ## 0.1.49
 
 - 讨论页支持多选提问与附言弹窗：收到支持多选的提问时可同时勾选多个选项并补充说明，回复自动汇总提交。
