@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import '../l10n/l10n.dart';
@@ -678,6 +679,69 @@ class DeskInputLink {
     for (final packet in encodeDeskPackets(events)) {
       onPacket(packet);
     }
+  }
+}
+
+/// 指针移动刷出节流：起手经微任务立刻发出（零 VSync 等待，并保留同栈 move+scroll 合包），
+/// 4 ms 内高频连续移动合并为一次尾包，页面释放时取消定时器。
+class DeskMoveFlusher {
+  DeskMoveFlusher(
+    this._link, {
+    this.minInterval = const Duration(milliseconds: 4),
+    Duration Function()? now,
+  }) : _now = now ?? _defaultClock();
+
+  static Duration Function() _defaultClock() {
+    final watch = Stopwatch()..start();
+    return () => watch.elapsed;
+  }
+
+  final DeskInputLink _link;
+  final Duration minInterval;
+  final Duration Function() _now;
+  var _microtaskPending = false;
+  var _disposed = false;
+  Duration? _lastFlushed;
+  Timer? _timer;
+
+  bool get hasPendingTimer => _timer != null;
+
+  void schedule() {
+    if (_disposed || _microtaskPending) return;
+    _microtaskPending = true;
+    scheduleMicrotask(_onMicrotask);
+  }
+
+  void _onMicrotask() {
+    _microtaskPending = false;
+    if (_disposed || !_link.hasFreshMove) return;
+    final current = _now();
+    final last = _lastFlushed;
+    if (last == null || current - last >= minInterval) {
+      _timer?.cancel();
+      _timer = null;
+      _lastFlushed = current;
+      _link.flushMove();
+      return;
+    }
+    if (_timer != null) return;
+    final wait = minInterval - (current - last);
+    _timer = Timer(wait, () {
+      _timer = null;
+      if (_disposed || !_link.hasFreshMove) return;
+      _lastFlushed = _now();
+      _link.flushMove();
+    });
+  }
+
+  void cancel() {
+    _timer?.cancel();
+    _timer = null;
+  }
+
+  void dispose() {
+    _disposed = true;
+    cancel();
   }
 }
 

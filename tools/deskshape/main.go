@@ -8,6 +8,8 @@
 package main
 
 import (
+	"crypto/cipher"
+	"encoding/binary"
 	"flag"
 	"fmt"
 	"log"
@@ -15,22 +17,29 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"posse/internal/desk"
 )
 
 func main() {
 	listen := flag.String("listen", "127.0.0.1:45991", "address the receiver sends to")
 	forward := flag.String("forward", "127.0.0.1:47991", "address posse listens on")
+	upListen := flag.String("up-listen", "127.0.0.1:0", "local UDP address used to talk to posse")
 	rate := flag.String("rate", "0", "rate limit in bits/s (0 = unlimited, 5Mbps and 500kbps accepted)")
 	loss := flag.Float64("loss", 0, "independent drop probability on each packet")
 	delay := flag.Duration("delay", 0, "fixed delay added to every packet")
 	queue := flag.Duration("queue", 100*time.Millisecond, "drop a packet that would wait longer than this")
 	unlimit := flag.Duration("unlimit-after", 0, "turn the rate limit off after this long")
+	dropTailAfter := flag.Duration("drop-tail-once-after", 0, "drop the next RTP-marker video packet once after this long from first video packet")
+	burstEvery := flag.Int("burst-every", 0, "drop a burst of video packets every N video packets (0 = off)")
+	burstLen := flag.Int("burst-len", 0, "number of consecutive video packets to drop per burst")
 	seed := flag.Uint64("seed", 1, "RNG seed for drops")
 	flag.Parse()
 
@@ -47,9 +56,8 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	// DialUDP 连上 47991 之后收不到 Posse 的回包，视频方向字节数为 0。
-	// 未连接、绑在固定端口上就能收到。
-	up, err := net.ListenPacket("udp", "127.0.0.1:45992")
+	// DialUDP 连上 forward 后收不到 Posse 的回包，视频方向字节数为 0；未连接 ListenPacket 即可正常收发。
+	up, err := net.ListenPacket("udp", *upListen)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -59,6 +67,19 @@ func main() {
 
 	toPosse := newLane("to-posse", *loss, *delay, *queue, bits, *seed)
 	toPhone := newLane("to-phone", *loss, *delay, *queue, bits, *seed+1)
+	if *dropTailAfter > 0 {
+		toMobile, _ := desk.TestKeys()
+		aead, err := desk.NewAEAD(toMobile)
+		if err != nil {
+			log.Fatal(err)
+		}
+		toPhone.openAEAD = aead
+		toPhone.dropTailAfter = *dropTailAfter
+	}
+	if *burstEvery > 0 && *burstLen > 0 {
+		toPhone.burstEvery = uint64(*burstEvery)
+		toPhone.burstLen = *burstLen
+	}
 	go toPosse.loop()
 	go toPhone.loop()
 	var client atomic.Value
@@ -99,20 +120,28 @@ func main() {
 }
 
 type lane struct {
-	name  string
-	loss  float64
-	delay time.Duration
-	maxQ  time.Duration
-	rng   *rand.Rand
-	mu    sync.Mutex
-	rate  float64 // bytes per second; 0 is unlimited
-	next  time.Time
-	sent  uint64
-	bytes uint64
-	dropL uint64
-	dropQ uint64
-	q     []queued
-	cond  *sync.Cond
+	name          string
+	loss          float64
+	delay         time.Duration
+	maxQ          time.Duration
+	rng           *rand.Rand
+	openAEAD      cipher.AEAD
+	dropTailAfter time.Duration
+	firstVideo    time.Time
+	tailDropped   bool
+	burstEvery    uint64
+	burstLen      int
+	videoSeen     uint64
+	burstRemain   int
+	mu            sync.Mutex
+	rate          float64 // bytes per second; 0 is unlimited
+	next          time.Time
+	sent          uint64
+	bytes         uint64
+	dropL         uint64
+	dropQ         uint64
+	q             []queued
+	cond          *sync.Cond
 }
 
 type queued struct {
@@ -165,7 +194,22 @@ func (l *lane) loop() {
 		l.q = l.q[1:]
 		l.mu.Unlock()
 		if d := time.Until(item.at); d > 0 {
-			time.Sleep(d)
+			const coarseMargin = 4 * time.Millisecond
+			const spinWindow = 1500 * time.Microsecond
+			for {
+				rem := time.Until(item.at)
+				if rem <= spinWindow {
+					break
+				}
+				if rem > coarseMargin {
+					time.Sleep(rem - coarseMargin)
+				} else {
+					time.Sleep(500 * time.Microsecond)
+				}
+			}
+			for time.Now().Before(item.at) {
+				runtime.Gosched()
+			}
 		}
 		item.write(item.data)
 	}
@@ -174,6 +218,36 @@ func (l *lane) loop() {
 func (l *lane) schedule(pkt []byte, now time.Time) (time.Time, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.openAEAD != nil && l.dropTailAfter > 0 && !l.tailDropped {
+		if kind, _, plain, err := desk.Open(l.openAEAD, desk.DirToMobile, pkt); err == nil &&
+			kind == desk.PacketVideo && len(plain) >= 29 {
+			if l.firstVideo.IsZero() {
+				l.firstVideo = now
+			}
+			if now.Sub(l.firstVideo) >= l.dropTailAfter && plain[18]&0x80 != 0 {
+				l.tailDropped = true
+				l.dropL++
+				frame := binary.BigEndian.Uint64(plain[1:9])
+				seq := binary.BigEndian.Uint16(plain[19:21])
+				log.Printf("deskshape: dropped tail packet frame=%d seq=%d after=%s", frame, seq, now.Sub(l.firstVideo).Round(time.Millisecond))
+				return now, false
+			}
+		}
+	}
+	if l.burstEvery > 0 && l.burstLen > 0 && len(pkt) > 0 && pkt[0] == desk.PacketVideo {
+		if l.burstRemain > 0 {
+			l.burstRemain--
+			l.dropL++
+			return now, false
+		}
+		l.videoSeen++
+		if l.videoSeen%l.burstEvery == 0 {
+			l.burstRemain = l.burstLen - 1
+			l.dropL++
+			log.Printf("deskshape: burst drop %d video packets at video #%d", l.burstLen, l.videoSeen)
+			return now, false
+		}
+	}
 	if l.loss > 0 && l.rng.Float64() < l.loss {
 		l.dropL++
 		return now, false

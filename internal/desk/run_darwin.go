@@ -76,16 +76,25 @@ type engine struct {
 	enc         uintptr
 	codec       byte
 	lowLatency  bool
+	ltrEnabled  bool
 	width       int
 	height      int
 	nalLen      int
 	force       atomic.Bool
+	forceLTR    atomic.Bool
 	encodeFails atomic.Int32 // 连着失败的编码次数，出一帧清零
 	bitrate     atomic.Uint32
 	bitrateSet  atomic.Bool
 	forceDict   uintptr
 	frameNumber uint64
 	lastPTS     int64 // 上一帧的编码时间戳（距 born 的纳秒），encodeMu 保护
+
+	// 当前编码会话的 LTR 令牌环形表；重开编码器时清空，严禁跨 session 混用 token
+	ltrMu      sync.Mutex
+	ltrSession uintptr
+	ltrRing    [ltrRingSize]ltrSlot
+	ltrNext    int
+	lastIDR    time.Time
 
 	pendMu sync.Mutex
 	pend   map[uint64]*stamp
@@ -122,13 +131,27 @@ type engine struct {
 	in   *injector
 }
 
+const (
+	ltrRingSize        = 64
+	cfNumberSInt64Type = 4
+)
+
+type ltrSlot struct {
+	frame    uint64
+	token    int64
+	valid    bool
+	acked    bool
+	sentToVT bool
+}
+
 type stamp struct {
-	session  uintptr // 交给哪个编码器的，换了编码器以后旧的报错不算
-	capture  int64
-	start    time.Time
-	number   uint64
-	pts      int64 // 编码时间戳，距 born 的纳秒
-	returned atomic.Bool
+	session    uintptr // 交给哪个编码器的，换了编码器以后旧的报错不算
+	capture    int64
+	start      time.Time
+	number     uint64
+	pts        int64 // 编码时间戳，距 born 的纳秒
+	ltrRefresh bool
+	returned   atomic.Bool
 }
 
 type movie struct {
@@ -477,15 +500,17 @@ func (e *engine) openEncoder(codec byte) error {
 	if status != 0 || session == 0 {
 		return fmt.Errorf("desk: %s encoder failed (%d)", name, status)
 	}
-	e.configure(session)
+	ltrOn := e.configure(session, codec)
 	e.encMu.Lock()
 	e.enc = session
 	e.codec = codec
 	e.lowLatency = low
+	e.ltrEnabled = ltrOn
 	e.encMu.Unlock()
 	e.encodeFails.Store(0)
 	e.force.Store(true)
-	e.logf("%s encoder low-latency rate control %s", name, onOff(low))
+	e.forceLTR.Store(false)
+	e.logf("%s encoder low-latency rate control %s, ltr %s", name, onOff(low), onOff(ltrOn))
 	return nil
 }
 
@@ -511,8 +536,10 @@ func (e *engine) createSession(fourcc uint32, low bool) (uintptr, int32) {
 	return session, status
 }
 
-func (e *engine) configure(session uintptr) {
+func (e *engine) configure(session uintptr, codec byte) bool {
 	m := e.mac
+	e.resetLTR(session)
+	ltrOn := false
 	m.withPool(func() {
 		m.vtSet(session, m.keyRealTime, m.cfTrue)
 		m.vtSet(session, m.keyReorder, m.cfFalse)
@@ -528,6 +555,14 @@ func (e *engine) configure(session uintptr) {
 		m.vtSet(session, m.keyPrimaries, m.primaries709)
 		m.vtSet(session, m.keyTransfer, m.transfer709)
 		m.vtSet(session, m.keyYCbCr, m.matrix709)
+		if codec == CodecHEVC && m.keyEnableLTR != 0 && m.keyAckLTRTokens != 0 &&
+			m.keyForceLTRRefresh != 0 && m.keyReqLTRToken != 0 && m.cfNumberGetVal != nil {
+			if st := m.vtSet(session, m.keyEnableLTR, m.cfTrue); st == 0 {
+				ltrOn = true
+			} else {
+				e.logf("ltr rejected (%d)", st)
+			}
+		}
 		if e.wantPowerOff && m.keyPower != 0 {
 			m.vtSet(session, m.keyPower, m.cfFalse)
 		}
@@ -538,6 +573,113 @@ func (e *engine) configure(session uintptr) {
 			e.forceDict = uintptr(m.retain(dict, m.sel("retain")))
 		}
 	})
+	return ltrOn
+}
+
+func (e *engine) resetLTR(session uintptr) {
+	e.ltrMu.Lock()
+	e.ltrSession = session
+	e.ltrRing = [ltrRingSize]ltrSlot{}
+	e.ltrNext = 0
+	e.ltrMu.Unlock()
+}
+
+func (e *engine) recordLTR(session uintptr, frame uint64, token int64) {
+	e.ltrMu.Lock()
+	if e.ltrSession == session {
+		e.ltrRing[e.ltrNext] = ltrSlot{frame: frame, token: token, valid: true}
+		e.ltrNext = (e.ltrNext + 1) % ltrRingSize
+	}
+	e.ltrMu.Unlock()
+}
+
+func (e *engine) ackLTRFrame(ackFrame uint64) {
+	if ackFrame == 0 {
+		return
+	}
+	// 必须精确匹配帧号：手机跳过残缺帧后仅上报实际送入解码器的 LTR 帧号，严禁用 <= 误确认跳过的 LTR
+	e.ltrMu.Lock()
+	for i := range e.ltrRing {
+		if e.ltrRing[i].valid && e.ltrRing[i].frame == ackFrame {
+			e.ltrRing[i].acked = true
+		}
+	}
+	e.ltrMu.Unlock()
+}
+
+// clearLTRBefore 在编出真实 IDR 后清除所有更早的 LTR 槽：HEVC IDR 会清空解码端 DPB，旧 LTR 不再可用。
+func (e *engine) clearLTRBefore(session uintptr, frame uint64) {
+	e.ltrMu.Lock()
+	if e.ltrSession == session {
+		for i := range e.ltrRing {
+			if e.ltrRing[i].valid && e.ltrRing[i].frame < frame {
+				e.ltrRing[i] = ltrSlot{}
+			}
+		}
+	}
+	e.ltrMu.Unlock()
+}
+
+// takeAckedLTRTokens 返回本帧新确认、尚未告知 VideoToolbox 的 LTR token（最多 2 个），
+// 以及当前编码会话是否已有任意已确认 LTR（供 ForceLTRRefresh 决定能否编出 LTR 恢复帧）。
+// 仅在有新确认时下发 AcknowledgedLTRTokens，避免重复重传同一 token 干扰编码器 LTR 槽位。
+func (e *engine) takeAckedLTRTokens(session uintptr) (newTokens []int64, hasAcked bool) {
+	e.ltrMu.Lock()
+	defer e.ltrMu.Unlock()
+	if e.ltrSession != session {
+		return nil, false
+	}
+	var best1, best2 int = -1, -1
+	for i, slot := range e.ltrRing {
+		if !slot.valid || !slot.acked {
+			continue
+		}
+		hasAcked = true
+		if slot.sentToVT {
+			continue
+		}
+		if best1 < 0 || slot.frame > e.ltrRing[best1].frame {
+			if best1 >= 0 && e.ltrRing[best1].token != slot.token {
+				best2 = best1
+			}
+			best1 = i
+		} else if slot.token != e.ltrRing[best1].token && (best2 < 0 || slot.frame > e.ltrRing[best2].frame) {
+			best2 = i
+		}
+	}
+	if best1 < 0 {
+		return nil, hasAcked
+	}
+	// 所有更旧的未发送已确认槽位一并标为已送出，防止后续帧再翻出陈旧 token
+	for i := range e.ltrRing {
+		if e.ltrRing[i].valid && e.ltrRing[i].acked {
+			e.ltrRing[i].sentToVT = true
+		}
+	}
+	if best2 >= 0 {
+		return []int64{e.ltrRing[best1].token, e.ltrRing[best2].token}, true
+	}
+	return []int64{e.ltrRing[best1].token}, true
+}
+
+func (e *engine) sampleLTRToken(sample uintptr) (int64, bool) {
+	if e.mac.keyReqLTRToken == 0 || e.mac.cfNumberGetVal == nil {
+		return 0, false
+	}
+	arr := e.mac.sampleAttach(sample, 0)
+	if arr == 0 || e.mac.arrayCountCF(arr) == 0 {
+		return 0, false
+	}
+	dict := e.mac.arrayGet(arr, 0)
+	num := e.mac.dictGet(dict, e.mac.keyReqLTRToken)
+	if num == 0 {
+		return 0, false
+	}
+	var token int64
+	if !e.mac.cfNumberGetVal(num, cfNumberSInt64Type, unsafe.Pointer(&token)) {
+		return 0, false
+	}
+	return token, true
 }
 
 // initialBitrate 是新开编码器的码率：父进程设过就沿用它。降、升分辨率和切屏都会重开编码器，
@@ -749,13 +891,30 @@ func (e *engine) encode(img, session uintptr) {
 	now := time.Now()
 	e.lastPTS = nextPTS(e.lastPTS, now.Sub(e.born).Nanoseconds())
 	st := &stamp{session: session, capture: now.UnixNano(), start: now, number: atomic.AddUint64(&e.frameNumber, 1), pts: e.lastPTS}
+	wantKey := e.force.CompareAndSwap(true, false)
+	wantLTR := e.forceLTR.CompareAndSwap(true, false)
+	acked, hasAcked := e.takeAckedLTRTokens(session)
+	if wantLTR && !wantKey {
+		if hasAcked && e.mac.keyForceLTRRefresh != 0 {
+			st.ltrRefresh = true
+		} else {
+			// 尚无已确认 LTR 时仅在距上次 IDR 满 500ms 才回退强制 IDR，防止开局在途 IDR 期间被 35ms 刷新打成 IDR 风暴
+			e.ltrMu.Lock()
+			canFallbackIDR := e.lastIDR.IsZero() || now.Sub(e.lastIDR) >= 500*time.Millisecond
+			e.ltrMu.Unlock()
+			if canFallbackIDR {
+				wantKey = true
+			}
+		}
+	}
+	if wantKey {
+		e.ltrMu.Lock()
+		e.lastIDR = now
+		e.ltrMu.Unlock()
+	}
 	e.pendMu.Lock()
 	e.pend[st.number] = st
 	e.pendMu.Unlock()
-	var props uintptr
-	if e.force.CompareAndSwap(true, false) {
-		props = e.forceDict
-	}
 	// 码率控制和 DataRateLimits 按时间戳算：按帧号当 60 帧标的话，帧率上限 10 时实际码率只有目标的
 	// 1/4 到 3/5（TestEncoderHoldsRateAtLowFPS）。按采到的真实时间标；换编码器、refine 补编都接着这条时间轴
 	fps := e.fpsCap.Load()
@@ -763,8 +922,44 @@ func (e *engine) encode(img, session uintptr) {
 		fps = 60
 	}
 	var flags uint32
+	var status int32
 	// 时长无效时 DataRateLimits 不生效，第一帧关键帧会远超 100ms 窗口。
-	status := e.mac.vtEncode(session, img, cmMake(st.pts, ptsScale), cmMake(1, int32(fps)), props, uintptr(st.number), &flags)
+	if !wantKey && len(acked) == 0 && !st.ltrRefresh {
+		status = e.mac.vtEncode(session, img, cmMake(st.pts, ptsScale), cmMake(1, int32(fps)), 0, uintptr(st.number), &flags)
+	} else {
+		e.mac.withPool(func() {
+			var keys, vals [3]uintptr
+			n := 0
+			if wantKey && e.mac.keyForce != 0 {
+				keys[n] = e.mac.keyForce
+				vals[n] = e.mac.cfTrue
+				n++
+			}
+			if len(acked) > 0 && e.mac.keyAckLTRTokens != 0 {
+				var nums [2]uintptr
+				cnt := min(len(acked), len(nums))
+				for i := range cnt {
+					nums[i] = uintptr(e.mac.numLong(e.mac.clsNumber, e.mac.sel("numberWithLongLong:"), acked[i]))
+				}
+				arr := e.mac.arrayCount(e.mac.clsArray, e.mac.sel("arrayWithObjects:count:"), unsafe.Pointer(&nums[0]), cnt)
+				keys[n] = e.mac.keyAckLTRTokens
+				vals[n] = uintptr(arr)
+				n++
+			}
+			if st.ltrRefresh && e.mac.keyForceLTRRefresh != 0 {
+				keys[n] = e.mac.keyForceLTRRefresh
+				vals[n] = e.mac.cfTrue
+				n++
+			}
+			var props uintptr
+			if n == 1 {
+				props = uintptr(e.mac.dictOne(e.mac.clsDict, e.mac.sel("dictionaryWithObject:forKey:"), vals[0], keys[0]))
+			} else if n > 1 {
+				props = uintptr(e.mac.dictN(e.mac.clsDict, e.mac.sel("dictionaryWithObjects:forKeys:count:"), unsafe.Pointer(&vals[0]), unsafe.Pointer(&keys[0]), n))
+			}
+			status = e.mac.vtEncode(session, img, cmMake(st.pts, ptsScale), cmMake(1, int32(fps)), props, uintptr(st.number), &flags)
+		})
+	}
 	st.returned.Store(true)
 	if status != 0 {
 		e.pendMu.Lock()
@@ -818,19 +1013,31 @@ func vtOut(_, source uintptr, status int32, _ uint32, sample uintptr) {
 	async := st.returned.Load()
 	e.note(time.Since(st.start), async)
 	payload, key := e.annex(sample)
-	if randomAccess(payload) {
+	isIDR := randomAccess(payload)
+	if isIDR {
 		key = true
+		// 真实 IDR 会清空解码端 DPB，立即作废更早的 LTR 槽位
+		e.clearLTRBefore(st.session, st.number)
+	} else if st.ltrRefresh {
+		// ForceLTRRefresh 编出的是参考已确认 LTR 的 P 帧（非随机接入 IDR），即使 NotSync 未置位也不标成 Keyframe
+		key = false
 	}
+	var isLTR bool
+	if token, ok := e.sampleLTRToken(sample); ok {
+		isLTR = true
+		e.recordLTR(st.session, st.number, token)
+	}
+	recovery := st.ltrRefresh && !isIDR
 	if e.mov != nil {
 		e.mov.append(e.mac, sample, st.pts)
 	}
 	if len(payload) == 0 {
 		return
 	}
-	e.write(Frame{Kind: KindVideo, Keyframe: key, Number: st.number, CaptureUnixNano: st.capture, Payload: payload})
+	e.write(Frame{Kind: KindVideo, Keyframe: key, LTR: isLTR, Recovery: recovery, Number: st.number, CaptureUnixNano: st.capture, Payload: payload})
 	if e.got != nil {
 		select {
-		case e.got <- Frame{Kind: KindVideo, Keyframe: key, Payload: payload}:
+		case e.got <- Frame{Kind: KindVideo, Keyframe: key, LTR: isLTR, Recovery: recovery, Payload: payload}:
 		default:
 		}
 	}
@@ -1144,6 +1351,10 @@ func (e *engine) control() {
 		switch c.Kind {
 		case CtrlKeyframe:
 			e.force.Store(true)
+		case CtrlAckFrame:
+			e.ackLTRFrame(c.Frame)
+		case CtrlLTRRefresh:
+			e.forceLTR.Store(true)
 		case CtrlBitrate:
 			e.bitrate.Store(c.Bitrate)
 			e.bitrateSet.Store(true)

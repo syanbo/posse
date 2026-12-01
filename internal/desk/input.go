@@ -395,6 +395,20 @@ func reliableKind(kind byte) bool {
 	}
 }
 
+// InputHasReliable 检查 input 明文里是否包含必达事件；纯移动或解包失败返回 false。
+func InputHasReliable(plain []byte) bool {
+	events, err := DecodeInput(plain)
+	if err != nil {
+		return false
+	}
+	for _, ev := range events {
+		if reliableKind(ev.Kind) {
+			return true
+		}
+	}
+	return false
+}
+
 func (o *InputOrder) hasHole() bool {
 	if _, ok := o.buf[o.next]; ok {
 		return false

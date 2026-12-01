@@ -22,6 +22,8 @@ const (
 	KindWindows   byte = 6 // 负载是 Windows 的 JSON：回 CtrlWindows
 
 	flagKeyframe byte = 1
+	flagLTR      byte = 2
+	flagRecovery byte = 4
 
 	// 状态帧负载的第一个字节。
 	StatusLocked          byte = 1
@@ -40,6 +42,8 @@ const (
 type Frame struct {
 	Kind            byte
 	Keyframe        bool
+	LTR             bool
+	Recovery        bool
 	Number          uint64
 	CaptureUnixNano int64
 	Payload         []byte
@@ -65,9 +69,17 @@ func WriteFrame(w io.Writer, f Frame) error {
 	var hdr [frameHeaderSize]byte
 	copy(hdr[0:4], frameMagic)
 	hdr[4] = f.Kind
+	var flags byte
 	if f.Keyframe {
-		hdr[5] = flagKeyframe
+		flags |= flagKeyframe
 	}
+	if f.LTR {
+		flags |= flagLTR
+	}
+	if f.Recovery {
+		flags |= flagRecovery
+	}
+	hdr[5] = flags
 	binary.LittleEndian.PutUint64(hdr[8:16], f.Number)
 	binary.LittleEndian.PutUint64(hdr[16:24], uint64(f.CaptureUnixNano))
 	if len(f.Payload) > int(^uint32(0)) {
@@ -96,6 +108,8 @@ func ReadFrame(r io.Reader) (Frame, error) {
 	f := Frame{
 		Kind:            hdr[4],
 		Keyframe:        hdr[5]&flagKeyframe != 0,
+		LTR:             hdr[5]&flagLTR != 0,
+		Recovery:        hdr[5]&flagRecovery != 0,
 		Number:          binary.LittleEndian.Uint64(hdr[8:16]),
 		CaptureUnixNano: int64(binary.LittleEndian.Uint64(hdr[16:24])),
 	}
@@ -206,12 +220,15 @@ const (
 	CtrlWindows    byte = 8  // 要窗口列表，子进程回一帧 KindWindows
 	CtrlWindow     byte = 9  // 只看这个窗口（CGWindowID）；CtrlDisplay 回到整块屏
 	CtrlResolution byte = 10 // 清晰度和自动缩放一起更新，避免中间档位重建
+	CtrlAckFrame   byte = 11 // 负载 8 字节小端 uint64：手机连续无损送解的最大帧号
+	CtrlLTRRefresh byte = 12 // 请求优先用已确认 LTR 编无花屏恢复帧，无可用 LTR 时回退强制 IDR
 )
 
 // Control 是父进程写给子进程的一条控制。码率只在 CtrlBitrate 时有意义，单位是比特每秒。
 // Events 只在 CtrlInput 时有意义，是去重之后要执行的事件。Display 只在 CtrlDisplay 时有意义，是要切到的屏。
 // FPS 只在 CtrlFPS 时有意义，是每秒最多采几帧。Scale 是长边除数，由 CtrlScale 或 CtrlResolution 携带。
 // Resolution 只在 CtrlResolution 时有意义，和 Scale 一起应用。Window 只在 CtrlWindow 时有意义，是要看的窗口。
+// Frame 只在 CtrlAckFrame 时有意义，是手机确认已连续送入解码器的最大帧号。
 type Control struct {
 	Kind       byte
 	Bitrate    uint32
@@ -221,6 +238,7 @@ type Control struct {
 	Scale      uint32
 	Window     uint32
 	Resolution uint32
+	Frame      uint64
 }
 
 // WriteControl 写成 4 字节长度加内容。长度包含类型字节。
@@ -240,6 +258,10 @@ func WriteControl(w io.Writer, c Control) error {
 	case CtrlResolution:
 		body = append(controlU32(c.Kind, c.Resolution), make([]byte, 4)...)
 		binary.LittleEndian.PutUint32(body[5:], c.Scale)
+	case CtrlAckFrame:
+		body = make([]byte, 9)
+		body[0] = c.Kind
+		binary.LittleEndian.PutUint64(body[1:], c.Frame)
 	case CtrlInput:
 		ev, err := EncodeInput(c.Events)
 		if err != nil {
@@ -294,6 +316,11 @@ func ReadControl(r io.Reader) (Control, error) {
 		}
 		c.Resolution = binary.LittleEndian.Uint32(buf[1:5])
 		c.Scale = binary.LittleEndian.Uint32(buf[5:9])
+	case CtrlAckFrame:
+		if len(buf) != 9 {
+			return Control{}, fmt.Errorf("desk: control %d has %d bytes, want 9", c.Kind, len(buf))
+		}
+		c.Frame = binary.LittleEndian.Uint64(buf[1:9])
 	case CtrlBitrate, CtrlDisplay, CtrlFPS, CtrlScale, CtrlWindow:
 		if len(buf) != 5 {
 			return Control{}, fmt.Errorf("desk: control %d has %d bytes, want 5", c.Kind, len(buf))

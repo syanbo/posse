@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"os"
+	"runtime"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -42,6 +43,14 @@ func TestDeskBench(t *testing.T) {
 	rows := benchEnv("POSSE_DESK_BENCH_ROWS", 2)
 	hz := benchEnv("POSSE_DESK_BENCH_HZ", 30)
 	seed := uint64(benchEnv("POSSE_DESK_BENCH_SEED", 9))
+	mode := os.Getenv("POSSE_DESK_BENCH_MODE")
+	if mode == "" {
+		mode = "text"
+	}
+	activeMs := benchEnv("POSSE_DESK_BENCH_ACTIVE_MS", 0)
+	inputEcho := os.Getenv("POSSE_DESK_BENCH_INPUT_ECHO") == "1"
+	var echoBit atomic.Int32
+	echoWake := make(chan struct{}, 1)
 	mac, err := loadMac()
 	if err != nil {
 		t.Skip(err)
@@ -61,7 +70,7 @@ func TestDeskBench(t *testing.T) {
 		t.Fatal(err)
 	}
 	var picMu sync.Mutex
-	pic := newBenchPicture(t, fullW, fullH)
+	pics := [2]*benchPicture{newBenchPicture(t, fullW, fullH), newBenchPicture(t, fullW, fullH)}
 	config := func() {
 		e.write(Frame{Kind: KindConfig, CaptureUnixNano: time.Now().UnixNano(),
 			Payload: MarshalConfig(Config{Codec: CodecHEVC, Width: e.width, Height: e.height, FullWidth: fullW, FullHeight: fullH})})
@@ -78,6 +87,10 @@ func TestDeskBench(t *testing.T) {
 			switch c.Kind {
 			case CtrlKeyframe:
 				e.force.Store(true)
+			case CtrlAckFrame:
+				e.ackLTRFrame(c.Frame)
+			case CtrlLTRRefresh:
+				e.forceLTR.Store(true)
 			case CtrlBitrate:
 				e.bitrate.Store(c.Bitrate)
 				e.bitrateSet.Store(true)
@@ -104,7 +117,8 @@ func TestDeskBench(t *testing.T) {
 				e.encodeMu.Lock()
 				err := e.resizeLocked(w, h)
 				e.encodeMu.Unlock()
-				pic = newBenchPicture(t, w, h)
+				pics[0] = newBenchPicture(t, w, h)
+				pics[1] = newBenchPicture(t, w, h)
 				picMu.Unlock()
 				if err != nil {
 					t.Error(err)
@@ -138,7 +152,7 @@ func TestDeskBench(t *testing.T) {
 			}
 			if f.Kind == KindVideo {
 				enc.Encode(map[string]any{"t": time.Since(start).Seconds(), "n": f.Number, "capture": f.CaptureUnixNano,
-					"bytes": len(f.Payload), "key": f.Keyframe, "fps": e.fpsCap.Load(), "w": e.width})
+					"bytes": len(f.Payload), "key": f.Keyframe, "ltr": f.LTR, "recovery": f.Recovery, "fps": e.fpsCap.Load(), "w": e.width})
 			}
 			if WriteFrame(castW, f) != nil {
 				return
@@ -149,8 +163,55 @@ func TestDeskBench(t *testing.T) {
 	// 管道没有缓冲：转发的协程起来以后才能写
 	config()
 	go func() {
+		if inputEcho {
+			picMu.Lock()
+			pics[0].draw(seed, rows)
+			pics[0].stampEchoCorner(0)
+			pics[1].draw(seed, rows)
+			pics[1].stampEchoCorner(0)
+			picMu.Unlock()
+			var bufIdx int
+			encodeNow := func(bit int32) {
+				picMu.Lock()
+				cur := pics[bufIdx]
+				cur.stampEchoCorner(bit)
+				session := e.holdEncoder()
+				if session != 0 {
+					e.encode(cur.buf, session)
+					e.mac.cfRelease(session)
+				}
+				bufIdx ^= 1
+				picMu.Unlock()
+			}
+			// 启动后先出几帧让解码器完成首帧建链
+			encodeNow(0)
+			done := time.NewTimer(time.Duration(seconds) * time.Second)
+			defer done.Stop()
+			hb := time.NewTicker(time.Second)
+			defer hb.Stop()
+			// 连接刚建立时补编一帧以响应首次关键帧请求
+			warmup := time.NewTicker(100 * time.Millisecond)
+			defer warmup.Stop()
+			for {
+				select {
+				case <-done.C:
+					e.stopping.Store(true)
+					frameW.Close()
+					return
+				case <-echoWake:
+					encodeNow(echoBit.Load())
+				case <-warmup.C:
+					if time.Since(start) < time.Second {
+						encodeNow(echoBit.Load())
+					}
+				case <-hb.C:
+					e.write(Frame{Kind: KindHeartbeat, CaptureUnixNano: time.Now().UnixNano()})
+				}
+			}
+		}
 		next := time.Now()
-		var shown uint64
+		var shown uint64 = ^uint64(0)
+		var bufIdx int
 		beat := time.Now()
 		for time.Since(start) < time.Duration(seconds)*time.Second {
 			cap := int(e.fpsCap.Load())
@@ -158,20 +219,35 @@ func TestDeskBench(t *testing.T) {
 				cap = 60
 			}
 			next = next.Add(time.Second / time.Duration(min(cap, hz)))
-			time.Sleep(time.Until(next))
-			// 内容按 hz 换：第几张由时间定，和帧率上限无关
-			frame := uint64(time.Since(start) * time.Duration(hz) / time.Second)
-			picMu.Lock()
-			if frame != shown {
-				pic.draw(seed*1_000_003+frame, rows)
-				shown = frame
+			active := activeMs == 0 || next.Sub(start) < time.Duration(activeMs)*time.Millisecond
+			// 双缓冲预绘：在睡到目标交帧时刻之前就把下一拍画入后台缓冲，消除睡醒后串行绘图抖动
+			var prepared uintptr
+			if active {
+				frame := uint64(max(next.Sub(start), 0) * time.Duration(hz) / time.Second)
+				picMu.Lock()
+				cur := pics[bufIdx]
+				if frame != shown {
+					if mode == "drag" {
+						cur.drawDrag(seed, frame)
+					} else {
+						cur.draw(seed*1_000_003+frame, rows)
+					}
+					shown = frame
+				}
+				prepared = cur.buf
+				picMu.Unlock()
 			}
-			session := e.holdEncoder()
-			if session != 0 {
-				e.encode(pic.buf, session)
-				e.mac.cfRelease(session)
+			sleepPreciseUntil(next)
+			if active && prepared != 0 {
+				picMu.Lock()
+				session := e.holdEncoder()
+				if session != 0 {
+					e.encode(pics[bufIdx].buf, session)
+					e.mac.cfRelease(session)
+				}
+				bufIdx ^= 1
+				picMu.Unlock()
 			}
-			picMu.Unlock()
 			if time.Since(beat) >= time.Second {
 				beat = time.Now()
 				e.write(Frame{Kind: KindHeartbeat, CaptureUnixNano: time.Now().UnixNano()})
@@ -187,7 +263,38 @@ func TestDeskBench(t *testing.T) {
 	}
 	toMobile, toMac := TestKeys()
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
-	err = Serve(castR, ctlW, CastConfig{Conn: conn, ToMobile: toMobile, ToMac: toMac, Verbose: true})
+	cfg := CastConfig{Conn: conn, ToMobile: toMobile, ToMac: toMac, Verbose: true}
+	if inputEcho {
+		cfg.OnInput = func(plain []byte) uint64 {
+			events, err := DecodeInput(plain)
+			if err != nil {
+				return 0
+			}
+			var ack uint64
+			changed := false
+			for _, ev := range events {
+				if uint64(ev.Seq) > ack {
+					ack = uint64(ev.Seq)
+				}
+				if ev.Kind == EventMove || ev.Kind == EventDown {
+					var b int32
+					if ev.X >= 32768 {
+						b = 1
+					}
+					echoBit.Store(b)
+					changed = true
+				}
+			}
+			if changed {
+				select {
+				case echoWake <- struct{}{}:
+				default:
+				}
+			}
+			return ack
+		}
+	}
+	err = Serve(castR, ctlW, cfg)
 	log.Printf("bench: serve ended after %s: %v", time.Since(start).Round(time.Millisecond), err)
 	ctlW.Close()
 	e.encMu.Lock()
@@ -207,6 +314,26 @@ func benchEnv(name string, def int) int {
 	return def
 }
 
+// sleepPreciseUntil 采用两段式休眠 + 末段 1.5ms 轻量高精等待，消除 macOS time.Sleep 的定时器合并过睡抖动。
+func sleepPreciseUntil(target time.Time) {
+	const coarseMargin = 4 * time.Millisecond
+	const spinWindow = 1500 * time.Microsecond
+	for {
+		rem := time.Until(target)
+		if rem <= spinWindow {
+			break
+		}
+		if rem > coarseMargin {
+			time.Sleep(rem - coarseMargin)
+		} else {
+			time.Sleep(500 * time.Microsecond)
+		}
+	}
+	for time.Now().Before(target) {
+		runtime.Gosched()
+	}
+}
+
 // benchPicture 是台架的一帧画面（420v 像素缓冲）。
 type benchPicture struct {
 	buf          uintptr
@@ -214,6 +341,13 @@ type benchPicture struct {
 	plane        func(uintptr, uintptr) unsafe.Pointer
 	stride       func(uintptr, uintptr) uintptr
 	w, h         int
+
+	// drag 模式预渲染的静态桌面底图与模拟代码窗口贴图，保证 60Hz 平移绘图耗时 < 1ms
+	bgYFull, bgUVFull []byte
+	dragSeed          uint64
+	dragW, dragH      int
+	dragY             []byte
+	dragUV            []byte
 }
 
 func newBenchPicture(t *testing.T, w, h int) *benchPicture {
@@ -281,6 +415,189 @@ func (p *benchPicture) draw(seed uint64, rows int) {
 				}
 			}
 		}
+	}
+}
+
+// stampEchoCorner 在画面左上角 32×32 区域写入高对比度亮度（235 / 30），供输入变色端到端回环测量。
+func (p *benchPicture) stampEchoCorner(bit int32) {
+	p.lock(p.buf, 0)
+	defer p.unlock(p.buf, 0)
+	yb, cb := p.plane(p.buf, 0), p.plane(p.buf, 1)
+	yst, cst := int(p.stride(p.buf, 0)), int(p.stride(p.buf, 1))
+	lum := byte(30)
+	if bit != 0 {
+		lum = 235
+	}
+	boxW, boxH := min(32, p.w), min(32, p.h)
+	for y := range boxH {
+		line := unsafe.Slice((*byte)(unsafe.Add(yb, y*yst)), boxW)
+		for x := range line {
+			line[x] = lum
+		}
+	}
+	for y := range boxH / 2 {
+		line := unsafe.Slice((*byte)(unsafe.Add(cb, y*cst)), boxW)
+		for x := range line {
+			line[x] = 128
+		}
+	}
+}
+
+func (p *benchPicture) initDragSprite(seed uint64) {
+	if p.dragY != nil && p.dragSeed == seed {
+		return
+	}
+	p.dragSeed = seed
+	p.bgYFull = make([]byte, p.w*p.h)
+	p.bgUVFull = make([]byte, p.w*(p.h/2))
+	for i := range p.bgYFull {
+		p.bgYFull[i] = 28
+	}
+	for i := range p.bgUVFull {
+		p.bgUVFull[i] = 128
+	}
+	// 底层静态桌面铺设细粒度代码文字，拖动前景窗口时持续露出的新背景区会真实产生 10-25 包 P 帧残差
+	bgR := rand.New(rand.NewPCG(seed^0x5a5a5a5a, 31))
+	bcw := max(p.w/180, 2) &^ 1
+	bch := bcw * 2
+	for row := 0; row < p.h/bch; row++ {
+		for col := 0; col < p.w/bcw; col++ {
+			if bgR.IntN(5) == 0 {
+				continue
+			}
+			c := 1 + bgR.IntN(60)
+			lum := byte(80 + bgR.IntN(90))
+			u, v := byte(80+bgR.IntN(96)), byte(80+bgR.IntN(96))
+			for y := range bch {
+				py := row*bch + y
+				if py >= p.h {
+					break
+				}
+				yRow := p.bgYFull[py*p.w : (py+1)*p.w]
+				for x := range bcw {
+					gx, gy := x*16/bcw, y*32/bch
+					if (c*7+gx*3+gy*5+(gx*gy)%c)%5 == 0 {
+						yRow[col*bcw+x] = lum
+					}
+				}
+				if y%2 == 0 {
+					uvRow := p.bgUVFull[(py/2)*p.w : (py/2+1)*p.w]
+					for x := 0; x < bcw; x += 2 {
+						uvRow[col*bcw+x], uvRow[col*bcw+x+1] = u, v
+					}
+				}
+			}
+		}
+	}
+
+	winW := max((p.w*48/100)&^1, 64)
+	winH := max((p.h*58/100)&^1, 64)
+	p.dragW, p.dragH = winW, winH
+	p.dragY = make([]byte, winW*winH)
+	p.dragUV = make([]byte, winW*(winH/2))
+	for i := range p.dragY {
+		p.dragY[i] = 44
+	}
+	for i := range p.dragUV {
+		p.dragUV[i] = 128
+	}
+	titleH := min(max(winH/18, 24)&^1, winH/4)
+	// 标题栏与窗口边框
+	for y := range titleH {
+		row := p.dragY[y*winW : (y+1)*winW]
+		for x := range row {
+			row[x] = 62
+		}
+	}
+	for x := range winW {
+		p.dragY[x] = 96
+		p.dragY[(winH-1)*winW+x] = 96
+	}
+	for y := range winH {
+		p.dragY[y*winW] = 96
+		p.dragY[y*winW+winW-1] = 96
+	}
+	// 窗口内部绘制多行彩色模拟代码字符，平移时由真实运动矢量与边缘残差产生 10-25 包 P 帧
+	r := rand.New(rand.NewPCG(seed, 19))
+	cw := max(p.w/160, 2) &^ 1
+	ch := cw * 2
+	padX := max(cw*2, 16) &^ 1
+	padY := titleH + ch/2
+	maxRows := (winH - padY - ch) / ch
+	maxCols := (winW - padX*2) / cw
+	for row := range maxRows {
+		indent := (r.IntN(4) * 2)
+		lineCols := maxCols/2 + r.IntN(max(maxCols/2, 1))
+		for col := indent; col < min(lineCols, maxCols); col++ {
+			if r.IntN(7) == 0 {
+				continue
+			}
+			c := 1 + r.IntN(60)
+			lum := byte(135 + r.IntN(115))
+			u, v := byte(64+r.IntN(128)), byte(64+r.IntN(128))
+			for y := range ch {
+				py := padY + row*ch + y
+				if py >= winH-1 {
+					break
+				}
+				yRow := p.dragY[py*winW : (py+1)*winW]
+				for x := range cw {
+					gx, gy := x*16/cw, y*32/ch
+					if (c*7+gx*3+gy*5+(gx*gy)%c)%4 == 0 {
+						yRow[padX+col*cw+x] = lum
+					}
+				}
+				if y%2 == 0 {
+					uvRow := p.dragUV[(py/2)*winW : (py/2+1)*winW]
+					for x := 0; x < cw; x += 2 {
+						uvRow[padX+col*cw+x], uvRow[padX+col*cw+x+1] = u, v
+					}
+				}
+			}
+		}
+	}
+}
+
+func pingPong(step, span int) int {
+	if span <= 0 {
+		return 0
+	}
+	period := span * 2
+	pos := step % period
+	if pos > span {
+		pos = period - pos
+	}
+	return pos
+}
+
+// drawDrag 在深色底上绘制一块带模拟代码字符的窗口，按 frame 序号平滑往返平移。
+func (p *benchPicture) drawDrag(seed, frame uint64) {
+	p.initDragSprite(seed)
+	margin := 32
+	spanX := max((p.w-p.dragW-margin*2)&^1, 2)
+	spanY := max((p.h-p.dragH-margin*2)&^1, 2)
+	ox := (margin + pingPong(int(frame*14), spanX)) &^ 1
+	oy := (margin + pingPong(int(frame*4), spanY)) &^ 1
+
+	p.lock(p.buf, 0)
+	defer p.unlock(p.buf, 0)
+	yb, yst := p.plane(p.buf, 0), int(p.stride(p.buf, 0))
+	cb, cst := p.plane(p.buf, 1), int(p.stride(p.buf, 1))
+	for y := range p.h {
+		line := unsafe.Slice((*byte)(unsafe.Add(yb, y*yst)), p.w)
+		copy(line, p.bgYFull[y*p.w:(y+1)*p.w])
+	}
+	for y := range p.h / 2 {
+		line := unsafe.Slice((*byte)(unsafe.Add(cb, y*cst)), p.w)
+		copy(line, p.bgUVFull[y*p.w:(y+1)*p.w])
+	}
+	for y := range p.dragH {
+		line := unsafe.Slice((*byte)(unsafe.Add(yb, (oy+y)*yst)), p.w)
+		copy(line[ox:ox+p.dragW], p.dragY[y*p.dragW:(y+1)*p.dragW])
+	}
+	for y := range p.dragH / 2 {
+		line := unsafe.Slice((*byte)(unsafe.Add(cb, (oy/2+y)*cst)), p.w)
+		copy(line[ox:ox+p.dragW], p.dragUV[y*p.dragW:(y+1)*p.dragW])
 	}
 }
 

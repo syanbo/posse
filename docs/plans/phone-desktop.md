@@ -4,6 +4,8 @@
 
 画面自己采集：ScreenCaptureKit 进 VideoToolbox，加密后走 UDP 到手机，手机原生层收包、解密、硬解。键鼠也走同一条 UDP。不连系统屏幕共享，不把 Open Screen Sharing 或 Moonlight 的代码引进来。配对过的手机就是授权，不再要 Mac 的登录密码。
 
+2026-12 对照了 Ferry 的高性能屏幕共享，记录了虚拟屏适配、丢包后的出帧间隔和真机测量方法。[Ferry 与 Posse 的流畅度对比](phone-desktop-ferry.md)
+
 ## 进程
 
 | 谁 | 做什么 |
@@ -64,9 +66,11 @@ sequenceDiagram
 | video（2） | Mac → 手机 | 一个 RTP 包（HEVC 按 RFC 7798，H.264 按 RFC 6184 拆），带帧号和采集时刻 |
 | report（3） | 手机 → Mac | 每 100 ms 一次：收到的最高序号、丢包、排队延迟等。兼作保活 |
 | input（4） | 手机 → Mac | 输入事件；必达事件带递增序号，没确认前每个包重复带上 |
-| keyframe（5） | 手机 → Mac | 要关键帧 |
-| beat（6） | Mac → 手机 | 每秒一次，带输入确认号和发出时刻；静止画面时手机靠它知道连接还活着 |
+| keyframe（5） | 手机 → Mac | 要关键帧；明文为 `[1]` 时优先请求基于已确认 LTR 的轻量恢复帧 |
+| beat（6） | Mac → 手机 | 每秒一次（收到新单调时钟或必达输入推进时立即补发），带输入确认号、发出时刻及单调时钟 RTT 回显 |
 | nack（7） | 手机 → Mac | 点名要补发的视频包，明文是一串大端 u16 的 RTP 序号 |
+| tail（8） | Mac → 手机 | 帧尾 4 ms 无新帧时发出最近视频包序号（u16），消除帧尾丢包盲区 |
+| parity（9） | Mac → 手机 | 码率 `>= 3 Mbps` 时每块（最多 10 包）附带的单包 XOR 奇偶冗余 |
 
 手机的源地址变了（切网络）时，用新地址发来的、解得开的 hello 或 report 让 Mac 换过去。
 
@@ -84,4 +88,4 @@ sequenceDiagram
 ## 之后
 
 - 放大到 1.5 倍以上时让 SCK 只采看得见的那块（`sourceRect`），同样的像素数看得更清楚。
-- 丢包恢复用长期参考帧（LTR），少出关键帧。
+- ~~丢包恢复用长期参考帧（LTR），少出关键帧。~~（已实现：HEVC 启用 VideoToolbox 原生 LTR + 解码回调确认 + `ForceLTRRefresh` 无花屏短预算跳帧恢复，实测见 `docs/plans/phone-desktop-ferry.md`）

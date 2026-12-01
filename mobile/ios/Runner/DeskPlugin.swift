@@ -7,6 +7,9 @@ final class DeskTexture: NSObject, FlutterTexture {
   private let registry: FlutterTextureRegistry
   private var latest: CVPixelBuffer?
   private var pending = false
+  private var overwritten = 0
+  private var lastCopyMonoNs: UInt64 = 0
+  private var copyGaps: [(atNs: UInt64, gapMs: Double)] = []
   private(set) var textureId: Int64 = -1
 
   init(registry: FlutterTextureRegistry) {
@@ -18,6 +21,9 @@ final class DeskTexture: NSObject, FlutterTexture {
   func present(_ buffer: CVPixelBuffer) {
     var notify = false
     lock.lock()
+    if pending {
+      overwritten += 1
+    }
     latest = buffer
     if !pending {
       pending = true
@@ -30,12 +36,33 @@ final class DeskTexture: NSObject, FlutterTexture {
   }
 
   func copyPixelBuffer() -> Unmanaged<CVPixelBuffer>? {
+    let nowNs = DispatchTime.now().uptimeNanoseconds
     lock.lock()
     let buffer = latest
     pending = false
+    if buffer != nil {
+      if lastCopyMonoNs != 0, nowNs >= lastCopyMonoNs {
+        let gapMs = Double(nowNs - lastCopyMonoNs) / 1_000_000.0
+        copyGaps.append((nowNs, gapMs))
+      }
+      lastCopyMonoNs = nowNs
+      let cutoff = nowNs > 1_000_000_000 ? nowNs - 1_000_000_000 : 0
+      copyGaps.removeAll { $0.atNs < cutoff }
+    }
     lock.unlock()
     guard let buffer else { return nil }
     return Unmanaged.passRetained(buffer)
+  }
+
+  func telemetry() -> (overwritten: Int, presentMaxGapMs: Double) {
+    let nowNs = DispatchTime.now().uptimeNanoseconds
+    let cutoff = nowNs > 1_000_000_000 ? nowNs - 1_000_000_000 : 0
+    lock.lock()
+    copyGaps.removeAll { $0.atNs < cutoff }
+    let maxGap = copyGaps.map(\.gapMs).max() ?? 0.0
+    let over = overwritten
+    lock.unlock()
+    return (over, maxGap)
   }
 
   func unregister() {
@@ -44,6 +71,8 @@ final class DeskTexture: NSObject, FlutterTexture {
     textureId = -1
     lock.lock()
     latest = nil
+    pending = false
+    copyGaps.removeAll()
     lock.unlock()
   }
 }
@@ -174,9 +203,14 @@ final class DeskPlugin: NSObject, FlutterStreamHandler {
           session.onFrame = { [weak texture] image in
             texture?.present(image)
           }
-          session.onStats = { [weak self] stats in
+          session.onStats = { [weak self, weak texture] stats in
+            var merged = stats
+            if let t = texture?.telemetry() {
+              merged["overwritten"] = t.overwritten
+              merged["presentMaxGapMs"] = t.presentMaxGapMs
+            }
             DispatchQueue.main.async {
-              self?.sink?(stats)
+              self?.sink?(merged)
             }
           }
           self.sessionLock.lock()

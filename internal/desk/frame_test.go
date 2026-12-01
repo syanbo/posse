@@ -50,6 +50,14 @@ func TestFrameRoundTrip(t *testing.T) {
 	if got, err := ReadFrame(&buf); err != nil || got.Kind != KindDisplays || string(got.Payload) != `{"current":2}` {
 		t.Fatalf("displays = %+v, %v", got, err)
 	}
+	// LTR 与 Recovery 标志随视频帧头往返不丢
+	ltrFrame := Frame{Kind: KindVideo, LTR: true, Recovery: true, Number: 42, CaptureUnixNano: 555, Payload: []byte{0, 0, 0, 1, 0x02}}
+	if err := WriteFrame(&buf, ltrFrame); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ReadFrame(&buf); err != nil || got.Keyframe || !got.LTR || !got.Recovery || got.Number != 42 {
+		t.Fatalf("ltr frame = %+v, %v", got, err)
+	}
 }
 
 func TestConfigRoundTrip(t *testing.T) {
@@ -70,7 +78,17 @@ func TestConfigRoundTrip(t *testing.T) {
 
 func TestControlRoundTrip(t *testing.T) {
 	var buf bytes.Buffer
-	for _, c := range []Control{{Kind: CtrlKeyframe}, {Kind: CtrlBitrate, Bitrate: 7_500_000}, {Kind: CtrlDisplay, Display: 69734662}, {Kind: CtrlFPS, FPS: 15}, {Kind: CtrlWindows}, {Kind: CtrlWindow, Window: 4242}} {
+	controls := []Control{
+		{Kind: CtrlKeyframe},
+		{Kind: CtrlBitrate, Bitrate: 7_500_000},
+		{Kind: CtrlDisplay, Display: 69734662},
+		{Kind: CtrlFPS, FPS: 15},
+		{Kind: CtrlWindows},
+		{Kind: CtrlWindow, Window: 4242},
+		{Kind: CtrlAckFrame, Frame: 0x123456789abcdef0},
+		{Kind: CtrlLTRRefresh},
+	}
+	for _, c := range controls {
 		if err := WriteControl(&buf, c); err != nil {
 			t.Fatal(err)
 		}
@@ -78,12 +96,13 @@ func TestControlRoundTrip(t *testing.T) {
 	if err := WriteControl(&buf, Control{Kind: 99}); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []Control{{Kind: CtrlKeyframe}, {Kind: CtrlBitrate, Bitrate: 7_500_000}, {Kind: CtrlDisplay, Display: 69734662}, {Kind: CtrlFPS, FPS: 15}, {Kind: CtrlWindows}, {Kind: CtrlWindow, Window: 4242}, {Kind: 99}} {
+	controls = append(controls, Control{Kind: 99})
+	for _, want := range controls {
 		got, err := ReadControl(&buf)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.Kind != want.Kind || got.Bitrate != want.Bitrate || got.Display != want.Display || got.FPS != want.FPS || got.Window != want.Window || len(got.Events) != len(want.Events) {
+		if got.Kind != want.Kind || got.Bitrate != want.Bitrate || got.Display != want.Display || got.FPS != want.FPS || got.Window != want.Window || got.Frame != want.Frame || len(got.Events) != len(want.Events) {
 			t.Fatalf("control = %+v, want %+v", got, want)
 		}
 	}

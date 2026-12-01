@@ -122,7 +122,7 @@ class _DeskPageState extends State<DeskPage>
   var _sendTail = Future<void>.value();
   final _inputLine = ValueNotifier<(int, int)>((0, 0));
   Set<DeskMod> _dragMods = {};
-  var _moveScheduled = false;
+  late final DeskMoveFlusher _moveFlusher;
   late final Ticker _ticker;
   final _frame = ValueNotifier<int>(0);
   final _statsTick = ValueNotifier<DeskStats>(const DeskStats());
@@ -245,6 +245,7 @@ class _DeskPageState extends State<DeskPage>
         _syncInputLine();
       },
     );
+    _moveFlusher = DeskMoveFlusher(_link);
     _keyboard.addListener(_keyboardChanged);
     _input.addListener(_onTyped);
     if (_receiverAvailable) {
@@ -278,6 +279,7 @@ class _DeskPageState extends State<DeskPage>
     _lockRetry?.cancel();
     _lanCheck?.cancel();
     _unlockTick?.cancel();
+    _moveFlusher.dispose();
     // 让还在跑的订阅停在下一次检查，松开先于退订发出。
     _gen++;
     _link.release();
@@ -603,13 +605,7 @@ class _DeskPageState extends State<DeskPage>
   }
 
   void _scheduleMove() {
-    if (_moveScheduled) return;
-    _moveScheduled = true;
-    SchedulerBinding.instance.scheduleFrameCallback((_) {
-      _moveScheduled = false;
-      if (!mounted) return;
-      _link.flushMove();
-    });
+    _moveFlusher.schedule();
   }
 
   void _syncInputLine() {
@@ -1233,6 +1229,7 @@ class _DeskPageState extends State<DeskPage>
         await _stopReceiver();
         return;
       }
+      _moveFlusher.cancel();
       _link.reset();
       _syncInputLine();
       setState(() {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"math"
 	"net"
 	"slices"
 	"sync"
@@ -25,6 +26,17 @@ const (
 	resendSlots = 1024
 	// 一秒内补发的量不超过发送节奏的这一份：链路真堵了时补发只会更堵，补不上就等关键帧
 	resendShare = 4
+	// 帧尾发出后短时间内无新帧时补发尾序号，让手机 4ms 内察觉尾包丢失
+	tailDelay = 4 * time.Millisecond
+	// 收到带单调时钟的 report 时，至少间隔这么久主动回显一次 beat 校准 RTT
+	echoBeatGap = 200 * time.Millisecond
+	// 微突发发送上限：每帧前 3ms 预算（封顶 24 KB）免 Sleep 直发，减少普通拖动帧尾延迟
+	microBurstMaxBits uint64 = 24 * 1024 * 8
+	// 自适应奇偶冗余阈值：低于 3 Mbps 弱网档停发，不抢占低码率文字画质预算
+	parityMinBitrate uint32 = 3_000_000
+	parityMaxBlock          = 10
+	// LTR 恢复帧请求的最小冷却间隔
+	refreshGap = 35 * time.Millisecond
 )
 
 // reportQuiet 内没有接收报告就暂停发画面（心跳也停，什么都不往外发），reportGone 内报告回来就接着发，
@@ -167,25 +179,48 @@ func Serve(frames io.Reader, control io.Writer, cfg CastConfig) error {
 	}
 	c.stop(errRun)
 	c.mu.Lock()
-	drops, queued, rate := c.dropped, c.maxQueued, c.bitrate
+	drops, queued, rate, refreshes, keyframes := c.dropped, c.maxQueued, c.bitrate, c.refreshCount, c.keyframeCount
 	c.mu.Unlock()
 	c.histMu.Lock()
 	resent, refused := c.resent, c.refused
 	c.histMu.Unlock()
-	log.Printf("desk: cast done queue-drops=%d max-queue=%d bitrate=%d resent=%d resend-refused=%d", drops, queued, rate, resent, refused)
+	log.Printf("desk: cast done queue-drops=%d max-queue=%d bitrate=%d resent=%d resend-refused=%d refresh=%d keyframe=%d", drops, queued, rate, resent, refused, refreshes, keyframes)
 	return errRun
 }
 
 // beatEvery 内画面没变时手机收不到视频，靠 beat 知道 Mac 还在。
-// 负载 16 字节：发出时刻（Unix 纳秒，手机用来校时钟）、已执行到的必达输入序号（手机据此停止重发），都是大端。
+// 负载基础 16 字节（大端）：发出时刻（Unix 纳秒）、已执行到的必达输入序号。
+// 收到过手机单调时钟后追加 12 字节：echoMonoUs（8B）+ Mac 驻留补偿 holdUs（4B），旧手机安全忽略尾部。
 const beatEvery = time.Second
 
 func (c *caster) sendBeat() {
+	now := time.Now()
 	c.mu.Lock()
 	ack := c.inputAck
+	echoMonoUs := c.lastClientMonoUs
+	var holdUs uint32
+	if echoMonoUs != 0 {
+		if d := now.Sub(c.reportRecvAt); d > 0 {
+			us := uint64(d / time.Microsecond)
+			if us > math.MaxUint32 {
+				us = math.MaxUint32
+			}
+			holdUs = uint32(us)
+		}
+		c.lastEchoBeatAt = now
+	}
 	c.mu.Unlock()
+	if echoMonoUs != 0 {
+		var b [28]byte
+		binary.BigEndian.PutUint64(b[:8], uint64(now.UnixNano()))
+		binary.BigEndian.PutUint64(b[8:16], ack)
+		binary.BigEndian.PutUint64(b[16:24], echoMonoUs)
+		binary.BigEndian.PutUint32(b[24:28], holdUs)
+		_ = c.send(PacketBeat, b[:])
+		return
+	}
 	var b [16]byte
-	binary.BigEndian.PutUint64(b[:8], uint64(time.Now().UnixNano()))
+	binary.BigEndian.PutUint64(b[:8], uint64(now.UnixNano()))
 	binary.BigEndian.PutUint64(b[8:], ack)
 	_ = c.send(PacketBeat, b[:])
 }
@@ -263,6 +298,21 @@ type caster struct {
 
 	// 每帧在 Mac 这边耽搁的时间（采集到最后一个包发出），mu 保护，见 ownDelay
 	own []ownSample
+
+	// 单调时钟 RTT 回显、帧尾序号定时探测与 LTR 刷新状态，mu 保护
+	lastClientMonoUs uint64
+	reportRecvAt     time.Time
+	lastEchoBeatAt   time.Time
+	tailTimer        *time.Timer
+	tailSeq          uint16
+	tailDue          time.Time
+	isStopped        bool
+	ackedFrame       uint64
+	latestFrame      uint64
+	lastRefresh      time.Time
+	rttEst           time.Duration
+	refreshCount     int
+	keyframeCount    int
 
 	quietDeadline time.Time
 	seenHello     bool
@@ -354,9 +404,21 @@ func (c *caster) resend(plain []byte) {
 
 func (c *caster) stop(err error) {
 	c.stopOnce.Do(func() {
+		c.mu.Lock()
+		c.isStopped = true
+		c.tailDue = time.Time{}
+		if c.tailTimer != nil {
+			c.tailTimer.Stop()
+			c.tailTimer = nil
+		}
+		c.mu.Unlock()
 		c.stopErr = err
-		close(c.stopped)
-		c.conn.Close()
+		if c.stopped != nil {
+			close(c.stopped)
+		}
+		if c.conn != nil {
+			c.conn.Close()
+		}
 	})
 }
 
@@ -491,6 +553,9 @@ func (c *caster) submitLocked(f Frame) {
 		c.mu.Unlock()
 		return
 	}
+	if f.Number > c.latestFrame {
+		c.latestFrame = f.Number
+	}
 	c.queue = append(c.queue, f)
 	c.queueBits += len(f.Payload) * 8
 	c.maxQueued = max(c.maxQueued, len(c.queue))
@@ -573,7 +638,44 @@ func (c *caster) nextLocked() (Frame, bool) {
 	c.queueBits -= len(f.Payload) * 8
 	c.busy = true
 	c.sendingKey = f.Keyframe
+	c.tailDue = time.Time{}
+	if c.tailTimer != nil {
+		c.tailTimer.Stop()
+	}
 	return f, true
+}
+
+// scheduleTailLocked 在帧尾发完且暂时没有下一帧时预约一次 4ms 尾序号探测。调用方持有 mu。
+func (c *caster) scheduleTailLocked(seq uint16) {
+	if c.isStopped {
+		return
+	}
+	c.tailSeq = seq
+	c.tailDue = time.Now().Add(tailDelay)
+	if c.tailTimer == nil {
+		c.tailTimer = time.AfterFunc(tailDelay, c.fireTail)
+		return
+	}
+	c.tailTimer.Reset(tailDelay)
+}
+
+func (c *caster) fireTail() {
+	c.mu.Lock()
+	// 复核空闲状态、未暂停、序号未前进且不是被新预约取代的旧回调
+	if c.isStopped || c.busy || len(c.queue) != 0 || !c.pausedAt.IsZero() ||
+		c.seq != c.tailSeq || c.tailDue.IsZero() || time.Now().Before(c.tailDue) {
+		c.mu.Unlock()
+		return
+	}
+	c.tailDue = time.Time{}
+	lastSeq := c.seq - 1
+	c.mu.Unlock()
+	if c.currentPeer() == nil {
+		return
+	}
+	var b [2]byte
+	binary.BigEndian.PutUint16(b[:], lastSeq)
+	_ = c.send(PacketTail, b[:])
 }
 
 // paceRate 是发画面的节奏（比特每秒）：码率的 1.5 倍。一帧一口气发出去会冲爆慢链路的缓冲，
@@ -597,17 +699,42 @@ func (c *caster) startSend(f Frame) {
 }
 
 func (c *caster) sendFrame(pkts [][]byte, key bool, gen uint64, seq0 uint16, rate uint64, captured time.Time) {
-	// 按节奏摊开：第 i 个包在 start + span*(i+1)/n 之前不发。按包 Sleep 时，间隔短于调度粒度会被拉长到约 1ms，
-	// 所以按累计时刻算，落后了就连着发
-	bits := 0
-	for _, p := range pkts {
-		bits += len(p) * 8
+	// 微突发 pacing：每帧前 burstBits 免 Sleep 直发以降低普通拖动帧尾延迟，超出部分按 rate 平滑摊开；
+	// 关键帧仍保留至少 paceWindow 的发送窗口，避免慢链路突发拥塞
+	c.mu.Lock()
+	useParity := c.bitrate >= parityMinBitrate
+	c.mu.Unlock()
+
+	var parityAt map[int][]byte
+	if useParity && len(pkts) > 0 {
+		n := len(pkts)
+		blocks := max((n+parityMaxBlock-1)/parityMaxBlock, 1)
+		parityAt = make(map[int][]byte, blocks)
+		for b := range blocks {
+			s := b * n / blocks
+			e := (b + 1) * n / blocks
+			parityAt[e-1] = BuildParity(seq0+uint16(s), pkts[s:e])
+		}
 	}
-	span := time.Duration(uint64(bits) * uint64(time.Second) / rate)
+
+	var bits uint64
+	for i, p := range pkts {
+		bits += uint64(len(p)) * 8
+		if pp := parityAt[i]; len(pp) > 0 {
+			bits += uint64(len(pp)) * 8
+		}
+	}
+	burstBits := min(rate*3/1000, microBurstMaxBits)
+	var excessBits uint64
+	if bits > burstBits {
+		excessBits = bits - burstBits
+	}
+	span := time.Duration(excessBits * uint64(time.Second) / rate)
 	if key {
 		span = max(span, paceWindow)
 	}
 	sent := 0
+	var sentBits uint64
 	start := time.Now()
 	for i, p := range pkts {
 		c.mu.Lock()
@@ -622,10 +749,33 @@ func (c *caster) sendFrame(pkts [][]byte, key bool, gen uint64, seq0 uint16, rat
 		}
 		c.remember(seq0+uint16(i), p)
 		sent++
+		sentBits += uint64(len(p)) * 8
+		if pp := parityAt[i]; len(pp) > 0 {
+			c.mu.Lock()
+			stop = c.sendGen != gen
+			c.mu.Unlock()
+			if stop {
+				break
+			}
+			if err := c.send(PacketParity, pp); err != nil {
+				log.Printf("desk: send parity: %v", err)
+				break
+			}
+			sentBits += uint64(len(pp)) * 8
+		}
 		if i+1 < len(pkts) && span > 2*time.Millisecond {
-			at := start.Add(span * time.Duration(i+1) / time.Duration(len(pkts)))
-			if d := time.Until(at); d > time.Millisecond {
-				time.Sleep(d)
+			var at time.Time
+			if excessBits > 0 {
+				if sentBits > burstBits {
+					at = start.Add(time.Duration(float64(span) * float64(sentBits-burstBits) / float64(excessBits)))
+				}
+			} else if key {
+				at = start.Add(span * time.Duration(i+1) / time.Duration(len(pkts)))
+			}
+			if !at.IsZero() {
+				if d := time.Until(at); d > time.Millisecond {
+					time.Sleep(d)
+				}
 			}
 		}
 	}
@@ -642,6 +792,9 @@ func (c *caster) sendFrame(pkts [][]byte, key bool, gen uint64, seq0 uint16, rat
 	c.busy = false
 	c.sendingKey = false
 	next, ok := c.nextLocked()
+	if !ok && sent > 0 {
+		c.scheduleTailLocked(c.seq)
+	}
 	c.mu.Unlock()
 	if ok {
 		c.startSend(next)
@@ -732,16 +885,29 @@ func (c *caster) recv() {
 			c.resume()
 			c.onReport(plain)
 		case PacketKeyframe:
-			c.askKey()
+			if len(plain) >= 1 && plain[0] == 1 {
+				if len(plain) >= 3 {
+					rttMs := min(binary.BigEndian.Uint16(plain[1:3]), 500)
+					c.mu.Lock()
+					c.rttEst = time.Duration(rttMs) * time.Millisecond
+					c.mu.Unlock()
+				}
+				c.askRefresh()
+			} else {
+				c.askKey()
+			}
 		case PacketNack:
 			c.resend(plain)
 		case PacketInput:
 			if c.onInput != nil {
 				ack := c.onInput(plain)
 				c.mu.Lock()
+				prevAck := c.inputAck
 				c.inputAck = ack
 				c.mu.Unlock()
-				c.sendBeat()
+				if ack != prevAck || InputHasReliable(plain) {
+					c.sendBeat()
+				}
 			}
 		}
 	}
@@ -858,21 +1024,46 @@ func (c *caster) onReport(plain []byte) {
 	if len(plain) < 8+4+4+8+8+4 {
 		return
 	}
+	now := time.Now()
 	loss := binary.BigEndian.Uint32(plain[8:12])
 	packets := binary.BigEndian.Uint32(plain[12:16])
 	gap := time.Duration(binary.BigEndian.Uint32(plain[32:36])) * time.Microsecond
+	var shouldBeat bool
+	var sendAckFrame uint64
 	c.mu.Lock()
+	if len(plain) >= 44 {
+		if monoUs := binary.BigEndian.Uint64(plain[36:44]); monoUs != 0 {
+			firstEcho := c.lastClientMonoUs == 0
+			c.lastClientMonoUs = monoUs
+			c.reportRecvAt = now
+			if firstEcho || now.Sub(c.lastEchoBeatAt) >= echoBeatGap {
+				shouldBeat = true
+			}
+		}
+	}
+	if len(plain) >= 52 {
+		if ackFrame := binary.BigEndian.Uint64(plain[44:52]); ackFrame > c.ackedFrame && ackFrame <= c.latestFrame {
+			c.ackedFrame = ackFrame
+			sendAckFrame = ackFrame
+		}
+	}
 	if binary.BigEndian.Uint64(plain[24:32]) == 1 {
 		q := time.Duration(binary.BigEndian.Uint64(plain[16:24])) * time.Microsecond
-		c.rate.addQueue(max(q-c.ownDelay(time.Now()), 0))
+		c.rate.addQueue(max(q-c.ownDelay(now), 0))
 	}
 	// 帧率上限降下来以后帧间隔本来就长，和采集节奏的估计比要按上限算，不然把降帧当成排队
 	base := max(c.sendGap, time.Second/time.Duration(max(c.fps, 1)))
-	d := c.rate.add(time.Now(), loss, packets, gap, base)
+	d := c.rate.add(now, loss, packets, gap, base)
 	if d.changed {
 		c.bitrate = d.bitrate
 	}
 	c.mu.Unlock()
+	if sendAckFrame > 0 && c.control != nil {
+		_ = WriteControl(c.control, Control{Kind: CtrlAckFrame, Frame: sendAckFrame})
+	}
+	if shouldBeat {
+		c.sendBeat()
+	}
 	if !d.evaluated {
 		return
 	}
@@ -1003,6 +1194,9 @@ func (c *caster) resync() {
 	c.fpsMu.Lock()
 	defer c.fpsMu.Unlock()
 	c.mu.Lock()
+	c.ackedFrame = 0
+	c.latestFrame = 0
+	c.lastRefresh = time.Time{}
 	bitrate, fps := c.bitrate, c.fps
 	c.mu.Unlock()
 	log.Printf("desk: helper restarted, bitrate %d, frame rate cap %d, picture scale 1/%d", bitrate, fps, max(c.scale, 1))
@@ -1040,9 +1234,34 @@ func (c *caster) askKey() {
 	}
 	c.keyArmed = false
 	c.lastKey = time.Now()
+	c.keyframeCount++
 	c.mu.Unlock()
-	_ = WriteControl(c.control, Control{Kind: CtrlKeyframe})
+	if c.control != nil {
+		_ = WriteControl(c.control, Control{Kind: CtrlKeyframe})
+	}
 	log.Printf("desk: keyframe requested")
+}
+
+// askRefresh 向子进程请求一帧基于已确认 LTR 的小体积无花屏恢复帧，不置 waitKey 丢弃在途普通帧，
+// 让 NACK 补包与恢复帧并行赛跑，谁先就绪用谁。若关键帧已在途或排队、或发送队列已积压则暂不叠发。
+func (c *caster) askRefresh() {
+	c.mu.Lock()
+	if len(c.queue) >= 2 || c.sendingKey || slices.ContainsFunc(c.queue, func(f Frame) bool { return f.Keyframe }) {
+		c.mu.Unlock()
+		return
+	}
+	gap := max(refreshGap, c.rttEst)
+	if !c.lastRefresh.IsZero() && time.Since(c.lastRefresh) < gap {
+		c.mu.Unlock()
+		return
+	}
+	c.lastRefresh = time.Now()
+	c.refreshCount++
+	c.mu.Unlock()
+	if c.control != nil {
+		_ = WriteControl(c.control, Control{Kind: CtrlLTRRefresh})
+	}
+	log.Printf("desk: ltr refresh requested")
 }
 
 func (c *caster) fireKey() {

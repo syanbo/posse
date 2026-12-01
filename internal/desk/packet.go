@@ -19,6 +19,13 @@ const (
 	PacketBeat     byte = 6
 	// PacketNack 是手机点名要补发的视频包：明文是一串大端 u16 的 RTP 序号
 	PacketNack byte = 7
+	// PacketTail 是帧尾发出后短暂空闲时补发的尾序号（2 字节大端），让手机尽早察觉尾包丢失
+	PacketTail byte = 8
+	// PacketParity 是块级单包 XOR 奇偶冗余包（6 字节头 + bodyXor），供手机 0-RTT 还原块内单包丢失
+	PacketParity byte = 9
+
+	// parityHeaderSize 是 PacketParity 明文头部长度：baseSeq(2B) + count(1B) + flags(1B) + lenXor(2B)
+	parityHeaderSize = 6
 
 	DirToMac    byte = 0
 	DirToMobile byte = 1
@@ -85,6 +92,33 @@ func Open(aead cipher.AEAD, dir byte, packet []byte) (kind byte, counter uint64,
 		return 0, 0, nil, errPacket
 	}
 	return packet[0], binary.BigEndian.Uint64(packet[1:9]), plain, nil
+}
+
+// BuildParity 把连续的一块视频包明文做成单包 XOR 奇偶明文（6B 头 + bodyXor）。
+func BuildParity(baseSeq uint16, pkts [][]byte) []byte {
+	if len(pkts) == 0 || len(pkts) > 255 {
+		return nil
+	}
+	var maxLen int
+	var lenXor uint16
+	for _, p := range pkts {
+		lenXor ^= uint16(len(p))
+		if len(p) > maxLen {
+			maxLen = len(p)
+		}
+	}
+	out := make([]byte, parityHeaderSize+maxLen)
+	binary.BigEndian.PutUint16(out[0:2], baseSeq)
+	out[2] = byte(len(pkts))
+	out[3] = 0
+	binary.BigEndian.PutUint16(out[4:6], lenXor)
+	body := out[parityHeaderSize:]
+	for _, p := range pkts {
+		for i, b := range p {
+			body[i] ^= b
+		}
+	}
+	return out
 }
 
 func packetNonce(dir byte, counter uint64) []byte {

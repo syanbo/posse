@@ -196,7 +196,12 @@ class DeskPlugin(
             return
         }
         val producer = textures.createSurfaceProducer()
-        created.onStats = { stats -> main.post { sink?.success(stats) } }
+        created.onStats = { stats ->
+            val merged = HashMap(stats)
+            merged["overwritten"] = 0
+            merged["presentMaxGapMs"] = 0.0
+            main.post { sink?.success(merged) }
+        }
         // App 退到后台时纹理的 Surface 会被收回，回来再给一个新的；解码器跟着重建
         producer.setCallback(object : TextureRegistry.SurfaceProducer.Callback {
             override fun onSurfaceAvailable() {

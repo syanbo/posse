@@ -117,6 +117,7 @@ type macAPI struct {
 	arrayCountCF    func(uintptr) uintptr
 	arrayGet        func(uintptr, uintptr) uintptr
 	dictGet         func(uintptr, uintptr) uintptr
+	cfNumberGetVal  func(uintptr, int32, unsafe.Pointer) bool
 	cfRetain        func(uintptr) uintptr
 	cfRelease       func(uintptr)
 	runLoop         func()
@@ -133,6 +134,7 @@ type macAPI struct {
 
 	keyRealTime, keyReorder, keyDelay, keySpeed, keyFPS, keyBitrate, keyLimits, keyForce uintptr
 	keyLowLatency, keyNotSync, cfTrue, cfFalse                                           uintptr
+	keyEnableLTR, keyAckLTRTokens, keyForceLTRRefresh, keyReqLTRToken                    uintptr
 	keyRequireHW, keyPower                                                               uintptr
 	keyMatrix709                                                                         uintptr
 	keyPrimaries, keyTransfer, keyYCbCr, primaries709, transfer709, matrix709            uintptr
@@ -276,6 +278,10 @@ func loadMac() (*macAPI, error) {
 	m.keyLimits = cfSym(vt, "kVTCompressionPropertyKey_DataRateLimits")
 	m.keyForce = cfSym(vt, "kVTEncodeFrameOptionKey_ForceKeyFrame")
 	m.keyLowLatency = cfSym(vt, "kVTVideoEncoderSpecification_EnableLowLatencyRateControl")
+	m.keyEnableLTR = softCF(vt, "kVTCompressionPropertyKey_EnableLTR")
+	m.keyAckLTRTokens = softCF(vt, "kVTEncodeFrameOptionKey_AcknowledgedLTRTokens")
+	m.keyForceLTRRefresh = softCF(vt, "kVTEncodeFrameOptionKey_ForceLTRRefresh")
+	m.keyReqLTRToken = softCF(vt, "kVTSampleAttachmentKey_RequireLTRAcknowledgementToken")
 	m.keyRequireHW = cfSym(vt, "kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder")
 	m.keyPower = cfSym(vt, "kVTCompressionPropertyKey_MaximizePowerEfficiency")
 	m.keyPrimaries = cfSym(vt, "kVTCompressionPropertyKey_ColorPrimaries")
@@ -301,6 +307,7 @@ func loadMac() (*macAPI, error) {
 	m.arrayCountCF = mustFn[func(uintptr) uintptr](cf, "CFArrayGetCount")
 	m.arrayGet = mustFn[func(uintptr, uintptr) uintptr](cf, "CFArrayGetValueAtIndex")
 	m.dictGet = mustFn[func(uintptr, uintptr) uintptr](cf, "CFDictionaryGetValue")
+	m.cfNumberGetVal = softFn[func(uintptr, int32, unsafe.Pointer) bool](cf, "CFNumberGetValue")
 	m.cfRetain = mustFn[func(uintptr) uintptr](cf, "CFRetain")
 	m.cfRelease = mustFn[func(uintptr)](cf, "CFRelease")
 	m.cfTrue = cfSym(cf, "kCFBooleanTrue")

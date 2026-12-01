@@ -299,6 +299,7 @@ func TestAbortedSendDoesNotSkipSequence(t *testing.T) {
 	}
 	t.Cleanup(func() { sink.Close() })
 	c := &caster{conn: conn, sealAEAD: seal, peer: sink.LocalAddr()}
+	t.Cleanup(func() { c.stop(nil) })
 	payload := append([]byte{0, 0, 0, 1}, bytes.Repeat([]byte{0x11}, 30000)...)
 	frame := Frame{Kind: KindVideo, Number: 1, Payload: payload}
 	pkts := Packetize(frame, 0, CodecHEVC)
@@ -333,9 +334,15 @@ func TestAbortedSendDoesNotSkipSequence(t *testing.T) {
 		if err != nil {
 			break
 		}
-		_, _, plain, err := Open(seal, DirToMobile, buf[:n])
-		if err != nil || len(plain) < 21 {
+		kind, _, plain, err := Open(seal, DirToMobile, buf[:n])
+		if err != nil {
 			t.Fatal(err)
+		}
+		if kind == PacketTail {
+			continue
+		}
+		if len(plain) < 21 {
+			t.Fatalf("short video packet %d", len(plain))
 		}
 		got = append(got, binary.BigEndian.Uint16(plain[19:21]))
 	}
@@ -461,6 +468,7 @@ func TestFramesArePacedToTheBitrate(t *testing.T) {
 	sink, _ := net.ListenPacket("udp", "127.0.0.1:0")
 	t.Cleanup(func() { sink.Close() })
 	c := &caster{conn: conn, sealAEAD: seal, peer: sink.LocalAddr()}
+	t.Cleanup(func() { c.stop(nil) })
 	frame := Frame{Kind: KindVideo, Number: 1, Keyframe: true, Payload: append([]byte{0, 0, 0, 1}, bytes.Repeat([]byte{0x22}, 12000)...)}
 	pkts := Packetize(frame, 0, CodecHEVC)
 	start := time.Now()
@@ -592,6 +600,7 @@ func TestNackResendsRememberedPackets(t *testing.T) {
 	sink, _ := net.ListenPacket("udp", "127.0.0.1:0")
 	t.Cleanup(func() { sink.Close() })
 	c := &caster{conn: conn, sealAEAD: seal, peer: sink.LocalAddr(), bitrate: 4_000_000}
+	t.Cleanup(func() { c.stop(nil) })
 	frame := Frame{Kind: KindVideo, Number: 1, Payload: append([]byte{0, 0, 0, 1}, bytes.Repeat([]byte{0x33}, 6000)...)}
 	pkts := Packetize(frame, 100, CodecHEVC)
 	c.sendFrame(pkts, false, 0, 100, 50_000_000, time.Time{})
@@ -604,8 +613,14 @@ func TestNackResendsRememberedPackets(t *testing.T) {
 				return
 			}
 			kind, counter, plain, err := Open(seal, DirToMobile, buf[:n])
-			if err != nil || kind != PacketVideo {
-				t.Fatalf("kind %d err %v", kind, err)
+			if err != nil {
+				t.Fatalf("err %v", err)
+			}
+			if kind == PacketTail || kind == PacketParity {
+				continue
+			}
+			if kind != PacketVideo {
+				t.Fatalf("kind %d", kind)
 			}
 			counters = append(counters, counter)
 			seqs = append(seqs, binary.BigEndian.Uint16(plain[19:21]))
@@ -781,5 +796,923 @@ func TestPathSetsStartBitrate(t *testing.T) {
 	c.setPath(true, false)
 	if c.bitrate != 2_000_000 || c.rate.maxBit != rateCeil {
 		t.Fatalf("punched: bitrate %d ceiling %d", c.bitrate, c.rate.maxBit)
+	}
+}
+
+func TestReportBeatRTTEchoAndLegacyCompat(t *testing.T) {
+	toMobile, toMac := TestKeys()
+	sealMobile, err := NewAEAD(toMobile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealMac, err := NewAEAD(toMac)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &caster{
+		conn: conn, sealAEAD: sealMobile, openAEAD: sealMac,
+		stopped: make(chan struct{}), quietDeadline: time.Now().Add(time.Minute),
+		bitrate: 4_000_000, codec: CodecHEVC,
+	}
+	c.rate.reset(time.Now(), c.bitrate, rateCeil)
+	go c.recv()
+	t.Cleanup(func() { c.stop(nil) })
+
+	phone := dialUDP(t, conn.LocalAddr().String())
+	var seq uint64
+	send := func(kind byte, body []byte) {
+		t.Helper()
+		seq++
+		pkt, err := Seal(sealMac, DirToMac, kind, seq, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := phone.Write(pkt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readBeat := func(wait time.Duration) ([]byte, bool) {
+		t.Helper()
+		_ = phone.SetReadDeadline(time.Now().Add(wait))
+		buf := make([]byte, 1500)
+		n, err := phone.Read(buf)
+		if err != nil {
+			return nil, false
+		}
+		kind, _, plain, err := Open(sealMobile, DirToMobile, buf[:n])
+		if err != nil || kind != PacketBeat {
+			t.Fatalf("kind=%d err=%v", kind, err)
+		}
+		return plain, true
+	}
+
+	// 旧版 36 字节 report 不触发主动回显 beat，且 sendBeat 维持 16 字节格式
+	legacy := make([]byte, 36)
+	binary.BigEndian.PutUint32(legacy[12:16], 10)
+	send(PacketReport, legacy)
+	if !waitPeer(c, phone.LocalAddr().String()) {
+		t.Fatal("peer not learned from legacy report")
+	}
+	if _, ok := readBeat(50 * time.Millisecond); ok {
+		t.Fatal("legacy 36B report triggered unsolicited beat")
+	}
+	c.sendBeat()
+	plain, ok := readBeat(200 * time.Millisecond)
+	if !ok || len(plain) != 16 {
+		t.Fatalf("legacy beat len=%d ok=%v, want 16", len(plain), ok)
+	}
+
+	// 新版 44 字节 report 首次到达立即回显 28 字节 beat（含 echoMonoUs 与 holdUs）
+	rep1 := make([]byte, 44)
+	binary.BigEndian.PutUint32(rep1[12:16], 20)
+	binary.BigEndian.PutUint64(rep1[36:44], 123_456_789)
+	send(PacketReport, rep1)
+	plain, ok = readBeat(200 * time.Millisecond)
+	if !ok || len(plain) != 28 {
+		t.Fatalf("first echo beat len=%d ok=%v, want 28", len(plain), ok)
+	}
+	if got := binary.BigEndian.Uint64(plain[16:24]); got != 123_456_789 {
+		t.Fatalf("echoMonoUs=%d, want 123456789", got)
+	}
+	if hold := binary.BigEndian.Uint32(plain[24:28]); hold > 50_000 {
+		t.Fatalf("initial holdUs=%d too large", hold)
+	}
+
+	// 200ms 内再次收到带单调时钟的 report 不重复触发主动 beat
+	rep2 := make([]byte, 44)
+	binary.BigEndian.PutUint32(rep2[12:16], 20)
+	binary.BigEndian.PutUint64(rep2[36:44], 123_556_789)
+	send(PacketReport, rep2)
+	if _, ok := readBeat(60 * time.Millisecond); ok {
+		t.Fatal("second report within 200ms triggered extra beat")
+	}
+
+	// 超过 200ms 后再发 report 立即回显新的 clientMonoUs
+	time.Sleep(160 * time.Millisecond)
+	rep3 := make([]byte, 44)
+	binary.BigEndian.PutUint32(rep3[12:16], 20)
+	binary.BigEndian.PutUint64(rep3[36:44], 123_756_789)
+	send(PacketReport, rep3)
+	plain, ok = readBeat(200 * time.Millisecond)
+	if !ok || len(plain) != 28 {
+		t.Fatalf("periodic echo beat len=%d ok=%v, want 28", len(plain), ok)
+	}
+	if got := binary.BigEndian.Uint64(plain[16:24]); got != 123_756_789 {
+		t.Fatalf("echoMonoUs=%d, want 123756789", got)
+	}
+}
+
+func TestPacketTailFiresAndCleansUpOnStop(t *testing.T) {
+	toMobile, _ := TestKeys()
+	seal, err := NewAEAD(toMobile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	sink, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sink.Close() })
+
+	c := &caster{conn: conn, sealAEAD: seal, peer: sink.LocalAddr(), bitrate: 8_000_000, stopped: make(chan struct{})}
+	t.Cleanup(func() { c.stop(nil) })
+	frame := Frame{Kind: KindVideo, Number: 1, Payload: append([]byte{0, 0, 0, 1}, bytes.Repeat([]byte{0x44}, 4000)...)}
+	pkts := Packetize(frame, 500, CodecHEVC)
+	c.sendFrame(pkts, false, 0, 500, 50_000_000, time.Time{})
+	wantSeq := uint16(500 + len(pkts))
+	wantTail := wantSeq - 1
+
+	_ = sink.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	buf := make([]byte, 2048)
+	var tailSeq uint16
+	var sawTail bool
+	videoCount := 0
+	for {
+		n, _, err := sink.ReadFrom(buf)
+		if err != nil {
+			break
+		}
+		kind, _, plain, err := Open(seal, DirToMobile, buf[:n])
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch kind {
+		case PacketVideo:
+			videoCount++
+		case PacketTail:
+			if len(plain) != 2 {
+				t.Fatalf("tail len=%d, want 2", len(plain))
+			}
+			tailSeq = binary.BigEndian.Uint16(plain)
+			sawTail = true
+		}
+	}
+	if videoCount != len(pkts) || !sawTail || tailSeq != wantTail {
+		t.Fatalf("video=%d/%d sawTail=%v tailSeq=%d want=%d", videoCount, len(pkts), sawTail, tailSeq, wantTail)
+	}
+	c.mu.Lock()
+	gotSeq := c.seq
+	c.mu.Unlock()
+	if gotSeq != wantSeq {
+		t.Fatalf("tail modified seq: got=%d want=%d", gotSeq, wantSeq)
+	}
+	// PacketTail 不覆盖 hist 重传槽，最后一个视频包仍可补发
+	var nack [2]byte
+	binary.BigEndian.PutUint16(nack[:], wantTail)
+	c.resend(nack[:])
+	_ = sink.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	n, _, err := sink.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("resend after tail failed: %v", err)
+	}
+	kind, _, plain, err := Open(seal, DirToMobile, buf[:n])
+	if err != nil || kind != PacketVideo || binary.BigEndian.Uint16(plain[19:21]) != wantTail {
+		t.Fatalf("resent kind=%d seq=%d err=%v", kind, binary.BigEndian.Uint16(plain[19:21]), err)
+	}
+
+	// stop 后定时器和回调均安全清理，不会再发送尾包
+	conn2, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink2, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sink2.Close() })
+	c2 := &caster{conn: conn2, sealAEAD: seal, peer: sink2.LocalAddr(), bitrate: 8_000_000, stopped: make(chan struct{})}
+	c2.sendFrame(pkts, false, 0, 10, 50_000_000, time.Time{})
+	c2.stop(nil)
+	c2.mu.Lock()
+	timerAfterStop := c2.tailTimer
+	c2.mu.Unlock()
+	if timerAfterStop != nil {
+		t.Fatal("tailTimer was not cleared on stop")
+	}
+	_ = sink2.SetReadDeadline(time.Now().Add(40 * time.Millisecond))
+	for {
+		n, _, err := sink2.ReadFrom(buf)
+		if err != nil {
+			break
+		}
+		kind, _, _, err := Open(seal, DirToMobile, buf[:n])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if kind == PacketTail {
+			t.Fatal("PacketTail sent after stop")
+		}
+	}
+}
+
+func TestMicroBurstPacing(t *testing.T) {
+	toMobile, _ := TestKeys()
+	seal, err := NewAEAD(toMobile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	sink, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sink.Close() })
+
+	c := &caster{conn: conn, sealAEAD: seal, peer: sink.LocalAddr(), stopped: make(chan struct{})}
+	t.Cleanup(func() { c.stop(nil) })
+
+	// 小于 3ms 微突发预算（24 Mbps * 3ms = 9 KB）的普通 P 帧应免 Sleep 直接发完
+	smallFrame := Frame{Kind: KindVideo, Number: 1, Payload: append([]byte{0, 0, 0, 1}, bytes.Repeat([]byte{0x55}, 6000)...)}
+	smallPkts := Packetize(smallFrame, 0, CodecHEVC)
+	start := time.Now()
+	c.sendFrame(smallPkts, false, 0, 0, 24_000_000, time.Time{})
+	if d := time.Since(start); d > 10*time.Millisecond {
+		t.Fatalf("small P-frame took %s, expected micro-burst without sleep", d)
+	}
+
+	// 超出微突发预算（2 Mbps * 3ms = 750 B）的普通大帧仍按超出比特平滑摊开发送
+	largeFrame := Frame{Kind: KindVideo, Number: 2, Payload: append([]byte{0, 0, 0, 1}, bytes.Repeat([]byte{0x66}, 30000)...)}
+	largePkts := Packetize(largeFrame, 100, CodecHEVC)
+	start = time.Now()
+	c.sendFrame(largePkts, false, 0, 100, 2_000_000, time.Time{})
+	if d := time.Since(start); d < 80*time.Millisecond || d > 500*time.Millisecond {
+		t.Fatalf("large P-frame paced in %s, expected ~120ms", d)
+	}
+}
+
+func TestPureMoveSuppressesBeatWhileReliableSendsBeat(t *testing.T) {
+	movePlain, err := EncodeInput([]Event{{Kind: EventMove, X: 100, Y: 200}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	downPlain, err := EncodeInput([]Event{{Kind: EventDown, Seq: 1, Button: ButtonLeft, Clicks: 1, X: 100, Y: 200}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if InputHasReliable(movePlain) {
+		t.Fatal("pure EventMove reported as reliable")
+	}
+	if InputHasReliable([]byte{0xff}) {
+		t.Fatal("malformed input reported as reliable")
+	}
+	if !InputHasReliable(downPlain) {
+		t.Fatal("EventDown not reported as reliable")
+	}
+
+	toMobile, toMac := TestKeys()
+	sealMobile, err := NewAEAD(toMobile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealMac, err := NewAEAD(toMac)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ctrl bytes.Buffer
+	c := &caster{
+		conn: conn, sealAEAD: sealMobile, openAEAD: sealMac,
+		onInput: NewInputForwarder(&ctrl),
+		stopped: make(chan struct{}), quietDeadline: time.Now().Add(time.Minute),
+		bitrate: 4_000_000, codec: CodecHEVC,
+	}
+	c.rate.reset(time.Now(), c.bitrate, rateCeil)
+	go c.recv()
+	t.Cleanup(func() { c.stop(nil) })
+
+	phone := dialUDP(t, conn.LocalAddr().String())
+	var seq uint64
+	send := func(kind byte, body []byte) {
+		t.Helper()
+		seq++
+		pkt, err := Seal(sealMac, DirToMac, kind, seq, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := phone.Write(pkt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readBeat := func(wait time.Duration) (uint64, bool) {
+		t.Helper()
+		_ = phone.SetReadDeadline(time.Now().Add(wait))
+		buf := make([]byte, 1500)
+		n, err := phone.Read(buf)
+		if err != nil {
+			return 0, false
+		}
+		kind, _, plain, err := Open(sealMobile, DirToMobile, buf[:n])
+		if err != nil || kind != PacketBeat || len(plain) < 16 {
+			t.Fatalf("kind=%d len=%d err=%v", kind, len(plain), err)
+		}
+		return binary.BigEndian.Uint64(plain[8:16]), true
+	}
+
+	send(PacketHello, nil)
+	if !waitPeer(c, phone.LocalAddr().String()) {
+		t.Fatal("peer not set")
+	}
+
+	// 纯 EventMove 不触发 PacketBeat
+	send(PacketInput, movePlain)
+	if ack, ok := readBeat(80 * time.Millisecond); ok {
+		t.Fatalf("pure EventMove triggered beat ack=%d", ack)
+	}
+
+	// 含必达事件正常触发 PacketBeat 并回传 ack=1
+	send(PacketInput, downPlain)
+	ack, ok := readBeat(200 * time.Millisecond)
+	if !ok || ack != 1 {
+		t.Fatalf("reliable EventDown beat ok=%v ack=%d, want 1", ok, ack)
+	}
+
+	// 重传已确认的必达事件仍会回发 PacketBeat（保证手机能收到确认停止重传）
+	send(PacketInput, downPlain)
+	ack, ok = readBeat(200 * time.Millisecond)
+	if !ok || ack != 1 {
+		t.Fatalf("retransmitted EventDown beat ok=%v ack=%d, want 1", ok, ack)
+	}
+
+	// 再发纯 EventMove 仍不触发 PacketBeat
+	send(PacketInput, movePlain)
+	if ack, ok := readBeat(80 * time.Millisecond); ok {
+		t.Fatalf("second pure EventMove triggered beat ack=%d", ack)
+	}
+}
+
+func recoverSingleFromParity(t *testing.T, parity []byte, received map[uint16][]byte) (uint16, []byte) {
+	t.Helper()
+	if len(parity) < parityHeaderSize {
+		t.Fatalf("short parity %d", len(parity))
+	}
+	baseSeq := binary.BigEndian.Uint16(parity[0:2])
+	count := int(parity[2])
+	lenXor := binary.BigEndian.Uint16(parity[4:6])
+	bodyXor := parity[6:]
+	var missSeq uint16
+	missCount := 0
+	for i := range count {
+		s := baseSeq + uint16(i)
+		if _, ok := received[s]; !ok {
+			missSeq = s
+			missCount++
+		}
+	}
+	if missCount != 1 {
+		t.Fatalf("missCount=%d want 1", missCount)
+	}
+	for i := range count {
+		s := baseSeq + uint16(i)
+		if s == missSeq {
+			continue
+		}
+		lenXor ^= uint16(len(received[s]))
+	}
+	recLen := int(lenXor)
+	if recLen < 29 || recLen > len(bodyXor) {
+		t.Fatalf("bad recLen=%d bodyXor=%d", recLen, len(bodyXor))
+	}
+	rec := append([]byte(nil), bodyXor[:recLen]...)
+	for i := range count {
+		s := baseSeq + uint16(i)
+		if s == missSeq {
+			continue
+		}
+		p := received[s]
+		for j := range min(len(p), recLen) {
+			rec[j] ^= p[j]
+		}
+	}
+	return missSeq, rec
+}
+
+func TestParityRecoveryAndBitrateGate(t *testing.T) {
+	toMobile, _ := TestKeys()
+	seal, err := NewAEAD(toMobile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	sink, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sink.Close() })
+
+	// 16 包帧（>= 3 Mbps）应按 8+8 均分两块发出 2 个 PacketParity，单包（含尾包）丢失均可 0-RTT 原样还原
+	c := &caster{conn: conn, sealAEAD: seal, peer: sink.LocalAddr(), bitrate: 8_000_000, stopped: make(chan struct{})}
+	t.Cleanup(func() { c.stop(nil) })
+	frame := Frame{Kind: KindVideo, Number: 11, LTR: true, Recovery: true, Payload: append([]byte{0, 0, 0, 1}, bytes.Repeat([]byte{0x26, 0x01, 0xab}, 6000)...)}
+	pkts := Packetize(frame, 1000, CodecHEVC)
+	if len(pkts) < 12 || len(pkts) > 20 {
+		t.Fatalf("unexpected pkts=%d", len(pkts))
+	}
+	// 验证 MTU 余量：视频包明文 + 6B 奇偶头 + 25B AEAD <= PacketLimit
+	for i, p := range pkts {
+		if len(p)+parityHeaderSize+25 > PacketLimit {
+			t.Fatalf("pkt[%d] len=%d exceeds parity MTU budget", i, len(p))
+		}
+		if p[0]&0x06 != 0x06 {
+			t.Fatalf("pkt[%d] flags=%#x, want LTR|Recovery", i, p[0])
+		}
+	}
+	c.sendFrame(pkts, false, 0, 1000, 80_000_000, time.Time{})
+
+	_ = sink.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	buf := make([]byte, 2048)
+	videos := map[uint16][]byte{}
+	var parities [][]byte
+	for {
+		n, _, err := sink.ReadFrom(buf)
+		if err != nil {
+			break
+		}
+		kind, _, plain, err := Open(seal, DirToMobile, buf[:n])
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch kind {
+		case PacketVideo:
+			videos[binary.BigEndian.Uint16(plain[19:21])] = append([]byte(nil), plain...)
+		case PacketParity:
+			parities = append(parities, append([]byte(nil), plain...))
+		}
+	}
+	if len(videos) != len(pkts) || len(parities) != 2 {
+		t.Fatalf("videos=%d/%d parities=%d, want 2", len(videos), len(pkts), len(parities))
+	}
+	// 块 1 丢中间包，0-RTT 还原核验
+	dropMid := uint16(1003)
+	partial1 := make(map[uint16][]byte, len(videos)-1)
+	for k, v := range videos {
+		if k != dropMid {
+			partial1[k] = v
+		}
+	}
+	gotSeq, gotPlain := recoverSingleFromParity(t, parities[0], partial1)
+	if gotSeq != dropMid || !bytes.Equal(gotPlain, videos[dropMid]) {
+		t.Fatalf("mid recovery mismatch seq=%d", gotSeq)
+	}
+	// 块 2 丢最后一包（带 RTP Marker 的尾包），0-RTT 还原核验
+	dropTail := uint16(1000 + len(pkts) - 1)
+	partial2 := make(map[uint16][]byte, len(videos)-1)
+	for k, v := range videos {
+		if k != dropTail {
+			partial2[k] = v
+		}
+	}
+	gotSeq, gotPlain = recoverSingleFromParity(t, parities[1], partial2)
+	if gotSeq != dropTail || !bytes.Equal(gotPlain, videos[dropTail]) || gotPlain[18]&0x80 == 0 {
+		t.Fatalf("tail recovery mismatch seq=%d", gotSeq)
+	}
+
+	// < 3 Mbps 弱网档自动停发 PacketParity
+	cLow := &caster{conn: conn, sealAEAD: seal, peer: sink.LocalAddr(), bitrate: 800_000, stopped: make(chan struct{})}
+	t.Cleanup(func() { cLow.stop(nil) })
+	cLow.sendFrame(pkts[:4], false, 0, 2000, 80_000_000, time.Time{})
+	_ = sink.SetReadDeadline(time.Now().Add(60 * time.Millisecond))
+	for {
+		n, _, err := sink.ReadFrom(buf)
+		if err != nil {
+			break
+		}
+		kind, _, _, err := Open(seal, DirToMobile, buf[:n])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if kind == PacketParity {
+			t.Fatal("PacketParity sent below 3 Mbps threshold")
+		}
+	}
+}
+
+func TestPreferLTRRefreshCooldownAndAckFrame(t *testing.T) {
+	toMobile, toMac := TestKeys()
+	sealMobile, err := NewAEAD(toMobile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealMac, err := NewAEAD(toMac)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrlR, ctrlW := io.Pipe()
+	controls := make(chan Control, 16)
+	go func() {
+		for {
+			ctl, err := ReadControl(ctrlR)
+			if err != nil {
+				return
+			}
+			controls <- ctl
+		}
+	}()
+	c := &caster{
+		conn: conn, sealAEAD: sealMobile, openAEAD: sealMac, control: ctrlW,
+		stopped: make(chan struct{}), quietDeadline: time.Now().Add(time.Minute),
+		bitrate: 8_000_000, codec: CodecHEVC, latestFrame: 100,
+	}
+	c.rate.reset(time.Now(), c.bitrate, rateCeil)
+	go c.recv()
+	t.Cleanup(func() {
+		c.stop(nil)
+		ctrlW.Close()
+	})
+
+	phone := dialUDP(t, conn.LocalAddr().String())
+	var seq uint64
+	send := func(kind byte, body []byte) {
+		t.Helper()
+		seq++
+		pkt, err := Seal(sealMac, DirToMac, kind, seq, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := phone.Write(pkt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	nextCtrl := func(wait time.Duration) (Control, bool) {
+		t.Helper()
+		select {
+		case ctl := <-controls:
+			return ctl, true
+		case <-time.After(wait):
+			return Control{}, false
+		}
+	}
+
+	// 旧版 44B report 不发 CtrlAckFrame；新版 52B report 携带 lastGoodFrame 转发 CtrlAckFrame 且单调去重
+	rep44 := make([]byte, 44)
+	binary.BigEndian.PutUint32(rep44[12:16], 10)
+	binary.BigEndian.PutUint64(rep44[36:44], 1000)
+	send(PacketReport, rep44)
+	if !waitPeer(c, phone.LocalAddr().String()) {
+		t.Fatal("peer not learned")
+	}
+	if ctl, ok := nextCtrl(50 * time.Millisecond); ok {
+		t.Fatalf("44B report emitted unexpected control %+v", ctl)
+	}
+
+	rep52 := make([]byte, 52)
+	binary.BigEndian.PutUint32(rep52[12:16], 10)
+	binary.BigEndian.PutUint64(rep52[36:44], 2000)
+	binary.BigEndian.PutUint64(rep52[44:52], 77)
+	send(PacketReport, rep52)
+	ctl, ok := nextCtrl(200 * time.Millisecond)
+	if !ok || ctl.Kind != CtrlAckFrame || ctl.Frame != 77 {
+		t.Fatalf("got control %+v ok=%v, want CtrlAckFrame(77)", ctl, ok)
+	}
+	// 相同帧号不重复转发
+	send(PacketReport, rep52)
+	if ctl, ok := nextCtrl(40 * time.Millisecond); ok {
+		t.Fatalf("duplicate ack frame emitted %+v", ctl)
+	}
+
+	// PacketKeyframe([1]) 走 askRefresh（35ms 冷却、不置 waitKey），空载荷走 askKey（CtrlKeyframe）
+	send(PacketKeyframe, []byte{1})
+	ctl, ok = nextCtrl(200 * time.Millisecond)
+	if !ok || ctl.Kind != CtrlLTRRefresh {
+		t.Fatalf("preferLTR got %+v ok=%v, want CtrlLTRRefresh", ctl, ok)
+	}
+	// 35ms 内重复 preferLTR 被冷却拦住
+	send(PacketKeyframe, []byte{1})
+	if ctl, ok := nextCtrl(20 * time.Millisecond); ok {
+		t.Fatalf("preferLTR within cooldown emitted %+v", ctl)
+	}
+	// 超过 35ms 冷却后再次 preferLTR 放行
+	time.Sleep(25 * time.Millisecond)
+	send(PacketKeyframe, []byte{1})
+	ctl, ok = nextCtrl(200 * time.Millisecond)
+	if !ok || ctl.Kind != CtrlLTRRefresh {
+		t.Fatalf("second preferLTR got %+v ok=%v, want CtrlLTRRefresh", ctl, ok)
+	}
+	// 空载荷 PacketKeyframe 仍走强制 IDR（不受 askRefresh 冷却影响）
+	send(PacketKeyframe, nil)
+	ctl, ok = nextCtrl(200 * time.Millisecond)
+	if !ok || ctl.Kind != CtrlKeyframe {
+		t.Fatalf("empty keyframe got %+v ok=%v, want CtrlKeyframe", ctl, ok)
+	}
+}
+
+func TestRestartResetsLTRFrameAndBlocksStaleAck(t *testing.T) {
+	toMobile, toMac := TestKeys()
+	sealMobile, err := NewAEAD(toMobile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealMac, err := NewAEAD(toMac)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrlR, ctrlW := io.Pipe()
+	controls := make(chan Control, 32)
+	go func() {
+		for {
+			ctl, err := ReadControl(ctrlR)
+			if err != nil {
+				return
+			}
+			controls <- ctl
+		}
+	}()
+	framesR, framesW := io.Pipe()
+	c := &caster{
+		conn: conn, sealAEAD: sealMobile, openAEAD: sealMac, control: ctrlW,
+		stopped: make(chan struct{}), quietDeadline: time.Now().Add(time.Minute),
+		bitrate: 8_000_000, fps: 60, scale: 1, codec: CodecHEVC,
+	}
+	c.rate.reset(time.Now(), c.bitrate, rateCeil)
+	go c.recv()
+	readDone := make(chan struct{})
+	go func() {
+		_ = c.readFrames(framesR)
+		close(readDone)
+	}()
+	t.Cleanup(func() {
+		c.stop(nil)
+		framesW.Close()
+		<-readDone
+		ctrlW.Close()
+	})
+
+	phone := dialUDP(t, conn.LocalAddr().String())
+	var seq uint64
+	send := func(kind byte, body []byte) {
+		t.Helper()
+		seq++
+		pkt, err := Seal(sealMac, DirToMac, kind, seq, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := phone.Write(pkt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sendReport := func(monoUs, ackFrame uint64) {
+		t.Helper()
+		rep := make([]byte, 52)
+		binary.BigEndian.PutUint32(rep[12:16], 10)
+		binary.BigEndian.PutUint64(rep[36:44], monoUs)
+		binary.BigEndian.PutUint64(rep[44:52], ackFrame)
+		send(PacketReport, rep)
+	}
+	nextAck := func(wait time.Duration) (uint64, bool) {
+		t.Helper()
+		deadline := time.After(wait)
+		for {
+			select {
+			case ctl := <-controls:
+				if ctl.Kind == CtrlAckFrame {
+					return ctl.Frame, true
+				}
+			case <-deadline:
+				return 0, false
+			}
+		}
+	}
+	waitLatest := func(want uint64) {
+		t.Helper()
+		deadline := time.Now().Add(time.Second)
+		for time.Now().Before(deadline) {
+			c.mu.Lock()
+			got := c.latestFrame
+			c.mu.Unlock()
+			if got == want {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("latestFrame did not reach %d", want)
+	}
+
+	send(PacketHello, nil)
+	if !waitPeer(c, phone.LocalAddr().String()) {
+		t.Fatal("peer not learned")
+	}
+
+	// 旧子进程提交高帧号 7200，手机确认后正常下发 CtrlAckFrame(7200)
+	sampleNAL := []byte{0, 0, 0, 1, 0x26, 0x01, 0xaa, 0xbb}
+	if err := WriteFrame(framesW, Frame{Kind: KindVideo, Number: 7200, Keyframe: true, LTR: true, Payload: sampleNAL}); err != nil {
+		t.Fatal(err)
+	}
+	waitLatest(7200)
+	sendReport(1000, 7200)
+	if got, ok := nextAck(200 * time.Millisecond); !ok || got != 7200 {
+		t.Fatalf("initial ack ok=%v frame=%d, want 7200", ok, got)
+	}
+
+	// 子进程重启注入 StatusRestarted：resync 清零 ackedFrame/latestFrame/lastRefresh
+	c.mu.Lock()
+	c.lastRefresh = time.Now()
+	c.mu.Unlock()
+	if err := WriteFrame(framesW, Frame{Kind: KindStatus, Payload: []byte{StatusRestarted}}); err != nil {
+		t.Fatal(err)
+	}
+	waitLatest(0)
+	c.mu.Lock()
+	ackedAfterRestart := c.ackedFrame
+	refreshZero := c.lastRefresh.IsZero()
+	c.mu.Unlock()
+	if ackedAfterRestart != 0 || !refreshZero {
+		t.Fatalf("after restart ackedFrame=%d refreshZero=%v, want 0 true", ackedAfterRestart, refreshZero)
+	}
+
+	// 重启后新帧到达前，旧高帧号残余报告被拦截
+	sendReport(2000, 7200)
+	if got, ok := nextAck(60 * time.Millisecond); ok {
+		t.Fatalf("stale ack before new frame leaked: %d", got)
+	}
+
+	// 新子进程帧号从 1 重计：旧高帧号 7200 仍被拦截，新小帧号 1 正常下发 CtrlAckFrame(1)
+	if err := WriteFrame(framesW, Frame{Kind: KindVideo, Number: 1, Keyframe: true, LTR: true, Payload: sampleNAL}); err != nil {
+		t.Fatal(err)
+	}
+	waitLatest(1)
+	sendReport(3000, 7200)
+	if got, ok := nextAck(60 * time.Millisecond); ok {
+		t.Fatalf("stale ack after new frame 1 leaked: %d", got)
+	}
+	sendReport(4000, 1)
+	if got, ok := nextAck(200 * time.Millisecond); !ok || got != 1 {
+		t.Fatalf("new frame 1 ack ok=%v frame=%d, want 1", ok, got)
+	}
+
+	// 后续新帧号递增 2 继续正常确认
+	if err := WriteFrame(framesW, Frame{Kind: KindVideo, Number: 2, LTR: true, Payload: sampleNAL}); err != nil {
+		t.Fatal(err)
+	}
+	waitLatest(2)
+	sendReport(5000, 2)
+	if got, ok := nextAck(200 * time.Millisecond); !ok || got != 2 {
+		t.Fatalf("new frame 2 ack ok=%v frame=%d, want 2", ok, got)
+	}
+}
+
+func TestPreferLTRRefreshRTTEstAndCompat(t *testing.T) {
+	toMobile, toMac := TestKeys()
+	sealMobile, err := NewAEAD(toMobile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealMac, err := NewAEAD(toMac)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrlR, ctrlW := io.Pipe()
+	controls := make(chan Control, 16)
+	go func() {
+		for {
+			ctl, err := ReadControl(ctrlR)
+			if err != nil {
+				return
+			}
+			controls <- ctl
+		}
+	}()
+	c := &caster{
+		conn: conn, sealAEAD: sealMobile, openAEAD: sealMac, control: ctrlW,
+		stopped: make(chan struct{}), quietDeadline: time.Now().Add(time.Minute),
+		bitrate: 8_000_000, codec: CodecHEVC,
+	}
+	c.rate.reset(time.Now(), c.bitrate, rateCeil)
+	go c.recv()
+	t.Cleanup(func() {
+		c.stop(nil)
+		ctrlW.Close()
+	})
+
+	phone := dialUDP(t, conn.LocalAddr().String())
+	var seq uint64
+	send := func(kind byte, body []byte) {
+		t.Helper()
+		seq++
+		pkt, err := Seal(sealMac, DirToMac, kind, seq, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := phone.Write(pkt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	nextCtrl := func(wait time.Duration) (Control, bool) {
+		t.Helper()
+		select {
+		case ctl := <-controls:
+			return ctl, true
+		case <-time.After(wait):
+			return Control{}, false
+		}
+	}
+
+	// 向后兼容 1 字节 [1]：不改 rttEst，沿用默认 35ms refreshGap
+	send(PacketKeyframe, []byte{1})
+	ctl, ok := nextCtrl(200 * time.Millisecond)
+	if !ok || ctl.Kind != CtrlLTRRefresh {
+		t.Fatalf("legacy 1B preferLTR got %+v ok=%v, want CtrlLTRRefresh", ctl, ok)
+	}
+	c.mu.Lock()
+	gotRTT := c.rttEst
+	c.mu.Unlock()
+	if gotRTT != 0 {
+		t.Fatalf("legacy 1B changed rttEst=%s, want 0", gotRTT)
+	}
+	time.Sleep(45 * time.Millisecond)
+	send(PacketKeyframe, []byte{1})
+	ctl, ok = nextCtrl(200 * time.Millisecond)
+	if !ok || ctl.Kind != CtrlLTRRefresh {
+		t.Fatalf("second legacy 1B preferLTR got %+v ok=%v, want CtrlLTRRefresh", ctl, ok)
+	}
+
+	// 等满 160ms 后发 3 字节 [1, hi, lo] 携带 150ms RTT，更新 rttEst 并立即放行一次
+	time.Sleep(160 * time.Millisecond)
+	send(PacketKeyframe, []byte{1, 0x00, 0x96})
+	ctl, ok = nextCtrl(200 * time.Millisecond)
+	if !ok || ctl.Kind != CtrlLTRRefresh {
+		t.Fatalf("3B 150ms preferLTR got %+v ok=%v, want CtrlLTRRefresh", ctl, ok)
+	}
+	c.mu.Lock()
+	gotRTT = c.rttEst
+	c.mu.Unlock()
+	if gotRTT != 150*time.Millisecond {
+		t.Fatalf("rttEst=%s, want 150ms", gotRTT)
+	}
+
+	// 60ms 后（超过 35ms 默认冷却，但仍在 150ms RTT 冷却内）应被拦下
+	time.Sleep(60 * time.Millisecond)
+	send(PacketKeyframe, []byte{1, 0x00, 0x96})
+	if ctl, ok := nextCtrl(40 * time.Millisecond); ok {
+		t.Fatalf("preferLTR within 150ms RTT cooldown emitted %+v", ctl)
+	}
+
+	// 超过 150ms 冷却后再次发 150ms RTT 请求，放行
+	time.Sleep(70 * time.Millisecond)
+	send(PacketKeyframe, []byte{1, 0x00, 0x96})
+	ctl, ok = nextCtrl(200 * time.Millisecond)
+	if !ok || ctl.Kind != CtrlLTRRefresh {
+		t.Fatalf("preferLTR after 150ms RTT cooldown got %+v ok=%v, want CtrlLTRRefresh", ctl, ok)
+	}
+
+	// 发送 1000ms RTT（超上限），验证 rttEst 限幅至 500ms 且新冷却立即拦住紧邻请求
+	send(PacketKeyframe, []byte{1, 0x03, 0xe8})
+	if ctl, ok := nextCtrl(50 * time.Millisecond); ok {
+		t.Fatalf("clamped 500ms RTT cooldown leaked %+v", ctl)
+	}
+	c.mu.Lock()
+	gotRTT = c.rttEst
+	c.mu.Unlock()
+	if gotRTT != 500*time.Millisecond {
+		t.Fatalf("clamped rttEst=%s, want 500ms", gotRTT)
+	}
+
+	// 发送队列积压（>= 2 帧）时跳过 CtrlLTRRefresh，避免叠加大恢复帧加剧排队
+	c.mu.Lock()
+	c.lastRefresh = time.Time{}
+	c.rttEst = 0
+	c.queue = []Frame{{Number: 1}, {Number: 2}}
+	c.mu.Unlock()
+	send(PacketKeyframe, []byte{1})
+	if ctl, ok := nextCtrl(50 * time.Millisecond); ok {
+		t.Fatalf("queued>=2 leaked %+v", ctl)
+	}
+	c.mu.Lock()
+	c.queue = nil
+	c.mu.Unlock()
+	send(PacketKeyframe, []byte{1})
+	ctl, ok = nextCtrl(200 * time.Millisecond)
+	if !ok || ctl.Kind != CtrlLTRRefresh {
+		t.Fatalf("after queue drain got %+v ok=%v, want CtrlLTRRefresh", ctl, ok)
 	}
 }

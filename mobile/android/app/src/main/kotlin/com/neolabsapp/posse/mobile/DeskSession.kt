@@ -31,18 +31,33 @@ private const val KIND_INPUT = 4
 private const val KIND_KEYFRAME = 5
 private const val KIND_BEAT = 6
 private const val KIND_NACK = 7
+private const val KIND_TAIL = 8
+private const val KIND_PARITY = 9
 /// 一个补发请求最多点这么多个序号（u16），远小于包长上限
 private const val NACK_MAX = 64
 /// 一次缺这么多以上不点名补发，当成断档直接要关键帧
 private const val NACK_WINDOW = 512
+private const val PARITY_CACHE_SIZE = 512
+private const val PARITY_BLOCK_CAP = 32
+private const val PARITY_GRACE = 0.002
+private const val BACKUP_NACK_DELAY = 0.003
+private const val REFRESH_GAP = 0.035
 const val DESK_RELAY_TOKEN_LEN = 16
 
 class DeskException(val code: String, message: String) : Exception(message)
 
 private fun now(): Double = System.nanoTime() / 1e9
 
+private fun monoUs(): Long = System.nanoTime() / 1000L
+
 private fun beU16(b: ByteArray, off: Int): Int =
     ((b[off].toInt() and 0xff) shl 8) or (b[off + 1].toInt() and 0xff)
+
+private fun beU32(b: ByteArray, off: Int): Long =
+    ((b[off].toLong() and 0xff) shl 24) or
+        ((b[off + 1].toLong() and 0xff) shl 16) or
+        ((b[off + 2].toLong() and 0xff) shl 8) or
+        (b[off + 3].toLong() and 0xff)
 
 private fun beU64(b: ByteArray, off: Int): Long {
     var v = 0L
@@ -178,7 +193,14 @@ private class DeskShown(
     val decodeMs: Double = 0.0,
 )
 
-private class AccessUnit(val nals: List<ByteArray>, val frame: Long, val key: Boolean)
+private class AccessUnit(
+    val nals: List<ByteArray>,
+    val frame: Long,
+    val key: Boolean,
+    val ltr: Boolean = false,
+    val recovery: Boolean = false,
+    var silent: Boolean = false,
+)
 
 private fun nalType(nal: ByteArray): Int = if (nal.isEmpty()) 0 else (nal[0].toInt() shr 1) and 0x3f
 
@@ -186,31 +208,45 @@ private fun nalType(nal: ByteArray): Int = if (nal.isEmpty()) 0 else (nal[0].toI
 private class HevcDepacketizer {
     private var frame = 0L
     private var key = false
+    private var ltr = false
+    private var recovery = false
     private var expect = 0
     private var have = false
     private var broken = false
+    private var seenFrameStart = false
     private var nals = ArrayList<ByteArray>()
     private var fu: java.io.ByteArrayOutputStream? = null
 
-    fun reset() {
+    fun clearFrame() {
         have = false
         broken = false
         nals = ArrayList()
         fu = null
     }
 
+    fun reset() {
+        clearFrame()
+        seenFrameStart = false
+    }
+
     fun push(plain: ByteArray): AccessUnit? {
         if (plain.size < 29) return null
         val key = plain[0].toInt() and 1 != 0
+        val ltr = plain[0].toInt() and 2 != 0
+        val recovery = plain[0].toInt() and 4 != 0
+        val frameStart = plain[0].toInt() and 8 != 0
+        if (frameStart) seenFrameStart = true
         val number = beU64(plain, 1)
         val seq = beU16(plain, 19)
         val marker = plain[18].toInt() and 0x80 != 0
         if (!have || number != frame) {
             frame = number
             this.key = key
+            this.ltr = ltr
+            this.recovery = recovery
             expect = seq
             have = true
-            broken = false
+            broken = seenFrameStart && !frameStart
             nals = ArrayList()
             fu = null
         } else if (seq != expect) {
@@ -225,7 +261,7 @@ private class HevcDepacketizer {
         if (!marker) return null
         have = false
         if (broken || fu != null) return null
-        return AccessUnit(nals.filter { it.isNotEmpty() }, frame, this.key)
+        return AccessUnit(nals.filter { it.isNotEmpty() }, frame, this.key, this.ltr, this.recovery)
     }
 
     private fun take(p: ByteArray, off: Int) {
@@ -331,6 +367,7 @@ private class BitReader(private val b: ByteArray) {
 /// onBroken 的参数表示这个解码器一帧都没出就坏了：多半是它不认这种 Surface。
 private class DeskDecoder(
     private val onImage: (width: Int, height: Int, ms: Double) -> Unit,
+    private val onDecodedLTR: (frame: Long) -> Unit,
     private val onBroken: (unrendered: Boolean) -> Unit,
 ) {
     private val thread = HandlerThread("posse.desk.decode").apply { start() }
@@ -341,6 +378,8 @@ private class DeskDecoder(
     private val pending = ArrayDeque<AccessUnit>()
     private val free = ArrayDeque<Int>()
     private val started = HashMap<Long, Double>()
+    private val silentPts = HashSet<Long>()
+    private val ltrPts = HashMap<Long, Long>()
     private var pts = 0L
     private var width = 0
     private var height = 0
@@ -450,13 +489,19 @@ private class DeskDecoder(
 
         override fun onOutputBufferAvailable(c: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
             if (c !== codec) return
+            val silent = silentPts.remove(info.presentationTimeUs)
+            val ltrFrame = ltrPts.remove(info.presentationTimeUs)
             val start = started.remove(info.presentationTimeUs)
+            val render = !silent && info.size > 0
             try {
-                c.releaseOutputBuffer(index, info.size > 0)
+                c.releaseOutputBuffer(index, render)
             } catch (e: IllegalStateException) {
                 return
             }
-            if (info.size > 0) {
+            if (ltrFrame != null) {
+                onDecodedLTR(ltrFrame)
+            }
+            if (render) {
                 rendered = true
                 val ms = if (start != null) (now() - start) * 1000 else 0.0
                 onImage(width, height, ms)
@@ -505,8 +550,17 @@ private class DeskDecoder(
                     size += 4 + nal.size
                 }
                 val t = pts++
-                started[t] = now()
-                if (started.size > 64) started.keys.minOrNull()?.let { started.remove(it) }
+                if (unit.ltr) {
+                    ltrPts[t] = unit.frame
+                    if (ltrPts.size > 128) ltrPts.keys.minOrNull()?.let { ltrPts.remove(it) }
+                }
+                if (unit.silent) {
+                    silentPts.add(t)
+                    if (silentPts.size > 128) silentPts.minOrNull()?.let { silentPts.remove(it) }
+                } else {
+                    started[t] = now()
+                    if (started.size > 64) started.keys.minOrNull()?.let { started.remove(it) }
+                }
                 c.queueInputBuffer(index, 0, size, t, 0)
             } catch (e: Exception) {
                 // 缓冲不够大或解码器已经坏了：重建，等关键帧
@@ -527,6 +581,8 @@ private class DeskDecoder(
         pending.clear()
         free.clear()
         started.clear()
+        silentPts.clear()
+        ltrPts.clear()
         try {
             c.stop()
         } catch (_: Exception) {
@@ -567,11 +623,18 @@ fun deskCanDecodeHevc(): Boolean =
         !info.isEncoder && info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_HEVC, true) }
     }
 
-private class Miss(val found: Double) {
+private class Miss(val found: Double, var graceUntil: Double = 0.0) {
     var firstAsk = 0.0
     var lastAsk = 0.0
     var asked = 0
 }
+
+private class ParityBlock(
+    val baseSeq: Int,
+    val count: Int,
+    val lenXor: Int,
+    val bodyXor: ByteArray,
+)
 
 /// 专门的线程收 UDP。视频包在这里解密、拆 RTP、交给硬解，不经 Dart。
 class DeskSession(
@@ -613,12 +676,13 @@ class DeskSession(
     private val depacketizer = HevcDepacketizer()
     private val replay = DeskReplay()
     private val decoderBroken = AtomicBoolean(false)
-    private val decoder: DeskDecoder = DeskDecoder(::noteDecoded) { unrendered ->
+    private val decoder: DeskDecoder = DeskDecoder(::noteDecoded, ::noteDecodedLTR) { unrendered ->
         if (unrendered && !view) {
             view = true
             // 不再往纹理上配；等平台视图建好交来它的 Surface
             this.decoder.setSurface(null)
         }
+        synchronized(statsLock) { decodeErrors++ }
         decoderBroken.set(true)
     }
     /// 输入从主线程来，安卓不让主线程收发网络（会抛 NetworkOnMainThreadException），按序交给这条线程发
@@ -636,6 +700,20 @@ class DeskSession(
     private var highest = 0
     private val missing = HashMap<Int, Miss>()
     private var rtt = 0.15
+    private var hasMeasuredRtt = false
+    private var lastEchoedMonoUs = 0L
+    private var silentDecoded = 0
+    private var parityRecovered = 0
+    private var ltrRecoveries = 0
+    private var parityActive = false
+    private val parityCacheSeq = IntArray(PARITY_CACHE_SIZE) { -1 }
+    private val parityCacheData = arrayOfNulls<ByteArray>(PARITY_CACHE_SIZE)
+    private val parityBlocks = ArrayList<ParityBlock>()
+    private var lastGoodFrame = 0L
+    private var confirmedLTRFrame = 0L
+    private var decodeErrors = 0
+    private var needIDR = false
+    private var lastRefreshAsk = 0.0
     private var fillFrame: Long? = null
     private var nextKeyNow = false
     private var lossInterval = 0L
@@ -770,6 +848,19 @@ class DeskSession(
         highest = 0
         held.clear()
         missing.clear()
+        rtt = 0.15
+        hasMeasuredRtt = false
+        lastEchoedMonoUs = 0L
+        silentDecoded = 0
+        parityRecovered = 0
+        ltrRecoveries = 0
+        parityActive = false
+        parityCacheSeq.fill(-1)
+        parityCacheData.fill(null)
+        parityBlocks.clear()
+        lastGoodFrame = 0L
+        needIDR = false
+        lastRefreshAsk = 0.0
         fillFrame = null
         lastFrameAt = 0.0
         lossInterval = 0
@@ -779,6 +870,8 @@ class DeskSession(
         delays.clear()
         delayFloor.clear()
         synchronized(statsLock) {
+            confirmedLTRFrame = 0L
+            decodeErrors = 0
             videoRate.reset()
             receivedAt.clear()
             decodedAt.clear()
@@ -827,8 +920,15 @@ class DeskSession(
                     nextKey = t
                     nextStats = t
                 }
-                if (decoderBroken.getAndSet(false)) markLost()
+                if (decoderBroken.getAndSet(false)) {
+                    needIDR = true
+                    markLost()
+                }
                 val t = now()
+                if (syncConfirmedLTRFrame()) {
+                    sendReport()
+                    nextReport = t + 0.1
+                }
                 if (relay != null && t >= nextRegister) {
                     registerRelay()
                     nextRegister = t + 5
@@ -896,6 +996,14 @@ class DeskSession(
                     noteBeat(opened.third)
                     continue
                 }
+                if (opened.first == KIND_TAIL) {
+                    noteTail(opened.third, now())
+                    continue
+                }
+                if (opened.first == KIND_PARITY) {
+                    noteParity(opened.third, now())
+                    continue
+                }
                 if (opened.first != KIND_VIDEO) continue
                 gotVideo = true
                 if (opened.third.size < 29) continue
@@ -924,11 +1032,24 @@ class DeskSession(
         }
     }
 
+    private fun cacheVideo(seq: Int, plain: ByteArray) {
+        val idx = seq and 0x1ff
+        parityCacheSeq[idx] = seq
+        parityCacheData[idx] = plain
+    }
+
+    private fun cachedVideo(seq: Int): ByteArray? {
+        val idx = seq and 0x1ff
+        return if (parityCacheSeq[idx] == seq) parityCacheData[idx] else null
+    }
+
     /// 一个视频包按 RTP 序号排进来。正好是下一个就交给拆包，再把排在后面已经到了的接着交；
     /// 跳过了几个就记成丢包：Mac 认补发时先存着、点名要缺的，不认时照旧跳过去、要关键帧。
-    private fun receive(plain: ByteArray, arrival: Double) {
+    private fun receive(plain: ByteArray, arrival: Double, fromParity: Boolean = false) {
         val seq = beU16(plain, 19)
-        packetsInterval++
+        if (!fromParity) {
+            packetsInterval++
+        }
         if (!haveSeq) {
             expect = seq
             highest = seq
@@ -937,17 +1058,21 @@ class DeskSession(
         val ahead = (seq - expect) and 0xffff
         // 回绕过来的旧包、重复的补发
         if (ahead >= 32768) return
-        var filled = false
+        cacheVideo(seq, plain)
+        var filled = fromParity
         val miss = missing.remove(seq)
         if (miss != null) {
             filled = true
-            if (miss.asked > 0) {
-                // 点过不止一次的分不清是哪次补上的，按最早那次算，估计只会偏大
+            if (!fromParity && !hasMeasuredRtt && miss.asked > 0) {
+                // 仅在连旧 Mac 尚未收到单调时钟回显时兜底估算 RTT
                 rtt = rtt * 0.8 + maxOf(arrival - miss.firstAsk, 0.005) * 0.2
             }
         } else if (ahead > 0 && held.containsKey(seq)) {
             return
         }
+        var addedMissing = false
+        var immediateNack = false
+        var burstMiss = false
         // highest 比 expect 还小一个（前面的都交了）时 far 是 -1
         val far = ((highest - expect) and 0xffff).toShort().toInt()
         if (ahead > far) {
@@ -957,52 +1082,286 @@ class DeskSession(
                 lossTotal += gap
             }
             if (nack && gap > 0 && gap <= NACK_WINDOW) {
+                val useGrace = parityActive && gap == 1
+                val grace = if (useGrace) arrival + PARITY_GRACE else 0.0
                 var s = (highest + 1) and 0xffff
                 while (s != seq) {
-                    missing[s] = Miss(arrival)
+                    if (!missing.containsKey(s) && !held.containsKey(s)) {
+                        missing[s] = Miss(arrival, grace)
+                        addedMissing = true
+                    }
                     s = (s + 1) and 0xffff
                 }
+                if (!useGrace) immediateNack = true
+                if (gap >= 3) burstMiss = true
             } else if (gap > 0) {
                 // 不能补，或者一下断了太多（补也来不及）：跳过缺的，拆包看到序号断了会丢掉这一帧，接着等关键帧
                 held.clear()
                 missing.clear()
+                depacketizer.clearFrame()
                 expect = seq
                 highest = seq
                 markLost()
-                deliver(plain, arrival, false)
+                val ready = ArrayList<AccessUnit>()
+                collectUnit(plain, arrival, false, ready)
+                flushUnits(ready)
                 return
             }
             highest = seq
         }
         if (seq == expect) {
-            deliver(plain, arrival, filled)
-            drain()
+            val ready = ArrayList<AccessUnit>()
+            collectUnit(plain, arrival, filled, ready)
+            drain(ready)
+            flushUnits(ready)
         } else {
             held[seq] = plain to arrival
+        }
+        if (addedMissing && missing.isNotEmpty()) {
+            val nearMissing = missing.keys.filter { ((it - expect) and 0xffff) < 12 }
+            if (nearMissing.size >= 2) {
+                for (s in nearMissing) missing[s]?.graceUntil = 0.0
+                immediateNack = true
+            }
+            if (burstMiss) {
+                maybeRequestRefresh(arrival)
+            }
+        }
+        if (!fromParity && parityBlocks.isNotEmpty()) {
+            tryResolveParity(arrival)
+        }
+        val recoveryPkt = (plain[0].toInt() and 0x05) != 0
+        if (immediateNack || (recoveryPkt && missing.containsKey(expect))) {
+            serviceMissing(arrival)
+        }
+    }
+
+    /// 接收块级 XOR 奇偶冗余包并尝试 0-RTT 还原块内单包缺失。
+    private fun noteParity(plain: ByteArray, t: Double) {
+        if (plain.size < 6) return
+        val baseSeq = beU16(plain, 0)
+        val count = plain[2].toInt() and 0xff
+        if (count < 1 || count > 10) return
+        parityActive = true
+        val block = ParityBlock(
+            baseSeq = baseSeq,
+            count = count,
+            lenXor = beU16(plain, 4),
+            bodyXor = plain.copyOfRange(6, plain.size),
+        )
+        parityBlocks.add(block)
+        while (parityBlocks.size > PARITY_BLOCK_CAP) {
+            parityBlocks.removeAt(0)
+        }
+        tryResolveParity(t)
+        if (parityBlocks.any { it.baseSeq == baseSeq && it.count == count }) {
+            var cleared = false
+            var missingInBlock = 0
+            for (i in 0 until count) {
+                val s = (baseSeq + i) and 0xffff
+                val m = missing[s]
+                if (m != null) {
+                    missingInBlock++
+                    if (m.graceUntil > 0.0) {
+                        m.graceUntil = 0.0
+                        cleared = true
+                    }
+                }
+            }
+            if (missingInBlock >= 3) {
+                maybeRequestRefresh(t)
+            }
+            if (cleared || missingInBlock >= 2) {
+                serviceMissing(t)
+            }
+        }
+    }
+
+    private fun tryResolveParity(arrival: Double) {
+        if (!haveSeq || parityBlocks.isEmpty()) return
+        var progress = true
+        while (progress) {
+            progress = false
+            val kept = ArrayList<ParityBlock>(parityBlocks.size)
+            val recovered = ArrayList<ByteArray>()
+            for (block in parityBlocks) {
+                val lastSeq = (block.baseSeq + block.count - 1) and 0xffff
+                if (((lastSeq - expect) and 0xffff) >= 32768) continue
+                var missSeq = 0
+                var missCount = 0
+                for (i in 0 until block.count) {
+                    val s = (block.baseSeq + i) and 0xffff
+                    if (cachedVideo(s) == null) {
+                        missSeq = s
+                        missCount++
+                    }
+                }
+                if (missCount == 0) continue
+                if (missCount > 1) {
+                    kept.add(block)
+                    continue
+                }
+                if (((missSeq - expect) and 0xffff) >= 32768) continue
+                var lenXor = block.lenXor
+                for (i in 0 until block.count) {
+                    val s = (block.baseSeq + i) and 0xffff
+                    if (s == missSeq) continue
+                    cachedVideo(s)?.let { lenXor = lenXor xor it.size }
+                }
+                val recLen = lenXor and 0xffff
+                if (recLen < 29 || recLen > block.bodyXor.size) continue
+                val bytes = block.bodyXor.copyOf(recLen)
+                for (i in 0 until block.count) {
+                    val s = (block.baseSeq + i) and 0xffff
+                    if (s == missSeq) continue
+                    val p = cachedVideo(s) ?: continue
+                    val n = minOf(p.size, recLen)
+                    for (j in 0 until n) {
+                        bytes[j] = (bytes[j].toInt() xor p[j].toInt()).toByte()
+                    }
+                }
+                if (beU16(bytes, 19) != missSeq) continue
+                recovered.add(bytes)
+            }
+            parityBlocks.clear()
+            parityBlocks.addAll(kept)
+            for (recPlain in recovered) {
+                parityRecovered++
+                progress = true
+                receive(recPlain, arrival, fromParity = true)
+            }
+        }
+    }
+
+    /// 帧尾序号探测：Mac 发完帧尾后 4ms 无新帧时发来 lastSeq，用于在下一帧到达前尽早察觉尾包丢失。
+    private fun noteTail(plain: ByteArray, t: Double) {
+        if (plain.size < 2 || !haveSeq) return
+        val lastSeq = beU16(plain, 0)
+        val ahead = (lastSeq - expect) and 0xffff
+        if (ahead >= 32768) return
+        val far = ((highest - expect) and 0xffff).toShort().toInt()
+        val gap = ahead - far
+        if (gap <= 0) return
+        lossInterval += gap
+        lossTotal += gap
+        if (nack && gap <= NACK_WINDOW) {
+            var s = (highest + 1) and 0xffff
+            repeat(gap) {
+                if (!missing.containsKey(s) && !held.containsKey(s)) {
+                    missing[s] = Miss(t, 0.0)
+                }
+                s = (s + 1) and 0xffff
+            }
+            highest = lastSeq
+            if (gap >= 3) {
+                maybeRequestRefresh(t)
+            }
+            serviceMissing(t)
+        } else {
+            held.clear()
+            missing.clear()
+            depacketizer.clearFrame()
+            expect = (lastSeq + 1) and 0xffff
+            highest = lastSeq
+            markLost()
         }
     }
 
     /// 把从 expect 起已经到了的包按序交出去，碰到还缺的停下。
-    private fun drain() {
+    private fun drain(ready: ArrayList<AccessUnit>) {
         while (true) {
             val (plain, at) = held.remove(expect) ?: return
-            deliver(plain, at, false)
+            collectUnit(plain, at, false, ready)
         }
     }
 
-    /// 点名要缺的包：新缺的马上要，没补上的隔一会儿再要，最多三次。最前面缺的那个等太久（或者攒的包太多）
-    /// 就不等了：跳到下一个到了的包，拆包丢掉缺了的帧，要关键帧。
+    private fun maybeRequestRefresh(t: Double) {
+        if (!primed || t - lastRefreshAsk < REFRESH_GAP) return
+        lastRefreshAsk = t
+        val rttMs = Math.round(rtt * 1000.0).toInt().coerceIn(1, 1000)
+        send(KIND_KEYFRAME, byteArrayOf(1, (rttMs shr 8).toByte(), (rttMs and 0xff).toByte()))
+    }
+
+    /// 在 held 中查找一整帧完整收齐的恢复帧（key || flagRecovery），从首包到 RTP Marker 尾包序号连续齐全。
+    private fun findCompleteRecoveryInHeld(): Pair<Int, Boolean>? {
+        if (held.isEmpty()) return null
+        val ordered = held.keys.sortedBy { (it - expect) and 0xffff }
+        val seenFrames = HashSet<Long>()
+        var best: Pair<Int, Boolean>? = null
+        for (seq in ordered) {
+            val plain = held[seq]?.first ?: continue
+            val frameNum = beU64(plain, 1)
+            if (!seenFrames.add(frameNum)) continue
+            val isKey = (plain[0].toInt() and 0x01) != 0
+            val isRecovery = (plain[0].toInt() and 0x04) != 0
+            if (!isKey && !(primed && !needIDR && isRecovery)) continue
+            if ((plain[0].toInt() and 0x08) == 0) {
+                val prev = cachedVideo((seq - 1) and 0xffff)
+                if (prev != null) {
+                    if (beU64(prev, 1) == frameNum) continue
+                } else if (plain.size >= 32) {
+                    val fuType = (plain[29].toInt() shr 1) and 0x3f
+                    if (fuType == 49 && (plain[31].toInt() and 0x80) == 0) continue
+                }
+            }
+            var cur = seq
+            var complete = false
+            while (true) {
+                val p = held[cur]?.first ?: break
+                if (beU64(p, 1) != frameNum) break
+                if ((p[18].toInt() and 0x80) != 0) {
+                    complete = true
+                    break
+                }
+                cur = (cur + 1) and 0xffff
+            }
+            if (complete) {
+                best = seq to (isRecovery && !isKey)
+            }
+        }
+        return best
+    }
+
+    private fun skipToRecovery(recoveryStartSeq: Int, isLTR: Boolean) {
+        var s = expect
+        while (s != recoveryStartSeq) {
+            missing.remove(s)
+            held.remove(s)
+            s = (s + 1) and 0xffff
+        }
+        depacketizer.clearFrame()
+        expect = recoveryStartSeq
+        if (!waitingKey) {
+            if (isLTR) ltrRecoveries++ else recoveries++
+        }
+        val ready = ArrayList<AccessUnit>()
+        drain(ready)
+        flushUnits(ready)
+    }
+
+    /// 点名要缺的包：新缺的马上要（带奇偶宽限的到期再要），3ms 后跟发 1 次轻量备份 NACK 抵御上行单包丢包，
+    /// 后续按紧凑重试间隔跨 RTT 再要，最多四次。最前缺包达短预算且 held 已有完整恢复帧时直接无花屏跳帧。
     private fun serviceMissing(t: Double) {
         if (!nack || missing.isEmpty()) return
-        val retry = maxOf(rtt * 1.5, 0.04)
+        val retry = minOf(maxOf(rtt * 1.15 + 0.005, 0.012), 0.25)
         val ask = ArrayList<Int>()
         for ((seq, miss) in missing) {
-            if (miss.asked < 3 && t - miss.lastAsk >= retry) {
-                ask.add(seq)
-                miss.lastAsk = t
-                if (miss.asked == 0) miss.firstAsk = t
-                miss.asked++
+            if (miss.asked < 4) {
+                val ready = when (miss.asked) {
+                    0 -> t >= miss.graceUntil
+                    1 -> t - miss.lastAsk >= BACKUP_NACK_DELAY
+                    else -> t - miss.lastAsk >= retry
+                }
+                if (ready) {
+                    ask.add(seq)
+                    miss.lastAsk = t
+                    if (miss.asked == 0) miss.firstAsk = t
+                    miss.asked++
+                }
             }
+        }
+        if (ask.size > 1) {
+            ask.sortBy { (it - expect) and 0xffff }
         }
         var start = 0
         while (start < ask.size) {
@@ -1015,13 +1374,30 @@ class DeskSession(
             send(KIND_NACK, raw)
             start = end
         }
-        val giveUp = minOf(maxOf(rtt * 3 + 0.1, 0.25), 1.0)
         val first = missing[expect] ?: return
+        val preAsk = maxOf(rtt * 1.15, 0.025)
+        if (t - first.found >= preAsk) {
+            maybeRequestRefresh(t)
+        }
+        val shortGiveUp = minOf(maxOf(rtt * 1.6, 0.042), 0.12)
+        val ltrSkipWait = minOf(maxOf(rtt * 0.75, 0.015), shortGiveUp)
+        val wait = t - first.found
+        val rec = findCompleteRecoveryInHeld()
+        if (rec != null) {
+            val canSkip = if (rec.second) wait >= ltrSkipWait else wait >= shortGiveUp
+            if (canSkip) {
+                skipToRecovery(rec.first, rec.second)
+                return
+            }
+        }
+        val giveUp = minOf(maxOf(rtt * 3 + 0.1, 0.25), 1.0)
         if (!(t - first.found > giveUp || held.size > 2048)) return
         // 下一个已经到了的包
         val resume = held.keys.minByOrNull { (it - expect) and 0xffff }
         if (resume == null) {
             missing.clear()
+            expect = (highest + 1) and 0xffff
+            markLost()
             return
         }
         var s = expect
@@ -1029,9 +1405,12 @@ class DeskSession(
             missing.remove(s)
             s = (s + 1) and 0xffff
         }
+        depacketizer.clearFrame()
         expect = resume
         markLost()
-        drain()
+        val ready = ArrayList<AccessUnit>()
+        drain(ready)
+        flushUnits(ready)
     }
 
     private fun markLost() {
@@ -1042,20 +1421,33 @@ class DeskSession(
         }
     }
 
-    private fun deliver(plain: ByteArray, arrival: Double, filled: Boolean) {
+    private fun collectUnit(plain: ByteArray, arrival: Double, filled: Boolean, ready: ArrayList<AccessUnit>) {
         expect = if (plain.size >= 21) (beU16(plain, 19) + 1) and 0xffff else (expect + 1) and 0xffff
         val number = beU64(plain, 1)
         if (filled) fillFrame = number
         val unit = depacketizer.push(plain) ?: return
         val idr = unit.nals.any { nalType(it) in 16..21 }
         if (waitingKey) {
-            if (unit.key || idr) {
-                if (primed) recoveries++
+            if (unit.key || idr || (primed && !needIDR && unit.recovery)) {
+                if (primed) {
+                    if (unit.recovery && !unit.key && !idr) ltrRecoveries++ else recoveries++
+                }
+                if (unit.key || idr) needIDR = false
                 waitingKey = false
                 primed = true
             } else {
                 return
             }
+        } else if (unit.key || idr) {
+            needIDR = false
+        }
+        if (unit.key || idr) {
+            val rolledBack = synchronized(statsLock) {
+                val rb = unit.frame <= lastGoodFrame || unit.frame <= confirmedLTRFrame
+                if (rb) confirmedLTRFrame = 0L
+                rb
+            }
+            if (rolledBack) lastGoodFrame = 0L
         }
         if (fillFrame == unit.frame) {
             lastFrameAt = 0.0
@@ -1067,8 +1459,23 @@ class DeskSession(
             lastFrameAt = maxOf(arrival, lastFrameAt)
             noteDelay(beU64(plain, 9))
         }
-        noteVideo(unit, now())
-        decoder.push(unit)
+        ready.add(unit)
+    }
+
+    /// 同一次收包/drain 拼出多帧时，前 count-1 帧静默推进参考链、仅最后一帧渲染上屏。
+    private fun flushUnits(ready: ArrayList<AccessUnit>) {
+        if (ready.isEmpty()) return
+        val t = now()
+        val lastIndex = ready.size - 1
+        for (i in 0 until ready.size) {
+            val unit = ready[i]
+            if (i < lastIndex) {
+                unit.silent = true
+                silentDecoded++
+            }
+            noteVideo(unit, t)
+            decoder.push(unit)
+        }
     }
 
     private fun sendReport() {
@@ -1081,7 +1488,7 @@ class DeskSession(
         packetsInterval = 0
         gapsUs.clear()
         delays.clear()
-        val raw = java.nio.ByteBuffer.allocate(8 + 4 + 4 + 8 + 8 + 4)
+        val raw = java.nio.ByteBuffer.allocate(8 + 4 + 4 + 8 + 8 + 4 + 8 + 8)
         raw.putLong(high.toLong())
         raw.putInt(loss.toInt())
         raw.putInt(packets.toInt())
@@ -1089,6 +1496,9 @@ class DeskSession(
         raw.putLong(queue ?: 0)
         raw.putLong(if (queue == null) 0 else 1)
         raw.putInt(gap.toInt())
+        raw.putLong(monoUs())
+        syncConfirmedLTRFrame()
+        raw.putLong(lastGoodFrame)
         send(KIND_REPORT, raw.array())
     }
 
@@ -1116,10 +1526,25 @@ class DeskSession(
         return minOf(queue * 1_000_000, 4294967295.0).toLong()
     }
 
-    /// beat 明文 16 字节、大端：前 8 字节是时刻，后 8 字节是已执行的必达序号。
+    /// beat 明文基础 16 字节（大端）：时刻 + 已执行的必达序号；28 字节起附加 echoMonoUs(8B) + holdUs(4B)。
     private fun noteBeat(plain: ByteArray) {
         if (plain.size < 16) return
         inputAck = beU64(plain, 8)
+        if (plain.size >= 28) {
+            val echoMonoUs = beU64(plain, 16)
+            val holdUs = beU32(plain, 24)
+            val nowMonoUs = monoUs()
+            if (echoMonoUs > lastEchoedMonoUs && echoMonoUs <= Long.MAX_VALUE - holdUs && nowMonoUs > echoMonoUs + holdUs) {
+                lastEchoedMonoUs = echoMonoUs
+                val sample = minOf(maxOf((nowMonoUs - echoMonoUs - holdUs) / 1_000_000.0, 0.002), 10.0)
+                if (!hasMeasuredRtt) {
+                    rtt = sample
+                    hasMeasuredRtt = true
+                } else {
+                    rtt = rtt * 0.75 + sample * 0.25
+                }
+            }
+        }
         emitStats(now())
     }
 
@@ -1227,6 +1652,22 @@ class DeskSession(
         }
     }
 
+    private fun noteDecodedLTR(frame: Long) {
+        synchronized(statsLock) {
+            if (frame > confirmedLTRFrame) confirmedLTRFrame = frame
+        }
+    }
+
+    private fun syncConfirmedLTRFrame(): Boolean {
+        val confirmed = synchronized(statsLock) { confirmedLTRFrame }
+        if (confirmed > lastGoodFrame) {
+            val first = lastGoodFrame == 0L
+            lastGoodFrame = confirmed
+            return first
+        }
+        return false
+    }
+
     private fun noteDecoded(width: Int, height: Int, ms: Double) {
         val t = now()
         synchronized(statsLock) {
@@ -1244,6 +1685,7 @@ class DeskSession(
         val show: DeskShown
         val width: Int
         val height: Int
+        val errs: Int
         synchronized(statsLock) {
             if (shownAt > 0 && t - shownAt >= 1) {
                 shownAt = t
@@ -1263,6 +1705,7 @@ class DeskSession(
             show = shown
             width = pictureWidth
             height = pictureHeight
+            errs = decodeErrors
         }
         val stats = HashMap<String, Any>()
         stats["fps"] = show.fps
@@ -1272,7 +1715,12 @@ class DeskSession(
         stats["still"] = show.still
         stats["loss"] = lossTotal
         stats["decodeMs"] = show.decodeMs
+        stats["decodeErrors"] = errs
         stats["recoveries"] = recoveries
+        stats["ltrRecoveries"] = ltrRecoveries
+        stats["parityRecovered"] = parityRecovered
+        stats["silentDecoded"] = silentDecoded
+        stats["rttMs"] = rtt * 1000.0
         stats["width"] = width
         stats["height"] = height
         stats["video"] = gotVideo
@@ -1286,8 +1734,8 @@ class DeskSession(
     private fun openSocket(): DatagramSocket? = try {
         DatagramSocket(null).apply {
             bind(InetSocketAddress(0))
-            // 没包来时也要醒得勤一点：缺的包隔几十毫秒要再点名一次
-            soTimeout = 20
+            // 没包来时也要醒得勤一点：3 ms 唤醒粒度确保奇偶宽限到期、备份 NACK 与紧凑重试按时触发
+            soTimeout = 3
             // 默认接收缓冲很小，关键帧连续十几个包会在套接字里被丢掉。
             receiveBufferSize = 1 shl 20
         }

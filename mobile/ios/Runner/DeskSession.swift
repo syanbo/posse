@@ -14,10 +14,17 @@ private let deskKindInput: UInt8 = 4
 private let deskKindKeyframe: UInt8 = 5
 private let deskKindBeat: UInt8 = 6
 private let deskKindNack: UInt8 = 7
+private let deskKindTail: UInt8 = 8
+private let deskKindParity: UInt8 = 9
 /// 一个补发请求最多点这么多个序号（u16），远小于包长上限
 private let deskNackMax = 64
 /// 一次缺这么多以上不点名补发，当成断档直接要关键帧
 private let deskNackWindow = 512
+private let deskParityCacheSize = 512
+private let deskParityBlockCap = 32
+private let deskParityGrace: Double = 0.002
+private let deskBackupNackDelay: Double = 0.003
+private let deskRefreshGap: Double = 0.035
 
 enum DeskCodec: String {
   case hevc
@@ -112,10 +119,20 @@ private func beU16(_ data: Data, _ offset: Int) -> UInt16 {
   return UInt16(bigEndian: value)
 }
 
+private func beU32(_ data: Data, _ offset: Int) -> UInt32 {
+  var value: UInt32 = 0
+  _ = withUnsafeMutableBytes(of: &value) { data.copyBytes(to: $0, from: offset ..< offset + 4) }
+  return UInt32(bigEndian: value)
+}
+
 private func beU64(_ data: Data, _ offset: Int) -> UInt64 {
   var value: UInt64 = 0
   _ = withUnsafeMutableBytes(of: &value) { data.copyBytes(to: $0, from: offset ..< offset + 8) }
   return UInt64(bigEndian: value)
+}
+
+private func deskMonoUs() -> UInt64 {
+  DispatchTime.now().uptimeNanoseconds / 1000
 }
 
 /// 1024 位滑动窗口，和 WireGuard 一样：乱序照收，重复的和落在窗口前的丢掉。
@@ -226,10 +243,14 @@ struct DeskAccessUnit {
   let frame: UInt64
   let capture: Int64
   let key: Bool
+  let ltr: Bool
+  let recovery: Bool
+  var silent = false
 }
 
 protocol DeskDepacketizer: AnyObject {
   func push(_ plain: Data) -> DeskAccessUnit?
+  func clearFrame()
   func reset()
 }
 
@@ -247,22 +268,34 @@ private final class HevcDepacketizer: DeskDepacketizer {
   private var frame: UInt64 = 0
   private var capture: Int64 = 0
   private var key = false
+  private var ltr = false
+  private var recovery = false
   private var expect: UInt16 = 0
   private var have = false
   private var broken = false
+  private var seenFrameStart = false
   private var nals: [Data] = []
   private var fu = Data()
 
-  func reset() {
+  func clearFrame() {
     have = false
     broken = false
     nals = []
     fu = Data()
   }
 
+  func reset() {
+    clearFrame()
+    seenFrameStart = false
+  }
+
   func push(_ plain: Data) -> DeskAccessUnit? {
     guard plain.count >= 17 + 12 else { return nil }
     let key = plain[0] & 1 != 0
+    let ltr = plain[0] & 2 != 0
+    let recovery = plain[0] & 4 != 0
+    let frameStart = plain[0] & 8 != 0
+    if frameStart { seenFrameStart = true }
     let number = beU64(plain, 1)
     let capture = Int64(bitPattern: beU64(plain, 9))
     let seq = beU16(plain, 19)
@@ -272,9 +305,12 @@ private final class HevcDepacketizer: DeskDepacketizer {
       frame = number
       self.capture = capture
       self.key = key
+      self.ltr = ltr
+      self.recovery = recovery
       expect = seq
       have = true
-      broken = false
+      // 新版 Mac 在每帧首包置 bit 3；若跳过缺口从帧中段开始收（例如多 slice 帧缺了首 slice），直接标残缺防止花屏/解码错
+      broken = seenFrameStart && !frameStart
       nals = []
       fu = Data()
     } else if seq != expect {
@@ -293,7 +329,9 @@ private final class HevcDepacketizer: DeskDepacketizer {
       nals: nals.filter { !$0.isEmpty },
       frame: frame,
       capture: self.capture,
-      key: self.key
+      key: self.key,
+      ltr: self.ltr,
+      recovery: self.recovery
     )
   }
 
@@ -332,11 +370,21 @@ private func nalType(_ nal: Data) -> UInt8 {
 
 private final class DecodeStamp {
   let started: CFAbsoluteTime
-  init(_ started: CFAbsoluteTime) { self.started = started }
+  let silent: Bool
+  let frame: UInt64
+  let ltr: Bool
+  init(_ started: CFAbsoluteTime, silent: Bool, frame: UInt64, ltr: Bool) {
+    self.started = started
+    self.silent = silent
+    self.frame = frame
+    self.ltr = ltr
+  }
 }
 
 private final class DeskDecoder {
   var onImage: ((CVPixelBuffer, Double) -> Void)?
+  var onDecodedLTR: ((UInt64) -> Void)?
+  var onError: ((OSStatus) -> Void)?
   private var session: VTDecompressionSession?
   private var format: CMVideoFormatDescription?
   private var formatKey = Data()
@@ -402,18 +450,27 @@ private final class DeskDecoder {
       return kind != 32 && kind != 33 && kind != 34 && kind != 35
     }
     guard !slices.isEmpty, let sample = sampleBuffer(slices, format: format) else { return }
-    let stamp = DecodeStamp(CFAbsoluteTimeGetCurrent())
+    let stamp = DecodeStamp(
+      CFAbsoluteTimeGetCurrent(),
+      silent: unit.silent,
+      frame: unit.frame,
+      ltr: unit.ltr
+    )
     let ref = Unmanaged.passRetained(stamp).toOpaque()
     var flags = VTDecodeInfoFlags()
+    let decodeFlags: VTDecodeFrameFlags = unit.silent
+      ? [._EnableAsynchronousDecompression, ._DoNotOutputFrame]
+      : ._EnableAsynchronousDecompression
     let status = VTDecompressionSessionDecodeFrame(
       session,
       sampleBuffer: sample,
-      flags: ._EnableAsynchronousDecompression,
+      flags: decodeFlags,
       frameRefcon: ref,
       infoFlagsOut: &flags
     )
     if status != noErr {
       Unmanaged<DecodeStamp>.fromOpaque(ref).release()
+      onError?(status)
     }
   }
 }
@@ -430,8 +487,16 @@ private func deskOutputCallback(
   let stamp = source.map { Unmanaged<DecodeStamp>.fromOpaque($0).takeRetainedValue() }
   guard let refcon else { return }
   let decoder = Unmanaged<DeskDecoder>.fromOpaque(refcon).takeUnretainedValue()
+  if status != noErr {
+    decoder.onError?(status)
+    return
+  }
+  if let stamp, stamp.ltr {
+    decoder.onDecodedLTR?(stamp.frame)
+  }
+  if stamp?.silent == true { return }
   let ms = stamp.map { (CFAbsoluteTimeGetCurrent() - $0.started) * 1000 } ?? 0
-  guard status == noErr, let image else { return }
+  guard let image else { return }
   decoder.onImage?(image, ms)
 }
 
@@ -536,14 +601,25 @@ private func sampleBuffer(_ nals: [Data], format: CMVideoFormatDescription?) -> 
   return sample
 }
 
-/// 一个缺的视频包。found 是发现缺它的时刻，firstAsk、lastAsk 是第一次和最近一次点名补发的时刻。
+/// 一个缺的视频包。found 是发现缺它的时刻，graceUntil 是奇偶冗余启用时单包缺口的微宽限截止时刻。
 struct DeskMiss {
   let found: CFAbsoluteTime
+  var graceUntil: CFAbsoluteTime
   var firstAsk: CFAbsoluteTime = 0
   var lastAsk: CFAbsoluteTime = 0
   var asked = 0
 
-  init(found: CFAbsoluteTime) { self.found = found }
+  init(found: CFAbsoluteTime, graceUntil: CFAbsoluteTime = 0) {
+    self.found = found
+    self.graceUntil = graceUntil
+  }
+}
+
+private struct DeskParityBlock {
+  let baseSeq: UInt16
+  let count: Int
+  let lenXor: UInt16
+  let bodyXor: Data
 }
 
 /// 专门的线程收 UDP。视频包在这里解密、拆 RTP、交给硬解，不经 Dart。
@@ -594,8 +670,22 @@ final class DeskSession {
   private var highest: UInt16 = 0
   /// 缺的包：第一次发现、上次点名的时刻和点了几次
   private var missing: [UInt16: DeskMiss] = [:]
-  /// 往返时间的估计，按点名到补上来的时间算，决定多久再点一次、等多久放弃
+  /// 往返时间的估计：收到 Mac 单调时钟回显后按无偏样本平滑，连旧 Mac 时回退按补包耗时估算
   private var rtt: Double = 0.15
+  private var hasMeasuredRtt = false
+  private var lastEchoedMonoUs: UInt64 = 0
+  private var silentDecoded = 0
+  private var parityRecovered = 0
+  private var ltrRecoveries = 0
+  private var parityActive = false
+  private var parityCache: [(seq: UInt16, plain: Data)?] = Array(repeating: nil, count: deskParityCacheSize)
+  private var parityBlocks: [DeskParityBlock] = []
+  private var lastGoodFrame: UInt64 = 0
+  private var confirmedLTRFrame: UInt64 = 0
+  private var lastRefreshAsk: CFAbsoluteTime = 0
+  private var decodeErrors = 0
+  private var decoderBroken = false
+  private var needIDR = false
   /// 这一帧里有补上来的包：它到得晚是因为丢过，不是排队，不拿来算排队延迟和帧间隔
   private var fillFrame: UInt64?
   /// 刚发现丢包、不能补：下一圈马上要关键帧
@@ -666,6 +756,12 @@ final class DeskSession {
     self.depacketizer = depacketizer
     decoder.onImage = { [weak self] image, ms in
       self?.noteDecoded(image, ms: ms)
+    }
+    decoder.onDecodedLTR = { [weak self] frame in
+      self?.noteDecodedLTR(frame)
+    }
+    decoder.onError = { [weak self] _ in
+      self?.noteDecodeError()
     }
   }
 
@@ -747,6 +843,23 @@ final class DeskSession {
     highest = 0
     held.removeAll()
     missing.removeAll()
+    rtt = 0.15
+    hasMeasuredRtt = false
+    lastEchoedMonoUs = 0
+    silentDecoded = 0
+    parityRecovered = 0
+    ltrRecoveries = 0
+    parityActive = false
+    parityCache = Array(repeating: nil, count: deskParityCacheSize)
+    parityBlocks.removeAll(keepingCapacity: true)
+    lastGoodFrame = 0
+    lastRefreshAsk = 0
+    needIDR = false
+    statsLock.lock()
+    confirmedLTRFrame = 0
+    decodeErrors = 0
+    decoderBroken = false
+    statsLock.unlock()
     fillFrame = nil
     lastFrameAt = 0
     lossInterval = 0
@@ -809,6 +922,15 @@ final class DeskSession {
         nextStats = now
       }
       let now = CFAbsoluteTimeGetCurrent()
+      if takeDecoderBroken() {
+        needIDR = true
+        markLost()
+      }
+      let newlyConfirmedLTR = syncConfirmedLTRFrame()
+      if newlyConfirmedLTR {
+        sendReport()
+        nextReport = now + 0.1
+      }
       if relay != nil, now >= nextRegister {
         registerRelay()
         nextRegister = now + 5
@@ -871,6 +993,14 @@ final class DeskSession {
         noteBeat(opened.2)
         continue
       }
+      if opened.0 == deskKindTail {
+        noteTail(opened.2, at: CFAbsoluteTimeGetCurrent())
+        continue
+      }
+      if opened.0 == deskKindParity {
+        noteParity(opened.2, at: CFAbsoluteTimeGetCurrent())
+        continue
+      }
       if opened.0 != deskKindVideo { continue }
       gotVideo = true
       guard opened.2.count >= 29 else { continue }
@@ -878,11 +1008,24 @@ final class DeskSession {
     }
   }
 
+  private func cacheVideo(seq: UInt16, plain: Data) {
+    parityCache[Int(seq & 0x1ff)] = (seq, plain)
+  }
+
+  private func cachedVideo(_ seq: UInt16) -> Data? {
+    if let entry = parityCache[Int(seq & 0x1ff)], entry.seq == seq {
+      return entry.plain
+    }
+    return nil
+  }
+
   /// 一个视频包按 RTP 序号排进来。正好是下一个就交给拆包，再把排在后面已经到了的接着交；
   /// 跳过了几个就记成丢包：Mac 认补发时先存着、点名要缺的，不认时照旧跳过去、要关键帧。
-  private func receive(_ plain: Data, at arrival: CFAbsoluteTime) {
+  private func receive(_ plain: Data, at arrival: CFAbsoluteTime, fromParity: Bool = false) {
     let seq = beU16(plain, 19)
-    packetsInterval += 1
+    if !fromParity {
+      packetsInterval += 1
+    }
     if !haveSeq {
       expect = seq
       highest = seq
@@ -891,16 +1034,20 @@ final class DeskSession {
     let ahead = seq &- expect
     // 回绕过来的旧包、重复的补发
     if ahead >= 32768 { return }
-    var filled = false
+    cacheVideo(seq: seq, plain: plain)
+    var filled = fromParity
     if let miss = missing.removeValue(forKey: seq) {
       filled = true
-      if miss.asked > 0 {
-        // 点过不止一次的分不清是哪次补上的，按最早那次算，估计只会偏大
+      if !fromParity, !hasMeasuredRtt, miss.asked > 0 {
+        // 仅在连旧 Mac 尚未收到单调时钟回显时兜底估算 RTT
         rtt = rtt * 0.8 + max(arrival - miss.firstAsk, 0.005) * 0.2
       }
     } else if ahead > 0, held[seq] != nil {
       return
     }
+    var addedMissing = false
+    var immediateNack = false
+    var burstMiss = false
     // highest 比 expect 还小一个（前面的都交了）时 far 是 -1
     let far = Int(Int16(bitPattern: highest &- expect))
     if Int(ahead) > far {
@@ -910,49 +1057,306 @@ final class DeskSession {
         lossTotal += UInt32(gap)
       }
       if nack, gap > 0, gap <= deskNackWindow {
+        // 奇偶冗余已激活且为单包缺口时，给 2ms 微宽限等紧随的 PacketParity 0-RTT 还原
+        let useGrace = parityActive && gap == 1
+        let grace = useGrace ? arrival + deskParityGrace : 0
         var s = highest &+ 1
         while s != seq {
-          missing[s] = DeskMiss(found: arrival)
+          if missing[s] == nil && held[s] == nil {
+            missing[s] = DeskMiss(found: arrival, graceUntil: grace)
+            addedMissing = true
+          }
           s = s &+ 1
+        }
+        if !useGrace {
+          immediateNack = true
+        }
+        if gap >= 3 {
+          burstMiss = true
         }
       } else if gap > 0 {
         // 不能补，或者一下断了太多（补也来不及）：跳过缺的，拆包看到序号断了会丢掉这一帧，接着等关键帧
         held.removeAll()
         missing.removeAll()
+        depacketizer.clearFrame()
         expect = seq
         highest = seq
         markLost()
-        deliver(plain, at: arrival, filled: false)
+        var ready: [DeskAccessUnit] = []
+        collectUnit(plain, at: arrival, filled: false, into: &ready)
+        flushUnits(&ready)
         return
       }
       highest = seq
     }
     if seq == expect {
-      deliver(plain, at: arrival, filled: filled)
-      drain()
+      var ready: [DeskAccessUnit] = []
+      collectUnit(plain, at: arrival, filled: filled, into: &ready)
+      drain(into: &ready)
+      flushUnits(&ready)
     } else {
       held[seq] = (plain, arrival)
+    }
+    // 同一帧/块内已有 >= 2 个缺包时单奇偶解不开，立即取消微宽限发 NACK；仅重度突发缺包（gap >= 3）时才第 0ms 预请求 LTR
+    if addedMissing && !missing.isEmpty {
+      let nearMissing = missing.keys.filter { ($0 &- expect) < 12 }
+      if nearMissing.count >= 2 {
+        for s in nearMissing { missing[s]?.graceUntil = 0 }
+        immediateNack = true
+      }
+      if burstMiss {
+        maybeRequestRefresh(arrival)
+      }
+    }
+    if !fromParity && !parityBlocks.isEmpty {
+      tryResolveParity(at: arrival)
+    }
+    let recoveryPkt = (plain[0] & 0x05) != 0
+    if immediateNack || (recoveryPkt && missing[expect] != nil) {
+      serviceMissing(arrival)
+    }
+  }
+
+  /// 接收块级 XOR 奇偶冗余包并尝试 0-RTT 还原块内单包缺失。
+  private func noteParity(_ plain: Data, at now: CFAbsoluteTime) {
+    guard plain.count >= 6 else { return }
+    let baseSeq = beU16(plain, 0)
+    let count = Int(plain[2])
+    guard count >= 1, count <= 10 else { return }
+    parityActive = true
+    let block = DeskParityBlock(
+      baseSeq: baseSeq,
+      count: count,
+      lenXor: beU16(plain, 4),
+      bodyXor: plain.subdata(in: 6 ..< plain.count)
+    )
+    parityBlocks.append(block)
+    if parityBlocks.count > deskParityBlockCap {
+      parityBlocks.removeFirst(parityBlocks.count - deskParityBlockCap)
+    }
+    tryResolveParity(at: now)
+    // 该块 Parity 已到但仍留在待解表说明块内缺 >= 2 包，取消这些缺包的微宽限立刻发 NACK
+    if parityBlocks.contains(where: { $0.baseSeq == baseSeq && $0.count == count }) {
+      var cleared = false
+      var missingInBlock = 0
+      for i in 0 ..< count {
+        let s = baseSeq &+ UInt16(i)
+        if missing[s] != nil {
+          missingInBlock += 1
+          if missing[s]!.graceUntil > 0 {
+            missing[s]!.graceUntil = 0
+            cleared = true
+          }
+        }
+      }
+      if missingInBlock >= 3 {
+        maybeRequestRefresh(now)
+      }
+      if cleared || missingInBlock >= 2 {
+        serviceMissing(now)
+      }
+    }
+  }
+
+  private func tryResolveParity(at arrival: CFAbsoluteTime) {
+    guard haveSeq, !parityBlocks.isEmpty else { return }
+    var progress = true
+    while progress {
+      progress = false
+      var kept: [DeskParityBlock] = []
+      kept.reserveCapacity(parityBlocks.count)
+      var recovered: [Data] = []
+      for block in parityBlocks {
+        let lastSeq = block.baseSeq &+ UInt16(block.count - 1)
+        // 整块都已落在 expect 之前，直接淘汰
+        if lastSeq &- expect >= 32768 { continue }
+        var missSeq: UInt16 = 0
+        var missCount = 0
+        for i in 0 ..< block.count {
+          let s = block.baseSeq &+ UInt16(i)
+          if cachedVideo(s) == nil {
+            missSeq = s
+            missCount += 1
+          }
+        }
+        if missCount == 0 {
+          continue
+        }
+        if missCount > 1 {
+          kept.append(block)
+          continue
+        }
+        // 恰好缺 1 包：若该序号尚未交付，立即 XOR 还原
+        if missSeq &- expect >= 32768 { continue }
+        var lenXor = block.lenXor
+        for i in 0 ..< block.count {
+          let s = block.baseSeq &+ UInt16(i)
+          if s == missSeq { continue }
+          if let p = cachedVideo(s) {
+            lenXor ^= UInt16(p.count)
+          }
+        }
+        let recLen = Int(lenXor)
+        guard recLen >= 29, recLen <= block.bodyXor.count else { continue }
+        var bytes = [UInt8](block.bodyXor.prefix(recLen))
+        for i in 0 ..< block.count {
+          let s = block.baseSeq &+ UInt16(i)
+          if s == missSeq { continue }
+          if let p = cachedVideo(s) {
+            let n = min(p.count, recLen)
+            p.withUnsafeBytes { raw in
+              guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+              for j in 0 ..< n { bytes[j] ^= base[j] }
+            }
+          }
+        }
+        let recPlain = Data(bytes)
+        guard beU16(recPlain, 19) == missSeq else { continue }
+        recovered.append(recPlain)
+      }
+      parityBlocks = kept
+      for recPlain in recovered {
+        parityRecovered += 1
+        progress = true
+        receive(recPlain, at: arrival, fromParity: true)
+      }
+    }
+  }
+
+  /// 帧尾序号探测：Mac 发完帧尾后 4ms 无新帧时发来 lastSeq，用于在下一帧到达前尽早察觉尾包丢失。
+  private func noteTail(_ plain: Data, at now: CFAbsoluteTime) {
+    guard plain.count >= 2, haveSeq else { return }
+    let lastSeq = beU16(plain, 0)
+    let ahead = lastSeq &- expect
+    guard ahead < 32768 else { return }
+    let far = Int(Int16(bitPattern: highest &- expect))
+    let gap = Int(ahead) - far
+    guard gap > 0 else { return }
+    lossInterval += UInt32(gap)
+    lossTotal += UInt32(gap)
+    if nack, gap <= deskNackWindow {
+      var s = highest &+ 1
+      for _ in 0 ..< gap {
+        if missing[s] == nil && held[s] == nil {
+          missing[s] = DeskMiss(found: now, graceUntil: 0)
+        }
+        s = s &+ 1
+      }
+      highest = lastSeq
+      if gap >= 3 {
+        maybeRequestRefresh(now)
+      }
+      serviceMissing(now)
+    } else {
+      held.removeAll()
+      missing.removeAll()
+      depacketizer.clearFrame()
+      expect = lastSeq &+ 1
+      highest = lastSeq
+      markLost()
     }
   }
 
   /// 把从 expect 起已经到了的包按序交出去，碰到还缺的停下。
-  private func drain() {
+  private func drain(into ready: inout [DeskAccessUnit]) {
     while let (plain, at) = held.removeValue(forKey: expect) {
-      deliver(plain, at: at, filled: false)
+      collectUnit(plain, at: at, filled: false, into: &ready)
     }
   }
 
-  /// 点名要缺的包：新缺的马上要，没补上的隔一会儿再要，最多三次。最前面缺的那个等太久（或者攒的包太多）
-  /// 就不等了：跳到下一个到了的包，拆包丢掉缺了的帧，要关键帧。
+  private func maybeRequestRefresh(_ now: CFAbsoluteTime) {
+    guard primed, now - lastRefreshAsk >= deskRefreshGap else { return }
+    lastRefreshAsk = now
+    let rttMs = min(max(Int((rtt * 1000.0).rounded()), 1), 1000)
+    send(deskKindKeyframe, Data([1, UInt8(rttMs >> 8), UInt8(rttMs & 0xff)]))
+  }
+
+  /// 在 held 中查找一整帧完整收齐的恢复帧（key || flagRecovery），从首包到 RTP Marker 尾包序号连续齐全。
+  /// 优先返回最新的完整恢复帧，确保跳帧接续绝对零花屏。
+  private func findCompleteRecoveryInHeld() -> (startSeq: UInt16, isLTR: Bool)? {
+    guard !held.isEmpty else { return nil }
+    let ordered = held.keys.sorted { ($0 &- expect) < ($1 &- expect) }
+    var seenFrames = Set<UInt64>()
+    var best: (startSeq: UInt16, isLTR: Bool)?
+    for seq in ordered {
+      guard let (plain, _) = held[seq] else { continue }
+      let frameNum = beU64(plain, 1)
+      if seenFrames.contains(frameNum) { continue }
+      seenFrames.insert(frameNum)
+      let isKey = (plain[0] & 0x01) != 0
+      let isRecovery = (plain[0] & 0x04) != 0
+      guard isKey || (primed && !needIDR && isRecovery) else { continue }
+      // 核对 seq 确实是该帧首包：新版 Mac 在首包置 bit 3（0x08），兼容旧 Mac 时回退前包/FU 检查
+      if (plain[0] & 0x08) == 0 {
+        if let prev = cachedVideo(seq &- 1) {
+          if beU64(prev, 1) == frameNum { continue }
+        } else if plain.count >= 32 {
+          let fuType = (plain[29] >> 1) & 0x3f
+          if fuType == 49 && (plain[31] & 0x80) == 0 { continue }
+        }
+      }
+      // 沿 seq 连续走至本帧 RTP Marker，确认整帧零缺口
+      var cur = seq
+      var complete = false
+      while let (p, _) = held[cur], beU64(p, 1) == frameNum {
+        if (p[18] & 0x80) != 0 {
+          complete = true
+          break
+        }
+        cur = cur &+ 1
+      }
+      if complete {
+        best = (seq, isRecovery && !isKey)
+      }
+    }
+    return best
+  }
+
+  private func skipToRecovery(_ recoveryStartSeq: UInt16, isLTR: Bool) {
+    var s = expect
+    while s != recoveryStartSeq {
+      missing.removeValue(forKey: s)
+      held.removeValue(forKey: s)
+      s = s &+ 1
+    }
+    depacketizer.clearFrame()
+    expect = recoveryStartSeq
+    if !waitingKey {
+      if isLTR {
+        ltrRecoveries += 1
+      } else {
+        recoveries += 1
+      }
+    }
+    var ready: [DeskAccessUnit] = []
+    drain(into: &ready)
+    flushUnits(&ready)
+  }
+
+  /// 点名要缺的包：新缺的马上要（带奇偶宽限的到期再要），3ms 后跟发 1 次轻量备份 NACK 抵御上行单包丢包，
+  /// 后续按紧凑重试间隔跨 RTT 再要，最多四次。最前缺包达短预算且 held 已有完整恢复帧时直接无花屏跳帧。
   private func serviceMissing(_ now: CFAbsoluteTime) {
     guard nack, !missing.isEmpty else { return }
-    let retry = max(rtt * 1.5, 0.04)
+    let retry = min(max(rtt * 1.15 + 0.005, 0.012), 0.25)
     var ask: [UInt16] = []
-    for (seq, miss) in missing where miss.asked < 3 && now - miss.lastAsk >= retry {
-      ask.append(seq)
-      missing[seq]!.lastAsk = now
-      if miss.asked == 0 { missing[seq]!.firstAsk = now }
-      missing[seq]!.asked += 1
+    for (seq, miss) in missing where miss.asked < 4 {
+      let ready: Bool
+      if miss.asked == 0 {
+        ready = now >= miss.graceUntil
+      } else if miss.asked == 1 {
+        ready = now - miss.lastAsk >= deskBackupNackDelay
+      } else {
+        ready = now - miss.lastAsk >= retry
+      }
+      if ready {
+        ask.append(seq)
+        missing[seq]!.lastAsk = now
+        if miss.asked == 0 { missing[seq]!.firstAsk = now }
+        missing[seq]!.asked += 1
+      }
+    }
+    if ask.count > 1 {
+      ask.sort { ($0 &- expect) < ($1 &- expect) }
     }
     var start = 0
     while start < ask.count {
@@ -964,11 +1368,28 @@ final class DeskSession {
       send(deskKindNack, raw)
       start += deskNackMax
     }
+    guard let first = missing[expect] else { return }
+    let preAsk = max(rtt * 1.15, 0.025)
+    if now - first.found >= preAsk {
+      maybeRequestRefresh(now)
+    }
+    let shortGiveUp = min(max(rtt * 1.6, 0.042), 0.12)
+    let ltrSkipWait = min(max(rtt * 0.75, 0.015), shortGiveUp)
+    let wait = now - first.found
+    if let rec = findCompleteRecoveryInHeld() {
+      let canSkip = rec.isLTR ? (wait >= ltrSkipWait) : (wait >= shortGiveUp)
+      if canSkip {
+        skipToRecovery(rec.startSeq, isLTR: rec.isLTR)
+        return
+      }
+    }
     let giveUp = min(max(rtt * 3 + 0.1, 0.25), 1.0)
-    guard let first = missing[expect], now - first.found > giveUp || held.count > 2048 else { return }
+    guard now - first.found > giveUp || held.count > 2048 else { return }
     // 下一个已经到了的包
     guard let resume = held.keys.min(by: { ($0 &- expect) < ($1 &- expect) }) else {
       missing.removeAll()
+      expect = highest &+ 1
+      markLost()
       return
     }
     var s = expect
@@ -976,9 +1397,12 @@ final class DeskSession {
       missing.removeValue(forKey: s)
       s = s &+ 1
     }
+    depacketizer.clearFrame()
     expect = resume
     markLost()
-    drain()
+    var ready: [DeskAccessUnit] = []
+    drain(into: &ready)
+    flushUnits(&ready)
   }
 
   private func markLost() {
@@ -989,19 +1413,43 @@ final class DeskSession {
     }
   }
 
-  private func deliver(_ plain: Data, at arrival: CFAbsoluteTime, filled: Bool) {
+  private func collectUnit(
+    _ plain: Data, at arrival: CFAbsoluteTime, filled: Bool, into ready: inout [DeskAccessUnit]
+  ) {
     expect = plain.count >= 21 ? beU16(plain, 19) &+ 1 : expect &+ 1
     let number = beU64(plain, 1)
     if filled { fillFrame = number }
     guard let unit = depacketizer.push(plain) else { return }
     let idr = unit.nals.contains { (16 ... 21).contains(nalType($0)) }
     if waitingKey {
-      if unit.key || idr {
-        if primed { recoveries += 1 }
+      if unit.key || idr || (primed && !needIDR && unit.recovery) {
+        if primed {
+          if unit.recovery && !unit.key && !idr {
+            ltrRecoveries += 1
+          } else {
+            recoveries += 1
+          }
+        }
+        if unit.key || idr {
+          needIDR = false
+        }
         waitingKey = false
         primed = true
       } else {
         return
+      }
+    } else if unit.key || idr {
+      needIDR = false
+    }
+    if unit.key || idr {
+      statsLock.lock()
+      let rolledBack = unit.frame <= lastGoodFrame || unit.frame <= confirmedLTRFrame
+      if rolledBack {
+        confirmedLTRFrame = 0
+      }
+      statsLock.unlock()
+      if rolledBack {
+        lastGoodFrame = 0
       }
     }
     if fillFrame == unit.frame {
@@ -1014,8 +1462,22 @@ final class DeskSession {
       lastFrameAt = max(arrival, lastFrameAt)
       noteDelay(capture: beU64(plain, 9))
     }
-    noteVideo(unit, now: CFAbsoluteTimeGetCurrent())
-    decoder.push(unit)
+    ready.append(unit)
+  }
+
+  /// 同一次收包/drain 拼出多帧时，前 count-1 帧静默推进参考链、仅最后一帧输出上屏。
+  private func flushUnits(_ ready: inout [DeskAccessUnit]) {
+    guard !ready.isEmpty else { return }
+    let now = CFAbsoluteTimeGetCurrent()
+    let lastIndex = ready.count - 1
+    for i in 0 ..< ready.count {
+      if i < lastIndex {
+        ready[i].silent = true
+        silentDecoded += 1
+      }
+      noteVideo(ready[i], now: now)
+      decoder.push(ready[i])
+    }
   }
 
   private func sendReport() {
@@ -1044,6 +1506,9 @@ final class DeskSession {
     put64(queue ?? 0)
     put64(queue == nil ? 0 : 1)
     put32(gap)
+    put64(deskMonoUs())
+    _ = syncConfirmedLTRFrame()
+    put64(lastGoodFrame)
     send(deskKindReport, raw)
   }
 
@@ -1070,10 +1535,25 @@ final class DeskSession {
     return UInt64(min(queue * 1_000_000, Double(UInt32.max)))
   }
 
-  /// beat 明文 16 字节、大端：前 8 字节是时刻，后 8 字节是已执行的必达序号。
+  /// beat 明文基础 16 字节（大端）：时刻 + 已执行的必达序号；28 字节起附加 echoMonoUs(8B) + holdUs(4B)。
   private func noteBeat(_ plain: Data) {
     guard plain.count >= 16 else { return }
     inputAck = Int(beU64(plain, 8))
+    if plain.count >= 28 {
+      let echoMonoUs = beU64(plain, 16)
+      let holdUs = UInt64(beU32(plain, 24))
+      let nowMonoUs = deskMonoUs()
+      if echoMonoUs > lastEchoedMonoUs, echoMonoUs <= UInt64.max - holdUs, nowMonoUs > echoMonoUs + holdUs {
+        lastEchoedMonoUs = echoMonoUs
+        let sample = min(max(Double(nowMonoUs - echoMonoUs - holdUs) / 1_000_000.0, 0.002), 10.0)
+        if !hasMeasuredRtt {
+          rtt = sample
+          hasMeasuredRtt = true
+        } else {
+          rtt = rtt * 0.75 + sample * 0.25
+        }
+      }
+    }
     emitStats(CFAbsoluteTimeGetCurrent())
   }
 
@@ -1194,6 +1674,42 @@ final class DeskSession {
     statsLock.unlock()
   }
 
+  private func noteDecodedLTR(_ frame: UInt64) {
+    statsLock.lock()
+    if frame > confirmedLTRFrame {
+      confirmedLTRFrame = frame
+    }
+    statsLock.unlock()
+  }
+
+  /// 同步解码回调确认无错的 LTR 帧号；首次从未确认变为已确认时返回 true 以触发立刻汇报。
+  private func syncConfirmedLTRFrame() -> Bool {
+    statsLock.lock()
+    let confirmed = confirmedLTRFrame
+    statsLock.unlock()
+    if confirmed > lastGoodFrame {
+      let first = lastGoodFrame == 0
+      lastGoodFrame = confirmed
+      return first
+    }
+    return false
+  }
+
+  private func noteDecodeError() {
+    statsLock.lock()
+    decodeErrors += 1
+    decoderBroken = true
+    statsLock.unlock()
+  }
+
+  private func takeDecoderBroken() -> Bool {
+    statsLock.lock()
+    let broken = decoderBroken
+    decoderBroken = false
+    statsLock.unlock()
+    return broken
+  }
+
   private func noteDecoded(_ image: CVPixelBuffer, ms: Double) {
     let now = CFAbsoluteTimeGetCurrent()
     statsLock.lock()
@@ -1226,6 +1742,7 @@ final class DeskSession {
     let show = shown
     let width = pictureWidth
     let height = pictureHeight
+    let errs = decodeErrors
     statsLock.unlock()
     var stats: [String: Any] = [
       "fps": show.fps,
@@ -1235,7 +1752,12 @@ final class DeskSession {
       "still": show.still,
       "loss": Int(lossTotal),
       "decodeMs": show.decodeMs,
+      "decodeErrors": errs,
       "recoveries": recoveries,
+      "ltrRecoveries": ltrRecoveries,
+      "parityRecovered": parityRecovered,
+      "silentDecoded": silentDecoded,
+      "rttMs": rtt * 1000.0,
       "width": width,
       "height": height,
       "video": gotVideo,
@@ -1263,8 +1785,8 @@ final class DeskSession {
       close(fd)
       return -1
     }
-    // 没包来时也要醒得勤一点：缺的包隔几十毫秒要再点名一次
-    var timeout = timeval(tv_sec: 0, tv_usec: 20_000)
+    // 没包来时也要醒得勤一点：2.5 ms 唤醒粒度确保奇偶宽限到期、备份 NACK 与紧凑重试按时触发
+    var timeout = timeval(tv_sec: 0, tv_usec: 2_500)
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
     // 默认接收缓冲很小，关键帧连续十几个包会在套接字里被丢掉。
     var buffer: Int32 = 1 << 20

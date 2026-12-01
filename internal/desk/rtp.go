@@ -24,7 +24,8 @@ func Packetize(f Frame, seq0 uint16, codec byte) [][]byte {
 	if h264 {
 		pt = rtpPayloadH264
 	}
-	room := PacketLimit - (1 + 8 + 16) - videoPrefix - 12
+	// 预留 parityHeaderSize(6B)，保证奇偶包不超过 PacketLimit(1200B)
+	room := PacketLimit - (1 + 8 + 16) - parityHeaderSize - videoPrefix - 12
 	for i, nal := range nals {
 		last := i == len(nals)-1
 		if len(nal) <= room {
@@ -37,6 +38,10 @@ func Packetize(f Frame, seq0 uint16, codec byte) [][]byte {
 		} else {
 			out, seq = fragmentHEVC(out, f, nal, seq, ts, pt, last, room)
 		}
+	}
+	if len(out) > 0 {
+		// bit 3 标出整帧首个包，供接收端跳过残缺旧帧直切完整恢复帧时零歧义定位帧起点（旧接收端只读 bit 0）
+		out[0][0] |= 0x08
 	}
 	return out
 }
@@ -124,7 +129,13 @@ func videoPacket(f Frame, seq uint16, ts uint32, pt byte, marker bool, payload [
 	copy(rtp[12:], payload)
 	plain := make([]byte, videoPrefix+len(rtp))
 	if f.Keyframe {
-		plain[0] = 1
+		plain[0] |= 0x01
+	}
+	if f.LTR {
+		plain[0] |= 0x02
+	}
+	if f.Recovery {
+		plain[0] |= 0x04
 	}
 	binary.BigEndian.PutUint64(plain[1:9], f.Number)
 	binary.BigEndian.PutUint64(plain[9:17], uint64(f.CaptureUnixNano))
