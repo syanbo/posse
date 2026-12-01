@@ -52,16 +52,40 @@ type terminalInfo struct {
 	RunGen int64 `json:"runGen,omitempty"`
 	// Unread 是本轮完成了还没看（unread.go）
 	Unread bool `json:"unread,omitempty"`
+	// Lark 表示该终端属于飞书机器人/群分身绑定的讨论 worker
+	Lark bool `json:"lark,omitempty"`
+}
+
+func (d *Daemon) larkTerminalIDs() map[string]bool {
+	if d.store == nil {
+		return nil
+	}
+	ids, err := d.store.LarkTerminalIDs()
+	if err != nil {
+		return nil
+	}
+	return ids
+}
+
+func (d *Daemon) isLarkTerminal(id string) bool {
+	if d.store == nil || id == "" {
+		return false
+	}
+	return d.store.IsLarkTerminal(id)
 }
 
 func (d *Daemon) terminalInfo(s *session) terminalInfo {
+	return d.terminalInfoWithLark(s, d.isLarkTerminal(s.ID))
+}
+
+func (d *Daemon) terminalInfoWithLark(s *session, isLark bool) terminalInfo {
 	cols, rows := s.Size()
 	v := s.snapshotView()
 	info := terminalInfo{
 		ID: s.ID, WorkspaceID: s.WorkspaceID, Title: v.ptyTitle, Name: v.name, Command: s.Command, Dir: s.Dir,
 		Agent: v.agent, Running: s.Running(), Pid: s.Pid(), Cols: cols, Rows: rows,
 		CreatedAt: s.CreatedAt, LastOutputAt: s.LastOutput(), IdleMs: time.Since(s.LastOutput()).Milliseconds(),
-		WaitingTasks: d.waitingTasks(s.ID), PhoneSized: s.SizeHeld(), Pinned: v.pinned, RunGen: s.runGen,
+		WaitingTasks: d.waitingTasks(s.ID), PhoneSized: s.SizeHeld(), Pinned: v.pinned, RunGen: s.runGen, Lark: isLark,
 	}
 	// agent 退出后终端退回普通 shell，最后的状态和会话信息不再给出去，界面、手机都按 shell 显示。
 	// 续接的 codex、cursor 第一轮对话前只有会话 ID、没有状态，也要给出去：技能与工具等面板凭它找会话文件

@@ -1104,7 +1104,11 @@ func (a *app) navSession(c *ui.Context, w workspace, term terminalInfo, selected
 	// 点击、拖动和悬停都按包着状态槽的整行算；底色从第一个可见图形前 navPad 处开始：
 	// 有状态图形时铺满整行，状态不会飘在底色外面，槽空着时跳过缩进和空槽，从 agent 图标前开始
 	icon := func() {
-		pinnedAgentTile(c, term.Agent, smallIcon(), term.Pinned, term.Parked, colors(c.Theme()).side).Tooltip(name)
+		ringBg := colors(c.Theme()).side
+		if selected {
+			ringBg = colors(c.Theme()).tint.Over(ringBg)
+		}
+		sessionAgentTile(c, term.Agent, smallIcon(), term.Pinned, term.Parked, term.Lark, ringBg).Tooltip(name)
 	}
 	key := "line-" + term.ID
 	if shadow {
@@ -2435,7 +2439,7 @@ func (a *app) tab(c *ui.Context, w *workspace, term terminalInfo, i int, active,
 		// agent 终端用图标代替名字（悬停提示是名字）；还没有标题时照旧写名字，标签不至于只剩图标。
 		// 图标和左边的状态格一样大
 		if term.Agent != "" {
-			pinnedAgentTile(c, term.Agent, smallIcon(), term.Pinned, false, colors(t).band)
+			sessionAgentTile(c, term.Agent, smallIcon(), term.Pinned, false, term.Lark, rowBg.Over(colors(t).band))
 		}
 		if renaming {
 			a.renameInput(c, term)

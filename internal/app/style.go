@@ -676,9 +676,10 @@ func agentTile(c *ui.Context, agent string, size float32) ui.Element {
 
 const parkedTileOpacity = 0.55
 
-// pinnedAgentTile 同 agentTile；parked 时降低底层色块透明度，pinned 时在右上角叠加带底衬的小图钉角标。
-func pinnedAgentTile(c *ui.Context, agent string, size float32, pinned, parked bool, ringBg ui.Color) ui.Element {
-	if !pinned && !parked {
+// sessionAgentTile 同 agentTile；parked 时降低底层色块透明度，pinned 时在右上角叠图钉角标，
+// lark 时在左下角叠白底官方三色飞书角标，外圈均用所在区域底色抠出细边。
+func sessionAgentTile(c *ui.Context, agent string, size float32, pinned, parked, lark bool, ringBg ui.Color) ui.Element {
+	if !pinned && !parked && !lark {
 		return agentTile(c, agent, size)
 	}
 	t := c.Theme()
@@ -696,6 +697,22 @@ func pinnedAgentTile(c *ui.Context, agent string, size float32, pinned, parked b
 			ui.Box(c).Absolute().Top(offset).Right(offset).Size(ring, ring).Radius(full(ring)).Background(ringBg).Center().PassThrough().Children(func() {
 				ui.Box(c).Size(badge, badge).Radius(full(badge)).Background(t.Accent).Center().Children(func() {
 					ui.Icon(c, iconPinBadge).FontSize(badge * 0.72).TextColor(white)
+				})
+			})
+		}
+		if lark {
+			// 左下角白底官方三色飞书角标，与右上角图钉成对角线排布，且不挤占右侧标题文字间距；浅底上加淡细边保持轮廓清晰。
+			larkSize := min(max(float32(8), size*0.5), float32(16))
+			larkRing := larkSize + 1.5
+			larkOffset := -larkRing * 0.28
+			glyph := larkSize * 0.76
+			ui.Box(c).Absolute().Bottom(larkOffset).Left(larkOffset).Size(larkRing, larkRing).Radius(full(larkRing)).Background(ringBg).Center().PassThrough().Children(func() {
+				dot := ui.Box(c).Size(larkSize, larkSize).Radius(full(larkSize)).Background(white).Center()
+				if !t.Dark {
+					dot.InsetShadow(0, 0, 0, hairline, black.Alpha(0.14))
+				}
+				dot.Children(func() {
+					ui.Image(c, iconLarkBadge).Size(glyph, glyph).Fit(ui.Contain)
 				})
 			})
 		}

@@ -80,3 +80,27 @@ func TestPreviewLarkSettings(t *testing.T) {
 		savePNG(t, newPreviewTesterSize(a, dark, 1200, 1060), "settings-lark-"+suffix+".png")
 	}
 }
+
+func TestPreviewLarkSessionBadge(t *testing.T) {
+	if os.Getenv("POSSE_PREVIEW_DIR") == "" {
+		t.Skip("set POSSE_PREVIEW_DIR to render previews")
+	}
+	for _, dark := range []bool{false, true} {
+		suffix := "light"
+		if dark {
+			suffix = "dark"
+		}
+		a := previewApp(t)
+		a.workspaces[0].Terminals = []terminalInfo{
+			{ID: "t1", Agent: "antigravity", Title: "Posse 迭代工作任务处理", Running: true, Lark: true, AgentState: &agentState{Status: "idle", Title: "Posse 迭代工作任务处理"}},
+			{ID: "t2", Agent: "claude", Title: "B站视频文字版", Running: true, AgentState: &agentState{Status: "idle", Title: "B站视频文字版"}},
+			{ID: "t3", Agent: "antigravity", Title: "Phone Desktop Ferry Plan Review", Running: true, Pinned: true, Lark: true, AgentState: &agentState{Status: "working", Title: "Phone Desktop Ferry Plan Review"}},
+			{ID: "t4", Agent: "codex", Title: "Works 线上报障排查", Running: true, Lark: true, AgentState: &agentState{Status: "idle", Title: "Works 线上报障排查"}},
+			{ID: "t5", Agent: "antigravity", Title: "Sync Main And Review Changes", Running: true, AgentState: &agentState{Status: "idle", Title: "Sync Main And Review Changes"}},
+		}
+		a.indexWorkspaces()
+		a.selected = "w1"
+		a.activeTerm["w1"] = "t1"
+		savePNG(t, newPreviewTesterSize(a, dark, 1000, 620), "lark-badge-"+suffix+".png")
+	}
+}

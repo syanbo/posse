@@ -500,19 +500,20 @@ func (d *Daemon) workspaceList(ctx context.Context, raw json.RawMessage) (any, e
 	}
 	sessions := d.sessionsByWorkspace()
 	lost := d.lostByWorkspace()
+	larkTerms := d.larkTerminalIDs()
 	out := []workspaceInfo{}
 	for _, w := range ws {
-		out = append(out, d.buildWorkspaceInfo(ctx, w, p.Dirty, idx.label(w), sessions[w.ID], lost[w.ID]))
+		out = append(out, d.buildWorkspaceInfo(ctx, w, p.Dirty, idx.label(w), sessions[w.ID], lost[w.ID], larkTerms))
 	}
 	return out, nil
 }
 
 func (d *Daemon) workspaceInfo(ctx context.Context, w store.Workspace, dirty bool) workspaceInfo {
-	return d.buildWorkspaceInfo(ctx, w, dirty, d.workspaceLabel(w), d.sessionsIn(w.ID), d.lostIn(w.ID))
+	return d.buildWorkspaceInfo(ctx, w, dirty, d.workspaceLabel(w), d.sessionsIn(w.ID), d.lostIn(w.ID), d.larkTerminalIDs())
 }
 
-func (d *Daemon) buildWorkspaceInfo(ctx context.Context, w store.Workspace, dirty bool, label string, sessions []*session, lost []store.Terminal) workspaceInfo {
-	info := workspaceInfo{Workspace: w, Label: label, Terminals: d.terminalInfos(sessions, lost)}
+func (d *Daemon) buildWorkspaceInfo(ctx context.Context, w store.Workspace, dirty bool, label string, sessions []*session, lost []store.Terminal, larkTerms map[string]bool) workspaceInfo {
+	info := workspaceInfo{Workspace: w, Label: label, Terminals: d.terminalInfosWithLark(sessions, lost, larkTerms)}
 	info.Project, _, _ = strings.Cut(info.Label, "/")
 	// 桌面目录快照不执行 Git；Git 状态由独立服务负责，不能在查询中刷新索引。
 	if p, ok := ctx.Value(desktopCallContext{}).(desktopRequestContext); ok && p.readOnly {

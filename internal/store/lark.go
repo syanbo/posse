@@ -224,3 +224,49 @@ func (s *Store) MarkLarkEvent(botID, eventKey string, at time.Time) (bool, error
 	}
 	return n > 0, nil
 }
+
+// LarkTerminalIDs 返回所有由飞书讨论拉起的终端 ID（含仍在运行、已停驻或待恢复的绑定 worker）。
+func (s *Store) LarkTerminalIDs() (map[string]bool, error) {
+	rows, err := s.db.Query(`
+		SELECT m.worker FROM disc_members m
+		JOIN lark_bindings b ON b.discussion_key = m.discussion
+		WHERE m.worker != ''
+		UNION
+		SELECT t.worker FROM tasks t
+		JOIN lark_bindings b ON b.discussion_key = t.discussion_id
+		WHERE t.worker != '' AND t.discussion_id != ''`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out map[string]bool
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		if out == nil {
+			out = map[string]bool{}
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
+
+// IsLarkTerminal 判断单个终端是否属于某个飞书绑定讨论的 worker。
+func (s *Store) IsLarkTerminal(termID string) bool {
+	if termID == "" {
+		return false
+	}
+	var one int
+	err := s.db.QueryRow(`
+		SELECT 1 FROM disc_members m
+		JOIN lark_bindings b ON b.discussion_key = m.discussion
+		WHERE m.worker = ?
+		UNION ALL
+		SELECT 1 FROM tasks t
+		JOIN lark_bindings b ON b.discussion_key = t.discussion_id
+		WHERE t.worker = ? AND t.discussion_id != ''
+		LIMIT 1`, termID, termID).Scan(&one)
+	return err == nil
+}

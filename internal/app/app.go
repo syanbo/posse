@@ -70,6 +70,7 @@ type terminalInfo struct {
 	Parked                        bool   // 已固定且关闭标签后的休眠态：只留在侧栏，点击再拉起
 	RunGen                        int64  // 终端运行代次：同 ID 原地恢复出新进程时递增，界面据此断开旧连接重连
 	Unread                        bool   // 本轮完成了还没看，常驻进程记着（旧常驻进程没有这个字段）
+	Lark                          bool   // 飞书机器人/群分身绑定的讨论 worker（旧常驻进程没有这个字段）
 }
 
 // navTarget 是侧栏一行选中的东西：工作区，或其中的一个 agent 会话（term 非空）。

@@ -270,11 +270,15 @@ func (d *Daemon) lostByWorkspace() map[string][]store.Terminal {
 
 // terminalInfos 把托管着的和还没恢复/休眠的终端合成一个列表，按 ID 去重并按创建时间排序。
 func (d *Daemon) terminalInfos(sessions []*session, lost []store.Terminal) []terminalInfo {
+	return d.terminalInfosWithLark(sessions, lost, d.larkTerminalIDs())
+}
+
+func (d *Daemon) terminalInfosWithLark(sessions []*session, lost []store.Terminal, larkTerms map[string]bool) []terminalInfo {
 	out := make([]terminalInfo, 0, len(sessions)+len(lost))
 	seen := make(map[string]bool, len(sessions))
 	for _, s := range sessions {
 		seen[s.ID] = true
-		out = append(out, d.terminalInfo(s))
+		out = append(out, d.terminalInfoWithLark(s, larkTerms[s.ID]))
 	}
 	if len(lost) == 0 {
 		return out
@@ -284,15 +288,19 @@ func (d *Daemon) terminalInfos(sessions []*session, lost []store.Terminal) []ter
 			continue
 		}
 		seen[t.ID] = true
-		out = append(out, d.lostInfo(t))
+		out = append(out, d.lostInfoWithLark(t, larkTerms[t.ID]))
 	}
 	slices.SortStableFunc(out, func(a, b terminalInfo) int { return a.CreatedAt.Compare(b.CreatedAt) })
 	return out
 }
 
 func (d *Daemon) lostInfo(t store.Terminal) terminalInfo {
+	return d.lostInfoWithLark(t, d.isLarkTerminal(t.ID))
+}
+
+func (d *Daemon) lostInfoWithLark(t store.Terminal, isLark bool) terminalInfo {
 	return terminalInfo{ID: t.ID, WorkspaceID: t.WorkspaceID, Title: lostFallback(t), SessionTitle: t.SessionTitle, Name: t.Title, Command: t.Command, Dir: t.Cwd,
-		Agent: t.Agent, SessionID: t.SessionID, CreatedAt: t.CreatedAt, Lost: t.State == "lost", Pinned: t.Pinned, Parked: t.State == "parked", RunGen: t.RunGen}
+		Agent: t.Agent, SessionID: t.SessionID, CreatedAt: t.CreatedAt, Lost: t.State == "lost", Pinned: t.Pinned, Parked: t.State == "parked", RunGen: t.RunGen, Lark: isLark}
 }
 
 // destroyTerminal 彻底结束内部 worker 终端（不转为休眠，若已在库中休眠或待恢复也一并清理）。

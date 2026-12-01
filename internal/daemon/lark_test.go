@@ -528,3 +528,76 @@ func TestReadDefaultAgentModel(t *testing.T) {
 		t.Fatalf("late active sample must not overwrite frozen model, got (%q, %q)", m, e)
 	}
 }
+
+func TestLarkTerminalFlagInLists(t *testing.T) {
+	d, w, discNormal := newDiscDaemon(t)
+	host := larkHost{d: d}
+	b, err := host.EnsureDiscussion(lark.BotConfig{
+		ID:             "lbot_flag",
+		Name:           "Group Bot",
+		WorkspaceID:    w.ID,
+		Agent:          "antigravity",
+		PermissionMode: lark.PermAsk,
+	}, "oc_flag_group", "group", "", "Dev Group")
+	if err != nil {
+		t.Fatalf("EnsureDiscussion: %v", err)
+	}
+	larkWorker := call(t, d.terminalCreate, map[string]any{"workspace": w.ID, "command": []string{"/bin/sh", "-c", "sleep 30"}}).(terminalInfo)
+	plainTerm := call(t, d.terminalCreate, map[string]any{"workspace": w.ID, "command": []string{"/bin/sh", "-c", "sleep 30"}}).(terminalInfo)
+	normalDiscWorker := call(t, d.terminalCreate, map[string]any{"workspace": w.ID, "command": []string{"/bin/sh", "-c", "sleep 30"}}).(terminalInfo)
+
+	// 绑定飞书讨论任务到 larkWorker，绑定普通讨论任务到 normalDiscWorker
+	if err := d.store.AddTask(store.Task{
+		ID:           "k_lark_flag",
+		Title:        "Lark round",
+		WorkspaceID:  w.ID,
+		Worker:       larkWorker.ID,
+		Agent:        "antigravity",
+		Status:       store.TaskRunning,
+		DiscussionID: b.DiscussionKey,
+		CreatedAt:    time.Now(),
+	}); err != nil {
+		t.Fatalf("AddTask lark: %v", err)
+	}
+	if err := d.store.AddTask(store.Task{
+		ID:           "k_normal_flag",
+		Title:        "Normal disc round",
+		WorkspaceID:  w.ID,
+		Worker:       normalDiscWorker.ID,
+		Agent:        "antigravity",
+		Status:       store.TaskRunning,
+		DiscussionID: discNormal.Key,
+		CreatedAt:    time.Now(),
+	}); err != nil {
+		t.Fatalf("AddTask normal: %v", err)
+	}
+
+	// workspaceList 与 terminalList 均准确标出 lark=true
+	wsList := call(t, d.workspaceList, map[string]any{}).([]workspaceInfo)
+	seen := map[string]bool{}
+	for _, wi := range wsList {
+		for _, ti := range wi.Terminals {
+			seen[ti.ID] = ti.Lark
+		}
+	}
+	if !seen[larkWorker.ID] || seen[plainTerm.ID] || seen[normalDiscWorker.ID] {
+		t.Fatalf("workspaceList lark flags mismatch: lark=%v plain=%v normalDisc=%v", seen[larkWorker.ID], seen[plainTerm.ID], seen[normalDiscWorker.ID])
+	}
+
+	tList := call(t, d.terminalList, map[string]any{"workspace": w.ID}).([]terminalInfo)
+	seen = map[string]bool{}
+	for _, ti := range tList {
+		seen[ti.ID] = ti.Lark
+	}
+	if !seen[larkWorker.ID] || seen[plainTerm.ID] || seen[normalDiscWorker.ID] {
+		t.Fatalf("terminalList lark flags mismatch: lark=%v plain=%v normalDisc=%v", seen[larkWorker.ID], seen[plainTerm.ID], seen[normalDiscWorker.ID])
+	}
+
+	// lost/parked 终端同样能识别飞书来源
+	if info := d.lostInfo(store.Terminal{ID: larkWorker.ID, WorkspaceID: w.ID, State: "lost"}); !info.Lark {
+		t.Fatalf("lostInfo expected Lark=true for lark worker")
+	}
+	if info := d.lostInfo(store.Terminal{ID: plainTerm.ID, WorkspaceID: w.ID, State: "lost"}); info.Lark {
+		t.Fatalf("lostInfo expected Lark=false for plain terminal")
+	}
+}

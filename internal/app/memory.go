@@ -431,6 +431,11 @@ func (a *app) memoryTermRows(c *ui.Context, m *memView) {
 							ui.Icon(c, iconFolder).FontSize(fsBody).TextColor(t.Accent).Shrink(0)
 						}, a.workspaceRecordLabel(l, r.id, r.label), mb(r.kb), 0)
 						for _, x := range r.terms {
+							term := x.term
+							_, full := a.findTerminal(x.term.ID)
+							if full != nil {
+								term = *full
+							}
 							name, detail := tabLabel(L(c), x.term)
 							if detail != "" {
 								name = detail
@@ -442,8 +447,8 @@ func (a *app) memoryTermRows(c *ui.Context, m *memView) {
 									chevron = iconDown
 								}
 								ui.Icon(c, chevron).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
-								if x.term.Agent != "" {
-									agentTile(c, x.term.Agent, smallIcon())
+								if term.Agent != "" {
+									sessionAgentTile(c, term.Agent, smallIcon(), term.Pinned, term.Parked, term.Lark, colors(t).raised)
 								} else {
 									ui.Icon(c, iconTerminal).FontSize(fsBody).TextColor(t.TextMuted).Shrink(0)
 								}
@@ -461,21 +466,19 @@ func (a *app) memoryTermRows(c *ui.Context, m *memView) {
 								}
 							}
 							if a.request().canWrite() {
-								term := x.term
-								if _, full := a.findTerminal(x.term.ID); full != nil {
-									term = *full
-								} else {
-									term.Running = true
+								menuTerm := term
+								if full == nil {
+									menuTerm.Running = true
 								}
 								contextMenu(c, row, func(pm *popMenu) {
-									if !term.Parked && a.supportsRestart() {
-										if pm.Item(l.TabQuickRestart()).Icon(iconRefresh).Disabled(a.restarting[term.ID]).Chosen() {
-											a.restartTerminal(term)
+									if !menuTerm.Parked && a.supportsRestart() {
+										if pm.Item(l.TabQuickRestart()).Icon(iconRefresh).Disabled(a.restarting[menuTerm.ID]).Chosen() {
+											a.restartTerminal(menuTerm)
 										}
 										pm.Separator()
 									}
 									if pm.Item(l.CommonClose()).Icon(iconClose).Danger().Chosen() {
-										a.askClose(l, term)
+										a.askClose(l, menuTerm)
 										if a.confirming {
 											m.open = false
 											a.cancelMemoryLoad()
