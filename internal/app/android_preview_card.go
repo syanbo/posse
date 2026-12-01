@@ -81,9 +81,7 @@ func (a *app) showAndroidSavedPreview(s *androidMirrorStream, filePath string, i
 		remaining: androidPreviewDuration,
 		lastTick:  time.Now(),
 	}
-	if s.invalidate != nil {
-		s.invalidate()
-	}
+	s.triggerInvalidate()
 }
 
 func (a *app) drawAndroidSavedPreview(c *ui.Context, s *androidMirrorStream) {
@@ -104,9 +102,7 @@ func (a *app) drawAndroidSavedPreview(c *ui.Context, s *androidMirrorStream) {
 	}, transfer.DragOptions{
 		Done: func(transfer.Result) {
 			s.previewDragging = false
-			if s.invalidate != nil {
-				s.invalidate()
-			}
+			s.triggerInvalidate()
 		},
 	})
 	card.Children(func() {

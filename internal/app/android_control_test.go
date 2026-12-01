@@ -47,7 +47,7 @@ func TestAndroidInputRejectsStaleOrientationAndLease(t *testing.T) {
 	for _, revoked := range []bool{false, true} {
 		a := &app{}
 		ctx, cancel := context.WithCancel(t.Context())
-		s := testAndroidStream(a, &fileDoc{}, cancel)
+		s := testAndroidStream(a, cancel)
 		s.generation.Store(2)
 		s.inputs.add(androidInput{kind: androidTouch, generation: 1, point: image.Pt(10, 0)})
 		s.inputs.add(androidInput{kind: androidTouch, generation: 2, point: image.Pt(20, 0)})

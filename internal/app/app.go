@@ -28,6 +28,8 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 
 	"posse/internal/agent"
+	"posse/internal/androiddevice"
+	"posse/internal/androidui"
 	"posse/internal/client"
 	"posse/internal/daemon"
 	"posse/internal/errtext"
@@ -328,35 +330,42 @@ type app struct {
 	wantMu   sync.Mutex
 	wantTask string
 
-	history            historyView
-	usage              usageView             // 右侧"技能与工具"面板
-	cheat              cheatView             // 右侧"命令速查"面板
-	panelShown         float32               // 右侧面板滑入的进度，1 是停稳了
-	recent             recentView            // 右侧历史面板
-	skills             skillsView            // 侧栏的「技能」页
-	skillsTab          skillsPanelView       // 文件栏的「技能」页签
-	skillChange        skillChangeView       // 开关技能的确认框
-	skillInstall       skillInstallView      // 安装技能的对话框
-	skillRun           skillRunView          // 技能的安装、更新、删除：对话框里嵌终端跑命令
-	hiddenTerms        map[string]bool       // 不进标签栏和侧栏的终端（技能命令的对话框里那个）
-	skillNew           skillNewView          // 新建项目技能的对话框
-	posseSkills        posseSkillsView       // Posse 自带技能装了没有（posseskills.go）
-	images             imagesView            // 右侧图片面板
-	mobile             mobileView            // 侧栏「手机」页：配对码和已配对的手机
-	mem                memView               // 底栏的内存浮窗
-	planOpen           bool                  // 状态栏的套餐用量详情
-	emptyHeight        float32               // 空工作区页滚动区上一帧的高度
-	emptyWidth         float32               // 空工作区页滚动区上一帧的宽度
-	files              map[string]*filesView // 工作区 ID → 文件标签
-	androidMirror      *androidMirrorStream
-	androidStreams     sync.WaitGroup
-	quick              quickOpen   // ⌘P 快速打开
-	defPick            defPick     // 几处同名定义的选择对话框（definition.go）
-	unsaved            *unsavedAsk // 问要不要保存修改的对话框
-	unsavedSeq         uint64
-	confirmCancel      func()
-	confirmSeq         uint64
-	confirmFocusCancel bool // 三按钮确认框（如关闭未固定会话）打开时仍聚焦取消，防误按回车
+	history                 historyView
+	usage                   usageView             // 右侧"技能与工具"面板
+	cheat                   cheatView             // 右侧"命令速查"面板
+	panelShown              float32               // 右侧面板滑入的进度，1 是停稳了
+	recent                  recentView            // 右侧历史面板
+	skills                  skillsView            // 侧栏的「技能」页
+	skillsTab               skillsPanelView       // 文件栏的「技能」页签
+	skillChange             skillChangeView       // 开关技能的确认框
+	skillInstall            skillInstallView      // 安装技能的对话框
+	skillRun                skillRunView          // 技能的安装、更新、删除：对话框里嵌终端跑命令
+	hiddenTerms             map[string]bool       // 不进标签栏和侧栏的终端（技能命令的对话框里那个）
+	skillNew                skillNewView          // 新建项目技能的对话框
+	posseSkills             posseSkillsView       // Posse 自带技能装了没有（posseskills.go）
+	images                  imagesView            // 右侧图片面板
+	mobile                  mobileView            // 侧栏「手机」页：配对码和已配对的手机
+	mem                     memView               // 底栏的内存浮窗
+	planOpen                bool                  // 状态栏的套餐用量详情
+	emptyHeight             float32               // 空工作区页滚动区上一帧的高度
+	emptyWidth              float32               // 空工作区页滚动区上一帧的宽度
+	files                   map[string]*filesView // 工作区 ID → 文件标签
+	androidMirror           *androidMirrorStream
+	androidWindows          []*androidDetachedWindow
+	androidDockDrag         rightPanelDrag
+	androidDev              androidDeviceState
+	androidAuth             *androidAuthPrompt
+	androidHeadlessMu       sync.Mutex
+	androidHeadlessSnaps    map[string]*androidui.SnapshotStore
+	androidCaptureHierarchy func(context.Context, *androidMirrorStream, string) (androiddevice.HierarchyCapture, error)
+	androidStreams          sync.WaitGroup
+	quick                   quickOpen   // ⌘P 快速打开
+	defPick                 defPick     // 几处同名定义的选择对话框（definition.go）
+	unsaved                 *unsavedAsk // 问要不要保存修改的对话框
+	unsavedSeq              uint64
+	confirmCancel           func()
+	confirmSeq              uint64
+	confirmFocusCancel      bool // 三按钮确认框（如关闭未固定会话）打开时仍聚焦取消，防误按回车
 	// 菜单的 ⌘W 记在这里，下一帧再关标签
 	menuCloseTab bool
 	// 快捷键（keymap.go）：keyRec 是设置页里正在录的一项，keysVer 在改了快捷键后加一，edBind 是按它缓存的编辑器按键
@@ -634,14 +643,15 @@ func Run(c *client.Client) error {
 		})
 		a.watchClose()
 		mygo.App.OnQuit(a.finishAndroidMirrors)
-		a.win.OnHide(a.stopAndroidMirror)
-		a.win.OnMinimize(a.stopAndroidMirror)
-		a.win.OnClosed(a.stopAndroidMirror)
+		a.win.OnHide(a.stopAndroidMirrorIfIdle)
+		a.win.OnMinimize(a.stopAndroidMirrorIfIdle)
+		a.win.OnClosed(a.stopAllAndroidMirrors)
 		a.win.OnRestore(a.win.Invalidate)
 		a.win.OnShow(a.win.Invalidate)
 		a.startLocale()
 		a.installMenu()
 		a.watchFocus()
+		a.startAndroidDeviceWatch()
 		a.startUpdates()
 		a.win.Update(a.readPosseSkills)
 		mygo.App.OnNotificationClick(func(id string) {
@@ -954,6 +964,9 @@ func (a *app) refreshRequest(q appRequest) {
 			a.diffs[r.diffFor] = r.diff
 		}
 		a.pruneDiffs()
+		if !a.remoteHost() {
+			a.invalidateAndroidWindows()
+		}
 	})
 }
 

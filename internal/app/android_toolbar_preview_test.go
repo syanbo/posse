@@ -54,25 +54,38 @@ func TestPreviewAndroidMirror(t *testing.T) {
 	w := a.workspace(a.selected)
 	w.Path = t.TempDir()
 	tt := newPreviewTester(a, false)
-	a.openAndroidMirror(w, 0)
+	a.androidDev.started = true
+	a.androidDev.devices = []androidmirror.Device{
+		{ID: "test-only", Name: "Pixel Test", State: "device", Transport: androidmirror.TransportUSB},
+		{ID: "192.168.1.25:5555", Name: "Xiaomi 15", State: "device", Transport: androidmirror.TransportWiFi},
+		{ID: "25113PN0EC", Name: "25113PN0EC", State: "unauthorized", Transport: androidmirror.TransportUSB},
+	}
 	ctx, cancel := context.WithCancel(t.Context())
-	s := testAndroidStream(a, a.files[w.ID].cur, cancel)
+	s := testAndroidStream(a, cancel)
 	s.ready, s.control, s.deviceName, s.deviceID, s.done = true, true, "Pixel Test", "test-only", ctx.Done()
-	s.doc.androidDeviceName = s.deviceName
+	s.boundWorkspace, s.boundTerminal = w.ID, w.Terminals[0].ID
 	s.presentedFPS, s.decodedFPS = 60, 60
 	s.setStatus("已发送按键")
 	s.media.Store(androidmedia.New(ctx, androidmirror.Client{}, "test-only"))
 	s.generation.Store(1)
 	s.latest.Store(&androidPicture{image: phone.Image(), generation: 1})
 	a.androidMirror = s
-	t.Cleanup(a.stopAndroidMirror)
+	t.Cleanup(a.stopAllAndroidMirrors)
 	tt.Frame()
 	area, ok := tt.Find("Android 真机画面")
 	back, okBack := tt.Find("主屏幕")
-	if !ok || !okBack || area.W == 0 || back.X < 750 || !s.drawn || len(a.cols) != 2 {
-		t.Fatalf("mirror not shown in the right split: %+v, %+v, cols=%d", area, back, len(a.cols))
+	if !ok || !okBack || area.W == 0 || back.X < 750 || !s.drawn || len(a.cols) != 1 {
+		t.Fatalf("mirror not shown in the global right dock: %+v, %+v, cols=%d", area, back, len(a.cols))
 	}
 	savePNG(t, tt, "android-mirror.png")
+	if err := tt.Click("Android 设备待授权，请在手机上允许调试"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	pass(tt, 200*time.Millisecond)
+	savePNG(t, tt, "android-devices-popover.png")
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
 	if err := tt.Click("更多设备操作"); err != nil {
 		t.Fatal(err)
 	}

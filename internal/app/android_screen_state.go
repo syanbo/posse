@@ -77,9 +77,7 @@ func (a *app) observeAndroidFrame(s *androidMirrorStream, frame *image.RGBA, now
 	if now.Sub(mon.lastSampleAt) < 500*time.Millisecond {
 		if mon.current() == screenWaking && !isNearBlackFrame(frame) {
 			mon.set(screenNormal)
-			if s.invalidate != nil {
-				s.invalidate()
-			}
+			s.triggerInvalidate()
 		}
 		return
 	}
@@ -101,9 +99,7 @@ func (a *app) observeAndroidFrame(s *androidMirrorStream, frame *image.RGBA, now
 	st := mon.current()
 	if st == screenWaking || (st != screenNormal && mon.nonDarkStreak >= 2) {
 		mon.set(screenNormal)
-		if s.invalidate != nil {
-			s.invalidate()
-		}
+		s.triggerInvalidate()
 	}
 }
 
@@ -166,8 +162,8 @@ func (a *app) probeAndroidScreenState(s *androidMirrorStream, checkProtected boo
 				}
 			}
 		}
-		a.update(func() {
-			if a.androidMirror != s || s.screenMon.probeToken.Load() != token {
+		a.updateAndroid(s, func() {
+			if !a.isAndroidStreamActive(s) || s.screenMon.probeToken.Load() != token {
 				return
 			}
 			if next != screenNormal || s.screenMon.current() == screenOff || s.screenMon.current() == screenWaking {

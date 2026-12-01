@@ -175,10 +175,12 @@ func (a *app) build(c *ui.Context) {
 			}
 			a.statusBar(c, bw)
 		})
+		a.androidDockPanel(c)
 		// 最后画，压在分隔线和主区域上面，才接得到分隔线两侧的拖动
 		if a.hasContextSidebar() && !a.state.SidebarHidden {
 			a.sidebarGrip(c)
 		}
+		a.androidDockGrip(c)
 	})
 	// 应用名固定在红绿灯右边，不跟着侧栏滑动。侧栏开关展开时在侧栏顶栏最右边，
 	// 侧栏不占位置时跟在应用名后面，好再点开
@@ -218,7 +220,7 @@ func (a *app) build(c *ui.Context) {
 	if !a.imagesDrawn && a.images.term != "" {
 		a.closeImages()
 	}
-	if a.androidMirror != nil && !a.androidMirror.drawn {
+	if a.androidMirror != nil && !a.androidMirror.drawn && !a.androidMustKeepAlive(a.androidMirror) {
 		a.stopAndroidMirror()
 	}
 	a.newWorkspaceDialog(c)
@@ -247,6 +249,8 @@ func (a *app) build(c *ui.Context) {
 	a.targetDirectoryDialog(c)
 	a.hostDialog(c)
 	a.sshAuthDialog(c)
+	a.androidAuthBanner(c)
+	a.androidWirelessDialogFor(c, a.windowOwner().win)
 	a.pauseHiddenVideos()
 }
 
@@ -1870,25 +1874,11 @@ func (a *app) mainColumn(c *ui.Context, w *workspace, cur *terminalInfo) {
 
 // newTerminalButton 是第 i 格标签后面的"+"，选 agent（可展开右侧选模型、档位、快速模式与提示词）或普通终端，新终端放进这一格。
 func (a *app) newTerminalButton(c *ui.Context, w *workspace, i int) {
-	writable := a.request().canWrite()
-	local := !a.remoteHost()
-	if !writable && !local {
+	if !a.request().canWrite() {
 		return
 	}
-	label := L(c).TabNewTerminal()
-	if !writable {
-		label = L(c).CommonNew()
-	}
-	menuButton(c, iconButton(c.Key("new"), iconPlus, label), func(m *popMenu) {
-		if writable {
-			a.addAgentMenuItems(c, m, *w, i, true, true, false)
-			if local {
-				m.Separator()
-			}
-		}
-		if local && m.Item(L(c).AndroidMirrorTitle()).Icon(iconPhone).Chosen() {
-			a.openAndroidMirror(w, i)
-		}
+	menuButton(c, iconButton(c.Key("new"), iconPlus, L(c).TabNewTerminal()), func(m *popMenu) {
+		a.addAgentMenuItems(c, m, *w, i, true, true, false)
 	})
 }
 
@@ -1986,6 +1976,39 @@ func (a *app) sessionButtons(c *ui.Context, cur *terminalInfo, rightmost bool) {
 		if cur.Agent != "" {
 			a.panelButton(c, panelUsage, iconExtensions, L(c).TabSessionTools())
 			a.panelButton(c, panelCheat, iconSlash, L(c).TabCheatSheet())
+		}
+		if !a.remoteHost() && a.hasReadyAndroidDevice() {
+			ready := readyAndroidDevices(a.androidDevices().devices)
+			b := quietIconButton(c.Key("session-android"), iconPhone, L(c).TabSessionAndroid(), buttonBox(), iconSize)
+			if a.isAndroidMirrorBoundTo(cur.ID) {
+				b.Background(colors(t).tint)
+			}
+			if len(ready) == 1 {
+				if b.Clicked() {
+					a.openAndroidDevice(ready[0].ID, cur.WorkspaceID, cur.ID)
+				}
+			} else {
+				m := L(c)
+				menuButton(c, b, func(pm *popMenu) {
+					for _, d := range ready {
+						label := d.DisplayName()
+						stream := a.findAndroidStreamByDevice(d.ID)
+						checked := stream != nil && stream.boundTerminal == cur.ID
+						if stream != nil && stream.boundTerminal != "" && stream.boundTerminal != cur.ID {
+							if _, other := a.androidBoundTerminal(m, stream); other != "" {
+								label = m.AndroidSessionBoundOther(label, other)
+							}
+						}
+						glyph := iconPhone
+						if d.Wireless() {
+							glyph = iconWifi
+						}
+						if pm.Item(label).Icon(glyph).Checked(checked).Chosen() {
+							a.openAndroidDevice(d.ID, cur.WorkspaceID, cur.ID)
+						}
+					}
+				})
+			}
 		}
 		hline(c).Margin(2, 4)
 		if quietIconButton(c.Key("session-fold"), iconChevron, L(c).TabHideSessionButtons(), buttonBox(), iconSize-4).Clicked() {

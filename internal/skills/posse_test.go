@@ -35,7 +35,7 @@ func TestReadPosse(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	st := ReadPosse(home)
-	if st.Installed() || len(st.Missing) != 2 || st.Current() {
+	if st.Installed() || len(st.Missing) != len(PosseSkills()) || st.Current() {
 		t.Fatalf("empty home: %+v", st)
 	}
 	if err := CopyPosse(home, PosseNames(), true); err != nil {
@@ -83,8 +83,9 @@ func TestPosseTaken(t *testing.T) {
 	t.Setenv("HOME", home)
 	skill(t, filepath.Join(home, ".agents", "skills", TasksSkill), TasksSkill, "")
 	skill(t, filepath.Join(home, ".claude", "skills", RenameSkill), RenameSkill, "")
+	skill(t, filepath.Join(home, ".agents", "skills", AndroidSkill), AndroidSkill, "")
 	st := ReadPosse(home)
-	if !slices.Equal(st.Taken, []string{TasksSkill, RenameSkill}) || st.Installed() || len(st.Pending()) != 0 {
+	if !slices.Equal(st.Taken, []string{TasksSkill, RenameSkill, AndroidSkill}) || st.Installed() || len(st.Pending()) != 0 {
 		t.Fatalf("taken: %+v", st)
 	}
 	if err := CopyPosse(home, []string{TasksSkill}, false); err == nil {
@@ -115,7 +116,7 @@ func TestWritePosseSource(t *testing.T) {
 		t.Fatalf("source: %v", names)
 	}
 	args := PosseInstall(dir, PosseNames(), true).Args()
-	want := []string{dir, "-g", "-a", "codex", "-a", "claude-code", "-s", TasksSkill, "-s", RenameSkill, "-y"}
+	want := []string{dir, "-g", "-a", "codex", "-a", "claude-code", "-s", TasksSkill, "-s", RenameSkill, "-s", AndroidSkill, "-y"}
 	if !slices.Equal(args[len(args)-len(want):], want) {
 		t.Fatalf("install args %q", args)
 	}
@@ -221,7 +222,7 @@ func TestLinkClaude(t *testing.T) {
 // 改了技能内容要给 posseSkillsVersion 加一，再把这里换成新的摘要：
 // 不加版本，装着旧内容的旧 Posse 和新 Posse 会轮流把对方装的换掉。
 func TestPosseSkillsVersion(t *testing.T) {
-	const version, digest = 2, "5f1047db689c"
+	const version, digest = 3, "ce0ed33265a1"
 	if posseSkillsVersion != version || posseDigest() != digest {
 		t.Fatalf("skills content is %s at version %d: bump posseSkillsVersion and update this test", posseDigest(), posseSkillsVersion)
 	}
@@ -240,12 +241,12 @@ func TestPosseNewerInstalled(t *testing.T) {
 		t.Fatal(err)
 	}
 	file := filepath.Join(home, ".agents", "skills", TasksSkill, "SKILL.md")
-	newer := strings.Replace(PosseSkills()[0].Content, versionKey+`: "2"`, versionKey+`: "3"`, 1) + "newer body\n"
+	newer := strings.Replace(PosseSkills()[0].Content, versionKey+`: "3"`, versionKey+`: "4"`, 1) + "newer body\n"
 	os.WriteFile(file, []byte(newer), 0o644)
 	if st := ReadPosse(home); !st.Current() {
 		t.Fatalf("newer install treated as outdated: %+v", st)
 	}
-	older := strings.Replace(PosseSkills()[0].Content, "  "+versionKey+`: "2"`+"\n", "", 1) + "older body\n"
+	older := strings.Replace(PosseSkills()[0].Content, "  "+versionKey+`: "3"`+"\n", "", 1) + "older body\n"
 	os.WriteFile(file, []byte(older), 0o644)
 	if st := ReadPosse(home); !slices.Equal(st.Outdated, []string{TasksSkill}) {
 		t.Fatalf("older install: %+v", st)

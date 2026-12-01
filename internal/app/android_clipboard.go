@@ -106,7 +106,7 @@ func (a *app) setAndroidClipboardMode(s *androidMirrorStream, mode androidClipMo
 				}
 				// 串行等候界面消费，不在繁忙的窗口消息队列积压剪贴板历史。
 				ack := make(chan struct{})
-				a.update(func() {
+				a.updateAndroid(s, func() {
 					defer close(ack)
 					if serial == cs.serial && a.canUseDeviceTools(s) && ctx.Err() == nil {
 						a.acceptAndroidClipboard(cs, text)
@@ -120,7 +120,7 @@ func (a *app) setAndroidClipboardMode(s *androidMirrorStream, mode androidClipMo
 			}
 		}
 		if err != nil && ctx.Err() == nil {
-			a.update(func() {
+			a.updateAndroid(s, func() {
 				if serial == cs.serial {
 					cs.stop()
 					a.err = errtext.Text(err)
@@ -234,7 +234,7 @@ func (a *app) syncAndroidClipboard(c *ui.Context, s *androidMirrorStream) {
 		} else {
 			err = dev.SetClipboard(ctx, text)
 		}
-		a.update(func() {
+		a.updateAndroid(s, func() {
 			if serial == cs.serial && a.canUseDeviceTools(s) {
 				cs.sending = false
 				if err != nil {

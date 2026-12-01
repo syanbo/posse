@@ -29,7 +29,7 @@ func (q androidQuality) options() *androidmirror.VideoOptions {
 	return &androidmirror.VideoOptions{MaxSize: q.size, MaxFPS: q.fps, BitRate: int(math.Round(q.mbps * 1_000_000))}
 }
 func (a *app) applyAndroidQuality(s *androidMirrorStream, q androidQuality) {
-	if a.androidMirror != s || !s.request.current() {
+	if !a.isAndroidStreamActive(s) || !s.request.current() {
 		return
 	}
 	pref := a.state.AndroidMirrors[s.deviceID]

@@ -15,57 +15,26 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/androidassets"
+	"posse/internal/androiddevice"
 	"posse/internal/androidmedia"
 	"posse/internal/androidmirror"
+	"posse/internal/androidui"
 	"posse/internal/androidvideo"
 	"posse/internal/errtext"
 )
 
-const androidMirrorPath = "android:screen"
+var (
+	errAndroidNoDevice     = errors.New("no Android device detected")
+	errAndroidUnauthorized = errors.New("allow USB debugging on the Android device")
+	errAndroidOffline      = errors.New("the selected Android device is offline")
+	errAndroidDisconnected = errors.New("the selected Android device is disconnected")
+)
 
-func (a *app) openAndroidMirror(w *workspace, pane int) {
-	if w == nil || a.remoteHost() || pane < 0 || pane >= len(a.cols) {
-		return
-	}
-	terminal := ""
-	for _, t := range w.Terminals {
-		if t.ID == a.cols[pane].active && a.isOpenTab(t) {
-			terminal = t.ID
-			break
-		}
-	}
-	v := a.filesFor(w)
-	for _, d := range v.docs {
-		if d.android {
-			if terminal != "" && d.androidTerminal != terminal {
-				if s := a.androidMirror; s != nil && s.doc == d {
-					s.setAgent(false)
-				}
-				d.androidTerminal = terminal
-			}
-			if i := a.colOf(docKey(d)); i >= 0 {
-				if i == a.parkedPreviewCol(w) {
-					a.clearParkedPreview()
-				}
-				a.focusColumn(w, i, false)
-			}
-			a.selectKey(w, docKey(d), true)
-			return
-		}
-	}
-	a.focusColumn(w, pane, false)
-	old := a.currentKey(w)
-	d := &fileDoc{fileDocument: &fileDocument{path: androidMirrorPath, started: true, readOnly: true}, android: true, androidTerminal: terminal, androidWorkspace: w.ID}
-	v.insertDoc(d)
-	if len(a.cols[pane].tabs) > 0 && a.canSplitFile(pane, sideRight) {
-		a.selectKey(w, old, false)
-		a.moveTab(w, docKey(d), pane, sideRight)
-	} else {
-		if pane == a.parkedPreviewCol(w) {
-			a.clearParkedPreview()
-		}
-		a.selectKey(w, docKey(d), true)
-	}
+func isAndroidAutoReconnectErr(err error) bool {
+	return errors.Is(err, errAndroidNoDevice) ||
+		errors.Is(err, errAndroidUnauthorized) ||
+		errors.Is(err, errAndroidOffline) ||
+		errors.Is(err, errAndroidDisconnected)
 }
 
 type androidPicture struct {
@@ -87,7 +56,10 @@ type androidMirrorStream struct {
 	touchMark                  atomic.Pointer[androidTouchMark]
 	agentCursor                atomic.Pointer[androidAgentCursor]
 	feedback                   atomic.Int32
-	invalidate                 func()
+	invalidateFn               atomic.Pointer[func()]
+	detachedFlag               atomic.Bool
+	physSize                   atomic.Pointer[image.Point]
+	choosing                   bool
 	toolbar                    androidToolbarState
 	tools                      androidDeviceTools
 	screenMon                  androidScreenMonitor
@@ -97,6 +69,8 @@ type androidMirrorStream struct {
 	qualityDraft               *androidQualityDraft
 	quality                    androidQuality
 	deviceSession              atomic.Pointer[androidmirror.Session]
+	uiDaemon                   atomic.Pointer[androiddevice.HierarchyDaemon]
+	uiSnapshots                androidui.SnapshotStore
 	media                      atomic.Pointer[androidmedia.Media]
 	mediaBusy                  bool
 	decoded                    atomic.Uint64
@@ -109,7 +83,9 @@ type androidMirrorStream struct {
 	writerEpoch                atomic.Uint64
 	displayedFrame             *androidPicture
 	done                       <-chan struct{}
-	doc                        *fileDoc
+	detachedWin                *androidDetachedWindow
+	boundWorkspace             string
+	boundTerminal              string
 	request                    appRequest
 	cancel                     context.CancelFunc
 	choices                    chan string
@@ -141,6 +117,99 @@ const (
 	androidStatusThrottle = 100 * time.Millisecond
 )
 
+func (s *androidMirrorStream) setInvalidate(fn func()) {
+	if s == nil {
+		return
+	}
+	if fn == nil {
+		s.invalidateFn.Store(nil)
+		return
+	}
+	s.invalidateFn.Store(&fn)
+}
+
+// triggerInvalidate 可安全在任意后台协程调用，避免与窗口弹出/吸回产生数据竞争。
+func (s *androidMirrorStream) triggerInvalidate() {
+	if s == nil {
+		return
+	}
+	if p := s.invalidateFn.Load(); p != nil && *p != nil {
+		(*p)()
+	}
+}
+
+func (s *androidMirrorStream) detached() bool {
+	return s != nil && s.detachedFlag.Load()
+}
+
+func (s *androidMirrorStream) setDetachedWin(slot *androidDetachedWindow) {
+	if s == nil {
+		return
+	}
+	s.detachedWin = slot
+	s.detachedFlag.Store(slot != nil)
+}
+
+func (s *androidMirrorStream) streamCurrent(a *app) bool {
+	if s == nil {
+		return false
+	}
+	// 本机弹出独立窗口独立于主窗远端主机切换与 viewGeneration，切到远端主机时不断流。
+	if s.detached() && s.request.host == nil {
+		return true
+	}
+	return s.request.current()
+}
+
+func (s *androidMirrorStream) streamCanWrite() bool {
+	if s == nil {
+		return false
+	}
+	if s.detached() && s.request.host == nil {
+		return true
+	}
+	return s.request.canWrite()
+}
+
+func (s *androidMirrorStream) hostWindow(a *app) *mygo.Window {
+	if s != nil && s.detachedWin != nil {
+		return s.detachedWin.win
+	}
+	return a.windowOwner().win
+}
+
+func (s *androidMirrorStream) visible(a *app) bool {
+	if s == nil {
+		return false
+	}
+	if s.detachedWin != nil {
+		return s.detachedWin.shown && (s.detachedWin.win == nil || !mygo.App.IsHidden())
+	}
+	owner := a.windowOwner()
+	return !a.remoteHost() && (owner.win == nil || owner.windowShown() && !mygo.App.IsHidden())
+}
+
+func (s *androidMirrorStream) focused(a *app) bool {
+	if s == nil {
+		return false
+	}
+	w := s.hostWindow(a)
+	return w == nil || w.IsFocused()
+}
+
+func (s *androidMirrorStream) notify(a *app) {
+	if s == nil {
+		return
+	}
+	if p := s.invalidateFn.Load(); p != nil && *p != nil {
+		(*p)()
+		return
+	}
+	if w := s.hostWindow(a); w != nil {
+		w.Invalidate()
+	}
+}
+
 func (s *androidMirrorStream) setStatus(text string) {
 	if s == nil {
 		return
@@ -149,9 +218,7 @@ func (s *androidMirrorStream) setStatus(text string) {
 	s.status = text
 	s.statusUntil = now.Add(androidStatusVisible)
 	s.lastStatusAt = now
-	if s.invalidate != nil {
-		s.invalidate()
-	}
+	s.triggerInvalidate()
 }
 
 func (s *androidMirrorStream) setStatusThrottled(text string) {
@@ -164,16 +231,179 @@ func (s *androidMirrorStream) setStatusThrottled(text string) {
 	s.setStatus(text)
 }
 
+func (a *app) isAndroidStreamActive(s *androidMirrorStream) bool {
+	if s == nil {
+		return false
+	}
+	owner := a.windowOwner()
+	if owner.androidMirror == s {
+		return true
+	}
+	for _, slot := range owner.androidWindows {
+		if slot.stream == s {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *app) allAndroidStreams() []*androidMirrorStream {
+	owner := a.windowOwner()
+	out := make([]*androidMirrorStream, 0, 1+len(owner.androidWindows))
+	if owner.androidMirror != nil {
+		out = append(out, owner.androidMirror)
+	}
+	for _, slot := range owner.androidWindows {
+		if slot.stream != nil {
+			out = append(out, slot.stream)
+		}
+	}
+	return out
+}
+
+func (a *app) findAndroidStreamByDevice(id string) *androidMirrorStream {
+	if id == "" {
+		return nil
+	}
+	for _, s := range a.allAndroidStreams() {
+		if s.deviceID == id {
+			return s
+		}
+	}
+	return nil
+}
+
+func (a *app) findAndroidStreamByTerminal(termID string) *androidMirrorStream {
+	if termID == "" {
+		return nil
+	}
+	var fallback *androidMirrorStream
+	for _, s := range a.allAndroidStreams() {
+		if s.boundTerminal != termID {
+			continue
+		}
+		if s.agent {
+			return s
+		}
+		if fallback == nil {
+			fallback = s
+		}
+	}
+	return fallback
+}
+
+func (a *app) updateAndroid(s *androidMirrorStream, fn func()) {
+	owner := a.windowOwner()
+	owner.update(func() {
+		fn()
+		if s != nil && s.detachedWin != nil && s.detachedWin.win != nil {
+			s.detachedWin.win.Invalidate()
+		}
+	})
+}
+
+func (a *app) releaseAndroidStream(s *androidMirrorStream) {
+	if s == nil {
+		return
+	}
+	owner := a.windowOwner()
+	s.tools.close()
+	s.clipSync.stop()
+	s.toolbar.close(owner, s)
+	if d := s.uiDaemon.Swap(nil); d != nil {
+		// 异步回收 DEX 守护与远端临时文件，避免阻塞 UI 主线程。
+		owner.androidStreams.Go(func() { _ = d.Close() })
+	}
+	s.uiSnapshots.Clear()
+	if s.cancel != nil {
+		s.cancel()
+	}
+	s.displayedFrame = nil
+	s.preview = nil
+	s.previewDragging = false
+	s.dropBusy = false
+	if s.idle != nil {
+		s.idle.Stop()
+	}
+	s.bitmap = nil
+	s.latest.Store(nil)
+}
+
+func (a *app) stopAndroidStream(s *androidMirrorStream) {
+	if s == nil {
+		return
+	}
+	owner := a.windowOwner()
+	if owner.androidMirror == s {
+		owner.androidMirror = nil
+		owner.releaseAndroidStream(s)
+		if owner.win != nil {
+			owner.win.Invalidate()
+		}
+		return
+	}
+	if slot := s.detachedWin; slot != nil {
+		slot.stream = nil
+		// 独立窗口即将关闭销毁，只清置顶标记，避免 detachedWin 置空后误还原主窗口的置顶状态。
+		s.toolbar.pinChanged = false
+		owner.androidWindows = slices.DeleteFunc(owner.androidWindows, func(x *androidDetachedWindow) bool {
+			return x == slot
+		})
+		owner.releaseAndroidStream(s)
+		s.setDetachedWin(nil)
+		if slot.win != nil && !slot.closing {
+			slot.closing = true
+			slot.win.Close()
+		}
+		if owner.win != nil {
+			owner.win.Invalidate()
+		}
+		return
+	}
+	owner.releaseAndroidStream(s)
+}
+
+func (a *app) stopAndroidMirror() {
+	owner := a.windowOwner()
+	if owner.androidMirror != nil {
+		owner.stopAndroidStream(owner.androidMirror)
+	}
+}
+
+func (a *app) stopAndroidMirrorIfIdle() {
+	owner := a.windowOwner()
+	if owner.androidMirror != nil && !owner.androidMustKeepAlive(owner.androidMirror) {
+		owner.stopAndroidStream(owner.androidMirror)
+	}
+}
+
+func (a *app) stopAllAndroidMirrors() {
+	owner := a.windowOwner()
+	owner.resolveAndroidAuth(androidAuthDeny)
+	owner.stopAndroidMirror()
+	for _, slot := range slices.Clone(owner.androidWindows) {
+		if slot.stream != nil {
+			owner.stopAndroidStream(slot.stream)
+		} else if slot.win != nil && !slot.closing {
+			slot.closing = true
+			slot.win.Close()
+		}
+	}
+	owner.androidWindows = nil
+}
+
 func (a *app) finishAndroidMirrors() {
-	// 退出钩子在事件循环停止后运行；提前取消窗口上下文，让已关闭分栏的录屏也能封装完毕。
+	// 退出钩子在事件循环停止后运行；提前取消窗口上下文，让录屏也能封装完毕。
+	a.stopAllAndroidMirrors()
 	if a.hosts != nil {
 		a.hosts.cancel()
 	}
 	a.androidStreams.Wait()
 }
 
-func (a *app) androidKeepAliveWhenOccluded(s *androidMirrorStream) bool {
-	if s == nil || !s.drawn || (a.win != nil && (!a.windowShown() || mygo.App.IsHidden())) {
+// androidMustKeepAlive 报告流当前是否处于会话后台操控或录屏中；满足时隐藏/最小化/遮挡均不得停流。
+func (a *app) androidMustKeepAlive(s *androidMirrorStream) bool {
+	if s == nil {
 		return false
 	}
 	if s.agent {
@@ -181,6 +411,10 @@ func (a *app) androidKeepAliveWhenOccluded(s *androidMirrorStream) bool {
 	}
 	_, recording := a.androidMediaStatus(s)
 	return recording
+}
+
+func (a *app) androidKeepAliveWhenOccluded(s *androidMirrorStream) bool {
+	return a.androidMustKeepAlive(s)
 }
 
 func (s *androidMirrorStream) takeLatestFrame() {
@@ -196,70 +430,188 @@ func (s *androidMirrorStream) takeLatestFrame() {
 	}
 }
 
-func (a *app) stopAndroidMirror() {
-	s := a.androidMirror
-	if s == nil {
-		return
-	}
-	a.androidMirror = nil
-	s.tools.close()
-	s.clipSync.stop()
-	s.toolbar.close(a)
-	s.cancel()
-	s.displayedFrame = nil
-	s.preview = nil
-	s.previewDragging = false
-	s.dropBusy = false
-	s.idle.Stop()
-	s.bitmap = nil
-	s.latest.Store(nil)
+// openAndroidDevice 打开或聚焦指定 Android 设备：
+// 1. 若该设备已在停靠栏或独立窗口打开，直接前置聚焦并按需换绑终端；
+// 2. 若主窗最右侧尚无停靠设备，默认在最右侧全局停靠栏打开；
+// 3. 若最右侧已停靠其他设备，自动为新设备打开独立窗口，支持多机并开。
+func (a *app) openAndroidDevice(deviceID, wsID, termID string) {
+	a.openAndroidDeviceMode(deviceID, wsID, termID, true)
 }
 
-func (a *app) startAndroidMirror(d *fileDoc, id string, control bool) *androidMirrorStream {
-	if id == "" {
-		id = d.androidDevice
+func (a *app) openAndroidDeviceMode(deviceID, wsID, termID string, rebind bool) {
+	if a.remoteHost() {
+		return
+	}
+	owner := a.windowOwner()
+	if deviceID == "" {
+		if ready := readyAndroidDevices(a.androidDevices().devices); len(ready) == 1 {
+			deviceID = ready[0].ID
+		}
+	}
+	if existing := a.findAndroidStreamByDevice(deviceID); existing != nil {
+		if rebind && termID != "" && existing.boundTerminal != termID {
+			existing.setAgent(false)
+			existing.boundTerminal = termID
+			existing.boundWorkspace = wsID
+		}
+		if existing.err != nil && owner.win != nil {
+			a.restartAndroidStream(existing, existing.deviceID, a.request().canWrite())
+		} else {
+			existing.notify(a)
+		}
+		if existing.detachedWin != nil && existing.detachedWin.win != nil {
+			existing.detachedWin.win.Show()
+			existing.detachedWin.win.Focus()
+		}
+		return
+	}
+	if deviceID == "" && owner.androidMirror != nil {
+		if rebind && termID != "" && owner.androidMirror.boundTerminal != termID {
+			owner.androidMirror.setAgent(false)
+			owner.androidMirror.boundTerminal = termID
+			owner.androidMirror.boundWorkspace = wsID
+		}
+		if owner.androidMirror.err != nil && owner.win != nil {
+			a.restartAndroidStream(owner.androidMirror, "", a.request().canWrite())
+		}
+		owner.androidMirror.notify(a)
+		return
+	}
+	control := a.request().canWrite()
+	// 若最右侧停靠栏当前停在未选设备/无设备报错占位，直接复用该停靠栏而非另开独立窗。
+	if owner.androidMirror == nil || owner.androidMirror.deviceID == "" {
+		a.startAndroidStream(nil, deviceID, control, wsID, termID)
+		return
+	}
+	hintTitle := deviceID
+	if dev, ok := a.findTrackedAndroidDevice(deviceID); ok {
+		hintTitle = dev.DisplayName()
+	}
+	slot := owner.openDetachedAndroidSlot(nil, deviceID, hintTitle)
+	s := a.startAndroidStream(slot, deviceID, control, wsID, termID)
+	if slot.win != nil {
+		slot.win.SetTitle(cmp.Or(s.deviceName, s.deviceID, appL().AndroidMirrorTitle()))
+		slot.win.Show()
+		slot.win.Focus()
+	}
+}
+
+func (a *app) restartAndroidStream(s *androidMirrorStream, id string, control bool) *androidMirrorStream {
+	if s == nil {
+		return nil
+	}
+	return a.startAndroidStream(s.detachedWin, id, control, s.boundWorkspace, s.boundTerminal)
+}
+
+func (a *app) startAndroidStream(slot *androidDetachedWindow, id string, control bool, wsID, termID string) *androidMirrorStream {
+	owner := a.windowOwner()
+	var previous *androidMirrorStream
+	if slot != nil {
+		previous = slot.stream
+	} else {
+		previous = owner.androidMirror
 	}
 	var toolbar androidToolbarState
 	var prevBitmap *ui.Bitmap
 	var prevFrame *androidPicture
-	if previous := a.androidMirror; previous != nil && previous.doc == d && previous.deviceID == id {
+	if previous != nil && previous.deviceID == id && id != "" {
 		toolbar.originalSize, toolbar.pixelScale = previous.toolbar.originalSize, previous.toolbar.pixelScale
 		toolbar.previousPin, toolbar.pinChanged = previous.toolbar.previousPin, previous.toolbar.pinChanged
-		// 同一分栏只重建 USB 连接，保留上一帧垫底避免重连骤黑闪屏，置顶仍属于这个分栏。
+		// 同一槽位只重建设备连接，保留上一帧垫底避免重连骤黑闪屏，置顶仍属于这个窗口。
 		prevBitmap = previous.bitmap
 		prevFrame = previous.displayedFrame
 		previous.toolbar.pinChanged = false
 	}
-	a.stopAndroidMirror()
-	ctx, cancel := context.WithCancel(a.windowContext())
-	s := &androidMirrorStream{toolbar: toolbar, doc: d, request: a.request(), cancel: cancel, done: ctx.Done(), deviceID: id, choices: make(chan string, 1), seen: time.Now(), preferences: a.state.AndroidMirrors, invalidate: a.win.Invalidate, control: control, inputs: newAndroidInputs(), bitmap: prevBitmap, displayedFrame: prevFrame}
+	if previous != nil {
+		if slot != nil {
+			slot.stream = nil
+		} else {
+			owner.androidMirror = nil
+		}
+		owner.releaseAndroidStream(previous)
+	}
+	deviceName := ""
+	if dev, ok := a.findTrackedAndroidDevice(id); ok {
+		deviceName = dev.DisplayName()
+	} else if previous != nil && previous.deviceID == id {
+		deviceName = previous.deviceName
+	}
+	var inv func()
+	if slot != nil && slot.win != nil {
+		inv = slot.win.Invalidate
+	} else if owner.win != nil {
+		inv = owner.win.Invalidate
+	}
+	ctx, cancel := context.WithCancel(owner.windowContext())
+	s := &androidMirrorStream{
+		toolbar:        toolbar,
+		detachedWin:    slot,
+		boundWorkspace: wsID,
+		boundTerminal:  termID,
+		request:        a.request(),
+		cancel:         cancel,
+		done:           ctx.Done(),
+		deviceID:       id,
+		deviceName:     deviceName,
+		choices:        make(chan string, 1),
+		seen:           time.Now(),
+		preferences:    owner.state.AndroidMirrors,
+		control:        control,
+		inputs:         newAndroidInputs(),
+		bitmap:         prevBitmap,
+		displayedFrame: prevFrame,
+	}
+	s.detachedFlag.Store(slot != nil)
+	s.setInvalidate(inv)
 	s.idle = time.AfterFunc(androidMirrorIdle, func() {
-		a.update(func() {
-			if a.androidMirror == s && time.Since(s.seen) >= androidMirrorIdle {
-				if a.androidKeepAliveWhenOccluded(s) {
+		if s.detached() {
+			return
+		}
+		owner.updateAndroid(s, func() {
+			if !owner.isAndroidStreamActive(s) || s.detached() {
+				return
+			}
+			if time.Since(s.seen) >= androidMirrorIdle {
+				if owner.androidKeepAliveWhenOccluded(s) {
 					s.idle.Reset(androidMirrorIdle)
 					return
 				}
-				a.stopAndroidMirror()
+				owner.stopAndroidStream(s)
 			}
 		})
 	})
-	a.androidMirror = s
-	a.windowOwner().androidStreams.Go(func() {
-		defer cancel()
-		err := a.streamAndroid(ctx, s, id)
-		if err != nil && ctx.Err() == nil {
-			a.update(func() {
-				if a.androidMirror == s {
-					s.err, s.ready, s.bitmap = err, false, nil
-					s.toolbar.setMenuFocus(a, false)
-					s.displayedFrame = nil
-					s.latest.Store(nil)
-					s.phone = androidControlView{}
-				}
-			})
+	if slot != nil {
+		s.idle.Stop()
+	}
+	if slot != nil {
+		slot.stream = s
+		if slot.win != nil {
+			slot.win.SetTitle(cmp.Or(s.deviceName, s.deviceID, appL().AndroidMirrorTitle()))
+			slot.win.Invalidate()
 		}
-	})
+	} else {
+		owner.androidMirror = s
+		if owner.win != nil {
+			owner.win.Invalidate()
+		}
+	}
+	if owner.win != nil {
+		owner.androidStreams.Go(func() {
+			defer cancel()
+			err := owner.streamAndroid(ctx, s, id)
+			if err != nil && ctx.Err() == nil {
+				owner.updateAndroid(s, func() {
+					if owner.isAndroidStreamActive(s) {
+						s.err, s.ready, s.bitmap = err, false, nil
+						s.toolbar.setMenuFocus(owner, false)
+						s.displayedFrame = nil
+						s.latest.Store(nil)
+						s.phone = androidControlView{}
+					}
+				})
+			}
+		})
+	}
 	return s
 }
 
@@ -273,46 +625,101 @@ func (a *app) streamAndroid(ctx context.Context, s *androidMirrorStream, id stri
 	if err != nil {
 		return err
 	}
+	a.updateAndroid(s, func() {
+		st := a.androidDevices()
+		if len(st.devices) == 0 && len(devices) > 0 {
+			st.devices = sortAndroidDevices(devices)
+		}
+	})
 	var available []androidmirror.Device
+	var hasUnauthorized, hasOffline bool
 	for _, device := range devices {
-		if device.State == "device" {
+		switch {
+		case device.Ready():
 			available = append(available, device)
+		case device.Unauthorized():
+			hasUnauthorized = true
+		case device.Offline():
+			hasOffline = true
 		}
 	}
-	if len(available) == 0 {
-		return errors.New("connect an Android device via USB and allow USB debugging")
-	}
-	if id == "" && len(available) == 1 {
-		id = available[0].ID
-	}
-	if id == "" {
-		a.update(func() {
-			if a.androidMirror == s {
-				s.devices = available
+	if id != "" {
+		idx := slices.IndexFunc(devices, func(d androidmirror.Device) bool { return d.ID == id })
+		if idx < 0 {
+			return errAndroidDisconnected
+		}
+		switch {
+		case devices[idx].Unauthorized():
+			return errAndroidUnauthorized
+		case devices[idx].Offline():
+			return errAndroidOffline
+		case !devices[idx].Ready():
+			return errAndroidOffline
+		}
+	} else {
+		if len(available) == 0 {
+			switch {
+			case hasUnauthorized:
+				return errAndroidUnauthorized
+			case hasOffline:
+				return errAndroidOffline
+			default:
+				return errAndroidNoDevice
 			}
-		})
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case id = <-s.choices:
+		}
+		if len(available) == 1 {
+			id = available[0].ID
+		} else {
+			a.updateAndroid(s, func() {
+				if a.isAndroidStreamActive(s) {
+					s.choosing = true
+					s.devices = available
+				}
+			})
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case id = <-s.choices:
+			}
+			a.updateAndroid(s, func() {
+				if a.isAndroidStreamActive(s) {
+					s.choosing = false
+				}
+			})
 		}
 	}
 	idx := slices.IndexFunc(available, func(d androidmirror.Device) bool { return d.ID == id })
 	if idx < 0 {
-		return errors.New("the selected Android device is offline")
+		// 选机过程中目标可能已拔线或离线，再核对一次实时状态给出准确提示。
+		if fresh, ferr := client.Devices(ctx); ferr == nil {
+			if fi := slices.IndexFunc(fresh, func(d androidmirror.Device) bool { return d.ID == id }); fi >= 0 {
+				if fresh[fi].Ready() {
+					available = append(available, fresh[fi])
+					idx = len(available) - 1
+				} else if fresh[fi].Unauthorized() {
+					return errAndroidUnauthorized
+				} else {
+					return errAndroidOffline
+				}
+			}
+		}
+		if idx < 0 {
+			return errAndroidDisconnected
+		}
 	}
 	device := available[idx]
 	prefs := resolveAndroidPreference(s.preferences, id)
 	client.Video = prefs.quality().options()
 	s.feedback.Store(int32(*prefs.Feedback))
-	a.update(func() {
-		if a.androidMirror == s {
-			s.deviceName = cmp.Or(device.Name, id)
+	a.updateAndroid(s, func() {
+		if a.isAndroidStreamActive(s) {
+			s.deviceName = device.DisplayName()
 			s.deviceID = id
-			s.doc.androidDevice = id
-			s.doc.androidDeviceName = s.deviceName
 			s.devices = nil
 			s.quality = prefs.quality()
+			if s.detachedWin != nil && s.detachedWin.win != nil {
+				s.detachedWin.win.SetTitle(s.deviceName)
+			}
 		}
 	})
 	session, err := client.Open(ctx, id, s.control)
@@ -322,13 +729,20 @@ func (a *app) streamAndroid(ctx context.Context, s *androidMirrorStream, id stri
 	defer session.Close()
 	s.deviceSession.Store(session)
 	defer s.deviceSession.Store(nil)
+	uiDaemon := androiddevice.NewHierarchyDaemon(client, id)
+	s.uiDaemon.Store(uiDaemon)
+	defer func() {
+		if d := s.uiDaemon.Swap(nil); d != nil {
+			_ = d.Close()
+		}
+	}()
 	media := androidmedia.New(ctx, client, id)
 	media.SetVolume(*prefs.Volume)
 	s.media.Store(media)
 	defer func() {
 		s.media.Store(nil)
 		if err := media.Close(); err != nil {
-			a.update(func() { a.err = errtext.Text(err) })
+			a.updateAndroid(s, func() { a.err = errtext.Text(err) })
 		}
 	}()
 	go func() {
@@ -341,8 +755,8 @@ func (a *app) streamAndroid(ctx context.Context, s *androidMirrorStream, id stri
 					return
 				}
 				if err != nil {
-					a.update(func() {
-						if a.androidMirror == s {
+					a.updateAndroid(s, func() {
+						if a.isAndroidStreamActive(s) {
 							a.err = errtext.Text(err)
 						}
 					})
@@ -355,8 +769,8 @@ func (a *app) streamAndroid(ctx context.Context, s *androidMirrorStream, id stri
 		return err
 	}
 	defer decoder.Close()
-	a.update(func() {
-		if a.androidMirror == s {
+	a.updateAndroid(s, func() {
+		if a.isAndroidStreamActive(s) {
 			s.ready = true
 			a.setAndroidClipboardMode(s, *prefs.Clipboard)
 			if *prefs.Audio && !*prefs.Mute {
@@ -390,6 +804,8 @@ func (a *app) streamAndroid(ctx context.Context, s *androidMirrorStream, id stri
 		}
 		if len(p.Data) == 0 {
 			s.generation.Store(androidScreenGeneration.Add(1))
+			s.uiSnapshots.Clear()
+			s.physSize.Store(nil)
 			if s.control {
 				s.inputs.add(androidInput{kind: androidReset, size: image.Pt(p.Width, p.Height)})
 			}
@@ -410,46 +826,42 @@ func (a *app) streamAndroid(ctx context.Context, s *androidMirrorStream, id stri
 			media.Frame(recordFrame, p.PTS)
 			s.decoded.Add(1)
 			if s.latest.Swap(&androidPicture{image: frame, generation: s.generation.Load()}) == nil {
-				a.win.Invalidate()
+				s.triggerInvalidate()
 			}
 		}
 	}
 }
 
-func (a *app) androidMirrorView(c *ui.Context, d *fileDoc) {
-	s := a.androidMirror
-	visible := a.win == nil || a.windowShown() && !mygo.App.IsHidden()
-	if !visible {
+func (a *app) androidStreamView(c *ui.Context, s *androidMirrorStream) {
+	if s == nil {
 		return
 	}
-	if s != nil && (s.doc != d || !s.request.current()) {
-		a.stopAndroidMirror()
-		s = nil
+	if !s.visible(a) {
+		return
 	}
-	if s == nil && a.win != nil {
-		s = a.startAndroidMirror(d, "", a.request().canWrite())
+	if !s.streamCurrent(a) {
+		a.stopAndroidStream(s)
+		return
 	}
-	if s != nil {
-		s.drawn, s.seen = true, time.Now()
+	s.drawn, s.seen = true, time.Now()
+	if s.idle != nil && !s.detached() {
 		s.idle.Reset(androidMirrorIdle)
 		c.After(androidMirrorIdle / 2)
-		s.takeLatestFrame()
-		now := c.Now()
-		elapsed := now.Sub(s.sampleAt)
-		if s.sampleAt.IsZero() || elapsed >= time.Second {
-			decoded := s.decoded.Load()
-			if !s.sampleAt.IsZero() {
-				s.decodedFPS = int(math.Round(float64(decoded-s.lastDecoded) / elapsed.Seconds()))
-				s.presentedFPS = int(math.Round(float64(s.presented-s.lastPresented) / elapsed.Seconds()))
-				a.tickAndroidScreenIdle(s)
-			}
-			s.lastDecoded, s.lastPresented, s.sampleAt = decoded, s.presented, now
-		}
-		a.androidControlView(c, s)
-		a.androidDeviceDialog(c, s)
-		a.androidQualityDialog(c, s)
-		a.androidPreferenceDialog(c, s)
-		return
 	}
-	ui.Text(c, L(c).AndroidMirrorWaiting()).FontSize(fsBody)
+	s.takeLatestFrame()
+	now := c.Now()
+	elapsed := now.Sub(s.sampleAt)
+	if s.sampleAt.IsZero() || elapsed >= time.Second {
+		decoded := s.decoded.Load()
+		if !s.sampleAt.IsZero() {
+			s.decodedFPS = int(math.Round(float64(decoded-s.lastDecoded) / elapsed.Seconds()))
+			s.presentedFPS = int(math.Round(float64(s.presented-s.lastPresented) / elapsed.Seconds()))
+			a.tickAndroidScreenIdle(s)
+		}
+		s.lastDecoded, s.lastPresented, s.sampleAt = decoded, s.presented, now
+	}
+	a.androidControlView(c, s)
+	a.androidDeviceDialog(c, s)
+	a.androidQualityDialog(c, s)
+	a.androidPreferenceDialog(c, s)
 }

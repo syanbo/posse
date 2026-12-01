@@ -3,6 +3,7 @@ package app
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"math"
@@ -178,16 +179,34 @@ var androidKeyMap = map[ui.Key]int{
 	ui.KeyPageDown:  93,
 }
 
-func (a *app) androidRunningTerminals(workspaceID string) []terminalInfo {
-	w := a.workspace(workspaceID)
-	if w == nil {
-		return nil
-	}
-	var out []terminalInfo
-	for _, t := range w.Terminals {
-		if t.Running && a.isOpenTab(t) {
-			out = append(out, t)
+type androidSessionOption struct {
+	term    terminalInfo
+	wsID    string
+	wsLabel string
+}
+
+func (a *app) androidRunningTerminals(m locales.Messages, preferWS string) []androidSessionOption {
+	owner := a.windowOwner()
+	var out []androidSessionOption
+	appendWS := func(w *workspace) {
+		if w == nil {
+			return
 		}
+		wsLabel := owner.workspaceTitle(m, w)
+		for _, t := range w.Terminals {
+			if t.Running && owner.isOpenTab(t) {
+				out = append(out, androidSessionOption{term: t, wsID: w.ID, wsLabel: wsLabel})
+			}
+		}
+	}
+	if preferWS != "" {
+		appendWS(owner.workspace(preferWS))
+	}
+	for i := range owner.workspaces {
+		if owner.workspaces[i].ID == preferWS {
+			continue
+		}
+		appendWS(&owner.workspaces[i])
 	}
 	return out
 }
@@ -201,10 +220,10 @@ func androidTerminalName(m locales.Messages, t terminalInfo) string {
 }
 
 func (a *app) androidBoundTerminal(m locales.Messages, s *androidMirrorStream) (*terminalInfo, string) {
-	if s.doc == nil || s.doc.androidTerminal == "" {
+	if s == nil || s.boundTerminal == "" {
 		return nil, ""
 	}
-	if _, t := a.findTerminal(s.doc.androidTerminal); t != nil {
+	if _, t := a.windowOwner().findTerminal(s.boundTerminal); t != nil {
 		return t, androidTerminalName(m, *t)
 	}
 	return nil, ""
@@ -231,57 +250,137 @@ func (a *app) copyAndroidClipboardToMac(s *androidMirrorStream, m locales.Messag
 	})
 }
 
+func (a *app) androidPlaceholderCopy(m locales.Messages, s *androidMirrorStream, t *ui.Theme, pal palette) (title, hint string, iconColor ui.Color) {
+	name := cmp.Or(s.deviceName, s.deviceID)
+	if s.deviceID != "" {
+		st := a.androidDevices()
+		if dev, ok := a.findTrackedAndroidDevice(s.deviceID); ok {
+			switch {
+			case dev.Unauthorized():
+				return m.AndroidMirrorUnauthorizedTitle(), m.AndroidMirrorUnauthorizedHint(), pal.honey
+			case dev.Offline():
+				return m.AndroidMirrorOfflineTitle(), m.AndroidMirrorOfflineHint(), t.TextMuted
+			}
+		} else if st.started && !st.unavailable {
+			return m.AndroidMirrorDisconnectedTitle(name), m.AndroidMirrorDisconnectedHint(), t.TextMuted
+		}
+	}
+	switch {
+	case errors.Is(s.err, errAndroidUnauthorized):
+		return m.AndroidMirrorUnauthorizedTitle(), m.AndroidMirrorUnauthorizedHint(), pal.honey
+	case errors.Is(s.err, errAndroidOffline):
+		return m.AndroidMirrorOfflineTitle(), m.AndroidMirrorOfflineHint(), t.TextMuted
+	case errors.Is(s.err, errAndroidDisconnected):
+		return m.AndroidMirrorDisconnectedTitle(cmp.Or(name, m.AndroidMirrorTitle())), m.AndroidMirrorDisconnectedHint(), t.TextMuted
+	case errors.Is(s.err, errAndroidNoDevice):
+		return m.AndroidDevicesEmpty(), m.AndroidMirrorNoDeviceHint(), t.TextMuted
+	default:
+		return errtext.Text(s.err), m.AndroidMirrorHint(), t.TextMuted
+	}
+}
+
+func (a *app) androidHeaderWindowButtons(c *ui.Context, s *androidMirrorStream) {
+	m := L(c)
+	if s.detached() {
+		if iconButtonSized(c.Key("android-dock-back"), iconPanelRight, m.AndroidToolbarDock(), compactBox(), smallIcon()).Clicked() {
+			a.dockAndroidStream(s)
+		}
+		return
+	}
+	if iconButtonSized(c.Key("android-detach"), iconOpen, m.AndroidToolbarDetach(), compactBox(), smallIcon()).Clicked() {
+		a.detachAndroidStream(s)
+	}
+	if iconButtonSized(c.Key("android-close-dock"), iconClose, m.CommonClose(), compactBox(), smallIcon()).Clicked() {
+		a.stopAndroidStream(s)
+	}
+}
+
 func (a *app) androidControlView(c *ui.Context, s *androidMirrorStream) {
 	m := L(c)
 	t := c.Theme()
 	pal := colors(t)
+	canWrite := s.streamCanWrite() && (s.detached() || !a.remoteHost())
 	if s.err != nil || !s.ready {
-		// 重连同一设备且已有上一帧垫底时，保留画面减少黑屏闪烁，仅覆盖轻提示。
-		if s.err == nil && s.bitmap != nil {
-			ui.Box(c).Grow(1).MinHeight(0).Background(pal.canvas).Children(func() {
-				ui.Image(c, s.bitmap).Fill().Fit(ui.Contain)
-				ui.Column(c).Absolute().Fill().Center().Background(pal.scrim).Gap(8).Children(func() {
-					ui.Text(c, m.AndroidControlConnecting()).FontSize(fsBody).TextColor(white)
-				})
-			})
-			return
-		}
-		ui.Column(c).Grow(1).MinHeight(0).Center().Background(pal.canvas).Padding(cardPad).Gap(pageGap).Children(func() {
-			switch {
-			case s.err != nil:
-				ui.Text(c, errtext.Text(s.err)).FontSize(fsBody)
-				ui.Text(c, m.AndroidMirrorHint()).FontSize(fsSmall).TextColor(t.TextMuted)
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					if s.doc.androidDevice != "" && textButton(c, m.AndroidChooseAgain()).Clicked() {
-						s.doc.androidDevice = ""
-						s.doc.androidDeviceName = ""
-						a.stopAndroidMirror()
-						c.Invalidate()
-					}
-					if textButton(c, m.CommonRetry()).Clicked() {
-						a.stopAndroidMirror()
-						c.Invalidate()
-					}
-				})
-			case len(s.devices) > 1:
-				ui.Text(c, m.AndroidControlChoose()).FontSize(fsBody)
-				for _, d := range s.devices {
-					if textButton(c.Key(d.ID), cmp.Or(d.Name, d.ID)).Tooltip(d.ID).Clicked() {
-						select {
-						case s.choices <- d.ID:
-							s.devices = nil
-						default:
-						}
-					}
-				}
-			default:
-				ui.Text(c, m.AndroidControlConnecting()).FontSize(fsBody)
+		ui.Column(c).Grow(1).FillWidth().MinHeight(0).Children(func() {
+			leftPad := float32(pageGap)
+			if s.detached() && c.TitleBar().Left > 0 {
+				leftPad = c.TitleBar().Left + titleGap
 			}
+			ui.Row(c).Shrink(0).FillWidth().Height(titleHeight(c)).Padding(0, iconBarPad(), 0, leftPad).Gap(6).AlignItems(ui.Center).
+				Background(pal.band).DragWindow().Children(func() {
+				title := cmp.Or(s.deviceName, s.deviceID, m.AndroidMirrorTitle())
+				ui.Icon(c, iconPhone).FontSize(fsBody).TextColor(t.TextMuted).Shrink(0)
+				ui.Text(c, title).FontSize(fsBody).FontWeight(fwMedium).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+				ui.Box(c).Grow(1).MinWidth(0)
+				a.androidHeaderWindowButtons(c, s)
+			})
+			hline(c)
+			// 重连同一设备且已有上一帧垫底时，保留画面减少黑屏闪烁，仅覆盖轻提示。
+			if s.err == nil && s.bitmap != nil {
+				ui.Box(c).Grow(1).FillWidth().MinHeight(0).Background(pal.canvas).Children(func() {
+					ui.Image(c, s.bitmap).Fill().Fit(ui.Contain)
+					ui.Column(c).Absolute().Fill().Center().Background(pal.scrim).Gap(8).Children(func() {
+						ui.Text(c, m.AndroidControlConnecting()).FontSize(fsBody).TextColor(white)
+					})
+				})
+				return
+			}
+			ui.Column(c).Grow(1).FillWidth().MinHeight(0).Center().Background(pal.canvas).Padding(cardPad).Gap(pageGap).Children(func() {
+				switch {
+				case s.err != nil:
+					title, hint, iconColor := a.androidPlaceholderCopy(m, s, t, pal)
+					ui.Icon(c, iconPhone).FontSize(tileMedium()).TextColor(iconColor)
+					ui.Text(c, title).FontSize(fsBody).FontWeight(fwMedium)
+					ui.Text(c, hint).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.5).Wrap()
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+						if s.deviceID != "" && textButton(c, m.AndroidChooseAgain()).Clicked() {
+							a.restartAndroidStream(s, "", s.control && canWrite)
+							c.Invalidate()
+						}
+						if textButton(c.Key("android-placeholder-wireless"), m.AndroidWirelessAction()).Clicked() {
+							a.openAndroidWirelessDialogFor(s.hostWindow(a))
+						}
+						if textButton(c, m.CommonRetry()).Clicked() {
+							a.restartAndroidStream(s, s.deviceID, s.control && canWrite)
+							c.Invalidate()
+						}
+					})
+				case len(s.devices) > 1:
+					ui.Text(c, m.AndroidControlChoose()).FontSize(fsBody).FontWeight(fwMedium)
+					ui.Column(c).Gap(6).AlignItems(ui.Center).Children(func() {
+						for _, d := range s.devices {
+							row := ui.Row(c.Key(d.ID)).Padding(6, 12).Gap(8).Radius(rControl).Background(pal.fill).AlignItems(ui.Center).
+								Role(ui.RoleButton).Label(d.DisplayName()).Tooltip(d.ID)
+							if row.Hovered() {
+								row.Background(pal.fillHi)
+							}
+							row.Children(func() {
+								ui.Icon(c, iconPhone).FontSize(fsBody).TextColor(t.TextMuted).Shrink(0)
+								ui.Text(c, d.DisplayName()).FontSize(fsBody).FontWeight(fwMedium).SingleLine()
+								ui.Row(c).Padding(2, 6).Gap(4).Radius(rSmall).Background(pal.card).AlignItems(ui.Center).Shrink(0).Children(func() {
+									if d.Wireless() {
+										ui.Icon(c, iconWifi).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+									}
+									ui.Text(c, androidTransportLabel(m, d)).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
+								})
+							})
+							if row.Clicked() {
+								select {
+								case s.choices <- d.ID:
+									s.devices = nil
+								default:
+								}
+							}
+						}
+					})
+				default:
+					ui.Text(c, m.AndroidControlConnecting()).FontSize(fsBody)
+				}
+			})
 		})
 		return
 	}
-	canWrite := s.request.canWrite() && !a.remoteHost()
-	if a.androidMirror != s {
+	if !a.isAndroidStreamActive(s) {
 		return
 	}
 	send := func(e androidInput) bool {
@@ -301,7 +400,18 @@ func (a *app) androidControlView(c *ui.Context, s *androidMirrorStream) {
 		p.composing = false
 	}
 	bound, boundName := a.androidBoundTerminal(m, s)
-	runningTerms := a.androidRunningTerminals(s.doc.androidWorkspace)
+	preferWS := cmp.Or(s.boundWorkspace, a.windowOwner().selected)
+	runningTerms := a.androidRunningTerminals(m, preferWS)
+	multiWS := false
+	if len(runningTerms) > 1 {
+		firstWS := runningTerms[0].wsID
+		for _, opt := range runningTerms[1:] {
+			if opt.wsID != firstWS {
+				multiWS = true
+				break
+			}
+		}
+	}
 
 	a.androidToolbar(c, s, func() {
 		// 顶栏左侧：设备名按钮，点击可切换设备或重连。
@@ -312,16 +422,14 @@ func (a *app) androidControlView(c *ui.Context, s *androidMirrorStream) {
 		}
 		devBtn.Children(func() {
 			ui.Text(c, s.deviceName).FontSize(fsBody).FontWeight(fwMedium).MaxLines(1).MinWidth(0)
-			if a.win != nil {
+			if a.windowOwner().win != nil {
 				ui.Icon(c, iconDown).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
 			}
 		})
-		if a.win != nil {
+		if a.windowOwner().win != nil {
 			menuButton(c, devBtn, func(pm *popMenu) {
 				if pm.Item(m.AndroidChooseAgain()).Chosen() {
-					s.doc.androidDevice = ""
-					s.doc.androidDeviceName = ""
-					a.startAndroidMirror(s.doc, "", s.control && canWrite)
+					a.restartAndroidStream(s, "", s.control && canWrite)
 				}
 				if pm.Item(m.AndroidToolbarReconnect()).Chosen() {
 					a.reconnectAndroid(s)
@@ -333,14 +441,18 @@ func (a *app) androidControlView(c *ui.Context, s *androidMirrorStream) {
 						modeLabel = m.AndroidControlStart()
 					}
 					if pm.Item(modeLabel).Chosen() {
-						a.startAndroidMirror(s.doc, s.deviceID, !s.control)
+						a.restartAndroidStream(s, s.deviceID, !s.control)
 					}
 				}
 			})
 		}
 		ui.Box(c).Grow(1).MinWidth(0)
-		// 顶栏右侧：单一控制权区（交给会话 / 操作中+我来操作 / 从仅观看恢复操作）。
-		if canWrite && s.control && (s.doc.androidTerminal != "" || len(runningTerms) > 0) {
+		// 已绑定终端退出或删除时自动收回 Agent 授权，避免手机持续锁死在不可操作状态。
+		if a.windowOwner().loaded && s.agent && (bound == nil || !bound.Running) {
+			s.setAgent(false)
+		}
+		// 顶栏右侧：单一控制权区（交给会话 / 操作中+我来操作 / 从仅观看恢复操作）+ 弹出/停靠/关闭。
+		if canWrite && s.control && (s.boundTerminal != "" || len(runningTerms) > 0) {
 			if s.agent {
 				activeLabel := boundName
 				if activeLabel == "" {
@@ -364,9 +476,9 @@ func (a *app) androidControlView(c *ui.Context, s *androidMirrorStream) {
 						label = m.AndroidAgentGrantTo(boundName)
 						enabled = true
 					}
-				} else if s.doc.androidTerminal == "" && len(runningTerms) > 0 {
+				} else if s.boundTerminal == "" && len(runningTerms) > 0 {
 					first := runningTerms[0]
-					firstName := androidTerminalName(m, first)
+					firstName := androidTerminalName(m, first.term)
 					label = m.AndroidAgentGrantTo(firstName)
 					tip = m.AndroidAgentTerminal(firstName)
 					enabled = true
@@ -377,32 +489,39 @@ func (a *app) androidControlView(c *ui.Context, s *androidMirrorStream) {
 						grant.Tooltip(tip)
 					}
 					if grant.Clicked() && enabled {
-						if s.doc.androidTerminal == "" && len(runningTerms) > 0 {
-							s.doc.androidTerminal = runningTerms[0].ID
+						if s.boundTerminal == "" && len(runningTerms) > 0 {
+							s.boundTerminal = runningTerms[0].term.ID
+							s.boundWorkspace = runningTerms[0].wsID
 						}
 						s.setAgent(true)
 					}
-					if len(runningTerms) > 1 {
+					if len(runningTerms) > 1 || ((bound == nil || !bound.Running) && len(runningTerms) > 0) {
 						pick := iconButtonSized(c.Key("agent-switch"), iconDown, m.AndroidAgentSwitch(), compactBox(), smallIcon())
 						menuButton(c, pick, func(pm *popMenu) {
-							for _, term := range runningTerms {
-								it := pm.Item(androidTerminalName(m, term))
-								if term.ID == s.doc.androidTerminal {
+							for _, opt := range runningTerms {
+								name := androidTerminalName(m, opt.term)
+								if multiWS && opt.wsLabel != "" {
+									name = m.AndroidAgentTerminalWorkspace(name, opt.wsLabel)
+								}
+								it := pm.Item(name)
+								if opt.term.ID == s.boundTerminal {
 									it.Checked(true)
 								}
 								if it.Chosen() {
-									s.doc.androidTerminal = term.ID
+									s.boundTerminal = opt.term.ID
+									s.boundWorkspace = opt.wsID
 								}
 							}
 						})
 					}
 				})
 			}
-		} else if canWrite && !s.control && a.win != nil {
+		} else if canWrite && !s.control && a.windowOwner().win != nil {
 			if textButton(c.Key("control"), m.AndroidControlStart()).Clicked() {
-				a.startAndroidMirror(s.doc, s.deviceID, true)
+				a.restartAndroidStream(s, s.deviceID, true)
 			}
 		}
+		a.androidHeaderWindowButtons(c, s)
 	}, func() {
 		stage := ui.Box(c.Key("android-stage")).Grow(1).FillWidth().MinHeight(0)
 		dropReady := a.canUseDeviceTools(s) && s.tools.busy == nil && !s.previewDragging
@@ -458,7 +577,7 @@ func (a *app) androidControlView(c *ui.Context, s *androidMirrorStream) {
 									if _, inside := pos.pixel(ev.X, ev.Y); inside {
 										s.setAgent(false)
 										s.setStatus(m.AndroidStatusReclaimed())
-										events := p.gesture.pointerEvents(pos, ev, a.win == nil || a.win.IsFocused())
+										events := p.gesture.pointerEvents(pos, ev, s.focused(a))
 										return sendAll(events)
 									}
 								}
@@ -477,7 +596,7 @@ func (a *app) androidControlView(c *ui.Context, s *androidMirrorStream) {
 							}
 							switch ev.Kind {
 							case ui.InputPointerDown, ui.InputPointerMove, ui.InputPointerUp:
-								events := p.gesture.pointerEvents(pos, ev, a.win == nil || a.win.IsFocused())
+								events := p.gesture.pointerEvents(pos, ev, s.focused(a))
 								return sendAll(events)
 							case ui.InputScroll:
 								// 忽略 macOS 触控板离手后的惯性滚轮，避免误滚和漂移。

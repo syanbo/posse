@@ -47,9 +47,7 @@ func (s *androidMirrorStream) markAndroidTouches(e androidInput, active map[uint
 		}
 		s.touchMark.Store(mark)
 	}
-	if s.invalidate != nil {
-		s.invalidate()
-	}
+	s.triggerInvalidate()
 }
 
 func (m *androidTouchMark) visible(generation uint64, now time.Time) bool {
@@ -74,9 +72,7 @@ func (s *androidMirrorStream) setAgentCursorTap(pt, size image.Point, gen uint64
 		from: pt, to: pt, size: size, generation: gen,
 		startedAt: now, duration: 160 * time.Millisecond, until: now.Add(1200 * time.Millisecond),
 	})
-	if s.invalidate != nil {
-		s.invalidate()
-	}
+	s.triggerInvalidate()
 }
 
 func (s *androidMirrorStream) setAgentCursorSwipe(from, to, size image.Point, gen uint64, duration time.Duration) {
@@ -89,9 +85,7 @@ func (s *androidMirrorStream) setAgentCursorSwipe(from, to, size image.Point, ge
 		until: start.Add(max(duration, 100*time.Millisecond) + 900*time.Millisecond),
 		swipe: true,
 	})
-	if s.invalidate != nil {
-		s.invalidate()
-	}
+	s.triggerInvalidate()
 }
 
 func (s *androidMirrorStream) drawTouchFeedback(c *ui.Context, img ui.Element, gen uint64, w, h int) {

@@ -40,11 +40,11 @@ func TestAndroidScreenControls(t *testing.T) {
 			a, _ = requestTestApp(t, localHostID)
 		}
 		ctx, cancel := context.WithCancel(t.Context())
-		s := testAndroidStream(a, &fileDoc{}, cancel)
+		s := testAndroidStream(a, cancel)
 		s.ready, s.control, s.deviceName = true, !viewer, "Phone"
 		s.bitmap = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 100, 200)))
 		a.androidMirror = s
-		tt := newTester(func(c *ui.Context) { ui.Column(c).Fill().Children(func() { a.androidMirrorView(c, s.doc) }) }, 520, 500)
+		tt := newTester(func(c *ui.Context) { ui.Column(c).Fill().Children(func() { a.androidStreamView(c, a.androidMirror) }) }, 520, 500)
 		tt.Frame()
 		tt.Frame()
 		r, ok := tt.Find("Android 真机画面")
@@ -110,12 +110,12 @@ func TestAndroidAgentGrantDisabledWhenTerminalDeleted(t *testing.T) {
 	a := &app{}
 	_, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	doc := &fileDoc{fileDocument: &fileDocument{path: androidMirrorPath}, android: true, androidTerminal: "deleted-term"}
-	s := testAndroidStream(a, doc, cancel)
+	s := testAndroidStream(a, cancel)
+	s.boundTerminal = "deleted-term"
 	s.ready, s.control, s.deviceName = true, true, "Phone"
 	s.bitmap = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 100, 200)))
 	a.androidMirror = s
-	tt := newTester(func(c *ui.Context) { ui.Column(c).Fill().Children(func() { a.androidMirrorView(c, doc) }) }, 520, 500)
+	tt := newTester(func(c *ui.Context) { ui.Column(c).Fill().Children(func() { a.androidStreamView(c, a.androidMirror) }) }, 520, 500)
 	tt.Frame()
 	if err := tt.Click("交给会话操作"); err != nil {
 		t.Fatal(err)
@@ -142,7 +142,7 @@ func TestAndroidCanvasClickReclaimsAgentControl(t *testing.T) {
 	s.deviceName = "Phone"
 	s.idle = time.AfterFunc(time.Hour, func() {})
 	t.Cleanup(func() { s.idle.Stop() })
-	tt := newTester(func(c *ui.Context) { ui.Column(c).Fill().Children(func() { a.androidMirrorView(c, s.doc) }) }, 520, 500)
+	tt := newTester(func(c *ui.Context) { ui.Column(c).Fill().Children(func() { a.androidStreamView(c, s) }) }, 520, 500)
 	tt.Frame()
 	tt.Frame()
 	r, ok := tt.Find("Android 真机画面")

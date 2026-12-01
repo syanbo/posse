@@ -18,7 +18,7 @@ func (a *app) androidMediaStatus(s *androidMirrorStream) (bool, bool) {
 	return false, false
 }
 func (a *app) runAndroidMedia(s *androidMirrorStream, fn func(*androidmedia.Media) error) {
-	if a.androidMirror != s || !s.request.current() || s.mediaBusy {
+	if !a.isAndroidStreamActive(s) || !s.request.current() || s.mediaBusy {
 		return
 	}
 	m := s.media.Load()
@@ -28,9 +28,9 @@ func (a *app) runAndroidMedia(s *androidMirrorStream, fn func(*androidmedia.Medi
 	s.mediaBusy = true
 	go func() {
 		err := fn(m)
-		a.update(func() {
+		a.updateAndroid(s, func() {
 			s.mediaBusy = false
-			if err != nil && a.androidMirror == s {
+			if err != nil && a.isAndroidStreamActive(s) {
 				a.err = errtext.Text(err)
 			}
 		})
@@ -41,7 +41,7 @@ func (a *app) toggleAndroidPlayback(s *androidMirrorStream) {
 	a.runAndroidMedia(s, func(m *androidmedia.Media) error { return m.SetPlayback(!on) })
 }
 func (a *app) toggleAndroidRecording(s *androidMirrorStream) {
-	if a.androidMirror != s || !s.request.current() || s.mediaBusy {
+	if !a.isAndroidStreamActive(s) || !s.request.current() || s.mediaBusy {
 		return
 	}
 	_, recording := a.androidMediaStatus(s)
@@ -51,8 +51,8 @@ func (a *app) toggleAndroidRecording(s *androidMirrorStream) {
 		a.runAndroidMedia(s, func(m *androidmedia.Media) error {
 			err := m.StopRecording()
 			if err == nil {
-				a.update(func() {
-					if a.androidMirror == s {
+				a.updateAndroid(s, func() {
+					if a.isAndroidStreamActive(s) {
 						s.recordStart = time.Time{}
 						s.recordPath = ""
 						s.recordThumb = nil
@@ -67,8 +67,9 @@ func (a *app) toggleAndroidRecording(s *androidMirrorStream) {
 	}
 	title := appL().AndroidRecordingSave()
 	defaultPath := filepath.Join(androidScreenshotDir(), "Android-"+time.Now().Format("20060102-150405")+".mov")
+	parent := s.hostWindow(a)
 	a.inDialog(func() []string {
-		path, err := saveDialog(mygo.SaveDialogOptions{Parent: a.win, Title: title, DefaultPath: defaultPath, CreateDirectories: true, Filters: []mygo.FileFilter{{Name: "QuickTime", Extensions: []string{"mov"}}}})
+		path, err := saveDialog(mygo.SaveDialogOptions{Parent: parent, Title: title, DefaultPath: defaultPath, CreateDirectories: true, Filters: []mygo.FileFilter{{Name: "QuickTime", Extensions: []string{"mov"}}}})
 		if err != nil {
 			a.update(func() { a.err = errtext.Text(err) })
 			return nil
@@ -93,8 +94,8 @@ func (a *app) toggleAndroidRecording(s *androidMirrorStream) {
 		a.runAndroidMedia(s, func(m *androidmedia.Media) error {
 			err := m.StartRecording(path)
 			if err == nil {
-				a.update(func() {
-					if a.androidMirror == s {
+				a.updateAndroid(s, func() {
+					if a.isAndroidStreamActive(s) {
 						s.recordStart = time.Now()
 						s.recordPath = path
 						s.recordThumb = thumb

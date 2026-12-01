@@ -18,7 +18,7 @@ func toolbarTestView(t *testing.T, width, height int) (*app, *androidMirrorStrea
 	t.Helper()
 	a := &app{}
 	ctx, cancel := context.WithCancel(t.Context())
-	s := testAndroidStream(a, &fileDoc{}, cancel)
+	s := testAndroidStream(a, cancel)
 	s.ready, s.control, s.deviceName, s.done = true, true, "Test phone", ctx.Done()
 	f := image.NewRGBA(image.Rect(0, 0, 96, 160))
 	f.SetRGBA(1, 1, color.RGBA{20, 40, 80, 255})
@@ -28,7 +28,7 @@ func toolbarTestView(t *testing.T, width, height int) (*app, *androidMirrorStrea
 	t.Cleanup(a.stopAndroidMirror)
 	tt := newTester(func(c *ui.Context) {
 		a.runPending()
-		ui.Column(c).Fill().Children(func() { a.androidMirrorView(c, s.doc) })
+		ui.Column(c).Fill().Children(func() { a.androidStreamView(c, a.androidMirror) })
 	}, width, height)
 	tt.SetScale(2)
 	tt.Frame()
@@ -149,7 +149,7 @@ func TestAndroidToolbarOnlyFocusedPaneGetsKeys(t *testing.T) {
 	tt := newTester(func(c *ui.Context) {
 		ui.Row(c).Fill().Children(func() {
 			ui.TextInput(c.Key("outside"), &draft).Label("Other session").Width(100)
-			ui.Column(c).Grow(1).FillHeight().Children(func() { a.androidMirrorView(c, s.doc) })
+			ui.Column(c).Grow(1).FillHeight().Children(func() { a.androidStreamView(c, s) })
 		})
 	}, 620, 580)
 	tt.Frame()

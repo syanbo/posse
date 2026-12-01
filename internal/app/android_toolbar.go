@@ -23,7 +23,7 @@ type androidToolbarState struct {
 }
 
 func androidRailWidth() float32    { return max(buttonBox()+pageGap, sz(50)) }
-func androidStatusHeight() float32 { return sz(28) }
+func androidStatusHeight() float32 { return footHeight }
 
 func (t *androidToolbarState) setMenuFocus(a *app, focused bool) {
 	if t.menuFocus == focused {
@@ -33,10 +33,20 @@ func (t *androidToolbarState) setMenuFocus(a *app, focused bool) {
 	a.windowOwner().refreshMenu()
 }
 
-// macOS 的网页菜单会先于分栏收到按键。只有焦点在镜像中且绑定相同时才把键交还分栏。
+// macOS 的网页菜单会先于镜像收到按键。只有焦点在镜像中且绑定相同时才把键交还镜像。
 func (a *app) androidAwareWebAccel(id string) string {
 	acc := a.accel(id)
-	if view := a.displayed(); acc != "" && view != nil && view.androidMirror != nil && view.androidMirror.toolbar.menuFocus {
+	if acc == "" {
+		return acc
+	}
+	focused := false
+	for _, s := range a.allAndroidStreams() {
+		if s.toolbar.menuFocus && s.focused(a) {
+			focused = true
+			break
+		}
+	}
+	if view := a.displayed(); focused && view != nil {
 		for _, action := range posseKeys {
 			if action.scope != scopeAndroid {
 				continue
@@ -51,16 +61,18 @@ func (a *app) androidAwareWebAccel(id string) string {
 	return acc
 }
 
-func (t *androidToolbarState) close(a *app) {
+func (t *androidToolbarState) close(a *app, s *androidMirrorStream) {
 	t.setMenuFocus(a, false)
-	if t.pinChanged && a.win != nil {
-		a.win.SetAlwaysOnTop(t.previousPin)
+	if t.pinChanged {
+		if w := s.hostWindow(a); w != nil {
+			w.SetAlwaysOnTop(t.previousPin)
+		}
 		t.pinChanged = false
 	}
 }
 
 func (a *app) androidManualInput(s *androidMirrorStream) bool {
-	return a.androidMirror == s && s.ready && s.err == nil && s.control && !s.agent && s.request.canWrite() && !a.remoteHost()
+	return a.isAndroidStreamActive(s) && s.ready && s.err == nil && s.control && !s.agent && s.streamCanWrite() && (s.detached() || !a.remoteHost())
 }
 
 func (a *app) enqueueAndroidInput(s *androidMirrorStream, e androidInput) bool {
@@ -73,10 +85,10 @@ func (a *app) enqueueAndroidInput(s *androidMirrorStream, e androidInput) bool {
 }
 
 func (a *app) reconnectAndroid(s *androidMirrorStream) {
-	if a.androidMirror != s || !s.request.current() || a.remoteHost() || a.win == nil {
+	if !a.isAndroidStreamActive(s) || !s.streamCurrent(a) || (!s.detached() && a.remoteHost()) || a.windowOwner().win == nil {
 		return
 	}
-	a.startAndroidMirror(s.doc, s.deviceID, s.control && s.request.canWrite())
+	a.restartAndroidStream(s, s.deviceID, s.control && s.streamCanWrite())
 }
 
 func (a *app) writeAndroidScreenshot(s *androidMirrorStream, f *androidPicture, target string) {
@@ -88,10 +100,10 @@ func (a *app) writeAndroidScreenshot(s *androidMirrorStream, f *androidPicture, 
 				return e
 			})
 		}
-		a.update(func() {
+		a.updateAndroid(s, func() {
 			if err != nil {
 				a.err = errtext.Text(err)
-			} else if a.androidMirror == s {
+			} else if a.isAndroidStreamActive(s) {
 				s.setStatus(appL().AndroidStatusScreenshot())
 				a.showAndroidSavedPreview(s, target, f.image, raw, false)
 			}
@@ -102,7 +114,7 @@ func (a *app) writeAndroidScreenshot(s *androidMirrorStream, f *androidPicture, 
 // saveAndroidScreenshot 直接将当前帧保存为 PNG 并弹出左下角缩略图浮卡，不弹保存框打断操作流。
 func (a *app) saveAndroidScreenshot(s *androidMirrorStream, _ locales.Messages) {
 	f := s.displayedFrame
-	if a.androidMirror != s || !s.request.current() || !s.ready || f == nil || f.image == nil || f.generation != s.generation.Load() {
+	if !a.isAndroidStreamActive(s) || !s.request.current() || !s.ready || f == nil || f.image == nil || f.generation != s.generation.Load() {
 		return
 	}
 	target := filepath.Join(androidScreenshotDir(), "Android-"+time.Now().Format("20060102-150405")+".png")
@@ -112,14 +124,15 @@ func (a *app) saveAndroidScreenshot(s *androidMirrorStream, _ locales.Messages) 
 // saveAndroidScreenshotAs 通过系统保存对话框手动选择截图保存路径。
 func (a *app) saveAndroidScreenshotAs(s *androidMirrorStream, m locales.Messages) {
 	f := s.displayedFrame
-	if a.androidMirror != s || !s.request.current() || !s.ready || f == nil || f.image == nil || f.generation != s.generation.Load() {
+	if !a.isAndroidStreamActive(s) || !s.request.current() || !s.ready || f == nil || f.image == nil || f.generation != s.generation.Load() {
 		return
 	}
 	defaultPath := filepath.Join(androidScreenshotDir(), "Android-"+time.Now().Format("20060102-150405")+".png")
+	parent := s.hostWindow(a)
 	var dialogErr error
 	a.inDialog(func() []string {
 		path, err := saveDialog(mygo.SaveDialogOptions{
-			Parent: a.win, Title: m.AndroidToolbarScreenshot(), DefaultPath: defaultPath,
+			Parent: parent, Title: m.AndroidToolbarScreenshot(), DefaultPath: defaultPath,
 			Filters: []mygo.FileFilter{{Name: "PNG", Extensions: []string{"png"}}}, CreateDirectories: true,
 		})
 		dialogErr = err
@@ -152,8 +165,8 @@ func (a *app) toggleAndroidDisplay(s *androidMirrorStream) {
 		case <-s.done:
 			return
 		case err := <-sent:
-			a.update(func() {
-				if a.androidMirror != s {
+			a.updateAndroid(s, func() {
+				if !a.isAndroidStreamActive(s) {
 					return
 				}
 				s.toolbar.displayPending = false
@@ -228,13 +241,18 @@ func (a *app) androidToolbar(c *ui.Context, s *androidMirrorStream, header, scre
 		return a.androidRailIconButton(c, region, id, label, tip, svg, enabled, active, danger)
 	}
 	region.Children(func() {
-		ui.Row(c).Shrink(0).FillWidth().Padding(6, pageGap).Gap(8).AlignItems(ui.Center).Background(p.band).Children(header)
+		leftPad := float32(pageGap)
+		if s.detached() && c.TitleBar().Left > 0 {
+			leftPad = c.TitleBar().Left + titleGap
+		}
+		ui.Row(c).Shrink(0).FillWidth().Height(titleHeight(c)).Padding(0, iconBarPad(), 0, leftPad).Gap(6).AlignItems(ui.Center).
+			Background(p.band).DragWindow().Children(header)
 		hline(c)
 		ui.Row(c).FillWidth().AlignItems(ui.Stretch).Grow(1).Basis(0).MinWidth(0).MinHeight(0).Children(func() {
 			ui.Column(c).FillHeight().Grow(1).Basis(0).MinWidth(0).MinHeight(0).Background(p.canvas).Children(screen)
 			vline(c)
 			ui.Column(c).FillHeight().Shrink(0).Width(railW).Background(p.band).Children(func() {
-				writable := s.request.canWrite() && !a.remoteHost()
+				writable := s.request.canWrite() && (s.detached() || !a.remoteHost())
 				manual := a.androidManualInput(s)
 				ui.Scroll(c.Key("android-tools")).FillWidth().Grow(1).Basis(0).MinHeight(0).AlignItems(ui.Center).Padding(4, 0).Gap(4).Children(func() {
 					if writable {
@@ -315,19 +333,25 @@ func (a *app) androidToolbar(c *ui.Context, s *androidMirrorStream, header, scre
 				})
 				hline(c)
 				ui.Column(c).FillWidth().Shrink(0).Padding(4, 0).Gap(4).AlignItems(ui.Center).Children(func() {
-					pinned := a.win != nil && a.win.IsAlwaysOnTop()
+					hostWin := s.hostWindow(a)
+					pinned := hostWin != nil && hostWin.IsAlwaysOnTop()
 					label := m.AndroidToolbarPin()
-					if pinned {
+					if s.detached() {
+						label = m.AndroidToolbarPinWindow()
+						if pinned {
+							label = m.AndroidToolbarUnpinWindow()
+						}
+					} else if pinned {
 						label = m.AndroidToolbarUnpin()
 					}
-					if railBtn("pin-android", label, "", iconPin, a.win != nil, pinned, false) && a.win != nil {
+					if railBtn("pin-android", label, "", iconPin, hostWin != nil, pinned, false) && hostWin != nil {
 						if !s.toolbar.pinChanged {
 							s.toolbar.previousPin = pinned
 						}
-						a.win.SetAlwaysOnTop(!pinned)
+						hostWin.SetAlwaysOnTop(!pinned)
 						s.toolbar.pinChanged = s.toolbar.previousPin != !pinned
 					}
-					if railBtn("androidReconnect", m.AndroidToolbarReconnect(), "", iconRefresh, a.win != nil, false, false) {
+					if railBtn("androidReconnect", m.AndroidToolbarReconnect(), "", iconRefresh, a.windowOwner().win != nil, false, false) {
 						a.reconnectAndroid(s)
 					}
 				})

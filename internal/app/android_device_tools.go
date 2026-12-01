@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"path"
-	"slices"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -41,8 +40,7 @@ func (t *androidDeviceTools) close() {
 }
 
 func (a *app) canUseDeviceTools(s *androidMirrorStream) bool {
-	return s != nil && s.doc != nil && a.androidMirror == s && s.ready && s.err == nil && s.control && !s.agent && s.deviceID != "" && s.request.canWrite() && !a.remoteHost() && (a.win == nil || a.windowShown() && !mygo.App.IsHidden()) &&
-		a.selected == s.doc.androidWorkspace && slices.ContainsFunc(a.cols, func(c colView) bool { return c.active == docKey(s.doc) })
+	return s != nil && a.isAndroidStreamActive(s) && s.ready && s.err == nil && s.control && !s.agent && s.deviceID != "" && s.request.canWrite() && s.visible(a)
 }
 
 type androidDeviceJob func(context.Context, androiddevice.Device) (func(), error)
@@ -70,7 +68,7 @@ func (a *app) deviceJob(s *androidMirrorStream, fn androidDeviceJob) {
 		if err == nil && ctx.Err() == nil && s.writerEpoch.Load() == epoch && s.request.canWrite() {
 			done, err = fn(ctx, androiddevice.Device{Bridge: androidmirror.Client{ADBPath: adb, ServerPath: server}, Serial: id})
 		}
-		a.update(func() {
+		a.updateAndroid(s, func() {
 			if t.serial != serial || s.writerEpoch.Load() != epoch || !a.canUseDeviceTools(s) {
 				s.dropBusy = false
 				return
@@ -157,7 +155,7 @@ func (a *app) openDeviceFile(s *androidMirrorStream, x androiddevice.Entry, l lo
 		return
 	}
 	a.pickAndroidFiles(s, func() ([]string, error) {
-		f, err := saveDialog(mygo.SaveDialogOptions{Parent: a.win, Title: l.FilesDownload(), DefaultPath: x.Name, CreateDirectories: true})
+		f, err := saveDialog(mygo.SaveDialogOptions{Parent: s.hostWindow(a), Title: l.FilesDownload(), DefaultPath: x.Name, CreateDirectories: true})
 		return []string{f}, err
 	}, func(files []string) {
 		dst := files[0]
@@ -178,7 +176,7 @@ func (a *app) startAndroidInstall(s *androidMirrorStream, files []string) {
 	jobID := t.serial + 1
 	a.deviceJob(s, func(ctx context.Context, d androiddevice.Device) (func(), error) {
 		err := d.InstallPackages(ctx, files, func(result androiddevice.InstallResult) {
-			a.update(func() {
+			a.updateAndroid(s, func() {
 				if t.page == "install" && s.writerEpoch.Load() == epoch && a.canUseDeviceTools(s) && t.serial == jobID {
 					t.installed = append(t.installed, result)
 				}
@@ -195,7 +193,7 @@ func (a *app) androidDeviceMenu(c *ui.Context, m *popMenu, s *androidMirrorStrea
 	item := func(label string) bool { return m.Item(label).Disabled(!enabled).Chosen() }
 	if item(l.AndroidToolsInstall()) {
 		a.pickAndroidFiles(s, func() ([]string, error) {
-			return openDialog(mygo.OpenDialogOptions{Parent: a.win, Title: l.AndroidToolsInstall(), Message: l.AndroidToolsInstallHint(), Multiple: true, Filters: []mygo.FileFilter{{Name: "APK, APKS, APKM, XAPK", Extensions: []string{"apk", "apks", "apkm", "xapk"}}}})
+			return openDialog(mygo.OpenDialogOptions{Parent: s.hostWindow(a), Title: l.AndroidToolsInstall(), Message: l.AndroidToolsInstallHint(), Multiple: true, Filters: []mygo.FileFilter{{Name: "APK, APKS, APKM, XAPK", Extensions: []string{"apk", "apks", "apkm", "xapk"}}}})
 		}, func(files []string) {
 			a.startAndroidInstall(s, files)
 		})
@@ -251,25 +249,29 @@ func (a *app) androidDeviceMenu(c *ui.Context, m *popMenu, s *androidMirrorStrea
 	if m.Item(l.AndroidToolbarSaveAs()).Disabled(s.displayedFrame == nil).Chosen() {
 		a.saveAndroidScreenshotAs(s, l)
 	}
-	if canWrite && !s.agent && a.win != nil {
+	if canWrite && !s.agent && a.windowOwner().win != nil {
 		modeLabel := l.AndroidViewOnly()
 		if !s.control {
 			modeLabel = l.AndroidControlStart()
 		}
 		if m.Item(modeLabel).Chosen() {
-			a.startAndroidMirror(s.doc, s.deviceID, !s.control)
+			a.restartAndroidStream(s, s.deviceID, !s.control)
 		}
 	}
 	m.Separator()
 	if m.Item(l.AndroidToolsReboot()).Disabled(!enabled).Danger().Chosen() {
 		epoch := s.writerEpoch.Load()
 		a.confirm(l.AndroidToolsReboot(), l.AndroidToolsRestartBody(), l.AndroidToolsRestart(), func() {
-			a.update(func() {
+			a.updateAndroid(s, func() {
 				if epoch == s.writerEpoch.Load() {
 					a.deviceJob(s, func(ctx context.Context, d androiddevice.Device) (func(), error) { return nil, d.Reboot(ctx) })
 				}
 			})
 		})
+		if s.detached() && a.windowOwner().win != nil {
+			a.windowOwner().win.Show()
+			a.windowOwner().win.Focus()
+		}
 	}
 }
 
@@ -366,7 +368,7 @@ func (a *app) androidDeviceList(c *ui.Context, s *androidMirrorStream, l locales
 		if textButton(c, l.AndroidToolsUpload()).Disabled(!t.loaded || t.busy != nil).Clicked() {
 			dir := t.dir
 			a.pickAndroidFiles(s, func() ([]string, error) {
-				return openDialog(mygo.OpenDialogOptions{Parent: a.win, Title: l.AndroidToolsUpload()})
+				return openDialog(mygo.OpenDialogOptions{Parent: s.hostWindow(a), Title: l.AndroidToolsUpload()})
 			}, func(files []string) {
 				file := files[0]
 				a.deviceJob(s, func(ctx context.Context, d androiddevice.Device) (func(), error) {
@@ -536,7 +538,11 @@ func (a *app) androidProxyFields(c *ui.Context, s *androidMirrorStream, l locale
 			})
 		}
 		if before.Enabled() && before.Proxy != p {
-			a.confirm(l.AndroidToolsProxy(), l.AndroidProxyReplace(), l.CommonSave(), func() { a.update(run) })
+			a.confirm(l.AndroidToolsProxy(), l.AndroidProxyReplace(), l.CommonSave(), func() { a.updateAndroid(s, run) })
+			if s.detached() && a.windowOwner().win != nil {
+				a.windowOwner().win.Show()
+				a.windowOwner().win.Focus()
+			}
 		} else {
 			run()
 		}

@@ -18,18 +18,21 @@ import (
 // 免得日常版和开发版轮流把对方的换掉。没有 npx 时直接复制（CopyPosse），照 npx 的布局放。
 
 const (
-	TasksSkill  = "posse-tasks"
-	RenameSkill = "posse-rename"
+	TasksSkill   = "posse-tasks"
+	RenameSkill  = "posse-rename"
+	AndroidSkill = "posse-android"
 
-	TasksDescription = "Dispatch work to other agents (claude, codex, grok, cursor, antigravity) in Posse terminals and coordinate them with `posse task`: start workers with a chosen model and reasoning effort, wait for results, answer their questions, retry failures, merge worktrees. Use when running inside Posse (POSSE_TERMINAL_ID is set) and the user asks to delegate, parallelize, hand off, supervise or fan out work to other agents."
-	tasksBody        = "Before running any `posse task` command, run `posse task guide` and follow it: it is the guide for this exact posse version.\n"
+	TasksDescription   = "Dispatch work to other agents (claude, codex, grok, cursor, antigravity) in Posse terminals and coordinate them with `posse task`: start workers with a chosen model and reasoning effort, wait for results, answer their questions, retry failures, merge worktrees. Use when running inside Posse (POSSE_TERMINAL_ID is set) and the user asks to delegate, parallelize, hand off, supervise or fan out work to other agents."
+	tasksBody          = "Before running any `posse task` command, run `posse task guide` and follow it: it is the guide for this exact posse version.\n"
+	AndroidDescription = "Inspect, debug, and control local Android devices with `posse android`: read compact UI hierarchies with [eN] refs, tap/swipe/fill/wait/batch actions, capture annotated screenshots, install APKs/bundles, launch apps, open deep links, read logcat, and transfer files. Use when running inside Posse (POSSE_TERMINAL_ID is set) and working with an Android phone or emulator."
+	androidBody        = "Before running any `posse android` command, run `posse android guide` and follow it: it is the guide for this exact posse version.\n"
 
 	// posseMarker 写在 frontmatter 的 metadata 里，认出 Posse 装的这一份（复制装的没有锁文件可查），
 	// 同名但没有它的是用户自己的，不覆盖。
 	posseMarker = "managed-by: posse"
 	// posseSkillsVersion 是自带技能内容的版本，跟着 posseMarker 写进 metadata。改了技能内容就加一
 	// （TestPosseSkillsVersion 守着），比装上的旧的 Posse 不去降级它。
-	posseSkillsVersion = 2
+	posseSkillsVersion = 3
 	versionKey         = "posse-skills-version"
 )
 
@@ -58,6 +61,12 @@ func TasksFrontmatter() string {
 	return "---\nname: " + TasksSkill + "\ndescription: " + string(desc) + "\n---\n\n"
 }
 
+// AndroidFrontmatter 是 Android 真机控制技能的头部，不带 Posse 标记，供 posse android guide --skill 输出。
+func AndroidFrontmatter() string {
+	desc, _ := json.Marshal(AndroidDescription)
+	return "---\nname: " + AndroidSkill + "\ndescription: " + string(desc) + "\n---\n\n"
+}
+
 // withMarker 在头部的结束线前加上 Posse 的标记和版本。
 func withMarker(frontmatter string) string {
 	return strings.TrimSuffix(frontmatter, "---\n\n") + posseMetadata + "---\n\n"
@@ -74,6 +83,7 @@ func PosseSkills() []PosseSkill {
 	return []PosseSkill{
 		{TasksSkill, withMarker(TasksFrontmatter()) + tasksBody},
 		{RenameSkill, renameSkill},
+		{AndroidSkill, withMarker(AndroidFrontmatter()) + androidBody},
 	}
 }
 

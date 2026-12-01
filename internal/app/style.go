@@ -63,6 +63,10 @@ func sshAuthWidth() float32                { return sz(420) }
 func hostDialogWidth() float32             { return sz(460) }
 func hostStatusCardMinWidth() float32      { return sz(216) }
 func hostChipNameMax() float32             { return sz(160) }
+func androidDevicePanelWidth() float32     { return sz(310) }
+func androidDockDefault() float32          { return sz(360) }
+func androidDockMin() float32              { return sz(280) }
+func androidDockMax() float32              { return sz(560) }
 func targetDirectoryWidth() float32        { return sz(520) }
 func targetDirectoryHeight() float32       { return sz(260) }
 func targetDirectoryFooterHeight() float32 { return sz(30) + 2*focusRing }

@@ -56,6 +56,7 @@ var (
 	iconCopy       = icon(`<rect x="8.5" y="8.5" width="11" height="11" rx="2.25"/><path d="M15.5 8.5V6.25a1.75 1.75 0 0 0-1.75-1.75h-7.5A1.75 1.75 0 0 0 4.5 6.25v7.5c0 .97.78 1.75 1.75 1.75H8.5"/>`)
 	iconOpen       = icon(`<path d="M13.5 4.5h6v6M19.5 4.5 11 13M18 14v4.25c0 .97-.78 1.75-1.75 1.75h-10.5c-.97 0-1.75-.78-1.75-1.75V7.75C4 6.78 4.78 6 5.75 6H10"/>`)
 	iconPhone      = icon(`<rect x="6.5" y="3" width="11" height="18" rx="2.5"/><path d="M10.5 17.75h3"/>`)
+	iconWifi       = icon(`<path d="M5 12.55a11 11 0 0 1 14 0M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="19.5" r="1" fill="currentColor" stroke="none"/>`)
 	iconArrowUp    = icon(`<path d="M12 19V5"/><path d="m6 11 6-6 6 6"/>`)
 	iconArrowDown  = icon(`<path d="M12 5v14"/><path d="m6 13 6 6 6-6"/>`)
 	iconCheck      = icon(`<path d="m5 12.5 4.5 4.5L19 7.5"/>`)

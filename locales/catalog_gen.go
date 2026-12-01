@@ -2211,18 +2211,746 @@ func (msgs Messages) AndroidMirrorWakeButton() string {
 	return Catalog.Format(msgs.locale, "androidMirrorWakeButton", nil)
 }
 
-// AndroidMirrorHint says "Connect the phone via USB and allow USB debugging on the phone."
+// AndroidMirrorHint says "Connect via USB or Wi-Fi and allow debugging on your phone."
 // in the language the app shows.
 //
-// How to authorize a local Android device for USB mirroring.
+// How to authorize a local Android device for USB or wireless mirroring.
 func AndroidMirrorHint() string { return In(i18n.Locale()).AndroidMirrorHint() }
 
-// AndroidMirrorHint says "Connect the phone via USB and allow USB debugging on the phone."
+// AndroidMirrorHint says "Connect via USB or Wi-Fi and allow debugging on your phone."
 // in the language of msgs.
 //
-// How to authorize a local Android device for USB mirroring.
+// How to authorize a local Android device for USB or wireless mirroring.
 func (msgs Messages) AndroidMirrorHint() string {
 	return Catalog.Format(msgs.locale, "androidMirrorHint", nil)
+}
+
+// AndroidDevicesTitle says "Android Devices"
+// in the language the app shows.
+//
+// Title of the status bar popover listing local Android devices.
+func AndroidDevicesTitle() string { return In(i18n.Locale()).AndroidDevicesTitle() }
+
+// AndroidDevicesTitle says "Android Devices"
+// in the language of msgs.
+//
+// Title of the status bar popover listing local Android devices.
+func (msgs Messages) AndroidDevicesTitle() string {
+	return Catalog.Format(msgs.locale, "androidDevicesTitle", nil)
+}
+
+// AndroidChipCount says "{count, plural, one {# device} other {# devices}}"
+// in the language the app shows.
+//
+// Compact device count shown in the bottom status bar chip when multiple
+// Android devices are connected.
+func AndroidChipCount(count int) string { return In(i18n.Locale()).AndroidChipCount(count) }
+
+// AndroidChipCount says "{count, plural, one {# device} other {# devices}}"
+// in the language of msgs.
+//
+// Compact device count shown in the bottom status bar chip when multiple
+// Android devices are connected.
+func (msgs Messages) AndroidChipCount(count int) string {
+	return Catalog.Format(msgs.locale, "androidChipCount", map[string]any{"count": count})
+}
+
+// AndroidChipNoneTip says "Android devices (none connected)"
+// in the language the app shows.
+//
+// Tooltip on the bottom status bar Android icon when no device is
+// connected.
+func AndroidChipNoneTip() string { return In(i18n.Locale()).AndroidChipNoneTip() }
+
+// AndroidChipNoneTip says "Android devices (none connected)"
+// in the language of msgs.
+//
+// Tooltip on the bottom status bar Android icon when no device is
+// connected.
+func (msgs Messages) AndroidChipNoneTip() string {
+	return Catalog.Format(msgs.locale, "androidChipNoneTip", nil)
+}
+
+// AndroidChipAuthTip says "Android device awaiting authorization on phone"
+// in the language the app shows.
+//
+// Tooltip on the bottom status bar Android chip when a device needs USB
+// debugging approval.
+func AndroidChipAuthTip() string { return In(i18n.Locale()).AndroidChipAuthTip() }
+
+// AndroidChipAuthTip says "Android device awaiting authorization on phone"
+// in the language of msgs.
+//
+// Tooltip on the bottom status bar Android chip when a device needs USB
+// debugging approval.
+func (msgs Messages) AndroidChipAuthTip() string {
+	return Catalog.Format(msgs.locale, "androidChipAuthTip", nil)
+}
+
+// AndroidChipOpenTip says "Android devices"
+// in the language the app shows.
+//
+// Tooltip on the bottom status bar Android chip.
+func AndroidChipOpenTip() string { return In(i18n.Locale()).AndroidChipOpenTip() }
+
+// AndroidChipOpenTip says "Android devices"
+// in the language of msgs.
+//
+// Tooltip on the bottom status bar Android chip.
+func (msgs Messages) AndroidChipOpenTip() string {
+	return Catalog.Format(msgs.locale, "androidChipOpenTip", nil)
+}
+
+// AndroidDevicesEmpty says "No Android devices detected"
+// in the language the app shows.
+//
+// Empty state title in the Android devices popover.
+func AndroidDevicesEmpty() string { return In(i18n.Locale()).AndroidDevicesEmpty() }
+
+// AndroidDevicesEmpty says "No Android devices detected"
+// in the language of msgs.
+//
+// Empty state title in the Android devices popover.
+func (msgs Messages) AndroidDevicesEmpty() string {
+	return Catalog.Format(msgs.locale, "androidDevicesEmpty", nil)
+}
+
+// AndroidDevicesEmptyHint says "Connect via USB with debugging enabled, or pair over Wi-Fi below."
+// in the language the app shows.
+//
+// Empty state instructions in the Android devices popover.
+func AndroidDevicesEmptyHint() string { return In(i18n.Locale()).AndroidDevicesEmptyHint() }
+
+// AndroidDevicesEmptyHint says "Connect via USB with debugging enabled, or pair over Wi-Fi below."
+// in the language of msgs.
+//
+// Empty state instructions in the Android devices popover.
+func (msgs Messages) AndroidDevicesEmptyHint() string {
+	return Catalog.Format(msgs.locale, "androidDevicesEmptyHint", nil)
+}
+
+// AndroidDevicesRefresh says "Refresh devices"
+// in the language the app shows.
+//
+// Icon button tooltip to refresh the local Android device list.
+func AndroidDevicesRefresh() string { return In(i18n.Locale()).AndroidDevicesRefresh() }
+
+// AndroidDevicesRefresh says "Refresh devices"
+// in the language of msgs.
+//
+// Icon button tooltip to refresh the local Android device list.
+func (msgs Messages) AndroidDevicesRefresh() string {
+	return Catalog.Format(msgs.locale, "androidDevicesRefresh", nil)
+}
+
+// AndroidToolbarDetach says "Open in independent window"
+// in the language the app shows.
+//
+// Button to pop the docked Android mirror out into an independent window
+// without disconnecting.
+func AndroidToolbarDetach() string { return In(i18n.Locale()).AndroidToolbarDetach() }
+
+// AndroidToolbarDetach says "Open in independent window"
+// in the language of msgs.
+//
+// Button to pop the docked Android mirror out into an independent window
+// without disconnecting.
+func (msgs Messages) AndroidToolbarDetach() string {
+	return Catalog.Format(msgs.locale, "androidToolbarDetach", nil)
+}
+
+// AndroidToolbarDock says "Dock to right side of main window"
+// in the language the app shows.
+//
+// Button to dock an independent Android mirror window back to the right
+// edge of the main window.
+func AndroidToolbarDock() string { return In(i18n.Locale()).AndroidToolbarDock() }
+
+// AndroidToolbarDock says "Dock to right side of main window"
+// in the language of msgs.
+//
+// Button to dock an independent Android mirror window back to the right
+// edge of the main window.
+func (msgs Messages) AndroidToolbarDock() string {
+	return Catalog.Format(msgs.locale, "androidToolbarDock", nil)
+}
+
+// AndroidToolbarPinWindow says "Keep this device window on top"
+// in the language the app shows.
+//
+// Button to pin the independent Android mirror window above other windows.
+func AndroidToolbarPinWindow() string { return In(i18n.Locale()).AndroidToolbarPinWindow() }
+
+// AndroidToolbarPinWindow says "Keep this device window on top"
+// in the language of msgs.
+//
+// Button to pin the independent Android mirror window above other windows.
+func (msgs Messages) AndroidToolbarPinWindow() string {
+	return Catalog.Format(msgs.locale, "androidToolbarPinWindow", nil)
+}
+
+// AndroidToolbarUnpinWindow says "Unpin this device window"
+// in the language the app shows.
+//
+// Button to unpin the independent Android mirror window.
+func AndroidToolbarUnpinWindow() string { return In(i18n.Locale()).AndroidToolbarUnpinWindow() }
+
+// AndroidToolbarUnpinWindow says "Unpin this device window"
+// in the language of msgs.
+//
+// Button to unpin the independent Android mirror window.
+func (msgs Messages) AndroidToolbarUnpinWindow() string {
+	return Catalog.Format(msgs.locale, "androidToolbarUnpinWindow", nil)
+}
+
+// AndroidStateWindow says "Mirroring in window"
+// in the language the app shows.
+//
+// Status label for an Android device currently mirrored in an independent
+// window.
+func AndroidStateWindow() string { return In(i18n.Locale()).AndroidStateWindow() }
+
+// AndroidStateWindow says "Mirroring in window"
+// in the language of msgs.
+//
+// Status label for an Android device currently mirrored in an independent
+// window.
+func (msgs Messages) AndroidStateWindow() string {
+	return Catalog.Format(msgs.locale, "androidStateWindow", nil)
+}
+
+// AndroidSessionBoundOther says "{device} ({terminal})"
+// in the language the app shows.
+//
+// Device menu item when that device is currently bound to another terminal
+// session.
+func AndroidSessionBoundOther(device string, terminal string) string {
+	return In(i18n.Locale()).AndroidSessionBoundOther(device, terminal)
+}
+
+// AndroidSessionBoundOther says "{device} ({terminal})"
+// in the language of msgs.
+//
+// Device menu item when that device is currently bound to another terminal
+// session.
+func (msgs Messages) AndroidSessionBoundOther(device string, terminal string) string {
+	return Catalog.Format(msgs.locale, "androidSessionBoundOther", map[string]any{"device": device, "terminal": terminal})
+}
+
+// AndroidAgentTerminalWorkspace says "{terminal} ({workspace})"
+// in the language the app shows.
+//
+// Terminal option in the Android session picker when terminals span
+// multiple workspaces.
+func AndroidAgentTerminalWorkspace(terminal string, workspace string) string {
+	return In(i18n.Locale()).AndroidAgentTerminalWorkspace(terminal, workspace)
+}
+
+// AndroidAgentTerminalWorkspace says "{terminal} ({workspace})"
+// in the language of msgs.
+//
+// Terminal option in the Android session picker when terminals span
+// multiple workspaces.
+func (msgs Messages) AndroidAgentTerminalWorkspace(terminal string, workspace string) string {
+	return Catalog.Format(msgs.locale, "androidAgentTerminalWorkspace", map[string]any{"terminal": terminal, "workspace": workspace})
+}
+
+// AndroidTransportUSB says "USB"
+// in the language the app shows.
+//
+// Badge showing an Android device is connected via USB.
+func AndroidTransportUSB() string { return In(i18n.Locale()).AndroidTransportUSB() }
+
+// AndroidTransportUSB says "USB"
+// in the language of msgs.
+//
+// Badge showing an Android device is connected via USB.
+func (msgs Messages) AndroidTransportUSB() string {
+	return Catalog.Format(msgs.locale, "androidTransportUSB", nil)
+}
+
+// AndroidTransportWiFi says "Wi-Fi"
+// in the language the app shows.
+//
+// Badge showing an Android device is connected over Wi-Fi.
+func AndroidTransportWiFi() string { return In(i18n.Locale()).AndroidTransportWiFi() }
+
+// AndroidTransportWiFi says "Wi-Fi"
+// in the language of msgs.
+//
+// Badge showing an Android device is connected over Wi-Fi.
+func (msgs Messages) AndroidTransportWiFi() string {
+	return Catalog.Format(msgs.locale, "androidTransportWiFi", nil)
+}
+
+// AndroidTransportEmulator says "Emulator"
+// in the language the app shows.
+//
+// Badge showing an Android device is a local emulator.
+func AndroidTransportEmulator() string { return In(i18n.Locale()).AndroidTransportEmulator() }
+
+// AndroidTransportEmulator says "Emulator"
+// in the language of msgs.
+//
+// Badge showing an Android device is a local emulator.
+func (msgs Messages) AndroidTransportEmulator() string {
+	return Catalog.Format(msgs.locale, "androidTransportEmulator", nil)
+}
+
+// AndroidStateReady says "Ready"
+// in the language the app shows.
+//
+// Status label for an authorized, online Android device.
+func AndroidStateReady() string { return In(i18n.Locale()).AndroidStateReady() }
+
+// AndroidStateReady says "Ready"
+// in the language of msgs.
+//
+// Status label for an authorized, online Android device.
+func (msgs Messages) AndroidStateReady() string {
+	return Catalog.Format(msgs.locale, "androidStateReady", nil)
+}
+
+// AndroidStateMirroring says "Mirroring"
+// in the language the app shows.
+//
+// Status label for the Android device currently being mirrored.
+func AndroidStateMirroring() string { return In(i18n.Locale()).AndroidStateMirroring() }
+
+// AndroidStateMirroring says "Mirroring"
+// in the language of msgs.
+//
+// Status label for the Android device currently being mirrored.
+func (msgs Messages) AndroidStateMirroring() string {
+	return Catalog.Format(msgs.locale, "androidStateMirroring", nil)
+}
+
+// AndroidStateUnauthorized says "Tap Allow on phone"
+// in the language the app shows.
+//
+// Status label for an Android device awaiting USB debugging authorization.
+func AndroidStateUnauthorized() string { return In(i18n.Locale()).AndroidStateUnauthorized() }
+
+// AndroidStateUnauthorized says "Tap Allow on phone"
+// in the language of msgs.
+//
+// Status label for an Android device awaiting USB debugging authorization.
+func (msgs Messages) AndroidStateUnauthorized() string {
+	return Catalog.Format(msgs.locale, "androidStateUnauthorized", nil)
+}
+
+// AndroidStateOffline says "Offline"
+// in the language the app shows.
+//
+// Status label for an offline Android device.
+func AndroidStateOffline() string { return In(i18n.Locale()).AndroidStateOffline() }
+
+// AndroidStateOffline says "Offline"
+// in the language of msgs.
+//
+// Status label for an offline Android device.
+func (msgs Messages) AndroidStateOffline() string {
+	return Catalog.Format(msgs.locale, "androidStateOffline", nil)
+}
+
+// AndroidWirelessDisconnect says "Disconnect wireless device"
+// in the language the app shows.
+//
+// Tooltip on the button to disconnect a wireless ADB device.
+func AndroidWirelessDisconnect() string { return In(i18n.Locale()).AndroidWirelessDisconnect() }
+
+// AndroidWirelessDisconnect says "Disconnect wireless device"
+// in the language of msgs.
+//
+// Tooltip on the button to disconnect a wireless ADB device.
+func (msgs Messages) AndroidWirelessDisconnect() string {
+	return Catalog.Format(msgs.locale, "androidWirelessDisconnect", nil)
+}
+
+// AndroidWirelessAction says "Wireless connect / pair…"
+// in the language the app shows.
+//
+// Action button to open the Android Wi-Fi connect and pairing dialog.
+func AndroidWirelessAction() string { return In(i18n.Locale()).AndroidWirelessAction() }
+
+// AndroidWirelessAction says "Wireless connect / pair…"
+// in the language of msgs.
+//
+// Action button to open the Android Wi-Fi connect and pairing dialog.
+func (msgs Messages) AndroidWirelessAction() string {
+	return Catalog.Format(msgs.locale, "androidWirelessAction", nil)
+}
+
+// AndroidWirelessTitle says "Connect Android over Wi-Fi"
+// in the language the app shows.
+//
+// Title of the dialog to connect or pair an Android device over Wi-Fi.
+func AndroidWirelessTitle() string { return In(i18n.Locale()).AndroidWirelessTitle() }
+
+// AndroidWirelessTitle says "Connect Android over Wi-Fi"
+// in the language of msgs.
+//
+// Title of the dialog to connect or pair an Android device over Wi-Fi.
+func (msgs Messages) AndroidWirelessTitle() string {
+	return Catalog.Format(msgs.locale, "androidWirelessTitle", nil)
+}
+
+// AndroidWirelessTabConnect says "Connect"
+// in the language the app shows.
+//
+// Tab in the wireless Android dialog to connect to an IP and port.
+func AndroidWirelessTabConnect() string { return In(i18n.Locale()).AndroidWirelessTabConnect() }
+
+// AndroidWirelessTabConnect says "Connect"
+// in the language of msgs.
+//
+// Tab in the wireless Android dialog to connect to an IP and port.
+func (msgs Messages) AndroidWirelessTabConnect() string {
+	return Catalog.Format(msgs.locale, "androidWirelessTabConnect", nil)
+}
+
+// AndroidWirelessTabPair says "Pair new device"
+// in the language the app shows.
+//
+// Tab in the wireless Android dialog to pair using a 6-digit code.
+func AndroidWirelessTabPair() string { return In(i18n.Locale()).AndroidWirelessTabPair() }
+
+// AndroidWirelessTabPair says "Pair new device"
+// in the language of msgs.
+//
+// Tab in the wireless Android dialog to pair using a 6-digit code.
+func (msgs Messages) AndroidWirelessTabPair() string {
+	return Catalog.Format(msgs.locale, "androidWirelessTabPair", nil)
+}
+
+// AndroidWirelessAddr says "IP address and port"
+// in the language the app shows.
+//
+// Input label for the wireless debugging IP address and port.
+func AndroidWirelessAddr() string { return In(i18n.Locale()).AndroidWirelessAddr() }
+
+// AndroidWirelessAddr says "IP address and port"
+// in the language of msgs.
+//
+// Input label for the wireless debugging IP address and port.
+func (msgs Messages) AndroidWirelessAddr() string {
+	return Catalog.Format(msgs.locale, "androidWirelessAddr", nil)
+}
+
+// AndroidWirelessPairAddr says "Pairing address and port"
+// in the language the app shows.
+//
+// Input label for the Android 11+ pairing IP address and port.
+func AndroidWirelessPairAddr() string { return In(i18n.Locale()).AndroidWirelessPairAddr() }
+
+// AndroidWirelessPairAddr says "Pairing address and port"
+// in the language of msgs.
+//
+// Input label for the Android 11+ pairing IP address and port.
+func (msgs Messages) AndroidWirelessPairAddr() string {
+	return Catalog.Format(msgs.locale, "androidWirelessPairAddr", nil)
+}
+
+// AndroidWirelessPairCode says "6-digit pairing code"
+// in the language the app shows.
+//
+// Input label for the Android 11+ wireless debugging pairing code.
+func AndroidWirelessPairCode() string { return In(i18n.Locale()).AndroidWirelessPairCode() }
+
+// AndroidWirelessPairCode says "6-digit pairing code"
+// in the language of msgs.
+//
+// Input label for the Android 11+ wireless debugging pairing code.
+func (msgs Messages) AndroidWirelessPairCode() string {
+	return Catalog.Format(msgs.locale, "androidWirelessPairCode", nil)
+}
+
+// AndroidWirelessConnectHint says "Keep phone and Mac on the same network. Find the IP and port under Developer options › Wireless debugging."
+// in the language the app shows.
+//
+// Instructions for connecting to an Android device over Wi-Fi.
+func AndroidWirelessConnectHint() string { return In(i18n.Locale()).AndroidWirelessConnectHint() }
+
+// AndroidWirelessConnectHint says "Keep phone and Mac on the same network. Find the IP and port under Developer options › Wireless debugging."
+// in the language of msgs.
+//
+// Instructions for connecting to an Android device over Wi-Fi.
+func (msgs Messages) AndroidWirelessConnectHint() string {
+	return Catalog.Format(msgs.locale, "androidWirelessConnectHint", nil)
+}
+
+// AndroidWirelessPairHint says "On Android 11+, open Wireless debugging › Pair device with pairing code to get the pairing port and code."
+// in the language the app shows.
+//
+// Instructions for pairing a new Android device over Wi-Fi.
+func AndroidWirelessPairHint() string { return In(i18n.Locale()).AndroidWirelessPairHint() }
+
+// AndroidWirelessPairHint says "On Android 11+, open Wireless debugging › Pair device with pairing code to get the pairing port and code."
+// in the language of msgs.
+//
+// Instructions for pairing a new Android device over Wi-Fi.
+func (msgs Messages) AndroidWirelessPairHint() string {
+	return Catalog.Format(msgs.locale, "androidWirelessPairHint", nil)
+}
+
+// AndroidWirelessConnectBtn says "Connect"
+// in the language the app shows.
+//
+// Submit button to connect to a wireless Android device.
+func AndroidWirelessConnectBtn() string { return In(i18n.Locale()).AndroidWirelessConnectBtn() }
+
+// AndroidWirelessConnectBtn says "Connect"
+// in the language of msgs.
+//
+// Submit button to connect to a wireless Android device.
+func (msgs Messages) AndroidWirelessConnectBtn() string {
+	return Catalog.Format(msgs.locale, "androidWirelessConnectBtn", nil)
+}
+
+// AndroidWirelessPairBtn says "Pair"
+// in the language the app shows.
+//
+// Submit button to pair with a wireless Android device.
+func AndroidWirelessPairBtn() string { return In(i18n.Locale()).AndroidWirelessPairBtn() }
+
+// AndroidWirelessPairBtn says "Pair"
+// in the language of msgs.
+//
+// Submit button to pair with a wireless Android device.
+func (msgs Messages) AndroidWirelessPairBtn() string {
+	return Catalog.Format(msgs.locale, "androidWirelessPairBtn", nil)
+}
+
+// AndroidWirelessConnecting says "Connecting…"
+// in the language the app shows.
+//
+// Button label while connecting to a wireless Android device.
+func AndroidWirelessConnecting() string { return In(i18n.Locale()).AndroidWirelessConnecting() }
+
+// AndroidWirelessConnecting says "Connecting…"
+// in the language of msgs.
+//
+// Button label while connecting to a wireless Android device.
+func (msgs Messages) AndroidWirelessConnecting() string {
+	return Catalog.Format(msgs.locale, "androidWirelessConnecting", nil)
+}
+
+// AndroidWirelessPairing says "Pairing…"
+// in the language the app shows.
+//
+// Button label while pairing with a wireless Android device.
+func AndroidWirelessPairing() string { return In(i18n.Locale()).AndroidWirelessPairing() }
+
+// AndroidWirelessPairing says "Pairing…"
+// in the language of msgs.
+//
+// Button label while pairing with a wireless Android device.
+func (msgs Messages) AndroidWirelessPairing() string {
+	return Catalog.Format(msgs.locale, "androidWirelessPairing", nil)
+}
+
+// AndroidWirelessPairedHint says "Paired. If the device does not appear automatically, switch to Connect and enter the Wireless debugging port."
+// in the language the app shows.
+//
+// Success notice after wireless Android pairing completes.
+func AndroidWirelessPairedHint() string { return In(i18n.Locale()).AndroidWirelessPairedHint() }
+
+// AndroidWirelessPairedHint says "Paired. If the device does not appear automatically, switch to Connect and enter the Wireless debugging port."
+// in the language of msgs.
+//
+// Success notice after wireless Android pairing completes.
+func (msgs Messages) AndroidWirelessPairedHint() string {
+	return Catalog.Format(msgs.locale, "androidWirelessPairedHint", nil)
+}
+
+// AndroidMirrorUnauthorizedTitle says "Waiting for phone authorization"
+// in the language the app shows.
+//
+// Placeholder title in the Android mirror pane when the device is
+// unauthorized.
+func AndroidMirrorUnauthorizedTitle() string {
+	return In(i18n.Locale()).AndroidMirrorUnauthorizedTitle()
+}
+
+// AndroidMirrorUnauthorizedTitle says "Waiting for phone authorization"
+// in the language of msgs.
+//
+// Placeholder title in the Android mirror pane when the device is
+// unauthorized.
+func (msgs Messages) AndroidMirrorUnauthorizedTitle() string {
+	return Catalog.Format(msgs.locale, "androidMirrorUnauthorizedTitle", nil)
+}
+
+// AndroidMirrorUnauthorizedHint says "Tap Allow on the debugging prompt on your phone. Posse will connect automatically."
+// in the language the app shows.
+//
+// Placeholder hint in the Android mirror pane when the device is
+// unauthorized.
+func AndroidMirrorUnauthorizedHint() string { return In(i18n.Locale()).AndroidMirrorUnauthorizedHint() }
+
+// AndroidMirrorUnauthorizedHint says "Tap Allow on the debugging prompt on your phone. Posse will connect automatically."
+// in the language of msgs.
+//
+// Placeholder hint in the Android mirror pane when the device is
+// unauthorized.
+func (msgs Messages) AndroidMirrorUnauthorizedHint() string {
+	return Catalog.Format(msgs.locale, "androidMirrorUnauthorizedHint", nil)
+}
+
+// AndroidMirrorOfflineTitle says "Device is offline"
+// in the language the app shows.
+//
+// Placeholder title in the Android mirror pane when the selected device is
+// offline.
+func AndroidMirrorOfflineTitle() string { return In(i18n.Locale()).AndroidMirrorOfflineTitle() }
+
+// AndroidMirrorOfflineTitle says "Device is offline"
+// in the language of msgs.
+//
+// Placeholder title in the Android mirror pane when the selected device is
+// offline.
+func (msgs Messages) AndroidMirrorOfflineTitle() string {
+	return Catalog.Format(msgs.locale, "androidMirrorOfflineTitle", nil)
+}
+
+// AndroidMirrorOfflineHint says "Check the cable or Wi-Fi debugging. Posse will reconnect automatically when it returns."
+// in the language the app shows.
+//
+// Placeholder hint in the Android mirror pane when the selected device is
+// offline.
+func AndroidMirrorOfflineHint() string { return In(i18n.Locale()).AndroidMirrorOfflineHint() }
+
+// AndroidMirrorOfflineHint says "Check the cable or Wi-Fi debugging. Posse will reconnect automatically when it returns."
+// in the language of msgs.
+//
+// Placeholder hint in the Android mirror pane when the selected device is
+// offline.
+func (msgs Messages) AndroidMirrorOfflineHint() string {
+	return Catalog.Format(msgs.locale, "androidMirrorOfflineHint", nil)
+}
+
+// AndroidMirrorDisconnectedTitle says "{device} disconnected"
+// in the language the app shows.
+//
+// Placeholder title in the Android mirror pane after a device is unplugged.
+func AndroidMirrorDisconnectedTitle(device string) string {
+	return In(i18n.Locale()).AndroidMirrorDisconnectedTitle(device)
+}
+
+// AndroidMirrorDisconnectedTitle says "{device} disconnected"
+// in the language of msgs.
+//
+// Placeholder title in the Android mirror pane after a device is unplugged.
+func (msgs Messages) AndroidMirrorDisconnectedTitle(device string) string {
+	return Catalog.Format(msgs.locale, "androidMirrorDisconnectedTitle", map[string]any{"device": device})
+}
+
+// AndroidMirrorDisconnectedHint says "Plug the cable back in or restore Wi-Fi debugging to resume automatically."
+// in the language the app shows.
+//
+// Placeholder hint in the Android mirror pane after a device is unplugged.
+func AndroidMirrorDisconnectedHint() string { return In(i18n.Locale()).AndroidMirrorDisconnectedHint() }
+
+// AndroidMirrorDisconnectedHint says "Plug the cable back in or restore Wi-Fi debugging to resume automatically."
+// in the language of msgs.
+//
+// Placeholder hint in the Android mirror pane after a device is unplugged.
+func (msgs Messages) AndroidMirrorDisconnectedHint() string {
+	return Catalog.Format(msgs.locale, "androidMirrorDisconnectedHint", nil)
+}
+
+// AndroidMirrorNoDeviceHint says "Connect a phone via USB with debugging enabled, or connect over Wi-Fi. Posse will connect automatically when ready."
+// in the language the app shows.
+//
+// Placeholder hint in the Android mirror pane when no device is connected.
+func AndroidMirrorNoDeviceHint() string { return In(i18n.Locale()).AndroidMirrorNoDeviceHint() }
+
+// AndroidMirrorNoDeviceHint says "Connect a phone via USB with debugging enabled, or connect over Wi-Fi. Posse will connect automatically when ready."
+// in the language of msgs.
+//
+// Placeholder hint in the Android mirror pane when no device is connected.
+func (msgs Messages) AndroidMirrorNoDeviceHint() string {
+	return Catalog.Format(msgs.locale, "androidMirrorNoDeviceHint", nil)
+}
+
+// TabSessionAndroid says "Open Android device screen for this session"
+// in the language the app shows.
+//
+// Top right of an agent terminal: button that opens the Android mirror
+// beside this session and binds it.
+func TabSessionAndroid() string { return In(i18n.Locale()).TabSessionAndroid() }
+
+// TabSessionAndroid says "Open Android device screen for this session"
+// in the language of msgs.
+//
+// Top right of an agent terminal: button that opens the Android mirror
+// beside this session and binds it.
+func (msgs Messages) TabSessionAndroid() string {
+	return Catalog.Format(msgs.locale, "tabSessionAndroid", nil)
+}
+
+// AndroidAuthTitle says "{agent} wants to control {device}"
+// in the language the app shows.
+//
+// Floating prompt shown when an agent terminal requests interactive control
+// of an Android device.
+func AndroidAuthTitle(agent string, device string) string {
+	return In(i18n.Locale()).AndroidAuthTitle(agent, device)
+}
+
+// AndroidAuthTitle says "{agent} wants to control {device}"
+// in the language of msgs.
+//
+// Floating prompt shown when an agent terminal requests interactive control
+// of an Android device.
+func (msgs Messages) AndroidAuthTitle(agent string, device string) string {
+	return Catalog.Format(msgs.locale, "androidAuthTitle", map[string]any{"agent": agent, "device": device})
+}
+
+// AndroidAuthAllowOnce says "Allow once"
+// in the language the app shows.
+//
+// Button in the Android control prompt that grants only the current action.
+func AndroidAuthAllowOnce() string { return In(i18n.Locale()).AndroidAuthAllowOnce() }
+
+// AndroidAuthAllowOnce says "Allow once"
+// in the language of msgs.
+//
+// Button in the Android control prompt that grants only the current action.
+func (msgs Messages) AndroidAuthAllowOnce() string {
+	return Catalog.Format(msgs.locale, "androidAuthAllowOnce", nil)
+}
+
+// AndroidAuthAllowSession says "Allow session"
+// in the language the app shows.
+//
+// Button in the Android control prompt that grants ongoing control for this
+// terminal session.
+func AndroidAuthAllowSession() string { return In(i18n.Locale()).AndroidAuthAllowSession() }
+
+// AndroidAuthAllowSession says "Allow session"
+// in the language of msgs.
+//
+// Button in the Android control prompt that grants ongoing control for this
+// terminal session.
+func (msgs Messages) AndroidAuthAllowSession() string {
+	return Catalog.Format(msgs.locale, "androidAuthAllowSession", nil)
+}
+
+// AndroidAuthDeny says "Deny"
+// in the language the app shows.
+//
+// Button in the Android control prompt that rejects the agent control
+// request.
+func AndroidAuthDeny() string { return In(i18n.Locale()).AndroidAuthDeny() }
+
+// AndroidAuthDeny says "Deny"
+// in the language of msgs.
+//
+// Button in the Android control prompt that rejects the agent control
+// request.
+func (msgs Messages) AndroidAuthDeny() string {
+	return Catalog.Format(msgs.locale, "androidAuthDeny", nil)
 }
 
 // PushUnknown says "The previous Push result is unknown. Query the original operation or refresh the repository state to check."

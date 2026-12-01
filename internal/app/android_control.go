@@ -162,7 +162,7 @@ func (s *androidMirrorStream) writeInputs(ctx context.Context, w androidWriter) 
 			if !ok {
 				break
 			}
-			if ctx.Err() != nil || !s.request.canWrite() {
+			if ctx.Err() != nil || !s.streamCanWrite() {
 				e.finish(context.Canceled)
 				return context.Canceled
 			}
@@ -210,9 +210,16 @@ func (e androidInput) finish(err error) {
 }
 
 func (a *app) cancelAndroidPointer() {
-	if s := a.androidMirror; s != nil && !s.agent && s.phone.gesture.down {
-		s.phone.gesture = androidGesture{}
-		s.writerEpoch.Add(1)
-		s.inputs.add(androidInput{kind: androidReset})
+	for _, s := range a.allAndroidStreams() {
+		a.cancelAndroidStreamPointer(s)
 	}
+}
+
+func (a *app) cancelAndroidStreamPointer(s *androidMirrorStream) {
+	if s == nil || s.agent || !s.phone.gesture.down {
+		return
+	}
+	s.phone.gesture = androidGesture{}
+	s.writerEpoch.Add(1)
+	s.inputs.add(androidInput{kind: androidReset})
 }

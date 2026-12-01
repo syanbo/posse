@@ -20,9 +20,11 @@ hooks 注入方式和 hook 的 stdout 规则见根目录 AGENTS.md。这里是 a
 
 ## 会话操作 Android 真机
 
-在本机 Posse 终端启动的 agent 中，把 Android MCP 配置为 stdio 程序。可执行文件填写该终端的 `$POSSE_HOME/bin/posse` 展开后的绝对路径，参数分别是 `android` 和 `mcp`。让客户端把启动环境里的 `POSSE_HOME`、`POSSE_WORKSPACE_ID`、`POSSE_TERMINAL_ID` 原样传给子进程。工作区和终端按每次启动的实际值读取。窗口在 Android 分栏把设备交给本终端后，agent 通过该窗口取得画面并操作手机。
+本机 Posse 终端内已直接提供 `posse android` 命令与内置技能 `posse-android`（运行 `posse android guide` 查看当前版本的完整说明），无需额外配置 MCP。
 
-例如要打开手机上的某个设置项，先调用 `screenshot`，读出 JPEG 里的位置和随图返回的 `width`、`height`、`generation`。原样带上这三个值，再调用 `tap` 并给出以图片左上角为原点的像素坐标 `x`、`y`。滑动用 `swipe`，另给终点 `endX`、`endY`。收到动作回执后，再取截图确认页面已变。换设备、转屏或重新交出控制权后重新截图。系统导航用 `key`，在已聚焦的输入框中输入中文用 `paste`。
+- **只读命令免确认可用**：`devices`、`observe`（经手机端按需连接的 `UiAutomation` 常驻 DEX 输出带 `[eN]` 短编号的精简控件树，支持 `--query` / `--limit`，不可用时自动回退 `uiautomator dump`）、`screenshot`（复用投屏解码帧，`--annotate` 叠画 `[eN]` 标注框）、`wait`（`--present` / `--absent`）、`top`、`logcat`。
+- **写操作按需弹窗放行**：`tap`、`swipe`、`fill`、`key`、`batch` 执行时若当前终端尚未获得设备控制权，Posse 在窗口底部弹出轻授权条（允许本次 / 本会话允许 / 拒绝），允许后自动打开并绑定真机分栏继续执行；授权本会话后切去其他工作区或代码标签页仍可继续后台操控，用户随时点击手机画面即刻收回控制权。单步操控默认附带动作后的最新精简树（`--no-observe` 可关）。
+- **无头开发工具**：`install`（支持 APK / APKS / XAPK / 分包目录）、`launch`、`stop`、`open-url`、`top`、`logcat`、`push`、`pull` 统一复用 Posse 内置 ADB，窗口未开也能运行，避免与外部 `adb` 版本互杀。
 
 ## 通用行为
 

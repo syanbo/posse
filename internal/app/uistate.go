@@ -15,6 +15,7 @@ import (
 // 而重启常驻进程会断掉所有终端。
 type uiState struct {
 	AndroidMirrors       map[string]androidPreference `json:"androidMirrors,omitempty"`
+	AndroidDockWidth     float32                      `json:"androidDockWidth,omitempty"`     // 最右侧 Android 停靠栏的宽度，0 表示默认
 	Selected             string                       `json:"selected,omitempty"`             // 侧栏上次选中的一项，下次打开时选回来
 	ProjectOrder         []string                     `json:"projectOrder,omitempty"`         // 侧栏里项目的顺序，拖动调整
 	RightPanel           string                       `json:"rightPanel,omitempty"`           // 右侧开着的浮层面板：panelUsage、panelImages、panelCheat 或空
