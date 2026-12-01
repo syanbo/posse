@@ -409,9 +409,5 @@ String parseOpenAITranscriptionResponse(String raw) {
   return (valid: false, text: '');
 }
 
-/// 解析火山引擎豆包录音极速版响应文本（便捷包装）。
-String parseVolcengineFlashResponse(String raw) =>
-    parseVolcengineFlashResult(raw).text;
-
 /// 进程级云端 ASR 客户端（测试可替换）。
 CloudAsrClient voiceCloudAsr = HttpCloudAsrClient();

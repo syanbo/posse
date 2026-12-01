@@ -101,6 +101,10 @@ func TestPermissionHubAntigravityPreToolUse(t *testing.T) {
 	<-w.resolvedCh
 }
 
+func deriveCommandRuleKeys(cmdLine string) ([]string, string) {
+	return deriveCommandRuleKeysWithRoots(cmdLine, agent.DefaultScratchRoots())
+}
+
 // 验证规则键生成会跳过已被只读白名单放行的命令段，且对重定向、无法解析命令、两级 posse 与越界输出目的地严格收敛。
 func TestDeriveCommandRuleKeysSkipsReadOnly(t *testing.T) {
 	keys, label := deriveCommandRuleKeys("cd /tmp/x && lark-cli base +foo-update --base-token EHz --as user ; ls")

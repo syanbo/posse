@@ -43,11 +43,11 @@ func TestResolveLinkPath(t *testing.T) {
 		"~/proj":                          base,
 		"internal/app/missing.go":         "",
 	} {
-		if got := resolveLinkPath(link, base); got != want {
-			t.Errorf("resolveLinkPath(%q) = %q, want %q", link, got, want)
+		if got, _ := resolveLinkPathLine(link, base); got != want {
+			t.Errorf("resolveLinkPathLine(%q) = %q, want %q", link, got, want)
 		}
 	}
-	if got := resolveLinkPath("internal/app/view.go", ""); got != "" {
+	if got, _ := resolveLinkPathLine("internal/app/view.go", ""); got != "" {
 		t.Errorf("relative path without base = %q", got)
 	}
 }

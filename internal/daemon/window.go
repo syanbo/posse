@@ -27,12 +27,6 @@ type windowColors struct {
 	byClient map[string]clientColor
 }
 
-// report 记下窗口的配色，返回要不要换到所有终端上：配色变了，或者之前当窗口关了
-// （那期间新建的终端按系统外观起）
-func (w *windowColors) report(c host.Colors) bool {
-	return w.reportClient("", c)
-}
-
 // reportClient 按桌面端记录上次上报的配色：多端深浅主题不同时，不会每秒轮询互相覆盖抖动；
 // 超过 windowFresh 的离线端自动淘汰，任一端主动切换主题、或回到单端/超时恢复时正常广播。
 func (w *windowColors) reportClient(clientID string, c host.Colors) bool {
@@ -111,11 +105,7 @@ func (d *Daemon) desktopWindowReported(ctx context.Context, colors host.Colors) 
 	d.windowReportedClient(clientID, colors)
 }
 
-// windowReported 处理窗口随 daemon.status 报来的配色。
-func (d *Daemon) windowReported(c host.Colors) {
-	d.windowReportedClient("", c)
-}
-
+// windowReportedClient 处理窗口随 daemon.status 报来的配色。
 func (d *Daemon) windowReportedClient(clientID string, c host.Colors) {
 	if !d.window.reportClient(clientID, c) {
 		return

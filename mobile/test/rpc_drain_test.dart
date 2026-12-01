@@ -51,7 +51,7 @@ class _Mac {
   late final PhoneRpc rpc;
   var received = 0;
   var commits = 0;
-  String? lastAutostartId;
+  String? lastSlowWriteId;
 
   void _push(Uint8List plain, {required bool binary}) {
     socket.incoming.add(
@@ -91,8 +91,8 @@ class _Mac {
       case 'clipboard.commitImageUpload':
         commits++;
         _reply(request['id'], {'value': '/tmp/posse-up.png'});
-      case 'posse.host.autostartSet':
-        lastAutostartId = request['id'] as String?;
+      case 'test.slowWrite':
+        lastSlowWriteId = request['id'] as String?;
     }
   }
 
@@ -214,9 +214,9 @@ void main() {
 
   test('a draining connection waits past max for a long-timeout write call', () async {
     final mac = _Mac();
-    // 模拟超时 > 20s 的长写请求（如 posse.host.autostartSet）：排空 max=50ms 不得提前关闭连接。
+    // 模拟超时 > 20s 的长写请求：排空 max=50ms 不得提前关闭连接。
     final call = mac.rpc.call(
-      'posse.host.autostartSet',
+      'test.slowWrite',
       const {'enabled': false},
       timeout: const Duration(seconds: 45),
     );
@@ -231,8 +231,8 @@ void main() {
       isFalse,
       reason: 'closed under an in-flight long-timeout write',
     );
-    expect(mac.lastAutostartId, isNotNull);
-    mac._reply(mac.lastAutostartId, {'enabled': false});
+    expect(mac.lastSlowWriteId, isNotNull);
+    mac._reply(mac.lastSlowWriteId, {'enabled': false});
     expect((await call)['enabled'], isFalse);
     await closing;
     expect(mac.socket.closed, isTrue);

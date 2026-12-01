@@ -1,6 +1,8 @@
 package skills
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -217,6 +219,15 @@ func TestLinkClaude(t *testing.T) {
 	if !st.Claude || !slices.Equal(st.ClaudeTaken, []string{RenameSkill}) || st.LinkClaude() {
 		t.Fatalf("claude taken: %+v link=%v", st, st.LinkClaude())
 	}
+}
+
+// posseDigest 是自带技能内容的摘要，测试拿它核对改了内容有没有加版本。
+func posseDigest() string {
+	h := sha256.New()
+	for _, s := range PosseSkills() {
+		h.Write([]byte(s.Name + "\x00" + s.Content + "\x00"))
+	}
+	return hex.EncodeToString(h.Sum(nil))[:12]
 }
 
 // 改了技能内容要给 posseSkillsVersion 加一，再把这里换成新的摘要：

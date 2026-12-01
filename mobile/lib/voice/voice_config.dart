@@ -25,13 +25,6 @@ enum VoiceEngine {
   /// 是否走手机端系统离线语音识别（不上传音频到云端）。
   bool get isNative => this == VoiceEngine.native;
 
-  /// 是否走 OpenAI 兼容 `/v1/audio/transcriptions` multipart 接口。
-  bool get isOpenAICompatible =>
-      this == VoiceEngine.openai ||
-      this == VoiceEngine.groq ||
-      this == VoiceEngine.siliconflow ||
-      this == VoiceEngine.custom;
-
   /// 是否支持 `prompt` 词表提示（SenseVoice / 豆包 Flash 不传 OpenAI prompt）。
   bool get supportsPrompt =>
       this == VoiceEngine.openai ||

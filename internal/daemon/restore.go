@@ -326,12 +326,6 @@ func (d *Daemon) destroyTerminal(id string, grace time.Duration) bool {
 	return true
 }
 
-// closeTerminal 关掉托管着的终端或待恢复记录（不删除已休眠的 parked 记录）；找不到时返回 false。
-func (d *Daemon) closeTerminal(id string, grace time.Duration) bool {
-	_, found, _, err := d.closeTerminalLockedOp(id, grace, false)
-	return err == nil && found
-}
-
 // closeTerminalLockedOp 在单终端生命周期锁内关闭或固定休眠终端。
 // 普通关闭（forcePin=false）对已处于 parked 的终端保持幂等，不删除记录也不清聊天目录；
 // 只有显式取消固定（terminal.pin pinned=false）才会移除 parked 记录。

@@ -484,27 +484,6 @@ func (a *app) takeHost(m locales.Messages, s hostSnapshot) {
 	})
 }
 
-func (a *app) releaseHost(s hostSnapshot) {
-	lease := a.host.yield(s)
-	if lease.client == nil {
-		return
-	}
-	a.ensurePanes([maxColumns]string{})
-	a.closeTargetPreviews()
-	viewer := a.host.snapshot()
-	a.hostMenu.releasing = viewer.Generation
-	a.hostControlJob(viewer.Generation, func(ctx context.Context) error {
-		if err := lease.release(context.Background()); err != nil {
-			return err
-		}
-		a.host.released(lease)
-		if ctx.Err() == nil && a.host.matches(viewer) {
-			return a.host.refresh(ctx)
-		}
-		return nil
-	})
-}
-
 func (a *app) hostControlJob(generation uint64, work func(context.Context) error) {
 	k := a.windowOwner().hosts
 	if k == nil || k.closed {
@@ -528,27 +507,4 @@ func (a *app) hostControlJob(generation uint64, work func(context.Context) error
 			}
 		})
 	})
-}
-
-func (a *app) hostStatus(m locales.Messages) string {
-	if a.host == nil {
-		return ""
-	}
-	if a.upgrading.Load() {
-		return a.upgradeStageText(m)
-	}
-	if a.connecting {
-		return a.connectStageText(m)
-	}
-	s := a.host.snapshot()
-	if !s.Connected {
-		return m.HostDisconnected()
-	}
-	if s.Controlled {
-		return ""
-	}
-	if s.Desktop.Owner != "" && s.Desktop.Owner != a.host.controllerID {
-		return m.HostViewingOwner(s.Desktop.Label)
-	}
-	return m.HostViewing()
 }

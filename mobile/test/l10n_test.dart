@@ -1,7 +1,12 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:posse_mobile/chat/media.dart';
+import 'package:posse_mobile/l10n/l10n.dart';
+import 'package:posse_mobile/ui/mermaid.dart';
+import 'package:posse_mobile/usage/usage.dart';
 
 // 界面文字经 lib/l10n 的 ARB（gen-l10n）：英文表 app_en.arb 是模板，中文表 app_zh.arb 键要一样全；
 // lib 里不写中文字面量（新文件也一样；l10nPending 留着给以后成批改造用，现在是空的）。
@@ -104,5 +109,75 @@ void main() {
       );
     }
     if (errors.isNotEmpty) fail(errors.join('\n'));
+  });
+
+  test('clock follows the 12/24-hour setting in both languages', () {
+    final zh = lookupAppLocalizations(const Locale('zh'));
+    final en = lookupAppLocalizations(const Locale('en'));
+    final at = DateTime(2026, 10, 23, 18, 4, 5);
+    expect(clockTime(en, at, h24: true), '18:04');
+    expect(clockTime(zh, at, h24: true), '18:04');
+    expect(clockTime(en, at, h24: false), '6:04 PM');
+    expect(clockTime(zh, at, h24: false), '下午6:04');
+    expect(clockTime(zh, DateTime(2026, 1, 2, 8, 5), h24: true), '08:05');
+    expect(clockTime(zh, DateTime(2026, 1, 2, 8, 5), h24: false), '上午8:05');
+    expect(monthDayTime(en, at, h24: true), 'Oct 23 18:04');
+    expect(monthDayTime(zh, at, h24: true), '10月23日 18:04');
+    expect(monthDayTime(en, at, h24: false), 'Oct 23 6:04 PM');
+    expect(monthDayTime(zh, at, h24: false), '10月23日 下午6:04');
+  });
+
+  testWidgets('use24Hour reads the system setting', (tester) async {
+    late bool h24;
+    Widget app() => MaterialApp(
+      home: Builder(
+        builder: (context) {
+          h24 = use24Hour(context);
+          return const SizedBox();
+        },
+      ),
+    );
+    await tester.pumpWidget(app());
+    expect(h24, isTrue); // flutter_test_config 把测试固定在 24 小时制
+    // 测试的设值不通知界面，照系统改了设置时那样让 MediaQuery 重读
+    tester.platformDispatcher.alwaysUse24HourFormatTestValue = false;
+    tester.binding.handleAccessibilityFeaturesChanged();
+    await tester.pump();
+    expect(h24, isFalse);
+  });
+
+  test('media items without a name are labelled by their tag', () {
+    MediaItem item(Map<String, Object?> j) =>
+        MediaItem.fromJson({'id': 'x', 'kind': 'image', ...j});
+    final zh = lookupAppLocalizations(const Locale('zh'));
+    final en = lookupAppLocalizations(const Locale('en'));
+    expect(item({'tag': 'generated', 'label': ''}).name(zh), '生成的图片');
+    expect(item({'tag': 'codeOutput', 'label': ''}).name(zh), '代码产出');
+    expect(item({'tag': 'pasted', 'label': ''}).name(zh), '粘贴');
+    expect(item({'tag': 'pasted', 'label': ''}).name(en), 'Pasted');
+    // 存到手机时用电脑给的名字，没有名字的按时间起名，不用界面语言的叫法
+    expect(item({'tag': 'pasted', 'label': ''}).label, '');
+    expect(item({'label': '#3'}).name(zh), '#3');
+  });
+
+  test('a plan’s monthly price says /月', () {
+    final zh = lookupAppLocalizations(const Locale('zh'));
+    final en = lookupAppLocalizations(const Locale('en'));
+    expect(planLabel(zh, planName('Ultra \$200/mo')), 'Ultra \$200/月');
+    expect(planLabel(en, planName('Ultra \$200/mo')), 'Ultra \$200/mo');
+    expect(planName('plus'), 'Plus');
+  });
+
+  test('the Go library’s own diagram errors are translated', () {
+    final zh = lookupAppLocalizations(const Locale('zh'));
+    expect(mermaidErrorText(zh, 'drawing the diagram timed out'), '画图超时');
+    expect(
+      mermaidErrorText(zh, 'Parse error on line 2'),
+      'Parse error on line 2',
+    );
+  });
+
+  test('the phone tells the computer its language', () {
+    expect(posseLocale(), 'zh-Hans');
   });
 }

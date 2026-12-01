@@ -1463,25 +1463,6 @@ func TestDoubleShift(t *testing.T) {
 	}
 }
 
-// 列文件失败也要把等着的回调交回去：搜索、跳到定义不能一直停在「搜索中」。
-func TestRefreshListFailureCallsDone(t *testing.T) {
-	a := &app{}
-	v := &filesView{root: filepath.Join(t.TempDir(), "gone")}
-	called := false
-	a.refreshList(v, true, func() { called = true })
-	deadline := time.Now().Add(5 * time.Second)
-	for v.listing && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-		a.runPending()
-	}
-	if v.listErr == nil {
-		t.Skip("listing a missing directory did not fail")
-	}
-	if !called {
-		t.Fatal("done not called after the listing failed")
-	}
-}
-
 // 工作区目录在外面挪了地方、重新指定后：打开的文件带着没保存的改动换到新目录下，照样能存。
 func TestRelocateKeepsUnsavedEdits(t *testing.T) {
 	a := previewApp(t)

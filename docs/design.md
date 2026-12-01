@@ -87,7 +87,7 @@ agent 色块：跟在小字旁用 `smallIcon()`，单行列表行首用 `iconSiz
 | 顶栏、底栏、状态栏两头 | 图标和文字离窗口、侧栏的边都是 `trafficLightX`（和红点对齐）：放图标按钮的用 `iconBarPad()`，状态栏用 `trafficLightX-chipPad` |
 
 - 对齐用的值写成常量或表达式（如 `groupTextIndent()`、`planNameWidth()+8`），不写算好的数，改了一边另一边跟着变。
-- 按内边距算宽度或位置的代码（如 `mdCellPad`、测试里拖动把手的坐标）和内边距一起改。
+- 按内边距算宽度或位置的代码（如 `mdTableSize`、测试里拖动把手的坐标）和内边距一起改。
 
 ## 尺寸
 
@@ -117,7 +117,7 @@ agent 色块：跟在小字旁用 `smallIcon()`，单行列表行首用 `iconSiz
 | 文字 | `Text`、`TextMuted`、`faint` | 正文、次要、最弱（占位、禁用、不重要的计数），只有三档 |
 | 强调 | `Accent`、`AccentHover`、`AccentPressed` | 见「取向」 |
 | 语义 | `honey`、`sage`、`sky`、`Danger` | 待处理和提醒、完成和新增、信息（传入的提交、MCP）、错误和冲突 |
-| 底色 | `side`、`canvas`、`band`、`card`、`raised`、`code` | 侧栏、主区域、窗口顶栏和状态栏及内容区工具条、卡片（和终端同色）、浮层、代码块 |
+| 底色 | `side`、`canvas`、`band`、`card`、`raised`、`code`、`Surface` | 侧栏、主区域、窗口顶栏和状态栏及内容区工具条、卡片（和终端同色）、浮层、代码块、盖在终端上的不透明主题底色 |
 | 叠加 | `line`、`wash`、`fill`、`fillHi` | 分隔线和内高光、悬停底、次级按钮底和它的悬停 |
 | 淡底 | `soft(t, 色)`、`tint`、`mark`、`markOn` | 语义色的淡底；`tint` 是选中；`mark` 是搜索命中，`markOn` 是查找栏当前那个 |
 | 投影和遮罩 | `shadow`、`scrim` | 浮层的投影；压在图片、视频上的深色底 |

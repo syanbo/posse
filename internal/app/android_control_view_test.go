@@ -22,13 +22,13 @@ func TestAndroidLiveTouch(t *testing.T) {
 		want androidmirror.TouchAction
 		px   int
 	}{{ui.InputPointerDown, 300, androidmirror.Down, 50}, {ui.InputPointerMove, 330, androidmirror.Move, 65}, {ui.InputPointerUp, 550, androidmirror.Up, 99}} {
-		got, ok := g.pointer(p, ui.InputEvent{Kind: v.k, X: v.x, Y: 200}, true)
-		if !ok || got.touch != v.want || got.point.X != v.px {
-			t.Fatalf("event %v = %+v", v, got)
+		evs := g.pointerEvents(p, ui.InputEvent{Kind: v.k, X: v.x, Y: 200}, true)
+		if len(evs) == 0 || evs[0].touch != v.want || evs[0].point.X != v.px {
+			t.Fatalf("event %v = %+v", v, evs)
 		}
 	}
-	g.pointer(p, ui.InputEvent{Kind: ui.InputPointerDown, X: 300, Y: 200}, true)
-	if e, ok := g.pointer(p, ui.InputEvent{Kind: ui.InputPointerUp}, false); !ok || e.touch != androidmirror.Cancel {
+	g.pointerEvents(p, ui.InputEvent{Kind: ui.InputPointerDown, X: 300, Y: 200}, true)
+	if evs := g.pointerEvents(p, ui.InputEvent{Kind: ui.InputPointerUp}, false); len(evs) == 0 || evs[0].touch != androidmirror.Cancel {
 		t.Fatal("losing focus did not cancel touch")
 	}
 }

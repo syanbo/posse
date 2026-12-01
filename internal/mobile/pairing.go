@@ -68,7 +68,6 @@ type pairing struct {
 	pub            [32]byte
 	priv           [32]byte
 	closed         bool
-	issuing        map[string]bool
 	staged         map[string]Device
 	revokedTickets map[string]bool
 }
@@ -81,7 +80,6 @@ var (
 func openPairing(home string) (*pairing, error) {
 	p := &pairing{
 		path:           filepath.Join(home, "mobile.json"),
-		issuing:        map[string]bool{},
 		staged:         map[string]Device{},
 		revokedTickets: map[string]bool{},
 	}
@@ -142,10 +140,6 @@ func b64(b [32]byte) string { return base64.StdEncoding.EncodeToString(b[:]) }
 // save 在持有 mu 时提交当前内存快照到磁盘并同步清理已撤销的未落盘票据。
 func (p *pairing) save() error {
 	return p.commitStateLocked(p.st)
-}
-
-func (p *pairing) saveState(st state) error {
-	return p.commitStateLocked(st)
 }
 
 // commitStateLocked 在持有 p.mu 时先滤掉内存已撤销票据再原子写盘，落盘成功后用同一份已过滤快照更新内存并清空撤销表。
@@ -245,75 +239,6 @@ func (p *pairing) pending(rotate bool) (Device, string, error) {
 	return d, oldID, nil
 }
 
-// newDedicated 创建独立的一次性配对票据（不触碰常规桌面 pending 槽），清扫已过期与超限的非在途旧票据，
-// 并将新票据记入 issuing 防止在途等待 ACK 期间被其他请求淘汰。
-func (p *pairing) newDedicated(now time.Time, ttl time.Duration) (Device, []string, error) {
-	if ttl <= 0 {
-		ttl = dedicatedTicketTTL
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed {
-		return Device{}, nil, errPairingClosed
-	}
-	var expired []string
-	keep := make([]Device, 0, len(p.st.Devices)+1)
-	var evictableIdx []int
-	activeCount := 0
-	for _, d := range p.st.Devices {
-		if p.isTicketRevokedLocked(d.ID) {
-			expired = append(expired, d.ID)
-			continue
-		}
-		if d.Dedicated && d.LastSeen.IsZero() {
-			if isExpiredDedicated(d, now) {
-				expired = append(expired, d.ID)
-				continue
-			}
-			activeCount++
-			if !p.issuing[d.ID] {
-				evictableIdx = append(evictableIdx, len(keep))
-			}
-		}
-		keep = append(keep, d)
-	}
-	if over := activeCount - (maxDedicatedTickets - 1); over > 0 {
-		if len(evictableIdx) < over {
-			return Device{}, nil, errTooManyPairingInFlight
-		}
-		slices.SortFunc(evictableIdx, func(a, b int) int {
-			return keep[a].PairedAt.Compare(keep[b].PairedAt)
-		})
-		drop := map[int]bool{}
-		for _, idx := range evictableIdx[:over] {
-			drop[idx] = true
-			expired = append(expired, keep[idx].ID)
-		}
-		trimmed := make([]Device, 0, len(keep)-over+1)
-		for i, d := range keep {
-			if !drop[i] {
-				trimmed = append(trimmed, d)
-			}
-		}
-		keep = trimmed
-	}
-	d := Device{
-		ID:        newUUID(),
-		Token:     randHex(24),
-		PairedAt:  now,
-		Dedicated: true,
-		ExpiresAt: now.Add(ttl),
-	}
-	keep = append(keep, d)
-	next := p.st
-	next.Devices = keep
-	if err := p.commitStateLocked(next); err != nil {
-		return Device{}, nil, err
-	}
-	p.issuing[d.ID] = true
-	return d, expired, nil
-}
-
 // prepareDedicated 仅在内存中预留一条候选独立配对票据，不落盘、不淘汰已有票据；
 // 待中转确认与路线检查通过后再由 commitDedicated 原子落盘并按上限淘汰旧票据，避免失败请求误伤已交付票据。
 func (p *pairing) prepareDedicated(now time.Time, ttl time.Duration) (Device, error) {
@@ -381,16 +306,11 @@ func (p *pairing) commitDedicated(id string, now time.Time) ([]string, error) {
 				continue
 			}
 			activeCount++
-			if !p.issuing[d.ID] {
-				evictableIdx = append(evictableIdx, len(keep))
-			}
+			evictableIdx = append(evictableIdx, len(keep))
 		}
 		keep = append(keep, d)
 	}
 	if over := activeCount - (maxDedicatedTickets - 1); over > 0 {
-		if len(evictableIdx) < over {
-			return nil, errTooManyPairingInFlight
-		}
 		slices.SortFunc(evictableIdx, func(a, b int) int {
 			return keep[a].PairedAt.Compare(keep[b].PairedAt)
 		})
@@ -416,27 +336,7 @@ func (p *pairing) commitDedicated(id string, now time.Time) ([]string, error) {
 	return expired, nil
 }
 
-func (p *pairing) finishIssuing(id string) {
-	if id == "" {
-		return
-	}
-	p.mu.Lock()
-	delete(p.issuing, id)
-	p.mu.Unlock()
-}
-
-func (p *pairing) isActiveTicket(id string, now time.Time) bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed || p.isTicketRevokedLocked(id) {
-		return false
-	}
-	return slices.ContainsFunc(p.st.Devices, func(d Device) bool {
-		return d.ID == id && (!d.Dedicated || !isExpiredDedicated(d, now))
-	})
-}
-
-// pruneExpiredDedicated 清扫已过期及超上限的未认领独立配对票据（跳过在途票据），返回被移除的设备 ID 供释放中转出口。
+// pruneExpiredDedicated 清扫已过期及超上限的未认领独立配对票据，返回被移除的设备 ID 供释放中转出口。
 func (p *pairing) pruneExpiredDedicated(now time.Time) []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -458,9 +358,7 @@ func (p *pairing) pruneExpiredDedicated(now time.Time) []string {
 				continue
 			}
 			activeCount++
-			if !p.issuing[d.ID] {
-				evictableIdx = append(evictableIdx, len(keep))
-			}
+			evictableIdx = append(evictableIdx, len(keep))
 		}
 		keep = append(keep, d)
 	}
@@ -503,7 +401,6 @@ func (p *pairing) deleteTicket(id string) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	delete(p.issuing, id)
 	i := slices.IndexFunc(p.st.Devices, func(d Device) bool { return d.ID == id && d.Dedicated && d.LastSeen.IsZero() })
 	if i < 0 {
 		return

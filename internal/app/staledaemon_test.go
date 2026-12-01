@@ -16,7 +16,10 @@ import (
 
 // 新窗口连上旧常驻进程、某个列表接口对不上时：照样发现版本差去交接，提示说清楚怎么办，带上常驻进程的信息给设置页。
 func TestStaleDaemonStillUpgrades(t *testing.T) {
-	dir, _ := os.MkdirTemp("/tmp", "hv")
+	dir, err := os.MkdirTemp("/tmp", "hv")
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer os.RemoveAll(dir)
 	sock := filepath.Join(dir, "s.sock")
 	ln, err := net.Listen("unix", sock)

@@ -126,7 +126,7 @@ func TestRenameAckWaitsForOldPoll(t *testing.T) {
 	a.refreshMu.Lock()
 	done := make(chan struct{})
 	go func() {
-		a.confirmTermName("t1", "new name")
+		a.request().confirmTermName("t1", "new name")
 		close(done)
 	}()
 	select {
@@ -157,11 +157,11 @@ func TestRenameAckWaitsForOldPoll(t *testing.T) {
 
 func TestTabTooltipSessionTitle(t *testing.T) {
 	term := terminalInfo{Agent: "codex", Title: "old terminal title", AgentState: &agentState{Title: "1112｜fix｜preserve the complete session title"}}
-	if got := tabTooltip(locales.In("en"), term); got != "Codex\n"+term.AgentState.Title {
+	if got := tabTooltipWith(locales.In("en"), term, ""); got != "Codex\n"+term.AgentState.Title {
 		t.Fatalf("session tooltip = %q", got)
 	}
 	term.Name = "custom name"
-	if got := tabTooltip(locales.In("en"), term); got != "Codex\ncustom name" {
+	if got := tabTooltipWith(locales.In("en"), term, ""); got != "Codex\ncustom name" {
 		t.Fatalf("custom tooltip = %q", got)
 	}
 }

@@ -160,8 +160,7 @@ func TestMDLiveContinueList(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			doc := parseMDLiveDoc(tc.src)
-			_, _, ins, ok := mdLiveContinueList(doc, tc.caret)
+			_, _, ins, ok := mdLiveContinueListAtText(tc.src, tc.caret)
 			if ok != tc.ok || ins != tc.wantIn {
 				t.Fatalf("got (ins=%q, ok=%v), want (%q, %v)", ins, ok, tc.wantIn, tc.ok)
 			}
@@ -263,17 +262,12 @@ func TestParseMDLiveEdgeCases(t *testing.T) {
 		t.Fatalf("nested inline code count = %d, want 2 (all=%+v)", codeCount, inDoc.inlines[0])
 	}
 
-	// 多行列表的实时文本续行/缩进与 mdLiveContinueList 全局偏移
+	// 多行列表的实时文本续行与缩进
 	multi := "intro\n- item one"
 	caret := len([]rune(multi))
 	from, to, ins, ok := mdLiveContinueListAtText(multi, caret)
 	if !ok || from != caret || to != caret || ins != "\n- " {
 		t.Fatalf("mdLiveContinueListAtText = (%d,%d,%q,%v)", from, to, ins, ok)
-	}
-	docMulti := parseMDLiveDoc(multi)
-	from2, to2, ins2, ok2 := mdLiveContinueList(docMulti, caret)
-	if !ok2 || from2 != caret || to2 != caret || ins2 != "\n- " {
-		t.Fatalf("mdLiveContinueList global offset = (%d,%d,%q,%v), want caret=%d", from2, to2, ins2, ok2, caret)
 	}
 	if ifrom, ito, iins, icaret, iok := mdLiveIndentListAtText(multi, caret, false); !iok || ifrom != 6 || ito != 6 || iins != "  " || icaret != caret+2 {
 		t.Fatalf("mdLiveIndentListAtText indent = (%d,%d,%q,%d,%v)", ifrom, ito, iins, icaret, iok)
@@ -550,7 +544,7 @@ func TestMDLiveSyncModifiedReloadAndImages(t *testing.T) {
 func TestPreviewMDLive(t *testing.T) {
 	dir := os.Getenv("POSSE_PREVIEW_DIR")
 	if dir == "" {
-		return
+		t.Skip("set POSSE_PREVIEW_DIR to write preview PNGs")
 	}
 	root := t.TempDir()
 	mdPath := filepath.Join(root, "LIVE.md")

@@ -705,3 +705,7 @@ func TestHostSessionLocalHandoffBusyRetriesAutomatically(t *testing.T) {
 		t.Fatal("busy retry stole control from another owner")
 	}
 }
+
+func (h *hostSession) connect(ctx context.Context, base *client.Client) error {
+	return h.connectAt(ctx, base, h.snapshot().Generation)
+}

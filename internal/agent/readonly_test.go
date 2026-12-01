@@ -164,7 +164,7 @@ func TestIsSafeReadOnlyCommandLine(t *testing.T) {
 		`cat /tmp/a.tsv | column -t`,
 	}
 	for _, cmd := range allowed {
-		if !IsSafeReadOnlyCommandLine(cmd) {
+		if !IsSafeReadOnlyCommandLineWithRoots(cmd, DefaultScratchRoots()) {
 			t.Errorf("expected SAFE for: %s", cmd)
 		}
 	}
@@ -364,7 +364,7 @@ func TestIsSafeReadOnlyCommandLine(t *testing.T) {
 		`sleep 1 &`,
 	}
 	for _, cmd := range denied {
-		if IsSafeReadOnlyCommandLine(cmd) {
+		if IsSafeReadOnlyCommandLineWithRoots(cmd, DefaultScratchRoots()) {
 			t.Errorf("expected UNSAFE for: %s", cmd)
 		}
 	}

@@ -12,7 +12,6 @@ class HistorySession {
     required this.messages,
     required this.path,
     this.snippet,
-    this.matches = 0,
     this.children = const [],
   });
 
@@ -27,9 +26,8 @@ class HistorySession {
   /// 会话文件，看内容时按它读（同一个 ID 可能对应几个不同的会话）。
   final String path;
 
-  /// 搜索时命中的那条消息的摘要和命中的消息数。
+  /// 搜索时命中的那条消息的摘要。
   final String? snippet;
-  final int matches;
 
   /// 挂在这条会话下面的子会话。搜索结果是平的，没有这项。
   final List<HistorySession> children;
@@ -71,7 +69,6 @@ class HistorySession {
       snippet: snippet is String && snippet.trim().isNotEmpty
           ? snippet.trim()
           : null,
-      matches: (raw['matches'] as num?)?.toInt() ?? 0,
       children: [
         for (final item
             in raw['children'] is List ? raw['children'] as List : const [])

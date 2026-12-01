@@ -286,10 +286,6 @@ func (a *app) chooseDownloadChecked(m locales.Messages, v *filesView, target str
 	})
 }
 
-func (r appRequest) downloadFile(m locales.Messages, v *filesView, target, destination string, openCopy bool) {
-	r.downloadFileChecked(m, v, target, destination, openCopy, func() bool { return true })
-}
-
 func (r appRequest) downloadFileChecked(m locales.Messages, v *filesView, target, destination string, openCopy bool, valid func() bool) {
 	if v.transfer != nil || !r.current() || !valid() {
 		return

@@ -40,11 +40,10 @@ void main() {
     expect(list.single.updatedAt!.isUtc, isFalse);
     final hits = parseHistory({
       'hits': [
-        {'agent': 'grok', 'id': 'g', 'snippet': '  命中的那句 ', 'matches': 3},
+        {'agent': 'grok', 'id': 'g', 'snippet': '  命中的那句 '},
       ],
     });
     expect(hits.single.snippet, '命中的那句');
-    expect(hits.single.matches, 3);
   });
 
   test('groups by day like the desktop history page', () {

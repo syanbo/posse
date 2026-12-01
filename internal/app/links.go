@@ -295,12 +295,6 @@ func (a *app) pastedImage(v *termView, n string) string {
 	return ""
 }
 
-// fileURLPath 是 file:// 链接指向的、存在的文件，不存在返回空。
-func fileURLPath(link string) string {
-	p, _ := parseFileURL(link)
-	return p
-}
-
 // parseFileURL 解析 file:// 链接指向的存在文件及独立 fragment 里的行号。
 // 先按标准 URI 解码路径（此时 %23 解成 # 属于文件名，独立 #L 行号仍保留）；
 // 找不到或解析失败时按原文兜底（未编码的 # 属于文件名，不按锚点解析行号）。
@@ -362,12 +356,6 @@ func (a *app) linkBase(v *termView) string {
 
 // linePos 是路径末尾的 :行、:行:列、:行-行、:行:列-行:列，或 #L行 / #L行-L行。
 var linePos = regexp.MustCompile(`(?::(\d+)(?::\d+)?(?:-\d+(?::\d+)?)?|#[Ll](\d+)(?:[Cc]\d+)?(?:-[Ll]?\d+(?:[Cc]\d+)?)?)$`)
-
-// resolveLinkPath 把终端里打印的路径变成存在的绝对路径，不存在返回空。
-func resolveLinkPath(link, base string) string {
-	p, _ := resolveLinkPathLine(link, base)
-	return p
-}
 
 // resolveLinkPathLine 先按完整原文查找磁盘文件（避免命中真实带 :行 或 #L 后缀的文件名），
 // 找不到再剥离行号后缀查找并返回对应的起始行号。

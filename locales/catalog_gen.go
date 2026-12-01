@@ -3109,20 +3109,6 @@ func (msgs Messages) HostTake() string {
 	return Catalog.Format(msgs.locale, "hostTake", nil)
 }
 
-// HostRelease says "Release control"
-// in the language the app shows.
-//
-// Release desktop control and keep the connection for viewing.
-func HostRelease() string { return In(i18n.Locale()).HostRelease() }
-
-// HostRelease says "Release control"
-// in the language of msgs.
-//
-// Release desktop control and keep the connection for viewing.
-func (msgs Messages) HostRelease() string {
-	return Catalog.Format(msgs.locale, "hostRelease", nil)
-}
-
 // HostDisconnect says "Disconnect"
 // in the language the app shows.
 //

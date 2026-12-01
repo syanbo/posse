@@ -1,6 +1,6 @@
 #!/bin/sh
 # 发布 Mac 版：打包、公证，把更新包、dmg 和清单传到 R2，装在「应用程序」里的 Posse 会自己更新
-# （方案见 docs/plans/mac-update.md）。
+# （详见 docs/release.md 与 docs/features/ui.md）。
 #
 #   scripts/release.sh 0.2.0   先在 CHANGELOG.md 写好 "## 0.2.0" 一节（可以不提交），脚本把版本号
 #                              写进 mygo.json 和 internal/buildinfo/version.go，连同 CHANGELOG.md 提交、打标签，再发布

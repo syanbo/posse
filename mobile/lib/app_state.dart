@@ -1079,22 +1079,6 @@ class PosseAppModel extends ChangeNotifier {
   bool get currentRemoteSupported =>
       rpc != null && (hostStatus?.remoteSupported ?? false);
 
-  /// 本地已保存电脑的全部公钥集合（按公钥去重，兼容同机多地址条目）。
-  Set<String> get savedPublicKeys => {
-    for (final c in saved.computers)
-      if (c.publicKeyB64.isNotEmpty) c.publicKeyB64,
-  };
-
-  /// 当前主 Mac 上尚未在手机配对的 SSH 远程机。
-  List<RemoteHostSummary> get unpairedRemoteHosts {
-    return [
-      for (final h in remoteHosts)
-        if (h.remotePublicKey != currentPublicKey &&
-            pairedComputerForRemoteHost(h) == null)
-          h,
-    ];
-  }
-
   /// 查找主 Mac 的某台 SSH 远程机是否已在手机配对，返回对应的已保存电脑。
   SavedComputer? pairedComputerForRemoteHost(RemoteHostSummary host) {
     final curKey = currentPublicKey;

@@ -19,7 +19,7 @@ import (
 	"posse/internal/deskrelay"
 )
 
-// 手机推送（posse.push.v1，方案见 docs/plans/push.md）：手机经 posse.push.register 交来 APNs token 和推送密钥，
+// 手机推送（posse.push.v1，详见 docs/features/mobile.md 与 internal/deskrelay/push.go）：手机经 posse.push.configure / register 交来 APNs token 和推送密钥，
 // 常驻进程在 agent 等你处理、完成没看时调 Notify，这里加密内容、经中转交给 APNs。
 
 // PushTarget 是一台手机的推送注册，按手机安装 ID 存在 mobile.json 里，这台手机的配对都移除时一起删。
@@ -68,13 +68,6 @@ func (p *pairing) pushTargets() []PushTarget {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return slices.Clone(p.st.Push)
-}
-
-// prunePushLocked 删掉已经没有配对的手机的注册。调用时持有 mu。
-func (p *pairing) prunePushLocked() {
-	p.st.Push = slices.DeleteFunc(p.st.Push, func(t PushTarget) bool {
-		return !slices.ContainsFunc(p.st.Devices, func(d Device) bool { return d.Phone == t.Phone })
-	})
 }
 
 // registerPush 处理 posse.push.register。token 为空表示这台手机关掉了推送。

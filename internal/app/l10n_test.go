@@ -155,10 +155,8 @@ func TestCatalogGenerated(t *testing.T) {
 	}
 }
 
-// l10nPending 是界面文字还没换成 locales 的键的文件，换完一个从这里去掉一个；不在表里的文件不许写中文字面量
-// （注释和测试不算）。全角标点也算：拿它拼的句子没有汉字，英文界面上照样露出中文标点（如 "HEAD（" + 分支 + "）"）。
-var l10nPending = []string{}
-
+// 界面文字一律经 locales 的键，不许写中文字面量（注释和测试不算）。
+// 全角标点也算：拿它拼的句子没有汉字，英文界面上照样露出中文标点（如 "HEAD（" + 分支 + "）"）。
 func TestNoChineseLiterals(t *testing.T) {
 	fset := token.NewFileSet()
 	files, _ := filepath.Glob("*.go")
@@ -170,29 +168,14 @@ func TestNoChineseLiterals(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var found []string
 		ast.Inspect(file, func(n ast.Node) bool {
 			if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING {
 				if s, err := strconv.Unquote(lit.Value); err == nil && (hasHan(s) || hasFullwidthPunct(s)) {
-					found = append(found, fset.Position(lit.Pos()).String()+" "+lit.Value)
+					t.Errorf("界面文字要经 locales 的键：%s %s", fset.Position(lit.Pos()), lit.Value)
 				}
 			}
 			return true
 		})
-		pending := slices.Contains(l10nPending, f)
-		switch {
-		case pending && len(found) == 0:
-			t.Errorf("%s 已经没有中文字面量，从 l10nPending 里去掉", f)
-		case !pending:
-			for _, s := range found {
-				t.Errorf("界面文字要经 locales 的键：%s", s)
-			}
-		}
-	}
-	for _, f := range l10nPending {
-		if _, err := os.Stat(f); err != nil {
-			t.Errorf("l10nPending 里的 %s 不存在了", f)
-		}
 	}
 }
 

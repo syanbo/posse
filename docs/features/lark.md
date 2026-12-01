@@ -35,6 +35,6 @@ Posse 常驻进程原生托管多个本机 `lark-cli` profile 长连接（无需
 
 ## 飞书快捷命令与 CLI
 
-- 飞书内支持 `/agent [name]`、`/ws [name]`、`/new`、`/status`、`/stop`、`/mention on|off`、`/role <text|clear|inherit>`、`/help`（所有修改会话、执行或配置的命令均强制仅限 Posse 主人执行）。
-- CLI 管理：`posse lark profiles`、`posse lark list`、`posse lark add --profile <p> [--trusted-script PATH]... [--read-only-host HOST]...`、`posse lark edit <bot> [--trusted-script PATH]... [--read-only-host HOST]...`、`posse lark enable/disable <id>`、`posse lark rm <id>`。
+- 飞书内支持 `/agent [name]`、`/ws [name]`（别名 `/workspace`）、`/new`、`/status`、`/stop`、`/mention on|off`、`/role <text|clear|inherit>`、`/help`（所有修改会话、执行或配置的命令均强制仅限 Posse 主人执行）。
+- CLI 管理：`posse lark profiles`、`posse lark list`、`posse lark add --profile <p> [--name ...] [--workspace ...] [--agent ...] [--model ...] [--effort ...] [--permission ...] [--session ...] [--trigger ...] [--group-context N] [--role ...] [--owner ...] [--allow-user ...] [--allow-chat ...] [--trusted-script PATH]... [--read-only-host HOST]...`、`posse lark edit <bot> [... --clear-trusted-scripts --clear-read-only-hosts]`、`posse lark enable/disable <id>`、`posse lark rm <id>`（各子命令均支持 `-h` 查看完整选项）。
 - 桌面管理与识别：「设置 › 飞书机器人」（支持自动通过 `im +chat-list --as bot` 拉取机器人已加入的飞书群一键点选配置群分身，支持在默认工作区直接选择任意本地文件夹并自动加入工作区）；飞书机器人/群分身拉起的讨论终端在 `terminalInfo` 及手机标签快照中带 `lark: true`，桌面侧栏、标签栏、休眠预览标签、内存浮窗以及手机端首页/顶栏/休眠详情/主机详情的 Agent 图标左下角均叠白底官方三色飞书角标（与右上角固定图钉角标成对角线排布、互不冲突）。

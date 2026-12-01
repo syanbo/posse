@@ -13,6 +13,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui/editor"
+
 	"posse/internal/files"
 	"posse/internal/rpc"
 )
@@ -138,7 +139,7 @@ func TestTargetFileDownloadViewer(t *testing.T) {
 		return nil, rpc.Errorf(rpc.CodeUnknown, "unexpected method")
 	}
 	f.mu.Unlock()
-	a.request().downloadFile(appL(), v, target, destination, false)
+	a.request().downloadFileChecked(appL(), v, target, destination, false, func() bool { return true })
 	pumpSaves(t, []*app{a}, func() bool { return v.transfer == nil })
 	got, err := os.ReadFile(destination)
 	if err != nil || !bytes.Equal(got, data) || a.err != "" || len(a.toasts) != 1 {
@@ -254,5 +255,26 @@ func TestTargetFolderUploadAndDownload(t *testing.T) {
 	}
 	if got, err := os.ReadFile(filepath.Join(localCopy, "nested", "hello.txt")); err != nil || string(got) != "folder body" {
 		t.Fatalf("downloaded folder content: %q %v", got, err)
+	}
+}
+
+func TestPreviewFileTransfer(t *testing.T) {
+	if os.Getenv("POSSE_PREVIEW_DIR") == "" {
+		t.Skip("preview directory required")
+	}
+	for _, dark := range []bool{false, true} {
+		a := previewApp(t)
+		v := previewFiles(t, a, "README.md", "main.go")
+		h, _ := requestTestApp(t, "remote")
+		takeRequestTestControl(t, h)
+		a.host, a.viewID = h.host, "remote"
+		v.remote = true
+		suffix := map[bool]string{false: "light", true: "dark"}[dark]
+		savePNG(t, newPreviewTester(a, dark), "file-transfer-"+suffix+".png")
+		v.transfer = &fileTransfer{name: "screenshot.png"}
+		savePNG(t, newPreviewTester(a, dark), "file-transfer-running-"+suffix+".png")
+		v.transfer = nil
+		v.cur.kind = docBinary
+		savePNG(t, newPreviewTester(a, dark), "file-open-copy-"+suffix+".png")
 	}
 }

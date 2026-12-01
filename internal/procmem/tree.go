@@ -94,12 +94,6 @@ func SafeExeName(exe string) string {
 	return base
 }
 
-// SafeName 返回 pid 对应内核可执行文件的 basename，绝不读取 argv[1:]，避免向只读查看端泄露命令参数或内联脚本。
-func SafeName(pid int) string {
-	exe, _ := ExeArgs(pid)
-	return SafeExeName(exe)
-}
-
 // launchers 是只负责启动别的程序的命令：起名时跳过它们，用后面真正运行的包或脚本。
 var launchers = map[string]bool{
 	"npm": true, "npx": true, "node": true, "bun": true, "bunx": true, "deno": true, "uv": true, "uvx": true,

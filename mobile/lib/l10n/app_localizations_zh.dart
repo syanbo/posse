@@ -40,9 +40,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get chatCompactConfirm => '压缩上下文？';
 
   @override
-  String get chatConnected => '已连接电脑';
-
-  @override
   String get chatConnecting => '正在连接电脑…';
 
   @override
@@ -718,9 +715,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get deskGestureZoomedDrag => '放大后单指拖动';
-
-  @override
-  String get deskHighLatency => '高延迟';
 
   @override
   String get deskHost => '主机';

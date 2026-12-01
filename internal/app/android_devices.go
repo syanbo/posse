@@ -281,19 +281,6 @@ func (a *app) reconcileAndroidMirror(devices, newlyReady []androidmirror.Device)
 	}
 }
 
-func (a *app) targetAndroidWorkspace() *workspace {
-	if w := a.workspace(a.selected); w != nil {
-		return w
-	}
-	if w := a.workspace(a.state.Selected); w != nil {
-		return w
-	}
-	if len(a.workspaces) > 0 {
-		return &a.workspaces[0]
-	}
-	return nil
-}
-
 func (a *app) activeTerminalInPane(w *workspace, pane int) string {
 	if w == nil || pane < 0 || pane >= len(a.cols) {
 		return ""
@@ -512,10 +499,6 @@ func (a *app) androidDevicesPanel(c *ui.Context, w *workspace) {
 	})
 }
 
-func (a *app) openAndroidWirelessDialog() {
-	a.openAndroidWirelessDialogFor(a.windowOwner().win)
-}
-
 func (a *app) openAndroidWirelessDialogFor(win *mygo.Window) {
 	st := a.androidDevices()
 	st.wireless = &androidWirelessForm{win: win, focusField: true}
@@ -607,10 +590,6 @@ func (a *app) submitAndroidWireless(f *androidWirelessForm) {
 			owner.invalidateAndroidWindows()
 		})
 	})
-}
-
-func (a *app) androidWirelessDialog(c *ui.Context) {
-	a.androidWirelessDialogFor(c, a.windowOwner().win)
 }
 
 func (a *app) androidWirelessDialogFor(c *ui.Context, win *mygo.Window) {

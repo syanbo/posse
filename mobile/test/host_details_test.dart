@@ -59,11 +59,6 @@ class _HostFakeModel extends PosseAppModel {
   @override
   Duration? get latency => _fakeLatency;
 
-  void swapTransport(PhoneRpc? nextRpc) {
-    _fakeRpc = nextRpc;
-    notifyListeners();
-  }
-
   void switchComputer(String? nextId, PhoneRpc? nextRpc) {
     _fakeActiveId = nextId;
     _fakeRpc = nextRpc;

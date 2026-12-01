@@ -12,7 +12,7 @@ import (
 	"posse/internal/mobile"
 )
 
-// 手机推送的触发（方案见 docs/plans/push.md）：agent 进入等你处理，或从工作中停下、记成没看。
+// 手机推送的触发（详见 docs/features/mobile.md）：agent 进入等你处理，或从工作中停下、记成没看。
 // 先等 pushDelay 再看一次：桌面窗口看着时下一帧就报看过，等待也常常一两秒就被处理掉。
 const (
 	pushDelay = 4 * time.Second

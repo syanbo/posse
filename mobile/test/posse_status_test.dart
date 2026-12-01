@@ -78,4 +78,80 @@ void main() {
     // 离开后计时器停掉，测试不会报还有挂着的计时器
     await tester.pumpWidget(const SizedBox());
   });
+
+  test('tab frames replace the list and end keeps the caller list', () {
+    final tabs = tabsFromFrame('p::w', {
+      'type': 'snapshot',
+      'tabs': [
+        {
+          'type': 'terminal',
+          'terminal': 't1',
+          'title': 'claude',
+          'launchAgent': 'claude',
+          'agentStatus': {
+            'state': 'waiting',
+            'toolName': 'Bash',
+            'interactivePrompt':
+                '{"approval":{"tool":"Bash","summary":"go test"}}',
+            'providerSession': {'id': 's1', 'transcriptPath': '/tmp/s1.jsonl'},
+          },
+        },
+        {
+          'type': 'terminal',
+          'terminal': 't2',
+          'title': 'cursor',
+          'launchAgent': 'cursor',
+        },
+      ],
+    });
+    expect(tabs, isNotNull);
+    expect(tabs!.first.eligible, isTrue);
+    expect(tabs.first.state, 'waiting');
+    expect(tabs.first.sessionId, 's1');
+    expect(tabs.last.eligible, isFalse);
+    expect(tabsFromFrame('p::w', {'type': 'end'}), isNull);
+    expect(tabsFromFrame('p::w', {'type': 'updated'}), isNull);
+  });
+
+  test('parseTabs reads lark flag and defaults to false', () {
+    final tabs = parseTabs('p1::w1', [
+      {
+        'type': 'terminal',
+        'terminal': 't1',
+        'title': 'Dev Group',
+        'launchAgent': 'antigravity',
+        'lark': true,
+      },
+      {
+        'type': 'terminal',
+        'terminal': 't2',
+        'title': 'Local Session',
+        'launchAgent': 'claude',
+      },
+    ]);
+    expect(tabs, hasLength(2));
+    expect(tabs[0].lark, isTrue);
+    expect(tabs[1].lark, isFalse);
+  });
+
+  testWidgets('AgentTile shows lark badge only when lark is true', (
+    tester,
+  ) async {
+    for (final brightness in Brightness.values) {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(brightness),
+          home: const Scaffold(
+            body: Row(
+              children: [
+                AgentTile(agent: 'antigravity', lark: true),
+                AgentTile(agent: 'claude', lark: false),
+              ],
+            ),
+          ),
+        ),
+      );
+      expect(find.byKey(const Key('agent-tile-lark-badge')), findsOneWidget);
+    }
+  });
 }

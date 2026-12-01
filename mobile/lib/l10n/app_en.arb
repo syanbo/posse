@@ -46,10 +46,6 @@
   "@chatCompactConfirm": {
     "description": "Chat: title of the dialog shown after tapping the context meter."
   },
-  "chatConnected": "Connected to the Mac",
-  "@chatConnected": {
-    "description": "Chat: tooltip of the green dot on the agent icon."
-  },
   "chatConnecting": "Connecting to the Mac…",
   "@chatConnecting": {
     "description": "Chat: status line while the phone connects to the computer."
@@ -1018,10 +1014,6 @@
   "deskGestureZoomedDrag": "Drag one finger when zoomed in",
   "@deskGestureZoomedDrag": {
     "description": "Remote Desktop › gesture help: how to pan in direct touch mode."
-  },
-  "deskHighLatency": "High Latency",
-  "@deskHighLatency": {
-    "description": "Remote Desktop: short status when the connection to the Mac has high latency."
   },
   "deskHost": "Host",
   "@deskHost": {

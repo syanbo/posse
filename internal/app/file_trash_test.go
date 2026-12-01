@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui/editor"
+
 	"posse/internal/files"
 	"posse/internal/rpc"
 )
@@ -155,5 +156,28 @@ func TestTargetFileTrash(t *testing.T) {
 				t.Fatal("remote trash touched local file")
 			}
 		})
+	}
+}
+
+func TestFileTrashConfirmationExpires(t *testing.T) {
+	a, f := requestTestApp(t, localHostID)
+	takeRequestTestControl(t, a)
+	path := filepath.Join(t.TempDir(), "keep.txt")
+	if err := os.WriteFile(path, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) { return files.ReadEntryVersion(ctx, path) }
+	f.mu.Unlock()
+	a.askTrashPath(appL(), &filesView{}, path, false)
+	pumpSaves(t, []*app{a}, func() bool { return a.confirmDo != nil })
+	if a.confirmDo == nil {
+		t.Fatal("confirmation missing")
+	}
+	takeRequestTestControl(t, a)
+	a.confirmDo()
+	a.runPending()
+	if b, err := os.ReadFile(path); err != nil || string(b) != "keep" {
+		t.Fatalf("expired confirmation deleted file: %q %v", b, err)
 	}
 }

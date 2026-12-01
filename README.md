@@ -4,14 +4,14 @@
 
 <p align="center">
   <strong>给 AI 编码 agent 用的 macOS 原生终端管理器。</strong><br/>
-  Claude Code、Codex、Cursor CLI、Grok Build 并排干活，状态一处看清；离开电脑用手机接着管，还能远程操作 Mac 桌面。
+  Claude Code、Codex、Cursor CLI、Grok Build、Antigravity、ZCode 并排干活，状态一处看清；离开电脑用手机接着管，还能远程操作 Mac 桌面。
 </p>
 
 <p align="center">简体中文 · <a href="README.en.md">English</a></p>
 
 <h3 align="center">下载 Posse for Mac：<a href="https://posse.shaoyan.uk/Posse.dmg">Apple 芯片</a> · <a href="https://posse.shaoyan.uk/Posse-Intel.dmg">Intel 芯片</a></h3>
 
-<p align="center">macOS 13+ · 安装包约 13.5 MB</p>
+<p align="center">macOS 13+ · 安装包约 20 MB</p>
 
 <p align="center">
   <img src="docs/assets/readme/hero.png" alt="Posse：侧栏按项目列出 agent 会话和状态，主区域分栏放着 Claude Code、终端和 README 的预览" width="100%" />
@@ -27,7 +27,7 @@
 ## 为什么是 Posse
 
 - **窗口随时关，终端不断。** 所有终端由一个 Go 常驻进程托管，重开窗口原样接上，升级也不打断正在跑的 agent。
-- **轻。** 窗口只接入看得见的终端，开再多 agent 也不跟着变重；安装包约 13.5 MB，装好约 37 MB（Apple 芯片版；Intel 版约 15 MB、41 MB），界面用 [MyGo](https://github.com/egoist/mygo) 原生自绘。截图底栏的内存数是 Posse 加上各终端里程序（agent、MCP 等）的合计。
+- **轻。** 窗口只接入看得见的终端，开再多 agent 也不跟着变重；安装包约 20 MB，装好约 59 MB（Apple 芯片版，已内置 Tailscale 与 Android 真机工具；Intel 版安装包约 23 MB），界面用 [MyGo](https://github.com/egoist/mygo) 原生自绘。截图底栏的内存数是 Posse 加上各终端里程序（agent、MCP 等）的合计。
 - **不碰你的 agent 配置。** 状态靠启动时注入的 hooks 拿到，不往 `~/.claude`、`~/.codex` 的配置里写 hooks。
 
 ## 特性
@@ -80,14 +80,14 @@ Posse 自己的大部分功能，就是作者在手机上随时随地给 agent �
 
 ### 会话历史
 
-四家 agent 的会话全文搜索，选中后在新终端里接着聊。
+六家 agent 的会话全文搜索，选中后在新终端里接着聊。
 
 </td>
 <td width="62%"><img src="docs/assets/readme/history.png" alt="会话历史" width="100%" /></td>
 </tr>
 </table>
 
-还有：任意嵌套的分栏、完成提醒和 Dock 角标、⇧⌘N 临时聊天、技能与 MCP 管理、照 GitHub 渲染的 Markdown 预览、给 agent 用的网页标签、套餐用量和防休眠。各功能的细节见 [`docs/features/`](docs/features)。
+还有：任意嵌套的分栏、完成提醒和 Dock 角标、⇧⌘N 草稿、多 agent 讨论与局域网协作、SSH 远程工作区（含 macOS/Linux 无头节点）、内置 Tailscale、飞书多机器人网关、Android 真机投屏与 `posse android` 操控、技能与 MCP 管理、照 GitHub 渲染的 Markdown 实时预览、给 agent 用的网页标签、套餐用量和防休眠。各功能的细节见 [`docs/features/`](docs/features)。
 
 ## 安装
 
@@ -126,12 +126,14 @@ posse task start --agent codex "复现并修复启动时的空指针"   # agent 
 posse history search "重连"
 ```
 
-| 支持的 agent | 状态从哪来 | 手机上批权限 |
+| 支持的 agent | 状态从哪来 | 手机 / 飞书批权限 |
 | --- | --- | --- |
-| [Claude Code](https://github.com/anthropics/claude-code) | hooks | ✓ |
-| [Codex](https://github.com/openai/codex) | hooks | — |
+| [Claude Code](https://github.com/anthropics/claude-code) | OSC 7501 + hooks | 手机 / 飞书 |
+| [Codex](https://github.com/openai/codex) | OSC 7501 + hooks | — |
 | [Cursor CLI](https://cursor.com/cli) | hooks | — |
-| [Grok Build](https://docs.x.ai/build/overview) | 终端标题 | — |
+| [Grok Build](https://docs.x.ai/build/overview) | OSC 7501 + 终端标题 | — |
+| Antigravity (`agy`) | OSC 7501 + hooks | 飞书 |
+| [ZCode](https://github.com/zai-org/ZCode) | 插件 hooks | — |
 
 ## 工作方式
 

@@ -10,6 +10,7 @@ import 'package:posse_mobile/ui/theme.dart';
 import 'package:posse_mobile/workspace/models.dart';
 import 'package:posse_mobile/workspace/workspace.dart';
 import 'package:posse_mobile/ui/reicon.dart';
+import 'reicon_finder.dart';
 
 class _HomeFakeRpc implements PhoneRpc {
   _HomeFakeRpc(this.handler);
@@ -767,6 +768,17 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      final buttons = find.byType(IconButton);
+      final discussion = find.ancestor(
+        of: find.byReicon(Reicons.forum),
+        matching: buttons,
+      );
+      final history = find.ancestor(
+        of: find.byReicon(Reicons.clock),
+        matching: buttons,
+      );
+      expect(tester.getSize(discussion), tester.getSize(history));
+      expect(tester.getCenter(discussion).dy, tester.getCenter(history).dy);
       pushCount = 0;
 
       // 点草稿发起异步 ensure，响应前先进入 posse 项目
@@ -782,6 +794,22 @@ void main() {
       expect(pushCount, 1);
     },
   );
+
+  testWidgets('切到后台才算 away，控制中心那样只到 inactive 不算', (tester) async {
+    final binding = tester.binding;
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    expect(appAway, isFalse);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    expect(appAway, isFalse);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    expect(appAway, isTrue);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    expect(appAway, isTrue);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    expect(appAway, isFalse);
+  });
 }
 
 class _PushCountingObserver extends NavigatorObserver {

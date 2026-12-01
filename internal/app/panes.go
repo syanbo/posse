@@ -2,9 +2,6 @@ package app
 
 import "slices"
 
-// focusView 是焦点格接入的终端，没有时为 nil。
-func (a *app) focusView() *termView { return a.panes[a.pane] }
-
 // live 报告 v 还接入着：没被切走，也没因重新接入换成新的视图。回调和后台任务回来时用它判断还能不能动 v。
 func (a *app) live(v *termView) bool {
 	return v != nil && slices.Contains(a.panes[:], v) && v.current()

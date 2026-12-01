@@ -1150,12 +1150,6 @@ func layoutNode(st *layoutState, path []int) *paneNode {
 	return n
 }
 
-// resizeSplit 按拖动的距离改 n 层第 i、i+1 个子节点的比例并保存。只改显示着的子节点，按它们原来的比例总和换算：
-// 没显示的格（终端一时不在列表里）回来时还是原来那么大。
-func (a *app) resizeSplit(w *workspace, n *nodeView, i int, d, size float32) {
-	a.applySplitResize(w, n, i, d, size, true)
-}
-
 // applySplitResize 按拖动的距离 d 调整 n 层第 i、i+1 个子节点的比例，返回比例是否发生变化。
 // 拖动过程中 save 为 false（只改内存、实时重排），松手时再统一写 ui.json。
 func (a *app) applySplitResize(w *workspace, n *nodeView, i int, d, size float32, save bool) bool {

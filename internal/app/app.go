@@ -2303,13 +2303,9 @@ func (r appRequest) createWorkspace(m locales.Messages, params map[string]any) {
 	r.refresh()
 }
 
-// dropGoneWorktrees 在每秒的轮询里找出目录已被删掉的 worktree 工作区（posse 建的和加进来的），
+// dropGoneWorktreesRequest 在每秒的轮询里找出目录已被删掉的 worktree 工作区（posse 建的和加进来的），
 // 删掉它的记录、清掉 git 的 worktree 记录，返回剩下的。上一级目录也不在时不动：可能是外接盘没挂上。
 // 里面还有终端在跑的也不动，等终端退出：删了记录，终端就没有归属了。
-func (a *app) dropGoneWorktrees(ctx context.Context, ws []workspace) []workspace {
-	return a.dropGoneWorktreesRequest(ctx, ws, a.request())
-}
-
 func (a *app) dropGoneWorktreesRequest(ctx context.Context, ws []workspace, q appRequest) []workspace {
 	if q.client == nil || q.client.Remote || !q.current() || q.host != nil && !q.snapshot.Controlled {
 		return ws

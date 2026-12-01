@@ -50,7 +50,7 @@ func TestDropGoneWorktrees(t *testing.T) {
 		{ID: "busy", ProjectID: "p", Kind: "worktree", Path: filepath.Join(dir, "gone-c"), Terminals: []terminalInfo{{Running: true}}},
 		{ID: "unmounted", ProjectID: "p", Kind: "worktree", Path: filepath.Join(dir, "no-volume", "wt")},
 	}
-	left := a.dropGoneWorktrees(ctx, ws)
+	left := a.dropGoneWorktreesRequest(ctx, ws, a.request())
 	var ids []string
 	for _, w := range left {
 		ids = append(ids, w.ID)

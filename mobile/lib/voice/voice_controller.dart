@@ -95,7 +95,6 @@ class VoiceController extends ChangeNotifier {
   int get elapsedSeconds => _elapsedSeconds;
 
   int _maxSeconds = 180;
-  int get maxSeconds => _maxSeconds;
   bool get nearLimit => isRecording && _elapsedSeconds >= _maxSeconds - 15;
 
   /// 最近 20 帧振幅（0..1），供波形条绘制。

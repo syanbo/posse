@@ -1,12 +1,6 @@
-import 'dart:io';
-import 'dart:ui' as ui;
-
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:posse_mobile/app_state.dart';
-import 'package:posse_mobile/chat/markdown_view.dart';
 import 'package:posse_mobile/files/markdown_doc.dart';
 import 'package:posse_mobile/ui/theme.dart';
 import 'package:posse_mobile/ui/reicon.dart';
@@ -291,64 +285,4 @@ void main() {
     expect(src('../../outside.png'), isNull);
     expect(src('ftp://x/y.png'), isNull);
   });
-
-  // 离屏截图对比新旧渲染，给人看：
-  // POSSE_SHOTS_DIR=/tmp/shots fvm flutter test test/markdown_doc_test.dart
-  final dir = Platform.environment['POSSE_SHOTS_DIR'] ?? '';
-  testWidgets('markdown screenshots', (tester) async {
-    final root = Platform.environment['FLUTTER_ROOT']!;
-    final fonts = {
-      'Roboto': '/Library/Fonts/Arial Unicode.ttf',
-      'MaterialIcons':
-          '$root/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
-    };
-    await tester.runAsync(() async {
-      for (final e in fonts.entries) {
-        final bytes = File(e.value).readAsBytesSync();
-        await (FontLoader(
-          e.key,
-        )..addFont(Future.value(ByteData.sublistView(bytes)))).load();
-      }
-    });
-    await tester.binding.setSurfaceSize(const Size(390, 1500));
-    final model = PosseAppModel(store: MemoryPairingStore());
-    for (final dark in [false, true]) {
-      final suffix = dark ? 'dark' : 'light';
-      for (final (name, child) in [
-        ('new', _doc(model, (_) {}) as Widget),
-        ('table', _doc(model, (_) {}, data: _longTable)),
-        ('html', _doc(model, (_) {}, data: _html)),
-        (
-          'old',
-          Builder(
-            builder: (context) => MarkdownView(
-              _sample,
-              style: TextStyle(
-                fontSize: Fs.body,
-                height: Lh.read,
-                color: PosseColors.of(context).text,
-              ),
-            ),
-          ),
-        ),
-      ]) {
-        final key = GlobalKey();
-        await tester.pumpWidget(
-          RepaintBoundary(
-            key: key,
-            child: _app(child, dark: dark),
-          ),
-        );
-        await tester.pumpAndSettle();
-        await tester.runAsync(() async {
-          final boundary =
-              key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
-          final image = await boundary.toImage(pixelRatio: 2);
-          final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-          File('$dir/md-$name-$suffix.png')
-              .writeAsBytesSync(bytes!.buffer.asUint8List());
-        });
-      }
-    }
-  }, skip: dir.isEmpty);
 }

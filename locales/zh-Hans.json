@@ -212,7 +212,6 @@
   "hostLocal": "本机",
   "hostConnect": "连接",
   "hostTake": "接管",
-  "hostRelease": "释放控制",
   "hostDisconnect": "断开连接",
   "hostConnecting": "连接中",
   "hostDisconnected": "已断开",

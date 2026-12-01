@@ -4,8 +4,6 @@
 
 画面自己采集：ScreenCaptureKit 进 VideoToolbox，加密后走 UDP 到手机，手机原生层收包、解密、硬解。键鼠也走同一条 UDP。不连系统屏幕共享，不把 Open Screen Sharing 或 Moonlight 的代码引进来。配对过的手机就是授权，不再要 Mac 的登录密码。
 
-2026-12 对照了 Ferry 的高性能屏幕共享，记录了虚拟屏适配、丢包后的出帧间隔和真机测量方法。[Ferry 与 Posse 的流畅度对比](phone-desktop-ferry.md)
-
 ## 进程
 
 | 谁 | 做什么 |
@@ -85,7 +83,7 @@ sequenceDiagram
 - 像素只活在子进程里，从 SCK 到编码器不拷贝；常驻进程不解码，内存里不留位图，观看结束子进程退出。
 - 子进程出错就重建，照 RustDesk：只在采集、编码明确报错时重建（硬件编码连续失败 3 次、DXGI 访问丢失），没有新帧当作画面静止、不当故障。SCK 静止时可能长时间不回调，按"多久没出帧"判断卡住会误伤。心跳只用来发现整个子进程卡死。
 
-## 之后
+## 待办
 
 - 放大到 1.5 倍以上时让 SCK 只采看得见的那块（`sourceRect`），同样的像素数看得更清楚。
-- ~~丢包恢复用长期参考帧（LTR），少出关键帧。~~（已实现：HEVC 启用 VideoToolbox 原生 LTR + 解码回调确认 + `ForceLTRRefresh` 无花屏短预算跳帧恢复，实测见 `docs/plans/phone-desktop-ferry.md`）
+- 多屏「跟着走」：Mac 鼠标或焦点窗口切到另一块屏时可选自动切屏。

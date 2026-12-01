@@ -101,11 +101,6 @@ func HasUnsafeShellSyntax(normalized string) bool {
 		strings.Contains(normalized, ">(")
 }
 
-// IsSafeReadOnlyCommandLine 判断 shell 命令行在默认根目录下是否全部由安全只读排查段构成。
-func IsSafeReadOnlyCommandLine(cmdLine string) bool {
-	return IsSafeReadOnlyCommandLineWithRoots(cmdLine, DefaultScratchRoots())
-}
-
 type shellSegmentOp struct {
 	text   string
 	nextOp string // 紧随本段之后的连接符："&&"、"||"、";"、"|"、"|&" 或 ""
@@ -162,20 +157,6 @@ func classifyScratchCD(seg string, roots ScratchRoots) (safeDir bool, isCD bool)
 		return false, true
 	}
 	return isSafeScratchDirToken(toks[1], true, roots), true
-}
-
-// SplitShellSegments 在引号外按 |、|&、;、&&、|| 切分命令段；
-// 保留 2>&1 / &>/... 等重定向中的 &；遇到未加引号的 # 注释、后台执行 & 或未闭合引号返回 false。
-func SplitShellSegments(s string) ([]string, bool) {
-	ops, ok := splitShellSegmentsWithOps(s)
-	if !ok {
-		return nil, false
-	}
-	out := make([]string, len(ops))
-	for i, item := range ops {
-		out[i] = item.text
-	}
-	return out, true
 }
 
 func splitShellSegmentsWithOps(s string) ([]shellSegmentOp, bool) {
@@ -444,16 +425,6 @@ func isLarkBaseInlineJSONArgs(sub string, rest []string) bool {
 		return format == "json"
 	}
 	return hasJSONFlag
-}
-
-// IsSafeReadOnlySegment 使用默认根目录判断单个命令段（含其重定向）是否安全只读。
-func IsSafeReadOnlySegment(seg string) bool {
-	return IsSafeReadOnlySegmentWithRoots(seg, DefaultScratchRoots())
-}
-
-// IsSafeReadOnlySegmentWithRoots 使用指定根目录判断单个命令段（含其重定向）是否安全只读。
-func IsSafeReadOnlySegmentWithRoots(seg string, roots ScratchRoots) bool {
-	return isSafeReadOnlySegmentInContext(seg, roots, false)
 }
 
 func isSafeReadOnlySegmentInContext(seg string, roots ScratchRoots, cwdInScratch bool) bool {
@@ -1093,10 +1064,6 @@ func isAllowedReadOnlyHostToken(raw string, hosts []string) bool {
 		return isAllowedReadOnlyHostPort(host, port, hosts)
 	}
 	return isAllowedReadOnlyHostPort(raw, "", hosts)
-}
-
-func isSafeReadOnlyTokens(tokens []shellToken, roots ScratchRoots) bool {
-	return isSafeReadOnlyTokensInContext(tokens, roots, false)
 }
 
 func isSafeReadOnlyTokensInContext(tokens []shellToken, roots ScratchRoots, cwdInScratch bool) bool {

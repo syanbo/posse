@@ -3,20 +3,7 @@ import 'dart:typed_data';
 
 import '../protocol/e2ee.dart';
 
-/// 和 `posse desk cast`、`tools/desksession` 共用的验收材料。正式观看不用它。
-const deskTestSecret = 'posse-desk-test-secret-32bytes!';
-const deskTestNonce = 'posse-desk-nonce';
-
-/// Mac 侧 `posse desk cast` 的默认端口。
-const deskDefaultPort = 47991;
-
 enum DeskCodec { hevc }
-
-Uint8List deskTestSecretBytes() =>
-    Uint8List.fromList(utf8.encode(deskTestSecret));
-
-Uint8List deskTestNonceBytes() =>
-    Uint8List.fromList(utf8.encode(deskTestNonce));
 
 int? parseDeskPort(String text) {
   final n = int.tryParse(text.trim());

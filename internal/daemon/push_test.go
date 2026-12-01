@@ -28,9 +28,3 @@ func TestPushKind(t *testing.T) {
 		}
 	}
 }
-
-func TestHIDIdle(t *testing.T) {
-	if _, ok := hidIdle(); !ok {
-		t.Skip("no IOHIDSystem here")
-	}
-}

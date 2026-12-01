@@ -9,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+
 	"posse/internal/files"
 	"posse/internal/rpc"
 )
@@ -243,5 +245,67 @@ func TestTargetSearchBadRegex(t *testing.T) {
 	a.startSearch(v, time.Second)
 	if !v.search.badRegex || v.search.running || v.search.err == "" {
 		t.Fatal("invalid regex started remote request")
+	}
+}
+
+func TestLocalSearchResumesAfterHostSwitch(t *testing.T) {
+	for _, early := range []bool{false, true} {
+		t.Run(map[bool]string{false: "after-list", true: "before-list"}[early], func(t *testing.T) { testLocalSearchSwitch(t, early) })
+	}
+}
+
+func testLocalSearchSwitch(t *testing.T, early bool) {
+	hosts, a, _ := hostViewsFixture(t)
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "text.txt"), []byte("needle"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	w := workspace{ID: "w", Path: root}
+	a.workspaces = []workspace{w}
+	v := a.filesFor(&a.workspaces[0])
+	v.search.query.Text = "needle"
+	entered, release := make(chan struct{}), make(chan struct{})
+	original := listRepos
+	var calls atomic.Int32
+	listRepos = func(ctx context.Context, root string, repos []string) (*files.List, error) {
+		if calls.Add(1) != 1 {
+			return original(ctx, root, repos)
+		}
+		close(entered)
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return original(ctx, root, repos)
+	}
+	t.Cleanup(func() { listRepos = original })
+	a.startSearch(v, 0)
+	pumpSaves(t, []*app{a}, func() bool {
+		select {
+		case <-entered:
+			return len(v.listWait) > 0
+		default:
+			return false
+		}
+	})
+	hosts.activate("remote")
+	if !early {
+		close(release)
+		pumpSaves(t, []*app{a}, func() bool { return !v.listing })
+		if v.search.running {
+			t.Fatal("hidden search remained running after its list callback was dropped")
+		}
+	}
+	hosts.activate(localHostID)
+	tt := newTester(func(c *ui.Context) { a.filesTick(c, &a.workspaces[0]) }, 800, 600)
+	tt.Frame()
+	if early {
+		pumpSaves(t, []*app{a}, func() bool { return calls.Load() >= 2 })
+		close(release)
+	}
+	pumpSaves(t, []*app{a}, func() bool { return !v.search.running })
+	if len(v.search.hits) != 1 || !v.search.request.current() {
+		t.Fatalf("local search was not restarted: %+v", v.search)
 	}
 }

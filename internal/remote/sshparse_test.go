@@ -1,10 +1,13 @@
 package remote
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"posse/internal/rpc"
 )
 
 func TestParseSSHCommand(t *testing.T) {
@@ -117,5 +120,15 @@ Host hidden-cond
 	}
 	if h := got[1].Hint(); h != "alice@mac-office.local:2222" {
 		t.Fatalf("Hint = %q", h)
+	}
+}
+
+func TestForwardPathExpansionRejected(t *testing.T) {
+	for _, socket := range []string{`/tmp/posse\test/possed.sock`, `/tmp/${HOME}/possed.sock`} {
+		p := rpc.RemoteProbe{Protocol: rpc.RemoteProtocol, Platform: "darwin", Home: "/tmp/home", Socket: socket, Running: true}
+		b, _ := json.Marshal(p)
+		if _, err := parseProbe(append([]byte(probeMarker), b...)); err == nil {
+			t.Errorf("accepted forwarding path %q", socket)
+		}
 	}
 }

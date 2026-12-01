@@ -82,7 +82,6 @@ class RemotePairResult {
     required this.quicUrls,
     this.quicError = '',
     this.relayError = '',
-    this.legacyPair = false,
     this.platform = '',
     this.arch = '',
     this.edition = '',
@@ -104,7 +103,6 @@ class RemotePairResult {
   final List<String> quicUrls;
   final String quicError;
   final String relayError;
-  final bool legacyPair;
   final String platform;
   final String arch;
   final String edition;
@@ -135,7 +133,6 @@ class RemotePairResult {
       quicUrls: quicUrls,
       quicError: map['quicError'] as String? ?? '',
       relayError: map['relayError'] as String? ?? '',
-      legacyPair: map['legacyPair'] == true,
       platform: map['platform'] as String? ?? '',
       arch: map['arch'] as String? ?? '',
       edition: map['edition'] as String? ?? '',

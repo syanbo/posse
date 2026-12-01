@@ -19,10 +19,9 @@ import (
 
 // fakeDeskProc 照子进程的样子：先写 first 里的帧，再按 video 为真每 20ms 写一帧视频；控制管道读到 EOF 就退出。
 type fakeDeskProc struct {
-	fr, fw   *os.File
-	cr, cw   *os.File
-	done     chan struct{}
-	closeOne sync.Once
+	fr, fw *os.File
+	cr, cw *os.File
+	done   chan struct{}
 }
 
 func newFakeDeskProc(t *testing.T, first []desk.Frame, video bool) *fakeDeskProc {

@@ -1,9 +1,7 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -19,7 +17,6 @@ import 'package:posse_mobile/protocol/rpc.dart';
 import 'package:posse_mobile/ui/theme.dart';
 import 'package:posse_mobile/ui/widgets.dart';
 
-import 'shot_fonts.dart';
 import 'package:posse_mobile/ui/reicon.dart';
 import 'reicon_finder.dart';
 
@@ -599,65 +596,33 @@ void main() {
     );
   }
   for (final language in ['en', 'zh']) {
-    for (final brightness in Brightness.values) {
-      testWidgets('room small screen $language $brightness', (t) async {
-        if (Platform.environment.containsKey('POSSE_MOBILE_PREVIEW_DIR')) {
-          await loadShotFonts(t);
-        }
-        t.view.physicalSize = const Size(360, 780);
-        t.view.devicePixelRatio = 1;
-        addTearDown(t.view.reset);
-        final model = DiscModel(DiscRpc()..archived = true);
-        final boundary = GlobalKey();
-        await t.pumpWidget(
-          MaterialApp(
-            theme: shotTheme(posseTheme(brightness)).copyWith(
-              appBarTheme: posseTheme(brightness).appBarTheme.copyWith(
-                titleTextStyle: posseTheme(brightness)
-                    .appBarTheme
-                    .titleTextStyle!
-                    .copyWith(fontFamily: 'Roboto'),
-              ),
-            ),
-            locale: Locale(language),
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
-            supportedLocales: AppLocalizations.supportedLocales,
-            home: RepaintBoundary(
-              key: boundary,
-              child: DiscussionRoom(
-                api: DiscussionApi(model),
-                room: 'room',
-                self: 'self',
-              ),
-            ),
+    testWidgets('room small screen $language', (t) async {
+      t.view.physicalSize = const Size(360, 780);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      final model = DiscModel(DiscRpc()..archived = true);
+      await t.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          locale: Locale(language),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: DiscussionRoom(
+            api: DiscussionApi(model),
+            room: 'room',
+            self: 'self',
           ),
-        );
-        await t.pumpAndSettle();
-        expect(t.takeException(), isNull);
-        final l = lookupAppLocalizations(Locale(language));
-        expect(find.text(l.discReadOnly), findsOneWidget);
-        expect(find.byType(TextField), findsNothing);
-        final dir = Platform.environment['POSSE_MOBILE_PREVIEW_DIR'];
-        if (dir != null) {
-          await t.runAsync(() async {
-            final image =
-                await (boundary.currentContext!.findRenderObject()!
-                        as RenderRepaintBoundary)
-                    .toImage();
-            final bytes = await image.toByteData(
-              format: ui.ImageByteFormat.png,
-            );
-            await Directory(dir).create(recursive: true);
-            await File('$dir/discussion-$language-${brightness.name}.png')
-                .writeAsBytes(bytes!.buffer.asUint8List());
-            image.dispose();
-          });
-        }
-        await t.pumpWidget(const SizedBox());
-        await t.pumpAndSettle();
-        model.dispose();
-      });
-    }
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      final l = lookupAppLocalizations(Locale(language));
+      expect(find.text(l.discReadOnly), findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
+      await t.pumpWidget(const SizedBox());
+      await t.pumpAndSettle();
+      model.dispose();
+    });
   }
   testWidgets(
     'multi-@ appends agents and quote auto-preselects then auto-clears',
@@ -904,6 +869,127 @@ void main() {
 
       await t.pumpWidget(const SizedBox());
       await settle(t);
+      model.dispose();
+    },
+  );
+
+  testWidgets(
+    'collab badges, mention access hints, member access edit, and question reply',
+    (t) async {
+      final rpc = DiscRpc();
+      final disc = {
+        'key': 'room',
+        'title': '重做登录流程',
+        'status': 'active',
+        'shared': true,
+        'rev': 2,
+        'msgSeq': 2,
+      };
+      rpc.handler = (method, params) async {
+        if (method == 'discussion.list') {
+          return {
+            'self': 'self',
+            'seq': 2,
+            'items': [
+              {...disc, 'mentionSeq': 2},
+            ],
+          };
+        }
+        if (method == 'discussion.show') {
+          return {
+            'discussion': disc,
+            'collab': {
+              'self': 'self',
+              'state': 'active',
+              'connected': true,
+              'people': [
+                {'fp': 'self', 'name': 'Mo', 'state': 'active', 'online': true},
+                {'fp': 'hana', 'name': 'Hana', 'state': 'active', 'host': true, 'online': true},
+                {'fp': 'lin', 'name': 'Lin', 'state': 'active'},
+              ],
+            },
+            'members': [
+              {
+                'id': 'plan',
+                'name': 'Claude 方案',
+                'agent': 'claude',
+                'owner': 'self',
+                'access': 'hana',
+              },
+              {
+                'id': 'ops',
+                'name': 'Grok 运维',
+                'agent': 'grok',
+                'owner': 'lin',
+              },
+            ],
+            'messages': [
+              {
+                'id': 'm1',
+                'seq': 1,
+                'kind': 'question',
+                'authorMember': 'plan',
+                'authorAgent': 'claude',
+                'authorName': 'Claude 方案',
+                'body': '钥匙串用主 App 还是共享的？',
+                'question': 'q1',
+                'execution': 'x1',
+                'createdAt': '2026-11-06T10:00:00Z',
+              },
+            ],
+            'executions': [
+              {
+                'id': 'x1',
+                'message': 'm1',
+                'member': 'plan',
+                'state': 'waiting',
+                'owner': 'self',
+              },
+            ],
+            'more': false,
+            'moreAfter': false,
+          };
+        }
+        return {};
+      };
+      final model = DiscModel(rpc);
+      Widget app(Widget home) => MaterialApp(
+        theme: posseTheme(Brightness.dark),
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: home,
+      );
+
+      await t.pumpWidget(app(DiscussionsScreen(model: model)));
+      await t.pumpAndSettle();
+      expect(find.text('@你'), findsOneWidget);
+
+      await t.pumpWidget(
+        app(DiscussionRoom(api: DiscussionApi(model), room: 'room', self: 'self')),
+      );
+      await t.pumpAndSettle();
+      await t.enterText(find.byType(TextField), '@');
+      await t.pumpAndSettle();
+      // 别人未开放 @ 权限的 Agent 提示联系其拥有者
+      expect(find.text('提醒 Lin 安排'), findsOneWidget);
+      await t.enterText(find.byType(TextField), '');
+      await t.pumpAndSettle();
+
+      // 点提问卡的「回答」切入回答模式
+      await t.tap(find.text('回答'));
+      await t.pumpAndSettle();
+      expect(find.text('回答 Claude 方案'), findsOneWidget);
+
+      // 讨论详情点自己的 Agent 进入成员编辑页，展示「谁能 @ 它」
+      await t.tap(find.byTooltip('讨论详情'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Claude 方案').last);
+      await t.pumpAndSettle();
+      expect(find.text('谁能 @ 它'), findsOneWidget);
+
+      await t.pumpWidget(const SizedBox());
+      await t.pumpAndSettle();
       model.dispose();
     },
   );

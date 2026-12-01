@@ -17,10 +17,6 @@ func (d *historyDetail) closeImages() {
 	}
 }
 
-func (a *app) historyImages(s history.Session) *mdImages {
-	return a.historyImagesFor(a.history.detail, s, a.history.detailReq)
-}
-
 func (a *app) historyImagesFor(d *historyDetail, s history.Session, wantReq uint64) *mdImages {
 	if d == nil || sessionKey(d.Session) != sessionKey(s) || d.imageReq != wantReq {
 		return nil

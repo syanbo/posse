@@ -215,16 +215,6 @@ class GitStatusView {
     if (sub.isEmpty) return path;
     return path.startsWith('$sub/') ? path.substring(sub.length + 1) : null;
   }
-
-  String headline(AppLocalizations l) {
-    final name = branch.isEmpty ? l.gitDetachedHead : branch;
-    final bits = <String>[name];
-    if (upstream.isNotEmpty) bits.add(upstream);
-    if (ahead > 0) bits.add(l.gitAhead(ahead));
-    if (behind > 0) bits.add(l.gitBehind(behind));
-    if (operation.isNotEmpty) bits.add(operation);
-    return bits.join('  ');
-  }
 }
 
 class GitDiffView {

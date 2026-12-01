@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"posse/internal/client"
 	"posse/internal/remote"
 	"posse/internal/rpc"
 	"posse/locales"
@@ -689,4 +691,122 @@ func TestHostOpenRespectsManualDisconnect(t *testing.T) {
 	if !b.host.snapshot().Connected {
 		t.Fatalf("openHost after canceled dial did not retry connecting: snap=%+v", b.host.snapshot())
 	}
+}
+
+func TestPreviewHostConnecting(t *testing.T) {
+	if os.Getenv("POSSE_PREVIEW_DIR") == "" {
+		t.Skip("set POSSE_PREVIEW_DIR to render previews")
+	}
+	v, local, a := hostViewsFixture(t)
+	h := remoteTestHost(a.viewID)
+	h.Name = "bwh"
+	writeHostMenuConfig(t, local, h)
+	a.loadHostMenu()
+	v.activate(a.viewID)
+	a.connecting, a.connectStage = true, remote.StageHandshake
+
+	tt := newTester(v.build, minWindowWidth, minWindowHeight)
+	tt.SetTitleBar(ui.TitleBar{Height: 40, Left: 70})
+	tt.SetDark(true)
+	tt.SetScale(2)
+	settleMenu(tt)
+	savePNG(t, tt, "host-connecting-dark.png")
+
+	t.Cleanup(func() { setUIType(defaultUIFontSize, 0, 0) })
+	setUIType(maxUIFontSize, 0, 0)
+	a.state.SidebarWidth = sidebarMax()
+	settleMenu(tt)
+	savePNG(t, tt, "host-connecting-narrow-dark.png")
+}
+
+func TestPreviewHostMenu(t *testing.T) {
+	if os.Getenv("POSSE_PREVIEW_DIR") == "" {
+		t.Skip("set POSSE_PREVIEW_DIR to render previews")
+	}
+	for _, dark := range []bool{false, true} {
+		for _, state := range []string{"local", "viewing", "controlled", "disconnected"} {
+			t.Run(fmt.Sprintf("%s-%t", state, dark), func(t *testing.T) {
+				home := t.TempDir()
+				local := newHostApp(&client.Client{Home: home}, home)
+				v := newHostViews(local)
+				a := local
+				if state != "local" {
+					a = v.forHost(newHostSession("office", "Posse"), &client.Client{Remote: true})
+					v.active.Store(a)
+					v.target = a
+				} else {
+					a.host = newHostSession(localHostID, "Posse")
+				}
+				h := remoteTestHost("office")
+				h.Name = "Office Mac"
+				writeHostMenuConfig(t, local, h)
+				a.loadHostMenu()
+				a.loaded = true
+				s := rpc.DesktopState{InstanceID: "preview", Epoch: 1}
+				controlled := state == "controlled" || state == "local"
+				if controlled {
+					s.Owner, s.Label = a.host.controllerID, "Posse"
+				} else if state == "viewing" {
+					s.Owner, s.Label = "another-window", "Studio Mac"
+				}
+				a.host.current = hostSnapshot{HostID: a.viewID, Desktop: s, Connected: state != "disconnected", Controlled: controlled}
+				tt := newTester(v.build, 1000, 640)
+				tt.SetTitleBar(ui.TitleBar{Height: 40, Left: 70})
+				tt.SetDark(dark)
+				tt.SetScale(2)
+				settleMenu(tt)
+				a.openHostMenu()
+				settleMenu(tt)
+				suffix := "light"
+				if dark {
+					suffix = "dark"
+				}
+				savePNG(t, tt, "host-menu-"+state+"-"+suffix+".png")
+			})
+		}
+	}
+}
+
+func (a *app) releaseHost(s hostSnapshot) {
+	lease := a.host.yield(s)
+	if lease.client == nil {
+		return
+	}
+	a.ensurePanes([maxColumns]string{})
+	a.closeTargetPreviews()
+	viewer := a.host.snapshot()
+	a.hostMenu.releasing = viewer.Generation
+	a.hostControlJob(viewer.Generation, func(ctx context.Context) error {
+		if err := lease.release(context.Background()); err != nil {
+			return err
+		}
+		a.host.released(lease)
+		if ctx.Err() == nil && a.host.matches(viewer) {
+			return a.host.refresh(ctx)
+		}
+		return nil
+	})
+}
+
+func (a *app) hostStatus(m locales.Messages) string {
+	if a.host == nil {
+		return ""
+	}
+	if a.upgrading.Load() {
+		return a.upgradeStageText(m)
+	}
+	if a.connecting {
+		return a.connectStageText(m)
+	}
+	s := a.host.snapshot()
+	if !s.Connected {
+		return m.HostDisconnected()
+	}
+	if s.Controlled {
+		return ""
+	}
+	if s.Desktop.Owner != "" && s.Desktop.Owner != a.host.controllerID {
+		return m.HostViewingOwner(s.Desktop.Label)
+	}
+	return m.HostViewing()
 }

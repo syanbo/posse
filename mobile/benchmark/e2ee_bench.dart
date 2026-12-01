@@ -104,18 +104,27 @@ String legacySend(E2eeSession s, Map<String, Object?> msg) {
   return base64.encode(concat([nonce, tweetSeal(s.sendKey, nonce, plain)]));
 }
 
+bool _bytesEqual(List<int> a, List<int> b) {
+  if (a.length != b.length) return false;
+  var diff = 0;
+  for (var i = 0; i < a.length; i++) {
+    diff |= a[i] ^ b[i];
+  }
+  return diff == 0;
+}
+
 // 收到的文本帧是 String：socket 先转成字节，openText 再转回字符串做 base64 解码。
 Object? legacyRecv(E2eeSession s, String event) {
   final b64Bytes = utf8.encode(event);
   final frame = Uint8List.fromList(base64.decode(utf8.decode(b64Bytes)));
   final nonce = frameNonce(s.id, dirDesktopToMobile, kindText, s.recvN);
   if (frame.length < 24 + TweetNaCl.macBytes + headerLen ||
-      !bytesEqual(frame.sublist(0, 24), nonce)) {
+      !_bytesEqual(frame.sublist(0, 24), nonce)) {
     throw StateError('bad frame');
   }
   final plain = tweetOpen(s.recvKey, nonce, frame.sublist(24));
   final header = frameHeader(s.id, dirDesktopToMobile, kindText, s.recvN);
-  if (!bytesEqual(plain.sublist(0, headerLen), header)) {
+  if (!_bytesEqual(plain.sublist(0, headerLen), header)) {
     throw StateError('bad frame');
   }
   s.recvN++;
@@ -151,8 +160,8 @@ List<BenchRow> runE2eeBench([void Function(BenchRow)? onRow]) {
     final plain = randomBytes(size);
     final tweetBox = tweetSeal(key, nonce, plain);
     final goBox = quic.secretboxSeal(key, nonce, plain);
-    if (!bytesEqual(tweetBox, goBox) ||
-        !bytesEqual(tweetOpen(key, nonce, goBox), plain)) {
+    if (!_bytesEqual(tweetBox, goBox) ||
+        !_bytesEqual(tweetOpen(key, nonce, goBox), plain)) {
       throw StateError('TweetNaCl and Go disagree at $size bytes');
     }
     add(size, 'tweetnacl seal', median(() => tweetSeal(key, nonce, plain)));

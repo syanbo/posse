@@ -425,8 +425,6 @@
   "@hostConnect": {"description": "Connect to the selected saved SSH host as a viewer."},
   "hostTake": "Take control",
   "@hostTake": {"description": "Explicitly request desktop control of the displayed host."},
-  "hostRelease": "Release control",
-  "@hostRelease": {"description": "Release desktop control and keep the connection for viewing."},
   "hostDisconnect": "Disconnect",
   "@hostDisconnect": {"description": "Release control and disconnect the displayed remote host."},
   "hostConnecting": "Connecting",

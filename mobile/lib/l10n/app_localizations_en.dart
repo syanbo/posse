@@ -40,9 +40,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get chatCompactConfirm => 'Compact Context?';
 
   @override
-  String get chatConnected => 'Connected to the Mac';
-
-  @override
   String get chatConnecting => 'Connecting to the Mac…';
 
   @override
@@ -753,9 +750,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get deskGestureZoomedDrag => 'Drag one finger when zoomed in';
-
-  @override
-  String get deskHighLatency => 'High Latency';
 
   @override
   String get deskHost => 'Host';

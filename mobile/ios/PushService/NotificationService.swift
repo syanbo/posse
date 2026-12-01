@@ -3,7 +3,7 @@ import Foundation
 import UserNotifications
 
 /// 解开 Mac 加密的推送内容（AES-256-GCM，密钥是 App 生成、存在 App Group 里的推送密钥），
-/// 按 App 里选的界面语言写成标题和正文。解不开时留兜底文字。方案见 docs/plans/push.md。
+/// 按 App 里选的界面语言写成标题和正文。解不开时留兜底文字。详见 docs/features/mobile.md。
 final class NotificationService: UNNotificationServiceExtension {
   private var handler: ((UNNotificationContent) -> Void)?
   private var content: UNMutableNotificationContent?

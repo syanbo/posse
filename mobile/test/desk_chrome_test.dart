@@ -1,10 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
-import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:posse_mobile/app_state.dart';
@@ -21,7 +18,6 @@ import 'package:posse_mobile/l10n/l10n.dart';
 import 'package:posse_mobile/protocol/rpc.dart';
 import 'package:posse_mobile/ui/theme.dart';
 
-import 'shot_fonts.dart';
 import 'package:posse_mobile/ui/reicon.dart';
 import 'reicon_finder.dart';
 
@@ -307,7 +303,6 @@ void main() {
       lessThan(tester.getCenter(settings).dx),
     );
     expect(find.byReicon(Reicons.linkOff), findsNothing);
-    expect(find.byReicon(Reicons.speed), findsNothing);
     await tester.tap(toggle);
     await tester.pumpAndSettle();
     expect(shortcuts, findsNothing);
@@ -1236,64 +1231,6 @@ void main() {
       await tester.pumpAndSettle();
     },
   );
-
-  final shots = Platform.environment['POSSE_SHOTS_DIR'] ?? '';
-  testWidgets('desktop controls screenshots', (tester) async {
-    addTearDown(tester.view.reset);
-    _mockDeskChannels(tester);
-    await loadShotFonts(tester);
-    final model = PosseAppModel(
-      store: MemoryPairingStore(),
-      settingsStore: MemorySettingsStore(),
-    );
-    addTearDown(model.dispose);
-    model.updateSettings((s) => s.deskGesturesSeen = true);
-    final key = GlobalKey();
-    Future<void> shot(String name) => tester.runAsync(() async {
-      final boundary =
-          key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
-      final image = await boundary.toImage(pixelRatio: 2);
-      final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-      File('$shots/$name.png').writeAsBytesSync(bytes!.buffer.asUint8List());
-      image.dispose();
-    });
-    for (final dark in [true, false]) {
-      for (final landscape in [false, true]) {
-        _surface(
-          tester,
-          landscape ? const Size(844, 390) : const Size(390, 844),
-          landscape
-              ? const FakeViewPadding(left: 47, bottom: 21)
-              : const FakeViewPadding(top: 47, bottom: 34),
-        );
-        await tester.pumpWidget(
-          RepaintBoundary(
-            key: key,
-            child: MaterialApp(
-              debugShowCheckedModeBanner: false,
-              theme: shotTheme(
-                posseTheme(dark ? Brightness.dark : Brightness.light),
-              ),
-              home: DeskPage(model: model),
-            ),
-          ),
-        );
-        await tester.pumpAndSettle();
-        final suffix =
-            '${landscape ? 'landscape' : 'portrait'}-${dark ? 'dark' : 'light'}';
-        await shot('desk-controls-$suffix');
-        await _expandToolbar(tester);
-        await shot('desk-controls-expanded-$suffix');
-        await tester.tap(find.byKey(const Key('desk-toolbar-settings')));
-        await tester.pumpAndSettle();
-        await shot('desk-settings-$suffix');
-        tester.state<NavigatorState>(find.byType(Navigator)).pop();
-        await tester.pumpAndSettle();
-      }
-    }
-    await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pumpAndSettle();
-  }, skip: shots.isEmpty);
 
   test('the picture rises just enough to show the last tap', () {
     // 没点过不动

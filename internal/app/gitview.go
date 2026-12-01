@@ -474,15 +474,6 @@ func diffGroup(v *filesView, df *diffDoc) []diffSpec {
 	return list
 }
 
-// showRev 读一边的内容：版本里没有这个文件时是空的。
-func showRev(ctx context.Context, root, rev, rel string) ([]byte, error) {
-	b, err := gitx.Show(ctx, root, rev, rel)
-	if errors.Is(err, gitx.ErrNotFound) {
-		return nil, nil
-	}
-	return b, err
-}
-
 // diffMaxSize 以上的文件默认不比较，点"仍要比较"才比。比较在后台做，这么大也只是要等几秒。
 const diffMaxSize = 20 << 20
 

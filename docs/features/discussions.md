@@ -96,7 +96,7 @@ tasks.discussion_id      讨论成员专用 worker 的任务属于哪个讨论�
 
 ## CLI
 
-`posse discussion list | create | show | add-member | update-member | remove-member | restart | post | answer | read | pending | mention | summarize | summary | search | key | cancel | stop | retry | confirm | isolate | archive | restore`，各自 `-h` 看用法。`discussion post --to` 和 `discussion mention --to` 的对象写成员 ID 或名字（不分大小写，可带 @），找不到时报错列出成员、重名时要求用 ID；`discussion answer` 的问题写 `discussion show` 在等回答的问题下面印出的那条消息 ID（`dm_…`），任务问题 ID（`m_…`）照旧可用。worker 用的是 `discussion read`、`discussion pending`、`discussion mention`、`discussion summarize` 和带 `--execution` 的 `task ask/check/done`。
+`posse discussion list | create | show | add-member | update-member | remove-member | restart | post | answer | read | pending | mention | summarize | summary | search | key | cancel | stop | retry | confirm | isolate | archive | restore`，各自 `-h` 看用法。`discussion post --to`（可重复指定多位成员）和 `discussion mention --to` 的对象写成员 ID 或名字（不分大小写，可带 @），找不到时报错列出成员、重名时要求用 ID；`discussion answer` 的问题写 `discussion show` 在等回答的问题下面印出的那条消息 ID（`dm_…`），任务问题 ID（`m_…`）照旧可用。worker 用的是 `discussion read`、`discussion pending`、`discussion mention`、`discussion summarize` 和带 `--execution` 的 `task ask/check/done`。
 
 ## 界面
 
@@ -153,7 +153,7 @@ tasks.discussion_id      讨论成员专用 worker 的任务属于哪个讨论�
 - 能力协商：房主在 `hello` 的应答里报它支持的能力（`features`，`store.HostFeatures`：`choices`、`summary`、`delegate`、`guest`、`multi_target`、`multi_choice`），加入者每次连上记在 `collab_joined.features`。执行事件新加的字段只在房主报了对应能力时才带：事件按内容摘要去重，旧版房主解不出新字段，摘要会对不上、整条被拒。问题的选项（`choices`）和多选/10 项上限（`multi_choice`）就是这样：房主没报 `choices` 时选项写进正文；仅报 `choices` 未报 `multi_choice` 时，6 项以内的单选照常发按钮，多选或超过 6 项则降级写进正文，照常能答。房主没报 `multi_target` 时，加入者发送多目标消息在本机直接拒绝并提示，不静默丢弃后续目标；多目标消息的授权意图按 `clientID#memberID` 分别登记并用 `IntentDigestMulti` 核对。
 - 权限说明：连不上时系统不一定能区分没给「本地网络」权限和网络不通，界面给合并的排查提示，不猜原因。Bonjour 发现没有做（等两台真实 Mac 的权限试验），只靠粘贴邀请。
 
-CLI：`posse discussion share | invite [--guest] | people | approve | reject | remove-person | join | leave | resume`、`discussion post --mention`、`discussion retry --abandon`、`posse collab status | name | quota`。界面：讨论页顶栏「加入讨论…」，更多菜单「在局域网分享…」「邀请…」「邀请只读访客…」「退出讨论…」，右栏「参与的人」（申请的批准、拒绝，在线状态，房主右键移出），加入的讨论在输入区上面写明等批准、离线、被移除、只读。
+CLI：`posse discussion share | invite [--guest] | people | approve | reject | remove-person | join | leave | resume`、`discussion post --mention`、`discussion retry --abandon`、`posse collab status | name | quota`、`posse profile [set]`。界面：讨论页顶栏「加入讨论…」，更多菜单「在局域网分享…」「邀请…」「邀请只读访客…」「退出讨论…」，右栏「参与的人」（申请的批准、拒绝，在线状态，房主右键移出），加入的讨论在输入区上面写明等批准、离线、被移除、只读。
 
 ## 手机端
 

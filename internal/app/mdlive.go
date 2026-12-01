@@ -1133,29 +1133,6 @@ func mdLiveIndentListAtText(src string, caret int, outdent bool) (from, to int, 
 	return lineStart, lineStart + drop, "", max(lineStart, caret-drop), true
 }
 
-// mdLiveContinueList 在按 Enter 时续行列表或退出空列表项；返回 (替换起点, 替换终点, 插入文本, 是否处理)。
-func mdLiveContinueList(doc *mdLiveDoc, caret int) (from, to int, insert string, handled bool) {
-	if doc == nil || len(doc.lines) == 0 {
-		return 0, 0, "", false
-	}
-	li := doc.lineAtRune(caret)
-	info := doc.info[li]
-	line := doc.lines[li]
-	if info.kind != liveLineList {
-		return 0, 0, "", false
-	}
-	// 光标在行首标记之前时按普通回车处理
-	if caret < line.runeStart+info.prefixRunes {
-		return 0, 0, "", false
-	}
-	from, to, insert, handled = mdLiveContinueListAtText(line.text, caret-line.runeStart)
-	if handled {
-		from += line.runeStart
-		to += line.runeStart
-	}
-	return from, to, insert, handled
-}
-
 // mdLiveHeadingSlug 生成类似 GitHub 风格的标题锚点 slug，用于 #anchor 页内跳转。
 func mdLiveHeadingSlug(title string) string {
 	var b strings.Builder

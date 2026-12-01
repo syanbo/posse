@@ -759,10 +759,6 @@ void main() {
       ),
       isNull,
     );
-    expect(
-      model.unpairedRemoteHosts.map((h) => h.id).toList(),
-      ['h_office', 'h_fresh'],
-    );
   });
 
   testWidgets('RemotePairSheet renders confirm, notify+promptDismiss, and secret prompts cleanly', (tester) async {

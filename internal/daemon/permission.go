@@ -250,11 +250,7 @@ done:
 	return out.behavior
 }
 
-// parsePermPayload 从 Claude PermissionRequest 或 Antigravity PreToolUse 负载中提取工具名、摘要与本会话同类规则键。
-func parsePermPayload(agentName string, payload json.RawMessage) (tool, summary string, ruleKeys []string, ruleLabel string) {
-	return parsePermPayloadWithRoots(agentName, payload, agent.DefaultScratchRoots())
-}
-
+// parsePermPayloadWithRoots 从 Claude PermissionRequest 或 Antigravity PreToolUse 负载中提取工具名、摘要与本会话同类规则键。
 func parsePermPayloadWithRoots(agentName string, payload json.RawMessage, roots agent.ScratchRoots) (tool, summary string, ruleKeys []string, ruleLabel string) {
 	if len(payload) == 0 {
 		return "", "", nil, ""
@@ -286,10 +282,6 @@ func parsePermPayloadWithRoots(agentName string, payload json.RawMessage, roots 
 	summary = permArgsSummary(args)
 	ruleKeys, ruleLabel = derivePermRuleWithRoots(tool, args, roots)
 	return tool, summary, ruleKeys, ruleLabel
-}
-
-func derivePermRule(tool string, args map[string]any) ([]string, string) {
-	return derivePermRuleWithRoots(tool, args, agent.DefaultScratchRoots())
 }
 
 func derivePermRuleWithRoots(tool string, args map[string]any, roots agent.ScratchRoots) ([]string, string) {
@@ -332,10 +324,6 @@ var noSessionRuleCommands = map[string]bool{
 	"osascript": true, "eval": true, "sudo": true, "xargs": true,
 	"npx": true, "uvx": true, "pipx": true, "env": true, "printenv": true,
 	"curl": true, "glab": true, "aliyun": true, "ossutil": true, "tccli": true,
-}
-
-func deriveCommandRuleKeys(cmdLine string) ([]string, string) {
-	return deriveCommandRuleKeysWithRoots(cmdLine, agent.DefaultScratchRoots())
 }
 
 func deriveCommandRuleKeysWithRoots(cmdLine string, roots agent.ScratchRoots) ([]string, string) {

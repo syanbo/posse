@@ -387,12 +387,6 @@ func (s *session) agentIdentity() (string, uint64) {
 	return s.agent, s.agentGen
 }
 
-func (s *session) currentGen() uint64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.agentGen
-}
-
 // agentStillRuns 报告终端里的 agent 进程 name 还在：前台还是它，或者记着的进程组还活着
 // （agent 开着编辑器时前台让出去了）。
 func (s *session) agentStillRuns(name string) bool {

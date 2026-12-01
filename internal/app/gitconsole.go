@@ -748,11 +748,7 @@ func quoteArgs(args []string) string {
 	return strings.Join(q, " ")
 }
 
-// pollGitTrace 在轮询里调用：常驻进程的序号变了就取新的终端 git 命令。序号变小说明记录文件没了，从头取。
-func (a *app) pollGitTrace(ctx context.Context, seq int64) {
-	a.pollGitTraceRequest(ctx, seq, a.request())
-}
-
+// pollGitTraceRequest 在轮询里调用：常驻进程的序号变了就取新的终端 git 命令。序号变小说明记录文件没了，从头取。
 func (a *app) pollGitTraceRequest(ctx context.Context, seq int64, q appRequest) {
 	if !q.current() {
 		return

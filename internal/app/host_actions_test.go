@@ -23,7 +23,7 @@ func TestHostActionsViewer(t *testing.T) {
 	a.startRename(appL(), term)
 	a.renameTerminal(term.ID, "new name")
 	a.reclaimSize(appL(), term.ID)
-	a.resumeSession(appL(), history.Session{ID: "same-session"})
+	a.resumeSessionWith(appL(), history.Session{ID: "same-session"}, nil)
 	a.runPending()
 	if calls.Load() != 0 || a.renaming != "" || len(a.state.TermNames) != 0 || a.renameQ != nil || !a.workspaces[0].Terminals[0].PhoneSized {
 		t.Fatal("viewer changed terminal state or issued a write")
@@ -177,7 +177,7 @@ func TestHostActionsResumeChainAndLateResult(t *testing.T) {
 		}
 	}
 	f.mu.Unlock()
-	a.resumeSession(appL(), history.Session{ID: "same-session", Cwd: "/target/path"})
+	a.resumeSessionWith(appL(), history.Session{ID: "same-session", Cwd: "/target/path"}, nil)
 	awaitHostUpdate(t, a)
 	if a.confirmDo == nil {
 		t.Fatal("missing confirmation")
@@ -225,7 +225,7 @@ func TestHostActionsResumeConfirmation(t *testing.T) {
 		return nil, rpc.Errorf(rpc.CodeNotFound, "no workspace contains this session directory")
 	}
 	f.mu.Unlock()
-	a.resumeSession(appL(), history.Session{ID: "same-session", Cwd: "/target/path"})
+	a.resumeSessionWith(appL(), history.Session{ID: "same-session", Cwd: "/target/path"}, nil)
 	awaitHostUpdate(t, a)
 	if a.confirmDo == nil {
 		t.Fatal("missing add-project confirmation")

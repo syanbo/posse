@@ -81,7 +81,9 @@ func TestHistoryMarkdownImagesRemote(t *testing.T) {
 		if d == nil {
 			t.Fatal("missing detail")
 		}
-		tt := newTester(func(c *ui.Context) { a.messageView(c, sess, d.Messages[0], nil, false) }, 600, 300)
+		tt := newTester(func(c *ui.Context) {
+			a.messageViewOf(c, a.history.detail, sess, d.Messages[0], nil, false, a.history.detailReq)
+		}, 600, 300)
 		settle(tt)
 		if d.imgs == nil || d.imgs == previous {
 			t.Fatal("missing or reused host image loader")
@@ -118,7 +120,7 @@ func TestHistoryMarkdownImagesLocal(t *testing.T) {
 		a := &app{}
 		s := history.Session{ID: "local", Path: filepath.Join(root, "session.jsonl"), Cwd: cwd}
 		a.history.detail = &historyDetail{Session: s}
-		l := a.historyImages(s)
+		l := a.historyImagesFor(a.history.detail, s, a.history.detailReq)
 		if l == nil || l.root != root || l.dir != root {
 			t.Fatal("wrong local session root")
 		}
@@ -137,7 +139,7 @@ func TestHistoryImagesOnlyAssistant(t *testing.T) {
 	s := history.Session{ID: "local", Cwd: t.TempDir()}
 	a.history.detail = &historyDetail{Session: s}
 	tt := newTester(func(c *ui.Context) {
-		a.messageView(c, s, history.Message{Role: "tool", Text: "![tool](image.png)"}, nil, false)
+		a.messageViewOf(c, a.history.detail, s, history.Message{Role: "tool", Text: "![tool](image.png)"}, nil, false, a.history.detailReq)
 	}, 600, 300)
 	settle(tt)
 	if a.history.detail.imgs != nil {
@@ -152,7 +154,7 @@ func TestHistoryImagesCancelOnDetailChange(t *testing.T) {
 			s := history.Session{ID: "same", Path: "/repo/session.jsonl", Cwd: "/repo"}
 			d := &historyDetail{Session: s, request: a.request()}
 			a.history.detail = d
-			l := a.historyImages(s)
+			l := a.historyImagesFor(a.history.detail, s, a.history.detailReq)
 			defer l.close()
 			entered, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once
@@ -193,7 +195,7 @@ func TestHistoryImagesCancelOnDetailChange(t *testing.T) {
 				a.closeTargetPreviews()
 			case "identity":
 				takeRequestTestControl(t, a)
-				if a.historyImages(s) != nil {
+				if a.historyImagesFor(a.history.detail, s, a.history.detailReq) != nil {
 					t.Fatal("obsolete detail reused new identity")
 				}
 			case "released":

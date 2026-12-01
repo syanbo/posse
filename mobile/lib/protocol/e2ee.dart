@@ -435,15 +435,6 @@ Uint8List concat(List<Uint8List> parts) {
   return out;
 }
 
-bool bytesEqual(List<int> a, List<int> b) {
-  if (a.length != b.length) return false;
-  var diff = 0;
-  for (var i = 0; i < a.length; i++) {
-    diff |= a[i] ^ b[i];
-  }
-  return diff == 0;
-}
-
 bool _sameStrings(List<Object?> got, List<String> want) {
   if (got.length != want.length) return false;
   for (var i = 0; i < want.length; i++) {

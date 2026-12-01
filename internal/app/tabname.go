@@ -168,10 +168,6 @@ func (a *app) ackTermName(id, name string) {
 
 // confirmTermName 等在途轮询先提交界面更新，再撤掉本地覆盖。
 // refreshMu 同时保证后续轮询在成功回复之后取数，不会用旧结果把名字改回去。
-func (a *app) confirmTermName(id, name string) {
-	a.request().confirmTermName(id, name)
-}
-
 func (r appRequest) confirmTermName(id, name string) {
 	a := r.app
 	a.refreshMu.Lock()

@@ -146,12 +146,6 @@ abstract class AppLocalizations {
   /// **'Compact Context?'**
   String get chatCompactConfirm;
 
-  /// Chat: tooltip of the green dot on the agent icon.
-  ///
-  /// In en, this message translates to:
-  /// **'Connected to the Mac'**
-  String get chatConnected;
-
   /// Chat: status line while the phone connects to the computer.
   ///
   /// In en, this message translates to:
@@ -1279,12 +1273,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Drag one finger when zoomed in'**
   String get deskGestureZoomedDrag;
-
-  /// Remote Desktop: short status when the connection to the Mac has high latency.
-  ///
-  /// In en, this message translates to:
-  /// **'High Latency'**
-  String get deskHighLatency;
 
   /// Remote Desktop › connection settings sheet: field label.
   ///

@@ -4,14 +4,14 @@
 
 <p align="center">
   <strong>A native macOS terminal manager for AI coding agents.</strong><br/>
-  Run Claude Code, Codex, Cursor CLI and Grok Build side by side and see every status at a glance; keep managing them from your phone when you step away, and even control your Mac desktop remotely.
+  Run Claude Code, Codex, Cursor CLI, Grok Build, Antigravity and ZCode side by side and see every status at a glance; keep managing them from your phone when you step away, and even control your Mac desktop remotely.
 </p>
 
 <p align="center"><a href="README.md">简体中文</a> · English</p>
 
 <h3 align="center">Download Posse for Mac: <a href="https://posse.shaoyan.uk/Posse.dmg">Apple silicon</a> · <a href="https://posse.shaoyan.uk/Posse-Intel.dmg">Intel</a></h3>
 
-<p align="center">macOS 13+ · ~13.5 MB download</p>
+<p align="center">macOS 13+ · ~20 MB download</p>
 
 <p align="center">
   <img src="docs/assets/readme/hero.png" alt="Posse: the sidebar lists agent sessions and their status by project; the main area is split between Claude Code, a terminal and a README preview" width="100%" />
@@ -27,7 +27,7 @@
 ## Why Posse
 
 - **Close the window anytime; terminals keep running.** A single Go daemon hosts every terminal. Reopen the window and everything reattaches as it was, and upgrades don’t interrupt running agents.
-- **Light.** The window only attaches to terminals you can see, so it doesn’t get heavier as you open more agents. The download is about 13.5 MB and about 37 MB installed (Apple silicon; the Intel build is about 15 MB and 41 MB); the UI is drawn natively with [MyGo](https://github.com/egoist/mygo). The memory figure in the screenshot’s status bar is Posse plus the programs in its terminals (agents, MCP servers and so on).
+- **Light.** The window only attaches to terminals you can see, so it doesn’t get heavier as you open more agents. The download is about 20 MB and about 59 MB installed (Apple silicon, with embedded Tailscale and bundled Android device tools; the Intel download is about 23 MB); the UI is drawn natively with [MyGo](https://github.com/egoist/mygo). The memory figure in the screenshot’s status bar is Posse plus the programs in its terminals (agents, MCP servers and so on).
 - **Leaves your agent config alone.** Status comes from hooks injected at launch; nothing is written into the hooks in `~/.claude` or `~/.codex`.
 
 ## Features
@@ -80,14 +80,14 @@ Changes, side-by-side diffs, commit, rollback, stash, branch compare, Annotate a
 
 ### Session history
 
-Full-text search across sessions from all four agents; pick one and continue it in a new terminal.
+Full-text search across sessions from all six agents; pick one and continue it in a new terminal.
 
 </td>
 <td width="62%"><img src="docs/assets/readme/history.png" alt="Session history" width="100%" /></td>
 </tr>
 </table>
 
-Also: arbitrarily nested split panes, completion alerts and Dock badges, quick chats with ⇧⌘N, skill and MCP management, GitHub-style Markdown preview, web tabs for agents, plan usage and Prevent Sleep. See [`docs/features/`](docs/features) for details (in Chinese).
+Also: arbitrarily nested split panes, completion alerts and Dock badges, drafts with ⇧⌘N, multi-agent discussions and LAN collaboration, SSH remote workspaces (including macOS/Linux headless nodes), embedded Tailscale, Feishu/Lark multi-bot gateway, built-in Android device mirroring and `posse android` control, skill and MCP management, GitHub-style live Markdown preview, web tabs for agents, plan usage and Prevent Sleep. See [`docs/features/`](docs/features) for details (in Chinese).
 
 ## Install
 
@@ -126,12 +126,14 @@ posse task start --agent codex "Reproduce and fix the nil pointer at startup"   
 posse history search "reconnect"
 ```
 
-| Supported agent | Where status comes from | Approve permissions on phone |
+| Supported agent | Where status comes from | Approve permissions |
 | --- | --- | --- |
-| [Claude Code](https://github.com/anthropics/claude-code) | hooks | ✓ |
-| [Codex](https://github.com/openai/codex) | hooks | — |
+| [Claude Code](https://github.com/anthropics/claude-code) | OSC 7501 + hooks | Phone / Lark |
+| [Codex](https://github.com/openai/codex) | OSC 7501 + hooks | — |
 | [Cursor CLI](https://cursor.com/cli) | hooks | — |
-| [Grok Build](https://docs.x.ai/build/overview) | terminal title | — |
+| [Grok Build](https://docs.x.ai/build/overview) | OSC 7501 + terminal title | — |
+| Antigravity (`agy`) | OSC 7501 + hooks | Lark |
+| [ZCode](https://github.com/zai-org/ZCode) | plugin hooks | — |
 
 ## How it works
 

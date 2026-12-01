@@ -4,7 +4,7 @@ import UIKit
 import UserNotifications
 
 /// 推送通道 posse/push：通知权限、APNs token、推送密钥（存在 App Group，通知扩展解密用）、
-/// 点通知打开会话。方案见 docs/plans/push.md。
+/// 点通知打开会话。详见 docs/features/mobile.md。
 final class PushPlugin: NSObject, UNUserNotificationCenterDelegate {
   static let shared = PushPlugin()
   static let group = "group.com.neolabsapp.posse.mobile"

@@ -286,10 +286,10 @@ func TestAppRequestDetachedCleanupDoesNotPrune(t *testing.T) {
 		return nil, nil
 	}
 	f.mu.Unlock()
-	a.dropGoneWorktrees(context.Background(), []workspace{
+	a.dropGoneWorktreesRequest(context.Background(), []workspace{
 		{ID: "m", ProjectID: "p", Kind: "main", Path: root},
 		{ID: "w", ProjectID: "p", Kind: "worktree", Path: wt},
-	})
+	}, a.request())
 	if list := gitRun(t, root, "worktree", "list", "--porcelain"); !strings.Contains(list, "refs/heads/worker") {
 		t.Fatalf("detached request pruned worktree metadata: %s", list)
 	}

@@ -973,6 +973,13 @@ func TestDiscussionCodexContinuedStop(t *testing.T) {
 	}
 }
 
+func (s *session) setOSC(name, status string) (prev string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev, _ = s.setOSCLocked(name, status, "")
+	return prev
+}
+
 // 汇报后用户在 worker 里自己问了一轮：那一轮结束就放行，不因它没汇报卡住队列。
 func TestDiscussionCodexUserTurnAfterReport(t *testing.T) {
 	d, _, disc := newDiscDaemon(t)

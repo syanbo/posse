@@ -93,14 +93,6 @@ func (g *androidGesture) cancelAll() []androidInput {
 	return events
 }
 
-func (g *androidGesture) cancel() (androidInput, bool) {
-	events := g.cancelAll()
-	if len(events) == 0 {
-		return androidInput{}, false
-	}
-	return events[0], true
-}
-
 func (g *androidGesture) pointerEvents(p androidScreen, ev ui.InputEvent, focused bool) []androidInput {
 	// macOS 上 Ctrl+左键可能上报为右键（Button==1 且带 Ctrl）；普通右键忽略。
 	if ev.Button != 0 && !(ev.Button == 1 && ev.Mods&ui.Ctrl != 0) {
@@ -141,14 +133,6 @@ func (g *androidGesture) pointerEvents(p androidScreen, ev ui.InputEvent, focuse
 		return nil
 	}
 	return g.buildEvents(action, point, p, mode)
-}
-
-func (g *androidGesture) pointer(p androidScreen, ev ui.InputEvent, focused bool) (androidInput, bool) {
-	events := g.pointerEvents(p, ev, focused)
-	if len(events) == 0 {
-		return androidInput{}, false
-	}
-	return events[0], true
 }
 
 func isPrintableASCII(s string) bool {

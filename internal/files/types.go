@@ -8,10 +8,7 @@ import (
 // 一跳的类型推断：`picker.openAlbum()` 里 picker 是变量时，在当前文件里往上找它的声明，拿到类型名，
 // 再去类型的文件里找方法。只认单行的常见写法，不做作用域分析：取光标上方最近的一处声明。
 
-const (
-	typeName = `([\pL_][\pL\pN_.]*)`
-	identCh  = `[\pL\pN_$]`
-)
+const typeName = `([\pL_][\pL\pN_.]*)`
 
 // typePatternsFor 返回一类语言里变量 name 的声明写法，取到的分组是类型名。
 func typePatternsFor(f family, name string) []*regexp.Regexp {

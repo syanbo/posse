@@ -336,15 +336,6 @@ func (d *Daemon) titleWaiting(s *session, name string, gen uint64, title string)
 	}
 }
 
-// setOSC 记下当前 agent 经 7501 报的状态，返回它上一次报的（之前没报过或换了 agent 时为空）。
-// name 为空是不再以它为准（clear、换了 agent）。
-func (s *session) setOSC(name, status string) (prev string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	prev, _ = s.setOSCLocked(name, status, "")
-	return prev
-}
-
 func (s *session) setOSCLocked(name, status, msg string) (prev, prevMsg string) {
 	if s.osc == name && s.osc == s.agent {
 		prev, prevMsg = s.oscStatus, s.oscMsg
@@ -356,14 +347,8 @@ func (s *session) setOSCLocked(name, status, msg string) (prev, prevMsg string) 
 	return prev, prevMsg
 }
 
-// oscTurnBegun 报告 7501 报的工作中能不能算数：没有 hooks 的 agent（Grok，posse 派的、没人键入也一样）只有 7501；有 hooks 的和 Codex
+// oscTurnBegunLocked 报告 7501 报的工作中能不能算数：没有 hooks 的 agent（Grok，posse 派的、没人键入也一样）只有 7501；有 hooks 的和 Codex
 // 要等 hook 报过工作中，或者开始以 7501 为准之后有人往终端里输入过（Codex 启动时先报两秒工作中）。
-func (s *session) oscTurnBegun() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.oscTurnBegunLocked()
-}
-
 func (s *session) oscTurnBegunLocked() bool {
 	// 看的是这家有没有 hooks，不是 session.hooked：posse 启动的 Grok 也记成 hooked，但永远等不到 hook；
 	// Codex 不论带没带都这样，手动启动的要到第一个 hook 才记成带 hooks，没经同名脚本启动的根本没有

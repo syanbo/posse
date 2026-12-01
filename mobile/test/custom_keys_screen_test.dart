@@ -1,8 +1,4 @@
-import 'dart:io';
-import 'dart:ui' as ui;
-
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:posse_mobile/app_state.dart';
 import 'package:posse_mobile/settings/custom_keys.dart';
@@ -10,73 +6,50 @@ import 'package:posse_mobile/settings/custom_keys_screen.dart';
 import 'package:posse_mobile/terminal/terminal.dart';
 import 'package:posse_mobile/ui/theme.dart';
 
-import 'shot_fonts.dart';
 import 'package:posse_mobile/ui/reicon.dart';
 import 'reicon_finder.dart';
 
 void main() {
-  for (final brightness in Brightness.values) {
-    testWidgets(
-      'terminal drag order syncs with settings and persists ($brightness)',
-      (tester) async {
-        final shots = Platform.environment['POSSE_SHOTS_DIR'] ?? '';
-        if (shots.isNotEmpty) await loadShotFonts(tester);
-        await tester.binding.setSurfaceSize(const Size(390, 844));
-        addTearDown(() => tester.binding.setSurfaceSize(null));
-        final store = MemorySettingsStore();
-        final model = PosseAppModel(
-          store: MemoryPairingStore(),
-          settingsStore: store,
-        );
-        model.settings.barKeys = defaultBarKeys([
-          const CustomKey(kind: 'ctrl', label: '', value: 'r'),
-        ]);
-        final sent = <List<int>>[];
-        final actions = <String>[];
-        final boundaryKey = GlobalKey();
-        final nav = GlobalKey<NavigatorState>();
+  testWidgets(
+    'terminal drag order syncs with settings and persists',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final store = MemorySettingsStore();
+      final model = PosseAppModel(
+        store: MemoryPairingStore(),
+        settingsStore: store,
+      );
+      model.settings.barKeys = defaultBarKeys([
+        const CustomKey(kind: 'ctrl', label: '', value: 'r'),
+      ]);
+      final sent = <List<int>>[];
+      final actions = <String>[];
+      final nav = GlobalKey<NavigatorState>();
 
-        Future<void> showBar(PosseAppModel current) async {
-          await tester.pumpWidget(
-            MaterialApp(
-              debugShowCheckedModeBanner: false,
-              navigatorKey: nav,
-              theme: posseTheme(brightness),
-              home: Scaffold(
-                bottomNavigationBar: RepaintBoundary(
-                  key: boundaryKey,
-                  child: TerminalKeyBar(
-                    model: current,
-                    onKey: (bytes) async => sent.add(bytes),
-                    onCustom: (key) => sent.add(key.bytes),
-                    onExit: () => actions.add('exit'),
-                    onClear: () => actions.add('clear'),
-                    onImage: () => actions.add('image'),
-                    onPaste: () => actions.add('paste'),
-                    keyboardUp: false,
-                    onKeyboard: () => actions.add('keyboard'),
-                  ),
-                ),
+      Future<void> showBar(PosseAppModel current) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            debugShowCheckedModeBanner: false,
+            navigatorKey: nav,
+            theme: posseTheme(Brightness.dark),
+            home: Scaffold(
+              bottomNavigationBar: TerminalKeyBar(
+                model: current,
+                onKey: (bytes) async => sent.add(bytes),
+                onCustom: (key) => sent.add(key.bytes),
+                onExit: () => actions.add('exit'),
+                onClear: () => actions.add('clear'),
+                onImage: () => actions.add('image'),
+                onPaste: () => actions.add('paste'),
+                keyboardUp: false,
+                onKeyboard: () => actions.add('keyboard'),
               ),
             ),
-          );
-          await tester.pumpAndSettle();
-        }
-
-        Future<void> shot(String phase) async {
-          if (shots.isEmpty) return;
-          await tester.runAsync(() async {
-            final boundary =
-                boundaryKey.currentContext!.findRenderObject()!
-                    as RenderRepaintBoundary;
-            final image = await boundary.toImage(pixelRatio: 3);
-            final bytes = await image.toByteData(
-              format: ui.ImageByteFormat.png,
-            );
-            File('$shots/terminal-keys-$phase-${brightness.name}.png')
-                .writeAsBytesSync(bytes!.buffer.asUint8List());
-          });
-        }
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
 
         Future<void> drag(Offset from, Offset to, {bool hold = true}) async {
           final gesture = await tester.startGesture(from);
@@ -103,7 +76,6 @@ void main() {
         await showBar(model);
         final barElement = tester.element(find.byType(TerminalKeyBar));
         final keyboardAt = tester.getCenter(keyboard);
-        await shot('before');
         await drag(
           tester.getCenter(find.text('Esc')),
           tester.getCenter(image) - const Offset(15, 0),
@@ -122,7 +94,6 @@ void main() {
               .toList(),
           order(),
         );
-        await shot('after');
         final beforeHold = order();
         await tester.longPress(find.text('Esc'));
         await tester.pumpAndSettle();
@@ -210,10 +181,8 @@ void main() {
           lessThan(tester.getCenter(find.text('^R')).dx),
         );
         expect(tester.takeException(), isNull);
-        await shot('reopened');
       },
     );
-  }
 
   testWidgets('built-in keys are listed for sorting and the order resets', (
     tester,

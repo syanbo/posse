@@ -542,11 +542,7 @@ func (a *app) reloadOpenDetail() {
 	}()
 }
 
-// resumeSession 在 posse 里继续会话；会话目录不在任何工作区时，问一句再把目录加成项目。
-func (a *app) resumeSession(m locales.Messages, s history.Session) {
-	a.resumeSessionWith(m, s, nil)
-}
-
+// resumeSessionWith 在 posse 里继续会话；会话目录不在任何工作区时，问一句再把目录加成项目。
 func (a *app) resumeSessionWith(m locales.Messages, s history.Session, onResumed func()) {
 	r := a.request()
 	if !r.mayWrite() {
@@ -1663,10 +1659,6 @@ func (a *app) subagentButtons(c *ui.Context, parent history.Session, msgs []hist
 			}
 		}
 	}
-}
-
-func (a *app) messageView(c *ui.Context, s history.Session, m history.Message, ns []string, hit bool) {
-	a.messageViewOf(c, a.history.detail, s, m, ns, hit, a.history.detailReq)
 }
 
 func (a *app) messageViewOf(c *ui.Context, d *historyDetail, s history.Session, m history.Message, ns []string, hit bool, imageReq uint64) {

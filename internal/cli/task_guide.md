@@ -30,9 +30,9 @@ A spec must stand on its own; the worker cannot see your conversation. Name:
 
 - claude: `opus`, `sonnet`, `haiku`, `fable` or a full model ID; effort `low`, `medium`, `high`, `xhigh` or `max`; `--fast`/`--no-fast` overrides fast mode.
 - codex: an OpenAI model ID such as `gpt-5.5`; effort as in codex's `model_reasoning_effort`, e.g. `low`, `medium`, `high`, `xhigh`; `--fast`/`--no-fast` sets `service_tier`.
-- grok: a model from `grok models`; effort as in grok's `--reasoning-effort`.
+- grok: a model from `grok models`; effort as in grok's `--reasoning-effort`; no `--fast`.
 - cursor: a model from `cursor-agent models` (fast variants end in `-fast`); `--effort` needs `--model` and becomes `<model>[effort=<level>]`.
-- zcode: use `--agent zcode` with its configured default model and effort. If model setup is still required, the initial prompt waits for the ZCode terminal to be ready.
+- antigravity / zcode: antigravity passes `--model` and `--effort` through to `agy` (no `--fast`); zcode uses its configured default model and effort (if model setup is still required, the initial prompt waits until ready).
 
 A wrong name usually makes the worker fail at startup; `posse task show <task>` then shows the agent's error.
 
@@ -69,12 +69,12 @@ A wait that times out or returns nothing is a checkpoint, not a failure. After t
 ```sh
 posse workspace diff <workspace>     # what a worktree worker changed
 posse workspace merge <workspace>    # merge its branch into the project directory (both sides must be clean)
-posse task retry <task>              # start a new worker with the same spec, agent, model, effort and workspace
+posse task retry <task>              # start a new worker with the same spec, agent, model, effort, fast mode and workspace
 posse task close <task>              # close the worker terminal; stops the task if it is still running
 posse task list                      # your tasks and their state
 posse task show <task>               # spec, messages, summary, worker screen
 ```
 
 1. For each `done`, check the evidence the spec asked for; for a worktree, read `workspace diff` before you merge. If something is missing or wrong, `posse task send` the worker what to fix instead of starting over.
-2. For `failed`, first consider `posse task send` with what to try next if its worker is still there. For `exited`, `lost`, or a failure the same worker cannot fix, read the summary or the screen, then retry once with `posse task retry <task>` (add `--spec-file` to change the spec, `--model` or `--effort` to change the setting) or report it as unresolved. Never start an unrelated duplicate of a task.
+2. For `failed`, first consider `posse task send` with what to try next if its worker is still there. For `exited`, `lost`, or a failure the same worker cannot fix, read the summary or the screen, then retry once with `posse task retry <task>` (add `--spec`/`--spec-file` to change the spec, `--model`, `--effort`, or `--fast`/`--no-fast` to change the setting) or report it as unresolved. Never start an unrelated duplicate of a task.
 3. Leave worker terminals open after they report: they wait at the prompt for follow-ups and the user may want to talk to them. Close a worker with `posse task close` only when the user asks.

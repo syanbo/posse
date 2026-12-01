@@ -89,10 +89,6 @@ type messageContextFetcher interface {
 	ListRecentMessages(ctx context.Context, profile, chatID string, limit int) ([]FetchedMessage, error)
 }
 
-type botChatLister interface {
-	ListBotChats(ctx context.Context, profile string) (ChatListResult, error)
-}
-
 // CardActionEvent 对应 `lark-cli event consume card.action.trigger --as bot` 的扁平输出。
 type CardActionEvent struct {
 	EventID     string `json:"event_id"`

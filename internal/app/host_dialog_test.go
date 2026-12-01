@@ -260,11 +260,10 @@ func TestHostMenuTakeAndStatusDotStates(t *testing.T) {
 		!hasLabel(a.hostSwitchBuild(m), m.HostTake()) {
 		t.Fatal("viewing local host menu missing Take control")
 	}
-	// 本机正常控制态既不显示「释放控制」也不显示「接管控制」
+	// 本机正常控制态不显示「接管控制」
 	a.host.current = hostSnapshot{HostID: localHostID, Connected: true, Controlled: true}
-	if hasLabel(a.hostActionsBuild(m, remote.Host{ID: localHostID}, true), m.HostRelease()) ||
-		hasLabel(a.hostActionsBuild(m, remote.Host{ID: localHostID}, true), m.HostTake()) {
-		t.Fatal("controlled local host menu should omit Release and Take")
+	if hasLabel(a.hostActionsBuild(m, remote.Host{ID: localHostID}, true), m.HostTake()) {
+		t.Fatal("controlled local host menu should omit Take")
 	}
 
 	// 远端磁贴右下角连接状态枚举核对

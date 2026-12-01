@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:ui';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -75,11 +74,8 @@ void main() {
     expect(rect, const Rect.fromLTWH(-200, -100, 800, 400));
   });
 
-  test('test key bytes match desk cast, and port parsing rejects the ends', () {
-    expect(utf8.encode(deskTestSecret).length, 31);
-    expect(deskTestSecretBytes(), utf8.encode(deskTestSecret));
-    expect(deskTestNonceBytes().length, 16);
-    expect(parseDeskPort('47991'), deskDefaultPort);
+  test('port parsing rejects the ends', () {
+    expect(parseDeskPort('47991'), 47991);
     expect(parseDeskPort(' 80 '), 80);
     expect(parseDeskPort('0'), isNull);
     expect(parseDeskPort('65536'), isNull);

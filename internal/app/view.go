@@ -2644,11 +2644,7 @@ func (a *app) tabClose(c *ui.Context, term terminalInfo) {
 	}
 }
 
-// tabTooltip 是终端标签的悬停提示：完整的名字和标题，标签上只有图标或标题被截断时看得到全文。
-func tabTooltip(m locales.Messages, t terminalInfo) string {
-	return tabTooltipWith(m, t, "")
-}
-
+// tabTooltipWith 是终端标签的悬停提示：完整的名字和标题，标签上只有图标或标题被截断时看得到全文。
 func tabTooltipWith(m locales.Messages, t terminalInfo, fallback string) string {
 	name := agentTitle(t.Agent)
 	title := t.Name

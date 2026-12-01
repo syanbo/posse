@@ -1,12 +1,7 @@
-import 'dart:io';
-import 'dart:ui' as ui;
-
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'git_screen.dart';
-import 'shot_fonts.dart';
 
 import 'package:posse_mobile/git/git.dart';
 import 'package:posse_mobile/git/status.dart';
@@ -76,8 +71,6 @@ void main() {
     testWidgets('desktop status colors in tree and flat lists ($brightness)', (
       tester,
     ) async {
-      final dir = Platform.environment['POSSE_SHOTS_DIR'] ?? '';
-      if (dir.isNotEmpty) await loadShotFonts(tester);
       await tester.binding.setSurfaceSize(const Size(390, 1100));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       final dark = brightness == Brightness.dark;
@@ -124,24 +117,14 @@ void main() {
           {'path': 'conflict.txt', 'x': 'A', 'y': 'A', 'conflict': true},
         ],
       });
-      final key = GlobalKey();
       await tester.pumpWidget(
-        RepaintBoundary(
-          key: key,
-          child: MaterialApp(
-            debugShowCheckedModeBanner: false,
-            theme: theme.copyWith(
-              appBarTheme: theme.appBarTheme.copyWith(
-                titleTextStyle: theme.appBarTheme.titleTextStyle?.copyWith(
-                  fontFamily: 'Roboto',
-                ),
-              ),
-            ),
-            home: GitScreen(
-              title: 'Git',
-              loadStatus: () async => status,
-              loadDiff: (file) async => parseGitDiff({'path': file.path}),
-            ),
+        MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: theme,
+          home: GitScreen(
+            title: 'Git',
+            loadStatus: () async => status,
+            loadDiff: (file) async => parseGitDiff({'path': file.path}),
           ),
         ),
       );
@@ -169,19 +152,6 @@ void main() {
           findsOneWidget,
         );
         expect(tester.takeException(), isNull);
-        if (dir.isNotEmpty) {
-          await tester.runAsync(() async {
-            final boundary =
-                key.currentContext!.findRenderObject()!
-                    as RenderRepaintBoundary;
-            final image = await boundary.toImage(pixelRatio: 2);
-            final bytes = await image.toByteData(
-              format: ui.ImageByteFormat.png,
-            );
-            File('$dir/git-status-$mode-${brightness.name}.png')
-                .writeAsBytesSync(bytes!.buffer.asUint8List());
-          });
-        }
       }
       // 布局模式在各工作区间共用，恢复默认值避免影响后续测试。
       await tester.tap(find.text('按目录'));
@@ -200,7 +170,10 @@ void main() {
         {'path': 'b.bin', 'binary': true, 'added': 0, 'deleted': 0},
       ],
     });
-    expect(status.headline(zh), 'main  origin/main  领先 2');
+    expect(status.branch, 'main');
+    expect(status.upstream, 'origin/main');
+    expect(status.ahead, 2);
+    expect(status.behind, 0);
     expect(status.files.first.stats(zh), '+3 -1');
     expect(status.files.last.stats(zh), '二进制');
     // 子模块和嵌套仓库（带斜杠）是目录，名字不带斜杠

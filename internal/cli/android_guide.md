@@ -2,7 +2,7 @@
 
 Posse connects directly to local Android devices using its bundled ADB and scrcpy-server. Use `posse android` to inspect UI hierarchies, run touch/key actions, install/launch APKs, open deep links, read logcat, and capture screenshots without configuring any MCP server.
 
-Read-only commands (`devices`, `observe`, `top`, `logcat`, `screenshot`) work without prompting when a local device is ready. Interactive write actions (`tap`, `swipe`, `fill`, `key`, `batch`) require control permission for this terminal: if not yet granted, Posse prompts the user in the window ("Allow once" / "Allow session" / "Deny") and automatically opens the Android mirror pane once allowed. Every command accepts `--json`, `-s <serial>`, and `--timeout <dur>`.
+Read-only commands (`devices`, `observe`, `wait`, `top`, `logcat`, `screenshot`) work without prompting when a local device is ready. Interactive write actions (`tap`, `swipe`, `fill`, `key`, `batch`) require control permission for this terminal: if not yet granted, Posse prompts the user in the window ("Allow once" / "Allow session" / "Deny") and automatically opens the Android mirror pane once allowed. Every command accepts `--json`, `-s <serial>`, and `--timeout <dur>`.
 
 ## Fast workflow (prefer UI tree + dev tools over blind screenshots)
 
@@ -27,7 +27,7 @@ posse android screenshot --annotate                      # visual fallback with 
 | `screenshot [-o path] [--annotate]` | Save the latest decoded mirror frame as JPEG to `$TMPDIR` (or `-o`) and print its path and size. `--annotate` overlays `[eN]` markers on clickable/editable elements. |
 | `tap <eN \| x y> [--long \| --double] [--no-observe]` | Tap an element ref from the latest `observe` or physical pixel coordinates. Returns the updated UI tree by default. |
 | `swipe <x1 y1 x2 y2 \| up\|down\|left\|right> [--ms 300] [--no-observe]` | Swipe by physical coordinates or screen direction. Returns the updated UI tree by default. |
-| `fill <eN \| x y> <text> [--clear] [--enter] [--no-observe]` | Tap target input, optionally clear it, paste UTF-8 text via scrcpy clipboard paste, and optionally press Enter. |
+| `fill [eN \| x y] [text] [--clear] [--enter] [--no-observe]` | Optionally tap target input, optionally clear it, paste UTF-8 text via scrcpy clipboard paste (into target or current focus), and optionally press Enter. |
 | `key <back\|home\|recent\|enter\|wake\|dpadUp\|dpadDown\|dpadLeft\|dpadRight\|del\|tab\|escape> [--no-observe]` | Send an Android system or navigation key. |
 | `wait --present <cond> \| --absent <cond> [--timeout 10s] [--poll 250ms]` | Poll the full UI tree until every condition matches (`present`) or disappears on a readable foreground page (`absent`). Condition format: `text=...,label=...,id=...,type=...,trait=...` (repeatable). Exit code 3 on timeout. |
 | `batch [--no-observe]` | Read a JSON array of steps (`tap`, `swipe`, `fill`, `key`, `wait`) from stdin, execute sequentially under one control lock, stop on first error or user takeover, and return the final UI tree. |
@@ -37,7 +37,7 @@ posse android screenshot --annotate                      # visual fallback with 
 | `open-url <uri>` | Open a URL or app deep link (`ACTION_VIEW`). |
 | `top` | Print the current foreground package and Activity. |
 | `logcat [--pkg P] [--level V\|D\|I\|W\|E\|F] [--tag T] [--lines 100] [--since 30s] [--clear]` | Read recent logcat lines (or clear the buffer). |
-| `push <local> <remote>` / `pull <remote> <local>` | Transfer files to or from the device. |
+| `push <local-file> <remote-dir>` / `pull <remote> <local>` | Transfer files to or from the device (`push` places `<local-file>` inside `<remote-dir>`). |
 
 ## Rules & Limits
 

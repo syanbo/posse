@@ -461,19 +461,6 @@ func validateSnapshotStream(ctx context.Context, snap *os.File, snapPath, sum, f
 	}, nil
 }
 
-func sanitizeTag(v string) string {
-	var b strings.Builder
-	for _, r := range v {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-' {
-			b.WriteRune(r)
-		}
-	}
-	if b.Len() == 0 {
-		return "0"
-	}
-	return b.String()
-}
-
 func validDownloadURL(rawURL, baseURL string) error {
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Host == "" || u.User != nil {

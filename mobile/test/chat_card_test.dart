@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:posse_mobile/chat/chat.dart';
+import 'package:posse_mobile/chat/composer.dart';
 import 'package:posse_mobile/chat/echo.dart';
 import 'package:posse_mobile/chat/models.dart';
+import 'package:posse_mobile/chat/permission.dart';
 import 'package:posse_mobile/chat/prompt.dart';
+import 'package:posse_mobile/ui/theme.dart';
 
 ChatMessage line(String role, String text) {
   return ChatMessage(
@@ -126,5 +129,63 @@ void main() {
     expect(find.text('改一下标题'), findsOneWidget);
     expect(find.text('Puzzling… (12s · ↓ 1.2k tokens)'), findsOneWidget);
     expect(find.text('正在用 Bash…'), findsOneWidget);
+  });
+
+  test('stale tab state keeps a permission that just arrived', () {
+    var live = const LivePermission().receive(
+      requestId: 'r',
+      tool: 'Bash',
+      input: {'command': 'go test'},
+      alreadyWaiting: false,
+    );
+    live = live.observe(waiting: false);
+    expect(live.requestId, 'r');
+    expect(permissionSummary(live.input), 'go test');
+    live = live.observe(waiting: true);
+    live = live.settle();
+    expect(live.requestId, isNull);
+    expect(live.settled, isTrue);
+    live = live.observe(waiting: false);
+    expect(live.settled, isFalse);
+  });
+
+  test('summary stops at 200 runes', () {
+    final summary = permissionSummary({'file_path': '啊' * 230});
+    expect(summary.runes.length, 200);
+    expect(summary.contains('…'), isFalse);
+    expect(permissionBehavior(allowKey), 'allow');
+    expect(permissionBehavior(denyKey), 'deny');
+    expect(permissionBehavior('\r'), isNull);
+  });
+
+  testWidgets('single-line composer stays compact', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: posseTheme(Brightness.dark),
+        home: Scaffold(
+          bottomNavigationBar: ChatComposer(
+            controller: TextEditingController(),
+            images: const [],
+            sending: false,
+            connected: true,
+            ended: false,
+            hint: '回复',
+            onChanged: (_) {},
+            onSubmit: () {},
+            onPickImage: () {},
+            onRemoveImage: (_) {},
+            onPaste: () {},
+            onContentInserted: (_) {},
+          ),
+        ),
+      ),
+    );
+    final image = tester.getSize(find.byTooltip('发送图片'));
+    expect(image.height, 34);
+    // 框（含上下 4 的内边距和描边）加外边距 2 + 6
+    expect(
+      tester.getSize(find.byType(ChatComposer)).height,
+      lessThanOrEqualTo(52),
+    );
   });
 }

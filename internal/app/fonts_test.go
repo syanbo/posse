@@ -103,12 +103,6 @@ func TestFontRows(t *testing.T) {
 	}
 }
 
-func TestLocalizedFamily(t *testing.T) {
-	if got := localizedFamily("Menlo"); got != "Menlo" {
-		t.Errorf("localizedFamily(Menlo) = %q", got)
-	}
-}
-
 // 在列表里搜索后按回车选中第一个匹配的字体，按钮和终端用上它。
 func TestFontPickerSearchEnter(t *testing.T) {
 	a := previewApp(t)

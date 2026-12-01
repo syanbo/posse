@@ -104,12 +104,6 @@ func (h *hostSession) detach() hostLease {
 	return lease
 }
 
-// connect 接收已经建立的本机连接或 SSH 隧道。本机每个 daemon 实例只自动申请一次；
-// 用户主动发起的远端连接经 connectRemoteAt 传入 autoTakeRemote，无人控制且未主动释放时自动接管。
-func (h *hostSession) connect(ctx context.Context, base *client.Client) error {
-	return h.connectAt(ctx, base, h.snapshot().Generation)
-}
-
 // 发起 SSH 建连之前也可捕获 generation，排队和握手期间离开主机都会使它失效。
 func (h *hostSession) connectAt(ctx context.Context, base *client.Client, expectedGeneration uint64) error {
 	return h.connectAtMode(ctx, base, expectedGeneration, false)

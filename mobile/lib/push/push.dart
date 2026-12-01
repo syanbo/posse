@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 
 /// 推送的原生一侧（iOS 的 PushPlugin.swift）：通知权限、APNs token、推送密钥、角标、点过的通知。
-/// 方案见 docs/plans/push.md。测试里换成假的。
+/// 详见 docs/features/mobile.md。测试里换成假的。
 class PushAuthorization {
   const PushAuthorization(
     this.status, {

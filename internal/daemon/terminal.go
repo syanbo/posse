@@ -117,17 +117,12 @@ func (d *Daemon) terminalInfoWithLark(s *session, isLark bool) terminalInfo {
 	return info
 }
 
-// startAgent 启动 agent；Claude 的会话 ID 在启动前就确定了。
-func (d *Daemon) startAgent(w store.Workspace, name string, model agent.Model, prompt string, cols, rows int, env ...string) (*session, error) {
-	return d.startAgentIn(w, "", name, model, prompt, cols, rows, env...)
-}
-
 // startAgentValidated 供已在建工作区前做过快速能力预检的入口调用，请求内复用预检结果，避免 setup 期间目录刷新造成 worktree 残留。
 func (d *Daemon) startAgentValidated(w store.Workspace, name string, model agent.Model, prompt string, cols, rows int, env ...string) (*session, error) {
 	return d.startAgentWith(d.launchTerminal, w, "", name, model, prompt, cols, rows, false, env...)
 }
 
-// startAgentIn 同 startAgent，dir 不为空时在这个目录启动（聊天工作区的子文件夹），否则在工作区目录。
+// startAgentIn 启动 agent；dir 不为空时在这个目录启动（聊天工作区的子文件夹），否则在工作区目录。
 func (d *Daemon) startAgentIn(w store.Workspace, dir, name string, model agent.Model, prompt string, cols, rows int, env ...string) (*session, error) {
 	return d.startAgentWith(d.launchTerminal, w, dir, name, model, prompt, cols, rows, true, env...)
 }

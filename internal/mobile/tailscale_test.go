@@ -24,8 +24,6 @@ type fakeTSProvider struct {
 	failTCP      bool
 	udpAddr      net.Addr
 	tcpAddr      net.Addr
-	udpPC        net.PacketConn
-	tcpLN        net.Listener
 	udpListenCnt int
 	tcpListenCnt int
 }
@@ -46,12 +44,6 @@ func (f *fakeTSProvider) Generation() uint64 {
 		return 1
 	}
 	return f.gen
-}
-
-func (f *fakeTSProvider) SetIP(ip string) {
-	f.mu.Lock()
-	f.ip = ip
-	f.mu.Unlock()
 }
 
 func (f *fakeTSProvider) BumpGen() {
@@ -76,7 +68,6 @@ func (f *fakeTSProvider) ListenPacket(port int) (net.PacketConn, error) {
 	}
 	f.mu.Lock()
 	f.udpAddr = pc.LocalAddr()
-	f.udpPC = pc
 	f.udpListenCnt++
 	f.mu.Unlock()
 	return pc, nil
@@ -95,7 +86,6 @@ func (f *fakeTSProvider) ListenTCP(port int) (net.Listener, error) {
 	}
 	f.mu.Lock()
 	f.tcpAddr = ln.Addr()
-	f.tcpLN = ln
 	f.tcpListenCnt++
 	f.mu.Unlock()
 	return ln, nil

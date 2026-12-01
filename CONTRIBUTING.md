@@ -7,8 +7,10 @@
 ```sh
 export GOPROXY=https://goproxy.cn,direct   # 国内网络
 . scripts/ts-tags.sh && posse_apply_ts_tags && go build -o bin/posse ./cmd/posse
-go vet ./... && go test ./... && go tool mygo vet && go tool mygo i18n check
+go vet ./... && env -u GIT_TRACE2_EVENT -u GIT_TRACE2_ENV_VARS go test ./... && go tool mygo vet && go tool mygo i18n check
 ```
+
+注：在 Posse 内置终端里跑测试会继承日常常驻进程的 `GIT_TRACE2_EVENT`，上面用 `env -u` 清除它以免 `internal/daemon` 的 `TestGitTrace` 失败。
 
 改了界面就用离屏预览自查：`POSSE_PREVIEW_DIR=/tmp/posse-preview go test ./internal/app -run TestPreview`。
 
@@ -34,8 +36,10 @@ Issues and PRs are welcome. Conventions, architecture and per-module notes live 
 
 ```sh
 . scripts/ts-tags.sh && posse_apply_ts_tags && go build -o bin/posse ./cmd/posse
-go vet ./... && go test ./... && go tool mygo vet && go tool mygo i18n check
+go vet ./... && env -u GIT_TRACE2_EVENT -u GIT_TRACE2_ENV_VARS go test ./... && go tool mygo vet && go tool mygo i18n check
 ```
+
+Note: inside a Posse terminal, `GIT_TRACE2_EVENT` is inherited from the daemon and breaks `internal/daemon`’s `TestGitTrace`; `env -u` above avoids that.
 
 After UI changes, check the off-screen previews: `POSSE_PREVIEW_DIR=/tmp/posse-preview go test ./internal/app -run TestPreview`.
 

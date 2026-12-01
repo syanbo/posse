@@ -242,7 +242,7 @@ func TestAndroidStatusBarChipAndWirelessDialog(t *testing.T) {
 			ui.Spacer(c)
 			a.statusBar(c, w)
 		})
-		a.androidWirelessDialog(c)
+		a.androidWirelessDialogFor(c, a.windowOwner().win)
 	}, 800, 460)
 	tt.Frame()
 	if !tt.HasText("2 台") {

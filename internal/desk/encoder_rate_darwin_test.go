@@ -69,15 +69,17 @@ func newScreenLike(t *testing.T, w, h int) *screenLike {
 		t.Fatal(err)
 	}
 	s := &screenLike{w: w, h: h,
-		lock:   mustFn[func(uintptr, uintptr) int32](cv, "CVPixelBufferLockBaseAddress"),
-		unlock: mustFn[func(uintptr, uintptr) int32](cv, "CVPixelBufferUnlockBaseAddress"),
-		plane:  mustFn[func(uintptr, uintptr) unsafe.Pointer](cv, "CVPixelBufferGetBaseAddressOfPlane"),
-		stride: mustFn[func(uintptr, uintptr) uintptr](cv, "CVPixelBufferGetBytesPerRowOfPlane"),
+		lock:    mustFn[func(uintptr, uintptr) int32](cv, "CVPixelBufferLockBaseAddress"),
+		unlock:  mustFn[func(uintptr, uintptr) int32](cv, "CVPixelBufferUnlockBaseAddress"),
+		plane:   mustFn[func(uintptr, uintptr) unsafe.Pointer](cv, "CVPixelBufferGetBaseAddressOfPlane"),
+		stride:  mustFn[func(uintptr, uintptr) uintptr](cv, "CVPixelBufferGetBytesPerRowOfPlane"),
+		release: mustFn[func(uintptr)](cv, "CVPixelBufferRelease"),
 	}
 	create := mustFn[func(uintptr, uintptr, uintptr, uint32, uintptr, *uintptr) int32](cv, "CVPixelBufferCreate")
 	if rc := create(0, uintptr(w), uintptr(h), pixel420v, 0, &s.buf); rc != 0 {
 		t.Fatal(rc)
 	}
+	t.Cleanup(func() { s.release(s.buf) })
 	return s
 }
 
