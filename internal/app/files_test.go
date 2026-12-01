@@ -13,6 +13,7 @@ import (
 
 	"posse/internal/client"
 	"posse/internal/files"
+	"posse/internal/gitx"
 	"posse/locales"
 )
 
@@ -1064,13 +1065,13 @@ func TestAttachedShowsBranch(t *testing.T) {
 		{ID: "m", ProjectID: "p", Name: "main", Kind: "main", Project: "godfrey", Label: "godfrey/main", Path: repo},
 		{ID: "a", ProjectID: "p", Name: "godfrey", Kind: "folder", Project: "godfrey", Label: "godfrey/godfrey", Path: wt},
 	}
-	showBranches(ws)
+	showBranches(ws, gitx.HeadRef)
 	if ws[0].Shown != "" || ws[1].Shown != "feat_tz" || displayName(&ws[1]) != "godfrey/feat_tz" {
 		t.Fatalf("shown %q %q, title %q", ws[0].Shown, ws[1].Shown, displayName(&ws[1]))
 	}
 	gitRun(t, wt, "checkout", "-q", "--detach")
 	ws[1].Shown = ""
-	showBranches(ws)
+	showBranches(ws, gitx.HeadRef)
 	if ws[1].Shown != "" || displayName(&ws[1]) != "godfrey/godfrey" {
 		t.Fatalf("detached shown %q", ws[1].Shown)
 	}

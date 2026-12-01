@@ -261,6 +261,7 @@ type app struct {
 	setBadge       func(int)             // 测试替换系统角标输出，nil 时调用 MyGo
 	lastTask       map[string]string     // 任务 ID → 上次看到的状态和待回复数，用于通知
 	// 轮询上次交给界面的数据，没变就不更新界面；refreshMu 保护
+	workspaceHeads workspaceHeadCache
 	lastPoll       *pollResult
 	lastPollClient *client.Client       // 换身份后的首轮必须重新提交，旧回调可能在主线程排队时失效
 	diffAt         map[string]time.Time // worktree 工作区 ID → 上次统计改动的时间
@@ -828,16 +829,6 @@ func (a *app) refreshRequest(q appRequest) {
 	if err == nil {
 		err = q.invoke(ctx, "workspace.list", nil, &r.workspaces)
 		if !q.client.Remote {
-			// 常驻进程只在建工作区时记分支，main 工作区切分支后就过时了；以 HEAD 为准
-			for i := range r.workspaces {
-				// 多仓库的 worktree 工作区根目录不是仓库，往上找到的是不相干的仓库；分支用记下的那个
-				if len(r.workspaces[i].Repos) > 0 {
-					continue
-				}
-				if b := gitx.Head(r.workspaces[i].Path); b != "" {
-					r.workspaces[i].Branch = b
-				}
-			}
 			r.workspaces = a.dropGoneWorktreesRequest(ctx, r.workspaces, q)
 			for i := range r.workspaces {
 				if _, err := os.Stat(r.workspaces[i].Path); errors.Is(err, fs.ErrNotExist) {
@@ -845,7 +836,7 @@ func (a *app) refreshRequest(q appRequest) {
 					r.workspaces[i].Missing, r.workspaces[i].Branch = true, ""
 				}
 			}
-			showBranches(r.workspaces)
+			a.workspaceHeads.apply(a.windowContext(), r.workspaces, gitx.HeadRef)
 		}
 	}
 	if err == nil {
@@ -1887,7 +1878,7 @@ func (a *app) askRemoveProject(m locales.Messages, w workspace) {
 }
 
 // showBranches 给从别处加进来的 worktree 填上显示名 Shown：当前分支，游离时不填。
-func showBranches(ws []workspace) {
+func showBranches(ws []workspace, headRef func(string) (string, bool)) {
 	mainPath := map[string]string{}
 	for _, w := range ws {
 		if w.Kind == "main" {
@@ -1897,7 +1888,7 @@ func showBranches(ws []workspace) {
 	for i := range ws {
 		w := &ws[i]
 		if m := mainPath[w.ProjectID]; w.Kind == "folder" && !w.Missing && m != "" && filepath.Clean(w.Path) != filepath.Clean(m) {
-			if head, detached := gitx.HeadRef(w.Path); head != "" && !detached {
+			if head, detached := headRef(w.Path); head != "" && !detached {
 				w.Shown = head
 			}
 		}
