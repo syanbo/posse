@@ -450,6 +450,10 @@ func toggleChipPad(c *ui.Context, label, tip string, on bool, pad float32) bool 
 func (a *app) docArea(c *ui.Context, w *workspace, v *filesView, d *fileDoc, scope ui.Element) {
 	t := c.Theme()
 	d.ed.ReadOnly = !a.canEditDoc(d)
+	if d.hist != nil {
+		a.historyDocView(c, w, v, d)
+		return
+	}
 	if d.web != nil {
 		if d.web.view == nil {
 			a.docMessage(c, v, d, d.errText(L(c)))
@@ -606,6 +610,8 @@ func docDetail(m locales.Messages, d *fileDoc, names map[string]int) string {
 		return d.diff.tabLabel(m)
 	case d.comp != nil:
 		return m.FilesCompareDetail()
+	case d.hist != nil:
+		return ""
 	case names[d.name(m)] > 1:
 		return filepath.Base(filepath.Dir(d.path))
 	}
@@ -643,8 +649,12 @@ func (a *app) documentTab(c *ui.Context, d *fileDoc, detail, tip string, active 
 	hovered, closeClicked := row.Hovered(), false
 	modified := d.isModified()
 	row.Children(func() {
-		svg, color := docIcon(t, d)
-		ui.Icon(c, svg).FontSize(smallIcon()).TextColor(color).Shrink(0)
+		if d.hist != nil {
+			agentTile(c, d.hist.currentSession().Agent, smallIcon())
+		} else {
+			svg, color := docIcon(t, d)
+			ui.Icon(c, svg).FontSize(smallIcon()).TextColor(color).Shrink(0)
+		}
 		name := ui.Text(c, d.name(L(c))).FontSize(fsSmall).SingleLine().MaxWidth(180)
 		tabText(c, name, active)
 		if d.isPreview() {
@@ -681,6 +691,8 @@ func (a *app) docTab(c *ui.Context, w *workspace, v *filesView, d *fileDoc, deta
 	tip := shortPath(d.path)
 	if d.web != nil {
 		tip = d.web.url
+	} else if d.hist != nil {
+		tip = d.hist.tooltip()
 	}
 	row, closed := a.documentTab(c.Key(docKey(d)), d, detail, tip, active)
 	a.revealTab(row, i, docKey(d), active)
@@ -731,6 +743,13 @@ func (a *app) docTabMenu(c *ui.Context, m *popMenu, v *filesView, d *fileDoc) {
 	if w := a.workspace(v.wsID); w != nil {
 		m.Separator()
 		a.columnMenu(L(c), m, w, docKey(d))
+	}
+	if d.hist != nil {
+		m.Separator()
+		if m.Item(L(c).HistoryOpenInPage()).Icon(iconHistory).Chosen() {
+			a.openSessionInHistoryBoard(d.hist.currentSession(), d.hist.hitSeq)
+		}
+		return
 	}
 	if d.virtual() {
 		return

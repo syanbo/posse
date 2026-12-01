@@ -2,6 +2,8 @@ package history
 
 import (
 	"context"
+	"database/sql"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -534,5 +536,97 @@ func TestParserReparseRetriesFailedFile(t *testing.T) {
 	x.db.QueryRowContext(ctx, `SELECT size FROM sessions WHERE id=?`, id).Scan(&got)
 	if got != size {
 		t.Fatalf("not reread after the file became readable: size %d, want %d", got, size)
+	}
+}
+
+func TestSessionEffortCursorModelAndPreview(t *testing.T) {
+	home := t.TempDir()
+	const (
+		codexID  = "22222222-2222-4222-8222-222222222222"
+		cursorID = "44444444-4444-4444-8444-444444444444"
+	)
+	claude := filepath.Join(home, ".claude", "projects", "-p", claudeSID+".jsonl")
+	writeFile(t, claude,
+		`{"type":"user","timestamp":"2026-10-01T10:00:00Z","cwd":"/work/app","message":{"role":"user","content":"先看日志"}}`,
+		`{"type":"assistant","timestamp":"2026-10-01T10:00:02Z","effort":"high","message":{"role":"assistant","model":"claude-opus-5-5","content":[{"type":"thinking","thinking":"内部思考"},{"type":"text","text":"查完了，没报错。"},{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}`,
+	)
+	codex := filepath.Join(home, ".codex", "sessions", "2026", "10", "01", "rollout-2026-10-01-"+codexID+".jsonl")
+	writeFile(t, codex,
+		`{"timestamp":"2026-10-01T10:00:00Z","type":"session_meta","payload":{"id":"`+codexID+`","timestamp":"2026-10-01T10:00:00Z","cwd":"/work/app"}}`,
+		`{"timestamp":"2026-10-01T10:00:01Z","type":"turn_context","payload":{"cwd":"/work/app","model":"gpt-6.2-sol","effort":"xhigh","summary":"none"}}`,
+		`{"timestamp":"2026-10-01T10:00:02Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"合并分支"}]}}`,
+		`{"timestamp":"2026-10-01T10:00:03Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"已合入"}]}}`,
+	)
+	cursorDir := filepath.Join(home, ".cursor", "chats", "hash1", cursorID)
+	writeFile(t, filepath.Join(home, ".cursor", "projects", "p", "agent-transcripts", cursorID, cursorID+".jsonl"),
+		`{"role":"user","message":{"content":[{"type":"text","text":"<user_query>修一下样式</user_query>"}]}}`,
+		`{"role":"assistant","message":{"content":[{"type":"text","text":"改好了"}]}}`,
+	)
+	writeFile(t, filepath.Join(cursorDir, "meta.json"),
+		`{"schemaVersion":1,"createdAtMs":1790000000000,"title":"Cursor 样式","updatedAtMs":1790500000000,"cwd":"/work/app"}`)
+	storeDB, err := sql.Open("sqlite", filepath.Join(cursorDir, "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := storeDB.Exec(`CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	metaHex := hex.EncodeToString([]byte(`{"lastUsedModel":"gpt-5.4-high-fast"}`))
+	if _, err := storeDB.Exec(`INSERT INTO meta(key, value) VALUES('0', ?)`, metaHex); err != nil {
+		t.Fatal(err)
+	}
+	storeDB.Close()
+
+	x := openIndex(t)
+	update(t, x, home)
+	ss, err := x.Sessions(context.Background(), ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byAgent := map[string]Session{}
+	for _, s := range ss {
+		byAgent[s.Agent] = s
+	}
+	if s := byAgent["claude"]; s.Effort != "high" || s.PrevMsg == nil || s.PrevMsg.Role != "user" || s.PrevMsg.Text != "先看日志" ||
+		s.LastMsg == nil || s.LastMsg.Role != "assistant" || s.LastMsg.Text != "查完了，没报错。" {
+		t.Fatalf("claude session = %+v", s)
+	}
+	if s := byAgent["codex"]; s.Model != "gpt-6.2-sol" || s.Effort != "xhigh" ||
+		s.PrevMsg == nil || s.PrevMsg.Text != "合并分支" || s.LastMsg == nil || s.LastMsg.Text != "已合入" {
+		t.Fatalf("codex session = %+v", s)
+	}
+	if s := byAgent["cursor"]; s.Model != "gpt-5.4-high-fast" || s.LastMsg == nil || s.LastMsg.Text != "改好了" {
+		t.Fatalf("cursor session = %+v", s)
+	}
+
+	// 增量追加后，PrevMsg / LastMsg 与 Effort 滚动更新
+	appendFile(t, claude,
+		`{"type":"user","timestamp":"2026-10-01T10:01:00Z","cwd":"/work/app","message":{"role":"user","content":"再发一版"}}`,
+		`{"type":"assistant","timestamp":"2026-10-01T10:01:05Z","perTurnEffort":"max","message":{"role":"assistant","model":"claude-opus-5-5","content":[{"type":"text","text":"好的"}]}}`,
+	)
+	update(t, x, home)
+	ss, err = x.Sessions(context.Background(), ListOptions{Agent: "claude"})
+	if err != nil || len(ss) != 1 {
+		t.Fatalf("claude after append: %+v %v", ss, err)
+	}
+	if ss[0].Effort != "max" || ss[0].PrevMsg == nil || ss[0].PrevMsg.Text != "再发一版" || ss[0].LastMsg == nil || ss[0].LastMsg.Text != "好的" {
+		t.Fatalf("claude incremental preview/effort = %+v", ss[0])
+	}
+	// 主会话里的 isSidechain 副本不应污染主会话模型与思考深度；切到不带 effort 的新模型时应清空旧 Effort
+	appendFile(t, claude,
+		`{"type":"assistant","isSidechain":true,"timestamp":"2026-10-01T10:02:00Z","effort":"low","message":{"role":"assistant","model":"claude-haiku-4-5","content":[{"type":"text","text":"sidechain"}]}}`,
+	)
+	update(t, x, home)
+	ss, err = x.Sessions(context.Background(), ListOptions{Agent: "claude"})
+	if err != nil || len(ss) != 1 || ss[0].Model != "claude-opus-5-5" || ss[0].Effort != "max" {
+		t.Fatalf("sidechain polluted main session model/effort: %+v %v", ss, err)
+	}
+	appendFile(t, claude,
+		`{"type":"assistant","timestamp":"2026-10-01T10:03:00Z","message":{"role":"assistant","model":"claude-haiku-4-5","content":[{"type":"text","text":"切轻量模型"}]}}`,
+	)
+	update(t, x, home)
+	ss, err = x.Sessions(context.Background(), ListOptions{Agent: "claude"})
+	if err != nil || len(ss) != 1 || ss[0].Model != "claude-haiku-4-5" || ss[0].Effort != "" {
+		t.Fatalf("switching to model without effort kept stale effort: %+v %v", ss, err)
 	}
 }

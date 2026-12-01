@@ -3916,6 +3916,28 @@
       }
     }
   },
+  "historyExpandChildren": "Expand {count, plural, one {# sub-session} other {# sub-sessions}}",
+  "@historyExpandChildren": {
+    "description": "History: tooltip and accessible label on the toggle that expands nested child sessions.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "historyCollapseChildren": "Collapse {count, plural, one {# sub-session} other {# sub-sessions}}",
+  "@historyCollapseChildren": {
+    "description": "History: tooltip and accessible label on the toggle that collapses nested child sessions.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "historyOpenInPage": "Open in History",
+  "@historyOpenInPage": {
+    "description": "Context menu item on a workspace history tab or project history card to jump to the global History page."
+  },
   "historyIndexing": "Building the index…",
   "@historyIndexing": {
     "description": "History: notice while the index is being built and the total is unknown."

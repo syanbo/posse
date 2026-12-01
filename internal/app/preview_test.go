@@ -149,10 +149,14 @@ func previewHistory(a *app, query string) {
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	sinceMidnight := now.Sub(today)
 	sessions := []history.Session{
-		{Agent: "claude", ID: "s1", Title: "Orca 到 mygo 迁移方案", Cwd: home + "/Desktop/AI/Apps", UpdatedAt: now.Add(-min(20*time.Minute, sinceMidnight/4)), Messages: 412, Model: "claude-opus-5-5"},
-		{Agent: "grok", ID: "s2", Title: "清理磁盘", Cwd: home + "/Desktop/AI/Grok", Branch: "main", UpdatedAt: now.Add(-min(3*time.Hour, sinceMidnight/2)), Messages: 630, Model: "grok-4.7-build"},
-		{Agent: "codex", ID: "s3", Title: "0927｜文档｜统一去除章节标题序号", Cwd: home + "/Desktop/AI/Claude", UpdatedAt: today.AddDate(0, 0, -1).Add(12 * time.Hour), Messages: 15, Model: "gpt-6-astra"},
-		{Agent: "cursor", ID: "s4", Title: "TikTok Ark Video", Cwd: home + "/Desktop/AI/Video/Halloween-3", UpdatedAt: now.Add(-50 * time.Hour), Messages: 58},
+		{Agent: "claude", ID: "s1", Title: "Orca 到 mygo 迁移方案", Cwd: home + "/Desktop/AI/Apps", UpdatedAt: now.Add(-min(20*time.Minute, sinceMidnight/4)), Messages: 412, Model: "claude-opus-5-5", Effort: "high",
+			LastMsg: &history.PreviewLine{Role: "assistant", Text: "已经完成窗口主循环和终端渲染层迁移，下一步把剩余菜单和快捷键接入。"}},
+		{Agent: "grok", ID: "s2", Title: "清理磁盘", Cwd: home + "/Desktop/AI/Grok", Branch: "main", UpdatedAt: now.Add(-min(3*time.Hour, sinceMidnight/2)), Messages: 630, Model: "grok-4.7-build",
+			PrevMsg: &history.PreviewLine{Role: "user", Text: "DerivedData 删掉吧"},
+			LastMsg: &history.PreviewLine{Role: "assistant", Text: "已清理 31 GB"}},
+		{Agent: "codex", ID: "s3", Title: "0927｜文档｜统一去除章节标题序号", Cwd: home + "/Desktop/AI/Claude", UpdatedAt: today.AddDate(0, 0, -1).Add(12 * time.Hour), Messages: 15, Model: "gpt-6-astra", Effort: "xhigh",
+			LastMsg: &history.PreviewLine{Role: "assistant", Text: "已统一移除所有章节标题数字前缀并核对目录链接。"}},
+		{Agent: "cursor", ID: "s4", Title: "TikTok Ark Video", Cwd: home + "/Desktop/AI/Video/Halloween-3", UpdatedAt: now.Add(-50 * time.Hour), Messages: 58, Model: "gpt-5.4-high-fast"},
 		{Agent: "claude", ID: "s5", Title: "0918｜修复｜im_sdk 拉黑后消息页空转鉴权问题", Cwd: home + "/Desktop/AI/Works", UpdatedAt: now.Add(-12 * 24 * time.Hour), Messages: 96},
 		{Agent: "grok", ID: "s6", Title: "Ghostty 快捷键与浅色主题轮播", Cwd: home + "/Desktop/AI/Grok", UpdatedAt: now.Add(-46 * 24 * time.Hour), Messages: 72},
 	}

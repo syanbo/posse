@@ -1,0 +1,291 @@
+package app
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"posse/internal/errtext"
+	"posse/internal/history"
+	"posse/internal/rpc"
+)
+
+// historyDoc 是工作区顶部标签栏里打开的历史会话消息标签（挂在 fileDoc 上，属于虚拟文档）。
+type historyDoc struct {
+	session  history.Session // 未读出详情前用来显示标签名、图标和提示
+	req      uint64
+	cancel   context.CancelFunc
+	loading  bool
+	err      string
+	detail   *historyDetail
+	tools    bool
+	messages ui.ListState
+	placed   bool
+	hitSeq   int
+	query    string
+	gen      uint64 // 最近一次加载对应的 daemon.HistoryGen，索引推进时自动重载
+}
+
+func historyDocPath(s history.Session) string { return "history:" + sessionKey(s) }
+
+func newHistoryDoc(path string, s history.Session, hitSeq int, query string, gen uint64, preview bool) *fileDoc {
+	return &fileDoc{
+		fileDocument: &fileDocument{path: path, started: true},
+		hist: &historyDoc{
+			session: s,
+			loading: true,
+			hitSeq:  hitSeq,
+			query:   query,
+			gen:     gen,
+		},
+		transient: preview,
+		focus:     true,
+	}
+}
+
+func (hd *historyDoc) currentSession() history.Session {
+	if hd.detail != nil {
+		return hd.detail.Session
+	}
+	return hd.session
+}
+
+func (hd *historyDoc) name() string {
+	s := hd.currentSession()
+	return cmp.Or(oneLine(s.Title), s.ID)
+}
+
+func (hd *historyDoc) tooltip() string {
+	s := hd.currentSession()
+	title := hd.name()
+	if s.Cwd != "" {
+		return title + "\n" + shortPath(s.Cwd)
+	}
+	return title
+}
+
+func closeHistoryDoc(d *fileDoc) {
+	if d == nil || d.hist == nil {
+		return
+	}
+	if d.hist.cancel != nil {
+		d.hist.cancel()
+		d.hist.cancel = nil
+	}
+	d.hist.req++
+	d.hist.detail.closeImages()
+	d.hist.detail = nil
+}
+
+// openHistoryTab 在工作区顶部标签栏里打开历史会话消息；preview 为真时复用焦点格里现有的预览标签，双击可转为常驻。
+func (a *app) openHistoryTab(w *workspace, s history.Session, hit *history.Hit, query string, preview bool) {
+	if w == nil {
+		return
+	}
+	if a.parkedPreviewCol(w) == a.pane {
+		a.clearParkedPreview()
+	}
+	v := a.showFiles(w)
+	path := historyDocPath(s)
+	seq, q := -1, ""
+	if hit != nil {
+		if hit.Role != "title" {
+			seq = hit.Seq
+		}
+		q = strings.TrimSpace(query)
+	}
+	inFocus := func(x *fileDoc) bool {
+		return w.ID != a.selected || !a.splitShown() || a.colOf(docKey(x)) == a.pane
+	}
+	var d *fileDoc
+	for _, x := range v.docs {
+		if x.path != path {
+			continue
+		}
+		if d == nil {
+			d = x
+		}
+		if inFocus(x) {
+			d = x
+			break
+		}
+	}
+	replaceable := func(x *fileDoc) bool {
+		return x.isPreview() && inFocus(x)
+	}
+	switch {
+	case d != nil:
+		d.transient = d.transient && preview
+		if hd := d.hist; hd != nil {
+			hd.session = s
+			if hit != nil {
+				if hd.hitSeq != seq || hd.query != q {
+					hd.hitSeq, hd.query, hd.placed = seq, q, false
+				}
+			} else if hd.hitSeq >= 0 || hd.query != "" {
+				hd.hitSeq, hd.query = -1, ""
+			}
+			if hd.detail == nil && !hd.loading {
+				a.loadHistoryDoc(d, false)
+			}
+		}
+	case preview && slices.ContainsFunc(v.docs, replaceable):
+		i := slices.IndexFunc(v.docs, replaceable)
+		oldKey := docKey(v.docs[i])
+		v.docs[i].releaseView()
+		d = newHistoryDoc(path, s, seq, q, a.daemon.HistoryGen, true)
+		a.renameColumnKey(w.ID, oldKey, docKey(d))
+		v.docs[i] = d
+		a.loadHistoryDoc(d, false)
+	default:
+		d = newHistoryDoc(path, s, seq, q, a.daemon.HistoryGen, preview)
+		v.insertDoc(d)
+		a.loadHistoryDoc(d, false)
+	}
+	v.cur = d
+	d.focus = true
+}
+
+func (a *app) loadHistoryDoc(d *fileDoc, keepView bool) {
+	if d == nil || d.hist == nil {
+		return
+	}
+	hd := d.hist
+	if hd.cancel != nil {
+		hd.cancel()
+		hd.cancel = nil
+	}
+	hd.req++
+	if !keepView {
+		hd.loading = true
+		hd.err = ""
+	}
+	s := hd.currentSession()
+	req, r := hd.req, a.request()
+	ctx, cancel := context.WithTimeout(a.windowContext(), 30*time.Second)
+	hd.cancel = cancel
+	go func() {
+		var detail historyDetail
+		err := r.invoke(ctx, "history.show", map[string]any{"session": s.ID, "path": s.Path, "context": true}, &detail)
+		cancel()
+		if err == nil && detail.Context == nil && r.client != nil && !r.client.Remote {
+			// 旧本机服务端没有上下文字段；远端即使缺字段也不能按其路径读本机文件。
+			value, _ := history.ReadContext(detail.Session.Agent, detail.Session.Path, detail.Session.Model)
+			detail.Context = &value
+		}
+		a.update(func() {
+			if hd.req != req {
+				detail.closeImages()
+				return
+			}
+			hd.loading = false
+			hd.cancel = nil
+			if !r.current() {
+				detail.closeImages()
+				return
+			}
+			if err != nil {
+				if errors.Is(err, context.Canceled) {
+					return
+				}
+				if keepView {
+					var re *rpc.Error
+					if errors.As(err, &re) && re.Code == rpc.CodeNotFound {
+						hd.detail.closeImages()
+						hd.detail = nil
+						hd.err = errtext.Text(err)
+					}
+					return
+				}
+				hd.err = errtext.Text(err)
+				return
+			}
+			if keepView && hd.detail != nil {
+				detail.opened, detail.openedV = hd.detail.opened, hd.detail.openedV
+			}
+			hd.detail.closeImages()
+			detail.request, detail.imageReq = r, req
+			hd.detail = &detail
+			hd.session = detail.Session
+			hd.err = ""
+		})
+	}()
+}
+
+// historyDocView 在工作区标签内容区渲染历史会话详情，与全局历史页共用头部和消息列表。
+func (a *app) historyDocView(c *ui.Context, w *workspace, v *filesView, d *fileDoc) {
+	t, m := c.Theme(), L(c)
+	hd := d.hist
+	if !hd.loading {
+		genChanged := a.daemon.HistoryGen != 0 && hd.gen != a.daemon.HistoryGen
+		staleReq := hd.detail != nil && hd.detail.request.app != nil && !hd.detail.request.current()
+		needInit := hd.detail == nil && hd.err == ""
+		if genChanged || staleReq || needInit {
+			hd.gen = a.daemon.HistoryGen
+			a.loadHistoryDoc(d, hd.detail != nil)
+		}
+	}
+	if hd.detail == nil {
+		pane := ui.Column(c).Grow(1).MinHeight(0).Background(colors(t).card)
+		if hd.loading {
+			pane.Center().Children(func() {
+				posseLoader(c, tileLarge(), t.Accent, c.Preferences().ReduceMotion)
+			})
+			return
+		}
+		pane.Children(func() {
+			if hd.err != "" {
+				a.historyEmpty(c, hd.err, "")
+			} else {
+				a.historyEmpty(c, m.HistoryNoMessages(), m.HistoryNoMessagesBody())
+			}
+		})
+		return
+	}
+	// 点「继续」或「切到正在运行的终端」后默认关闭该历史标签，想对照时再点一下右侧卡片即可。
+	closeTab := func() {
+		a.dropDoc(v, d)
+	}
+	a.renderSessionDetail(c, hd.detail, &hd.tools, &hd.messages, &hd.placed, hd.hitSeq, hd.query, hd.req, closeTab, closeTab)
+}
+
+// activeHistoryKey 返回工作区当前激活的历史标签对应的会话键，用来同步右侧项目历史卡片选中态。
+func (a *app) activeHistoryKey(w *workspace) string {
+	if w == nil || a.selected != w.ID {
+		return ""
+	}
+	if a.previewingParked(w) != nil && a.parkedPreviewCol(w) == a.pane {
+		return ""
+	}
+	d := a.docByKey(w, a.currentKey(w))
+	if d == nil || d.hist == nil {
+		return ""
+	}
+	return sessionKey(d.hist.currentSession())
+}
+
+// closeHistoryDocsByKey 在会话被移到废纸篓后关闭各工作区里打开的该会话标签。
+func (a *app) closeHistoryDocsByKey(key string) {
+	for _, v := range a.files {
+		var doomed []*fileDoc
+		for _, d := range v.docs {
+			if d.hist != nil && sessionKey(d.hist.currentSession()) == key {
+				doomed = append(doomed, d)
+			}
+		}
+		for _, d := range doomed {
+			a.dropDoc(v, d)
+		}
+	}
+}
+
+// openSessionInHistoryBoard 切到全局历史页并定位到指定会话（右键菜单入口）。
+func (a *app) openSessionInHistoryBoard(s history.Session, seq int) {
+	a.selected, a.revealSel = historyBoardID, true
+	a.selectSession(s, seq)
+}

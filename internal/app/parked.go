@@ -289,8 +289,8 @@ func (a *app) parkedSessionPreview(c *ui.Context, w *workspace, term terminalInf
 			}
 			if d != nil {
 				s := d.Session
-				if s.Model != "" {
-					modelEl = metaMono(c, nil, shortModel(s.Model), s.Model)
+				if label := sessionModelLabel(m, s); label != "" {
+					modelEl = metaMono(c, nil, label, sessionModelTip(m, s))
 				}
 				if s.Branch != "" {
 					branchEl = metaMono(c, iconBranch, s.Branch, s.Branch)

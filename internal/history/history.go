@@ -20,22 +20,31 @@ var ErrNotFound = errors.New("session not found")
 var Agents = []string{"claude", "codex", "cursor", "grok", "antigravity", "zcode"}
 
 type Session struct {
-	Agent     string    `json:"agent"`
-	ID        string    `json:"id"` // agent 自己的会话 ID，恢复会话时用它
-	Title     string    `json:"title"`
-	Cwd       string    `json:"cwd,omitempty"`
-	Branch    string    `json:"branch,omitempty"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
-	Messages  int       `json:"messages"`
-	Path      string    `json:"path"`            // 会话文件；分成几段的是最新的一段
-	Model     string    `json:"model,omitempty"` // 最近一次回复用的模型
+	Agent     string       `json:"agent"`
+	ID        string       `json:"id"` // agent 自己的会话 ID，恢复会话时用它
+	Title     string       `json:"title"`
+	Cwd       string       `json:"cwd,omitempty"`
+	Branch    string       `json:"branch,omitempty"`
+	CreatedAt time.Time    `json:"createdAt"`
+	UpdatedAt time.Time    `json:"updatedAt"`
+	Messages  int          `json:"messages"`
+	Path      string       `json:"path"`             // 会话文件；分成几段的是最新的一段
+	Model     string       `json:"model,omitempty"`  // 最近一次回复用的模型
+	Effort    string       `json:"effort,omitempty"` // 最近一次回合使用的思考深度
+	LastMsg   *PreviewLine `json:"lastMsg,omitempty"`
+	PrevMsg   *PreviewLine `json:"prevMsg,omitempty"`
 	// Parent 是父会话的 ID。子会话挂在父会话下面，不单独占列表的一行
 	Parent string `json:"parent,omitempty"`
 	// Children 是直接派生出来的子会话，只有列表查询填它
 	Children []Session `json:"children,omitempty"`
 	// Parts 是分成几段的会话的全部文件，从早到晚；只有一段时为空。只有 Find 填它
 	Parts []string `json:"parts,omitempty"`
+}
+
+// PreviewLine 是会话卡片预览里的一条精简对话内容（只保留 user / assistant，压缩为单行）。
+type PreviewLine struct {
+	Role string `json:"role,omitempty"`
+	Text string `json:"text,omitempty"`
 }
 
 type Message struct {
@@ -226,13 +235,19 @@ func fromMS(v int64) time.Time {
 }
 
 // sessionCols 是 scanSession 读的列，prefix 是表的别名（如 "s."）。
-// 模型只记在增量读取的状态里，不单独成列。
+// 模型、思考深度与最后两条对话预览只记在增量读取的状态里，不单独成列。
 func sessionCols(prefix string) string {
 	var b strings.Builder
 	for _, c := range []string{"agent", "session_id", "title", "first_prompt", "cwd", "branch", "created_at", "updated_at", "messages", "path", "parent"} {
 		b.WriteString(prefix + c + ", ")
 	}
-	b.WriteString("COALESCE(json_extract(NULLIF(" + prefix + "state, ''), '$.model'), '')")
+	st := "NULLIF(" + prefix + "state, '')"
+	b.WriteString("COALESCE(json_extract(" + st + ", '$.model'), ''), ")
+	b.WriteString("COALESCE(json_extract(" + st + ", '$.effort'), ''), ")
+	b.WriteString("COALESCE(json_extract(" + st + ", '$.lastMsg.role'), ''), ")
+	b.WriteString("COALESCE(json_extract(" + st + ", '$.lastMsg.text'), ''), ")
+	b.WriteString("COALESCE(json_extract(" + st + ", '$.prevMsg.role'), ''), ")
+	b.WriteString("COALESCE(json_extract(" + st + ", '$.prevMsg.text'), '')")
 	return b.String()
 }
 
@@ -240,12 +255,19 @@ func scanSession(sc interface{ Scan(...any) error }, extra ...any) (Session, err
 	var s Session
 	var first string
 	var created, updated int64
-	dest := append([]any{&s.Agent, &s.ID, &s.Title, &first, &s.Cwd, &s.Branch, &created, &updated, &s.Messages, &s.Path, &s.Parent, &s.Model}, extra...)
+	var lastRole, lastText, prevRole, prevText string
+	dest := append([]any{&s.Agent, &s.ID, &s.Title, &first, &s.Cwd, &s.Branch, &created, &updated, &s.Messages, &s.Path, &s.Parent, &s.Model, &s.Effort, &lastRole, &lastText, &prevRole, &prevText}, extra...)
 	if err := sc.Scan(dest...); err != nil {
 		return s, err
 	}
 	if s.Title == "" {
 		s.Title = first
+	}
+	if lastText != "" {
+		s.LastMsg = &PreviewLine{Role: lastRole, Text: lastText}
+	}
+	if prevText != "" {
+		s.PrevMsg = &PreviewLine{Role: prevRole, Text: prevText}
 	}
 	s.CreatedAt, s.UpdatedAt = fromMS(created), fromMS(updated)
 	return s, nil

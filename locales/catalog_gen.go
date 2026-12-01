@@ -11895,6 +11895,56 @@ func (msgs Messages) HistoryIndexedCount(count int) string {
 	return Catalog.Format(msgs.locale, "historyIndexedCount", map[string]any{"count": count})
 }
 
+// HistoryExpandChildren says "Expand {count, plural, one {# sub-session} other {# sub-sessions}}"
+// in the language the app shows.
+//
+// History: tooltip and accessible label on the toggle that expands nested
+// child sessions.
+func HistoryExpandChildren(count int) string { return In(i18n.Locale()).HistoryExpandChildren(count) }
+
+// HistoryExpandChildren says "Expand {count, plural, one {# sub-session} other {# sub-sessions}}"
+// in the language of msgs.
+//
+// History: tooltip and accessible label on the toggle that expands nested
+// child sessions.
+func (msgs Messages) HistoryExpandChildren(count int) string {
+	return Catalog.Format(msgs.locale, "historyExpandChildren", map[string]any{"count": count})
+}
+
+// HistoryCollapseChildren says "Collapse {count, plural, one {# sub-session} other {# sub-sessions}}"
+// in the language the app shows.
+//
+// History: tooltip and accessible label on the toggle that collapses nested
+// child sessions.
+func HistoryCollapseChildren(count int) string {
+	return In(i18n.Locale()).HistoryCollapseChildren(count)
+}
+
+// HistoryCollapseChildren says "Collapse {count, plural, one {# sub-session} other {# sub-sessions}}"
+// in the language of msgs.
+//
+// History: tooltip and accessible label on the toggle that collapses nested
+// child sessions.
+func (msgs Messages) HistoryCollapseChildren(count int) string {
+	return Catalog.Format(msgs.locale, "historyCollapseChildren", map[string]any{"count": count})
+}
+
+// HistoryOpenInPage says "Open in History"
+// in the language the app shows.
+//
+// Context menu item on a workspace history tab or project history card to
+// jump to the global History page.
+func HistoryOpenInPage() string { return In(i18n.Locale()).HistoryOpenInPage() }
+
+// HistoryOpenInPage says "Open in History"
+// in the language of msgs.
+//
+// Context menu item on a workspace history tab or project history card to
+// jump to the global History page.
+func (msgs Messages) HistoryOpenInPage() string {
+	return Catalog.Format(msgs.locale, "historyOpenInPage", nil)
+}
+
 // HistoryIndexing says "Building the index…"
 // in the language the app shows.
 //

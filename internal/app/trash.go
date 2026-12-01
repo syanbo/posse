@@ -40,6 +40,7 @@ func (a *app) askTrashSession(m locales.Messages, d *historyDetail) {
 			r.update(func() {
 				// 多文件会话可能只移动了一部分，报错时也重新读取目标状态。
 				a.recent.poll.at = time.Time{}
+				a.recent.searchStale = true
 				a.searchHistory(0)
 				if err != nil {
 					a.err = m.TrashMoveError(errtext.Text(err))
@@ -49,6 +50,7 @@ func (a *app) askTrashSession(m locales.Messages, d *historyDetail) {
 					a.history.detailReq++
 					a.history.sel, a.history.detail = "", nil
 				}
+				a.closeHistoryDocsByKey(sessionKey(s))
 			})
 		}()
 	})

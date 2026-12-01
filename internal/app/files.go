@@ -105,11 +105,12 @@ type fileDoc struct {
 	shown    int  // 编辑器建过几帧：第一帧还没有尺寸，跳行要等到第二帧
 	focus    bool // 下一帧把焦点给编辑器
 	edRef    ui.Ref
-	// diff 不为空时这是一个 diff 标签页，path 是 diffKey；comp 不为空时是分支比较，path 是 compareKey
+	// diff 不为空时这是一个 diff 标签页，path 是 diffKey；comp 不为空时是分支比较，path 是 compareKey；hist 不为空时是历史会话标签
 	diff *diffDoc
 	comp *compareDoc
 	log  *logDoc
 	web  *webDoc
+	hist *historyDoc
 	// change 是编辑器行号旁改动标记弹出的卡片（changepop.go），nil 是没开
 	change *changePop
 	blame  *blameDoc
@@ -150,6 +151,7 @@ func (d *fileDoc) releaseView() {
 	}
 	if len(d.views) == 0 {
 		closeWeb(d)
+		closeHistoryDoc(d)
 	} else {
 		closeHTMLPage(d)
 	}
@@ -157,6 +159,9 @@ func (d *fileDoc) releaseView() {
 }
 
 func (d *fileDoc) name(m locales.Messages) string {
+	if d.hist != nil {
+		return d.hist.name()
+	}
 	if d.web != nil {
 		return d.web.name(m)
 	}
@@ -186,9 +191,9 @@ func (d *fileDoc) errText(m locales.Messages) string {
 	return d.err
 }
 
-// virtual 报告这个标签页不对应磁盘上的文件（diff、比较、网页）：不轮询磁盘，不记进 ui.json。
+// virtual 报告这个标签页不对应磁盘上的文件（diff、比较、网页、历史会话）：不轮询磁盘，不记进 ui.json。
 func (d *fileDoc) virtual() bool {
-	return d.diff != nil || d.comp != nil || d.log != nil || d.web != nil
+	return d.diff != nil || d.comp != nil || d.log != nil || d.web != nil || d.hist != nil
 }
 
 // isPreview 报告文档还是预览标签。改过内容就转为常驻，保存或撤销回原样之后也不会被下一次单击换掉。
@@ -397,7 +402,7 @@ func (a *app) carryDocs(w *workspace, old, v *filesView) {
 	v.nextDocView = old.nextDocView
 	for _, d := range old.docs {
 		switch {
-		case d.web != nil:
+		case d.web != nil, d.hist != nil:
 		case d.virtual():
 			continue
 		default:

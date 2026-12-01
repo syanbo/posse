@@ -57,8 +57,11 @@ type fileState struct {
 	Inherit int `json:"inherit,omitempty"`
 	// inSubagent 表示这份文件本身就是 Claude 子会话，里面的 isSidechain 是正文
 	inSubagent bool
-	// Model 是最近一次回复用的模型
-	Model string `json:"model,omitempty"`
+	// Model 是最近一次回复用的模型，Effort 是思考深度，LastMsg/PrevMsg 是最后两条对话预览
+	Model   string       `json:"model,omitempty"`
+	Effort  string       `json:"effort,omitempty"`
+	LastMsg *PreviewLine `json:"lastMsg,omitempty"`
+	PrevMsg *PreviewLine `json:"prevMsg,omitempty"`
 	// LastAt 是上一条有时间的消息的时间：记录里没有时间的消息沿用它
 	LastAt int64 `json:"lastAt,omitempty"`
 	// GrokUpdates 是 grok 的 updates.jsonl 里最后对上的回复分段的行尾位置，下次从这里接着建时间表
@@ -196,12 +199,12 @@ type knownFile struct {
 // parserVersions 是各家解析规则的版本。只改了某一家的解析时改这里：只重读这一家的文件，表结构版本不变，
 // 跨版本继续运行的旧常驻进程照常能查询。表结构或分词变了才改 schemaVersion（整份重建，旧常驻进程要重启）。
 var parserVersions = map[string]string{
-	"antigravity": "3", // 历史目录跳过 Posse 专用 hooks 目录
-	"claude":      "5", // 思考过程写入详情，不进搜索
-	"codex":       "3", // 思考过程写入详情，不进搜索
-	"grok":        "5", // 思考过程写入详情，不进搜索
-	"cursor":      "2", // 思考过程写入详情，不进搜索
-	"zcode":       "2",
+	"antigravity": "4", // 记录最后两条对话预览
+	"claude":      "6", // 记录思考深度与最后两条对话预览
+	"codex":       "5", // 兼容 turn_context 字符串 summary 并记录思考深度与最后两条对话预览
+	"grok":        "6", // 记录最后两条对话预览
+	"cursor":      "3", // 读取 store.db 模型名并记录最后两条对话预览
+	"zcode":       "3", // 记录最后两条对话预览
 }
 
 // staleParsers 返回解析规则比索引里记录的新的 agent。
@@ -572,6 +575,24 @@ func scanLines(r io.Reader, fn func(line []byte, n int64)) (int64, []byte, error
 	return consumed, last, nil
 }
 
+// recordPreview 按顺序扫本次新增的对话消息，滚动记下最后两条非空 user/assistant 预览。
+func recordPreview(st *fileState, msgs []Message) {
+	for _, m := range msgs {
+		if m.Role != "user" && m.Role != "assistant" {
+			continue
+		}
+		text := strings.Join(strings.Fields(m.Text), " ")
+		if text == "" {
+			continue
+		}
+		if r := []rune(text); len(r) > 240 {
+			text = string(r[:240])
+		}
+		st.PrevMsg = st.LastMsg
+		st.LastMsg = &PreviewLine{Role: m.Role, Text: text}
+	}
+}
+
 func sessionIDFromPath(path string) string {
 	base := filepath.Base(path)
 	base = strings.TrimSuffix(base, ".zst")
@@ -590,6 +611,9 @@ func (x *Index) save(ctx context.Context, src source, k knownFile, reset bool, s
 		if err := deleteMessages(ctx, tx, id); err != nil {
 			return err
 		}
+	}
+	if !st.Skip && len(msgs) > 0 {
+		recordPreview(&st, msgs)
 	}
 	stateJSON, _ := json.Marshal(st)
 	count := 0

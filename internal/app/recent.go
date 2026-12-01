@@ -1,6 +1,8 @@
 package app
 
 import (
+	"cmp"
+	"context"
 	"maps"
 	"slices"
 	"strings"
@@ -9,16 +11,30 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"posse/internal/errtext"
 	"posse/internal/history"
 )
 
-// recentView 是右侧历史面板的状态：当前项目的最近会话。
+// recentView 是右侧历史面板的状态：当前项目的最近会话与项目内搜索。
 type recentView struct {
 	key      string // 结果对应的项目，变了就重新查
 	sessions []history.Session
 	loaded   bool
 	poll     panelPoll
+	listReq  int
 	previews map[string]recentPreview // 键是 agent:会话 ID
+
+	agent       int // 0 为全部，对应 historyAgents
+	query       string
+	resQuery    string
+	resAgent    int
+	hits        []history.Hit
+	anyWord     bool
+	searchErr   string
+	searching   bool
+	searchStale bool
+	searchReq   int
+	askedAt     time.Time
 }
 
 // recentPreview 是会话卡片上的一段聊天内容：最后一条回复，没有回复时是最后一句提问。
@@ -37,12 +53,15 @@ func sessionKey(s history.Session) string {
 }
 
 // sessionPreview 用 history.show 取会话末尾几条消息（不含工具），挑出要显示的那段。
-func (a *app) sessionPreview(s history.Session) recentPreview {
+func (a *app) sessionPreview(req appRequest, s history.Session) recentPreview {
 	var d struct {
 		Messages []history.Message `json:"messages"`
 	}
 	p := recentPreview{at: s.UpdatedAt}
-	if a.call("history.show", map[string]any{"session": s.ID, "path": s.Path, "tail": 6, "tools": false}, &d, 10*time.Second) != nil {
+	ctx, cancel := context.WithTimeout(a.windowContext(), 10*time.Second)
+	err := req.invoke(ctx, "history.show", map[string]any{"session": s.ID, "path": s.Path, "tail": 6, "tools": false}, &d)
+	cancel()
+	if err != nil {
 		return p
 	}
 	for i := len(d.Messages) - 1; i >= 0; i-- {
@@ -70,6 +89,18 @@ const recentRefresh = 15 * time.Second
 
 const recentLimit = 50
 
+// projectDirs 返回项目主目录及各个 worktree 目录去重后的顶层列表。
+func (a *app) projectDirs(w *workspace) []string {
+	var dirs []string
+	for _, x := range a.byProject[w.ProjectID] {
+		dirs = append(dirs, x.Path)
+	}
+	if len(dirs) == 0 && w.Path != "" {
+		dirs = []string{w.Path}
+	}
+	return topDirs(dirs)
+}
+
 // pollRecent 在主线程调用：换了项目就重新查，到点了在后台刷新。
 func (a *app) pollRecent(c *ui.Context, w *workspace) {
 	r := &a.recent
@@ -80,12 +111,12 @@ func (a *app) pollRecent(c *ui.Context, w *workspace) {
 	if !r.poll.due(c, recentRefresh) {
 		return
 	}
-	// 当前项目：项目目录和它的各个 worktree 目录，worktree 不在项目目录下面
-	var dirs []string
-	for _, x := range a.byProject[w.ProjectID] {
-		dirs = append(dirs, x.Path)
-	}
-	dirs = topDirs(dirs)
+	r.listReq++
+	req := r.listReq
+	reqSnap := a.request()
+	agentIdx := r.agent
+	agentName := historyAgents[agentIdx]
+	dirs := a.projectDirs(w)
 	cached := r.previews
 	go func() {
 		var all []history.Session
@@ -94,8 +125,17 @@ func (a *app) pollRecent(c *ui.Context, w *workspace) {
 			var res struct {
 				Sessions []history.Session `json:"sessions"`
 			}
-			if err := a.call("history.list", map[string]any{"cwd": dir, "limit": recentLimit}, &res, 30*time.Second); err != nil {
-				firstErr = err
+			params := map[string]any{"cwd": dir, "limit": recentLimit}
+			if agentName != "" {
+				params["agent"] = agentName
+			}
+			ctx, cancel := context.WithTimeout(a.windowContext(), 30*time.Second)
+			err := reqSnap.invoke(ctx, "history.list", params, &res)
+			cancel()
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
 				continue
 			}
 			all = append(all, res.Sessions...)
@@ -105,10 +145,13 @@ func (a *app) pollRecent(c *ui.Context, w *workspace) {
 		if len(all) > recentLimit {
 			all = all[:recentLimit]
 		}
-		// 聊天内容按会话缓存，会话没更新就不重取。先用缓存把列表显示出来，缺的再并发取（每个会话一次 history.show）
+		// 索引已带最后两条预览时不再逐条发 history.show；旧常驻进程没有时再按缓存补查
 		previews := make(map[string]recentPreview, len(all))
 		var missing []history.Session
 		for _, s := range all {
+			if s.LastMsg != nil || s.PrevMsg != nil {
+				continue
+			}
 			k := sessionKey(s)
 			if p, ok := cached[k]; ok && p.at.Equal(s.UpdatedAt) {
 				previews[k] = p
@@ -117,21 +160,28 @@ func (a *app) pollRecent(c *ui.Context, w *workspace) {
 			}
 		}
 		shown := maps.Clone(previews)
-		a.win.Update(func() {
+		stale := false
+		a.update(func() {
 			r := &a.recent
-			if r.key != key {
+			if r.key != key || r.listReq != req {
+				stale = true
+				return
+			}
+			if !reqSnap.current() {
+				r.poll.done()
+				r.poll.at = time.Time{}
+				stale = true
 				return
 			}
 			if len(missing) == 0 {
 				r.poll.done()
 			}
-			// 出错时 a.call 已经报过了
 			if firstErr != nil && len(all) == 0 {
 				return
 			}
 			r.sessions, r.loaded, r.previews = all, true, shown
 		})
-		if len(missing) == 0 {
+		if stale || len(missing) == 0 {
 			return
 		}
 		var mu sync.Mutex
@@ -140,7 +190,7 @@ func (a *app) pollRecent(c *ui.Context, w *workspace) {
 		for _, s := range missing {
 			wg.Go(func() {
 				sem <- struct{}{}
-				p := a.sessionPreview(s)
+				p := a.sessionPreview(reqSnap, s)
 				<-sem
 				mu.Lock()
 				previews[sessionKey(s)] = p
@@ -148,13 +198,105 @@ func (a *app) pollRecent(c *ui.Context, w *workspace) {
 			})
 		}
 		wg.Wait()
-		a.win.Update(func() {
+		a.update(func() {
 			r := &a.recent
-			if r.key != key {
+			if r.key != key || r.listReq != req {
 				return
 			}
 			r.poll.done()
+			if !reqSnap.current() {
+				r.poll.at = time.Time{}
+				return
+			}
 			r.previews = previews
+		})
+	}()
+}
+
+// searchRecent 按当前项目目录和 agent 筛选条件搜索历史会话（带防抖），结果去重后按更新时间排序。
+func (a *app) searchRecent(w *workspace, delay time.Duration) {
+	r := &a.recent
+	q := strings.TrimSpace(r.query)
+	if q == "" {
+		r.searchReq++
+		r.resQuery, r.resAgent, r.hits, r.anyWord, r.searchErr, r.searching, r.searchStale, r.askedAt = "", r.agent, nil, false, "", false, false, time.Time{}
+		return
+	}
+	r.searchReq++
+	req := r.searchReq
+	reqSnap := a.request()
+	key := w.ProjectID
+	agentIdx := r.agent
+	agentName := historyAgents[agentIdx]
+	dirs := a.projectDirs(w)
+	r.searching, r.searchStale, r.searchErr, r.askedAt = true, false, "", time.Now()
+	go func() {
+		if delay > 0 {
+			time.Sleep(delay)
+		}
+		if !reqSnap.current() {
+			a.update(func() {
+				r := &a.recent
+				if r.key == key && r.searchReq == req {
+					r.searching = false
+				}
+			})
+			return
+		}
+		var hits []history.Hit
+		seen := map[string]bool{}
+		anyWord := false
+		succeeded := 0
+		var firstErr error
+		for _, dir := range dirs {
+			var res struct {
+				Hits []history.Hit `json:"hits"`
+				Any  bool          `json:"any"`
+			}
+			params := map[string]any{"cwd": dir, "query": q, "limit": recentLimit}
+			if agentName != "" {
+				params["agent"] = agentName
+			}
+			ctx, cancel := context.WithTimeout(a.windowContext(), 30*time.Second)
+			err := reqSnap.invoke(ctx, "history.search", params, &res)
+			cancel()
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			succeeded++
+			if res.Any {
+				anyWord = true
+			}
+			for _, h := range res.Hits {
+				k := sessionKey(h.Session)
+				if seen[k] {
+					continue
+				}
+				seen[k] = true
+				hits = append(hits, h)
+			}
+		}
+		slices.SortStableFunc(hits, func(x, y history.Hit) int { return y.UpdatedAt.Compare(x.UpdatedAt) })
+		if len(hits) > recentLimit {
+			hits = hits[:recentLimit]
+		}
+		a.update(func() {
+			r := &a.recent
+			if r.key != key || r.searchReq != req {
+				return
+			}
+			r.searching = false
+			if !reqSnap.current() {
+				return
+			}
+			if succeeded == 0 && firstErr != nil {
+				r.searchErr = errtext.Text(firstErr)
+				return
+			}
+			r.hits, r.resQuery, r.resAgent, r.anyWord, r.searchErr = hits, q, agentIdx, anyWord, ""
 		})
 	}()
 }
@@ -176,72 +318,199 @@ func topDirs(dirs []string) []string {
 	return out
 }
 
-// recentList 是文件栏的"历史"页：当前项目的会话，点一个跳到历史页打开它。
+// recentAgentMenu 是项目历史搜索框右侧的按 agent 筛选漏斗，样式与全局历史页一致。
+func (a *app) recentAgentMenu(c *ui.Context, w *workspace) {
+	r := &a.recent
+	m := L(c)
+	labels := historyAgentLabels(m)
+	tip := m.HistoryFilterByAgent()
+	if r.agent > 0 && r.agent < len(labels) {
+		tip = labels[r.agent]
+	}
+	b := toggleIconBox(c, "recent-agent", iconFilter, tip, r.agent > 0, compactBox(), fsBody, rRow)
+	menuButton(c, b, func(menu *popMenu) {
+		for i, label := range labels {
+			if menu.Item(label).Checked(r.agent == i).Chosen() && r.agent != i {
+				r.agent = i
+				r.poll.at, r.poll.busy = time.Time{}, false
+				a.pollRecent(c, w)
+				if strings.TrimSpace(r.query) != "" {
+					a.searchRecent(w, 0)
+				}
+			}
+		}
+	})
+}
+
+// recentList 是文件栏的"历史"页：当前项目的会话，支持项目内搜索与按 agent 筛选，点一个在当前工作区顶部标签栏里直接查看。
 func (a *app) recentList(c *ui.Context, w *workspace) {
-	t, m := c.Theme(), L(c)
+	m := L(c)
 	a.pollRecent(c, w)
 	r := &a.recent
+	prevQuery := r.query
+	ui.Row(c).Padding(8, 8, 4, 8).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+		ui.Column(c).Grow(1).Shrink(1).Basis(0).MinWidth(0).Children(func() {
+			in, cleared := clearableField(c, &r.query, m.HistorySearchLabel())
+			in.Label(m.HistorySearchLabel())
+			if in.Shortcut(0, ui.KeyEscape) {
+				r.query = ""
+				cleared = true
+			}
+			if cleared {
+				a.searchRecent(w, 0)
+			}
+		})
+		a.recentAgentMenu(c, w)
+	})
+	if r.query != prevQuery {
+		a.searchRecent(w, 180*time.Millisecond)
+	} else if r.searchStale && strings.TrimSpace(r.query) != "" {
+		a.searchRecent(w, 0)
+	}
+	q := strings.TrimSpace(r.query)
+	agentFilter := historyAgents[r.agent]
 	ui.Scroll(c).Grow(1).Children(func() {
-		ui.Column(c).Padding(8, 8, 16, 8).Gap(2).Children(func() {
+		ui.Column(c).Padding(4, 8, 16, 8).Gap(2).Children(func() {
+			if q != "" {
+				if r.searchErr != "" {
+					usageNote(c, m.HistoryQueryFailed(r.searchErr))
+					return
+				}
+				matched := r.resQuery == q && r.resAgent == r.agent
+				if r.searching && !matched {
+					if wait := time.Until(r.askedAt.Add(300 * time.Millisecond)); wait > 0 {
+						c.After(wait)
+					} else {
+						usageNote(c, m.HistorySearching())
+						return
+					}
+					// 防抖或快速搜索期间若已有上一轮搜索结果，先保留显示，避免列表闪回未搜索的全量会话。
+					if r.resQuery != "" {
+						for i, hit := range r.hits {
+							if i > 0 {
+								hline(c).Margin(0, 8)
+							}
+							a.recentSessionCard(c, w, hit.Session, &hit)
+						}
+						return
+					}
+				}
+				if matched && len(r.hits) == 0 && !r.searching {
+					usageNote(c, m.HistoryNoResults(q))
+					return
+				}
+				if matched {
+					if r.anyWord && len(r.hits) > 0 {
+						usageNote(c, m.HistoryAnyWord())
+					}
+					for i, hit := range r.hits {
+						if i > 0 {
+							hline(c).Margin(0, 8)
+						}
+						a.recentSessionCard(c, w, hit.Session, &hit)
+					}
+					return
+				}
+			}
+			shown := r.sessions
+			if agentFilter != "" {
+				shown = make([]history.Session, 0, len(r.sessions))
+				for _, s := range r.sessions {
+					if s.Agent == agentFilter {
+						shown = append(shown, s)
+					}
+				}
+			}
 			switch {
-			case !r.loaded:
+			case !r.loaded || (r.poll.busy && len(shown) == 0):
 				usageNote(c, m.CommonLoading())
-			case len(r.sessions) == 0:
+			case len(shown) == 0:
 				usageNote(c, m.RecentEmpty())
 			}
-			for i, s := range r.sessions {
-				// 细线隔开相邻的两个会话，和卡片内容同宽（两头让开卡片的内边距）
+			for i, s := range shown {
 				if i > 0 {
 					hline(c).Margin(0, 8)
 				}
-				row := ui.Row(c.Key(sessionKey(s))).Padding(8, 8).Gap(8).Radius(rControl).AlignItems(ui.Start).Role(ui.RoleButton).Label(s.Title)
-				selectedBg(c, row, a.selected == historyBoardID && a.history.sel == sessionKey(s))
-				row.Children(func() {
-					// 图标放在和标题行同高的格子里居中，和标题对齐
-					ui.Row(c).Height(sz(20)).AlignItems(ui.Center).Shrink(0).Children(func() {
-						agentTile(c, s.Agent, iconSize)
-					})
-					ui.Column(c).Gap(2).Grow(1).Shrink(1).Children(func() {
-						// 固定行高，悬停时时间换成按钮也不跳
-						ui.Row(c).Height(sz(20)).Gap(8).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, oneLine(s.Title)).FontSize(fsBody).FontWeight(fwMedium).SingleLine().Grow(1).Shrink(1)
-							// 悬停时时间换成"继续"按钮：已在 Posse 里运行的会话切过去，否则开终端接着聊
-							if row.Hovered() {
-								if pressable(playButton(c)).Clicked() {
-									a.resumeSession(L(c), s)
-								}
-							} else {
-								ui.Text(c, ago(L(c), s.UpdatedAt)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).Shrink(0)
-							}
-						})
-						// 标题下面是最后一段聊天内容，再下面是目录和消息数
-						if p := r.previews[sessionKey(s)]; p.text != "" {
-							text := p.text
-							if p.user {
-								text = m.RecentYou(text)
-							}
-							ui.Text(c, text).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(2).LineHeight(1.35).Margin(0, 0, 4, 0)
-						}
-						// 右下角悬停时有删除（移到废纸篓）；固定行高，按钮出现时卡片不跳
-						ui.Row(c).Height(sz(20)).AlignItems(ui.Center).Children(func() {
-							ui.Column(c).Grow(1).Shrink(1).Children(func() { sessionMeta(c, s) })
-							tip := m.CommonMoveToTrash()
-							if history.IsCursorIDEChat(s.Path) {
-								tip = m.CommonDelete()
-							}
-							if row.Hovered() && iconButtonSized(c, iconTrash, tip, compactBox(), smallIcon()).Clicked() {
-								a.trashListedSession(m, s)
-							}
-						})
-					})
-				})
-				if row.Clicked() {
-					a.selected, a.revealSel = historyBoardID, true
-					a.selectSession(s, -1)
-				}
+				a.recentSessionCard(c, w, s, nil)
 			}
 		})
 	})
+}
+
+func (a *app) recentSessionCard(c *ui.Context, w *workspace, s history.Session, hit *history.Hit) {
+	t, m := c.Theme(), L(c)
+	title := cmp.Or(oneLine(s.Title), s.ID)
+	key := sessionKey(s)
+	// 不用 RoleButton 包裹整行，避免 macOS 无障碍树折叠内部的继续和删除按钮。
+	row := ui.Row(c.Key(key)).Padding(8, 8).Gap(8).Radius(rControl).AlignItems(ui.Start).Label(title)
+	rowBg := selectedColor(c, row, a.activeHistoryKey(w) == key)
+	row.Background(rowBg)
+	playClicked, trashClicked := false, false
+	canWrite := a.request().canWrite()
+	row.Children(func() {
+		// 图标放在和标题行同高的格子里居中，和标题对齐
+		ui.Row(c).Height(sz(20)).AlignItems(ui.Center).Shrink(0).Children(func() {
+			agentTile(c, s.Agent, iconSize)
+		})
+		// Basis(0)+MinWidth(0) 防止长标题、长预览或长模型名把右侧时间和按钮撑出卡片
+		ui.Column(c).Gap(2).Grow(1).Shrink(1).Basis(0).MinWidth(0).Children(func() {
+			// 固定行高，悬停时时间换成按钮也不跳
+			ui.Row(c).Height(sz(20)).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, title).FontSize(fsBody).FontWeight(fwMedium).SingleLine().Grow(1).Shrink(1).MinWidth(0).Tooltip(title)
+				// 悬停时时间换成"继续"按钮（只读查看身份不显示写入口）
+				if canWrite && row.Hovered() {
+					if pressable(playButton(c)).Clicked() {
+						playClicked = true
+						a.resumeSessionWith(m, s, func() {
+							a.closeHistoryDocsByKey(sessionKey(s))
+							if v := a.files[w.ID]; v != nil {
+								var previews []*fileDoc
+								for _, d := range v.docs {
+									if d.hist != nil && d.isPreview() {
+										previews = append(previews, d)
+									}
+								}
+								for _, d := range previews {
+									a.dropDoc(v, d)
+								}
+							}
+						})
+					}
+				} else {
+					ui.Text(c, ago(m, s.UpdatedAt)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine().Shrink(0).Tooltip(m.AppDateTime(s.UpdatedAt.Local()))
+				}
+			})
+			var fb *recentPreview
+			if p, ok := a.recent.previews[key]; ok {
+				fb = &p
+			}
+			sessionPreviewWidget(c, m, s, hit, fb)
+			// 右下角悬停时有删除（移到废纸篓，只读查看身份不显示）；固定行高，按钮出现时卡片不跳
+			ui.Row(c).Height(sz(20)).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).Grow(1).Shrink(1).Basis(0).MinWidth(0).AlignItems(ui.Center).Children(func() { sessionMeta(c, s) })
+				tip := m.CommonMoveToTrash()
+				if history.IsCursorIDEChat(s.Path) {
+					tip = m.CommonDelete()
+				}
+				if canWrite && row.Hovered() && s.Agent != "zcode" && hoverTrashOverlay(c, colors(t).band, rowBg, tip) {
+					trashClicked = true
+					a.trashListedSession(m, s)
+				}
+			})
+		})
+	})
+	contextMenu(c, row, func(pm *popMenu) {
+		if pm.Item(m.HistoryOpenInPage()).Icon(iconHistory).Chosen() {
+			seq := -1
+			if hit != nil && hit.Role != "title" {
+				seq = hit.Seq
+			}
+			a.openSessionInHistoryBoard(s, seq)
+		}
+	})
+	if !playClicked && !trashClicked && row.Clicked() {
+		a.openHistoryTab(w, s, hit, a.recent.resQuery, !row.DoubleClicked())
+	}
 }
 
 // playButton 是卡片上"在 Posse 里继续"的小按钮：强调色底、白色播放图标，悬停时颜色加深。

@@ -97,10 +97,25 @@ func TestHistoryNestedRowTimeStaysInSidebar(t *testing.T) {
 	parent.Children = []history.Session{{
 		ID: "child", Agent: "codex", Title: strings.Repeat("long_session_name_", 8),
 		Cwd: "/work/very_long_directory_name", UpdatedAt: time.Now().Add(-10 * time.Minute),
+		Model: "gpt-6.2-sol", Effort: "xhigh",
+		LastMsg: &history.PreviewLine{Role: "assistant", Text: strings.Repeat("long_preview_token_", 8)},
 	}}
 	a.history.setSessions([]history.Session{parent})
+	a.history.sel = ""
 	tt := newTester(a.build, 900, 600)
 	tt.Frame()
+	// 默认收起子会话，不直接平铺显示
+	if _, found := tt.Find("10 分钟前"); found {
+		t.Fatal("child session should be collapsed by default")
+	}
+	// 点展开按钮只展开子会话，不触发选中父会话
+	if err := tt.Click("展开 1 个子会话"); err != nil {
+		t.Fatalf("click expand child toggle: %v (texts=%v)", err, tt.Texts())
+	}
+	tt.Frame()
+	if a.history.sel != "" {
+		t.Fatalf("expanding child sessions should not select parent row: sel=%q", a.history.sel)
+	}
 	root, ok := tt.Find("刚刚")
 	child, childOK := tt.Find("10 分钟前")
 	if !ok || !childOK || root.W == 0 || child.W == 0 {
@@ -109,6 +124,38 @@ func TestHistoryNestedRowTimeStaysInSidebar(t *testing.T) {
 	right := navigationWidth() + a.sidebarWidth() - navEnd
 	if child.X+child.W > right || !near(child.X+child.W, root.X+root.W) {
 		t.Fatalf("time outside its sidebar column: root %v, child %v, right edge %v", root, child, right)
+	}
+	// 再次点击收起子会话
+	if err := tt.Click("收起 1 个子会话"); err != nil {
+		t.Fatalf("click collapse child toggle: %v", err)
+	}
+	tt.Frame()
+	if _, found := tt.Find("10 分钟前"); found {
+		t.Fatal("child session should collapse after second click")
+	}
+	// 选中父卡片后再点击一次父卡片即可展开子会话，第三次点击收起
+	a.c = &client.Client{Socket: filepath.Join(t.TempDir(), "none.sock")}
+	parentRect, ok := tt.Find(parent.Title)
+	if !ok {
+		t.Fatalf("parent card not found: %v", tt.Texts())
+	}
+	tt.ClickAt(parentRect.X+parentRect.W/2, parentRect.Y+10)
+	tt.Frame()
+	if a.history.sel != sessionKey(parent) {
+		t.Fatalf("first click on parent card should select it: sel=%q", a.history.sel)
+	}
+	if _, found := tt.Find("10 分钟前"); found {
+		t.Fatal("first click selecting parent card should keep children collapsed")
+	}
+	tt.ClickAt(parentRect.X+parentRect.W/2, parentRect.Y+10)
+	tt.Frame()
+	if _, found := tt.Find("10 分钟前"); !found {
+		t.Fatal("second click on selected parent card should expand children")
+	}
+	tt.ClickAt(parentRect.X+parentRect.W/2, parentRect.Y+10)
+	tt.Frame()
+	if _, found := tt.Find("10 分钟前"); found {
+		t.Fatal("third click on selected parent card should collapse children")
 	}
 }
 
@@ -198,11 +245,18 @@ func TestHistoryGroupByTreeLatest(t *testing.T) {
 		t.Fatalf("order = %v %v", h.sessions[0].ID, h.groups)
 	}
 	rows := h.groupRows()
-	if len(rows) < 3 || rows[0].session >= 0 || rows[0].count != 1 {
-		t.Fatalf("rows = %+v", rows)
+	// 默认收起子会话：今天组只有标题 + parent，紧跟昨天组标题
+	if len(rows) != 3 || rows[0].session >= 0 || rows[0].count != 1 || rows[2].session != -1 {
+		t.Fatalf("collapsed rows = %+v", rows)
 	}
 	if s := h.rowSession(rows[1]); s.ID != "parent" || len(rows[1].path) != 0 {
 		t.Fatalf("row 1 = %+v", rows[1])
+	}
+	// 展开父会话后，子会话紧跟其下且缩进层级为 1
+	h.childOpen = map[string]bool{"/p": true}
+	rows = h.groupRows()
+	if len(rows) < 3 || rows[2].session < 0 {
+		t.Fatalf("expanded rows = %+v", rows)
 	}
 	if s := h.rowSession(rows[2]); s.ID != "kid" || len(rows[2].path) != 1 {
 		t.Fatalf("row 2 = %+v", rows[2])
@@ -329,4 +383,517 @@ func TestHistoryListUnlimited(t *testing.T) {
 	if got.Query != "磁盘" || got.Limit != historySearchLimit {
 		t.Fatalf("search query=%q limit=%d", got.Query, got.Limit)
 	}
+}
+
+// 历史卡片：无论预览长、短（补最后两条）还是为空，卡片高度保持严格一致；模型与思考深度、悬停删除均正常。
+func TestHistoryCardFixedHeightPreviewAndDelete(t *testing.T) {
+	a := previewApp(t)
+	now := time.Now()
+	longSess := history.Session{
+		Agent: "codex", ID: "long", Path: "/tmp/long.jsonl", Title: "长回复卡片", Cwd: "/work/posse",
+		UpdatedAt: now.Add(-5 * time.Minute), Messages: 120, Model: "gpt-6.2-sol", Effort: "xhigh",
+		LastMsg: &history.PreviewLine{Role: "assistant", Text: "已经完成全部重构与回归验证，桌面和手机两端的测试全部绿色通过，并核对了离屏预览截图。"},
+	}
+	shortSess := history.Session{
+		Agent: "antigravity", ID: "short", Path: "/tmp/short.jsonl", Title: "短回复卡片", Cwd: "/work/posse",
+		UpdatedAt: now.Add(-10 * time.Minute), Messages: 42, Model: "gemini-4-neon-medium", Effort: "medium",
+		PrevMsg: &history.PreviewLine{Role: "user", Text: "合并主分支"},
+		LastMsg: &history.PreviewLine{Role: "assistant", Text: "已合入"},
+	}
+	emptySess := history.Session{
+		Agent: "claude", ID: "empty", Path: "/tmp/empty.jsonl", Title: "空预览卡片", Cwd: "/work/posse",
+		UpdatedAt: now.Add(-15 * time.Minute), Messages: 3, Model: "claude-opus-5-5", Effort: "high",
+	}
+	tt := newTester(func(c *ui.Context) {
+		ui.Column(c).Width(280).Children(func() {
+			a.sessionRow(c, longSess, nil, 0)
+			a.sessionRow(c, shortSess, nil, 0)
+			a.sessionRow(c, emptySess, nil, 0)
+		})
+	}, 320, 420)
+	tt.Frame()
+	rLong, ok1 := tt.Find("长回复卡片")
+	rShort, ok2 := tt.Find("短回复卡片")
+	rEmpty, ok3 := tt.Find("空预览卡片")
+	if !ok1 || !ok2 || !ok3 {
+		t.Fatalf("missing cards: %v", tt.Texts())
+	}
+	if !near(rLong.H, rShort.H) || !near(rLong.H, rEmpty.H) {
+		t.Fatalf("card heights differ: long=%v short=%v empty=%v", rLong.H, rShort.H, rEmpty.H)
+	}
+	// 短回复自动带出上一条消息填满两行
+	if !tt.HasText("你：合并主分支") || !tt.HasText("已合入") {
+		t.Fatalf("short reply card did not show last two messages: %v", tt.Texts())
+	}
+	// 模型 + 思考深度展示（Codex 拼思考深度，Antigravity 模型名已含 Medium 不重复）
+	if !tt.HasText("GPT-6.2 Sol XHigh") || !tt.HasText("Opus 5.5 High") || !tt.HasText("Gemini 4 Neon Medium") || tt.HasText("Gemini 4 Neon Medium Medium") {
+		t.Fatalf("model/effort labels unexpected: %v", tt.Texts())
+	}
+	// 悬停卡片出现删除按钮
+	tt.Move(rLong.X+rLong.W/2, rLong.Y+rLong.H/2)
+	tt.Frame()
+	if _, ok := tt.Find("移到废纸篓"); !ok {
+		t.Fatalf("hovering history card did not show trash button: %v", tt.Texts())
+	}
+}
+
+// 项目历史面板：长标题/长预览不把日期撑出卡片，支持项目内搜索、按 agent 筛选、命中高亮及 Esc 清空。
+func TestRecentHistorySearchAndOverflow(t *testing.T) {
+	var gotQuery, gotCwd, gotSearchAgent, gotListAgent string
+	_, c := startFakeDaemon(t, map[string]rpc.Handler{
+		"history.list": func(ctx context.Context, raw json.RawMessage) (any, error) {
+			var p struct {
+				Agent string `json:"agent"`
+			}
+			_ = json.Unmarshal(raw, &p)
+			gotListAgent = p.Agent
+			return map[string]any{"sessions": []history.Session{}}, nil
+		},
+		"history.search": func(ctx context.Context, raw json.RawMessage) (any, error) {
+			var p struct {
+				Cwd   string `json:"cwd"`
+				Query string `json:"query"`
+				Agent string `json:"agent"`
+			}
+			_ = json.Unmarshal(raw, &p)
+			gotCwd, gotQuery, gotSearchAgent = p.Cwd, p.Query, p.Agent
+			return map[string]any{
+				"hits": []history.Hit{{
+					Session: history.Session{
+						Agent: "codex", ID: "hit1", Path: "/tmp/hit1.jsonl",
+						Title: "命中会话标题", Cwd: p.Cwd, UpdatedAt: time.Now().Add(-3 * time.Minute),
+						Messages: 18, Model: "gpt-6.2-sol", Effort: "high",
+					},
+					Role: "assistant", Seq: 7, Snippet: "这里命中了磁盘缓存清理关键词",
+					Spans: []history.Span{{Start: 15, End: 21}},
+				}},
+			}, nil
+		},
+	})
+	a := previewApp(t)
+	a.c = c
+	w := &a.workspaces[0]
+	now := time.Now()
+	a.recent = recentView{
+		key: w.ProjectID, loaded: true, poll: panelPoll{at: now},
+		sessions: []history.Session{{
+			Agent: "cursor", ID: "long-recent", Path: "/tmp/r1.jsonl",
+			Title:     strings.Repeat("VeryLongUnbrokenTitleToken", 5),
+			Cwd:       w.Path,
+			UpdatedAt: now.Add(-14 * time.Minute),
+			Messages:  160,
+			Model:     "gpt-5.4-high-fast-super-long-variant-name",
+			LastMsg:   &history.PreviewLine{Role: "assistant", Text: strings.Repeat("https://example.com/very/long/path/", 6)},
+		}},
+	}
+	const panelW = 280
+	tt := newTester(func(ctx *ui.Context) {
+		a.runPending()
+		ui.Column(ctx).Width(panelW).Height(480).Children(func() { a.recentList(ctx, w) })
+	}, panelW, 480)
+	tt.Frame()
+	// 气泡图标 + 紧凑数字样式：外层带"160 条消息"无障碍标签，内部文本是"160"
+	if _, ok := tt.Find("160"); !ok {
+		t.Fatalf("recent card should show compact message number like history card: %v", tt.Texts())
+	}
+	dateRect, ok := tt.Find("14 分钟前")
+	if !ok || dateRect.W <= 0 || dateRect.X+dateRect.W > panelW {
+		t.Fatalf("recent card date overflowed panel (%d): rect=%+v", panelW, dateRect)
+	}
+	// 输入搜索词触发项目内 history.search
+	if err := tt.Click("搜索会话"); err != nil {
+		t.Fatalf("click recent search: %v", err)
+	}
+	tt.Type("磁盘")
+	tt.Frame()
+	for range 40 {
+		time.Sleep(20 * time.Millisecond)
+		a.runPending()
+		tt.Frame()
+		if a.recent.resQuery == "磁盘" {
+			break
+		}
+	}
+	if gotQuery != "磁盘" || gotCwd != w.Path {
+		t.Fatalf("recent search params: query=%q cwd=%q (want %q)", gotQuery, gotCwd, w.Path)
+	}
+	if !tt.HasText("命中会话标题") || !tt.HasText("磁盘") {
+		t.Fatalf("recent search hit not rendered: %v", tt.Texts())
+	}
+	// 点击搜索框右侧的 agent 筛选按钮，切到 Codex：搜索和列表请求都带上 agent=codex
+	if err := tt.Click("按 agent 筛选"); err != nil {
+		t.Fatalf("click recent agent filter: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Codex"); err != nil {
+		t.Fatalf("choose Codex in recent agent filter: %v (texts=%v)", err, tt.Texts())
+	}
+	tt.Frame()
+	for range 40 {
+		time.Sleep(20 * time.Millisecond)
+		a.runPending()
+		tt.Frame()
+		if gotSearchAgent == "codex" && gotListAgent == "codex" {
+			break
+		}
+	}
+	if gotSearchAgent != "codex" || gotListAgent != "codex" {
+		t.Fatalf("recent agent filter not sent: search=%q list=%q", gotSearchAgent, gotListAgent)
+	}
+	// 按 Esc 清空搜索词
+	a.recent.agent = 0
+	if err := tt.Click("搜索会话"); err != nil {
+		t.Fatalf("refocus recent search: %v", err)
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if a.recent.query != "" {
+		t.Fatalf("Esc did not clear recent search: query=%q", a.recent.query)
+	}
+}
+
+// 项目历史卡片单击在当前工作区顶部标签栏开预览标签（替换旧预览），双击常驻；
+// 无论预览还是常驻，恢复/切到终端后默认关闭对应历史标签；右键可去全局历史页，删会话后关闭对应标签。
+func TestWorkspaceHistoryTabPreviewPinResumeAndBoardMenu(t *testing.T) {
+	now := time.Now()
+	sessA := history.Session{
+		Agent: "codex", ID: "sA", Path: "/tmp/sA.jsonl", Title: "会话甲",
+		Cwd: "/work/posse", UpdatedAt: now.Add(-5 * time.Minute), Messages: 12, Model: "gpt-6.2-sol", Effort: "high",
+	}
+	sessB := history.Session{
+		Agent: "claude", ID: "sB", Path: "/tmp/sB.jsonl", Title: "会话乙",
+		Cwd: "/work/posse", UpdatedAt: now.Add(-10 * time.Minute), Messages: 8, Model: "claude-opus-5-5", Effort: "medium",
+	}
+	termID := ""
+	_, c := startFakeDaemon(t, map[string]rpc.Handler{
+		"history.show": func(ctx context.Context, raw json.RawMessage) (any, error) {
+			var p struct {
+				Session string `json:"session"`
+			}
+			_ = json.Unmarshal(raw, &p)
+			s := sessA
+			body := "来自会话甲的回复"
+			tid := termID
+			if p.Session == "sB" {
+				s = sessB
+				body = "来自会话乙的回复"
+				tid = ""
+			}
+			return map[string]any{
+				"session":  s,
+				"terminal": tid,
+				"messages": []history.Message{{Seq: 0, Role: "assistant", Text: body, At: now}},
+			}, nil
+		},
+		"history.resume": func(ctx context.Context, raw json.RawMessage) (any, error) {
+			return map[string]any{"id": termID, "workspaceId": "w1"}, nil
+		},
+	})
+	a := previewApp(t)
+	a.c = c
+	w := &a.workspaces[0]
+	w.ID = "w1"
+	a.selected = w.ID
+	if len(w.Terminals) == 0 {
+		t.Fatal("previewApp has no terminal")
+	}
+	termID = w.Terminals[0].ID
+	a.recent = recentView{
+		key: w.ProjectID, loaded: true, poll: panelPoll{at: now},
+		sessions: []history.Session{sessA, sessB},
+	}
+	tt := newTester(func(ctx *ui.Context) {
+		a.runPending()
+		a.build(ctx)
+	}, 1200, 760)
+	tt.Frame()
+
+	// 单击会话甲：留在当前工作区，开预览标签并加载消息
+	a.openHistoryTab(w, sessA, nil, "", true)
+	wait := func(cond func() bool, desc string) {
+		t.Helper()
+		for range 50 {
+			a.runPending()
+			tt.Frame()
+			if cond() {
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("timeout waiting for %s (texts=%v)", desc, tt.Texts())
+	}
+	wait(func() bool { return tt.HasText("来自会话甲的回复") }, "sessA history tab body")
+	v := a.filesFor(w)
+	if a.selected != w.ID || len(v.docs) != 1 || !v.docs[0].isPreview() {
+		t.Fatalf("expected 1 preview history tab in workspace: sel=%q docs=%d", a.selected, len(v.docs))
+	}
+	if a.activeHistoryKey(w) != sessionKey(sessA) {
+		t.Fatalf("activeHistoryKey = %q, want %q", a.activeHistoryKey(w), sessionKey(sessA))
+	}
+
+	// 再单击会话乙：原地替换掉预览标签（仍只有 1 个文档标签）
+	a.openHistoryTab(w, sessB, &history.Hit{Session: sessB, Role: "assistant", Seq: 0}, "回复", true)
+	wait(func() bool { return tt.HasText("来自会话乙的回复") }, "sessB replaces preview tab")
+	if len(v.docs) != 1 || !v.docs[0].isPreview() || v.docs[0].hist.hitSeq != 0 || v.docs[0].hist.query != "回复" {
+		t.Fatalf("expected sessB preview replacement with hit: len=%d doc=%+v", len(v.docs), v.docs[0].hist)
+	}
+
+	// 双击会话乙转为常驻，再单击会话甲：应并存两个标签（乙常驻 + 甲预览）
+	a.openHistoryTab(w, sessB, nil, "", false)
+	if v.docs[0].isPreview() {
+		t.Fatal("double-opening sessB should pin its tab")
+	}
+	a.openHistoryTab(w, sessA, nil, "", true)
+	wait(func() bool { return tt.HasText("来自会话甲的回复") }, "sessA opened alongside pinned sessB")
+	if len(v.docs) != 2 || v.docs[0].isPreview() || !v.docs[1].isPreview() {
+		t.Fatalf("expected pinned sessB + preview sessA, got %d docs", len(v.docs))
+	}
+
+	// 预览标签甲点「切到正在运行的终端」后应自动关掉，常驻标签乙保留
+	if err := tt.Click("切到正在运行的终端"); err != nil {
+		t.Fatalf("click switch to terminal: %v", err)
+	}
+	tt.Frame()
+	if len(v.docs) != 1 || v.docs[0].hist.currentSession().ID != "sB" {
+		t.Fatalf("preview history tab should auto-close on switch to terminal, docs=%d", len(v.docs))
+	}
+
+	// 切回常驻标签乙点「在 Posse 里继续」：完成后同样默认关闭该历史标签
+	a.selectKey(w, docKey(v.docs[0]), true)
+	tt.Frame()
+	if err := tt.Click("在 Posse 里继续"); err != nil {
+		t.Fatalf("click continue in posse on pinned tab: %v", err)
+	}
+	wait(func() bool { return a.activeTerm[w.ID] == termID && len(v.docs) == 0 }, "pinned tab closed after resume")
+
+	// 想对比可再次点开卡片，并验证右键跳历史页和删会话关闭标签
+	a.openHistoryTab(w, sessB, nil, "", true)
+	wait(func() bool { return tt.HasText("来自会话乙的回复") }, "sessB reopened for comparison")
+	a.openSessionInHistoryBoard(sessB, 0)
+	if a.selected != historyBoardID || a.history.sel != sessionKey(sessB) {
+		t.Fatalf("openSessionInHistoryBoard failed: selected=%q sel=%q", a.selected, a.history.sel)
+	}
+	a.closeHistoryDocsByKey(sessionKey(sessB))
+	if len(v.docs) != 0 {
+		t.Fatalf("expected trashed session tab to close, remaining=%d", len(v.docs))
+	}
+}
+
+// 覆盖审查发现的关键边界：
+// 1. loadHistoryDoc 在途视图换代不卡死 loading，closeTargetPreviews 清理 d.hist，切回后自动重载；
+// 2. 工作区历史标签内点「打开子会话」在当前工作区打开子会话标签；
+// 3. 远端只读查看身份隐藏历史写入口（继续、删除/移到废纸篓）；
+// 4. 项目历史搜索报错不污染全局错误条、不误显无结果，anyWord 正常提示；
+// 5. 带冒号/括号的模型名不重复拼接思考深度。
+func TestHistoryReviewEdgeCases(t *testing.T) {
+	now := time.Now()
+	t.Run("modelMentionsEffort punctuation", func(t *testing.T) {
+		m := appL()
+		for _, tc := range []struct {
+			model, effort, want string
+		}{
+			{"codex/gpt-6-astra:high", "high", "Codex/gpt 6 Astra:high"},
+			{"Gemini 4 Carbon (High)", "high", "Gemini 4 carbon (high)"},
+			{"gpt-6.2-sol", "xhigh", "GPT-6.2 Sol XHigh"},
+		} {
+			got := sessionModelLabel(m, history.Session{Model: tc.model, Effort: tc.effort})
+			if got != tc.want {
+				t.Errorf("sessionModelLabel(%q, %q) = %q, want %q", tc.model, tc.effort, got, tc.want)
+			}
+		}
+	})
+
+	t.Run("historyDoc generation change, closeTargetPreviews, and open subagent", func(t *testing.T) {
+		release := make(chan struct{})
+		var calls atomic.Int32
+		parent := history.Session{Agent: "claude", ID: "p1", Path: "/tmp/p1.jsonl", Title: "父会话", UpdatedAt: now}
+		child := history.Session{Agent: "claude", ID: "c1", Path: "/tmp/c1.jsonl", Title: "子会话", UpdatedAt: now}
+		_, c := startFakeDaemon(t, map[string]rpc.Handler{
+			"history.show": func(ctx context.Context, raw json.RawMessage) (any, error) {
+				var p struct {
+					Session string `json:"session"`
+				}
+				_ = json.Unmarshal(raw, &p)
+				if calls.Add(1) == 1 {
+					<-release
+				}
+				if p.Session == "c1" {
+					return map[string]any{
+						"session":  child,
+						"messages": []history.Message{{Seq: 0, Role: "assistant", Text: "子会话正文", At: now}},
+					}, nil
+				}
+				return map[string]any{
+					"session": parent,
+					"messages": []history.Message{
+						{Seq: 0, Role: "tool", Text: "Agent", Child: "c1", ChildPath: "/tmp/c1.jsonl", At: now},
+					},
+				}, nil
+			},
+		})
+		a := previewApp(t)
+		a.c = c
+		w := &a.workspaces[0]
+		a.selected = w.ID
+		a.openHistoryTab(w, parent, nil, "", true)
+		d := a.filesFor(w).cur
+		if d == nil || d.hist == nil || !d.hist.loading {
+			t.Fatal("expected historyDoc to start loading")
+		}
+		// 请求在途时视图换代：旧结果丢弃且 loading 必须复位，不卡死转圈
+		a.viewGeneration.Add(1)
+		close(release)
+		for range 50 {
+			a.runPending()
+			if !d.hist.loading {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		if d.hist.loading || d.hist.detail != nil {
+			t.Fatalf("stale load did not reset cleanly: loading=%v detail=%v", d.hist.loading, d.hist.detail)
+		}
+		// 重新渲染一帧自动重新拉取并渲染出「打开子会话」按钮
+		tt := newTester(func(ctx *ui.Context) {
+			a.runPending()
+			a.build(ctx)
+		}, 1100, 720)
+		for range 50 {
+			a.runPending()
+			tt.Frame()
+			if tt.HasText("打开子会话") {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		if !tt.HasText("打开子会话") {
+			t.Fatalf("historyDoc did not reload after viewGeneration change: %v", tt.Texts())
+		}
+		// closeTargetPreviews 释放图片并允许切回后再次重载
+		a.viewGeneration.Add(1)
+		a.closeTargetPreviews()
+		if d.hist.loading {
+			t.Fatal("closeTargetPreviews left historyDoc loading")
+		}
+		for range 50 {
+			a.runPending()
+			tt.Frame()
+			if d.hist.detail != nil && d.hist.detail.request.current() {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		if d.hist.detail == nil || !d.hist.detail.request.current() {
+			t.Fatal("historyDoc did not refresh stale request on return")
+		}
+		// 点击「打开子会话」应在当前工作区直接打开子会话标签
+		if err := tt.Click("打开子会话"); err != nil {
+			t.Fatalf("click open subagent: %v", err)
+		}
+		for range 50 {
+			a.runPending()
+			tt.Frame()
+			if tt.HasText("子会话正文") {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		if a.selected != w.ID || !tt.HasText("子会话正文") {
+			t.Fatalf("open subagent in history tab did not open child in workspace: sel=%q texts=%v", a.selected, tt.Texts())
+		}
+	})
+
+	t.Run("read-only viewer hides history write buttons", func(t *testing.T) {
+		a := previewApp(t)
+		a.host = &hostSession{current: hostSnapshot{Connected: true, Controlled: false, Client: a.c}}
+		if a.request().canWrite() {
+			t.Fatal("expected read-only viewer")
+		}
+		s := history.Session{
+			Agent: "codex", ID: "ro1", Path: "/tmp/ro1.jsonl", Title: "只读会话", Cwd: "/work/posse",
+			UpdatedAt: now.Add(-5 * time.Minute), Messages: 10,
+			LastMsg: &history.PreviewLine{Role: "assistant", Text: "只读回复"},
+		}
+		w := &a.workspaces[0]
+		a.selected = w.ID
+		detail := &historyDetail{Session: s, Messages: []history.Message{{Seq: 0, Role: "assistant", Text: "正文", At: now}}}
+		var list ui.ListState
+		tools, placed := false, true
+		tt := newTester(func(c *ui.Context) {
+			ui.Column(c).Width(600).Height(500).Children(func() {
+				ui.Box(c.Key("hist-row")).Children(func() { a.sessionRow(c, s, nil, 0) })
+				ui.Box(c.Key("recent-row")).Children(func() { a.recentSessionCard(c, w, s, nil) })
+				a.renderSessionDetail(c, detail, &tools, &list, &placed, -1, "", 1, nil, nil)
+			})
+		}, 620, 520)
+		tt.Frame()
+		// 悬停到卡片中心，只读视图也不应出现「在 Posse 里继续」或「移到废纸篓」
+		if r, ok := tt.Find("只读会话"); ok {
+			tt.Move(r.X+r.W/2, r.Y+r.H/2)
+			tt.Frame()
+		}
+		for _, forbidden := range []string{"在 Posse 里继续", "移到废纸篓"} {
+			if _, ok := tt.Find(forbidden); ok {
+				t.Fatalf("read-only viewer exposed write action %q: %v", forbidden, tt.Texts())
+			}
+		}
+		if !tt.HasText("复制恢复命令") || !tt.HasText("复制交接") {
+			t.Fatalf("read-only viewer hid read-only actions: %v", tt.Texts())
+		}
+	})
+
+	t.Run("recent search error and anyWord notice", func(t *testing.T) {
+		failSearch := true
+		_, c := startFakeDaemon(t, map[string]rpc.Handler{
+			"history.search": func(ctx context.Context, raw json.RawMessage) (any, error) {
+				if failSearch {
+					return nil, rpc.Errorf(rpc.CodeConflict, "index busy")
+				}
+				return map[string]any{
+					"any": true,
+					"hits": []history.Hit{{
+						Session: history.Session{Agent: "codex", ID: "h1", Path: "/tmp/h1.jsonl", Title: "任意词命中", UpdatedAt: now, Messages: 4},
+						Role:    "assistant", Seq: 0, Snippet: "命中片段",
+					}},
+				}, nil
+			},
+		})
+		a := previewApp(t)
+		a.c = c
+		w := &a.workspaces[0]
+		a.recent = recentView{key: w.ProjectID, loaded: true, poll: panelPoll{at: now}, query: "词甲 词乙"}
+		a.searchRecent(w, 0)
+		tt := newTester(func(ctx *ui.Context) {
+			a.runPending()
+			ui.Column(ctx).Width(280).Height(400).Children(func() { a.recentList(ctx, w) })
+		}, 280, 400)
+		for range 40 {
+			a.runPending()
+			tt.Frame()
+			if a.recent.searchErr != "" {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		if a.err != "" {
+			t.Fatalf("recent search error leaked to global err bar: %q", a.err)
+		}
+		if tt.HasText("没有找到") || a.recent.searchErr == "" {
+			t.Fatalf("recent search error misreported as no results: searchErr=%q texts=%v", a.recent.searchErr, tt.Texts())
+		}
+		// 恢复成功后 anyWord 提示正常展示
+		failSearch = false
+		a.searchRecent(w, 0)
+		for range 40 {
+			a.runPending()
+			tt.Frame()
+			if a.recent.resQuery == "词甲 词乙" {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		if !tt.HasText("其中任一词") || !tt.HasText("任意词命中") {
+			t.Fatalf("recent search did not show anyWord notice and hit: %v", tt.Texts())
+		}
+	})
 }

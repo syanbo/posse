@@ -19,7 +19,7 @@ func TestChatSchemaUnchanged(t *testing.T) {
 	if schemaVersion != "6" {
 		t.Fatalf("schemaVersion %s", schemaVersion)
 	}
-	if parserVersions["claude"] != "5" || parserVersions["codex"] != "3" || parserVersions["grok"] != "5" || parserVersions["cursor"] != "2" || parserVersions["antigravity"] != "3" {
+	if parserVersions["claude"] != "6" || parserVersions["codex"] != "5" || parserVersions["grok"] != "6" || parserVersions["cursor"] != "3" || parserVersions["antigravity"] != "4" || parserVersions["zcode"] != "3" {
 		t.Fatalf("parserVersions %v", parserVersions)
 	}
 }

@@ -403,6 +403,8 @@ type claudeRecord struct {
 	AiTitle          string `json:"aiTitle"`
 	CustomTitle      string `json:"customTitle"`
 	Summary          string `json:"summary"`
+	Effort           string `json:"effort"`
+	PerTurnEffort    string `json:"perTurnEffort"`
 	Message          struct {
 		Content json.RawMessage `json:"content"`
 		Model   string          `json:"model"`
@@ -452,10 +454,6 @@ func (claudeParser) line(raw []byte, st *fileState) []Message {
 	if json.Unmarshal(raw, &r) != nil {
 		return nil
 	}
-	// Claude Code 自己生成的提示（如中断说明）记成 <synthetic>，不是模型
-	if r.Type == "assistant" && r.Message.Model != "" && r.Message.Model != "<synthetic>" {
-		st.Model = r.Message.Model
-	}
 	switch r.Type {
 	case "custom-title":
 		// 用户自己起的名字优先于自动标题
@@ -486,6 +484,18 @@ func (claudeParser) line(raw []byte, st *fileState) []Message {
 	// 主会话里的 isSidechain 是子会话的副本。子会话文件自己的正文也带这个标记，那一份要留下
 	if r.IsSidechain && !st.inSubagent {
 		return nil
+	}
+	// Claude Code 自己生成的提示（如中断说明）记成 <synthetic>，不是模型
+	if r.Type == "assistant" && r.Message.Model != "" && r.Message.Model != "<synthetic>" {
+		if r.Message.Model != st.Model {
+			st.Effort = ""
+		}
+		st.Model = r.Message.Model
+		if eff := strings.TrimSpace(r.PerTurnEffort); eff != "" {
+			st.Effort = eff
+		} else if eff := strings.TrimSpace(r.Effort); eff != "" {
+			st.Effort = eff
+		}
 	}
 	at := parseTime(r.Timestamp)
 	touch(st, at)
@@ -587,9 +597,8 @@ type codexRecord struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
 		} `json:"content"`
-		Summary []struct {
-			Text string `json:"text"`
-		} `json:"summary"`
+		// turn_context 的 summary 是字符串（如 "none"），reasoning 的 summary 是数组；留作 RawMessage 按类型解包。
+		Summary   json.RawMessage `json:"summary"`
 		Text      string          `json:"text"`
 		Name      string          `json:"name"`
 		Arguments string          `json:"arguments"`
@@ -599,10 +608,16 @@ type codexRecord struct {
 			Query   string   `json:"query"`
 			Command []string `json:"command"`
 		} `json:"action"`
-		HistoryMode  string    `json:"history_mode"`
-		HistoryStart int       `json:"subagent_history_start_ordinal"`
-		Model        string    `json:"model"`
-		Item         codexItem `json:"item"`
+		HistoryMode       string `json:"history_mode"`
+		HistoryStart      int    `json:"subagent_history_start_ordinal"`
+		Model             string `json:"model"`
+		Effort            string `json:"effort"`
+		CollaborationMode struct {
+			Settings struct {
+				ReasoningEffort string `json:"reasoning_effort"`
+			} `json:"settings"`
+		} `json:"collaboration_mode"`
+		Item codexItem `json:"item"`
 	} `json:"payload"`
 }
 
@@ -722,7 +737,15 @@ func (codexParser) line(raw []byte, st *fileState) []Message {
 			st.Cwd = p.Cwd
 		}
 		if p.Model != "" {
+			if p.Model != st.Model {
+				st.Effort = ""
+			}
 			st.Model = p.Model
+		}
+		if eff := strings.TrimSpace(p.Effort); eff != "" {
+			st.Effort = eff
+		} else if eff := strings.TrimSpace(p.CollaborationMode.Settings.ReasoningEffort); eff != "" {
+			st.Effort = eff
 		}
 		return nil
 	case "event_msg":
@@ -776,8 +799,14 @@ func (codexParser) line(raw []byte, st *fileState) []Message {
 			return []Message{msg("assistant", strings.Join(texts, "\n"), at)}
 		}
 	case "reasoning":
+		var summary []struct {
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(p.Summary, &summary) != nil {
+			return nil
+		}
 		var parts []string
-		for _, s := range p.Summary {
+		for _, s := range summary {
 			if t := strings.TrimSpace(s.Text); t != "" {
 				parts = append(parts, t)
 			}
@@ -972,7 +1001,39 @@ func (cursorParser) meta(path string, st *fileState) error {
 	}
 	touch(st, m.CreatedAtMs)
 	touch(st, m.UpdatedAtMs)
+	if model := cursorStoreModel(filepath.Join(filepath.Dir(path), "store.db")); model != "" {
+		st.Model = model
+	}
 	return nil
+}
+
+// cursorStoreModel 从同目录的 Cursor store.db 元数据里读取 lastUsedModel；文件不存在或可读失败时返回空串。
+func cursorStoreModel(storePath string) string {
+	if _, err := os.Stat(storePath); err != nil {
+		return ""
+	}
+	db, err := openCursorIDE(storePath)
+	if err != nil {
+		return ""
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	var raw string
+	if err := db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = '0'`).Scan(&raw); err != nil {
+		return ""
+	}
+	data, err := hex.DecodeString(strings.TrimSpace(raw))
+	if err != nil {
+		data = []byte(raw)
+	}
+	var m struct {
+		LastUsedModel string `json:"lastUsedModel"`
+	}
+	if json.Unmarshal(data, &m) != nil {
+		return ""
+	}
+	return strings.TrimSpace(m.LastUsedModel)
 }
 
 func (cursorParser) line(raw []byte, st *fileState) []Message {

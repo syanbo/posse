@@ -79,6 +79,15 @@ func (a *app) closeTargetPreviews() {
 				d.page.destroy()
 				d.page = nil
 			}
+			if d.hist != nil {
+				if d.hist.cancel != nil {
+					d.hist.cancel()
+					d.hist.cancel = nil
+				}
+				d.hist.req++
+				d.hist.loading = false
+				d.hist.detail.closeImages()
+			}
 		}
 	}
 	a.history.detail.closeImages()
