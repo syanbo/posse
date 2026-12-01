@@ -251,6 +251,7 @@ func copyWindowPreferences(dst *uiState, src uiState) {
 	dst.NotifyOff, dst.BadgeOff, dst.CloseNoConfirm = src.NotifyOff, src.BadgeOff, src.CloseNoConfirm
 	dst.DoubleShift, dst.SessionButtonsHidden = src.DoubleShift, src.SessionButtonsHidden
 	dst.UsageRemaining, dst.ImageCheckerOff, dst.UsageSkillsOnly, dst.UsageWebOnly = src.UsageRemaining, src.ImageCheckerOff, src.UsageSkillsOnly, src.UsageWebOnly
+	dst.UsageOrder = slices.Clone(src.UsageOrder)
 	dst.HistoryByFolder, dst.ChangesByDir, dst.GitInTabBar = src.HistoryByFolder, src.ChangesByDir, src.GitInTabBar
 	dst.NavigationOrder = slices.Clone(src.NavigationOrder)
 	dst.Keys = cloneKeyBindings(src.Keys)

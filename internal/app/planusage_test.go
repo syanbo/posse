@@ -166,7 +166,7 @@ func TestPlanCreditActivityLinkKeyboardAndOverflow(t *testing.T) {
 		{Agent: "codex", Plan: "Prolite", UpdatedAt: now.UnixMilli(), Windows: []usage.Window{{Minutes: 10080, Percent: 2}}},
 		{Agent: "grok", UpdatedAt: now.UnixMilli(), Windows: []usage.Window{{Minutes: 10080, Percent: 15}}},
 		{Agent: "cursor", Plan: "Ultra $200/mo", UpdatedAt: now.UnixMilli(), Windows: []usage.Window{{Name: "Auto", Minutes: 44640, Percent: 32}, {Name: "API", Minutes: 44640, Percent: 100}}},
-		{Agent: "antigravity", UpdatedAt: now.UnixMilli(), AICredits: &usage.AICredits{Remaining: 0, At: now.UnixMilli()}, Windows: []usage.Window{
+		{Agent: "antigravity", Plan: "Google AI Ultra", UpdatedAt: now.UnixMilli(), AICredits: &usage.AICredits{Remaining: 0, At: now.UnixMilli()}, Windows: []usage.Window{
 			{Name: "Gemini Models", Minutes: 10080, Percent: 26, ResetsAt: now.Add(6 * 24 * time.Hour).UnixMilli()},
 			{Name: "Gemini Models", Minutes: 300, Percent: 6, ResetsAt: now.Add(4 * time.Hour).UnixMilli()},
 			{Name: "Claude and GPT models", Minutes: 10080, Percent: 0, ResetsAt: now.Add(7 * 24 * time.Hour).UnixMilli()},
@@ -182,6 +182,9 @@ func TestPlanCreditActivityLinkKeyboardAndOverflow(t *testing.T) {
 	if r, ok := tt.Find("套餐用量"); !ok || r.Y < 0 || r.W <= 0 || r.H <= 0 {
 		t.Fatalf("usage header clipped in 900x560 max font: ok=%v rect=%+v", ok, r)
 	}
+	if !tt.HasText("Google AI Ultra") {
+		t.Fatalf("antigravity plan tier not rendered in usage popover: %v", tt.Texts())
+	}
 	if r, ok := tt.Find("剩余"); !ok || r.Y < 0 || r.W <= 0 || r.H <= 0 {
 		t.Fatalf("usage toggle clipped in 900x560 max font: ok=%v rect=%+v", ok, r)
 	}
@@ -189,7 +192,7 @@ func TestPlanCreditActivityLinkKeyboardAndOverflow(t *testing.T) {
 	setUIType(0, 0, 0)
 	a2 := previewApp(t)
 	a2.daemon.Usage = &planStatus{Usages: []usage.Usage{
-		{Agent: "antigravity", UpdatedAt: now.UnixMilli(), AICredits: &usage.AICredits{Remaining: 0, At: now.UnixMilli()}, Windows: []usage.Window{
+		{Agent: "antigravity", Plan: "Google AI Ultra", UpdatedAt: now.UnixMilli(), AICredits: &usage.AICredits{Remaining: 0, At: now.UnixMilli()}, Windows: []usage.Window{
 			{Name: "Gemini Models", Minutes: 10080, Percent: 26},
 		}},
 	}}
@@ -249,7 +252,7 @@ func TestPreviewPlanFreshness(t *testing.T) {
 				{Minutes: 300, Percent: 65, ResetsAt: now.Add(-time.Hour).UnixMilli()},
 				{Minutes: 10080, Percent: 85, ResetsAt: now.Add(42 * time.Minute).UnixMilli()},
 			}},
-			{Agent: "antigravity", UpdatedAt: now.UnixMilli(), AICredits: &usage.AICredits{Remaining: 2500, At: now.UnixMilli()}, Windows: []usage.Window{
+			{Agent: "antigravity", Plan: "Google AI Ultra", UpdatedAt: now.UnixMilli(), AICredits: &usage.AICredits{Remaining: 2500, At: now.UnixMilli()}, Windows: []usage.Window{
 				{Name: "Gemini Models", Minutes: 10080, Percent: 26, ResetsAt: now.Add(6 * 24 * time.Hour).UnixMilli()},
 				{Name: "Gemini Models", Minutes: 300, Percent: 6, ResetsAt: now.Add(4*time.Hour + 9*time.Minute).UnixMilli()},
 				{Name: "Claude and GPT models", Minutes: 10080, Percent: 0, ResetsAt: now.Add(7 * 24 * time.Hour).UnixMilli()},
@@ -298,5 +301,64 @@ func TestAwakeButtonHiddenOnLinuxRemote(t *testing.T) {
 	tt.Frame()
 	if len(tt.Texts()) == 0 {
 		t.Fatal("awakeButton should render on darwin")
+	}
+}
+
+// 套餐用量浮层支持拖动排序并记进 ui.json，底栏与浮层共用同一顺序；拖动不关闭浮层。
+func TestPlanUsageDragReorderAndPersist(t *testing.T) {
+	a := previewApp(t)
+	a.home = t.TempDir()
+	now := time.Now()
+	a.daemon.Usage = &planStatus{Usages: []usage.Usage{
+		{Agent: "claude", Plan: "Max 5x", UpdatedAt: now.UnixMilli(), Windows: []usage.Window{{Minutes: 300, Percent: 10}}},
+		{Agent: "codex", Plan: "Prolite", UpdatedAt: now.UnixMilli(), Windows: []usage.Window{{Minutes: 10080, Percent: 20}}},
+		{Agent: "cursor", Plan: "Ultra $200/mo", UpdatedAt: now.UnixMilli(), Windows: []usage.Window{{Name: "Auto", Minutes: 43200, Percent: 30}}},
+	}}
+	a.planOpen = true
+	tt := newTester(a.build, 1000, 700)
+	tt.Frame()
+
+	cursorR, ok1 := tt.Find("Ultra $200/月")
+	claudeR, ok2 := tt.Find("Max 5x")
+	if !ok1 || !ok2 {
+		t.Fatalf("missing usage sections: %v", tt.Texts())
+	}
+	drag(tt, cursorR.X+cursorR.W/2, cursorR.Y+cursorR.H/2, claudeR.X+claudeR.W/2, claudeR.Y+claudeR.H/2)
+	tt.Frame()
+	want := []string{"cursor", "claude", "codex"}
+	if !slices.Equal(a.state.UsageOrder, want) {
+		t.Fatalf("UsageOrder = %v, want %v (cursor=%+v claude=%+v)", a.state.UsageOrder, want, cursorR, claudeR)
+	}
+	if !a.planOpen {
+		t.Fatal("dragging inside usage popover should keep popover open")
+	}
+	// 新顺序立即生效：Cursor 排在 Claude 上面，且新出现的 agent 排在已有顺序后面
+	cursorAfter, _ := tt.Find("Ultra $200/月")
+	claudeAfter, _ := tt.Find("Max 5x")
+	if cursorAfter.Y >= claudeAfter.Y {
+		t.Fatalf("popover order not updated: cursorY=%v claudeY=%v", cursorAfter.Y, claudeAfter.Y)
+	}
+	// 底栏顺序同步更新（30% 在 10% 左边）
+	p30, ok30 := tt.Find("30%")
+	p10, ok10 := tt.Find("10%")
+	if !ok30 || !ok10 || p30.X >= p10.X {
+		t.Fatalf("status bar order not updated: 30%%=%+v 10%%=%+v", p30, p10)
+	}
+	// 持久化到 ui.json 后可重新读出
+	loaded := loadUIState(a.home)
+	if !slices.Equal(loaded.UsageOrder, want) {
+		t.Fatalf("persisted UsageOrder = %v, want %v", loaded.UsageOrder, want)
+	}
+	// 新出现的 agent（如 antigravity）追加在记住的顺序之后
+	sorted := sortUsages([]usage.Usage{{Agent: "claude"}, {Agent: "antigravity"}, {Agent: "cursor"}, {Agent: "codex"}}, loaded.UsageOrder)
+	got := []string{sorted[0].Agent, sorted[1].Agent, sorted[2].Agent, sorted[3].Agent}
+	if !slices.Equal(got, []string{"cursor", "claude", "codex", "antigravity"}) {
+		t.Fatalf("sortUsages with new agent = %v", got)
+	}
+	// 在仅含部分可见 agent 的视图（如远端主机）拖动排序，应保留未出现 agent 的既有顺序
+	a.state.UsageOrder = []string{"cursor", "claude", "codex", "antigravity"}
+	subsetMoved := moveUsage(a.state.UsageOrder, []usage.Usage{{Agent: "cursor"}, {Agent: "codex"}}, "codex", "cursor")
+	if !slices.Equal(subsetMoved, []string{"codex", "cursor", "claude", "antigravity"}) {
+		t.Fatalf("subset moveUsage dropped hidden agents: %v", subsetMoved)
 	}
 }

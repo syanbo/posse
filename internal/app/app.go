@@ -1582,6 +1582,7 @@ func (a *app) saveStateFile() {
 	}
 	s := a.state
 	s.ProjectOrder = slices.Clone(s.ProjectOrder)
+	s.UsageOrder = slices.Clone(s.UsageOrder)
 	s.TopTiles = slices.Clone(s.TopTiles)
 	s.NavigationOrder = slices.Clone(s.NavigationOrder)
 	s.HostOrder = slices.Clone(s.HostOrder)

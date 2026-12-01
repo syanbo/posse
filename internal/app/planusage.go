@@ -193,6 +193,7 @@ func (a *app) planButton(c *ui.Context, st *planStatus) {
 		ui.Text(c, L(c).UsageEmpty()).FontSize(fsSmall).TextColor(t.TextMuted).Padding(0, chipPad).SingleLine()
 		return
 	}
+	shown = sortUsages(shown, a.state.UsageOrder)
 	b := ui.Row(c.Key("plan")).Height(sz(26)).Padding(0, chipPad).Gap(12).Radius(rRow).AlignItems(ui.Center).Shrink(0).
 		Role(ui.RoleButton).Label(L(c).UsageTitle())
 	bg := ui.Transparent
@@ -486,10 +487,71 @@ func (a *app) planBar(c *ui.Context, w usage.Window) {
 	})
 }
 
+type usageDrag struct{ agent string }
+
+// sortUsages 按用户记住的顺序排列各家用量；没在列表里的新 agent 保持原有顺序排在后面。
+func sortUsages(us []usage.Usage, order []string) []usage.Usage {
+	out := slices.Clone(us)
+	if len(order) == 0 || len(out) < 2 {
+		return out
+	}
+	rank := func(ag string) int {
+		if i := slices.Index(order, ag); i >= 0 {
+			return i
+		}
+		return len(order)
+	}
+	slices.SortStableFunc(out, func(a, b usage.Usage) int { return rank(a.Agent) - rank(b.Agent) })
+	return out
+}
+
+func usageIndex(us []usage.Usage, agent string) int {
+	return slices.IndexFunc(us, func(u usage.Usage) bool { return u.Agent == agent })
+}
+
+func moveUsage(existing []string, us []usage.Usage, from, to string) []string {
+	// 以现有完整顺序为底，再补齐当前可见的 agent，避免在部分可见（远端主机或禁用部分 agent）时拖动丢失其余 agent 的排序。
+	order := slices.Clone(existing)
+	for _, u := range us {
+		if !slices.Contains(order, u.Agent) {
+			order = append(order, u.Agent)
+		}
+	}
+	return moveID(order, from, to)
+}
+
+func (a *app) reorderableUsage(c *ui.Context, e ui.Element, us []usage.Usage, agent string) {
+	e.Drag(usageDrag{agent})
+	if e.Dragging() {
+		e.Opacity(0.4)
+	}
+	if d, over := ui.DragOver[usageDrag](e); over && d.agent != agent {
+		usageDropMark(c, e, usageIndex(us, d.agent) < usageIndex(us, agent))
+	}
+	if d, ok := ui.Drop[usageDrag](e); ok && d.agent != agent {
+		a.state.UsageOrder = moveUsage(a.state.UsageOrder, us, d.agent, agent)
+		a.saveState()
+		c.AnimationFrame()
+	}
+}
+
+// usageDropMark 把落点线画在分组分隔线的位置并对齐全宽，避免贴在图标和标题上。
+func usageDropMark(c *ui.Context, e ui.Element, after bool) {
+	accent := c.Theme().Accent
+	e.DrawOver(func(p *ui.Painter, r ui.Rect) {
+		y := r.Y - 1
+		if after {
+			y = r.Y + r.H - 1
+		}
+		p.Fill(ui.Rect{X: r.X, Y: y, W: r.W, H: 2}, accent, 1)
+	})
+}
+
 // planPanel 是点开状态栏的详情：各家的套餐、所有窗口的进度和重置时间、读数时间，顶上切换已用还是剩余。
 func (a *app) planPanel(c *ui.Context, us []usage.Usage) {
 	t := c.Theme()
 	now := time.Now()
+	us = sortUsages(us, a.state.UsageOrder)
 	// 打开的浮层也补查，不能靠后台更新恰好触发重建；失败时同样等一分钟再试。
 	c.After(time.Minute)
 	if st := a.daemon.Usage; a.c != nil && a.request().canWrite() && st != nil && !st.CodexOff && !slices.Contains(a.disabled, "codex") && (a.daemon.Agents == nil || slices.Contains(a.daemon.Agents, "codex")) && !a.planBusy && time.Since(a.planAutoAt) >= time.Minute {
@@ -502,7 +564,7 @@ func (a *app) planPanel(c *ui.Context, us []usage.Usage) {
 			titleText(c, L(c).UsageTitle(), fsTitle).Grow(1)
 			// 查询进行中按钮换成转圈
 			if a.planBusy {
-				ui.Row(c.Key("plan-refreshing")).Size(buttonBox(), buttonBox()).Shrink(0).Justify(ui.Center).AlignItems(ui.Center).AlignItems(ui.Center).
+				ui.Row(c.Key("plan-refreshing")).Size(buttonBox(), buttonBox()).Shrink(0).Justify(ui.Center).AlignItems(ui.Center).
 					Tooltip(L(c).UsageRefreshing()).Children(func() { ui.Spinner(c).Label(L(c).UsageRefreshing()) })
 			} else if a.request().canWrite() && pressable(iconButtonSized(c.Key("plan-refresh"), iconRefresh, L(c).UsageRefreshTip(), buttonBox(), iconSize)).Clicked() {
 				a.refreshPlan(L(c))
@@ -520,14 +582,24 @@ func (a *app) planPanel(c *ui.Context, us []usage.Usage) {
 		pctText := func(pct float64) string { return L(c).UsageShownPercent(a.shownWord(L(c)), percentText(pct)) }
 		pctW, _ := c.MeasureText(0, ui.Span{Text: pctText(100), Size: fsSmall})
 		pctW = max(sz(64), pctW+2)
-		// 滚动区向两边扩到浮窗的内边距里，内容再缩回来：滚动条落在右边留白上，最小窗口多厂商时也不裁掉标题栏。
-		ui.Scroll(c).MaxHeight(planScrollMaxHeight()).Margin(0, -usagePanelPadH).Children(func() {
-			ui.Column(c).Gap(12).Padding(0, usagePanelPadH).Children(func() {
+		// 滚动区扩到 Popover 外框边缘让滚动条贴边，内部再缩回对齐顶栏并给滚动条留出间距；
+		// 分组间留白归进各自内边距，消除拖动经过分隔线时的空白死区，也让落点线正好落在分隔线上。
+		edge := usagePanelPadH + t.Space(1)
+		ui.Scroll(c).MaxHeight(planScrollMaxHeight()).Margin(-4, -edge, -4, -edge).Children(func() {
+			ui.Column(c).Padding(0, edge).Children(func() {
 				for i, u := range us {
 					if i > 0 {
 						hline(c)
 					}
-					ui.Column(c.Key(u.Agent)).Gap(8).Children(func() {
+					topPad, bottomPad := float32(12), float32(12)
+					if i == 0 {
+						topPad = 4
+					}
+					if i == len(us)-1 {
+						bottomPad = 4
+					}
+					sec := ui.Column(c.Key(u.Agent)).Padding(topPad, 0, bottomPad, 0).Gap(8)
+					sec.Children(func() {
 						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 							agentTile(c, u.Agent, smallIcon())
 							ui.Text(c, agentTitle(u.Agent)).FontSize(fsBody).FontWeight(fwMedium).Shrink(0)
@@ -633,6 +705,7 @@ func (a *app) planPanel(c *ui.Context, us []usage.Usage) {
 							}
 						}
 					})
+					a.reorderableUsage(c, sec, us, u.Agent)
 				}
 			})
 		})

@@ -56,7 +56,8 @@ type antigravityStatus struct {
 			CacheRead   int `json:"cache_read_input_tokens"`
 		} `json:"current_usage"`
 	} `json:"context_window"`
-	Quota map[string]usage.AntigravityStatusQuota `json:"quota"`
+	PlanTier string                                  `json:"plan_tier"`
+	Quota    map[string]usage.AntigravityStatusQuota `json:"quota"`
 }
 
 func (d *Daemon) antigravityStatusline(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -89,8 +90,13 @@ func (d *Daemon) antigravityStatusline(ctx context.Context, raw json.RawMessage)
 	if id != p.Payload.Session {
 		return nil, nil
 	}
-	if len(p.Payload.Quota) > 0 && d.usageAgentOn("antigravity") {
-		d.usage.store.UpdateAntigravityStatusQuota(p.Payload.Quota, p.At)
+	if d.usageAgentOn("antigravity") {
+		if len(p.Payload.Quota) > 0 {
+			d.usage.store.UpdateAntigravityStatusQuota(p.Payload.Quota, p.At)
+		}
+		if plan := strings.TrimSpace(p.Payload.PlanTier); plan != "" {
+			d.usage.store.UpdateAntigravityStatusPlan(plan, p.At)
+		}
 	}
 	if id == "" {
 		return nil, nil

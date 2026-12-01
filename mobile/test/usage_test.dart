@@ -50,6 +50,7 @@ void main() {
   ) async {
     final u = AgentUsage.fromJson({
       'agent': 'antigravity',
+      'plan': 'Google AI Ultra',
       'aiCredits': {'remaining': 0, 'at': 1792389117408},
       'updatedAt': 1792389117408,
     });
@@ -59,6 +60,7 @@ void main() {
         home: Scaffold(body: UsageSheet(usages: [u])),
       ),
     );
+    expect(find.text('Google AI Ultra'), findsOneWidget);
     expect(find.text('AI 积分余额 0'), findsOneWidget);
     expect(find.text('积分明细'), findsOneWidget);
     expect(

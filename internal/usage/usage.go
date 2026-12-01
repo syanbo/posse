@@ -95,6 +95,9 @@ func merge(old, in Usage) Usage {
 	if in.Agent == "antigravity" {
 		main.Windows = slices.Clone(main.Windows)
 		main.AICredits = old.AICredits
+		if main.Plan == "" {
+			main.Plan = cmp.Or(in.Plan, old.Plan)
+		}
 		return main
 	}
 	out := Usage{Agent: main.Agent, Plan: main.Plan, Spend: main.Spend, UpdatedAt: main.UpdatedAt}

@@ -120,6 +120,7 @@ func TestSyncAntigravity(t *testing.T) {
 			"product": "antigravity", "conversation_id": session, "conversation_title": title,
 			"transcript_path": filepath.Join(home, ".gemini", "antigravity", "brain", session, ".system_generated", "logs", "transcript.jsonl"),
 			"context_window":  map[string]any{"context_window_size": 1_048_576, "used_percentage": 19.7, "current_usage": current},
+			"plan_tier":       "Google AI Ultra",
 			"quota":           map[string]any{"gemini-weekly": map[string]any{"remaining_fraction": 0.75, "reset_time": reset.Format(time.RFC3339)}},
 		}})
 	}
@@ -133,8 +134,8 @@ func TestSyncAntigravity(t *testing.T) {
 	if c, ok := history.ReadReportedContext(d.cfg.Home, "antigravity", sid, path); !ok || c.Used != 3000 || c.Percent() != 20 || c.Window != 1048576 {
 		t.Fatalf("status line context: %+v, %v", c, ok)
 	}
-	if got := d.usage.store.List(now)[0].Windows[0]; got.Percent != 25 || got.Name != "Gemini" {
-		t.Fatalf("status line quota: %+v", got)
+	if u := d.usage.store.List(now)[0]; u.Plan != "Google AI Ultra" || u.Windows[0].Percent != 25 || u.Windows[0].Name != "Gemini" {
+		t.Fatalf("status line quota/plan: %+v", u)
 	}
 	d.usage.store.SetOff(true)
 	report(now.Add(2*time.Millisecond), sid, "From status line", nil)

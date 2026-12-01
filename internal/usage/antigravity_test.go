@@ -124,3 +124,38 @@ func TestAntigravityStatusQuotaPreservesOtherWindows(t *testing.T) {
 		t.Fatalf("partial status line replaced named windows: %+v", windows)
 	}
 }
+
+func TestAntigravityPlanSurvivesQuotaRefresh(t *testing.T) {
+	home := t.TempDir()
+	store := Open(home)
+	now := time.Now()
+	// 状态栏在首次 /usage 之前先报出 plan_tier，后续 /usage 刷新应保留该套餐名。
+	if !store.UpdateAntigravityStatusPlan("Google AI Ultra", now) {
+		t.Fatal("initial plan_tier update should persist")
+	}
+	if store.UpdateAntigravityStatusPlan("Google AI Ultra", now) {
+		t.Fatal("duplicate plan_tier update should be a no-op")
+	}
+	store.UpdateAntigravityCredits(nil)
+	store.Update(Usage{
+		Agent:     "antigravity",
+		Windows:   []Window{{QuotaID: "gemini-weekly", Name: "Gemini Models", Percent: 12, Minutes: 10080}},
+		UpdatedAt: now.UnixMilli(),
+	})
+	store = Open(home)
+	got := store.List(now)[0]
+	if got.Plan != "Google AI Ultra" || len(got.Windows) != 1 || got.Windows[0].Percent != 12 {
+		t.Fatalf("plan lost after /usage refresh: %+v", got)
+	}
+	// 更旧时间戳的状态栏上报不应覆盖较新的套餐名
+	if store.UpdateAntigravityStatusPlan("Google AI Pro", now.Add(-time.Minute)) {
+		t.Fatal("stale status line timestamp should not overwrite plan_tier")
+	}
+	// 切换档位且时间戳不早于读数时间时应更新
+	if !store.UpdateAntigravityStatusPlan("Google AI Pro", now.Add(time.Second)) {
+		t.Fatal("changed plan_tier should update")
+	}
+	if got := store.List(now)[0]; got.Plan != "Google AI Pro" {
+		t.Fatalf("plan = %q, want Google AI Pro", got.Plan)
+	}
+}

@@ -95,9 +95,9 @@ func (s *Store) UpdateAntigravityCredits(credits *AICredits) {
 	}
 	u.AICredits = credits
 	if len(u.Windows) == 0 {
-		if credits == nil {
+		if credits == nil && u.Plan == "" {
 			s.f.Usages = slices.Delete(s.f.Usages, i, i+1)
-		} else {
+		} else if credits != nil {
 			u.UpdatedAt = credits.At
 		}
 	}
@@ -118,7 +118,8 @@ func parseAntigravityUsage(raw []byte, now time.Time) (Usage, error) {
 		Command struct {
 			Name string `json:"name"`
 			Data struct {
-				Groups []struct {
+				PlanTier string `json:"plan_tier"`
+				Groups   []struct {
 					Name    string              `json:"name"`
 					Buckets []antigravityBucket `json:"buckets"`
 				} `json:"groups"`
@@ -131,7 +132,7 @@ func parseAntigravityUsage(raw []byte, now time.Time) (Usage, error) {
 	if data.Status != "SUCCESS" || data.Turns == nil || *data.Turns != 0 || data.Command.Name != "usage" {
 		return Usage{}, fmt.Errorf("agy did not return a quota reading")
 	}
-	u := Usage{Agent: "antigravity", UpdatedAt: now.UnixMilli()}
+	u := Usage{Agent: "antigravity", Plan: strings.TrimSpace(data.Command.Data.PlanTier), UpdatedAt: now.UnixMilli()}
 	for _, group := range data.Command.Data.Groups {
 		counts := make(map[int]int)
 		for _, b := range group.Buckets {
@@ -207,6 +208,32 @@ func (s *Store) UpdateAntigravityStatusQuota(quota map[string]AntigravityStatusQ
 	}
 	u.Windows, u.UpdatedAt = windows, now.UnixMilli()
 	s.f.Usages[i] = u
+	s.saveLocked()
+	return true
+}
+
+// UpdateAntigravityStatusPlan 把状态栏上报的订阅档位（plan_tier）记到 Antigravity 套餐名中，供桌面与手机展示。
+func (s *Store) UpdateAntigravityStatusPlan(plan string, now time.Time) bool {
+	plan = strings.TrimSpace(plan)
+	if plan == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.f.Off {
+		return false
+	}
+	i := slices.IndexFunc(s.f.Usages, func(u Usage) bool { return u.Agent == "antigravity" })
+	if i < 0 {
+		s.f.Usages = append(s.f.Usages, Usage{Agent: "antigravity", Plan: plan})
+		slices.SortFunc(s.f.Usages, func(a, b Usage) int { return slices.Index(order, a.Agent) - slices.Index(order, b.Agent) })
+		s.saveLocked()
+		return true
+	}
+	if s.f.Usages[i].UpdatedAt > now.UnixMilli() || s.f.Usages[i].Plan == plan {
+		return false
+	}
+	s.f.Usages[i].Plan = plan
 	s.saveLocked()
 	return true
 }
