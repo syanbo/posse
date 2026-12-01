@@ -3,6 +3,22 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.61
+
+- 改版全局历史与项目历史体验：会话卡片采用定高三段布局，展示两行最新消息预览（短回复自动补前一条）、气泡消息数、模型与思考深度（支持 Claude/Codex/Cursor/Antigravity）以及左缘淡化的悬浮删除按钮；子会话默认收起，点子会话按钮或再次点击已选中的父卡片展开；项目右侧历史页签新增项目内搜索与按 Agent 筛选，单击卡片直接在当前工作区顶部标签栏以预览标签查看消息（双击常驻、恢复后自动关闭、右键可跳去历史页）。
+- 休眠固定会话改为在工作区顶部标签栏预览历史记录并对齐历史详情布局；技能页分组支持展开收起，并改用顶栏技能名标签。
+- 讨论与任务提问（`posse task ask`）支持多选与附言，桌面讨论页支持勾选多选并保留草稿，飞书卡片同步自适应排版。
+- 套餐用量完善：Antigravity 通过状态栏同步套餐名称并在桌面与手机端展示；Cursor 底部状态栏与手机摘要优先显示自家模型池；桌面用量浮层滚动条贴齐右边缘，并支持长按拖动调整各家顺序、持久化记忆且与底栏同步。
+- 修复 Antigravity 回合结束的 `Stop` hook 与兜底处理，解决计划待处理状态卡住及任务提醒丢失的问题。
+
+### English
+
+- Redesigned History and Project History: session cards now use a fixed-height three-part layout with a two-line message preview (showing the previous message when the last reply is short), compact message counts, model and reasoning effort across Claude/Codex/Cursor/Antigravity, and a floating fade-in delete button; nested sub-sessions start collapsed and toggle via the count button or by clicking the selected parent card again; the project History panel adds project-scoped search and agent filtering, and clicking a card opens its transcript in a preview tab at the top of the current workspace (double-click to pin, auto-closes on resume, right-click to open in History).
+- Parked pinned sessions now preview their history in a workspace tab aligned with History details; Skills groups can be expanded and collapsed and use top-bar skill name pills.
+- Discussions and `posse task ask` now support multi-select questions with notes, preserving drafts in the desktop discussion view and adapting Lark card layouts automatically.
+- Plan Usage improvements: Antigravity now displays its subscription plan name from status line updates on desktop and mobile; Cursor summary indicators prioritize Cursor’s own model pool; the desktop usage popover aligns its scrollbar flush to the right edge and supports drag-to-reorder with persisted order shared with the status bar.
+- Integrated Antigravity’s `Stop` hook with fallback recovery to fix stuck plan-approval waiting states and dropped task reminders.
+
 ## 0.1.60
 
 - 技能和 MCP 现在从左栏切换。点技能看详情，展开右侧文件栏可在独立标签里阅读 Markdown、脚本和配置文件。目录树和正文链接打开同一文件时会复用标签，并保留阅读位置。
