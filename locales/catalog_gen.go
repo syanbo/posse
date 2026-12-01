@@ -22656,17 +22656,15 @@ func (msgs Messages) SettingsInterfaceFontSmoothing() string {
 // SettingsInterfaceNote says "The font size is that of body text: notes are 2 points smaller, card titles 2 larger and page titles 4 larger, and li…"
 // in the language the app shows.
 //
-// Note of the Interface card; zoom is the three zoom shortcuts, as "⌘=
-// ⌘- ⌘0".
-func SettingsInterfaceNote(zoom string) string { return In(i18n.Locale()).SettingsInterfaceNote(zoom) }
+// Note of the Interface card.
+func SettingsInterfaceNote() string { return In(i18n.Locale()).SettingsInterfaceNote() }
 
 // SettingsInterfaceNote says "The font size is that of body text: notes are 2 points smaller, card titles 2 larger and page titles 4 larger, and li…"
 // in the language of msgs.
 //
-// Note of the Interface card; zoom is the three zoom shortcuts, as "⌘=
-// ⌘- ⌘0".
-func (msgs Messages) SettingsInterfaceNote(zoom string) string {
-	return Catalog.Format(msgs.locale, "settingsInterfaceNote", map[string]any{"zoom": zoom})
+// Note of the Interface card.
+func (msgs Messages) SettingsInterfaceNote() string {
+	return Catalog.Format(msgs.locale, "settingsInterfaceNote", nil)
 }
 
 // SettingsInterfaceTitle says "Interface"
@@ -28991,6 +28989,36 @@ func (msgs Messages) TermCopySessionId() string {
 	return Catalog.Format(msgs.locale, "termCopySessionId", nil)
 }
 
+// TermDesktopSized says "{label} is sizing this terminal (you can still type here)"
+// in the language the app shows.
+//
+// Bar above a terminal while another computer holds its grid size. label is
+// that computer's name.
+func TermDesktopSized(label string) string { return In(i18n.Locale()).TermDesktopSized(label) }
+
+// TermDesktopSized says "{label} is sizing this terminal (you can still type here)"
+// in the language of msgs.
+//
+// Bar above a terminal while another computer holds its grid size. label is
+// that computer's name.
+func (msgs Messages) TermDesktopSized(label string) string {
+	return Catalog.Format(msgs.locale, "termDesktopSized", map[string]any{"label": label})
+}
+
+// TermDesktopSizedUnnamed says "Another computer is sizing this terminal (you can still type here)"
+// in the language the app shows.
+//
+// Bar above a terminal while another unnamed computer holds its grid size.
+func TermDesktopSizedUnnamed() string { return In(i18n.Locale()).TermDesktopSizedUnnamed() }
+
+// TermDesktopSizedUnnamed says "Another computer is sizing this terminal (you can still type here)"
+// in the language of msgs.
+//
+// Bar above a terminal while another unnamed computer holds its grid size.
+func (msgs Messages) TermDesktopSizedUnnamed() string {
+	return Catalog.Format(msgs.locale, "termDesktopSizedUnnamed", nil)
+}
+
 // TermDone says "Done"
 // in the language the app shows.
 //
@@ -29127,6 +29155,22 @@ func TermFindUpTip() string { return In(i18n.Locale()).TermFindUpTip() }
 // match, higher up in older output. The shortcut is appended.
 func (msgs Messages) TermFindUpTip() string {
 	return Catalog.Format(msgs.locale, "termFindUpTip", nil)
+}
+
+// TermFitThisWindow says "Fit This Window"
+// in the language the app shows.
+//
+// Button in the bar above a shared terminal: adopts this window's size for
+// the terminal.
+func TermFitThisWindow() string { return In(i18n.Locale()).TermFitThisWindow() }
+
+// TermFitThisWindow says "Fit This Window"
+// in the language of msgs.
+//
+// Button in the bar above a shared terminal: adopts this window's size for
+// the terminal.
+func (msgs Messages) TermFitThisWindow() string {
+	return Catalog.Format(msgs.locale, "termFitThisWindow", nil)
 }
 
 // TermLoading says "Loading"

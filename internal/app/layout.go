@@ -1425,8 +1425,8 @@ func (a *app) columnBody(c *ui.Context, w *workspace, i int) {
 			ui.Box(c.Key("pane-empty")).Grow(1).Background(c.Theme().Background)
 			return
 		}
-		if term.PhoneSized {
-			a.phoneSizedBar(c, term.ID)
+		if kind, label, held := a.terminalSizeHeld(i, term); held {
+			a.sizeHeldBar(c, term.ID, kind, label)
 		}
 		a.termPane(c, i, term)
 	}

@@ -895,6 +895,7 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("project.add", d.projectAdd)
 	srv.Handle("project.list", d.projectList)
 	srv.Handle("project.set", d.projectSet)
+	srv.Handle("project.reorder", d.projectReorder)
 	srv.Handle("project.rm", d.projectRm)
 	srv.Handle("workspace.create", d.workspaceCreate)
 	srv.Handle("workspace.list", d.workspaceList)

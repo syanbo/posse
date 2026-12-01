@@ -21,7 +21,7 @@ func connectionFixture(t *testing.T) (*hostConnections, *app, *app, *hostControl
 	k := newHostConnections(v)
 	a.hosts = k
 	k.dial = func(context.Context, remote.Host, remote.Options) (hostTransport, error) {
-		return hostTransport{c, closed}, nil
+		return hostTransport{client: c, done: closed}, nil
 	}
 	t.Cleanup(k.close)
 	return k, a, b, f, c, closed
@@ -78,7 +78,7 @@ func TestHostConnectionsLateDialAfterSwitch(t *testing.T) {
 			close(cancelled)
 			<-finish
 		}
-		return hostTransport{base, closed}, nil
+		return hostTransport{client: base, done: closed}, nil
 	}
 	k.connectRemote(remoteTestHost("remote"), false)
 	waitConnectionEvent(t, entered)
@@ -153,7 +153,7 @@ func TestHostConnectionsCloseCollectsDial(t *testing.T) {
 		<-ctx.Done()
 		close(cancelled)
 		<-finish
-		return hostTransport{base, closed}, nil
+		return hostTransport{client: base, done: closed}, nil
 	}
 	k.connectRemote(remoteTestHost("remote"), false)
 	waitConnectionEvent(t, entered)

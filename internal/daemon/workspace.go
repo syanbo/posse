@@ -21,6 +21,7 @@ import (
 	"posse/internal/rpc"
 	"posse/internal/store"
 	"posse/internal/term"
+	"posse/internal/writecoord"
 )
 
 // --- projects
@@ -163,6 +164,31 @@ func (d *Daemon) projectSet(ctx context.Context, raw json.RawMessage) (any, erro
 		return nil, err
 	}
 	return proj, nil
+}
+
+type projectReorderParams struct {
+	Projects []string `json:"projects"`
+}
+
+func (d *Daemon) projectReorder(ctx context.Context, raw json.RawMessage) (any, error) {
+	ctx, finish, opErr := d.beginWorkspaceOperation(ctx)
+	if opErr != nil {
+		return nil, opErr
+	}
+	defer finish()
+	var p projectReorderParams
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	release, err := d.writes.Acquire(ctx, writecoord.Scope{Keys: []string{"projects:order"}})
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if err := d.store.ReorderProjects(p.Projects); err != nil {
+		return nil, err
+	}
+	return d.projectList(ctx, nil)
 }
 
 type projectRmParams struct {

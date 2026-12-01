@@ -23,6 +23,12 @@ type Colors = term.Colors
 // ProgramStatus 是程序经 OSC 7501 报告的状态，见 term.ProgramStatus
 type ProgramStatus = term.ProgramStatus
 
+// DesktopClient 标识多桌面并发接入同一终端的一台桌面客户端。
+type DesktopClient = term.DesktopClient
+
+// SizeOwner 描述当前驱动终端 PTY 尺寸的一方。
+type SizeOwner = term.SizeOwner
+
 // Info 是终端建好后就不变的信息。
 type Info struct {
 	ID          string
@@ -92,16 +98,19 @@ type Terminal interface {
 	Inject(data []byte) error
 	InjectWhen(ctx context.Context, data []byte, ready func() bool) (bool, error)
 	Resize(cols, rows int)
+	ResizeDesktop(key string, cols, rows int)
 	// HoldSize 让终端暂时按 key 的尺寸排版（手机看着时），ReleaseSize 放掉
 	HoldSize(key string, cols, rows int)
 	ReleaseSize(key string)
-	// SizeHeld 报告是不是按手机的尺寸排版，ReclaimSize 让电脑收回尺寸（放掉所有手机的占用）
+	// SizeHeld 报告是不是按手机的尺寸排版，SizeOwner 报告当前尺寸主权方，ReclaimSize/ReclaimSizeBy 收回尺寸
 	SizeHeld() bool
+	SizeOwner() SizeOwner
 	// CursorKeysApp 报告程序是否开着光标键应用模式，见 term.Terminal.CursorKeysApp
 	CursorKeysApp() bool
 	// BracketedPaste 报告程序是否开着括号粘贴模式，见 term.Terminal.BracketedPaste
 	BracketedPaste() bool
 	ReclaimSize()
+	ReclaimSizeBy(dc DesktopClient, cols, rows int)
 	Clear(redraw bool) error
 	ClearContext(context.Context, bool) error
 	// Colors 是程序查到的默认配色（窗口终端在用的那套），SetColors 由窗口报来
@@ -114,8 +123,10 @@ type Terminal interface {
 	ScreenTextColorsDiffer(positions func([]string) (image.Point, image.Point, bool)) bool
 
 	// Attach 接入界面：返回快照和之后的输出，接入期间由接入方应答终端查询。
+	// AttachDesktop 支持多桌面并发读写接入并按单终端协商尺寸主权与查询应答权。
 	// Watch 是只看不应答的接入（手机）。
 	Attach(cols, rows int) ([]byte, Subscription)
+	AttachDesktop(dc DesktopClient, cols, rows int) ([]byte, Subscription, int, int, bool, bool, SizeOwner)
 	Watch() ([]byte, Subscription)
 	WatchSize() ([]byte, Subscription, int, int)
 
@@ -217,15 +228,20 @@ func (l *local) Inject(data []byte) error { return l.t.Inject(data) }
 func (l *local) InjectWhen(ctx context.Context, data []byte, ready func() bool) (bool, error) {
 	return l.t.InjectWhen(ctx, data, ready)
 }
-func (l *local) Resize(cols, rows int)         { l.t.Resize(cols, rows) }
-func (l *local) HoldSize(key string, c, r int) { l.t.HoldSize(key, c, r) }
-func (l *local) ReleaseSize(key string)        { l.t.ReleaseSize(key) }
-func (l *local) SizeHeld() bool                { return l.t.SizeHeld() }
-func (l *local) Subscribers() int              { return l.t.Subscribers() }
-func (l *local) CursorKeysApp() bool           { return l.t.CursorKeysApp() }
-func (l *local) BracketedPaste() bool          { return l.t.BracketedPaste() }
-func (l *local) ReclaimSize()                  { l.t.ReclaimSize() }
-func (l *local) Clear(redraw bool) error       { return l.t.Clear(redraw) }
+func (l *local) Resize(cols, rows int)                    { l.t.Resize(cols, rows) }
+func (l *local) ResizeDesktop(key string, cols, rows int) { l.t.ResizeDesktop(key, cols, rows) }
+func (l *local) HoldSize(key string, c, r int)            { l.t.HoldSize(key, c, r) }
+func (l *local) ReleaseSize(key string)                   { l.t.ReleaseSize(key) }
+func (l *local) SizeHeld() bool                           { return l.t.SizeHeld() }
+func (l *local) SizeOwner() SizeOwner                     { return l.t.SizeOwner() }
+func (l *local) Subscribers() int                         { return l.t.Subscribers() }
+func (l *local) CursorKeysApp() bool                      { return l.t.CursorKeysApp() }
+func (l *local) BracketedPaste() bool                     { return l.t.BracketedPaste() }
+func (l *local) ReclaimSize()                             { l.t.ReclaimSize() }
+func (l *local) ReclaimSizeBy(dc DesktopClient, cols, rows int) {
+	l.t.ReclaimSizeBy(dc, cols, rows)
+}
+func (l *local) Clear(redraw bool) error { return l.t.Clear(redraw) }
 func (l *local) ClearContext(ctx context.Context, redraw bool) error {
 	return l.t.ClearContext(ctx, redraw)
 }
@@ -250,6 +266,11 @@ func (l *local) WatchSize() ([]byte, Subscription, int, int) {
 func (l *local) Attach(cols, rows int) ([]byte, Subscription) {
 	snap, sub := l.t.Attach(cols, rows)
 	return snap, &localSub{l.t, sub}
+}
+
+func (l *local) AttachDesktop(dc DesktopClient, cols, rows int) ([]byte, Subscription, int, int, bool, bool, SizeOwner) {
+	snap, sub, cols, rows, held, answerQueries, owner := l.t.AttachDesktop(dc, cols, rows)
+	return snap, &localSub{l.t, sub}, cols, rows, held, answerQueries, owner
 }
 
 func (l *local) Watch() ([]byte, Subscription) {

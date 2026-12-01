@@ -417,7 +417,7 @@ func (a *app) openHost(h remote.Host) {
 		}
 		owner.hostMenu.names[h.ID] = h.Name
 		if target == nil {
-			target = a.views.forHost(newHostSession(h.ID, appName()), &client.Client{Remote: true})
+			target = a.views.forHost(newHostSession(h.ID, windowClientLabel()), &client.Client{Remote: true})
 		}
 		if a.views.active.Load() != target {
 			a.views.activate(h.ID)
@@ -474,7 +474,7 @@ func (a *app) takeHost(m locales.Messages, s hostSnapshot) {
 			a.hostControlJob(s.Generation, func(ctx context.Context) error { return r.host.take(ctx, s) })
 		}
 	}
-	if s.Desktop.Owner == "" || s.Desktop.Owner == a.host.controllerID {
+	if s.Desktop.Concurrent || s.Desktop.Owner == "" || s.Desktop.Owner == a.host.controllerID {
 		take()
 		return
 	}

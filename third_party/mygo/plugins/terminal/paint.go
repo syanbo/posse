@@ -83,6 +83,7 @@ func (v *view) layout(r ui.Rect, scale float32) {
 	f := t.font()
 	fk := f.key(scale)
 	viewer := t.ReadOnly() && !t.awaitingState
+	pinned := !t.awaitingState && t.sizePinned()
 	cols, rows := t.size.cols, t.size.rows
 	t.mu.Unlock()
 	v.size = [2]float32{r.W, r.H}
@@ -107,9 +108,10 @@ func (v *view) layout(r ui.Rect, scale float32) {
 		v.shaped.clear()
 		v.lines = v.lines[:0]
 	}
-	v.cols, v.rows = max(w/v.cellW, 1), max(h/v.cellH, 1)
-	if viewer {
-		// Posse: 链接、选区和鼠标命中始终用远端列数，不能拿窗口宽度编码行坐标。
+	v.wantCols, v.wantRows = max(w/v.cellW, 1), max(h/v.cellH, 1)
+	v.cols, v.rows = v.wantCols, v.wantRows
+	if viewer || pinned {
+		// Posse: 链接、选区和鼠标命中始终用远端/握手实际列数，不能拿窗口宽度编码行坐标。
 		v.cols, v.rows = cols, rows
 	}
 }
@@ -144,7 +146,7 @@ func (v *view) paint(p *ui.Painter, r ui.Rect) {
 		}
 		return
 	}
-	t.viewResize(gridSize{v.cols, v.rows, v.cellW, v.cellH})
+	t.viewResize(gridSize{v.wantCols, v.wantRows, v.cellW, v.cellH})
 	if v.ticking && v.gesture != nil {
 		v.autoscroll()
 	}

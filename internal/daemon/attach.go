@@ -24,10 +24,14 @@ type terminalAttachResult struct {
 	Rows     int  `json:"rows"`
 	Running  bool `json:"running"`
 	ReadOnly bool `json:"readOnly,omitempty"`
-	// Held 是控制端接入时手机正占着尺寸：窗口本地格子要停在 Cols×Rows 上。
+	// Held 是控制端接入时手机或另一台桌面正占着尺寸：窗口本地格子要停在 Cols×Rows 上。
 	// 之后占用翻转会踢开这路接入，重新握手时再取。
 	Held   bool  `json:"held,omitempty"`
 	RunGen int64 `json:"runGen,omitempty"`
+	// AnswerQueries 指示本路接入是否负责应答终端查询（多桌面同看一终端时仅主权端应答，避免双份回复）。
+	AnswerQueries  *bool  `json:"answerQueries,omitempty"`
+	SizeOwnerKind  string `json:"sizeOwnerKind,omitempty"`
+	SizeOwnerLabel string `json:"sizeOwnerLabel,omitempty"`
 }
 
 // terminalAttach 把终端接到界面：先发快照，再推送之后的输出；界面发来键入和尺寸变化。
@@ -51,7 +55,7 @@ func (d *Daemon) terminalAttach(ctx context.Context, raw json.RawMessage, conn n
 	c := &d.desktop
 	c.mu.Lock()
 	c.expireLocked()
-	if p.Desktop == nil && c.owner != "" {
+	if p.Desktop == nil && (c.owner != "" || len(c.concurrent) > 0) {
 		c.mu.Unlock()
 		return rpc.Errorf(rpc.CodeReadOnly, "desktop control is held by another client; update Posse to view this terminal")
 	}
@@ -59,31 +63,69 @@ func (d *Daemon) terminalAttach(ctx context.Context, raw json.RawMessage, conn n
 		c.mu.Unlock()
 		return rpc.Errorf(rpc.CodeConflict, "daemon instance changed; reconnect before attaching")
 	}
-	controlled := p.Desktop == nil || d.desktopValidLocked(p.Desktop)
+	legacy, sess := d.desktopSessionLocked(p.Desktop)
+	controlled := p.Desktop == nil || legacy || sess != nil
 	epoch, changed := c.epoch, c.changed
+	if sess != nil {
+		changed = sess.changed
+	}
+	var deskKey, deskLabel string
+	if p.Desktop != nil && controlled {
+		deskKey = p.Desktop.ClientID
+		deskLabel = d.desktopLabelLocked(p.Desktop)
+	}
 	var snap []byte
 	var sub host.Subscription
 	var cols, rows int
 	var held bool
+	var answerQueries bool
+	var owner host.SizeOwner
 	if controlled {
-		snap, sub = s.Attach(p.Cols, p.Rows)
-		// 先接入再读：读之后的翻转会踢开这路接入，不会停在过期的结果上
-		held = s.SizeHeld()
-		cols, rows = s.Size()
+		if deskKey != "" {
+			snap, sub, cols, rows, held, answerQueries, owner = s.AttachDesktop(host.DesktopClient{Key: deskKey, Label: deskLabel}, p.Cols, p.Rows)
+		} else {
+			snap, sub = s.Attach(p.Cols, p.Rows)
+			// 先接入再读：读之后的翻转会踢开这路接入，不会停在过期的结果上
+			held = s.SizeHeld()
+			answerQueries = true
+			owner = s.SizeOwner()
+			cols, rows = s.Size()
+		}
 	} else {
 		snap, sub, cols, rows = s.WatchSize()
+		owner = s.SizeOwner()
 	}
 	var writer *desktopWriter
 	if controlled {
 		writer = &desktopWriter{close: func() { sub.Close(); conn.Close() }}
-		if c.writers == nil {
-			c.writers = map[*desktopWriter]struct{}{}
+		if sess != nil {
+			if sess.writers == nil {
+				sess.writers = map[*desktopWriter]struct{}{}
+			}
+			sess.writers[writer] = struct{}{}
+		} else {
+			if c.writers == nil {
+				c.writers = map[*desktopWriter]struct{}{}
+			}
+			c.writers[writer] = struct{}{}
 		}
-		c.writers[writer] = struct{}{}
 	}
 	c.mu.Unlock()
-	defer func() { c.mu.Lock(); delete(c.writers, writer); sub.Close(); c.mu.Unlock() }()
-	rpc.WriteResult(conn, terminalAttachResult{Cols: cols, Rows: rows, Running: s.Running(), ReadOnly: !controlled, Held: held, RunGen: s.runGen})
+	defer func() {
+		c.mu.Lock()
+		if sess != nil {
+			delete(sess.writers, writer)
+		} else {
+			delete(c.writers, writer)
+		}
+		sub.Close()
+		c.mu.Unlock()
+	}()
+	ans := answerQueries
+	rpc.WriteResult(conn, terminalAttachResult{
+		Cols: cols, Rows: rows, Running: s.Running(), ReadOnly: !controlled, Held: held, RunGen: s.runGen,
+		AnswerQueries: &ans, SizeOwnerKind: owner.Kind, SizeOwnerLabel: owner.Label,
+	})
 
 	w := bufio.NewWriterSize(conn, 64<<10)
 	write := func(typ byte, payload []byte) error {
@@ -117,7 +159,11 @@ func (d *Daemon) terminalAttach(ctx context.Context, raw json.RawMessage, conn n
 					inputErr = s.SendContext(writeCtx, payload)
 				case rpc.FrameResize:
 					if cols, rows, ok := rpc.ParseResize(payload); ok && cols >= 2 && rows >= 2 {
-						s.Resize(cols, rows)
+						if deskKey != "" {
+							s.ResizeDesktop(deskKey, cols, rows)
+						} else {
+							s.Resize(cols, rows)
+						}
 					}
 				}
 			})

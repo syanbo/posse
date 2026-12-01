@@ -42,6 +42,7 @@ type Project struct {
 	Kind        string    `json:"kind"` // folder | git
 	SetupScript string    `json:"setupScript,omitempty"`
 	SingleRepo  bool      `json:"singleRepo,omitempty"` // 关掉"识别多个 Git 仓库"，只认项目目录所在的仓库；存成关掉，旧常驻进程不带这个字段时照默认的开着
+	SortOrder   int       `json:"sortOrder,omitempty"`  // 侧栏项目排序序号（从 1 起，0 表示未手动排过序，按名称排在末尾）
 	CreatedAt   time.Time `json:"createdAt"`
 }
 
@@ -139,6 +140,10 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
 	if err := addColumn(db, "projects", "single_repo", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate: %w", err)
+	}
+	if err := addColumn(db, "projects", "sort_order", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
@@ -250,7 +255,7 @@ func (s *Store) DeleteProject(id string) error {
 func scanProject(row interface{ Scan(...any) error }) (Project, error) {
 	var p Project
 	var created int64
-	err := row.Scan(&p.ID, &p.Name, &p.Path, &p.Kind, &p.SetupScript, &p.SingleRepo, &created)
+	err := row.Scan(&p.ID, &p.Name, &p.Path, &p.Kind, &p.SetupScript, &p.SingleRepo, &p.SortOrder, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, ErrNotFound
 	}
@@ -258,10 +263,10 @@ func scanProject(row interface{ Scan(...any) error }) (Project, error) {
 	return p, err
 }
 
-const projectCols = `id,name,path,kind,setup_script,single_repo,created_at`
+const projectCols = `id,name,path,kind,setup_script,single_repo,sort_order,created_at`
 
 func (s *Store) Projects() ([]Project, error) {
-	rows, err := s.db.Query(`SELECT ` + projectCols + ` FROM projects ORDER BY name`)
+	rows, err := s.db.Query(`SELECT ` + projectCols + ` FROM projects ORDER BY CASE WHEN sort_order > 0 THEN 0 ELSE 1 END, sort_order, LOWER(name), name`)
 	if err != nil {
 		return nil, err
 	}
@@ -275,6 +280,56 @@ func (s *Store) Projects() ([]Project, error) {
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+// ReorderProjects 原子更新项目的展示顺序：ids 中存在的项目依次编号 1..N，未列出但仍在库中的项目按现有顺序续排在末尾。
+func (s *Store) ReorderProjects(ids []string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.Query(`SELECT id FROM projects ORDER BY CASE WHEN sort_order > 0 THEN 0 ELSE 1 END, sort_order, LOWER(name), name`)
+	if err != nil {
+		return err
+	}
+	existing := make([]string, 0)
+	exists := make(map[string]bool)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		existing = append(existing, id)
+		exists[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	ordered := make([]string, 0, len(existing))
+	seen := make(map[string]bool, len(existing))
+	for _, id := range ids {
+		if exists[id] && !seen[id] {
+			seen[id] = true
+			ordered = append(ordered, id)
+		}
+	}
+	for _, id := range existing {
+		if !seen[id] {
+			ordered = append(ordered, id)
+		}
+	}
+	for i, id := range ordered {
+		if _, err := tx.Exec(`UPDATE projects SET sort_order=? WHERE id=?`, i+1, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // FindProject 按 id、名称或路径查找。

@@ -170,7 +170,7 @@ func (h *hostSession) observe(ctx context.Context, generation uint64, base *clie
 	var automatic bool
 	prevAutomatic := h.automaticInstance
 	busyRetry := h.retryBusyGen != 0 && h.retryBusyGen == generation
-	if !busyRetry || (state.Owner != "" && state.Owner != h.controllerID) {
+	if !busyRetry || (!state.Concurrent && state.Owner != "" && state.Owner != h.controllerID) {
 		h.retryBusyGen = 0
 		busyRetry = false
 	}
@@ -186,7 +186,7 @@ func (h *hostSession) observe(ctx context.Context, generation uint64, base *clie
 		h.retryBusyGen = 0
 	}
 	h.mu.Unlock()
-	if automatic && (state.Owner == "" || state.Owner == h.controllerID) {
+	if automatic && (state.Concurrent || state.Owner == "" || state.Owner == h.controllerID) {
 		err := h.takeLocked(ctx, generation, base, state, true)
 		var re *rpc.Error
 		if errors.As(err, &re) {
@@ -219,7 +219,7 @@ func (h *hostSession) observe(ctx context.Context, generation uint64, base *clie
 						h.automaticInstance = fresh.InstanceID
 					}
 					h.mu.Unlock()
-					if !blocked && (fresh.Owner == "" || fresh.Owner == h.controllerID) {
+					if !blocked && (fresh.Concurrent || fresh.Owner == "" || fresh.Owner == h.controllerID) {
 						rerr := h.takeLocked(ctx, generation, base, fresh, true)
 						var re2 *rpc.Error
 						if errors.As(rerr, &re2) {
@@ -329,7 +329,7 @@ func (h *hostSession) take(ctx context.Context, expected hostSnapshot) error {
 }
 
 func (h *hostSession) takeLocked(ctx context.Context, generation uint64, base *client.Client, expected rpc.DesktopState, automatic bool) error {
-	request := rpc.DesktopRequest{InstanceID: expected.InstanceID, ClientID: h.controllerID, Label: h.label, Epoch: expected.Epoch, Automatic: automatic}
+	request := rpc.DesktopRequest{InstanceID: expected.InstanceID, ClientID: h.controllerID, Label: h.label, Epoch: expected.Epoch, Automatic: automatic, Concurrent: expected.Concurrent}
 	var state rpc.DesktopState
 	if err := hostControlCall(ctx, base, "desktop.take", request, &state); err != nil {
 		var response *rpc.Error
@@ -379,8 +379,12 @@ func (h *hostSession) blockAutomaticReturn(generation uint64, base *client.Clien
 func (h *hostSession) reconcileTake(base *client.Client, expected rpc.DesktopState) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	var params any
+	if expected.Concurrent {
+		params = map[string]string{"clientId": h.controllerID}
+	}
 	var state rpc.DesktopState
-	if err := hostControlCall(ctx, base, "desktop.status", nil, &state); err != nil {
+	if err := hostControlCall(ctx, base, "desktop.status", params, &state); err != nil {
 		return
 	}
 	if state.InstanceID == expected.InstanceID && state.Owner == h.controllerID && state.Epoch > expected.Epoch {

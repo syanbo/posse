@@ -15,6 +15,7 @@ import (
 
 type hostTransport struct {
 	client *client.Client
+	info   *rpc.RemoteInfo
 	done   <-chan struct{}
 }
 
@@ -58,7 +59,8 @@ func newHostConnections(v *hostViews) *hostConnections {
 			return hostTransport{}, err
 		}
 		info := s.CurrentInfo()
-		return hostTransport{client: &client.Client{Home: info.Home, UserHome: info.UserHome, Platform: info.Platform, Socket: s.Socket, Remote: true}, done: s.Done()}, nil
+		cp := info
+		return hostTransport{client: &client.Client{Home: info.Home, UserHome: info.UserHome, Platform: info.Platform, Socket: s.Socket, Remote: true}, info: &cp, done: s.Done()}, nil
 	}
 	k.checkUpgrade = remote.CheckServerUpgrade
 	k.upgrade = pool.UpgradeActive
@@ -89,7 +91,7 @@ func (k *hostConnections) connectRemoteReady(h remote.Host, start bool, onReady 
 		k.views.active.Load().err = errtext.Text(err)
 		return
 	}
-	a := k.views.forHost(newHostSession(h.ID, appName()), &client.Client{Remote: true})
+	a := k.views.forHost(newHostSession(h.ID, windowClientLabel()), &client.Client{Remote: true})
 	k.views.activate(h.ID)
 	k.leave()
 	k.release(a.host.detach())
@@ -154,6 +156,13 @@ func (k *hostConnections) connectRemoteReady(h remote.Host, start bool, onReady 
 			a.connectedHost = h
 			if transport.client != nil && transport.client.Platform != "" {
 				a.platform = transport.client.Platform
+			}
+			if transport.info != nil {
+				cp := *transport.info
+				a.remoteInfo = &cp
+				if a.host != nil {
+					a.remoteInfoGen = a.host.snapshot().Generation
+				}
 			}
 			a.pollForce.Store(true)
 			a.wakePoll()

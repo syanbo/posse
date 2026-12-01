@@ -43,6 +43,11 @@ func (t *Terminal) readConnState() bool {
 		t.size.cols, t.size.rows = cols, rows
 		t.term.Resize(cols, rows, t.size.cellW, t.size.cellH)
 	}
+	passive := false
+	if qa, ok := t.src.(interface{ AnswerQueries() bool }); ok {
+		passive = !qa.AnswerQueries()
+	}
+	t.passiveQueries.Store(passive)
 	t.setReadOnly(t.opts.ReadOnly || readOnly)
 	t.term.Write(snapshot)
 	ev := t.events

@@ -118,7 +118,10 @@ func (t *Terminal) pasteData(d transfer.Data, held []transfer.Format) {
 	}
 	var data []byte
 	var status PasteStatus = -1
-	if len(o.mimes) > 0 && t.term.PasteEvent(o.mimes) {
+	t.allowWritePTY = true
+	pastedEvent := len(o.mimes) > 0 && t.term.PasteEvent(o.mimes)
+	t.allowWritePTY = false
+	if pastedEvent {
 		// The event went to the input queue; the offer waits for the
 		// program's read.
 		t.offer = o
@@ -212,7 +215,11 @@ func (t *Terminal) clipboardRead(req vt.ClipboardRead) (vt.ClipboardReply, vt.Cl
 		}
 		// The reply, encoded, comes to WritePTY as this returns.
 		t.replying = len(reply.Contents) > 0
+		t.allowWritePTY = true
 		return reply, vt.ClipboardAnswered
+	}
+	if t.passiveQueries.Load() { // Posse: 非主权并发端不回应程序主动发起的剪贴板读取，避免双份弹窗和应答。
+		return vt.ClipboardReply{}, vt.ClipboardRefused
 	}
 	if req.CanRemember {
 		// The read carries a paste event's password, which this terminal

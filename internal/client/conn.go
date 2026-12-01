@@ -32,8 +32,12 @@ type Conn struct {
 	// 握手尺寸在 ready 关闭前写入，之后只读；不随界面的 Resize 改变。
 	cols int
 	rows int
-	// pinned 是握手时手机正占着尺寸。和 cols、rows 一样，只在 ready 关闭前写，TerminalState 返回之后读。
+	// pinned 是握手时手机或另一台电脑正占着尺寸。和 cols、rows 一样，只在 ready 关闭前写，TerminalState 返回之后读。
 	pinned bool
+	// answerQueries 是本路接入是否负责应答终端查询（多桌面同看一终端时仅尺寸主权端为 true）。
+	answerQueries  bool
+	sizeOwnerKind  string
+	sizeOwnerLabel string
 
 	pending  []byte
 	exited   atomic.Bool
@@ -70,11 +74,14 @@ func (k *Conn) open(cols, rows int) bool {
 		ctx, cancel := context.WithTimeout(context.Background(), attachTimeout)
 		defer cancel()
 		var result struct {
-			Cols     int   `json:"cols"`
-			Rows     int   `json:"rows"`
-			ReadOnly bool  `json:"readOnly"`
-			Held     *bool `json:"held"`
-			RunGen   int64 `json:"runGen"`
+			Cols           int    `json:"cols"`
+			Rows           int    `json:"rows"`
+			ReadOnly       bool   `json:"readOnly"`
+			Held           *bool  `json:"held"`
+			RunGen         int64  `json:"runGen"`
+			AnswerQueries  *bool  `json:"answerQueries"`
+			SizeOwnerKind  string `json:"sizeOwnerKind"`
+			SizeOwnerLabel string `json:"sizeOwnerLabel"`
 		}
 		conn, r, err := k.c.Open(ctx, "terminal.attach", map[string]any{"terminal": k.id, "cols": cols, "rows": rows, "desktop": k.c.Desktop}, &result)
 		k.cols, k.rows = result.Cols, result.Rows
@@ -86,6 +93,12 @@ func (k *Conn) open(cols, rows int) bool {
 			// 旧常驻进程不报 held，按握手尺寸和请求的不同推断；没请求尺寸（一秒后的兜底接入）不算。
 			k.pinned = cols > 0 && rows > 0 && (result.Cols != cols || result.Rows != rows)
 		}
+		if result.AnswerQueries != nil {
+			k.answerQueries = *result.AnswerQueries
+		} else {
+			k.answerQueries = !result.ReadOnly
+		}
+		k.sizeOwnerKind, k.sizeOwnerLabel = result.SizeOwnerKind, result.SizeOwnerLabel
 		k.readOnly.Store(result.ReadOnly)
 		k.runGen.Store(result.RunGen)
 		k.wmu.Lock()
@@ -124,9 +137,37 @@ func (k *Conn) TerminalState() (cols, rows int, readOnly bool, err error) {
 	return k.cols, k.rows, k.readOnly.Load(), nil
 }
 
-// SizePinned 报告本地网格应停在握手尺寸上：常驻进程没按请求改 PTY（手机占着），
+// SizePinned 报告本地网格应停在握手尺寸上：常驻进程没按请求改 PTY（手机或另一台电脑占着），
 // 窗口再把本地格子拉成窗口宽度，之后的输出会对不齐。窗口想要的尺寸仍经 Resize 送去记下。
-func (k *Conn) SizePinned() bool { return k.pinned }
+// 非阻塞检查 ready 通道，利用 close(k.ready) 的 happens-before 语义保证与 UI 线程并发读取无数据竞争。
+func (k *Conn) SizePinned() bool {
+	select {
+	case <-k.ready:
+		return k.pinned
+	default:
+		return false
+	}
+}
+
+// AnswerQueries 报告本路连接是否负责应答终端查询（多桌面同看一终端时仅主权端为 true）。
+func (k *Conn) AnswerQueries() bool {
+	select {
+	case <-k.ready:
+		return k.answerQueries
+	default:
+		return false
+	}
+}
+
+// SizeOwner 返回握手时常驻进程报告的尺寸主权方类型和名称（握手完成前返回空）。
+func (k *Conn) SizeOwner() (kind, label string) {
+	select {
+	case <-k.ready:
+		return k.sizeOwnerKind, k.sizeOwnerLabel
+	default:
+		return "", ""
+	}
+}
 
 // TerminalSnapshot 由插件的唯一读协程在 Read 前调用，把首帧作为整体回放，
 // 防止窗口在大快照分片之间调整网格。未使用此接口的调用方仍可直接 Read。

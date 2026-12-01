@@ -526,10 +526,11 @@ func (r *ClipboardRequest) answer(a int8) {
 // Terminal is a terminal emulator and the program it runs. Its methods are
 // safe from any goroutine.
 type Terminal struct {
-	opts          Options
-	in            inputQueue
-	readOnly      atomic.Bool // Posse: 握手期间和查看连接都禁止输入。
-	awaitingState bool        // Posse: mu 保护；只在握手前向连接交出初始期望尺寸。
+	opts           Options
+	in             inputQueue
+	readOnly       atomic.Bool // Posse: 握手期间和查看连接都禁止输入。
+	passiveQueries atomic.Bool // Posse: 多桌面并发同看一终端时，非主权读写端禁止自动回复 VT 查询，避免双份应答。
+	awaitingState  bool        // Posse: mu 保护；只在握手前向连接交出初始期望尺寸。
 
 	// quoting is how dropped files' paths are quoted, for the program's
 	// shell.
@@ -559,8 +560,9 @@ type Terminal struct {
 	// that what WritePTY gets next is the reply to its read, which it
 	// sends in pieces that report their progress. The answers of reads
 	// the main thread writes hold t.mu too (view.finishRead).
-	offer    *pasteOffer
-	replying bool
+	offer         *pasteOffer
+	replying      bool
+	allowWritePTY bool // Posse: 非主权读写端用户主动触发的 PasteEvent 或剪贴板空回复须放行。
 	// binds are the keys bound to actions; fontSize is the size zooms
 	// set, 0 for the font's.
 	binds    []Keybind
@@ -630,17 +632,22 @@ func New(opts Options) (*Terminal, error) {
 	t.term, err = vt.NewTerminal(80, 24, vt.Effects{
 		WritePTY: func(p []byte) {
 			if !t.replying {
+				if t.passiveQueries.Load() && !t.allowWritePTY {
+					return
+				}
+				t.allowWritePTY = false
 				t.in.push(append([]byte(nil), p...))
 				return
 			}
 			t.replying = false
+			t.allowWritePTY = false
 			t.sendReply(p)
 		},
 		Bell:         func() { t.events.bells++ },
 		TitleChanged: func() { t.events.title = true },
 		RenderHold:   t.renderHold,
 		Clipboard: func(text string, primary bool) bool {
-			if primary || t.opts.NoClipboardWrite || t.ReadOnly() { // Posse: 查看不接收程序的剪贴板写入。
+			if primary || t.opts.NoClipboardWrite || t.ReadOnly() || t.passiveQueries.Load() { // Posse: 查看端与非主权并发端不接收程序写剪贴板。
 				return false
 			}
 			t.clipOut = queue(t.clipOut, text)
@@ -1027,7 +1034,7 @@ func (t *Terminal) UseTheme(theme *Theme) {
 // colors went from light to dark or back, from old to theme, as Ghostty
 // does; t.mu is held.
 func (t *Terminal) schemeChanged(old, theme *Theme) {
-	if old == nil || old == theme || old.dark() == theme.dark() || !t.term.Mode(vt.ModeColorScheme) {
+	if t.passiveQueries.Load() || old == nil || old == theme || old.dark() == theme.dark() || !t.term.Mode(vt.ModeColorScheme) {
 		return
 	}
 	n := 2

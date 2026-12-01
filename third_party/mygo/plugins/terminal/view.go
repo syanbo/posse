@@ -172,6 +172,7 @@ type view struct {
 	cellW, cellH, baseline int
 	ox, oy                 int
 	cols, rows             int
+	wantCols, wantRows     int // Posse: 固定网格时向连接报备窗口期望尺寸，与实际渲染/命中网格 cols/rows 分开。
 
 	colors    vt.Colors
 	contrast  float32 // Options.MinimumContrast, as of the last paint
@@ -305,7 +306,7 @@ func (v *view) build(c *ui.Context, e ui.Element) {
 		}
 		t.schemeChanged(t.curTheme, theme)
 		t.curTheme = theme
-		if focused != v.focused && t.term.Mode(vt.ModeFocusEvent) {
+		if !t.passiveQueries.Load() && focused != v.focused && t.term.Mode(vt.ModeFocusEvent) {
 			t.in.push(vt.EncodeFocus(focused))
 		}
 		// Posse: the hand and the underline show over a link whether or not

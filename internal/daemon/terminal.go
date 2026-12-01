@@ -41,8 +41,11 @@ type terminalInfo struct {
 	CreatedAt       time.Time        `json:"createdAt"`
 	LastOutputAt    time.Time        `json:"lastOutputAt"`
 	IdleMs          int64            `json:"idleMs"`
-	WaitingTasks    bool             `json:"waitingTasks,omitempty"` // 里面的 agent 正阻塞在 posse task wait 上
-	PhoneSized      bool             `json:"phoneSized,omitempty"`   // 手机正看着，终端按手机的尺寸排版
+	WaitingTasks    bool             `json:"waitingTasks,omitempty"`   // 里面的 agent 正阻塞在 posse task wait 上
+	PhoneSized      bool             `json:"phoneSized,omitempty"`     // 手机正看着，终端按手机的尺寸排版
+	SizeOwnerKind   string           `json:"sizeOwnerKind,omitempty"`  // 当前尺寸主权方类型：phone | desktop
+	SizeOwnerID     string           `json:"sizeOwnerId,omitempty"`    // 当前尺寸主权方标识（桌面为 ClientID）
+	SizeOwnerLabel  string           `json:"sizeOwnerLabel,omitempty"` // 当前尺寸主权方展示名（如主机名）
 	// Lost 是上一个常驻进程留下、还没恢复的终端（restore.go）：没有进程，接入或操作它时才拉起
 	Lost bool `json:"lost,omitempty"`
 	// Pinned 是已固定在侧栏的 Agent 会话；Parked 是用户主动关闭标签后留在侧栏的休眠态
@@ -81,11 +84,14 @@ func (d *Daemon) terminalInfo(s *session) terminalInfo {
 func (d *Daemon) terminalInfoWithLark(s *session, isLark bool) terminalInfo {
 	cols, rows := s.Size()
 	v := s.snapshotView()
+	owner := s.SizeOwner()
 	info := terminalInfo{
 		ID: s.ID, WorkspaceID: s.WorkspaceID, Title: v.ptyTitle, Name: v.name, Command: s.Command, Dir: s.Dir,
 		Agent: v.agent, Running: s.Running(), Pid: s.Pid(), Cols: cols, Rows: rows,
 		CreatedAt: s.CreatedAt, LastOutputAt: s.LastOutput(), IdleMs: time.Since(s.LastOutput()).Milliseconds(),
-		WaitingTasks: d.waitingTasks(s.ID), PhoneSized: s.SizeHeld(), Pinned: v.pinned, RunGen: s.runGen, Lark: isLark,
+		WaitingTasks: d.waitingTasks(s.ID), PhoneSized: s.SizeHeld(),
+		SizeOwnerKind: owner.Kind, SizeOwnerID: owner.Key, SizeOwnerLabel: owner.Label,
+		Pinned: v.pinned, RunGen: s.runGen, Lark: isLark,
 	}
 	// agent 退出后终端退回普通 shell，最后的状态和会话信息不再给出去，界面、手机都按 shell 显示。
 	// 续接的 codex、cursor 第一轮对话前只有会话 ID、没有状态，也要给出去：技能与工具等面板凭它找会话文件
@@ -1015,19 +1021,33 @@ func (d *Daemon) setTerminalName(s *session, name string) error {
 	return nil
 }
 
-// terminalReclaimSize 让电脑收回被手机占着的尺寸，按界面的尺寸重排。
+// terminalReclaimSize 让当前桌面端收回被手机或另一台电脑占着的尺寸，按本端期望尺寸重排。
 func (d *Daemon) terminalReclaimSize(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
 		Terminal string `json:"terminal"`
+		Cols     int    `json:"cols,omitempty"`
+		Rows     int    `json:"rows,omitempty"`
 	}
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
+	}
+	if p.Cols != 0 || p.Rows != 0 {
+		if p.Cols < 2 || p.Rows < 2 || p.Cols > 1000 || p.Rows > 500 {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid terminal size")
+		}
 	}
 	s, err := d.sessionForRequest(ctx, p.Terminal)
 	if err != nil {
 		return nil, err
 	}
-	s.ReclaimSize()
+	if req, ok := ctx.Value(desktopCallContext{}).(desktopRequestContext); ok && req.identity.ClientID != "" {
+		d.desktop.mu.Lock()
+		label := d.desktopLabelLocked(&req.identity)
+		d.desktop.mu.Unlock()
+		s.ReclaimSizeBy(host.DesktopClient{Key: req.identity.ClientID, Label: label}, p.Cols, p.Rows)
+	} else {
+		s.ReclaimSize()
+	}
 	return d.terminalInfo(s), nil
 }
 

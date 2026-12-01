@@ -160,7 +160,8 @@ func (d *Daemon) desktopCall(srv *rpc.Server, ctx context.Context, raw json.RawM
 		}
 		return waitDesktopOperation(ctx, op)
 	}
-	if !d.desktopValidLocked(&p.Desktop) {
+	legacy, sess := d.desktopSessionLocked(&p.Desktop)
+	if !legacy && sess == nil {
 		c.mu.Unlock()
 		return nil, rpc.Errorf(rpc.CodeReadOnly, "desktop control is no longer held")
 	}
@@ -168,7 +169,11 @@ func (d *Daemon) desktopCall(srv *rpc.Server, ctx context.Context, raw json.RawM
 		c.mu.Unlock()
 		return nil, rpc.Errorf(rpc.CodeBusy, "workspace writes are blocked during handoff")
 	}
-	if c.sequences.seen(p.Sequence) {
+	seqs := &c.sequences
+	if sess != nil {
+		seqs = &sess.sequences
+	}
+	if seqs.seen(p.Sequence) {
 		c.mu.Unlock()
 		return nil, rpc.Errorf(rpc.CodeOutcomeUnknown, "desktop operation result is no longer available; inspect the current state before trying again")
 	}
@@ -204,7 +209,7 @@ func (d *Daemon) desktopCall(srv *rpc.Server, ctx context.Context, raw json.RawM
 	c.operations[ref] = op
 	c.operationBytes += op.bytes
 	c.saveInputBytes += op.saveInputBytes
-	c.sequences.add(p.Sequence)
+	seqs.add(p.Sequence)
 	c.active++
 	go d.runDesktopOperation(opCtx, op, h, p.Params)
 	c.mu.Unlock()

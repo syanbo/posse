@@ -266,3 +266,53 @@ func TestPosseHandshakeDropsEarlyInput(t *testing.T) {
 		t.Fatalf("controller wrote %q", b)
 	}
 }
+
+type passiveQueryConn struct {
+	*viewerTestConn
+	answerQueries bool
+}
+
+func (c *passiveQueryConn) AnswerQueries() bool { return c.answerQueries }
+
+func TestPossePassiveQueriesAllowsInputDropsAutoReply(t *testing.T) {
+	local, peer := net.Pipe()
+	base := &viewerTestConn{
+		Conn:     local,
+		cols:     80,
+		rows:     24,
+		gate:     make(chan struct{}),
+		reading:  make(chan struct{}),
+		snapshot: []byte("\x1b[c"), // Primary DA 查询：被动端不应自动回复
+	}
+	conn := &passiveQueryConn{viewerTestConn: base, answerQueries: false}
+	term, err := New(Options{Conn: conn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make(chan []byte, 1)
+	go func() { b, _ := io.ReadAll(peer); out <- b }()
+	t.Cleanup(func() { term.Close(); peer.Close() })
+
+	close(base.gate)
+	viewerTestWait(t, base.reading)
+	if term.ReadOnly() {
+		t.Fatal("passive query writer should not be read-only")
+	}
+	// 运行期间再收到 DA 查询也不应回复，OSC 52 写剪贴板与读剪贴板均静默忽略，但用户 Send 输入应正常透传
+	term.Feed([]byte("\x1b[c\x1b]52;c;aGVsbG8=\x07\x1b]52;c;?\x07"))
+	term.Send([]byte("user-typed"))
+	written := make(chan struct{})
+	term.in.pushDone(nil, func() { close(written) })
+	viewerTestWait(t, written)
+	term.mu.Lock()
+	clipOutN := len(term.clipOut)
+	clipReadN := len(term.clipReads)
+	term.mu.Unlock()
+	if clipOutN != 0 || clipReadN != 0 {
+		t.Fatalf("passive query writer queued clipboard actions: out=%d reads=%d", clipOutN, clipReadN)
+	}
+	term.Close()
+	if got := string(<-out); got != "user-typed" {
+		t.Fatalf("passive query writer sent %q, want only %q", got, "user-typed")
+	}
+}

@@ -15,6 +15,7 @@ type desktopControl struct {
 	mu                  sync.Mutex
 	owner, label        string
 	epoch               uint64
+	nextEpoch           uint64
 	expires             time.Time
 	timer               *time.Timer
 	changed             chan struct{}
@@ -28,6 +29,19 @@ type desktopControl struct {
 	sequences           desktopSequences
 	// 控制转移时同步关闭应答订阅，让内核及时接回应答权。
 	writers map[*desktopWriter]struct{}
+	// 多桌面并发会话表（键为 ClientID）：各自独立租期、序号窗口与终端连接，互不抢占。
+	concurrent map[string]*desktopSession
+}
+
+type desktopSession struct {
+	clientID  string
+	label     string
+	epoch     uint64
+	expires   time.Time
+	timer     *time.Timer
+	changed   chan struct{}
+	sequences desktopSequences
+	writers   map[*desktopWriter]struct{}
 }
 
 type desktopWriter struct{ close func() }
@@ -36,7 +50,17 @@ func (c *desktopControl) initLocked() {
 	if c.changed == nil {
 		c.changed = make(chan struct{})
 		c.epoch = 1
+		c.nextEpoch = 1
 	}
+	if c.nextEpoch < c.epoch {
+		c.nextEpoch = c.epoch
+	}
+}
+
+func (c *desktopControl) allocEpochLocked() uint64 {
+	c.initLocked()
+	c.nextEpoch++
+	return c.nextEpoch
 }
 
 func (c *desktopControl) revokeLocked() {
@@ -52,15 +76,41 @@ func (c *desktopControl) revokeLocked() {
 	c.owner, c.label = "", ""
 	c.expires = time.Time{}
 	c.epoch++
+	if c.nextEpoch < c.epoch {
+		c.nextEpoch = c.epoch
+	}
 	c.sequences = desktopSequences{}
 	close(c.changed)
 	c.changed = make(chan struct{})
 }
 
+func (c *desktopControl) revokeConcurrentLocked(clientID string) {
+	sess := c.concurrent[clientID]
+	if sess == nil {
+		return
+	}
+	if sess.timer != nil {
+		sess.timer.Stop()
+		sess.timer = nil
+	}
+	for w := range sess.writers {
+		w.close()
+		delete(sess.writers, w)
+	}
+	delete(c.concurrent, clientID)
+	close(sess.changed)
+}
+
 func (c *desktopControl) expireLocked() {
 	c.initLocked()
-	if c.owner != "" && !time.Now().Before(c.expires) {
+	now := time.Now()
+	if c.owner != "" && !now.Before(c.expires) {
 		c.revokeLocked()
+	}
+	for id, sess := range c.concurrent {
+		if !now.Before(sess.expires) {
+			c.revokeConcurrentLocked(id)
+		}
 	}
 }
 
@@ -72,20 +122,55 @@ func (c *desktopControl) renewLocked() {
 	c.timer = time.AfterFunc(desktopLease, func() { c.mu.Lock(); defer c.mu.Unlock(); c.expireLocked() })
 }
 
+func (c *desktopControl) renewConcurrentLocked(sess *desktopSession) {
+	sess.expires = time.Now().Add(desktopLease)
+	if sess.timer != nil {
+		sess.timer.Stop()
+	}
+	sess.timer = time.AfterFunc(desktopLease, func() { c.mu.Lock(); defer c.mu.Unlock(); c.expireLocked() })
+}
+
 func (d *Daemon) desktopStateLocked() rpc.DesktopState {
 	c := &d.desktop
-	st := rpc.DesktopState{InstanceID: d.instanceID, Epoch: c.epoch, Owner: c.owner, Label: c.label}
+	st := rpc.DesktopState{InstanceID: d.instanceID, Epoch: c.epoch, Owner: c.owner, Label: c.label, Concurrent: true}
 	if !c.expires.IsZero() {
 		st.ExpiresAt = c.expires.UnixMilli()
 	}
 	return st
 }
 
-func (d *Daemon) desktopStatus(context.Context, json.RawMessage) (any, error) {
+func (d *Daemon) desktopConcurrentStateLocked(sess *desktopSession) rpc.DesktopState {
+	st := rpc.DesktopState{
+		InstanceID: d.instanceID,
+		Epoch:      sess.epoch,
+		Owner:      sess.clientID,
+		Label:      sess.label,
+		Concurrent: true,
+	}
+	if !sess.expires.IsZero() {
+		st.ExpiresAt = sess.expires.UnixMilli()
+	}
+	return st
+}
+
+func (d *Daemon) desktopStatus(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ClientID string `json:"clientId,omitempty"`
+	}
+	if len(raw) > 0 && string(raw) != "null" {
+		if err := rpc.Decode(raw, &p); err != nil {
+			return nil, err
+		}
+	}
 	c := &d.desktop
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.expireLocked()
+	if p.ClientID != "" {
+		if sess := c.concurrent[p.ClientID]; sess != nil {
+			return d.desktopConcurrentStateLocked(sess), nil
+		}
+	}
 	return d.desktopStateLocked(), nil
 }
 
@@ -104,10 +189,35 @@ func (d *Daemon) desktopTake(_ context.Context, raw json.RawMessage) (any, error
 	if c.blocked {
 		return nil, rpc.Errorf(rpc.CodeBusy, "desktop control is unavailable during handoff")
 	}
-	if p.InstanceID != d.instanceID || p.Epoch != c.epoch {
+	if p.InstanceID != d.instanceID {
 		return nil, rpc.Errorf(rpc.CodeConflict, "desktop control changed; refresh before taking control")
 	}
-	if p.Automatic && c.owner != "" && c.owner != p.ClientID {
+	if p.Concurrent {
+		// 多桌面并发会话：只为当前 ClientID 分配独立代次和租约，不抢占也不踢掉其他桌面端。
+		// 若此前存在无身份旧窗口（c.owner == "" 且挂在 c.writers 中），首次并发接入时关闭它们避免双应答。
+		if c.owner == "" && len(c.writers) > 0 {
+			c.revokeLocked()
+		}
+		if c.concurrent == nil {
+			c.concurrent = map[string]*desktopSession{}
+		}
+		if c.concurrent[p.ClientID] != nil {
+			c.revokeConcurrentLocked(p.ClientID)
+		}
+		sess := &desktopSession{
+			clientID: p.ClientID,
+			label:    p.Label,
+			epoch:    c.allocEpochLocked(),
+			changed:  make(chan struct{}),
+		}
+		c.concurrent[p.ClientID] = sess
+		c.renewConcurrentLocked(sess)
+		return d.desktopConcurrentStateLocked(sess), nil
+	}
+	if p.Epoch != c.epoch {
+		return nil, rpc.Errorf(rpc.CodeConflict, "desktop control changed; refresh before taking control")
+	}
+	if p.Automatic && ((c.owner != "" && c.owner != p.ClientID) || len(c.concurrent) > 0) {
 		return d.desktopStateLocked(), nil
 	}
 	// 每次明确接管都换代，旧确认回调及旧连接不能沿用控制资格。
@@ -117,9 +227,34 @@ func (d *Daemon) desktopTake(_ context.Context, raw json.RawMessage) (any, error
 	return d.desktopStateLocked(), nil
 }
 
-func (d *Daemon) desktopValidLocked(id *rpc.DesktopIdentity) bool {
+func (d *Daemon) desktopSessionLocked(id *rpc.DesktopIdentity) (legacy bool, sess *desktopSession) {
+	if id == nil || id.ClientID == "" || id.InstanceID != d.instanceID {
+		return false, nil
+	}
 	c := &d.desktop
-	return id != nil && id.ClientID != "" && id.ClientID == c.owner && id.Epoch == c.epoch && id.InstanceID == d.instanceID
+	if id.ClientID == c.owner && id.Epoch == c.epoch {
+		return true, nil
+	}
+	if s := c.concurrent[id.ClientID]; s != nil && id.Epoch == s.epoch {
+		return false, s
+	}
+	return false, nil
+}
+
+func (d *Daemon) desktopValidLocked(id *rpc.DesktopIdentity) bool {
+	legacy, sess := d.desktopSessionLocked(id)
+	return legacy || sess != nil
+}
+
+func (d *Daemon) desktopLabelLocked(id *rpc.DesktopIdentity) string {
+	legacy, sess := d.desktopSessionLocked(id)
+	if legacy {
+		return d.desktop.label
+	}
+	if sess != nil {
+		return sess.label
+	}
+	return ""
 }
 
 func (d *Daemon) desktopHeartbeat(_ context.Context, raw json.RawMessage) (any, error) {
@@ -131,8 +266,13 @@ func (d *Daemon) desktopHeartbeat(_ context.Context, raw json.RawMessage) (any, 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.expireLocked()
-	if !d.desktopValidLocked(&id) {
+	legacy, sess := d.desktopSessionLocked(&id)
+	if !legacy && sess == nil {
 		return nil, rpc.Errorf(rpc.CodeReadOnly, "desktop control is no longer held")
+	}
+	if sess != nil {
+		c.renewConcurrentLocked(sess)
+		return d.desktopConcurrentStateLocked(sess), nil
 	}
 	c.renewLocked()
 	return d.desktopStateLocked(), nil
@@ -145,16 +285,26 @@ func (d *Daemon) desktopRelease(_ context.Context, raw json.RawMessage) (any, er
 	}
 	c := &d.desktop
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.expireLocked()
-	if !d.desktopValidLocked(&id) {
+	legacy, sess := d.desktopSessionLocked(&id)
+	if !legacy && sess == nil {
+		c.mu.Unlock()
 		return nil, rpc.Errorf(rpc.CodeReadOnly, "desktop control is no longer held")
 	}
-	c.revokeLocked()
-	return d.desktopStateLocked(), nil
+	var st rpc.DesktopState
+	if sess != nil {
+		c.revokeConcurrentLocked(sess.clientID)
+		st = d.desktopStateLocked()
+	} else {
+		c.revokeLocked()
+		st = d.desktopStateLocked()
+	}
+	c.mu.Unlock()
+	d.window.forgetClient(id.ClientID)
+	return st, nil
 }
 
-// desktopInput 把输入接受与接管放在同一个边界；无身份的旧版接入只在没有控制者时允许。
+// desktopInput 把输入接受与接管放在同一个边界；无身份的旧版接入只在没有任何控制端时允许。
 func (d *Daemon) desktopInput(id *rpc.DesktopIdentity, legacyEpoch uint64, fn func()) bool {
 	c := &d.desktop
 	c.mu.Lock()
@@ -162,7 +312,7 @@ func (d *Daemon) desktopInput(id *rpc.DesktopIdentity, legacyEpoch uint64, fn fu
 	c.expireLocked()
 	valid := d.desktopValidLocked(id)
 	if id == nil {
-		valid = c.owner == "" && c.epoch == legacyEpoch
+		valid = c.owner == "" && len(c.concurrent) == 0 && c.epoch == legacyEpoch
 	}
 	if !valid {
 		return false
@@ -177,7 +327,7 @@ func (d *Daemon) beginDesktopRestore(id *rpc.DesktopIdentity) (func(), error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.expireLocked()
-	if id == nil && c.owner != "" || id != nil && !d.desktopValidLocked(id) {
+	if id == nil && (c.owner != "" || len(c.concurrent) > 0) || id != nil && !d.desktopValidLocked(id) {
 		return nil, rpc.Errorf(rpc.CodeReadOnly, "take desktop control before restoring a terminal")
 	}
 	if c.blocked {
@@ -209,6 +359,9 @@ func (c *desktopControl) shutdown() {
 	c.mu.Lock()
 	c.blocked, c.closed = true, true
 	c.revokeLocked()
+	for id := range c.concurrent {
+		c.revokeConcurrentLocked(id)
+	}
 	var pending []<-chan struct{}
 	for op := range c.workspaceOperations {
 		op.cancel()

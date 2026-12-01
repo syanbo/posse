@@ -84,9 +84,10 @@ func (t *Terminal) Pause() (State, *os.File, error) {
 
 	cols, rows := t.Size()
 	t.zmu.Lock()
+	t.cancelOwnerGraceLocked()
 	var desk [2]int
 	if len(t.holds) > 0 {
-		desk = t.desk
+		desk = t.ownerDeskWantLocked()
 	}
 	t.zmu.Unlock()
 	s := State{

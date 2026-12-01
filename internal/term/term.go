@@ -147,10 +147,18 @@ type Terminal struct {
 	pmu       sync.Mutex
 	ptyClosed bool
 
-	// zmu 保护尺寸的归属：手机查看期间终端按手机屏幕排版，界面的尺寸先记在 desk，手机全部离开后再恢复
-	zmu   sync.Mutex
-	holds []sizeHold
-	desk  [2]int
+	// zmu 保护尺寸的归属：手机查看期间终端按手机屏幕排版，界面的尺寸先记在 desk；
+	// 多桌面同时看同一终端时，deskOwner 为尺寸主权者兼唯一查询应答者，其余桌面按主权者网格固定显示。
+	// 锁序：永远先 zmu 再 smu。
+	zmu                 sync.Mutex
+	holds               []sizeHold
+	desk                [2]int
+	deskOwner           string
+	deskOwnerLabel      string
+	deskOwnerGraceUntil time.Time
+	deskOwnerTimer      *time.Timer
+	deskOwnerGen        uint64
+	desks               []*deskSlot
 
 	mu      sync.Mutex
 	changed chan struct{} // 有新输出或状态变化时关闭并替换
@@ -170,11 +178,33 @@ type Subscriber struct {
 	queued atomic.Int64
 	// quiet 的接入者（手机）不应答终端查询，仍由常驻进程里的内核应答
 	quiet bool
-	// 固定网格的查看端遇到尺寸变化要重新取快照；手机 Watch 自己管理尺寸。
+	// 固定网格的查看端或非主权桌面端遇到尺寸变化要重新取快照；手机 Watch 自己管理尺寸。
 	fixedGrid bool
 	grid      [2]int
-	// kicked 是被断开后要马上重新接入：内核重建，或手机占用、放开、电脑收回尺寸改了格子。程序仍在运行。
+	// sizeKey 是多桌面并发接入时对应的桌面客户端键；空表示单桌面/查看/手机接入。
+	sizeKey string
+	// kicked 是被断开后要马上重新接入：内核重建，或手机/另一桌面占用、放开、收回尺寸改了格子。程序仍在运行。
 	kicked atomic.Bool
+}
+
+// DesktopClient 标识接入同一终端的一台桌面客户端。
+type DesktopClient struct {
+	Key   string
+	Label string
+}
+
+// SizeOwner 描述当前驱动该终端 PTY 尺寸的一方。
+type SizeOwner struct {
+	Kind  string // "" | "phone" | "desktop"
+	Key   string
+	Label string
+}
+
+type deskSlot struct {
+	key        string
+	label      string
+	cols, rows int
+	sub        *Subscriber
 }
 
 // Kicked 报告 C 是因为要重新取快照而关闭的，程序仍在运行。
@@ -508,6 +538,138 @@ func (t *Terminal) SetColors(c Colors) {
 	}
 }
 
+// deskOwnerGrace 是被踢线的主权桌面重连的宽限时间；超时未重连时自动回收或交接主权，防止幽灵主权。
+var deskOwnerGrace = 3 * time.Second
+
+func (t *Terminal) hasDeskSlotLocked(key string) bool {
+	for _, slot := range t.desks {
+		if slot.key == key {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *Terminal) cancelOwnerGraceLocked() {
+	if t.deskOwnerTimer != nil {
+		t.deskOwnerTimer.Stop()
+		t.deskOwnerTimer = nil
+	}
+	t.deskOwnerGraceUntil = time.Time{}
+}
+
+func (t *Terminal) armOwnerGraceLocked() {
+	t.cancelOwnerGraceLocked()
+	t.deskOwnerGen++
+	gen := t.deskOwnerGen
+	grace := deskOwnerGrace
+	t.deskOwnerGraceUntil = time.Now().Add(grace)
+	t.deskOwnerTimer = time.AfterFunc(grace, func() {
+		t.zmu.Lock()
+		defer t.zmu.Unlock()
+		if t.deskOwnerGen != gen || t.deskOwner == "" || t.hasDeskSlotLocked(t.deskOwner) {
+			return
+		}
+		t.deskOwnerTimer = nil
+		t.deskOwnerGraceUntil = time.Time{}
+		t.handoffOwnerLocked()
+	})
+}
+
+// handoffOwnerLocked 在当前主权端离线或超时未重连时把主权清空或交接给仍在看的下一个桌面端。
+func (t *Terminal) handoffOwnerLocked() {
+	if len(t.desks) == 0 {
+		t.deskOwner, t.deskOwnerLabel = "", ""
+		return
+	}
+	next := t.desks[0]
+	t.deskOwner, t.deskOwnerLabel = next.key, next.label
+	if !t.Running() {
+		return
+	}
+	t.armOwnerGraceLocked()
+	want := t.ownerDeskWantLocked()
+	if len(t.holds) == 0 && want[0] > 0 && want[1] > 0 {
+		if c, r := t.Size(); c != want[0] || r != want[1] {
+			t.resize(want[0], want[1], true)
+			return
+		}
+	}
+	t.kickDesktops()
+}
+
+// AttachDesktop 让一台带身份的桌面端以读写模式接入终端：
+// 首入端或当前主权端驱动 PTY 尺寸并负责终端查询应答；后入的并发桌面端仍可输入，但本地网格固定（held=true）
+// 且不抢答查询（answerQueries=false），等主权端离开或主动 ReclaimSizeBy 后再切换尺寸主权。
+// 返回的 cols、rows 直接来自订阅快照同一把锁内的网格尺寸，避免与快照失配。
+func (t *Terminal) AttachDesktop(dc DesktopClient, cols, rows int) (snap []byte, sub *Subscriber, gridCols, gridRows int, held bool, answerQueries bool, owner SizeOwner) {
+	if dc.Key == "" {
+		snap, sub = t.Attach(cols, rows)
+		return snap, sub, sub.grid[0], sub.grid[1], t.SizeHeld(), true, t.SizeOwner()
+	}
+	t.zmu.Lock()
+	defer t.zmu.Unlock()
+
+	// 若原主权端已无存活连接且过了重连宽限期，直接允许当前新接入方接管，杜绝幽灵主权。
+	if t.deskOwner != "" && t.deskOwner != dc.Key && !t.hasDeskSlotLocked(t.deskOwner) && !time.Now().Before(t.deskOwnerGraceUntil) {
+		t.cancelOwnerGraceLocked()
+		t.deskOwner, t.deskOwnerLabel = "", ""
+	}
+
+	isOwner := t.deskOwner == "" || t.deskOwner == dc.Key
+	if isOwner {
+		t.cancelOwnerGraceLocked()
+		t.deskOwner = dc.Key
+		if dc.Label != "" {
+			t.deskOwnerLabel = dc.Label
+		}
+		// 同一桌面客户端并发重连时，先把旧连接的应答权收掉并踢出，避免双份查询应答。
+		t.kickKeyLocked(dc.Key)
+		if cols > 0 && rows > 0 {
+			if len(t.holds) > 0 {
+				t.desk = [2]int{cols, rows}
+			} else {
+				t.resize(cols, rows, false)
+				t.smu.Lock()
+				t.pullBack()
+				t.smu.Unlock()
+			}
+		}
+		sub = &Subscriber{C: make(chan []byte, 1024), sizeKey: dc.Key}
+		answerQueries = true
+		held = len(t.holds) > 0
+	} else {
+		sub = &Subscriber{C: make(chan []byte, 1024), quiet: true, fixedGrid: true, sizeKey: dc.Key}
+		answerQueries = false
+		held = true
+	}
+	var ended bool
+	snap, sub, ended = t.subscribeState(sub)
+	if ended {
+		// 终端已退出：若之前尚未登记任何活跃连接，不要留下空的 deskOwner。
+		if isOwner && !t.hasDeskSlotLocked(dc.Key) {
+			t.deskOwner, t.deskOwnerLabel = "", ""
+		}
+	} else {
+		t.desks = append(t.desks, &deskSlot{key: dc.Key, label: dc.Label, cols: cols, rows: rows, sub: sub})
+	}
+	return snap, sub, sub.grid[0], sub.grid[1], held, answerQueries, t.sizeOwnerLocked()
+}
+
+func (t *Terminal) kickKeyLocked(key string) {
+	t.smu.Lock()
+	for sub := range t.subs {
+		if sub.sizeKey == key {
+			sub.quiet = true
+			sub.kicked.Store(true)
+			delete(t.subs, sub)
+			close(sub.C)
+		}
+	}
+	t.updateAnswer()
+	t.smu.Unlock()
+}
+
 // Watch 与 Attach 相同但不改尺寸，接入者也不接管终端查询的应答。
 func (t *Terminal) Watch() ([]byte, *Subscriber) {
 	return t.subscribe(&Subscriber{C: make(chan []byte, 1024), quiet: true})
@@ -519,6 +681,11 @@ func (t *Terminal) WatchSize() ([]byte, *Subscriber, int, int) {
 }
 
 func (t *Terminal) subscribe(s *Subscriber) ([]byte, *Subscriber) {
+	snap, sub, _ := t.subscribeState(s)
+	return snap, sub
+}
+
+func (t *Terminal) subscribeState(s *Subscriber) ([]byte, *Subscriber, bool) {
 	t.smu.Lock()
 	defer t.smu.Unlock()
 	s.grid[0], s.grid[1] = t.Size()
@@ -531,11 +698,11 @@ func (t *Terminal) subscribe(s *Subscriber) ([]byte, *Subscriber) {
 	}
 	if t.ended {
 		close(s.C)
-		return snap, s
+		return snap, s, true
 	}
 	t.subs[s] = struct{}{}
 	t.updateAnswer()
-	return snap, s
+	return snap, s, false
 }
 
 // updateAnswer 在持有 smu 时调用：没有会应答的接入者时由内核应答。
@@ -557,13 +724,48 @@ func (t *Terminal) Subscribers() int {
 }
 
 func (t *Terminal) Detach(s *Subscriber) {
+	if s.sizeKey == "" {
+		t.smu.Lock()
+		if _, ok := t.subs[s]; ok {
+			delete(t.subs, s)
+			close(s.C)
+		}
+		t.updateAnswer()
+		t.smu.Unlock()
+		return
+	}
+	t.zmu.Lock()
+	defer t.zmu.Unlock()
 	t.smu.Lock()
-	defer t.smu.Unlock()
 	if _, ok := t.subs[s]; ok {
 		delete(t.subs, s)
 		close(s.C)
 	}
 	t.updateAnswer()
+	t.smu.Unlock()
+
+	removed := false
+	t.desks = slices.DeleteFunc(t.desks, func(slot *deskSlot) bool {
+		if slot.sub == s {
+			removed = true
+			return true
+		}
+		return false
+	})
+	if !removed || t.deskOwner != s.sizeKey {
+		return
+	}
+	// 同一桌面客户端可能还有另一路正在交接的新连接，存在时保持主权不变。
+	if t.hasDeskSlotLocked(s.sizeKey) {
+		return
+	}
+	// 被踢线是为了立刻重连刷新状态：给短宽限窗口等待原主权端重连，超时未回再自动交接或清空。
+	if s.Kicked() {
+		t.armOwnerGraceLocked()
+		return
+	}
+	t.cancelOwnerGraceLocked()
+	t.handoffOwnerLocked()
 }
 
 func (t *Terminal) notify() {
@@ -769,6 +971,30 @@ func (t *Terminal) Resize(cols, rows int) {
 	t.resize(cols, rows, false)
 }
 
+// ResizeDesktop 处理带身份的桌面端尺寸变化：主权端立即驱动 PTY（手机占用时仅记为期望尺寸），
+// 非主权端只记录各自期望尺寸，不改 PTY 避免多屏乒乓。
+func (t *Terminal) ResizeDesktop(key string, cols, rows int) {
+	if key == "" {
+		t.Resize(cols, rows)
+		return
+	}
+	t.zmu.Lock()
+	defer t.zmu.Unlock()
+	for _, slot := range t.desks {
+		if slot.key == key {
+			slot.cols, slot.rows = cols, rows
+		}
+	}
+	if t.deskOwner != "" && t.deskOwner != key {
+		return
+	}
+	if len(t.holds) > 0 {
+		t.desk = [2]int{cols, rows}
+		return
+	}
+	t.resize(cols, rows, false)
+}
+
 // HoldSize 让终端按 key（一个手机订阅）的尺寸排版，直到 ReleaseSize；多个手机时最后来的说了算。
 func (t *Terminal) HoldSize(key any, cols, rows int) {
 	t.zmu.Lock()
@@ -782,7 +1008,7 @@ func (t *Terminal) HoldSize(key any, cols, rows int) {
 	if c, r := t.Size(); c != cols || r != rows {
 		t.resize(cols, rows, true)
 	} else if flip {
-		t.kickControllers()
+		t.kickDesktops()
 	}
 }
 
@@ -794,16 +1020,32 @@ func (t *Terminal) ReleaseSize(key any) {
 	if len(t.holds) == n || !t.Running() {
 		return
 	}
-	want := t.desk
+	want := t.ownerDeskWantLocked()
 	if len(t.holds) > 0 {
 		h := t.holds[len(t.holds)-1]
 		want = [2]int{h.cols, h.rows}
+	} else {
+		// 手机占用全部释放后清掉陈旧的 t.desk，避免后续无尺寸记录的新主权端误用历史尺寸。
+		t.desk = [2]int{}
 	}
 	if c, r := t.Size(); want[0] > 0 && want[1] > 0 && (c != want[0] || r != want[1]) {
 		t.resize(want[0], want[1], true)
 	} else if len(t.holds) == 0 {
-		t.kickControllers()
+		t.kickDesktops()
 	}
+}
+
+func (t *Terminal) ownerDeskWantLocked() [2]int {
+	if t.deskOwner != "" {
+		// 倒序取同一主权端最新一路连接的期望尺寸。
+		for i := len(t.desks) - 1; i >= 0; i-- {
+			slot := t.desks[i]
+			if slot.key == t.deskOwner && slot.cols > 0 && slot.rows > 0 {
+				return [2]int{slot.cols, slot.rows}
+			}
+		}
+	}
+	return t.desk
 }
 
 // SizeHeld 报告终端现在是不是按手机的尺寸排版。
@@ -813,32 +1055,87 @@ func (t *Terminal) SizeHeld() bool {
 	return len(t.holds) > 0
 }
 
+// SizeOwner 返回当前驱动该终端 PTY 尺寸的一方（手机优先，其次桌面尺寸主权者）。
+func (t *Terminal) SizeOwner() SizeOwner {
+	t.zmu.Lock()
+	defer t.zmu.Unlock()
+	return t.sizeOwnerLocked()
+}
+
+func (t *Terminal) sizeOwnerLocked() SizeOwner {
+	if len(t.holds) > 0 {
+		return SizeOwner{Kind: "phone"}
+	}
+	if t.deskOwner != "" {
+		label := t.deskOwnerLabel
+		for _, slot := range t.desks {
+			if slot.key == t.deskOwner && slot.label != "" {
+				label = slot.label
+				break
+			}
+		}
+		return SizeOwner{Kind: "desktop", Key: t.deskOwner, Label: label}
+	}
+	return SizeOwner{}
+}
+
 // ReclaimSize 让电脑收回尺寸：放掉所有手机的占用，按界面最后要的尺寸重排。手机的订阅还在，
 // 之后它离开时 ReleaseSize 找不到自己的占用，什么也不做；手机重新打开这个终端才会再占。
 func (t *Terminal) ReclaimSize() {
+	t.ReclaimSizeBy(DesktopClient{}, 0, 0)
+}
+
+// ReclaimSizeBy 让指定桌面端收回尺寸主权（同时释放手机占用与另一台桌面的主权），按其期望尺寸重排。
+func (t *Terminal) ReclaimSizeBy(dc DesktopClient, cols, rows int) {
 	t.zmu.Lock()
 	defer t.zmu.Unlock()
-	if len(t.holds) == 0 {
+	hadPhone := len(t.holds) > 0
+	t.holds = nil
+	changedOwner := false
+	if dc.Key != "" {
+		changedOwner = t.deskOwner != dc.Key
+		t.deskOwner = dc.Key
+		if dc.Label != "" {
+			t.deskOwnerLabel = dc.Label
+		}
+		for _, slot := range t.desks {
+			if slot.key == dc.Key {
+				if dc.Label != "" {
+					slot.label = dc.Label
+				}
+				if cols > 0 && rows > 0 {
+					slot.cols, slot.rows = cols, rows
+				}
+			}
+		}
+	}
+	if !hadPhone && !changedOwner && (cols <= 0 || rows <= 0) {
 		return
 	}
-	t.holds = nil
 	if !t.Running() {
 		return
 	}
-	if c, r := t.Size(); t.desk[0] > 0 && t.desk[1] > 0 && (c != t.desk[0] || r != t.desk[1]) {
-		t.resize(t.desk[0], t.desk[1], true)
-	} else {
-		t.kickControllers()
+	want := t.ownerDeskWantLocked()
+	if cols > 0 && rows > 0 {
+		want = [2]int{cols, rows}
+	}
+	t.desk = [2]int{}
+	if dc.Key != "" {
+		t.armOwnerGraceLocked()
+	}
+	if c, r := t.Size(); want[0] > 0 && want[1] > 0 && (c != want[0] || r != want[1]) {
+		t.resize(want[0], want[1], true)
+	} else if hadPhone || changedOwner {
+		t.kickDesktops()
 	}
 }
 
-// kickControllers 在有没有手机占着尺寸翻转、格子却没变时断开窗口那路接入：
-// 窗口按握手结果决定本地格子停不停在常驻进程给的尺寸上，翻转后要重新握手。
-func (t *Terminal) kickControllers() {
+// kickDesktops 在尺寸主权或手机占用状态翻转、格子却没变时断开桌面接入，让桌面重新握手刷新 Held 与应答权。
+func (t *Terminal) kickDesktops() {
 	t.smu.Lock()
 	defer t.smu.Unlock()
 	for sub := range t.subs {
-		if !sub.quiet {
+		if !sub.quiet || sub.sizeKey != "" {
 			sub.kicked.Store(true)
 			delete(t.subs, sub)
 			close(sub.C)
@@ -1292,6 +1589,9 @@ func (t *Terminal) Close(grace time.Duration) {
 	}
 	t.closing = true
 	t.mu.Unlock()
+	t.zmu.Lock()
+	t.cancelOwnerGraceLocked()
+	t.zmu.Unlock()
 	if t.Running() {
 		if pid := t.Pid(); pid > 0 {
 			syscall.Kill(-pid, syscall.SIGHUP)

@@ -254,9 +254,9 @@ func TestHostMenuRemoteNoRetries(t *testing.T) {
 					return hostTransport{}, errors.New("test connection failure")
 				}
 				if n == 1 {
-					return hostTransport{base, closed}, nil
+					return hostTransport{client: base, done: closed}, nil
 				}
-				return hostTransport{base, make(chan struct{})}, nil
+				return hostTransport{client: base, done: make(chan struct{})}, nil
 			}
 			a.selectRemoteHost(remoteTestHost("remote"))
 			awaitHostUpdate(t, b)
@@ -302,7 +302,7 @@ func TestHostMenuLocalReturn(t *testing.T) {
 			_, base := newHostControlFixture(t)
 			base.Remote = true
 			a.hosts.dial = func(context.Context, remote.Host, remote.Options) (hostTransport, error) {
-				return hostTransport{base, make(chan struct{})}, nil
+				return hostTransport{client: base, done: make(chan struct{})}, nil
 			}
 			if mode == "released" {
 				a.releaseHost(a.host.snapshot())
@@ -600,7 +600,7 @@ func TestHostOpenRespectsManualDisconnect(t *testing.T) {
 			case <-blockDial:
 			}
 		}
-		return hostTransport{base, make(chan struct{})}, nil
+		return hostTransport{client: base, done: make(chan struct{})}, nil
 	}
 
 	// 首次点击远端磁贴正常建连，正常切回本机再切回远端应自动重连。
@@ -639,7 +639,7 @@ func TestHostOpenRespectsManualDisconnect(t *testing.T) {
 	freshConn := newHostConnections(freshViews)
 	freshConn.dial = func(context.Context, remote.Host, remote.Options) (hostTransport, error) {
 		freshDials.Add(1)
-		return hostTransport{base, make(chan struct{})}, nil
+		return hostTransport{client: base, done: make(chan struct{})}, nil
 	}
 	t.Cleanup(freshConn.close)
 	fresh.hosts = freshConn

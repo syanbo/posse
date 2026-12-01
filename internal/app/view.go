@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -512,6 +513,30 @@ var appName = sync.OnceValue(func() string {
 		return n
 	}
 	return "Posse"
+})
+
+// windowClientLabel 返回当前桌面窗口上报给服务端的主机标识（多电脑共享同一终端时用于区分谁占着尺寸）。
+var windowClientLabel = sync.OnceValue(func() string {
+	if h, err := os.Hostname(); err == nil {
+		h = strings.TrimSpace(strings.TrimSuffix(h, ".local"))
+		if h != "" {
+			// 按 UTF-8 rune 边界截断到不超过 64 字节，避免截断中文主机名导致乱码。
+			if len(h) > 64 {
+				cut := 0
+				for i := range h {
+					if i > 64 {
+						break
+					}
+					cut = i
+				}
+				if cut > 0 {
+					h = h[:cut]
+				}
+			}
+			return h
+		}
+	}
+	return appName()
 })
 
 // appNameWidth 至少照"Posse"留 46，名字更长（Posse Dev）时按实际宽度。名字不变，按字号记下量过的宽度。
@@ -1318,6 +1343,10 @@ type projectDrag struct{ id string }
 // reorderable 让侧栏里代表项目 id 的行（单行项目或整个分组）可以拖动排序：
 // 按住拖到另一个项目上，占到它的位置；拖动中原处变淡，目标上画一道强调色的线表示落点。
 func (a *app) reorderable(c *ui.Context, e ui.Element, id string) {
+	serverOrder := a.useServerProjectOrder()
+	if (serverOrder || a.remoteHost()) && !a.request().canWrite() {
+		return
+	}
 	e.Drag(projectDrag{id})
 	if e.Dragging() {
 		e.Opacity(0.4)
@@ -1326,9 +1355,14 @@ func (a *app) reorderable(c *ui.Context, e ui.Element, id string) {
 		dropMark(c, e, projectIndex(a.projects, d.id) < projectIndex(a.projects, id), false)
 	}
 	if d, ok := ui.Drop[projectDrag](e); ok && d.id != id {
-		a.state.ProjectOrder = moveProject(a.projects, d.id, id)
-		sortProjects(a.projects, a.state.ProjectOrder)
-		a.saveState()
+		order := moveProject(a.projects, d.id, id)
+		sortProjects(a.projects, order)
+		if serverOrder {
+			a.submitProjectOrder(order, false)
+		} else {
+			a.state.ProjectOrder = order
+			a.saveState()
+		}
 		c.AnimationFrame() // 这一帧已经按旧顺序画了，再画一帧
 	}
 }
@@ -2017,18 +2051,61 @@ func (a *app) sessionButtons(c *ui.Context, cur *terminalInfo, rightmost bool) {
 	})
 }
 
-// phoneSizedBar 是终端上方的一行：手机正看着这个终端，它按手机屏幕排版、只占左边一截；
-// 手机切到后台时连接常常还挂着，所以给一个按钮让电脑收回尺寸（手机重新打开这个终端才会再占）。
-func (a *app) phoneSizedBar(c *ui.Context, id string) {
+// terminalSizeHeld 判断第 i 格终端当前是否被手机或另一台电脑占着尺寸，返回占用方类型和展示名。
+// 只读查看端隐藏尺寸收回入口，避免展示可写提示和触发门禁报错。
+func (a *app) terminalSizeHeld(pane int, term *terminalInfo) (kind, label string, held bool) {
+	if term == nil || !a.request().canWrite() {
+		return "", "", false
+	}
+	if term.PhoneSized {
+		return "phone", "", true
+	}
+	selfID := ""
+	if a.host != nil {
+		if c := a.host.snapshot().Client; c != nil && c.Desktop != nil {
+			selfID = c.Desktop.ClientID
+		}
+	}
+	if term.SizeOwnerKind == "desktop" && term.SizeOwnerID != "" && selfID != "" && term.SizeOwnerID != selfID {
+		return "desktop", term.SizeOwnerLabel, true
+	}
+	if pane >= 0 && pane < len(a.panes) {
+		if v := a.panes[pane]; v != nil && v.id == term.ID && v.conn != nil && v.conn.SizePinned() {
+			k, lbl := v.conn.SizeOwner()
+			if k == "" {
+				k = "phone"
+			}
+			return k, lbl, true
+		}
+	}
+	return "", "", false
+}
+
+// sizeHeldBar 是终端上方的一行：手机或另一台电脑正控制这个终端的尺寸；
+// 本端仍可直接输入，也可以一键把尺寸切回当前窗口。
+func (a *app) sizeHeldBar(c *ui.Context, id, kind, label string) {
 	t := c.Theme()
 	p := colors(t)
+	m := L(c)
+	icon := iconPhone
+	msg := m.TermPhoneSized()
+	btn := m.TermReclaimSize()
+	if kind == "desktop" {
+		icon = iconHost
+		if label != "" {
+			msg = m.TermDesktopSized(label)
+		} else {
+			msg = m.TermDesktopSizedUnnamed()
+		}
+		btn = m.TermFitThisWindow()
+	}
 	ui.Row(c.Key("phone-sized")).Height(sz(32)).Shrink(0).Padding(0, 8, 0, 16).Gap(8).AlignItems(ui.Center).
 		Background(p.band).BorderWidth(0, 0, hairline, 0).BorderColor(p.line).Children(func() {
-		ui.Icon(c, iconPhone).FontSize(fsBody).TextColor(t.Accent).Shrink(0)
-		ui.Text(c, L(c).TermPhoneSized()).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(1)
+		ui.Icon(c, icon).FontSize(fsBody).TextColor(t.Accent).Shrink(0)
+		ui.Text(c, msg).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(1)
 		ui.Spacer(c)
-		if pressable(textButton(c, L(c).TermReclaimSize())).Clicked() {
-			a.reclaimSize(L(c), id)
+		if pressable(textButton(c, btn)).Clicked() {
+			a.reclaimSize(m, id)
 		}
 	})
 }
@@ -2094,10 +2171,18 @@ func (a *app) reclaimSize(m locales.Messages, id string) {
 			return
 		}
 		r.update(func() {
+			selfID := ""
+			if r.client != nil && r.client.Desktop != nil {
+				selfID = r.client.Desktop.ClientID
+			}
 			for i := range a.workspaces {
 				for j := range a.workspaces[i].Terminals {
 					if a.workspaces[i].Terminals[j].ID == id {
 						a.workspaces[i].Terminals[j].PhoneSized = false
+						if selfID != "" {
+							a.workspaces[i].Terminals[j].SizeOwnerKind = "desktop"
+							a.workspaces[i].Terminals[j].SizeOwnerID = selfID
+						}
 					}
 				}
 			}

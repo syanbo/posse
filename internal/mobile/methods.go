@@ -640,9 +640,16 @@ func (c *conn) dispatch(req request) error {
 		now := time.Now()
 		// Posse 扩展：桌面侧栏给项目设的图标（repoIcon，没设不给），图片另经 posse.projectIcon 按文件名取
 		icons := s.icons.Load(s.home)
+		projectOrder := make(map[string]int, len(st.Projects))
+		for i, pr := range st.Projects {
+			projectOrder[pr.ID] = i + 1
+		}
 		rows := []map[string]any{}
 		for _, w := range st.Workspaces {
 			row := worktreeRow(st, w, now)
+			if ord, ok := projectOrder[w.ProjectID]; ok {
+				row["sortOrder"] = ord
+			}
 			if icon, ok := icons[w.ProjectID]; ok {
 				row["repoIcon"] = icon
 			}

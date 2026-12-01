@@ -323,9 +323,8 @@ func (a *app) themeSettings(c *ui.Context) {
 
 // interfaceSettings 是界面的字号、字重、字体平滑和图标大小。
 func (a *app) interfaceSettings(c *ui.Context) {
-	zoom := a.keyText("zoomIn") + " " + a.keyText("zoomOut") + " " + a.keyText("zoomReset")
 	m := L(c)
-	settingsCard(c, m.SettingsInterfaceTitle(), m.SettingsInterfaceNote(zoom), func() {
+	settingsCard(c, m.SettingsInterfaceTitle(), m.SettingsInterfaceNote(), func() {
 		setType := func(f func(s *uiState)) {
 			f(&a.state)
 			setUIType(a.state.UIFontSize, a.state.UIWeight, a.state.UIBoldWeight)

@@ -25,6 +25,12 @@ func (d *Daemon) desktopOperationCancel(ctx context.Context, raw json.RawMessage
 	if !d.desktopValidLocked(&p.Desktop) {
 		return nil, rpc.Errorf(rpc.CodeReadOnly, "desktop control is no longer held")
 	}
+	// 多桌面并发模式下，若原发起方仍为有效在线并发会话，不允许其他客户端跨端取消它在途的写操作。
+	if p.Operation.Desktop.ClientID != p.Desktop.ClientID {
+		if _, ownerSess := d.desktopSessionLocked(&p.Operation.Desktop); ownerSess != nil {
+			return nil, rpc.Errorf(rpc.CodeReadOnly, "desktop control is no longer held")
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

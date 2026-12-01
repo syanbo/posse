@@ -44,6 +44,7 @@ import (
 type project struct {
 	ID, Name, Path, Kind string
 	SingleRepo           bool // 关掉了"识别多个 Git 仓库"
+	SortOrder            int  // 服务端保存的侧栏排序序号（0 表示未手动排过序）
 }
 
 type agentState struct {
@@ -66,6 +67,9 @@ type terminalInfo struct {
 	Pid                           int    // 终端里 shell 的进程，底栏的内存浮窗按它的进程树统计
 	WaitingTasks                  bool   // 里面的 agent 正阻塞在 posse task wait 上（旧常驻进程没有这个字段）
 	PhoneSized                    bool   // 手机正看着，终端按手机的尺寸排版（旧常驻进程没有这个字段）
+	SizeOwnerKind                 string // 当前控制尺寸的一方类型：phone | desktop
+	SizeOwnerID                   string // 当前控制尺寸的一方标识（桌面为 ClientID）
+	SizeOwnerLabel                string // 当前控制尺寸的一方展示名（如主机名）
 	Name                          string // 用户改的标签名，常驻进程记着（terminal.rename），手机也用它
 	Lost                          bool   // 上一个常驻进程留下、还没恢复：接入时常驻进程才拉起它
 	Pinned                        bool   // 已固定在侧栏的 Agent 会话
@@ -499,14 +503,18 @@ type app struct {
 	newReposFor string // newRepos 是哪个项目的，换了项目重来
 
 	// 当前主机视图的 agent 模型目录缓存（按主机实例隔离，切主机不串台）
-	modelCatalogs     map[string]agent.ModelList
-	modelLoading      map[string]bool
-	modelReqGen       map[string]uint64
-	modelsUnsupported bool
-	modelsHostGen     uint64
-	modelsSeenInfo    *rpc.RemoteInfo
-	modelsStaleInfo   *rpc.RemoteInfo
-	remoteInfoGen     uint64
+	modelCatalogs           map[string]agent.ModelList
+	modelLoading            map[string]bool
+	modelReqGen             map[string]uint64
+	modelsUnsupported       bool
+	modelsHostGen           uint64
+	modelsSeenInfo          *rpc.RemoteInfo
+	modelsStaleInfo         *rpc.RemoteInfo
+	remoteInfoGen           uint64
+	projectOrderSeq         uint64
+	pendingProjectOrder     []string // 拖拽排序提交中的乐观顺序，防止下一次轮询回跳
+	projectOrderMigrated    bool     // 本机旧 ui.json 的 ProjectOrder 已尝试迁入服务端
+	projectOrderLocalTarget string   // 返回过 CodeUnknown 的 daemon 目标标识，实例/PID 变化后自动失效
 	// 共享的右侧启动配置面板临时编辑态（搜索词、提示词、打开的 agent）
 	launchPanel launchPanelState
 
@@ -583,7 +591,7 @@ const minWindowWidth, minWindowHeight = 900, 560
 
 func newWindowApp(c *client.Client) *app {
 	a := newHostApp(c, c.Home)
-	a.host = newHostSession(localHostID, appName())
+	a.host = newHostSession(localHostID, windowClientLabel())
 	a.hosts = newHostConnections(newHostViews(a))
 	a.loadHostMenu()
 	return a
@@ -998,7 +1006,22 @@ func (a *app) setWantedTask(id string) {
 
 // apply 在主线程更新状态，并为状态变化发通知。
 func (a *app) apply(ps []project, ws []workspace) {
-	sortProjects(ps, a.state.ProjectOrder)
+	if a.useServerProjectOrder() {
+		switch {
+		case len(a.pendingProjectOrder) > 0:
+			sortProjects(ps, a.pendingProjectOrder)
+		case hasServerProjectOrder(ps):
+			// 服务端已有排序，直接以服务端返回的顺序为准，实现多端同步
+		case len(a.state.ProjectOrder) > 0:
+			sortProjects(ps, a.state.ProjectOrder)
+			if !a.remoteHost() && !a.projectOrderMigrated && a.request().canWrite() {
+				a.projectOrderMigrated = true
+				a.submitProjectOrder(projectIDs(ps), true)
+			}
+		}
+	} else {
+		sortProjects(ps, a.state.ProjectOrder)
+	}
 	a.pruneProjectIcons(ps)
 	for i := range ws {
 		// ws 是浅拷贝，终端列表还和上次轮询的结果共用，排序前先复制
@@ -1338,13 +1361,112 @@ func (a *app) supportsRestart() bool {
 	return a.supportsTargetFeature("terminal.restart.v1")
 }
 
+// supportsProjectOrder 报告当前目标主机是否支持服务端项目列表排序（project.order.v1）。
+func (a *app) supportsProjectOrder() bool {
+	return a.supportsTargetFeature("project.order.v1")
+}
+
+func hasServerProjectOrder(ps []project) bool {
+	for _, p := range ps {
+		if p.SortOrder > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func projectIDs(ps []project) []string {
+	ids := make([]string, len(ps))
+	for i, p := range ps {
+		ids[i] = p.ID
+	}
+	return ids
+}
+
+func (a *app) projectOrderTargetKey() string {
+	if a.host != nil {
+		if id := a.host.snapshot().Desktop.InstanceID; id != "" {
+			return "inst:" + id
+		}
+	}
+	if a.daemon.Pid != 0 {
+		return fmt.Sprintf("pid:%d", a.daemon.Pid)
+	}
+	return "default"
+}
+
+func (a *app) useServerProjectOrder() bool {
+	if !a.supportsProjectOrder() || a.c == nil {
+		return false
+	}
+	if a.projectOrderLocalTarget != "" && a.projectOrderLocalTarget == a.projectOrderTargetKey() {
+		return false
+	}
+	return true
+}
+
+func (a *app) submitProjectOrder(order []string, silent bool) {
+	r := a.request()
+	if !r.canWrite() {
+		return
+	}
+	targetKey := a.projectOrderTargetKey()
+	a.projectOrderSeq++
+	seq := a.projectOrderSeq
+	ids := slices.Clone(order)
+	if !silent {
+		a.pendingProjectOrder = ids
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(a.windowContext(), 10*time.Second)
+		err := r.invoke(ctx, "project.reorder", map[string]any{"projects": ids}, nil)
+		cancel()
+		a.update(func() {
+			if a.projectOrderSeq != seq {
+				return
+			}
+			a.pendingProjectOrder = nil
+			if err != nil {
+				var re *rpc.Error
+				if errors.As(err, &re) && re.Code == rpc.CodeUnknown {
+					// 本机跑着旧常驻进程时静默回退到本地 ui.json 排序，不弹错误条
+					a.projectOrderLocalTarget = targetKey
+					return
+				}
+				if silent {
+					// 瞬时错误（如 handoff 忙碌）允许下次轮询重试迁移
+					a.projectOrderMigrated = false
+					return
+				}
+				if r.current() {
+					a.err = errtext.Text(err)
+				}
+				// 服务端实际顺序未变，强制刷新一次以把 UI 从乐观顺序回滚回服务端顺序
+				a.pollForce.Store(true)
+				return
+			}
+			if !silent && r.current() {
+				a.state.ProjectOrder = ids
+				a.saveState()
+			}
+		})
+		if err == nil || !silent {
+			r.refresh()
+		}
+	}()
+}
+
 func (a *app) supportsTargetFeature(feature string) bool {
 	if a.remoteInfo != nil {
-		curGen := uint64(0)
 		if a.host != nil {
-			curGen = a.host.snapshot().Generation
-		}
-		if curGen == 0 || a.remoteInfoGen == 0 || a.remoteInfoGen == curGen {
+			snap := a.host.snapshot()
+			if a.remoteInfo.InstanceID != "" && snap.Desktop.InstanceID != "" && snap.Desktop.InstanceID == a.remoteInfo.InstanceID {
+				return slices.Contains(a.remoteInfo.Features, feature)
+			}
+			if snap.Generation == 0 || a.remoteInfoGen == 0 || a.remoteInfoGen == snap.Generation {
+				return slices.Contains(a.remoteInfo.Features, feature)
+			}
+		} else {
 			return slices.Contains(a.remoteInfo.Features, feature)
 		}
 	}
@@ -1628,7 +1750,7 @@ func (a *app) saveStateFile() {
 
 func (a *app) setFontSize(size float32) {
 	a.fontSize = min(max(size, minFontSize), maxFontSize)
-	a.eachPane(func(v *termView) { v.term.SetFont(a.termFont()) })
+	a.applyTermFont()
 	if a.state.FontSize != a.fontSize {
 		a.state.FontSize = a.fontSize
 		// 旧版的 ui.json 没有编辑器字号，启动时由终端字号推算；先记下来，免得下次启动跟着新的终端字号变

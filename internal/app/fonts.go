@@ -87,8 +87,16 @@ func stepLineHeight(h float32, d int, hi float32) float32 {
 // setTermStyle 改终端的字重或行高（f 改 a.state），马上换到接入的终端上。
 func (a *app) setTermStyle(f func(s *uiState)) {
 	f(&a.state)
-	a.eachPane(func(v *termView) { v.term.SetFont(a.termFont()) })
+	a.applyTermFont()
 	a.saveState()
+}
+
+func (a *app) applyTermFont() {
+	font := a.termFont()
+	a.eachPane(func(v *termView) { v.term.SetFont(font) })
+	if a.skillRun.term != nil {
+		a.skillRun.term.SetFont(font)
+	}
 }
 
 func (a *app) copyOnSelect() terminal.CopyOnSelect {
@@ -122,7 +130,7 @@ func editorSizeOf(s uiState) float32 {
 
 func (a *app) setTermFamily(family string) {
 	a.termFamily = family
-	a.eachPane(func(v *termView) { v.term.SetFont(a.termFont()) })
+	a.applyTermFont()
 	a.state.TermFont = family
 	a.saveState()
 }

@@ -180,6 +180,7 @@ func (v *hostViews) show(id string) bool {
 	old.setSkillsVisible(false)
 	old.focused.Store(false)
 	old.viewing, old.seenFor = "", ""
+	old.pendingProjectOrder = nil
 	next.viewing, next.seenFor = "", ""
 	next.viewGeneration.Add(1)
 	next.closeTargetPreviews()
@@ -248,6 +249,7 @@ func copyWindowPreferences(dst *uiState, src uiState) {
 	dst.TermWeight, dst.TermBoldWeight, dst.TermLineHeight, dst.TermSmooth = src.TermWeight, src.TermBoldWeight, src.TermLineHeight, src.TermSmooth
 	dst.EditorWeight, dst.EditorBoldWeight, dst.EditorLineHeight, dst.EditorSmooth = src.EditorWeight, src.EditorBoldWeight, src.EditorLineHeight, src.EditorSmooth
 	dst.UIFontSize, dst.UIWeight, dst.UIBoldWeight, dst.UISmooth, dst.IconSize = src.UIFontSize, src.UIWeight, src.UIBoldWeight, src.UISmooth, src.IconSize
+	dst.ProjectMetaHidden, dst.WorkspaceMetaHidden, dst.FilesPanelShared = src.ProjectMetaHidden, src.WorkspaceMetaHidden, src.FilesPanelShared
 	dst.TermCopyOnSelect, dst.LinkClickOpens, dst.LinkSwapSystem = src.TermCopyOnSelect, src.LinkClickOpens, src.LinkSwapSystem
 	dst.NotifyOff, dst.BadgeOff, dst.CloseNoConfirm = src.NotifyOff, src.BadgeOff, src.CloseNoConfirm
 	dst.DoubleShift, dst.SessionButtonsHidden = src.DoubleShift, src.SessionButtonsHidden

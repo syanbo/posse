@@ -16,6 +16,8 @@ type DesktopRequest struct {
 	Epoch      uint64 `json:"epoch"`
 	// Automatic 只在新建本机窗口时使用；已有控制者时不抢占。
 	Automatic bool `json:"automatic,omitempty"`
+	// Concurrent 表示以多桌面并发会话接入，不抢占也不踢掉其他桌面端。
+	Concurrent bool `json:"concurrent,omitempty"`
 }
 
 type DesktopState struct {
@@ -24,6 +26,8 @@ type DesktopState struct {
 	Owner      string `json:"owner,omitempty"`
 	Label      string `json:"label,omitempty"`
 	ExpiresAt  int64  `json:"expiresAt,omitempty"`
+	// Concurrent 表示 daemon 支持多桌面并发会话（desktop.concurrent.v1）。
+	Concurrent bool `json:"concurrent,omitempty"`
 }
 
 func (s DesktopState) Identity(clientID string) DesktopIdentity {
@@ -43,7 +47,7 @@ func DesktopMethod(method string) (write, allowed bool) {
 		"terminal.list", "terminal.show", "terminal.read", "terminal.wait", "terminal.cheatsheet", "task.list", "task.show", "git.trace", "git.discover", "git.status", "git.branches", "git.file", "git.blobRange", "git.log", "git.commitFiles", "git.blame", "git.compare", "git.worktreeCompare", "git.pushPreview", "git.divergence", "git.remotesContaining",
 		"history.list", "history.search", "history.show", "session.tools", "media.list", "media.path", "files.entry", "files.version", "files.stat", "files.readDirs", "files.readRange", "files.resourceRange", "files.resourceVersion", "files.list", "files.search", "files.symbols", "files.definition":
 		return false, true
-	case "git.history", "git.integrate", "git.stash", "git.commit", "git.paths", "git.branch", "git.update", "git.push", "git.fetch", "chat.ensure", "project.add", "project.set", "project.rm", "workspace.create", "workspace.rm", "workspace.relocate", "workspace.merge",
+	case "git.history", "git.integrate", "git.stash", "git.commit", "git.paths", "git.branch", "git.update", "git.push", "git.fetch", "chat.ensure", "project.add", "project.set", "project.reorder", "project.rm", "workspace.create", "workspace.rm", "workspace.relocate", "workspace.merge",
 		"terminal.create", "terminal.clear", "terminal.rename", "terminal.pin", "terminal.park", "terminal.resume", "terminal.restart", "terminal.seen", "terminal.reclaimSize", "terminal.close",
 		"task.start", "task.reply", "task.send", "task.close", "task.clear", "history.index", "history.resume", "history.trash", "files.save", "files.mkdir", "files.trash", "files.pasteImage", "files.pasteFile",
 		"awake.set", "usage.refresh", "server.autostart.set", "mobile.pair", "mobile.rm":

@@ -6871,14 +6871,9 @@
   "@settingsInterfaceFontSmoothing": {
     "description": "Accessible label of the interface's font smoothing control."
   },
-  "settingsInterfaceNote": "The font size is that of body text: notes are 2 points smaller, card titles 2 larger and page titles 4 larger, and line heights follow. The Markdown size applies to Markdown previews and conversations in History; it follows the interface size by default, and {zoom} change it while a preview or History conversation is in front. The bold weight applies to titles; list titles and buttons use the weight halfway between body and bold.",
+  "settingsInterfaceNote": "The font size is that of body text: notes are 2 points smaller, card titles 2 larger and page titles 4 larger, and line heights follow. The bold weight applies to titles; list titles and buttons use the weight halfway between body and bold.",
   "@settingsInterfaceNote": {
-    "description": "Note of the Interface card; zoom is the three zoom shortcuts, as \"⌘= ⌘- ⌘0\".",
-    "placeholders": {
-      "zoom": {
-        "type": "String"
-      }
-    }
+    "description": "Note of the Interface card."
   },
   "settingsInterfaceTitle": "Interface",
   "@settingsInterfaceTitle": {
@@ -9110,6 +9105,19 @@
   "@termCopySessionId": {
     "description": "Terminal and tab context menu item: copies the agent session ID."
   },
+  "termDesktopSized": "{label} is sizing this terminal (you can still type here)",
+  "@termDesktopSized": {
+    "description": "Bar above a terminal while another computer holds its grid size. label is that computer's name.",
+    "placeholders": {
+      "label": {
+        "type": "String"
+      }
+    }
+  },
+  "termDesktopSizedUnnamed": "Another computer is sizing this terminal (you can still type here)",
+  "@termDesktopSizedUnnamed": {
+    "description": "Bar above a terminal while another unnamed computer holds its grid size."
+  },
   "termDone": "Done",
   "@termDone": {
     "description": "Sidebar row label: an agent finished a turn you haven’t looked at yet."
@@ -9145,6 +9153,10 @@
   "termFindUpTip": "Up (Earlier Output)",
   "@termFindUpTip": {
     "description": "Terminal find bar: tooltip of the button that jumps to the previous match, higher up in older output. The shortcut is appended."
+  },
+  "termFitThisWindow": "Fit This Window",
+  "@termFitThisWindow": {
+    "description": "Button in the bar above a shared terminal: adopts this window's size for the terminal."
   },
   "termLoading": "Loading",
   "@termLoading": {
