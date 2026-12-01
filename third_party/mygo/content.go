@@ -224,6 +224,11 @@ func (h *windowHandler) SurfaceEvent(ev platform.SurfaceEvent) bool {
 		return false
 	}
 	if c.Event(ev) {
+		// Posse: DataDragOver/DataDrop/DataDragLeave 被数据目标接管时清除残留的 FileDragOver，
+		// 避免从文件拖放区滑入数据拖放区（如终端）后蒙层卡死不消。
+		if ev.Drag != nil && (ev.Kind == platform.DataDragOver || ev.Kind == platform.DataDrop || ev.Kind == platform.DataDragLeave) {
+			c.Event(platform.SurfaceEvent{Kind: platform.FileDragLeave})
+		}
 		return true
 	}
 	if d := ev.Drag; d != nil {

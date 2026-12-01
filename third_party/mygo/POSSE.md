@@ -6,6 +6,8 @@ github.com/egoist/mygo v0.7.4 的副本，go.mod 用 replace 指向这里。去�
 
 改动处的注释都带 `Posse`。
 
+`content.go`：`SurfaceEvent` 中 `DataDragOver`/`DataDrop`/`DataDragLeave` 被数据目标接管时补发 `FileDragLeave`，清除之前划过 `FileDragOver` 目标时残留的 `dropOver` 高亮与蒙层。
+
 `webview.go`、`window.go`：`WebViewOptions.OnFirstPlacement` 在首次以非零尺寸完成原生布局后回调，供 Posse 在视图显示后发起导航。`WebView.NavigationState` 记录导航开始和提交，Posse 检查元素或文本时，允许匹配仍在加载子资源的新页面，并拒绝跳转期间旧页面上的匹配。macOS 的同页前进后退由 WebKit 的同页导航回调结束等待。
 
 `ui/editor/languages.go`：新增鸿蒙 ArkTS（`Name: "ArkTS"`，`.ets` 及 `.d.ets`，`ets`/`arkts` 围栏别名），复用 TypeScript 词法与 `@` 装饰器并补充 `struct` 关键字。测试见 `ui/editor/posse_languages_test.go`。
