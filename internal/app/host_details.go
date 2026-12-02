@@ -2,11 +2,9 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,38 +23,23 @@ const (
 	hostTabSettings = 2
 )
 
-const linuxLingerCommand = "loginctl enable-linger $USER"
-
-type hostAutostartOp struct {
-	instanceID string
-	busy       bool
-	status     *rpc.AutostartStatus
-	notice     string
-	err        string
-}
-
 type hostDetailState struct {
-	ctx                       context.Context
-	cancel                    context.CancelFunc
-	memCancel                 context.CancelFunc
-	memSeq                    uint64
-	liveKey                   string
-	fetchedGen                uint64
-	loadingInfo               bool
-	loadingAutostart          bool
-	loadingMem                bool
-	info                      *rpc.RemoteInfo
-	infoErr                   string
-	autostart                 *rpc.AutostartStatus
-	autostartErr              string
-	autostartUnsupported      bool
-	autostartWriteUnsupported bool
-	mem                       *rpc.DaemonMemoryResult
-	memErr                    string
-	memUnsupported            bool
-	memExpanded               map[string]bool
-	copiedKey                 string
-	copiedAt                  time.Time
+	ctx            context.Context
+	cancel         context.CancelFunc
+	memCancel      context.CancelFunc
+	memSeq         uint64
+	liveKey        string
+	fetchedGen     uint64
+	loadingInfo    bool
+	loadingMem     bool
+	info           *rpc.RemoteInfo
+	infoErr        string
+	mem            *rpc.DaemonMemoryResult
+	memErr         string
+	memUnsupported bool
+	memExpanded    map[string]bool
+	copiedKey      string
+	copiedAt       time.Time
 }
 
 func (a *app) cancelHostDetails() {
@@ -118,14 +101,13 @@ func detailLiveKey(hostID string, target *app) string {
 	return fmt.Sprintf("%s|%s|%d|%d", hostID, s.Desktop.InstanceID, s.Generation, target.viewGeneration.Load())
 }
 
-// refreshHostDetails 仅对当前显示且已连接的远端主机拉取实时 daemon.info、开机自启状态与终端内存明细。
+// refreshHostDetails 仅对当前显示且已连接的远端主机拉取实时 daemon.info 与终端内存明细。
 func (a *app) refreshHostDetails(owner *app, d *hostDialogState) {
 	owner.cancelHostDetails()
 	target, isActive, connected := a.detailTargetView(owner, d.editing.ID)
 	if !isActive || !connected || target == nil {
 		d.detail.liveKey = ""
 		d.detail.loadingInfo = false
-		d.detail.loadingAutostart = false
 		d.detail.loadingMem = false
 		return
 	}
@@ -135,29 +117,15 @@ func (a *app) refreshHostDetails(owner *app, d *hostDialogState) {
 	}
 	gen := d.gen
 	liveKey := detailLiveKey(d.editing.ID, target)
-	prevLiveKey := d.detail.liveKey
 	ctx, cancel := context.WithCancel(owner.windowContext())
 	d.detail.ctx = ctx
 	d.detail.cancel = cancel
 	d.detail.liveKey = liveKey
 	d.detail.fetchedGen = gen
 	d.detail.loadingInfo = true
-	d.detail.loadingAutostart = true
 	d.detail.loadingMem = true
 	d.detail.infoErr = ""
-	d.detail.autostartErr = ""
 	d.detail.memErr = ""
-	if prevLiveKey != liveKey {
-		// 切换主机、重连或更换 daemon 实例时清掉上一实例的自启缓存，避免拿旧实例状态开放新实例开关。
-		d.detail.autostart = nil
-		d.detail.autostartUnsupported = false
-		d.detail.autostartWriteUnsupported = false
-		if target.autostartOp != nil && target.autostartOp.instanceID != r.snapshot.Desktop.InstanceID {
-			target.autostartOp = nil
-		}
-	}
-	target.autostartGen++
-	autostartReadGen := target.autostartGen
 	d.detail.memSeq++
 	memSeq := d.detail.memSeq
 	memCtx, memCancel := context.WithCancel(ctx)
@@ -192,36 +160,6 @@ func (a *app) refreshHostDetails(owner *app, d *hostDialogState) {
 			if info.Platform != "" {
 				target.platform = info.Platform
 			}
-		})
-	}()
-
-	go func() {
-		qctx, qcancel := context.WithTimeout(ctx, 10*time.Second)
-		defer qcancel()
-		st, err := r.client.AutostartStatus(qctx)
-		owner.update(func() {
-			if !owner.hostDlg.open || owner.hostDlg.gen != gen || owner.hostDlg.detail.liveKey != liveKey || ctx.Err() != nil || !r.current() {
-				return
-			}
-			// 读请求期间若已发起写入或更晚的读写操作，丢弃迟到的状态回包，绝不覆盖更新后的写入结果。
-			if target.autostartGen != autostartReadGen {
-				owner.hostDlg.detail.loadingAutostart = false
-				return
-			}
-			owner.hostDlg.detail.loadingAutostart = false
-			if err != nil {
-				var re *rpc.Error
-				if errors.As(err, &re) && re.Code == rpc.CodeUnknown {
-					owner.hostDlg.detail.autostartUnsupported = true
-					owner.hostDlg.detail.autostart = nil
-					return
-				}
-				owner.hostDlg.detail.autostartErr = errtext.Text(err)
-				return
-			}
-			cp := st
-			owner.hostDlg.detail.autostartUnsupported = false
-			owner.hostDlg.detail.autostart = &cp
 		})
 	}()
 
@@ -325,7 +263,6 @@ func (a *app) hostOverviewTab(c *ui.Context, owner *app, d *hostDialogState) {
 		owner.cancelHostDetails()
 		d.detail.liveKey = ""
 		d.detail.loadingInfo = false
-		d.detail.loadingAutostart = false
 		d.detail.loadingMem = false
 	}
 
@@ -366,14 +303,12 @@ func (a *app) hostOverviewTab(c *ui.Context, owner *app, d *hostDialogState) {
 	hline(c)
 	a.hostOverviewServerSection(c, owner, d, target, isActive, connected, info)
 
-	// 二、服务端检查更新与热升级、资源占用与开机自启（仅活动且已连接时展示实时面板）
+	// 二、服务端检查更新与热升级、资源占用（仅活动且已连接时展示实时面板）
 	if isActive && connected && target != nil {
 		hline(c)
 		a.hostOverviewUpgradeSection(c, owner, d, target, info)
 		hline(c)
 		a.hostOverviewResourcesSection(c, owner, d, target)
-		hline(c)
-		a.hostOverviewAutostartSection(c, owner, d, target, info)
 	}
 }
 
@@ -417,7 +352,7 @@ func (a *app) hostOverviewPrimaryAction(c *ui.Context, owner *app, d *hostDialog
 	case !isActive:
 		if pressable(textButton(c.Key("host-detail-switch"), m.HostSwitchHere())).Clicked() {
 			a.openHost(h)
-			d.detail.info, d.detail.autostart, d.detail.mem = nil, nil, nil
+			d.detail.info, d.detail.mem = nil, nil
 			a.refreshHostDetails(owner, d)
 		}
 	case st == hostConnUpgrading:
@@ -570,8 +505,6 @@ func (a *app) hostOverviewUpgradeSection(c *ui.Context, owner *app, d *hostDialo
 	}
 
 	controlled := target.host != nil && target.host.snapshot().Controlled
-	autostartBusy := target.autostartOp != nil && target.host != nil &&
-		target.autostartOp.instanceID == target.host.snapshot().Desktop.InstanceID && target.autostartOp.busy
 
 	ui.Column(c).Gap(8).Children(func() {
 		if target.upgrading.Load() {
@@ -670,7 +603,7 @@ func (a *app) hostOverviewUpgradeSection(c *ui.Context, owner *app, d *hostDialo
 				}
 			}
 			if chk != nil && chk.Available {
-				runDisabled := target.upgradeChecking || autostartBusy
+				runDisabled := target.upgradeChecking
 				if pressable(accentButton(c.Key("host-upgrade-run"), m.HostUpgradeRunBtn()).Disabled(runDisabled)).Clicked() && !runDisabled {
 					if owner.hosts != nil {
 						owner.hosts.upgradeRemote(d.editing.ID)
@@ -780,142 +713,6 @@ func (a *app) hostOverviewResourcesSection(c *ui.Context, owner *app, d *hostDia
 	})
 }
 
-func (a *app) hostOverviewAutostartSection(c *ui.Context, owner *app, d *hostDialogState, target *app, info *rpc.RemoteInfo) {
-	t, p, m := c.Theme(), colors(c.Theme()), L(c)
-	ui.Text(c, m.HostOverviewSectionAutostart()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
-	if info != nil && len(info.Features) > 0 && !slices.Contains(info.Features, "autostart.v1") {
-		ui.Text(c, m.HostAutostartLegacyNote()).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.5).Wrap()
-		return
-	}
-	if d.detail.autostartUnsupported {
-		ui.Text(c, m.HostAutostartLegacyNote()).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.5).Wrap()
-		return
-	}
-	if d.detail.loadingAutostart && d.detail.autostart == nil {
-		ui.Text(c, m.HostDetailLoading()).FontSize(fsSmall).TextColor(t.TextMuted)
-		return
-	}
-	st := d.detail.autostart
-	var opState *hostAutostartOp
-	if target != nil && target.host != nil && target.autostartOp != nil && target.autostartOp.instanceID == target.host.snapshot().Desktop.InstanceID {
-		opState = target.autostartOp
-		if opState.status != nil {
-			st = opState.status
-		}
-	}
-	autostartBusy := opState != nil && opState.busy
-	autostartErr := d.detail.autostartErr
-	autostartNotice := ""
-	if opState != nil {
-		if opState.err != "" {
-			autostartErr = opState.err
-		}
-		autostartNotice = opState.notice
-	}
-
-	if st == nil {
-		if autostartErr != "" {
-			ui.Text(c, autostartErr).FontSize(fsSmall).TextColor(t.Danger).Wrap()
-		}
-		return
-	}
-	if !st.Supported {
-		ui.Text(c, m.HostAutostartUnsupported()).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.5).Wrap()
-		return
-	}
-
-	kindLabel := m.HostAutostartLaunchd()
-	if st.Kind == "systemd" {
-		kindLabel = m.HostAutostartSystemd()
-	}
-	statusText := m.HostAutostartOff()
-	statusColor := p.faint
-	if autostartBusy {
-		statusText, statusColor = m.HostAutostartUpdating(), p.honey
-	} else if st.Installed {
-		switch {
-		case st.Kind == "systemd" && st.Active:
-			statusText, statusColor = m.HostAutostartTimerActive(), p.sage
-		case st.Kind == "launchd" && st.Active:
-			statusText, statusColor = m.HostAutostartLoaded(), p.sage
-		case st.Enabled:
-			statusText, statusColor = m.HostAutostartOn(), p.sage
-		default:
-			statusText, statusColor = m.HostAutostartInstalledPending(), p.honey
-		}
-	}
-
-	controlled := target != nil && target.host != nil && target.host.snapshot().Controlled
-	upgrading := target != nil && target.upgrading.Load()
-	// 仅远端明确宣告写能力（autostart.write.v1 + st.Writable）时开放开关，兼容只读的一期旧无头节点。
-	writable := st.Writable && st.Managed && !d.detail.autostartWriteUnsupported && (info == nil || len(info.Features) == 0 || slices.Contains(info.Features, "autostart.write.v1"))
-	canToggle := writable && controlled && !upgrading && !autostartBusy && !d.detail.loadingAutostart && d.detail.autostartErr == ""
-	// 无活跃 bus 或 Aqua 会话下已写入 unit/plist 文件时仍视为待启用态，允许用户切回关闭以清理文件。
-	on := st.Installed && (st.Enabled || st.NoteCode == rpc.AutostartNoteSystemdBusInactive || st.NoteCode == rpc.AutostartNoteAquaInactive)
-
-	ui.Column(c).Gap(6).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, kindLabel).FontSize(fsBody).TextColor(t.Text).Grow(1).Shrink(1).SingleLine().Ellipsis("…")
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-				ui.Box(c).Size(hostStatusDotInner(), hostStatusDotInner()).Radius(full(hostStatusDotInner())).Background(statusColor).Shrink(0)
-				ui.Text(c, statusText).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
-			})
-			if writable {
-				sw := ui.Switch(c.Key("host-autostart-switch"), &on).Label(kindLabel).Disabled(!canToggle)
-				if sw.Changed() && canToggle {
-					a.toggleHostAutostart(owner, d, target, on)
-				}
-			}
-		})
-		if autostartErr != "" {
-			ui.Text(c, autostartErr).FontSize(fsSmall).TextColor(t.Danger).Wrap()
-		}
-		if autostartNotice != "" {
-			ui.Text(c, autostartNotice).FontSize(fsSmall).TextColor(p.honey).LineHeight(1.5).Wrap()
-		}
-		if st.Path != "" {
-			a.hostDetailCopyRow(c, d, "autostart-path", m.HostAutostartFieldPath(), st.Path)
-		}
-		if st.ExpectedExecutable != "" {
-			hostDetailKV(c, m.HostAutostartFieldExpectedExe(), st.ExpectedExecutable, true)
-		}
-		switch {
-		case writable && !controlled:
-			ui.Text(c, m.HostAutostartReadOnlyNote()).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.5).Wrap()
-		case writable:
-			ui.Text(c, m.HostAutostartToggleNote()).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.5).Wrap()
-		case st.Managed:
-			ui.Text(c, m.HostAutostartLegacyNote()).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.5).Wrap()
-		case info != nil && info.Edition != "headless":
-			ui.Text(c, m.HostAutostartFullNote()).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.5).Wrap()
-		default:
-			ui.Text(c, m.HostAutostartCustomNote()).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.5).Wrap()
-		}
-		switch st.NoteCode {
-		case rpc.AutostartNoteAquaInactive:
-			ui.Text(c, m.HostAutostartNoteAqua()).FontSize(fsSmall).TextColor(p.honey).LineHeight(1.5).Wrap()
-		case rpc.AutostartNoteSystemdBusInactive:
-			ui.Text(c, m.HostAutostartNoteSystemdBus()).FontSize(fsSmall).TextColor(p.honey).LineHeight(1.5).Wrap()
-		case rpc.AutostartNoteSystemdLingerDisabled:
-			ui.Column(c).Padding(8, 12).Gap(6).Radius(rRow).Background(soft(t, p.honey)).Children(func() {
-				ui.Text(c, m.HostAutostartNoteLinger()).FontSize(fsSmall).TextColor(t.Text).LineHeight(1.5).Wrap()
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, linuxLingerCommand).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).Grow(1).Shrink(1).Wrap()
-					btnLabel := m.HostAutostartCopyLinger()
-					if d.detail.copiedKey == "linger" && time.Since(d.detail.copiedAt) < 2*time.Second {
-						btnLabel = m.HostDetailCopied()
-						c.After(2*time.Second - time.Since(d.detail.copiedAt))
-					}
-					if pressable(textButton(c.Key("copy-linger"), btnLabel)).Clicked() {
-						c.WriteClipboard(linuxLingerCommand)
-						d.detail.copiedKey, d.detail.copiedAt = "linger", time.Now()
-					}
-				})
-			})
-		}
-	})
-}
-
 func hostDetailKV(c *ui.Context, label, value string, mono bool) {
 	t := c.Theme()
 	ui.Row(c).Gap(8).AlignItems(ui.Start).Children(func() {
@@ -956,142 +753,6 @@ func hostPlatformLabel(goos, arch string) string {
 		return osName + " (" + arch + ")"
 	}
 	return osName
-}
-
-func (a *app) toggleHostAutostart(owner *app, d *hostDialogState, target *app, enabled bool) {
-	if target == nil || target.upgrading.Load() {
-		return
-	}
-	r := target.request()
-	if !r.canWrite() || r.client == nil {
-		return
-	}
-	inst := r.snapshot.Desktop.InstanceID
-	if target.autostartOp != nil && target.autostartOp.instanceID == inst && target.autostartOp.busy {
-		return
-	}
-	op, err := r.client.PrepareSetAutostart(enabled)
-	if err != nil {
-		d.detail.autostartErr = errtext.Text(err)
-		return
-	}
-	// 写操作立刻推进共享代次，使所有更早发出的只读状态查询回包失效；操作状态挂在 target 上，关弹窗/切页不遗忘。
-	target.autostartGen++
-	writeGen := target.autostartGen
-	state := &hostAutostartOp{
-		instanceID: inst,
-		busy:       true,
-	}
-	target.autostartOp = state
-	d.detail.autostartErr = ""
-	winCtx := owner.windowContext()
-	m := appL()
-
-	go func() {
-		execCtx, execCancel := context.WithTimeout(winCtx, 35*time.Second)
-		var out rpc.AutostartStatus
-		err := op.Execute(execCtx, &out)
-		execCancel()
-
-		var notice string
-		var finalSt *rpc.AutostartStatus
-		var writeUnsupported bool
-		if err == nil {
-			cp := out
-			finalSt = &cp
-		} else {
-			var re *rpc.Error
-			switch {
-			case errors.As(err, &re) && re.Code == rpc.CodeUnknown:
-				writeUnsupported = true
-				err = nil
-			case errors.As(err, &re) && re.Code == rpc.CodeOutcomeUnknown:
-				// 结果未知：始终使用 Prepare 固定的原 ref，在共用 30s 预算内重试临时查询错误并最终以 status 对账，绝不自动重发。
-				ref := op.Ref()
-				resolved := false
-				pollCtx, pollCancel := context.WithTimeout(winCtx, 30*time.Second)
-				for pollCtx.Err() == nil {
-					qctx, qcancel := context.WithTimeout(pollCtx, 4*time.Second)
-					opSt, qerr := r.client.DesktopOperationStatus(qctx, ref)
-					qcancel()
-					if qerr != nil {
-						var qre *rpc.Error
-						if errors.As(qerr, &qre) && (qre.Code == rpc.CodeUnknown || qre.Code == rpc.CodeBadRequest || qre.Code == rpc.CodeReadOnly) {
-							break
-						}
-						if pollCtx.Err() != nil {
-							break
-						}
-						select {
-						case <-pollCtx.Done():
-						case <-time.After(time.Second):
-						}
-						continue
-					}
-					if opSt.Method != "" && opSt.Method != "server.autostart.set" {
-						break
-					}
-					if opSt.State == "running" {
-						select {
-						case <-pollCtx.Done():
-						case <-time.After(time.Second):
-						}
-						continue
-					}
-					if opSt.State == "done" {
-						if opSt.Error != nil {
-							err = opSt.Error
-						} else if len(opSt.Result) > 0 && json.Unmarshal(opSt.Result, &out) == nil {
-							cp := out
-							finalSt = &cp
-							err = nil
-						}
-						resolved = true
-					}
-					break
-				}
-				pollCancel()
-				sctx, scancel := context.WithTimeout(winCtx, 8*time.Second)
-				if fresh, ferr := r.client.AutostartStatus(sctx); ferr == nil {
-					cp := fresh
-					finalSt = &cp
-					if !resolved {
-						err = nil
-						notice = m.HostAutostartOutcomeUnknown()
-					}
-				}
-				scancel()
-			}
-		}
-
-		owner.update(func() {
-			if target.autostartOp != state {
-				return
-			}
-			state.busy = false
-			if target.autostartGen != writeGen {
-				return
-			}
-			if finalSt != nil {
-				state.status = finalSt
-			}
-			state.notice = notice
-			if err != nil {
-				state.err = errtext.Text(err)
-			} else {
-				state.err = ""
-			}
-			if owner.hostDlg.open && owner.hostDlg.editing.ID == target.viewID {
-				if writeUnsupported {
-					owner.hostDlg.detail.autostartWriteUnsupported = true
-				}
-				if finalSt != nil {
-					owner.hostDlg.detail.autostart = finalSt
-				}
-				owner.hostDlg.detail.autostartErr = state.err
-			}
-		})
-	}()
 }
 
 func formatHostUptime(m locales.Messages, d time.Duration) string {

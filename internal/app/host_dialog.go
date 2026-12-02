@@ -37,6 +37,9 @@ type hostDialogState struct {
 	err         string
 	aliases     []remote.Alias
 	aliasesDone bool
+	overviewH   float32 // 概览页签的滚动区高度，供其余页签对齐以避免切换抖动
+	lastTab     int
+	tabScroll   [3]ui.ScrollState
 	detail      hostDetailState
 	mobile      hostMobileState
 }
@@ -76,6 +79,7 @@ func (a *app) openHostDialogTab(editing remote.Host, tab int) {
 		nameTouched: editing.ID != "",
 		advanced:    editing.User != "" || editing.Port != 0 || editing.Home != "" || editing.Executable != "",
 		fieldErr:    map[string]string{},
+		lastTab:     -1,
 	}
 	if editing.Port != 0 {
 		d.port = strconv.Itoa(editing.Port)
@@ -138,11 +142,9 @@ func (a *app) hostDialog(c *ui.Context) {
 						a.refreshHostDetails(owner, d)
 					case hostTabMobile:
 						owner.cancelHostDetails()
-						d.detail.liveKey = ""
 						a.refreshHostMobile(owner, d, false, false)
 					default:
 						owner.cancelHostDetails()
-						d.detail.liveKey = ""
 						d.mobile.liveKey = ""
 					}
 				}
@@ -154,12 +156,29 @@ func (a *app) hostDialog(c *ui.Context) {
 			var submit bool
 			_, wh := c.Size()
 			scrollMax := max(sz(240), min(wh-sz(220), sz(560)))
-			if onInfoTab {
+			if isEdit {
 				scrollMax = max(sz(240), min(wh-sz(180), sz(760)))
 			}
 
 			// 滚动区向两边扩到弹窗内边距里，内容再缩回来：滚动条落在右边留白上，不压输入框和按钮；上下留 2px 防聚焦框被裁
-			ui.Scroll(c).MaxHeight(scrollMax).Margin(0, -cardPad).Children(func() {
+			scroll := ui.Scroll(c.Key("host-dialog-scroll")).Margin(0, -cardPad)
+			if isEdit {
+				if d.lastTab == hostTabOverview {
+					if h := scroll.LayoutBounds().H; h > 0 {
+						d.overviewH = h
+					}
+				}
+				if d.tab >= 0 && d.tab < len(d.tabScroll) {
+					scroll.TrackScroll(&d.tabScroll[d.tab])
+				}
+				d.lastTab = d.tab
+			}
+			if isEdit && !onOverview && d.overviewH > 0 {
+				scroll.Height(min(d.overviewH, scrollMax))
+			} else {
+				scroll.MaxHeight(scrollMax)
+			}
+			scroll.Children(func() {
 				ui.Column(c).Gap(12).Padding(2, cardPad).Children(func() {
 					if onOverview {
 						a.hostOverviewTab(c, owner, d)

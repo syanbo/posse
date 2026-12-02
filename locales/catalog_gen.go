@@ -4151,14 +4151,14 @@ func (msgs Messages) HostSwitchHere() string {
 	return Catalog.Format(msgs.locale, "hostSwitchHere", nil)
 }
 
-// HostOverviewInactiveNote says "Switch to this host to inspect live server status, resource usage, and startup service settings."
+// HostOverviewInactiveNote says "Switch to this host to inspect live server status and resource usage."
 // in the language the app shows.
 //
 // Hint in host overview when inspecting a host that is not currently
 // active.
 func HostOverviewInactiveNote() string { return In(i18n.Locale()).HostOverviewInactiveNote() }
 
-// HostOverviewInactiveNote says "Switch to this host to inspect live server status, resource usage, and startup service settings."
+// HostOverviewInactiveNote says "Switch to this host to inspect live server status and resource usage."
 // in the language of msgs.
 //
 // Hint in host overview when inspecting a host that is not currently
@@ -4167,13 +4167,13 @@ func (msgs Messages) HostOverviewInactiveNote() string {
 	return Catalog.Format(msgs.locale, "hostOverviewInactiveNote", nil)
 }
 
-// HostOverviewDisconnectedNote says "Connect to inspect live server status, resource usage, and startup service settings."
+// HostOverviewDisconnectedNote says "Connect to inspect live server status and resource usage."
 // in the language the app shows.
 //
 // Hint in host overview when the displayed remote host is disconnected.
 func HostOverviewDisconnectedNote() string { return In(i18n.Locale()).HostOverviewDisconnectedNote() }
 
-// HostOverviewDisconnectedNote says "Connect to inspect live server status, resource usage, and startup service settings."
+// HostOverviewDisconnectedNote says "Connect to inspect live server status and resource usage."
 // in the language of msgs.
 //
 // Hint in host overview when the displayed remote host is disconnected.
@@ -4209,18 +4209,18 @@ func (msgs Messages) HostOverviewSectionResources() string {
 	return Catalog.Format(msgs.locale, "hostOverviewSectionResources", nil)
 }
 
-// HostOverviewSectionAutostart says "Startup"
+// HostMobileDisabled says "Disabled"
 // in the language the app shows.
 //
-// Section title for remote startup service status.
-func HostOverviewSectionAutostart() string { return In(i18n.Locale()).HostOverviewSectionAutostart() }
+// Status text when remote Tailscale or relay is disabled.
+func HostMobileDisabled() string { return In(i18n.Locale()).HostMobileDisabled() }
 
-// HostOverviewSectionAutostart says "Startup"
+// HostMobileDisabled says "Disabled"
 // in the language of msgs.
 //
-// Section title for remote startup service status.
-func (msgs Messages) HostOverviewSectionAutostart() string {
-	return Catalog.Format(msgs.locale, "hostOverviewSectionAutostart", nil)
+// Status text when remote Tailscale or relay is disabled.
+func (msgs Messages) HostMobileDisabled() string {
+	return Catalog.Format(msgs.locale, "hostMobileDisabled", nil)
 }
 
 // HostFieldEdition says "Edition"
@@ -4447,306 +4447,6 @@ func HostResLegacyNote() string { return In(i18n.Locale()).HostResLegacyNote() }
 // Fallback note when an older remote daemon does not support daemon.memory.
 func (msgs Messages) HostResLegacyNote() string {
 	return Catalog.Format(msgs.locale, "hostResLegacyNote", nil)
-}
-
-// HostAutostartLaunchd says "macOS LaunchAgent"
-// in the language the app shows.
-//
-// Startup service kind on macOS.
-func HostAutostartLaunchd() string { return In(i18n.Locale()).HostAutostartLaunchd() }
-
-// HostAutostartLaunchd says "macOS LaunchAgent"
-// in the language of msgs.
-//
-// Startup service kind on macOS.
-func (msgs Messages) HostAutostartLaunchd() string {
-	return Catalog.Format(msgs.locale, "hostAutostartLaunchd", nil)
-}
-
-// HostAutostartSystemd says "Linux systemd --user"
-// in the language the app shows.
-//
-// Startup service kind on Linux.
-func HostAutostartSystemd() string { return In(i18n.Locale()).HostAutostartSystemd() }
-
-// HostAutostartSystemd says "Linux systemd --user"
-// in the language of msgs.
-//
-// Startup service kind on Linux.
-func (msgs Messages) HostAutostartSystemd() string {
-	return Catalog.Format(msgs.locale, "hostAutostartSystemd", nil)
-}
-
-// HostAutostartOn says "Enabled"
-// in the language the app shows.
-//
-// Startup service installed and enabled.
-func HostAutostartOn() string { return In(i18n.Locale()).HostAutostartOn() }
-
-// HostAutostartOn says "Enabled"
-// in the language of msgs.
-//
-// Startup service installed and enabled.
-func (msgs Messages) HostAutostartOn() string {
-	return Catalog.Format(msgs.locale, "hostAutostartOn", nil)
-}
-
-// HostAutostartOff says "Disabled"
-// in the language the app shows.
-//
-// Startup service not installed.
-func HostAutostartOff() string { return In(i18n.Locale()).HostAutostartOff() }
-
-// HostAutostartOff says "Disabled"
-// in the language of msgs.
-//
-// Startup service not installed.
-func (msgs Messages) HostAutostartOff() string {
-	return Catalog.Format(msgs.locale, "hostAutostartOff", nil)
-}
-
-// HostAutostartLoaded says "Loaded"
-// in the language the app shows.
-//
-// macOS LaunchAgent is currently loaded.
-func HostAutostartLoaded() string { return In(i18n.Locale()).HostAutostartLoaded() }
-
-// HostAutostartLoaded says "Loaded"
-// in the language of msgs.
-//
-// macOS LaunchAgent is currently loaded.
-func (msgs Messages) HostAutostartLoaded() string {
-	return Catalog.Format(msgs.locale, "hostAutostartLoaded", nil)
-}
-
-// HostAutostartTimerActive says "Timer active"
-// in the language the app shows.
-//
-// Linux systemd user timer is currently active.
-func HostAutostartTimerActive() string { return In(i18n.Locale()).HostAutostartTimerActive() }
-
-// HostAutostartTimerActive says "Timer active"
-// in the language of msgs.
-//
-// Linux systemd user timer is currently active.
-func (msgs Messages) HostAutostartTimerActive() string {
-	return Catalog.Format(msgs.locale, "hostAutostartTimerActive", nil)
-}
-
-// HostAutostartInstalledPending says "Installed (inactive)"
-// in the language the app shows.
-//
-// Startup service files exist but are not currently loaded or active.
-func HostAutostartInstalledPending() string { return In(i18n.Locale()).HostAutostartInstalledPending() }
-
-// HostAutostartInstalledPending says "Installed (inactive)"
-// in the language of msgs.
-//
-// Startup service files exist but are not currently loaded or active.
-func (msgs Messages) HostAutostartInstalledPending() string {
-	return Catalog.Format(msgs.locale, "hostAutostartInstalledPending", nil)
-}
-
-// HostAutostartFieldPath says "Config file"
-// in the language the app shows.
-//
-// Label for LaunchAgent plist or systemd unit file path.
-func HostAutostartFieldPath() string { return In(i18n.Locale()).HostAutostartFieldPath() }
-
-// HostAutostartFieldPath says "Config file"
-// in the language of msgs.
-//
-// Label for LaunchAgent plist or systemd unit file path.
-func (msgs Messages) HostAutostartFieldPath() string {
-	return Catalog.Format(msgs.locale, "hostAutostartFieldPath", nil)
-}
-
-// HostAutostartFieldExpectedExe says "Expected binary"
-// in the language the app shows.
-//
-// Label for expected startup executable path.
-func HostAutostartFieldExpectedExe() string { return In(i18n.Locale()).HostAutostartFieldExpectedExe() }
-
-// HostAutostartFieldExpectedExe says "Expected binary"
-// in the language of msgs.
-//
-// Label for expected startup executable path.
-func (msgs Messages) HostAutostartFieldExpectedExe() string {
-	return Catalog.Format(msgs.locale, "hostAutostartFieldExpectedExe", nil)
-}
-
-// HostAutostartNoteAqua says "macOS GUI login session (Aqua) is not active; LaunchAgent will load after GUI login."
-// in the language the app shows.
-//
-// Status note when macOS LaunchAgent is installed without an active GUI
-// session.
-func HostAutostartNoteAqua() string { return In(i18n.Locale()).HostAutostartNoteAqua() }
-
-// HostAutostartNoteAqua says "macOS GUI login session (Aqua) is not active; LaunchAgent will load after GUI login."
-// in the language of msgs.
-//
-// Status note when macOS LaunchAgent is installed without an active GUI
-// session.
-func (msgs Messages) HostAutostartNoteAqua() string {
-	return Catalog.Format(msgs.locale, "hostAutostartNoteAqua", nil)
-}
-
-// HostAutostartNoteSystemdBus says "systemd user bus is not active; unit files will take effect after login or enabling linger."
-// in the language the app shows.
-//
-// Status note when systemd --user cannot reach the user session bus.
-func HostAutostartNoteSystemdBus() string { return In(i18n.Locale()).HostAutostartNoteSystemdBus() }
-
-// HostAutostartNoteSystemdBus says "systemd user bus is not active; unit files will take effect after login or enabling linger."
-// in the language of msgs.
-//
-// Status note when systemd --user cannot reach the user session bus.
-func (msgs Messages) HostAutostartNoteSystemdBus() string {
-	return Catalog.Format(msgs.locale, "hostAutostartNoteSystemdBus", nil)
-}
-
-// HostAutostartNoteLinger says "User linger is disabled; the timer and service may stop after the last SSH session exits."
-// in the language the app shows.
-//
-// Warning note on Linux when loginctl linger is disabled.
-func HostAutostartNoteLinger() string { return In(i18n.Locale()).HostAutostartNoteLinger() }
-
-// HostAutostartNoteLinger says "User linger is disabled; the timer and service may stop after the last SSH session exits."
-// in the language of msgs.
-//
-// Warning note on Linux when loginctl linger is disabled.
-func (msgs Messages) HostAutostartNoteLinger() string {
-	return Catalog.Format(msgs.locale, "hostAutostartNoteLinger", nil)
-}
-
-// HostAutostartCopyLinger says "Copy command"
-// in the language the app shows.
-//
-// Button to copy the loginctl enable-linger command.
-func HostAutostartCopyLinger() string { return In(i18n.Locale()).HostAutostartCopyLinger() }
-
-// HostAutostartCopyLinger says "Copy command"
-// in the language of msgs.
-//
-// Button to copy the loginctl enable-linger command.
-func (msgs Messages) HostAutostartCopyLinger() string {
-	return Catalog.Format(msgs.locale, "hostAutostartCopyLinger", nil)
-}
-
-// HostAutostartFullNote says "Managed by Posse.app on the target Mac."
-// in the language the app shows.
-//
-// Read-only hint for full Posse.app remote hosts.
-func HostAutostartFullNote() string { return In(i18n.Locale()).HostAutostartFullNote() }
-
-// HostAutostartFullNote says "Managed by Posse.app on the target Mac."
-// in the language of msgs.
-//
-// Read-only hint for full Posse.app remote hosts.
-func (msgs Messages) HostAutostartFullNote() string {
-	return Catalog.Format(msgs.locale, "hostAutostartFullNote", nil)
-}
-
-// HostAutostartLegacyNote says "Upgrade the remote server to view startup service status."
-// in the language the app shows.
-//
-// Fallback note when an older remote daemon does not support
-// server.autostart.status.
-func HostAutostartLegacyNote() string { return In(i18n.Locale()).HostAutostartLegacyNote() }
-
-// HostAutostartLegacyNote says "Upgrade the remote server to view startup service status."
-// in the language of msgs.
-//
-// Fallback note when an older remote daemon does not support
-// server.autostart.status.
-func (msgs Messages) HostAutostartLegacyNote() string {
-	return Catalog.Format(msgs.locale, "hostAutostartLegacyNote", nil)
-}
-
-// HostAutostartUnsupported says "Startup service management is not supported on this platform."
-// in the language the app shows.
-//
-// Fallback note on platforms without LaunchAgent or systemd user support.
-func HostAutostartUnsupported() string { return In(i18n.Locale()).HostAutostartUnsupported() }
-
-// HostAutostartUnsupported says "Startup service management is not supported on this platform."
-// in the language of msgs.
-//
-// Fallback note on platforms without LaunchAgent or systemd user support.
-func (msgs Messages) HostAutostartUnsupported() string {
-	return Catalog.Format(msgs.locale, "hostAutostartUnsupported", nil)
-}
-
-// HostAutostartToggleNote says "Turning off only removes startup auto-launch; running daemon and terminals keep running."
-// in the language the app shows.
-//
-// Reassuring note explaining that disabling autostart does not stop the
-// running daemon or terminals.
-func HostAutostartToggleNote() string { return In(i18n.Locale()).HostAutostartToggleNote() }
-
-// HostAutostartToggleNote says "Turning off only removes startup auto-launch; running daemon and terminals keep running."
-// in the language of msgs.
-//
-// Reassuring note explaining that disabling autostart does not stop the
-// running daemon or terminals.
-func (msgs Messages) HostAutostartToggleNote() string {
-	return Catalog.Format(msgs.locale, "hostAutostartToggleNote", nil)
-}
-
-// HostAutostartReadOnlyNote says "Take control of this host to change startup settings."
-// in the language the app shows.
-//
-// Hint shown when viewing a remote host without desktop control.
-func HostAutostartReadOnlyNote() string { return In(i18n.Locale()).HostAutostartReadOnlyNote() }
-
-// HostAutostartReadOnlyNote says "Take control of this host to change startup settings."
-// in the language of msgs.
-//
-// Hint shown when viewing a remote host without desktop control.
-func (msgs Messages) HostAutostartReadOnlyNote() string {
-	return Catalog.Format(msgs.locale, "hostAutostartReadOnlyNote", nil)
-}
-
-// HostAutostartCustomNote says "Only Posse-managed headless servers can toggle startup settings here."
-// in the language the app shows.
-//
-// Hint shown for unmanaged custom headless binaries.
-func HostAutostartCustomNote() string { return In(i18n.Locale()).HostAutostartCustomNote() }
-
-// HostAutostartCustomNote says "Only Posse-managed headless servers can toggle startup settings here."
-// in the language of msgs.
-//
-// Hint shown for unmanaged custom headless binaries.
-func (msgs Messages) HostAutostartCustomNote() string {
-	return Catalog.Format(msgs.locale, "hostAutostartCustomNote", nil)
-}
-
-// HostAutostartOutcomeUnknown says "The previous startup change result is unknown; refreshed to match the current server state."
-// in the language the app shows.
-//
-// Notice shown after reconciling an outcome_unknown autostart change.
-func HostAutostartOutcomeUnknown() string { return In(i18n.Locale()).HostAutostartOutcomeUnknown() }
-
-// HostAutostartOutcomeUnknown says "The previous startup change result is unknown; refreshed to match the current server state."
-// in the language of msgs.
-//
-// Notice shown after reconciling an outcome_unknown autostart change.
-func (msgs Messages) HostAutostartOutcomeUnknown() string {
-	return Catalog.Format(msgs.locale, "hostAutostartOutcomeUnknown", nil)
-}
-
-// HostAutostartUpdating says "Updating…"
-// in the language the app shows.
-//
-// Status text while toggling remote startup service.
-func HostAutostartUpdating() string { return In(i18n.Locale()).HostAutostartUpdating() }
-
-// HostAutostartUpdating says "Updating…"
-// in the language of msgs.
-//
-// Status text while toggling remote startup service.
-func (msgs Messages) HostAutostartUpdating() string {
-	return Catalog.Format(msgs.locale, "hostAutostartUpdating", nil)
 }
 
 // HostStageActivate says "Activating new version"

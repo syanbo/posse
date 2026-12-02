@@ -338,7 +338,7 @@ func (k *hostConnections) cancelHostUpgrade(hostID string) {
 
 // upgradeRemote 对当前活动且受控的远端托管无头主机执行无损热升级：
 // 1. 打包与上传阶段保持心跳续租不丢桌面控制权；进入 daemon.handoff 前核对控制权未转移并切换 upgradeHandingOff 抑制瞬断；
-// 2. 不占 dialMu（切换其他主机无阻塞），与在途自启写入互斥；
+// 2. 不占 dialMu（切换其他主机无阻塞）；
 // 3. handoff 成功后在后台调用 connectRemoteAt 沿原隧道无感恢复桌面控制，不清空 panes 与标签；
 // 4. 若升级期间切走又切回（hostSession 已 detach），无论是否交接，结束后若仍停留在当前主机视图均自动恢复连接。
 func (k *hostConnections) upgradeRemote(hostID string) {
@@ -351,9 +351,6 @@ func (k *hostConnections) upgradeRemote(hostID string) {
 	}
 	snap := a.host.snapshot()
 	if !snap.Connected || !snap.Controlled || snap.Client == nil {
-		return
-	}
-	if a.autostartOp != nil && a.autostartOp.instanceID == snap.Desktop.InstanceID && a.autostartOp.busy {
 		return
 	}
 	origHost, hasOrigHost := k.views.local.findSavedHost(hostID)

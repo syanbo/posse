@@ -658,12 +658,12 @@ func hostMobileTailscaleSummary(m locales.Messages, st tslink.Status) string {
 	if info, ok := tailscaleStates[st.State]; ok {
 		return info.label(m)
 	}
-	return m.HostAutostartOff()
+	return m.HostMobileDisabled()
 }
 
 func hostMobileRelaySummary(m locales.Messages, st client.RelayStatusResult) string {
 	if !st.Configured {
-		return m.HostAutostartOff()
+		return m.HostMobileDisabled()
 	}
 	if info, ok := relayStates[st.State]; ok {
 		return info.label(m)
