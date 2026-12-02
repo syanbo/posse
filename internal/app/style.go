@@ -244,10 +244,14 @@ func soft(t *ui.Theme, c ui.Color) ui.Color {
 	return c.Alpha(0.12)
 }
 
-// dataColor 是第 i 个数据色，超出时循环。
+// dataColor 是第 i 个数据色，超出或负数时安全循环。
 func dataColor(t *ui.Theme, i int) ui.Color {
 	d := colors(t).data
-	return d[i%len(d)]
+	idx := i % len(d)
+	if idx < 0 {
+		idx += len(d)
+	}
+	return d[idx]
 }
 
 // mermaidStyle 是 Markdown 里 Mermaid 图的配色和字体：画在代码块的底上，节点是中性的次级填充，

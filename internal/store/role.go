@@ -29,12 +29,22 @@ CREATE TABLE IF NOT EXISTS roles (
 CREATE UNIQUE INDEX IF NOT EXISTS roles_name_nocase ON roles(LOWER(name));
 `
 
-// 角色权限档位。
+// 角色权限档位与色标档数（与桌面端 6 档数据色一一对应）。
 const (
-	RolePermReadOnly = "readonly" // 只读：只允许安全只读排查，拒绝修改文件/写命令，且免同目录写冲突
+	RolePermReadOnly = "readonly" // 只读：只允许安全只读排查，拒绝修改文件/写命令
 	RolePermAsk      = "ask"      // 逐项审批：写操作与敏感工具走确认
 	RolePermSkip     = "skip"     // 自动执行：跳过工具审批
+	RoleColorCount   = 6          // 色标索引范围 0..5
 )
+
+// NormalizeRoleColor 把色标索引安全归一化到 0..RoleColorCount-1，避免负数或越界索引。
+func NormalizeRoleColor(c int) int {
+	m := c % RoleColorCount
+	if m < 0 {
+		m += RoleColorCount
+	}
+	return m
+}
 
 // Role 是一个全局可复用的 Agent 角色定义。
 type Role struct {
@@ -45,7 +55,7 @@ type Role struct {
 	Model              string    `json:"model,omitempty"`
 	Effort             string    `json:"effort,omitempty"`
 	Permission         string    `json:"permission"` // readonly | ask | skip
-	Color              int       `json:"color"`      // 0..7 调色板索引
+	Color              int       `json:"color"`      // 0..5 调色板索引
 	DefaultWorkspaceID string    `json:"defaultWorkspaceId,omitempty"`
 	ReadOnlyHosts      []string  `json:"readOnlyHosts,omitempty"`
 	TrustedScripts     []string  `json:"trustedScripts,omitempty"`
@@ -54,7 +64,10 @@ type Role struct {
 	UpdatedAt          time.Time `json:"updatedAt"`
 }
 
-var ErrRoleNameTaken = errors.New("role name already exists")
+var (
+	ErrRoleNameEmpty = errors.New("role name is required")
+	ErrRoleNameTaken = errors.New("role name already exists")
+)
 
 const roleCols = `id,name,description,agent,model,effort,permission,color,default_workspace_id,readonly_hosts,trusted_scripts,sort_order,created_at,updated_at`
 
@@ -73,6 +86,7 @@ func scanRole(row interface{ Scan(...any) error }) (Role, error) {
 	if err != nil {
 		return r, err
 	}
+	r.Color = NormalizeRoleColor(r.Color)
 	if hostsJSON != "" {
 		_ = json.Unmarshal([]byte(hostsJSON), &r.ReadOnlyHosts)
 	}
@@ -107,21 +121,26 @@ func (s *Store) Role(id string) (Role, error) {
 	return scanRole(s.db.QueryRow(`SELECT `+roleCols+` FROM roles WHERE id=?`, id))
 }
 
-// FindRole 按 ID 或大小写不敏感的名称查找角色。
+// FindRole 按 ID 优先、其次大小写不敏感的名称查找角色。
 func (s *Store) FindRole(sel string) (Role, error) {
 	sel = strings.TrimSpace(sel)
 	if sel == "" {
 		return Role{}, ErrNotFound
 	}
-	return scanRole(s.db.QueryRow(`SELECT `+roleCols+` FROM roles WHERE id=? OR LOWER(name)=LOWER(?) LIMIT 1`, sel, sel))
+	return scanRole(s.db.QueryRow(`SELECT `+roleCols+` FROM roles WHERE id=? OR LOWER(name)=LOWER(?) ORDER BY CASE WHEN id=? THEN 0 ELSE 1 END LIMIT 1`, sel, sel, sel))
 }
 
-// SaveRole 新建或更新一个全局角色；同名冲突（忽略大小写）返回 ErrRoleNameTaken。
+// SaveRole 新建（ID 为空）或更新（ID 非空且须已存在）全局角色；同名冲突返回 ErrRoleNameTaken。
 func (s *Store) SaveRole(r Role) (Role, error) {
+	r.Name = strings.TrimSpace(r.Name)
+	if r.Name == "" {
+		return Role{}, ErrRoleNameEmpty
+	}
 	now := time.Now()
 	if r.Permission == "" {
 		r.Permission = RolePermAsk
 	}
+	r.Color = NormalizeRoleColor(r.Color)
 	var hostsJSON, scriptsJSON string
 	if len(r.ReadOnlyHosts) > 0 {
 		b, _ := json.Marshal(r.ReadOnlyHosts)
@@ -174,43 +193,25 @@ func (s *Store) SaveRole(r Role) (Role, error) {
 		var existingOrder int
 		err = tx.QueryRow(`SELECT created_at, sort_order FROM roles WHERE id=?`, r.ID).Scan(&existingCreated, &existingOrder)
 		if errors.Is(err, sql.ErrNoRows) {
-			if r.CreatedAt.IsZero() {
-				r.CreatedAt = now
-			}
-			r.UpdatedAt = now
-			if r.SortOrder <= 0 {
-				var maxOrder int
-				_ = tx.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) FROM roles`).Scan(&maxOrder)
-				r.SortOrder = maxOrder + 1
-			}
-			_, err = tx.Exec(`INSERT INTO roles(`+roleCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-				r.ID, r.Name, r.Description, r.Agent, r.Model, r.Effort,
-				r.Permission, r.Color, r.DefaultWorkspaceID,
-				hostsJSON, scriptsJSON, r.SortOrder, ms(r.CreatedAt), ms(r.UpdatedAt))
-			if err != nil {
-				if strings.Contains(err.Error(), "UNIQUE") {
-					return Role{}, ErrRoleNameTaken
-				}
-				return Role{}, err
-			}
-		} else if err != nil {
+			return Role{}, ErrNotFound
+		}
+		if err != nil {
 			return Role{}, err
-		} else {
-			r.CreatedAt = fromMS(existingCreated)
-			if r.SortOrder <= 0 {
-				r.SortOrder = existingOrder
+		}
+		r.CreatedAt = fromMS(existingCreated)
+		if r.SortOrder <= 0 {
+			r.SortOrder = existingOrder
+		}
+		r.UpdatedAt = now
+		_, err = tx.Exec(`UPDATE roles SET name=?, description=?, agent=?, model=?, effort=?, permission=?, color=?, default_workspace_id=?, readonly_hosts=?, trusted_scripts=?, sort_order=?, updated_at=? WHERE id=?`,
+			r.Name, r.Description, r.Agent, r.Model, r.Effort,
+			r.Permission, r.Color, r.DefaultWorkspaceID,
+			hostsJSON, scriptsJSON, r.SortOrder, ms(r.UpdatedAt), r.ID)
+		if err != nil {
+			if strings.Contains(err.Error(), "UNIQUE") {
+				return Role{}, ErrRoleNameTaken
 			}
-			r.UpdatedAt = now
-			_, err = tx.Exec(`UPDATE roles SET name=?, description=?, agent=?, model=?, effort=?, permission=?, color=?, default_workspace_id=?, readonly_hosts=?, trusted_scripts=?, sort_order=?, updated_at=? WHERE id=?`,
-				r.Name, r.Description, r.Agent, r.Model, r.Effort,
-				r.Permission, r.Color, r.DefaultWorkspaceID,
-				hostsJSON, scriptsJSON, r.SortOrder, ms(r.UpdatedAt), r.ID)
-			if err != nil {
-				if strings.Contains(err.Error(), "UNIQUE") {
-					return Role{}, ErrRoleNameTaken
-				}
-				return Role{}, err
-			}
+			return Role{}, err
 		}
 	}
 

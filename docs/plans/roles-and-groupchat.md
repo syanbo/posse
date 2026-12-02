@@ -112,7 +112,7 @@ CREATE TABLE IF NOT EXISTS roles (
     - 一句话职责说明（2–3 行截断）
     - 底部元数据：`agentTile` + 模型/档位摘要 + 可选默认工作区标签 + 编辑/复制/删除操作按钮
   - 空状态：居中说明卡片，支持「导入推荐角色」或「新建角色」。
-  - 新建/编辑表单（弹窗或右侧抽屉）：复用 `agentModelPicker`（Agent + 模型 + 档位统一选择）、色标选择器（8 档 `dataColor`）、权限分段控件（只读 / 需审批 / 自动）、职责多行输入、可选默认工作区选择器。
+- **新建/编辑表单**：复用 `agentModelPicker`（Agent + 模型 + 档位统一选择，支持保留空 Agent 与无模型目录兜底）、色标选择器（6 档 `dataColor`，索引 `0..5`）、权限分段控件（只读 / 需审批 / 自动）、职责多行输入、可选默认工作区选择器（工作区/项目删除时自动联动置空）。
 - **多语言与错误翻译**：
   - 补全 `locales/en.json`、`locales/zh-Hans.json` 并运行 `go tool mygo generate`。
   - 新增错误串同步补进 `internal/errtext/zh.go`。
@@ -188,9 +188,16 @@ CREATE TABLE IF NOT EXISTS roles (
 
 ---
 
-## 3. 风险与兼容性约束
+## 3. 风险、架构边界与兼容性约束
 
 - **热交接兼容**：不修改 `handoffVersion`，`terminalInfo` 新增字段均为 `omitempty` 可选字段，老窗口/新 daemon 与新窗口/老 daemon 双向兼容。
-- **局域网协作兼容**：`roles` 为本机全局资产表，不直接同步；加入群聊的成员快照字段保持原协议结构，旧版房主/加入者不受影响。
+- **局域网协作兼容**：`roles` 为本机全局资产表，不直接同步；加入群聊的成员快照字段保持原协议结构，旧版房主/加入者不受影响。`Role.Description` 上限按 UTF-8 4000 字节与 `collab` 对齐。
 - **历史讨论无损**：已有 `discussions` / `disc_members` / `disc_messages` 全量保留，平滑出现在工作区「群聊」分组中。
+- **阶段二关键边界（落地时必处理）**：
+  1. **Mirror / 无工作区群聊的容器归属**：`layoutState` 强绑定于非空 `*workspace`。点击群聊项时先切到其绑定的本机工作区；局域网 `Mirror` 或无工作区群聊统一挂入 `chatVirtualID`（草稿容器）再打开 `disc:<roomKey>` Tab，避免 `w == nil` 或右栏 Git/文件串项目；同步改造 `isTermKey`、`paneIDs` 与 `⌘1..9` 快捷键，防止把 `disc:` 键误传给 `terminal.attach`。
+  2. **折叠后台 worker 的待审批透出**：当工作区折叠的群聊后台终端内存在 `waiting`（待确认/提问）状态时，自动高亮或展开该折叠行，并在群聊执行卡上提供一键「打开终端确认」入口，避免 `ask` 模式卡死不可见。
+- **阶段三关键边界（落地时必处理）**：
+  1. **多引擎真实只读隔离**：`permissionArgsFor` 必须显式处理 `readonly`，绝不回退用户全局 `skip`；逐家落实硬只读拦截（Codex `-s read-only` 并放行 `$POSSE_NOTES`、Claude `--disallowedTools` + `PreToolUse`、Antigravity 独立只读 `PreToolUse` deny hook）；对无法在工具层硬拦截写操作的 `cursor` / `grok`，不豁免同目录并发 `held` 写锁。
+  2. **Mirror 群聊按需 `@全局角色`**：加入者侧不能单库事务直接写成员，改为先经房主 WebSocket 完成成员注册再发消息的两阶段编排，空 Agent 角色自动填充默认可用 Agent。
+  3. **飞书 `thread` 模式、`AllowedUsers` 与 `/new` 游标**：路由表兼容 `sessionMode == "thread"` 的按话题派生绑定，保留原 `AllowedUsers` 触发白名单迁移归属；飞书 `/new` 在同一群聊内重置上下文时，须在成员/绑定上推进上下文起始 `seq` 游标，防止 `discussion.read` 重新灌入 `/new` 之前的旧历史。
 - **测试验证**：每阶段独立覆盖 `store` 单测、`daemon` RPC 单测、`cli` 单测、`app` 交互测试与离屏预览检查（亮/暗双主题）。

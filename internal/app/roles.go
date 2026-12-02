@@ -21,61 +21,93 @@ import (
 const rolesBoardID = "roles"
 
 type roleFormState struct {
-	open       bool
-	busy       bool
-	id         string
-	name       string
-	desc       string
-	agent      string
-	model      string
-	modelLabel string
-	effort     string
-	permIdx    int // 0=只读 | 1=需审批 | 2=自动
-	color      int
-	wsID       string
-	err        string
+	open           bool
+	busy           bool
+	seq            uint64
+	id             string
+	name           string
+	desc           string
+	agent          string
+	model          string
+	modelLabel     string
+	effort         string
+	origAgent      string
+	origModel      string
+	origEffort     string
+	modelDirty     bool
+	permIdx        int // 0=只读 | 1=需审批 | 2=自动
+	color          int
+	wsID           string
+	readOnlyHosts  []string
+	trustedScripts []string
+	err            string
 }
 
 type rolesView struct {
-	visible bool
-	loading bool
-	loaded  bool
-	busy    bool
-	list    []store.Role
-	err     string
-	form    roleFormState
+	visible       bool
+	loading       bool
+	loaded        bool
+	reloadPending bool
+	loadSeq       uint64
+	busy          bool
+	list          []store.Role
+	err           string
+	form          roleFormState
+}
+
+func (a *app) rolesOwner() *app {
+	if owner := a.windowOwner(); owner != nil {
+		return owner
+	}
+	return a
 }
 
 func (a *app) setRolesVisible(v bool) {
-	opened := v && !a.roles.visible
-	a.roles.visible = v
+	owner := a.rolesOwner()
+	opened := v && !owner.roles.visible
+	owner.roles.visible = v
 	if opened {
-		a.loadRoles()
+		owner.loadRoles()
 	}
 }
 
 func (a *app) loadRoles() {
-	if a.roles.loading || a.c == nil {
+	owner := a.rolesOwner()
+	if owner.c == nil {
 		return
 	}
-	a.roles.loading = true
-	r := a.request()
+	if owner.roles.loading {
+		owner.roles.reloadPending = true
+		return
+	}
+	owner.roles.loading = true
+	owner.roles.reloadPending = false
+	owner.roles.loadSeq++
+	seq := owner.roles.loadSeq
+	client := owner.c
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		var out struct {
 			Roles []store.Role `json:"roles"`
 		}
-		err := r.client.Call(ctx, "role.list", nil, &out)
+		err := client.Call(ctx, "role.list", nil, &out)
 		cancel()
-		r.update(func() {
-			a.roles.loading = false
-			a.roles.loaded = true
-			if err != nil {
-				a.roles.err = errtext.Text(err)
+		owner.update(func() {
+			if owner.roles.loadSeq != seq {
 				return
 			}
-			a.roles.err = ""
-			a.roles.list = out.Roles
+			owner.roles.loading = false
+			owner.roles.loaded = true
+			if err != nil {
+				owner.roles.err = errtext.Text(err)
+			} else {
+				owner.roles.err = ""
+				owner.roles.list = out.Roles
+			}
+			if owner.roles.reloadPending {
+				owner.roles.reloadPending = false
+				owner.loadRoles()
+			}
 		})
 	}()
 }
@@ -112,36 +144,73 @@ func rolePermFromIndex(idx int) string {
 }
 
 func (a *app) openRoleEditor(r *store.Role) {
-	choices := a.discussionAgentChoices()
-	defaultAgent := ""
-	if len(choices) > 0 {
-		defaultAgent = choices[0]
+	owner := a.rolesOwner()
+	if owner.roles.form.busy {
+		return
 	}
+	owner.roles.form.seq++
+	seq := owner.roles.form.seq
+	choices := owner.discussionAgentChoices()
 	if r == nil {
-		nextColor := len(a.roles.list) % len(lightData)
-		a.roles.form = roleFormState{
+		defaultAgent := ""
+		if len(choices) > 0 {
+			defaultAgent = choices[0]
+		}
+		nextColor := store.NormalizeRoleColor(len(owner.roles.list))
+		owner.roles.form = roleFormState{
 			open:    true,
+			seq:     seq,
 			agent:   defaultAgent,
 			permIdx: 1,
 			color:   nextColor,
 		}
+		if defaultAgent != "" {
+			owner.ensureAgentModels(defaultAgent, false)
+		}
 		return
 	}
+
 	ag := r.Agent
-	if ag == "" {
-		ag = defaultAgent
+	dispModel, dispEffort := r.Model, r.Effort
+	if ag == "antigravity" && dispModel != "" && dispEffort == "" {
+		if base, ef, ok := agent.SplitAntigravityModelEffort(dispModel); ok {
+			dispModel, dispEffort = base, ef
+		}
 	}
-	a.roles.form = roleFormState{
-		open:    true,
-		id:      r.ID,
-		name:    r.Name,
-		desc:    r.Description,
-		agent:   ag,
-		model:   r.Model,
-		effort:  r.Effort,
-		permIdx: rolePermIndex(r.Permission),
-		color:   r.Color % len(lightData),
-		wsID:    r.DefaultWorkspaceID,
+	if ag != "" && dispModel != "" {
+		if cat, ok := owner.modelCatalogs[ag]; ok {
+			if selID, ef, _ := agent.MatchModelSelection(cat, agent.Model{Name: dispModel, Effort: dispEffort}); selID != "" {
+				dispModel = selID
+				if ef != "" {
+					dispEffort = ef
+				}
+			}
+		}
+	}
+	wsID := r.DefaultWorkspaceID
+	if wsID != "" && owner.workspace(wsID) == nil {
+		wsID = ""
+	}
+	owner.roles.form = roleFormState{
+		open:           true,
+		seq:            seq,
+		id:             r.ID,
+		name:           r.Name,
+		desc:           r.Description,
+		agent:          ag,
+		model:          dispModel,
+		effort:         dispEffort,
+		origAgent:      ag,
+		origModel:      r.Model,
+		origEffort:     r.Effort,
+		permIdx:        rolePermIndex(r.Permission),
+		color:          store.NormalizeRoleColor(r.Color),
+		wsID:           wsID,
+		readOnlyHosts:  slices.Clone(r.ReadOnlyHosts),
+		trustedScripts: slices.Clone(r.TrustedScripts),
+	}
+	if ag != "" {
+		owner.ensureAgentModels(ag, false)
 	}
 }
 
@@ -149,74 +218,96 @@ func (a *app) duplicateRole(m locales.Messages, r store.Role) {
 	dup := r
 	dup.ID = ""
 	dup.Name = strings.TrimSpace(r.Name) + m.RolesCopySuffix()
-	dup.Color = (r.Color + 1) % len(lightData)
+	dup.Color = store.NormalizeRoleColor(r.Color + 1)
 	a.openRoleEditor(&dup)
 }
 
 func (a *app) saveRoleForm() {
-	f := &a.roles.form
-	if f.busy || a.c == nil {
+	owner := a.rolesOwner()
+	f := &owner.roles.form
+	if f.busy || owner.c == nil {
 		return
 	}
 	f.busy = true
 	f.err = ""
+	f.seq++
+	seq := f.seq
+
+	modelName := strings.TrimSpace(f.model)
+	effortName := strings.TrimSpace(f.effort)
+	if f.agent == "" {
+		modelName, effortName = "", ""
+	} else if !f.modelDirty && f.id != "" && f.agent == f.origAgent {
+		modelName, effortName = f.origModel, f.origEffort
+	} else if agentCanConfigureModel(f.agent) && owner.modelsSupported() {
+		lm := owner.resolvedPrefModel(f.agent, agentLaunchPref{Model: f.model, Effort: f.effort})
+		modelName, effortName = lm.Name, lm.Effort
+	}
+
 	params := map[string]any{
 		"id":                 f.id,
 		"name":               strings.TrimSpace(f.name),
 		"description":        strings.TrimSpace(f.desc),
 		"agent":              f.agent,
-		"model":              strings.TrimSpace(f.model),
-		"effort":             strings.TrimSpace(f.effort),
+		"model":              modelName,
+		"effort":             effortName,
 		"permission":         rolePermFromIndex(f.permIdx),
-		"color":              f.color % len(lightData),
+		"color":              store.NormalizeRoleColor(f.color),
 		"defaultWorkspaceId": f.wsID,
+		"readOnlyHosts":      slices.Clone(f.readOnlyHosts),
+		"trustedScripts":     slices.Clone(f.trustedScripts),
 	}
-	r := a.request()
+	client := owner.c
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		var saved store.Role
-		err := r.client.Call(ctx, "role.save", params, &saved)
+		err := client.Call(ctx, "role.save", params, &saved)
 		cancel()
-		r.update(func() {
-			a.roles.form.busy = false
-			if err != nil {
-				a.roles.form.err = errtext.Text(err)
+		owner.update(func() {
+			if owner.roles.form.seq != seq {
 				return
 			}
-			a.roles.form.open = false
-			a.roles.form.err = ""
-			a.loadRoles()
+			owner.roles.form.busy = false
+			if err != nil {
+				owner.roles.form.err = errtext.Text(err)
+				return
+			}
+			owner.roles.form.open = false
+			owner.roles.form.err = ""
+			owner.loadRoles()
 		})
 	}()
 }
 
 func (a *app) deleteRole(id string) {
-	if a.roles.busy || a.c == nil {
+	owner := a.rolesOwner()
+	if owner.roles.busy || owner.c == nil {
 		return
 	}
-	a.roles.busy = true
-	r := a.request()
+	owner.roles.busy = true
+	client := owner.c
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		err := r.client.Call(ctx, "role.delete", map[string]string{"id": id}, nil)
+		err := client.Call(ctx, "role.delete", map[string]string{"id": id}, nil)
 		cancel()
-		r.update(func() {
-			a.roles.busy = false
+		owner.update(func() {
+			owner.roles.busy = false
 			if err != nil {
-				a.roles.err = errtext.Text(err)
+				owner.roles.err = errtext.Text(err)
 				return
 			}
-			a.roles.err = ""
-			a.loadRoles()
+			owner.roles.err = ""
+			owner.loadRoles()
 		})
 	}()
 }
 
 func (a *app) importRolePresets(m locales.Messages) {
-	if a.roles.busy || a.c == nil {
+	owner := a.rolesOwner()
+	if owner.roles.busy || owner.c == nil {
 		return
 	}
-	a.roles.busy = true
+	owner.roles.busy = true
 	presets := []map[string]any{
 		{
 			"name":        m.RolesPresetArchitectName(),
@@ -243,23 +334,23 @@ func (a *app) importRolePresets(m locales.Messages) {
 			"color":       3,
 		},
 	}
-	r := a.request()
+	client := owner.c
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		var out struct {
 			Roles []store.Role `json:"roles"`
 		}
-		err := r.client.Call(ctx, "role.presets", map[string]any{"roles": presets}, &out)
+		err := client.Call(ctx, "role.presets", map[string]any{"roles": presets}, &out)
 		cancel()
-		r.update(func() {
-			a.roles.busy = false
+		owner.update(func() {
+			owner.roles.busy = false
 			if err != nil {
-				a.roles.err = errtext.Text(err)
+				owner.roles.err = errtext.Text(err)
 				return
 			}
-			a.roles.err = ""
-			a.roles.list = out.Roles
-			a.roles.loaded = true
+			owner.roles.err = ""
+			owner.roles.list = out.Roles
+			owner.roles.loaded = true
 		})
 	}()
 }
@@ -288,48 +379,61 @@ func rolePermBadge(c *ui.Context, m locales.Messages, perm string) {
 }
 
 func (a *app) rolesBoard(c *ui.Context) {
+	owner := a.rolesOwner()
 	t, m := c.Theme(), L(c)
-	if !a.roles.loaded && !a.roles.loading {
-		a.loadRoles()
+	if !owner.roles.loaded && !owner.roles.loading {
+		owner.loadRoles()
 	}
+	hasRoles := len(owner.roles.list) > 0
 	a.band(c, func() {
 		titleText(c, a.moduleLabel(c, rolesBoardID, m.RolesTitle()), fsTitle)
-		if len(a.roles.list) > 0 {
-			ui.Text(c, m.RolesCount(len(a.roles.list))).FontSize(fsSmall).TextColor(t.TextMuted).FontFeatures("tnum").Shrink(0)
+		if hasRoles {
+			ui.Text(c, m.RolesCount(len(owner.roles.list))).FontSize(fsSmall).TextColor(t.TextMuted).FontFeatures("tnum").Shrink(0)
 		}
 		ui.Spacer(c)
-		if pressable(textButton(c.Key("roles-presets"), m.RolesImportPresets())).Disabled(a.roles.busy).Clicked() {
-			a.importRolePresets(m)
-		}
-		if pressable(accentButton(c.Key("roles-new"), m.RolesNew())).Clicked() {
-			a.openRoleEditor(nil)
+		// 空状态卡片自带「导入推荐角色 / 新建角色」主操作，仅在已有角色时在顶栏显示，确保一屏仅一个主按钮
+		if hasRoles {
+			if pressable(textButton(c.Key("roles-presets"), m.RolesImportPresets())).Disabled(owner.roles.busy || owner.roles.form.busy).Clicked() {
+				owner.importRolePresets(m)
+			}
+			if pressable(accentButton(c.Key("roles-new"), m.RolesNew())).Disabled(owner.roles.form.busy).Clicked() {
+				owner.openRoleEditor(nil)
+			}
 		}
 		a.closeBoardButton(c)
 	})
 	ui.Scroll(c.Key("roles-scroll")).Grow(1).MinHeight(0).Children(func() {
 		ui.Column(c).Padding(24).Gap(16).AlignItems(ui.Center).Children(func() {
-			ui.Column(c).WidthPercent(100).MaxWidth(1040).Gap(16).Children(func() {
-				if a.roles.err != "" {
-					a.rolesErrorBanner(c)
+			ui.Column(c).WidthPercent(100).MaxWidth(sz(1040)).Gap(16).Children(func() {
+				if owner.roles.err != "" {
+					owner.rolesErrorBanner(c, m)
 				}
-				if len(a.roles.list) == 0 {
-					a.rolesEmptyState(c, m)
+				if !hasRoles {
+					// 首次加载中不闪烁空状态；加载报错时仅展示错误横幅与重试按钮
+					if owner.roles.loading || owner.roles.err != "" {
+						return
+					}
+					owner.rolesEmptyState(c, m)
 					return
 				}
 				cols := 2
 				ww, _ := c.Size()
-				avail := ww - navigationWidth() - 48
-				if avail >= 920 {
+				dockW := float32(0)
+				if owner.androidMirror != nil {
+					dockW = owner.androidDockWidth()
+				}
+				avail := ww - navigationWidth() - dockW - 48
+				if avail >= sz(920) {
 					cols = 3
-				} else if avail < 600 {
+				} else if avail < sz(600) {
 					cols = 1
 				}
-				for i := 0; i < len(a.roles.list); i += cols {
+				for i := 0; i < len(owner.roles.list); i += cols {
 					ui.Row(c.Key(fmt.Sprintf("roles-row-%d", i))).Gap(pageGap).AlignItems(ui.Stretch).Children(func() {
 						for j := 0; j < cols; j++ {
 							idx := i + j
-							if idx < len(a.roles.list) {
-								a.roleCard(c, m, a.roles.list[idx])
+							if idx < len(owner.roles.list) {
+								owner.roleCard(c, m, owner.roles.list[idx])
 							} else {
 								ui.Box(c).Grow(1).Basis(0)
 							}
@@ -341,11 +445,15 @@ func (a *app) rolesBoard(c *ui.Context) {
 	})
 }
 
-func (a *app) rolesErrorBanner(c *ui.Context) {
+func (a *app) rolesErrorBanner(c *ui.Context, m locales.Messages) {
 	t := c.Theme()
 	ui.Row(c).Padding(8, 12).Gap(8).Radius(rControl).Background(soft(t, t.Danger)).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, a.roles.err).FontSize(fsBody).TextColor(t.Danger).Grow(1).Shrink(1)
-		if iconButtonSized(c.Key("roles-err-close"), iconClose, L(c).CommonClose(), miniBox(), fsSmall).Clicked() {
+		if pressable(textButton(c.Key("roles-err-retry"), m.CommonRetry())).Disabled(a.roles.loading).Clicked() {
+			a.roles.err = ""
+			a.loadRoles()
+		}
+		if iconButtonSized(c.Key("roles-err-close"), iconClose, m.CommonClose(), miniBox(), fsSmall).Clicked() {
 			a.roles.err = ""
 		}
 	})
@@ -354,17 +462,17 @@ func (a *app) rolesErrorBanner(c *ui.Context) {
 func (a *app) rolesEmptyState(c *ui.Context, m locales.Messages) {
 	t := c.Theme()
 	ui.Column(c).Padding(32, 0).AlignItems(ui.Center).Children(func() {
-		card(c).Width(460).Padding(24).Gap(16).AlignItems(ui.Center).Children(func() {
+		card(c).Width(sz(460)).Padding(24).Gap(16).AlignItems(ui.Center).Children(func() {
 			tile(c, iconRole, tileLarge(), colors(t).tint, t.Accent)
 			ui.Column(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				titleText(c, m.RolesEmptyTitle(), fsPage)
 				ui.Text(c, m.RolesEmptyNote()).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.5).TextAlign(ui.Center).Wrap()
 			})
 			ui.Row(c).Gap(8).Children(func() {
-				if pressable(accentButton(c.Key("roles-empty-presets"), m.RolesImportPresets())).Disabled(a.roles.busy).Clicked() {
+				if pressable(accentButton(c.Key("roles-empty-presets"), m.RolesImportPresets())).Disabled(a.roles.busy || a.roles.form.busy).Clicked() {
 					a.importRolePresets(m)
 				}
-				if pressable(textButton(c.Key("roles-empty-new"), m.RolesNew())).Clicked() {
+				if pressable(textButton(c.Key("roles-empty-new"), m.RolesNew())).Disabled(a.roles.form.busy).Clicked() {
 					a.openRoleEditor(nil)
 				}
 			})
@@ -420,17 +528,21 @@ func (a *app) roleCard(c *ui.Context, m locales.Messages, r store.Role) {
 					ui.Spacer(c)
 				}
 			} else {
-				ui.Spacer(c)
+				ui.Text(c, m.CommonDefault()).FontSize(fsSmall).TextColor(colors(t).faint).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 			}
-			if iconButtonSized(c.Key("role-edit-"+r.ID), iconPencil, m.RolesEditTitle(), compactBox(), smallIcon()).Clicked() {
+			disabled := a.roles.busy || a.roles.form.busy
+			if iconButtonSized(c.Key("role-edit-"+r.ID), iconPencil, m.RolesEditTitle(), compactBox(), smallIcon()).Disabled(disabled).Clicked() {
 				copyRole := r
 				a.openRoleEditor(&copyRole)
 			}
-			if iconButtonSized(c.Key("role-dup-"+r.ID), iconCopy, m.RolesDuplicate(), compactBox(), smallIcon()).Clicked() {
+			if iconButtonSized(c.Key("role-dup-"+r.ID), iconCopy, m.RolesDuplicate(), compactBox(), smallIcon()).Disabled(disabled).Clicked() {
 				a.duplicateRole(m, r)
 			}
-			if iconButtonSized(c.Key("role-del-"+r.ID), iconTrash, m.CommonDelete(), compactBox(), smallIcon()).Disabled(a.roles.busy).Clicked() {
-				a.deleteRole(r.ID)
+			if iconButtonSized(c.Key("role-del-"+r.ID), iconTrash, m.CommonDelete(), compactBox(), smallIcon()).Disabled(disabled).Clicked() {
+				roleID, roleName := r.ID, r.Name
+				a.confirm(m.RolesDeleteConfirm(roleName), m.RolesDeleteConfirmBody(), m.CommonDelete(), func() {
+					a.deleteRole(roleID)
+				})
 			}
 		})
 	})
@@ -445,10 +557,14 @@ func (a *app) workspaceLabel(m locales.Messages, w workspace) string {
 }
 
 func (a *app) roleEditorDialog(c *ui.Context) {
+	owner := a.rolesOwner()
 	t, m := c.Theme(), L(c)
-	f := &a.roles.form
+	f := &owner.roles.form
 	if !f.open {
 		return
+	}
+	if f.wsID != "" && owner.workspace(f.wsID) == nil {
+		f.wsID = ""
 	}
 	ui.Modal(c, &f.open, func() {
 		ui.Column(c).Width(sz(480)).Gap(12).Children(func() {
@@ -464,12 +580,9 @@ func (a *app) roleEditorDialog(c *ui.Context) {
 				})
 			}
 
-			choices := a.discussionAgentChoices()
+			choices := owner.discussionAgentChoices()
 			if f.agent != "" && !slices.Contains(choices, f.agent) {
 				choices = append(choices, f.agent)
-			}
-			if len(choices) > 0 && f.agent == "" {
-				f.agent = choices[0]
 			}
 
 			ui.Column(c).Gap(12).Disabled(f.busy).Children(func() {
@@ -479,13 +592,13 @@ func (a *app) roleEditorDialog(c *ui.Context) {
 					fieldInput(c.Key("role-name"), &f.name, m.RolesNamePlaceholder()).AutoFocus()
 				})
 
-				// 色标
+				// 色标（0..5 对应 6 档数据色）
 				ui.Column(c).Gap(6).Children(func() {
 					ui.Text(c, m.RolesColorLabel()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						for i := 0; i < len(lightData); i++ {
+						for i := 0; i < store.RoleColorCount; i++ {
 							col := dataColor(t, i)
-							selected := f.color == i
+							selected := store.NormalizeRoleColor(f.color) == i
 							dot := ui.Box(c.Key(fmt.Sprintf("role-color-%d", i))).Size(sz(24), sz(24)).Radius(full(sz(24))).Background(col).Center().Role(ui.RoleButton).Focusable()
 							if selected {
 								dot.Children(func() {
@@ -499,11 +612,29 @@ func (a *app) roleEditorDialog(c *ui.Context) {
 					})
 				})
 
-				// Agent 与模型
-				if len(choices) > 0 {
-					ui.Column(c).Gap(4).Children(func() {
+				// Agent 与模型（允许不固定 Agent；无可用 Agent 或旧常驻进程无模型目录时兜底）
+				ui.Column(c).Gap(4).Children(func() {
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, m.RolesAgentLabel()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
-						pickerEscaped := a.agentModelPicker(c, agentModelPickerOpts{
+						ui.Spacer(c)
+						if f.agent != "" {
+							clearBtn := ui.Box(c.Key("role-agent-clear")).Padding(2, 6).Radius(rSmall).Role(ui.RoleButton).Focusable()
+							if clearBtn.Hovered() {
+								clearBtn.Background(colors(t).wash)
+							}
+							clearBtn.Children(func() {
+								ui.Text(c, m.RolesAgentClear()).FontSize(fsSmall).TextColor(t.TextMuted)
+							})
+							if clearBtn.Clicked() {
+								f.agent, f.model, f.modelLabel, f.effort = "", "", "", ""
+								f.modelDirty = true
+							}
+						}
+					})
+					if len(choices) == 0 {
+						ui.Text(c, m.TasksNoAgents()).FontSize(fsBody).TextColor(t.TextMuted)
+					} else {
+						pickerEscaped := owner.agentModelPicker(c, agentModelPickerOpts{
 							key:       "role-agent-model",
 							label:     m.RolesAgentLabel(),
 							choices:   choices,
@@ -515,13 +646,24 @@ func (a *app) roleEditorDialog(c *ui.Context) {
 							onSelect: func(ag string, pref agentLaunchPref, _, _, _, _ bool) {
 								f.agent = ag
 								f.model, f.modelLabel, f.effort = pref.Model, pref.ModelLabel, pref.Effort
+								f.modelDirty = true
 							},
 						})
 						if pickerEscaped {
 							f.open = true
 						}
-					})
-				}
+					}
+					if f.agent != "" && agentCanConfigureModel(f.agent) && !owner.modelsSupported() {
+						prevModel, prevEffort := f.model, f.effort
+						ui.Row(c).Gap(8).Children(func() {
+							ui.Box(c).Grow(1).Basis(0).Children(func() { fieldInput(c.Key("role-model-raw"), &f.model, m.DiscModelPlaceholder()) })
+							ui.Box(c).Grow(1).Basis(0).Children(func() { fieldInput(c.Key("role-effort-raw"), &f.effort, m.DiscEffortPlaceholder()) })
+						})
+						if f.model != prevModel || f.effort != prevEffort {
+							f.modelDirty = true
+						}
+					}
+				})
 
 				// 权限模式
 				ui.Column(c).Gap(6).Children(func() {
@@ -548,9 +690,9 @@ func (a *app) roleEditorDialog(c *ui.Context) {
 				ui.Column(c).Gap(4).Children(func() {
 					ui.Text(c, m.RolesWorkspaceLabel()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
 					wsChoices := []workspaceChoice{{id: "", value: "", title: m.RolesWorkspaceNone()}}
-					for _, p := range a.projects {
-						for _, w := range a.byProject[p.ID] {
-							wsChoices = append(wsChoices, workspaceChoice{id: w.ID, value: w.ID, title: a.workspaceLabel(m, w)})
+					for _, p := range owner.projects {
+						for _, w := range owner.byProject[p.ID] {
+							wsChoices = append(wsChoices, workspaceChoice{id: w.ID, value: w.ID, title: owner.workspaceLabel(m, w)})
 						}
 					}
 					chooseWorkspaceTitle(c.Key("role-ws"), &f.wsID, wsChoices)
@@ -564,9 +706,13 @@ func (a *app) roleEditorDialog(c *ui.Context) {
 				}
 				canSave := strings.TrimSpace(f.name) != "" && !f.busy && (f.agent == "" || agent.CanJoinDiscussion(f.agent))
 				if pressable(accentButton(c.Key("role-save"), m.CommonSave())).Disabled(!canSave).Clicked() {
-					a.saveRoleForm()
+					owner.saveRoleForm()
 				}
 			})
 		})
 	})
+	// 保存进行中锁定弹窗，防止 Esc 或点击外部遮罩关闭后状态串扰
+	if f.busy {
+		f.open = true
+	}
 }

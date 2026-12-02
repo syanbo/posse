@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"posse/internal/store"
@@ -22,7 +23,7 @@ func TestRoleRPCs(t *testing.T) {
 		t.Fatalf("initial roles = %d, want 0", len(got))
 	}
 
-	// 导入预设（幂等）
+	// 导入预设（幂等且二次返回非 nil 空切片）
 	res1, err := d.rolePresets(ctx, nil)
 	if err != nil {
 		t.Fatalf("rolePresets: %v", err)
@@ -35,8 +36,23 @@ func TestRoleRPCs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second rolePresets: %v", err)
 	}
-	if added := res2.(map[string]any)["added"].([]store.Role); len(added) != 0 {
-		t.Fatalf("second presets added = %d, want 0", len(added))
+	added2 := res2.(map[string]any)["added"].([]store.Role)
+	if added2 == nil || len(added2) != 0 {
+		t.Fatalf("second presets added = %#v, want non-nil empty slice", added2)
+	}
+
+	// 预设校验失败不应半截写入
+	badPreset, _ := json.Marshal(map[string]any{
+		"roles": []roleSaveParams{
+			{Name: "GoodTmp", Permission: store.RolePermAsk, Color: 0},
+			{Name: "BadTmp", Permission: "invalid", Color: 0},
+		},
+	})
+	if _, err := d.rolePresets(ctx, badPreset); err == nil {
+		t.Fatal("expected error for invalid preset batch")
+	}
+	if _, err := d.store.FindRole("GoodTmp"); err == nil {
+		t.Fatal("failed preset batch wrote partial role")
 	}
 
 	// 自定义保存与名称冲突检查
@@ -58,16 +74,19 @@ func TestRoleRPCs(t *testing.T) {
 		t.Fatalf("unexpected saved role: %+v", saved)
 	}
 
-	// 大小写不敏感重名被拒绝
-	dupBytes, _ := json.Marshal(roleSaveParams{Name: "ops helper", Permission: store.RolePermAsk})
-	if _, err := d.roleSave(ctx, dupBytes); err == nil {
-		t.Fatal("expected duplicate role name error")
-	}
-
-	// 非法权限被拒绝
-	badPerm, _ := json.Marshal(roleSaveParams{Name: "Bad", Permission: "root"})
-	if _, err := d.roleSave(ctx, badPerm); err == nil {
-		t.Fatal("expected invalid permission error")
+	// 校验边界：重名、非法权限、越界/负数色标、超 4000 字节描述、不存在 ID 更新
+	for name, p := range map[string]roleSaveParams{
+		"dup":        {Name: "ops helper", Permission: store.RolePermAsk},
+		"bad-perm":   {Name: "BadPerm", Permission: "root"},
+		"neg-color":  {Name: "NegColor", Permission: store.RolePermAsk, Color: -1},
+		"big-color":  {Name: "BigColor", Permission: store.RolePermAsk, Color: 6},
+		"long-desc":  {Name: "LongDesc", Description: strings.Repeat("中", 1400), Permission: store.RolePermAsk},
+		"missing-id": {ID: "role_nope", Name: "MissingID", Permission: store.RolePermAsk},
+	} {
+		b, _ := json.Marshal(p)
+		if _, err := d.roleSave(ctx, b); err == nil {
+			t.Fatalf("case %s: expected error, got nil", name)
+		}
 	}
 
 	// 按名字查询

@@ -1,10 +1,17 @@
 package app
 
 import (
+	"context"
+	"encoding/json"
 	"os"
+	"slices"
+	"sync"
 	"testing"
+	"time"
 
 	"posse/internal/agent"
+	"posse/internal/client"
+	"posse/internal/rpc"
 	"posse/internal/store"
 )
 
@@ -79,6 +86,8 @@ func TestRolesBoardRenderAndModal(t *testing.T) {
 	a.selected = rolesBoardID
 	a.roles.loaded = true
 	a.roles.list = samplePreviewRoles()
+	// 负数 Color 渲染不应 panic
+	a.roles.list[0].Color = -3
 	tt := newPreviewTesterSize(a, false, 1180, 760)
 	if !tt.HasText("架构师") || !tt.HasText("审查官") || !tt.HasText("只读") {
 		t.Fatal("roles board did not render expected role cards")
@@ -88,6 +97,133 @@ func TestRolesBoardRenderAndModal(t *testing.T) {
 	}
 	if !a.roles.form.open || !tt.HasText("权限模式") {
 		t.Fatal("role editor modal did not open")
+	}
+}
+
+func TestRolesEditorPreservesAllowlistsAndResolvesCursorVariant(t *testing.T) {
+	var mu sync.Mutex
+	var savedParams map[string]any
+	srv := rpc.NewServer()
+	srv.Handle("role.save", func(_ context.Context, raw json.RawMessage) (any, error) {
+		var m map[string]any
+		_ = json.Unmarshal(raw, &m)
+		mu.Lock()
+		savedParams = m
+		mu.Unlock()
+		return store.Role{ID: "role_ops", Name: "Ops"}, nil
+	})
+	srv.Handle("role.list", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"roles": []store.Role{}}, nil
+	})
+	sock := startAppTestRPC(t, srv)
+	waitSaved := func() map[string]any {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			mu.Lock()
+			got := savedParams
+			mu.Unlock()
+			if got != nil {
+				return got
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		return nil
+	}
+	a := previewApp(t)
+	a.c = &client.Client{Socket: sock}
+	waitIdle := func() bool {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			a.runPending()
+			if !a.roles.form.busy {
+				return true
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		return false
+	}
+	a.modelCatalogs = map[string]agent.ModelList{
+		"cursor": {
+			Agent:  "cursor",
+			Source: "cli",
+			Models: []agent.ModelOption{
+				{
+					ID: "gpt-5.4", Label: "GPT 5.4",
+					Efforts: []string{"medium", "high"},
+					Variants: []agent.ModelVariant{
+						{ID: "gpt-5.4", Effort: "medium"},
+						{ID: "gpt-5.4-high", Effort: "high"},
+					},
+				},
+			},
+		},
+	}
+
+	// 1. 编辑含只读白名单的空 Agent 角色：空 Agent 必须保留，白名单不能被静默清空
+	r := store.Role{
+		ID:                 "role_ops",
+		Name:               "Ops",
+		Agent:              "",
+		Permission:         store.RolePermReadOnly,
+		DefaultWorkspaceID: "w_deleted",
+		ReadOnlyHosts:      []string{"sentry.example.com"},
+		TrustedScripts:     []string{"/usr/local/bin/diag.sh"},
+	}
+	a.openRoleEditor(&r)
+	if a.roles.form.agent != "" {
+		t.Fatalf("empty agent was overwritten to %q", a.roles.form.agent)
+	}
+	if a.roles.form.wsID != "" {
+		t.Fatalf("deleted workspace was not cleared: %q", a.roles.form.wsID)
+	}
+	a.saveRoleForm()
+	got1 := waitSaved()
+	if got1 == nil {
+		t.Fatal("role.save was not called")
+	}
+	if !waitIdle() {
+		t.Fatal("first save callback did not finish")
+	}
+	rawHosts, _ := json.Marshal(got1["readOnlyHosts"])
+	var gotHosts []string
+	_ = json.Unmarshal(rawHosts, &gotHosts)
+	if !slices.Equal(gotHosts, []string{"sentry.example.com"}) {
+		t.Fatalf("readOnlyHosts lost on save: %v", got1["readOnlyHosts"])
+	}
+
+	// 2. 选择 Cursor 模型 + high 档位时，保存必须经 resolvedPrefModel 反查真实变体 ID
+	mu.Lock()
+	savedParams = nil
+	mu.Unlock()
+	a.openRoleEditor(&r)
+	a.roles.form.agent = "cursor"
+	a.roles.form.model = "gpt-5.4"
+	a.roles.form.effort = "high"
+	a.roles.form.modelDirty = true
+	a.saveRoleForm()
+	got2 := waitSaved()
+	if got2 == nil {
+		t.Fatal("second role.save was not called")
+	}
+	if !waitIdle() {
+		t.Fatal("second save callback did not finish")
+	}
+	if got2["model"] != "gpt-5.4-high" || got2["effort"] != "" {
+		t.Fatalf("cursor variant not resolved: model=%v effort=%v", got2["model"], got2["effort"])
+	}
+}
+
+func TestRolesEmptyAndErrorStates(t *testing.T) {
+	a := previewApp(t)
+	a.selected = rolesBoardID
+	a.roles.loaded = true
+	a.roles.err = "boom"
+	tt := newPreviewTesterSize(a, false, 1100, 700)
+	if tt.HasText("还没有角色") {
+		t.Fatal("error state must not show empty state card")
+	}
+	if !tt.HasText("重试") {
+		t.Fatal("error state should offer retry button")
 	}
 }
 

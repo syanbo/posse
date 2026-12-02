@@ -1,0 +1,162 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"posse/internal/rpc"
+	"posse/internal/store"
+)
+
+func TestRoleCLICommands(t *testing.T) {
+	home, err := os.MkdirTemp("/tmp", "pr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(home) })
+	sock := filepath.Join(home, "possed.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancel()
+		ln.Close()
+	})
+
+	roles := map[string]store.Role{}
+	srv := rpc.NewServer()
+	srv.Handle("role.list", func(_ context.Context, _ json.RawMessage) (any, error) {
+		list := make([]store.Role, 0, len(roles))
+		for _, r := range roles {
+			list = append(list, r)
+		}
+		return map[string]any{"roles": list}, nil
+	})
+	srv.Handle("role.get", func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct{ Role string }
+		_ = json.Unmarshal(raw, &p)
+		for _, r := range roles {
+			if r.ID == p.Role || strings.EqualFold(r.Name, p.Role) {
+				return r, nil
+			}
+		}
+		return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", p.Role)
+	})
+	srv.Handle("role.save", func(_ context.Context, raw json.RawMessage) (any, error) {
+		var r store.Role
+		if err := json.Unmarshal(raw, &r); err != nil {
+			return nil, err
+		}
+		if r.ID == "" {
+			r.ID = "role_ops1"
+		}
+		roles[r.ID] = r
+		return r, nil
+	})
+	srv.Handle("role.delete", func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct{ Role string }
+		_ = json.Unmarshal(raw, &p)
+		for id, r := range roles {
+			if id == p.Role || strings.EqualFold(r.Name, p.Role) {
+				delete(roles, id)
+				return map[string]any{"deleted": id}, nil
+			}
+		}
+		return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", p.Role)
+	})
+	srv.Handle("role.presets", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"added": []store.Role{}, "roles": []store.Role{}}, nil
+	})
+	go srv.Serve(ctx, ln)
+
+	run := func(jsonOut bool, args ...string) (string, string, int) {
+		var out, errOut bytes.Buffer
+		e := &env{home: home, socket: sock, json: jsonOut, out: &out, errOut: &errOut}
+		cmd, cargs := lookup(args)
+		if cmd == nil {
+			t.Fatalf("unknown command: %v", args)
+		}
+		if err := cmd.run(e, cargs); err != nil {
+			code := e.fail(err)
+			return out.String(), errOut.String(), code
+		}
+		return out.String(), errOut.String(), 0
+	}
+
+	// 1. 新增角色（含只读主机与受信脚本）
+	out, errOut, code := run(true, "role", "add",
+		"--name", "Ops",
+		"--desc", "Read-only ops",
+		"--agent", "antigravity",
+		"--model", "gemini-4-neon",
+		"--effort", "high",
+		"--permission", "readonly",
+		"--color", "5",
+		"--read-only-host", "sentry.example.com",
+		"--trusted-script", "/usr/local/bin/diag.sh",
+	)
+	if code != 0 {
+		t.Fatalf("role add failed (%d): out=%s err=%s", code, out, errOut)
+	}
+	var addResp struct {
+		OK     bool       `json:"ok"`
+		Result store.Role `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(out), &addResp); err != nil || !addResp.OK || addResp.Result.ID == "" {
+		t.Fatalf("unexpected add response: %s (%v)", out, err)
+	}
+
+	// 2. 交错参数编辑：位置参数 <role> 在 flag 之前，切换 agent 自动清空旧 model/effort
+	out, errOut, code = run(true, "role", "edit", "Ops",
+		"--desc", "Updated desc",
+		"--agent", "codex",
+		"--color", "2",
+		"--clear-read-only-hosts",
+	)
+	if code != 0 {
+		t.Fatalf("role edit failed (%d): out=%s err=%s", code, out, errOut)
+	}
+	var editResp struct {
+		OK     bool       `json:"ok"`
+		Result store.Role `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(out), &editResp); err != nil || !editResp.OK {
+		t.Fatalf("unexpected edit response: %s (%v)", out, err)
+	}
+	got := editResp.Result
+	if got.Description != "Updated desc" || got.Agent != "codex" || got.Model != "" || got.Effort != "" || got.Color != 2 || len(got.ReadOnlyHosts) != 0 || !slices.Equal(got.TrustedScripts, []string{"/usr/local/bin/diag.sh"}) {
+		t.Fatalf("unexpected edited role: %+v", got)
+	}
+
+	// 3. 未知 flag 在 --json 下走 JSON 错误而不是写 stderr
+	out, errOut, code = run(true, "role", "list", "--unknown-flag")
+	if code == 0 || strings.TrimSpace(errOut) != "" || !strings.Contains(out, `"ok":false`) {
+		t.Fatalf("bad flag with --json: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// 4. 多余位置参数报错
+	_, _, code = run(false, "role", "list", "extra")
+	if code == 0 {
+		t.Fatal("expected error for extra positional arg on role list")
+	}
+
+	// 5. init-presets 与 show / rm
+	if out, errOut, code := run(false, "role", "init-presets"); code != 0 {
+		t.Fatalf("init-presets failed (%d): out=%s err=%s", code, out, errOut)
+	}
+	if out, errOut, code := run(false, "role", "show", "Ops"); code != 0 || !strings.Contains(out, "color:       2") {
+		t.Fatalf("role show failed (%d): out=%s err=%s", code, out, errOut)
+	}
+	if out, errOut, code := run(false, "role", "rm", "Ops"); code != 0 {
+		t.Fatalf("role rm failed (%d): out=%s err=%s", code, out, errOut)
+	}
+}

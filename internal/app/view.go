@@ -472,6 +472,8 @@ func (a *app) closeBoard() {
 		a.setWantedDisc("", 0)
 	case mobileBoardID:
 		a.mobile.devices = nil
+	case rolesBoardID:
+		a.roles.list, a.roles.loaded = nil, false
 	case skillsBoardID:
 		a.releaseSkills()
 	}

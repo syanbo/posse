@@ -12778,5 +12778,22 @@
   "rolesPresetReviewerDesc": "Audit code changes for regressions, edge cases, security risks, and test coverage without editing files.",
   "@rolesPresetReviewerDesc": {
     "description": "Starter preset role description for Reviewer."
+  },
+  "rolesDeleteConfirm": "Delete role “{name}”?",
+  "@rolesDeleteConfirm": {
+    "description": "Confirmation dialog title when deleting a global role.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "rolesDeleteConfirmBody": "This permanently removes the role from your global library. Existing discussions keep their history.",
+  "@rolesDeleteConfirmBody": {
+    "description": "Confirmation dialog body when deleting a global role."
+  },
+  "rolesAgentClear": "Unset",
+  "@rolesAgentClear": {
+    "description": "Button label to clear the pinned agent of a role so it follows the caller default."
   }
 }

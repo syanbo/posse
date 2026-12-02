@@ -5,13 +5,18 @@ import (
 	"fmt"
 	"strings"
 
+	"posse/internal/agent"
 	"posse/internal/store"
 )
 
 func cmdRoleList(e *env, args []string) error {
 	fs := flag.NewFlagSet("role list", flag.ContinueOnError)
-	if err := fs.Parse(args); err != nil {
+	pos, err := parse(fs, args)
+	if err != nil {
 		return err
+	}
+	if len(pos) > 0 {
+		return fmt.Errorf("usage: posse role list")
 	}
 	var out struct {
 		Roles []store.Role `json:"roles"`
@@ -46,20 +51,25 @@ func cmdRoleList(e *env, args []string) error {
 
 func cmdRoleShow(e *env, args []string) error {
 	fs := flag.NewFlagSet("role show", flag.ContinueOnError)
-	if err := fs.Parse(args); err != nil {
+	pos, err := parse(fs, args)
+	if err != nil {
 		return err
 	}
-	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: %s", "role show <role>")
+	if err := need(pos, 1, "role show"); err != nil {
+		return err
+	}
+	if len(pos) > 1 {
+		return fmt.Errorf("usage: posse role show <role>")
 	}
 	var r store.Role
-	if err := e.call("role.get", map[string]string{"role": fs.Arg(0)}, &r); err != nil {
+	if err := e.call("role.get", map[string]string{"role": pos[0]}, &r); err != nil {
 		return err
 	}
 	return e.emit(r, func() {
 		fmt.Fprintf(e.out, "id:          %s\n", r.ID)
 		fmt.Fprintf(e.out, "name:        %s\n", r.Name)
 		fmt.Fprintf(e.out, "permission:  %s\n", r.Permission)
+		fmt.Fprintf(e.out, "color:       %d\n", r.Color)
 		if r.Agent != "" {
 			fmt.Fprintf(e.out, "agent:       %s\n", r.Agent)
 		}
@@ -71,6 +81,12 @@ func cmdRoleShow(e *env, args []string) error {
 		}
 		if r.DefaultWorkspaceID != "" {
 			fmt.Fprintf(e.out, "workspace:   %s\n", r.DefaultWorkspaceID)
+		}
+		if len(r.ReadOnlyHosts) > 0 {
+			fmt.Fprintf(e.out, "hosts:       %s\n", strings.Join(r.ReadOnlyHosts, ", "))
+		}
+		if len(r.TrustedScripts) > 0 {
+			fmt.Fprintf(e.out, "scripts:     %s\n", strings.Join(r.TrustedScripts, ", "))
 		}
 		if r.Description != "" {
 			fmt.Fprintf(e.out, "description: %s\n", r.Description)
@@ -86,13 +102,17 @@ func cmdRoleAdd(e *env, args []string) error {
 	model := fs.String("model", "", "default model")
 	effort := fs.String("effort", "", "default reasoning effort")
 	perm := fs.String("permission", store.RolePermAsk, "permission mode (readonly|ask|skip)")
-	ws := fs.String("workspace", "", "optional default workspace ID")
-	color := fs.Int("color", 0, "palette color index (0..7)")
-	if err := fs.Parse(args); err != nil {
+	ws := fs.String("workspace", "", "optional default workspace ID or name")
+	color := fs.Int("color", 0, "palette color index (0..5)")
+	var readOnlyHosts, trustedScripts multiFlag
+	fs.Var(&readOnlyHosts, "read-only-host", "allowed HTTPS read-only query host (repeatable)")
+	fs.Var(&trustedScripts, "trusted-script", "trusted script absolute path or directory ending with / (repeatable)")
+	pos, err := parse(fs, args)
+	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(*name) == "" {
-		return fmt.Errorf("usage: %s", "role add --name <name> [--desc D] [--agent A] [--model M] [--effort E] [--permission readonly|ask|skip] [--workspace W] [--color N]")
+	if len(pos) > 0 || strings.TrimSpace(*name) == "" {
+		return fmt.Errorf("usage: posse role add --name <name> [--desc D] [--agent A] [--model M] [--effort E] [--permission readonly|ask|skip] [--workspace W] [--color 0..5] [--read-only-host HOST]... [--trusted-script PATH]...")
 	}
 	var saved store.Role
 	if err := e.call("role.save", map[string]any{
@@ -104,6 +124,8 @@ func cmdRoleAdd(e *env, args []string) error {
 		"permission":         *perm,
 		"defaultWorkspaceId": *ws,
 		"color":              *color,
+		"readOnlyHosts":      []string(readOnlyHosts),
+		"trustedScripts":     []string(trustedScripts),
 	}, &saved); err != nil {
 		return err
 	}
@@ -120,19 +142,28 @@ func cmdRoleEdit(e *env, args []string) error {
 	model := fs.String("model", "", "default model")
 	effort := fs.String("effort", "", "default reasoning effort")
 	perm := fs.String("permission", "", "permission mode (readonly|ask|skip)")
-	ws := fs.String("workspace", "", "default workspace ID (empty string clears when passed)")
-	color := fs.Int("color", -1, "palette color index (0..7)")
-	if err := fs.Parse(args); err != nil {
+	ws := fs.String("workspace", "", "default workspace ID or name (empty string clears when passed)")
+	color := fs.Int("color", 0, "palette color index (0..5)")
+	var readOnlyHosts, trustedScripts multiFlag
+	fs.Var(&readOnlyHosts, "read-only-host", "replace read-only host allowlist (repeatable)")
+	fs.Var(&trustedScripts, "trusted-script", "replace trusted scripts allowlist (repeatable)")
+	clearHosts := fs.Bool("clear-read-only-hosts", false, "clear read-only host allowlist")
+	clearScripts := fs.Bool("clear-trusted-scripts", false, "clear trusted scripts allowlist")
+	pos, err := parse(fs, args)
+	if err != nil {
 		return err
 	}
-	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: %s", "role edit <role> [--name N] [--desc D] [--agent A] [--model M] [--effort E] [--permission readonly|ask|skip] [--workspace W] [--color N]")
+	if err := need(pos, 1, "role edit"); err != nil {
+		return err
+	}
+	if len(pos) > 1 {
+		return fmt.Errorf("usage: posse role edit <role> [--name N] [--desc D] [--agent A] [--model M] [--effort E] [--permission readonly|ask|skip] [--workspace W] [--color 0..5]")
 	}
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 
 	var cur store.Role
-	if err := e.call("role.get", map[string]string{"role": fs.Arg(0)}, &cur); err != nil {
+	if err := e.call("role.get", map[string]string{"role": pos[0]}, &cur); err != nil {
 		return err
 	}
 	if set["name"] {
@@ -142,6 +173,15 @@ func cmdRoleEdit(e *env, args []string) error {
 		cur.Description = *desc
 	}
 	if set["agent"] {
+		nextAgent := agent.NormalizeName(strings.ToLower(strings.TrimSpace(*agentName)))
+		if nextAgent != cur.Agent {
+			if !set["model"] {
+				cur.Model = ""
+			}
+			if !set["effort"] {
+				cur.Effort = ""
+			}
+		}
 		cur.Agent = *agentName
 	}
 	if set["model"] {
@@ -156,8 +196,18 @@ func cmdRoleEdit(e *env, args []string) error {
 	if set["workspace"] {
 		cur.DefaultWorkspaceID = *ws
 	}
-	if set["color"] && *color >= 0 {
+	if set["color"] {
 		cur.Color = *color
+	}
+	if *clearHosts {
+		cur.ReadOnlyHosts = nil
+	} else if set["read-only-host"] {
+		cur.ReadOnlyHosts = []string(readOnlyHosts)
+	}
+	if *clearScripts {
+		cur.TrustedScripts = nil
+	} else if set["trusted-script"] {
+		cur.TrustedScripts = []string(trustedScripts)
 	}
 	var saved store.Role
 	if err := e.call("role.save", cur, &saved); err != nil {
@@ -170,16 +220,20 @@ func cmdRoleEdit(e *env, args []string) error {
 
 func cmdRoleRm(e *env, args []string) error {
 	fs := flag.NewFlagSet("role rm", flag.ContinueOnError)
-	if err := fs.Parse(args); err != nil {
+	pos, err := parse(fs, args)
+	if err != nil {
 		return err
 	}
-	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: %s", "role rm <role>")
+	if err := need(pos, 1, "role rm"); err != nil {
+		return err
+	}
+	if len(pos) > 1 {
+		return fmt.Errorf("usage: posse role rm <role>")
 	}
 	var out struct {
 		Deleted string `json:"deleted"`
 	}
-	if err := e.call("role.delete", map[string]string{"role": fs.Arg(0)}, &out); err != nil {
+	if err := e.call("role.delete", map[string]string{"role": pos[0]}, &out); err != nil {
 		return err
 	}
 	return e.emit(out, func() {
@@ -189,8 +243,12 @@ func cmdRoleRm(e *env, args []string) error {
 
 func cmdRoleInitPresets(e *env, args []string) error {
 	fs := flag.NewFlagSet("role init-presets", flag.ContinueOnError)
-	if err := fs.Parse(args); err != nil {
+	pos, err := parse(fs, args)
+	if err != nil {
 		return err
+	}
+	if len(pos) > 0 {
+		return fmt.Errorf("usage: posse role init-presets")
 	}
 	var out struct {
 		Added []store.Role `json:"added"`

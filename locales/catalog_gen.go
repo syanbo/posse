@@ -35916,3 +35916,47 @@ func RolesPresetReviewerDesc() string { return In(i18n.Locale()).RolesPresetRevi
 func (msgs Messages) RolesPresetReviewerDesc() string {
 	return Catalog.Format(msgs.locale, "rolesPresetReviewerDesc", nil)
 }
+
+// RolesDeleteConfirm says "Delete role “{name}”?"
+// in the language the app shows.
+//
+// Confirmation dialog title when deleting a global role.
+func RolesDeleteConfirm(name string) string { return In(i18n.Locale()).RolesDeleteConfirm(name) }
+
+// RolesDeleteConfirm says "Delete role “{name}”?"
+// in the language of msgs.
+//
+// Confirmation dialog title when deleting a global role.
+func (msgs Messages) RolesDeleteConfirm(name string) string {
+	return Catalog.Format(msgs.locale, "rolesDeleteConfirm", map[string]any{"name": name})
+}
+
+// RolesDeleteConfirmBody says "This permanently removes the role from your global library. Existing discussions keep their history."
+// in the language the app shows.
+//
+// Confirmation dialog body when deleting a global role.
+func RolesDeleteConfirmBody() string { return In(i18n.Locale()).RolesDeleteConfirmBody() }
+
+// RolesDeleteConfirmBody says "This permanently removes the role from your global library. Existing discussions keep their history."
+// in the language of msgs.
+//
+// Confirmation dialog body when deleting a global role.
+func (msgs Messages) RolesDeleteConfirmBody() string {
+	return Catalog.Format(msgs.locale, "rolesDeleteConfirmBody", nil)
+}
+
+// RolesAgentClear says "Unset"
+// in the language the app shows.
+//
+// Button label to clear the pinned agent of a role so it follows the caller
+// default.
+func RolesAgentClear() string { return In(i18n.Locale()).RolesAgentClear() }
+
+// RolesAgentClear says "Unset"
+// in the language of msgs.
+//
+// Button label to clear the pinned agent of a role so it follows the caller
+// default.
+func (msgs Messages) RolesAgentClear() string {
+	return Catalog.Format(msgs.locale, "rolesAgentClear", nil)
+}

@@ -15,9 +15,10 @@ import (
 )
 
 const (
-	maxRoleNameRunes = 40
-	maxRoleDescRunes = 4000
-	roleColorCount   = 6
+	maxRoleNameRunes   = 40
+	maxRoleDescBytes   = 4000 // 与局域网协作讨论成员 role 上限保持一致（UTF-8 字节）
+	maxRoleModelBytes  = 200
+	maxRoleEffortBytes = 50
 )
 
 type roleSaveParams struct {
@@ -47,17 +48,24 @@ func (d *Daemon) roleGet(_ context.Context, raw json.RawMessage) (any, error) {
 		Role string `json:"role"`
 		ID   string `json:"id"`
 	}
-	if err := json.Unmarshal(raw, &p); err != nil {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
 	}
+	id := strings.TrimSpace(p.ID)
 	sel := strings.TrimSpace(p.Role)
-	if sel == "" {
-		sel = strings.TrimSpace(p.ID)
-	}
-	if sel == "" {
+	var (
+		r   store.Role
+		err error
+	)
+	switch {
+	case id != "":
+		r, err = d.store.Role(id)
+		sel = id
+	case sel != "":
+		r, err = d.store.FindRole(sel)
+	default:
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "role is required")
 	}
-	r, err := d.store.FindRole(sel)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", sel)
 	}
@@ -76,14 +84,14 @@ func (d *Daemon) normalizeRoleParams(p roleSaveParams) (store.Role, error) {
 		return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "role name is too long")
 	}
 	desc := strings.TrimSpace(p.Description)
-	if utf8.RuneCountInString(desc) > maxRoleDescRunes {
+	if len(desc) > maxRoleDescBytes {
 		return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "role description is too long")
 	}
 	agentName := strings.ToLower(strings.TrimSpace(p.Agent))
 	if agentName != "" {
 		agentName = agent.NormalizeName(agentName)
 		if !slices.Contains(agent.Known, agentName) {
-			return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "unknown agent %q", p.Agent)
+			return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "unknown agent %q (known: %s)", p.Agent, strings.Join(agent.Known, ", "))
 		}
 		if !agent.CanJoinDiscussion(agentName) {
 			return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "agent %q cannot be used for roles", agentName)
@@ -98,19 +106,17 @@ func (d *Daemon) normalizeRoleParams(p roleSaveParams) (store.Role, error) {
 	default:
 		return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "invalid permission %q", p.Permission)
 	}
-	color := p.Color
-	if color < 0 {
-		color = 0
+	if p.Color < 0 || p.Color >= store.RoleColorCount {
+		return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "invalid role color %d", p.Color)
 	}
-	color %= roleColorCount
 
 	wsID := strings.TrimSpace(p.DefaultWorkspaceID)
 	if wsID != "" {
-		if _, err := d.store.Workspace(wsID); errors.Is(err, store.ErrNotFound) {
-			return store.Role{}, rpc.Errorf(rpc.CodeNotFound, "workspace %q not found", wsID)
-		} else if err != nil {
-			return store.Role{}, rpc.Errorf(rpc.CodeInternal, "find workspace: %v", err)
+		w, err := d.workspace(wsID)
+		if err != nil {
+			return store.Role{}, err
 		}
+		wsID = w.ID
 	}
 
 	hosts := cleanStringSlice(p.ReadOnlyHosts)
@@ -124,8 +130,23 @@ func (d *Daemon) normalizeRoleParams(p roleSaveParams) (store.Role, error) {
 	if agentName == "" {
 		model, effort = "", ""
 	}
-	if agentName == "cursor" {
-		effort = ""
+	if len(model) > maxRoleModelBytes {
+		return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "role model is too long")
+	}
+	if len(effort) > maxRoleEffortBytes {
+		return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "role effort is too long")
+	}
+	if agentName != "" {
+		if agentName == "cursor" {
+			effort = ""
+		}
+		var catPtr *agent.ModelList
+		if cat, ok := d.cachedAgentModels(agentName); ok {
+			catPtr = &cat
+		}
+		if err := agent.ValidateModelWithCatalog(agentName, agent.Model{Name: model, Effort: effort}, catPtr); err != nil {
+			return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
+		}
 	}
 
 	return store.Role{
@@ -136,7 +157,7 @@ func (d *Daemon) normalizeRoleParams(p roleSaveParams) (store.Role, error) {
 		Model:              model,
 		Effort:             effort,
 		Permission:         perm,
-		Color:              color,
+		Color:              p.Color,
 		DefaultWorkspaceID: wsID,
 		ReadOnlyHosts:      hosts,
 		TrustedScripts:     scripts,
@@ -159,8 +180,8 @@ func cleanStringSlice(in []string) []string {
 
 func (d *Daemon) roleSave(_ context.Context, raw json.RawMessage) (any, error) {
 	var p roleSaveParams
-	if err := json.Unmarshal(raw, &p); err != nil {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
 	}
 	role, err := d.normalizeRoleParams(p)
 	if err != nil {
@@ -169,6 +190,9 @@ func (d *Daemon) roleSave(_ context.Context, raw json.RawMessage) (any, error) {
 	saved, err := d.store.SaveRole(role)
 	if errors.Is(err, store.ErrRoleNameTaken) {
 		return nil, rpc.Errorf(rpc.CodeConflict, "role %q already exists", role.Name)
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", role.ID)
 	}
 	if err != nil {
 		return nil, rpc.Errorf(rpc.CodeInternal, "save role: %v", err)
@@ -181,17 +205,24 @@ func (d *Daemon) roleDelete(_ context.Context, raw json.RawMessage) (any, error)
 		Role string `json:"role"`
 		ID   string `json:"id"`
 	}
-	if err := json.Unmarshal(raw, &p); err != nil {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
 	}
-	sel := strings.TrimSpace(p.ID)
-	if sel == "" {
-		sel = strings.TrimSpace(p.Role)
-	}
-	if sel == "" {
+	id := strings.TrimSpace(p.ID)
+	sel := strings.TrimSpace(p.Role)
+	var (
+		found store.Role
+		err   error
+	)
+	switch {
+	case id != "":
+		found, err = d.store.Role(id)
+		sel = id
+	case sel != "":
+		found, err = d.store.FindRole(sel)
+	default:
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "role is required")
 	}
-	found, err := d.store.FindRole(sel)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", sel)
 	}
@@ -208,8 +239,8 @@ func (d *Daemon) roleReorder(_ context.Context, raw json.RawMessage) (any, error
 	var p struct {
 		IDs []string `json:"ids"`
 	}
-	if err := json.Unmarshal(raw, &p); err != nil {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
 	}
 	if err := d.store.ReorderRoles(p.IDs); err != nil {
 		return nil, rpc.Errorf(rpc.CodeInternal, "reorder roles: %v", err)
@@ -221,16 +252,22 @@ func (d *Daemon) roleReorder(_ context.Context, raw json.RawMessage) (any, error
 	return map[string]any{"roles": roles}, nil
 }
 
-// pickPresetAgent 按优先顺序挑一个本机已安装且可加入群聊的 Agent；都未检测到时退回首选项。
+// pickPresetAgent 按优先顺序挑一个已启用（且已安装）并支持群聊的 Agent；都未启用时退回首选项。
 func (d *Daemon) pickPresetAgent(prefer ...string) string {
+	enabled := d.enabledAgents()
+	installedKnown := d.installedAgents() != nil
 	order := append(append([]string(nil), prefer...), "claude", "codex", "antigravity", "cursor", "grok")
 	for _, name := range order {
 		if !agent.CanJoinDiscussion(name) {
 			continue
 		}
-		if d.agentInstalled(name) {
-			return name
+		if len(enabled) > 0 && !slices.Contains(enabled, name) {
+			continue
 		}
+		if installedKnown && !d.agentInstalled(name) {
+			continue
+		}
+		return name
 	}
 	if len(prefer) > 0 {
 		return prefer[0]
@@ -276,8 +313,8 @@ func (d *Daemon) rolePresets(_ context.Context, raw json.RawMessage) (any, error
 		Roles []roleSaveParams `json:"roles,omitempty"`
 	}
 	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &p); err != nil {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
+		if err := rpc.Decode(raw, &p); err != nil {
+			return nil, err
 		}
 	}
 	templates := p.Roles
@@ -301,13 +338,19 @@ func (d *Daemon) rolePresets(_ context.Context, raw json.RawMessage) (any, error
 		}
 	}
 
-	var added []store.Role
+	// 先全量校验，避免中途出错造成半截写入
+	normalized := make([]store.Role, 0, len(templates))
 	for _, tpl := range templates {
 		role, err := d.normalizeRoleParams(tpl)
 		if err != nil {
 			return nil, err
 		}
 		role.ID = ""
+		normalized = append(normalized, role)
+	}
+
+	added := make([]store.Role, 0, len(normalized))
+	for _, role := range normalized {
 		saved, err := d.store.SaveRole(role)
 		if errors.Is(err, store.ErrRoleNameTaken) {
 			continue

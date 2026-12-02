@@ -248,8 +248,18 @@ func (s *Store) SetProjectPath(id, path string) error {
 }
 
 func (s *Store) DeleteProject(id string) error {
-	_, err := s.db.Exec(`DELETE FROM projects WHERE id=?`, id)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE roles SET default_workspace_id='' WHERE default_workspace_id IN (SELECT id FROM workspaces WHERE project_id=?)`, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM projects WHERE id=?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func scanProject(row interface{ Scan(...any) error }) (Project, error) {
@@ -356,8 +366,18 @@ func (s *Store) SetWorkspacePath(id, path, branch string) error {
 }
 
 func (s *Store) DeleteWorkspace(id string) error {
-	_, err := s.db.Exec(`DELETE FROM workspaces WHERE id=?`, id)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE roles SET default_workspace_id='' WHERE default_workspace_id=?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM workspaces WHERE id=?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 const workspaceCols = `id,project_id,name,path,kind,branch,base_ref,repos,created_at`
