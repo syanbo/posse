@@ -125,14 +125,15 @@ func sz(v float32) float32 { return float32(math.Round(float64(v * fsBody / rowB
 var spaceScale = []float32{0, 2, 4, 6, 8, 12, 16, 20, 24, 32}
 
 const (
-	cardPad    = 16
-	pageGap    = 12 // 任务页的外边距、栏间距与卡片间距一致
-	treeIndent = 16
-	hairline   = 0.5 // 分隔线的粗细：2 倍屏上一个物理像素，1pt 显粗；对齐时要让出它
-	focusRing  = 1   // 聚焦框的粗细：要一眼看得见，不跟着分隔线变细
-	guideWidth = 1   // 侧栏 worker 连线的粗细
-	guideRoom  = 3   // 连线拐过来停在状态图形、agent 图标前留的空
-	shadowDim  = 0.6 // 侧栏影子行（派到别的工作区的 worker）的不透明度
+	cardPad       = 16
+	pageGap       = 12 // 任务页的外边距、栏间距与卡片间距一致
+	treeIndent    = 16
+	hairline      = 0.5 // 分隔线的粗细：2 倍屏上一个物理像素，1pt 显粗；对齐时要让出它
+	focusRing     = 1   // 聚焦框的粗细：要一眼看得见，不跟着分隔线变细
+	dropMarkWidth = 1   // 拖动排序落点线的粗细，画在目标元素内边缘避免首尾行被折叠容器裁成半粗
+	guideWidth    = 1   // 侧栏 worker 连线的粗细
+	guideRoom     = 3   // 连线拐过来停在状态图形、agent 图标前留的空
+	shadowDim     = 0.6 // 侧栏影子行（派到别的工作区的 worker）的不透明度
 )
 
 const hostLandingPad = 24

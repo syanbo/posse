@@ -435,9 +435,9 @@ func navDropMark(c *ui.Context, slot ui.Element, after bool) {
 	slot.DrawOver(func(p *ui.Painter, r ui.Rect) {
 		y := r.Y
 		if after {
-			y = r.Y + r.H - 2
+			y = r.Y + r.H - dropMarkWidth
 		}
-		p.Fill(ui.Rect{X: r.X + 4, Y: y, W: r.W - 8, H: 2}, accent, 1)
+		p.Fill(ui.Rect{X: r.X + 4, Y: y, W: r.W - 8, H: dropMarkWidth}, accent, full(dropMarkWidth))
 	})
 }
 

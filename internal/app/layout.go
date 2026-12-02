@@ -1499,7 +1499,7 @@ func (a *app) columnStrip(c *ui.Context, w *workspace, i int) {
 		if g, over := ui.DragOver[tabDrag](tail); over && g.ws == w.ID && a.colOf(g.key) != i && col.id != "" {
 			accent := c.Theme().Accent
 			tail.DrawOver(func(p *ui.Painter, r ui.Rect) {
-				p.Fill(ui.Rect{X: r.X, Y: r.Y + 8, W: 2, H: r.H - 16}, accent, 1)
+				p.Fill(ui.Rect{X: r.X, Y: r.Y + 8, W: dropMarkWidth, H: r.H - 16}, accent, full(dropMarkWidth))
 			})
 		}
 		if g, ok := ui.Drop[tabDrag](tail); ok && g.ws == w.ID && a.colOf(g.key) != i {

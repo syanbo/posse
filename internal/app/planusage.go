@@ -536,15 +536,15 @@ func (a *app) reorderableUsage(c *ui.Context, e ui.Element, us []usage.Usage, ag
 	}
 }
 
-// usageDropMark 把落点线画在分组分隔线的位置并对齐全宽，避免贴在图标和标题上。
+// usageDropMark 把落点线画在分组边缘并对齐全宽，避免贴在图标和标题上。
 func usageDropMark(c *ui.Context, e ui.Element, after bool) {
 	accent := c.Theme().Accent
 	e.DrawOver(func(p *ui.Painter, r ui.Rect) {
-		y := r.Y - 1
+		y := r.Y
 		if after {
-			y = r.Y + r.H - 1
+			y = r.Y + r.H - dropMarkWidth
 		}
-		p.Fill(ui.Rect{X: r.X, Y: y, W: r.W, H: 2}, accent, 1)
+		p.Fill(ui.Rect{X: r.X, Y: y, W: r.W, H: dropMarkWidth}, accent, full(dropMarkWidth))
 	})
 }
 

@@ -1427,23 +1427,23 @@ func (a *app) reorderTabs(w *workspace, from, to string) {
 }
 
 // dropMark 在拖动排序的目标上画一道强调色的线表示落点，after 表示落在它后面（下面或右边）；
-// across 表示横排，线是竖的。
+// across 表示横排，线是竖的。始终画在元素内边缘，避免首尾行被折叠容器裁剪成半粗。
 func dropMark(c *ui.Context, e ui.Element, after, across bool) {
 	accent := c.Theme().Accent
 	e.DrawOver(func(p *ui.Painter, r ui.Rect) {
 		if across {
 			x := r.X
 			if after {
-				x = r.X + r.W - 2
+				x = r.X + r.W - dropMarkWidth
 			}
-			p.Fill(ui.Rect{X: x, Y: r.Y + 4, W: 2, H: r.H - 8}, accent, 1)
+			p.Fill(ui.Rect{X: x, Y: r.Y + 4, W: dropMarkWidth, H: r.H - 8}, accent, full(dropMarkWidth))
 			return
 		}
-		y := r.Y - 1
+		y := r.Y
 		if after {
-			y = r.Y + r.H - 1
+			y = r.Y + r.H - dropMarkWidth
 		}
-		p.Fill(ui.Rect{X: r.X + 8, Y: y, W: r.W - 16, H: 2}, accent, 1)
+		p.Fill(ui.Rect{X: r.X + 8, Y: y, W: r.W - 16, H: dropMarkWidth}, accent, full(dropMarkWidth))
 	})
 }
 
