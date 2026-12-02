@@ -3,6 +3,16 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.1.51
+
+- 看桌面支持自定义双指滚动方向，可在设置中按个人习惯切换自然滚动或传统滚动方向。
+- 优化 iPhone Duo 桌面键盘布局与输入法切换体验；同步桌面端飞书分身角标与套餐用量排序，并移除主机详情中的开机自启项。
+
+### English
+
+- Added customizable two-finger scroll direction in Remote Desktop so you can switch between natural and traditional scrolling.
+- Improved iPhone Duo desktop keyboard layout and IME switching; synced Feishu clone badges and Plan Usage ordering with desktop, and removed the startup launch toggle from Host Details.
+
 ## 0.1.50
 
 - 支持 iPhone Duo 半折笔记本布局与折痕避让：展开与半折态自动避开折痕并适配屏幕比例，同步修正折叠方向锁边界、触控板缩放锚点与键盘遮挡问题。
