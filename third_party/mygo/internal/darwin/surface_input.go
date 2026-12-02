@@ -79,13 +79,25 @@ func (s *surface) selectedRange() nsRange {
 	return nsRange{Location: uint(units(doc[:start])), Length: uint(units(doc[start:end]))}
 }
 
+// clampNSRange clamps r into [0, limit] without unsigned addition wraparound. (Posse)
+func clampNSRange(r nsRange, limit int) (lo, hi int) {
+	if limit <= 0 {
+		return 0, 0
+	}
+	maxOff := uint(limit)
+	start := min(r.Location, maxOff)
+	end := start + min(r.Length, maxOff-start)
+	return int(start), int(end)
+}
+
 // textRange converts a range of the document, in UTF-16 units, into runes
 // of TextInputState.Text: a range in the marked text stands for the
 // selection it replaces.
 func (s *surface) textRange(r nsRange) (from, to int) {
 	doc, start, end := s.document()
-	lo := runeAt(doc, int(min(r.Location, uint(1<<31))))
-	hi := runeAt(doc, int(min(r.Location+r.Length, uint(1<<31))))
+	uLo, uHi := clampNSRange(r, 1<<31)
+	lo := runeAt(doc, uLo)
+	hi := runeAt(doc, uHi)
 	if s.marked == "" {
 		return lo, hi
 	}
@@ -108,11 +120,8 @@ func (s *surface) textRange(r nsRange) (from, to int) {
 
 func (s *surface) substring(r nsRange, actual *nsRange) id {
 	if c := s.input.Client; c != nil {
-		// Posse: clamp without uint wraparound when AppKit passes NSNotFound or huge lengths.
-		const maxOff = uint(1 << 31)
-		start := min(r.Location, maxOff)
-		end := start + min(r.Length, maxOff-start)
-		text, rangeUsed := c.TextForRange(platform.TextRange{Start: int(start), End: int(end)})
+		start, end := clampNSRange(r, 1<<31)
+		text, rangeUsed := c.TextForRange(platform.TextRange{Start: start, End: end})
 		if actual != nil {
 			*actual = nsRange{Location: uint(rangeUsed.Start), Length: uint(max(0, rangeUsed.End-rangeUsed.Start))}
 		}
@@ -120,8 +129,7 @@ func (s *surface) substring(r nsRange, actual *nsRange) id {
 	}
 	doc, _, _ := s.document()
 	u := utf16.Encode(doc)
-	lo := int(min(r.Location, uint(len(u))))
-	hi := int(min(uint(lo)+r.Length, uint(len(u))))
+	lo, hi := clampNSRange(r, len(u))
 	if actual != nil {
 		*actual = nsRange{Location: uint(lo), Length: uint(hi - lo)}
 	}
@@ -166,11 +174,8 @@ func clientRange(r nsRange) *platform.TextRange {
 	if r.Location == nsNotFound {
 		return nil
 	}
-	// Posse: clamp without uint wraparound.
-	const maxOff = uint(1 << 31)
-	start := min(r.Location, maxOff)
-	end := start + min(r.Length, maxOff-start)
-	v := platform.TextRange{Start: int(start), End: int(end)}
+	start, end := clampNSRange(r, 1<<31)
+	v := platform.TextRange{Start: start, End: end}
 	return &v
 }
 

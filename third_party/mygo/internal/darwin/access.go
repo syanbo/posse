@@ -797,8 +797,7 @@ func registerAccessClass() {
 				return
 			}
 			u := utf16.Encode([]rune(el.node.Value))
-			lo := int(min(r.Location, uint(len(u))))
-			hi := int(min(uint(lo)+r.Length, uint(len(u))))
+			lo, hi := clampNSRange(r, len(u))
 			start := len(utf16.Decode(u[:lo]))
 			end := start + len(utf16.Decode(u[lo:hi]))
 			el.s.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: el.node.ID, Action: platform.AccessSelectText, From: start, To: end})
@@ -810,8 +809,7 @@ func registerAccessClass() {
 				return 0
 			}
 			u := utf16.Encode([]rune(el.node.Value))
-			lo := int(min(r.Location, uint(len(u))))
-			hi := int(min(uint(lo)+r.Length, uint(len(u))))
+			lo, hi := clampNSRange(r, len(u))
 			return nsString(string(utf16.Decode(u[lo:hi])))
 		}),
 		// The formats of a rich text's runs, as NSTextView gives them, in

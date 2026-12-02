@@ -374,15 +374,26 @@ func withPool(fn func()) {
 
 const nsUTF8StringEncoding = 4
 
+// sanitizeUTF8 replaces each invalid UTF-8 byte with U+FFFD so UTF-16 lengths
+// match rope/[]rune without allocating an intermediate rune slice. (Posse)
+func sanitizeUTF8(s string) string {
+	if utf8.ValidString(s) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 // nsString returns an autoreleased NSString.
 func nsString(s string) id {
 	// Posse: initWithBytes:length:encoding:NSUTF8StringEncoding returns nil
 	// on invalid UTF-8 (such as GBK/GB18030 CSV files), which crashes ObjC
-	// callers like [[NSAttributedString alloc] initWithString:]. Replace each
-	// invalid byte with U+FFFD so UTF-16 lengths stay aligned with rope/[]rune.
-	if !utf8.ValidString(s) {
-		s = string([]rune(s))
-	}
+	// callers like [[NSAttributedString alloc] initWithString:].
+	s = sanitizeUTF8(s)
 	b := unsafe.StringData(s)
 	str := send(send(class("NSString"), "alloc"), "initWithBytes:length:encoding:",
 		uintptr(unsafe.Pointer(b)), uintptr(len(s)), nsUTF8StringEncoding)

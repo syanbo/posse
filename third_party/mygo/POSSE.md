@@ -90,7 +90,7 @@ github.com/egoist/mygo v0.7.4 的副本，go.mod 用 replace 指向这里。去�
 
 `cmd/mygo/build.go`：`productionTags` 改按 Go `cmd/internal/quoted.Split` 与 `tagsFlag.Set` 边界解析 `GOFLAGS`，不再用 `strings.Fields` 拆词，避免把引号包裹的 `-ldflags` 等参数值内部出现的 `-tags=...` 误读为构建标签。测试见 `cmd/mygo/build_tags_test.go`。
 
-`internal/darwin/objc.go`、`internal/darwin/surface_input.go`、`internal/text/coretext_darwin.go`：`nsString` 和 `cfString` 在遇到非法 UTF-8（如 GBK/GB18030 编码的 CSV 或文本文件）时先经 `string([]rune(s))` 逐字节替换为 `U+FFFD`（保持与 `rope`/`[]rune` 一致的 UTF-16 长度），`nsString` 兜底不返回 `nil`，避免 macOS 输入法回调 `attributedSubstringForProposedRange:actualRange:` 或辅助功能将 `nil` 传给 `[[NSAttributedString alloc] initWithString:]` / `NSMutableDictionary` 触发 `NSInvalidArgumentException` 崩溃；`surface_input.go` 的 `substring` 与 `clientRange` 夹紧范围时避免无符号加法溢出。测试见 `internal/darwin/posse_nsstring_test.go`、`internal/text/posse_cfstring_test.go`。
+`internal/darwin/objc.go`、`internal/darwin/surface_input.go`、`internal/darwin/access.go`、`internal/darwin/access_text.go`、`internal/text/coretext_darwin.go`：`nsString`（经 `sanitizeUTF8`）和 `cfString` 在遇到非法 UTF-8（如 GBK/GB18030 编码的 CSV 或文本文件）时先将非法字节逐字节替换为 `U+FFFD`（保持与 `rope`/`[]rune` 一致的 UTF-16 长度），`nsString` 兜底不返回 `nil`，避免 macOS 输入法回调 `attributedSubstringForProposedRange:actualRange:` 或辅助功能将 `nil` 传给 `[[NSAttributedString alloc] initWithString:]` / `NSMutableDictionary` 触发 `NSInvalidArgumentException` 崩溃；新增 `clampNSRange` 统一保护 `surface_input.go`、`access.go` 与 `access_text.go` 的 `nsRange` 夹紧，避免无符号加法溢出或切片越界。测试见 `internal/darwin/posse_nsstring_test.go`、`internal/text/posse_cfstring_test.go`。
 
 ## 升级 mygo
 

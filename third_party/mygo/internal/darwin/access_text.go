@@ -15,8 +15,7 @@ import (
 func attributedAccessString(n *platform.AccessNode, r nsRange) id {
 	runes := []rune(n.Value)
 	u := utf16.Encode(runes)
-	lo := int(min(r.Location, uint(len(u))))
-	hi := int(min(uint(lo)+r.Length, uint(len(u))))
+	lo, hi := clampNSRange(r, len(u))
 	str := nsString(string(utf16.Decode(u[lo:hi])))
 	as := autorelease(send(send(class("NSMutableAttributedString"), "alloc"), "initWithString:", uintptr(str)))
 	if hi == lo {

@@ -93,5 +93,27 @@ func TestPosseSurfaceSubstringInvalidUTF8AndOverflowRange(t *testing.T) {
 		if cr == nil || cr.Start != 1<<31 || cr.End != 1<<31 {
 			t.Fatalf("clientRange overflow = %+v", cr)
 		}
+
+		// 非 client 分支的 textRange、substring 和辅助功能 attributedAccessString 遇到回绕长度时不越界 panic。
+		plain := &surface{input: platform.TextInputState{Active: true, Text: "abcdef"}}
+		if from, to := plain.textRange(nsRange{Location: 1, Length: ^uint(0)}); from != 1 || to != 6 {
+			t.Fatalf("textRange overflow = (%d, %d), want (1, 6)", from, to)
+		}
+		var plainActual nsRange
+		plainAS := plain.substring(nsRange{Location: 1, Length: ^uint(0)}, &plainActual)
+		if plainAS == 0 || plainActual.Location != 1 || plainActual.Length != 5 {
+			t.Fatalf("plain substring overflow = (0x%x, %+v)", plainAS, plainActual)
+		}
+		if got := goString(send(plainAS, "string")); got != "bcdef" {
+			t.Fatalf("plain substring text = %q, want %q", got, "bcdef")
+		}
+		node := platform.AccessNode{Value: "abcdef"}
+		accAS := attributedAccessString(&node, nsRange{Location: 1, Length: ^uint(0)})
+		if accAS == 0 {
+			t.Fatal("attributedAccessString overflow returned nil")
+		}
+		if got := goString(send(accAS, "string")); got != "bcdef" {
+			t.Fatalf("attributedAccessString text = %q, want %q", got, "bcdef")
+		}
 	})
 }
