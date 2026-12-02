@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"unicode"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -502,6 +503,10 @@ func fontSmoothing() bool {
 func cfString(s string) uintptr {
 	if s == "" {
 		return ct.stringWithBytes(0, nil, 0, cfStringEncodingUTF8, false)
+	}
+	// Posse: CFStringCreateWithBytes returns NULL on invalid UTF-8, which would crash CFRelease.
+	if !utf8.ValidString(s) {
+		s = string([]rune(s))
 	}
 	b := []byte(s)
 	return ct.stringWithBytes(0, &b[0], len(b), cfStringEncodingUTF8, false)

@@ -1,0 +1,97 @@
+//go:build darwin
+
+package darwin
+
+import (
+	"testing"
+	"unicode/utf16"
+
+	"github.com/egoist/mygo/internal/platform"
+)
+
+type stubTextClient struct {
+	text string
+	got  platform.TextRange
+}
+
+func (c *stubTextClient) TextForRange(r platform.TextRange) (string, platform.TextRange) {
+	c.got = r
+	u := len(utf16.Encode([]rune(c.text)))
+	return c.text, platform.TextRange{Start: 0, End: u}
+}
+
+func (c *stubTextClient) Selection() platform.TextSelection       { return platform.TextSelection{} }
+func (c *stubTextClient) MarkedRange() (platform.TextRange, bool) { return platform.TextRange{}, false }
+func (c *stubTextClient) ReplaceText(*platform.TextRange, string) {}
+func (c *stubTextClient) SetMarkedText(*platform.TextRange, string, platform.TextRange) {
+}
+func (c *stubTextClient) UnmarkText() {}
+func (c *stubTextClient) BoundsForRange(platform.TextRange) (platform.RectF, platform.TextRange, bool) {
+	return platform.RectF{}, platform.TextRange{}, false
+}
+func (c *stubTextClient) IndexForPoint(float64, float64) (int, bool) { return 0, false }
+
+func TestPosseNSStringInvalidUTF8(t *testing.T) {
+	load()
+	withPool(func() {
+		// 模拟 GBK/GB18030 CSV 原始字节（不含 NUL，按文本打开但非合法 UTF-8）。
+		gbk := string([]byte{0xD3, 0xC3, 0xBB, 0xA7, 'I', 'D', ',', '1', '2', '3'})
+		for _, tc := range []struct {
+			name string
+			in   string
+			want string
+		}{
+			{name: "empty", in: "", want: ""},
+			{name: "utf8", in: "用户ID,123\n", want: "用户ID,123\n"},
+			{name: "utf8_bom", in: "\xef\xbb\xbfid,name", want: "id,name"},
+			{name: "embedded_nul", in: "a\x00b", want: "a\x00b"},
+			{name: "gbk_invalid_utf8", in: gbk, want: string([]rune(gbk))},
+			{name: "truncated_utf8", in: "ok,\xe4\xb8", want: "ok,\uFFFD\uFFFD"},
+			{name: "emoji", in: "a😀b", want: "a😀b"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ns := nsString(tc.in)
+				if ns == 0 {
+					t.Fatalf("nsString(%q) returned nil", tc.in)
+				}
+				if got := goString(ns); got != tc.want {
+					t.Fatalf("goString(nsString(%q)) = %q, want %q", tc.in, got, tc.want)
+				}
+			})
+		}
+	})
+}
+
+func TestPosseSurfaceSubstringInvalidUTF8AndOverflowRange(t *testing.T) {
+	load()
+	withPool(func() {
+		// 复现 macOS 输入法在聚焦非 UTF-8 编辑器时调用 attributedSubstringForProposedRange:actualRange:。
+		gbk := string([]byte{0xD3, 0xC3, 0xBB, 0xA7, ',', 'a', 'b', 'c'})
+		client := &stubTextClient{text: gbk}
+		s := &surface{input: platform.TextInputState{Active: true, Client: client}}
+
+		wantUnits := uint(len(utf16.Encode([]rune(gbk))))
+		var actual nsRange
+		as := s.substring(nsRange{Location: 0, Length: wantUnits}, &actual)
+		if as == 0 {
+			t.Fatal("substring returned nil NSAttributedString")
+		}
+		gotLen := sendInt(send(as, "string"), "length")
+		if actual.Location != 0 || actual.Length != wantUnits {
+			t.Fatalf("actual = %+v, want {Location:0 Length:%d}", actual, wantUnits)
+		}
+		if gotLen != int(actual.Length) {
+			t.Fatalf("NSAttributedString UTF-16 length = %d, want %d", gotLen, actual.Length)
+		}
+
+		// 大范围溢出不回绕成 Start > End。
+		_ = s.substring(nsRange{Location: ^uint(0) - 5, Length: 100}, nil)
+		if client.got.Start != 1<<31 || client.got.End != 1<<31 {
+			t.Fatalf("overflow range = %+v, want {Start:%d End:%d}", client.got, 1<<31, 1<<31)
+		}
+		cr := clientRange(nsRange{Location: ^uint(0) - 5, Length: 100})
+		if cr == nil || cr.Start != 1<<31 || cr.End != 1<<31 {
+			t.Fatalf("clientRange overflow = %+v", cr)
+		}
+	})
+}

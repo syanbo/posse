@@ -108,7 +108,11 @@ func (s *surface) textRange(r nsRange) (from, to int) {
 
 func (s *surface) substring(r nsRange, actual *nsRange) id {
 	if c := s.input.Client; c != nil {
-		text, rangeUsed := c.TextForRange(platform.TextRange{Start: int(min(r.Location, uint(1<<31))), End: int(min(r.Location+r.Length, uint(1<<31)))})
+		// Posse: clamp without uint wraparound when AppKit passes NSNotFound or huge lengths.
+		const maxOff = uint(1 << 31)
+		start := min(r.Location, maxOff)
+		end := start + min(r.Length, maxOff-start)
+		text, rangeUsed := c.TextForRange(platform.TextRange{Start: int(start), End: int(end)})
 		if actual != nil {
 			*actual = nsRange{Location: uint(rangeUsed.Start), Length: uint(max(0, rangeUsed.End-rangeUsed.Start))}
 		}
@@ -162,7 +166,11 @@ func clientRange(r nsRange) *platform.TextRange {
 	if r.Location == nsNotFound {
 		return nil
 	}
-	v := platform.TextRange{Start: int(min(r.Location, uint(1<<31))), End: int(min(r.Location+r.Length, uint(1<<31)))}
+	// Posse: clamp without uint wraparound.
+	const maxOff = uint(1 << 31)
+	start := min(r.Location, maxOff)
+	end := start + min(r.Length, maxOff-start)
+	v := platform.TextRange{Start: int(start), End: int(end)}
 	return &v
 }
 

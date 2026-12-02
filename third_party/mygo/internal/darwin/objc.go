@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -375,10 +376,20 @@ const nsUTF8StringEncoding = 4
 
 // nsString returns an autoreleased NSString.
 func nsString(s string) id {
+	// Posse: initWithBytes:length:encoding:NSUTF8StringEncoding returns nil
+	// on invalid UTF-8 (such as GBK/GB18030 CSV files), which crashes ObjC
+	// callers like [[NSAttributedString alloc] initWithString:]. Replace each
+	// invalid byte with U+FFFD so UTF-16 lengths stay aligned with rope/[]rune.
+	if !utf8.ValidString(s) {
+		s = string([]rune(s))
+	}
 	b := unsafe.StringData(s)
 	str := send(send(class("NSString"), "alloc"), "initWithBytes:length:encoding:",
 		uintptr(unsafe.Pointer(b)), uintptr(len(s)), nsUTF8StringEncoding)
 	runtime.KeepAlive(s)
+	if str == 0 {
+		return autorelease(send(send(class("NSString"), "alloc"), "init"))
+	}
 	return autorelease(str)
 }
 
