@@ -251,6 +251,8 @@ func (a *app) build(c *ui.Context) {
 	a.targetDirectoryDialog(c)
 	a.hostDialog(c)
 	a.sshAuthDialog(c)
+	a.pluginDeviceDialogs(c)
+	a.pluginSettingsDialogs(c)
 	a.pauseHiddenVideos()
 	if owner := a.windowOwner(); owner != nil {
 		modalOpen := c.ModalOpen()

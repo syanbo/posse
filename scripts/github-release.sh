@@ -29,6 +29,14 @@ for arch in arm64 amd64; do
 	cp "$dmg" "$work/Posse-$version-$arch.dmg"
 done
 
+# 若本次发布目录里已打出官方插件归档与签名清单（build/release/<版本>/plugins/），一并作为 Release 附件上传。
+if [ -d "$out/plugins" ]; then
+	for f in "$out/plugins"/posse.*.zip "$out/plugins"/posse.*-manifest.json; do
+		[ -f "$f" ] || continue
+		cp "$f" "$work/"
+	done
+fi
+
 notes=$work/notes.md
 {
 	echo "Apple 芯片下载 \`Posse-$version-arm64.dmg\`，Intel 芯片下载 \`Posse-$version-amd64.dmg\`。"
@@ -41,10 +49,16 @@ if [ "$(grep -c . "$notes")" -le 2 ]; then
 	exit 1
 fi
 
+set -- "$work"/*.dmg
+for f in "$work"/posse.*.zip "$work"/posse.*-manifest.json; do
+	[ -f "$f" ] || continue
+	set -- "$@" "$f"
+done
+
 if gh release view "$tag" >/dev/null 2>&1; then
 	gh release edit "$tag" --title "Posse $version" --notes-file "$notes"
-	gh release upload "$tag" "$work"/*.dmg --clobber
+	gh release upload "$tag" "$@" --clobber
 else
-	gh release create "$tag" --verify-tag --title "Posse $version" --notes-file "$notes" "$work"/*.dmg
+	gh release create "$tag" --verify-tag --title "Posse $version" --notes-file "$notes" "$@"
 fi
 gh release view "$tag" --json url -q .url

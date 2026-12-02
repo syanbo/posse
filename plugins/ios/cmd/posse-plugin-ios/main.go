@@ -21,7 +21,6 @@ import (
 	"posse/internal/deviceui"
 	"posse/internal/plugin"
 	"posse/plugins/ios/internal/iossim"
-	"posse/plugins/ios/internal/ocr"
 )
 
 //go:embed ios_guide.md
@@ -48,6 +47,7 @@ type iosPluginServer struct {
 
 	mu       sync.Mutex
 	surfaces map[string]*iosSurface
+	snaps    map[string]*deviceui.SnapshotStore
 	nextSeq  uint64
 	fps      int
 	accurate bool
@@ -74,6 +74,7 @@ func main() {
 	srv := &iosPluginServer{
 		conn:     conn,
 		surfaces: map[string]*iosSurface{},
+		snaps:    map[string]*deviceui.SnapshotStore{},
 		fps:      60,
 		accurate: true,
 	}
@@ -98,6 +99,7 @@ func (s *iosPluginServer) registerHandlers() {
 	s.conn.Handle("plugin.shutdown", s.handleShutdown)
 	s.conn.Handle("device.list", s.handleDeviceList)
 	s.conn.Handle("device.boot", s.handleDeviceBoot)
+	s.conn.Handle("device.shutdown", s.handleDeviceShutdown)
 	s.conn.Handle("surface.open", s.handleSurfaceOpen)
 	s.conn.Handle("surface.close", s.handleSurfaceClose)
 	s.conn.Handle("surface.input", s.handleSurfaceInput)
@@ -180,6 +182,23 @@ func (s *iosPluginServer) handleDeviceBoot(ctx context.Context, raw json.RawMess
 		return nil, &plugin.RPCError{Code: "unavailable", Message: err.Error()}
 	}
 	if err := tc.Boot(ctx, p.DeviceID); err != nil {
+		return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+	}
+	return map[string]bool{"ok": true}, nil
+}
+
+func (s *iosPluginServer) handleDeviceShutdown(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		DeviceID string `json:"deviceId"`
+	}
+	if err := json.Unmarshal(raw, &p); err != nil || p.DeviceID == "" {
+		return nil, &plugin.RPCError{Code: "bad_request", Message: "deviceId required"}
+	}
+	tc, err := iossim.DiscoverToolchain("")
+	if err != nil {
+		return nil, &plugin.RPCError{Code: "unavailable", Message: err.Error()}
+	}
+	if err := tc.Shutdown(ctx, p.DeviceID); err != nil {
 		return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 	}
 	return map[string]bool{"ok": true}, nil
@@ -450,14 +469,15 @@ func (s *iosPluginServer) handleToolbarAction(ctx context.Context, raw json.RawM
 
 func (s *iosPluginServer) handleCLIExec(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
-		Args []string `json:"args"`
-		JSON bool     `json:"json"`
+		Args  []string `json:"args"`
+		JSON  bool     `json:"json"`
+		Stdin string   `json:"stdin,omitempty"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, &plugin.RPCError{Code: "bad_request", Message: err.Error()}
 	}
 	var outBuf, errBuf bytes.Buffer
-	code := s.runIOSCLI(ctx, p.Args, p.JSON, &outBuf, &errBuf)
+	code := s.runIOSCLI(ctx, p.Args, p.JSON, p.Stdin, &outBuf, &errBuf)
 	return map[string]any{
 		"stdout":   outBuf.String(),
 		"stderr":   errBuf.String(),
@@ -486,248 +506,6 @@ func resolveBootedSimulator(ctx context.Context, tc iossim.Toolchain, want strin
 		return iossim.Device{}, errors.New("no booted iOS simulator found")
 	}
 	return booted[0], nil
-}
-
-func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON bool, out, errOut *bytes.Buffer) int {
-	var clean []string
-	for _, a := range args {
-		if a == "--json" {
-			asJSON = true
-			continue
-		}
-		clean = append(clean, a)
-	}
-	if len(clean) == 0 || clean[0] == "-h" || clean[0] == "--help" || clean[0] == "help" {
-		fmt.Fprintln(out, "Usage: posse ios <guide|devices|observe|screenshot|boot|shutdown|install|launch|stop|open-url|sim|logs> [options]")
-		return 0
-	}
-	sub := clean[0]
-	rest := clean[1:]
-
-	emit := func(v any, human func()) int {
-		if asJSON {
-			b, _ := json.Marshal(map[string]any{"ok": true, "result": v})
-			fmt.Fprintln(out, string(b))
-			return 0
-		}
-		human()
-		return 0
-	}
-	fail := func(err error) int {
-		if asJSON {
-			b, _ := json.Marshal(map[string]any{"ok": false, "error": map[string]string{"message": err.Error()}})
-			fmt.Fprintln(out, string(b))
-			return 1
-		}
-		fmt.Fprintf(errOut, "posse ios %s: %v\n", sub, err)
-		return 1
-	}
-
-	if sub == "guide" {
-		if len(rest) > 0 && rest[0] == "--skill" {
-			fmt.Fprint(out, "---\nname: posse-ios\ndescription: \"Inspect, debug, and control local iOS simulators with posse ios.\"\n---\n\nBefore running any `posse ios` command, run `posse ios guide`.\n")
-			return 0
-		}
-		fmt.Fprint(out, iosGuide)
-		return 0
-	}
-
-	tc, err := iossim.DiscoverToolchain("")
-	if err != nil {
-		return fail(err)
-	}
-
-	switch sub {
-	case "devices":
-		sims, err := tc.ListDevices(ctx)
-		if err != nil {
-			return fail(err)
-		}
-		return emit(map[string]any{"devices": sims}, func() {
-			for _, d := range sims {
-				fmt.Fprintf(out, "%s\t%s\t%s\t%s\n", d.UDID, d.Name, d.Runtime, d.State)
-			}
-		})
-
-	case "boot":
-		if len(rest) == 0 {
-			return fail(errors.New("usage: posse ios boot <udid>"))
-		}
-		if err := tc.Boot(ctx, rest[0]); err != nil {
-			return fail(err)
-		}
-		return emit(map[string]string{"udid": rest[0], "state": "Booted"}, func() {
-			fmt.Fprintf(out, "Booted simulator %s\n", rest[0])
-		})
-
-	case "shutdown":
-		if len(rest) == 0 {
-			return fail(errors.New("usage: posse ios shutdown <udid>"))
-		}
-		if err := tc.Shutdown(ctx, rest[0]); err != nil {
-			return fail(err)
-		}
-		return emit(map[string]string{"udid": rest[0], "state": "Shutdown"}, func() {
-			fmt.Fprintf(out, "Shut down simulator %s\n", rest[0])
-		})
-
-	case "install":
-		if len(rest) < 2 {
-			return fail(errors.New("usage: posse ios install <udid> <app-path>"))
-		}
-		if err := tc.Install(ctx, rest[0], rest[1]); err != nil {
-			return fail(err)
-		}
-		return emit(map[string]bool{"installed": true}, func() {
-			fmt.Fprintf(out, "Installed %s on %s\n", rest[1], rest[0])
-		})
-
-	case "launch":
-		if len(rest) < 2 {
-			return fail(errors.New("usage: posse ios launch <udid> <bundle-id>"))
-		}
-		pid, err := tc.Launch(ctx, rest[0], rest[1], rest[2:]...)
-		if err != nil {
-			return fail(err)
-		}
-		return emit(map[string]string{"pid": pid}, func() {
-			fmt.Fprintf(out, "Launched %s (%s)\n", rest[1], pid)
-		})
-
-	case "stop":
-		if len(rest) < 2 {
-			return fail(errors.New("usage: posse ios stop <udid> <bundle-id>"))
-		}
-		if err := tc.Terminate(ctx, rest[0], rest[1]); err != nil {
-			return fail(err)
-		}
-		return emit(map[string]bool{"stopped": true}, func() {
-			fmt.Fprintf(out, "Stopped %s on %s\n", rest[1], rest[0])
-		})
-
-	case "open-url":
-		if len(rest) < 2 {
-			return fail(errors.New("usage: posse ios open-url <udid> <url>"))
-		}
-		if err := tc.OpenURL(ctx, rest[0], rest[1]); err != nil {
-			return fail(err)
-		}
-		return emit(map[string]bool{"opened": true}, func() {
-			fmt.Fprintf(out, "Opened %s on %s\n", rest[1], rest[0])
-		})
-
-	case "observe":
-		udid, useOCR, query := parseObserveArgs(rest)
-		dev, err := resolveBootedSimulator(ctx, tc, udid)
-		if err != nil {
-			return fail(err)
-		}
-		var obs *deviceui.Observation
-		if useOCR {
-			tmpPath := filepath.Join(os.TempDir(), fmt.Sprintf("posse-ios-ocr-%d.png", time.Now().UnixNano()))
-			defer os.Remove(tmpPath)
-			if err := tc.Screenshot(ctx, dev.UDID, tmpPath); err != nil {
-				return fail(err)
-			}
-			f, err := os.Open(tmpPath)
-			if err != nil {
-				return fail(err)
-			}
-			cfg, _, derr := image.DecodeConfig(f)
-			f.Close()
-			if derr != nil {
-				return fail(derr)
-			}
-			boxes, err := ocr.RecognizeFile(ctx, tmpPath, ocr.Options{Accurate: s.accurate})
-			if err != nil {
-				return fail(err)
-			}
-			obs = ocr.ToObservation(boxes, cfg.Width, cfg.Height, "ocr")
-		} else {
-			obs, err = iossim.ObserveHeadless(ctx, tc, dev.UDID)
-			if err != nil {
-				return fail(err)
-			}
-		}
-		filtered, err := deviceui.Filter(obs, deviceui.FilterOptions{Query: query})
-		if err != nil {
-			return fail(err)
-		}
-		return emit(filtered, func() {
-			fmt.Fprint(out, deviceui.FormatText(filtered))
-		})
-
-	case "screenshot":
-		udid, outPath := parseScreenshotArgs(rest)
-		dev, err := resolveBootedSimulator(ctx, tc, udid)
-		if err != nil {
-			return fail(err)
-		}
-		if outPath == "" {
-			outPath = filepath.Join(os.TempDir(), fmt.Sprintf("posse-ios-%d.png", time.Now().UnixMilli()))
-		}
-		if err := tc.Screenshot(ctx, dev.UDID, outPath); err != nil {
-			return fail(err)
-		}
-		return emit(map[string]string{"udid": dev.UDID, "path": outPath}, func() {
-			fmt.Fprintln(out, outPath)
-		})
-
-	case "logs":
-		udid, _ := parseScreenshotArgs(rest)
-		dev, err := resolveBootedSimulator(ctx, tc, udid)
-		if err != nil {
-			return fail(err)
-		}
-		logs, err := tc.ReadLogs(ctx, dev.UDID, "1m", "", 100)
-		if err != nil {
-			return fail(err)
-		}
-		return emit(map[string]string{"udid": dev.UDID, "logs": logs}, func() {
-			fmt.Fprintln(out, logs)
-		})
-
-	default:
-		return fail(fmt.Errorf("unknown subcommand %q (run `posse ios guide`)", sub))
-	}
-}
-
-func parseObserveArgs(args []string) (udid string, useOCR bool, query string) {
-	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "--ocr":
-			useOCR = true
-		case "-u", "--udid":
-			if i+1 < len(args) {
-				i++
-				udid = args[i]
-			}
-		case "-q", "--query":
-			if i+1 < len(args) {
-				i++
-				query = args[i]
-			}
-		}
-	}
-	return udid, useOCR, query
-}
-
-func parseScreenshotArgs(args []string) (udid, outPath string) {
-	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "-u", "--udid":
-			if i+1 < len(args) {
-				i++
-				udid = args[i]
-			}
-		case "-o", "--out":
-			if i+1 < len(args) {
-				i++
-				outPath = args[i]
-			}
-		}
-	}
-	return udid, outPath
 }
 
 func mapKeyNameToHID(k string) uint32 {

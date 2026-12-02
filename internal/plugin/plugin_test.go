@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -676,5 +677,89 @@ func TestManagerLockGateAndSubprocess(t *testing.T) {
 	sts = mgr.Statuses(context.Background())
 	if len(sts) != 1 || sts[0].Running {
 		t.Fatalf("expected plugin stopped, got %+v", sts)
+	}
+}
+
+func TestResolveAndInstallFromURL(t *testing.T) {
+	// 1. 测试 ResolveInstallURL 各种合法与非法输入
+	cases := []struct {
+		in      string
+		wantURL string
+		wantSrc string
+		wantErr bool
+	}{
+		{"syanbo/demo-theme", "https://github.com/syanbo/demo-theme/archive/HEAD.zip", "github", false},
+		{"https://github.com/syanbo/demo-theme", "https://github.com/syanbo/demo-theme/archive/HEAD.zip", "github", false},
+		{"https://github.com/syanbo/demo-theme.git", "https://github.com/syanbo/demo-theme/archive/HEAD.zip", "github", false},
+		{"https://example.com/releases/my-plugin.zip", "https://example.com/releases/my-plugin.zip", "url", false},
+		{"https://github.com/syanbo/posse/releases/latest/download/demo.tar.gz", "https://github.com/syanbo/posse/releases/latest/download/demo.tar.gz", "github", false},
+		{"http://example.com/plugin.zip", "", "", true},
+		{"../evil/repo", "", "", true},
+		{"https://example.com/not-an-archive", "", "", true},
+		{"", "", "", true},
+	}
+	for _, tc := range cases {
+		gotURL, gotSrc, err := ResolveInstallURL(tc.in)
+		if tc.wantErr {
+			if err == nil {
+				t.Errorf("ResolveInstallURL(%q) expected error, got (%q, %q)", tc.in, gotURL, gotSrc)
+			}
+			continue
+		}
+		if err != nil || gotURL != tc.wantURL || gotSrc != tc.wantSrc {
+			t.Errorf("ResolveInstallURL(%q) = (%q, %q, %v), want (%q, %q, nil)", tc.in, gotURL, gotSrc, err, tc.wantURL, tc.wantSrc)
+		}
+	}
+
+	// 2. 测试 InstallFromURL 从本地 HTTP 测试服务器下载嵌套根目录 zip 并安装
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	addFile := func(name, content string) {
+		t.Helper()
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	addFile("demo-repo-main/plugin.json", `{
+  "schemaVersion": 1,
+  "id": "demo.url-theme",
+  "name": "URL Theme",
+  "version": "1.0.0",
+  "runtime": {"type": "none"},
+  "contributes": {
+    "themes": [{"id": "url-dark", "name": "URL Dark", "appearance": "dark", "format": "posse", "path": "themes/dark.json"}]
+  }
+}`)
+	addFile("demo-repo-main/themes/dark.json", `{"background":"#111318","surface":"#181b22","text":"#e5e7eb","accent":"#60a5fa"}`)
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	payload := zipBuf.Bytes()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/demo-theme.zip" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/zip")
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	home := t.TempDir()
+	reg, err := NewRegistry(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst, err := InstallFromURL(context.Background(), reg, srv.URL+"/demo-theme.zip", srv.Client(), nil)
+	if err != nil {
+		t.Fatalf("InstallFromURL failed: %v", err)
+	}
+	if inst.Manifest.ID != "demo.url-theme" || !inst.State.Enabled || inst.State.Source != "url" {
+		t.Fatalf("unexpected installed plugin: %+v", inst)
 	}
 }

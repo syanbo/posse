@@ -6,7 +6,6 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"image"
 	"image/png"
@@ -22,6 +21,7 @@ import (
 	"posse/internal/plugin"
 	"posse/plugins/android/internal/androidassets"
 	"posse/plugins/android/internal/androiddevice"
+	"posse/plugins/android/internal/androidmedia"
 	"posse/plugins/android/internal/androidmirror"
 	"posse/plugins/android/internal/androidvideo"
 )
@@ -38,15 +38,17 @@ const (
 )
 
 type androidSurface struct {
-	id        string
-	serial    string
-	sess      *androidmirror.Session
-	dec       *androidvideo.Decoder
-	ring      *plugin.SHMRing
-	shmGen    uint64
-	cancel    context.CancelFunc
-	frameMu   sync.RWMutex
-	lastFrame *image.RGBA
+	id         string
+	serial     string
+	sess       *androidmirror.Session
+	dec        *androidvideo.Decoder
+	media      *androidmedia.Media
+	recordPath string
+	ring       *plugin.SHMRing
+	shmGen     uint64
+	cancel     context.CancelFunc
+	frameMu    sync.RWMutex
+	lastFrame  *image.RGBA
 }
 
 type androidPluginServer struct {
@@ -54,6 +56,8 @@ type androidPluginServer struct {
 
 	mu       sync.Mutex
 	surfaces map[string]*androidSurface
+	snaps    map[string]*deviceui.SnapshotStore
+	hds      map[string]*androiddevice.HierarchyDaemon
 	nextSeq  uint64
 	maxSize  int
 	fps      int
@@ -82,6 +86,8 @@ func main() {
 	srv := &androidPluginServer{
 		conn:     conn,
 		surfaces: map[string]*androidSurface{},
+		snaps:    map[string]*deviceui.SnapshotStore{},
+		hds:      map[string]*androiddevice.HierarchyDaemon{},
 		maxSize:  1280,
 		fps:      60,
 		bitrate:  8,
@@ -108,6 +114,8 @@ func (s *androidPluginServer) registerHandlers() {
 	s.conn.Handle("device.list", s.handleDeviceList)
 	s.conn.Handle("device.connect", s.handleDeviceConnect)
 	s.conn.Handle("device.pair", s.handleDevicePair)
+	s.conn.Handle("device.disconnect", s.handleDeviceDisconnect)
+	s.conn.Handle("device.tool", s.handleDeviceTool)
 	s.conn.Handle("surface.open", s.handleSurfaceOpen)
 	s.conn.Handle("surface.close", s.handleSurfaceClose)
 	s.conn.Handle("surface.input", s.handleSurfaceInput)
@@ -291,11 +299,19 @@ func (s *androidPluginServer) handleSurfaceOpen(ctx context.Context, raw json.Ra
 	sid := fmt.Sprintf("and_%d", s.nextSeq)
 	s.mu.Unlock()
 
+	media := androidmedia.New(streamCtx, cli, p.DeviceID)
+	s.mu.Lock()
+	autoAudio := s.audio
+	s.mu.Unlock()
+	if autoAudio {
+		_ = media.SetPlayback(true)
+	}
 	surf := &androidSurface{
 		id:     sid,
 		serial: p.DeviceID,
 		sess:   sess,
 		dec:    dec,
+		media:  media,
 		ring:   ring,
 		shmGen: 1,
 		cancel: cancel,
@@ -315,6 +331,8 @@ func (s *androidPluginServer) handleSurfaceOpen(ctx context.Context, raw json.Ra
 			{ID: "home", Title: "Home", Group: "primary"},
 			{ID: "recent", Title: "Recents", Group: "primary"},
 			{ID: "power", Title: "Power", Group: "primary"},
+			{ID: "audio", Title: "Audio", Group: "primary", Active: autoAudio},
+			{ID: "record", Title: "Record", Group: "primary"},
 			{ID: "screenshot", Title: "Screenshot", Group: "primary"},
 			{ID: "prefs", Title: "Mirror Settings", Group: "overflow", ToolKind: "prefs"},
 			{ID: "files", Title: "Device Files", Group: "overflow", ToolKind: "files"},
@@ -357,6 +375,9 @@ func (s *androidPluginServer) pumpVideo(ctx context.Context, surf *androidSurfac
 		surf.frameMu.Lock()
 		surf.lastFrame = img
 		surf.frameMu.Unlock()
+		if surf.media != nil {
+			surf.media.Frame(img, pkt.PTS)
+		}
 		seq, werr := surf.ring.WriteRGBA(w, h, 0, time.Now().UnixNano(), img.Pix)
 		if werr != nil {
 			continue
@@ -470,6 +491,18 @@ func (s *androidPluginServer) handleToolbarAction(_ context.Context, raw json.Ra
 		return map[string]bool{"ok": true}, surf.sess.Key(androidKeyAppSwitch)
 	case "power":
 		return map[string]bool{"ok": true}, surf.sess.Key(androidKeyPower)
+	case "audio":
+		playing, err := s.toggleSurfaceAudio(surf)
+		if err != nil {
+			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+		}
+		return map[string]any{"ok": true, "audio": playing}, nil
+	case "record":
+		res, err := s.toggleSurfaceRecord(surf)
+		if err != nil {
+			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+		}
+		return res, nil
 	case "screenshot":
 		surf.frameMu.RLock()
 		img := surf.lastFrame
@@ -502,222 +535,20 @@ func (s *androidPluginServer) handleToolbarAction(_ context.Context, raw json.Ra
 
 func (s *androidPluginServer) handleCLIExec(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
-		Args []string `json:"args"`
-		JSON bool     `json:"json"`
+		Args  []string `json:"args"`
+		JSON  bool     `json:"json"`
+		Stdin string   `json:"stdin,omitempty"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, &plugin.RPCError{Code: "bad_request", Message: err.Error()}
 	}
 	var outBuf, errBuf bytes.Buffer
-	code := s.runAndroidCLI(ctx, p.Args, p.JSON, &outBuf, &errBuf)
+	code := s.runAndroidCLI(ctx, p.Args, p.JSON, p.Stdin, &outBuf, &errBuf)
 	return map[string]any{
 		"stdout":   outBuf.String(),
 		"stderr":   errBuf.String(),
 		"exitCode": code,
 	}, nil
-}
-
-func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, asJSON bool, out, errOut *bytes.Buffer) int {
-	var clean []string
-	for _, a := range args {
-		if a == "--json" {
-			asJSON = true
-			continue
-		}
-		clean = append(clean, a)
-	}
-	if len(clean) == 0 || clean[0] == "-h" || clean[0] == "--help" || clean[0] == "help" {
-		fmt.Fprintln(out, "Usage: posse android <guide|devices|observe|top|launch|stop|open-url|install|logcat> [options]")
-		return 0
-	}
-	sub := clean[0]
-	rest := clean[1:]
-
-	emit := func(v any, human func()) int {
-		if asJSON {
-			b, _ := json.Marshal(map[string]any{"ok": true, "result": v})
-			fmt.Fprintln(out, string(b))
-			return 0
-		}
-		human()
-		return 0
-	}
-	fail := func(err error) int {
-		if asJSON {
-			b, _ := json.Marshal(map[string]any{"ok": false, "error": map[string]string{"message": err.Error()}})
-			fmt.Fprintln(out, string(b))
-			return 1
-		}
-		fmt.Fprintf(errOut, "posse android %s: %v\n", sub, err)
-		return 1
-	}
-
-	if sub == "guide" {
-		if len(rest) > 0 && rest[0] == "--skill" {
-			fmt.Fprint(out, "---\nname: posse-android\ndescription: \"Inspect, debug, and control local Android devices with posse android.\"\n---\n\nBefore running any `posse android` command, run `posse android guide`.\n")
-			return 0
-		}
-		fmt.Fprint(out, androidGuide)
-		return 0
-	}
-
-	cli, err := s.bridge()
-	if err != nil {
-		return fail(err)
-	}
-
-	resolveDevice := func(want string) (androiddevice.Device, error) {
-		list, err := cli.Devices(ctx)
-		if err != nil {
-			return androiddevice.Device{}, err
-		}
-		for _, d := range list {
-			if want != "" && d.ID == want {
-				return androiddevice.Device{Bridge: cli, Serial: d.ID}, nil
-			}
-			if want == "" && d.Ready() {
-				return androiddevice.Device{Bridge: cli, Serial: d.ID}, nil
-			}
-		}
-		if want != "" {
-			return androiddevice.Device{}, fmt.Errorf("android device %q not found", want)
-		}
-		return androiddevice.Device{}, errors.New("no ready Android device connected")
-	}
-
-	switch sub {
-	case "devices":
-		list, err := cli.Devices(ctx)
-		if err != nil {
-			return fail(err)
-		}
-		return emit(map[string]any{"devices": list}, func() {
-			for _, d := range list {
-				fmt.Fprintf(out, "%s\t%s\t%s\n", d.ID, d.DisplayName(), d.State)
-			}
-		})
-
-	case "top":
-		dev, err := resolveDevice(parseSerialFlag(rest))
-		if err != nil {
-			return fail(err)
-		}
-		info, err := dev.TopActivity(ctx)
-		if err != nil {
-			return fail(err)
-		}
-		return emit(info, func() {
-			fmt.Fprintf(out, "%s/%s\n", info.Package, info.Activity)
-		})
-
-	case "launch":
-		serial, pos := splitSerialFlag(rest)
-		if len(pos) == 0 {
-			return fail(errors.New("usage: posse android launch <pkg|pkg/activity> [-s SERIAL]"))
-		}
-		dev, err := resolveDevice(serial)
-		if err != nil {
-			return fail(err)
-		}
-		if err := dev.LaunchTarget(ctx, pos[0]); err != nil {
-			return fail(err)
-		}
-		return emit(map[string]bool{"launched": true}, func() {
-			fmt.Fprintf(out, "Launched %s\n", pos[0])
-		})
-
-	case "stop":
-		serial, pos := splitSerialFlag(rest)
-		if len(pos) == 0 {
-			return fail(errors.New("usage: posse android stop <package> [-s SERIAL]"))
-		}
-		dev, err := resolveDevice(serial)
-		if err != nil {
-			return fail(err)
-		}
-		if err := dev.StopApp(ctx, pos[0]); err != nil {
-			return fail(err)
-		}
-		return emit(map[string]bool{"stopped": true}, func() {
-			fmt.Fprintf(out, "Stopped %s\n", pos[0])
-		})
-
-	case "open-url":
-		serial, pos := splitSerialFlag(rest)
-		if len(pos) == 0 {
-			return fail(errors.New("usage: posse android open-url <uri> [-s SERIAL]"))
-		}
-		dev, err := resolveDevice(serial)
-		if err != nil {
-			return fail(err)
-		}
-		if err := dev.OpenURL(ctx, pos[0]); err != nil {
-			return fail(err)
-		}
-		return emit(map[string]bool{"opened": true}, func() {
-			fmt.Fprintf(out, "Opened %s\n", pos[0])
-		})
-
-	case "install":
-		serial, pos := splitSerialFlag(rest)
-		if len(pos) == 0 {
-			return fail(errors.New("usage: posse android install <path>... [-s SERIAL]"))
-		}
-		dev, err := resolveDevice(serial)
-		if err != nil {
-			return fail(err)
-		}
-		var results []androiddevice.InstallResult
-		err = dev.InstallPackages(ctx, pos, func(r androiddevice.InstallResult) {
-			results = append(results, r)
-		})
-		if err != nil {
-			return fail(err)
-		}
-		return emit(map[string]any{"installed": results}, func() {
-			fmt.Fprintf(out, "Installed %d package(s)\n", len(results))
-		})
-
-	case "logcat":
-		dev, err := resolveDevice(parseSerialFlag(rest))
-		if err != nil {
-			return fail(err)
-		}
-		text, err := dev.Logcat(ctx, androiddevice.LogcatOptions{Lines: 100})
-		if err != nil {
-			return fail(err)
-		}
-		return emit(map[string]string{"logcat": text}, func() {
-			fmt.Fprintln(out, text)
-		})
-
-	case "observe":
-		serial, _ := splitSerialFlag(rest)
-		dev, err := resolveDevice(serial)
-		if err != nil {
-			return fail(err)
-		}
-		hd := androiddevice.NewHierarchyDaemon(cli, dev.Serial)
-		defer hd.Close()
-		capRes, err := hd.Capture(ctx)
-		if err != nil {
-			return fail(err)
-		}
-		obs, err := deviceui.ParseXML(capRes.XML, capRes.Width, capRes.Height, "uiautomator", false)
-		if err != nil {
-			return fail(err)
-		}
-		filtered, err := deviceui.Filter(obs, deviceui.FilterOptions{})
-		if err != nil {
-			return fail(err)
-		}
-		return emit(filtered, func() {
-			fmt.Fprint(out, deviceui.FormatText(filtered))
-		})
-
-	default:
-		return fail(fmt.Errorf("unknown subcommand %q (run `posse android guide`)", sub))
-	}
 }
 
 func parseSerialFlag(args []string) string {
@@ -751,6 +582,9 @@ func (s *androidPluginServer) closeSurface(id string) {
 	if !ok || surf == nil {
 		return
 	}
+	if surf.media != nil {
+		_ = surf.media.Close()
+	}
 	if surf.cancel != nil {
 		surf.cancel()
 	}
@@ -772,8 +606,21 @@ func (s *androidPluginServer) closeAllSurfaces() {
 		list = append(list, surf)
 		delete(s.surfaces, id)
 	}
+	hds := make([]*androiddevice.HierarchyDaemon, 0, len(s.hds))
+	for k, hd := range s.hds {
+		hds = append(hds, hd)
+		delete(s.hds, k)
+	}
 	s.mu.Unlock()
+	for _, hd := range hds {
+		if hd != nil {
+			hd.Close()
+		}
+	}
 	for _, surf := range list {
+		if surf.media != nil {
+			_ = surf.media.Close()
+		}
 		if surf.cancel != nil {
 			surf.cancel()
 		}

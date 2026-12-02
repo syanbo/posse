@@ -90,6 +90,7 @@ func parseScriptHeader(path, filename string) Script {
 		line = strings.TrimSpace(line)
 		if meta, ok := extractPosseTag(line); ok {
 			key, val, hasVal := strings.Cut(meta, " ")
+			key = strings.TrimSuffix(key, ":")
 			val = strings.TrimSpace(val)
 			if hasVal && val != "" {
 				switch key {

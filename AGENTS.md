@@ -69,7 +69,7 @@ internal/mquic         手机与 Mac 共用的 QUIC 消息分帧、关闭帧、�
 internal/tslink        双端共用的内置 Tailscale（tsnet）节点生命周期、登录、对端路由查询与裁剪构建标签
 internal/deskrelay     看桌面与手机 QUIC 共用的 UDP 中转协议、鉴权邀请、APNs 转发与 desk.json 读写
 tools                  验收与发布工具：desksession、deskshape、deskrelay（改中转协议须重部署）、servermanifest（无头服务端清单签发校验）
-scripts                dev.sh、dev-app.sh、ts-tags.sh、build-server.sh、release.sh、github-release.sh、homebrew-cask.sh、ios-adhoc.sh、android-release.sh、android-tools.sh 等
+scripts                dev.sh、dev-app.sh、ts-tags.sh、build-plugins.sh、build-server.sh、release.sh、github-release.sh、homebrew-cask.sh、ios-adhoc.sh、android-release.sh、android-tools.sh 等
 mobile                 Flutter 手机客户端（fvm 固定版本；third_party/flterm 终端组件；packages/posse_quic Go FFI 库）
 third_party/mygo       带改动的 mygo v0.7.4（改动与升级方法见其中的 POSSE.md）
 ```
@@ -78,10 +78,10 @@ third_party/mygo       带改动的 mygo v0.7.4（改动与升级方法见其中
 
 改对应模块前先读相应文档，改完功能同步更新文档：
 
-- `docs/features/agents.md`：agent 识别（含 Antigravity、ZCode）、手动启动 hooks、编排（`posse task`）、会话标题、自带技能、权限、恢复终端、`posse web`、`posse android`、文件去处与痕迹
+- `docs/features/agents.md`：agent 识别（含 Antigravity、ZCode）、手动启动 hooks、编排（`posse task`）、会话标题、自带技能、权限、恢复终端、`posse web`、`posse android`/`posse ios`（插件提供）、文件去处与痕迹
 - `docs/features/git.md`：多仓库发现、改动/提交/储藏/回滚、diff、日志、比较、分支、worktree 同步合并及目标 Git 操作规则
 - `docs/features/remote.md`：SSH 远程工作区、多桌面并发/查看接管租约（`desktop.*`）、跨入口写协调及目标文件/媒体/Git RPC 边界与状态机
-- `docs/features/files.md`、`history.md`、`discussions.md`、`usage.md`、`mobile.md`、`ui.md`、`lark.md`：文件栏与编辑器、会话历史、讨论与局域网协作、套餐用量与防休眠、手机遥控与看桌面、桌面各界面行为（含内置 Android 真机投屏）、飞书多机器人网关
+- `docs/features/files.md`、`history.md`、`discussions.md`、`usage.md`、`mobile.md`、`ui.md`、`lark.md`：文件栏与编辑器、会话历史、讨论与局域网协作、套餐用量与防休眠、手机遥控与看桌面、桌面各界面行为（含通用设备投屏与插件管理）、飞书多机器人网关
 - `docs/plans/plugin-system.md`：通用插件系统架构（L0 主题/技能、L1 单文件脚本/动态 CLI、L3 SHM 匿名共享内存设备画布与官方 `posse.ios` / `posse.android` 按需分发）
 - `docs/plans/terminal-host.md`：常驻进程无损交接（`daemon.handoff`）与 APFS 运行副本回收
 - `docs/plans/embedded-tailscale.md`：双端内置 Tailscale（`tsnet`）架构、裁剪构建标签（`scripts/ts-tags.sh`）与传输/生命周期边界

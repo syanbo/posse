@@ -4,6 +4,14 @@ package errtext
 // 只收界面上会出现的；只有 agent 经 CLI 才碰得到的（task 编排的提示等）不收。
 // 按顺序匹配、第一条匹配上的生效，越具体的放越前面。
 var zh = [][2]string{
+	{"invalid script name", "脚本文件名无效"},
+	{"plugin %q already exists", "插件 {1} 已存在"},
+	{"invalid plugin id %q", "插件 ID {1} 无效"},
+	{"enter a GitHub repo (owner/repo) or archive URL", "请输入 GitHub 仓库（owner/repo）或压缩包链接"},
+	{"enter owner/repo or an https:// archive URL", "请输入 owner/repo 或 https:// 压缩包链接"},
+	{"invalid plugin URL", "插件链接格式无效"},
+	{"plugin URL must use https://", "插件链接必须使用 https://"},
+	{"URL must point to a GitHub repository or a .zip / .tar.gz archive", "链接必须是 GitHub 仓库地址或 .zip / .tar.gz 压缩包直链"},
 	{"no compatible APKs for this Android device", "安装包没有与当前 Android 设备兼容的 APK"},
 	{"Android did not confirm the Wi-Fi proxy change", "Android 未确认当前 Wi-Fi 的代理变更"},
 	{"refresh the current Android Wi-Fi network first", "请先重新检测当前 Wi-Fi 网络"},

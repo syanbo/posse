@@ -12227,25 +12227,21 @@
   "@settingsThemeBuiltin": {
     "description": "Option label for the built-in default color theme."
   },
-  "pluginsOfficialTitle": "Official Plugins",
-  "@pluginsOfficialTitle": {
-    "description": "Card title for official optional plugins in Settings > Plugins."
-  },
-  "pluginsOfficialNote": "Optional capabilities distributed separately to keep Posse core minimal and isolated.",
-  "@pluginsOfficialNote": {
-    "description": "Card description for official optional plugins."
-  },
-  "pluginsInstalledTitle": "Installed Plugins",
+  "pluginsInstalledTitle": "Plugins",
   "@pluginsInstalledTitle": {
-    "description": "Card title for installed plugins in Settings > Plugins."
+    "description": "Card title for plugins in Settings > Plugins."
   },
   "pluginsInstalledNote": "Plugins live in $POSSE_HOME/plugins. Inactive plugins use zero memory.",
   "@pluginsInstalledNote": {
-    "description": "Card description for installed plugins."
+    "description": "Card description for plugins."
   },
-  "pluginsInstalledEmpty": "No plugins installed yet. Install an official plugin above or link a custom plugin with posse plugin link.",
-  "@pluginsInstalledEmpty": {
-    "description": "Empty state text when no plugins are installed."
+  "pluginsOfficialBadge": "Official",
+  "@pluginsOfficialBadge": {
+    "description": "Badge shown next to official Posse plugins."
+  },
+  "pluginsStatusNotInstalled": "Not installed",
+  "@pluginsStatusNotInstalled": {
+    "description": "Status label for an available official plugin that is not installed yet."
   },
   "pluginsScriptsTitle": "User Scripts",
   "@pluginsScriptsTitle": {
@@ -12255,7 +12251,7 @@
   "@pluginsScriptsNote": {
     "description": "Card description for single-file user scripts."
   },
-  "pluginsScriptsEmpty": "No executable scripts found. Create one with posse plugin init <name> --template script.",
+  "pluginsScriptsEmpty": "No executable scripts yet. Click New Script… above to create one.",
   "@pluginsScriptsEmpty": {
     "description": "Empty state text when no executable user scripts exist."
   },
@@ -12266,10 +12262,6 @@
   "pluginsInstalling": "Installing…",
   "@pluginsInstalling": {
     "description": "Button label while downloading and installing a plugin."
-  },
-  "pluginsInstalledBadge": "Installed",
-  "@pluginsInstalledBadge": {
-    "description": "Status badge for an already installed official plugin."
   },
   "pluginsEnable": "Enable",
   "@pluginsEnable": {
@@ -12429,5 +12421,221 @@
   "deviceControlReconnect": "Reconnect",
   "@deviceControlReconnect": {
     "description": "Shortcut label for reconnecting the device stream."
+  },
+  "deviceWirelessBtn": "Wireless…",
+  "@deviceWirelessBtn": {
+    "description": "Button in the device popover to connect or pair an Android device over Wi-Fi."
+  },
+  "deviceWirelessTitle": "Android Wireless Debugging",
+  "@deviceWirelessTitle": {
+    "description": "Modal title for connecting or pairing an Android device over Wi-Fi."
+  },
+  "deviceWirelessConnect": "Connect",
+  "@deviceWirelessConnect": {
+    "description": "Tab and action button to connect to an Android wireless debugging endpoint."
+  },
+  "deviceWirelessPair": "Pair",
+  "@deviceWirelessPair": {
+    "description": "Tab and action button to pair with an Android wireless debugging endpoint."
+  },
+  "deviceWirelessAddr": "IP:Port (e.g. 192.168.1.10:5555)",
+  "@deviceWirelessAddr": {
+    "description": "Placeholder for Android wireless host and port."
+  },
+  "deviceWirelessCode": "6-digit pairing code",
+  "@deviceWirelessCode": {
+    "description": "Placeholder for Android wireless pairing code."
+  },
+  "deviceAudio": "Audio",
+  "@deviceAudio": {
+    "description": "Toolbar button tooltip to toggle device audio playback."
+  },
+  "deviceRecord": "Record",
+  "@deviceRecord": {
+    "description": "Toolbar button tooltip to start or stop device screen recording."
+  },
+  "deviceRecordingSaved": "Recording saved",
+  "@deviceRecordingSaved": {
+    "description": "Title on the 6-second draggable preview card after screen recording stops."
+  },
+  "deviceToolPrefs": "Mirror Settings",
+  "@deviceToolPrefs": {
+    "description": "Menu item and dialog title for device mirror quality and preferences."
+  },
+  "deviceToolFiles": "Device Files",
+  "@deviceToolFiles": {
+    "description": "Menu item and dialog title for browsing and transferring device files."
+  },
+  "deviceToolProxy": "Wi-Fi Proxy",
+  "@deviceToolProxy": {
+    "description": "Menu item and dialog title for managing device Wi-Fi proxy settings."
+  },
+  "deviceToolHotspot": "Hotspot",
+  "@deviceToolHotspot": {
+    "description": "Menu item and dialog title for managing Android personal hotspot."
+  },
+  "deviceToolApps": "Apps",
+  "@deviceToolApps": {
+    "description": "Menu item and dialog title for managing installed device apps."
+  },
+  "deviceToolUpload": "Upload…",
+  "@deviceToolUpload": {
+    "description": "Button to upload a local file into the current device folder."
+  },
+  "deviceToolDownload": "Download",
+  "@deviceToolDownload": {
+    "description": "Button to download a device file to this Mac."
+  },
+  "deviceToolUp": "Up",
+  "@deviceToolUp": {
+    "description": "Button to navigate to the parent folder on the device."
+  },
+  "deviceToolApply": "Apply",
+  "@deviceToolApply": {
+    "description": "Primary button to save and apply device tool settings."
+  },
+  "deviceToolClear": "Clear",
+  "@deviceToolClear": {
+    "description": "Button to clear device Wi-Fi proxy settings."
+  },
+  "deviceToolUseMacProxy": "Use Mac Proxy",
+  "@deviceToolUseMacProxy": {
+    "description": "Button to fill the detected Mac proxy host and port."
+  },
+  "deviceToolInstallAPK": "Install APK…",
+  "@deviceToolInstallAPK": {
+    "description": "Button to pick and install APK packages on the device."
+  },
+  "deviceToolLaunch": "Open",
+  "@deviceToolLaunch": {
+    "description": "Button to launch an installed app on the device."
+  },
+  "deviceToolStop": "Stop",
+  "@deviceToolStop": {
+    "description": "Button to force-stop an app on the device."
+  },
+  "deviceToolSearchApps": "Search apps…",
+  "@deviceToolSearchApps": {
+    "description": "Placeholder for filtering installed device apps."
+  },
+  "deviceToolMaxSize": "Max resolution",
+  "@deviceToolMaxSize": {
+    "description": "Label for the maximum mirror video dimension setting."
+  },
+  "deviceToolFPS": "Frame rate",
+  "@deviceToolFPS": {
+    "description": "Label for the mirror target FPS setting."
+  },
+  "deviceToolBitrate": "Bitrate (Mbps)",
+  "@deviceToolBitrate": {
+    "description": "Label for the mirror video bitrate setting in Mbps."
+  },
+  "deviceToolProxyHost": "Host",
+  "@deviceToolProxyHost": {
+    "description": "Placeholder for Wi-Fi proxy hostname or IP."
+  },
+  "deviceToolProxyPort": "Port",
+  "@deviceToolProxyPort": {
+    "description": "Placeholder for Wi-Fi proxy port."
+  },
+  "deviceToolProxyBypass": "Bypass (comma-separated)",
+  "@deviceToolProxyBypass": {
+    "description": "Placeholder for proxy bypass domains."
+  },
+  "deviceToolHotspotSSID": "Network name",
+  "@deviceToolHotspotSSID": {
+    "description": "Placeholder for Android hotspot SSID."
+  },
+  "deviceToolHotspotPass": "Password",
+  "@deviceToolHotspotPass": {
+    "description": "Placeholder for Android hotspot password."
+  },
+  "deviceToolHotspotOn": "Enable hotspot",
+  "@deviceToolHotspotOn": {
+    "description": "Button to enable the Android hotspot with current settings."
+  },
+  "deviceToolHotspotOff": "Disable hotspot",
+  "@deviceToolHotspotOff": {
+    "description": "Button to disable the Android hotspot."
+  },
+  "pluginsAddBtn": "Add Plugin…",
+  "@pluginsAddBtn": {
+    "description": "Primary button in Settings > Plugins to install or create a custom plugin."
+  },
+  "pluginsAddTitle": "Add Plugin",
+  "@pluginsAddTitle": {
+    "description": "Modal title for adding a custom plugin."
+  },
+  "pluginsAddTabLocal": "Local",
+  "@pluginsAddTabLocal": {
+    "description": "Tab in Add Plugin modal for installing from a local folder or archive."
+  },
+  "pluginsAddTabURL": "GitHub / URL",
+  "@pluginsAddTabURL": {
+    "description": "Tab in Add Plugin modal for installing from a GitHub repo or archive URL."
+  },
+  "pluginsAddTabTemplate": "Create Template",
+  "@pluginsAddTabTemplate": {
+    "description": "Tab in Add Plugin modal for scaffolding a new custom plugin."
+  },
+  "pluginsAddLocalNote": "Choose an unpacked plugin folder (containing plugin.json) or a .zip / .tar.gz plugin archive.",
+  "@pluginsAddLocalNote": {
+    "description": "Helper text for local plugin installation."
+  },
+  "pluginsAddChooseFolder": "Choose Plugin Folder…",
+  "@pluginsAddChooseFolder": {
+    "description": "Button to pick a local plugin directory to install."
+  },
+  "pluginsAddChooseArchive": "Choose Archive (.zip / .tar.gz)…",
+  "@pluginsAddChooseArchive": {
+    "description": "Button to pick a local plugin archive file to install."
+  },
+  "pluginsAddURLNote": "Enter a GitHub repository (owner/repo) or a direct https:// link to a .zip or .tar.gz plugin archive.",
+  "@pluginsAddURLNote": {
+    "description": "Helper text for URL/GitHub plugin installation."
+  },
+  "pluginsAddURLPlaceholder": "owner/repo or https://…/plugin.zip",
+  "@pluginsAddURLPlaceholder": {
+    "description": "Placeholder for plugin GitHub repo or archive URL."
+  },
+  "pluginsAddTemplateNote": "Create an editable starter plugin right inside $POSSE_HOME/plugins and open its folder.",
+  "@pluginsAddTemplateNote": {
+    "description": "Helper text for creating a plugin template."
+  },
+  "pluginsAddTemplateID": "Plugin ID (e.g. my-theme)",
+  "@pluginsAddTemplateID": {
+    "description": "Placeholder for new plugin template ID."
+  },
+  "pluginsAddTemplateTheme": "Theme Plugin",
+  "@pluginsAddTemplateTheme": {
+    "description": "Template type option for a Posse/VS Code theme plugin."
+  },
+  "pluginsAddTemplateCLI": "CLI Plugin",
+  "@pluginsAddTemplateCLI": {
+    "description": "Template type option for a custom CLI command plugin."
+  },
+  "pluginsAddCreate": "Create",
+  "@pluginsAddCreate": {
+    "description": "Submit button to create a new plugin template or user script."
+  },
+  "pluginsNewScriptBtn": "New Script…",
+  "@pluginsNewScriptBtn": {
+    "description": "Button in Settings > Plugins > User Scripts to create a new executable script."
+  },
+  "pluginsNewScriptTitle": "New User Script",
+  "@pluginsNewScriptTitle": {
+    "description": "Modal title for creating a new single-file user script."
+  },
+  "pluginsNewScriptName": "Script filename (e.g. quick-check)",
+  "@pluginsNewScriptName": {
+    "description": "Placeholder for new script filename without extension."
+  },
+  "pluginsNewScriptDisplayTitle": "Display title (optional)",
+  "@pluginsNewScriptDisplayTitle": {
+    "description": "Placeholder for optional human-friendly script title."
+  },
+  "pluginsNewScriptBody": "Shell script content",
+  "@pluginsNewScriptBody": {
+    "description": "Accessibility label for script editor text area."
   }
 }

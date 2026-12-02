@@ -13,11 +13,13 @@
 
 先在 `CHANGELOG.md` 加 `## <版本>` 一节（更新时显示的更新内容，可以不提交），再跑 `scripts/release.sh <版本>`：它通过 `scripts/ts-tags.sh` 注入 `internal/tslink/tslink.go` 的裁剪构建标签 `BuildTagsDarwin`（`scripts/dev-app.sh` 同源），把版本号写进 `mygo.json` 和 `internal/buildinfo/version.go`（`TestVersionMatchesPackage` 保证两处一致），连同 CHANGELOG 提交成 `chore(release): 发布 <版本>`、打标签 `v<版本>`（不推送），再打包、公证到 `build/release/<版本>`，传到 R2。Apple 芯片和 Intel 各打一个包（`darwin-arm64`、`darwin-amd64`），各有自己的更新清单；下载链接 `Posse.dmg` 是 Apple 芯片的，`Posse-Intel.dmg` 是 Intel 的，`install.sh` 按本机架构选。同时会为全部 4 个无头目标（`darwin/arm64`、`darwin/amd64` 经 Developer ID 签名，外加 `linux/amd64`、`linux/arm64`）调用 `scripts/build-server.sh --require-signing` 构建压缩包（`build/release/<版本>/server/posse-server-<版本>-<os>-<架构>.tar.gz`），并用同一份更新私钥经 `tools/servermanifest` 签发 `server-<os>-<架构>.json`，按先包后清单的顺序传到 R2 的 `server/` 目录。打包或上传失败后不带参数重跑，发布 `mygo.json` 里现在的版本：线上清单已是这个版本的桌面平台或无头服务端分别跳过，只补未完成部分。更新包的签名私钥在 `~/Library/Application Support/mygo/update-keys/`，丢了已装的 Posse 就收不到更新；只有 `release.sh` 把它交给 mygo，日常打包不做更新包（会提示 Not signing an update）。换包交互与验签流程见 `docs/features/ui.md`。推送提交和标签后跑 `scripts/github-release.sh`（不带参数是 `mygo.json` 里的版本），在 GitHub 上建这一版的 Release：说明取 CHANGELOG 这一节，附两个平台的 dmg（从 `build/release/<版本>` 取，要在发布的那台机器上跑）；重跑只更新说明、覆盖附件。桌面版上传到 R2 后，`release.sh` 会自动调用 `scripts/homebrew-cask.sh` 更新 `syanbo/homebrew-tap` 的 `Casks/posse.rb`（基于 R2 双架构 dmg 算 sha256 并通过本机 `gh` 提交推送；失败或需要单独补同步时可重跑 `scripts/homebrew-cask.sh [版本]`，支持 `--dry-run` 预览）。
 
-### 内置 Android 真机工具
+### 官方插件与 Android 真机工具
 
-Mac App 在 `Contents/Resources/android` 下携带 ADB 35.0.2 与 scrcpy-server 4.1。ADB 按目标 Mac 架构打包，scrcpy-server 和第三方许可由两种架构共用。源码仓库已保存这三类资源，构建时无需下载。开发包也会从当前工作区复制后签名。
+Android 与 iOS 投屏操控能力已拆分为独立进程外官方插件（`posse.android`、`posse.ios`），不打入 `Posse.app` 主包，由 `scripts/build-plugins.sh` 单独构建与签名；`scripts/github-release.sh` 会自动将 `build/release/<版本>/plugins/posse.*.zip` 与签名清单 `posse.*-manifest.json` 作为 GitHub Release 附件上传，供桌面端按需下载安装。
 
-用 `scripts/android-tools.sh verify` 核对分架构 ADB、server 与上游许可的 SHA-256。`scripts/android-tools.sh refresh` 会从固定的上游地址重建它们（`resources/darwin/android/licenses/NOTICE.txt` 为仓库手写汇总声明，不由 `refresh` 覆盖）。ADB 来自 Google 的 macOS Platform-Tools，原归档的 `NOTICE.txt` 单列了 `/bin/adb` 的许可，压缩后完整保存在包内。scrcpy-server 来自 Genymobile 的发布件。[Platform-Tools 与开源组件条款](https://developer.android.com/tools/releases/platform-tools) · [scrcpy 4.1 发布件](https://github.com/Genymobile/scrcpy/releases/tag/v4.1)
+`posse.android` 插件在 `PossePluginAndroid.app/Contents/Resources/android` 下携带 ADB 35.0.2 与 scrcpy-server 4.1。ADB 按目标 Mac 架构打包，scrcpy-server 和第三方许可由两种架构共用。源码仓库在 `plugins/android/resources/` 下已保存这三类资源，构建时无需下载。
+
+用 `scripts/android-tools.sh verify` 核对分架构 ADB、server 与上游许可的 SHA-256。`scripts/android-tools.sh refresh` 会从固定的上游地址重建它们（`plugins/android/resources/darwin/android/licenses/NOTICE.txt` 为仓库手写汇总声明，不由 `refresh` 覆盖）。ADB 来自 Google 的 macOS Platform-Tools，原归档的 `NOTICE.txt` 单列了 `/bin/adb` 的许可，压缩后完整保存在包内。scrcpy-server 来自 Genymobile 的发布件。[Platform-Tools 与开源组件条款](https://developer.android.com/tools/releases/platform-tools) · [scrcpy 4.1 发布件](https://github.com/Genymobile/scrcpy/releases/tag/v4.1)
 
 ## iOS（Ad Hoc）
 

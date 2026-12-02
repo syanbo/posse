@@ -1,0 +1,1140 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image"
+	"image/jpeg"
+	"image/png"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"posse/internal/deviceui"
+	"posse/plugins/ios/internal/iossim"
+	"posse/plugins/ios/internal/ocr"
+)
+
+type iosBatchStep struct {
+	Action    string `json:"action"`
+	Ref       string `json:"ref,omitempty"`
+	X         int    `json:"x,omitempty"`
+	Y         int    `json:"y,omitempty"`
+	X1        int    `json:"x1,omitempty"`
+	Y1        int    `json:"y1,omitempty"`
+	X2        int    `json:"x2,omitempty"`
+	Y2        int    `json:"y2,omitempty"`
+	Direction string `json:"direction,omitempty"`
+	Duration  int    `json:"durationMs,omitempty"`
+	Long      bool   `json:"long,omitempty"`
+	Double    bool   `json:"double,omitempty"`
+	Text      string `json:"text,omitempty"`
+	Clear     bool   `json:"clear,omitempty"`
+	Enter     bool   `json:"enter,omitempty"`
+	Key       string `json:"key,omitempty"`
+	Present   string `json:"present,omitempty"`
+	Absent    string `json:"absent,omitempty"`
+	TimeoutMs int    `json:"timeoutMs,omitempty"`
+	SleepMs   int    `json:"sleepMs,omitempty"`
+}
+
+func (s *iosPluginServer) snapshotStore(udid string) *deviceui.SnapshotStore {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, ok := s.snaps[udid]
+	if !ok {
+		st = &deviceui.SnapshotStore{}
+		s.snaps[udid] = st
+	}
+	return st
+}
+
+func (s *iosPluginServer) findSurfaceByUDID(udid string) *iosSurface {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, surf := range s.surfaces {
+		if surf != nil && surf.udid == udid {
+			return surf
+		}
+	}
+	return nil
+}
+
+// withIOSSession 优先复用已打开的投屏会话，否则打开短暂的 IndigoHID 会话并在回调结束后关闭。
+func (s *iosPluginServer) withIOSSession(ctx context.Context, tc iossim.Toolchain, udid string, fn func(*iossim.Session, int, int) error) error {
+	if surf := s.findSurfaceByUDID(udid); surf != nil && surf.sess != nil {
+		surf.frameMu.RLock()
+		w, h := surf.lastW, surf.lastH
+		surf.frameMu.RUnlock()
+		if w <= 0 || h <= 0 {
+			if sz, ok := s.snapshotStore(udid).PhysicalSize(0); ok && sz.X > 0 && sz.Y > 0 {
+				w, h = sz.X, sz.Y
+			}
+		}
+		if w <= 0 || h <= 0 {
+			disp := surf.sess.ActiveDisplayInfo()
+			w, h = disp.Width, disp.Height
+		}
+		if w <= 0 || h <= 0 {
+			w, h = 1179, 2556
+		}
+		return fn(surf.sess, w, h)
+	}
+	sess, err := iossim.OpenSession(ctx, tc, udid, iossim.SessionOptions{MaxLongSide: 1280})
+	if err != nil {
+		return err
+	}
+	defer sess.Close()
+	w, h := 0, 0
+	if sz, ok := s.snapshotStore(udid).PhysicalSize(0); ok && sz.X > 0 && sz.Y > 0 {
+		w, h = sz.X, sz.Y
+	}
+	if w <= 0 || h <= 0 {
+		disp := sess.ActiveDisplayInfo()
+		w, h = disp.Width, disp.Height
+	}
+	if w <= 0 || h <= 0 {
+		w, h = 1179, 2556
+	}
+	return fn(sess, w, h)
+}
+
+func (s *iosPluginServer) observeIOS(ctx context.Context, tc iossim.Toolchain, udid string, useOCR bool, opts deviceui.FilterOptions) (deviceui.FilteredObservation, *deviceui.Observation, error) {
+	var obs *deviceui.Observation
+	var err error
+	if useOCR {
+		tmpPath := filepath.Join(os.TempDir(), fmt.Sprintf("posse-ios-ocr-%d.png", time.Now().UnixNano()))
+		defer os.Remove(tmpPath)
+		if err := tc.Screenshot(ctx, udid, tmpPath); err != nil {
+			return deviceui.FilteredObservation{}, nil, err
+		}
+		f, err := os.Open(tmpPath)
+		if err != nil {
+			return deviceui.FilteredObservation{}, nil, err
+		}
+		cfg, _, derr := image.DecodeConfig(f)
+		f.Close()
+		if derr != nil {
+			return deviceui.FilteredObservation{}, nil, derr
+		}
+		boxes, err := ocr.RecognizeFile(ctx, tmpPath, ocr.Options{Accurate: s.accurate})
+		if err != nil {
+			return deviceui.FilteredObservation{}, nil, err
+		}
+		obs = ocr.ToObservation(boxes, cfg.Width, cfg.Height, "ocr")
+	} else {
+		if surf := s.findSurfaceByUDID(udid); surf != nil && surf.sess != nil {
+			obs, err = surf.sess.Observe(ctx)
+		} else {
+			obs, err = iossim.ObserveHeadless(ctx, tc, udid)
+		}
+		if err != nil {
+			return deviceui.FilteredObservation{}, nil, err
+		}
+	}
+	s.snapshotStore(udid).Save(obs, 0)
+	filtered, err := deviceui.Filter(obs, opts)
+	if err != nil {
+		return deviceui.FilteredObservation{}, nil, err
+	}
+	return filtered, obs, nil
+}
+
+func isIOSElementRef(s string) bool {
+	if len(s) < 2 || (s[0] != 'e' && s[0] != 'E') {
+		return false
+	}
+	_, err := strconv.Atoi(s[1:])
+	return err == nil
+}
+
+func parseIOSWaitCondition(spec string) (deviceui.Condition, error) {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return deviceui.Condition{}, errors.New("empty wait condition")
+	}
+	if !strings.Contains(spec, "=") {
+		return deviceui.Condition{Text: spec}, nil
+	}
+	var c deviceui.Condition
+	for _, part := range strings.Split(spec, ",") {
+		k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if !ok {
+			continue
+		}
+		k = strings.ToLower(strings.TrimSpace(k))
+		v = strings.TrimSpace(v)
+		switch k {
+		case "text":
+			c.Text = v
+		case "label":
+			c.Label = v
+		case "id":
+			c.ID = v
+		case "type":
+			c.Type = v
+		case "trait":
+			c.Trait = v
+		}
+	}
+	if err := c.Validate(); err != nil {
+		return deviceui.Condition{}, err
+	}
+	return c, nil
+}
+
+func iosSwipeCoords(dir string, w, h int) (x1, y1, x2, y2 int, ok bool) {
+	cx, cy := w/2, h/2
+	switch strings.ToLower(strings.TrimSpace(dir)) {
+	case "up":
+		return cx, h * 3 / 4, cx, h / 4, true
+	case "down":
+		return cx, h / 4, cx, h * 3 / 4, true
+	case "left":
+		return w * 4 / 5, cy, w / 5, cy, true
+	case "right":
+		return w / 5, cy, w * 4 / 5, cy, true
+	default:
+		return 0, 0, 0, 0, false
+	}
+}
+
+func (s *iosPluginServer) resolveIOSPoint(udid string, args []string) (pt image.Point, w, h int, rest []string, err error) {
+	if len(args) == 0 {
+		return image.Point{}, 0, 0, nil, errors.New("target ref or x y coordinates required")
+	}
+	store := s.snapshotStore(udid)
+	if isIOSElementRef(args[0]) {
+		node, sz, rerr := store.ResolveRef(args[0], 0)
+		if rerr != nil {
+			return image.Point{}, 0, 0, nil, fmt.Errorf("resolve %s: %w (run `posse ios observe` first)", args[0], rerr)
+		}
+		return node.Bounds.Center(), sz.X, sz.Y, args[1:], nil
+	}
+	if len(args) < 2 {
+		return image.Point{}, 0, 0, nil, errors.New("provide either element ref (e.g. e3) or x y coordinates")
+	}
+	x, err1 := strconv.Atoi(args[0])
+	y, err2 := strconv.Atoi(args[1])
+	if err1 != nil || err2 != nil {
+		return image.Point{}, 0, 0, nil, fmt.Errorf("invalid coordinates %q %q", args[0], args[1])
+	}
+	if sz, ok := store.PhysicalSize(0); ok {
+		w, h = sz.X, sz.Y
+	}
+	return image.Pt(x, y), w, h, args[2:], nil
+}
+
+func performIOSTap(sess *iossim.Session, pt image.Point, w, h int, longPress, doubleTap bool) error {
+	tapOnce := func(hold time.Duration) error {
+		if err := sess.Touch(iossim.TouchDown, pt.X, pt.Y, w, h); err != nil {
+			return err
+		}
+		time.Sleep(hold)
+		return sess.Touch(iossim.TouchUp, pt.X, pt.Y, w, h)
+	}
+	if longPress {
+		return tapOnce(650 * time.Millisecond)
+	}
+	if doubleTap {
+		if err := tapOnce(40 * time.Millisecond); err != nil {
+			return err
+		}
+		time.Sleep(70 * time.Millisecond)
+		return tapOnce(40 * time.Millisecond)
+	}
+	return tapOnce(40 * time.Millisecond)
+}
+
+func performIOSSwipe(sess *iossim.Session, x1, y1, x2, y2, w, h, ms int) error {
+	if ms < 50 || ms > 3000 {
+		ms = 300
+	}
+	steps := max(4, ms/16)
+	if steps > 40 {
+		steps = 40
+	}
+	stepDelay := time.Duration(ms/steps) * time.Millisecond
+	if err := sess.Touch(iossim.TouchDown, x1, y1, w, h); err != nil {
+		return err
+	}
+	for i := 1; i <= steps; i++ {
+		tx := x1 + (x2-x1)*i/steps
+		ty := y1 + (y2-y1)*i/steps
+		if err := sess.Touch(iossim.TouchMove, tx, ty, w, h); err != nil {
+			return err
+		}
+		time.Sleep(stepDelay)
+	}
+	return sess.Touch(iossim.TouchUp, x2, y2, w, h)
+}
+
+func performIOSKey(sess *iossim.Session, keyName string) error {
+	switch strings.ToLower(strings.TrimSpace(keyName)) {
+	case "home":
+		return sess.Button(iossim.ButtonHome)
+	case "lock", "power":
+		return sess.Button(iossim.ButtonLock)
+	default:
+		usage := mapKeyNameToHID(keyName)
+		if usage == 0 {
+			return fmt.Errorf("unknown iOS key %q", keyName)
+		}
+		return sess.Key(usage)
+	}
+}
+
+func performIOSFill(ctx context.Context, sess *iossim.Session, target *image.Point, w, h int, text string, clearFirst, pressEnter bool) error {
+	if target != nil {
+		if err := performIOSTap(sess, *target, w, h, false, false); err != nil {
+			return err
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	if clearFirst {
+		if err := sess.ReplaceFocusedText(ctx, text); err == nil {
+			if pressEnter {
+				time.Sleep(50 * time.Millisecond)
+				return sess.Key(iossim.HIDKeyEnter)
+			}
+			return nil
+		}
+	}
+	if text != "" {
+		usedHID, err := sess.TypeTextFast(text)
+		if err != nil {
+			return err
+		}
+		if !usedHID {
+			if err := sess.PasteText(ctx, text); err != nil {
+				return err
+			}
+		}
+	}
+	if pressEnter {
+		time.Sleep(50 * time.Millisecond)
+		return sess.Key(iossim.HIDKeyEnter)
+	}
+	return nil
+}
+
+func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON bool, stdin string, out, errOut *bytes.Buffer) int {
+	var clean []string
+	for _, a := range args {
+		if a == "--json" {
+			asJSON = true
+			continue
+		}
+		clean = append(clean, a)
+	}
+	if len(clean) == 0 || clean[0] == "-h" || clean[0] == "--help" || clean[0] == "help" {
+		fmt.Fprintln(out, "Usage: posse ios <guide|devices|observe|screenshot|tap|swipe|fill|key|wait|batch|boot|shutdown|install|launch|stop|open-url|sim|logs> [options]")
+		return 0
+	}
+	sub := clean[0]
+	rest := clean[1:]
+
+	emit := func(v any, human func()) int {
+		if asJSON {
+			b, _ := json.Marshal(map[string]any{"ok": true, "result": v})
+			fmt.Fprintln(out, string(b))
+			return 0
+		}
+		human()
+		return 0
+	}
+	fail := func(err error) int {
+		if asJSON {
+			b, _ := json.Marshal(map[string]any{"ok": false, "error": map[string]string{"message": err.Error()}})
+			fmt.Fprintln(out, string(b))
+			return 1
+		}
+		fmt.Fprintf(errOut, "posse ios %s: %v\n", sub, err)
+		return 1
+	}
+
+	if sub == "guide" {
+		if len(rest) > 0 && rest[0] == "--skill" {
+			fmt.Fprint(out, "---\nname: posse-ios\ndescription: \"Inspect, debug, and control local iOS simulators with posse ios.\"\n---\n\nBefore running any `posse ios` command, run `posse ios guide`.\n")
+			return 0
+		}
+		fmt.Fprint(out, iosGuide)
+		return 0
+	}
+
+	tc, err := iossim.DiscoverToolchain("")
+	if err != nil {
+		return fail(err)
+	}
+
+	postObserve := func(udid string, useOCR, noObserve bool) any {
+		if noObserve {
+			return nil
+		}
+		time.Sleep(180 * time.Millisecond)
+		if f, _, err := s.observeIOS(ctx, tc, udid, useOCR, deviceui.FilterOptions{}); err == nil {
+			return f
+		}
+		return nil
+	}
+
+	switch sub {
+	case "devices":
+		sims, err := tc.ListDevices(ctx)
+		if err != nil {
+			return fail(err)
+		}
+		return emit(map[string]any{"devices": sims}, func() {
+			for _, d := range sims {
+				fmt.Fprintf(out, "%s\t%s\t%s\t%s\n", d.UDID, d.Name, d.Runtime, d.State)
+			}
+		})
+
+	case "boot":
+		if len(rest) == 0 {
+			return fail(errors.New("usage: posse ios boot <udid>"))
+		}
+		if err := tc.Boot(ctx, rest[0]); err != nil {
+			return fail(err)
+		}
+		return emit(map[string]string{"udid": rest[0], "state": "Booted"}, func() {
+			fmt.Fprintf(out, "Booted simulator %s\n", rest[0])
+		})
+
+	case "shutdown":
+		if len(rest) == 0 {
+			return fail(errors.New("usage: posse ios shutdown <udid>"))
+		}
+		if err := tc.Shutdown(ctx, rest[0]); err != nil {
+			return fail(err)
+		}
+		return emit(map[string]string{"udid": rest[0], "state": "Shutdown"}, func() {
+			fmt.Fprintf(out, "Shut down simulator %s\n", rest[0])
+		})
+
+	case "install":
+		if len(rest) < 2 {
+			return fail(errors.New("usage: posse ios install <udid> <app-path>"))
+		}
+		if err := tc.Install(ctx, rest[0], rest[1]); err != nil {
+			return fail(err)
+		}
+		return emit(map[string]bool{"installed": true}, func() {
+			fmt.Fprintf(out, "Installed %s on %s\n", rest[1], rest[0])
+		})
+
+	case "launch":
+		if len(rest) < 2 {
+			return fail(errors.New("usage: posse ios launch <udid> <bundle-id>"))
+		}
+		pid, err := tc.Launch(ctx, rest[0], rest[1], rest[2:]...)
+		if err != nil {
+			return fail(err)
+		}
+		return emit(map[string]string{"pid": pid}, func() {
+			fmt.Fprintf(out, "Launched %s (%s)\n", rest[1], pid)
+		})
+
+	case "stop":
+		if len(rest) < 2 {
+			return fail(errors.New("usage: posse ios stop <udid> <bundle-id>"))
+		}
+		if err := tc.Terminate(ctx, rest[0], rest[1]); err != nil {
+			return fail(err)
+		}
+		return emit(map[string]bool{"stopped": true}, func() {
+			fmt.Fprintf(out, "Stopped %s on %s\n", rest[1], rest[0])
+		})
+
+	case "open-url":
+		if len(rest) < 2 {
+			return fail(errors.New("usage: posse ios open-url <udid> <url>"))
+		}
+		if err := tc.OpenURL(ctx, rest[0], rest[1]); err != nil {
+			return fail(err)
+		}
+		return emit(map[string]bool{"opened": true}, func() {
+			fmt.Fprintf(out, "Opened %s on %s\n", rest[1], rest[0])
+		})
+
+	case "observe":
+		udid, useOCR, query, limit := parseObserveArgs(rest)
+		dev, err := resolveBootedSimulator(ctx, tc, udid)
+		if err != nil {
+			return fail(err)
+		}
+		filtered, _, err := s.observeIOS(ctx, tc, dev.UDID, useOCR, deviceui.FilterOptions{Query: query, Limit: limit})
+		if err != nil {
+			return fail(err)
+		}
+		return emit(filtered, func() {
+			fmt.Fprint(out, deviceui.FormatText(filtered))
+		})
+
+	case "screenshot":
+		var udid, outPath string
+		var annotate, useOCR bool
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "-u", "--udid":
+				if i+1 < len(rest) {
+					i++
+					udid = rest[i]
+				}
+			case "-o", "--out":
+				if i+1 < len(rest) {
+					i++
+					outPath = rest[i]
+				}
+			case "--annotate":
+				annotate = true
+			case "--ocr":
+				useOCR = true
+			}
+		}
+		dev, err := resolveBootedSimulator(ctx, tc, udid)
+		if err != nil {
+			return fail(err)
+		}
+		if outPath == "" {
+			outPath = filepath.Join(os.TempDir(), fmt.Sprintf("posse-ios-%d.png", time.Now().UnixMilli()))
+		}
+		if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+			return fail(err)
+		}
+		if !annotate {
+			if err := tc.Screenshot(ctx, dev.UDID, outPath); err != nil {
+				return fail(err)
+			}
+			return emit(map[string]any{"udid": dev.UDID, "path": outPath, "annotated": false}, func() {
+				fmt.Fprintln(out, outPath)
+			})
+		}
+		tmp := filepath.Join(os.TempDir(), fmt.Sprintf("posse-ios-raw-%d.png", time.Now().UnixNano()))
+		defer os.Remove(tmp)
+		if err := tc.Screenshot(ctx, dev.UDID, tmp); err != nil {
+			return fail(err)
+		}
+		f, err := os.Open(tmp)
+		if err != nil {
+			return fail(err)
+		}
+		srcImg, _, derr := image.Decode(f)
+		f.Close()
+		if derr != nil {
+			return fail(derr)
+		}
+		_, obs, _ := s.observeIOS(ctx, tc, dev.UDID, useOCR, deviceui.FilterOptions{})
+		if obs != nil {
+			srcImg = deviceui.AnnotateFrame(srcImg, obs)
+		}
+		var buf bytes.Buffer
+		if strings.HasSuffix(strings.ToLower(outPath), ".jpg") || strings.HasSuffix(strings.ToLower(outPath), ".jpeg") {
+			if err := jpeg.Encode(&buf, srcImg, &jpeg.Options{Quality: 85}); err != nil {
+				return fail(err)
+			}
+		} else {
+			if err := png.Encode(&buf, srcImg); err != nil {
+				return fail(err)
+			}
+		}
+		if err := os.WriteFile(outPath, buf.Bytes(), 0o644); err != nil {
+			return fail(err)
+		}
+		return emit(map[string]any{"udid": dev.UDID, "path": outPath, "annotated": true}, func() {
+			fmt.Fprintln(out, outPath)
+		})
+
+	case "tap":
+		var udid string
+		var longPress, doubleTap, useOCR, noObserve bool
+		var pos []string
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "-u", "--udid":
+				if i+1 < len(rest) {
+					i++
+					udid = rest[i]
+				}
+			case "--long":
+				longPress = true
+			case "--double":
+				doubleTap = true
+			case "--ocr":
+				useOCR = true
+			case "--no-observe":
+				noObserve = true
+			default:
+				pos = append(pos, rest[i])
+			}
+		}
+		dev, err := resolveBootedSimulator(ctx, tc, udid)
+		if err != nil {
+			return fail(err)
+		}
+		pt, rw, rh, _, err := s.resolveIOSPoint(dev.UDID, pos)
+		if err != nil {
+			return fail(err)
+		}
+		if err := s.withIOSSession(ctx, tc, dev.UDID, func(sess *iossim.Session, w, h int) error {
+			if rw > 0 && rh > 0 {
+				w, h = rw, rh
+			}
+			return performIOSTap(sess, pt, w, h, longPress, doubleTap)
+		}); err != nil {
+			return fail(err)
+		}
+		obs := postObserve(dev.UDID, useOCR, noObserve)
+		return emit(map[string]any{"tapped": true, "x": pt.X, "y": pt.Y, "observation": obs}, func() {
+			if f, ok := obs.(deviceui.FilteredObservation); ok {
+				fmt.Fprint(out, deviceui.FormatText(f))
+			} else {
+				fmt.Fprintf(out, "Tapped %d,%d\n", pt.X, pt.Y)
+			}
+		})
+
+	case "swipe":
+		var udid string
+		ms := 300
+		var useOCR, noObserve bool
+		var pos []string
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "-u", "--udid":
+				if i+1 < len(rest) {
+					i++
+					udid = rest[i]
+				}
+			case "--ms":
+				if i+1 < len(rest) {
+					i++
+					ms, _ = strconv.Atoi(rest[i])
+				}
+			case "--ocr":
+				useOCR = true
+			case "--no-observe":
+				noObserve = true
+			default:
+				pos = append(pos, rest[i])
+			}
+		}
+		dev, err := resolveBootedSimulator(ctx, tc, udid)
+		if err != nil {
+			return fail(err)
+		}
+		if err := s.withIOSSession(ctx, tc, dev.UDID, func(sess *iossim.Session, w, h int) error {
+			var x1, y1, x2, y2 int
+			if len(pos) == 1 {
+				var ok bool
+				x1, y1, x2, y2, ok = iosSwipeCoords(pos[0], w, h)
+				if !ok {
+					return fmt.Errorf("unknown swipe direction %q (use up|down|left|right)", pos[0])
+				}
+			} else if len(pos) >= 4 {
+				var e1, e2, e3, e4 error
+				x1, e1 = strconv.Atoi(pos[0])
+				y1, e2 = strconv.Atoi(pos[1])
+				x2, e3 = strconv.Atoi(pos[2])
+				y2, e4 = strconv.Atoi(pos[3])
+				if e1 != nil || e2 != nil || e3 != nil || e4 != nil {
+					return errors.New("usage: posse ios swipe <x1 y1 x2 y2 | up|down|left|right> [--ms 300]")
+				}
+			} else {
+				return errors.New("usage: posse ios swipe <x1 y1 x2 y2 | up|down|left|right> [--ms 300]")
+			}
+			return performIOSSwipe(sess, x1, y1, x2, y2, w, h, ms)
+		}); err != nil {
+			return fail(err)
+		}
+		obs := postObserve(dev.UDID, useOCR, noObserve)
+		return emit(map[string]any{"swiped": true, "observation": obs}, func() {
+			if f, ok := obs.(deviceui.FilteredObservation); ok {
+				fmt.Fprint(out, deviceui.FormatText(f))
+			} else {
+				fmt.Fprintln(out, "Swiped")
+			}
+		})
+
+	case "fill":
+		var udid string
+		var clearFirst, pressEnter, useOCR, noObserve bool
+		var pos []string
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "-u", "--udid":
+				if i+1 < len(rest) {
+					i++
+					udid = rest[i]
+				}
+			case "--clear":
+				clearFirst = true
+			case "--enter":
+				pressEnter = true
+			case "--ocr":
+				useOCR = true
+			case "--no-observe":
+				noObserve = true
+			default:
+				pos = append(pos, rest[i])
+			}
+		}
+		if len(pos) == 0 {
+			return fail(errors.New("usage: posse ios fill [eN | x y] <text> [--clear] [--enter]"))
+		}
+		dev, err := resolveBootedSimulator(ctx, tc, udid)
+		if err != nil {
+			return fail(err)
+		}
+		var target *image.Point
+		var rw, rh int
+		var text string
+		switch {
+		case len(pos) >= 2 && isIOSElementRef(pos[0]):
+			pt, w, h, _, err := s.resolveIOSPoint(dev.UDID, pos[:1])
+			if err != nil {
+				return fail(err)
+			}
+			target = &pt
+			rw, rh = w, h
+			text = strings.Join(pos[1:], " ")
+		case len(pos) >= 3:
+			if x, err1 := strconv.Atoi(pos[0]); err1 == nil {
+				if y, err2 := strconv.Atoi(pos[1]); err2 == nil {
+					pt := image.Pt(x, y)
+					target = &pt
+					text = strings.Join(pos[2:], " ")
+					break
+				}
+			}
+			text = strings.Join(pos, " ")
+		default:
+			text = strings.Join(pos, " ")
+		}
+		if err := s.withIOSSession(ctx, tc, dev.UDID, func(sess *iossim.Session, w, h int) error {
+			if rw > 0 && rh > 0 {
+				w, h = rw, rh
+			}
+			return performIOSFill(ctx, sess, target, w, h, text, clearFirst, pressEnter)
+		}); err != nil {
+			return fail(err)
+		}
+		obs := postObserve(dev.UDID, useOCR, noObserve)
+		return emit(map[string]any{"filled": true, "observation": obs}, func() {
+			if f, ok := obs.(deviceui.FilteredObservation); ok {
+				fmt.Fprint(out, deviceui.FormatText(f))
+			} else {
+				fmt.Fprintln(out, "Filled text")
+			}
+		})
+
+	case "key":
+		var udid string
+		var useOCR, noObserve bool
+		var pos []string
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "-u", "--udid":
+				if i+1 < len(rest) {
+					i++
+					udid = rest[i]
+				}
+			case "--ocr":
+				useOCR = true
+			case "--no-observe":
+				noObserve = true
+			default:
+				pos = append(pos, rest[i])
+			}
+		}
+		if len(pos) == 0 {
+			return fail(errors.New("usage: posse ios key <home|lock|enter|escape|backspace|tab|space|up|down|left|right>"))
+		}
+		dev, err := resolveBootedSimulator(ctx, tc, udid)
+		if err != nil {
+			return fail(err)
+		}
+		if err := s.withIOSSession(ctx, tc, dev.UDID, func(sess *iossim.Session, _, _ int) error {
+			return performIOSKey(sess, pos[0])
+		}); err != nil {
+			return fail(err)
+		}
+		obs := postObserve(dev.UDID, useOCR, noObserve)
+		return emit(map[string]any{"key": pos[0], "observation": obs}, func() {
+			if f, ok := obs.(deviceui.FilteredObservation); ok {
+				fmt.Fprint(out, deviceui.FormatText(f))
+			} else {
+				fmt.Fprintf(out, "Sent key %s\n", pos[0])
+			}
+		})
+
+	case "wait":
+		var udid, presentSpec, absentSpec string
+		var useOCR bool
+		timeout := 10 * time.Second
+		poll := 300 * time.Millisecond
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "-u", "--udid":
+				if i+1 < len(rest) {
+					i++
+					udid = rest[i]
+				}
+			case "--ocr":
+				useOCR = true
+			case "--present":
+				if i+1 < len(rest) {
+					i++
+					presentSpec = rest[i]
+				}
+			case "--absent":
+				if i+1 < len(rest) {
+					i++
+					absentSpec = rest[i]
+				}
+			case "--timeout":
+				if i+1 < len(rest) {
+					i++
+					if d, err := time.ParseDuration(rest[i]); err == nil && d > 0 {
+						timeout = d
+					}
+				}
+			case "--poll":
+				if i+1 < len(rest) {
+					i++
+					if d, err := time.ParseDuration(rest[i]); err == nil && d >= 50*time.Millisecond {
+						poll = d
+					}
+				}
+			}
+		}
+		if (presentSpec == "" && absentSpec == "") || (presentSpec != "" && absentSpec != "") {
+			return fail(errors.New("specify exactly one of --present or --absent"))
+		}
+		wantPresent := presentSpec != ""
+		spec := presentSpec
+		if !wantPresent {
+			spec = absentSpec
+		}
+		cond, err := parseIOSWaitCondition(spec)
+		if err != nil {
+			return fail(err)
+		}
+		dev, err := resolveBootedSimulator(ctx, tc, udid)
+		if err != nil {
+			return fail(err)
+		}
+		deadline := time.Now().Add(timeout)
+		for {
+			filtered, obs, err := s.observeIOS(ctx, tc, dev.UDID, useOCR, deviceui.FilterOptions{})
+			if err == nil && obs != nil {
+				if wantPresent && deviceui.CheckPresent(obs, []deviceui.Condition{cond}) {
+					return emit(map[string]any{"matched": true, "observation": filtered}, func() {
+						fmt.Fprint(out, deviceui.FormatText(filtered))
+					})
+				}
+				if !wantPresent {
+					if abs, ok := deviceui.CheckAbsent(obs, []deviceui.Condition{cond}); abs && ok {
+						return emit(map[string]any{"matched": true, "observation": filtered}, func() {
+							fmt.Fprint(out, deviceui.FormatText(filtered))
+						})
+					}
+				}
+			}
+			if time.Now().After(deadline) {
+				return fail(fmt.Errorf("timed out waiting for condition %q", spec))
+			}
+			select {
+			case <-ctx.Done():
+				return fail(ctx.Err())
+			case <-time.After(poll):
+			}
+		}
+
+	case "batch":
+		var udid, rawJSON string
+		var useOCR, noObserve bool
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "-u", "--udid":
+				if i+1 < len(rest) {
+					i++
+					udid = rest[i]
+				}
+			case "--ocr":
+				useOCR = true
+			case "--no-observe":
+				noObserve = true
+			case "--steps":
+				if i+1 < len(rest) {
+					i++
+					rawJSON = rest[i]
+				}
+			default:
+				if rawJSON == "" {
+					rawJSON = rest[i]
+				}
+			}
+		}
+		if strings.TrimSpace(rawJSON) == "" {
+			rawJSON = stdin
+		}
+		var steps []iosBatchStep
+		if err := json.Unmarshal([]byte(rawJSON), &steps); err != nil || len(steps) == 0 {
+			return fail(errors.New("provide a non-empty JSON array of steps via stdin or argument"))
+		}
+		dev, err := resolveBootedSimulator(ctx, tc, udid)
+		if err != nil {
+			return fail(err)
+		}
+		if err := s.withIOSSession(ctx, tc, dev.UDID, func(sess *iossim.Session, w, h int) error {
+			for idx, st := range steps {
+				switch strings.ToLower(st.Action) {
+				case "tap":
+					var pt image.Point
+					tw, th := w, h
+					if st.Ref != "" {
+						node, sz, err := s.snapshotStore(dev.UDID).ResolveRef(st.Ref, 0)
+						if err != nil {
+							return fmt.Errorf("step %d (tap): %w", idx, err)
+						}
+						pt = node.Bounds.Center()
+						if sz.X > 0 && sz.Y > 0 {
+							tw, th = sz.X, sz.Y
+						}
+					} else {
+						pt = image.Pt(st.X, st.Y)
+					}
+					if err := performIOSTap(sess, pt, tw, th, st.Long, st.Double); err != nil {
+						return fmt.Errorf("step %d (tap): %w", idx, err)
+					}
+				case "swipe":
+					x1, y1, x2, y2 := st.X1, st.Y1, st.X2, st.Y2
+					if st.Direction != "" {
+						var ok bool
+						x1, y1, x2, y2, ok = iosSwipeCoords(st.Direction, w, h)
+						if !ok {
+							return fmt.Errorf("step %d (swipe): unknown direction %q", idx, st.Direction)
+						}
+					}
+					if err := performIOSSwipe(sess, x1, y1, x2, y2, w, h, st.Duration); err != nil {
+						return fmt.Errorf("step %d (swipe): %w", idx, err)
+					}
+				case "fill":
+					var target *image.Point
+					tw, th := w, h
+					if st.Ref != "" {
+						node, sz, err := s.snapshotStore(dev.UDID).ResolveRef(st.Ref, 0)
+						if err != nil {
+							return fmt.Errorf("step %d (fill): %w", idx, err)
+						}
+						pt := node.Bounds.Center()
+						target = &pt
+						if sz.X > 0 && sz.Y > 0 {
+							tw, th = sz.X, sz.Y
+						}
+					} else if st.X > 0 || st.Y > 0 {
+						pt := image.Pt(st.X, st.Y)
+						target = &pt
+					}
+					if err := performIOSFill(ctx, sess, target, tw, th, st.Text, st.Clear, st.Enter); err != nil {
+						return fmt.Errorf("step %d (fill): %w", idx, err)
+					}
+				case "key":
+					if err := performIOSKey(sess, st.Key); err != nil {
+						return fmt.Errorf("step %d (key): %w", idx, err)
+					}
+				case "sleep":
+					d := time.Duration(st.SleepMs) * time.Millisecond
+					if d > 0 {
+						time.Sleep(min(d, 10*time.Second))
+					}
+				case "wait":
+					timeout := time.Duration(st.TimeoutMs) * time.Millisecond
+					if timeout <= 0 {
+						timeout = 10 * time.Second
+					}
+					spec := st.Present
+					wantPresent := true
+					if spec == "" {
+						spec = st.Absent
+						wantPresent = false
+					}
+					cond, err := parseIOSWaitCondition(spec)
+					if err != nil {
+						return fmt.Errorf("step %d (wait): %w", idx, err)
+					}
+					deadline := time.Now().Add(timeout)
+					for {
+						_, obs, err := s.observeIOS(ctx, tc, dev.UDID, useOCR, deviceui.FilterOptions{})
+						if err == nil && obs != nil {
+							if wantPresent && deviceui.CheckPresent(obs, []deviceui.Condition{cond}) {
+								break
+							}
+							if !wantPresent {
+								if abs, ok := deviceui.CheckAbsent(obs, []deviceui.Condition{cond}); abs && ok {
+									break
+								}
+							}
+						}
+						if time.Now().After(deadline) {
+							return fmt.Errorf("step %d (wait): timed out waiting for %q", idx, spec)
+						}
+						time.Sleep(300 * time.Millisecond)
+					}
+				default:
+					return fmt.Errorf("step %d: unknown action %q", idx, st.Action)
+				}
+			}
+			return nil
+		}); err != nil {
+			return fail(err)
+		}
+		obs := postObserve(dev.UDID, useOCR, noObserve)
+		return emit(map[string]any{"steps": len(steps), "observation": obs}, func() {
+			if f, ok := obs.(deviceui.FilteredObservation); ok {
+				fmt.Fprint(out, deviceui.FormatText(f))
+			} else {
+				fmt.Fprintf(out, "Executed %d step(s)\n", len(steps))
+			}
+		})
+
+	case "sim":
+		var udid string
+		var pos []string
+		for i := 0; i < len(rest); i++ {
+			if (rest[i] == "-u" || rest[i] == "--udid") && i+1 < len(rest) {
+				i++
+				udid = rest[i]
+				continue
+			}
+			pos = append(pos, rest[i])
+		}
+		if len(pos) == 0 {
+			return fail(errors.New("usage: posse ios sim <rotate|shake|biometrics|appearance|location|privacy> [args...] [-u UDID]"))
+		}
+		dev, err := resolveBootedSimulator(ctx, tc, udid)
+		if err != nil {
+			return fail(err)
+		}
+		switch pos[0] {
+		case "rotate":
+			dir := "right"
+			if len(pos) > 1 {
+				dir = pos[1]
+			}
+			if err := tc.Rotate(ctx, dev.UDID, dir); err != nil {
+				return fail(err)
+			}
+		case "shake":
+			if err := tc.Shake(ctx, dev.UDID); err != nil {
+				return fail(err)
+			}
+		case "biometrics":
+			match := len(pos) < 2 || pos[1] != "fail"
+			if err := tc.Biometrics(ctx, dev.UDID, match); err != nil {
+				return fail(err)
+			}
+		case "appearance":
+			if len(pos) < 2 {
+				return fail(errors.New("usage: posse ios sim appearance <light|dark>"))
+			}
+			if err := tc.SetAppearance(ctx, dev.UDID, pos[1]); err != nil {
+				return fail(err)
+			}
+		case "location":
+			if len(pos) >= 2 && pos[1] == "clear" {
+				if err := tc.ClearLocation(ctx, dev.UDID); err != nil {
+					return fail(err)
+				}
+			} else if len(pos) >= 3 {
+				lat, e1 := strconv.ParseFloat(pos[1], 64)
+				lon, e2 := strconv.ParseFloat(pos[2], 64)
+				if e1 != nil || e2 != nil {
+					return fail(errors.New("usage: posse ios sim location <lat> <lon> | clear"))
+				}
+				if err := tc.SetLocation(ctx, dev.UDID, lat, lon); err != nil {
+					return fail(err)
+				}
+			} else {
+				return fail(errors.New("usage: posse ios sim location <lat> <lon> | clear"))
+			}
+		case "privacy":
+			if len(pos) < 4 {
+				return fail(errors.New("usage: posse ios sim privacy <grant|revoke|reset> <service> <bundle-id>"))
+			}
+			if err := tc.Privacy(ctx, dev.UDID, pos[1], pos[2], pos[3]); err != nil {
+				return fail(err)
+			}
+		default:
+			return fail(fmt.Errorf("unknown sim action %q", pos[0]))
+		}
+		return emit(map[string]any{"ok": true, "action": pos[0]}, func() {
+			fmt.Fprintf(out, "Simulator %s: %s ok\n", dev.UDID, pos[0])
+		})
+
+	case "logs":
+		udid, _ := parseScreenshotArgs(rest)
+		dev, err := resolveBootedSimulator(ctx, tc, udid)
+		if err != nil {
+			return fail(err)
+		}
+		logs, err := tc.ReadLogs(ctx, dev.UDID, "1m", "", 100)
+		if err != nil {
+			return fail(err)
+		}
+		return emit(map[string]string{"udid": dev.UDID, "logs": logs}, func() {
+			fmt.Fprintln(out, logs)
+		})
+
+	default:
+		return fail(fmt.Errorf("unknown subcommand %q (run `posse ios guide`)", sub))
+	}
+}
+
+func parseObserveArgs(args []string) (udid string, useOCR bool, query string, limit int) {
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--ocr":
+			useOCR = true
+		case "-u", "--udid":
+			if i+1 < len(args) {
+				i++
+				udid = args[i]
+			}
+		case "-q", "--query":
+			if i+1 < len(args) {
+				i++
+				query = args[i]
+			}
+		case "--limit":
+			if i+1 < len(args) {
+				i++
+				limit, _ = strconv.Atoi(args[i])
+			}
+		}
+	}
+	return udid, useOCR, query, limit
+}
+
+func parseScreenshotArgs(args []string) (udid, outPath string) {
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "-u", "--udid":
+			if i+1 < len(args) {
+				i++
+				udid = args[i]
+			}
+		case "-o", "--out":
+			if i+1 < len(args) {
+				i++
+				outPath = args[i]
+			}
+		}
+	}
+	return udid, outPath
+}

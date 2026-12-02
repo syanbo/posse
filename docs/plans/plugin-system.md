@@ -17,7 +17,7 @@ Posse 的核心定位是**低内存、高稳定的多 Agent 终端管理器**。
 ### 核心目标
 
 - **极简稳定核心**：Posse 主包剥离 Android/iOS 业务代码与大体积二进制资源，核心只保留稳定的插件宿主（清单与注册、进程托管、Socketpair 双向 RPC、SHM 帧环拷贝渲染、通用设备画布宿主与 L0 主题引擎）。
-- **官方插件按需下载**：`posse.android` 与 `posse.ios` 在本 monorepo 中维护（`plugins/android`、`plugins/ios`），发布为独立签名并公证的归档产物，通过现有 **Cloudflare R2（`https://posse.shaoyan.uk/plugins/`）+ Ed25519 签名清单**按需下载安装（GitHub Release 作为备份镜像与第三方插件源）；开发期由 `scripts/dev.sh` 自动按当前架构构建、签名并接入 `~/.posse-dev/plugins/`。
+- **官方插件按需下载**：`posse.android` 与 `posse.ios` 在本 monorepo 中维护（`plugins/android`、`plugins/ios`），发布为独立签名并公证的归档产物，通过 **GitHub Releases（`https://github.com/syanbo/posse/releases/latest/download/`）+ Ed25519 签名清单**按需下载安装；开发期由 `scripts/dev.sh` 自动按当前架构构建、签名并接入 `~/.posse-dev/plugins/`。
 - **低门槛用户自定义**：吸收 VS Code（静态声明 + 按需激活 + 主题格式）、Raycast（单文件脚本命令）、HashiCorp `go-plugin`（独立进程崩溃隔离）、GitHub CLI（子命令转发）、Claude Code Plugins（打包 `skills/`）、Mayoi（`$POSSE_HOME/scripts/` + VS Code 主题兼容）和 Magpie（统一声明式配置 + `plugin dump` 诊断）的优势，让用户几分钟就能写出主题、单文件脚本、CLI 或自定义工具插件。
 - **严格对齐 Posse 既有架构约束**：
   - 遵循 `possed` 64 MiB 堆预算、内存透明统计、`daemon.handoff` 无损终端交接与 `possed.lock` 门禁；
@@ -317,7 +317,7 @@ $POSSE_HOME/
 ## 7. 安装分发、技能同步与代码规范守门
 
 ### 7.1 官方分发、公证与升级安全
-- **主分发源**：复用现有 **Cloudflare R2（`https://posse.shaoyan.uk/plugins/`）+ 扩展 `tools/servermanifest` 的 Ed25519 签名清单**（公钥复用 `mygo.json` 的 `updates.publicKey`），GitHub Release 仅作镜像与第三方插件源；同时支持 `posse plugin install <local.tar.gz | local-dir>` 离线安装。
+- **主分发源**：通过 **GitHub Releases（`https://github.com/syanbo/posse/releases/latest/download/`）+ Ed25519 签名清单**（公钥复用 `mygo.json` 的 `updates.publicKey`）；同时支持 `posse plugin install <local.zip | local.tar.gz | local-dir>` 离线安装。
 - **签名与公证流程（`scripts/build-plugins.sh`）**：Developer ID 签名内部全部 Mach-O（`adb`、插件主程序、`.app`）→ 打包 `.zip` 提交 `xcrun notarytool submit --wait` → 对 `.app` 执行 `xcrun stapler staple` → 封包并生成 Ed25519 签名清单。`installer.go` 自建下载解压不附加 `com.apple.quarantine`。
 - **先停后换**：安装、升级、卸载或 `plugin reload` 前，必须先经 `possed` 停止目标插件并确认 PID 完全退出，再原子切换目录（防运行中换包导致 `tccd` `EPERM`）。
 

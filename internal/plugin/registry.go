@@ -25,8 +25,10 @@ type OfficialEntry struct {
 }
 
 const (
-	// OfficialBaseURL 是官方插件在 Cloudflare R2 的默认主分发基址。
-	OfficialBaseURL = "https://posse.shaoyan.uk/plugins"
+	// OfficialGitHubRepo 是官方插件默认发布的 GitHub 仓库。
+	OfficialGitHubRepo = "syanbo/posse"
+	// OfficialBaseURL 是官方插件在 GitHub Releases 的默认按需下载基址。
+	OfficialBaseURL = "https://github.com/" + OfficialGitHubRepo + "/releases/latest/download"
 	OfficialAndroid = "posse.android"
 	OfficialIOS     = "posse.ios"
 )
@@ -40,8 +42,8 @@ func OfficialCatalog() []OfficialEntry {
 			Description:    "Mirror Android screens, transfer files, manage Wi-Fi proxy/hotspot, and run posse android agent commands.",
 			Platforms:      []string{"darwin"},
 			CLICommands:    []string{"android"},
-			ManifestURL:    OfficialBaseURL + "/posse.android/manifest.json",
-			FallbackGitHub: "dengbo/posse",
+			ManifestURL:    OfficialBaseURL + "/posse.android-manifest.json",
+			FallbackGitHub: OfficialGitHubRepo,
 		},
 		{
 			ID:             OfficialIOS,
@@ -49,8 +51,8 @@ func OfficialCatalog() []OfficialEntry {
 			Description:    "Mirror, inspect with Vision OCR, and automate Xcode iOS Simulators and devices via posse ios.",
 			Platforms:      []string{"darwin"},
 			CLICommands:    []string{"ios"},
-			ManifestURL:    OfficialBaseURL + "/posse.ios/manifest.json",
-			FallbackGitHub: "dengbo/posse",
+			ManifestURL:    OfficialBaseURL + "/posse.ios-manifest.json",
+			FallbackGitHub: OfficialGitHubRepo,
 		},
 	}
 }

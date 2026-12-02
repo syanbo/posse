@@ -67,6 +67,8 @@ type pluginDeviceState struct {
 	detached    []*pluginDetachedWindow
 	dockDrag    rightPanelDrag
 	lastRefresh time.Time
+	wireless    *pluginWirelessDialog
+	tool        *pluginToolState
 }
 
 type pluginDetachedWindow struct {
@@ -82,6 +84,7 @@ type pluginCapturePreview struct {
 	name      string
 	thumb     *ui.Bitmap
 	pngBytes  []byte
+	isVideo   bool
 	remaining time.Duration
 	lastTick  time.Time
 }
@@ -129,6 +132,8 @@ type pluginSurfaceSession struct {
 	drawn           bool
 	detachedWin     *pluginDetachedWindow
 	pinned          bool
+	audioOn         bool
+	recording       bool
 	screenRef       ui.Ref
 	screenFocused   bool
 	draft           string
@@ -762,6 +767,7 @@ func (a *app) pluginDetachedView(c *ui.Context, slot *pluginDetachedWindow) {
 	}
 	a.pluginSurfaceView(c, slot.sess)
 	a.sysMenuView(c)
+	a.pluginDeviceDialogs(c)
 }
 
 // deviceAwareWebAccel 在设备画布或独立设备窗聚焦时让出 ⌘R/⌘⇧R，避免菜单快捷键抢走设备重连/录屏。
@@ -847,74 +853,91 @@ func (a *app) pluginDevicesPopover(c *ui.Context, _ *workspace) {
 		})
 		if st.err != "" && len(st.devices) == 0 {
 			ui.Text(c, st.err).FontSize(fsSmall).TextColor(t.Danger).Wrap()
-			return
-		}
-		if len(st.devices) == 0 {
+		} else if len(st.devices) == 0 {
 			ui.Text(c, m.DeviceEmpty()).FontSize(fsSmall).TextColor(t.TextMuted).Padding(4, 2).Wrap()
-			return
-		}
-
-		// 按平台分组展示（Android / iOS / 其他）
-		var platforms []string
-		grouped := map[string][]plugin.DeviceInfo{}
-		for _, d := range st.devices {
-			plat := cmp.Or(d.Platform, "device")
-			if _, ok := grouped[plat]; !ok {
-				platforms = append(platforms, plat)
-			}
-			grouped[plat] = append(grouped[plat], d)
-		}
-		for _, plat := range platforms {
-			label := strings.ToUpper(plat)
-			if plat == "android" {
-				label = "Android"
-			} else if plat == "ios" {
-				label = "iOS"
-			}
-			ui.Text(c, label).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted).Padding(4, 4, 2, 4)
-			ui.Column(c).Gap(2).Children(func() {
-				for _, d := range grouped[plat] {
-					sess := owner.findPluginSurfaceByDevice(d.PluginID, d.ID)
-					active := sess != nil && sess.err == ""
-					row := ui.Row(c.Key("pdev-"+d.PluginID+"-"+d.ID)).FillWidth().Padding(6, 8).Gap(8).Radius(rRow).AlignItems(ui.Center).
-						Role(ui.RoleButton).Label(cmp.Or(d.Name, d.ID)).Tooltip(d.ID)
-					bg := ui.Transparent
-					if active {
-						bg = pal.tint
-					} else if row.Hovered() && d.Connected {
-						bg = pal.wash
-					}
-					row.Background(row.AnimateColor("bg", bg, hover))
-
-					bootClicked := false
-					row.Children(func() {
-						dotColor := pal.faint
-						switch d.State {
-						case "online", "booted":
-							dotColor = pal.sage
-						case "unauthorized":
-							dotColor = pal.honey
-						}
-						ui.Box(c).Size(6, 6).Radius(full(6)).Background(dotColor).Shrink(0)
-						ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-							ui.Text(c, cmp.Or(d.Name, d.ID)).FontSize(fsBody).FontWeight(fwMedium).SingleLine().Ellipsis("…")
-							meta := cmp.Or(d.OSVersion, d.Kind, d.State)
-							ui.Text(c, meta).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
-						})
-						if d.State == "shutdown" && d.Platform == "ios" {
-							btn := textButton(c.Key("boot-"+d.ID), m.DeviceBoot()).Disabled(st.bootingID != "")
-							if btn.Clicked() {
-								bootClicked = true
-								owner.bootPluginDevice(d)
-							}
-						}
-					})
-					if row.Clicked() && !bootClicked && d.Connected {
-						st.popOpen = false
-						owner.openPluginSurface(d)
-					}
+		} else {
+			// 按平台分组展示（Android / iOS / 其他）
+			var platforms []string
+			grouped := map[string][]plugin.DeviceInfo{}
+			for _, d := range st.devices {
+				plat := cmp.Or(d.Platform, "device")
+				if _, ok := grouped[plat]; !ok {
+					platforms = append(platforms, plat)
 				}
+				grouped[plat] = append(grouped[plat], d)
+			}
+			for _, plat := range platforms {
+				label := strings.ToUpper(plat)
+				if plat == "android" {
+					label = "Android"
+				} else if plat == "ios" {
+					label = "iOS"
+				}
+				ui.Text(c, label).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted).Padding(4, 4, 2, 4)
+				ui.Column(c).Gap(2).Children(func() {
+					for _, d := range grouped[plat] {
+						sess := owner.findPluginSurfaceByDevice(d.PluginID, d.ID)
+						active := sess != nil && sess.err == ""
+						row := ui.Row(c.Key("pdev-"+d.PluginID+"-"+d.ID)).FillWidth().Padding(6, 8).Gap(8).Radius(rRow).AlignItems(ui.Center).
+							Role(ui.RoleButton).Label(cmp.Or(d.Name, d.ID)).Tooltip(d.ID)
+						bg := ui.Transparent
+						if active {
+							bg = pal.tint
+						} else if row.Hovered() && d.Connected {
+							bg = pal.wash
+						}
+						row.Background(row.AnimateColor("bg", bg, hover))
+
+						actionClicked := false
+						row.Children(func() {
+							dotColor := pal.faint
+							switch d.State {
+							case "online", "booted":
+								dotColor = pal.sage
+							case "unauthorized":
+								dotColor = pal.honey
+							}
+							ui.Box(c).Size(6, 6).Radius(full(6)).Background(dotColor).Shrink(0)
+							ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+								ui.Text(c, cmp.Or(d.Name, d.ID)).FontSize(fsBody).FontWeight(fwMedium).SingleLine().Ellipsis("…")
+								meta := cmp.Or(d.OSVersion, d.Kind, d.State)
+								ui.Text(c, meta).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
+							})
+							if d.State == "shutdown" && d.Platform == "ios" {
+								btn := textButton(c.Key("boot-"+d.ID), m.DeviceBoot()).Disabled(st.bootingID != "")
+								if btn.Clicked() {
+									actionClicked = true
+									owner.bootPluginDevice(d)
+								}
+							} else if d.Kind == "wifi" {
+								if iconButtonSized(c.Key("disc-"+d.ID), iconClose, m.CommonClose(), compactBox(), smallIcon()).Clicked() {
+									actionClicked = true
+									owner.disconnectWirelessDevice(d)
+								}
+							}
+						})
+						if row.Clicked() && !actionClicked && d.Connected {
+							st.popOpen = false
+							owner.openPluginSurface(d)
+						}
+					}
+				})
+			}
+		}
+		if owner.hasAndroidPlugin() {
+			hline(c)
+			wlRow := ui.Row(c.Key("device-wireless-open")).FillWidth().Padding(6, 8).Gap(6).Radius(rRow).AlignItems(ui.Center).
+				Role(ui.RoleButton).Label(m.DeviceWirelessBtn())
+			if wlRow.Hovered() {
+				wlRow.Background(pal.wash)
+			}
+			wlRow.Children(func() {
+				ui.Icon(c, iconWifi).FontSize(fsBody).TextColor(t.TextMuted).Shrink(0)
+				ui.Text(c, m.DeviceWirelessBtn()).FontSize(fsSmall).TextColor(t.Text)
 			})
+			if wlRow.Clicked() {
+				owner.openPluginWirelessDialog()
+			}
 		}
 	})
 }
@@ -1300,10 +1323,11 @@ func (a *app) drawPluginSurfaceToolbar(c *ui.Context, s *pluginSurfaceSession, r
 	ui.Column(c).Shrink(0).FillWidth().Background(pal.band).Padding(6, 8).Gap(6).Children(func() {
 		ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
 			for _, it := range primary {
-				glyph := surfaceToolbarIcon(it)
+				glyph := surfaceToolbarIcon(s, it)
 				label := surfaceToolbarLabel(m, it)
 				btn := iconButtonSized(c.Key("tb-"+it.ID), glyph, label, compactBox(), smallIcon()).Disabled(it.Disabled)
-				if it.Active {
+				active := it.Active || (it.ID == "audio" && s.audioOn) || (it.ID == "record" && s.recording)
+				if active {
 					btn.Background(pal.tint)
 				}
 				if btn.Clicked() {
@@ -1316,7 +1340,11 @@ func (a *app) drawPluginSurfaceToolbar(c *ui.Context, s *pluginSurfaceSession, r
 				menuButton(c, more, func(pm *popMenu) {
 					for _, it := range overflow {
 						if pm.Item(surfaceToolbarLabel(m, it)).Disabled(it.Disabled).Chosen() {
-							owner.invokeSurfaceAction(s, it.ID)
+							if it.ToolKind != "" {
+								owner.openPluginToolDialog(s, it.ToolKind)
+							} else {
+								owner.invokeSurfaceAction(s, it.ID)
+							}
 						}
 					}
 				})
@@ -1337,7 +1365,7 @@ func (a *app) drawPluginSurfaceToolbar(c *ui.Context, s *pluginSurfaceSession, r
 	})
 }
 
-func surfaceToolbarIcon(it plugin.ToolbarItem) *ui.SVG {
+func surfaceToolbarIcon(s *pluginSurfaceSession, it plugin.ToolbarItem) *ui.SVG {
 	switch it.ID {
 	case "back":
 		return iconBack
@@ -1345,6 +1373,16 @@ func surfaceToolbarIcon(it plugin.ToolbarItem) *ui.SVG {
 		return iconHome
 	case "recent":
 		return iconPane
+	case "audio":
+		if s != nil && s.audioOn {
+			return iconVolume
+		}
+		return iconMute
+	case "record":
+		if s != nil && s.recording {
+			return iconPause
+		}
+		return iconPlay
 	case "screenshot":
 		return iconImage
 	case "rotate":
@@ -1364,8 +1402,22 @@ func surfaceToolbarLabel(m locales.Messages, it plugin.ToolbarItem) string {
 		return m.DeviceControlHome()
 	case "recent":
 		return m.DeviceControlRecent()
+	case "audio":
+		return m.DeviceAudio()
+	case "record":
+		return m.DeviceRecord()
 	case "screenshot":
 		return m.DeviceControlScreenshot()
+	case "prefs":
+		return m.DeviceToolPrefs()
+	case "files":
+		return m.DeviceToolFiles()
+	case "proxy":
+		return m.DeviceToolProxy()
+	case "hotspot":
+		return m.DeviceToolHotspot()
+	case "apps":
+		return m.DeviceToolApps()
 	default:
 		if it.TitleZh != "" && isChineseLocale(nil) {
 			return it.TitleZh
@@ -1459,10 +1511,26 @@ func (a *app) invokeSurfaceAction(s *pluginSurfaceSession, actionID string) {
 				s.invalidate(owner)
 				return
 			}
+			var toggleRes struct {
+				Audio     *bool `json:"audio"`
+				Recording *bool `json:"recording"`
+			}
+			if json.Unmarshal(raw, &toggleRes) == nil {
+				if toggleRes.Audio != nil {
+					s.audioOn = *toggleRes.Audio
+				}
+				if toggleRes.Recording != nil {
+					s.recording = *toggleRes.Recording
+				}
+			}
 			var capRes plugin.CaptureResult
 			if json.Unmarshal(raw, &capRes) == nil && capRes.Path != "" {
+				if capRes.Kind == "recording" {
+					s.recording = false
+				}
 				owner.showPluginCapturePreview(s, capRes)
 			}
+			s.invalidate(owner)
 		})
 	}()
 }
@@ -1483,15 +1551,18 @@ func (a *app) showPluginCapturePreview(s *pluginSurfaceSession, capRes plugin.Ca
 	if s == nil || capRes.Path == "" {
 		return
 	}
+	isVideo := capRes.Kind == "recording"
 	var pngBytes []byte
 	var thumb *ui.Bitmap
-	if data, err := os.ReadFile(capRes.Path); err == nil {
-		pngBytes = data
-		if img, err := png.Decode(bytes.NewReader(data)); err == nil {
-			if rgba, ok := img.(*image.RGBA); ok {
-				thumb = ui.NewBitmap(rgba)
-			} else if s.lastFrame != nil {
-				thumb = ui.NewBitmap(s.lastFrame)
+	if !isVideo {
+		if data, err := os.ReadFile(capRes.Path); err == nil {
+			pngBytes = data
+			if img, err := png.Decode(bytes.NewReader(data)); err == nil {
+				if rgba, ok := img.(*image.RGBA); ok {
+					thumb = ui.NewBitmap(rgba)
+				} else if s.lastFrame != nil {
+					thumb = ui.NewBitmap(s.lastFrame)
+				}
 			}
 		}
 	}
@@ -1503,6 +1574,7 @@ func (a *app) showPluginCapturePreview(s *pluginSurfaceSession, capRes plugin.Ca
 		name:      filepath.Base(capRes.Path),
 		thumb:     thumb,
 		pngBytes:  pngBytes,
+		isVideo:   isVideo,
 		remaining: pluginCapturePreviewDuration,
 		lastTick:  time.Now(),
 	}
@@ -1562,7 +1634,11 @@ func (a *app) drawPluginCapturePreview(c *ui.Context, s *pluginSurfaceSession) {
 			}
 		}
 		ui.Column(c).Gap(4).MaxWidth(sz(180)).Children(func() {
-			ui.Text(c, m.DeviceCaptureSaved()).FontSize(fsSmall).FontWeight(fwMedium).MaxLines(1)
+			title := m.DeviceCaptureSaved()
+			if pv.isVideo {
+				title = m.DeviceRecordingSaved()
+			}
+			ui.Text(c, title).FontSize(fsSmall).FontWeight(fwMedium).MaxLines(1)
 			ui.Text(c, pv.name).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(1)
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 				if len(pv.pngBytes) > 0 {

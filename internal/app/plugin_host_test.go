@@ -1,9 +1,13 @@
 package app
 
 import (
+	"bytes"
+	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -102,5 +106,78 @@ func TestPluginSurfaceBufferSafeAfterSHMClose(t *testing.T) {
 	}
 	if img.Pix[0] != 10 || img.Pix[1] != 20 || img.Pix[2] != 30 || img.Pix[3] != 255 {
 		t.Fatalf("unexpected copied pixel after munmap: %v", img.Pix[:4])
+	}
+}
+
+func TestPluginAddAndNewScriptFlows(t *testing.T) {
+	home := t.TempDir()
+	a := &app{home: home}
+
+	// 1. 新建用户脚本（包含自带 shebang + 标题），验证 shebang 仍在第一行且可执行
+	a.plugins.scriptDlg = &pluginNewScriptDialog{
+		name:  "quick-hi",
+		title: "Quick Hi",
+		body:  "#!/usr/bin/env bash\nset -euo pipefail\necho \"hello-ui\"\n",
+	}
+	a.submitNewUserScript()
+	if a.plugins.scriptDlg != nil {
+		t.Fatalf("expected scriptDlg closed, err=%q", a.plugins.scriptDlg.err)
+	}
+	if len(a.plugins.scripts) != 1 || a.plugins.scripts[0].Title != "Quick Hi" {
+		t.Fatalf("unexpected discovered scripts: %+v", a.plugins.scripts)
+	}
+	raw, err := os.ReadFile(a.plugins.scripts[0].Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(raw), "#!/usr/bin/env bash\n# @posse.title Quick Hi\n") {
+		t.Fatalf("shebang and title header misaligned: %q", string(raw))
+	}
+	var out bytes.Buffer
+	if err := plugin.RunScript(context.Background(), a.plugins.scripts[0], plugin.ScriptRunOptions{
+		Home:   home,
+		Stdout: &out,
+	}); err != nil || strings.TrimSpace(out.String()) != "hello-ui" {
+		t.Fatalf("RunScript = (%q, %v)", out.String(), err)
+	}
+
+	// 非法文件名保持弹窗打开并给出错误提示
+	a.plugins.scriptDlg = &pluginNewScriptDialog{name: "../bad"}
+	a.submitNewUserScript()
+	if a.plugins.scriptDlg == nil || a.plugins.scriptDlg.err == "" {
+		t.Fatalf("expected invalid script name error")
+	}
+	a.plugins.scriptDlg = nil
+
+	// 2. 创建模板插件（异步 goroutine 完成后自动关闭弹窗并刷新插件列表）
+	a.plugins.addDlg = &pluginAddDialog{tab: 2, tmplID: "my-demo-theme", tmplKind: 0}
+	a.createPluginTemplate()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if a.plugins.addDlg == nil && len(a.plugins.plugins) == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if a.plugins.addDlg != nil || len(a.plugins.plugins) != 1 || a.plugins.plugins[0].Manifest.ID != "my-demo-theme" {
+		t.Fatalf("createPluginTemplate failed: addDlg=%+v plugins=%+v", a.plugins.addDlg, a.plugins.plugins)
+	}
+
+	// 3. 本地目录安装另一款插件
+	srcDir := filepath.Join(t.TempDir(), "local-cli")
+	if err := plugin.InitTemplate(srcDir, "local-cli", "cli"); err != nil {
+		t.Fatal(err)
+	}
+	a.plugins.addDlg = &pluginAddDialog{tab: 0}
+	a.installLocalPluginPath(srcDir, true)
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if a.plugins.addDlg == nil && len(a.plugins.plugins) == 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if a.plugins.addDlg != nil || len(a.plugins.plugins) != 2 {
+		t.Fatalf("installLocalPluginPath failed: addDlg=%+v plugins=%+v", a.plugins.addDlg, a.plugins.plugins)
 	}
 }

@@ -397,6 +397,7 @@ func (d *Daemon) pluginCLIExec(ctx context.Context, raw json.RawMessage) (any, e
 		Command      string   `json:"command"`
 		Args         []string `json:"args"`
 		JSON         bool     `json:"json"`
+		Stdin        string   `json:"stdin,omitempty"`
 		WorkspaceID  string   `json:"workspaceId,omitempty"`
 		TerminalID   string   `json:"terminalId,omitempty"`
 		Cwd          string   `json:"cwd,omitempty"`
@@ -483,7 +484,7 @@ func (d *Daemon) pluginDeviceAction(ctx context.Context, raw json.RawMessage) (a
 		return nil, err
 	}
 	switch p.Method {
-	case "device.boot", "device.connect", "device.pair":
+	case "device.boot", "device.shutdown", "device.connect", "device.pair", "device.disconnect", "device.tool":
 	default:
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "unsupported device action %q", p.Method)
 	}

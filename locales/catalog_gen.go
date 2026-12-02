@@ -34029,44 +34029,16 @@ func (msgs Messages) SettingsThemeBuiltin() string {
 	return Catalog.Format(msgs.locale, "settingsThemeBuiltin", nil)
 }
 
-// PluginsOfficialTitle says "Official Plugins"
+// PluginsInstalledTitle says "Plugins"
 // in the language the app shows.
 //
-// Card title for official optional plugins in Settings > Plugins.
-func PluginsOfficialTitle() string { return In(i18n.Locale()).PluginsOfficialTitle() }
-
-// PluginsOfficialTitle says "Official Plugins"
-// in the language of msgs.
-//
-// Card title for official optional plugins in Settings > Plugins.
-func (msgs Messages) PluginsOfficialTitle() string {
-	return Catalog.Format(msgs.locale, "pluginsOfficialTitle", nil)
-}
-
-// PluginsOfficialNote says "Optional capabilities distributed separately to keep Posse core minimal and isolated."
-// in the language the app shows.
-//
-// Card description for official optional plugins.
-func PluginsOfficialNote() string { return In(i18n.Locale()).PluginsOfficialNote() }
-
-// PluginsOfficialNote says "Optional capabilities distributed separately to keep Posse core minimal and isolated."
-// in the language of msgs.
-//
-// Card description for official optional plugins.
-func (msgs Messages) PluginsOfficialNote() string {
-	return Catalog.Format(msgs.locale, "pluginsOfficialNote", nil)
-}
-
-// PluginsInstalledTitle says "Installed Plugins"
-// in the language the app shows.
-//
-// Card title for installed plugins in Settings > Plugins.
+// Card title for plugins in Settings > Plugins.
 func PluginsInstalledTitle() string { return In(i18n.Locale()).PluginsInstalledTitle() }
 
-// PluginsInstalledTitle says "Installed Plugins"
+// PluginsInstalledTitle says "Plugins"
 // in the language of msgs.
 //
-// Card title for installed plugins in Settings > Plugins.
+// Card title for plugins in Settings > Plugins.
 func (msgs Messages) PluginsInstalledTitle() string {
 	return Catalog.Format(msgs.locale, "pluginsInstalledTitle", nil)
 }
@@ -34074,29 +34046,43 @@ func (msgs Messages) PluginsInstalledTitle() string {
 // PluginsInstalledNote says "Plugins live in $POSSE_HOME/plugins. Inactive plugins use zero memory."
 // in the language the app shows.
 //
-// Card description for installed plugins.
+// Card description for plugins.
 func PluginsInstalledNote() string { return In(i18n.Locale()).PluginsInstalledNote() }
 
 // PluginsInstalledNote says "Plugins live in $POSSE_HOME/plugins. Inactive plugins use zero memory."
 // in the language of msgs.
 //
-// Card description for installed plugins.
+// Card description for plugins.
 func (msgs Messages) PluginsInstalledNote() string {
 	return Catalog.Format(msgs.locale, "pluginsInstalledNote", nil)
 }
 
-// PluginsInstalledEmpty says "No plugins installed yet. Install an official plugin above or link a custom plugin with posse plugin link."
+// PluginsOfficialBadge says "Official"
 // in the language the app shows.
 //
-// Empty state text when no plugins are installed.
-func PluginsInstalledEmpty() string { return In(i18n.Locale()).PluginsInstalledEmpty() }
+// Badge shown next to official Posse plugins.
+func PluginsOfficialBadge() string { return In(i18n.Locale()).PluginsOfficialBadge() }
 
-// PluginsInstalledEmpty says "No plugins installed yet. Install an official plugin above or link a custom plugin with posse plugin link."
+// PluginsOfficialBadge says "Official"
 // in the language of msgs.
 //
-// Empty state text when no plugins are installed.
-func (msgs Messages) PluginsInstalledEmpty() string {
-	return Catalog.Format(msgs.locale, "pluginsInstalledEmpty", nil)
+// Badge shown next to official Posse plugins.
+func (msgs Messages) PluginsOfficialBadge() string {
+	return Catalog.Format(msgs.locale, "pluginsOfficialBadge", nil)
+}
+
+// PluginsStatusNotInstalled says "Not installed"
+// in the language the app shows.
+//
+// Status label for an available official plugin that is not installed yet.
+func PluginsStatusNotInstalled() string { return In(i18n.Locale()).PluginsStatusNotInstalled() }
+
+// PluginsStatusNotInstalled says "Not installed"
+// in the language of msgs.
+//
+// Status label for an available official plugin that is not installed yet.
+func (msgs Messages) PluginsStatusNotInstalled() string {
+	return Catalog.Format(msgs.locale, "pluginsStatusNotInstalled", nil)
 }
 
 // PluginsScriptsTitle says "User Scripts"
@@ -34127,13 +34113,13 @@ func (msgs Messages) PluginsScriptsNote() string {
 	return Catalog.Format(msgs.locale, "pluginsScriptsNote", nil)
 }
 
-// PluginsScriptsEmpty says "No executable scripts found. Create one with posse plugin init <name> --template script."
+// PluginsScriptsEmpty says "No executable scripts yet. Click New Script… above to create one."
 // in the language the app shows.
 //
 // Empty state text when no executable user scripts exist.
 func PluginsScriptsEmpty() string { return In(i18n.Locale()).PluginsScriptsEmpty() }
 
-// PluginsScriptsEmpty says "No executable scripts found. Create one with posse plugin init <name> --template script."
+// PluginsScriptsEmpty says "No executable scripts yet. Click New Script… above to create one."
 // in the language of msgs.
 //
 // Empty state text when no executable user scripts exist.
@@ -34167,20 +34153,6 @@ func PluginsInstalling() string { return In(i18n.Locale()).PluginsInstalling() }
 // Button label while downloading and installing a plugin.
 func (msgs Messages) PluginsInstalling() string {
 	return Catalog.Format(msgs.locale, "pluginsInstalling", nil)
-}
-
-// PluginsInstalledBadge says "Installed"
-// in the language the app shows.
-//
-// Status badge for an already installed official plugin.
-func PluginsInstalledBadge() string { return In(i18n.Locale()).PluginsInstalledBadge() }
-
-// PluginsInstalledBadge says "Installed"
-// in the language of msgs.
-//
-// Status badge for an already installed official plugin.
-func (msgs Messages) PluginsInstalledBadge() string {
-	return Catalog.Format(msgs.locale, "pluginsInstalledBadge", nil)
 }
 
 // PluginsEnable says "Enable"
@@ -34695,4 +34667,772 @@ func DeviceControlReconnect() string { return In(i18n.Locale()).DeviceControlRec
 // Shortcut label for reconnecting the device stream.
 func (msgs Messages) DeviceControlReconnect() string {
 	return Catalog.Format(msgs.locale, "deviceControlReconnect", nil)
+}
+
+// DeviceWirelessBtn says "Wireless…"
+// in the language the app shows.
+//
+// Button in the device popover to connect or pair an Android device over
+// Wi-Fi.
+func DeviceWirelessBtn() string { return In(i18n.Locale()).DeviceWirelessBtn() }
+
+// DeviceWirelessBtn says "Wireless…"
+// in the language of msgs.
+//
+// Button in the device popover to connect or pair an Android device over
+// Wi-Fi.
+func (msgs Messages) DeviceWirelessBtn() string {
+	return Catalog.Format(msgs.locale, "deviceWirelessBtn", nil)
+}
+
+// DeviceWirelessTitle says "Android Wireless Debugging"
+// in the language the app shows.
+//
+// Modal title for connecting or pairing an Android device over Wi-Fi.
+func DeviceWirelessTitle() string { return In(i18n.Locale()).DeviceWirelessTitle() }
+
+// DeviceWirelessTitle says "Android Wireless Debugging"
+// in the language of msgs.
+//
+// Modal title for connecting or pairing an Android device over Wi-Fi.
+func (msgs Messages) DeviceWirelessTitle() string {
+	return Catalog.Format(msgs.locale, "deviceWirelessTitle", nil)
+}
+
+// DeviceWirelessConnect says "Connect"
+// in the language the app shows.
+//
+// Tab and action button to connect to an Android wireless debugging
+// endpoint.
+func DeviceWirelessConnect() string { return In(i18n.Locale()).DeviceWirelessConnect() }
+
+// DeviceWirelessConnect says "Connect"
+// in the language of msgs.
+//
+// Tab and action button to connect to an Android wireless debugging
+// endpoint.
+func (msgs Messages) DeviceWirelessConnect() string {
+	return Catalog.Format(msgs.locale, "deviceWirelessConnect", nil)
+}
+
+// DeviceWirelessPair says "Pair"
+// in the language the app shows.
+//
+// Tab and action button to pair with an Android wireless debugging
+// endpoint.
+func DeviceWirelessPair() string { return In(i18n.Locale()).DeviceWirelessPair() }
+
+// DeviceWirelessPair says "Pair"
+// in the language of msgs.
+//
+// Tab and action button to pair with an Android wireless debugging
+// endpoint.
+func (msgs Messages) DeviceWirelessPair() string {
+	return Catalog.Format(msgs.locale, "deviceWirelessPair", nil)
+}
+
+// DeviceWirelessAddr says "IP:Port (e.g. 192.168.1.10:5555)"
+// in the language the app shows.
+//
+// Placeholder for Android wireless host and port.
+func DeviceWirelessAddr() string { return In(i18n.Locale()).DeviceWirelessAddr() }
+
+// DeviceWirelessAddr says "IP:Port (e.g. 192.168.1.10:5555)"
+// in the language of msgs.
+//
+// Placeholder for Android wireless host and port.
+func (msgs Messages) DeviceWirelessAddr() string {
+	return Catalog.Format(msgs.locale, "deviceWirelessAddr", nil)
+}
+
+// DeviceWirelessCode says "6-digit pairing code"
+// in the language the app shows.
+//
+// Placeholder for Android wireless pairing code.
+func DeviceWirelessCode() string { return In(i18n.Locale()).DeviceWirelessCode() }
+
+// DeviceWirelessCode says "6-digit pairing code"
+// in the language of msgs.
+//
+// Placeholder for Android wireless pairing code.
+func (msgs Messages) DeviceWirelessCode() string {
+	return Catalog.Format(msgs.locale, "deviceWirelessCode", nil)
+}
+
+// DeviceAudio says "Audio"
+// in the language the app shows.
+//
+// Toolbar button tooltip to toggle device audio playback.
+func DeviceAudio() string { return In(i18n.Locale()).DeviceAudio() }
+
+// DeviceAudio says "Audio"
+// in the language of msgs.
+//
+// Toolbar button tooltip to toggle device audio playback.
+func (msgs Messages) DeviceAudio() string {
+	return Catalog.Format(msgs.locale, "deviceAudio", nil)
+}
+
+// DeviceRecord says "Record"
+// in the language the app shows.
+//
+// Toolbar button tooltip to start or stop device screen recording.
+func DeviceRecord() string { return In(i18n.Locale()).DeviceRecord() }
+
+// DeviceRecord says "Record"
+// in the language of msgs.
+//
+// Toolbar button tooltip to start or stop device screen recording.
+func (msgs Messages) DeviceRecord() string {
+	return Catalog.Format(msgs.locale, "deviceRecord", nil)
+}
+
+// DeviceRecordingSaved says "Recording saved"
+// in the language the app shows.
+//
+// Title on the 6-second draggable preview card after screen recording
+// stops.
+func DeviceRecordingSaved() string { return In(i18n.Locale()).DeviceRecordingSaved() }
+
+// DeviceRecordingSaved says "Recording saved"
+// in the language of msgs.
+//
+// Title on the 6-second draggable preview card after screen recording
+// stops.
+func (msgs Messages) DeviceRecordingSaved() string {
+	return Catalog.Format(msgs.locale, "deviceRecordingSaved", nil)
+}
+
+// DeviceToolPrefs says "Mirror Settings"
+// in the language the app shows.
+//
+// Menu item and dialog title for device mirror quality and preferences.
+func DeviceToolPrefs() string { return In(i18n.Locale()).DeviceToolPrefs() }
+
+// DeviceToolPrefs says "Mirror Settings"
+// in the language of msgs.
+//
+// Menu item and dialog title for device mirror quality and preferences.
+func (msgs Messages) DeviceToolPrefs() string {
+	return Catalog.Format(msgs.locale, "deviceToolPrefs", nil)
+}
+
+// DeviceToolFiles says "Device Files"
+// in the language the app shows.
+//
+// Menu item and dialog title for browsing and transferring device files.
+func DeviceToolFiles() string { return In(i18n.Locale()).DeviceToolFiles() }
+
+// DeviceToolFiles says "Device Files"
+// in the language of msgs.
+//
+// Menu item and dialog title for browsing and transferring device files.
+func (msgs Messages) DeviceToolFiles() string {
+	return Catalog.Format(msgs.locale, "deviceToolFiles", nil)
+}
+
+// DeviceToolProxy says "Wi-Fi Proxy"
+// in the language the app shows.
+//
+// Menu item and dialog title for managing device Wi-Fi proxy settings.
+func DeviceToolProxy() string { return In(i18n.Locale()).DeviceToolProxy() }
+
+// DeviceToolProxy says "Wi-Fi Proxy"
+// in the language of msgs.
+//
+// Menu item and dialog title for managing device Wi-Fi proxy settings.
+func (msgs Messages) DeviceToolProxy() string {
+	return Catalog.Format(msgs.locale, "deviceToolProxy", nil)
+}
+
+// DeviceToolHotspot says "Hotspot"
+// in the language the app shows.
+//
+// Menu item and dialog title for managing Android personal hotspot.
+func DeviceToolHotspot() string { return In(i18n.Locale()).DeviceToolHotspot() }
+
+// DeviceToolHotspot says "Hotspot"
+// in the language of msgs.
+//
+// Menu item and dialog title for managing Android personal hotspot.
+func (msgs Messages) DeviceToolHotspot() string {
+	return Catalog.Format(msgs.locale, "deviceToolHotspot", nil)
+}
+
+// DeviceToolApps says "Apps"
+// in the language the app shows.
+//
+// Menu item and dialog title for managing installed device apps.
+func DeviceToolApps() string { return In(i18n.Locale()).DeviceToolApps() }
+
+// DeviceToolApps says "Apps"
+// in the language of msgs.
+//
+// Menu item and dialog title for managing installed device apps.
+func (msgs Messages) DeviceToolApps() string {
+	return Catalog.Format(msgs.locale, "deviceToolApps", nil)
+}
+
+// DeviceToolUpload says "Upload…"
+// in the language the app shows.
+//
+// Button to upload a local file into the current device folder.
+func DeviceToolUpload() string { return In(i18n.Locale()).DeviceToolUpload() }
+
+// DeviceToolUpload says "Upload…"
+// in the language of msgs.
+//
+// Button to upload a local file into the current device folder.
+func (msgs Messages) DeviceToolUpload() string {
+	return Catalog.Format(msgs.locale, "deviceToolUpload", nil)
+}
+
+// DeviceToolDownload says "Download"
+// in the language the app shows.
+//
+// Button to download a device file to this Mac.
+func DeviceToolDownload() string { return In(i18n.Locale()).DeviceToolDownload() }
+
+// DeviceToolDownload says "Download"
+// in the language of msgs.
+//
+// Button to download a device file to this Mac.
+func (msgs Messages) DeviceToolDownload() string {
+	return Catalog.Format(msgs.locale, "deviceToolDownload", nil)
+}
+
+// DeviceToolUp says "Up"
+// in the language the app shows.
+//
+// Button to navigate to the parent folder on the device.
+func DeviceToolUp() string { return In(i18n.Locale()).DeviceToolUp() }
+
+// DeviceToolUp says "Up"
+// in the language of msgs.
+//
+// Button to navigate to the parent folder on the device.
+func (msgs Messages) DeviceToolUp() string {
+	return Catalog.Format(msgs.locale, "deviceToolUp", nil)
+}
+
+// DeviceToolApply says "Apply"
+// in the language the app shows.
+//
+// Primary button to save and apply device tool settings.
+func DeviceToolApply() string { return In(i18n.Locale()).DeviceToolApply() }
+
+// DeviceToolApply says "Apply"
+// in the language of msgs.
+//
+// Primary button to save and apply device tool settings.
+func (msgs Messages) DeviceToolApply() string {
+	return Catalog.Format(msgs.locale, "deviceToolApply", nil)
+}
+
+// DeviceToolClear says "Clear"
+// in the language the app shows.
+//
+// Button to clear device Wi-Fi proxy settings.
+func DeviceToolClear() string { return In(i18n.Locale()).DeviceToolClear() }
+
+// DeviceToolClear says "Clear"
+// in the language of msgs.
+//
+// Button to clear device Wi-Fi proxy settings.
+func (msgs Messages) DeviceToolClear() string {
+	return Catalog.Format(msgs.locale, "deviceToolClear", nil)
+}
+
+// DeviceToolUseMacProxy says "Use Mac Proxy"
+// in the language the app shows.
+//
+// Button to fill the detected Mac proxy host and port.
+func DeviceToolUseMacProxy() string { return In(i18n.Locale()).DeviceToolUseMacProxy() }
+
+// DeviceToolUseMacProxy says "Use Mac Proxy"
+// in the language of msgs.
+//
+// Button to fill the detected Mac proxy host and port.
+func (msgs Messages) DeviceToolUseMacProxy() string {
+	return Catalog.Format(msgs.locale, "deviceToolUseMacProxy", nil)
+}
+
+// DeviceToolInstallAPK says "Install APK…"
+// in the language the app shows.
+//
+// Button to pick and install APK packages on the device.
+func DeviceToolInstallAPK() string { return In(i18n.Locale()).DeviceToolInstallAPK() }
+
+// DeviceToolInstallAPK says "Install APK…"
+// in the language of msgs.
+//
+// Button to pick and install APK packages on the device.
+func (msgs Messages) DeviceToolInstallAPK() string {
+	return Catalog.Format(msgs.locale, "deviceToolInstallAPK", nil)
+}
+
+// DeviceToolLaunch says "Open"
+// in the language the app shows.
+//
+// Button to launch an installed app on the device.
+func DeviceToolLaunch() string { return In(i18n.Locale()).DeviceToolLaunch() }
+
+// DeviceToolLaunch says "Open"
+// in the language of msgs.
+//
+// Button to launch an installed app on the device.
+func (msgs Messages) DeviceToolLaunch() string {
+	return Catalog.Format(msgs.locale, "deviceToolLaunch", nil)
+}
+
+// DeviceToolStop says "Stop"
+// in the language the app shows.
+//
+// Button to force-stop an app on the device.
+func DeviceToolStop() string { return In(i18n.Locale()).DeviceToolStop() }
+
+// DeviceToolStop says "Stop"
+// in the language of msgs.
+//
+// Button to force-stop an app on the device.
+func (msgs Messages) DeviceToolStop() string {
+	return Catalog.Format(msgs.locale, "deviceToolStop", nil)
+}
+
+// DeviceToolSearchApps says "Search apps…"
+// in the language the app shows.
+//
+// Placeholder for filtering installed device apps.
+func DeviceToolSearchApps() string { return In(i18n.Locale()).DeviceToolSearchApps() }
+
+// DeviceToolSearchApps says "Search apps…"
+// in the language of msgs.
+//
+// Placeholder for filtering installed device apps.
+func (msgs Messages) DeviceToolSearchApps() string {
+	return Catalog.Format(msgs.locale, "deviceToolSearchApps", nil)
+}
+
+// DeviceToolMaxSize says "Max resolution"
+// in the language the app shows.
+//
+// Label for the maximum mirror video dimension setting.
+func DeviceToolMaxSize() string { return In(i18n.Locale()).DeviceToolMaxSize() }
+
+// DeviceToolMaxSize says "Max resolution"
+// in the language of msgs.
+//
+// Label for the maximum mirror video dimension setting.
+func (msgs Messages) DeviceToolMaxSize() string {
+	return Catalog.Format(msgs.locale, "deviceToolMaxSize", nil)
+}
+
+// DeviceToolFPS says "Frame rate"
+// in the language the app shows.
+//
+// Label for the mirror target FPS setting.
+func DeviceToolFPS() string { return In(i18n.Locale()).DeviceToolFPS() }
+
+// DeviceToolFPS says "Frame rate"
+// in the language of msgs.
+//
+// Label for the mirror target FPS setting.
+func (msgs Messages) DeviceToolFPS() string {
+	return Catalog.Format(msgs.locale, "deviceToolFPS", nil)
+}
+
+// DeviceToolBitrate says "Bitrate (Mbps)"
+// in the language the app shows.
+//
+// Label for the mirror video bitrate setting in Mbps.
+func DeviceToolBitrate() string { return In(i18n.Locale()).DeviceToolBitrate() }
+
+// DeviceToolBitrate says "Bitrate (Mbps)"
+// in the language of msgs.
+//
+// Label for the mirror video bitrate setting in Mbps.
+func (msgs Messages) DeviceToolBitrate() string {
+	return Catalog.Format(msgs.locale, "deviceToolBitrate", nil)
+}
+
+// DeviceToolProxyHost says "Host"
+// in the language the app shows.
+//
+// Placeholder for Wi-Fi proxy hostname or IP.
+func DeviceToolProxyHost() string { return In(i18n.Locale()).DeviceToolProxyHost() }
+
+// DeviceToolProxyHost says "Host"
+// in the language of msgs.
+//
+// Placeholder for Wi-Fi proxy hostname or IP.
+func (msgs Messages) DeviceToolProxyHost() string {
+	return Catalog.Format(msgs.locale, "deviceToolProxyHost", nil)
+}
+
+// DeviceToolProxyPort says "Port"
+// in the language the app shows.
+//
+// Placeholder for Wi-Fi proxy port.
+func DeviceToolProxyPort() string { return In(i18n.Locale()).DeviceToolProxyPort() }
+
+// DeviceToolProxyPort says "Port"
+// in the language of msgs.
+//
+// Placeholder for Wi-Fi proxy port.
+func (msgs Messages) DeviceToolProxyPort() string {
+	return Catalog.Format(msgs.locale, "deviceToolProxyPort", nil)
+}
+
+// DeviceToolProxyBypass says "Bypass (comma-separated)"
+// in the language the app shows.
+//
+// Placeholder for proxy bypass domains.
+func DeviceToolProxyBypass() string { return In(i18n.Locale()).DeviceToolProxyBypass() }
+
+// DeviceToolProxyBypass says "Bypass (comma-separated)"
+// in the language of msgs.
+//
+// Placeholder for proxy bypass domains.
+func (msgs Messages) DeviceToolProxyBypass() string {
+	return Catalog.Format(msgs.locale, "deviceToolProxyBypass", nil)
+}
+
+// DeviceToolHotspotSSID says "Network name"
+// in the language the app shows.
+//
+// Placeholder for Android hotspot SSID.
+func DeviceToolHotspotSSID() string { return In(i18n.Locale()).DeviceToolHotspotSSID() }
+
+// DeviceToolHotspotSSID says "Network name"
+// in the language of msgs.
+//
+// Placeholder for Android hotspot SSID.
+func (msgs Messages) DeviceToolHotspotSSID() string {
+	return Catalog.Format(msgs.locale, "deviceToolHotspotSSID", nil)
+}
+
+// DeviceToolHotspotPass says "Password"
+// in the language the app shows.
+//
+// Placeholder for Android hotspot password.
+func DeviceToolHotspotPass() string { return In(i18n.Locale()).DeviceToolHotspotPass() }
+
+// DeviceToolHotspotPass says "Password"
+// in the language of msgs.
+//
+// Placeholder for Android hotspot password.
+func (msgs Messages) DeviceToolHotspotPass() string {
+	return Catalog.Format(msgs.locale, "deviceToolHotspotPass", nil)
+}
+
+// DeviceToolHotspotOn says "Enable hotspot"
+// in the language the app shows.
+//
+// Button to enable the Android hotspot with current settings.
+func DeviceToolHotspotOn() string { return In(i18n.Locale()).DeviceToolHotspotOn() }
+
+// DeviceToolHotspotOn says "Enable hotspot"
+// in the language of msgs.
+//
+// Button to enable the Android hotspot with current settings.
+func (msgs Messages) DeviceToolHotspotOn() string {
+	return Catalog.Format(msgs.locale, "deviceToolHotspotOn", nil)
+}
+
+// DeviceToolHotspotOff says "Disable hotspot"
+// in the language the app shows.
+//
+// Button to disable the Android hotspot.
+func DeviceToolHotspotOff() string { return In(i18n.Locale()).DeviceToolHotspotOff() }
+
+// DeviceToolHotspotOff says "Disable hotspot"
+// in the language of msgs.
+//
+// Button to disable the Android hotspot.
+func (msgs Messages) DeviceToolHotspotOff() string {
+	return Catalog.Format(msgs.locale, "deviceToolHotspotOff", nil)
+}
+
+// PluginsAddBtn says "Add Plugin…"
+// in the language the app shows.
+//
+// Primary button in Settings > Plugins to install or create a custom
+// plugin.
+func PluginsAddBtn() string { return In(i18n.Locale()).PluginsAddBtn() }
+
+// PluginsAddBtn says "Add Plugin…"
+// in the language of msgs.
+//
+// Primary button in Settings > Plugins to install or create a custom
+// plugin.
+func (msgs Messages) PluginsAddBtn() string {
+	return Catalog.Format(msgs.locale, "pluginsAddBtn", nil)
+}
+
+// PluginsAddTitle says "Add Plugin"
+// in the language the app shows.
+//
+// Modal title for adding a custom plugin.
+func PluginsAddTitle() string { return In(i18n.Locale()).PluginsAddTitle() }
+
+// PluginsAddTitle says "Add Plugin"
+// in the language of msgs.
+//
+// Modal title for adding a custom plugin.
+func (msgs Messages) PluginsAddTitle() string {
+	return Catalog.Format(msgs.locale, "pluginsAddTitle", nil)
+}
+
+// PluginsAddTabLocal says "Local"
+// in the language the app shows.
+//
+// Tab in Add Plugin modal for installing from a local folder or archive.
+func PluginsAddTabLocal() string { return In(i18n.Locale()).PluginsAddTabLocal() }
+
+// PluginsAddTabLocal says "Local"
+// in the language of msgs.
+//
+// Tab in Add Plugin modal for installing from a local folder or archive.
+func (msgs Messages) PluginsAddTabLocal() string {
+	return Catalog.Format(msgs.locale, "pluginsAddTabLocal", nil)
+}
+
+// PluginsAddTabURL says "GitHub / URL"
+// in the language the app shows.
+//
+// Tab in Add Plugin modal for installing from a GitHub repo or archive URL.
+func PluginsAddTabURL() string { return In(i18n.Locale()).PluginsAddTabURL() }
+
+// PluginsAddTabURL says "GitHub / URL"
+// in the language of msgs.
+//
+// Tab in Add Plugin modal for installing from a GitHub repo or archive URL.
+func (msgs Messages) PluginsAddTabURL() string {
+	return Catalog.Format(msgs.locale, "pluginsAddTabURL", nil)
+}
+
+// PluginsAddTabTemplate says "Create Template"
+// in the language the app shows.
+//
+// Tab in Add Plugin modal for scaffolding a new custom plugin.
+func PluginsAddTabTemplate() string { return In(i18n.Locale()).PluginsAddTabTemplate() }
+
+// PluginsAddTabTemplate says "Create Template"
+// in the language of msgs.
+//
+// Tab in Add Plugin modal for scaffolding a new custom plugin.
+func (msgs Messages) PluginsAddTabTemplate() string {
+	return Catalog.Format(msgs.locale, "pluginsAddTabTemplate", nil)
+}
+
+// PluginsAddLocalNote says "Choose an unpacked plugin folder (containing plugin.json) or a .zip / .tar.gz plugin archive."
+// in the language the app shows.
+//
+// Helper text for local plugin installation.
+func PluginsAddLocalNote() string { return In(i18n.Locale()).PluginsAddLocalNote() }
+
+// PluginsAddLocalNote says "Choose an unpacked plugin folder (containing plugin.json) or a .zip / .tar.gz plugin archive."
+// in the language of msgs.
+//
+// Helper text for local plugin installation.
+func (msgs Messages) PluginsAddLocalNote() string {
+	return Catalog.Format(msgs.locale, "pluginsAddLocalNote", nil)
+}
+
+// PluginsAddChooseFolder says "Choose Plugin Folder…"
+// in the language the app shows.
+//
+// Button to pick a local plugin directory to install.
+func PluginsAddChooseFolder() string { return In(i18n.Locale()).PluginsAddChooseFolder() }
+
+// PluginsAddChooseFolder says "Choose Plugin Folder…"
+// in the language of msgs.
+//
+// Button to pick a local plugin directory to install.
+func (msgs Messages) PluginsAddChooseFolder() string {
+	return Catalog.Format(msgs.locale, "pluginsAddChooseFolder", nil)
+}
+
+// PluginsAddChooseArchive says "Choose Archive (.zip / .tar.gz)…"
+// in the language the app shows.
+//
+// Button to pick a local plugin archive file to install.
+func PluginsAddChooseArchive() string { return In(i18n.Locale()).PluginsAddChooseArchive() }
+
+// PluginsAddChooseArchive says "Choose Archive (.zip / .tar.gz)…"
+// in the language of msgs.
+//
+// Button to pick a local plugin archive file to install.
+func (msgs Messages) PluginsAddChooseArchive() string {
+	return Catalog.Format(msgs.locale, "pluginsAddChooseArchive", nil)
+}
+
+// PluginsAddURLNote says "Enter a GitHub repository (owner/repo) or a direct https:// link to a .zip or .tar.gz plugin archive."
+// in the language the app shows.
+//
+// Helper text for URL/GitHub plugin installation.
+func PluginsAddURLNote() string { return In(i18n.Locale()).PluginsAddURLNote() }
+
+// PluginsAddURLNote says "Enter a GitHub repository (owner/repo) or a direct https:// link to a .zip or .tar.gz plugin archive."
+// in the language of msgs.
+//
+// Helper text for URL/GitHub plugin installation.
+func (msgs Messages) PluginsAddURLNote() string {
+	return Catalog.Format(msgs.locale, "pluginsAddURLNote", nil)
+}
+
+// PluginsAddURLPlaceholder says "owner/repo or https://…/plugin.zip"
+// in the language the app shows.
+//
+// Placeholder for plugin GitHub repo or archive URL.
+func PluginsAddURLPlaceholder() string { return In(i18n.Locale()).PluginsAddURLPlaceholder() }
+
+// PluginsAddURLPlaceholder says "owner/repo or https://…/plugin.zip"
+// in the language of msgs.
+//
+// Placeholder for plugin GitHub repo or archive URL.
+func (msgs Messages) PluginsAddURLPlaceholder() string {
+	return Catalog.Format(msgs.locale, "pluginsAddURLPlaceholder", nil)
+}
+
+// PluginsAddTemplateNote says "Create an editable starter plugin right inside $POSSE_HOME/plugins and open its folder."
+// in the language the app shows.
+//
+// Helper text for creating a plugin template.
+func PluginsAddTemplateNote() string { return In(i18n.Locale()).PluginsAddTemplateNote() }
+
+// PluginsAddTemplateNote says "Create an editable starter plugin right inside $POSSE_HOME/plugins and open its folder."
+// in the language of msgs.
+//
+// Helper text for creating a plugin template.
+func (msgs Messages) PluginsAddTemplateNote() string {
+	return Catalog.Format(msgs.locale, "pluginsAddTemplateNote", nil)
+}
+
+// PluginsAddTemplateID says "Plugin ID (e.g. my-theme)"
+// in the language the app shows.
+//
+// Placeholder for new plugin template ID.
+func PluginsAddTemplateID() string { return In(i18n.Locale()).PluginsAddTemplateID() }
+
+// PluginsAddTemplateID says "Plugin ID (e.g. my-theme)"
+// in the language of msgs.
+//
+// Placeholder for new plugin template ID.
+func (msgs Messages) PluginsAddTemplateID() string {
+	return Catalog.Format(msgs.locale, "pluginsAddTemplateID", nil)
+}
+
+// PluginsAddTemplateTheme says "Theme Plugin"
+// in the language the app shows.
+//
+// Template type option for a Posse/VS Code theme plugin.
+func PluginsAddTemplateTheme() string { return In(i18n.Locale()).PluginsAddTemplateTheme() }
+
+// PluginsAddTemplateTheme says "Theme Plugin"
+// in the language of msgs.
+//
+// Template type option for a Posse/VS Code theme plugin.
+func (msgs Messages) PluginsAddTemplateTheme() string {
+	return Catalog.Format(msgs.locale, "pluginsAddTemplateTheme", nil)
+}
+
+// PluginsAddTemplateCLI says "CLI Plugin"
+// in the language the app shows.
+//
+// Template type option for a custom CLI command plugin.
+func PluginsAddTemplateCLI() string { return In(i18n.Locale()).PluginsAddTemplateCLI() }
+
+// PluginsAddTemplateCLI says "CLI Plugin"
+// in the language of msgs.
+//
+// Template type option for a custom CLI command plugin.
+func (msgs Messages) PluginsAddTemplateCLI() string {
+	return Catalog.Format(msgs.locale, "pluginsAddTemplateCLI", nil)
+}
+
+// PluginsAddCreate says "Create"
+// in the language the app shows.
+//
+// Submit button to create a new plugin template or user script.
+func PluginsAddCreate() string { return In(i18n.Locale()).PluginsAddCreate() }
+
+// PluginsAddCreate says "Create"
+// in the language of msgs.
+//
+// Submit button to create a new plugin template or user script.
+func (msgs Messages) PluginsAddCreate() string {
+	return Catalog.Format(msgs.locale, "pluginsAddCreate", nil)
+}
+
+// PluginsNewScriptBtn says "New Script…"
+// in the language the app shows.
+//
+// Button in Settings > Plugins > User Scripts to create a new executable
+// script.
+func PluginsNewScriptBtn() string { return In(i18n.Locale()).PluginsNewScriptBtn() }
+
+// PluginsNewScriptBtn says "New Script…"
+// in the language of msgs.
+//
+// Button in Settings > Plugins > User Scripts to create a new executable
+// script.
+func (msgs Messages) PluginsNewScriptBtn() string {
+	return Catalog.Format(msgs.locale, "pluginsNewScriptBtn", nil)
+}
+
+// PluginsNewScriptTitle says "New User Script"
+// in the language the app shows.
+//
+// Modal title for creating a new single-file user script.
+func PluginsNewScriptTitle() string { return In(i18n.Locale()).PluginsNewScriptTitle() }
+
+// PluginsNewScriptTitle says "New User Script"
+// in the language of msgs.
+//
+// Modal title for creating a new single-file user script.
+func (msgs Messages) PluginsNewScriptTitle() string {
+	return Catalog.Format(msgs.locale, "pluginsNewScriptTitle", nil)
+}
+
+// PluginsNewScriptName says "Script filename (e.g. quick-check)"
+// in the language the app shows.
+//
+// Placeholder for new script filename without extension.
+func PluginsNewScriptName() string { return In(i18n.Locale()).PluginsNewScriptName() }
+
+// PluginsNewScriptName says "Script filename (e.g. quick-check)"
+// in the language of msgs.
+//
+// Placeholder for new script filename without extension.
+func (msgs Messages) PluginsNewScriptName() string {
+	return Catalog.Format(msgs.locale, "pluginsNewScriptName", nil)
+}
+
+// PluginsNewScriptDisplayTitle says "Display title (optional)"
+// in the language the app shows.
+//
+// Placeholder for optional human-friendly script title.
+func PluginsNewScriptDisplayTitle() string { return In(i18n.Locale()).PluginsNewScriptDisplayTitle() }
+
+// PluginsNewScriptDisplayTitle says "Display title (optional)"
+// in the language of msgs.
+//
+// Placeholder for optional human-friendly script title.
+func (msgs Messages) PluginsNewScriptDisplayTitle() string {
+	return Catalog.Format(msgs.locale, "pluginsNewScriptDisplayTitle", nil)
+}
+
+// PluginsNewScriptBody says "Shell script content"
+// in the language the app shows.
+//
+// Accessibility label for script editor text area.
+func PluginsNewScriptBody() string { return In(i18n.Locale()).PluginsNewScriptBody() }
+
+// PluginsNewScriptBody says "Shell script content"
+// in the language of msgs.
+//
+// Accessibility label for script editor text area.
+func (msgs Messages) PluginsNewScriptBody() string {
+	return Catalog.Format(msgs.locale, "pluginsNewScriptBody", nil)
 }

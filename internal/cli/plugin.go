@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -117,7 +118,7 @@ func cmdPluginInstall(e *env, args []string) error {
 			inst, err = plugin.InstallFromArchive(reg, src, *sha, "local", e.stopRunningPluginBeforeMutate)
 		}
 	} else {
-		// 按官方目录 ID 按需下载安装（R2 + Ed25519 验签）
+		// 优先按官方目录 ID 按需下载安装（GitHub Releases + Ed25519 验签），否则尝试 GitHub 仓库或压缩包 URL。
 		var found *plugin.OfficialEntry
 		for _, item := range plugin.OfficialCatalog() {
 			if item.ID == src {
@@ -126,12 +127,15 @@ func cmdPluginInstall(e *env, args []string) error {
 				break
 			}
 		}
-		if found == nil {
-			return fmt.Errorf("plugin source %q not found locally and not in official catalog", src)
-		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		inst, err = plugin.InstallOfficial(ctx, reg, *found, "", nil, e.stopRunningPluginBeforeMutate)
+		if found != nil {
+			inst, err = plugin.InstallOfficial(ctx, reg, *found, "", nil, e.stopRunningPluginBeforeMutate)
+		} else if _, _, uerr := plugin.ResolveInstallURL(src); uerr == nil {
+			inst, err = plugin.InstallFromURL(ctx, reg, src, nil, e.stopRunningPluginBeforeMutate)
+		} else {
+			return fmt.Errorf("plugin source %q not found locally and not in official catalog", src)
+		}
 	}
 	if err != nil {
 		return err
@@ -518,6 +522,14 @@ func (e *env) tryPluginCLI(rest []string) (handled bool, code int) {
 
 	case plugin.RuntimeRPC:
 		cwd, _ := os.Getwd()
+		var stdinText string
+		if len(forwardArgs) > 0 && forwardArgs[0] == "batch" {
+			if fi, err := os.Stdin.Stat(); err == nil && (fi.Mode()&os.ModeCharDevice) == 0 {
+				if b, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<20)); err == nil {
+					stdinText = string(b)
+				}
+			}
+		}
 		var out struct {
 			Stdout   string `json:"stdout"`
 			Stderr   string `json:"stderr"`
@@ -528,6 +540,7 @@ func (e *env) tryPluginCLI(rest []string) (handled bool, code int) {
 			"command":     cmdName,
 			"args":        forwardArgs,
 			"json":        e.json,
+			"stdin":       stdinText,
 			"workspaceId": os.Getenv("POSSE_WORKSPACE_ID"),
 			"terminalId":  os.Getenv("POSSE_TERMINAL_ID"),
 			"cwd":         cwd,

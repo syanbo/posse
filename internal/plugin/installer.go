@@ -25,7 +25,7 @@ import (
 // DefaultOfficialPublicKey 与 mygo.json 的 updates.publicKey 保持同源，用于验签官方 R2 插件清单。
 const DefaultOfficialPublicKey = "XyNlKbJMuyckf118edk00zLSKEVR3mJWJAXEHNa34p8="
 
-// ReleaseManifest 是发布在 Cloudflare R2（https://posse.shaoyan.uk/plugins/<id>/manifest.json）
+// ReleaseManifest 是发布在 GitHub Releases（https://github.com/syanbo/posse/releases/latest/download/<id>-manifest.json）
 // 上的官方插件签名清单。
 type ReleaseManifest struct {
 	ID        string                  `json:"id"`
@@ -273,6 +273,105 @@ func InstallOfficial(ctx context.Context, reg *Registry, entry OfficialEntry, pu
 		return Installed{}, fmt.Errorf("downloaded archive sha256 mismatch: got %s, want %s", gotHash, asset.SHA256)
 	}
 	return InstallFromArchive(reg, tmpPath, asset.SHA256, "official", stopBeforeReplace)
+}
+
+// ResolveInstallURL 将用户输入的 GitHub 仓库简写（owner/repo）、GitHub 仓库链接或归档直链规整为可下载的归档 URL。
+func ResolveInstallURL(raw string) (downloadURL, source string, err error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", "", errors.New("enter a GitHub repo (owner/repo) or archive URL")
+	}
+	// 支持 owner/repo 简写（排除路径穿越与多段非法字符）
+	if !strings.Contains(s, "://") {
+		parts := strings.Split(strings.Trim(s, "/"), "/")
+		if len(parts) == 2 && validGitHubSlug(parts[0]) && validGitHubSlug(parts[1]) {
+			repo := strings.TrimSuffix(parts[1], ".git")
+			return "https://github.com/" + parts[0] + "/" + repo + "/archive/HEAD.zip", "github", nil
+		}
+		return "", "", errors.New("enter owner/repo or an https:// archive URL")
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" {
+		return "", "", errors.New("invalid plugin URL")
+	}
+	host := strings.ToLower(u.Hostname())
+	if u.Scheme != "https" && !(u.Scheme == "http" && (host == "127.0.0.1" || host == "localhost")) {
+		return "", "", errors.New("plugin URL must use https://")
+	}
+	lowerPath := strings.ToLower(u.Path)
+	if strings.HasSuffix(lowerPath, ".zip") || strings.HasSuffix(lowerPath, ".tar.gz") || strings.HasSuffix(lowerPath, ".tgz") {
+		src := "url"
+		if host == "github.com" || strings.HasSuffix(host, ".githubusercontent.com") {
+			src = "github"
+		}
+		return u.String(), src, nil
+	}
+	if host == "github.com" {
+		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+		if len(parts) >= 2 && validGitHubSlug(parts[0]) && validGitHubSlug(parts[1]) {
+			repo := strings.TrimSuffix(parts[1], ".git")
+			return "https://github.com/" + parts[0] + "/" + repo + "/archive/HEAD.zip", "github", nil
+		}
+	}
+	return "", "", errors.New("URL must point to a GitHub repository or a .zip / .tar.gz archive")
+}
+
+func validGitHubSlug(s string) bool {
+	if s == "" || s == "." || s == ".." || len(s) > 100 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') {
+			return false
+		}
+	}
+	return true
+}
+
+// InstallFromURL 从 GitHub 仓库或 https 压缩包链接下载并安装自定义插件（校验清单与解压路径穿越）。
+func InstallFromURL(ctx context.Context, reg *Registry, rawURL string, httpClient *http.Client, stopBeforeReplace func(id string) error) (Installed, error) {
+	dlURL, source, err := ResolveInstallURL(rawURL)
+	if err != nil {
+		return Installed{}, err
+	}
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 2 * time.Minute}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
+	if err != nil {
+		return Installed{}, err
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return Installed{}, fmt.Errorf("download plugin archive: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return Installed{}, fmt.Errorf("download plugin archive: http %d", resp.StatusCode)
+	}
+
+	ext := ".zip"
+	lower := strings.ToLower(dlURL)
+	if strings.HasSuffix(lower, ".tar.gz") || strings.HasSuffix(lower, ".tgz") {
+		ext = ".tar.gz"
+	}
+	tmp, err := os.CreateTemp("", "posse-plugin-url-*"+ext)
+	if err != nil {
+		return Installed{}, err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+
+	const maxBytes = 200 << 20
+	if _, err := io.Copy(tmp, io.LimitReader(resp.Body, maxBytes)); err != nil {
+		tmp.Close()
+		return Installed{}, err
+	}
+	if err := tmp.Close(); err != nil {
+		return Installed{}, err
+	}
+	return InstallFromArchive(reg, tmpPath, "", source, stopBeforeReplace)
 }
 
 func commitStagedPlugin(reg *Registry, m Manifest, stagedDir, source string, stopBeforeReplace func(id string) error) (Installed, error) {

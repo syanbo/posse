@@ -30,6 +30,23 @@ type pluginThemeOption struct {
 	Resolved   plugin.ResolvedTheme
 }
 
+type pluginAddDialog struct {
+	tab      int // 0: local, 1: url, 2: template
+	url      string
+	tmplID   string
+	tmplKind int // 0: theme, 1: cli
+	busy     bool
+	err      string
+}
+
+type pluginNewScriptDialog struct {
+	name  string
+	title string
+	body  string
+	busy  bool
+	err   string
+}
+
 type pluginHostState struct {
 	loaded    bool
 	busyID    string
@@ -42,6 +59,8 @@ type pluginHostState struct {
 	darkList  []pluginThemeOption
 	approvals []plugin.ApprovalRequest
 	subCancel context.CancelFunc
+	addDlg    *pluginAddDialog
+	scriptDlg *pluginNewScriptDialog
 }
 
 func (a *app) pluginHost() *pluginHostState {
@@ -491,6 +510,216 @@ func (a *app) decidePluginApproval(id string, dec plugin.ApprovalDecision) {
 func (a *app) openLocalDir(dir string) {
 	_ = os.MkdirAll(dir, 0o700)
 	_ = mygo.Shell.OpenPath(filepath.Clean(dir))
+}
+
+func (a *app) installLocalPluginPath(srcPath string, isDir bool) {
+	owner := a.windowOwner()
+	dlg := owner.plugins.addDlg
+	if dlg == nil || dlg.busy || srcPath == "" {
+		return
+	}
+	dlg.busy = true
+	dlg.err = ""
+	home := owner.home
+	c := owner.baseClient()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		reg, err := plugin.NewRegistry(home)
+		var inst plugin.Installed
+		stopFn := func(id string) error {
+			if c != nil {
+				_ = c.Call(ctx, "plugin.stop", map[string]string{"id": id}, nil)
+			}
+			return nil
+		}
+		if err == nil {
+			if isDir {
+				inst, err = plugin.InstallFromDir(reg, srcPath, "local", stopFn)
+			} else {
+				inst, err = plugin.InstallFromArchive(reg, srcPath, "", "local", stopFn)
+			}
+		}
+		if err == nil && len(inst.Manifest.Contributes.Skills) > 0 {
+			_ = plugin.SyncPluginSkills("", inst)
+		}
+		if err == nil && c != nil {
+			_ = c.Call(ctx, "plugin.reload", map[string]string{"id": inst.Manifest.ID}, nil)
+		}
+		owner.runOnMain(func() {
+			if owner.plugins.addDlg == dlg {
+				dlg.busy = false
+				if err != nil {
+					dlg.err = errtext.Text(err)
+					return
+				}
+				owner.plugins.addDlg = nil
+			}
+			owner.plugins.err = ""
+			owner.loadPluginsAndThemes()
+			owner.refreshPluginStatuses()
+		})
+	}()
+}
+
+func (a *app) installPluginURL() {
+	owner := a.windowOwner()
+	dlg := owner.plugins.addDlg
+	if dlg == nil || dlg.busy {
+		return
+	}
+	rawURL := strings.TrimSpace(dlg.url)
+	if rawURL == "" {
+		return
+	}
+	dlg.busy = true
+	dlg.err = ""
+	home := owner.home
+	c := owner.baseClient()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		reg, err := plugin.NewRegistry(home)
+		var inst plugin.Installed
+		if err == nil {
+			inst, err = plugin.InstallFromURL(ctx, reg, rawURL, nil, func(id string) error {
+				if c != nil {
+					_ = c.Call(ctx, "plugin.stop", map[string]string{"id": id}, nil)
+				}
+				return nil
+			})
+		}
+		if err == nil && len(inst.Manifest.Contributes.Skills) > 0 {
+			_ = plugin.SyncPluginSkills("", inst)
+		}
+		if err == nil && c != nil {
+			_ = c.Call(ctx, "plugin.reload", map[string]string{"id": inst.Manifest.ID}, nil)
+		}
+		owner.runOnMain(func() {
+			if owner.plugins.addDlg == dlg {
+				dlg.busy = false
+				if err != nil {
+					dlg.err = errtext.Text(err)
+					return
+				}
+				owner.plugins.addDlg = nil
+			}
+			owner.plugins.err = ""
+			owner.loadPluginsAndThemes()
+			owner.refreshPluginStatuses()
+		})
+	}()
+}
+
+func (a *app) createPluginTemplate() {
+	owner := a.windowOwner()
+	dlg := owner.plugins.addDlg
+	if dlg == nil || dlg.busy {
+		return
+	}
+	id := strings.TrimSpace(dlg.tmplID)
+	if id == "" {
+		return
+	}
+	tmpl := "theme"
+	if dlg.tmplKind == 1 {
+		tmpl = "cli"
+	}
+	dlg.busy = true
+	dlg.err = ""
+	home := owner.home
+	c := owner.baseClient()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		createdDir := filepath.Join(plugin.PluginsDir(home), id)
+		var err error
+		if !plugin.ValidID(id) {
+			err = fmt.Errorf("invalid plugin id %q", id)
+		} else if _, statErr := os.Stat(createdDir); statErr == nil {
+			err = fmt.Errorf("plugin %q already exists", id)
+		} else {
+			err = plugin.InitTemplate(createdDir, id, tmpl)
+		}
+		if err == nil {
+			if reg, rerr := plugin.NewRegistry(home); rerr == nil {
+				_ = reg.UpdateEntry(id, func(es *plugin.EntryState) {
+					es.Enabled = true
+					es.Source = "local"
+					es.InstalledAt = time.Now().UTC()
+				})
+			}
+			if c != nil {
+				_ = c.Call(ctx, "plugin.reload", map[string]string{"id": id}, nil)
+			}
+		}
+		owner.runOnMain(func() {
+			if owner.plugins.addDlg == dlg {
+				dlg.busy = false
+				if err != nil {
+					dlg.err = errtext.Text(err)
+					return
+				}
+				owner.plugins.addDlg = nil
+			}
+			owner.plugins.err = ""
+			owner.loadPluginsAndThemes()
+			owner.refreshPluginStatuses()
+			if createdDir != "" && owner.win != nil {
+				owner.openLocalDir(createdDir)
+			}
+		})
+	}()
+}
+
+func (a *app) submitNewUserScript() {
+	owner := a.windowOwner()
+	dlg := owner.plugins.scriptDlg
+	if dlg == nil || dlg.busy {
+		return
+	}
+	name := strings.TrimSpace(dlg.name)
+	if name == "" || strings.ContainsAny(name, `/\`) || name == "." || name == ".." {
+		dlg.err = errtext.Text(errors.New("invalid script name"))
+		return
+	}
+	if !strings.Contains(name, ".") {
+		name += ".sh"
+	}
+	body := strings.TrimSpace(dlg.body)
+	shebang := "#!/usr/bin/env bash"
+	rest := body
+	if strings.HasPrefix(body, "#!") {
+		if nl := strings.IndexByte(body, '\n'); nl >= 0 {
+			shebang = strings.TrimRight(body[:nl], "\r")
+			rest = strings.TrimLeft(body[nl+1:], "\r\n")
+		} else {
+			shebang = body
+			rest = ""
+		}
+	}
+	var sb strings.Builder
+	sb.WriteString(shebang + "\n")
+	if t := strings.TrimSpace(dlg.title); t != "" && !strings.Contains(rest, "@posse.title") {
+		sb.WriteString("# @posse.title " + t + "\n")
+	}
+	if rest == "" {
+		sb.WriteString("set -euo pipefail\necho \"ok\"\n")
+	} else {
+		sb.WriteString(rest + "\n")
+	}
+	dir := plugin.ScriptsDir(owner.home)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		dlg.err = errtext.Text(err)
+		return
+	}
+	target := filepath.Join(dir, name)
+	if err := os.WriteFile(target, []byte(sb.String()), 0o755); err != nil {
+		dlg.err = errtext.Text(err)
+		return
+	}
+	owner.plugins.scriptDlg = nil
+	owner.loadPluginsAndThemes()
 }
 
 func formatPluginMemory(kb uint64) string {
