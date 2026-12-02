@@ -1,0 +1,162 @@
+package iossim
+
+import (
+	"context"
+	"image"
+	"os"
+	"runtime"
+	"testing"
+	"time"
+
+	"posse/plugins/ios/internal/ocr"
+)
+
+func TestParseSimctlDevices(t *testing.T) {
+	raw := []byte(`{
+		"devices": {
+			"com.apple.CoreSimulator.SimRuntime.iOS-26-4": [
+				{"udid":"u1","name":"iPhone 16","state":"Shutdown","isAvailable":true}
+			],
+			"com.apple.CoreSimulator.SimRuntime.iOS-27-1": [
+				{"udid":"u2","name":"iPhone Duo","state":"Booted","isAvailable":true},
+				{"udid":"u3","name":"Unavailable","state":"Shutdown","isAvailable":false}
+			],
+			"com.apple.CoreSimulator.SimRuntime.watchOS-27-0": [
+				{"udid":"w1","name":"Apple Watch","state":"Booted","isAvailable":true}
+			]
+		}
+	}`)
+	devs, err := parseSimctlDevices(raw)
+	if err != nil {
+		t.Fatalf("parseSimctlDevices: %v", err)
+	}
+	if len(devs) != 2 {
+		t.Fatalf("expected 2 iOS devices, got %d: %+v", len(devs), devs)
+	}
+	if devs[0].UDID != "u2" || !devs[0].Booted() || devs[0].Runtime != "iOS 27.1" {
+		t.Fatalf("unexpected first device: %+v", devs[0])
+	}
+	if devs[1].UDID != "u1" || devs[1].Booted() || devs[1].Runtime != "iOS 26.4" {
+		t.Fatalf("unexpected second device: %+v", devs[1])
+	}
+}
+
+func TestParseDevicectlDisplays(t *testing.T) {
+	raw := []byte(`Some header text
+{
+  "result": {
+    "displays": [
+      {"displayId":1,"uniqueId":"u-outer","name":"LCD","primary":true,"active":false,"pointScale":3,"currentOrientation":"rot0","nativeSize":[1398,2034]},
+      {"displayId":3,"uniqueId":"u-inner","name":"LCD-1","primary":false,"active":true,"pointScale":3,"currentOrientation":"rot180","nativeSize":[2007,2853]}
+    ]
+  }
+}`)
+	list, err := parseDevicectlDisplays(raw)
+	if err != nil {
+		t.Fatalf("parseDevicectlDisplays: %v", err)
+	}
+	act, ok := ActiveDisplay(list)
+	if !ok || act.DisplayID != 3 || act.Width != 2007 || act.Orientation != "rot180" {
+		t.Fatalf("unexpected active display: %+v", act)
+	}
+}
+
+func TestBuildObservation(t *testing.T) {
+	obs := BuildObservation([]RawAXNode{
+		{Role: "AXApplication", Label: "Settings", X: 0, Y: 0, W: 400, H: 800, Enabled: true},
+		{Role: "AXButton", Label: "General", Identifier: "com.apple.settings.general", X: 20, Y: 100, W: 360, H: 44, Enabled: true},
+		{Role: "AXTextField", Label: "Search", Value: "Wi-Fi", X: 20, Y: 50, W: 360, H: 36, Enabled: true, Focused: true},
+	}, 1200, 2400, 3, "", "")
+	if obs.ForegroundPackage != "Settings" {
+		t.Fatalf("unexpected foreground: %q", obs.ForegroundPackage)
+	}
+	if len(obs.Nodes) != 2 {
+		t.Fatalf("expected 2 meaningful nodes, got %d: %+v", len(obs.Nodes), obs.Nodes)
+	}
+	if obs.Nodes[0].Ref != "e1" || obs.Nodes[0].Type != "button" || obs.Nodes[0].Bounds.Left != 60 || obs.Nodes[0].Bounds.Right != 1140 {
+		t.Fatalf("unexpected node 0: %+v", obs.Nodes[0])
+	}
+	if obs.Nodes[1].Ref != "e2" || obs.Nodes[1].Type != "input" || !obs.Nodes[1].HasTrait("editable") || !obs.Nodes[1].HasTrait("focused") {
+		t.Fatalf("unexpected node 1: %+v", obs.Nodes[1])
+	}
+}
+
+func TestMapTouchPointAndScaleDims(t *testing.T) {
+	p := mapTouchPoint(100, 200, 1000, 2000, 400, 800, "rot180")
+	if int(p.X) != 360 || int(p.Y) != 720 {
+		t.Fatalf("unexpected rot180 point: %+v", p)
+	}
+	w, h := scaleDims(2007, 2853, 1280)
+	if h != 1280 || w != 900 {
+		t.Fatalf("unexpected scaled dims: %dx%d", w, h)
+	}
+}
+
+func TestLiveSimulatorPurego(t *testing.T) {
+	if runtime.GOOS != "darwin" || os.Getenv("POSSE_LIVE_IOS_SIM") != "1" {
+		t.Skip("set POSSE_LIVE_IOS_SIM=1 on macOS to run live booted simulator test")
+	}
+	tc, err := DiscoverToolchain("")
+	if err != nil {
+		t.Fatalf("DiscoverToolchain: %v", err)
+	}
+	t.Logf("Toolchain: Xcode %s (%s), SimulatorKit=%s, Devicectl=%s", tc.XcodeVersion, tc.DeveloperDir, tc.SimulatorKitPath, tc.DevicectlPath)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	devs, err := tc.ListDevices(ctx)
+	if err != nil {
+		t.Fatalf("ListDevices: %v", err)
+	}
+	var booted Device
+	for _, d := range devs {
+		if d.Booted() {
+			booted = d
+			break
+		}
+	}
+	if booted.UDID == "" {
+		t.Skip("no booted simulator")
+	}
+	t.Logf("Booted simulator: %s (%s, %s)", booted.Name, booted.UDID, booted.Runtime)
+
+	gotFrame := make(chan *image.RGBA, 1)
+	sess, err := OpenSession(ctx, tc, booted.UDID, SessionOptions{
+		MaxLongSide: 1280,
+		OnFrame: func(frame *image.RGBA, disp DisplayInfo) {
+			select {
+			case gotFrame <- frame:
+			default:
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("OpenSession: %v", err)
+	}
+	defer sess.Close()
+
+	var frame *image.RGBA
+	select {
+	case frame = <-gotFrame:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for initial IOSurface frame")
+	}
+	t.Logf("Got IOSurface frame via purego: %dx%d, activeDisplay=%+v", frame.Bounds().Dx(), frame.Bounds().Dy(), sess.ActiveDisplayInfo())
+
+	t0 := time.Now()
+	obs, err := sess.Observe(ctx)
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+	t.Logf("Observe via purego AXPTranslator: %s, foreground=%q, nodes=%d, elapsed=%s", obs.Source, obs.ForegroundPackage, len(obs.Nodes), time.Since(t0))
+
+	if ocr.Available() {
+		t1 := time.Now()
+		boxes, err := ocr.RecognizeImage(ctx, frame, ocr.Options{Accurate: false})
+		if err != nil {
+			t.Fatalf("Vision OCR failed: %v", err)
+		}
+		t.Logf("Vision OCR (Fast): boxes=%d, elapsed=%s", len(boxes), time.Since(t1))
+	}
+}

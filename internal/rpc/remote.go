@@ -88,7 +88,14 @@ type DaemonMemoryParams struct {
 type DaemonMemoryResult struct {
 	TotalKB    int64                   `json:"totalKB"`
 	Workspaces []DaemonMemoryWorkspace `json:"workspaces"`
+	Plugins    []DaemonMemoryPlugin    `json:"plugins,omitempty"`
 	Truncated  bool                    `json:"truncated,omitempty"`
+}
+
+type DaemonMemoryPlugin struct {
+	ID  string `json:"id"`
+	PID int    `json:"pid"`
+	KB  int64  `json:"kb"`
 }
 
 type DaemonMemoryWorkspace struct {

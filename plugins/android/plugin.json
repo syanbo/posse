@@ -1,0 +1,77 @@
+{
+  "schemaVersion": 1,
+  "id": "posse.android",
+  "name": "Android Device & Mirror",
+  "nameZh": "Android 真机投屏与控制",
+  "version": "0.1.0",
+  "description": "Mirror Android screens, transfer files, manage Wi-Fi proxy/hotspot, and run posse android agent commands.",
+  "descriptionZh": "投屏控制 Android 真机，支持文件传输、代理/热点、APK 安装与 posse android Agent 操控。",
+  "author": "Posse",
+  "minPosseVersion": "0.1.62",
+  "platforms": ["darwin"],
+  "runtime": {
+    "type": "rpc",
+    "command": "bin/PossePluginAndroid.app/Contents/MacOS/posse-plugin-android",
+    "disclaim": true,
+    "idleTimeoutSec": 300,
+    "restartPolicy": "on-failure"
+  },
+  "activation": ["onCli:android", "onCommand:android.*", "onDevicePanel", "onSurface:android"],
+  "hostCapabilities": ["surface.shm", "agent.control"],
+  "contributes": {
+    "cli": [
+      {
+        "name": "android",
+        "summary": "Control local Android devices: observe, tap, swipe, fill, key, wait, install, logcat (posse android guide)"
+      }
+    ],
+    "skills": ["skills/posse-android"],
+    "commands": [
+      {
+        "id": "android.open",
+        "title": "Open Android Mirror",
+        "titleZh": "打开 Android 投屏",
+        "mode": "surface"
+      }
+    ],
+    "deviceProvider": {
+      "platform": "android",
+      "title": "Android",
+      "icon": "phone",
+      "supportsHotplug": true,
+      "supportsApproveControl": true
+    },
+    "settings": [
+      {
+        "key": "maxSize",
+        "title": "Max Resolution",
+        "titleZh": "最高分辨率",
+        "type": "select",
+        "options": [720, 1080, 1280, 1920, 0],
+        "default": 1280
+      },
+      {
+        "key": "fps",
+        "title": "Max FPS",
+        "titleZh": "最高帧率",
+        "type": "select",
+        "options": [30, 60],
+        "default": 60
+      },
+      {
+        "key": "bitrateMbps",
+        "title": "Bitrate (Mbps)",
+        "titleZh": "码率（Mbps）",
+        "type": "number",
+        "default": 8
+      },
+      {
+        "key": "audio",
+        "title": "Forward Audio",
+        "titleZh": "转发音频",
+        "type": "bool",
+        "default": false
+      }
+    ]
+  }
+}

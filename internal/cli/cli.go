@@ -139,25 +139,6 @@ func init() {
 		{"collab quota", "Show or set the total size of attachments members may upload to discussions you host", "[MiB]", cmdCollabQuota},
 		{"session title", "Name the agent session running in this terminal", "'<MMDD｜类型｜摘要>'", cmdSessionTitle},
 		{"session guide", "How to draft a session title (for agents)", "", cmdSessionGuide},
-		{"android", "Control local Android devices: observe, tap, swipe, fill, key, wait, install, logcat (posse android guide)", "<command>", cmdAndroid},
-		{"android guide", "How agents inspect and control Android devices with posse android (--skill for a SKILL.md)", "[--skill]", cmdAndroidGuide},
-		{"android devices", "List attached Android devices", "[--timeout 10s]", cmdAndroidDevices},
-		{"android observe", "Read compact Android UI hierarchy with [eN] element refs", "[--query Q] [--limit N] [-s SERIAL] [--timeout 15s]", cmdAndroidObserve},
-		{"android screenshot", "Save current Android screen frame as JPEG (--annotate adds [eN] boxes)", "[-o path] [--annotate] [-s SERIAL] [--timeout 15s]", cmdAndroidScreenshot},
-		{"android tap", "Tap an Android element ref or physical coordinates", "<eN | x y> [--long|--double] [--no-observe] [-s SERIAL] [--timeout 15s]", cmdAndroidTap},
-		{"android swipe", "Swipe on an Android screen by coordinates or direction", "<x1 y1 x2 y2 | up|down|left|right> [--ms 300] [--no-observe] [-s SERIAL] [--timeout 15s]", cmdAndroidSwipe},
-		{"android fill", "Focus and paste UTF-8 text into an Android input", "[eN | x y] <text> [--clear] [--enter] [--no-observe] [-s SERIAL] [--timeout 15s]", cmdAndroidFill},
-		{"android key", "Send an Android navigation or system key", "<back|home|recent|enter|wake|dpadUp|dpadDown|dpadLeft|dpadRight|del|tab|escape> [--no-observe] [-s SERIAL] [--timeout 15s]", cmdAndroidKey},
-		{"android wait", "Wait until Android UI conditions appear or disappear", "--present <cond> | --absent <cond> [--timeout 10s] [--poll 250ms] [-s SERIAL]", cmdAndroidWait},
-		{"android batch", "Execute a JSON array of Android steps from stdin", "[--no-observe] [-s SERIAL] [--timeout 60s]", cmdAndroidBatch},
-		{"android install", "Install an APK, APKS, XAPK, or split-APK directory", "<path>... [-s SERIAL] [--timeout 120s]", cmdAndroidInstall},
-		{"android launch", "Launch an Android app by package or component", "<pkg | pkg/activity> [-s SERIAL] [--timeout 20s]", cmdAndroidLaunch},
-		{"android stop", "Force-stop an Android app", "<package> [-s SERIAL] [--timeout 15s]", cmdAndroidStop},
-		{"android open-url", "Open a URL or deep link on an Android device", "<uri> [-s SERIAL] [--timeout 20s]", cmdAndroidOpenURL},
-		{"android top", "Show the foreground Android package and Activity", "[-s SERIAL] [--timeout 10s]", cmdAndroidTop},
-		{"android logcat", "Read recent Android logcat output", "[--pkg P] [--level V|D|I|W|E|F] [--tag T] [--lines 100] [--since 30s] [--clear] [-s SERIAL]", cmdAndroidLogcat},
-		{"android push", "Push a local file to an Android directory", "<local-file> <remote-dir> [-s SERIAL] [--timeout 60s]", cmdAndroidPush},
-		{"android pull", "Pull a remote Android file to a local directory", "<remote-file> <local-dir> [-s SERIAL] [--timeout 60s]", cmdAndroidPull},
 		{"web", "Drive the web tabs of the Posse window: open, snapshot, click, fill, screenshot (posse web guide)", "<command>", cmdWeb},
 		{"web guide", "How agents drive web pages with posse web", "", cmdWebGuide},
 		{"web open", "Open a web tab in this workspace", "<url> [--reuse [--tab N]] [--workspace W] [--timeout 30s]", cmdWebOpen},
@@ -203,6 +184,18 @@ func init() {
 		{"statusline antigravity", "Forward an Antigravity status line to Posse and print the user status line", "[-- COMMAND] < statusline.json", cmdAntigravityStatusline},
 		{"agent exec", "Run claude, codex, cursor-agent, grok or agy with the hooks and permission mode Posse injects (used by the shims in $POSSE_HOME/bin)", "<command> -- [args...]", cmdAgentExec},
 		{"agent zcode-plugin", "Prepare the local Posse status plugin for ZCode and print its directory", "", cmdZCodePlugin},
+		{"plugin init", "Scaffold a new custom plugin or script", "<id> [--template theme|script|cli] [--dir DIR]", cmdPluginInit},
+		{"plugin link", "Link a local plugin directory for development", "<dir>", cmdPluginLink},
+		{"plugin install", "Install an official plugin, local directory, or archive", "<id | dir | archive> [--sha256 HASH]", cmdPluginInstall},
+		{"plugin list", "List installed plugins and official catalog", "", cmdPluginList},
+		{"plugin enable", "Enable an installed plugin and sync its skills", "<id>", cmdPluginSetEnabled(true)},
+		{"plugin disable", "Disable an installed plugin and stop its process", "<id>", cmdPluginSetEnabled(false)},
+		{"plugin remove", "Uninstall a plugin (--purge also removes data)", "<id> [--purge]", cmdPluginRemove},
+		{"plugin reload", "Reload plugin manifests and restart a plugin if named", "[id]", cmdPluginReload},
+		{"plugin dump", "Print resolved plugin settings and their sources", "[id]", cmdPluginDump},
+		{"plugin doctor", "Validate installed plugins, themes, and executables", "", cmdPluginDoctor},
+		{"plugin logs", "Show recent stdout/stderr logs for a plugin", "<id> [--lines 100]", cmdPluginLogs},
+		{"run", "Run a single-file script from $POSSE_HOME/scripts", "[script] [args...]", cmdRunScript},
 		{"version", "Print the version", "", cmdVersion},
 	}
 }
@@ -235,12 +228,15 @@ func Main(args []string) int {
 	}
 	cmd, cargs := lookup(rest)
 	if cmd == nil {
+		if handled, code := e.tryPluginCLI(rest); handled {
+			return code
+		}
 		fmt.Fprintf(e.errOut, "posse: unknown command %q\n\n", strings.Join(rest, " "))
 		usage(e.errOut)
 		return 2
 	}
-	// agent 常先试 --help 看用法
-	if wantsHelp(cargs) {
+	// agent 常先试 --help 看用法；posse run <script> --help 交给脚本自身处理
+	if wantsHelp(cargs) && (cmd.name != "run" || len(cargs) == 0 || strings.HasPrefix(cargs[0], "-")) {
 		fmt.Fprintf(e.out, "Usage: posse %s\n\n%s\n", cmd.usage(), cmd.summary)
 		return 0
 	}

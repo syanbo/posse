@@ -230,6 +230,9 @@ func (d *Daemon) daemonHandoff(ctx context.Context, raw json.RawMessage, stop co
 	if exe == "" {
 		exe = d.launcher.Exe
 	}
+	if d.plugins != nil && d.plugins.HasActiveTransactions() {
+		return nil, rpc.Errorf(rpc.CodeBusy, "a plugin recording or transfer is in progress")
+	}
 	if err := d.desktop.blockHandoff(); err != nil {
 		return nil, err
 	}

@@ -33,7 +33,7 @@ const (
 	scopeTerminal                 // 终端里
 	scopeEditor                   // 编辑器里，交给 mygo 编辑器
 	scopeSystem                   // 系统菜单，只列出来
-	scopeAndroid                  // 焦点在安卓真机分栏时
+	scopeDevice                   // 焦点在设备投屏画布时
 	scopeWeb                      // 当前是网页标签时
 )
 
@@ -42,7 +42,7 @@ type keyGroup string
 const (
 	keyGroupWindow       keyGroup = "window"
 	keyGroupWeb          keyGroup = "web"
-	keyGroupAndroid      keyGroup = "android"
+	keyGroupDevice       keyGroup = "device"
 	keyGroupFiles        keyGroup = "files"
 	keyGroupGit          keyGroup = "git"
 	keyGroupHistory      keyGroup = "history"
@@ -96,12 +96,11 @@ var posseKeys = []keyAction{
 	{id: "webDevTools", scope: scopeWeb, group: keyGroupWeb, groupLabel: locales.Messages.KeysGroupWeb, label: locales.Messages.KeysWebDevToolsLabel, def: []keyCombo{k(ui.Cmd|ui.Alt, ui.KeyI)}, note: locales.Messages.KeysWebDevToolsNote},
 	{id: "webFind", scope: scopeWeb, group: keyGroupWeb, groupLabel: locales.Messages.KeysGroupWeb, label: locales.Messages.KeysWebFindLabel, def: []keyCombo{k(ui.Cmd, ui.KeyF)}, note: locales.Messages.KeysWebFindNote},
 	{id: "webInspect", scope: scopeWeb, group: keyGroupWeb, groupLabel: locales.Messages.KeysGroupWeb, label: locales.Messages.KeysWebInspectLabel, def: []keyCombo{k(ui.Cmd|ui.Shift, ui.KeyC)}, note: locales.Messages.KeysWebInspectNote},
-	{id: "androidBack", scope: scopeAndroid, group: keyGroupAndroid, groupLabel: locales.Messages.AndroidMirrorTitle, label: locales.Messages.AndroidControlBack, def: []keyCombo{k(ui.Ctrl, ui.KeyB)}},
-	{id: "androidHome", scope: scopeAndroid, group: keyGroupAndroid, groupLabel: locales.Messages.AndroidMirrorTitle, label: locales.Messages.AndroidControlHome, def: []keyCombo{k(ui.Ctrl, ui.KeyH)}},
-	{id: "androidRecent", scope: scopeAndroid, group: keyGroupAndroid, groupLabel: locales.Messages.AndroidMirrorTitle, label: locales.Messages.AndroidControlRecent, def: []keyCombo{k(ui.Ctrl, ui.KeyS)}},
-	{id: "androidCapture", scope: scopeAndroid, group: keyGroupAndroid, groupLabel: locales.Messages.AndroidMirrorTitle, label: locales.Messages.AndroidToolbarScreenshot, def: []keyCombo{k(ui.Cmd|ui.Shift, ui.KeyS)}},
-	{id: "androidRecord", scope: scopeAndroid, group: keyGroupAndroid, groupLabel: locales.Messages.AndroidMirrorTitle, label: locales.Messages.AndroidToolbarRecord, def: []keyCombo{k(ui.Cmd|ui.Shift, ui.KeyR)}},
-	{id: "androidReconnect", scope: scopeAndroid, group: keyGroupAndroid, groupLabel: locales.Messages.AndroidMirrorTitle, label: locales.Messages.AndroidToolbarReconnect, def: []keyCombo{k(ui.Cmd, ui.KeyR)}},
+	{id: "deviceBack", scope: scopeDevice, group: keyGroupDevice, groupLabel: locales.Messages.DeviceGroupTitle, label: locales.Messages.DeviceControlBack, def: []keyCombo{k(ui.Ctrl, ui.KeyB)}},
+	{id: "deviceHome", scope: scopeDevice, group: keyGroupDevice, groupLabel: locales.Messages.DeviceGroupTitle, label: locales.Messages.DeviceControlHome, def: []keyCombo{k(ui.Ctrl, ui.KeyH)}},
+	{id: "deviceRecent", scope: scopeDevice, group: keyGroupDevice, groupLabel: locales.Messages.DeviceGroupTitle, label: locales.Messages.DeviceControlRecent, def: []keyCombo{k(ui.Ctrl, ui.KeyS)}},
+	{id: "deviceCapture", scope: scopeDevice, group: keyGroupDevice, groupLabel: locales.Messages.DeviceGroupTitle, label: locales.Messages.DeviceControlScreenshot, def: []keyCombo{k(ui.Cmd|ui.Shift, ui.KeyS)}},
+	{id: "deviceReconnect", scope: scopeDevice, group: keyGroupDevice, groupLabel: locales.Messages.DeviceGroupTitle, label: locales.Messages.DeviceControlReconnect, def: []keyCombo{k(ui.Cmd, ui.KeyR)}},
 
 	{id: "quickOpen", group: keyGroupFiles, groupLabel: locales.Messages.KeysGroupFiles, label: locales.Messages.KeysQuickOpenLabel, def: []keyCombo{k(ui.Cmd, ui.KeyP)}},
 	{id: "searchEverywhere", group: keyGroupFiles, groupLabel: locales.Messages.KeysGroupFiles, label: locales.Messages.KeysSearchEverywhereLabel, def: []keyCombo{k(ui.Cmd|ui.Shift, ui.KeyP)}},
@@ -370,7 +369,7 @@ func (a *app) setKeys(id string, ks []keyCombo) {
 	}
 	a.keysVer++
 	a.saveState()
-	if menuBarKeys[id] || ka.scope == scopeAndroid {
+	if menuBarKeys[id] || ka.scope == scopeDevice {
 		a.refreshMenu()
 	}
 }

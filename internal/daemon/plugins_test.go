@@ -1,0 +1,103 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"posse/internal/plugin"
+	"posse/internal/rpc"
+)
+
+func TestDaemonPluginRPCAndSubscribe(t *testing.T) {
+	// macOS Unix socket 路径硬上限 104 字节，长测试名配 t.TempDir() 会超长，用短 /tmp 目录
+	home, err := os.MkdirTemp("/tmp", "pplug-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(home) })
+	// 安装一个 L0 主题插件，验证 plugin.list / dump / doctor / reload / subscribe 全链路
+	pdir := filepath.Join(plugin.PluginsDir(home), "example.theme")
+	if err := os.MkdirAll(filepath.Join(pdir, "themes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pdir, "themes", "dark.json"), []byte(`{"id":"ex-dark","name":"Ex Dark","appearance":"dark","ui":{"background":"#11121a","accent":"#7aa2f7"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := `{"schemaVersion":1,"id":"example.theme","name":"Example Theme","version":"0.1.0","runtime":{"type":"none"},"contributes":{"themes":[{"id":"ex-dark","name":"Ex Dark","appearance":"dark","path":"themes/dark.json"}]}}`
+	if err := os.WriteFile(filepath.Join(pdir, plugin.ManifestFilename), []byte(m), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, Config{Home: home})
+	}()
+	sock := SocketPath(home)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if c, err := net.DialTimeout("unix", sock, 100*time.Millisecond); err == nil {
+			c.Close()
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	var listRes struct {
+		Plugins []struct {
+			ID      string `json:"id"`
+			Enabled bool   `json:"enabled"`
+			Active  bool   `json:"active"`
+		} `json:"plugins"`
+		Official []plugin.OfficialEntry `json:"official"`
+	}
+	if err := rpc.Call(ctx, sock, "plugin.list", nil, &listRes); err != nil {
+		t.Fatalf("plugin.list: %v", err)
+	}
+	if len(listRes.Plugins) != 1 || listRes.Plugins[0].ID != "example.theme" || !listRes.Plugins[0].Active {
+		t.Fatalf("unexpected plugin.list: %+v", listRes.Plugins)
+	}
+	if len(listRes.Official) < 2 {
+		t.Fatalf("expected official catalog in plugin.list, got %+v", listRes.Official)
+	}
+
+	// 建立 plugin.subscribe 长连接并触发 plugin.reload，验证实时推送事件到达
+	var subAck struct {
+		Subscribed bool `json:"subscribed"`
+		CanWrite   bool `json:"canWrite"`
+	}
+	conn, r, err := rpc.Open(ctx, sock, "plugin.subscribe", nil, &subAck)
+	if err != nil {
+		t.Fatalf("plugin.subscribe: %v", err)
+	}
+	defer conn.Close()
+	if !subAck.Subscribed || !subAck.CanWrite {
+		t.Fatalf("unexpected subscribe ack: %+v", subAck)
+	}
+
+	if err := rpc.Call(ctx, sock, "plugin.reload", nil, nil); err != nil {
+		t.Fatalf("plugin.reload: %v", err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	line, err := r.ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("read subscribed event: %v", err)
+	}
+	var ev pluginEventEnvelope
+	if err := json.Unmarshal(line, &ev); err != nil || ev.Event != "plugin.reloaded" {
+		t.Fatalf("unexpected event line %q (%v)", string(line), err)
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("daemon did not shut down cleanly")
+	}
+}

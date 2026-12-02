@@ -63,7 +63,6 @@ func (a *app) serveCtl(ln net.Listener) (stop func()) {
 func (a *app) ctlServer() *rpc.Server {
 	s := rpc.NewServer()
 	s.Handle("app.focus", a.ctlFocus)
-	s.Handle("android.ctl", a.androidCtl)
 	s.Handle("web.list", a.webList)
 	s.Handle("web.open", a.webOpen)
 	s.Handle("web.nav", a.webNav)

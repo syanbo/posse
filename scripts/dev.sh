@@ -7,8 +7,9 @@ usage() {
 Usage: scripts/dev.sh <command> [args...]
 
 Commands:
-  build [--refresh-base]   Build and replace build/dev/PosseDev.app
+  build [--refresh-base]   Build and replace build/dev/PosseDev.app (and link official plugins)
   open  [--refresh-base]   Build, replace, and open PosseDev.app in background
+  plugins                  Build and link official plugins into ~/.posse-dev/plugins
   cli   <args...>          Run PosseDev.app CLI against ~/.posse-dev
   status                   Show ~/.posse-dev daemon status
   stop                     Quit PosseDev window and stop ~/.posse-dev daemon (closes dev terminals)
@@ -145,11 +146,17 @@ clean_dev() {
 case "$cmd" in
 build)
 	shift
+	"$script_dir/build-plugins.sh" --dev-link "$dev_home"
 	exec "$script_dir/dev-app.sh" "$@"
 	;;
 open)
 	shift
+	"$script_dir/build-plugins.sh" --dev-link "$dev_home"
 	exec "$script_dir/dev-app.sh" --open "$@"
+	;;
+plugins)
+	shift
+	exec "$script_dir/build-plugins.sh" --dev-link "$dev_home" "$@"
 	;;
 cli)
 	shift

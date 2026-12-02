@@ -1,0 +1,37 @@
+//go:build !darwin
+
+package iossim
+
+import (
+	"context"
+	"image"
+
+	"posse/internal/deviceui"
+)
+
+type Session struct{}
+
+func OpenSession(context.Context, Toolchain, string, SessionOptions) (*Session, error) {
+	return nil, ErrUnavailable
+}
+
+func ObserveHeadless(context.Context, Toolchain, string) (*deviceui.Observation, error) {
+	return nil, ErrUnavailable
+}
+
+func (s *Session) ActiveDisplayInfo() DisplayInfo                           { return DisplayInfo{} }
+func (s *Session) Displays() []DisplayInfo                                  { return nil }
+func (s *Session) RefreshDisplays()                                         {}
+func (s *Session) LastFrame() *image.RGBA                                   { return nil }
+func (s *Session) Touch(TouchAction, int, int, int, int) error              { return ErrUnavailable }
+func (s *Session) TouchTwo(TouchAction, int, int, int, int, int, int) error { return ErrUnavailable }
+func (s *Session) Scroll(float64, float64) error                            { return ErrUnavailable }
+func (s *Session) Button(ButtonKind) error                                  { return ErrUnavailable }
+func (s *Session) Key(uint32) error                                         { return ErrUnavailable }
+func (s *Session) KeyChord([]uint32, uint32) error                          { return ErrUnavailable }
+func (s *Session) PasteText(context.Context, string) error                  { return ErrUnavailable }
+func (s *Session) ReplaceFocusedText(context.Context, string) error         { return ErrUnavailable }
+func (s *Session) Observe(context.Context) (*deviceui.Observation, error) {
+	return nil, ErrUnavailable
+}
+func (s *Session) Close() error { return nil }

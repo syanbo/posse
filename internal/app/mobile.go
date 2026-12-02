@@ -401,7 +401,7 @@ func (a *app) mobilePairCard(c *ui.Context) {
 				case m.qr != nil:
 					ui.Image(c, m.qr).Size(196, 196)
 				case m.loading:
-					ui.Text(c, L(c).MobileGenerating()).FontSize(fsSmall).TextColor(posseTheme(false).TextMuted) // 二维码总是白底
+					ui.Text(c, L(c).MobileGenerating()).FontSize(fsSmall).TextColor(qrMuted) // 二维码总是白底
 				}
 			})
 			ui.Column(c).Grow(1).Shrink(1).Gap(12).Children(func() {

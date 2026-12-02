@@ -1,0 +1,651 @@
+package plugin
+
+import (
+	"archive/tar"
+	"archive/zip"
+	"compress/gzip"
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+)
+
+// DefaultOfficialPublicKey 与 mygo.json 的 updates.publicKey 保持同源，用于验签官方 R2 插件清单。
+const DefaultOfficialPublicKey = "XyNlKbJMuyckf118edk00zLSKEVR3mJWJAXEHNa34p8="
+
+// ReleaseManifest 是发布在 Cloudflare R2（https://posse.shaoyan.uk/plugins/<id>/manifest.json）
+// 上的官方插件签名清单。
+type ReleaseManifest struct {
+	ID        string                  `json:"id"`
+	Version   string                  `json:"version"`
+	Assets    map[string]ReleaseAsset `json:"assets"` // key: "<os>-<arch>", e.g. "darwin-arm64"
+	Signature string                  `json:"signature"`
+}
+
+type ReleaseAsset struct {
+	URL    string `json:"url"`
+	SHA256 string `json:"sha256"`
+	Size   int64  `json:"size,omitempty"`
+}
+
+// VerifyReleaseManifest 用 Ed25519 公钥校验官方插件清单签名，确保归档 URL 和 SHA-256 未被篡改。
+func VerifyReleaseManifest(m ReleaseManifest, pub ed25519.PublicKey) error {
+	if len(pub) != ed25519.PublicKeySize {
+		return errors.New("invalid ed25519 public key")
+	}
+	if !ValidID(m.ID) || strings.TrimSpace(m.Version) == "" || len(m.Assets) == 0 {
+		return errors.New("incomplete release manifest")
+	}
+	sig, err := base64.StdEncoding.DecodeString(strings.TrimSpace(m.Signature))
+	if err != nil || len(sig) != ed25519.SignatureSize {
+		return errors.New("invalid release manifest signature encoding")
+	}
+	payload, err := canonicalReleasePayload(m)
+	if err != nil {
+		return err
+	}
+	if !ed25519.Verify(pub, payload, sig) {
+		return errors.New("release manifest signature verification failed")
+	}
+	return nil
+}
+
+// SignReleaseManifest 供发布脚本签发官方插件清单。
+func SignReleaseManifest(m *ReleaseManifest, priv ed25519.PrivateKey) error {
+	if len(priv) != ed25519.PrivateKeySize {
+		return errors.New("invalid ed25519 private key")
+	}
+	payload, err := canonicalReleasePayload(*m)
+	if err != nil {
+		return err
+	}
+	m.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(priv, payload))
+	return nil
+}
+
+func canonicalReleasePayload(m ReleaseManifest) ([]byte, error) {
+	unsigned := struct {
+		ID      string                  `json:"id"`
+		Version string                  `json:"version"`
+		Assets  map[string]ReleaseAsset `json:"assets"`
+	}{ID: m.ID, Version: m.Version, Assets: m.Assets}
+	return json.Marshal(unsigned)
+}
+
+// Link 将本地开发目录软链安装到 $POSSE_HOME/plugins/<id>，用于 `posse plugin link`。
+func Link(reg *Registry, localDir string, stopBeforeReplace func(id string) error) (Installed, error) {
+	abs, err := filepath.Abs(localDir)
+	if err != nil {
+		return Installed{}, err
+	}
+	m, err := LoadManifest(abs)
+	if err != nil {
+		return Installed{}, err
+	}
+	if stopBeforeReplace != nil {
+		if err := stopBeforeReplace(m.ID); err != nil {
+			return Installed{}, err
+		}
+	}
+	pdir := PluginsDir(reg.Home())
+	if err := os.MkdirAll(pdir, 0o700); err != nil {
+		return Installed{}, err
+	}
+	dest := filepath.Join(pdir, m.ID)
+	if err := os.RemoveAll(dest); err != nil {
+		return Installed{}, err
+	}
+	if err := os.Symlink(abs, dest); err != nil {
+		return Installed{}, err
+	}
+	if err := reg.UpdateEntry(m.ID, func(es *EntryState) {
+		es.Enabled = true
+		es.Source = "link"
+		es.LinkedFrom = abs
+		es.InstalledAt = time.Now().UTC()
+		es.ApprovedCapabilities = append([]string{}, m.HostCapabilities...)
+	}); err != nil {
+		return Installed{}, err
+	}
+	p, _ := reg.Get(m.ID)
+	return p, nil
+}
+
+// InstallFromDir 从本地目录复制安装插件（先校验清单，再停止旧进程，最后原子替换目录）。
+func InstallFromDir(reg *Registry, srcDir, source string, stopBeforeReplace func(id string) error) (Installed, error) {
+	abs, err := filepath.Abs(srcDir)
+	if err != nil {
+		return Installed{}, err
+	}
+	m, err := LoadManifest(abs)
+	if err != nil {
+		return Installed{}, err
+	}
+	pdir := PluginsDir(reg.Home())
+	if err := os.MkdirAll(pdir, 0o700); err != nil {
+		return Installed{}, err
+	}
+	stage, err := os.MkdirTemp(pdir, ".staging-"+m.ID+"-")
+	if err != nil {
+		return Installed{}, err
+	}
+	defer os.RemoveAll(stage)
+	if err := copyDir(abs, stage); err != nil {
+		return Installed{}, fmt.Errorf("stage plugin files: %w", err)
+	}
+	return commitStagedPlugin(reg, m, stage, source, stopBeforeReplace)
+}
+
+// InstallFromArchive 从本地 .tar.gz 或 .zip 归档安装插件（带路径穿越防护与 SHA-256 可选校验）。
+func InstallFromArchive(reg *Registry, archivePath, expectedSHA256, source string, stopBeforeReplace func(id string) error) (Installed, error) {
+	if expectedSHA256 != "" {
+		got, err := fileSHA256(archivePath)
+		if err != nil {
+			return Installed{}, err
+		}
+		if !strings.EqualFold(got, strings.TrimSpace(expectedSHA256)) {
+			return Installed{}, fmt.Errorf("archive sha256 mismatch: got %s, want %s", got, expectedSHA256)
+		}
+	}
+	pdir := PluginsDir(reg.Home())
+	if err := os.MkdirAll(pdir, 0o700); err != nil {
+		return Installed{}, err
+	}
+	stage, err := os.MkdirTemp(pdir, ".staging-archive-")
+	if err != nil {
+		return Installed{}, err
+	}
+	defer os.RemoveAll(stage)
+
+	lower := strings.ToLower(archivePath)
+	switch {
+	case strings.HasSuffix(lower, ".tar.gz"), strings.HasSuffix(lower, ".tgz"):
+		if err := extractTarGz(archivePath, stage); err != nil {
+			return Installed{}, err
+		}
+	case strings.HasSuffix(lower, ".zip"):
+		if err := extractZip(archivePath, stage); err != nil {
+			return Installed{}, err
+		}
+	default:
+		return Installed{}, fmt.Errorf("unsupported plugin archive format: %s", filepath.Base(archivePath))
+	}
+
+	root := findPluginRootInStage(stage)
+	m, err := LoadManifest(root)
+	if err != nil {
+		return Installed{}, err
+	}
+	return commitStagedPlugin(reg, m, root, source, stopBeforeReplace)
+}
+
+// InstallOfficial 从官方 R2 签名清单（含 Ed25519 验签）按当前平台下载并安装官方插件。
+func InstallOfficial(ctx context.Context, reg *Registry, entry OfficialEntry, pubKeyB64 string, httpClient *http.Client, stopBeforeReplace func(id string) error) (Installed, error) {
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 60 * time.Second}
+	}
+	if pubKeyB64 == "" {
+		pubKeyB64 = DefaultOfficialPublicKey
+	}
+	rawPub, err := base64.StdEncoding.DecodeString(strings.TrimSpace(pubKeyB64))
+	if err != nil || len(rawPub) != ed25519.PublicKeySize {
+		return Installed{}, errors.New("invalid official plugin public key")
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, entry.ManifestURL, nil)
+	if err != nil {
+		return Installed{}, err
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return Installed{}, fmt.Errorf("fetch plugin manifest: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return Installed{}, fmt.Errorf("fetch plugin manifest: http %d", resp.StatusCode)
+	}
+	var rm ReleaseManifest
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&rm); err != nil {
+		return Installed{}, fmt.Errorf("decode release manifest: %w", err)
+	}
+	if err := VerifyReleaseManifest(rm, ed25519.PublicKey(rawPub)); err != nil {
+		return Installed{}, err
+	}
+	if rm.ID != entry.ID {
+		return Installed{}, fmt.Errorf("release manifest id %q does not match %q", rm.ID, entry.ID)
+	}
+
+	key := runtime.GOOS + "-" + runtime.GOARCH
+	asset, ok := rm.Assets[key]
+	if !ok {
+		return Installed{}, fmt.Errorf("plugin %q has no release asset for %s", entry.ID, key)
+	}
+	if _, err := url.ParseRequestURI(asset.URL); err != nil {
+		return Installed{}, fmt.Errorf("invalid asset url %q", asset.URL)
+	}
+
+	dlReq, err := http.NewRequestWithContext(ctx, http.MethodGet, asset.URL, nil)
+	if err != nil {
+		return Installed{}, err
+	}
+	dlResp, err := httpClient.Do(dlReq)
+	if err != nil {
+		return Installed{}, fmt.Errorf("download plugin archive: %w", err)
+	}
+	defer dlResp.Body.Close()
+	if dlResp.StatusCode != http.StatusOK {
+		return Installed{}, fmt.Errorf("download plugin archive: http %d", dlResp.StatusCode)
+	}
+
+	ext := ".tar.gz"
+	if strings.HasSuffix(strings.ToLower(asset.URL), ".zip") {
+		ext = ".zip"
+	}
+	tmp, err := os.CreateTemp("", "posse-plugin-dl-*"+ext)
+	if err != nil {
+		return Installed{}, err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+
+	h := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(tmp, h), dlResp.Body); err != nil {
+		tmp.Close()
+		return Installed{}, err
+	}
+	if err := tmp.Close(); err != nil {
+		return Installed{}, err
+	}
+	gotHash := hex.EncodeToString(h.Sum(nil))
+	if asset.SHA256 == "" || !strings.EqualFold(gotHash, strings.TrimSpace(asset.SHA256)) {
+		return Installed{}, fmt.Errorf("downloaded archive sha256 mismatch: got %s, want %s", gotHash, asset.SHA256)
+	}
+	return InstallFromArchive(reg, tmpPath, asset.SHA256, "official", stopBeforeReplace)
+}
+
+func commitStagedPlugin(reg *Registry, m Manifest, stagedDir, source string, stopBeforeReplace func(id string) error) (Installed, error) {
+	// 更新或替换目录前必须先停止旧插件进程，防运行中换包导致 macOS tccd 永久 EPERM。
+	if stopBeforeReplace != nil {
+		if err := stopBeforeReplace(m.ID); err != nil {
+			return Installed{}, err
+		}
+	}
+	pdir := PluginsDir(reg.Home())
+	dest := filepath.Join(pdir, m.ID)
+	backup := filepath.Join(pdir, ".backup-"+m.ID)
+	_ = os.RemoveAll(backup)
+	hadOld := false
+	if _, err := os.Lstat(dest); err == nil {
+		if err := os.Rename(dest, backup); err != nil {
+			return Installed{}, fmt.Errorf("backup existing plugin: %w", err)
+		}
+		hadOld = true
+	}
+	if err := os.Rename(stagedDir, dest); err != nil {
+		if hadOld {
+			_ = os.Rename(backup, dest)
+		}
+		return Installed{}, fmt.Errorf("activate plugin directory: %w", err)
+	}
+	_ = os.RemoveAll(backup)
+
+	if err := reg.UpdateEntry(m.ID, func(es *EntryState) {
+		es.Enabled = true
+		if source != "" {
+			es.Source = source
+		}
+		es.LinkedFrom = ""
+		es.InstalledAt = time.Now().UTC()
+		es.ApprovedCapabilities = append([]string{}, m.HostCapabilities...)
+	}); err != nil {
+		return Installed{}, err
+	}
+	p, _ := reg.Get(m.ID)
+	return p, nil
+}
+
+// InitTemplate 生成用户自定义插件脚手架（template: "theme" | "script" | "cli"）。
+func InitTemplate(targetDir, id, template string) error {
+	if !ValidID(id) {
+		return fmt.Errorf("invalid plugin id %q", id)
+	}
+	if template == "" {
+		template = "cli"
+	}
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		return err
+	}
+	switch template {
+	case "theme":
+		m := Manifest{
+			SchemaVersion: CurrentSchemaVersion,
+			ID:            id,
+			Name:          id,
+			Version:       "0.1.0",
+			Description:   "Custom Posse color theme",
+			Runtime:       RuntimeSpec{Type: RuntimeNone},
+			Contributes: Contributes{
+				Themes: []ThemeContribution{
+					{
+						ID:         id + "-dark",
+						Name:       id + " Dark",
+						Appearance: "dark",
+						Format:     "posse",
+						Path:       "themes/dark.json",
+					},
+				},
+			},
+		}
+		if err := writeJSONFile(filepath.Join(targetDir, ManifestFilename), m); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Join(targetDir, "themes"), 0o755); err != nil {
+			return err
+		}
+		sample := `{
+  "id": "` + id + `-dark",
+  "name": "` + id + ` Dark",
+  "appearance": "dark",
+  "ui": {
+    "background": "#1A1B26",
+    "surface": "#24283B",
+    "border": "#2F3549",
+    "text": "#C0CAF5",
+    "textMuted": "#787C99",
+    "accent": "#7AA2F7",
+    "danger": "#F7768E"
+  },
+  "palette": {
+    "side": "#16161E",
+    "canvas": "#13141C",
+    "band": "#16161E",
+    "raised": "#24283B",
+    "code": "#16161E",
+    "honey": "#E0AF68",
+    "sage": "#9ECE6A"
+  }
+}
+`
+		return os.WriteFile(filepath.Join(targetDir, "themes", "dark.json"), []byte(sample), 0o644)
+
+	case "script":
+		scriptPath := filepath.Join(targetDir, id+".sh")
+		body := "#!/usr/bin/env bash\n# @posse.title " + id + "\n# @posse.description Custom Posse script\n# @posse.mode output\nset -euo pipefail\necho \"Hello from " + id + " (workspace=${POSSE_WORKSPACE_ID:-none})\"\n"
+		return os.WriteFile(scriptPath, []byte(body), 0o755)
+
+	case "cli":
+		cmdName := strings.ReplaceAll(id, ".", "-")
+		m := Manifest{
+			SchemaVersion: CurrentSchemaVersion,
+			ID:            id,
+			Name:          id,
+			Version:       "0.1.0",
+			Description:   "Custom Posse CLI plugin",
+			Runtime: RuntimeSpec{
+				Type:    RuntimeExec,
+				Command: "bin/run.sh",
+			},
+			Contributes: Contributes{
+				CLI: []CLICommand{{Name: cmdName, Summary: "Run " + id}},
+			},
+		}
+		if err := writeJSONFile(filepath.Join(targetDir, ManifestFilename), m); err != nil {
+			return err
+		}
+		binDir := filepath.Join(targetDir, "bin")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			return err
+		}
+		body := "#!/usr/bin/env bash\nset -euo pipefail\nif [[ \"${POSSE_JSON:-0}\" == \"1\" ]]; then\n  printf '{\"plugin\":\"%s\",\"args\":%d}\\n' \"$POSSE_PLUGIN_ID\" \"$#\"\nelse\n  echo \"Hello from $POSSE_PLUGIN_ID: $*\"\nfi\n"
+		return os.WriteFile(filepath.Join(binDir, "run.sh"), []byte(body), 0o755)
+
+	default:
+		return fmt.Errorf("unknown plugin template %q (want theme, script, or cli)", template)
+	}
+}
+
+func writeJSONFile(path string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	b = append(b, '\n')
+	return os.WriteFile(path, b, 0o644)
+}
+
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func findPluginRootInStage(stage string) string {
+	if _, err := os.Stat(filepath.Join(stage, ManifestFilename)); err == nil {
+		return stage
+	}
+	entries, err := os.ReadDir(stage)
+	if err != nil {
+		return stage
+	}
+	var dirs []string
+	for _, e := range entries {
+		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") && e.Name() != "__MACOSX" {
+			dirs = append(dirs, filepath.Join(stage, e.Name()))
+		}
+	}
+	if len(dirs) == 1 {
+		if _, err := os.Stat(filepath.Join(dirs[0], ManifestFilename)); err == nil {
+			return dirs[0]
+		}
+	}
+	return stage
+}
+
+func extractTarGz(archivePath, dstDir string) error {
+	f, err := os.Open(archivePath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return fmt.Errorf("gzip open: %w", err)
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("tar read: %w", err)
+		}
+		clean := filepath.Clean(hdr.Name)
+		if clean == "." || clean == "" {
+			continue
+		}
+		target, err := ResolveInside(dstDir, clean)
+		if err != nil {
+			return fmt.Errorf("archive path rejected: %w", err)
+		}
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(target, os.FileMode(hdr.Mode)&0o777|0o700); err != nil {
+				return err
+			}
+		case tar.TypeReg:
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return err
+			}
+			out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode)&0o777)
+			if err != nil {
+				return err
+			}
+			if _, err := io.Copy(out, tr); err != nil {
+				out.Close()
+				return err
+			}
+			if err := out.Close(); err != nil {
+				return err
+			}
+		case tar.TypeSymlink:
+			// 验证符号链接目标不逃逸出解压目录
+			if filepath.IsAbs(hdr.Linkname) {
+				return fmt.Errorf("archive symlink %q points to absolute path", hdr.Name)
+			}
+			joined := filepath.Clean(filepath.Join(filepath.Dir(clean), hdr.Linkname))
+			if _, err := ResolveInside(dstDir, joined); err != nil {
+				return fmt.Errorf("archive symlink %q escapes root", hdr.Name)
+			}
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return err
+			}
+			if err := os.Symlink(hdr.Linkname, target); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func extractZip(archivePath, dstDir string) error {
+	zr, err := zip.OpenReader(archivePath)
+	if err != nil {
+		return fmt.Errorf("zip open: %w", err)
+	}
+	defer zr.Close()
+	for _, zf := range zr.File {
+		clean := filepath.Clean(zf.Name)
+		if clean == "." || clean == "" {
+			continue
+		}
+		target, err := ResolveInside(dstDir, clean)
+		if err != nil {
+			return fmt.Errorf("archive path rejected: %w", err)
+		}
+		if zf.FileInfo().IsDir() {
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				return err
+			}
+			continue
+		}
+		if zf.Mode()&os.ModeSymlink != 0 {
+			rc, err := zf.Open()
+			if err != nil {
+				return err
+			}
+			linkBytes, err := io.ReadAll(io.LimitReader(rc, 4096))
+			rc.Close()
+			if err != nil {
+				return err
+			}
+			linkName := string(linkBytes)
+			if filepath.IsAbs(linkName) {
+				return fmt.Errorf("zip symlink %q points to absolute path", zf.Name)
+			}
+			joined := filepath.Clean(filepath.Join(filepath.Dir(clean), linkName))
+			if _, err := ResolveInside(dstDir, joined); err != nil {
+				return fmt.Errorf("zip symlink %q escapes root", zf.Name)
+			}
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return err
+			}
+			if err := os.Symlink(linkName, target); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		rc, err := zf.Open()
+		if err != nil {
+			return err
+		}
+		mode := zf.Mode() & 0o777
+		if mode == 0 {
+			mode = 0o644
+		}
+		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+		if err != nil {
+			rc.Close()
+			return err
+		}
+		_, copyErr := io.Copy(out, rc)
+		rc.Close()
+		closeErr := out.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+	}
+	return nil
+}
+
+func copyDir(src, dst string) error {
+	return filepath.WalkDir(src, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			return nil
+		}
+		target := filepath.Join(dst, rel)
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			link, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			return os.Symlink(link, target)
+		}
+		if info.IsDir() {
+			return os.MkdirAll(target, info.Mode()&0o777)
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		in, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, info.Mode()&0o777)
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(out, in); err != nil {
+			out.Close()
+			return err
+		}
+		return out.Close()
+	})
+}

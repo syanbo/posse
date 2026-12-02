@@ -44,13 +44,15 @@ internal/gitx          调用系统 git：管理 worktree，以及状态、diff�
 internal/agent         各家 agent 启动参数、手动启动转发、hooks/状态映射与飞书只读命令白名单（readonly.go）
 internal/namer         会话标题（posse session title）：规整 MMDD｜类型｜摘要 并写回 Codex/Grok/Antigravity 存储
 internal/cli           子命令解析与输出（--json 供 agent 调用；*_guide.md 为内置指南）
-internal/app           MyGo 原生窗口：侧栏、终端标签、任务、讨论、历史、文件、Git、技能、手机、Android 投屏与设置页（只接入当前可见终端）
+internal/app           MyGo 原生窗口：侧栏、终端标签、任务、讨论、历史、文件、Git、技能、手机、通用 L3 设备投屏与设置页（只接入当前可见终端）
 internal/procmem       读取进程 phys_footprint（proc_pid_rusage）
 internal/cheatsheet    各家 agent 命令/按键速查表（cheatsheet.json）与本机版本识别
 internal/projicon      项目自定义图标（$POSSE_HOME/project-icons）
 internal/collaboration 讨论身份（$POSSE_HOME/collab.json，Ed25519）与局域网协作传输（TLS 1.3 WebSocket、邀请、凭据）
 internal/lark          飞书多机器人网关：lark-cli 长连接托管、Card 2.0 进度/审批/问答卡与群分身配置
-internal/android*      内置 Android 真机投屏与控制（androidassets 随附资源、androiddevice ADB/应用/热点/代理/UI 树、androidmirror scrcpy 会话、androidui 坐标/标注、androidvideo/androidmedia 音视频解码）
+internal/plugin        通用插件系统（L0 主题与技能 / L1 用户脚本与动态 CLI / L3 SHM 设备画布与守护进程托管，见 docs/plans/plugin-system.md）
+internal/deviceui      跨平台设备 UI 树筛选、紧凑文本格式化与截图 [eN] 标注公共包（供 plugins/ios 与 plugins/android 共用）
+plugins                官方独立进程插件（plugins/ios、plugins/android）与示例（plugins/examples），按需构建/下载，不打入 Posse.app 主包
 locales                桌面多语言译文表（en.json、zh-Hans.json）与 mygo 生成代码（catalog_gen.go）
 internal/errtext       英文报错按界面语言查表翻译（如 zh.go），供桌面窗口和手机服务显示
 internal/spawn         拉起常驻进程与采集子进程（新会话 + disclaim 授权归属）；runtime.go 管理 APFS 克隆运行副本，launchd/systemd 自启托管
@@ -80,6 +82,7 @@ third_party/mygo       带改动的 mygo v0.7.4（改动与升级方法见其中
 - `docs/features/git.md`：多仓库发现、改动/提交/储藏/回滚、diff、日志、比较、分支、worktree 同步合并及目标 Git 操作规则
 - `docs/features/remote.md`：SSH 远程工作区、多桌面并发/查看接管租约（`desktop.*`）、跨入口写协调及目标文件/媒体/Git RPC 边界与状态机
 - `docs/features/files.md`、`history.md`、`discussions.md`、`usage.md`、`mobile.md`、`ui.md`、`lark.md`：文件栏与编辑器、会话历史、讨论与局域网协作、套餐用量与防休眠、手机遥控与看桌面、桌面各界面行为（含内置 Android 真机投屏）、飞书多机器人网关
+- `docs/plans/plugin-system.md`：通用插件系统架构（L0 主题/技能、L1 单文件脚本/动态 CLI、L3 SHM 匿名共享内存设备画布与官方 `posse.ios` / `posse.android` 按需分发）
 - `docs/plans/terminal-host.md`：常驻进程无损交接（`daemon.handoff`）与 APFS 运行副本回收
 - `docs/plans/embedded-tailscale.md`：双端内置 Tailscale（`tsnet`）架构、裁剪构建标签（`scripts/ts-tags.sh`）与传输/生命周期边界
 

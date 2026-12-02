@@ -577,6 +577,9 @@ func (d *Daemon) foregroundGen(s *session) (string, uint64) {
 }
 
 func (d *Daemon) onExitGen(id string, runGen int64, code int) {
+	if d.plugins != nil {
+		d.plugins.Approvals().OnTerminalExit(id)
+	}
 	// 交接期间旧进程不处理退出：成功了由新进程盯着，失败了恢复时补上
 	if d.handoff.deferExit(id, runGen, code) {
 		return

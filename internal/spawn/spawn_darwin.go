@@ -82,10 +82,16 @@ func load() error {
 	return loadErr
 }
 
-// Start 按 cmd 的 Path、Args、Env、Dir、Stdin/Stdout/Stderr（只认 *os.File，nil 接 /dev/null）
-// 和 ExtraFiles（依次是 3、4……）启动进程，新开会话，信号屏蔽和处理方式恢复默认，其余描述符不继承。
+// Start 按默认授权策略启动进程（桌面版剥离父进程归属，无头版保留父会话归属）。
 // 返回的进程由调用方 Wait。
 func Start(cmd *exec.Cmd) (*os.Process, error) {
+	return StartWithOptions(cmd, Options{Disclaim: spawnDisclaim})
+}
+
+// StartWithOptions 按 cmd 的 Path、Args、Env、Dir、Stdin/Stdout/Stderr（只认 *os.File，nil 接 /dev/null）
+// 和 ExtraFiles（依次是 3、4……）启动进程，新开会话，信号屏蔽和处理方式恢复默认，其余描述符不继承。
+// opts.Disclaim 控制是否调用 responsibility_spawnattrs_setdisclaim。
+func StartWithOptions(cmd *exec.Cmd, opts Options) (*os.Process, error) {
 	if err := load(); err != nil {
 		return nil, fmt.Errorf("spawn: %w", err)
 	}
@@ -179,7 +185,7 @@ func Start(cmd *exec.Cmd) (*os.Process, error) {
 	}
 	attrSetSigMask(&attr, &none)
 	attrSetSigDef(&attr, &all)
-	if spawnDisclaim && !disclaimMissing {
+	if opts.Disclaim && !disclaimMissing {
 		if rc := disclaim(&attr, 1); rc != 0 {
 			return nil, fmt.Errorf("spawn: disclaim: %w", syscall.Errno(rc))
 		}

@@ -18,18 +18,20 @@ import (
 // 译文表里每条原文都要还在代码里：改了报错的英文而没改译文表，这条就静默失效了。
 func TestFormatsStillInSource(t *testing.T) {
 	var src strings.Builder
-	filepath.WalkDir("..", func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
+	for _, dir := range []string{"..", "../../plugins"} {
+		filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
+				return nil
+			}
+			// 本包只有 errtext.go 算源文本，译文表本身不算
+			if filepath.Base(filepath.Dir(p)) == "errtext" && filepath.Base(p) != "errtext.go" {
+				return nil
+			}
+			b, _ := os.ReadFile(p)
+			src.Write(b)
 			return nil
-		}
-		// 本包只有 errtext.go 算源文本，译文表本身不算
-		if filepath.Base(filepath.Dir(p)) == "errtext" && filepath.Base(p) != "errtext.go" {
-			return nil
-		}
-		b, _ := os.ReadFile(p)
-		src.Write(b)
-		return nil
-	})
+		})
+	}
 	all := src.String()
 	for lang, c := range catalogs {
 		for _, e := range c.entries {

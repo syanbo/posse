@@ -119,8 +119,8 @@ func (a *app) build(c *ui.Context) {
 	a.dirtyCount.Store(int32(len(a.dirtyDocs())))
 
 	a.imagesDrawn = false
-	if a.androidMirror != nil {
-		a.androidMirror.drawn = false
+	if a.pluginDev.docked != nil {
+		a.pluginDev.docked.drawn = false
 	}
 	root := ui.Row(c).Fill().AlignItems(ui.Stretch)
 	// 收起、展开时侧栏从左边缘滑出滑进。主区域只在展开开始、收起结束时改一次宽度，
@@ -177,12 +177,12 @@ func (a *app) build(c *ui.Context) {
 			}
 			a.statusBar(c, bw)
 		})
-		a.androidDockPanel(c)
+		a.pluginSurfaceDock(c)
 		// 最后画，压在分隔线和主区域上面，才接得到分隔线两侧的拖动
 		if a.hasContextSidebar() && !a.state.SidebarHidden {
 			a.sidebarGrip(c)
 		}
-		a.androidDockGrip(c)
+		a.pluginSurfaceGrip(c)
 	})
 	// 应用名固定在红绿灯右边，不跟着侧栏滑动。侧栏开关展开时在侧栏顶栏最右边，
 	// 侧栏不占位置时跟在应用名后面，好再点开
@@ -222,8 +222,8 @@ func (a *app) build(c *ui.Context) {
 	if !a.imagesDrawn && a.images.term != "" {
 		a.closeImages()
 	}
-	if a.androidMirror != nil && !a.androidMirror.drawn && !a.androidMustKeepAlive(a.androidMirror) {
-		a.stopAndroidMirror()
+	if a.pluginDev.docked != nil && !a.pluginDev.docked.drawn {
+		a.closeDockedPluginSurface()
 	}
 	a.newWorkspaceDialog(c)
 	a.historyResumeDialog(c)
@@ -251,8 +251,6 @@ func (a *app) build(c *ui.Context) {
 	a.targetDirectoryDialog(c)
 	a.hostDialog(c)
 	a.sshAuthDialog(c)
-	a.androidAuthBanner(c)
-	a.androidWirelessDialogFor(c, a.windowOwner().win)
 	a.pauseHiddenVideos()
 	if owner := a.windowOwner(); owner != nil {
 		modalOpen := c.ModalOpen()
@@ -2043,39 +2041,7 @@ func (a *app) sessionButtons(c *ui.Context, cur *terminalInfo, rightmost bool) {
 			a.panelButton(c, panelUsage, iconExtensions, L(c).TabSessionTools())
 			a.panelButton(c, panelCheat, iconSlash, L(c).TabCheatSheet())
 		}
-		if !a.remoteHost() && a.hasReadyAndroidDevice() {
-			ready := readyAndroidDevices(a.androidDevices().devices)
-			b := quietIconButton(c.Key("session-android"), iconPhone, L(c).TabSessionAndroid(), buttonBox(), iconSize)
-			if a.isAndroidMirrorBoundTo(cur.ID) {
-				b.Background(colors(t).tint)
-			}
-			if len(ready) == 1 {
-				if b.Clicked() {
-					a.openAndroidDevice(ready[0].ID, cur.WorkspaceID, cur.ID)
-				}
-			} else {
-				m := L(c)
-				menuButton(c, b, func(pm *popMenu) {
-					for _, d := range ready {
-						label := d.DisplayName()
-						stream := a.findAndroidStreamByDevice(d.ID)
-						checked := stream != nil && stream.boundTerminal == cur.ID
-						if stream != nil && stream.boundTerminal != "" && stream.boundTerminal != cur.ID {
-							if _, other := a.androidBoundTerminal(m, stream); other != "" {
-								label = m.AndroidSessionBoundOther(label, other)
-							}
-						}
-						glyph := iconPhone
-						if d.Wireless() {
-							glyph = iconWifi
-						}
-						if pm.Item(label).Icon(glyph).Checked(checked).Chosen() {
-							a.openAndroidDevice(d.ID, cur.WorkspaceID, cur.ID)
-						}
-					}
-				})
-			}
-		}
+		a.pluginSessionDeviceButton(c, cur)
 		hline(c).Margin(2, 4)
 		if quietIconButton(c.Key("session-fold"), iconChevron, L(c).TabHideSessionButtons(), buttonBox(), iconSize-4).Clicked() {
 			toggle()

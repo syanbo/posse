@@ -5,6 +5,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -33,8 +34,12 @@ func TestNoChineseOutsideApp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, top := range []string{"internal", "cmd"} {
-		filepath.WalkDir(filepath.Join(root, top), func(p string, d fs.DirEntry, err error) error {
+	for _, top := range []string{"internal", "cmd", "plugins"} {
+		topPath := filepath.Join(root, top)
+		if _, err := os.Stat(topPath); err != nil {
+			continue
+		}
+		filepath.WalkDir(topPath, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}

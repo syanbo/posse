@@ -45,12 +45,14 @@ func DesktopMethod(method string) (write, allowed bool) {
 	switch method {
 	case "daemon.info", "daemon.status", "daemon.memory", "server.autostart.status", "mobile.devices", "relay.status", "tailscale.status", "project.list", "workspace.list", "workspace.show", "workspace.current", "workspace.diff", "usage.get", "agent.models",
 		"terminal.list", "terminal.show", "terminal.read", "terminal.wait", "terminal.cheatsheet", "task.list", "task.show", "git.trace", "git.discover", "git.status", "git.branches", "git.file", "git.blobRange", "git.log", "git.commitFiles", "git.blame", "git.compare", "git.worktreeCompare", "git.pushPreview", "git.divergence", "git.remotesContaining",
-		"history.list", "history.search", "history.show", "session.tools", "media.list", "media.path", "files.entry", "files.version", "files.stat", "files.readDirs", "files.readRange", "files.resourceRange", "files.resourceVersion", "files.list", "files.search", "files.symbols", "files.definition":
+		"history.list", "history.search", "history.show", "session.tools", "media.list", "media.path", "files.entry", "files.version", "files.stat", "files.readDirs", "files.readRange", "files.resourceRange", "files.resourceVersion", "files.list", "files.search", "files.symbols", "files.definition",
+		"plugin.list", "plugin.dump", "plugin.doctor", "plugin.scripts", "plugin.devices", "plugin.approvals":
 		return false, true
 	case "git.history", "git.integrate", "git.stash", "git.commit", "git.paths", "git.branch", "git.update", "git.push", "git.fetch", "chat.ensure", "project.add", "project.set", "project.reorder", "project.rm", "workspace.create", "workspace.rm", "workspace.relocate", "workspace.merge",
 		"terminal.create", "terminal.clear", "terminal.rename", "terminal.pin", "terminal.park", "terminal.resume", "terminal.restart", "terminal.seen", "terminal.reclaimSize", "terminal.close",
 		"task.start", "task.reply", "task.send", "task.close", "task.clear", "history.index", "history.resume", "history.trash", "files.save", "files.mkdir", "files.trash", "files.pasteImage", "files.pasteFile",
-		"awake.set", "usage.refresh", "server.autostart.set", "mobile.pair", "mobile.rm":
+		"awake.set", "usage.refresh", "server.autostart.set", "mobile.pair", "mobile.rm",
+		"plugin.reload", "plugin.enable", "plugin.disable", "plugin.stop", "plugin.setSettings", "plugin.approve", "plugin.reclaim", "plugin.surfaceInput", "plugin.surfaceAction", "plugin.surfaceViewers", "plugin.deviceAction":
 		return true, true
 	default:
 		return false, false

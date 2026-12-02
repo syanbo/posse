@@ -1,0 +1,680 @@
+package plugin
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"image"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestManifestValidation(t *testing.T) {
+	valid := Manifest{
+		SchemaVersion: CurrentSchemaVersion,
+		ID:            "demo.tool",
+		Name:          "Demo Tool",
+		Version:       "0.1.0",
+		Runtime:       RuntimeSpec{Type: RuntimeExec, Command: "bin/run.sh"},
+		Contributes: Contributes{
+			CLI: []CLICommand{{Name: "demo", Summary: "Demo command"}},
+		},
+	}
+	if err := valid.Validate(""); err != nil {
+		t.Fatalf("valid manifest rejected: %v", err)
+	}
+
+	// 内置一级命令保留字禁止插件劫持
+	badCLI := valid
+	badCLI.Contributes.CLI = []CLICommand{{Name: "hook"}}
+	if err := badCLI.Validate(""); err == nil {
+		t.Fatalf("expected reserved cli command 'hook' to be rejected")
+	}
+
+	// disclaim 仅允许独立 .app 包
+	badDisclaim := valid
+	badDisclaim.Runtime.Disclaim = true
+	if err := badDisclaim.Validate(""); err == nil {
+		t.Fatalf("expected bare executable with disclaim=true to be rejected")
+	}
+	goodDisclaim := valid
+	goodDisclaim.Runtime.Command = "bin/Demo.app/Contents/MacOS/demo"
+	goodDisclaim.Runtime.Disclaim = true
+	if err := goodDisclaim.Validate(""); err != nil {
+		t.Fatalf("expected .app bundle with disclaim=true to pass: %v", err)
+	}
+
+	// 未知伪沙箱权限必须被拒绝
+	badCap := valid
+	badCap.HostCapabilities = []string{"network"}
+	if err := badCap.Validate(""); err == nil {
+		t.Fatalf("expected unsupported capability 'network' to be rejected")
+	}
+
+	// 路径穿越必须被拒绝
+	badPath := valid
+	badPath.Runtime.Command = "../outside.sh"
+	if err := badPath.Validate(""); err == nil {
+		t.Fatalf("expected escaping runtime.command to be rejected")
+	}
+}
+
+func TestParseColorAndVSCodeTheme(t *testing.T) {
+	// 非法色值必须返回错误，严禁 panic
+	for _, bad := range []string{"", "123456", "#12345", "#zzzzzz", "rgb(1,2,3)"} {
+		if _, err := ParseColor(bad); err == nil {
+			t.Errorf("ParseColor(%q) unexpectedly succeeded", bad)
+		}
+	}
+	c, err := ParseColor("#1A2B3C80")
+	if err != nil || c.R != 0x1a || c.G != 0x2b || c.B != 0x3c || c.A != 0x80 {
+		t.Fatalf("ParseColor 8-digit = (%+v, %v)", c, err)
+	}
+
+	dir := t.TempDir()
+	baseTheme := `{
+		// base vscode theme with JSONC comments and trailing comma
+		"colors": {
+			"editor.background": "#1a1b26",
+			"editor.foreground": "#c0caf5",
+			"terminal.ansiRed": "#f7768e",
+		},
+	}`
+	mainTheme := `{
+		"include": "./base.json",
+		"colors": {
+			"sideBar.background": "#1a1b26cc",
+			"activityBar.background": "#1a1b26",
+			"panel.border": "#00000000",
+			"button.background": "#7aa2f7",
+			"editorWarning.foreground": "#ffff00",
+			"editorError.foreground": "not-a-color"
+		}
+	}`
+	if err := os.WriteFile(filepath.Join(dir, "base.json"), []byte(baseTheme), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "main.json"), []byte(mainTheme), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	resolved, warns, err := LoadThemeContribution(dir, ThemeContribution{
+		ID:         "tokyo",
+		Name:       "Tokyo Night",
+		Appearance: "dark",
+		Format:     "vscode",
+		Path:       "main.json",
+	})
+	if err != nil {
+		t.Fatalf("LoadThemeContribution failed: %v", err)
+	}
+	if len(warns) == 0 {
+		t.Fatalf("expected warning for invalid editorError.foreground")
+	}
+	// 底色必须压平为不透明
+	if resolved.Palette.Side.A != 255 {
+		t.Fatalf("expected opaque side color, got alpha=%d", resolved.Palette.Side.A)
+	}
+	// panel.border 为完全透明时必须回退默认分隔线，不能消失
+	if resolved.Palette.Line.A < 10 {
+		t.Fatalf("expected transparent panel.border to fall back, got alpha=%d", resolved.Palette.Line.A)
+	}
+	// card 与 canvas 相同时必须自动微调 canvas 保持卡片层级可见
+	if resolved.Palette.Card == resolved.Palette.Canvas {
+		t.Fatalf("expected card/canvas luminance guard to separate identical colors")
+	}
+	// 亮黄警告底色上的搜索文字必须是黑色以保证 WCAG 对比度
+	if resolved.Palette.SearchText != (RGBA{0, 0, 0, 255}) {
+		t.Fatalf("expected black search text on bright yellow highlight, got %+v", resolved.Palette.SearchText)
+	}
+	// include 继承的 terminal.ansiRed 必须生效
+	if resolved.Terminal.Palette[1] != (RGBA{0xf7, 0x76, 0x8e, 255}) {
+		t.Fatalf("expected included terminal.ansiRed, got %+v", resolved.Terminal.Palette[1])
+	}
+}
+
+func TestSHMRingConcurrentAndSCM_RIGHTS(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix only")
+	}
+	const w, h = 64, 64
+	ringA, err := CreateSHMRing(t.TempDir(), w*h*4)
+	if err != nil {
+		t.Fatalf("CreateSHMRing: %v", err)
+	}
+	defer ringA.Close()
+
+	// 验证经 Socketpair + SCM_RIGHTS 跨端传递匿名 FD 后可正常打开
+	parentConn, childFile, err := Socketpair()
+	if err != nil {
+		t.Fatalf("Socketpair: %v", err)
+	}
+	defer parentConn.Close()
+	defer childFile.Close()
+	childConnRaw, err := os.OpenFile(childFile.Name(), os.O_RDWR, 0)
+	_ = childConnRaw // 仅验证 FD 传递走 net.FileConn
+	ucChild, err := fileToUnixConn(childFile)
+	if err != nil {
+		t.Fatalf("fileToUnixConn: %v", err)
+	}
+	defer ucChild.Close()
+
+	sendErr := make(chan error, 1)
+	go func() {
+		sendErr <- SendFD(parentConn, ringA.File())
+	}()
+	recvFile, err := RecvFD(ucChild, "shm-recv")
+	if err != nil {
+		t.Fatalf("RecvFD: %v", err)
+	}
+	if err := <-sendErr; err != nil {
+		t.Fatalf("SendFD: %v", err)
+	}
+	ringB, err := OpenSHMRingFromFile(recvFile)
+	if err != nil {
+		t.Fatalf("OpenSHMRingFromFile: %v", err)
+	}
+	defer ringB.Close()
+
+	// 并发高频写读压测：每帧全屏填充同一校验字节，读者校验整帧绝无撕裂混合
+	var stop atomic.Bool
+	var tearCount atomic.Int64
+	var readFrames atomic.Int64
+	var wg sync.WaitGroup
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		var dst *image.RGBA
+		var lastSeq uint64
+		for !stop.Load() {
+			var meta FrameMeta
+			var ok bool
+			dst, meta, ok, err = ringB.CopyLatest(dst, lastSeq)
+			if err != nil {
+				t.Errorf("CopyLatest error: %v", err)
+				return
+			}
+			if !ok {
+				continue
+			}
+			lastSeq = meta.Seq
+			readFrames.Add(1)
+			want := dst.Pix[0]
+			for i := 0; i < len(dst.Pix); i += 4 {
+				if dst.Pix[i] != want || dst.Pix[i+1] != want || dst.Pix[i+2] != want || dst.Pix[i+3] != 255 {
+					tearCount.Add(1)
+					break
+				}
+			}
+		}
+	}()
+
+	frame := make([]byte, w*h*4)
+	for i := 1; i <= 400; i++ {
+		v := byte(i % 251)
+		for p := 0; p < len(frame); p += 4 {
+			frame[p] = v
+			frame[p+1] = v
+			frame[p+2] = v
+			frame[p+3] = 255
+		}
+		if _, err := ringA.WriteRGBA(w, h, 0, int64(i), frame); err != nil {
+			t.Fatalf("WriteRGBA %d: %v", i, err)
+		}
+	}
+	stop.Store(true)
+	wg.Wait()
+
+	if tearCount.Load() != 0 {
+		t.Fatalf("detected %d torn frames in SHM ring", tearCount.Load())
+	}
+	if readFrames.Load() == 0 {
+		t.Fatalf("reader copied 0 frames")
+	}
+}
+
+func TestProtoBidirectionalAndCancel(t *testing.T) {
+	parentConn, childFile, err := Socketpair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parentConn.Close()
+	defer childFile.Close()
+	childConn, err := fileToUnixConn(childFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer childConn.Close()
+
+	host := NewConn(parentConn)
+	guest := NewConn(childConn)
+
+	go func() {
+		_ = guest.SendHello(HelloMessage{ID: "demo.rpc", Version: "1.0.0"})
+	}()
+	h, err := host.ReadHello(2 * time.Second)
+	if err != nil || h.ID != "demo.rpc" {
+		t.Fatalf("ReadHello = (%+v, %v)", h, err)
+	}
+
+	canceled := make(chan struct{}, 1)
+	guest.Handle("echo", func(ctx context.Context, params json.RawMessage) (any, error) {
+		return map[string]string{"raw": string(params)}, nil
+	})
+	guest.Handle("slow", func(ctx context.Context, params json.RawMessage) (any, error) {
+		<-ctx.Done()
+		canceled <- struct{}{}
+		return nil, ctx.Err()
+	})
+	host.StartLoop()
+	guest.StartLoop()
+
+	var out map[string]string
+	if err := host.Call(context.Background(), "echo", map[string]int{"n": 42}, &out); err != nil {
+		t.Fatalf("echo call: %v", err)
+	}
+	if !strings.Contains(out["raw"], "42") {
+		t.Fatalf("unexpected echo result: %+v", out)
+	}
+
+	cctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer cancel()
+	if err := host.Call(cctx, "slow", nil, nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected deadline exceeded, got %v", err)
+	}
+	select {
+	case <-canceled:
+	case <-time.After(time.Second):
+		t.Fatalf("expected guest slow handler to receive rpc.cancel")
+	}
+}
+
+func TestScriptsDiscoverAndRun(t *testing.T) {
+	home := t.TempDir()
+	sdir := ScriptsDir(home)
+	if err := os.MkdirAll(sdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	scriptPath := filepath.Join(sdir, "hello.sh")
+	src := "#!/usr/bin/env bash\n# @posse.title Say Hello\n# @posse.description Greeting script\n# @posse.mode toast\necho \"hi:$1:$POSSE_SCRIPT_NAME\"\n"
+	if err := os.WriteFile(scriptPath, []byte(src), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// 非可执行文件应被跳过
+	if err := os.WriteFile(filepath.Join(sdir, "ignored.txt"), []byte("noop"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	list, err := DiscoverScripts(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].Name != "hello" || list[0].Title != "Say Hello" || list[0].Mode != "toast" {
+		t.Fatalf("unexpected scripts: %+v", list)
+	}
+
+	var buf bytes.Buffer
+	if err := RunScript(context.Background(), list[0], ScriptRunOptions{
+		Home:   home,
+		Args:   []string{"world"},
+		Stdout: &buf,
+	}); err != nil {
+		t.Fatalf("RunScript: %v", err)
+	}
+	if strings.TrimSpace(buf.String()) != "hi:world:hello" {
+		t.Fatalf("unexpected script output: %q", buf.String())
+	}
+}
+
+func TestSkillsSyncTakeoverAndIsolation(t *testing.T) {
+	userHome := t.TempDir()
+	pdir := t.TempDir()
+	skDir := filepath.Join(pdir, "skills", "posse-android")
+	if err := os.MkdirAll(skDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skDir, "SKILL.md"), []byte("---\nname: posse-android\ndescription: Android plugin\n---\n\nRun posse android guide.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 模拟老版本遗留的 managed-by: posse 技能与 .skill-lock.json 记录
+	legacyDir := filepath.Join(userHome, ".agents", "skills", "posse-android")
+	if err := os.MkdirAll(legacyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyDir, "SKILL.md"), []byte("---\nname: posse-android\nmetadata:\n  managed-by: posse\n---\nold\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(userHome, ".agents", ".skill-lock.json"), []byte(`{"skills":{"posse-android":{"sourceType":"local"},"keep-me":{"sourceType":"github"}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	p := Installed{
+		Dir: pdir,
+		Manifest: Manifest{
+			SchemaVersion: 1,
+			ID:            OfficialAndroid,
+			Name:          "Android",
+			Version:       "1.0.0",
+			Contributes:   Contributes{Skills: []string{"skills/posse-android"}},
+		},
+	}
+	if err := SyncPluginSkills(userHome, p); err != nil {
+		t.Fatalf("SyncPluginSkills takeover failed: %v", err)
+	}
+
+	got, err := os.ReadFile(filepath.Join(legacyDir, "SKILL.md"))
+	if err != nil || !strings.Contains(string(got), "managed-by: posse-plugin:posse.android") {
+		t.Fatalf("expected updated plugin marker, got %q (%v)", string(got), err)
+	}
+	// 验证 Claude 与 Antigravity 相对软链均已建立
+	for _, link := range []string{
+		filepath.Join(userHome, ".claude", "skills", "posse-android"),
+		filepath.Join(userHome, ".gemini", "config", "skills", "posse-android"),
+	} {
+		if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("expected symlink at %s", link)
+		}
+	}
+	// 验证 .skill-lock.json 中仅清除了 posse-android，保留 keep-me
+	lockRaw, _ := os.ReadFile(filepath.Join(userHome, ".agents", ".skill-lock.json"))
+	if strings.Contains(string(lockRaw), "posse-android") || !strings.Contains(string(lockRaw), "keep-me") {
+		t.Fatalf("unexpected lock file after sync: %s", string(lockRaw))
+	}
+
+	// 卸载移除应清理技能与软链
+	if err := RemovePluginSkills(userHome, p); err != nil {
+		t.Fatalf("RemovePluginSkills: %v", err)
+	}
+	if _, err := os.Stat(legacyDir); !os.IsNotExist(err) {
+		t.Fatalf("expected skill dir removed")
+	}
+}
+
+func TestInstallerOfficialSignedAndTarSlip(t *testing.T) {
+	home := t.TempDir()
+	reg, err := NewRegistry(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 构造一个合法主题插件 tar.gz 并使用 Ed25519 签发测试清单
+	archivePath := filepath.Join(t.TempDir(), "posse.demo.tar.gz")
+	manifestJSON := `{"schemaVersion":1,"id":"posse.demo","name":"Demo","version":"0.2.0","runtime":{"type":"none"}}`
+	writeTestTarGz(t, archivePath, map[string]string{
+		"posse.demo/plugin.json": manifestJSON,
+	})
+	sum, err := fileSHA256(archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archiveBytes, err := os.ReadFile(archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/manifest.json":
+			rm := ReleaseManifest{
+				ID:      "posse.demo",
+				Version: "0.2.0",
+				Assets: map[string]ReleaseAsset{
+					runtime.GOOS + "-" + runtime.GOARCH: {
+						URL:    srv.URL + "/archive.tar.gz",
+						SHA256: sum,
+					},
+				},
+			}
+			_ = SignReleaseManifest(&rm, priv)
+			_ = json.NewEncoder(w).Encode(rm)
+		case "/archive.tar.gz":
+			_, _ = w.Write(archiveBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	installed, err := InstallOfficial(
+		context.Background(),
+		reg,
+		OfficialEntry{ID: "posse.demo", ManifestURL: srv.URL + "/manifest.json"},
+		base64.StdEncoding.EncodeToString(pub),
+		srv.Client(),
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("InstallOfficial failed: %v", err)
+	}
+	if installed.Manifest.ID != "posse.demo" || installed.State.Source != "official" {
+		t.Fatalf("unexpected installed plugin: %+v", installed)
+	}
+
+	// 验证 TarSlip 路径穿越被拒绝
+	badTar := filepath.Join(t.TempDir(), "evil.tar.gz")
+	writeTestTarGz(t, badTar, map[string]string{
+		"../escape.txt": "bad",
+	})
+	if _, err := InstallFromArchive(reg, badTar, "", "local", nil); err == nil {
+		t.Fatalf("expected TarSlip archive to be rejected")
+	}
+}
+
+func TestApprovalGateSemantics(t *testing.T) {
+	gate := NewApprovalGate()
+
+	// 无控制窗口时必须快速失败返回 ErrNoWindow
+	if _, _, err := gate.Authorize(context.Background(), OfficialIOS, "dev1", "t1", "tap", false, nil); !errors.Is(err, ErrNoWindow) {
+		t.Fatalf("expected ErrNoWindow, got %v", err)
+	}
+
+	// 本会话允许：同终端后续无需再弹，人工点击 ReclaimControl 立即失效
+	notified := make(chan ApprovalRequest, 1)
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := gate.Authorize(context.Background(), OfficialIOS, "dev1", "t1", "tap", true, func(req ApprovalRequest) {
+			notified <- req
+		})
+		done <- err
+	}()
+	req := <-notified
+	if err := gate.Decide(req.ID, ApproveSession); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("Authorize failed: %v", err)
+	}
+	// 同终端直接放行（即使 hasControlWindow=false）
+	if dec, _, err := gate.Authorize(context.Background(), OfficialIOS, "dev1", "t1", "tap2", false, nil); err != nil || dec != ApproveSession {
+		t.Fatalf("expected cached session allow, got (%v, %v)", dec, err)
+	}
+	// 人工点击画布回收控制权后推进 writerEpoch 且撤销会话放行
+	if ep := gate.ReclaimControl(OfficialIOS, "dev1"); ep == 0 {
+		t.Fatalf("expected writerEpoch incremented")
+	}
+	if _, _, err := gate.Authorize(context.Background(), OfficialIOS, "dev1", "t1", "tap3", false, nil); !errors.Is(err, ErrNoWindow) {
+		t.Fatalf("expected session allow cleared after reclaim, got %v", err)
+	}
+}
+
+func writeTestTarGz(t *testing.T, outPath string, files map[string]string) {
+	t.Helper()
+	f, err := os.Create(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	gz := gzip.NewWriter(f)
+	tw := tar.NewWriter(gz)
+	for name, body := range files {
+		hdr := &tar.Header{
+			Name: name,
+			Mode: 0o644,
+			Size: int64(len(body)),
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_ = sha256.New()
+	_ = hex.EncodeToString(nil)
+}
+
+func fileToUnixConn(f *os.File) (*net.UnixConn, error) {
+	c, err := net.FileConn(f)
+	if err != nil {
+		return nil, err
+	}
+	uc, ok := c.(*net.UnixConn)
+	if !ok {
+		c.Close()
+		return nil, errors.New("not unix conn")
+	}
+	return uc, nil
+}
+
+// TestHelperRPCPlugin 供 TestManagerLockGateAndSubprocess 作为真实子进程入口运行。
+func TestHelperRPCPlugin(t *testing.T) {
+	if os.Getenv("POSSE_PLUGIN_TEST_HELPER") != "1" {
+		return
+	}
+	f := os.NewFile(3, "plugin-fd")
+	if f == nil {
+		os.Exit(2)
+	}
+	uc, err := fileToUnixConn(f)
+	if err != nil {
+		os.Exit(3)
+	}
+	conn := NewConn(uc)
+	StartParentWatchdog(conn)
+	if err := conn.SendHello(HelloMessage{ID: os.Getenv("POSSE_PLUGIN_ID"), Version: "0.1.0"}); err != nil {
+		os.Exit(4)
+	}
+	conn.Handle("plugin.init", func(ctx context.Context, params json.RawMessage) (any, error) {
+		return map[string]bool{"ok": true}, nil
+	})
+	conn.Handle("ping", func(ctx context.Context, params json.RawMessage) (any, error) {
+		return map[string]string{"pong": os.Getenv("POSSE_PLUGIN_ID")}, nil
+	})
+	conn.Handle("plugin.shutdown", func(ctx context.Context, params json.RawMessage) (any, error) {
+		go func() {
+			time.Sleep(10 * time.Millisecond)
+			os.Exit(0)
+		}()
+		return map[string]bool{"bye": true}, nil
+	})
+	conn.StartLoop()
+	<-conn.Done()
+	os.Exit(0)
+}
+
+func TestManagerLockGateAndSubprocess(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix only")
+	}
+	home := t.TempDir()
+	pdir := filepath.Join(PluginsDir(home), "posse.echo")
+	binDir := filepath.Join(pdir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testExe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapper := "#!/bin/sh\nPOSSE_PLUGIN_TEST_HELPER=1 exec \"" + testExe + "\" -test.run=^TestHelperRPCPlugin$\n"
+	if err := os.WriteFile(filepath.Join(binDir, "run.sh"), []byte(wrapper), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m := Manifest{
+		SchemaVersion: CurrentSchemaVersion,
+		ID:            "posse.echo",
+		Name:          "Echo",
+		Version:       "0.1.0",
+		Runtime:       RuntimeSpec{Type: RuntimeRPC, Command: "bin/run.sh"},
+	}
+	if err := writeJSONFile(filepath.Join(pdir, ManifestFilename), m); err != nil {
+		t.Fatal(err)
+	}
+
+	reg, err := NewRegistry(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockReady := make(chan struct{})
+	mgr := NewManager(reg, ManagerOptions{Home: home, LockReady: lockReady})
+	defer mgr.Shutdown(context.Background())
+
+	// possed.lock 未就绪时必须挂起并响应 ctx 取消，绝不提前双开插件
+	shortCtx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := mgr.EnsureRunning(shortCtx, "posse.echo"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected LockReady gate to block startup, got %v", err)
+	}
+
+	close(lockReady)
+	var out map[string]string
+	if err := mgr.Call(context.Background(), "posse.echo", "ping", nil, &out); err != nil {
+		t.Fatalf("Manager.Call ping failed: %v", err)
+	}
+	if out["pong"] != "posse.echo" {
+		t.Fatalf("unexpected ping response: %+v", out)
+	}
+
+	// 验证活跃事务阻断 handoff 开关与状态统计
+	endTx := mgr.BeginTransaction("posse.echo")
+	if !mgr.HasActiveTransactions() {
+		t.Fatalf("expected HasActiveTransactions=true")
+	}
+	endTx()
+	if mgr.HasActiveTransactions() {
+		t.Fatalf("expected HasActiveTransactions=false after release")
+	}
+
+	sts := mgr.Statuses(context.Background())
+	if len(sts) != 1 || !sts[0].Running || sts[0].PID <= 0 {
+		t.Fatalf("unexpected runtime status: %+v", sts)
+	}
+
+	if err := mgr.Stop(context.Background(), "posse.echo"); err != nil {
+		t.Fatalf("Manager.Stop failed: %v", err)
+	}
+	sts = mgr.Statuses(context.Background())
+	if len(sts) != 1 || sts[0].Running {
+		t.Fatalf("expected plugin stopped, got %+v", sts)
+	}
+}

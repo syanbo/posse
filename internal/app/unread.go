@@ -57,7 +57,7 @@ func (a *app) watchFocus() {
 		a.windowFocused.Store(false)
 		shown := a.displayed()
 		shown.focused.Store(false)
-		a.win.Update(shown.cancelAndroidPointer)
+		a.win.Update(shown.cancelPluginSurfacePointers)
 	})
 }
 

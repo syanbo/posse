@@ -34,6 +34,7 @@ var settingsTabs = []struct {
 	{"profile", locales.Messages.SettingsTabProfile, iconPeople},
 	{"agent", locales.Messages.SettingsTabAgent, iconSkill},
 	{"appearance", locales.Messages.SettingsTabAppearance, iconAppearance},
+	{"plugins", locales.Messages.SettingsTabPlugins, iconExtensions},
 	{"keys", locales.Messages.SettingsTabKeys, iconKeyboard},
 	{"lark", locales.Messages.SettingsTabLark, iconDiscussion},
 	{"about", locales.Messages.SettingsTabAbout, iconInfo},
@@ -87,6 +88,8 @@ func (a *app) settingsBoard(c *ui.Context) {
 						a.interfaceSettings(c)
 						a.termFontSettings(c)
 						a.editorFontSettings(c)
+					case "plugins":
+						a.pluginSettings(c)
 					case "keys":
 						a.keySettings(c)
 					case "lark":
@@ -318,6 +321,7 @@ func (a *app) themeSettings(c *ui.Context) {
 			a.saveState()
 			mygo.Theme.SetSource(themeSource(a.state.Theme))
 		}
+		a.pluginThemePickers(c)
 	})
 }
 

@@ -7,7 +7,7 @@ check() {
 	printf '%s  %s\n' "$1" "$2" | shasum -a 256 -c --quiet
 }
 
-common=resources/darwin/android
+common=plugins/android/resources/darwin/android
 server_hash=deacb991ed2509715160ffdc7907e47b4160eb30d1566217e9047fd5b8850cae
 license_hash=01c12035bf35af37241298dc7ad538eb2a07e5c940437bc6876feeaa9d1951d0
 notice_hash=9be9b3c08eef0c7fa423829c0607ee6d301e827a0aae6d1ea98602d562315085
@@ -27,7 +27,7 @@ refresh)
 	lipo "$tmp/platform-tools/adb" -thin arm64 -output "$tmp/adb-arm64"
 	lipo "$tmp/platform-tools/adb" -thin x86_64 -output "$tmp/adb-amd64"
 	for arch in arm64 amd64; do
-		dir="resources/darwin-$arch/android"
+		dir="plugins/android/resources/darwin-$arch/android"
 		mkdir -p "$dir"
 		install -m 0755 "$tmp/adb-$arch" "$dir/adb"
 	done
@@ -40,8 +40,8 @@ verify) ;;
 *) echo "Usage: $0 [verify|refresh]" >&2; exit 2 ;;
 esac
 
-check 4e9b180eaa211ae0e3e05571b7c9eee13f4330ad540f9a8f995d7737e664d891 resources/darwin-arm64/android/adb
-check e9ca0b2a1f711609138733346e4825a80e33e4d0aaec025200350e62928f3d65 resources/darwin-amd64/android/adb
+check 4e9b180eaa211ae0e3e05571b7c9eee13f4330ad540f9a8f995d7737e664d891 plugins/android/resources/darwin-arm64/android/adb
+check e9ca0b2a1f711609138733346e4825a80e33e4d0aaec025200350e62928f3d65 plugins/android/resources/darwin-amd64/android/adb
 check "$server_hash" "$common/scrcpy-server"
 check "$license_hash" "$common/licenses/scrcpy-LICENSE"
 test "$(gzip -dc "$common/licenses/platform-tools-NOTICE.txt.gz" | shasum -a 256 | cut -d' ' -f1)" = "$notice_hash"

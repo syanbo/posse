@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "id": "posse.ios",
+  "name": "iOS Simulator & Device",
+  "nameZh": "iOS 模拟器与真机",
+  "version": "0.1.0",
+  "description": "Mirror, inspect with Vision OCR, and automate Xcode iOS Simulators and devices via posse ios.",
+  "descriptionZh": "投屏、Vision OCR 识屏并自动化操控 Xcode iOS 模拟器与真机，支持 posse ios Agent 操控。",
+  "author": "Posse",
+  "minPosseVersion": "0.1.62",
+  "platforms": ["darwin"],
+  "runtime": {
+    "type": "rpc",
+    "command": "bin/PossePluginIOS.app/Contents/MacOS/posse-plugin-ios",
+    "disclaim": true,
+    "idleTimeoutSec": 300,
+    "restartPolicy": "on-failure"
+  },
+  "activation": ["onCli:ios", "onCommand:ios.*", "onDevicePanel", "onSurface:ios"],
+  "hostCapabilities": ["surface.shm", "agent.control"],
+  "contributes": {
+    "cli": [
+      {
+        "name": "ios",
+        "summary": "Inspect, debug, and control local iOS simulators (posse ios guide)"
+      }
+    ],
+    "skills": ["skills/posse-ios"],
+    "commands": [
+      {
+        "id": "ios.open",
+        "title": "Open iOS Simulator",
+        "titleZh": "打开 iOS 模拟器",
+        "mode": "surface"
+      }
+    ],
+    "deviceProvider": {
+      "platform": "ios",
+      "title": "iOS",
+      "icon": "phone",
+      "supportsHotplug": true,
+      "supportsApproveControl": true
+    },
+    "settings": [
+      {
+        "key": "captureFps",
+        "title": "Capture FPS",
+        "titleZh": "采集帧率",
+        "type": "select",
+        "options": [30, 60],
+        "default": 60
+      },
+      {
+        "key": "ocrAccurate",
+        "title": "Accurate OCR (CJK)",
+        "titleZh": "高精度 OCR（支持中文）",
+        "type": "bool",
+        "default": true
+      }
+    ]
+  }
+}

@@ -26,6 +26,7 @@ import (
 	"posse/internal/history"
 	"posse/internal/host"
 	"posse/internal/mobile"
+	"posse/internal/plugin"
 	"posse/internal/procmem"
 	"posse/internal/rpc"
 	"posse/internal/spawn"
@@ -496,14 +497,17 @@ type Daemon struct {
 	stopping atomic.Bool
 	// exiting 在常驻进程开始退出（收到信号、daemon.stop）时置上：这之后终端和 agent 的退出都不记，
 	// 留着等下次启动恢复
-	exiting     atomic.Bool
-	restoreMu   sync.Mutex  // 恢复终端一个一个来，同一个终端不会拉起两次
-	noLost      atomic.Bool // 已经没有启动遗留的 lost 终端了（lostOnlyIn）
-	parkedMu    sync.Mutex
-	parkedGen   uint64 // parked 变更代次，防空查询覆写并发写入
-	noParked    bool
-	termLocksMu sync.Mutex
-	termLocks   map[string]*termLockEntry
+	exiting         atomic.Bool
+	restoreMu       sync.Mutex  // 恢复终端一个一个来，同一个终端不会拉起两次
+	noLost          atomic.Bool // 已经没有启动遗留的 lost 终端了（lostOnlyIn）
+	parkedMu        sync.Mutex
+	parkedGen       uint64 // parked 变更代次，防空查询覆写并发写入
+	plugins         *plugin.Manager
+	pluginLockReady chan struct{}
+	pluginSubs      pluginSubHub
+	noParked        bool
+	termLocksMu     sync.Mutex
+	termLocks       map[string]*termLockEntry
 
 	history      historyState
 	media        mediaState
@@ -735,6 +739,10 @@ func Run(ctx context.Context, cfg Config) error {
 	go d.awakeLoop(ctx)
 	d.openUsage()
 	d.openGitTrace(ctx)
+	if in == nil {
+		cleanStalePluginTemp(cfg.Home)
+	}
+	d.initPlugins(in != nil)
 	// 先建好手机服务和未启动的内置 Tailscale 节点：两个 loop 里的状态变化会读 d.mobile 发推送
 	d.newTailscale()
 	d.newMobile()
@@ -766,6 +774,7 @@ func Run(ctx context.Context, cfg Config) error {
 					return
 				}
 				d.desktop.unblock()
+				d.releasePluginLockGate()
 				d.startMobile()
 				d.disc.mu.Lock()
 				d.reconcileDiscussions(false)
@@ -787,6 +796,7 @@ func Run(ctx context.Context, cfg Config) error {
 	d.register(srv, cancel)
 	log.Printf("posse daemon %s (%s) listening on %s (pid %d)", Version, Build, sock, os.Getpid())
 	err = srv.Serve(ctx, d.ln)
+	d.stopPlugins()
 	d.larkStop()
 	d.collabStop()
 	d.mobileReady.Store(false)
@@ -873,6 +883,7 @@ func (d *Daemon) closeAll() {
 func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	d.registerRemote(srv)
 	d.registerDesktop(srv)
+	d.registerPlugins(srv)
 	srv.Handle("daemon.status", d.status)
 	srv.Handle("daemon.memory", d.daemonMemory)
 	srv.Handle("server.autostart.status", d.serverAutostartStatus)

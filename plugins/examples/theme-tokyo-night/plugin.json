@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "id": "example.tokyo-night",
+  "name": "Tokyo Night",
+  "nameZh": "Tokyo Night 配色主题",
+  "version": "1.0.0",
+  "description": "Clean Tokyo Night dark and light color themes for Posse.",
+  "descriptionZh": "适用于 Posse 的 Tokyo Night 深浅双色主题示例。",
+  "author": "Posse",
+  "runtime": {
+    "type": "none"
+  },
+  "contributes": {
+    "themes": [
+      {
+        "id": "tokyo-night-dark",
+        "name": "Tokyo Night",
+        "nameZh": "Tokyo Night（深色）",
+        "appearance": "dark",
+        "format": "vscode",
+        "path": "themes/tokyo-night-dark.json"
+      },
+      {
+        "id": "tokyo-night-light",
+        "name": "Tokyo Night Day",
+        "nameZh": "Tokyo Night Day（浅色）",
+        "appearance": "light",
+        "format": "vscode",
+        "path": "themes/tokyo-night-light.json"
+      }
+    ]
+  }
+}

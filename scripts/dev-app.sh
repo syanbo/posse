@@ -120,13 +120,8 @@ ditto "$base" "$new"
 # 删掉复制来的程序再编译，新文件和日常包里的不是同一个
 rm -f "$new/Contents/MacOS/Posse"
 go build -o "$new/Contents/MacOS/Posse" ./cmd/posse
-scripts/android-tools.sh verify
-# 增量开发壳可能来自旧版本，投屏工具以本次工作区的固定版本为准。
-android_dir="$new/Contents/Resources/android"
-rm -rf "$android_dir"
-ditto resources/darwin/android "$android_dir"
-install -m 0755 "resources/darwin-$arch/android/adb" "$android_dir/adb"
-codesign --force --sign "$identity" --options runtime --timestamp=none "$android_dir/adb"
+# Android 工具已迁入官方外置插件 posse.android，清理旧底包可能残留的内置目录。
+rm -rf "$new/Contents/Resources/android"
 
 plist=$new/Contents/Info.plist
 plutil -replace CFBundleIdentifier -string com.dengbo.posse.dev "$plist"

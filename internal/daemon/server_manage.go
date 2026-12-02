@@ -86,6 +86,7 @@ func cloneDaemonMemoryResult(in rpc.DaemonMemoryResult) rpc.DaemonMemoryResult {
 		TotalKB:    in.TotalKB,
 		Truncated:  in.Truncated,
 		Workspaces: make([]rpc.DaemonMemoryWorkspace, len(in.Workspaces)),
+		Plugins:    slices.Clone(in.Plugins),
 	}
 	for i, w := range in.Workspaces {
 		wc := rpc.DaemonMemoryWorkspace{
@@ -333,9 +334,13 @@ func (d *Daemon) collectDaemonMemory(ctx context.Context, allSnaps []memTermSnap
 		})
 	}
 
+	pluginMems, pluginKB := d.collectPluginMemory(ctx)
+	totalKB += pluginKB
+
 	out := rpc.DaemonMemoryResult{
 		TotalKB:    totalKB,
 		Workspaces: make([]rpc.DaemonMemoryWorkspace, 0, len(byWS)),
+		Plugins:    pluginMems,
 		Truncated:  truncated,
 	}
 	for _, ws := range byWS {

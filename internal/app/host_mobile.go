@@ -483,7 +483,7 @@ func (a *app) hostMobileTab(c *ui.Context, owner *app, d *hostDialogState) {
 				case ms.qr != nil:
 					ui.Image(c, ms.qr).Size(imgSize, imgSize)
 				case ms.pairLoading:
-					ui.Text(c, m.MobileGenerating()).FontSize(fsSmall).TextColor(posseTheme(false).TextMuted)
+					ui.Text(c, m.MobileGenerating()).FontSize(fsSmall).TextColor(qrMuted)
 				}
 			})
 			ui.Column(c).Grow(1).MinWidth(0).Gap(8).Children(func() {

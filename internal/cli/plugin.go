@@ -1,0 +1,585 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"text/tabwriter"
+	"time"
+
+	"posse/internal/plugin"
+	"posse/internal/rpc"
+)
+
+// stopRunningPluginBeforeMutate 在替换、升级、卸载或重载插件目录前，若常驻进程存活则先优雅停掉该插件，
+// 防止旧进程存活时替换目录触发 macOS tccd 永久 EPERM。
+func (e *env) stopRunningPluginBeforeMutate(id string) error {
+	if !e.daemonUp() {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = rpc.Call(ctx, e.socket, "plugin.stop", map[string]string{"id": id}, nil)
+	return nil
+}
+
+func (e *env) reloadDaemonPlugins(id string) {
+	if !e.daemonUp() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_ = rpc.Call(ctx, e.socket, "plugin.reload", map[string]string{"id": id}, nil)
+}
+
+func cmdPluginInit(e *env, args []string) error {
+	fs := flag.NewFlagSet("plugin init", flag.ContinueOnError)
+	tmpl := fs.String("template", "cli", "template: theme, script, or cli")
+	dir := fs.String("dir", "", "target directory (defaults to ./<id> or $POSSE_HOME/scripts for script)")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "plugin init"); err != nil {
+		return err
+	}
+	id := pos[0]
+	target := *dir
+	if target == "" {
+		if *tmpl == "script" {
+			target = plugin.ScriptsDir(e.home)
+		} else {
+			target = id
+		}
+	}
+	if err := plugin.InitTemplate(target, id, *tmpl); err != nil {
+		return err
+	}
+	return e.emit(map[string]string{"id": id, "template": *tmpl, "dir": target}, func() {
+		fmt.Fprintf(e.out, "Created %s plugin template %q in %s\n", *tmpl, id, target)
+	})
+}
+
+func cmdPluginLink(e *env, args []string) error {
+	pos, err := parse(flag.NewFlagSet("plugin link", flag.ContinueOnError), args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "plugin link"); err != nil {
+		return err
+	}
+	reg, err := plugin.NewRegistry(e.home)
+	if err != nil {
+		return err
+	}
+	inst, err := plugin.Link(reg, pos[0], e.stopRunningPluginBeforeMutate)
+	if err != nil {
+		return err
+	}
+	if len(inst.Manifest.Contributes.Skills) > 0 {
+		if err := plugin.SyncPluginSkills("", inst); err != nil {
+			fmt.Fprintf(e.errOut, "posse: warning: failed to sync skills for %s: %v\n", inst.Manifest.ID, err)
+		}
+	}
+	e.reloadDaemonPlugins(inst.Manifest.ID)
+	return e.emit(map[string]any{"id": inst.Manifest.ID, "dir": inst.Dir, "target": inst.LinkTarget}, func() {
+		fmt.Fprintf(e.out, "Linked plugin %s -> %s\n", inst.Manifest.ID, inst.LinkTarget)
+	})
+}
+
+func cmdPluginInstall(e *env, args []string) error {
+	fs := flag.NewFlagSet("plugin install", flag.ContinueOnError)
+	sha := fs.String("sha256", "", "expected sha256 for local archive")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "plugin install"); err != nil {
+		return err
+	}
+	src := pos[0]
+	reg, err := plugin.NewRegistry(e.home)
+	if err != nil {
+		return err
+	}
+	var inst plugin.Installed
+	if fi, serr := os.Stat(src); serr == nil {
+		if fi.IsDir() {
+			inst, err = plugin.InstallFromDir(reg, src, "local", e.stopRunningPluginBeforeMutate)
+		} else {
+			inst, err = plugin.InstallFromArchive(reg, src, *sha, "local", e.stopRunningPluginBeforeMutate)
+		}
+	} else {
+		// 按官方目录 ID 按需下载安装（R2 + Ed25519 验签）
+		var found *plugin.OfficialEntry
+		for _, item := range plugin.OfficialCatalog() {
+			if item.ID == src {
+				cp := item
+				found = &cp
+				break
+			}
+		}
+		if found == nil {
+			return fmt.Errorf("plugin source %q not found locally and not in official catalog", src)
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		inst, err = plugin.InstallOfficial(ctx, reg, *found, "", nil, e.stopRunningPluginBeforeMutate)
+	}
+	if err != nil {
+		return err
+	}
+	if len(inst.Manifest.Contributes.Skills) > 0 {
+		if err := plugin.SyncPluginSkills("", inst); err != nil {
+			fmt.Fprintf(e.errOut, "posse: warning: failed to sync skills for %s: %v\n", inst.Manifest.ID, err)
+		}
+	}
+	e.reloadDaemonPlugins(inst.Manifest.ID)
+	return e.emit(map[string]any{"id": inst.Manifest.ID, "version": inst.Manifest.Version, "dir": inst.Dir}, func() {
+		fmt.Fprintf(e.out, "Installed plugin %s (%s)\n", inst.Manifest.ID, inst.Manifest.Version)
+	})
+}
+
+func cmdPluginList(e *env, args []string) error {
+	if _, err := parse(flag.NewFlagSet("plugin list", flag.ContinueOnError), args); err != nil {
+		return err
+	}
+	reg, err := plugin.NewRegistry(e.home)
+	if err != nil {
+		return err
+	}
+	list := reg.List()
+	running := map[string]plugin.RuntimeStatus{}
+	if e.daemonUp() {
+		var resp struct {
+			Plugins []struct {
+				ID     string               `json:"id"`
+				Status plugin.RuntimeStatus `json:"status"`
+			} `json:"plugins"`
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		if rpc.Call(ctx, e.socket, "plugin.list", nil, &resp) == nil {
+			for _, it := range resp.Plugins {
+				running[it.ID] = it.Status
+			}
+		}
+		cancel()
+	}
+
+	type row struct {
+		ID      string `json:"id"`
+		Version string `json:"version"`
+		Runtime string `json:"runtime"`
+		Enabled bool   `json:"enabled"`
+		Running bool   `json:"running"`
+		Source  string `json:"source,omitempty"`
+		Error   string `json:"error,omitempty"`
+	}
+	rows := make([]row, 0, len(list))
+	for _, p := range list {
+		st := running[p.Manifest.ID]
+		rows = append(rows, row{
+			ID:      p.Manifest.ID,
+			Version: p.Manifest.Version,
+			Runtime: p.Manifest.EffectiveRuntimeType(),
+			Enabled: p.State.Enabled,
+			Running: st.Running,
+			Source:  p.State.Source,
+			Error:   p.LoadErr,
+		})
+	}
+	return e.emit(map[string]any{"plugins": rows, "official": plugin.OfficialCatalog()}, func() {
+		if len(rows) == 0 {
+			fmt.Fprintln(e.out, "No plugins installed.")
+			return
+		}
+		tw := tabwriter.NewWriter(e.out, 0, 2, 2, ' ', 0)
+		fmt.Fprintln(tw, "ID\tVERSION\tRUNTIME\tSTATE\tSOURCE")
+		for _, r := range rows {
+			state := "disabled"
+			if r.Error != "" {
+				state = "error"
+			} else if r.Enabled {
+				if r.Running {
+					state = "running"
+				} else {
+					state = "enabled"
+				}
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", r.ID, r.Version, r.Runtime, state, r.Source)
+		}
+		tw.Flush()
+	})
+}
+
+func cmdPluginSetEnabled(enabled bool) func(*env, []string) error {
+	name := "plugin disable"
+	if enabled {
+		name = "plugin enable"
+	}
+	return func(e *env, args []string) error {
+		pos, err := parse(flag.NewFlagSet(name, flag.ContinueOnError), args)
+		if err != nil {
+			return err
+		}
+		if err := need(pos, 1, name); err != nil {
+			return err
+		}
+		id := pos[0]
+		reg, err := plugin.NewRegistry(e.home)
+		if err != nil {
+			return err
+		}
+		inst, ok := reg.Get(id)
+		if !ok {
+			return fmt.Errorf("plugin %q not found", id)
+		}
+		if !enabled {
+			_ = e.stopRunningPluginBeforeMutate(id)
+		}
+		if err := reg.UpdateEntry(id, func(es *plugin.EntryState) {
+			es.Enabled = enabled
+			if enabled {
+				es.ApprovedCapabilities = append([]string{}, inst.Manifest.HostCapabilities...)
+			}
+		}); err != nil {
+			return err
+		}
+		if updated, ok := reg.Get(id); ok && len(updated.Manifest.Contributes.Skills) > 0 {
+			if enabled {
+				_ = plugin.SyncPluginSkills("", updated)
+			} else {
+				_ = plugin.RemovePluginSkills("", updated)
+			}
+		}
+		e.reloadDaemonPlugins(id)
+		return e.emit(map[string]any{"id": id, "enabled": enabled}, func() {
+			if enabled {
+				fmt.Fprintf(e.out, "Enabled plugin %s\n", id)
+			} else {
+				fmt.Fprintf(e.out, "Disabled plugin %s\n", id)
+			}
+		})
+	}
+}
+
+func cmdPluginRemove(e *env, args []string) error {
+	fs := flag.NewFlagSet("plugin remove", flag.ContinueOnError)
+	purge := fs.Bool("purge", false, "also remove plugin persistent data directory")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "plugin remove"); err != nil {
+		return err
+	}
+	id := pos[0]
+	reg, err := plugin.NewRegistry(e.home)
+	if err != nil {
+		return err
+	}
+	inst, ok := reg.Get(id)
+	if !ok {
+		return fmt.Errorf("plugin %q not found", id)
+	}
+	_ = e.stopRunningPluginBeforeMutate(id)
+	if len(inst.Manifest.Contributes.Skills) > 0 {
+		_ = plugin.RemovePluginSkills("", inst)
+	}
+	if err := os.RemoveAll(inst.Dir); err != nil {
+		return err
+	}
+	if *purge && inst.DataDir != "" {
+		_ = os.RemoveAll(inst.DataDir)
+	}
+	if err := reg.RemoveEntry(id); err != nil {
+		return err
+	}
+	e.reloadDaemonPlugins(id)
+	return e.emit(map[string]any{"id": id, "purged": *purge}, func() {
+		fmt.Fprintf(e.out, "Removed plugin %s\n", id)
+	})
+}
+
+func cmdPluginReload(e *env, args []string) error {
+	pos, err := parse(flag.NewFlagSet("plugin reload", flag.ContinueOnError), args)
+	if err != nil {
+		return err
+	}
+	id := ""
+	if len(pos) > 0 {
+		id = pos[0]
+	}
+	if e.daemonUp() {
+		if err := e.call("plugin.reload", map[string]string{"id": id}, nil); err != nil {
+			return err
+		}
+	}
+	return e.emit(map[string]any{"reloaded": true, "id": id}, func() {
+		if id != "" {
+			fmt.Fprintf(e.out, "Reloaded plugin %s\n", id)
+		} else {
+			fmt.Fprintln(e.out, "Reloaded plugins")
+		}
+	})
+}
+
+func cmdPluginDump(e *env, args []string) error {
+	pos, err := parse(flag.NewFlagSet("plugin dump", flag.ContinueOnError), args)
+	if err != nil {
+		return err
+	}
+	id := ""
+	if len(pos) > 0 {
+		id = pos[0]
+	}
+	reg, err := plugin.NewRegistry(e.home)
+	if err != nil {
+		return err
+	}
+	entries := reg.Dump(id)
+	return e.emit(map[string]any{"plugins": entries}, func() {
+		if len(entries) == 0 {
+			fmt.Fprintln(e.out, "No matching plugins.")
+			return
+		}
+		for _, it := range entries {
+			fmt.Fprintf(e.out, "%s (%s) active=%v runtime=%s dir=%s\n", it.ID, it.Version, it.Active, it.Runtime, it.Dir)
+			for k, v := range it.Settings {
+				fmt.Fprintf(e.out, "  setting %s = %v (from %s)\n", k, v, it.SettingSources[k])
+			}
+			if it.LoadErr != "" {
+				fmt.Fprintf(e.out, "  error: %s\n", it.LoadErr)
+			}
+		}
+	})
+}
+
+func cmdPluginDoctor(e *env, args []string) error {
+	if _, err := parse(flag.NewFlagSet("plugin doctor", flag.ContinueOnError), args); err != nil {
+		return err
+	}
+	reg, err := plugin.NewRegistry(e.home)
+	if err != nil {
+		return err
+	}
+	issues := reg.Doctor()
+	return e.emit(map[string]any{"issues": issues}, func() {
+		if len(issues) == 0 {
+			fmt.Fprintln(e.out, "All plugins healthy.")
+			return
+		}
+		for _, is := range issues {
+			fmt.Fprintf(e.out, "[%s] %s: %s\n", is.Severity, is.PluginID, is.Message)
+		}
+	})
+}
+
+func cmdPluginLogs(e *env, args []string) error {
+	fs := flag.NewFlagSet("plugin logs", flag.ContinueOnError)
+	lines := fs.Int("lines", 100, "number of trailing lines")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "plugin logs"); err != nil {
+		return err
+	}
+	logPath := plugin.LogPath(e.home, pos[0])
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("no logs found for plugin %q", pos[0])
+		}
+		return err
+	}
+	all := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
+	if *lines > 0 && len(all) > *lines {
+		all = all[len(all)-*lines:]
+	}
+	text := strings.Join(all, "\n")
+	return e.emit(map[string]any{"id": pos[0], "path": logPath, "content": text}, func() {
+		fmt.Fprintln(e.out, text)
+	})
+}
+
+func cmdRunScript(e *env, args []string) error {
+	if len(args) == 0 {
+		list, err := plugin.DiscoverScripts(e.home)
+		if err != nil {
+			return err
+		}
+		return e.emit(map[string]any{"scripts": list}, func() {
+			if len(list) == 0 {
+				fmt.Fprintf(e.out, "No executable scripts in %s\n", plugin.ScriptsDir(e.home))
+				return
+			}
+			for _, sc := range list {
+				fmt.Fprintf(e.out, "%-20s %s\n", sc.Name, sc.Title)
+			}
+		})
+	}
+	name := args[0]
+	sc, ok, err := plugin.FindScript(e.home, name)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("script %q not found in %s", name, plugin.ScriptsDir(e.home))
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	runArgs := append([]string{}, args[1:]...)
+	if e.json {
+		runArgs = append(runArgs, "--json")
+	}
+	return plugin.RunScript(ctx, sc, plugin.ScriptRunOptions{
+		Home:        e.home,
+		Socket:      e.socket,
+		WorkspaceID: os.Getenv("POSSE_WORKSPACE_ID"),
+		TerminalID:  os.Getenv("POSSE_TERMINAL_ID"),
+		Args:        runArgs,
+		Stdin:       os.Stdin,
+		Stdout:      e.out,
+		Stderr:      e.errOut,
+	})
+}
+
+// tryPluginCLI 在未命中 Posse 内置命令时尝试路由到已启用插件的 contributes.cli。
+// 保留/回填被 cli.Main 全局剥离的 --json（并注入 POSSE_JSON=1），且不拦截二级 -h/--help。
+func (e *env) tryPluginCLI(rest []string) (handled bool, code int) {
+	if len(rest) == 0 {
+		return false, 0
+	}
+	cmdName := rest[0]
+	if plugin.ReservedCLICommands[cmdName] {
+		return false, 0
+	}
+	reg, err := plugin.NewRegistry(e.home)
+	if err != nil {
+		return false, 0
+	}
+	inst, ok := reg.FindByCLI(cmdName)
+	if !ok {
+		// 若命中官方目录已知命令（如未安装 posse.ios / posse.android），输出明确安装引导
+		if off, isOfficial := plugin.FindOfficialByCLI(cmdName); isOfficial {
+			msg := fmt.Sprintf("the %q command is provided by official plugin %q (not installed); run \"posse plugin install %s\"", cmdName, off.ID, off.ID)
+			return true, e.fail(errors.New(msg))
+		}
+		return false, 0
+	}
+
+	forwardArgs := append([]string{}, rest[1:]...)
+	if e.json {
+		forwardArgs = append(forwardArgs, "--json")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	switch inst.Manifest.EffectiveRuntimeType() {
+	case plugin.RuntimeExec:
+		binPath, err := plugin.ResolveInside(inst.Dir, inst.Manifest.Runtime.Command)
+		if err != nil {
+			return true, e.fail(err)
+		}
+		execArgs := append(append([]string{}, inst.Manifest.Runtime.Args...), forwardArgs...)
+		cmd := exec.CommandContext(ctx, binPath, execArgs...)
+		cmd.Stdin = os.Stdin
+		cmd.Stdout = e.out
+		cmd.Stderr = e.errOut
+		envVars := append([]string{}, os.Environ()...)
+		envVars = append(envVars,
+			"POSSE_HOME="+e.home,
+			"POSSE_SOCKET="+e.socket,
+			"POSSE_PLUGIN_ID="+inst.Manifest.ID,
+			"POSSE_PLUGIN_DIR="+inst.Dir,
+			"POSSE_PLUGIN_DATA="+inst.DataDir,
+			"POSSE_CLI_COMMAND="+cmdName,
+		)
+		if e.json {
+			envVars = append(envVars, "POSSE_JSON=1")
+		}
+		cmd.Env = envVars
+		if err := cmd.Run(); err != nil {
+			var ee *exec.ExitError
+			if errors.As(err, &ee) {
+				return true, ee.ExitCode()
+			}
+			return true, e.fail(err)
+		}
+		return true, 0
+
+	case plugin.RuntimeRPC:
+		cwd, _ := os.Getwd()
+		var out struct {
+			Stdout   string `json:"stdout"`
+			Stderr   string `json:"stderr"`
+			ExitCode int    `json:"exitCode"`
+		}
+		if err := e.call("plugin.cliExec", map[string]any{
+			"pluginId":    inst.Manifest.ID,
+			"command":     cmdName,
+			"args":        forwardArgs,
+			"json":        e.json,
+			"workspaceId": os.Getenv("POSSE_WORKSPACE_ID"),
+			"terminalId":  os.Getenv("POSSE_TERMINAL_ID"),
+			"cwd":         cwd,
+		}, &out); err != nil {
+			return true, e.fail(err)
+		}
+		if out.Stdout != "" {
+			fmt.Fprint(e.out, out.Stdout)
+		}
+		if out.Stderr != "" {
+			fmt.Fprint(e.errOut, out.Stderr)
+		}
+		return true, out.ExitCode
+
+	default:
+		return true, e.fail(fmt.Errorf("plugin %q cli command %q has no executable runtime", inst.Manifest.ID, cmdName))
+	}
+}
+
+// runMain 供测试注入自定义 stdio。
+func runMainForTest(args []string, home string, out, errOut *strings.Builder) int {
+	e := &env{home: home, socket: filepath.Join(home, "possed.sock"), out: out, errOut: errOut}
+	var rest []string
+	for i, a := range args {
+		if a == "--" {
+			rest = append(rest, args[i:]...)
+			break
+		}
+		if a == "--json" {
+			e.json = true
+			continue
+		}
+		rest = append(rest, a)
+	}
+	if len(rest) == 0 || rest[0] == "help" || rest[0] == "-h" || rest[0] == "--help" {
+		usage(e.out)
+		return 0
+	}
+	cmd, cargs := lookup(rest)
+	if cmd == nil {
+		if handled, code := e.tryPluginCLI(rest); handled {
+			return code
+		}
+		fmt.Fprintf(e.errOut, "posse: unknown command %q\n", strings.Join(rest, " "))
+		return 2
+	}
+	if wantsHelp(cargs) && cmd.name != "run" {
+		fmt.Fprintf(e.out, "Usage: posse %s\n\n%s\n", cmd.usage(), cmd.summary)
+		return 0
+	}
+	if err := cmd.run(e, cargs); err != nil {
+		return e.fail(err)
+	}
+	return 0
+}

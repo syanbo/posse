@@ -7,12 +7,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/mermaid/diagram"
+	"posse/internal/plugin"
 	"posse/internal/term"
 	"posse/internal/vt"
 	"posse/locales"
@@ -63,10 +65,10 @@ func sshAuthWidth() float32                { return sz(420) }
 func hostDialogWidth() float32             { return sz(460) }
 func hostStatusCardMinWidth() float32      { return sz(216) }
 func hostChipNameMax() float32             { return sz(160) }
-func androidDevicePanelWidth() float32     { return sz(310) }
-func androidDockDefault() float32          { return sz(360) }
-func androidDockMin() float32              { return sz(280) }
-func androidDockMax() float32              { return sz(560) }
+func devicePanelWidth() float32            { return sz(310) }
+func deviceDockDefault() float32           { return sz(360) }
+func deviceDockMin() float32               { return sz(280) }
+func deviceDockMax() float32               { return sz(560) }
 func targetDirectoryWidth() float32        { return sz(520) }
 func targetDirectoryHeight() float32       { return sz(260) }
 func targetDirectoryFooterHeight() float32 { return sz(30) + 2*focusRing }
@@ -211,31 +213,14 @@ type palette struct {
 }
 
 func colors(t *ui.Theme) palette {
-	if t.Dark {
-		p := palette{
-			honey: ui.Hex("#F2AA2E"), sage: ui.Hex("#8DBB92"), gitUntracked: ui.Hex("#E88F89"),
-			side: ui.Hex("#2A2A27"), canvas: ui.Hex("#171716"), card: t.Background, band: ui.Hex("#1C1C1B"), raised: ui.Hex("#2A2A27"),
-			code: ui.Hex("#141413"),
-			line: ui.RGBA(255, 255, 255, 0.08), wash: ui.RGBA(255, 255, 255, 0.05),
-			fill: ui.RGBA(255, 255, 255, 0.09), fillHi: ui.RGBA(255, 255, 255, 0.14), faint: ui.Hex("#7D7B76"),
-			shadow: ui.RGBA(0, 0, 0, 0.35), scrim: ui.RGBA(0, 0, 0, 0.55),
-			data: darkData,
-		}
-		return p.derive(t)
+	s := currentThemeSet()
+	if t != nil && t.Dark {
+		return s.palDark
 	}
-	p := palette{
-		honey: ui.Hex("#B5700E"), sage: ui.Hex("#3E8A4C"), gitUntracked: ui.Hex("#B23247"),
-		side: ui.Hex("#F3F2EF"), canvas: ui.Hex("#F4F3F0"), card: t.Background, band: ui.Hex("#F8F7F5"), raised: ui.Hex("#FFFFFF"),
-		code: ui.Hex("#F5F4F1"),
-		line: ui.RGBA(0, 0, 0, 0.08), wash: ui.RGBA(0, 0, 0, 0.04),
-		fill: ui.RGBA(0, 0, 0, 0.06), fillHi: ui.RGBA(0, 0, 0, 0.1), faint: ui.Hex("#999793"),
-		shadow: ui.RGBA(0, 0, 0, 0.08), scrim: ui.RGBA(0, 0, 0, 0.55),
-		data: lightData,
-	}
-	return p.derive(t)
+	return s.palLight
 }
 
-// 数据色依次是橙、蓝、绿、紫、金、青；浅色底上要深一档才看得清。colors 每帧调用很多次，切片只建一次。
+// 数据色依次是橙、蓝、绿、紫、金、青；浅色底上要深一档才看得清。
 var (
 	darkData  = []ui.Color{ui.Hex("#D97757"), ui.Hex("#7AA2F7"), ui.Hex("#5FBFA0"), ui.Hex("#B36AD9"), ui.Hex("#D9A441"), ui.Hex("#4BB3B3")}
 	lightData = []ui.Color{ui.Hex("#C15F3C"), ui.Hex("#3B6FD9"), ui.Hex("#21866A"), ui.Hex("#8E4BB8"), ui.Hex("#A9771A"), ui.Hex("#2B8A8A")}
@@ -261,10 +246,7 @@ func soft(t *ui.Theme, c ui.Color) ui.Color {
 
 // dataColor 是第 i 个数据色，超出时循环。
 func dataColor(t *ui.Theme, i int) ui.Color {
-	d := lightData
-	if t.Dark {
-		d = darkData
-	}
+	d := colors(t).data
 	return d[i%len(d)]
 }
 
@@ -280,85 +262,209 @@ func mermaidStyle(t *ui.Theme) diagram.Style {
 	}
 }
 
-// white 和 black 是不随主题变的颜色：品牌色块、勾选框里的对勾、二维码的白底这类本来就固定的地方。
+// white、black 和 qrMuted 是不随主题变的颜色：品牌色块、勾选框里的对勾、二维码的白底及说明文字。
 var (
-	white = ui.Hex("#FFFFFF")
-	black = ui.Hex("#000000")
+	white   = ui.Hex("#FFFFFF")
+	black   = ui.Hex("#000000")
+	qrMuted = ui.Hex("#6B6966")
 )
 
-var posseThemes [2]*ui.Theme
+// resolvedThemeSet 是主线程渲染与后台轮询协程共享的不可变主题快照（经 atomic.Pointer 无锁读取）。
+type resolvedThemeSet struct {
+	light, dark         *ui.Theme
+	palLight, palDark   palette
+	termLight, termDark *terminal.Theme
+	winLight, winDark   term.Colors
+	lightID, darkID     string
+}
 
-// posseTheme 在系统主题上换成暖灰、Claude 橙和 8px 圆角；卡片和终端一个颜色（Background）。
-func posseTheme(dark bool) *ui.Theme {
-	i := 0
-	if dark {
-		i = 1
+var activeThemes atomic.Pointer[resolvedThemeSet]
+
+func init() {
+	activeThemes.Store(buildThemeSet(nil, nil))
+}
+
+func currentThemeSet() *resolvedThemeSet {
+	if s := activeThemes.Load(); s != nil {
+		return s
 	}
-	if t := posseThemes[i]; t != nil {
-		t.FlatText, t.FontSize, t.FontWeight = !uiSmooth, fsBody, fwBody
-		return t
+	s := buildThemeSet(nil, nil)
+	activeThemes.Store(s)
+	return s
+}
+
+// applyPluginThemeSet 原子切换生效的 L0 浅/深色主题（传 nil 回退对应内置默认主题）。
+func applyPluginThemeSet(light, dark *plugin.ResolvedTheme) *resolvedThemeSet {
+	s := buildThemeSet(light, dark)
+	activeThemes.Store(s)
+	return s
+}
+
+func pluginColor(c plugin.RGBA) ui.Color {
+	return ui.Color{R: c.R, G: c.G, B: c.B, A: c.A}
+}
+
+func buildThemeSet(customLight, customDark *plugin.ResolvedTheme) *resolvedThemeSet {
+	lt, lp, lterm, lwin := buildOneTheme(false, customLight)
+	dt, dp, dterm, dwin := buildOneTheme(true, customDark)
+	var lid, did string
+	if customLight != nil {
+		lid = customLight.ID
 	}
+	if customDark != nil {
+		did = customDark.ID
+	}
+	return &resolvedThemeSet{
+		light: lt, dark: dt,
+		palLight: lp, palDark: dp,
+		termLight: lterm, termDark: dterm,
+		winLight: lwin, winDark: dwin,
+		lightID: lid, darkID: did,
+	}
+}
+
+func buildOneTheme(dark bool, custom *plugin.ResolvedTheme) (*ui.Theme, palette, *terminal.Theme, term.Colors) {
 	var t *ui.Theme
-	if dark {
-		t = ui.DarkTheme()
-		t.Background = ui.Hex(term.DarkBackground)
-		t.Surface, t.SurfaceHover, t.SurfacePressed = ui.Hex("#2A2A27"), ui.Hex("#31312E"), ui.Hex("#383835")
-		t.Border = ui.Hex("#3A3936")
-		t.Text, t.TextMuted = ui.Hex(term.DarkForeground), ui.Hex("#B4B2AC")
-		t.Accent, t.AccentHover, t.AccentPressed = ui.Hex("#D97757"), ui.Hex("#E38C70"), ui.Hex("#C4643F")
-		t.Selection, t.Focus = ui.RGBA(217, 119, 87, 0.35), ui.RGBA(217, 119, 87, 0.6)
+	var p palette
+	var tt *terminal.Theme
+	var wc term.Colors
+	rgb := func(c ui.Color) vt.RGB { return vt.RGB{R: c.R, G: c.G, B: c.B} }
+
+	if custom == nil {
+		if dark {
+			t = ui.DarkTheme()
+			t.Background = ui.Hex(term.DarkBackground)
+			t.Surface, t.SurfaceHover, t.SurfacePressed = ui.Hex("#2A2A27"), ui.Hex("#31312E"), ui.Hex("#383835")
+			t.Border = ui.Hex("#3A3936")
+			t.Text, t.TextMuted = ui.Hex(term.DarkForeground), ui.Hex("#B4B2AC")
+			t.Accent, t.AccentHover, t.AccentPressed = ui.Hex("#D97757"), ui.Hex("#E38C70"), ui.Hex("#C4643F")
+			t.Selection, t.Focus = ui.RGBA(217, 119, 87, 0.35), ui.RGBA(217, 119, 87, 0.6)
+			p = palette{
+				honey: ui.Hex("#F2AA2E"), sage: ui.Hex("#8DBB92"), gitUntracked: ui.Hex("#E88F89"),
+				side: ui.Hex("#2A2A27"), canvas: ui.Hex("#171716"), card: t.Background, band: ui.Hex("#1C1C1B"), raised: ui.Hex("#2A2A27"),
+				code: ui.Hex("#141413"),
+				line: ui.RGBA(255, 255, 255, 0.08), wash: ui.RGBA(255, 255, 255, 0.05),
+				fill: ui.RGBA(255, 255, 255, 0.09), fillHi: ui.RGBA(255, 255, 255, 0.14), faint: ui.Hex("#7D7B76"),
+				shadow: ui.RGBA(0, 0, 0, 0.35), scrim: ui.RGBA(0, 0, 0, 0.55),
+				data: darkData,
+			}
+			tt = terminal.DarkTheme()
+			for i := range 16 {
+				c := ui.Hex(term.DarkPalette[i])
+				tt.Palette[i] = c
+				wc.Palette[i] = rgb(c)
+			}
+		} else {
+			t = ui.LightTheme()
+			t.Background = ui.Hex(term.LightBackground)
+			t.Surface, t.SurfaceHover, t.SurfacePressed = ui.Hex("#F3F2EF"), ui.Hex("#ECEBE7"), ui.Hex("#E4E2DD")
+			t.Border = ui.Hex("#DCDAD5")
+			t.Text, t.TextMuted = ui.Hex(term.LightForeground), ui.Hex("#6B6966")
+			t.Accent, t.AccentHover, t.AccentPressed = ui.Hex("#C15F3C"), ui.Hex("#AD5333"), ui.Hex("#98482B")
+			t.Selection, t.Focus = ui.RGBA(193, 95, 60, 0.22), ui.RGBA(193, 95, 60, 0.5)
+			p = palette{
+				honey: ui.Hex("#B5700E"), sage: ui.Hex("#3E8A4C"), gitUntracked: ui.Hex("#B23247"),
+				side: ui.Hex("#F3F2EF"), canvas: ui.Hex("#F4F3F0"), card: t.Background, band: ui.Hex("#F8F7F5"), raised: ui.Hex("#FFFFFF"),
+				code: ui.Hex("#F5F4F1"),
+				line: ui.RGBA(0, 0, 0, 0.08), wash: ui.RGBA(0, 0, 0, 0.04),
+				fill: ui.RGBA(0, 0, 0, 0.06), fillHi: ui.RGBA(0, 0, 0, 0.1), faint: ui.Hex("#999793"),
+				shadow: ui.RGBA(0, 0, 0, 0.08), scrim: ui.RGBA(0, 0, 0, 0.55),
+				data: lightData,
+			}
+			tt = terminal.LightTheme()
+			for i := range 16 {
+				c := ui.Hex(term.LightPalette[i])
+				tt.Palette[i] = c
+				wc.Palette[i] = rgb(c)
+			}
+		}
+		tt.Background, tt.Foreground = t.Background, t.Text
+		wc.Background, wc.Foreground = rgb(tt.Background), rgb(tt.Foreground)
+		p = p.derive(t)
+		tt.Search, tt.SearchSelected = p.mark, p.markOn
+		tt.SearchText, tt.SearchSelectedText = t.Text, t.Text
 	} else {
-		t = ui.LightTheme()
-		t.Background = ui.Hex(term.LightBackground)
-		t.Surface, t.SurfaceHover, t.SurfacePressed = ui.Hex("#F3F2EF"), ui.Hex("#ECEBE7"), ui.Hex("#E4E2DD")
-		t.Border = ui.Hex("#DCDAD5")
-		t.Text, t.TextMuted = ui.Hex(term.LightForeground), ui.Hex("#6B6966")
-		t.Accent, t.AccentHover, t.AccentPressed = ui.Hex("#C15F3C"), ui.Hex("#AD5333"), ui.Hex("#98482B")
-		t.Selection, t.Focus = ui.RGBA(193, 95, 60, 0.22), ui.RGBA(193, 95, 60, 0.5)
+		if dark {
+			t = ui.DarkTheme()
+			tt = terminal.DarkTheme()
+		} else {
+			t = ui.LightTheme()
+			tt = terminal.LightTheme()
+		}
+		t.Background = pluginColor(custom.UI.Background)
+		t.Surface = pluginColor(custom.UI.Surface)
+		t.SurfaceHover = pluginColor(custom.UI.SurfaceHover)
+		t.SurfacePressed = pluginColor(custom.UI.SurfacePress)
+		t.Border = pluginColor(custom.UI.Border)
+		t.Text = pluginColor(custom.UI.Text)
+		t.TextMuted = pluginColor(custom.UI.TextMuted)
+		t.Accent = pluginColor(custom.UI.Accent)
+		t.AccentHover = pluginColor(custom.UI.AccentHover)
+		t.AccentPressed = pluginColor(custom.UI.AccentPress)
+		t.Danger = pluginColor(custom.UI.Danger)
+		t.Selection = pluginColor(custom.UI.Selection)
+		t.Focus = pluginColor(custom.UI.Focus)
+
+		dataSlice := make([]ui.Color, len(custom.Palette.Data))
+		for i, dc := range custom.Palette.Data {
+			dataSlice[i] = pluginColor(dc)
+		}
+		p = palette{
+			honey: pluginColor(custom.Palette.Honey), sage: pluginColor(custom.Palette.Sage), gitUntracked: pluginColor(custom.Palette.GitUntracked),
+			side: pluginColor(custom.Palette.Side), canvas: pluginColor(custom.Palette.Canvas), card: pluginColor(custom.Palette.Card),
+			band: pluginColor(custom.Palette.Band), raised: pluginColor(custom.Palette.Raised), code: pluginColor(custom.Palette.Code),
+			line: pluginColor(custom.Palette.Line), wash: pluginColor(custom.Palette.Wash),
+			fill: pluginColor(custom.Palette.Fill), fillHi: pluginColor(custom.Palette.FillHi), faint: pluginColor(custom.Palette.Faint),
+			shadow: pluginColor(custom.Palette.Shadow), scrim: pluginColor(custom.Palette.Scrim),
+			data: dataSlice,
+		}
+		p = p.derive(t)
+
+		tt.Background = pluginColor(custom.Terminal.Background)
+		tt.Foreground = pluginColor(custom.Terminal.Foreground)
+		wc.Background, wc.Foreground = rgb(tt.Background), rgb(tt.Foreground)
+		for i := range 16 {
+			c := pluginColor(custom.Terminal.Palette[i])
+			tt.Palette[i] = c
+			wc.Palette[i] = rgb(c)
+		}
+		tt.Search, tt.SearchSelected = p.mark, p.markOn
+		tt.SearchText = t.Text
+		tt.SearchSelectedText = pluginColor(custom.Palette.SearchText)
 	}
+
 	t.Radius = rControl
 	// 照 Orca：能点的地方是手形指针，拖动中是抓握的手
 	t.PointerCursor = true
 	t.FlatText, t.FontSize, t.FontWeight = !uiSmooth, fsBody, fwBody
-	posseThemes[i] = t
+	return t, p, tt, wc
+}
+
+// posseTheme 返回当前生效的深/浅色主题；卡片和终端一个颜色（Background）。
+func posseTheme(dark bool) *ui.Theme {
+	s := currentThemeSet()
+	t := s.light
+	if dark {
+		t = s.dark
+	}
+	t.FlatText, t.FontSize, t.FontWeight = !uiSmooth, fsBody, fwBody
 	return t
 }
 
-// terminalThemes 让终端底色跟着 Posse 的主题，而不是 mygo 默认的底色。
+// terminalThemes 让终端底色跟着当前生效的 Posse 主题（含 L0 主题插件），而不是 mygo 默认底色。
 func terminalThemes() (light, dark *terminal.Theme) {
-	light, dark = terminal.LightTheme(), terminal.DarkTheme()
-	light.Background, light.Foreground = posseTheme(false).Background, posseTheme(false).Text
-	dark.Background, dark.Foreground = posseTheme(true).Background, posseTheme(true).Text
-	// 16 色取 term 里的那份：常驻进程的内核和手机都照它
-	for i := range 16 {
-		light.Palette[i], dark.Palette[i] = ui.Hex(term.LightPalette[i]), ui.Hex(term.DarkPalette[i])
-	}
-	// 查找的命中和预览里的查找同一种蜂蜜色淡底，文字用正文色（插件默认是黄底黑字）
-	for _, th := range []*terminal.Theme{light, dark} {
-		pt := posseTheme(th == dark)
-		p := colors(pt)
-		th.Search, th.SearchSelected = p.mark, p.markOn
-		th.SearchText, th.SearchSelectedText = pt.Text, pt.Text
-	}
-	return light, dark
+	s := currentThemeSet()
+	return s.termLight, s.termDark
 }
 
 // windowColors 是窗口终端在用的配色（前景、底色、16 色），报给常驻进程。
-// 在后台轮询协程里调用，直接读取常量色值，不改写主线程正在绘制的 posseThemes。
+// 在后台轮询协程里调用，直接无锁读取不可变快照，不与主线程竞争。
 func windowColors(dark bool) term.Colors {
-	rgb := func(hex string) vt.RGB {
-		c := ui.Hex(hex)
-		return vt.RGB{R: c.R, G: c.G, B: c.B}
-	}
-	fg, bg, pal := term.LightForeground, term.LightBackground, term.LightPalette
+	s := currentThemeSet()
 	if dark {
-		fg, bg, pal = term.DarkForeground, term.DarkBackground, term.DarkPalette
+		return s.winDark
 	}
-	c := term.Colors{Foreground: rgb(fg), Background: rgb(bg)}
-	for i, p := range pal {
-		c.Palette[i] = rgb(p)
-	}
-	return c
+	return s.winLight
 }
 
 // floating 是浮在内容上面的卡片（右侧面板、链接卡片、图片预览）：顶栏底色、描边和投影，位置由调用方定。
