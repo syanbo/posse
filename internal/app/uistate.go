@@ -207,6 +207,13 @@ func loadUIState(home string) uiState {
 	}
 	migrateSplits(&s)
 	migrateNavigation(&s)
+	// 旧版停留在已下线的全局讨论/聊天页或虚拟草稿哨兵时，启动时回退到上次工作区
+	if s.LastWorkspace == chatVirtualID {
+		s.LastWorkspace = ""
+	}
+	if s.Selected == discBoardID || s.Selected == "chat" || s.Selected == chatVirtualID {
+		s.Selected = s.LastWorkspace
+	}
 	if s.FilesPanelHistory {
 		s.FilesPanelHistory = false
 		if s.FilesPanelTab == "" {

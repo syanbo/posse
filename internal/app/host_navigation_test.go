@@ -67,10 +67,11 @@ func TestHostNavigationDiscussionIdentity(t *testing.T) {
 		t.Fatal("remote discussion ID opened a local resource")
 	}
 	a.openDiscussion("same-discussion")
-	if v.active.Load() != a || v.target != b || a.disc.text != "local draft" {
+	// 群聊现在作为本机工作区 Tab 打开，打开本机群聊会将目标主机一并切回本机，与左侧工作区侧栏保持一致
+	if v.active.Load() != a || v.target != a || a.disc.text != "local draft" {
 		t.Fatal("local discussion entry lost its owner or draft")
 	}
-	a.openWorkspaces()
+	v.activate("remote")
 	b.openNewDiscussion()
 	if v.active.Load() != a || !a.disc.newOpen || a.disc.newProj != "Local project" || b.disc.newOpen {
 		t.Fatal("new discussion used the remote project list")

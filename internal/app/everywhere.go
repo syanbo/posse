@@ -76,6 +76,15 @@ type quickTextSearch struct {
 
 // openQuick 打开随处搜索到 tab 页，清单不新鲜就重列；选中文件后才切到文件标签。
 func (a *app) openQuick(w *workspace, tab int) {
+	if w == nil {
+		return
+	}
+	if w.ID == chatVirtualID {
+		a.withRealWorkspace(appL(), w, func(cw *workspace) {
+			a.openQuick(cw, tab)
+		})
+		return
+	}
 	v := a.filesFor(w)
 	a.closeQuick()
 	a.quick = quickOpen{open: true, ws: w.ID, tab: tab}
@@ -120,11 +129,13 @@ var paletteActions = []paletteAction{
 	{id: "toggleSidebar", run: func(a *app, _ locales.Messages, _ *workspace) { a.toggleSidebar() }},
 	{id: "switchHost", ok: func(a *app, _ *workspace) bool { return a.views != nil },
 		run: func(a *app, _ locales.Messages, _ *workspace) { a.openHostMenu() }},
-	{id: "filesPanel", run: func(a *app, _ locales.Messages, w *workspace) {
+	{id: "filesPanel", run: func(a *app, m locales.Messages, w *workspace) {
 		if a.filesPanelOpen() {
 			a.closeFilesPanel()
 		} else {
-			a.openFilesPanel(w, a.filesFor(w).side)
+			a.withRealWorkspace(m, w, func(cw *workspace) {
+				a.openFilesPanel(cw, a.filesFor(cw).side)
+			})
 		}
 	}},
 	{id: "fileTree", run: func(a *app, _ locales.Messages, w *workspace) { a.toggleFilesPanel(w, sideFiles) }},

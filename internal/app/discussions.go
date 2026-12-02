@@ -139,6 +139,7 @@ type discDetail struct {
 	live      map[string]string       // worker 终端的实时状态，每次轮询都换
 	progress  map[string]discProgress // 本机活跃执行的实时进度，每次轮询都换
 	collab    *discCollab             // 局域网协作的状态，每次轮询都换
+	scroll    ui.ScrollState          // 非焦点分屏群聊 Tab 独立的滚动状态，防止双群聊同屏共用 b.scroll 触发 Handle 重复绑定
 	// summaryMD 是解析好的摘要，summarySrc 是它对应的原文（摘要换了才重新解析）
 	summaryMD  []mdBlock
 	summarySrc string
@@ -285,12 +286,13 @@ func (b *discBoard) stickBottom() {
 
 // discBoard 是讨论页在窗口里的状态。
 type discBoard struct {
-	list   []discSummary
-	sel    string
-	d      *discDetail
-	scroll ui.ScrollState
-	follow bool  // 停在底部：新消息来了跟着滚
-	seen   int64 // 用户看到过的最新序号（滚到底时更新），比它新的算新消息提示
+	list    []discSummary
+	sel     string
+	d       *discDetail
+	details map[string]*discDetail // 已打开群聊 Tab 的详情缓存，支撑分屏多群聊同屏查看
+	scroll  ui.ScrollState
+	follow  bool  // 停在底部：新消息来了跟着滚
+	seen    int64 // 用户看到过的最新序号（滚到底时更新），比它新的算新消息提示
 	// reveal 是下一帧要滚进视野的消息（滚过就清掉，revealed 记下最后滚到的那条）；
 	// flash 是跳过去后高亮两秒的消息（搜索结果、关键消息、引用）
 	reveal   string
@@ -482,6 +484,10 @@ func (a *app) applyDiscussions(p *discPoll) {
 			b.d.collab = v.Collab
 		}
 		if b.d != nil {
+			if b.details == nil {
+				b.details = map[string]*discDetail{}
+			}
+			b.details[b.d.key] = b.d
 			if len(b.multiAnswers) > 0 {
 				for _, msg := range b.d.msgs {
 					if msg.Kind == "answer" && msg.Question != "" {
@@ -618,11 +624,22 @@ func (a *app) selectDiscussion(key string) {
 	if b.sel == key && b.d != nil {
 		return
 	}
+	if b.d != nil {
+		if b.details == nil {
+			b.details = map[string]*discDetail{}
+		}
+		b.details[b.d.key] = b.d
+	}
 	b.saveDraft()
-	*b = discBoard{list: b.list, panel: b.panel, newOpen: b.newOpen, self: b.self, join: b.join, invite: b.invite,
+	cached := b.details[key]
+	*b = discBoard{list: b.list, d: cached, details: b.details, panel: b.panel, newOpen: b.newOpen, self: b.self, join: b.join, invite: b.invite,
 		discDraft: b.drafts[key], drafts: b.drafts, searchSeq: b.searchSeq}
 	b.sel = key
-	a.setWantedDisc(key, 0)
+	var rev int64
+	if cached != nil {
+		rev = cached.rev
+	}
+	a.setWantedDisc(key, rev)
 	a.pollForce.Store(true)
 	if !a.refreshQueued.Swap(true) {
 		go a.discussionRequest().refresh()
@@ -695,19 +712,21 @@ func (a *app) discContentBody(c *ui.Context, roomKey string) {
 	}
 	maxWidth := min(float32(filesPanelMax), w-discMinMessages())
 	compact := maxWidth < filesPanelMin
+	d := a.discDetailFor(roomKey)
+	// 纯只读互斥兜底：工作区文件栏开着时不展开群聊详情栏，杜绝渲染期写盘与同屏双右栏
+	panelOpen := b.panel && d != nil && !a.filesPanelOpen()
 	open := float32(0)
-	if b.panel {
+	if panelOpen {
 		open = 1
 	}
 	shown := body.AnimateTo("details", open, ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut})
 	drag := ui.Local(body, "resize", func() rightPanelDrag { return rightPanelDrag{} })
-	resizable := b.panel && shown == 1 && !compact && b.d != nil && b.d.key == roomKey
+	resizable := panelOpen && shown == 1 && !compact
 	if !resizable {
 		*drag = rightPanelDrag{}
 	}
 	body.Children(func() {
-		d := b.d
-		if d == nil || d.key != roomKey {
+		if d == nil {
 			ui.Column(c).Grow(1).Center().Children(func() {
 				ui.Text(c, m.CommonLoading()).FontSize(fsBody).TextColor(c.Theme().TextMuted)
 			})
@@ -718,9 +737,9 @@ func (a *app) discContentBody(c *ui.Context, roomKey string) {
 			preferred := cmp.Or(drag.width, a.state.DiscPanelWidth, float32(discPanelDefault))
 			width = min(max(preferred, filesPanelMin), maxWidth)
 		}
-		hasPanel := b.panel || shown > 0
+		hasPanel := panelOpen || shown > 0
 		covered := compact && hasPanel
-		if !covered || shown < 1 || !b.panel {
+		if !covered || shown < 1 || !panelOpen {
 			thread := ui.Column(c.Key("disc-thread")).Grow(1).Shrink(1).Basis(0).MinWidth(0).IgnoreInput(covered)
 			// 和项目文件栏一样只在展开开始和收起结束时改宽，避免长消息逐帧重新换行。
 			if hasPanel && !compact {
@@ -732,7 +751,7 @@ func (a *app) discContentBody(c *ui.Context, roomKey string) {
 			return
 		}
 		panel := ui.Column(c.Key("disc-details-pane")).Absolute().Top(0).Bottom(0).Right(-(1 - shown) * width).Width(width).
-			Background(p.card).Clip().IgnoreInput(!b.panel)
+			Background(p.card).Clip().IgnoreInput(!panelOpen)
 		if !compact || shown < 1 {
 			panel.BorderWidth(0, 0, 0, hairline).BorderColor(p.line)
 		}
@@ -939,6 +958,9 @@ func (a *app) discHeaderActions(c *ui.Context, d *discDetail) {
 	}
 	if iconButton(c.Key("disc-panel"), iconPanelRight, panelTip).Clicked() {
 		b.panel = !b.panel
+		if b.panel && a.filesPanelOpen() {
+			a.closeFilesPanel()
+		}
 	}
 	more := iconButton(c.Key("disc-more"), iconMore, m.DiscMore())
 	menuButton(c, more, func(pm *popMenu) {
@@ -1035,7 +1057,11 @@ func (a *app) wsLabel(id string) string {
 func (a *app) discMessages(c *ui.Context, d *discDetail, visible bool) {
 	t, m := c.Theme(), L(c)
 	b := &a.disc
-	s := &b.scroll
+	isCurrent := b.d != nil && b.d.key == d.key
+	s := &d.scroll
+	if isCurrent {
+		s = &b.scroll
+	}
 	atBottom := s.MaxY <= 0 || s.Y >= s.MaxY-4
 	last := int64(0)
 	if len(d.msgs) > 0 {
@@ -1044,23 +1070,27 @@ func (a *app) discMessages(c *ui.Context, d *discDetail, visible bool) {
 	// 跟随只看是不是正好在底：跟随时布局把 MaxFloat32 夹成正好 MaxY，离开一点就是用户滚了
 	// （慢慢滚的触控板一帧只动一两像素，滚轮刚起步的一帧也不到 4 像素，借底部容差会被拉回去）
 	atEnd := s.MaxY <= 0 || s.Y >= s.MaxY
-	// 用户往上滚了（滚轮、触控板、滚动条在事件里就改了 s.Y）：先停止跟随，再决定要不要拉到底；
-	// 否则这一帧会按上一帧的跟随把用户的滚动拉回底部。新消息到来不受影响：MaxY 要到下一次布局才变，这时仍在底部
-	if !atEnd {
-		b.follow = false
-	}
-	if b.follow && b.reveal == "" {
-		s.Y = math.MaxFloat32
-	}
-	if visible && atBottom && last > 0 && !d.moreAfter {
-		b.seen = max(b.seen, last)
-		if a.win != nil && a.win.IsFocused() {
-			a.markDiscRead(d.key, d.info.MsgSeq)
+	if isCurrent {
+		// 用户往上滚了（滚轮、触控板、滚动条在事件里就改了 s.Y）：先停止跟随，再决定要不要拉到底；
+		// 否则这一帧会按上一帧的跟随把用户的滚动拉回底部。新消息到来不受影响：MaxY 要到下一次布局才变，这时仍在底部
+		if !atEnd {
+			b.follow = false
 		}
+		if b.follow && b.reveal == "" {
+			s.Y = math.MaxFloat32
+		}
+		if visible && atBottom && last > 0 && !d.moreAfter {
+			b.seen = max(b.seen, last)
+			if a.win != nil && a.win.IsFocused() {
+				a.markDiscRead(d.key, d.info.MsgSeq)
+			}
+		}
+		b.follow = atEnd && !d.moreAfter
 	}
-	b.follow = atEnd && !d.moreAfter
 	box := ui.Box(c).Grow(1).MinHeight(0)
-	b.view = box.Bounds()
+	if isCurrent {
+		b.view = box.Bounds()
+	}
 	a.discThumbs.wanted = 0
 	box.Children(func() {
 		ui.Scroll(c).Fill().TrackScroll(s).Children(func() {
@@ -2684,6 +2714,9 @@ func utf8RuneStart(b byte) bool { return b&0xC0 != 0x80 }
 func (a *app) openNewDiscussion() {
 	if owner := a.windowOwner(); owner != nil {
 		if owner.views != nil && a != owner {
+			if owner.host != nil {
+				owner.host.prepareLocalReturn()
+			}
 			owner.views.show(owner.viewID)
 		}
 		a = owner

@@ -918,6 +918,16 @@ func (a *app) focusColumn(w *workspace, i int, focus bool) {
 
 // splitNew 是「向右分栏」「向下分栏」：在焦点格那一边拆出一格，放一个新 shell。
 func (a *app) splitNew(m locales.Messages, w *workspace, side dropSide) {
+	if w == nil {
+		return
+	}
+	if w.ID == chatVirtualID {
+		a.withRealWorkspace(m, w, func(cw *workspace) {
+			a.syncColumns(cw)
+			a.splitNew(m, cw, side)
+		})
+		return
+	}
 	if len(a.cols) >= maxColumns {
 		a.warn(m.TabSplitMax(), m.TabSplitMaxBody())
 		return

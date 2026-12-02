@@ -81,29 +81,85 @@ func (a *app) workspaceOrVirtual(id string) *workspace {
 	return nil
 }
 
-// migrateVirtualDiscTabs 在真实草稿工作区建立后，把暂存在 chatVirtualID 下的群聊 Tab 平滑迁入。
+// withRealWorkspace 保证针对虚拟草稿容器的操作先落盘创建真实草稿工作区并迁移群聊 Tab 后再执行。
+func (a *app) withRealWorkspace(m locales.Messages, w *workspace, fn func(*workspace)) {
+	if w == nil {
+		return
+	}
+	if w.ID != chatVirtualID {
+		fn(w)
+		return
+	}
+	a.ensureChatAnd(m, func(wsID string) {
+		a.migrateVirtualDiscTabs()
+		if cw := a.workspace(wsID); cw != nil {
+			fn(cw)
+		}
+	})
+}
+
+// migrateVirtualDiscTabs 在真实草稿工作区建立后，把暂存在 chatVirtualID 下的选中态、群聊 Tab 与分栏布局平滑迁入。
 func (a *app) migrateVirtualDiscTabs() {
 	cw := a.chatWorkspace()
 	if cw == nil {
 		return
 	}
+	if a.selected == chatVirtualID {
+		a.selected = cw.ID
+	}
 	vtabs := a.openDiscTabs[chatVirtualID]
-	if len(vtabs) == 0 {
-		return
-	}
-	if a.openDiscTabs == nil {
-		a.openDiscTabs = map[string][]string{}
-	}
-	for _, k := range vtabs {
-		if !slices.Contains(a.openDiscTabs[cw.ID], k) {
-			a.openDiscTabs[cw.ID] = append(a.openDiscTabs[cw.ID], k)
+	if len(vtabs) > 0 {
+		if a.openDiscTabs == nil {
+			a.openDiscTabs = map[string][]string{}
 		}
+		for _, k := range vtabs {
+			if !slices.Contains(a.openDiscTabs[cw.ID], k) {
+				a.openDiscTabs[cw.ID] = append(a.openDiscTabs[cw.ID], k)
+			}
+		}
+		delete(a.openDiscTabs, chatVirtualID)
 	}
-	delete(a.openDiscTabs, chatVirtualID)
 	if isDiscKey(a.activeTerm[chatVirtualID]) {
 		a.activeTerm[cw.ID] = a.activeTerm[chatVirtualID]
 		delete(a.activeTerm, chatVirtualID)
 	}
+	if st, ok := a.state.Panes[chatVirtualID]; ok {
+		if _, exists := a.state.Panes[cw.ID]; !exists {
+			a.state.Panes[cw.ID] = st
+		}
+		delete(a.state.Panes, chatVirtualID)
+		a.saveState()
+	}
+}
+
+// focusWorkspaceSurface 切到工作区常规视图：若该工作区当前停在群聊 Tab 上，切回非群聊标签（或工作区空态）。
+func (a *app) focusWorkspaceSurface(w *workspace) {
+	if w == nil {
+		return
+	}
+	a.clearParkedPreview()
+	a.selected = w.ID
+	if !isDiscKey(a.activeTerm[w.ID]) {
+		return
+	}
+	for _, t := range w.Terminals {
+		if a.isOpenTab(t) {
+			a.selectKey(w, t.ID, true)
+			a.setWantedDisc("", 0)
+			return
+		}
+	}
+	if v := a.files[w.ID]; v != nil && len(v.docs) > 0 {
+		d := v.cur
+		if d == nil || !slices.Contains(v.docs, d) {
+			d = v.docs[0]
+		}
+		a.selectKey(w, docKey(d), true)
+		a.setWantedDisc("", 0)
+		return
+	}
+	a.activeTerm[w.ID] = ""
+	a.setWantedDisc("", 0)
 }
 
 // openDiscTab 在对应工作区中打开并聚焦指定群聊的 Tab（本机模块）。
@@ -112,11 +168,11 @@ func (a *app) openDiscTab(roomKey string) {
 	if owner == nil {
 		owner = a
 	}
-	if a != owner {
-		return
-	}
 	if owner.views != nil {
-		owner.views.show(owner.viewID)
+		if owner.host != nil {
+			owner.host.prepareLocalReturn()
+		}
+		owner.views.activate(localHostID)
 	}
 	owner.migrateVirtualDiscTabs()
 	wsID := owner.groupChatWorkspace(roomKey)
@@ -186,18 +242,34 @@ func (a *app) closeDiscTab(w *workspace, roomKey string) {
 	if a.activeDiscKey() == "" {
 		a.setWantedDisc("", 0)
 	}
+	// 若该群聊在所有工作区中均已关闭且非当前焦点详情，释放详情缓存
+	stillOpen := false
+	for _, keys := range a.openDiscTabs {
+		if slices.Contains(keys, roomKey) {
+			stillOpen = true
+			break
+		}
+	}
+	if !stillOpen && a.disc.sel != roomKey {
+		delete(a.disc.details, roomKey)
+	}
 }
 
 // openDiscWorkerTerminal 从群聊 Tab 点「打开终端」时调起：
-// 若终端与当前激活群聊在同一个工作区且当前尚未分栏，自动在右侧旁栏分屏打开，方便边聊边看终端。
+// 若终端已打开、位于同一工作区且当前单栏宽度允许分屏，自动在右侧旁栏分屏打开，左侧保留当前群聊 Tab。
 func (a *app) openDiscWorkerTerminal(workspaceID, terminalID string) {
 	curDisc := a.activeDiscKey()
 	if curDisc != "" && a.selected == workspaceID {
 		if w := a.workspace(workspaceID); w != nil && !a.splitShown() {
-			a.clearParkedPreview()
-			a.activeTerm[workspaceID] = terminalID
-			a.moveTab(w, terminalID, 0, sideRight)
-			return
+			if slices.ContainsFunc(w.Terminals, func(t terminalInfo) bool { return t.ID == terminalID && a.isOpenTab(t) }) {
+				a.syncColumns(w)
+				if len(a.cols) == 1 && a.canSplitWith(terminalID, 0, sideRight) {
+					a.clearParkedPreview()
+					// 不提前覆写 activeTerm：让 moveTab 保留左栏 Active 为当前 disc: Tab，并在新建右栏激活终端
+					a.moveTab(w, terminalID, 0, sideRight)
+					return
+				}
+			}
 		}
 	}
 	a.openTerminal(workspaceID, terminalID)
@@ -237,7 +309,7 @@ func (a *app) groupChatsSidebar(c *ui.Context) bool {
 			ui.Icon(c, iconPlus).FontSize(smallIcon()).TextColor(t.TextMuted)
 		})
 		menuButton(c, plus, func(pm *popMenu) {
-			if pm.Item(m.GroupChatNew()).Icon(iconDiscussion).Chosen() {
+			if pm.Item(m.GroupChatNew()).Icon(iconDiscussion).Disabled(len(a.projects) == 0).Chosen() {
 				plusClicked = true
 				a.openNewDiscussion()
 			}
@@ -358,12 +430,20 @@ func (a *app) groupChatSidebarRow(c *ui.Context, m locales.Messages, s discSumma
 
 // --- 工作区群聊 Tab 标签与内容 ---
 
+// discDetailFor 返回指定群聊的详情对象（优先当前焦点 b.d，其次已打开群聊缓存 b.details，支撑分屏双群聊对照）。
+func (a *app) discDetailFor(roomKey string) *discDetail {
+	if a.disc.d != nil && a.disc.d.key == roomKey {
+		return a.disc.d
+	}
+	return a.disc.details[roomKey]
+}
+
 func (a *app) discTabTitle(m locales.Messages, roomKey string) (string, bool, bool) {
 	if s := a.discussion(roomKey); s != nil {
 		return s.Title, s.Questions > 0, s.Active > 0
 	}
-	if a.disc.d != nil && a.disc.d.key == roomKey {
-		return a.disc.d.info.Title, a.disc.d.info.Questions > 0, a.disc.d.info.Active > 0
+	if d := a.discDetailFor(roomKey); d != nil {
+		return d.info.Title, d.info.Questions > 0, d.info.Active > 0
 	}
 	return m.GroupChatTitle(), false, false
 }
@@ -431,27 +511,24 @@ func (a *app) discTabBody(c *ui.Context, _ *workspace, roomKey string, focused b
 	if focused && b.sel != roomKey {
 		a.selectDiscussion(roomKey)
 	}
+	d := a.discDetailFor(roomKey)
 	if focused {
 		if key, _ := a.wantedDisc(); key != roomKey {
 			var rev int64
-			if b.d != nil && b.d.key == roomKey {
-				rev = b.d.rev
+			if d != nil {
+				rev = d.rev
 			}
 			a.setWantedDisc(roomKey, rev)
 		}
-	}
-	// 群聊详情栏与工作区右侧文件栏互斥，防止同屏挤出双右栏
-	if focused && b.panel && a.filesPanelOpen() {
-		a.closeFilesPanel()
 	}
 
 	ui.Column(c.Key("disc-tab-body-" + roomKey)).Grow(1).MinHeight(0).Background(p.card).Children(func() {
 		// 紧凑的群聊信息与操作条（位于工作区标签栏下方）
 		ui.Row(c.Key("disc-tab-bar")).MinHeight(sz(36)).Shrink(0).Padding(6, 12, 6, 16).Gap(8).AlignItems(ui.Center).
 			Background(p.band).BorderWidth(0, 0, hairline, 0).BorderColor(p.line).Children(func() {
-			if b.d != nil && b.d.key == roomKey {
-				a.discHeaderInfo(c, b.d)
-				a.discHeaderActions(c, b.d)
+			if d != nil {
+				a.discHeaderInfo(c, d)
+				a.discHeaderActions(c, d)
 			} else {
 				title, _, _ := a.discTabTitle(m, roomKey)
 				titleText(c, title, fsBody).MaxLines(1).Shrink(1).MinWidth(0)
@@ -498,7 +575,7 @@ func (a *app) discWorkersGroup(c *ui.Context, w workspace, workers []terminalInf
 		open = &v
 		a.discWorkersOpen[w.ID] = open
 	}
-	// 若后台 worker 中存在 waiting（待确认/提问）或当前正在查看其中某个终端，自动高亮并展开，避免审批卡点隐身
+	// 边沿触发自动展开：新进入 waiting 或侧栏定位到其中某个后台终端时自动展开一次，之后允许用户手动折叠
 	hasWaiting := false
 	hasSelected := false
 	cur := ""
@@ -513,7 +590,14 @@ func (a *app) discWorkersGroup(c *ui.Context, w workspace, workers []terminalInf
 			hasSelected = true
 		}
 	}
-	expanded := *open || hasWaiting || hasSelected
+	if a.discWorkersAuto == nil {
+		a.discWorkersAuto = map[string]bool{}
+	}
+	if (hasWaiting && !a.discWorkersAuto[w.ID]) || (a.revealSel && hasSelected) {
+		*open = true
+	}
+	a.discWorkersAuto[w.ID] = hasWaiting
+	expanded := *open
 
 	row := ui.Row(c.Key("disc-workers-"+w.ID)).Height(sz(28)).Padding(0, navPad, 0, navIndent).Gap(6).Radius(rRow).
 		AlignItems(ui.Center).Role(ui.RoleButton).Focusable()
@@ -533,7 +617,7 @@ func (a *app) discWorkersGroup(c *ui.Context, w workspace, workers []terminalInf
 		}
 	})
 	if row.Clicked() {
-		*open = !expanded
+		*open = !*open
 	}
 	if expanded {
 		a.sessionRows(c, w, workers, links)

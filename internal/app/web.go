@@ -131,6 +131,12 @@ func (a *app) openNewWeb(w *workspace) {
 	if w == nil {
 		return
 	}
+	if w.ID == chatVirtualID {
+		a.withRealWorkspace(appL(), w, func(cw *workspace) {
+			a.openNewWeb(cw)
+		})
+		return
+	}
 	if prev := a.currentWebDoc(); prev != nil && prev.view != nil && !prev.view.IsDestroyed() {
 		prev.view.Blur()
 	}

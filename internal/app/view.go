@@ -46,7 +46,7 @@ func (a *app) build(c *ui.Context) {
 	a.setMobileVisible(a.selected == mobileBoardID)
 	a.setSkillsVisible(a.selected == skillsBoardID)
 	a.setRolesVisible(a.selected == rolesBoardID)
-	if a.loaded && a.selected != a.state.Selected {
+	if a.loaded && a.selected != chatVirtualID && a.selected != a.state.Selected {
 		a.state.Selected = a.selected
 		a.saveState()
 	}
@@ -59,7 +59,7 @@ func (a *app) build(c *ui.Context) {
 		// 首次读取失败时还没有分支按钮，仍需约下一帧才能重试。
 		c.After(gitPollEvery)
 	}
-	if w != nil {
+	if w != nil && w.ID != chatVirtualID {
 		a.lastWS = w.ID
 		if a.state.LastWorkspace != w.ID {
 			a.state.LastWorkspace = w.ID
@@ -655,6 +655,9 @@ func (a *app) sidebar(c *ui.Context) {
 	nav.Children(func() {
 		ui.Column(c).Padding(0, navEnd, 12, trafficLightX-navPad).Gap(2).Children(func() {
 			if a.state.SidebarGroup == sidebarByStatus {
+				if a.groupChatsSidebar(c) {
+					hline(c).Margin(4, 0, 4, navPad)
+				}
 				a.runningList(c)
 				return
 			}
@@ -744,8 +747,8 @@ func (a *app) projectItem(c *ui.Context, p project, ws []workspace, reveal bool)
 					navDisclosure(c, open, L(c).SidebarShowSessions(len(sessions)), L(c).SidebarHideSessions(len(sessions)))
 				}
 			}
-			// 单击项目行就展开；已经选中并展开时再单击收起
-			wasSelected := a.selected == head.ID
+			// 单击项目行就展开；已经选中并展开时再单击收起（当前看群聊 Tab 时点项目行切回工作区，不误折叠）
+			wasSelected := a.selected == head.ID && a.activeDiscKey() == ""
 			if row := a.sidebarItem(c, head, p.Name, false, !*open, toggle); row.Clicked() && len(sessions) > 0 {
 				*open = !*open || !wasSelected
 			}
@@ -1012,8 +1015,7 @@ func (a *app) sidebarItem(c *ui.Context, w workspace, label string, nested, coll
 	}
 	item := a.navRowAt(c, w.ID, selected, icon, label, sub, branch, trailing)
 	if item.Clicked() {
-		a.clearParkedPreview()
-		a.selected = w.ID
+		a.focusWorkspaceSurface(&w)
 	}
 	if a.revealSel && selected {
 		item.ScrollIntoView()

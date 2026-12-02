@@ -457,6 +457,9 @@ func (a *app) inviteDialog(c *ui.Context) {
 func (a *app) openJoin() {
 	if owner := a.windowOwner(); owner != nil {
 		if owner.views != nil && a != owner {
+			if owner.host != nil {
+				owner.host.prepareLocalReturn()
+			}
 			owner.views.show(owner.viewID)
 		}
 		a = owner

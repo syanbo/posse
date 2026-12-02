@@ -172,6 +172,15 @@ func (a *app) revealCurrent(w *workspace) {
 // toggleFilesPanel 开着且就在 side 上时关掉，否则打开到 side（⇧⌘E、⇧⌘G）。
 // ⇧⌘E 要的是文件树：正在检索时先清掉检索回到树，不关文件栏。
 func (a *app) toggleFilesPanel(w *workspace, side int) {
+	if w == nil {
+		return
+	}
+	if w.ID == chatVirtualID {
+		a.withRealWorkspace(appL(), w, func(cw *workspace) {
+			a.toggleFilesPanel(cw, side)
+		})
+		return
+	}
 	v := a.filesFor(w)
 	open := a.filesPanelOpen() && a.state.FilesPanelTab == "" && v.side == side
 	if open && side == sideFiles && v.search.active() {
@@ -241,6 +250,10 @@ func (a *app) filesPanelButton(c *ui.Context, w *workspace) {
 	if b.Clicked() {
 		if a.filesPanelOpen() {
 			a.closeFilesPanel()
+		} else if w.ID == chatVirtualID {
+			a.withRealWorkspace(L(c), w, func(cw *workspace) {
+				a.setFilesPanel(cw.ProjectID, true)
+			})
 		} else {
 			a.setFilesPanel(w.ProjectID, true)
 		}

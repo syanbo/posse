@@ -279,9 +279,6 @@ func (a *app) scratchItem(c *ui.Context) bool {
 		return false
 	}
 	w := a.chatWorkspace()
-	if w != nil && a.selected == chatVirtualID {
-		a.selected = w.ID
-	}
 
 	l, t := L(c), c.Theme()
 	writable := a.request().canWrite() && len(a.agentChoices()) > 0
@@ -301,13 +298,17 @@ func (a *app) scratchItem(c *ui.Context) bool {
 				a.scratchContextMenu(c, plus, nil)
 			}
 		}
-		selected := a.selected == chatVirtualID
+		selected := a.selected == chatVirtualID && a.activeDiscKey() == ""
 		icon := func() { ui.Icon(c, iconScratch).FontSize(iconSize).TextColor(t.Accent).Shrink(0) }
 		row := a.navRowAt(c, "chat-scratch", selected, icon, l.ChatTitle(), "", "", trailing)
 		if row.Clicked() && !plusClicked {
 			// 单击未创建的草稿行仅切到虚拟启动页，不提前写盘建目录；真正启动会话时才创建。
 			a.clearParkedPreview()
 			a.selected, a.revealSel = chatVirtualID, true
+			if isDiscKey(a.activeTerm[chatVirtualID]) {
+				a.activeTerm[chatVirtualID] = ""
+				a.setWantedDisc("", 0)
+			}
 		}
 		if a.revealSel && selected {
 			row.ScrollIntoView()
@@ -338,7 +339,7 @@ func (a *app) scratchItem(c *ui.Context) bool {
 		*open = true
 	}
 	collapsed := !*open
-	selected := a.selected == w.ID && (collapsed || a.selectedSession(w) == "")
+	selected := a.selected == w.ID && a.activeDiscKey() == "" && (collapsed || a.selectedSession(w) == "")
 	if selected || collapsed || len(sessions) == 0 {
 		a.navOrder = append(a.navOrder, navTarget{ws: w.ID})
 		if selected {
@@ -383,11 +384,10 @@ func (a *app) scratchItem(c *ui.Context) bool {
 			}
 		}
 		icon := func() { a.projectGlyph(c, a.projIcons[w.ProjectID], iconScratch) }
-		wasSelected := a.selected == w.ID
+		wasSelected := a.selected == w.ID && a.activeDiscKey() == ""
 		row := a.navRowAt(c, w.ID, selected, icon, l.ChatTitle(), "", "", trailing)
 		if row.Clicked() && !plusClicked && !discToggled {
-			a.clearParkedPreview()
-			a.selected = w.ID
+			a.focusWorkspaceSurface(w)
 			if len(sessions) > 0 {
 				*open = !*open || !wasSelected
 			}
