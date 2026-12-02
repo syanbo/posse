@@ -332,19 +332,20 @@ type discBoard struct {
 }
 
 type memberForm struct {
-	open     bool
-	id       string // 编辑的成员，空是新加
-	name     string
-	role     string
-	agent    string // 选中的 agent（名字，不记位置：可选列表会变）
-	model    string
-	effort   string
-	ws       string
-	mode     int // 0 用已有工作区，1 新建 worktree
-	worktree string
-	applyNow bool
-	access   int             // 谁能 @ 它（局域网协作）：0 只有我，1 所有人，2 指定的人
-	people   map[string]bool // access 为 2 时选中的人（指纹）
+	open       bool
+	id         string // 编辑的成员，空是新加
+	name       string
+	role       string
+	agent      string // 选中的 agent（名字，不记位置：可选列表会变）
+	model      string
+	modelLabel string
+	effort     string
+	ws         string
+	mode       int // 0 用已有工作区，1 新建 worktree
+	worktree   string
+	applyNow   bool
+	access     int             // 谁能 @ 它（局域网协作）：0 只有我，1 所有人，2 指定的人
+	people     map[string]bool // access 为 2 时选中的人（指纹）
 	// client 是这张表单的请求 ID：加入的讨论里添加时，房主没回应就留着表单，用同一个 ID 重试不会加出两个；
 	// 新开一张表单换一个。busy 是提交了、还没有结果
 	client string
@@ -2834,6 +2835,9 @@ func (a *app) openMemberForm(d *discDetail, id string) {
 	}
 	f.worktree = "discuss-" + randomSuffix()
 	a.disc.form = f
+	if agentCanConfigureModel(f.agent) && a.modelsSupported() {
+		a.ensureAgentModels(f.agent, false)
+	}
 }
 
 // submitMemberForm 提交成员表单：成功才关掉；失败留着表单和请求 ID，报错在错误条上，用户可以原样重试。
@@ -2905,24 +2909,38 @@ func (a *app) memberDialog(c *ui.Context) {
 				if len(choices) == 0 {
 					ui.Text(c, m.TasksNoAgents()).FontSize(fsBody).TextColor(t.TextMuted)
 				} else {
-					var labels []string
-					for _, ag := range choices {
-						labels = append(labels, agentTitle(ag))
-					}
-					sel := slices.Index(choices, f.agent)
-					prev := sel
-					segmented(c, &sel, m.DiscAgent(), labels...)
-					f.agent = choices[sel]
-					if sel != prev && editing == nil {
-						f.name = memberDefaultName(d, choices, sel)
+					pickerEscaped := a.agentModelPicker(c, agentModelPickerOpts{
+						key:       "disc-agent-model",
+						label:     m.DiscAgent(),
+						choices:   choices,
+						curAgent:  f.agent,
+						curPref:   agentLaunchPref{Model: f.model, ModelLabel: f.modelLabel, Effort: f.effort},
+						fullWidth: true,
+						hideFast:  true,
+						disabled:  f.busy,
+						onSelect: func(ag string, pref agentLaunchPref, _, _, _, _ bool) {
+							changedAgent := ag != f.agent
+							f.agent = ag
+							f.model, f.modelLabel, f.effort = pref.Model, pref.ModelLabel, pref.Effort
+							if changedAgent && editing == nil {
+								if idx := slices.Index(choices, ag); idx >= 0 {
+									f.name = memberDefaultName(d, choices, idx)
+								}
+							}
+						},
+					})
+					if pickerEscaped {
+						f.open = true
 					}
 				}
 				fieldInput(c, &f.name, m.DiscMemberNamePlaceholder()).AutoFocus()
 				fieldArea(c, &f.role, m.DiscRolePlaceholder(), 56)
-				ui.Row(c).Gap(8).Children(func() {
-					ui.Box(c).Grow(1).Basis(0).Children(func() { fieldInput(c, &f.model, m.DiscModelPlaceholder()) })
-					ui.Box(c).Grow(1).Basis(0).Children(func() { fieldInput(c, &f.effort, m.DiscEffortPlaceholder()) })
-				})
+				if agentCanConfigureModel(f.agent) && !a.modelsSupported() {
+					ui.Row(c).Gap(8).Children(func() {
+						ui.Box(c).Grow(1).Basis(0).Children(func() { fieldInput(c, &f.model, m.DiscModelPlaceholder()) })
+						ui.Box(c).Grow(1).Basis(0).Children(func() { fieldInput(c, &f.effort, m.DiscEffortPlaceholder()) })
+					})
+				}
 				wsChoices := a.byProject[d.info.ProjectID]
 				if d.info.Mirror {
 					// 加入的讨论：工作区在这台电脑上任选，只存本机
@@ -2975,8 +2993,13 @@ func (a *app) memberDialog(c *ui.Context) {
 				}
 				if pressable(accentButton(c, verb).Disabled(!ready || f.busy)).Clicked() && ready && !f.busy {
 					f.busy, f.sent = true, f.content()
+					modelName, effortName := strings.TrimSpace(f.model), strings.TrimSpace(f.effort)
+					if agentCanConfigureModel(f.agent) && a.modelsSupported() {
+						lm := a.resolvedPrefModel(f.agent, agentLaunchPref{Model: f.model, Effort: f.effort})
+						modelName, effortName = lm.Name, lm.Effort
+					}
 					params := map[string]any{"discussion": d.key, "name": strings.TrimSpace(f.name), "role": strings.TrimSpace(f.role),
-						"agent": f.agent, "model": strings.TrimSpace(f.model), "effort": strings.TrimSpace(f.effort)}
+						"agent": f.agent, "model": modelName, "effort": effortName}
 					if d.collab != nil {
 						params["access"] = f.accessValue()
 					}

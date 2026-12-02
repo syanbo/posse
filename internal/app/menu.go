@@ -132,8 +132,8 @@ func shortcutText(mods ui.Modifiers, key ui.Key) string {
 }
 
 const (
-	menuPanelOpenDelay   = 160 * time.Millisecond
-	menuPanelSwitchDelay = 220 * time.Millisecond
+	menuPanelOpenDelay   = 50 * time.Millisecond
+	menuPanelSwitchDelay = 60 * time.Millisecond
 )
 
 // menuState 是一个菜单开着时的状态，挂在打开它的元素上（ui.Local）。
@@ -462,7 +462,8 @@ func drawMenuItems(c *ui.Context, leftPanel ui.Element, m *popMenu, st *menuStat
 				if it.panel != nil {
 					if st.panelSeq == it.seq {
 						st.hoverSeq = 0
-					} else if !st.panelLocked && !st.panelHovered && st.hoverDismissed != it.seq {
+					} else if !st.panelLocked && st.hoverDismissed != it.seq {
+						// row.Hovered() 与右栏面板 Overlay 命中互斥，此处不必受上一帧残留的 st.panelHovered 阻塞
 						delay := menuPanelOpenDelay
 						if st.panelSeq != 0 {
 							delay = menuPanelSwitchDelay
@@ -477,7 +478,7 @@ func drawMenuItems(c *ui.Context, leftPanel ui.Element, m *popMenu, st *menuStat
 							st.hoverSeq = 0
 						}
 					}
-				} else if st.panelSeq != 0 && !st.panelLocked && !st.panelHovered {
+				} else if st.panelSeq != 0 && !st.panelLocked {
 					if st.hoverSeq != -1 {
 						st.hoverSeq, st.hoverSince = -1, time.Now()
 						c.After(menuPanelSwitchDelay)

@@ -1315,3 +1315,180 @@ func TestPreviewAgentLaunch(t *testing.T) {
 		savePNG(t, tt2, "agent-launch-tile-"+suffix+".png")
 	}
 }
+
+func TestUnifiedModelPickerInDiscussionAndLark(t *testing.T) {
+	// 1. 讨论成员弹窗合并 Agent + 模型为统一的 agentModelPicker：
+	//    点开级联菜单 -> 悬停展开 Claude 模型浮层 -> 选 Opus 5.5 + High（隐藏快速模式）->
+	//    Esc 逐级关闭（先关模型浮层、再关菜单、不关外层成员弹窗）。
+	a := previewApp(t)
+	a.daemon.Agents = []string{"claude", "antigravity"}
+	a.modelCatalogs = map[string]agent.ModelList{
+		"claude": sampleClaudeCatalog(),
+		"antigravity": {
+			Agent:  "antigravity",
+			Source: "cli",
+			Models: []agent.ModelOption{
+				{ID: "gemini-4-neon", Label: "Gemini 4 Neon", Efforts: []string{"low", "medium", "high", "xhigh"}},
+				{ID: "gemini-4-carbon", Label: "Gemini 4 Carbon", Efforts: []string{"low", "medium", "high"}},
+			},
+			Efforts: []string{"low", "medium", "high", "xhigh"},
+		},
+	}
+	a.disc.d = &discDetail{
+		key:  "d_1",
+		info: discSummary{Key: "d_1", ProjectID: a.projects[0].ID, WorkspaceID: a.workspaces[0].ID},
+	}
+	a.openMemberForm(a.disc.d, "")
+	m := locales.In("zh-Hans")
+	tt := newTester(func(c *ui.Context) { a.memberDialog(c) }, 920, 720)
+	settle(tt)
+	if err := tt.Click(m.DiscAgent()); err != nil {
+		t.Fatalf("open discussion unified agent+model picker: %v", err)
+	}
+	settle(tt)
+	// 触发按钮本身也显示 "Claude"，用菜单内唯一的 "Antigravity" 定位上方紧邻的 "Claude" 菜单项
+	rAgyDisc, ok := tt.Find("Antigravity")
+	if !ok {
+		t.Fatalf("missing Antigravity menu item in discussion picker: %v", tt.Texts())
+	}
+	tt.Move(rAgyDisc.X+20, rAgyDisc.Y-rAgyDisc.H/2)
+	tt.Frame()
+	time.Sleep(menuPanelOpenDelay + 30*time.Millisecond)
+	settle(tt)
+	if tt.HasText(m.LaunchFast()) {
+		t.Fatalf("discussion model picker should hide fast toggle: %v", tt.Texts())
+	}
+	if err := tt.Click("Opus 5.5"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if err := tt.Click(m.LaunchEffortHigh()); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if a.disc.form.agent != "claude" || a.disc.form.model != "claude-opus-5-5" || a.disc.form.effort != "high" {
+		t.Fatalf("discussion form agent/model/effort = %q/%q/%q, want claude/claude-opus-5-5/high", a.disc.form.agent, a.disc.form.model, a.disc.form.effort)
+	}
+	// 第一次 Esc 只收起右侧模型浮层，菜单与成员弹窗都保留
+	tt.Key(0, ui.KeyEscape)
+	settle(tt)
+	if tt.HasText(m.LaunchEffortLabel()) || !tt.HasText("Antigravity") || !a.disc.form.open {
+		t.Fatalf("1st Escape should close only model panel: open=%v texts=%v", a.disc.form.open, tt.Texts())
+	}
+	// 第二次 Esc 关闭级联菜单，外层成员弹窗仍保留
+	tt.Key(0, ui.KeyEscape)
+	settle(tt)
+	if tt.HasText("Antigravity") || !a.disc.form.open {
+		t.Fatalf("2nd Escape should close menu and keep member modal open: open=%v texts=%v", a.disc.form.open, tt.Texts())
+	}
+
+	// 2. 飞书群分身编辑器合并 Agent + 模型为统一的 larkAgentModelRow：
+	//    支持三态继承默认 / Agent 默认 / 具体模型与档位，脏标记按显式操作触发。
+	a2 := previewApp(t)
+	a2.modelCatalogs = a.modelCatalogs
+	agVal := "antigravity"
+	modelMode, effortMode := 0, 0
+	modelText, effortText := "", ""
+	modelDirty, effortDirty := false, false
+	tt2 := newTester(func(c *ui.Context) {
+		ui.Column(c).Width(560).Padding(16).Children(func() {
+			a2.larkAgentModelRow(c, "lark-cf", []string{"claude", "antigravity"}, "antigravity", "gemini-4-neon", "xhigh", true,
+				&agVal, &modelMode, &modelText, &modelDirty, &effortMode, &effortText, &effortDirty)
+		})
+	}, 900, 620)
+	settle(tt2)
+	if modelDirty || effortDirty {
+		t.Fatalf("render mutated dirty flags: modelDirty=%v effortDirty=%v", modelDirty, effortDirty)
+	}
+	if !tt2.HasText(m.LarkInherit()) {
+		t.Fatalf("lark chat picker missing inherit label: %v", tt2.Texts())
+	}
+	if err := tt2.Click("Antigravity"); err != nil {
+		t.Fatalf("open lark unified agent+model picker: %v", err)
+	}
+	settle(tt2)
+	// 触发按钮本身也显示 "Antigravity"，用菜单内唯一的 "Claude" 定位下方紧邻的 "Antigravity" 菜单项
+	rClaudeLark, ok := tt2.Find("Claude")
+	if !ok {
+		t.Fatalf("missing Claude menu item in lark picker: %v", tt2.Texts())
+	}
+	tt2.Move(rClaudeLark.X+20, rClaudeLark.Y+rClaudeLark.H+rClaudeLark.H/2)
+	tt2.Frame()
+	time.Sleep(menuPanelOpenDelay + 30*time.Millisecond)
+	settle(tt2)
+	// 选择 Carbon（不支持父级继承的 xhigh）：自动把继承中的档位切为 Agent 默认并标脏
+	if err := tt2.Click("Gemini 4 Carbon"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt2)
+	if agVal != "antigravity" || modelMode != 2 || modelText != "gemini-4-carbon" || !modelDirty {
+		t.Fatalf("lark carbon model state unexpected: agent=%q mode=%d text=%q dirty=%v", agVal, modelMode, modelText, modelDirty)
+	}
+	if effortMode != 1 || effortText != "" || !effortDirty {
+		t.Fatalf("lark incompatible inherited xhigh should reset to agent default: mode=%d text=%q dirty=%v", effortMode, effortText, effortDirty)
+	}
+	// 点击「恢复默认」切回双继承态
+	if err := tt2.Click(m.CommonResetToDefault()); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt2)
+	if modelMode != 0 || effortMode != 0 || modelText != "" || effortText != "" {
+		t.Fatalf("reset to default did not restore inherit state: model=(%d,%q) effort=(%d,%q)", modelMode, modelText, effortMode, effortText)
+	}
+}
+
+func TestMenuPanelHoverSwitchFromOpenPanel(t *testing.T) {
+	// 指针从下方已展开项的浮层（Antigravity）直接移回上方菜单项（Claude）时，
+	// 不得被上一帧残留的 st.panelHovered 阻断计时器启动，应在 menuPanelSwitchDelay 后立刻切换。
+	a := previewApp(t)
+	a.home = t.TempDir()
+	a.daemon.Agents = []string{"claude", "antigravity"}
+	a.modelCatalogs = map[string]agent.ModelList{
+		"claude": sampleClaudeCatalog(),
+		"antigravity": {
+			Agent:  "antigravity",
+			Source: "cli",
+			Models: []agent.ModelOption{
+				{ID: "gemini-4-neon", Label: "Gemini 4 Neon", Efforts: []string{"low", "high"}},
+			},
+			Efforts: []string{"low", "high"},
+		},
+	}
+	w := a.workspaces[0]
+	tt := newTester(func(ctx *ui.Context) {
+		ui.Box(ctx).Size(900, 600).Padding(16).Children(func() {
+			a.newTerminalButton(ctx, &w, 0)
+		})
+	}, 900, 600)
+	tt.Frame()
+	if err := tt.Click("新建终端"); err != nil {
+		t.Fatal(err)
+	}
+	rAgy, ok := tt.Find("Antigravity")
+	if !ok {
+		t.Fatal("missing Antigravity menu item")
+	}
+	tt.Move(rAgy.X+20, rAgy.Y+rAgy.H/2)
+	tt.Frame()
+	time.Sleep(menuPanelOpenDelay + 20*time.Millisecond)
+	tt.Frame()
+	rNeon, ok := tt.Find("Gemini 4 Neon")
+	if !ok {
+		t.Fatalf("Antigravity panel did not open: %v", tt.Texts())
+	}
+	// 先把指针移入 Antigravity 面板内，让 st.panelHovered 置 true
+	tt.Move(rNeon.X+rNeon.W/2, rNeon.Y+rNeon.H/2)
+	tt.Frame()
+	// 再直接移到排在 Antigravity 之前的 Claude 行，并停止移动
+	rClaude, ok := tt.Find("Claude")
+	if !ok {
+		t.Fatal("missing Claude menu item")
+	}
+	tt.Move(rClaude.X+20, rClaude.Y+rClaude.H/2)
+	tt.Frame()
+	time.Sleep(menuPanelSwitchDelay + 25*time.Millisecond)
+	tt.Frame()
+	if !tt.HasText("Opus 5.5") {
+		t.Fatalf("panel failed to switch from Antigravity to Claude promptly: %v", tt.Texts())
+	}
+}

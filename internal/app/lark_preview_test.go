@@ -46,17 +46,6 @@ func TestPreviewLarkSettings(t *testing.T) {
 			statuses: map[string]lark.BotStatus{
 				"lbot_works": {ID: "lbot_works", Running: true, MsgReady: true, CardReady: true},
 			},
-			models: map[string]agent.ModelList{
-				"antigravity": {
-					Agent:  "antigravity",
-					Source: "cli",
-					Models: []agent.ModelOption{
-						{ID: "gemini-4-neon", Label: "Gemini 4 Neon", Efforts: []string{"low", "medium", "high", "xhigh"}},
-						{ID: "claude-opus-5-5", Label: "Claude Opus 5.5", Efforts: []string{"low", "medium", "high"}},
-					},
-					Efforts: []string{"low", "medium", "high", "xhigh", "max"},
-				},
-			},
 			chatEditing:    true,
 			chatEditIsNew:  true,
 			chatBotID:      "lbot_works",
@@ -75,6 +64,17 @@ func TestPreviewLarkSettings(t *testing.T) {
 			},
 			chatDraft: lark.ChatOverride{
 				ChatID: "oc_reverse_9999", Name: "外挂逆向分析", WorkspaceID: "w7", Agent: "antigravity", NoMention: true,
+			},
+		}
+		a.modelCatalogs = map[string]agent.ModelList{
+			"antigravity": {
+				Agent:  "antigravity",
+				Source: "cli",
+				Models: []agent.ModelOption{
+					{ID: "gemini-4-neon", Label: "Gemini 4 Neon", Efforts: []string{"low", "medium", "high", "xhigh"}},
+					{ID: "claude-opus-5-5", Label: "Claude Opus 5.5", Efforts: []string{"low", "medium", "high"}},
+				},
+				Efforts: []string{"low", "medium", "high", "xhigh", "max"},
 			},
 		}
 		savePNG(t, newPreviewTesterSize(a, dark, 1200, 1060), "settings-lark-"+suffix+".png")

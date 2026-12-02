@@ -39,7 +39,7 @@ type larkUIState struct {
 	botWSPicking   bool
 	botWSErr       string
 	draft          lark.BotConfig
-	botModelMode   int // 1=使用 Agent 默认 | 2=列表指定 | 3=自定义
+	botModelMode   int // 1=使用 Agent 默认 | 2=指定模型
 	botModelText   string
 	botEffortMode  int // 1=默认 | 2=指定档位
 	botEffortText  string
@@ -57,7 +57,7 @@ type larkUIState struct {
 	chatEditIsNew   bool
 	chatBotID       string
 	chatDraft       lark.ChatOverride
-	chatModelMode   int // 0=继承默认 | 1=使用 Agent 默认 | 2=列表指定 | 3=自定义
+	chatModelMode   int // 0=继承默认 | 1=使用 Agent 默认 | 2=指定模型
 	chatModelText   string
 	chatEffortMode  int // 0=继承默认 | 1=使用 Agent 默认 | 2=指定档位
 	chatEffortText  string
@@ -78,11 +78,6 @@ type larkUIState struct {
 	chatListErr     string
 	chatListHasMore bool
 	chatList        []lark.ChatInfo
-
-	// 按 Agent 缓存的本机可用模型列表
-	models        map[string]agent.ModelList
-	modelsLoading map[string]bool
-	modelsReqID   map[string]uint64
 }
 
 func (a *app) loadLark() {
@@ -250,56 +245,6 @@ func (a *app) deleteLarkChat(botID, chatID string) {
 	}()
 }
 
-func (a *app) loadLarkAgentModels(agentName string, refresh bool) {
-	name := agent.NormalizeName(agentName)
-	if a.c == nil || name == "" {
-		return
-	}
-	l := &a.lark
-	if l.models == nil {
-		l.models = map[string]agent.ModelList{}
-	}
-	if l.modelsLoading == nil {
-		l.modelsLoading = map[string]bool{}
-	}
-	if l.modelsReqID == nil {
-		l.modelsReqID = map[string]uint64{}
-	}
-	if l.modelsLoading[name] {
-		return
-	}
-	if !refresh {
-		if _, ok := l.models[name]; ok {
-			return
-		}
-	}
-	l.modelsReqID[name]++
-	reqID := l.modelsReqID[name]
-	l.modelsLoading[name] = true
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 16*time.Second)
-		var out agent.ModelList
-		err := a.c.Call(ctx, "agent.models", map[string]any{
-			"agent":   name,
-			"refresh": refresh,
-		}, &out)
-		cancel()
-		a.update(func() {
-			if a.lark.modelsReqID[name] != reqID {
-				return
-			}
-			a.lark.modelsLoading[name] = false
-			if err != nil {
-				out = agent.ModelList{Agent: name, Error: err.Error()}
-			}
-			if out.Agent == "" {
-				out.Agent = name
-			}
-			a.lark.models[name] = out
-		})
-	}()
-}
-
 func (a *app) openLarkBotEditor(bot lark.BotConfig) {
 	l := &a.lark
 	a.closeLarkChatEditor()
@@ -335,7 +280,7 @@ func (a *app) openLarkBotEditor(bot lark.BotConfig) {
 		l.botEffortText = dispEffort
 	}
 	l.editing = true
-	a.loadLarkAgentModels(l.draft.Agent, false)
+	a.ensureAgentModels(l.draft.Agent, false)
 }
 
 func (a *app) closeLarkBotEditor() {
@@ -442,7 +387,7 @@ func (a *app) openLarkChatEditor(botID string, ov lark.ChatOverride, isNew bool)
 		l.chatListErr = ""
 		a.loadLarkBotChats(botID)
 	}
-	a.loadLarkAgentModels(effAgent, false)
+	a.ensureAgentModels(effAgent, false)
 }
 
 func (a *app) toggleLarkBot(id string, on bool) {
@@ -707,39 +652,12 @@ func (a *app) larkBotEditor(c *ui.Context) {
 				agents = append(agents, ag)
 			}
 		}
-		if len(agents) > 0 {
-			agLabels := make([]string, 0, len(agents))
-			agByLabel := map[string]string{}
-			agSel := ""
-			for _, ag := range agents {
-				lbl := agentTitle(ag)
-				agLabels = append(agLabels, lbl)
-				agByLabel[lbl] = ag
-				if ag == d.Agent {
-					agSel = lbl
-				}
-			}
-			if agSel == "" {
-				agSel = agLabels[0]
-			}
-			settingsRow(c, m.LarkFieldAgent(), func() {
-				if ui.Select(c.Key("lark-f-agent"), &agSel, agLabels).Changed() {
-					if ag := agByLabel[agSel]; ag != "" && ag != d.Agent {
-						d.Agent = ag
-						d.Model = ""
-						d.Effort = ""
-						a.lark.botModelMode = 1
-						a.lark.botModelText = ""
-						a.lark.botEffortMode = 1
-						a.lark.botEffortText = ""
-						a.lark.botModelDirty = true
-						a.lark.botEffortDirty = true
-						a.loadLarkAgentModels(ag, false)
-					}
-				}
-			})
+		if d.Agent != "" && !slices.Contains(agents, d.Agent) {
+			agents = append(agents, d.Agent)
 		}
-		a.larkModelEffortFields(c, "lark-f", d.Agent, "", "", false, false, false, &a.lark.botModelMode, &a.lark.botModelText, &a.lark.botModelDirty, &a.lark.botEffortMode, &a.lark.botEffortText, &a.lark.botEffortDirty)
+		a.larkAgentModelRow(c, "lark-f", agents, "", "", "", false, &d.Agent,
+			&a.lark.botModelMode, &a.lark.botModelText, &a.lark.botModelDirty,
+			&a.lark.botEffortMode, &a.lark.botEffortText, &a.lark.botEffortDirty)
 		permIdx := 0
 		if d.PermissionMode == lark.PermSkip {
 			permIdx = 1
@@ -961,61 +879,16 @@ func (a *app) larkChatEditor(c *ui.Context) {
 				agents = append(agents, ag)
 			}
 		}
-		if len(agents) > 0 {
-			agLabels := make([]string, 0, len(agents)+1)
-			agIDs := make([]string, 0, len(agents)+1)
-			agLabels = append(agLabels, m.LarkInherit())
-			agIDs = append(agIDs, "")
-			agSel := agLabels[0]
-			for _, ag := range agents {
-				lbl := agentTitle(ag)
-				agLabels = append(agLabels, lbl)
-				agIDs = append(agIDs, ag)
-				if ag == d.Agent {
-					agSel = lbl
-				}
-			}
-			settingsRow(c, m.LarkFieldAgent(), func() {
-				if ui.Select(c.Key("lark-cf-agent"), &agSel, agLabels).Changed() {
-					for i, lbl := range agLabels {
-						if lbl == agSel {
-							if agIDs[i] != d.Agent {
-								d.Agent = agIDs[i]
-								if d.Agent != "" && d.Agent != parentBot.Agent {
-									l.chatModelMode = 1
-									l.chatEffortMode = 1
-								} else {
-									l.chatModelMode = 0
-									l.chatEffortMode = 0
-								}
-								l.chatModelText = ""
-								l.chatEffortText = ""
-								l.chatModelDirty = true
-								l.chatEffortDirty = true
-								effAg := d.Agent
-								if effAg == "" {
-									effAg = parentBot.Agent
-								}
-								a.loadLarkAgentModels(effAg, false)
-							}
-							break
-						}
-					}
-				}
-			})
+		if d.Agent != "" && !slices.Contains(agents, d.Agent) {
+			agents = append(agents, d.Agent)
 		}
-
-		// 4b. 模型与思考深度
+		a.larkAgentModelRow(c, "lark-cf", agents, parentBot.Agent, parentBot.Model, parentBot.Effort, true, &d.Agent,
+			&l.chatModelMode, &l.chatModelText, &l.chatModelDirty,
+			&l.chatEffortMode, &l.chatEffortText, &l.chatEffortDirty)
 		effAgent := d.Agent
 		if effAgent == "" {
 			effAgent = parentBot.Agent
 		}
-		canInheritModel := d.Agent == "" || d.Agent == parentBot.Agent
-		parentModel, parentEffort := "", ""
-		if canInheritModel {
-			parentModel, parentEffort = parentBot.Model, parentBot.Effort
-		}
-		a.larkModelEffortFields(c, "lark-cf", effAgent, parentModel, parentEffort, true, d.Agent == "", canInheritModel, &l.chatModelMode, &l.chatModelText, &l.chatModelDirty, &l.chatEffortMode, &l.chatEffortText, &l.chatEffortDirty)
 
 		// 5. 免 @ 直接触发开关
 		ui.Column(c).Gap(2).Children(func() {
@@ -1207,291 +1080,163 @@ func larkModelSummary(m locales.Messages, model, effort string) string {
 	return lark.FormatModelLabel("", model, effort)
 }
 
-// larkModelEffortFields 渲染机器人或群分身编辑器里的「模型」与「思考深度」两行控件。
-// 渲染期不主动改写用户草稿；仅在用户显式切换模型/档位时更新草稿与脏标记。
-func (a *app) larkModelEffortFields(
+// larkAgentModelRow 将「默认 Agent」与「模型 / 思考深度」合并为单项统一选择器（复用 agentModelPicker）；
+// 群分身未固定 Agent 时额外保留「继承默认 / 使用 Agent 默认」两态选择，防止父级换 Agent 后模型串扰。
+func (a *app) larkAgentModelRow(
 	c *ui.Context,
-	keyPrefix, agentName, parentModel, parentEffort string,
-	isChat, agentInherited, canInherit bool,
+	keyPrefix string,
+	agents []string,
+	parentAgent, parentModel, parentEffort string,
+	isChat bool,
+	agentVal *string,
 	modelMode *int, modelText *string, modelDirty *bool,
 	effortMode *int, effortText *string, effortDirty *bool,
 ) {
 	t, m := c.Theme(), L(c)
-	normAgent := agent.NormalizeName(agentName)
-	list := a.lark.models[normAgent]
-	loading := a.lark.modelsLoading[normAgent]
+	curAgent := *agentVal
+	normAgent := agent.NormalizeName(curAgent)
+	canInherit := isChat && (curAgent == "" || normAgent == agent.NormalizeName(parentAgent))
+	modelInh := canInherit && *modelMode == 0
+	effortInh := canInherit && *effortMode == 0
 
-	// 群分身且 Agent 选「继承」：只能选「继承默认」或「使用 Agent 默认」，防止父级换 Agent 后模型串扰
-	if isChat && agentInherited {
-		mLabels := []string{m.LarkInherit(), m.LarkModelAgentDefault()}
-		mSel := mLabels[0]
-		if *modelMode == 1 {
-			mSel = mLabels[1]
-		}
-		settingsRow(c, m.LarkFieldModel(), func() {
-			if ui.Select(c.Key(keyPrefix+"-model"), &mSel, mLabels).Changed() {
-				if mSel == mLabels[1] {
-					*modelMode = 1
-				} else {
-					*modelMode = 0
+	curPref := agentLaunchPref{}
+	if !modelInh && *modelMode >= 2 {
+		curPref.Model = strings.TrimSpace(*modelText)
+	}
+	if !effortInh && *effortMode >= 2 {
+		curPref.Effort = strings.TrimSpace(*effortText)
+	}
+
+	// 检查继承父级档位或既有显式档位是否与当前选中模型冲突
+	var warn string
+	if curAgent != "" && agentCanConfigureModel(normAgent) {
+		list := a.modelCatalogs[normAgent]
+		capPref := curPref
+		if modelInh && strings.TrimSpace(parentModel) != "" {
+			lookup := strings.TrimSpace(parentModel)
+			if normAgent == "antigravity" {
+				if base, _, ok := agent.SplitAntigravityModelEffort(lookup); ok {
+					lookup = base
 				}
-				*modelText = ""
-				*modelDirty = true
 			}
-		})
-		eLabels := []string{m.LarkInherit(), m.LarkModelAgentDefault()}
-		eSel := eLabels[0]
-		if *effortMode == 1 {
-			eSel = eLabels[1]
+			capPref.Model = lookup
 		}
-		ui.Column(c).Gap(2).Children(func() {
-			settingsRow(c, m.LarkFieldEffort(), func() {
-				if ui.Select(c.Key(keyPrefix+"-effort"), &eSel, eLabels).Changed() {
-					if eSel == eLabels[1] {
-						*effortMode = 1
-					} else {
-						*effortMode = 0
-					}
-					*effortText = ""
-					*effortDirty = true
-				}
-			})
-			ui.Text(c, m.LarkModelPinAgentHint()).FontSize(fsSmall).TextColor(t.TextMuted)
-		})
-		return
+		_, capOpt, availEfforts, _ := effectiveLaunchCap(normAgent, list, capPref)
+		inheritedConflict := canInherit && effortInh && parentEffort != "" &&
+			capOpt != nil && !slices.ContainsFunc(availEfforts, func(e string) bool { return strings.EqualFold(e, parentEffort) })
+		staleExplicit := !effortInh && curPref.Effort != "" &&
+			capOpt != nil && !slices.ContainsFunc(availEfforts, func(e string) bool { return strings.EqualFold(e, curPref.Effort) })
+		if inheritedConflict || (len(availEfforts) == 0 && staleExplicit) {
+			warn = m.LarkEffortNotSupported()
+		}
 	}
 
-	// 构造模型下拉项（按索引映射，避免重名标签串扰）
-	var mLabels []string
-	var mModes []int
-	var mIDs []string
-	if isChat && canInherit {
-		mLabels = append(mLabels, m.LarkInherit())
-		mModes = append(mModes, 0)
-		mIDs = append(mIDs, "")
-	}
-	mLabels = append(mLabels, m.LarkModelAgentDefault())
-	mModes = append(mModes, 1)
-	mIDs = append(mIDs, "")
-
-	labelCount := map[string]int{}
-	for _, opt := range list.Models {
-		lbl := opt.Label
-		if lbl == "" {
-			lbl = opt.ID
-		}
-		labelCount[lbl]++
-	}
-	var matchedOpt *agent.ModelOption
-	selectedIdx := 0
-	for i := range list.Models {
-		opt := list.Models[i]
-		lbl := opt.Label
-		if lbl == "" {
-			lbl = opt.ID
-		}
-		if labelCount[lbl] > 1 {
-			lbl = lbl + " (" + opt.ID + ")"
-		}
-		idx := len(mLabels)
-		mLabels = append(mLabels, lbl)
-		mModes = append(mModes, 2)
-		mIDs = append(mIDs, opt.ID)
-		if *modelMode == 2 && agent.OptionMatchesID(opt, *modelText) {
-			selectedIdx = idx
-			matchedOpt = &list.Models[i]
-		}
-	}
-	customIdx := len(mLabels)
-	mLabels = append(mLabels, m.LarkModelCustom())
-	mModes = append(mModes, 3)
-	mIDs = append(mIDs, "")
-
-	curModelMode := *modelMode
-	if curModelMode == 0 && !(isChat && canInherit) {
-		curModelMode = 1
-	}
-	switch curModelMode {
-	case 0:
-		selectedIdx = 0
-	case 1:
-		for i, md := range mModes {
-			if md == 1 {
-				selectedIdx = i
-				break
-			}
-		}
-	case 2:
-		if matchedOpt == nil && *modelText != "" {
-			selectedIdx = customIdx
-		}
-	case 3:
-		selectedIdx = customIdx
-	}
-
-	mSel := mLabels[selectedIdx]
-	ui.Column(c).Gap(6).Children(func() {
-		settingsRow(c, m.LarkFieldModel(), func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				if ui.Select(c.Key(keyPrefix+"-model"), &mSel, mLabels).Changed() {
-					for i, lbl := range mLabels {
-						if lbl == mSel {
-							*modelMode = mModes[i]
-							*modelDirty = true
-							if mModes[i] == 2 {
-								*modelText = mIDs[i]
-								// 切换到具体模型时，若当前有效档位（显式或继承自父级）不被新模型支持，切回默认
-								var newOpt *agent.ModelOption
-								for j := range list.Models {
-									if list.Models[j].ID == mIDs[i] {
-										newOpt = &list.Models[j]
-										break
-									}
-								}
-								if newOpt != nil {
-									effVal := ""
-									if *effortMode == 2 {
-										effVal = *effortText
-									} else if isChat && canInherit && *effortMode == 0 {
-										effVal = parentEffort
-									}
-									if effVal != "" && !slices.Contains(newOpt.Efforts, effVal) {
-										*effortMode = 1
-										*effortText = ""
-										*effortDirty = true
-									}
-								}
-							} else if mModes[i] <= 1 {
-								*modelText = ""
-							}
-							break
+	ui.Column(c).Gap(2).Children(func() {
+		settingsRow(c, m.LarkFieldAgent(), func() {
+			a.agentModelPicker(c, agentModelPickerOpts{
+				key:           keyPrefix + "-agent-model",
+				label:         m.LarkFieldAgent(),
+				choices:       agents,
+				curAgent:      curAgent,
+				curPref:       curPref,
+				hideFast:      true,
+				allowInherit:  isChat,
+				modelInherit:  modelInh,
+				effortInherit: effortInh,
+				parentAgent:   parentAgent,
+				parentModel:   parentModel,
+				parentEffort:  parentEffort,
+				onSelect: func(nextAgent string, nextPref agentLaunchPref, nextModelInh, nextEffortInh, modelChanged, effortChanged bool) {
+					nextNorm := agent.NormalizeName(nextAgent)
+					nextCanInh := isChat && (nextAgent == "" || nextNorm == agent.NormalizeName(parentAgent))
+					*agentVal = nextAgent
+					if modelChanged {
+						*modelDirty = true
+						switch {
+						case nextCanInh && nextModelInh:
+							*modelMode = 0
+							*modelText = ""
+						case strings.TrimSpace(nextPref.Model) == "":
+							*modelMode = 1
+							*modelText = ""
+						default:
+							*modelMode = 2
+							*modelText = strings.TrimSpace(nextPref.Model)
 						}
 					}
-				}
-				if !loading && pressable(textButton(c.Key(keyPrefix+"-model-refresh"), m.LarkRefresh())).Clicked() {
-					a.loadLarkAgentModels(normAgent, true)
-				}
+					if effortChanged {
+						*effortDirty = true
+						switch {
+						case nextCanInh && nextEffortInh:
+							*effortMode = 0
+							*effortText = ""
+						case strings.TrimSpace(nextPref.Effort) == "" || nextNorm == "cursor":
+							*effortMode = 1
+							*effortText = ""
+						default:
+							*effortMode = 2
+							*effortText = strings.TrimSpace(nextPref.Effort)
+						}
+					}
+					if nextNorm != "" {
+						a.ensureAgentModels(nextNorm, false)
+					}
+				},
 			})
 		})
-		if selectedIdx == customIdx {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Spacer(c)
-				before := *modelText
-				fieldInputSized(c.Key(keyPrefix+"-model-custom"), modelText, m.LarkModelCustomPlaceholder(), sz(280), sz(120))
-				if *modelText != before {
-					*modelDirty = true
-				}
-			})
-		}
-		if loading {
-			ui.Text(c, m.LarkModelLoading()).FontSize(fsSmall).TextColor(t.TextMuted)
-		} else if list.Error != "" {
-			ui.Text(c, errtext.Text(errors.New(list.Error))).FontSize(fsSmall).TextColor(t.Danger)
+		if warn != "" {
+			ui.Text(c, warn).FontSize(fsSmall).TextColor(t.Danger)
 		}
 	})
 
-	// 思考深度下拉（按当前 Agent 与已选模型过滤可用档位；不在渲染期清空已有草稿）
-	if normAgent == "cursor" {
-		ui.Column(c).Gap(2).Children(func() {
-			settingsRow(c, m.LarkFieldEffort(), func() {
-				ui.Text(c, m.LarkEffortIncludedInModel()).FontSize(fsSmall).TextColor(t.TextMuted)
-			})
-		})
-		return
+	if isChat && *agentVal == "" {
+		a.larkInheritedModelFields(c, keyPrefix, modelMode, modelText, modelDirty, effortMode, effortText, effortDirty)
 	}
+}
 
-	// 群分身模型选「继承默认」时，按父级模型查找对应的档位能力（避免 Carbon 继承时误展示 xhigh）
-	effMatchedOpt := matchedOpt
-	if effMatchedOpt == nil && isChat && canInherit && curModelMode == 0 && parentModel != "" {
-		lookup := parentModel
-		if normAgent == "antigravity" {
-			if base, _, ok := agent.SplitAntigravityModelEffort(parentModel); ok {
-				lookup = base
+// larkInheritedModelFields 在群分身未固定 Agent 时展示模型/档位的两态开关（继承默认 / 使用 Agent 默认），
+// 防止父级换 Agent 后模型串扰。
+func (a *app) larkInheritedModelFields(
+	c *ui.Context,
+	keyPrefix string,
+	modelMode *int, modelText *string, modelDirty *bool,
+	effortMode *int, effortText *string, effortDirty *bool,
+) {
+	t, m := c.Theme(), L(c)
+	mLabels := []string{m.LarkInherit(), m.LarkModelAgentDefault()}
+	mSel := mLabels[0]
+	if *modelMode == 1 {
+		mSel = mLabels[1]
+	}
+	settingsRow(c, m.LarkFieldModel(), func() {
+		if ui.Select(c.Key(keyPrefix+"-model"), &mSel, mLabels).Changed() {
+			if mSel == mLabels[1] {
+				*modelMode = 1
+			} else {
+				*modelMode = 0
 			}
+			*modelText = ""
+			*modelDirty = true
 		}
-		for i := range list.Models {
-			if agent.OptionMatchesID(list.Models[i], lookup) {
-				effMatchedOpt = &list.Models[i]
-				break
-			}
-		}
+	})
+	eLabels := []string{m.LarkInherit(), m.LarkModelAgentDefault()}
+	eSel := eLabels[0]
+	if *effortMode == 1 {
+		eSel = eLabels[1]
 	}
-
-	var availEfforts []string
-	if effMatchedOpt != nil {
-		availEfforts = effMatchedOpt.Efforts
-	} else if len(list.Efforts) > 0 {
-		availEfforts = list.Efforts
-	} else {
-		availEfforts = agent.DefaultEfforts(normAgent)
-	}
-	inheritedConflict := isChat && canInherit && *effortMode == 0 && parentEffort != "" &&
-		effMatchedOpt != nil && !slices.Contains(availEfforts, parentEffort)
-	staleExplicit := *effortMode == 2 && *effortText != "" && !slices.Contains(availEfforts, *effortText)
-	if len(availEfforts) == 0 && !inheritedConflict && !staleExplicit {
-		settingsRow(c, m.LarkFieldEffort(), func() {
-			ui.Text(c, m.LarkEffortNotSupported()).FontSize(fsSmall).TextColor(t.TextMuted)
-		})
-		return
-	}
-
-	var eLabels []string
-	var eModes []int
-	var eVals []string
-	if isChat && canInherit {
-		eLabels = append(eLabels, m.LarkInherit())
-		eModes = append(eModes, 0)
-		eVals = append(eVals, "")
-	}
-	eLabels = append(eLabels, m.LarkEffortDefault())
-	eModes = append(eModes, 1)
-	eVals = append(eVals, "")
-	eSelectedIdx := 0
-	for _, ef := range availEfforts {
-		idx := len(eLabels)
-		eLabels = append(eLabels, ef)
-		eModes = append(eModes, 2)
-		eVals = append(eVals, ef)
-		if *effortMode == 2 && *effortText == ef {
-			eSelectedIdx = idx
-		}
-	}
-	// 保留尚未出现在候选中的已有档位草稿，避免加载中或刷新时静默丢失
-	if *effortMode == 2 && *effortText != "" && !slices.Contains(availEfforts, *effortText) {
-		eSelectedIdx = len(eLabels)
-		eLabels = append(eLabels, *effortText)
-		eModes = append(eModes, 2)
-		eVals = append(eVals, *effortText)
-	}
-	curEffortMode := *effortMode
-	if curEffortMode == 0 && !(isChat && canInherit) {
-		curEffortMode = 1
-	}
-	if curEffortMode == 1 {
-		for i, md := range eModes {
-			if md == 1 {
-				eSelectedIdx = i
-				break
-			}
-		}
-	}
-	eSel := eLabels[eSelectedIdx]
 	ui.Column(c).Gap(2).Children(func() {
 		settingsRow(c, m.LarkFieldEffort(), func() {
 			if ui.Select(c.Key(keyPrefix+"-effort"), &eSel, eLabels).Changed() {
-				for i, lbl := range eLabels {
-					if lbl == eSel {
-						*effortMode = eModes[i]
-						*effortText = eVals[i]
-						*effortDirty = true
-						break
-					}
+				if eSel == eLabels[1] {
+					*effortMode = 1
+				} else {
+					*effortMode = 0
 				}
+				*effortText = ""
+				*effortDirty = true
 			}
 		})
-		if inheritedConflict || (len(availEfforts) == 0 && staleExplicit) {
-			ui.Text(c, m.LarkEffortNotSupported()).FontSize(fsSmall).TextColor(t.Danger)
-		}
+		ui.Text(c, m.LarkModelPinAgentHint()).FontSize(fsSmall).TextColor(t.TextMuted)
 	})
 }
 

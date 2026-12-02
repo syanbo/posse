@@ -398,12 +398,29 @@ type agentLaunchPanelOpts struct {
 	pref           *agentLaunchPref
 	submitLabel    string
 	showPrompt     bool
+	hideFast       bool
+	allowInherit   bool
+	modelInherit   *bool
+	effortInherit  *bool
+	parentModel    string
+	parentEffort   string
+	onChange       func(modelChanged, effortChanged bool)
 	closeOnOutside bool
 	fresh          bool
 	attach         ui.Anchor // 零值默认右侧展开
 	target         ui.Anchor
 	onLaunch       func(agentLaunchPref, string)
 	onEscape       func()
+}
+
+type modelChipOpts struct {
+	hideFast      bool
+	allowInherit  bool
+	modelInherit  *bool
+	effortInherit *bool
+	parentModel   string
+	parentEffort  string
+	onChange      func(modelChanged, effortChanged bool)
 }
 
 // agentLaunchOverlay 以独立 ui.Overlay + AttachTo 画出模型/档位/快速/提示词浮层：
@@ -441,6 +458,13 @@ func (a *app) drawAgentLaunchContent(c *ui.Context, panel ui.Element, opts agent
 	loading := a.modelLoading[name]
 	pref := opts.pref.clone()
 	models := agent.DisplayModels(list)
+	modelInheriting := opts.allowInherit && opts.modelInherit != nil && *opts.modelInherit
+	effortInheriting := opts.allowInherit && opts.effortInherit != nil && *opts.effortInherit
+	notifyChange := func(modelChanged, effortChanged bool) {
+		if opts.onChange != nil && (modelChanged || effortChanged) {
+			opts.onChange(modelChanged, effortChanged)
+		}
+	}
 
 	// 兼容已记忆的旧短别名或 Cursor 平铺 ID，匹配对应展示模型
 	selOpt := agent.FindDisplayModel(list, pref.Model)
@@ -450,6 +474,9 @@ func (a *app) drawAgentLaunchContent(c *ui.Context, panel ui.Element, opts agent
 	}
 
 	applyChange := func(next agentLaunchPref, targetOpt *agent.ModelOption) {
+		if opts.hideFast {
+			next.Fast = nil
+		}
 		// 对 Cursor 聚合模型：无论是显式选组，还是模型留「默认」但对默认组覆写了档位/快速模式，
 		// 都持久化实际可直传给 cursor-agent 的真实变体 ID（同时保留 ModelLabel/Effort/Fast 供摘要与回显），
 		// 避免冷启动未拉取模型列表时一键直启丢失默认组覆写或传出不存在的合成组 ID。
@@ -512,19 +539,44 @@ func (a *app) drawAgentLaunchContent(c *ui.Context, panel ui.Element, opts agent
 		selectOption := func(opt agent.ModelOption) {
 			next := pref
 			next.Model, next.ModelLabel = opt.ID, opt.Label
-			if len(opt.Efforts) == 0 || (next.Effort != "" && !slices.Contains(opt.Efforts, next.Effort)) {
-				next.Effort = ""
+			effortChanged := false
+			if opts.modelInherit != nil {
+				*opts.modelInherit = false
+				modelInheriting = false
+			}
+			if effortInheriting {
+				if pe := strings.TrimSpace(opts.parentEffort); pe != "" && len(opt.Efforts) > 0 && !slices.ContainsFunc(opt.Efforts, func(e string) bool { return strings.EqualFold(e, pe) }) {
+					*opts.effortInherit = false
+					effortInheriting = false
+					next.Effort = ""
+					effortChanged = true
+				}
+			} else if len(opt.Efforts) == 0 || (next.Effort != "" && !slices.ContainsFunc(opt.Efforts, func(e string) bool { return strings.EqualFold(e, next.Effort) })) {
+				if next.Effort != "" {
+					next.Effort = ""
+					effortChanged = true
+				}
 			}
 			next.Fast = retainedFastOverride(name, list, &opt, next.Effort, next.Fast)
 			applyChange(next, &opt)
+			notifyChange(true, effortChanged)
 		}
 		selectCustom := func(customID string) {
 			next := pref
 			next.Model, next.ModelLabel = customID, customID
+			effortChanged := false
+			if opts.modelInherit != nil {
+				*opts.modelInherit = false
+				modelInheriting = false
+			}
 			if name == "cursor" {
+				if next.Effort != "" {
+					effortChanged = true
+				}
 				next.Effort, next.Fast = "", nil
 			}
 			applyChange(next, nil)
+			notifyChange(true, effortChanged)
 		}
 		if searchSubmitted && query != "" {
 			// 优先精确命中 ID / 别名 / 展示名，再退回首个模糊匹配或自定义 ID
@@ -565,25 +617,77 @@ func (a *app) drawAgentLaunchContent(c *ui.Context, panel ui.Element, opts agent
 			Margin(0, -launchPanelPad, 0, 0).Padding(0, launchModelScrollGutter, 0, 0).Children(func() {
 			ui.Row(c).Gap(launchModelGap).Wrap().Role(ui.RoleRadioGroup).Children(func() {
 				if lowQ == "" {
-					drawModelChip(c, "default", m.CommonDefault(), defaultHint, selID == "", func() {
+					if opts.allowInherit && opts.modelInherit != nil {
+						parentHint := ""
+						if pm := strings.TrimSpace(opts.parentModel); pm != "" {
+							lookup := pm
+							if name == "antigravity" {
+								if base, _, ok := agent.SplitAntigravityModelEffort(pm); ok {
+									lookup = base
+								}
+							}
+							if po := agent.FindDisplayModel(list, lookup); po != nil && po.Label != "" {
+								parentHint = po.Label
+							} else {
+								parentHint = pm
+							}
+						}
+						drawModelChip(c, "inherit", m.LarkInherit(), parentHint, modelInheriting, func() {
+							*opts.modelInherit = true
+							modelInheriting = true
+							next := pref
+							next.Model, next.ModelLabel = "", ""
+							effortChanged := false
+							if !effortInheriting && next.Effort != "" && strings.TrimSpace(opts.parentModel) != "" {
+								lookup := strings.TrimSpace(opts.parentModel)
+								if name == "antigravity" {
+									if base, _, ok := agent.SplitAntigravityModelEffort(lookup); ok {
+										lookup = base
+									}
+								}
+								if po := agent.FindDisplayModel(list, lookup); po != nil && len(po.Efforts) > 0 &&
+									!slices.ContainsFunc(po.Efforts, func(e string) bool { return strings.EqualFold(e, next.Effort) }) {
+									next.Effort = ""
+									effortChanged = true
+								}
+							}
+							applyChange(next, nil)
+							notifyChange(true, effortChanged)
+						})
+					}
+					defLabel := m.CommonDefault()
+					if opts.allowInherit {
+						defLabel = m.LarkModelAgentDefault()
+					}
+					drawModelChip(c, "default", defLabel, defaultHint, !modelInheriting && selID == "", func() {
+						if opts.modelInherit != nil {
+							*opts.modelInherit = false
+							modelInheriting = false
+						}
 						next := pref
 						next.Model, next.ModelLabel = "", ""
+						effortChanged := false
 						if name == "cursor" {
 							// 与手机端一致：Cursor 切回「默认」行清空档位与快速覆写，真正交回 Agent 自身默认
+							if next.Effort != "" {
+								effortChanged = true
+							}
 							next.Effort, next.Fast = "", nil
-						} else {
+						} else if !effortInheriting {
 							_, defCap, defEfforts, _ := effectiveLaunchCap(name, list, next)
 							if next.Effort != "" && (len(defEfforts) == 0 || !slices.ContainsFunc(defEfforts, func(e string) bool { return strings.EqualFold(e, next.Effort) })) {
 								next.Effort = ""
+								effortChanged = true
 							}
 							next.Fast = retainedFastOverride(name, list, defCap, next.Effort, next.Fast)
 						}
 						applyChange(next, nil)
+						notifyChange(true, effortChanged)
 					})
 				}
 				for _, opt := range filtered {
 					opt := opt
-					selected := selID != "" && strings.EqualFold(selID, opt.ID)
+					selected := !modelInheriting && selID != "" && strings.EqualFold(selID, opt.ID)
 					note := ""
 					if opt.Default && defaultHint == "" {
 						note = m.CommonDefault()
@@ -593,7 +697,7 @@ func (a *app) drawAgentLaunchContent(c *ui.Context, panel ui.Element, opts agent
 					})
 				}
 				if query != "" && !exactMatch {
-					selected := strings.EqualFold(pref.Model, query)
+					selected := !modelInheriting && strings.EqualFold(pref.Model, query)
 					drawModelChip(c, "custom:"+query, m.LaunchUseCustomModel(query), "", selected, func() {
 						selectCustom(query)
 					})
@@ -614,11 +718,25 @@ func (a *app) drawAgentLaunchContent(c *ui.Context, panel ui.Element, opts agent
 			}
 		})
 
-		// 3. 档位与快速模式芯片行（模型留「默认」且已知 DefaultModel 时按真实默认模型判定）
+		// 3. 档位与快速模式芯片行（模型留「默认」且已知 DefaultModel 时按真实默认模型判定；
+		//    继承父级模型时按父级模型判定可用档位，避免父级用 Carbon 时误提供 xhigh）
+		capPref := pref
+		if modelInheriting && strings.TrimSpace(opts.parentModel) != "" {
+			lookup := strings.TrimSpace(opts.parentModel)
+			if name == "antigravity" {
+				if base, _, ok := agent.SplitAntigravityModelEffort(lookup); ok {
+					lookup = base
+				}
+			}
+			capPref.Model = lookup
+		}
 		var capOpt *agent.ModelOption
 		var efforts []string
 		var canFast bool
-		selOpt, capOpt, efforts, canFast = effectiveLaunchCap(name, list, pref)
+		selOpt, capOpt, efforts, canFast = effectiveLaunchCap(name, list, capPref)
+		if opts.hideFast {
+			canFast = false
+		}
 		if len(efforts) > 0 || canFast {
 			hline(c)
 			defFast := list.DefaultFast
@@ -649,19 +767,39 @@ func (a *app) drawAgentLaunchContent(c *ui.Context, panel ui.Element, opts agent
 						}
 					})
 					ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-						drawChip(c, "eff-default", m.CommonDefault(), pref.Effort == "", nil, func() {
+						if opts.allowInherit && opts.effortInherit != nil {
+							drawChip(c, "eff-inherit", m.LarkInherit(), effortInheriting, nil, func() {
+								*opts.effortInherit = true
+								effortInheriting = true
+								next := pref
+								next.Effort = ""
+								applyChange(next, capOpt)
+								notifyChange(false, true)
+							})
+						}
+						drawChip(c, "eff-default", m.CommonDefault(), !effortInheriting && pref.Effort == "", nil, func() {
+							if opts.effortInherit != nil {
+								*opts.effortInherit = false
+								effortInheriting = false
+							}
 							next := pref
 							next.Effort = ""
 							next.Fast = retainedFastOverride(name, list, capOpt, "", next.Fast)
 							applyChange(next, capOpt)
+							notifyChange(name == "cursor", true)
 						})
 						for _, ef := range efforts {
 							ef := ef
-							drawChip(c, "eff-"+ef, effortLabel(m, ef), strings.EqualFold(pref.Effort, ef), nil, func() {
+							drawChip(c, "eff-"+ef, effortLabel(m, ef), !effortInheriting && strings.EqualFold(pref.Effort, ef), nil, func() {
+								if opts.effortInherit != nil {
+									*opts.effortInherit = false
+									effortInheriting = false
+								}
 								next := pref
 								next.Effort = ef
 								next.Fast = retainedFastOverride(name, list, capOpt, ef, next.Fast)
 								applyChange(next, capOpt)
+								notifyChange(name == "cursor", true)
 							})
 						}
 					})
@@ -683,14 +821,24 @@ func (a *app) drawAgentLaunchContent(c *ui.Context, panel ui.Element, opts agent
 				return
 			}
 		}
-		if opts.onLaunch != nil || !pref.isEmpty() {
+		canReset := !pref.isEmpty() || (opts.allowInherit && (!modelInheriting || !effortInheriting))
+		if opts.onLaunch != nil || canReset {
 			if !opts.showPrompt {
 				hline(c)
 			}
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Justify(ui.End).Children(func() {
-				if !pref.isEmpty() {
+				if canReset {
 					if pressable(textButton(c.Key("launch-reset-"+name), m.CommonResetToDefault())).Clicked() {
+						if opts.allowInherit {
+							if opts.modelInherit != nil {
+								*opts.modelInherit = true
+							}
+							if opts.effortInherit != nil {
+								*opts.effortInherit = true
+							}
+						}
 						applyChange(agentLaunchPref{}, nil)
+						notifyChange(true, true)
 					}
 				}
 				if opts.onLaunch != nil {
@@ -774,10 +922,17 @@ func drawChip(c *ui.Context, key, label string, active bool, icon *ui.SVG, onCli
 
 // dialogModelChip 在新建工作区/派发对话框里画一枚可点开选模型浮层的摘要按钮。
 func (a *app) dialogModelChip(c *ui.Context, key, ag string, pref *agentLaunchPref, open *bool) (escaped bool) {
+	return a.dialogModelChipWith(c, key, ag, pref, open, modelChipOpts{})
+}
+
+// dialogModelChipWith 是桌面端统一的表单模型选择基础组件（供新建工作区、派发任务、讨论成员与飞书配置共用）。
+func (a *app) dialogModelChipWith(c *ui.Context, key, ag string, pref *agentLaunchPref, open *bool, opts modelChipOpts) (escaped bool) {
 	t, p, m := c.Theme(), colors(c.Theme()), L(c)
+	name := agent.NormalizeName(ag)
 	b := ui.Row(c.Key(key)).Height(sz(28)).Padding(0, 8).Gap(6).Radius(rControl).AlignItems(ui.Center).Focusable().Role(ui.RoleButton).Label(m.LaunchConfigureAgent(agentTitle(ag)))
 	chipInst := ui.Local(b, "launch-chip-inst", func() uint64 { return 0 })
 	summary := ui.Local(b, "launch-chip-summary", pref.clone)
+	sumInh := ui.Local(b, "launch-chip-inherit", func() [2]bool { return [2]bool{} })
 	if b.Hovered() {
 		// 悬停到配置按钮时提前预热该 agent 模型目录，不影响未碰按钮的弹窗调用序列
 		a.ensureAgentModels(ag, false)
@@ -792,9 +947,37 @@ func (a *app) dialogModelChip(c *ui.Context, key, ag string, pref *agentLaunchPr
 	pressable(b)
 	if !*open {
 		*summary = pref.clone()
+		if summary.Model != "" && summary.ModelLabel == "" {
+			if opt := agent.FindDisplayModel(a.modelCatalogs[name], summary.Model); opt != nil && opt.Label != "" {
+				summary.ModelLabel = opt.Label
+			}
+		}
+		*sumInh = [2]bool{
+			opts.allowInherit && opts.modelInherit != nil && *opts.modelInherit,
+			opts.allowInherit && opts.effortInherit != nil && *opts.effortInherit,
+		}
 	}
 	b.Children(func() {
-		if summary.isEmpty() {
+		modelInh, effortInh := sumInh[0], sumInh[1]
+		if opts.allowInherit {
+			switch {
+			case modelInh && effortInh:
+				ui.Text(c, m.LarkInherit()).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
+			case !modelInh && !effortInh && summary.isEmpty():
+				ui.Text(c, m.LarkModelAgentDefault()).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
+			default:
+				disp := summary.clone()
+				if modelInh {
+					disp.Model, disp.ModelLabel = m.LarkInherit(), m.LarkInherit()
+				} else if strings.TrimSpace(disp.Model) == "" {
+					disp.Model, disp.ModelLabel = m.LarkModelAgentDefault(), m.LarkModelAgentDefault()
+				}
+				if effortInh {
+					disp.Effort = m.LarkInherit()
+				}
+				drawLaunchSummary(c, disp)
+			}
+		} else if summary.isEmpty() {
 			ui.Text(c, m.CommonDefault()).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
 		} else {
 			drawLaunchSummary(c, *summary)
@@ -814,6 +997,13 @@ func (a *app) dialogModelChip(c *ui.Context, key, ag string, pref *agentLaunchPr
 			agent:          ag,
 			pref:           pref,
 			showPrompt:     false,
+			hideFast:       opts.hideFast,
+			allowInherit:   opts.allowInherit,
+			modelInherit:   opts.modelInherit,
+			effortInherit:  opts.effortInherit,
+			parentModel:    opts.parentModel,
+			parentEffort:   opts.parentEffort,
+			onChange:       opts.onChange,
 			closeOnOutside: true,
 			fresh:          !wasOpen,
 			attach:         ui.AnchorBottomStart,
@@ -825,4 +1015,193 @@ func (a *app) dialogModelChip(c *ui.Context, key, ag string, pref *agentLaunchPr
 		})
 	}
 	return escaped
+}
+
+type agentModelPickerOpts struct {
+	key           string
+	label         string
+	choices       []string
+	curAgent      string // 空表示继承默认（仅 allowInherit 时）
+	curPref       agentLaunchPref
+	fullWidth     bool
+	hideFast      bool
+	allowInherit  bool
+	modelInherit  bool
+	effortInherit bool
+	parentAgent   string
+	parentModel   string
+	parentEffort  string
+	disabled      bool
+	onSelect      func(agentName string, pref agentLaunchPref, modelInh, effortInh, modelChanged, effortChanged bool)
+}
+
+// agentModelPicker 是合并「Agent + 模型 + 思考深度」的统一选择组件（用于讨论成员弹窗与飞书机器人/群分身编辑）：
+// 收起时展示当前 Agent 图标、名称与模型/档位摘要；点开后复用与「+」菜单一致的左栏 Agent 列表 + 右侧模型浮层。
+// 返回本帧是否打开或刚由 Esc 关闭（供外层 Modal 防止 Esc 穿透关闭整个弹窗）。
+func (a *app) agentModelPicker(c *ui.Context, opts agentModelPickerOpts) (consumedEsc bool) {
+	t, p, m := c.Theme(), colors(c.Theme()), L(c)
+	normCur := agent.NormalizeName(opts.curAgent)
+	label := opts.label
+	if label == "" {
+		label = m.LaunchModelOption()
+	}
+	b := ui.Row(c.Key(opts.key)).Height(sz(32)).Padding(0, 12, 0, 12).Gap(8).Radius(rControl).
+		AlignItems(ui.Center).Focusable().Role(ui.RoleButton).Label(label).Disabled(opts.disabled)
+	if opts.fullWidth {
+		b.FillWidth()
+	}
+	st := menuStateOf(b)
+	wasOpen := st.open
+	bg, border := p.fill, p.line
+	if st.open {
+		bg, border = p.tint, t.Accent
+	} else if b.Hovered() && !opts.disabled {
+		bg = p.fillHi
+	}
+	b.Background(b.AnimateColor("bg", bg, hover)).BorderWidth(hairline).BorderColor(border)
+	pressable(b)
+	if b.Hovered() && !opts.disabled {
+		a.prewarmAgentModels()
+	}
+
+	dispPref := opts.curPref.clone()
+	if dispPref.Model != "" && normCur != "" {
+		if opt := agent.FindDisplayModel(a.modelCatalogs[normCur], dispPref.Model); opt != nil {
+			if dispPref.ModelLabel == "" && opt.Label != "" {
+				dispPref.ModelLabel = opt.Label
+			}
+			if normCur == "cursor" && dispPref.Effort == "" && len(opt.Variants) > 0 {
+				for _, v := range opt.Variants {
+					if strings.EqualFold(v.ID, dispPref.Model) {
+						if v.Effort != "" && !strings.EqualFold(v.Effort, opt.DefaultEffort) {
+							dispPref.Effort = v.Effort
+						}
+						break
+					}
+				}
+			}
+		}
+	}
+
+	b.Children(func() {
+		if opts.allowInherit && normCur == "" {
+			ui.Text(c, m.LarkInherit()).FontSize(fsBody).TextColor(t.Text).SingleLine()
+		} else if normCur != "" {
+			agentIcon(c, normCur, smallIcon())
+			ui.Text(c, agentTitle(normCur)).FontSize(fsBody).TextColor(t.Text).SingleLine().Shrink(0)
+		} else {
+			ui.Text(c, m.CommonDefault()).FontSize(fsBody).TextColor(t.TextMuted).SingleLine()
+		}
+		if opts.fullWidth {
+			ui.Spacer(c)
+		}
+		if normCur != "" && agentCanConfigureModel(normCur) && a.modelsSupported() {
+			canInh := opts.allowInherit && normCur == agent.NormalizeName(opts.parentAgent)
+			modelInh := canInh && opts.modelInherit
+			effortInh := canInh && opts.effortInherit
+			switch {
+			case canInh && modelInh && effortInh:
+				ui.Text(c, m.LarkInherit()).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
+			case canInh && !modelInh && !effortInh && dispPref.isEmpty():
+				ui.Text(c, m.LarkModelAgentDefault()).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
+			case canInh:
+				sum := dispPref.clone()
+				if modelInh {
+					sum.Model, sum.ModelLabel = m.LarkInherit(), m.LarkInherit()
+				} else if strings.TrimSpace(sum.Model) == "" {
+					sum.Model, sum.ModelLabel = m.LarkModelAgentDefault(), m.LarkModelAgentDefault()
+				}
+				if effortInh {
+					sum.Effort = m.LarkInherit()
+				}
+				drawLaunchSummary(c, sum)
+			case dispPref.isEmpty():
+				ui.Text(c, m.CommonDefault()).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
+			default:
+				drawLaunchSummary(c, dispPref)
+			}
+		}
+		ui.Icon(c, iconDown).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+	})
+
+	if !opts.disabled && b.Clicked() {
+		st.open = !st.open
+		if st.open {
+			st.reset()
+		}
+	}
+	if opts.disabled {
+		st.open = false
+		return false
+	}
+
+	models := a.modelsSupported()
+	if st.open && models {
+		a.prewarmAgentModels()
+	}
+	menuAt(c, b, st, func(pm *popMenu) {
+		if opts.allowInherit {
+			it := pm.Item(m.LarkInherit()).Checked(normCur == "")
+			if it.Chosen() && opts.onSelect != nil && normCur != "" {
+				opts.onSelect("", agentLaunchPref{}, true, true, true, true)
+			}
+			if len(opts.choices) > 0 {
+				pm.Separator()
+			}
+		}
+		for _, ag := range opts.choices {
+			ag := ag
+			normAg := agent.NormalizeName(ag)
+			isCur := normAg == normCur
+			canInh := opts.allowInherit && normAg == agent.NormalizeName(opts.parentAgent)
+			itemPref := agentLaunchPref{}
+			itemModelInh, itemEffortInh := canInh, canInh
+			if isCur {
+				itemPref = dispPref.clone()
+				itemModelInh, itemEffortInh = canInh && opts.modelInherit, canInh && opts.effortInherit
+			}
+			configurable := models && agentCanConfigureModel(ag)
+			it := agentMenuItem(c, pm, ag, agentTitle(ag), itemPref).Checked(isCur)
+			if configurable {
+				it.Panel(func(row ui.Element, inst uint64, closePanel, _ func()) (bool, bool) {
+					draft := agentMenuDraft(row, ag, itemPref)
+					inhDraft := ui.Local(row, "launch-inh-"+ag, func() [2]bool { return [2]bool{itemModelInh, itemEffortInh} })
+					// 当外部当前项刚切换时同步草稿基线
+					if isCur && !st.panelHovered {
+						*draft = itemPref.clone()
+						*inhDraft = [2]bool{itemModelInh, itemEffortInh}
+					}
+					pmModel, pmEffort := "", ""
+					if canInh {
+						pmModel, pmEffort = opts.parentModel, opts.parentEffort
+					}
+					return a.agentLaunchOverlay(c, row, agentLaunchPanelOpts{
+						key:           fmt.Sprintf("picker-%s-%s-%d", opts.key, ag, inst),
+						agent:         ag,
+						pref:          draft,
+						showPrompt:    false,
+						hideFast:      opts.hideFast,
+						allowInherit:  canInh,
+						modelInherit:  &inhDraft[0],
+						effortInherit: &inhDraft[1],
+						parentModel:   pmModel,
+						parentEffort:  pmEffort,
+						onChange: func(mc, ec bool) {
+							if opts.onSelect != nil {
+								if !isCur {
+									mc, ec = true, true
+								}
+								opts.onSelect(ag, draft.clone(), inhDraft[0], inhDraft[1], mc, ec)
+							}
+						},
+						onEscape: closePanel,
+					})
+				})
+			}
+			if it.Chosen() && opts.onSelect != nil && !isCur {
+				opts.onSelect(ag, itemPref, itemModelInh, itemEffortInh, true, true)
+			}
+		}
+	})
+	return wasOpen && (!st.open || st.panelEscaped)
 }
