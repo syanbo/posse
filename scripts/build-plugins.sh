@@ -95,6 +95,7 @@ fi
 
 if [[ -n "$RELEASE_DIR" ]]; then
   mkdir -p "$RELEASE_DIR"
+  RELEASE_DIR="$(cd "$RELEASE_DIR" && pwd)"
   for id in posse.ios posse.android; do
     archive="$RELEASE_DIR/${id}-darwin-${ARCH}.zip"
     rm -f "$archive"
