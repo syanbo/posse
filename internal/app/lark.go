@@ -450,7 +450,7 @@ func (a *app) larkSettings(c *ui.Context) {
 			if pressable(textButton(c.Key("lark-refresh"), m.LarkRefresh())).Clicked() {
 				a.loadLark()
 			}
-			if !l.editing && pressable(accentButton(c.Key("lark-add"), m.LarkAddBot())).Clicked() {
+			if !l.editing && !l.chatEditing && pressable(accentButton(c.Key("lark-add"), m.LarkAddBot())).Clicked() {
 				defProfile := ""
 				if len(l.profiles) > 0 {
 					defProfile = l.profiles[0].Name
@@ -862,13 +862,20 @@ func (a *app) larkChatEditor(c *ui.Context) {
 							if nameCount[item.Name] > 1 {
 								label = item.Name + " (" + shortChatID(item.ChatID) + ")"
 							}
-							var btn ui.Element
-							if d.ChatID == item.ChatID {
-								btn = accentButton(c.Key("lark-pick-chat:"+item.ChatID), label)
-							} else {
-								btn = textButton(c.Key("lark-pick-chat:"+item.ChatID), label)
-							}
-							if pressable(btn).Clicked() {
+							selected := d.ChatID == item.ChatID
+							if selected {
+								chip := ui.Row(c.Key("lark-pick-chat:"+item.ChatID)).Padding(4, 8).Radius(rControl).Background(colors(t).tint).AlignItems(ui.Center).Role(ui.RoleButton).Focusable()
+								chip.Children(func() {
+									ui.Text(c, label).FontSize(fsSmall).TextColor(t.Accent).SingleLine()
+								})
+								if chip.Clicked() {
+									d.ChatID = item.ChatID
+									if l.chatNameAuto || strings.TrimSpace(d.Name) == "" {
+										d.Name = item.Name
+										l.chatNameAuto = true
+									}
+								}
+							} else if pressable(textButton(c.Key("lark-pick-chat:"+item.ChatID), label)).Clicked() {
 								d.ChatID = item.ChatID
 								if l.chatNameAuto || strings.TrimSpace(d.Name) == "" {
 									d.Name = item.Name
@@ -910,7 +917,12 @@ func (a *app) larkChatEditor(c *ui.Context) {
 
 		// 3. 绑定角色（继承默认角色或选定全局角色）与目标群聊（自动新建或绑定已有群聊）
 		a.larkRoleRow(c, "lark-cf-roleid", true, &d.RoleID)
+		prevDiscKey := d.DiscussionKey
 		a.larkDiscussionRow(c, "lark-cf-disc", &d.DiscussionKey)
+		if d.DiscussionKey != "" && d.DiscussionKey != prevDiscKey && d.SessionMode == lark.SessionThread {
+			// 绑定固定群聊与按话题隔离互斥：选定已有群聊时自动切回按群共享
+			d.SessionMode = lark.SessionChat
+		}
 
 		// 4. 工作区（首项继承默认，按索引映射 ID 避免同名工作区覆盖）
 		a.larkWorkspaceRow(c, "lark-cf-ws", true, &d.WorkspaceID, l.chatWSPicking, l.chatWSErr, func() {
@@ -944,6 +956,8 @@ func (a *app) larkChatEditor(c *ui.Context) {
 					d.SessionMode = lark.SessionChat
 				case 2:
 					d.SessionMode = lark.SessionThread
+					// 按话题隔离时每个飞书话题独立成讨论，自动取消固定群聊绑定
+					d.DiscussionKey = ""
 				default:
 					d.SessionMode = ""
 				}

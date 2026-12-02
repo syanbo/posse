@@ -311,12 +311,16 @@ func (a *app) shortcuts(c *ui.Context, w *workspace, cur *terminalInfo) {
 		}
 		if a.pressed(c, "searchFiles") {
 			// 照 WebStorm：焦点在文件树上、选中的是目录时只搜这个目录，别处按下搜整个工作区
-			v := a.filesFor(w)
 			dir := ""
-			if a.filesPanelOpen() && c.FocusWithin(v.treeRef) && v.treeSelected() != "" && v.treeSelDir {
-				dir = v.treeSel
+			if w.ID != chatVirtualID {
+				v := a.filesFor(w)
+				if a.filesPanelOpen() && c.FocusWithin(v.treeRef) && v.treeSelected() != "" && v.treeSelDir {
+					dir = v.treeSel
+				}
 			}
-			a.searchIn(w, dir)
+			a.withRealWorkspace(L(c), w, func(rw *workspace) {
+				a.searchIn(rw, dir)
+			})
 		}
 		// 窗口的快捷键先于焦点拿到按键。⌘L 照旧开关文件栏（编辑器的"选中整行"让出），
 		// ⇧⌘G 在任意可见分栏格的编辑器有焦点，或 Markdown 预览、Annotate、终端开着查找栏时让给它们的"查找上一个"
@@ -325,7 +329,9 @@ func (a *app) shortcuts(c *ui.Context, w *workspace, cur *terminalInfo) {
 			if a.filesPanelOpen() {
 				a.closeFilesPanel()
 			} else {
-				a.openFilesPanel(w, a.filesFor(w).side)
+				a.withRealWorkspace(L(c), w, func(rw *workspace) {
+					a.openFilesPanel(rw, a.filesFor(rw).side)
+				})
 			}
 		}
 		a.termFindKeys(c)

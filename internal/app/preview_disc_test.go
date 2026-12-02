@@ -5,7 +5,6 @@ import (
 	"image"
 	"image/color"
 	"image/png"
-	"math"
 	"os"
 	"path/filepath"
 
@@ -83,14 +82,14 @@ func renderDiscussionPreviews(t *testing.T, dark bool, suffix string) {
 	a = previewApp(t)
 	previewDiscussion(a)
 	a.disc.panel, a.disc.quote = false, ""
-	a.disc.seen = 6
+	a.disc.d.seen = 6
 	a.state.SidebarHidden = true
 	tt := newPreviewTester(a, dark)
 	tt.SetSize(900, 700)
-	a.disc.scroll.Y = 0
-	a.disc.follow = false
+	a.disc.d.scroll.Y = 0
+	a.disc.d.follow = false
 	tt.Frame()
-	a.disc.seen = 6
+	a.disc.d.seen = 6
 	for range 3 {
 		tt.Frame()
 	}
@@ -198,7 +197,7 @@ func renderDiscussionPreviews(t *testing.T, dark bool, suffix string) {
 	previewDiscussion(a)
 	previewDiscImages(t, a)
 	a.disc.panel, a.state.SidebarHidden = false, true
-	a.disc.follow, a.disc.scroll.Y = true, math.MaxFloat32
+	a.disc.stickBottom()
 	tt = newPreviewTester(a, dark)
 	for range 3 {
 		tt.Frame()
@@ -325,7 +324,7 @@ func renderCollabPreviews(t *testing.T, dark bool, suffix string) {
 	a.disc.list[0].Questions, a.disc.list[0].MentionSeq = 0, 10
 	a.state.DiscRead[a.disc.list[0].Key] = 9
 	a.disc.panel, a.disc.targets, a.disc.quote = false, nil, ""
-	a.disc.follow, a.disc.scroll.Y = true, math.MaxFloat32
+	a.disc.stickBottom()
 	tt := newPreviewTester(a, dark)
 	if err := tt.Click("消息（⌘↩ 发送）"); err != nil {
 		t.Fatal(err)

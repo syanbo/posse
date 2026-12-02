@@ -56,7 +56,8 @@ type Host interface {
 	SwitchAgent(binding store.LarkBinding, agentName, model string) (store.LarkBinding, error)
 	SwitchWorkspace(binding store.LarkBinding, query string) (store.LarkBinding, error)
 	ResetBinding(botID, chatID, threadKey string) error
-	PostFromLark(binding store.LarkBinding, body, metaHeader string, attachments []string) (execID string, err error)
+	PostFromLark(binding store.LarkBinding, body, metaHeader string, attachments []string, isOwner bool) (execID string, err error)
+	MatchesRoleOrMember(bot BotConfig, chatID, threadKey, text string) bool
 	AnswerQuestion(questionID, body string) error
 	StopExecution(execID string) error
 	RetryExecution(execID string) (newExecID string, err error)
@@ -525,6 +526,7 @@ func (g *Gateway) handleMessage(ctx context.Context, bot BotConfig, ev MessageEv
 			return
 		}
 	}
+	threadKey := computeThreadKey(effBot.SessionMode, ev)
 	if ev.ChatType == "group" {
 		matched, uncertain := evaluateGroupMention(bot, ident, ev)
 		if !noMention && !matched {
@@ -534,17 +536,21 @@ func (g *Gateway) handleMessage(ctx context.Context, bot BotConfig, ev MessageEv
 			return
 		}
 		if noMention && !matched && isMentioningOthersOnly(bot, ident, ev) {
-			if uncertain && allowIdentityRetry {
-				g.scheduleIdentityRetry(ctx, bot, ev)
+			// 免 @ 群里用户直接用纯文本 @角色名 / @群成员 路由时（非飞书通讯录 mention），放行给后续路由处理。
+			if len(ev.Mentions) == 0 && g.host.MatchesRoleOrMember(effBot, ev.ChatID, threadKey, ev.Content) {
+				// 放行
+			} else {
+				if uncertain && allowIdentityRetry {
+					g.scheduleIdentityRetry(ctx, bot, ev)
+				}
+				return
 			}
-			return
 		}
 	}
 	if ok, err := g.host.MarkEvent(bot.ID, "msg:"+msgID); err != nil || !ok {
 		return
 	}
 
-	threadKey := computeThreadKey(effBot.SessionMode, ev)
 	inThread := ev.ChatType == "group" && effBot.SessionMode == SessionThread
 	body := stripLeadingMentions(ev.Content, ev.Mentions, bot.Name, ident.BotAppName)
 	isOwner := owner != "" && ev.SenderID == owner
@@ -676,18 +682,14 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ev Message
 	}
 	metaParts = append(metaParts, "message_id="+msgID)
 	metaHeader := "[Feishu " + strings.Join(metaParts, " ") + "]"
-
-	postBody := body
+	// 将群上下文与引用父消息并入 metaHeader，保持 body 为纯净用户正文，避免前置 "[" 遮挡开头的 @角色名 路由。
 	if len(contextBlocks) > 0 {
-		prefix := strings.Join(contextBlocks, "\n\n")
-		if postBody != "" {
-			postBody = prefix + "\n\n" + postBody
-		} else {
-			postBody = prefix
-		}
+		metaHeader = metaHeader + "\n\n" + strings.Join(contextBlocks, "\n\n")
 	}
+	owner := g.Config().OwnerOpenID
+	isOwner := owner != "" && ev.SenderID == owner
 
-	execID, err := g.host.PostFromLark(binding, postBody, metaHeader, atts)
+	execID, err := g.host.PostFromLark(binding, body, metaHeader, atts, isOwner)
 	if err != nil {
 		if stagedBatch != nil {
 			g.closeStagedCard(ctx, stagedBatch, "cancelled")
@@ -700,9 +702,18 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ev Message
 	}
 
 	wsLabel := g.workspaceLabel(binding.WorkspaceID)
+	cardBotName := bot.Name
+	if snap, ok := g.host.ExecutionSnapshot(execID); ok {
+		if snap.Workspace != "" {
+			wsLabel = snap.Workspace
+		}
+		if snap.MemberName != "" && !strings.EqualFold(snap.MemberName, bot.Name) {
+			cardBotName = bot.Name + " · " + snap.MemberName
+		}
+	}
 	prevExecID := g.queuedBehindExecID(binding.DiscussionKey, execID)
 	agentLabel := g.execAgentLabel(execID, binding.Agent, bot.Model, bot.Effort)
-	cardJSON := BuildProgressCard(bot.ID, bot.Name, agentLabel, wsLabel, execID, tr("Queued"), "0s", "", "", "", 0, prevExecID)
+	cardJSON := BuildProgressCard(bot.ID, cardBotName, agentLabel, wsLabel, execID, tr("Queued"), "0s", "", "", "", 0, prevExecID)
 	cardMsgID, err := g.client.ReplyCard(ctx, bot.Profile, msgID, inThread, cardJSON)
 	if err != nil {
 		log.Printf("lark bot %s: reply progress card: %v", bot.Name, err)
@@ -1071,15 +1082,7 @@ func stripLeadingMentions(content string, mentions []MessageMention, extraNames 
 			s = strings.ReplaceAll(s, "\uff20"+name, " ")
 		}
 	}
-	s = strings.TrimSpace(s)
-	// 兜底去掉开头的单个 @机器人名
-	for strings.HasPrefix(s, "@") || strings.HasPrefix(s, "\uff20") {
-		idx := strings.IndexAny(s, " \t\n")
-		if idx < 0 {
-			return ""
-		}
-		s = strings.TrimSpace(s[idx+1:])
-	}
+	// 仅剥离本机器人自身 mention，保留紧随其后的 @角色名 / @群成员 供 PostFromLark 精准路由。
 	return strings.TrimSpace(s)
 }
 
@@ -2340,6 +2343,10 @@ func (g *Gateway) execAgentLabel(execID, fallbackAgent, fallbackModel, fallbackE
 	if execID != "" && g.host != nil {
 		if snap, ok := g.host.ExecutionSnapshot(execID); ok {
 			if snap.Agent != "" {
+				if snap.Agent != agentName {
+					// 路由到了与默认绑定不同引擎的角色，不再回退默认机器人的 model/effort
+					model, effort = "", ""
+				}
 				agentName = snap.Agent
 			}
 			if snap.Model != "" {
@@ -2795,7 +2802,9 @@ func (g *Gateway) submitStagedBatch(ctx context.Context, bot BotConfig, b *stage
 	}
 	metaHeader := "[Feishu " + strings.Join(metaParts, " ") + "]"
 
-	execID, err := g.host.PostFromLark(binding, "", metaHeader, atts)
+	owner := g.Config().OwnerOpenID
+	isOwner := owner != "" && b.senderID == owner
+	execID, err := g.host.PostFromLark(binding, "", metaHeader, atts, isOwner)
 	if err != nil {
 		if cardID != "" {
 			_ = g.client.PatchCard(ctx, bot.Profile, cardID, BuildNoticeCard(tr("Error"), "red", err.Error()))

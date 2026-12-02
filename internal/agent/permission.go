@@ -141,13 +141,16 @@ func (l Launcher) permissionArgsForModel(name string, m Model) []string {
 		// 显式只读绝不回退用户全局 skip 配置
 		switch name {
 		case "codex":
-			args := []string{"-s", "read-only"}
+			// 必须加 -a never 禁止提权审批（防止 auto_review 自动放行或在后台 TUI 审批框卡死）
+			args := []string{"-s", "read-only", "-a", "never"}
 			if strings.TrimSpace(m.NotesDir) != "" {
 				args = append(args, "--add-dir", Quote(m.NotesDir))
 			}
 			return args
 		case "claude":
-			return []string{"--disallowedTools", "Edit,Write,NotebookEdit"}
+			// 保留 Write 交由只读 PreToolUse 钩子按 IsSafeDiscussionWritePath 校验，
+			// 使只读角色能安全写 $POSSE_NOTES/discussions/ 草稿，同时禁用原地改写工具。
+			return []string{"--disallowedTools", "Edit,MultiEdit,NotebookEdit"}
 		default:
 			return nil
 		}

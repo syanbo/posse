@@ -397,8 +397,13 @@ func (d *Daemon) restoreTerminal(id string, cols, rows int) (*session, error) {
 	if fi, err := os.Stat(t.Cwd); t.Cwd == "" || err != nil || !fi.IsDir() {
 		t.Cwd = w.Path
 	}
-	name, argv, st := d.restoreCommand(&t)
-	s, err := d.launchTerminal(w, argv, name, cols, rows, t)
+	launchModel, extraEnv := d.restoreLaunchOptions(t.ID, w)
+	name, argv, st := d.restoreCommandWithModel(&t, launchModel)
+	if name == "" {
+		// 退回普通 shell 时解除讨论 worker 绑定，防止后续群聊把任务派给普通 shell。
+		d.unbindRestoredWorker(t.ID)
+	}
+	s, err := d.launchTerminal(w, argv, name, cols, rows, t, extraEnv...)
 	if err != nil {
 		return nil, err
 	}
@@ -442,7 +447,8 @@ func (d *Daemon) resumeParkedTerminal(ctx context.Context, id string, cols, rows
 	if fi, err := os.Stat(t.Cwd); t.Cwd == "" || err != nil || !fi.IsDir() {
 		t.Cwd = w.Path
 	}
-	name, launchArgv, storeArgv, st, err := d.resumeParkedCommand(&t)
+	launchModel, extraEnv := d.restoreLaunchOptions(t.ID, w)
+	name, launchArgv, storeArgv, st, err := d.resumeParkedCommandWithModel(&t, launchModel)
 	if err != nil {
 		return nil, err
 	}
@@ -470,7 +476,7 @@ func (d *Daemon) resumeParkedTerminal(ctx context.Context, id string, cols, rows
 		token:     store.NewID("r_"),
 		restored:  st,
 	}
-	s, err := d.launchParkedTerminal(ctx, w, launchArgv, storeArgv, name, cols, rows, t, receipt)
+	s, err := d.launchParkedTerminal(ctx, w, launchArgv, storeArgv, name, cols, rows, t, receipt, extraEnv...)
 	if err != nil {
 		return nil, err
 	}
@@ -775,6 +781,10 @@ func waitResumeReceipt(ctx context.Context, pending *pendingResume, exitPath str
 // resumeParkedCommand 为固定休眠项构造带启动回执校验的 Agent 续接命令与入库命令；
 // 无法构造时直接返回错误，不修改记录也不退回普通 Shell。
 func (d *Daemon) resumeParkedCommand(t *store.Terminal) (string, []string, []string, *host.AgentState, error) {
+	return d.resumeParkedCommandWithModel(t, agent.Model{})
+}
+
+func (d *Daemon) resumeParkedCommandWithModel(t *store.Terminal, m agent.Model) (string, []string, []string, *host.AgentState, error) {
 	name := t.Agent
 	if name == "" {
 		return "", nil, nil, nil, rpc.Errorf(rpc.CodeBadRequest, "only agent sessions can be pinned")
@@ -785,9 +795,9 @@ func (d *Daemon) resumeParkedCommand(t *store.Terminal) (string, []string, []str
 	var l agent.Launch
 	var err error
 	if t.SessionID != "" {
-		l, err = d.launcher.Resume(name, t.SessionID, t.Cwd)
+		l, err = d.launcher.ResumeWithModel(name, t.SessionID, t.Cwd, m)
 	} else {
-		l, err = d.launcher.Launch(name, agent.Model{}, "")
+		l, err = d.launcher.Launch(name, m, "")
 	}
 	if err != nil {
 		return "", nil, nil, nil, rpc.Errorf(rpc.CodeInternal, "cannot resume pinned session: %v", err)
@@ -908,7 +918,8 @@ func (d *Daemon) restartTerminal(ctx context.Context, id string, cols, rows int,
 			State:         "restart",
 			CreatedAt:     s.CreatedAt,
 		}
-		launchAgent, argv, st, err := d.restartCommand(&revive)
+		launchModel, extraEnv := d.restoreLaunchOptions(revive.ID, w)
+		launchAgent, argv, st, err := d.restartCommandWithModel(&revive, launchModel)
 		if err != nil {
 			return nil, err
 		}
@@ -922,7 +933,7 @@ func (d *Daemon) restartTerminal(ctx context.Context, id string, cols, rows int,
 		// 先停掉旧进程树，让原 agent 落盘会话并释放会话锁和内存，再以递增 runGen 启动新进程。
 		s.restarting.Store(true)
 		s.Close(grace)
-		ns, err := d.launchTerminal(w, argv, launchAgent, cols, rows, revive)
+		ns, err := d.launchTerminal(w, argv, launchAgent, cols, rows, revive, extraEnv...)
 		if err != nil {
 			s.restarting.Store(false)
 			return nil, err
@@ -951,8 +962,12 @@ func (d *Daemon) restartTerminal(ctx context.Context, id string, cols, rows int,
 	if fi, err := os.Stat(t.Cwd); t.Cwd == "" || err != nil || !fi.IsDir() {
 		t.Cwd = w.Path
 	}
-	launchAgent, argv, st := d.restoreCommand(&t)
-	ns, err := d.launchTerminal(w, argv, launchAgent, cols, rows, t)
+	launchModel, extraEnv := d.restoreLaunchOptions(t.ID, w)
+	launchAgent, argv, st := d.restoreCommandWithModel(&t, launchModel)
+	if launchAgent == "" {
+		d.unbindRestoredWorker(t.ID)
+	}
+	ns, err := d.launchTerminal(w, argv, launchAgent, cols, rows, t, extraEnv...)
 	if err != nil {
 		return nil, err
 	}
@@ -963,6 +978,10 @@ func (d *Daemon) restartTerminal(ctx context.Context, id string, cols, rows int,
 
 // restartCommand 为快速重启构造命令：Agent 会话在关闭旧进程前完成可用性检查与命令构造，失败时不杀死原终端。
 func (d *Daemon) restartCommand(t *store.Terminal) (string, []string, *host.AgentState, error) {
+	return d.restartCommandWithModel(t, agent.Model{})
+}
+
+func (d *Daemon) restartCommandWithModel(t *store.Terminal, m agent.Model) (string, []string, *host.AgentState, error) {
 	name := t.Agent
 	if name == "" {
 		t.SessionID = ""
@@ -974,9 +993,9 @@ func (d *Daemon) restartCommand(t *store.Terminal) (string, []string, *host.Agen
 	var l agent.Launch
 	var err error
 	if t.SessionID != "" {
-		l, err = d.launcher.Resume(name, t.SessionID, t.Cwd)
+		l, err = d.launcher.ResumeWithModel(name, t.SessionID, t.Cwd, m)
 	} else {
-		l, err = d.launcher.Launch(name, agent.Model{}, "")
+		l, err = d.launcher.Launch(name, m, "")
 	}
 	if err != nil {
 		return "", nil, nil, rpc.Errorf(rpc.CodeInternal, "cannot restart session: %v", err)
@@ -1009,14 +1028,18 @@ func (d *Daemon) restartCommand(t *store.Terminal) (string, []string, *host.Agen
 
 // restoreCommand 决定恢复 t 时运行什么；t.SessionID 改成实际用的会话（新开的 agent 是新会话）。
 func (d *Daemon) restoreCommand(t *store.Terminal) (string, []string, *host.AgentState) {
+	return d.restoreCommandWithModel(t, agent.Model{})
+}
+
+func (d *Daemon) restoreCommandWithModel(t *store.Terminal, m agent.Model) (string, []string, *host.AgentState) {
 	name := t.Agent
 	if name != "" && d.checkEnabled(name) == nil && (name != "zcode" || d.installedAgents() == nil || d.agentInstalled(name)) {
 		var l agent.Launch
 		var err error
 		if t.SessionID != "" {
-			l, err = d.launcher.Resume(name, t.SessionID, t.Cwd)
+			l, err = d.launcher.ResumeWithModel(name, t.SessionID, t.Cwd, m)
 		} else {
-			l, err = d.launcher.Launch(name, agent.Model{}, "")
+			l, err = d.launcher.Launch(name, m, "")
 		}
 		if err == nil && len(l.Argv) > 0 {
 			resumed := t.SessionID != ""
@@ -1047,6 +1070,42 @@ func (d *Daemon) restoreCommand(t *store.Terminal) (string, []string, *host.Agen
 	}
 	t.SessionID = ""
 	return "", agent.ShellArgv(restoreBanner()), nil
+}
+
+// restoreLaunchOptions 若终端仍绑定在活跃讨论成员上，继承其只读/飞书审批约束与环境变量，
+// 避免恢复或快速重启后退回全局 skip 并继续豁免群聊并发写锁。
+func (d *Daemon) restoreLaunchOptions(termID string, w store.Workspace) (agent.Model, []string) {
+	if termID == "" || d.store == nil {
+		return agent.Model{}, nil
+	}
+	m, err := d.store.MemberByWorker(termID)
+	if err != nil {
+		return agent.Model{}, nil
+	}
+	disc, err := d.store.Discussion(m.Discussion)
+	if err != nil {
+		return agent.Model{}, nil
+	}
+	permOverride, extApproval, notesDir, extraEnv := d.memberLaunchOptions(disc, m, w)
+	return agent.Model{
+		Name:             m.Model,
+		Effort:           m.Effort,
+		Worker:           true,
+		Permission:       permOverride,
+		ExternalApproval: extApproval,
+		NotesDir:         notesDir,
+	}, extraEnv
+}
+
+func (d *Daemon) unbindRestoredWorker(termID string) {
+	if termID == "" || d.store == nil {
+		return
+	}
+	m, err := d.store.MemberByWorker(termID)
+	if err != nil {
+		return
+	}
+	_, _ = d.store.ReleaseWorker(m.ID, true)
 }
 
 // restoreAll 恢复上一个常驻进程留下的全部终端。

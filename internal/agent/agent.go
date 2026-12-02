@@ -244,7 +244,7 @@ func (l Launcher) Launch(name string, m Model, prompt string) (Launch, error) {
 	var sessionID string
 	switch name {
 	case "claude":
-		settings, err := l.claudeSettingsFor(m.Fast)
+		settings, err := l.claudeSettingsForOptions(m.Fast, m.Permission == PermissionReadOnly)
 		if err != nil {
 			return Launch{}, err
 		}
@@ -302,13 +302,18 @@ func (l Launcher) Launch(name string, m Model, prompt string) (Launch, error) {
 // Resume 生成继续某个历史会话的启动命令，hooks 的注入方式与 Launch 相同。
 // dir 是会话原来的目录：claude 按目录查找会话，必须回到原目录才能恢复。
 func (l Launcher) Resume(name, sessionID, dir string) (Launch, error) {
+	return l.ResumeWithModel(name, sessionID, dir, Model{})
+}
+
+// ResumeWithModel 与 Resume 相同，但保留指定的权限/只读/飞书审批与放行目录选项（用于恢复受控讨论终端）。
+func (l Launcher) ResumeWithModel(name, sessionID, dir string, m Model) (Launch, error) {
 	if sessionID == "" {
 		return Launch{}, fmt.Errorf("session id required")
 	}
 	var parts []string
 	switch name {
 	case "claude":
-		settings, err := l.claudeSettings()
+		settings, err := l.claudeSettingsForOptions(m.Fast, m.Permission == PermissionReadOnly)
 		if err != nil {
 			return Launch{}, err
 		}
@@ -319,7 +324,7 @@ func (l Launcher) Resume(name, sessionID, dir string) (Launch, error) {
 		for _, a := range l.codexArgs() {
 			parts = append(parts, Quote(a))
 		}
-		parts = append(parts, l.permissionArgs(name)...)
+		parts = append(parts, l.permissionArgsForModel(name, m)...)
 		parts = append(parts, "resume", Quote(sessionID))
 	case "grok":
 		parts = []string{"grok", "--resume", Quote(sessionID)}
@@ -342,14 +347,14 @@ func (l Launcher) Resume(name, sessionID, dir string) (Launch, error) {
 	// codex 的已经加在 resume 子命令前面
 	switch name {
 	case "antigravity":
-		args, err := l.antigravityLaunchArgs("", false)
+		args, err := l.antigravityLaunchArgs(m.Permission, m.ExternalApproval)
 		if err != nil {
 			return Launch{}, err
 		}
 		parts = append(parts, args...)
 	case "codex":
 	default:
-		parts = append(parts, l.permissionArgs(name)...)
+		parts = append(parts, l.permissionArgsForModel(name, m)...)
 	}
 	cmd := strings.Join(parts, " ")
 	if dir != "" {
@@ -378,6 +383,12 @@ func (l Launcher) claudeSettings() (string, error) {
 // claudeSettingsFor 按可选 fastMode 写出对应的合并 settings 文件，仍只传单个 --settings，
 // 避免覆盖 hooks 或修改用户 ~/.claude/settings.json；未显式指定 fast 时不写 fastMode，避免锁死会话内 /fast。
 func (l Launcher) claudeSettingsFor(fast *bool) (string, error) {
+	return l.claudeSettingsForOptions(fast, false)
+}
+
+// claudeSettingsForOptions 在只读模式下将 PreToolUse matcher 放宽到 "*" 并写入独立文件，
+// 防止用户 ~/.claude/settings.json 中的 permissions.allow 绕过 PermissionRequest。
+func (l Launcher) claudeSettingsForOptions(fast *bool, readOnly bool) (string, error) {
 	type handler struct {
 		Type    string `json:"type"`
 		Command string `json:"command"`
@@ -396,10 +407,13 @@ func (l Launcher) claudeSettingsFor(fast *bool) (string, error) {
 		}
 		g := group{Hooks: []handler{{Type: "command", Command: l.hookCommand("claude", ev), Timeout: timeout}}}
 		switch ev {
-		// PreToolUse 只用来认出向用户提问（等待用户）；工作中由 UserPromptSubmit（Claude 自己开始的一轮也发）、
-		// PostToolUse 记。别的 Stop hook 拦下停止、接着做的一轮，要到第一个工具做完才记工作中
+		// PreToolUse 默认只用来认出向用户提问（等待用户）；只读角色需对全部工具执行硬拦截，故 matcher 设为 "*"。
 		case "PreToolUse":
-			g.Matcher = claudeAskTool
+			if readOnly {
+				g.Matcher = "*"
+			} else {
+				g.Matcher = claudeAskTool
+			}
 		case "PermissionRequest", "PostToolUse", "PostToolUseFailure":
 			g.Matcher = "*"
 		}
@@ -417,15 +431,19 @@ func (l Launcher) claudeSettingsFor(fast *bool) (string, error) {
 		sl["type"], sl["command"] = "command", Quote(l.Exe)+" statusline"
 		doc["statusLine"] = sl
 	}
-	name := "claude-hooks.json"
+	name := "claude-hooks"
 	if fast != nil {
 		doc["fastMode"] = *fast
 		if *fast {
-			name = "claude-hooks-fast.json"
+			name += "-fast"
 		} else {
-			name = "claude-hooks-nofast.json"
+			name += "-nofast"
 		}
 	}
+	if readOnly {
+		name += "-readonly"
+	}
+	name += ".json"
 	b, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return "", err

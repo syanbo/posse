@@ -1,6 +1,9 @@
 package agent
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -113,34 +116,84 @@ func TestPermissionReadOnlyIsolation(t *testing.T) {
 		t.Fatal("cursor and grok must not report hard read-only support")
 	}
 
-	// Codex: -s read-only + --add-dir notes
-	r, err := l.Launch("codex", Model{Permission: PermissionReadOnly, NotesDir: "/tmp/proj/.posse"}, "review")
+	// Codex: -s read-only -a never + --add-dir notes
+	r, err := l.Launch("codex", Model{Permission: PermissionReadOnly, NotesDir: "/tmp/proj/.posse/discussions"}, "review")
 	if err != nil {
 		t.Fatal(err)
 	}
 	cmd := r.Argv[len(r.Argv)-1]
-	if strings.Contains(cmd, "dangerously") || !strings.Contains(cmd, "-s read-only") || !strings.Contains(cmd, "--add-dir '/tmp/proj/.posse'") {
+	if strings.Contains(cmd, "dangerously") || !strings.Contains(cmd, "-s read-only -a never") || !strings.Contains(cmd, "--add-dir '/tmp/proj/.posse/discussions'") {
 		t.Fatalf("codex readonly cmd unexpected: %q", cmd)
 	}
 
-	// Claude: --disallowedTools Edit,Write,NotebookEdit 且绝不跳过权限
+	// Claude: --disallowedTools Edit,MultiEdit,NotebookEdit（保留 Write 给 PreToolUse 校验）且使用独立只读 settings（PreToolUse matcher="*"）
 	r, err = l.Launch("claude", Model{Permission: PermissionReadOnly}, "review")
 	if err != nil {
 		t.Fatal(err)
 	}
 	cmd = r.Argv[len(r.Argv)-1]
-	if strings.Contains(cmd, "dangerously") || !strings.Contains(cmd, "--disallowedTools Edit,Write,NotebookEdit") {
+	roSettings := filepath.Join(home, "claude-hooks-readonly.json")
+	if strings.Contains(cmd, "dangerously") || !strings.Contains(cmd, "--disallowedTools Edit,MultiEdit,NotebookEdit") || !strings.Contains(cmd, roSettings) {
 		t.Fatalf("claude readonly cmd unexpected: %q", cmd)
 	}
+	raw, err := os.ReadFile(roSettings)
+	if err != nil {
+		t.Fatalf("claude readonly settings missing: %v", err)
+	}
+	var doc struct {
+		Hooks map[string][]struct {
+			Matcher string `json:"matcher"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Hooks["PreToolUse"]) == 0 || doc.Hooks["PreToolUse"][0].Matcher != "*" {
+		t.Fatalf("claude readonly PreToolUse matcher = %+v, want '*'", doc.Hooks["PreToolUse"])
+	}
 
-	// Antigravity: 挂载专属 PreToolUse hook 目录
+	// Antigravity: 挂载独立全工具拦截目录 .posse-antigravity-readonly-hooks（matcher=".*"）且被 IsAntigravityHookDir 识别
 	r, err = l.Launch("antigravity", Model{Permission: PermissionReadOnly}, "review")
 	if err != nil {
 		t.Fatal(err)
 	}
 	cmd = r.Argv[len(r.Argv)-1]
-	if !strings.Contains(cmd, AntigravityLarkHookDir(home)) {
-		t.Fatalf("antigravity readonly missing PreToolUse hook dir: %q", cmd)
+	roDir := AntigravityReadOnlyHookDir(home)
+	if !strings.Contains(cmd, roDir) || strings.Contains(cmd, AntigravityLarkHookDir(home)) {
+		t.Fatalf("antigravity readonly hook dir unexpected: %q", cmd)
+	}
+	if !IsAntigravityHookDir(roDir) {
+		t.Fatalf("IsAntigravityHookDir(%q) = false, want true", roDir)
+	}
+	agyHooksRaw, err := os.ReadFile(filepath.Join(roDir, ".agents", "hooks.json"))
+	if err != nil {
+		t.Fatalf("antigravity readonly hooks.json missing: %v", err)
+	}
+	if !strings.Contains(string(agyHooksRaw), `"matcher": ".*"`) {
+		t.Fatalf("antigravity readonly hooks matcher not wildcard: %s", agyHooksRaw)
+	}
+
+	// ResumeWithModel 同样完整保留只读硬隔离参数，绝不退回全局 skip
+	for _, name := range []string{"claude", "codex", "antigravity"} {
+		res, err := l.ResumeWithModel(name, "sid-1", "", Model{Permission: PermissionReadOnly, NotesDir: "/tmp/proj/.posse/discussions"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rcmd := res.Argv[len(res.Argv)-1]
+		switch name {
+		case "claude":
+			if strings.Contains(rcmd, "dangerously") || !strings.Contains(rcmd, roSettings) || !strings.Contains(rcmd, "--disallowedTools Edit,MultiEdit,NotebookEdit") {
+				t.Fatalf("claude readonly resume unexpected: %q", rcmd)
+			}
+		case "codex":
+			if strings.Contains(rcmd, "dangerously") || !strings.Contains(rcmd, "-s read-only -a never") {
+				t.Fatalf("codex readonly resume unexpected: %q", rcmd)
+			}
+		case "antigravity":
+			if !strings.Contains(rcmd, roDir) {
+				t.Fatalf("antigravity readonly resume missing roDir: %q", rcmd)
+			}
+		}
 	}
 
 	// Cursor / Grok: 绝不回退 --yolo / bypassPermissions

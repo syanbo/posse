@@ -933,6 +933,8 @@ var zh = [][2]string{
 	{"Staged attachments expired.", "暂存附件已过期。"},
 	{"Image", "图片"},
 	{"File", "文件"},
+	{"cannot bind a fixed group chat when session mode is per-thread", "按话题隔离模式下不能同时绑定固定群聊"},
+	{"only the Posse owner can invite non-readonly global roles", "仅 Posse 主人可通过 @ 自动拉入非只读全局角色"},
 	{"daemon.memory parameters exceed size limit", "内存查询参数超出大小限制"},
 	{"invalid daemon.memory parameters", "内存查询参数格式不正确"},
 	{"invalid server.autostart.set parameters", "开机自启参数格式不正确"},

@@ -634,6 +634,8 @@ func (d *Daemon) deleteLarkChatOverride(botID, chatID string, expectedRev int64)
 
 func larkEffectiveRuntimeChanged(a, b lark.BotConfig) bool {
 	return a.Profile != b.Profile ||
+		a.RoleID != b.RoleID ||
+		a.DiscussionKey != b.DiscussionKey ||
 		a.WorkspaceID != b.WorkspaceID ||
 		a.Agent != b.Agent ||
 		a.Model != b.Model ||
@@ -664,7 +666,9 @@ func (d *Daemon) reconcileLarkBotChanges(ctx context.Context, prevBot, nextBot l
 func (d *Daemon) reconcileLarkChatBindings(ctx context.Context, prevBot, nextBot lark.BotConfig, chatID string) {
 	prevEff, _ := prevBot.EffectiveForChat(chatID)
 	nextEff, _ := nextBot.EffectiveForChat(chatID)
-	if !larkEffectiveRuntimeChanged(prevEff, nextEff) {
+	prevResolved, _ := d.resolveBotRole(prevEff)
+	nextResolved, _ := d.resolveBotRole(nextEff)
+	if !larkEffectiveRuntimeChanged(prevResolved, nextResolved) {
 		return
 	}
 	_, finish, err := d.beginWorkspaceOperation(ctx)
@@ -676,30 +680,56 @@ func (d *Daemon) reconcileLarkChatBindings(ctx context.Context, prevBot, nextBot
 	if err != nil {
 		return
 	}
-	activeExecs, _ := d.store.ActiveExecutions()
+	allBindings, _ := d.store.ListLarkBindings("")
 	for _, b := range bindings {
 		if b.ChatID != chatID {
 			continue
 		}
+		// 查该讨论的全部执行，确保连同尚未启动的 queued/blocked 排队轮次一并取消。
+		execs, _ := d.store.Executions(b.DiscussionKey)
 		hasRunning := false
-		for _, x := range activeExecs {
-			if x.Discussion != b.DiscussionKey {
-				continue
-			}
-			if x.State == store.ExecQueued {
+		for _, x := range execs {
+			if store.ExecPending(x.State) {
 				_, _ = d.store.CancelExecution(x.ID)
 				d.larkOnExecFinished(x.Discussion, x.ID, store.ExecStopped, "group configuration changed")
 				continue
 			}
-			hasRunning = true
+			if store.ExecActive(x.State) {
+				hasRunning = true
+			}
+		}
+		// 判断是否属于飞书独占新建的单成员讨论：
+		// 若原配置绑定了用户已有群聊（prevEff.DiscussionKey != ""）、或群聊内已有多个活跃成员、或仍有其他活跃飞书绑定，
+		// 解绑时绝不误归档用户共享群聊，也不销毁他人可能共用的 worker。
+		sharedDiscussion := prevEff.DiscussionKey != ""
+		if !sharedDiscussion {
+			if ms, merr := d.store.Members(b.DiscussionKey); merr == nil {
+				activeMembers := 0
+				for _, m := range ms {
+					if m.RemovedAt == nil {
+						activeMembers++
+					}
+				}
+				if activeMembers > 1 {
+					sharedDiscussion = true
+				}
+			}
+		}
+		if !sharedDiscussion {
+			for _, ob := range allBindings {
+				if ob.DiscussionKey == b.DiscussionKey && ob.ID != b.ID {
+					sharedDiscussion = true
+					break
+				}
+			}
 		}
 		if m, err := d.store.Member(b.MemberID); err == nil && m.Worker != "" {
 			d.perms.ClearTerminal(m.Worker)
-			if !hasRunning {
+			if !hasRunning && !sharedDiscussion {
 				d.destroyTerminal(m.Worker, 2*time.Second)
 			}
 		}
-		if !hasRunning {
+		if !hasRunning && !sharedDiscussion {
 			_ = d.store.SetArchived(b.DiscussionKey, true, time.Now())
 		}
 		_ = d.store.DeactivateLarkBinding(b.BotID, b.ChatID, b.ThreadKey)
@@ -802,19 +832,37 @@ func (h larkHost) BindingByTerminal(termID string) (store.LarkBinding, bool) {
 
 func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, threadKey, titleHint string) (store.LarkBinding, error) {
 	effBot, boundRole := h.d.resolveBotRole(bot)
+	// 按话题隔离模式下（threadKey != ""）禁止把多个飞书话题塞进同一个固定 DiscussionKey。
+	fixedDiscKey := ""
+	if threadKey == "" {
+		fixedDiscKey = strings.TrimSpace(effBot.DiscussionKey)
+	}
 	if b, err := h.d.store.ActiveLarkBinding(bot.ID, chatID, threadKey); err == nil {
-		if disc, err := h.d.store.Discussion(b.DiscussionKey); err == nil && disc.Status != store.DiscussionArchived {
+		if disc, err := h.d.store.Discussion(b.DiscussionKey); err == nil && disc.Status == store.DiscussionActive && !disc.Mirror {
 			// 若路由显式切换到了另一已有群聊，重新绑定
-			if effBot.DiscussionKey == "" || effBot.DiscussionKey == b.DiscussionKey {
+			if fixedDiscKey == "" || fixedDiscKey == b.DiscussionKey {
+				// 核对已绑定成员与当前目标角色是否一致；不一致时切到新角色成员并刷新绑定。
+				if boundRole != nil {
+					curM, merr := h.d.store.Member(b.MemberID)
+					if merr != nil || curM.RemovedAt != nil || curM.RoleID != boundRole.ID {
+						if nm, nerr := h.d.ensureRoleMember(context.Background(), disc, *boundRole); nerr == nil {
+							b.MemberID = nm.ID
+							b.Agent = nm.Agent
+							b.WorkspaceID = nm.WorkspaceID
+							b.PermissionMode = effBot.PermissionMode
+							_ = h.d.store.SaveLarkBinding(b)
+						}
+					}
+				}
 				return b, nil
 			}
 		}
 		_ = h.d.store.DeactivateLarkBinding(bot.ID, chatID, threadKey)
 	}
 
-	// 1. 若路由绑定显式指向某个已有未归档 Posse 群聊，直接复用该群聊，不创建孤岛讨论
-	if effBot.DiscussionKey != "" {
-		if disc, err := h.d.store.Discussion(effBot.DiscussionKey); err == nil && disc.Status == store.DiscussionActive {
+	// 1. 若路由绑定显式指向某个已有未归档的本机 Posse 群聊（非 Mirror），直接复用该群聊，不创建孤岛讨论
+	if fixedDiscKey != "" {
+		if disc, err := h.d.store.Discussion(fixedDiscKey); err == nil && disc.Status == store.DiscussionActive && !disc.Mirror {
 			var member store.Member
 			var merr error
 			if boundRole != nil {
@@ -1056,8 +1104,8 @@ func (h larkHost) SwitchWorkspace(b store.LarkBinding, query string) (store.Lark
 	return b, nil
 }
 
-// ResetBinding 实现飞书 /new：在当前群聊原地释放 worker 并推进上下文起始 seq 游标，
-// 避免不断归档和批量新建孤岛讨论；若原讨论已归档或不存在，退回停用旧绑定。
+// ResetBinding 实现飞书 /new：先按标准停机顺序结束全部在途/排队轮次并通知卡片终态，再解绑释放 worker 销毁终端，
+// 最后写入分隔消息并将该讨论下所有活跃成员的 ContextSinceSeq 同步推进到最新游标。
 func (h larkHost) ResetBinding(botID, chatID, threadKey string) error {
 	_, finish, err := h.d.beginWorkspaceOperation(context.Background())
 	if err != nil {
@@ -1072,14 +1120,45 @@ func (h larkHost) ResetBinding(botID, chatID, threadKey string) error {
 	if derr != nil || disc.Status == store.DiscussionArchived {
 		return h.d.store.DeactivateLarkBinding(botID, chatID, threadKey)
 	}
-	if m, merr := h.d.store.Member(b.MemberID); merr == nil {
-		if m.Worker != "" {
-			h.d.perms.ClearTerminal(m.Worker)
-			h.d.destroyTerminal(m.Worker, 2*time.Second)
+	workersToDestroy := map[string]bool{}
+	// 1. 先取消全部排队轮次、优雅结束全部在途轮次（先落库再杀终端，防止异步 workerGone 把成员卡死在 paused）
+	execs, _ := h.d.store.Executions(disc.Key)
+	now := time.Now()
+	for _, x := range execs {
+		if store.ExecPending(x.State) {
+			_, _ = h.d.store.CancelExecution(x.ID)
+			h.d.larkOnExecFinished(disc.Key, x.ID, store.ExecStopped, "reset by /new")
+			continue
 		}
-		_, _ = h.d.store.ReleaseWorker(b.MemberID, true)
+		if store.ExecActive(x.State) {
+			h.d.freezeExecModel(x.ID, x.Agent, x.Worker)
+			h.d.finalizeTraceAsync(x.ID, x.Worker)
+			if x.TaskID != "" {
+				_, _ = h.d.store.EndTask(x.TaskID, store.TaskStopped, nil, store.ExecStopped, "reset by /new", false, now)
+				_ = h.d.store.UnbindTask(x.TaskID)
+			}
+			h.d.larkOnExecFinished(disc.Key, x.ID, store.ExecStopped, "reset by /new")
+			if x.Worker != "" {
+				workersToDestroy[x.Worker] = true
+			}
+		}
 	}
-	// 写入一条轻量上下文重置提示消息并把该成员的 ContextSinceSeq 推进到此消息，后续不再灌入旧历史
+	// 2. 释放该讨论全部活跃成员的 worker 绑定并销毁旧终端
+	ms, _ := h.d.store.Members(disc.Key)
+	for _, m := range ms {
+		if m.RemovedAt != nil {
+			continue
+		}
+		if m.Worker != "" {
+			workersToDestroy[m.Worker] = true
+		}
+		_, _ = h.d.store.ReleaseWorker(m.ID, true)
+	}
+	for wid := range workersToDestroy {
+		h.d.perms.ClearTerminal(wid)
+		h.d.destroyTerminal(wid, 2*time.Second)
+	}
+	// 3. 写入上下文重置分隔消息并推进全部活跃成员的 ContextSinceSeq，避免同群其他已入群角色残留旧上下文
 	sepMsg, _, _, perr := h.d.store.PostMessageMulti(store.PostInput{
 		Discussion: disc.Key,
 		Body:       "--- Context reset (/new) ---",
@@ -1089,6 +1168,12 @@ func (h larkHost) ResetBinding(botID, chatID, threadKey string) error {
 	sinceSeq := disc.MsgSeq
 	if perr == nil && sepMsg.Seq > sinceSeq {
 		sinceSeq = sepMsg.Seq
+	}
+	for _, m := range ms {
+		if m.RemovedAt != nil {
+			continue
+		}
+		_ = h.d.store.SetMemberContextSinceSeq(m.ID, sinceSeq)
 	}
 	if b.MemberID != "" {
 		_ = h.d.store.SetMemberContextSinceSeq(b.MemberID, sinceSeq)
@@ -1134,7 +1219,57 @@ func (d *Daemon) validateEffectiveLarkBot(bot lark.BotConfig) error {
 	return nil
 }
 
-func (h larkHost) PostFromLark(b store.LarkBinding, body, metaHeader string, attachments []string) (string, error) {
+func (h larkHost) larkKnownMentionNames(discKey string) []string {
+	var names []string
+	if discKey != "" {
+		if ms, err := h.d.store.Members(discKey); err == nil {
+			for _, m := range ms {
+				if m.RemovedAt == nil && m.Name != "" {
+					names = append(names, m.Name)
+				}
+			}
+		}
+	}
+	if roles, err := h.d.store.Roles(); err == nil {
+		for _, r := range roles {
+			if r.Name != "" {
+				names = append(names, r.Name)
+			}
+			if r.ID != "" {
+				names = append(names, r.ID)
+			}
+		}
+	}
+	return names
+}
+
+// MatchesRoleOrMember 检查飞书免 @ 群纯文本开头是否显式 @ 了已知群成员或本机全局角色。
+func (h larkHost) MatchesRoleOrMember(bot lark.BotConfig, chatID, threadKey, text string) bool {
+	discKey := ""
+	if b, err := h.d.store.ActiveLarkBinding(bot.ID, chatID, threadKey); err == nil {
+		discKey = b.DiscussionKey
+	} else if threadKey == "" && bot.DiscussionKey != "" {
+		discKey = bot.DiscussionKey
+	}
+	known := h.larkKnownMentionNames(discKey)
+	mentionName, _ := extractLeadingRoleMention(text, known...)
+	if mentionName == "" {
+		return false
+	}
+	if discKey != "" {
+		if ms, err := h.d.store.Members(discKey); err == nil {
+			for _, m := range ms {
+				if m.RemovedAt == nil && strings.EqualFold(m.Name, mentionName) {
+					return true
+				}
+			}
+		}
+	}
+	_, err := h.d.store.FindRole(mentionName)
+	return err == nil
+}
+
+func (h larkHost) PostFromLark(b store.LarkBinding, body, metaHeader string, attachments []string, isOwner bool) (string, error) {
 	disc, err := h.d.store.Discussion(b.DiscussionKey)
 	if err != nil {
 		return "", err
@@ -1150,11 +1285,25 @@ func (h larkHost) PostFromLark(b store.LarkBinding, body, metaHeader string, att
 	for _, p := range attachments {
 		_ = os.Remove(p)
 	}
-	// 支持飞书群内直接 @角色名（匹配群内活跃成员或本机全局角色库）精准路由，未命中时回退默认绑定成员
+	// 支持飞书群内直接 @角色名（匹配群内活跃成员或本机全局角色库）精准路由，未命中时回退默认绑定成员。
+	// 安全边界：全群触发（TriggerGroup）下非主人仅可路由到已在群内成员或只读全局角色，禁止自动召唤非只读高权限角色。
 	targetID := b.MemberID
 	postBody := body
-	if mentionName, stripped := extractLeadingRoleMention(body); mentionName != "" {
-		if resolved, rerr := h.d.resolveMemberOrRole(context.Background(), disc, mentionName, ""); rerr == nil && resolved.ID != "" {
+	known := h.larkKnownMentionNames(disc.Key)
+	if mentionName, stripped := extractLeadingRoleMention(body, known...); mentionName != "" {
+		if m, ferr := h.d.findMember(disc, mentionName, ""); ferr == nil && m.ID != "" {
+			targetID = m.ID
+			postBody = stripped
+		} else if role, rerr := h.d.store.FindRole(mentionName); rerr == nil {
+			if !isOwner && role.Permission != store.RolePermReadOnly {
+				cleanup()
+				return "", errors.New("only the Posse owner can invite non-readonly global roles")
+			}
+			resolved, aerr := h.d.ensureRoleMember(context.Background(), disc, role)
+			if aerr != nil {
+				cleanup()
+				return "", aerr
+			}
 			targetID = resolved.ID
 			postBody = stripped
 		}

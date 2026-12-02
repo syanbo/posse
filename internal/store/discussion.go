@@ -815,6 +815,14 @@ func (s *Store) MemberByTask(taskID string) (Member, error) {
 	return scanMember(s.db.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE task_id=? AND task_id!=''`, taskID))
 }
 
+// MemberByWorker 是当前绑定着这个 worker 终端的活跃成员。
+func (s *Store) MemberByWorker(workerID string) (Member, error) {
+	if workerID == "" {
+		return Member{}, ErrNotFound
+	}
+	return scanMember(s.db.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE worker=? AND worker!='' AND removed_at IS NULL LIMIT 1`, workerID))
+}
+
 // ActiveMembers 是所有没移除的成员（调度器逐个看队列）。
 func (s *Store) ActiveMembers() ([]Member, error) {
 	// 别人电脑上的 Agent 由它的拥有者领取执行，这里不调度；加入的讨论里拥有者为空的是房主的，也不调度
@@ -845,12 +853,8 @@ func (s *Store) UpdateMember(m Member) (Member, error) {
 		if err != nil {
 			return err
 		}
-		roleID := m.RoleID
-		if roleID == "" {
-			roleID = old.RoleID
-		}
 		if _, err := tx.Exec(`UPDATE disc_members SET name=?, role=?, agent=?, model=?, effort=?, workspace_id=?, workspace_label=?, config_version=?, access=?, role_id=?, permission=?, rev=? WHERE id=?`,
-			m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, version, m.Access, roleID, m.Permission, rev, m.ID); err != nil {
+			m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, version, m.Access, m.RoleID, m.Permission, rev, m.ID); err != nil {
 			return err
 		}
 		out, err = scanMember(tx.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE id=?`, m.ID))
@@ -920,13 +924,9 @@ func (s *Store) UpdateMemberApplyNow(m Member) (old, out Member, err error) {
 		if err != nil {
 			return err
 		}
-		roleID := m.RoleID
-		if roleID == "" {
-			roleID = old.RoleID
-		}
 		if _, err := tx.Exec(`UPDATE disc_members SET name=?, role=?, agent=?, model=?, effort=?, workspace_id=?, workspace_label=?, config_version=?, access=?, role_id=?, permission=?,
 			task_id='', worker='', worker_config=0, paused='', rev=? WHERE id=?`,
-			m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, version, m.Access, roleID, m.Permission, rev, m.ID); err != nil {
+			m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, version, m.Access, m.RoleID, m.Permission, rev, m.ID); err != nil {
 			return err
 		}
 		out, err = scanMember(tx.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE id=?`, m.ID))

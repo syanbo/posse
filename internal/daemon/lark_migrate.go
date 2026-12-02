@@ -5,7 +5,9 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"posse/internal/agent"
 	"posse/internal/lark"
@@ -38,8 +40,29 @@ func migrateLarkConfigToRoles(home string, s *store.Store) (lark.Config, error) 
 		}
 	}
 
+	truncateRunes := func(in string, max int) string {
+		r := []rune(strings.TrimSpace(in))
+		if len(r) <= max {
+			return string(r)
+		}
+		return string(r[:max])
+	}
+	truncateBytes := func(in string, max int) string {
+		s := strings.TrimSpace(in)
+		if len(s) <= max {
+			return s
+		}
+		for len(s) > max {
+			_, size := utf8.DecodeLastRuneInString(s)
+			if size <= 0 {
+				break
+			}
+			s = s[:len(s)-size]
+		}
+		return strings.TrimSpace(s)
+	}
 	pickUniqueRoleName := func(base string) string {
-		base = strings.TrimSpace(base)
+		base = truncateRunes(base, 36)
 		if base == "" {
 			base = "Feishu Bot"
 		}
@@ -52,7 +75,7 @@ func migrateLarkConfigToRoles(home string, s *store.Store) (lark.Config, error) 
 				return cand
 			}
 		}
-		return base + "-" + store.NewID("")
+		return truncateRunes(base, 30) + "-" + store.NewID("")
 	}
 
 	for i := range cfg.Bots {
@@ -66,7 +89,7 @@ func migrateLarkConfigToRoles(home string, s *store.Store) (lark.Config, error) 
 			roleName := pickUniqueRoleName(bot.Name)
 			saved, serr := s.SaveRole(store.Role{
 				Name:               roleName,
-				Description:        strings.TrimSpace(bot.Role),
+				Description:        truncateBytes(bot.Role, maxRoleDescBytes),
 				Agent:              agent.NormalizeName(bot.Agent),
 				Model:              strings.TrimSpace(bot.Model),
 				Effort:             strings.TrimSpace(bot.Effort),
@@ -100,7 +123,7 @@ func migrateLarkConfigToRoles(home string, s *store.Store) (lark.Config, error) 
 				roleName := pickUniqueRoleName(baseName)
 				saved, serr := s.SaveRole(store.Role{
 					Name:               roleName,
-					Description:        strings.TrimSpace(eff.Role),
+					Description:        truncateBytes(eff.Role, maxRoleDescBytes),
 					Agent:              agent.NormalizeName(eff.Agent),
 					Model:              strings.TrimSpace(eff.Model),
 					Effort:             strings.TrimSpace(eff.Effort),
@@ -137,7 +160,8 @@ func migrateLarkConfigToRoles(home string, s *store.Store) (lark.Config, error) 
 }
 
 // extractLeadingRoleMention 识别飞书正文开头显式写的 @角色名（支持半角 @ 与全角 ＠），返回角色名与剥离前缀后的正文。
-func extractLeadingRoleMention(body string) (name, rest string) {
+// 传入已知成员/角色名列表时按长度降序优先匹配，准确识别中文无空格紧接正文（如"@审查官看下日志"）及含空格角色名。
+func extractLeadingRoleMention(body string, knownNames ...string) (name, rest string) {
 	trimmed := strings.TrimSpace(body)
 	if trimmed == "" {
 		return "", body
@@ -145,6 +169,39 @@ func extractLeadingRoleMention(body string) (name, rest string) {
 	runes := []rune(trimmed)
 	if runes[0] != '@' && runes[0] != '＠' {
 		return "", body
+	}
+	after := string(runes[1:])
+	if len(knownNames) > 0 {
+		var sorted []string
+		seen := make(map[string]bool, len(knownNames))
+		for _, n := range knownNames {
+			n = strings.TrimSpace(n)
+			if n == "" {
+				continue
+			}
+			k := strings.ToLower(n)
+			if !seen[k] {
+				seen[k] = true
+				sorted = append(sorted, n)
+			}
+		}
+		sort.Slice(sorted, func(i, j int) bool {
+			li, lj := utf8.RuneCountInString(sorted[i]), utf8.RuneCountInString(sorted[j])
+			if li != lj {
+				return li > lj
+			}
+			return sorted[i] < sorted[j]
+		})
+		for _, cand := range sorted {
+			if matchMentionCandidate(after, cand) {
+				clen := utf8.RuneCountInString(cand)
+				rest = strings.TrimSpace(string(runes[1+clen:]))
+				if rest == "" {
+					rest = trimmed
+				}
+				return cand, rest
+			}
+		}
 	}
 	j := 1
 	for j < len(runes) && isMentionTokenChar(runes[j]) {

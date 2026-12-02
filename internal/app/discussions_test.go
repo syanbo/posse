@@ -222,11 +222,11 @@ func TestDiscussionPanelRemountLayout(t *testing.T) {
 				t.Fatal("header missing title or member count")
 			}
 			if width == 460 {
-				if count.Y < title.Y+title.H-1 || !tt.HasText("关闭") || a.disc.seen != 0 {
-					t.Fatalf("compact header or overlay: title=%+v count=%+v seen=%d", title, count, a.disc.seen)
+				if count.Y < title.Y+title.H-1 || !tt.HasText("关闭") || d.seen != 0 {
+					t.Fatalf("compact header or overlay: title=%+v count=%+v seen=%d", title, count, d.seen)
 				}
-			} else if a.disc.seen != d.msgs[0].Seq {
-				t.Fatalf("open side panel hid a visible message: seen=%d", a.disc.seen)
+			} else if d.seen != d.msgs[0].Seq {
+				t.Fatalf("open side panel hid a visible message: seen=%d", d.seen)
 			}
 		})
 	}

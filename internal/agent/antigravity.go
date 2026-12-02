@@ -33,7 +33,15 @@ func (l Launcher) antigravityLaunchArgs(permOverride string, externalApproval bo
 	if dir != "" {
 		args = append(args, "--add-dir", Quote(dir))
 	}
-	if usePreToolHook {
+	if permOverride == PermissionReadOnly {
+		roDir, err := l.writeAntigravityReadOnlyHooks()
+		if err != nil {
+			return nil, err
+		}
+		if roDir != "" {
+			args = append(args, "--add-dir", Quote(roDir))
+		}
+	} else if externalApproval {
 		larkDir, err := l.writeAntigravityLarkHooks()
 		if err != nil {
 			return nil, err
@@ -121,6 +129,7 @@ func (l Launcher) manualAntigravityArgs(args []string) ([]string, error) {
 
 const antigravityHookDirName = ".posse-antigravity-hooks"
 const antigravityLarkHookDirName = ".posse-antigravity-lark-hooks"
+const antigravityReadOnlyHookDirName = ".posse-antigravity-readonly-hooks"
 
 // AntigravityHookDir 是只放 Posse hook 的附加目录，agy 会与原工作区的 hooks 一起读取。
 func AntigravityHookDir(home string) string { return filepath.Join(home, antigravityHookDirName) }
@@ -130,13 +139,18 @@ func AntigravityLarkHookDir(home string) string {
 	return filepath.Join(home, antigravityLarkHookDirName)
 }
 
+// AntigravityReadOnlyHookDir 是只读角色专用的附加目录，PreToolUse 使用全工具通配拦截防止副作用工具绕过。
+func AntigravityReadOnlyHookDir(home string) string {
+	return filepath.Join(home, antigravityReadOnlyHookDirName)
+}
+
 // IsAntigravityHookDir 识别 agy 可能写进会话摘要的 Posse 内部目录，包括其他 Posse 实例的目录。
 func IsAntigravityHookDir(path string) bool {
 	if !filepath.IsAbs(path) {
 		return false
 	}
 	base := filepath.Base(path)
-	return base == antigravityHookDirName || base == antigravityLarkHookDirName
+	return base == antigravityHookDirName || base == antigravityLarkHookDirName || base == antigravityReadOnlyHookDirName
 }
 
 func (l Launcher) writeAntigravityHooks() (string, error) {
@@ -179,6 +193,34 @@ func (l Launcher) writeAntigravityLarkHooks() (string, error) {
 					"type":    "command",
 					"command": l.hookCommand("antigravity", "PreToolUse"),
 					"timeout": 200,
+				}},
+			}},
+		},
+	}, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	if err := writeIfChanged(filepath.Join(dir, ".agents", "hooks.json"), data); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+// writeAntigravityReadOnlyHooks 写出只读角色专用 PreToolUse 钩子：matcher 为 ".*" 覆盖全部内置与 MCP 工具，
+// 配合 --dangerously-skip-permissions 由 posse hook 白名单独占放行，避免子 agent/workflow/Eager MCP 逃逸。
+func (l Launcher) writeAntigravityReadOnlyHooks() (string, error) {
+	if l.Exe == "" || l.Home == "" {
+		return "", nil
+	}
+	dir := AntigravityReadOnlyHookDir(l.Home)
+	data, err := json.MarshalIndent(map[string]any{
+		"posse-readonly-guard": map[string]any{
+			"PreToolUse": []any{map[string]any{
+				"matcher": ".*",
+				"hooks": []any{map[string]any{
+					"type":    "command",
+					"command": l.hookCommand("antigravity", "PreToolUse"),
+					"timeout": 15,
 				}},
 			}},
 		},

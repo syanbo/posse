@@ -189,6 +189,10 @@ type fakeHost struct {
 	nextExecID   string
 	nextExecStat string
 	questions    map[string]QuestionSnap
+	matchesRole  func(BotConfig, string, string, string) bool
+	lastBody     string
+	lastMeta     string
+	lastOwner    bool
 }
 
 func newFakeHost() *fakeHost {
@@ -279,10 +283,13 @@ func (h *fakeHost) ResetBinding(botID, chatID, threadKey string) error {
 	return nil
 }
 
-func (h *fakeHost) PostFromLark(b store.LarkBinding, body, metaHeader string, atts []string) (string, error) {
+func (h *fakeHost) PostFromLark(b store.LarkBinding, body, metaHeader string, atts []string, isOwner bool) (string, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.posted = append(h.posted, metaHeader+"\n"+body)
+	h.lastBody = body
+	h.lastMeta = metaHeader
+	h.lastOwner = isOwner
 	h.postedAtts = append(h.postedAtts, append([]string(nil), atts...))
 	now := time.Now()
 	id := "x_1"
@@ -295,6 +302,13 @@ func (h *fakeHost) PostFromLark(b store.LarkBinding, body, metaHeader string, at
 	}
 	h.execSnaps[id] = ExecSnap{ID: id, Discussion: b.DiscussionKey, Agent: b.Agent, Workspace: "Works/main", State: st, StartedAt: &now}
 	return id, nil
+}
+
+func (h *fakeHost) MatchesRoleOrMember(bot BotConfig, chatID, threadKey, text string) bool {
+	if h.matchesRole != nil {
+		return h.matchesRole(bot, chatID, threadKey, text)
+	}
+	return false
 }
 
 func (h *fakeHost) AnswerQuestion(qID, body string) error {
@@ -1946,5 +1960,80 @@ func TestQuestionCardLayoutAndMultiForm(t *testing.T) {
 	}
 	if c, _ := fh.GetCard("question", "q_retry_patch"); c.Status != "answered" {
 		t.Fatalf("expected retried card status=answered, got %q", c.Status)
+	}
+}
+
+// TestGatewayRoleMentionAndContext 验证真实 Gateway.HandleMessage 入口：
+// 1. 免 @ 群发 "@QA check logs" 不被 isMentioningOthersOnly 丢弃，也不被 stripLeadingMentions 剥掉 "@QA"；
+// 2. 开启 GroupContextCount 时，上下文拼入 metaHeader 而非 body 前缀，PostFromLark 收到纯净 "@QA check logs"；
+// 3. ValidateChatOverride 拒绝固定 DiscussionKey 与 SessionThread 冲突组合。
+func TestGatewayRoleMentionAndContext(t *testing.T) {
+	if err := ValidateChatOverride(ChatOverride{ChatID: "oc_1", DiscussionKey: "d_1", SessionMode: SessionThread}); err == nil {
+		t.Fatal("expected error when binding fixed group chat with per-thread session mode")
+	}
+
+	home := t.TempDir()
+	bot := BotConfig{
+		ID:                "bot_1",
+		Name:              "PosseBot",
+		Profile:           "default",
+		Enabled:           true,
+		WorkspaceID:       "w_default",
+		Agent:             "claude",
+		Model:             "sonnet",
+		SessionMode:       SessionChat,
+		TriggerPolicy:     TriggerGroup,
+		GroupContextCount: 3,
+		Chats: []ChatOverride{{
+			ChatID:    "oc_grp_ro",
+			NoMention: true,
+		}},
+	}
+	prevMsg := FetchedMessage{MessageID: "om_prev", MsgType: "text", Content: "earlier discussion"}
+	prevMsg.Sender.ID = "ou_alice"
+	prevMsg.Sender.Name = "Alice"
+	fc := &fakeClient{recentMsgs: []FetchedMessage{prevMsg}}
+	fh := newFakeHost()
+	fh.matchesRole = func(_ BotConfig, _, _, text string) bool {
+		return strings.HasPrefix(strings.TrimSpace(text), "@QA")
+	}
+	gw := NewGateway(home, fc, fh)
+	gw.Reload(Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
+
+	// 免 @ 群直接发 "@QA check regression logs"（无飞书通讯录 Mentions）
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_role_1",
+		ChatID:    "oc_grp_ro",
+		ChatType:  "group",
+		SenderID:  "ou_owner",
+		Content:   "@QA check regression logs",
+	})
+	if fh.lastBody != "@QA check regression logs" {
+		t.Fatalf("PostFromLark body = %q, want %q", fh.lastBody, "@QA check regression logs")
+	}
+	if !strings.Contains(fh.lastMeta, "earlier discussion") {
+		t.Fatalf("expected group context in metaHeader, got %q", fh.lastMeta)
+	}
+	if !fh.lastOwner {
+		t.Fatal("expected isOwner=true for owner sender")
+	}
+
+	// 需 @ 群发 "@PosseBot @QA check logs"：仅剥离 @PosseBot，保留 @QA
+	botMention := bot
+	botMention.Chats = nil
+	gw.Reload(Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{botMention}})
+	gw.HandleMessage(context.Background(), botMention, MessageEvent{
+		MessageID: "om_role_2",
+		ChatID:    "oc_grp_need_at",
+		ChatType:  "group",
+		SenderID:  "ou_colleague",
+		Content:   "@PosseBot @QA inspect panic",
+		Mentions:  []MessageMention{{Key: "@_user_1", Name: "PosseBot"}},
+	})
+	if fh.lastBody != "@QA inspect panic" {
+		t.Fatalf("PostFromLark body after stripping bot mention = %q, want %q", fh.lastBody, "@QA inspect panic")
+	}
+	if fh.lastOwner {
+		t.Fatal("expected isOwner=false for non-owner colleague")
 	}
 }

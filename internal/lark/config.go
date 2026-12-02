@@ -305,6 +305,9 @@ func ValidateChatOverride(c ChatOverride) error {
 	if (hasModel || hasEffort) && agent.NormalizeName(c.Agent) == "" {
 		return errors.New("agent must be specified when overriding model or effort for a group")
 	}
+	if strings.TrimSpace(c.DiscussionKey) != "" && c.SessionMode == SessionThread {
+		return errors.New("cannot bind a fixed group chat when session mode is per-thread")
+	}
 	return nil
 }
 
@@ -319,6 +322,9 @@ func ValidateEffectiveBot(b BotConfig) error {
 			return err
 		}
 		eff, _ := norm.EffectiveForChat(ch.ChatID)
+		if strings.TrimSpace(eff.DiscussionKey) != "" && eff.SessionMode == SessionThread {
+			return errors.New("cannot bind a fixed group chat when session mode is per-thread")
+		}
 		if err := agent.ValidateModel(eff.Agent, agent.Model{Name: eff.Model, Effort: eff.Effort}); err != nil {
 			return err
 		}

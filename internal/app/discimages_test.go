@@ -84,7 +84,7 @@ func TestDiscImageViewer(t *testing.T) {
 	previewDiscussion(a)
 	previewDiscImages(t, a)
 	a.disc.panel, a.state.SidebarHidden = false, true
-	a.disc.follow, a.disc.scroll.Y = true, 1e9
+	a.disc.stickBottom()
 	tt := newPreviewTester(a, false)
 	for range 3 {
 		tt.Frame()

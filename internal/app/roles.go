@@ -431,8 +431,8 @@ func (a *app) rolesBoard(c *ui.Context) {
 				cols := 2
 				ww, _ := c.Size()
 				dockW := float32(0)
-				if owner.androidMirror != nil {
-					dockW = owner.androidDockWidth()
+				if owner.pluginDev.docked != nil {
+					dockW = owner.deviceDockWidth()
 				}
 				avail := ww - navigationWidth() - dockW - 48
 				if avail >= sz(920) {

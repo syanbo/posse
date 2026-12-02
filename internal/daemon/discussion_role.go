@@ -1,13 +1,17 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"posse/internal/agent"
 	"posse/internal/rpc"
@@ -92,14 +96,20 @@ func (d *Daemon) ensureRoleMember(_ context.Context, disc store.Discussion, role
 	if err != nil {
 		return store.Member{}, err
 	}
+	removedCount := 0
 	for _, m := range ms {
 		if m.RemovedAt != nil {
+			if (m.RoleID != "" && m.RoleID == role.ID) || strings.EqualFold(m.Name, role.Name) {
+				removedCount++
+			}
 			continue
 		}
 		if (m.RoleID != "" && m.RoleID == role.ID) || strings.EqualFold(m.Name, role.Name) {
 			return m, nil
 		}
 	}
+	// 使用确定性 clientID 由 AddMemberOnce 单事务防并发重复插入；附带已移除计数避免移除后再次拉入命中旧记录。
+	clientID := fmt.Sprintf("auto-role:%s:%d", role.ID, removedCount)
 	agentName := agent.NormalizeName(role.Agent)
 	if agentName == "" {
 		agentName, err = d.pickDefaultMemberAgent()
@@ -130,7 +140,6 @@ func (d *Daemon) ensureRoleMember(_ context.Context, disc store.Discussion, role
 		if !rc.online() {
 			return store.Member{}, hostOffline(rc)
 		}
-		clientID := "role-" + role.ID + "-" + store.NewID("")
 		var res struct {
 			Member    string `json:"member"`
 			Duplicate bool   `json:"duplicate"`
@@ -179,7 +188,7 @@ func (d *Daemon) ensureRoleMember(_ context.Context, disc store.Discussion, role
 		RoleID:         role.ID,
 		Permission:     perm,
 	}
-	memberID, _, err := d.store.AddMemberOnce(m, "")
+	memberID, _, err := d.store.AddMemberOnce(m, clientID)
 	if err != nil {
 		return store.Member{}, discError(err)
 	}
@@ -217,11 +226,19 @@ func (d *Daemon) memberLaunchOptions(disc store.Discussion, m store.Member, w st
 	if m.RoleID != "" {
 		extraEnv = append(extraEnv, "POSSE_ROLE_ID="+m.RoleID)
 	}
-	// 计算项目 .posse 目录供 Codex 只读沙盒 --add-dir 放行讨论报告写入
-	if disc.ProjectPath != "" {
-		notesDir = filepath.Join(disc.ProjectPath, ".posse")
-	} else if p, err := d.store.FindProject(w.ProjectID); err == nil && p.Path != "" {
-		notesDir = filepath.Join(p.Path, ".posse")
+	// 优先取本机工作区所属项目路径（避免 Mirror 群聊误用房主机器路径），仅放行 .posse/discussions 子目录。
+	var projPath string
+	if p, err := d.store.FindProject(w.ProjectID); err == nil && p.Path != "" {
+		projPath = p.Path
+	} else if !disc.Mirror && disc.ProjectPath != "" {
+		projPath = disc.ProjectPath
+	}
+	if projPath != "" {
+		notesDir = filepath.Join(projPath, ".posse", "discussions")
+		if m.Permission == store.RolePermReadOnly {
+			// 提前创建目录，确保 Codex Seatbelt 沙盒能够正确挂载该目录的可写规则。
+			_ = os.MkdirAll(notesDir, 0o700)
+		}
 	}
 	switch m.Permission {
 	case store.RolePermReadOnly:
@@ -241,16 +258,84 @@ func (d *Daemon) memberLaunchOptions(disc store.Discussion, m store.Member, w st
 	return permOverride, externalApproval, notesDir, extraEnv
 }
 
-// extractAtTokens 从自然语言正文中提取所有 @<名称> 候选标识（忽略邮箱地址 user@host）。
-func extractAtTokens(body string) []string {
+// isASCIIAlphaNum 判断是否为 ASCII 字母或数字，用于区分邮箱地址（foo@bar.com）与中文无空格自然 @（如"请让@架构师"）。
+func isASCIIAlphaNum(r rune) bool {
+	return r < unicode.MaxASCII && (unicode.IsLetter(r) || unicode.IsDigit(r))
+}
+
+func isASCIIWordRune(r rune) bool {
+	return isASCIIAlphaNum(r) || r == '_' || r == '-'
+}
+
+// matchMentionCandidate 检查 body[offset:] 是否以候选名 cand 开头（大小写不敏感）。
+// 当 cand 末尾为 ASCII 词字符时，要求右侧紧邻非 ASCII 词字符，避免 @QA 误命中 @QA2。
+func matchMentionCandidate(rest, cand string) bool {
+	if cand == "" || len(rest) < len(cand) {
+		return false
+	}
+	cr := []rune(cand)
+	rr := []rune(rest)
+	if len(rr) < len(cr) {
+		return false
+	}
+	if !strings.EqualFold(string(rr[:len(cr)]), cand) {
+		return false
+	}
+	last := cr[len(cr)-1]
+	if isASCIIWordRune(last) && len(rr) > len(cr) && isASCIIWordRune(rr[len(cr)]) {
+		return false
+	}
+	return true
+}
+
+// extractAtTokens 从自然语言正文中提取 @<名称> 候选标识（忽略 ASCII 邮箱地址 user@host），
+// 可传入已知候选名列表以准确识别中文无空格紧接正文（如"请让@架构师先看方案"）及含空格的角色名。
+func extractAtTokens(body string, knownNames ...string) []string {
+	var sorted []string
+	if len(knownNames) > 0 {
+		seen := make(map[string]bool, len(knownNames))
+		for _, n := range knownNames {
+			n = strings.TrimSpace(n)
+			if n == "" {
+				continue
+			}
+			k := strings.ToLower(n)
+			if !seen[k] {
+				seen[k] = true
+				sorted = append(sorted, n)
+			}
+		}
+		sort.Slice(sorted, func(i, j int) bool {
+			li, lj := utf8.RuneCountInString(sorted[i]), utf8.RuneCountInString(sorted[j])
+			if li != lj {
+				return li > lj
+			}
+			return sorted[i] < sorted[j]
+		})
+	}
 	var out []string
 	runes := []rune(body)
 	for i := 0; i < len(runes); i++ {
-		if runes[i] != '@' {
+		if runes[i] != '@' && runes[i] != '\uff20' {
 			continue
 		}
-		if i > 0 && isMentionTokenChar(runes[i-1]) {
-			// 类似 foo@bar.com 的邮箱，忽略
+		if i > 0 && isASCIIAlphaNum(runes[i-1]) {
+			// 类似 foo@bar.com 的邮箱，忽略；中文汉字后紧跟 @（如"让@架构师"）不忽略
+			continue
+		}
+		rest := string(runes[i+1:])
+		matched := ""
+		for _, cand := range sorted {
+			if matchMentionCandidate(rest, cand) {
+				matched = cand
+				break
+			}
+		}
+		if matched != "" {
+			if !slices.Contains(out, matched) {
+				out = append(out, matched)
+			}
+			i += utf8.RuneCountInString(matched)
 			continue
 		}
 		j := i + 1
@@ -278,14 +363,35 @@ func isMentionTokenChar(r rune) bool {
 // appendMentionedCollaborators 扫描当前请求正文中的句中自然 @，把提及到的其他群内成员或全局角色
 // 以结构化线索附到上下文末尾，提示接单角色按用户意图经 posse discussion mention 协同编排。
 func (d *Daemon) appendMentionedCollaborators(b *strings.Builder, src store.ContextSource) {
+	if src.Exec.Depth >= store.MaxChainDepth {
+		return
+	}
+	callerOwner := cmp.Or(src.Member.Owner, src.Discussion.Host)
+	memberByName := map[string]store.Member{}
+	var knownNames []string
+	for _, m := range src.Members {
+		if m.RemovedAt == nil && m.Allows(callerOwner, src.Discussion.Host) {
+			memberByName[strings.ToLower(m.Name)] = m
+			knownNames = append(knownNames, m.Name)
+		}
+	}
+	globalRoles := src.Roles
+	for _, r := range globalRoles {
+		if r.Name != "" {
+			knownNames = append(knownNames, r.Name)
+		}
+		if r.ID != "" {
+			knownNames = append(knownNames, r.ID)
+		}
+	}
 	var tokens []string
-	for _, tok := range extractAtTokens(src.Request.Body) {
+	for _, tok := range extractAtTokens(src.Request.Body, knownNames...) {
 		if !slices.Contains(tokens, tok) {
 			tokens = append(tokens, tok)
 		}
 	}
 	for _, m := range src.More {
-		for _, tok := range extractAtTokens(m.Body) {
+		for _, tok := range extractAtTokens(m.Body, knownNames...) {
 			if !slices.Contains(tokens, tok) {
 				tokens = append(tokens, tok)
 			}
@@ -300,13 +406,6 @@ func (d *Daemon) appendMentionedCollaborators(b *strings.Builder, src store.Cont
 	}
 	var hints []collabHint
 	seenName := map[string]bool{strings.ToLower(src.Member.Name): true}
-	memberByName := map[string]store.Member{}
-	for _, m := range src.Members {
-		if m.RemovedAt == nil {
-			memberByName[strings.ToLower(m.Name)] = m
-		}
-	}
-	globalRoles := src.Roles
 	for _, tok := range tokens {
 		low := strings.ToLower(tok)
 		if seenName[low] {

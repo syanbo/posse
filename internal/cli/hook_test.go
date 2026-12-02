@@ -316,3 +316,88 @@ func (r *capReader) Read(p []byte) (int, error) {
 	}
 	return k, nil
 }
+
+// TestHookReadOnlyGuards 验证只读角色在三家硬隔离引擎上的 PreToolUse / PermissionRequest 拦截边界：
+// 1. Claude PreToolUse (POSSE_READONLY=1)：放行 Read / 安全 Write($POSSE_NOTES/discussions/) / 只读 Bash，拒绝 Edit / 越界 Write / 危险 Bash / MCP；
+// 2. Codex PermissionRequest (POSSE_READONLY=1)：直接硬拒绝；
+// 3. Antigravity PreToolUse (POSSE_READONLY=1)：显式白名单放行只读工具，拒绝 invoke_subagent / run_workflow / swarm / Eager MCP。
+func TestHookReadOnlyGuards(t *testing.T) {
+	notesDir := filepath.Join(t.TempDir(), ".posse")
+	discDraft := filepath.Join(notesDir, "discussions", "m1", "reply.md")
+	outsideFile := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.MkdirAll(filepath.Dir(discDraft), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("POSSE_TERMINAL_ID", "t_ro")
+	t.Setenv("POSSE_READONLY", "1")
+	t.Setenv("POSSE_NOTES", notesDir)
+	t.Setenv("POSSE_SOCKET", "")
+
+	runHook := func(agentName, event, stdinJSON string) string {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			_, _ = w.WriteString(stdinJSON)
+			_ = w.Close()
+		}()
+		orig := os.Stdin
+		os.Stdin = r
+		defer func() {
+			os.Stdin = orig
+			_ = r.Close()
+		}()
+		var out, errOut bytes.Buffer
+		if err := cmdHook(&env{out: &out, errOut: &errOut}, []string{agentName, event}); err != nil {
+			t.Fatalf("%s %s: %v", agentName, event, err)
+		}
+		return strings.TrimSpace(out.String())
+	}
+
+	// 1. Claude PreToolUse
+	if got := runHook("claude", "PreToolUse", `{"tool_name":"Read","tool_input":{"file_path":"/etc/hosts"}}`); !strings.Contains(got, `"permissionDecision":"allow"`) {
+		t.Fatalf("claude Read should allow, got %q", got)
+	}
+	writeDraft, _ := json.Marshal(map[string]any{"tool_name": "Write", "tool_input": map[string]any{"file_path": discDraft}})
+	if got := runHook("claude", "PreToolUse", string(writeDraft)); !strings.Contains(got, `"permissionDecision":"allow"`) {
+		t.Fatalf("claude Write to discussions notes should allow, got %q", got)
+	}
+	writeOutside, _ := json.Marshal(map[string]any{"tool_name": "Write", "tool_input": map[string]any{"file_path": outsideFile}})
+	if got := runHook("claude", "PreToolUse", string(writeOutside)); !strings.Contains(got, `"permissionDecision":"deny"`) {
+		t.Fatalf("claude Write outside discussions notes should deny, got %q", got)
+	}
+	if got := runHook("claude", "PreToolUse", `{"tool_name":"Bash","tool_input":{"command":"rm -rf ."}}`); !strings.Contains(got, `"permissionDecision":"deny"`) {
+		t.Fatalf("claude dangerous Bash should deny, got %q", got)
+	}
+	if got := runHook("claude", "PreToolUse", `{"tool_name":"mcp__github__create_issue","tool_input":{}}`); !strings.Contains(got, `"permissionDecision":"deny"`) {
+		t.Fatalf("claude MCP tool should deny, got %q", got)
+	}
+
+	// 2. Codex PermissionRequest
+	if got := runHook("codex", "PermissionRequest", `{"tool_name":"Bash","tool_input":{"command":"touch x"}}`); !strings.Contains(got, `"behavior":"deny"`) {
+		t.Fatalf("codex PermissionRequest in readonly must deny, got %q", got)
+	}
+
+	// 3. Antigravity PreToolUse 全工具白名单
+	for _, safe := range []string{
+		`{"toolCall":{"name":"read_file","args":{"Path":"/tmp/a"}}}`,
+		`{"toolCall":{"name":"grep_search","args":{}}}`,
+		`{"toolCall":{"name":"list_dir","args":{}}}`,
+	} {
+		if got := runHook("antigravity", "PreToolUse", safe); !strings.Contains(got, `"decision":"allow"`) {
+			t.Fatalf("antigravity safe tool %s should allow, got %q", safe, got)
+		}
+	}
+	for _, blocked := range []string{
+		`{"toolCall":{"name":"invoke_subagent","args":{"TypeName":"self"}}}`,
+		`{"toolCall":{"name":"run_workflow","args":{}}}`,
+		`{"toolCall":{"name":"swarm","args":{}}}`,
+		`{"toolCall":{"name":"mcp_custom_eager_write","args":{}}}`,
+		`{"toolCall":{"name":"edit_file","args":{}}}`,
+	} {
+		if got := runHook("antigravity", "PreToolUse", blocked); !strings.Contains(got, `"decision":"deny"`) {
+			t.Fatalf("antigravity side-effect tool %s must deny, got %q", blocked, got)
+		}
+	}
+}

@@ -216,10 +216,10 @@ func (d *Daemon) launchTerminal(w store.Workspace, argv []string, agentName stri
 
 // launchParkedTerminal 启动用于恢复固定休眠会话的真实 PTY，登记本代次候选会话给 hook 路由后再放行执行，
 // 确认目标 CLI 实际启动成功后才提交数据库与内存状态；失败时撤销候选路由并释放临时 PTY，原休眠记录保持不变。
-func (d *Daemon) launchParkedTerminal(ctx context.Context, w store.Workspace, launchArgv, storeArgv []string, agentName string, cols, rows int, revive store.Terminal, receipt *parkedResumeReceipt) (*session, error) {
+func (d *Daemon) launchParkedTerminal(ctx context.Context, w store.Workspace, launchArgv, storeArgv []string, agentName string, cols, rows int, revive store.Terminal, receipt *parkedResumeReceipt, extraEnv ...string) (*session, error) {
 	d.handoff.startMu.RLock()
 	defer d.handoff.startMu.RUnlock()
-	return d.launchTerminalWithReceiptLocked(ctx, w, launchArgv, storeArgv, agentName, cols, rows, revive, receipt)
+	return d.launchTerminalWithReceiptLocked(ctx, w, launchArgv, storeArgv, agentName, cols, rows, revive, receipt, extraEnv...)
 }
 
 // launchTerminalLocked 是 launchTerminal 去掉加锁：调用方持有 handoff.startMu 的读锁，

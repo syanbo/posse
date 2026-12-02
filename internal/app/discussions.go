@@ -142,7 +142,9 @@ type discDetail struct {
 	live      map[string]string       // worker 终端的实时状态，每次轮询都换
 	progress  map[string]discProgress // 本机活跃执行的实时进度，每次轮询都换
 	collab    *discCollab             // 局域网协作的状态，每次轮询都换
-	scroll    ui.ScrollState          // 非焦点分屏群聊 Tab 独立的滚动状态，防止双群聊同屏共用 b.scroll 触发 Handle 重复绑定
+	scroll    ui.ScrollState          // 每个群聊独立的滚动状态，防止分屏双群聊共用 Handle 或切焦点跳顶
+	follow    bool                    // 停在底部：新消息来了跟着滚（按群聊独立保持）
+	seen      int64                   // 该群聊看过的最新序号（按群聊独立计算未读气泡）
 	// summaryMD 是解析好的摘要，summarySrc 是它对应的原文（摘要换了才重新解析）
 	summaryMD  []mdBlock
 	summarySrc string
@@ -274,7 +276,8 @@ func (d *discDetail) merge(v discView) {
 
 func newDiscDetail(v discView) *discDetail {
 	d := &discDetail{key: v.Discussion.Key, info: v.Discussion, msgs: v.Messages, members: v.Members, keyMsgs: v.Key, more: v.More,
-		moreAfter: v.MoreAfter, rev: v.Discussion.Rev, execs: map[string]discExec{}, md: map[string][]mdBlock{}, live: v.Live, progress: v.Progress, collab: v.Collab}
+		moreAfter: v.MoreAfter, rev: v.Discussion.Rev, execs: map[string]discExec{}, md: map[string][]mdBlock{}, live: v.Live, progress: v.Progress, collab: v.Collab,
+		follow: true}
 	for _, x := range v.Executions {
 		d.execs[x.ID] = x
 	}
@@ -284,7 +287,9 @@ func newDiscDetail(v discView) *discDetail {
 // stickBottom 回到底部并跟随新消息（整页换上、发出消息、回答之后、跳到最新）：位置和跟随一起设，
 // 不然往上翻着时会被当成用户离开了底部。
 func (b *discBoard) stickBottom() {
-	b.follow, b.scroll.Y = true, math.MaxFloat32
+	if b.d != nil {
+		b.d.follow, b.d.scroll.Y = true, math.MaxFloat32
+	}
 }
 
 // discBoard 是讨论页在窗口里的状态。
@@ -293,9 +298,6 @@ type discBoard struct {
 	sel     string
 	d       *discDetail
 	details map[string]*discDetail // 已打开群聊 Tab 的详情缓存，支撑分屏多群聊同屏查看
-	scroll  ui.ScrollState
-	follow  bool  // 停在底部：新消息来了跟着滚
-	seen    int64 // 用户看到过的最新序号（滚到底时更新），比它新的算新消息提示
 	// reveal 是下一帧要滚进视野的消息（滚过就清掉，revealed 记下最后滚到的那条）；
 	// flash 是跳过去后高亮两秒的消息（搜索结果、关键消息、引用）
 	reveal   string
@@ -362,7 +364,7 @@ type memberForm struct {
 
 // content 是表单里会发出去的内容。
 func (f *memberForm) content() string {
-	return fmt.Sprint(f.name, "\x00", f.role, "\x00", f.agent, "\x00", f.model, "\x00", f.effort, "\x00", f.ws, "\x00", f.mode, "\x00", f.worktree, "\x00", f.applyNow, "\x00", f.accessValue())
+	return fmt.Sprint(f.name, "\x00", f.role, "\x00", f.roleID, "\x00", f.permission, "\x00", f.agent, "\x00", f.model, "\x00", f.effort, "\x00", f.ws, "\x00", f.mode, "\x00", f.worktree, "\x00", f.applyNow, "\x00", f.accessValue())
 }
 
 // accessValue 是发给常驻进程的访问设置。
@@ -1064,9 +1066,6 @@ func (a *app) discMessages(c *ui.Context, d *discDetail, visible bool) {
 	b := &a.disc
 	isCurrent := b.d != nil && b.d.key == d.key
 	s := &d.scroll
-	if isCurrent {
-		s = &b.scroll
-	}
 	atBottom := s.MaxY <= 0 || s.Y >= s.MaxY-4
 	last := int64(0)
 	if len(d.msgs) > 0 {
@@ -1075,23 +1074,19 @@ func (a *app) discMessages(c *ui.Context, d *discDetail, visible bool) {
 	// 跟随只看是不是正好在底：跟随时布局把 MaxFloat32 夹成正好 MaxY，离开一点就是用户滚了
 	// （慢慢滚的触控板一帧只动一两像素，滚轮刚起步的一帧也不到 4 像素，借底部容差会被拉回去）
 	atEnd := s.MaxY <= 0 || s.Y >= s.MaxY
-	if isCurrent {
-		// 用户往上滚了（滚轮、触控板、滚动条在事件里就改了 s.Y）：先停止跟随，再决定要不要拉到底；
-		// 否则这一帧会按上一帧的跟随把用户的滚动拉回底部。新消息到来不受影响：MaxY 要到下一次布局才变，这时仍在底部
-		if !atEnd {
-			b.follow = false
-		}
-		if b.follow && b.reveal == "" {
-			s.Y = math.MaxFloat32
-		}
-		if visible && atBottom && last > 0 && !d.moreAfter {
-			b.seen = max(b.seen, last)
-			if a.win != nil && a.win.IsFocused() {
-				a.markDiscRead(d.key, d.info.MsgSeq)
-			}
-		}
-		b.follow = atEnd && !d.moreAfter
+	if !atEnd {
+		d.follow = false
 	}
+	if d.follow && (!isCurrent || b.reveal == "") {
+		s.Y = math.MaxFloat32
+	}
+	if visible && atBottom && last > 0 && !d.moreAfter {
+		d.seen = max(d.seen, last)
+		if isCurrent && a.win != nil && a.win.IsFocused() {
+			a.markDiscRead(d.key, d.info.MsgSeq)
+		}
+	}
+	d.follow = atEnd && !d.moreAfter
 	box := ui.Box(c).Grow(1).MinHeight(0)
 	if isCurrent {
 		b.view = box.Bounds()
@@ -1145,7 +1140,7 @@ func (a *app) discMessages(c *ui.Context, d *discDetail, visible bool) {
 					a.jumpLatest()
 				}
 			})
-		} else if fresh := countAfter(d.msgs, b.seen); fresh > 0 && !atBottom {
+		} else if fresh := countAfter(d.msgs, d.seen); fresh > 0 && !atBottom {
 			ui.Row(c).Absolute().Bottom(12).Left(0).Right(0).Justify(ui.Center).Children(func() {
 				pill := ui.Row(c.Key("new-pill")).Gap(6).Padding(6, 12).Radius(full(28)).Background(t.Accent).AlignItems(ui.Center).Role(ui.RoleButton)
 				pill.Children(func() {
@@ -1154,7 +1149,7 @@ func (a *app) discMessages(c *ui.Context, d *discDetail, visible bool) {
 				})
 				elevFloat(c, pill)
 				if pill.Clicked() {
-					b.follow = true
+					d.follow = true
 					s.ScrollTo(0, math.MaxFloat32, ui.Smooth)
 				}
 			})
@@ -1863,6 +1858,12 @@ func (a *app) discPausedBanner(c *ui.Context, d *discDetail) {
 func (a *app) discComposer(c *ui.Context, d *discDetail) {
 	t, m := c.Theme(), L(c)
 	b := &a.disc
+	// 分屏并排展示多个群聊时，非焦点格只从各自独立的 b.drafts[d.key] 只读渲染，
+	// 严禁改写或绑定焦点格的 b.discDraft，点击后先切为活动群聊再进入编辑。
+	if b.sel != d.key {
+		a.discComposerInactive(c, d)
+		return
+	}
 	// 打开群聊输入框时若尚未加载全局角色库，静默拉取一次供 @ 候选与接收者菜单使用
 	if owner := a.rolesOwner(); owner != nil && owner.loaded && !owner.roles.loaded && !owner.roles.loading {
 		a.loadRoles()
@@ -2162,6 +2163,69 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 	a.sendDiscMessage(d.key, params)
 }
 
+// discComposerInactive 渲染分屏中非焦点群聊格的只读输入区：仅展示该群聊自己保存在 drafts[d.key] 中的草稿与接收者，
+// 点击任意区域将焦点切到该群聊，彻底隔离双群聊输入态与接收者芯片。
+func (a *app) discComposerInactive(c *ui.Context, d *discDetail) {
+	t, m := c.Theme(), L(c)
+	dr := a.disc.drafts[d.key]
+	globalRoles := a.availableGlobalRoles()
+	roleByID := func(id string) *store.Role {
+		for i := range globalRoles {
+			if globalRoles[i].ID == id {
+				return &globalRoles[i]
+			}
+		}
+		return nil
+	}
+	box := ui.Column(c.Key("disc-composer-inactive-" + d.key)).Padding(discContentInset).Gap(6).Role(ui.RoleButton)
+	box.Children(func() {
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+			for _, tid := range dr.targets {
+				if mem := d.member(tid); mem != nil {
+					ui.Row(c.Key("inactive-target-"+tid)).Gap(4).MinHeight(buttonBox()).Padding(2, 8).Radius(rControl).Background(colors(t).tint).AlignItems(ui.Center).Children(func() {
+						agentTile(c, mem.Agent, fsBody)
+						ui.Text(c, "@"+mem.Name).FontSize(fsBody).FontWeight(fwMedium).TextColor(t.Accent).SingleLine()
+					})
+				} else if r := roleByID(tid); r != nil {
+					ui.Row(c.Key("inactive-target-"+tid)).Gap(4).MinHeight(buttonBox()).Padding(2, 8).Radius(rControl).Background(colors(t).tint).AlignItems(ui.Center).Children(func() {
+						if r.Agent != "" {
+							agentTile(c, r.Agent, fsBody)
+						} else {
+							ui.Icon(c, iconRole).FontSize(fsBody).TextColor(dataColor(t, r.Color)).Shrink(0)
+						}
+						ui.Text(c, "@"+r.Name).FontSize(fsBody).FontWeight(fwMedium).TextColor(t.Accent).SingleLine()
+					})
+				}
+			}
+			if len(dr.targets) == 0 {
+				label := m.DiscEveryone()
+				if p := d.person(dr.mention); p != nil {
+					label = m.CollabMentionLabel(p.Name)
+				}
+				ui.Row(c).Gap(4).MinHeight(buttonBox()).Padding(2, 8).Radius(rControl).Background(colors(t).fill).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, label).FontSize(fsBody).FontWeight(fwMedium).TextColor(t.TextMuted).SingleLine()
+				})
+			}
+		})
+		preview := dr.text
+		fg := t.Text
+		if strings.TrimSpace(preview) == "" {
+			preview = m.DiscPlaceholder()
+			fg = t.TextMuted
+		}
+		ui.Box(c).Height(sz(64)).Padding(8, 12).Radius(rControl).Background(colors(t).fill).Children(func() {
+			ui.Text(c, preview).FontSize(fsBody).TextColor(fg).MaxLines(3)
+		})
+		ui.Row(c).Justify(ui.End).Children(func() {
+			accentButton(c, m.DiscSend()).Disabled(true).Opacity(0.5)
+		})
+		hline(c).Absolute().Top(0).Left(0).Right(0).PassThrough()
+	})
+	if box.Clicked() {
+		a.openDiscTab(d.key)
+	}
+}
+
 func (a *app) sendDiscMessage(key string, params map[string]any) {
 	a = a.windowOwner()
 	q := a.discussionRequest()
@@ -2303,7 +2367,7 @@ func (a *app) loadPage(key, mode string, params map[string]any, jump string) {
 				d.live = v.Live
 				d.progress = v.Progress
 			}
-			b.follow = false
+			d.follow = false
 			switch mode {
 			case "older":
 				var add []discMessage
@@ -2377,7 +2441,7 @@ func (a *app) jumpLatest() {
 // seq 为 0（引用里还没读进来的原文）时按消息 ID 定位。
 func (a *app) discJump(d *discDetail, id string, seq int64) {
 	b := &a.disc
-	b.follow = false
+	d.follow = false
 	if d.msg(id) != nil {
 		b.reveal, b.flash, b.flashAt = id, id, time.Now()
 		return
@@ -2992,6 +3056,17 @@ func (a *app) memberDialog(c *ui.Context) {
 				}
 			}
 			// 提交了还没结果时不能改：成功只关掉发出去的那份，不会关掉没发出去的修改
+			wsChoices := a.byProject[d.info.ProjectID]
+			if d.info.Mirror {
+				// 加入的讨论：工作区在这台电脑上任选，只存本机
+				wsChoices = nil
+				for _, p := range a.projects {
+					wsChoices = append(wsChoices, a.byProject[p.ID]...)
+				}
+				if f.ws == "" && len(wsChoices) > 0 {
+					f.ws = wsChoices[0].Label
+				}
+			}
 			ui.Column(c).Gap(12).Disabled(f.busy).Children(func() {
 				if editing == nil {
 					if roles := a.availableGlobalRoles(); len(roles) > 0 {
@@ -3022,15 +3097,33 @@ func (a *app) memberDialog(c *ui.Context) {
 										ui.Text(c, rc.Name).FontSize(fsSmall).TextColor(fg).SingleLine()
 									})
 									if chip.Clicked() {
-										f.roleID = rc.ID
-										f.name = rc.Name
-										f.role = rc.Description
-										f.permission = rc.Permission
-										if rc.Agent != "" && slices.Contains(choices, rc.Agent) {
-											f.agent = rc.Agent
-											f.model, f.effort = rc.Model, rc.Effort
-											if agentCanConfigureModel(f.agent) && a.modelsSupported() {
-												a.ensureAgentModels(f.agent, false)
+										if picked {
+											// 再次点击已选角色芯片取消关联
+											f.roleID = ""
+											f.permission = ""
+										} else {
+											f.roleID = rc.ID
+											f.name = rc.Name
+											f.role = rc.Description
+											f.permission = rc.Permission
+											if rc.Agent != "" && slices.Contains(choices, rc.Agent) {
+												f.agent = rc.Agent
+												f.model, f.effort, f.modelLabel = rc.Model, rc.Effort, ""
+												if agentCanConfigureModel(f.agent) && a.modelsSupported() {
+													a.ensureAgentModels(f.agent, false)
+												}
+											} else if rc.Agent == "" {
+												// 切到未固定引擎的通用角色时清空旧模型与深度，避免残留上一个角色芯片的参数
+												f.model, f.effort, f.modelLabel = "", "", ""
+											}
+											if rc.DefaultWorkspaceID != "" {
+												for _, wc := range wsChoices {
+													if wc.ID == rc.DefaultWorkspaceID {
+														f.ws = wc.Label
+														f.mode = 0
+														break
+													}
+												}
 											}
 										}
 									}
@@ -3073,17 +3166,6 @@ func (a *app) memberDialog(c *ui.Context) {
 						ui.Box(c).Grow(1).Basis(0).Children(func() { fieldInput(c, &f.model, m.DiscModelPlaceholder()) })
 						ui.Box(c).Grow(1).Basis(0).Children(func() { fieldInput(c, &f.effort, m.DiscEffortPlaceholder()) })
 					})
-				}
-				wsChoices := a.byProject[d.info.ProjectID]
-				if d.info.Mirror {
-					// 加入的讨论：工作区在这台电脑上任选，只存本机
-					wsChoices = nil
-					for _, p := range a.projects {
-						wsChoices = append(wsChoices, a.byProject[p.ID]...)
-					}
-					if f.ws == "" && len(wsChoices) > 0 {
-						f.ws = wsChoices[0].Label
-					}
 				}
 				ui.Column(c).Gap(6).Children(func() {
 					if isGit {

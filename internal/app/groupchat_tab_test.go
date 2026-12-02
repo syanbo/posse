@@ -4,6 +4,7 @@ import (
 	"os"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -385,6 +386,73 @@ func TestGroupChatAtGlobalRolesAndLarkBadge(t *testing.T) {
 	settle(tt)
 	if !tt.HasText("飞书") {
 		t.Fatal("structured Feishu badge missing on group chat sidebar row")
+	}
+}
+
+// TestGroupChatSplitDualDraftIsolation 验证左右分屏并排打开两个不同群聊（disc:A | disc:B）时：
+// 1. 焦点在 B 时，A 的每帧渲染不会清空 B 选中的接收者芯片、答题态或镜像 B 的输入草稿；
+// 2. 切回 A 时保留 A 原有的滚动偏移，不会跳回顶部。
+func TestGroupChatSplitDualDraftIsolation(t *testing.T) {
+	a := previewApp(t)
+	offlineClient(t, a)
+	previewDiscussion(a)
+	dA := a.disc.d
+	dA.info.Title = "群聊 A"
+	a.disc.list[0].Title = "群聊 A"
+	sumB := discSummary{
+		Key: "fp/d_2", Title: "群聊 B", Status: "active", ProjectID: dA.info.ProjectID, WorkspaceID: dA.info.WorkspaceID,
+		Members: 1, MsgSeq: 2, CreatedAt: time.Now(),
+	}
+	a.disc.list = append(a.disc.list, sumB)
+	dB := &discDetail{
+		key:  "fp/d_2",
+		info: sumB,
+		members: []discMember{
+			{ID: "mb_b1", Name: "ReviewerB", Agent: "codex"},
+		},
+		msgs: []discMessage{
+			{ID: "mb1", Seq: 1, Kind: "user", Body: "群聊 B 消息", CreatedAt: time.Now()},
+		},
+		execs:  map[string]discExec{},
+		md:     map[string][]mdBlock{},
+		follow: true,
+	}
+	if a.disc.details == nil {
+		a.disc.details = map[string]*discDetail{}
+	}
+	a.disc.details["fp/d_1"] = dA
+	a.disc.details["fp/d_2"] = dB
+
+	// 在 A 中设置草稿与滚动位置
+	a.openDiscTab("fp/d_1")
+	a.disc.text = "A 的草稿"
+	a.disc.targets = []string{dA.members[0].ID}
+	dA.scroll.Y = 120
+	dA.follow = false
+
+	// 切到 B 并设置 B 自己的接收者与草稿
+	a.openDiscTab("fp/d_2")
+	a.disc.text = "B 的草稿"
+	a.disc.targets = []string{"mb_b1"}
+
+	// 同屏渲染左格 A（非焦点）与右格 B（焦点）
+	tt := newTester(func(c *ui.Context) {
+		ui.Row(c).Fill().Children(func() {
+			ui.Column(c.Key("pane-a")).Grow(1).Basis(0).FillHeight().Children(func() { a.discDetailView(c, dA, true) })
+			ui.Column(c.Key("pane-b")).Grow(1).Basis(0).FillHeight().Children(func() { a.discDetailView(c, dB, true) })
+		})
+	}, 1200, 700)
+	for range 3 {
+		tt.Frame()
+	}
+	// B 的接收者与草稿绝不能被非焦点格 A 洗掉
+	if a.disc.sel != "fp/d_2" || a.disc.text != "B 的草稿" || !slices.Equal(a.disc.targets, []string{"mb_b1"}) {
+		t.Fatalf("focused group chat B draft corrupted by inactive pane A: sel=%q text=%q targets=%v", a.disc.sel, a.disc.text, a.disc.targets)
+	}
+	// 切回 A 时保留 A 的草稿与滚动偏移（不跳顶）
+	a.selectDiscussion("fp/d_1")
+	if a.disc.text != "A 的草稿" || dA.scroll.Y != 120 || dA.follow {
+		t.Fatalf("switching back to A lost draft or scroll position: text=%q scrollY=%v follow=%v", a.disc.text, dA.scroll.Y, dA.follow)
 	}
 }
 

@@ -845,6 +845,20 @@ func cmdHook(e *env, args []string) error {
 		hookReply = antigravityPermissionDecision(out.Behavior)
 		return nil
 	}
+	// Claude 只读角色在 PreToolUse 阶段硬拦截全部工具（matcher="*"），防止用户全局 permissions.allow 绕过 PermissionRequest。
+	if args[0] == "claude" && args[1] == "PreToolUse" && os.Getenv("POSSE_READONLY") == "1" {
+		if isSafeClaudeReadOnlyRequest(socket, payload) {
+			fmt.Fprintln(e.out, claudePreToolDecision("allow", ""))
+		} else {
+			fmt.Fprintln(e.out, claudePreToolDecision("deny", "Blocked by Posse read-only role"))
+		}
+		return nil
+	}
+	// Codex 只读角色双保险：除启动 -s read-only -a never 外，PermissionRequest 也直接硬拒绝。
+	if args[0] == "codex" && args[1] == "PermissionRequest" && os.Getenv("POSSE_READONLY") == "1" {
+		fmt.Fprintln(e.out, permissionDecision("deny"))
+		return nil
+	}
 	// Claude 的 PermissionRequest 可以在 stdout 带回决定。其余事件仍是 2 秒，并且不输出。
 	if args[0] == "claude" && args[1] == "PermissionRequest" {
 		if os.Getenv("POSSE_READONLY") == "1" {
@@ -922,6 +936,22 @@ func cmdHook(e *env, args []string) error {
 	return nil
 }
 
+// claudePreToolDecision 是交回给 Claude Code PreToolUse 的硬拦截决定。
+func claudePreToolDecision(behavior, reason string) string {
+	if behavior != "allow" && behavior != "deny" {
+		return ""
+	}
+	out := map[string]any{
+		"hookEventName":      "PreToolUse",
+		"permissionDecision": behavior,
+	}
+	if reason != "" {
+		out["permissionDecisionReason"] = reason
+	}
+	b, _ := json.Marshal(map[string]any{"hookSpecificOutput": out})
+	return string(b)
+}
+
 // permissionDecision 是交回给 Claude Code 的决定。空字符串表示不干预，让 TUI 自己弹框。
 func permissionDecision(behavior string) string {
 	if behavior != "allow" && behavior != "deny" {
@@ -988,7 +1018,7 @@ func currentReadOnlyScratchRoots(socket string) agent.ScratchRoots {
 		ReadOnlyHosts  []string `json:"readOnlyHosts"`
 		TrustedScripts []string `json:"trustedScripts"`
 	}
-	if err := rpc.Call(ctx, socket, "role.get", map[string]string{"role": roleID}, &role); err == nil {
+	if err := rpc.Call(ctx, socket, "role.get", map[string]string{"id": roleID}, &role); err == nil {
 		roots.ReadOnlyHosts = append(roots.ReadOnlyHosts, role.ReadOnlyHosts...)
 		roots.TrustedScripts = append(roots.TrustedScripts, role.TrustedScripts...)
 	}
@@ -1016,12 +1046,17 @@ func isSafeReadOnlyToolCall(socket string, payload []byte) bool {
 	}
 	roots := currentReadOnlyScratchRoots(socket)
 	switch p.ToolCall.Name {
+	case "read_file", "view_file", "grep_search", "find_by_name", "list_dir",
+		"view_file_outline", "view_code_item", "search_web",
+		"list_resources", "read_resource", "update_steps":
+		return true
 	case "write_file", "write_to_file":
 		return isDiscussionNoteWrite(p.ToolCall.Args, roots)
 	case "run_command":
 		cmdLine, _ := p.ToolCall.Args["CommandLine"].(string)
 		return agent.IsSafeReadOnlyCommandLineWithRoots(cmdLine, roots)
 	default:
+		// 显式拒绝所有写文件、子 Agent、工作流、Swarm 及 Eager/Lazy MCP 工具
 		return false
 	}
 }
