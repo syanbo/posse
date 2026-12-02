@@ -11,9 +11,21 @@ import (
 // agent 的权限档位，照 Orca 的 Agent Permissions：默认跳过审批，启动时带上各家自己的跳过参数。
 // 档位存在 $POSSE_HOME/agents.json，每次启动 agent 时读，改了之后新开的 agent 就生效，不用重启常驻进程。
 const (
-	PermissionSkip = "skip" // 跳过审批
-	PermissionAsk  = "ask"  // 照各家默认逐项确认
+	PermissionSkip     = "skip"     // 跳过审批
+	PermissionAsk      = "ask"      // 照各家默认逐项确认
+	PermissionReadOnly = "readonly" // 严格只读：拒绝写文件、改代码和非只读命令
 )
+
+// SupportsHardReadOnly 报告该 agent 是否具备工具或沙盒层硬只读拦截能力：
+// 不具备硬拦截的引擎（cursor/grok/zcode）不可豁免群聊同目录并发写锁。
+func SupportsHardReadOnly(name string) bool {
+	switch NormalizeName(name) {
+	case "claude", "codex", "antigravity":
+		return true
+	default:
+		return false
+	}
+}
 
 // skipArgs 是各家跳过审批的参数，和 Orca 的 YOLO_TUI_AGENT_ARGS 一致。
 var skipArgs = map[string][]string{
@@ -120,7 +132,26 @@ func (l Launcher) permissionArgs(name string) []string {
 }
 
 func (l Launcher) permissionArgsFor(name, override string) []string {
-	mode := override
+	return l.permissionArgsForModel(name, Model{Permission: override})
+}
+
+func (l Launcher) permissionArgsForModel(name string, m Model) []string {
+	mode := m.Permission
+	if mode == PermissionReadOnly {
+		// 显式只读绝不回退用户全局 skip 配置
+		switch name {
+		case "codex":
+			args := []string{"-s", "read-only"}
+			if strings.TrimSpace(m.NotesDir) != "" {
+				args = append(args, "--add-dir", Quote(m.NotesDir))
+			}
+			return args
+		case "claude":
+			return []string{"--disallowedTools", "Edit,Write,NotebookEdit"}
+		default:
+			return nil
+		}
+	}
 	if mode != PermissionAsk && mode != PermissionSkip {
 		mode = PermissionMode(l.Home)
 	}

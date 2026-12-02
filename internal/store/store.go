@@ -181,6 +181,9 @@ func Open(path string) (*Store, error) {
 		{"discussions", "client_id", "TEXT NOT NULL DEFAULT ''"},
 		{"disc_messages", "targets", "TEXT NOT NULL DEFAULT ''"},
 		{"disc_messages", "multi", "INTEGER NOT NULL DEFAULT 0"},
+		{"disc_members", "role_id", "TEXT NOT NULL DEFAULT ''"},
+		{"disc_members", "permission", "TEXT NOT NULL DEFAULT ''"},
+		{"disc_members", "context_since_seq", "INTEGER NOT NULL DEFAULT 0"},
 		{"messages", "client_id", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := addColumn(db, c[0], c[1], c[2]); err != nil {

@@ -62,6 +62,15 @@ func (a *app) rolesOwner() *app {
 	return a
 }
 
+// availableGlobalRoles 返回本机已加载的全局角色列表快照（供群聊 @ 检索、添加成员与飞书绑定复用）。
+func (a *app) availableGlobalRoles() []store.Role {
+	owner := a.rolesOwner()
+	if owner == nil {
+		return nil
+	}
+	return owner.roles.list
+}
+
 func (a *app) setRolesVisible(v bool) {
 	owner := a.rolesOwner()
 	opened := v && !owner.roles.visible

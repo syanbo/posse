@@ -46,6 +46,7 @@ type discSummary struct {
 	MentionSeq                                                                                       int64  // 最近一条 @ 你的消息的序号
 	Requests                                                                                         int    // 房主：待批准的加入申请
 	Summary, SummaryBy                                                                               string // 成员写的讨论摘要和写它的成员
+	Lark                                                                                             bool   // 是否绑定了活跃的飞书渠道（结构化标识）
 }
 
 type discMember struct {
@@ -55,6 +56,8 @@ type discMember struct {
 	Terminal                                                                                                    *terminalInfo
 	Owner                                                                                                       string // 拥有者的安装身份（局域网协作），空是房主自己的
 	Access                                                                                                      string // 还有谁能 @ 它：空是只有拥有者，all 是所有人，否则是逗号分隔的指纹
+	RoleID                                                                                                      string // 关联的全局角色 ID（若有）
+	Permission                                                                                                  string // 成员权限档位（"" | ask | skip | readonly）
 }
 
 type discAttachment struct {
@@ -338,6 +341,8 @@ type memberForm struct {
 	id         string // 编辑的成员，空是新加
 	name       string
 	role       string
+	roleID     string // 可选：从全局角色模板填充时带入的角色 ID
+	permission string // 可选：成员权限档位（"" | ask | skip | readonly）
 	agent      string // 选中的 agent（名字，不记位置：可选列表会变）
 	model      string
 	modelLabel string
@@ -1858,11 +1863,24 @@ func (a *app) discPausedBanner(c *ui.Context, d *discDetail) {
 func (a *app) discComposer(c *ui.Context, d *discDetail) {
 	t, m := c.Theme(), L(c)
 	b := &a.disc
+	// 打开群聊输入框时若尚未加载全局角色库，静默拉取一次供 @ 候选与接收者菜单使用
+	if owner := a.rolesOwner(); owner != nil && owner.loaded && !owner.roles.loaded && !owner.roles.loading {
+		a.loadRoles()
+	}
+	globalRoles := a.availableGlobalRoles()
+	roleByID := func(id string) *store.Role {
+		for i := range globalRoles {
+			if globalRoles[i].ID == id {
+				return &globalRoles[i]
+			}
+		}
+		return nil
+	}
 	members := activeMembers(d)
 	if len(b.targets) > 0 {
 		var keep []string
 		for _, tid := range b.targets {
-			if slices.ContainsFunc(members, func(x discMember) bool { return x.ID == tid && d.canUse(x) }) {
+			if slices.ContainsFunc(members, func(x discMember) bool { return x.ID == tid && d.canUse(x) }) || (d.writable() && roleByID(tid) != nil) {
 				keep = append(keep, tid)
 			}
 		}
@@ -1903,17 +1921,29 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 				a.pickAttachments(m)
 			}
 			for _, tid := range b.targets {
-				mem := d.member(tid)
-				if mem == nil {
+				if mem := d.member(tid); mem != nil {
+					ui.Row(c.Key("target-chip-"+tid)).Gap(4).MinHeight(buttonBox()).Padding(2, 8).Shrink(1).MinWidth(0).Radius(rControl).Background(colors(t).tint).AlignItems(ui.Center).Children(func() {
+						agentTile(c, mem.Agent, fsBody)
+						ui.Text(c, "@"+mem.Name).FontSize(fsBody).FontWeight(fwMedium).TextColor(t.Accent).SingleLine().Shrink(1).MinWidth(0).Tooltip(mem.Name)
+						if iconButtonSized(c.Key("rm-target-"+tid), iconClose, m.CommonRemove(), miniBox(), fsSmall).Clicked() {
+							b.removeTarget(tid)
+						}
+					})
 					continue
 				}
-				ui.Row(c.Key("target-chip-"+tid)).Gap(4).MinHeight(buttonBox()).Padding(2, 8).Shrink(1).MinWidth(0).Radius(rControl).Background(colors(t).tint).AlignItems(ui.Center).Children(func() {
-					agentTile(c, mem.Agent, fsBody)
-					ui.Text(c, "@"+mem.Name).FontSize(fsBody).FontWeight(fwMedium).TextColor(t.Accent).SingleLine().Shrink(1).MinWidth(0).Tooltip(mem.Name)
-					if iconButtonSized(c.Key("rm-target-"+tid), iconClose, m.CommonRemove(), miniBox(), fsSmall).Clicked() {
-						b.removeTarget(tid)
-					}
-				})
+				if r := roleByID(tid); r != nil {
+					ui.Row(c.Key("target-chip-"+tid)).Gap(4).MinHeight(buttonBox()).Padding(2, 8).Shrink(1).MinWidth(0).Radius(rControl).Background(colors(t).tint).AlignItems(ui.Center).Children(func() {
+						if r.Agent != "" {
+							agentTile(c, r.Agent, fsBody)
+						} else {
+							ui.Icon(c, iconRole).FontSize(fsBody).TextColor(dataColor(t, r.Color)).Shrink(0)
+						}
+						ui.Text(c, "@"+r.Name).FontSize(fsBody).FontWeight(fwMedium).TextColor(t.Accent).SingleLine().Shrink(1).MinWidth(0).Tooltip(r.Name)
+						if iconButtonSized(c.Key("rm-target-"+tid), iconClose, m.CommonRemove(), miniBox(), fsSmall).Clicked() {
+							b.removeTarget(tid)
+						}
+					})
+				}
 			}
 			var btn ui.Element
 			if len(b.targets) == 0 {
@@ -1949,6 +1979,34 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 					it := pm.Item(label).Checked(b.hasTarget(mem.ID)).Lead(func() { agentTile(c, mem.Agent, smallIcon()) }).Disabled(!d.canUse(mem))
 					if it.Chosen() {
 						b.toggleTarget(mem.ID, discMaxTargets)
+					}
+				}
+				// 尚未入群的全局角色：选中后随消息发送自动按需入群
+				if d.writable() {
+					var unjoined []store.Role
+					for _, r := range globalRoles {
+						already := slices.ContainsFunc(members, func(mem discMember) bool {
+							return (mem.RoleID != "" && mem.RoleID == r.ID) || strings.EqualFold(mem.Name, r.Name)
+						})
+						if !already {
+							unjoined = append(unjoined, r)
+						}
+					}
+					if len(unjoined) > 0 {
+						pm.Separator()
+						for _, r := range unjoined {
+							rc := r
+							it := pm.Item("@" + rc.Name).Checked(b.hasTarget(rc.ID)).Lead(func() {
+								if rc.Agent != "" {
+									agentTile(c, rc.Agent, smallIcon())
+								} else {
+									ui.Icon(c, iconRole).FontSize(smallIcon()).TextColor(dataColor(t, rc.Color)).Shrink(0)
+								}
+							})
+							if it.Chosen() {
+								b.toggleTarget(rc.ID, discMaxTargets)
+							}
+						}
 					}
 				}
 				if d.collab != nil {
@@ -1995,16 +2053,25 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 				}
 			})
 		}
+		targetName := func(id string) string {
+			if mem := d.member(id); mem != nil {
+				return mem.Name
+			}
+			if r := roleByID(id); r != nil {
+				return r.Name
+			}
+			return ""
+		}
 		placeholder := m.DiscPlaceholder()
 		if question != nil {
 			placeholder = m.DiscAnswerPlaceholder()
 		} else if len(b.targets) == 1 {
-			if mem := d.member(b.targets[0]); mem != nil {
-				placeholder = m.DiscPlaceholderTo(mem.Name)
+			if nm := targetName(b.targets[0]); nm != "" {
+				placeholder = m.DiscPlaceholderTo(nm)
 			}
 		} else if len(b.targets) > 1 {
-			if mem := d.member(b.targets[0]); mem != nil {
-				placeholder = m.DiscPlaceholderToMany(mem.Name, len(b.targets)-1)
+			if nm := targetName(b.targets[0]); nm != "" {
+				placeholder = m.DiscPlaceholderToMany(nm, len(b.targets)-1)
 			}
 		}
 		in := ui.TextAreaBase(c.Key("disc-input"), &b.text).Placeholder(placeholder).Label(placeholder).Height(sz(64)).FontSize(fsBody)
@@ -2027,7 +2094,7 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 		}
 		var cands []atCandidate
 		if atPos >= 0 {
-			cands = atCandidates(d, members, atQuery)
+			cands = atCandidatesWithRoles(d, members, globalRoles, atQuery)
 		}
 		if len(cands) == 0 {
 			b.at.hot, atPos = 0, -1
@@ -2834,7 +2901,7 @@ func (a *app) openMemberForm(d *discDetail, id string) {
 	f := memberForm{open: true, id: id, ws: a.wsLabel(cmp.Or(d.info.WorkspaceID, a.projectMain(d.info.ProjectID))), client: fmt.Sprintf("c_%x", time.Now().UnixNano())}
 	choices := a.discussionAgentChoices()
 	if mem := d.member(id); mem != nil {
-		f.name, f.role, f.model, f.effort, f.ws = mem.Name, mem.Role, mem.Model, mem.Effort, mem.WorkspaceLabel
+		f.name, f.role, f.roleID, f.permission, f.model, f.effort, f.ws = mem.Name, mem.Role, mem.RoleID, mem.Permission, mem.Model, mem.Effort, mem.WorkspaceLabel
 		f.agent = mem.Agent
 		switch mem.Access {
 		case "":
@@ -2926,6 +2993,52 @@ func (a *app) memberDialog(c *ui.Context) {
 			}
 			// 提交了还没结果时不能改：成功只关掉发出去的那份，不会关掉没发出去的修改
 			ui.Column(c).Gap(12).Disabled(f.busy).Children(func() {
+				if editing == nil {
+					if roles := a.availableGlobalRoles(); len(roles) > 0 {
+						ui.Column(c).Gap(6).Children(func() {
+							ui.Text(c, m.GroupChatRoleFromLibrary()).FontSize(fsSmall).TextColor(t.TextMuted)
+							ui.Row(c).Gap(6).Wrap().Children(func() {
+								for _, r := range roles {
+									rc := r
+									picked := f.roleID == rc.ID
+									chip := ui.Row(c.Key("member-role-tpl-"+rc.ID)).Gap(4).Padding(4, 8).Radius(rControl).AlignItems(ui.Center).Role(ui.RoleButton).Focusable()
+									if picked {
+										chip.Background(colors(t).tint)
+									} else if chip.Hovered() {
+										chip.Background(colors(t).wash)
+									} else {
+										chip.Background(colors(t).fill)
+									}
+									chip.Children(func() {
+										if rc.Agent != "" {
+											agentTile(c, rc.Agent, smallIcon())
+										} else {
+											ui.Icon(c, iconRole).FontSize(smallIcon()).TextColor(dataColor(t, rc.Color)).Shrink(0)
+										}
+										fg := t.Text
+										if picked {
+											fg = t.Accent
+										}
+										ui.Text(c, rc.Name).FontSize(fsSmall).TextColor(fg).SingleLine()
+									})
+									if chip.Clicked() {
+										f.roleID = rc.ID
+										f.name = rc.Name
+										f.role = rc.Description
+										f.permission = rc.Permission
+										if rc.Agent != "" && slices.Contains(choices, rc.Agent) {
+											f.agent = rc.Agent
+											f.model, f.effort = rc.Model, rc.Effort
+											if agentCanConfigureModel(f.agent) && a.modelsSupported() {
+												a.ensureAgentModels(f.agent, false)
+											}
+										}
+									}
+								}
+							})
+						})
+					}
+				}
 				if len(choices) == 0 {
 					ui.Text(c, m.TasksNoAgents()).FontSize(fsBody).TextColor(t.TextMuted)
 				} else {
@@ -3020,6 +3133,12 @@ func (a *app) memberDialog(c *ui.Context) {
 					}
 					params := map[string]any{"discussion": d.key, "name": strings.TrimSpace(f.name), "role": strings.TrimSpace(f.role),
 						"agent": f.agent, "model": modelName, "effort": effortName}
+					if f.roleID != "" {
+						params["roleId"] = f.roleID
+					}
+					if f.permission != "" {
+						params["permission"] = f.permission
+					}
 					if d.collab != nil {
 						params["access"] = f.accessValue()
 					}

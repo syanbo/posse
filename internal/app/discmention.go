@@ -7,12 +7,15 @@ import (
 	"unicode"
 
 	"github.com/egoist/mygo/ui"
+
+	"posse/internal/store"
 	"posse/locales"
 )
 
-// atCandidate 是在输入框里打 @ 时弹出的一项：自己的 Agent（作为请求执行）、别人的 Agent（提醒它的拥有者）、群里的人（只提醒）。
+// atCandidate 是在输入框里打 @ 时弹出的一项：群内可用 Agent、全局角色（发送即按需入群）、别人的 Agent 或群里的人。
 type atCandidate struct {
-	member *discMember // Agent；用不了的别人的 Agent 选中时提醒拥有者，名字留在正文里
+	member *discMember // 群内 Agent；用不了的别人的 Agent 选中时提醒拥有者，名字留在正文里
+	role   *store.Role // 尚未入群的全局角色：选中后放进接收者（句首）或留在正文自然编排（句中）
 	person *discPerson
 	can    bool // 能 @ 这个 Agent 让它执行：自己的，或拥有者放开给自己的
 }
@@ -20,6 +23,9 @@ type atCandidate struct {
 func (x atCandidate) name() string {
 	if x.member != nil {
 		return x.member.Name
+	}
+	if x.role != nil {
+		return x.role.Name
 	}
 	return x.person.Name
 }
@@ -45,13 +51,24 @@ func atToken(text string, caret int) (int, string) {
 	return -1, ""
 }
 
-// atCandidates 是按 query 筛出的候选：能用的 Agent 在前，然后是用不了的别人的 Agent、群里的人。
+// atCandidates 是按 query 筛出的候选（仅群内成员与人，保留给既有测试使用）。
 func atCandidates(d *discDetail, members []discMember, query string) []atCandidate {
+	return atCandidatesWithRoles(d, members, nil, query)
+}
+
+// atCandidatesWithRoles 按 query 同时检索「群内成员 + 尚未入群的全局角色 + 群内人员」。
+func atCandidatesWithRoles(d *discDetail, members []discMember, roles []store.Role, query string) []atCandidate {
 	q := strings.ToLower(query)
 	match := func(name string) bool { return q == "" || strings.Contains(strings.ToLower(name), q) }
-	var mine, others, people []atCandidate
+	var mine, global, others, people []atCandidate
+	inGroupRole := map[string]bool{}
+	inGroupName := map[string]bool{}
 	for i := range members {
 		mem := &members[i]
+		if mem.RoleID != "" {
+			inGroupRole[mem.RoleID] = true
+		}
+		inGroupName[strings.ToLower(mem.Name)] = true
 		if !match(mem.Name) {
 			continue
 		}
@@ -59,6 +76,20 @@ func atCandidates(d *discDetail, members []discMember, query string) []atCandida
 			mine = append(mine, atCandidate{member: mem, can: true})
 		} else if p := d.person(mem.Owner); p != nil && p.State == "active" {
 			others = append(others, atCandidate{member: mem})
+		}
+	}
+	// 尚未入群的全局角色（支持按需 @ 入群）
+	if d.writable() {
+		for i := range roles {
+			r := roles[i]
+			if inGroupRole[r.ID] || inGroupName[strings.ToLower(r.Name)] {
+				continue
+			}
+			if !match(r.Name) {
+				continue
+			}
+			rc := r
+			global = append(global, atCandidate{role: &rc, can: true})
 		}
 	}
 	if d.collab != nil {
@@ -69,7 +100,7 @@ func atCandidates(d *discDetail, members []discMember, query string) []atCandida
 			}
 		}
 	}
-	return append(append(mine, others...), people...)
+	return append(append(append(mine, global...), others...), people...)
 }
 
 // atState 是输入框里 @ 候选的状态。
@@ -80,15 +111,29 @@ type atState struct {
 	focus   bool // 下一帧把焦点还给输入框（点了候选）
 }
 
-// pickAt 选中一项：能用的 Agent 追加到接收者列表，人换成提醒接收者；用不了的别人的 Agent 补全名字留在正文里，提醒它的拥有者。
+// pickAt 选中一项：
+// - 群内可用 Agent 或句首全局角色追加到接收者列表；
+// - 已有接单目标且在正文中间输入 @ 时，把 @名称 留在正文里以触发自然语言编排提示；
+// - 人换成提醒接收者；用不了的别人的 Agent 补全名字留在正文里并提醒拥有者。
 func (a *app) pickAt(text string, at int, query string, x atCandidate) string {
 	b := &a.disc
 	r := []rune(text)
 	end := min(at+1+len([]rune(query)), len(r))
+	inBody := len(b.targets) > 0 && strings.TrimSpace(string(r[:at])) != ""
 	var insert string
 	switch {
 	case x.member != nil && x.can:
-		b.addTarget(x.member.ID, discMaxTargets)
+		if inBody {
+			insert = "@" + x.member.Name + " "
+		} else {
+			b.addTarget(x.member.ID, discMaxTargets)
+		}
+	case x.role != nil:
+		if inBody {
+			insert = "@" + x.role.Name + " "
+		} else {
+			b.addTarget(x.role.ID, discMaxTargets)
+		}
 	case x.member != nil:
 		b.setMention(x.member.Owner)
 		insert = "@" + x.member.Name + " "
@@ -139,17 +184,27 @@ func (a *app) atPopup(c *ui.Context, d *discDetail, box ui.Element, cands []atCa
 				row.Background(colors(t).wash)
 			}
 			row.Children(func() {
-				if x.member != nil {
+				switch {
+				case x.member != nil:
 					agentTile(c, x.member.Agent, smallIcon())
-				} else {
+				case x.role != nil:
+					if x.role.Agent != "" {
+						agentTile(c, x.role.Agent, smallIcon())
+					} else {
+						ui.Box(c).Size(smallIcon(), smallIcon()).Center().Shrink(0).Children(func() {
+							ui.Icon(c, iconRole).FontSize(fsSmall).TextColor(dataColor(t, x.role.Color))
+						})
+					}
+				default:
 					ui.Box(c).Size(smallIcon(), smallIcon()).Center().Shrink(0).Children(func() {
 						ui.Icon(c, iconAt).FontSize(fsSmall).TextColor(t.TextMuted)
 					})
 				}
 				ui.Text(c, x.name()).FontSize(fsBody).MaxLines(1).Shrink(1)
 				ui.Spacer(c)
-				// 图标分得出 Agent 和人；只有用不了的别人的 Agent 要说一句选了会怎样
-				if x.member != nil && !x.can {
+				if x.role != nil {
+					ui.Text(c, m.GroupChatRoleBadge()).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(1).Shrink(0)
+				} else if x.member != nil && !x.can {
 					ui.Text(c, m.DiscAtOthersAgent(d.ownerName(x.member.Owner))).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(1).Shrink(0)
 				}
 			})

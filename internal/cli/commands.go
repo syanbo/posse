@@ -813,10 +813,19 @@ func cmdHook(e *env, args []string) error {
 		params["payload"] = json.RawMessage(payload)
 	}
 	// Antigravity 的 PreToolUse 必须显式返回 decision 字段（空对象 {} 会被 agy 视作 deny）：
-	// 非飞书审批终端、Posse 内部讨论命令以及纯只读检查命令直接返回 allow；
-	// 写文件、改代码、MCP 调用及非只读命令挂起等待飞书审批，超时返回 deny（绝不自动放行）。
+	// 1. 只读角色（POSSE_READONLY=1）：仅放行安全只读调用，其余立刻硬拒绝（不挂起审批、绝不放行）；
+	// 2. 飞书审批模式（POSSE_LARK_APPROVAL=1）：安全只读直接 allow，写操作/非只读/MCP 挂起等飞书审批，超时 deny；
+	// 3. 普通终端：直接 allow。
 	if args[0] == "antigravity" && args[1] == "PreToolUse" {
-		if os.Getenv("POSSE_LARK_APPROVAL") != "1" || isSafeLarkToolCall(payload) {
+		if os.Getenv("POSSE_READONLY") == "1" {
+			if isSafeReadOnlyToolCall(socket, payload) {
+				hookReply = `{"decision":"allow"}`
+			} else {
+				hookReply = `{"decision":"deny","reason":"Blocked by Posse read-only role"}`
+			}
+			return nil
+		}
+		if os.Getenv("POSSE_LARK_APPROVAL") != "1" || isSafeReadOnlyToolCall(socket, payload) {
 			hookReply = `{"decision":"allow"}`
 			return nil
 		}
@@ -838,6 +847,14 @@ func cmdHook(e *env, args []string) error {
 	}
 	// Claude 的 PermissionRequest 可以在 stdout 带回决定。其余事件仍是 2 秒，并且不输出。
 	if args[0] == "claude" && args[1] == "PermissionRequest" {
+		if os.Getenv("POSSE_READONLY") == "1" {
+			if isSafeClaudeReadOnlyRequest(socket, payload) {
+				fmt.Fprintln(e.out, permissionDecision("allow"))
+			} else {
+				fmt.Fprintln(e.out, permissionDecision("deny"))
+			}
+			return nil
+		}
 		wait := 35 * time.Second
 		if os.Getenv("POSSE_LARK_APPROVAL") == "1" {
 			wait = 190 * time.Second
@@ -958,9 +975,33 @@ func currentLarkScratchRoots() agent.ScratchRoots {
 	return roots
 }
 
-// isSafeLarkToolCall 放行飞书审批模式下的安全只读检查、Posse 讨论协作命令以及 $POSSE_NOTES/discussions/ 内的回复草稿写入，
-// 避免一次只读排查在飞书群刷出十几张无意义审批卡片；所有代码改动、非只读命令和 MCP 调用仍必须人工审批。
+// currentReadOnlyScratchRoots 实时合并全局角色与飞书机器人的只读白名单（失败时 fail-closed 置空切片）。
+func currentReadOnlyScratchRoots(socket string) agent.ScratchRoots {
+	roots := currentLarkScratchRoots()
+	roleID := strings.TrimSpace(os.Getenv("POSSE_ROLE_ID"))
+	if roleID == "" || socket == "" {
+		return roots
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	var role struct {
+		ReadOnlyHosts  []string `json:"readOnlyHosts"`
+		TrustedScripts []string `json:"trustedScripts"`
+	}
+	if err := rpc.Call(ctx, socket, "role.get", map[string]string{"role": roleID}, &role); err == nil {
+		roots.ReadOnlyHosts = append(roots.ReadOnlyHosts, role.ReadOnlyHosts...)
+		roots.TrustedScripts = append(roots.TrustedScripts, role.TrustedScripts...)
+	}
+	return roots
+}
+
+// isSafeLarkToolCall 保留给现有测试与无 socket 场景使用。
 func isSafeLarkToolCall(payload []byte) bool {
+	return isSafeReadOnlyToolCall("", payload)
+}
+
+// isSafeReadOnlyToolCall 放行只读角色与飞书审批模式下的安全只读检查、Posse 讨论协作命令以及 $POSSE_NOTES/discussions/ 内的回复草稿写入。
+func isSafeReadOnlyToolCall(socket string, payload []byte) bool {
 	if len(payload) == 0 {
 		return false
 	}
@@ -973,12 +1014,39 @@ func isSafeLarkToolCall(payload []byte) bool {
 	if json.Unmarshal(payload, &p) != nil {
 		return false
 	}
-	roots := currentLarkScratchRoots()
+	roots := currentReadOnlyScratchRoots(socket)
 	switch p.ToolCall.Name {
 	case "write_file", "write_to_file":
 		return isDiscussionNoteWrite(p.ToolCall.Args, roots)
 	case "run_command":
 		cmdLine, _ := p.ToolCall.Args["CommandLine"].(string)
+		return agent.IsSafeReadOnlyCommandLineWithRoots(cmdLine, roots)
+	default:
+		return false
+	}
+}
+
+// isSafeClaudeReadOnlyRequest 校验 Claude PermissionRequest 在只读角色下是否允许放行。
+func isSafeClaudeReadOnlyRequest(socket string, payload []byte) bool {
+	if len(payload) == 0 {
+		return false
+	}
+	var p struct {
+		ToolName  string         `json:"tool_name"`
+		ToolInput map[string]any `json:"tool_input"`
+	}
+	if json.Unmarshal(payload, &p) != nil {
+		return false
+	}
+	roots := currentReadOnlyScratchRoots(socket)
+	switch p.ToolName {
+	case "Read", "Glob", "Grep", "LS", "WebFetch", "WebSearch":
+		return true
+	case "Write":
+		target, _ := p.ToolInput["file_path"].(string)
+		return agent.IsSafeDiscussionWritePath(target, roots)
+	case "Bash":
+		cmdLine, _ := p.ToolInput["command"].(string)
 		return agent.IsSafeReadOnlyCommandLineWithRoots(cmdLine, roots)
 	default:
 		return false

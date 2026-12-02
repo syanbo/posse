@@ -284,9 +284,9 @@ func (d *Daemon) startRound(m store.Member, x store.Execution) {
 		d.store.StartFailed(x.ID, "", true)
 		return
 	}
-	permOverride, externalApproval, larkEnv := d.larkLaunchOptions(disc.Key)
-	envVars := append([]string{"POSSE_TASK_ID=" + t.ID, "POSSE_DISCUSSION=" + disc.Key}, larkEnv...)
-	s, err := d.discLaunch(w, m.Agent, agent.Model{Name: m.Model, Effort: m.Effort, Permission: permOverride, ExternalApproval: externalApproval}, t.Spec, envVars...)
+	permOverride, externalApproval, notesDir, roleEnv := d.memberLaunchOptions(disc, m, w)
+	envVars := append([]string{"POSSE_TASK_ID=" + t.ID, "POSSE_DISCUSSION=" + disc.Key}, roleEnv...)
+	s, err := d.discLaunch(w, m.Agent, agent.Model{Name: m.Model, Effort: m.Effort, Permission: permOverride, ExternalApproval: externalApproval, NotesDir: notesDir}, t.Spec, envVars...)
 	var bindErr error
 	if err == nil {
 		t.Worker = s.ID
@@ -317,9 +317,9 @@ func errMessage(err error) string {
 }
 
 // holdConcurrent 是派发前的同目录检查：同一真实目录里有别的讨论 worker 在执行时停下等用户确认。
-// 只覆盖 Posse 知道的讨论执行，不是文件锁。
+// 具备工具/沙盒层硬只读拦截的角色（Claude/Codex/Antigravity readonly）允许并发只读执行，不触发 held。
 func (d *Daemon) holdConcurrent(m store.Member, x store.Execution, w store.Workspace) bool {
-	if x.Confirmed {
+	if x.Confirmed || memberHardReadOnly(m) {
 		return false
 	}
 	name := d.concurrentWith(m, w)
@@ -348,6 +348,9 @@ func (d *Daemon) concurrentWith(m store.Member, w store.Workspace) string {
 			continue
 		}
 		if om, err := d.store.Member(o.Member); err == nil {
+			if memberHardReadOnly(om) {
+				continue
+			}
 			return om.Name
 		}
 		return o.Member
@@ -381,6 +384,9 @@ func discWorkerPrompt(disc store.Discussion, m store.Member, t store.Task, x sto
 	fmt.Fprintf(&b, "You are %q, a member of the Posse discussion %q (%s). Task ID: %s.\n", m.Name, disc.Title, disc.Key, t.ID)
 	if m.Role != "" {
 		fmt.Fprintf(&b, "Your role in this discussion: %s\n", m.Role)
+	}
+	if m.Permission == store.RolePermReadOnly {
+		b.WriteString("STRICT READ-ONLY MODE: You must not modify, create, or delete repository files or run mutating commands. Inspect, review, and research only; you may write your report files under $POSSE_NOTES/discussions/" + m.ID + "/.\n")
 	}
 	b.WriteString("The user talks with several agents in this discussion and sends you requests one at a time. Each request is an execution with its own ID; the user follows only what you report with these commands, not this terminal.\n\n")
 	fmt.Fprintf(&b, "Current execution: %s\n\n", x.ID)
@@ -545,6 +551,7 @@ func (d *Daemon) renderContext(src store.ContextSource) (string, []store.Context
 			write(m)
 		}
 	}
+	d.appendMentionedCollaborators(&b, src)
 	b.WriteString("\n## End of context\n")
 	fmt.Fprintf(&b, "Report this request with: posse task done <task> --execution %s --body-file <file>\n", src.Exec.ID)
 	return b.String(), ends
@@ -988,7 +995,9 @@ type discMemberParams struct {
 	// ClientID 是这次添加的请求 ID：加入的讨论里经房主加，应答丢了用同一个 ID 重试不会加出两个
 	ClientID string `json:"clientId"`
 	// Access 是除了自己还有谁能 @ 它：空或 owner 是只有自己，all 是讨论里所有人，否则是逗号分隔的人（名字或指纹）
-	Access string `json:"access"`
+	Access     string `json:"access"`
+	RoleID     string `json:"roleId"`     // 可选：从全局角色库导入时传入，自动补齐缺省配置
+	Permission string `json:"permission"` // 可选："" 继承 | "ask" | "skip" | "readonly"
 }
 
 // memberAccess 把访问设置解析成存的样子：人按名字或指纹认，去重排序。
@@ -1122,6 +1131,46 @@ func (d *Daemon) discMemberAdd(ctx context.Context, raw json.RawMessage) (any, e
 	if disc.Status != store.DiscussionActive {
 		return nil, discError(store.ErrArchived)
 	}
+	// 若指定了全局角色 ID，用角色库补齐未显式传入的字段
+	if p.RoleID = strings.TrimSpace(p.RoleID); p.RoleID != "" {
+		role, rerr := d.store.FindRole(p.RoleID)
+		if rerr != nil {
+			if errors.Is(rerr, store.ErrNotFound) {
+				return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", p.RoleID)
+			}
+			return nil, rerr
+		}
+		p.RoleID = role.ID
+		if strings.TrimSpace(p.Name) == "" {
+			p.Name = role.Name
+		}
+		if strings.TrimSpace(p.Role) == "" {
+			p.Role = role.Description
+		}
+		if strings.TrimSpace(p.Agent) == "" {
+			p.Agent = role.Agent
+		}
+		if strings.TrimSpace(p.Model) == "" && p.Agent == role.Agent {
+			p.Model = role.Model
+		}
+		if strings.TrimSpace(p.Effort) == "" && p.Agent == role.Agent {
+			p.Effort = role.Effort
+		}
+		if strings.TrimSpace(p.Permission) == "" {
+			p.Permission = role.Permission
+		}
+		if strings.TrimSpace(p.Workspace) == "" && strings.TrimSpace(p.Worktree) == "" && role.DefaultWorkspaceID != "" {
+			if w, werr := d.store.Workspace(role.DefaultWorkspaceID); werr == nil && (disc.Mirror || w.ProjectID == disc.ProjectID) {
+				p.Workspace = w.ID
+			}
+		}
+	}
+	if strings.TrimSpace(p.Agent) == "" {
+		if picked, perr := d.pickDefaultMemberAgent(); perr == nil {
+			p.Agent = picked
+		}
+	}
+	p.Permission = normalizeMemberPermission(p.Permission)
 	if p.Name = strings.TrimSpace(p.Name); p.Name == "" {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "name required")
 	}
@@ -1171,7 +1220,7 @@ func (d *Daemon) discMemberAdd(ctx context.Context, raw json.RawMessage) (any, e
 			return d.store.Member(res.Member)
 		}
 		own := store.Member{ID: res.Member, Name: p.Name, Role: strings.TrimSpace(p.Role), Agent: p.Agent, Model: p.Model, Effort: p.Effort,
-			WorkspaceID: w.ID, WorkspaceLabel: d.workspaceLabel(w), Access: access}
+			WorkspaceID: w.ID, WorkspaceLabel: d.workspaceLabel(w), Access: access, RoleID: p.RoleID, Permission: p.Permission}
 		if err := d.store.SetOwnConfig(own); err != nil {
 			return nil, addError(discError(err), p.ClientID, tree)
 		}
@@ -1179,7 +1228,8 @@ func (d *Daemon) discMemberAdd(ctx context.Context, raw json.RawMessage) (any, e
 		return d.store.Member(res.Member)
 	}
 	m := store.Member{ID: store.NewID("dmb_") + store.NewID(""), Discussion: disc.Key, Name: p.Name, Role: strings.TrimSpace(p.Role), Agent: p.Agent,
-		Model: p.Model, Effort: p.Effort, WorkspaceID: w.ID, WorkspaceLabel: d.workspaceLabel(w), CreatedAt: time.Now(), Owner: self.ID, Access: access}
+		Model: p.Model, Effort: p.Effort, WorkspaceID: w.ID, WorkspaceLabel: d.workspaceLabel(w), CreatedAt: time.Now(), Owner: self.ID, Access: access,
+		RoleID: p.RoleID, Permission: p.Permission}
 	memberID, _, err := d.store.AddMemberOnce(m, p.ClientID)
 	if err != nil {
 		return nil, addError(discError(err), p.ClientID, tree)
@@ -1253,6 +1303,9 @@ func (d *Daemon) discMemberUpdate(ctx context.Context, raw json.RawMessage) (any
 	keep("role", &p.Role, old.Role)
 	keep("model", &p.Model, old.Model)
 	keep("effort", &p.Effort, old.Effort)
+	keep("roleId", &p.RoleID, old.RoleID)
+	keep("permission", &p.Permission, old.Permission)
+	p.Permission = normalizeMemberPermission(p.Permission)
 	access := old.Access
 	if _, ok := present["access"]; ok {
 		if access, err = d.memberAccess(disc, p.Access, cmpOr(old.Owner, disc.Host)); err != nil {
@@ -1279,7 +1332,7 @@ func (d *Daemon) discMemberUpdate(ctx context.Context, raw json.RawMessage) (any
 		label = d.workspaceLabel(w)
 	}
 	nm := store.Member{ID: old.ID, Name: p.Name, Role: strings.TrimSpace(p.Role), Agent: p.Agent, Model: p.Model, Effort: p.Effort,
-		WorkspaceID: w.ID, WorkspaceLabel: label, Access: access}
+		WorkspaceID: w.ID, WorkspaceLabel: label, Access: access, RoleID: p.RoleID, Permission: p.Permission}
 	if p.ApplyNow {
 		var finish func()
 		ctx, finish, err = d.beginWorkspaceOperation(ctx)
@@ -1407,7 +1460,8 @@ type discPostParams struct {
 	Body        string         `json:"body"`
 	Quote       string         `json:"quote"`
 	Target      string         `json:"target"`  // @ 的成员 ID（单目标兼容）
-	Targets     []string       `json:"targets"` // @ 的成员 ID 列表（多目标并行派发）
+	Targets     []string       `json:"targets"` // @ 的成员 ID / 全局角色 ID 列表（多目标并行派发）
+	RoleIDs     []string       `json:"roleIds"` // 可选：显式按需拉入群并派发的全局角色 ID 列表
 	Mention     string         `json:"mention"` // @ 的人（指纹）：只提醒，不触发他的 Agent
 	ClientID    string         `json:"clientId"`
 	Attachments []discAttachIn `json:"attachments"`
@@ -1465,7 +1519,7 @@ func (d *Daemon) discPost(ctx context.Context, raw json.RawMessage) (any, error)
 		}
 		p.Mention = fp
 	}
-	rawTargets := p.Targets
+	rawTargets := append([]string(nil), p.Targets...)
 	if len(rawTargets) == 0 && p.Target != "" {
 		rawTargets = []string{p.Target}
 	}
@@ -1474,13 +1528,32 @@ func (d *Daemon) discPost(ctx context.Context, raw json.RawMessage) (any, error)
 		if strings.TrimSpace(rawTarget) == "" {
 			continue
 		}
-		// 成员可以写 ID 或名字（CLI 的 --to）
-		t, err := d.findMember(disc, rawTarget, "")
+		// 成员可以写 ID 或名字（CLI 的 --to），未入群但命中全局角色库时按需自动入群
+		t, err := d.resolveMemberOrRole(ctx, disc, rawTarget, "")
 		if err != nil {
 			return nil, err
 		}
 		if !slices.Contains(targetIDs, t.ID) {
 			targetIDs = append(targetIDs, t.ID)
+		}
+	}
+	for _, rid := range p.RoleIDs {
+		if rid = strings.TrimSpace(rid); rid == "" {
+			continue
+		}
+		role, rerr := d.store.FindRole(rid)
+		if rerr != nil {
+			if errors.Is(rerr, store.ErrNotFound) {
+				return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", rid)
+			}
+			return nil, rerr
+		}
+		m, aerr := d.ensureRoleMember(ctx, disc, role)
+		if aerr != nil {
+			return nil, aerr
+		}
+		if !slices.Contains(targetIDs, m.ID) {
+			targetIDs = append(targetIDs, m.ID)
 		}
 	}
 	if len(targetIDs) > store.MaxTargets {
@@ -2079,7 +2152,7 @@ func (d *Daemon) discMention(ctx context.Context, raw json.RawMessage) (any, err
 	if strings.TrimSpace(p.To) == "" {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "pass --to <member name>")
 	}
-	target, err := d.findMember(disc, p.To, x.Member)
+	target, err := d.resolveMemberOrRole(ctx, disc, p.To, x.Member)
 	if err != nil {
 		return nil, err
 	}

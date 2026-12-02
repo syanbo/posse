@@ -281,6 +281,10 @@ type Member struct {
 	// Access 是除了拥有者还有谁能 @ 它、让它执行：空是只有拥有者，AccessAll 是讨论里所有人，
 	// 否则是逗号分隔、排好序的指纹。只有拥有者能改；拥有者的电脑按本机确认过的这份核对，不信房主那份
 	Access string `json:"access,omitempty"`
+	// RoleID、Permission、ContextSinceSeq 是本机扩展字段：不进局域网协议同步，兼容旧版房主与加入者。
+	RoleID          string `json:"roleId,omitempty"`
+	Permission      string `json:"permission,omitempty"`      // "" 继承 | "ask" | "skip" | "readonly"
+	ContextSinceSeq int64  `json:"contextSinceSeq,omitempty"` // 上下文截断起始序号（供飞书 /new 重置上下文，跳过此前旧历史）
 }
 
 // AccessAll 是 Member.Access 的「讨论里所有人」。
@@ -443,14 +447,14 @@ func scanDiscussion(row interface{ Scan(...any) error }) (Discussion, error) {
 	return d, err
 }
 
-const memberCols = `id,discussion,name,role,agent,model,effort,workspace_id,workspace_label,config_version,task_id,worker,worker_config,paused,recv_seq,removed_at,rev,created_at,owner,generation,access`
+const memberCols = `id,discussion,name,role,agent,model,effort,workspace_id,workspace_label,config_version,task_id,worker,worker_config,paused,recv_seq,removed_at,rev,created_at,owner,generation,access,role_id,permission,context_since_seq`
 
 func scanMember(row interface{ Scan(...any) error }) (Member, error) {
 	var m Member
 	var created int64
 	var removed sql.NullInt64
 	err := row.Scan(&m.ID, &m.Discussion, &m.Name, &m.Role, &m.Agent, &m.Model, &m.Effort, &m.WorkspaceID, &m.WorkspaceLabel, &m.ConfigVersion,
-		&m.TaskID, &m.Worker, &m.WorkerConfig, &m.Paused, &m.RecvSeq, &removed, &m.Rev, &created, &m.Owner, &m.Generation, &m.Access)
+		&m.TaskID, &m.Worker, &m.WorkerConfig, &m.Paused, &m.RecvSeq, &removed, &m.Rev, &created, &m.Owner, &m.Generation, &m.Access, &m.RoleID, &m.Permission, &m.ContextSinceSeq)
 	if errors.Is(err, sql.ErrNoRows) {
 		return m, ErrNotFound
 	}
@@ -652,6 +656,8 @@ type DiscussionSummary struct {
 	Requests int    `json:"requests,omitempty"`
 	// MentionSeq 是最近一条 @ 本机这个人的消息的序号：窗口据此在列表里标「有人 @ 你」、发通知，不只看最后一条
 	MentionSeq int64 `json:"mentionSeq,omitempty"`
+	// Lark 表示该群聊当前存在活跃的飞书渠道绑定（结构化标识，取代标题硬拼 [Feishu] 前缀）。
+	Lark bool `json:"lark,omitempty"`
 }
 
 func (s *Store) DiscussionSummaries() ([]DiscussionSummary, error) {
@@ -685,6 +691,10 @@ func (s *Store) DiscussionSummaries() ([]DiscussionSummary, error) {
 			s.db.QueryRow(`SELECT state FROM collab_joined WHERE room=?`, d.Key).Scan(&x.Joined)
 		} else if d.Shared {
 			s.db.QueryRow(`SELECT COUNT(*) FROM collab_requests WHERE room=? AND state='pending'`, d.Key).Scan(&x.Requests)
+		}
+		var larkAct int
+		if s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM lark_bindings WHERE discussion_key=? AND active=1)`, d.Key).Scan(&larkAct) == nil {
+			x.Lark = larkAct != 0
 		}
 		out = append(out, x)
 	}
@@ -787,8 +797,8 @@ func addMember(tx *sql.Tx, m Member, client string) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(`INSERT INTO disc_members(id,discussion,name,role,agent,model,effort,workspace_id,workspace_label,config_version,rev,created_at,owner,generation,client_id,access) VALUES(?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?)`,
-		m.ID, m.Discussion, m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, rev, ms(m.CreatedAt), m.Owner, m.Generation, client, m.Access)
+	_, err = tx.Exec(`INSERT INTO disc_members(id,discussion,name,role,agent,model,effort,workspace_id,workspace_label,config_version,rev,created_at,owner,generation,client_id,access,role_id,permission,context_since_seq) VALUES(?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?)`,
+		m.ID, m.Discussion, m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, rev, ms(m.CreatedAt), m.Owner, m.Generation, client, m.Access, m.RoleID, m.Permission, m.ContextSinceSeq)
 	return err
 }
 
@@ -828,15 +838,19 @@ func (s *Store) UpdateMember(m Member) (Member, error) {
 			return err
 		}
 		version := old.ConfigVersion
-		if old.Agent != m.Agent || old.Model != m.Model || old.Effort != m.Effort || old.WorkspaceID != m.WorkspaceID || old.Role != m.Role {
+		if old.Agent != m.Agent || old.Model != m.Model || old.Effort != m.Effort || old.WorkspaceID != m.WorkspaceID || old.Role != m.Role || old.Permission != m.Permission {
 			version++
 		}
 		rev, err := bump(tx, old.Discussion)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE disc_members SET name=?, role=?, agent=?, model=?, effort=?, workspace_id=?, workspace_label=?, config_version=?, access=?, rev=? WHERE id=?`,
-			m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, version, m.Access, rev, m.ID); err != nil {
+		roleID := m.RoleID
+		if roleID == "" {
+			roleID = old.RoleID
+		}
+		if _, err := tx.Exec(`UPDATE disc_members SET name=?, role=?, agent=?, model=?, effort=?, workspace_id=?, workspace_label=?, config_version=?, access=?, role_id=?, permission=?, rev=? WHERE id=?`,
+			m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, version, m.Access, roleID, m.Permission, rev, m.ID); err != nil {
 			return err
 		}
 		out, err = scanMember(tx.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE id=?`, m.ID))
@@ -899,16 +913,20 @@ func (s *Store) UpdateMemberApplyNow(m Member) (old, out Member, err error) {
 			return ErrBusyMember
 		}
 		version := old.ConfigVersion
-		if old.Agent != m.Agent || old.Model != m.Model || old.Effort != m.Effort || old.WorkspaceID != m.WorkspaceID || old.Role != m.Role {
+		if old.Agent != m.Agent || old.Model != m.Model || old.Effort != m.Effort || old.WorkspaceID != m.WorkspaceID || old.Role != m.Role || old.Permission != m.Permission {
 			version++
 		}
 		rev, err := bump(tx, old.Discussion)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE disc_members SET name=?, role=?, agent=?, model=?, effort=?, workspace_id=?, workspace_label=?, config_version=?, access=?,
+		roleID := m.RoleID
+		if roleID == "" {
+			roleID = old.RoleID
+		}
+		if _, err := tx.Exec(`UPDATE disc_members SET name=?, role=?, agent=?, model=?, effort=?, workspace_id=?, workspace_label=?, config_version=?, access=?, role_id=?, permission=?,
 			task_id='', worker='', worker_config=0, paused='', rev=? WHERE id=?`,
-			m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, version, m.Access, rev, m.ID); err != nil {
+			m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, version, m.Access, roleID, m.Permission, rev, m.ID); err != nil {
 			return err
 		}
 		out, err = scanMember(tx.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE id=?`, m.ID))
@@ -974,6 +992,28 @@ func (s *Store) SetMemberPaused(id, reason string) error {
 			return err
 		}
 		_, err = tx.Exec(`UPDATE disc_members SET paused=?, rev=? WHERE id=?`, reason, rev, id)
+		return err
+	})
+}
+
+// SetMemberContextSinceSeq 推进成员上下文起始序号（如飞书 /new 重置上下文，防止读回此前旧历史）。
+func (s *Store) SetMemberContextSinceSeq(id string, seq int64) error {
+	if seq < 0 {
+		seq = 0
+	}
+	return s.withTx(func(tx *sql.Tx) error {
+		m, err := scanMember(tx.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE id=?`, id))
+		if err != nil {
+			return err
+		}
+		if seq <= m.ContextSinceSeq {
+			return nil
+		}
+		rev, err := bump(tx, m.Discussion)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(`UPDATE disc_members SET context_since_seq=?, recv_seq=MAX(recv_seq, ?), rev=? WHERE id=?`, seq, seq, rev, id)
 		return err
 	})
 }
@@ -1644,6 +1684,7 @@ type ContextSource struct {
 	ProjectPath string // 项目现在的目录（项目移除了就用快照）
 	Member      Member
 	Members     []Member
+	Roles       []Role // 本机全局角色快照（在事务内用 tx 一次性读取，避免 renderContext 回调内再查 s.db 死锁）
 	Request     DiscMessage
 	Quote       *DiscMessage
 	// More 是并进这一轮的后续请求（同一个人连着发的），MoreQuotes 是它们引用的消息
@@ -1829,6 +1870,9 @@ func contextSource(tx querier, x Execution, m Member) (ContextSource, error) {
 	if src.Members, err = collect(tx, scanMember, `SELECT `+memberCols+` FROM disc_members WHERE discussion=? AND removed_at IS NULL ORDER BY created_at, rowid`, x.Discussion); err != nil {
 		return src, err
 	}
+	if src.Roles, err = collect(tx, scanRole, `SELECT `+roleCols+` FROM roles ORDER BY CASE WHEN sort_order > 0 THEN 0 ELSE 1 END, sort_order, created_at, LOWER(name)`); err != nil {
+		return src, err
+	}
 	if src.Request, err = scanDiscMessage(tx.QueryRow(`SELECT `+dmsgCols+` FROM disc_messages WHERE id=?`, x.Message)); err != nil {
 		return src, err
 	}
@@ -1850,10 +1894,15 @@ func contextSource(tx querier, x Execution, m Member) (ContextSource, error) {
 		}
 	}
 	last := src.lastRequest()
-	if src.Key, err = collect(tx, scanDiscMessage, `SELECT `+dmsgCols+` FROM disc_messages WHERE discussion=? AND key_at IS NOT NULL AND seq<? ORDER BY seq`, x.Discussion, last); err != nil {
+	if src.Key, err = collect(tx, scanDiscMessage, `SELECT `+dmsgCols+` FROM disc_messages WHERE discussion=? AND key_at IS NOT NULL AND seq>? AND seq<? ORDER BY seq`, x.Discussion, m.ContextSinceSeq, last); err != nil {
 		return src, err
 	}
-	from := m.RecvSeq
+	from := max(m.RecvSeq, m.ContextSinceSeq)
+	if m.ContextSinceSeq > 0 && src.Discussion.SummarySeq <= m.ContextSinceSeq {
+		// 飞书 /new 推进了上下文起点：跳过早于新起点的旧讨论摘要
+		src.Discussion.Summary = ""
+		src.Discussion.SummarySeq = 0
+	}
 	if d := src.Discussion; d.Summary != "" && d.SummarySeq > from {
 		// 摘要覆盖的那一段落后太多：用摘要代替，成员要细节时按序号补读
 		upto := min(d.SummarySeq, src.Request.Seq-1)

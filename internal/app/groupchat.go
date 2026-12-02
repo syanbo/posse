@@ -400,6 +400,9 @@ func (a *app) groupChatSidebarRow(c *ui.Context, m locales.Messages, s discSumma
 		}
 		ui.Icon(c, glyph).FontSize(smallIcon()).TextColor(glyphColor).Shrink(0)
 		ui.Text(c, s.Title).FontSize(fsSmall).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+		if s.Lark {
+			ui.Text(c, m.GroupChatLarkBadge()).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(0)
+		}
 		switch {
 		case s.Questions > 0:
 			statusGlyph(c, agent.StatusWaiting, fsSmall)

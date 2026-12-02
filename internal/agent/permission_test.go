@@ -97,3 +97,60 @@ func TestSetEnabled(t *testing.T) {
 		t.Fatal("nil (still detecting) must stay nil")
 	}
 }
+
+func TestPermissionReadOnlyIsolation(t *testing.T) {
+	home := t.TempDir()
+	// 全局模式设为 skip 时，显式 readonly 绝不能回退为 skip
+	if err := SetPermissionMode(home, PermissionSkip); err != nil {
+		t.Fatal(err)
+	}
+	l := Launcher{Exe: "/bin/posse", Home: home}
+
+	if !SupportsHardReadOnly("claude") || !SupportsHardReadOnly("codex") || !SupportsHardReadOnly("antigravity") {
+		t.Fatal("expected claude, codex, antigravity to support hard read-only")
+	}
+	if SupportsHardReadOnly("cursor") || SupportsHardReadOnly("grok") {
+		t.Fatal("cursor and grok must not report hard read-only support")
+	}
+
+	// Codex: -s read-only + --add-dir notes
+	r, err := l.Launch("codex", Model{Permission: PermissionReadOnly, NotesDir: "/tmp/proj/.posse"}, "review")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := r.Argv[len(r.Argv)-1]
+	if strings.Contains(cmd, "dangerously") || !strings.Contains(cmd, "-s read-only") || !strings.Contains(cmd, "--add-dir '/tmp/proj/.posse'") {
+		t.Fatalf("codex readonly cmd unexpected: %q", cmd)
+	}
+
+	// Claude: --disallowedTools Edit,Write,NotebookEdit 且绝不跳过权限
+	r, err = l.Launch("claude", Model{Permission: PermissionReadOnly}, "review")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd = r.Argv[len(r.Argv)-1]
+	if strings.Contains(cmd, "dangerously") || !strings.Contains(cmd, "--disallowedTools Edit,Write,NotebookEdit") {
+		t.Fatalf("claude readonly cmd unexpected: %q", cmd)
+	}
+
+	// Antigravity: 挂载专属 PreToolUse hook 目录
+	r, err = l.Launch("antigravity", Model{Permission: PermissionReadOnly}, "review")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd = r.Argv[len(r.Argv)-1]
+	if !strings.Contains(cmd, AntigravityLarkHookDir(home)) {
+		t.Fatalf("antigravity readonly missing PreToolUse hook dir: %q", cmd)
+	}
+
+	// Cursor / Grok: 绝不回退 --yolo / bypassPermissions
+	for name, bad := range map[string]string{"cursor": "--yolo", "grok": "bypassPermissions"} {
+		r, err = l.Launch(name, Model{Permission: PermissionReadOnly}, "review")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cmd := r.Argv[len(r.Argv)-1]; strings.Contains(cmd, bad) {
+			t.Fatalf("%s readonly leaked skip flag %q: %q", name, bad, cmd)
+		}
+	}
+}

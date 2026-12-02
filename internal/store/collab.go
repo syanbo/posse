@@ -2321,8 +2321,16 @@ func (s *Store) SetOwnConfig(m Member) error {
 		if paused == ConfigConflict || paused == NeedsConfirm || paused == NeedsWorkspace && m.WorkspaceID != "" {
 			paused = ""
 		}
-		_, err = tx.Exec(`UPDATE disc_members SET name=?, role=?, agent=?, model=?, effort=?, workspace_id=?, workspace_label=?, access=?, own_config=?, paused=?, rev=? WHERE id=?`,
-			m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, m.Access, ownConfig(m), paused, rev, m.ID)
+		roleID := m.RoleID
+		if roleID == "" {
+			roleID = old.RoleID
+		}
+		perm := m.Permission
+		if perm == "" {
+			perm = old.Permission
+		}
+		_, err = tx.Exec(`UPDATE disc_members SET name=?, role=?, agent=?, model=?, effort=?, workspace_id=?, workspace_label=?, access=?, role_id=?, permission=?, own_config=?, paused=?, rev=? WHERE id=?`,
+			m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, m.Access, roleID, perm, ownConfig(m), paused, rev, m.ID)
 		return err
 	})
 }

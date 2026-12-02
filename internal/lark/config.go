@@ -25,26 +25,32 @@ const (
 
 	PermAsk  = "ask"  // 敏感工具走飞书/手机审批卡片（超时退回终端）
 	PermSkip = "skip" // 跳过工具审批
+
+	CurrentSchemaVersion = 2 // v2：渠道连接 + 路由绑定引用全局角色库（自动迁移 v1 冗余覆写）
 )
 
 // Config 存在 $POSSE_HOME/lark-bots.json，描述所有已配置的飞书机器人与全局主人身份。
 type Config struct {
-	Revision    int64       `json:"revision,omitempty"`
-	OwnerOpenID string      `json:"ownerOpenId,omitempty"`
-	Bots        []BotConfig `json:"bots,omitempty"`
+	SchemaVersion int         `json:"schemaVersion,omitempty"`
+	Revision      int64       `json:"revision,omitempty"`
+	OwnerOpenID   string      `json:"ownerOpenId,omitempty"`
+	Bots          []BotConfig `json:"bots,omitempty"`
 }
 
-// ChatOverride 允许单个飞书机器人按 chat_id（不同飞书群）覆写工作区、Agent、角色、权限与免 @ 设置。
-// 未填写或为 nil 的字段自动继承所属机器人的默认配置。
+// ChatOverride 描述飞书单聊/群聊的路由绑定（Layer 2）：
+// v2 推荐仅配置 ChatID + Name + DiscussionKey（已有或新建群聊）+ RoleID（全局角色）+ TriggerPolicy / NoMention / GroupContextCount / SessionMode；
+// 其余旧版三态覆写字段仅用于读取迁移与兼容。
 type ChatOverride struct {
 	ChatID            string  `json:"chatId"`
-	Name              string  `json:"name,omitempty"`              // 群分身显示名（卡片与讨论标题；空=继承 bot.Name）
+	Name              string  `json:"name,omitempty"`              // 路由绑定显示名（空=继承 bot.Name）
+	DiscussionKey     string  `json:"discussionKey,omitempty"`     // 绑定到已有 Posse 群聊（空=首次消息自动创建标准群聊）
+	RoleID            string  `json:"roleId,omitempty"`            // 绑定的全局角色 ID（空=继承 bot.RoleID）
 	WorkspaceID       string  `json:"workspaceId,omitempty"`       // 覆写默认工作区（空=继承）
-	Agent             string  `json:"agent,omitempty"`             // 覆写默认 Agent（空=继承）
-	Model             *string `json:"model,omitempty"`             // nil=继承 | ""=显式用 Agent 本机默认 | 非空=覆写
-	Effort            *string `json:"effort,omitempty"`            // nil=继承 | ""=显式用 Agent 本机默认 | 非空=覆写
-	PermissionMode    string  `json:"permissionMode,omitempty"`    // ""=继承 | "ask" | "skip"
-	Role              *string `json:"role,omitempty"`              // nil=继承 | ""=显式无角色 | 非空=覆写
+	Agent             string  `json:"agent,omitempty"`             // 兼容旧版：覆写默认 Agent（空=继承）
+	Model             *string `json:"model,omitempty"`             // 兼容旧版：nil=继承 | ""=显式默认 | 非空=覆写
+	Effort            *string `json:"effort,omitempty"`            // 兼容旧版：nil=继承 | ""=显式默认 | 非空=覆写
+	PermissionMode    string  `json:"permissionMode,omitempty"`    // 兼容旧版：""=继承 | "ask" | "skip"
+	Role              *string `json:"role,omitempty"`              // 兼容旧版：nil=继承 | ""=显式无角色 | 非空=覆写
 	SessionMode       string  `json:"sessionMode,omitempty"`       // ""=继承 | "chat" | "thread"
 	TriggerPolicy     string  `json:"triggerPolicy,omitempty"`     // ""=继承 | "self" | "allowlist" | "group"
 	GroupContextCount *int    `json:"groupContextCount,omitempty"` // nil=继承 | 0~50=覆写
@@ -70,6 +76,8 @@ type BotConfig struct {
 	Name              string         `json:"name"`
 	Profile           string         `json:"profile"`
 	Enabled           bool           `json:"enabled"`
+	RoleID            string         `json:"roleId,omitempty"`        // v2：默认接待的全局角色 ID
+	DiscussionKey     string         `json:"discussionKey,omitempty"` // 合并路由绑定后的目标 Posse 群聊 key
 	WorkspaceID       string         `json:"workspaceId,omitempty"`
 	Agent             string         `json:"agent,omitempty"`
 	Model             string         `json:"model,omitempty"`
@@ -172,6 +180,8 @@ func NormalizeBot(b BotConfig) BotConfig {
 	b.ID = strings.TrimSpace(b.ID)
 	b.Name = strings.TrimSpace(b.Name)
 	b.Profile = strings.TrimSpace(b.Profile)
+	b.RoleID = strings.TrimSpace(b.RoleID)
+	b.DiscussionKey = strings.TrimSpace(b.DiscussionKey)
 	b.WorkspaceID = strings.TrimSpace(b.WorkspaceID)
 	b.Agent = agent.NormalizeName(b.Agent)
 	if b.Agent == "" {
@@ -214,6 +224,8 @@ func CloneBot(b BotConfig) BotConfig {
 func NormalizeChatOverride(c ChatOverride) ChatOverride {
 	c.ChatID = strings.TrimSpace(c.ChatID)
 	c.Name = strings.TrimSpace(c.Name)
+	c.DiscussionKey = strings.TrimSpace(c.DiscussionKey)
+	c.RoleID = strings.TrimSpace(c.RoleID)
 	c.WorkspaceID = strings.TrimSpace(c.WorkspaceID)
 	c.Agent = agent.NormalizeName(c.Agent)
 	if c.Model != nil {
@@ -338,6 +350,12 @@ func (b BotConfig) EffectiveForChat(chatID string) (eff BotConfig, noMention boo
 	}
 	if ov.Name != "" {
 		eff.Name = ov.Name
+	}
+	if ov.DiscussionKey != "" {
+		eff.DiscussionKey = ov.DiscussionKey
+	}
+	if ov.RoleID != "" {
+		eff.RoleID = ov.RoleID
 	}
 	if ov.WorkspaceID != "" {
 		eff.WorkspaceID = ov.WorkspaceID

@@ -49,7 +49,9 @@ type Model struct {
 	Permission string `json:"-"`
 	// ExternalApproval 表示工具权限由外部审批端（如飞书卡片）通过 PreToolUse hook 把关：
 	// Antigravity 挂入独立的飞书 PreToolUse hook 目录并跳过内置二次确认弹窗，避免飞书点允许后终端再卡住。
-	ExternalApproval bool `json:"-"`
+	ExternalApproval bool
+	// NotesDir 是当前项目 .posse 目录路径，Codex 只读沙盒下通过 --add-dir 放行讨论报告写入。
+	NotesDir string `json:"-"`
 }
 
 // IsZero 报告是否未指定任何模型、思考深度或快速模式覆盖。
@@ -285,7 +287,7 @@ func (l Launcher) Launch(name string, m Model, prompt string) (Launch, error) {
 		}
 		parts = append(parts, args...)
 	} else {
-		parts = append(parts, l.permissionArgsFor(name, m.Permission)...)
+		parts = append(parts, l.permissionArgsForModel(name, m)...)
 	}
 	if prompt != "" {
 		if name == "antigravity" {

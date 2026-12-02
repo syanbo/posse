@@ -78,7 +78,7 @@ func (d *Daemon) larkGateway() *lark.Gateway {
 
 func (d *Daemon) larkStart(ctx context.Context) {
 	client := d.larkClient()
-	cfg, _ := lark.LoadConfig(d.cfg.Home)
+	cfg, _ := migrateLarkConfigToRoles(d.cfg.Home, d.store)
 	gw := lark.NewGateway(d.cfg.Home, client, larkHost{d: d})
 	d.lark.mu.Lock()
 	d.lark.gw = gw
@@ -86,6 +86,41 @@ func (d *Daemon) larkStart(ctx context.Context) {
 	d.perms.SetWatcher(larkPermAdapter{d: d})
 	d.perms.SetRootsResolver(d.larkReadOnlyRoots)
 	gw.Start(ctx, cfg)
+}
+
+// resolveBotRole 按 bot.RoleID 从全局角色库加载最新配置并合并回运行时 BotConfig（角色未配置项保留原值）。
+func (d *Daemon) resolveBotRole(bot lark.BotConfig) (lark.BotConfig, *store.Role) {
+	if d.store == nil || strings.TrimSpace(bot.RoleID) == "" {
+		return bot, nil
+	}
+	role, err := d.store.FindRole(bot.RoleID)
+	if err != nil {
+		return bot, nil
+	}
+	if role.Agent != "" {
+		bot.Agent = role.Agent
+		bot.Model = role.Model
+		bot.Effort = role.Effort
+	}
+	if role.Description != "" {
+		bot.Role = role.Description
+	}
+	if role.DefaultWorkspaceID != "" && bot.WorkspaceID == "" {
+		bot.WorkspaceID = role.DefaultWorkspaceID
+	}
+	switch role.Permission {
+	case store.RolePermSkip:
+		bot.PermissionMode = lark.PermSkip
+	case store.RolePermAsk, store.RolePermReadOnly:
+		bot.PermissionMode = lark.PermAsk
+	}
+	if len(role.ReadOnlyHosts) > 0 {
+		bot.ReadOnlyHosts = append(append([]string(nil), bot.ReadOnlyHosts...), role.ReadOnlyHosts...)
+	}
+	if len(role.TrustedScripts) > 0 {
+		bot.TrustedScripts = append(append([]string(nil), bot.TrustedScripts...), role.TrustedScripts...)
+	}
+	return bot, &role
 }
 
 func (d *Daemon) larkStop() {
@@ -122,13 +157,26 @@ func (d *Daemon) larkReadOnlyRoots(terminalID string) agent.ScratchRoots {
 	if d.store == nil || terminalID == "" {
 		return roots
 	}
-	b, ok := larkHost{d: d}.BindingByTerminal(terminalID)
-	if !ok {
-		return roots
+	if b, ok := (larkHost{d: d}).BindingByTerminal(terminalID); ok {
+		if bot, ok := d.larkBotByID(b.BotID); ok {
+			bot, _ = d.resolveBotRole(bot)
+			roots.ReadOnlyHosts = append(roots.ReadOnlyHosts, bot.ReadOnlyHosts...)
+			roots.TrustedScripts = append(roots.TrustedScripts, bot.TrustedScripts...)
+		}
 	}
-	if bot, ok := d.larkBotByID(b.BotID); ok {
-		roots.ReadOnlyHosts = bot.ReadOnlyHosts
-		roots.TrustedScripts = bot.TrustedScripts
+	// 同时合并群聊成员关联的全局角色只读白名单
+	if meta, ok := d.store.DiscussionTerminal(terminalID); ok && meta.DiscussionID != "" {
+		if ms, err := d.store.Members(meta.DiscussionID); err == nil {
+			for _, m := range ms {
+				if m.Worker == terminalID && m.RoleID != "" {
+					if role, rerr := d.store.FindRole(m.RoleID); rerr == nil {
+						roots.ReadOnlyHosts = append(roots.ReadOnlyHosts, role.ReadOnlyHosts...)
+						roots.TrustedScripts = append(roots.TrustedScripts, role.TrustedScripts...)
+					}
+					break
+				}
+			}
+		}
 	}
 	return roots
 }
@@ -150,6 +198,7 @@ func (d *Daemon) larkLaunchOptions(discKey string) (permOverride string, externa
 	}
 	var scripts, hosts string
 	if bot, ok := d.larkBotByID(b.BotID); ok {
+		bot, _ = d.resolveBotRole(bot)
 		scripts = strings.Join(bot.TrustedScripts, ":")
 		hosts = strings.Join(bot.ReadOnlyHosts, ",")
 	}
@@ -752,22 +801,101 @@ func (h larkHost) BindingByTerminal(termID string) (store.LarkBinding, bool) {
 }
 
 func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, threadKey, titleHint string) (store.LarkBinding, error) {
+	effBot, boundRole := h.d.resolveBotRole(bot)
 	if b, err := h.d.store.ActiveLarkBinding(bot.ID, chatID, threadKey); err == nil {
 		if disc, err := h.d.store.Discussion(b.DiscussionKey); err == nil && disc.Status != store.DiscussionArchived {
-			return b, nil
+			// 若路由显式切换到了另一已有群聊，重新绑定
+			if effBot.DiscussionKey == "" || effBot.DiscussionKey == b.DiscussionKey {
+				return b, nil
+			}
 		}
 		_ = h.d.store.DeactivateLarkBinding(bot.ID, chatID, threadKey)
 	}
-	w, err := h.resolveWorkspace(bot.WorkspaceID)
+
+	// 1. 若路由绑定显式指向某个已有未归档 Posse 群聊，直接复用该群聊，不创建孤岛讨论
+	if effBot.DiscussionKey != "" {
+		if disc, err := h.d.store.Discussion(effBot.DiscussionKey); err == nil && disc.Status == store.DiscussionActive {
+			var member store.Member
+			var merr error
+			if boundRole != nil {
+				member, merr = h.d.ensureRoleMember(context.Background(), disc, *boundRole)
+			} else {
+				ms, _ := h.d.store.Members(disc.Key)
+				for _, m := range ms {
+					if m.RemovedAt == nil {
+						member = m
+						break
+					}
+				}
+				if member.ID == "" {
+					w, werr := h.resolveWorkspace(cmpOr(effBot.WorkspaceID, disc.WorkspaceID))
+					if werr != nil {
+						return store.LarkBinding{}, werr
+					}
+					id, ierr := h.d.identity()
+					if ierr != nil {
+						return store.LarkBinding{}, ierr
+					}
+					agentName := effBot.Agent
+					if !agent.CanJoinDiscussion(agentName) {
+						agentName = "antigravity"
+					}
+					mid, _, aerr := h.d.store.AddMemberOnce(store.Member{
+						ID:          store.NewID("mb_"),
+						Discussion:  disc.Key,
+						Name:        effBot.Name,
+						Agent:       agentName,
+						Model:       effBot.Model,
+						Effort:      effBot.Effort,
+						WorkspaceID: w.ID,
+						Role:        effBot.Role,
+						Owner:       id.ID,
+						CreatedAt:   time.Now(),
+					}, "")
+					if aerr != nil {
+						return store.LarkBinding{}, aerr
+					}
+					member, merr = h.d.store.Member(mid)
+				}
+			}
+			if merr != nil {
+				return store.LarkBinding{}, merr
+			}
+			b := store.LarkBinding{
+				ID:             store.NewID("lb_"),
+				BotID:          bot.ID,
+				ChatID:         chatID,
+				ChatType:       chatType,
+				ThreadKey:      threadKey,
+				DiscussionKey:  disc.Key,
+				MemberID:       member.ID,
+				WorkspaceID:    member.WorkspaceID,
+				Agent:          member.Agent,
+				PermissionMode: effBot.PermissionMode,
+				Active:         true,
+			}
+			if err := h.d.store.SaveLarkBinding(b); err != nil {
+				return store.LarkBinding{}, err
+			}
+			h.d.taskNotify()
+			return b, nil
+		}
+	}
+
+	// 2. 否则新建标准群聊（不再硬拼 [Feishu] 前缀，由 DiscussionSummary.Lark 结构化标识飞书来源）
+	w, err := h.resolveWorkspace(effBot.WorkspaceID)
 	if err != nil {
 		return store.LarkBinding{}, err
 	}
 	proj, _ := h.d.store.FindProject(w.ProjectID)
 	title := strings.TrimSpace(titleHint)
 	if title == "" {
-		title = bot.Name
+		if boundRole != nil && boundRole.Name != "" {
+			title = boundRole.Name
+		} else {
+			title = effBot.Name
+		}
 	}
-	title = "[Feishu] " + bot.Name + " · " + title
 	if len([]rune(title)) > 80 {
 		title = string([]rune(title)[:79]) + "…"
 	}
@@ -792,23 +920,38 @@ func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, threadK
 	if err != nil {
 		return store.LarkBinding{}, err
 	}
-	agentName := bot.Agent
-	modelName := bot.Model
-	effortLevel := bot.Effort
+	agentName := effBot.Agent
+	modelName := effBot.Model
+	effortLevel := effBot.Effort
 	if !agent.CanJoinDiscussion(agentName) {
 		agentName = "antigravity"
 		modelName = ""
 		effortLevel = ""
 	}
+	memberName := effBot.Name
+	memberRole := effBot.Role
+	var roleID, memberPerm string
+	if boundRole != nil {
+		roleID = boundRole.ID
+		memberPerm = boundRole.Permission
+		if boundRole.Name != "" {
+			memberName = boundRole.Name
+		}
+		if boundRole.Description != "" {
+			memberRole = boundRole.Description
+		}
+	}
 	m := store.Member{
 		ID:          store.NewID("mb_"),
 		Discussion:  key,
-		Name:        bot.Name,
+		Name:        memberName,
 		Agent:       agentName,
 		Model:       modelName,
 		Effort:      effortLevel,
 		WorkspaceID: w.ID,
-		Role:        bot.Role,
+		Role:        memberRole,
+		RoleID:      roleID,
+		Permission:  memberPerm,
 		Owner:       id.ID,
 		CreatedAt:   time.Now(),
 	}
@@ -826,7 +969,7 @@ func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, threadK
 		MemberID:       mid,
 		WorkspaceID:    w.ID,
 		Agent:          agentName,
-		PermissionMode: bot.PermissionMode,
+		PermissionMode: effBot.PermissionMode,
 		Active:         true,
 	}
 	if err := h.d.store.SaveLarkBinding(b); err != nil {
@@ -913,20 +1056,45 @@ func (h larkHost) SwitchWorkspace(b store.LarkBinding, query string) (store.Lark
 	return b, nil
 }
 
+// ResetBinding 实现飞书 /new：在当前群聊原地释放 worker 并推进上下文起始 seq 游标，
+// 避免不断归档和批量新建孤岛讨论；若原讨论已归档或不存在，退回停用旧绑定。
 func (h larkHost) ResetBinding(botID, chatID, threadKey string) error {
 	_, finish, err := h.d.beginWorkspaceOperation(context.Background())
 	if err != nil {
 		return err
 	}
 	defer finish()
-	if b, err := h.d.store.ActiveLarkBinding(botID, chatID, threadKey); err == nil {
-		if m, err := h.d.store.Member(b.MemberID); err == nil && m.Worker != "" {
+	b, err := h.d.store.ActiveLarkBinding(botID, chatID, threadKey)
+	if err != nil {
+		return h.d.store.DeactivateLarkBinding(botID, chatID, threadKey)
+	}
+	disc, derr := h.d.store.Discussion(b.DiscussionKey)
+	if derr != nil || disc.Status == store.DiscussionArchived {
+		return h.d.store.DeactivateLarkBinding(botID, chatID, threadKey)
+	}
+	if m, merr := h.d.store.Member(b.MemberID); merr == nil {
+		if m.Worker != "" {
 			h.d.perms.ClearTerminal(m.Worker)
 			h.d.destroyTerminal(m.Worker, 2*time.Second)
 		}
-		_ = h.d.store.SetArchived(b.DiscussionKey, true, time.Now())
+		_, _ = h.d.store.ReleaseWorker(b.MemberID, true)
 	}
-	return h.d.store.DeactivateLarkBinding(botID, chatID, threadKey)
+	// 写入一条轻量上下文重置提示消息并把该成员的 ContextSinceSeq 推进到此消息，后续不再灌入旧历史
+	sepMsg, _, _, perr := h.d.store.PostMessageMulti(store.PostInput{
+		Discussion: disc.Key,
+		Body:       "--- Context reset (/new) ---",
+		ClientID:   "lark-reset-" + store.NewID(""),
+		At:         time.Now(),
+	})
+	sinceSeq := disc.MsgSeq
+	if perr == nil && sepMsg.Seq > sinceSeq {
+		sinceSeq = sepMsg.Seq
+	}
+	if b.MemberID != "" {
+		_ = h.d.store.SetMemberContextSinceSeq(b.MemberID, sinceSeq)
+	}
+	h.d.taskNotify()
+	return nil
 }
 
 func (h larkHost) MemberModel(memberID string) (model, effort string, ok bool) {
@@ -982,7 +1150,16 @@ func (h larkHost) PostFromLark(b store.LarkBinding, body, metaHeader string, att
 	for _, p := range attachments {
 		_ = os.Remove(p)
 	}
-	fullBody := body
+	// 支持飞书群内直接 @角色名（匹配群内活跃成员或本机全局角色库）精准路由，未命中时回退默认绑定成员
+	targetID := b.MemberID
+	postBody := body
+	if mentionName, stripped := extractLeadingRoleMention(body); mentionName != "" {
+		if resolved, rerr := h.d.resolveMemberOrRole(context.Background(), disc, mentionName, ""); rerr == nil && resolved.ID != "" {
+			targetID = resolved.ID
+			postBody = stripped
+		}
+	}
+	fullBody := postBody
 	if metaHeader != "" {
 		if fullBody != "" {
 			fullBody = metaHeader + "\n\n" + fullBody
@@ -993,8 +1170,8 @@ func (h larkHost) PostFromLark(b store.LarkBinding, body, metaHeader string, att
 	_, xs, _, err := h.d.store.PostMessageMulti(store.PostInput{
 		Discussion:  disc.Key,
 		Body:        fullBody,
-		Target:      b.MemberID,
-		Targets:     []string{b.MemberID},
+		Target:      targetID,
+		Targets:     []string{targetID},
 		ClientID:    "lark-" + store.NewID(""),
 		Attachments: atts,
 		At:          time.Now(),

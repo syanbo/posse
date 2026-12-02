@@ -32985,78 +32985,6 @@ func (msgs Messages) LarkModelAgentDefault() string {
 	return Catalog.Format(msgs.locale, "larkModelAgentDefault", nil)
 }
 
-// LarkModelCustom says "Custom…"
-// in the language the app shows.
-//
-// Option to enter a custom model ID manually.
-func LarkModelCustom() string { return In(i18n.Locale()).LarkModelCustom() }
-
-// LarkModelCustom says "Custom…"
-// in the language of msgs.
-//
-// Option to enter a custom model ID manually.
-func (msgs Messages) LarkModelCustom() string {
-	return Catalog.Format(msgs.locale, "larkModelCustom", nil)
-}
-
-// LarkModelCustomPlaceholder says "Enter model ID…"
-// in the language the app shows.
-//
-// Placeholder text for the custom model ID input.
-func LarkModelCustomPlaceholder() string { return In(i18n.Locale()).LarkModelCustomPlaceholder() }
-
-// LarkModelCustomPlaceholder says "Enter model ID…"
-// in the language of msgs.
-//
-// Placeholder text for the custom model ID input.
-func (msgs Messages) LarkModelCustomPlaceholder() string {
-	return Catalog.Format(msgs.locale, "larkModelCustomPlaceholder", nil)
-}
-
-// LarkEffortDefault says "Default"
-// in the language the app shows.
-//
-// Option meaning use the default reasoning effort.
-func LarkEffortDefault() string { return In(i18n.Locale()).LarkEffortDefault() }
-
-// LarkEffortDefault says "Default"
-// in the language of msgs.
-//
-// Option meaning use the default reasoning effort.
-func (msgs Messages) LarkEffortDefault() string {
-	return Catalog.Format(msgs.locale, "larkEffortDefault", nil)
-}
-
-// LarkModelLoading says "Loading models…"
-// in the language the app shows.
-//
-// Status hint while fetching available models from the local agent CLI.
-func LarkModelLoading() string { return In(i18n.Locale()).LarkModelLoading() }
-
-// LarkModelLoading says "Loading models…"
-// in the language of msgs.
-//
-// Status hint while fetching available models from the local agent CLI.
-func (msgs Messages) LarkModelLoading() string {
-	return Catalog.Format(msgs.locale, "larkModelLoading", nil)
-}
-
-// LarkEffortIncludedInModel says "Reasoning effort is included in the model name."
-// in the language the app shows.
-//
-// Hint shown for agents like Cursor whose model IDs already encode
-// reasoning effort.
-func LarkEffortIncludedInModel() string { return In(i18n.Locale()).LarkEffortIncludedInModel() }
-
-// LarkEffortIncludedInModel says "Reasoning effort is included in the model name."
-// in the language of msgs.
-//
-// Hint shown for agents like Cursor whose model IDs already encode
-// reasoning effort.
-func (msgs Messages) LarkEffortIncludedInModel() string {
-	return Catalog.Format(msgs.locale, "larkEffortIncludedInModel", nil)
-}
-
 // LarkEffortNotSupported says "This model does not support separate reasoning effort."
 // in the language the app shows.
 //
@@ -33585,34 +33513,6 @@ func LarkChatNoMentionHint() string { return In(i18n.Locale()).LarkChatNoMention
 // Helper text under the Direct Mode switch.
 func (msgs Messages) LarkChatNoMentionHint() string {
 	return Catalog.Format(msgs.locale, "larkChatNoMentionHint", nil)
-}
-
-// LarkRoleCustom says "Custom"
-// in the language the app shows.
-//
-// Segmented option for a custom group role prompt.
-func LarkRoleCustom() string { return In(i18n.Locale()).LarkRoleCustom() }
-
-// LarkRoleCustom says "Custom"
-// in the language of msgs.
-//
-// Segmented option for a custom group role prompt.
-func (msgs Messages) LarkRoleCustom() string {
-	return Catalog.Format(msgs.locale, "larkRoleCustom", nil)
-}
-
-// LarkRoleNone says "No Role"
-// in the language the app shows.
-//
-// Segmented option to clear the inherited bot role for this group.
-func LarkRoleNone() string { return In(i18n.Locale()).LarkRoleNone() }
-
-// LarkRoleNone says "No Role"
-// in the language of msgs.
-//
-// Segmented option to clear the inherited bot role for this group.
-func (msgs Messages) LarkRoleNone() string {
-	return Catalog.Format(msgs.locale, "larkRoleNone", nil)
 }
 
 // LarkChatEffectHint says "Changes to workspace, agent, role, or approval mode take effect on the next message in a fresh session."
@@ -36127,4 +36027,132 @@ func GroupChatArchivedCount(count int) string { return In(i18n.Locale()).GroupCh
 // Collapsible toggle showing the count of archived group chats.
 func (msgs Messages) GroupChatArchivedCount(count int) string {
 	return Catalog.Format(msgs.locale, "groupChatArchivedCount", map[string]any{"count": count})
+}
+
+// GroupChatRoleBadge says "Role"
+// in the language the app shows.
+//
+// Short tag shown next to a global role in the group chat @ picker or
+// recipient menu.
+func GroupChatRoleBadge() string { return In(i18n.Locale()).GroupChatRoleBadge() }
+
+// GroupChatRoleBadge says "Role"
+// in the language of msgs.
+//
+// Short tag shown next to a global role in the group chat @ picker or
+// recipient menu.
+func (msgs Messages) GroupChatRoleBadge() string {
+	return Catalog.Format(msgs.locale, "groupChatRoleBadge", nil)
+}
+
+// GroupChatLarkBadge says "Feishu"
+// in the language the app shows.
+//
+// Short tag shown on a group chat row when bound to an active Feishu
+// channel.
+func GroupChatLarkBadge() string { return In(i18n.Locale()).GroupChatLarkBadge() }
+
+// GroupChatLarkBadge says "Feishu"
+// in the language of msgs.
+//
+// Short tag shown on a group chat row when bound to an active Feishu
+// channel.
+func (msgs Messages) GroupChatLarkBadge() string {
+	return Catalog.Format(msgs.locale, "groupChatLarkBadge", nil)
+}
+
+// GroupChatRoleFromLibrary says "Fill from Role"
+// in the language the app shows.
+//
+// Label of the optional selector in the Add Member dialog that prefills
+// fields from a saved global role.
+func GroupChatRoleFromLibrary() string { return In(i18n.Locale()).GroupChatRoleFromLibrary() }
+
+// GroupChatRoleFromLibrary says "Fill from Role"
+// in the language of msgs.
+//
+// Label of the optional selector in the Add Member dialog that prefills
+// fields from a saved global role.
+func (msgs Messages) GroupChatRoleFromLibrary() string {
+	return Catalog.Format(msgs.locale, "groupChatRoleFromLibrary", nil)
+}
+
+// LarkBindRole says "Bound Role"
+// in the language the app shows.
+//
+// Settings › Feishu: label for choosing a global role bound to a Feishu
+// bot or group route.
+func LarkBindRole() string { return In(i18n.Locale()).LarkBindRole() }
+
+// LarkBindRole says "Bound Role"
+// in the language of msgs.
+//
+// Settings › Feishu: label for choosing a global role bound to a Feishu
+// bot or group route.
+func (msgs Messages) LarkBindRole() string {
+	return Catalog.Format(msgs.locale, "larkBindRole", nil)
+}
+
+// LarkRoleManagedHint says "Engine, model, permission and instructions are managed by this global role."
+// in the language the app shows.
+//
+// Settings › Feishu: helper text shown when a bot is bound to a global
+// role.
+func LarkRoleManagedHint() string { return In(i18n.Locale()).LarkRoleManagedHint() }
+
+// LarkRoleManagedHint says "Engine, model, permission and instructions are managed by this global role."
+// in the language of msgs.
+//
+// Settings › Feishu: helper text shown when a bot is bound to a global
+// role.
+func (msgs Messages) LarkRoleManagedHint() string {
+	return Catalog.Format(msgs.locale, "larkRoleManagedHint", nil)
+}
+
+// LarkRoleUnbound says "Unbound (Custom)"
+// in the language the app shows.
+//
+// Settings › Feishu: option meaning the bot is not bound to a global role
+// and uses inline fields.
+func LarkRoleUnbound() string { return In(i18n.Locale()).LarkRoleUnbound() }
+
+// LarkRoleUnbound says "Unbound (Custom)"
+// in the language of msgs.
+//
+// Settings › Feishu: option meaning the bot is not bound to a global role
+// and uses inline fields.
+func (msgs Messages) LarkRoleUnbound() string {
+	return Catalog.Format(msgs.locale, "larkRoleUnbound", nil)
+}
+
+// LarkBindGroupChat says "Target Group Chat"
+// in the language the app shows.
+//
+// Settings › Feishu: label for binding a Feishu group route to an
+// existing Posse group chat.
+func LarkBindGroupChat() string { return In(i18n.Locale()).LarkBindGroupChat() }
+
+// LarkBindGroupChat says "Target Group Chat"
+// in the language of msgs.
+//
+// Settings › Feishu: label for binding a Feishu group route to an
+// existing Posse group chat.
+func (msgs Messages) LarkBindGroupChat() string {
+	return Catalog.Format(msgs.locale, "larkBindGroupChat", nil)
+}
+
+// LarkBindGroupChatAuto says "Auto-create group chat"
+// in the language the app shows.
+//
+// Settings › Feishu: option meaning a standard group chat is created
+// automatically on first message.
+func LarkBindGroupChatAuto() string { return In(i18n.Locale()).LarkBindGroupChatAuto() }
+
+// LarkBindGroupChatAuto says "Auto-create group chat"
+// in the language of msgs.
+//
+// Settings › Feishu: option meaning a standard group chat is created
+// automatically on first message.
+func (msgs Messages) LarkBindGroupChatAuto() string {
+	return Catalog.Format(msgs.locale, "larkBindGroupChatAuto", nil)
 }

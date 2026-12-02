@@ -18,10 +18,11 @@ const antigravityApprovalTools = `^(run_command|write_to_file|replace_file_conte
 
 func (l Launcher) antigravityLaunchArgs(permOverride string, externalApproval bool) ([]string, error) {
 	settings := map[string]json.RawMessage{}
-	// 飞书外部审批开启时：由专属 PreToolUse hook 独占把关（允许→allow、拒绝→deny、超时→force_ask），
+	// 飞书外部审批或只读角色开启时：由专属 PreToolUse hook 独占把关，
 	// 进程侧加 --dangerously-skip-permissions 避免 agy 在 hook 返回 allow 后再次弹出内置终端确认。
+	usePreToolHook := externalApproval || permOverride == PermissionReadOnly
 	effectivePerm := permOverride
-	if externalApproval {
+	if usePreToolHook {
 		effectivePerm = PermissionSkip
 	}
 	args := l.antigravityPermissions(settings, false, effectivePerm)
@@ -32,7 +33,7 @@ func (l Launcher) antigravityLaunchArgs(permOverride string, externalApproval bo
 	if dir != "" {
 		args = append(args, "--add-dir", Quote(dir))
 	}
-	if externalApproval {
+	if usePreToolHook {
 		larkDir, err := l.writeAntigravityLarkHooks()
 		if err != nil {
 			return nil, err
@@ -201,6 +202,10 @@ func (l Launcher) antigravityPermissions(settings map[string]json.RawMessage, ex
 		return nil
 	}
 	mode := override
+	if mode == PermissionReadOnly {
+		settings["toolPermission"] = json.RawMessage(`"` + antigravityStrict + `"`)
+		return nil
+	}
 	if mode != PermissionAsk && mode != PermissionSkip {
 		mode = PermissionMode(l.Home)
 	}

@@ -18,6 +18,7 @@ import (
 	"posse/internal/errtext"
 	"posse/internal/lark"
 	"posse/internal/rpc"
+	"posse/internal/store"
 	"posse/locales"
 )
 
@@ -436,6 +437,9 @@ func (a *app) larkSettings(c *ui.Context) {
 	if !l.loaded || time.Since(l.loadedAt) > 10*time.Second {
 		a.loadLark()
 	}
+	if owner := a.rolesOwner(); owner != nil && owner.loaded && !owner.roles.loaded && !owner.roles.loading {
+		a.loadRoles()
+	}
 
 	settingsCard(c, m.LarkTitle(), m.LarkNote(), func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -506,21 +510,36 @@ func (a *app) larkSettings(c *ui.Context) {
 					}
 				})
 				wsLabel := a.larkWorkspaceLabel(m, bot.WorkspaceID)
-				ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, bot.Profile).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted)
-					if wsLabel != "" {
-						ui.Text(c, wsLabel).FontSize(fsSmall).TextColor(t.TextMuted)
+				boundRole := a.findGlobalRole(bot.RoleID)
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+					ui.Text(c, bot.Profile).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).SingleLine()
+					if boundRole != nil {
+						ui.Text(c, boundRole.Name).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent).SingleLine()
 					}
-					ui.Text(c, agentTitle(bot.Agent)).FontSize(fsSmall).TextColor(t.TextMuted)
-					if ml := larkModelSummary(m, bot.Model, bot.Effort); ml != "" {
-						ui.Text(c, ml).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).Shrink(1)
+					if wsLabel != "" {
+						ui.Text(c, wsLabel).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
+					}
+					agName := bot.Agent
+					agModel, agEffort := bot.Model, bot.Effort
+					if boundRole != nil && boundRole.Agent != "" {
+						agName, agModel, agEffort = boundRole.Agent, boundRole.Model, boundRole.Effort
+					}
+					if agName != "" {
+						ui.Text(c, agentTitle(agName)).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
+					}
+					if ml := larkModelSummary(m, agModel, agEffort); ml != "" {
+						ui.Text(c, ml).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).SingleLine()
 					}
 					if bot.GroupContextCount > 0 {
-						ui.Text(c, m.LarkGroupContextCount(bot.GroupContextCount)).FontSize(fsSmall).TextColor(t.TextMuted)
+						ui.Text(c, m.LarkGroupContextCount(bot.GroupContextCount)).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
 					}
 				})
-				if strings.TrimSpace(bot.Role) != "" {
-					ui.Text(c, strings.TrimSpace(bot.Role)).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(2)
+				desc := strings.TrimSpace(bot.Role)
+				if boundRole != nil && strings.TrimSpace(boundRole.Description) != "" {
+					desc = strings.TrimSpace(boundRole.Description)
+				}
+				if desc != "" {
+					ui.Text(c, desc).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(2)
 				}
 				if st.LastError != "" {
 					ui.Text(c, st.LastError).FontSize(fsSmall).TextColor(t.Danger)
@@ -542,12 +561,21 @@ func (a *app) larkSettings(c *ui.Context) {
 					for _, ch := range bot.Chats {
 						ov := ch
 						eff, noMention := bot.EffectiveForChat(ov.ChatID)
+						chatRole := a.findGlobalRole(eff.RoleID)
 						title := ov.Name
 						if title == "" {
 							title = ov.ChatID
 						}
+						chatAgent := eff.Agent
+						if chatRole != nil && chatRole.Agent != "" {
+							chatAgent = chatRole.Agent
+						}
 						ui.Row(c.Key("lark-chat:" + bot.ID + ":" + ov.ChatID)).Padding(8).Gap(8).AlignItems(ui.Center).Background(colors(t).fill).Radius(rRow).Children(func() {
-							agentIcon(c, eff.Agent, smallIcon())
+							if chatAgent != "" {
+								agentIcon(c, chatAgent, smallIcon())
+							} else if chatRole != nil {
+								ui.Icon(c, iconRole).FontSize(smallIcon()).TextColor(dataColor(t, chatRole.Color)).Shrink(0)
+							}
 							ui.Column(c).Gap(2).Shrink(1).Children(func() {
 								ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 									ui.Text(c, title).FontSize(fsBody).FontWeight(fwMedium).Shrink(1)
@@ -559,19 +587,24 @@ func (a *app) larkSettings(c *ui.Context) {
 									}
 								})
 								ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+									if chatRole != nil {
+										ui.Text(c, chatRole.Name).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent)
+									}
+									if eff.DiscussionKey != "" {
+										if ds := a.discussion(eff.DiscussionKey); ds != nil {
+											ui.Text(c, ds.Title).FontSize(fsSmall).TextColor(t.TextMuted)
+										}
+									}
 									if wl := a.larkWorkspaceLabel(m, eff.WorkspaceID); wl != "" {
 										ui.Text(c, wl).FontSize(fsSmall).TextColor(t.TextMuted)
 									}
-									ui.Text(c, agentTitle(eff.Agent)).FontSize(fsSmall).TextColor(t.TextMuted)
-									if ml := larkModelSummary(m, eff.Model, eff.Effort); ml != "" {
-										ui.Text(c, ml).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).Shrink(1)
+									if chatAgent != "" {
+										ui.Text(c, agentTitle(chatAgent)).FontSize(fsSmall).TextColor(t.TextMuted)
 									}
-									if ov.Role != nil {
-										roleTag := m.LarkRoleCustom()
-										if *ov.Role == "" {
-											roleTag = m.LarkRoleNone()
+									if chatRole == nil {
+										if ml := larkModelSummary(m, eff.Model, eff.Effort); ml != "" {
+											ui.Text(c, ml).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).Shrink(1)
 										}
-										ui.Text(c, roleTag).FontSize(fsSmall).TextColor(t.TextMuted)
 									}
 								})
 							})
@@ -646,31 +679,36 @@ func (a *app) larkBotEditor(c *ui.Context) {
 		a.larkWorkspaceRow(c, "lark-f-ws", false, &d.WorkspaceID, a.lark.botWSPicking, a.lark.botWSErr, func() {
 			a.pickLarkWorkspaceFolder(m, larkPickBot)
 		})
-		var agents []string
-		for _, ag := range a.installedAgents() {
-			if !slices.Contains(a.disabled, ag) && agent.CanJoinDiscussion(ag) {
-				agents = append(agents, ag)
-			}
-		}
-		if d.Agent != "" && !slices.Contains(agents, d.Agent) {
-			agents = append(agents, d.Agent)
-		}
-		a.larkAgentModelRow(c, "lark-f", agents, "", "", "", false, &d.Agent,
-			&a.lark.botModelMode, &a.lark.botModelText, &a.lark.botModelDirty,
-			&a.lark.botEffortMode, &a.lark.botEffortText, &a.lark.botEffortDirty)
-		permIdx := 0
-		if d.PermissionMode == lark.PermSkip {
-			permIdx = 1
-		}
-		settingsRow(c, m.LarkFieldPermission(), func() {
-			if segmented(c.Key("lark-f-perm"), &permIdx, m.LarkFieldPermission(), m.SettingsPermissionAsk(), m.SettingsPermissionSkip()) {
-				if permIdx == 1 {
-					d.PermissionMode = lark.PermSkip
-				} else {
-					d.PermissionMode = lark.PermAsk
+		a.larkRoleRow(c, "lark-f-roleid", false, &d.RoleID)
+		if d.RoleID != "" {
+			ui.Text(c, m.LarkRoleManagedHint()).FontSize(fsSmall).TextColor(c.Theme().TextMuted)
+		} else {
+			var agents []string
+			for _, ag := range a.installedAgents() {
+				if !slices.Contains(a.disabled, ag) && agent.CanJoinDiscussion(ag) {
+					agents = append(agents, ag)
 				}
 			}
-		})
+			if d.Agent != "" && !slices.Contains(agents, d.Agent) {
+				agents = append(agents, d.Agent)
+			}
+			a.larkAgentModelRow(c, "lark-f", agents, "", "", "", false, &d.Agent,
+				&a.lark.botModelMode, &a.lark.botModelText, &a.lark.botModelDirty,
+				&a.lark.botEffortMode, &a.lark.botEffortText, &a.lark.botEffortDirty)
+			permIdx := 0
+			if d.PermissionMode == lark.PermSkip {
+				permIdx = 1
+			}
+			settingsRow(c, m.LarkFieldPermission(), func() {
+				if segmented(c.Key("lark-f-perm"), &permIdx, m.LarkFieldPermission(), m.SettingsPermissionAsk(), m.SettingsPermissionSkip()) {
+					if permIdx == 1 {
+						d.PermissionMode = lark.PermSkip
+					} else {
+						d.PermissionMode = lark.PermAsk
+					}
+				}
+			})
+		}
 		sessIdx := 0
 		if d.SessionMode == lark.SessionThread {
 			sessIdx = 1
@@ -720,17 +758,19 @@ func (a *app) larkBotEditor(c *ui.Context) {
 			}
 		})
 		t := c.Theme()
-		ui.Column(c).Gap(6).Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, m.LarkFieldRole()).FontSize(fsBody).Shrink(0)
-				ui.Text(c, m.LarkFieldRoleHint()).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(1)
-				ui.Spacer(c)
-				if strings.TrimSpace(d.Role) != "" && pressable(textButton(c.Key("lark-f-role-clear"), m.LarkClear())).Clicked() {
-					d.Role = ""
-				}
+		if d.RoleID == "" {
+			ui.Column(c).Gap(6).Children(func() {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, m.LarkFieldRole()).FontSize(fsBody).Shrink(0)
+					ui.Text(c, m.LarkFieldRoleHint()).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(1)
+					ui.Spacer(c)
+					if strings.TrimSpace(d.Role) != "" && pressable(textButton(c.Key("lark-f-role-clear"), m.LarkClear())).Clicked() {
+						d.Role = ""
+					}
+				})
+				fieldArea(c.Key("lark-f-role"), &d.Role, m.LarkFieldRolePlaceholder(), sz(104))
 			})
-			fieldArea(c.Key("lark-f-role"), &d.Role, m.LarkFieldRolePlaceholder(), sz(104))
-		})
+		}
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Spacer(c)
 			if pressable(textButton(c.Key("lark-cancel"), m.LarkCancel())).Clicked() {
@@ -776,6 +816,7 @@ func (a *app) larkChatEditor(c *ui.Context) {
 		}
 	}
 
+	_ = parentBot
 	settingsCard(c, title, "", func() {
 		// 1. 已加入飞书群一键选择器（免手抄 Chat ID）
 		if l.chatEditIsNew {
@@ -867,28 +908,14 @@ func (a *app) larkChatEditor(c *ui.Context) {
 			}
 		})
 
-		// 3. 工作区（首项继承默认，按索引映射 ID 避免同名工作区覆盖）
+		// 3. 绑定角色（继承默认角色或选定全局角色）与目标群聊（自动新建或绑定已有群聊）
+		a.larkRoleRow(c, "lark-cf-roleid", true, &d.RoleID)
+		a.larkDiscussionRow(c, "lark-cf-disc", &d.DiscussionKey)
+
+		// 4. 工作区（首项继承默认，按索引映射 ID 避免同名工作区覆盖）
 		a.larkWorkspaceRow(c, "lark-cf-ws", true, &d.WorkspaceID, l.chatWSPicking, l.chatWSErr, func() {
 			a.pickLarkWorkspaceFolder(m, larkPickChat)
 		})
-
-		// 4. Agent（首项继承默认）
-		var agents []string
-		for _, ag := range a.installedAgents() {
-			if !slices.Contains(a.disabled, ag) && agent.CanJoinDiscussion(ag) {
-				agents = append(agents, ag)
-			}
-		}
-		if d.Agent != "" && !slices.Contains(agents, d.Agent) {
-			agents = append(agents, d.Agent)
-		}
-		a.larkAgentModelRow(c, "lark-cf", agents, parentBot.Agent, parentBot.Model, parentBot.Effort, true, &d.Agent,
-			&l.chatModelMode, &l.chatModelText, &l.chatModelDirty,
-			&l.chatEffortMode, &l.chatEffortText, &l.chatEffortDirty)
-		effAgent := d.Agent
-		if effAgent == "" {
-			effAgent = parentBot.Agent
-		}
 
 		// 5. 免 @ 直接触发开关
 		ui.Column(c).Gap(2).Children(func() {
@@ -901,29 +928,7 @@ func (a *app) larkChatEditor(c *ui.Context) {
 			ui.Text(c, m.LarkChatNoMentionHint()).FontSize(fsSmall).TextColor(t.TextMuted)
 		})
 
-		// 6. 工具权限审批（继承 / 询问 / 跳过）
-		permIdx := 0
-		switch d.PermissionMode {
-		case lark.PermAsk:
-			permIdx = 1
-		case lark.PermSkip:
-			permIdx = 2
-		}
-		settingsRow(c, m.LarkFieldPermission(), func() {
-			if segmented(c.Key("lark-cf-perm"), &permIdx, m.LarkFieldPermission(),
-				m.LarkInherit(), m.SettingsPermissionAsk(), m.SettingsPermissionSkip()) {
-				switch permIdx {
-				case 1:
-					d.PermissionMode = lark.PermAsk
-				case 2:
-					d.PermissionMode = lark.PermSkip
-				default:
-					d.PermissionMode = ""
-				}
-			}
-		})
-
-		// 7. 群聊会话粒度（继承 / 按群共享 / 按话题隔离）
+		// 6. 群聊会话粒度（继承 / 按群共享 / 按话题隔离）
 		sessIdx := 0
 		switch d.SessionMode {
 		case lark.SessionChat:
@@ -945,7 +950,7 @@ func (a *app) larkChatEditor(c *ui.Context) {
 			}
 		})
 
-		// 8. 触发权限（继承 / 仅自己 / 白名单 / 全群可用）
+		// 7. 触发权限（继承 / 仅自己 / 白名单 / 全群可用）
 		trigIdx := 0
 		switch d.TriggerPolicy {
 		case lark.TriggerSelf:
@@ -971,21 +976,6 @@ func (a *app) larkChatEditor(c *ui.Context) {
 			}
 		})
 
-		// 9. 角色说明（继承 / 自定义 / 无角色）
-		ui.Column(c).Gap(6).Children(func() {
-			settingsRow(c, m.LarkFieldRole(), func() {
-				if segmented(c.Key("lark-cf-rolemode"), &l.chatRoleMode, m.LarkFieldRole(),
-					m.LarkInherit(), m.LarkRoleCustom(), m.LarkRoleNone()) {
-					if l.chatRoleMode == 1 && strings.TrimSpace(l.chatRoleText) == "" && strings.TrimSpace(parentBot.Role) != "" {
-						l.chatRoleText = ""
-					}
-				}
-			})
-			if l.chatRoleMode == 1 {
-				fieldArea(c.Key("lark-cf-role"), &l.chatRoleText, m.LarkFieldRolePlaceholder(), sz(96))
-			}
-		})
-
 		ui.Text(c, m.LarkChatEffectHint()).FontSize(fsSmall).TextColor(t.TextMuted)
 
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -995,68 +985,71 @@ func (a *app) larkChatEditor(c *ui.Context) {
 			}
 			valid := strings.TrimSpace(d.ChatID) != ""
 			if valid && !l.saving && !l.chatWSPicking && pressable(accentButton(c.Key("lark-chat-save"), m.LarkSave())).Clicked() {
+				// 路由绑定（Layer 2）统一引用全局角色与目标群聊，不再保存冗余的三态 Agent/Model/Effort/Role/Permission 覆写
 				out := *d
-				if !l.chatModelDirty && !l.chatEffortDirty {
-					out.Model = cloneOptStr(l.chatOrigModel)
-					out.Effort = cloneOptStr(l.chatOrigEffort)
-				} else {
-					if !l.chatModelDirty && !(l.chatEffortDirty && l.chatSplitSuffix) {
-						out.Model = cloneOptStr(l.chatOrigModel)
-					} else {
-						switch l.chatModelMode {
-						case 0:
-							if d.Agent == "" || d.Agent == parentBot.Agent {
-								out.Model = nil
-							} else {
-								empty := ""
-								out.Model = &empty
-							}
-						case 1:
-							empty := ""
-							out.Model = &empty
-						default:
-							v := strings.TrimSpace(l.chatModelText)
-							out.Model = &v
-						}
-					}
-					if !l.chatEffortDirty {
-						out.Effort = cloneOptStr(l.chatOrigEffort)
-					} else {
-						switch l.chatEffortMode {
-						case 0:
-							if d.Agent == "" || d.Agent == parentBot.Agent {
-								out.Effort = nil
-							} else {
-								empty := ""
-								out.Effort = &empty
-							}
-						case 1:
-							empty := ""
-							out.Effort = &empty
-						default:
-							if effAgent == "cursor" {
-								empty := ""
-								out.Effort = &empty
-							} else {
-								v := strings.ToLower(strings.TrimSpace(l.chatEffortText))
-								out.Effort = &v
-							}
-						}
-					}
-				}
-				switch l.chatRoleMode {
-				case 0:
-					out.Role = nil
-				case 1:
-					v := strings.TrimSpace(l.chatRoleText)
-					out.Role = &v
-				case 2:
-					empty := ""
-					out.Role = &empty
-				}
+				out.Agent = ""
+				out.Model = nil
+				out.Effort = nil
+				out.Role = nil
+				out.PermissionMode = ""
 				a.saveLarkChat(l.chatBotID, out, l.chatEditIsNew)
 			}
 		})
+	})
+}
+
+func (a *app) findGlobalRole(id string) *store.Role {
+	if id == "" {
+		return nil
+	}
+	for _, r := range a.availableGlobalRoles() {
+		if r.ID == id {
+			rc := r
+			return &rc
+		}
+	}
+	return nil
+}
+
+func (a *app) larkRoleRow(c *ui.Context, key string, allowInherit bool, roleID *string) {
+	m := L(c)
+	roles := a.availableGlobalRoles()
+	firstLabel := m.LarkRoleUnbound()
+	if allowInherit {
+		firstLabel = m.LarkInherit()
+	}
+	choices := []workspaceChoice{{title: firstLabel, value: ""}}
+	for _, r := range roles {
+		choices = append(choices, workspaceChoice{title: r.Name, value: r.ID})
+	}
+	selected := *roleID
+	if !slices.ContainsFunc(choices, func(item workspaceChoice) bool { return item.value == selected }) {
+		selected = ""
+	}
+	settingsRow(c, m.LarkBindRole(), func() {
+		if chooseWorkspaceTitle(c.Key(key), &selected, choices) {
+			*roleID = selected
+		}
+	})
+}
+
+func (a *app) larkDiscussionRow(c *ui.Context, key string, discKey *string) {
+	m := L(c)
+	choices := []workspaceChoice{{title: m.LarkBindGroupChatAuto(), value: ""}}
+	for _, s := range a.disc.list {
+		if s.Status == "archived" || s.Mirror {
+			continue
+		}
+		choices = append(choices, workspaceChoice{title: s.Title, value: s.Key})
+	}
+	selected := *discKey
+	if !slices.ContainsFunc(choices, func(item workspaceChoice) bool { return item.value == selected }) {
+		selected = ""
+	}
+	settingsRow(c, m.LarkBindGroupChat(), func() {
+		if chooseWorkspaceTitle(c.Key(key), &selected, choices) {
+			*discKey = selected
+		}
 	})
 }
 

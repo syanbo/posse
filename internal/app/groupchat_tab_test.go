@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	"posse/internal/store"
 )
 
 // TestGroupChatSidebarPlacementAndTabLifecycle 验证阶段二核心行为：
@@ -326,6 +328,63 @@ func TestGroupChatLeaveToWorkspaceAndRunningSidebar(t *testing.T) {
 	settle(tt)
 	if !tt.HasText("群聊") || !tt.HasText("重做登录流程") {
 		t.Fatal("group chats section missing in running sidebar filter mode")
+	}
+}
+
+// TestGroupChatAtGlobalRolesAndLarkBadge 验证：
+// 1. 输入框 @ 同时检索群内成员与尚未入群的全局角色，句首选中进接收者列表，句中已有接单目标时保留 @角色名 触发自然编排；
+// 2. 侧栏群聊行根据结构化 s.Lark 显示「飞书」标牌，无需标题硬拼 [Feishu]。
+func TestGroupChatAtGlobalRolesAndLarkBadge(t *testing.T) {
+	a := previewApp(t)
+	offlineClient(t, a)
+	previewDiscussion(a)
+	a.disc.list[0].Lark = true
+	a.roles.loaded = true
+	a.roles.list = []store.Role{
+		{ID: "r_sec", Name: "安全审计", Description: "只读安全检查", Agent: "codex", Permission: store.RolePermReadOnly, Color: 2},
+		{ID: "r_dup", Name: "Claude 方案", Description: "与群内成员同名，应去重", Agent: "claude"},
+	}
+
+	// 验证候选检索：应含群内成员与未入群的「安全审计」，不重复列同名「Claude 方案」
+	cands := atCandidatesWithRoles(a.disc.d, activeMembers(a.disc.d), a.roles.list, "")
+	var secCand *atCandidate
+	dupCount := 0
+	for i := range cands {
+		if cands[i].role != nil && cands[i].role.ID == "r_sec" {
+			secCand = &cands[i]
+		}
+		if cands[i].name() == "Claude 方案" {
+			dupCount++
+		}
+	}
+	if secCand == nil {
+		t.Fatal("global role r_sec missing from @ candidates")
+	}
+	if dupCount != 1 {
+		t.Fatalf("duplicate member/role candidate count = %d, want 1", dupCount)
+	}
+
+	// 句首无目标时选中全局角色：加入接收者 targets（发送即按需入群）
+	a.disc.targets = nil
+	out := a.pickAt("@安全", 0, "安全", *secCand)
+	if out != "" || !slices.Equal(a.disc.targets, []string{"r_sec"}) {
+		t.Fatalf("leading @ global role: out=%q targets=%v", out, a.disc.targets)
+	}
+
+	// 已有接单目标且在正文中间输入 @：保留 @安全审计 供自然语言编排
+	out = a.pickAt("先看方案再让 @安全 复查", 7, "安全", *secCand)
+	if out != "先看方案再让 @安全审计  复查" || !slices.Equal(a.disc.targets, []string{"r_sec"}) {
+		t.Fatalf("mid-body @ global role: out=%q targets=%v", out, a.disc.targets)
+	}
+
+	// 侧栏结构化飞书标牌渲染
+	a.selected = a.workspaces[0].ID
+	tt := newTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() { a.sidebar(c) })
+	}, 320, 900)
+	settle(tt)
+	if !tt.HasText("飞书") {
+		t.Fatal("structured Feishu badge missing on group chat sidebar row")
 	}
 }
 

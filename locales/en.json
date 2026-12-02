@@ -11930,26 +11930,6 @@
   "@larkModelAgentDefault": {
     "description": "Option meaning use the agent's own default model."
   },
-  "larkModelCustom": "Custom…",
-  "@larkModelCustom": {
-    "description": "Option to enter a custom model ID manually."
-  },
-  "larkModelCustomPlaceholder": "Enter model ID…",
-  "@larkModelCustomPlaceholder": {
-    "description": "Placeholder text for the custom model ID input."
-  },
-  "larkEffortDefault": "Default",
-  "@larkEffortDefault": {
-    "description": "Option meaning use the default reasoning effort."
-  },
-  "larkModelLoading": "Loading models…",
-  "@larkModelLoading": {
-    "description": "Status hint while fetching available models from the local agent CLI."
-  },
-  "larkEffortIncludedInModel": "Reasoning effort is included in the model name.",
-  "@larkEffortIncludedInModel": {
-    "description": "Hint shown for agents like Cursor whose model IDs already encode reasoning effort."
-  },
   "larkEffortNotSupported": "This model does not support separate reasoning effort.",
   "@larkEffortNotSupported": {
     "description": "Hint shown when the selected model has no configurable reasoning effort levels."
@@ -12102,14 +12082,6 @@
   "larkChatNoMentionHint": "Respond to messages and stage files without @mention (still ignores messages @mentioning others; requires group all-messages scope).",
   "@larkChatNoMentionHint": {
     "description": "Helper text under the Direct Mode switch."
-  },
-  "larkRoleCustom": "Custom",
-  "@larkRoleCustom": {
-    "description": "Segmented option for a custom group role prompt."
-  },
-  "larkRoleNone": "No Role",
-  "@larkRoleNone": {
-    "description": "Segmented option to clear the inherited bot role for this group."
   },
   "larkChatEffectHint": "Changes to workspace, agent, role, or approval mode take effect on the next message in a fresh session.",
   "@larkChatEffectHint": {
@@ -12862,5 +12834,37 @@
         "type": "int"
       }
     }
+  },
+  "groupChatRoleBadge": "Role",
+  "@groupChatRoleBadge": {
+    "description": "Short tag shown next to a global role in the group chat @ picker or recipient menu."
+  },
+  "groupChatLarkBadge": "Feishu",
+  "@groupChatLarkBadge": {
+    "description": "Short tag shown on a group chat row when bound to an active Feishu channel."
+  },
+  "groupChatRoleFromLibrary": "Fill from Role",
+  "@groupChatRoleFromLibrary": {
+    "description": "Label of the optional selector in the Add Member dialog that prefills fields from a saved global role."
+  },
+  "larkBindRole": "Bound Role",
+  "@larkBindRole": {
+    "description": "Settings › Feishu: label for choosing a global role bound to a Feishu bot or group route."
+  },
+  "larkRoleManagedHint": "Engine, model, permission and instructions are managed by this global role.",
+  "@larkRoleManagedHint": {
+    "description": "Settings › Feishu: helper text shown when a bot is bound to a global role."
+  },
+  "larkRoleUnbound": "Unbound (Custom)",
+  "@larkRoleUnbound": {
+    "description": "Settings › Feishu: option meaning the bot is not bound to a global role and uses inline fields."
+  },
+  "larkBindGroupChat": "Target Group Chat",
+  "@larkBindGroupChat": {
+    "description": "Settings › Feishu: label for binding a Feishu group route to an existing Posse group chat."
+  },
+  "larkBindGroupChatAuto": "Auto-create group chat",
+  "@larkBindGroupChatAuto": {
+    "description": "Settings › Feishu: option meaning a standard group chat is created automatically on first message."
   }
 }

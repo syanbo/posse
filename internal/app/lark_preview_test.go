@@ -6,6 +6,7 @@ import (
 
 	"posse/internal/agent"
 	"posse/internal/lark"
+	"posse/internal/store"
 )
 
 func TestPreviewLarkSettings(t *testing.T) {
@@ -20,10 +21,14 @@ func TestPreviewLarkSettings(t *testing.T) {
 		a := previewApp(t)
 		a.selected = settingsBoardID
 		a.settingsTab = "lark"
-		customRole := "专注 Posse 仓库开发与代码审查"
-		emptyRole := ""
-		codexModel := "gpt-6.2-sol"
-		codexEffort := "high"
+		a.roles.loaded = true
+		a.roles.list = []store.Role{
+			{ID: "r_triage", Name: "Works 排查官", Description: "只读定位线上报障与日志，给出结论与回复话术。", Agent: "antigravity", Model: "gemini-4-neon", Effort: "medium", Permission: store.RolePermReadOnly, Color: 0},
+			{ID: "r_review", Name: "代码审查官", Description: "专注 Posse 仓库开发与代码审查。", Agent: "codex", Model: "gpt-6.2-sol", Effort: "high", Permission: store.RolePermReadOnly, Color: 3},
+		}
+		a.disc.list = []discSummary{
+			{Key: "fp/d_posse", Title: "Posse 架构迭代", Status: "active", Lark: true},
+		}
 		a.lark = larkUIState{
 			loaded: true,
 			owner:  "ou_bd37ce5c61504b94bbb6499cd7b1b6bf",
@@ -33,13 +38,12 @@ func TestPreviewLarkSettings(t *testing.T) {
 			bots: []lark.BotConfig{
 				{
 					ID: "lbot_works", Name: "Works 排查助手", Profile: "cli_a945f8f32b38dcd4",
-					Enabled: true, WorkspaceID: "w7", Agent: "antigravity", Model: "gemini-4-neon", Effort: "medium",
+					Enabled: true, RoleID: "r_triage", WorkspaceID: "w7", Agent: "antigravity",
 					PermissionMode: lark.PermAsk, SessionMode: lark.SessionChat, TriggerPolicy: lark.TriggerSelf,
 					GroupContextCount: 20,
-					Role:              "优先按 works-incident-triage 技能排查 Works 线上报障，只读定位代码与日志，给出结论与回复话术。",
 					Chats: []lark.ChatOverride{
-						{ChatID: "oc_posse_dev_1234", Name: "Posse 开发助手", WorkspaceID: "w1", Agent: "codex", Model: &codexModel, Effort: &codexEffort, Role: &customRole, NoMention: true},
-						{ChatID: "oc_daily_5678", Name: "日报机器人", Role: &emptyRole, NoMention: true},
+						{ChatID: "oc_posse_dev_1234", Name: "Posse 开发助手", RoleID: "r_review", DiscussionKey: "fp/d_posse", WorkspaceID: "w1", NoMention: true},
+						{ChatID: "oc_daily_5678", Name: "日报机器人", NoMention: true},
 					},
 				},
 			},
@@ -49,12 +53,6 @@ func TestPreviewLarkSettings(t *testing.T) {
 			chatEditing:    true,
 			chatEditIsNew:  true,
 			chatBotID:      "lbot_works",
-			chatModelMode:  2,
-			chatModelText:  "gemini-4-neon",
-			chatEffortMode: 2,
-			chatEffortText: "high",
-			chatRoleMode:   1,
-			chatRoleText:   customRole,
 			chatListBotID:  "lbot_works",
 			chatListLoaded: true,
 			chatList: []lark.ChatInfo{
@@ -63,7 +61,7 @@ func TestPreviewLarkSettings(t *testing.T) {
 				{ChatID: "oc_reverse_9999", Name: "外挂逆向分析"},
 			},
 			chatDraft: lark.ChatOverride{
-				ChatID: "oc_reverse_9999", Name: "外挂逆向分析", WorkspaceID: "w7", Agent: "antigravity", NoMention: true,
+				ChatID: "oc_reverse_9999", Name: "外挂逆向分析", RoleID: "r_triage", DiscussionKey: "fp/d_posse", WorkspaceID: "w7", NoMention: true,
 			},
 		}
 		a.modelCatalogs = map[string]agent.ModelList{
