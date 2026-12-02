@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"posse/internal/agent"
+	"posse/internal/errtext"
 	"posse/internal/lark"
 	"posse/internal/rpc"
 	"posse/internal/store"
@@ -272,37 +273,72 @@ func (d *Daemon) pickPresetAgent(prefer ...string) string {
 	return "claude"
 }
 
-func (d *Daemon) defaultRolePresets() []roleSaveParams {
-	return []roleSaveParams{
-		{
-			Name:        "Architect",
-			Description: "Clarify requirements, evaluate tradeoffs, and produce actionable implementation plans without editing files directly.",
-			Agent:       d.pickPresetAgent("claude", "antigravity", "codex"),
-			Permission:  store.RolePermReadOnly,
-			Color:       0,
-		},
-		{
-			Name:        "Frontend",
-			Description: "Build UI layouts, interactions, and styling following the repository design system and visual conventions.",
-			Agent:       d.pickPresetAgent("claude", "antigravity", "cursor"),
-			Permission:  store.RolePermAsk,
-			Color:       1,
-		},
-		{
-			Name:        "Backend",
-			Description: "Design data models, RPC/API contracts, concurrency safety, and targeted unit tests.",
-			Agent:       d.pickPresetAgent("codex", "claude", "antigravity"),
-			Permission:  store.RolePermAsk,
-			Color:       2,
-		},
-		{
-			Name:        "Reviewer",
-			Description: "Audit diffs for edge cases, regressions, security risks, and test coverage without modifying files.",
-			Agent:       d.pickPresetAgent("codex", "claude", "antigravity"),
-			Permission:  store.RolePermReadOnly,
-			Color:       3,
-		},
+type rolePresetSeed struct {
+	nameEN, descEN string
+	prefer         []string
+	perm           string
+	color          int
+}
+
+var starterRolePresets = []rolePresetSeed{
+	{
+		nameEN: "Architect",
+		descEN: "Clarify requirements, evaluate tradeoffs, and produce actionable plans without modifying files.",
+		prefer: []string{"claude", "antigravity", "codex"},
+		perm:   store.RolePermReadOnly,
+		color:  0,
+	},
+	{
+		nameEN: "Frontend",
+		descEN: "Implement UI layouts, interactions, and styling following the repository design conventions.",
+		prefer: []string{"claude", "antigravity", "cursor"},
+		perm:   store.RolePermAsk,
+		color:  1,
+	},
+	{
+		nameEN: "Backend",
+		descEN: "Design data models, RPC/API contracts, concurrency safety, and targeted unit tests.",
+		prefer: []string{"codex", "claude", "antigravity"},
+		perm:   store.RolePermAsk,
+		color:  2,
+	},
+	{
+		nameEN: "Reviewer",
+		descEN: "Audit code changes for regressions, edge cases, security risks, and test coverage without editing files.",
+		prefer: []string{"codex", "claude", "antigravity"},
+		perm:   store.RolePermReadOnly,
+		color:  3,
+	},
+}
+
+// presetAliases 返回某推荐预设名在各界面语言下的同义别名列表，防止先 CLI 后桌面端（或切换语言后）重复导入同一套预设。
+func presetAliases(name string) []string {
+	low := strings.ToLower(strings.TrimSpace(name))
+	for _, s := range starterRolePresets {
+		zh := errtext.MessageIn(errtext.ZH, s.nameEN)
+		if low == strings.ToLower(s.nameEN) || (zh != "" && low == strings.ToLower(zh)) {
+			if zh != "" && !strings.EqualFold(zh, s.nameEN) {
+				return []string{s.nameEN, zh}
+			}
+			return []string{s.nameEN}
+		}
 	}
+	return nil
+}
+
+func (d *Daemon) defaultRolePresets() []roleSaveParams {
+	lang := errtext.SystemLang()
+	out := make([]roleSaveParams, 0, len(starterRolePresets))
+	for _, s := range starterRolePresets {
+		out = append(out, roleSaveParams{
+			Name:        errtext.MessageIn(lang, s.nameEN),
+			Description: errtext.MessageIn(lang, s.descEN),
+			Agent:       d.pickPresetAgent(s.prefer...),
+			Permission:  s.perm,
+			Color:       s.color,
+		})
+	}
+	return out
 }
 
 func (d *Daemon) rolePresets(_ context.Context, raw json.RawMessage) (any, error) {
@@ -346,8 +382,29 @@ func (d *Daemon) rolePresets(_ context.Context, raw json.RawMessage) (any, error
 		normalized = append(normalized, role)
 	}
 
+	existing, err := d.store.Roles()
+	if err != nil {
+		return nil, rpc.Errorf(rpc.CodeInternal, "list roles: %v", err)
+	}
+	existingNames := make(map[string]bool, len(existing))
+	for _, r := range existing {
+		existingNames[strings.ToLower(strings.TrimSpace(r.Name))] = true
+	}
+
 	added := make([]store.Role, 0, len(normalized))
 	for _, role := range normalized {
+		dup := existingNames[strings.ToLower(strings.TrimSpace(role.Name))]
+		if !dup {
+			for _, alias := range presetAliases(role.Name) {
+				if existingNames[strings.ToLower(alias)] {
+					dup = true
+					break
+				}
+			}
+		}
+		if dup {
+			continue
+		}
 		saved, err := d.store.SaveRole(role)
 		if errors.Is(err, store.ErrRoleNameTaken) {
 			continue
@@ -355,6 +412,7 @@ func (d *Daemon) rolePresets(_ context.Context, raw json.RawMessage) (any, error
 		if err != nil {
 			return nil, rpc.Errorf(rpc.CodeInternal, "save preset role: %v", err)
 		}
+		existingNames[strings.ToLower(strings.TrimSpace(saved.Name))] = true
 		added = append(added, saved)
 	}
 	roles, err := d.store.Roles()

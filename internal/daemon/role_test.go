@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"posse/internal/errtext"
 	"posse/internal/store"
 )
 
@@ -39,6 +40,22 @@ func TestRoleRPCs(t *testing.T) {
 	added2 := res2.(map[string]any)["added"].([]store.Role)
 	if added2 == nil || len(added2) != 0 {
 		t.Fatalf("second presets added = %#v, want non-nil empty slice", added2)
+	}
+	// 跨语言预设去重：无论先按系统语言还是先按英文/中文导入，再按另一语言导入都不会重复插入 8 个
+	crossPresets, _ := json.Marshal(map[string]any{
+		"roles": []roleSaveParams{
+			{Name: errtext.MessageIn(errtext.ZH, "Architect"), Permission: store.RolePermReadOnly, Color: 0},
+			{Name: "Architect", Permission: store.RolePermReadOnly, Color: 0},
+			{Name: errtext.MessageIn(errtext.ZH, "Reviewer"), Permission: store.RolePermReadOnly, Color: 3},
+			{Name: "Reviewer", Permission: store.RolePermReadOnly, Color: 3},
+		},
+	})
+	resCross, err := d.rolePresets(ctx, crossPresets)
+	if err != nil {
+		t.Fatalf("cross-locale rolePresets: %v", err)
+	}
+	if addedCross := resCross.(map[string]any)["added"].([]store.Role); len(addedCross) != 0 {
+		t.Fatalf("cross-locale presets duplicated: added %+v", addedCross)
 	}
 
 	// 预设校验失败不应半截写入

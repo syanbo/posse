@@ -106,6 +106,7 @@ func init() {
 		{"role add", "Create a global agent role", "--name N [--desc D] [--agent A] [--model M] [--effort E] [--permission readonly|ask|skip] [--workspace W] [--color 0..5] [--read-only-host HOST]... [--trusted-script PATH]...", cmdRoleAdd},
 		{"role edit", "Update a global agent role", "<role> [--name N] [--desc D] [--agent A] [--model M] [--effort E] [--permission readonly|ask|skip] [--workspace W] [--color 0..5] [--read-only-host HOST]... [--trusted-script PATH]... [--clear-read-only-hosts] [--clear-trusted-scripts]", cmdRoleEdit},
 		{"role rm", "Delete a global agent role", "<role>", cmdRoleRm},
+		{"role reorder", "Reorder global agent roles by ID or name", "<role>...", cmdRoleReorder},
 		{"role init-presets", "Add recommended starter roles if missing", "", cmdRoleInitPresets},
 		{"discussion create", "Start a discussion about a project", "--title T [--description D] [--project P | --workspace W]", cmdDiscussionCreate},
 		{"discussion show", "Show a discussion's members and recent messages", "<discussion> [--limit N]", cmdDiscussionShow},

@@ -261,3 +261,33 @@ func cmdRoleInitPresets(e *env, args []string) error {
 		fmt.Fprintf(e.out, "added %d preset role(s), %d total\n", len(out.Added), len(out.Roles))
 	})
 }
+
+func cmdRoleReorder(e *env, args []string) error {
+	fs := flag.NewFlagSet("role reorder", flag.ContinueOnError)
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) == 0 {
+		return fmt.Errorf("usage: posse role reorder <role>...")
+	}
+	ids := make([]string, 0, len(pos))
+	for _, sel := range pos {
+		var r store.Role
+		if err := e.call("role.get", map[string]string{"role": sel}, &r); err != nil {
+			return err
+		}
+		ids = append(ids, r.ID)
+	}
+	var out struct {
+		Roles []store.Role `json:"roles"`
+	}
+	if err := e.call("role.reorder", map[string]any{"ids": ids}, &out); err != nil {
+		return err
+	}
+	return e.emit(out, func() {
+		for i, r := range out.Roles {
+			fmt.Fprintf(e.out, "%d. %s (%s)\n", i+1, r.Name, r.ID)
+		}
+	})
+}
