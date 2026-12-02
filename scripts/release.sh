@@ -265,6 +265,32 @@ if [ -n "$server_targets" ]; then
 fi
 
 if [ -n "$archs" ]; then
+	# 为双架构打包、签名并公证官方插件（posse.android / posse.ios），生成签名清单供 scripts/github-release.sh 随 Release 上传。
+	sign_id=$(plutil -extract macos.signingIdentity raw mygo.json)
+	notarize_profile=$(plutil -extract macos.notarize.keychainProfile raw mygo.json 2>/dev/null || true)
+	plugins_out="$out/plugins"
+	mkdir -p "$plugins_out"
+	for parch in arm64 amd64; do
+		if [ -n "$notarize_profile" ]; then
+			scripts/build-plugins.sh --arch "$parch" --sign "$sign_id" --notarize "$notarize_profile" --release "$plugins_out"
+		else
+			scripts/build-plugins.sh --arch "$parch" --sign "$sign_id" --release "$plugins_out"
+		fi
+	done
+	plugin_dl_base="https://github.com/syanbo/posse/releases/download/v$version"
+	for pid in posse.android posse.ios; do
+		pdir_name=${pid#posse.}
+		pver=$(plutil -extract version raw "plugins/$pdir_name/plugin.json")
+		MYGO_UPDATER_PRIVATE_KEY=$(cat "$key") go run ./tools/pluginmanifest \
+			--id "$pid" \
+			--version "$pver" \
+			--base-url "$plugin_dl_base" \
+			--public-key "$pubkey" \
+			--asset "darwin-arm64=$plugins_out/${pid}-darwin-arm64.zip" \
+			--asset "darwin-amd64=$plugins_out/${pid}-darwin-amd64.zip" \
+			--out "$plugins_out/${pid}-manifest.json"
+	done
+
 	if ! scripts/homebrew-cask.sh "$version"; then
 		echo "Homebrew Cask 同步失败，可稍后补跑：scripts/homebrew-cask.sh $version" >&2
 	fi

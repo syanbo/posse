@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 构建官方插件产物（posse.ios / posse.android）：
-#   scripts/build-plugins.sh [--dev-link <posse-home>] [--arch arm64|amd64] [--sign <identity>] [--release <out-dir>]
+#   scripts/build-plugins.sh [--dev-link <posse-home>] [--arch arm64|amd64] [--sign <identity>] [--notarize <profile>] [--release <out-dir>]
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -13,6 +13,7 @@ esac
 
 DEV_LINK_HOME=""
 RELEASE_DIR=""
+NOTARIZE_PROFILE=""
 SIGN_ID="${POSSE_SIGN_IDENTITY:--}"
 OUT_BASE="$ROOT/build/plugins/darwin-$ARCH"
 
@@ -21,10 +22,16 @@ while [[ $# -gt 0 ]]; do
     --dev-link) DEV_LINK_HOME="$2"; shift 2 ;;
     --arch)     ARCH="$2"; OUT_BASE="$ROOT/build/plugins/darwin-$ARCH"; shift 2 ;;
     --sign)     SIGN_ID="$2"; shift 2 ;;
+    --notarize) NOTARIZE_PROFILE="$2"; shift 2 ;;
     --release)  RELEASE_DIR="$2"; shift 2 ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done
+
+LDFLAGS=""
+if [[ -n "$RELEASE_DIR" ]]; then
+  LDFLAGS="-s -w"
+fi
 
 export GOPROXY="${GOPROXY:-https://goproxy.cn,direct}"
 
@@ -54,7 +61,7 @@ build_ios() {
   cp "$ROOT/plugins/ios/plugin.json" "$dir/plugin.json"
   cp "$ROOT/plugins/ios/Info.plist" "$app/Contents/Info.plist"
   cp -R "$ROOT/plugins/ios/skills/posse-ios" "$dir/skills/"
-  (cd "$ROOT" && GOARCH="$ARCH" GOOS=darwin go build -o "$app/Contents/MacOS/posse-plugin-ios" ./plugins/ios/cmd/posse-plugin-ios)
+  (cd "$ROOT" && GOARCH="$ARCH" GOOS=darwin go build -ldflags="$LDFLAGS" -o "$app/Contents/MacOS/posse-plugin-ios" ./plugins/ios/cmd/posse-plugin-ios)
   codesign_item "$app" "$ROOT/plugins/ios/entitlements.plist"
   echo "built posse.ios -> $dir"
 }
@@ -70,7 +77,7 @@ build_android() {
   cp "$ROOT/plugins/android/resources/darwin-$ARCH/android/adb" "$app/Contents/Resources/android/adb"
   cp "$ROOT/plugins/android/resources/darwin/android/scrcpy-server" "$app/Contents/Resources/android/scrcpy-server"
   chmod +x "$app/Contents/Resources/android/adb"
-  (cd "$ROOT" && GOARCH="$ARCH" GOOS=darwin go build -o "$app/Contents/MacOS/posse-plugin-android" ./plugins/android/cmd/posse-plugin-android)
+  (cd "$ROOT" && GOARCH="$ARCH" GOOS=darwin go build -ldflags="$LDFLAGS" -o "$app/Contents/MacOS/posse-plugin-android" ./plugins/android/cmd/posse-plugin-android)
   codesign_item "$app/Contents/Resources/android/adb"
   codesign_item "$app"
   echo "built posse.android -> $dir"
@@ -92,6 +99,14 @@ if [[ -n "$RELEASE_DIR" ]]; then
     archive="$RELEASE_DIR/${id}-darwin-${ARCH}.zip"
     rm -f "$archive"
     (cd "$OUT_BASE" && ditto -c -k --sequesterRsrc --keepParent "$id" "$archive")
+    if [[ -n "$NOTARIZE_PROFILE" ]]; then
+      xcrun notarytool submit "$archive" --keychain-profile "$NOTARIZE_PROFILE" --wait
+      for app_bundle in "$OUT_BASE/$id/bin/"*.app; do
+        [[ -d "$app_bundle" ]] && xcrun stapler staple "$app_bundle"
+      done
+      rm -f "$archive"
+      (cd "$OUT_BASE" && ditto -c -k --sequesterRsrc --keepParent "$id" "$archive")
+    fi
     shasum -a 256 "$archive" > "${archive}.sha256"
     echo "packaged $archive"
   done
