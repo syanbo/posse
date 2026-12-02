@@ -10,6 +10,8 @@ github.com/egoist/mygo v0.7.4 的副本，go.mod 用 replace 指向这里。去�
 
 `webview.go`、`window.go`：`WebViewOptions.OnFirstPlacement` 在首次以非零尺寸完成原生布局后回调，供 Posse 在视图显示后发起导航。`WebView.NavigationState` 记录导航开始和提交，Posse 检查元素或文本时，允许匹配仍在加载子资源的新页面，并拒绝跳转期间旧页面上的匹配。macOS 的同页前进后退由 WebKit 的同页导航回调结束等待。
 
+`page.go`、`bridge.go`、`window.go`、`webview.go`、`internal/platform/platform.go`、`internal/{darwin,linux,windows,web,fake}`：加 `PageOptions.NoBridge`（不注入 `bridge.js`/`preferencesScript`/`TitleBarScript`，不注册 `mygo` 消息处理器，`enqueue`/`sendPreferences`/`sendTitleBar`/`zoomChanged`/`pagesLocaleChanged` 短路以免积压事件或覆写预载脚本）、`Page.EstimatedProgress` / `Page.OnProgressChanged`（macOS KVO 监听 `estimatedProgress` 并在 `stopObserving` 注销）、`WebViewOptions.InitialSize`（供后台网页避免 0×0 排版塌缩）、`WebView.Blur`（macOS/Windows 嵌入式 WebView 失焦时把键盘焦点交回宿主 surface）与 `WindowOpenRequest.IsLink` / `HasFeatures`（区分超链接 `target=_blank` 与脚本 `window.open` 弹窗）。测试见 `posse_nobridge_test.go`（`!js`）。
+
 `ui/editor/languages.go`：新增鸿蒙 ArkTS（`Name: "ArkTS"`，`.ets` 及 `.d.ets`，`ets`/`arkts` 围栏别名），复用 TypeScript 词法与 `@` 装饰器并补充 `struct` 关键字。测试见 `ui/editor/posse_languages_test.go`。
 
 `ui/editor/posse_saved.go`：加 `Buffer.MarkSnapshotSaved(Snapshot)`，在 Buffer 的互斥锁内只把已保存文本设为提交快照的 rope，不改当前文本、版本、撤销/重做或行尾设置。异步保存期间的新编辑保持 Modified，撤销回已提交文本时恢复干净；保存字节由 `Snapshot.WriteTo` 按快照的行尾输出。调用方负责拒绝过期保存请求及属于其他 Buffer 的快照。测试见 `posse_saved_test.go`，包括并发快照、编辑和标记的 race 检查。
@@ -67,7 +69,7 @@ github.com/egoist/mygo v0.7.4 的副本，go.mod 用 replace 指向这里。去�
 
 `ui/frame.go`：加 `Context.ModalOpen`，报告上一帧有没有对话框在最上层；Posse 的菜单项（⌘W 关闭标签）在帧外触发，用它和快捷键一样在对话框打开时不动作。
 
-`internal/gpu/metal/metal.go`：窗口的 drawable 最多 2 个（上游是 3 个）。上游在窗口 2 秒没画东西后才还掉多的那个，Posse 的窗口一直在画（终端光标闪烁、状态栏每秒刷新），第三个一直占着，约 30 MB。
+`internal/gpu/metal/metal.go`：窗口的 drawable 最多 2 个（上游是 3 个）。上游在窗口 2 秒没画东西后才还掉多的那个，Posse 的窗口一直在画（终端光标闪烁、状态栏每秒刷新），第三个一直占着，约 30 MB。另按 `holeKey` 比较相邻两帧的 `OpHole` 几何：仅层属性变化或 WebView 洞位置/尺寸/显隐变化时才走 `presentsWithTransaction` + `waitUntilScheduled` 同步提交，静态 WebView 滚动时零脏区直接跳过绘制、局部重绘走异步提交，避免每帧同步事务阻塞滚动；`internal/darwin/webview.go` 的 `PlaceWebViews` 缓存上次 `clip`/`web` 矩形仅变化时才调 `setFrame:`；`internal/darwin/surface.go` 指针停留在无遮盖 WebView 上时跳过重复 `NSEventTypeMouseMoved` 转发。
 
 终端插件 `plugins/terminal`（新加的方法放在 `posse.go`，升级时少冲突）：
 
@@ -81,7 +83,7 @@ github.com/egoist/mygo v0.7.4 的副本，go.mod 用 replace 指向这里。去�
 - `terminal.go`、`view.go`：加 `Options.NoWheelZoom`，开着时按住 Command 滚动滚轮或在触控板上滑动照常滚动，不缩放字号；调字号的快捷键（⌘=、⌘-、⌘0）不受影响。
 - `paint.go`、`view.go`：重建一行时拼行用的缓冲（`rowBuild`）挂在视图上，跨行、跨帧复用；字形切片沿用这一行上次的容量（`shapeRun`）。上游每行每次重建都新分配，程序持续输出时每帧都要重建所有变了的行：整屏 20 帧/秒重画时窗口 30 秒 GC 25 次，改后 5 次。
 - `posse.go`、`view.go` 的 `linkAt`：agent 输入框里粘贴的图片占位 `[Image #N]`（Claude 发送前只是文字，没有 OSC 8）也认成链接（`imageTagPattern`，排在网址后、路径前，只在设了 `OpenLink` 或 `LinkClick` 时），原文交给 `LinkUsable`、`OnHoverLink`、`LinkClick`，由 Posse 换成图片文件；测试在 `links_wrap_test.go`。
-- `posse.go`：`Terminal.Selection`、`SelectAll`、`PasteClipboard`（照常经过 `OnPaste`）给 Posse 自己的右键菜单用；`ScrollToEdge`、`AltScreen` 给 Posse 的 ⌘↑/⌘↓ 和编辑键用（视图把带 Command 的键都交给 app）。
+- `posse.go`：`Terminal.Selection`、`SelectAll`、`PasteClipboard`（照常经过 `OnPaste`）给 Posse 自己的右键菜单用；`ScrollToEdge`、`AltScreen` 给 Posse 的 ⌘↑/⌘↓ 和编辑键用（视图把带 Command 的键都交给 app）；`BracketedPaste` 报告 DECSET 2004 括号粘贴模式，供网页开发者抽屉发送多行上下文前安全判断。
 - `terminal.go`、`posse.go`、`view.go`、`paste.go`：`Options.ReadOnly` 和连接可选的 `TerminalState() (cols, rows int, readOnly bool, err error)` 支持查看终端。首份输出前按握手实际网格初始化；连接的可选 `TerminalSnapshot` 让首份快照在同一把锁内整帧回放；到齐前不接受输入，回放期间不能按窗口改网格。查看端保持连接给出的网格，较小窗口按比例缩小字号以容纳完整屏幕，链接与选区始终使用远端行列坐标，不重排快照、不改远端尺寸；鼠标跟踪不阻止本地选择、复制与滚动。输入队列同时挡住键鼠、焦点报告和自动应答；粘贴、拖放、清屏和程序剪贴板请求在调用应用回调或读取内容前拒绝。`Terminal.ReadOnly` 供窗口自绘菜单查询。连接可选的 `SizePinned()` 为真时（握手时手机或另一台电脑占着尺寸），控制端停在握手网格上按本机字号 1:1 渲染，只把窗口想要的格子数告诉连接；连接可选的 `AnswerQueries() bool` 为假时（`passiveQueries`），保留正常用户输入，仅阻止自动 VT 查询回复、焦点与配色上报，避免多桌面同看一终端产生双份应答。测试见 `posse_readonly_test.go`。
 
 `updater.go`、`updater_stage.go`：`Update.Install` 把下载和换包放在一步（0.7 起 macOS 上留一个 shell 进程等 app 退出再换，`stageBundle`）。拆出 `stageUpdate`（`Install` 照旧用它，下载经上游的 `get`，走系统代理和 `SetSource`）和 `swapUpdate`（macOS 上用保留下来的 `swapBundle` 当场换：Posse 换包后马上把常驻进程交接到新包，不能等 app 退出），加 `Update.Stage`（下载、校验、解压到 app 旁边的 `.<名字>.app.update-*`，app 不动）、`Staged.Apply`（换包）、`Staged.Discard`、`Updater.CleanStaged`（清掉上次留下的暂存和换包残留）和 `Updater.Configured`（这个包带不带更新地址）。macOS 上包被换掉后，进程还没用过的隐私授权（文稿、桌面等）会失效，常驻进程也从同一个包运行，所以 Posse 后台只暂存，用户重启时才换包。

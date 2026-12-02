@@ -385,6 +385,8 @@ type WindowOptions struct {
 
 	// UserScripts are injected into every page, in order.
 	UserScripts []UserScript
+	// Posse：NoBridge 跳过向页面注册 mygo script message handler 及注入 bridge 脚本。
+	NoBridge bool
 	// Schemes lists the custom protocols the webview must route to
 	// WindowHandler.SchemeRequest.
 	Schemes  []string
@@ -636,6 +638,8 @@ type Page interface {
 	// frames, as WindowHandler.AudibleChanged reports its changes; false
 	// where the backend cannot tell.
 	IsAudible() bool
+	// Posse：EstimatedProgress 返回当前主文档加载进度（0.0 到 1.0）。
+	EstimatedProgress() float64
 	// SetAudioMuted mutes the page's sound, or lets it play again. A
 	// backend whose web view does not exist yet mutes it once it does;
 	// one that cannot mute does nothing.
@@ -716,6 +720,8 @@ type WebView interface {
 	Page
 	// Focus gives the web view the keyboard.
 	Focus()
+	// Posse：Blur 将嵌入式 WebView 的键盘焦点交回宿主 surface。
+	Blur()
 	// TabInto gives the web view the keyboard as Tab does: at its page's
 	// first element taking the focus, or its last when back, as Shift+Tab
 	// does. Tab past the other end comes back as WebViewTabOut.
@@ -796,6 +802,8 @@ type WindowHandler interface {
 	RenderProcessGone(reason string)
 	// AudibleChanged is called when Page.IsAudible changes.
 	AudibleChanged(audible bool)
+	// Posse：ProgressChanged 在页面加载进度变化时回调。
+	ProgressChanged(progress float64)
 	// CaptureStateChanged is called when Page.CaptureState of kind may
 	// have changed, with its state.
 	CaptureStateChanged(kind CaptureKind, state CaptureState)
@@ -861,6 +869,10 @@ type NewWindowRequest struct {
 	// press, opened the window: a click on the link, or its handler
 	// calling window.open().
 	UserInitiated bool
+	// Posse：IsLink 表示由普通链接点击触发（WKNavigationTypeLinkActivated），
+	// HasFeatures 表示 window.open 携带了弹窗特征参数。
+	IsLink      bool
+	HasFeatures bool
 	// Native must be copied into WindowOptions.Native of the window that is
 	// returned.
 	Native uintptr

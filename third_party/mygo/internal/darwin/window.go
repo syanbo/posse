@@ -127,6 +127,8 @@ type window struct {
 	// observesAudio tells that the window observes its web view's
 	// _isPlayingAudio, which WebKit answers (IsAudible).
 	observesAudio bool
+	// Posse：observesProgress 标记是否正在 KVO 监听 estimatedProgress。
+	observesProgress bool
 	// observesCapture tells, by platform.CaptureKind, that the window
 	// observes its web view's capture state (captureKeys), which WebKit
 	// answers.
@@ -143,6 +145,11 @@ type window struct {
 	// pipActive tells that the page's document has a video in picture in
 	// picture, as its pipScript last said.
 	pipActive bool
+	// Posse：缓存上次 PlaceWebViews 写入的 clip/web 矩形与宿主高度，避免每帧重复 setFrame: 干扰 WKWebView 滚动。
+	placedClip  NSRect
+	placedWeb   NSRect
+	placedHostH float64
+	placedValid bool
 }
 
 func (b *Backend) NewWindow(o *platform.WindowOptions, h platform.WindowHandler) (platform.Window, error) {
@@ -493,7 +500,10 @@ func (w *window) createWebView(content NSRect) {
 	// Every window gets its own content controller so messages, scripts and
 	// the bridge configuration never leak between windows.
 	w.ucc = alloc("WKUserContentController")
-	send(w.ucc, "addScriptMessageHandler:name:", uintptr(w.delegate), uintptr(nsString("mygo")))
+	// Posse：NoBridge 不注册 mygo 消息处理器，避免外部页面访问或发送大消息给 mygo 通道。
+	if !o.NoBridge {
+		send(w.ucc, "addScriptMessageHandler:name:", uintptr(w.delegate), uintptr(nsString("mygo")))
+	}
 	if o.PictureInPicture {
 		send(w.ucc, "addScriptMessageHandler:name:", uintptr(w.delegate), uintptr(nsString(pipHandler)))
 	}
@@ -549,6 +559,11 @@ func (w *window) createWebView(content NSRect) {
 		msgSetFloat(w.web, sel("setPageZoom:"), o.Zoom)
 	}
 	send(w.web, "addObserver:forKeyPath:options:context:", uintptr(w.delegate), uintptr(nsString("title")), 1, 0)
+	// Posse：监听主文档加载进度 estimatedProgress。
+	if respondsTo(w.web, "estimatedProgress") {
+		w.observesProgress = true
+		send(w.web, "addObserver:forKeyPath:options:context:", uintptr(w.delegate), uintptr(nsString("estimatedProgress")), 0, 0)
+	}
 	if respondsTo(w.web, "_isPlayingAudio") {
 		// WebKit tells its changes with willChangeValueForKey: and
 		// didChangeValueForKey:, as Safari's tabs' speaker icons hear.
@@ -644,6 +659,10 @@ func setAutoplay(cfg id, allow, opened bool) {
 // stopObserving removes the key-value observers createWebView added.
 func (w *window) stopObserving() {
 	send(w.web, "removeObserver:forKeyPath:", uintptr(w.delegate), uintptr(nsString("title")))
+	if w.observesProgress {
+		w.observesProgress = false
+		send(w.web, "removeObserver:forKeyPath:", uintptr(w.delegate), uintptr(nsString("estimatedProgress")))
+	}
 	if w.observesAudio {
 		w.observesAudio = false
 		send(w.web, "removeObserver:forKeyPath:", uintptr(w.delegate), uintptr(nsString("_isPlayingAudio")))
@@ -677,7 +696,9 @@ func (w *window) cleanup() {
 	if w.trafficLights != nil {
 		send(w.win, "removeObserver:forKeyPath:", uintptr(w.delegate), uintptr(nsString("effectiveAppearance")))
 	}
-	send(w.ucc, "removeScriptMessageHandlerForName:", uintptr(nsString("mygo")))
+	if !w.opts.NoBridge {
+		send(w.ucc, "removeScriptMessageHandlerForName:", uintptr(nsString("mygo")))
+	}
 	if w.opts.PictureInPicture {
 		send(w.ucc, "removeScriptMessageHandlerForName:", uintptr(nsString(pipHandler)))
 	}
@@ -1061,7 +1082,16 @@ func (w *window) Focus() {
 	}
 }
 
-func (w *window) Blur() { send(w.win, "orderBack:", 0) }
+func (w *window) Blur() {
+	if w.host != nil {
+		// Posse：嵌入式 WebView 失焦时把键盘焦点交回宿主 surface，避免误调 orderBack。
+		if !w.closed && w.host.surface != nil && w.hasKeyboard() {
+			send(w.win, "makeFirstResponder:", uintptr(w.host.surface.view))
+		}
+		return
+	}
+	send(w.win, "orderBack:", 0)
+}
 func (w *window) IsFocused() bool {
 	return sendBool(w.win, "isKeyWindow")
 }
@@ -1434,7 +1464,7 @@ func (w *window) addUserScripts(zoom float64) {
 	if w.opts.PictureInPicture {
 		add(pipScript, 0, true)
 	}
-	if w.hiddenTitleBar() {
+	if w.hiddenTitleBar() && !w.opts.NoBridge {
 		// After the bridge, which it tells: the room of the traffic lights.
 		add(bridge.TitleBarScript(w.TitleBar(), zoom), 0, true)
 	}
@@ -1521,6 +1551,14 @@ func (w *window) ProcessID() int {
 // (macOS 10.13.4+), false when WebKit doesn't answer it.
 func (w *window) IsAudible() bool {
 	return respondsTo(w.web, "_isPlayingAudio") && sendBool(w.web, "_isPlayingAudio")
+}
+
+// Posse：EstimatedProgress 读取 WKWebView.estimatedProgress（0.0 到 1.0）。
+func (w *window) EstimatedProgress() float64 {
+	if w.web == 0 || !respondsTo(w.web, "estimatedProgress") {
+		return 0
+	}
+	return msgFloat(w.web, sel("estimatedProgress"))
 }
 
 // wkMediaAudioMuted is _WKMediaAudioMuted, the bit of _WKMediaMutedState
@@ -2190,6 +2228,8 @@ func registerWindowClasses() {
 				switch goString(keyPath) {
 				case "title":
 					w.h.TitleChanged(goString(send(w.web, "title")))
+				case "estimatedProgress":
+					w.h.ProgressChanged(w.EstimatedProgress())
 				case "_isPlayingAudio":
 					w.h.AudibleChanged(w.IsAudible())
 				case "cameraCaptureState":
@@ -2359,6 +2399,14 @@ func registerWindowClasses() {
 					}
 					return 0
 				}
+				navType := sendInt(action, "navigationType")
+				hasFeatures := false
+				for _, key := range []string{"x", "y", "width", "height", "menuBarVisibility", "statusBarVisibility", "toolbarsVisibility", "allowsResizing"} {
+					if features != 0 && send(features, key) != 0 {
+						hasFeatures = true
+						break
+					}
+				}
 				req := platform.NewWindowRequest{
 					URL:    goString(send(send(send(action, "request"), "URL"), "absoluteString")),
 					X:      num("x"),
@@ -2367,7 +2415,9 @@ func registerWindowClasses() {
 					Height: num("height"),
 					// The action of the link, or of window.open(), whose
 					// WKNavigationType is "other".
-					UserInitiated: userInitiated(action, sendInt(action, "navigationType")),
+					UserInitiated: userInitiated(action, navType),
+					IsLink:        navType == 0, // WKNavigationTypeLinkActivated
+					HasFeatures:   hasFeatures,
 					Native:        uintptr(cfg),
 				}
 				child, ok := w.h.NewWindow(req).(*window)

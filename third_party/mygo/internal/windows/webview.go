@@ -245,16 +245,18 @@ func (w *window) setUp(controller uintptr) {
 		comCall(w.webview, wvGetDocumentTitle, uintptr(unsafe.Pointer(&p)))
 		w.h.TitleChanged(takeWstr(p))
 	})
-	add(wvAddWebMessageReceived, func(_, args uintptr) {
-		var p uintptr
-		if failed(comCall(args, msgTryGetWebMessageAsString, uintptr(unsafe.Pointer(&p)))) {
-			return // not a string
-		}
-		if paths := postedFiles(args); len(paths) > 0 {
-			w.dropped = paths
-		}
-		w.h.Message(takeWstr(p))
-	})
+	if !o.NoBridge {
+		add(wvAddWebMessageReceived, func(_, args uintptr) {
+			var p uintptr
+			if failed(comCall(args, msgTryGetWebMessageAsString, uintptr(unsafe.Pointer(&p)))) {
+				return // not a string
+			}
+			if paths := postedFiles(args); len(paths) > 0 {
+				w.dropped = paths
+			}
+			w.h.Message(takeWstr(p))
+		})
+	}
 	add(wvAddNewWindowRequested, w.newWindowRequested)
 	add(wvAddPermissionRequested, w.permissionRequested)
 	w.addAuthHandlers()
@@ -553,6 +555,9 @@ func (w *window) newWindowRequested(_, args uintptr) {
 		comCall(features, featGetHasSize, uintptr(unsafe.Pointer(&hasSize)))
 		comCall(features, featGetHasPosition, uintptr(unsafe.Pointer(&hasPos)))
 		var v uint32
+		if hasSize != 0 || hasPos != 0 {
+			req.HasFeatures = true
+		}
 		if hasSize != 0 {
 			comCall(features, featGetWidth, uintptr(unsafe.Pointer(&v)))
 			req.Width = int(v)
@@ -729,7 +734,7 @@ func (w *window) IsLoading() bool { return w.loading }
 // and the title bar's after them, keeping their ids, which arrive later.
 func (w *window) addUserScripts() {
 	scripts := w.opts.UserScripts
-	if w.caption != nil {
+	if w.caption != nil && !w.opts.NoBridge {
 		// After the bridge, which it tells.
 		scripts = append(scripts[:len(scripts):len(scripts)], platform.UserScript{Source: w.titleBarScript()})
 	}
@@ -975,6 +980,9 @@ func (w *window) getBool8(index int) bool {
 // IsAudible returns ICoreWebView2_8's IsDocumentPlayingAudio, which
 // IsDocumentPlayingAudioChanged (setUp) tells the changes of.
 func (w *window) IsAudible() bool { return w.getBool8(wv8GetIsDocumentPlayingAudio) }
+
+// Posse：EstimatedProgress 返回当前主文档加载进度（Windows 占位实现）。
+func (w *window) EstimatedProgress() float64 { return 0 }
 
 // SetAudioMuted puts ICoreWebView2_8's IsMuted, or keeps it for setUp
 // until the web view is made. A runtime older than ICoreWebView2_8 can't

@@ -127,6 +127,14 @@ func (p *Page) OnAudibleChanged(fn func(audible bool)) (off func()) {
 	return p.w.onAudibleChanged.add(fn, false)
 }
 
+// Posse：EstimatedProgress 返回当前主文档加载进度（0.0 到 1.0）。
+func (p *Page) EstimatedProgress() float64 { return pageGet(p.w, platform.Window.EstimatedProgress) }
+
+// Posse：OnProgressChanged 在页面加载进度变化时回调（主线程）。
+func (p *Page) OnProgressChanged(fn func(progress float64)) (off func()) {
+	return p.w.onProgressChanged.add(fn, false)
+}
+
 // SetAudioMuted mutes all the page's sound, or lets it play again, as a
 // browser mutes a tab: the page's own media elements, Web Audio and its
 // frames of other sites, without the page seeing its elements muted. It
@@ -390,6 +398,9 @@ type PageOptions struct {
 	// with CallerPage(r.Context()), but it cannot read the responses of
 	// other origins than its own.
 	Untrusted bool
+	// Posse：NoBridge 跳过向页面注入 bridge.js 与 preferencesScript，且不注册 mygo 消息处理器，
+	// 供外部网页与本地 HTML 预览彻底隔离 window.mygo（不影响 EvalContext 与 PreloadScript）。
+	NoBridge bool
 	// BackgroundThrottling decides whether the page slows down while its
 	// window is hidden, minimized or covered, as web views do to save
 	// power. ThrottlingOff keeps it running, for a page that plays, syncs

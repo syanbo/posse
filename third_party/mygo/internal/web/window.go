@@ -232,6 +232,7 @@ func (w *window) CloseDevTools()                                           {}
 func (w *window) IsDevToolsOpened() bool                                   { return false }
 func (w *window) ProcessID() int                                           { return 0 }
 func (w *window) IsAudible() bool                                          { return false }
+func (w *window) EstimatedProgress() float64                               { return 0 }
 func (w *window) SetAudioMuted(bool)                                       {}
 func (w *window) IsAudioMuted() bool                                       { return false }
 func (w *window) TogglePictureInPicture()                                  {}

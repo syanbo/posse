@@ -432,12 +432,13 @@ type Renderer struct {
 	scale             float64
 
 	// synced tells that the layer presents with the Core Animation
-	// transaction, and holes that the last frame had holes (web views
-	// under it). pre fetches the drawables of frames following each
+	// transaction, and holeKeys are the holes (web views under it) of the
+	// last frame drawn. pre fetches the drawables of frames following each
 	// other, and pending is a frame waiting for its drawable (present.go).
-	synced, holes bool
-	pre           presenter
-	pending       pendingFrame
+	synced   bool
+	holeKeys []holeKey
+	pre      presenter
+	pending  pendingFrame
 	// post runs a function on the main thread (SetPost), fetched has the
 	// presenter's thread draw pending through it, and wake is what Ready
 	// was given while a frame was pending.
@@ -1573,15 +1574,41 @@ func (r *Renderer) fitBackdrop(b *gpu.Builder) error {
 	return nil
 }
 
-// hasHoles reports whether s has holes (scene.OpHole), where it shows
-// web views under it.
-func hasHoles(s *scene.Scene) bool {
+// Posse：holeKey 记录每个 WebView 透明洞的几何与变换，仅洞位置/尺寸/显隐变化时才同步 CATransaction。
+type holeKey struct {
+	rect      scene.Rect
+	radii     [4]float32
+	transform scene.Affine
+	opacity   float32
+}
+
+func holeKeysEqual(s *scene.Scene, prev []holeKey) bool {
+	j := 0
 	for i := range s.Ops {
-		if s.Ops[i].Kind == scene.OpHole {
-			return true
+		op := &s.Ops[i]
+		if op.Kind != scene.OpHole {
+			continue
+		}
+		if j >= len(prev) {
+			return false
+		}
+		hk := holeKey{rect: op.Rect, radii: op.Radii, transform: op.Transform, opacity: op.Opacity}
+		if prev[j] != hk {
+			return false
+		}
+		j++
+	}
+	return j == len(prev)
+}
+
+func appendHoleKeys(dst []holeKey, s *scene.Scene) []holeKey {
+	for i := range s.Ops {
+		op := &s.Ops[i]
+		if op.Kind == scene.OpHole {
+			dst = append(dst, holeKey{rect: op.Rect, radii: op.Radii, transform: op.Transform, opacity: op.Opacity})
 		}
 	}
-	return false
+	return dst
 }
 
 // Ready reports whether a frame following the last one can draw at once,
@@ -1625,11 +1652,12 @@ func (r *Renderer) render(s *scene.Scene) error {
 		scale /= float64(s.Zoom)
 	}
 	changes := r.layerChanges(s, scale)
+	holesChanged := !holeKeysEqual(s, r.holeKeys)
 	if r.pending.cb != 0 {
 		// A frame not paced by the display, as a resize's, draws after
 		// the one waiting for its drawable, which fetches none for it
 		// when it takes its own.
-		if err := r.finishPending(!changes && !hasHoles(s) && !r.holes); err != nil {
+		if err := r.finishPending(!changes && !holesChanged); err != nil {
 			return err
 		}
 	}
@@ -1643,14 +1671,12 @@ func (r *Renderer) render(s *scene.Scene) error {
 	}
 	changed := r.setLayerWide(r.wide)
 	changed = r.fit(s.Width, s.Height, scale) || changed
-	// A frame changing the layer, or showing web views, which move with
-	// the window's other changes, presents with the Core Animation
-	// transaction, so that they show together, as during a live resize.
-	// Others present as soon as the GPU has them, sparing a commit of the
-	// transaction for each.
-	holes := hasHoles(s)
-	sync := changed || holes || r.holes
-	r.holes = holes
+	// Posse：仅层属性变化或 WebView 洞几何变化时走 CATransaction 同步提交；
+	// WebView 静止滚动时界面无变化直接跳过绘制，局部重绘走异步提交，避免 waitUntilScheduled 阻塞滚动。
+	sync := changed || holesChanged
+	if holesChanged {
+		r.holeKeys = appendHoleKeys(r.holeKeys[:0], s)
+	}
 	if sync {
 		// A drawable fetched before the layer changed, or to present
 		// on its own, is not this frame's.

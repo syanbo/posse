@@ -1,6 +1,10 @@
 package terminal
 
-import "regexp"
+import (
+	"regexp"
+
+	"github.com/egoist/mygo/plugins/terminal/internal/vt"
+)
 
 // Posse: 连接在读输出的协程交出状态，不能让界面线程等 SSH 握手。
 type stateConn interface {
@@ -139,6 +143,13 @@ func (t *Terminal) AltScreen() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.term != nil && t.term.AltScreen()
+}
+
+// Posse：BracketedPaste 报告当前终端程序是否开启了括号粘贴模式（DECSET 2004）。
+func (t *Terminal) BracketedPaste() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.term != nil && t.term.Mode(vt.ModeBracketedPaste)
 }
 
 // imageTagPattern is an agent's placeholder for an image pasted into its

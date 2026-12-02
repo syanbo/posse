@@ -49,6 +49,9 @@ func (w *Window) fitLimits() *bridge.FitContent {
 // limits of FitContent: the page that shows through an event, and the
 // pages it loads next through its scripts. Main thread only.
 func (w *Window) zoomChanged() {
+	if w.noBridge {
+		return
+	}
 	w.sendTitleBar()
 	if w.fit == nil || w.native == nil || w.content != nil {
 		return
@@ -72,6 +75,13 @@ const preferencesScriptIndex = 1
 // pageScripts are the scripts a page of the window gets at document start:
 // the bridge, the preferences of the page and the preload script.
 func (w *Window) pageScripts() []platform.UserScript {
+	// Posse：NoBridge 时仅保留 PreloadScript，不注入 bridge.js 与 preferencesScript。
+	if w.noBridge {
+		if w.preload == "" {
+			return nil
+		}
+		return []platform.UserScript{{Source: w.preload, AllFrames: w.preloadAllFrames}}
+	}
 	scripts := []platform.UserScript{{Source: w.bridgeScript()}, {Source: preferencesScript()}}
 	if w.preload != "" {
 		scripts = append(scripts, platform.UserScript{Source: w.preload, AllFrames: w.preloadAllFrames})
@@ -90,7 +100,7 @@ func localeEvent(locale string) (message, error) {
 // tells its listeners only of a language it did not have. Main thread
 // only.
 func (w *Window) sendLocale() {
-	if w.content != nil || w.native == nil {
+	if w.content != nil || w.native == nil || w.noBridge {
 		return
 	}
 	if msg, err := localeEvent(App.Locale()); err == nil {
@@ -107,7 +117,7 @@ func pagesLocaleChanged(locale string) {
 		return
 	}
 	for _, w := range pageWindows() {
-		if w.content != nil || w.native == nil {
+		if w.content != nil || w.native == nil || w.noBridge {
 			continue
 		}
 		w.userScripts = w.pageScripts()
@@ -137,7 +147,8 @@ func sendPreferences() {
 // the backend replaces, so that their first paint has them, and the
 // current one through the event. Main thread only.
 func (w *Window) sendPreferences(prefs ThemePreferences, script string) {
-	if w.content != nil || w.native == nil || len(w.userScripts) <= preferencesScriptIndex ||
+	// Posse：NoBridge 下 userScripts 不含 preferencesScript，严禁按 preferencesScriptIndex 覆写 preload。
+	if w.content != nil || w.native == nil || w.noBridge || len(w.userScripts) <= preferencesScriptIndex ||
 		w.userScripts[preferencesScriptIndex].Source == script {
 		return
 	}
@@ -239,7 +250,7 @@ func (w *Window) eval(ctx context.Context, code string) (jsontext.Value, error) 
 // start; this keeps the current page, and later ones, up to date. Main
 // thread only.
 func (w *Window) sendTitleBar() {
-	if w.content != nil || !w.hiddenTitleBar || w.native == nil {
+	if w.content != nil || !w.hiddenTitleBar || w.native == nil || w.noBridge {
 		return
 	}
 	if msg, err := encodeEvent(bridge.TitleBarEvent, bridge.NewTitleBar(w.native.TitleBar(), w.native.Zoom())); err == nil {

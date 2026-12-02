@@ -309,8 +309,11 @@ func (w *window) createWebView() {
 		w.b.applyWebLanguages()
 	}
 	w.web = w.newWebView()
-	webkitUserContentManagerRegisterHandler(w.ucm, cs("mygo"))
-	connect(w.ucm, "script-message-received::mygo", cbScriptMessage, data)
+	// Posse：NoBridge 不注册 mygo 消息处理器。
+	if !o.NoBridge {
+		webkitUserContentManagerRegisterHandler(w.ucm, cs("mygo"))
+		connect(w.ucm, "script-message-received::mygo", cbScriptMessage, data)
+	}
 	w.addUserScripts()
 
 	settings := webkitWebViewGetSettings(w.web)
@@ -418,7 +421,9 @@ func (w *window) cleanup() {
 		w.surface.destroy()
 	}
 	if w.ucm != 0 {
-		webkitUserContentManagerUnregisterHandler(w.ucm, cs("mygo"))
+		if !w.opts.NoBridge {
+			webkitUserContentManagerUnregisterHandler(w.ucm, cs("mygo"))
+		}
 		webkitUserContentManagerRemoveAllScripts(w.ucm)
 		gObjectUnref(w.ucm)
 	}
@@ -1143,7 +1148,7 @@ func (w *window) addUserScripts() {
 		}
 		add(s.Source, frames, when)
 	}
-	if w.controls != nil {
+	if w.controls != nil && !w.opts.NoBridge {
 		// After the bridge, which it tells; top frame, document start.
 		add(w.titleBarScript(), 1, 0)
 	}
@@ -1288,6 +1293,9 @@ func (w *window) ProcessID() int { return 0 }
 func (w *window) IsAudible() bool {
 	return webkitWebViewIsPlayingAudio != nil && webkitWebViewIsPlayingAudio(w.web)
 }
+
+// Posse：EstimatedProgress 返回当前主文档加载进度（Linux 占位实现）。
+func (w *window) EstimatedProgress() float64 { return 0 }
 
 // SetAudioMuted mutes the web view (webkit_web_view_set_is_muted,
 // WebKitGTK 2.30+); older versions can't. webkit_web_view_set_is_muted
@@ -1932,7 +1940,12 @@ func initWindowCallbacks() {
 		// manager, which would route the new window's IPC to the opener.
 		// Open an independent window instead; its page has no opener.
 		url := goStr(webkitURIRequestGetURI(webkitNavigationActionGetRequest(action)))
-		req := platform.NewWindowRequest{URL: url, UserInitiated: webkitNavigationActionIsUserGesture(action)}
+		navType := webkitNavigationActionGetNavigationType(action)
+		req := platform.NewWindowRequest{
+			URL:           url,
+			UserInitiated: webkitNavigationActionIsUserGesture(action),
+			IsLink:        navType == 0, // WEBKIT_NAVIGATION_TYPE_LINK_CLICKED
+		}
 		if child, ok := w.h.NewWindow(req).(*window); ok && child != nil {
 			child.LoadURL(url)
 		}

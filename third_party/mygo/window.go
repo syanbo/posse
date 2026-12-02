@@ -383,6 +383,10 @@ type Window struct {
 	// only.
 	audible          bool
 	onAudibleChanged listeners[func(bool)]
+	// Posse：noBridge 与加载进度状态。
+	noBridge          bool
+	progress          float64
+	onProgressChanged listeners[func(float64)]
 
 	// contextTarget is what the bridge recorded of the page's latest
 	// contextmenu event, until a context menu opens; shownContextMenu
@@ -422,6 +426,9 @@ type WindowOpenRequest struct {
 	// window.open(). It is false for a window a script opened on its own,
 	// as a pop-up from a timer or at load, which a handler may refuse.
 	UserInitiated bool
+	// Posse：IsLink 表示点击普通超链接触发，HasFeatures 表示 window.open 带弹窗特征。
+	IsLink      bool
+	HasFeatures bool
 }
 
 var windows struct {
@@ -501,7 +508,7 @@ func newWindow(opts WindowOptions, bg *background, native uintptr, flyout *flyou
 	id := windows.nextID
 	windows.Unlock()
 
-	w := &Window{id: id, parent: opts.Parent, trustedOrigins: opts.Page.TrustedOrigins, untrusted: opts.Page.Untrusted, secret: randomText(), stateKey: opts.StateKey, background: bg, content: opts.Content, panel: opts.Panel && flyout == nil}
+	w := &Window{id: id, parent: opts.Parent, trustedOrigins: opts.Page.TrustedOrigins, untrusted: opts.Page.Untrusted, noBridge: opts.Page.NoBridge, secret: randomText(), stateKey: opts.StateKey, background: bg, content: opts.Content, panel: opts.Panel && flyout == nil}
 	w.pg = &Page{w}
 	if opts.Content == nil {
 		if flyout != nil {
@@ -625,6 +632,7 @@ func (w *Window) platformOptions(o *WindowOptions) *platform.WindowOptions {
 		Schemes:                Protocol.schemes(),
 		Panel:                  o.Panel,
 		PictureInPicture:       po.PictureInPicture,
+		NoBridge:               po.NoBridge,
 	}
 	if o.Panel {
 		p.Minimizable, p.Maximizable, p.Fullscreenable = false, false, false
@@ -1623,7 +1631,7 @@ const maxHeldEvents = 1024
 // the DOM of the page is ready; replies to calls are sent right away since
 // the page is waiting for them.
 func (w *Window) enqueue(msg message, event bool) {
-	if w.content != nil {
+	if w.content != nil || w.noBridge {
 		return
 	}
 	w.outMu.Lock()
@@ -1986,7 +1994,7 @@ func (h *windowHandler) NewWindow(req platform.NewWindowRequest) platform.Window
 	h.w.mu.Lock()
 	handler := h.w.openHandler
 	h.w.mu.Unlock()
-	r := WindowOpenRequest{URL: req.URL, FrameName: req.FrameName, Width: req.Width, Height: req.Height, UserInitiated: req.UserInitiated}
+	r := WindowOpenRequest{URL: req.URL, FrameName: req.FrameName, Width: req.Width, Height: req.Height, UserInitiated: req.UserInitiated, IsLink: req.IsLink, HasFeatures: req.HasFeatures}
 	if handler == nil {
 		if h.w.untrusted {
 			return nil
@@ -2029,6 +2037,15 @@ func (h *windowHandler) AudibleChanged(audible bool) {
 	}
 	h.w.audible = audible
 	fire1(&h.w.onAudibleChanged, audible)
+}
+
+// Posse：ProgressChanged 在页面加载进度变化时触发监听。
+func (h *windowHandler) ProgressChanged(progress float64) {
+	if progress == h.w.progress {
+		return
+	}
+	h.w.progress = progress
+	fire1(&h.w.onProgressChanged, progress)
 }
 
 func (h *windowHandler) CaptureStateChanged(kind platform.CaptureKind, state platform.CaptureState) {

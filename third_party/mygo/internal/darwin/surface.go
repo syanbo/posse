@@ -182,7 +182,11 @@ type surface struct {
 	dragOperation transfer.Operation
 	// placed are where the content shows the window's web views, under
 	// it (webview.go).
-	placed []platform.WebViewPlacement
+	placed       []platform.WebViewPlacement
+	overWeb      bool    // Posse：指针已落在无遮盖的 WebView 上时跳过重复 PointerMove 转发
+	lastMouseX   float64 // Posse：记录最近一次真实鼠标坐标，供遮罩出现时补发 PointerMove
+	lastMouseY   float64
+	hasLastMouse bool
 }
 
 func (w *window) createSurface(content NSRect) {
@@ -659,6 +663,18 @@ func swipeBack(deltaX float64) (back, ok bool) {
 
 func (s *surface) mouse(kind platform.SurfaceEventKind, ev id, button int) {
 	x, y := s.location(ev)
+	s.lastMouseX, s.lastMouseY, s.hasLastMouse = x, y, true
+	// Posse：仅纯悬停移动（NSEventTypeMouseMoved=5）且指针已在无遮盖的 WebView 上时跳过重复转发，保留拖动事件；其余分支一律清零 overWeb。
+	const nsEventMouseMoved = 5
+	if kind == platform.PointerMove && len(s.placed) > 0 && sendInt(ev, "type") == nsEventMouseMoved {
+		onWeb := s.webViewAt(x, y) != nil
+		if onWeb && s.overWeb {
+			return
+		}
+		s.overWeb = onWeb
+	} else {
+		s.overWeb = false
+	}
 	s.send(platform.SurfaceEvent{Kind: kind, X: x, Y: y, Button: button, Clicks: sendInt(ev, "clickCount"), Mods: eventMods(ev)})
 }
 
@@ -975,6 +991,8 @@ func registerSurfaceClass() {
 		method("mouseExited:", func(self id, _ objc.SEL, ev id) {
 			if s := b().surfaceOf(self); s != nil {
 				s.inside = false
+				s.overWeb = false
+				s.hasLastMouse = false
 				s.send(platform.SurfaceEvent{Kind: platform.PointerLeave})
 			}
 		}),

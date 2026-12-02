@@ -54,6 +54,8 @@ type WebViewOptions struct {
 	ScrollToContainer bool
 	// Posse 的首个网页在有尺寸并显示后才开始导航。
 	OnFirstPlacement func()
+	// Posse：InitialSize 用于后台网页在尚未显示时以给定尺寸初始化，避免 0×0 排版塌缩。
+	InitialSize Size
 }
 
 // errNoContent is returned by NewWebView for windows showing a page.
@@ -89,10 +91,12 @@ func (w *Window) newWebView(opts WebViewOptions, bg *background) (*WebView, erro
 
 	// The web view's page lives in a Window of its own, which no list
 	// holds: everything a page does works through it as for a window.
-	pw := &Window{id: id, host: w, trustedOrigins: opts.Page.TrustedOrigins, untrusted: opts.Page.Untrusted, secret: randomText(), background: bg}
+	pw := &Window{id: id, host: w, trustedOrigins: opts.Page.TrustedOrigins, untrusted: opts.Page.Untrusted, noBridge: opts.Page.NoBridge, secret: randomText(), background: bg}
 	pw.pg = &Page{pw}
 	pw.resetPage()
 	popts := pw.platformOptions(&WindowOptions{Page: opts.Page, Transparent: opts.Transparent})
+	// Posse：仅显式传了 InitialSize 时带给后端，否则为 0 保持原有前台布局路径。
+	popts.Width, popts.Height = opts.InitialSize.Width, opts.InitialSize.Height
 	popts.ScrollToContainer = opts.ScrollToContainer
 	popts.BackgroundColor = pw.backgroundColor()
 	if opts.Transparent {
@@ -138,6 +142,15 @@ func (v *WebView) Focus() {
 	onMain(func() {
 		if n, ok := v.w.native.(*webViewNative); ok {
 			n.web.Focus()
+		}
+	})
+}
+
+// Posse：Blur 将嵌入式 WebView 的键盘焦点交回宿主 surface（如弹出查找条或开启原生遮罩拾取时）。
+func (v *WebView) Blur() {
+	onMain(func() {
+		if n, ok := v.w.native.(*webViewNative); ok {
+			n.web.Blur()
 		}
 	})
 }
@@ -361,9 +374,12 @@ func (n *webViewNative) SetUserAgent(ua string) { n.web.SetUserAgent(ua) }
 func (n *webViewNative) UserAgent() string      { return n.web.UserAgent() }
 func (n *webViewNative) ProcessID() int         { return n.web.ProcessID() }
 func (n *webViewNative) IsAudible() bool        { return n.web.IsAudible() }
-func (n *webViewNative) SetAudioMuted(v bool)   { n.web.SetAudioMuted(v) }
-func (n *webViewNative) IsAudioMuted() bool     { return n.web.IsAudioMuted() }
-func (n *webViewNative) SessionState() []byte   { return n.web.SessionState() }
+func (n *webViewNative) EstimatedProgress() float64 {
+	return n.web.EstimatedProgress()
+}
+func (n *webViewNative) SetAudioMuted(v bool) { n.web.SetAudioMuted(v) }
+func (n *webViewNative) IsAudioMuted() bool   { return n.web.IsAudioMuted() }
+func (n *webViewNative) SessionState() []byte { return n.web.SessionState() }
 func (n *webViewNative) RestoreSessionState(state []byte) bool {
 	return n.web.RestoreSessionState(state)
 }

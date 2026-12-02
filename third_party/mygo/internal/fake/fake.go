@@ -518,9 +518,10 @@ type Window struct {
 	zoom      float64
 	closed    bool
 	devtools  bool
-	pid       int  // SetProcessID
-	audible   bool // SetAudible
-	muted     bool // SetAudioMuted
+	pid       int     // SetProcessID
+	audible   bool    // SetAudible
+	progress  float64 // Posse: SetProgress
+	muted     bool    // SetAudioMuted
 	// capture is the page's capture of each kind (SetCapture).
 	capture [platform.CaptureDisplay + 1]platform.CaptureState
 	pip     bool // TogglePictureInPicture
@@ -745,6 +746,7 @@ func (w *Window) SetUserAgent(string)                {}
 func (w *Window) UserAgent() string                  { return "fake" }
 func (w *Window) ProcessID() int                     { w.mu.Lock(); defer w.mu.Unlock(); return w.pid }
 func (w *Window) IsAudible() bool                    { w.mu.Lock(); defer w.mu.Unlock(); return w.audible }
+func (w *Window) EstimatedProgress() float64         { w.mu.Lock(); defer w.mu.Unlock(); return w.progress }
 func (w *Window) SetAudioMuted(v bool)               { w.mu.Lock(); w.muted = v; w.mu.Unlock() }
 func (w *Window) IsAudioMuted() bool                 { w.mu.Lock(); defer w.mu.Unlock(); return w.muted }
 func (w *Window) OpenDevTools()                      { w.mu.Lock(); w.devtools = true; w.mu.Unlock() }
@@ -808,6 +810,14 @@ func (w *Window) SetAudible(v bool) {
 	w.audible = v
 	w.mu.Unlock()
 	w.H.AudibleChanged(v)
+}
+
+// Posse：SetProgress 设置加载进度并通知处理器。
+func (w *Window) SetProgress(v float64) {
+	w.mu.Lock()
+	w.progress = v
+	w.mu.Unlock()
+	w.H.ProgressChanged(v)
 }
 
 // SetCapture sets the page's capture of kind (CaptureState) and reports

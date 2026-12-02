@@ -1026,6 +1026,13 @@ func (w *window) Focus() {
 }
 
 func (w *window) Blur() {
+	if w.host != nil {
+		// Posse：嵌入式 WebView 失焦时将焦点交回宿主 surface。
+		if w.host.surface != nil && w.host.surface.hwnd != 0 {
+			procSetFocus.Call(w.host.surface.hwnd)
+		}
+		return
+	}
 	const gwHwndNext = 2
 	next, _, _ := procGetNextWindow.Call(w.hwnd, gwHwndNext)
 	if next != 0 {

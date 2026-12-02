@@ -33,12 +33,18 @@ func (s *surface) NewWebView(o *platform.WindowOptions, h platform.WindowHandler
 	v := &window{b: b, h: h, opts: o, win: host.win, host: host, downloads: map[id][2]string{}}
 	withPool(func() {
 		v.delegate = alloc("MyGoWindowDelegate")
-		v.createWebView(NSRect{})
+		// Posse：后台标签可带初始尺寸，避免 0×0 视口导致响应式布局塌缩。
+		initFrame := NSRect{}
+		if o.Width > 0 && o.Height > 0 {
+			initFrame.Size = NSSize{Width: float64(o.Width), Height: float64(o.Height)}
+		}
+		v.createWebView(initFrame)
 		send(v.web, "setAutoresizingMask:", 0)
 		v.clip = msgInitRect(send(class("MyGoClipView"), "alloc"), sel("initWithFrame:"), NSRect{})
 		send(v.clip, "setWantsLayer:", 1)
 		send(send(v.clip, "layer"), "setMasksToBounds:", 1)
-		send(v.clip, "setAutoresizingMask:", nsViewMinYMargin)
+		// Posse：禁自动伸缩掩码（由 PlaceWebViews 在同一 CATransaction 精准写入 frame），避免宿主高度变化时 AppKit 私自偏移与缓存失配。
+		send(v.clip, "setAutoresizingMask:", 0)
 		send(v.clip, "setHidden:", 1)
 		if o.BackgroundColor != nil && !o.Transparent {
 			v.clipBackground(*o.BackgroundColor)
@@ -68,6 +74,9 @@ func (s *surface) PlaceWebViews(views []platform.WebViewPlacement) {
 		return
 	}
 	s.placed = append(s.placed[:0], views...)
+	if len(views) == 0 {
+		s.overWeb = false
+	}
 	height := msgRect(host.view, sel("bounds")).Size.Height
 	shown := make([]*window, 0, len(views))
 	withPool(func() {
@@ -77,9 +86,20 @@ func (s *surface) PlaceWebViews(views []platform.WebViewPlacement) {
 				continue
 			}
 			c, f := p.Clip, p.Frame
-			msgSetRect(v.clip, sel("setFrame:"), NSRect{Origin: NSPoint{c.X, height - c.Y - c.H}, Size: NSSize{c.W, c.H}})
-			// The clip view is flipped.
-			msgSetRect(v.web, sel("setFrame:"), NSRect{Origin: NSPoint{f.X - c.X, f.Y - c.Y}, Size: NSSize{f.W, f.H}})
+			clipRect := NSRect{Origin: NSPoint{c.X, height - c.Y - c.H}, Size: NSSize{c.W, c.H}}
+			webRect := NSRect{Origin: NSPoint{f.X - c.X, f.Y - c.Y}, Size: NSSize{f.W, f.H}}
+			// Posse：仅矩形或宿主高度确实变化时才调 setFrame:，避免每帧无意义触发布局打断 WKWebView 惯性滚动。
+			if !v.placedValid || v.placedHostH != height || v.placedClip != clipRect {
+				msgSetRect(v.clip, sel("setFrame:"), clipRect)
+				v.placedClip = clipRect
+			}
+			if !v.placedValid || v.placedWeb != webRect {
+				// The clip view is flipped.
+				msgSetRect(v.web, sel("setFrame:"), webRect)
+				v.placedWeb = webRect
+			}
+			v.placedHostH = height
+			v.placedValid = true
 			if sendBool(v.clip, "isHidden") {
 				send(v.clip, "setHidden:", 0)
 			}
@@ -93,10 +113,16 @@ func (s *surface) PlaceWebViews(views []platform.WebViewPlacement) {
 					send(host.win, "makeFirstResponder:", uintptr(s.view))
 				}
 				send(v.clip, "setHidden:", 1)
+				v.placedValid = false
 			}
 		}
 		s.stackWebViews(shown)
 	})
+	// Posse：若此前指针在 WebView 上被跳过移动，而本帧被遮罩/菜单/弹框新覆盖，立即补发一次当前真实坐标刷新 UI 悬停与拾取。
+	if s.overWeb && s.hasLastMouse && s.webViewAt(s.lastMouseX, s.lastMouseY) == nil {
+		s.overWeb = false
+		s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: s.lastMouseX, Y: s.lastMouseY})
+	}
 }
 
 // stackWebViews puts the clip views of the web views shown in the order
@@ -237,7 +263,9 @@ func (w *window) closeWebView() {
 			send(w.win, "makeFirstResponder:", uintptr(w.host.surface.view))
 		}
 		w.stopObserving()
-		send(w.ucc, "removeScriptMessageHandlerForName:", uintptr(nsString("mygo")))
+		if !w.opts.NoBridge {
+			send(w.ucc, "removeScriptMessageHandlerForName:", uintptr(nsString("mygo")))
+		}
 		if w.opts.PictureInPicture {
 			send(w.ucc, "removeScriptMessageHandlerForName:", uintptr(nsString(pipHandler)))
 		}

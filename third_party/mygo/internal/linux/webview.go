@@ -358,7 +358,9 @@ func (w *window) closeWebView() {
 	if gtkWidgetHasFocus(w.web) && w.host.surface != nil {
 		gtkWidgetGrabFocus(w.host.surface.area)
 	}
-	webkitUserContentManagerUnregisterHandler(w.ucm, cs("mygo"))
+	if !w.opts.NoBridge {
+		webkitUserContentManagerUnregisterHandler(w.ucm, cs("mygo"))
+	}
 	webkitUserContentManagerRemoveAllScripts(w.ucm)
 	gtkWidgetDestroy(w.web)
 	gObjectUnref(w.ucm)
