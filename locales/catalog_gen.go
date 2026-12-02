@@ -17181,6 +17181,22 @@ func (msgs Messages) KeysNewTerminalLabel() string {
 	return Catalog.Format(msgs.locale, "keysNewTerminalLabel", nil)
 }
 
+// KeysNewWebLabel says "New Web Page"
+// in the language the app shows.
+//
+// Keyboard Shortcuts settings and command palette: label for opening a new
+// blank web tab.
+func KeysNewWebLabel() string { return In(i18n.Locale()).KeysNewWebLabel() }
+
+// KeysNewWebLabel says "New Web Page"
+// in the language of msgs.
+//
+// Keyboard Shortcuts settings and command palette: label for opening a new
+// blank web tab.
+func (msgs Messages) KeysNewWebLabel() string {
+	return Catalog.Format(msgs.locale, "keysNewWebLabel", nil)
+}
+
 // KeysNewWorkspaceLabel says "New Workspace"
 // in the language the app shows.
 //
@@ -20147,6 +20163,20 @@ func MenuCloseTab() string { return In(i18n.Locale()).MenuCloseTab() }
 // File menu item: closes the current tab.
 func (msgs Messages) MenuCloseTab() string {
 	return Catalog.Format(msgs.locale, "menuCloseTab", nil)
+}
+
+// MenuNewWeb says "New Web Page"
+// in the language the app shows.
+//
+// File menu item: opens a new blank web tab.
+func MenuNewWeb() string { return In(i18n.Locale()).MenuNewWeb() }
+
+// MenuNewWeb says "New Web Page"
+// in the language of msgs.
+//
+// File menu item: opens a new blank web tab.
+func (msgs Messages) MenuNewWeb() string {
+	return Catalog.Format(msgs.locale, "menuNewWeb", nil)
 }
 
 // MenuFile says "File"
@@ -31033,6 +31063,20 @@ func (msgs Messages) WebTabName() string {
 	return Catalog.Format(msgs.locale, "webTabName", nil)
 }
 
+// WebEmptyHint says "Enter a URL above and press Return (e.g. localhost:3000)"
+// in the language the app shows.
+//
+// Placeholder guidance inside a newly opened blank web tab.
+func WebEmptyHint() string { return In(i18n.Locale()).WebEmptyHint() }
+
+// WebEmptyHint says "Enter a URL above and press Return (e.g. localhost:3000)"
+// in the language of msgs.
+//
+// Placeholder guidance inside a newly opened blank web tab.
+func (msgs Messages) WebEmptyHint() string {
+	return Catalog.Format(msgs.locale, "webEmptyHint", nil)
+}
+
 // WebUnavailable says "Web pages can’t be opened here"
 // in the language the app shows.
 //
@@ -31045,6 +31089,808 @@ func WebUnavailable() string { return In(i18n.Locale()).WebUnavailable() }
 // Web tab message when no window can host a web view.
 func (msgs Messages) WebUnavailable() string {
 	return Catalog.Format(msgs.locale, "webUnavailable", nil)
+}
+
+// MenuWebDevTools says "Web Inspector"
+// in the language the app shows.
+//
+// View menu item: toggle Web Inspector for the active web tab.
+func MenuWebDevTools() string { return In(i18n.Locale()).MenuWebDevTools() }
+
+// MenuWebDevTools says "Web Inspector"
+// in the language of msgs.
+//
+// View menu item: toggle Web Inspector for the active web tab.
+func (msgs Messages) MenuWebDevTools() string {
+	return Catalog.Format(msgs.locale, "menuWebDevTools", nil)
+}
+
+// MenuWebFind says "Find in Page"
+// in the language the app shows.
+//
+// View menu item: open the find bar in the active web tab.
+func MenuWebFind() string { return In(i18n.Locale()).MenuWebFind() }
+
+// MenuWebFind says "Find in Page"
+// in the language of msgs.
+//
+// View menu item: open the find bar in the active web tab.
+func (msgs Messages) MenuWebFind() string {
+	return Catalog.Format(msgs.locale, "menuWebFind", nil)
+}
+
+// MenuWebInspect says "Pick Element"
+// in the language the app shows.
+//
+// View menu item: toggle element picker mode in the active web tab.
+func MenuWebInspect() string { return In(i18n.Locale()).MenuWebInspect() }
+
+// MenuWebInspect says "Pick Element"
+// in the language of msgs.
+//
+// View menu item: toggle element picker mode in the active web tab.
+func (msgs Messages) MenuWebInspect() string {
+	return Catalog.Format(msgs.locale, "menuWebInspect", nil)
+}
+
+// MenuZoomIn says "Zoom In"
+// in the language the app shows.
+//
+// View menu item: zoom in the active view or web page.
+func MenuZoomIn() string { return In(i18n.Locale()).MenuZoomIn() }
+
+// MenuZoomIn says "Zoom In"
+// in the language of msgs.
+//
+// View menu item: zoom in the active view or web page.
+func (msgs Messages) MenuZoomIn() string {
+	return Catalog.Format(msgs.locale, "menuZoomIn", nil)
+}
+
+// MenuZoomOut says "Zoom Out"
+// in the language the app shows.
+//
+// View menu item: zoom out the active view or web page.
+func MenuZoomOut() string { return In(i18n.Locale()).MenuZoomOut() }
+
+// MenuZoomOut says "Zoom Out"
+// in the language of msgs.
+//
+// View menu item: zoom out the active view or web page.
+func (msgs Messages) MenuZoomOut() string {
+	return Catalog.Format(msgs.locale, "menuZoomOut", nil)
+}
+
+// MenuZoomReset says "Actual Size"
+// in the language the app shows.
+//
+// View menu item: reset zoom of the active view or web page.
+func MenuZoomReset() string { return In(i18n.Locale()).MenuZoomReset() }
+
+// MenuZoomReset says "Actual Size"
+// in the language of msgs.
+//
+// View menu item: reset zoom of the active view or web page.
+func (msgs Messages) MenuZoomReset() string {
+	return Catalog.Format(msgs.locale, "menuZoomReset", nil)
+}
+
+// KeysWebDevToolsLabel says "Toggle Web Inspector"
+// in the language the app shows.
+//
+// Keyboard Shortcuts settings: label for WebDevToolsLabel.
+func KeysWebDevToolsLabel() string { return In(i18n.Locale()).KeysWebDevToolsLabel() }
+
+// KeysWebDevToolsLabel says "Toggle Web Inspector"
+// in the language of msgs.
+//
+// Keyboard Shortcuts settings: label for WebDevToolsLabel.
+func (msgs Messages) KeysWebDevToolsLabel() string {
+	return Catalog.Format(msgs.locale, "keysWebDevToolsLabel", nil)
+}
+
+// KeysWebDevToolsNote says "Listed in the View menu; opens or closes Web Inspector for the active web tab."
+// in the language the app shows.
+//
+// Keyboard Shortcuts settings: explanation for WebDevToolsNote.
+func KeysWebDevToolsNote() string { return In(i18n.Locale()).KeysWebDevToolsNote() }
+
+// KeysWebDevToolsNote says "Listed in the View menu; opens or closes Web Inspector for the active web tab."
+// in the language of msgs.
+//
+// Keyboard Shortcuts settings: explanation for WebDevToolsNote.
+func (msgs Messages) KeysWebDevToolsNote() string {
+	return Catalog.Format(msgs.locale, "keysWebDevToolsNote", nil)
+}
+
+// KeysWebFindLabel says "Find in Web Page"
+// in the language the app shows.
+//
+// Keyboard Shortcuts settings: label for WebFindLabel.
+func KeysWebFindLabel() string { return In(i18n.Locale()).KeysWebFindLabel() }
+
+// KeysWebFindLabel says "Find in Web Page"
+// in the language of msgs.
+//
+// Keyboard Shortcuts settings: label for WebFindLabel.
+func (msgs Messages) KeysWebFindLabel() string {
+	return Catalog.Format(msgs.locale, "keysWebFindLabel", nil)
+}
+
+// KeysWebFindNote says "Listed in the View menu when a web tab is active."
+// in the language the app shows.
+//
+// Keyboard Shortcuts settings: explanation for WebFindNote.
+func KeysWebFindNote() string { return In(i18n.Locale()).KeysWebFindNote() }
+
+// KeysWebFindNote says "Listed in the View menu when a web tab is active."
+// in the language of msgs.
+//
+// Keyboard Shortcuts settings: explanation for WebFindNote.
+func (msgs Messages) KeysWebFindNote() string {
+	return Catalog.Format(msgs.locale, "keysWebFindNote", nil)
+}
+
+// KeysWebInspectLabel says "Pick Element in Web Page"
+// in the language the app shows.
+//
+// Keyboard Shortcuts settings: label for WebInspectLabel.
+func KeysWebInspectLabel() string { return In(i18n.Locale()).KeysWebInspectLabel() }
+
+// KeysWebInspectLabel says "Pick Element in Web Page"
+// in the language of msgs.
+//
+// Keyboard Shortcuts settings: label for WebInspectLabel.
+func (msgs Messages) KeysWebInspectLabel() string {
+	return Catalog.Format(msgs.locale, "keysWebInspectLabel", nil)
+}
+
+// KeysWebInspectNote says "Listed in the View menu; toggles element inspection in the active web tab."
+// in the language the app shows.
+//
+// Keyboard Shortcuts settings: explanation for WebInspectNote.
+func KeysWebInspectNote() string { return In(i18n.Locale()).KeysWebInspectNote() }
+
+// KeysWebInspectNote says "Listed in the View menu; toggles element inspection in the active web tab."
+// in the language of msgs.
+//
+// Keyboard Shortcuts settings: explanation for WebInspectNote.
+func (msgs Messages) KeysWebInspectNote() string {
+	return Catalog.Format(msgs.locale, "keysWebInspectNote", nil)
+}
+
+// WebMore says "More Actions"
+// in the language the app shows.
+//
+// Web tab toolbar: tooltip of the overflow actions menu button.
+func WebMore() string { return In(i18n.Locale()).WebMore() }
+
+// WebMore says "More Actions"
+// in the language of msgs.
+//
+// Web tab toolbar: tooltip of the overflow actions menu button.
+func (msgs Messages) WebMore() string {
+	return Catalog.Format(msgs.locale, "webMore", nil)
+}
+
+// WebDevTools says "Web Inspector"
+// in the language the app shows.
+//
+// Web tab overflow menu: toggle Web Inspector.
+func WebDevTools() string { return In(i18n.Locale()).WebDevTools() }
+
+// WebDevTools says "Web Inspector"
+// in the language of msgs.
+//
+// Web tab overflow menu: toggle Web Inspector.
+func (msgs Messages) WebDevTools() string {
+	return Catalog.Format(msgs.locale, "webDevTools", nil)
+}
+
+// WebZoomReset says "Reset Zoom ({percent}%)"
+// in the language the app shows.
+//
+// Web tab address bar chip: tooltip to reset page zoom.
+func WebZoomReset(percent int) string { return In(i18n.Locale()).WebZoomReset(percent) }
+
+// WebZoomReset says "Reset Zoom ({percent}%)"
+// in the language of msgs.
+//
+// Web tab address bar chip: tooltip to reset page zoom.
+func (msgs Messages) WebZoomReset(percent int) string {
+	return Catalog.Format(msgs.locale, "webZoomReset", map[string]any{"percent": percent})
+}
+
+// WebCrashedTitle says "Page Crashed"
+// in the language the app shows.
+//
+// Web tab: title shown when the WebKit content process terminates
+// unexpectedly.
+func WebCrashedTitle() string { return In(i18n.Locale()).WebCrashedTitle() }
+
+// WebCrashedTitle says "Page Crashed"
+// in the language of msgs.
+//
+// Web tab: title shown when the WebKit content process terminates
+// unexpectedly.
+func (msgs Messages) WebCrashedTitle() string {
+	return Catalog.Format(msgs.locale, "webCrashedTitle", nil)
+}
+
+// WebCrashedDesc says "The web content process terminated unexpectedly."
+// in the language the app shows.
+//
+// Web tab: description shown when the WebKit content process terminates
+// unexpectedly.
+func WebCrashedDesc() string { return In(i18n.Locale()).WebCrashedDesc() }
+
+// WebCrashedDesc says "The web content process terminated unexpectedly."
+// in the language of msgs.
+//
+// Web tab: description shown when the WebKit content process terminates
+// unexpectedly.
+func (msgs Messages) WebCrashedDesc() string {
+	return Catalog.Format(msgs.locale, "webCrashedDesc", nil)
+}
+
+// WebAutoRetry says "Waiting for {addr} to start…"
+// in the language the app shows.
+//
+// Web tab load failure view: note shown while probing a loopback dev
+// server.
+func WebAutoRetry(addr string) string { return In(i18n.Locale()).WebAutoRetry(addr) }
+
+// WebAutoRetry says "Waiting for {addr} to start…"
+// in the language of msgs.
+//
+// Web tab load failure view: note shown while probing a loopback dev
+// server.
+func (msgs Messages) WebAutoRetry(addr string) string {
+	return Catalog.Format(msgs.locale, "webAutoRetry", map[string]any{"addr": addr})
+}
+
+// WebCertLoopbackHint says "Self-signed certificate on loopback address. SHA-256 fingerprint: {fingerprint}"
+// in the language the app shows.
+//
+// Web tab certificate failure view: loopback self-signed certificate
+// notice.
+func WebCertLoopbackHint(fingerprint string) string {
+	return In(i18n.Locale()).WebCertLoopbackHint(fingerprint)
+}
+
+// WebCertLoopbackHint says "Self-signed certificate on loopback address. SHA-256 fingerprint: {fingerprint}"
+// in the language of msgs.
+//
+// Web tab certificate failure view: loopback self-signed certificate
+// notice.
+func (msgs Messages) WebCertLoopbackHint(fingerprint string) string {
+	return Catalog.Format(msgs.locale, "webCertLoopbackHint", map[string]any{"fingerprint": fingerprint})
+}
+
+// WebCertLocalHint says "Untrusted certificate on local network. Verify the SHA-256 fingerprint before continuing: {fingerprint}"
+// in the language the app shows.
+//
+// Web tab certificate failure view: local network certificate warning
+// requiring fingerprint check.
+func WebCertLocalHint(fingerprint string) string {
+	return In(i18n.Locale()).WebCertLocalHint(fingerprint)
+}
+
+// WebCertLocalHint says "Untrusted certificate on local network. Verify the SHA-256 fingerprint before continuing: {fingerprint}"
+// in the language of msgs.
+//
+// Web tab certificate failure view: local network certificate warning
+// requiring fingerprint check.
+func (msgs Messages) WebCertLocalHint(fingerprint string) string {
+	return Catalog.Format(msgs.locale, "webCertLocalHint", map[string]any{"fingerprint": fingerprint})
+}
+
+// WebCertTrustReload says "Trust for This Session & Reload"
+// in the language the app shows.
+//
+// Web tab certificate failure button: trust the certificate fingerprint in
+// memory and reload.
+func WebCertTrustReload() string { return In(i18n.Locale()).WebCertTrustReload() }
+
+// WebCertTrustReload says "Trust for This Session & Reload"
+// in the language of msgs.
+//
+// Web tab certificate failure button: trust the certificate fingerprint in
+// memory and reload.
+func (msgs Messages) WebCertTrustReload() string {
+	return Catalog.Format(msgs.locale, "webCertTrustReload", nil)
+}
+
+// WebCertSubresourceHint says "Blocked untrusted certificate on {host} ({fingerprint})"
+// in the language the app shows.
+//
+// Web tab banner when a subresource TLS certificate on loopback/local
+// network was rejected.
+func WebCertSubresourceHint(host string, fingerprint string) string {
+	return In(i18n.Locale()).WebCertSubresourceHint(host, fingerprint)
+}
+
+// WebCertSubresourceHint says "Blocked untrusted certificate on {host} ({fingerprint})"
+// in the language of msgs.
+//
+// Web tab banner when a subresource TLS certificate on loopback/local
+// network was rejected.
+func (msgs Messages) WebCertSubresourceHint(host string, fingerprint string) string {
+	return Catalog.Format(msgs.locale, "webCertSubresourceHint", map[string]any{"host": host, "fingerprint": fingerprint})
+}
+
+// WebPermPrompt says "{origin} requested {permission} permission."
+// in the language the app shows.
+//
+// Web tab banner shown when a page requests a permission.
+func WebPermPrompt(origin string, permission string) string {
+	return In(i18n.Locale()).WebPermPrompt(origin, permission)
+}
+
+// WebPermPrompt says "{origin} requested {permission} permission."
+// in the language of msgs.
+//
+// Web tab banner shown when a page requests a permission.
+func (msgs Messages) WebPermPrompt(origin string, permission string) string {
+	return Catalog.Format(msgs.locale, "webPermPrompt", map[string]any{"origin": origin, "permission": permission})
+}
+
+// WebPermGeolocation says "location"
+// in the language the app shows.
+//
+// Web permission name: geolocation.
+func WebPermGeolocation() string { return In(i18n.Locale()).WebPermGeolocation() }
+
+// WebPermGeolocation says "location"
+// in the language of msgs.
+//
+// Web permission name: geolocation.
+func (msgs Messages) WebPermGeolocation() string {
+	return Catalog.Format(msgs.locale, "webPermGeolocation", nil)
+}
+
+// WebPermNotifications says "notifications"
+// in the language the app shows.
+//
+// Web permission name: notifications.
+func WebPermNotifications() string { return In(i18n.Locale()).WebPermNotifications() }
+
+// WebPermNotifications says "notifications"
+// in the language of msgs.
+//
+// Web permission name: notifications.
+func (msgs Messages) WebPermNotifications() string {
+	return Catalog.Format(msgs.locale, "webPermNotifications", nil)
+}
+
+// WebPermAllow says "Allow & Reload"
+// in the language the app shows.
+//
+// Web tab permission banner button to grant and reload.
+func WebPermAllow() string { return In(i18n.Locale()).WebPermAllow() }
+
+// WebPermAllow says "Allow & Reload"
+// in the language of msgs.
+//
+// Web tab permission banner button to grant and reload.
+func (msgs Messages) WebPermAllow() string {
+	return Catalog.Format(msgs.locale, "webPermAllow", nil)
+}
+
+// WebPermDeny says "Dismiss"
+// in the language the app shows.
+//
+// Web tab permission banner button to dismiss.
+func WebPermDeny() string { return In(i18n.Locale()).WebPermDeny() }
+
+// WebPermDeny says "Dismiss"
+// in the language of msgs.
+//
+// Web tab permission banner button to dismiss.
+func (msgs Messages) WebPermDeny() string {
+	return Catalog.Format(msgs.locale, "webPermDeny", nil)
+}
+
+// WebDownloadSaved says "Saved {name}"
+// in the language the app shows.
+//
+// Web tab banner when a file download completes.
+func WebDownloadSaved(name string) string { return In(i18n.Locale()).WebDownloadSaved(name) }
+
+// WebDownloadSaved says "Saved {name}"
+// in the language of msgs.
+//
+// Web tab banner when a file download completes.
+func (msgs Messages) WebDownloadSaved(name string) string {
+	return Catalog.Format(msgs.locale, "webDownloadSaved", map[string]any{"name": name})
+}
+
+// WebDownloadFailed says "Download failed: {err}"
+// in the language the app shows.
+//
+// Web tab banner when a file download fails.
+func WebDownloadFailed(err string) string { return In(i18n.Locale()).WebDownloadFailed(err) }
+
+// WebDownloadFailed says "Download failed: {err}"
+// in the language of msgs.
+//
+// Web tab banner when a file download fails.
+func (msgs Messages) WebDownloadFailed(err string) string {
+	return Catalog.Format(msgs.locale, "webDownloadFailed", map[string]any{"err": err})
+}
+
+// WebDownloadReveal says "Reveal in Finder"
+// in the language the app shows.
+//
+// Web tab download banner button to reveal the downloaded file.
+func WebDownloadReveal() string { return In(i18n.Locale()).WebDownloadReveal() }
+
+// WebDownloadReveal says "Reveal in Finder"
+// in the language of msgs.
+//
+// Web tab download banner button to reveal the downloaded file.
+func (msgs Messages) WebDownloadReveal() string {
+	return Catalog.Format(msgs.locale, "webDownloadReveal", nil)
+}
+
+// WebFindPlaceholder says "Find in page…"
+// in the language the app shows.
+//
+// Web tab find bar: search input placeholder.
+func WebFindPlaceholder() string { return In(i18n.Locale()).WebFindPlaceholder() }
+
+// WebFindPlaceholder says "Find in page…"
+// in the language of msgs.
+//
+// Web tab find bar: search input placeholder.
+func (msgs Messages) WebFindPlaceholder() string {
+	return Catalog.Format(msgs.locale, "webFindPlaceholder", nil)
+}
+
+// WebFindCount says "{active}/{total}"
+// in the language the app shows.
+//
+// Web tab find bar: active match index and total match count.
+func WebFindCount(active int, total int) string { return In(i18n.Locale()).WebFindCount(active, total) }
+
+// WebFindCount says "{active}/{total}"
+// in the language of msgs.
+//
+// Web tab find bar: active match index and total match count.
+func (msgs Messages) WebFindCount(active int, total int) string {
+	return Catalog.Format(msgs.locale, "webFindCount", map[string]any{"active": active, "total": total})
+}
+
+// WebFindNoMatches says "No matches"
+// in the language the app shows.
+//
+// Web tab find bar: shown when query has zero matches.
+func WebFindNoMatches() string { return In(i18n.Locale()).WebFindNoMatches() }
+
+// WebFindNoMatches says "No matches"
+// in the language of msgs.
+//
+// Web tab find bar: shown when query has zero matches.
+func (msgs Messages) WebFindNoMatches() string {
+	return Catalog.Format(msgs.locale, "webFindNoMatches", nil)
+}
+
+// WebFindPrev says "Previous Match"
+// in the language the app shows.
+//
+// Web tab find bar: previous match button tooltip.
+func WebFindPrev() string { return In(i18n.Locale()).WebFindPrev() }
+
+// WebFindPrev says "Previous Match"
+// in the language of msgs.
+//
+// Web tab find bar: previous match button tooltip.
+func (msgs Messages) WebFindPrev() string {
+	return Catalog.Format(msgs.locale, "webFindPrev", nil)
+}
+
+// WebFindNext says "Next Match"
+// in the language the app shows.
+//
+// Web tab find bar: next match button tooltip.
+func WebFindNext() string { return In(i18n.Locale()).WebFindNext() }
+
+// WebFindNext says "Next Match"
+// in the language of msgs.
+//
+// Web tab find bar: next match button tooltip.
+func (msgs Messages) WebFindNext() string {
+	return Catalog.Format(msgs.locale, "webFindNext", nil)
+}
+
+// WebFindMatchCase says "Match Case"
+// in the language the app shows.
+//
+// Web tab find bar: case sensitive toggle tooltip.
+func WebFindMatchCase() string { return In(i18n.Locale()).WebFindMatchCase() }
+
+// WebFindMatchCase says "Match Case"
+// in the language of msgs.
+//
+// Web tab find bar: case sensitive toggle tooltip.
+func (msgs Messages) WebFindMatchCase() string {
+	return Catalog.Format(msgs.locale, "webFindMatchCase", nil)
+}
+
+// WebDrawerToggle says "Developer Drawer"
+// in the language the app shows.
+//
+// Web tab toolbar: toggle button for the bottom developer drawer.
+func WebDrawerToggle() string { return In(i18n.Locale()).WebDrawerToggle() }
+
+// WebDrawerToggle says "Developer Drawer"
+// in the language of msgs.
+//
+// Web tab toolbar: toggle button for the bottom developer drawer.
+func (msgs Messages) WebDrawerToggle() string {
+	return Catalog.Format(msgs.locale, "webDrawerToggle", nil)
+}
+
+// WebDrawerConsole says "Console & Errors"
+// in the language the app shows.
+//
+// Web developer drawer tab: console logs and failed requests.
+func WebDrawerConsole() string { return In(i18n.Locale()).WebDrawerConsole() }
+
+// WebDrawerConsole says "Console & Errors"
+// in the language of msgs.
+//
+// Web developer drawer tab: console logs and failed requests.
+func (msgs Messages) WebDrawerConsole() string {
+	return Catalog.Format(msgs.locale, "webDrawerConsole", nil)
+}
+
+// WebDrawerElement says "Element"
+// in the language the app shows.
+//
+// Web developer drawer tab: inspected element details.
+func WebDrawerElement() string { return In(i18n.Locale()).WebDrawerElement() }
+
+// WebDrawerElement says "Element"
+// in the language of msgs.
+//
+// Web developer drawer tab: inspected element details.
+func (msgs Messages) WebDrawerElement() string {
+	return Catalog.Format(msgs.locale, "webDrawerElement", nil)
+}
+
+// WebDrawerClear says "Clear"
+// in the language the app shows.
+//
+// Web developer drawer: clear console and failed requests.
+func WebDrawerClear() string { return In(i18n.Locale()).WebDrawerClear() }
+
+// WebDrawerClear says "Clear"
+// in the language of msgs.
+//
+// Web developer drawer: clear console and failed requests.
+func (msgs Messages) WebDrawerClear() string {
+	return Catalog.Format(msgs.locale, "webDrawerClear", nil)
+}
+
+// WebDrawerEmpty says "No console logs or failed requests yet."
+// in the language the app shows.
+//
+// Web developer drawer: empty state for console and failed requests.
+func WebDrawerEmpty() string { return In(i18n.Locale()).WebDrawerEmpty() }
+
+// WebDrawerEmpty says "No console logs or failed requests yet."
+// in the language of msgs.
+//
+// Web developer drawer: empty state for console and failed requests.
+func (msgs Messages) WebDrawerEmpty() string {
+	return Catalog.Format(msgs.locale, "webDrawerEmpty", nil)
+}
+
+// WebDrawerErrorsOnly says "Errors"
+// in the language the app shows.
+//
+// Web developer drawer: filter toggle to show errors and failed requests
+// only.
+func WebDrawerErrorsOnly() string { return In(i18n.Locale()).WebDrawerErrorsOnly() }
+
+// WebDrawerErrorsOnly says "Errors"
+// in the language of msgs.
+//
+// Web developer drawer: filter toggle to show errors and failed requests
+// only.
+func (msgs Messages) WebDrawerErrorsOnly() string {
+	return Catalog.Format(msgs.locale, "webDrawerErrorsOnly", nil)
+}
+
+// WebInspectPick says "Pick Element"
+// in the language the app shows.
+//
+// Web developer drawer: button to enter element picking mode.
+func WebInspectPick() string { return In(i18n.Locale()).WebInspectPick() }
+
+// WebInspectPick says "Pick Element"
+// in the language of msgs.
+//
+// Web developer drawer: button to enter element picking mode.
+func (msgs Messages) WebInspectPick() string {
+	return Catalog.Format(msgs.locale, "webInspectPick", nil)
+}
+
+// WebInspectHint says "Hover and click any element to inspect. Up/Down steps parent/child, Esc cancels."
+// in the language the app shows.
+//
+// Web element picker banner hint.
+func WebInspectHint() string { return In(i18n.Locale()).WebInspectHint() }
+
+// WebInspectHint says "Hover and click any element to inspect. Up/Down steps parent/child, Esc cancels."
+// in the language of msgs.
+//
+// Web element picker banner hint.
+func (msgs Messages) WebInspectHint() string {
+	return Catalog.Format(msgs.locale, "webInspectHint", nil)
+}
+
+// WebInspectEmpty says "Click Pick Element to capture DOM, styles and screenshot."
+// in the language the app shows.
+//
+// Web developer drawer element tab: empty state before picking an element.
+func WebInspectEmpty() string { return In(i18n.Locale()).WebInspectEmpty() }
+
+// WebInspectEmpty says "Click Pick Element to capture DOM, styles and screenshot."
+// in the language of msgs.
+//
+// Web developer drawer element tab: empty state before picking an element.
+func (msgs Messages) WebInspectEmpty() string {
+	return Catalog.Format(msgs.locale, "webInspectEmpty", nil)
+}
+
+// WebInspectParent says "Parent"
+// in the language the app shows.
+//
+// Web developer drawer element tab: move selection to parent element.
+func WebInspectParent() string { return In(i18n.Locale()).WebInspectParent() }
+
+// WebInspectParent says "Parent"
+// in the language of msgs.
+//
+// Web developer drawer element tab: move selection to parent element.
+func (msgs Messages) WebInspectParent() string {
+	return Catalog.Format(msgs.locale, "webInspectParent", nil)
+}
+
+// WebInspectChild says "Child"
+// in the language the app shows.
+//
+// Web developer drawer element tab: move selection to child element.
+func WebInspectChild() string { return In(i18n.Locale()).WebInspectChild() }
+
+// WebInspectChild says "Child"
+// in the language of msgs.
+//
+// Web developer drawer element tab: move selection to child element.
+func (msgs Messages) WebInspectChild() string {
+	return Catalog.Format(msgs.locale, "webInspectChild", nil)
+}
+
+// WebSendToTerm says "Send to Terminal"
+// in the language the app shows.
+//
+// Web developer drawer: button to paste selected context into the workspace
+// terminal.
+func WebSendToTerm() string { return In(i18n.Locale()).WebSendToTerm() }
+
+// WebSendToTerm says "Send to Terminal"
+// in the language of msgs.
+//
+// Web developer drawer: button to paste selected context into the workspace
+// terminal.
+func (msgs Messages) WebSendToTerm() string {
+	return Catalog.Format(msgs.locale, "webSendToTerm", nil)
+}
+
+// WebSendToTermTip says "Paste into {target} (without submitting)"
+// in the language the app shows.
+//
+// Web developer drawer: tooltip naming the target terminal.
+func WebSendToTermTip(target string) string { return In(i18n.Locale()).WebSendToTermTip(target) }
+
+// WebSendToTermTip says "Paste into {target} (without submitting)"
+// in the language of msgs.
+//
+// Web developer drawer: tooltip naming the target terminal.
+func (msgs Messages) WebSendToTermTip(target string) string {
+	return Catalog.Format(msgs.locale, "webSendToTermTip", map[string]any{"target": target})
+}
+
+// WebSendAllErrors says "Send Errors"
+// in the language the app shows.
+//
+// Web developer drawer: button to paste all current errors into the
+// terminal.
+func WebSendAllErrors() string { return In(i18n.Locale()).WebSendAllErrors() }
+
+// WebSendAllErrors says "Send Errors"
+// in the language of msgs.
+//
+// Web developer drawer: button to paste all current errors into the
+// terminal.
+func (msgs Messages) WebSendAllErrors() string {
+	return Catalog.Format(msgs.locale, "webSendAllErrors", nil)
+}
+
+// WebSendNoTerm says "No writable terminal in this workspace"
+// in the language the app shows.
+//
+// Web developer drawer: message when no writable terminal is available.
+func WebSendNoTerm() string { return In(i18n.Locale()).WebSendNoTerm() }
+
+// WebSendNoTerm says "No writable terminal in this workspace"
+// in the language of msgs.
+//
+// Web developer drawer: message when no writable terminal is available.
+func (msgs Messages) WebSendNoTerm() string {
+	return Catalog.Format(msgs.locale, "webSendNoTerm", nil)
+}
+
+// WebSendConfirmShellTitle says "Send to Shell Terminal?"
+// in the language the app shows.
+//
+// Confirmation dialog title when pasting web context into a plain shell
+// terminal.
+func WebSendConfirmShellTitle() string { return In(i18n.Locale()).WebSendConfirmShellTitle() }
+
+// WebSendConfirmShellTitle says "Send to Shell Terminal?"
+// in the language of msgs.
+//
+// Confirmation dialog title when pasting web context into a plain shell
+// terminal.
+func (msgs Messages) WebSendConfirmShellTitle() string {
+	return Catalog.Format(msgs.locale, "webSendConfirmShellTitle", nil)
+}
+
+// WebSendConfirmShellBody says "Target terminal {target} is not running an AI agent. Paste anyway?"
+// in the language the app shows.
+//
+// Confirmation dialog body when target terminal is not an AI agent.
+func WebSendConfirmShellBody(target string) string {
+	return In(i18n.Locale()).WebSendConfirmShellBody(target)
+}
+
+// WebSendConfirmShellBody says "Target terminal {target} is not running an AI agent. Paste anyway?"
+// in the language of msgs.
+//
+// Confirmation dialog body when target terminal is not an AI agent.
+func (msgs Messages) WebSendConfirmShellBody(target string) string {
+	return Catalog.Format(msgs.locale, "webSendConfirmShellBody", map[string]any{"target": target})
+}
+
+// WebSendConfirmPaste says "Paste"
+// in the language the app shows.
+//
+// Confirmation dialog confirm button for pasting into shell.
+func WebSendConfirmPaste() string { return In(i18n.Locale()).WebSendConfirmPaste() }
+
+// WebSendConfirmPaste says "Paste"
+// in the language of msgs.
+//
+// Confirmation dialog confirm button for pasting into shell.
+func (msgs Messages) WebSendConfirmPaste() string {
+	return Catalog.Format(msgs.locale, "webSendConfirmPaste", nil)
+}
+
+// WebSendSent says "Pasted into {target}"
+// in the language the app shows.
+//
+// Status hint after pasting web context into a terminal.
+func WebSendSent(target string) string { return In(i18n.Locale()).WebSendSent(target) }
+
+// WebSendSent says "Pasted into {target}"
+// in the language of msgs.
+//
+// Status hint after pasting web context into a terminal.
+func (msgs Messages) WebSendSent(target string) string {
+	return Catalog.Format(msgs.locale, "webSendSent", map[string]any{"target": target})
 }
 
 // DiscAddMember says "Add"

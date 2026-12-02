@@ -459,7 +459,7 @@ func (a *app) docArea(c *ui.Context, w *workspace, v *filesView, d *fileDoc, sco
 		if d.web.view == nil {
 			a.docMessage(c, v, d, d.errText(L(c)))
 		} else {
-			a.webView(c, d)
+			a.webView(c, w, d)
 		}
 		return
 	}

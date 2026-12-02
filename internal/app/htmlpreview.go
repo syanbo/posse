@@ -81,13 +81,16 @@ func (a *app) newHTMLPage(w *workspace, d *fileDoc) *htmlPage {
 	if a.win == nil {
 		return pg
 	}
-	wv, err := a.win.NewWebView(mygo.WebViewOptions{})
+	wv, err := a.win.NewWebView(mygo.WebViewOptions{
+		Page: mygo.PageOptions{NoBridge: true},
+	})
 	if err != nil {
 		pg.err = errtext.Text(err)
 		return pg
 	}
 	pg.view = wv
 	p := wv.Page()
+	p.SetPermissionHandler(func(mygo.PermissionRequest) bool { return false })
 	wsID, self := w.ID, filepath.Clean(d.path)
 	p.OnWillNavigate(func(e *mygo.NavigateEvent) {
 		// 页内锚点、页面自己刷新还是这个文件，照常跳
@@ -174,13 +177,16 @@ func (a *app) loadRemoteHTML(w *workspace, d *fileDoc, pg *htmlPage, root, path 
 		return
 	}
 	pg.resource = s
-	wv, err := a.win.NewWebView(mygo.WebViewOptions{})
+	wv, err := a.win.NewWebView(mygo.WebViewOptions{
+		Page: mygo.PageOptions{NoBridge: true},
+	})
 	if err != nil {
 		a.finishRemoteHTML(d, pg, s, err)
 		return
 	}
 	pg.pending = wv
 	p := wv.Page()
+	p.SetPermissionHandler(func(mygo.PermissionRequest) bool { return false })
 	p.OnPageTitleUpdated(func(e *mygo.TitleEvent) { e.PreventDefault() })
 	p.OnDidFailLoad(func(e *mygo.LoadError) {
 		a.update(func() { a.finishRemoteHTML(d, pg, s, e) })

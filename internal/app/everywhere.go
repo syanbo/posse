@@ -113,6 +113,7 @@ type paletteAction struct {
 
 var paletteActions = []paletteAction{
 	{id: "newTerminal", run: func(a *app, _ locales.Messages, w *workspace) { a.startTerminal(w.ID, "") }},
+	{id: "newWeb", run: func(a *app, _ locales.Messages, w *workspace) { a.openNewWeb(w) }},
 	{id: "newWorkspace", run: func(a *app, _ locales.Messages, _ *workspace) { a.openNewWorkspace() }},
 	{id: "newChat", run: func(a *app, m locales.Messages, _ *workspace) { a.openChat(m, true) }},
 	{id: "settings", run: func(a *app, _ locales.Messages, _ *workspace) { a.openSettings() }},

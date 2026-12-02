@@ -79,8 +79,8 @@ func (a *app) setWebDevice(wd *webDoc, id string, landscape bool) {
 		return
 	}
 	p := wd.view.Page()
-	if id == "" && wd.zoom != 0 && wd.zoom != 1 {
-		p.SetZoomFactor(1)
+	if id == "" && wd.zoom != 0 {
+		p.SetZoomFactor(wd.desiredPageZoom())
 	}
 	if id == "" {
 		wd.zoom = 0
@@ -91,10 +91,12 @@ func (a *app) setWebDevice(wd *webDoc, id string, landscape bool) {
 	}
 }
 
-// devUA 是机型的 UA，关掉手机预览时为空（用回 WebKit 默认的）。
+// devUA 是机型的 UA，关掉手机预览时返回标准桌面 Safari UA，避免回到缺 Safari/ 的默认 UA。
 func devUA(id string) string {
-	d, _ := deviceByID(id)
-	return d.ua
+	if d, ok := deviceByID(id); ok {
+		return d.ua
+	}
+	return desktopWebUA()
 }
 
 // toggleWebDevice 是 ⇧⌘M：开着就关，关着就用上次选的机型打开。
@@ -153,7 +155,14 @@ func (a *app) deviceStage(c *ui.Context, d *fileDoc) {
 		ui.Text(c, info).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
 		// 边框画在外面一层：画在网页视图上会占掉里面的宽度，页面就比机型窄两三个像素
 		ui.Box(c).Shrink(0).Padding(hairline).Background(colors(t).line).Children(func() {
-			ui.WebView(c.Key("web:"+d.path), wd.view).Width(vw).Height(vh)
+			ui.Box(c.Key("web-device-inner")).Width(vw).Height(vh).Children(func() {
+				if wd.view != nil {
+					ui.WebView(c.Key("web:"+d.path), wd.view).Fill()
+				}
+				if wd.dev.picking && wd.failed == "" && !wd.crashed {
+					a.webInspectOverlay(c, wd)
+				}
+			})
 		})
 	})
 }
@@ -186,6 +195,9 @@ func (a *app) currentHTMLPage() *htmlPage {
 
 // menuWeb 是 View 菜单的网页命令：当前不是网页标签、网页预览时什么也不做。
 func (a *app) menuWeb(action string) {
+	if owner := a.windowOwner(); owner != nil && owner.webModalOpen {
+		return
+	}
 	wd := a.currentWebDoc()
 	if wd == nil {
 		// 网页预览只有重新载入
@@ -203,13 +215,22 @@ func (a *app) menuWeb(action string) {
 	case "reload":
 		a.reloadWeb(wd)
 	case "hardReload":
-		if wd.firstURL != "" || wd.failed != "" {
+		if wd.url == "" {
+			return
+		}
+		if wd.firstURL != "" || wd.failed != "" || wd.crashed {
 			a.reloadWeb(wd)
 			return
 		}
 		wd.view.Page().ReloadIgnoringCache()
 	case "mobile":
 		a.toggleWebDevice(wd)
+	case "devtools":
+		a.toggleWebDevTools(wd)
+	case "find":
+		a.openWebFind(wd)
+	case "inspect":
+		a.toggleWebInspect(wd)
 	}
 }
 

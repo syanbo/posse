@@ -339,14 +339,19 @@ func cmdWebEval(e *env, args []string) error {
 func cmdWebScreenshot(e *env, args []string) error {
 	f := newWebFlags("web screenshot", 30*time.Second)
 	out := f.fs.String("o", "", "")
+	selector := f.fs.String("selector", "", "")
 	if _, err := parse(f.fs, args); err != nil {
 		return err
+	}
+	extra := map[string]any(nil)
+	if *selector != "" {
+		extra = map[string]any{"selector": *selector}
 	}
 	var r struct {
 		Tab int    `json:"tab"`
 		PNG []byte `json:"png"`
 	}
-	if err := e.callApp(*f.timeout, "web.screenshot", f.params(nil), &r); err != nil {
+	if err := e.callApp(*f.timeout, "web.screenshot", f.params(extra), &r); err != nil {
 		return err
 	}
 	path := *out
@@ -405,5 +410,119 @@ func cmdWebDevice(e *env, args []string) error {
 			return
 		}
 		fmt.Fprintf(e.out, "tab %d: %s %.0fx%.0f (reloading; run posse web wait)\n", r.Tab, r.Name, r.Width, r.Height)
+	})
+}
+
+func cmdWebErrors(e *env, args []string) error {
+	f := newWebFlags("web errors", 30*time.Second)
+	if _, err := parse(f.fs, args); err != nil {
+		return err
+	}
+	var r struct {
+		Logs []struct {
+			Level string `json:"level"`
+			Kind  string `json:"kind"`
+			Text  string `json:"text"`
+			Time  int64  `json:"time"`
+		} `json:"logs"`
+		FailedNet []struct {
+			Kind       string `json:"kind"`
+			Method     string `json:"method"`
+			URL        string `json:"url"`
+			Status     int    `json:"status"`
+			DurationMs int    `json:"durationMs"`
+			Preview    string `json:"preview"`
+			Error      string `json:"error"`
+			Time       int64  `json:"time"`
+		} `json:"failedNet"`
+	}
+	if err := e.webRun(f, "errors", nil, &r); err != nil {
+		return err
+	}
+	return e.emit(r, func() {
+		if len(r.Logs) == 0 && len(r.FailedNet) == 0 {
+			fmt.Fprintln(e.out, "(no console errors or failed requests since the page loaded)")
+			return
+		}
+		for _, l := range r.Logs {
+			fmt.Fprintf(e.out, "%s [error] %s\n", time.UnixMilli(l.Time).Format("15:04:05"), l.Text)
+		}
+		for _, n := range r.FailedNet {
+			status := "ERR"
+			if n.Status > 0 {
+				status = fmt.Sprintf("%d", n.Status)
+			}
+			fmt.Fprintf(e.out, "%s [%s %s %s] %s", time.UnixMilli(n.Time).Format("15:04:05"), n.Kind, n.Method, status, n.URL)
+			if n.Error != "" {
+				fmt.Fprintf(e.out, " — %s", n.Error)
+			}
+			fmt.Fprintln(e.out)
+			if n.Preview != "" {
+				fmt.Fprintf(e.out, "  %s\n", n.Preview)
+			}
+		}
+	})
+}
+
+func cmdWebNetwork(e *env, args []string) error {
+	f := newWebFlags("web network", 30*time.Second)
+	failed := f.fs.Bool("failed", true, "")
+	limit := f.fs.Int("limit", 100, "")
+	if _, err := parse(f.fs, args); err != nil {
+		return err
+	}
+	if !*failed {
+		return fmt.Errorf("posse web network only captures failed requests; use posse web devtools for full traffic")
+	}
+	var r []struct {
+		Kind       string `json:"kind"`
+		Method     string `json:"method"`
+		URL        string `json:"url"`
+		Status     int    `json:"status"`
+		DurationMs int    `json:"durationMs"`
+		Preview    string `json:"preview"`
+		Error      string `json:"error"`
+		Time       int64  `json:"time"`
+	}
+	if err := e.webRun(f, "network", []any{*limit}, &r); err != nil {
+		return err
+	}
+	return e.emit(r, func() {
+		if len(r) == 0 {
+			fmt.Fprintln(e.out, "(no failed requests since the page loaded)")
+			return
+		}
+		for _, n := range r {
+			status := "ERR"
+			if n.Status > 0 {
+				status = fmt.Sprintf("%d", n.Status)
+			}
+			fmt.Fprintf(e.out, "%s [%s %s %s] %dms  %s", time.UnixMilli(n.Time).Format("15:04:05"), n.Kind, n.Method, status, n.DurationMs, n.URL)
+			if n.Error != "" {
+				fmt.Fprintf(e.out, " — %s", n.Error)
+			}
+			fmt.Fprintln(e.out)
+			if n.Preview != "" {
+				fmt.Fprintf(e.out, "  %s\n", n.Preview)
+			}
+		}
+	})
+}
+
+func cmdWebDevTools(e *env, args []string) error {
+	f := newWebFlags("web devtools", 30*time.Second)
+	if _, err := parse(f.fs, args); err != nil {
+		return err
+	}
+	var r struct {
+		Tab    int  `json:"tab"`
+		Opened bool `json:"opened"`
+	}
+	return e.doApp(f, "web.devtools", f.params(nil), &r, func() {
+		state := "closed"
+		if r.Opened {
+			state = "opened"
+		}
+		fmt.Fprintf(e.out, "tab %d: devtools %s\n", r.Tab, state)
 	})
 }

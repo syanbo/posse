@@ -34,6 +34,7 @@ const (
 	scopeEditor                   // 编辑器里，交给 mygo 编辑器
 	scopeSystem                   // 系统菜单，只列出来
 	scopeAndroid                  // 焦点在安卓真机分栏时
+	scopeWeb                      // 当前是网页标签时
 )
 
 type keyGroup string
@@ -72,6 +73,7 @@ func k(mods ui.Modifiers, key ui.Key) keyCombo { return keyCombo{mods: mods, key
 // Posse 自己的快捷键。和编辑器的查找共用 editor.find 等几项，预览、Annotate 的查找栏跟着编辑器的改。
 var posseKeys = []keyAction{
 	{id: "newTerminal", group: keyGroupWindow, groupLabel: locales.Messages.KeysGroupWindow, label: locales.Messages.KeysNewTerminalLabel, def: []keyCombo{k(ui.Cmd, ui.KeyT)}},
+	{id: "newWeb", group: keyGroupWindow, groupLabel: locales.Messages.KeysGroupWindow, label: locales.Messages.KeysNewWebLabel, def: []keyCombo{k(ui.Cmd|ui.Alt, ui.KeyT)}},
 	{id: "newWorkspace", group: keyGroupWindow, groupLabel: locales.Messages.KeysGroupWindow, label: locales.Messages.KeysNewWorkspaceLabel, def: []keyCombo{k(ui.Cmd, ui.KeyN)}},
 	{id: "newChat", group: keyGroupWindow, groupLabel: locales.Messages.KeysGroupWindow, label: locales.Messages.KeysNewChatLabel, def: []keyCombo{k(ui.Cmd|ui.Shift, ui.KeyN)}, note: locales.Messages.KeysNewChatNote},
 	{id: "closeTab", group: keyGroupWindow, groupLabel: locales.Messages.KeysGroupWindow, label: locales.Messages.KeysCloseTabLabel, def: []keyCombo{k(ui.Cmd, ui.KeyW)}, note: locales.Messages.KeysCloseTabNote},
@@ -88,9 +90,12 @@ var posseKeys = []keyAction{
 	{id: "jumpBack", group: keyGroupWindow, groupLabel: locales.Messages.KeysGroupWindow, label: locales.Messages.KeysJumpBackLabel, def: []keyCombo{k(ui.Ctrl, ui.KeyMinus)}},
 	{id: "jumpForward", group: keyGroupWindow, groupLabel: locales.Messages.KeysGroupWindow, label: locales.Messages.KeysJumpForwardLabel, def: []keyCombo{k(ui.Ctrl|ui.Shift, ui.KeyMinus)}},
 
-	{id: "webReload", group: keyGroupWeb, groupLabel: locales.Messages.KeysGroupWeb, label: locales.Messages.KeysWebReloadLabel, def: []keyCombo{k(ui.Cmd, ui.KeyR)}, note: locales.Messages.KeysWebReloadNote},
-	{id: "webHardReload", group: keyGroupWeb, groupLabel: locales.Messages.KeysGroupWeb, label: locales.Messages.KeysWebHardReloadLabel, def: []keyCombo{k(ui.Cmd|ui.Shift, ui.KeyR)}, note: locales.Messages.KeysWebHardReloadNote},
-	{id: "webMobile", group: keyGroupWeb, groupLabel: locales.Messages.KeysGroupWeb, label: locales.Messages.KeysWebMobileLabel, def: []keyCombo{k(ui.Cmd|ui.Shift, ui.KeyM)}, note: locales.Messages.KeysWebMobileNote},
+	{id: "webReload", scope: scopeWeb, group: keyGroupWeb, groupLabel: locales.Messages.KeysGroupWeb, label: locales.Messages.KeysWebReloadLabel, def: []keyCombo{k(ui.Cmd, ui.KeyR)}, note: locales.Messages.KeysWebReloadNote},
+	{id: "webHardReload", scope: scopeWeb, group: keyGroupWeb, groupLabel: locales.Messages.KeysGroupWeb, label: locales.Messages.KeysWebHardReloadLabel, def: []keyCombo{k(ui.Cmd|ui.Shift, ui.KeyR)}, note: locales.Messages.KeysWebHardReloadNote},
+	{id: "webMobile", scope: scopeWeb, group: keyGroupWeb, groupLabel: locales.Messages.KeysGroupWeb, label: locales.Messages.KeysWebMobileLabel, def: []keyCombo{k(ui.Cmd|ui.Shift, ui.KeyM)}, note: locales.Messages.KeysWebMobileNote},
+	{id: "webDevTools", scope: scopeWeb, group: keyGroupWeb, groupLabel: locales.Messages.KeysGroupWeb, label: locales.Messages.KeysWebDevToolsLabel, def: []keyCombo{k(ui.Cmd|ui.Alt, ui.KeyI)}, note: locales.Messages.KeysWebDevToolsNote},
+	{id: "webFind", scope: scopeWeb, group: keyGroupWeb, groupLabel: locales.Messages.KeysGroupWeb, label: locales.Messages.KeysWebFindLabel, def: []keyCombo{k(ui.Cmd, ui.KeyF)}, note: locales.Messages.KeysWebFindNote},
+	{id: "webInspect", scope: scopeWeb, group: keyGroupWeb, groupLabel: locales.Messages.KeysGroupWeb, label: locales.Messages.KeysWebInspectLabel, def: []keyCombo{k(ui.Cmd|ui.Shift, ui.KeyC)}, note: locales.Messages.KeysWebInspectNote},
 	{id: "androidBack", scope: scopeAndroid, group: keyGroupAndroid, groupLabel: locales.Messages.AndroidMirrorTitle, label: locales.Messages.AndroidControlBack, def: []keyCombo{k(ui.Ctrl, ui.KeyB)}},
 	{id: "androidHome", scope: scopeAndroid, group: keyGroupAndroid, groupLabel: locales.Messages.AndroidMirrorTitle, label: locales.Messages.AndroidControlHome, def: []keyCombo{k(ui.Ctrl, ui.KeyH)}},
 	{id: "androidRecent", scope: scopeAndroid, group: keyGroupAndroid, groupLabel: locales.Messages.AndroidMirrorTitle, label: locales.Messages.AndroidControlRecent, def: []keyCombo{k(ui.Ctrl, ui.KeyS)}},
@@ -371,7 +376,12 @@ func (a *app) setKeys(id string, ks []keyCombo) {
 }
 
 // menuBarKeys 是装在菜单栏上的快捷键：改了要重装菜单。
-var menuBarKeys = map[string]bool{"closeTab": true, "closeWindow": true, "settings": true, "webReload": true, "webHardReload": true, "webMobile": true}
+var menuBarKeys = map[string]bool{
+	"newWeb": true, "closeTab": true, "closeWindow": true, "settings": true,
+	"webReload": true, "webHardReload": true, "webMobile": true,
+	"webDevTools": true, "webFind": true, "webInspect": true,
+	"zoomIn": true, "zoomOut": true, "zoomReset": true,
+}
 
 // refreshMenu 让菜单栏上的快捷键跟着快捷键表；窗口还没建（测试里）时不装。
 func (a *app) refreshMenu() {

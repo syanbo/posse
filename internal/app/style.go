@@ -72,6 +72,11 @@ func targetDirectoryHeight() float32       { return sz(260) }
 func targetDirectoryFooterHeight() float32 { return sz(30) + 2*focusRing }
 func pinnedRowHeight() float32             { return sz(32) }
 func historyPreviewHeight() float32        { return sz(32) }
+func webDrawerDefault() float32            { return sz(220) }
+func webDrawerMin() float32                { return sz(130) }
+func webDrawerMax() float32                { return sz(460) }
+func webFindInputWidth() float32           { return sz(200) }
+func webProgressBarHeight() float32        { return 2 }
 
 // miniBox 是标签、文件行里的小按钮（关闭、继续），放 fsSmall 的图标。
 func miniBox() float32 { return iconSize + 4 }

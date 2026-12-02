@@ -110,3 +110,66 @@ func TestWebArg(t *testing.T) {
 		}
 	}
 }
+
+func TestWebErrorsNetworkDevToolsAndSelectorScreenshot(t *testing.T) {
+	e := webEnv(t)
+	ln, err := net.Listen("unix", rpc.AppCtlSocket(e.home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotSelector string
+	s := rpc.NewServer()
+	s.Handle("web.run", func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			Fn string `json:"fn"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		switch p.Fn {
+		case "errors":
+			return map[string]any{
+				"logs":      []map[string]any{{"level": "error", "text": "TypeError", "time": 1700000000000}},
+				"failedNet": []map[string]any{{"kind": "fetch", "method": "GET", "url": "http://localhost:3000/api", "status": 500, "time": 1700000000000}},
+			}, nil
+		case "network":
+			return []map[string]any{{"kind": "fetch", "method": "POST", "url": "http://localhost:3000/save", "status": 422, "durationMs": 12, "time": 1700000000000}}, nil
+		}
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "unexpected fn %s", p.Fn)
+	})
+	s.Handle("web.devtools", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"tab": 2, "opened": true}, nil
+	})
+	s.Handle("web.screenshot", func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			Selector string `json:"selector"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		gotSelector = p.Selector
+		return map[string]any{"tab": 2, "png": []byte("PNG")}, nil
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go s.Serve(ctx, ln)
+
+	if err := cmdWebErrors(e, nil); err != nil {
+		t.Fatalf("cmdWebErrors: %v", err)
+	}
+	if err := cmdWebNetwork(e, []string{"--failed", "--limit", "10"}); err != nil {
+		t.Fatalf("cmdWebNetwork: %v", err)
+	}
+	if err := cmdWebNetwork(e, []string{"--failed=false"}); err == nil {
+		t.Fatal("cmdWebNetwork --failed=false should return error")
+	}
+	if err := cmdWebDevTools(e, nil); err != nil {
+		t.Fatalf("cmdWebDevTools: %v", err)
+	}
+	outPath := e.home + "/shot.png"
+	if err := cmdWebScreenshot(e, []string{"--selector", "#submit", "-o", outPath}); err != nil {
+		t.Fatalf("cmdWebScreenshot: %v", err)
+	}
+	if gotSelector != "#submit" {
+		t.Fatalf("selector = %q, want #submit", gotSelector)
+	}
+	if b, err := os.ReadFile(outPath); err != nil || string(b) != "PNG" {
+		t.Fatalf("screenshot file = %q, %v", string(b), err)
+	}
+}

@@ -77,6 +77,7 @@ func (a *app) build(c *ui.Context) {
 		}
 	}
 	a.ensurePanes(ids)
+	a.flushPendingWebPaste(c)
 	// 拖着的分隔线上一帧没画（那一层收起、变了样、切走）：松手的那一帧不会再画它，拖的状态在这里放掉
 	if (strings.HasPrefix(a.resizingSplit, "split") || a.splitDbl != "") && !a.gripDrawn {
 		a.resizingSplit, a.splitGrab, a.splitDbl = "", 0, ""
@@ -253,6 +254,15 @@ func (a *app) build(c *ui.Context) {
 	a.androidAuthBanner(c)
 	a.androidWirelessDialogFor(c, a.windowOwner().win)
 	a.pauseHiddenVideos()
+	if owner := a.windowOwner(); owner != nil {
+		modalOpen := c.ModalOpen()
+		owner.webModalOpen = modalOpen
+		webActive := a.currentWebDoc() != nil && !modalOpen
+		if owner.webMenuActive != webActive {
+			owner.webMenuActive = webActive
+			owner.refreshMenu()
+		}
+	}
 }
 
 func (a *app) shortcuts(c *ui.Context, w *workspace, cur *terminalInfo) {
@@ -266,6 +276,9 @@ func (a *app) shortcuts(c *ui.Context, w *workspace, cur *terminalInfo) {
 		} else if a.selected == chatVirtualID && a.loaded && a.request().canWrite() && a.chatPath() != "" {
 			a.startTerminal(chatVirtualID, "")
 		}
+	}
+	if a.pressed(c, "newWeb") && w != nil {
+		a.openNewWeb(w)
 	}
 	if a.request().canWrite() && a.pressed(c, "newChat") {
 		a.openChat(L(c), true)
@@ -399,8 +412,15 @@ func (a *app) shortcuts(c *ui.Context, w *workspace, cur *terminalInfo) {
 	}
 }
 
-// 图片和视频按比例缩放，其他内容调整当前阅读器使用的字号。step 为零时恢复默认值。
+// 图片和视频按比例缩放，网页标签按页缩放，其他内容调整当前阅读器使用的字号。step 为零时恢复默认值。
 func (a *app) zoomActiveView(w *workspace, step float32) {
+	if owner := a.windowOwner(); owner != nil && owner.webModalOpen {
+		return
+	}
+	if wd := a.currentWebDoc(); wd != nil {
+		a.stepWebZoom(wd, step)
+		return
+	}
 	if img := a.frontImage(w); img != nil {
 		if step == 0 {
 			img.setZoom(0, 0, 0)
@@ -1918,6 +1938,13 @@ func (a *app) newTerminalButton(c *ui.Context, w *workspace, i int) {
 	}
 	menuButton(c, iconButton(c.Key("new"), iconPlus, L(c).TabNewTerminal()), func(m *popMenu) {
 		a.addAgentMenuItems(c, m, *w, i, true, true, false)
+		m.Separator()
+		if m.Item(L(c).WebTabName()).Icon(iconGlobe).Keys(a.keyText("newWeb")).Chosen() {
+			if i >= 0 && i != a.pane {
+				a.focusColumn(w, i, false)
+			}
+			a.openNewWeb(w)
+		}
 	})
 }
 

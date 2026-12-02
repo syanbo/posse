@@ -31,14 +31,17 @@ Take a fresh `snapshot` after the page changes: refs stay on the elements they w
 | `fill <ref\|css> <text>` | Set a text field, textarea, contenteditable or select (by option value or text), firing input and change. |
 | `press <key> [--on <ref\|css>]` | Key on the focused element: Enter, Tab, Escape, Space, Backspace, arrows, or one character. |
 | `eval <js>` (`-` reads stdin) | Run JavaScript as the body of an async function; `return` a value to get it back as JSON. |
-| `screenshot [-o path]` | PNG of the visible part of the page, saved to a temp file unless `-o`. |
-| `console` | The page's last 200 console messages and uncaught errors since it loaded. |
+| `screenshot [--selector <ref\|css>] [-o path]` | PNG of the visible page (or cropped to a specific ref/selector), saved to a temp file unless `-o`. |
+| `console` | The page's last 300 console messages and uncaught errors since it loaded. |
+| `errors` | Console errors, uncaught exceptions, unhandled rejections, and failed fetch/XHR/resource requests. |
+| `network [--failed] [--limit N]` | Recent failed fetch/XHR/resource requests (status >= 400 or network errors) with truncated text previews. |
+| `devtools` | Toggle Web Inspector for the web tab. |
 | `device <iphone\|se\|pixel\|ipad\|off> [--landscape]` | Show the page at a phone's (or iPad's) CSS size with its user agent, and reload it; `screenshot` then captures that size. `off` goes back to desktop. Follow with `wait`. |
 
 ## Limits
 
 - Keys and clicks are synthetic DOM events. Enter submits the form of a focused input, Tab moves focus, Space toggles checkboxes and presses buttons, Enter on links and buttons clicks them; other keys only reach the page's own handlers (no text is typed: use `fill`).
-- Only the top frame: elements and console output inside iframes are not seen. Closed shadow roots are not seen.
+- Same-origin iframes and open shadow roots are inspected; cross-origin iframes and closed shadow roots are not seen.
 - `open` makes the tab the current one of your workspace's file tab, but the window only shows the workspace selected in its sidebar. A tab that has never been on screen cannot be captured (`screenshot` says so); the other commands work.
 - Pages run with the user's cookies of the Posse window, not those of their browser.
 - `device` sets the width and the user agent only: no touch events, safe areas or device pixel ratio. Sites that pick the mobile layout by `ontouchstart` will still look like desktop.

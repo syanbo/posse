@@ -371,6 +371,13 @@ type app struct {
 	confirmFocusCancel      bool // 三按钮确认框（如关闭未固定会话）打开时仍聚焦取消，防误按回车
 	// 菜单的 ⌘W 记在这里，下一帧再关标签
 	menuCloseTab bool
+	// 网页标签关联状态：弹窗表、最近视口尺寸（供后台标签 InitialSize）、动态菜单加速键状态与待粘贴槽位
+	webPopups       *webPopupState
+	lastWebSize     mygo.Size
+	webMenuActive   bool
+	webModalOpen    bool
+	lastDark        bool
+	pendingWebPaste *pendingWebPaste
 	// 快捷键（keymap.go）：keyRec 是设置页里正在录的一项，keysVer 在改了快捷键后加一，edBind 是按它缓存的编辑器按键
 	keyRec     *keyRecording
 	keyQuery   string // 设置页快捷键的搜索词
@@ -656,6 +663,7 @@ func Run(c *client.Client) error {
 		a.win.OnRestore(a.win.Invalidate)
 		a.win.OnShow(a.win.Invalidate)
 		a.startLocale()
+		a.trackWebPopups()
 		a.installMenu()
 		a.watchFocus()
 		a.startAndroidDeviceWatch()
@@ -1282,7 +1290,26 @@ func (a *app) installMenu() {
 			{Role: mygo.RoleQuit},
 		}},
 		{Label: locales.MenuFile(), Submenu: []*mygo.MenuItem{
-			{Label: locales.MenuCloseTab(), Accelerator: a.accel("closeTab"), Click: func(*mygo.MenuItem, *mygo.Window) {
+			{Label: locales.MenuNewWeb(), Accelerator: a.accel("newWeb"), Click: func(_ *mygo.MenuItem, win *mygo.Window) {
+				if a.isWebPopupWindow(win) {
+					return
+				}
+				a.win.Update(func() {
+					d := a.displayed()
+					if owner := d.windowOwner(); owner != nil && owner.webModalOpen {
+						return
+					}
+					if w := d.workspace(d.selected); w != nil {
+						d.openNewWeb(w)
+					}
+				})
+			}},
+			mygo.Separator(),
+			{Label: locales.MenuCloseTab(), Accelerator: a.accel("closeTab"), Click: func(_ *mygo.MenuItem, win *mygo.Window) {
+				if a.isWebPopupWindow(win) {
+					win.Close()
+					return
+				}
 				a.win.Update(func() { a.displayed().menuCloseTab = true })
 			}},
 			{Role: mygo.RoleClose, Accelerator: a.accel("closeWindow")},
@@ -1290,14 +1317,81 @@ func (a *app) installMenu() {
 		{Role: mygo.RoleEditMenu},
 		// 网页有焦点时键盘在 WebKit 手里，窗口的快捷键收不到；macOS 先把按键交给菜单，放这里网页里也认
 		{Label: locales.MenuView(), Submenu: []*mygo.MenuItem{
-			{Label: locales.MenuReloadPage(), Accelerator: a.androidAwareWebAccel("webReload"), Click: func(*mygo.MenuItem, *mygo.Window) {
+			{Label: locales.MenuReloadPage(), Accelerator: a.androidAwareWebAccel("webReload"), Click: func(_ *mygo.MenuItem, win *mygo.Window) {
+				if a.isWebPopupWindow(win) && win.Page() != nil {
+					win.Page().Reload()
+					return
+				}
 				a.win.Update(func() { a.displayed().menuWeb("reload") })
 			}},
-			{Label: locales.MenuForceReloadPage(), Accelerator: a.androidAwareWebAccel("webHardReload"), Click: func(*mygo.MenuItem, *mygo.Window) {
+			{Label: locales.MenuForceReloadPage(), Accelerator: a.androidAwareWebAccel("webHardReload"), Click: func(_ *mygo.MenuItem, win *mygo.Window) {
+				if a.isWebPopupWindow(win) && win.Page() != nil {
+					win.Page().ReloadIgnoringCache()
+					return
+				}
 				a.win.Update(func() { a.displayed().menuWeb("hardReload") })
 			}},
 			mygo.Separator(),
-			{Label: locales.MenuMobilePreview(), Accelerator: a.androidAwareWebAccel("webMobile"), Click: func(*mygo.MenuItem, *mygo.Window) {
+			{Label: locales.MenuWebFind(), Accelerator: a.webOnlyAccel("webFind"), Click: func(_ *mygo.MenuItem, win *mygo.Window) {
+				if a.isWebPopupWindow(win) {
+					return
+				}
+				a.win.Update(func() { a.displayed().menuWeb("find") })
+			}},
+			{Label: locales.MenuWebDevTools(), Accelerator: a.androidAwareWebAccel("webDevTools"), Click: func(_ *mygo.MenuItem, win *mygo.Window) {
+				if a.isWebPopupWindow(win) && win.Page() != nil {
+					p := win.Page()
+					if p.IsDevToolsOpened() {
+						p.CloseDevTools()
+					} else {
+						p.OpenDevTools()
+					}
+					return
+				}
+				a.win.Update(func() { a.displayed().menuWeb("devtools") })
+			}},
+			{Label: locales.MenuWebInspect(), Accelerator: a.webOnlyAccel("webInspect"), Click: func(_ *mygo.MenuItem, win *mygo.Window) {
+				if a.isWebPopupWindow(win) {
+					return
+				}
+				a.win.Update(func() { a.displayed().menuWeb("inspect") })
+			}},
+			mygo.Separator(),
+			{Label: locales.MenuZoomIn(), Accelerator: a.webOnlyAccel("zoomIn"), Click: func(_ *mygo.MenuItem, win *mygo.Window) {
+				if a.isWebPopupWindow(win) {
+					stepPopupZoom(win, 1)
+					return
+				}
+				a.win.Update(func() {
+					d := a.displayed()
+					d.zoomActiveView(d.workspace(d.selected), 1)
+				})
+			}},
+			{Label: locales.MenuZoomOut(), Accelerator: a.webOnlyAccel("zoomOut"), Click: func(_ *mygo.MenuItem, win *mygo.Window) {
+				if a.isWebPopupWindow(win) {
+					stepPopupZoom(win, -1)
+					return
+				}
+				a.win.Update(func() {
+					d := a.displayed()
+					d.zoomActiveView(d.workspace(d.selected), -1)
+				})
+			}},
+			{Label: locales.MenuZoomReset(), Accelerator: a.webOnlyAccel("zoomReset"), Click: func(_ *mygo.MenuItem, win *mygo.Window) {
+				if a.isWebPopupWindow(win) {
+					stepPopupZoom(win, 0)
+					return
+				}
+				a.win.Update(func() {
+					d := a.displayed()
+					d.zoomActiveView(d.workspace(d.selected), 0)
+				})
+			}},
+			mygo.Separator(),
+			{Label: locales.MenuMobilePreview(), Accelerator: a.webOnlyAccel("webMobile"), Click: func(_ *mygo.MenuItem, win *mygo.Window) {
+				if a.isWebPopupWindow(win) {
+					return
+				}
 				a.win.Update(func() { a.displayed().menuWeb("mobile") })
 			}},
 		}},
@@ -1309,6 +1403,14 @@ func (a *app) installMenu() {
 			{Role: mygo.RoleFront},
 		}},
 	}))
+}
+
+// webOnlyAccel 仅在当前前台展示网页标签时挂菜单加速键，避免抢走终端、历史页与编辑器的 ⌘F 和缩放键。
+func (a *app) webOnlyAccel(id string) string {
+	if !a.webMenuActive {
+		return ""
+	}
+	return a.androidAwareWebAccel(id)
 }
 
 // accel 是快捷键表里 id 的第一组键在菜单上的写法，没有键时为空（菜单项不带快捷键）。

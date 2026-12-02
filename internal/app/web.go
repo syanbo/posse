@@ -1,6 +1,10 @@
 package app
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"path/filepath"
@@ -21,26 +25,75 @@ import (
 // webDoc 是网页标签的状态。跳转、载入、标题由页面事件更新；单页应用用 pushState 换地址不发事件，
 // 看得见时每画一帧对一次（syncWeb），webPoll 保证至少每秒画一帧。
 type webDoc struct {
-	id       int // posse web 里的标签编号，窗口进程内不重复
-	view     *mygo.WebView
-	url      string // 当前地址
-	title    string
-	addr     string // 地址栏里的文字，编辑中和 url 不同
-	editing  bool   // 地址栏有焦点：页面跳转不覆盖正在输入的文字
-	loading  bool
-	back     bool
-	forward  bool
-	failed   string // 载入失败的原因，页面位置显示它；重新跳转时清掉
-	firstURL string // 首次布局前还没交给 WebKit 的地址
+	id               int // posse web 里的标签编号，窗口进程内不重复
+	view             *mygo.WebView
+	url              string // 当前地址
+	title            string
+	addr             string // 地址栏里的文字，编辑中和 url 不同
+	addrFocus        bool   // 新建空白网页标签时下一帧自动聚焦地址栏
+	editing          bool   // 地址栏有焦点：页面跳转不覆盖正在输入的文字
+	loading          bool
+	back             bool
+	forward          bool
+	progress         float64 // 主文档加载进度（0.0 到 1.0）
+	hasCommittedOnce bool    // 首次提交文档前用主题色占位，避免深色模式闪白且不关 drawsBackground
+	failed           string  // 载入失败的原因，页面位置显示它；重新跳转时清掉
+	failedCode       int     // WebKit 加载失败码（用于区分证书错误）
+	crashed          bool    // WebContent 进程意外终止
+	firstURL         string  // 首次布局前还没交给 WebKit 的地址
 	// used 是最近一次显示的时间，posse web 不带 --tab 时操作最近显示过的那个
-	used time.Time
-	// device 是手机预览的机型（webdevice.go），空是电脑；zoom 是已经设给页面的缩放，0 是没设过
+	used     time.Time
+	lastSync time.Time
+	// device 是手机预览的机型（webdevice.go），空是电脑；zoom 是手机预览缩放；pageZoom 是桌面页面缩放
 	device    string
 	landscape bool
 	zoom      float64
+	pageZoom  float64
+	// 证书、权限、下载与环回自动重试状态
+	certHandlerOn  bool
+	certRetryOnce  bool
+	failedCert     *rejectedCert
+	subCert        *rejectedCert
+	pendingPerm    *pendingWebPerm
+	downloadNote   string
+	downloadPath   string
+	downloadFailed bool
+	downloadAt     time.Time
+	lastRetryProbe time.Time
+	retryProbing   bool
+	// 页内查找条（⌘F，走 webctl.js 的 TreeWalker + CSS.highlights）
+	findOpen      bool
+	findFocus     bool
+	findQuery     string
+	findLastQuery string
+	findMatchCase bool
+	findMatches   int
+	findActive    int
+	findTimer     *time.Timer
+	// 开发者抽屉与元素拾取状态（web_dev.go）
+	dev webDevState
+	// onClose 在 closeWeb 销毁标签时连带回收关联弹窗与定时器
+	onClose func()
 }
 
 var webSeq int
+
+func (wd *webDoc) desiredPageZoom() float64 {
+	if wd == nil || wd.pageZoom <= 0 {
+		return 1
+	}
+	return wd.pageZoom
+}
+
+func (wd *webDoc) effectiveZoom() float64 {
+	if wd == nil {
+		return 1
+	}
+	if wd.device != "" && wd.zoom > 0 {
+		return wd.zoom
+	}
+	return wd.desiredPageZoom()
+}
 
 // isWebURL 报告链接是不是 http、https 网址。
 func isWebURL(link string) bool {
@@ -73,23 +126,49 @@ func loadPage(p *mygo.Page, link string) error {
 // openWeb 在工作区的文件标签里新开一个网页标签，键盘交给页面。
 func (a *app) openWeb(w *workspace, link string) { a.openWebTab(w, link, true) }
 
-// openWebTab 新开网页标签并切过去；focus 为 false 时键盘留在原处（posse web open）。
+// openNewWeb 主动新开空白网页标签并自动聚焦地址栏，供标签栏「+」菜单、文件菜单与快捷键调用。
+func (a *app) openNewWeb(w *workspace) {
+	if w == nil {
+		return
+	}
+	if prev := a.currentWebDoc(); prev != nil && prev.view != nil && !prev.view.IsDestroyed() {
+		prev.view.Blur()
+	}
+	wd, _ := a.openWebTab(w, "", false)
+	if wd != nil {
+		wd.addrFocus = true
+	}
+}
+
+// openWebTab 新开网页标签并切过去；focus 为 false 时键盘留在原处（posse web open 或新建空白页）。
 func (a *app) openWebTab(w *workspace, link string, focus bool) (*webDoc, *fileDoc) {
 	v := a.showFiles(w)
 	webSeq++
-	wd := &webDoc{id: webSeq, url: link, addr: link, loading: true}
+	wd := &webDoc{id: webSeq, url: link, addr: link, loading: link != "", pageZoom: 1}
+	var fallback *time.Timer
+	wd.onClose = func() {
+		if fallback != nil {
+			fallback.Stop()
+			fallback = nil
+		}
+		if wd.findTimer != nil {
+			wd.findTimer.Stop()
+			wd.findTimer = nil
+		}
+		a.closePopupsFor(wd)
+	}
 	d := &fileDoc{fileDocument: &fileDocument{path: "web:" + strconv.Itoa(webSeq), started: true}, web: wd, focus: focus}
 	v.insertDoc(d)
 	if a.win == nil {
 		d.kind, d.errMsg = docError, locales.Messages.WebUnavailable
 		return wd, d
 	}
-	// posse web 的脚本先注入一次，console 从页面自己的脚本运行前就开始记。
-	// 网址在下面挂好事件后再载入：本地文件要经 LoadFile，不能交给 WebViewOptions.URL
-	var fallback *time.Timer
+	// posse web 的脚本先注入一次，console 与失败请求从页面脚本运行前就开始记。
+	// 网址在下面挂好事件后再载入：本地文件要经 LoadFile，不能交给 WebViewOptions.URL。
 	firstLoad := func() {
 		if fallback != nil {
 			fallback.Stop()
+			fallback = nil
 		}
 		if wd.firstURL != "" && wd.view != nil && !wd.view.IsDestroyed() {
 			link := wd.firstURL
@@ -100,36 +179,95 @@ func (a *app) openWebTab(w *workspace, link string, focus bool) (*webDoc, *fileD
 			}
 		}
 	}
-	wv, err := a.win.NewWebView(mygo.WebViewOptions{
-		Page:             mygo.PageOptions{PreloadScript: webctlJS},
+	throttling := mygo.ThrottlingOn
+	if link == "" || shouldDisableThrottling(link) {
+		throttling = mygo.ThrottlingOff
+	}
+	// 始终带预估 InitialSize：前台挂载首帧 PlaceWebViews 会覆盖为真实尺寸，后台或窗口遮挡时可避免 0×0 排版塌缩。
+	szInit := a.lastWebSize
+	if szInit.Width <= 0 || szInit.Height <= 0 {
+		szInit = mygo.Size{Width: 1280, Height: 800}
+	}
+	opts := mygo.WebViewOptions{
+		Page: mygo.PageOptions{
+			PreloadScript:        webctlJS,
+			NoBridge:             true,
+			DevTools:             mygo.DevToolsEnabled,
+			UserAgent:            desktopWebUA(),
+			BackgroundThrottling: throttling,
+			SwipeNavigation:      true,
+			PinchZoom:            true,
+		},
 		OnFirstPlacement: firstLoad,
-	})
+		InitialSize:      szInit,
+	}
+	wv, err := a.win.NewWebView(opts)
 	if err != nil {
 		d.kind, d.err = docError, errtext.Text(err)
 		return wd, d
 	}
 	wd.view = wv
 	p := wv.Page()
-	// 页面事件不一定在主线程上来，统一经 Update 回到界面
+	// 页面事件不一定在主线程上来，统一经 Update 回到界面。
 	p.OnDidNavigate(func(string) {
 		a.win.Update(func() {
-			// 新页面可能没有 <title>，不留上一页的标题
-			wd.title, wd.failed = "", ""
+			// 新页面可能没有 <title>，不留上一页的标题。
+			wd.hasCommittedOnce = true
+			wd.certRetryOnce = false
+			wd.title, wd.failed, wd.failedCode, wd.crashed = "", "", 0, false
+			wd.failedCert, wd.subCert, wd.pendingPerm = nil, nil, nil
+			wd.dev.resetForNavigation()
+			if wd.findOpen {
+				wd.findMatches, wd.findActive, wd.findLastQuery = 0, 0, ""
+			}
 			a.syncWeb(wd)
 		})
 	})
-	p.OnDidFinishLoad(func() { a.win.Update(func() { a.syncWeb(wd) }) })
+	p.OnDidFinishLoad(func() {
+		a.win.Update(func() {
+			wd.hasCommittedOnce = true
+			wd.progress = 1
+			a.syncWeb(wd)
+			if wd.findOpen && wd.findQuery != "" {
+				a.runWebFind(wd, false, false)
+			}
+		})
+	})
+	p.OnProgressChanged(func(prog float64) {
+		a.win.Update(func() { wd.progress = prog })
+	})
+	p.OnRenderProcessGone(func(string) {
+		a.win.Update(func() {
+			wd.crashed = true
+			wd.loading = false
+			wd.progress = 0
+		})
+	})
 	p.OnDidFailLoad(func(e *mygo.LoadError) {
 		a.win.Update(func() {
 			a.syncWeb(wd)
 			// -999 是被新的跳转打断，不算失败
 			if e.Code != -999 {
+				// 页内点击跳转到本地自签名 HTTPS 时尚未挂证书处理器：自动补挂并重载一次以拿到证书指纹。
+				if isCertErrorCode(e.Code) && !wd.certHandlerOn && !wd.certRetryOnce && shouldMountLocalCertHandler(e.URL) {
+					wd.certRetryOnce = true
+					a.ensureLocalCertHandler(wd, e.URL)
+					a.reloadWeb(wd)
+					return
+				}
 				wd.failed = e.Description
+				wd.failedCode = e.Code
+				wd.progress = 0
 				if e.URL != "" {
 					wd.url = e.URL
 					if !wd.editing {
 						wd.addr = wd.url
 					}
+				}
+				// 主文档发生跨主机/跨端口重定向至本地自签名证书时，回调阶段 wd.url 尚未更新，这里把被拒证书提升为主文档证书。
+				if isCertErrorCode(e.Code) && wd.failedCert == nil && wd.subCert != nil {
+					wd.failedCert = wd.subCert
+					wd.subCert = nil
 				}
 			}
 		})
@@ -139,29 +277,124 @@ func (a *app) openWebTab(w *workspace, link string, focus bool) (*webDoc, *fileD
 		title := e.Title
 		a.win.Update(func() { wd.title = title })
 	})
-	// target=_blank 和 window.open 在旁边再开一个网页标签，不交给系统浏览器。
-	// 工作区列表每次轮询都会换新，按 ID 重新找；工作区已经不在了就交给浏览器
+	p.SetPermissionHandler(func(req mygo.PermissionRequest) bool {
+		return a.handleWebPermission(wd, req)
+	})
+	p.OnDownloadDone(func(dl *mygo.Download) {
+		a.win.Update(func() {
+			wd.downloadAt = time.Now()
+			if dl.Err != nil {
+				wd.downloadFailed = true
+				wd.downloadPath = ""
+				wd.downloadNote = appL().WebDownloadFailed(errtext.Text(dl.Err))
+				return
+			}
+			wd.downloadFailed = false
+			wd.downloadPath = dl.Path
+			wd.downloadNote = appL().WebDownloadSaved(filepath.Base(dl.Path))
+		})
+	})
+	// 区分普通新标签链接与 OAuth 等脚本弹窗：后者弹紧凑原生子窗口保留 window.opener。
 	wsID := w.ID
 	p.SetWindowOpenHandler(func(req mygo.WindowOpenRequest) *mygo.WindowOptions {
-		if webOpenable(req.URL) {
+		switch classifyWindowOpen(req) {
+		case windowOpenPopup:
+			if a.webPopups != nil {
+				a.webPopups.mu.Lock()
+				a.webPopups.pending = wd
+				a.webPopups.mu.Unlock()
+			}
+			return a.popupWindowOptions(req)
+		case windowOpenTab:
+			link := req.URL
 			a.win.Update(func() {
 				if w := a.workspace(wsID); w != nil {
-					a.openWeb(w, req.URL)
+					a.openWeb(w, link)
 				} else {
-					mygo.Shell.OpenExternal(req.URL)
+					mygo.Shell.OpenExternal(link)
 				}
 			})
 		}
 		return nil
 	})
-	if w.ID == a.selected {
-		wd.firstURL = link
-		// 遮挡或切走时没有布局，后台的 posse web 仍要能载入。
-		fallback = time.AfterFunc(100*time.Millisecond, func() { a.win.Update(firstLoad) })
-	} else {
-		a.loadWeb(wd, link)
+	if link != "" {
+		if w.ID == a.selected {
+			wd.firstURL = link
+			// 遮挡或切走时没有布局，后台的 posse web 仍要能载入。
+			fallback = time.AfterFunc(100*time.Millisecond, func() { a.win.Update(firstLoad) })
+		} else {
+			a.loadWeb(wd, link)
+		}
 	}
 	return wd, d
+}
+
+// ensureLocalCertHandler 仅在访问环回/局域网（含 http 页调本地 https API）时懒挂证书处理器，避免给普通公网 TLS 增加主线程校验开销。
+func (a *app) ensureLocalCertHandler(wd *webDoc, link string) {
+	if wd == nil || wd.view == nil || wd.view.IsDestroyed() || wd.certHandlerOn {
+		return
+	}
+	if !shouldMountLocalCertHandler(link) {
+		return
+	}
+	wd.certHandlerOn = true
+	wd.view.Page().SetCertificateErrorHandler(func(e mygo.CertificateError) bool {
+		fp := certFingerprint(e.Certificate)
+		port := 443
+		if eu, pErr := url.Parse(e.URL); pErr == nil {
+			if pNum := urlPort(eu); pNum > 0 {
+				port = pNum
+			}
+		}
+		if isCertTrusted(e.Host, port, fp) {
+			return true
+		}
+		loop := isLoopbackHost(e.Host)
+		loc := isLocalNetworkHost(e.Host)
+		if !loop && !loc {
+			// 公网证书绝不提供一键放行。
+			return false
+		}
+		rc := &rejectedCert{
+			host:        e.Host,
+			port:        port,
+			fingerprint: fp,
+			reason:      e.Error,
+			loopback:    loop,
+			localNet:    loc,
+		}
+		if a.win != nil {
+			a.win.Update(func() {
+				if isMainDocCert(wd.url, e.Host, port) {
+					wd.failedCert = rc
+				} else {
+					wd.subCert = rc
+				}
+			})
+		}
+		return false
+	})
+}
+
+// trustCertAndReload 信任本地自签名证书并重载页面：环回一键信任，局域网/.local 先弹二次确认核对完整指纹。
+func (a *app) trustCertAndReload(wd *webDoc, rc *rejectedCert, clearSub bool) {
+	if wd == nil || rc == nil {
+		return
+	}
+	apply := func() {
+		trustCert(rc.host, rc.port, rc.fingerprint)
+		if clearSub {
+			wd.subCert = nil
+		}
+		a.reloadWeb(wd)
+	}
+	if rc.localNet && !rc.loopback {
+		m := appL()
+		hostPort := net.JoinHostPort(rc.host, strconv.Itoa(rc.port))
+		a.confirm(m.WebCertTrustReload(), hostPort+"\n"+m.WebCertLocalHint(rc.fingerprint), m.WebCertTrustReload(), apply)
+		return
+	}
+	apply()
 }
 
 // reuseWebTab 在同一工作区内切到指定的网页标签并跳转。focus 跟新开标签的规则一致。
@@ -205,8 +438,14 @@ func (a *app) syncWeb(wd *webDoc) {
 	if wd.firstURL != "" || wd.view == nil || wd.view.IsDestroyed() {
 		return
 	}
+	wd.lastSync = time.Now()
 	p := wd.view.Page()
 	wd.loading, wd.back, wd.forward = p.IsLoading(), p.CanGoBack(), p.CanGoForward()
+	if wd.loading {
+		if pr := p.EstimatedProgress(); pr > wd.progress {
+			wd.progress = pr
+		}
+	}
 	// 载入失败时没有提交过页面，WebKit 给的地址是空的，留着原来的
 	if u := p.URL(); u != "" && wd.failed == "" {
 		wd.url = u
@@ -218,7 +457,9 @@ func (a *app) syncWeb(wd *webDoc) {
 
 // loadWeb 在网页标签里跳到新网址：地址栏回车和 posse web goto 共用。只在主线程调。
 func (a *app) loadWeb(wd *webDoc, link string) {
-	wd.failed, wd.loading = "", true
+	wd.failed, wd.failedCode, wd.crashed, wd.loading = "", 0, false, true
+	wd.failedCert, wd.subCert, wd.certRetryOnce = nil, nil, false
+	wd.progress = 0.08
 	if !wd.editing {
 		wd.addr = link
 	}
@@ -226,19 +467,142 @@ func (a *app) loadWeb(wd *webDoc, link string) {
 		wd.firstURL, wd.url = link, link
 		return
 	}
+	wd.url = link
+	a.ensureLocalCertHandler(wd, link)
 	if err := loadPage(wd.view.Page(), link); err != nil {
-		wd.url, wd.loading, wd.failed = link, false, errtext.Text(err)
+		wd.url, wd.loading, wd.progress, wd.failed = link, false, 0, errtext.Text(err)
 	}
 }
 
-// reloadWeb 重新载入。载入失败的页面没有提交过，Reload 不知道载入什么，按原地址重新载入。
+// reloadWeb 重新载入。载入失败或崩溃的页面没有提交过，Reload 不知道载入什么，按原地址重新载入。
 func (a *app) reloadWeb(wd *webDoc) {
+	if wd == nil || wd.view == nil || wd.view.IsDestroyed() || wd.url == "" {
+		return
+	}
 	p := wd.view.Page()
-	if wd.firstURL != "" || wd.failed != "" {
+	if wd.firstURL != "" || wd.failed != "" || wd.crashed {
 		a.loadWeb(wd, wd.url)
 		return
 	}
+	wd.progress = 0.08
+	a.ensureLocalCertHandler(wd, wd.url)
 	p.Reload()
+}
+
+func (a *app) toggleWebDevTools(wd *webDoc) bool {
+	if wd == nil || wd.view == nil || wd.view.IsDestroyed() {
+		return false
+	}
+	p := wd.view.Page()
+	if p.IsDevToolsOpened() {
+		p.CloseDevTools()
+		return false
+	}
+	p.OpenDevTools()
+	return true
+}
+
+// stepWebZoom 调整桌面模式网页缩放（step > 0 放大 10%，step < 0 缩小 10%，step == 0 重置 100%）。
+func (a *app) stepWebZoom(wd *webDoc, step float32) {
+	if wd == nil || wd.view == nil || wd.view.IsDestroyed() || wd.device != "" {
+		return
+	}
+	cur := wd.desiredPageZoom()
+	next := 1.0
+	if step != 0 {
+		next = math.Round((cur+float64(step)*0.1)*10) / 10
+		next = min(max(next, 0.5), 3.0)
+	}
+	wd.pageZoom = next
+	wd.view.Page().SetZoomFactor(next)
+}
+
+func (a *app) openWebFind(wd *webDoc) {
+	if wd == nil {
+		return
+	}
+	wd.findOpen = true
+	wd.findFocus = true
+	if wd.view != nil && !wd.view.IsDestroyed() {
+		wd.view.Blur()
+	}
+}
+
+func (a *app) closeWebFind(wd *webDoc) {
+	if wd == nil {
+		return
+	}
+	wd.findOpen = false
+	wd.findFocus = false
+	wd.findMatches, wd.findActive, wd.findLastQuery = 0, 0, ""
+	if wd.findTimer != nil {
+		wd.findTimer.Stop()
+		wd.findTimer = nil
+	}
+	if wd.view != nil && !wd.view.IsDestroyed() {
+		wv := wd.view
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_, _ = wv.Page().EvalContext(ctx, "window.__posse && window.__posse.stopFind()")
+		}()
+		wd.view.Focus()
+	}
+}
+
+func (a *app) scheduleWebFind(wd *webDoc) {
+	if wd.findTimer != nil {
+		wd.findTimer.Stop()
+	}
+	q := wd.findQuery
+	mc := wd.findMatchCase
+	wd.findTimer = time.AfterFunc(150*time.Millisecond, func() {
+		if a.win == nil {
+			return
+		}
+		a.win.Update(func() {
+			if wd.findOpen && wd.findQuery == q && wd.findMatchCase == mc {
+				a.runWebFind(wd, false, false)
+			}
+		})
+	})
+}
+
+func cssRGBA(col ui.Color) string {
+	return fmt.Sprintf("rgba(%d,%d,%d,%.3f)", col.R, col.G, col.B, float64(col.A)/255)
+}
+
+func (a *app) runWebFind(wd *webDoc, backward, next bool) {
+	if wd == nil || wd.view == nil || wd.view.IsDestroyed() {
+		return
+	}
+	q := wd.findQuery
+	mc := wd.findMatchCase
+	wd.findLastQuery = q
+	wv := wd.view
+	pal := colors(posseTheme(a.lastDark))
+	markBg, _ := json.Marshal(cssRGBA(pal.mark))
+	markOnBg, _ := json.Marshal(cssRGBA(pal.markOn))
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		argQ, _ := json.Marshal(q)
+		expr := fmt.Sprintf("(() => {\n%s\nreturn window.__posse.find(%s, {matchCase:%t, backward:%t, next:%t, markBg:%s, markOnBg:%s})\n})()",
+			webctlJS, string(argQ), mc, backward, next, string(markBg), string(markOnBg))
+		v, err := wv.Page().EvalContext(ctx, expr)
+		if a.win == nil {
+			return
+		}
+		a.win.Update(func() {
+			if err != nil || !wd.findOpen || wd.findQuery != q {
+				return
+			}
+			if m, ok := v.(map[string]any); ok {
+				wd.findMatches = jsonInt(m["matches"])
+				wd.findActive = jsonInt(m["active"])
+			}
+		})
+	}()
 }
 
 // webPoll 是看得见时最多隔多久再画一帧、对一次导航状态：pushState、hash 跳转不发页面事件，停止载入有时也不发。
@@ -252,9 +616,15 @@ func closeWeb(d *fileDoc) {
 	if d.mdImgs != nil {
 		d.mdImgs.close()
 	}
-	if d.web != nil && d.web.view != nil {
-		d.web.view.Destroy()
-		d.web.view = nil
+	if d.web != nil {
+		if d.web.onClose != nil {
+			d.web.onClose()
+			d.web.onClose = nil
+		}
+		if d.web.view != nil {
+			d.web.view.Destroy()
+			d.web.view = nil
+		}
 	}
 	closeHTMLPage(d)
 }
@@ -279,84 +649,335 @@ func (wd *webDoc) name(m locales.Messages) string {
 	return m.WebTabName()
 }
 
-// webView 画网页标签：上面一行导航和地址栏，下面是页面。
-func (a *app) webView(c *ui.Context, d *fileDoc) {
+// webView 画网页标签：精简导航栏 + 细进度条 + 按需横幅/查找条 + 页面 + 底部开发者抽屉。
+func (a *app) webView(c *ui.Context, w *workspace, d *fileDoc) {
 	wd := d.web
 	t := c.Theme()
-	p := wd.view.Page()
-	a.syncWeb(wd)
+	a.lastDark = t.Dark
+	m := L(c)
+	var p *mygo.Page
+	if wd.view != nil && !wd.view.IsDestroyed() {
+		p = wd.view.Page()
+	}
+	if wd.loading || wd.lastSync.IsZero() || time.Since(wd.lastSync) >= time.Second {
+		a.syncWeb(wd)
+	}
 	wd.used = time.Now()
-	c.After(webPoll)
-	ui.Row(c).Height(sz(36)).Shrink(0).Padding(0, 8).Gap(2).AlignItems(ui.Center).Children(func() {
-		navButton := func(key string, icon *ui.SVG, label string, on bool) bool {
-			b := iconButton(c.Key(key), icon, label)
-			if !on {
-				b.Opacity(0.35)
+	a.maybeProbeLoopbackRetry(wd)
+	a.pollWebDev(wd)
+	if wd.dev.open || wd.dev.picking {
+		c.After(250 * time.Millisecond)
+	} else {
+		c.After(webPoll)
+	}
+
+	// 工具栏（常驻 6 项：后退、前进、刷新、地址栏[内嵌缩放芯片]、手机、抽屉[带红点] + ⋯ 溢出菜单）。
+	toolbar := ui.Column(c.Key("web-toolbar")).Shrink(0).Background(colors(t).band)
+	toolbar.Children(func() {
+		ui.Row(c).Height(sz(36)).Shrink(0).Padding(0, 8).Gap(2).AlignItems(ui.Center).Children(func() {
+			navButton := func(key string, icon *ui.SVG, label string, on bool) bool {
+				b := iconButton(c.Key(key), icon, label)
+				if !on {
+					b.Opacity(0.35)
+				}
+				return on && b.Clicked()
 			}
-			return on && b.Clicked()
-		}
-		if navButton("web-back", iconBack, L(c).WebBack(), wd.back) {
-			p.GoBack()
-		}
-		if navButton("web-forward", iconForward, L(c).WebForward(), wd.forward) {
-			p.GoForward()
-		}
-		if wd.loading {
-			if navButton("web-stop", iconClose, L(c).WebStop(), true) {
-				// 页面已经显示出来、只差子资源时停下，WebKit 不一定再发载入结束的事件
-				p.Stop()
-				wd.firstURL = ""
-				wd.loading = false
+			if navButton("web-back", iconBack, m.WebBack(), wd.back) && p != nil {
+				p.GoBack()
 			}
-		} else if navButton("web-reload", iconRefresh, L(c).WebReload(), true) {
-			a.reloadWeb(wd)
-		}
-		ui.Box(c).Width(4)
-		var in ui.Element
-		ui.Column(c).Grow(1).Shrink(1).Children(func() { in = fieldInput(c, &wd.addr, L(c).WebAddressPlaceholder()) })
-		wd.editing = in.Focused()
-		if in.Submitted() {
-			if link := webAddress(wd.addr); link != "" {
-				wd.editing = false
-				a.loadWeb(wd, link)
-				wd.view.Focus()
+			if navButton("web-forward", iconForward, m.WebForward(), wd.forward) && p != nil {
+				p.GoForward()
 			}
-		}
-		if in.Shortcut(0, ui.KeyEscape) {
-			wd.addr = wd.url
-			wd.view.Focus()
-		}
-		ui.Box(c).Width(4)
-		phone := iconButton(c.Key("web-device"), iconPhone, a.withKey(L(c).WebMobilePreview(), "webMobile"))
-		if wd.device != "" {
-			phone.Background(soft(t, t.Accent))
-		}
-		menuButton(c, phone, func(m *popMenu) { a.deviceMenu(L(c), m, wd) })
-		if iconButton(c.Key("web-copy"), iconCopy, L(c).LinksCopyLink()).Clicked() {
-			c.WriteClipboard(wd.url)
-		}
-		if iconButton(c.Key("web-browser"), iconOpen, L(c).LinksOpenInBrowser()).Clicked() {
-			c.OpenURL(wd.url)
-		}
-	})
-	if wd.failed != "" {
-		// 不建 WebView 就不显示它，页面留着；重新载入或跳转后再显示
-		ui.Column(c).Grow(1).Center().Gap(8).Padding(24).BorderWidth(hairline, 0, 0, 0).BorderColor(colors(t).line).Children(func() {
-			titleText(c, L(c).WebLoadFailed(wd.url), fsTitle)
-			ui.Text(c, wd.failed).FontSize(fsBody).TextColor(t.TextMuted).Selectable()
-			if pressable(textButton(c, L(c).WebReload())).Clicked() {
+			if wd.loading {
+				if navButton("web-stop", iconClose, m.WebStop(), true) {
+					// 页面已经显示出来、只差子资源时停下，WebKit 不一定再发载入结束的事件
+					if p != nil {
+						p.Stop()
+					}
+					wd.firstURL = ""
+					wd.loading = false
+					wd.progress = 0
+				}
+			} else if navButton("web-reload", iconRefresh, m.WebReload(), wd.url != "") && p != nil {
 				a.reloadWeb(wd)
 			}
+			ui.Box(c).Width(4)
+			var in ui.Element
+			ui.Row(c).Grow(1).Shrink(1).AlignItems(ui.Center).Gap(4).Children(func() {
+				ui.Column(c).Grow(1).Shrink(1).Children(func() {
+					in = fieldInput(c, &wd.addr, m.WebAddressPlaceholder())
+				})
+				if wd.device == "" && math.Abs(wd.desiredPageZoom()-1) > 0.01 {
+					pct := int(math.Round(wd.desiredPageZoom() * 100))
+					chip := ui.Box(c.Key("web-zoom-chip")).Height(sz(22)).Padding(0, 6).Radius(rSmall).Center().Shrink(0).
+						Background(colors(t).tint).Role(ui.RoleButton).Tooltip(m.WebZoomReset(pct))
+					chip.Children(func() {
+						ui.Text(c, strconv.Itoa(pct)+"%").FontSize(fsSmall).FontFeatures("tnum").TextColor(t.Accent)
+					})
+					if chip.Clicked() {
+						a.stepWebZoom(wd, 0)
+					}
+				}
+			})
+			if wd.addrFocus {
+				wd.addrFocus = false
+				in.Focus()
+			}
+			wd.editing = in.Focused()
+			if in.Submitted() {
+				if link := webAddress(wd.addr); link != "" {
+					wd.editing = false
+					a.loadWeb(wd, link)
+					if wd.view != nil {
+						wd.view.Focus()
+					}
+				}
+			}
+			if in.Shortcut(0, ui.KeyEscape) {
+				wd.addr = wd.url
+				if wd.url != "" && wd.view != nil {
+					wd.view.Focus()
+				}
+			}
+			ui.Box(c).Width(4)
+			phone := iconButton(c.Key("web-device"), iconPhone, a.withKey(m.WebMobilePreview(), "webMobile"))
+			if wd.device != "" {
+				phone.Background(soft(t, t.Accent))
+			}
+			menuButton(c, phone, func(pm *popMenu) { a.deviceMenu(m, pm, wd) })
+			// 开发者抽屉按钮（含未清错误计数小红点）。
+			drawerBox := ui.Box(c.Key("web-drawer-wrap")).Shrink(0)
+			drawerBox.Children(func() {
+				db := iconButton(c.Key("web-drawer"), iconCode, m.WebDrawerToggle())
+				if wd.dev.open {
+					db.Background(soft(t, t.Accent))
+				}
+				if db.Clicked() {
+					a.toggleWebDrawer(wd)
+				}
+				if wd.dev.errCount > 0 {
+					dot := ui.Box(c.Key("web-err-dot")).Absolute().Top(2).Right(2).Width(sz(6)).Height(sz(6)).
+						Radius(full(sz(6))).Background(t.Danger)
+					_ = dot
+				}
+			})
+			more := iconButton(c.Key("web-more"), iconMore, m.WebMore())
+			menuButton(c, more, func(pm *popMenu) {
+				if pm.Item(m.WebDevTools()).Icon(iconSliders).Keys(a.keyText("webDevTools")).Chosen() {
+					a.toggleWebDevTools(wd)
+				}
+				if pm.Item(m.MenuWebFind()).Icon(iconSearch).Keys(a.keyText("webFind")).Chosen() {
+					a.openWebFind(wd)
+				}
+				canInspect := wd.hasCommittedOnce && wd.failed == "" && !wd.crashed
+				if pm.Item(m.WebInspectPick()).Icon(iconLocate).Keys(a.keyText("webInspect")).Disabled(!canInspect).Chosen() {
+					a.toggleWebInspect(wd)
+				}
+				pm.Separator()
+				if pm.Item(m.LinksCopyLink()).Icon(iconCopy).Disabled(wd.url == "").Chosen() {
+					c.WriteClipboard(wd.url)
+				}
+				if pm.Item(m.LinksOpenInBrowser()).Icon(iconOpen).Disabled(wd.url == "").Chosen() {
+					c.OpenURL(wd.url)
+				}
+			})
 		})
-	} else if wd.device != "" {
-		a.deviceStage(c, d)
-	} else {
-		ui.WebView(c.Key("web:"+d.path), wd.view).Grow(1).BorderWidth(hairline, 0, 0, 0).BorderColor(colors(t).line)
+		// 工具栏底边：载入中替换为细进度条，否则画普通细线。
+		if wd.loading && wd.progress > 0 && wd.progress < 1 {
+			prog := float32(min(max(wd.progress, 0.05), 1))
+			accent := t.Accent
+			lineColor := colors(t).line
+			bar := ui.Box(c.Key("web-progress")).Height(webProgressBarHeight()).Shrink(0)
+			bar.Draw(func(pt *ui.Painter, r ui.Rect) {
+				pt.Fill(ui.Rect{X: r.X, Y: r.Y + r.H - hairline, W: r.W, H: hairline}, lineColor, 0)
+				pt.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * prog, H: r.H}, accent, 0)
+			})
+		} else {
+			ui.Box(c).Height(hairline).Shrink(0).Background(colors(t).line)
+		}
+	})
+
+	// 顶部按需横幅：子资源证书拦截 / 权限询问 / 下载完成提示 / 页内查找条。
+	a.webBanners(c, wd)
+	if wd.findOpen {
+		a.webFindBar(c, wd)
 	}
+
+	// 主体区域（页面 + 可选底部开发者抽屉）。
+	body := ui.Column(c.Key("web-body")).Grow(1).Shrink(1)
+	bodyH := body.Bounds().H
+	body.Children(func() {
+		stage := ui.Column(c.Key("web-viewport")).Grow(1).Shrink(1)
+		sb := stage.Bounds()
+		if sb.W > 100 && sb.H > 100 {
+			a.lastWebSize = mygo.Size{Width: int(sb.W), Height: int(sb.H)}
+		}
+		stage.Children(func() {
+			switch {
+			case wd.crashed:
+				ui.Column(c).Grow(1).Center().Gap(8).Padding(24).Children(func() {
+					titleText(c, m.WebCrashedTitle(), fsTitle)
+					ui.Text(c, m.WebCrashedDesc()).FontSize(fsBody).TextColor(t.TextMuted)
+					if pressable(textButton(c, m.WebReload())).Clicked() {
+						a.reloadWeb(wd)
+					}
+				})
+			case wd.failed != "":
+				// 不建 WebView 就不显示它，页面留着；重新载入或跳转后再显示。
+				ui.Column(c).Grow(1).Center().Gap(8).Padding(24).Children(func() {
+					titleText(c, m.WebLoadFailed(wd.url), fsTitle)
+					ui.Text(c, wd.failed).FontSize(fsBody).TextColor(t.TextMuted).Selectable()
+					if wd.failedCert != nil && (wd.failedCert.loopback || wd.failedCert.localNet) {
+						hint := m.WebCertLocalHint(wd.failedCert.fingerprint)
+						if wd.failedCert.loopback {
+							hint = m.WebCertLoopbackHint(wd.failedCert.fingerprint)
+						}
+						ui.Text(c, hint).FontSize(fsSmall).Font(monoFont).TextColor(colors(t).honey).Selectable()
+						if pressable(accentButton(c, m.WebCertTrustReload())).Clicked() {
+							a.trustCertAndReload(wd, wd.failedCert, false)
+						}
+					} else if addr, ok := loopbackDialAddr(wd.url); ok && !isCertErrorCode(wd.failedCode) {
+						ui.Text(c, m.WebAutoRetry(addr)).FontSize(fsSmall).TextColor(t.TextMuted)
+					}
+					if pressable(textButton(c, m.WebReload())).Clicked() {
+						a.reloadWeb(wd)
+					}
+				})
+			case wd.url == "" && !wd.loading:
+				ui.Column(c.Key("web-empty")).Grow(1).Center().Gap(8).Padding(24).Background(colors(t).canvas).Children(func() {
+					ui.Icon(c, iconGlobe).FontSize(fsPage).TextColor(t.TextMuted)
+					ui.Text(c, m.WebEmptyHint()).FontSize(fsBody).TextColor(t.TextMuted)
+				})
+			case !wd.hasCommittedOnce:
+				// 首次文档提交前（含中途停止加载）画主题底色占位，消除深色主题首屏闪白且不关闭 WebKit drawsBackground。
+				ui.Box(c.Key("web-placeholder")).Grow(1).Background(colors(t).canvas)
+			case wd.device != "":
+				a.deviceStage(c, d)
+			default:
+				ui.WebView(c.Key("web:"+d.path), wd.view).Grow(1)
+			}
+			// 拾取模式下用 MyGo 原生透明遮罩覆盖在 WebView 上方接管指针事件；手机预览模式改放在 deviceStage 内部与 WebView 对齐。
+			if wd.device == "" && wd.dev.picking && wd.failed == "" && !wd.crashed && wd.hasCommittedOnce {
+				a.webInspectOverlay(c, wd)
+			}
+		})
+		if wd.dev.open {
+			a.webDevDrawer(c, w, wd, bodyH)
+		}
+	})
 	if d.focus {
 		d.focus = false
 		wd.view.Focus()
 	}
+}
+
+func (a *app) webBanners(c *ui.Context, wd *webDoc) {
+	t := c.Theme()
+	a.lastDark = t.Dark
+	m := L(c)
+	if rc := wd.subCert; rc != nil {
+		ui.Row(c.Key("web-subcert-bar")).Shrink(0).Padding(6, 12).Gap(8).AlignItems(ui.Center).
+			Background(colors(t).band).BorderWidth(0, 0, hairline, 0).BorderColor(colors(t).line).Children(func() {
+			hostPort := net.JoinHostPort(rc.host, strconv.Itoa(rc.port))
+			ui.Text(c, m.WebCertSubresourceHint(hostPort, rc.fingerprint)).FontSize(fsSmall).TextColor(colors(t).honey).Grow(1).Shrink(1)
+			if pressable(textButton(c, m.WebCertTrustReload())).Clicked() {
+				a.trustCertAndReload(wd, rc, true)
+			}
+			if iconButton(c.Key("web-subcert-close"), iconClose, m.CommonClose()).Clicked() {
+				wd.subCert = nil
+			}
+		})
+	}
+	if pm := wd.pendingPerm; pm != nil {
+		permName := string(pm.kind)
+		switch pm.kind {
+		case mygo.PermissionGeolocation:
+			permName = m.WebPermGeolocation()
+		case mygo.PermissionNotifications:
+			permName = m.WebPermNotifications()
+		}
+		ui.Row(c.Key("web-perm-bar")).Shrink(0).Padding(6, 12).Gap(8).AlignItems(ui.Center).
+			Background(colors(t).band).BorderWidth(0, 0, hairline, 0).BorderColor(colors(t).line).Children(func() {
+			ui.Text(c, m.WebPermPrompt(pm.origin, permName)).FontSize(fsSmall).TextColor(t.Text).Grow(1).Shrink(1)
+			if pressable(accentButton(c, m.WebPermAllow())).Clicked() {
+				grantWebPerm(pm.origin, pm.kind)
+				wd.pendingPerm = nil
+				a.reloadWeb(wd)
+			}
+			if pressable(textButton(c, m.WebPermDeny())).Clicked() {
+				wd.pendingPerm = nil
+			}
+		})
+	}
+	if wd.downloadNote != "" && time.Since(wd.downloadAt) < 10*time.Second {
+		fg := t.Text
+		if wd.downloadFailed {
+			fg = t.Danger
+		}
+		ui.Row(c.Key("web-dl-bar")).Shrink(0).Padding(6, 12).Gap(8).AlignItems(ui.Center).
+			Background(colors(t).band).BorderWidth(0, 0, hairline, 0).BorderColor(colors(t).line).Children(func() {
+			ui.Text(c, wd.downloadNote).FontSize(fsSmall).TextColor(fg).Grow(1).Shrink(1)
+			if wd.downloadPath != "" {
+				if pressable(textButton(c, m.WebDownloadReveal())).Clicked() {
+					mygo.Shell.ShowItemInFolder(wd.downloadPath)
+				}
+			}
+			if iconButton(c.Key("web-dl-close"), iconClose, m.CommonClose()).Clicked() {
+				wd.downloadNote = ""
+			}
+		})
+	}
+}
+
+func (a *app) webFindBar(c *ui.Context, wd *webDoc) {
+	t := c.Theme()
+	a.lastDark = t.Dark
+	m := L(c)
+	ui.Row(c.Key("web-find-bar")).Shrink(0).Padding(4, 12).Gap(6).AlignItems(ui.Center).
+		Background(colors(t).band).BorderWidth(0, 0, hairline, 0).BorderColor(colors(t).line).Children(func() {
+		var in ui.Element
+		ui.Column(c).Width(webFindInputWidth()).Shrink(1).Children(func() {
+			in = fieldInput(c, &wd.findQuery, m.WebFindPlaceholder())
+		})
+		if wd.findFocus {
+			wd.findFocus = false
+			in.Focus()
+		}
+		if wd.findQuery != wd.findLastQuery {
+			a.scheduleWebFind(wd)
+		}
+		if in.Submitted() {
+			a.runWebFind(wd, false, true)
+		}
+		if in.Shortcut(ui.Shift, ui.KeyEnter) {
+			a.runWebFind(wd, true, true)
+		}
+		if in.Shortcut(0, ui.KeyEscape) {
+			a.closeWebFind(wd)
+			return
+		}
+		if wd.findQuery != "" {
+			cnt := m.WebFindNoMatches()
+			if wd.findMatches > 0 {
+				cnt = m.WebFindCount(wd.findActive, wd.findMatches)
+			}
+			ui.Text(c, cnt).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).Shrink(0)
+		}
+		if toggleChip(c, "Aa", m.WebFindMatchCase(), wd.findMatchCase) {
+			wd.findMatchCase = !wd.findMatchCase
+			a.runWebFind(wd, false, false)
+		}
+		if iconButton(c.Key("web-find-prev"), iconUp, m.WebFindPrev()).Clicked() {
+			a.runWebFind(wd, true, true)
+		}
+		if iconButton(c.Key("web-find-next"), iconDown, m.WebFindNext()).Clicked() {
+			a.runWebFind(wd, false, true)
+		}
+		ui.Box(c).Grow(1)
+		if iconButton(c.Key("web-find-close"), iconClose, m.CommonClose()).Clicked() {
+			a.closeWebFind(wd)
+		}
+	})
 }
 
 // webAddress 把地址栏里的文字变成网址：没写协议的补 https://，本机、局域网地址和 .local 补 http://

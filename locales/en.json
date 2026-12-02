@@ -5155,6 +5155,10 @@
   "@keysNewTerminalLabel": {
     "description": "Keyboard Shortcuts settings: label for NewTerminalLabel."
   },
+  "keysNewWebLabel": "New Web Page",
+  "@keysNewWebLabel": {
+    "description": "Keyboard Shortcuts settings and command palette: label for opening a new blank web tab."
+  },
   "keysNewWorkspaceLabel": "New Workspace",
   "@keysNewWorkspaceLabel": {
     "description": "Keyboard Shortcuts settings: label for NewWorkspaceLabel."
@@ -6100,6 +6104,10 @@
   "menuCloseTab": "Close Tab",
   "@menuCloseTab": {
     "description": "File menu item: closes the current tab."
+  },
+  "menuNewWeb": "New Web Page",
+  "@menuNewWeb": {
+    "description": "File menu item: opens a new blank web tab."
   },
   "menuFile": "File",
   "@menuFile": {
@@ -10023,9 +10031,302 @@
   "@webTabName": {
     "description": "Name of a web tab before the page has a title or host."
   },
+  "webEmptyHint": "Enter a URL above and press Return (e.g. localhost:3000)",
+  "@webEmptyHint": {
+    "description": "Placeholder guidance inside a newly opened blank web tab."
+  },
   "webUnavailable": "Web pages can’t be opened here",
   "@webUnavailable": {
     "description": "Web tab message when no window can host a web view."
+  },
+  "menuWebDevTools": "Web Inspector",
+  "@menuWebDevTools": {
+    "description": "View menu item: toggle Web Inspector for the active web tab."
+  },
+  "menuWebFind": "Find in Page",
+  "@menuWebFind": {
+    "description": "View menu item: open the find bar in the active web tab."
+  },
+  "menuWebInspect": "Pick Element",
+  "@menuWebInspect": {
+    "description": "View menu item: toggle element picker mode in the active web tab."
+  },
+  "menuZoomIn": "Zoom In",
+  "@menuZoomIn": {
+    "description": "View menu item: zoom in the active view or web page."
+  },
+  "menuZoomOut": "Zoom Out",
+  "@menuZoomOut": {
+    "description": "View menu item: zoom out the active view or web page."
+  },
+  "menuZoomReset": "Actual Size",
+  "@menuZoomReset": {
+    "description": "View menu item: reset zoom of the active view or web page."
+  },
+  "keysWebDevToolsLabel": "Toggle Web Inspector",
+  "@keysWebDevToolsLabel": {
+    "description": "Keyboard Shortcuts settings: label for WebDevToolsLabel."
+  },
+  "keysWebDevToolsNote": "Listed in the View menu; opens or closes Web Inspector for the active web tab.",
+  "@keysWebDevToolsNote": {
+    "description": "Keyboard Shortcuts settings: explanation for WebDevToolsNote."
+  },
+  "keysWebFindLabel": "Find in Web Page",
+  "@keysWebFindLabel": {
+    "description": "Keyboard Shortcuts settings: label for WebFindLabel."
+  },
+  "keysWebFindNote": "Listed in the View menu when a web tab is active.",
+  "@keysWebFindNote": {
+    "description": "Keyboard Shortcuts settings: explanation for WebFindNote."
+  },
+  "keysWebInspectLabel": "Pick Element in Web Page",
+  "@keysWebInspectLabel": {
+    "description": "Keyboard Shortcuts settings: label for WebInspectLabel."
+  },
+  "keysWebInspectNote": "Listed in the View menu; toggles element inspection in the active web tab.",
+  "@keysWebInspectNote": {
+    "description": "Keyboard Shortcuts settings: explanation for WebInspectNote."
+  },
+  "webMore": "More Actions",
+  "@webMore": {
+    "description": "Web tab toolbar: tooltip of the overflow actions menu button."
+  },
+  "webDevTools": "Web Inspector",
+  "@webDevTools": {
+    "description": "Web tab overflow menu: toggle Web Inspector."
+  },
+  "webZoomReset": "Reset Zoom ({percent}%)",
+  "@webZoomReset": {
+    "description": "Web tab address bar chip: tooltip to reset page zoom.",
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "webCrashedTitle": "Page Crashed",
+  "@webCrashedTitle": {
+    "description": "Web tab: title shown when the WebKit content process terminates unexpectedly."
+  },
+  "webCrashedDesc": "The web content process terminated unexpectedly.",
+  "@webCrashedDesc": {
+    "description": "Web tab: description shown when the WebKit content process terminates unexpectedly."
+  },
+  "webAutoRetry": "Waiting for {addr} to start…",
+  "@webAutoRetry": {
+    "description": "Web tab load failure view: note shown while probing a loopback dev server.",
+    "placeholders": {
+      "addr": {
+        "type": "String"
+      }
+    }
+  },
+  "webCertLoopbackHint": "Self-signed certificate on loopback address. SHA-256 fingerprint: {fingerprint}",
+  "@webCertLoopbackHint": {
+    "description": "Web tab certificate failure view: loopback self-signed certificate notice.",
+    "placeholders": {
+      "fingerprint": {
+        "type": "String"
+      }
+    }
+  },
+  "webCertLocalHint": "Untrusted certificate on local network. Verify the SHA-256 fingerprint before continuing: {fingerprint}",
+  "@webCertLocalHint": {
+    "description": "Web tab certificate failure view: local network certificate warning requiring fingerprint check.",
+    "placeholders": {
+      "fingerprint": {
+        "type": "String"
+      }
+    }
+  },
+  "webCertTrustReload": "Trust for This Session & Reload",
+  "@webCertTrustReload": {
+    "description": "Web tab certificate failure button: trust the certificate fingerprint in memory and reload."
+  },
+  "webCertSubresourceHint": "Blocked untrusted certificate on {host} ({fingerprint})",
+  "@webCertSubresourceHint": {
+    "description": "Web tab banner when a subresource TLS certificate on loopback/local network was rejected.",
+    "placeholders": {
+      "host": {
+        "type": "String"
+      },
+      "fingerprint": {
+        "type": "String"
+      }
+    }
+  },
+  "webPermPrompt": "{origin} requested {permission} permission.",
+  "@webPermPrompt": {
+    "description": "Web tab banner shown when a page requests a permission.",
+    "placeholders": {
+      "origin": {
+        "type": "String"
+      },
+      "permission": {
+        "type": "String"
+      }
+    }
+  },
+  "webPermGeolocation": "location",
+  "@webPermGeolocation": {
+    "description": "Web permission name: geolocation."
+  },
+  "webPermNotifications": "notifications",
+  "@webPermNotifications": {
+    "description": "Web permission name: notifications."
+  },
+  "webPermAllow": "Allow & Reload",
+  "@webPermAllow": {
+    "description": "Web tab permission banner button to grant and reload."
+  },
+  "webPermDeny": "Dismiss",
+  "@webPermDeny": {
+    "description": "Web tab permission banner button to dismiss."
+  },
+  "webDownloadSaved": "Saved {name}",
+  "@webDownloadSaved": {
+    "description": "Web tab banner when a file download completes.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "webDownloadFailed": "Download failed: {err}",
+  "@webDownloadFailed": {
+    "description": "Web tab banner when a file download fails.",
+    "placeholders": {
+      "err": {
+        "type": "String"
+      }
+    }
+  },
+  "webDownloadReveal": "Reveal in Finder",
+  "@webDownloadReveal": {
+    "description": "Web tab download banner button to reveal the downloaded file."
+  },
+  "webFindPlaceholder": "Find in page…",
+  "@webFindPlaceholder": {
+    "description": "Web tab find bar: search input placeholder."
+  },
+  "webFindCount": "{active}/{total}",
+  "@webFindCount": {
+    "description": "Web tab find bar: active match index and total match count.",
+    "placeholders": {
+      "active": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "webFindNoMatches": "No matches",
+  "@webFindNoMatches": {
+    "description": "Web tab find bar: shown when query has zero matches."
+  },
+  "webFindPrev": "Previous Match",
+  "@webFindPrev": {
+    "description": "Web tab find bar: previous match button tooltip."
+  },
+  "webFindNext": "Next Match",
+  "@webFindNext": {
+    "description": "Web tab find bar: next match button tooltip."
+  },
+  "webFindMatchCase": "Match Case",
+  "@webFindMatchCase": {
+    "description": "Web tab find bar: case sensitive toggle tooltip."
+  },
+  "webDrawerToggle": "Developer Drawer",
+  "@webDrawerToggle": {
+    "description": "Web tab toolbar: toggle button for the bottom developer drawer."
+  },
+  "webDrawerConsole": "Console & Errors",
+  "@webDrawerConsole": {
+    "description": "Web developer drawer tab: console logs and failed requests."
+  },
+  "webDrawerElement": "Element",
+  "@webDrawerElement": {
+    "description": "Web developer drawer tab: inspected element details."
+  },
+  "webDrawerClear": "Clear",
+  "@webDrawerClear": {
+    "description": "Web developer drawer: clear console and failed requests."
+  },
+  "webDrawerEmpty": "No console logs or failed requests yet.",
+  "@webDrawerEmpty": {
+    "description": "Web developer drawer: empty state for console and failed requests."
+  },
+  "webDrawerErrorsOnly": "Errors",
+  "@webDrawerErrorsOnly": {
+    "description": "Web developer drawer: filter toggle to show errors and failed requests only."
+  },
+  "webInspectPick": "Pick Element",
+  "@webInspectPick": {
+    "description": "Web developer drawer: button to enter element picking mode."
+  },
+  "webInspectHint": "Hover and click any element to inspect. Up/Down steps parent/child, Esc cancels.",
+  "@webInspectHint": {
+    "description": "Web element picker banner hint."
+  },
+  "webInspectEmpty": "Click Pick Element to capture DOM, styles and screenshot.",
+  "@webInspectEmpty": {
+    "description": "Web developer drawer element tab: empty state before picking an element."
+  },
+  "webInspectParent": "Parent",
+  "@webInspectParent": {
+    "description": "Web developer drawer element tab: move selection to parent element."
+  },
+  "webInspectChild": "Child",
+  "@webInspectChild": {
+    "description": "Web developer drawer element tab: move selection to child element."
+  },
+  "webSendToTerm": "Send to Terminal",
+  "@webSendToTerm": {
+    "description": "Web developer drawer: button to paste selected context into the workspace terminal."
+  },
+  "webSendToTermTip": "Paste into {target} (without submitting)",
+  "@webSendToTermTip": {
+    "description": "Web developer drawer: tooltip naming the target terminal.",
+    "placeholders": {
+      "target": {
+        "type": "String"
+      }
+    }
+  },
+  "webSendAllErrors": "Send Errors",
+  "@webSendAllErrors": {
+    "description": "Web developer drawer: button to paste all current errors into the terminal."
+  },
+  "webSendNoTerm": "No writable terminal in this workspace",
+  "@webSendNoTerm": {
+    "description": "Web developer drawer: message when no writable terminal is available."
+  },
+  "webSendConfirmShellTitle": "Send to Shell Terminal?",
+  "@webSendConfirmShellTitle": {
+    "description": "Confirmation dialog title when pasting web context into a plain shell terminal."
+  },
+  "webSendConfirmShellBody": "Target terminal {target} is not running an AI agent. Paste anyway?",
+  "@webSendConfirmShellBody": {
+    "description": "Confirmation dialog body when target terminal is not an AI agent.",
+    "placeholders": {
+      "target": {
+        "type": "String"
+      }
+    }
+  },
+  "webSendConfirmPaste": "Paste",
+  "@webSendConfirmPaste": {
+    "description": "Confirmation dialog confirm button for pasting into shell."
+  },
+  "webSendSent": "Pasted into {target}",
+  "@webSendSent": {
+    "description": "Status hint after pasting web context into a terminal.",
+    "placeholders": {
+      "target": {
+        "type": "String"
+      }
+    }
   },
   "discAddMember": "Add",
   "@discAddMember": {

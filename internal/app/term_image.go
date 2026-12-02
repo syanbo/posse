@@ -14,6 +14,10 @@ import (
 
 // pasteImage 在界面线程捕获终端身份，上传期间不借用新接入者的控制权。
 func (a *app) pasteImage(v *termView, png []byte) {
+	a.pasteImageDone(v, png, nil)
+}
+
+func (a *app) pasteImageDone(v *termView, png []byte, onDone func()) {
 	if !a.live(v) || v.term == nil {
 		return
 	}
@@ -52,6 +56,9 @@ func (a *app) pasteImage(v *termView, png []byte) {
 				return
 			}
 			v.term.Paste(path)
+			if onDone != nil {
+				onDone()
+			}
 		})
 	}()
 }

@@ -71,6 +71,7 @@ func (a *app) ctlServer() *rpc.Server {
 	s.Handle("web.eval", a.webEval)
 	s.Handle("web.screenshot", a.webScreenshot)
 	s.Handle("web.device", a.webDeviceSet)
+	s.Handle("web.devtools", a.webDevToolsToggle)
 	return s
 }
 
@@ -189,6 +190,28 @@ type webHandle struct {
 	id                  int
 	view                *mygo.WebView
 	waitingForPlacement bool
+	empty               bool
+}
+
+func webTabFailed(wd *webDoc) string {
+	if wd.failed != "" {
+		return wd.failed
+	}
+	if wd.crashed {
+		return "web content process crashed"
+	}
+	return ""
+}
+
+func webTargetError(wd *webDoc) error {
+	switch {
+	case wd.crashed:
+		return rpc.Errorf(rpc.CodeConflict, "tab %d web content process crashed; run posse web reload to recover", wd.id)
+	case wd.failed != "":
+		return rpc.Errorf(rpc.CodeConflict, "tab %d failed to load %s: %s", wd.id, wd.url, wd.failed)
+	default:
+		return nil
+	}
 }
 
 // target 在主线程上找网页标签，交回它的页面供后台调用（Eval、截图会等页面，不能占着主线程）。
@@ -200,10 +223,12 @@ func (a *app) target(ctx context.Context, t webTarget) (webHandle, error) {
 		switch {
 		case err != nil:
 			ferr = err
-		case wd.failed != "":
-			ferr = rpc.Errorf(rpc.CodeConflict, "tab %d failed to load %s: %s", wd.id, wd.url, wd.failed)
 		default:
-			h = webHandle{id: wd.id, view: wd.view, waitingForPlacement: wd.firstURL != ""}
+			if terr := webTargetError(wd); terr != nil {
+				ferr = terr
+				return
+			}
+			h = webHandle{id: wd.id, view: wd.view, waitingForPlacement: wd.firstURL != "", empty: wd.url == "" && !wd.loading}
 		}
 	})
 	if err != nil {
@@ -238,7 +263,7 @@ func (a *app) webList(ctx context.Context, params json.RawMessage) (any, error) 
 		out = []webTab{}
 		for _, wd := range docs {
 			a.syncWeb(wd)
-			out = append(out, webTab{Tab: wd.id, URL: wd.url, Title: wd.title, Loading: wd.loading, Failed: wd.failed, Current: wd == cur})
+			out = append(out, webTab{Tab: wd.id, URL: wd.url, Title: wd.title, Loading: wd.loading, Failed: webTabFailed(wd), Current: wd == cur})
 		}
 	})
 	if err != nil {
@@ -356,7 +381,7 @@ func (a *app) webRun(ctx context.Context, params json.RawMessage) (any, error) {
 		return nil, err
 	}
 	switch p.Fn {
-	case "snapshot", "click", "fill", "press", "check", "console":
+	case "snapshot", "click", "fill", "press", "check", "console", "errors", "network":
 	default:
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "unknown function %q", p.Fn)
 	}
@@ -427,15 +452,52 @@ func (h webHandle) eval(ctx context.Context, js string) (any, error) {
 }
 
 func (a *app) webScreenshot(ctx context.Context, params json.RawMessage) (any, error) {
-	var p webTarget
+	var p struct {
+		webTarget
+		Selector string `json:"selector,omitempty"`
+	}
 	if err := rpc.Decode(params, &p); err != nil {
 		return nil, err
 	}
-	h, err := a.target(ctx, p)
+	h, err := a.target(ctx, p.webTarget)
 	if err != nil {
 		return nil, err
 	}
-	png, err := h.view.CapturePage()
+	if h.empty {
+		return nil, rpc.Errorf(rpc.CodeConflict, "tab %d is empty; navigate to a URL before taking a screenshot", h.id)
+	}
+	var cropBox *struct {
+		Rect   webRect `json:"rect"`
+		VW     float64 `json:"vw"`
+		VH     float64 `json:"vh"`
+		VScale float64 `json:"vScale"`
+		VLeft  float64 `json:"vLeft"`
+		VTop   float64 `json:"vTop"`
+	}
+	if p.Selector != "" {
+		argSel, _ := json.Marshal(p.Selector)
+		js := fmt.Sprintf("(() => {\n%s\nreturn window.__posse.rectOf(%s)\n})()", webctlJS, string(argSel))
+		v, err := h.eval(ctx, js)
+		if err != nil {
+			return nil, err
+		}
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return nil, err
+		}
+		cropBox = &struct {
+			Rect   webRect `json:"rect"`
+			VW     float64 `json:"vw"`
+			VH     float64 `json:"vh"`
+			VScale float64 `json:"vScale"`
+			VLeft  float64 `json:"vLeft"`
+			VTop   float64 `json:"vTop"`
+		}{}
+		if err := json.Unmarshal(raw, cropBox); err != nil {
+			return nil, err
+		}
+	}
+	pngBytes, err := h.view.CapturePage()
 	if err = h.closedErr(err); err != nil {
 		var re *rpc.Error
 		if errors.As(err, &re) {
@@ -444,13 +506,46 @@ func (a *app) webScreenshot(ctx context.Context, params json.RawMessage) (any, e
 		return nil, rpc.Errorf(rpc.CodeInternal, "capture page: %v", err)
 	}
 	// 从没显示过的页面没有尺寸，WebKit 交回空图：工作区在窗口里没选中过时就是这样
-	if len(png) == 0 {
+	if len(pngBytes) == 0 {
 		return nil, rpc.Errorf(rpc.CodeConflict, "tab %d has never been on screen, so there is nothing to capture; it shows once its workspace is selected in the Posse window (snapshot works without it)", h.id)
+	}
+	if cropBox != nil {
+		cropped := cropElementPNG(pngBytes, cropBox.Rect, cropBox.VW, cropBox.VH, cropBox.VScale, cropBox.VLeft, cropBox.VTop)
+		if len(cropped) == 0 {
+			return nil, rpc.Errorf(rpc.CodeConflict, "element %q is empty or outside the visible viewport", p.Selector)
+		}
+		pngBytes = cropped
 	}
 	return struct {
 		Tab int    `json:"tab"`
 		PNG []byte `json:"png"`
-	}{h.id, png}, nil
+	}{h.id, pngBytes}, nil
+}
+
+func (a *app) webDevToolsToggle(ctx context.Context, params json.RawMessage) (any, error) {
+	var p webTarget
+	if err := rpc.Decode(params, &p); err != nil {
+		return nil, err
+	}
+	var tab int
+	var opened bool
+	var ferr error
+	err := a.onMain(ctx, func() {
+		wd, err := a.findWeb(p)
+		if err != nil {
+			ferr = err
+			return
+		}
+		opened = a.toggleWebDevTools(wd)
+		tab = wd.id
+	})
+	if err != nil {
+		return nil, err
+	}
+	if ferr != nil {
+		return nil, ferr
+	}
+	return map[string]any{"tab": tab, "opened": opened}, nil
 }
 
 // webDeviceSet 开关手机预览（webdevice.go）：device 是机型 ID，off 或空是关掉。

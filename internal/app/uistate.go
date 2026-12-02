@@ -106,6 +106,8 @@ type uiState struct {
 	Keys map[string][]string `json:"keys,omitempty"`
 	// WebDevice 是网页手机预览上次选的机型（webdevice.go），⇧⌘M 打开时用它
 	WebDevice string `json:"webDevice,omitempty"`
+	// WebDrawerHeight 是网页底部开发者抽屉的首选高度，0 表示默认
+	WebDrawerHeight float32 `json:"webDrawerHeight,omitempty"`
 	// Panes 是分了栏的工作区，键是工作区 ID（layout.go）
 	Panes map[string]layoutState `json:"panes,omitempty"`
 	// Splits 是以前只能左右两栏时的分屏，读进来换成 Panes
