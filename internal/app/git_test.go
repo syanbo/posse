@@ -3329,3 +3329,120 @@ func TestGitRenameDisplay(t *testing.T) {
 			tt.HasText("已移动，内容相同")
 	})
 }
+
+// 按目录分组时，组标题 → 首层目录 → 子目录 → 文件每层统一缩进 treeIndent，
+// 同层目录与文件的勾选框纵向对齐。
+func TestGitChangeTreeIndent(t *testing.T) {
+	a := previewApp(t)
+	root := gitWorkspace(t, a)
+	os.MkdirAll(filepath.Join(root, "internal", "app"), 0o755)
+	os.MkdirAll(filepath.Join(root, "internal", "daemon"), 0o755)
+	os.WriteFile(filepath.Join(root, "internal", "app", "app.go"), []byte("package app\n"), 0o644)
+	os.WriteFile(filepath.Join(root, "internal", "daemon", "daemon.go"), []byte("package daemon\n"), 0o644)
+	gitRun(t, root, "add", "internal/app/app.go", "internal/daemon/daemon.go")
+	gitRun(t, root, "commit", "-q", "-m", "add tree files")
+	os.WriteFile(filepath.Join(root, "internal", "app", "app.go"), []byte("package app\n// edit\n"), 0o644)
+	os.WriteFile(filepath.Join(root, "internal", "daemon", "daemon.go"), []byte("package daemon\n// edit\n"), 0o644)
+	os.MkdirAll(filepath.Join(root, "docs", "plans"), 0o755)
+	os.WriteFile(filepath.Join(root, "docs", "plans", "plan.md"), []byte("# plan\n"), 0o644)
+
+	a.state.ChangesByDir = true
+	tt := newTester(a.build, 1200, 760)
+	tt.SetDark(true)
+	tt.Frame()
+	openChanges(t, a, tt)
+	m := locales.In("zh-Hans")
+	until(t, tt, "tree rows", func() bool {
+		return tt.HasText("internal") && tt.HasText("app.go") && tt.HasText("docs/plans")
+	})
+
+	findX := func(label string) float32 {
+		t.Helper()
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("missing %q in %v", label, tt.Texts())
+		}
+		return r.X
+	}
+	assertDiff := func(name string, got, want float32) {
+		t.Helper()
+		if d := got - want; d < -0.5 || d > 0.5 {
+			t.Fatalf("%s = %.2f, want %.2f", name, got, want)
+		}
+	}
+
+	groupChev := findX(m.GitCollapseGroup(m.GitChanges()))
+	dir0Chev := findX(m.GitCollapsePath("internal"))
+	dir1Chev := findX(m.GitCollapsePath("internal/app"))
+	assertDiff("group -> depth0 dir", dir0Chev-groupChev, treeIndent)
+	assertDiff("depth0 dir -> depth1 dir", dir1Chev-dir0Chev, treeIndent)
+
+	dir0Pick := findX(m.GitPickLabel("internal"))
+	rootFilePick := findX(m.GitPickLabel("README.md"))
+	dir1Pick := findX(m.GitPickLabel("internal/app"))
+	filePick := findX(m.GitPickLabel("internal/app/app.go"))
+	assertDiff("depth0 dir vs sibling file checkbox", rootFilePick-dir0Pick, 0)
+	assertDiff("depth0 dir -> depth1 dir checkbox", dir1Pick-dir0Pick, treeIndent)
+	assertDiff("depth1 dir -> depth2 file checkbox", filePick-dir1Pick, treeIndent)
+
+	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
+		savePNG(t, tt, "git-tree-indent.png")
+	}
+
+	// 切回平铺模式：验证文件勾选框仍按 groupTextIndent 对齐到组名文字，同时避免背景改动栏出现同名目录行干扰回滚弹窗点击定位。
+	a.state.ChangesByDir = false
+	settle(tt)
+	flatGroupChev := findX(m.GitCollapseGroup(m.GitChanges()))
+	flatFilePick := findX(m.GitPickLabel("README.md"))
+	assertDiff("flat file checkbox vs group text", flatFilePick-flatGroupChev, miniBox()+6+14+6)
+
+	// 回滚对话框复用同一目录行基础组件：点目录行本身（不止小箭头）能展开/收起，点小箭头不双重切换，点勾选框只改勾选不折叠。
+	v := a.filesFor(&a.workspaces[0])
+	a.openRollback(v)
+	settle(tt)
+	if !tt.HasText("app.go") {
+		t.Fatalf("rollback modal missing app.go: %v", tt.Texts())
+	}
+	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
+		savePNG(t, tt, "rollback-tree.png")
+	}
+	// 1. 点击目录文字（整行按钮）收起 internal/app
+	if err := tt.Click("app"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if !a.rollback.folded["internal/app"] {
+		t.Fatalf("clicking directory row did not collapse internal/app: folded=%v", a.rollback.folded)
+	}
+	// 2. 再次点击目录文字展开 internal/app
+	if err := tt.Click("app"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if a.rollback.folded["internal/app"] {
+		t.Fatalf("clicking directory row did not expand internal/app: folded=%v", a.rollback.folded)
+	}
+	// 3. 点击左侧展开/收起小箭头也能单次切换
+	if err := tt.Click(m.GitCollapsePath("internal/app")); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if !a.rollback.folded["internal/app"] {
+		t.Fatalf("clicking disclosure did not collapse internal/app: folded=%v", a.rollback.folded)
+	}
+	if err := tt.Click(m.GitExpandPath("internal/app")); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if a.rollback.folded["internal/app"] {
+		t.Fatalf("clicking disclosure did not expand internal/app: folded=%v", a.rollback.folded)
+	}
+	// 4. 点击目录勾选框只切换勾选状态，不折叠目录
+	if err := tt.Click(m.GitPickLabel("internal/app")); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if a.rollback.on["internal/app/app.go"] || a.rollback.folded["internal/app"] {
+		t.Fatalf("clicking directory checkbox unexpected state: on=%v folded=%v", a.rollback.on, a.rollback.folded)
+	}
+}

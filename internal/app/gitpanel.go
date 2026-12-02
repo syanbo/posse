@@ -282,7 +282,6 @@ func statusLetter(e gitx.Entry) byte {
 // changeRow 画改动列表的一行。
 func (a *app) changeRow(c *ui.Context, w *workspace, v *filesView, r changeRow) {
 	t := c.Theme()
-	p := colors(t)
 	g := r.g
 	if r.repo {
 		a.repoHeaderRow(c, w, v, r)
@@ -330,50 +329,33 @@ func (a *app) changeRow(c *ui.Context, w *workspace, v *filesView, r changeRow) 
 	e := r.entry
 	spec := changeSpec(g.repo, e)
 	key := diffKey(g.absPath(e.Path), spec)
-	// 比组标题缩进一层：勾选框和组名的文字对齐；按目录分组时再按层缩进
+	// 平铺时勾选框和组名的文字对齐；按目录分组时按层统一缩进 treeIndent
 	indent := groupTextIndent() + repoIndent(v)
 	if r.tree {
-		indent += float32(r.depth) * treeIndent
+		indent = groupTreeIndent() + repoIndent(v) + float32(r.depth)*treeIndent
 	}
-	row := ui.Row(c.Key(key)).Height(sz(28)).Margin(2, 6, 0, 6).Padding(0, 8, 0, indent).Gap(6).Radius(rRow).
-		AlignItems(ui.Center).Role(ui.RoleButton).Label(e.Path)
-	selectedBg(c, row, v.cur != nil && v.cur.path == key)
 	letter := statusLetter(e)
-	color := letterColor(c, letter)
-	row.Children(func() {
-		if r.tree {
-			// 文件没有展开箭头，留出同样的宽度，勾选框和同一层的目录对齐
-			ui.Box(c).Width(miniBox()).Shrink(0)
-		}
-		if a.pathsControls() && !e.Conflict {
-			state := pickNone
-			if g.picked(e) {
-				state = pickAll
-			}
-			if pickBox(c, "pick", e.Path, state) {
-				g.setPicked(e, state != pickAll)
-			}
-		}
-		changeGlyph(c, e.Path, e.IsDir(), letter == 'D')
-		name := ui.Text(c, filepath.Base(e.Path)).FontSize(fsBody).SingleLine().Shrink(1).TextColor(color).Tooltip(gitStatusTooltip(L(c), letter, e.Orig, e.Path, false))
-		if letter == 'D' {
-			name.Strikethrough().TextColor(t.TextMuted)
-		}
-		if dir := filepath.Dir(strings.TrimSuffix(e.Path, "/")); dir != "." && !r.tree {
-			ui.Text(c, dir).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).SingleLine().Shrink(2)
-		}
-		if origin := gitRenameOrigin(L(c), e.Orig, e.Path); origin != "" {
-			ui.Text(c, origin).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).SingleLine().MinWidth(sz(48)).Shrink(2).Tooltip(gitRenamePath(e.Orig, e.Path))
-		}
-		ui.Spacer(c)
-		if s, ok := g.head[e.Path]; ok && !s.Binary && r.group != groupUntracked {
-			if s.Added > 0 {
-				ui.Text(c, fmt.Sprintf("+%d", s.Added)).FontSize(fsSmall).FontFeatures("tnum").TextColor(p.sage).Shrink(0)
-			}
-			if s.Deleted > 0 {
-				ui.Text(c, fmt.Sprintf("−%d", s.Deleted)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.Danger).Shrink(0)
-			}
-		}
+	state := pickNone
+	if g.picked(e) {
+		state = pickAll
+	}
+	var stat *gitx.LineStats
+	if s, ok := g.head[e.Path]; ok && r.group != groupUntracked {
+		stat = &s
+	}
+	row := changeTreeFileRow(c, changeFileRowOpts{
+		key:       key,
+		label:     e.Path,
+		entry:     e,
+		name:      filepath.Base(e.Path),
+		indent:    indent,
+		tree:      r.tree,
+		selected:  v.cur != nil && v.cur.path == key,
+		showPick:  a.pathsControls() && !e.Conflict,
+		pickKey:   "pick",
+		pickState: state,
+		onPick:    func() { g.setPicked(e, state != pickAll) },
+		stat:      stat,
 	})
 	if letter != 'D' {
 		if !a.remoteHost() {
@@ -437,26 +419,22 @@ func (a *app) changeRow(c *ui.Context, w *workspace, v *filesView, r changeRow) 
 func (a *app) changeDirRow(c *ui.Context, v *filesView, r changeRow) {
 	g := r.g
 	folds := g.dirFolds(r.group)
-	row := ui.Row(c.Key("dir:"+r.path)).Height(sz(28)).Margin(2, 6, 0, 6).Padding(0, 8, 0, groupTextIndent()+repoIndent(v)+float32(r.depth)*treeIndent).
-		Gap(6).Radius(rRow).AlignItems(ui.Center).Role(ui.RoleButton).Label(r.path)
-	selectedBg(c, row, false)
-	row.Children(func() {
-		open := !folds[r.path]
-		disclosure(c, &open, L(c).GitExpandPath(r.path), L(c).GitCollapsePath(r.path))
-		if open == folds[r.path] {
-			folds[r.path] = !open
-		}
-		if a.pathsControls() && r.group != groupConflict {
-			state := g.pickState(r.files)
-			if pickBox(c, "dir:"+r.path, r.path, state) {
-				g.setPickedAll(r.files, state != pickAll)
-			}
-		}
-		treeDirLabel(c, r.name, len(r.files), "")
-	})
-	if row.Clicked() {
-		folds[r.path] = !folds[r.path]
+	showPick := a.pathsControls() && r.group != groupConflict
+	state := pickNone
+	if showPick {
+		state = g.pickState(r.files)
 	}
+	row := changeTreeDirRow(c, changeDirRowOpts{
+		key:       "dir:" + r.path,
+		path:      r.path,
+		name:      r.name,
+		count:     len(r.files),
+		indent:    groupTreeIndent() + repoIndent(v) + float32(r.depth)*treeIndent,
+		folded:    folds,
+		showPick:  showPick,
+		pickState: state,
+		onPick:    func() { g.setPickedAll(r.files, state != pickAll) },
+	})
 	contextMenu(c, row, func(m *popMenu) {
 		if a.pathsControls() && r.group != groupConflict {
 			label := L(c).GitRollbackEllipsis()
@@ -895,10 +873,12 @@ func (a *app) diffView(c *ui.Context, v *filesView, d *fileDoc) {
 }
 
 // 组标题左边留 groupHeadPad，依次是展开箭头（miniBox）、勾选框（14）和组名，间隔 6；
-// groupTextIndent 让文件行（外边距 6）的勾选框和组名的文字对齐。
+// groupTextIndent 让平铺文件行（外边距 6）的勾选框和组名的文字对齐；
+// groupTreeIndent 让按目录分组时的首层目录/文件（外边距 6，行首有展开箭头或等宽占位）比组标题统一缩进 treeIndent。
 const groupHeadPad = 12
 
 func groupTextIndent() float32 { return groupHeadPad + miniBox() + 6 + 14 + 6 - 6 }
+func groupTreeIndent() float32 { return groupHeadPad - 6 + treeIndent }
 
 // diffSeparator 是 diff 里折叠的未改动行：展开按钮和"N 行未改动"，点文字全部展开。
 // 折叠行高 32（mygo 的 diffSeparatorHeight），减去内边距只剩 24：展开按钮用 miniBox，图标调大也放得下。
@@ -1075,6 +1055,102 @@ func treeDirLabel(c *ui.Context, name string, n int, tip string) {
 		label.Tooltip(tip)
 	}
 	ui.Text(c, fmt.Sprint(n)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).Shrink(0)
+}
+
+type changeDirRowOpts struct {
+	key       string
+	path      string
+	name      string
+	count     int
+	indent    float32
+	folded    map[string]bool
+	showPick  bool
+	pickState int
+	onPick    func()
+}
+
+// changeTreeDirRow 是改动列表与回滚对话框共用的目录行：整行悬停高亮、点击展开收起，
+// 左侧展开箭头与可选勾选框各自接住点击不误触整行。
+func changeTreeDirRow(c *ui.Context, o changeDirRowOpts) ui.Element {
+	row := ui.Row(c.Key(o.key)).Height(sz(28)).Margin(2, 6, 0, 6).Padding(0, 8, 0, o.indent).
+		Gap(6).Radius(rRow).AlignItems(ui.Center).Role(ui.RoleButton).Label(o.path)
+	selectedBg(c, row, false)
+	row.Children(func() {
+		open := !o.folded[o.path]
+		disclosure(c, &open, L(c).GitExpandPath(o.path), L(c).GitCollapsePath(o.path))
+		if open == o.folded[o.path] {
+			o.folded[o.path] = !open
+		}
+		if o.showPick {
+			if pickBox(c, "dir:"+o.path, o.path, o.pickState) && o.onPick != nil {
+				o.onPick()
+			}
+		}
+		treeDirLabel(c, o.name, o.count, "")
+	})
+	if row.Clicked() {
+		o.folded[o.path] = !o.folded[o.path]
+	}
+	return row
+}
+
+type changeFileRowOpts struct {
+	key       string
+	label     string
+	entry     gitx.Entry
+	name      string
+	indent    float32
+	tree      bool
+	selected  bool
+	showPick  bool
+	pickKey   string
+	pickState int
+	onPick    func()
+	stat      *gitx.LineStats
+}
+
+// changeTreeFileRow 是改动列表与回滚对话框共用的文件行：可选缩进占位与勾选框、状态图标、
+// 按状态着色的文件名、平铺目录路径、重命名来源与增删行数。
+func changeTreeFileRow(c *ui.Context, o changeFileRowOpts) ui.Element {
+	t, p := c.Theme(), colors(c.Theme())
+	e := o.entry
+	letter := statusLetter(e)
+	color := letterColor(c, letter)
+	row := ui.Row(c.Key(o.key)).Height(sz(28)).Margin(2, 6, 0, 6).Padding(0, 8, 0, o.indent).Gap(6).Radius(rRow).
+		AlignItems(ui.Center).Role(ui.RoleButton).Label(o.label)
+	selectedBg(c, row, o.selected)
+	row.Children(func() {
+		if o.tree {
+			// 文件没有展开箭头，留出同样的宽度，勾选框和同一层的目录对齐
+			ui.Box(c).Width(miniBox()).Shrink(0)
+		}
+		if o.showPick {
+			if pickBox(c, o.pickKey, e.Path, o.pickState) && o.onPick != nil {
+				o.onPick()
+			}
+		}
+		changeGlyph(c, e.Path, e.IsDir(), letter == 'D')
+		name := ui.Text(c, o.name).FontSize(fsBody).SingleLine().Shrink(1).TextColor(color).Tooltip(gitStatusTooltip(L(c), letter, e.Orig, e.Path, false))
+		if letter == 'D' {
+			name.Strikethrough().TextColor(t.TextMuted)
+		}
+		if dir := filepath.Dir(strings.TrimSuffix(e.Path, "/")); dir != "." && !o.tree {
+			ui.Text(c, dir).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).SingleLine().Shrink(2)
+		}
+		if origin := gitRenameOrigin(L(c), e.Orig, e.Path); origin != "" {
+			ui.Text(c, origin).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).SingleLine().MinWidth(sz(48)).Shrink(2).Tooltip(gitRenamePath(e.Orig, e.Path))
+		}
+		ui.Spacer(c)
+		if o.stat != nil && !o.stat.Binary {
+			if o.stat.Added > 0 {
+				ui.Text(c, fmt.Sprintf("+%d", o.stat.Added)).FontSize(fsSmall).FontFeatures("tnum").TextColor(p.sage).Shrink(0)
+			}
+			if o.stat.Deleted > 0 {
+				ui.Text(c, fmt.Sprintf("−%d", o.stat.Deleted)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.Danger).Shrink(0)
+			}
+		}
+	})
+	return row
 }
 
 // pickBox 是改动列表里的勾选框：空框、勾上（强调色加对勾）、部分勾上（强调色加横线）。返回这一帧是否点了它。

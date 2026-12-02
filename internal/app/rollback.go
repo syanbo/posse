@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -341,7 +340,7 @@ func (a *app) rollbackMain(c *ui.Context, t *ui.Theme, g *gitState) {
 		})
 		box := ui.Column(c).Radius(rControl).Background(colors(t).fill)
 		if !a.rollbackBox.sized() {
-			box.Height(min(max(float32(len(rows))*26+8, 300), 420)) // 文件少时也留出一块，不显得局促
+			box.Height(min(max(float32(len(rows))*(sz(28)+2)+8, 300), 420)) // 文件少时也留出一块，不显得局促
 		} else {
 			box.Grow(1).Shrink(1)
 		}
@@ -495,63 +494,53 @@ func (a *app) rollbackDiffDialog(c *ui.Context) {
 	}
 }
 
-// rollbackRowView 画文件树的一行。尺寸照文件栏的文件树（行高 24 起、每层缩进 18）；
-// 文件没有展开箭头，留出同样的宽度，勾选框和上一层目录名对齐。
+// rollbackRowView 复用改动列表的目录/文件行基础组件（changeTreeDirRow / changeTreeFileRow）：
+// 目录行整行点击展开收起，文件行点击在 diff 浮窗里看改动。
 func (a *app) rollbackRowView(c *ui.Context, g *gitState, row treeRow) {
-	t := c.Theme()
-	p := colors(t)
 	r := &a.rollback
-	line := ui.Row(c.Key(row.path)).Height(sz(26)).Padding(0, 12, 0, 4+float32(row.depth)*treeIndent).Gap(6).AlignItems(ui.Center)
-	if !row.dir {
-		// 文件行点了在 diff 浮窗里看；勾选框自己接住点击
-		line.Role(ui.RoleButton).Label(L(c).RollbackViewFile(row.path))
-		selectedBg(c, line, r.detail != nil && r.detail.diff.rel == row.path)
-		if line.Clicked() {
-			if e, ok := r.entry(row.path); ok && (r.detail == nil || r.detail.diff.rel != row.path) {
-				a.rollbackShow(e, true)
-			}
+	// 行自身有 MarginLeft(6)，加 2 对齐上方全选栏的 PaddingLeft(8)
+	indent := 2 + float32(row.depth)*treeIndent
+	if row.dir {
+		state := r.pickState(row.files)
+		changeTreeDirRow(c, changeDirRowOpts{
+			key:       "dir:" + row.path,
+			path:      row.path,
+			name:      row.name,
+			count:     len(row.files),
+			indent:    indent,
+			folded:    r.folded,
+			showPick:  true,
+			pickState: state,
+			onPick:    func() { r.setPicked(row.files, state != pickAll) },
+		})
+		return
+	}
+	e := r.entries[row.entry]
+	state := pickNone
+	if r.on[e.Path] {
+		state = pickAll
+	}
+	var stat *gitx.LineStats
+	if s, ok := g.head[e.Path]; ok && !e.Untracked {
+		stat = &s
+	}
+	line := changeTreeFileRow(c, changeFileRowOpts{
+		key:       row.path,
+		label:     L(c).RollbackViewFile(row.path),
+		entry:     e,
+		name:      row.name,
+		indent:    indent,
+		tree:      true,
+		selected:  r.detail != nil && r.detail.diff.rel == row.path,
+		showPick:  true,
+		pickKey:   "file",
+		pickState: state,
+		onPick:    func() { r.on[e.Path] = state != pickAll },
+		stat:      stat,
+	})
+	if line.Clicked() {
+		if e, ok := r.entry(row.path); ok && (r.detail == nil || r.detail.diff.rel != row.path) {
+			a.rollbackShow(e, true)
 		}
 	}
-	line.Children(func() {
-		if row.dir {
-			open := !r.folded[row.path]
-			disclosure(c, &open, L(c).GitExpandPath(row.path), L(c).GitCollapsePath(row.path))
-			if open == r.folded[row.path] {
-				r.folded[row.path] = !open
-			}
-			state := r.pickState(row.files)
-			if pickBox(c, "dir:"+row.path, row.path, state) {
-				r.setPicked(row.files, state != pickAll)
-			}
-			treeDirLabel(c, row.name, len(row.files), "")
-			return
-		}
-		e := r.entries[row.entry]
-		ui.Box(c).Width(miniBox()).Shrink(0)
-		state := pickNone
-		if r.on[e.Path] {
-			state = pickAll
-		}
-		if pickBox(c, "file", e.Path, state) {
-			r.on[e.Path] = state != pickAll
-		}
-		letter := statusLetter(e)
-		changeGlyph(c, row.name, e.IsDir(), letter == 'D')
-		name := ui.Text(c, row.name).FontSize(fsBody).SingleLine().Shrink(1).TextColor(letterColor(c, letter)).Tooltip(gitStatusTooltip(L(c), letter, e.Orig, e.Path, false))
-		if letter == 'D' {
-			name.Strikethrough().TextColor(t.TextMuted)
-		}
-		if origin := gitRenameOrigin(L(c), e.Orig, e.Path); origin != "" {
-			ui.Text(c, origin).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).SingleLine().MinWidth(sz(48)).Shrink(2).Tooltip(gitRenamePath(e.Orig, e.Path))
-		}
-		ui.Spacer(c)
-		if s, ok := g.head[e.Path]; ok && !s.Binary && !e.Untracked {
-			if s.Added > 0 {
-				ui.Text(c, fmt.Sprintf("+%d", s.Added)).FontSize(fsSmall).FontFeatures("tnum").TextColor(p.sage).Shrink(0)
-			}
-			if s.Deleted > 0 {
-				ui.Text(c, fmt.Sprintf("−%d", s.Deleted)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.Danger).Shrink(0)
-			}
-		}
-	})
 }
