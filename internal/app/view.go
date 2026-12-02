@@ -1138,12 +1138,17 @@ func (a *app) navSession(c *ui.Context, w workspace, term terminalInfo, selected
 	// 行首一直是 agent 图标，忙起来也认得出是谁；状态画在图标左边的槽里，对着上一层行首图标的中线。
 	// 点击、拖动和悬停都按包着状态槽的整行算；底色从第一个可见图形前 navPad 处开始：
 	// 有状态图形时铺满整行，状态不会飘在底色外面，槽空着时跳过缩进和空槽，从 agent 图标前开始
+	iconAgent := displayAgent(term)
+	iconTip := name
+	if iconAgent != "" {
+		iconTip = agentTitle(iconAgent)
+	}
 	icon := func() {
 		ringBg := colors(c.Theme()).side
 		if selected {
 			ringBg = colors(c.Theme()).tint.Over(ringBg)
 		}
-		sessionAgentTile(c, term.Agent, smallIcon(), term.Pinned, term.Parked, term.Lark, ringBg).Tooltip(name)
+		sessionAgentTile(c, iconAgent, smallIcon(), term.Pinned, term.Parked, term.Lark, ringBg).Tooltip(iconTip)
 	}
 	key := "line-" + term.ID
 	if shadow {
@@ -2518,6 +2523,8 @@ func (a *app) tab(c *ui.Context, w *workspace, term terminalInfo, i int, active,
 		row.Border(focusRing, t.Focus)
 	}
 	waiting := status == agent.StatusWaiting
+	iconAgent := displayAgent(term)
+	hasTile := hasSessionTile(term)
 	showClose := hovered
 	showName := term.Agent == "" || detail == "" && !waiting
 	showDetail := !waiting && detail != ""
@@ -2525,10 +2532,10 @@ func (a *app) tab(c *ui.Context, w *workspace, term terminalInfo, i int, active,
 		// 自己按字宽截断再交给排版：排版按分到的宽度截，末尾会空出将近一个汉字，标签不收紧
 		used, items := float32(8+12), 0
 		add := func(w float32) { used += w; items++ }
-		if status != "" || term.Agent == "" {
+		if status != "" || !hasTile {
 			add(smallIcon())
 		}
-		if term.Agent != "" {
+		if hasTile {
 			add(smallIcon())
 		}
 		if waiting {
@@ -2561,13 +2568,13 @@ func (a *app) tab(c *ui.Context, w *workspace, term terminalInfo, i int, active,
 	row.Children(func() {
 		if status != "" {
 			a.statusIcon(c, term.ID, status, smallIcon())
-		} else if term.Agent == "" {
+		} else if !hasTile {
 			ui.Icon(c, iconTerminal).FontSize(smallIcon()).TextColor(t.TextMuted).Shrink(0)
 		}
-		// agent 终端用图标代替名字（悬停提示是名字）；还没有标题时照旧写名字，标签不至于只剩图标。
+		// agent 终端（含退出回 shell 后保留原身份或固定/飞书角标的终端）用色块图标；还没有标题时照旧写名字，标签不至于只剩图标。
 		// 图标和左边的状态格一样大
-		if term.Agent != "" {
-			sessionAgentTile(c, term.Agent, smallIcon(), term.Pinned, false, term.Lark, rowBg.Over(colors(t).band))
+		if hasTile {
+			sessionAgentTile(c, iconAgent, smallIcon(), term.Pinned, false, term.Lark, rowBg.Over(colors(t).band))
 		}
 		if renaming {
 			a.renameInput(c, term)
@@ -2697,7 +2704,7 @@ func (a *app) tabMenu(l locales.Messages, m *popMenu, w *workspace, term termina
 func (a *app) sessionMenu(l locales.Messages, m *popMenu, term terminalInfo, reveal func()) {
 	canWrite := a.request().canWrite()
 	topGroup := false
-	if term.Agent != "" && !term.Parked && canWrite && a.supportsPin() {
+	if (term.Agent != "" || term.Pinned) && !term.Parked && canWrite && a.supportsPin() {
 		label := l.TabPin()
 		if term.Pinned {
 			label = l.TabUnpin()
@@ -2764,6 +2771,19 @@ func tabRef(m locales.Messages, t terminalInfo, task *taskInfo) string {
 		parts = append(parts, m.TabRefSession(sid))
 	}
 	return m.TabRefLine(name, strings.Join(parts, m.TabRefSeparator()))
+}
+
+// displayAgent 返回侧栏、标签栏和内存浮窗绘制图标用的 agent 名：退出回 shell 后保留上次的 ExitedAgent。
+func displayAgent(t terminalInfo) string {
+	if t.Agent != "" {
+		return t.Agent
+	}
+	return t.ExitedAgent
+}
+
+// hasSessionTile 报告终端标签和内存浮窗是否使用带品牌色块/角标的图标，而不是裸终端符号。
+func hasSessionTile(t terminalInfo) bool {
+	return displayAgent(t) != "" || t.Pinned || t.Lark
 }
 
 func sessionID(t terminalInfo) string {

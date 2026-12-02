@@ -61,6 +61,7 @@ type handoffTerm struct {
 	TitleState         bool   `json:"titleState,omitempty"`
 	GrokName           string `json:"grokName,omitempty"`
 	AgentTitle         string `json:"agentTitle,omitempty"`
+	ExitedAgent        string `json:"exitedAgent,omitempty"`
 	ExitedSessionTitle string `json:"exitedSessionTitle,omitempty"`
 	ExitedTitle        string `json:"exitedTitle,omitempty"`
 	Pinned             bool   `json:"pinned,omitempty"`
@@ -411,7 +412,7 @@ func pauseForHandoff(s *session) (handoffTerm, *os.File, error) {
 		Term: rec, Agent: s.agent, Hooked: s.hooked, HookedPg: s.agentPg, Fg: s.fg, Unread: s.unread,
 		Runtime: s.runtime, DiscussionTurn: s.discussionTurn, CursorDone: s.cursorDone, AntigravityDelivery: s.agyDelivery, ZCodeStart: s.zcodeStart,
 		TitleState: true, GrokName: s.grokName, AgentTitle: s.agentTitle,
-		ExitedSessionTitle: s.exitedSessionTitle, ExitedTitle: s.exitedTitle, Pinned: s.pinned, RunGen: s.runGen, ResumeToken: s.resumeToken,
+		ExitedAgent: s.exitedAgent, ExitedSessionTitle: s.exitedSessionTitle, ExitedTitle: s.exitedTitle, Pinned: s.pinned, RunGen: s.runGen, ResumeToken: s.resumeToken,
 	}
 	s.mu.Unlock()
 	return ht, f, nil
@@ -562,10 +563,14 @@ func (d *Daemon) adopt(in *incoming) error {
 		if resumeToken == "" && rerr == nil && r.RunGen == runGen {
 			resumeToken = r.ResumeToken
 		}
+		exitedAgent := ht.ExitedAgent
+		if ht.Agent == "" && exitedAgent == "" && rerr == nil && pinned && r.Agent != "" {
+			exitedAgent = r.Agent
+		}
 		s := &session{Terminal: t, ID: info.ID, WorkspaceID: info.WorkspaceID, Dir: info.Dir, origDir: origDir, Command: info.Command, CreatedAt: info.CreatedAt, runGen: runGen, resumeToken: resumeToken,
 			agent: ht.Agent, agentGen: agentGen, hooked: ht.Hooked, agentPg: ht.HookedPg, fg: ht.Fg, pinned: pinned, unread: ht.Unread, runtime: ht.Runtime, discussionTurn: ht.DiscussionTurn,
 			cursorDone: cursorDone, agyDelivery: agyDelivery, agyDeliveryToken: agyDeliveryToken, zcodeStart: ht.ZCodeStart, zcodeNudge: ht.Agent == "zcode",
-			grokName: grokName, agentTitle: agentTitle, exitedSessionTitle: ht.ExitedSessionTitle, exitedTitle: ht.ExitedTitle}
+			grokName: grokName, agentTitle: agentTitle, exitedAgent: exitedAgent, exitedSessionTitle: ht.ExitedSessionTitle, exitedTitle: ht.ExitedTitle}
 		// 标签名和恢复信息不在交接记录里：两边共用一个数据库
 		if rerr == nil {
 			fb := lostFallback(r)

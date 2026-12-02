@@ -29,7 +29,8 @@ type terminalInfo struct {
 	Command         []string         `json:"command"`
 	Dir             string           `json:"dir"`
 	Agent           string           `json:"agent,omitempty"`
-	SessionID       string           `json:"sessionId,omitempty"` // 休眠或未恢复时保留的会话 ID（复制会话 ID / 引用用）
+	ExitedAgent     string           `json:"exitedAgent,omitempty"` // 退出回 shell 后保留的上次 agent 名，供界面继续显示原图标
+	SessionID       string           `json:"sessionId,omitempty"`   // 休眠或未恢复时保留的会话 ID（复制会话 ID / 引用用）
 	AgentState      *host.AgentState `json:"agentState,omitempty"`
 	AntigravityDir  string           `json:"antigravityDir,omitempty"`
 	AntigravityDirs []string         `json:"antigravityDirs,omitempty"`
@@ -101,6 +102,7 @@ func (d *Daemon) terminalInfoWithLark(s *session, isLark bool) terminalInfo {
 		info.Unread = st.Status == agent.StatusIdle && v.unread
 	}
 	if info.Agent == "" {
+		info.ExitedAgent = v.exitedAgent
 		info.SessionTitle = v.exitedSessionTitle
 		info.FallbackTitle = v.exitedTitle
 	} else {

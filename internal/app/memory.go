@@ -447,8 +447,8 @@ func (a *app) memoryTermRows(c *ui.Context, m *memView) {
 									chevron = iconDown
 								}
 								ui.Icon(c, chevron).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
-								if term.Agent != "" {
-									sessionAgentTile(c, term.Agent, smallIcon(), term.Pinned, term.Parked, term.Lark, colors(t).raised)
+								if hasSessionTile(term) {
+									sessionAgentTile(c, displayAgent(term), smallIcon(), term.Pinned, term.Parked, term.Lark, colors(t).raised)
 								} else {
 									ui.Icon(c, iconTerminal).FontSize(fsBody).TextColor(t.TextMuted).Shrink(0)
 								}

@@ -436,11 +436,81 @@ func TestAskCloseConfirmChoices(t *testing.T) {
 		t.Fatalf("pinned close confirm = alt:%v body:%q", a.confirmAltDo != nil, a.confirmBody)
 	}
 
-	// 4. 普通 Shell：保持原两按钮与原文案
+	// 4. 已固定但 agent 已退回 shell 的会话：关闭确认仍按固定会话提示且保留原 agent 名称
+	exitedPinned := terminalInfo{ID: "t2b", ExitedAgent: "antigravity", Running: true, Pinned: true}
+	a.askClose(m, exitedPinned)
+	if !a.confirming || a.confirmAltDo != nil || a.confirmBody != m.AppClosePinnedBody() || a.confirmTitle != m.AppCloseConfirm("Antigravity") {
+		t.Fatalf("exited pinned close confirm = title:%q alt:%v body:%q", a.confirmTitle, a.confirmAltDo != nil, a.confirmBody)
+	}
+
+	// 5. 普通 Shell：保持原两按钮与原文案
 	shell := terminalInfo{ID: "t3", Running: true}
 	a.askClose(m, shell)
 	if !a.confirming || a.confirmAltDo != nil || a.confirmBody != m.AppCloseBody() {
 		t.Fatalf("shell close confirm = alt:%v body:%q", a.confirmAltDo != nil, a.confirmBody)
+	}
+}
+
+func TestExitedAgentTabAndSidebarKeepIconAndPin(t *testing.T) {
+	a := previewApp(t)
+	m := locales.In("zh-Hans")
+	w := &a.workspaces[0]
+	exitedPinned := terminalInfo{ID: "t-exited-pin", WorkspaceID: w.ID, ExitedAgent: "antigravity", SessionTitle: "1130｜文档｜周报", Running: true, Pinned: true}
+	exitedUnpinned := terminalInfo{ID: "t-exited", WorkspaceID: w.ID, ExitedAgent: "antigravity", SessionTitle: "临时排查", Running: true}
+	legacyPinned := terminalInfo{ID: "t-legacy-pin", WorkspaceID: w.ID, SessionTitle: "旧版固定", Running: true, Pinned: true}
+	shell := terminalInfo{ID: "t-shell", WorkspaceID: w.ID, Title: "zsh", Running: true}
+
+	if !hasSessionTile(exitedPinned) || displayAgent(exitedPinned) != "antigravity" {
+		t.Fatalf("exitedPinned tile=%v agent=%q", hasSessionTile(exitedPinned), displayAgent(exitedPinned))
+	}
+	if !hasSessionTile(exitedUnpinned) || displayAgent(exitedUnpinned) != "antigravity" {
+		t.Fatalf("exitedUnpinned tile=%v agent=%q", hasSessionTile(exitedUnpinned), displayAgent(exitedUnpinned))
+	}
+	if !hasSessionTile(legacyPinned) || displayAgent(legacyPinned) != "" {
+		t.Fatalf("legacyPinned tile=%v agent=%q", hasSessionTile(legacyPinned), displayAgent(legacyPinned))
+	}
+	if hasSessionTile(shell) {
+		t.Fatal("plain shell must not use session tile")
+	}
+
+	w.Terminals = []terminalInfo{exitedPinned, exitedUnpinned, legacyPinned, shell}
+	a.indexWorkspaces()
+	a.selected = w.ID
+	a.activeTerm[w.ID] = exitedPinned.ID
+
+	// 渲染标签栏与侧栏，确认退出回 shell 的固定会话在标签与侧栏都带原 agent 图标/图钉且悬停提示正确。
+	tt := newTester(func(c *ui.Context) {
+		ui.Column(c).Children(func() {
+			a.tab(c, w, exitedPinned, 0, true, true)
+			a.tab(c, w, legacyPinned, 0, false, true)
+			a.navSession(c, *w, exitedPinned, true, nil, nil, "", nil, false)
+		})
+	}, 600, 200)
+	tt.Frame()
+	if !tt.HasText("1130｜文档｜周报") {
+		t.Fatal("expected exited pinned title rendered in tab and sidebar")
+	}
+
+	// 右键菜单：已固定但退回 shell 仍可取消固定；未固定且退回 shell 不显示「固定」避免超出 settle 后报错。
+	labelsOf := func(term terminalInfo) []string {
+		var got []string
+		mt := newTester(func(c *ui.Context) {
+			pm := newPopMenu(new(int), -1)
+			a.sessionMenu(m, pm, term, nil)
+			for _, it := range pm.items {
+				if it.label != "" {
+					got = append(got, it.label)
+				}
+			}
+		}, 400, 300)
+		mt.Frame()
+		return got
+	}
+	if got := labelsOf(exitedPinned); !slices.Contains(got, m.TabUnpin()) {
+		t.Fatalf("exited pinned session must keep Unpin item, got %v", got)
+	}
+	if got := labelsOf(exitedUnpinned); slices.Contains(got, m.TabPin()) || slices.Contains(got, m.TabUnpin()) {
+		t.Fatalf("exited unpinned session must not show Pin/Unpin item, got %v", got)
 	}
 }
 
@@ -492,6 +562,7 @@ func TestPreviewPinned(t *testing.T) {
 	w := &a.workspaces[0]
 	w.Terminals = []terminalInfo{
 		{ID: "t-run", WorkspaceID: w.ID, Agent: "claude", Name: "登录重构", Running: true, Pinned: true},
+		{ID: "t-exited-pin", WorkspaceID: w.ID, ExitedAgent: "antigravity", SessionTitle: "1130｜文档｜完善前端周报日报", Running: true, Pinned: true},
 		{ID: "t-parked", WorkspaceID: w.ID, Agent: "codex", Name: "性能优化讨论", SessionID: "sid-parked-1", Dir: w.Path, Pinned: true, Parked: true},
 		{ID: "t-normal", WorkspaceID: w.ID, Agent: "antigravity", Name: "临时排查", Running: true},
 	}

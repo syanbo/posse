@@ -90,8 +90,9 @@ type session struct {
 	grokName string
 	// agentTitle 是当前 agent 运行期间看到过的最后一个非空终端标题，agent 退出回 shell 时用来留住手机标签名。
 	agentTitle string
-	// exitedSessionTitle、exitedTitle 是上次退出的 agent 留给手机和恢复记录的会话名和兜底标签名，
-	// 退出回 shell 后标签不突然变回 "shell" / 「终端」；再次启动新 agent 时清空。
+	// exitedAgent、exitedSessionTitle、exitedTitle 是上次退出的 agent 留给界面、手机和恢复记录的身份、会话名与兜底标签名，
+	// 退出回 shell 后保留原图标与标题而不突然退回 "shell" / 「终端」；再次启动新 agent 时清空。
+	exitedAgent        string
 	exitedSessionTitle string
 	exitedTitle        string
 	name               string    // 用户给标签起的名字（terminal.rename），桌面和手机共用，存在 terminals.title
@@ -167,7 +168,7 @@ func (s *session) markHooked(name, sessionID string) uint64 {
 		s.agentGen++
 		s.agentPg, s.osc, s.oscStatus, s.oscMsg = 0, "", "", ""
 		s.agentTitle, s.grokName = "", ""
-		s.exitedSessionTitle, s.exitedTitle = "", ""
+		s.exitedAgent, s.exitedSessionTitle, s.exitedTitle = "", "", ""
 		s.settleGen = 0
 		s.unread = false
 		s.agyDir, s.agyDirs = "", nil
@@ -211,6 +212,7 @@ func (s *session) clearAgentWithState(pg int, wantGen uint64, wantSessionID stri
 	if wantSessionID != "" && prev.SessionID != "" && prev.SessionID != wantSessionID {
 		return prev, next, false
 	}
+	s.exitedAgent = s.agent
 	s.exitedSessionTitle = prev.Title
 	s.exitedTitle = exitedAgentTitle(s.agent, s.grokName, s.agentTitle)
 	s.agentGen++
@@ -275,6 +277,7 @@ type sessionView struct {
 	state              host.AgentState
 	name               string
 	confirmedTitle     string
+	exitedAgent        string
 	exitedSessionTitle string
 	exitedTitle        string
 	ptyTitle           string
@@ -288,11 +291,16 @@ type sessionView struct {
 // 避免桌面或手机在 agent 切换瞬间拼出新 agent 搭配旧标题/旧会话 ID 的撕裂快照。
 func (s *session) snapshotView() sessionView {
 	s.mu.Lock()
+	exitedAgent := s.exitedAgent
+	if s.agent == "" && exitedAgent == "" && s.pinned && s.saved.agent != "" {
+		exitedAgent = s.saved.agent
+	}
 	v := sessionView{
 		agent:              s.agent,
 		state:              s.Agent(),
 		name:               s.name,
 		confirmedTitle:     s.confirmedAgentTitleLocked(),
+		exitedAgent:        exitedAgent,
 		exitedSessionTitle: s.exitedSessionTitle,
 		exitedTitle:        s.exitedTitle,
 		pinned:             s.pinned,
@@ -442,7 +450,7 @@ func (s *session) detectAgent() (name string, hooked, changed bool, sid string, 
 		s.agentGen++
 		s.agent, s.hooked, s.agentPg, s.osc, s.oscStatus, s.oscMsg, changed = found, false, pg, "", "", "", true
 		s.agentTitle, s.grokName = "", ""
-		s.exitedSessionTitle, s.exitedTitle = "", ""
+		s.exitedAgent, s.exitedSessionTitle, s.exitedTitle = "", "", ""
 		s.settleGen = 0
 		s.unread = false
 		s.agyDir, s.agyDirs = "", nil

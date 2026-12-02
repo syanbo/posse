@@ -55,6 +55,7 @@ type agentState struct {
 
 type terminalInfo struct {
 	ID, WorkspaceID, Title, Agent string
+	ExitedAgent                   string // 退出回 shell 后保留的上次 agent 名，用于继续显示原图标
 	SessionID                     string // 休眠或未恢复时保留的会话 ID
 	SessionTitle                  string // 退出或未恢复时保留的显式会话标题，优先级高于任务标题
 	FallbackTitle                 string // 退出或恢复 shell 时保留的兜底标题，优先级低于任务标题
@@ -1824,7 +1825,7 @@ func (a *app) askClose(m locales.Messages, t terminalInfo) {
 		go r.closeTerminal(t.ID)
 		return
 	}
-	name := agentTitle(t.Agent)
+	name := agentTitle(displayAgent(t))
 	if name == "" {
 		name = m.TermName()
 	}
@@ -1833,7 +1834,7 @@ func (a *app) askClose(m locales.Messages, t terminalInfo) {
 		return
 	}
 	body := m.AppCloseBody()
-	if t.Agent != "" && t.Pinned {
+	if t.Pinned {
 		body = m.AppClosePinnedBody()
 	}
 	a.confirm(m.AppCloseConfirm(name), body, m.CommonClose(), func() { r.closeTerminal(t.ID) })
@@ -1853,7 +1854,7 @@ func (a *app) askCloseAll(m locales.Messages, terms []terminalInfo) {
 		if t.Running {
 			running++
 		}
-		if t.Pinned && t.Agent != "" {
+		if t.Pinned {
 			hasPinned = true
 		}
 	}

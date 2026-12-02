@@ -173,12 +173,17 @@ func TestSessionEndClearsAgent(t *testing.T) {
 		}
 	}
 	info := d.terminalInfo(s)
-	if info.Agent != "" || info.AgentState != nil {
-		t.Fatalf("agent %q state %+v", info.Agent, info.AgentState)
+	if info.Agent != "" || info.AgentState != nil || info.ExitedAgent != "claude" {
+		t.Fatalf("agent %q exited %q state %+v", info.Agent, info.ExitedAgent, info.AgentState)
 	}
 	// terminal wait --for status 仍然等得到退出
 	if st := s.Agent(); st.Status != agent.StatusExited {
 		t.Fatalf("state %+v", st)
+	}
+	// 同一终端里重新启动新 agent 后，不再保留上次退出的 agent 身份
+	hook(t, d, s.ID, "UserPromptSubmit", map[string]any{"session_id": "next"})
+	if info = d.terminalInfo(s); info.Agent != "claude" || info.ExitedAgent != "" {
+		t.Fatalf("restarted agent %q exited %q", info.Agent, info.ExitedAgent)
 	}
 }
 

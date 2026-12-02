@@ -697,3 +697,58 @@ func TestHandoffPauseAtomicallyCapturesAgentAndState(t *testing.T) {
 		t.Fatalf("adopted handoff desktop = %+v", info)
 	}
 }
+
+func TestHandoffPreservesExitedAgentAndPinnedFallback(t *testing.T) {
+	d, w := newTestDaemon(t)
+	s, err := d.startTerminal(w, []string{"/bin/cat"}, "antigravity", 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetAgent(host.AgentState{Status: agent.StatusIdle, SessionID: "agy-1", Title: "1130｜文档｜周报", At: time.Now()})
+	if err := d.setSessionPinned(s, true); err != nil {
+		t.Fatal(err)
+	}
+	d.setAgent(s, host.AgentState{Status: agent.StatusExited, Event: "process", At: time.Now()})
+
+	if info := d.terminalInfo(s); info.Agent != "" || info.ExitedAgent != "antigravity" || !info.Pinned {
+		t.Fatalf("exited pinned info = %+v, want exitedAgent=antigravity pinned=true", info)
+	}
+
+	ht, f, err := pauseForHandoff(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ht.ExitedAgent != "antigravity" || !ht.Pinned {
+		if f != nil {
+			f.Close()
+		}
+		t.Fatalf("handoffTerm = %+v, want ExitedAgent=antigravity Pinned=true", ht)
+	}
+
+	// 清空 ht.ExitedAgent 模拟旧版 daemon 交接：已固定终端仍能从数据库恢复记录兜底。
+	ht.ExitedAgent = ""
+	data, err := json.Marshal(handoffBatch{Version: handoffVersion, Terms: []handoffTerm{ht}})
+	if err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	var batch handoffBatch
+	if err := json.Unmarshal(data, &batch); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	d2 := &Daemon{cfg: d.cfg, store: d.store, terms: map[string]*session{}, tchanged: make(chan struct{}), launcher: d.launcher}
+	t.Cleanup(d2.closeAll)
+	if err := d2.adopt(&incoming{batch: batch, ptys: []*os.File{f}}); err != nil {
+		t.Fatal(err)
+	}
+	got := d2.terms[s.ID]
+	got.Resume()
+	d.mu.Lock()
+	delete(d.terms, s.ID)
+	d.mu.Unlock()
+
+	if info := d2.terminalInfo(got); info.Agent != "" || info.ExitedAgent != "antigravity" || !info.Pinned {
+		t.Fatalf("adopted exited pinned info = %+v, want exitedAgent=antigravity pinned=true", info)
+	}
+}
