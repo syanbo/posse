@@ -138,21 +138,29 @@ const deskScrollPerScreen = 4096;
 
 /// 手指位移（右、下为正，逻辑像素）换成主屏高度的 1/4096。pictureHeight 是画面
 /// 此刻在手机上的高度（含缩放），Mac 再乘上主屏的高，内容就贴着手指走。
-/// CG 的正方向是上、右。纵向取反。Mac 不再翻一次。
+/// CGEventCreateScrollWheelEvent2（wheel1=dy, wheel2=dx）里正值使内容下移/右移；
+/// [natural] 为真时内容跟随手指方向，为假时双轴取反（传统滚轮方向）。Mac 不再翻一次。
 (double dx, double dy) deskScrollUnits(
   double dx,
   double dy,
-  double pictureHeight,
-) {
+  double pictureHeight, {
+  bool natural = true,
+}) {
   if (pictureHeight <= 0) return (0, 0);
   final k = deskScrollPerScreen / pictureHeight;
-  return (dx * k, -dy * k);
+  final sign = natural ? 1.0 : -1.0;
+  return (dx * k * sign, dy * k * sign);
 }
 
 /// 滚动换成整数单位，不足 1 的留着下次加上。
 class DeskScrollCarry {
   double _x = 0;
   double _y = 0;
+
+  void reset() {
+    _x = 0;
+    _y = 0;
+  }
 
   (int, int) take(double dx, double dy) {
     _x += dx;

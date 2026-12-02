@@ -1975,6 +1975,21 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsDeskPasswordsNone => '没有记住的密码';
 
   @override
+  String get settingsDeskScrollNatural => '自然';
+
+  @override
+  String get settingsDeskScrollNaturalNote => '内容跟随手指方向移动，和手机触屏、Mac 触控板默认习惯一致。';
+
+  @override
+  String get settingsDeskScrollReverse => '反向';
+
+  @override
+  String get settingsDeskScrollReverseNote => '内容与手指方向相反，双指下滑时页面向下滚动。';
+
+  @override
+  String get settingsDeskScrollTitle => '双指滚动方向';
+
+  @override
   String get settingsDeskTrackpad => '触控板';
 
   @override

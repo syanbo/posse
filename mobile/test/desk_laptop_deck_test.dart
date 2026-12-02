@@ -210,6 +210,44 @@ void main() {
       expect(idxZ, greaterThan(idxClickUp));
       expect(idxReturn, greaterThan(idxZ));
 
+      // 4. 独立触控板双指滚动同步遵循自然 / 反向滚动偏好
+      Future<List<DeskWireEvent>> padScrollDownRight(int baseId) async {
+        receiver.timeline.clear();
+        final f1 = await tester.startGesture(
+          padCenter + const Offset(-30, -20),
+          pointer: baseId,
+        );
+        final f2 = await tester.startGesture(
+          padCenter + const Offset(30, -20),
+          pointer: baseId + 1,
+        );
+        await f1.moveBy(const Offset(30, 40));
+        await f2.moveBy(const Offset(30, 40));
+        await tester.pump();
+        await f1.up();
+        await f2.up();
+        await _flushCleanup(tester);
+        final stop = await tester.startGesture(padCenter, pointer: baseId + 2);
+        await stop.cancel();
+        await _flushCleanup(tester);
+        return [
+          for (final ev in receiver.timeline)
+            if (ev.kind == deskEventScroll) ev,
+        ];
+      }
+
+      final padNatural = await padScrollDownRight(60);
+      expect(padNatural, isNotEmpty);
+      expect(padNatural.first.dx, greaterThan(0));
+      expect(padNatural.first.dy, greaterThan(0));
+
+      model.updateSettings((s) => s.deskNaturalScroll = false);
+      await tester.pump();
+      final padReverse = await padScrollDownRight(70);
+      expect(padReverse, isNotEmpty);
+      expect(padReverse.first.dx, lessThan(0));
+      expect(padReverse.first.dy, lessThan(0));
+
       // 画面全程无 deskLift 偏移，也未重新订阅连接
       expect(tester.getRect(pictureFinder), pictureBefore);
       expect(rpc.calls, ['desk.subscribe']);

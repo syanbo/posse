@@ -2079,6 +2079,23 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsDeskPasswordsNone => 'No saved passwords';
 
   @override
+  String get settingsDeskScrollNatural => 'Natural';
+
+  @override
+  String get settingsDeskScrollNaturalNote =>
+      'Content moves in the same direction as your fingers, matching touchscreens and Mac trackpads.';
+
+  @override
+  String get settingsDeskScrollReverse => 'Reverse';
+
+  @override
+  String get settingsDeskScrollReverseNote =>
+      'Content moves opposite to your fingers; swiping down scrolls down the page.';
+
+  @override
+  String get settingsDeskScrollTitle => 'Two-Finger Scroll Direction';
+
+  @override
   String get settingsDeskTrackpad => 'Trackpad';
 
   @override

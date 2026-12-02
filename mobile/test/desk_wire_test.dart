@@ -231,15 +231,22 @@ void main() {
     expect(events.first.x, 100);
   });
 
-  test('scroll follows the finger', () {
-    // 手指划过整张画面的高，Mac 滚一整屏
-    expect(deskScrollUnits(0, 200, 200), (0, -4096.0));
+  test('scroll follows the finger by default and supports reverse direction', () {
+    // 默认自然滚动：手指向右、向下时发出正值（CGEvent wheel2/wheel1 正值使内容向右、向下移动）
+    expect(deskScrollUnits(0, 200, 200), (0, 4096.0));
     expect(deskScrollUnits(100, 0, 400), (1024.0, 0));
+    // 反向滚动：双轴取反（手指向下滑页面向下滚动）
+    expect(deskScrollUnits(0, 200, 200, natural: false), (0, -4096.0));
+    expect(deskScrollUnits(100, 0, 400, natural: false), (-1024.0, 0));
     expect(deskScrollUnits(5, 5, 0), (0, 0));
-    // 不足 1 的留到下一次
+    expect(deskScrollUnits(5, 5, 0, natural: false), (0, 0));
+    // 不足 1 的留到下一次；reset 会清空残余小数
     final carry = DeskScrollCarry();
     expect(carry.take(0.6, -0.6), (0, 0));
     expect(carry.take(0.6, -0.6), (1, -1));
+    expect(carry.take(0.7, 0.7), (0, 0));
+    carry.reset();
+    expect(carry.take(0.6, 0.6), (0, 0));
     expect(deskAxis(0), 0);
     expect(deskAxis(1), 65535);
   });

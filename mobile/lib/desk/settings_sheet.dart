@@ -95,6 +95,7 @@ class _DeskSettingsState extends State<_DeskSettings> {
             listenable: widget.model,
             builder: (context, _) {
               final trackpad = widget.model.settings.deskTrackpad;
+              final naturalScroll = widget.model.settings.deskNaturalScroll;
               return Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -114,6 +115,7 @@ class _DeskSettingsState extends State<_DeskSettings> {
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
                             Segmented(
+                              key: const Key('desk-mode-segmented'),
                               labels: [
                                 l.settingsDeskTrackpad,
                                 l.settingsDeskDirect,
@@ -133,6 +135,48 @@ class _DeskSettingsState extends State<_DeskSettings> {
                               trackpad
                                   ? l.settingsDeskTrackpadNote
                                   : l.settingsDeskDirectNote,
+                              style: TextStyle(
+                                fontSize: Fs.small,
+                                height: Lh.body,
+                                color: c.muted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Text(
+                              l.settingsDeskScrollTitle,
+                              style: TextStyle(
+                                fontSize: Fs.body,
+                                color: c.text,
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            Segmented(
+                              key: const Key('desk-scroll-segmented'),
+                              labels: [
+                                l.settingsDeskScrollNatural,
+                                l.settingsDeskScrollReverse,
+                              ],
+                              selected: naturalScroll ? 0 : 1,
+                              onChanged: (index) {
+                                final next = index == 0;
+                                if (next == naturalScroll) return;
+                                widget.model.updateSettings(
+                                  (s) => s.deskNaturalScroll = next,
+                                );
+                              },
+                            ),
+                            const SizedBox(height: 12),
+                            Text(
+                              naturalScroll
+                                  ? l.settingsDeskScrollNaturalNote
+                                  : l.settingsDeskScrollReverseNote,
                               style: TextStyle(
                                 fontSize: Fs.small,
                                 height: Lh.body,

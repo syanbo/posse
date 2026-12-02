@@ -45,6 +45,23 @@ void main() {
     () async {
       expect(AppSettings().deskWatch, isTrue);
       expect(AppSettings().deskTrackpad, isTrue);
+      expect(AppSettings().deskNaturalScroll, isTrue);
+      expect(
+        AppSettings.decode(
+          jsonEncode({
+            'deskVersion': deskVersion,
+            'deskWatch': 'yes',
+            'deskNaturalScroll': 'nope',
+          }),
+        ).deskNaturalScroll,
+        isTrue,
+      );
+      expect(
+        AppSettings.decode(
+          jsonEncode({'deskNaturalScroll': false}),
+        ).deskNaturalScroll,
+        isFalse,
+      );
       expect(
         AppSettings.decode(
           jsonEncode({'deskVersion': deskVersion, 'deskWatch': 'yes'}),
@@ -80,9 +97,14 @@ void main() {
         store: MemoryPairingStore(),
         settingsStore: store,
       );
-      model.updateSettings((s) => s.deskWatch = false);
+      model.updateSettings((s) {
+        s.deskWatch = false;
+        s.deskNaturalScroll = false;
+      });
       await Future<void>.delayed(Duration.zero);
-      expect(AppSettings.decode(store.data).deskWatch, isFalse);
+      final savedDesk = AppSettings.decode(store.data);
+      expect(savedDesk.deskWatch, isFalse);
+      expect(savedDesk.deskNaturalScroll, isFalse);
     },
   );
 

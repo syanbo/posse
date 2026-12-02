@@ -86,12 +86,51 @@ void main() {
     final saved = AppSettings.decode(settingsStore.data);
     expect(saved.deskTrackpad, isFalse);
     expect(saved.deskGesturesSeen, isFalse);
-    expect(tester.widget<Segmented>(find.byType(Segmented)).selected, 1);
+    expect(
+      tester.widget<Segmented>(find.byKey(const Key('desk-mode-segmented'))).selected,
+      1,
+    );
     model.updateSettings((s) => s.deskTrackpad = true);
     await tester.pumpAndSettle();
-    expect(tester.widget<Segmented>(find.byType(Segmented)).selected, 0);
+    expect(
+      tester.widget<Segmented>(find.byKey(const Key('desk-mode-segmented'))).selected,
+      0,
+    );
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets(
+    'scroll direction changes persist and follow model changes while open',
+    (tester) async {
+      await _open(tester, model);
+      expect(model.settings.deskNaturalScroll, isTrue);
+      expect(
+        tester
+            .widget<Segmented>(find.byKey(const Key('desk-scroll-segmented')))
+            .selected,
+        0,
+      );
+      await tester.tap(find.text('反向'));
+      await tester.pumpAndSettle();
+      expect(model.settings.deskNaturalScroll, isFalse);
+      expect(AppSettings.decode(settingsStore.data).deskNaturalScroll, isFalse);
+      expect(
+        tester
+            .widget<Segmented>(find.byKey(const Key('desk-scroll-segmented')))
+            .selected,
+        1,
+      );
+      model.updateSettings((s) => s.deskNaturalScroll = true);
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<Segmented>(find.byKey(const Key('desk-scroll-segmented')))
+            .selected,
+        0,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets('forget uses the page callback and reloads the native count', (
     tester,

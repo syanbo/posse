@@ -2795,6 +2795,26 @@
   "@settingsDeskPasswordsNone": {
     "description": "Settings › Saved Mac Passwords: subtitle when none are saved."
   },
+  "settingsDeskScrollNatural": "Natural",
+  "@settingsDeskScrollNatural": {
+    "description": "Settings › Remote Desktop: scroll direction where content moves with your fingers."
+  },
+  "settingsDeskScrollNaturalNote": "Content moves in the same direction as your fingers, matching touchscreens and Mac trackpads.",
+  "@settingsDeskScrollNaturalNote": {
+    "description": "Settings › Remote Desktop: note for Natural scroll direction."
+  },
+  "settingsDeskScrollReverse": "Reverse",
+  "@settingsDeskScrollReverse": {
+    "description": "Settings › Remote Desktop: scroll direction opposite to finger movement."
+  },
+  "settingsDeskScrollReverseNote": "Content moves opposite to your fingers; swiping down scrolls down the page.",
+  "@settingsDeskScrollReverseNote": {
+    "description": "Settings › Remote Desktop: note for Reverse scroll direction."
+  },
+  "settingsDeskScrollTitle": "Two-Finger Scroll Direction",
+  "@settingsDeskScrollTitle": {
+    "description": "Settings › Remote Desktop: label for the two-finger scroll direction setting."
+  },
   "settingsDeskTrackpad": "Trackpad",
   "@settingsDeskTrackpad": {
     "description": "Settings › Remote Desktop: control mode where the screen acts as a trackpad."

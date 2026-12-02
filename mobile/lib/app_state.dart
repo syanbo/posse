@@ -213,6 +213,7 @@ class AppSettings {
     this.deskStatusLandscape,
     this.deskGesturesSeen = false,
     this.deskTrackpad = true,
+    this.deskNaturalScroll = true,
     this.historyByFolder = false,
     this.projectMetaHidden = false,
     this.workspaceMetaHidden = false,
@@ -284,6 +285,9 @@ class AppSettings {
 
   /// 看桌面把屏幕当触控板：单指滑动移指针，点按落在指针上。默认开，关了是直接点哪按哪。
   bool deskTrackpad;
+
+  /// 看桌面双指滚动方向：true 为自然滚动（内容跟随手指），false 为反向滚动（传统滚轮方向）。
+  bool deskNaturalScroll;
 
   /// 历史页的会话按文件夹分组，而不是按时间。
   bool historyByFolder;
@@ -378,6 +382,7 @@ class AppSettings {
       'deskStatusLandscape': [pos.dx, pos.dy],
     'deskGesturesSeen': deskGesturesSeen,
     'deskTrackpad': deskTrackpad,
+    'deskNaturalScroll': deskNaturalScroll,
     'deskVersion': deskVersion,
     'historyByFolder': historyByFolder,
     'projectMetaHidden': projectMetaHidden,
@@ -489,6 +494,9 @@ class AppSettings {
       } else if (map['deskTrackpad'] == false) {
         // 从直接点按换成了触控板，下次进看桌面再提示一次手势
         out.deskGesturesSeen = false;
+      }
+      if (map['deskNaturalScroll'] is bool) {
+        out.deskNaturalScroll = map['deskNaturalScroll'] as bool;
       }
       if (map['historyByFolder'] is bool) {
         out.historyByFolder = map['historyByFolder'] as bool;

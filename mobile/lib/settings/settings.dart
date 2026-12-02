@@ -363,23 +363,84 @@ class SettingsScreen extends StatelessWidget {
                         ),
                         _Note(l.settingsDeskNote),
                         if (s.deskWatch) ...[
-                          _Choice(
-                            labels: [
-                              l.settingsDeskTrackpad,
-                              l.settingsDeskDirect,
-                            ],
-                            values: const ['trackpad', 'direct'],
-                            value: s.deskTrackpad ? 'trackpad' : 'direct',
-                            // 换了操作方式，下次进看桌面再提示一次手势
-                            onChanged: (v) => model.updateSettings((s) {
-                              s.deskTrackpad = v == 'trackpad';
-                              s.deskGesturesSeen = false;
-                            }),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Segmented(
+                                  labels: [
+                                    l.settingsDeskTrackpad,
+                                    l.settingsDeskDirect,
+                                  ],
+                                  selected: s.deskTrackpad ? 0 : 1,
+                                  // 换了操作方式，下次进看桌面再提示一次手势
+                                  onChanged: (index) {
+                                    final next = index == 0;
+                                    if (next == s.deskTrackpad) return;
+                                    model.updateSettings((s) {
+                                      s.deskTrackpad = next;
+                                      s.deskGesturesSeen = false;
+                                    });
+                                  },
+                                ),
+                                const SizedBox(height: 10),
+                                Text(
+                                  s.deskTrackpad
+                                      ? l.settingsDeskTrackpadNote
+                                      : l.settingsDeskDirectNote,
+                                  style: TextStyle(
+                                    fontSize: Fs.small,
+                                    height: Lh.body,
+                                    color: c.muted,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
-                          _Note(
-                            s.deskTrackpad
-                                ? l.settingsDeskTrackpadNote
-                                : l.settingsDeskDirectNote,
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Text(
+                                  l.settingsDeskScrollTitle,
+                                  style: TextStyle(
+                                    fontSize: Fs.body,
+                                    color: c.text,
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                                Segmented(
+                                  key: const Key(
+                                    'settings-desk-scroll-segmented',
+                                  ),
+                                  labels: [
+                                    l.settingsDeskScrollNatural,
+                                    l.settingsDeskScrollReverse,
+                                  ],
+                                  selected: s.deskNaturalScroll ? 0 : 1,
+                                  onChanged: (index) {
+                                    final next = index == 0;
+                                    if (next == s.deskNaturalScroll) return;
+                                    model.updateSettings(
+                                      (s) => s.deskNaturalScroll = next,
+                                    );
+                                  },
+                                ),
+                                const SizedBox(height: 10),
+                                Text(
+                                  s.deskNaturalScroll
+                                      ? l.settingsDeskScrollNaturalNote
+                                      : l.settingsDeskScrollReverseNote,
+                                  style: TextStyle(
+                                    fontSize: Fs.small,
+                                    height: Lh.body,
+                                    color: c.muted,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                           const _DeskPasswords(),
                         ],

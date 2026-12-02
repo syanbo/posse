@@ -185,7 +185,10 @@ void main() {
         expect(find.byKey(const Key('desk-toolbar-hide')), findsNothing);
         await tester.tap(find.byKey(const Key('desk-toolbar-settings')));
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const Key('desk-settings-hide-chrome')));
+        final hideRow = find.byKey(const Key('desk-settings-hide-chrome'));
+        await tester.ensureVisible(hideRow);
+        await tester.pumpAndSettle();
+        await tester.tap(hideRow);
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('desk-toolbar')), findsNothing);
         expect(find.byKey(const Key('desk-toolbar-back')), findsNothing);
@@ -405,7 +408,10 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('desk-toolbar-settings')));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('desk-observe-switch')));
+      final observeSwitch = find.byKey(const Key('desk-observe-switch'));
+      await tester.ensureVisible(observeSwitch);
+      await tester.pumpAndSettle();
+      await tester.tap(observeSwitch);
       await tester.pumpAndSettle();
       Navigator.of(
         tester.element(find.byKey(const Key('desk-observe-switch'))),
@@ -529,9 +535,15 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('desk-toolbar-settings')));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('desk-observe-switch')));
+      final observeSwitch = find.byKey(const Key('desk-observe-switch'));
+      await tester.ensureVisible(observeSwitch);
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('desk-settings-hide-chrome')));
+      await tester.tap(observeSwitch);
+      await tester.pumpAndSettle();
+      final hideRow = find.byKey(const Key('desk-settings-hide-chrome'));
+      await tester.ensureVisible(hideRow);
+      await tester.pumpAndSettle();
+      await tester.tap(hideRow);
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('desk-toolbar')), findsNothing);
       expect(find.byKey(const Key('desk-observe-pill')), findsOneWidget);
@@ -666,7 +678,108 @@ void main() {
       expect(padding.padding, const EdgeInsets.all(4));
 
       await tester.pumpWidget(const SizedBox.shrink());
+      await _flush(tester);
+    },
+  );
+
+  testWidgets(
+    'two-finger scroll direction switches live in desk settings and applies across control modes',
+    (tester) async {
+      addTearDown(tester.view.reset);
+      _mockChannels(tester);
+      _setSurface(tester, const Size(800, 400));
+
+      final rpc = _FakeRpc();
+      final receiver = _FakeReceiver();
+      final model = _FakeModel(rpc);
+      addTearDown(model.dispose);
+      addTearDown(rpc.frames.close);
+      addTearDown(receiver.frames.close);
+      model.updateSettings((s) => s.deskGesturesSeen = true);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: const Locale('zh'),
+          home: DeskPage(model: model, receiver: receiver),
+        ),
+      );
+      await _waitSubscribed(tester, rpc);
+      receiver.emitVideo();
       await tester.pumpAndSettle();
+      final subsBefore = rpc.subscribeCount;
+
+      Future<List<DeskWireEvent>> twoFingerDragDownRight(int baseId) async {
+        receiver.timeline.clear();
+        final f1 = await tester.startGesture(
+          const Offset(360, 140),
+          pointer: baseId,
+        );
+        final f2 = await tester.startGesture(
+          const Offset(440, 140),
+          pointer: baseId + 1,
+        );
+        await f1.moveBy(const Offset(40, 60));
+        await f2.moveBy(const Offset(40, 60));
+        await tester.pump();
+        await f1.up();
+        await f2.up();
+        await _flush(tester);
+        // 用一次不触发点击的按下+取消立刻止住松手惯性 ticker（DeskPage 用真实 Stopwatch）
+        final stop = await tester.startGesture(
+          const Offset(360, 140),
+          pointer: baseId + 2,
+        );
+        await stop.cancel();
+        await _flush(tester);
+        return [
+          for (final ev in receiver.timeline)
+            if (ev.kind == deskEventScroll) ev,
+        ];
+      }
+
+      // 1. 默认自然滚动：手指向右、向下时发出正 dx、正 dy
+      final naturalEvents = await twoFingerDragDownRight(30);
+      expect(naturalEvents, isNotEmpty);
+      expect(naturalEvents.first.dx, greaterThan(0));
+      expect(naturalEvents.first.dy, greaterThan(0));
+
+      // 2. 通过页内设置切到「反向」并关闭面板，不重新订阅
+      await tester.tap(find.byKey(const Key('desk-toolbar-toggle')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('desk-toolbar-settings')));
+      await tester.pumpAndSettle();
+      final reverseOption = find.text(_zh.settingsDeskScrollReverse);
+      await tester.ensureVisible(reverseOption);
+      await tester.pumpAndSettle();
+      await tester.tap(reverseOption);
+      await tester.pumpAndSettle();
+      expect(model.settings.deskNaturalScroll, isFalse);
+      // 关掉底部面板
+      Navigator.of(
+        tester.element(find.byKey(const Key('desk-scroll-segmented'))),
+      ).pop();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('desk-scroll-segmented')), findsNothing);
+      expect(rpc.subscribeCount, subsBefore);
+
+      final reverseEvents = await twoFingerDragDownRight(40);
+      expect(reverseEvents, isNotEmpty);
+      expect(reverseEvents.first.dx, lessThan(0));
+      expect(reverseEvents.first.dy, lessThan(0));
+
+      // 3. 切到直接点按模式，共用同一滚动方向设置（仍为反向）
+      model.updateSettings((s) => s.deskTrackpad = false);
+      await tester.pumpAndSettle();
+      final directReverseEvents = await twoFingerDragDownRight(50);
+      expect(directReverseEvents, isNotEmpty);
+      expect(directReverseEvents.first.dx, lessThan(0));
+      expect(directReverseEvents.first.dy, lessThan(0));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _flush(tester);
     },
   );
 }

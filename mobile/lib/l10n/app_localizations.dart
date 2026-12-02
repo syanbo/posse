@@ -3566,6 +3566,36 @@ abstract class AppLocalizations {
   /// **'No saved passwords'**
   String get settingsDeskPasswordsNone;
 
+  /// Settings › Remote Desktop: scroll direction where content moves with your fingers.
+  ///
+  /// In en, this message translates to:
+  /// **'Natural'**
+  String get settingsDeskScrollNatural;
+
+  /// Settings › Remote Desktop: note for Natural scroll direction.
+  ///
+  /// In en, this message translates to:
+  /// **'Content moves in the same direction as your fingers, matching touchscreens and Mac trackpads.'**
+  String get settingsDeskScrollNaturalNote;
+
+  /// Settings › Remote Desktop: scroll direction opposite to finger movement.
+  ///
+  /// In en, this message translates to:
+  /// **'Reverse'**
+  String get settingsDeskScrollReverse;
+
+  /// Settings › Remote Desktop: note for Reverse scroll direction.
+  ///
+  /// In en, this message translates to:
+  /// **'Content moves opposite to your fingers; swiping down scrolls down the page.'**
+  String get settingsDeskScrollReverseNote;
+
+  /// Settings › Remote Desktop: label for the two-finger scroll direction setting.
+  ///
+  /// In en, this message translates to:
+  /// **'Two-Finger Scroll Direction'**
+  String get settingsDeskScrollTitle;
+
   /// Settings › Remote Desktop: control mode where the screen acts as a trackpad.
   ///
   /// In en, this message translates to:

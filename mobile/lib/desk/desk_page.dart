@@ -141,6 +141,7 @@ class _DeskPageState extends State<DeskPage>
   Timer? _lockRetry;
   late final DeskInputLink _link;
   final _scrollCarry = DeskScrollCarry();
+  late bool _lastNaturalScroll = widget.model.settings.deskNaturalScroll;
   final _packets = <Uint8List>[];
   var _sendTail = Future<void>.value();
   final _inputLine = ValueNotifier<(int, int)>((0, 0));
@@ -585,10 +586,16 @@ class _DeskPageState extends State<DeskPage>
         _link.move(deskAxis(at.x), deskAxis(at.y));
         _scheduleMove();
       case DeskScrollEvent(:final dx, :final dy):
+        final natural = widget.model.settings.deskNaturalScroll;
+        if (natural != _lastNaturalScroll) {
+          _lastNaturalScroll = natural;
+          _scrollCarry.reset();
+        }
         final (ux, uy) = deskScrollUnits(
           dx,
           dy,
           _gestures.fit.height * _gestures.viewport.zoom,
+          natural: natural,
         );
         final (sx, sy) = _scrollCarry.take(ux, uy);
         if (sx != 0 || sy != 0) _link.scroll(sx, sy);
