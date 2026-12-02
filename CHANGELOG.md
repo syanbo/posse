@@ -3,6 +3,20 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.63
+
+- 新增通用插件系统并拆出官方设备插件：支持 L0 配色主题/技能、L1 单文件用户脚本与动态 CLI、L3 共享内存设备画布；原内置 Android 投屏操控迁出为独立官方插件 `posse.android`，新增 iOS 模拟器投屏与 Vision OCR 识屏操控插件 `posse.ios`（按需从 GitHub Releases 下载并校验 Ed25519 签名，主包体积缩减约 9 MB，未激活插件零常驻内存）；设置「插件」页支持「添加插件…」（本地文件夹/压缩包、GitHub/链接、创建模板）与「新建脚本…」。
+- 升级内置网页标签体验：优化 WebView 滚动渲染性能、无桥隔离、加载进度显示与焦点归还，新增开发者抽屉、元素拾取与新建入口。
+- 优化模型目录与界面一致性：模型目录支持本地持久化与过期先返减少转圈等待；统一飞书与讨论成员 Agent 模型选择组件与菜单悬停延迟；保留退出回 Shell 的会话图标与固定图钉角标；统一 Git 改动树/回滚弹窗目录行、拖拽插入线及主机详情页签高度。
+- 修复 macOS 打开非 UTF-8 编码文本或 CSV 文件时，输入法与辅助功能回调因 `NSString` 返回 `nil` 或范围计算溢出导致的崩溃。
+
+### English
+
+- Introduced the Posse plugin system and extracted official device plugins: supports L0 themes/skills, L1 single-file user scripts and dynamic CLI commands, and L3 shared-memory device surfaces; moved Android mirroring and control into the standalone official `posse.android` plugin and added the `posse.ios` plugin for Xcode iOS Simulator mirroring, Vision OCR inspection, and automation (downloaded on demand from GitHub Releases with Ed25519 signature verification, shrinking the core app by ~9 MB with zero idle memory); Settings › Plugins adds "Add Plugin…" (local folder/archive, GitHub/URL, starter template) and "New Script…".
+- Upgraded built-in Web tabs with smoother scrolling/rendering, bridge-free WebView isolation, loading progress, focus restoration, a developer drawer, element picking, and quick creation.
+- Improved model catalog loading and UI polish: persisted model catalogs locally with stale-while-revalidate; unified Agent model pickers for Feishu and Discussions with smoother hover delays; preserved session icons and pin badges after exiting back to shell; aligned Git change tree/rollback rows, drag insertion indicators, and Host Details tab heights.
+- Fixed a macOS crash when opening non-UTF-8 text or CSV files where invalid UTF-8 caused `NSString` to return `nil` or unsigned range clamping to overflow during IME and accessibility callbacks.
+
 ## 0.1.62
 
 - SSH 远程主机升级为多桌面并发协作与单终端尺寸协商（`desktop.concurrent.v1`）：取消整机互斥接管，两台电脑可同时操作同一台主机上的不同项目与终端，各自按本机屏幕独立应用字体与字号；同时查看同一终端时仍可直接输入，并提供顶部提示条一键「适配此窗口」切换该终端尺寸主权；多端不同深浅主题不再互相覆盖抖动。
