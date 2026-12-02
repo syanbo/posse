@@ -847,6 +847,7 @@ func lock(path string, wait time.Duration) (func(), error) {
 func (d *Daemon) closeAll() {
 	d.desktop.shutdown()
 	d.media.close()
+	d.closeModels()
 	// Serve 出错返回时 ctx 还没取消，这里也要置上，关掉的终端留着恢复
 	d.exiting.Store(true)
 	// 等已经进入启动段的恢复登记完；后来到达的启动会看到 exiting 并退出。

@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -29,16 +31,20 @@ type cachedModelList struct {
 }
 
 type inflightModelFetch struct {
-	done    chan struct{}
-	cancel  context.CancelFunc
-	waiters int
-	gen     uint64
-	refresh bool
-	res     agent.ModelList
+	done       chan struct{}
+	cancel     context.CancelFunc
+	waiters    int
+	background bool
+	gen        uint64
+	refresh    bool
+	res        agent.ModelList
 }
 
 type agentModelsState struct {
 	mu              sync.Mutex
+	saveMu          sync.Mutex
+	loaded          bool
+	closed          bool
 	cache           map[string]cachedModelList
 	lastGood        map[string]agent.ModelList
 	cacheGen        map[string]uint64
@@ -47,19 +53,234 @@ type agentModelsState struct {
 	inflightRefresh map[string]*inflightModelFetch
 }
 
-// cachedAgentModels 返回内存缓存中的模型目录（优先未过期缓存，过期时回退最近一次成功目录，不触发子进程）。
+func isStaticModelFallback(name string, list agent.ModelList) bool {
+	return name == "claude" && list.Source == "static"
+}
+
+// closeModels 在常驻进程退出或交接时取消全部在途模型查询并禁止后续写盘，避免跨代覆盖 models.json。
+func (d *Daemon) closeModels() {
+	s := &d.models
+	s.mu.Lock()
+	s.closed = true
+	for name, c := range s.inflight {
+		c.cancel()
+		delete(s.inflight, name)
+	}
+	for name, c := range s.inflightRefresh {
+		c.cancel()
+		delete(s.inflightRefresh, name)
+	}
+	s.mu.Unlock()
+}
+
+func (d *Daemon) modelsFilePath() string {
+	if d.cfg.Home == "" {
+		return ""
+	}
+	return filepath.Join(d.cfg.Home, "models.json")
+}
+
+// loadLastGoodLocked 首次访问时从 $POSSE_HOME/models.json 载入上次成功目录，
+// 让常驻进程重启或无损交接后首次点开菜单也能立刻展示可用模型，同时在后台静默刷新。
+func (d *Daemon) loadLastGoodLocked() {
+	s := &d.models
+	if s.loaded {
+		return
+	}
+	s.loaded = true
+	path := d.modelsFilePath()
+	if path == "" {
+		return
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var saved map[string]agent.ModelList
+	if err := json.Unmarshal(data, &saved); err != nil {
+		return
+	}
+	for k, v := range saved {
+		name := agent.NormalizeName(k)
+		if name == "" || v.Error != "" || isStaticModelFallback(name, v) || len(v.Models) == 0 {
+			continue
+		}
+		if s.lastGood == nil {
+			s.lastGood = map[string]agent.ModelList{}
+		}
+		if _, exists := s.lastGood[name]; !exists {
+			v.Agent = name
+			s.lastGood[name] = v
+		}
+	}
+}
+
+func (d *Daemon) saveLastGood() {
+	path := d.modelsFilePath()
+	if path == "" {
+		return
+	}
+	s := &d.models
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+
+	s.mu.Lock()
+	if s.closed || d.exiting.Load() || d.handoff.handedOff() {
+		s.mu.Unlock()
+		return
+	}
+	snap := make(map[string]agent.ModelList, len(s.lastGood))
+	maps.Copy(snap, s.lastGood)
+	s.mu.Unlock()
+	if len(snap) == 0 {
+		return
+	}
+	data, err := json.Marshal(snap)
+	if err != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(d.cfg.Home, "models-*.tmp")
+	if err != nil {
+		return
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		_ = os.Remove(tmpName)
+		return
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		_ = os.Remove(tmpName)
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return
+	}
+	s.mu.Lock()
+	stopped := s.closed || d.exiting.Load() || d.handoff.handedOff()
+	s.mu.Unlock()
+	if stopped {
+		_ = os.Remove(tmpName)
+		return
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+	}
+}
+
+func (d *Daemon) startModelFetchLocked(name string, isRefresh, background bool) *inflightModelFetch {
+	s := &d.models
+	if s.inflight == nil {
+		s.inflight = map[string]*inflightModelFetch{}
+	}
+	if s.inflightRefresh == nil {
+		s.inflightRefresh = map[string]*inflightModelFetch{}
+	}
+	if s.nextGen == nil {
+		s.nextGen = map[string]uint64{}
+	}
+	if s.cacheGen == nil {
+		s.cacheGen = map[string]uint64{}
+	}
+	fetchCtx, cancel := context.WithTimeout(context.Background(), agentModelsFetchWait)
+	s.nextGen[name]++
+	myGen := s.nextGen[name]
+	waiters := 1
+	if background {
+		waiters = 0
+	}
+	call := &inflightModelFetch{
+		done:       make(chan struct{}),
+		cancel:     cancel,
+		waiters:    waiters,
+		background: background,
+		gen:        myGen,
+		refresh:    isRefresh,
+	}
+	if isRefresh {
+		s.inflightRefresh[name] = call
+	} else {
+		s.inflight[name] = call
+	}
+	go func(c *inflightModelFetch, fctx context.Context) {
+		defer c.cancel()
+		res := d.queryAgentModels(fctx, name)
+		savedGood := false
+		s.mu.Lock()
+		c.res = res
+		if c.refresh {
+			if s.inflightRefresh[name] == c {
+				delete(s.inflightRefresh, name)
+			}
+		} else {
+			if s.inflight[name] == c {
+				delete(s.inflight, name)
+			}
+		}
+		// 仅在未被主动取消、进程未退出且代次不落后于当前缓存时写入，避免旧查询覆盖刷新结果
+		if !s.closed && !d.exiting.Load() && !d.handoff.handedOff() &&
+			(fctx.Err() == nil || fctx.Err() == context.DeadlineExceeded) && c.gen >= s.cacheGen[name] {
+			if s.cache == nil {
+				s.cache = map[string]cachedModelList{}
+			}
+			staticFB := isStaticModelFallback(name, res)
+			ttl := agentModelsCacheTTL
+			if res.Error != "" || staticFB {
+				ttl = agentModelsErrCacheTTL
+			}
+			s.cache[name] = cachedModelList{list: res, expires: time.Now().Add(ttl)}
+			s.cacheGen[name] = c.gen
+			if res.Error == "" && !staticFB && len(res.Models) > 0 {
+				if s.lastGood == nil {
+					s.lastGood = map[string]agent.ModelList{}
+				}
+				s.lastGood[name] = res
+				savedGood = true
+			}
+		}
+		close(c.done)
+		s.mu.Unlock()
+		if savedGood {
+			d.saveLastGood()
+		}
+	}(call, fetchCtx)
+	return call
+}
+
+// cachedAgentModels 返回缓存中的模型目录：优先未过期真实目录，否则回退最近一次成功目录；
+// 若目录来自磁盘或已过期且不在错误退避期内，顺带触发非阻塞后台刷新以防配置变更后持续陈旧。
 func (d *Daemon) cachedAgentModels(agentName string) (agent.ModelList, bool) {
 	name := agent.NormalizeName(agentName)
 	s := &d.models
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	d.loadLastGoodLocked()
+	inFreshBackoff := false
 	if s.cache != nil {
-		if c, ok := s.cache[name]; ok && time.Now().Before(c.expires) && c.list.Error == "" && len(c.list.Models) > 0 {
-			return c.list, true
+		if c, ok := s.cache[name]; ok && time.Now().Before(c.expires) {
+			if c.list.Error == "" && !isStaticModelFallback(name, c.list) && len(c.list.Models) > 0 {
+				return c.list, true
+			}
+			inFreshBackoff = true
+			if s.lastGood != nil {
+				if lg, ok := s.lastGood[name]; ok && len(lg.Models) > 0 {
+					return lg, true
+				}
+			}
+			if c.list.Error == "" && len(c.list.Models) > 0 {
+				return c.list, true
+			}
 		}
 	}
 	if s.lastGood != nil {
 		if lg, ok := s.lastGood[name]; ok && len(lg.Models) > 0 {
+			if !inFreshBackoff && !s.closed && !d.exiting.Load() && !d.handoff.handedOff() &&
+				s.inflightRefresh[name] == nil && s.inflight[name] == nil &&
+				agent.CanJoinDiscussion(name) && d.checkEnabled(name) == nil && d.agentInstalled(name) {
+				d.startModelFetchLocked(name, false, true)
+			}
 			return lg, true
 		}
 	}
@@ -90,23 +311,33 @@ func (d *Daemon) fetchAgentModels(ctx context.Context, name string, refresh bool
 
 	s := &d.models
 	s.mu.Lock()
-	if !refresh && s.cache != nil {
-		if c, ok := s.cache[name]; ok && time.Now().Before(c.expires) {
-			s.mu.Unlock()
-			return c.list
+	d.loadLastGoodLocked()
+	if s.closed {
+		s.mu.Unlock()
+		return agent.ModelList{Agent: name, Error: context.Canceled.Error()}
+	}
+
+	if !refresh {
+		if s.cache != nil {
+			if c, ok := s.cache[name]; ok && time.Now().Before(c.expires) {
+				if c.list.Error != "" || isStaticModelFallback(name, c.list) {
+					if lg, ok := s.lastGood[name]; ok && len(lg.Models) > 0 {
+						s.mu.Unlock()
+						return lg
+					}
+				}
+				s.mu.Unlock()
+				return c.list
+			}
 		}
-	}
-	if s.inflight == nil {
-		s.inflight = map[string]*inflightModelFetch{}
-	}
-	if s.inflightRefresh == nil {
-		s.inflightRefresh = map[string]*inflightModelFetch{}
-	}
-	if s.nextGen == nil {
-		s.nextGen = map[string]uint64{}
-	}
-	if s.cacheGen == nil {
-		s.cacheGen = map[string]uint64{}
+		// 缓存过期或刚重启从磁盘载入 lastGood 时：立刻返回上次成功目录（零转圈），同时后台静默刷新一次。
+		if lg, ok := s.lastGood[name]; ok && len(lg.Models) > 0 {
+			if s.inflightRefresh[name] == nil && s.inflight[name] == nil {
+				d.startModelFetchLocked(name, false, true)
+			}
+			s.mu.Unlock()
+			return lg
+		}
 	}
 
 	var call *inflightModelFetch
@@ -121,56 +352,7 @@ func (d *Daemon) fetchAgentModels(ctx context.Context, name string, refresh bool
 		}
 	}
 	if call == nil {
-		fetchCtx, cancel := context.WithTimeout(context.Background(), agentModelsFetchWait)
-		s.nextGen[name]++
-		myGen := s.nextGen[name]
-		call = &inflightModelFetch{
-			done:    make(chan struct{}),
-			cancel:  cancel,
-			waiters: 1,
-			gen:     myGen,
-			refresh: refresh,
-		}
-		if refresh {
-			s.inflightRefresh[name] = call
-		} else {
-			s.inflight[name] = call
-		}
-		go func(c *inflightModelFetch, fctx context.Context) {
-			defer c.cancel()
-			res := d.queryAgentModels(fctx, name)
-			s.mu.Lock()
-			c.res = res
-			if c.refresh {
-				if s.inflightRefresh[name] == c {
-					delete(s.inflightRefresh, name)
-				}
-			} else {
-				if s.inflight[name] == c {
-					delete(s.inflight, name)
-				}
-			}
-			// 仅在未被调用方主动取消且代次不落后于当前缓存时写入，避免旧查询覆盖刷新结果
-			if (fctx.Err() == nil || fctx.Err() == context.DeadlineExceeded) && c.gen >= s.cacheGen[name] {
-				if s.cache == nil {
-					s.cache = map[string]cachedModelList{}
-				}
-				ttl := agentModelsCacheTTL
-				if res.Error != "" || (name == "claude" && res.Source == "static") {
-					ttl = agentModelsErrCacheTTL
-				}
-				s.cache[name] = cachedModelList{list: res, expires: time.Now().Add(ttl)}
-				s.cacheGen[name] = c.gen
-				if res.Error == "" && len(res.Models) > 0 {
-					if s.lastGood == nil {
-						s.lastGood = map[string]agent.ModelList{}
-					}
-					s.lastGood[name] = res
-				}
-			}
-			close(c.done)
-			s.mu.Unlock()
-		}(call, fetchCtx)
+		call = d.startModelFetchLocked(name, refresh, false)
 	} else {
 		call.waiters++
 	}
@@ -182,8 +364,8 @@ func (d *Daemon) fetchAgentModels(ctx context.Context, name string, refresh bool
 	case <-ctx.Done():
 		s.mu.Lock()
 		call.waiters--
-		if call.waiters <= 0 {
-			// 最后一位等待者取消时立刻摘除该查询，防止新请求误接到已取消的查询
+		if !call.background && call.waiters <= 0 {
+			// 最后一位前景等待者取消时立刻摘除该查询，防止新请求误接到已取消的查询
 			if call.refresh {
 				if s.inflightRefresh[name] == call {
 					delete(s.inflightRefresh, name)

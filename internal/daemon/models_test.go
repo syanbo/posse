@@ -98,6 +98,159 @@ exit 1
 	}
 }
 
+func TestAgentModelsStaleWhileRevalidateAndDiskLastGood(t *testing.T) {
+	binDir := t.TempDir()
+	counterFile := filepath.Join(t.TempDir(), "calls.log")
+	fakeAgy := filepath.Join(binDir, "agy")
+	writeFakeAgy := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(fakeAgy, []byte("#!/bin/sh\necho call >> \""+counterFile+"\"\n"+body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFakeAgy(`printf 'gemini-4-neon-high\tGemini 4 Neon (High)\n'`)
+
+	d, _ := newTestDaemon(t)
+	d.agents.mu.Lock()
+	d.agents.installed = []string{"antigravity"}
+	d.agents.path = binDir + ":" + os.Getenv("PATH")
+	d.agents.mu.Unlock()
+
+	// 1. 首次冷启动同步拉取，并落盘 models.json
+	first := d.fetchAgentModels(context.Background(), "antigravity", false)
+	if first.Error != "" || len(first.Models) != 1 || first.Models[0].ID != "gemini-4-neon" {
+		t.Fatalf("initial fetch unexpected: %+v", first)
+	}
+
+	// 2. 缓存过期后非强制拉取应立刻返回 lastGood（不阻塞等慢 CLI），同时后台静默刷新出新模型
+	writeFakeAgy(`sleep 0.2
+printf 'gemini-4-neon-high\tGemini 4 Neon (High)\n'
+printf 'gemini-4-carbon-high\tGemini 4 Carbon (High)\n'`)
+	d.models.mu.Lock()
+	c := d.models.cache["antigravity"]
+	c.expires = time.Now().Add(-time.Second)
+	d.models.cache["antigravity"] = c
+	d.models.mu.Unlock()
+
+	start := time.Now()
+	stale := d.fetchAgentModels(context.Background(), "antigravity", false)
+	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+		t.Fatalf("stale-while-revalidate blocked for %v, want immediate return", elapsed)
+	}
+	if len(stale.Models) != 1 || stale.Models[0].ID != "gemini-4-neon" {
+		t.Fatalf("stale response unexpected: %+v", stale)
+	}
+	// 等待后台刷新完成，再次查询应命中包含 2 个模型的新缓存
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		cur := d.fetchAgentModels(context.Background(), "antigravity", false)
+		if len(cur.Models) == 2 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	fresh := d.fetchAgentModels(context.Background(), "antigravity", false)
+	if len(fresh.Models) != 2 {
+		t.Fatalf("background refresh did not update cache: %+v", fresh)
+	}
+
+	// 3. 模拟 daemon 重启（新建 Daemon 指向同一 Home）：从 models.json 载入 lastGood，首次拉取立刻返回不阻塞
+	d2 := &Daemon{cfg: Config{Home: d.cfg.Home}}
+	t.Cleanup(d2.closeModels)
+	d2.agents.installed = []string{"antigravity"}
+	d2.agents.path = binDir + ":" + os.Getenv("PATH")
+	writeFakeAgy(`sleep 0.25
+printf 'gemini-4-neon-high\tGemini 4 Neon (High)\n'
+printf 'gemini-4-carbon-high\tGemini 4 Carbon (High)\n'`)
+
+	waitInflight := func(dm *Daemon, name string) {
+		t.Helper()
+		dl := time.Now().Add(2 * time.Second)
+		for time.Now().Before(dl) {
+			dm.models.mu.Lock()
+			busy := dm.models.inflight[name] != nil || dm.models.inflightRefresh[name] != nil
+			dm.models.mu.Unlock()
+			if !busy {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("inflight %s did not settle", name)
+	}
+
+	start = time.Now()
+	fromDisk := d2.fetchAgentModels(context.Background(), "antigravity", false)
+	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+		t.Fatalf("disk lastGood fetch blocked for %v, want immediate return", elapsed)
+	}
+	if fromDisk.Error != "" || len(fromDisk.Models) != 2 {
+		t.Fatalf("disk lastGood unexpected: %+v", fromDisk)
+	}
+	waitInflight(d2, "antigravity")
+
+	// 4. 真实后台刷新失败（exit 1）进入 30s 退避：非强制拉取仍返回 lastGood，且退避期内不再拉起 CLI
+	writeFakeAgy(`echo "boom" >&2; exit 1`)
+	d2.models.mu.Lock()
+	c2 := d2.models.cache["antigravity"]
+	c2.expires = time.Now().Add(-time.Second)
+	d2.models.cache["antigravity"] = c2
+	d2.models.mu.Unlock()
+
+	if got := d2.fetchAgentModels(context.Background(), "antigravity", false); got.Error != "" || len(got.Models) != 2 {
+		t.Fatalf("expected lastGood when triggering failing background refresh, got: %+v", got)
+	}
+	waitInflight(d2, "antigravity")
+	rawBefore, _ := os.ReadFile(counterFile)
+	callsBefore := countLines(string(rawBefore))
+	fallback := d2.fetchAgentModels(context.Background(), "antigravity", false)
+	if fallback.Error != "" || len(fallback.Models) != 2 {
+		t.Fatalf("expected lastGood during real error backoff, got: %+v", fallback)
+	}
+	rawAfter, _ := os.ReadFile(counterFile)
+	if callsAfter := countLines(string(rawAfter)); callsAfter != callsBefore {
+		t.Fatalf("error backoff unexpectedly invoked CLI: %d -> %d", callsBefore, callsAfter)
+	}
+
+	// 5. cachedAgentModels 首次从磁盘懒加载 lastGood 并触发非阻塞后台刷新
+	d3 := &Daemon{cfg: Config{Home: d.cfg.Home}}
+	t.Cleanup(d3.closeModels)
+	d3.agents.installed = []string{"antigravity"}
+	d3.agents.path = binDir + ":" + os.Getenv("PATH")
+	if got, ok := d3.cachedAgentModels("antigravity"); !ok || len(got.Models) != 2 {
+		t.Fatalf("cachedAgentModels did not lazy-load models.json: ok=%v got=%+v", ok, got)
+	}
+	waitInflight(d3, "antigravity")
+
+	// 6. Claude CLI 失败回退 static 不得覆盖已有 cli lastGood，退避期内仍返回真实 cli 目录
+	d4 := &Daemon{cfg: Config{Home: t.TempDir()}}
+	t.Cleanup(d4.closeModels)
+	fakeClaude := filepath.Join(binDir, "claude")
+	if err := os.WriteFile(fakeClaude, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d4.agents.installed = []string{"claude"}
+	d4.agents.path = binDir + ":" + os.Getenv("PATH")
+	cliGood := agent.ModelList{
+		Agent:  "claude",
+		Source: "cli",
+		Models: []agent.ModelOption{{ID: "claude-opus-5-5", Label: "Opus 5.5", SupportsFast: true}},
+	}
+	d4.models.mu.Lock()
+	d4.models.loaded = true
+	d4.models.lastGood = map[string]agent.ModelList{"claude": cliGood}
+	d4.models.mu.Unlock()
+	if got := d4.fetchAgentModels(context.Background(), "claude", false); got.Source != "cli" || len(got.Models) != 1 {
+		t.Fatalf("expected existing cli lastGood on stale fetch, got: %+v", got)
+	}
+	waitInflight(d4, "claude")
+	if got := d4.fetchAgentModels(context.Background(), "claude", false); got.Source != "cli" || len(got.Models) != 1 || got.Models[0].ID != "claude-opus-5-5" {
+		t.Fatalf("static fallback polluted claude lastGood: %+v", got)
+	}
+	if got, ok := d4.cachedAgentModels("claude"); !ok || got.Source != "cli" {
+		t.Fatalf("cachedAgentModels returned static over cli lastGood: ok=%v got=%+v", ok, got)
+	}
+}
+
 func countLines(s string) int {
 	n := 0
 	for i := 0; i < len(s); i++ {
