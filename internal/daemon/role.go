@@ -137,9 +137,6 @@ func (d *Daemon) normalizeRoleParams(p roleSaveParams) (store.Role, error) {
 		return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "role effort is too long")
 	}
 	if agentName != "" {
-		if agentName == "cursor" {
-			effort = ""
-		}
 		var catPtr *agent.ModelList
 		if cat, ok := d.cachedAgentModels(agentName); ok {
 			catPtr = &cat

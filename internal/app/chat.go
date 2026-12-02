@@ -404,7 +404,7 @@ func (a *app) scratchItem(c *ui.Context) bool {
 			}
 			a.chatPickerView(c, anchor)
 		}
-		collapsible(c, shown, func() { a.sessionRows(c, *w, sessions, nil) })
+		collapsible(c, shown, func() { a.workspaceSessionRows(c, *w, sessions, nil) })
 	})
 	return true
 }

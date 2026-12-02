@@ -188,7 +188,7 @@ func (a *app) openRoleEditor(r *store.Role) {
 		}
 	}
 	wsID := r.DefaultWorkspaceID
-	if wsID != "" && owner.workspace(wsID) == nil {
+	if owner.loaded && wsID != "" && owner.workspace(wsID) == nil {
 		wsID = ""
 	}
 	owner.roles.form = roleFormState{
@@ -349,6 +349,9 @@ func (a *app) importRolePresets(m locales.Messages) {
 				return
 			}
 			owner.roles.err = ""
+			owner.roles.loadSeq++
+			owner.roles.loading = false
+			owner.roles.reloadPending = false
 			owner.roles.list = out.Roles
 			owner.roles.loaded = true
 		})
@@ -563,7 +566,7 @@ func (a *app) roleEditorDialog(c *ui.Context) {
 	if !f.open {
 		return
 	}
-	if f.wsID != "" && owner.workspace(f.wsID) == nil {
+	if owner.loaded && f.wsID != "" && owner.workspace(f.wsID) == nil {
 		f.wsID = ""
 	}
 	ui.Modal(c, &f.open, func() {

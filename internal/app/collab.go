@@ -455,7 +455,12 @@ func (a *app) inviteDialog(c *ui.Context) {
 }
 
 func (a *app) openJoin() {
-	a = a.showModule(discBoardID)
+	if owner := a.windowOwner(); owner != nil {
+		if owner.views != nil && a != owner {
+			owner.views.show(owner.viewID)
+		}
+		a = owner
+	}
 	a.disc.join = joinForm{open: true}
 	if text := mygo.Clipboard.ReadText(); strings.Contains(text, collaboration.InvitePrefix) {
 		a.disc.join.text = text

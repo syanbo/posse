@@ -212,8 +212,6 @@ func (a *app) navigationItems(c *ui.Context, local, target *app) {
 				// 用带上下内边距的外层槽位承接 DragOver/Drop，视觉间距保持 8px 同时消除磁贴间缝隙脱靶
 				slot := ui.Box(c.Key("navigation-slot-"+id)).Padding(4, 0).Shrink(0).Children(func() {
 					switch id {
-					case discBoardID:
-						item = local.discSidebarItem(c)
 					case taskBoardID:
 						item = target.taskSidebarItem(c)
 					case historyBoardID:

@@ -8,7 +8,7 @@ import (
 )
 
 func TestNavigationMigration(t *testing.T) {
-	s := uiState{TopTiles: []string{historyBoardID, "w1", taskBoardID, "gone", "w1", mobileBoardID}}
+	s := uiState{TopTiles: []string{historyBoardID, "w1", discBoardID, taskBoardID, "gone", "w1", mobileBoardID}}
 	migrateNavigation(&s)
 	if !slices.Equal(s.NavigationOrder, []string{historyBoardID, taskBoardID, mobileBoardID}) || !slices.Equal(s.PinnedWorkspaces, []string{"w1", "gone"}) || s.TopTiles != nil {
 		t.Fatalf("migration: %+v", s)
@@ -16,6 +16,12 @@ func TestNavigationMigration(t *testing.T) {
 	migrateNavigation(&s)
 	if !slices.Equal(s.PinnedWorkspaces, []string{"w1", "gone"}) {
 		t.Fatal("migration repeated")
+	}
+	// 旧版本留存在 NavigationOrder 里的 "discussions" 应自动清理
+	legacy := uiState{NavigationOrder: []string{discBoardID, taskBoardID, historyBoardID}}
+	migrateNavigation(&legacy)
+	if !slices.Equal(legacy.NavigationOrder, []string{taskBoardID, historyBoardID}) {
+		t.Fatalf("legacy discussions not pruned: %+v", legacy.NavigationOrder)
 	}
 }
 

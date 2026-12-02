@@ -499,7 +499,7 @@ func (a *app) discNotice(prev, cur discSummary) {
 	if prev.Key == "" || a.state.NotifyOff {
 		return
 	}
-	if a.displayed() == a && a.win != nil && a.win.IsFocused() && a.selected == discBoardID && a.disc.sel == cur.Key {
+	if a.displayed() == a && a.win != nil && a.win.IsFocused() && a.activeDiscKey() == cur.Key {
 		return
 	}
 	m := appL()
@@ -610,8 +610,7 @@ func (a *app) openDiscussion(key string) {
 	if a != a.windowOwner() {
 		return
 	}
-	a.openBoard(discBoardID)
-	a.selectDiscussion(key)
+	a.openDiscTab(key)
 }
 
 func (a *app) selectDiscussion(key string) {
@@ -642,29 +641,6 @@ func (a *app) discCounts() (questions, unread int) {
 		}
 	}
 	return
-}
-
-// --- 侧栏入口
-
-func (a *app) discSidebarItem(c *ui.Context) ui.Element {
-	t := c.Theme()
-	questions, unread := a.discCounts()
-	var badge func()
-	if questions > 0 || unread > 0 {
-		badge = func() {
-			if questions > 0 {
-				statusGlyph(c, agent.StatusWaiting, smallIcon())
-				return
-			}
-			ui.Text(c, fmt.Sprint(unread)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.Accent).Tooltip(L(c).DiscUnreadTip(unread))
-		}
-	}
-	item := a.navTile(c, discBoardID, iconDiscussion, L(c).DiscTitle(), badge)
-	if a.revealSel && a.selected == discBoardID {
-		item.ScrollIntoView()
-		a.revealSel = false
-	}
-	return item
 }
 
 // --- 页面
@@ -703,8 +679,14 @@ func (a *app) discBoard(c *ui.Context) {
 		a.discEmpty(c)
 		return
 	}
+	a.discContentBody(c, b.sel)
+}
+
+// discContentBody 是群聊的消息流与可滑出右侧详情栏，由工作区群聊 Tab 与兼容态 discBoard 共用。
+func (a *app) discContentBody(c *ui.Context, roomKey string) {
+	b, m := &a.disc, L(c)
 	p := colors(c.Theme())
-	body := ui.Row(c.Key("disc-body")).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Background(p.card).Clip()
+	body := ui.Row(c.Key("disc-body-" + roomKey)).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Background(p.card).Clip()
 	w := body.LayoutBounds().W
 	if w <= 0 {
 		// 新挂载时尚无布局宽度，下一帧再决定消息区是否被详情栏盖住。
@@ -719,13 +701,13 @@ func (a *app) discBoard(c *ui.Context) {
 	}
 	shown := body.AnimateTo("details", open, ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut})
 	drag := ui.Local(body, "resize", func() rightPanelDrag { return rightPanelDrag{} })
-	resizable := b.panel && shown == 1 && !compact && b.d != nil && b.d.key == b.sel
+	resizable := b.panel && shown == 1 && !compact && b.d != nil && b.d.key == roomKey
 	if !resizable {
 		*drag = rightPanelDrag{}
 	}
 	body.Children(func() {
 		d := b.d
-		if d == nil || d.key != b.sel {
+		if d == nil || d.key != roomKey {
 			ui.Column(c).Grow(1).Center().Children(func() {
 				ui.Text(c, m.CommonLoading()).FontSize(fsBody).TextColor(c.Theme().TextMuted)
 			})
@@ -1687,7 +1669,7 @@ func (a *app) execCard(c *ui.Context, d *discDetail, x discExec, showMember bool
 		}
 		ui.Row(c).Gap(8).Wrap().Children(func() {
 			if d.alive(x) && pressable(textButton(c, m.DiscOpenTerminal())).Clicked() {
-				a.openTerminal(x.WorkspaceID, x.Worker)
+				a.openDiscWorkerTerminal(x.WorkspaceID, x.Worker)
 			}
 			if x.TaskID != "" && a.task(x.TaskID) != nil && pressable(textButton(c, m.DiscViewTask())).Clicked() {
 				a.openTask(x.TaskID)
@@ -1763,7 +1745,7 @@ func (a *app) execLine(c *ui.Context, d *discDetail, x discExec, name, text, gly
 				return l.Clicked()
 			}
 			if d.alive(x) && link("open-", m.DiscOpenTerminal()) {
-				a.openTerminal(x.WorkspaceID, x.Worker)
+				a.openDiscWorkerTerminal(x.WorkspaceID, x.Worker)
 			}
 			if x.TaskID != "" && a.task(x.TaskID) != nil && link("task-", m.DiscViewTask()) {
 				a.openTask(x.TaskID)
@@ -2094,7 +2076,7 @@ func (a *app) sendDiscMessage(key string, params map[string]any) {
 		a.update(func() {
 			b := &a.disc
 			b.finishSend(key, request, err == nil && q.current())
-			if err == nil && q.current() && a.selected == discBoardID && b.sel == key {
+			if err == nil && q.current() && a.activeDiscKey() == key {
 				b.stickBottom()
 				a.markDiscRead(key, r.Message.Seq)
 			}
@@ -2114,7 +2096,7 @@ func (a *app) sendDiscAnswer(question, text string, typed bool) {
 		a.update(func() {
 			b := &a.disc
 			b.finishSend(key, request, err == nil && q.current())
-			if err == nil && q.current() && a.selected == discBoardID && b.sel == key {
+			if err == nil && q.current() && a.activeDiscKey() == key {
 				b.stickBottom()
 			}
 		})
@@ -2578,7 +2560,7 @@ func (a *app) memberRow(c *ui.Context, d *discDetail, mem discMember) {
 			a.disc.answerQ = ""
 		}
 		if mem.Terminal != nil && d.live[mem.Worker] != "gone" && pm.Item(m.DiscOpenTerminal()).Icon(iconTerminal).Chosen() {
-			a.openTerminal(mem.Terminal.WorkspaceID, mem.Worker)
+			a.openDiscWorkerTerminal(mem.Terminal.WorkspaceID, mem.Worker)
 		}
 		if pm.Item(m.DiscEditMemberEllipsis()).Icon(iconPencil).Chosen() {
 			a.openMemberForm(d, mem.ID)
@@ -2700,7 +2682,12 @@ func utf8RuneStart(b byte) bool { return b&0xC0 != 0x80 }
 // --- 对话框
 
 func (a *app) openNewDiscussion() {
-	a = a.showModule(discBoardID)
+	if owner := a.windowOwner(); owner != nil {
+		if owner.views != nil && a != owner {
+			owner.views.show(owner.viewID)
+		}
+		a = owner
+	}
 	b := &a.disc
 	b.newOpen, b.newTitle, b.newDesc = true, "", ""
 	if w := a.workspace(a.lastWS); w != nil {

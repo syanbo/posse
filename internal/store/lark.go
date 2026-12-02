@@ -225,15 +225,103 @@ func (s *Store) MarkLarkEvent(botID, eventKey string, at time.Time) (bool, error
 	return n > 0, nil
 }
 
-// LarkTerminalIDs 返回所有由飞书讨论拉起的终端 ID（含仍在运行、已停驻或待恢复的绑定 worker）。
+// DiscussionTerminalMeta 描述由群聊（讨论）托管的 worker 终端归属信息。
+type DiscussionTerminalMeta struct {
+	DiscussionID    string
+	DiscussionTitle string
+	MemberName      string
+	LarkActive      bool
+}
+
+// DiscussionTerminals 返回所有由群聊（讨论）托管的 worker 终端元信息；
+// 活跃飞书绑定（active = 1）同时标记 LarkActive=true，已退役绑定自动清除活跃飞书标记。
+func (s *Store) DiscussionTerminals() (map[string]DiscussionTerminalMeta, error) {
+	rows, err := s.db.Query(`
+		SELECT m.worker, m.discussion, COALESCE(d.title, ''), COALESCE(m.name, ''),
+			EXISTS(SELECT 1 FROM lark_bindings b WHERE b.discussion_key = m.discussion AND b.active = 1)
+		FROM disc_members m
+		LEFT JOIN discussions d ON d.key = m.discussion
+		WHERE m.worker != ''
+		UNION ALL
+		SELECT t.worker, t.discussion_id, COALESCE(d.title, ''), COALESCE(m.name, ''),
+			EXISTS(SELECT 1 FROM lark_bindings b WHERE b.discussion_key = t.discussion_id AND b.active = 1)
+		FROM tasks t
+		LEFT JOIN discussions d ON d.key = t.discussion_id
+		LEFT JOIN disc_members m ON m.task_id = t.id AND m.discussion = t.discussion_id
+		WHERE t.worker != '' AND t.discussion_id != ''`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out map[string]DiscussionTerminalMeta
+	for rows.Next() {
+		var worker string
+		var meta DiscussionTerminalMeta
+		var larkAct int
+		if err := rows.Scan(&worker, &meta.DiscussionID, &meta.DiscussionTitle, &meta.MemberName, &larkAct); err != nil {
+			return nil, err
+		}
+		meta.LarkActive = larkAct != 0
+		if out == nil {
+			out = map[string]DiscussionTerminalMeta{}
+		}
+		prev, exists := out[worker]
+		if !exists {
+			out[worker] = meta
+			continue
+		}
+		// 优先保留带成员名/标题的记录，并合并活跃飞书状态
+		if prev.MemberName == "" && meta.MemberName != "" {
+			prev.MemberName = meta.MemberName
+		}
+		if prev.DiscussionTitle == "" && meta.DiscussionTitle != "" {
+			prev.DiscussionTitle = meta.DiscussionTitle
+		}
+		if meta.LarkActive {
+			prev.LarkActive = true
+		}
+		out[worker] = prev
+	}
+	return out, rows.Err()
+}
+
+// DiscussionTerminal 查询单个终端是否由群聊托管及其元信息。
+func (s *Store) DiscussionTerminal(termID string) (DiscussionTerminalMeta, bool) {
+	if termID == "" {
+		return DiscussionTerminalMeta{}, false
+	}
+	var meta DiscussionTerminalMeta
+	var larkAct int
+	err := s.db.QueryRow(`
+		SELECT m.discussion, COALESCE(d.title, ''), COALESCE(m.name, ''),
+			EXISTS(SELECT 1 FROM lark_bindings b WHERE b.discussion_key = m.discussion AND b.active = 1)
+		FROM disc_members m
+		LEFT JOIN discussions d ON d.key = m.discussion
+		WHERE m.worker = ?
+		UNION ALL
+		SELECT t.discussion_id, COALESCE(d.title, ''), COALESCE(m.name, ''),
+			EXISTS(SELECT 1 FROM lark_bindings b WHERE b.discussion_key = t.discussion_id AND b.active = 1)
+		FROM tasks t
+		LEFT JOIN discussions d ON d.key = t.discussion_id
+		LEFT JOIN disc_members m ON m.task_id = t.id AND m.discussion = t.discussion_id
+		WHERE t.worker = ? AND t.discussion_id != ''
+		LIMIT 1`, termID, termID).Scan(&meta.DiscussionID, &meta.DiscussionTitle, &meta.MemberName, &larkAct)
+	if err != nil {
+		return DiscussionTerminalMeta{}, false
+	}
+	meta.LarkActive = larkAct != 0
+	return meta, true
+}
+
+// LarkTerminalIDs 返回所有当前活跃（active = 1）飞书绑定讨论拉起的终端 ID。
 func (s *Store) LarkTerminalIDs() (map[string]bool, error) {
 	rows, err := s.db.Query(`
 		SELECT m.worker FROM disc_members m
-		JOIN lark_bindings b ON b.discussion_key = m.discussion
+		JOIN lark_bindings b ON b.discussion_key = m.discussion AND b.active = 1
 		WHERE m.worker != ''
 		UNION
 		SELECT t.worker FROM tasks t
-		JOIN lark_bindings b ON b.discussion_key = t.discussion_id
+		JOIN lark_bindings b ON b.discussion_key = t.discussion_id AND b.active = 1
 		WHERE t.worker != '' AND t.discussion_id != ''`)
 	if err != nil {
 		return nil, err
@@ -253,7 +341,7 @@ func (s *Store) LarkTerminalIDs() (map[string]bool, error) {
 	return out, rows.Err()
 }
 
-// IsLarkTerminal 判断单个终端是否属于某个飞书绑定讨论的 worker。
+// IsLarkTerminal 判断单个终端是否属于某个当前活跃（active = 1）飞书绑定讨论的 worker。
 func (s *Store) IsLarkTerminal(termID string) bool {
 	if termID == "" {
 		return false
@@ -261,11 +349,11 @@ func (s *Store) IsLarkTerminal(termID string) bool {
 	var one int
 	err := s.db.QueryRow(`
 		SELECT 1 FROM disc_members m
-		JOIN lark_bindings b ON b.discussion_key = m.discussion
+		JOIN lark_bindings b ON b.discussion_key = m.discussion AND b.active = 1
 		WHERE m.worker = ?
 		UNION ALL
 		SELECT 1 FROM tasks t
-		JOIN lark_bindings b ON b.discussion_key = t.discussion_id
+		JOIN lark_bindings b ON b.discussion_key = t.discussion_id AND b.active = 1
 		WHERE t.worker = ? AND t.discussion_id != ''
 		LIMIT 1`, termID, termID).Scan(&one)
 	return err == nil

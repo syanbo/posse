@@ -25,7 +25,7 @@ func TestNavigationModulesAndNotices(t *testing.T) {
 	a.err = "navigation test error"
 	tt.Key(ui.Cmd, ui.KeyB)
 	settle(tt)
-	for _, label := range []string{"工作区", "讨论", "navigation test error"} {
+	for _, label := range []string{"工作区", "角色", "navigation test error"} {
 		if _, ok := tt.Find(label); !ok {
 			t.Fatalf("%q missing with sidebar closed", label)
 		}
@@ -310,45 +310,42 @@ func TestNavigationDragReorderAndGaplessDrop(t *testing.T) {
 		tt.Frame()
 	}
 
-	// 1. 主分组内向下拖：把「讨论」拖到「历史」下方 2px 的边缘里，应成功换位
-	disc, ok := tt.Find("讨论")
+	// 1. 主分组内向下拖：把「任务」拖到「历史」下方 2px 的边缘里，应成功换位
+	task, ok := tt.Find("任务")
 	if !ok {
-		t.Fatal("discussion tile missing")
+		t.Fatal("task tile missing")
 	}
 	hist, ok := tt.Find("历史")
 	if !ok {
 		t.Fatal("history tile missing")
 	}
-	drag(disc.X+disc.W/2, disc.Y+disc.H/2, hist.X+hist.W/2, hist.Y+hist.H+2)
-	wantMain := []string{taskBoardID, historyBoardID, discBoardID, rolesBoardID, skillsBoardID, mobileBoardID}
+	drag(task.X+task.W/2, task.Y+task.H/2, hist.X+hist.W/2, hist.Y+hist.H+2)
+	wantMain := []string{historyBoardID, taskBoardID, rolesBoardID, skillsBoardID, mobileBoardID}
 	if !slices.Equal(a.state.NavigationOrder, wantMain) {
 		t.Fatalf("after gap drop NavigationOrder = %v, want %v", a.state.NavigationOrder, wantMain)
 	}
 
-	// 1b. 主分组内向上拖：把「讨论」拖回「任务」上，不能在同帧重复构建目标或排错，且渲染位置立刻生效
-	disc, _ = tt.Find("讨论")
-	task, ok := tt.Find("任务")
-	if !ok {
-		t.Fatal("task tile missing")
-	}
-	drag(disc.X+disc.W/2, disc.Y+disc.H/2, task.X+task.W/2, task.Y-2)
-	wantMainUp := []string{discBoardID, taskBoardID, historyBoardID, rolesBoardID, skillsBoardID, mobileBoardID}
+	// 1b. 主分组内向上拖：把「任务」拖回「历史」上，不能在同帧重复构建目标或排错，且渲染位置立刻生效
+	task, _ = tt.Find("任务")
+	hist, _ = tt.Find("历史")
+	drag(task.X+task.W/2, task.Y+task.H/2, hist.X+hist.W/2, hist.Y-2)
+	wantMainUp := []string{taskBoardID, historyBoardID, rolesBoardID, skillsBoardID, mobileBoardID}
 	if !slices.Equal(a.state.NavigationOrder, wantMainUp) {
 		t.Fatalf("after upward drop NavigationOrder = %v, want %v", a.state.NavigationOrder, wantMainUp)
 	}
-	discAfter, _ := tt.Find("讨论")
 	taskAfter, _ := tt.Find("任务")
-	if !(discAfter.Y < taskAfter.Y) {
-		t.Fatalf("after upward drop expected 讨论 above 任务: disc=%v task=%v", discAfter, taskAfter)
+	histAfter, _ := tt.Find("历史")
+	if !(taskAfter.Y < histAfter.Y) {
+		t.Fatalf("after upward drop expected 任务 above 历史: task=%v hist=%v", taskAfter, histAfter)
 	}
 
 	// 2. 跨分组（主分组拖到次级分组「技能」）：不应改变顺序
-	disc, _ = tt.Find("讨论")
+	task, _ = tt.Find("任务")
 	skills, ok := tt.Find("技能")
 	if !ok {
 		t.Fatal("skills tile missing")
 	}
-	drag(disc.X+disc.W/2, disc.Y+disc.H/2, skills.X+skills.W/2, skills.Y+skills.H/2)
+	drag(task.X+task.W/2, task.Y+task.H/2, skills.X+skills.W/2, skills.Y+skills.H/2)
 	if !slices.Equal(a.state.NavigationOrder, wantMainUp) {
 		t.Fatalf("cross-group drop mutated NavigationOrder = %v, want %v", a.state.NavigationOrder, wantMainUp)
 	}
@@ -360,7 +357,7 @@ func TestNavigationDragReorderAndGaplessDrop(t *testing.T) {
 		t.Fatal("mobile tile missing")
 	}
 	drag(skills.X+skills.W/2, skills.Y+skills.H/2, mobile.X+mobile.W/2, mobile.Y+mobile.H+2)
-	wantSecondary := []string{discBoardID, taskBoardID, historyBoardID, rolesBoardID, mobileBoardID, skillsBoardID}
+	wantSecondary := []string{taskBoardID, historyBoardID, rolesBoardID, mobileBoardID, skillsBoardID}
 	if !slices.Equal(a.state.NavigationOrder, wantSecondary) {
 		t.Fatalf("after secondary gap drop NavigationOrder = %v, want %v", a.state.NavigationOrder, wantSecondary)
 	}

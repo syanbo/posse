@@ -56,8 +56,12 @@ type terminalInfo struct {
 	RunGen int64 `json:"runGen,omitempty"`
 	// Unread 是本轮完成了还没看（unread.go）
 	Unread bool `json:"unread,omitempty"`
-	// Lark 表示该终端属于飞书机器人/群分身绑定的讨论 worker
+	// Lark 表示该终端属于当前活跃飞书绑定讨论的 worker
 	Lark bool `json:"lark,omitempty"`
+	// DiscussionID / DiscussionTitle / MemberName 标识该终端由哪个群聊（讨论）及成员托管，供工作区折叠与回跳。
+	DiscussionID    string `json:"discussionId,omitempty"`
+	DiscussionTitle string `json:"discussionTitle,omitempty"`
+	MemberName      string `json:"memberName,omitempty"`
 }
 
 func (d *Daemon) larkTerminalIDs() map[string]bool {
@@ -71,18 +75,30 @@ func (d *Daemon) larkTerminalIDs() map[string]bool {
 	return ids
 }
 
-func (d *Daemon) isLarkTerminal(id string) bool {
-	if d.store == nil || id == "" {
-		return false
+func (d *Daemon) discussionTerminals() map[string]store.DiscussionTerminalMeta {
+	if d.store == nil {
+		return nil
 	}
-	return d.store.IsLarkTerminal(id)
+	m, err := d.store.DiscussionTerminals()
+	if err != nil {
+		return nil
+	}
+	return m
+}
+
+func (d *Daemon) discussionTerminalMeta(id string) store.DiscussionTerminalMeta {
+	if d.store == nil || id == "" {
+		return store.DiscussionTerminalMeta{}
+	}
+	meta, _ := d.store.DiscussionTerminal(id)
+	return meta
 }
 
 func (d *Daemon) terminalInfo(s *session) terminalInfo {
-	return d.terminalInfoWithLark(s, d.isLarkTerminal(s.ID))
+	return d.terminalInfoWithMeta(s, d.discussionTerminalMeta(s.ID))
 }
 
-func (d *Daemon) terminalInfoWithLark(s *session, isLark bool) terminalInfo {
+func (d *Daemon) terminalInfoWithMeta(s *session, meta store.DiscussionTerminalMeta) terminalInfo {
 	cols, rows := s.Size()
 	v := s.snapshotView()
 	owner := s.SizeOwner()
@@ -92,7 +108,8 @@ func (d *Daemon) terminalInfoWithLark(s *session, isLark bool) terminalInfo {
 		CreatedAt: s.CreatedAt, LastOutputAt: s.LastOutput(), IdleMs: time.Since(s.LastOutput()).Milliseconds(),
 		WaitingTasks: d.waitingTasks(s.ID), PhoneSized: s.SizeHeld(),
 		SizeOwnerKind: owner.Kind, SizeOwnerID: owner.Key, SizeOwnerLabel: owner.Label,
-		Pinned: v.pinned, RunGen: s.runGen, Lark: isLark,
+		Pinned: v.pinned, RunGen: s.runGen, Lark: meta.LarkActive,
+		DiscussionID: meta.DiscussionID, DiscussionTitle: meta.DiscussionTitle, MemberName: meta.MemberName,
 	}
 	// agent 退出后终端退回普通 shell，最后的状态和会话信息不再给出去，界面、手机都按 shell 显示。
 	// 续接的 codex、cursor 第一轮对话前只有会话 ID、没有状态，也要给出去：技能与工具等面板凭它找会话文件

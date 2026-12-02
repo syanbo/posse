@@ -39,7 +39,7 @@ func (a *app) build(c *ui.Context) {
 	if !board {
 		a.setWantedTask("")
 	}
-	if a.selected != discBoardID {
+	if a.activeDiscKey() == "" {
 		a.setWantedDisc("", 0)
 	}
 	a.setHistoryVisible(a.selected == historyBoardID)
@@ -50,7 +50,11 @@ func (a *app) build(c *ui.Context) {
 		a.state.Selected = a.selected
 		a.saveState()
 	}
+	a.migrateVirtualDiscTabs()
 	w := a.workspace(a.selected)
+	if w == nil {
+		w = a.virtualChatWorkspace()
+	}
 	if w != nil && a.remoteHost() {
 		// 首次读取失败时还没有分支按钮，仍需约下一帧才能重试。
 		c.After(gitPollEvery)
@@ -404,12 +408,16 @@ func (a *app) shortcuts(c *ui.Context, w *workspace, cur *terminalInfo) {
 		if a.pressed(c, "prevTab") {
 			a.stepTab(w, -1)
 		}
-		// selectTab 表里只登记了 ⌘1，修饰键照它、数字键 1…9 依次对应第几个终端
+		// selectTab 表里只登记了 ⌘1，修饰键照它、数字键 1…9 依次对应焦点格里的第几个标签（兼容终端、文件与群聊 Tab）
 		keys := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9}
+		tabList := a.tabKeys(w)
+		if a.pane >= 0 && a.pane < len(a.cols) && len(a.cols[a.pane].tabs) > 0 {
+			tabList = a.cols[a.pane].tabs
+		}
 		for _, kc := range a.keysFor("selectTab") {
 			for i, k := range keys {
-				if i < len(w.Terminals) && a.keyRec == nil && c.Shortcut(kc.mods, k) {
-					a.activeTerm[w.ID] = w.Terminals[i].ID
+				if i < len(tabList) && a.keyRec == nil && c.Shortcut(kc.mods, k) {
+					a.selectKey(w, tabList[i], true)
 				}
 			}
 		}
@@ -651,6 +659,8 @@ func (a *app) sidebar(c *ui.Context) {
 				return
 			}
 			hasScratch := a.scratchItem(c)
+			hasGroupChats := a.groupChatsSidebar(c)
+			hasTopGroup := hasScratch || hasGroupChats
 			// 要定位的工作区所在的项目
 			reveal := ""
 			if w := a.workspace(a.selected); a.revealSel && w != nil {
@@ -661,7 +671,7 @@ func (a *app) sidebar(c *ui.Context) {
 			hasProject := false
 			for _, p := range a.navProjects {
 				if ws := a.byProject[p.ID]; len(ws) > 0 && !a.chatOnly(ws) {
-					if hasScratch && !hasProject {
+					if hasTopGroup && !hasProject {
 						hline(c).Margin(4, 0, 4, navPad)
 					}
 					hasProject = true
@@ -739,7 +749,7 @@ func (a *app) projectItem(c *ui.Context, p project, ws []workspace, reveal bool)
 			if row := a.sidebarItem(c, head, p.Name, false, !*open, toggle); row.Clicked() && len(sessions) > 0 {
 				*open = !*open || !wasSelected
 			}
-			collapsible(c, shown, func() { a.sessionRows(c, head, sessions, nil) })
+			collapsible(c, shown, func() { a.workspaceSessionRows(c, head, sessions, nil) })
 			return
 		}
 		a.projectHeader(c, p, ws, open)
@@ -753,7 +763,7 @@ func (a *app) projectItem(c *ui.Context, p project, ws []workspace, reveal bool)
 						label = L(c).SidebarMainWorkspace()
 					}
 					a.sidebarItem(c, w, label, true, false, nil)
-					a.sessionRows(c, w, sidebarSessions(w.Terminals), links)
+					a.workspaceSessionRows(c, w, sidebarSessions(w.Terminals), links)
 				}
 			})
 			if len(links.order) > 0 {
@@ -923,7 +933,7 @@ func (a *app) selectedSession(w *workspace) string {
 	if pt := a.previewingParked(w); pt != nil && a.parkedPreviewFocused(w) {
 		return pt.ID
 	}
-	if a.filesActive(w) {
+	if a.filesActive(w) || isDiscKey(a.activeTerm[w.ID]) {
 		return ""
 	}
 	if cur := a.currentTerminal(w); cur != nil && (cur.Running || (cur.Lost || cur.Parked) && cur.Agent != "") {
@@ -983,7 +993,7 @@ func (a *app) sidebarItem(c *ui.Context, w workspace, label string, nested, coll
 			}
 		}
 	}
-	selected := a.selected == w.ID && (collapsed || a.selectedSession(a.workspace(w.ID)) == "")
+	selected := a.selected == w.ID && a.activeDiscKey() == "" && (collapsed || a.selectedSession(a.workspace(w.ID)) == "")
 	if selected || collapsed || len(sidebarSessions(w.Terminals)) == 0 {
 		a.navOrder = append(a.navOrder, navTarget{ws: w.ID})
 		if selected {
@@ -1410,7 +1420,7 @@ func (a *app) reorderableTab(c *ui.Context, e ui.Element, w *workspace, key stri
 		e.Opacity(0.4)
 	}
 	index := func(k string) int { return slices.Index(a.tabKeys(w), k) }
-	same := func(k string) bool { return isDocKey(k) == isDocKey(key) }
+	same := func(k string) bool { return isDocKey(k) == isDocKey(key) && isDiscKey(k) == isDiscKey(key) }
 	moves := func(k string) bool { return col >= 0 && a.colOf(k) != col && a.cols[col].id != "" }
 	if g, over := ui.DragOver[tabDrag](e); over && g.ws == w.ID && g.key != key && (same(g.key) || moves(g.key)) {
 		if same(g.key) {
@@ -1432,8 +1442,20 @@ func (a *app) reorderableTab(c *ui.Context, e ui.Element, w *workspace, key stri
 
 // reorderTabs 把标签 from 挪到同类的标签 to 的位置（往后拖落在它后面，往前拖落在它前面）。
 func (a *app) reorderTabs(w *workspace, from, to string) {
+	if isDiscKey(from) {
+		if !isDiscKey(to) {
+			return
+		}
+		list := a.openDiscTabs[w.ID]
+		i, j := slices.Index(list, discRoomKey(from)), slices.Index(list, discRoomKey(to))
+		if i >= 0 && j >= 0 {
+			moved := list[i]
+			a.openDiscTabs[w.ID] = slices.Insert(slices.Delete(list, i, i+1), j, moved)
+		}
+		return
+	}
 	if !isDocKey(from) {
-		if isDocKey(to) {
+		if isDocKey(to) || isDiscKey(to) {
 			return
 		}
 		order := moveTerminal(w.Terminals, from, to)

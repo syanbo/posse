@@ -270,15 +270,15 @@ func (d *Daemon) lostByWorkspace() map[string][]store.Terminal {
 
 // terminalInfos 把托管着的和还没恢复/休眠的终端合成一个列表，按 ID 去重并按创建时间排序。
 func (d *Daemon) terminalInfos(sessions []*session, lost []store.Terminal) []terminalInfo {
-	return d.terminalInfosWithLark(sessions, lost, d.larkTerminalIDs())
+	return d.terminalInfosWithMeta(sessions, lost, d.discussionTerminals())
 }
 
-func (d *Daemon) terminalInfosWithLark(sessions []*session, lost []store.Terminal, larkTerms map[string]bool) []terminalInfo {
+func (d *Daemon) terminalInfosWithMeta(sessions []*session, lost []store.Terminal, discTerms map[string]store.DiscussionTerminalMeta) []terminalInfo {
 	out := make([]terminalInfo, 0, len(sessions)+len(lost))
 	seen := make(map[string]bool, len(sessions))
 	for _, s := range sessions {
 		seen[s.ID] = true
-		out = append(out, d.terminalInfoWithLark(s, larkTerms[s.ID]))
+		out = append(out, d.terminalInfoWithMeta(s, discTerms[s.ID]))
 	}
 	if len(lost) == 0 {
 		return out
@@ -288,19 +288,20 @@ func (d *Daemon) terminalInfosWithLark(sessions []*session, lost []store.Termina
 			continue
 		}
 		seen[t.ID] = true
-		out = append(out, d.lostInfoWithLark(t, larkTerms[t.ID]))
+		out = append(out, d.lostInfoWithMeta(t, discTerms[t.ID]))
 	}
 	slices.SortStableFunc(out, func(a, b terminalInfo) int { return a.CreatedAt.Compare(b.CreatedAt) })
 	return out
 }
 
 func (d *Daemon) lostInfo(t store.Terminal) terminalInfo {
-	return d.lostInfoWithLark(t, d.isLarkTerminal(t.ID))
+	return d.lostInfoWithMeta(t, d.discussionTerminalMeta(t.ID))
 }
 
-func (d *Daemon) lostInfoWithLark(t store.Terminal, isLark bool) terminalInfo {
+func (d *Daemon) lostInfoWithMeta(t store.Terminal, meta store.DiscussionTerminalMeta) terminalInfo {
 	return terminalInfo{ID: t.ID, WorkspaceID: t.WorkspaceID, Title: lostFallback(t), SessionTitle: t.SessionTitle, Name: t.Title, Command: t.Command, Dir: t.Cwd,
-		Agent: t.Agent, SessionID: t.SessionID, CreatedAt: t.CreatedAt, Lost: t.State == "lost", Pinned: t.Pinned, Parked: t.State == "parked", RunGen: t.RunGen, Lark: isLark}
+		Agent: t.Agent, SessionID: t.SessionID, CreatedAt: t.CreatedAt, Lost: t.State == "lost", Pinned: t.Pinned, Parked: t.State == "parked", RunGen: t.RunGen,
+		Lark: meta.LarkActive, DiscussionID: meta.DiscussionID, DiscussionTitle: meta.DiscussionTitle, MemberName: meta.MemberName}
 }
 
 // destroyTerminal 彻底结束内部 worker 终端（不转为休眠，若已在库中休眠或待恢复也一并清理）。

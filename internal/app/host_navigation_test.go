@@ -93,7 +93,7 @@ func TestHostNavigationClicks(t *testing.T) {
 		ui.Row(c).Fill().Children(func() { v.active.Load().navigation(c) })
 	}, 900, 560)
 	settle(tt)
-	for _, label := range []string{"讨论（本机）", "技能（本机）", "手机（本机）"} {
+	for _, label := range []string{"角色（本机）", "技能（本机）", "手机（本机）"} {
 		if err := tt.Click(label); err != nil {
 			t.Fatal(err)
 		}

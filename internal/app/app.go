@@ -75,7 +75,10 @@ type terminalInfo struct {
 	Parked                        bool   // 已固定且关闭标签后的休眠态：只留在侧栏，点击再拉起
 	RunGen                        int64  // 终端运行代次：同 ID 原地恢复出新进程时递增，界面据此断开旧连接重连
 	Unread                        bool   // 本轮完成了还没看，常驻进程记着（旧常驻进程没有这个字段）
-	Lark                          bool   // 飞书机器人/群分身绑定的讨论 worker（旧常驻进程没有这个字段）
+	Lark                          bool   // 活跃飞书机器人/群分身绑定的讨论 worker（旧常驻进程没有这个字段）
+	DiscussionID                  string // 托管该终端的群聊 ID（旧常驻进程没有这个字段）
+	DiscussionTitle               string // 托管该终端的群聊标题
+	MemberName                    string // 托管该终端的群聊成员名
 }
 
 // navTarget 是侧栏一行选中的东西：工作区，或其中的一个 agent 会话（term 非空）。
@@ -339,6 +342,10 @@ type app struct {
 	recent             recentView            // 右侧历史面板
 	skills             skillsView            // 侧栏的「技能」页
 	roles              rolesView             // 侧栏的「角色」页
+	openDiscTabs       map[string][]string   // 各工作区已打开的群聊 Tab（wsID → roomKeys）
+	groupChatsOpen     *bool                 // 工作区侧栏置顶「群聊」分组是否展开
+	discArchivedOpen   bool                  // 群聊分组内「已归档」子项是否展开
+	discWorkersOpen    map[string]*bool      // 各工作区底部「群聊后台终端」折叠状态
 	skillsTab          skillsPanelView       // 文件栏的「技能」页签
 	skillChange        skillChangeView       // 开关技能的确认框
 	skillInstall       skillInstallView      // 安装技能的对话框
@@ -1428,6 +1435,15 @@ func (a *app) closeTab(m locales.Messages) {
 		return
 	}
 	w := a.workspace(a.selected)
+	if w == nil {
+		w = a.virtualChatWorkspace()
+	}
+	if w != nil {
+		if id := a.activeTerm[w.ID]; isDiscKey(id) {
+			a.closeDiscTab(w, discRoomKey(id))
+			return
+		}
+	}
 	if a.parkedPreviewFocused(w) {
 		a.clearParkedPreview()
 		return
@@ -1671,7 +1687,7 @@ func (a *app) currentTerminal(w *workspace) *terminalInfo {
 		return nil
 	}
 	id := a.activeTerm[w.ID]
-	if id == filesTabID {
+	if id == filesTabID || isDiscKey(id) {
 		return nil
 	}
 	for i := range w.Terminals {

@@ -127,9 +127,9 @@ func docKey(d *fileDoc) string {
 func isDocKey(k string) bool { return strings.HasPrefix(k, docKeyPrefix) }
 
 // isTermKey 报告标签键是终端。
-func isTermKey(k string) bool { return k != "" && k != filesTabID && !isDocKey(k) }
+func isTermKey(k string) bool { return k != "" && k != filesTabID && !isDocKey(k) && !isDiscKey(k) }
 
-// tabKeys 是工作区所有打开的标签，按标签栏的顺序：先是未休眠的终端，再是打开的文件。
+// tabKeys 是工作区所有打开的标签，按标签栏的顺序：先是未休眠的终端，再是打开的文件，最后是打开的群聊。
 func (a *app) tabKeys(w *workspace) []string {
 	keys := make([]string, 0, len(w.Terminals))
 	for _, t := range w.Terminals {
@@ -141,6 +141,9 @@ func (a *app) tabKeys(w *workspace) []string {
 		for _, d := range v.docs {
 			keys = append(keys, docKey(d))
 		}
+	}
+	for _, rk := range a.openDiscTabs[w.ID] {
+		keys = append(keys, discTabKey(rk))
 	}
 	return keys
 }
@@ -165,6 +168,12 @@ func (a *app) currentKey(w *workspace) string {
 	if id == filesTabID {
 		if v := a.files[w.ID]; v != nil && v.cur != nil && slices.Contains(v.docs, v.cur) {
 			return docKey(v.cur)
+		}
+		return ""
+	}
+	if isDiscKey(id) {
+		if slices.Contains(a.openDiscTabs[w.ID], discRoomKey(id)) {
+			return id
 		}
 		return ""
 	}
@@ -194,6 +203,13 @@ func (a *app) selectKey(w *workspace, key string, focus bool) {
 		}
 	case key == filesTabID:
 		a.showFiles(w)
+	case isDiscKey(key):
+		rk := discRoomKey(key)
+		if !slices.Contains(a.openDiscTabs[w.ID], rk) {
+			return
+		}
+		a.activeTerm[w.ID] = key
+		a.selectDiscussion(rk)
 	case key != "":
 		a.activeTerm[w.ID] = key
 		if focus {
@@ -253,7 +269,7 @@ func (a *app) prunePanes(now time.Time) {
 	seen := map[string]bool{}
 	changed := false
 	for wsID, saved := range a.state.Panes {
-		w := a.workspace(wsID)
+		w := a.workspaceOrVirtual(wsID)
 		if w == nil {
 			delete(a.state.Panes, wsID)
 			changed = true
@@ -263,6 +279,13 @@ func (a *app) prunePanes(now time.Time) {
 		drop := false
 		for _, leaf := range st.Root.leaves(nil) {
 			leaf.Tabs = slices.DeleteFunc(leaf.Tabs, func(k string) bool {
+				if isDiscKey(k) {
+					if !slices.Contains(a.openDiscTabs[wsID], discRoomKey(k)) {
+						drop = true
+						return true
+					}
+					return false
+				}
 				if !isTermKey(k) || slices.ContainsFunc(w.Terminals, func(t terminalInfo) bool { return t.ID == k && a.isOpenTab(t) }) {
 					return false
 				}
@@ -419,9 +442,12 @@ func (a *app) syncColumns(w *workspace) {
 	files := a.files[w.ID] != nil
 	for _, l := range st.Root.leaves(nil) {
 		n := len(l.Tabs)
-		if files {
-			l.Tabs = slices.DeleteFunc(l.Tabs, func(k string) bool { return isDocKey(k) && !slices.Contains(keys, k) })
-		}
+		l.Tabs = slices.DeleteFunc(l.Tabs, func(k string) bool {
+			if isDiscKey(k) && !slices.Contains(keys, k) {
+				return true
+			}
+			return files && isDocKey(k) && !slices.Contains(keys, k)
+		})
 		changed = changed || len(l.Tabs) != n || !keepLeaf(l)
 	}
 	if changed {
@@ -568,7 +594,7 @@ func (a *app) paneIDs(cur *terminalInfo) [maxColumns]string {
 	for i := range a.cols {
 		col := &a.cols[i]
 		// 没分栏时选中的终端可能刚由 currentTerminal 定下（还没选过、选的没了）
-		if col.id == "" && cur != nil && !isDocKey(col.active) && col.active != filesTabID {
+		if col.id == "" && cur != nil && !isDocKey(col.active) && !isDiscKey(col.active) && col.active != filesTabID {
 			col.active = cur.ID
 		}
 		if isTermKey(col.active) && i < maxColumns {
@@ -1335,7 +1361,7 @@ func (a *app) cellView(c *ui.Context, w *workspace, i int, boxes *[]ui.Element) 
 	ui.Column(c.Key("cell-" + col.id)).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
 		a.columnStrip(c, w, i)
 		// 目录不在了：提示条在第一格的标签栏下面；空工作区页自己有这些按钮
-		if w.Missing && i == 0 && (a.splitShown() || col.active == filesTabID || isDocKey(col.active) || a.panes[0] != nil || a.parkedPreviewCol(w) == 0) {
+		if w.Missing && i == 0 && (a.splitShown() || col.active == filesTabID || isDocKey(col.active) || isDiscKey(col.active) || a.panes[0] != nil || a.parkedPreviewCol(w) == 0) {
 			a.missingBar(c, w)
 		}
 		body := ui.Column(c.Key("body")).Grow(1).MinHeight(0)
@@ -1402,6 +1428,8 @@ func (a *app) columnBody(c *ui.Context, w *workspace, i int) {
 			d.focus = false
 			box.Focus()
 		}
+	case isDiscKey(col.active):
+		a.discTabBody(c, w, discRoomKey(col.active), i == a.pane)
 	default:
 		_, term := a.findTerminal(col.active)
 		if term == nil || i >= maxColumns || a.panes[i] == nil {
@@ -1421,6 +1449,9 @@ func (a *app) columnBody(c *ui.Context, w *workspace, i int) {
 		}
 		if kind, label, held := a.terminalSizeHeld(i, term); held {
 			a.sizeHeldBar(c, term.ID, kind, label)
+		}
+		if term.DiscussionID != "" {
+			a.discTerminalBar(c, w, *term)
 		}
 		a.termPane(c, i, term)
 	}
@@ -1482,6 +1513,8 @@ func (a *app) columnStrip(c *ui.Context, w *workspace, i int) {
 					active := !previewing && key == col.active
 					if d := docs[key]; d != nil {
 						a.docTab(c, w, a.filesFor(w), d, docDetail(L(c), d, names), i, active, focused)
+					} else if isDiscKey(key) {
+						a.discTab(c, w, discRoomKey(key), i, active, focused)
 					} else if term, ok := terms[key]; ok {
 						a.tab(c, w, term, i, active, focused)
 					}

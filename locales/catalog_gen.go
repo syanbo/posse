@@ -35960,3 +35960,171 @@ func RolesAgentClear() string { return In(i18n.Locale()).RolesAgentClear() }
 func (msgs Messages) RolesAgentClear() string {
 	return Catalog.Format(msgs.locale, "rolesAgentClear", nil)
 }
+
+// GroupChatTitle says "Group Chats"
+// in the language the app shows.
+//
+// Pinned workspace sidebar section heading for group chats.
+func GroupChatTitle() string { return In(i18n.Locale()).GroupChatTitle() }
+
+// GroupChatTitle says "Group Chats"
+// in the language of msgs.
+//
+// Pinned workspace sidebar section heading for group chats.
+func (msgs Messages) GroupChatTitle() string {
+	return Catalog.Format(msgs.locale, "groupChatTitle", nil)
+}
+
+// GroupChatNew says "New Group Chat…"
+// in the language the app shows.
+//
+// Menu item to create a new group chat.
+func GroupChatNew() string { return In(i18n.Locale()).GroupChatNew() }
+
+// GroupChatNew says "New Group Chat…"
+// in the language of msgs.
+//
+// Menu item to create a new group chat.
+func (msgs Messages) GroupChatNew() string {
+	return Catalog.Format(msgs.locale, "groupChatNew", nil)
+}
+
+// GroupChatJoin says "Join Group Chat…"
+// in the language the app shows.
+//
+// Menu item to join a LAN group chat.
+func GroupChatJoin() string { return In(i18n.Locale()).GroupChatJoin() }
+
+// GroupChatJoin says "Join Group Chat…"
+// in the language of msgs.
+//
+// Menu item to join a LAN group chat.
+func (msgs Messages) GroupChatJoin() string {
+	return Catalog.Format(msgs.locale, "groupChatJoin", nil)
+}
+
+// GroupChatEmpty says "No group chats yet"
+// in the language the app shows.
+//
+// Placeholder text inside an empty expanded group chats section.
+func GroupChatEmpty() string { return In(i18n.Locale()).GroupChatEmpty() }
+
+// GroupChatEmpty says "No group chats yet"
+// in the language of msgs.
+//
+// Placeholder text inside an empty expanded group chats section.
+func (msgs Messages) GroupChatEmpty() string {
+	return Catalog.Format(msgs.locale, "groupChatEmpty", nil)
+}
+
+// GroupChatShow says "Show group chats"
+// in the language the app shows.
+//
+// Accessibility label and tooltip to expand the group chats sidebar
+// section.
+func GroupChatShow() string { return In(i18n.Locale()).GroupChatShow() }
+
+// GroupChatShow says "Show group chats"
+// in the language of msgs.
+//
+// Accessibility label and tooltip to expand the group chats sidebar
+// section.
+func (msgs Messages) GroupChatShow() string {
+	return Catalog.Format(msgs.locale, "groupChatShow", nil)
+}
+
+// GroupChatHide says "Hide group chats"
+// in the language the app shows.
+//
+// Accessibility label and tooltip to collapse the group chats sidebar
+// section.
+func GroupChatHide() string { return In(i18n.Locale()).GroupChatHide() }
+
+// GroupChatHide says "Hide group chats"
+// in the language of msgs.
+//
+// Accessibility label and tooltip to collapse the group chats sidebar
+// section.
+func (msgs Messages) GroupChatHide() string {
+	return Catalog.Format(msgs.locale, "groupChatHide", nil)
+}
+
+// GroupChatWorkers says "{count, plural, one {1 group chat worker} other {# group chat workers}}"
+// in the language the app shows.
+//
+// Collapsible row label in a workspace sidebar grouping background
+// discussion worker terminals.
+func GroupChatWorkers(count int) string { return In(i18n.Locale()).GroupChatWorkers(count) }
+
+// GroupChatWorkers says "{count, plural, one {1 group chat worker} other {# group chat workers}}"
+// in the language of msgs.
+//
+// Collapsible row label in a workspace sidebar grouping background
+// discussion worker terminals.
+func (msgs Messages) GroupChatWorkers(count int) string {
+	return Catalog.Format(msgs.locale, "groupChatWorkers", map[string]any{"count": count})
+}
+
+// GroupChatHostedBy says "Managed by group chat “{title}”"
+// in the language the app shows.
+//
+// Banner text above a group chat worker terminal when member name is
+// unavailable.
+func GroupChatHostedBy(title string) string { return In(i18n.Locale()).GroupChatHostedBy(title) }
+
+// GroupChatHostedBy says "Managed by group chat “{title}”"
+// in the language of msgs.
+//
+// Banner text above a group chat worker terminal when member name is
+// unavailable.
+func (msgs Messages) GroupChatHostedBy(title string) string {
+	return Catalog.Format(msgs.locale, "groupChatHostedBy", map[string]any{"title": title})
+}
+
+// GroupChatHostedByMember says "Managed by group chat “{title}” ({member})"
+// in the language the app shows.
+//
+// Banner text above a group chat worker terminal showing the group chat
+// title and member name.
+func GroupChatHostedByMember(title string, member string) string {
+	return In(i18n.Locale()).GroupChatHostedByMember(title, member)
+}
+
+// GroupChatHostedByMember says "Managed by group chat “{title}” ({member})"
+// in the language of msgs.
+//
+// Banner text above a group chat worker terminal showing the group chat
+// title and member name.
+func (msgs Messages) GroupChatHostedByMember(title string, member string) string {
+	return Catalog.Format(msgs.locale, "groupChatHostedByMember", map[string]any{"title": title, "member": member})
+}
+
+// GroupChatOpen says "Open Group Chat"
+// in the language the app shows.
+//
+// Action button on a managed worker terminal banner to jump back to its
+// group chat tab.
+func GroupChatOpen() string { return In(i18n.Locale()).GroupChatOpen() }
+
+// GroupChatOpen says "Open Group Chat"
+// in the language of msgs.
+//
+// Action button on a managed worker terminal banner to jump back to its
+// group chat tab.
+func (msgs Messages) GroupChatOpen() string {
+	return Catalog.Format(msgs.locale, "groupChatOpen", nil)
+}
+
+// GroupChatArchivedCount says "{count, plural, one {Archived (1)} other {Archived (#)}}"
+// in the language the app shows.
+//
+// Collapsible toggle showing the count of archived group chats.
+func GroupChatArchivedCount(count int) string { return In(i18n.Locale()).GroupChatArchivedCount(count) }
+
+// GroupChatArchivedCount says "{count, plural, one {Archived (1)} other {Archived (#)}}"
+// in the language of msgs.
+//
+// Collapsible toggle showing the count of archived group chats.
+func (msgs Messages) GroupChatArchivedCount(count int) string {
+	return Catalog.Format(msgs.locale, "groupChatArchivedCount", map[string]any{"count": count})
+}

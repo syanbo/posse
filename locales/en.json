@@ -12795,5 +12795,72 @@
   "rolesAgentClear": "Unset",
   "@rolesAgentClear": {
     "description": "Button label to clear the pinned agent of a role so it follows the caller default."
+  },
+  "groupChatTitle": "Group Chats",
+  "@groupChatTitle": {
+    "description": "Pinned workspace sidebar section heading for group chats."
+  },
+  "groupChatNew": "New Group Chat…",
+  "@groupChatNew": {
+    "description": "Menu item to create a new group chat."
+  },
+  "groupChatJoin": "Join Group Chat…",
+  "@groupChatJoin": {
+    "description": "Menu item to join a LAN group chat."
+  },
+  "groupChatEmpty": "No group chats yet",
+  "@groupChatEmpty": {
+    "description": "Placeholder text inside an empty expanded group chats section."
+  },
+  "groupChatShow": "Show group chats",
+  "@groupChatShow": {
+    "description": "Accessibility label and tooltip to expand the group chats sidebar section."
+  },
+  "groupChatHide": "Hide group chats",
+  "@groupChatHide": {
+    "description": "Accessibility label and tooltip to collapse the group chats sidebar section."
+  },
+  "groupChatWorkers": "{count, plural, one {1 group chat worker} other {# group chat workers}}",
+  "@groupChatWorkers": {
+    "description": "Collapsible row label in a workspace sidebar grouping background discussion worker terminals.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "groupChatHostedBy": "Managed by group chat “{title}”",
+  "@groupChatHostedBy": {
+    "description": "Banner text above a group chat worker terminal when member name is unavailable.",
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "groupChatHostedByMember": "Managed by group chat “{title}” ({member})",
+  "@groupChatHostedByMember": {
+    "description": "Banner text above a group chat worker terminal showing the group chat title and member name.",
+    "placeholders": {
+      "title": {
+        "type": "String"
+      },
+      "member": {
+        "type": "String"
+      }
+    }
+  },
+  "groupChatOpen": "Open Group Chat",
+  "@groupChatOpen": {
+    "description": "Action button on a managed worker terminal banner to jump back to its group chat tab."
+  },
+  "groupChatArchivedCount": "{count, plural, one {Archived (1)} other {Archived (#)}}",
+  "@groupChatArchivedCount": {
+    "description": "Collapsible toggle showing the count of archived group chats.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
   }
 }
