@@ -320,7 +320,7 @@ func TestNavigationDragReorderAndGaplessDrop(t *testing.T) {
 		t.Fatal("history tile missing")
 	}
 	drag(disc.X+disc.W/2, disc.Y+disc.H/2, hist.X+hist.W/2, hist.Y+hist.H+2)
-	wantMain := []string{taskBoardID, historyBoardID, discBoardID, skillsBoardID, mobileBoardID}
+	wantMain := []string{taskBoardID, historyBoardID, discBoardID, rolesBoardID, skillsBoardID, mobileBoardID}
 	if !slices.Equal(a.state.NavigationOrder, wantMain) {
 		t.Fatalf("after gap drop NavigationOrder = %v, want %v", a.state.NavigationOrder, wantMain)
 	}
@@ -332,7 +332,7 @@ func TestNavigationDragReorderAndGaplessDrop(t *testing.T) {
 		t.Fatal("task tile missing")
 	}
 	drag(disc.X+disc.W/2, disc.Y+disc.H/2, task.X+task.W/2, task.Y-2)
-	wantMainUp := []string{discBoardID, taskBoardID, historyBoardID, skillsBoardID, mobileBoardID}
+	wantMainUp := []string{discBoardID, taskBoardID, historyBoardID, rolesBoardID, skillsBoardID, mobileBoardID}
 	if !slices.Equal(a.state.NavigationOrder, wantMainUp) {
 		t.Fatalf("after upward drop NavigationOrder = %v, want %v", a.state.NavigationOrder, wantMainUp)
 	}
@@ -353,14 +353,14 @@ func TestNavigationDragReorderAndGaplessDrop(t *testing.T) {
 		t.Fatalf("cross-group drop mutated NavigationOrder = %v, want %v", a.state.NavigationOrder, wantMainUp)
 	}
 
-	// 3. 次级分组内向下拖再向上拖：先换为 [mobile, skills]，再拖回 [skills, mobile]
+	// 3. 次级分组内向下拖再向上拖：先换为 [roles, mobile, skills]，再拖回 [roles, skills, mobile]
 	skills, _ = tt.Find("技能")
 	mobile, ok := tt.Find("手机")
 	if !ok {
 		t.Fatal("mobile tile missing")
 	}
 	drag(skills.X+skills.W/2, skills.Y+skills.H/2, mobile.X+mobile.W/2, mobile.Y+mobile.H+2)
-	wantSecondary := []string{discBoardID, taskBoardID, historyBoardID, mobileBoardID, skillsBoardID}
+	wantSecondary := []string{discBoardID, taskBoardID, historyBoardID, rolesBoardID, mobileBoardID, skillsBoardID}
 	if !slices.Equal(a.state.NavigationOrder, wantSecondary) {
 		t.Fatalf("after secondary gap drop NavigationOrder = %v, want %v", a.state.NavigationOrder, wantSecondary)
 	}

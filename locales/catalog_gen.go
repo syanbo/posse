@@ -35436,3 +35436,483 @@ func PluginsNewScriptBody() string { return In(i18n.Locale()).PluginsNewScriptBo
 func (msgs Messages) PluginsNewScriptBody() string {
 	return Catalog.Format(msgs.locale, "pluginsNewScriptBody", nil)
 }
+
+// RolesTitle says "Roles"
+// in the language the app shows.
+//
+// Navigation title and page heading for global agent roles.
+func RolesTitle() string { return In(i18n.Locale()).RolesTitle() }
+
+// RolesTitle says "Roles"
+// in the language of msgs.
+//
+// Navigation title and page heading for global agent roles.
+func (msgs Messages) RolesTitle() string {
+	return Catalog.Format(msgs.locale, "rolesTitle", nil)
+}
+
+// RolesCount says "{count, plural, =0 {No roles} one {1 role} other {# roles}}"
+// in the language the app shows.
+//
+// Count of configured global roles in the roles page header.
+func RolesCount(count int) string { return In(i18n.Locale()).RolesCount(count) }
+
+// RolesCount says "{count, plural, =0 {No roles} one {1 role} other {# roles}}"
+// in the language of msgs.
+//
+// Count of configured global roles in the roles page header.
+func (msgs Messages) RolesCount(count int) string {
+	return Catalog.Format(msgs.locale, "rolesCount", map[string]any{"count": count})
+}
+
+// RolesNew says "New Role"
+// in the language the app shows.
+//
+// Primary button label to create a new global role.
+func RolesNew() string { return In(i18n.Locale()).RolesNew() }
+
+// RolesNew says "New Role"
+// in the language of msgs.
+//
+// Primary button label to create a new global role.
+func (msgs Messages) RolesNew() string {
+	return Catalog.Format(msgs.locale, "rolesNew", nil)
+}
+
+// RolesImportPresets says "Import Starter Roles"
+// in the language the app shows.
+//
+// Button label to add recommended starter roles.
+func RolesImportPresets() string { return In(i18n.Locale()).RolesImportPresets() }
+
+// RolesImportPresets says "Import Starter Roles"
+// in the language of msgs.
+//
+// Button label to add recommended starter roles.
+func (msgs Messages) RolesImportPresets() string {
+	return Catalog.Format(msgs.locale, "rolesImportPresets", nil)
+}
+
+// RolesEmptyTitle says "No roles yet"
+// in the language the app shows.
+//
+// Empty state heading on the roles page.
+func RolesEmptyTitle() string { return In(i18n.Locale()).RolesEmptyTitle() }
+
+// RolesEmptyTitle says "No roles yet"
+// in the language of msgs.
+//
+// Empty state heading on the roles page.
+func (msgs Messages) RolesEmptyTitle() string {
+	return Catalog.Format(msgs.locale, "rolesEmptyTitle", nil)
+}
+
+// RolesEmptyNote says "Define reusable agent roles once with their responsibilities, model, and permissions, then @-mention them in group ch…"
+// in the language the app shows.
+//
+// Empty state description on the roles page.
+func RolesEmptyNote() string { return In(i18n.Locale()).RolesEmptyNote() }
+
+// RolesEmptyNote says "Define reusable agent roles once with their responsibilities, model, and permissions, then @-mention them in group ch…"
+// in the language of msgs.
+//
+// Empty state description on the roles page.
+func (msgs Messages) RolesEmptyNote() string {
+	return Catalog.Format(msgs.locale, "rolesEmptyNote", nil)
+}
+
+// RolesPermReadOnly says "Read-only"
+// in the language the app shows.
+//
+// Permission badge and segmented option for a read-only role.
+func RolesPermReadOnly() string { return In(i18n.Locale()).RolesPermReadOnly() }
+
+// RolesPermReadOnly says "Read-only"
+// in the language of msgs.
+//
+// Permission badge and segmented option for a read-only role.
+func (msgs Messages) RolesPermReadOnly() string {
+	return Catalog.Format(msgs.locale, "rolesPermReadOnly", nil)
+}
+
+// RolesPermAsk says "Confirm"
+// in the language the app shows.
+//
+// Permission badge and segmented option for a role that asks before writes.
+func RolesPermAsk() string { return In(i18n.Locale()).RolesPermAsk() }
+
+// RolesPermAsk says "Confirm"
+// in the language of msgs.
+//
+// Permission badge and segmented option for a role that asks before writes.
+func (msgs Messages) RolesPermAsk() string {
+	return Catalog.Format(msgs.locale, "rolesPermAsk", nil)
+}
+
+// RolesPermSkip says "Auto"
+// in the language the app shows.
+//
+// Permission badge and segmented option for a role that skips tool
+// confirmation.
+func RolesPermSkip() string { return In(i18n.Locale()).RolesPermSkip() }
+
+// RolesPermSkip says "Auto"
+// in the language of msgs.
+//
+// Permission badge and segmented option for a role that skips tool
+// confirmation.
+func (msgs Messages) RolesPermSkip() string {
+	return Catalog.Format(msgs.locale, "rolesPermSkip", nil)
+}
+
+// RolesPermLabel says "Permissions"
+// in the language the app shows.
+//
+// Field label for role permission level.
+func RolesPermLabel() string { return In(i18n.Locale()).RolesPermLabel() }
+
+// RolesPermLabel says "Permissions"
+// in the language of msgs.
+//
+// Field label for role permission level.
+func (msgs Messages) RolesPermLabel() string {
+	return Catalog.Format(msgs.locale, "rolesPermLabel", nil)
+}
+
+// RolesPermReadOnlyHint says "Only read-only inspection is allowed; never modifies files and runs concurrently without write conflicts."
+// in the language the app shows.
+//
+// Helper hint explaining the read-only role permission.
+func RolesPermReadOnlyHint() string { return In(i18n.Locale()).RolesPermReadOnlyHint() }
+
+// RolesPermReadOnlyHint says "Only read-only inspection is allowed; never modifies files and runs concurrently without write conflicts."
+// in the language of msgs.
+//
+// Helper hint explaining the read-only role permission.
+func (msgs Messages) RolesPermReadOnlyHint() string {
+	return Catalog.Format(msgs.locale, "rolesPermReadOnlyHint", nil)
+}
+
+// RolesPermAskHint says "Confirms file edits and risky commands before execution."
+// in the language the app shows.
+//
+// Helper hint explaining the ask role permission.
+func RolesPermAskHint() string { return In(i18n.Locale()).RolesPermAskHint() }
+
+// RolesPermAskHint says "Confirms file edits and risky commands before execution."
+// in the language of msgs.
+//
+// Helper hint explaining the ask role permission.
+func (msgs Messages) RolesPermAskHint() string {
+	return Catalog.Format(msgs.locale, "rolesPermAskHint", nil)
+}
+
+// RolesPermSkipHint says "Runs commands and edits files without asking for approval."
+// in the language the app shows.
+//
+// Helper hint explaining the skip role permission.
+func RolesPermSkipHint() string { return In(i18n.Locale()).RolesPermSkipHint() }
+
+// RolesPermSkipHint says "Runs commands and edits files without asking for approval."
+// in the language of msgs.
+//
+// Helper hint explaining the skip role permission.
+func (msgs Messages) RolesPermSkipHint() string {
+	return Catalog.Format(msgs.locale, "rolesPermSkipHint", nil)
+}
+
+// RolesEditTitle says "Edit Role"
+// in the language the app shows.
+//
+// Modal title when editing an existing role.
+func RolesEditTitle() string { return In(i18n.Locale()).RolesEditTitle() }
+
+// RolesEditTitle says "Edit Role"
+// in the language of msgs.
+//
+// Modal title when editing an existing role.
+func (msgs Messages) RolesEditTitle() string {
+	return Catalog.Format(msgs.locale, "rolesEditTitle", nil)
+}
+
+// RolesNewTitle says "New Role"
+// in the language the app shows.
+//
+// Modal title when creating a new role.
+func RolesNewTitle() string { return In(i18n.Locale()).RolesNewTitle() }
+
+// RolesNewTitle says "New Role"
+// in the language of msgs.
+//
+// Modal title when creating a new role.
+func (msgs Messages) RolesNewTitle() string {
+	return Catalog.Format(msgs.locale, "rolesNewTitle", nil)
+}
+
+// RolesNameLabel says "Role Name"
+// in the language the app shows.
+//
+// Field label for role name.
+func RolesNameLabel() string { return In(i18n.Locale()).RolesNameLabel() }
+
+// RolesNameLabel says "Role Name"
+// in the language of msgs.
+//
+// Field label for role name.
+func (msgs Messages) RolesNameLabel() string {
+	return Catalog.Format(msgs.locale, "rolesNameLabel", nil)
+}
+
+// RolesNamePlaceholder says "e.g. Architect, Reviewer, Backend"
+// in the language the app shows.
+//
+// Placeholder text for role name input.
+func RolesNamePlaceholder() string { return In(i18n.Locale()).RolesNamePlaceholder() }
+
+// RolesNamePlaceholder says "e.g. Architect, Reviewer, Backend"
+// in the language of msgs.
+//
+// Placeholder text for role name input.
+func (msgs Messages) RolesNamePlaceholder() string {
+	return Catalog.Format(msgs.locale, "rolesNamePlaceholder", nil)
+}
+
+// RolesDescLabel says "Responsibilities"
+// in the language the app shows.
+//
+// Field label for role responsibilities description.
+func RolesDescLabel() string { return In(i18n.Locale()).RolesDescLabel() }
+
+// RolesDescLabel says "Responsibilities"
+// in the language of msgs.
+//
+// Field label for role responsibilities description.
+func (msgs Messages) RolesDescLabel() string {
+	return Catalog.Format(msgs.locale, "rolesDescLabel", nil)
+}
+
+// RolesDescPlaceholder says "Describe what this role owns and its boundaries…"
+// in the language the app shows.
+//
+// Placeholder text for role responsibilities textarea.
+func RolesDescPlaceholder() string { return In(i18n.Locale()).RolesDescPlaceholder() }
+
+// RolesDescPlaceholder says "Describe what this role owns and its boundaries…"
+// in the language of msgs.
+//
+// Placeholder text for role responsibilities textarea.
+func (msgs Messages) RolesDescPlaceholder() string {
+	return Catalog.Format(msgs.locale, "rolesDescPlaceholder", nil)
+}
+
+// RolesAgentLabel says "Agent & Model"
+// in the language the app shows.
+//
+// Field label for selecting a role's agent and model.
+func RolesAgentLabel() string { return In(i18n.Locale()).RolesAgentLabel() }
+
+// RolesAgentLabel says "Agent & Model"
+// in the language of msgs.
+//
+// Field label for selecting a role's agent and model.
+func (msgs Messages) RolesAgentLabel() string {
+	return Catalog.Format(msgs.locale, "rolesAgentLabel", nil)
+}
+
+// RolesColorLabel says "Badge Color"
+// in the language the app shows.
+//
+// Field label for selecting a role's badge color.
+func RolesColorLabel() string { return In(i18n.Locale()).RolesColorLabel() }
+
+// RolesColorLabel says "Badge Color"
+// in the language of msgs.
+//
+// Field label for selecting a role's badge color.
+func (msgs Messages) RolesColorLabel() string {
+	return Catalog.Format(msgs.locale, "rolesColorLabel", nil)
+}
+
+// RolesWorkspaceLabel says "Default Workspace (Optional)"
+// in the language the app shows.
+//
+// Field label for optional default workspace of a role.
+func RolesWorkspaceLabel() string { return In(i18n.Locale()).RolesWorkspaceLabel() }
+
+// RolesWorkspaceLabel says "Default Workspace (Optional)"
+// in the language of msgs.
+//
+// Field label for optional default workspace of a role.
+func (msgs Messages) RolesWorkspaceLabel() string {
+	return Catalog.Format(msgs.locale, "rolesWorkspaceLabel", nil)
+}
+
+// RolesWorkspaceNone says "Follow group chat workspace"
+// in the language the app shows.
+//
+// Option meaning the role has no fixed workspace and uses the group chat's
+// workspace.
+func RolesWorkspaceNone() string { return In(i18n.Locale()).RolesWorkspaceNone() }
+
+// RolesWorkspaceNone says "Follow group chat workspace"
+// in the language of msgs.
+//
+// Option meaning the role has no fixed workspace and uses the group chat's
+// workspace.
+func (msgs Messages) RolesWorkspaceNone() string {
+	return Catalog.Format(msgs.locale, "rolesWorkspaceNone", nil)
+}
+
+// RolesDuplicate says "Duplicate"
+// in the language the app shows.
+//
+// Action button tooltip/label to duplicate a role.
+func RolesDuplicate() string { return In(i18n.Locale()).RolesDuplicate() }
+
+// RolesDuplicate says "Duplicate"
+// in the language of msgs.
+//
+// Action button tooltip/label to duplicate a role.
+func (msgs Messages) RolesDuplicate() string {
+	return Catalog.Format(msgs.locale, "rolesDuplicate", nil)
+}
+
+// RolesCopySuffix says " Copy"
+// in the language the app shows.
+//
+// Suffix appended to a role name when duplicating it.
+func RolesCopySuffix() string { return In(i18n.Locale()).RolesCopySuffix() }
+
+// RolesCopySuffix says " Copy"
+// in the language of msgs.
+//
+// Suffix appended to a role name when duplicating it.
+func (msgs Messages) RolesCopySuffix() string {
+	return Catalog.Format(msgs.locale, "rolesCopySuffix", nil)
+}
+
+// RolesNoDesc says "No responsibilities set"
+// in the language the app shows.
+//
+// Fallback text on a role card when no description is provided.
+func RolesNoDesc() string { return In(i18n.Locale()).RolesNoDesc() }
+
+// RolesNoDesc says "No responsibilities set"
+// in the language of msgs.
+//
+// Fallback text on a role card when no description is provided.
+func (msgs Messages) RolesNoDesc() string {
+	return Catalog.Format(msgs.locale, "rolesNoDesc", nil)
+}
+
+// RolesPresetArchitectName says "Architect"
+// in the language the app shows.
+//
+// Starter preset role name for Architect.
+func RolesPresetArchitectName() string { return In(i18n.Locale()).RolesPresetArchitectName() }
+
+// RolesPresetArchitectName says "Architect"
+// in the language of msgs.
+//
+// Starter preset role name for Architect.
+func (msgs Messages) RolesPresetArchitectName() string {
+	return Catalog.Format(msgs.locale, "rolesPresetArchitectName", nil)
+}
+
+// RolesPresetArchitectDesc says "Clarify requirements, evaluate tradeoffs, and produce actionable plans without modifying files."
+// in the language the app shows.
+//
+// Starter preset role description for Architect.
+func RolesPresetArchitectDesc() string { return In(i18n.Locale()).RolesPresetArchitectDesc() }
+
+// RolesPresetArchitectDesc says "Clarify requirements, evaluate tradeoffs, and produce actionable plans without modifying files."
+// in the language of msgs.
+//
+// Starter preset role description for Architect.
+func (msgs Messages) RolesPresetArchitectDesc() string {
+	return Catalog.Format(msgs.locale, "rolesPresetArchitectDesc", nil)
+}
+
+// RolesPresetFrontendName says "Frontend"
+// in the language the app shows.
+//
+// Starter preset role name for Frontend.
+func RolesPresetFrontendName() string { return In(i18n.Locale()).RolesPresetFrontendName() }
+
+// RolesPresetFrontendName says "Frontend"
+// in the language of msgs.
+//
+// Starter preset role name for Frontend.
+func (msgs Messages) RolesPresetFrontendName() string {
+	return Catalog.Format(msgs.locale, "rolesPresetFrontendName", nil)
+}
+
+// RolesPresetFrontendDesc says "Implement UI layouts, interactions, and styling following the repository design conventions."
+// in the language the app shows.
+//
+// Starter preset role description for Frontend.
+func RolesPresetFrontendDesc() string { return In(i18n.Locale()).RolesPresetFrontendDesc() }
+
+// RolesPresetFrontendDesc says "Implement UI layouts, interactions, and styling following the repository design conventions."
+// in the language of msgs.
+//
+// Starter preset role description for Frontend.
+func (msgs Messages) RolesPresetFrontendDesc() string {
+	return Catalog.Format(msgs.locale, "rolesPresetFrontendDesc", nil)
+}
+
+// RolesPresetBackendName says "Backend"
+// in the language the app shows.
+//
+// Starter preset role name for Backend.
+func RolesPresetBackendName() string { return In(i18n.Locale()).RolesPresetBackendName() }
+
+// RolesPresetBackendName says "Backend"
+// in the language of msgs.
+//
+// Starter preset role name for Backend.
+func (msgs Messages) RolesPresetBackendName() string {
+	return Catalog.Format(msgs.locale, "rolesPresetBackendName", nil)
+}
+
+// RolesPresetBackendDesc says "Design data models, RPC/API contracts, concurrency safety, and targeted unit tests."
+// in the language the app shows.
+//
+// Starter preset role description for Backend.
+func RolesPresetBackendDesc() string { return In(i18n.Locale()).RolesPresetBackendDesc() }
+
+// RolesPresetBackendDesc says "Design data models, RPC/API contracts, concurrency safety, and targeted unit tests."
+// in the language of msgs.
+//
+// Starter preset role description for Backend.
+func (msgs Messages) RolesPresetBackendDesc() string {
+	return Catalog.Format(msgs.locale, "rolesPresetBackendDesc", nil)
+}
+
+// RolesPresetReviewerName says "Reviewer"
+// in the language the app shows.
+//
+// Starter preset role name for Reviewer.
+func RolesPresetReviewerName() string { return In(i18n.Locale()).RolesPresetReviewerName() }
+
+// RolesPresetReviewerName says "Reviewer"
+// in the language of msgs.
+//
+// Starter preset role name for Reviewer.
+func (msgs Messages) RolesPresetReviewerName() string {
+	return Catalog.Format(msgs.locale, "rolesPresetReviewerName", nil)
+}
+
+// RolesPresetReviewerDesc says "Audit code changes for regressions, edge cases, security risks, and test coverage without editing files."
+// in the language the app shows.
+//
+// Starter preset role description for Reviewer.
+func RolesPresetReviewerDesc() string { return In(i18n.Locale()).RolesPresetReviewerDesc() }
+
+// RolesPresetReviewerDesc says "Audit code changes for regressions, edge cases, security risks, and test coverage without editing files."
+// in the language of msgs.
+//
+// Starter preset role description for Reviewer.
+func (msgs Messages) RolesPresetReviewerDesc() string {
+	return Catalog.Format(msgs.locale, "rolesPresetReviewerDesc", nil)
+}

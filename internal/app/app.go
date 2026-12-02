@@ -338,6 +338,7 @@ type app struct {
 	panelShown         float32               // 右侧面板滑入的进度，1 是停稳了
 	recent             recentView            // 右侧历史面板
 	skills             skillsView            // 侧栏的「技能」页
+	roles              rolesView             // 侧栏的「角色」页
 	skillsTab          skillsPanelView       // 文件栏的「技能」页签
 	skillChange        skillChangeView       // 开关技能的确认框
 	skillInstall       skillInstallView      // 安装技能的对话框

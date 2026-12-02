@@ -22,6 +22,10 @@ const (
 	tileSelected
 )
 
+func isSecondaryTile(id string) bool {
+	return id == rolesBoardID || id == skillsBoardID || id == mobileBoardID
+}
+
 func (a *app) navigationOrder() []string {
 	migrateNavigation(&a.state)
 	order := []string{workspacesBoardID}
@@ -30,7 +34,7 @@ func (a *app) navigationOrder() []string {
 			if !slices.Contains(globalTiles, id) || slices.Contains(order, id) {
 				continue
 			}
-			if (id == skillsBoardID || id == mobileBoardID) == secondary {
+			if isSecondaryTile(id) == secondary {
 				order = append(order, id)
 			}
 		}
@@ -48,7 +52,7 @@ func (a *app) hasContextSidebar() bool {
 }
 
 func localModule(id string) bool {
-	return id == discBoardID || id == skillsBoardID || id == mobileBoardID || id == settingsBoardID
+	return id == discBoardID || id == rolesBoardID || id == skillsBoardID || id == mobileBoardID || id == settingsBoardID
 }
 
 func (a *app) moduleOwner(id string) *app {
@@ -154,7 +158,7 @@ func (a *app) navigationItems(c *ui.Context, local, target *app) {
 		ui.Column(c).AlignItems(ui.Center).Children(func() {
 			secondary := false
 			for _, id := range order {
-				if !secondary && (id == skillsBoardID || id == mobileBoardID) {
+				if !secondary && isSecondaryTile(id) {
 					secondary = true
 					hline(c).AlignSelf(ui.Stretch).Margin(8, 0)
 				}
@@ -214,6 +218,8 @@ func (a *app) navigationItems(c *ui.Context, local, target *app) {
 						item = target.taskSidebarItem(c)
 					case historyBoardID:
 						item = target.historySidebarItem(c)
+					case rolesBoardID:
+						item = local.rolesSidebarItem(c)
 					case skillsBoardID:
 						item = local.skillsSidebarItem(c)
 					case mobileBoardID:
@@ -225,7 +231,7 @@ func (a *app) navigationItems(c *ui.Context, local, target *app) {
 					item.Opacity(0.4)
 				}
 				sameGroup := func(dragID string) bool {
-					return (dragID == skillsBoardID || dragID == mobileBoardID) == secondary
+					return isSecondaryTile(dragID) == secondary
 				}
 				if d, over := ui.DragOver[navigationDrag](slot); over && d.id != id && sameGroup(d.id) {
 					navDropMark(c, slot, slices.Index(order, d.id) < slices.Index(order, id))

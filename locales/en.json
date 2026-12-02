@@ -12637,5 +12637,146 @@
   "pluginsNewScriptBody": "Shell script content",
   "@pluginsNewScriptBody": {
     "description": "Accessibility label for script editor text area."
+  },
+  "rolesTitle": "Roles",
+  "@rolesTitle": {
+    "description": "Navigation title and page heading for global agent roles."
+  },
+  "rolesCount": "{count, plural, =0 {No roles} one {1 role} other {# roles}}",
+  "@rolesCount": {
+    "description": "Count of configured global roles in the roles page header.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "rolesNew": "New Role",
+  "@rolesNew": {
+    "description": "Primary button label to create a new global role."
+  },
+  "rolesImportPresets": "Import Starter Roles",
+  "@rolesImportPresets": {
+    "description": "Button label to add recommended starter roles."
+  },
+  "rolesEmptyTitle": "No roles yet",
+  "@rolesEmptyTitle": {
+    "description": "Empty state heading on the roles page."
+  },
+  "rolesEmptyNote": "Define reusable agent roles once with their responsibilities, model, and permissions, then @-mention them in group chats or bind them to Feishu.",
+  "@rolesEmptyNote": {
+    "description": "Empty state description on the roles page."
+  },
+  "rolesPermReadOnly": "Read-only",
+  "@rolesPermReadOnly": {
+    "description": "Permission badge and segmented option for a read-only role."
+  },
+  "rolesPermAsk": "Confirm",
+  "@rolesPermAsk": {
+    "description": "Permission badge and segmented option for a role that asks before writes."
+  },
+  "rolesPermSkip": "Auto",
+  "@rolesPermSkip": {
+    "description": "Permission badge and segmented option for a role that skips tool confirmation."
+  },
+  "rolesPermLabel": "Permissions",
+  "@rolesPermLabel": {
+    "description": "Field label for role permission level."
+  },
+  "rolesPermReadOnlyHint": "Only read-only inspection is allowed; never modifies files and runs concurrently without write conflicts.",
+  "@rolesPermReadOnlyHint": {
+    "description": "Helper hint explaining the read-only role permission."
+  },
+  "rolesPermAskHint": "Confirms file edits and risky commands before execution.",
+  "@rolesPermAskHint": {
+    "description": "Helper hint explaining the ask role permission."
+  },
+  "rolesPermSkipHint": "Runs commands and edits files without asking for approval.",
+  "@rolesPermSkipHint": {
+    "description": "Helper hint explaining the skip role permission."
+  },
+  "rolesEditTitle": "Edit Role",
+  "@rolesEditTitle": {
+    "description": "Modal title when editing an existing role."
+  },
+  "rolesNewTitle": "New Role",
+  "@rolesNewTitle": {
+    "description": "Modal title when creating a new role."
+  },
+  "rolesNameLabel": "Role Name",
+  "@rolesNameLabel": {
+    "description": "Field label for role name."
+  },
+  "rolesNamePlaceholder": "e.g. Architect, Reviewer, Backend",
+  "@rolesNamePlaceholder": {
+    "description": "Placeholder text for role name input."
+  },
+  "rolesDescLabel": "Responsibilities",
+  "@rolesDescLabel": {
+    "description": "Field label for role responsibilities description."
+  },
+  "rolesDescPlaceholder": "Describe what this role owns and its boundaries…",
+  "@rolesDescPlaceholder": {
+    "description": "Placeholder text for role responsibilities textarea."
+  },
+  "rolesAgentLabel": "Agent & Model",
+  "@rolesAgentLabel": {
+    "description": "Field label for selecting a role's agent and model."
+  },
+  "rolesColorLabel": "Badge Color",
+  "@rolesColorLabel": {
+    "description": "Field label for selecting a role's badge color."
+  },
+  "rolesWorkspaceLabel": "Default Workspace (Optional)",
+  "@rolesWorkspaceLabel": {
+    "description": "Field label for optional default workspace of a role."
+  },
+  "rolesWorkspaceNone": "Follow group chat workspace",
+  "@rolesWorkspaceNone": {
+    "description": "Option meaning the role has no fixed workspace and uses the group chat's workspace."
+  },
+  "rolesDuplicate": "Duplicate",
+  "@rolesDuplicate": {
+    "description": "Action button tooltip/label to duplicate a role."
+  },
+  "rolesCopySuffix": " Copy",
+  "@rolesCopySuffix": {
+    "description": "Suffix appended to a role name when duplicating it."
+  },
+  "rolesNoDesc": "No responsibilities set",
+  "@rolesNoDesc": {
+    "description": "Fallback text on a role card when no description is provided."
+  },
+  "rolesPresetArchitectName": "Architect",
+  "@rolesPresetArchitectName": {
+    "description": "Starter preset role name for Architect."
+  },
+  "rolesPresetArchitectDesc": "Clarify requirements, evaluate tradeoffs, and produce actionable plans without modifying files.",
+  "@rolesPresetArchitectDesc": {
+    "description": "Starter preset role description for Architect."
+  },
+  "rolesPresetFrontendName": "Frontend",
+  "@rolesPresetFrontendName": {
+    "description": "Starter preset role name for Frontend."
+  },
+  "rolesPresetFrontendDesc": "Implement UI layouts, interactions, and styling following the repository design conventions.",
+  "@rolesPresetFrontendDesc": {
+    "description": "Starter preset role description for Frontend."
+  },
+  "rolesPresetBackendName": "Backend",
+  "@rolesPresetBackendName": {
+    "description": "Starter preset role name for Backend."
+  },
+  "rolesPresetBackendDesc": "Design data models, RPC/API contracts, concurrency safety, and targeted unit tests.",
+  "@rolesPresetBackendDesc": {
+    "description": "Starter preset role description for Backend."
+  },
+  "rolesPresetReviewerName": "Reviewer",
+  "@rolesPresetReviewerName": {
+    "description": "Starter preset role name for Reviewer."
+  },
+  "rolesPresetReviewerDesc": "Audit code changes for regressions, edge cases, security risks, and test coverage without editing files.",
+  "@rolesPresetReviewerDesc": {
+    "description": "Starter preset role description for Reviewer."
   }
 }

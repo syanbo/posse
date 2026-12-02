@@ -45,6 +45,7 @@ func (a *app) build(c *ui.Context) {
 	a.setHistoryVisible(a.selected == historyBoardID)
 	a.setMobileVisible(a.selected == mobileBoardID)
 	a.setSkillsVisible(a.selected == skillsBoardID)
+	a.setRolesVisible(a.selected == rolesBoardID)
 	if a.loaded && a.selected != a.state.Selected {
 		a.state.Selected = a.selected
 		a.saveState()
@@ -159,6 +160,8 @@ func (a *app) build(c *ui.Context) {
 					a.discBoard(c)
 				case a.selected == mobileBoardID:
 					a.mobileBoard(c)
+				case a.selected == rolesBoardID:
+					a.rolesBoard(c)
 				case a.selected == skillsBoardID:
 					a.skillsBoard(c)
 				case a.selected == settingsBoardID:
@@ -231,6 +234,7 @@ func (a *app) build(c *ui.Context) {
 	a.newDiscussionDialog(c)
 	a.editDiscussionDialog(c)
 	a.memberDialog(c)
+	a.roleEditorDialog(c)
 	a.joinDialog(c)
 	a.inviteDialog(c)
 	a.quickDialog(c)
@@ -452,7 +456,7 @@ func (a *app) zoomActiveView(w *workspace, step float32) {
 
 // isBoard 报告选中的是不是任务、历史、技能、手机、设置这几个不属于工作区的页面。
 func isBoard(id string) bool {
-	return id == taskBoardID || id == historyBoardID || id == skillsBoardID || id == mobileBoardID || id == settingsBoardID || id == discBoardID
+	return id == taskBoardID || id == historyBoardID || id == rolesBoardID || id == skillsBoardID || id == mobileBoardID || id == settingsBoardID || id == discBoardID
 }
 
 // closeBoard 关掉当前的任务、历史、手机或设置页，回到上次看的工作区，放掉页面读进来的内容；
