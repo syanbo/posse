@@ -11,6 +11,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"posse/internal/agent"
 	"posse/internal/errtext"
 	"posse/internal/history"
 )
@@ -492,7 +493,7 @@ func (a *app) recentSessionCard(c *ui.Context, w *workspace, s history.Session, 
 				if history.IsCursorIDEChat(s.Path) {
 					tip = m.CommonDelete()
 				}
-				if canWrite && row.Hovered() && s.Agent != "zcode" && hoverTrashOverlay(c, colors(t).band, rowBg, tip) {
+				if canWrite && row.Hovered() && slices.Contains(agent.Known, s.Agent) && hoverTrashOverlay(c, colors(t).band, rowBg, tip) {
 					trashClicked = true
 					a.trashListedSession(m, s)
 				}

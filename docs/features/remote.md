@@ -75,7 +75,7 @@ posse remote check office [--start] [--install]
 
 - **侧栏与工作区删除**：远端侧栏忽略本机访达拖入目录并提示用「添加项目」在目标选目录；右键隐藏本机访达打开、项目图标修改与 agent 痕迹清理。带桌面身份删 worktree 时传 `closeTerminals: true` 调 `workspace.rm`，由目标 daemon 在写锁内验脏后再关终端并删除。
 - **任务、用量与防休眠**：任务总览的 worktree 改动统计经只读 `workspace.diff` 在目标获取；`awake.set` 与 `usage.refresh` 纳入桌面写门禁，查看模式隐藏按钮且不发起在线查询。
-- **命令速查与文件栏技能**：远端技能与 agent 版本由目标常驻进程查询（Antigravity 含 `--add-dir`）；文件栏「技能」页签经目标文件读取查询工作区 `.grok/.agents/.claude/.cursor/.zcode` 下的 `SKILL.md`，点击在远端文件标签打开。
+- **命令速查与文件栏技能**：远端技能与 agent 版本由目标常驻进程查询（Antigravity 含 `--add-dir`）；文件栏「技能」页签经目标文件读取查询工作区 `.grok/.agents/.claude/.cursor` 下的 `SKILL.md`，点击在远端文件标签打开。
 - **内存浮窗、快速重启与终端链接**：远端内存按钮与浮窗统计远端常驻进程并分列本机窗口；支持 `memory.v1` 的节点经 `daemon.memory` 展示按工作区/终端分组的进程树明细，控制态且宣告 `terminal.restart.v1` 时支持原地「快速重启会话」（`terminal.restart`）。远端终端链接不访问本机 `os.Stat` 或 `~`，卡片仅提供复制路径、在文件标签打开和在文件栏定位。
 - **远端 Agent 模型目录（`models.v1`）**：`agent.models` 纳入桌面只读白名单，`RemoteFeatures` 宣告可选 `models.v1`；桌面按主机视图隔离缓存，连未宣告或返回 `CodeUnknown` 的旧节点静默隐藏模型与快速模式且不弹错误条。
 - **手机一键接入协作**：版本常量在 `internal/buildinfo`；`remote.Options` 支持 `DisableAutoUpgrade` 与 `Env`（`DaemonSSHEnv` 补齐 `SSH_AUTH_SOCK` 与 `PATH`）。本机在 `$POSSE_HOME/host-mobile-keys.json`（0600，按 `ConnHash` 作废）维护远端公钥映射，供手机端 `posse.remote.v1` 自动去重与原位刷新（详见 [手机端](mobile.md#通过主-mac-接入-ssh-远程机posseremotev1)）。

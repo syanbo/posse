@@ -185,7 +185,7 @@ func scratchPlusButton(c *ui.Context, tip string, rightmost bool) ui.Element {
 func (a *app) addChatDefaultModelItem(c *ui.Context, m *popMenu, w *workspace) {
 	l := L(c)
 	item := m.Item(l.ChatDefaultModel()).Icon(iconSliders)
-	if pref := a.state.ChatLaunch; pref.Agent != "" {
+	if pref := a.state.ChatLaunch; slices.Contains(agent.Known, pref.Agent) {
 		item.Tail(func() {
 			ui.Text(c, agentTitle(pref.Agent)).FontSize(fsSmall).TextColor(c.Theme().TextMuted).Shrink(0)
 		})

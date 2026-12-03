@@ -138,7 +138,6 @@ const historyAgents = [
   'cursor',
   'grok',
   'antigravity',
-  'zcode',
 ];
 
 /// 照桌面历史页按文件夹分组：会话归到目录所在的项目（项目和它的工作区、worktree 取最长匹配），

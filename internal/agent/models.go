@@ -89,7 +89,7 @@ func NormalizeName(name string) string {
 }
 
 // DefaultEfforts 返回某家 agent 在使用自定义模型或未指定模型时可选的思考深度列表。
-// cursor 与 zcode 不提供独立思考深度，返回 nil。
+// cursor 不提供独立思考深度，返回 nil。
 func DefaultEfforts(agentName string) []string {
 	switch NormalizeName(agentName) {
 	case "antigravity":

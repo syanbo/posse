@@ -39,7 +39,7 @@ internal/client        CLI 与窗口共用的客户端：拉起常驻进程、�
 internal/buildinfo     单一版本号/构建形态常量（解除 daemon 与 remote 循环依赖）
 internal/remote        macOS/Linux SSH 远程工作区：主机配置、私有 askpass、远端发现、无头服务端推送、socket 转发与能力握手（docs/features/remote.md）
 internal/store         SQLite（modernc，纯 Go）：项目、工作区、终端、任务（task.go）、讨论与协作（discussion.go、collab.go）、飞书（lark.go）
-internal/history       claude/codex/cursor/grok/antigravity/zcode 会话增量索引（$POSSE_HOME/history.db，FTS5）、搜索、工具用量与媒体扫描
+internal/history       claude/codex/cursor/grok/antigravity 会话增量索引（$POSSE_HOME/history.db，FTS5）、搜索、工具用量与媒体扫描
 internal/gitx          调用系统 git：管理 worktree，以及状态、diff、分支、推送、日志、追溯、比较与冲突预测
 internal/agent         各家 agent 启动参数、手动启动转发、hooks/状态映射与飞书只读命令白名单（readonly.go）
 internal/namer         会话标题（posse session title）：规整 MMDD｜类型｜摘要 并写回 Codex/Grok/Antigravity 存储
@@ -61,7 +61,7 @@ internal/usage         各家套餐用量采集与合并（$POSSE_HOME/usage.jso
 internal/files         文件读写（原子保存、磁盘戳、分段读）、目录树、清单、全文检索、定义跳转与行内链接识别
 internal/writecoord    同 daemon 多资源写协调：路径父子互斥、仓库独占键与项目共享/独占键，一次申请、等待可取消
 internal/trash         无界面 macOS 废纸篓适配（Foundation/purego），失败不回退永久删除
-internal/skills        扫描六家 agent 技能目录、开关配置、npx skills 锁文件与断链/冲突体检
+internal/skills        扫描五家 agent 技能目录、开关配置、npx skills 锁文件与断链/冲突体检
 internal/media         会话内粘贴与生成的图片/视频扫描及缩略图
 internal/mermaid       Mermaid 排版（Pele + modernc QuickJS，与 sqlite 共用 modernc libc，升级须保持 libc 版本一致；diagram/ 用 mygo 画）
 internal/mobile        手机服务端：配对、E2EE v2、RPC/二进制流与同端口 UDP QUIC（quic.go）
@@ -78,7 +78,7 @@ third_party/mygo       带改动的 mygo v0.7.4（改动与升级方法见其中
 
 改对应模块前先读相应文档，改完功能同步更新文档：
 
-- `docs/features/agents.md`：agent 识别（含 Antigravity、ZCode）、手动启动 hooks、编排（`posse task`）、会话标题、自带技能、权限、恢复终端、`posse web`、`posse android`/`posse ios`（插件提供）、文件去处与痕迹
+- `docs/features/agents.md`：agent 识别（含 Antigravity）、手动启动 hooks、编排（`posse task`）、会话标题、自带技能、权限、恢复终端、`posse web`、`posse android`/`posse ios`（插件提供）、文件去处与痕迹
 - `docs/features/git.md`：多仓库发现、改动/提交/储藏/回滚、diff、日志、比较、分支、worktree 同步合并及目标 Git 操作规则
 - `docs/features/remote.md`：SSH 远程工作区、多桌面并发/查看接管租约（`desktop.*`）、跨入口写协调及目标文件/媒体/Git RPC 边界与状态机
 - `docs/features/files.md`、`history.md`、`discussions.md`、`usage.md`、`mobile.md`、`ui.md`、`lark.md`：文件栏与编辑器、会话历史、讨论与局域网协作、套餐用量与防休眠、手机遥控与看桌面、桌面各界面行为（含通用设备投屏与插件管理）、飞书多机器人网关

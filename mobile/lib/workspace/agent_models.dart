@@ -202,11 +202,14 @@ String normalizeAgentName(String? agent) {
   return n;
 }
 
-/// 报告某家 agent 是否支持启动前配置模型、思考深度与快速模式（普通终端与 zcode 除外）。
-bool canConfigureAgentModel(String? agent) {
-  final n = normalizeAgentName(agent);
-  return n.isNotEmpty && n != 'zcode';
-}
+/// 本版手机端支持的 agent 集合（兼容连接旧版电脑时过滤已下线或不支持的项）。
+const supportedAgents = {'claude', 'codex', 'grok', 'cursor', 'antigravity'};
+
+bool isSupportedAgent(String? agent) =>
+    supportedAgents.contains(normalizeAgentName(agent));
+
+/// 报告某家 agent 是否支持启动前配置模型、思考深度与快速模式。
+bool canConfigureAgentModel(String? agent) => isSupportedAgent(agent);
 
 /// 返回某家 agent 的静态默认思考深度顺序（与 Go 端 DefaultEfforts 对齐）。
 List<String> defaultEffortsFor(String agent) {

@@ -12,11 +12,7 @@ func TestLaunchInjectsNoSkills(t *testing.T) {
 	l := Launcher{Exe: "/bin/posse", Home: t.TempDir()}
 	SetPermissionMode(l.Home, PermissionAsk)
 	for _, name := range Known {
-		prompt := "do it"
-		if name == "zcode" {
-			prompt = ""
-		}
-		r, err := l.Launch(name, Model{}, prompt)
+		r, err := l.Launch(name, Model{}, "do it")
 		if err != nil {
 			t.Fatal(err)
 		}

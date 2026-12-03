@@ -630,3 +630,39 @@ func TestSessionEffortCursorModelAndPreview(t *testing.T) {
 		t.Fatalf("switching to model without effort kept stale effort: %+v %v", ss, err)
 	}
 }
+
+func TestUpdateCleansLegacySourceMetaAndHidesRetiredSessions(t *testing.T) {
+	home := t.TempDir()
+	claude := filepath.Join(home, ".claude", "projects", "-work", "c1.jsonl")
+	writeFile(t, claude,
+		`{"type":"user","timestamp":"2026-10-01T10:00:00Z","cwd":"/work","message":{"role":"user","content":"hello"}}`,
+		`{"type":"assistant","timestamp":"2026-10-01T10:00:05Z","message":{"role":"assistant","model":"claude-opus-5-5","content":[{"type":"text","text":"hi"}]}}`,
+	)
+	x := openIndex(t)
+	update(t, x, home)
+
+	// 模拟旧版数据库里残留的已下线来源会话与缓存元键。
+	if _, err := x.db.Exec(`
+		INSERT INTO sessions(agent, session_id, path, title, cwd, created_at, updated_at, messages)
+		VALUES ('zcode', 'sess_01234567-89ab-4cde-8f01-23456789abcd', 'zcode://sess_01234567-89ab-4cde-8f01-23456789abcd', 'Old', '/work', 1, 1, 2);
+		INSERT INTO meta(key, value) VALUES ('zcode-db', '123:456'), ('parser:zcode', '3');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	ss, err := x.Sessions(context.Background(), ListOptions{})
+	if err != nil || len(ss) != 1 || ss[0].Agent != "claude" {
+		t.Fatalf("retired session should be hidden before refresh: %+v %v", ss, err)
+	}
+	if _, err := x.Find(context.Background(), "sess_01234567-89ab-4cde-8f01-23456789abcd"); err != ErrNotFound {
+		t.Fatalf("retired session Find = %v, want ErrNotFound", err)
+	}
+
+	update(t, x, home)
+	var leftover int
+	if err := x.db.QueryRow(`SELECT COUNT(*) FROM sessions WHERE agent = 'zcode'`).Scan(&leftover); err != nil || leftover != 0 {
+		t.Fatalf("retired sessions not deleted: count=%d err=%v", leftover, err)
+	}
+	if err := x.db.QueryRow(`SELECT COUNT(*) FROM meta WHERE key IN ('zcode-db', 'parser:zcode')`).Scan(&leftover); err != nil || leftover != 0 {
+		t.Fatalf("retired meta keys not deleted: count=%d err=%v", leftover, err)
+	}
+}

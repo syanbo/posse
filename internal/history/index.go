@@ -20,8 +20,7 @@ import (
 
 // Roots 是各 agent 会话目录所在的用户主目录；测试时指向临时目录。
 type Roots struct {
-	Home     string
-	ZCodeCLI string
+	Home string
 }
 
 // source 是一份要索引的会话文件。transcript 是按行追加的 JSONL；
@@ -156,9 +155,9 @@ func (x *Index) Update(ctx context.Context, roots Roots, progress func(Progress)
 	if !ideDone && redo["cursor"] {
 		unsettled["cursor"] = true
 	}
-	zcodeDone, zcodeErr := x.updateZCode(ctx, roots, known, seen, redo["zcode"])
-	if !zcodeDone && redo["zcode"] {
-		unsettled["zcode"] = true
+	// 先清掉已下线来源的缓存元键，再删其派生会话，避免用户回退旧版后因时间戳仍匹配而误判缓存命中。
+	if _, err := x.db.ExecContext(ctx, `DELETE FROM meta WHERE key = 'zcode-db' OR (key LIKE 'parser:%' AND substr(key, 8) NOT IN (`+supportedAgentsSQL+`))`); err != nil {
+		return err
 	}
 	for path, k := range known {
 		if !seen[path] {
@@ -181,7 +180,7 @@ func (x *Index) Update(ctx context.Context, roots Roots, progress func(Progress)
 	}
 	_, err = x.db.ExecContext(ctx, `INSERT INTO meta(key,value) VALUES('indexed_at',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
 		time.Now().UTC().Format(time.RFC3339Nano))
-	return errors.Join(err, zcodeErr)
+	return err
 }
 
 type knownFile struct {
@@ -204,7 +203,6 @@ var parserVersions = map[string]string{
 	"codex":       "5", // 兼容 turn_context 字符串 summary 并记录思考深度与最后两条对话预览
 	"grok":        "6", // 记录最后两条对话预览
 	"cursor":      "3", // 读取 store.db 模型名并记录最后两条对话预览
-	"zcode":       "3", // 记录最后两条对话预览
 }
 
 // staleParsers 返回解析规则比索引里记录的新的 agent。

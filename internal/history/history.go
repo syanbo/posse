@@ -17,7 +17,9 @@ import (
 var ErrNotFound = errors.New("session not found")
 
 // Agents 是支持索引的 agent，顺序即界面里的筛选顺序。
-var Agents = []string{"claude", "codex", "cursor", "grok", "antigravity", "zcode"}
+var Agents = []string{"claude", "codex", "cursor", "grok", "antigravity"}
+
+const supportedAgentsSQL = "'claude','codex','cursor','grok','antigravity'"
 
 type Session struct {
 	Agent     string       `json:"agent"`
@@ -288,6 +290,8 @@ func (o ListOptions) where(alias string) (string, []any) {
 	if o.Agent != "" {
 		where = append(where, alias+"agent = ?")
 		args = append(args, o.Agent)
+	} else {
+		where = append(where, alias+"agent IN ("+supportedAgentsSQL+")")
 	}
 	if o.Cwd != "" {
 		cwd := strings.TrimRight(o.Cwd, "/")
@@ -418,7 +422,7 @@ func (x *Index) Find(ctx context.Context, id string) (Session, error) {
 		}
 		return Session{}, err
 	}
-	rows, err := x.db.QueryContext(ctx, `SELECT `+sessionCols("")+` FROM `+merged("")+` WHERE part = 1 AND (session_id = ? OR session_id LIKE ? ESCAPE '\') ORDER BY session_id = ? DESC, updated_at DESC LIMIT 6`,
+	rows, err := x.db.QueryContext(ctx, `SELECT `+sessionCols("")+` FROM `+merged("")+` WHERE part = 1 AND agent IN (`+supportedAgentsSQL+`) AND (session_id = ? OR session_id LIKE ? ESCAPE '\') ORDER BY session_id = ? DESC, updated_at DESC LIMIT 6`,
 		id, likeEscape(id)+"%", id)
 	if err != nil {
 		return Session{}, err

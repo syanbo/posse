@@ -529,9 +529,6 @@ func (p *pendingResume) execPID() (int, bool) {
 }
 
 func isStartupHookEvent(agentName, event string) bool {
-	if agentName == "zcode" {
-		return true
-	}
 	switch event {
 	case "SessionStart", "sessionStart":
 		return true
@@ -658,14 +655,7 @@ func wrapParkedResumeScript(agentName, shimDir, banner, agentCmd, fallback strin
 	if cmd == "" {
 		cmd = agentName
 	}
-	var check string
-	if agentName == "zcode" {
-		check = `if PATH="$__posse_p" command -v zcode >/dev/null 2>&1; then ` +
-			`case "$(PATH="$__posse_p" zcode tui --locale en-US --no-color </dev/null 2>&1)" in ` +
-			`*"TUI requires an interactive terminal."*) __posse_ok=1 ;; esac; fi`
-	} else {
-		check = `if PATH="$__posse_p" command -v ` + agent.Quote(cmd) + ` >/dev/null 2>&1; then __posse_ok=1; fi`
-	}
+	check := `if PATH="$__posse_p" command -v ` + agent.Quote(cmd) + ` >/dev/null 2>&1; then __posse_ok=1; fi`
 	return `__posse_shim=` + agent.Quote(shimDir) + `; __posse_rest="$PATH:"; __posse_p=""; __posse_ok=0; ` +
 		`while [ -n "$__posse_rest" ]; do __posse_d="${__posse_rest%%:*}"; __posse_rest="${__posse_rest#*:}"; ` +
 		`if [ -n "$__posse_d" ] && [ "$__posse_d" != "$__posse_shim" ]; then __posse_p="${__posse_p:+$__posse_p:}$__posse_d"; fi; done; ` +
@@ -701,15 +691,9 @@ func waitResumeReceipt(ctx context.Context, pending *pendingResume, exitPath str
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
 	missingErr := func() error {
-		if agentName == "zcode" {
-			return rpc.Errorf(rpc.CodeBadRequest, "ZCode interactive CLI is not available on this Mac")
-		}
 		return rpc.Errorf(rpc.CodeBadRequest, "%s is not installed", agentName)
 	}
 	execErr := func() error {
-		if agentName == "zcode" {
-			return rpc.Errorf(rpc.CodeBadRequest, "ZCode interactive CLI is not available on this Mac")
-		}
 		return rpc.Errorf(rpc.CodeBadRequest, "cannot resume pinned session")
 	}
 	var confirmedAt time.Time
@@ -815,14 +799,11 @@ func (d *Daemon) resumeParkedCommandWithModel(t *store.Terminal, m agent.Model) 
 	storeArgv := agent.ShellArgv(banner + "; " + l.Command)
 	launchArgv := agent.ShellCommand(wrapParkedResumeScript(name, agent.ShimDir(d.cfg.Home), banner, l.Command, agent.ShellFallback()))
 	st := &host.AgentState{Status: agent.StatusStarting, SessionID: sid, At: time.Now()}
-	if name == "codex" || name == "cursor" || name == "antigravity" || name == "zcode" {
+	if name == "codex" || name == "cursor" || name == "antigravity" {
 		st.Status = ""
 	}
 	if resumed {
 		st.Title = t.SessionTitle
-		if st.Title == "" && name == "zcode" {
-			st.Title = t.Label
-		}
 	} else {
 		t.Label, t.FallbackTitle, t.SessionTitle = "", "", ""
 	}
@@ -1012,14 +993,11 @@ func (d *Daemon) restartCommandWithModel(t *store.Terminal, m agent.Model) (stri
 	argv := slices.Clone(l.Argv)
 	argv[len(argv)-1] = restartBanner() + "; " + argv[len(argv)-1]
 	st := &host.AgentState{Status: agent.StatusStarting, SessionID: sid, At: time.Now()}
-	if name == "codex" || name == "cursor" || name == "antigravity" || name == "zcode" {
+	if name == "codex" || name == "cursor" || name == "antigravity" {
 		st.Status = ""
 	}
 	if resumed {
 		st.Title = t.SessionTitle
-		if st.Title == "" && name == "zcode" {
-			st.Title = t.Label
-		}
 	} else {
 		t.Label, t.FallbackTitle, t.SessionTitle = "", "", ""
 	}
@@ -1033,7 +1011,7 @@ func (d *Daemon) restoreCommand(t *store.Terminal) (string, []string, *host.Agen
 
 func (d *Daemon) restoreCommandWithModel(t *store.Terminal, m agent.Model) (string, []string, *host.AgentState) {
 	name := t.Agent
-	if name != "" && d.checkEnabled(name) == nil && (name != "zcode" || d.installedAgents() == nil || d.agentInstalled(name)) {
+	if name != "" && d.checkEnabled(name) == nil {
 		var l agent.Launch
 		var err error
 		if t.SessionID != "" {
@@ -1052,15 +1030,12 @@ func (d *Daemon) restoreCommandWithModel(t *store.Terminal, m agent.Model) (stri
 			argv[len(argv)-1] = restoreBanner() + "; " + argv[len(argv)-1]
 			st := &host.AgentState{Status: agent.StatusStarting, SessionID: sid, At: time.Now()}
 			// 同 historyResume：codex、cursor 改状态的第一个 hook 要到第一轮对话才来
-			if name == "codex" || name == "cursor" || name == "antigravity" || name == "zcode" {
+			if name == "codex" || name == "cursor" || name == "antigravity" {
 				st.Status = ""
 			}
 			if resumed {
 				// 续接原会话时恢复显式会话标题；新开会话从自己的标题开始。
 				st.Title = t.SessionTitle
-				if st.Title == "" && name == "zcode" {
-					st.Title = t.Label
-				}
 			} else {
 				t.Label, t.FallbackTitle, t.SessionTitle = "", "", ""
 			}

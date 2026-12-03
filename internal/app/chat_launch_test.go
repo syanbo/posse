@@ -139,7 +139,7 @@ func TestPreviewChatDefaults(t *testing.T) {
 	offlineClient(t, a)
 	a.chatDir = a.workspaces[0].Path
 	*a.sectionsOpen["p3"] = false
-	a.daemon.Agents = []string{"claude", "codex", "cursor", "grok", "antigravity", "zcode"}
+	a.daemon.Agents = []string{"claude", "codex", "cursor", "grok", "antigravity"}
 	a.modelCatalogs = map[string]agent.ModelList{"claude": sampleClaudeCatalog()}
 	tt := newPreviewTesterSize(a, true, minWindowWidth, minWindowHeight)
 	if err := tt.Click(a.withKey("新草稿", "newChat")); err != nil {

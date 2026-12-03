@@ -145,8 +145,6 @@ func (d *Daemon) taskStart(ctx context.Context, raw json.RawMessage) (any, error
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "agent required (%s)", strings.Join(agent.Known, ", "))
 	case p.Agent != "" && len(p.Command) > 0:
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "agent and command are exclusive")
-	case p.Agent == "zcode" && !p.Model.IsZero():
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "select the model, effort, or fast mode in the ZCode terminal")
 	case !p.Model.IsZero() && p.Agent == "":
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "model, effort, and fast mode require agent")
 	case p.Agent != "" && d.checkEnabled(p.Agent) != nil:
@@ -187,8 +185,6 @@ func (d *Daemon) taskStart(ctx context.Context, raw json.RawMessage) (any, error
 	defer d.handoff.startMu.RUnlock()
 	var s *session
 	switch p.Agent {
-	case "zcode":
-		s, err = d.startAgentLockedValidated(w, dir, p.Agent, p.Model, "", p.Cols, p.Rows, env...)
 	case "":
 		s, err = d.launchTerminalLocked(w, p.Command, "", p.Cols, p.Rows, store.Terminal{Cwd: dir}, env...)
 	default:
@@ -203,11 +199,6 @@ func (d *Daemon) taskStart(ctx context.Context, raw json.RawMessage) (any, error
 	if err := d.store.AddTask(t); err != nil {
 		d.closeSession(s, 2*time.Second)
 		return nil, err
-	}
-	if p.Agent == "zcode" {
-		s.mu.Lock()
-		s.zcodeStart = t.ID
-		s.mu.Unlock()
 	}
 	d.taskNotify()
 	return d.taskInfo(t, nil, nil), nil
@@ -914,11 +905,7 @@ func (d *Daemon) deliver(terminalID string) {
 		return
 	}
 	name := s.agentName()
-	if name == "zcode" {
-		s.queueZCodeNudge()
-		return
-	}
-	if name == "" || s.Agent().Status != agent.StatusIdle && !agent.Parked(s.Agent()) && !s.discussionDelivery() {
+	if !slices.Contains(agent.Known, name) || s.Agent().Status != agent.StatusIdle && !agent.Parked(s.Agent()) && !s.discussionDelivery() {
 		return
 	}
 	if wait := nudgeQuiet - time.Since(s.LastInput()); wait > 0 {

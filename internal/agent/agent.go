@@ -13,15 +13,16 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 )
 
 // Known 是支持一键启动的 agent。
-var Known = []string{"claude", "codex", "grok", "cursor", "antigravity", "zcode"}
+var Known = []string{"claude", "codex", "grok", "cursor", "antigravity"}
 
 // CanJoinDiscussion 要求讨论调度器能判断上一轮何时结束并领取下一轮。
-func CanJoinDiscussion(name string) bool { return name != "zcode" }
+func CanJoinDiscussion(name string) bool { return slices.Contains(Known, name) }
 
 // Launcher 生成 agent 的启动命令；Exe 是 hooks 回调的 posse 可执行文件。
 type Launcher struct {
@@ -65,10 +66,6 @@ func ValidateModel(agentName string, m Model) error {
 	model := strings.TrimSpace(m.Name)
 	effort := strings.ToLower(strings.TrimSpace(m.Effort))
 	switch name {
-	case "zcode":
-		if !m.IsZero() {
-			return fmt.Errorf("select the model, effort, or fast mode in the ZCode terminal")
-		}
 	case "cursor":
 		if effort != "" {
 			return fmt.Errorf("cursor selects reasoning effort via the model ID; leave effort empty")
@@ -212,17 +209,11 @@ func (m Model) args(agentName string) ([]string, error) {
 
 // ValidateLaunch 无副作用地校验启动参数组合（供建工作区/worktree 前拦截，不写配置文件也不分配会话 ID）。
 func (l Launcher) ValidateLaunch(name string, m Model, prompt string) error {
-	if name == "zcode" && (prompt != "" || m.Worker) {
-		return fmt.Errorf("ZCode requires entering the initial prompt in its terminal")
-	}
-	if name == "zcode" && !m.IsZero() {
-		return fmt.Errorf("select the model, effort, or fast mode in the ZCode terminal")
-	}
 	if _, err := m.args(name); err != nil {
 		return err
 	}
 	switch name {
-	case "claude", "codex", "grok", "antigravity", "zcode", "cursor":
+	case "claude", "codex", "grok", "antigravity", "cursor":
 		return nil
 	default:
 		return fmt.Errorf("unknown agent %q (known: %s)", name, strings.Join(Known, ", "))
@@ -230,12 +221,6 @@ func (l Launcher) ValidateLaunch(name string, m Model, prompt string) error {
 }
 
 func (l Launcher) Launch(name string, m Model, prompt string) (Launch, error) {
-	if name == "zcode" && (prompt != "" || m.Worker) {
-		return Launch{}, fmt.Errorf("ZCode requires entering the initial prompt in its terminal")
-	}
-	if name == "zcode" && !m.IsZero() {
-		return Launch{}, fmt.Errorf("select the model, effort, or fast mode in the ZCode terminal")
-	}
 	margs, err := m.args(name)
 	if err != nil {
 		return Launch{}, err
@@ -264,8 +249,6 @@ func (l Launcher) Launch(name string, m Model, prompt string) (Launch, error) {
 		}
 	case "antigravity":
 		parts = []string{"agy"}
-	case "zcode":
-		parts = []string{"zcode"}
 	case "cursor":
 		plugin, err := l.cursorPlugin()
 		if err != nil {
@@ -330,11 +313,6 @@ func (l Launcher) ResumeWithModel(name, sessionID, dir string, m Model) (Launch,
 		parts = []string{"grok", "--resume", Quote(sessionID)}
 	case "antigravity":
 		parts = []string{"agy", "--conversation", Quote(sessionID)}
-	case "zcode":
-		if !IsZCodeSession(sessionID) {
-			return Launch{}, fmt.Errorf("invalid ZCode session ID")
-		}
-		parts = []string{"zcode", "--resume", Quote(sessionID)}
 	case "cursor":
 		plugin, err := l.cursorPlugin()
 		if err != nil {

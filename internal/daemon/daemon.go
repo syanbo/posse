@@ -118,15 +118,6 @@ type session struct {
 	hookSeq uint64    // 收到的 hook 事件计数：本轮结束时交了提醒，靠它看 agent 之后有没有接着做
 	turnAt  time.Time // 这一轮开始工作的时间，痕迹账本凭它判断文件是不是这一轮新建的
 	pushAt  time.Time // 上次给手机推送这个终端的时间（push.go）
-
-	zcodeMu   sync.Mutex
-	zcodePID  int
-	zcodeTurn string
-	zcodeAt   time.Time
-
-	// 首条提示和后续提醒等待 ZCode 的输入区就绪，由 mu 保护。
-	zcodeStart string
-	zcodeNudge bool
 }
 
 func (s *session) userName() string {
@@ -459,12 +450,8 @@ func (s *session) detectAgent() (name string, hooked, changed bool, sid string, 
 		s.discussionTurn = discussionTurn{}
 		s.cursorDone = cursorDoneWatch{}
 		sid = agent.SessionFromArgs(found, args)
-		status := agent.StatusIdle
-		if found == "zcode" {
-			status = ""
-		}
 		// 切换 agent 与重置终端状态放进同一临界区，避免旧退出在两者之间覆盖新实例状态。
-		s.ResetAgent(host.AgentState{Status: status, Event: "process", SessionID: sid, At: time.Now()})
+		s.ResetAgent(host.AgentState{Status: agent.StatusIdle, Event: "process", SessionID: sid, At: time.Now()})
 	default:
 		s.agentPg = pg
 	}
@@ -956,7 +943,6 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("files.pasteFile", d.filesPasteFile)
 	srv.Handle("media.list", d.mediaList)
 	srv.Handle("media.path", d.mediaPath)
-	srv.Handle("session.tools", d.zcodeSessionTools)
 	srv.Handle("git.discover", d.gitDiscover)
 	srv.Handle("git.status", d.gitStatus)
 	srv.Handle("git.branches", d.gitBranches)

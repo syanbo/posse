@@ -2,11 +2,9 @@ package app
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"image"
 	"maps"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -242,7 +240,7 @@ func decodeBig(it media.Item) (*animPlayer, *image.RGBA, imageInfo, error) {
 		return nil, img, imageInfo{}, err
 	}
 	var info imageInfo
-	if it.Tool == nil && it.InlineMime == "" && it.Path != "" {
+	if it.Tool == nil && it.Path != "" {
 		info = imageFileInfo(it.Path)
 	}
 	if b, err := media.ReadImage(it); err == nil {
@@ -290,7 +288,7 @@ func (a *app) withImagePath(it imageItem, f func(path string) error) {
 	if a.remoteHost() {
 		return
 	}
-	if it.Tool == nil && it.InlineMime == "" {
+	if it.Tool == nil {
 		path := it.Path
 		// 路径含父目录段 ".." 时按文件系统解析；若原目标已删则报错终止，绝不回退词法 Clean 打开同名文件
 		if hasParentSegment(path) {
@@ -307,15 +305,7 @@ func (a *app) withImagePath(it imageItem, f func(path string) error) {
 		return
 	}
 	go func() {
-		var path string
-		var err error
-		if it.Video {
-			ctx, cancel := context.WithTimeout(a.windowContext(), 30*time.Second)
-			defer cancel()
-			path, err = media.WriteInlineVideo(ctx, it.Item, os.TempDir())
-		} else {
-			path, err = media.WriteToolImage(it.Item)
-		}
+		path, err := media.WriteToolImage(it.Item)
 		a.update(func() {
 			if err == nil {
 				err = f(path)

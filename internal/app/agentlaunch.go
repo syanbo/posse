@@ -29,8 +29,7 @@ type launchPanelState struct {
 
 // agentCanConfigureModel 报告某家 agent 是否支持在启动前选择模型、思考深度或快速模式。
 func agentCanConfigureModel(ag string) bool {
-	n := agent.NormalizeName(ag)
-	return n != "" && n != "zcode"
+	return slices.Contains(agent.Known, agent.NormalizeName(ag))
 }
 
 func (a *app) syncModelsHostGen() {

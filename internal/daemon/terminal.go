@@ -167,9 +167,6 @@ func (d *Daemon) validateLaunchConfigWith(name string, model agent.Model, prompt
 	if err := d.checkEnabled(name); err != nil {
 		return err
 	}
-	if name == "zcode" && !d.agentInstalled(name) {
-		return rpc.Errorf(rpc.CodeBadRequest, "ZCode interactive CLI is not available on this Mac")
-	}
 	if err := d.launcher.ValidateLaunch(name, model, prompt); err != nil {
 		return rpc.Errorf(rpc.CodeBadRequest, "%v", err)
 	}
@@ -397,7 +394,7 @@ func (d *Daemon) launchTerminalWithReceiptLocked(ctx context.Context, w store.Wo
 		resumeToken = receipt.token
 	}
 	s := &session{Terminal: t, ID: info.ID, WorkspaceID: info.WorkspaceID, Dir: info.Dir, origDir: origDir, Command: cmd, CreatedAt: info.CreatedAt, runGen: runGen, resumeToken: resumeToken,
-		agent: agentName, agentGen: agentGen, hooked: agentName != "" && agentName != "zcode", name: revive.Title, pinned: revive.Pinned,
+		agent: agentName, agentGen: agentGen, hooked: agentName != "", name: revive.Title, pinned: revive.Pinned,
 		grokName: grokName, agentTitle: agentTitle, exitedSessionTitle: exitedSessionTitle, exitedTitle: exitedTitle,
 		runtime: d.runtime}
 	var pending *pendingResume
@@ -1309,13 +1306,6 @@ func (d *Daemon) hookEvent(ctx context.Context, raw json.RawMessage) (any, error
 	if s == nil {
 		return nil, rpc.Errorf(rpc.CodeNotFound, "terminal %s not found", p.TerminalID)
 	}
-	if p.Agent == "zcode" {
-		if pending != nil {
-			pending.markHookArrived()
-		}
-		d.zcodeHook(s, p)
-		return hookEventResult{}, nil
-	}
 	if p.Agent == "antigravity" {
 		if pending != nil {
 			pending.markHookArrived()
@@ -1632,14 +1622,8 @@ func (d *Daemon) agentLoop(ctx context.Context) {
 			ss = append(ss, s)
 		}
 		d.mu.Unlock()
-		zcodeInstalled := d.agentInstalled("zcode")
 		for _, s := range ss {
 			d.checkAgentGone(s)
-			if zcodeInstalled && s.Running() {
-				d.foreground(s)
-			}
-			d.syncZCode(ctx, s)
-			d.syncZCodeDispatch(ctx, s)
 			d.syncAntigravity(s)
 			d.checkAntigravityApprovePlanIdle(s)
 			d.checkAntigravityStopDelivery(s, 0)

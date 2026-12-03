@@ -782,6 +782,9 @@ func cmdHook(e *env, args []string) error {
 		}
 		return nil
 	}
+	if !slices.Contains(agent.Known, args[0]) {
+		return nil
+	}
 	id := os.Getenv("POSSE_TERMINAL_ID")
 	payload := readHookInput(os.Stdin, maxHookPayload)
 	// Cursor 和 agy 要从 stdout 读一个 JSON 回应，空对象表示不干预；

@@ -164,14 +164,14 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
-    final zcode = find.text('ZCode');
-    expect(tester.getRect(zcode).right, greaterThan(300));
+    final agy = find.text('Antigravity');
+    expect(tester.getRect(agy).right, greaterThan(300));
     await tester.drag(find.text('Codex'), const Offset(-1000, 0));
     await tester.pumpAndSettle();
-    expect(tester.getRect(zcode).right, lessThanOrEqualTo(300));
-    await tester.tap(zcode);
+    expect(tester.getRect(agy).right, lessThanOrEqualTo(300));
+    await tester.tap(agy);
     await tester.pumpAndSettle();
-    expect(rpc.asked.last.$2['agent'], 'zcode');
+    expect(rpc.asked.last.$2['agent'], 'antigravity');
   });
 
   testWidgets('project page history tab only lists its own directory', (

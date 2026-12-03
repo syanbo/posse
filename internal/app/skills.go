@@ -844,7 +844,6 @@ func scanRemoteProjectSkills(ctx context.Context, r appRequest, wsPath string) (
 		filepath.Join(wsPath, ".agents", "skills"),
 		filepath.Join(wsPath, ".claude", "skills"),
 		filepath.Join(wsPath, ".cursor", "skills"),
-		filepath.Join(wsPath, ".zcode", "skills"),
 	}
 	dirs, err := r.client.ReadDirectories(ctx, roots)
 	if err != nil {

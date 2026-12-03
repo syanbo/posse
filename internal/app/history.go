@@ -868,8 +868,8 @@ func resumeCommand(s history.Session) string {
 		cmd = "agy --conversation " + id
 	case "cursor":
 		cmd = "cursor-agent --resume " + id
-	case "zcode":
-		cmd = "zcode --resume " + id
+	default:
+		return ""
 	}
 	if s.Cwd != "" {
 		cmd = "cd " + agent.Quote(s.Cwd) + " && " + cmd
@@ -1410,7 +1410,7 @@ func (a *app) sessionRow(c *ui.Context, s history.Session, hit *history.Hit, dep
 						ui.Text(c, modelLabel).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(1).MinWidth(0).Tooltip(sessionModelTip(m, s))
 					}
 				})
-				if canWrite && row.Hovered() && s.Agent != "zcode" {
+				if canWrite && row.Hovered() && slices.Contains(agent.Known, s.Agent) {
 					tip := m.CommonMoveToTrash()
 					if history.IsCursorIDEChat(s.Path) {
 						tip = m.CommonDelete()
@@ -1499,6 +1499,8 @@ func (a *app) renderSessionDetail(c *ui.Context, d *historyDetail, tools *bool, 
 		metaRow(c, meta(c, agentTitle(s.Agent)), model, cwd, branch, meta(c, L(c).AppDateTime(s.UpdatedAt.Local())), meta(c, L(c).HistoryMessageCount(s.Messages)), contextMeta(c, d))
 		// 放不下时折行（英文），"显示工具调用"靠右
 		ide := history.IsCursorIDEChat(s.Path)
+		supported := slices.Contains(agent.Known, s.Agent)
+		resumeCmd := resumeCommand(s)
 		canWrite := a.request().canWrite()
 		ui.Row(c).Gap(8).Wrap().Children(func() {
 			if d.Terminal != "" {
@@ -1510,11 +1512,11 @@ func (a *app) renderSessionDetail(c *ui.Context, d *historyDetail, tools *bool, 
 						a.openTerminal(w.ID, d.Terminal)
 					}
 				}
-			} else if canWrite && !ide && pressable(accentButton(c, L(c).HistoryContinueInPosse())).Tooltip(resumeCommand(s)).Clicked() {
+			} else if canWrite && supported && !ide && pressable(accentButton(c, L(c).HistoryContinueInPosse())).Tooltip(resumeCmd).Clicked() {
 				a.resumeSessionWith(L(c), s, onResumed)
 			}
-			if !ide && pressable(textButton(c, L(c).HistoryCopyResumeCommand())).Tooltip(resumeCommand(s)).Clicked() {
-				c.WriteClipboard(resumeCommand(s))
+			if supported && !ide && resumeCmd != "" && pressable(textButton(c, L(c).HistoryCopyResumeCommand())).Tooltip(resumeCmd).Clicked() {
+				c.WriteClipboard(resumeCmd)
 			}
 			if pressable(textButton(c, L(c).HistoryCopyHandoff())).Tooltip(handoffText(s)).Clicked() {
 				c.WriteClipboard(handoffText(s))
@@ -1523,7 +1525,7 @@ func (a *app) renderSessionDetail(c *ui.Context, d *historyDetail, tools *bool, 
 			if ide {
 				label = L(c).CommonDelete()
 			}
-			if canWrite && s.Agent != "zcode" && pressable(textButton(c, label)).Clicked() {
+			if canWrite && supported && pressable(textButton(c, label)).Clicked() {
 				a.askTrashSession(L(c), d)
 			}
 			ui.Row(c).Grow(1).Justify(ui.End).Children(func() {

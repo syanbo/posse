@@ -2298,7 +2298,7 @@ class PosseAppModel extends ChangeNotifier {
       agents = [
         if (value is List)
           for (final a in value)
-            if (a is String) a,
+            if (a is String && isSupportedAgent(a)) a,
       ];
       notifyListeners();
     } catch (_) {

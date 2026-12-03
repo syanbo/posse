@@ -237,7 +237,7 @@ func (a *app) mcpTotals(c *ui.Context) {
 	}
 	var byAgent [skills.NumAgents]int
 	for _, sv := range s.mcp.Servers {
-		for _, ag := range skills.Agents[:skills.ZCode] {
+		for _, ag := range skills.Agents {
 			if sv.Agents[ag].State == skills.On {
 				byAgent[ag]++
 			}
@@ -251,7 +251,7 @@ func (a *app) mcpTotals(c *ui.Context) {
 			}
 		})
 		ui.Row(c).Gap(12).Wrap().Children(func() {
-			for _, ag := range skills.Agents[:skills.ZCode] {
+			for _, ag := range skills.Agents {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 					agentIcon(c, ag.String(), smallIcon())
 					ui.Text(c, fmt.Sprint(byAgent[ag])).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted)
@@ -320,7 +320,7 @@ func (a *app) mcpDetail(c *ui.Context, sv skills.MCPServer) {
 	hline(c)
 	ui.Column(c).Padding(cardPad).Gap(4).Shrink(0).Children(func() {
 		cardTitle(c, m.SkillsAgentStatus())
-		for _, ag := range skills.Agents[:skills.ZCode] {
+		for _, ag := range skills.Agents {
 			mcpAgentRow(c, sv, ag)
 		}
 		a.mcpProbeButton(c, sv)

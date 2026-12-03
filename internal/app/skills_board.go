@@ -18,7 +18,7 @@ func (a *app) skillsSidebar(c *ui.Context) {
 		ui.Spacer(c)
 		ui.Row(c).Gap(4).Shrink(0).Children(func() {
 			if s.page == 1 {
-				a.skillsFilterMenu(c, &s.mcpAgent, skills.Agents[:skills.ZCode])
+				a.skillsFilterMenu(c, &s.mcpAgent, skills.Agents[:])
 				a.refreshButton(c)
 				return
 			}

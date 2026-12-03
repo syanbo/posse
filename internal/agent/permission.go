@@ -17,7 +17,7 @@ const (
 )
 
 // SupportsHardReadOnly 报告该 agent 是否具备工具或沙盒层硬只读拦截能力：
-// 不具备硬拦截的引擎（cursor/grok/zcode）不可豁免群聊同目录并发写锁。
+// 不具备硬拦截的引擎（cursor/grok）不可豁免群聊同目录并发写锁。
 func SupportsHardReadOnly(name string) bool {
 	switch NormalizeName(name) {
 	case "claude", "codex", "antigravity":

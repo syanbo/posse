@@ -160,8 +160,6 @@ const (
 )
 
 const (
-	usageSummaryInset   = 4
-	usageSummaryGap     = 6
 	usageGroupGap       = 4
 	usageGroupTopMargin = 4
 	usageLinkGap        = 4
@@ -855,8 +853,6 @@ func agentIcon(c *ui.Context, agent string, size float32) ui.Element {
 		icon, bg, fg = iconAntigravity, ui.Hex("#4285F4"), white
 	case "cursor":
 		icon, bg, fg = iconCursor, ui.Hex("#6E56CF"), white
-	case "zcode":
-		icon, bg, fg = iconZCode, ui.Hex("#151718"), white
 	}
 	e := tile(c, icon, size, bg, fg)
 	if agent == "codex" {

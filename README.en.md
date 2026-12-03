@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>A native macOS terminal manager for AI coding agents.</strong><br/>
-  Run Claude Code, Codex, Cursor CLI, Grok Build, Antigravity and ZCode side by side and see every status at a glance; keep managing them from your phone when you step away, and even control your Mac desktop remotely.
+  Run Claude Code, Codex, Cursor CLI, Grok Build and Antigravity side by side and see every status at a glance; keep managing them from your phone when you step away, and even control your Mac desktop remotely.
 </p>
 
 <p align="center"><a href="README.md">简体中文</a> · English</p>
@@ -80,7 +80,7 @@ Changes, side-by-side diffs, commit, rollback, stash, branch compare, Annotate a
 
 ### Session history
 
-Full-text search across sessions from all six agents; pick one and continue it in a new terminal.
+Full-text search across sessions from all five agents; pick one and continue it in a new terminal.
 
 </td>
 <td width="62%"><img src="docs/assets/readme/history.png" alt="Session history" width="100%" /></td>
@@ -133,7 +133,6 @@ posse history search "reconnect"
 | [Cursor CLI](https://cursor.com/cli) | hooks | — |
 | [Grok Build](https://docs.x.ai/build/overview) | OSC 7501 + terminal title | — |
 | Antigravity (`agy`) | OSC 7501 + hooks | Lark |
-| [ZCode](https://github.com/zai-org/ZCode) | plugin hooks | — |
 
 ## How it works
 

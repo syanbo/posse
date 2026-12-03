@@ -260,6 +260,17 @@ func TestAgentChoices(t *testing.T) {
 	if got := a.newAgentChoices(); !slices.Equal(got, []string{"", "codex"}) {
 		t.Fatalf("codex only: %v", got)
 	}
+	a.daemon.Agents = []string{"zcode", "codex", "unknown"}
+	if got := a.agentChoices(); !slices.Equal(got, []string{"codex"}) {
+		t.Fatalf("mixed-version filter: %v", got)
+	}
+	if agentCanConfigureModel("zcode") {
+		t.Fatal("retired agent should not allow model config")
+	}
+	a.daemon.Agents = []string{"zcode"}
+	if got := a.agentChoices(); len(got) != 0 {
+		t.Fatalf("only unsupported agents should be empty, not fallback: %v", got)
+	}
 	a.daemon.Agents = []string{}
 	if got := a.agentChoices(); len(got) != 0 {
 		t.Fatalf("none: %v", got)

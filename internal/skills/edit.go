@@ -41,10 +41,6 @@ func CanToggle(a Agent, s Skill) bool {
 		st := s.Agents[a]
 		return st.agyToggle != "" && (st.State == On || st.State == Off)
 	}
-	if a == ZCode {
-		st := s.Agents[a]
-		return st.zcodeToggle && (st.State == On || st.State == Off)
-	}
 	switch s.Agents[a].State {
 	case On, Off:
 		return true
@@ -116,14 +112,6 @@ func PlanToggle(o Options, s Skill, a Agent, enable bool) (Change, error) {
 		ch.File = st.agyToggle
 		ch.Before = readText(ch.File)
 		ch.After, err = setAntigravityExclude(ch.Before, filepath.Base(st.Via), !enable)
-	case ZCode:
-		ch.File = zcodeUserConfig(o.Home)
-		if s.Scope == ScopeProject && o.Dir != "" {
-			ch.File = filepath.Join(o.Dir, ".zcode", "config.json")
-		}
-		ch.File = realDir(ch.File)
-		ch.Before = readText(ch.File)
-		ch.After, err = setZCodeSkill(ch.Before, readZCodeConfig(o.Home, o.Dir), s, enable)
 	}
 	if err != nil {
 		return Change{}, err
@@ -769,7 +757,7 @@ func LinkFor(o Options, s Skill, a Agent) (link string, ok bool) {
 	var dir string
 	switch s.Scope {
 	case ScopeUser:
-		dir = filepath.Join(o.Home, [NumAgents]string{".claude", ".agents", ".grok", ".cursor", ".gemini/config", ".zcode"}[a], "skills")
+		dir = filepath.Join(o.Home, [NumAgents]string{".claude", ".agents", ".grok", ".cursor", ".gemini/config"}[a], "skills")
 	case ScopeProject:
 		if o.Dir == "" {
 			return "", false
@@ -777,9 +765,6 @@ func LinkFor(o Options, s Skill, a Agent) (link string, ok bool) {
 		sub := ".agents"
 		if a == Claude {
 			sub = ".claude"
-		}
-		if a == ZCode {
-			sub = ".zcode"
 		}
 		dir = filepath.Join(o.Dir, sub, "skills")
 	default:

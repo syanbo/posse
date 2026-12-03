@@ -104,7 +104,7 @@ func TestLaunchFastMode(t *testing.T) {
 	}
 
 	// 不支持独立 fast 的 agent 直接报错
-	for _, ag := range []string{"cursor", "grok", "antigravity", "zcode"} {
+	for _, ag := range []string{"cursor", "grok", "antigravity"} {
 		if _, err := l.Launch(ag, Model{Fast: &fastTrue}, ""); err == nil {
 			t.Errorf("%s with fast=true should fail", ag)
 		}

@@ -10,6 +10,7 @@ import '../ui/loading.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import '../usage/usage.dart' show agentTitle;
+import '../workspace/agent_models.dart';
 import '../workspace/models.dart';
 import '../workspace/workspace.dart';
 import 'api.dart';
@@ -123,10 +124,13 @@ class _MemberPageState extends State<MemberPage> {
       )
       .toList();
 
-  List<String> get agents => [
-    ...widget.api.model.agents.where((name) => name != 'zcode'),
-    if (agent.isNotEmpty && !widget.api.model.agents.contains(agent)) agent,
-  ];
+  List<String> get agents {
+    final supported = widget.api.model.agents.where(isSupportedAgent).toList();
+    return [
+      ...supported,
+      if (agent.isNotEmpty && !supported.contains(agent)) agent,
+    ];
+  }
 
   /// 只有 git 项目能新建 worktree：看选中的（或第一个）工作区有没有分支。
   bool get git {

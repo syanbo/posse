@@ -144,15 +144,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Open Terminal'), findsOneWidget);
     expect(find.text('Claude'), findsOneWidget);
-
-    model.agents = const ['claude', 'zcode'];
-    // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
-    model.notifyListeners();
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('ZCode'));
-    await tester.pumpAndSettle();
-    expect(find.text('Open Terminal'), findsOneWidget);
-    expect(find.byType(TextField), findsNothing);
   });
 
   testWidgets(
@@ -162,7 +153,7 @@ void main() {
         switch (method) {
           case 'preflight.detectAgents':
             return {
-              'value': ['claude', 'cursor', 'zcode'],
+              'value': ['claude', 'cursor'],
             };
           case 'agent.models':
             if (params['agent'] == 'cursor') return _cursorCatalogJson();
@@ -186,7 +177,7 @@ void main() {
         }
       });
       final model = _TestAppModel(fakeRpc: rpc)
-        ..agents = const ['claude', 'cursor', 'zcode']
+        ..agents = const ['claude', 'cursor']
         ..worktrees = [_sampleWorktree()]
         ..hostStatus = const HostStatusInfo(capabilities: {'models'});
 
@@ -262,12 +253,6 @@ void main() {
       expect(model.agentLaunchPref('cursor').model, 'gpt-5.4-low');
       expect(model.agentLaunchPref('cursor').fast, isNull);
       expect(find.text('Fast'), findsNothing);
-
-      // 切到 ZCode 应隐藏模型与提示词区域
-      await tester.tap(find.text('ZCode'));
-      await tester.pumpAndSettle();
-      expect(find.text('Model'), findsNothing);
-      expect(find.byType(TextField), findsNothing);
 
       // 切回 Claude 并启动，校验 createTerminal 携带 model/effort/fast
       await tester.tap(find.text('Claude'));
@@ -358,7 +343,7 @@ void main() {
     },
   );
 
-  testWidgets('narrow screen scrolls 6 agents + Terminal without overflow', (
+  testWidgets('narrow screen scrolls 5 agents + Terminal without overflow', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(360, 640);
@@ -373,7 +358,6 @@ void main() {
         'cursor',
         'grok',
         'antigravity',
-        'zcode',
       ]
       ..worktrees = [_sampleWorktree()];
 
@@ -387,6 +371,35 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(find.text('Claude'), findsOneWidget);
+    await tester.drag(find.text('Codex'), const Offset(-800, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('Terminal'), findsOneWidget);
+  });
+
+  testWidgets('filters retired agents reported by older hosts', (tester) async {
+    final rpc = _FakeRpc((method, params) async {
+      if (method == 'preflight.detectAgents') {
+        return {
+          'value': ['zcode', 'claude'],
+        };
+      }
+      return const {};
+    });
+    final model = _TestAppModel(fakeRpc: rpc)
+      ..agents = const ['zcode', 'claude']
+      ..worktrees = [_sampleWorktree()];
+
+    final ctx = GlobalKey();
+    await tester.pumpWidget(_wrapApp(ctx, null));
+    showNewSession(
+      ctx.currentContext!,
+      model,
+      worktree: _sampleWorktree(),
+    ).ignore();
+    await tester.pumpAndSettle();
+    expect(find.text('ZCode'), findsNothing);
+    expect(find.text('zcode'), findsNothing);
+    expect(find.text('Start Chat with Claude'), findsOneWidget);
   });
 
   testWidgets(

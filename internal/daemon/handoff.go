@@ -46,8 +46,9 @@ type handoffTerm struct {
 	DiscussionTurn      discussionTurn          `json:"discussionTurn,omitzero"`
 	CursorDone          cursorDoneWatch         `json:"cursorDone,omitzero"`
 	AntigravityDelivery antigravityStopDelivery `json:"antigravityDelivery,omitzero"`
-	ZCodeStart          string                  `json:"zcodeStart,omitempty"`
-	Hooked              bool                    `json:"hooked,omitempty"`
+	// LegacyPendingStart 仅用于兼容解码旧版 v1 交接报文里的待投递任务 ID，新进程不再写出。
+	LegacyPendingStart string `json:"zcodeStart,omitempty"`
+	Hooked             bool   `json:"hooked,omitempty"`
 	HookedPg            int                     `json:"hookedPg,omitempty"` // session.agentPg；沿用旧名，和旧版本互相交接时格式不变
 	Fg                  int                     `json:"fg,omitempty"`
 	// Unread 可以省略：旧进程交过来时没有，当作看过；交给旧进程时它不认，丢掉也只是少提醒一次，不用升 handoffVersion
@@ -413,7 +414,7 @@ func pauseForHandoff(s *session) (handoffTerm, *os.File, error) {
 	rec.Agent = s.Agent()
 	ht := handoffTerm{
 		Term: rec, Agent: s.agent, Hooked: s.hooked, HookedPg: s.agentPg, Fg: s.fg, Unread: s.unread,
-		Runtime: s.runtime, DiscussionTurn: s.discussionTurn, CursorDone: s.cursorDone, AntigravityDelivery: s.agyDelivery, ZCodeStart: s.zcodeStart,
+		Runtime: s.runtime, DiscussionTurn: s.discussionTurn, CursorDone: s.cursorDone, AntigravityDelivery: s.agyDelivery,
 		TitleState: true, GrokName: s.grokName, AgentTitle: s.agentTitle,
 		ExitedAgent: s.exitedAgent, ExitedSessionTitle: s.exitedSessionTitle, ExitedTitle: s.exitedTitle, Pinned: s.pinned, RunGen: s.runGen, ResumeToken: s.resumeToken,
 	}
@@ -515,6 +516,7 @@ func (in *incoming) close() {
 
 // adopt 按交接记录重建所有终端。
 func (d *Daemon) adopt(in *incoming) error {
+	var legacyPendingTerms []string
 	for i, ht := range in.batch.Terms {
 		// 先读共享数据库拿到最新固定状态、原始目录与运行代次（数据库为准，读取失败时再回退交接快照）。
 		r, rerr := d.store.TerminalResume(ht.Term.ID)
@@ -572,7 +574,7 @@ func (d *Daemon) adopt(in *incoming) error {
 		}
 		s := &session{Terminal: t, ID: info.ID, WorkspaceID: info.WorkspaceID, Dir: info.Dir, origDir: origDir, Command: info.Command, CreatedAt: info.CreatedAt, runGen: runGen, resumeToken: resumeToken,
 			agent: ht.Agent, agentGen: agentGen, hooked: ht.Hooked, agentPg: ht.HookedPg, fg: ht.Fg, pinned: pinned, unread: ht.Unread, runtime: ht.Runtime, discussionTurn: ht.DiscussionTurn,
-			cursorDone: cursorDone, agyDelivery: agyDelivery, agyDeliveryToken: agyDeliveryToken, zcodeStart: ht.ZCodeStart, zcodeNudge: ht.Agent == "zcode",
+			cursorDone: cursorDone, agyDelivery: agyDelivery, agyDeliveryToken: agyDeliveryToken,
 			grokName: grokName, agentTitle: agentTitle, exitedAgent: exitedAgent, exitedSessionTitle: ht.ExitedSessionTitle, exitedTitle: ht.ExitedTitle}
 		// 标签名和恢复信息不在交接记录里：两边共用一个数据库
 		if rerr == nil {
@@ -596,9 +598,15 @@ func (d *Daemon) adopt(in *incoming) error {
 		d.mu.Lock()
 		d.terms[s.ID] = s
 		d.mu.Unlock()
+		if ht.LegacyPendingStart != "" {
+			legacyPendingTerms = append(legacyPendingTerms, s.ID)
+		}
 		if len(agyDelivery.IDs) > 0 {
 			d.scheduleAntigravityStopDeliveryCheck(s, agyDelivery)
 		}
+	}
+	for _, tid := range legacyPendingTerms {
+		d.workerGone(tid, "agent is no longer supported after upgrade")
 	}
 	return nil
 }

@@ -131,9 +131,6 @@ func TestValidateModel(t *testing.T) {
 	if err := ValidateModel("cursor", Model{Name: "gpt-5.3-codex", Effort: "high"}); err == nil {
 		t.Fatalf("cursor with effort should fail")
 	}
-	if err := ValidateModel("zcode", Model{Name: "foo"}); err == nil {
-		t.Fatalf("zcode with model should fail")
-	}
 	if err := ValidateModel("antigravity", Model{Name: "gemini-4-neon", Effort: "high"}); err != nil {
 		t.Fatalf("antigravity should pass: %v", err)
 	}
@@ -149,9 +146,6 @@ func TestValidateModel(t *testing.T) {
 	}
 	if err := ValidateModel("antigravity", Model{Name: "gemini-4-neon", Fast: &fastOn}); err == nil {
 		t.Fatalf("antigravity with fast should fail")
-	}
-	if err := ValidateModel("zcode", Model{Fast: &fastOn}); err == nil {
-		t.Fatalf("zcode with fast should fail")
 	}
 }
 

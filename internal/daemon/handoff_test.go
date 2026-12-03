@@ -11,6 +11,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"posse/internal/agent"
+	"posse/internal/host"
 	"posse/internal/store"
 )
 
@@ -174,5 +176,81 @@ func TestHandoffRecordsRecentExit(t *testing.T) {
 	}
 	if len(lost) != 0 {
 		t.Fatalf("exited terminal recorded as lost: %+v", lost)
+	}
+}
+
+// 旧版 v1 热交接带来的待投递已下线 agent 任务应明确结束并通知派发方，且保留 PTY、不再自动往该终端写提醒。
+func TestHandoffLegacyPendingStartEndsTaskAndBlocksDeliver(t *testing.T) {
+	d, w := newTestDaemon(t)
+	s, err := d.startTerminal(w, []string{"/bin/cat"}, "", 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, ptyFile, err := s.Pause()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.mu.Lock()
+	delete(d.terms, s.ID)
+	d.mu.Unlock()
+
+	taskID := "k_legacy_pending"
+	if err := d.store.AddTask(store.Task{
+		ID: taskID, Title: "legacy", Spec: "spec", Agent: "zcode",
+		WorkspaceID: w.ID, Worker: s.ID, Status: store.TaskRunning, CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// 验证旧版 v1 JSON 中的 zcodeStart 能被只读解码到 LegacyPendingStart。
+	raw, err := json.Marshal(map[string]any{
+		"term":       rec,
+		"agent":      "zcode",
+		"zcodeStart": taskID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ht handoffTerm
+	if err := json.Unmarshal(raw, &ht); err != nil {
+		t.Fatal(err)
+	}
+	if ht.LegacyPendingStart != taskID {
+		t.Fatalf("LegacyPendingStart = %q, want %q", ht.LegacyPendingStart, taskID)
+	}
+	in := &incoming{
+		batch: handoffBatch{Version: handoffVersion, Terms: []handoffTerm{ht}},
+		ptys:  []*os.File{ptyFile},
+	}
+	if err := d.adopt(in); err != nil {
+		t.Fatal(err)
+	}
+	gotTask, err := d.store.Task(taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotTask.Status != store.TaskExited {
+		t.Fatalf("legacy pending task status = %q, want %q", gotTask.Status, store.TaskExited)
+	}
+	adopted := d.liveSession(s.ID)
+	if adopted == nil || !adopted.Running() {
+		t.Fatal("adopted PTY should stay running")
+	}
+	// 未知 agent 处于 idle 时也不应通过 deliver 自动写入提醒。
+	adopted.SetAgent(host.AgentState{Status: agent.StatusIdle, At: time.Now()})
+	nudgeTask := "k_legacy_nudge"
+	if err := d.store.AddTask(store.Task{
+		ID: nudgeTask, Title: "nudge", Spec: "spec", Agent: "zcode",
+		WorkspaceID: w.ID, Worker: s.ID, Status: store.TaskRunning, CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.store.AddMessage(store.Message{
+		ID: store.NewID("m_"), TaskID: nudgeTask, Kind: "note", Body: "do not inject", CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	d.deliver(s.ID)
+	if text, ids := d.nudgeText(s.ID); text == "" || len(ids) == 0 {
+		t.Fatal("deliver must not consume or inject nudge into retired/unknown agent terminal")
 	}
 }

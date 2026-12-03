@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>给 AI 编码 agent 用的 macOS 原生终端管理器。</strong><br/>
-  Claude Code、Codex、Cursor CLI、Grok Build、Antigravity、ZCode 并排干活，状态一处看清；离开电脑用手机接着管，还能远程操作 Mac 桌面。
+  Claude Code、Codex、Cursor CLI、Grok Build、Antigravity 并排干活，状态一处看清；离开电脑用手机接着管，还能远程操作 Mac 桌面。
 </p>
 
 <p align="center">简体中文 · <a href="README.en.md">English</a></p>
@@ -80,7 +80,7 @@ Posse 自己的大部分功能，就是作者在手机上随时随地给 agent �
 
 ### 会话历史
 
-六家 agent 的会话全文搜索，选中后在新终端里接着聊。
+五家 agent 的会话全文搜索，选中后在新终端里接着聊。
 
 </td>
 <td width="62%"><img src="docs/assets/readme/history.png" alt="会话历史" width="100%" /></td>
@@ -133,7 +133,6 @@ posse history search "重连"
 | [Cursor CLI](https://cursor.com/cli) | hooks | — |
 | [Grok Build](https://docs.x.ai/build/overview) | OSC 7501 + 终端标题 | — |
 | Antigravity (`agy`) | OSC 7501 + hooks | 飞书 |
-| [ZCode](https://github.com/zai-org/ZCode) | 插件 hooks | — |
 
 ## 工作方式
 

@@ -566,12 +566,18 @@ func (a *app) discussionAgentChoices() []string {
 	return slices.DeleteFunc(a.agentChoices(), func(name string) bool { return !agent.CanJoinDiscussion(name) })
 }
 
-// installedAgents 优先用常驻进程的安装检测结果。
+// installedAgents 优先用常驻进程的安装检测结果，按当前版本支持的 agent 过滤（保留服务端顺序及检测中/为空语义）。
 func (a *app) installedAgents() []string {
 	if a.daemon.Agents == nil {
 		return agent.FallbackAgents()
 	}
-	return a.daemon.Agents
+	out := make([]string, 0, len(a.daemon.Agents))
+	for _, name := range a.daemon.Agents {
+		if slices.Contains(agent.Known, name) {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // newAgentChoices 与新建工作区对话框的"同时启动"分段一一对应，0 是只建工作区。
@@ -1781,10 +1787,6 @@ func (a *app) attachView(id string) *termView {
 			}
 			png, _ := d.Read(transfer.PNG)
 			if len(png) == 0 {
-				if t.Agent == "zcode" {
-					// ZCode 的 Ctrl+V 会稍后重读系统剪贴板，无法绑定这次粘贴的内容。
-					return false
-				}
 				// 不是图片（比如复制的是文件），交给程序自己处理
 				v.term.Send([]byte{0x16})
 				return true

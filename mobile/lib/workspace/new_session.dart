@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 
 import '../app_state.dart';
@@ -68,12 +69,15 @@ class _NewSessionSheetState extends State<_NewSessionSheet> {
                 ? widget.model.worktrees.where((w) => w.isChat).firstOrNull
                 : _defaultWorktree());
 
+  List<String> _supportedAgents() =>
+      widget.model.agents.where(isSupportedAgent).toList(growable: false);
+
   /// 选中的 agent，null 是普通终端；没点过时跟着电脑给的列表选第一个。
-  late String? _agent = widget.model.agents.firstOrNull;
+  late String? _agent = _supportedAgents().firstOrNull;
   var _picked = false;
 
   /// 上次画的 agent 列表：用于同步列表增删并及时重画模型目录、能力与偏好变化。
-  late List<String> _shown = widget.model.agents;
+  late List<String> _shown = _supportedAgents();
   late PhoneRpc? _shownRpc = widget.model.rpc;
   late bool _supportsModels = widget.model.supportsModels;
   late bool _supportsChat = widget.model.supportsChat;
@@ -127,8 +131,8 @@ class _NewSessionSheetState extends State<_NewSessionSheet> {
 
   /// 监听电脑 agent 列表、工作区列表、连接切换、模型目录、能力与已保存偏好的变化；仅在相关数据变动时重画。
   void _modelChanged() {
-    final agents = widget.model.agents;
-    final agentsChanged = !identical(agents, _shown);
+    final agents = _supportedAgents();
+    final agentsChanged = !listEquals(agents, _shown);
     final rpcChanged = !identical(widget.model.rpc, _shownRpc);
     var nextAgent = _agent;
     if (agentsChanged) {
@@ -362,8 +366,7 @@ class _NewSessionSheetState extends State<_NewSessionSheet> {
         'worktree': row.id,
         if (_forChat) 'requireChat': true,
         'agent': ?_agent,
-        if (_agent != null && _agent != 'zcode' && prompt.isNotEmpty)
-          'agentPrompt': prompt,
+        if (_agent != null && prompt.isNotEmpty) 'agentPrompt': prompt,
       };
       if (_agent != null &&
           canConfigureAgentModel(_agent) &&
@@ -454,7 +457,7 @@ class _NewSessionSheetState extends State<_NewSessionSheet> {
       terminalId: terminal,
       agent: _agent,
     );
-    if (_agent == null || _agent == 'zcode') return fallback;
+    if (_agent == null) return fallback;
     final deadline = DateTime.now().add(const Duration(seconds: 4));
     var latest = fallback;
     while (DateTime.now().isBefore(deadline)) {
@@ -608,7 +611,7 @@ class _NewSessionSheetState extends State<_NewSessionSheet> {
               ),
             ),
             if (showModelSection) _buildModelConfig(context, c, l, ag),
-            if (ag != null && ag != 'zcode')
+            if (ag != null)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
                 child: TextField(
@@ -629,7 +632,7 @@ class _NewSessionSheetState extends State<_NewSessionSheet> {
                 child: Text(
                   _busy
                       ? l.sessionStarting
-                      : ag == null || ag == 'zcode'
+                      : ag == null
                       ? l.sessionOpenTerminal
                       : l.sessionStartChat(chatWho(l, 'assistant', ag)),
                 ),

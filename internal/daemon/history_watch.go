@@ -60,7 +60,7 @@ func (d *Daemon) historyWatchRoots() []string {
 	if err != nil {
 		return nil
 	}
-	return history.WatchDirs(home, d.zcodeDatabase())
+	return history.WatchDirs(home)
 }
 
 // watchHistoryDirs 在历史页开着时按完成后的间隔扫描会话目录树摘要（支持取消、条目预算与大目录自适应退避），
