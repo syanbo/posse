@@ -50,6 +50,9 @@ void main() {
       [for (final m in got.skip(1)) utf8.decode(m.data)],
       [for (var i = 0; i < 100; i++) 'm$i'],
     );
+    final rtt = conn.rtt;
+    expect(rtt, isNotNull);
+    expect(rtt!.inMicroseconds, greaterThan(0));
     conn.close();
   });
 

@@ -481,6 +481,11 @@ class AppLocalizationsZh extends AppLocalizations {
   String get deskConnectionSettings => '连接设置';
 
   @override
+  String deskDebugControlLatency(int ms) {
+    return '控制延迟 $ms ms';
+  }
+
+  @override
   String deskDebugDecode(String ms) {
     return '解码 $ms ms';
   }
@@ -513,6 +518,11 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String deskDebugRate(String bitrate, String bytes, String peak) {
     return '码率 $bitrate（$bytes）  峰值 $peak';
+  }
+
+  @override
+  String deskDebugStreamLatency(int ms) {
+    return '画面延迟 $ms ms';
   }
 
   @override

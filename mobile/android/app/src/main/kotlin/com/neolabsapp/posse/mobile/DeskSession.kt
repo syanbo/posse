@@ -1721,6 +1721,7 @@ class DeskSession(
         stats["parityRecovered"] = parityRecovered
         stats["silentDecoded"] = silentDecoded
         stats["rttMs"] = rtt * 1000.0
+        stats["hasMeasuredRtt"] = hasMeasuredRtt
         stats["width"] = width
         stats["height"] = height
         stats["video"] = gotVideo

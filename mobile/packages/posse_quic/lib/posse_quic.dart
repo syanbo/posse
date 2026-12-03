@@ -58,6 +58,9 @@ external int _send(int id, int type, Pointer<Uint8> data, int len);
 @Native<Void Function(Int64, Int32, Pointer<Utf8>)>(symbol: 'hq_close')
 external void _close(int id, int code, Pointer<Utf8> reason);
 
+@Native<Int64 Function(Int64)>(symbol: 'hq_rtt_us')
+external int _rttUs(int id);
+
 @Native<Uint64 Function()>(symbol: 'hq_engine_begin')
 external int _engineBegin();
 
@@ -346,6 +349,13 @@ class QuicConnection {
 
   /// 对方发来关闭帧时的关闭码，在 [messages] 结束之前就已经填好；别的原因断开时是 null。
   int? closeCode;
+
+  /// 底层 QUIC 连接维护的平滑 RTT（RFC 9002 SmoothedRTT）；未就绪或已断开时为空。
+  Duration? get rtt {
+    if (_done) return null;
+    final us = _rttUs(_id);
+    return us < 0 ? null : Duration(microseconds: us);
+  }
 
   void _event(int kind, Uint8List data) {
     switch (kind) {

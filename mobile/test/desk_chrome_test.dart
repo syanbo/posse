@@ -1320,6 +1320,107 @@ void main() {
       await _flushStreamCleanup(tester);
     });
   }
+
+  test('DeskStats parses UDP rttMs only when measured', () {
+    final initial = DeskStats.parse({'rttMs': 150.0, 'hasMeasuredRtt': false});
+    expect(initial.hasMeasuredRtt, isFalse);
+    expect(initial.rtt, isNull);
+
+    final legacy = DeskStats.parse({'rttMs': 42.0});
+    expect(legacy.hasMeasuredRtt, isFalse);
+    expect(legacy.rtt, isNull);
+
+    final measured = DeskStats.parse({'rttMs': 28.6, 'hasMeasuredRtt': true});
+    expect(measured.hasMeasuredRtt, isTrue);
+    expect(measured.rtt, const Duration(milliseconds: 29));
+  });
+
+  testWidgets(
+    'desk status pill and debug panel prefer throttled UDP stream RTT',
+    (tester) async {
+      addTearDown(tester.view.reset);
+      _surface(tester, const Size(800, 400), FakeViewPadding.zero);
+      _mockDeskChannels(tester);
+      final rpc = _DeskRpc();
+      final receiver = _DeskReceiver();
+      final model = _DeskModel(
+        rpc,
+        latencyOverride: const Duration(milliseconds: 95),
+      );
+      addTearDown(model.dispose);
+      addTearDown(receiver.frames.close);
+      addTearDown(rpc.frames.close);
+      model.updateSettings((s) => s.deskGesturesSeen = true);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          home: DeskPage(model: model, receiver: receiver),
+        ),
+      );
+      await tester.pump();
+      // 未收到有效 UDP RTT 时回退主控延迟
+      receiver.frames.add(
+        const DeskStats(
+          video: true,
+          width: 1600,
+          height: 900,
+          rttMs: 150,
+          hasMeasuredRtt: false,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('95ms'), findsOneWidget);
+
+      // 首次收到有效 UDP RTT 立刻展示，并覆盖主控延迟
+      receiver.frames.add(
+        const DeskStats(
+          video: true,
+          width: 1600,
+          height: 900,
+          rttMs: 28.4,
+          hasMeasuredRtt: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('28ms'), findsOneWidget);
+
+      // 1 秒内再次上报保持节流不跳动
+      receiver.frames.add(
+        const DeskStats(
+          video: true,
+          width: 1600,
+          height: 900,
+          rttMs: 64.0,
+          hasMeasuredRtt: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('28ms'), findsOneWidget);
+
+      // 打开详情面板核验同时展示画面延迟与控制延迟
+      await tester.tap(find.byKey(const Key('desk-status')));
+      await tester.pumpAndSettle();
+      expect(find.text(zh.deskDebugStreamLatency(28)), findsOneWidget);
+      expect(find.text(zh.deskDebugControlLatency(95)), findsOneWidget);
+
+      // 原生会话重置 hasMeasuredRtt=false 时应清空旧画面延迟并回退主控延迟
+      receiver.frames.add(
+        const DeskStats(
+          video: true,
+          width: 1600,
+          height: 900,
+          rttMs: 150,
+          hasMeasuredRtt: false,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('95ms'), findsOneWidget);
+      expect(find.text(zh.chatLatencyLabel(95)), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _flushStreamCleanup(tester);
+    },
+  );
 }
 
 Future<void> _flushStreamCleanup(WidgetTester tester) async {
@@ -1409,11 +1510,16 @@ class _DeskRpc implements PhoneRpc {
 }
 
 class _DeskModel extends PosseAppModel {
-  _DeskModel(this.rpc)
+  _DeskModel(this.rpc, {this.latencyOverride})
     : super(store: MemoryPairingStore(), settingsStore: MemorySettingsStore());
 
   @override
   final PhoneRpc rpc;
+
+  final Duration? latencyOverride;
+
+  @override
+  Duration? get latency => latencyOverride ?? super.latency;
 
   @override
   String get connectedUrl => 'ws://127.0.0.1:6789';

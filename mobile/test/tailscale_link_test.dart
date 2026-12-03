@@ -879,6 +879,8 @@ class _SlowCloseSocket implements ByteSocket {
   @override
   int? get closeCode => _inner.closeCode;
   @override
+  Duration? get transportRtt => _inner.transportRtt;
+  @override
   Future<void> close() async {
     await _gate;
     await _inner.close();
@@ -897,6 +899,8 @@ class _TrackCloseSocket implements ByteSocket {
   Future<void> sendBinary(Uint8List bytes) => _inner.sendBinary(bytes);
   @override
   int? get closeCode => _inner.closeCode;
+  @override
+  Duration? get transportRtt => _inner.transportRtt;
   @override
   Future<void> close() async {
     _onClose();

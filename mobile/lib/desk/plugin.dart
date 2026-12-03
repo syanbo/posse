@@ -17,6 +17,8 @@ class DeskStats {
     this.loss = 0,
     this.decodeMs = 0,
     this.recoveries = 0,
+    this.rttMs = 0,
+    this.hasMeasuredRtt = false,
     this.width = 0,
     this.height = 0,
     this.video = false,
@@ -40,6 +42,16 @@ class DeskStats {
   final int loss;
   final double decodeMs;
   final int recoveries;
+
+  /// UDP 视频流通道测得的往返延迟（毫秒）；仅 [hasMeasuredRtt] 为真时有效。
+  final double rttMs;
+  final bool hasMeasuredRtt;
+
+  /// 视频流自身测得的往返延迟；尚未收到有效回显时为空。
+  Duration? get rtt => hasMeasuredRtt && rttMs.isFinite && rttMs >= 0
+      ? Duration(milliseconds: rttMs.round())
+      : null;
+
   final int width;
   final int height;
   final bool video;
@@ -69,6 +81,8 @@ class DeskStats {
       loss: i(map['loss']),
       decodeMs: n(map['decodeMs']),
       recoveries: i(map['recoveries']),
+      rttMs: n(map['rttMs']),
+      hasMeasuredRtt: map['hasMeasuredRtt'] == true,
       width: i(map['width']),
       height: i(map['height']),
       video: map['video'] == true,

@@ -156,7 +156,15 @@ class PosseLink {
 
   /// 测延迟的间隔和每次等多久，测试里改小。
   Duration latencyInterval = const Duration(seconds: 5);
-  Duration latencyTimeout = const Duration(seconds: 5);
+  Duration latencyBackgroundInterval = const Duration(seconds: 8);
+  Duration latencyTimeout = const Duration(seconds: 3);
+  var _foreground = true;
+
+  /// App 前后台切换：同步调整延迟探测节拍（后台拉长 ping 间隔，省电并避免频繁唤醒基带）。
+  void setForeground(bool foreground) {
+    _foreground = foreground;
+    meter?.setForeground(foreground);
+  }
 
   /// 这次连上的是配对码里的哪个地址（几个地址同时试，先握手成功的那个）。
   String? url;
@@ -369,6 +377,7 @@ class PosseLink {
     final latest = LatencyMeter(
       won.value,
       interval: latencyInterval,
+      backgroundInterval: latencyBackgroundInterval,
       timeout: latencyTimeout,
       onChange: () {
         if (identical(rpc, won.value)) {
@@ -376,6 +385,10 @@ class PosseLink {
         }
       },
     );
+    latest.setForeground(_foreground);
+    won.value.onCallLag = () {
+      if (identical(rpc, won.value)) latest.nudge();
+    };
     meter = latest..start();
     lastError = null;
     if (!_ready.isClosed) _ready.add(won.value);
@@ -414,8 +427,12 @@ class PosseLink {
           prev?.relay != next.relay ||
           prev?.addr != next.addr ||
           prev?.peerRelay != next.peerRelay) {
+        final modeChanged =
+            prev != null &&
+            (prev.isDerp != next.isDerp || prev.isDirect != next.isDirect);
         peerRoute = next;
         onPeerRoute?.call();
+        if (modeChanged) meter?.resetSamples();
       }
     } catch (_) {}
   }

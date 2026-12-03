@@ -297,6 +297,27 @@ func hq_send(id C.int64_t, typ C.int32_t, data *C.uint8_t, n C.int32_t) C.int32_
 	}
 }
 
+// hq_rtt_us 返回当前 QUIC 连接的传输层平滑 RTT（微秒）；连接未就绪、已关闭或无有效样本时返回 -1。
+//
+//export hq_rtt_us
+func hq_rtt_us(id C.int64_t) C.int64_t {
+	e := lookup(id)
+	if e == nil {
+		return -1
+	}
+	e.mu.Lock()
+	c, closed := e.c, e.closed
+	e.mu.Unlock()
+	if c == nil || closed {
+		return -1
+	}
+	smoothed, _, _, ok := c.RTTStats()
+	if !ok {
+		return -1
+	}
+	return C.int64_t(smoothed.Microseconds())
+}
+
 // hq_close 排在已经交出去的消息后面发关闭帧；还在拨号就取消。
 //
 //export hq_close

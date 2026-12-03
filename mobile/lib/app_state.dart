@@ -1413,6 +1413,7 @@ class PosseAppModel extends ChangeNotifier {
       created.onPeerRoute = () {
         if (gen == _connectGen && identical(link, created)) notifyListeners();
       };
+      created.setForeground(_foreground);
       _connectingLink = created;
       if (cancelToken != null) {
         onCancelDirect = () {
@@ -2476,9 +2477,12 @@ class PosseAppModel extends ChangeNotifier {
     }
   }
 
-  /// App 到了前台或后台，告诉电脑：前台时电脑不推（首页自己会显示），后台时照常推。
+  var _foreground = true;
+
+  /// App 到了前台或后台：同步切换延迟探测节拍，并告诉电脑前台不推、后台照常推（同时对齐服务端后台静默阈值）。
   void presence({required bool foreground}) {
-    if (push == null) return;
+    _foreground = foreground;
+    link?.setForeground(foreground);
     unawaited(
       rpc
           ?.call('posse.push.presence', {'foreground': foreground})

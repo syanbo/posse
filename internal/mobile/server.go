@@ -750,7 +750,11 @@ func (c *conn) write(seal func() (websocket.MessageType, []byte)) error {
 		if ctx.Err() != nil {
 			return
 		}
-		if quiet := time.Since(time.Unix(0, c.lastRead.Load())); quiet >= stallQuiet {
+		limit := stallQuiet
+		if c.background.Load() {
+			limit = stallQuietBackground
+		}
+		if quiet := time.Since(time.Unix(0, c.lastRead.Load())); quiet >= limit {
 			log.Printf("mobile: write blocked for %v and nothing from the phone for %v, dropping the connection",
 				time.Since(got).Round(time.Millisecond), quiet.Round(time.Second))
 			cancel()
@@ -778,10 +782,11 @@ func writeTimeout(n int) time.Duration {
 // 一条消息写了 stallWrite 还没写完、手机也有 stallQuiet 没发任何东西来，就当连接已经死了（手机被挂起、
 // 换了网络），马上断开让它重连，不等到 writeTimeout：发送是串行的，卡住的这条后面所有消息都在等。
 // 只看写得久会误伤慢线路：经隧道的 TCP 积着大块数据时，小消息也要写几秒。活着的手机不会安静这么久：
-// 手机每 5 秒 ping 一次
+// 活着的手机不会安静这么久：前台每 5 秒 ping 一次，后台保活放宽到 stallQuietBackground
 var (
-	stallWrite = 3 * time.Second
-	stallQuiet = 10 * time.Second
+	stallWrite           = 3 * time.Second
+	stallQuiet           = 10 * time.Second
+	stallQuietBackground = 25 * time.Second
 )
 
 type request struct {

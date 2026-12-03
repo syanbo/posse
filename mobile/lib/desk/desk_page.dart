@@ -152,6 +152,11 @@ class _DeskPageState extends State<DeskPage>
   final _statsTick = ValueNotifier<DeskStats>(const DeskStats());
   DeskStats _stats = const DeskStats();
 
+  /// 视频流自身测得的延迟（经 1 秒节流，避免 200 ms 统计频次下数字跳动）；空时回退主控延迟。
+  Duration? _deskLatency;
+  DateTime? _deskLatencyAt;
+  static const _deskLatencyRefresh = Duration(seconds: 1);
+
   /// 这次接收已经请 Mac 打过洞了：每次开接收只打一次，打不通就一直走中转。
   bool _punchAsked = false;
 
@@ -961,6 +966,19 @@ class _DeskPageState extends State<DeskPage>
         stats.height != _stats.height ||
         stats.view != _stats.view;
     _stats = stats;
+    final streamRtt = stats.rtt;
+    if (streamRtt == null) {
+      _deskLatency = null;
+      _deskLatencyAt = null;
+    } else {
+      final now = DateTime.now();
+      if (_deskLatency == null ||
+          _deskLatencyAt == null ||
+          now.difference(_deskLatencyAt!) >= _deskLatencyRefresh) {
+        _deskLatency = streamRtt;
+        _deskLatencyAt = now;
+      }
+    }
     _statsTick.value = stats;
     if (stats.video) _consecutiveFails = 0;
     if (relayout) setState(() {});
@@ -1086,6 +1104,8 @@ class _DeskPageState extends State<DeskPage>
     _rpcNow = rpc;
     _hostNow = host;
     _stats = const DeskStats();
+    _deskLatency = null;
+    _deskLatencyAt = null;
     _statsTick.value = const DeskStats();
     setState(() {
       // 可能换了一台电脑，等这次订阅报来的屏
@@ -2603,7 +2623,7 @@ class _DeskPageState extends State<DeskPage>
     builder: (context, _) => ValueListenableBuilder<DeskStats>(
       valueListenable: _statsTick,
       builder: (context, stats, _) => DeskStatusPill(
-        latency: widget.model.latency,
+        latency: _deskLatency ?? widget.model.latency,
         unresponsive: widget.model.unresponsive,
         reconnecting: _reconnecting,
         detailsOpen: _debugOpen,
@@ -3172,14 +3192,23 @@ class _DeskPageState extends State<DeskPage>
   Widget _debugPanel(PosseColors colors, DeskStats stats) {
     final view = _gestures.viewport;
     final l = context.l10n;
-    final delay = widget.model.latency;
-    final latency = _reconnecting
-        ? l.deskReconnecting
-        : widget.model.unresponsive
-        ? l.chatLatencyUnresponsiveLabel
-        : delay == null
-        ? null
-        : l.chatLatencyLabel(delay.inMilliseconds);
+    final streamDelay = _deskLatency;
+    final controlDelay = widget.model.latency;
+    final latencyLines = <String>[];
+    if (_reconnecting) {
+      latencyLines.add(l.deskReconnecting);
+    } else if (widget.model.unresponsive) {
+      latencyLines.add(l.chatLatencyUnresponsiveLabel);
+    } else if (streamDelay != null) {
+      latencyLines.add(l.deskDebugStreamLatency(streamDelay.inMilliseconds));
+      if (controlDelay != null) {
+        latencyLines.add(
+          l.deskDebugControlLatency(controlDelay.inMilliseconds),
+        );
+      }
+    } else if (controlDelay != null) {
+      latencyLines.add(l.chatLatencyLabel(controlDelay.inMilliseconds));
+    }
     final headline = l.deskDebugHeadline(
       deskFpsLabel(l, stats.fps, video: stats.video, still: stats.still),
       stats.received.toStringAsFixed(0),
@@ -3205,7 +3234,7 @@ class _DeskPageState extends State<DeskPage>
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (latency != null) Text(latency),
+                for (final line in latencyLines) Text(line),
                 Text(headline),
                 Text(rate),
                 Text(l.deskDebugLoss('${stats.loss}')),

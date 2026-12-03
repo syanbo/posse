@@ -71,3 +71,37 @@ func TestStalledWriteDropsOnlyASilentPhone(t *testing.T) {
 		t.Fatalf("err %v after %v", err, time.Since(start))
 	}
 }
+
+func TestStalledWriteBackgroundQuietLimit(t *testing.T) {
+	oldWrite, oldQuiet, oldBg := stallWrite, stallQuiet, stallQuietBackground
+	stallWrite, stallQuiet, stallQuietBackground = 40*time.Millisecond, 120*time.Millisecond, 400*time.Millisecond
+	t.Cleanup(func() {
+		stallWrite, stallQuiet, stallQuietBackground = oldWrite, oldQuiet, oldBg
+	})
+	seal := func() []byte { return []byte("x") }
+
+	// 后台连接安静时间超过前台阈值（120ms）但未超过后台阈值（400ms）时，不应立即断开；
+	// 超过后台阈值后才断开
+	c := &conn{ctx: context.Background(), ws: stuckWire{}}
+	c.background.Store(true)
+	c.lastRead.Store(time.Now().Add(-200 * time.Millisecond).UnixNano())
+	done := make(chan error, 1)
+	go func() {
+		done <- c.write(func() (websocket.MessageType, []byte) { return websocket.MessageText, seal() })
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("dropped background phone before stallQuietBackground: %v", err)
+	case <-time.After(120 * time.Millisecond):
+	}
+	// 超过后台阈值后在下一次检查断开
+	c.lastRead.Store(time.Now().Add(-time.Second).UnixNano())
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected error after background quiet exceeded")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("background silent phone not dropped")
+	}
+}

@@ -27,6 +27,9 @@ abstract class ByteSocket {
 
   /// 对方关连接时给的关闭码，[events] 结束后读；不知道时是 null。
   int? get closeCode;
+
+  /// 底层传输（如 QUIC）自身维护的平滑 RTT；不支持的传输（WebSocket、内存管道）为空。
+  Duration? get transportRtt => null;
 }
 
 class WebSocketByteSocket implements ByteSocket {
@@ -75,6 +78,9 @@ class WebSocketByteSocket implements ByteSocket {
 
   @override
   int? get closeCode => _channel.closeCode;
+
+  @override
+  Duration? get transportRtt => null;
 }
 
 /// 测试里把两端接在一起。一边 send，另一边的 events 收到。
@@ -120,6 +126,9 @@ class PipeSocket implements ByteSocket {
 
   @override
   int? closeCode;
+
+  @override
+  Duration? transportRtt;
 }
 
 (PipeSocket, PipeSocket) pipePair() {

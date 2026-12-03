@@ -637,7 +637,7 @@ void main() {
                   throw const SocketException('No route to host');
                 }
                 final (client, host) = pipePair();
-                unawaited(_host(host, hostKeys, 'tok'));
+                unawaited(_host(host, hostKeys, 'tok', stay: true));
                 return client;
               },
             )
@@ -679,7 +679,7 @@ void main() {
               connect: (url, cancel) async {
                 if (prompt) throw const SocketException('No route to host');
                 final (client, host) = pipePair();
-                unawaited(_host(host, hostKeys, 'tok'));
+                unawaited(_host(host, hostKeys, 'tok', stay: true));
                 return client;
               },
             )
@@ -705,7 +705,7 @@ void main() {
               connect: (url, cancel) async {
                 attempts++;
                 final (client, host) = pipePair();
-                unawaited(_host(host, hostKeys, 'tok'));
+                unawaited(_host(host, hostKeys, 'tok', stay: true));
                 return client;
               },
             )
@@ -730,7 +730,7 @@ void main() {
                 attempts++;
                 if (down) throw const SocketException('Connection refused');
                 final (client, host) = pipePair();
-                unawaited(_host(host, hostKeys, 'tok'));
+                unawaited(_host(host, hostKeys, 'tok', stay: true));
                 return client;
               },
             )
@@ -938,7 +938,7 @@ void main() {
             tried.add(url);
             if (url.contains('203.0.113.9')) throw StateError('relay down');
             final (client, host) = pipePair();
-            unawaited(_host(host, hostKeys, 'tok', quic: quicInfo));
+            unawaited(_host(host, hostKeys, 'tok', quic: quicInfo, stay: true));
             return client;
           },
         );

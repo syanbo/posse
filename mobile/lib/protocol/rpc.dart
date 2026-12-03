@@ -123,6 +123,15 @@ class PhoneRpc {
 
   /// 收到过几个请求的回复（不算订阅推送）。测延迟时用它判断电脑还在不在处理请求。
   var repliesReceived = 0;
+
+  /// 底层传输提供的平滑 RTT（如 QUIC SmoothedRTT），不支持时为空。
+  Duration? get transportRtt => socket.transportRtt;
+
+  /// 普通交互请求超过 [callLagThreshold] 仍无任何回复时回调，供延迟测量器提前探活。
+  void Function()? onCallLag;
+
+  /// 触发 [onCallLag] 的等待阈值。
+  Duration callLagThreshold = const Duration(seconds: 2);
   var _closed = false;
   var _ended = false;
   var _unexpectedLoss = false;
@@ -175,21 +184,40 @@ class PhoneRpc {
     if (timeout > const Duration(seconds: 20)) {
       _longWaits.add(id);
     }
+    Timer? lagTimer;
+    if (onCallLag != null &&
+        method != 'runtime.ping' &&
+        timeout <= const Duration(seconds: 20) &&
+        timeout > callLagThreshold) {
+      final repliesAtStart = repliesReceived;
+      lagTimer = Timer(callLagThreshold, () {
+        if (!_closed &&
+            !waiter.isCompleted &&
+            repliesReceived == repliesAtStart) {
+          onCallLag?.call();
+        }
+      });
+    }
     try {
       await _sendRequest(id, method, params);
     } catch (error) {
+      lagTimer?.cancel();
       _wait.remove(id);
       _longWaits.remove(id);
       rethrow;
     }
-    return waiter.future.timeout(
-      timeout,
-      onTimeout: () {
-        _wait.remove(id);
-        _longWaits.remove(id);
-        throw TimeoutException(method);
-      },
-    );
+    try {
+      return await waiter.future.timeout(
+        timeout,
+        onTimeout: () {
+          _wait.remove(id);
+          _longWaits.remove(id);
+          throw TimeoutException(method);
+        },
+      );
+    } finally {
+      lagTimer?.cancel();
+    }
   }
 
   Future<RpcStream> subscribe(

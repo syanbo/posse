@@ -295,6 +295,19 @@ func (c *Conn) Context() context.Context { return c.qc.Context() }
 
 func (c *Conn) RemoteAddr() net.Addr { return c.qc.RemoteAddr() }
 
+// RTTStats 返回 QUIC 传输层维护的 RTT 统计（RFC 9002 SmoothedRTT / LatestRTT / MinRTT）。
+// 连接尚未拿到有效样本或已无效时 ok 为 false。
+func (c *Conn) RTTStats() (smoothed, latest, min time.Duration, ok bool) {
+	if c == nil || c.qc == nil {
+		return 0, 0, 0, false
+	}
+	st := c.qc.ConnectionStats()
+	if st.SmoothedRTT <= 0 {
+		return 0, 0, 0, false
+	}
+	return st.SmoothedRTT, st.LatestRTT, st.MinRTT, true
+}
+
 // Close 排在正在写的那条后面发关闭帧、关流，等对方关连接（最多 2 秒）再自己关。不阻塞；
 // 之后的 Write 返回 ErrClosing。
 func (c *Conn) Close(code uint16, reason string) {

@@ -629,6 +629,15 @@
   "@deskConnectionSettings": {
     "description": "Remote Desktop › connection settings sheet: title."
   },
+  "deskDebugControlLatency": "Control latency {ms} ms",
+  "@deskDebugControlLatency": {
+    "description": "Remote Desktop › debug panel: control RPC round-trip latency in milliseconds.",
+    "placeholders": {
+      "ms": {
+        "type": "int"
+      }
+    }
+  },
   "deskDebugDecode": "Decode {ms} ms",
   "@deskDebugDecode": {
     "description": "Remote Desktop › debug panel: decode time.",
@@ -701,6 +710,15 @@
       },
       "peak": {
         "type": "String"
+      }
+    }
+  },
+  "deskDebugStreamLatency": "Stream latency {ms} ms",
+  "@deskDebugStreamLatency": {
+    "description": "Remote Desktop › debug panel: UDP video stream round-trip latency in milliseconds.",
+    "placeholders": {
+      "ms": {
+        "type": "int"
       }
     }
   },

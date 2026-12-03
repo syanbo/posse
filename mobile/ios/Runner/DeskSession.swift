@@ -1758,6 +1758,7 @@ final class DeskSession {
       "parityRecovered": parityRecovered,
       "silentDecoded": silentDecoded,
       "rttMs": rtt * 1000.0,
+      "hasMeasuredRtt": hasMeasuredRtt,
       "width": width,
       "height": height,
       "video": gotVideo,

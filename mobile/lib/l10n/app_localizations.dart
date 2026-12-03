@@ -878,6 +878,12 @@ abstract class AppLocalizations {
   /// **'Connection Settings'**
   String get deskConnectionSettings;
 
+  /// Remote Desktop › debug panel: control RPC round-trip latency in milliseconds.
+  ///
+  /// In en, this message translates to:
+  /// **'Control latency {ms} ms'**
+  String deskDebugControlLatency(int ms);
+
   /// Remote Desktop › debug panel: decode time.
   ///
   /// In en, this message translates to:
@@ -919,6 +925,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Bitrate {bitrate} ({bytes})  peak {peak}'**
   String deskDebugRate(String bitrate, String bytes, String peak);
+
+  /// Remote Desktop › debug panel: UDP video stream round-trip latency in milliseconds.
+  ///
+  /// In en, this message translates to:
+  /// **'Stream latency {ms} ms'**
+  String deskDebugStreamLatency(int ms);
 
   /// Remote Desktop › debug panel: viewport.
   ///

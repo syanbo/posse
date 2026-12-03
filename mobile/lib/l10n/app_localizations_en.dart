@@ -504,6 +504,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String get deskConnectionSettings => 'Connection Settings';
 
   @override
+  String deskDebugControlLatency(int ms) {
+    return 'Control latency $ms ms';
+  }
+
+  @override
   String deskDebugDecode(String ms) {
     return 'Decode $ms ms';
   }
@@ -536,6 +541,11 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String deskDebugRate(String bitrate, String bytes, String peak) {
     return 'Bitrate $bitrate ($bytes)  peak $peak';
+  }
+
+  @override
+  String deskDebugStreamLatency(int ms) {
+    return 'Stream latency $ms ms';
   }
 
   @override

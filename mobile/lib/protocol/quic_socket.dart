@@ -149,6 +149,9 @@ class QuicByteSocket implements ByteSocket {
 
   @override
   int? get closeCode => _conn.closeCode;
+
+  @override
+  Duration? get transportRtt => _conn.rtt;
 }
 
 /// [QuicPuncher] 的实现，见 [QuicConnection.prepare]。

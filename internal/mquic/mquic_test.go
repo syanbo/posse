@@ -88,6 +88,13 @@ func TestDialOverCustomPacketConn(t *testing.T) {
 	if typ != Text || string(got) != "echo:hello" {
 		t.Fatalf("got (%d, %q), want (%d, %q)", typ, got, Text, "echo:hello")
 	}
+	if smoothed, latest, minRTT, ok := c.RTTStats(); !ok || smoothed <= 0 || latest <= 0 || minRTT <= 0 {
+		t.Fatalf("RTTStats() = (%v, %v, %v, %v), want positive ok=true", smoothed, latest, minRTT, ok)
+	}
+	var nilConn *Conn
+	if _, _, _, ok := nilConn.RTTStats(); ok {
+		t.Fatal("nil Conn RTTStats() should return ok=false")
+	}
 	if err := <-srvErr; err != nil {
 		t.Fatalf("server err: %v", err)
 	}

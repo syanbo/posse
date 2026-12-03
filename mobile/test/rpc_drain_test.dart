@@ -25,6 +25,8 @@ class _Socket implements ByteSocket {
   Future<void> close() async => closed = true;
   @override
   int? get closeCode => null;
+  @override
+  Duration? get transportRtt => null;
 }
 
 Uint8List _key(int seed) => Uint8List.fromList(List.filled(32, seed));
