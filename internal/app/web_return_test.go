@@ -3,8 +3,11 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -560,6 +563,54 @@ func TestWebTabSplitBackgroundReuseDoesNotStealFocusPane(t *testing.T) {
 	}
 	if a.cols[1].active != docKey(wd) || wd.web.url != "https://new.example" || wd.web.returnKey != "t2" {
 		t.Fatalf("right pane reuse state wrong: col1=%q url=%q ret=%q", a.cols[1].active, wd.web.url, wd.web.returnKey)
+	}
+
+	// 在右格网页标签获焦时，点击侧栏左格会话应把键盘焦点交回左格终端，直接键入字符能进入左格终端。
+	a2 := previewApp(t)
+	offlineClient(t, a2)
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done) })
+	conn := &captureTermConn{done: done, wrote: make(chan struct{}, 8)}
+	light, dark := terminalThemes()
+	tm, err := terminal.New(terminal.Options{Conn: conn, Font: terminal.Font{Family: termFontFamily, Size: defaultFontSize}, Theme: light, DarkTheme: dark})
+	if err != nil {
+		t.Skip("terminal unavailable:", err)
+	}
+	t.Cleanup(func() { tm.Close() })
+	w2 := &a2.workspaces[0]
+	a2.selected = w2.ID
+	t1 := w2.Terminals[0]
+	a2.panes = [maxColumns]*termView{{id: t1.ID, term: tm, attached: time.Now()}}
+	a2.activeTerm[w2.ID] = t1.ID
+	a2.openNewWeb(w2)
+	blankDoc := a2.files[w2.ID].cur
+	blankDoc.focus = true
+	a2.state.Panes = map[string]layoutState{
+		w2.ID: twoCols([]string{t1.ID}, []string{docKey(blankDoc)}, 1),
+	}
+	tt := newTester(a2.build, 1200, 760)
+	tt.Frame()
+	if !a2.filesActive(w2) || !a2.splitShown() || a2.pane != 1 {
+		t.Fatalf("setup before sidebar click: active=%q split=%v pane=%d cols=%+v", a2.activeTerm[w2.ID], a2.splitShown(), a2.pane, a2.cols)
+	}
+	r, ok := tt.Find("重写 posse 界面")
+	if !ok || r.X > 300 {
+		t.Fatalf("sidebar row not found: %v %v", r, ok)
+	}
+	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+	tt.Frame()
+	if a2.activeTerm[w2.ID] != t1.ID || a2.pane != 0 {
+		t.Fatalf("clicking sidebar session from split web tab failed: active=%q pane=%d", a2.activeTerm[w2.ID], a2.pane)
+	}
+	tt.Type("AFTERD2")
+	tt.Frame()
+	select {
+	case <-conn.wrote:
+	case <-time.After(time.Second):
+		t.Fatal("left terminal did not receive keyboard input after clicking sidebar session")
+	}
+	if !strings.Contains(conn.String(), "AFTERD2") {
+		t.Fatalf("left terminal received %q, want AFTERD2", conn.String())
 	}
 }
 

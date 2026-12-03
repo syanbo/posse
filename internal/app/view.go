@@ -1281,7 +1281,7 @@ func (a *app) navSession(c *ui.Context, w workspace, term terminalInfo, selected
 				*open = !*open || !viewing
 			}
 			a.selected = w.ID
-			a.activeTerm[w.ID] = term.ID
+			a.selectKey(&w, term.ID, true)
 			if shadow {
 				a.revealSel = true
 			}
