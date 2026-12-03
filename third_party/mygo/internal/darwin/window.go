@@ -146,10 +146,11 @@ type window struct {
 	// picture, as its pipScript last said.
 	pipActive bool
 	// Posse：缓存上次 PlaceWebViews 写入的 clip/web 矩形与宿主高度，避免每帧重复 setFrame: 干扰 WKWebView 滚动。
-	placedClip  NSRect
-	placedWeb   NSRect
-	placedHostH float64
-	placedValid bool
+	placedClip     NSRect
+	placedWeb      NSRect
+	placedHostH    float64
+	placedValid    bool
+	shieldTracking id // Posse：Blank 隐私遮罩窗的 NSTrackingArea
 }
 
 func (b *Backend) NewWindow(o *platform.WindowOptions, h platform.WindowHandler) (platform.Window, error) {
@@ -166,6 +167,10 @@ func (w *window) create() {
 
 	if o.Flyout != nil {
 		w.createFlyout()
+		return
+	}
+	if o.ScreenShield {
+		w.createScreenShield()
 		return
 	}
 	style := uint(styleTitled)
@@ -729,6 +734,7 @@ func (w *window) cleanup() {
 	if w.surface != nil {
 		w.surface.destroy()
 	}
+	w.cleanupScreenShield()
 	release(w.effect)
 	release(w.web)
 	release(w.view)
@@ -865,6 +871,10 @@ func (w *window) Show() {
 	}
 	if w.opts.Flyout != nil {
 		w.showFlyout(w.flyout.Focusable)
+		return
+	}
+	if w.opts.ScreenShield {
+		w.showScreenShield(true)
 		return
 	}
 	if w.parent != nil && w.opts.Modal && !w.sheet {
@@ -1033,6 +1043,10 @@ func (w *window) ShowInactive() {
 		w.showFlyout(false)
 		return
 	}
+	if w.opts.ScreenShield {
+		w.showScreenShield(false)
+		return
+	}
 	w.showAboveParent(false)
 }
 
@@ -1073,6 +1087,10 @@ func (w *window) Focus() {
 	}
 	if w.opts.Flyout != nil {
 		w.Show() // the key window only when it takes the keyboard
+		return
+	}
+	if w.opts.ScreenShield {
+		w.showScreenShield(true)
 		return
 	}
 	w.hiddenWithParent = false
@@ -1796,6 +1814,10 @@ func (w *window) IsDevToolsOpened() bool {
 }
 
 func (w *window) CapturePage(cb func([]byte, error)) {
+	if w.web == 0 {
+		cb(nil, errors.New("mygo: window has no web page"))
+		return
+	}
 	withPool(func() {
 		blk := newBlock(func(_ objc.Block, img id, err id) {
 			if err != 0 || img == 0 {
@@ -2039,6 +2061,7 @@ func registerWindowClasses() {
 	})
 
 	registerClipViewClass()
+	registerScreenShieldClasses()
 	classDef("MyGoWebView", "WKWebView", nil, append(append(webViewMethods(), contextMenuMethods()...), []objc.MethodDef{
 		method("mouseDown:", func(self id, cmd objc.SEL, ev id) {
 			if w := theBackend.byWebView[self]; w != nil {

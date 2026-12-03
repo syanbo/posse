@@ -79,6 +79,14 @@ func webDrawerMin() float32                { return sz(130) }
 func webDrawerMax() float32                { return sz(460) }
 func webFindInputWidth() float32           { return sz(200) }
 func webProgressBarHeight() float32        { return 2 }
+func fsScreenSaverClock() float32          { return sz(64) }
+func screenSaverPanelWidth() float32       { return sz(420) }
+func screenSaverPanelHeight() float32      { return sz(240) }
+func screenSaverInputWidth() float32       { return sz(228) }
+func screenSaverPillHeight() float32       { return sz(34) }
+func screenSaverSubmitBox() float32        { return sz(22) }
+func screenSaverHintHeight() float32       { return sz(20) }
+func screenSaverLockIcon() float32         { return sz(20) }
 
 // miniBox 是标签、文件行里的小按钮（关闭、继续），放 fsSmall 的图标。
 func miniBox() float32 { return iconSize + 4 }
@@ -98,6 +106,7 @@ var (
 	fsCode  float32 // 作为一行主要内容的等宽字（分支名、版本号）：比正文小一号看起来才一样大
 
 	fwBody, fwMedium, fwBold int
+	fwClock                  = 300
 )
 
 const (
@@ -266,9 +275,19 @@ func mermaidStyle(t *ui.Theme) diagram.Style {
 
 // white、black 和 qrMuted 是不随主题变的颜色：品牌色块、勾选框里的对勾、二维码的白底及说明文字。
 var (
-	white   = ui.Hex("#FFFFFF")
-	black   = ui.Hex("#000000")
-	qrMuted = ui.Hex("#6B6966")
+	white                      = ui.Hex("#FFFFFF")
+	black                      = ui.Hex("#000000")
+	qrMuted                    = ui.Hex("#6B6966")
+	screenSaverClockFg         = ui.Hex("#98989D")
+	screenSaverHintFg          = ui.Hex("#71717A")
+	screenSaverPillBg          = ui.Hex("#161618")
+	screenSaverPillHoverBg     = ui.Hex("#202024")
+	screenSaverPillBorder      = ui.Hex("#2A2A2E")
+	screenSaverPillFocusBorder = ui.Hex("#45454B")
+	screenSaverSubmitReadyBg   = ui.Hex("#D4D4D8")
+	screenSaverSubmitHoverBg   = ui.Hex("#F4F4F5")
+	screenSaverErrFg           = ui.Hex("#E57373")
+	screenSaverErrBorder       = ui.Hex("#6E3232")
 )
 
 // resolvedThemeSet 是主线程渲染与后台轮询协程共享的不可变主题快照（经 atomic.Pointer 无锁读取）。

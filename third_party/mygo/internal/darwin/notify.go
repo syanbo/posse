@@ -67,6 +67,11 @@ func registerNotificationDelegate() {
 	}
 	classDef("MyGoNotificationDelegate", "NSObject", []string{"UNUserNotificationCenterDelegate"}, []objc.MethodDef{
 		method("userNotificationCenter:willPresentNotification:withCompletionHandler:", func(self id, _ objc.SEL, center, n id, handler uintptr) {
+			// Posse：全屏隐私屏保开启期间抑制前台通知横幅与声音，防止敏感标题浮在黑屏上。
+			if screenShieldPresentationOn {
+				callBlock(handler, 0)
+				return
+			}
 			// Show banners even while the app is in the foreground.
 			callBlock(handler, 1<<1|1<<3|1<<4) // sound | list | banner
 		}),
@@ -153,6 +158,12 @@ func (b *Backend) ShowNotification(n *platform.Notification, done func(error)) {
 // trigger is nil, which shows it at once.
 func (b *Backend) addNotification(n *platform.Notification, done func(error)) {
 	b.cancelPreparingNotification(n.ID)
+	if screenShieldPresentationOn {
+		if done != nil {
+			done(nil)
+		}
+		return
+	}
 	withPool(func() {
 		content := autorelease(alloc("UNMutableNotificationContent"))
 		send(content, "setTitle:", uintptr(nsString(n.Title)))

@@ -21,11 +21,12 @@ type Backend struct {
 	mainLoop uintptr
 
 	// Lookup tables for Objective-C callbacks. Main thread only.
-	byDelegate map[id]*window
-	byWebView  map[id]*window
-	byNSWindow map[id]*window
-	bySurface  map[id]*surface
-	byAccess   map[id]*accessElement
+	byDelegate   map[id]*window
+	byWebView    map[id]*window
+	byNSWindow   map[id]*window
+	bySurface    map[id]*surface
+	byAccess     map[id]*accessElement
+	byShieldView map[id]*window // Posse：全屏隐私遮罩底视图查找表
 
 	menuTarget id
 	menuItems  map[int][]id
@@ -63,14 +64,15 @@ type Backend struct {
 func New() *Backend {
 	load()
 	return &Backend{
-		byDelegate: map[id]*window{},
-		byWebView:  map[id]*window{},
-		byNSWindow: map[id]*window{},
-		bySurface:  map[id]*surface{},
-		byAccess:   map[id]*accessElement{},
-		menuItems:  map[int][]id{},
-		trays:      map[id]*tray{},
-		hotkeys:    map[int]uintptr{},
+		byDelegate:   map[id]*window{},
+		byWebView:    map[id]*window{},
+		byNSWindow:   map[id]*window{},
+		bySurface:    map[id]*surface{},
+		byAccess:     map[id]*accessElement{},
+		byShieldView: map[id]*window{},
+		menuItems:    map[int][]id{},
+		trays:        map[id]*tray{},
+		hotkeys:      map[int]uintptr{},
 	}
 }
 
@@ -172,6 +174,8 @@ func (b *Backend) Run() error {
 }
 
 func (b *Backend) Quit() {
+	SetScreenShieldPresentation(false)
+	HideCursorUntilMouseMoves(false)
 	if send(b.app, "modalWindow") != 0 {
 		// stop: would end the modal session (an app-modal dialog) rather
 		// than the event loop: abort the session, and stop once it has
@@ -327,6 +331,8 @@ func registerAppDelegate() {
 			}
 		}),
 		method("applicationWillTerminate:", func(self id, _ objc.SEL, n id) {
+			SetScreenShieldPresentation(false)
+			HideCursorUntilMouseMoves(false)
 			theBackend.h.Terminating()
 		}),
 		method("applicationDockMenu:", func(self id, _ objc.SEL, app id) id {

@@ -406,8 +406,10 @@ func (a *app) openPluginSurface(dev plugin.DeviceInfo) {
 	}
 	if existing := owner.findPluginSurfaceByDevice(dev.PluginID, dev.ID); existing != nil {
 		if existing.detachedWin != nil && existing.detachedWin.win != nil {
-			existing.detachedWin.win.Show()
-			existing.detachedWin.win.Focus()
+			if !owner.screenSaverActive() {
+				existing.detachedWin.win.Show()
+				existing.detachedWin.win.Focus()
+			}
 		} else if owner.win != nil {
 			owner.win.Invalidate()
 		}
@@ -676,6 +678,7 @@ func (a *app) detachPluginSurface(s *pluginSurfaceSession) {
 			Height:               760,
 			MinWidth:             300,
 			MinHeight:            420,
+			Hidden:               true,
 			StateKey:             s.stateKey,
 			TitleBarStyle:        mygo.TitleBarHidden,
 			TrafficLightPosition: &mygo.Point{X: trafficLightX, Y: 13},
@@ -708,8 +711,10 @@ func (a *app) detachPluginSurface(s *pluginSurfaceSession) {
 				owner.closePluginSurface(slot.sess)
 			}
 		})
-		win.Show()
-		win.Focus()
+		if !owner.screenSaverActive() {
+			win.Show()
+			win.Focus()
+		}
 	}
 	if owner.win != nil {
 		owner.win.Invalidate()
@@ -737,8 +742,10 @@ func (a *app) dockPluginSurface(s *pluginSurfaceSession) {
 		}
 		if owner.win != nil {
 			owner.win.Invalidate()
-			owner.win.Show()
-			owner.win.Focus()
+			if !owner.screenSaverActive() {
+				owner.win.Show()
+				owner.win.Focus()
+			}
 		}
 		return
 	}
@@ -754,8 +761,10 @@ func (a *app) dockPluginSurface(s *pluginSurfaceSession) {
 	}
 	if owner.win != nil {
 		owner.win.Invalidate()
-		owner.win.Show()
-		owner.win.Focus()
+		if !owner.screenSaverActive() {
+			owner.win.Show()
+			owner.win.Focus()
+		}
 	}
 }
 

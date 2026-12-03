@@ -186,6 +186,14 @@ type WindowOptions struct {
 	// the keyboard back when the panel hides.
 	Panel bool
 
+	// Posse：ScreenShield 创建全屏隐私遮罩窗口（macOS 无边框、NSScreenSaverWindowLevel+ScreenShieldLevel、
+	// 跨全部 Space 且不被系统裁剪）。Blank 跳过 WKWebView 与 Metal Surface 仅保留纯色原生底窗，
+	// OnActivity 在 Blank 遮罩窗收到鼠标移动或点击/按键时回调。
+	ScreenShield      bool
+	ScreenShieldLevel int
+	Blank             bool
+	OnActivity        func(clicked bool)
+
 	// Page configures the window's web page.
 	Page PageOptions
 
@@ -385,6 +393,7 @@ type Window struct {
 	onAudibleChanged listeners[func(bool)]
 	// Posse：noBridge 与加载进度状态。
 	noBridge          bool
+	blank             bool
 	progress          float64
 	onProgressChanged listeners[func(float64)]
 
@@ -508,7 +517,7 @@ func newWindow(opts WindowOptions, bg *background, native uintptr, flyout *flyou
 	id := windows.nextID
 	windows.Unlock()
 
-	w := &Window{id: id, parent: opts.Parent, trustedOrigins: opts.Page.TrustedOrigins, untrusted: opts.Page.Untrusted, noBridge: opts.Page.NoBridge, secret: randomText(), stateKey: opts.StateKey, background: bg, content: opts.Content, panel: opts.Panel && flyout == nil}
+	w := &Window{id: id, parent: opts.Parent, trustedOrigins: opts.Page.TrustedOrigins, untrusted: opts.Page.Untrusted, noBridge: opts.Page.NoBridge, blank: opts.Blank, secret: randomText(), stateKey: opts.StateKey, background: bg, content: opts.Content, panel: opts.Panel && flyout == nil}
 	w.pg = &Page{w}
 	if opts.Content == nil {
 		if flyout != nil {
@@ -524,7 +533,10 @@ func newWindow(opts WindowOptions, bg *background, native uintptr, flyout *flyou
 	w.resetPage()
 	popts := w.platformOptions(&opts)
 	popts.BackgroundColor = w.backgroundColor()
-	popts.Surface = opts.Content != nil
+	popts.Surface = opts.Content != nil && !opts.Blank
+	if opts.ScreenShield || opts.Blank {
+		popts.Center = false
+	}
 	if opts.Transparent {
 		// Backends keep transparent windows clear; so do theme changes.
 		w.background = nil
@@ -548,7 +560,7 @@ func newWindow(opts WindowOptions, bg *background, native uintptr, flyout *flyou
 		restoreWindowState(w.stateKey, popts)
 	}
 	w.title = popts.Title
-	if s := opts.Page.Session; s != nil && opts.Content == nil {
+	if s := opts.Page.Session; s != nil && opts.Content == nil && !opts.Blank {
 		store, err := s.attach()
 		if err != nil {
 			panic(fmt.Sprintf("mygo: cannot create window: %v", err))
@@ -565,9 +577,9 @@ func newWindow(opts WindowOptions, bg *background, native uintptr, flyout *flyou
 	if w.stateKey != "" {
 		w.initState(popts)
 	}
-	if w.content != nil {
+	if w.content != nil && !opts.Blank {
 		w.attachContent()
-	} else {
+	} else if !opts.Blank {
 		startContentRules(nw, opts.Page.ContentRules)
 	}
 
@@ -576,7 +588,7 @@ func newWindow(opts WindowOptions, bg *background, native uintptr, flyout *flyou
 	windows.Unlock()
 
 	fire1(&App.onWindowCreated, w)
-	if w.content == nil {
+	if w.content == nil && !opts.Blank {
 		w.loadPage(opts.Page.SessionState, opts.URL)
 	}
 	if !opts.Hidden {
@@ -631,6 +643,10 @@ func (w *Window) platformOptions(o *WindowOptions) *platform.WindowOptions {
 		PinchZoom:              po.PinchZoom,
 		Schemes:                Protocol.schemes(),
 		Panel:                  o.Panel,
+		ScreenShield:           o.ScreenShield,
+		ScreenShieldLevel:      o.ScreenShieldLevel,
+		Blank:                  o.Blank,
+		OnActivity:             o.OnActivity,
 		PictureInPicture:       po.PictureInPicture,
 		NoBridge:               po.NoBridge,
 	}

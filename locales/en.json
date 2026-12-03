@@ -12879,5 +12879,174 @@
   "larkBindGroupChatAuto": "Auto-create group chat",
   "@larkBindGroupChatAuto": {
     "description": "Settings › Feishu: option meaning a standard group chat is created automatically on first message."
+  },
+  "keysScreenSaverLabel": "Privacy Screen Saver",
+  "@keysScreenSaverLabel": {
+    "description": "Shortcuts list: action name for toggling the full-screen privacy screen saver."
+  },
+  "keysScreenSaverNote": "Global shortcut to cover all displays with a privacy screen saver, and to unlock in shortcut mode.",
+  "@keysScreenSaverNote": {
+    "description": "Shortcuts list: tooltip explaining the privacy screen saver global shortcut."
+  },
+  "menuStartScreenSaver": "Start Privacy Screen Saver",
+  "@menuStartScreenSaver": {
+    "description": "Window menu item to start the full-screen privacy screen saver."
+  },
+  "screenSaverTitle": "Privacy Screen Saver",
+  "@screenSaverTitle": {
+    "description": "Settings › Keep Awake: section title for the full-screen privacy screen saver."
+  },
+  "screenSaverNote": "Covers all displays while tasks keep running. Lightweight privacy shield, not a replacement for macOS Lock Screen; auto-start stops after closing the Posse window.",
+  "@screenSaverNote": {
+    "description": "Settings › Keep Awake: helper note explaining privacy screen saver scope and limits."
+  },
+  "screenSaverStart": "Start Privacy Screen Saver",
+  "@screenSaverStart": {
+    "description": "Status bar keep-awake menu item to immediately start the privacy screen saver."
+  },
+  "screenSaverStartNow": "Start Now",
+  "@screenSaverStartNow": {
+    "description": "Settings button to immediately start the privacy screen saver."
+  },
+  "screenSaverStyle": "Display",
+  "@screenSaverStyle": {
+    "description": "Settings label for choosing the privacy screen saver visual style."
+  },
+  "screenSaverStyleBlack": "Pure Black",
+  "@screenSaverStyleBlack": {
+    "description": "Screen saver style option: solid black screen."
+  },
+  "screenSaverStyleClock": "Minimal Clock",
+  "@screenSaverStyleClock": {
+    "description": "Screen saver style option: black screen with a dim drifting clock."
+  },
+  "screenSaverAuto": "Auto Start",
+  "@screenSaverAuto": {
+    "description": "Settings label for automatic idle activation of the screen saver."
+  },
+  "screenSaverAutoOff": "Off",
+  "@screenSaverAutoOff": {
+    "description": "Screen saver auto-start option: disabled."
+  },
+  "screenSaverAutoDisplay": "When Display On",
+  "@screenSaverAutoDisplay": {
+    "description": "Screen saver auto-start option: only while Keep Display On is active."
+  },
+  "screenSaverAutoAlways": "Always",
+  "@screenSaverAutoAlways": {
+    "description": "Screen saver auto-start option: whenever idle while Posse window is open."
+  },
+  "screenSaverIdle": "After Idle",
+  "@screenSaverIdle": {
+    "description": "Settings label for idle duration before auto-starting the screen saver."
+  },
+  "screenSaverIdleMinutes": "{count, plural, one {# min} other {# min}}",
+  "@screenSaverIdleMinutes": {
+    "description": "Idle duration option in minutes for auto-starting the screen saver.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "screenSaverUnlock": "Unlock With",
+  "@screenSaverUnlock": {
+    "description": "Settings label for choosing how to unlock the privacy screen saver."
+  },
+  "screenSaverUnlockShortcut": "Shortcut",
+  "@screenSaverUnlockShortcut": {
+    "description": "Screen saver unlock mode option: keyboard shortcut."
+  },
+  "screenSaverUnlockPassword": "Password",
+  "@screenSaverUnlockPassword": {
+    "description": "Screen saver unlock mode option: local password."
+  },
+  "screenSaverShortcutHint": "Global shortcut: {keys}",
+  "@screenSaverShortcutHint": {
+    "description": "Settings helper text displaying the current global shortcut for the screen saver.",
+    "placeholders": {
+      "keys": {
+        "type": "String"
+      }
+    }
+  },
+  "screenSaverShortcutUnset": "No global shortcut set (press Esc to unlock).",
+  "@screenSaverShortcutUnset": {
+    "description": "Settings helper text shown when the user cleared the screen saver shortcut."
+  },
+  "screenSaverShortcutConflict": "Global shortcut {keys} is used by another app; it still works inside Posse.",
+  "@screenSaverShortcutConflict": {
+    "description": "Settings warning when registering the global screen saver shortcut fails due to conflict.",
+    "placeholders": {
+      "keys": {
+        "type": "String"
+      }
+    }
+  },
+  "screenSaverShortcutEdit": "Edit Shortcut",
+  "@screenSaverShortcutEdit": {
+    "description": "Settings link button to jump to the Shortcuts settings tab."
+  },
+  "screenSaverPasswordNew": "New password",
+  "@screenSaverPasswordNew": {
+    "description": "Placeholder for the new screen saver password input."
+  },
+  "screenSaverPasswordConfirm": "Confirm password",
+  "@screenSaverPasswordConfirm": {
+    "description": "Placeholder for confirming the new screen saver password."
+  },
+  "screenSaverPasswordChange": "Change Password",
+  "@screenSaverPasswordChange": {
+    "description": "Button label to change the configured screen saver password."
+  },
+  "screenSaverPasswordClear": "Clear Password",
+  "@screenSaverPasswordClear": {
+    "description": "Button label to remove the configured screen saver password and switch back to shortcut unlock."
+  },
+  "screenSaverPasswordEmpty": "Password cannot be empty.",
+  "@screenSaverPasswordEmpty": {
+    "description": "Validation error when saving an empty screen saver password."
+  },
+  "screenSaverPasswordMismatch": "Passwords do not match.",
+  "@screenSaverPasswordMismatch": {
+    "description": "Validation error when the two password fields do not match."
+  },
+  "screenSaverPasswordHashFailed": "Failed to save password.",
+  "@screenSaverPasswordHashFailed": {
+    "description": "Error shown when generating salt or hashing the screen saver password fails."
+  },
+  "screenSaverUnlockHint": "Press {keys} to unlock",
+  "@screenSaverUnlockHint": {
+    "description": "Subtle prompt shown on the screen saver overlay in shortcut unlock mode.",
+    "placeholders": {
+      "keys": {
+        "type": "String"
+      }
+    }
+  },
+  "screenSaverUnlockClickHint": "Click screen or press {keys} to enter password",
+  "@screenSaverUnlockClickHint": {
+    "description": "Prompt shown on the screen saver overlay when password mode does not hold keyboard focus and a shortcut is bound.",
+    "placeholders": {
+      "keys": {
+        "type": "String"
+      }
+    }
+  },
+  "screenSaverUnlockClickOnlyHint": "Click screen to enter password",
+  "@screenSaverUnlockClickOnlyHint": {
+    "description": "Prompt shown on the screen saver overlay when password mode does not hold keyboard focus and no shortcut is bound."
+  },
+  "screenSaverPasswordPlaceholder": "Enter password",
+  "@screenSaverPasswordPlaceholder": {
+    "description": "Placeholder inside the password input on the screen saver overlay."
+  },
+  "screenSaverPasswordWrong": "Incorrect password",
+  "@screenSaverPasswordWrong": {
+    "description": "Error message shown on the screen saver overlay after entering a wrong password."
+  },
+  "screenSaverUnlockAction": "Unlock",
+  "@screenSaverUnlockAction": {
+    "description": "Subtle local button shown on the screen saver overlay in shortcut unlock mode as a fallback when a global shortcut is intercepted."
   }
 }

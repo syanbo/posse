@@ -553,6 +553,9 @@ func (a *app) discNotice(prev, cur discSummary) {
 }
 
 func (a *app) showDiscNotice(cur discSummary, title string) {
+	if a.screenSaverActive() {
+		return
+	}
 	n := mygo.NewNotification(mygo.NotificationOptions{ID: "posse-disc:" + cur.Key, Title: title, Body: cur.Title, Group: "discussions"})
 	go func() {
 		if err := n.Show(); err != nil {

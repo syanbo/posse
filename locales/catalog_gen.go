@@ -36160,3 +36160,545 @@ func LarkBindGroupChatAuto() string { return In(i18n.Locale()).LarkBindGroupChat
 func (msgs Messages) LarkBindGroupChatAuto() string {
 	return Catalog.Format(msgs.locale, "larkBindGroupChatAuto", nil)
 }
+
+// KeysScreenSaverLabel says "Privacy Screen Saver"
+// in the language the app shows.
+//
+// Shortcuts list: action name for toggling the full-screen privacy screen
+// saver.
+func KeysScreenSaverLabel() string { return In(i18n.Locale()).KeysScreenSaverLabel() }
+
+// KeysScreenSaverLabel says "Privacy Screen Saver"
+// in the language of msgs.
+//
+// Shortcuts list: action name for toggling the full-screen privacy screen
+// saver.
+func (msgs Messages) KeysScreenSaverLabel() string {
+	return Catalog.Format(msgs.locale, "keysScreenSaverLabel", nil)
+}
+
+// KeysScreenSaverNote says "Global shortcut to cover all displays with a privacy screen saver, and to unlock in shortcut mode."
+// in the language the app shows.
+//
+// Shortcuts list: tooltip explaining the privacy screen saver global
+// shortcut.
+func KeysScreenSaverNote() string { return In(i18n.Locale()).KeysScreenSaverNote() }
+
+// KeysScreenSaverNote says "Global shortcut to cover all displays with a privacy screen saver, and to unlock in shortcut mode."
+// in the language of msgs.
+//
+// Shortcuts list: tooltip explaining the privacy screen saver global
+// shortcut.
+func (msgs Messages) KeysScreenSaverNote() string {
+	return Catalog.Format(msgs.locale, "keysScreenSaverNote", nil)
+}
+
+// MenuStartScreenSaver says "Start Privacy Screen Saver"
+// in the language the app shows.
+//
+// Window menu item to start the full-screen privacy screen saver.
+func MenuStartScreenSaver() string { return In(i18n.Locale()).MenuStartScreenSaver() }
+
+// MenuStartScreenSaver says "Start Privacy Screen Saver"
+// in the language of msgs.
+//
+// Window menu item to start the full-screen privacy screen saver.
+func (msgs Messages) MenuStartScreenSaver() string {
+	return Catalog.Format(msgs.locale, "menuStartScreenSaver", nil)
+}
+
+// ScreenSaverTitle says "Privacy Screen Saver"
+// in the language the app shows.
+//
+// Settings › Keep Awake: section title for the full-screen privacy screen
+// saver.
+func ScreenSaverTitle() string { return In(i18n.Locale()).ScreenSaverTitle() }
+
+// ScreenSaverTitle says "Privacy Screen Saver"
+// in the language of msgs.
+//
+// Settings › Keep Awake: section title for the full-screen privacy screen
+// saver.
+func (msgs Messages) ScreenSaverTitle() string {
+	return Catalog.Format(msgs.locale, "screenSaverTitle", nil)
+}
+
+// ScreenSaverNote says "Covers all displays while tasks keep running. Lightweight privacy shield, not a replacement for macOS Lock Screen; au…"
+// in the language the app shows.
+//
+// Settings › Keep Awake: helper note explaining privacy screen saver
+// scope and limits.
+func ScreenSaverNote() string { return In(i18n.Locale()).ScreenSaverNote() }
+
+// ScreenSaverNote says "Covers all displays while tasks keep running. Lightweight privacy shield, not a replacement for macOS Lock Screen; au…"
+// in the language of msgs.
+//
+// Settings › Keep Awake: helper note explaining privacy screen saver
+// scope and limits.
+func (msgs Messages) ScreenSaverNote() string {
+	return Catalog.Format(msgs.locale, "screenSaverNote", nil)
+}
+
+// ScreenSaverStart says "Start Privacy Screen Saver"
+// in the language the app shows.
+//
+// Status bar keep-awake menu item to immediately start the privacy screen
+// saver.
+func ScreenSaverStart() string { return In(i18n.Locale()).ScreenSaverStart() }
+
+// ScreenSaverStart says "Start Privacy Screen Saver"
+// in the language of msgs.
+//
+// Status bar keep-awake menu item to immediately start the privacy screen
+// saver.
+func (msgs Messages) ScreenSaverStart() string {
+	return Catalog.Format(msgs.locale, "screenSaverStart", nil)
+}
+
+// ScreenSaverStartNow says "Start Now"
+// in the language the app shows.
+//
+// Settings button to immediately start the privacy screen saver.
+func ScreenSaverStartNow() string { return In(i18n.Locale()).ScreenSaverStartNow() }
+
+// ScreenSaverStartNow says "Start Now"
+// in the language of msgs.
+//
+// Settings button to immediately start the privacy screen saver.
+func (msgs Messages) ScreenSaverStartNow() string {
+	return Catalog.Format(msgs.locale, "screenSaverStartNow", nil)
+}
+
+// ScreenSaverStyle says "Display"
+// in the language the app shows.
+//
+// Settings label for choosing the privacy screen saver visual style.
+func ScreenSaverStyle() string { return In(i18n.Locale()).ScreenSaverStyle() }
+
+// ScreenSaverStyle says "Display"
+// in the language of msgs.
+//
+// Settings label for choosing the privacy screen saver visual style.
+func (msgs Messages) ScreenSaverStyle() string {
+	return Catalog.Format(msgs.locale, "screenSaverStyle", nil)
+}
+
+// ScreenSaverStyleBlack says "Pure Black"
+// in the language the app shows.
+//
+// Screen saver style option: solid black screen.
+func ScreenSaverStyleBlack() string { return In(i18n.Locale()).ScreenSaverStyleBlack() }
+
+// ScreenSaverStyleBlack says "Pure Black"
+// in the language of msgs.
+//
+// Screen saver style option: solid black screen.
+func (msgs Messages) ScreenSaverStyleBlack() string {
+	return Catalog.Format(msgs.locale, "screenSaverStyleBlack", nil)
+}
+
+// ScreenSaverStyleClock says "Minimal Clock"
+// in the language the app shows.
+//
+// Screen saver style option: black screen with a dim drifting clock.
+func ScreenSaverStyleClock() string { return In(i18n.Locale()).ScreenSaverStyleClock() }
+
+// ScreenSaverStyleClock says "Minimal Clock"
+// in the language of msgs.
+//
+// Screen saver style option: black screen with a dim drifting clock.
+func (msgs Messages) ScreenSaverStyleClock() string {
+	return Catalog.Format(msgs.locale, "screenSaverStyleClock", nil)
+}
+
+// ScreenSaverAuto says "Auto Start"
+// in the language the app shows.
+//
+// Settings label for automatic idle activation of the screen saver.
+func ScreenSaverAuto() string { return In(i18n.Locale()).ScreenSaverAuto() }
+
+// ScreenSaverAuto says "Auto Start"
+// in the language of msgs.
+//
+// Settings label for automatic idle activation of the screen saver.
+func (msgs Messages) ScreenSaverAuto() string {
+	return Catalog.Format(msgs.locale, "screenSaverAuto", nil)
+}
+
+// ScreenSaverAutoOff says "Off"
+// in the language the app shows.
+//
+// Screen saver auto-start option: disabled.
+func ScreenSaverAutoOff() string { return In(i18n.Locale()).ScreenSaverAutoOff() }
+
+// ScreenSaverAutoOff says "Off"
+// in the language of msgs.
+//
+// Screen saver auto-start option: disabled.
+func (msgs Messages) ScreenSaverAutoOff() string {
+	return Catalog.Format(msgs.locale, "screenSaverAutoOff", nil)
+}
+
+// ScreenSaverAutoDisplay says "When Display On"
+// in the language the app shows.
+//
+// Screen saver auto-start option: only while Keep Display On is active.
+func ScreenSaverAutoDisplay() string { return In(i18n.Locale()).ScreenSaverAutoDisplay() }
+
+// ScreenSaverAutoDisplay says "When Display On"
+// in the language of msgs.
+//
+// Screen saver auto-start option: only while Keep Display On is active.
+func (msgs Messages) ScreenSaverAutoDisplay() string {
+	return Catalog.Format(msgs.locale, "screenSaverAutoDisplay", nil)
+}
+
+// ScreenSaverAutoAlways says "Always"
+// in the language the app shows.
+//
+// Screen saver auto-start option: whenever idle while Posse window is open.
+func ScreenSaverAutoAlways() string { return In(i18n.Locale()).ScreenSaverAutoAlways() }
+
+// ScreenSaverAutoAlways says "Always"
+// in the language of msgs.
+//
+// Screen saver auto-start option: whenever idle while Posse window is open.
+func (msgs Messages) ScreenSaverAutoAlways() string {
+	return Catalog.Format(msgs.locale, "screenSaverAutoAlways", nil)
+}
+
+// ScreenSaverIdle says "After Idle"
+// in the language the app shows.
+//
+// Settings label for idle duration before auto-starting the screen saver.
+func ScreenSaverIdle() string { return In(i18n.Locale()).ScreenSaverIdle() }
+
+// ScreenSaverIdle says "After Idle"
+// in the language of msgs.
+//
+// Settings label for idle duration before auto-starting the screen saver.
+func (msgs Messages) ScreenSaverIdle() string {
+	return Catalog.Format(msgs.locale, "screenSaverIdle", nil)
+}
+
+// ScreenSaverIdleMinutes says "{count, plural, one {# min} other {# min}}"
+// in the language the app shows.
+//
+// Idle duration option in minutes for auto-starting the screen saver.
+func ScreenSaverIdleMinutes(count int) string { return In(i18n.Locale()).ScreenSaverIdleMinutes(count) }
+
+// ScreenSaverIdleMinutes says "{count, plural, one {# min} other {# min}}"
+// in the language of msgs.
+//
+// Idle duration option in minutes for auto-starting the screen saver.
+func (msgs Messages) ScreenSaverIdleMinutes(count int) string {
+	return Catalog.Format(msgs.locale, "screenSaverIdleMinutes", map[string]any{"count": count})
+}
+
+// ScreenSaverUnlock says "Unlock With"
+// in the language the app shows.
+//
+// Settings label for choosing how to unlock the privacy screen saver.
+func ScreenSaverUnlock() string { return In(i18n.Locale()).ScreenSaverUnlock() }
+
+// ScreenSaverUnlock says "Unlock With"
+// in the language of msgs.
+//
+// Settings label for choosing how to unlock the privacy screen saver.
+func (msgs Messages) ScreenSaverUnlock() string {
+	return Catalog.Format(msgs.locale, "screenSaverUnlock", nil)
+}
+
+// ScreenSaverUnlockShortcut says "Shortcut"
+// in the language the app shows.
+//
+// Screen saver unlock mode option: keyboard shortcut.
+func ScreenSaverUnlockShortcut() string { return In(i18n.Locale()).ScreenSaverUnlockShortcut() }
+
+// ScreenSaverUnlockShortcut says "Shortcut"
+// in the language of msgs.
+//
+// Screen saver unlock mode option: keyboard shortcut.
+func (msgs Messages) ScreenSaverUnlockShortcut() string {
+	return Catalog.Format(msgs.locale, "screenSaverUnlockShortcut", nil)
+}
+
+// ScreenSaverUnlockPassword says "Password"
+// in the language the app shows.
+//
+// Screen saver unlock mode option: local password.
+func ScreenSaverUnlockPassword() string { return In(i18n.Locale()).ScreenSaverUnlockPassword() }
+
+// ScreenSaverUnlockPassword says "Password"
+// in the language of msgs.
+//
+// Screen saver unlock mode option: local password.
+func (msgs Messages) ScreenSaverUnlockPassword() string {
+	return Catalog.Format(msgs.locale, "screenSaverUnlockPassword", nil)
+}
+
+// ScreenSaverShortcutHint says "Global shortcut: {keys}"
+// in the language the app shows.
+//
+// Settings helper text displaying the current global shortcut for the
+// screen saver.
+func ScreenSaverShortcutHint(keys string) string {
+	return In(i18n.Locale()).ScreenSaverShortcutHint(keys)
+}
+
+// ScreenSaverShortcutHint says "Global shortcut: {keys}"
+// in the language of msgs.
+//
+// Settings helper text displaying the current global shortcut for the
+// screen saver.
+func (msgs Messages) ScreenSaverShortcutHint(keys string) string {
+	return Catalog.Format(msgs.locale, "screenSaverShortcutHint", map[string]any{"keys": keys})
+}
+
+// ScreenSaverShortcutUnset says "No global shortcut set (press Esc to unlock)."
+// in the language the app shows.
+//
+// Settings helper text shown when the user cleared the screen saver
+// shortcut.
+func ScreenSaverShortcutUnset() string { return In(i18n.Locale()).ScreenSaverShortcutUnset() }
+
+// ScreenSaverShortcutUnset says "No global shortcut set (press Esc to unlock)."
+// in the language of msgs.
+//
+// Settings helper text shown when the user cleared the screen saver
+// shortcut.
+func (msgs Messages) ScreenSaverShortcutUnset() string {
+	return Catalog.Format(msgs.locale, "screenSaverShortcutUnset", nil)
+}
+
+// ScreenSaverShortcutConflict says "Global shortcut {keys} is used by another app; it still works inside Posse."
+// in the language the app shows.
+//
+// Settings warning when registering the global screen saver shortcut fails
+// due to conflict.
+func ScreenSaverShortcutConflict(keys string) string {
+	return In(i18n.Locale()).ScreenSaverShortcutConflict(keys)
+}
+
+// ScreenSaverShortcutConflict says "Global shortcut {keys} is used by another app; it still works inside Posse."
+// in the language of msgs.
+//
+// Settings warning when registering the global screen saver shortcut fails
+// due to conflict.
+func (msgs Messages) ScreenSaverShortcutConflict(keys string) string {
+	return Catalog.Format(msgs.locale, "screenSaverShortcutConflict", map[string]any{"keys": keys})
+}
+
+// ScreenSaverShortcutEdit says "Edit Shortcut"
+// in the language the app shows.
+//
+// Settings link button to jump to the Shortcuts settings tab.
+func ScreenSaverShortcutEdit() string { return In(i18n.Locale()).ScreenSaverShortcutEdit() }
+
+// ScreenSaverShortcutEdit says "Edit Shortcut"
+// in the language of msgs.
+//
+// Settings link button to jump to the Shortcuts settings tab.
+func (msgs Messages) ScreenSaverShortcutEdit() string {
+	return Catalog.Format(msgs.locale, "screenSaverShortcutEdit", nil)
+}
+
+// ScreenSaverPasswordNew says "New password"
+// in the language the app shows.
+//
+// Placeholder for the new screen saver password input.
+func ScreenSaverPasswordNew() string { return In(i18n.Locale()).ScreenSaverPasswordNew() }
+
+// ScreenSaverPasswordNew says "New password"
+// in the language of msgs.
+//
+// Placeholder for the new screen saver password input.
+func (msgs Messages) ScreenSaverPasswordNew() string {
+	return Catalog.Format(msgs.locale, "screenSaverPasswordNew", nil)
+}
+
+// ScreenSaverPasswordConfirm says "Confirm password"
+// in the language the app shows.
+//
+// Placeholder for confirming the new screen saver password.
+func ScreenSaverPasswordConfirm() string { return In(i18n.Locale()).ScreenSaverPasswordConfirm() }
+
+// ScreenSaverPasswordConfirm says "Confirm password"
+// in the language of msgs.
+//
+// Placeholder for confirming the new screen saver password.
+func (msgs Messages) ScreenSaverPasswordConfirm() string {
+	return Catalog.Format(msgs.locale, "screenSaverPasswordConfirm", nil)
+}
+
+// ScreenSaverPasswordChange says "Change Password"
+// in the language the app shows.
+//
+// Button label to change the configured screen saver password.
+func ScreenSaverPasswordChange() string { return In(i18n.Locale()).ScreenSaverPasswordChange() }
+
+// ScreenSaverPasswordChange says "Change Password"
+// in the language of msgs.
+//
+// Button label to change the configured screen saver password.
+func (msgs Messages) ScreenSaverPasswordChange() string {
+	return Catalog.Format(msgs.locale, "screenSaverPasswordChange", nil)
+}
+
+// ScreenSaverPasswordClear says "Clear Password"
+// in the language the app shows.
+//
+// Button label to remove the configured screen saver password and switch
+// back to shortcut unlock.
+func ScreenSaverPasswordClear() string { return In(i18n.Locale()).ScreenSaverPasswordClear() }
+
+// ScreenSaverPasswordClear says "Clear Password"
+// in the language of msgs.
+//
+// Button label to remove the configured screen saver password and switch
+// back to shortcut unlock.
+func (msgs Messages) ScreenSaverPasswordClear() string {
+	return Catalog.Format(msgs.locale, "screenSaverPasswordClear", nil)
+}
+
+// ScreenSaverPasswordEmpty says "Password cannot be empty."
+// in the language the app shows.
+//
+// Validation error when saving an empty screen saver password.
+func ScreenSaverPasswordEmpty() string { return In(i18n.Locale()).ScreenSaverPasswordEmpty() }
+
+// ScreenSaverPasswordEmpty says "Password cannot be empty."
+// in the language of msgs.
+//
+// Validation error when saving an empty screen saver password.
+func (msgs Messages) ScreenSaverPasswordEmpty() string {
+	return Catalog.Format(msgs.locale, "screenSaverPasswordEmpty", nil)
+}
+
+// ScreenSaverPasswordMismatch says "Passwords do not match."
+// in the language the app shows.
+//
+// Validation error when the two password fields do not match.
+func ScreenSaverPasswordMismatch() string { return In(i18n.Locale()).ScreenSaverPasswordMismatch() }
+
+// ScreenSaverPasswordMismatch says "Passwords do not match."
+// in the language of msgs.
+//
+// Validation error when the two password fields do not match.
+func (msgs Messages) ScreenSaverPasswordMismatch() string {
+	return Catalog.Format(msgs.locale, "screenSaverPasswordMismatch", nil)
+}
+
+// ScreenSaverPasswordHashFailed says "Failed to save password."
+// in the language the app shows.
+//
+// Error shown when generating salt or hashing the screen saver password
+// fails.
+func ScreenSaverPasswordHashFailed() string { return In(i18n.Locale()).ScreenSaverPasswordHashFailed() }
+
+// ScreenSaverPasswordHashFailed says "Failed to save password."
+// in the language of msgs.
+//
+// Error shown when generating salt or hashing the screen saver password
+// fails.
+func (msgs Messages) ScreenSaverPasswordHashFailed() string {
+	return Catalog.Format(msgs.locale, "screenSaverPasswordHashFailed", nil)
+}
+
+// ScreenSaverUnlockHint says "Press {keys} to unlock"
+// in the language the app shows.
+//
+// Subtle prompt shown on the screen saver overlay in shortcut unlock mode.
+func ScreenSaverUnlockHint(keys string) string { return In(i18n.Locale()).ScreenSaverUnlockHint(keys) }
+
+// ScreenSaverUnlockHint says "Press {keys} to unlock"
+// in the language of msgs.
+//
+// Subtle prompt shown on the screen saver overlay in shortcut unlock mode.
+func (msgs Messages) ScreenSaverUnlockHint(keys string) string {
+	return Catalog.Format(msgs.locale, "screenSaverUnlockHint", map[string]any{"keys": keys})
+}
+
+// ScreenSaverUnlockClickHint says "Click screen or press {keys} to enter password"
+// in the language the app shows.
+//
+// Prompt shown on the screen saver overlay when password mode does not hold
+// keyboard focus and a shortcut is bound.
+func ScreenSaverUnlockClickHint(keys string) string {
+	return In(i18n.Locale()).ScreenSaverUnlockClickHint(keys)
+}
+
+// ScreenSaverUnlockClickHint says "Click screen or press {keys} to enter password"
+// in the language of msgs.
+//
+// Prompt shown on the screen saver overlay when password mode does not hold
+// keyboard focus and a shortcut is bound.
+func (msgs Messages) ScreenSaverUnlockClickHint(keys string) string {
+	return Catalog.Format(msgs.locale, "screenSaverUnlockClickHint", map[string]any{"keys": keys})
+}
+
+// ScreenSaverUnlockClickOnlyHint says "Click screen to enter password"
+// in the language the app shows.
+//
+// Prompt shown on the screen saver overlay when password mode does not hold
+// keyboard focus and no shortcut is bound.
+func ScreenSaverUnlockClickOnlyHint() string {
+	return In(i18n.Locale()).ScreenSaverUnlockClickOnlyHint()
+}
+
+// ScreenSaverUnlockClickOnlyHint says "Click screen to enter password"
+// in the language of msgs.
+//
+// Prompt shown on the screen saver overlay when password mode does not hold
+// keyboard focus and no shortcut is bound.
+func (msgs Messages) ScreenSaverUnlockClickOnlyHint() string {
+	return Catalog.Format(msgs.locale, "screenSaverUnlockClickOnlyHint", nil)
+}
+
+// ScreenSaverPasswordPlaceholder says "Enter password"
+// in the language the app shows.
+//
+// Placeholder inside the password input on the screen saver overlay.
+func ScreenSaverPasswordPlaceholder() string {
+	return In(i18n.Locale()).ScreenSaverPasswordPlaceholder()
+}
+
+// ScreenSaverPasswordPlaceholder says "Enter password"
+// in the language of msgs.
+//
+// Placeholder inside the password input on the screen saver overlay.
+func (msgs Messages) ScreenSaverPasswordPlaceholder() string {
+	return Catalog.Format(msgs.locale, "screenSaverPasswordPlaceholder", nil)
+}
+
+// ScreenSaverPasswordWrong says "Incorrect password"
+// in the language the app shows.
+//
+// Error message shown on the screen saver overlay after entering a wrong
+// password.
+func ScreenSaverPasswordWrong() string { return In(i18n.Locale()).ScreenSaverPasswordWrong() }
+
+// ScreenSaverPasswordWrong says "Incorrect password"
+// in the language of msgs.
+//
+// Error message shown on the screen saver overlay after entering a wrong
+// password.
+func (msgs Messages) ScreenSaverPasswordWrong() string {
+	return Catalog.Format(msgs.locale, "screenSaverPasswordWrong", nil)
+}
+
+// ScreenSaverUnlockAction says "Unlock"
+// in the language the app shows.
+//
+// Subtle local button shown on the screen saver overlay in shortcut unlock
+// mode as a fallback when a global shortcut is intercepted.
+func ScreenSaverUnlockAction() string { return In(i18n.Locale()).ScreenSaverUnlockAction() }
+
+// ScreenSaverUnlockAction says "Unlock"
+// in the language of msgs.
+//
+// Subtle local button shown on the screen saver overlay in shortcut unlock
+// mode as a fallback when a global shortcut is intercepted.
+func (msgs Messages) ScreenSaverUnlockAction() string {
+	return Catalog.Format(msgs.locale, "screenSaverUnlockAction", nil)
+}

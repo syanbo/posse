@@ -31,6 +31,7 @@ func (a *app) keySettings(c *ui.Context) {
 			a.keyRec = nil
 			a.saveState()
 			a.refreshMenu()
+			a.windowOwner().syncGlobalShortcuts()
 		}
 	})
 	ui.Text(c, L(c).KeysNote()).

@@ -124,6 +124,13 @@ type uiState struct {
 	// AgentLaunch 按 agent 记住上次选定的模型、思考深度与快速模式（启动器 A2 策略）。
 	AgentLaunch map[string]agentLaunchPref `json:"agentLaunch,omitempty"`
 	ChatLaunch  chatLaunchPref             `json:"chatLaunch,omitzero"`
+	// 全屏软件屏保配置（仅本机 macOS 生效，不随 copyWindowPreferences 同步到远端主机视图）。
+	ScreenSaverStyle        string `json:"screenSaverStyle,omitempty"`        // "" / "black"（纯黑）、"clock"（极简时钟）
+	ScreenSaverAuto         string `json:"screenSaverAuto,omitempty"`         // "" / "off"（关闭）、"display"（仅亮屏时）、"always"（始终）
+	ScreenSaverIdleMinutes  int    `json:"screenSaverIdleMinutes,omitempty"`  // 自动开启前的空闲分钟数，0 为默认 5 分钟
+	ScreenSaverUnlock       string `json:"screenSaverUnlock,omitempty"`       // "" / "shortcut"（快捷键）、"password"（密码）
+	ScreenSaverPasswordSalt string `json:"screenSaverPasswordSalt,omitempty"` // 16 字节随机盐的 base64
+	ScreenSaverPasswordHash string `json:"screenSaverPasswordHash,omitempty"` // Argon2id 哈希的 base64
 }
 
 type chatLaunchPref struct {

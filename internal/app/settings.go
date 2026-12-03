@@ -131,20 +131,21 @@ func (a *app) awakeSettings(c *ui.Context) {
 	settingsCard(c, m.SettingsAwakeTitle(), m.SettingsAwakeNote(), func() {
 		if st == nil {
 			ui.Text(c, m.SettingsUpdateDaemonFirst()).FontSize(fsBody).TextColor(c.Theme().TextMuted)
-			return
-		}
-		sel := 0
-		var labels []string
-		for i, m := range awakeModes {
-			labels = append(labels, m.seg(L(c)))
-			if m.mode == st.Mode {
-				sel = i
+		} else {
+			sel := 0
+			var labels []string
+			for i, m := range awakeModes {
+				labels = append(labels, m.seg(L(c)))
+				if m.mode == st.Mode {
+					sel = i
+				}
 			}
+			if segmented(c, &sel, m.SettingsAwakeTitle(), labels...) {
+				a.setAwake(awakeModes[sel].mode)
+			}
+			ui.Text(c, awakeTip(m, st)).FontSize(fsSmall).TextColor(c.Theme().TextMuted)
 		}
-		if segmented(c, &sel, m.SettingsAwakeTitle(), labels...) {
-			a.setAwake(awakeModes[sel].mode)
-		}
-		ui.Text(c, awakeTip(m, st)).FontSize(fsSmall).TextColor(c.Theme().TextMuted)
+		a.screenSaverSettings(c)
 	})
 }
 

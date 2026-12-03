@@ -239,7 +239,7 @@ func childOrder[W comparable](front []W, shows func(W) bool, hidden []W, rank fu
 // when that is higher, as a child window ordered above its parent across
 // levels would go behind it; then its child windows theirs.
 func (w *window) applyLevel() {
-	if w.closed || w.host != nil || w.opts.Flyout != nil {
+	if w.closed || w.host != nil || w.opts.Flyout != nil || w.opts.ScreenShield {
 		return
 	}
 	level := nsNormalWindowLevel

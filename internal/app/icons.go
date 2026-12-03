@@ -56,6 +56,7 @@ var (
 	iconWifi       = icon(`<path d="M5 12.55a11 11 0 0 1 14 0M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="19.5" r="1" fill="currentColor" stroke="none"/>`)
 	iconArrowUp    = icon(`<path d="M12 19V5"/><path d="m6 11 6-6 6 6"/>`)
 	iconArrowDown  = icon(`<path d="M12 5v14"/><path d="m6 13 6 6 6-6"/>`)
+	iconArrowRight = icon(`<path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>`)
 	iconCheck      = icon(`<path d="m5 12.5 4.5 4.5L19 7.5"/>`)
 	iconChevron    = icon(`<path d="m9.5 6.5 5.5 5.5-5.5 5.5"/>`)
 	iconBack       = icon(`<path d="M19 12H5M11 6l-6 6 6 6"/>`)
@@ -97,6 +98,7 @@ var (
 	iconCollapse   = icon(`<path d="m7.5 4.5 4.5 4.5 4.5-4.5M7.5 19.5l4.5-4.5 4.5 4.5"/>`)
 	iconCode       = icon(`<path d="m8.5 7.5-4.5 4.5 4.5 4.5M15.5 7.5l4.5 4.5-4.5 4.5M13.25 5.5l-2.5 13"/>`)
 	iconEye        = icon(`<path d="M2.75 12S6 5.75 12 5.75 21.25 12 21.25 12 18 18.25 12 18.25 2.75 12 2.75 12z"/><circle cx="12" cy="12" r="2.75"/>`)
+	iconLock       = icon(`<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>`)
 	iconMinus      = icon(`<path d="M6 12h12"/>`)
 	iconFilter     = icon(`<g transform="translate(0 -0.875)"><path d="M4.25 5.75h15.5l-6 7.25v5.25l-3.5 1.75v-7z"/></g>`) // 侧栏项目列表的「只看运行中」筛选
 	iconPanelLeft  = icon(`<rect x="3.75" y="4.5" width="16.5" height="15" rx="2.5"/><path d="M9.25 4.5v15"/>`)

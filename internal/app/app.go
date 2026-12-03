@@ -249,6 +249,7 @@ type app struct {
 	runningFor  map[string]int    // 派发方终端 ID → 它还在进行中的任务数
 	navProjects []project         // 侧栏这一帧遍历的项目，复用底层数组
 	plugins     pluginHostState   // 本机插件目录、L0 主题、脚本与 plugin.subscribe 状态（只由 windowOwner 持有）
+	screenSaver screenSaverState  // 本机全屏隐私屏保运行时状态（只由 windowOwner 持有）
 
 	selected       string                // 侧栏选中的工作区 ID
 	revealSel      bool                  // 下一帧把选中项滚进可见区
@@ -666,9 +667,12 @@ func Run(c *client.Client) error {
 			Content:              ui.View(views.build),
 		})
 		a.watchClose()
+		mygo.App.OnQuit(a.stopScreenSaver)
+		mygo.App.OnQuit(a.unregisterGlobalShortcuts)
 		mygo.App.OnQuit(a.closeAllPluginSurfaces)
 		a.win.OnHide(a.closeDockedPluginSurface)
 		a.win.OnMinimize(a.closeDockedPluginSurface)
+		a.win.OnClosed(a.stopScreenSaver)
 		a.win.OnClosed(a.closeAllPluginSurfaces)
 		a.win.OnRestore(a.win.Invalidate)
 		a.win.OnShow(a.win.Invalidate)
@@ -676,10 +680,14 @@ func Run(c *client.Client) error {
 		a.trackWebPopups()
 		a.installMenu()
 		a.watchFocus()
+		a.startScreenSaverWatch(a.hosts.ctx)
 		a.startPluginSubscription()
 		a.startUpdates()
 		a.win.Update(a.readPosseSkills)
 		mygo.App.OnNotificationClick(func(id string) {
+			if a.screenSaverActive() {
+				return
+			}
 			// 通知 ID 形如 posse:<工作区>:<终端>、posse-task:<任务> 或 posse-disc:<讨论>
 			parts := strings.Split(id, ":")
 			switch {
@@ -1166,7 +1174,7 @@ func (a *app) noticeStatus(w workspace, t terminalInfo) {
 	}
 	prev, seen := a.lastStatus[t.ID]
 	a.lastStatus[t.ID] = status
-	if !seen || a.state.NotifyOff {
+	if !seen || a.state.NotifyOff || a.screenSaverActive() {
 		return
 	}
 	m := appL()
@@ -1339,6 +1347,18 @@ func (a *app) openTerminal(workspaceID, terminalID string) {
 // installMenu 换掉 mygo 的默认菜单：macOS 先把按键交给菜单，默认的"关闭窗口"占着 ⌘W，界面收不到，
 // 关最后一个标签就把窗口连同 app 关了；View 菜单还占着 ⌘R、⌘=、⌘-、⌘0（字号）。⌘W 改成关闭当前标签。
 func (a *app) installMenu() {
+	if a.screenSaverActive() {
+		// 屏保开启期间替换应用菜单，移除 ⌘H / ⌘W / ⇧⌘W / ⌘, / ⌘Q 等绕过或误关快捷键。
+		mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
+			{Role: mygo.RoleAppMenu, Submenu: []*mygo.MenuItem{
+				{Label: locales.MenuStartScreenSaver(), Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.windowOwner().startScreenSaver()
+				}},
+			}},
+			{Role: mygo.RoleEditMenu},
+		}))
+		return
+	}
 	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
 		{Role: mygo.RoleAppMenu, Submenu: []*mygo.MenuItem{
 			{Role: mygo.RoleAbout},
@@ -1469,6 +1489,10 @@ func (a *app) installMenu() {
 			{Role: mygo.RoleMinimize},
 			{Role: mygo.RoleZoom},
 			{Role: mygo.RoleToggleFullScreen},
+			mygo.Separator(),
+			{Label: locales.MenuStartScreenSaver(), Hidden: !a.windowOwner().ssIsDarwin(), Click: func(*mygo.MenuItem, *mygo.Window) {
+				a.win.Update(func() { a.windowOwner().startScreenSaver() })
+			}},
 			mygo.Separator(),
 			{Role: mygo.RoleFront},
 		}},

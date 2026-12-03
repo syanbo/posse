@@ -383,6 +383,15 @@ type WindowOptions struct {
 	// takes the keyboard without activating the app.
 	Panel bool
 
+	// Posse：ScreenShield 创建全屏隐私遮罩层窗口（macOS 无边框 styleMask=0、
+	// NSScreenSaverWindowLevel+ScreenShieldLevel、跨全屏 Space、不裁剪 frame）。
+	ScreenShield      bool
+	ScreenShieldLevel int
+	// Posse：Blank 跳过 WKWebView 与 Metal Surface，仅建原生纯色遮罩底窗（约 0 MB 显存）。
+	Blank bool
+	// Posse：OnActivity 在 Blank 遮罩窗收到鼠标移动或点击/按键时回调（clicked 表示点击/按键）。
+	OnActivity func(clicked bool)
+
 	// UserScripts are injected into every page, in order.
 	UserScripts []UserScript
 	// Posse：NoBridge 跳过向页面注册 mygo script message handler 及注入 bridge 脚本。
