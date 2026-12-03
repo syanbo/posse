@@ -1177,16 +1177,67 @@ func (a *app) noticeStatus(w workspace, t terminalInfo) {
 	if a.win.IsFocused() && a.selected == w.ID && a.showing(t.ID) {
 		return
 	}
-	body := a.workspaceTitle(m, &w)
-	if t.AgentState != nil && t.AgentState.Message != "" {
-		body = m.AppNoticeBody(body, truncate(t.AgentState.Message, 120))
-	}
-	n := mygo.NewNotification(mygo.NotificationOptions{ID: "posse:" + w.ID + ":" + t.ID, Title: title, Body: body, Group: w.ID})
+	subtitle, body := a.noticeContent(m, w, t)
+	n := mygo.NewNotification(mygo.NotificationOptions{
+		ID:       "posse:" + w.ID + ":" + t.ID,
+		Title:    title,
+		Subtitle: subtitle,
+		Body:     body,
+		Group:    w.ID,
+	})
 	go func() {
 		if err := n.Show(); err != nil {
 			log.Printf("notification: %v", err)
 		}
 	}()
+}
+
+// noticeContent 组装系统通知的副标题与正文：有会话标题时副标题写工作区、正文写会话标题（有 agent 消息时接在后面）；
+// 尚无会话标题时回退为工作区名。
+func (a *app) noticeContent(m locales.Messages, w workspace, t terminalInfo) (subtitle, body string) {
+	ws := a.workspaceTitle(m, &w)
+	session := a.noticeSessionTitle(m, t)
+	msg := ""
+	if t.AgentState != nil {
+		msg = strings.TrimSpace(t.AgentState.Message)
+	}
+	if session != "" {
+		subtitle = ws
+		body = truncate(session, 120)
+		if msg != "" {
+			body = m.AppNoticeBody(truncate(session, 80), truncate(msg, 120))
+		}
+		return subtitle, body
+	}
+	body = ws
+	if msg != "" {
+		body = m.AppNoticeBody(ws, truncate(msg, 120))
+	}
+	return "", body
+}
+
+// noticeSessionTitle 取通知展示用的会话标题，与侧栏/标签栏命名优先级一致：
+// 手动改名 > 显式会话标题 > 任务标题 > 非冗余终端标题（过滤 agent 自身名字和命令名）。
+func (a *app) noticeSessionTitle(m locales.Messages, t terminalInfo) string {
+	exited := !t.Running && !t.Lost && !t.Parked
+	var detail string
+	if exited {
+		if t.Name != "" {
+			detail = t.Name
+		} else {
+			detail = sessionTitleOf(t)
+		}
+	} else {
+		_, detail = a.terminalDisplay(m, t)
+	}
+	detail = strings.TrimSpace(detail)
+	if detail == "" {
+		return ""
+	}
+	if cmd := agent.Command[t.Agent]; cmd != "" && strings.EqualFold(detail, cmd) {
+		return ""
+	}
+	return detail
 }
 
 // noticeTitle 是终端状态从 prev 变成 status 时系统通知的标题，不用通知时为空。

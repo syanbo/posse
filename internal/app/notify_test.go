@@ -89,3 +89,78 @@ func TestNoticeStatusRespectsSwitch(t *testing.T) {
 		t.Fatalf("lastStatus = %q, want waiting", a.lastStatus["t1"])
 	}
 }
+
+func TestNoticeContentIncludesSessionTitle(t *testing.T) {
+	a := &app{workerTitle: map[string]string{"t_worker": "审查状态栏改动"}}
+	w := workspace{ID: "w1", Kind: "main", Project: "lyg_workspace", Label: "lyg_workspace"}
+	m := locales.In("zh-Hans")
+
+	cases := []struct {
+		name     string
+		term     terminalInfo
+		wantSub  string
+		wantBody string
+	}{
+		{
+			name: "Antigravity 会话标题",
+			term: terminalInfo{
+				ID: "t1", Agent: "antigravity", Running: true,
+				AgentState: &agentState{Status: agent.StatusIdle, Title: "1203｜fix｜鸿蒙推送初始化"},
+			},
+			wantSub:  "lyg_workspace",
+			wantBody: "1203｜fix｜鸿蒙推送初始化",
+		},
+		{
+			name: "会话标题加待处理消息",
+			term: terminalInfo{
+				ID: "t2", Agent: "claude", Running: true,
+				AgentState: &agentState{Status: agent.StatusWaiting, Title: "1203｜feat｜状态栏芯片", Message: "Allow Bash(git status)?"},
+			},
+			wantSub:  "lyg_workspace",
+			wantBody: "1203｜feat｜状态栏芯片：Allow Bash(git status)?",
+		},
+		{
+			name: "手动改名优先于会话标题",
+			term: terminalInfo{
+				ID: "t3", Agent: "antigravity", Running: true, Name: "排查推送问题",
+				AgentState: &agentState{Status: agent.StatusIdle, Title: "旧标题"},
+			},
+			wantSub:  "lyg_workspace",
+			wantBody: "排查推送问题",
+		},
+		{
+			name: "任务 worker 使用任务标题兜底",
+			term: terminalInfo{
+				ID: "t_worker", Agent: "codex", Running: true,
+				AgentState: &agentState{Status: agent.StatusIdle},
+			},
+			wantSub:  "lyg_workspace",
+			wantBody: "审查状态栏改动",
+		},
+		{
+			name: "过滤 agy 命令名与 agent 同名标题，回退到工作区名",
+			term: terminalInfo{
+				ID: "t4", Agent: "antigravity", Running: true, Title: "agy",
+				AgentState: &agentState{Status: agent.StatusIdle},
+			},
+			wantSub:  "",
+			wantBody: "lyg_workspace",
+		},
+		{
+			name: "无标题但有消息时保持工作区加消息",
+			term: terminalInfo{
+				ID: "t5", Agent: "claude", Running: true, Title: "Claude Code",
+				AgentState: &agentState{Status: agent.StatusWaiting, Message: "需要授权"},
+			},
+			wantSub:  "",
+			wantBody: "lyg_workspace：需要授权",
+		},
+	}
+
+	for _, tc := range cases {
+		sub, body := a.noticeContent(m, w, tc.term)
+		if sub != tc.wantSub || body != tc.wantBody {
+			t.Errorf("%s: got (%q, %q), want (%q, %q)", tc.name, sub, body, tc.wantSub, tc.wantBody)
+		}
+	}
+}
