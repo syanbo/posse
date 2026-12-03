@@ -585,7 +585,8 @@ func (d *Daemon) historyResume(ctx context.Context, raw json.RawMessage) (any, e
 			}
 		}
 	}
-	l, err := d.launcher.Resume(s.Agent, s.ID, dir)
+	launchModel := agent.NormalizeResumeModel(s.Agent, s.Model, s.Effort, nil)
+	l, err := d.launcher.ResumeWithModel(s.Agent, s.ID, dir, launchModel)
 	if err != nil {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
 	}
@@ -594,7 +595,7 @@ func (d *Daemon) historyResume(ctx context.Context, raw json.RawMessage) (any, e
 	if d.isChatFolder(dir) {
 		cwd = dir
 	}
-	t, err := d.launchTerminal(ws, l.Argv, s.Agent, p.Cols, p.Rows, store.Terminal{Cwd: cwd})
+	t, err := d.launchTerminal(ws, l.Argv, s.Agent, p.Cols, p.Rows, store.Terminal{Cwd: cwd, Model: launchModel.Name, Effort: launchModel.Effort, Fast: launchModel.Fast})
 	if err != nil {
 		return nil, err
 	}

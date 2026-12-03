@@ -112,6 +112,7 @@ func (d *Daemon) antigravityStatusline(ctx context.Context, raw json.RawMessage)
 	} else if s.agyReportSID != id {
 		s.agyReportSID, s.agyReportTitle = id, ""
 	}
+	var reportedModel, reportedEffort string
 	if p.Payload.Model != nil {
 		if name := strings.TrimSpace(p.Payload.Model.DisplayName); name != "" {
 			s.agyReportModel = name
@@ -120,10 +121,17 @@ func (d *Daemon) antigravityStatusline(ctx context.Context, raw json.RawMessage)
 		}
 		// effort 仅多档位模型上报；切换到无档位模型时必须覆盖清空旧档位，防止串拼。
 		s.agyReportEffort = strings.TrimSpace(p.Payload.Model.Effort)
+		if mid := strings.TrimSpace(p.Payload.Model.ID); mid != "" {
+			norm := agent.NormalizeResumeModel("antigravity", mid, p.Payload.Model.Effort, nil)
+			reportedModel, reportedEffort = norm.Name, norm.Effort
+		}
 	}
 	// agy 1.5.15 的上报路径指向桌面 App 目录，CLI 日志单独存放。
 	path := history.AntigravityTranscriptPath(d.agentDataHome(), id)
 	applyAntigravityIdentity(s, id, title, path)
+	if reportedModel != "" && s.setReportedModel("antigravity", id, reportedModel, reportedEffort) {
+		go d.saveResume(s, false)
+	}
 	if w := p.Payload.Context; w != nil {
 		var value history.Context
 		if u := w.Current; u != nil {

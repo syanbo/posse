@@ -43,14 +43,17 @@ type handoffHello struct {
 type handoffTerm struct {
 	Term                host.Record             `json:"term"`
 	Agent               string                  `json:"agent,omitempty"`
+	Model               string                  `json:"model,omitempty"`
+	Effort              string                  `json:"effort,omitempty"`
+	Fast                *bool                   `json:"fast,omitempty"`
 	DiscussionTurn      discussionTurn          `json:"discussionTurn,omitzero"`
 	CursorDone          cursorDoneWatch         `json:"cursorDone,omitzero"`
 	AntigravityDelivery antigravityStopDelivery `json:"antigravityDelivery,omitzero"`
 	// LegacyPendingStart 仅用于兼容解码旧版 v1 交接报文里的待投递任务 ID，新进程不再写出。
 	LegacyPendingStart string `json:"zcodeStart,omitempty"`
 	Hooked             bool   `json:"hooked,omitempty"`
-	HookedPg            int                     `json:"hookedPg,omitempty"` // session.agentPg；沿用旧名，和旧版本互相交接时格式不变
-	Fg                  int                     `json:"fg,omitempty"`
+	HookedPg           int    `json:"hookedPg,omitempty"` // session.agentPg；沿用旧名，和旧版本互相交接时格式不变
+	Fg                 int    `json:"fg,omitempty"`
 	// Unread 可以省略：旧进程交过来时没有，当作看过；交给旧进程时它不认，丢掉也只是少提醒一次，不用升 handoffVersion
 	Unread bool `json:"unread,omitempty"`
 	// Runtime 是拉起终端的常驻进程所在的副本（session.runtime）。新加的可选字段，没加 handoffVersion：
@@ -413,7 +416,7 @@ func pauseForHandoff(s *session) (handoffTerm, *os.File, error) {
 	s.mu.Lock()
 	rec.Agent = s.Agent()
 	ht := handoffTerm{
-		Term: rec, Agent: s.agent, Hooked: s.hooked, HookedPg: s.agentPg, Fg: s.fg, Unread: s.unread,
+		Term: rec, Agent: s.agent, Model: s.model, Effort: s.effort, Fast: cloneBoolPtr(s.fast), Hooked: s.hooked, HookedPg: s.agentPg, Fg: s.fg, Unread: s.unread,
 		Runtime: s.runtime, DiscussionTurn: s.discussionTurn, CursorDone: s.cursorDone, AntigravityDelivery: s.agyDelivery,
 		TitleState: true, GrokName: s.grokName, AgentTitle: s.agentTitle,
 		ExitedAgent: s.exitedAgent, ExitedSessionTitle: s.exitedSessionTitle, ExitedTitle: s.exitedTitle, Pinned: s.pinned, RunGen: s.runGen, ResumeToken: s.resumeToken,
@@ -572,15 +575,19 @@ func (d *Daemon) adopt(in *incoming) error {
 		if ht.Agent == "" && exitedAgent == "" && rerr == nil && pinned && r.Agent != "" {
 			exitedAgent = r.Agent
 		}
+		model, effort, fast := ht.Model, ht.Effort, cloneBoolPtr(ht.Fast)
+		if rerr == nil && ht.Agent != "" && r.Agent == ht.Agent && model == "" && effort == "" && fast == nil {
+			model, effort, fast = r.Model, r.Effort, cloneBoolPtr(r.Fast)
+		}
 		s := &session{Terminal: t, ID: info.ID, WorkspaceID: info.WorkspaceID, Dir: info.Dir, origDir: origDir, Command: info.Command, CreatedAt: info.CreatedAt, runGen: runGen, resumeToken: resumeToken,
-			agent: ht.Agent, agentGen: agentGen, hooked: ht.Hooked, agentPg: ht.HookedPg, fg: ht.Fg, pinned: pinned, unread: ht.Unread, runtime: ht.Runtime, discussionTurn: ht.DiscussionTurn,
+			agent: ht.Agent, agentGen: agentGen, model: model, effort: effort, fast: fast, hooked: ht.Hooked, agentPg: ht.HookedPg, fg: ht.Fg, pinned: pinned, unread: ht.Unread, runtime: ht.Runtime, discussionTurn: ht.DiscussionTurn,
 			cursorDone: cursorDone, agyDelivery: agyDelivery, agyDeliveryToken: agyDeliveryToken,
 			grokName: grokName, agentTitle: agentTitle, exitedAgent: exitedAgent, exitedSessionTitle: ht.ExitedSessionTitle, exitedTitle: ht.ExitedTitle}
 		// 标签名和恢复信息不在交接记录里：两边共用一个数据库
 		if rerr == nil {
 			fb := lostFallback(r)
 			s.name = r.Title
-			s.saved = resumeRec{agent: r.Agent, sid: r.SessionID, cwd: r.Cwd, label: fb, sessionTitle: r.SessionTitle}
+			s.saved = resumeRec{agent: r.Agent, sid: r.SessionID, model: r.Model, effort: r.Effort, fast: fastToState(r.Fast), cwd: r.Cwd, label: fb, sessionTitle: r.SessionTitle}
 			s.savedSet = true
 			liveSID := t.Agent().SessionID
 			sameSaved := r.Agent == ht.Agent && (r.SessionID == "" || liveSID == "" || r.SessionID == liveSID)

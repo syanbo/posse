@@ -454,6 +454,27 @@ func (x *Index) Find(ctx context.Context, id string) (Session, error) {
 	return Session{}, fmt.Errorf("session %q is ambiguous: %s", id, strings.Join(ids, ", "))
 }
 
+// FindAgentSession 按明确的 agent 与完整会话 ID 精确查找最新记录，供恢复终端兜底读取模型与思考深度。
+func (x *Index) FindAgentSession(ctx context.Context, agentName, id string) (Session, error) {
+	agentName = strings.TrimSpace(agentName)
+	id = strings.TrimSpace(id)
+	if agentName == "" || id == "" {
+		return Session{}, ErrNotFound
+	}
+	if ok, err := x.ready(ctx); !ok {
+		if err == nil {
+			err = ErrNotFound
+		}
+		return Session{}, err
+	}
+	row := x.db.QueryRowContext(ctx, `SELECT `+sessionCols("")+` FROM `+merged("")+` WHERE part = 1 AND agent = ? AND session_id = ? ORDER BY updated_at DESC LIMIT 1`, agentName, id)
+	s, err := scanSession(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Session{}, ErrNotFound
+	}
+	return s, err
+}
+
 // FindPath 返回包含这个会话文件的会话：同一个 ID 有几个不同会话时（见 groupKey）用它定位。
 func (x *Index) FindPath(ctx context.Context, path string) (Session, error) {
 	if ok, err := x.ready(ctx); !ok {

@@ -120,6 +120,7 @@ func TestSyncAntigravity(t *testing.T) {
 			"product": "antigravity", "conversation_id": session, "conversation_title": title,
 			"transcript_path": filepath.Join(home, ".gemini", "antigravity", "brain", session, ".system_generated", "logs", "transcript.jsonl"),
 			"context_window":  map[string]any{"context_window_size": 1_048_576, "used_percentage": 19.7, "current_usage": current},
+			"model":           map[string]any{"id": "gemini-4-neon-high", "display_name": "Gemini 4 Neon"},
 			"plan_tier":       "Google AI Ultra",
 			"quota":           map[string]any{"gemini-weekly": map[string]any{"remaining_fraction": 0.75, "reset_time": reset.Format(time.RFC3339)}},
 		}})
@@ -130,6 +131,12 @@ func TestSyncAntigravity(t *testing.T) {
 	d.syncAntigravity(s)
 	if st := s.Agent(); st.SessionID != sid || st.Title != "From status line" || st.TranscriptPath != path {
 		t.Fatalf("status line binding: %+v", st)
+	}
+	if err := d.saveResumeErr(s, false); err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := d.store.TerminalResume(s.ID); err != nil || saved.Model != "gemini-4-neon" || saved.Effort != "high" {
+		t.Fatalf("antigravity status line model not persisted: %+v, %v", saved, err)
 	}
 	if c, ok := history.ReadReportedContext(d.cfg.Home, "antigravity", sid, path); !ok || c.Used != 3000 || c.Percent() != 20 || c.Window != 1048576 {
 		t.Fatalf("status line context: %+v, %v", c, ok)

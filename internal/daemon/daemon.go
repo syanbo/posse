@@ -66,6 +66,9 @@ type session struct {
 	mu                 sync.Mutex
 	agent              string // 终端里的 agent：启动时指定的，或之后在前台认出来的
 	agentGen           uint64 // agent 实例代际，启动、切换或退出递增，用来挡住过期的退出和标题事件
+	model              string // 当前会话的模型 ID（启动指定或 statusLine 实时上报）
+	effort             string // 当前会话的思考深度
+	fast               *bool  // 启动时显式覆盖的快速模式（nil 表示沿用默认）
 	hooked             bool   // agent 是 posse 启动的那个，带着注入的 hooks
 	agentPg            int    // agent 的进程组（组长就是 agent 进程），在前台认出它或收到 hook 时记下，0 是还不知道
 	fg                 int    // 上次检查时的前台进程组
@@ -159,6 +162,7 @@ func (s *session) markHooked(name, sessionID string) uint64 {
 	if name != s.agent || (isAgent && s.agentPg != 0 && s.agentPg != pg) {
 		s.agentGen++
 		s.agentPg, s.osc, s.oscStatus, s.oscMsg = 0, "", "", ""
+		s.model, s.effort, s.fast = "", "", nil
 		s.agentTitle, s.grokName = "", ""
 		s.exitedAgent, s.exitedSessionTitle, s.exitedTitle = "", "", ""
 		s.settleGen = 0
@@ -209,6 +213,7 @@ func (s *session) clearAgentWithState(pg int, wantGen uint64, wantSessionID stri
 	s.exitedTitle = exitedAgentTitle(s.agent, s.grokName, s.agentTitle)
 	s.agentGen++
 	s.agent, s.hooked, s.agentPg, s.osc, s.oscStatus, s.oscMsg = "", false, 0, "", "", ""
+	s.model, s.effort, s.fast = "", "", nil
 	s.agentTitle, s.grokName = "", ""
 	s.agyDir, s.agyDirs = "", nil
 	s.resetAntigravityTransientLocked()
@@ -441,6 +446,7 @@ func (s *session) detectAgent() (name string, hooked, changed bool, sid string, 
 	case found != s.agent || s.hooked || (s.agentPg != 0 && s.agentPg != pg):
 		s.agentGen++
 		s.agent, s.hooked, s.agentPg, s.osc, s.oscStatus, s.oscMsg, changed = found, false, pg, "", "", "", true
+		s.model, s.effort, s.fast = "", "", nil
 		s.agentTitle, s.grokName = "", ""
 		s.exitedAgent, s.exitedSessionTitle, s.exitedTitle = "", "", ""
 		s.settleGen = 0

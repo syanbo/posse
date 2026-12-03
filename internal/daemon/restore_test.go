@@ -11,6 +11,7 @@ import (
 
 	"posse/internal/agent"
 	"posse/internal/errtext"
+	"posse/internal/history"
 	"posse/internal/host"
 	"posse/internal/procmem"
 	"posse/internal/store"
@@ -750,5 +751,169 @@ func TestHandoffPreservesExitedAgentAndPinnedFallback(t *testing.T) {
 
 	if info := d2.terminalInfo(got); info.Agent != "" || info.ExitedAgent != "antigravity" || !info.Pinned {
 		t.Fatalf("adopted exited pinned info = %+v, want exitedAgent=antigravity pinned=true", info)
+	}
+}
+
+func TestRestorePreservesModelForNormalDiscussionAndHistory(t *testing.T) {
+	d, w := newTestDaemon(t)
+	d.launcher = agent.Launcher{Home: d.cfg.Home, Exe: "posse"}
+	now := time.Now().Truncate(time.Millisecond)
+	fastTrue := true
+
+	// 1. 普通终端：落盘的 model / effort / fast 在恢复与原地重启时透传并写回
+	if err := d.store.AddTerminal(store.Terminal{
+		ID: "t_norm", WorkspaceID: w.ID, Command: []string{"zsh"}, Agent: "claude",
+		SessionID: "sid-norm", Model: "claude-opus-5-5", Effort: "xhigh", Fast: &fastTrue,
+		Cwd: w.Path, State: "lost", RunGen: 1, CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	lostNorm, err := d.store.LostTerminal("t_norm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _ := d.restoreLaunchOptions(lostNorm, w)
+	_, argv, _ := d.restoreCommandWithModel(&lostNorm, m)
+	cmd := strings.Join(argv, " ")
+	if !strings.Contains(cmd, "claude-hooks-fast.json") || !strings.Contains(cmd, "--resume 'sid-norm' --model 'claude-opus-5-5' --effort 'xhigh'") {
+		t.Fatalf("normal terminal restore missing model/effort/fast: %s", cmd)
+	}
+	if lostNorm.Model != "claude-opus-5-5" || lostNorm.Effort != "xhigh" || lostNorm.Fast == nil || !*lostNorm.Fast {
+		t.Fatalf("restored terminal model fields not preserved: %+v", lostNorm)
+	}
+
+	// 2. 升级前旧记录（model 为空）：自动从 history.db 按 (agent, session_id) 反查并拆解 agy 后缀
+	hHome := t.TempDir()
+	const agySID = "732bcc4d-b5a1-4737-815e-9de84b5da0ea"
+	agyDir := filepath.Join(hHome, ".gemini", "antigravity-cli", "brain", agySID, ".system_generated", "logs")
+	if err := os.MkdirAll(agyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agyTranscript := filepath.Join(agyDir, "transcript.jsonl")
+	agyLines := strings.Join([]string{
+		`{"step_index":0,"source":"USER","type":"USER_INPUT","status":"DONE","created_at":"2026-12-03T02:00:00Z","content":"hello"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-03T02:00:05Z","model":"gemini-4-neon-high","content":"hi"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(agyTranscript, []byte(agyLines), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	idx, err := history.Open(HistoryDBPath(d.cfg.Home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := idx.Update(t.Context(), history.Roots{Home: hHome}, nil); err != nil {
+		idx.Close()
+		t.Fatal(err)
+	}
+	idx.Close()
+
+	if err := d.store.AddTerminal(store.Terminal{
+		ID: "t_old_agy", WorkspaceID: w.ID, Command: []string{"zsh"}, Agent: "antigravity",
+		SessionID: agySID, Cwd: w.Path, State: "lost", RunGen: 1, CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	lostOld, err := d.store.LostTerminal("t_old_agy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mOld, _ := d.restoreLaunchOptions(lostOld, w)
+	_, argvOld, _ := d.restoreCommandWithModel(&lostOld, mOld)
+	cmdOld := strings.Join(argvOld, " ")
+	if !strings.Contains(cmdOld, "agy --conversation '"+agySID+"' --model 'gemini-4-neon' --effort 'high'") {
+		t.Fatalf("legacy agy terminal did not fall back to history model: %s", cmdOld)
+	}
+
+	// 3. 讨论成员终端：成员显式配置优先于终端旧模型；成员未配置模型时回退到会话历史模型
+	disc := call(t, d.discCreate, map[string]any{"title": "Review", "workspace": w.ID}).(store.Discussion)
+	bindMember := func(memberID, name, model, effort, workerID, termModel, termEffort string) store.Terminal {
+		t.Helper()
+		if err := d.store.AddTerminal(store.Terminal{
+			ID: workerID, WorkspaceID: w.ID, Command: []string{"zsh"}, Agent: "antigravity",
+			SessionID: agySID, Model: termModel, Effort: termEffort, Cwd: w.Path, State: "lost", RunGen: 1, CreatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := d.store.AddMemberOnce(store.Member{
+			ID: memberID, Discussion: disc.Key, Name: name, Agent: "antigravity",
+			Model: model, Effort: effort, WorkspaceID: w.ID, CreatedAt: now,
+		}, ""); err != nil {
+			t.Fatal(err)
+		}
+		_, rxs, _, err := d.store.PostMessageMulti(store.PostInput{
+			Discussion: disc.Key, Body: "ping " + memberID, Target: memberID, Targets: []string{memberID},
+			ClientID: "c-" + memberID, At: now,
+		})
+		if err != nil || len(rxs) == 0 {
+			t.Fatalf("post message for %s: %v", memberID, err)
+		}
+		taskID := "k_" + memberID
+		if _, ok, err := d.store.ClaimExecution(store.ClaimInput{Exec: rxs[0].ID, TaskID: taskID, Render: d.renderContext, At: now}); err != nil || !ok {
+			t.Fatalf("claim execution for %s: ok=%v err=%v", memberID, ok, err)
+		}
+		if err := d.store.BindWorker(rxs[0].ID, store.Task{
+			ID: taskID, WorkspaceID: w.ID, Worker: workerID, Agent: "antigravity", Status: store.TaskRunning, CreatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		lost, err := d.store.LostTerminal(workerID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return lost
+	}
+	lostDisc := bindMember("mb_explicit", "Posse 迭代", "gemini-4-neon", "high", "t_disc_explicit", "claude-opus-5-5", "medium")
+	mDisc, _ := d.restoreLaunchOptions(lostDisc, w)
+	_, argvDisc, _ := d.restoreCommandWithModel(&lostDisc, mDisc)
+	cmdDisc := strings.Join(argvDisc, " ")
+	if !strings.Contains(cmdDisc, "agy --conversation '"+agySID+"' --model 'gemini-4-neon' --effort 'high'") {
+		t.Fatalf("discussion member explicit model not applied: %s", cmdDisc)
+	}
+
+	lostDiscDef := bindMember("mb_default", "Default Member", "", "", "t_disc_default", "", "")
+	mDiscDef, _ := d.restoreLaunchOptions(lostDiscDef, w)
+	if mDiscDef.Name != "gemini-4-neon" || mDiscDef.Effort != "high" {
+		t.Fatalf("discussion member with empty model should fall back to session model, got %+v", mDiscDef)
+	}
+
+	// 4. Claude / Antigravity statusLine 实时上报更新 s.model / s.effort，跨会话 ID 不串味
+	live, err := d.startTerminal(w, []string{"/bin/cat"}, "claude", 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live.SetAgent(host.AgentState{Status: agent.StatusIdle, SessionID: "claude-sid-1", At: time.Now()})
+	// 不匹配的 session_id 忽略
+	d.recordClaudeStatuslineModel(live.ID, json.RawMessage(`{"session_id":"other-sid","model":{"id":"claude-haiku-5-5"},"effort":{"level":"low"}}`))
+	live.mu.Lock()
+	if live.model != "" || live.effort != "" {
+		live.mu.Unlock()
+		t.Fatalf("mismatched session_id polluted model: %q / %q", live.model, live.effort)
+	}
+	live.mu.Unlock()
+	// 匹配的 session_id 更新并落盘
+	d.recordClaudeStatuslineModel(live.ID, json.RawMessage(`{"session_id":"claude-sid-1","model":{"id":"cursor/grok-4.7@256k"},"effort":{"level":"xhigh"}}`))
+	if err := d.saveResumeErr(live, false); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := d.store.TerminalResume(live.ID)
+	if err != nil || saved.Model != "cursor/grok-4.7@256k" || saved.Effort != "xhigh" {
+		t.Fatalf("claude statusline model not persisted: %+v, %v", saved, err)
+	}
+
+	// 5. 历史页恢复（historyResume）：把历史会话的模型/档位透传到恢复命令并落盘到新终端
+	fakeBin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(fakeBin, "agy"), []byte("#!/bin/sh\nsleep 10\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	resRaw := call(t, d.historyResume, map[string]any{"session": agySID, "workspace": w.ID})
+	res := resRaw.(historyResumeResult)
+	resumed, err := d.store.TerminalResume(res.ID)
+	if err != nil || resumed.Model != "gemini-4-neon" || resumed.Effort != "high" {
+		t.Fatalf("historyResume did not persist session model: %+v, %v", resumed, err)
+	}
+	resumedLive := d.liveSession(res.ID)
+	if resumedLive == nil || !strings.Contains(strings.Join(resumedLive.Command, " "), "--model 'gemini-4-neon' --effort 'high'") {
+		t.Fatalf("historyResume command missing model/effort: %+v", resumedLive)
 	}
 }

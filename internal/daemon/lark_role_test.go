@@ -302,7 +302,7 @@ func TestStage3ReviewRegressions(t *testing.T) {
 		t.Fatal(err)
 	}
 	// P0-1.4: 验证绑定在只读成员上的 worker 恢复/重启时继承只读参数、放行目录与环境变量
-	lm, env := d.restoreLaunchOptions("t_ro_worker", w)
+	lm, env := d.restoreLaunchOptions(store.Terminal{ID: "t_ro_worker", Agent: "codex"}, w)
 	if lm.Permission != agent.PermissionReadOnly || !strings.HasSuffix(lm.NotesDir, filepath.Join(".posse", "discussions")) {
 		t.Fatalf("restoreLaunchOptions lost readonly constraint: model=%+v", lm)
 	}

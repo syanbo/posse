@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -420,8 +421,44 @@ func (d *Daemon) codexAsk(ctx context.Context, force bool) {
 }
 
 type usageReportParams struct {
-	Agent   string          `json:"agent"`
-	Payload json.RawMessage `json:"payload"`
+	Agent    string          `json:"agent"`
+	Terminal string          `json:"terminal,omitempty"`
+	Payload  json.RawMessage `json:"payload"`
+}
+
+// recordClaudeStatuslineModel 从 Claude statusLine 实时同步当前终端会话的模型和思考深度，
+// 供重启、固定休眠唤醒和原地重启沿用；仅在终端当前 agent 与会话 ID 匹配时更新。
+func (d *Daemon) recordClaudeStatuslineModel(terminalID string, payload json.RawMessage) {
+	if terminalID == "" || len(payload) == 0 {
+		return
+	}
+	var in struct {
+		SessionID string `json:"session_id"`
+		Model     *struct {
+			ID string `json:"id"`
+		} `json:"model"`
+		Effort *struct {
+			Level string `json:"level"`
+		} `json:"effort"`
+	}
+	if json.Unmarshal(payload, &in) != nil || in.Model == nil {
+		return
+	}
+	effort := ""
+	if in.Effort != nil {
+		effort = in.Effort.Level
+	}
+	norm := agent.NormalizeResumeModel("claude", in.Model.ID, effort, nil)
+	if norm.Name == "" {
+		return
+	}
+	s := d.liveSession(terminalID)
+	if s == nil || !s.Running() {
+		return
+	}
+	if s.setReportedModel("claude", strings.TrimSpace(in.SessionID), norm.Name, norm.Effort) {
+		go d.saveResume(s, false)
+	}
 }
 
 // usageReport 收 posse statusline 转来的 Claude statusLine 输入。
@@ -433,6 +470,7 @@ func (d *Daemon) usageReport(ctx context.Context, raw json.RawMessage) (any, err
 	if p.Agent != "claude" {
 		return map[string]bool{"updated": false}, nil
 	}
+	d.recordClaudeStatuslineModel(p.Terminal, p.Payload)
 	if err := history.ReportClaudeContext(d.cfg.Home, p.Payload); err != nil {
 		log.Printf("save Claude context: %v", err)
 	}

@@ -60,6 +60,48 @@ func (m Model) IsZero() bool {
 	return strings.TrimSpace(m.Name) == "" && strings.TrimSpace(m.Effort) == "" && m.Fast == nil
 }
 
+// NormalizeResumeModel 将来自终端记录、状态栏或历史索引的模型、档位与快速模式规整为可直接传给
+// ResumeWithModel 的安全组合：过滤占位名（如 default / <synthetic>）、拆分 agy 档位后缀、
+// 去掉该 agent 不支持的独立 effort / fast 字段，避免恢复时触发参数冲突。
+func NormalizeResumeModel(agentName, model, effort string, fast *bool) Model {
+	name := NormalizeName(agentName)
+	m := strings.TrimSpace(model)
+	ef := strings.ToLower(strings.TrimSpace(effort))
+	if m == "" || strings.EqualFold(m, "default") || strings.EqualFold(m, "<synthetic>") {
+		m = ""
+	}
+	var fastCopy *bool
+	if fast != nil {
+		v := *fast
+		fastCopy = &v
+	}
+	switch name {
+	case "antigravity":
+		fastCopy = nil
+		if m != "" {
+			if base, suf, ok := SplitAntigravityModelEffort(m); ok {
+				m = base
+				if ef == "" {
+					ef = suf
+				}
+			}
+		}
+		if ef != "" && !slices.Contains(agyEfforts, ef) {
+			ef = ""
+		}
+	case "cursor":
+		// Cursor 通过完整变体 ID 表达档位和快速模式，不传独立 effort 或 fast。
+		ef = ""
+		fastCopy = nil
+	case "grok":
+		fastCopy = nil
+	case "claude", "codex":
+	default:
+		return Model{}
+	}
+	return Model{Name: m, Effort: ef, Fast: fastCopy}
+}
+
 // ValidateModel 校验某家 agent 与指定模型/思考深度/快速模式的组合是否合法（供配置保存与界面拦截）。
 func ValidateModel(agentName string, m Model) error {
 	name := NormalizeName(agentName)
@@ -288,10 +330,14 @@ func (l Launcher) Resume(name, sessionID, dir string) (Launch, error) {
 	return l.ResumeWithModel(name, sessionID, dir, Model{})
 }
 
-// ResumeWithModel 与 Resume 相同，但保留指定的权限/只读/飞书审批与放行目录选项（用于恢复受控讨论终端）。
+// ResumeWithModel 与 Resume 相同，同时保留指定的模型/思考深度/快速模式以及权限/只读/飞书审批与放行目录选项。
 func (l Launcher) ResumeWithModel(name, sessionID, dir string, m Model) (Launch, error) {
 	if sessionID == "" {
 		return Launch{}, fmt.Errorf("session id required")
+	}
+	margs, err := m.args(name)
+	if err != nil {
+		return Launch{}, err
 	}
 	var parts []string
 	switch name {
@@ -302,23 +348,31 @@ func (l Launcher) ResumeWithModel(name, sessionID, dir string, m Model) (Launch,
 		}
 		// 恢复后沿用原会话 ID，hooks 上报的也是它
 		parts = []string{"claude", "--settings", Quote(settings), "--append-system-prompt", Quote(notesHint), "--resume", Quote(sessionID)}
+		parts = append(parts, margs...)
 	case "codex":
 		parts = []string{"codex"}
 		for _, a := range l.codexArgs() {
 			parts = append(parts, Quote(a))
 		}
+		parts = append(parts, margs...)
 		parts = append(parts, l.permissionArgsForModel(name, m)...)
 		parts = append(parts, "resume", Quote(sessionID))
 	case "grok":
 		parts = []string{"grok", "--resume", Quote(sessionID)}
+		parts = append(parts, margs...)
 	case "antigravity":
 		parts = []string{"agy", "--conversation", Quote(sessionID)}
+		parts = append(parts, margs...)
 	case "cursor":
 		plugin, err := l.cursorPlugin()
 		if err != nil {
 			return Launch{}, err
 		}
 		parts = []string{"cursor-agent", "--plugin-dir", Quote(plugin), "--resume", Quote(sessionID)}
+		if m.Worker {
+			parts = append(parts, "--trust")
+		}
+		parts = append(parts, margs...)
 	default:
 		return Launch{}, fmt.Errorf("cannot resume %q sessions", name)
 	}

@@ -28,9 +28,63 @@ import (
 // 第一次接入或操作时按记下的 agent、会话和目录重新拉起，ID、名字、标签顺序不变。设置里打开
 // "重启后恢复全部终端"（agent.RestoreAll）时常驻进程一启动就全部拉起。
 
-// resumeRec 是恢复一个终端要用的信息，存在 terminals 的 agent、session_id、cwd、label、session_title。
+// resumeRec 是恢复一个终端要用的信息，存在 terminals 的 agent、session_id、model、effort、fast、cwd、label、session_title。
 // sessionTitle 是显式会话标题（优先级高于任务标题），label 是退出前或终端的兜底标题，重启后还没恢复时照它们显示。
-type resumeRec struct{ agent, sid, cwd, label, sessionTitle string }
+type resumeRec struct {
+	agent, sid, model, effort, cwd, label, sessionTitle string
+	fast                                                int8 // 0=nil, 1=false, 2=true
+}
+
+func fastToState(b *bool) int8 {
+	if b == nil {
+		return 0
+	}
+	if *b {
+		return 2
+	}
+	return 1
+}
+
+func fastFromState(v int8) *bool {
+	switch v {
+	case 1:
+		f := false
+		return &f
+	case 2:
+		t := true
+		return &t
+	default:
+		return nil
+	}
+}
+
+func cloneBoolPtr(b *bool) *bool {
+	if b == nil {
+		return nil
+	}
+	v := *b
+	return &v
+}
+
+// setReportedModel 经 statusLine 更新当前活跃会话的真实模型与思考深度；
+// 仅在终端当前 agent 与会话 ID 一致时更新，防止跨进程或切会话串味。
+func (s *session) setReportedModel(agentName, sessionID, model, effort string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.agent != agentName {
+		return false
+	}
+	if sessionID != "" {
+		if cur := s.Agent().SessionID; cur != "" && cur != sessionID {
+			return false
+		}
+	}
+	if s.model == model && s.effort == effort {
+		return false
+	}
+	s.model, s.effort = model, effort
+	return true
+}
 
 // resumeSettle 是 agent 退出后等多久才把它从记录上摘掉：关机时 agent 和常驻进程差不多同时收到
 // SIGTERM，agent 先退出的话不能把要续接的会话清掉，等这一会儿常驻进程已经在退出了（exiting）。
@@ -78,6 +132,7 @@ func (d *Daemon) saveResumeFor(s *session, settled bool, timerGen uint64) error 
 			}
 		}
 		agentName := s.agent
+		curModel, curEffort, curFast := s.model, s.effort, fastToState(s.fast)
 		confirmed := s.confirmedAgentTitleLocked()
 		exitedSession, exitedTitle := s.exitedSessionTitle, s.exitedTitle
 		st := s.Agent()
@@ -106,6 +161,7 @@ func (d *Daemon) saveResumeFor(s *session, settled bool, timerGen uint64) error 
 		rec := resumeRec{agent: agentName, cwd: cwd}
 		if rec.agent != "" {
 			rec.sid, rec.sessionTitle = st.SessionID, st.Title
+			rec.model, rec.effort, rec.fast = curModel, curEffort, curFast
 			if confirmed != "" && confirmed != rec.agent {
 				rec.label = confirmed
 			}
@@ -133,6 +189,9 @@ func (d *Daemon) saveResumeFor(s *session, settled bool, timerGen uint64) error 
 			if rec.sid == "" {
 				// 会话 ID 要等第一个 hook 才有，中间被标题、进程检查重置成空时不丢掉同一实例已经记下的
 				rec.sid = s.saved.sid
+			}
+			if rec.model == "" && rec.effort == "" && rec.fast == 0 {
+				rec.model, rec.effort, rec.fast = s.saved.model, s.saved.effort, s.saved.fast
 			}
 		}
 		if s.savedSet && rec == s.saved && s.savedGen == gen {
@@ -166,7 +225,7 @@ func (d *Daemon) saveResumeFor(s *session, settled bool, timerGen uint64) error 
 		s.mu.Unlock()
 
 		// 按运行代次与 running 状态条件更新，防止旧进程挂起后的迟到写库覆写已恢复的新一代会话元数据。
-		ok, err := d.store.SetTerminalResumeGen(s.ID, s.runGen, rec.agent, rec.sid, rec.cwd, rec.label, rec.sessionTitle)
+		ok, err := d.store.SetTerminalResumeModelGen(s.ID, s.runGen, rec.agent, rec.sid, rec.cwd, rec.label, rec.sessionTitle, rec.model, rec.effort, fastFromState(rec.fast))
 		if err != nil {
 			log.Printf("terminal %s: record resume: %v", s.ID, err)
 			return err
@@ -397,7 +456,7 @@ func (d *Daemon) restoreTerminal(id string, cols, rows int) (*session, error) {
 	if fi, err := os.Stat(t.Cwd); t.Cwd == "" || err != nil || !fi.IsDir() {
 		t.Cwd = w.Path
 	}
-	launchModel, extraEnv := d.restoreLaunchOptions(t.ID, w)
+	launchModel, extraEnv := d.restoreLaunchOptions(t, w)
 	name, argv, st := d.restoreCommandWithModel(&t, launchModel)
 	if name == "" {
 		// 退回普通 shell 时解除讨论 worker 绑定，防止后续群聊把任务派给普通 shell。
@@ -447,7 +506,7 @@ func (d *Daemon) resumeParkedTerminal(ctx context.Context, id string, cols, rows
 	if fi, err := os.Stat(t.Cwd); t.Cwd == "" || err != nil || !fi.IsDir() {
 		t.Cwd = w.Path
 	}
-	launchModel, extraEnv := d.restoreLaunchOptions(t.ID, w)
+	launchModel, extraEnv := d.restoreLaunchOptions(t, w)
 	name, launchArgv, storeArgv, st, err := d.resumeParkedCommandWithModel(&t, launchModel)
 	if err != nil {
 		return nil, err
@@ -795,6 +854,7 @@ func (d *Daemon) resumeParkedCommandWithModel(t *store.Terminal, m agent.Model) 
 		sid = l.SessionID
 	}
 	t.SessionID = sid
+	t.Model, t.Effort, t.Fast = m.Name, m.Effort, cloneBoolPtr(m.Fast)
 	banner := restoreBanner()
 	storeArgv := agent.ShellArgv(banner + "; " + l.Command)
 	launchArgv := agent.ShellCommand(wrapParkedResumeScript(name, agent.ShimDir(d.cfg.Home), banner, l.Command, agent.ShellFallback()))
@@ -865,6 +925,7 @@ func (d *Daemon) restartTerminal(ctx context.Context, id string, cols, rows int,
 		rec := s.saved
 		savedSet := s.savedSet
 		liveAgent := s.agent
+		liveModel, liveEffort, liveFast := s.model, s.effort, fastToState(s.fast)
 		liveState := s.Agent()
 		confirmed := s.confirmedAgentTitleLocked()
 		exitedSession, exitedTitle := s.exitedSessionTitle, s.exitedTitle
@@ -873,6 +934,7 @@ func (d *Daemon) restartTerminal(ctx context.Context, id string, cols, rows int,
 			rec = resumeRec{agent: liveAgent, cwd: s.Dir}
 			if liveAgent != "" {
 				rec.sid, rec.sessionTitle = liveState.SessionID, liveState.Title
+				rec.model, rec.effort, rec.fast = liveModel, liveEffort, liveFast
 				if confirmed != "" && confirmed != liveAgent {
 					rec.label = confirmed
 				}
@@ -891,6 +953,9 @@ func (d *Daemon) restartTerminal(ctx context.Context, id string, cols, rows int,
 			Cwd:           rec.cwd,
 			Agent:         rec.agent,
 			SessionID:     rec.sid,
+			Model:         rec.model,
+			Effort:        rec.effort,
+			Fast:          fastFromState(rec.fast),
 			Label:         cmp.Or(rec.sessionTitle, rec.label),
 			FallbackTitle: rec.label,
 			SessionTitle:  rec.sessionTitle,
@@ -899,7 +964,7 @@ func (d *Daemon) restartTerminal(ctx context.Context, id string, cols, rows int,
 			State:         "restart",
 			CreatedAt:     s.CreatedAt,
 		}
-		launchModel, extraEnv := d.restoreLaunchOptions(revive.ID, w)
+		launchModel, extraEnv := d.restoreLaunchOptions(revive, w)
 		launchAgent, argv, st, err := d.restartCommandWithModel(&revive, launchModel)
 		if err != nil {
 			return nil, err
@@ -943,7 +1008,7 @@ func (d *Daemon) restartTerminal(ctx context.Context, id string, cols, rows int,
 	if fi, err := os.Stat(t.Cwd); t.Cwd == "" || err != nil || !fi.IsDir() {
 		t.Cwd = w.Path
 	}
-	launchModel, extraEnv := d.restoreLaunchOptions(t.ID, w)
+	launchModel, extraEnv := d.restoreLaunchOptions(t, w)
 	launchAgent, argv, st := d.restoreCommandWithModel(&t, launchModel)
 	if launchAgent == "" {
 		d.unbindRestoredWorker(t.ID)
@@ -966,6 +1031,7 @@ func (d *Daemon) restartCommandWithModel(t *store.Terminal, m agent.Model) (stri
 	name := t.Agent
 	if name == "" {
 		t.SessionID = ""
+		t.Model, t.Effort, t.Fast = "", "", nil
 		return "", agent.ShellArgv(restartBanner()), nil, nil
 	}
 	if err := d.checkEnabled(name); err != nil {
@@ -990,6 +1056,7 @@ func (d *Daemon) restartCommandWithModel(t *store.Terminal, m agent.Model) (stri
 		sid = l.SessionID
 	}
 	t.SessionID = sid
+	t.Model, t.Effort, t.Fast = m.Name, m.Effort, cloneBoolPtr(m.Fast)
 	argv := slices.Clone(l.Argv)
 	argv[len(argv)-1] = restartBanner() + "; " + argv[len(argv)-1]
 	st := &host.AgentState{Status: agent.StatusStarting, SessionID: sid, At: time.Now()}
@@ -1026,6 +1093,7 @@ func (d *Daemon) restoreCommandWithModel(t *store.Terminal, m agent.Model) (stri
 				sid = l.SessionID
 			}
 			t.SessionID = sid
+			t.Model, t.Effort, t.Fast = m.Name, m.Effort, cloneBoolPtr(m.Fast)
 			argv := slices.Clone(l.Argv)
 			argv[len(argv)-1] = restoreBanner() + "; " + argv[len(argv)-1]
 			st := &host.AgentState{Status: agent.StatusStarting, SessionID: sid, At: time.Now()}
@@ -1044,27 +1112,66 @@ func (d *Daemon) restoreCommandWithModel(t *store.Terminal, m agent.Model) (stri
 		log.Printf("terminal %s: cannot restore %s: %v", t.ID, name, err)
 	}
 	t.SessionID = ""
+	t.Model, t.Effort, t.Fast = "", "", nil
 	return "", agent.ShellArgv(restoreBanner()), nil
 }
 
-// restoreLaunchOptions 若终端仍绑定在活跃讨论成员上，继承其只读/飞书审批约束与环境变量，
-// 避免恢复或快速重启后退回全局 skip 并继续豁免群聊并发写锁。
-func (d *Daemon) restoreLaunchOptions(termID string, w store.Workspace) (agent.Model, []string) {
-	if termID == "" || d.store == nil {
-		return agent.Model{}, nil
+// savedOrHistoryModel 按「终端已落盘记录 > 历史索引最近一轮记录」解析普通会话应沿用的模型配置。
+func (d *Daemon) savedOrHistoryModel(t store.Terminal) agent.Model {
+	if t.Agent == "" {
+		return agent.Model{}
 	}
-	m, err := d.store.MemberByWorker(termID)
+	if m := agent.NormalizeResumeModel(t.Agent, t.Model, t.Effort, t.Fast); !m.IsZero() {
+		return m
+	}
+	if t.SessionID == "" {
+		return agent.Model{}
+	}
+	return d.lookupSessionModel(t.Agent, t.SessionID)
+}
+
+func (d *Daemon) lookupSessionModel(agentName, sessionID string) agent.Model {
+	if agentName == "" || sessionID == "" {
+		return agent.Model{}
+	}
+	idx, err := d.historyIndex()
 	if err != nil {
-		return agent.Model{}, nil
+		return agent.Model{}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	s, err := idx.FindAgentSession(ctx, agentName, sessionID)
+	if err != nil {
+		return agent.Model{}
+	}
+	return agent.NormalizeResumeModel(agentName, s.Model, s.Effort, nil)
+}
+
+// restoreLaunchOptions 为恢复或原地重启组装启动参数与环境：
+// 1. 绑定活跃讨论成员时继承其只读/飞书审批约束与环境变量，并优先采用成员显式配置的模型与思考深度（留空时回退会话记录）。
+// 2. 普通终端优先采用终端已落盘的模型/档位/快速模式，旧记录为空时按会话 ID 从历史索引兜底反查。
+func (d *Daemon) restoreLaunchOptions(t store.Terminal, w store.Workspace) (agent.Model, []string) {
+	sessionModel := d.savedOrHistoryModel(t)
+	if t.ID == "" || d.store == nil {
+		return sessionModel, nil
+	}
+	m, err := d.store.MemberByWorker(t.ID)
+	if err != nil {
+		return sessionModel, nil
 	}
 	disc, err := d.store.Discussion(m.Discussion)
 	if err != nil {
-		return agent.Model{}, nil
+		return sessionModel, nil
 	}
 	permOverride, extApproval, notesDir, extraEnv := d.memberLaunchOptions(disc, m, w)
+	chosen := agent.NormalizeResumeModel(t.Agent, m.Model, m.Effort, nil)
+	if chosen.IsZero() {
+		chosen = sessionModel
+	}
 	return agent.Model{
-		Name:             m.Model,
-		Effort:           m.Effort,
+		Name:             chosen.Name,
+		Effort:           chosen.Effort,
+		Fast:             chosen.Fast,
 		Worker:           true,
 		Permission:       permOverride,
 		ExternalApproval: extApproval,

@@ -291,3 +291,49 @@ func TestOldDaemonUpdateInvalidatesSessionTitle(t *testing.T) {
 		t.Fatalf("after old daemon update resume = %+v, %v", r, err)
 	}
 }
+
+func TestTerminalResumeModelPersistence(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "posse.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Now().Truncate(time.Millisecond)
+	if err := s.AddProject(Project{ID: "p1", Name: "p", Path: "/tmp/p", Kind: "folder", CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddWorkspace(Workspace{ID: "w1", ProjectID: "p1", Name: "main", Path: "/tmp/p", Kind: "main", CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	fastTrue := true
+	fastFalse := false
+	if err := s.AddTerminal(Terminal{
+		ID: "t1", WorkspaceID: "w1", Command: []string{"zsh"}, Agent: "claude",
+		Model: "claude-opus-5-5", Effort: "high", Fast: &fastTrue, State: "running", RunGen: 1, CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.TerminalResume("t1")
+	if err != nil || r.Model != "claude-opus-5-5" || r.Effort != "high" || r.Fast == nil || !*r.Fast {
+		t.Fatalf("after add = %+v, %v", r, err)
+	}
+	ok, err := s.SetTerminalResumeModelGen("t1", 1, "claude", "sid-1", "/tmp/p", "lbl", "title", "claude-sonnet-5-5", "medium", &fastFalse)
+	if err != nil || !ok {
+		t.Fatalf("SetTerminalResumeModelGen = %v, %v", ok, err)
+	}
+	if _, err := s.MarkRunningLost(nil); err != nil {
+		t.Fatal(err)
+	}
+	lost, err := s.LostTerminal("t1")
+	if err != nil || lost.Model != "claude-sonnet-5-5" || lost.Effort != "medium" || lost.Fast == nil || *lost.Fast {
+		t.Fatalf("lost terminal = %+v, %v", lost, err)
+	}
+	ok, err = s.ReviveTerminalGen("t1", "lost", 2, "", []string{"zsh"}, "claude", "sid-1", "/tmp/p", "lbl", "title", "claude-opus-5-5", "xhigh", nil)
+	if err != nil || !ok {
+		t.Fatalf("ReviveTerminalGen = %v, %v", ok, err)
+	}
+	r, err = s.TerminalResume("t1")
+	if err != nil || r.Model != "claude-opus-5-5" || r.Effort != "xhigh" || r.Fast != nil {
+		t.Fatalf("after revive = %+v, %v", r, err)
+	}
+}

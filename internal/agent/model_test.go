@@ -130,3 +130,82 @@ func TestCursorWorkerTrust(t *testing.T) {
 		t.Errorf("只有 Cursor 加：%s", cmd)
 	}
 }
+
+func TestResumeWithModelArgs(t *testing.T) {
+	l := Launcher{Exe: "/bin/posse", Home: t.TempDir()}
+	SetPermissionMode(l.Home, PermissionAsk)
+	fastTrue := true
+	fastFalse := false
+
+	// Antigravity: --conversation 后跟 --model / --effort
+	r, err := l.ResumeWithModel("antigravity", "conv-1", "/repo", Model{Name: "gemini-4-neon", Effort: "high"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(r.Command, "agy --conversation 'conv-1' --model 'gemini-4-neon' --effort 'high'") {
+		t.Fatalf("antigravity resume command missing model/effort: %s", r.Command)
+	}
+
+	// Claude: --resume 带 --model / --effort 与 fastMode settings
+	r, err = l.ResumeWithModel("claude", "sid-1", "/repo", Model{Name: "claude-opus-5-5", Effort: "xhigh", Fast: &fastTrue})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(r.Command, "claude-hooks-fast.json") || !strings.Contains(r.Command, "--resume 'sid-1' --model 'claude-opus-5-5' --effort 'xhigh'") {
+		t.Fatalf("claude resume command unexpected: %s", r.Command)
+	}
+
+	// Codex: --model / -c model_reasoning_effort / -c service_tier 均在 resume 子命令之前
+	r, err = l.ResumeWithModel("codex", "codex-1", "/repo", Model{Name: "gpt-6.2-sol", Effort: "high", Fast: &fastFalse})
+	if err != nil {
+		t.Fatal(err)
+	}
+	iModel := strings.Index(r.Command, "--model 'gpt-6.2-sol'")
+	iEffort := strings.Index(r.Command, `-c 'model_reasoning_effort="high"'`)
+	iFast := strings.Index(r.Command, `-c 'service_tier=""'`)
+	iResume := strings.Index(r.Command, "resume 'codex-1'")
+	if iModel < 0 || iEffort < 0 || iFast < 0 || iResume < 0 || iModel > iResume || iEffort > iResume || iFast > iResume {
+		t.Fatalf("codex resume command order unexpected: %s", r.Command)
+	}
+
+	// Grok: --resume 带 --model / --reasoning-effort
+	r, err = l.ResumeWithModel("grok", "grok-1", "/repo", Model{Name: "grok-4.7", Effort: "high"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(r.Command, "grok --resume 'grok-1' --model 'grok-4.7' --reasoning-effort 'high'") {
+		t.Fatalf("grok resume command unexpected: %s", r.Command)
+	}
+
+	// Cursor: --resume 带 --model；Worker 时保留 --trust
+	r, err = l.ResumeWithModel("cursor", "cur-1", "/repo", Model{Name: "gpt-5.4-high-fast", Worker: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(r.Command, "--resume 'cur-1' --trust --model 'gpt-5.4-high-fast'") {
+		t.Fatalf("cursor resume command unexpected: %s", r.Command)
+	}
+}
+
+func TestNormalizeResumeModel(t *testing.T) {
+	fastOn := true
+	// Antigravity: 拆档位后缀、清 fast
+	m := NormalizeResumeModel("antigravity", "gemini-4-neon-high", "", &fastOn)
+	if m.Name != "gemini-4-neon" || m.Effort != "high" || m.Fast != nil {
+		t.Fatalf("antigravity normalize = %+v", m)
+	}
+	// Cursor: 过滤 default 占位名并清独立 effort/fast
+	m = NormalizeResumeModel("cursor", "default", "high", &fastOn)
+	if !m.IsZero() {
+		t.Fatalf("cursor default should normalize to zero: %+v", m)
+	}
+	m = NormalizeResumeModel("cursor", "gpt-5.4-high-fast", "high", &fastOn)
+	if m.Name != "gpt-5.4-high-fast" || m.Effort != "" || m.Fast != nil {
+		t.Fatalf("cursor variant normalize = %+v", m)
+	}
+	// Claude: 过滤 <synthetic>，保留正常模型与 fast
+	m = NormalizeResumeModel("claude", "<synthetic>", "high", &fastOn)
+	if m.Name != "" || m.Effort != "high" || m.Fast == nil || !*m.Fast {
+		t.Fatalf("claude synthetic normalize = %+v", m)
+	}
+}

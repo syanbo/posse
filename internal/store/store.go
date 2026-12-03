@@ -73,6 +73,9 @@ type Terminal struct {
 	Command       []string   `json:"command"`
 	Agent         string     `json:"agent,omitempty"`
 	SessionID     string     `json:"sessionId,omitempty"`     // agent 的会话，重启后按它续接
+	Model         string     `json:"model,omitempty"`         // 当前或最后一次会话使用的模型，重启/恢复时沿用
+	Effort        string     `json:"effort,omitempty"`        // 当前或最后一次会话使用的思考深度
+	Fast          *bool      `json:"fast,omitempty"`          // 启动时显式覆盖的快速模式（nil 表示沿用默认）
 	Cwd           string     `json:"cwd,omitempty"`           // 前台程序最后所在的目录，重启后在这里恢复
 	Dir           string     `json:"dir,omitempty"`           // 启动时的原始目录（用于聊天子目录归属，不随前台 cd 改变）
 	Label         string     `json:"label,omitempty"`         // 旧版可读的显示名（显式会话标题优先，否则兜底标题）
@@ -147,15 +150,17 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
-	for _, c := range [][2]string{{"tasks", "model"}, {"tasks", "effort"}, {"tasks", "discussion_id"}, {"terminals", "session_id"}, {"terminals", "cwd"}, {"terminals", "dir"}, {"terminals", "label"}, {"terminals", "session_title"}, {"terminals", "fallback_title"}, {"terminals", "session_title_key"}, {"terminals", "resume_token"}, {"messages", "outcome"}} {
+	for _, c := range [][2]string{{"tasks", "model"}, {"tasks", "effort"}, {"tasks", "discussion_id"}, {"terminals", "session_id"}, {"terminals", "model"}, {"terminals", "effort"}, {"terminals", "cwd"}, {"terminals", "dir"}, {"terminals", "label"}, {"terminals", "session_title"}, {"terminals", "fallback_title"}, {"terminals", "session_title_key"}, {"terminals", "resume_token"}, {"messages", "outcome"}} {
 		if err := addColumn(db, c[0], c[1], "TEXT NOT NULL DEFAULT ''"); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("migrate: %w", err)
 		}
 	}
-	if err := addColumn(db, "tasks", "fast", "INTEGER"); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("migrate: %w", err)
+	for _, c := range [][2]string{{"tasks", "fast"}, {"terminals", "fast"}} {
+		if err := addColumn(db, c[0], c[1], "INTEGER"); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrate: %w", err)
+		}
 	}
 	for _, c := range [][3]string{{"terminals", "pinned", "INTEGER NOT NULL DEFAULT 0"}, {"terminals", "run_gen", "INTEGER NOT NULL DEFAULT 0"}} {
 		if err := addColumn(db, c[0], c[1], c[2]); err != nil {
@@ -468,6 +473,24 @@ func (s *Store) FindWorkspaces(sel string) ([]Workspace, error) {
 
 // --- terminals
 
+func fastToSQL(b *bool) any {
+	if b == nil {
+		return nil
+	}
+	if *b {
+		return 1
+	}
+	return 0
+}
+
+func fastFromSQL(n sql.NullInt64) *bool {
+	if !n.Valid {
+		return nil
+	}
+	v := n.Int64 != 0
+	return &v
+}
+
 func (s *Store) AddTerminal(t Terminal) error {
 	cmd, _ := json.Marshal(t.Command)
 	dir := t.Dir
@@ -478,8 +501,8 @@ func (s *Store) AddTerminal(t Terminal) error {
 	if runGen <= 0 {
 		runGen = 1
 	}
-	_, err := s.db.Exec(`INSERT INTO terminals(id,workspace_id,title,command,agent,session_id,cwd,dir,pinned,run_gen,state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-		t.ID, t.WorkspaceID, t.Title, string(cmd), t.Agent, t.SessionID, t.Cwd, dir, t.Pinned, runGen, t.State, ms(t.CreatedAt))
+	_, err := s.db.Exec(`INSERT INTO terminals(id,workspace_id,title,command,agent,session_id,model,effort,fast,cwd,dir,pinned,run_gen,state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		t.ID, t.WorkspaceID, t.Title, string(cmd), t.Agent, t.SessionID, t.Model, t.Effort, fastToSQL(t.Fast), t.Cwd, dir, t.Pinned, runGen, t.State, ms(t.CreatedAt))
 	return err
 }
 
@@ -491,6 +514,11 @@ func resumeTitleKey(agent, sessionID, label string) string {
 // label 保留旧版显示名语义（显式会话标题优先，其次兜底标题），session_title 与 fallback_title 独立存储，
 // 并经 session_title_key 绑定当前 agent/session_id/label，旧版覆盖恢复记录后新版读出会自动失效旧元数据。
 func (s *Store) SetTerminalResume(id, agent, sessionID, cwd, fallback, sessionTitle string) error {
+	return s.SetTerminalResumeModel(id, agent, sessionID, cwd, fallback, sessionTitle, "", "", nil)
+}
+
+// SetTerminalResumeModel 同 SetTerminalResume，同时落盘当前会话的模型、思考深度与快速模式覆盖。
+func (s *Store) SetTerminalResumeModel(id, agent, sessionID, cwd, fallback, sessionTitle, model, effort string, fast *bool) error {
 	displayLabel := sessionTitle
 	if displayLabel == "" {
 		displayLabel = fallback
@@ -499,13 +527,18 @@ func (s *Store) SetTerminalResume(id, agent, sessionID, cwd, fallback, sessionTi
 	if sessionTitle != "" || fallback != "" {
 		key = resumeTitleKey(agent, sessionID, displayLabel)
 	}
-	_, err := s.db.Exec(`UPDATE terminals SET agent=?, session_id=?, cwd=?, label=?, session_title=?, fallback_title=?, session_title_key=? WHERE id=?`,
-		agent, sessionID, cwd, displayLabel, sessionTitle, fallback, key, id)
+	_, err := s.db.Exec(`UPDATE terminals SET agent=?, session_id=?, model=?, effort=?, fast=?, cwd=?, label=?, session_title=?, fallback_title=?, session_title_key=? WHERE id=?`,
+		agent, sessionID, model, effort, fastToSQL(fast), cwd, displayLabel, sessionTitle, fallback, key, id)
 	return err
 }
 
 // SetTerminalResumeGen 仅在终端仍处于指定运行代次且为 running 时更新恢复元数据，防止旧进程回调覆写恢复后的新会话。
 func (s *Store) SetTerminalResumeGen(id string, runGen int64, agent, sessionID, cwd, fallback, sessionTitle string) (bool, error) {
+	return s.SetTerminalResumeModelGen(id, runGen, agent, sessionID, cwd, fallback, sessionTitle, "", "", nil)
+}
+
+// SetTerminalResumeModelGen 同 SetTerminalResumeGen，同时落盘当前会话的模型、思考深度与快速模式覆盖。
+func (s *Store) SetTerminalResumeModelGen(id string, runGen int64, agent, sessionID, cwd, fallback, sessionTitle, model, effort string, fast *bool) (bool, error) {
 	displayLabel := sessionTitle
 	if displayLabel == "" {
 		displayLabel = fallback
@@ -514,8 +547,8 @@ func (s *Store) SetTerminalResumeGen(id string, runGen int64, agent, sessionID, 
 	if sessionTitle != "" || fallback != "" {
 		key = resumeTitleKey(agent, sessionID, displayLabel)
 	}
-	res, err := s.db.Exec(`UPDATE terminals SET agent=?, session_id=?, cwd=?, label=?, session_title=?, fallback_title=?, session_title_key=? WHERE id=? AND run_gen=? AND state='running'`,
-		agent, sessionID, cwd, displayLabel, sessionTitle, fallback, key, id, runGen)
+	res, err := s.db.Exec(`UPDATE terminals SET agent=?, session_id=?, model=?, effort=?, fast=?, cwd=?, label=?, session_title=?, fallback_title=?, session_title_key=? WHERE id=? AND run_gen=? AND state='running'`,
+		agent, sessionID, model, effort, fastToSQL(fast), cwd, displayLabel, sessionTitle, fallback, key, id, runGen)
 	if err != nil {
 		return false, err
 	}
@@ -540,7 +573,7 @@ func (s *Store) ReviveTerminal(id string, command []string, agent, sessionID, cw
 }
 
 // ReviveTerminalGen 按预期状态与目标代次恢复终端，防止并发恢复或重复唤醒覆盖新代次；原始目录 dir 不变。
-func (s *Store) ReviveTerminalGen(id, fromState string, nextGen int64, resumeToken string, command []string, agent, sessionID, cwd, fallback, sessionTitle string) (bool, error) {
+func (s *Store) ReviveTerminalGen(id, fromState string, nextGen int64, resumeToken string, command []string, agent, sessionID, cwd, fallback, sessionTitle, model, effort string, fast *bool) (bool, error) {
 	cmd, _ := json.Marshal(command)
 	displayLabel := sessionTitle
 	if displayLabel == "" {
@@ -550,8 +583,8 @@ func (s *Store) ReviveTerminalGen(id, fromState string, nextGen int64, resumeTok
 	if sessionTitle != "" || fallback != "" {
 		key = resumeTitleKey(agent, sessionID, displayLabel)
 	}
-	res, err := s.db.Exec(`UPDATE terminals SET command=?, agent=?, session_id=?, cwd=?, label=?, session_title=?, fallback_title=?, session_title_key=?, run_gen=?, resume_token=?, state='running' WHERE id=? AND state=?`,
-		string(cmd), agent, sessionID, cwd, displayLabel, sessionTitle, fallback, key, nextGen, resumeToken, id, fromState)
+	res, err := s.db.Exec(`UPDATE terminals SET command=?, agent=?, session_id=?, model=?, effort=?, fast=?, cwd=?, label=?, session_title=?, fallback_title=?, session_title_key=?, run_gen=?, resume_token=?, state='running' WHERE id=? AND state=?`,
+		string(cmd), agent, sessionID, model, effort, fastToSQL(fast), cwd, displayLabel, sessionTitle, fallback, key, nextGen, resumeToken, id, fromState)
 	if err != nil {
 		return false, err
 	}
@@ -561,7 +594,7 @@ func (s *Store) ReviveTerminalGen(id, fromState string, nextGen int64, resumeTok
 
 // RestartTerminalGen 按当前运行代次原地重启终端（涵盖运行中、自然退出及自然退出后暂存为 parked 的同代次标签），
 // 保留名称、固定状态、原始目录和创建时间不变，并递增运行代次防止旧进程延迟退出覆盖新实例。
-func (s *Store) RestartTerminalGen(id string, expectedGen, nextGen int64, resumeToken string, command []string, agent, sessionID, cwd, fallback, sessionTitle string) (bool, error) {
+func (s *Store) RestartTerminalGen(id string, expectedGen, nextGen int64, resumeToken string, command []string, agent, sessionID, cwd, fallback, sessionTitle, model, effort string, fast *bool) (bool, error) {
 	cmd, _ := json.Marshal(command)
 	displayLabel := sessionTitle
 	if displayLabel == "" {
@@ -571,8 +604,8 @@ func (s *Store) RestartTerminalGen(id string, expectedGen, nextGen int64, resume
 	if sessionTitle != "" || fallback != "" {
 		key = resumeTitleKey(agent, sessionID, displayLabel)
 	}
-	res, err := s.db.Exec(`UPDATE terminals SET command=?, agent=?, session_id=?, cwd=?, label=?, session_title=?, fallback_title=?, session_title_key=?, run_gen=?, resume_token=?, state='running' WHERE id=? AND run_gen=? AND state IN ('running','exited','parked')`,
-		string(cmd), agent, sessionID, cwd, displayLabel, sessionTitle, fallback, key, nextGen, resumeToken, id, expectedGen)
+	res, err := s.db.Exec(`UPDATE terminals SET command=?, agent=?, session_id=?, model=?, effort=?, fast=?, cwd=?, label=?, session_title=?, fallback_title=?, session_title_key=?, run_gen=?, resume_token=?, state='running' WHERE id=? AND run_gen=? AND state IN ('running','exited','parked')`,
+		string(cmd), agent, sessionID, model, effort, fastToSQL(fast), cwd, displayLabel, sessionTitle, fallback, key, nextGen, resumeToken, id, expectedGen)
 	if err != nil {
 		return false, err
 	}
@@ -688,7 +721,7 @@ func (s *Store) DormantTerminal(id string) (Terminal, error) {
 }
 
 func (s *Store) restorableTerminals(stateCond, cond string, args ...any) ([]Terminal, error) {
-	rows, err := s.db.Query(`SELECT t.id,t.workspace_id,t.title,t.command,t.agent,t.session_id,t.cwd,t.dir,t.label,t.session_title,t.fallback_title,t.session_title_key,t.pinned,t.run_gen,t.state,t.created_at FROM terminals t
+	rows, err := s.db.Query(`SELECT t.id,t.workspace_id,t.title,t.command,t.agent,t.session_id,t.model,t.effort,t.fast,t.cwd,t.dir,t.label,t.session_title,t.fallback_title,t.session_title_key,t.pinned,t.run_gen,t.state,t.created_at FROM terminals t
 		JOIN workspaces w ON w.id=t.workspace_id WHERE `+stateCond+cond+` ORDER BY t.created_at`, args...)
 	if err != nil {
 		return nil, err
@@ -698,10 +731,12 @@ func (s *Store) restorableTerminals(stateCond, cond string, args ...any) ([]Term
 	for rows.Next() {
 		var t Terminal
 		var cmd, titleKey string
+		var fast sql.NullInt64
 		var at int64
-		if err := rows.Scan(&t.ID, &t.WorkspaceID, &t.Title, &cmd, &t.Agent, &t.SessionID, &t.Cwd, &t.Dir, &t.Label, &t.SessionTitle, &t.FallbackTitle, &titleKey, &t.Pinned, &t.RunGen, &t.State, &at); err != nil {
+		if err := rows.Scan(&t.ID, &t.WorkspaceID, &t.Title, &cmd, &t.Agent, &t.SessionID, &t.Model, &t.Effort, &fast, &t.Cwd, &t.Dir, &t.Label, &t.SessionTitle, &t.FallbackTitle, &titleKey, &t.Pinned, &t.RunGen, &t.State, &at); err != nil {
 			return nil, err
 		}
+		t.Fast = fastFromSQL(fast)
 		if (t.SessionTitle != "" || t.FallbackTitle != "") && titleKey != resumeTitleKey(t.Agent, t.SessionID, t.Label) {
 			t.SessionTitle, t.FallbackTitle = "", ""
 		}
@@ -726,10 +761,12 @@ func (s *Store) SetTerminalTitle(id, title string) error {
 func (s *Store) TerminalResume(id string) (Terminal, error) {
 	t := Terminal{ID: id}
 	var titleKey string
-	err := s.db.QueryRow(`SELECT title,agent,session_id,cwd,dir,label,session_title,fallback_title,session_title_key,pinned,run_gen,resume_token FROM terminals WHERE id=?`, id).Scan(&t.Title, &t.Agent, &t.SessionID, &t.Cwd, &t.Dir, &t.Label, &t.SessionTitle, &t.FallbackTitle, &titleKey, &t.Pinned, &t.RunGen, &t.ResumeToken)
+	var fast sql.NullInt64
+	err := s.db.QueryRow(`SELECT title,agent,session_id,model,effort,fast,cwd,dir,label,session_title,fallback_title,session_title_key,pinned,run_gen,resume_token FROM terminals WHERE id=?`, id).Scan(&t.Title, &t.Agent, &t.SessionID, &t.Model, &t.Effort, &fast, &t.Cwd, &t.Dir, &t.Label, &t.SessionTitle, &t.FallbackTitle, &titleKey, &t.Pinned, &t.RunGen, &t.ResumeToken)
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, ErrNotFound
 	}
+	t.Fast = fastFromSQL(fast)
 	if err == nil && (t.SessionTitle != "" || t.FallbackTitle != "") && titleKey != resumeTitleKey(t.Agent, t.SessionID, t.Label) {
 		t.SessionTitle, t.FallbackTitle = "", ""
 	}

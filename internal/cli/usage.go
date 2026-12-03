@@ -145,9 +145,9 @@ func cmdAntigravityStatusline(e *env, args []string) error {
 	return cmd.Run()
 }
 
-// reportUsage 只在有用量时发，从不拉起常驻进程：它由 Claude 同步调用，不能拖慢状态行。
+// reportUsage 只在有用量、上下文或模型信息时发，从不拉起常驻进程：它由 Claude 同步调用，不能拖慢状态行。
 func reportUsage(e *env, payload []byte) {
-	if !json.Valid(payload) || (!bytes.Contains(payload, []byte(`"rate_limits"`)) && !bytes.Contains(payload, []byte(`"context_window"`))) {
+	if !json.Valid(payload) || (!bytes.Contains(payload, []byte(`"rate_limits"`)) && !bytes.Contains(payload, []byte(`"context_window"`)) && !bytes.Contains(payload, []byte(`"model"`))) {
 		return
 	}
 	socket := os.Getenv("POSSE_SOCKET")
@@ -156,7 +156,11 @@ func reportUsage(e *env, payload []byte) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	rpc.Call(ctx, socket, "usage.report", map[string]any{"agent": "claude", "payload": json.RawMessage(payload)}, nil)
+	params := map[string]any{"agent": "claude", "payload": json.RawMessage(payload)}
+	if terminal := os.Getenv("POSSE_TERMINAL_ID"); terminal != "" {
+		params["terminal"] = terminal
+	}
+	rpc.Call(ctx, socket, "usage.report", params, nil)
 }
 
 // userStatusLine 是用户级设置里配的 statusLine 命令，在 Claude 的工作目录里跑。
