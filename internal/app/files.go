@@ -136,7 +136,7 @@ type fileDoc struct {
 }
 
 func newFileDoc(path string) *fileDoc {
-	return &fileDoc{fileDocument: &fileDocument{path: path}, preview: hasPreview(path)}
+	return &fileDoc{fileDocument: &fileDocument{path: path}, preview: hasPreview(path), mdReadOnly: isMarkdown(path)}
 }
 
 func (d *fileDoc) addView(id int) *fileDoc {
@@ -393,7 +393,8 @@ func (v *filesView) restoreDocs(saved filesState) {
 		if t.Path == "" || t.View < 0 {
 			continue
 		}
-		d := &fileDoc{fileDocument: &fileDocument{path: t.Path}, viewID: t.View, preview: hasPreview(t.Path)}
+		d := newFileDoc(t.Path)
+		d.viewID = t.View
 		key := docKey(d)
 		if seen[key] {
 			continue

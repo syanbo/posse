@@ -911,7 +911,7 @@ func (d *fileDoc) mdPreview() bool {
 	return d.kind == docText && d.diff == nil && d.comp == nil && d.blame == nil && d.preview && isMarkdown(d.path)
 }
 
-// mdModeSwitch 画 Markdown 文件顶栏的三态分段切换：源码 / 实时编辑 / 预览。
+// mdModeSwitch 画 Markdown 文件顶栏的三态分段切换：源码 / 预览 / 实时编辑。
 func (a *app) mdModeSwitch(c *ui.Context, d *fileDoc) {
 	t := c.Theme()
 	p := colors(t)
@@ -924,8 +924,8 @@ func (a *app) mdModeSwitch(c *ui.Context, d *fileDoc) {
 		apply  func()
 	}{
 		{"src", iconCode, m.FilesViewSource(), !d.preview, func() { d.preview = false }},
-		{"live", iconPencil, m.FilesLiveEdit(), d.preview && !d.mdReadOnly, func() { d.preview, d.mdReadOnly = true, false }},
 		{"prev", iconEye, m.CommonPreview(), d.preview && d.mdReadOnly, func() { d.preview, d.mdReadOnly = true, true }},
+		{"live", iconPencil, m.FilesLiveEdit(), d.preview && !d.mdReadOnly, func() { d.preview, d.mdReadOnly = true, false }},
 	}
 	ui.Row(c.Key("md-mode")).Padding(2).Gap(2).Radius(rControl).Background(p.fill).AlignItems(ui.Center).Shrink(0).Children(func() {
 		for _, it := range items {

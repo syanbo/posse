@@ -188,11 +188,30 @@ func TestMDLiveThreeModesAndEditing(t *testing.T) {
 		return v.cur != nil && v.cur.kind == docText && v.cur.ed.Buffer != nil
 	})
 	d := v.cur
-	if !d.preview || d.mdReadOnly {
-		t.Fatalf("default mode: preview=%v mdReadOnly=%v, want live edit (true, false)", d.preview, d.mdReadOnly)
+	if !d.preview || !d.mdReadOnly {
+		t.Fatalf("default mode: preview=%v mdReadOnly=%v, want preview (true, true)", d.preview, d.mdReadOnly)
 	}
 
-	// 实时编辑态直接修改缓冲区，同步到 editor.Buffer 并点亮保存按钮
+	// 顶栏三态按钮顺序：查看源码 -> 预览 -> 实时编辑（边预览边编辑放最后）
+	m := locales.In("zh-Hans")
+	srcR, okSrc := tt.Find(m.FilesViewSource())
+	prevR, okPrev := tt.Find(m.CommonPreview())
+	liveR, okLive := tt.Find(m.FilesLiveEdit())
+	if !okSrc || !okPrev || !okLive {
+		t.Fatalf("missing mode buttons: src=%v prev=%v live=%v", okSrc, okPrev, okLive)
+	}
+	if !(srcR.X < prevR.X && prevR.X < liveR.X) {
+		t.Fatalf("unexpected mode button order: src.X=%v prev.X=%v live.X=%v", srcR.X, prevR.X, liveR.X)
+	}
+
+	// 切到实时编辑态，直接修改缓冲区并同步到 editor.Buffer
+	if err := tt.Click(m.FilesLiveEdit()); err != nil {
+		t.Fatalf("switch to live edit: %v", err)
+	}
+	tt.Frame()
+	if !d.preview || d.mdReadOnly {
+		t.Fatalf("after clicking live edit: preview=%v mdReadOnly=%v", d.preview, d.mdReadOnly)
+	}
 	d.liveBuf.Replace(0, 0, "")
 	d.liveBuf.Replace(d.liveBuf.Len(), d.liveBuf.Len(), "\n追加一行")
 	tt.Frame()
@@ -201,7 +220,6 @@ func TestMDLiveThreeModesAndEditing(t *testing.T) {
 	}
 
 	// 顶栏三态切换：切到纯预览 -> 切到源码 -> 切回实时编辑
-	m := locales.In("zh-Hans")
 	if err := tt.Click(m.CommonPreview()); err != nil {
 		t.Fatalf("switch to preview: %v", err)
 	}
@@ -313,6 +331,7 @@ func TestMDLiveCheckboxClickAndUndo(t *testing.T) {
 		}
 	}, 1100, 760)
 	v := a.filesFor(w)
+	v.cur.mdReadOnly = false
 	until(t, tt, "md loaded", func() bool {
 		return v.cur != nil && v.cur.kind == docText && v.cur.ed.Buffer != nil && len(v.cur.mdLive.checkboxes) == 2 && elRect.W > 0
 	})
@@ -469,6 +488,7 @@ func TestMDLiveLinkClickAnchorWikiAndMargin(t *testing.T) {
 		}
 	}, 1100, 760)
 	v := a.filesFor(w)
+	v.cur.mdReadOnly = false
 	until(t, tt, "md loaded", func() bool {
 		return v.cur != nil && v.cur.kind == docText && v.cur.mdLive.lines.Ready() && elRect.W > 0
 	})
@@ -528,6 +548,7 @@ func TestMDLiveModeSwitchTopStaysAtTop(t *testing.T) {
 
 	tt := newTester(func(c *ui.Context) { a.build(c) }, 1100, 640)
 	v := a.filesFor(w)
+	v.cur.mdReadOnly = false
 	until(t, tt, "long md loaded", func() bool {
 		return v.cur != nil && v.cur.kind == docText && v.cur.mdLive.lines.Ready()
 	})
@@ -575,6 +596,7 @@ func TestMDLiveFindKeepsFoldedBlockExpanded(t *testing.T) {
 
 	tt := newTester(func(c *ui.Context) { a.build(c) }, 1100, 760)
 	v := a.filesFor(w)
+	v.cur.mdReadOnly = false
 	until(t, tt, "table md loaded", func() bool {
 		return v.cur != nil && v.cur.kind == docText && v.cur.mdLive.lines.Ready()
 	})
