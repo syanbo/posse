@@ -3,6 +3,24 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.64
+
+- 新增全局角色库与工作区群聊升级：推出全局角色库、CLI 与桌面端「角色」管理页（替代原全局导航「讨论」），并将讨论升级为工作区侧栏「群聊」分组与主区域群聊标签页，支持按需入群、多引擎只读隔离、分屏多群聊独立草稿与后台终端折叠；飞书机器人与角色配置解耦并统一在触发话题内回复。
+- 增强 Git 储藏与改动感知：储藏页支持 IDEA 风格点击展开改动文件树与右键操作；状态栏与标签栏新增 Git 改动文件数芯片及轻量后台轮询。
+- 升级 Markdown 预览体验：预览模式代码块支持词法语法高亮；Markdown 文件默认进入只读预览模式并将「实时编辑」移至切换栏末尾；修复实时编辑与预览下的任务复选框绘制。
+- 优化内置网页标签关闭回切与焦点管理：关闭当前网页标签时优先切回来源会话（终端、群聊或父标签）并恢复键盘焦点，兼容单栏、分栏、嵌套网页、批量关闭、休眠预览与 `⌘⇧[`/`⌘⇧]` 切换；分栏后台 `posse web open --reuse` 不再抢焦点格，点击侧栏会话同步交回终端焦点。
+- 升级 Agent 与会话恢复：将 Cursor CLI 合并至统一 Grok Agent 并适配 Grok 2.x；移除 ZCode 集成并补齐兼容清理；恢复、原地重启与历史页续接会话保留原模型、思考深度与快速模式；未固定会话退出回 Shell 后恢复终端图标样式并保留原标题；系统通知展示会话标题。
+- 优化手机看桌面通信与外接键盘协同：融合 QUIC 与视频流 RTT 提升延迟探活与断线收敛速度，配合手机端完善外接硬件键盘直通的锁屏隔离、连发与修饰键状态协同；同步修复技能同步校验与远端内存行运行态标记。
+
+### English
+
+- Introduced global Roles and upgraded Discussions to workspace Group Chats: added the global Role library, CLI, and desktop Roles page (replacing the top-level Discussions tile), moved group chats into a pinned workspace sidebar section with main-area tabs supporting on-demand role joining, multi-engine read-only isolation, per-pane split drafts, and folded background worker terminals; decoupled Feishu bot configuration from roles and unified replies inside triggering threads.
+- Enhanced Git stash and change visibility: added IDEA-style expandable change trees and context menus on the Stash tab, plus a Git changed-file count chip in the status/tab bar with lightweight background polling.
+- Upgraded Markdown preview: added lexical syntax highlighting for code blocks in preview mode, switched Markdown files to open in read-only preview by default with Live Edit moved last, and fixed task checkbox rendering.
+- Improved built-in Web tab return and focus handling: closing an active web tab now returns to its source session (terminal, group chat, or parent tab) with keyboard focus restored across single-pane, split-pane, nested web tabs, batch close, parked previews, and `⌘⇧[`/`⌘⇧]` switching; background `posse web open --reuse` no longer steals split focus, and clicking a sidebar session reliably returns focus to its terminal.
+- Updated Agent integrations and session restoration: merged Cursor CLI into the unified Grok agent with Grok 2.x support; removed ZCode integration with migration cleanup; preserved model, effort, and fast-mode settings across restart, resume, and history continuation; restored plain terminal icon styling while keeping titles after unpinned sessions exit back to shell; added session titles to Agent completion/waiting notifications.
+- Improved Remote Desktop networking and hardware keyboard support: fused QUIC and video-stream RTT for faster probing and disconnect recovery, paired with lock-screen isolation, key repeat, and modifier synchronization for direct hardware keyboard input; also fixed skill sync validation and remote memory row running indicators.
+
 ## 0.1.63
 
 - 新增通用插件系统并拆出官方设备插件：支持 L0 配色主题/技能、L1 单文件用户脚本与动态 CLI、L3 共享内存设备画布；原内置 Android 投屏操控迁出为独立官方插件 `posse.android`，新增 iOS 模拟器投屏与 Vision OCR 识屏操控插件 `posse.ios`（按需从 GitHub Releases 下载并校验 Ed25519 签名，主包体积缩减约 9 MB，未激活插件零常驻内存）；设置「插件」页支持「添加插件…」（本地文件夹/压缩包、GitHub/链接、创建模板）与「新建脚本…」。
