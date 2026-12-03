@@ -7,6 +7,7 @@ import (
 )
 
 // larkSchema 是本机私有的飞书机器人绑定、卡片关联与事件去重表（不进入局域网讨论同步）。
+// 已取消「按话题隔离」：thread_key 列只为兼容旧库保留，打开库时自动停用旧的话题绑定（聊天记录保留在原群聊里）。
 const larkSchema = `
 CREATE TABLE IF NOT EXISTS lark_bindings (
 	id TEXT PRIMARY KEY,
@@ -25,6 +26,7 @@ CREATE TABLE IF NOT EXISTS lark_bindings (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS lark_bindings_active ON lark_bindings(bot_id, chat_id, thread_key) WHERE active = 1;
 CREATE INDEX IF NOT EXISTS lark_bindings_disc ON lark_bindings(discussion_key);
+UPDATE lark_bindings SET active=0 WHERE thread_key!='' AND active=1;
 
 CREATE TABLE IF NOT EXISTS lark_cards (
 	kind TEXT NOT NULL,
@@ -48,13 +50,12 @@ CREATE TABLE IF NOT EXISTS lark_events (
 );
 `
 
-// LarkBinding 把一个飞书单聊/群/话题绑定到 Posse 里的一个讨论及当前活跃成员。
+// LarkBinding 把一个飞书单聊/群绑定到 Posse 里的一个讨论及当前活跃成员。
 type LarkBinding struct {
 	ID             string    `json:"id"`
 	BotID          string    `json:"botId"`
 	ChatID         string    `json:"chatId"`
 	ChatType       string    `json:"chatType"` // p2p | group
-	ThreadKey      string    `json:"threadKey,omitempty"`
 	DiscussionKey  string    `json:"discussionKey"`
 	MemberID       string    `json:"memberId,omitempty"`
 	WorkspaceID    string    `json:"workspaceId,omitempty"`
@@ -78,16 +79,18 @@ type LarkCard struct {
 	UpdatedAt     time.Time `json:"updatedAt"`
 }
 
-func (s *Store) ActiveLarkBinding(botID, chatID, threadKey string) (LarkBinding, error) {
+const larkBindingCols = `id, bot_id, chat_id, chat_type, discussion_key, member_id, workspace_id, agent, permission_mode, active, created_at, updated_at`
+
+func (s *Store) ActiveLarkBinding(botID, chatID string) (LarkBinding, error) {
 	return scanLarkBinding(s.db.QueryRow(`
-		SELECT id, bot_id, chat_id, chat_type, thread_key, discussion_key, member_id, workspace_id, agent, permission_mode, active, created_at, updated_at
-		FROM lark_bindings WHERE bot_id=? AND chat_id=? AND thread_key=? AND active=1`,
-		botID, chatID, threadKey))
+		SELECT `+larkBindingCols+`
+		FROM lark_bindings WHERE bot_id=? AND chat_id=? AND thread_key='' AND active=1`,
+		botID, chatID))
 }
 
 func (s *Store) LarkBindingByDiscussion(discKey string) (LarkBinding, error) {
 	return scanLarkBinding(s.db.QueryRow(`
-		SELECT id, bot_id, chat_id, chat_type, thread_key, discussion_key, member_id, workspace_id, agent, permission_mode, active, created_at, updated_at
+		SELECT `+larkBindingCols+`
 		FROM lark_bindings WHERE discussion_key=? ORDER BY active DESC, updated_at DESC LIMIT 1`,
 		discKey))
 }
@@ -106,7 +109,7 @@ func (s *Store) LarkBindingsByDiscussion(discKey string) ([]LarkBinding, error) 
 
 func (s *Store) queryLarkBindings(where string, args ...any) ([]LarkBinding, error) {
 	rows, err := s.db.Query(`
-		SELECT id, bot_id, chat_id, chat_type, thread_key, discussion_key, member_id, workspace_id, agent, permission_mode, active, created_at, updated_at
+		SELECT `+larkBindingCols+`
 		FROM lark_bindings `+where+` ORDER BY updated_at DESC`, args...)
 	if err != nil {
 		return nil, err
@@ -138,7 +141,7 @@ func (s *Store) SaveLarkBinding(b LarkBinding) error {
 	}
 	_, err := s.db.Exec(`
 		INSERT INTO lark_bindings(id, bot_id, chat_id, chat_type, thread_key, discussion_key, member_id, workspace_id, agent, permission_mode, active, created_at, updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+		VALUES(?,?,?,?,'',?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET
 			member_id=excluded.member_id,
 			workspace_id=excluded.workspace_id,
@@ -146,13 +149,13 @@ func (s *Store) SaveLarkBinding(b LarkBinding) error {
 			permission_mode=excluded.permission_mode,
 			active=excluded.active,
 			updated_at=excluded.updated_at`,
-		b.ID, b.BotID, b.ChatID, b.ChatType, b.ThreadKey, b.DiscussionKey, b.MemberID, b.WorkspaceID, b.Agent, b.PermissionMode, act, ms(b.CreatedAt), ms(b.UpdatedAt))
+		b.ID, b.BotID, b.ChatID, b.ChatType, b.DiscussionKey, b.MemberID, b.WorkspaceID, b.Agent, b.PermissionMode, act, ms(b.CreatedAt), ms(b.UpdatedAt))
 	return err
 }
 
-func (s *Store) DeactivateLarkBinding(botID, chatID, threadKey string) error {
-	_, err := s.db.Exec(`UPDATE lark_bindings SET active=0, updated_at=? WHERE bot_id=? AND chat_id=? AND thread_key=? AND active=1`,
-		ms(time.Now()), botID, chatID, threadKey)
+func (s *Store) DeactivateLarkBinding(botID, chatID string) error {
+	_, err := s.db.Exec(`UPDATE lark_bindings SET active=0, updated_at=? WHERE bot_id=? AND chat_id=? AND thread_key='' AND active=1`,
+		ms(time.Now()), botID, chatID)
 	return err
 }
 
@@ -160,7 +163,7 @@ func scanLarkBinding(row interface{ Scan(...any) error }) (LarkBinding, error) {
 	var b LarkBinding
 	var act int
 	var created, updated int64
-	err := row.Scan(&b.ID, &b.BotID, &b.ChatID, &b.ChatType, &b.ThreadKey, &b.DiscussionKey, &b.MemberID, &b.WorkspaceID, &b.Agent, &b.PermissionMode, &act, &created, &updated)
+	err := row.Scan(&b.ID, &b.BotID, &b.ChatID, &b.ChatType, &b.DiscussionKey, &b.MemberID, &b.WorkspaceID, &b.Agent, &b.PermissionMode, &act, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return b, ErrNotFound
 	}

@@ -666,7 +666,7 @@ func (d *Daemon) refreshLarkBindingsForMember(m store.Member) {
 }
 
 func larkRoutingChanged(a, b lark.BotConfig) bool {
-	return a.Profile != b.Profile || a.DiscussionKey != b.DiscussionKey || a.SessionMode != b.SessionMode
+	return a.Profile != b.Profile || a.DiscussionKey != b.DiscussionKey
 }
 
 // rebindLarkMember 不换群聊，只让活跃绑定改由当前生效配置对应的成员接待：绑了角色就让该角色入群（已在群里则复用）；
@@ -728,8 +728,7 @@ func larkEffectiveRuntimeChanged(a, b lark.BotConfig) bool {
 		a.Model != b.Model ||
 		a.Effort != b.Effort ||
 		a.PermissionMode != b.PermissionMode ||
-		a.Role != b.Role ||
-		a.SessionMode != b.SessionMode
+		a.Role != b.Role
 }
 
 func (d *Daemon) reconcileLarkBotChanges(ctx context.Context, prevBot, nextBot lark.BotConfig) {
@@ -835,7 +834,7 @@ func (d *Daemon) reconcileLarkChatBindings(ctx context.Context, prevBot, nextBot
 		if !hasRunning && !sharedDiscussion {
 			_ = d.store.SetArchived(b.DiscussionKey, true, time.Now())
 		}
-		_ = d.store.DeactivateLarkBinding(b.BotID, b.ChatID, b.ThreadKey)
+		_ = d.store.DeactivateLarkBinding(b.BotID, b.ChatID)
 	}
 	d.taskNotify()
 }
@@ -906,8 +905,8 @@ func (h larkHost) resolveWorkspace(query string) (store.Workspace, error) {
 	return store.Workspace{}, fmt.Errorf("workspace %q not found", query)
 }
 
-func (h larkHost) ActiveBinding(botID, chatID, threadKey string) (store.LarkBinding, error) {
-	return h.d.store.ActiveLarkBinding(botID, chatID, threadKey)
+func (h larkHost) ActiveBinding(botID, chatID string) (store.LarkBinding, error) {
+	return h.d.store.ActiveLarkBinding(botID, chatID)
 }
 
 func (h larkHost) BindingByDiscussion(discKey string) (store.LarkBinding, error) {
@@ -981,6 +980,13 @@ func (h larkHost) BindingByTerminal(termID string) (store.LarkBinding, bool) {
 		if m.Worker == termID {
 			b, err := h.d.store.LarkBindingByDiscussion(m.Discussion)
 			if err == nil && b.Active {
+				// 成员显式权限覆盖绑定权限，避免默认 skip 绑定吞掉同群 ask 成员的审批卡
+				switch m.Permission {
+				case store.RolePermAsk:
+					b.PermissionMode = lark.PermAsk
+				case store.RolePermSkip, store.RolePermReadOnly:
+					b.PermissionMode = lark.PermSkip
+				}
 				return b, true
 			}
 		}
@@ -988,14 +994,10 @@ func (h larkHost) BindingByTerminal(termID string) (store.LarkBinding, bool) {
 	return store.LarkBinding{}, false
 }
 
-func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, threadKey, titleHint string) (store.LarkBinding, error) {
+func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, titleHint string) (store.LarkBinding, error) {
 	effBot, boundRole := h.d.resolveBotRole(bot)
-	// 按话题隔离模式下（threadKey != ""）禁止把多个飞书话题塞进同一个固定 DiscussionKey。
-	fixedDiscKey := ""
-	if threadKey == "" {
-		fixedDiscKey = strings.TrimSpace(effBot.DiscussionKey)
-	}
-	if b, err := h.d.store.ActiveLarkBinding(bot.ID, chatID, threadKey); err == nil {
+	fixedDiscKey := strings.TrimSpace(effBot.DiscussionKey)
+	if b, err := h.d.store.ActiveLarkBinding(bot.ID, chatID); err == nil {
 		if disc, err := h.d.store.Discussion(b.DiscussionKey); err == nil && disc.Status == store.DiscussionActive && !disc.Mirror {
 			// 若路由显式切换到了另一已有群聊，重新绑定
 			if fixedDiscKey == "" || fixedDiscKey == b.DiscussionKey {
@@ -1013,7 +1015,7 @@ func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, threadK
 				return b, nil
 			}
 		}
-		_ = h.d.store.DeactivateLarkBinding(bot.ID, chatID, threadKey)
+		_ = h.d.store.DeactivateLarkBinding(bot.ID, chatID)
 	}
 
 	// 1. 若路由绑定显式指向某个已有未归档的本机 Posse 群聊（非 Mirror），直接复用该群聊，不创建孤岛讨论
@@ -1070,7 +1072,6 @@ func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, threadK
 				BotID:          bot.ID,
 				ChatID:         chatID,
 				ChatType:       chatType,
-				ThreadKey:      threadKey,
 				DiscussionKey:  disc.Key,
 				MemberID:       member.ID,
 				WorkspaceID:    member.WorkspaceID,
@@ -1168,7 +1169,6 @@ func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, threadK
 		BotID:          bot.ID,
 		ChatID:         chatID,
 		ChatType:       chatType,
-		ThreadKey:      threadKey,
 		DiscussionKey:  key,
 		MemberID:       mid,
 		WorkspaceID:    w.ID,
@@ -1262,19 +1262,19 @@ func (h larkHost) SwitchWorkspace(b store.LarkBinding, query string) (store.Lark
 
 // ResetBinding 实现飞书 /new：先按标准停机顺序结束全部在途/排队轮次并通知卡片终态，再解绑释放 worker 销毁终端，
 // 最后写入分隔消息并将该讨论下所有活跃成员的 ContextSinceSeq 同步推进到最新游标。
-func (h larkHost) ResetBinding(botID, chatID, threadKey string) error {
+func (h larkHost) ResetBinding(botID, chatID string) error {
 	_, finish, err := h.d.beginWorkspaceOperation(context.Background())
 	if err != nil {
 		return err
 	}
 	defer finish()
-	b, err := h.d.store.ActiveLarkBinding(botID, chatID, threadKey)
+	b, err := h.d.store.ActiveLarkBinding(botID, chatID)
 	if err != nil {
-		return h.d.store.DeactivateLarkBinding(botID, chatID, threadKey)
+		return h.d.store.DeactivateLarkBinding(botID, chatID)
 	}
 	disc, derr := h.d.store.Discussion(b.DiscussionKey)
 	if derr != nil || disc.Status == store.DiscussionArchived {
-		return h.d.store.DeactivateLarkBinding(botID, chatID, threadKey)
+		return h.d.store.DeactivateLarkBinding(botID, chatID)
 	}
 	workersToDestroy := map[string]bool{}
 	// 1. 先取消全部排队轮次、优雅结束全部在途轮次（先落库再杀终端，防止异步 workerGone 把成员卡死在 paused）
@@ -1400,11 +1400,11 @@ func (h larkHost) larkKnownMentionNames(discKey string) []string {
 }
 
 // MatchesRoleOrMember 检查飞书免 @ 群纯文本开头是否显式 @ 了已知群成员或本机全局角色。
-func (h larkHost) MatchesRoleOrMember(bot lark.BotConfig, chatID, threadKey, text string) bool {
+func (h larkHost) MatchesRoleOrMember(bot lark.BotConfig, chatID, text string) bool {
 	discKey := ""
-	if b, err := h.d.store.ActiveLarkBinding(bot.ID, chatID, threadKey); err == nil {
+	if b, err := h.d.store.ActiveLarkBinding(bot.ID, chatID); err == nil {
 		discKey = b.DiscussionKey
-	} else if threadKey == "" && bot.DiscussionKey != "" {
+	} else if bot.DiscussionKey != "" {
 		discKey = bot.DiscussionKey
 	}
 	known := h.larkKnownMentionNames(discKey)
@@ -1631,6 +1631,23 @@ func (h larkHost) ActiveExecutionFor(discKey string) (lark.ExecSnap, bool) {
 	}
 	for _, x := range xs {
 		if x.Discussion == discKey {
+			return h.ExecutionSnapshot(x.ID)
+		}
+	}
+	return lark.ExecSnap{}, false
+}
+
+// ExecutionForTerminal 是这个 worker 终端正在执行的那一轮（供审批卡落到发起它的话题里）。
+func (h larkHost) ExecutionForTerminal(termID string) (lark.ExecSnap, bool) {
+	if termID == "" {
+		return lark.ExecSnap{}, false
+	}
+	xs, err := h.d.store.ActiveExecutions()
+	if err != nil {
+		return lark.ExecSnap{}, false
+	}
+	for _, x := range xs {
+		if x.Worker == termID {
 			return h.ExecutionSnapshot(x.ID)
 		}
 	}

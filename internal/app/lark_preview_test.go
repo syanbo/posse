@@ -39,7 +39,7 @@ func TestPreviewLarkSettings(t *testing.T) {
 				{
 					ID: "lbot_works", Name: "Works 排查助手", Profile: "cli_a945f8f32b38dcd4",
 					Enabled: true, RoleID: "r_triage", WorkspaceID: "w7", Agent: "antigravity",
-					PermissionMode: lark.PermAsk, SessionMode: lark.SessionChat, TriggerPolicy: lark.TriggerSelf,
+					PermissionMode: lark.PermAsk, TriggerPolicy: lark.TriggerSelf,
 					GroupContextCount: 20,
 					Chats: []lark.ChatOverride{
 						{ChatID: "oc_posse_dev_1234", Name: "Posse 开发助手", RoleID: "r_review", DiscussionKey: "fp/d_posse", WorkspaceID: "w1", NoMention: true},

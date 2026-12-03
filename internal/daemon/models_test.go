@@ -300,7 +300,7 @@ func TestLarkModelValidationReconcileAndSwitchAgent(t *testing.T) {
 		Model:       "opus",
 		Effort:      "high",
 		WorkspaceID: w.ID,
-	}, "oc_switch", "group", "", "Demo")
+	}, "oc_switch", "group", "Demo")
 	if err != nil {
 		t.Fatalf("EnsureDiscussion: %v", err)
 	}
@@ -330,7 +330,7 @@ func TestLarkModelValidationReconcileAndSwitchAgent(t *testing.T) {
 	if _, err := d.larkBotChatSave(context.Background(), chatPayload); err != nil {
 		t.Fatalf("larkBotChatSave: %v", err)
 	}
-	nb, err := d.store.ActiveLarkBinding("lbot_m1", "oc_switch", "")
+	nb, err := d.store.ActiveLarkBinding("lbot_m1", "oc_switch")
 	if err != nil || nb.DiscussionKey != b.DiscussionKey {
 		t.Fatalf("expected binding kept in the same group chat after model override change, got %+v err=%v", nb, err)
 	}
@@ -389,7 +389,7 @@ func TestLarkModelValidationReconcileAndSwitchAgent(t *testing.T) {
 		Model:       "gemini-4-neon",
 		Effort:      "xhigh",
 		WorkspaceID: w.ID,
-	}, "oc_same_ag", "group", "", "SameAg")
+	}, "oc_same_ag", "group", "SameAg")
 	if err != nil {
 		t.Fatalf("EnsureDiscussion same agent: %v", err)
 	}

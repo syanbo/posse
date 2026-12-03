@@ -321,7 +321,6 @@ func TestDaemonLarkBotRPC(t *testing.T) {
 			"workspaceId":    w.ID,
 			"agent":          "antigravity",
 			"permissionMode": "ask",
-			"sessionMode":    "chat",
 			"triggerPolicy":  "self",
 			"readOnlyHosts":  []string{"Sentry.Corp.Laoyuegou.com"},
 			"trustedScripts": []string{scriptPath},
@@ -363,7 +362,6 @@ func TestDaemonLarkBotRPC(t *testing.T) {
 	if err := d.store.SaveLarkBinding(store.LarkBinding{
 		BotID:          saved.ID,
 		ChatID:         "oc_1",
-		ThreadKey:      "",
 		DiscussionKey:  disc1.Key,
 		PermissionMode: lark.PermAsk,
 		Active:         true,
@@ -405,7 +403,6 @@ func TestDaemonLarkBotRPC(t *testing.T) {
 	if err := d.store.SaveLarkBinding(store.LarkBinding{
 		BotID:          saved2.ID,
 		ChatID:         "oc_2",
-		ThreadKey:      "",
 		DiscussionKey:  disc2.Key,
 		PermissionMode: lark.PermAsk,
 		Active:         true,
@@ -542,7 +539,7 @@ func TestLarkTerminalFlagInLists(t *testing.T) {
 		WorkspaceID:    w.ID,
 		Agent:          "antigravity",
 		PermissionMode: lark.PermAsk,
-	}, "oc_flag_group", "group", "", "Dev Group")
+	}, "oc_flag_group", "group", "Dev Group")
 	if err != nil {
 		t.Fatalf("EnsureDiscussion: %v", err)
 	}

@@ -919,7 +919,6 @@ var zh = [][2]string{
 	{"Staged attachments expired.", "暂存附件已过期。"},
 	{"Image", "图片"},
 	{"File", "文件"},
-	{"cannot bind a fixed group chat when session mode is per-thread", "按话题隔离模式下不能同时绑定固定群聊"},
 	{"only the Posse owner can invite non-readonly global roles", "仅 Posse 主人可通过 @ 自动拉入非只读全局角色"},
 	{"only the Posse owner can @ non-readonly members other than the default one", "仅 Posse 主人可以 @ 默认接待角色以外的非只读成员"},
 	{"role %q is still used by Feishu bots: %s", "角色 {1} 仍被飞书机器人使用：{2}"},

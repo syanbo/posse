@@ -11975,18 +11975,6 @@
   "@larkFieldPermission": {
     "description": "Form label for tool permission mode on a Feishu bot."
   },
-  "larkFieldSession": "Group Session Mode",
-  "@larkFieldSession": {
-    "description": "Form label for group conversation mapping mode."
-  },
-  "larkSessionChat": "Per Group",
-  "@larkSessionChat": {
-    "description": "Segmented option: one Feishu group maps to one Posse discussion."
-  },
-  "larkSessionThread": "Per Thread",
-  "@larkSessionThread": {
-    "description": "Segmented option: each reply thread in a group maps to its own discussion."
-  },
   "larkFieldTrigger": "Who Can Trigger",
   "@larkFieldTrigger": {
     "description": "Form label for trigger whitelist policy in group chats."

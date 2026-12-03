@@ -69,7 +69,7 @@ func TestDiscussionAndLarkTerminalsActiveFilter(t *testing.T) {
 	}
 
 	// 退役飞书绑定后：仍属于群聊托管终端，但不再标记为活跃飞书终端
-	if err := s.DeactivateLarkBinding("bot1", "oc_1", ""); err != nil {
+	if err := s.DeactivateLarkBinding("bot1", "oc_1"); err != nil {
 		t.Fatal(err)
 	}
 	metas, err = s.DiscussionTerminals()
@@ -90,5 +90,49 @@ func TestDiscussionAndLarkTerminalsActiveFilter(t *testing.T) {
 	}
 	if larkIDs["t_worker_1"] || s.IsLarkTerminal("t_worker_1") {
 		t.Fatal("retired lark binding terminal should no longer be marked as Lark")
+	}
+}
+
+// TestLarkLegacyThreadBindingsDeactivated 验证旧库残留的按话题绑定（thread_key != ”）在重新打开库时自动停用，
+// 聊天记录原样保留，按群共享绑定（thread_key == ”）不受影响。
+func TestLarkLegacyThreadBindingsDeactivated(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "posse.db")
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	discKey, err := s.CreateDiscussion(Discussion{Key: "fp/d_thr", Title: "Old Thread", ProjectID: "p1", Status: "active"}, "c_thr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO lark_bindings(id, bot_id, chat_id, chat_type, thread_key, discussion_key, active, created_at, updated_at) VALUES('lb_thr','bot1','oc_1','group','omt_old',?,1,1,1)`, discKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveLarkBinding(LarkBinding{ID: "lb_chat", BotID: "bot1", ChatID: "oc_1", ChatType: "group", DiscussionKey: discKey, Active: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s2, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+
+	var thrActive int
+	if err := s2.db.QueryRow(`SELECT active FROM lark_bindings WHERE id='lb_thr'`).Scan(&thrActive); err != nil {
+		t.Fatal(err)
+	}
+	if thrActive != 0 {
+		t.Fatalf("legacy thread binding should be deactivated on open, got active=%d", thrActive)
+	}
+	b, err := s2.ActiveLarkBinding("bot1", "oc_1")
+	if err != nil || b.ID != "lb_chat" {
+		t.Fatalf("chat binding should remain active, got %+v err=%v", b, err)
+	}
+	if d, err := s2.Discussion(discKey); err != nil || d.Status != DiscussionActive {
+		t.Fatalf("discussion history must be preserved, got %+v err=%v", d, err)
 	}
 }

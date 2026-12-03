@@ -9,7 +9,7 @@ import (
 func TestBotConfigReadOnlyHostsAndTrustedScripts(t *testing.T) {
 	home := t.TempDir()
 
-	// 兼容旧版 lark-bots.json（不含 readOnlyHosts / trustedScripts 字段）
+	// 兼容旧版 lark-bots.json（不含 readOnlyHosts / trustedScripts，且仍带已退役的 sessionMode="thread"）
 	legacy := `{
   "ownerOpenId": "ou_owner",
   "bots": [
@@ -18,7 +18,15 @@ func TestBotConfigReadOnlyHostsAndTrustedScripts(t *testing.T) {
       "name": "Legacy",
       "profile": "cli_legacy",
       "enabled": true,
-      "permissionMode": "ask"
+      "permissionMode": "ask",
+      "sessionMode": "thread",
+      "chats": [
+        {
+          "chatId": "oc_old",
+          "sessionMode": "thread",
+          "discussionKey": "fp/d_1"
+        }
+      ]
     }
   ]
 }`
@@ -31,6 +39,9 @@ func TestBotConfigReadOnlyHostsAndTrustedScripts(t *testing.T) {
 	}
 	if len(loaded.Bots) != 1 || len(loaded.Bots[0].ReadOnlyHosts) != 0 || len(loaded.Bots[0].TrustedScripts) != 0 {
 		t.Fatalf("unexpected legacy bot: %+v", loaded.Bots)
+	}
+	if err := ValidateEffectiveBot(loaded.Bots[0]); err != nil {
+		t.Fatalf("legacy thread config should validate cleanly after removal: %v", err)
 	}
 
 	// NormalizeBot 规范化：host 小写去重；trustedScripts 仅保留绝对路径并保留目录尾部 /

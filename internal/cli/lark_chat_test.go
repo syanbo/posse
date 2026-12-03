@@ -181,7 +181,7 @@ func TestCmdLarkRoleAndChatBindings(t *testing.T) {
 		t.Fatalf("group context should inherit: %+v", keep)
 	}
 	// 新建绑定
-	if err := cmdLarkChatSet(newEnv(false), []string{"lbot_1", "oc_new", "--session", "chat", "--trigger", "group", "--group-context", "0", "--workspace", "ws1"}); err != nil {
+	if err := cmdLarkChatSet(newEnv(false), []string{"lbot_1", "oc_new", "--trigger", "group", "--group-context", "0", "--workspace", "ws1"}); err != nil {
 		t.Fatalf("chat set new: %v", err)
 	}
 	nw, ok := storedBot.ChatOverrideOf("oc_new")
@@ -193,11 +193,9 @@ func TestCmdLarkRoleAndChatBindings(t *testing.T) {
 	}
 	// 参数校验
 	for _, bad := range [][]string{
-		{"lbot_1", "oc_x", "--session", "weird"},
 		{"lbot_1", "oc_x", "--trigger", "all"},
 		{"lbot_1", "oc_x", "--group-context", "99"},
 		{"lbot_1", "oc_x", "--no-mention", "maybe"},
-		{"lbot_1", "oc_x", "--session", "thread", "--discussion", "mb_9"},
 		{"lbot_1"},
 		{"nobot", "oc_x"},
 	} {

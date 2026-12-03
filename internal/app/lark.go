@@ -465,7 +465,6 @@ func (a *app) larkSettings(c *ui.Context) {
 					WorkspaceID:    defWS,
 					Agent:          "antigravity",
 					PermissionMode: lark.PermAsk,
-					SessionMode:    lark.SessionChat,
 					TriggerPolicy:  lark.TriggerSelf,
 					Enabled:        true,
 				})
@@ -709,19 +708,6 @@ func (a *app) larkBotEditor(c *ui.Context) {
 				}
 			})
 		}
-		sessIdx := 0
-		if d.SessionMode == lark.SessionThread {
-			sessIdx = 1
-		}
-		settingsRow(c, m.LarkFieldSession(), func() {
-			if segmented(c.Key("lark-f-sess"), &sessIdx, m.LarkFieldSession(), m.LarkSessionChat(), m.LarkSessionThread()) {
-				if sessIdx == 1 {
-					d.SessionMode = lark.SessionThread
-				} else {
-					d.SessionMode = lark.SessionChat
-				}
-			}
-		})
 		trigIdx := 0
 		switch d.TriggerPolicy {
 		case lark.TriggerAllowlist:
@@ -917,12 +903,7 @@ func (a *app) larkChatEditor(c *ui.Context) {
 
 		// 3. 绑定角色（继承默认角色或选定全局角色）与目标群聊（自动新建或绑定已有群聊）
 		a.larkRoleRow(c, "lark-cf-roleid", true, &d.RoleID)
-		prevDiscKey := d.DiscussionKey
 		a.larkDiscussionRow(c, "lark-cf-disc", &d.DiscussionKey)
-		if d.DiscussionKey != "" && d.DiscussionKey != prevDiscKey && d.SessionMode == lark.SessionThread {
-			// 绑定固定群聊与按话题隔离互斥：选定已有群聊时自动切回按群共享
-			d.SessionMode = lark.SessionChat
-		}
 
 		// 4. 工作区（首项继承默认，按索引映射 ID 避免同名工作区覆盖）
 		a.larkWorkspaceRow(c, "lark-cf-ws", true, &d.WorkspaceID, l.chatWSPicking, l.chatWSErr, func() {
@@ -940,31 +921,7 @@ func (a *app) larkChatEditor(c *ui.Context) {
 			ui.Text(c, m.LarkChatNoMentionHint()).FontSize(fsSmall).TextColor(t.TextMuted)
 		})
 
-		// 6. 群聊会话粒度（继承 / 按群共享 / 按话题隔离）
-		sessIdx := 0
-		switch d.SessionMode {
-		case lark.SessionChat:
-			sessIdx = 1
-		case lark.SessionThread:
-			sessIdx = 2
-		}
-		settingsRow(c, m.LarkFieldSession(), func() {
-			if segmented(c.Key("lark-cf-sess"), &sessIdx, m.LarkFieldSession(),
-				m.LarkInherit(), m.LarkSessionChat(), m.LarkSessionThread()) {
-				switch sessIdx {
-				case 1:
-					d.SessionMode = lark.SessionChat
-				case 2:
-					d.SessionMode = lark.SessionThread
-					// 按话题隔离时每个飞书话题独立成讨论，自动取消固定群聊绑定
-					d.DiscussionKey = ""
-				default:
-					d.SessionMode = ""
-				}
-			}
-		})
-
-		// 7. 触发权限（继承 / 仅自己 / 白名单 / 全群可用）
+		// 6. 触发权限（继承 / 仅自己 / 白名单 / 全群可用）
 		trigIdx := 0
 		switch d.TriggerPolicy {
 		case lark.TriggerSelf:

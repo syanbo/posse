@@ -189,10 +189,11 @@ type fakeHost struct {
 	nextExecID   string
 	nextExecStat string
 	questions    map[string]QuestionSnap
-	matchesRole  func(BotConfig, string, string, string) bool
+	matchesRole  func(BotConfig, string, string) bool
 	lastBody     string
 	lastMeta     string
 	lastOwner    bool
+	termExec     map[string]string
 }
 
 func newFakeHost() *fakeHost {
@@ -208,21 +209,21 @@ func newFakeHost() *fakeHost {
 	}
 }
 
-func (h *fakeHost) bkey(bot, chat, thread string) string { return bot + "|" + chat + "|" + thread }
-func (h *fakeHost) EnabledAgents() []string              { return []string{"antigravity", "claude", "codex"} }
+func (h *fakeHost) bkey(bot, chat string) string { return bot + "|" + chat }
+func (h *fakeHost) EnabledAgents() []string      { return []string{"antigravity", "claude", "codex"} }
 func (h *fakeHost) Workspaces() []WorkspaceRef {
 	return []WorkspaceRef{{ID: "w_works", Label: "Works/main", Path: "/Works"}, {ID: "w_posse", Label: "posse/main", Path: "/posse"}}
 }
 
-func (h *fakeHost) EnsureDiscussion(bot BotConfig, chatID, chatType, threadKey, _ string) (store.LarkBinding, error) {
+func (h *fakeHost) EnsureDiscussion(bot BotConfig, chatID, chatType, _ string) (store.LarkBinding, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	k := h.bkey(bot.ID, chatID, threadKey)
+	k := h.bkey(bot.ID, chatID)
 	if b, ok := h.bindings[k]; ok && b.Active {
 		return b, nil
 	}
 	b := store.LarkBinding{
-		ID: "lb_1", BotID: bot.ID, ChatID: chatID, ChatType: chatType, ThreadKey: threadKey,
+		ID: "lb_1", BotID: bot.ID, ChatID: chatID, ChatType: chatType,
 		DiscussionKey: "self/d_" + chatID, MemberID: "mb_1", WorkspaceID: bot.WorkspaceID,
 		Agent: bot.Agent, PermissionMode: bot.PermissionMode, Active: true,
 	}
@@ -230,10 +231,10 @@ func (h *fakeHost) EnsureDiscussion(bot BotConfig, chatID, chatType, threadKey, 
 	return b, nil
 }
 
-func (h *fakeHost) ActiveBinding(botID, chatID, threadKey string) (store.LarkBinding, error) {
+func (h *fakeHost) ActiveBinding(botID, chatID string) (store.LarkBinding, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	b, ok := h.bindings[h.bkey(botID, chatID, threadKey)]
+	b, ok := h.bindings[h.bkey(botID, chatID)]
 	if !ok {
 		return store.LarkBinding{}, store.ErrNotFound
 	}
@@ -263,7 +264,7 @@ func (h *fakeHost) SwitchAgent(b store.LarkBinding, agentName, _ string) (store.
 	defer h.mu.Unlock()
 	b.Agent = agentName
 	h.switched = agentName
-	h.bindings[h.bkey(b.BotID, b.ChatID, b.ThreadKey)] = b
+	h.bindings[h.bkey(b.BotID, b.ChatID)] = b
 	return b, nil
 }
 
@@ -272,14 +273,14 @@ func (h *fakeHost) SwitchWorkspace(b store.LarkBinding, query string) (store.Lar
 	defer h.mu.Unlock()
 	b.WorkspaceID = query
 	h.switchedWS = query
-	h.bindings[h.bkey(b.BotID, b.ChatID, b.ThreadKey)] = b
+	h.bindings[h.bkey(b.BotID, b.ChatID)] = b
 	return b, nil
 }
 
-func (h *fakeHost) ResetBinding(botID, chatID, threadKey string) error {
+func (h *fakeHost) ResetBinding(botID, chatID string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	delete(h.bindings, h.bkey(botID, chatID, threadKey))
+	delete(h.bindings, h.bkey(botID, chatID))
 	return nil
 }
 
@@ -291,6 +292,17 @@ func (h *fakeHost) ResolveRole(sel string) (string, string, error) {
 }
 
 func (h *fakeHost) RoleNames() []string { return []string{"QA"} }
+
+func (h *fakeHost) ExecutionForTerminal(termID string) (ExecSnap, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	id, ok := h.termExec[termID]
+	if !ok {
+		return ExecSnap{}, false
+	}
+	snap, ok := h.execSnaps[id]
+	return snap, ok
+}
 
 func (h *fakeHost) SyncTarget(discKey, _ string, _ bool) (store.LarkBinding, string, bool) {
 	b, err := h.BindingByDiscussion(discKey)
@@ -318,9 +330,9 @@ func (h *fakeHost) PostFromLark(b store.LarkBinding, body, metaHeader string, at
 	return []string{id}, nil
 }
 
-func (h *fakeHost) MatchesRoleOrMember(bot BotConfig, chatID, threadKey, text string) bool {
+func (h *fakeHost) MatchesRoleOrMember(bot BotConfig, chatID, text string) bool {
 	if h.matchesRole != nil {
-		return h.matchesRole(bot, chatID, threadKey, text)
+		return h.matchesRole(bot, chatID, text)
 	}
 	return false
 }
@@ -423,7 +435,7 @@ func TestGatewayMessageSecurityCommandsAndReverseSync(t *testing.T) {
 	bot := NormalizeBot(BotConfig{
 		ID: "lbot_1", Name: "Works Triage", Profile: "bot-a", Enabled: true,
 		WorkspaceID: "w_works", Agent: "antigravity", PermissionMode: PermAsk,
-		SessionMode: SessionChat, TriggerPolicy: TriggerSelf,
+		TriggerPolicy: TriggerSelf,
 	})
 	gw := NewGateway(t.TempDir(), fc, fh)
 	gw.Reload(Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
@@ -464,7 +476,7 @@ func TestGatewayMessageSecurityCommandsAndReverseSync(t *testing.T) {
 	}
 
 	// 单聊（p2p）双向全同步：桌面发的消息会同步到飞书单聊
-	_, _ = fh.EnsureDiscussion(bot, "oc_p2p", "p2p", "", "dm")
+	_, _ = fh.EnsureDiscussion(bot, "oc_p2p", "p2p", "dm")
 	gw.OnDesktopUserMessage("self/d_oc_p2p", "desktop prompt in p2p")
 	if len(fc.sent) != beforeSend+1 {
 		t.Fatalf("p2p chat SHOULD mirror desktop user prompt")
@@ -622,7 +634,7 @@ func TestGatewayOnExecFinishedInPlaceVsInterleaved(t *testing.T) {
 	bot := NormalizeBot(BotConfig{
 		ID: "lbot_1", Name: "Works Triage", Profile: "bot-a", Enabled: true,
 		WorkspaceID: "w_works", Agent: "antigravity", PermissionMode: PermAsk,
-		SessionMode: SessionChat, TriggerPolicy: TriggerSelf,
+		TriggerPolicy: TriggerSelf,
 	})
 
 	// 1. 中间没有任何新消息：直接原地更新到进度卡，不新开结果卡
@@ -648,7 +660,7 @@ func TestGatewayOnExecFinishedInPlaceVsInterleaved(t *testing.T) {
 		}
 	})
 
-	// 2. 群聊中间收到同事未 @ 机器人的普通消息：继续原地更新原进度卡 + 底部补发轻量引用提醒
+	// 2. 群聊回复落在触发消息的话题里：主聊天流里的无关发言不打断话题内进度卡；同话题内的新回复才触发底部轻量引用提醒
 	t.Run("in place with quote notice when group message interleaved", func(t *testing.T) {
 		fc := &fakeClient{}
 		fh := newFakeHost()
@@ -659,9 +671,18 @@ func TestGatewayOnExecFinishedInPlaceVsInterleaved(t *testing.T) {
 			MessageID: "om_q2", ChatID: "oc_grp", ChatType: "group",
 			SenderID: "ou_owner", Content: "@Works Triage 查一下", Mentions: []MessageMention{{Name: "Works Triage"}},
 		})
+		if len(fc.sent) != 1 || !fc.sent[0].inThread || fc.sent[0].target != "om_q2" {
+			t.Fatalf("expected group progress card replied in thread of om_q2, got %+v", fc.sent)
+		}
+		// 主流闲聊不打断话题内进度卡
 		gw.HandleMessage(context.Background(), bot, MessageEvent{
-			MessageID: "om_chatter", ChatID: "oc_grp", ChatType: "group",
+			MessageID: "om_chatter_main", ChatID: "oc_grp", ChatType: "group",
 			SenderID: "ou_colleague", Content: "顺便问下下午开会吗",
+		})
+		// 同一话题里的插话才算插队
+		gw.HandleMessage(context.Background(), bot, MessageEvent{
+			MessageID: "om_chatter_thread", ChatID: "oc_grp", ChatType: "group", RootID: "om_q2", ThreadID: "omt_q2",
+			SenderID: "ou_colleague", Content: "我也在看这个",
 		})
 		gw.OnExecFinished("self/d_oc_grp", "x_1", "done", "已查明原因")
 		if len(fc.patched) != 1 || fc.patched[0].target != "om_reply_1" || !strings.Contains(fc.patched[0].cardJSON, "已查明原因") {
@@ -670,15 +691,51 @@ func TestGatewayOnExecFinishedInPlaceVsInterleaved(t *testing.T) {
 		if len(fc.sent) != 1 {
 			t.Fatalf("expected no duplicate result card at bottom, got %+v", fc.sent)
 		}
-		if len(fc.repliedTexts) != 1 || fc.repliedTexts[0].target != "om_reply_1" || fc.repliedTexts[0].text == "" {
-			t.Fatalf("expected lightweight quote notice replying to progress card, got %+v", fc.repliedTexts)
+		if len(fc.repliedTexts) != 1 || fc.repliedTexts[0].target != "om_reply_1" || !fc.repliedTexts[0].inThread || fc.repliedTexts[0].text == "" {
+			t.Fatalf("expected in-thread lightweight quote notice replying to progress card, got %+v", fc.repliedTexts)
 		}
 	})
 
-	// 3. 本地未收到插队事件，但远端最新消息已不是进度卡：兜底识别插队，原地更新原卡 + 底部发轻量引用提醒
+	// 2b. 群聊主流闲聊不会打断话题内的进度卡，也允许两个不同话题共用同一个群聊绑定且各自回在自己的话题里
+	t.Run("group replies stay in triggering topic without splitting binding", func(t *testing.T) {
+		fc := &fakeClient{threadMsgs: []FetchedMessage{{MessageID: "om_reply_1"}}}
+		fh := newFakeHost()
+		gw := NewGateway(t.TempDir(), fc, fh)
+		gw.Reload(Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
+
+		gw.HandleMessage(context.Background(), bot, MessageEvent{
+			MessageID: "om_topic_a", ChatID: "oc_shared_grp", ChatType: "group",
+			SenderID: "ou_owner", Content: "@Works Triage 看下问题 A", Mentions: []MessageMention{{Name: "Works Triage"}},
+		})
+		// 主流里别的同事发言不打断话题 A
+		gw.HandleMessage(context.Background(), bot, MessageEvent{
+			MessageID: "om_main_noise", ChatID: "oc_shared_grp", ChatType: "group",
+			SenderID: "ou_colleague", Content: "中午吃什么",
+		})
+		gw.OnExecFinished("self/d_oc_shared_grp", "x_1", "done", "A 结论")
+		if len(fc.repliedTexts) != 0 {
+			t.Fatalf("main stream chatter must not interleave topic reply, got notices=%+v", fc.repliedTexts)
+		}
+		// 第二个话题共用同一个群绑定，但卡片回在 om_topic_b 话题里
+		fh.mu.Lock()
+		fh.nextExecID = "x_2"
+		fh.mu.Unlock()
+		gw.HandleMessage(context.Background(), bot, MessageEvent{
+			MessageID: "om_topic_b", ChatID: "oc_shared_grp", ChatType: "group",
+			SenderID: "ou_owner", Content: "@Works Triage 看下问题 B", Mentions: []MessageMention{{Name: "Works Triage"}},
+		})
+		if len(fh.bindings) != 1 {
+			t.Fatalf("expected one shared group binding across topics, got %d (%+v)", len(fh.bindings), fh.bindings)
+		}
+		if len(fc.sent) != 2 || !fc.sent[0].inThread || fc.sent[0].target != "om_topic_a" || !fc.sent[1].inThread || fc.sent[1].target != "om_topic_b" {
+			t.Fatalf("expected each group message to reply in its own topic, sent=%+v", fc.sent)
+		}
+	})
+
+	// 3. 本地未收到插队事件，但远端话题最新消息已不是进度卡：兜底识别插队，原地更新原卡 + 话题底部发轻量引用提醒
 	t.Run("in place with quote notice when remote latest message differs", func(t *testing.T) {
 		fc := &fakeClient{
-			recentMsgs: []FetchedMessage{{MessageID: "om_newer_msg"}},
+			threadMsgs: []FetchedMessage{{MessageID: "om_newer_msg"}},
 		}
 		fh := newFakeHost()
 		gw := NewGateway(t.TempDir(), fc, fh)
@@ -828,12 +885,12 @@ func TestGatewayOnExecFinishedInPlaceVsInterleaved(t *testing.T) {
 		}
 	})
 
-	// 8. 话题模式重试保留原失败卡、新建话题内进度卡，完成时按话题列表检查最新消息并原地更新新卡
-	t.Run("thread retry preserves thread scope", func(t *testing.T) {
+	// 8. 群聊重试保留原失败卡、新建同话题进度卡，完成时按话题列表检查最新消息并原地更新新卡
+	t.Run("group retry preserves thread scope", func(t *testing.T) {
 		threadBot := NormalizeBot(BotConfig{
 			ID: "lbot_t", Name: "Works Triage", Profile: "bot-a", Enabled: true,
 			WorkspaceID: "w_works", Agent: "antigravity", PermissionMode: PermAsk,
-			SessionMode: SessionThread, TriggerPolicy: TriggerSelf,
+			TriggerPolicy: TriggerSelf,
 		})
 		fc := &fakeClient{
 			threadMsgs: []FetchedMessage{{MessageID: "om_reply_2"}},
@@ -896,7 +953,7 @@ func TestGatewayOnExecFinishedInPlaceVsInterleaved(t *testing.T) {
 			SenderID: "ou_owner", Content: "@Works Triage 查一下", Mentions: []MessageMention{{Name: "Works Triage"}},
 		})
 		gw.HandleMessage(context.Background(), bot, MessageEvent{
-			MessageID: "om_chatter10", ChatID: "oc_grp10", ChatType: "group",
+			MessageID: "om_chatter10", ChatID: "oc_grp10", ChatType: "group", RootID: "om_q10", ThreadID: "omt_q10",
 			SenderID: "ou_colleague", Content: "插一句话",
 		})
 		gw.OnExecFinished("self/d_oc_grp10", "x_1", "interrupted", "执行中断")
@@ -910,7 +967,7 @@ func TestGatewayP2PStagedAttachments(t *testing.T) {
 	bot := NormalizeBot(BotConfig{
 		ID: "lbot_1", Name: "Works Triage", Profile: "bot-a", Enabled: true,
 		WorkspaceID: "w_works", Agent: "antigravity", PermissionMode: PermAsk,
-		SessionMode: SessionChat, TriggerPolicy: TriggerSelf,
+		TriggerPolicy: TriggerSelf,
 	})
 
 	t.Run("file then reply instruction merges once without duplicate parent fetch", func(t *testing.T) {
@@ -1191,7 +1248,7 @@ func TestGatewayTextDebounceAndStageCoalescing(t *testing.T) {
 	bot := NormalizeBot(BotConfig{
 		ID: "lbot_1", Name: "Works Triage", Profile: "bot-a", Enabled: true,
 		WorkspaceID: "w_works", Agent: "antigravity", PermissionMode: PermAsk,
-		SessionMode: SessionChat, TriggerPolicy: TriggerSelf,
+		TriggerPolicy: TriggerSelf,
 	})
 
 	t.Run("rapid text messages coalesce into one turn with staged file", func(t *testing.T) {
@@ -1303,7 +1360,7 @@ func TestGatewayQueuedInterruptPrevious(t *testing.T) {
 	bot := NormalizeBot(BotConfig{
 		ID: "lbot_1", Name: "Works Triage", Profile: "bot-a", Enabled: true,
 		WorkspaceID: "w_works", Agent: "antigravity", PermissionMode: PermAsk,
-		SessionMode: SessionChat, TriggerPolicy: TriggerSelf,
+		TriggerPolicy: TriggerSelf,
 	})
 	fc := &fakeClient{}
 	fh := newFakeHost()
@@ -1311,7 +1368,7 @@ func TestGatewayQueuedInterruptPrevious(t *testing.T) {
 	gw.Reload(Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
 
 	// 先建立已有讨论与正在运行的前序轮次 x_prev
-	_, _ = fh.EnsureDiscussion(bot, "oc_p2p_q", "p2p", "", "dm")
+	_, _ = fh.EnsureDiscussion(bot, "oc_p2p_q", "p2p", "dm")
 	now := time.Now()
 	fh.mu.Lock()
 	fh.execSnaps["x_prev"] = ExecSnap{ID: "x_prev", Discussion: "self/d_oc_p2p_q", Agent: "antigravity", Workspace: "Works/main", State: "running", StartedAt: &now}
@@ -1375,7 +1432,7 @@ func TestGatewayChatOverridesAndSecurity(t *testing.T) {
 	bot := NormalizeBot(BotConfig{
 		ID: "lbot_1", Name: "Works Triage", Profile: "bot-a", Enabled: true,
 		WorkspaceID: "w_works", Agent: "antigravity", Model: "gemini-4", Effort: "high",
-		PermissionMode: PermAsk, SessionMode: SessionChat, TriggerPolicy: TriggerSelf,
+		PermissionMode: PermAsk, TriggerPolicy: TriggerSelf,
 		Role: "Default Works triage role",
 		Chats: []ChatOverride{
 			{
@@ -1512,7 +1569,7 @@ func TestGatewayChatOverridesAndSecurity(t *testing.T) {
 	}
 
 	// 8. 旧选择器卡在无活跃绑定时不重建失效绑定，改为过期提示
-	staleSwitchVal, _ := json.Marshal(map[string]string{"action": "switch_ws", "botId": bot.ID, "chatId": "oc_expired_chat", "threadKey": "omt_old", "workspaceId": "w_posse"})
+	staleSwitchVal, _ := json.Marshal(map[string]string{"action": "switch_ws", "botId": bot.ID, "chatId": "oc_expired_chat", "workspaceId": "w_posse"})
 	patchedBefore := len(fc.patched)
 	gw.HandleCardAction(context.Background(), bot, CardActionEvent{
 		EventID: "ev_stale_sw", OperatorID: "ou_owner", ChatID: "oc_expired_chat", MessageID: "om_picker_old", ActionValue: string(staleSwitchVal),
@@ -1864,7 +1921,7 @@ func TestQuestionCardLayoutAndMultiForm(t *testing.T) {
 	gw := NewGateway(t.TempDir(), fc, fh)
 	bot := NormalizeBot(BotConfig{ID: "b1", Name: "Bot", Profile: "p1", Agent: "antigravity", Enabled: true, TriggerPolicy: TriggerSelf})
 	gw.cfg = Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}}
-	_, _ = fh.EnsureDiscussion(bot, "oc_grp1", "group", "", "grp")
+	_, _ = fh.EnsureDiscussion(bot, "oc_grp1", "group", "grp")
 
 	gw.OnQuestion("self/d_oc_grp1", "x_1", "q_m1", "antigravity", "Assign who?", longChoices, true)
 	qCard, err := fh.GetCard("question", "q_m1")
@@ -1990,13 +2047,8 @@ func TestQuestionCardLayoutAndMultiForm(t *testing.T) {
 
 // TestGatewayRoleMentionAndContext 验证真实 Gateway.HandleMessage 入口：
 // 1. 免 @ 群发 "@QA check logs" 不被 isMentioningOthersOnly 丢弃，也不被 stripLeadingMentions 剥掉 "@QA"；
-// 2. 开启 GroupContextCount 时，上下文拼入 metaHeader 而非 body 前缀，PostFromLark 收到纯净 "@QA check logs"；
-// 3. ValidateChatOverride 拒绝固定 DiscussionKey 与 SessionThread 冲突组合。
+// 2. 开启 GroupContextCount 时，上下文拼入 metaHeader 而非 body 前缀，PostFromLark 收到纯净 "@QA check logs"。
 func TestGatewayRoleMentionAndContext(t *testing.T) {
-	if err := ValidateChatOverride(ChatOverride{ChatID: "oc_1", DiscussionKey: "d_1", SessionMode: SessionThread}); err == nil {
-		t.Fatal("expected error when binding fixed group chat with per-thread session mode")
-	}
-
 	home := t.TempDir()
 	bot := BotConfig{
 		ID:                "bot_1",
@@ -2006,7 +2058,6 @@ func TestGatewayRoleMentionAndContext(t *testing.T) {
 		WorkspaceID:       "w_default",
 		Agent:             "claude",
 		Model:             "sonnet",
-		SessionMode:       SessionChat,
 		TriggerPolicy:     TriggerGroup,
 		GroupContextCount: 3,
 		Chats: []ChatOverride{{
@@ -2019,7 +2070,7 @@ func TestGatewayRoleMentionAndContext(t *testing.T) {
 	prevMsg.Sender.Name = "Alice"
 	fc := &fakeClient{recentMsgs: []FetchedMessage{prevMsg}}
 	fh := newFakeHost()
-	fh.matchesRole = func(_ BotConfig, _, _, text string) bool {
+	fh.matchesRole = func(_ BotConfig, _, text string) bool {
 		return strings.HasPrefix(strings.TrimSpace(text), "@QA")
 	}
 	gw := NewGateway(home, fc, fh)
@@ -2060,5 +2111,45 @@ func TestGatewayRoleMentionAndContext(t *testing.T) {
 	}
 	if fh.lastOwner {
 		t.Fatal("expected isOwner=false for non-owner colleague")
+	}
+}
+
+// 群里两个角色并行时，审批卡落在发起审批的那个 worker 自己那一轮的话题里，不串到别的角色的话题。
+func TestGatewayPermissionCardFollowsWorkerTopic(t *testing.T) {
+	bot := NormalizeBot(BotConfig{
+		ID: "lbot_p", Name: "Works Triage", Profile: "bot-a", Enabled: true,
+		WorkspaceID: "w_works", Agent: "antigravity", PermissionMode: PermAsk, TriggerPolicy: TriggerSelf,
+	})
+	fc := &fakeClient{}
+	fh := newFakeHost()
+	gw := NewGateway(t.TempDir(), fc, fh)
+	gw.Reload(Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
+
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_a", ChatID: "oc_par", ChatType: "group",
+		SenderID: "ou_owner", Content: "@Works Triage A", Mentions: []MessageMention{{Name: "Works Triage"}},
+	})
+	fh.mu.Lock()
+	fh.nextExecID = "x_2"
+	fh.mu.Unlock()
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_b", ChatID: "oc_par", ChatType: "group",
+		SenderID: "ou_owner", Content: "@Works Triage B", Mentions: []MessageMention{{Name: "Works Triage"}},
+	})
+	b, _ := fh.ActiveBinding(bot.ID, "oc_par")
+	fh.mu.Lock()
+	fh.termBinding["t_b"] = b
+	fh.termExec = map[string]string{"t_b": "x_2"}
+	fh.mu.Unlock()
+	sentBefore := len(fc.sent)
+	if !gw.WatchPermission(PermNotice{ID: "perm_b", TerminalID: "t_b", Agent: "antigravity", Tool: "run_command", Summary: "rm x"}) {
+		t.Fatal("expected permission card to be sent")
+	}
+	if len(fc.sent) != sentBefore+1 {
+		t.Fatalf("expected one permission card, sent=%+v", fc.sent[sentBefore:])
+	}
+	last := fc.sent[len(fc.sent)-1]
+	if !last.inThread || last.target != "om_b" {
+		t.Fatalf("permission card should reply in topic of om_b, got %+v", last)
 	}
 }

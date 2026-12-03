@@ -16,9 +16,6 @@ import (
 )
 
 const (
-	SessionChat   = "chat"   // 一个飞书群对应一个 Posse 讨论（适合一键拉群的报障群）
-	SessionThread = "thread" // 群里每个话题/回复串对应一个独立讨论（适合长期同事大群）
-
 	TriggerSelf      = "self"      // 仅本机主人（ownerOpenId）可触发
 	TriggerAllowlist = "allowlist" // 本机主人 + allowedUsers 名单可触发
 	TriggerGroup     = "group"     // 群内任意成员可触发（仅建议只读角色）
@@ -38,7 +35,7 @@ type Config struct {
 }
 
 // ChatOverride 描述飞书单聊/群聊的路由绑定（Layer 2）：
-// v2 推荐仅配置 ChatID + Name + DiscussionKey（已有或新建群聊）+ RoleID（全局角色）+ TriggerPolicy / NoMention / GroupContextCount / SessionMode；
+// v2 推荐仅配置 ChatID + Name + DiscussionKey（已有或新建群聊）+ RoleID（全局角色）+ TriggerPolicy / NoMention / GroupContextCount；
 // 其余旧版三态覆写字段仅用于读取迁移与兼容。
 type ChatOverride struct {
 	ChatID            string  `json:"chatId"`
@@ -51,7 +48,6 @@ type ChatOverride struct {
 	Effort            *string `json:"effort,omitempty"`            // 兼容旧版：nil=继承 | ""=显式默认 | 非空=覆写
 	PermissionMode    string  `json:"permissionMode,omitempty"`    // 兼容旧版：""=继承 | "ask" | "skip"
 	Role              *string `json:"role,omitempty"`              // 兼容旧版：nil=继承 | ""=显式无角色 | 非空=覆写
-	SessionMode       string  `json:"sessionMode,omitempty"`       // ""=继承 | "chat" | "thread"
 	TriggerPolicy     string  `json:"triggerPolicy,omitempty"`     // ""=继承 | "self" | "allowlist" | "group"
 	GroupContextCount *int    `json:"groupContextCount,omitempty"` // nil=继承 | 0~50=覆写
 	NoMention         bool    `json:"noMention,omitempty"`         // true=该群免 @ 直接触发（需应用开通全群消息权限）
@@ -84,7 +80,6 @@ type BotConfig struct {
 	Effort            string         `json:"effort,omitempty"`
 	PermissionMode    string         `json:"permissionMode,omitempty"` // ask | skip
 	Role              string         `json:"role,omitempty"`
-	SessionMode       string         `json:"sessionMode,omitempty"`       // chat | thread
 	TriggerPolicy     string         `json:"triggerPolicy,omitempty"`     // self | allowlist | group
 	GroupContextCount int            `json:"groupContextCount,omitempty"` // 群聊 @ 触发时自动附带的最近 N 条群消息（0=关闭，最多 50）
 	AllowedUsers      []string       `json:"allowedUsers,omitempty"`
@@ -195,9 +190,6 @@ func NormalizeBot(b BotConfig) BotConfig {
 	if b.PermissionMode != PermSkip {
 		b.PermissionMode = PermAsk
 	}
-	if b.SessionMode != SessionThread {
-		b.SessionMode = SessionChat
-	}
 	switch b.TriggerPolicy {
 	case TriggerAllowlist, TriggerGroup:
 	default:
@@ -240,11 +232,6 @@ func NormalizeChatOverride(c ChatOverride) ChatOverride {
 	case PermAsk, PermSkip:
 	default:
 		c.PermissionMode = ""
-	}
-	switch c.SessionMode {
-	case SessionChat, SessionThread:
-	default:
-		c.SessionMode = ""
 	}
 	switch c.TriggerPolicy {
 	case TriggerSelf, TriggerAllowlist, TriggerGroup:
@@ -313,9 +300,6 @@ func ValidateChatOverride(c ChatOverride) error {
 	if (hasModel || hasEffort) && agent.NormalizeName(c.Agent) == "" {
 		return errors.New("agent must be specified when overriding model or effort for a group")
 	}
-	if strings.TrimSpace(c.DiscussionKey) != "" && c.SessionMode == SessionThread {
-		return errors.New("cannot bind a fixed group chat when session mode is per-thread")
-	}
 	return nil
 }
 
@@ -330,9 +314,6 @@ func ValidateEffectiveBot(b BotConfig) error {
 			return err
 		}
 		eff, _ := norm.EffectiveForChat(ch.ChatID)
-		if strings.TrimSpace(eff.DiscussionKey) != "" && eff.SessionMode == SessionThread {
-			return errors.New("cannot bind a fixed group chat when session mode is per-thread")
-		}
 		if err := agent.ValidateModel(eff.Agent, agent.Model{Name: eff.Model, Effort: eff.Effort}); err != nil {
 			return err
 		}
@@ -393,9 +374,6 @@ func (b BotConfig) EffectiveForChat(chatID string) (eff BotConfig, noMention boo
 	}
 	if ov.Role != nil {
 		eff.Role = *ov.Role
-	}
-	if ov.SessionMode != "" {
-		eff.SessionMode = ov.SessionMode
 	}
 	if ov.TriggerPolicy != "" {
 		eff.TriggerPolicy = ov.TriggerPolicy

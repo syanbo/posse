@@ -505,7 +505,7 @@ func BuildNoticeCard(title, template, body string) string {
 }
 
 // BuildAgentPickerCard 生成 `/agent` 切换按钮卡片。
-func BuildAgentPickerCard(botID, botName, chatID, threadKey, current string, agents []string) string {
+func BuildAgentPickerCard(botID, botName, chatID, current string, agents []string) string {
 	elems := []any{mdElement(fmt.Sprintf("**%s**: `%s`", tr("Current agent"), current))}
 	if len(agents) > 0 {
 		btns := make([]map[string]any, 0, len(agents))
@@ -515,11 +515,10 @@ func BuildAgentPickerCard(botID, botName, chatID, threadKey, current string, age
 				typ = "primary_filled"
 			}
 			btns = append(btns, cbButton(a, typ, map[string]any{
-				"action":    "switch_agent",
-				"botId":     botID,
-				"chatId":    chatID,
-				"threadKey": threadKey,
-				"agent":     a,
+				"action": "switch_agent",
+				"botId":  botID,
+				"chatId": chatID,
+				"agent":  a,
 			}))
 		}
 		elems = append(elems, buttonRow(btns...))
@@ -535,7 +534,7 @@ type WorkspaceRef struct {
 }
 
 // BuildWorkspacePickerCard 生成 `/ws` 切换按钮卡片。
-func BuildWorkspacePickerCard(botID, botName, chatID, threadKey, currentID string, workspaces []WorkspaceRef) string {
+func BuildWorkspacePickerCard(botID, botName, chatID, currentID string, workspaces []WorkspaceRef) string {
 	curLabel := currentID
 	for _, w := range workspaces {
 		if w.ID == currentID {
@@ -556,7 +555,6 @@ func BuildWorkspacePickerCard(botID, botName, chatID, threadKey, currentID strin
 				"action":      "switch_ws",
 				"botId":       botID,
 				"chatId":      chatID,
-				"threadKey":   threadKey,
 				"workspaceId": w.ID,
 			}))
 		}

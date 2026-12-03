@@ -38,7 +38,7 @@ func TestMemberPermissionWinsOverLarkBinding(t *testing.T) {
 	bot := lark.BotConfig{ID: "bot_p", Name: "P", Profile: "p", Enabled: true, RoleID: skipRole.ID, WorkspaceID: w.ID}
 	saveTestLarkConfig(t, d, bot)
 	h := larkHost{d: d}
-	b, err := h.EnsureDiscussion(bot, "oc_perm", "group", "", "Perm")
+	b, err := h.EnsureDiscussion(bot, "oc_perm", "group", "Perm")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,6 +69,35 @@ func TestMemberPermissionWinsOverLarkBinding(t *testing.T) {
 			t.Fatalf("%s: env %v missing %s", c.role.Name, env, c.env)
 		}
 	}
+	// 默认 skip 绑定里，ask 成员自己的 worker 通过 BindingByTerminal 必须拿到 PermAsk 才能推送审批卡
+	askMember, err := d.ensureRoleMember(context.Background(), disc, askRole)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, xs, _, err := d.store.PostMessageMulti(store.PostInput{
+		Discussion: disc.Key, Body: "need approval", Target: askMember.ID, Targets: []string{askMember.ID}, ClientID: "perm-bt-1", At: time.Now(),
+	})
+	if err != nil || len(xs) == 0 {
+		t.Fatalf("post ask member: %v", err)
+	}
+	if _, ok, err := d.store.ClaimExecution(store.ClaimInput{Exec: xs[0].ID, TaskID: "k_ask_bt", Render: d.renderContext, At: time.Now()}); err != nil || !ok {
+		t.Fatalf("claim ask exec: ok=%v err=%v", ok, err)
+	}
+	if err := d.store.BindWorker(xs[0].ID, store.Task{
+		ID:           "k_ask_bt",
+		Title:        "ask",
+		WorkspaceID:  w.ID,
+		Worker:       "t_ask_bt",
+		Agent:        askMember.Agent,
+		DiscussionID: disc.Key,
+		Status:       store.TaskRunning,
+		CreatedAt:    time.Now(),
+	}); err != nil {
+		t.Fatalf("BindWorker: %v", err)
+	}
+	if got, ok := h.BindingByTerminal("t_ask_bt"); !ok || got.PermissionMode != lark.PermAsk {
+		t.Fatalf("BindingByTerminal for ask member = (%+v, %v), want PermissionMode=ask", got, ok)
+	}
 }
 
 // 群聊里只有飞书发起的轮次（含同一条飞书消息的其他目标）回写飞书，桌面发起的轮次不回写；单聊全同步。
@@ -80,7 +109,7 @@ func TestLarkSyncTargetOnlyFeishuRounds(t *testing.T) {
 	bot := lark.BotConfig{ID: "bot_s", Name: "S", Profile: "s", Enabled: true, RoleID: defRole.ID, WorkspaceID: w.ID}
 	saveTestLarkConfig(t, d, bot)
 	h := larkHost{d: d}
-	b, err := h.EnsureDiscussion(bot, "oc_sync", "group", "", "Sync")
+	b, err := h.EnsureDiscussion(bot, "oc_sync", "group", "Sync")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +141,7 @@ func TestLarkSyncTargetOnlyFeishuRounds(t *testing.T) {
 		t.Fatal("desktop round in a group chat must not be synced to Feishu")
 	}
 
-	pb, err := h.EnsureDiscussion(bot, "oc_dm", "p2p", "", "DM")
+	pb, err := h.EnsureDiscussion(bot, "oc_dm", "p2p", "DM")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +166,7 @@ func TestLarkNonOwnerCannotMentionWriteMembers(t *testing.T) {
 	bot := lark.BotConfig{ID: "bot_n", Name: "N", Profile: "n", Enabled: true, RoleID: defRole.ID, WorkspaceID: w.ID, TriggerPolicy: lark.TriggerGroup}
 	saveTestLarkConfig(t, d, bot)
 	h := larkHost{d: d}
-	b, err := h.EnsureDiscussion(bot, "oc_open", "group", "", "Open")
+	b, err := h.EnsureDiscussion(bot, "oc_open", "group", "Open")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,14 +227,14 @@ func TestLarkReconcileRebindsInPlace(t *testing.T) {
 	bot := lark.BotConfig{ID: "bot_i", Name: "I", Profile: "i", Enabled: true, RoleID: roleA.ID, WorkspaceID: w.ID}
 	saveTestLarkConfig(t, d, bot)
 	h := larkHost{d: d}
-	b, err := h.EnsureDiscussion(bot, "oc_inplace", "group", "", "Inplace")
+	b, err := h.EnsureDiscussion(bot, "oc_inplace", "group", "Inplace")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := d.mutateLarkChatOverride(bot.ID, "oc_inplace", func(c *lark.ChatOverride) { c.RoleID = roleB.ID }); err != nil {
 		t.Fatal(err)
 	}
-	nb, err := d.store.ActiveLarkBinding(bot.ID, "oc_inplace", "")
+	nb, err := d.store.ActiveLarkBinding(bot.ID, "oc_inplace")
 	if err != nil {
 		t.Fatalf("binding retired instead of rebound: %v", err)
 	}

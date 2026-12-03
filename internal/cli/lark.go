@@ -78,8 +78,8 @@ func cmdLarkList(e *env, args []string) error {
 					state = "stopped"
 				}
 			}
-			line := fmt.Sprintf("%-14s  %-16s  profile=%-20s  agent=%-11s  perm=%-4s  mode=%-6s  trigger=%-9s  [%s]",
-				b.ID, b.Name, b.Profile, b.Agent, b.PermissionMode, b.SessionMode, b.TriggerPolicy, state)
+			line := fmt.Sprintf("%-14s  %-16s  profile=%-20s  agent=%-11s  perm=%-4s  trigger=%-9s  [%s]",
+				b.ID, b.Name, b.Profile, b.Agent, b.PermissionMode, b.TriggerPolicy, state)
 			if b.GroupContextCount > 0 {
 				line += fmt.Sprintf("  ctx=%d", b.GroupContextCount)
 			}
@@ -107,7 +107,6 @@ func cmdLarkAdd(e *env, args []string) error {
 	model := fs.String("model", "", "optional model override")
 	effort := fs.String("effort", "", "optional reasoning effort")
 	perm := fs.String("permission", lark.PermAsk, "permission mode (ask|skip)")
-	sessionMode := fs.String("session", lark.SessionChat, "group session mode (chat|thread)")
 	trigger := fs.String("trigger", lark.TriggerSelf, "who can trigger in groups (self|allowlist|group)")
 	groupCtx := fs.Int("group-context", 0, "auto-include latest N group messages as context (0=off, max 50)")
 	role := fs.String("role", "", "default role / instructions for this bot")
@@ -151,7 +150,6 @@ func cmdLarkAdd(e *env, args []string) error {
 		Role:              *role,
 		RoleID:            resolvedRole,
 		DiscussionKey:     strings.TrimSpace(*discussion),
-		SessionMode:       *sessionMode,
 		TriggerPolicy:     *trigger,
 		GroupContextCount: *groupCtx,
 		AllowedUsers:      []string(allowUsers),
@@ -203,7 +201,6 @@ func cmdLarkEdit(e *env, args []string) error {
 	model := fs.String("model", "", "optional model override")
 	effort := fs.String("effort", "", "optional reasoning effort")
 	perm := fs.String("permission", "", "permission mode (ask|skip)")
-	sessionMode := fs.String("session", "", "group session mode (chat|thread)")
 	trigger := fs.String("trigger", "", "who can trigger in groups (self|allowlist|group)")
 	groupCtx := fs.Int("group-context", 0, "auto-include latest N group messages as context (0=off, max 50)")
 	role := fs.String("role", "", "default role / instructions for this bot")
@@ -300,9 +297,6 @@ func cmdLarkEdit(e *env, args []string) error {
 	}
 	if visited["permission"] {
 		bot.PermissionMode = *perm
-	}
-	if visited["session"] {
-		bot.SessionMode = *sessionMode
 	}
 	if visited["trigger"] {
 		bot.TriggerPolicy = *trigger
@@ -530,8 +524,8 @@ func formatLarkChatRow(r larkChatRow) string {
 	if r.GroupContextCount != nil {
 		ctx = strconv.Itoa(*r.GroupContextCount)
 	}
-	return fmt.Sprintf("%-24s  %-16s  role=%s  discussion=%s  session=%s  trigger=%s  noMention=%v  ctx=%s",
-		r.ChatID, inherit(r.Name), role, inherit(r.DiscussionKey), inherit(r.SessionMode), inherit(r.TriggerPolicy), r.NoMention, ctx)
+	return fmt.Sprintf("%-24s  %-16s  role=%s  discussion=%s  trigger=%s  noMention=%v  ctx=%s",
+		r.ChatID, inherit(r.Name), role, inherit(r.DiscussionKey), inherit(r.TriggerPolicy), r.NoMention, ctx)
 }
 
 // larkRoleNames 尽力把绑定里的角色 ID 换成显示名；查不到时只显示 ID。
@@ -565,7 +559,6 @@ func cmdLarkChatSet(e *env, args []string) error {
 	roleID := fs.String("role-id", "", "global role ID or name (empty inherits the bot role)")
 	discussion := fs.String("discussion", "", "bind to an existing Posse group chat key (empty auto-creates)")
 	ws := fs.String("workspace", "", "Posse workspace ID or name (empty inherits)")
-	sessionMode := fs.String("session", "", "session mode (chat|thread, empty inherits)")
 	trigger := fs.String("trigger", "", "who can trigger (self|allowlist|group, empty inherits)")
 	groupCtx := fs.String("group-context", "", "auto-include latest N group messages (0-50, empty inherits)")
 	noMention := fs.String("no-mention", "", "trigger without @mention (true|false)")
@@ -579,11 +572,6 @@ func cmdLarkChatSet(e *env, args []string) error {
 	visited := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
 	chatID := strings.TrimSpace(pos[1])
-	switch *sessionMode {
-	case "", lark.SessionChat, lark.SessionThread:
-	default:
-		return fmt.Errorf("lark chat set: invalid --session %q (chat|thread)", *sessionMode)
-	}
 	switch *trigger {
 	case "", lark.TriggerSelf, lark.TriggerAllowlist, lark.TriggerGroup:
 	default:
@@ -631,9 +619,6 @@ func cmdLarkChatSet(e *env, args []string) error {
 	}
 	if visited["workspace"] {
 		ov.WorkspaceID = strings.TrimSpace(*ws)
-	}
-	if visited["session"] {
-		ov.SessionMode = *sessionMode
 	}
 	if visited["trigger"] {
 		ov.TriggerPolicy = *trigger

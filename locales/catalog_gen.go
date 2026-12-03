@@ -33101,50 +33101,6 @@ func (msgs Messages) LarkFieldPermission() string {
 	return Catalog.Format(msgs.locale, "larkFieldPermission", nil)
 }
 
-// LarkFieldSession says "Group Session Mode"
-// in the language the app shows.
-//
-// Form label for group conversation mapping mode.
-func LarkFieldSession() string { return In(i18n.Locale()).LarkFieldSession() }
-
-// LarkFieldSession says "Group Session Mode"
-// in the language of msgs.
-//
-// Form label for group conversation mapping mode.
-func (msgs Messages) LarkFieldSession() string {
-	return Catalog.Format(msgs.locale, "larkFieldSession", nil)
-}
-
-// LarkSessionChat says "Per Group"
-// in the language the app shows.
-//
-// Segmented option: one Feishu group maps to one Posse discussion.
-func LarkSessionChat() string { return In(i18n.Locale()).LarkSessionChat() }
-
-// LarkSessionChat says "Per Group"
-// in the language of msgs.
-//
-// Segmented option: one Feishu group maps to one Posse discussion.
-func (msgs Messages) LarkSessionChat() string {
-	return Catalog.Format(msgs.locale, "larkSessionChat", nil)
-}
-
-// LarkSessionThread says "Per Thread"
-// in the language the app shows.
-//
-// Segmented option: each reply thread in a group maps to its own
-// discussion.
-func LarkSessionThread() string { return In(i18n.Locale()).LarkSessionThread() }
-
-// LarkSessionThread says "Per Thread"
-// in the language of msgs.
-//
-// Segmented option: each reply thread in a group maps to its own
-// discussion.
-func (msgs Messages) LarkSessionThread() string {
-	return Catalog.Format(msgs.locale, "larkSessionThread", nil)
-}
-
 // LarkFieldTrigger says "Who Can Trigger"
 // in the language the app shows.
 //
