@@ -114,8 +114,8 @@ func TestHostNavigationClicks(t *testing.T) {
 			t.Fatal("remote host tile did not restore remote workspace")
 		}
 	}
-	// 点击 >_ 固定切回本机工作区
-	if err := tt.Click("工作区"); err != nil {
+	// 点击本机工作台磁贴固定切回本机工作区
+	if err := tt.Click("工作台"); err != nil {
 		t.Fatal(err)
 	}
 	settle(tt)

@@ -25,7 +25,7 @@ func TestNavigationModulesAndNotices(t *testing.T) {
 	a.err = "navigation test error"
 	tt.Key(ui.Cmd, ui.KeyB)
 	settle(tt)
-	for _, label := range []string{"工作区", "角色", "navigation test error"} {
+	for _, label := range []string{"工作台", "角色", "navigation test error"} {
 		if _, ok := tt.Find(label); !ok {
 			t.Fatalf("%q missing with sidebar closed", label)
 		}
@@ -40,7 +40,7 @@ func TestNavigationModulesAndNotices(t *testing.T) {
 	if a.sidebarSlot() {
 		t.Fatal("unrelated sidebar shown on settings page")
 	}
-	if err := tt.Click("工作区"); err != nil {
+	if err := tt.Click("工作台"); err != nil {
 		t.Fatal(err)
 	}
 	settle(tt)
@@ -153,7 +153,7 @@ func TestModuleSwitchSidebarNoSlide(t *testing.T) {
 	if a.sidebarShown != 0 {
 		t.Fatalf("sidebar shown on settings page: %v", a.sidebarShown)
 	}
-	if err := tt.Click("工作区"); err != nil {
+	if err := tt.Click("工作台"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()

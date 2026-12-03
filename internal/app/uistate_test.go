@@ -214,7 +214,10 @@ func TestSidebarToggleAndResize(t *testing.T) {
 	if _, ok := tt.Find("任务"); !ok {
 		t.Fatal("global navigation hidden with sidebar")
 	}
-	if _, ok := tt.Find("项目"); ok {
+	if _, ok := tt.Find("工作台"); !ok {
+		t.Fatal("workbench navigation tile hidden with sidebar")
+	}
+	if _, ok := tt.Find("feat-login"); ok {
 		t.Fatal("workspace tree shown while hidden")
 	}
 	waitState(t, home, func(s uiState) bool { return s.SidebarHidden })

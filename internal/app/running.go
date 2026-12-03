@@ -13,7 +13,7 @@ import (
 // sidebarByStatus 是侧栏的「运行中」看法：所有项目里的 agent 会话平铺成一列，按状态排。
 const sidebarByStatus = "status"
 
-// sidebarGroupSwitch 是项目列表上面的标题行：左边写「项目」，右边是「只看运行中」的筛选开关，
+// sidebarGroupSwitch 是工作台列表上面的标题行：左边写「工作台」，右边是「只看运行中」的筛选开关，
 // 开着时列表换成所有项目里 agent 会话的平铺，标题改写「运行中」。
 func (a *app) sidebarGroupSwitch(c *ui.Context) {
 	on := a.state.SidebarGroup == sidebarByStatus

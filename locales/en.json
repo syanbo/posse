@@ -6916,9 +6916,9 @@
   "@runningMainWorkspace": {
     "description": "Sidebar running list: name of the main workspace after the project name."
   },
-  "runningProjects": "Projects",
+  "runningProjects": "Workbench",
   "@runningProjects": {
-    "description": "Sidebar: heading above the project list."
+    "description": "Sidebar: heading above the workbench list (drafts, group chats, and projects)."
   },
   "runningTitle": "Running",
   "@runningTitle": {
@@ -7546,9 +7546,9 @@
   "@sidebarPosseSkillsView": {
     "description": "Sidebar notice button: open the Skills page to see Posse's skills."
   },
-  "sidebarWorkspaces": "Workspaces",
+  "sidebarWorkspaces": "Workbench",
   "@sidebarWorkspaces": {
-    "description": "Sidebar: accessibility label of the scrolling project and workspace list."
+    "description": "Sidebar: accessibility label of the local workbench navigation button and scrolling sidebar list."
   },
   "skillsAgentCountTip": "Skills available to {agent}",
   "@skillsAgentCountTip": {

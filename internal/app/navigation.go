@@ -176,7 +176,7 @@ func (a *app) navigationItems(c *ui.Context, local, target *app) {
 						if activeID == localHostID {
 							badge = local.workspacesBadge(c)
 						}
-						item := navigationTile(c, id, iconTerminal, "", m.SidebarWorkspaces(), st, badge, nil)
+						item := navigationTile(c, id, iconHost, "", m.SidebarWorkspaces(), st, badge, nil)
 						if item.Clicked() {
 							a.selectLocalHost()
 							local.openWorkspaces()
@@ -199,7 +199,7 @@ func (a *app) navigationItems(c *ui.Context, local, target *app) {
 							a.consumeHostSwitchMenu(c, item, m)
 						}
 					})
-					// 远端 SSH 主机紧跟在 >_ 下方平级排开，有远端时画一条分隔线
+					// 远端 SSH 主机紧跟在本机电脑图标下方平级排开，有远端时画一条分隔线
 					if len(hosts) > 0 {
 						for _, h := range hosts {
 							a.remoteHostTile(c, m, h, monograms[h.ID], hosts, activeID, targetID, onWorkspaces)

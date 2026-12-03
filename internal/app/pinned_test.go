@@ -58,7 +58,7 @@ func TestChatNavigation(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Click("工作区"); err != nil {
+	if err := tt.Click("工作台"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -77,7 +77,7 @@ func TestWorkspaceSidebarHasNoPinnedSection(t *testing.T) {
 	if _, ok := tt.Find("固定"); ok {
 		t.Fatal("pinned section still shown")
 	}
-	if _, ok := tt.Find("项目"); !ok {
+	if _, ok := tt.Find("工作台"); !ok {
 		t.Fatal("project tree missing")
 	}
 	if _, ok := tt.Find("固定到顶部"); ok {

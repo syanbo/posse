@@ -18993,16 +18993,18 @@ func (msgs Messages) RunningMainWorkspace() string {
 	return Catalog.Format(msgs.locale, "runningMainWorkspace", nil)
 }
 
-// RunningProjects says "Projects"
+// RunningProjects says "Workbench"
 // in the language the app shows.
 //
-// Sidebar: heading above the project list.
+// Sidebar: heading above the workbench list (drafts, group chats, and
+// projects).
 func RunningProjects() string { return In(i18n.Locale()).RunningProjects() }
 
-// RunningProjects says "Projects"
+// RunningProjects says "Workbench"
 // in the language of msgs.
 //
-// Sidebar: heading above the project list.
+// Sidebar: heading above the workbench list (drafts, group chats, and
+// projects).
 func (msgs Messages) RunningProjects() string {
 	return Catalog.Format(msgs.locale, "runningProjects", nil)
 }
@@ -20975,16 +20977,18 @@ func (msgs Messages) SidebarPosseSkillsView() string {
 	return Catalog.Format(msgs.locale, "sidebarPosseSkillsView", nil)
 }
 
-// SidebarWorkspaces says "Workspaces"
+// SidebarWorkspaces says "Workbench"
 // in the language the app shows.
 //
-// Sidebar: accessibility label of the scrolling project and workspace list.
+// Sidebar: accessibility label of the local workbench navigation button and
+// scrolling sidebar list.
 func SidebarWorkspaces() string { return In(i18n.Locale()).SidebarWorkspaces() }
 
-// SidebarWorkspaces says "Workspaces"
+// SidebarWorkspaces says "Workbench"
 // in the language of msgs.
 //
-// Sidebar: accessibility label of the scrolling project and workspace list.
+// Sidebar: accessibility label of the local workbench navigation button and
+// scrolling sidebar list.
 func (msgs Messages) SidebarWorkspaces() string {
 	return Catalog.Format(msgs.locale, "sidebarWorkspaces", nil)
 }
