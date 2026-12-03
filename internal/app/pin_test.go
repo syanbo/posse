@@ -443,7 +443,14 @@ func TestAskCloseConfirmChoices(t *testing.T) {
 		t.Fatalf("exited pinned close confirm = title:%q alt:%v body:%q", a.confirmTitle, a.confirmAltDo != nil, a.confirmBody)
 	}
 
-	// 5. 普通 Shell：保持原两按钮与原文案
+	// 5. 未固定且 agent 已退回 shell 的会话：回到普通终端确认文案
+	exitedUnpinned := terminalInfo{ID: "t2c", ExitedAgent: "antigravity", Running: true}
+	a.askClose(m, exitedUnpinned)
+	if !a.confirming || a.confirmAltDo != nil || a.confirmBody != m.AppCloseBody() || a.confirmTitle != m.AppCloseConfirm(m.TermName()) {
+		t.Fatalf("exited unpinned close confirm = title:%q alt:%v body:%q", a.confirmTitle, a.confirmAltDo != nil, a.confirmBody)
+	}
+
+	// 6. 普通 Shell：保持原两按钮与原文案
 	shell := terminalInfo{ID: "t3", Running: true}
 	a.askClose(m, shell)
 	if !a.confirming || a.confirmAltDo != nil || a.confirmBody != m.AppCloseBody() {
@@ -463,8 +470,8 @@ func TestExitedAgentTabAndSidebarKeepIconAndPin(t *testing.T) {
 	if !hasSessionTile(exitedPinned) || displayAgent(exitedPinned) != "antigravity" {
 		t.Fatalf("exitedPinned tile=%v agent=%q", hasSessionTile(exitedPinned), displayAgent(exitedPinned))
 	}
-	if !hasSessionTile(exitedUnpinned) || displayAgent(exitedUnpinned) != "antigravity" {
-		t.Fatalf("exitedUnpinned tile=%v agent=%q", hasSessionTile(exitedUnpinned), displayAgent(exitedUnpinned))
+	if hasSessionTile(exitedUnpinned) || displayAgent(exitedUnpinned) != "" {
+		t.Fatalf("exitedUnpinned tile=%v agent=%q, want plain terminal style", hasSessionTile(exitedUnpinned), displayAgent(exitedUnpinned))
 	}
 	if !hasSessionTile(legacyPinned) || displayAgent(legacyPinned) != "" {
 		t.Fatalf("legacyPinned tile=%v agent=%q", hasSessionTile(legacyPinned), displayAgent(legacyPinned))
@@ -478,17 +485,22 @@ func TestExitedAgentTabAndSidebarKeepIconAndPin(t *testing.T) {
 	a.selected = w.ID
 	a.activeTerm[w.ID] = exitedPinned.ID
 
-	// 渲染标签栏与侧栏，确认退出回 shell 的固定会话在标签与侧栏都带原 agent 图标/图钉且悬停提示正确。
+	// 渲染标签栏与侧栏：已固定会话保留原 agent 图标与图钉；未固定会话退回终端样式且保持原标题。
 	tt := newTester(func(c *ui.Context) {
 		ui.Column(c).Children(func() {
 			a.tab(c, w, exitedPinned, 0, true, true)
+			a.tab(c, w, exitedUnpinned, 0, false, true)
 			a.tab(c, w, legacyPinned, 0, false, true)
 			a.navSession(c, *w, exitedPinned, true, nil, nil, "", nil, false)
+			a.navSession(c, *w, exitedUnpinned, false, nil, nil, "", nil, false)
 		})
-	}, 600, 200)
+	}, 600, 240)
 	tt.Frame()
 	if !tt.HasText("1130｜文档｜周报") {
 		t.Fatal("expected exited pinned title rendered in tab and sidebar")
+	}
+	if !tt.HasText("临时排查") {
+		t.Fatal("expected exited unpinned title preserved in tab and sidebar")
 	}
 
 	// 右键菜单：已固定但退回 shell 仍可取消固定；未固定且退回 shell 不显示「固定」避免超出 settle 后报错。
@@ -563,6 +575,7 @@ func TestPreviewPinned(t *testing.T) {
 	w.Terminals = []terminalInfo{
 		{ID: "t-run", WorkspaceID: w.ID, Agent: "claude", Name: "登录重构", Running: true, Pinned: true},
 		{ID: "t-exited-pin", WorkspaceID: w.ID, ExitedAgent: "antigravity", SessionTitle: "1130｜文档｜完善前端周报日报", Running: true, Pinned: true},
+		{ID: "t-exited-unpinned", WorkspaceID: w.ID, ExitedAgent: "codex", SessionTitle: "审查技能更新工作区修复", Running: true},
 		{ID: "t-parked", WorkspaceID: w.ID, Agent: "codex", Name: "性能优化讨论", SessionID: "sid-parked-1", Dir: w.Path, Pinned: true, Parked: true},
 		{ID: "t-normal", WorkspaceID: w.ID, Agent: "antigravity", Name: "临时排查", Running: true},
 	}
@@ -593,7 +606,7 @@ func TestPreviewPinned(t *testing.T) {
 
 	a.clearParkedPreview()
 	a.state.CloseNoConfirm = false
-	a.askClose(locales.In("zh-Hans"), w.Terminals[2])
+	a.askClose(locales.In("zh-Hans"), w.Terminals[len(w.Terminals)-1])
 	tt2 := newPreviewTester(a, false)
 	tt2.Frame()
 	savePNG(t, tt2, "pinned-close-confirm.png")

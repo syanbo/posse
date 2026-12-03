@@ -2612,7 +2612,7 @@ func (a *app) tab(c *ui.Context, w *workspace, term terminalInfo, i int, active,
 		} else if !hasTile {
 			ui.Icon(c, iconTerminal).FontSize(smallIcon()).TextColor(t.TextMuted).Shrink(0)
 		}
-		// agent 终端（含退出回 shell 后保留原身份或固定/飞书角标的终端）用色块图标；还没有标题时照旧写名字，标签不至于只剩图标。
+		// agent 终端（含已固定会话退出回 shell 后保留原身份或带固定/飞书角标的终端）用色块图标；还没有标题时照旧写名字，标签不至于只剩图标。
 		// 图标和左边的状态格一样大
 		if hasTile {
 			sessionAgentTile(c, iconAgent, smallIcon(), term.Pinned, false, term.Lark, rowBg.Over(colors(t).band))
@@ -2814,12 +2814,16 @@ func tabRef(m locales.Messages, t terminalInfo, task *taskInfo) string {
 	return m.TabRefLine(name, strings.Join(parts, m.TabRefSeparator()))
 }
 
-// displayAgent 返回侧栏、标签栏和内存浮窗绘制图标用的 agent 名：退出回 shell 后保留上次的 ExitedAgent。
+// displayAgent 返回侧栏、标签栏和内存浮窗绘制图标用的 agent 名：
+// 仅已固定会话退出回 shell 后保留上次的 ExitedAgent，未固定会话回到普通终端样式。
 func displayAgent(t terminalInfo) string {
 	if t.Agent != "" {
 		return t.Agent
 	}
-	return t.ExitedAgent
+	if t.Pinned {
+		return t.ExitedAgent
+	}
+	return ""
 }
 
 // hasSessionTile 报告终端标签和内存浮窗是否使用带品牌色块/角标的图标，而不是裸终端符号。

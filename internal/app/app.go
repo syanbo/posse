@@ -53,7 +53,7 @@ type agentState struct {
 
 type terminalInfo struct {
 	ID, WorkspaceID, Title, Agent string
-	ExitedAgent                   string // 退出回 shell 后保留的上次 agent 名，用于继续显示原图标
+	ExitedAgent                   string // 退出回 shell 后保留的上次 agent 名，已固定会话继续显示原图标
 	SessionID                     string // 休眠或未恢复时保留的会话 ID
 	SessionTitle                  string // 退出或未恢复时保留的显式会话标题，优先级高于任务标题
 	FallbackTitle                 string // 退出或恢复 shell 时保留的兜底标题，优先级低于任务标题
