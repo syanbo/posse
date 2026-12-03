@@ -18,22 +18,24 @@ Future<bool> pinSession(
   bool ifNotParked = false,
 }) async {
   final l = context.l10n;
-  final rpc = model.rpc;
-  if (rpc == null) return false;
+  final startRpc = model.rpc;
+  if (startRpc == null) return false;
   try {
-    await rpc.call('terminal.pin', {
+    await startRpc.call('terminal.pin', {
       'terminal': tab.terminalId,
       'pinned': pinned,
       if (ifNotParked) 'ifNotParked': true,
     });
   } catch (error) {
-    if (context.mounted) {
+    if (context.mounted && identical(model.rpc, startRpc)) {
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(friendlyError(error, l))));
     }
     return false;
   }
-  await model.refreshWorktrees();
+  if (identical(model.rpc, startRpc)) {
+    await model.refreshWorktrees();
+  }
   return true;
 }
 
@@ -64,6 +66,9 @@ Future<bool> closeSession(
   if (tab.parked) {
     return false;
   }
+  // 弹窗前捕获当前连接，确认期间若已切换电脑或重连换连接则拒绝发送，防止误关新主机上的终端。
+  final startRpc = model.rpc;
+  if (startRpc == null) return false;
   final l = context.l10n;
   final who = tab.agent == null ? null : chatWho(l, 'assistant', tab.agent);
   final bool pinBeforeClose;
@@ -95,101 +100,23 @@ Future<bool> closeSession(
     if (!ok) return false;
     pinBeforeClose = false;
   }
-  final rpc = model.rpc;
-  if (rpc == null) return false;
+  if (!identical(model.rpc, startRpc)) return false;
   try {
-    await rpc.call(
+    await startRpc.call(
       pinBeforeClose ? 'terminal.park' : 'terminal.close',
       {'terminal': tab.terminalId},
     );
   } catch (error) {
-    if (context.mounted) {
+    if (context.mounted && identical(model.rpc, startRpc)) {
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(friendlyError(error, l))));
     }
     return false;
   }
-  await model.refreshWorktrees();
+  if (identical(model.rpc, startRpc)) {
+    await model.refreshWorktrees();
+  }
   return true;
-}
-
-/// 首页工作区列表里长按 Agent 会话行的操作面板：固定/取消固定、打开休眠会话或关闭。
-Future<String?> showSessionRowActions(
-  BuildContext context,
-  SessionTab tab, {
-  bool supportsPin = true,
-}) {
-  return showModalBottomSheet<String>(
-    context: context,
-    showDragHandle: true,
-    isScrollControlled: true,
-    useSafeArea: true,
-    constraints: BoxConstraints(
-      maxHeight: MediaQuery.sizeOf(context).height * 0.85,
-    ),
-    builder: (sheet) {
-      final c = PosseColors.of(sheet);
-      final l = sheet.l10n;
-      final bottom = MediaQuery.paddingOf(sheet).bottom;
-      return SingleChildScrollView(
-        padding: EdgeInsets.only(bottom: bottom),
-        child: Section(
-          inset: 48,
-          children: [
-            if (tab.parked) ...[
-              if (supportsPin) ...[
-                RowTile(
-                  chevron: false,
-                  leading: ReiconView(
-                    Reicons.terminal,
-                    size: Ic.button,
-                    color: c.accent,
-                  ),
-                  title: Text(l.sessionOpen),
-                  onTap: () => Navigator.of(sheet).pop('open'),
-                ),
-                RowTile(
-                  chevron: false,
-                  leading: ReiconView(
-                    Reicons.pin,
-                    size: Ic.button,
-                    color: c.danger,
-                  ),
-                  title: Text(l.sessionUnpin, style: TextStyle(color: c.danger)),
-                  onTap: () => Navigator.of(sheet).pop('unpin'),
-                ),
-              ],
-            ] else ...[
-              if (supportsPin || tab.pinned)
-                RowTile(
-                  chevron: false,
-                  leading: ReiconView(
-                    Reicons.pin,
-                    size: Ic.button,
-                    color: c.accent,
-                  ),
-                  title: Text(tab.pinned ? l.sessionUnpin : l.sessionPin),
-                  onTap: () => Navigator.of(sheet).pop(tab.pinned ? 'unpin' : 'pin'),
-                ),
-              RowTile(
-                chevron: false,
-                leading: ReiconView(
-                  Reicons.close,
-                  size: Ic.button,
-                  color: c.danger,
-                ),
-                title: Text(
-                  l.sessionCloseSession,
-                  style: TextStyle(color: c.danger),
-                ),
-                onTap: () => Navigator.of(sheet).pop('close'),
-              ),
-            ],
-          ],
-        ),
-      );
-    },
-  );
 }
 
 /// 会话页、终端页右上角的"更多"：从底部滑上来的面板，和电脑列表的操作面板一样。

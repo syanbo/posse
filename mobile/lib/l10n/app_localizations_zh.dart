@@ -1839,6 +1839,15 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sessionUnpin => '取消固定';
 
   @override
+  String get sessionSwipeOpen => '打开';
+
+  @override
+  String get sessionSwipePin => '固定';
+
+  @override
+  String get sessionSwipeUnpin => '取消固定';
+
+  @override
   String get sessionDetailTerminalOnly => '只能看终端';
 
   @override

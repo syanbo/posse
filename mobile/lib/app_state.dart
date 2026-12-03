@@ -723,10 +723,12 @@ class SavedComputer {
     this.sourceHostKey = '',
     this.sourceRemoteId = '',
     List<String>? projectOrder,
+    Map<String, List<String>>? sessionOrder,
     List<String>? collapsed,
     List<String>? collapsedWorkspaces,
     List<String>? quic,
   }) : projectOrder = projectOrder ?? [],
+       sessionOrder = _copySessionOrder(sessionOrder),
        collapsed = collapsed ?? [],
        collapsedWorkspaces = collapsedWorkspaces ?? [],
        quic = quic ?? [];
@@ -766,6 +768,9 @@ class SavedComputer {
   /// 首页项目的顺序（项目名），在手机上拖动排好的。没列到的项目排在后面。
   List<String> projectOrder;
 
+  /// 首页工作区内的会话顺序（工作区 ID -> 终端 ID 列表），在手机上拖动排好的，支持 Agent 与普通终端混排。
+  Map<String, List<String>> sessionOrder;
+
   /// 首页收起的项目（项目名）。
   List<String> collapsed;
 
@@ -801,6 +806,7 @@ class SavedComputer {
     if (sourceHostKey.isNotEmpty) 'sourceHostKey': sourceHostKey,
     if (sourceRemoteId.isNotEmpty) 'sourceRemoteId': sourceRemoteId,
     'projectOrder': projectOrder,
+    if (sessionOrder.isNotEmpty) 'sessionOrder': sessionOrder,
     'collapsed': collapsed,
     'collapsedWorkspaces': collapsedWorkspaces,
     'quic': quic,
@@ -811,6 +817,7 @@ class SavedComputer {
     final id = raw['id'], code = raw['code'];
     if (id is! String || code is! String) return null;
     final order = raw['projectOrder'];
+    final sessionOrder = raw['sessionOrder'];
     final collapsed = raw['collapsed'];
     final collapsedWorkspaces = raw['collapsedWorkspaces'];
     return SavedComputer(
@@ -828,6 +835,7 @@ class SavedComputer {
       sourceHostKey: raw['sourceHostKey'] as String? ?? '',
       sourceRemoteId: raw['sourceRemoteId'] as String? ?? '',
       projectOrder: order is List ? order.whereType<String>().toList() : null,
+      sessionOrder: _parseSessionOrder(sessionOrder),
       collapsed: collapsed is List
           ? collapsed.whereType<String>().toList()
           : null,
@@ -839,6 +847,42 @@ class SavedComputer {
           : null,
     );
   }
+}
+
+Map<String, List<String>> _copySessionOrder(Map<String, List<String>>? src) {
+  if (src == null || src.isEmpty) return {};
+  final out = <String, List<String>>{};
+  for (final entry in src.entries) {
+    if (entry.key.isEmpty || entry.value.isEmpty) continue;
+    out[entry.key] = List.of(entry.value);
+  }
+  return out;
+}
+
+/// 合并两条电脑记录的会话排序：保留各自独有的工作区排序，同工作区冲突时以 [preferred] 为准。
+Map<String, List<String>> _mergeSessionOrder(
+  Map<String, List<String>> preferred,
+  Map<String, List<String>> fallback,
+) {
+  final out = _copySessionOrder(fallback);
+  for (final entry in preferred.entries) {
+    if (entry.key.isEmpty || entry.value.isEmpty) continue;
+    out[entry.key] = List.of(entry.value);
+  }
+  return out;
+}
+
+Map<String, List<String>>? _parseSessionOrder(Object? raw) {
+  if (raw is! Map) return null;
+  final out = <String, List<String>>{};
+  for (final entry in raw.entries) {
+    final key = entry.key;
+    final value = entry.value;
+    if (key is! String || key.isEmpty || value is! List) continue;
+    final ids = value.whereType<String>().where((s) => s.isNotEmpty).toList();
+    if (ids.isNotEmpty) out[key] = ids;
+  }
+  return out;
 }
 
 /// 手机上一台"电脑"的 ID：电脑的公钥加配对码里的主地址。同一台电脑扫远程（隧道）和局域网的码
@@ -1760,6 +1804,7 @@ class PosseAppModel extends ChangeNotifier {
           projectOrder: List.of(
             old.projectOrder.isNotEmpty ? old.projectOrder : other.projectOrder,
           ),
+          sessionOrder: _mergeSessionOrder(old.sessionOrder, other.sessionOrder),
           collapsed: List.of(
             old.collapsed.isNotEmpty ? old.collapsed : other.collapsed,
           ),
@@ -1787,6 +1832,7 @@ class PosseAppModel extends ChangeNotifier {
           sourceHostKey: old.sourceHostKey,
           sourceRemoteId: old.sourceRemoteId,
           projectOrder: List.of(old.projectOrder),
+          sessionOrder: _copySessionOrder(old.sessionOrder),
           collapsed: List.of(old.collapsed),
           collapsedWorkspaces: List.of(old.collapsedWorkspaces),
           quic: List.of(old.quic),
@@ -2050,6 +2096,82 @@ class PosseAppModel extends ChangeNotifier {
     computer.projectOrder = List.of(names);
     unawaited(store.write(saved.encode()));
     notifyListeners();
+  }
+
+  /// 按手机上排好的顺序排某个工作区的会话；未排过序的默认 Agent 在前、普通终端在后。
+  /// 已保存顺序的终端按保存位置排（支持 Agent 与普通终端混排），新出现的会话按默认顺序追加在末尾。
+  List<SessionTab> orderSessions(String worktreeId, List<SessionTab> list) {
+    final natural = [
+      ...list.where((t) => t.agent != null),
+      ...list.where((t) => t.agent == null),
+    ];
+    final order = current?.sessionOrder[worktreeId];
+    if (order == null || order.isEmpty) return natural;
+    final byId = {for (final tab in natural) tab.terminalId: tab};
+    final out = <SessionTab>[];
+    final seen = <String>{};
+    for (final id in order) {
+      final tab = byId[id];
+      if (tab != null && seen.add(id)) out.add(tab);
+    }
+    for (final tab in natural) {
+      if (seen.add(tab.terminalId)) out.add(tab);
+    }
+    return out;
+  }
+
+  /// 保存单个工作区内用户拖动排好的会话顺序，按电脑分别存在手机本地。
+  void setSessionOrder(String worktreeId, List<String> terminalIds) {
+    final computer = current;
+    if (computer == null) return;
+    final cleaned = <String>[];
+    final seen = <String>{};
+    for (final id in terminalIds) {
+      if (id.isNotEmpty && seen.add(id)) cleaned.add(id);
+    }
+    if (cleaned.isEmpty) {
+      computer.sessionOrder.remove(worktreeId);
+    } else {
+      computer.sessionOrder[worktreeId] = cleaned;
+    }
+    unawaited(store.write(saved.encode()));
+    notifyListeners();
+  }
+
+  void _pruneSessionOrder(
+    List<WorktreeRow> rows,
+    Map<String, List<SessionTab>> fetchedTabs, {
+    required bool pruneMissingWorktrees,
+  }) {
+    final computer = current;
+    if (computer == null || computer.sessionOrder.isEmpty) return;
+    final validWorktrees = {for (final r in rows) r.id};
+    var changed = false;
+    final keys = computer.sessionOrder.keys.toList();
+    for (final wid in keys) {
+      if (pruneMissingWorktrees && !validWorktrees.contains(wid)) {
+        computer.sessionOrder.remove(wid);
+        changed = true;
+        continue;
+      }
+      final fetched = fetchedTabs[wid];
+      if (fetched == null) continue;
+      final liveIds = {for (final t in fetched) t.terminalId};
+      final oldList = computer.sessionOrder[wid]!;
+      final nextList = [
+        for (final id in oldList)
+          if (liveIds.contains(id)) id,
+      ];
+      if (nextList.length != oldList.length) {
+        if (nextList.isEmpty) {
+          computer.sessionOrder.remove(wid);
+        } else {
+          computer.sessionOrder[wid] = nextList;
+        }
+        changed = true;
+      }
+    }
+    if (changed) unawaited(store.write(saved.encode()));
   }
 
   /// 模型目录与不支持降级标记严格绑定到当前 [PhoneRpc] 实例，重连或切电脑自动失效。
@@ -2353,14 +2475,30 @@ class PosseAppModel extends ChangeNotifier {
   Future<void> _refreshWorktrees(PhoneRpc current, int seq) async {
     try {
       final result = await current.call('worktree.ps', {'limit': 10000});
-      final rows = parseWorktrees(result['worktrees']);
+      final rawWorktrees = result['worktrees'];
+      final rows = parseWorktrees(rawWorktrees);
+      // 仅当服务端返回完整且非空的工作区列表时才清理已删除工作区的排序，避免异常空快照误清本地偏好。
+      final completeWorktrees =
+          rawWorktrees is List &&
+          result['truncated'] != true &&
+          result['hasMore'] != true &&
+          rows.isNotEmpty;
       // 全是还没恢复的终端时也要拉，首页才列得出它们
       final live = rows.where((r) => r.terminals > 0).toList();
+      final fetchedTabs = <String, List<SessionTab>>{};
       final lists = await Future.wait([
         for (final row in live)
           current
               .call('session.tabs.list', {'worktree': row.id})
-              .then((res) => parseTabs(row.id, res['tabs']))
+              .then((res) {
+                final rawTabs = res['tabs'];
+                if (rawTabs is! List) {
+                  return tabs[row.id] ?? const <SessionTab>[];
+                }
+                final parsed = parseTabs(row.id, rawTabs);
+                fetchedTabs[row.id] = parsed;
+                return parsed;
+              })
               // 单个工作区读失败时沿用上一次的，不让整页报错
               .catchError((Object _) => tabs[row.id] ?? const <SessionTab>[]),
       ]);
@@ -2368,6 +2506,11 @@ class PosseAppModel extends ChangeNotifier {
       _worktreeApplied = seq;
       worktrees = rows;
       tabs = {for (var i = 0; i < live.length; i++) live[i].id: lists[i]};
+      _pruneSessionOrder(
+        rows,
+        fetchedTabs,
+        pruneMissingWorktrees: completeWorktrees,
+      );
       tabsStale = false;
       error = null;
       _updateBadge();

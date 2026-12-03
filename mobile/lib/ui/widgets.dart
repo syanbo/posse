@@ -883,6 +883,24 @@ class _PressState extends State<_Press> {
   }
 }
 
+/// 拖动排序 [Section] 卡片时向内传递抬起动画，让缩放与阴影直接落在圆角卡片本体上，
+/// 避免套在 [Section.margin] 外层的透明 Material 露出直角或阴影错位。
+class SectionDragLift extends InheritedWidget {
+  const SectionDragLift({
+    super.key,
+    required this.animation,
+    required super.child,
+  });
+
+  final Animation<double> animation;
+
+  static Animation<double>? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<SectionDragLift>()?.animation;
+
+  @override
+  bool updateShouldNotify(SectionDragLift old) => old.animation != animation;
+}
+
 /// 列表分组：上面一行小标题，下面一张卡片，行之间是缩进的细线。
 class Section extends StatelessWidget {
   const Section({
@@ -915,32 +933,54 @@ class Section extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = PosseColors.of(context);
+    final radius = BorderRadius.circular(Rd.card);
+    final body = folded == null
+        ? Column(children: _rows(c, children, first: true))
+        : Column(
+            children: [
+              children.first,
+              Fold(
+                open: !folded!,
+                child: Column(
+                  children: _rows(c, children.sublist(1), first: false),
+                ),
+              ),
+            ],
+          );
+    final lift = SectionDragLift.maybeOf(context);
+    // 用带圆角裁剪的 Material 作为卡片表面，让内部 InkWell 的按下/长按高亮始终贴合卡片圆角不变直角。
+    final Widget card = lift == null
+        ? Material(
+            color: c.card,
+            borderRadius: radius,
+            clipBehavior: Clip.antiAlias,
+            child: body,
+          )
+        : AnimatedBuilder(
+            animation: lift,
+            builder: (context, child) {
+              final t = Curves.easeOut.transform(lift.value);
+              return Transform.scale(
+                scale: 1 + 0.02 * t,
+                child: Material(
+                  color: c.card,
+                  elevation: 8 * t,
+                  shadowColor: PosseColors.lift,
+                  borderRadius: radius,
+                  clipBehavior: Clip.antiAlias,
+                  child: child,
+                ),
+              );
+            },
+            child: body,
+          );
     return Padding(
       padding: margin,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           if (title != null) _SectionTitle(title!, trailing: trailing),
-          Container(
-            decoration: BoxDecoration(
-              color: c.card,
-              borderRadius: BorderRadius.circular(Rd.card),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: folded == null
-                ? Column(children: _rows(c, children, first: true))
-                : Column(
-                    children: [
-                      children.first,
-                      Fold(
-                        open: !folded!,
-                        child: Column(
-                          children: _rows(c, children.sublist(1), first: false),
-                        ),
-                      ),
-                    ],
-                  ),
-          ),
+          card,
         ],
       ),
     );

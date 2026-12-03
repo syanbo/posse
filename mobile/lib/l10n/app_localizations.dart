@@ -3344,6 +3344,24 @@ abstract class AppLocalizations {
   /// **'Unpin Session'**
   String get sessionUnpin;
 
+  /// Compact swipe action button on a parked session row to resume and open it.
+  ///
+  /// In en, this message translates to:
+  /// **'Open'**
+  String get sessionSwipeOpen;
+
+  /// Compact swipe action button on a session row to pin the session.
+  ///
+  /// In en, this message translates to:
+  /// **'Pin'**
+  String get sessionSwipePin;
+
+  /// Compact swipe action button on a session row to unpin the session.
+  ///
+  /// In en, this message translates to:
+  /// **'Unpin'**
+  String get sessionSwipeUnpin;
+
   /// Home session row: an idle agent without a saved chat, only the terminal can be viewed.
   ///
   /// In en, this message translates to:

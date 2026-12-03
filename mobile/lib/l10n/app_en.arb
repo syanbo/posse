@@ -2622,6 +2622,18 @@
   "@sessionUnpin": {
     "description": "Session actions sheet: unpins a pinned agent session."
   },
+  "sessionSwipeOpen": "Open",
+  "@sessionSwipeOpen": {
+    "description": "Compact swipe action button on a parked session row to resume and open it."
+  },
+  "sessionSwipePin": "Pin",
+  "@sessionSwipePin": {
+    "description": "Compact swipe action button on a session row to pin the session."
+  },
+  "sessionSwipeUnpin": "Unpin",
+  "@sessionSwipeUnpin": {
+    "description": "Compact swipe action button on a session row to unpin the session."
+  },
   "sessionDetailTerminalOnly": "Terminal only",
   "@sessionDetailTerminalOnly": {
     "description": "Home session row: an idle agent without a saved chat, only the terminal can be viewed."

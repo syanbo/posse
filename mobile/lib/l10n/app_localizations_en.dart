@@ -1931,6 +1931,15 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sessionUnpin => 'Unpin Session';
 
   @override
+  String get sessionSwipeOpen => 'Open';
+
+  @override
+  String get sessionSwipePin => 'Pin';
+
+  @override
+  String get sessionSwipeUnpin => 'Unpin';
+
+  @override
   String get sessionDetailTerminalOnly => 'Terminal only';
 
   @override

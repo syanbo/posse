@@ -33,6 +33,7 @@ import '../ui/widgets.dart';
 import 'models.dart';
 import 'new_session.dart';
 import 'session_actions.dart';
+import 'swipe_action_row.dart';
 import '../ui/reicon.dart';
 
 class PairScreen extends StatefulWidget {
@@ -464,11 +465,53 @@ String sessionDetail(AppLocalizations l, SessionTab tab) {
 }
 
 /// 首页照桌面端侧栏：项目 → 工作区（只有主工作区时省掉这层）→ 运行中的 agent 会话，都直接展开。
-/// 普通终端排在 agent 会话后面，也各占一行。
-class WorkspaceScreen extends StatelessWidget {
+/// 普通终端默认排在 agent 会话后面，长按可同工作区内自由混排，左滑露出操作按钮。
+class WorkspaceScreen extends StatefulWidget {
   const WorkspaceScreen({super.key, required this.model});
 
   final PosseAppModel model;
+
+  @override
+  State<WorkspaceScreen> createState() => _WorkspaceScreenState();
+}
+
+class _WorkspaceScreenState extends State<WorkspaceScreen> {
+  /// 列表内当前展开侧滑按钮的会话键，确保同一时间最多只展开一行。
+  final ValueNotifier<String?> _openSwipe = ValueNotifier(null);
+  final ScrollController _scroll = ScrollController();
+  String? _lastActiveId;
+
+  PosseAppModel get model => widget.model;
+
+  @override
+  void initState() {
+    super.initState();
+    _lastActiveId = model.activeId;
+  }
+
+  @override
+  void didUpdateWidget(WorkspaceScreen old) {
+    super.didUpdateWidget(old);
+    if (_lastActiveId != model.activeId) {
+      _lastActiveId = model.activeId;
+      if (_openSwipe.value != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _closeSwipe();
+        });
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _openSwipe.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _closeSwipe() {
+    if (_openSwipe.value != null) _openSwipe.value = null;
+  }
 
   /// 直接开相机，扫到就连；取消就回首页。没权限、开不了相机、选了手动输入或连不上时
   /// 才进「添加电脑」页，带上原因。没有原生扫码的平台直接进那一页。
@@ -785,115 +828,107 @@ class WorkspaceScreen extends StatelessWidget {
                         child: Text(l.commonRetry),
                       ),
                     ))
-            // 长按项目卡片拖动排序，顺序按电脑分别存在手机上。
+            // 长按项目标题行拖动排序项目，长按会话行同工作区内拖动排序会话，顺序按电脑分别存在手机上。
             // 报错浮在列表上面、断线写在电脑胶囊里，都不插进列表，免得列表跟着跳
             : Stack(
                 children: [
-                  CustomScrollView(
-                    physics: const BouncingScrollPhysics(
-                      parent: AlwaysScrollableScrollPhysics(),
-                    ),
-                    slivers: [
-                      SliverToBoxAdapter(
-                        child: Padding(
-                          padding: const EdgeInsets.only(top: 8),
-                          child: Column(
-                            children: [
-                              UpdateBanner(model: model),
-                              if (waiting > 0) _WaitingBanner(count: waiting),
-                              UsageCard(model: model),
-                              Padding(
-                                // 和项目卡片同宽
-                                padding: const EdgeInsets.fromLTRB(
-                                  10,
-                                  0,
-                                  10,
-                                  10,
-                                ),
-                                child: Segmented(
-                                  labels: [l.homeTabProjects, l.homeTabRunning],
-                                  selected: byStatus ? 1 : 0,
-                                  onChanged: (i) {
-                                    // 每次切进来按当下的状态重排一次
-                                    model.runOrder = null;
-                                    model.updateSettings(
-                                      (s) => s.homeByStatus = i == 1,
-                                    );
-                                  },
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
+                  NotificationListener<ScrollStartNotification>(
+                    onNotification: (notification) {
+                      if (notification.depth == 0) _closeSwipe();
+                      return false;
+                    },
+                    child: CustomScrollView(
+                      controller: _scroll,
+                      physics: const BouncingScrollPhysics(
+                        parent: AlwaysScrollableScrollPhysics(),
                       ),
-                      if (byStatus)
+                      slivers: [
                         SliverToBoxAdapter(
-                          child: _running(context, chatRow, names, projects),
-                        )
-                      else ...[
-                        if (showDrafts)
-                          SliverToBoxAdapter(
-                            child: Section(
-                              inset: _dividerInset,
-                              margin: const EdgeInsets.fromLTRB(10, 0, 10, 10),
-                              folded: model.isCollapsed(_draftsCollapseKey),
-                              children: _draftsSection(context, chatRow),
-                            ),
-                          ),
-                        SliverReorderableList(
-                          itemCount: names.length,
-                          proxyDecorator: (child, _, animation) =>
-                              AnimatedBuilder(
-                                animation: animation,
-                                builder: (context, child) => Transform.scale(
-                                  scale:
-                                      1 +
-                                      0.02 *
-                                          Curves.easeOut.transform(
-                                            animation.value,
-                                          ),
-                                  child: Material(
-                                    color: Colors.transparent,
-                                    elevation: 8 * animation.value,
-                                    shadowColor: PosseColors.lift,
-                                    borderRadius: BorderRadius.circular(
-                                      Rd.card,
-                                    ),
-                                    child: child,
-                                  ),
-                                ),
-                                child: child,
-                              ),
-                          onReorderItem: (from, to) {
-                            final order = List.of(names);
-                            order.insert(to, order.removeAt(from));
-                            model.setProjectOrder(order);
-                          },
-                          itemBuilder: (context, i) =>
-                              ReorderableDelayedDragStartListener(
-                                key: ValueKey(names[i]),
-                                index: i,
-                                child: Section(
-                                  inset: _dividerInset,
-                                  // 左右和卡片之间一样宽
-                                  margin: const EdgeInsets.fromLTRB(
+                          child: Padding(
+                            padding: const EdgeInsets.only(top: 8),
+                            child: Column(
+                              children: [
+                                UpdateBanner(model: model),
+                                if (waiting > 0) _WaitingBanner(count: waiting),
+                                UsageCard(model: model),
+                                Padding(
+                                  // 和项目卡片同宽
+                                  padding: const EdgeInsets.fromLTRB(
                                     10,
                                     0,
                                     10,
                                     10,
                                   ),
-                                  folded: model.isCollapsed(names[i]),
-                                  children: _project(
-                                    context,
-                                    names[i],
-                                    projects[names[i]]!,
+                                  child: Segmented(
+                                    labels: [
+                                      l.homeTabProjects,
+                                      l.homeTabRunning,
+                                    ],
+                                    selected: byStatus ? 1 : 0,
+                                    onChanged: (i) {
+                                      _closeSwipe();
+                                      // 每次切进来按当下的状态重排一次
+                                      model.runOrder = null;
+                                      model.updateSettings(
+                                        (s) => s.homeByStatus = i == 1,
+                                      );
+                                    },
                                   ),
                                 ),
-                              ),
+                              ],
+                            ),
+                          ),
                         ),
+                        if (byStatus)
+                          SliverToBoxAdapter(
+                            child: _running(context, chatRow, names, projects),
+                          )
+                        else ...[
+                          if (showDrafts)
+                            SliverToBoxAdapter(
+                              child: Section(
+                                inset: _dividerInset,
+                                margin: const EdgeInsets.fromLTRB(
+                                  10,
+                                  0,
+                                  10,
+                                  10,
+                                ),
+                                folded: model.isCollapsed(_draftsCollapseKey),
+                                children: _draftsSection(context, chatRow),
+                              ),
+                            ),
+                          SliverReorderableList(
+                            itemCount: names.length,
+                            onReorderStart: (_) => _closeSwipe(),
+                            proxyDecorator: (child, _, animation) =>
+                                SectionDragLift(
+                                  animation: animation,
+                                  child: child,
+                                ),
+                            onReorderItem: (from, to) {
+                              final order = List.of(names);
+                              order.insert(to, order.removeAt(from));
+                              model.setProjectOrder(order);
+                            },
+                            itemBuilder: (context, i) => Section(
+                              key: ValueKey(names[i]),
+                              inset: _dividerInset,
+                              // 左右和卡片之间一样宽
+                              margin: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+                              folded: model.isCollapsed(names[i]),
+                              children: _project(
+                                context,
+                                names[i],
+                                projects[names[i]]!,
+                                i,
+                              ),
+                            ),
+                          ),
+                        ],
+                        const SliverToBoxAdapter(child: SizedBox(height: 32)),
                       ],
-                      const SliverToBoxAdapter(child: SizedBox(height: 32)),
-                    ],
+                    ),
                   ),
                   Positioned(
                     top: 8,
@@ -907,53 +942,70 @@ class WorkspaceScreen extends StatelessWidget {
     );
   }
 
+  /// 项目行 / 工作区行右侧的圆形加号：快捷弹出已锁定对应工作区的新建会话面板；断线时隐藏。
+  Widget? _newSessionButton(
+    BuildContext context, {
+    required Key key,
+    required String tooltip,
+    required VoidCallback onTap,
+  }) {
+    if (model.rpc == null) return null;
+    final c = PosseColors.of(context);
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: c.fill,
+        shape: const CircleBorder(),
+        child: InkWell(
+          key: key,
+          customBorder: const CircleBorder(),
+          onTap: () {
+            _closeSwipe();
+            onTap();
+          },
+          child: SizedBox.square(
+            dimension: 32,
+            child: ReiconView(Reicons.add, size: Ic.medium, color: c.muted),
+          ),
+        ),
+      ),
+    );
+  }
+
   List<Widget> _draftsSection(BuildContext context, WorktreeRow? row) {
     final c = PosseColors.of(context);
     final l = context.l10n;
     final collapsed = model.isCollapsed(_draftsCollapseKey);
-    final sessions = row == null
-        ? const <Widget>[]
-        : _sessions(context, row, indent: 48);
-    final addAction = model.rpc == null
-        ? null
-        : Tooltip(
-            message: l.homeNewDraft,
-            child: Material(
-              color: c.fill,
-              shape: const CircleBorder(),
-              child: InkWell(
-                customBorder: const CircleBorder(),
-                onTap: () => showNewSession(
-                  context,
-                  model,
-                  forChat: true,
-                ),
-                child: SizedBox.square(
-                  dimension: 32,
-                  child: ReiconView(
-                    Reicons.add,
-                    size: Ic.medium,
-                    color: c.muted,
-                  ),
-                ),
-              ),
-            ),
-          );
+    final sessionList = row == null ? null : _sessionsWidget(context, row, indent: 48);
+    final addAction = _newSessionButton(
+      context,
+      key: const ValueKey('new-session-drafts'),
+      tooltip: l.homeNewDraft,
+      onTap: () => showNewSession(context, model, forChat: true),
+    );
     return [
       _ProjectHeader(
         name: l.homeDrafts,
         icon: _projectIcon(c, row, fallback: Reicons.edit),
         count: row?.live ?? 0,
-        expandable: sessions.isNotEmpty,
+        expandable: sessionList != null,
         collapsed: collapsed,
         state: row == null ? AgentState.none : _projectState([row]),
         extraAction: addAction,
-        onToggle: () => model.toggleProject(_draftsCollapseKey),
-        onOpen: () => row != null
-            ? _openWorkspace(context, row)
-            : unawaited(_openDraftsDetail(context)),
+        onToggle: () {
+          _closeSwipe();
+          model.toggleProject(_draftsCollapseKey);
+        },
+        onOpen: () {
+          _closeSwipe();
+          if (row != null) {
+            _openWorkspace(context, row);
+          } else {
+            unawaited(_openDraftsDetail(context));
+          }
+        },
       ),
-      ...sessions,
+      ?sessionList,
     ];
   }
 
@@ -961,6 +1013,7 @@ class WorkspaceScreen extends StatelessWidget {
     BuildContext context,
     String name,
     List<WorktreeRow> rows,
+    int projectIndex,
   ) {
     final c = PosseColors.of(context);
     final l = context.l10n;
@@ -969,40 +1022,71 @@ class WorkspaceScreen extends StatelessWidget {
     // 只有主工作区：项目这一行就是工作区，会话直接挂在下面
     if (rows.length == 1) {
       final row = rows.single;
-      final sessions = _sessions(context, row, indent: 48);
+      final sessionList = _sessionsWidget(context, row, indent: 48);
       return [
-        _ProjectHeader(
-          name: displayTitle,
-          icon: _projectIcon(c, row),
-          subtitle: model.settings.projectMetaHidden ? null : _where(c, row),
-          count: row.live,
-          expandable: sessions.isNotEmpty,
-          collapsed: collapsed,
-          state: _projectState(rows),
-          onToggle: () => model.toggleProject(name),
-          onOpen: () => _openWorkspace(context, row),
+        // 仅在项目标题行挂项目拖拽，避免与下方会话行的长按排序抢手势。
+        ReorderableDelayedDragStartListener(
+          index: projectIndex,
+          child: _ProjectHeader(
+            name: displayTitle,
+            icon: _projectIcon(c, row),
+            subtitle: model.settings.projectMetaHidden ? null : _where(c, row),
+            count: row.live,
+            expandable: sessionList != null,
+            collapsed: collapsed,
+            state: _projectState(rows),
+            extraAction: _newSessionButton(
+              context,
+              key: ValueKey('new-session-${row.id}'),
+              tooltip: l.sessionNew,
+              onTap: () => showNewSession(context, model, worktree: row),
+            ),
+            onToggle: () {
+              _closeSwipe();
+              model.toggleProject(name);
+            },
+            onOpen: () {
+              _closeSwipe();
+              _openWorkspace(context, row);
+            },
+          ),
         ),
-        ...sessions,
+        ?sessionList,
       ];
     }
     final main = rows.firstWhere((r) => r.isMain, orElse: () => rows.first);
     return [
-      _ProjectHeader(
-        name: displayTitle,
-        icon: _projectIcon(
-          c,
-          main,
-          fallback: main.isChat ? Reicons.edit : Reicons.folder,
+      ReorderableDelayedDragStartListener(
+        index: projectIndex,
+        child: _ProjectHeader(
+          name: displayTitle,
+          icon: _projectIcon(
+            c,
+            main,
+            fallback: main.isChat ? Reicons.edit : Reicons.folder,
+          ),
+          subtitle: model.settings.projectMetaHidden || main.isChat
+              ? null
+              : Text(tildePath(main.path), style: mono(Fs.small, color: c.muted)),
+          count: rows.fold(0, (n, r) => n + r.live),
+          expandable: true,
+          collapsed: collapsed,
+          state: _projectState(rows),
+          extraAction: _newSessionButton(
+            context,
+            key: ValueKey('new-session-project-$name'),
+            tooltip: l.sessionNew,
+            onTap: () => showNewSession(context, model, worktree: main),
+          ),
+          onToggle: () {
+            _closeSwipe();
+            model.toggleProject(name);
+          },
+          onOpen: () {
+            _closeSwipe();
+            _openWorkspace(context, main);
+          },
         ),
-        subtitle: model.settings.projectMetaHidden || main.isChat
-            ? null
-            : Text(tildePath(main.path), style: mono(Fs.small, color: c.muted)),
-        count: rows.fold(0, (n, r) => n + r.live),
-        expandable: true,
-        collapsed: collapsed,
-        state: _projectState(rows),
-        onToggle: () => model.toggleProject(name),
-        onOpen: () => _openWorkspace(context, main),
       ),
       for (final row in rows) _workspace(context, row),
     ];
@@ -1061,11 +1145,12 @@ class WorkspaceScreen extends StatelessWidget {
   /// 工作区行和它的会话合成 Section 里的一行，分隔线跟着会话一起收起。
   Widget _workspace(BuildContext context, WorktreeRow row) {
     final c = PosseColors.of(context);
-    final title = row.isMain ? context.l10n.workspaceMain : row.name;
+    final l = context.l10n;
+    final title = row.isMain ? l.workspaceMain : row.name;
     final branch = model.settings.workspaceMetaHidden || row.branch == title
         ? ''
         : row.branch;
-    final sessions = _sessions(context, row, indent: 82);
+    final sessionList = _sessionsWidget(context, row, indent: 82);
     final collapsed = model.isWorkspaceCollapsed(row.id);
     // 和项目卡片 Section 画的分隔线一致
     final divider = Padding(
@@ -1092,20 +1177,30 @@ class WorkspaceScreen extends StatelessWidget {
                 ? null
                 : Text(branch, style: mono(Fs.small, color: c.muted)),
             count: row.live,
-            expandable: sessions.isNotEmpty,
+            expandable: sessionList != null,
             collapsed: collapsed,
             state: _projectState([row]),
-            onToggle: () => model.toggleWorkspace(row.id),
-            onOpen: () => _openWorkspace(context, row),
+            extraAction: _newSessionButton(
+              context,
+              key: ValueKey('new-session-${row.id}'),
+              tooltip: l.sessionNew,
+              onTap: () => showNewSession(context, model, worktree: row),
+            ),
+            onToggle: () {
+              _closeSwipe();
+              model.toggleWorkspace(row.id);
+            },
+            onOpen: () {
+              _closeSwipe();
+              _openWorkspace(context, row);
+            },
           ),
         ),
         Fold(
           open: !collapsed,
-          child: Column(
-            children: [
-              for (final s in sessions) ...[divider, s],
-            ],
-          ),
+          child: sessionList == null
+              ? const SizedBox.shrink()
+              : Column(children: [divider, sessionList]),
         ),
       ],
     );
@@ -1157,20 +1252,147 @@ class WorkspaceScreen extends StatelessWidget {
   /// 项目卡片里分隔线左边留出的宽度，对齐项目名。
   static const _dividerInset = 48.0;
 
-  List<Widget> _sessions(
+  /// 工作区下的会话列表：按本地已存顺序排列（支持 Agent 与普通终端混排），
+  /// 多于一条时支持长按拖拽排序，所有行支持向左滑动露出操作按钮。
+  Widget? _sessionsWidget(
     BuildContext context,
     WorktreeRow row, {
     required double indent,
   }) {
-    final all = model.tabs[row.id] ?? const <SessionTab>[];
+    final ordered = model.orderSessions(
+      row.id,
+      model.tabs[row.id] ?? const <SessionTab>[],
+    );
+    if (ordered.isEmpty) return null;
+    final rowIndent = indent - 14;
+    Widget buildRow(SessionTab tab) => _swipeableSessionRow(
+      context,
+      tab,
+      actionKey: '${row.id}::${tab.terminalId}',
+      indent: rowIndent,
+    );
+    // 拖拽浮层直接渲染无侧滑、无分隔线的纯净会话行，既不带分隔线也不与列表项键冲突。
+    Widget buildProxyRow(SessionTab tab) {
+      Widget child = _sessionRow(context, tab);
+      if (rowIndent > 0) child = _Indented(indent: rowIndent, child: child);
+      return child;
+    }
+
+    return _SessionReorderList(
+      activeId: model.activeId ?? '',
+      worktreeId: row.id,
+      tabs: ordered,
+      dividerInset: _dividerInset,
+      openSwipe: _openSwipe,
+      outerScroll: _scroll,
+      onReorder: (ids) => model.setSessionOrder(row.id, ids),
+      rowBuilder: buildRow,
+      proxyRowBuilder: buildProxyRow,
+    );
+  }
+
+  /// 生成会话行左滑露出的操作按钮；断线时不露出操作按钮。
+  List<SwipeAction> _sessionSwipeActions(
+    BuildContext context,
+    SessionTab tab,
+  ) {
+    if (model.rpc == null) return const [];
+    final l = context.l10n;
+    if (tab.parked) {
+      if (!model.supportsPin) return const [];
+      return [
+        SwipeAction(
+          id: 'open',
+          label: l.sessionSwipeOpen,
+          icon: Reicons.terminal,
+          onTap: () => unawaited(_resumeParked(context, tab)),
+        ),
+        SwipeAction(
+          id: 'unpin',
+          label: l.sessionSwipeUnpin,
+          icon: Reicons.pin,
+          danger: true,
+          onTap: () => unawaited(_unpinFromRow(context, tab)),
+        ),
+      ];
+    }
     return [
-      // 普通终端排在 agent 会话后面
-      for (final tab in [
-        ...all.where((t) => t.agent != null),
-        ...all.where((t) => t.agent == null),
-      ])
-        _Indented(indent: indent - 14, child: _sessionRow(context, tab)),
+      // 仅在当前连接已确认支持 pin 能力时展示固定/取消固定，避免重连接管窗口向旧主机误发 terminal.pin。
+      if (tab.agent != null && model.supportsPin)
+        SwipeAction(
+          id: tab.pinned ? 'unpin' : 'pin',
+          label: tab.pinned ? l.sessionSwipeUnpin : l.sessionSwipePin,
+          icon: Reicons.pin,
+          onTap: () {
+            if (!model.supportsPin) return;
+            unawaited(
+              tab.pinned
+                  ? _unpinFromRow(context, tab)
+                  : pinSession(context, model, tab, pinned: true),
+            );
+          },
+        ),
+      SwipeAction(
+        id: 'close',
+        label: l.commonClose,
+        icon: Reicons.close,
+        danger: true,
+        onTap: () => unawaited(closeSession(context, model, tab)),
+      ),
     ];
+  }
+
+  Future<void> _resumeParked(BuildContext context, SessionTab tab) async {
+    final openedRpc = model.rpc;
+    final err = await resumeParkedSession(model, tab, context.l10n);
+    if (!context.mounted || !identical(openedRpc, model.rpc)) return;
+    if (err != null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
+      return;
+    }
+    final live =
+        model.tabs[tab.worktreeId]
+            ?.where((t) => t.terminalId == tab.terminalId)
+            .firstOrNull ??
+        tab;
+    openSession(context, model, live, direct: true);
+  }
+
+  Future<void> _unpinFromRow(BuildContext context, SessionTab tab) async {
+    if (!model.supportsPin) return;
+    final latest =
+        model.tabs[tab.worktreeId]
+            ?.where((t) => t.terminalId == tab.terminalId)
+            .firstOrNull ??
+        tab;
+    // 滑开时未休眠却在等待期间被另一端休眠的会话，不借取消固定顺手删掉休眠记录。
+    if (!tab.parked && latest.parked) return;
+    await pinSession(
+      context,
+      model,
+      latest,
+      pinned: false,
+      ifNotParked: !tab.parked,
+    );
+  }
+
+  Widget _swipeableSessionRow(
+    BuildContext context,
+    SessionTab tab, {
+    required String actionKey,
+    double indent = 0,
+    String? where,
+  }) {
+    Widget child = _sessionRow(context, tab, where: where);
+    if (indent > 0) child = _Indented(indent: indent, child: child);
+    // 用包含电脑、工作区与终端 ID 的 Key 绑定行状态，避免列表刷新复用同位置组件导致按钮回调串台。
+    return SwipeActionRow(
+      key: ValueKey('swipe::${model.activeId ?? ''}::$actionKey'),
+      actionKey: actionKey,
+      openKey: _openSwipe,
+      actions: _sessionSwipeActions(context, tab),
+      child: child,
+    );
   }
 
   /// 一个会话占一行。普通终端和 agent 会话一样各占一行，标题是标签名（桌面改过名的用改的名字）。
@@ -1209,55 +1431,9 @@ class WorkspaceScreen extends StatelessWidget {
       trailing: tab.agent == null || tab.parked
           ? null
           : _sessionState(context, tab),
-      onTap: () => openSession(context, model, tab),
-      onLongPress: () async {
-        if (tab.agent == null ||
-            (!model.supportsPin && !tab.pinned && !tab.parked)) {
-          await closeSession(context, model, tab);
-          return;
-        }
-        final openedRpc = model.rpc;
-        final action = await showSessionRowActions(
-          context,
-          tab,
-          supportsPin: model.supportsPin,
-        );
-        if (!context.mounted || !identical(openedRpc, model.rpc)) return;
-        switch (action) {
-          case 'open':
-            final err = await resumeParkedSession(model, tab, context.l10n);
-            if (!context.mounted) return;
-            if (err != null) {
-              ScaffoldMessenger.of(context)
-                  .showSnackBar(SnackBar(content: Text(err)));
-              return;
-            }
-            final live =
-                model.tabs[tab.worktreeId]
-                    ?.where((t) => t.terminalId == tab.terminalId)
-                    .firstOrNull ??
-                tab;
-            openSession(context, model, live, direct: true);
-          case 'pin':
-            await pinSession(context, model, tab, pinned: true);
-          case 'unpin':
-            final latest =
-                model.tabs[tab.worktreeId]
-                    ?.where((t) => t.terminalId == tab.terminalId)
-                    .firstOrNull ??
-                tab;
-            // 打开时未休眠却在等待期间被另一端休眠的会话，不经旧面板的取消固定顺手删掉休眠记录。
-            if (!tab.parked && latest.parked) return;
-            await pinSession(
-              context,
-              model,
-              latest,
-              pinned: false,
-              ifNotParked: !tab.parked,
-            );
-          case 'close':
-            await closeSession(context, model, tab);
-        }
+      onTap: () {
+        _closeSwipe();
+        openSession(context, model, tab);
       },
     );
   }
@@ -1274,7 +1450,10 @@ class WorkspaceScreen extends StatelessWidget {
     final byId = <String, (SessionTab, String)>{};
     final natural = <String>[];
     if (chatRow != null) {
-      for (final tab in model.tabs[chatRow.id] ?? const <SessionTab>[]) {
+      for (final tab in model.orderSessions(
+        chatRow.id,
+        model.tabs[chatRow.id] ?? const <SessionTab>[],
+      )) {
         if (tab.agent == null || tab.parked) continue;
         byId[tab.terminalId] = (tab, l.homeDrafts);
         natural.add(tab.terminalId);
@@ -1287,7 +1466,10 @@ class WorkspaceScreen extends StatelessWidget {
         final where = rows.length == 1
             ? projTitle
             : '$projTitle · ${row.isMain ? l.workspaceMain : row.name}';
-        for (final tab in model.tabs[row.id] ?? const <SessionTab>[]) {
+        for (final tab in model.orderSessions(
+          row.id,
+          model.tabs[row.id] ?? const <SessionTab>[],
+        )) {
           if (tab.agent == null || tab.parked) continue;
           byId[tab.terminalId] = (tab, where);
           natural.add(tab.terminalId);
@@ -1318,7 +1500,12 @@ class WorkspaceScreen extends StatelessWidget {
             ]
           : [
               for (final id in order)
-                _sessionRow(context, byId[id]!.$1, where: byId[id]!.$2),
+                _swipeableSessionRow(
+                  context,
+                  byId[id]!.$1,
+                  actionKey: 'run:$id',
+                  where: byId[id]!.$2,
+                ),
             ],
     );
   }
@@ -1349,6 +1536,278 @@ class WorkspaceScreen extends StatelessWidget {
       ],
     );
   }
+}
+
+/// 同工作区内的会话拖拽排序列表：支持 Agent 会话与普通终端自由混排，
+/// 拖拽期间冻结列表结构避免轮询增删触发 Duplicate GlobalKey，边缘自动滚动驱动首页列表。
+class _SessionReorderList extends StatefulWidget {
+  const _SessionReorderList({
+    required this.activeId,
+    required this.worktreeId,
+    required this.tabs,
+    required this.dividerInset,
+    required this.openSwipe,
+    required this.outerScroll,
+    required this.onReorder,
+    required this.rowBuilder,
+    required this.proxyRowBuilder,
+  });
+
+  final String activeId;
+  final String worktreeId;
+  final List<SessionTab> tabs;
+  final double dividerInset;
+  final ValueNotifier<String?> openSwipe;
+  final ScrollController outerScroll;
+  final ValueChanged<List<String>> onReorder;
+  final Widget Function(SessionTab tab) rowBuilder;
+  final Widget Function(SessionTab tab) proxyRowBuilder;
+
+  @override
+  State<_SessionReorderList> createState() => _SessionReorderListState();
+}
+
+class _SessionReorderListState extends State<_SessionReorderList> {
+  /// 拖拽与落位动画期间冻结的有序会话快照，确保浮层退场前列表项数量与 Key 稳定。
+  List<SessionTab>? _dragTabs;
+  String? _dragActiveId;
+  int _dragToken = 0;
+  Timer? _autoScrollTimer;
+  double _autoScrollDelta = 0;
+
+  static const _edgeZone = 72.0;
+
+  @override
+  void didUpdateWidget(_SessionReorderList old) {
+    super.didUpdateWidget(old);
+    if (old.worktreeId != widget.worktreeId ||
+        old.activeId != widget.activeId) {
+      _stopAutoScroll();
+      _dragToken++;
+      _dragTabs = null;
+      _dragActiveId = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _stopAutoScroll();
+    super.dispose();
+  }
+
+  void _stopAutoScroll() {
+    _autoScrollTimer?.cancel();
+    _autoScrollTimer = null;
+    _autoScrollDelta = 0;
+  }
+
+  /// 在浮层真正从 Overlay 退场（dispose）后解冻列表结构；
+  /// 按 [token] 校验只释放对应那一轮拖拽，且避开在 dispose 期间同步 setState。
+  void _releaseDrag(int token) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || token != _dragToken) return;
+      if (_dragTabs != null || _dragActiveId != null) {
+        setState(() {
+          _dragTabs = null;
+          _dragActiveId = null;
+        });
+      }
+    });
+  }
+
+  void _updateAutoScroll(Offset globalPos) {
+    if (_dragTabs == null || !widget.outerScroll.hasClients) {
+      _stopAutoScroll();
+      return;
+    }
+    final pos = widget.outerScroll.position;
+    final ctx = pos.context.storageContext;
+    final box = ctx.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return;
+    final topLeft = box.localToGlobal(Offset.zero);
+    final top = topLeft.dy;
+    final bottom = top + box.size.height;
+    double delta = 0;
+    if (globalPos.dy < top + _edgeZone) {
+      final ratio = ((top + _edgeZone - globalPos.dy) / _edgeZone).clamp(
+        0.0,
+        1.0,
+      );
+      delta = -(4.0 + 10.0 * ratio);
+    } else if (globalPos.dy > bottom - _edgeZone) {
+      final ratio = ((globalPos.dy - (bottom - _edgeZone)) / _edgeZone).clamp(
+        0.0,
+        1.0,
+      );
+      delta = 4.0 + 10.0 * ratio;
+    }
+    if (delta == 0) {
+      _stopAutoScroll();
+      return;
+    }
+    _autoScrollDelta = delta;
+    _autoScrollTimer ??= Timer.periodic(
+      const Duration(milliseconds: 16),
+      (_) {
+        if (!mounted || _dragTabs == null || !widget.outerScroll.hasClients) {
+          _stopAutoScroll();
+          return;
+        }
+        final p = widget.outerScroll.position;
+        final next = (p.pixels + _autoScrollDelta).clamp(
+          p.minScrollExtent,
+          p.maxScrollExtent,
+        );
+        if (next != p.pixels) {
+          widget.outerScroll.jumpTo(next);
+        }
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = PosseColors.of(context);
+    final activeTabs = _dragTabs ?? widget.tabs;
+    final latestById = {for (final t in widget.tabs) t.terminalId: t};
+    SessionTab liveTab(SessionTab snap) => latestById[snap.terminalId] ?? snap;
+
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerMove: (e) {
+        if (_dragTabs != null) _updateAutoScroll(e.position);
+      },
+      onPointerUp: (_) => _stopAutoScroll(),
+      onPointerCancel: (_) => _stopAutoScroll(),
+      child: ReorderableListView.builder(
+        key: ValueKey('sessions-reorder-${widget.worktreeId}'),
+        shrinkWrap: true,
+        primary: false,
+        padding: EdgeInsets.zero,
+        physics: const NeverScrollableScrollPhysics(),
+        buildDefaultDragHandles: false,
+        itemCount: activeTabs.length,
+        onReorderStart: (_) {
+          if (widget.openSwipe.value != null) widget.openSwipe.value = null;
+          unawaited(HapticFeedback.mediumImpact());
+          setState(() {
+            _dragToken++;
+            _dragTabs = List.of(widget.tabs);
+            _dragActiveId = widget.activeId;
+          });
+        },
+        onReorderEnd: (_) => _stopAutoScroll(),
+        proxyDecorator: (child, index, animation) {
+          final token = _dragToken;
+          final proxyChild = index >= 0 && index < activeTabs.length
+              ? widget.proxyRowBuilder(liveTab(activeTabs[index]))
+              : child;
+          return _DragProxyObserver(
+            onDispose: () => _releaseDrag(token),
+            child: AnimatedBuilder(
+              animation: animation,
+              builder: (context, child) {
+                final t = Curves.easeOut.transform(animation.value);
+                return Transform.scale(
+                  scale: 1 + 0.02 * t,
+                  child: Material(
+                    color: c.card,
+                    elevation: 6 * t,
+                    shadowColor: PosseColors.lift,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(Rd.card),
+                      side: BorderSide(color: c.line),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: child,
+                  ),
+                );
+              },
+              child: proxyChild,
+            ),
+          );
+        },
+        onReorderItem: (from, to) {
+          final token = _dragToken;
+          if (from == to) {
+            _releaseDrag(token);
+            return;
+          }
+          if (_dragActiveId != null && _dragActiveId != widget.activeId) {
+            _releaseDrag(token);
+            return;
+          }
+          final base = List.of(_dragTabs ?? widget.tabs);
+          if (from < 0 || from >= base.length || to < 0 || to >= base.length) {
+            _releaseDrag(token);
+            return;
+          }
+          final moved = base.removeAt(from);
+          base.insert(to, moved);
+          if (_dragTabs != null) {
+            _dragTabs = base;
+          }
+          // 结合最新会话列表：剔除拖拽期间已关闭的，新出现的追加到末尾。
+          final liveIds = {for (final t in widget.tabs) t.terminalId};
+          final nextIds = <String>[
+            for (final t in base)
+              if (liveIds.contains(t.terminalId)) t.terminalId,
+          ];
+          final seen = nextIds.toSet();
+          for (final t in widget.tabs) {
+            if (seen.add(t.terminalId)) nextIds.add(t.terminalId);
+          }
+          _releaseDrag(token);
+          if (nextIds.isNotEmpty) {
+            widget.onReorder(nextIds);
+          }
+        },
+        itemBuilder: (context, i) {
+          final tab = liveTab(activeTabs[i]);
+          return KeyedSubtree(
+            key: ValueKey(tab.terminalId),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (i > 0)
+                  Padding(
+                    padding: EdgeInsets.only(left: widget.dividerInset),
+                    child: Divider(height: 1, thickness: 1, color: c.line),
+                  ),
+                ReorderableDelayedDragStartListener(
+                  index: i,
+                  enabled: activeTabs.length > 1,
+                  child: widget.rowBuilder(tab),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// 监听拖拽浮层从 Overlay 移除的精确生命周期，替代固定延迟猜测。
+class _DragProxyObserver extends StatefulWidget {
+  const _DragProxyObserver({required this.onDispose, required this.child});
+
+  final VoidCallback onDispose;
+  final Widget child;
+
+  @override
+  State<_DragProxyObserver> createState() => _DragProxyObserverState();
+}
+
+class _DragProxyObserverState extends State<_DragProxyObserver> {
+  @override
+  void dispose() {
+    widget.onDispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 /// 首页的项目行（也用作有多个工作区时的工作区行）：点这一行展开收起下面的工作区和会话，点右边的圆按钮进项目详情。
