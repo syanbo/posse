@@ -1024,9 +1024,17 @@ func (a *app) discHeaderActions(c *ui.Context, d *discDetail) {
 
 func (a *app) discDetailView(c *ui.Context, d *discDetail, visible bool) {
 	t, m := c.Theme(), L(c)
-	ui.Column(c).Grow(1).MinHeight(0).Children(func() {
+	col := ui.Column(c).Grow(1).MinHeight(0).Focusable()
+	consumeReadOnlyFocus := func() {
+		if a.disc.sel == d.key && a.disc.focusInput == d.key {
+			a.disc.focusInput = ""
+			col.Focus()
+		}
+	}
+	col.Children(func() {
 		ui.Column(c).Grow(1).MinHeight(0).Clip().Children(func() { a.discMessages(c, d, visible) })
 		if d.info.Status == "archived" {
+			consumeReadOnlyFocus()
 			hline(c)
 			ui.Row(c).Padding(cardPad).Gap(8).Children(func() {
 				ui.Text(c, m.DiscArchivedNote()).FontSize(fsBody).TextColor(t.TextMuted).Grow(1)
@@ -1037,6 +1045,7 @@ func (a *app) discDetailView(c *ui.Context, d *discDetail, visible bool) {
 			return
 		}
 		if a.collabBanner(c, d) {
+			consumeReadOnlyFocus()
 			return
 		}
 		a.discPausedBanner(c, d)

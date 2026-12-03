@@ -140,6 +140,7 @@ func (a *app) openHistoryTab(w *workspace, s history.Session, hit *history.Hit, 
 		v.docs[i].releaseView()
 		d = newHistoryDoc(path, s, seq, q, a.daemon.HistoryGen, true)
 		a.renameColumnKey(w.ID, oldKey, docKey(d))
+		v.rewireWebReturn(oldKey, docKey(d))
 		v.docs[i] = d
 		a.loadHistoryDoc(d, false)
 	default:

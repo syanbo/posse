@@ -192,6 +192,13 @@ func (a *app) currentKey(w *workspace) string {
 func (a *app) selectKey(w *workspace, key string, focus bool) {
 	// 键盘焦点只给看得见的工作区：在侧栏关掉别的工作区的会话时不把焦点拉到当前终端上
 	focus = focus && w.ID == a.selected
+	if focus {
+		if prev := a.currentWebDoc(); prev != nil {
+			if curDoc := a.docByKey(w, key); curDoc == nil || curDoc.web != prev {
+				prev.view.Blur()
+			}
+		}
+	}
 	switch {
 	case isDocKey(key):
 		d := a.docByKey(w, key)
@@ -912,9 +919,17 @@ func (a *app) dropColumnKeysWithReturn(w *workspace, deadKeys map[string]bool, o
 		}
 		if activeClosed || !slices.Contains(rest, l.Active) {
 			l.Active = ""
+			paneReturn := ""
+			if activeClosed {
+				if prevActive == origKey && returnKey != "" {
+					paneReturn = returnKey
+				} else if v := a.files[w.ID]; v != nil && isDocKey(prevActive) {
+					paneReturn = v.resolveClosingReturn(prevActive, deadKeys)
+				}
+			}
 			switch {
-			case prevActive == origKey && returnKey != "" && slices.Contains(rest, returnKey):
-				l.Active = returnKey
+			case paneReturn != "" && slices.Contains(rest, paneReturn):
+				l.Active = paneReturn
 			case len(rest) > 0:
 				l.Active = rest[min(max(at, 0), len(rest)-1)]
 			}
@@ -928,11 +943,13 @@ func (a *app) dropColumnKeysWithReturn(w *workspace, deadKeys map[string]bool, o
 	prune(&st, func(l *paneNode) bool { return len(l.Tabs) > 0 || (previewPane != "" && l.ID == previewPane) })
 	prunedFocused := focusLeaf != nil && st.leaf(focusID) == nil
 	// 网页单独成格关闭后若它所在的格被收起，优先把焦点切回来源会话所在的格。
+	returnedToPane := ""
 	if prunedFocused && returnKey != "" && !deadKeys[returnKey] && a.hasTabKey(w, returnKey) {
 		for _, l := range st.Root.leaves(nil) {
 			if slices.Contains(l.Tabs, returnKey) {
 				st.Focus = l.ID
 				l.Active = returnKey
+				returnedToPane = l.ID
 				break
 			}
 		}
@@ -948,6 +965,11 @@ func (a *app) dropColumnKeysWithReturn(w *workspace, deadKeys map[string]bool, o
 	}
 	// 仅在关掉了焦点格当前标签、当前全局标签或焦点格被收起时交接焦点，关同格后台标签不打断地址栏/查找框输入。
 	if closedActiveInFocus || wasCurrent || prunedFocused {
+		if returnedToPane != "" && returnedToPane == previewPane {
+			a.clearParkedPreview()
+		} else if prunedFocused && previewPane != "" && st.Focus == previewPane && next == "" {
+			a.parkedPreview.focus = true
+		}
 		a.selectKey(w, next, true)
 	}
 	return true
@@ -959,6 +981,7 @@ func (a *app) focusColumn(w *workspace, i int, focus bool) {
 	if i < 0 || i >= len(a.cols) {
 		return
 	}
+	prev := a.currentKey(w)
 	col := a.cols[i]
 	a.pane = i
 	if st, ok := a.layoutOf(w.ID); ok && col.id != "" && st.Focus != col.id {
@@ -971,11 +994,17 @@ func (a *app) focusColumn(w *workspace, i int, focus bool) {
 			a.selectKey(w, col.active, false)
 		}
 		if focus {
+			if prevWeb := a.currentWebDoc(); prevWeb != nil {
+				prevWeb.view.Blur()
+			}
 			a.parkedPreview.focus = true
 		}
 		return
 	}
 	a.selectKey(w, col.active, focus)
+	if d := a.docByKey(w, col.active); d != nil {
+		a.rememberWebReturn(w, d, prev)
+	}
 }
 
 // splitNew 是「向右分栏」「向下分栏」：在焦点格那一边拆出一格，放一个新 shell。

@@ -239,9 +239,7 @@ func (a *app) forgetTrashed(v *filesView, path string, dir bool) {
 			gone = append(gone, d)
 		}
 	}
-	for _, d := range gone {
-		a.dropDoc(v, d)
-	}
+	a.dropDocs(v, gone)
 	a.invalidateList(v)
 	if len(v.search.hits) > 0 {
 		a.startSearch(v, 0)

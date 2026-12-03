@@ -527,7 +527,13 @@ func (a *app) leaveFiles(w *workspace) {
 
 // saveFilesState 把打开的文件和展开的目录记进 ui.json。
 func (a *app) saveFilesState(v *filesView) {
-	st := filesState{Expanded: v.tree.Expansions()}
+	if v == nil {
+		return
+	}
+	var st filesState
+	if v.tree != nil {
+		st.Expanded = v.tree.Expansions()
+	}
 	hasExtraView := false
 	seen := make(map[string]bool)
 	for _, d := range v.docs {
@@ -749,11 +755,13 @@ func (a *app) openDoc(w *workspace, path string, line int, span [2]int, preview 
 		d.transient = d.transient && preview
 	case preview && slices.ContainsFunc(v.docs, replaceable):
 		i := slices.IndexFunc(v.docs, replaceable)
+		oldKey := docKey(v.docs[i])
 		v.docs[i].releaseView()
 		d = newFileDoc(path)
 		d.transient = true
 		// 分栏里原地换：被换掉的是这格唯一的标签时，先删旧的会把这格收掉、新的跑到别格
-		a.renameColumnKey(w.ID, docKey(v.docs[i]), docKey(d))
+		a.renameColumnKey(w.ID, oldKey, docKey(d))
+		v.rewireWebReturn(oldKey, docKey(d))
 		v.docs[i] = d
 	default:
 		d = newFileDoc(path)
@@ -1092,6 +1100,42 @@ func (v *filesView) insertDoc(d *fileDoc) {
 	v.cur = d
 }
 
+// resolveClosingReturn 解析正在关闭的网页标签 startKey 的最终返回键，跳过同批也在关闭集合里的中间网页。
+func (v *filesView) resolveClosingReturn(startKey string, closingKeys map[string]bool) string {
+	if v == nil || startKey == "" {
+		return ""
+	}
+	var start *fileDoc
+	for _, d := range v.docs {
+		if docKey(d) == startKey {
+			start = d
+			break
+		}
+	}
+	if start == nil || start.web == nil {
+		return ""
+	}
+	cur := start.web.returnKey
+	seen := map[string]bool{startKey: true}
+	for cur != "" && closingKeys[cur] {
+		if seen[cur] {
+			return ""
+		}
+		seen[cur] = true
+		next := ""
+		for _, d := range v.docs {
+			if docKey(d) == cur {
+				if d.web != nil {
+					next = d.web.returnKey
+				}
+				break
+			}
+		}
+		cur = next
+	}
+	return cur
+}
+
 func (a *app) dropDoc(v *filesView, d *fileDoc) {
 	a.dropDocs(v, []*fileDoc{d})
 }
@@ -1122,26 +1166,7 @@ func (a *app) dropDocs(v *filesView, docs []*fileDoc) {
 	// 仅在关闭操作开始时原本就是激活的网页标签，才解析它的返回链（跳过同样在本次批量关闭集合里的中间网页）。
 	origReturn := ""
 	if closingCur && origCur.web != nil {
-		cur := origCur.web.returnKey
-		seen := map[string]bool{docKey(origCur): true}
-		for cur != "" && closingKeys[cur] {
-			if seen[cur] {
-				cur = ""
-				break
-			}
-			seen[cur] = true
-			next := ""
-			for _, td := range targets {
-				if docKey(td) == cur {
-					if td.web != nil {
-						next = td.web.returnKey
-					}
-					break
-				}
-			}
-			cur = next
-		}
-		origReturn = cur
+		origReturn = v.resolveClosingReturn(docKey(origCur), closingKeys)
 	}
 	for _, d := range targets {
 		// followDoc 只用来看当前标签换了没有：最后一个文件关掉后它不再更新，会一直拽着关掉的文档（大图的位图上百 MB）
@@ -1180,6 +1205,20 @@ func (a *app) dropDocs(v *filesView, docs []*fileDoc) {
 				v.cur = nil
 				if !found && closingCur && origReturn != "" && a.hasTabKey(w, origReturn) {
 					a.selectKey(w, origReturn, true)
+				}
+				// 切回终端后若仍有其他打开的文件（含其他分栏可见文件），回填 v.cur 以保持 ui.json 的 Current 与文件树高亮有效。
+				if v.cur == nil && len(v.docs) > 0 {
+					if st, ok := a.layoutOf(w.ID); ok {
+						for _, l := range st.Root.leaves(nil) {
+							if d := a.docByKey(w, l.Active); d != nil {
+								v.cur = d
+								break
+							}
+						}
+					}
+					if v.cur == nil {
+						v.cur = v.docs[min(max(origIdx, 0), len(v.docs)-1)]
+					}
 				}
 			}
 			a.saveFilesState(v)

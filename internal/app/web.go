@@ -528,6 +528,36 @@ func (a *app) reuseWebTab(w *workspace, d *fileDoc, link string, focus bool) {
 }
 
 func (a *app) reuseWebTabFrom(w *workspace, d *fileDoc, link, sourceKey string, focus bool) {
+	// 后台 CLI 复用（focus=false 且无显式发起方）且网页位于非焦点分栏格时，仅更新该格内活动标签并加载，不抢走当前焦点格。
+	if !focus && sourceKey == "" && w != nil && d != nil {
+		if st, ok := a.layoutOf(w.ID); ok {
+			key := docKey(d)
+			var leafD *paneNode
+			for _, l := range st.Root.leaves(nil) {
+				if slices.Contains(l.Tabs, key) {
+					leafD = l
+					break
+				}
+			}
+			if leafD != nil && leafD.ID != st.Focus {
+				if w.ID == a.selected {
+					if targetCol := a.colOf(key); targetCol >= 0 && a.parkedPreviewCol(w) == targetCol {
+						a.clearParkedPreview()
+					}
+				}
+				if leafD.Active != key {
+					st = st.clone()
+					if l := st.leaf(leafD.ID); l != nil {
+						l.Active = key
+						a.setLayout(w.ID, st)
+					}
+				}
+				a.loadWeb(d.web, link)
+				d.web.used = time.Now()
+				return
+			}
+		}
+	}
 	prev := a.resolveWebSource(w, sourceKey)
 	if w != nil && w.ID == a.selected {
 		targetCol := a.colOf(docKey(d))
@@ -863,11 +893,12 @@ func (a *app) webView(c *ui.Context, w *workspace, d *fileDoc) {
 					}
 				}
 			})
-			if d.focus && wd.url == "" && !wd.loading {
+			canFocus := !a.splitShown() || a.docFocusPane
+			if canFocus && d.focus && wd.url == "" && !wd.loading {
 				d.focus = false
 				wd.addrFocus = true
 			}
-			if wd.addrFocus {
+			if canFocus && wd.addrFocus {
 				wd.addrFocus = false
 				in.Focus()
 			}
@@ -951,6 +982,12 @@ func (a *app) webView(c *ui.Context, w *workspace, d *fileDoc) {
 		a.webFindBar(c, wd)
 	}
 
+	canFocus := !a.splitShown() || a.docFocusPane
+	if canFocus && d.focus && wd.dev.picking && wd.failed == "" && !wd.crashed && wd.hasCommittedOnce {
+		d.focus = false
+		wd.dev.focusOverlay = true
+	}
+
 	// 主体区域（页面 + 可选底部开发者抽屉）。
 	body := ui.Column(c.Key("web-body")).Grow(1).Shrink(1)
 	bodyH := body.Bounds().H
@@ -1013,7 +1050,7 @@ func (a *app) webView(c *ui.Context, w *workspace, d *fileDoc) {
 			a.webDevDrawer(c, w, wd, bodyH)
 		}
 	})
-	if d.focus {
+	if canFocus && d.focus {
 		d.focus = false
 		if wd.view != nil && !wd.view.IsDestroyed() {
 			wd.view.Focus()

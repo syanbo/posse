@@ -439,3 +439,279 @@ func TestWebTabCloseInOtherPopulatedSplitPaneStaysInPane(t *testing.T) {
 		t.Fatalf("split other-pane close: pane=%d active=%q, want 1/t3", a.pane, a.activeTerm["w1"])
 	}
 }
+
+func TestWebTabStepTabFocusDiscAndParkedPreview(t *testing.T) {
+	// 1. 仅群聊 + 网页标签时，⌘⇧] / ⌘⇧[ 能在群聊与网页间正常循环切换。
+	a := previewApp(t)
+	offlineClient(t, a)
+	previewDiscussion(a)
+	w := a.workspace("w5")
+	a.selected = w.ID
+	w.Terminals = nil
+	roomKey := "fp/d_1"
+	discKey := discTabKey(roomKey)
+	a.openDiscTabs = map[string][]string{w.ID: {roomKey}}
+	a.selectKey(w, discKey, true)
+	_, wd := a.openWebTab(w, "https://disc-step.example", true)
+	// 从网页按 ⌘⇧] 绕回群聊（或按 ⌘⇧[ 切回群聊），再按回来。
+	a.stepTab(w, 1)
+	if a.selected != w.ID || a.activeTerm[w.ID] != discKey {
+		t.Fatalf("stepTab from web should reach disc tab: selected=%q active=%q", a.selected, a.activeTerm[w.ID])
+	}
+	a.stepTab(w, -1)
+	if a.selected != w.ID || !a.filesActive(w) || a.files[w.ID].cur != wd {
+		t.Fatalf("stepTab back from disc should reach web tab: selected=%q active=%q", a.selected, a.activeTerm[w.ID])
+	}
+
+	// 2. 通过 stepTab 切入空白网页标签时应设 focus=true，渲染后地址栏获焦。
+	a2, w2, _ := webReturnTestApp(t)
+	a2.openNewWeb(w2)
+	blankDoc := a2.files[w2.ID].cur
+	blankDoc.web.addrFocus = false
+	a2.selectKey(w2, "t1", true)
+	// tabOrder 里文档在前，t1 在其后，向前步进切到空白网页。
+	a2.stepTab(w2, -1)
+	if !a2.filesActive(w2) || a2.files[w2.ID].cur != blankDoc || !blankDoc.focus {
+		t.Fatalf("stepTab into blank web tab did not request focus: active=%q cur=%v focus=%v", a2.activeTerm[w2.ID], a2.files[w2.ID].cur, blankDoc.focus)
+	}
+	tt := newTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() { a2.webView(c, w2, blankDoc) })
+	}, 960, 640)
+	tt.Frame()
+	if !blankDoc.web.editing {
+		t.Fatal("blank web tab address bar did not gain focus after stepTab")
+	}
+
+	// 3. 分栏下左格有 parkedPreview，右格按 stepTab 切同格标签不得清掉左格的休眠预览。
+	a3, w3 := columnsApp()
+	w3.Terminals = append(w3.Terminals, terminalInfo{ID: "t_parked", Agent: "codex", Pinned: true, Parked: true})
+	a3.state.Panes = map[string]layoutState{
+		"w1": twoCols([]string{"t1"}, []string{"t2", "t3"}, 1),
+	}
+	a3.activeTerm["w1"] = "t2"
+	a3.parkedPreview = parkedPreviewView{wsID: "w1", termID: "t_parked", paneID: "p1"}
+	frame(a3, w3)
+	a3.stepTab(w3, 1) // t2 -> t3（仍在右格 p2）
+	if a3.activeTerm["w1"] != "t3" || a3.parkedPreview.termID != "t_parked" {
+		t.Fatalf("stepTab in right pane should keep left parkedPreview: active=%q preview=%q", a3.activeTerm["w1"], a3.parkedPreview.termID)
+	}
+}
+
+func TestWebTabSplitCloseClearsTargetParkedPreviewAndEmptyPreviewExit(t *testing.T) {
+	// 1. 左格 [t1, t2, t3] 盖着 parkedPreview，右格单独放从 t1 打开的网页 W；关 W 后应清掉左格预览并露出聚焦 t1。
+	a, w := columnsApp()
+	w.Terminals = append(w.Terminals, terminalInfo{ID: "t_parked", Agent: "codex", Pinned: true, Parked: true})
+	a.activeTerm["w1"] = "t1"
+	_, wd := a.openWebTab(w, "https://parked-ret.example", true)
+	a.state.Panes = map[string]layoutState{
+		"w1": twoCols([]string{"t1", "t2", "t3"}, []string{docKey(wd)}, 1),
+	}
+	a.parkedPreview = parkedPreviewView{wsID: "w1", termID: "t_parked", paneID: "p1"}
+	frame(a, w)
+	a.focusTerm = false
+	a.closeTab(appL())
+	frame(a, w)
+	if a.parkedPreview.termID != "" || a.activeTerm["w1"] != "t1" || !a.focusTerm {
+		t.Fatalf("closing standalone web returning to parked pane: preview=%q active=%q focusTerm=%v", a.parkedPreview.termID, a.activeTerm["w1"], a.focusTerm)
+	}
+
+	// 2. 左格仅靠 parkedPreview 撑着（空 Tabs，且无其他打开终端），右格关掉最后一个网页后，退出预览不应卡在空 files。
+	a2, w2 := columnsApp()
+	w2.Terminals = []terminalInfo{{ID: "t_parked", Agent: "codex", Pinned: true, Parked: true}}
+	_, wd2 := a2.openWebTab(w2, "https://empty-prev.example", true)
+	wd2.web.returnKey = ""
+	a2.state.Panes = map[string]layoutState{
+		"w1": {Root: paneNode{Split: splitH, Kids: []paneNode{{ID: "p1"}, leaf("p2", docKey(wd2))}}, Focus: "p2"},
+	}
+	a2.parkedPreview = parkedPreviewView{wsID: "w1", termID: "t_parked", paneID: "p1"}
+	frame(a2, w2)
+	a2.closeTab(appL())
+	if !a2.parkedPreview.focus {
+		t.Fatal("collapsing onto empty parkedPreview pane should focus parked preview")
+	}
+	// 退出预览前放回一个打开终端，确认退出预览不会停留在空 files 标签。
+	w2.Terminals = append(w2.Terminals, terminalInfo{ID: "t1", Agent: "claude", Running: true})
+	a2.clearParkedPreview()
+	if a2.filesActive(w2) || a2.activeTerm["w1"] != "t1" {
+		t.Fatalf("exiting parked preview with zero docs left activeTerm=%q, want t1", a2.activeTerm["w1"])
+	}
+}
+
+func TestWebTabSplitBackgroundReuseDoesNotStealFocusPane(t *testing.T) {
+	a, w := columnsApp()
+	a.activeTerm["w1"] = "t2"
+	_, wd := a.openWebTab(w, "https://old.example", true)
+	a.state.Panes = map[string]layoutState{
+		"w1": twoCols([]string{"t1"}, []string{"t2", docKey(wd)}, 0),
+	}
+	a.activeTerm["w1"] = "t1"
+	frame(a, w)
+	// 右格先切回 t2，让 wd 在右格处于后台；左格聚焦 t1。
+	st := a.state.Panes["w1"].clone()
+	st.leaf("p2").Active = "t2"
+	a.setLayout("w1", st)
+	frame(a, w)
+
+	// 模拟 posse web open --reuse（focus=false）：更新右格网页并切右格展示它，但不得抢走左格焦点或改写 returnKey。
+	a.reuseWebTab(w, wd, "https://new.example", false)
+	frame(a, w)
+	if a.pane != 0 || a.activeTerm["w1"] != "t1" {
+		t.Fatalf("background reuse stole focus pane: pane=%d active=%q, want 0/t1", a.pane, a.activeTerm["w1"])
+	}
+	if a.cols[1].active != docKey(wd) || wd.web.url != "https://new.example" || wd.web.returnKey != "t2" {
+		t.Fatalf("right pane reuse state wrong: col1=%q url=%q ret=%q", a.cols[1].active, wd.web.url, wd.web.returnKey)
+	}
+}
+
+func TestWebTabNonFocusedSplitPaneCloseAndFocusColumnReturn(t *testing.T) {
+	// 1. 左格聚焦 t1，右格有 [t2, t3, webB]（webB 从 t2 打开并处于右格激活态）；点 × 关 webB 时右格回 t2，左格不动。
+	a, w := columnsApp()
+	a.activeTerm["w1"] = "t2"
+	_, webB := a.openWebTab(w, "https://right-b.example", true)
+	a.state.Panes = map[string]layoutState{
+		"w1": twoCols([]string{"t1"}, []string{"t2", "t3", docKey(webB)}, 0),
+	}
+	st := a.state.Panes["w1"].clone()
+	st.leaf("p2").Active = docKey(webB)
+	a.setLayout("w1", st)
+	a.activeTerm["w1"] = "t1"
+	frame(a, w)
+
+	a.dropDoc(a.files[w.ID], webB)
+	frame(a, w)
+	if a.pane != 0 || a.activeTerm["w1"] != "t1" {
+		t.Fatalf("closing non-focused pane web stole focus: pane=%d active=%q", a.pane, a.activeTerm["w1"])
+	}
+	if a.cols[1].active != "t2" {
+		t.Fatalf("non-focused pane should return to its own source t2, got %q", a.cols[1].active)
+	}
+
+	// 2. 分栏热切换（switchColumn / ⌘]）切入独立网页格后关闭，应回到刚离开的会话 t2。
+	a2, w2 := columnsApp()
+	a2.state.Panes = map[string]layoutState{
+		"w1": twoCols([]string{"t1", "t2"}, []string{"t3"}, 0),
+	}
+	a2.activeTerm["w1"] = "t1"
+	frame(a2, w2)
+	_, wd := a2.openWebTab(w2, "https://solo.example", true)
+	frame(a2, w2)
+	a2.moveTab(w2, docKey(wd), 1, sideRight)
+	frame(a2, w2)
+	a2.selectKey(w2, "t2", true)
+	frame(a2, w2)
+	// 用 focusColumn 模拟 ⌘] / 点击网页内容区切入独立网页格（pane 2）。
+	a2.focusColumn(w2, 2, true)
+	frame(a2, w2)
+	if wd.web.returnKey != "t2" {
+		t.Fatalf("focusColumn into standalone web pane did not update returnKey: got %q, want t2", wd.web.returnKey)
+	}
+	a2.closeTab(appL())
+	frame(a2, w2)
+	if a2.pane != 0 || a2.activeTerm["w1"] != "t2" {
+		t.Fatalf("closing standalone web after focusColumn should return to t2: pane=%d active=%q", a2.pane, a2.activeTerm["w1"])
+	}
+}
+
+func TestWebTabArchivedDiscPickingOverlayAndTransientPreviewAndNestedSplit(t *testing.T) {
+	// 1. 切回已归档群聊时 disc.focusInput 应被消费清空，不残留到后续恢复。
+	a := previewApp(t)
+	offlineClient(t, a)
+	previewDiscussion(a)
+	w := a.workspace("w5")
+	a.selected = w.ID
+	roomKey := "fp/d_1"
+	discKey := discTabKey(roomKey)
+	a.disc.d.info.Status = "archived"
+	a.openDiscTabs = map[string][]string{w.ID: {roomKey}}
+	a.selectKey(w, discKey, true)
+	a.openWebTab(w, "https://arch.example", true)
+	a.closeTab(appL())
+	if a.disc.focusInput != roomKey {
+		t.Fatalf("expected focusInput=%q before render, got %q", roomKey, a.disc.focusInput)
+	}
+	tt := newTester(a.build, 1200, 760)
+	tt.Frame()
+	if a.disc.focusInput != "" {
+		t.Fatalf("archived discussion left focusInput leaked: %q", a.disc.focusInput)
+	}
+
+	// 2. 父网页处于元素拾取态时切回，应聚焦拾取遮罩（focusOverlay）而不是把焦点交给 WebView；非焦点分栏不消费 d.focus。
+	a2, w2, _ := webReturnTestApp(t)
+	_, parent := a2.openWebTab(w2, "https://pick.example", true)
+	parent.web.hasCommittedOnce = true
+	parent.web.dev.picking = true
+	parent.focus = true
+	a2.split = true
+	a2.docFocusPane = false
+	tt2 := newTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() { a2.webView(c, w2, parent) })
+	}, 960, 640)
+	tt2.Frame()
+	if !parent.focus || parent.web.dev.focusOverlay {
+		t.Fatalf("unfocused split pane should not consume d.focus: focus=%v overlay=%v", parent.focus, parent.web.dev.focusOverlay)
+	}
+	a2.docFocusPane = true
+	tt2.Frame()
+	if parent.focus || !parent.web.dev.focusOverlay {
+		// 注意 webInspectOverlay 同帧会消费 focusOverlay，因此只要 d.focus 已消费即走拾取焦点路径（非 view.Focus）。
+		if parent.focus {
+			t.Fatalf("picking web tab did not consume d.focus: focus=%v", parent.focus)
+		}
+	}
+
+	// 3. 文件树单击替换 transient 预览标签时同步更新网页 returnKey；分栏关闭网页回终端时保留 v.cur。
+	a3, w3 := columnsApp()
+	root := t.TempDir()
+	w3.Path = root
+	aFile := filepath.Join(root, "a.html")
+	bFile := filepath.Join(root, "b.md")
+	_ = os.WriteFile(aFile, []byte("<h1>a</h1>"), 0o644)
+	_ = os.WriteFile(bFile, []byte("# b"), 0o644)
+	a3.openDoc(w3, aFile, 0, [2]int{}, true)
+	v3 := a3.files[w3.ID]
+	dA := v3.cur
+	_, dW := a3.openWebTab(w3, "https://from-a.example", true)
+	a3.state.Panes = map[string]layoutState{
+		"w1": {
+			Root: paneNode{
+				Split: splitH,
+				Kids: []paneNode{
+					leaf("p1", docKey(dA)),
+					{Split: splitV, Kids: []paneNode{leaf("p2", "t2"), leaf("p3", docKey(dW))}},
+				},
+			},
+			Focus: "p1",
+		},
+	}
+	a3.selectKey(w3, docKey(dA), true)
+	frame(a3, w3)
+	// 在 p1 单击打开 b.md 替换 transient 的 a.html。
+	a3.openDoc(w3, bFile, 0, [2]int{}, true)
+	dB := v3.cur
+	frame(a3, w3)
+	if dW.web.returnKey != docKey(dB) {
+		t.Fatalf("replacing transient preview did not rewire web returnKey: got %q, want %q", dW.web.returnKey, docKey(dB))
+	}
+	// 切到嵌套分栏 p3 关闭 W：p3 收起，焦点回到 p1 的 b.md。
+	a3.focusColumn(w3, 2, true)
+	frame(a3, w3)
+	a3.closeTab(appL())
+	frame(a3, w3)
+	if a3.pane != 0 || v3.cur != dB || !a3.filesActive(w3) {
+		t.Fatalf("closing web in nested split should return to replaced preview b.md: pane=%d cur=%v filesActive=%v", a3.pane, v3.cur, a3.filesActive(w3))
+	}
+
+	// 4. 分栏关闭网页切回终端时，若另一格仍开着文件，v.cur 应保持指向剩余文件而非置 nil。
+	a4, w4 := columnsApp()
+	v4, docs4 := docsApp(t, a4, w4, "README.md")
+	a4.activeTerm["w1"] = "t1"
+	_, w4Doc := a4.openWebTab(w4, "https://refill.example", true)
+	a4.state.Panes = map[string]layoutState{
+		"w1": twoCols([]string{"t1", docKey(w4Doc)}, []string{docKey(docs4[0])}, 0),
+	}
+	frame(a4, w4)
+	a4.closeTab(appL())
+	if a4.activeTerm["w1"] != "t1" || v4.cur != docs4[0] {
+		t.Fatalf("closing split web tab to terminal should retain v.cur=README.md: active=%q cur=%v", a4.activeTerm["w1"], v4.cur)
+	}
+}

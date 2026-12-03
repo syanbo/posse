@@ -123,11 +123,14 @@ func (a *app) stepTab(w *workspace, dir int) {
 	tabs := a.tabOrder(w)
 	// 按画面上显示的标签找：还没选过时显示的是标签栏的第一个终端，不一定是这个顺序的第一个
 	cur := 0
-	if a.filesActive(w) {
-		v := a.files[w.ID]
-		cur = max(slices.IndexFunc(tabs, func(t tabStop) bool { return t.doc != nil && t.doc == v.cur }), 0)
-	} else if t := a.currentTerminal(w); t != nil {
-		cur = max(slices.IndexFunc(tabs, func(s tabStop) bool { return s.term == t.ID }), 0)
+	curKey := a.currentKey(w)
+	if curKey == "" {
+		if t := a.currentTerminal(w); t != nil {
+			curKey = t.ID
+		}
+	}
+	if curKey != "" {
+		cur = max(slices.IndexFunc(tabs, func(t tabStop) bool { return t.key() == curKey }), 0)
 	}
 	if i := cur + dir; i >= 0 && i < len(tabs) {
 		a.selectTab(w, tabs[i])
@@ -150,13 +153,25 @@ func (a *app) stepTab(w *workspace, dir int) {
 	}
 }
 
-// tabStop 是标签栏里的一个标签：终端或打开的文件。
+// tabStop 是标签栏里的一个标签：终端、打开的文件或群聊。
 type tabStop struct {
 	term string
 	doc  *fileDoc
+	disc string
 }
 
-// tabOrder 是工作区的标签按侧栏的顺序：不在侧栏里的终端和文件按标签栏的先后，再是侧栏里的会话按侧栏的先后
+func (t tabStop) key() string {
+	switch {
+	case t.doc != nil:
+		return docKey(t.doc)
+	case t.disc != "":
+		return discTabKey(t.disc)
+	default:
+		return t.term
+	}
+}
+
+// tabOrder 是工作区的标签按侧栏的顺序：不在侧栏里的终端、文件和群聊按标签栏的先后，再是侧栏里的会话按侧栏的先后
 // （worker 跟在派发它的会话后面，和 sessionRows 一样）。
 func (a *app) tabOrder(w *workspace) []tabStop {
 	var tabs []tabStop
@@ -171,6 +186,9 @@ func (a *app) tabOrder(w *workspace) []tabStop {
 		for _, d := range v.docs {
 			tabs = append(tabs, tabStop{doc: d})
 		}
+	}
+	for _, rk := range a.openDiscTabs[w.ID] {
+		tabs = append(tabs, tabStop{disc: rk})
 	}
 	top, children := a.sessionTree(sessions)
 	// 和 sessionRows 一样多留一层余量，防止数据成环时无限递归
@@ -188,14 +206,21 @@ func (a *app) tabOrder(w *workspace) []tabStop {
 }
 
 func (a *app) selectTab(w *workspace, t tabStop) {
+	key := t.key()
 	prev := a.currentKey(w)
-	a.clearParkedPreview()
-	if t.doc != nil {
-		a.showFiles(w).cur = t.doc
-		a.rememberWebReturn(w, t.doc, prev)
-		return
+	if w != nil && w.ID == a.selected {
+		targetCol := a.colOf(key)
+		if targetCol < 0 {
+			targetCol = a.pane
+		}
+		if a.parkedPreviewFocused(w) || a.parkedPreviewCol(w) == targetCol || (a.parkedPreview.wsID != "" && a.parkedPreview.wsID != w.ID) {
+			a.clearParkedPreview()
+		}
 	}
-	a.activeTerm[w.ID] = t.term
+	a.selectKey(w, key, true)
+	if t.doc != nil {
+		a.rememberWebReturn(w, t.doc, prev)
+	}
 }
 
 // stepWorkspace 按侧栏的顺序（置顶草稿，再是各项目及其工作区）找 w 之后 / 之前第一个有标签的工作区，到头了绕回来；

@@ -131,6 +131,14 @@ func (a *app) clearParkedPreview() {
 			}
 		}
 	}
+	// 预览期间底层文档已被全部关闭且收起回单栏时，退出预览后不再停留在空文件页。
+	if wsID != "" {
+		if w := a.workspace(wsID); w != nil && a.filesActive(w) {
+			if v := a.files[w.ID]; v == nil || len(v.docs) == 0 {
+				a.leaveFiles(w)
+			}
+		}
+	}
 }
 
 // parkedPreviewPaneID 返回当前工作区休眠预览锚定的分屏格 ID；未预览或未锚定时为空。
