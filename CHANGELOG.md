@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.66
+
+- 隐私屏保支持手机穿透看桌面与无抖动点阵时钟：Mac 开着隐私屏保（或手机观看中开启屏保）时，电脑端保持纯黑/点阵时钟遮罩，遮罩窗自动切入鼠标穿透并经 `SCContentFilter` 整屏排除，手机端不断流且可直接看到并操作底层真实桌面（保留 Posse 主窗口与菜单栏/Dock），断开后自动恢复拦截；屏保时钟升级为 5×7 LED 点阵风格（含秒，按整秒刷新，12 小时制保留本地化时段标签），固定双槽几何布局并仅在静默未唤醒时执行防烧屏微移，输入密码与报错零抖动。
+- 新增定时任务调度与桌面端收件箱：支持在隔离工作区按计划运行 Agent 任务或无 Agent 纯脚本任务，配套 `posse schedule` CLI 与桌面端收件箱管理。
+- 优化工作台与群聊界面体验：重构群聊独立单顶栏视图与成员头像叠放，统一窗口外框配色，并将侧栏标题调整为「工作台」、本机导航图标更换为电脑。
+
+### English
+
+- Added Remote Desktop passthrough for Privacy Screen Saver and a zero-jitter dot-matrix clock: when Privacy Screen Saver is active (or enabled mid-stream), the Mac display stays covered while shields switch to mouse pass-through and are excluded from ScreenCaptureKit whole-display capture, letting Posse Mobile view and control the real desktop seamlessly (including the main Posse window, menu bar, and Dock) and restoring interception on disconnect; upgraded the minimal clock to a 5×7 LED dot-matrix display with seconds (`HH:MM:SS`, localized AM/PM support) in a fixed-slot layout with burn-in drift paused during active unlock so password entry never jitters.
+- Added scheduled task execution and desktop inbox: supports running scheduled Agent workflows or agent-free shell scripts in isolated workspaces, with `posse schedule` CLI and a desktop inbox view.
+- Refined Workspace and Group Chat UI: redesigned Group Chat with a standalone single top bar and overlapping member avatars, unified window frame colors, renamed the sidebar header to Workspace, and switched the local host icon to a computer icon.
+
 ## 0.1.65
 
 - 新增 macOS 全屏隐私屏保：配合防休眠（特别是「Posse 运行时，屏幕也亮」）在挂机或离开工位时用无边框全屏遮罩覆盖所有显示器，显存占用极低，不替代系统锁屏；支持「纯黑」与「极简时钟」（整分防烧屏微移）两种画面、底栏咖啡杯/顶部窗口菜单/随处搜索/全局快捷键（默认 `⌃⌥⌘L`）手动触发以及按空闲时长自动开启（手机看桌面时自动跳过，系统锁屏/休眠时自动收起）；支持快捷键与 Argon2id 本地密码两种轻量解锁方式，屏保期间自动隐藏菜单栏与 Dock、抑制通知横幅并拦截外部焦点抢占。
