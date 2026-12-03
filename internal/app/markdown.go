@@ -558,20 +558,14 @@ func (r mdView) list(c *ui.Context, b mdBlock) {
 					inner.item(c, it.blocks)
 					return
 				}
-				var marker string
-				switch {
-				case it.check == 1:
-					marker = "☐"
-				case it.check == 2:
-					marker = "☑"
-				case b.ordered:
-					marker = listNumber(b.start+i, r.depth) + "."
+				if it.check != 0 {
+					listCheckbox(c, width, r.body(), r.lead(), it.check == 2)
+					inner.item(c, it.blocks)
+					return
 				}
-				m := ui.Text(c, marker).FontSize(r.body()).LineHeight(r.lead()).TextColor(t.TextMuted).Width(width).Shrink(0).
-					TextAlign(ui.End).Padding(0, r.gapEm(6), 0, 0).Unselectable()
-				if b.ordered {
-					m.FontFeatures("tnum")
-				}
+				marker := listNumber(b.start+i, r.depth) + "."
+				ui.Text(c, marker).FontSize(r.body()).LineHeight(r.lead()).TextColor(t.TextMuted).Width(width).Shrink(0).
+					TextAlign(ui.End).Padding(0, r.gapEm(6), 0, 0).FontFeatures("tnum").Unselectable()
 				inner.item(c, it.blocks)
 			})
 		}
@@ -622,6 +616,39 @@ func listDot(c *ui.Context, width, size, lead float32, depth int) {
 			p.Fill(dot, t.TextMuted, 1)
 		}
 	})
+}
+
+// listCheckbox 画任务列表的勾选框，与实时编辑模式共用同一矢量样式。
+func listCheckbox(c *ui.Context, width, size, lead float32, checked bool) {
+	t := c.Theme()
+	side := size * 14 / 16
+	gap := size * 6 / 16
+	ui.Box(c).Width(width).Height(size * lead).Shrink(0).Role(ui.RoleCheckBox).Checked(checked).
+		Draw(func(p *ui.Painter, rect ui.Rect) {
+			cb := ui.Rect{
+				X: rect.X + rect.W - gap - side,
+				Y: rect.Y + (rect.H-side)/2,
+				W: side,
+				H: side,
+			}
+			drawTaskCheckBox(p, cb, checked, t)
+		})
+}
+
+// drawTaskCheckBox 统一绘制 Markdown 任务列表复选框（预览与实时编辑共用）：
+// 勾选态填充强调色并用矢量路径绘制对勾（Painter.Line 仅支持水平/垂直矩形，不能画斜线）。
+func drawTaskCheckBox(p *ui.Painter, r ui.Rect, checked bool, t *ui.Theme) {
+	radius := rSmall * r.W / 14
+	if !checked {
+		p.Stroke(r, t.TextMuted, radius, max(1.1, r.W*1.2/14))
+		return
+	}
+	p.Fill(r, t.Accent, radius)
+	var path ui.Path
+	path.MoveTo(r.X+r.W*0.25, r.Y+r.H*0.51).
+		LineTo(r.X+r.W*0.43, r.Y+r.H*0.69).
+		LineTo(r.X+r.W*0.75, r.Y+r.H*0.33)
+	p.StrokePath(&path, max(1.5, r.W*1.6/14), white)
 }
 
 // cellPadX、cellPadY 是表格格子的内边距（GitHub 的 6px 13px）。

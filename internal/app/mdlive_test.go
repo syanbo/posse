@@ -339,6 +339,100 @@ func TestMDLiveCheckboxClickAndUndo(t *testing.T) {
 	}
 }
 
+func TestTaskCheckBoxVectorStrokeBothModes(t *testing.T) {
+	root := t.TempDir()
+	mdPath := filepath.Join(root, "CHECK.md")
+	content := "# 任务清单\n\n- [x] 已完成一\n- [x] 已完成二\n- [ ] 待完成三\n"
+	if err := os.WriteFile(mdPath, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, readOnly := range []bool{false, true} {
+		mode := "live"
+		if readOnly {
+			mode = "preview"
+		}
+		t.Run(mode, func(t *testing.T) {
+			a := previewApp(t)
+			a.state.SidebarHidden = true
+			w := &a.workspaces[0]
+			w.Path = root
+			a.selected = w.ID
+			a.openFile(w, mdPath, 0, [2]int{})
+			tt := newTester(func(c *ui.Context) { a.build(c) }, 960, 520)
+			tt.SetScale(2)
+			tt.SetDark(false)
+			v := a.filesFor(w)
+			until(t, tt, "md loaded", func() bool {
+				return v.cur != nil && v.cur.kind == docText && v.cur.ed.Buffer != nil
+			})
+			v.cur.mdReadOnly = readOnly
+			settle(tt)
+
+			if tt.HasText("☐") || tt.HasText("☑") {
+				t.Fatalf("%s mode still renders raw unicode checkbox characters", mode)
+			}
+
+			img := tt.Image()
+			bounds := img.Bounds()
+			rgbAt := func(x, y int) (uint8, uint8, uint8) {
+				r, g, b, _ := img.At(x, y).RGBA()
+				return uint8(r >> 8), uint8(g >> 8), uint8(b >> 8)
+			}
+			// 在主文档区域搜索第一枚勾选复选框的强调色包围盒（跳过左侧全局导航栏 x < 120 和顶部标题/文档栏 y < 140）。
+			minX, minY, maxX, maxY := bounds.Max.X, bounds.Max.Y, -1, -1
+			isAccent := func(x, y int) bool {
+				r, g, b := rgbAt(x, y)
+				return r > 170 && g > 70 && g < 145 && b < 100 && int(r)-int(b) > 80
+			}
+			for y := 140; y < bounds.Max.Y; y++ {
+				for x := 120; x < bounds.Max.X/2; x++ {
+					if isAccent(x, y) {
+						if x < minX {
+							minX = x
+						}
+						if y < minY {
+							minY = y
+						}
+						if x > maxX && x-minX < 40 {
+							maxX = x
+						}
+						if y > maxY && y-minY < 40 {
+							maxY = y
+						}
+					}
+				}
+			}
+			wPx, hPx := maxX-minX+1, maxY-minY+1
+			if maxX < 0 || wPx < 20 || hPx < 20 {
+				t.Fatalf("%s mode did not render accent-filled checkbox: rect=(%d,%d)-(%d,%d)", mode, minX, minY, maxX, maxY)
+			}
+
+			isWhite := func(fx, fy float64) bool {
+				px := minX + int(float64(wPx)*fx)
+				py := minY + int(float64(hPx)*fy)
+				for dy := -1; dy <= 1; dy++ {
+					for dx := -1; dx <= 1; dx++ {
+						r, g, b := rgbAt(px+dx, py+dy)
+						if r > 235 && g > 235 && b > 235 {
+							return true
+						}
+					}
+				}
+				return false
+			}
+			// 对勾右斜段中点 (0.59, 0.51) 必须命中白色笔画；
+			// 旧 Painter.Line bug 把斜线画成竖直条经过的上方 (0.43, 0.28) 不应有白色像素。
+			if !isWhite(0.59, 0.51) {
+				t.Fatalf("%s mode missing diagonal checkmark stroke inside (%d,%d %dx%d)", mode, minX, minY, wPx, hPx)
+			}
+			if isWhite(0.43, 0.26) {
+				t.Fatalf("%s mode drew vertical artifact instead of diagonal checkmark", mode)
+			}
+		})
+	}
+}
+
 func TestMDLiveLinkClickAnchorWikiAndMargin(t *testing.T) {
 	root := t.TempDir()
 	mdPath := filepath.Join(root, "MAIN.md")
@@ -589,7 +683,7 @@ func TestPreviewMDLive(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	render := func(name string, dark, focusHeading bool) {
+	render := func(name string, dark, focusHeading, readOnly bool) {
 		a := previewApp(t)
 		w := &a.workspaces[0]
 		w.Path = root
@@ -600,8 +694,9 @@ func TestPreviewMDLive(t *testing.T) {
 		tt.SetDark(dark)
 		v := a.filesFor(w)
 		until(t, tt, "loaded", func() bool { return v.cur != nil && v.cur.kind == docText && v.cur.ed.Buffer != nil })
+		v.cur.mdReadOnly = readOnly
 		settle(tt)
-		if focusHeading {
+		if focusHeading && !readOnly {
 			d := v.cur
 			// 点击标题行，展示聚焦悬挂 # 展开态
 			ox, oy, _ := d.mdLive.lines.ContentOrigin()
@@ -611,7 +706,9 @@ func TestPreviewMDLive(t *testing.T) {
 		}
 		savePNG(t, tt, name+".png")
 	}
-	render("mdlive-dark", true, false)
-	render("mdlive-dark-focus", true, true)
-	render("mdlive-light", false, false)
+	render("mdlive-dark", true, false, false)
+	render("mdlive-dark-focus", true, true, false)
+	render("mdlive-light", false, false, false)
+	render("mdpreview-dark", true, false, true)
+	render("mdpreview-light", false, false, true)
 }

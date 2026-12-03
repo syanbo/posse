@@ -914,17 +914,7 @@ func drawLiveOverlays(painter *ui.Painter, rect ui.Rect, doc *mdLiveDoc, lv *mdL
 			cbContent := ui.Rect{X: r.X + (r.W-side)/2 - mt.em(2), Y: r.Y + (r.H-side)/2, W: side, H: side}
 			lv.checkboxes = append(lv.checkboxes, mdLiveCheckboxHit{line: li, rect: cbContent})
 			cb := ui.Rect{X: baseX + cbContent.X, Y: baseY + cbContent.Y, W: side, H: side}
-			if info.taskCheck == 2 {
-				painter.Fill(cb, t.Accent, rSmall)
-				// 勾选对勾
-				x1, y1 := cb.X+side*0.23, cb.Y+side*0.52
-				x2, y2 := cb.X+side*0.43, cb.Y+side*0.72
-				x3, y3 := cb.X+side*0.78, cb.Y+side*0.29
-				painter.Line(x1, y1, x2, y2, 1.3, white)
-				painter.Line(x2, y2, x3, y3, 1.3, white)
-			} else {
-				painter.Stroke(cb, t.TextMuted, rSmall, 1.2)
-			}
+			drawTaskCheckBox(painter, cb, info.taskCheck == 2, t)
 		} else if !info.listOrdered {
 			d := mt.size * 0.3
 			dot := ui.Rect{X: wx + r.W/2 - d/2 - mt.em(2), Y: wy + (r.H-d)/2, W: d, H: d}
