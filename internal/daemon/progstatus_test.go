@@ -204,19 +204,24 @@ func TestOSCTitleWaiting(t *testing.T) {
 }
 
 // posse 用 --prompt 派出去、没人键入的 Grok：记着 hooked 也等不到 hook，第一轮的 7501 工作中照样算数，完成记未读。
+// 1.x 报 app=grok-build，与 Cursor 合并后的 2.x 报 app=grok。
 func TestOSCGrokFirstTurnWithoutInput(t *testing.T) {
-	d, s, _ := oscTerminal(t, "grok")
-	if !s.isHooked() {
-		t.Fatal("posse-started grok expected to be marked hooked")
-	}
-	for _, state := range []string{"idle", "working"} {
-		d.onProgramStatus(s.ID, host.ProgramStatus{State: state, App: "grok-build"})
-	}
-	wantStatus(t, s, agent.StatusWorking)
-	d.onProgramStatus(s.ID, host.ProgramStatus{State: "done", App: "grok-build"})
-	wantStatus(t, s, agent.StatusIdle)
-	if !s.isUnread() {
-		t.Fatal("finished turn not unread")
+	for _, app := range []string{"grok-build", "grok"} {
+		t.Run(app, func(t *testing.T) {
+			d, s, _ := oscTerminal(t, "grok")
+			if !s.isHooked() {
+				t.Fatal("posse-started grok expected to be marked hooked")
+			}
+			for _, state := range []string{"idle", "working"} {
+				d.onProgramStatus(s.ID, host.ProgramStatus{State: state, App: app})
+			}
+			wantStatus(t, s, agent.StatusWorking)
+			d.onProgramStatus(s.ID, host.ProgramStatus{State: "done", App: app})
+			wantStatus(t, s, agent.StatusIdle)
+			if !s.isUnread() {
+				t.Fatal("finished turn not unread")
+			}
+		})
 	}
 }
 

@@ -40,7 +40,8 @@ func oscAgent(app string) string {
 		return "claude"
 	case "codex":
 		return "codex"
-	case "grok-build":
+	// 2.x（与 Cursor 合并后）报 grok，1.x 报 grok-build
+	case "grok", "grok-build":
 		return "grok"
 	}
 	return ""

@@ -80,6 +80,23 @@ func TestParseGrokModels(t *testing.T) {
 	}
 }
 
+func TestParseGrokModelsUnified(t *testing.T) {
+	raw := "You are logged in with cursor.com.\n\nDefault model: grok-4.7\n\nAvailable models:\n  - default\n  * grok-4.7 (default)\n  - grok-4.6\n  - claude-opus-5-5\n"
+	got := ParseGrokModels(raw)
+	if len(got) != 4 {
+		t.Fatalf("got %d models, want 4: %+v", len(got), got)
+	}
+	if got[0].ID != "default" || got[0].Label != "Auto" || len(got[0].Efforts) != 0 || got[0].Default {
+		t.Fatalf("unexpected auto entry: %+v", got[0])
+	}
+	if got[1].ID != "grok-4.7" || !got[1].Default {
+		t.Fatalf("unexpected default model: %+v", got[1])
+	}
+	if got[2].ID != "grok-4.6" || got[3].ID != "claude-opus-5-5" || got[2].Default {
+		t.Fatalf("dash prefix should be stripped: %+v", got[2:])
+	}
+}
+
 func TestParseCodexModelsCache(t *testing.T) {
 	raw := `{
   "models": [

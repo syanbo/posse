@@ -694,6 +694,7 @@ func ClaudeModels(homeDir string) ModelList {
 }
 
 // ParseGrokModels 解析 `grok models` 输出，仅提取 `Available models:` 下方的缩进行。
+// 合并 Cursor 后的 2.x 每行以 `- ` 或 `* `（当前默认）开头，另有一项 `default` 是 Auto 路由。
 func ParseGrokModels(out string) []ModelOption {
 	inList := false
 	var outModels []ModelOption
@@ -716,7 +717,10 @@ func ParseGrokModels(out string) []ModelOption {
 		if !strings.HasPrefix(rawLine, " ") && !strings.HasPrefix(rawLine, "\t") {
 			break
 		}
-		item := strings.TrimSpace(strings.TrimPrefix(trimmed, "*"))
+		item := trimmed
+		if strings.HasPrefix(item, "* ") || strings.HasPrefix(item, "- ") || item == "*" || item == "-" {
+			item = strings.TrimSpace(item[1:])
+		}
 		isDef := false
 		if strings.HasSuffix(item, "(default)") {
 			isDef = true
@@ -726,12 +730,17 @@ func ParseGrokModels(out string) []ModelOption {
 			continue
 		}
 		seen[item] = true
-		outModels = append(outModels, ModelOption{
+		opt := ModelOption{
 			ID:      item,
 			Label:   item,
 			Efforts: slices.Clone(grokEfforts),
 			Default: isDef,
-		})
+		}
+		if item == "default" {
+			// Auto 由服务端选模型，没有可选的思考深度
+			opt.Label, opt.Efforts = "Auto", nil
+		}
+		outModels = append(outModels, opt)
 	}
 	return outModels
 }
