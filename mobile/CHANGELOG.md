@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.1.52
+
+- 看桌面支持外接硬件键盘默认直通 Mac 输入，并配合桌面端完善锁屏隔离、长按连发与修饰键状态协同。
+- 融合 QUIC 与视频流 RTT，优化移动网络下的延迟探活与断线收敛体验。
+- 同步桌面端将 Cursor CLI 合并至统一 Grok Agent，并移除已下线的 ZCode 集成。
+
+### English
+
+- Enabled direct pass-through to Mac for external hardware keyboards in Remote Desktop by default, paired with lock-screen isolation, key repeat, and modifier synchronization on desktop.
+- Fused QUIC and video-stream RTT for faster latency probing and disconnect recovery over mobile networks.
+- Synced with desktop changes merging Cursor CLI into the unified Grok agent and removing the retired ZCode integration.
+
 ## 0.1.51
 
 - 看桌面支持自定义双指滚动方向，可在设置中按个人习惯切换自然滚动或传统滚动方向。
