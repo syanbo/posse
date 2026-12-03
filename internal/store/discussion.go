@@ -643,14 +643,24 @@ func activeDiscussion(tx querier, key string) error {
 	return nil
 }
 
+// MemberBrief 是列表卡片上用来叠放头像的活跃成员摘要。
+type MemberBrief struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Agent  string `json:"agent,omitempty"`
+	RoleID string `json:"roleId,omitempty"`
+	Color  int    `json:"color,omitempty"`
+}
+
 // DiscussionSummary 是列表里的一行：最近一条消息、待回答的问题、进行中和排队的请求。
 type DiscussionSummary struct {
 	Discussion
-	Last      *DiscMessage `json:"last,omitempty"`
-	Questions int          `json:"questions"`
-	Active    int          `json:"active"`
-	Pending   int          `json:"pending"`
-	Members   int          `json:"members"`
+	Last       *DiscMessage  `json:"last,omitempty"`
+	Questions  int           `json:"questions"`
+	Active     int           `json:"active"`
+	Pending    int           `json:"pending"`
+	Members    int           `json:"members"`
+	MemberList []MemberBrief `json:"memberList,omitempty"`
 	// 局域网协作：加入的讨论的状态（pending、active、rejected、removed、left），房主待批准的申请数
 	Joined   string `json:"joined,omitempty"`
 	Requests int    `json:"requests,omitempty"`
@@ -683,7 +693,27 @@ func (s *Store) DiscussionSummaries() ([]DiscussionSummary, error) {
 			AND EXISTS (SELECT 1 FROM disc_executions x WHERE x.id=q.execution AND x.state='waiting' AND x.owner IN ('', ?))`, d.Key, s.Self()).Scan(&x.Questions)
 		s.db.QueryRow(`SELECT COUNT(*) FROM disc_executions WHERE discussion=? AND state IN `+inList(activeStates), d.Key).Scan(&x.Active)
 		s.db.QueryRow(`SELECT COUNT(*) FROM disc_executions WHERE discussion=? AND state IN `+inList(pendingStates), d.Key).Scan(&x.Pending)
-		s.db.QueryRow(`SELECT COUNT(*) FROM disc_members WHERE discussion=? AND removed_at IS NULL`, d.Key).Scan(&x.Members)
+		rows, err := s.db.Query(`SELECT m.id, m.name, m.agent, m.role_id, COALESCE(r.color, 0)
+			FROM disc_members m LEFT JOIN roles r ON r.id = m.role_id
+			WHERE m.discussion=? AND m.removed_at IS NULL
+			ORDER BY m.created_at ASC, m.rowid ASC`, d.Key)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var mb MemberBrief
+			if err := rows.Scan(&mb.ID, &mb.Name, &mb.Agent, &mb.RoleID, &mb.Color); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			x.MemberList = append(x.MemberList, mb)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+		x.Members = len(x.MemberList)
 		if self := s.Self(); self != "" {
 			s.db.QueryRow(`SELECT COALESCE(MAX(seq), 0) FROM disc_messages WHERE discussion=? AND mention=?`, d.Key, self).Scan(&x.MentionSeq)
 		}

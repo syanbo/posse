@@ -44,9 +44,10 @@ var iconSizes = []struct {
 // 按钮框 buttonBox；列表行内、卡片和浮层里的紧凑按钮是 smallIcon 配 compactBox，标签和文件行里的小按钮是 miniBox；
 // agent 色块另有多行列表用的 tileMedium 和大图 tileLarge。
 // 文字旁的跟着界面字号，其余跟着设置里的图标大小，不写数字（视频上的播放键这种单独的大图标除外）。
-func smallIcon() float32  { return iconSize - 2 }
-func buttonBox() float32  { return iconSize + 12 }
-func compactBox() float32 { return iconSize + 8 }
+func smallIcon() float32       { return iconSize - 2 }
+func memberStackTile() float32 { return iconSize }
+func buttonBox() float32       { return iconSize + 12 }
+func compactBox() float32      { return iconSize + 8 }
 
 // 全局导航保持窄栏，图标比普通工具按钮大一档。
 func navigationWidth() float32             { return sz(41) }
@@ -362,7 +363,7 @@ func buildOneTheme(dark bool, custom *plugin.ResolvedTheme) (*ui.Theme, palette,
 			t.Selection, t.Focus = ui.RGBA(217, 119, 87, 0.35), ui.RGBA(217, 119, 87, 0.6)
 			p = palette{
 				honey: ui.Hex("#F2AA2E"), sage: ui.Hex("#8DBB92"), gitUntracked: ui.Hex("#E88F89"),
-				side: ui.Hex("#2A2A27"), canvas: ui.Hex("#171716"), card: t.Background, band: ui.Hex("#1C1C1B"), raised: ui.Hex("#2A2A27"),
+				side: ui.Hex("#1C1C1B"), canvas: ui.Hex("#171716"), card: t.Background, band: ui.Hex("#1C1C1B"), raised: ui.Hex("#2A2A27"),
 				code: ui.Hex("#141413"),
 				line: ui.RGBA(255, 255, 255, 0.08), wash: ui.RGBA(255, 255, 255, 0.05),
 				fill: ui.RGBA(255, 255, 255, 0.09), fillHi: ui.RGBA(255, 255, 255, 0.14), faint: ui.Hex("#7D7B76"),
@@ -385,7 +386,7 @@ func buildOneTheme(dark bool, custom *plugin.ResolvedTheme) (*ui.Theme, palette,
 			t.Selection, t.Focus = ui.RGBA(193, 95, 60, 0.22), ui.RGBA(193, 95, 60, 0.5)
 			p = palette{
 				honey: ui.Hex("#B5700E"), sage: ui.Hex("#3E8A4C"), gitUntracked: ui.Hex("#B23247"),
-				side: ui.Hex("#F3F2EF"), canvas: ui.Hex("#F4F3F0"), card: t.Background, band: ui.Hex("#F8F7F5"), raised: ui.Hex("#FFFFFF"),
+				side: ui.Hex("#F8F7F5"), canvas: ui.Hex("#F4F3F0"), card: t.Background, band: ui.Hex("#F8F7F5"), raised: ui.Hex("#FFFFFF"),
 				code: ui.Hex("#F5F4F1"),
 				line: ui.RGBA(0, 0, 0, 0.08), wash: ui.RGBA(0, 0, 0, 0.04),
 				fill: ui.RGBA(0, 0, 0, 0.06), fillHi: ui.RGBA(0, 0, 0, 0.1), faint: ui.Hex("#999793"),
@@ -432,7 +433,8 @@ func buildOneTheme(dark bool, custom *plugin.ResolvedTheme) (*ui.Theme, palette,
 		}
 		p = palette{
 			honey: pluginColor(custom.Palette.Honey), sage: pluginColor(custom.Palette.Sage), gitUntracked: pluginColor(custom.Palette.GitUntracked),
-			side: pluginColor(custom.Palette.Side), canvas: pluginColor(custom.Palette.Canvas), card: pluginColor(custom.Palette.Card),
+			// 外框统一与顶栏/底栏同色，确保插件主题下左右侧栏与上下工具条不出现双色断层。
+			side: pluginColor(custom.Palette.Band), canvas: pluginColor(custom.Palette.Canvas), card: pluginColor(custom.Palette.Card),
 			band: pluginColor(custom.Palette.Band), raised: pluginColor(custom.Palette.Raised), code: pluginColor(custom.Palette.Code),
 			line: pluginColor(custom.Palette.Line), wash: pluginColor(custom.Palette.Wash),
 			fill: pluginColor(custom.Palette.Fill), fillHi: pluginColor(custom.Palette.FillHi), faint: pluginColor(custom.Palette.Faint),
@@ -652,10 +654,8 @@ func (a *app) composer(c *ui.Context, value *string, placeholder, verb string, m
 		// 中文输入法拼字时的回车是确认拼写，不是发送
 		sent = (sent || a.pressedIn(in, "sendMessage")) && !in.Composing()
 		ui.Row(c).Justify(ui.End).Children(func() {
-			btn := pressable(accentButton(c, verb)).Tooltip(a.withKey(verb, "sendMessage"))
-			if strings.TrimSpace(*value) == "" {
-				btn.Disabled(true).Opacity(0.5)
-			} else if btn.Clicked() {
+			empty := strings.TrimSpace(*value) == ""
+			if discSendButton(c, verb, a.withKey(verb, "sendMessage"), empty).Clicked() && !empty {
 				sent = true
 			}
 		})
@@ -674,6 +674,41 @@ func composerFocus(c *ui.Context, box ui.Element, focused bool) {
 		// 平时画一圈和底同色、看不见的框，和聚焦时一样大
 		elevCard(c, box).Border(hairline, colors(t).card)
 	}
+}
+
+// discComposerSurface 是群聊底部圆角输入卡：深色用 raised 轻抬，浅色用 band 柔底，聚焦时等宽切换焦点色不挤动布局。
+func discComposerSurface(c *ui.Context, box ui.Element, focused bool) {
+	t, p := c.Theme(), colors(c.Theme())
+	bg := p.band
+	if t.Dark {
+		bg = p.raised
+	}
+	box.Radius(rComposer).Background(bg)
+	if focused {
+		box.Border(hairline, t.Focus).InsetShadow(0, 0, 0, focusRing-hairline, t.Focus)
+	} else {
+		box.Border(hairline, p.line)
+	}
+}
+
+// imageOutline 给图片加一层极淡的纯黑/纯白内描边，避免带色偏的中性灰让白底/黑底图边缘显脏。
+func imageOutline(c *ui.Context, radius float32) ui.Element {
+	stroke := black.Alpha(0.1)
+	if c.Theme().Dark {
+		stroke = white.Alpha(0.1)
+	}
+	return ui.Box(c).Absolute().Top(0).Right(0).Bottom(0).Left(0).Radius(radius).
+		InsetShadow(0, 0, 0, hairline, stroke).PassThrough()
+}
+
+// unreadBadge 是侧栏与列表里统一的未读数字胶囊（等宽数字、强调色淡底，随字号撑开高度防大字裁切）。
+func unreadBadge(c *ui.Context, n int) ui.Element {
+	t := c.Theme()
+	h := max(float32(16), sz(16))
+	return ui.Box(c).MinHeight(h).MinWidth(h).Padding(0, 4).Radius(full(h)).Center().Shrink(0).
+		Background(colors(t).tint).Children(func() {
+		ui.Text(c, fmt.Sprint(n)).FontSize(fsSmall).FontWeight(fwMedium).FontFeatures("tnum").TextColor(t.Accent).SingleLine()
+	})
 }
 
 // fieldBorder 画聚焦框。没聚焦时用和底一样的颜色，看着没有框，尺寸却和聚焦时相同。
@@ -799,6 +834,62 @@ func selectedColor(c *ui.Context, row ui.Element, selected bool) ui.Color {
 	return row.AnimateColor("bg", bg, hover)
 }
 
+// sidebarCardColor 是侧栏群聊列表项的动态底色与对应不透明抠边色：
+// 与侧栏项目、会话及归档项一致——静息透明无底色、悬停 wash、选中强调色淡底 tint。
+func sidebarCardColor(c *ui.Context, row ui.Element, selected bool) (bg, ring ui.Color) {
+	p := colors(c.Theme())
+	bg = selectedColor(c, row, selected)
+	return bg, bg.Over(p.side)
+}
+
+// memberAvatarStack 画 Orca 风格的叠放成员/角色头像组（图标尺寸与侧栏会话 iconSize 一致，最多展示 4 个，外圈抠边，超出显示 +N）。
+func memberAvatarStack(c *ui.Context, members []discMemberBrief, total int, ringBg ui.Color) {
+	t, p := c.Theme(), colors(c.Theme())
+	if len(members) == 0 {
+		ui.Icon(c, iconDiscussion).FontSize(fsSmall).TextColor(p.faint).Shrink(0)
+		return
+	}
+	const maxShown = 4
+	shown := min(len(members), maxShown)
+	tileSz := memberStackTile()
+	ringPad := float32(1.5)
+	outer := tileSz + 2*ringPad
+	step := tileSz - 4
+	stackW := outer + float32(shown-1)*step
+	overflow := max(total, len(members)) - shown
+
+	ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+		ui.Box(c).Size(stackW, outer).Shrink(0).Children(func() {
+			for i := range shown {
+				mb := members[i]
+				// 按顺序向右错开叠放，外圈用 ringBg 抠边，品牌色块紧挨也不糊成一团
+				ui.Box(c.Key(fmt.Sprint("ms-", i, "-", mb.ID))).Absolute().Top(0).Left(float32(i)*step).
+					Size(outer, outer).Radius(outer * 0.3).Background(ringBg).Center().Children(func() {
+					if mb.Agent != "" {
+						agentIcon(c, mb.Agent, tileSz)
+					} else {
+						roleColor := dataColor(t, mb.Color)
+						tile(c, iconRole, tileSz, soft(t, roleColor).Over(ringBg), roleColor)
+					}
+					if mb.RoleID != "" && mb.Agent != "" {
+						// 绑定全局角色的成员在右下角叠一颗极小的角色色标圆点，一眼区分普通成员与角色成员
+						dot := float32(4.5)
+						dotRing := dot + 1.5
+						ui.Box(c).Absolute().Bottom(-1).Right(-1).Size(dotRing, dotRing).Radius(full(dotRing)).Background(ringBg).Center().PassThrough().Children(func() {
+							ui.Box(c).Size(dot, dot).Radius(full(dot)).Background(dataColor(t, mb.Color))
+						})
+					}
+				})
+			}
+		})
+		if overflow > 0 {
+			ui.Box(c).Height(tileSz).MinWidth(tileSz).Padding(0, 4).Radius(full(tileSz)).Background(p.fill).Center().Shrink(0).Children(func() {
+				ui.Text(c, fmt.Sprintf("+%d", overflow)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine()
+			})
+		}
+	})
+}
+
 // tile 是带底色的方形图标，用在卡片标题旁边。
 func tile(c *ui.Context, icon *ui.SVG, size float32, bg, fg ui.Color) ui.Element {
 	return ui.Box(c).Size(size, size).Radius(size * 0.26).Background(bg).Center().Shrink(0).Children(func() {
@@ -900,6 +991,51 @@ func textButton(c *ui.Context, label string) ui.Element {
 // accentButton 是主按钮（mygo 的 PrimaryButton），上内边距少 cjkLift、下内边距多 cjkLift；一屏里只放一个。
 func accentButton(c *ui.Context, label string) ui.Element {
 	return liftButton(c, ui.PrimaryButton(c, label)).Radius(rControl)
+}
+
+// compactButton 是放在 rCard 卡片或紧凑工具条里的次级按钮（高度 sz(24)、圆角 rRow 与外层 rCard 同心）。
+func compactButton(c *ui.Context, label string) ui.Element {
+	t := c.Theme()
+	b := ui.ButtonBase(c).Height(sz(24)).Padding(0, 8).Radius(rRow).Label(label).Shrink(0)
+	bg := colors(t).fill
+	if b.Hovered() {
+		bg = colors(t).fillHi
+	}
+	b.Background(b.AnimateColor("bg", bg, hover))
+	b.Children(func() {
+		ui.Text(c, label).FontSize(fsSmall).FontWeight(fwMedium).Margin(0, 0, 2*cjkLift, 0).SingleLine()
+	})
+	return b
+}
+
+// compactAccentButton 是紧凑主按钮，用于执行卡里唯一需要用户拍板的主动作。
+func compactAccentButton(c *ui.Context, label string) ui.Element {
+	t := c.Theme()
+	b := ui.ButtonBase(c).Height(sz(24)).Padding(0, 8).Radius(rRow).Label(label).Shrink(0)
+	bg := t.Accent
+	if b.Pressed() {
+		bg = t.AccentPressed
+	} else if b.Hovered() {
+		bg = t.AccentHover
+	}
+	b.Background(b.AnimateColor("bg", bg, hover))
+	b.Children(func() {
+		ui.Text(c, label).FontSize(fsSmall).FontWeight(fwMedium).TextColor(white).Margin(0, 0, 2*cjkLift, 0).SingleLine()
+	})
+	return b
+}
+
+// discSendButton 是群聊发送/回复按钮：禁用态用清晰的中性填充底与最弱字色，避免浅色主题下低透明度橙色难以辨认。
+func discSendButton(c *ui.Context, label, tip string, disabled bool) ui.Element {
+	if !disabled {
+		return pressable(accentButton(c, label)).Tooltip(tip)
+	}
+	p := colors(c.Theme())
+	b := ui.ButtonBase(c).Height(sz(28)).Padding(0, 12).Radius(rControl).Background(p.fill).Label(label).Tooltip(tip).Disabled(true).Shrink(0)
+	b.Children(func() {
+		ui.Text(c, label).FontSize(fsBody).FontWeight(fwMedium).TextColor(p.faint).Margin(0, 0, 2*cjkLift, 0).SingleLine()
+	})
+	return b
 }
 
 func liftButton(c *ui.Context, b ui.Element) ui.Element {

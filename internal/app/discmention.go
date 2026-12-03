@@ -178,11 +178,13 @@ func (a *app) atPopup(c *ui.Context, d *discDetail, box ui.Element, cands []atCa
 	floating(c, panel).Children(func() {
 		for i, x := range cands {
 			row := ui.Row(c.Key(fmt.Sprint("at-", i))).Gap(8).Padding(6, 8).Radius(rRow).AlignItems(ui.Center).Role(ui.RoleButton)
+			bg := ui.Transparent
 			if i == hot {
-				row.Background(colors(t).tint)
+				bg = colors(t).tint
 			} else if row.Hovered() {
-				row.Background(colors(t).wash)
+				bg = colors(t).wash
 			}
+			row.Background(row.AnimateColor("bg", bg, hover))
 			row.Children(func() {
 				switch {
 				case x.member != nil:

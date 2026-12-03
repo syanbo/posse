@@ -679,3 +679,92 @@ func TestPostMessageMultiAndExecTrace(t *testing.T) {
 		t.Fatalf("counts %+v", counts)
 	}
 }
+
+func TestDiscussionSummaryMemberList(t *testing.T) {
+	s := openTestStore(t)
+	role, err := s.SaveRole(Role{Name: "安全审计", Agent: "codex", Color: 3, Permission: RolePermReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, a := newDiscussion(t, s)
+	b := Member{ID: NewID("dmb_"), Discussion: d.Key, Name: role.Name, Agent: role.Agent, RoleID: role.ID, WorkspaceID: "w1", CreatedAt: time.Now().Add(time.Second)}
+	if err := s.AddMember(b); err != nil {
+		t.Fatal(err)
+	}
+	c := Member{ID: NewID("dmb_"), Discussion: d.Key, Name: "Removed", Agent: "grok", WorkspaceID: "w1", CreatedAt: time.Now().Add(2 * time.Second)}
+	if err := s.AddMember(c); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RemoveMember(c.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.DiscussionSummaries()
+	if err != nil || len(list) != 1 {
+		t.Fatalf("DiscussionSummaries: err=%v len=%d", err, len(list))
+	}
+	got := list[0]
+	if got.Members != 2 || len(got.MemberList) != 2 {
+		t.Fatalf("members=%d list=%+v, want 2", got.Members, got.MemberList)
+	}
+	if got.MemberList[0].ID != a.ID || got.MemberList[0].Agent != a.Agent {
+		t.Fatalf("member[0] = %+v", got.MemberList[0])
+	}
+	if got.MemberList[1].ID != b.ID || got.MemberList[1].RoleID != role.ID || got.MemberList[1].Color != 3 {
+		t.Fatalf("member[1] = %+v, want roleId=%s color=3", got.MemberList[1], role.ID)
+	}
+
+	// 同毫秒插入的两个成员应与 Members() 详情查询保持相同的 rowid 顺序
+	sameAt := time.Now().Add(3 * time.Second).Truncate(time.Millisecond)
+	mz := Member{ID: "dmb_z_tie", Discussion: d.Key, Name: "Zeta", Agent: "claude", WorkspaceID: "w1", CreatedAt: sameAt}
+	mb := Member{ID: "dmb_b_tie", Discussion: d.Key, Name: "Beta", Agent: "grok", WorkspaceID: "w1", CreatedAt: sameAt}
+	if err := s.AddMember(mz); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddMember(mb); err != nil {
+		t.Fatal(err)
+	}
+	detailMembers, err := s.Members(d.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err = s.DiscussionSummaries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var activeDetailIDs, summaryIDs []string
+	for _, m := range detailMembers {
+		if m.RemovedAt == nil {
+			activeDetailIDs = append(activeDetailIDs, m.ID)
+		}
+	}
+	for _, m := range list[0].MemberList {
+		summaryIDs = append(summaryIDs, m.ID)
+	}
+	if len(activeDetailIDs) != len(summaryIDs) || activeDetailIDs[2] != "dmb_z_tie" || summaryIDs[2] != "dmb_z_tie" || summaryIDs[3] != "dmb_b_tie" {
+		t.Fatalf("same-ms member order mismatch: detail=%v summary=%v", activeDetailIDs, summaryIDs)
+	}
+
+	// 仅改全局角色颜色应推进 DiscussionSeq，使列表轮询及时刷新色标圆点
+	seqBefore, err := s.DiscussionSeq()
+	if err != nil {
+		t.Fatal(err)
+	}
+	role.Color = 5
+	if _, err := s.SaveRole(role); err != nil {
+		t.Fatal(err)
+	}
+	seqAfter, err := s.DiscussionSeq()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seqAfter <= seqBefore {
+		t.Fatalf("role color change did not bump DiscussionSeq: before=%d after=%d", seqBefore, seqAfter)
+	}
+	list, err = s.DiscussionSummaries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if list[0].MemberList[1].Color != 5 {
+		t.Fatalf("updated role color = %d, want 5", list[0].MemberList[1].Color)
+	}
+}

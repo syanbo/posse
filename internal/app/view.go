@@ -46,7 +46,7 @@ func (a *app) build(c *ui.Context) {
 	a.setMobileVisible(a.selected == mobileBoardID)
 	a.setSkillsVisible(a.selected == skillsBoardID)
 	a.setRolesVisible(a.selected == rolesBoardID)
-	if a.loaded && a.selected != chatVirtualID && a.selected != a.state.Selected {
+	if a.loaded && a.selected != chatVirtualID && !isDiscKey(a.selected) && a.selected != a.state.Selected {
 		a.state.Selected = a.selected
 		a.saveState()
 	}
@@ -167,6 +167,8 @@ func (a *app) build(c *ui.Context) {
 					a.historyBoard(c)
 				case a.selected == discBoardID:
 					a.discBoard(c)
+				case isDiscKey(a.selected):
+					a.groupChatPage(c, discRoomKey(a.selected))
 				case a.selected == mobileBoardID:
 					a.mobileBoard(c)
 				case a.selected == rolesBoardID:
@@ -510,11 +512,18 @@ func (a *app) closeBoard() {
 	case skillsBoardID:
 		a.releaseSkills()
 	}
+	wasGroupChat := isDiscKey(a.selected)
+	if wasGroupChat {
+		a.setWantedDisc("", 0)
+	}
 	if a.moduleOwner(workspacesBoardID) != a {
 		a.openWorkspaces()
 		return
 	}
 	next := a.lastWS
+	if a.workspace(next) == nil && a.workspace(a.state.LastWorkspace) != nil {
+		next = a.state.LastWorkspace
+	}
 	if a.workspace(next) == nil {
 		next = ""
 		if len(a.workspaces) > 0 {
@@ -522,6 +531,9 @@ func (a *app) closeBoard() {
 		}
 	}
 	a.selected, a.revealSel = next, true
+	if wasGroupChat && next != "" {
+		a.focusTerm = true
+	}
 }
 
 // closeBoardButton 是页面顶栏最右边的关闭按钮。

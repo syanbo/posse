@@ -120,6 +120,7 @@ type uiState struct {
 	// 窗口自己的阅读位置，和 agent 的接收记录无关
 	DiscRead        map[string]int64 `json:"discRead,omitempty"`
 	DiscPanelWidth  float32          `json:"discPanelWidth,omitempty"`  // 讨论详情栏的首选宽度，0 表示默认
+	DiscPanelHidden bool             `json:"discPanelHidden,omitempty"` // 讨论详情栏默认展开，用户手动收起后记住
 	SkillPanelWidth float32          `json:"skillPanelWidth,omitempty"` // 技能文件栏的首选宽度
 	// AgentLaunch 按 agent 记住上次选定的模型、思考深度与快速模式（启动器 A2 策略）。
 	AgentLaunch map[string]agentLaunchPref `json:"agentLaunch,omitempty"`
@@ -219,7 +220,7 @@ func loadUIState(home string) uiState {
 	if s.LastWorkspace == chatVirtualID {
 		s.LastWorkspace = ""
 	}
-	if s.Selected == discBoardID || s.Selected == "chat" || s.Selected == chatVirtualID {
+	if s.Selected == discBoardID || s.Selected == "chat" || s.Selected == chatVirtualID || isDiscKey(s.Selected) {
 		s.Selected = s.LastWorkspace
 	}
 	if s.FilesPanelHistory {

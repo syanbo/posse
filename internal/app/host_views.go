@@ -26,6 +26,8 @@ func newHostApp(c *client.Client, home string) *app {
 		pollWake: make(chan struct{}, 1),
 	}
 	a.selected, a.revealSel = a.state.Selected, true
+	a.lastWS = a.state.LastWorkspace
+	a.disc.panel = !a.state.DiscPanelHidden
 	if !c.Remote {
 		a.permission, a.disabled = agent.PermissionMode(c.Home), agent.Disabled(c.Home)
 		a.restoreAll, a.chatDir = agent.RestoreAll(c.Home), agent.ChatDir(c.Home)
@@ -155,7 +157,9 @@ func (v *hostViews) show(id string) bool {
 			go lease.release(context.Background())
 		}
 	}
-	old.state.Selected = old.selected
+	if old.selected != chatVirtualID && !isDiscKey(old.selected) {
+		old.state.Selected = old.selected
+	}
 	old.saveState()
 	old.ensurePanes([maxColumns]string{})
 	old.detachSkillRun()

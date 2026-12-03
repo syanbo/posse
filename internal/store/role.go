@@ -190,8 +190,8 @@ func (s *Store) SaveRole(r Role) (Role, error) {
 		}
 	} else {
 		var existingCreated int64
-		var existingOrder int
-		err = tx.QueryRow(`SELECT created_at, sort_order FROM roles WHERE id=?`, r.ID).Scan(&existingCreated, &existingOrder)
+		var existingOrder, existingColor int
+		err = tx.QueryRow(`SELECT created_at, sort_order, color FROM roles WHERE id=?`, r.ID).Scan(&existingCreated, &existingOrder, &existingColor)
 		if errors.Is(err, sql.ErrNoRows) {
 			return Role{}, ErrNotFound
 		}
@@ -213,6 +213,18 @@ func (s *Store) SaveRole(r Role) (Role, error) {
 			}
 			return Role{}, err
 		}
+		// 仅改角色颜色不触发成员配置写回，但侧栏成员头像色点依赖该颜色：若有活跃成员引用该角色，推进讨论列表版本号。
+		if r.Color != existingColor {
+			var hasRef int
+			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM disc_members WHERE role_id=? AND removed_at IS NULL)`, r.ID).Scan(&hasRef); err != nil {
+				return Role{}, err
+			}
+			if hasRef != 0 {
+				if _, err := tx.Exec(`INSERT INTO disc_meta(k,v) VALUES('seq',1) ON CONFLICT(k) DO UPDATE SET v=v+1`); err != nil {
+					return Role{}, err
+				}
+			}
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -223,7 +235,12 @@ func (s *Store) SaveRole(r Role) (Role, error) {
 
 // DeleteRole 删除指定 ID 的角色；不存在时返回 ErrNotFound。
 func (s *Store) DeleteRole(id string) error {
-	res, err := s.db.Exec(`DELETE FROM roles WHERE id=?`, id)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`DELETE FROM roles WHERE id=?`, id)
 	if err != nil {
 		return err
 	}
@@ -231,7 +248,16 @@ func (s *Store) DeleteRole(id string) error {
 	if n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	var hasRef int
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM disc_members WHERE role_id=? AND removed_at IS NULL)`, id).Scan(&hasRef); err != nil {
+		return err
+	}
+	if hasRef != 0 {
+		if _, err := tx.Exec(`INSERT INTO disc_meta(k,v) VALUES('seq',1) ON CONFLICT(k) DO UPDATE SET v=v+1`); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // ReorderRoles 原子更新角色的展示顺序。

@@ -176,7 +176,7 @@ func (v *discThumbs) evict() {
 // 点了在窗口里看大图，右键见 discImageMenu。
 func (a *app) discImage(c *ui.Context, key, abs string) {
 	t := c.Theme()
-	box := ui.Box(c.Key(key)).Radius(rSmall).Background(colors(t).fill).Shrink(0).Role(ui.RoleButton).Label(filepath.Base(abs))
+	box := ui.Box(c.Key(key)).Radius(rControl).Background(colors(t).fill).Shrink(0).Role(ui.RoleButton).Label(filepath.Base(abs))
 	// 位置是上一帧的：刚出现的还没排版，约一帧再看；消息区被挤成零高度时什么都看不见，不解也不约
 	r, view := box.Bounds(), a.disc.view
 	if r.W == 0 {
@@ -190,10 +190,10 @@ func (a *app) discImage(c *ui.Context, key, abs string) {
 	box.Size(w, h)
 	box.Children(func() {
 		if bm != nil {
-			ui.Image(c, bm).Size(w, h).Fit(ui.Contain).Radius(rSmall)
+			ui.Image(c, bm).Size(w, h).Fit(ui.Contain).Radius(rControl)
 		}
-		// 截图常是和消息底色一样的白底或黑底，描一圈才看得出图的边界；盖在图上面，不占图的位置
-		ui.Box(c).Absolute().Top(0).Right(0).Bottom(0).Left(0).Radius(rSmall).BorderWidth(hairline).BorderColor(colors(t).line)
+		// 截图常是和消息底色一样的白底或黑底，用纯黑/纯白 10% 细边稳固边界
+		imageOutline(c, rControl)
 	})
 	if box.Clicked() {
 		a.openDiscImage(abs)

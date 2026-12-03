@@ -273,8 +273,12 @@ func (a *app) collabSection(c *ui.Context, d *discDetail) {
 			}
 		})
 		if d.hostRole() && (cb == nil || !cb.Shared) {
-			if !archived && pressable(textButton(c.Key("collab-share"), m.CollabShareEllipsis())).Clicked() {
-				a.askShare(m, d)
+			if !archived {
+				ui.Row(c).Children(func() {
+					if pressable(compactButton(c.Key("collab-share"), m.CollabShareEllipsis())).Clicked() {
+						a.askShare(m, d)
+					}
+				})
 			}
 			return
 		}
@@ -300,10 +304,14 @@ func (a *app) collabSection(c *ui.Context, d *discDetail) {
 		for _, p := range cb.People {
 			a.personRow(c, d, p)
 		}
-		if d.hostRole() && !archived && pressable(textButton(c.Key("collab-unshare"), m.CollabStopSharing())).Clicked() {
-			q := a.discussionRequest()
-			a.confirm(m.CollabStopSharing(), m.CollabStopSharingBody(), m.CollabStopSharing(), func() {
-				q.discCall("discussion.share", map[string]any{"discussion": d.key, "on": false})
+		if d.hostRole() && !archived {
+			ui.Row(c).Children(func() {
+				if pressable(compactButton(c.Key("collab-unshare"), m.CollabStopSharing())).Clicked() {
+					q := a.discussionRequest()
+					a.confirm(m.CollabStopSharing(), m.CollabStopSharingBody(), m.CollabStopSharing(), func() {
+						q.discCall("discussion.share", map[string]any{"discussion": d.key, "on": false})
+					})
+				}
 			})
 		}
 	})
@@ -312,9 +320,11 @@ func (a *app) collabSection(c *ui.Context, d *discDetail) {
 func (a *app) personRow(c *ui.Context, d *discDetail, p discPerson) {
 	t, m := c.Theme(), L(c)
 	row := ui.Row(c.Key("person-"+p.FP)).Gap(8).Padding(6, 8).Radius(rRow).AlignItems(ui.Center)
+	bg := ui.Transparent
 	if row.Hovered() {
-		row.Background(colors(t).wash)
+		bg = colors(t).wash
 	}
+	row.Background(row.AnimateColor("bg", bg, hover))
 	row.Children(func() {
 		a.personAvatar(c, p.Avatar, p.Name, tileMedium())
 		ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {

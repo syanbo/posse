@@ -134,7 +134,13 @@ func (a *app) discTraceToggle(c *ui.Context, x discExec, open bool) {
 	if open {
 		arrow = iconDown
 	}
-	btn := ui.Row(c.Key("trace-btn-" + x.ID)).Gap(2).AlignItems(ui.Center).Shrink(0).Role(ui.RoleButton)
+	btn := ui.Row(c.Key("trace-btn-"+x.ID)).Gap(2).Padding(2, 6).Radius(rSmall).AlignItems(ui.Center).Shrink(0).Role(ui.RoleButton)
+	bg := ui.Transparent
+	if btn.Hovered() {
+		bg = colors(t).wash
+	}
+	btn.Background(btn.AnimateColor("bg", bg, hover))
+	pressable(btn)
 	btn.Children(func() {
 		ui.Text(c, label).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.Accent).Shrink(0)
 		ui.Icon(c, arrow).FontSize(fsSmall).TextColor(t.Accent).Shrink(0)
@@ -168,7 +174,7 @@ func (a *app) discTracePanel(c *ui.Context, x discExec) {
 		}
 	}
 	ui.Row(c.Key("trace-panel-"+x.ID)).Gap(8).Padding(4, 0).MinWidth(0).Children(func() {
-		ui.Box(c).Width(2).Radius(full(2)).Background(colors(t).line).Shrink(0)
+		ui.Box(c).Width(2).AlignSelf(ui.Stretch).Radius(full(2)).Background(colors(t).line).Shrink(0)
 		ui.Column(c).Gap(4).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 			if !has && b.traceBusy[x.ID] {
 				ui.Text(c, m.DiscTraceLoading()).FontSize(fsSmall).TextColor(t.TextMuted)

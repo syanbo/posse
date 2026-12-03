@@ -157,7 +157,7 @@ func TestDiscussionTitleBar(t *testing.T) {
 			t.Fatalf("member count clipped or outside title bar: %+v, needs width %g", count, countSize.W)
 		}
 		var right float32
-		for _, label := range []string{"显示详情", "更多", closeLabel} {
+		for _, label := range []string{"更多", "显示详情", closeLabel} {
 			r, ok := tt.Find(label)
 			if !ok || r.W <= 0 || r.H <= 0 || r.X < right || r.X+r.W > float32(width) || closeButton.Y < r.Y || closeButton.Y >= r.Y+r.H {
 				t.Fatalf("title bar action %q at %+v, previous right %g, close at %+v", label, r, right, closeButton)

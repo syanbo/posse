@@ -35,9 +35,6 @@ func (a *app) filesPanelOpen() bool {
 
 // setFilesPanel 开关文件栏，变了才写 ui.json。
 func (a *app) setFilesPanel(project string, open bool) {
-	if open {
-		a.disc.panel = false
-	}
 	if !a.state.FilesPanelShared {
 		a.setProjectPanel(&a.state.FilesPanels, project, open)
 		return

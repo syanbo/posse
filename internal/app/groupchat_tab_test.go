@@ -2,7 +2,9 @@ package app
 
 import (
 	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,10 +13,10 @@ import (
 	"posse/internal/store"
 )
 
-// TestGroupChatSidebarPlacementAndTabLifecycle 验证阶段二核心行为：
+// TestGroupChatSidebarPlacementAndTabLifecycle 验证群聊独立单顶栏主视图核心行为：
 // 1. 「群聊」置顶在工作区侧栏「草稿」下方、「项目」上方，全局导航栏无「讨论」磁贴；
-// 2. 点击群聊打开宿主工作区的 disc: Tab，绝不把 disc: 交给 paneIDs（terminal.attach）；
-// 3. ⌘W / closeTab 仅关闭群聊 Tab 而不归档，并切回相邻终端标签。
+// 2. 点击群聊打开独立单顶栏视图（selected = disc:<key>），不混入工作区标签栏与 paneIDs；
+// 3. ⌘W / closeTab 关闭群聊视图而不归档，并切回之前所在的工作区与终端。
 func TestGroupChatSidebarPlacementAndTabLifecycle(t *testing.T) {
 	a := previewApp(t)
 	offlineClient(t, a)
@@ -50,42 +52,54 @@ func TestGroupChatSidebarPlacementAndTabLifecycle(t *testing.T) {
 		t.Fatalf("expected 草稿 < 群聊 < Apps, got draft=%v gc=%v apps=%v", draftRect, gcRect, appsRect)
 	}
 
-	// 点击群聊行：应切到其宿主工作区（ProjectID=p5 -> w5）并打开 disc: Tab
+	// 点击群聊行：进入独立单顶栏群聊视图（selected = disc:fp/d_1），保留左侧工作区侧栏，且不污染工作区标签栏
 	if err := tt.Click("重做登录流程"); err != nil {
 		t.Fatal(err)
 	}
 	settle(tt)
-	if a.selected != "w5" {
-		t.Fatalf("selected = %q, want w5", a.selected)
+	if a.selected != discTabKey("fp/d_1") {
+		t.Fatalf("selected = %q, want %q", a.selected, discTabKey("fp/d_1"))
 	}
 	if got := a.activeDiscKey(); got != "fp/d_1" {
 		t.Fatalf("activeDiscKey = %q, want fp/d_1", got)
 	}
-	// paneIDs 绝不能包含 disc: 键
-	w := a.workspace("w5")
-	a.syncColumns(w)
-	for i, id := range a.paneIDs(a.currentTerminal(w)) {
-		if isDiscKey(id) {
-			t.Fatalf("paneIDs[%d] = %q must not contain disc key", i, id)
+	if len(a.openDiscTabs) != 0 {
+		t.Fatalf("openDiscTabs = %v, want empty (group chat must not mix into workspace tabs)", a.openDiscTabs)
+	}
+	// 主区只有群聊自己的单层顶栏：不再出现工作区标签栏的新建终端按钮，顶栏右侧也不再显示易产生歧义的 × 关闭按钮
+	if _, ok := tt.Find("新建终端"); ok {
+		t.Fatal("workspace tab bar unexpectedly shown above standalone group chat")
+	}
+	if _, ok := tt.Find(a.withKey("关闭", "closeTab")); ok {
+		t.Fatal("standalone group chat header should not show close board × button")
+	}
+	if _, ok := tt.Find("显示详情"); !ok {
+		t.Fatal("group chat header detail toggle missing")
+	}
+	var titles int
+	for _, txt := range tt.Texts() {
+		if txt == "重做登录流程" {
+			titles++
 		}
 	}
+	// 侧栏群聊行（行标签 + 文字）2 份 + 主区单顶栏 1 份，共 3 份（若存在双顶栏则是 4 份）
+	if titles != 3 {
+		t.Fatalf("found %d copies of title in window, want 3 (sidebar row + single header)", titles)
+	}
 
-	// 关闭群聊 Tab 仅收起视图，列表里的群聊仍为 active
+	// ⌘W 关闭群聊视图，回到之前的工作区，列表里的群聊仍为 active
 	a.closeTab(appL())
 	settle(tt)
-	if a.activeDiscKey() != "" {
-		t.Fatalf("after closeTab activeDiscKey = %q, want empty", a.activeDiscKey())
-	}
-	if len(a.openDiscTabs["w5"]) != 0 {
-		t.Fatalf("openDiscTabs[w5] = %v, want empty", a.openDiscTabs["w5"])
+	if a.activeDiscKey() != "" || a.selected != a.workspaces[0].ID {
+		t.Fatalf("after closeTab selected=%q activeDiscKey=%q, want %q / empty", a.selected, a.activeDiscKey(), a.workspaces[0].ID)
 	}
 	if s := a.discussion("fp/d_1"); s == nil || s.Status != "active" {
-		t.Fatalf("closing group chat tab unexpectedly mutated discussion: %+v", s)
+		t.Fatalf("closing group chat view unexpectedly mutated discussion: %+v", s)
 	}
 }
 
-// TestGroupChatVirtualWorkspaceFallbackAndMigration 验证本机零项目 / Mirror 群聊可挂载到虚拟草稿容器，
-// 待真实草稿工作区建立后平滑迁移并保留激活态。
+// TestGroupChatVirtualWorkspaceFallbackAndMigration 验证本机零项目 / Mirror 群聊可直接以独立视图打开，
+// 不依赖工作区存在，也不会将 disc: 哨兵写脏持久化的 Selected / LastWorkspace。
 func TestGroupChatVirtualWorkspaceFallbackAndMigration(t *testing.T) {
 	a := previewApp(t)
 	offlineClient(t, a)
@@ -103,46 +117,21 @@ func TestGroupChatVirtualWorkspaceFallbackAndMigration(t *testing.T) {
 	}
 
 	a.openDiscTab("peer/d_mirror")
-	a.openDiscTab("peer/d_mirror2")
-	if a.selected != chatVirtualID {
-		t.Fatalf("selected = %q, want %q", a.selected, chatVirtualID)
+	if a.selected != discTabKey("peer/d_mirror") {
+		t.Fatalf("selected = %q, want %q", a.selected, discTabKey("peer/d_mirror"))
 	}
-	vw := a.virtualChatWorkspace()
-	if vw == nil || vw.ID != chatVirtualID {
-		t.Fatalf("virtualChatWorkspace = %+v, want chatVirtualID", vw)
-	}
-	// 在虚拟草稿里把两个群聊做成左右分屏
-	a.syncColumns(vw)
-	a.moveTab(vw, discTabKey("peer/d_mirror2"), 0, sideRight)
 	tt := newPreviewTester(a, true)
-	if !tt.HasText("跨主机联调") || !tt.HasText("联调记录二") {
-		t.Fatal("split mirror group chats did not both render in virtual workspace")
+	if !tt.HasText("跨主机联调") {
+		t.Fatal("mirror group chat did not render with zero local projects")
 	}
-	// 虚拟草稿哨兵绝不能写脏 LastWorkspace 或 Selected
-	if a.state.LastWorkspace == chatVirtualID || a.state.Selected == chatVirtualID {
-		t.Fatalf("virtual sentinel leaked to persisted state: selected=%q last=%q", a.state.Selected, a.state.LastWorkspace)
+	// 群聊视图键绝不能写脏持久化的 LastWorkspace 或 Selected
+	if isDiscKey(a.state.LastWorkspace) || isDiscKey(a.state.Selected) {
+		t.Fatalf("disc key leaked to persisted state: selected=%q last=%q", a.state.Selected, a.state.LastWorkspace)
 	}
-
-	// 真实草稿工作区出现后，selected、openDiscTabs、activeTerm 与分栏布局 Panes 必须全部平滑迁入
-	a.chatDir = "/Users/x/Chat"
-	a.projects = []project{{ID: "p-chat", Name: "Chat", Path: a.chatDir}}
-	a.workspaces = []workspace{{ID: "w-chat", ProjectID: "p-chat", Kind: "main", Path: a.chatDir}}
-	a.indexWorkspaces()
-	a.migrateVirtualDiscTabs()
-	if a.selected != "w-chat" {
-		t.Fatalf("migrated selected = %q, want w-chat", a.selected)
-	}
-	if !slices.Equal(a.openDiscTabs["w-chat"], []string{"peer/d_mirror", "peer/d_mirror2"}) {
-		t.Fatalf("migrated openDiscTabs = %v", a.openDiscTabs)
-	}
-	if a.activeTerm["w-chat"] != discTabKey("peer/d_mirror2") {
-		t.Fatalf("migrated activeTerm = %q", a.activeTerm["w-chat"])
-	}
-	if _, ok := a.state.Panes["w-chat"]; !ok {
-		t.Fatal("migrated split Panes missing on real chat workspace")
-	}
-	if _, stale := a.state.Panes[chatVirtualID]; stale {
-		t.Fatal("stale chatVirtualID Panes entry not cleaned up")
+	a.openDiscTab("peer/d_mirror2")
+	settle(tt)
+	if a.activeDiscKey() != "peer/d_mirror2" || !tt.HasText("联调记录二") {
+		t.Fatalf("switching mirror group chat failed: active=%q", a.activeDiscKey())
 	}
 }
 
@@ -222,80 +211,68 @@ func TestGroupChatWorkersFoldAndWaitingReveal(t *testing.T) {
 	}
 }
 
-// TestGroupChatRightPanelMutualExclusion 验证群聊详情栏与工作区右侧文件栏双向互斥：
-// 渲染期绝不偷改 ui.json 里的 FilesPanels，且纯只读兜底确保不会同屏双右栏；用户显式点击详情栏按钮才关闭文件栏。
+// TestGroupChatRightPanelMutualExclusion 验证独立群聊详情栏默认展开、开关持久化且不与工作区右侧文件栏冲突：
+// 1. 新窗口默认展开详情栏（DiscPanelHidden == false）；
+// 2. 即使所属工作区的文件栏开着，切到群聊后文件栏隐藏、群聊详情栏可自由开关，且绝不改写工作区的 FilesPanels 持久化状态。
 func TestGroupChatRightPanelMutualExclusion(t *testing.T) {
 	a := previewApp(t)
 	offlineClient(t, a)
 	previewDiscussion(a)
-	a.openDiscTab("fp/d_1")
-	w := a.workspace(a.selected)
-	a.disc.panel = true
-
-	// 打开工作区右侧文件栏应自动关闭群聊详情栏
+	if fresh := newHostApp(a.c, t.TempDir()); !fresh.disc.panel {
+		t.Fatal("newHostApp should default group chat detail panel to open")
+	}
+	w := a.workspace("w5")
 	a.setFilesPanel(w.ProjectID, true)
-	if a.disc.panel {
-		t.Fatal("opening files panel did not close group chat detail panel")
-	}
-
-	// 即便 b.panel 在外部状态为 true，渲染期也不得偷改持久化的 FilesPanels，且详情栏不与文件栏同屏出现
+	a.openDiscTab("fp/d_1")
 	a.disc.panel = true
+
 	tt := newPreviewTester(a, true)
-	if !a.filesPanelOpen() {
-		t.Fatal("render pass unexpectedly persisted files panel closed")
+	if a.filesPanelOpen() {
+		t.Fatal("workspace files panel must stay closed while viewing standalone group chat")
 	}
-	// 显式点击群聊详情按钮（关→开）：重新打开时才关闭文件栏
-	a.disc.panel = false
+	if !tt.HasText("搜索这个讨论") {
+		t.Fatal("default-open group chat detail panel missing")
+	}
+	if err := tt.Click("隐藏详情"); err != nil {
+		t.Fatalf("click hide disc-panel failed: %v", err)
+	}
 	settle(tt)
+	if a.disc.panel || !a.state.DiscPanelHidden {
+		t.Fatalf("hiding group chat detail panel did not persist: panel=%v hidden=%v", a.disc.panel, a.state.DiscPanelHidden)
+	}
 	if err := tt.Click("显示详情"); err != nil {
-		t.Fatalf("click disc-panel failed: %v", err)
+		t.Fatalf("click show disc-panel failed: %v", err)
 	}
 	settle(tt)
-	if !a.disc.panel || a.filesPanelOpen() {
-		t.Fatalf("explicitly opening disc detail did not toggle cleanly: discPanel=%v filesOpen=%v", a.disc.panel, a.filesPanelOpen())
+	if !a.disc.panel || a.state.DiscPanelHidden || !tt.HasText("搜索这个讨论") {
+		t.Fatalf("opening group chat detail panel failed: panel=%v hidden=%v", a.disc.panel, a.state.DiscPanelHidden)
+	}
+	if !a.state.FilesPanels[w.ProjectID] {
+		t.Fatal("viewing group chat unexpectedly cleared workspace FilesPanels state")
 	}
 }
 
-// TestGroupChatOpenWorkerSplitsSideBySide 验证从群聊 Tab 点「打开终端」时：
-// 即使工作区中已有多个终端与已打开文件，左栏仍保留当前群聊 Tab，右栏激活目标终端；Parked 终端回退普通打开。
+// TestGroupChatOpenWorkerSplitsSideBySide 验证从群聊点「打开终端」时直接切到目标后台 worker 终端，不强行分屏。
 func TestGroupChatOpenWorkerSplitsSideBySide(t *testing.T) {
 	a := previewApp(t)
 	offlineClient(t, a)
 	previewDiscussion(a)
-	a.openDiscTab("fp/d_1") // 宿主工作区 w5
+	a.openDiscTab("fp/d_1")
 	w := a.workspace("w5")
 	w.Terminals = append(w.Terminals,
 		terminalInfo{
 			ID: "t_worker_split_1", WorkspaceID: "w5", Agent: "claude", Title: "Claude 方案", Running: true,
 			DiscussionID: "fp/d_1", DiscussionTitle: "重做登录流程", MemberName: "Claude 方案",
 		},
-		terminalInfo{
-			ID: "t_worker_split_2", WorkspaceID: "w5", Agent: "codex", Title: "Codex 审查", Running: true,
-			DiscussionID: "fp/d_1", DiscussionTitle: "重做登录流程", MemberName: "Codex 审查",
-		},
-		terminalInfo{
-			ID: "t_worker_parked", WorkspaceID: "w5", Agent: "claude", Title: "休眠终端", Parked: true,
-			DiscussionID: "fp/d_1", DiscussionTitle: "重做登录流程", MemberName: "历史",
-		},
 	)
-	// 同时挂一个已打开文件 Tab，验证左栏不会被文件或第二个终端顶掉
-	fv := a.filesFor(w)
-	fv.docs = []*fileDoc{{fileDocument: &fileDocument{path: w.Path + "/README.md", started: true}}}
-	a.syncColumns(w)
-	if a.splitShown() {
-		t.Fatal("expected single column before opening worker terminal")
-	}
+	a.indexWorkspaces()
 
 	a.openDiscWorkerTerminal("w5", "t_worker_split_1")
-	a.syncColumns(w)
-	if !a.splitShown() || len(a.cols) != 2 {
-		t.Fatalf("expected side-by-side split, split=%v cols=%d", a.splitShown(), len(a.cols))
+	if a.selected != "w5" || a.activeTerm["w5"] != "t_worker_split_1" {
+		t.Fatalf("openDiscWorkerTerminal selected=%q activeTerm=%q, want w5 / t_worker_split_1", a.selected, a.activeTerm["w5"])
 	}
-	if a.cols[0].active != discTabKey("fp/d_1") {
-		t.Fatalf("left pane active = %q, want %q (group chat tab must stay visible)", a.cols[0].active, discTabKey("fp/d_1"))
-	}
-	if a.cols[1].active != "t_worker_split_1" {
-		t.Fatalf("right pane active = %q, want t_worker_split_1", a.cols[1].active)
+	if a.splitShown() {
+		t.Fatal("opening worker terminal from group chat should not force split view")
 	}
 }
 
@@ -464,7 +441,7 @@ func TestPreviewGroupChatInWorkspace(t *testing.T) {
 	for _, dark := range []bool{true, false} {
 		suffix := map[bool]string{true: "dark", false: "light"}[dark]
 
-		// 场景 1：工作区侧栏置顶「草稿 + 群聊」，项目下折叠群聊后台终端，右侧主区为群聊 Tab
+		// 场景 1：工作区侧栏置顶「草稿 + 群聊」，右侧主区为独立单顶栏群聊视图（默认展开右侧详情栏，顶栏无 ×）
 		a := previewApp(t)
 		offlineClient(t, a)
 		previewDiscussion(a)
@@ -479,10 +456,10 @@ func TestPreviewGroupChatInWorkspace(t *testing.T) {
 		}
 		a.indexWorkspaces()
 		a.openDiscTab("fp/d_1")
-		a.disc.panel = false
+		a.disc.panel = true
 		savePNG(t, newPreviewTester(a, dark), "groupchat-workspace-"+suffix+".png")
 
-		// 场景 2：同一工作区内「群聊 Tab | 后台终端（含顶部回跳条）」左右分屏
+		// 场景 2：从群聊点「打开终端」切到后台 worker 终端（顶部保留一键返回群聊的托管条）
 		b := previewApp(t)
 		offlineClient(t, b)
 		previewDiscussion(b)
@@ -497,11 +474,205 @@ func TestPreviewGroupChatInWorkspace(t *testing.T) {
 		}
 		b.indexWorkspaces()
 		b.openDiscTab("fp/d_1")
-		b.disc.panel = false
-		w5 := b.workspace("w5")
-		b.syncColumns(w5)
 		b.openDiscWorkerTerminal("w5", "t_gc_w5")
-		b.panes[1] = &termView{id: "t_gc_w5", term: previewShell(t)}
-		savePNG(t, newPreviewTester(b, dark), "groupchat-split-"+suffix+".png")
+		b.panes[0] = &termView{id: "t_gc_w5", term: previewShell(t)}
+		savePNG(t, newPreviewTester(b, dark), "groupchat-worker-"+suffix+".png")
+
+		// 场景 3：群聊 Tab 打开右侧详情栏，滚动展示单选/执行卡与成员列表
+		p := previewApp(t)
+		offlineClient(t, p)
+		previewDiscussion(p)
+		p.chatDir = "/Users/x/Chat"
+		p.indexWorkspaces()
+		p.openDiscTab("fp/d_1")
+		p.disc.quote = ""
+		p.disc.panel = true
+		p.disc.reveal = "m5"
+		tp := newPreviewTester(p, dark)
+		for range 3 {
+			tp.Frame()
+		}
+		savePNG(t, tp, "groupchat-panel-choices-"+suffix+".png")
+
+		// 场景 4：多 @ 并行执行卡 + 实时进度行 + 展开过程时间线
+		mp := previewApp(t)
+		offlineClient(t, mp)
+		previewDiscussion(mp)
+		mp.chatDir = "/Users/x/Chat"
+		mp.indexWorkspaces()
+		mp.openDiscTab("fp/d_1")
+		mp.disc.quote = ""
+		mp.disc.panel = true
+		mp.disc.targets = []string{"mb1", "mb2"}
+		now := time.Now()
+		s1, e1 := now.Add(-42*time.Second), now.Add(-14*time.Second)
+		s2 := now.Add(-18 * time.Second)
+		mp.disc.d.msgs = append(mp.disc.d.msgs, discMessage{
+			ID: "m12", Seq: 12, Kind: "user", Target: "mb1", TargetName: "Claude 方案", Execution: "x12a",
+			Targets: []discTargetRef{
+				{ID: "mb1", Name: "Claude 方案", Execution: "x12a"},
+				{ID: "mb2", Name: "Codex 审查", Execution: "x12b"},
+			},
+			Body: "两位分别从交互和安全性评估一下登录态刷新方案。", CreatedAt: now.Add(-45 * time.Second),
+		})
+		mp.disc.d.execs["x12a"] = discExec{ID: "x12a", Member: "mb1", Message: "m12", State: "done", Agent: "claude", WorkspaceLabel: "Skill/main", TaskID: "k9", Worker: "t9", Terminal: true, StartedAt: &s1, EndedAt: &e1, TraceCount: 4}
+		mp.disc.d.execs["x12b"] = discExec{ID: "x12b", Member: "mb2", Message: "m12", State: "running", Agent: "codex", WorkspaceLabel: "Skill/feat-login", TaskID: "k2", Worker: "t5", Terminal: true, StartedAt: &s2}
+		mp.disc.d.progress = map[string]discProgress{
+			"x12b": {Tool: "shell", ToolInput: "go test ./internal/store ./internal/daemon", Subagents: 1},
+		}
+		mp.disc.traceOpen = map[string]bool{"x12a": true}
+		mp.disc.traceAt = map[string]time.Time{"x12a": now}
+		mp.disc.traceData = map[string]discExecTrace{
+			"x12a": {
+				ExecID: "x12a", EventCount: 4, Finalized: true,
+				Summary: discExecTraceSummary{Tools: 2, Commands: 1, Web: 1, Events: []discExecTraceEvent{
+					{Kind: "tool", Name: "Read", Detail: "internal/app/login.go", Count: 2},
+					{Kind: "cli", Name: "shell", Detail: "go test ./internal/app -run TestLogin"},
+					{Kind: "search", Name: "search", Detail: "macOS Keychain kSecAttrAccessible"},
+				}},
+			},
+		}
+		mp.disc.reveal = "m12"
+		tmp := newPreviewTester(mp, dark)
+		for range 3 {
+			tmp.Frame()
+		}
+		savePNG(t, tmp, "groupchat-panel-progress-"+suffix+".png")
+	}
+}
+
+// TestGroupChatPollHostSwitchVanishedAndMemberMenu 覆盖代码审查发现的回归路径：
+// 1. 窗口轮询刷新工作区快照不得把当前群聊切回第一个工作区；
+// 2. 切换主机不把 disc:<key> 写入 ui.json；
+// 3. 完整讨论列表确认房间消失时关闭对应页、清理缓存与订阅，而归档房间保持可读；
+// 4. 远端 worker 托管条不展示回跳本机按钮；
+// 5. 窄窗口详情栏关闭按钮持久化 DiscPanelHidden；
+// 6. 详情栏成员「更多」菜单在指针移入弹出项后保持打开可点。
+func TestGroupChatPollHostSwitchVanishedAndMemberMenu(t *testing.T) {
+	home := t.TempDir()
+	a := previewApp(t)
+	offlineClient(t, a)
+	a.home = home
+	previewDiscussion(a)
+	a.selected = "w5"
+	a.state.Selected = "w5"
+	a.state.LastWorkspace = "w5"
+	a.openDiscTab("fp/d_1")
+
+	// 1. 模拟一次正常轮询刷新：selected 必须保持在 disc:fp/d_1
+	a.apply(slices.Clone(a.projects), slices.Clone(a.workspaces))
+	if a.selected != discTabKey("fp/d_1") {
+		t.Fatalf("apply poll kicked group chat back to %q, want %q", a.selected, discTabKey("fp/d_1"))
+	}
+
+	// 2. 切换主机不得把 disc: 写入磁盘 ui.json
+	v := newHostViews(a)
+	remote := previewApp(t)
+	offlineClient(t, remote)
+	v.add("h_remote", remote)
+	v.show("h_remote")
+	uiPath := filepath.Join(home, "ui.json")
+	var raw []byte
+	var err error
+	for range 40 {
+		raw, err = os.ReadFile(uiPath)
+		if err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("read ui.json: %v", err)
+	}
+	if strings.Contains(string(raw), `"disc:`) {
+		t.Fatalf("host switch persisted disc route to ui.json: %s", raw)
+	}
+	v.show(localHostID)
+
+	// 3. 归档房间留在列表中时可继续阅读；完整列表确认房间消失时退出独立页并清缓存与订阅
+	archivedList := slices.Clone(a.disc.list)
+	archivedList[0].Status = "archived"
+	a.applyDiscussions(&discPoll{list: &discList{Seq: 10, Items: archivedList}})
+	if a.selected != discTabKey("fp/d_1") {
+		t.Fatalf("archiving active room unexpectedly closed group chat: selected=%q", a.selected)
+	}
+	a.applyDiscussions(&discPoll{list: &discList{Seq: 11, Items: []discSummary{}}})
+	if a.selected != "w5" {
+		t.Fatalf("vanished room should return to lastWS w5, got %q", a.selected)
+	}
+	if key, _ := a.wantedDisc(); key != "" {
+		t.Fatalf("vanished room kept wantedDisc=%q", key)
+	}
+	if a.disc.details["fp/d_1"] != nil {
+		t.Fatal("vanished room kept stale cached detail")
+	}
+
+	// 4. 远端视图上的 worker 托管条不显示「打开群聊」按钮
+	remoteTerm := terminalInfo{ID: "t_rem_worker", DiscussionID: "peer/fp", DiscussionTitle: "远端群", MemberName: "Codex"}
+	rt := newTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() { remote.discTerminalBar(c, nil, remoteTerm) })
+	}, 720, 120)
+	settle(rt)
+	if rt.HasText("打开群聊") {
+		t.Fatal("remote discTerminalBar should not show local jump button")
+	}
+
+	// 5. 窄窗口详情栏内点关闭会持久化 DiscPanelHidden=true
+	a2 := previewApp(t)
+	offlineClient(t, a2)
+	a2.home = t.TempDir()
+	previewDiscussion(a2)
+	a2.openDiscTab("fp/d_1")
+	a2.disc.panel = true
+	a2.state.DiscPanelHidden = false
+	nt := newTester(func(c *ui.Context) {
+		a2.build(c)
+	}, 900, 560)
+	settle(nt)
+	if err := nt.Click("关闭"); err != nil {
+		t.Fatalf("click compact panel close failed: %v", err)
+	}
+	settle(nt)
+	if a2.disc.panel || !a2.state.DiscPanelHidden {
+		t.Fatalf("compact close did not persist: panel=%v hidden=%v", a2.disc.panel, a2.state.DiscPanelHidden)
+	}
+	for range 40 {
+		if _, err := os.Stat(filepath.Join(a2.home, "ui.json")); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// 6. 详情栏成员行「更多」菜单在指针移到菜单项后仍保持打开
+	a3 := previewApp(t)
+	offlineClient(t, a3)
+	previewDiscussion(a3)
+	a3.openDiscTab("fp/d_1")
+	a3.disc.panel = true
+	mt := newTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() { a3.discPanel(c, a3.disc.d, false) })
+	}, 280, 760)
+	settle(mt)
+	memRect, ok := mt.Find("Codex 审查")
+	if !ok {
+		t.Fatal("member row not found in detail panel")
+	}
+	mt.Move(memRect.X+memRect.W/2, memRect.Y+memRect.H/2)
+	settle(mt)
+	memMore, ok := mt.Find("更多")
+	if !ok {
+		t.Fatal("expected member more button on hover")
+	}
+	mt.ClickAt(memMore.X+memMore.W/2, memMore.Y+memMore.H/2)
+	settle(mt)
+	rmRect, ok := mt.Find("移除成员…")
+	if !ok {
+		t.Fatal("member more menu did not open")
+	}
+	// 指针移出成员行到菜单项上，菜单不得消失
+	mt.Move(rmRect.X+rmRect.W/2, rmRect.Y+rmRect.H/2)
+	settle(mt)
+	if _, ok := mt.Find("移除成员…"); !ok {
+		t.Fatal("member more menu vanished when moving pointer onto menu item")
 	}
 }

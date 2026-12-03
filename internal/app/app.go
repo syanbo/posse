@@ -1100,14 +1100,14 @@ func (a *app) apply(ps []project, ws []workspace) {
 			a.sectionsOpen[p.ID] = &open
 		}
 	}
-	// 只在选中的工作区被删掉时换到第一个；任务、历史、手机、设置和尚未建盘的虚拟草稿页不是工作区，要保留
+	// 只在选中的工作区被删掉时换到第一个；任务、历史、手机、设置、群聊和尚未建盘的虚拟草稿页不是工作区，要保留
 	if a.selected == chatVirtualID {
 		if w := a.chatWorkspace(); w != nil {
 			a.selected = w.ID
 		} else if !a.scratchPinned() && len(ws) > 0 {
 			a.selected, a.revealSel = ws[0].ID, true
 		}
-	} else if !isBoard(a.selected) && a.workspace(a.selected) == nil && len(ws) > 0 {
+	} else if !isBoard(a.selected) && !isDiscKey(a.selected) && a.workspace(a.selected) == nil && len(ws) > 0 {
 		a.selected, a.revealSel = ws[0].ID, true
 	}
 	a.migratePanels()
@@ -1523,7 +1523,7 @@ func (a *app) closeTab(m locales.Messages) {
 		a.closeSkillDocument(a.skills.reader.path)
 		return
 	}
-	if isBoard(a.selected) {
+	if isBoard(a.selected) || isDiscKey(a.selected) {
 		a.closeBoard()
 		return
 	}
