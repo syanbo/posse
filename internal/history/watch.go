@@ -25,6 +25,8 @@ func WatchDirs(home string) []string {
 	add(filepath.Join(home, ".cursor", "projects"))
 	add(filepath.Join(home, ".cursor", "chats"))
 	add(filepath.Join(home, ".grok", "sessions"))
+	add(filepath.Join(home, ".grok", "agent-host", "projects"))
+	add(filepath.Join(home, ".grok", "agent-host", "sessions"))
 	for _, app := range antigravityApps {
 		add(filepath.Join(home, ".gemini", app, "brain"))
 	}

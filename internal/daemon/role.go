@@ -328,7 +328,7 @@ func (d *Daemon) roleReorder(_ context.Context, raw json.RawMessage) (any, error
 func (d *Daemon) pickPresetAgent(prefer ...string) string {
 	enabled := d.enabledAgents()
 	installedKnown := d.installedAgents() != nil
-	order := append(append([]string(nil), prefer...), "claude", "codex", "antigravity", "cursor", "grok")
+	order := append(append([]string(nil), prefer...), "claude", "codex", "antigravity", "grok")
 	for _, name := range order {
 		if !agent.CanJoinDiscussion(name) {
 			continue
@@ -365,7 +365,7 @@ var starterRolePresets = []rolePresetSeed{
 	{
 		nameEN: "Frontend",
 		descEN: "Implement UI layouts, interactions, and styling following the repository design conventions.",
-		prefer: []string{"claude", "antigravity", "cursor"},
+		prefer: []string{"claude", "antigravity", "grok"},
 		perm:   store.RolePermAsk,
 		color:  1,
 	},
@@ -435,7 +435,7 @@ func (d *Daemon) rolePresets(_ context.Context, raw json.RawMessage) (any, error
 				case 0:
 					templates[i].Agent = d.pickPresetAgent("claude", "antigravity", "codex")
 				case 1:
-					templates[i].Agent = d.pickPresetAgent("claude", "antigravity", "cursor")
+					templates[i].Agent = d.pickPresetAgent("claude", "antigravity", "grok")
 				case 2:
 					templates[i].Agent = d.pickPresetAgent("codex", "claude", "antigravity")
 				default:

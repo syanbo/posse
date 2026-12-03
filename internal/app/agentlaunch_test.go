@@ -66,20 +66,19 @@ func sampleClaudeCatalog() agent.ModelList {
 	}
 }
 
-func sampleCursorCatalog() agent.ModelList {
-	raw := agent.ModelList{
-		Agent: "cursor",
+func sampleGrokCatalog() agent.ModelList {
+	return agent.ModelList{
+		Agent:        "grok",
+		Source:       "cache",
+		DefaultModel: "grok-4.7",
+		Efforts:      []string{"low", "medium", "high", "xhigh"},
+		SupportsFast: true,
 		Models: []agent.ModelOption{
-			{ID: "opus-4.6-thinking", Label: "Claude 4.6 Opus (Thinking)", Default: true},
-			{ID: "opus-4.6-high-thinking", Label: "Claude 4.6 Opus (High Thinking)"},
-			{ID: "opus-4.6-high-thinking-fast", Label: "Claude 4.6 Opus (High Thinking Fast)"},
-			{ID: "gpt-5.4-low", Label: "GPT-5.4 Low"},
-			{ID: "gpt-5.4-high", Label: "GPT-5.4 High"},
-			{ID: "gpt-5.4-high-fast", Label: "GPT-5.4 High Fast"},
+			{ID: "grok-4.7", Label: "Grok 4.7", Default: true, Efforts: []string{"low", "medium", "high", "xhigh"}, SupportsFast: true},
+			{ID: "gpt-5.4", Label: "GPT-5.4", Efforts: []string{"low", "high"}, SupportsFast: true},
+			{ID: "grok-4.6", Label: "Grok 4.6", Efforts: []string{"low", "high"}, SupportsFast: false},
 		},
 	}
-	raw.Groups = agent.GroupCursorModels(raw.Models)
-	return raw
 }
 
 func TestAgentLaunchStateCloneRace(t *testing.T) {
@@ -139,10 +138,10 @@ func TestAgentLaunchStateCloneRace(t *testing.T) {
 	}
 }
 
-func TestAgentLaunchCursorColdStartPref(t *testing.T) {
+func TestAgentLaunchGrokFastAndEffortPref(t *testing.T) {
 	a := &app{
 		modelCatalogs: map[string]agent.ModelList{
-			"cursor": sampleCursorCatalog(),
+			"grok": sampleGrokCatalog(),
 		},
 	}
 	pref := agentLaunchPref{}
@@ -152,8 +151,8 @@ func TestAgentLaunchCursorColdStartPref(t *testing.T) {
 			anchor := ui.Box(c.Key("anchor")).Size(120, 28)
 			if open {
 				a.agentLaunchOverlay(c, anchor, agentLaunchPanelOpts{
-					key:        "cursor-test",
-					agent:      "cursor",
+					key:        "grok-test",
+					agent:      "grok",
 					pref:       &pref,
 					showPrompt: false,
 					onEscape:   func() { open = false },
@@ -163,7 +162,7 @@ func TestAgentLaunchCursorColdStartPref(t *testing.T) {
 	}, 800, 600)
 	tt.Frame()
 	if err := tt.Click("GPT-5.4"); err != nil {
-		t.Fatalf("click cursor group: %v (texts=%v)", err, tt.Texts())
+		t.Fatalf("click grok model: %v (texts=%v)", err, tt.Texts())
 	}
 	if err := tt.Click("High"); err != nil {
 		t.Fatalf("click high: %v (texts=%v)", err, tt.Texts())
@@ -171,31 +170,27 @@ func TestAgentLaunchCursorColdStartPref(t *testing.T) {
 	if err := tt.Click("快速"); err != nil {
 		t.Fatalf("click fast: %v (texts=%v)", err, tt.Texts())
 	}
-	if pref.Model != "gpt-5.4-high-fast" {
-		t.Fatalf("stored Cursor pref.Model = %q, want gpt-5.4-high-fast", pref.Model)
+	if pref.Model != "gpt-5.4" || pref.Effort != "high" || pref.Fast == nil || !*pref.Fast {
+		t.Fatalf("stored Grok pref = %+v", pref)
 	}
-	if pref.Fast == nil || !*pref.Fast || pref.Effort != "high" {
-		t.Fatalf("stored Cursor pref = %+v", pref)
+	// 切到不支持 fast 的模型时自动清掉 Fast
+	if err := tt.Click("Grok 4.6"); err != nil {
+		t.Fatalf("click grok-4.6: %v (texts=%v)", err, tt.Texts())
 	}
-	// 切到不支持 fast 的 Low 档位时，自动清掉 Fast 并落盘真实变体 ID
-	if err := tt.Click("Low"); err != nil {
-		t.Fatalf("click low: %v (texts=%v)", err, tt.Texts())
+	if pref.Model != "grok-4.6" || pref.Fast != nil {
+		t.Fatalf("after switching to non-fast model: pref = %+v", pref)
 	}
-	if pref.Model != "gpt-5.4-low" || pref.Fast != nil {
-		t.Fatalf("after switching to Low: pref = %+v", pref)
-	}
-	// 切回 High + Fast 后模拟冷启动
-	if err := tt.Click("High"); err != nil {
+	// 切回 GPT-5.4 + High + Fast，模拟重启冷启动（未拉取模型目录）仍保留完整启动参数
+	if err := tt.Click("GPT-5.4"); err != nil {
 		t.Fatal(err)
 	}
 	if err := tt.Click("快速"); err != nil {
 		t.Fatal(err)
 	}
-	// 模拟重启冷启动（未拉取模型目录），一键直启必须直接传出真实变体 ID，绝不传合成组 ID
 	a.modelCatalogs = nil
-	lm := a.resolvedPrefModel("cursor", pref)
-	if lm.Name != "gpt-5.4-high-fast" || lm.Effort != "" || lm.Fast != nil {
-		t.Fatalf("cold-start Cursor LaunchModel = %+v, want {Name: gpt-5.4-high-fast}", lm)
+	lm := a.resolvedPrefModel("grok", pref)
+	if lm.Name != "gpt-5.4" || lm.Effort != "high" || lm.Fast == nil || !*lm.Fast {
+		t.Fatalf("cold-start Grok LaunchModel = %+v", lm)
 	}
 }
 
@@ -1069,7 +1064,7 @@ func TestAgentLaunchReviewRegressions(t *testing.T) {
 		}
 	})
 
-	// 9. Stage 4 P1-1: 默认模型按 catalog.DefaultModel 判定档位与快速能力（Haiku 隐藏且裁切；Cursor 默认组显示并解析真实变体）
+	// 9. Stage 4 P1-1: 默认模型按 catalog.DefaultModel 判定档位与快速能力（Haiku 隐藏且裁切；Grok 默认模型支持档位与快速）
 	t.Run("default-model-uses-catalog-default-capabilities", func(t *testing.T) {
 		a := previewApp(t)
 		a.home = t.TempDir()
@@ -1083,11 +1078,11 @@ func TestAgentLaunchReviewRegressions(t *testing.T) {
 				{ID: "claude-haiku-5-5", Label: "Haiku 5.5", Default: true, Efforts: nil, SupportsFast: false},
 			},
 		}
-		cursorCat := sampleCursorCatalog()
-		cursorCat.DefaultModel = "gpt-5.4"
+		grokCat := sampleGrokCatalog()
+		grokCat.DefaultModel = "gpt-5.4"
 		a.modelCatalogs = map[string]agent.ModelList{
 			"claude": haikuCat,
-			"cursor": cursorCat,
+			"grok":   grokCat,
 		}
 		// 9a. Claude 默认 Haiku：界面不显示思考深度与快速芯片，即使残留 effort/fast 也会在启动解析时裁掉
 		var claudePref agentLaunchPref
@@ -1108,23 +1103,23 @@ func TestAgentLaunchReviewRegressions(t *testing.T) {
 			t.Fatalf("default Haiku should drop unsupported effort/fast on launch, got %+v", m)
 		}
 
-		// 9b. Cursor 默认 gpt-5.4 组：界面应显示档位与快速芯片，并解析出真实变体 ID
-		var cursorPref agentLaunchPref
-		ttCur := newTester(func(ctx *ui.Context) {
+		// 9b. Grok 默认 gpt-5.4：界面应显示档位与快速芯片，且开启快速时带出默认模型名
+		var grokPref agentLaunchPref
+		ttGrok := newTester(func(ctx *ui.Context) {
 			anchor := ui.Box(ctx).Size(40, 20)
 			a.agentLaunchOverlay(ctx, anchor, agentLaunchPanelOpts{
-				key:        "s4-cursor",
-				agent:      "cursor",
-				pref:       &cursorPref,
+				key:        "s4-grok",
+				agent:      "grok",
+				pref:       &grokPref,
 				showPrompt: true,
 			})
 		}, 900, 600)
-		ttCur.Frame()
-		if !ttCur.HasText("High") || !ttCur.HasText("快速") {
-			t.Fatal("default Cursor group should show effort and fast controls")
+		ttGrok.Frame()
+		if !ttGrok.HasText("High") || !ttGrok.HasText("快速") {
+			t.Fatal("default Grok model should show effort and fast controls")
 		}
-		if m := a.resolvedPrefModel("cursor", agentLaunchPref{Effort: "high", Fast: boolPtr(true)}); m.Name != "gpt-5.4-high-fast" || m.Effort != "" || m.Fast != nil {
-			t.Fatalf("default Cursor group override resolved to %+v, want gpt-5.4-high-fast", m)
+		if m := a.resolvedPrefModel("grok", agentLaunchPref{Effort: "high", Fast: boolPtr(true)}); m.Name != "gpt-5.4" || m.Effort != "high" || m.Fast == nil || !*m.Fast {
+			t.Fatalf("default Grok override resolved to %+v, want gpt-5.4 high fast", m)
 		}
 	})
 
@@ -1200,19 +1195,19 @@ func TestAgentLaunchReviewRegressions(t *testing.T) {
 		}
 	})
 
-	// 12. Stage 4 Round 2 P1-2 & P2-2: Cursor 默认组点选档位/快速持久化真实变体支持冷启动；点「默认」行清空档位与快速
-	t.Run("cursor-default-override-cold-start-and-default-row-reset", func(t *testing.T) {
+	// 12. Grok 默认模型点选档位与快速后正确保留与解析
+	t.Run("grok-default-override-and-resolve", func(t *testing.T) {
 		a := previewApp(t)
 		a.home = t.TempDir()
-		cursorCat := sampleCursorCatalog()
-		cursorCat.DefaultModel = "gpt-5.4"
-		a.modelCatalogs = map[string]agent.ModelList{"cursor": cursorCat}
+		grokCat := sampleGrokCatalog()
+		grokCat.DefaultModel = "gpt-5.4"
+		a.modelCatalogs = map[string]agent.ModelList{"grok": grokCat}
 		var saved agentLaunchPref
 		tt := newTester(func(ctx *ui.Context) {
 			anchor := ui.Box(ctx).Size(40, 20)
 			a.agentLaunchOverlay(ctx, anchor, agentLaunchPanelOpts{
-				key:        "s4-r2-cursor",
-				agent:      "cursor",
+				key:        "s4-r2-grok",
+				agent:      "grok",
 				pref:       &saved,
 				showPrompt: true,
 			})
@@ -1226,21 +1221,8 @@ func TestAgentLaunchReviewRegressions(t *testing.T) {
 			t.Fatal(err)
 		}
 		tt.Frame()
-		if saved.Model != "gpt-5.4-high-fast" {
-			t.Fatalf("expected real variant ID persisted for cold start, got %+v", saved)
-		}
-		// 模拟新开窗口冷启动（modelCatalogs 为空）：一键直启必须解析出真实变体 ID
-		cold := &app{}
-		if got := cold.resolvedPrefModel("cursor", saved); got.Name != "gpt-5.4-high-fast" {
-			t.Fatalf("cold start resolved %+v, want gpt-5.4-high-fast", got)
-		}
-		// 再点列表中的「默认」行：应与手机端一致清空模型、档位与快速覆写
-		if err := tt.Click("默认"); err != nil {
-			t.Fatal(err)
-		}
-		tt.Frame()
-		if !saved.isEmpty() {
-			t.Fatalf("clicking Cursor Default row should clear model/effort/fast, got %+v", saved)
+		if got := a.resolvedPrefModel("grok", saved); got.Name != "gpt-5.4" || got.Effort != "high" || got.Fast == nil || !*got.Fast {
+			t.Fatalf("resolved %+v, want gpt-5.4 high fast", got)
 		}
 	})
 
@@ -1274,11 +1256,11 @@ func TestPreviewAgentLaunch(t *testing.T) {
 		a := previewApp(t)
 		a.modelCatalogs = map[string]agent.ModelList{
 			"claude": sampleClaudeCatalog(),
-			"cursor": sampleCursorCatalog(),
+			"grok":   sampleGrokCatalog(),
 		}
 		a.state.AgentLaunch = map[string]agentLaunchPref{
 			"claude": {Model: "claude-opus-5-5", ModelLabel: "Opus 5.5", Effort: "high", Fast: boolPtr(true)},
-			"cursor": {Model: "gpt-5.4-high-fast", ModelLabel: "GPT-5.4", Effort: "high", Fast: boolPtr(true)},
+			"grok":   {Model: "gpt-5.4", ModelLabel: "GPT-5.4", Effort: "high", Fast: boolPtr(true)},
 		}
 		tt := newPreviewTester(a, dark)
 		if err := tt.Click("新建终端"); err != nil {
@@ -1300,11 +1282,11 @@ func TestPreviewAgentLaunch(t *testing.T) {
 		a2.selected = a2.workspaces[0].ID
 		a2.modelCatalogs = map[string]agent.ModelList{
 			"claude": sampleClaudeCatalog(),
-			"cursor": sampleCursorCatalog(),
+			"grok":   sampleGrokCatalog(),
 		}
 		a2.state.AgentLaunch = map[string]agentLaunchPref{
 			"claude": {Model: "claude-opus-5-5", ModelLabel: "Opus 5.5", Effort: "high", Fast: boolPtr(true)},
-			"cursor": {Model: "gpt-5.4-high-fast", ModelLabel: "GPT-5.4", Effort: "high", Fast: boolPtr(true)},
+			"grok":   {Model: "gpt-5.4", ModelLabel: "GPT-5.4", Effort: "high", Fast: boolPtr(true)},
 		}
 		tt2 := newPreviewTester(a2, dark)
 		if err := tt2.RightClick("启动 Claude"); err != nil {

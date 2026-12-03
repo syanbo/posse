@@ -59,7 +59,7 @@ class ToolEvent {
     failed: j['failed'] as bool? ?? false,
   );
 
-  /// grok、cursor 的会话文件没有时间。
+  /// grok 的会话文件没有时间。
   final DateTime? at;
   final String skill;
   final String server;

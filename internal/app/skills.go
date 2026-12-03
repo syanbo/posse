@@ -646,7 +646,7 @@ func (a *app) skillAgentRow(c *ui.Context, sk skills.Skill, ag skills.Agent, o s
 				}
 				ui.Text(c, skillStateText(m, st.State)).FontSize(fsSmall).TextColor(color)
 				if st.Inferred && st.State != skills.Unseen {
-					ui.Text(c, m.SkillsInferred()).FontSize(fsSmall).TextColor(colors(t).faint).Tooltip(m.SkillsCursorInferredTip())
+					ui.Text(c, m.SkillsInferred()).FontSize(fsSmall).TextColor(colors(t).faint).Tooltip(m.McpInferredTip())
 				}
 			})
 			if why := skillWhy(m, st); why != "" {

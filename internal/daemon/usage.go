@@ -25,14 +25,14 @@ import (
 //     看一眼 Claude 自己的缓存（~/.claude.json）：看 /usage 只更新缓存、不触发 Stop，之后 statusLine 会跑
 //   - Codex：Stop、PostToolUse 时读会话文件末尾的 rate_limits；启动、Stop 和打开详情时
 //     直接查 ChatGPT 的额度及重置卡，至少隔 codexAskEvery
-//   - Grok：标题变化时增量读它的日志
-//   - Cursor：启动时和 stop 时向 Cursor 查一次，至少隔 cursorEvery
+//   - Grok：标题变化时增量读 1.x 的日志；用 cursor.com 账号登录的 2.x 在启动和标题变化时向 Cursor 查一次，
+//     至少隔 grokCloudEvery
 //   - Antigravity：检测到 agy 时和回合完成后用 agy /usage 查询，至少隔 antigravityEvery
 //   - 界面点刷新（usage.refresh）时各家都马上取一次，不管间隔
 //   - 设置页整个关掉（usage.json 的 off）后以上都不做，读数也不给界面和手机；
 //     设置里关掉的 agent（agents.json 的 disabled）同样不读不查、不给读数，重新打开时像启动时一样取一次
 const (
-	cursorEvery      = 5 * time.Minute
+	grokCloudEvery   = 5 * time.Minute
 	claudeCacheEvery = 5 * time.Second
 	codexAskEvery    = time.Minute
 	grokEvery        = 3 * time.Second
@@ -50,9 +50,8 @@ type usageState struct {
 	codexAt            map[string]time.Time // 按会话文件
 	claudeMod          time.Time            // 上次读 Claude 缓存时文件的修改时间
 	claudeAt           time.Time            // statusLine 上报时上次看缓存的时间
-	cursorAt           time.Time
-	cursorBusy         bool
-	cursorDenied       bool // 读钥匙串要弹授权窗：本次常驻进程运行期间不再试
+	grokCloudAt        time.Time
+	grokCloudBusy      bool
 	codexAskAt         time.Time
 	codexPending       chan struct{}
 	codexError         string
@@ -65,7 +64,7 @@ type usageState struct {
 type usageStatus struct {
 	Usages       []usage.Usage `json:"usages"`
 	Off          bool          `json:"off"`
-	CursorOff    bool          `json:"cursorOff"`
+	GrokCloudOff bool          `json:"cursorOff"` // 键名沿用合并前的 cursorOff
 	CodexOff     bool          `json:"codexOff"`
 	CodexError   string        `json:"codexError,omitempty"`
 	CodexReading bool          `json:"codexReading,omitempty"`
@@ -79,7 +78,7 @@ func (d *Daemon) openUsage() {
 	go d.usageStart()
 }
 
-// usageStart 读取本地记录并补查 Codex、Cursor，常驻进程启动和设置里重新打开时各做一次。
+// usageStart 读取本地记录并补查 Codex、Grok 在线额度，常驻进程启动和设置里重新打开时各做一次。
 func (d *Daemon) usageStart() {
 	if !d.usageOn() {
 		return
@@ -89,8 +88,8 @@ func (d *Daemon) usageStart() {
 	go d.codexAsk(context.Background(), false)
 	go d.antigravityAsk(context.Background(), false)
 	d.grokUsage(true)
-	// Cursor 本地没有用量，不查就要等到下次用 Cursor 才有
-	d.cursorUsage(false)
+	// Grok 2.x 本地没有用量，不查就要等到下次用 Grok 才有
+	d.grokCloudUsage(false)
 }
 
 func (d *Daemon) antigravityAsk(ctx context.Context, force bool) {
@@ -168,7 +167,7 @@ func (d *Daemon) usageSnapshot(refresh bool) *usageStatus {
 		return nil
 	}
 	if d.usage.store.Off() {
-		return &usageStatus{Usages: []usage.Usage{}, Off: true, CursorOff: d.usage.store.CursorOff(), CodexOff: d.usage.store.CodexOff()}
+		return &usageStatus{Usages: []usage.Usage{}, Off: true, GrokCloudOff: d.usage.store.GrokCloudOff(), CodexOff: d.usage.store.CodexOff()}
 	}
 	off := agent.Disabled(d.cfg.Home)
 	if refresh {
@@ -193,7 +192,7 @@ func (d *Daemon) usageSnapshot(refresh bool) *usageStatus {
 	}
 	list := slices.DeleteFunc(d.usage.store.List(time.Now()), func(u usage.Usage) bool { return slices.Contains(off, u.Agent) })
 	sortUsagesByOrder(list, loadUIUsageOrder(d.cfg.Home))
-	return &usageStatus{Usages: list, CursorOff: d.usage.store.CursorOff(), CodexOff: d.usage.store.CodexOff(), CodexError: codexError, CodexReading: codexReading}
+	return &usageStatus{Usages: list, GrokCloudOff: d.usage.store.GrokCloudOff(), CodexOff: d.usage.store.CodexOff(), CodexError: codexError, CodexReading: codexReading}
 }
 
 // loadUIUsageOrder 只读加载本机 ui.json 里桌面端拖动保存的 usageOrder，供手机端与 CLI 同步套餐展示顺序。
@@ -268,8 +267,6 @@ func (d *Daemon) usageHook(agentName, event string, payload json.RawMessage) {
 				}
 			}()
 		}
-	case agentName == "cursor" && event == "stop":
-		go d.cursorUsage(false)
 	}
 }
 
@@ -322,44 +319,45 @@ func (d *Daemon) grokUsage(force bool) {
 	if u, ok := d.usage.grok.Read(); ok {
 		d.usage.store.Update(u)
 	}
+	// 标题变化时顺带查在线额度（自带间隔）；启动和刷新时调用方另外直接查
+	if !force {
+		go d.grokCloudUsage(false)
+	}
 }
 
-// cursorUsage 向 Cursor 查一次用量。force 是用户点了刷新：不管间隔，钥匙串上次超时也再试。
-func (d *Daemon) cursorUsage(force bool) {
+// grokCloudUsage 向 Cursor 查一次 Grok（cursor.com 账号登录的 2.x）的用量。force 是用户点了刷新：不管间隔。
+// 没用 cursor.com 账号登录时什么也不做，用量只来自 1.x 的日志。
+func (d *Daemon) grokCloudUsage(force bool) {
 	s := &d.usage
-	if !d.usageAgentOn("cursor") || s.store.CursorOff() {
+	if !d.usageAgentOn("grok") || s.store.GrokCloudOff() {
 		return
 	}
 	s.mu.Lock()
-	if s.cursorBusy || (!force && (s.cursorDenied || time.Since(s.cursorAt) < cursorEvery)) {
+	if s.grokCloudBusy || (!force && time.Since(s.grokCloudAt) < grokCloudEvery) {
 		s.mu.Unlock()
 		return
 	}
-	s.cursorBusy, s.cursorAt = true, time.Now()
+	s.grokCloudBusy, s.grokCloudAt = true, time.Now()
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
-		s.cursorBusy = false
+		s.grokCloudBusy = false
 		s.mu.Unlock()
 	}()
-	token, err := usage.CursorToken(context.Background())
-	if errors.Is(err, usage.ErrCursorLoggedOut) {
+	home, _ := os.UserHomeDir()
+	token, err := usage.GrokCursorToken(agent.GrokHome(home))
+	if errors.Is(err, usage.ErrGrokNoCursorSession) {
 		return
 	}
 	if err != nil {
-		if errors.Is(err, usage.ErrCursorDenied) {
-			s.mu.Lock()
-			s.cursorDenied = true
-			s.mu.Unlock()
-		}
-		log.Printf("cursor usage: %v", err)
+		log.Printf("grok usage: %v", err)
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	u, err := usage.FetchCursor(ctx, s.http, token, time.Now())
+	u, err := usage.FetchGrokCloud(ctx, s.http, token, time.Now())
 	if err != nil {
-		log.Printf("cursor usage: %v", err)
+		log.Printf("grok usage: %v", err)
 		return
 	}
 	s.store.Update(u)
@@ -533,7 +531,7 @@ func (d *Daemon) usageRefresh(ctx context.Context, raw json.RawMessage) (any, er
 			d.codexAsk(ctx, force)
 		},
 		func() { d.grokUsage(true) },
-		func() { d.cursorUsage(true) },
+		func() { d.grokCloudUsage(true) },
 		func() { d.antigravityAsk(ctx, force) },
 	} {
 		wg.Add(1)
@@ -557,9 +555,9 @@ func (d *Daemon) usageGet(ctx context.Context, raw json.RawMessage) (any, error)
 }
 
 type usageSetParams struct {
-	Off       *bool `json:"off"`
-	CursorOff *bool `json:"cursorOff"`
-	CodexOff  *bool `json:"codexOff"`
+	Off          *bool `json:"off"`
+	GrokCloudOff *bool `json:"cursorOff"`
+	CodexOff     *bool `json:"codexOff"`
 }
 
 func (d *Daemon) usageSet(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -581,13 +579,14 @@ func (d *Daemon) usageSet(ctx context.Context, raw json.RawMessage) (any, error)
 			go d.usageStart()
 		}
 	}
-	if p.CursorOff != nil {
-		d.usage.store.SetCursorOff(*p.CursorOff)
-		if !*p.CursorOff {
-			// 重新打开时再试一次钥匙串，下次 Cursor 用完就查
+	if p.GrokCloudOff != nil {
+		d.usage.store.SetGrokCloudOff(*p.GrokCloudOff)
+		if !*p.GrokCloudOff {
+			// 重新打开时马上查一次
 			d.usage.mu.Lock()
-			d.usage.cursorDenied, d.usage.cursorAt = false, time.Time{}
+			d.usage.grokCloudAt = time.Time{}
 			d.usage.mu.Unlock()
+			go d.grokCloudUsage(false)
 		}
 	}
 	if p.CodexOff != nil {

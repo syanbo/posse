@@ -82,8 +82,8 @@ func antigravityLocations(home, dir string, extra []string) []antigravityLocatio
 
 func antigravityRoots(o Options) []root {
 	out := []root{
-		{dir: filepath.Join(o.Home, ".gemini", "antigravity-cli", "skills"), scope: ScopeUser, prio: prios(-1, -1, -1, -1, 0)},
-		{dir: filepath.Join(o.Home, ".gemini", "skills"), scope: ScopeUser, prio: prios(-1, -1, -1, -1, 1)},
+		{dir: filepath.Join(o.Home, ".gemini", "antigravity-cli", "skills"), scope: ScopeUser, prio: prios(-1, -1, -1, 0)},
+		{dir: filepath.Join(o.Home, ".gemini", "skills"), scope: ScopeUser, prio: prios(-1, -1, -1, 1)},
 	}
 	dir := o.AntigravityDir
 	if dir == "" {
@@ -96,7 +96,7 @@ func antigravityRoots(o Options) []root {
 		if loc.project {
 			scope = ScopeProject
 		}
-		prio := prios(-1, -1, -1, -1, i+2)
+		prio := prios(-1, -1, -1, i+2)
 		base := filepath.Join(loc.base, "skills")
 		direct := root{dir: base, scope: scope, prio: prio}
 		if !loc.project || filepath.Base(loc.base) == ".agents" {
@@ -116,7 +116,7 @@ func antigravityRoots(o Options) []root {
 			out = append(out, root{dir: base, paths: paths, scope: scope, prio: prio, allow: allow})
 		})...)
 	}
-	prio := prios(-1, -1, -1, -1, len(locations)+2)
+	prio := prios(-1, -1, -1, len(locations)+2)
 	out = append(out, root{dir: filepath.Join(o.Home, ".gemini", "antigravity-cli", "builtin", "skills"), scope: ScopeSystem, prio: prio})
 	// CLI 专属目录不受 manifest exclude 影响，其余位置共享顶层排除表。
 	for i := 2; i < len(out); i++ {

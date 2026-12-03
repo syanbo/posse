@@ -104,20 +104,28 @@ func TestValidateChatOverrideAndEffectiveBot(t *testing.T) {
 	}
 	if err := ValidateEffectiveBot(BotConfig{
 		Profile: "p1",
-		Agent:   "cursor",
-		Model:   "gpt-5.3-codex",
+		Agent:   "antigravity",
+		Model:   "gemini-4-neon-low",
 		Effort:  "high",
 	}); err == nil {
-		t.Fatalf("cursor bot with effort should fail validation")
+		t.Fatalf("antigravity bot with conflicting model and effort should fail validation")
 	}
 	if err := ValidateEffectiveBot(BotConfig{
 		Profile: "p1",
 		Agent:   "claude",
 		Chats: []ChatOverride{
-			{ChatID: "oc_cur", Agent: "cursor", Model: strPtr("gpt-5.3-codex"), Effort: strPtr("high")},
+			{ChatID: "oc_agy", Agent: "antigravity", Model: strPtr("gemini-4-neon-low"), Effort: strPtr("high")},
 		},
 	}); err == nil {
-		t.Fatalf("cursor chat override with effort should fail validation")
+		t.Fatalf("antigravity chat override with conflicting model and effort should fail validation")
+	}
+	if err := ValidateEffectiveBot(BotConfig{
+		Profile: "p1",
+		Agent:   "grok",
+		Model:   "gpt-5.3-codex",
+		Effort:  "high",
+	}); err != nil {
+		t.Fatalf("grok bot with effort should pass validation: %v", err)
 	}
 }
 

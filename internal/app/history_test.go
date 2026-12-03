@@ -477,7 +477,7 @@ func TestRecentHistorySearchAndOverflow(t *testing.T) {
 	a.recent = recentView{
 		key: w.ProjectID, loaded: true, poll: panelPoll{at: now},
 		sessions: []history.Session{{
-			Agent: "cursor", ID: "long-recent", Path: "/tmp/r1.jsonl",
+			Agent: "grok", ID: "long-recent", Path: "/tmp/r1.jsonl",
 			Title:     strings.Repeat("VeryLongUnbrokenTitleToken", 5),
 			Cwd:       w.Path,
 			UpdatedAt: now.Add(-14 * time.Minute),

@@ -59,15 +59,14 @@ type ChatPage struct {
 // ReadChatTail 读会话文件里 beforeOffset 之前的最后 limit 条消息。
 // beforeOffset <= 0 表示从文件末尾开始。path 为空时按 agent 和 sessionID 找文件。
 func ReadChatTail(agent, sessionID, path string, limit int, beforeOffset int64) (ChatPage, error) {
-	if agent == "cursor" {
-		if db, id, ok := cursorIDESource(path); ok {
-			return readCursorIDEChat(db, id, limit, beforeOffset)
-		}
+	if db, id, ok := cursorIDESource(path); ok {
+		return readCursorIDEChat(db, id, limit, beforeOffset)
 	}
 	path, err := chatPath(agent, sessionID, path)
 	if err != nil {
 		return ChatPage{}, err
 	}
+	agent = transcriptFormat(agent, path)
 	if limit <= 0 {
 		limit = 40
 	}
@@ -108,6 +107,7 @@ func ReadChatTail(agent, sessionID, path string, limit int, beforeOffset int64) 
 // ReadChatNew 读 path 里从 from 起新增的完整行。next 是下一次该从哪里继续；
 // 文件尾没有换行的半行留在 next 之前，等它写完。
 func ReadChatNew(agent, path string, from int64) (msgs []ChatMessage, next int64, err error) {
+	agent = transcriptFormat(agent, path)
 	if agent == "grok" {
 		return readGrokNew(path, from)
 	}

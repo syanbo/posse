@@ -100,7 +100,7 @@ func TestRolesBoardRenderAndModal(t *testing.T) {
 	}
 }
 
-func TestRolesEditorPreservesAllowlistsAndResolvesCursorVariant(t *testing.T) {
+func TestRolesEditorPreservesAllowlistsAndSavesGrokModel(t *testing.T) {
 	var mu sync.Mutex
 	var savedParams map[string]any
 	srv := rpc.NewServer()
@@ -143,17 +143,15 @@ func TestRolesEditorPreservesAllowlistsAndResolvesCursorVariant(t *testing.T) {
 		return false
 	}
 	a.modelCatalogs = map[string]agent.ModelList{
-		"cursor": {
-			Agent:  "cursor",
-			Source: "cli",
+		"grok": {
+			Agent:  "grok",
+			Source: "cache",
 			Models: []agent.ModelOption{
 				{
-					ID: "gpt-5.4", Label: "GPT 5.4",
-					Efforts: []string{"medium", "high"},
-					Variants: []agent.ModelVariant{
-						{ID: "gpt-5.4", Effort: "medium"},
-						{ID: "gpt-5.4-high", Effort: "high"},
-					},
+					ID:           "gpt-5.4",
+					Label:        "GPT 5.4",
+					Efforts:      []string{"medium", "high"},
+					SupportsFast: true,
 				},
 			},
 		},
@@ -191,12 +189,12 @@ func TestRolesEditorPreservesAllowlistsAndResolvesCursorVariant(t *testing.T) {
 		t.Fatalf("readOnlyHosts lost on save: %v", got1["readOnlyHosts"])
 	}
 
-	// 2. 选择 Cursor 模型 + high 档位时，保存必须经 resolvedPrefModel 反查真实变体 ID
+	// 2. 选择 Grok 模型 + high 档位时，保存必须透传 model 与 effort
 	mu.Lock()
 	savedParams = nil
 	mu.Unlock()
 	a.openRoleEditor(&r)
-	a.roles.form.agent = "cursor"
+	a.roles.form.agent = "grok"
 	a.roles.form.model = "gpt-5.4"
 	a.roles.form.effort = "high"
 	a.roles.form.modelDirty = true
@@ -208,8 +206,8 @@ func TestRolesEditorPreservesAllowlistsAndResolvesCursorVariant(t *testing.T) {
 	if !waitIdle() {
 		t.Fatal("second save callback did not finish")
 	}
-	if got2["model"] != "gpt-5.4-high" || got2["effort"] != "" {
-		t.Fatalf("cursor variant not resolved: model=%v effort=%v", got2["model"], got2["effort"])
+	if got2["model"] != "gpt-5.4" || got2["effort"] != "high" {
+		t.Fatalf("grok model/effort not saved: model=%v effort=%v", got2["model"], got2["effort"])
 	}
 }
 

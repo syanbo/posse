@@ -30,7 +30,7 @@ func TestCursorDuplicateIDPicksOwnMeta(t *testing.T) {
 	}
 	n := 0
 	for _, src := range discover(Roots{Home: home}) {
-		if src.agent != "cursor" {
+		if transcriptFormat(src.agent, src.transcript) != "cursor" {
 			continue
 		}
 		n++

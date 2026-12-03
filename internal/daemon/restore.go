@@ -828,7 +828,7 @@ func (d *Daemon) resumeParkedCommand(t *store.Terminal) (string, []string, []str
 }
 
 func (d *Daemon) resumeParkedCommandWithModel(t *store.Terminal, m agent.Model) (string, []string, []string, *host.AgentState, error) {
-	name := t.Agent
+	name := agent.NormalizeName(t.Agent)
 	if name == "" {
 		return "", nil, nil, nil, rpc.Errorf(rpc.CodeBadRequest, "only agent sessions can be pinned")
 	}
@@ -859,7 +859,7 @@ func (d *Daemon) resumeParkedCommandWithModel(t *store.Terminal, m agent.Model) 
 	storeArgv := agent.ShellArgv(banner + "; " + l.Command)
 	launchArgv := agent.ShellCommand(wrapParkedResumeScript(name, agent.ShimDir(d.cfg.Home), banner, l.Command, agent.ShellFallback()))
 	st := &host.AgentState{Status: agent.StatusStarting, SessionID: sid, At: time.Now()}
-	if name == "codex" || name == "cursor" || name == "antigravity" {
+	if name == "codex" || name == "antigravity" {
 		st.Status = ""
 	}
 	if resumed {
@@ -1028,7 +1028,7 @@ func (d *Daemon) restartCommand(t *store.Terminal) (string, []string, *host.Agen
 }
 
 func (d *Daemon) restartCommandWithModel(t *store.Terminal, m agent.Model) (string, []string, *host.AgentState, error) {
-	name := t.Agent
+	name := agent.NormalizeName(t.Agent)
 	if name == "" {
 		t.SessionID = ""
 		t.Model, t.Effort, t.Fast = "", "", nil
@@ -1060,7 +1060,7 @@ func (d *Daemon) restartCommandWithModel(t *store.Terminal, m agent.Model) (stri
 	argv := slices.Clone(l.Argv)
 	argv[len(argv)-1] = restartBanner() + "; " + argv[len(argv)-1]
 	st := &host.AgentState{Status: agent.StatusStarting, SessionID: sid, At: time.Now()}
-	if name == "codex" || name == "cursor" || name == "antigravity" {
+	if name == "codex" || name == "antigravity" {
 		st.Status = ""
 	}
 	if resumed {
@@ -1077,7 +1077,7 @@ func (d *Daemon) restoreCommand(t *store.Terminal) (string, []string, *host.Agen
 }
 
 func (d *Daemon) restoreCommandWithModel(t *store.Terminal, m agent.Model) (string, []string, *host.AgentState) {
-	name := t.Agent
+	name := agent.NormalizeName(t.Agent)
 	if name != "" && d.checkEnabled(name) == nil {
 		var l agent.Launch
 		var err error
@@ -1097,8 +1097,8 @@ func (d *Daemon) restoreCommandWithModel(t *store.Terminal, m agent.Model) (stri
 			argv := slices.Clone(l.Argv)
 			argv[len(argv)-1] = restoreBanner() + "; " + argv[len(argv)-1]
 			st := &host.AgentState{Status: agent.StatusStarting, SessionID: sid, At: time.Now()}
-			// 同 historyResume：codex、cursor 改状态的第一个 hook 要到第一轮对话才来
-			if name == "codex" || name == "cursor" || name == "antigravity" {
+			// 同 historyResume：codex 改状态的第一个 hook 要到第一轮对话才来
+			if name == "codex" || name == "antigravity" {
 				st.Status = ""
 			}
 			if resumed {

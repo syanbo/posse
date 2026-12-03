@@ -18,7 +18,6 @@ func TestPermissionArgs(t *testing.T) {
 		"claude": " --dangerously-skip-permissions",
 		"codex":  " --dangerously-bypass-approvals-and-sandbox",
 		"grok":   " --permission-mode bypassPermissions",
-		"cursor": " --yolo",
 	} {
 		r, err := l.Launch(name, Model{}, "do it")
 		if err != nil {
@@ -54,7 +53,8 @@ func TestPermissionArgs(t *testing.T) {
 		{"codex", "--dangerously-bypass-approvals-and-sandbox", []string{"-a", "never"}},
 		{"codex", "--dangerously-bypass-approvals-and-sandbox", []string{"--approve-for-me"}},
 		{"codex", "--dangerously-bypass-approvals-and-sandbox", []string{"--sandbox", "read-only", "resume"}},
-		{"cursor-agent", "--yolo", []string{"--force"}},
+		{"grok", "bypassPermissions", []string{"--yolo"}},
+		{"grok", "bypassPermissions", []string{"--always-approve"}},
 	} {
 		got, _ := l.ManualArgs(c.cmd, c.args)
 		if n := strings.Count(strings.Join(got, " "), c.flag); n != 0 {
@@ -112,8 +112,8 @@ func TestPermissionReadOnlyIsolation(t *testing.T) {
 	if !SupportsHardReadOnly("claude") || !SupportsHardReadOnly("codex") || !SupportsHardReadOnly("antigravity") {
 		t.Fatal("expected claude, codex, antigravity to support hard read-only")
 	}
-	if SupportsHardReadOnly("cursor") || SupportsHardReadOnly("grok") {
-		t.Fatal("cursor and grok must not report hard read-only support")
+	if SupportsHardReadOnly("grok") {
+		t.Fatal("grok must not report hard read-only support")
 	}
 
 	// Codex: -s read-only -a never + --add-dir notes
@@ -196,8 +196,8 @@ func TestPermissionReadOnlyIsolation(t *testing.T) {
 		}
 	}
 
-	// Cursor / Grok: 绝不回退 --yolo / bypassPermissions
-	for name, bad := range map[string]string{"cursor": "--yolo", "grok": "bypassPermissions"} {
+	// Grok: 绝不回退 bypassPermissions
+	for name, bad := range map[string]string{"grok": "bypassPermissions"} {
 		r, err = l.Launch(name, Model{Permission: PermissionReadOnly}, "review")
 		if err != nil {
 			t.Fatal(err)

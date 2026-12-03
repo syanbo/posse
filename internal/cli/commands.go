@@ -782,15 +782,20 @@ func cmdHook(e *env, args []string) error {
 		}
 		return nil
 	}
+	// Cursor CLI 并入 Grok 前启动的会话还挂着旧插件：回空对象让它照常继续，不再上报
+	if args[0] == "cursor" {
+		fmt.Fprintln(e.out, "{}")
+		return nil
+	}
 	if !slices.Contains(agent.Known, args[0]) {
 		return nil
 	}
 	id := os.Getenv("POSSE_TERMINAL_ID")
 	payload := readHookInput(os.Stdin, maxHookPayload)
-	// Cursor 和 agy 要从 stdout 读一个 JSON 回应，空对象表示不干预；
+	// agy 要从 stdout 读一个 JSON 回应，空对象表示不干预；
 	// 其他 agent 不能有随意的输出，Claude 会把它注入模型上下文，只写它认的回应
 	hookReply := "{}"
-	if args[0] == "cursor" || args[0] == "antigravity" {
+	if args[0] == "antigravity" {
 		defer func() { fmt.Fprintln(e.out, hookReply) }()
 	}
 	if id == "" {
@@ -911,7 +916,7 @@ func cmdHook(e *env, args []string) error {
 	}
 	// 常驻进程交来的任务提醒：工具做完时进上下文，本轮结束时让 agent 接着处理
 	if out.Deliver != "" {
-		if args[0] == "cursor" || args[0] == "antigravity" {
+		if args[0] == "antigravity" {
 			hookReply = agent.DeliveryOutput(args[0], args[1], out.Deliver)
 		} else {
 			fmt.Fprintln(e.out, agent.DeliveryOutput(args[0], args[1], out.Deliver))

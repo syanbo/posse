@@ -98,7 +98,7 @@ func TestScanAgents(t *testing.T) {
 
 	c := Scan(Options{Home: h})
 	s := find(t, c, "shared", ScopeUser)
-	if got := states(s); got != [NumAgents]State{On, On, On, On} {
+	if got := states(s); got != [NumAgents]State{On, On, On, Unseen} {
 		t.Errorf("shared 各家状态 %v", got)
 	}
 	if s.Source != "me/shared" || len(s.Paths) != 3 {
@@ -107,14 +107,11 @@ func TestScanAgents(t *testing.T) {
 	if s.SourceURL != "https://github.com/me/shared/tree/HEAD/skills/shared" {
 		t.Errorf("shared 来源网页 %q", s.SourceURL)
 	}
-	if got := states(find(t, c, "manual", ScopeUser)); got != [NumAgents]State{Unseen, On, Manual, Manual} {
+	if got := states(find(t, c, "manual", ScopeUser)); got != [NumAgents]State{Unseen, On, Manual, Unseen} {
 		t.Errorf("manual 各家状态 %v（Codex 不认 disable-model-invocation）", got)
 	}
 	if got := states(find(t, c, "grok-only", ScopeUser)); got != [NumAgents]State{Unseen, Unseen, On, Unseen} {
 		t.Errorf("grok-only 各家状态 %v", got)
-	}
-	if !find(t, c, "shared", ScopeUser).Agents[Cursor].Inferred {
-		t.Error("Cursor 的状态应标为推断")
 	}
 
 	if is := issues(c, BrokenLink); len(is) != 1 || is[0].Name != "gone" {
@@ -149,17 +146,17 @@ func TestScanDuplicate(t *testing.T) {
 	if claudeCopy.Agents[Claude].State != On || claudeCopy.Agents[Grok].State != Shadowed || hubCopy.Agents[Grok].State != On {
 		t.Errorf("同名两份：claude 那份 %v，正本 %v", states(claudeCopy), states(hubCopy))
 	}
-	if is := issues(c, Duplicate); len(is) != 1 || len(is[0].Agents) != 2 || !is[0].Same {
-		t.Errorf("同名冲突 %+v（Grok、Cursor 都读两份，内容一样）", is)
+	if is := issues(c, Duplicate); len(is) != 1 || len(is[0].Agents) != 1 || !is[0].Same {
+		t.Errorf("同名冲突 %+v（Grok 读两份，内容一样）", is)
 	}
 
-	// Grok 经链接读到正本、Cursor 读目录本身：还是同一条；内容改了就不再算一样
+	// Grok 经链接读到正本：还是同一条；内容改了就不再算一样
 	os.MkdirAll(filepath.Join(h, ".grok", "skills"), 0o755)
 	if err := os.Symlink(filepath.Join(h, ".agents", "skills", "dup"), filepath.Join(h, ".grok", "skills", "dup")); err != nil {
 		t.Fatal(err)
 	}
 	write(t, filepath.Join(h, ".claude", "skills", "dup", "extra.md"), "x")
-	if is := issues(Scan(Options{Home: h}), Duplicate); len(is) != 1 || len(is[0].Agents) != 2 || is[0].Same {
+	if is := issues(Scan(Options{Home: h}), Duplicate); len(is) != 1 || len(is[0].Agents) != 1 || is[0].Same {
 		t.Errorf("同名冲突 %+v（经链接读到的正本算同一条，内容不同）", is)
 	}
 }
@@ -179,11 +176,11 @@ func TestScanConfigs(t *testing.T) {
 	write(t, filepath.Join(h, ".grok", "config.toml"), "[skills]\ndisabled = [\"a\"]\nignore = [\"~/.agents/skills/b\"]\n\n[compat.claude]\nskills = false\n")
 
 	c := Scan(Options{Home: h})
-	if got := states(find(t, c, "a", ScopeUser)); got != [NumAgents]State{Off, Off, Off, On} {
+	if got := states(find(t, c, "a", ScopeUser)); got != [NumAgents]State{Off, Off, Off, Unseen} {
 		t.Errorf("a %v", got)
 	}
 	// Codex 后写的 enabled = true 盖过前面的；Grok 的 ignore 藏掉 ~/.agents 那条（算关了），又不读 Claude 的目录
-	if got := states(find(t, c, "b", ScopeUser)); got != [NumAgents]State{Manual, On, Off, On} {
+	if got := states(find(t, c, "b", ScopeUser)); got != [NumAgents]State{Manual, On, Off, Unseen} {
 		t.Errorf("b %v", got)
 	}
 	if got := find(t, c, "c", ScopeUser).Agents[Claude]; got.State != On || got.Why == "" {
@@ -205,14 +202,14 @@ func TestScanProject(t *testing.T) {
 	write(t, filepath.Join(ws, ".claude", "settings.local.json"), `{"skillOverrides":{"lint":"off"}}`)
 
 	c := Scan(Options{Home: h, Dir: ws})
-	// Claude 个人的盖过项目的；Grok、Cursor 项目的优先
+	// Claude 个人的盖过项目的；Grok 项目的优先
 	deploy := find(t, c, "deploy", ScopeProject)
-	if got := states(deploy); got != [NumAgents]State{Shadowed, Unseen, On, On} {
+	if got := states(deploy); got != [NumAgents]State{Shadowed, Unseen, On, Unseen} {
 		t.Errorf("项目的 deploy %v", got)
 	}
 	// 仓库根的 .agents/skills：Codex、Grok 往上找得到，Claude 不读 .agents
 	lint := find(t, c, "lint", ScopeProject)
-	if got := states(lint); got != [NumAgents]State{Unseen, On, On, Unseen, On} {
+	if got := states(lint); got != [NumAgents]State{Unseen, On, On, On} {
 		t.Errorf("仓库根的 lint %v", got)
 	}
 

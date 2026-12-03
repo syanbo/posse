@@ -2551,7 +2551,7 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get usageCursorModels => 'Cursor Models';
+  String get usageGrokModels => 'Grok Models';
 
   @override
   String usageIncludedSpend(String used, String limit, String percent) {

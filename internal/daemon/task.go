@@ -136,6 +136,7 @@ func (d *Daemon) taskStart(ctx context.Context, raw json.RawMessage) (any, error
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
+	p.Agent = agent.NormalizeName(p.Agent)
 	p.Spec = strings.TrimSpace(p.Spec)
 	if p.Spec == "" {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "spec required")
@@ -450,7 +451,6 @@ func (d *Daemon) taskDone(ctx context.Context, raw json.RawMessage) (any, error)
 	if err := d.postMessage(t, done); err != nil {
 		return nil, err
 	}
-	d.armCursorDoneIdle(t)
 	t, _ = d.store.Task(t.ID)
 	return d.taskInfo(t, nil, nil), nil
 }
@@ -916,9 +916,6 @@ func (d *Daemon) deliver(terminalID string) {
 	text, ids := d.takeNudge(terminalID)
 	if text == "" {
 		return
-	}
-	if name == "cursor" {
-		s.clearCursorDone()
 	}
 	if err := s.Inject([]byte(text)); err != nil {
 		d.store.UnmarkNudged(ids)

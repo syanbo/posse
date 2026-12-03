@@ -15,8 +15,9 @@ func TestFromProcess(t *testing.T) {
 		{[]string{"/Users/x/.local/bin/claude", "--resume"}, "claude"},
 		{[]string{"node", "/opt/homebrew/bin/codex"}, "codex"},
 		{[]string{"/Users/x/.grok/bin/grok", "--session-id", "s"}, "grok"},
-		{[]string{"/Users/x/.local/bin/cursor-agent", "--use-system-ca", "/Users/x/.local/share/cursor-agent/versions/1/index.js"}, "cursor"},
-		{[]string{"/Users/x/.local/bin/agent", "/Users/x/.local/share/cursor-agent/versions/1/index.js"}, "cursor"},
+		// 未升级的旧版 Cursor CLI（node 跑 index.js）不再认
+		{[]string{"/Users/x/.local/bin/cursor-agent", "--use-system-ca", "/Users/x/.local/share/cursor-agent/versions/1/index.js"}, ""},
+		{[]string{"/Users/x/.local/bin/agent", "/Users/x/.local/share/cursor-agent/versions/1/index.js"}, ""},
 		{[]string{"/Users/x/bin/agent"}, ""},
 		{[]string{"-zsh"}, ""},
 		{[]string{"vim", "a.go"}, ""},
@@ -28,7 +29,7 @@ func TestFromProcess(t *testing.T) {
 	}
 }
 
-// agent 这个入口 grok 和 Cursor 都装了，按它实际指向的程序认。
+// agent、cursor-agent 这类入口按它实际指向的程序认：1.x 是 grok-*，与 Cursor 合并后的 2.x 是 agent-host-*。
 func TestAgentEntry(t *testing.T) {
 	dir := t.TempDir()
 	link := func(name, target string) string {
@@ -46,10 +47,17 @@ func TestAgentEntry(t *testing.T) {
 	if got := ShimTarget("agent", grok); got != "grok" {
 		t.Errorf("shim target %q", got)
 	}
-	os.MkdirAll(filepath.Join(dir, "cursor-agent"), 0o755)
-	cursor := link("agent2", "cursor-agent/cursor-agent")
-	if got := ShimTarget("agent", cursor); got != "cursor-agent" {
-		t.Errorf("cursor's agent shim target %q", got)
+	host := link("cursor-agent", "agent-host-2.0.7-macos-aarch64")
+	if got := fromProcess(host, []string{"cursor-agent"}); got != "grok" {
+		t.Errorf("unified cursor-agent -> %q", got)
+	}
+	if got := ShimTarget("cursor-agent", host); got != "grok" {
+		t.Errorf("unified cursor-agent shim target %q", got)
+	}
+	os.MkdirAll(filepath.Join(dir, "cursor-agent-old"), 0o755)
+	old := link("agent2", "cursor-agent-old/cursor-agent")
+	if got := ShimTarget("agent", old); got != "" {
+		t.Errorf("old cursor's agent shim target %q", got)
 	}
 	if got := ShimTarget("agent", filepath.Join(dir, "other")); got != "" {
 		t.Errorf("unknown agent shim target %q", got)
@@ -70,7 +78,7 @@ func TestSessionFromArgs(t *testing.T) {
 		{"grok", []string{"grok", "-r"}, ""},
 		{"grok", []string{"grok", "--", "--session-id", id}, ""},
 		{"claude", []string{"claude", "--resume", id}, id},
-		{"cursor", []string{"cursor-agent", "--resume", id}, id},
+		{"grok", []string{"cursor-agent", "--resume", id}, id},
 		{"codex", []string{"codex", "-c", "x=1", "resume", id}, id},
 		{"codex", []string{"codex", "resume"}, ""},
 		{"grok", nil, ""},

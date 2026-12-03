@@ -9,45 +9,39 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os/exec"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
 
-// Cursor 本地不留用量，只能向它查：和 cursor-agent 自己的 /usage 一样调 DashboardService 的
-// GetCurrentPeriodUsage（本期用了百分之几、花了多少、计费周期）和 GetPlanInfo（套餐名）。
-// token 是 cursor-agent 登录时存进钥匙串的，只读不续：过期了就跳过，等 Cursor 自己刷新。
-// cursor-agent 经 /usr/bin/security 写这一项，访问控制里只放行了它（分区 apple-tool:），
-// 所以也经它读：不弹授权窗。换成 Security 框架直接读，每次 token 更新后都要用户再点一次允许。
+// Grok 2.x（与 Cursor 合并后）用 cursor.com 账号登录时，本地不留用量，只能向 Cursor 查：和 grok usage 一样调
+// DashboardService 的 GetCurrentPeriodUsage（本期用了百分之几、花了多少、计费周期）和 GetPlanInfo（套餐名）。
+// token 是 grok 登录时写进 $GROK_HOME/auth.json 的 cursor::session，只读不续：过期了就跳过，等 grok 自己刷新。
 
 const cursorAPI = "https://api2.cursor.sh/aiserver.v1.DashboardService/"
 
-var (
-	// ErrCursorLoggedOut 是没有登录 cursor-agent（钥匙串里没有这一项）。
-	ErrCursorLoggedOut = errors.New("cursor-agent not logged in")
-	// ErrCursorDenied 是读钥匙串要弹授权窗（这一项不是 cursor-agent 照常写的），没有读到。
-	ErrCursorDenied = errors.New("cursor token needs keychain approval")
-)
+// ErrGrokNoCursorSession 是 grok 没有用 cursor.com 账号登录（auth.json 里没有 cursor::session）。
+var ErrGrokNoCursorSession = errors.New("grok is not signed in with a cursor.com account")
 
-// CursorToken 从钥匙串读 cursor-agent 的 access token。
-func CursorToken(ctx context.Context) (string, error) {
-	// 正常几十毫秒；超时多半是弹出了授权窗，杀掉进程窗口就收回
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "/usr/bin/security", "find-generic-password",
-		"-s", "cursor-access-token", "-a", "cursor-user", "-w").Output()
-	var ee *exec.ExitError
-	switch {
-	case ctx.Err() != nil:
-		return "", ErrCursorDenied
-	case errors.As(err, &ee) && ee.ExitCode() == 44: // errSecItemNotFound
-		return "", ErrCursorLoggedOut
-	case err != nil:
-		return "", fmt.Errorf("security: %w", err)
+// GrokCursorToken 从 grok 的 auth.json 读 cursor.com 会话的 access token。
+func GrokCursorToken(grokHome string) (string, error) {
+	raw, err := os.ReadFile(filepath.Join(grokHome, "auth.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", ErrGrokNoCursorSession
 	}
-	token := strings.TrimSpace(string(out))
+	if err != nil {
+		return "", err
+	}
+	var auth map[string]struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(raw, &auth); err != nil {
+		return "", fmt.Errorf("grok auth.json: %w", err)
+	}
+	token := strings.TrimSpace(auth["cursor::session"].Key)
 	if token == "" {
-		return "", ErrCursorLoggedOut
+		return "", ErrGrokNoCursorSession
 	}
 	return token, nil
 }
@@ -71,10 +65,10 @@ func tokenExpired(token string, now time.Time) bool {
 	return now.Unix() >= claims.Exp-60
 }
 
-// FetchCursor 查一次 Cursor 的用量。
-func FetchCursor(ctx context.Context, client *http.Client, token string, now time.Time) (Usage, error) {
+// FetchGrokCloud 向 Cursor 查一次 Grok 套餐的用量。
+func FetchGrokCloud(ctx context.Context, client *http.Client, token string, now time.Time) (Usage, error) {
 	if tokenExpired(token, now) {
-		return Usage{}, errors.New("cursor token expired")
+		return Usage{}, errors.New("grok cursor.com token expired")
 	}
 	raw, err := cursorCall(ctx, client, token, "GetCurrentPeriodUsage")
 	if err != nil {
@@ -178,7 +172,7 @@ func cursorUsage(raw []byte, now time.Time) (Usage, bool) {
 	}
 	// 一次 GetCurrentPeriodUsage 的整份回复（请求失败、解析不了时走不到这里）：分池百分比和 spendLimitUsage
 	// 不在就是这个账户确实没有（套餐没分池、没开按量付费）
-	u := Usage{Agent: "cursor", Windows: []Window{w}, UpdatedAt: now.UnixMilli(), Covers: CoverPools | CoverOnDemand}
+	u := Usage{Agent: "grok", Windows: []Window{w}, UpdatedAt: now.UnixMilli(), Covers: CoverPools | CoverOnDemand}
 	// 套餐里 Auto 和第三方模型（API）各是一池，分别有百分比
 	for _, pool := range []struct {
 		name string

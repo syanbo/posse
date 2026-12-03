@@ -543,6 +543,13 @@ class AppSettings {
         final parsed = <String, AgentLaunchPref>{};
         for (final MapEntry(:key, :value) in launchPrefs.entries) {
           if (key is! String || value is! Map) continue;
+          final rawKey = key.trim().toLowerCase();
+          // 跳过旧版独立的 cursor 偏好，避免旧变体 ID 污染合并后的 grok 配置。
+          if (rawKey == 'cursor' ||
+              rawKey == 'cursor-agent' ||
+              rawKey == 'cursoragent') {
+            continue;
+          }
           final k = normalizeAgentName(key);
           final pref = AgentLaunchPref.fromJson(
             Map<String, Object?>.from(value),

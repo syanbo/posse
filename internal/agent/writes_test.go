@@ -16,7 +16,6 @@ func TestToolWrites(t *testing.T) {
 		{"claude", "PostToolUse", `{"tool_name":"Bash","tool_input":{"command":"mkdir -p ~/Downloads/x"}}`, nil, []string{"mkdir -p ~/Downloads/x"}},
 		{"codex", "PostToolUse", `{"tool_name":"Bash","tool_input":{"command":["/bin/zsh","-lc","echo hi > /tmp/a"]}}`, nil, []string{"echo hi > /tmp/a"}},
 		{"codex", "PostToolUse", `{"tool_name":"apply_patch","tool_input":{"input":"*** Begin Patch\n*** Add File: /Users/x/n.md\n+hi\n*** End Patch"}}`, []string{"/Users/x/n.md"}, nil},
-		{"cursor", "postToolUse", `{"tool_name":"Shell","tool_input":{"command":"touch /Users/x/y"}}`, nil, []string{"touch /Users/x/y"}},
 		{"claude", "PreToolUse", `{"tool_name":"Write","tool_input":{"file_path":"/a"}}`, nil, nil},
 		{"antigravity", "PostToolUse", `{"toolCall":{"name":"write_to_file","args":{"TargetFile":"/outside/a","Overwrite":true}}}`, []string{"/outside/a"}, nil},
 		{"antigravity", "PostToolUse", `{"toolCall":{"name":"write_file","args":{"Path":"/outside/a","Overwrite":true}}}`, []string{"/outside/a"}, nil},

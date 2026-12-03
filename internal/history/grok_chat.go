@@ -13,7 +13,10 @@ import (
 // 没有或是空文件才用 chat_history.jsonl；别的 agent 跟 TranscriptPath 一样。
 func ChatWatchPath(agent, sessionID, reported string) string {
 	if agent == "grok" {
-		return grokWatch(sessionID, reported)
+		if p := grokWatch(sessionID, reported); p != "" {
+			return p
+		}
+		return TranscriptPath(agent, sessionID, "")
 	}
 	if reported != "" {
 		return reported

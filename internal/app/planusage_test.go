@@ -14,21 +14,21 @@ import (
 	"posse/locales"
 )
 
-func TestCursorPools(t *testing.T) {
-	u := usage.Usage{Agent: "cursor", Windows: []usage.Window{
+func TestGrokPools(t *testing.T) {
+	u := usage.Usage{Agent: "grok", Windows: []usage.Window{
 		{Percent: 2.7, Minutes: 44640},
 		{Percent: 0.2, Minutes: 44640, Name: "Auto"},
 		{Percent: 77, Minutes: 44640, Name: "API"},
 	}}
 	ws := planWindows(u)
-	if len(ws) != 2 || windowName(locales.In("zh-Hans"), ws[0]) != "Cursor 模型" || windowName(locales.In("zh-Hans"), ws[1]) != "其他模型" {
+	if len(ws) != 2 || windowName(locales.In("zh-Hans"), ws[0]) != "Grok 模型" || windowName(locales.In("zh-Hans"), ws[1]) != "其他模型" {
 		t.Fatalf("windows = %+v", ws)
 	}
 	if h := headWindow(u); h.Name != "Auto" || h.Percent != 0.2 {
 		t.Fatalf("head = %+v", h)
 	}
 	// 没有 Auto 池时回退到 API 池
-	apiOnly := usage.Usage{Agent: "cursor", Windows: []usage.Window{{Percent: 77, Minutes: 44640, Name: "API"}}}
+	apiOnly := usage.Usage{Agent: "grok", Windows: []usage.Window{{Percent: 77, Minutes: 44640, Name: "API"}}}
 	if h := headWindow(apiOnly); h.Name != "API" || h.Percent != 77 {
 		t.Fatalf("apiOnly head = %+v", h)
 	}
@@ -134,10 +134,10 @@ func TestAntigravityHeadWindows(t *testing.T) {
 	if hs := headWindows(extraOnly); len(hs) != 0 {
 		t.Fatalf("extra-only should not appear in status bar: %+v", hs)
 	}
-	// 状态栏渲染核对：展示主力天与周，不展示三方 95%；Cursor 优先展示自家 Auto 池（41%），不展示其他模型 100%。
+	// 状态栏渲染核对：展示主力天与周，不展示三方 95%；Grok 优先展示自家 Auto 池（41%），不展示其他模型 100%。
 	a := previewApp(t)
 	a.daemon.Usage = &planStatus{Usages: []usage.Usage{
-		{Agent: "cursor", UpdatedAt: now.UnixMilli(), Windows: []usage.Window{
+		{Agent: "grok", UpdatedAt: now.UnixMilli(), Windows: []usage.Window{
 			{Name: "Auto", Minutes: 43200, Percent: 41},
 			{Name: "API", Minutes: 43200, Percent: 100},
 		}},
@@ -151,7 +151,7 @@ func TestAntigravityHeadWindows(t *testing.T) {
 		}
 	}
 	if _, ok := tt.Find("100%"); ok {
-		t.Fatal("status bar leaked Cursor API pool percentage")
+		t.Fatal("status bar leaked Grok API pool percentage")
 	}
 	if _, ok := tt.Find("95%"); ok {
 		t.Fatal("status bar leaked extra 3p pool percentage")
@@ -164,8 +164,7 @@ func TestPlanCreditActivityLinkKeyboardAndOverflow(t *testing.T) {
 	a.daemon.Usage = &planStatus{Usages: []usage.Usage{
 		{Agent: "claude", Plan: "Max 5x", UpdatedAt: now.UnixMilli(), Windows: []usage.Window{{Minutes: 300, Percent: 20}, {Minutes: 10080, Percent: 40}}},
 		{Agent: "codex", Plan: "Prolite", UpdatedAt: now.UnixMilli(), Windows: []usage.Window{{Minutes: 10080, Percent: 2}}},
-		{Agent: "grok", UpdatedAt: now.UnixMilli(), Windows: []usage.Window{{Minutes: 10080, Percent: 15}}},
-		{Agent: "cursor", Plan: "Ultra $200/mo", UpdatedAt: now.UnixMilli(), Windows: []usage.Window{{Name: "Auto", Minutes: 44640, Percent: 32}, {Name: "API", Minutes: 44640, Percent: 100}}},
+		{Agent: "grok", Plan: "Ultra $200/mo", UpdatedAt: now.UnixMilli(), Windows: []usage.Window{{Name: "Auto", Minutes: 44640, Percent: 32}, {Name: "API", Minutes: 44640, Percent: 100}}},
 		{Agent: "antigravity", Plan: "Google AI Ultra", UpdatedAt: now.UnixMilli(), AICredits: &usage.AICredits{Remaining: 0, At: now.UnixMilli()}, Windows: []usage.Window{
 			{Name: "Gemini Models", Minutes: 10080, Percent: 26, ResetsAt: now.Add(6 * 24 * time.Hour).UnixMilli()},
 			{Name: "Gemini Models", Minutes: 300, Percent: 6, ResetsAt: now.Add(4 * time.Hour).UnixMilli()},
@@ -312,31 +311,31 @@ func TestPlanUsageDragReorderAndPersist(t *testing.T) {
 	a.daemon.Usage = &planStatus{Usages: []usage.Usage{
 		{Agent: "claude", Plan: "Max 5x", UpdatedAt: now.UnixMilli(), Windows: []usage.Window{{Minutes: 300, Percent: 10}}},
 		{Agent: "codex", Plan: "Prolite", UpdatedAt: now.UnixMilli(), Windows: []usage.Window{{Minutes: 10080, Percent: 20}}},
-		{Agent: "cursor", Plan: "Ultra $200/mo", UpdatedAt: now.UnixMilli(), Windows: []usage.Window{{Name: "Auto", Minutes: 43200, Percent: 30}}},
+		{Agent: "grok", Plan: "Ultra $200/mo", UpdatedAt: now.UnixMilli(), Windows: []usage.Window{{Name: "Auto", Minutes: 43200, Percent: 30}}},
 	}}
 	a.planOpen = true
 	tt := newTester(a.build, 1000, 700)
 	tt.Frame()
 
-	cursorR, ok1 := tt.Find("Ultra $200/月")
+	grokR, ok1 := tt.Find("Ultra $200/月")
 	claudeR, ok2 := tt.Find("Max 5x")
 	if !ok1 || !ok2 {
 		t.Fatalf("missing usage sections: %v", tt.Texts())
 	}
-	drag(tt, cursorR.X+cursorR.W/2, cursorR.Y+cursorR.H/2, claudeR.X+claudeR.W/2, claudeR.Y+claudeR.H/2)
+	drag(tt, grokR.X+grokR.W/2, grokR.Y+grokR.H/2, claudeR.X+claudeR.W/2, claudeR.Y+claudeR.H/2)
 	tt.Frame()
-	want := []string{"cursor", "claude", "codex"}
+	want := []string{"grok", "claude", "codex"}
 	if !slices.Equal(a.state.UsageOrder, want) {
-		t.Fatalf("UsageOrder = %v, want %v (cursor=%+v claude=%+v)", a.state.UsageOrder, want, cursorR, claudeR)
+		t.Fatalf("UsageOrder = %v, want %v (grok=%+v claude=%+v)", a.state.UsageOrder, want, grokR, claudeR)
 	}
 	if !a.planOpen {
 		t.Fatal("dragging inside usage popover should keep popover open")
 	}
-	// 新顺序立即生效：Cursor 排在 Claude 上面，且新出现的 agent 排在已有顺序后面
-	cursorAfter, _ := tt.Find("Ultra $200/月")
+	// 新顺序立即生效：Grok 排在 Claude 上面，且新出现的 agent 排在已有顺序后面
+	grokAfter, _ := tt.Find("Ultra $200/月")
 	claudeAfter, _ := tt.Find("Max 5x")
-	if cursorAfter.Y >= claudeAfter.Y {
-		t.Fatalf("popover order not updated: cursorY=%v claudeY=%v", cursorAfter.Y, claudeAfter.Y)
+	if grokAfter.Y >= claudeAfter.Y {
+		t.Fatalf("popover order not updated: grokY=%v claudeY=%v", grokAfter.Y, claudeAfter.Y)
 	}
 	// 底栏顺序同步更新（30% 在 10% 左边）
 	p30, ok30 := tt.Find("30%")
@@ -350,15 +349,15 @@ func TestPlanUsageDragReorderAndPersist(t *testing.T) {
 		t.Fatalf("persisted UsageOrder = %v, want %v", loaded.UsageOrder, want)
 	}
 	// 新出现的 agent（如 antigravity）追加在记住的顺序之后
-	sorted := sortUsages([]usage.Usage{{Agent: "claude"}, {Agent: "antigravity"}, {Agent: "cursor"}, {Agent: "codex"}}, loaded.UsageOrder)
+	sorted := sortUsages([]usage.Usage{{Agent: "claude"}, {Agent: "antigravity"}, {Agent: "grok"}, {Agent: "codex"}}, loaded.UsageOrder)
 	got := []string{sorted[0].Agent, sorted[1].Agent, sorted[2].Agent, sorted[3].Agent}
-	if !slices.Equal(got, []string{"cursor", "claude", "codex", "antigravity"}) {
+	if !slices.Equal(got, []string{"grok", "claude", "codex", "antigravity"}) {
 		t.Fatalf("sortUsages with new agent = %v", got)
 	}
 	// 在仅含部分可见 agent 的视图（如远端主机）拖动排序，应保留未出现 agent 的既有顺序
-	a.state.UsageOrder = []string{"cursor", "claude", "codex", "antigravity"}
-	subsetMoved := moveUsage(a.state.UsageOrder, []usage.Usage{{Agent: "cursor"}, {Agent: "codex"}}, "codex", "cursor")
-	if !slices.Equal(subsetMoved, []string{"codex", "cursor", "claude", "antigravity"}) {
+	a.state.UsageOrder = []string{"grok", "claude", "codex", "antigravity"}
+	subsetMoved := moveUsage(a.state.UsageOrder, []usage.Usage{{Agent: "grok"}, {Agent: "codex"}}, "codex", "grok")
+	if !slices.Equal(subsetMoved, []string{"codex", "grok", "claude", "antigravity"}) {
 		t.Fatalf("subset moveUsage dropped hidden agents: %v", subsetMoved)
 	}
 }

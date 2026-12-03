@@ -125,14 +125,24 @@ func TrashPaths(home string, s Session) []string {
 			}
 		}
 	case "grok":
-		if dir := filepath.Dir(s.Path); filepath.Base(dir) == s.ID && under(dir, ".grok", "sessions") {
+		dir := filepath.Dir(s.Path)
+		if filepath.Base(dir) != s.ID {
+			return nil
+		}
+		switch {
+		case under(dir, ".grok", "sessions"):
+			return []string{dir}
+		case under(dir, ".grok", "agent-host", "projects"):
+			// 2.x 的转录目录连同 agent-host/sessions 里同 ID 的元数据一起移走
+			out := []string{dir}
+			if meta := filepath.Join(home, ".grok", "agent-host", "sessions", s.ID); isDir(meta) {
+				out = append(out, meta)
+			}
+			return out
+		case under(dir, ".cursor", "projects"):
 			return []string{dir}
 		}
-	case "cursor":
-		if dir := filepath.Dir(s.Path); filepath.Base(dir) == s.ID && under(dir, ".cursor", "projects") {
-			return []string{dir}
-		}
-		// IDE 对话在 state.vscdb 里，没有单独的会话文件，不移库。
+		// Cursor IDE 对话在 state.vscdb 里，没有单独的会话文件，不移库。
 	}
 	return nil
 }

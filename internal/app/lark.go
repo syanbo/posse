@@ -774,7 +774,7 @@ func (a *app) larkBotEditor(c *ui.Context) {
 					} else {
 						out.Model = strings.TrimSpace(a.lark.botModelText)
 					}
-					if a.lark.botEffortMode == 1 || d.Agent == "cursor" {
+					if a.lark.botEffortMode == 1 {
 						out.Effort = ""
 					} else {
 						out.Effort = strings.ToLower(strings.TrimSpace(a.lark.botEffortText))
@@ -1134,7 +1134,7 @@ func (a *app) larkAgentModelRow(
 						case nextCanInh && nextEffortInh:
 							*effortMode = 0
 							*effortText = ""
-						case strings.TrimSpace(nextPref.Effort) == "" || nextNorm == "cursor":
+						case strings.TrimSpace(nextPref.Effort) == "":
 							*effortMode = 1
 							*effortText = ""
 						default:

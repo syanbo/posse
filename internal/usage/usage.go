@@ -1,6 +1,6 @@
 // Package usage 记录各 agent 套餐的用量（5 小时、每周、计费周期这些窗口用了多少、什么时候重置）。
-// 读数只在 agent 运行时顺带得到：Claude 的 statusLine 输入和它自己的缓存、Codex 会话文件、Grok 的日志；
-// Codex、Cursor 也可直接查询在线额度。
+// 读数只在 agent 运行时顺带得到：Claude 的 statusLine 输入和它自己的缓存、Codex 会话文件、Grok 1.x 的日志；
+// Codex、Grok 2.x（cursor.com 账号）也可直接查询在线额度。
 package usage
 
 import (
@@ -21,7 +21,7 @@ type Window struct {
 	Percent  float64 `json:"percent"`            // 已用，0–100
 	Minutes  int     `json:"minutes,omitempty"`  // 窗口长度，0 是不知道
 	ResetsAt int64   `json:"resetsAt,omitempty"` // 重置时间，Unix 毫秒，0 是不知道
-	// Name 是分池的名字：Claude 按模型计的周额度（Fable），Cursor 套餐里的 Auto 和 API。空的是总额度
+	// Name 是分池的名字：Claude 按模型计的周额度（Fable），Grok（cursor.com 账号）套餐里的 Auto 和 API。空的是总额度
 	Name string `json:"name,omitempty"`
 	// At 是分池自己的读数时间，和整家的不是同一份读数时才有（Claude 的 Fable 只在它自己的缓存里）
 	At int64 `json:"at,omitempty"`
@@ -64,7 +64,7 @@ type Usage struct {
 	Agent     string     `json:"agent"`
 	Plan      string     `json:"plan,omitempty"`
 	Windows   []Window   `json:"windows"`
-	Spend     *Spend     `json:"spend,omitempty"`    // 套餐内的金额（Cursor）
+	Spend     *Spend     `json:"spend,omitempty"`    // 套餐内的金额（Grok 的 cursor.com 套餐）
 	OnDemand  *Spend     `json:"onDemand,omitempty"` // 超出套餐后按量付费的部分
 	Shares    *Shares    `json:"shares,omitempty"`
 	Resets    *Resets    `json:"resets,omitempty"`
@@ -219,14 +219,15 @@ func sameReading(a, b Usage) bool {
 }
 
 // order 是列出的顺序，和 agent.Known 一致。
-var order = []string{"claude", "codex", "grok", "cursor", "antigravity"}
+var order = []string{"claude", "codex", "grok", "antigravity"}
 
 // file 是 $POSSE_HOME/usage.json 的内容。
 type file struct {
-	Usages    []Usage `json:"usages"`
-	Off       bool    `json:"off,omitempty"`       // 整个关掉：不读、不查、不显示
-	CursorOff bool    `json:"cursorOff,omitempty"` // 不向 Cursor 查询
-	CodexOff  bool    `json:"codexOff,omitempty"`  // 不向 ChatGPT 查询 Codex 额度和重置卡
+	Usages []Usage `json:"usages"`
+	Off    bool    `json:"off,omitempty"` // 整个关掉：不读、不查、不显示
+	// GrokCloudOff 是不向 Cursor 查询 Grok 的在线额度；键名沿用合并前的 cursorOff，保留用户的设置
+	GrokCloudOff bool `json:"cursorOff,omitempty"`
+	CodexOff     bool `json:"codexOff,omitempty"` // 不向 ChatGPT 查询 Codex 额度和重置卡
 }
 
 // Store 保存各家的最近读数，存在 usage.json 里，常驻进程重启后还在。
@@ -240,8 +241,32 @@ func Open(home string) *Store {
 	s := &Store{path: filepath.Join(home, "usage.json")}
 	if b, err := os.ReadFile(s.path); err == nil {
 		json.Unmarshal(b, &s.f)
+		// 合并旧版独立的 cursor 读数到 grok，避免界面残留已下线的 Cursor 条目。
+		if migrateLegacyCursor(&s.f) {
+			s.saveLocked()
+		}
 	}
 	return s
+}
+
+func migrateLegacyCursor(f *file) bool {
+	if !slices.ContainsFunc(f.Usages, func(u Usage) bool { return u.Agent == "cursor" }) {
+		return false
+	}
+	var out []Usage
+	for _, u := range f.Usages {
+		if u.Agent == "cursor" {
+			u.Agent = "grok"
+		}
+		if i := slices.IndexFunc(out, func(o Usage) bool { return o.Agent == u.Agent }); i >= 0 {
+			out[i] = merge(out[i], u)
+		} else {
+			out = append(out, u)
+		}
+	}
+	slices.SortFunc(out, func(a, b Usage) int { return slices.Index(order, a.Agent) - slices.Index(order, b.Agent) })
+	f.Usages = out
+	return true
 }
 
 // confirmEvery：同样的读数再报上来时，隔这么久才把更新时间往后挪（并写盘）。
@@ -321,17 +346,17 @@ func (s *Store) SetOff(off bool) {
 	}
 }
 
-func (s *Store) CursorOff() bool {
+func (s *Store) GrokCloudOff() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.f.CursorOff
+	return s.f.GrokCloudOff
 }
 
-func (s *Store) SetCursorOff(off bool) {
+func (s *Store) SetGrokCloudOff(off bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.f.CursorOff != off {
-		s.f.CursorOff = off
+	if s.f.GrokCloudOff != off {
+		s.f.GrokCloudOff = off
 		s.saveLocked()
 	}
 }

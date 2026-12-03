@@ -28,7 +28,7 @@ void main() {
           'updatedAt': 1792389117408,
         },
         {
-          'agent': 'cursor',
+          'agent': 'grok',
           'windows': [
             {'percent': 8.1, 'minutes': 44640},
           ],
@@ -466,7 +466,7 @@ void main() {
                 updatedAt: now,
               ),
               AgentUsage(
-                agent: 'cursor',
+                agent: 'grok',
                 plan: 'Ultra',
                 windows: const [
                   UsageWindow(percent: 3, minutes: 44640),
@@ -489,8 +489,8 @@ void main() {
     await tester.pump();
     expect(find.text('每周'), findsOneWidget);
     expect(find.text('Ultra'), findsOneWidget);
-    // Cursor 照它的控制台只列两池，不写总的百分比
-    expect(find.text('Cursor 模型'), findsOneWidget);
+    // Grok（cursor.com 账号）有分池时只列两池，不写总的百分比
+    expect(find.text('Grok 模型'), findsOneWidget);
     expect(find.text('其他模型'), findsOneWidget);
     expect(find.text('已用 77%'), findsOneWidget);
     expect(find.text('已用 3%'), findsNothing);
@@ -503,7 +503,7 @@ void main() {
     addTearDown(tester.view.reset);
     final now = DateTime.now();
     final usages = [
-      for (final agent in ['claude', 'codex', 'grok', 'cursor'])
+      for (final agent in ['claude', 'codex', 'grok', 'antigravity'])
         AgentUsage(
           agent: agent,
           windows: [
@@ -709,8 +709,8 @@ void main() {
           },
         ],
       });
-      final cursor = AgentUsage.fromJson({
-        'agent': 'cursor',
+      final grok = AgentUsage.fromJson({
+        'agent': 'grok',
         'updatedAt': now.millisecondsSinceEpoch,
         'windows': [
           {'name': 'Auto', 'minutes': 43200, 'percent': 34},
@@ -727,11 +727,11 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           theme: posseTheme(Brightness.light),
-          home: Scaffold(body: UsageCardView(usages: [cursor, agy])),
+          home: Scaffold(body: UsageCardView(usages: [grok, agy])),
         ),
       );
-      // 首页卡片优先展示 Cursor 自家 Auto 池（34%）和 Antigravity 主力的天+周，不泄露其他模型 100% / 额外池 92% / 41%。
-      expect(cursor.headWindow.name, 'Auto');
+      // 首页卡片优先展示 Grok Auto 池（34%）和 Antigravity 主力的天+周，不泄露其他模型 100% / 额外池 92% / 41%。
+      expect(grok.headWindow.name, 'Auto');
       expect(find.text('月'), findsOneWidget);
       expect(find.text('34%'), findsOneWidget);
       expect(find.text('100%'), findsNothing);

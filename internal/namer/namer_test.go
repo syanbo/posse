@@ -153,6 +153,53 @@ func TestWriteGrok(t *testing.T) {
 	}
 }
 
+func TestWriteGrokAgentHost(t *testing.T) {
+	home := t.TempDir()
+	sid := "0d621476-3abf-4ad4-a86f-c6975118812e"
+	sdir := filepath.Join(home, "agent-host", "sessions", sid)
+	os.MkdirAll(sdir, 0o755)
+	metaPath := filepath.Join(sdir, "meta.json")
+	os.WriteFile(metaPath, []byte(`{"schemaVersion":1,"sessionId":"`+sid+`","title":"Old Title","workspacePaths":["/work/repo"]}`), 0o600)
+	dbPath := filepath.Join(sdir, "session.sqlite")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO ItemTable(key, value) VALUES ('agentHost:listingProjection', ?)`, []byte(`{"title":"Old Title","updatedAtMs":100}`)); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	const title = "1203｜开发｜合并 Cursor 与 Grok"
+	if err := WriteGrok(home, sid, "/work/repo", title); err != nil {
+		t.Fatal(err)
+	}
+	var meta map[string]any
+	if err := json.Unmarshal([]byte(readFile(t, metaPath)), &meta); err != nil {
+		t.Fatal(err)
+	}
+	if meta["title"] != title || meta["sessionId"] != sid {
+		t.Fatalf("meta = %v", meta)
+	}
+	if fi, _ := os.Stat(metaPath); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %v", fi.Mode())
+	}
+	db, _ = sql.Open("sqlite", dbPath)
+	defer db.Close()
+	var val []byte
+	if err := db.QueryRow(`SELECT value FROM ItemTable WHERE key = 'agentHost:listingProjection'`).Scan(&val); err != nil {
+		t.Fatal(err)
+	}
+	var proj map[string]any
+	json.Unmarshal(val, &proj)
+	if proj["title"] != title || proj["updatedAtMs"] != 100.0 {
+		t.Fatalf("listingProjection = %v", proj)
+	}
+}
+
 func TestWriteAntigravity(t *testing.T) {
 	const sid = "ce5e30fa-8b92-42ae-8769-e19e80bdc9da"
 	const title = "1124｜修复｜原生标题"

@@ -548,8 +548,8 @@ func TestCurrentHandoffEmptyTitleDoesNotAdoptStaleOSC(t *testing.T) {
 	d.saveResume(s, true)
 
 	rawStart, _ := json.Marshal(map[string]any{
-		"terminalId": s.ID, "agent": "cursor", "event": "sessionStart",
-		"payload": map[string]any{"session_id": "cursor-fresh"},
+		"terminalId": s.ID, "agent": "codex", "event": "SessionStart",
+		"payload": map[string]any{"session_id": "codex-fresh"},
 	})
 	if _, err := d.hookEvent(context.Background(), rawStart); err != nil {
 		t.Fatal(err)
@@ -585,22 +585,23 @@ func TestCurrentHandoffEmptyTitleDoesNotAdoptStaleOSC(t *testing.T) {
 	delete(d.terms, s.ID)
 	d.mu.Unlock()
 
-	if info := d2.terminalInfo(got); info.Agent != "cursor" || info.Title != "" || info.FallbackTitle != "" {
-		t.Fatalf("adopted cursor desktop leaked stale OSC: %+v", info)
+	if info := d2.terminalInfo(got); info.Agent != "codex" || info.Title != "" || info.FallbackTitle != "" {
+		t.Fatalf("adopted codex desktop leaked stale OSC: %+v", info)
 	}
 	for _, mw := range (mobileHost{d2}).State().Workspaces {
 		for _, mt := range mw.Terminals {
-			if mt.ID == s.ID && (mt.Agent != "cursor" || mt.Title != "") {
-				t.Fatalf("adopted cursor mobile leaked stale OSC: %+v", mt)
+			if mt.ID == s.ID && (mt.Agent != "codex" || mt.Title != "") {
+				t.Fatalf("adopted codex mobile leaked stale OSC: %+v", mt)
 			}
 		}
 	}
 	d2.saveResume(got, false)
-	if r, err := d2.store.TerminalResume(s.ID); err != nil || r.Agent != "cursor" || r.Label != "" || r.FallbackTitle != "" {
-		t.Fatalf("adopted cursor stored leaked stale OSC: %+v, %v", r, err)
+	if r, err := d2.store.TerminalResume(s.ID); err != nil || r.Agent != "codex" || r.Label != "" || r.FallbackTitle != "" {
+		t.Fatalf("adopted codex stored leaked stale OSC: %+v, %v", r, err)
 	}
 
-	// 旧格式交接（TitleState=false）且库里还留着另一家 agent 的记录时，不得把旧库标签借给新 agent。
+	// 旧格式交接（TitleState=false）且库里还留着另一家 agent 的记录时，不得把旧库标签借给新 agent；
+	// Cursor CLI 并入 Grok 前的旧常驻进程交来的 cursor 终端按 grok 接手。
 	s2, err := d.startTerminal(w, []string{"/bin/cat"}, "cursor", 80, 24)
 	if err != nil {
 		t.Fatal(err)
@@ -628,7 +629,7 @@ func TestCurrentHandoffEmptyTitleDoesNotAdoptStaleOSC(t *testing.T) {
 	d.mu.Lock()
 	delete(d.terms, s2.ID)
 	d.mu.Unlock()
-	if info := d2.terminalInfo(got2); info.Title != "" || info.FallbackTitle != "" {
+	if info := d2.terminalInfo(got2); info.Agent != "grok" || info.Title != "" || info.FallbackTitle != "" {
 		t.Fatalf("old handoff borrowed mismatched agent DB label: %+v", info)
 	}
 }
@@ -658,9 +659,9 @@ func TestHandoffPauseAtomicallyCapturesAgentAndState(t *testing.T) {
 	s.Terminal = &switchAfterPauseTerminal{
 		Terminal: s.Terminal,
 		afterPause: func() {
-			// Pause 已经把旧 Claude 状态拷进 rec.Agent，此时在途 RPC 把终端切换成已命名 Cursor。
-			gen := s.markHooked("cursor", "cursor-sid")
-			d.setAgentFor(s, host.AgentState{Status: agent.StatusWorking, SessionID: "cursor-sid", Title: "New Cursor title", At: time.Now()}, gen)
+			// Pause 已经把旧 Claude 状态拷进 rec.Agent，此时在途 RPC 把终端切换成已命名 Codex。
+			gen := s.markHooked("codex", "codex-sid")
+			d.setAgentFor(s, host.AgentState{Status: agent.StatusWorking, SessionID: "codex-sid", Title: "New Codex title", At: time.Now()}, gen)
 		},
 	}
 
@@ -668,7 +669,7 @@ func TestHandoffPauseAtomicallyCapturesAgentAndState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ht.Agent != "cursor" || ht.Term.Agent.SessionID != "cursor-sid" || ht.Term.Agent.Title != "New Cursor title" {
+	if ht.Agent != "codex" || ht.Term.Agent.SessionID != "codex-sid" || ht.Term.Agent.Title != "New Codex title" {
 		if f != nil {
 			f.Close()
 		}
@@ -694,7 +695,7 @@ func TestHandoffPauseAtomicallyCapturesAgentAndState(t *testing.T) {
 	d.mu.Lock()
 	delete(d.terms, s.ID)
 	d.mu.Unlock()
-	if info := d2.terminalInfo(got); info.Agent != "cursor" || info.AgentState == nil || info.AgentState.SessionID != "cursor-sid" || info.AgentState.Title != "New Cursor title" {
+	if info := d2.terminalInfo(got); info.Agent != "codex" || info.AgentState == nil || info.AgentState.SessionID != "codex-sid" || info.AgentState.Title != "New Codex title" {
 		t.Fatalf("adopted handoff desktop = %+v", info)
 	}
 }

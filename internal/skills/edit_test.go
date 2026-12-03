@@ -123,7 +123,7 @@ func TestPlanToggle(t *testing.T) {
 	skill(t, filepath.Join(ws, ".agents", "skills", "p"), "p", "")
 	o := Options{Home: h, Dir: ws}
 
-	// 关掉再看扫描结果：三家都关了，Cursor 没有开关
+	// 关掉再看扫描结果：三家都关了
 	for _, ag := range []Agent{Claude, Codex, Grok} {
 		s := find(t, Scan(o), "a", ScopeUser)
 		ch, err := PlanToggle(o, s, ag, false)
@@ -135,11 +135,8 @@ func TestPlanToggle(t *testing.T) {
 		}
 	}
 	s := find(t, Scan(o), "a", ScopeUser)
-	if got := states(s); got != [NumAgents]State{Off, Off, Off, On} {
+	if got := states(s); got != [NumAgents]State{Off, Off, Off, Unseen} {
 		t.Errorf("关掉后 %v", got)
-	}
-	if _, err := PlanToggle(o, s, Cursor, false); err != ErrNoToggle {
-		t.Errorf("Cursor 应没有开关：%v", err)
 	}
 	// 再打开：配置回到原样（文件留着，内容里没有这个技能）
 	for _, ag := range []Agent{Claude, Codex, Grok} {
@@ -151,7 +148,7 @@ func TestPlanToggle(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := states(find(t, Scan(o), "a", ScopeUser)); got != [NumAgents]State{On, On, On, On} {
+	if got := states(find(t, Scan(o), "a", ScopeUser)); got != [NumAgents]State{On, On, On, Unseen} {
 		t.Errorf("打开后 %v", got)
 	}
 	if b, _ := os.ReadFile(filepath.Join(h, ".claude", "settings.json")); strings.Contains(string(b), "skillOverrides") {

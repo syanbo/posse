@@ -156,6 +156,8 @@ func TestPathVersion(t *testing.T) {
 		{"/Users/x/.local/share/claude/versions/2.1.316", "claude", "2.1.316"},
 		{"/opt/homebrew/Caskroom/codex/0.166.0/bin/codex", "codex", "0.166.0"},
 		{"/Users/x/.grok/downloads/grok-1.0.73-macos-aarch64", "grok", "1.0.73"},
+		{"/Users/x/.grok/downloads/agent-host-2.0.7-macos-aarch64", "grok", "2.0.7"},
+		{"/opt/bin/agent-host-2.0.7-macos-aarch64", "agent-host", "2.0.7"},
 		// nvm、asdf 装的：版本号在 agent 名字前面，是 node 的
 		{"/Users/x/.nvm/versions/node/v22.3.0/bin/codex", "codex", ""},
 		{"/Users/x/.asdf/installs/nodejs/22.3.0/lib/node_modules/@openai/codex/bin/codex.js", "codex", ""},

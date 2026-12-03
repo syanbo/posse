@@ -511,7 +511,7 @@ func (d *Daemon) historyResume(ctx context.Context, raw json.RawMessage) (any, e
 	if p.Path != "" && p.Session != "" && s.ID != p.Session {
 		return nil, rpc.Errorf(rpc.CodeConflict, "session file no longer matches the selected session")
 	}
-	if s.Agent == "cursor" && history.IsCursorIDEChat(s.Path) {
+	if history.IsCursorIDEChat(s.Path) {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "Cursor IDE chats can't be resumed in a terminal; open them in Cursor")
 	}
 	if _, err := os.Stat(s.Path); err != nil {
@@ -599,9 +599,9 @@ func (d *Daemon) historyResume(ctx context.Context, raw json.RawMessage) (any, e
 	if err != nil {
 		return nil, err
 	}
-	// 只记会话 ID 的情况：codex、cursor 改状态的第一个 hook 要到第一轮对话才来，先显示"启动中"就会一直停在那里
+	// 只记会话 ID 的情况：codex 改状态的第一个 hook 要到第一轮对话才来，先显示"启动中"就会一直停在那里
 	st := host.AgentState{Status: agent.StatusStarting, SessionID: s.ID, At: time.Now()}
-	if s.Agent == "codex" || s.Agent == "cursor" || s.Agent == "antigravity" {
+	if s.Agent == "codex" || s.Agent == "antigravity" {
 		st.Status = ""
 	}
 	t.SetAgent(st)

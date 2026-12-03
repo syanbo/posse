@@ -121,9 +121,14 @@ func grokEscape(s string) string {
 	return b.String()
 }
 
-// WriteGrok 照 grok 的 /rename 写 summary.json：generated_title、session_summary，
-// 并置 title_is_manual，grok 的自动标题此后不再覆盖。其余字段原样保留。
+// WriteGrok 照 grok 的 /rename 写会话标题：
+// 2.x（agent-host）写 agent-host/sessions/<sid>/meta.json 的 title 并同步同目录 session.sqlite 的
+// agentHost:listingProjection；1.x 写 sessions/.../summary.json 的 generated_title、session_summary 与 title_is_manual。
 func WriteGrok(home, sessionID, cwd, title string) error {
+	hostMeta := filepath.Join(home, "agent-host", "sessions", sessionID, "meta.json")
+	if _, err := os.Stat(hostMeta); err == nil {
+		return writeGrokHost(hostMeta, title)
+	}
 	path := grokSummary(home, sessionID, cwd)
 	if path == "" {
 		return fmt.Errorf("cannot find summary.json of the grok session %s", sessionID)
@@ -146,6 +151,56 @@ func WriteGrok(home, sessionID, cwd, title string) error {
 		return err
 	}
 	return writeAtomic(path, buf.Bytes())
+}
+
+// writeGrokHost 更新 Grok 2.x 的 meta.json 标题，并同步同目录 session.sqlite 的列表投影。
+func writeGrokHost(metaPath, title string) error {
+	raw, err := os.ReadFile(metaPath)
+	if err != nil {
+		return err
+	}
+	var data map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &data); err != nil || data == nil {
+		return fmt.Errorf("%s is not a JSON object; not overwriting it", metaPath)
+	}
+	t, _ := json.Marshal(title)
+	data["title"] = t
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(data); err != nil {
+		return err
+	}
+	if err := writeAtomic(metaPath, bytes.TrimRight(buf.Bytes(), "\n")); err != nil {
+		return err
+	}
+	// session.sqlite 可能正被活跃的 agent-host 占用：更新成功最好，库不存在或繁忙不挡 meta.json。
+	dbPath := filepath.Join(filepath.Dir(metaPath), "session.sqlite")
+	if _, err := os.Stat(dbPath); err != nil {
+		return nil
+	}
+	db, err := sql.Open("sqlite", "file:"+dbPath+"?mode=rw&_pragma=busy_timeout(1000)")
+	if err != nil {
+		return nil
+	}
+	defer db.Close()
+	var val []byte
+	if err := db.QueryRow(`SELECT value FROM ItemTable WHERE key = 'agentHost:listingProjection'`).Scan(&val); err != nil {
+		return nil
+	}
+	var proj map[string]json.RawMessage
+	if json.Unmarshal(val, &proj) != nil || proj == nil {
+		return nil
+	}
+	proj["title"] = t
+	var pbuf bytes.Buffer
+	penc := json.NewEncoder(&pbuf)
+	penc.SetEscapeHTML(false)
+	if penc.Encode(proj) != nil {
+		return nil
+	}
+	_, _ = db.Exec(`UPDATE ItemTable SET value = ? WHERE key = 'agentHost:listingProjection'`, bytes.TrimRight(pbuf.Bytes(), "\n"))
+	return nil
 }
 
 // writeAtomic 在同一目录写临时文件再改名，保留原来的权限位。

@@ -147,9 +147,10 @@ func TestIndexAgents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Cursor CLI 的会话记在 grok 名下，按格式区分
 	got := map[string]Session{}
 	for _, s := range ss {
-		got[s.Agent] = s
+		got[transcriptFormat(s.Agent, s.Path)] = s
 	}
 	if len(ss) != 4 {
 		t.Fatalf("sessions = %+v", ss)
@@ -193,8 +194,8 @@ func TestIndexAgents(t *testing.T) {
 		"backoffA":           "codex:c0dex", // 每个文件的改动单独入库
 		"backoffB":           "codex:c0dex",
 		"rg retry":           "codex:c0dex",
-		"推文":                 "cursor:22222222-2222-4222-8222-222222222222",
-		"fxtwitter":          "cursor:22222222-2222-4222-8222-222222222222",
+		"推文":                 "grok:22222222-2222-4222-8222-222222222222",
+		"fxtwitter":          "grok:22222222-2222-4222-8222-222222222222",
 		"mocha":              "grok:33333333-3333-4333-8333-333333333333",
 		"ghost":              "grok:33333333-3333-4333-8333-333333333333", // 前缀
 		"\"ghostty/config\"": "grok:33333333-3333-4333-8333-333333333333",
@@ -469,7 +470,7 @@ func TestParserVersionReparse(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, s := range ss {
-			if s.Agent == "grok" {
+			if s.Agent == "grok" && transcriptFormat(s.Agent, s.Path) == "grok" {
 				return s
 			}
 		}
@@ -585,7 +586,7 @@ func TestSessionEffortCursorModelAndPreview(t *testing.T) {
 	}
 	byAgent := map[string]Session{}
 	for _, s := range ss {
-		byAgent[s.Agent] = s
+		byAgent[transcriptFormat(s.Agent, s.Path)] = s
 	}
 	if s := byAgent["claude"]; s.Effort != "high" || s.PrevMsg == nil || s.PrevMsg.Role != "user" || s.PrevMsg.Text != "先看日志" ||
 		s.LastMsg == nil || s.LastMsg.Role != "assistant" || s.LastMsg.Text != "查完了，没报错。" {

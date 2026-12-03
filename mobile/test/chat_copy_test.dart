@@ -32,7 +32,7 @@ void main() {
       messenger.setMockMethodCallHandler(SystemChannels.platform, null);
     });
 
-    for (final agent in ['claude', 'codex', 'cursor', 'grok', 'antigravity']) {
+    for (final agent in ['claude', 'codex', 'grok', 'antigravity']) {
       await tester.pumpWidget(
         MaterialApp(
           key: ValueKey(agent),

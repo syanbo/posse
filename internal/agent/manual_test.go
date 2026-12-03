@@ -26,9 +26,9 @@ func TestManualArgs(t *testing.T) {
 		{"codex", []string{"resume", "sid"}, true},
 		{"codex", []string{"exec", "do it"}, false},
 		{"codex", []string{"login"}, false},
-		{"cursor-agent", nil, true},
-		{"cursor-agent", []string{"--print", "x"}, false},
-		{"cursor-agent", []string{"status"}, false},
+		{"grok", nil, true},
+		{"grok", []string{"-p", "x"}, false},
+		{"grok", []string{"whoami"}, false},
 	} {
 		got, err := l.ManualArgs(c.cmd, c.args)
 		if err != nil {

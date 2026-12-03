@@ -866,8 +866,6 @@ func resumeCommand(s history.Session) string {
 		cmd = "grok --resume " + id
 	case "antigravity":
 		cmd = "agy --conversation " + id
-	case "cursor":
-		cmd = "cursor-agent --resume " + id
 	default:
 		return ""
 	}

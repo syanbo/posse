@@ -12,32 +12,23 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-// ModelVariant 描述某个展示模型组对应的真实 CLI 模型 ID（主要用于 Cursor 聚合变体反查）。
-type ModelVariant struct {
-	ID     string `json:"id"`
-	Effort string `json:"effort,omitempty"` // 空表示该模型不带档位后缀的变体
-	Fast   bool   `json:"fast,omitempty"`
-}
-
 // ModelOption 描述某家 agent 的一个可选模型及其支持的思考深度与快速模式能力。
 type ModelOption struct {
-	ID            string         `json:"id"`
-	Label         string         `json:"label"`
-	Aliases       []string       `json:"aliases,omitempty"` // 兼容旧短别名（如 Claude 的 "opus"）
-	Description   string         `json:"description,omitempty"`
-	Efforts       []string       `json:"efforts,omitempty"`
-	DefaultEffort string         `json:"defaultEffort,omitempty"`
-	Default       bool           `json:"default,omitempty"`
-	SupportsFast  bool           `json:"supportsFast,omitempty"`
-	FastUnknown   bool           `json:"fastUnknown,omitempty"` // 仅从配置文件补入、未由目录探明快速能力的条目
-	Variants      []ModelVariant `json:"variants,omitempty"`
+	ID            string   `json:"id"`
+	Label         string   `json:"label"`
+	Aliases       []string `json:"aliases,omitempty"` // 兼容旧短别名（如 Claude 的 "opus"）
+	Description   string   `json:"description,omitempty"`
+	Efforts       []string `json:"efforts,omitempty"`
+	DefaultEffort string   `json:"defaultEffort,omitempty"`
+	Default       bool     `json:"default,omitempty"`
+	SupportsFast  bool     `json:"supportsFast,omitempty"`
+	FastUnknown   bool     `json:"fastUnknown,omitempty"` // 仅从配置文件补入、未由目录探明快速能力的条目
 }
 
 // ModelList 是本机发现的某家 agent 可用模型与兜底思考深度列表。
 type ModelList struct {
 	Agent         string        `json:"agent"`
 	Models        []ModelOption `json:"models,omitempty"`
-	Groups        []ModelOption `json:"groups,omitempty"` // Cursor 等按系列聚合后的展示目录
 	Efforts       []string      `json:"efforts,omitempty"`
 	DefaultModel  string        `json:"defaultModel,omitempty"`
 	DefaultEffort string        `json:"defaultEffort,omitempty"`
@@ -82,14 +73,17 @@ var (
 // NormalizeName 统一规范化 agent 标识（去空白、小写，agy 映射为 antigravity）。
 func NormalizeName(name string) string {
 	n := strings.ToLower(strings.TrimSpace(name))
-	if n == "agy" {
+	switch n {
+	case "agy":
 		return "antigravity"
+	// Cursor CLI 已与 Grok CLI 合并，旧配置和记录里的 cursor 按 grok 处理
+	case "cursor", "cursor-agent", "cursoragent":
+		return "grok"
 	}
 	return n
 }
 
 // DefaultEfforts 返回某家 agent 在使用自定义模型或未指定模型时可选的思考深度列表。
-// cursor 不提供独立思考深度，返回 nil。
 func DefaultEfforts(agentName string) []string {
 	switch NormalizeName(agentName) {
 	case "antigravity":
@@ -745,278 +739,129 @@ func ParseGrokModels(out string) []ModelOption {
 	return outModels
 }
 
-// ParseCursorModels 解析 `cursor-agent models` 输出为平铺列表，清理零宽字符并跳过标题行。
-func ParseCursorModels(out string) []ModelOption {
-	var models []ModelOption
+// GrokHome 是 grok 的数据目录，设了 GROK_HOME 时用它。
+func GrokHome(homeDir string) string {
+	if dir := strings.TrimSpace(os.Getenv("GROK_HOME")); dir != "" {
+		return dir
+	}
+	return filepath.Join(homeDir, ".grok")
+}
+
+// grokEffortParams 是模型目录里表示思考深度的参数名，各家模型叫法不同。
+var grokEffortParams = map[string]bool{"reasoning_effort": true, "reasoning": true, "effort": true}
+
+// ParseGrokModelsCache 解析 Grok 2.x 的模型目录缓存（agent-host/models_cache.json，来自 Cursor 的
+// AvailableModels）：每个模型带参数定义，思考深度和快速模式按模型给出。按键名顺序即选择器顺序。
+func ParseGrokModelsCache(raw []byte) []ModelOption {
+	type enumValue struct {
+		Value string `json:"value"`
+	}
+	var doc struct {
+		Models map[string]struct {
+			Name          string `json:"name"`
+			DisplayName   string `json:"clientDisplayName"`
+			SupportsAgent *bool  `json:"supportsAgent"`
+			Params        []struct {
+				ID   string `json:"id"`
+				Type struct {
+					Enum *struct {
+						Values []enumValue `json:"values"`
+					} `json:"enumParameter"`
+					Bool *struct {
+						Values []enumValue `json:"values"`
+					} `json:"booleanParameter"`
+				} `json:"parameterType"`
+			} `json:"parameterDefinitions"`
+		} `json:"models"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return nil
+	}
+	keys := make([]string, 0, len(doc.Models))
+	for k := range doc.Models {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	var out []ModelOption
 	seen := map[string]bool{}
-	for _, rawLine := range strings.Split(out, "\n") {
-		line := cleanZeroWidth(strings.TrimSpace(rawLine))
-		if line == "" || strings.EqualFold(line, "Available models") {
-			continue
-		}
-		id, label, ok := strings.Cut(line, " - ")
-		if !ok {
-			continue
-		}
-		id = strings.TrimSpace(id)
-		label = strings.TrimSpace(label)
-		if id == "" || seen[id] {
+	for _, k := range keys {
+		m := doc.Models[k]
+		id := strings.TrimSpace(m.Name)
+		if id == "" || seen[id] || (m.SupportsAgent != nil && !*m.SupportsAgent) {
 			continue
 		}
 		seen[id] = true
-		isDef := strings.HasSuffix(strings.ToLower(label), "(default)")
-		models = append(models, ModelOption{
-			ID:      id,
-			Label:   label,
-			Default: isDef,
-		})
-	}
-	return models
-}
-
-// cursorEffortSuffixes 按长后缀优先顺序排列，避免 -high 在 -xhigh / -extra-high 之前误匹配。
-var cursorEffortSuffixes = []struct {
-	suffix string
-	effort string
-}{
-	{"-extra-high", "xhigh"},
-	{"-minimal", "minimal"},
-	{"-medium", "medium"},
-	{"-xhigh", "xhigh"},
-	{"-none", "none"},
-	{"-high", "high"},
-	{"-low", "low"},
-	{"-max", "max"},
-}
-
-// splitCursorVariant 将 Cursor 平铺模型 ID 拆解为聚合组 ID、规范化档位与是否快速变体。
-// 支持末尾 -fast、全量档位后缀以及倒装 -<effort>-thinking（归一为 <base>-thinking）。
-func splitCursorVariant(id string) (groupID, effort string, fast bool) {
-	cur := strings.TrimSpace(id)
-	low := strings.ToLower(cur)
-	if strings.HasSuffix(low, "-fast") && len(cur) > len("-fast") {
-		fast = true
-		cur = cur[:len(cur)-len("-fast")]
-		low = low[:len(low)-len("-fast")]
-	}
-	// 倒装后缀：如 claude-4.6-opus-high-thinking -> group=claude-4.6-opus-thinking, effort=high
-	thinking := false
-	if strings.HasSuffix(low, "-thinking") && len(cur) > len("-thinking") {
-		withoutThink := cur[:len(cur)-len("-thinking")]
-		lowWithout := low[:len(low)-len("-thinking")]
-		for _, s := range cursorEffortSuffixes {
-			if strings.HasSuffix(lowWithout, s.suffix) && len(withoutThink) > len(s.suffix) {
-				effort = s.effort
-				cur = withoutThink[:len(withoutThink)-len(s.suffix)] + "-thinking"
-				thinking = true
-				break
+		opt := ModelOption{ID: id, Label: cmp.Or(strings.TrimSpace(cleanZeroWidth(m.DisplayName)), id)}
+		if id == "default" {
+			opt.Label = "Auto"
+		}
+		for _, p := range m.Params {
+			switch {
+			case grokEffortParams[p.ID] && p.Type.Enum != nil:
+				for _, v := range p.Type.Enum.Values {
+					if v.Value != "" && !slices.Contains(opt.Efforts, v.Value) {
+						opt.Efforts = append(opt.Efforts, v.Value)
+					}
+				}
+			case p.ID == "fast" && p.Type.Bool != nil:
+				opt.SupportsFast = true
 			}
 		}
-	}
-	if !thinking {
-		for _, s := range cursorEffortSuffixes {
-			if strings.HasSuffix(low, s.suffix) && len(cur) > len(s.suffix) {
-				effort = s.effort
-				cur = cur[:len(cur)-len(s.suffix)]
-				break
-			}
-		}
-	}
-	return cur, effort, fast
-}
-
-// GroupCursorModels 将 Cursor 平铺模型列表按系列聚合成展示组，保留精确变体映射供启动反查。
-// 绝不合成不存在的裸基础 ID；组内默认档位从真实变体推导，确保任何选择都映射到有效变体。
-func GroupCursorModels(flat []ModelOption) []ModelOption {
-	if len(flat) == 0 {
-		return nil
-	}
-	type groupAcc struct {
-		opt          ModelOption
-		rawLabels    []string
-		rawEfforts   []string
-		rawIsDefault bool
-	}
-	var order []string
-	byGroup := map[string]*groupAcc{}
-	for _, m := range flat {
-		gid, ef, fast := splitCursorVariant(m.ID)
-		acc, ok := byGroup[gid]
-		if !ok {
-			acc = &groupAcc{opt: ModelOption{ID: gid}}
-			byGroup[gid] = acc
-			order = append(order, gid)
-		}
-		acc.opt.Variants = append(acc.opt.Variants, ModelVariant{ID: m.ID, Effort: ef, Fast: fast})
-		acc.rawLabels = append(acc.rawLabels, m.Label)
-		acc.rawEfforts = append(acc.rawEfforts, ef)
-		if m.Default {
-			acc.opt.Default = true
-			acc.rawIsDefault = true
-		}
-		if ef != "" && !slices.Contains(acc.opt.Efforts, ef) {
-			acc.opt.Efforts = append(acc.opt.Efforts, ef)
-		}
-		if fast {
-			acc.opt.SupportsFast = true
-		}
-	}
-
-	out := make([]ModelOption, 0, len(order))
-	for _, gid := range order {
-		acc := byGroup[gid]
-		opt := acc.opt
-		if len(opt.Efforts) > 1 {
-			sortEfforts(opt.Efforts)
-		}
-		// 单变体且非快速/无档位时直接使用其原 ID 与去 (default) 后的清晰标签
-		if len(opt.Variants) == 1 && !opt.Variants[0].Fast && len(opt.Efforts) == 0 {
-			opt.ID = opt.Variants[0].ID
-			opt.Label = cleanCursorGroupLabel(acc.rawLabels[0])
-			out = append(out, opt)
-			continue
-		}
-		opt.DefaultEffort = pickCursorDefaultEffort(opt.Variants, acc.rawLabels)
-		opt.Label = pickCursorGroupLabel(gid, acc.rawLabels)
 		out = append(out, opt)
 	}
 	return out
 }
 
-func pickCursorDefaultEffort(variants []ModelVariant, labels []string) string {
-	// 1. 存在无后缀基础变体（Effort == "" 且非 fast），默认即 ""
-	for _, v := range variants {
-		if v.Effort == "" && !v.Fast {
-			return ""
+// splitGrokModelSpec 拆开 config.toml 里带参数的模型名：grok-4.7[fast=true] → grok-4.7 和参数表。
+func splitGrokModelSpec(spec string) (string, map[string]string) {
+	spec = strings.TrimSpace(spec)
+	i := strings.Index(spec, "[")
+	if i < 0 || !strings.HasSuffix(spec, "]") {
+		return spec, nil
+	}
+	params := map[string]string{}
+	for _, kv := range strings.Split(spec[i+1:len(spec)-1], ",") {
+		k, v, ok := strings.Cut(kv, "=")
+		if ok {
+			params[strings.TrimSpace(k)] = strings.TrimSpace(v)
 		}
 	}
-	for _, v := range variants {
-		if v.Effort == "" {
-			return ""
-		}
-	}
-	// 2. 显示名去除 (NO ZDR) / (default) 后不含档位词的非 fast 变体视为该组默认档位
-	for i, v := range variants {
-		if v.Fast {
-			continue
-		}
-		if i < len(labels) && !cursorLabelHasEffortWord(labels[i]) {
-			return v.Effort
-		}
-	}
-	// 3. 优先 medium，再 high，最后首变体
-	for _, want := range []string{"medium", "high"} {
-		for _, v := range variants {
-			if v.Effort == want && !v.Fast {
-				return want
-			}
-		}
-	}
-	if len(variants) > 0 {
-		return variants[0].Effort
-	}
-	return ""
+	return strings.TrimSpace(spec[:i]), params
 }
 
-func cursorLabelHasEffortWord(label string) bool {
-	s := stripCursorLabelParens(label)
-	fields := strings.Fields(strings.ToLower(s))
-	for i, f := range fields {
-		switch f {
-		case "none", "minimal", "low", "medium", "high", "xhigh", "max":
-			return true
-		case "extra":
-			if i+1 < len(fields) && fields[i+1] == "high" {
-				return true
-			}
+// GrokModels 读 Grok 2.x 的模型目录缓存和 config.toml 的默认模型；缓存没有或读不出时 Models 为空，
+// 由调用方退回 `grok models`。
+func GrokModels(homeDir string) ModelList {
+	list := ModelList{Agent: "grok", Efforts: DefaultEfforts("grok"), Source: "cache"}
+	home := GrokHome(homeDir)
+	raw, err := os.ReadFile(filepath.Join(home, "agent-host", "models_cache.json"))
+	if err != nil {
+		return list
+	}
+	list.Models = ParseGrokModelsCache(raw)
+	var cfg struct {
+		Models struct {
+			Default       string `toml:"default"`
+			DefaultEffort string `toml:"default_reasoning_effort"`
+		} `toml:"models"`
+	}
+	toml.DecodeFile(filepath.Join(home, "config.toml"), &cfg)
+	base, params := splitGrokModelSpec(cfg.Models.Default)
+	list.DefaultEffort = strings.ToLower(strings.TrimSpace(cfg.Models.DefaultEffort))
+	list.DefaultFast = params["fast"] == "true"
+	for i := range list.Models {
+		if base != "" && OptionMatchesID(list.Models[i], base) {
+			list.Models[i].Default = true
+			list.Models[i].DefaultEffort = list.DefaultEffort
+			list.DefaultModel = list.Models[i].ID
+			list.SupportsFast = list.Models[i].SupportsFast
 		}
 	}
-	return false
+	return list
 }
 
-func stripCursorLabelParens(label string) string {
-	s := strings.TrimSpace(label)
-	for {
-		low := strings.ToLower(s)
-		switch {
-		case strings.HasSuffix(low, "(default)"):
-			s = strings.TrimSpace(s[:len(s)-len("(default)")])
-		case strings.HasSuffix(low, "(no zdr)"):
-			s = strings.TrimSpace(s[:len(s)-len("(no zdr)")])
-		default:
-			return s
-		}
-	}
-}
-
-func cleanCursorGroupLabel(label string) string {
-	s := strings.TrimSpace(label)
-	if strings.HasSuffix(strings.ToLower(s), "(default)") {
-		s = strings.TrimSpace(s[:len(s)-len("(default)")])
-	}
-	// 保留 (NO ZDR) 后缀（若存在）
-	suffix := ""
-	if strings.HasSuffix(strings.ToLower(s), "(no zdr)") {
-		suffix = " " + s[len(s)-len("(no zdr)"):]
-		s = strings.TrimSpace(s[:len(s)-len("(no zdr)")])
-	}
-	// 规整多余空格
-	fields := strings.Fields(s)
-	// 从末尾剥离 Fast 及档位词（保留 Thinking）
-	stripTail := func(fs []string) []string {
-		for len(fs) > 1 {
-			last := strings.ToLower(fs[len(fs)-1])
-			if last == "fast" {
-				fs = fs[:len(fs)-1]
-				continue
-			}
-			if len(fs) >= 2 && strings.ToLower(fs[len(fs)-2]) == "extra" && last == "high" {
-				fs = fs[:len(fs)-2]
-				continue
-			}
-			if last == "none" || last == "minimal" || last == "low" || last == "medium" || last == "high" || last == "xhigh" || last == "max" {
-				fs = fs[:len(fs)-1]
-				continue
-			}
-			break
-		}
-		return fs
-	}
-	// 若以 Thinking 结尾，先暂存再剥离 Thinking 前的档位词（如 "Claude Opus 5 1M Extra High Thinking"）
-	tailThinking := ""
-	if len(fields) > 1 && strings.EqualFold(fields[len(fields)-1], "fast") {
-		fields = fields[:len(fields)-1]
-	}
-	if len(fields) > 1 && strings.EqualFold(fields[len(fields)-1], "thinking") {
-		tailThinking = " " + fields[len(fields)-1]
-		fields = fields[:len(fields)-1]
-	}
-	fields = stripTail(fields)
-	return strings.TrimSpace(strings.Join(fields, " ") + tailThinking + suffix)
-}
-
-func pickCursorGroupLabel(gid string, labels []string) string {
-	best := ""
-	for _, raw := range labels {
-		c := cleanCursorGroupLabel(raw)
-		if c == "" {
-			continue
-		}
-		if best == "" || len(c) < len(best) {
-			best = c
-		}
-	}
-	if best != "" {
-		return best
-	}
-	return gid
-}
-
-// DisplayModels 返回用于启动器展示的模型列表（有聚合 Groups 时优先 Groups，否则 Models）。
+// DisplayModels 返回用于启动器展示的模型列表。
 func DisplayModels(list ModelList) []ModelOption {
-	if len(list.Groups) > 0 {
-		return list.Groups
-	}
 	return list.Models
 }
 
@@ -1037,7 +882,7 @@ func OptionMatchesID(opt ModelOption, id string) bool {
 	return false
 }
 
-// FindDisplayModel 在展示目录中按 ID（或别名 / Cursor 变体 ID）查找对应模型项。
+// FindDisplayModel 在展示目录中按 ID（或别名）查找对应模型项。
 func FindDisplayModel(list ModelList, id string) *ModelOption {
 	models := DisplayModels(list)
 	want := strings.TrimSpace(id)
@@ -1048,130 +893,28 @@ func FindDisplayModel(list ModelList, id string) *ModelOption {
 		if OptionMatchesID(models[i], want) {
 			return &models[i]
 		}
-		for _, v := range models[i].Variants {
-			if strings.EqualFold(v.ID, want) {
-				return &models[i]
-			}
-		}
 	}
 	return nil
 }
 
-// OptionSupportsFast 报告在指定模型与档位下是否支持快速模式。
-// 对带 Variants 的聚合模型（Cursor），按 (effectiveEffort, Fast: true) 精确检查是否存在对应变体。
+// OptionSupportsFast 报告在指定模型下是否支持快速模式；opt 为空时按目录整体的能力。
 func OptionSupportsFast(list ModelList, opt *ModelOption, effort string) bool {
 	if opt == nil {
 		return list.SupportsFast
-	}
-	if len(opt.Variants) > 0 {
-		eff := strings.ToLower(strings.TrimSpace(effort))
-		if eff == "" {
-			eff = opt.DefaultEffort
-		}
-		for _, v := range opt.Variants {
-			if v.Effort == eff && v.Fast {
-				return true
-			}
-		}
-		return false
 	}
 	return opt.SupportsFast
 }
 
 // ResolveLaunchModel 将界面选择的模型、档位与快速模式解析为实际传给 daemon/CLI 的 agent.Model。
-// 对 Cursor：若显式传入的是平铺变体 ID（非组 ID）且未附加档位/快速覆写，原样保留该变体 ID；
-// 传入组 ID 时反查真实变体 ID 并返回 Model{Name: variantID}，绝不拼出不存在的裸基础 ID。
+// Grok 的快速模式要写在模型名上：没选模型时用目录的默认模型。
 func ResolveLaunchModel(agentName string, list ModelList, selID, effort string, fast *bool) Model {
-	name := NormalizeName(agentName)
 	selID = strings.TrimSpace(selID)
 	effort = strings.ToLower(strings.TrimSpace(effort))
-	if name == "cursor" {
-		lookupID := selID
-		if lookupID == "" {
-			if effort == "" && fast == nil {
-				return Model{}
-			}
-			// 主机默认 Cursor 模型组支持档位/快速覆写时，按 DefaultModel 组反查真实变体 ID
-			lookupID = strings.TrimSpace(list.DefaultModel)
-			if lookupID == "" {
-				return Model{}
-			}
+	if NormalizeName(agentName) == "grok" && selID == "" && fast != nil {
+		selID = strings.TrimSpace(list.DefaultModel)
+		if selID == "" {
+			fast = nil
 		}
-		models := DisplayModels(list)
-		// 1. 精确命中展示组 ID（含裸 ID 兼组 ID 的情况，如 gpt-5.3-codex）
-		var opt *ModelOption
-		for i := range models {
-			if OptionMatchesID(models[i], lookupID) {
-				opt = &models[i]
-				break
-			}
-		}
-		// 2. 未直接命中组 ID：检查是否是某个真实平铺变体 ID
-		if opt == nil {
-			for i := range models {
-				for _, v := range models[i].Variants {
-					if strings.EqualFold(v.ID, lookupID) {
-						// 旧版平铺 ID 直传（未显式覆写档位或快速态）时原样保留
-						if selID != "" && effort == "" && fast == nil {
-							return Model{Name: v.ID}
-						}
-						opt = &models[i]
-						if effort == "" {
-							effort = v.Effort
-						}
-						if fast == nil {
-							vf := v.Fast
-							fast = &vf
-						}
-						break
-					}
-				}
-				if opt != nil {
-					break
-				}
-			}
-		}
-		if opt == nil || len(opt.Variants) == 0 {
-			if selID == "" {
-				return Model{}
-			}
-			return Model{Name: selID}
-		}
-		eff := effort
-		if eff != "" {
-			hasEff := false
-			for _, v := range opt.Variants {
-				if v.Effort == eff {
-					hasEff = true
-					break
-				}
-			}
-			if !hasEff {
-				eff = ""
-			}
-		}
-		if eff == "" {
-			eff = opt.DefaultEffort
-		}
-		wantFast := fast != nil && *fast
-		if wantFast {
-			for _, v := range opt.Variants {
-				if v.Effort == eff && v.Fast {
-					return Model{Name: v.ID}
-				}
-			}
-		}
-		for _, v := range opt.Variants {
-			if v.Effort == eff && !v.Fast {
-				return Model{Name: v.ID}
-			}
-		}
-		for _, v := range opt.Variants {
-			if v.Effort == eff {
-				return Model{Name: v.ID}
-			}
-		}
-		return Model{Name: opt.Variants[0].ID}
 	}
 	m := Model{Name: selID, Effort: effort}
 	if fast != nil {
@@ -1181,7 +924,7 @@ func ResolveLaunchModel(agentName string, list ModelList, selID, effort string, 
 	return m
 }
 
-// MatchModelSelection 将已保存或传入的 Model 反解为展示组 ID、档位与快速模式态（兼容旧短别名与 Cursor 变体 ID）。
+// MatchModelSelection 将已保存或传入的 Model 反解为展示模型 ID、档位与快速模式态（兼容旧短别名）。
 func MatchModelSelection(list ModelList, m Model) (selID, effort string, fast *bool) {
 	selID = strings.TrimSpace(m.Name)
 	effort = strings.ToLower(strings.TrimSpace(m.Effort))
@@ -1195,20 +938,6 @@ func MatchModelSelection(list ModelList, m Model) (selID, effort string, fast *b
 	for _, opt := range DisplayModels(list) {
 		if OptionMatchesID(opt, selID) {
 			return opt.ID, effort, fast
-		}
-		for _, v := range opt.Variants {
-			if strings.EqualFold(v.ID, selID) {
-				ef := v.Effort
-				if ef == opt.DefaultEffort && opt.DefaultEffort != "" && len(opt.Efforts) <= 1 {
-					ef = ""
-				}
-				var f *bool
-				if v.Fast {
-					t := true
-					f = &t
-				}
-				return opt.ID, ef, f
-			}
 		}
 	}
 	return selID, effort, fast

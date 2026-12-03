@@ -2,6 +2,7 @@ package usage
 
 import (
 	"encoding/base64"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -112,12 +113,27 @@ func TestGrokLog(t *testing.T) {
 	}
 }
 
-func TestCursorUsage(t *testing.T) {
+func TestGrokCursorToken(t *testing.T) {
+	home := t.TempDir()
+	if _, err := GrokCursorToken(home); !errors.Is(err, ErrGrokNoCursorSession) {
+		t.Fatalf("missing auth.json: %v", err)
+	}
+	os.WriteFile(filepath.Join(home, "auth.json"), []byte(`{"https://auth.x.ai::x":{"key":"xai"}}`), 0o600)
+	if _, err := GrokCursorToken(home); !errors.Is(err, ErrGrokNoCursorSession) {
+		t.Fatalf("xAI-only login: %v", err)
+	}
+	os.WriteFile(filepath.Join(home, "auth.json"), []byte(`{"cursor::session":{"key":"tok","refresh_token":"r"}}`), 0o600)
+	if got, err := GrokCursorToken(home); err != nil || got != "tok" {
+		t.Fatalf("token = %q, %v", got, err)
+	}
+}
+
+func TestGrokCloudUsage(t *testing.T) {
 	now := time.UnixMilli(1792430000000)
 	raw := `{"billingCycleStart":"1790812800000","billingCycleEnd":"1793491200000","planUsage":{"totalSpend":3255,"includedSpend":3255,"remaining":36745,"limit":40000,"autoPercentUsed":2.1,"apiPercentUsed":9.5,"totalPercentUsed":8.1375},"spendLimitUsage":{"individualLimit":0},"enabled":true}`
 	u, ok := cursorUsage([]byte(raw), now)
-	if !ok {
-		t.Fatal("no usage")
+	if !ok || u.Agent != "grok" {
+		t.Fatalf("no grok usage: %+v", u)
 	}
 	w := u.Windows[0]
 	if w.Percent != 8.1375 || w.ResetsAt != 1793491200000 || w.Minutes != 31*24*60 || u.Spend == nil || u.Spend.Used != 3255 || u.Spend.Limit != 40000 {
@@ -168,9 +184,9 @@ func TestStore(t *testing.T) {
 	if w := s.List(time.UnixMilli(6000))[0].Windows[0]; w.Percent != 0 || w.ResetsAt != 0 || w.Minutes != 300 {
 		t.Fatalf("after reset %+v", w)
 	}
-	s.SetCursorOff(true)
+	s.SetGrokCloudOff(true)
 	again := Open(home)
-	if len(again.List(time.UnixMilli(3000))) != 2 || !again.CursorOff() {
+	if len(again.List(time.UnixMilli(3000))) != 2 || !again.GrokCloudOff() {
 		t.Fatal("not persisted")
 	}
 }
@@ -240,7 +256,7 @@ func TestMergeKeepsFiveHour(t *testing.T) {
 	}
 }
 
-func TestCursorPools(t *testing.T) {
+func TestGrokCloudPools(t *testing.T) {
 	raw := `{"billingCycleStart":"1790812800000","billingCycleEnd":"1793491200000","planUsage":{"totalSpend":4110,"limit":40000,"autoPercentUsed":2.5,"apiPercentUsed":18.2,"totalPercentUsed":10.3},"spendLimitUsage":{"individualUsed":250,"individualLimit":2000}}`
 	u, ok := cursorUsage([]byte(raw), time.UnixMilli(1792430000000))
 	if !ok || len(u.Windows) != 3 || u.Windows[1].Name != "Auto" || u.Windows[2].Name != "API" || u.Windows[2].Percent != 18.2 {
@@ -251,7 +267,7 @@ func TestCursorPools(t *testing.T) {
 	}
 }
 
-func TestCursorPlan(t *testing.T) {
+func TestGrokCloudPlan(t *testing.T) {
 	raw := `{"planInfo":{"planName":"Ultra","price":"$200/mo","billingCycleEnd":"1794853147000"}}`
 	if got := cursorPlan([]byte(raw)); got != "Ultra $200/mo" {
 		t.Fatalf("plan = %q", got)
@@ -296,7 +312,7 @@ func TestMergeDropsGoneExtras(t *testing.T) {
 	without := `{"billingCycleStart":"1790812800000","billingCycleEnd":"1793491200000","planUsage":{"totalSpend":4110,"limit":40000,"totalPercentUsed":10.3}}`
 	u, ok := cursorUsage([]byte(with), now)
 	if !ok || u.Covers != CoverPools|CoverOnDemand {
-		t.Fatalf("cursor covers %v", u.Covers)
+		t.Fatalf("grok cloud covers %v", u.Covers)
 	}
 	s.Update(u)
 	// 读取失败：没有读数，什么都不并
@@ -355,5 +371,18 @@ func TestClaudeCacheCovers(t *testing.T) {
 	os.WriteFile(path, []byte(`{"cachedUsageUtilization":{"fetchedAtMs":1000,"utilization":{"five_hour":{"utilization":5},"spend":{"enabled":false},"seven_day_breakdown":{"rows":[]}}}}`), 0o644)
 	if u, _ = ClaudeCache(path); u.Covers != CoverOnDemand|CoverShares {
 		t.Fatalf("covers %v", u.Covers)
+	}
+}
+
+func TestOpenMigratesLegacyCursor(t *testing.T) {
+	home := t.TempDir()
+	raw := `{"usages":[{"agent":"cursor","plan":"Ultra","windows":[{"name":"Auto","percent":25,"minutes":43200}],"updatedAt":2000},{"agent":"grok","plan":"SuperGrok","windows":[{"percent":40,"minutes":10080}],"updatedAt":1000}]}`
+	if err := os.WriteFile(filepath.Join(home, "usage.json"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := Open(home)
+	list := s.List(time.UnixMilli(3000))
+	if len(list) != 1 || list[0].Agent != "grok" || list[0].Plan != "Ultra" {
+		t.Fatalf("migrated usage = %+v", list)
 	}
 }

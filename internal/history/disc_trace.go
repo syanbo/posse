@@ -42,6 +42,7 @@ func ScanTrace(agent, sessionID, reported string, startOffset, endOffset int64) 
 	if path == "" {
 		return TraceSummary{}, 0, startOffset, nil
 	}
+	agent = transcriptFormat(agent, path)
 	var msgs []ChatMessage
 	var next int64
 	if agent == "grok" {

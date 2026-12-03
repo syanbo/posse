@@ -33,10 +33,7 @@ func TestDropPieces(t *testing.T) {
 		{"codex", []string{"/a/x.bmp"}, []dropPiece{{"/a/x.bmp ", false}}},
 		{"grok", []string{"/a/x.bmp"}, []dropPiece{{"/a/x.bmp", true}}},
 		{"grok", []string{"/a/x.heic"}, []dropPiece{{"/a/x.heic ", false}}},
-		{"cursor", []string{"/a/x.heic"}, []dropPiece{{"/a/x.heic", true}}},
 		{"", []string{"/a/x.heic"}, []dropPiece{{"/a/x.heic ", false}}},
-		// Cursor 有特殊字符时发 file:// 链接
-		{"cursor", []string{"/a/it's 图.png"}, []dropPiece{{"file:///a/it%27s%20%E5%9B%BE.png", true}}},
 	} {
 		if got := dropPieces(tc.paths, tc.agent); !slices.Equal(got, tc.want) {
 			t.Errorf("dropPieces(%q, %q) = %+v, want %+v", tc.paths, tc.agent, got, tc.want)

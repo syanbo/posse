@@ -48,7 +48,7 @@ func TestDesktopWriteRPCAndIndependentCLI(t *testing.T) {
 func TestDesktopUsageSnapshotDoesNotStartRefresh(t *testing.T) {
 	d := &Daemon{cfg: Config{Home: t.TempDir()}}
 	d.usage.store = usage.Open(d.cfg.Home)
-	d.usage.store.SetCursorOff(true)
+	d.usage.store.SetGrokCloudOff(true)
 	d.usage.store.SetCodexOff(true)
 	d.usage.disabled = []string{"claude"}
 	previous := time.Unix(100, 0)

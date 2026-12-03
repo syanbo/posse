@@ -17,14 +17,12 @@ const (
 	StatusExited   = "exited"
 )
 
-// hookPayload 是 Claude Code、Codex、Cursor hooks 输入里 posse 用到的字段。
+// hookPayload 是 Claude Code、Codex hooks 输入里 posse 用到的字段。
 type hookPayload struct {
 	SessionID        string          `json:"session_id"`
 	TranscriptPath   string          `json:"transcript_path"`
 	AgentID          string          `json:"agent_id"`
-	ParentToolCall   string          `json:"parent_tool_call_id"` // Cursor 子 agent 的工具调用
-	StopStatus       string          `json:"status"`              // Cursor 的 stop：completed、aborted、error
-	IsInterrupt      bool            `json:"is_interrupt"`        // 工具失败是因为用户中断了这一轮
+	IsInterrupt      bool            `json:"is_interrupt"` // 工具失败是因为用户中断了这一轮
 	Source           string          `json:"source"`
 	Reason           string          `json:"reason"`
 	Trigger          string          `json:"trigger"`
@@ -77,16 +75,14 @@ func IsSubagentEvent(payload json.RawMessage) bool {
 	if json.Unmarshal(payload, &p) != nil {
 		return false
 	}
-	return p.AgentID != "" || p.ParentToolCall != ""
+	return p.AgentID != ""
 }
 
-// IsExitEvent 报告原生的 hook 事件名是否为会话退出事件（含 Cursor 小写 sessionEnd）。
+// IsExitEvent 报告原生的 hook 事件名是否为会话退出事件。
 func IsExitEvent(agentName, event string) bool {
 	switch agentName {
 	case "claude", "codex":
 		return event == "SessionEnd"
-	case "cursor":
-		return event == "sessionEnd"
 	}
 	return false
 }
@@ -99,7 +95,7 @@ func MapEvent(agentName, event string, payload json.RawMessage) (term.AgentState
 	}
 	st := term.AgentState{Event: event, SessionID: p.SessionID, TranscriptPath: p.TranscriptPath}
 	// 子 agent 的事件不代表主 agent 的状态
-	if p.AgentID != "" || p.ParentToolCall != "" {
+	if p.AgentID != "" {
 		return st, false
 	}
 	switch agentName {
@@ -114,8 +110,6 @@ func MapEvent(agentName, event string, payload json.RawMessage) (term.AgentState
 		}
 	case "codex":
 		st.Status = codexStatus(event, p)
-	case "cursor":
-		st.Status = cursorStatus(event)
 	}
 	if st.Status == "" {
 		return st, false
@@ -331,13 +325,13 @@ func TitleStatus(agentName, title, current string) (string, bool) {
 // HasHooks 报告这家 agent 是否用 hooks 跟踪状态。agy 的 hooks 只用于交接和文件痕迹。
 func HasHooks(agentName string) bool {
 	switch agentName {
-	case "claude", "codex", "cursor":
+	case "claude", "codex":
 		return true
 	}
 	return false
 }
 
-// TitleWaiting 报告标题说 agent 在等批准：Codex、Grok 写 Action Required，Claude、Cursor 的标题不说。
+// TitleWaiting 报告标题说 agent 在等批准：Codex、Grok 写 Action Required，Claude 的标题不说。
 func TitleWaiting(agentName, title string) bool {
 	switch agentName {
 	case "codex":
@@ -382,29 +376,22 @@ func DeliversOn(agentName, event string, payload json.RawMessage) bool {
 	var p hookPayload
 	json.Unmarshal(payload, &p)
 	switch agentName + " " + event {
-	case "claude PostToolUse", "claude Stop", "codex PostToolUse", "codex Stop", "cursor postToolUse":
+	case "claude PostToolUse", "claude Stop", "codex PostToolUse", "codex Stop":
 		return true
 	// 用户中断这一轮时工具也报失败，这时交的上下文随这一轮丢掉：留给空闲后往终端里输入
-	case "claude PostToolUseFailure", "cursor postToolUseFailure":
+	case "claude PostToolUseFailure":
 		return !p.IsInterrupt
-	// 用户主动停下（aborted）时 Cursor 不读 followup_message，交了也会丢
-	case "cursor stop":
-		return p.StopStatus == "" || p.StopStatus == "completed"
 	}
 	return false
 }
 
 // EndsTurn 是本轮结束的事件：在这里交了提醒，agent 不会停下，接着处理它。
-func EndsTurn(event string) bool { return event == "Stop" || event == "stop" }
+func EndsTurn(event string) bool { return event == "Stop" }
 
 // DeliveryOutput 是 posse hook 写到 stdout、把提醒交给 agent 的回应。
 func DeliveryOutput(agentName, event, text string) string {
 	var v any
 	switch {
-	case agentName == "cursor" && event == "stop":
-		v = map[string]string{"followup_message": text}
-	case agentName == "cursor":
-		v = map[string]string{"additional_context": text}
 	case agentName == "codex" && event == "Stop":
 		v = map[string]string{"decision": "block", "reason": text}
 	case agentName == "antigravity" && event == "SessionStart":

@@ -14,13 +14,13 @@ const notesHint = "Where files go: reports, plans and handoff notes meant for pe
 	"Throwaway files (test builds, screenshots, logs, scratch scripts, comparison copies) go in a fresh directory under $TMPDIR, not in the project, ~/Downloads, ~/Desktop or next to the project. " +
 	"For a separate checkout, use `posse workspace create <project> <name> --mode worktree` instead of `git worktree add` or copying the repository."
 
-// RemoveOldPlugins 删掉旧版按会话注入技能时写的文件：Claude 的插件目录、Cursor 插件里的技能。
-// 技能现在装在用户的技能目录里（internal/skills 的 posse.go），留着会和装上的同名两份。
+// RemoveOldPlugins 删掉旧版写的插件：按会话注入技能时的 Claude 插件目录（技能现在装在用户的技能目录里，
+// 见 internal/skills 的 posse.go，留着会和装上的同名两份），以及 Cursor CLI 并入 Grok 前的 Cursor hooks 插件。
 func RemoveOldPlugins(home string) error {
 	if err := os.RemoveAll(filepath.Join(home, "claude-plugin")); err != nil {
 		return err
 	}
-	return os.RemoveAll(filepath.Join(home, "cursor-plugin", "skills"))
+	return os.RemoveAll(filepath.Join(home, "cursor-plugin"))
 }
 
 func writeIfChanged(path string, b []byte) error {

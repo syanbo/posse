@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -49,20 +48,6 @@ func TestSplitAntigravityModelEffort(t *testing.T) {
 	base, ef, ok = SplitAntigravityModelEffort("gemini-pro-orchestrator-neon")
 	if ok || base != "gemini-pro-orchestrator-neon" || ef != "" {
 		t.Fatalf("expected no split, got (%q, %q, %v)", base, ef, ok)
-	}
-}
-
-func TestParseCursorModels(t *testing.T) {
-	raw := "Available models\n\nauto - Auto (default)\ngpt-5.3-codex-high - Codex 5.3 High\ngrok-4.7-low-fast - Grok 4.7  Low Fast\u200b\u200b\n"
-	got := ParseCursorModels(raw)
-	if len(got) != 3 {
-		t.Fatalf("got %d models, want 3: %+v", len(got), got)
-	}
-	if !got[0].Default || got[0].ID != "auto" || len(got[0].Efforts) != 0 {
-		t.Fatalf("unexpected auto: %+v", got[0])
-	}
-	if got[2].ID != "grok-4.7-low-fast" || got[2].Label != "Grok 4.7  Low Fast" {
-		t.Fatalf("zero-width chars should be stripped: %+v", got[2])
 	}
 }
 
@@ -142,12 +127,6 @@ func TestClaudeModels(t *testing.T) {
 }
 
 func TestValidateModel(t *testing.T) {
-	if err := ValidateModel("cursor", Model{Name: "gpt-5.3-codex-high"}); err != nil {
-		t.Fatalf("cursor without effort should pass: %v", err)
-	}
-	if err := ValidateModel("cursor", Model{Name: "gpt-5.3-codex", Effort: "high"}); err == nil {
-		t.Fatalf("cursor with effort should fail")
-	}
 	if err := ValidateModel("antigravity", Model{Name: "gemini-4-neon", Effort: "high"}); err != nil {
 		t.Fatalf("antigravity should pass: %v", err)
 	}
@@ -155,11 +134,14 @@ func TestValidateModel(t *testing.T) {
 		t.Fatalf("claude should pass: %v", err)
 	}
 	fastOn := true
-	if err := ValidateModel("cursor", Model{Name: "gpt-5.3-codex", Fast: &fastOn}); err == nil {
-		t.Fatalf("cursor with fast should fail")
+	if err := ValidateModel("grok", Model{Name: "grok-4.7", Fast: &fastOn}); err != nil {
+		t.Fatalf("grok with fast should pass: %v", err)
 	}
-	if err := ValidateModel("grok", Model{Name: "grok-4.7", Fast: &fastOn}); err == nil {
-		t.Fatalf("grok with fast should fail")
+	if err := ValidateModel("grok", Model{Fast: &fastOn}); err == nil {
+		t.Fatalf("grok fast without a model should fail")
+	}
+	if err := ValidateModel("grok", Model{Name: "grok-4.7[fast=false]", Fast: &fastOn}); err == nil {
+		t.Fatalf("grok fast twice should fail")
 	}
 	if err := ValidateModel("antigravity", Model{Name: "gemini-4-neon", Fast: &fastOn}); err == nil {
 		t.Fatalf("antigravity with fast should fail")
@@ -251,108 +233,51 @@ func TestCodexModelsCacheAndConfig(t *testing.T) {
 	}
 }
 
-func TestGroupCursorModelsAndResolve(t *testing.T) {
-	raw := strings.Join([]string{
-		"Available models",
-		"",
-		"auto - Auto (default)",
-		"gpt-5.3-codex - Codex 5.3",
-		"gpt-5.3-codex-fast - Codex 5.3 Fast",
-		"gpt-5.3-codex-high - Codex 5.3 High",
-		"gpt-5.3-codex-high-fast - Codex 5.3 High Fast",
-		"gpt-5.3-codex-extra-high - Codex 5.3 Extra High",
-		"gpt-5.4-low - GPT-5.4 Low",
-		"gpt-5.4-medium - GPT-5.4 Medium",
-		"gpt-5.4-medium-fast - GPT-5.4 Medium Fast",
-		"gpt-5.6-sol-none - GPT-5.6 Sol None",
-		"gpt-5.6-sol-high - GPT-5.6 Sol High",
-		"claude-opus-5-5-medium - Claude Opus 5.5 1M",
-		"claude-opus-5-5-high - Claude Opus 5.5 1M High",
-		"claude-opus-5-5-max - Claude Opus 5.5 1M Max",
-		"claude-4.6-opus-high-thinking - Claude 4.6 Opus High Thinking",
-		"claude-4.6-opus-max-thinking - Claude 4.6 Opus Max Thinking",
-		"grok-4.7-low - Grok 4.7 Low",
-		"grok-4.7-low-fast - Grok 4.7 Low Fast",
-		"grok-4.7-high - Grok 4.7 High",
-		"grok-4.7-high-fast - Grok 4.7 High Fast",
-		"muse-spark-1.3-minimal - Muse Spark 1.3 Minimal",
-	}, "\n")
-	flat := ParseCursorModels(raw)
-	groups := GroupCursorModels(flat)
-	list := ModelList{Agent: "cursor", Models: flat, Groups: groups}
+func TestParseGrokModelsCache(t *testing.T) {
+	raw := `{"models":{
+	  "0001":{"name":"grok-4.7","clientDisplayName":"Grok 4.7","supportsAgent":true,"parameterDefinitions":[
+	    {"id":"context","parameterType":{"enumParameter":{"values":[{"value":"256k"}]}}},
+	    {"id":"reasoning_effort","parameterType":{"enumParameter":{"values":[{"value":"low"},{"value":"high"}]}}},
+	    {"id":"fast","parameterType":{"booleanParameter":{"values":[{"value":"false"},{"value":"true"}]}}}]},
+	  "0000":{"name":"default","clientDisplayName":"Auto","supportsAgent":true},
+	  "0002":{"name":"gpt-5.5","clientDisplayName":"GPT-5.5\u200b","parameterDefinitions":[
+	    {"id":"reasoning","parameterType":{"enumParameter":{"values":[{"value":"none"},{"value":"extra-high"}]}}}]},
+	  "0003":{"name":"no-agent","supportsAgent":false}}}`
+	got := ParseGrokModelsCache([]byte(raw))
+	if len(got) != 3 || got[0].ID != "default" || got[0].Label != "Auto" || got[1].ID != "grok-4.7" || got[2].ID != "gpt-5.5" {
+		t.Fatalf("unexpected order or filter: %+v", got)
+	}
+	if !slices.Equal(got[1].Efforts, []string{"low", "high"}) || !got[1].SupportsFast {
+		t.Fatalf("grok-4.7 params: %+v", got[1])
+	}
+	if !slices.Equal(got[2].Efforts, []string{"none", "extra-high"}) || got[2].SupportsFast || got[2].Label != "GPT-5.5" {
+		t.Fatalf("gpt-5.5 params: %+v", got[2])
+	}
+}
 
-	// 1. claude-opus-5-5 无裸 ID，无档位词变体 claude-opus-5-5-medium 作为默认档位
-	opus := FindDisplayModel(list, "claude-opus-5-5")
-	if opus == nil || opus.DefaultEffort != "medium" || !slices.Equal(opus.Efforts, []string{"medium", "high", "max"}) {
-		t.Fatalf("unexpected opus group: %+v", opus)
+func TestGrokModelsDefaults(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GROK_HOME", home)
+	os.MkdirAll(filepath.Join(home, "agent-host"), 0o755)
+	os.WriteFile(filepath.Join(home, "agent-host", "models_cache.json"), []byte(`{"models":{"0":{"name":"grok-4.7","parameterDefinitions":[{"id":"fast","parameterType":{"booleanParameter":{"values":[{"value":"true"}]}}}]},"1":{"name":"grok-4.6"}}}`), 0o644)
+	os.WriteFile(filepath.Join(home, "config.toml"), []byte("[models]\ndefault = \"grok-4.7[fast=true]\"\ndefault_reasoning_effort = \"high\"\n"), 0o644)
+	got := GrokModels("")
+	if got.DefaultModel != "grok-4.7" || !got.DefaultFast || got.DefaultEffort != "high" || !got.SupportsFast || !got.Models[0].Default || got.Models[1].Default {
+		t.Fatalf("unexpected defaults: %+v", got)
 	}
-	if m := ResolveLaunchModel("cursor", list, "claude-opus-5-5", "", nil); m.Name != "claude-opus-5-5-medium" || m.Effort != "" || m.Fast != nil {
-		t.Fatalf("default effort should resolve to real variant, got %+v", m)
-	}
+}
 
-	// 2. gpt-5.4 仅 medium 有 -fast，low 无 -fast
-	g54 := FindDisplayModel(list, "gpt-5.4")
-	if g54 == nil {
-		t.Fatalf("missing gpt-5.4 group")
-	}
-	if OptionSupportsFast(list, g54, "low") {
-		t.Fatalf("gpt-5.4 low should not support fast")
-	}
-	if !OptionSupportsFast(list, g54, "medium") {
-		t.Fatalf("gpt-5.4 medium should support fast")
-	}
+func TestResolveLaunchModelGrokFast(t *testing.T) {
 	fastOn := true
-	if m := ResolveLaunchModel("cursor", list, "gpt-5.4", "low", &fastOn); m.Name != "gpt-5.4-low" {
-		t.Fatalf("gpt-5.4 low without fast variant must fall back to non-fast real ID, got %+v", m)
+	list := ModelList{Agent: "grok", DefaultModel: "grok-4.7"}
+	if got := ResolveLaunchModel("grok", list, "", "high", &fastOn); got.Name != "grok-4.7" || got.Effort != "high" || got.Fast == nil || !*got.Fast {
+		t.Fatalf("fast without model should use the default model, got %+v", got)
 	}
-	if m := ResolveLaunchModel("cursor", list, "gpt-5.4", "medium", &fastOn); m.Name != "gpt-5.4-medium-fast" {
-		t.Fatalf("gpt-5.4 medium fast got %+v", m)
+	if got := ResolveLaunchModel("grok", ModelList{}, "", "", &fastOn); !got.IsZero() {
+		t.Fatalf("fast without any model should be dropped, got %+v", got)
 	}
-
-	// 3. 倒装 -<effort>-thinking 聚到同一组且正确反查
-	c46 := FindDisplayModel(list, "claude-4.6-opus-thinking")
-	if c46 == nil || !slices.Equal(c46.Efforts, []string{"high", "max"}) {
-		t.Fatalf("unexpected inverted thinking group: %+v", c46)
-	}
-	if m := ResolveLaunchModel("cursor", list, "claude-4.6-opus-thinking", "max", nil); m.Name != "claude-4.6-opus-max-thinking" {
-		t.Fatalf("inverted thinking resolve got %+v", m)
-	}
-
-	// 4. -extra-high 归一为 xhigh 并反查回原始 -extra-high ID
-	if m := ResolveLaunchModel("cursor", list, "gpt-5.3-codex", "xhigh", nil); m.Name != "gpt-5.3-codex-extra-high" {
-		t.Fatalf("extra-high resolve got %+v", m)
-	}
-
-	// 5. 平铺 ID 反解回展示组与档位/快速态
-	gid, ef, f := MatchModelSelection(list, Model{Name: "grok-4.7-high-fast"})
-	if gid != "grok-4.7" || ef != "high" || f == nil || !*f {
-		t.Fatalf("MatchModelSelection got (%q, %q, %v)", gid, ef, f)
-	}
-	// 6. 旧版平铺 ID 与未知自定义 ID 直传 ResolveLaunchModel 必须原样保留
-	for _, rawID := range []string{"gpt-5.4-low", "gpt-5.4-medium-fast", "custom-model-v9"} {
-		if got := ResolveLaunchModel("cursor", list, rawID, "", nil); got.Name != rawID {
-			t.Fatalf("raw variant %q should be preserved, got %+v", rawID, got)
-		}
-	}
-	// 裸 ID 同时是组 ID（gpt-5.3-codex）时，无覆写返回裸 ID，带覆写解析对应变体
-	if got := ResolveLaunchModel("cursor", list, "gpt-5.3-codex", "", nil); got.Name != "gpt-5.3-codex" {
-		t.Fatalf("bare group ID got %+v", got)
-	}
-	if got := ResolveLaunchModel("cursor", list, "gpt-5.3-codex", "high", &fastOn); got.Name != "gpt-5.3-codex-high-fast" {
-		t.Fatalf("bare group ID with override got %+v", got)
-	}
-	// 7. Cursor 模型留空但传档位/快速覆写时，应按 DefaultModel 组解析真实变体 ID（与手机端对称）；不存在的档位自动回退组默认档位
-	listWithDef := list
-	listWithDef.DefaultModel = "grok-4.7"
-	if got := ResolveLaunchModel("cursor", listWithDef, "", "high", &fastOn); got.Name != "grok-4.7-high-fast" {
-		t.Fatalf("cursor default group with high+fast override got %+v", got)
-	}
-	listWithDef.DefaultModel = "gpt-5.4"
-	if got := ResolveLaunchModel("cursor", listWithDef, "", "high", &fastOn); got.Name != "gpt-5.4-medium-fast" {
-		t.Fatalf("cursor default group with stale effort should fall back to default effort fast variant, got %+v", got)
-	}
-	if got := ResolveLaunchModel("cursor", listWithDef, "", "", nil); !got.IsZero() {
-		t.Fatalf("cursor default without overrides should stay zero, got %+v", got)
+	if got := ResolveLaunchModel("grok", list, "", "", nil); !got.IsZero() {
+		t.Fatalf("no overrides should stay zero, got %+v", got)
 	}
 }
 

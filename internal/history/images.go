@@ -52,7 +52,7 @@ type ImageScanner struct {
 type toolRef struct{ name, path string }
 
 func NewImageScanner(agent, path string) *ImageScanner {
-	return &ImageScanner{agent: agent, path: path, tools: map[string]toolRef{}}
+	return &ImageScanner{agent: transcriptFormat(agent, path), path: path, tools: map[string]toolRef{}}
 }
 
 // Path 是扫描的会话文件。

@@ -41,122 +41,68 @@ class _ModelWithRpc extends PosseAppModel {
 }
 
 void main() {
-  test(
-    'AgentModelList parses Claude/Cursor catalogs and resolves variants',
-    () {
-      final cursor = AgentModelList.fromJson({
-        'agent': 'cursor',
-        'groups': [
-          {
-            'id': 'gpt-5.4',
-            'label': 'GPT-5.4',
-            'efforts': ['low', 'high'],
-            'defaultEffort': 'high',
-            'supportsFast': true,
-            'variants': [
-              {'id': 'gpt-5.4-low', 'effort': 'low', 'fast': false},
-              {'id': 'gpt-5.4-high', 'effort': 'high', 'fast': false},
-              {'id': 'gpt-5.4-high-fast', 'effort': 'high', 'fast': true},
-            ],
-          },
-          {
-            'id': 'opus-4.6-thinking',
-            'label': 'Claude 4.6 Opus (Thinking)',
-            'efforts': ['medium', 'high'],
-            'defaultEffort': 'medium',
-            'supportsFast': true,
-            'variants': [
-              {'id': 'opus-4.6-thinking', 'effort': 'medium', 'fast': false},
-              {'id': 'opus-4.6-high-thinking', 'effort': 'high', 'fast': false},
-              {
-                'id': 'opus-4.6-high-thinking-fast',
-                'effort': 'high',
-                'fast': true,
-              },
-            ],
-          },
-        ],
-      });
+  test('AgentModelList parses Grok catalog and resolves fast default model', () {
+    final grok = AgentModelList.fromJson({
+      'agent': 'grok',
+      'defaultModel': 'grok-4.7',
+      'models': [
+        {
+          'id': 'grok-4.7',
+          'label': 'Grok 4.7',
+          'default': true,
+          'efforts': ['low', 'medium', 'high', 'xhigh'],
+          'defaultEffort': 'high',
+          'supportsFast': true,
+        },
+        {
+          'id': 'gpt-5.4-mini',
+          'label': 'GPT-5.4 Mini',
+          'efforts': ['low', 'high'],
+          'supportsFast': false,
+        },
+      ],
+    });
 
-      final gpt = findDisplayModel(cursor, 'gpt-5.4');
-      expect(gpt, isNotNull);
-      // 非对称 -fast：low 不支持快速，high 支持快速
-      expect(optionSupportsFast(cursor, gpt, 'low'), isFalse);
-      expect(optionSupportsFast(cursor, gpt, 'high'), isTrue);
-      expect(optionSupportsFast(cursor, gpt, ''), isTrue);
+    expect(normalizeAgentName('cursor'), 'grok');
+    expect(normalizeAgentName('cursor-agent'), 'grok');
+    expect(defaultEffortsFor('grok'), ['low', 'medium', 'high', 'xhigh']);
 
-      // 组 ID + effort + fast 反查真实变体 ID
-      expect(resolveLaunchModel('cursor', cursor, 'gpt-5.4', 'high', true), (
-        model: 'gpt-5.4-high-fast',
-        effort: '',
-        fast: null,
-      ));
-      expect(resolveLaunchModel('cursor', cursor, 'gpt-5.4', 'low', true), (
-        model: 'gpt-5.4-low',
-        effort: '',
-        fast: null,
-      ));
-      // 倒置 -<effort>-thinking 变体精确反查
-      expect(
-        resolveLaunchModel('cursor', cursor, 'opus-4.6-thinking', 'high', true),
-        (model: 'opus-4.6-high-thinking-fast', effort: '', fast: null),
-      );
-      // 未覆写档位/快速时直接保留真实平铺变体 ID
-      expect(
-        resolveLaunchModel(
-          'cursor',
-          cursor,
-          'opus-4.6-high-thinking',
-          '',
-          null,
-        ),
-        (model: 'opus-4.6-high-thinking', effort: '', fast: null),
-      );
-      // 冷启动未拉取目录时保留已持久化的真实变体 ID
-      expect(
-        resolveLaunchModel(
-          'cursor',
-          const AgentModelList(agent: 'cursor'),
-          'gpt-5.4-high-fast',
-          'high',
-          true,
-        ),
-        (model: 'gpt-5.4-high-fast', effort: '', fast: null),
-      );
-      // 主机默认 Cursor 组支持档位时，空 pref.model + 显式档位也能反查真实变体 ID
-      final cursorWithDef = AgentModelList(
-        agent: 'cursor',
-        defaultModel: 'gpt-5.4',
-        groups: cursor.groups,
-      );
-      expect(resolveLaunchModel('cursor', cursorWithDef, '', 'low', null), (
-        model: 'gpt-5.4-low',
-        effort: '',
-        fast: null,
-      ));
-      expect(resolveLaunchModel('cursor', cursorWithDef, '', '', null), (
-        model: '',
-        effort: '',
-        fast: null,
-      ));
-      // 组默认变体（gpt-5.4-high）配合空 pref.effort 保持 effectiveEffort 为空（界面高亮 Default）
-      final capsDef = effectiveLaunchCapabilities(
-        'cursor',
-        cursorWithDef,
-        const AgentLaunchPref(model: 'gpt-5.4-high', modelLabel: 'GPT-5.4'),
-      );
-      expect(capsDef.effectiveEffort, isEmpty);
-      expect(capsDef.supportsFast, isTrue);
-      // 非默认平铺变体（gpt-5.4-low）配合空 pref.effort 反推出 low 且关闭快速支持
-      final capsLow = effectiveLaunchCapabilities(
-        'cursor',
-        cursorWithDef,
-        const AgentLaunchPref(model: 'gpt-5.4-low', modelLabel: 'GPT-5.4'),
-      );
-      expect(capsLow.effectiveEffort, 'low');
-      expect(capsLow.supportsFast, isFalse);
-    },
-  );
+    final g47 = findDisplayModel(grok, 'grok-4.7');
+    final mini = findDisplayModel(grok, 'gpt-5.4-mini');
+    expect(g47, isNotNull);
+    expect(optionSupportsFast(grok, g47, 'low'), isTrue);
+    expect(optionSupportsFast(grok, mini, 'high'), isFalse);
+
+    // Grok 仅设 fast 时自动补上目录默认模型以承载 [fast=true] 参数
+    expect(resolveLaunchModel('grok', grok, '', 'high', true), (
+      model: 'grok-4.7',
+      effort: 'high',
+      fast: true,
+    ));
+    // 目录没有默认模型时清掉无载体的 fast
+    expect(
+      resolveLaunchModel('grok', const AgentModelList(agent: 'grok'), '', 'high', true),
+      (model: '', effort: 'high', fast: null),
+    );
+    expect(resolveLaunchModel('grok', grok, 'grok-4.7', 'low', false), (
+      model: 'grok-4.7',
+      effort: 'low',
+      fast: false,
+    ));
+    expect(resolveLaunchModel('grok', grok, '', '', null), (
+      model: '',
+      effort: '',
+      fast: null,
+    ));
+
+    final capsDef = effectiveLaunchCapabilities(
+      'grok',
+      grok,
+      const AgentLaunchPref(),
+    );
+    expect(capsDef.efforts, ['low', 'medium', 'high', 'xhigh']);
+    expect(capsDef.supportsFast, isTrue);
+  });
 
   test('AppSettings persists and decodes agentLaunchPrefs including false', () {
     final original = AppSettings(
@@ -246,14 +192,10 @@ void main() {
       settingsStore: store,
     );
     mA.setAgentLaunchPref(
-      'cursor',
-      const AgentLaunchPref(
-        model: 'gpt-5.4-high-fast',
-        modelGroup: 'gpt-5.4',
-        fast: true,
-      ),
+      'grok',
+      const AgentLaunchPref(model: 'grok-4.7', fast: true),
     );
-    expect(mA.agentLaunchPref('cursor').hostId, 'pubA');
+    expect(mA.agentLaunchPref('grok').hostId, 'pubA');
 
     // 同一台 Mac 换远程地址冷启动恢复：公钥相同，不视为不同主机
     final mA2 = _HostIdModel(
@@ -261,7 +203,7 @@ void main() {
       settingsStore: store,
     );
     mA2.settings = AppSettings.decode(store.data);
-    expect(mA2.isLaunchPrefFromDifferentHost('cursor'), isFalse);
+    expect(mA2.isLaunchPrefFromDifferentHost('grok'), isFalse);
 
     // 切换到不同公钥的 B 机编辑保存：hostId 必须更新为 pubB，随后在 B 机冷启动恢复视为同机
     final mB = _HostIdModel(
@@ -269,20 +211,20 @@ void main() {
       settingsStore: store,
     );
     mB.settings = AppSettings.decode(store.data);
-    expect(mB.isLaunchPrefFromDifferentHost('cursor'), isTrue);
+    expect(mB.isLaunchPrefFromDifferentHost('grok'), isTrue);
     mB.setAgentLaunchPref(
-      'cursor',
+      'grok',
       mB
-          .agentLaunchPref('cursor')
-          .copyWith(model: 'gpt-5.4-medium', effort: 'medium', fast: null),
+          .agentLaunchPref('grok')
+          .copyWith(model: 'grok-4.7', effort: 'medium', fast: null),
     );
-    expect(mB.agentLaunchPref('cursor').hostId, 'pubB');
+    expect(mB.agentLaunchPref('grok').hostId, 'pubB');
     final mBCold = _HostIdModel(
       hostIdOverride: 'pubB@192.168.1.20:6789',
       settingsStore: store,
     );
     mBCold.settings = AppSettings.decode(store.data);
-    expect(mBCold.isLaunchPrefFromDifferentHost('cursor'), isFalse);
+    expect(mBCold.isLaunchPrefFromDifferentHost('grok'), isFalse);
   });
 }
 

@@ -294,7 +294,9 @@ func TestDecodePreviewNoCopySamePixels(t *testing.T) {
 
 func TestCursorScannerReadImages(t *testing.T) {
 	dir := t.TempDir()
-	transcript := filepath.Join(dir, "session.jsonl")
+	trDir := filepath.Join(dir, "agent-transcripts", "sid")
+	os.MkdirAll(trDir, 0o755)
+	transcript := filepath.Join(trDir, "sid.jsonl")
 	pastedPath := filepath.Join(dir, "pasted.png")
 	shotPath := filepath.Join(dir, "13-host.png")
 	_, raw1 := pngBase64(t, 8, 8)
@@ -313,7 +315,7 @@ func TestCursorScannerReadImages(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s := NewScanner("cursor", "sid", transcript)
+	s := NewScanner("grok", "sid", transcript)
 	pasted, made := s.Scan()
 	if len(pasted) != 1 || pasted[0].Path != pastedPath {
 		t.Fatalf("pasted = %+v", pasted)
@@ -369,7 +371,9 @@ func TestCursorScannerReadImages(t *testing.T) {
 		t.Fatal(err)
 	}
 	linkParent := filepath.Join(dir, "link") + "/../image.png"
-	transcript2 := filepath.Join(dir, "session2.jsonl")
+	trDir2 := filepath.Join(dir, "agent-transcripts", "sid2")
+	os.MkdirAll(trDir2, 0o755)
+	transcript2 := filepath.Join(trDir2, "sid2.jsonl")
 	lines2 := []string{
 		`{"role":"user","message":{"content":[{"type":"text","text":"<image_files>\n1. ` + pastedPath + `\n</image_files>"}]}}`,
 		`{"role":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"path":"` + aliasPath + `"}},{"type":"tool_use","name":"Read","input":{"path":"` + linkParent + `"}},{"type":"tool_use","name":"Read","input":{"path":"` + fifoPath + `"}}]}}`,
@@ -377,7 +381,7 @@ func TestCursorScannerReadImages(t *testing.T) {
 	if err := os.WriteFile(transcript2, []byte(strings.Join(lines2, "\n")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s2 := NewScanner("cursor", "sid2", transcript2)
+	s2 := NewScanner("grok", "sid2", transcript2)
 	p2, m2, err := s2.ScanContext(context.Background())
 	if err != nil || len(p2) != 1 || len(m2) != 1 || m2[0].Path != linkParent {
 		t.Fatalf("ScanContext symlink/fifo got pasted=%+v made=%+v err=%v", p2, m2, err)

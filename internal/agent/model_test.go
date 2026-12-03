@@ -18,7 +18,7 @@ func TestLaunchModel(t *testing.T) {
 		{"claude", Model{Name: "opus", Effort: "high"}, "--model 'opus' --effort 'high'"},
 		{"codex", Model{Name: "gpt-5.5", Effort: "xhigh"}, `--model 'gpt-5.5' -c 'model_reasoning_effort="xhigh"'`},
 		{"grok", Model{Effort: "low"}, "--reasoning-effort 'low'"},
-		{"cursor", Model{Name: "claude-opus-4-8", Effort: "high"}, "--model 'claude-opus-4-8[effort=high]'"},
+		{"cursor", Model{Name: "claude-opus-4-8", Effort: "high"}, "grok --session-id"},
 	}
 	for _, c := range cases {
 		r, err := l.Launch(c.agent, c.m, "do it")
@@ -34,11 +34,6 @@ func TestLaunchModel(t *testing.T) {
 	r, _ := l.Launch("claude", Model{}, "")
 	if cmd := strings.Join(r.Argv, " "); strings.Contains(cmd, "--model") || strings.Contains(cmd, "--effort") {
 		t.Errorf("default launch has model args: %s", cmd)
-	}
-	for _, m := range []Model{{Effort: "high"}, {Name: "x[context=1m]", Effort: "high"}} {
-		if _, err := l.Launch("cursor", m, ""); err == nil {
-			t.Errorf("cursor %+v: want error", m)
-		}
 	}
 }
 
@@ -103,31 +98,44 @@ func TestLaunchFastMode(t *testing.T) {
 		t.Fatalf("codex fast=false missing empty service_tier override: %s", cmd)
 	}
 
-	// 不支持独立 fast 的 agent 直接报错
-	for _, ag := range []string{"cursor", "grok", "antigravity"} {
+	// Grok: 快速模式写进模型名的方括号，与 --reasoning-effort 同时生效
+	rg, err := l.Launch("grok", Model{Name: "grok-4.7", Effort: "low", Fast: &fastTrue}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmd := strings.Join(rg.Argv, " "); !strings.Contains(cmd, "--model 'grok-4.7[fast=true]' --reasoning-effort 'low'") {
+		t.Fatalf("grok fast launch unexpected: %s", cmd)
+	}
+	rg, _ = l.Launch("grok", Model{Name: "grok-4.7[context=256k]", Fast: &fastFalse}, "")
+	if cmd := strings.Join(rg.Argv, " "); !strings.Contains(cmd, "--model 'grok-4.7[context=256k,fast=false]'") {
+		t.Fatalf("grok fast should join existing params: %s", cmd)
+	}
+
+	// 没有模型时 Grok 无处写快速模式；Antigravity 不支持
+	for _, ag := range []string{"grok", "antigravity"} {
 		if _, err := l.Launch(ag, Model{Fast: &fastTrue}, ""); err == nil {
-			t.Errorf("%s with fast=true should fail", ag)
+			t.Errorf("%s with fast=true and no model should fail", ag)
 		}
 	}
 }
 
-// 派出去的 Cursor worker 不弹工作区信任框；用户自己开的照 Cursor 的默认，第一次进目录时问。
-func TestCursorWorkerTrust(t *testing.T) {
+// 派出去的 Grok worker 不弹工作区信任框；用户自己开的照 Grok 的默认，第一次进目录时问。
+func TestGrokWorkerTrust(t *testing.T) {
 	l := Launcher{Exe: "/bin/posse", Home: t.TempDir()}
-	r, err := l.Launch("cursor", Model{Worker: true}, "do it")
+	r, err := l.Launch("grok", Model{Worker: true}, "do it")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cmd := strings.Join(r.Argv, " "); !strings.Contains(cmd, "--trust") {
 		t.Errorf("worker 应带 --trust：%s", cmd)
 	}
-	r, _ = l.Launch("cursor", Model{}, "")
+	r, _ = l.Launch("grok", Model{}, "")
 	if cmd := strings.Join(r.Argv, " "); strings.Contains(cmd, "--trust") {
 		t.Errorf("用户自己开的不该带 --trust：%s", cmd)
 	}
 	r, _ = l.Launch("claude", Model{Worker: true}, "")
 	if cmd := strings.Join(r.Argv, " "); strings.Contains(cmd, "--trust") {
-		t.Errorf("只有 Cursor 加：%s", cmd)
+		t.Errorf("只有 Grok 加：%s", cmd)
 	}
 }
 
@@ -177,12 +185,12 @@ func TestResumeWithModelArgs(t *testing.T) {
 		t.Fatalf("grok resume command unexpected: %s", r.Command)
 	}
 
-	// Cursor: --resume 带 --model；Worker 时保留 --trust
+	// 旧记录里的 cursor 按 grok 恢复；Worker 时保留 --trust
 	r, err = l.ResumeWithModel("cursor", "cur-1", "/repo", Model{Name: "gpt-5.4-high-fast", Worker: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(r.Command, "--resume 'cur-1' --trust --model 'gpt-5.4-high-fast'") {
+	if !strings.Contains(r.Command, "grok --resume 'cur-1' --trust --model 'gpt-5.4-high-fast'") {
 		t.Fatalf("cursor resume command unexpected: %s", r.Command)
 	}
 }
@@ -194,14 +202,14 @@ func TestNormalizeResumeModel(t *testing.T) {
 	if m.Name != "gemini-4-neon" || m.Effort != "high" || m.Fast != nil {
 		t.Fatalf("antigravity normalize = %+v", m)
 	}
-	// Cursor: 过滤 default 占位名并清独立 effort/fast
-	m = NormalizeResumeModel("cursor", "default", "high", &fastOn)
-	if !m.IsZero() {
-		t.Fatalf("cursor default should normalize to zero: %+v", m)
+	// Grok: 有模型时保留 fast，没有模型时去掉（无处可写）
+	m = NormalizeResumeModel("grok", "grok-4.7", "high", &fastOn)
+	if m.Name != "grok-4.7" || m.Effort != "high" || m.Fast == nil || !*m.Fast {
+		t.Fatalf("grok normalize = %+v", m)
 	}
-	m = NormalizeResumeModel("cursor", "gpt-5.4-high-fast", "high", &fastOn)
-	if m.Name != "gpt-5.4-high-fast" || m.Effort != "" || m.Fast != nil {
-		t.Fatalf("cursor variant normalize = %+v", m)
+	m = NormalizeResumeModel("cursor", "default", "high", &fastOn)
+	if m.Name != "" || m.Effort != "high" || m.Fast != nil {
+		t.Fatalf("grok without model should drop fast: %+v", m)
 	}
 	// Claude: 过滤 <synthetic>，保留正常模型与 fast
 	m = NormalizeResumeModel("claude", "<synthetic>", "high", &fastOn)

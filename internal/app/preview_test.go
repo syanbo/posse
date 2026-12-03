@@ -156,12 +156,12 @@ func previewHistory(a *app, query string) {
 			LastMsg: &history.PreviewLine{Role: "assistant", Text: "已清理 31 GB"}},
 		{Agent: "codex", ID: "s3", Title: "0927｜文档｜统一去除章节标题序号", Cwd: home + "/Desktop/AI/Claude", UpdatedAt: today.AddDate(0, 0, -1).Add(12 * time.Hour), Messages: 15, Model: "gpt-6-astra", Effort: "xhigh",
 			LastMsg: &history.PreviewLine{Role: "assistant", Text: "已统一移除所有章节标题数字前缀并核对目录链接。"}},
-		{Agent: "cursor", ID: "s4", Title: "TikTok Ark Video", Cwd: home + "/Desktop/AI/Video/Halloween-3", UpdatedAt: now.Add(-50 * time.Hour), Messages: 58, Model: "gpt-5.4-high-fast"},
+		{Agent: "grok", ID: "s4", Title: "TikTok Ark Video", Cwd: home + "/Desktop/AI/Video/Halloween-3", UpdatedAt: now.Add(-50 * time.Hour), Messages: 58, Model: "gpt-5.4"},
 		{Agent: "claude", ID: "s5", Title: "0918｜修复｜im_sdk 拉黑后消息页空转鉴权问题", Cwd: home + "/Desktop/AI/Works", UpdatedAt: now.Add(-12 * 24 * time.Hour), Messages: 96},
 		{Agent: "grok", ID: "s6", Title: "Ghostty 快捷键与浅色主题轮播", Cwd: home + "/Desktop/AI/Grok", UpdatedAt: now.Add(-46 * 24 * time.Hour), Messages: 72},
 	}
 	h := &a.history
-	h.loaded, h.status = true, historyStatus{Sessions: 424, Messages: 18342, ByAgent: map[string]int{"claude": 251, "codex": 120, "cursor": 9, "grok": 44}}
+	h.loaded, h.status = true, historyStatus{Sessions: 424, Messages: 18342, ByAgent: map[string]int{"claude": 251, "codex": 120, "grok": 53}}
 	a.selected = historyBoardID
 	h.query, h.resQuery = query, query
 	if query == "" {
@@ -689,11 +689,11 @@ func TestPreview(t *testing.T) {
 		a.workspaces[0].Terminals = append(a.workspaces[0].Terminals,
 			terminalInfo{ID: "t7", Agent: "claude", Name: "整理图片方案", Running: true, AgentState: state("idle")},
 			terminalInfo{ID: "t8", Agent: "codex", Name: "压一遍动图帧", Running: true, AgentState: state("waiting")},
-			terminalInfo{ID: "t10", Agent: "cursor", Name: "补单元测试", Running: true, AgentState: state("working")})
+			terminalInfo{ID: "t10", Agent: "grok", Name: "补单元测试", Running: true, AgentState: state("working")})
 		a.tasks = append(a.tasks,
 			taskInfo{ID: "k5", Title: "整理图片方案", Agent: "claude", WorkspaceID: "w1", Worker: "t7", Status: "running", Coordinator: "t1", CreatedAt: time.Now()},
 			taskInfo{ID: "k6", Title: "压一遍动图帧", Agent: "codex", WorkspaceID: "w1", Worker: "t8", Status: "running", Coordinator: "t7", CreatedAt: time.Now()},
-			taskInfo{ID: "k7", Title: "补单元测试", Agent: "cursor", WorkspaceID: "w1", Worker: "t10", Status: "running", Coordinator: "t7", CreatedAt: time.Now()})
+			taskInfo{ID: "k7", Title: "补单元测试", Agent: "grok", WorkspaceID: "w1", Worker: "t10", Status: "running", Coordinator: "t7", CreatedAt: time.Now()})
 		// 派到 worktree 的 k2 在派发方下面有一行影子，写着它在哪个工作区
 		a.tasks[1].Coordinator = "t1"
 		a.indexWorkspaces()
@@ -1442,7 +1442,7 @@ func TestPreview(t *testing.T) {
 		tt.Frame()
 		savePNG(t, tt, "memory-scroll-"+suffix+".png")
 
-		// 标签栏"+"的新建菜单，指针停在 Cursor 上（标签栏里也有 Codex，按快捷键提示找行）
+		// 标签栏"+"的新建菜单，指针停在 Grok 上（标签栏里也有 Codex，按快捷键提示找行）
 		a = previewApp(t)
 		tt = newPreviewTester(a, dark)
 		if err := tt.Click("新建终端"); err != nil {
@@ -1507,7 +1507,7 @@ func TestPreview(t *testing.T) {
 	}
 }
 
-// previewPlan 是四家都有读数的样子：Claude 的 5 小时快用完了，Cursor 带金额。
+// previewPlan 是三家都有读数的样子：Claude 的 5 小时快用完了，Grok 带分池与金额。
 func previewPlan(now time.Time) *planStatus {
 	at := func(d time.Duration) int64 { return now.Add(d).UnixMilli() }
 	return &planStatus{Usages: []usage.Usage{
@@ -1518,9 +1518,7 @@ func previewPlan(now time.Time) *planStatus {
 		{Agent: "codex", Plan: "plus", UpdatedAt: at(-25 * time.Minute), Windows: []usage.Window{
 			{Percent: 7, Minutes: 300, ResetsAt: at(4 * time.Hour)}, {Percent: 18, Minutes: 7 * 24 * 60, ResetsAt: at(120 * time.Hour)}},
 			Resets: &usage.Resets{Count: 3, ExpiresAt: at(80 * time.Hour)}},
-		{Agent: "grok", Plan: "SuperGrok Heavy", UpdatedAt: at(-3 * time.Hour), Windows: []usage.Window{
-			{Percent: 53, Minutes: 7 * 24 * 60, ResetsAt: at(90 * time.Hour)}}},
-		{Agent: "cursor", Plan: "Ultra $200/月", UpdatedAt: at(-40 * time.Minute), Windows: []usage.Window{
+		{Agent: "grok", Plan: "Ultra $200/月", UpdatedAt: at(-40 * time.Minute), Windows: []usage.Window{
 			{Percent: 10.3, Minutes: 31 * 24 * 60, ResetsAt: at(20 * 24 * time.Hour)},
 			{Percent: 2.5, Minutes: 31 * 24 * 60, ResetsAt: at(20 * 24 * time.Hour), Name: "Auto"},
 			{Percent: 18.2, Minutes: 31 * 24 * 60, ResetsAt: at(20 * 24 * time.Hour), Name: "API"}},

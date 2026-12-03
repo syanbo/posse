@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>给 AI 编码 agent 用的 macOS 原生终端管理器。</strong><br/>
-  Claude Code、Codex、Cursor CLI、Grok Build、Antigravity 并排干活，状态一处看清；离开电脑用手机接着管，还能远程操作 Mac 桌面。
+  Claude Code、Codex、Grok、Antigravity 并排干活，状态一处看清；离开电脑用手机接着管，还能远程操作 Mac 桌面。
 </p>
 
 <p align="center">简体中文 · <a href="README.en.md">English</a></p>
@@ -130,8 +130,7 @@ posse history search "重连"
 | --- | --- | --- |
 | [Claude Code](https://github.com/anthropics/claude-code) | OSC 7501 + hooks | 手机 / 飞书 |
 | [Codex](https://github.com/openai/codex) | OSC 7501 + hooks | — |
-| [Cursor CLI](https://cursor.com/cli) | hooks | — |
-| [Grok Build](https://docs.x.ai/build/overview) | OSC 7501 + 终端标题 | — |
+| [Grok](https://docs.x.ai/build/overview) | OSC 7501 + 终端标题 | — |
 | Antigravity (`agy`) | OSC 7501 + hooks | 飞书 |
 
 ## 工作方式

@@ -51,7 +51,7 @@ func TestNestSpawnedSessions(t *testing.T) {
 	}
 	byAgent := map[string]Session{}
 	for _, s := range ss {
-		byAgent[s.Agent] = s
+		byAgent[transcriptFormat(s.Agent, s.Path)] = s
 	}
 	if len(ss) != 3 {
 		t.Fatalf("roots = %+v", ss)
@@ -189,7 +189,7 @@ func TestNestCursorSameIDTwoProjects(t *testing.T) {
 	x := openIndex(t)
 	update(t, x, home)
 	ctx := context.Background()
-	ss, err := x.Sessions(ctx, ListOptions{Agent: "cursor"})
+	ss, err := x.Sessions(ctx, ListOptions{Agent: "grok"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +211,7 @@ func TestNestCursorSameIDTwoProjects(t *testing.T) {
 			}
 		}
 	}
-	if st, _ := x.Stats(ctx); st.ByAgent["cursor"] != 2 {
+	if st, _ := x.Stats(ctx); st.ByAgent["grok"] != 2 {
 		t.Fatalf("stats = %+v", st)
 	}
 }

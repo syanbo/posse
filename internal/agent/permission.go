@@ -17,7 +17,7 @@ const (
 )
 
 // SupportsHardReadOnly 报告该 agent 是否具备工具或沙盒层硬只读拦截能力：
-// 不具备硬拦截的引擎（cursor/grok）不可豁免群聊同目录并发写锁。
+// 不具备硬拦截的引擎（grok）不可豁免群聊同目录并发写锁。
 func SupportsHardReadOnly(name string) bool {
 	switch NormalizeName(name) {
 	case "claude", "codex", "antigravity":
@@ -33,7 +33,6 @@ var skipArgs = map[string][]string{
 	"claude":      {"--dangerously-skip-permissions"},
 	"codex":       {"--dangerously-bypass-approvals-and-sandbox"},
 	"grok":        {"--permission-mode", "bypassPermissions"},
-	"cursor":      {"--yolo"},
 }
 
 // permissionFlags 是用户手动启动时自己指定权限的参数，带了就不再补：
@@ -41,8 +40,8 @@ var skipArgs = map[string][]string{
 var permissionFlags = map[string][]string{
 	"claude": {"--dangerously-skip-permissions", "--permission-mode"},
 	"codex":  {"--dangerously-bypass-approvals-and-sandbox", "--approve-for-me", "--yolo", "--full-auto", "-a", "--ask-for-approval", "-s", "--sandbox"},
-	"cursor": {"--yolo", "-f", "--force"},
-	"grok":   {"--permission-mode"},
+	// 合并 Cursor 后 grok 也认 Cursor 的 --yolo、--force
+	"grok": {"--permission-mode", "--always-approve", "--yolo", "-f", "--force"},
 }
 
 func settingsPath(home string) string { return filepath.Join(home, "agents.json") }

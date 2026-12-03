@@ -705,7 +705,7 @@
   "updateTitle": "新版本 {version}",
   "uploadSendingFile": "{count, plural, =0 {正在发送文件} =1 {正在发送文件} other {正在发送文件 {index}/{count}}}",
   "uploadSendingImage": "{count, plural, =0 {正在发送图片} =1 {正在发送图片} other {正在发送图片 {index}/{count}}}",
-  "usageCursorModels": "Cursor 模型",
+  "usageGrokModels": "Grok 模型",
   "usageIncludedSpend": "套餐内用量 {used} / {limit}（{percent}）",
   "usageListSeparator": "，",
   "usageNamedWindow": "{name} {window}",

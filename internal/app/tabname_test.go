@@ -174,9 +174,9 @@ func TestTabRef(t *testing.T) {
 	}{
 		{terminalInfo{ID: "t_1", Title: "zsh", Running: true}, nil, "zsh：终端 t_1（posse terminal read t_1）"},
 		{
-			terminalInfo{ID: "t_2", Agent: "cursor", Name: "修登录", AgentState: &agentState{SessionID: "s1"}, Running: true},
+			terminalInfo{ID: "t_2", Agent: "grok", Name: "修登录", AgentState: &agentState{SessionID: "s1"}, Running: true},
 			&taskInfo{ID: "k_3"},
-			"Cursor「修登录」：终端 t_2（posse terminal read t_2），任务 k_3（posse task show k_3），会话 s1（posse history show s1）",
+			"Grok「修登录」：终端 t_2（posse terminal read t_2），任务 k_3（posse task show k_3），会话 s1（posse history show s1）",
 		},
 		// 退出了的不把「已退出」写进名字
 		{terminalInfo{ID: "t_4", Agent: "codex"}, nil, "Codex：终端 t_4（posse terminal read t_4）"},

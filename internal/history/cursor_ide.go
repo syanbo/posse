@@ -47,7 +47,7 @@ func (x *Index) updateCursorIDE(ctx context.Context, roots Roots, known map[stri
 	}
 	transcripts := map[string]bool{}
 	for _, src := range sources {
-		if src.agent == "cursor" {
+		if transcriptFormat(src.agent, src.transcript) == "cursor" {
 			transcripts[sessionIDFromPath(src.transcript)] = true
 		}
 	}
@@ -142,7 +142,7 @@ func (x *Index) updateCursorIDE(ctx context.Context, roots Roots, known map[stri
 		}
 		st.SessionID = c.id
 		st.Parent = cleanParent(cursorComposerParent(c.data), c.id)
-		if err := x.save(ctx, source{agent: "cursor", transcript: path}, known[path], true, st, msgs, size, mtime, size, c.sum, 0); err != nil {
+		if err := x.save(ctx, source{agent: "grok", transcript: path}, known[path], true, st, msgs, size, mtime, size, c.sum, 0); err != nil {
 			return false, err
 		}
 		seen[path] = true

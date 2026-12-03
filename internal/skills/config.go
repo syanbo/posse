@@ -174,10 +174,6 @@ func (c configs) state(a Agent, s *Skill) (State, string) {
 		if s.Meta.ModelOff {
 			return Manual, "SKILL.md sets disable-model-invocation"
 		}
-	case Cursor:
-		if s.Meta.ModelOff {
-			return Manual, "SKILL.md sets disable-model-invocation"
-		}
 	}
 	return On, ""
 }

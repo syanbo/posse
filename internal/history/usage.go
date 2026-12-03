@@ -119,6 +119,7 @@ type UsageScanner struct {
 }
 
 func NewUsageScanner(agent, path string) *UsageScanner {
+	agent = transcriptFormat(agent, path)
 	s := &UsageScanner{agent: agent, path: path}
 	switch agent {
 	case "antigravity":
@@ -904,22 +905,30 @@ func TranscriptPath(agent, sessionID, reported string) string {
 	if err != nil {
 		return ""
 	}
-	var pattern string
+	var patterns []string
 	switch agent {
 	case "antigravity":
-		pattern = AntigravityTranscriptPath(home, sessionID)
+		patterns = []string{AntigravityTranscriptPath(home, sessionID)}
 	case "claude":
-		pattern = filepath.Join(home, ".claude", "projects", "*", sessionID+".jsonl")
+		patterns = []string{filepath.Join(home, ".claude", "projects", "*", sessionID+".jsonl")}
 	case "grok":
-		pattern = filepath.Join(home, ".grok", "sessions", "*", sessionID, "chat_history.jsonl")
+		// 2.x 的 agent-host 转录、1.x 的会话目录、并入前 Cursor CLI 的转录
+		patterns = []string{
+			filepath.Join(home, ".grok", "agent-host", "projects", "*", "agent-transcripts", sessionID, sessionID+".jsonl"),
+			filepath.Join(home, ".grok", "sessions", "*", sessionID, "chat_history.jsonl"),
+			filepath.Join(home, ".cursor", "projects", "*", "agent-transcripts", sessionID, sessionID+".jsonl"),
+		}
 	case "codex":
-		pattern = filepath.Join(home, ".codex", "sessions", "*", "*", "*", "rollout-*-"+sessionID+".jsonl")
-	case "cursor":
-		pattern = filepath.Join(home, ".cursor", "projects", "*", "agent-transcripts", sessionID, sessionID+".jsonl")
+		patterns = []string{filepath.Join(home, ".codex", "sessions", "*", "*", "*", "rollout-*-"+sessionID+".jsonl")}
 	default:
 		return ""
 	}
-	matches, _ := filepath.Glob(pattern)
+	var matches []string
+	for _, p := range patterns {
+		if matches, _ = filepath.Glob(p); len(matches) > 0 {
+			break
+		}
+	}
 	if len(matches) == 0 {
 		return ""
 	}

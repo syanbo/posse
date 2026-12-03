@@ -45,20 +45,20 @@ const (
 
 // Item 是会话里的一张图片或一个视频。
 type Item struct {
-	Key        string // 粘贴的和 Codex 的是文件路径，Claude 工具返回的是它在会话文件里的位置，视频是路径加修改时间
-	N          int    // 粘贴的图片的序号
-	Label      string // 文件名、工具名或 #序号；没有可显示的名字时为空，由 Tag 说是哪一类
-	Tag        string // TagGenerated、TagCodeOutput、TagPasted：窗口和手机按自己的语言写出这一类的叫法
-	At         time.Time
-	Path       string             // 磁盘上的图片或视频
-	Tool       *history.ToolImage // 工具返回的图片，内容在会话文件 Src 里
+	Key   string // 粘贴的和 Codex 的是文件路径，Claude 工具返回的是它在会话文件里的位置，视频是路径加修改时间
+	N     int    // 粘贴的图片的序号
+	Label string // 文件名、工具名或 #序号；没有可显示的名字时为空，由 Tag 说是哪一类
+	Tag   string // TagGenerated、TagCodeOutput、TagPasted：窗口和手机按自己的语言写出这一类的叫法
+	At    time.Time
+	Path  string             // 磁盘上的图片或视频
+	Tool  *history.ToolImage // 工具返回的图片，内容在会话文件 Src 里
 	Src   string
 	Video bool
 }
 
 // Supported 报告能不能列这个 agent 的图片。
 func Supported(agent string) bool {
-	return agent == "claude" || agent == "codex" || agent == "grok" || agent == "cursor" || agent == "antigravity"
+	return agent == "claude" || agent == "codex" || agent == "grok" || agent == "antigravity"
 }
 
 // Source 是图片从哪来：磁盘上的文件，或 agent 读的文件、返回它的工具。

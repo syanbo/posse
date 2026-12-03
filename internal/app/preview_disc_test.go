@@ -239,7 +239,7 @@ func renderDiscussionPreviews(t *testing.T, dark bool, suffix string) {
 	savePNG(t, newPreviewTester(a, dark), "discussions-new-"+suffix+".png")
 	a = previewApp(t)
 	previewDiscussion(a)
-	a.daemon.Agents = []string{"claude", "codex", "grok", "cursor"}
+	a.daemon.Agents = []string{"claude", "codex", "grok", "antigravity"}
 	a.openMemberForm(a.disc.d, "mb1")
 	a.disc.form.mode = 1
 	savePNG(t, newPreviewTester(a, dark), "discussions-member-"+suffix+".png")

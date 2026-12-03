@@ -2988,8 +2988,6 @@ func agentTitle(agent string) string {
 		return "Grok"
 	case "antigravity":
 		return "Antigravity"
-	case "cursor":
-		return "Cursor"
 	}
 	return agent
 }
@@ -3005,8 +3003,6 @@ func agentVendor(agent string) string {
 		return "xAI"
 	case "antigravity":
 		return "Google"
-	case "cursor":
-		return "Cursor"
 	}
 	return ""
 }

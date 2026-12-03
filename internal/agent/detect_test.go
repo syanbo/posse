@@ -23,7 +23,7 @@ func writeExe(t *testing.T, path string) {
 func TestDetectInShell(t *testing.T) {
 	dir := t.TempDir()
 	bin, shim := filepath.Join(dir, "bin"), filepath.Join(dir, "shim")
-	writeExe(t, filepath.Join(bin, "cursor-agent"))
+	writeExe(t, filepath.Join(bin, "agy"))
 	writeExe(t, filepath.Join(shim, "grok"))
 	rc := "echo hello from rc\nexport PATH=" + bin + ":$PATH\nalias claude=/nowhere/claude\n"
 	if err := os.WriteFile(filepath.Join(dir, ".zshrc"), []byte(rc), 0o644); err != nil {
@@ -34,15 +34,15 @@ func TestDetectInShell(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(det.Found, []string{"claude", "cursor"}) {
+	if !slices.Equal(det.Found, []string{"claude", "antigravity"}) {
 		t.Fatalf("found %v", det.Found)
 	}
-	if got := Installed(det.Found, det.Path+":"+shim, shim); !slices.Equal(got, []string{"claude", "cursor"}) {
+	if got := Installed(det.Found, det.Path+":"+shim, shim); !slices.Equal(got, []string{"claude", "antigravity"}) {
 		t.Fatalf("installed %v", got)
 	}
 	// 之后新装进 PATH 的，只 stat 也认得出
 	writeExe(t, filepath.Join(bin, "codex"))
-	if got := Installed(det.Found, det.Path, shim); !slices.Equal(got, []string{"claude", "codex", "cursor"}) {
+	if got := Installed(det.Found, det.Path, shim); !slices.Equal(got, []string{"claude", "codex", "antigravity"}) {
 		t.Fatalf("after install %v", got)
 	}
 }

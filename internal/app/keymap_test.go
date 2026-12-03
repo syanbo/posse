@@ -243,7 +243,7 @@ func TestTabOrderFollowsSidebar(t *testing.T) {
 		{ID: "c1", Agent: "claude", Running: true},
 		{ID: "sh", Running: true},
 		{ID: "c2", Agent: "codex", Running: true},
-		{ID: "wk", Agent: "cursor", Running: true},
+		{ID: "wk", Agent: "grok", Running: true},
 		{ID: "done", Agent: "claude"}, // 退出了的终端不在侧栏
 		{ID: "lostsh", Lost: true},    // 等着恢复的 shell 也不在
 		{ID: "lostc", Agent: "claude", Lost: true},
@@ -263,7 +263,7 @@ func TestStepTabFromUnselected(t *testing.T) {
 	a.workspaces = []workspace{{ID: "w1", ProjectID: "p1", Terminals: []terminalInfo{
 		{ID: "c1", Agent: "claude", Running: true},
 		{ID: "sh"},
-		{ID: "wk", Agent: "cursor", Running: true},
+		{ID: "wk", Agent: "grok", Running: true},
 	}}}
 	a.indexWorkspaces()
 	a.selected = "w1"

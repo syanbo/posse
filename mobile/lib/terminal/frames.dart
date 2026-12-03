@@ -172,9 +172,9 @@ List<int> clearLines([int lines = 20]) => [
   for (var i = 1; i < lines; i++) ...const [0x7f, 0x05, 0x15],
 ];
 
-/// Cursor Agent 把一次读到的几个按键当成一段输入，[clearLines] 一起发时 Ctrl+U、退格原样插进输入框，
+/// Grok 2.x（原 Cursor Agent 统一壳）把一次读到的几个按键当成一段输入，[clearLines] 一起发时 Ctrl+U、退格原样插进输入框，
 /// 要一个键一个键地送（电脑那边隔 20ms 写一个，见 `terminal.send` 的 `rawKeys`）。别的 agent 一次发完。
-bool sendsKeysOneByOne(String? agent) => agent == 'cursor';
+bool sendsKeysOneByOne(String? agent) => agent == 'grok';
 
 /// 退出 agent 的键帽。按下后不直接发这个键的字节，清空输入框再写上 /exit、不回车（终端页的 `_exitAgent`）。
 const exitAgentLabel = 'Exit';

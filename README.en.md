@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>A native macOS terminal manager for AI coding agents.</strong><br/>
-  Run Claude Code, Codex, Cursor CLI, Grok Build and Antigravity side by side and see every status at a glance; keep managing them from your phone when you step away, and even control your Mac desktop remotely.
+  Run Claude Code, Codex, Grok and Antigravity side by side and see every status at a glance; keep managing them from your phone when you step away, and even control your Mac desktop remotely.
 </p>
 
 <p align="center"><a href="README.md">简体中文</a> · English</p>
@@ -130,8 +130,7 @@ posse history search "reconnect"
 | --- | --- | --- |
 | [Claude Code](https://github.com/anthropics/claude-code) | OSC 7501 + hooks | Phone / Lark |
 | [Codex](https://github.com/openai/codex) | OSC 7501 + hooks | — |
-| [Cursor CLI](https://cursor.com/cli) | hooks | — |
-| [Grok Build](https://docs.x.ai/build/overview) | OSC 7501 + terminal title | — |
+| [Grok](https://docs.x.ai/build/overview) | OSC 7501 + terminal title | — |
 | Antigravity (`agy`) | OSC 7501 + hooks | Lark |
 
 ## How it works

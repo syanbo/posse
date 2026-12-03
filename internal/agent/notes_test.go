@@ -40,7 +40,7 @@ func TestRemoveOldPlugins(t *testing.T) {
 	if err := RemoveOldPlugins(home); err != nil {
 		t.Fatal(err)
 	}
-	for p, want := range map[string]bool{"claude-plugin": false, "cursor-plugin/skills": false, "cursor-plugin/hooks/hooks.json": true} {
+	for p, want := range map[string]bool{"claude-plugin": false, "cursor-plugin": false} {
 		if _, err := os.Stat(filepath.Join(home, p)); (err == nil) != want {
 			t.Errorf("%s exists=%v", p, err == nil)
 		}

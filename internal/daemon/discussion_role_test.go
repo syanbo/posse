@@ -28,10 +28,10 @@ func TestDiscussionOnDemandRoleJoinAndNaturalMentions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cursorRO, err := d.store.SaveRole(store.Role{
-		Name:               "CursorRO",
-		Description:        "Cursor read-only role without hard sandbox",
-		Agent:              "cursor",
+	grokRO, err := d.store.SaveRole(store.Role{
+		Name:               "GrokRO",
+		Description:        "Grok read-only role without hard sandbox",
+		Agent:              "grok",
 		Permission:         store.RolePermReadOnly,
 		DefaultWorkspaceID: w.ID,
 	})
@@ -48,10 +48,10 @@ func TestDiscussionOnDemandRoleJoinAndNaturalMentions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. 发消息同时 @Architect（自动入群）与 @Reviewer（硬只读自动入群），且正文中自然提及 @CursorRO
+	// 1. 发消息同时 @Architect（自动入群）与 @Reviewer（硬只读自动入群），且正文中自然提及 @GrokRO
 	r := call(t, d.discPost, map[string]any{
 		"discussion": disc.Key,
-		"body":       "please design login flow and consult @CursorRO if needed",
+		"body":       "please design login flow and consult @GrokRO if needed",
 		"targets":    []string{architect.ID},
 		"roleIds":    []string{reviewer.ID},
 		"clientId":   "c-ondemand-1",
@@ -63,17 +63,17 @@ func TestDiscussionOnDemandRoleJoinAndNaturalMentions(t *testing.T) {
 	xa := waitExec(t, d, r.Executions[0].ID, store.ExecRunning)
 	xr := waitExec(t, d, r.Executions[1].ID, store.ExecRunning)
 
-	// 读取 Architect 上下文：应包含自然 @ 的 @CursorRO 线索
+	// 读取 Architect 上下文：应包含自然 @ 的 @GrokRO 线索
 	page := call(t, d.discRead, map[string]any{"execution": xa.ID, "caller": xa.Worker}).(store.ContextPage)
-	if !strings.Contains(page.Text, "Collaborators mentioned in this request") || !strings.Contains(page.Text, "CursorRO (global role)") {
+	if !strings.Contains(page.Text, "Collaborators mentioned in this request") || !strings.Contains(page.Text, "GrokRO (global role)") {
 		t.Fatalf("expected natural @ collaborator hint in context, got:\n%s", page.Text)
 	}
 
-	// 2. 同目录再按需 @ 非硬只读 CursorRO：由于 Architect 正在运行，CursorRO 无硬只读隔离必须进入 held
+	// 2. 同目录再按需 @ 非硬只读 GrokRO：由于 Architect 正在运行，GrokRO 无硬只读隔离必须进入 held
 	r2 := call(t, d.discPost, map[string]any{
 		"discussion": disc.Key,
 		"body":       "check docs",
-		"roleIds":    []string{cursorRO.ID},
+		"roleIds":    []string{grokRO.ID},
 		"clientId":   "c-ondemand-2",
 	}).(discPostResult)
 	xc := waitExec(t, d, r2.Executions[0].ID, store.ExecHeld)

@@ -110,6 +110,10 @@ func (x *Index) Update(ctx context.Context, roots Roots, progress func(Progress)
 	x.grokParents = grokSubagentParents(filepath.Join(roots.Home, ".grok", "sessions"))
 	defer func() { x.grokParents = nil }()
 	sources := discover(roots)
+	// Cursor CLI 并入 Grok：旧索引里记在 cursor 名下的会话改记 grok（路径不变，按路径认格式）
+	if _, err := x.db.ExecContext(ctx, `UPDATE sessions SET agent='grok' WHERE agent='cursor'`); err != nil {
+		return err
+	}
 	known, err := x.knownFiles(ctx)
 	if err != nil {
 		return err
@@ -148,12 +152,12 @@ func (x *Index) Update(ctx context.Context, roots Roots, progress func(Progress)
 			progress(Progress{Done: i + 1, Total: len(sources)})
 		}
 	}
-	ideDone, err := x.updateCursorIDE(ctx, roots, known, sources, seen, redo["cursor"])
+	ideDone, err := x.updateCursorIDE(ctx, roots, known, sources, seen, redo["grok"])
 	if err != nil {
 		return err
 	}
-	if !ideDone && redo["cursor"] {
-		unsettled["cursor"] = true
+	if !ideDone && redo["grok"] {
+		unsettled["grok"] = true
 	}
 	// 先清掉已下线来源的缓存元键，再删其派生会话，避免用户回退旧版后因时间戳仍匹配而误判缓存命中。
 	if _, err := x.db.ExecContext(ctx, `DELETE FROM meta WHERE key = 'zcode-db' OR (key LIKE 'parser:%' AND substr(key, 8) NOT IN (`+supportedAgentsSQL+`))`); err != nil {
@@ -201,8 +205,7 @@ var parserVersions = map[string]string{
 	"antigravity": "4", // 记录最后两条对话预览
 	"claude":      "6", // 记录思考深度与最后两条对话预览
 	"codex":       "5", // 兼容 turn_context 字符串 summary 并记录思考深度与最后两条对话预览
-	"grok":        "6", // 记录最后两条对话预览
-	"cursor":      "3", // 读取 store.db 模型名并记录最后两条对话预览
+	"grok":        "7", // 收录 Grok 2.x 的 agent-host 会话，Cursor CLI 与 Cursor IDE 的会话并入 grok
 }
 
 // staleParsers 返回解析规则比索引里记录的新的 agent。

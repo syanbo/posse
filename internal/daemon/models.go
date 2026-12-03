@@ -389,7 +389,13 @@ func (d *Daemon) queryAgentModels(ctx context.Context, name string) agent.ModelL
 		return d.queryClaudeModels(ctx, home)
 	case "codex":
 		return agent.CodexModels(home)
-	case "antigravity", "cursor", "grok":
+	case "grok":
+		// 2.x 的目录缓存带每个模型的思考深度和快速模式，没有时（1.x 或还没取过）退回 `grok models`
+		if list := agent.GrokModels(home); len(list.Models) > 0 {
+			return list
+		}
+		return d.queryCLIModels(ctx, name)
+	case "antigravity":
 		return d.queryCLIModels(ctx, name)
 	default:
 		return agent.ModelList{Agent: name}
@@ -461,9 +467,6 @@ func (d *Daemon) queryCLIModels(ctx context.Context, name string) agent.ModelLis
 	switch name {
 	case "antigravity":
 		list.Models = agent.ParseAntigravityModels(out)
-	case "cursor":
-		list.Models = agent.ParseCursorModels(out)
-		list.Groups = agent.GroupCursorModels(list.Models)
 	case "grok":
 		list.Models = agent.ParseGrokModels(out)
 	}

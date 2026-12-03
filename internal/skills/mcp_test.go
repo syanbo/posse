@@ -33,7 +33,7 @@ func TestScanMCPFiles(t *testing.T) {
 		}
 		return out
 	}
-	if got := states(get("shared")); got != [NumAgents]State{On, On, On, On} {
+	if got := states(get("shared")); got != [NumAgents]State{On, On, On, Unseen} {
 		t.Errorf("shared %v", got)
 	}
 	// Grok 推算时用的是 Claude 那份（Claude 优先于 Cursor）
@@ -43,7 +43,7 @@ func TestScanMCPFiles(t *testing.T) {
 	if got := states(get("off")); got != [NumAgents]State{Unseen, Off, Unseen, Unseen} {
 		t.Errorf("off %v", got)
 	}
-	if got := states(get("remote")); got != [NumAgents]State{Unseen, Unseen, On, On} {
+	if got := states(get("remote")); got != [NumAgents]State{Unseen, Unseen, On, Unseen} {
 		t.Errorf("remote %v", got)
 	}
 	if d := get("remote").Defs[0]; d.Transport != "http" || !slices.Equal(d.HeaderKeys, []string{"Authorization"}) {
@@ -56,7 +56,8 @@ func TestScanMCPFiles(t *testing.T) {
 	for _, is := range c.Issues {
 		kinds[is.Name] = is.Kind
 	}
-	if kinds["cl"] != MCPMissingCommand || kinds["shared"] != MCPMismatch || len(c.Issues) != 2 {
+	// cl 缺可执行文件；shared 在 Claude 与 Codex 上 args 相同，不再因 Cursor 差异报 MCPMismatch
+	if kinds["cl"] != MCPMissingCommand || len(c.Issues) != 1 {
 		t.Errorf("体检 %+v", c.Issues)
 	}
 

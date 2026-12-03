@@ -12537,13 +12537,13 @@ func (msgs Messages) ImagesTitle() string {
 	return Catalog.Format(msgs.locale, "imagesTitle", nil)
 }
 
-// ImagesUnsupported says "Only Claude, Codex, Grok, Cursor and Antigravity sessions are supported for now."
+// ImagesUnsupported says "Only Claude, Codex, Grok and Antigravity sessions are supported for now."
 // in the language the app shows.
 //
 // Images panel note for other agents.
 func ImagesUnsupported() string { return In(i18n.Locale()).ImagesUnsupported() }
 
-// ImagesUnsupported says "Only Claude, Codex, Grok, Cursor and Antigravity sessions are supported for now."
+// ImagesUnsupported says "Only Claude, Codex, Grok and Antigravity sessions are supported for now."
 // in the language of msgs.
 //
 // Images panel note for other agents.
@@ -16881,20 +16881,6 @@ func (msgs Messages) McpCount(count int) string {
 	return Catalog.Format(msgs.locale, "mcpCount", map[string]any{"count": count})
 }
 
-// McpCursorInferredTip says "Where Cursor stores approvals and switches hasn’t been verified; everything found counts as enabled"
-// in the language the app shows.
-//
-// MCP details: tooltip of the Inferred marker for Cursor.
-func McpCursorInferredTip() string { return In(i18n.Locale()).McpCursorInferredTip() }
-
-// McpCursorInferredTip says "Where Cursor stores approvals and switches hasn’t been verified; everything found counts as enabled"
-// in the language of msgs.
-//
-// MCP details: tooltip of the Inferred marker for Cursor.
-func (msgs Messages) McpCursorInferredTip() string {
-	return Catalog.Format(msgs.locale, "mcpCursorInferredTip", nil)
-}
-
 // McpEnvKeys says "Environment variables: {names}"
 // in the language the app shows.
 //
@@ -19821,13 +19807,13 @@ func (msgs Messages) SettingsPermissionAskTip() string {
 	return Catalog.Format(msgs.locale, "settingsPermissionAskTip", nil)
 }
 
-// SettingsPermissionNote says "The permissions of agents started in Posse, including claude, codex, cursor-agent, grok and agy typed by hand in a te…"
+// SettingsPermissionNote says "The permissions of agents started in Posse, including claude, codex, grok and agy typed by hand in a terminal. Change…"
 // in the language the app shows.
 //
 // Note of the Agent Permissions card.
 func SettingsPermissionNote() string { return In(i18n.Locale()).SettingsPermissionNote() }
 
-// SettingsPermissionNote says "The permissions of agents started in Posse, including claude, codex, cursor-agent, grok and agy typed by hand in a te…"
+// SettingsPermissionNote says "The permissions of agents started in Posse, including claude, codex, grok and agy typed by hand in a terminal. Change…"
 // in the language of msgs.
 //
 // Note of the Agent Permissions card.
@@ -20945,14 +20931,14 @@ func (msgs Messages) SidebarPosseSkillsUpdateTitle() string {
 	return Catalog.Format(msgs.locale, "sidebarPosseSkillsUpdateTitle", nil)
 }
 
-// SidebarPosseSkillsBody says "Lets Claude, Codex, Grok, Cursor and Antigravity hand work to other agents and name sessions. Installed into your ski…"
+// SidebarPosseSkillsBody says "Lets Claude, Codex, Grok and Antigravity hand work to other agents and name sessions. Installed into your skills fold…"
 // in the language the app shows.
 //
 // Sidebar notice body explaining what Posse's built-in skills do and where
 // they go.
 func SidebarPosseSkillsBody() string { return In(i18n.Locale()).SidebarPosseSkillsBody() }
 
-// SidebarPosseSkillsBody says "Lets Claude, Codex, Grok, Cursor and Antigravity hand work to other agents and name sessions. Installed into your ski…"
+// SidebarPosseSkillsBody says "Lets Claude, Codex, Grok and Antigravity hand work to other agents and name sessions. Installed into your skills fold…"
 // in the language of msgs.
 //
 // Sidebar notice body explaining what Posse's built-in skills do and where
@@ -21123,13 +21109,13 @@ func (msgs Messages) SkillsChecking() string {
 	return Catalog.Format(msgs.locale, "skillsChecking", nil)
 }
 
-// SkillsClaudeNote says "Codex, Grok and Cursor all read .agents/skills, so installing there works for them; Claude only reads its own folder …"
+// SkillsClaudeNote says "Codex and Grok read .agents/skills, so installing there works for them; Claude only reads its own folder and needs a …"
 // in the language the app shows.
 //
 // Install dialog: note under the Also for Claude switch.
 func SkillsClaudeNote() string { return In(i18n.Locale()).SkillsClaudeNote() }
 
-// SkillsClaudeNote says "Codex, Grok and Cursor all read .agents/skills, so installing there works for them; Claude only reads its own folder …"
+// SkillsClaudeNote says "Codex and Grok read .agents/skills, so installing there works for them; Claude only reads its own folder and needs a …"
 // in the language of msgs.
 //
 // Install dialog: note under the Also for Claude switch.
@@ -21241,20 +21227,6 @@ func SkillsCountingUsageProgress(done int, total int) string {
 // Skills page: usage counting progress, sessions done out of total.
 func (msgs Messages) SkillsCountingUsageProgress(done int, total int) string {
 	return Catalog.Format(msgs.locale, "skillsCountingUsageProgress", map[string]any{"done": done, "total": total})
-}
-
-// SkillsCursorInferredTip says "Which folders Cursor reads hasn’t been verified; it’s inferred from folder names found in its program."
-// in the language the app shows.
-//
-// Skill details: tooltip of the Inferred marker for Cursor.
-func SkillsCursorInferredTip() string { return In(i18n.Locale()).SkillsCursorInferredTip() }
-
-// SkillsCursorInferredTip says "Which folders Cursor reads hasn’t been verified; it’s inferred from folder names found in its program."
-// in the language of msgs.
-//
-// Skill details: tooltip of the Inferred marker for Cursor.
-func (msgs Messages) SkillsCursorInferredTip() string {
-	return Catalog.Format(msgs.locale, "skillsCursorInferredTip", nil)
 }
 
 // SkillsDeleteBody says "npx skills deletes these directly (including same-name copies in every agent’s folder), without using the Trash:\n{p…"
@@ -22817,14 +22789,14 @@ func (msgs Messages) SkillsPosseUpdateRunTitle() string {
 	return Catalog.Format(msgs.locale, "skillsPosseUpdateRunTitle", nil)
 }
 
-// SkillsPosseRunBody says "npx skills installs {names} from Posse into ~/.agents/skills, which Codex, Grok and Cursor read; Claude reads them th…"
+// SkillsPosseRunBody says "npx skills installs {names} from Posse into ~/.agents/skills, which Codex and Grok read; Claude reads them through li…"
 // in the language the app shows.
 //
 // Body of the dialog that installs or updates Posse's skills. names is
 // joined with skillsListSeparator.
 func SkillsPosseRunBody(names string) string { return In(i18n.Locale()).SkillsPosseRunBody(names) }
 
-// SkillsPosseRunBody says "npx skills installs {names} from Posse into ~/.agents/skills, which Codex, Grok and Cursor read; Claude reads them th…"
+// SkillsPosseRunBody says "npx skills installs {names} from Posse into ~/.agents/skills, which Codex and Grok read; Claude reads them through li…"
 // in the language of msgs.
 //
 // Body of the dialog that installs or updates Posse's skills. names is
@@ -25413,13 +25385,13 @@ func (msgs Messages) TasksNewWorktrees() string {
 	return Catalog.Format(msgs.locale, "tasksNewWorktrees", nil)
 }
 
-// TasksNoAgents says "No Claude, Codex, grok or Cursor found on this Mac"
+// TasksNoAgents says "No Claude, Codex, Grok or Antigravity found on this Mac"
 // in the language the app shows.
 //
 // Dispatch Task dialog: shown instead of the agent checkboxes.
 func TasksNoAgents() string { return In(i18n.Locale()).TasksNoAgents() }
 
-// TasksNoAgents says "No Claude, Codex, grok or Cursor found on this Mac"
+// TasksNoAgents says "No Claude, Codex, Grok or Antigravity found on this Mac"
 // in the language of msgs.
 //
 // Dispatch Task dialog: shown instead of the agent checkboxes.
@@ -27033,32 +27005,36 @@ func (msgs Messages) UsageCodexQuery() string {
 	return Catalog.Format(msgs.locale, "usageCodexQuery", nil)
 }
 
-// UsageCursorModels says "Cursor Models"
+// UsageGrokModels says "Grok Models"
 // in the language the app shows.
 //
-// Plan Usage settings or status popover: label for CursorModels.
-func UsageCursorModels() string { return In(i18n.Locale()).UsageCursorModels() }
+// Plan Usage settings or status popover: label for Grok Auto/included model
+// pool.
+func UsageGrokModels() string { return In(i18n.Locale()).UsageGrokModels() }
 
-// UsageCursorModels says "Cursor Models"
+// UsageGrokModels says "Grok Models"
 // in the language of msgs.
 //
-// Plan Usage settings or status popover: label for CursorModels.
-func (msgs Messages) UsageCursorModels() string {
-	return Catalog.Format(msgs.locale, "usageCursorModels", nil)
+// Plan Usage settings or status popover: label for Grok Auto/included model
+// pool.
+func (msgs Messages) UsageGrokModels() string {
+	return Catalog.Format(msgs.locale, "usageGrokModels", nil)
 }
 
-// UsageCursorQuery says "Query Cursor Usage"
+// UsageGrokQuery says "Query Grok Usage"
 // in the language the app shows.
 //
-// Plan Usage settings or status popover: label for CursorQuery.
-func UsageCursorQuery() string { return In(i18n.Locale()).UsageCursorQuery() }
+// Plan Usage settings: switch label for querying online Grok (cursor.com)
+// usage.
+func UsageGrokQuery() string { return In(i18n.Locale()).UsageGrokQuery() }
 
-// UsageCursorQuery says "Query Cursor Usage"
+// UsageGrokQuery says "Query Grok Usage"
 // in the language of msgs.
 //
-// Plan Usage settings or status popover: label for CursorQuery.
-func (msgs Messages) UsageCursorQuery() string {
-	return Catalog.Format(msgs.locale, "usageCursorQuery", nil)
+// Plan Usage settings: switch label for querying online Grok (cursor.com)
+// usage.
+func (msgs Messages) UsageGrokQuery() string {
+	return Catalog.Format(msgs.locale, "usageGrokQuery", nil)
 }
 
 // UsageDaemonRequired says "Available after updating the daemon."

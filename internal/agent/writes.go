@@ -21,9 +21,9 @@ var patchAddRe = regexp.MustCompile(`(?m)^\*\*\* Add File: (.+)$`)
 
 const antigravityWriteTools = `^(run_command|write_to_file|replace_file_content|multi_replace_file_content|write_file|edit_file)$`
 
-// ToolWrites 从工具做完后的 hook（Claude、Codex 的 PostToolUse，Cursor 的 postToolUse）里取出写入。
+// ToolWrites 从工具做完后的 hook（Claude、Codex、Antigravity 的 PostToolUse）里取出写入。
 func ToolWrites(agentName, event string, payload json.RawMessage) Writes {
-	if event != "PostToolUse" && event != "postToolUse" {
+	if event != "PostToolUse" {
 		return Writes{}
 	}
 	if agentName == "antigravity" {

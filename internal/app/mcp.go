@@ -374,9 +374,6 @@ func mcpInferredTip(m locales.Messages, ag skills.Agent) string {
 	if ag == skills.Antigravity {
 		return m.McpAntigravityInferredTip()
 	}
-	if ag == skills.Cursor {
-		return m.McpCursorInferredTip()
-	}
 	return m.McpInferredTip()
 }
 

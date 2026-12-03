@@ -61,7 +61,7 @@ func (d *Daemon) sessionTitle(ctx context.Context, raw json.RawMessage) (any, er
 	if sid == "" {
 		sid = origSID
 	}
-	if sid == "" && name != "cursor" && name != "antigravity" {
+	if sid == "" && name != "antigravity" {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "the ID of this %s session is not known yet; send a message and try again", name)
 	}
 	var applies string

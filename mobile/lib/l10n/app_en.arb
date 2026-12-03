@@ -3390,9 +3390,9 @@
       }
     }
   },
-  "usageCursorModels": "Cursor Models",
-  "@usageCursorModels": {
-    "description": "Plan Usage: Cursor’s Auto pool, named as in its dashboard."
+  "usageGrokModels": "Grok Models",
+  "@usageGrokModels": {
+    "description": "Plan Usage: Grok’s Auto pool on a cursor.com subscription."
   },
   "usageIncludedSpend": "Included usage {used} / {limit} ({percent})",
   "@usageIncludedSpend": {
@@ -3478,7 +3478,7 @@
   },
   "usageOtherModels": "Other Models",
   "@usageOtherModels": {
-    "description": "Plan Usage: Cursor’s API pool, named as in its dashboard."
+    "description": "Plan Usage: Grok’s API pool on a cursor.com subscription."
   },
   "usagePerMonth": "/mo",
   "@usagePerMonth": {

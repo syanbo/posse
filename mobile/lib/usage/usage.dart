@@ -22,7 +22,7 @@ DateTime? _ms(Object? v) {
   return n > 0 ? DateTime.fromMillisecondsSinceEpoch(n) : null;
 }
 
-/// 一个限额窗口：用了多少、多长、什么时候重置。[name] 是分池（Claude 的 Fable、Cursor 的 Auto 和 API），
+/// 一个限额窗口：用了多少、多长、什么时候重置。[name] 是分池（Claude 的 Fable、Grok 的 Auto 和 API），
 /// 空的是总额度；[at] 是分池自己的读数时间，和整家的不是同一份读数时才有。
 class UsageWindow {
   const UsageWindow({
@@ -94,7 +94,7 @@ class AgentUsage {
   final List<UsageWindow> windows;
   final DateTime updatedAt;
 
-  /// 套餐内的金额（Cursor）
+  /// 套餐内的金额（Grok）
   final UsageMoney? spend;
 
   /// 超出套餐后按量付费的部分
@@ -152,16 +152,16 @@ class AgentUsage {
       agent == 'codex' &&
       now.difference(updatedAt) > const Duration(minutes: 5);
 
-  /// 要显示的窗口，和桌面端 planWindows 一致：Cursor 有分池时照它的控制台只列两池，
+  /// 要显示的窗口，和桌面端 planWindows 一致：Grok 有分池时照控制台只列两池，
   /// 总的百分比按 Auto 池折算，远低于两池，并排看着像算错了。
   List<UsageWindow> get shownWindows {
-    if (agent != 'cursor') return windows;
+    if (agent != 'grok') return windows;
     final pools = windows.where((w) => w.name.isNotEmpty).toList();
     return pools.isEmpty ? windows : pools;
   }
 
   /// 首页卡片代表这一家的窗口，和桌面状态栏一致：总额度里有 5 小时就是它；
-  /// Cursor 优先展示自家的 Auto 池（Cursor 模型），没有时再回退到其余池；
+  /// Grok 优先展示 Auto 池（Grok 模型），没有时再回退到其余池；
   /// 其余只有分池时取用得最多的一池，否则是第一个。Claude 读数里没有 5 小时就是这个窗口里
   /// 还没用过，照样写 5 小时，不换成每周。
   UsageWindow get headWindow {
@@ -173,7 +173,7 @@ class AgentUsage {
       }
     }
     if (agent == 'claude') return const UsageWindow(percent: 0, minutes: 300);
-    if (agent == 'cursor') {
+    if (agent == 'grok') {
       for (final w in ws) {
         if (w.name == 'Auto') return w;
       }
@@ -274,17 +274,17 @@ List<UsageWindowGroup> groupAntigravityWindows(List<UsageWindow> ws) {
   return groups;
 }
 
-/// Cursor 两池在它控制台上的叫法：Auto 池含 Composer 和 Cursor Grok，API 池是其余模型。
-String? _cursorPool(AppLocalizations l, String name) => switch (name) {
-  'Auto' => l.usageCursorModels,
+/// Grok（cursor.com 账号）两池的叫法：Auto 池含 Composer 和 Grok，API 池是其余模型。
+String? _grokPool(AppLocalizations l, String name) => switch (name) {
+  'Auto' => l.usageGrokModels,
   'API' => l.usageOtherModels,
   _ => null,
 };
 
-/// 详情里窗口的名字：分池带上池名，"Fable 每周"；Cursor 的两池只写池名，重置时间在同一行。
+/// 详情里窗口的名字：分池带上池名，"Fable 每周"；Grok 的两池只写池名，重置时间在同一行。
 String windowName(AppLocalizations l, UsageWindow w) {
   if (w.name.isEmpty) return windowLabel(l, w.minutes);
-  return _cursorPool(l, w.name) ??
+  return _grokPool(l, w.name) ??
       l.usageNamedWindow(w.name, windowLabel(l, w.minutes));
 }
 
@@ -503,7 +503,6 @@ String agentTitle(String agent) => switch (agent) {
   'claude' => 'Claude',
   'codex' => 'Codex',
   'grok' => 'Grok',
-  'cursor' => 'Cursor',
   'antigravity' => 'Antigravity',
   _ => agent,
 };

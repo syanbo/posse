@@ -204,7 +204,7 @@ func effectiveLaunchCap(name string, list agent.ModelList, pref agentLaunchPref)
 	}
 	if capOpt != nil {
 		efforts = capOpt.Efforts
-	} else if selID == "" || name != "cursor" {
+	} else {
 		efforts = list.Efforts
 		if len(efforts) == 0 {
 			efforts = agent.DefaultEfforts(name)
@@ -231,7 +231,7 @@ func retainedFastOverride(name string, list agent.ModelList, opt *agent.ModelOpt
 	return nil
 }
 
-// resolvedPrefModel 将界面记忆或草稿配置解析为传给常驻进程的真实 agent.Model（含默认模型能力裁切与 Cursor 变体精确反查）。
+// resolvedPrefModel 将界面记忆或草稿配置解析为传给常驻进程的真实 agent.Model（含默认模型能力裁切）。
 func (a *app) resolvedPrefModel(ag string, pref agentLaunchPref) agent.Model {
 	if !agentCanConfigureModel(ag) || !a.modelsSupported() {
 		return agent.Model{}
@@ -465,7 +465,7 @@ func (a *app) drawAgentLaunchContent(c *ui.Context, panel ui.Element, opts agent
 		}
 	}
 
-	// 兼容已记忆的旧短别名或 Cursor 平铺 ID，匹配对应展示模型
+	// 兼容已记忆的旧短别名，匹配对应展示模型
 	selOpt := agent.FindDisplayModel(list, pref.Model)
 	selID := strings.TrimSpace(pref.Model)
 	if selOpt != nil {
@@ -475,18 +475,6 @@ func (a *app) drawAgentLaunchContent(c *ui.Context, panel ui.Element, opts agent
 	applyChange := func(next agentLaunchPref, targetOpt *agent.ModelOption) {
 		if opts.hideFast {
 			next.Fast = nil
-		}
-		// 对 Cursor 聚合模型：无论是显式选组，还是模型留「默认」但对默认组覆写了档位/快速模式，
-		// 都持久化实际可直传给 cursor-agent 的真实变体 ID（同时保留 ModelLabel/Effort/Fast 供摘要与回显），
-		// 避免冷启动未拉取模型列表时一键直启丢失默认组覆写或传出不存在的合成组 ID。
-		if name == "cursor" && targetOpt != nil && len(targetOpt.Variants) > 0 &&
-			(strings.TrimSpace(next.Model) != "" || strings.TrimSpace(next.Effort) != "" || next.Fast != nil) {
-			if resolved := agent.ResolveLaunchModel(name, list, targetOpt.ID, next.Effort, next.Fast); resolved.Name != "" {
-				next.Model = resolved.Name
-				if strings.TrimSpace(next.ModelLabel) == "" {
-					next.ModelLabel = targetOpt.Label
-				}
-			}
 		}
 		*opts.pref = next.clone()
 	}
@@ -563,19 +551,12 @@ func (a *app) drawAgentLaunchContent(c *ui.Context, panel ui.Element, opts agent
 		selectCustom := func(customID string) {
 			next := pref
 			next.Model, next.ModelLabel = customID, customID
-			effortChanged := false
 			if opts.modelInherit != nil {
 				*opts.modelInherit = false
 				modelInheriting = false
 			}
-			if name == "cursor" {
-				if next.Effort != "" {
-					effortChanged = true
-				}
-				next.Effort, next.Fast = "", nil
-			}
 			applyChange(next, nil)
-			notifyChange(true, effortChanged)
+			notifyChange(true, false)
 		}
 		if searchSubmitted && query != "" {
 			// 优先精确命中 ID / 别名 / 展示名，再退回首个模糊匹配或自定义 ID
@@ -666,13 +647,7 @@ func (a *app) drawAgentLaunchContent(c *ui.Context, panel ui.Element, opts agent
 						next := pref
 						next.Model, next.ModelLabel = "", ""
 						effortChanged := false
-						if name == "cursor" {
-							// 与手机端一致：Cursor 切回「默认」行清空档位与快速覆写，真正交回 Agent 自身默认
-							if next.Effort != "" {
-								effortChanged = true
-							}
-							next.Effort, next.Fast = "", nil
-						} else if !effortInheriting {
+						if !effortInheriting {
 							_, defCap, defEfforts, _ := effectiveLaunchCap(name, list, next)
 							if next.Effort != "" && (len(defEfforts) == 0 || !slices.ContainsFunc(defEfforts, func(e string) bool { return strings.EqualFold(e, next.Effort) })) {
 								next.Effort = ""
@@ -738,11 +713,7 @@ func (a *app) drawAgentLaunchContent(c *ui.Context, panel ui.Element, opts agent
 		}
 		if len(efforts) > 0 || canFast {
 			hline(c)
-			defFast := list.DefaultFast
-			if name == "cursor" {
-				defFast = false
-			}
-			fastOn := defFast
+			fastOn := list.DefaultFast
 			if pref.Fast != nil {
 				fastOn = *pref.Fast
 			}
@@ -785,7 +756,7 @@ func (a *app) drawAgentLaunchContent(c *ui.Context, panel ui.Element, opts agent
 							next.Effort = ""
 							next.Fast = retainedFastOverride(name, list, capOpt, "", next.Fast)
 							applyChange(next, capOpt)
-							notifyChange(name == "cursor", true)
+							notifyChange(false, true)
 						})
 						for _, ef := range efforts {
 							ef := ef
@@ -798,7 +769,7 @@ func (a *app) drawAgentLaunchContent(c *ui.Context, panel ui.Element, opts agent
 								next.Effort = ef
 								next.Fast = retainedFastOverride(name, list, capOpt, ef, next.Fast)
 								applyChange(next, capOpt)
-								notifyChange(name == "cursor", true)
+								notifyChange(false, true)
 							})
 						}
 					})
@@ -1068,16 +1039,6 @@ func (a *app) agentModelPicker(c *ui.Context, opts agentModelPickerOpts) (consum
 		if opt := agent.FindDisplayModel(a.modelCatalogs[normCur], dispPref.Model); opt != nil {
 			if dispPref.ModelLabel == "" && opt.Label != "" {
 				dispPref.ModelLabel = opt.Label
-			}
-			if normCur == "cursor" && dispPref.Effort == "" && len(opt.Variants) > 0 {
-				for _, v := range opt.Variants {
-					if strings.EqualFold(v.ID, dispPref.Model) {
-						if v.Effort != "" && !strings.EqualFold(v.Effort, opt.DefaultEffort) {
-							dispPref.Effort = v.Effort
-						}
-						break
-					}
-				}
 			}
 		}
 	}

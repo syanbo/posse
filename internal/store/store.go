@@ -212,7 +212,25 @@ func Open(path string) (*Store, error) {
 			return nil, fmt.Errorf("migrate: %w", err)
 		}
 	}
+	if err := mergeCursorIntoGrok(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate: %w", err)
+	}
 	return &Store{db: db}, nil
+}
+
+// mergeCursorIntoGrok 把记录里的 cursor 改成 grok：Cursor CLI 已与 Grok CLI 合并，Posse 只认 grok。
+// 每次打开都跑一遍，交接期间旧常驻进程后写进来的也能改掉。
+func mergeCursorIntoGrok(db *sql.DB) error {
+	for _, c := range [][2]string{
+		{"terminals", "agent"}, {"tasks", "agent"}, {"disc_members", "agent"}, {"disc_messages", "author_agent"},
+		{"disc_executions", "agent"}, {"disc_exec_trace", "agent"}, {"roles", "agent"}, {"lark_bindings", "agent"}, {"traces", "agent"},
+	} {
+		if _, err := db.Exec(`UPDATE ` + c[0] + ` SET ` + c[1] + `='grok' WHERE ` + c[1] + `='cursor'`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }

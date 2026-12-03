@@ -47,7 +47,6 @@ type handoffTerm struct {
 	Effort              string                  `json:"effort,omitempty"`
 	Fast                *bool                   `json:"fast,omitempty"`
 	DiscussionTurn      discussionTurn          `json:"discussionTurn,omitzero"`
-	CursorDone          cursorDoneWatch         `json:"cursorDone,omitzero"`
 	AntigravityDelivery antigravityStopDelivery `json:"antigravityDelivery,omitzero"`
 	// LegacyPendingStart 仅用于兼容解码旧版 v1 交接报文里的待投递任务 ID，新进程不再写出。
 	LegacyPendingStart string `json:"zcodeStart,omitempty"`
@@ -417,7 +416,7 @@ func pauseForHandoff(s *session) (handoffTerm, *os.File, error) {
 	rec.Agent = s.Agent()
 	ht := handoffTerm{
 		Term: rec, Agent: s.agent, Model: s.model, Effort: s.effort, Fast: cloneBoolPtr(s.fast), Hooked: s.hooked, HookedPg: s.agentPg, Fg: s.fg, Unread: s.unread,
-		Runtime: s.runtime, DiscussionTurn: s.discussionTurn, CursorDone: s.cursorDone, AntigravityDelivery: s.agyDelivery,
+		Runtime: s.runtime, DiscussionTurn: s.discussionTurn, AntigravityDelivery: s.agyDelivery,
 		TitleState: true, GrokName: s.grokName, AgentTitle: s.agentTitle,
 		ExitedAgent: s.exitedAgent, ExitedSessionTitle: s.exitedSessionTitle, ExitedTitle: s.exitedTitle, Pinned: s.pinned, RunGen: s.runGen, ResumeToken: s.resumeToken,
 	}
@@ -521,6 +520,8 @@ func (in *incoming) close() {
 func (d *Daemon) adopt(in *incoming) error {
 	var legacyPendingTerms []string
 	for i, ht := range in.batch.Terms {
+		// Cursor CLI 并入 Grok 前的旧常驻进程交来的 cursor 终端按 grok 接手
+		ht.Agent = agent.NormalizeName(ht.Agent)
 		// 先读共享数据库拿到最新固定状态、原始目录与运行代次（数据库为准，读取失败时再回退交接快照）。
 		r, rerr := d.store.TerminalResume(ht.Term.ID)
 		runGen := ht.RunGen
@@ -554,10 +555,6 @@ func (d *Daemon) adopt(in *incoming) error {
 		if ht.Agent != "" {
 			agentGen = 1
 		}
-		cursorDone := ht.CursorDone
-		if cursorDone.TaskID != "" {
-			cursorDone.gen = agentGen
-		}
 		agyDelivery := ht.AntigravityDelivery
 		var agyDeliveryToken uint64
 		if len(agyDelivery.IDs) > 0 && ht.Agent == "antigravity" {
@@ -571,7 +568,7 @@ func (d *Daemon) adopt(in *incoming) error {
 		if resumeToken == "" && rerr == nil && r.RunGen == runGen {
 			resumeToken = r.ResumeToken
 		}
-		exitedAgent := ht.ExitedAgent
+		exitedAgent := agent.NormalizeName(ht.ExitedAgent)
 		if ht.Agent == "" && exitedAgent == "" && rerr == nil && pinned && r.Agent != "" {
 			exitedAgent = r.Agent
 		}
@@ -581,7 +578,7 @@ func (d *Daemon) adopt(in *incoming) error {
 		}
 		s := &session{Terminal: t, ID: info.ID, WorkspaceID: info.WorkspaceID, Dir: info.Dir, origDir: origDir, Command: info.Command, CreatedAt: info.CreatedAt, runGen: runGen, resumeToken: resumeToken,
 			agent: ht.Agent, agentGen: agentGen, model: model, effort: effort, fast: fast, hooked: ht.Hooked, agentPg: ht.HookedPg, fg: ht.Fg, pinned: pinned, unread: ht.Unread, runtime: ht.Runtime, discussionTurn: ht.DiscussionTurn,
-			cursorDone: cursorDone, agyDelivery: agyDelivery, agyDeliveryToken: agyDeliveryToken,
+			agyDelivery: agyDelivery, agyDeliveryToken: agyDeliveryToken,
 			grokName: grokName, agentTitle: agentTitle, exitedAgent: exitedAgent, exitedSessionTitle: ht.ExitedSessionTitle, exitedTitle: ht.ExitedTitle}
 		// 标签名和恢复信息不在交接记录里：两边共用一个数据库
 		if rerr == nil {
@@ -662,6 +659,7 @@ func (d *Daemon) activateAdoptedServerEdition(ctx context.Context, exe, edition 
 // 列表里既有退出的它又有一个等着恢复的它，下次启动被「恢复」成新 shell。
 func (d *Daemon) recordEndedAdopted(terms []handoffTerm) {
 	for _, ht := range terms {
+		ht.Agent = agent.NormalizeName(ht.Agent)
 		if !ht.Term.Ended {
 			continue
 		}

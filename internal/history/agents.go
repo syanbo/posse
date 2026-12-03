@@ -21,7 +21,7 @@ import (
 	"unicode/utf8"
 )
 
-// discover 列出五家 agent 的会话文件。
+// discover 列出各家 agent 的会话文件。
 func discover(r Roots) []source {
 	var out []source
 	claude := filepath.Join(r.Home, ".claude", "projects")
@@ -33,7 +33,8 @@ func discover(r Roots) []source {
 		out = append(out, source{agent: "claude", transcript: p, parser: claudeParser{}})
 	}
 	out = append(out, discoverCodex(r)...)
-	// cursor 的标题、目录和时间在 ~/.cursor/chats/<md5(目录)>/<会话>/meta.json。
+	// Cursor CLI 并入 Grok 前的会话记在 grok 名下，格式按 Cursor 的解析（transcriptFormat）。
+	// 标题、目录和时间在 ~/.cursor/chats/<md5(目录)>/<会话>/meta.json。
 	// 会话 ID 会跨目录重复（本机实测有不同目录、不同标题的两个会话同一个 ID），所以一个 ID 可能有几份
 	cursorMeta := map[string][]string{}
 	for _, m := range globFiles(filepath.Join(r.Home, ".cursor", "chats", "*", "*", "meta.json")) {
@@ -52,7 +53,7 @@ func discover(r Roots) []source {
 	}
 	addCursor := func(p string) {
 		project := cursorProjectOf(p)
-		src := source{agent: "cursor", transcript: p, parser: cursorParser{}}
+		src := source{agent: "grok", transcript: p, parser: cursorParser{}}
 		switch metas := cursorMeta[sessionIDFromPath(p)]; len(metas) {
 		case 0:
 		case 1:
@@ -80,8 +81,50 @@ func discover(r Roots) []source {
 		addCursor(p)
 	}
 	out = append(out, discoverGrok(r)...)
+	out = append(out, discoverGrokHost(r)...)
 	out = append(out, discoverAntigravity(r)...)
 	return out
+}
+
+// discoverGrokHost 收录 Grok 2.x（与 Cursor 合并后）的会话：转录在 agent-host/projects/<编码后的目录>/agent-transcripts/
+// <会话>/<会话>.jsonl，格式同 Cursor CLI；标题、目录和时间在 agent-host/sessions/<会话>/meta.json。
+func discoverGrokHost(r Roots) []source {
+	host := filepath.Join(r.Home, ".grok", "agent-host")
+	var out []source
+	add := func(p string) {
+		src := source{agent: "grok", transcript: p, parser: cursorParser{}}
+		if m := filepath.Join(host, "sessions", sessionIDFromPath(p), "meta.json"); fileExists(m) {
+			src.meta = m
+		} else {
+			project := cursorProjectOf(p)
+			src.cwd = func() string { return cursorProjectDir(project) }
+		}
+		out = append(out, src)
+	}
+	for _, p := range globFiles(filepath.Join(host, "projects", "*", "agent-transcripts", "*", "*.jsonl")) {
+		add(p)
+	}
+	for _, p := range globFiles(filepath.Join(host, "projects", "*", "agent-transcripts", "*", "subagents", "*.jsonl")) {
+		add(p)
+	}
+	return out
+}
+
+func fileExists(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && !fi.IsDir()
+}
+
+// transcriptFormat 是会话文件的格式。Cursor CLI 并入 Grok 后，Grok 2.x 的 agent-transcripts、旧 Cursor CLI 的转录
+// 和 Cursor IDE 的对话都记在 grok 名下，格式仍是 Cursor 的；~/.grok/sessions 下 1.x 的是 grok 自己的格式。
+func transcriptFormat(agent, path string) string {
+	if agent != "grok" {
+		return agent
+	}
+	if IsCursorIDEChat(path) || strings.Contains(filepath.ToSlash(path), "/agent-transcripts/") {
+		return "cursor"
+	}
+	return "grok"
 }
 
 // cursorProjectOf 从转录路径取出项目目录名。子会话比主会话多一层 subagents。
@@ -962,7 +1005,8 @@ func hasAnyPrefix(s string, prefixes []string) bool {
 	return false
 }
 
-// --- cursor：~/.cursor/projects/<编码后的目录>/agent-transcripts/<会话>/<会话>.jsonl
+// --- Cursor 格式：Grok 2.x 的 ~/.grok/agent-host/projects/…/agent-transcripts，以及旧 Cursor CLI 的
+// ~/.cursor/projects/<编码后的目录>/agent-transcripts/<会话>/<会话>.jsonl
 
 type cursorParser struct{}
 
@@ -979,16 +1023,19 @@ var (
 	cursorZone      = regexp.MustCompile(`^(.*) \(UTC([+-]\d{1,2})(?::?(\d{2}))?\)$`)
 )
 
+// meta 读旧 Cursor CLI 的 chats/…/meta.json（带 cwd，模型在同目录 store.db），或 Grok 2.x 的
+// agent-host/sessions/<会话>/meta.json（目录在 workspacePaths，模型在同目录 grok-session-model）。
 func (cursorParser) meta(path string, st *fileState) error {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
 	var m struct {
-		Title       string `json:"title"`
-		Cwd         string `json:"cwd"`
-		CreatedAtMs int64  `json:"createdAtMs"`
-		UpdatedAtMs int64  `json:"updatedAtMs"`
+		Title          string   `json:"title"`
+		Cwd            string   `json:"cwd"`
+		WorkspacePaths []string `json:"workspacePaths"`
+		CreatedAtMs    int64    `json:"createdAtMs"`
+		UpdatedAtMs    int64    `json:"updatedAtMs"`
 	}
 	if err := json.Unmarshal(b, &m); err != nil {
 		return err
@@ -996,13 +1043,27 @@ func (cursorParser) meta(path string, st *fileState) error {
 	if m.Title != "" {
 		st.Title = m.Title
 	}
+	if m.Cwd == "" && len(m.WorkspacePaths) > 0 {
+		m.Cwd = m.WorkspacePaths[0]
+	}
 	if m.Cwd != "" {
 		st.Cwd = m.Cwd
 	}
 	touch(st, m.CreatedAtMs)
 	touch(st, m.UpdatedAtMs)
-	if model := cursorStoreModel(filepath.Join(filepath.Dir(path), "store.db")); model != "" {
+	dir := filepath.Dir(path)
+	if model := cursorStoreModel(filepath.Join(dir, "store.db")); model != "" {
 		st.Model = model
+	} else if raw, err := os.ReadFile(filepath.Join(dir, "grok-session-model")); err == nil {
+		if model := strings.TrimSpace(string(raw)); model != "" {
+			st.Model = model
+		}
+	}
+	// grok-session-effort 两行：模型和思考深度
+	if raw, err := os.ReadFile(filepath.Join(dir, "grok-session-effort")); err == nil {
+		if lines := strings.Split(strings.TrimSpace(string(raw)), "\n"); len(lines) == 2 && strings.TrimSpace(lines[0]) == st.Model {
+			st.Effort = strings.TrimSpace(lines[1])
+		}
 	}
 	return nil
 }

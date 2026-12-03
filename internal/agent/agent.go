@@ -19,7 +19,7 @@ import (
 )
 
 // Known 是支持一键启动的 agent。
-var Known = []string{"claude", "codex", "grok", "cursor", "antigravity"}
+var Known = []string{"claude", "codex", "grok", "antigravity"}
 
 // CanJoinDiscussion 要求讨论调度器能判断上一轮何时结束并领取下一轮。
 func CanJoinDiscussion(name string) bool { return slices.Contains(Known, name) }
@@ -43,7 +43,7 @@ type Model struct {
 	Effort string `json:"effort,omitempty"`
 	// Fast 控制是否显式覆盖快速模式：nil 沿用 agent 默认设置，true 开启，false 关闭。
 	Fast *bool `json:"fast,omitempty"`
-	// Worker 表示是 posse task 派出去的 worker：终端前面没人守着，Cursor 加 --trust，
+	// Worker 表示是 posse task 派出去的 worker：终端前面没人守着，Grok 加 --trust，
 	// 不然在没信任过的目录（新建的 worktree）里卡在工作区信任框上，hooks 也还没起作用，不会报待处理
 	Worker bool `json:"-"`
 	// Permission 可选覆盖全局权限档位（PermissionAsk / PermissionSkip），为空时沿用全局设置。
@@ -89,12 +89,11 @@ func NormalizeResumeModel(agentName, model, effort string, fast *bool) Model {
 		if ef != "" && !slices.Contains(agyEfforts, ef) {
 			ef = ""
 		}
-	case "cursor":
-		// Cursor 通过完整变体 ID 表达档位和快速模式，不传独立 effort 或 fast。
-		ef = ""
-		fastCopy = nil
 	case "grok":
-		fastCopy = nil
+		// 快速模式写在模型名的方括号里，没有模型时无处可写
+		if m == "" {
+			fastCopy = nil
+		}
 	case "claude", "codex":
 	default:
 		return Model{}
@@ -108,13 +107,6 @@ func ValidateModel(agentName string, m Model) error {
 	model := strings.TrimSpace(m.Name)
 	effort := strings.ToLower(strings.TrimSpace(m.Effort))
 	switch name {
-	case "cursor":
-		if effort != "" {
-			return fmt.Errorf("cursor selects reasoning effort via the model ID; leave effort empty")
-		}
-		if m.Fast != nil {
-			return fmt.Errorf("cursor selects fast mode via the model ID; leave fast empty")
-		}
 	case "antigravity":
 		if m.Fast != nil {
 			return fmt.Errorf("%s does not support fast mode", name)
@@ -125,8 +117,11 @@ func ValidateModel(agentName string, m Model) error {
 			}
 		}
 	case "grok":
-		if m.Fast != nil {
-			return fmt.Errorf("%s does not support fast mode", name)
+		if m.Fast != nil && model == "" {
+			return fmt.Errorf("grok sets fast mode on a model; choose a model")
+		}
+		if m.Fast != nil && strings.Contains(strings.ToLower(model), "fast=") {
+			return fmt.Errorf("model %q already sets fast mode; leave fast empty", model)
 		}
 	}
 	return nil
@@ -206,22 +201,20 @@ func ValidateModelWithCatalog(agentName string, m Model, catalog *ModelList) err
 	return nil
 }
 
-// args 是 agent 启动参数里的模型部分。Cursor 没有单独的思考深度参数，只能写进模型名的方括号。
+// args 是 agent 启动参数里的模型部分。Grok 的快速模式只能写进模型名的方括号，
+// 实测与 --reasoning-effort 同时生效。
 func (m Model) args(agentName string) ([]string, error) {
 	var parts []string
 	model := m.Name
-	if m.Effort != "" && agentName == "cursor" {
-		if model == "" || strings.Contains(model, "[") {
-			return nil, fmt.Errorf("cursor takes effort inside the model name, e.g. --model 'claude-opus-4-8[effort=high]'")
-		}
-		model += "[effort=" + m.Effort + "]"
-	}
 	if m.Fast != nil {
 		switch agentName {
-		case "cursor":
-			return nil, fmt.Errorf("cursor selects fast mode via the model ID; leave fast empty")
-		case "grok", "antigravity":
+		case "antigravity":
 			return nil, fmt.Errorf("%s does not support fast mode", agentName)
+		case "grok":
+			if err := ValidateModel(agentName, m); err != nil {
+				return nil, err
+			}
+			model = withModelParam(model, "fast", strconv.FormatBool(*m.Fast))
 		}
 	}
 	if model != "" {
@@ -249,13 +242,28 @@ func (m Model) args(agentName string) ([]string, error) {
 	return parts, nil
 }
 
+// withModelParam 把 key=value 加进模型名末尾的方括号：grok-4.7 → grok-4.7[fast=true]，
+// grok-4.7[context=256k] → grok-4.7[context=256k,fast=true]。
+func withModelParam(model, key, value string) string {
+	if strings.HasSuffix(model, "]") && strings.Contains(model, "[") {
+		inner := model[strings.LastIndex(model, "[")+1 : len(model)-1]
+		sep := ","
+		if strings.TrimSpace(inner) == "" {
+			sep = ""
+		}
+		return model[:len(model)-1] + sep + key + "=" + value + "]"
+	}
+	return model + "[" + key + "=" + value + "]"
+}
+
 // ValidateLaunch 无副作用地校验启动参数组合（供建工作区/worktree 前拦截，不写配置文件也不分配会话 ID）。
 func (l Launcher) ValidateLaunch(name string, m Model, prompt string) error {
+	name = NormalizeName(name)
 	if _, err := m.args(name); err != nil {
 		return err
 	}
 	switch name {
-	case "claude", "codex", "grok", "antigravity", "cursor":
+	case "claude", "codex", "grok", "antigravity":
 		return nil
 	default:
 		return fmt.Errorf("unknown agent %q (known: %s)", name, strings.Join(Known, ", "))
@@ -263,6 +271,7 @@ func (l Launcher) ValidateLaunch(name string, m Model, prompt string) error {
 }
 
 func (l Launcher) Launch(name string, m Model, prompt string) (Launch, error) {
+	name = NormalizeName(name)
 	margs, err := m.args(name)
 	if err != nil {
 		return Launch{}, err
@@ -283,24 +292,15 @@ func (l Launcher) Launch(name string, m Model, prompt string) (Launch, error) {
 			parts = append(parts, Quote(a))
 		}
 	case "grok":
-		// grok 的 hooks 只能写进 ~/.grok，不改用户配置，状态靠终端标题判断
+		// 状态靠 OSC 7501 和终端标题；会话 ID 预先指定（交互模式实测生效）
 		sessionID = newUUID()
 		parts = []string{"grok", "--session-id", sessionID}
 		if prompt != "" {
 			parts = append(parts, "--verbatim")
 		}
+		parts = append(parts, workerTrust(m)...)
 	case "antigravity":
 		parts = []string{"agy"}
-	case "cursor":
-		plugin, err := l.cursorPlugin()
-		if err != nil {
-			return Launch{}, err
-		}
-		// 会话 ID 要等 sessionStart hook 报上来
-		parts = []string{"cursor-agent", "--plugin-dir", Quote(plugin)}
-		if m.Worker {
-			parts = append(parts, "--trust")
-		}
 	default:
 		return Launch{}, fmt.Errorf("unknown agent %q (known: %s)", name, strings.Join(Known, ", "))
 	}
@@ -332,6 +332,7 @@ func (l Launcher) Resume(name, sessionID, dir string) (Launch, error) {
 
 // ResumeWithModel 与 Resume 相同，同时保留指定的模型/思考深度/快速模式以及权限/只读/飞书审批与放行目录选项。
 func (l Launcher) ResumeWithModel(name, sessionID, dir string, m Model) (Launch, error) {
+	name = NormalizeName(name)
 	if sessionID == "" {
 		return Launch{}, fmt.Errorf("session id required")
 	}
@@ -359,19 +360,10 @@ func (l Launcher) ResumeWithModel(name, sessionID, dir string, m Model) (Launch,
 		parts = append(parts, "resume", Quote(sessionID))
 	case "grok":
 		parts = []string{"grok", "--resume", Quote(sessionID)}
+		parts = append(parts, workerTrust(m)...)
 		parts = append(parts, margs...)
 	case "antigravity":
 		parts = []string{"agy", "--conversation", Quote(sessionID)}
-		parts = append(parts, margs...)
-	case "cursor":
-		plugin, err := l.cursorPlugin()
-		if err != nil {
-			return Launch{}, err
-		}
-		parts = []string{"cursor-agent", "--plugin-dir", Quote(plugin), "--resume", Quote(sessionID)}
-		if m.Worker {
-			parts = append(parts, "--trust")
-		}
 		parts = append(parts, margs...)
 	default:
 		return Launch{}, fmt.Errorf("cannot resume %q sessions", name)
@@ -393,6 +385,15 @@ func (l Launcher) ResumeWithModel(name, sessionID, dir string, m Model) (Launch,
 		cmd = "cd " + Quote(dir) + " && " + cmd
 	}
 	return Launch{Argv: ShellArgv(cmd), Command: cmd, SessionID: sessionID}, nil
+}
+
+// workerTrust 给 posse task 派出去的 Grok worker 加 --trust：终端前面没人守着，
+// 在没信任过的目录（新建的 worktree）里会卡在工作区信任框上。
+func workerTrust(m Model) []string {
+	if m.Worker {
+		return []string{"--trust"}
+	}
+	return nil
 }
 
 func (l Launcher) hookCommand(agentName, event string) string {

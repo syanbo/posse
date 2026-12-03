@@ -515,3 +515,11 @@ func TestAntigravityStopDeliveryRecoveryAndGuards(t *testing.T) {
 		}
 	})
 }
+
+func emitToScreen(t *testing.T, s *session, text string) {
+	t.Helper()
+	// 测试里的假 worker 跑 /bin/cat，回显写入的内容作为终端屏幕输出。
+	if err := s.Inject([]byte(text)); err != nil {
+		t.Fatalf("inject screen text: %v", err)
+	}
+}

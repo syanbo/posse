@@ -25,7 +25,7 @@ type Change struct {
 	Before, After string
 }
 
-// ErrNoToggle 表示这家没有能写的开关（Cursor），或这个技能不归开关管（读不到、被同名盖住、SKILL.md 里写死的）。
+// ErrNoToggle 表示这个技能不归开关管（读不到、被同名盖住、SKILL.md 里写死的、Claude 账号同步的）。
 var ErrNoToggle = errors.New("this agent has no switch that can be written")
 
 // ErrStale 表示算好改动后文件又被别人改过。
@@ -33,8 +33,8 @@ var ErrStale = errors.New("the config file was just changed; rescan and try agai
 
 // CanToggle 报告 a 对 s 能不能开关：读得到、生效的那一份，状态是启用或关了（Claude 的 skillOverrides 设成别的值时也能改回）。
 func CanToggle(a Agent, s Skill) bool {
-	// Cursor 没有开关；Claude 账号同步的技能在 Claude 里带前缀（如 anthropic-skills:docx），skillOverrides 的键对不上
-	if a == Cursor || a == Claude && s.Scope == ScopeSynced {
+	// Claude 账号同步的技能在 Claude 里带前缀（如 anthropic-skills:docx），skillOverrides 的键对不上
+	if a == Claude && s.Scope == ScopeSynced {
 		return false
 	}
 	if a == Antigravity {
@@ -757,7 +757,7 @@ func LinkFor(o Options, s Skill, a Agent) (link string, ok bool) {
 	var dir string
 	switch s.Scope {
 	case ScopeUser:
-		dir = filepath.Join(o.Home, [NumAgents]string{".claude", ".agents", ".grok", ".cursor", ".gemini/config"}[a], "skills")
+		dir = filepath.Join(o.Home, [NumAgents]string{".claude", ".agents", ".grok", ".gemini/config"}[a], "skills")
 	case ScopeProject:
 		if o.Dir == "" {
 			return "", false

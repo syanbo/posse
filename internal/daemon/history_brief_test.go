@@ -137,7 +137,6 @@ func TestWantSessionBrief(t *testing.T) {
 		{"claude", "SessionStart", `{"source":"clear"}`, nil},
 		{"claude", "UserPromptSubmit", `{"source":"startup"}`, nil},
 		{"grok", "SessionStart", `{"source":"startup"}`, nil},
-		{"cursor", "SessionStart", `{}`, nil},
 		{"codex", "SessionStart", `{}`, []string{"zsh", "-lc", "codex resume 'sid'"}},
 		{"claude", "SessionStart", `{"source":"startup"}`, []string{"zsh", "-lc", "claude --resume 'sid'"}},
 	} {

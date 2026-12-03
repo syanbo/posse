@@ -25,7 +25,7 @@ func TestUsageOff(t *testing.T) {
 	// 重新打开用量会在后台补查，测试结束后环境会恢复，必须隔离 daemon 自己的搜索路径。
 	d.agents.path = home
 	d.usage.store = usage.Open(home)
-	d.usage.store.SetCursorOff(true)
+	d.usage.store.SetGrokCloudOff(true)
 	d.usage.store.SetCodexOff(true)
 	d.usage.grok = usage.NewGrokLog(usage.GrokLogPath())
 	d.usage.codexAt = map[string]time.Time{}
@@ -74,7 +74,7 @@ func TestUsageAgentDisabled(t *testing.T) {
 	d := &Daemon{cfg: Config{Home: home}}
 	d.agents.path = home
 	d.usage.store = usage.Open(home)
-	d.usage.store.SetCursorOff(true)
+	d.usage.store.SetGrokCloudOff(true)
 	d.usage.store.SetCodexOff(true)
 	d.usage.grok = usage.NewGrokLog(usage.GrokLogPath())
 	d.usage.codexAt = map[string]time.Time{}
@@ -196,17 +196,17 @@ func TestUsageOrderFromUIState(t *testing.T) {
 	d := &Daemon{cfg: Config{Home: home}}
 	d.agents.path = home
 	d.usage.store = usage.Open(home)
-	d.usage.store.SetCursorOff(true)
+	d.usage.store.SetGrokCloudOff(true)
 	d.usage.store.SetCodexOff(true)
 	now := time.Now().UnixMilli()
-	for _, name := range []string{"claude", "codex", "cursor", "antigravity"} {
+	for _, name := range []string{"claude", "codex", "grok", "antigravity"} {
 		d.usage.store.Update(usage.Usage{
 			Agent:     name,
 			Windows:   []usage.Window{{Percent: 10, Minutes: 300}},
 			UpdatedAt: now,
 		})
 	}
-	uiJSON := `{"usageOrder":["antigravity","cursor","unknown","antigravity"]}`
+	uiJSON := `{"usageOrder":["antigravity","grok","unknown","antigravity"]}`
 	if err := os.WriteFile(filepath.Join(home, "ui.json"), []byte(uiJSON), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +215,7 @@ func TestUsageOrderFromUIState(t *testing.T) {
 	for _, u := range st.Usages {
 		got = append(got, u.Agent)
 	}
-	want := []string{"antigravity", "cursor", "claude", "codex"}
+	want := []string{"antigravity", "grok", "claude", "codex"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("usage order = %v, want %v", got, want)
 	}

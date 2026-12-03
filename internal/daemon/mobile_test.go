@@ -262,12 +262,12 @@ func TestMobileKeepsTitleWhenAgentExits(t *testing.T) {
 	}
 
 	// 5. 未命名且无 OSC 标题的 agent：退出后保留原 agent 名，不回退为 shell。
-	bare, err := d.startTerminal(w, []string{"/bin/cat"}, "cursor", 80, 24)
+	bare, err := d.startTerminal(w, []string{"/bin/cat"}, "codex", 80, 24)
 	if err != nil {
 		t.Fatal(err)
 	}
 	d.setAgent(bare, host.AgentState{Status: agent.StatusExited, Event: "SessionEnd", At: time.Now()})
-	if mt := find(bare.ID); mt.Title != "cursor" || mt.Agent != "" {
+	if mt := find(bare.ID); mt.Title != "codex" || mt.Agent != "" {
 		t.Fatalf("exited bare = %+v", mt)
 	}
 
@@ -319,22 +319,22 @@ func TestMobileGrokExitIgnoresShellOSCTitle(t *testing.T) {
 // 同一终端上上一轮 agent 的过期退出事件不能摘掉已经启动的新 agent，也不能留下旧标题。
 func TestStaleExitDoesNotClearNewAgent(t *testing.T) {
 	d, w := newTestDaemon(t)
-	s, err := d.startTerminal(w, []string{"/bin/cat"}, "cursor", 80, 24)
+	s, err := d.startTerminal(w, []string{"/bin/cat"}, "codex", 80, 24)
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, oldGen := s.agentIdentity()
-	s.SetTitle("Old Cursor Title", "cur-1", false)
+	s.SetTitle("Old Codex Title", "cur-1", false)
 	// 新 agent Claude 启动，代际递增。
 	newGen := s.markHooked("claude", "cl-1")
 	d.setAgentFor(s, host.AgentState{Status: agent.StatusWorking, SessionID: "cl-1", Title: "New Claude Title", At: time.Now()}, newGen)
-	// 迟到的 Cursor 退出事件带着旧代际到达，必须被忽略。
+	// 迟到的 Codex 退出事件带着旧代际到达，必须被忽略。
 	d.setAgentFor(s, host.AgentState{Status: agent.StatusExited, Event: "SessionEnd", SessionID: "cur-1", At: time.Now()}, oldGen)
 	if s.agentName() != "claude" || s.Agent().Status != agent.StatusWorking || s.Agent().Title != "New Claude Title" {
 		t.Fatalf("stale exit corrupted new agent: name=%q state=%+v", s.agentName(), s.Agent())
 	}
-	// 迟到的 Cursor 原生小写 sessionEnd hook 同样不能篡改当前运行中的 Claude。
-	raw, _ := json.Marshal(map[string]any{"terminalId": s.ID, "agent": "cursor", "event": "sessionEnd", "payload": map[string]any{"session_id": "cur-1"}})
+	// 迟到的 Codex SessionEnd hook 同样不能篡改当前运行中的 Claude。
+	raw, _ := json.Marshal(map[string]any{"terminalId": s.ID, "agent": "codex", "event": "SessionEnd", "payload": map[string]any{"session_id": "cur-1"}})
 	if _, err := d.hookEvent(context.Background(), raw); err != nil {
 		t.Fatal(err)
 	}
@@ -469,8 +469,8 @@ func TestMobileWorkerTitleStableAcrossLifecycle(t *testing.T) {
 	}
 }
 
-// Claude 退出后同一终端启动 Cursor 只收到 sessionStart 时，不继承 Claude 的退出态、旧标题、旧会话 ID 与旧库记录。
-func TestCursorSessionStartAfterClaudeExitResetsState(t *testing.T) {
+// Claude 退出后同一终端启动 Codex、只收到 SessionStart 时，不继承 Claude 的退出态、旧标题、旧会话 ID 与旧库记录。
+func TestCodexSessionStartAfterClaudeExitResetsState(t *testing.T) {
 	d, w := newTestDaemon(t)
 	s, err := d.startTerminal(w, []string{"/bin/cat"}, "claude", 80, 24)
 	if err != nil {
@@ -488,30 +488,30 @@ func TestCursorSessionStartAfterClaudeExitResetsState(t *testing.T) {
 	d.saveResume(s, true)
 
 	rawStart, _ := json.Marshal(map[string]any{
-		"terminalId": s.ID, "agent": "cursor", "event": "sessionStart",
-		"payload": map[string]any{"session_id": "new-cursor"},
+		"terminalId": s.ID, "agent": "codex", "event": "SessionStart",
+		"payload": map[string]any{"session_id": "new-codex"},
 	})
 	if _, err := d.hookEvent(context.Background(), rawStart); err != nil {
 		t.Fatal(err)
 	}
-	if s.agentName() != "cursor" {
-		t.Fatalf("agent = %q, want cursor", s.agentName())
+	if s.agentName() != "codex" {
+		t.Fatalf("agent = %q, want codex", s.agentName())
 	}
 	st := s.Agent()
-	if st.Status == agent.StatusExited || st.Title != "" || st.SessionID != "new-cursor" {
+	if st.Status == agent.StatusExited || st.Title != "" || st.SessionID != "new-codex" {
 		t.Fatalf("cursor state inherited claude: %+v", st)
 	}
 	for _, mw := range (mobileHost{d}).State().Workspaces {
 		for _, mt := range mw.Terminals {
 			if mt.ID == s.ID {
-				if mt.Agent != "cursor" || mt.Status == agent.StatusExited || mt.Title != "" || mt.SessionID != "new-cursor" {
+				if mt.Agent != "codex" || mt.Status == agent.StatusExited || mt.Title != "" || mt.SessionID != "new-codex" {
 					t.Fatalf("mobile cursor = %+v", mt)
 				}
 			}
 		}
 	}
 	r, err := d.store.TerminalResume(s.ID)
-	if err != nil || r.Agent != "cursor" || r.SessionID != "new-cursor" || r.SessionTitle != "" || r.Label != "" || r.FallbackTitle != "" {
+	if err != nil || r.Agent != "codex" || r.SessionID != "new-codex" || r.SessionTitle != "" || r.Label != "" || r.FallbackTitle != "" {
 		t.Fatalf("stored cursor resume = %+v, %v", r, err)
 	}
 }
@@ -568,7 +568,7 @@ func TestSameProcessSessionSwitchRejectsStaleExit(t *testing.T) {
 // 改名与 agent 切换重叠时，旧改名提交必须返回冲突并保留新实例的手动名与会话状态。
 func TestSessionTitleConflictOnAgentSwitchPreservesManualName(t *testing.T) {
 	d, w := newTestDaemon(t)
-	s, err := d.startTerminal(w, []string{"/bin/cat"}, "cursor", 80, 24)
+	s, err := d.startTerminal(w, []string{"/bin/cat"}, "codex", 80, 24)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -580,7 +580,7 @@ func TestSessionTitleConflictOnAgentSwitchPreservesManualName(t *testing.T) {
 	d.setAgentFor(s, host.AgentState{Status: agent.StatusWorking, SessionID: "cl-2", At: time.Now()}, newGen)
 	call(t, d.terminalRename, map[string]any{"terminal": s.ID, "name": "Fresh manual name"})
 
-	err = d.applySessionTitle(s, oldAgent, oldGen, "cur-1", "cur-1", "Stale Cursor Title", false)
+	err = d.applySessionTitle(s, oldAgent, oldGen, "cur-1", "cur-1", "Stale Codex Title", false)
 	var re *rpc.Error
 	if !errors.As(err, &re) || re.Code != rpc.CodeConflict {
 		t.Fatalf("applySessionTitle err = %v, want CodeConflict", err)
@@ -597,7 +597,7 @@ func TestSessionTitleConflictOnAgentSwitchPreservesManualName(t *testing.T) {
 // 反过来，已确认的 OSC 标题在被清空后立即保存，桌面、手机与 Lost 记录都保留它。
 func TestConfirmedOSCTitleIsolatedAcrossAgentSwitchAndClear(t *testing.T) {
 	d, w := newTestDaemon(t)
-	// 1. 旧 OSC 仍在：PTY 写入 "Previous Claude OSC" 后 Claude 退出，Cursor 发 sessionStart 且未写新 OSC。
+	// 1. 旧 OSC 仍在：PTY 写入 "Previous Claude OSC" 后 Claude 退出，新开的 Claude 发 SessionStart 且未写新 OSC。
 	s, err := d.startTerminal(w, []string{"/bin/sh", "-c", `printf '\033]0;Previous Claude OSC\007'; exec sleep 30`}, "claude", 80, 24)
 	if err != nil {
 		t.Fatal(err)
@@ -607,35 +607,35 @@ func TestConfirmedOSCTitleIsolatedAcrossAgentSwitchAndClear(t *testing.T) {
 	d.saveResume(s, true)
 
 	rawStart, _ := json.Marshal(map[string]any{
-		"terminalId": s.ID, "agent": "cursor", "event": "sessionStart",
-		"payload": map[string]any{"session_id": "cursor-fresh"},
+		"terminalId": s.ID, "agent": "claude", "event": "SessionStart",
+		"payload": map[string]any{"session_id": "claude-fresh", "source": "startup"},
 	})
 	if _, err := d.hookEvent(context.Background(), rawStart); err != nil {
 		t.Fatal(err)
 	}
-	if info := d.terminalInfo(s); info.Agent != "cursor" || info.Title != "" || info.FallbackTitle != "" {
-		t.Fatalf("desktop cursor leaked previous OSC: %+v", info)
+	if info := d.terminalInfo(s); info.Agent != "claude" || info.Title != "" || info.FallbackTitle != "" {
+		t.Fatalf("desktop new claude leaked previous OSC: %+v", info)
 	}
 	for _, mw := range (mobileHost{d}).State().Workspaces {
 		for _, mt := range mw.Terminals {
 			if mt.ID == s.ID && mt.Title != "" {
-				t.Fatalf("mobile cursor leaked previous OSC: %+v", mt)
+				t.Fatalf("mobile new claude leaked previous OSC: %+v", mt)
 			}
 		}
 	}
-	if r, err := d.store.TerminalResume(s.ID); err != nil || r.Agent != "cursor" || r.Label != "" || r.FallbackTitle != "" {
-		t.Fatalf("stored cursor leaked previous OSC: %+v, %v", r, err)
+	if r, err := d.store.TerminalResume(s.ID); err != nil || r.Agent != "claude" || r.Label != "" || r.FallbackTitle != "" {
+		t.Fatalf("stored new claude leaked previous OSC: %+v, %v", r, err)
 	}
-	// Cursor 退出时也不能把 PTY 残留的旧 Claude OSC 捕获成退出兜底名
+	// 新 Claude 退出时也不能把 PTY 残留的旧 Claude OSC 捕获成退出兜底名
 	rawEnd, _ := json.Marshal(map[string]any{
-		"terminalId": s.ID, "agent": "cursor", "event": "sessionEnd",
-		"payload": map[string]any{"session_id": "cursor-fresh"},
+		"terminalId": s.ID, "agent": "claude", "event": "SessionEnd",
+		"payload": map[string]any{"session_id": "claude-fresh", "reason": "prompt_input_exit"},
 	})
 	if _, err := d.hookEvent(context.Background(), rawEnd); err != nil {
 		t.Fatal(err)
 	}
-	if info := d.terminalInfo(s); info.FallbackTitle != "cursor" {
-		t.Fatalf("exited cursor fallback = %+v, want cursor", info)
+	if info := d.terminalInfo(s); info.FallbackTitle != "claude" {
+		t.Fatalf("exited claude fallback = %+v, want claude", info)
 	}
 
 	// 2. 已确认 OSC 被清空后立即保存：桌面、手机与 Lost 记录都保留确认过的标题。
@@ -665,38 +665,7 @@ func TestConfirmedOSCTitleIsolatedAcrossAgentSwitchAndClear(t *testing.T) {
 	}
 }
 
-// Cursor 同实例先收到工具事件进入工作中，随后收到带 session_id 的 sessionStart 补记 ID 时不清空当前状态。
-func TestCursorSessionStartPreservesWorkingState(t *testing.T) {
-	d, w := newTestDaemon(t)
-	s, err := d.startTerminal(w, []string{"/bin/cat"}, "cursor", 80, 24)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rawTool, _ := json.Marshal(map[string]any{
-		"terminalId": s.ID, "agent": "cursor", "event": "postToolUse",
-		"payload": map[string]any{"tool_name": "Bash"},
-	})
-	if _, err := d.hookEvent(context.Background(), rawTool); err != nil {
-		t.Fatal(err)
-	}
-	before := s.Agent()
-	if before.Status != agent.StatusWorking || before.Event != "postToolUse" || before.SessionID != "" {
-		t.Fatalf("before sessionStart = %+v", before)
-	}
-	rawStart, _ := json.Marshal(map[string]any{
-		"terminalId": s.ID, "agent": "cursor", "event": "sessionStart",
-		"payload": map[string]any{"session_id": "cur-bound-1"},
-	})
-	if _, err := d.hookEvent(context.Background(), rawStart); err != nil {
-		t.Fatal(err)
-	}
-	after := s.Agent()
-	if after.SessionID != "cur-bound-1" || after.Status != agent.StatusWorking || after.Event != "postToolUse" {
-		t.Fatalf("sessionStart cleared working state: before=%+v after=%+v", before, after)
-	}
-}
-
-// 终端里已有运行中的 Claude 时，迟到或嵌套的异家普通 hook（Cursor stop）不能换掉当前 agent，
+// 终端里已有运行中的 Claude 时，迟到或嵌套的异家普通 hook（Codex Stop）不能换掉当前 agent，
 // 而已绑定的 Claude 让出前台期间仍能正常上报状态。
 func TestLateCrossAgentHookIgnoredWhileAnotherAgentRuns(t *testing.T) {
 	d, w := newTestDaemon(t)
@@ -708,14 +677,14 @@ func TestLateCrossAgentHookIgnoredWhileAnotherAgentRuns(t *testing.T) {
 	d.saveResume(s, false)
 
 	rawLate, _ := json.Marshal(map[string]any{
-		"terminalId": s.ID, "agent": "cursor", "event": "stop",
-		"payload": map[string]any{"session_id": "cursor-old"},
+		"terminalId": s.ID, "agent": "codex", "event": "Stop",
+		"payload": map[string]any{"session_id": "codex-old"},
 	})
 	if _, err := d.hookEvent(context.Background(), rawLate); err != nil {
 		t.Fatal(err)
 	}
 	if s.agentName() != "claude" || s.Agent().SessionID != "claude-current" || s.Agent().Status != agent.StatusWorking {
-		t.Fatalf("late cursor hook hijacked claude: agent=%q state=%+v", s.agentName(), s.Agent())
+		t.Fatalf("late codex hook hijacked claude: agent=%q state=%+v", s.agentName(), s.Agent())
 	}
 	if r, err := d.store.TerminalResume(s.ID); err != nil || r.Agent != "claude" || r.SessionID != "claude-current" {
 		t.Fatalf("stored resume corrupted by late hook: %+v, %v", r, err)
@@ -980,7 +949,7 @@ func TestSnapshotViewAtomicDuringAgentSwitch(t *testing.T) {
 	}
 	s.Terminal = gt
 
-	// 闸门卡在手机查询读 AgentState 的瞬间，并发发起切到已命名 Cursor。
+	// 闸门卡在手机查询读 AgentState 的瞬间，并发发起切到已命名 Codex。
 	gt.arm <- struct{}{}
 	stateCh := make(chan mobile.State, 1)
 	go func() {
@@ -990,8 +959,8 @@ func TestSnapshotViewAtomicDuringAgentSwitch(t *testing.T) {
 
 	switched := make(chan struct{})
 	go func() {
-		gen := s.markHooked("cursor", "cursor-sid")
-		d.setAgentFor(s, host.AgentState{Status: agent.StatusWorking, SessionID: "cursor-sid", Title: "New Cursor title", At: time.Now()}, gen)
+		gen := s.markHooked("codex", "codex-sid")
+		d.setAgentFor(s, host.AgentState{Status: agent.StatusWorking, SessionID: "codex-sid", Title: "New Codex title", At: time.Now()}, gen)
 		close(switched)
 	}()
 	// 给并发切换足够时间撞上 s.mu，验证 snapshotView 持锁隔离了此次切换。
@@ -1017,10 +986,10 @@ func TestSnapshotViewAtomicDuringAgentSwitch(t *testing.T) {
 		t.Fatalf("torn mobile snapshot during switch = %+v", snap1)
 	}
 	snap2 := find((mobileHost{d}).State())
-	if snap2.Agent != "cursor" || snap2.SessionID != "cursor-sid" || snap2.Title != "New Cursor title" {
+	if snap2.Agent != "codex" || snap2.SessionID != "codex-sid" || snap2.Title != "New Codex title" {
 		t.Fatalf("post-switch mobile snapshot = %+v", snap2)
 	}
-	if info := d.terminalInfo(s); info.Agent != "cursor" || info.AgentState == nil || info.AgentState.SessionID != "cursor-sid" || info.AgentState.Title != "New Cursor title" {
+	if info := d.terminalInfo(s); info.Agent != "codex" || info.AgentState == nil || info.AgentState.SessionID != "codex-sid" || info.AgentState.Title != "New Codex title" {
 		t.Fatalf("post-switch desktop info = %+v", info)
 	}
 }

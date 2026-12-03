@@ -187,6 +187,7 @@ func (d *Daemon) validateLaunchConfigWith(name string, model agent.Model, prompt
 }
 
 func (d *Daemon) startAgentWith(launch launchFunc, w store.Workspace, dir, name string, model agent.Model, prompt string, cols, rows int, checkCatalogFast bool, env ...string) (*session, error) {
+	name = agent.NormalizeName(name)
 	if err := d.validateLaunchConfigWith(name, model, prompt, checkCatalogFast); err != nil {
 		return nil, err
 	}
@@ -267,6 +268,7 @@ func (d *Daemon) launchTerminalLocked(w store.Workspace, argv []string, agentNam
 }
 
 func (d *Daemon) launchTerminalWithReceiptLocked(ctx context.Context, w store.Workspace, argv, storeArgv []string, agentName string, cols, rows int, revive store.Terminal, receipt *parkedResumeReceipt, extraEnv ...string) (*session, error) {
+	agentName = agent.NormalizeName(agentName)
 	if d.exiting.Load() {
 		return nil, rpc.Errorf(rpc.CodeRestarting, "daemon is shutting down; retry")
 	}
@@ -725,6 +727,7 @@ func (d *Daemon) terminalCreate(ctx context.Context, raw json.RawMessage) (any, 
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
+	p.Agent = agent.NormalizeName(p.Agent)
 	w, err := d.workspace(p.Workspace)
 	if err != nil {
 		return nil, err
@@ -1382,7 +1385,6 @@ func (d *Daemon) hookEvent(ctx context.Context, raw json.RawMessage) (any, error
 	isExit := agent.IsExitEvent(p.Agent, p.Event)
 	st, ok := agent.MapEvent(p.Agent, p.Event, p.Payload)
 	var gen uint64
-	var allowClaim bool
 	if isExit {
 		var curAgent string
 		curAgent, gen = s.agentIdentity()
@@ -1403,29 +1405,25 @@ func (d *Daemon) hookEvent(ctx context.Context, raw json.RawMessage) (any, error
 		gen = curGen
 		// 状态事件与实例认领分开：
 		// - 已绑定同家 agent 时直接放行（支持让出前台打开编辑器或跑子命令期间上报）；
-		// - 当前无 agent（shell）时允许有状态映射的事件或 Cursor sessionStart 认领；
+		// - 当前无 agent（shell）时允许有状态映射的事件认领；
 		// - 当前已有其他 agent 时只有前台进程确认为上报方才允许切换，拒绝迟到或嵌套的异家 hook。
-		isCursorStart := p.Agent == "cursor" && p.Event == "sessionStart"
 		switch {
 		case curAgent != "" && curAgent != p.Agent:
 			found := ""
 			if pg := s.Foreground(); pg > 0 {
 				found, _ = agent.OfProcess(pg)
 			}
-			if found != p.Agent || (!ok && !isCursorStart) {
+			if found != p.Agent || !ok {
 				log.Printf("terminal %s: ignored %s %s (terminal is on %q)", s.ID, p.Agent, p.Event, curAgent)
 				return map[string]bool{"ignored": true}, nil
 			}
 			gen = s.markHooked(p.Agent, agent.SessionOf(p.Payload))
-			allowClaim = true
 		case curAgent == "":
-			if ok || isCursorStart {
+			if ok {
 				gen = s.markHooked(p.Agent, agent.SessionOf(p.Payload))
-				allowClaim = true
 			}
-		case (ok || isCursorStart) && (!s.isHooked() || isCursorStart):
+		case ok && !s.isHooked():
 			gen = s.markHooked(p.Agent, agent.SessionOf(p.Payload))
-			allowClaim = true
 		}
 	}
 	s.mu.Lock()
@@ -1438,9 +1436,6 @@ func (d *Daemon) hookEvent(ctx context.Context, raw json.RawMessage) (any, error
 	d.usageHook(p.Agent, p.Event, p.Payload)
 	d.noteToolWrites(s, p.Agent, p.Event, p.Payload)
 	if !ok {
-		if allowClaim && p.Agent == "cursor" && p.Event == "sessionStart" {
-			d.saveResumeFor(s, false, gen)
-		}
 		return map[string]bool{"ignored": true}, nil
 	}
 	st.At = time.Now()
@@ -1466,9 +1461,6 @@ func (d *Daemon) hookEvent(ctx context.Context, raw json.RawMessage) (any, error
 		}
 	}
 	s.discussionHook(p.Agent, p.Event, p.Payload, res.Deliver != "")
-	if p.Agent == "cursor" && (p.Event == "stop" || p.Event == "beforeSubmitPrompt") {
-		s.clearCursorDone()
-	}
 	res.AgentState = d.setAgentFor(s, st, gen)
 	if p.Agent == "codex" && (p.Event == "Stop" || p.Event == "Interrupt") {
 		d.discKick()
@@ -1683,7 +1675,6 @@ func (d *Daemon) agentLoop(ctx context.Context) {
 			d.syncAntigravity(s)
 			d.checkAntigravityApprovePlanIdle(s)
 			d.checkAntigravityStopDelivery(s, 0)
-			d.checkCursorDoneIdle(s)
 			// 标题和进程检查发现的 agent 变化、shell 里换的目录在这里记下
 			d.saveResume(s, false)
 		}

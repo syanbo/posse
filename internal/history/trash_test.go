@@ -48,7 +48,7 @@ func TestSessionTrashPaths(t *testing.T) {
 		{history.Session{Agent: "claude", ID: "abc", Path: claude}, []string{claude, claudeDir}},
 		{history.Session{Agent: "codex", ID: "c1", Path: codex}, []string{codex}},
 		{history.Session{Agent: "grok", ID: "g1", Path: grok}, []string{filepath.Dir(grok)}},
-		{history.Session{Agent: "cursor", ID: "k1", Path: cursor}, []string{filepath.Dir(cursor)}},
+		{history.Session{Agent: "grok", ID: "k1", Path: cursor}, []string{filepath.Dir(cursor)}},
 		// 目录名和会话 ID 对不上、或者不在各家目录下的，一律不动
 		{history.Session{Agent: "grok", ID: "other", Path: grok}, nil},
 		{history.Session{Agent: "claude", ID: "abc", Path: "/tmp/abc.jsonl"}, nil},

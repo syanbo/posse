@@ -18,7 +18,7 @@ func TestPreviewAntigravity(t *testing.T) {
 			suffix = "dark"
 		}
 		a := previewApp(t)
-		a.daemon.Agents = []string{"claude", "codex", "grok", "cursor", "antigravity"}
+		a.daemon.Agents = []string{"claude", "codex", "grok", "antigravity"}
 		a.workspaces[0].Terminals[0].Agent = "antigravity"
 		tt := newPreviewTester(a, dark)
 		if err := tt.Click("新建终端"); err != nil {

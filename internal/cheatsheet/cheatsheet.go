@@ -160,7 +160,7 @@ func VersionIn(s string) string {
 
 // Running 找 shell 进程 shell 下面正在运行的 agentName 进程，返回它的版本，找不到返回空。
 // 各家的安装目录都带版本号（~/.local/share/claude/versions/2.1.316、Caskroom/codex/0.166.0、
-// grok-1.0.73-macos-aarch64、cursor-agent/versions/2026.10.22-…），先从解开链接的程序路径和参数里取，
+// grok-1.0.73-macos-aarch64、agent-host-2.0.7-macos-aarch64），先从解开链接的程序路径和参数里取，
 // 取不到时程序本身就是这个 agent（不是 node 这类启动器）才跑一次 --version。
 func Running(shell int, agentName string) string {
 	return runningVersion(shell, agentName, true)
@@ -185,8 +185,14 @@ func runningVersion(shell int, agentName string, probe bool) string {
 		if v := pathVersion(p, cmd); v != "" {
 			return v
 		}
+		if cmd == "grok" {
+			if v := pathVersion(p, "agent-host"); v != "" {
+				return v
+			}
+		}
 	}
-	if !probe || exe == "" || procmem.Name([]string{exe}) != cmd {
+	exeName := procmem.Name([]string{exe})
+	if !probe || exe == "" || (exeName != cmd && !(cmd == "grok" && strings.HasPrefix(exeName, "agent-host"))) {
 		return ""
 	}
 	return askVersion(exe)

@@ -30,7 +30,7 @@ type VideoScanner struct {
 }
 
 func NewVideoScanner(agent, path string) *VideoScanner {
-	return &VideoScanner{agent: agent, path: path, seen: map[string]int{}}
+	return &VideoScanner{agent: transcriptFormat(agent, path), path: path, seen: map[string]int{}}
 }
 
 // Path 是扫描的会话文件。

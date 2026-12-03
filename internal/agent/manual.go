@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// 用户在 posse 终端的 shell 里自己敲 claude、codex、cursor-agent 时，也带上和界面启动一样的 hooks
+// 用户在 posse 终端的 shell 里自己敲 claude、codex、grok 时，也带上和界面启动一样的 hooks
 // （grok 的 hooks 只能写进 ~/.grok，只补会话 ID）：
 // $POSSE_HOME/bin 里放同名脚本，转给 `posse agent exec`，由它补上参数再换成真正的程序。
 // 用户的 .zshrc 常把 ~/.local/bin 等目录插到 PATH 最前面，所以照 Ghostty 的 shell 集成，
@@ -19,28 +19,25 @@ import (
 // 免得子进程的状态记到这个终端上。
 const ShimEnv = "POSSE_AGENT_SHIM"
 
-// Shimmed 是会放同名脚本的命令和它对应的 agent。agent 这个命令 grok 和 Cursor 都装了，
-// 指向谁看用户的 PATH，由 ShimTarget 在启动时按实际找到的程序定。
-var Shimmed = map[string]string{"claude": "claude", "codex": "codex", "cursor-agent": "cursor", "grok": "grok", "agy": "antigravity", "agent": ""}
+// Shimmed 是会放同名脚本的命令和它对应的 agent。Cursor CLI 与 Grok CLI 合并后 cursor-agent、agent
+// 都是同一个 grok 程序的入口，由 ShimTarget 在启动时按实际找到的程序确认。
+var Shimmed = map[string]string{"claude": "claude", "codex": "codex", "cursor-agent": "grok", "grok": "grok", "agy": "antigravity", "agent": "grok"}
 
-// ShimTarget 是同名脚本 cmd 找到的程序 real 该按哪个命令补参数：agent 按它实际指向的是 grok 还是 Cursor，
-// 认不出时返回空，原样运行。
+// ShimTarget 是同名脚本 cmd 找到的程序 real 该按哪个命令补参数：cursor-agent、agent 指向 grok 时按 grok 补，
+// 指向别的程序（未升级的旧版 Cursor CLI）时返回空，原样运行。
 func ShimTarget(cmd, real string) string {
-	if cmd != "agent" {
+	if cmd != "agent" && cmd != "cursor-agent" {
 		return cmd
 	}
-	switch agentEntry(real) {
-	case "grok":
+	if agentEntry(real) == "grok" {
 		return "grok"
-	case "cursor":
-		return "cursor-agent"
 	}
 	return ""
 }
 
 const zshenv = `# Posse 的 zsh 集成，由常驻进程生成，改了会被覆盖。
 # 先还原用户的 ZDOTDIR，照常读用户的启动文件；再在每次出提示符前把 $POSSE_HOME/bin 放回 PATH 最前，
-# 手动敲的 claude、codex、cursor-agent 也带上 Posse 的 hooks。
+# 手动敲的 claude、codex、grok 也带上 Posse 的参数。
 if [[ -n "${POSSE_USER_ZDOTDIR-}" && "$POSSE_USER_ZDOTDIR" != "${POSSE_ZDOTDIR-}" ]]; then
   ZDOTDIR=$POSSE_USER_ZDOTDIR
 else
@@ -96,9 +93,7 @@ var passthrough = map[string][]string{
 		"-p", "--print", "-v", "--version", "-h", "--help"},
 	"codex": {"exec", "e", "login", "logout", "mcp", "mcp-server", "app-server", "completion", "sandbox", "debug",
 		"apply", "a", "cloud", "features", "help", "proto", "-V", "--version", "-h", "--help"},
-	"cursor-agent": {"login", "logout", "status", "whoami", "update", "upgrade", "mcp", "ls", "help",
-		"install-shell-integration", "uninstall-shell-integration", "-p", "--print", "-v", "--version", "-h", "--help"},
-	"grok": {"agent", "clone", "completions", "doctor", "du", "disk-usage", "export", "help", "inspect", "leader",
+	"grok": {"agent", "agent-host", "ah", "automations", "bedrock", "cloud", "dashboard", "env", "persist", "team", "whoami", "clone", "completions", "doctor", "du", "disk-usage", "export", "help", "inspect", "leader",
 		"login", "logout", "mcp", "memory", "models", "plugin", "sessions", "setup", "trace", "update", "usage",
 		"version", "v", "worker", "worktree", "wrap", "-p", "--single", "-v", "--version", "-h", "--help"},
 }
@@ -136,12 +131,6 @@ func (l Launcher) ManualArgs(cmd string, args []string) ([]string, error) {
 		}
 	case "codex":
 		extra = l.codexArgs()
-	case "cursor-agent":
-		plugin, err := l.cursorPlugin()
-		if err != nil {
-			return nil, err
-		}
-		extra = []string{"--plugin-dir", plugin}
 	case "grok":
 		// 常驻进程从 grok 进程的参数里读出会话 ID（SessionFromArgs），技能与工具面板凭它找会话文件
 		if !hasFlag(args, grokResumeFlags) {

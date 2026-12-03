@@ -22,16 +22,15 @@ const (
 	Claude Agent = iota
 	Codex
 	Grok
-	Cursor
 	Antigravity
 	NumAgents
 )
 
 // Agents 按界面上的顺序列出各家。
-var Agents = [NumAgents]Agent{Claude, Codex, Grok, Cursor, Antigravity}
+var Agents = [NumAgents]Agent{Claude, Codex, Grok, Antigravity}
 
 func (a Agent) String() string {
-	return [...]string{"claude", "codex", "grok", "cursor", "antigravity"}[a]
+	return [...]string{"claude", "codex", "grok", "antigravity"}[a]
 }
 
 // Scope 是技能从哪一层来。
@@ -65,7 +64,7 @@ type Status struct {
 	// 不拼成一句：目录的列表要按界面语言连接。
 	NotRead string
 	Reads   []string
-	// Inferred 表示这家的读取规则是推断，没有核实过（Cursor）。
+	// Inferred 表示这家的读取规则是按文件推算的，不是程序自己上报的。
 	Inferred bool
 	// Ignored 表示是被 Grok 的 [skills] ignore 藏掉的（算作关了，打开时从 ignore 里去掉）。
 	Ignored bool
@@ -153,8 +152,8 @@ type root struct {
 	agySwitch func(string) (bool, string)
 }
 
-func prios(claude, codex, grok, cursor int, agy ...int) [NumAgents]int {
-	p := [NumAgents]int{claude, codex, grok, cursor, -1}
+func prios(claude, codex, grok int, agy ...int) [NumAgents]int {
+	p := [NumAgents]int{claude, codex, grok, -1}
 	if len(agy) > 0 {
 		p[Antigravity] = agy[0]
 	}
@@ -174,26 +173,24 @@ func roots(o Options, cfg configs) []root {
 		grokCursor = no
 	}
 	rs := []root{
-		{dir: filepath.Join(h, ".claude", "skills"), scope: ScopeUser, prio: prios(10, no, grokClaude, 30)},
-		{dir: filepath.Join(h, ".agents", "skills"), scope: ScopeUser, prio: prios(no, 10, 20, 20)},
-		{dir: filepath.Join(h, ".grok", "skills"), scope: ScopeUser, prio: prios(no, no, 10, no)},
-		{dir: filepath.Join(h, ".cursor", "skills"), scope: ScopeUser, prio: prios(no, no, grokCursor, 10)},
-		{dir: filepath.Join(h, ".codex", "skills"), scope: ScopeUser, prio: prios(no, no, no, 40)},
-		{dir: filepath.Join(h, ".codex", "skills", ".system"), scope: ScopeSystem, prio: prios(no, 50, no, no)},
-		{dir: filepath.Join(h, ".cursor", "skills-cursor"), scope: ScopeSystem, prio: prios(no, no, no, 50)},
+		{dir: filepath.Join(h, ".claude", "skills"), scope: ScopeUser, prio: prios(10, no, grokClaude)},
+		{dir: filepath.Join(h, ".agents", "skills"), scope: ScopeUser, prio: prios(no, 10, 20)},
+		{dir: filepath.Join(h, ".grok", "skills"), scope: ScopeUser, prio: prios(no, no, 10)},
+		{dir: filepath.Join(h, ".cursor", "skills"), scope: ScopeUser, prio: prios(no, no, grokCursor)},
+		{dir: filepath.Join(h, ".codex", "skills", ".system"), scope: ScopeSystem, prio: prios(no, 50, no)},
 		// Grok 自带的技能：每次启动从程序里的技能包解到这里，同名时用户的优先
-		{dir: filepath.Join(h, ".grok", "bundled", "skills"), scope: ScopeSystem, prio: prios(no, no, 90, no)},
+		{dir: filepath.Join(h, ".grok", "bundled", "skills"), scope: ScopeSystem, prio: prios(no, no, 90)},
 	}
 	// Claude 从账号同步下来的技能，一个桶一个目录
 	if buckets, err := os.ReadDir(filepath.Join(h, ".claude", "skills", "synced")); err == nil {
 		for _, b := range buckets {
 			if b.IsDir() && !strings.HasPrefix(b.Name(), ".") {
-				rs = append(rs, root{dir: filepath.Join(h, ".claude", "skills", "synced", b.Name()), scope: ScopeSynced, prio: prios(20, no, no, no)})
+				rs = append(rs, root{dir: filepath.Join(h, ".claude", "skills", "synced", b.Name()), scope: ScopeSynced, prio: prios(20, no, no)})
 			}
 		}
 	}
 	for i, p := range cfg.grok.paths {
-		rs = append(rs, root{dir: p, scope: ScopeUser, prio: prios(no, no, 60+i, no), walk: true})
+		rs = append(rs, root{dir: p, scope: ScopeUser, prio: prios(no, no, 60+i), walk: true})
 	}
 	if o.Dir != "" {
 		// 从工作区往上到仓库根，近的优先；Claude 只读工作区自己的 .claude/skills，
@@ -201,15 +198,14 @@ func roots(o Options, cfg configs) []root {
 		for i, d := range upToRepo(o.Dir) {
 			p := i // 越近越小
 			claude := no
-			cursorAt := no
 			if i == 0 {
-				claude, cursorAt = 15, 0
+				claude = 15
 			}
 			rs = append(rs,
-				root{dir: filepath.Join(d, ".grok", "skills"), scope: ScopeProject, prio: prios(no, no, p, no)},
-				root{dir: filepath.Join(d, ".agents", "skills"), scope: ScopeProject, prio: prios(no, p, p, cursorAt)},
-				root{dir: filepath.Join(d, ".claude", "skills"), scope: ScopeProject, prio: prios(claude, no, p, cursorAt)},
-				root{dir: filepath.Join(d, ".cursor", "skills"), scope: ScopeProject, prio: prios(no, no, p, cursorAt)},
+				root{dir: filepath.Join(d, ".grok", "skills"), scope: ScopeProject, prio: prios(no, no, p)},
+				root{dir: filepath.Join(d, ".agents", "skills"), scope: ScopeProject, prio: prios(no, p, p)},
+				root{dir: filepath.Join(d, ".claude", "skills"), scope: ScopeProject, prio: prios(claude, no, p)},
+				root{dir: filepath.Join(d, ".cursor", "skills"), scope: ScopeProject, prio: prios(no, no, p)},
 			)
 		}
 	}
@@ -405,7 +401,7 @@ func resolve(o Options, rs []root, cfg configs, items []found, cat *Catalog) []S
 			if s.Agents[a].State != Unseen {
 				continue // 同一个目录经另一条路径已经算过
 			}
-			st := Status{Via: it.path, Inferred: a == Cursor}
+			st := Status{Via: it.path}
 			if w, ok := winner[it.name]; ok && w.real != it.real {
 				st.State, st.Why = Shadowed, fmt.Sprintf("shadowed by %s with the same name", w.path)
 				addDuplicate(cat, it.name, it.path, w.path, a)

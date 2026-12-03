@@ -21,7 +21,7 @@ const (
 	TasksSkill  = "posse-tasks"
 	RenameSkill = "posse-rename"
 
-	TasksDescription = "Dispatch work to other agents (claude, codex, grok, cursor, antigravity) in Posse terminals and coordinate them with `posse task`: start workers with a chosen model and reasoning effort, wait for results, answer their questions, retry failures, merge worktrees. Use when running inside Posse (POSSE_TERMINAL_ID is set) and the user asks to delegate, parallelize, hand off, supervise or fan out work to other agents."
+	TasksDescription = "Dispatch work to other agents (claude, codex, grok, antigravity) in Posse terminals and coordinate them with `posse task`: start workers with a chosen model and reasoning effort, wait for results, answer their questions, retry failures, merge worktrees. Use when running inside Posse (POSSE_TERMINAL_ID is set) and the user asks to delegate, parallelize, hand off, supervise or fan out work to other agents."
 	tasksBody        = "Before running any `posse task` command, run `posse task guide` and follow it: it is the guide for this exact posse version.\n"
 
 	// posseMarker 写在 frontmatter 的 metadata 里，认出 Posse 装的这一份（复制装的没有锁文件可查），
@@ -29,7 +29,7 @@ const (
 	posseMarker = "managed-by: posse"
 	// posseSkillsVersion 是自带技能内容的版本，跟着 posseMarker 写进 metadata。改了技能内容就加一
 	// （TestPosseSkillsVersion 守着），比装上的旧的 Posse 不去降级它。
-	posseSkillsVersion = 4
+	posseSkillsVersion = 5
 	versionKey         = "posse-skills-version"
 )
 

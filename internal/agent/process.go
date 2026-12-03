@@ -27,21 +27,17 @@ func fromProcess(exe string, args []string) string {
 	case "grok":
 		return "grok"
 	case "cursor-agent":
-		return "cursor"
-	case "agent":
-		// Cursor 另装了一个叫 agent 的入口，exec 时保留了 argv[0]，靠后面 index.js 的路径认
-		for _, a := range args[1:] {
-			if strings.Contains(a, "cursor-agent") {
-				return "cursor"
-			}
-		}
-		// grok 也装了一个叫 agent 的入口（~/.grok/bin/agent），是指向 grok 的符号链接，argv 里没有别的线索
+		// 合并后 cursor-agent 是指向 grok 的入口；未升级的旧版 Cursor CLI 不再支持
+		return agentEntry(exe)
+	case "agent", "agent-host":
+		// grok 装了叫 agent 的入口（~/.grok/bin/agent），是指向 grok 的符号链接，argv 里没有别的线索
 		return agentEntry(exe)
 	}
 	return ""
 }
 
-// agentEntry 按 agent 这个入口实际指向的程序认出是 grok 还是 Cursor，都不是时返回空。
+// agentEntry 按 agent、cursor-agent 这类入口实际指向的程序认出是不是 grok，不是时返回空。
+// 1.x 的程序名是 grok-<版本>-<平台>，与 Cursor 合并后的 2.x 是 agent-host-<版本>-<平台>。
 func agentEntry(path string) string {
 	if path == "" {
 		return ""
@@ -49,11 +45,9 @@ func agentEntry(path string) string {
 	if real, err := filepath.EvalSymlinks(path); err == nil {
 		path = real
 	}
-	switch base := filepath.Base(path); {
-	case strings.HasPrefix(base, "grok"):
+	base := filepath.Base(path)
+	if strings.HasPrefix(base, "grok") || strings.HasPrefix(base, "agent-host") {
 		return "grok"
-	case strings.Contains(path, "cursor-agent"):
-		return "cursor"
 	}
 	return ""
 }
@@ -65,7 +59,6 @@ var sessionFlags = map[string][]string{
 	"antigravity": {"--conversation"},
 	"claude":      {"--session-id", "-r", "--resume"},
 	"grok":        {"-s", "--session-id", "-r", "--resume"},
-	"cursor":      {"--resume"},
 }
 
 // SessionFromArgs 从 agent 进程的参数里取会话 ID：posse 的同名脚本补的 --session-id，或用户自己带的

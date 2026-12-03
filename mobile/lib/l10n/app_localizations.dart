@@ -4328,11 +4328,11 @@ abstract class AppLocalizations {
   /// **'{count, plural, =0 {Sending image} =1 {Sending image} other {Sending image {index}/{count}}}'**
   String uploadSendingImage(int count, int index);
 
-  /// Plan Usage: Cursor’s Auto pool, named as in its dashboard.
+  /// Plan Usage: Grok’s Auto pool on a cursor.com subscription.
   ///
   /// In en, this message translates to:
-  /// **'Cursor Models'**
-  String get usageCursorModels;
+  /// **'Grok Models'**
+  String get usageGrokModels;
 
   /// Plan Usage sheet: money used of the included amount.
   ///
@@ -4388,7 +4388,7 @@ abstract class AppLocalizations {
   /// **'On-demand usage {used}, limit {limit}{stale}'**
   String usageOnDemandLimited(String used, String limit, String stale);
 
-  /// Plan Usage: Cursor’s API pool, named as in its dashboard.
+  /// Plan Usage: Grok’s API pool on a cursor.com subscription.
   ///
   /// In en, this message translates to:
   /// **'Other Models'**

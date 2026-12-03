@@ -252,7 +252,7 @@ func planWindows(u usage.Usage) []usage.Window {
 		}
 		return ws
 	}
-	if u.Agent != "cursor" {
+	if u.Agent != "grok" {
 		return u.Windows
 	}
 	var pools []usage.Window
@@ -284,7 +284,7 @@ func headWindow(u usage.Usage) usage.Window {
 	if len(ws) == 0 {
 		return usage.Window{Unknown: true}
 	}
-	if u.Agent == "cursor" {
+	if u.Agent == "grok" {
 		for _, w := range ws {
 			if w.Name == "Auto" {
 				return w
@@ -394,15 +394,15 @@ func isAntigravityExtraWindow(w usage.Window) bool {
 	return strings.Contains(name, "claude") || strings.Contains(name, "gpt")
 }
 
-// cursorPools 是 Cursor 两池在它控制台上的叫法：Auto 池含 Composer 和 Cursor Grok，API 池是其余模型。
-var cursorPools = map[string]func(locales.Messages) string{"Auto": locales.Messages.UsageCursorModels, "API": locales.Messages.UsageOtherModels}
+// grokPools 是 Grok（cursor.com 账号）两池的叫法：Auto 池含 Grok/Composer/Auto，API 池是其余模型。
+var grokPools = map[string]func(locales.Messages) string{"Auto": locales.Messages.UsageGrokModels, "API": locales.Messages.UsageOtherModels}
 
 // windowName 是详情里窗口的名字：分池带上池名，"Fable 每周"；Cursor 的两池只写池名，重置时间在同一行。
 func windowName(m locales.Messages, w usage.Window) string {
 	if w.Name == "" {
 		return windowLabel(m, w.Minutes)
 	}
-	if n, ok := cursorPools[w.Name]; ok {
+	if n, ok := grokPools[w.Name]; ok {
 		return n(m)
 	}
 	return m.UsageNamedWindow(w.Name, windowLabel(m, w.Minutes))
@@ -774,11 +774,11 @@ func (a *app) planSettings(c *ui.Context) {
 			return
 		}
 		// 上面关掉的 agent 常驻进程不查，它的查询开关也不列
-		cursor, codex := !st.CursorOff, !st.CodexOff
-		if !slices.Contains(a.disabled, "cursor") {
-			settingsRow(c, L(c).UsageCursorQuery(), func() {
-				if ui.Switch(c, &cursor).Label(L(c).UsageCursorQuery()).Changed() {
-					a.setUsageQuery("cursorOff", cursor)
+		grok, codex := !st.CursorOff, !st.CodexOff
+		if !slices.Contains(a.disabled, "grok") {
+			settingsRow(c, L(c).UsageGrokQuery(), func() {
+				if ui.Switch(c, &grok).Label(L(c).UsageGrokQuery()).Changed() {
+					a.setUsageQuery("cursorOff", grok)
 				}
 			})
 		}

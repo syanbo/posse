@@ -153,7 +153,7 @@ func TestCursorIDEChats(t *testing.T) {
 
 	x := openIndex(t)
 	update(t, x, home)
-	ss, err := x.Sessions(context.Background(), ListOptions{Agent: "cursor"})
+	ss, err := x.Sessions(context.Background(), ListOptions{Agent: "grok"})
 	if err != nil || len(ss) != 1 || ss[0].ID != id || ss[0].Title != "Widget chat" || ss[0].Cwd != "/work/ide" {
 		t.Fatalf("sessions = %+v %v", ss, err)
 	}
@@ -176,7 +176,7 @@ func TestCursorIDEChats(t *testing.T) {
 	writeFile(t, filepath.Join(home, ".cursor", "projects", "work-ide", "agent-transcripts", id, id+".jsonl"),
 		`{"role":"user","message":{"content":[{"type":"text","text":"transcriptword"}]}}`)
 	update(t, x, home)
-	ss, err = x.Sessions(context.Background(), ListOptions{Agent: "cursor"})
+	ss, err = x.Sessions(context.Background(), ListOptions{Agent: "grok"})
 	if err != nil || len(ss) != 1 || ss[0].Path == cursorIDEPath(home, id) {
 		t.Fatalf("transcript should replace the IDE copy: %+v %v", ss, err)
 	}
@@ -293,7 +293,7 @@ func TestCursorIDEUnchangedNotRewritten(t *testing.T) {
 	}
 
 	cursorIDEPut(t, db, "bubbleId:"+id+":b1", `{"type":1,"text":"reparsedword"}`)
-	if _, err := x.db.Exec(`UPDATE meta SET value='0' WHERE key='parser:cursor'`); err != nil {
+	if _, err := x.db.Exec(`UPDATE meta SET value='0' WHERE key='parser:grok'`); err != nil {
 		t.Fatal(err)
 	}
 	update(t, x, home)

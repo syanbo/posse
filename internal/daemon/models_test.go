@@ -264,17 +264,17 @@ func countLines(s string) int {
 func TestLarkModelValidationReconcileAndSwitchAgent(t *testing.T) {
 	d, w := newTestDaemon(t)
 
-	// 1. larkBotSave 拒绝 cursor + effort
+	// 1. larkBotSave 拒绝 antigravity 模型后缀与 effort 冲突
 	badPayload, _ := json.Marshal(map[string]any{
 		"bot": lark.BotConfig{
 			Profile: "p1",
-			Agent:   "cursor",
-			Model:   "gpt-5.3-codex",
-			Effort:  "high",
+			Agent:   "antigravity",
+			Model:   "gemini-4-neon-high",
+			Effort:  "low",
 		},
 	})
 	if _, err := d.larkBotSave(context.Background(), badPayload); err == nil {
-		t.Fatalf("expected larkBotSave to reject cursor + effort")
+		t.Fatalf("expected larkBotSave to reject antigravity model/effort conflict")
 	}
 
 	// 2. 正常保存机器人后，测试 SwitchAgent 跨 Agent 时清空旧模型与思考深度
@@ -467,7 +467,7 @@ printf '{"type":"control_response","response":{"subtype":"success","request_id":
 func TestLaunchRejectsInvalidFastBeforeCreatingWorkspaceOrTask(t *testing.T) {
 	d, w := newTestDaemon(t)
 	d.agents.mu.Lock()
-	d.agents.installed = []string{"claude", "cursor", "grok"}
+	d.agents.installed = []string{"claude", "grok"}
 	d.agents.mu.Unlock()
 	d.models.mu.Lock()
 	if d.models.cache == nil {
@@ -508,9 +508,9 @@ func TestLaunchRejectsInvalidFastBeforeCreatingWorkspaceOrTask(t *testing.T) {
 		}
 	}
 	// 3. task.start 传入无效 fast 不得残留任务记录
-	rawTask, _ := json.Marshal(map[string]any{"workspace": w.ID, "agent": "cursor", "fast": true, "spec": "do it"})
+	rawTask, _ := json.Marshal(map[string]any{"workspace": w.ID, "agent": "grok", "fast": true, "spec": "do it"})
 	if _, err := d.taskStart(context.Background(), rawTask); err == nil {
-		t.Fatal("expected taskStart to reject cursor fast=true")
+		t.Fatal("expected taskStart to reject grok fast=true without a model")
 	}
 	tasks, err := d.store.Tasks(store.TaskFilter{})
 	if err != nil {

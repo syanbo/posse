@@ -116,7 +116,6 @@ type session struct {
 	oscTurn   bool      // 这之后 hook 报过工作中
 
 	discussionTurn discussionTurn
-	cursorDone     cursorDoneWatch
 
 	hookSeq uint64    // 收到的 hook 事件计数：本轮结束时交了提醒，靠它看 agent 之后有没有接着做
 	turnAt  time.Time // 这一轮开始工作的时间，痕迹账本凭它判断文件是不是这一轮新建的
@@ -170,7 +169,6 @@ func (s *session) markHooked(name, sessionID string) uint64 {
 		s.agyDir, s.agyDirs = "", nil
 		s.resetAntigravityTransientLocked()
 		s.discussionTurn = discussionTurn{}
-		s.cursorDone = cursorDoneWatch{}
 		// 切到新 agent 实例时清空上个实例残留的退出态、会话 ID 与标题（session.mu → Terminal.mu）。
 		s.ResetAgent(host.AgentState{SessionID: sessionID, At: time.Now()})
 	} else if sessionID != "" {
@@ -221,27 +219,9 @@ func (s *session) clearAgentWithState(pg int, wantGen uint64, wantSessionID stri
 	return s.UpdateAgent(func(host.AgentState) (host.AgentState, bool) { return st, true })
 }
 
-// isCursorToolEvent 报告事件是否为 Cursor 的工具类 hook。
-// cursor-agent 2026.11.22 在进程启动时把初始会话 ID 静态绑定到工具执行器，进程内切到新会话后
-// 这些事件仍会上报旧的 session_id 与 transcript_path，不能覆盖已建立的当前会话归属。
-func isCursorToolEvent(agentName, event string) bool {
-	if agentName != "cursor" {
-		return false
-	}
-	switch event {
-	case "postToolUse", "postToolUseFailure", "preToolUse", "afterShellExecution":
-		return true
-	}
-	return false
-}
-
 // setAgentIfGen 在同一 session.mu 临界区内校验代际并写入非退出态，防止旧实例覆盖新实例的状态。
 func (s *session) setAgentIfGen(st host.AgentState, wantGen uint64) (prev, next host.AgentState, ok bool) {
 	return s.updateAgentIfGen(wantGen, func(cur host.AgentState) (host.AgentState, bool) {
-		if isCursorToolEvent(s.agent, st.Event) && cur.SessionID != "" && st.SessionID != "" && st.SessionID != cur.SessionID {
-			st.SessionID = cur.SessionID
-			st.TranscriptPath = cur.TranscriptPath
-		}
 		return keepWorking(st, cur), true
 	})
 }
@@ -454,7 +434,6 @@ func (s *session) detectAgent() (name string, hooked, changed bool, sid string, 
 		s.agyDir, s.agyDirs = "", nil
 		s.resetAntigravityTransientLocked()
 		s.discussionTurn = discussionTurn{}
-		s.cursorDone = cursorDoneWatch{}
 		sid = agent.SessionFromArgs(found, args)
 		// 切换 agent 与重置终端状态放进同一临界区，避免旧退出在两者之间覆盖新实例状态。
 		s.ResetAgent(host.AgentState{Status: agent.StatusIdle, Event: "process", SessionID: sid, At: time.Now()})

@@ -4838,7 +4838,7 @@
   "@imagesTitle": {
     "description": "Title of the Images panel on the right."
   },
-  "imagesUnsupported": "Only Claude, Codex, Grok, Cursor and Antigravity sessions are supported for now.",
+  "imagesUnsupported": "Only Claude, Codex, Grok and Antigravity sessions are supported for now.",
   "@imagesUnsupported": {
     "description": "Images panel note for other agents."
   },
@@ -6185,10 +6185,6 @@
       }
     }
   },
-  "mcpCursorInferredTip": "Where Cursor stores approvals and switches hasn’t been verified; everything found counts as enabled",
-  "@mcpCursorInferredTip": {
-    "description": "MCP details: tooltip of the Inferred marker for Cursor."
-  },
   "mcpEnvKeys": "Environment variables: {names}",
   "@mcpEnvKeys": {
     "description": "MCP details: environment variable names of a config entry, joined with skillsListSeparator.",
@@ -7161,7 +7157,7 @@
   "@settingsPermissionAskTip": {
     "description": "Explains the Ask Each Time mode."
   },
-  "settingsPermissionNote": "The permissions of agents started in Posse, including claude, codex, cursor-agent, grok and agy typed by hand in a terminal. Changes apply to agents started afterwards; running ones keep theirs.",
+  "settingsPermissionNote": "The permissions of agents started in Posse, including claude, codex, grok and agy typed by hand in a terminal. Changes apply to agents started afterwards; running ones keep theirs.",
   "@settingsPermissionNote": {
     "description": "Note of the Agent Permissions card."
   },
@@ -7169,7 +7165,7 @@
   "@settingsPermissionSkip": {
     "description": "Segment of the Agent Permissions card."
   },
-  "settingsPermissionSkipTip": "Starts each agent with its flag for skipping confirmations: Claude --dangerously-skip-permissions, Codex --dangerously-bypass-approvals-and-sandbox (which also turns off the sandbox), Grok --permission-mode bypassPermissions, Cursor --yolo, Antigravity --dangerously-skip-permissions.",
+  "settingsPermissionSkipTip": "Starts each agent with its flag for skipping confirmations: Claude --dangerously-skip-permissions, Codex --dangerously-bypass-approvals-and-sandbox (which also turns off the sandbox), Grok --permission-mode bypassPermissions, Antigravity --dangerously-skip-permissions.",
   "@settingsPermissionSkipTip": {
     "description": "Explains the Skip Approvals mode."
   },
@@ -7538,7 +7534,7 @@
   "@sidebarPosseSkillsUpdateTitle": {
     "description": "Sidebar notice title: the installed Posse skills are older than this version of Posse."
   },
-  "sidebarPosseSkillsBody": "Lets Claude, Codex, Grok, Cursor and Antigravity hand work to other agents and name sessions. Installed into your skills folders; they only take effect inside Posse.",
+  "sidebarPosseSkillsBody": "Lets Claude, Codex, Grok and Antigravity hand work to other agents and name sessions. Installed into your skills folders; they only take effect inside Posse.",
   "@sidebarPosseSkillsBody": {
     "description": "Sidebar notice body explaining what Posse's built-in skills do and where they go."
   },
@@ -7607,7 +7603,7 @@
   "@skillsChecking": {
     "description": "Skills page toolbar: the Check for Updates button while checking."
   },
-  "skillsClaudeNote": "Codex, Grok and Cursor all read .agents/skills, so installing there works for them; Claude only reads its own folder and needs a separate link. Antigravity reads ~/.gemini/config/skills globally and .agents/skills in projects.",
+  "skillsClaudeNote": "Codex and Grok read .agents/skills, so installing there works for them; Claude only reads its own folder and needs a separate link. Antigravity reads ~/.gemini/config/skills globally and .agents/skills in projects.",
   "@skillsClaudeNote": {
     "description": "Install dialog: note under the Also for Claude switch."
   },
@@ -7651,10 +7647,6 @@
         "type": "int"
       }
     }
-  },
-  "skillsCursorInferredTip": "Which folders Cursor reads hasn’t been verified; it’s inferred from folder names found in its program.",
-  "@skillsCursorInferredTip": {
-    "description": "Skill details: tooltip of the Inferred marker for Cursor."
   },
   "skillsDeleteBody": "npx skills deletes these directly (including same-name copies in every agent’s folder), without using the Trash:\n{paths}",
   "@skillsDeleteBody": {
@@ -8259,7 +8251,7 @@
   "@skillsPosseUpdateRunTitle": {
     "description": "Title of the command dialog that updates Posse's built-in skills."
   },
-  "skillsPosseRunBody": "npx skills installs {names} from Posse into ~/.agents/skills, which Codex, Grok and Cursor read; Claude reads them through links in ~/.claude/skills.",
+  "skillsPosseRunBody": "npx skills installs {names} from Posse into ~/.agents/skills, which Codex and Grok read; Claude reads them through links in ~/.claude/skills.",
   "@skillsPosseRunBody": {
     "description": "Body of the dialog that installs or updates Posse's skills. names is joined with skillsListSeparator.",
     "placeholders": {
@@ -9167,7 +9159,7 @@
   "@tasksNewWorktrees": {
     "description": "Dispatch Task dialog: working directory option; each agent gets a new git worktree."
   },
-  "tasksNoAgents": "No Claude, Codex, grok or Cursor found on this Mac",
+  "tasksNoAgents": "No Claude, Codex, Grok or Antigravity found on this Mac",
   "@tasksNoAgents": {
     "description": "Dispatch Task dialog: shown instead of the agent checkboxes."
   },
@@ -9757,13 +9749,13 @@
   "@usageCodexQuery": {
     "description": "Plan Usage settings or status popover: label for CodexQuery."
   },
-  "usageCursorModels": "Cursor Models",
-  "@usageCursorModels": {
-    "description": "Plan Usage settings or status popover: label for CursorModels."
+  "usageGrokModels": "Grok Models",
+  "@usageGrokModels": {
+    "description": "Plan Usage settings or status popover: label for Grok Auto/included model pool."
   },
-  "usageCursorQuery": "Query Cursor Usage",
-  "@usageCursorQuery": {
-    "description": "Plan Usage settings or status popover: label for CursorQuery."
+  "usageGrokQuery": "Query Grok Usage",
+  "@usageGrokQuery": {
+    "description": "Plan Usage settings: switch label for querying online Grok (cursor.com) usage."
   },
   "usageDaemonRequired": "Available after updating the daemon.",
   "@usageDaemonRequired": {
@@ -9976,7 +9968,7 @@
       }
     }
   },
-  "usageSettingsNote": "When off, usage is hidden on desktop and phone, and the daemon stops reading and querying it. Disabled agents are also excluded. Claude and Grok use local records. Codex uses its sign-in to query ChatGPT at startup, after use, and when usage details open, at least one minute apart; its local session readings also update usage. Cursor queries at startup and after use, at least five minutes apart, using cursor-agent credentials in Keychain.",
+  "usageSettingsNote": "When off, usage is hidden on desktop and phone, and the daemon stops reading and querying it. Disabled agents are also excluded. Claude reads local records. Codex uses its sign-in to query ChatGPT at startup, after use, and when usage details open, at least one minute apart; its local session readings also update usage. Grok reads local logs and, when signed in with cursor.com, queries usage at startup and after use, at least five minutes apart.",
   "@usageSettingsNote": {
     "description": "Plan Usage settings or status popover: explanation for SettingsNote."
   },

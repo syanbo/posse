@@ -99,8 +99,8 @@ void main() {
         {
           'type': 'terminal',
           'terminal': 't2',
-          'title': 'cursor',
-          'launchAgent': 'cursor',
+          'title': 'grok',
+          'launchAgent': 'grok',
         },
       ],
     });

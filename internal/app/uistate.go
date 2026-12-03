@@ -221,7 +221,31 @@ func loadUIState(home string) uiState {
 			s.FilesPanelTab = tabHistory
 		}
 	}
+	migrateCursorUIState(&s)
 	return s
+}
+
+// migrateCursorUIState 把旧版 ui.json 里残留的 cursor 项并入或清理，避免界面残留失效条目。
+func migrateCursorUIState(s *uiState) {
+	if len(s.UsageOrder) > 0 {
+		seen := make(map[string]bool, len(s.UsageOrder))
+		out := make([]string, 0, len(s.UsageOrder))
+		for _, a := range s.UsageOrder {
+			if a == "cursor" {
+				a = "grok"
+			}
+			if seen[a] {
+				continue
+			}
+			seen[a] = true
+			out = append(out, a)
+		}
+		s.UsageOrder = out
+	}
+	delete(s.AgentLaunch, "cursor")
+	if s.ChatLaunch.Agent == "cursor" {
+		s.ChatLaunch = chatLaunchPref{Agent: "grok"}
+	}
 }
 
 // 每次保存在后台协程里写，连着改几下就有几个协程同时写：共用的临时文件会被写成两份内容拼起来，

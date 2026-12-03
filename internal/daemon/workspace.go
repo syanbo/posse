@@ -293,6 +293,7 @@ func (d *Daemon) workspaceCreate(ctx context.Context, raw json.RawMessage) (any,
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
+	p.Agent = agent.NormalizeName(p.Agent)
 	if p.Agent == "" && !p.Model.IsZero() {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "model, effort, and fast mode require agent")
 	}

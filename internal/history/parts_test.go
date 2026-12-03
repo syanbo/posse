@@ -37,7 +37,7 @@ func TestSessionParts(t *testing.T) {
 	}
 	var codex, cursor []Session
 	for _, s := range ss {
-		switch s.Agent {
+		switch transcriptFormat(s.Agent, s.Path) {
 		case "codex":
 			codex = append(codex, s)
 		case "cursor":
@@ -92,7 +92,7 @@ func TestSessionParts(t *testing.T) {
 		t.Fatalf("find path codex = %+v, %v", p, err)
 	}
 	st, _ := x.Stats(ctx)
-	if st.ByAgent["codex"] != 1 || st.ByAgent["cursor"] != 2 {
+	if st.ByAgent["codex"] != 1 || st.ByAgent["grok"] != 2 {
 		t.Fatalf("stats = %+v", st)
 	}
 }

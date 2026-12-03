@@ -101,16 +101,12 @@ func ScanMCP(ctx context.Context, o MCPOptions) MCPCatalog {
 	claudeFile := filepath.Join(o.Home, ".claude.json")
 	cursorFile := filepath.Join(o.Home, ".cursor", "mcp.json")
 	claude := readMCPJSON(claudeFile, Claude)
-	cursor := readMCPJSON(cursorFile, Cursor)
+	// Grok 2.x 默认通过 [compat.cursor] 兼容读取 ~/.cursor/mcp.json
+	cursor := readMCPJSON(cursorFile, Grok)
 	for name, d := range claude {
 		s := server(name)
 		s.Defs = append(s.Defs, d)
 		s.Agents[Claude] = Status{State: On, Via: claudeFile}
-	}
-	for name, d := range cursor {
-		s := server(name)
-		s.Defs = append(s.Defs, d)
-		s.Agents[Cursor] = Status{State: On, Via: cursorFile, Inferred: true}
 	}
 
 	codexDefs, live := codexMCP(ctx, o)
@@ -157,7 +153,13 @@ func ScanMCP(ctx context.Context, o MCPOptions) MCPCatalog {
 		}
 	}
 	for name, file := range used {
-		server(name).Agents[Grok] = Status{State: On, Via: file, Inferred: !live}
+		s := server(name)
+		s.Agents[Grok] = Status{State: On, Via: file, Inferred: !live}
+		if file == cursorFile {
+			if d, ok := cursor[name]; ok {
+				s.Defs = append(s.Defs, d)
+			}
+		}
 	}
 	for name, d := range grokDefs {
 		if _, ok := used[name]; !ok && d.Disabled {

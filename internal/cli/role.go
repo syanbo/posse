@@ -98,7 +98,7 @@ func cmdRoleAdd(e *env, args []string) error {
 	fs := flag.NewFlagSet("role add", flag.ContinueOnError)
 	name := fs.String("name", "", "role display name")
 	desc := fs.String("desc", "", "role responsibilities")
-	agentName := fs.String("agent", "", "agent name (claude|codex|antigravity|cursor|grok)")
+	agentName := fs.String("agent", "", "agent name (claude|codex|antigravity|grok)")
 	model := fs.String("model", "", "default model")
 	effort := fs.String("effort", "", "default reasoning effort")
 	perm := fs.String("permission", store.RolePermAsk, "permission mode (readonly|ask|skip)")

@@ -2423,7 +2423,7 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get usageCursorModels => 'Cursor 模型';
+  String get usageGrokModels => 'Grok 模型';
 
   @override
   String usageIncludedSpend(String used, String limit, String percent) {

@@ -69,8 +69,17 @@ class _NewSessionSheetState extends State<_NewSessionSheet> {
                 ? widget.model.worktrees.where((w) => w.isChat).firstOrNull
                 : _defaultWorktree());
 
-  List<String> _supportedAgents() =>
-      widget.model.agents.where(isSupportedAgent).toList(growable: false);
+  List<String> _supportedAgents() {
+    final seen = <String>{};
+    final out = <String>[];
+    for (final raw in widget.model.agents) {
+      final norm = normalizeAgentName(raw);
+      if (supportedAgents.contains(norm) && seen.add(norm)) {
+        out.add(norm);
+      }
+    }
+    return out;
+  }
 
   /// 选中的 agent，null 是普通终端；没点过时跟着电脑给的列表选第一个。
   late String? _agent = _supportedAgents().firstOrNull;
@@ -271,39 +280,13 @@ class _NewSessionSheetState extends State<_NewSessionSheet> {
     AgentModelOption? targetOpt, {
     PhoneRpc? expectedRpc,
   }) {
-    // 防止切机通知到达后、面板下一帧重绘前，点击旧连接的芯片把来源电脑的变体盖章成新电脑偏好。
+    // 防止切机通知到达后、面板下一帧重绘前，点击旧连接的芯片把来源电脑的偏好盖章成新电脑偏好。
     if (expectedRpc != null &&
         (!identical(widget.model.rpc, expectedRpc) ||
             !widget.model.supportsModels)) {
       return;
     }
-    final norm = normalizeAgentName(ag);
-    var toSave = next;
-    // 对 Cursor 聚合模型同时落盘真实变体 ID 与 modelGroup：
-    // 同机冷启动直传真实变体 ID，跨机目录返回后按 modelGroup 在目标主机变体集合里重新适配。
-    if (norm == 'cursor' &&
-        targetOpt != null &&
-        targetOpt.variants.isNotEmpty &&
-        (toSave.model.trim().isNotEmpty ||
-            toSave.effort.trim().isNotEmpty ||
-            toSave.fast != null)) {
-      final resolved = resolveLaunchModel(
-        norm,
-        catalog,
-        targetOpt.id,
-        toSave.effort,
-        toSave.fast,
-        modelGroup: targetOpt.id,
-      );
-      if (resolved.model.isNotEmpty) {
-        toSave = toSave.copyWith(
-          model: resolved.model,
-          modelGroup: targetOpt.id,
-          modelLabel: targetOpt.label,
-        );
-      }
-    }
-    widget.model.setAgentLaunchPref(norm, toSave);
+    widget.model.setAgentLaunchPref(normalizeAgentName(ag), next);
   }
 
   Future<void> _pickModel(String ag) async {
@@ -376,31 +359,24 @@ class _NewSessionSheetState extends State<_NewSessionSheet> {
         final catalog =
             widget.model.modelCatalog(norm) ?? AgentModelList(agent: norm);
         final caps = effectiveLaunchCapabilities(norm, catalog, pref);
-        // 先按当前主机目录校验档位有效性，再进解析器（防止跨机残留的 Cursor 旧档位回退到未选变体）。
         final validEffort =
             caps.effectiveEffort.isNotEmpty &&
                 caps.efforts.contains(caps.effectiveEffort)
             ? caps.effectiveEffort
             : '';
-        // 显式关闭（false）始终安全透传以覆盖主机默认开启；开启（true）仅在当前目录确认支持时发送。
+        // 显式关闭（false）在 Claude/Codex 或支持快速模式的模型上透传；开启（true）仅在当前目录确认支持时发送。
         final effectiveFast = pref.fast == false
-            ? false
+            ? (norm == 'claude' || norm == 'codex' || caps.supportsFast
+                  ? false
+                  : null)
             : (caps.supportsFast ? pref.fast : null);
-        final resolved =
-            norm == 'cursor' &&
-                displayModels(catalog).isEmpty &&
-                pref.modelGroup.isNotEmpty &&
-                widget.model.isLaunchPrefFromDifferentHost(norm)
-            // 已切到另一台电脑且其 Cursor 目录尚未返回时，不把来源电脑的旧变体（含 *-fast）盲发过去。
-            ? (model: '', effort: '', fast: null)
-            : resolveLaunchModel(
-                norm,
-                catalog,
-                pref.model,
-                validEffort,
-                effectiveFast,
-                modelGroup: pref.modelGroup,
-              );
+        final resolved = resolveLaunchModel(
+          norm,
+          catalog,
+          pref.model,
+          validEffort,
+          effectiveFast,
+        );
         if (resolved.model.isNotEmpty) params['model'] = resolved.model;
         if (resolved.effort.isNotEmpty &&
             caps.efforts.contains(resolved.effort)) {
@@ -486,26 +462,11 @@ class _NewSessionSheetState extends State<_NewSessionSheet> {
     AgentLaunchPref pref,
   ) {
     final id = pref.model.trim();
-    final groupId = pref.modelGroup.trim();
     if (id.isNotEmpty) {
-      final opt =
-          findDisplayModel(catalog, id) ??
-          (groupId.isNotEmpty ? findDisplayModel(catalog, groupId) : null);
+      final opt = findDisplayModel(catalog, id);
       if (opt != null && opt.label.isNotEmpty) return opt.label;
-      // 跨机 Cursor 目录已加载但整组不存在，或刚切到另一台电脑且目录尚未返回时，与启动回退一致展示目标默认模型。
-      final crossHostPendingCursor =
-          normalizeAgentName(catalog.agent) == 'cursor' &&
-          displayModels(catalog).isEmpty &&
-          groupId.isNotEmpty &&
-          widget.model.isLaunchPrefFromDifferentHost('cursor');
-      final missingCursorGroup =
-          normalizeAgentName(catalog.agent) == 'cursor' &&
-          displayModels(catalog).isNotEmpty &&
-          groupId.isNotEmpty;
-      if (!missingCursorGroup && !crossHostPendingCursor) {
-        if (pref.modelLabel.trim().isNotEmpty) return pref.modelLabel.trim();
-        return id;
-      }
+      if (pref.modelLabel.trim().isNotEmpty) return pref.modelLabel.trim();
+      return id;
     }
     if (catalog.defaultModel.isNotEmpty) {
       final defOpt = findDisplayModel(catalog, catalog.defaultModel);
@@ -1022,29 +983,23 @@ class _ModelPickerSheetState extends State<_ModelPickerSheet> {
     final defOpt = catalog.defaultModel.isNotEmpty
         ? findDisplayModel(catalog, catalog.defaultModel)
         : null;
-    String nextEffort = pref.effort;
-    bool? nextFast = pref.fast;
-    if (norm == 'cursor') {
+    var nextEffort = pref.effort;
+    final defEfforts = defOpt != null
+        ? defOpt.efforts
+        : (catalog.efforts.isNotEmpty
+              ? catalog.efforts
+              : defaultEffortsFor(norm));
+    if (nextEffort.isNotEmpty &&
+        (defEfforts.isEmpty || !defEfforts.contains(nextEffort))) {
       nextEffort = '';
-      nextFast = null;
-    } else {
-      final defEfforts = defOpt != null
-          ? defOpt.efforts
-          : (catalog.efforts.isNotEmpty
-                ? catalog.efforts
-                : defaultEffortsFor(norm));
-      if (nextEffort.isNotEmpty &&
-          (defEfforts.isEmpty || !defEfforts.contains(nextEffort))) {
-        nextEffort = '';
-      }
-      nextFast = _retainedFastOverride(
-        norm,
-        catalog,
-        defOpt,
-        nextEffort,
-        nextFast,
-      );
     }
+    final nextFast = _retainedFastOverride(
+      norm,
+      catalog,
+      defOpt,
+      nextEffort,
+      pref.fast,
+    );
     widget.onSelect(
       AgentLaunchPref(effort: nextEffort, fast: nextFast),
       catalog,
@@ -1090,34 +1045,12 @@ class _ModelPickerSheetState extends State<_ModelPickerSheet> {
       _dismissSelf();
       return;
     }
-    final norm = normalizeAgentName(widget.agent);
-    if (norm == 'cursor') {
-      // 若手输的是已知 Cursor 真实变体 ID（如 gpt-5.4-low / gpt-5.4-extra-high），
-      // 直接保留精确 variant.id（传 targetOpt=null，不被同档位其他变体覆写）。
-      final matchedOpt = findDisplayModel(catalog, customId);
-      final variant = findModelVariant(matchedOpt, customId);
-      if (matchedOpt != null && variant != null) {
-        widget.onSelect(
-          AgentLaunchPref(
-            model: variant.id,
-            modelGroup: matchedOpt.id,
-            modelLabel: matchedOpt.label,
-            effort: variant.effort,
-            fast: variant.fast ? true : null,
-          ),
-          catalog,
-          null,
-        );
-        _dismissSelf();
-        return;
-      }
-    }
     widget.onSelect(
       AgentLaunchPref(
         model: customId,
         modelLabel: customId,
-        effort: norm == 'cursor' ? '' : pref.effort,
-        fast: norm == 'cursor' ? null : pref.fast,
+        effort: pref.effort,
+        fast: pref.fast,
       ),
       catalog,
       null,
