@@ -92,6 +92,11 @@ func (a *app) build(c *ui.Context) {
 		}
 	}
 	a.gripDrawn = false
+	if a.resizingStash && !a.stashGripDrawn {
+		a.resizingStash = false
+		a.saveState()
+	}
+	a.stashGripDrawn = false
 
 	a.shortcuts(c, w, cur)
 	// 看不见的文件内容放掉文件清单，再显示时重列；快速打开要用清单

@@ -2407,10 +2407,19 @@ func TestGitConsole(t *testing.T) {
 	}
 }
 
-// 储藏（照 WebStorm）：顶上的按钮先问说明（可以留空）再 git stash；储藏标签里单击一条，"应用"留着它，"弹出"取回并删掉。
+// 储藏（照 IDEA / WebStorm）：顶上的按钮先问说明（可以留空）再 git stash；
+// 储藏标签里单击一条在下方展示该储藏的改动（含未跟踪文件）并可点开 diff，拖分隔条调上下比例，右键弹出操作菜单。
 func TestStashTab(t *testing.T) {
 	a := previewApp(t)
+	a.home = t.TempDir()
 	root := gitWorkspace(t, a)
+	// 放一个子目录里的未跟踪文件，确认下方改动树同时展示已跟踪与未跟踪文件
+	if err := os.MkdirAll(filepath.Join(root, "shell"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "shell", "helper.sh"), []byte("#!/bin/sh\necho hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	tt := newTester(a.build, 1200, 760)
 	tt.Frame()
 	v := openChanges(t, a, tt)
@@ -2427,9 +2436,126 @@ func TestStashTab(t *testing.T) {
 	until(t, tt, "stashed", func() bool { return v.git.busy == "" && len(v.git.status.Entries) == 0 })
 	v.ch.tab = 1
 	until(t, tt, "stash row", func() bool { return tt.HasText("试一下储藏") })
+
+	// 单击储藏行：在下方分栏展示已跟踪改动和未跟踪文件，不弹操作菜单
+	if err := tt.Click("On main: 试一下储藏"); err != nil {
+		t.Fatal(err)
+	}
+	until(t, tt, "stash detail loaded", func() bool { return v.ch.stash != nil && v.ch.stash.loaded })
+	tt.Frame()
+	if tt.HasText("弹出") || tt.HasText("应用") {
+		t.Fatalf("left click should open changes pane instead of menu: %v", tt.Texts())
+	}
+	if !tt.HasText("main.go") || !tt.HasText("未跟踪") || !tt.HasText("helper.sh") {
+		t.Fatalf("stash detail missing tracked/untracked files: %v", tt.Texts())
+	}
+
+	// 点击下方未跟踪文件：打开 diff 标签，且新侧指向 stash^3
+	if err := tt.Click("shell/helper.sh"); err != nil {
+		t.Fatal(err)
+	}
+	until(t, tt, "untracked stash diff", func() bool {
+		return v.cur != nil && v.cur.diff != nil && v.cur.diff.rel == "shell/helper.sh" && v.cur.kind == docDiff
+	})
+	if v.cur.diff.oldRev != "" || v.cur.diff.newRev != v.ch.stash.untrackedRev {
+		t.Fatalf("unexpected untracked diff revs: old=%q new=%q wantNew=%q", v.cur.diff.oldRev, v.cur.diff.newRev, v.ch.stash.untrackedRev)
+	}
+
+	// 点击下方已跟踪文件：打开 diff 标签，旧侧为 stash^1、新侧为 stash 提交
+	if err := tt.Click("main.go"); err != nil {
+		t.Fatal(err)
+	}
+	until(t, tt, "tracked stash diff", func() bool {
+		return v.cur != nil && v.cur.diff != nil && v.cur.diff.rel == "main.go" && v.cur.kind == docDiff
+	})
+	if v.cur.diff.oldRev != v.ch.stash.base || v.cur.diff.newRev != v.ch.stash.stash.Hash {
+		t.Fatalf("unexpected tracked diff revs: old=%q new=%q", v.cur.diff.oldRev, v.cur.diff.newRev)
+	}
+
+	// 拖中间分隔条调上下比例，松手后记住
+	diffBtn, ok := tt.Find("显示 diff")
+	if !ok {
+		t.Fatal("missing stash detail toolbar diff button")
+	}
+	gripX := diffBtn.X + diffBtn.W/2
+	gripY := diffBtn.Y + diffBtn.H/2 - sz(30)/2 - 2.5
+	tt.Move(gripX, gripY)
+	tt.Frame()
+	if tt.Cursor() != ui.CursorResizeNS {
+		t.Fatalf("cursor at stash grip = %v, want ResizeNS", tt.Cursor())
+	}
+	tt.Press(gripX, gripY)
+	for i := 1; i <= 4; i++ {
+		tt.Move(gripX, gripY-float32(i)*15)
+		tt.Frame()
+	}
+	tt.Release(gripX, gripY-60)
+	tt.Frame()
+	if a.state.StashSplit <= 0 || a.state.StashSplit >= 0.49 || a.resizingStash {
+		t.Fatalf("stash split not updated/released: split=%v resizing=%v", a.state.StashSplit, a.resizingStash)
+	}
+	until(t, tt, "stashSplit saved to ui.json", func() bool {
+		return loadUIState(a.home).StashSplit == a.state.StashSplit
+	})
+
+	// 键盘焦点流转：在储藏列表按 Enter 打开首个文件 diff 并将焦点交给下方文件列表，↓ 切到下一个文件，← 回到储藏列表（Esc 仅在储藏列表聚焦时收起下栏）
+	if err := tt.Click("On main: 试一下储藏"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	until(t, tt, "enter opened first stash diff", func() bool { return v.cur != nil && v.cur.diff != nil && v.cur.kind == docDiff })
+	firstRel := v.cur.diff.rel
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	until(t, tt, "down moved in stash files list", func() bool { return v.cur != nil && v.cur.diff != nil && v.cur.diff.rel != firstRel })
+	tt.Key(0, ui.KeyLeft)
+	tt.Frame()
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if v.ch.stash != nil {
+		t.Fatal("left arrow in stash files should return focus to stash list so Esc collapses detail")
+	}
+	// 重新展开供下方工具栏测试继续使用
+	if err := tt.Click("On main: 试一下储藏"); err != nil {
+		t.Fatal(err)
+	}
+	until(t, tt, "stash detail reopened for toolbar check", func() bool { return v.ch.stash != nil && v.ch.stash.loaded })
+
+	// 全部收起 / 全部展开 / 关闭下方改动面板（用工具栏里的按钮位置避免命中 diff 区里的同名“全部展开”）
+	if err := tt.Click("全部收起"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if tt.HasText("helper.sh") {
+		t.Fatal("collapse all should hide untracked files")
+	}
+	// 全部展开按钮紧挨在显示 diff 按钮右侧
+	collapseBtn, ok := tt.Find("全部收起")
+	if !ok {
+		t.Fatal("missing collapse all button")
+	}
+	tt.ClickAt(collapseBtn.X-compactBox()/2-4, collapseBtn.Y+collapseBtn.H/2)
+	tt.Frame()
+	if !tt.HasText("helper.sh") {
+		t.Fatal("expand all should reveal untracked files")
+	}
+	tt.ClickAt(collapseBtn.X+collapseBtn.W+4+compactBox()/2, collapseBtn.Y+collapseBtn.H/2)
+	tt.Frame()
+	if v.ch.stash != nil {
+		t.Fatal("close button should hide stash detail pane")
+	}
+	// 再次单击重新展开，供验证弹出后自动收起
+	if err := tt.Click("On main: 试一下储藏"); err != nil {
+		t.Fatal(err)
+	}
+	until(t, tt, "stash detail reopened", func() bool { return v.ch.stash != nil && v.ch.stash.loaded })
+
+	// 右键储藏行弹出菜单：应用留着储藏，弹出取回并删除储藏（同时收起下方改动面板）
 	apply := func(item string) {
 		t.Helper()
-		if err := tt.Click("On main: 试一下储藏"); err != nil {
+		if err := tt.RightClick("On main: 试一下储藏"); err != nil {
 			t.Fatal(err)
 		}
 		chooseMenu(t, tt, item)
@@ -2446,6 +2572,240 @@ func TestStashTab(t *testing.T) {
 	if out := gitRun(t, root, "stash", "list"); strings.TrimSpace(out) != "" {
 		t.Fatalf("pop should drop the stash: %q", out)
 	}
+	until(t, tt, "stash detail cleared after pop", func() bool { return len(v.git.stashes) == 0 && v.ch.stash == nil })
+}
+
+// 储藏边界：共享第三父（stash^3）不串储藏、文件转同名目录的删除 diff、git stash store 重复 OID、
+// 多仓 autostash 横幅切换与同路径删除+未跟踪重建在 diff 路径菜单中的区分。
+func TestStashEdgeCases(t *testing.T) {
+	t.Run("shared-untracked-parent-and-file-to-dir-and-dup-oid", func(t *testing.T) {
+		a := previewApp(t)
+		root := gitWorkspace(t, a)
+		if err := os.WriteFile(filepath.Join(root, "x"), []byte("old x file\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "dup.txt"), []byte("tracked dup\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitRun(t, root, "add", ".")
+		gitRun(t, root, "commit", "-q", "-m", "base")
+
+		// 用固定提交时间制造两条共享同一 stash^3 OID、但已跟踪改动不同的储藏
+		stashAt := func(msg string) {
+			t.Helper()
+			cmd := exec.Command("git", "stash", "push", "--include-untracked", "-q", "-m", msg)
+			cmd.Dir = root
+			cmd.Env = append(os.Environ(),
+				"GIT_AUTHOR_DATE=1700000000 +0000",
+				"GIT_COMMITTER_DATE=1700000000 +0000",
+			)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("stash %s: %v\n%s", msg, err, out)
+			}
+		}
+
+		// 储藏 1：改 main.go + 未跟踪 u.txt
+		if err := os.WriteFile(filepath.Join(root, "main.go"), []byte("package main\n// s1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "u.txt"), []byte("same untracked\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		stashAt("s1")
+
+		// 储藏 2：文件 x 变为目录 x/y + 暂存删除 dup.txt 并重建未跟踪 dup.txt + 相同未跟踪 u.txt
+		gitRun(t, root, "rm", "-q", "x")
+		if err := os.MkdirAll(filepath.Join(root, "x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "x", "y"), []byte("dir child\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitRun(t, root, "add", "x/y")
+		gitRun(t, root, "rm", "--cached", "-q", "dup.txt")
+		if err := os.WriteFile(filepath.Join(root, "dup.txt"), []byte("untracked dup\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "u.txt"), []byte("same untracked\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		stashAt("s2")
+		// 再把 s1 的提交通过 git stash store 存到顶部，制造不同 Ref（stash@{0} 与 stash@{2}）共享同一 OID
+		s1Hash := strings.TrimSpace(gitRun(t, root, "rev-parse", "stash@{1}"))
+		gitRun(t, root, "stash", "store", "-m", "On main: s1-dup", s1Hash)
+
+		tt := newTester(a.build, 1200, 760)
+		tt.Frame()
+		v := openChanges(t, a, tt)
+		v.ch.tab = 1
+		until(t, tt, "3 stashes", func() bool { return len(v.git.stashes) == 3 })
+
+		// 单独构造另一条只改 README.md 且未跟踪文件与 s1 完全一致的储藏 s1b，保证 stash^3 OID 完全相等
+		if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("s1b\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "u.txt"), []byte("same untracked\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		stashAt("s1b")
+		v.git.poll.at = time.Time{}
+		until(t, tt, "4 stashes", func() bool { return len(v.git.stashes) == 4 })
+		s1b, s1Dup, s2Orig, s1Orig := v.git.stashes[0], v.git.stashes[1], v.git.stashes[2], v.git.stashes[3]
+		d1, err := gitx.StashFiles(t.Context(), root, s1Orig.Hash)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d1b, err := gitx.StashFiles(t.Context(), root, s1b.Hash)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d1.UntrackedRev == "" || d1.UntrackedRev != d1b.UntrackedRev {
+			t.Fatalf("expected shared stash^3 OID: d1=%q d1b=%q", d1.UntrackedRev, d1b.UntrackedRev)
+		}
+
+		// 1) 共享第三父：先从 s1Orig 打开 u.txt，再从 s1b 打开 u.txt，⇧F7 应回到 s1b 的 README.md 而非 s1Orig 的 main.go
+		a.selectStash(v, v.git, s1Orig)
+		until(t, tt, "s1 loaded", func() bool { return v.ch.stash != nil && v.ch.stash.loaded && v.ch.stash.stash.Hash == s1Orig.Hash })
+		specs1 := v.ch.stash.diffSpecs()
+		a.openDiff(&a.workspaces[0], specs1[len(specs1)-1], specs1, true)
+		until(t, tt, "s1 u.txt diff", func() bool {
+			return v.cur != nil && v.cur.diff != nil && v.cur.diff.rel == "u.txt" && v.cur.kind == docDiff
+		})
+
+		a.selectStash(v, v.git, s1b)
+		until(t, tt, "s1b loaded", func() bool { return v.ch.stash != nil && v.ch.stash.loaded && v.ch.stash.stash.Hash == s1b.Hash })
+		specs1b := v.ch.stash.diffSpecs()
+		a.openDiff(&a.workspaces[0], specs1b[len(specs1b)-1], specs1b, true)
+		until(t, tt, "s1b u.txt diff", func() bool {
+			return v.cur != nil && v.cur.diff != nil && v.cur.diff.stashHash == s1b.Hash && v.cur.kind == docDiff
+		})
+		a.stepDiff(appL(), &a.workspaces[0], v, v.cur, -1)
+		until(t, tt, "prevChange stays in s1b", func() bool {
+			return v.cur != nil && v.cur.diff != nil && v.cur.diff.rel == "README.md" && v.cur.kind == docDiff
+		})
+
+		// 2) 文件转同名目录（D x + A x/y）的删除 diff：新侧必须为空，不显示 tree 清单
+		a.selectStash(v, v.git, s2Orig)
+		until(t, tt, "s2 loaded", func() bool { return v.ch.stash != nil && v.ch.stash.loaded && v.ch.stash.stash.Hash == s2Orig.Hash })
+		specs2 := v.ch.stash.diffSpecs()
+		var xSpec diffSpec
+		for _, sp := range specs2 {
+			if sp.rel == "x" {
+				xSpec = sp
+				break
+			}
+		}
+		if !xSpec.newMissing || xSpec.worktree() {
+			t.Fatalf("deleted x spec should set newMissing and not be worktree: %+v", xSpec)
+		}
+		a.openDiff(&a.workspaces[0], xSpec, specs2, true)
+		until(t, tt, "deleted x diff", func() bool {
+			return v.cur != nil && v.cur.diff != nil && v.cur.diff.rel == "x" && v.cur.kind == docDiff
+		})
+		if gotOld, gotNew := v.cur.diff.state.Old.String(), v.cur.diff.state.New.String(); gotOld != "old x file\n" || gotNew != "" {
+			t.Fatalf("file-to-dir deleted diff wrong: old=%q new=%q", gotOld, gotNew)
+		}
+
+		// 3) 同路径（dup.txt）同时出现在已跟踪和未跟踪树里：路径下拉菜单只勾当前项且文案有区分
+		var dupTrackedSpec diffSpec
+		for _, sp := range specs2 {
+			if sp.rel == "dup.txt" && sp.newRev == s2Orig.Hash {
+				dupTrackedSpec = sp
+				break
+			}
+		}
+		a.openDiff(&a.workspaces[0], dupTrackedSpec, specs2, true)
+		until(t, tt, "dup tracked diff", func() bool {
+			return v.cur != nil && v.cur.diff != nil && v.cur.diff.rel == "dup.txt" && v.cur.kind == docDiff
+		})
+		if err := tt.Click("切换文件"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if !tt.HasText("✓ dup.txt") || !tt.HasText("dup.txt (未跟踪)") || tt.HasText("✓ dup.txt (未跟踪)") {
+			t.Fatalf("diff file menu did not distinguish duplicate path: %v", tt.Texts())
+		}
+		tt.Key(0, ui.KeyEscape)
+		tt.Frame()
+
+		// 4) 重复 OID（s1Dup 与 s1Orig 同 Hash 不同 Ref）：选中 s1Orig（最后一条）后按 ↑ 移到 s2Orig，而不是跳回 s1Dup 的上一条 s1b
+		if s1Dup.Hash != s1Orig.Hash || s1Dup.Ref == s1Orig.Ref {
+			t.Fatalf("expected duplicate OID rows: %+v %+v", s1Dup, s1Orig)
+		}
+		if err := tt.Click(s1Orig.Message); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if v.ch.stash == nil || v.ch.stash.stash.Ref != s1Orig.Ref {
+			t.Fatalf("selected ref = %+v, want %s", v.ch.stash, s1Orig.Ref)
+		}
+		tt.Key(0, ui.KeyUp)
+		tt.Frame()
+		if v.ch.stash == nil || v.ch.stash.stash.Ref != s2Orig.Ref {
+			t.Fatalf("KeyUp on duplicate OID moved to %+v, want %s", v.ch.stash, s2Orig.Ref)
+		}
+	})
+
+	t.Run("multi-repo-autostash-banner", func(t *testing.T) {
+		a := previewApp(t)
+		root := multiRepoWorkspace(t, a)
+		extRoot := filepath.Join(root, "ext")
+		if err := os.WriteFile(filepath.Join(extRoot, "ext.txt"), []byte("stashed in ext\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitRun(t, extRoot, "stash", "push", "--include-untracked", "-q", "-m", "ext-auto")
+		extHash := strings.TrimSpace(gitRun(t, extRoot, "rev-parse", "stash@{0}"))
+
+		w := &a.workspaces[0]
+		tt := newTester(a.build, 1200, 760)
+		v := a.openFilesPanel(w, sideChanges)
+		until(t, tt, "multi-repo scanned", func() bool {
+			if !v.repos.scanned || len(v.repos.list) < 2 {
+				return false
+			}
+			for _, g := range v.repos.list {
+				if g.status == nil {
+					return false
+				}
+			}
+			return true
+		})
+		ext := v.repoAt(extRoot)
+		if ext == nil {
+			t.Fatal("missing ext repo")
+		}
+		// 让当前仓库保持在主仓库，在 ext 上挂 autostash 横幅
+		ext.stashes, _ = gitx.Stashes(t.Context(), extRoot)
+		ext.rows = changeRows(ext, ext.status, ext.stashes)
+		ext.autostash = extHash
+		if v.git == ext {
+			for _, r := range v.repos.list {
+				if r != ext {
+					a.useRepo(v, r)
+					break
+				}
+			}
+		}
+		tt.Frame()
+		if err := tt.Click("查看储藏"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if v.git != ext || v.ch.tab != 1 || v.ch.stash == nil || v.ch.stash.repo != ext.repo || v.ch.stash.stash.Hash != extHash {
+			t.Fatalf("multi-repo autostash view lost selection: git=%v tab=%d stash=%+v", v.git.repo, v.ch.tab, v.ch.stash)
+		}
+		until(t, tt, "ext stash detail loaded", func() bool { return v.ch.stash != nil && v.ch.stash.loaded })
+		// 切回主仓库应立即清理 ext 的储藏详情
+		for _, r := range v.repos.list {
+			if r != ext {
+				a.useRepo(v, r)
+				break
+			}
+		}
+		if v.ch.stash != nil {
+			t.Fatal("useRepo should clear previous repo stash detail")
+		}
+	})
 }
 
 // 分支比较上下两栏默认各一半，拖中间的分隔条调比例，松手写进 ui.json。

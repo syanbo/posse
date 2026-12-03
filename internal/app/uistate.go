@@ -45,6 +45,7 @@ type uiState struct {
 	PushListWidth        float32                    `json:"pushListWidth,omitempty"`        // 推送对话框里提交列表的宽度，0 表示默认
 	GitInTabBar          bool                       `json:"gitInTabBar,omitempty"`          // 分支按钮和 Git 日志开关放在标签栏右端（原来的位置），默认在底部状态栏左端
 	CompareSplit         float32                    `json:"compareSplit,omitempty"`         // 分支比较上一栏占的比例，0 表示各一半
+	StashSplit           float32                    `json:"stashSplit,omitempty"`           // 储藏分页上方储藏列表占的比例，0 表示各一半
 	DiffSplit            float32                    `json:"diffSplit,omitempty"`            // diff 左右对照时旧版一侧占的比例，0 表示各一半
 	LogRefsWidth         float32                    `json:"logRefsWidth,omitempty"`         // 日志左边分支树的宽度，0 表示默认
 	LogDetailWidth       float32                    `json:"logDetailWidth,omitempty"`       // 日志、逐行追溯右边提交详情的宽度，0 表示默认

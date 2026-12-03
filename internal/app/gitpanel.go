@@ -57,6 +57,8 @@ func (a *app) changesView(c *ui.Context, w *workspace, v *filesView) {
 			a.autostashBanner(c, v, r)
 		}
 	}
+	// autostashBanner 里的“查看储藏”可能切换了当前仓库，这里重新对齐 v.git。
+	g = v.git
 	// 分页：提交看文件改动和提交框，储藏看 stash（照 WebStorm 的"储藏"标签）
 	var files, stashes []changeRow
 	for _, r := range g.rows {
@@ -99,23 +101,19 @@ func (a *app) changesView(c *ui.Context, w *workspace, v *filesView) {
 			}
 		}
 	})
-	rows, list, empty := files, &ch.list, L(c).GitNoChanges()
 	if ch.tab == 1 {
-		rows, list, empty = stashes, &ch.stashLst, L(c).GitNoStashes()
-	}
-	if len(rows) == 0 {
+		a.stashTabView(c, w, v, g, stashes)
+	} else if len(files) == 0 {
 		ui.Column(c).Grow(1).Children(func() {
-			ui.Text(c, empty).FontSize(fsSmall).TextColor(t.TextMuted).Padding(12, 16)
+			ui.Text(c, L(c).GitNoChanges()).FontSize(fsSmall).TextColor(t.TextMuted).Padding(12, 16)
 		})
 	} else {
-		list.Key = func(i int) any {
-			r := rows[i]
+		ch.list.Key = func(i int) any {
+			r := files[i]
 			return [6]any{r.g.repo, r.repo, r.group, r.header, r.dir, r.entry.Path + r.stash.Ref + r.path}
 		}
-		ui.List(c, list, len(rows), func(i int) { a.changeRow(c, w, v, rows[i]) }).Grow(1).Padding(0, 0, 8, 0)
-		if ch.tab == 0 {
-			a.changesKeys(c, w, v, rows)
-		}
+		ui.List(c, &ch.list, len(files), func(i int) { a.changeRow(c, w, v, files[i]) }).Grow(1).Padding(0, 0, 8, 0)
+		a.changesKeys(c, w, v, files)
 	}
 	// ⌘K 时在储藏分页上：切回提交分页，提交框才在
 	if ch.focusMsg {
@@ -470,9 +468,10 @@ func (a *app) stashRow(c *ui.Context, v *filesView, g *gitState, s gitx.Stash) {
 	if head := g.status.Head; s.Branch != "" && head != "" && s.Branch != head {
 		other = s.Branch
 	}
+	selected := v.ch.stash != nil && v.ch.stash.repo == g.repo && v.ch.stash.stash.Hash == s.Hash && v.ch.stash.stash.Ref == s.Ref
 	row := ui.Row(c.Key("stash:"+g.repo+":"+s.Hash+":"+s.Ref)).Height(sz(28)).Margin(2, 6, 0, 6).Padding(0, 8, 0, 12).Gap(6).Radius(rRow).
 		AlignItems(ui.Center).Role(ui.RoleButton).Label(s.Message)
-	selectedBg(c, row, false)
+	selectedBg(c, row, selected)
 	row.Children(func() {
 		ui.Icon(c, iconShelve).FontSize(fsBody).TextColor(t.TextMuted).Shrink(0)
 		ui.Text(c, stashTitle(s.Message)).FontSize(fsBody).SingleLine().Shrink(1).Grow(1).Tooltip(s.Message)
@@ -481,16 +480,20 @@ func (a *app) stashRow(c *ui.Context, v *filesView, g *gitState, s gitx.Stash) {
 		}
 		ui.Text(c, ago(L(c), s.When)).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
 	})
+	if row.Clicked() {
+		a.selectStash(v, g, s)
+		v.ch.stashLst.Focus(c)
+	}
 	if !a.pathsControls() {
 		return
 	}
 	owner := a.stashOwner(v, other)
-	menuButton(c, row, func(m *popMenu) {
+	contextMenu(c, row, func(m *popMenu) {
 		if owner != nil && m.Item(lm.GitSwitchToWorkspace(a.workspaceTitle(lm, owner))).Chosen() {
 			a.selected, a.revealSel = owner.ID, true
 			a.openFilesPanel(owner, sideChanges).ch.tab = 1
 		}
-		// 照 WebStorm 储藏标签的右键：弹出（取回并删掉）、应用（储藏留着）、删除
+		// 照 IDEA / WebStorm 储藏标签的右键：弹出（取回并删掉）、应用（储藏留着）、删除
 		if m.Item(lm.GitStashPop()).Chosen() {
 			a.stashTake(lm, v, g, s, rpc.GitStashPop, lm.GitStashPopOperation(), other, owner)
 		}
@@ -645,6 +648,9 @@ func (a *app) autostashBanner(c *ui.Context, v *filesView, g *gitState) {
 			if pressable(textButton(c, L(c).GitViewStash())).Clicked() {
 				a.useRepo(v, g)
 				v.ch.tab = 1
+				if idx := slices.IndexFunc(g.stashes, func(s gitx.Stash) bool { return s.Hash == hash }); idx >= 0 {
+					a.selectStash(v, g, g.stashes[idx])
+				}
 			}
 		})
 	})
@@ -936,10 +942,25 @@ func (a *app) diffBar(c *ui.Context, w *workspace, v *filesView, d *fileDoc) {
 			}
 		})
 		if len(group) > 1 {
+			relCount := map[string]int{}
+			for _, s := range group {
+				relCount[s.rel]++
+			}
+			lm := L(c)
 			menuButton(c, path, func(m *popMenu) {
 				for _, s := range group {
 					label := gitDiffPath(s.orig, s.rel)
-					if s.rel == df.rel {
+					if relCount[s.rel] > 1 {
+						switch {
+						case s.newMissing:
+							label += " (" + lm.GitDeleted() + ")"
+						case s.stashHash != "" && s.oldRev == "" && s.newRev != s.stashHash:
+							label += " (" + lm.GitUnversioned() + ")"
+						case s.oldRev == "":
+							label += " (" + lm.GitNewFile() + ")"
+						}
+					}
+					if s.rel == df.rel && s.oldRev == df.oldRev && s.newRev == df.newRev && s.newMissing == df.newMissing && s.stashHash == df.stashHash {
 						label = "✓ " + label
 					}
 					it := m.Item(label)

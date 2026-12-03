@@ -278,17 +278,21 @@ func (a *app) loadHead(v *filesView, d *fileDoc) {
 
 // --- diff 标签页
 
-// diffSpec 说明一个 diff 比较哪两个版本的哪个文件。版本的写法：newRev 为空是工作区，
-// 其余是提交或分支；oldRev 为空表示旧的一边没有这个文件（新文件、根提交）。路径相对仓库根目录。
+// diffSpec 说明一个 diff 比较哪两个版本的哪个文件。版本的写法：newRev 为空且 newMissing 为假是工作区，
+// 其余是提交或分支；oldRev 为空表示旧的一边没有这个文件（新文件、根提交）；
+// newMissing 为真表示新的一边缺失（如储藏里删除了被同名目录替代的文件），保留 newRev 供标签显示且不读新侧。
+// 路径相对仓库根目录。
 type diffSpec struct {
 	worktreeBase   *worktreeBaseline
 	root           string // 仓库根目录；为空时 openDiff 填上当前仓库
 	rel, orig      string // 重命名时 orig 是旧路径
 	oldRev, newRev string
+	newMissing     bool   // 新侧明确缺失（只读删除），不按工作区或树对象读取
+	stashHash      string // 所属主储藏 OID，区分共享第三父（stash^3）的不同储藏
 	label          string // 标签页上的补充说明，为空时按版本推断
 }
 
-func (s diffSpec) worktree() bool { return s.newRev == "" }
+func (s diffSpec) worktree() bool { return s.newRev == "" && !s.newMissing }
 
 // abs 是文件的绝对路径。
 func (s diffSpec) abs() string { return filepath.Join(s.root, filepath.FromSlash(s.rel)) }
@@ -400,6 +404,12 @@ func shortRev(m locales.Messages, rev string) string {
 
 func diffKey(abs string, s diffSpec) string {
 	key := "diff:" + s.oldRev + ".." + s.newRev + ":" + abs
+	if s.newMissing {
+		key += ":deleted"
+	}
+	if s.stashHash != "" {
+		key += "#stash:" + s.stashHash
+	}
 	if s.worktreeBase != nil {
 		key += "@" + s.worktreeBase.baseline
 	}
@@ -430,6 +440,13 @@ func (a *app) openDiff(w *workspace, s diffSpec, siblings []diffSpec, first bool
 		}
 		v.cur = d
 		if d.path == key && (s.worktreeBase == nil || d.diff.compareErr == "") {
+			// 同内容复用时同步最新文件组和标签，避免 reflog 顺移或共享父提交串组
+			if siblings != nil {
+				d.diff.siblings = siblings
+			}
+			if s.label != "" {
+				d.diff.label = s.label
+			}
 			return
 		}
 		df.state.Layout, df.state.IgnoreWhitespace = d.diff.state.Layout, d.diff.state.IgnoreWhitespace
@@ -563,7 +580,7 @@ func clampHunk(df *diffDoc) {
 
 // loadDiff 在后台读两边的内容。
 func (a *app) loadDiff(v *filesView, d *fileDoc) {
-	if a.remoteHost() || v.push != nil && v.push.remote && v.push.detail == d {
+	if a.remoteHost() || v.push != nil && v.push.remote && v.push.detail == d || d.diff != nil && d.diff.stashHash != "" && a.stashUseTarget(v, v.repoAt(d.diff.root)) {
 		a.loadTargetDiff(v, d)
 		return
 	}
@@ -591,6 +608,8 @@ func (a *app) loadDiff(v *filesView, d *fileDoc) {
 		var stamp files.Stamp
 		if err == nil {
 			switch {
+			case spec.newMissing:
+				nw, newExists = nil, false
 			case spec.worktree():
 				abs := filepath.Join(root, filepath.FromSlash(spec.rel))
 				stamp = files.StatFile(abs)
@@ -709,7 +728,9 @@ func (a *app) stepDiff(m locales.Messages, w *workspace, v *filesView, d *fileDo
 		return
 	}
 	list := diffGroup(v, df)
-	i := slices.IndexFunc(list, func(s diffSpec) bool { return s.rel == df.rel && s.oldRev == df.oldRev && s.newRev == df.newRev })
+	i := slices.IndexFunc(list, func(s diffSpec) bool {
+		return s.rel == df.rel && s.oldRev == df.oldRev && s.newRev == df.newRev && s.newMissing == df.newMissing && s.stashHash == df.stashHash
+	})
 	if j := i + dir; i >= 0 && j >= 0 && j < len(list) {
 		a.openDiff(w, list[j], df.siblings, dir > 0)
 		return

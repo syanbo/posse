@@ -632,6 +632,53 @@ func StashDropHash(ctx context.Context, dir, hash string) error {
 	return errors.New("this stash no longer exists")
 }
 
+// StashDetail 是一条储藏里的文件改动：Tracked 对比第一个父提交 Base（stash^1），
+// Untracked 来自第三个父提交 UntrackedRev（stash^3，--include-untracked 存下的未跟踪文件根提交）。
+type StashDetail struct {
+	Base         string
+	UntrackedRev string
+	Tracked      []FileChange
+	Untracked    []FileChange
+}
+
+// StashFiles 读取一条储藏的已跟踪和未跟踪改动。
+// 不能用 diff-tree -m --first-parent：stash 是多父提交，-m 会把与索引、未跟踪父提交的差异一起输出。
+func StashFiles(ctx context.Context, dir, hash string) (StashDetail, error) {
+	out, err := runRaw(ctx, dir, nil, nil, "rev-list", "--parents", "--no-walk", hash, "--")
+	if err != nil {
+		return StashDetail{}, err
+	}
+	fields := strings.Fields(string(out))
+	if len(fields) == 0 {
+		return StashDetail{}, errors.New("this stash no longer exists")
+	}
+	detail := StashDetail{}
+	if len(fields) >= 2 {
+		detail.Base = fields[1]
+	}
+	if len(fields) >= 4 {
+		detail.UntrackedRev = fields[3]
+	}
+	args := []string{"diff-tree", "--no-ext-diff", "--no-textconv", "-r", "--root", "--no-commit-id", "--name-status", "-z", "--find-renames"}
+	if detail.Base != "" {
+		args = append(args, detail.Base)
+	}
+	args = append(args, hash, "--")
+	tracked, err := runRaw(ctx, dir, nil, nil, args...)
+	if err != nil {
+		return StashDetail{}, err
+	}
+	detail.Tracked = parseNameStatus(tracked)
+	if detail.UntrackedRev != "" {
+		untracked, err := runRaw(ctx, dir, nil, nil, "diff-tree", "--no-ext-diff", "--no-textconv", "-r", "--root", "--no-commit-id", "--name-status", "-z", "--find-renames", detail.UntrackedRev, "--")
+		if err != nil {
+			return StashDetail{}, err
+		}
+		detail.Untracked = parseNameStatus(untracked)
+	}
+	return detail, nil
+}
+
 // DeleteLocalBranch 是界面删本地分支：报错只留 git 自己的话（没有命令前缀和 hint 行），没合并时 NotMerged 认得出。
 // 常驻进程删工作区的分支仍用 DeleteBranch。
 func DeleteLocalBranch(ctx context.Context, dir, name string, force bool) error {

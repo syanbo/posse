@@ -475,6 +475,8 @@ type app struct {
 	sidebarShown    float32         // 侧栏滑进滑出的进度，1 是完全展开
 	resizingLog     bool            // 正在拖 Git 日志浮层的上边缘，松手时写 ui.json
 	resizingCompare bool            // 正在拖分支比较两栏之间的分隔条，松手时写 ui.json
+	resizingStash   bool            // 正在拖储藏分页上下两栏之间的分隔条，松手时写 ui.json
+	stashGripDrawn  bool            // 上一帧画了储藏分隔条；消失时兜底结束拖动并保存 ui.json
 	rollback        rollbackDlg
 	rollbackBox     dialogBox  // 回滚对话框拖到的位置、拉伸过的尺寸
 	rollbackDiffBox dialogBox  // 回滚对话框里点开的 diff 浮窗的

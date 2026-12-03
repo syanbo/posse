@@ -2,7 +2,10 @@ package app
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"github.com/egoist/mygo/ui"
 	"os"
 	"path/filepath"
@@ -97,8 +100,188 @@ func TestTargetGitStashViewer(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("saved changes") || tt.HasText(locales.In("zh-Hans").GitStashPop()) || tt.HasText(locales.In("zh-Hans").GitStashApply()) || tt.HasText(locales.In("zh-Hans").GitStashDeleteEllipsis()) || calls.Load() != 0 || a.err != "" || a.confirmDo != nil || a.promptDlg != nil {
+	if err := tt.RightClick(s.Message); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("saved changes") || tt.HasText(locales.In("zh-Hans").GitStashPop()) || tt.HasText(locales.In("zh-Hans").GitStashApply()) || tt.HasText(locales.In("zh-Hans").GitStashDeleteEllipsis()) || tt.HasText(locales.In("zh-Hans").CommonDeleteEllipsis()) || calls.Load() != 0 || a.err != "" || a.confirmDo != nil || a.promptDlg != nil {
 		t.Fatal("viewer invoked stash", tt.Texts(), a.err)
+	}
+}
+
+func testBlobOID(data []byte) string {
+	h := sha1.New()
+	fmt.Fprintf(h, "blob %d\x00", len(data))
+	h.Write(data)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func TestTargetGitStashDetail(t *testing.T) {
+	baseOID := strings.Repeat("1", 40)
+	indexOID := strings.Repeat("2", 40)
+	untrackedOID := strings.Repeat("3", 40)
+	stashOID := strings.Repeat("c", 40)
+	oldData := []byte("old\n")
+	oldBlobOID := testBlobOID(oldData)
+	a, f, v := stashAppFixture(t, false, func(p rpc.GitStashParams) (any, error) {
+		t.Error("unexpected stash write")
+		return nil, nil
+	})
+	var secondEntered, releaseSecond chan struct{}
+	var secondFinished atomic.Bool
+	var fileCalls atomic.Int32
+	f.mu.Lock()
+	normal := f.desktopCall
+	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
+		switch p.Method {
+		case "git.commitFiles":
+			var q rpc.GitCommitFilesParams
+			if err := json.Unmarshal(p.Params, &q); err != nil {
+				return nil, err
+			}
+			switch q.Hash {
+			case stashOID:
+				return rpc.GitCommitFilesResult{
+					Identity: q.Expected,
+					Commit:   gitx.CommitInfo{Hash: stashOID, Parents: []string{baseOID, indexOID, untrackedOID}},
+					DiffBase: baseOID,
+					Files:    []gitx.FileChange{{Path: "src/app.go", Status: 'M'}, {Path: "x", Status: 'D'}},
+				}, nil
+			case untrackedOID:
+				if secondEntered != nil {
+					close(secondEntered)
+					<-releaseSecond
+					secondFinished.Store(true)
+				}
+				return rpc.GitCommitFilesResult{
+					Identity: q.Expected,
+					Commit:   gitx.CommitInfo{Hash: untrackedOID},
+					Files:    []gitx.FileChange{{Path: "shell/reinforce.sh", Status: 'A'}},
+				}, nil
+			}
+		case "git.file":
+			var q rpc.GitFileParams
+			if err := json.Unmarshal(p.Params, &q); err != nil {
+				return nil, err
+			}
+			fileCalls.Add(1)
+			if q.File == "x" && q.Revision == stashOID {
+				t.Errorf("deleted stash file should not read newRev %s", q.Revision)
+			}
+			return rpc.GitFileResult{
+				Identity: q.Expected,
+				File:     gitx.FileVersion{Source: q.Source, Revision: q.Revision, Commit: q.Revision, Path: q.File, OID: oldBlobOID, Size: int64(len(oldData))},
+			}, nil
+		case "git.blobRange":
+			var q rpc.GitBlobRangeParams
+			json.Unmarshal(p.Params, &q)
+			return rpc.GitBlobRangeResult{Identity: q.Expected, OID: q.OID, Size: int64(len(oldData)), Offset: q.Offset, Data: oldData, EOF: true}, nil
+		}
+		return normal(ctx, p)
+	}
+	f.mu.Unlock()
+
+	g := v.git
+	s := g.stashes[0]
+	a.selectStash(v, g, s)
+	pumpSaves(t, []*app{a}, func() bool { return v.ch.stash != nil && v.ch.stash.loaded })
+	sd := v.ch.stash
+	if sd.base != baseOID || sd.untrackedRev != untrackedOID || len(sd.tracked) != 2 || sd.tracked[0].Path != "src/app.go" || len(sd.untracked) != 1 || sd.untracked[0].Path != "shell/reinforce.sh" {
+		t.Fatalf("unexpected target stash detail: %+v", sd)
+	}
+	specs := sd.diffSpecs()
+	if len(specs) != 3 || specs[0].oldRev != baseOID || specs[0].newRev != stashOID || !specs[1].newMissing || specs[2].oldRev != "" || specs[2].newRev != untrackedOID || specs[2].stashHash != stashOID {
+		t.Fatalf("unexpected target stash diff specs: %+v", specs)
+	}
+	// 删除项走目标读取时只读旧侧，不读新侧（避免文件转目录时触发 ErrFileNotBlob）
+	a.openDiff(&a.workspaces[0], specs[1], specs, true)
+	pumpSaves(t, []*app{a}, func() bool { return v.cur != nil && v.cur.diff != nil && v.cur.diff.loaded })
+	if fileCalls.Load() != 1 || v.cur.diff.state.Old.String() != "old\n" || v.cur.diff.state.New.String() != "" {
+		t.Fatalf("unexpected target deleted diff: calls=%d kind=%v err=%q", fileCalls.Load(), v.cur.kind, v.cur.err)
+	}
+
+	// 验证在途第二个 git.commitFiles（stash^3）会在 cancelGitReads 时立即取消并丢弃迟到的旧回复
+	v.ch.clearStash()
+	secondEntered, releaseSecond = make(chan struct{}), make(chan struct{})
+	a.selectStash(v, g, s)
+	waitConnectionEvent(t, secondEntered)
+	staleSD := v.ch.stash
+	oldSeq := staleSD.read.seq
+	v.cancelGitReads()
+	if v.ch.stash != nil || staleSD.read.seq == oldSeq || staleSD.loading {
+		t.Fatalf("cancelGitReads did not stop in-flight stash detail: stash=%v seq=%d/%d loading=%v", v.ch.stash, staleSD.read.seq, oldSeq, staleSD.loading)
+	}
+	close(releaseSecond)
+	pumpSaves(t, []*app{a}, func() bool { return secondFinished.Load() })
+	if v.ch.stash != nil || staleSD.loaded || len(staleSD.untracked) != 0 {
+		t.Fatalf("stale second git.commitFiles reply was not discarded: stash=%v loaded=%v untracked=%+v", v.ch.stash, staleSD.loaded, staleSD.untracked)
+	}
+}
+
+func TestLocalDesktopStashDetailTargetRead(t *testing.T) {
+	a, f := localDesktopFixture(t)
+	connectLocalDesktop(t, a)
+	v, _, _ := localDesktopRepo(t, a, f)
+	baseOID := strings.Repeat("1", 40)
+	indexOID := strings.Repeat("2", 40)
+	untrackedOID := strings.Repeat("3", 40)
+	stashOID := strings.Repeat("d", 40)
+	hiData := []byte("hi\n")
+	hiBlobOID := testBlobOID(hiData)
+	a.scanRepos(v)
+	pumpSaves(t, []*app{a}, func() bool { return v.repos.scanned && !v.repos.scanning })
+	g := v.git
+	g.stashes = []gitx.Stash{{Ref: "stash@{0}", Hash: stashOID, Message: "On main: local target stash", Branch: "main", When: time.Now()}}
+
+	var commitCalls, fileCalls atomic.Int32
+	f.mu.Lock()
+	normal := f.desktopCall
+	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
+		switch p.Method {
+		case "git.commitFiles":
+			commitCalls.Add(1)
+			var q rpc.GitCommitFilesParams
+			json.Unmarshal(p.Params, &q)
+			if q.Hash == stashOID {
+				return rpc.GitCommitFilesResult{
+					Identity: q.Expected,
+					Commit:   gitx.CommitInfo{Hash: stashOID, Parents: []string{baseOID, indexOID, untrackedOID}},
+					DiffBase: baseOID,
+					Files:    []gitx.FileChange{{Path: "main.go", Status: 'M'}},
+				}, nil
+			}
+			return rpc.GitCommitFilesResult{
+				Identity: q.Expected,
+				Commit:   gitx.CommitInfo{Hash: untrackedOID},
+				Files:    []gitx.FileChange{{Path: "new.txt", Status: 'A'}},
+			}, nil
+		case "git.file":
+			fileCalls.Add(1)
+			var q rpc.GitFileParams
+			json.Unmarshal(p.Params, &q)
+			return rpc.GitFileResult{
+				Identity: q.Expected,
+				File:     gitx.FileVersion{Source: q.Source, Revision: q.Revision, Commit: q.Revision, Path: q.File, OID: hiBlobOID, Size: int64(len(hiData))},
+			}, nil
+		case "git.blobRange":
+			var q rpc.GitBlobRangeParams
+			json.Unmarshal(p.Params, &q)
+			return rpc.GitBlobRangeResult{Identity: q.Expected, OID: q.OID, Size: int64(len(hiData)), Offset: q.Offset, Data: hiData, EOF: true}, nil
+		}
+		return normal(ctx, p)
+	}
+	f.mu.Unlock()
+
+	a.selectStash(v, g, g.stashes[0])
+	pumpSaves(t, []*app{a}, func() bool { return v.ch.stash != nil && v.ch.stash.loaded })
+	if commitCalls.Load() != 2 || len(v.ch.stash.tracked) != 1 || len(v.ch.stash.untracked) != 1 {
+		t.Fatalf("local desktop should read stash via git.commitFiles: calls=%d stash=%+v", commitCalls.Load(), v.ch.stash)
+	}
+	specs := v.ch.stash.diffSpecs()
+	a.openDiff(&a.workspaces[0], specs[0], specs, true)
+	pumpSaves(t, []*app{a}, func() bool { return v.cur != nil && v.cur.diff != nil && v.cur.diff.loaded })
+	if fileCalls.Load() != 2 {
+		t.Fatalf("local desktop stash diff should read blobs via git.file: calls=%d", fileCalls.Load())
 	}
 }
 
@@ -353,6 +536,39 @@ func TestPreviewTargetGitStash(t *testing.T) {
 			}
 			savePNG(t, tt, "git-stash-"+map[bool]string{true: "control", false: "viewer"}[controlled]+map[bool]string{true: "-dark", false: "-light"}[dark]+".png")
 		}
+	}
+}
+
+func TestPreviewStashDetail(t *testing.T) {
+	if os.Getenv("POSSE_PREVIEW_DIR") == "" {
+		t.Skip("set POSSE_PREVIEW_DIR to render previews")
+	}
+	for _, dark := range []bool{false, true} {
+		a := previewApp(t)
+		root := gitWorkspace(t, a)
+		if err := os.MkdirAll(filepath.Join(root, "shell"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "shell", "mpaas_reinforce.sh"), []byte("#!/bin/sh\necho reinforce\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitRun(t, root, "stash", "push", "--include-untracked", "-q", "-m", "mpaas")
+		if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("audio draft\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitRun(t, root, "stash", "push", "--include-untracked", "-q", "-m", "录音")
+		tt := newTester(a.build, 1200, 760)
+		v := openChanges(t, a, tt)
+		v.ch.tab = 1
+		until(t, tt, "stashes", func() bool { return len(v.git.stashes) == 2 })
+		a.selectStash(v, v.git, v.git.stashes[1])
+		until(t, tt, "stash detail", func() bool { return v.ch.stash != nil && v.ch.stash.loaded })
+		specs := v.ch.stash.diffSpecs()
+		a.openDiff(&a.workspaces[0], specs[0], specs, true)
+		until(t, tt, "diff", func() bool { return v.cur != nil && v.cur.kind == docDiff && v.cur.diff.jumped })
+		v.poll.at, v.git.poll.at = time.Now().Add(time.Hour), time.Now().Add(time.Hour)
+		pt := newPreviewTester(a, dark)
+		savePNG(t, pt, "git-stash-detail-"+map[bool]string{true: "dark", false: "light"}[dark]+".png")
 	}
 }
 

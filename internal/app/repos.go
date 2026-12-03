@@ -299,6 +299,9 @@ func (a *app) useRepo(v *filesView, g *gitState) {
 		return
 	}
 	v.git = g
+	if v.ch.stash != nil && v.ch.stash.repo != g.repo {
+		v.ch.clearStash()
+	}
 	if g.repo != "" && !g.poll.busy {
 		g.poll.at = time.Time{}
 	}
@@ -733,10 +736,23 @@ type changesPage struct {
 	list     ui.ListState
 	tab      int // 0 提交（文件改动），1 储藏（git stash），照 WebStorm 的提交工具窗口
 	stashLst ui.ListState
+	stash    *stashDetailView // 储藏分页当前选中储藏的下方改动视图，nil 表示未展开
 	message  string
 	amend    bool
 	amendMsg string // 勾"修改上一次提交"时自动填进来的信息
 	focusMsg bool   // 下一帧把焦点给提交信息（⌘K）
+}
+
+func (ch *changesPage) cancelStashRead() {
+	if ch.stash != nil {
+		ch.stash.read.stop()
+		ch.stash.loading = false
+	}
+}
+
+func (ch *changesPage) clearStash() {
+	ch.cancelStashRead()
+	ch.stash = nil
 }
 
 // multiRepo 报告工作区里找到了不止一个仓库：改动页按仓库分组，分支按钮、弹窗、日志可以换仓库。

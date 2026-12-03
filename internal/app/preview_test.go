@@ -276,6 +276,10 @@ func previewWorktree(t *testing.T, a *app, tab int) {
 	v := openChanges(t, a, tt)
 	until(t, tt, "base", func() bool { return trackOf(a, "w1") != nil && trackOf(a, "w1").baseOK })
 	v.ch.tab = tab
+	if tab == 1 && len(v.git.stashes) > 0 {
+		a.selectStash(v, v.git, v.git.stashes[0])
+		until(t, tt, "stash detail", func() bool { return v.ch.stash != nil && v.ch.stash.loaded })
+	}
 	v.poll.at, v.git.poll.at = time.Now().Add(time.Hour), time.Now().Add(time.Hour)
 	trackOf(a, "w1").poll.at = time.Now().Add(time.Hour)
 }

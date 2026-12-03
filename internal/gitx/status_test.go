@@ -183,6 +183,129 @@ func TestStashRoundTrip(t *testing.T) {
 	}
 }
 
+func TestStashFiles(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepo(t)
+	write(t, filepath.Join(dir, "del.txt"), "gone\n")
+	gitIn(t, dir, "add", "del.txt")
+	gitIn(t, dir, "commit", "-q", "-m", "add del")
+
+	// 1) 混合储藏：修改、删除、已暂存新增、子目录未跟踪
+	write(t, filepath.Join(dir, "a.txt"), "v2\n")
+	if err := os.Remove(filepath.Join(dir, "del.txt")); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "staged.txt"), "s1\n")
+	gitIn(t, dir, "add", "staged.txt")
+	write(t, filepath.Join(dir, "sub", "u.txt"), "u1\n")
+	if err := StashPush(ctx, dir, "mix"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2) 仅未跟踪文件
+	write(t, filepath.Join(dir, "only_u.txt"), "only\n")
+	if err := StashPush(ctx, dir, "only-u"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3) 仅已跟踪改动（不带 -u，只有 2 个父提交）
+	write(t, filepath.Join(dir, "a.txt"), "v3\n")
+	gitIn(t, dir, "stash", "push", "-q", "-m", "only-t")
+
+	list, err := Stashes(ctx, dir)
+	if err != nil || len(list) != 3 {
+		t.Fatalf("stashes = %+v, err = %v", list, err)
+	}
+
+	// stash@{0}: only-t
+	d0, err := StashFiles(ctx, dir, list[0].Hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d0.Base == "" || d0.UntrackedRev != "" || len(d0.Tracked) != 1 || d0.Tracked[0].Path != "a.txt" || d0.Tracked[0].Status != 'M' || len(d0.Untracked) != 0 {
+		t.Fatalf("only-t detail = %+v", d0)
+	}
+
+	// stash@{1}: only-u
+	d1, err := StashFiles(ctx, dir, list[1].Hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d1.Base == "" || d1.UntrackedRev == "" || len(d1.Tracked) != 0 || len(d1.Untracked) != 1 || d1.Untracked[0].Path != "only_u.txt" || d1.Untracked[0].Status != 'A' {
+		t.Fatalf("only-u detail = %+v", d1)
+	}
+	if b, err := Show(ctx, dir, d1.UntrackedRev, "only_u.txt"); err != nil || string(b) != "only\n" {
+		t.Fatalf("show untracked = %q %v", b, err)
+	}
+
+	// stash@{2}: mix
+	d2, err := StashFiles(ctx, dir, list[2].Hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d2.Base == "" || d2.UntrackedRev == "" || len(d2.Tracked) != 3 || len(d2.Untracked) != 1 || d2.Untracked[0].Path != "sub/u.txt" {
+		t.Fatalf("mix detail = %+v", d2)
+	}
+	gotTracked := map[string]byte{}
+	for _, f := range d2.Tracked {
+		gotTracked[f.Path] = f.Status
+	}
+	if gotTracked["a.txt"] != 'M' || gotTracked["del.txt"] != 'D' || gotTracked["staged.txt"] != 'A' {
+		t.Fatalf("mix tracked = %+v", gotTracked)
+	}
+	if b, err := Show(ctx, dir, d2.Base, "a.txt"); err != nil || string(b) != "one\ntwo\nthree\n" {
+		t.Fatalf("show base = %q %v", b, err)
+	}
+	if b, err := Show(ctx, dir, list[2].Hash, "a.txt"); err != nil || string(b) != "v2\n" {
+		t.Fatalf("show stash = %q %v", b, err)
+	}
+}
+
+func TestStashFilesEdgeCases(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepo(t)
+	write(t, filepath.Join(dir, "x"), "old file\n")
+	write(t, filepath.Join(dir, "old.txt"), "rename body line 1\nrename body line 2\n")
+	write(t, filepath.Join(dir, "same.txt"), "tracked v1\n")
+	gitIn(t, dir, "add", ".")
+	gitIn(t, dir, "commit", "-q", "-m", "setup edge cases")
+
+	// 文件变目录（D x + A x/y）、重命名（old.txt -> renamed.txt）、暂存删除后重建同名未跟踪文件（same.txt）
+	gitIn(t, dir, "rm", "-q", "x")
+	write(t, filepath.Join(dir, "x", "y"), "inside dir\n")
+	gitIn(t, dir, "add", "x/y")
+	gitIn(t, dir, "mv", "old.txt", "renamed.txt")
+	gitIn(t, dir, "rm", "--cached", "-q", "same.txt")
+	write(t, filepath.Join(dir, "same.txt"), "untracked v2\n")
+	if err := StashPush(ctx, dir, "edge"); err != nil {
+		t.Fatal(err)
+	}
+	list, err := Stashes(ctx, dir)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("stashes = %+v, err = %v", list, err)
+	}
+	d, err := StashFiles(ctx, dir, list[0].Hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracked := map[string]FileChange{}
+	for _, f := range d.Tracked {
+		tracked[f.Path] = f
+	}
+	if tracked["x"].Status != 'D' || tracked["x/y"].Status != 'A' {
+		t.Fatalf("file-to-dir tracked = %+v", tracked)
+	}
+	if tracked["renamed.txt"].Status != 'R' || tracked["renamed.txt"].Orig != "old.txt" {
+		t.Fatalf("rename tracked = %+v", tracked)
+	}
+	if tracked["same.txt"].Status != 'M' && tracked["same.txt"].Status != 'D' {
+		t.Fatalf("staged-delete tracked = %+v", tracked)
+	}
+	if len(d.Untracked) != 1 || d.Untracked[0].Path != "same.txt" || d.Untracked[0].Status != 'A' {
+		t.Fatalf("recreated untracked = %+v", d.Untracked)
+	}
+}
+
 func TestInProgressMerge(t *testing.T) {
 	ctx := context.Background()
 	dir := newRepo(t)

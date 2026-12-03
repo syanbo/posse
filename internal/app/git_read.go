@@ -55,6 +55,7 @@ func (v *filesView) cancelGitReads() {
 		v.push.cancelTargetPush()
 	}
 	v.cancelTargetLogs()
+	v.ch.clearStash()
 	v.repos.request = appRequest{}
 	v.repos.read.stop()
 	v.repos.scanning = false
@@ -149,6 +150,9 @@ func (a *app) scanTargetRepos(v *filesView) {
 						v.push.invalidateTargetPush()
 					}
 					v.cancelTargetLogs()
+					if v.ch.stash != nil && v.ch.stash.repo == g.repo {
+						v.ch.clearStash()
+					}
 					for _, d := range v.docs {
 						d.cancelGitContent()
 					}
@@ -183,6 +187,9 @@ func (a *app) targetGitIdentity(g *gitState, identity gitx.RepositoryIdentity) b
 		v.push.invalidateTargetPush()
 	}
 	v.cancelTargetLogs()
+	if v.ch.stash != nil && v.ch.stash.repo == g.repo {
+		v.ch.clearStash()
+	}
 	for _, d := range v.docs {
 		d.cancelGitContent()
 	}

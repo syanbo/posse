@@ -97,7 +97,14 @@ func targetRevision(ctx context.Context, r appRequest, root string, identity git
 }
 
 func (a *app) loadTargetDiff(v *filesView, d *fileDoc) {
-	if !a.targetGitSession(v) || d.diff == nil || !v.ownsGitContent(d) {
+	if d.diff == nil || !v.ownsGitContent(d) {
+		return
+	}
+	if a.remoteHost() {
+		if !a.targetGitSession(v) {
+			return
+		}
+	} else if !a.targetGitReady() || a.files[v.wsID] != v {
 		return
 	}
 	df := d.diff
@@ -128,7 +135,10 @@ func (a *app) loadTargetDiff(v *filesView, d *fileDoc) {
 		} else {
 			old, oldExists, err = targetRevision(ctx, r, spec.root, identity, spec.oldRev, oldPath)
 			if err == nil {
-				if spec.worktree() {
+				switch {
+				case spec.newMissing:
+					nw, newExists = nil, false
+				case spec.worktree():
 					nw, stamp, err = r.client.ReadResource(ctx, spec.root, spec.rel, files.MaxSize)
 					if os.IsNotExist(err) {
 						err, newExists, stamp = nil, false, files.Stamp{Missing: true}
@@ -137,7 +147,7 @@ func (a *app) loadTargetDiff(v *filesView, d *fileDoc) {
 					if err == nil {
 						_, err = r.client.GitFile(ctx, rpc.GitFileParams{Path: spec.root, Expected: identity, File: spec.rel, Source: gitx.FileCommit, Revision: "HEAD"})
 					}
-				} else {
+				default:
 					nw, newExists, err = targetRevision(ctx, r, spec.root, identity, spec.newRev, spec.rel)
 				}
 			}
