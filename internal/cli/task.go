@@ -418,6 +418,7 @@ func cmdTaskDone(e *env, args []string) error {
 	summary := fs.String("summary", "", "")
 	report := fs.String("report", "", "")
 	failed := fs.Bool("failed", false, "")
+	silent := fs.Bool("silent", false, "")
 	exec := fs.String("execution", "", "")
 	body := fs.String("body", "", "")
 	bodyFile := fs.String("body-file", "", "")
@@ -441,7 +442,7 @@ func cmdTaskDone(e *env, args []string) error {
 			*report = abs
 		}
 	}
-	params := map[string]any{"task": task, "caller": caller(), "summary": *summary, "report": *report, "failed": *failed, "execution": *exec, "body": *body}
+	params := map[string]any{"task": task, "caller": caller(), "summary": *summary, "report": *report, "failed": *failed, "silent": *silent, "execution": *exec, "body": *body}
 	var t taskInfo
 	return e.do("task.done", params, &t, func() {
 		fmt.Fprintf(e.out, "reported %s as %s\n", t.ID, t.Status)

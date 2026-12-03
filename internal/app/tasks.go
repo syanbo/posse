@@ -29,8 +29,8 @@ func (a *app) applyTasks(ts []taskInfo) {
 		key := fmt.Sprintf("%s:%d", t.Status, t.Questions)
 		prev, seen := a.lastTask[t.ID]
 		a.lastTask[t.ID] = key
-		// 讨论 worker 的问题和汇报由讨论发通知（跳到讨论），同一次汇报不发两次
-		if !seen || prev == key || t.Coordinator != "" || t.DiscussionID != "" {
+		// 讨论 worker 由讨论发通知，定时任务由定时收件箱统一通知，避免静默泄露或双弹通知
+		if !seen || prev == key || t.Coordinator != "" || t.DiscussionID != "" || t.ScheduleID != "" {
 			continue
 		}
 		var title string
@@ -111,7 +111,7 @@ func (a *app) indexTasks() {
 }
 
 func (a *app) openTask(id string) {
-	a.selected, a.revealSel = taskBoardID, true
+	a.selected, a.taskTab, a.revealSel = taskBoardID, 0, true
 	a.selectTask(id)
 }
 
@@ -360,10 +360,11 @@ func (a *app) viewDiff(t taskInfo) {
 func (a *app) taskSidebarItem(c *ui.Context) ui.Element {
 	t := c.Theme()
 	running, waiting := a.taskCounts()
+	schedUnread := a.scheduleUnreadCount()
 	var badge func()
-	if running > 0 || waiting > 0 {
+	if running > 0 || waiting > 0 || schedUnread > 0 {
 		badge = func() {
-			if waiting > 0 {
+			if waiting > 0 || schedUnread > 0 {
 				statusGlyph(c, agent.StatusWaiting, smallIcon())
 				return
 			}
@@ -382,6 +383,15 @@ func (a *app) taskSidebarItem(c *ui.Context) ui.Element {
 // --- 总览
 
 func (a *app) taskBoard(c *ui.Context) {
+	if !a.schedulesSupported() {
+		a.taskTab = 0
+	}
+	if a.taskTab == 1 {
+		a.setWantedTask("")
+		a.scheduleBoard(c)
+		return
+	}
+	a.setWantedSchedule("")
 	if a.taskHome {
 		a.setWantedTask("")
 	} else {
@@ -439,16 +449,47 @@ func (a *app) taskBoard(c *ui.Context) {
 	}
 }
 
-// taskSidebar 是任务页的模块侧栏：标题行带派发按钮，下面是任务列表。
+// taskSidebar 是任务页的模块侧栏：标题行带新建按钮，顶部分段切换「派发任务 | 定时任务」。
 func (a *app) taskSidebar(c *ui.Context) {
 	t, m := c.Theme(), L(c)
+	if !a.schedulesSupported() {
+		a.taskTab = 0
+	}
 	a.moduleHeader(c, a.moduleLabel(c, taskBoardID, m.TasksTitle()), func() {
 		if a.request().canWrite() {
-			if iconButton(c, iconPlus, m.TasksDispatchEllipsis()).Clicked() {
-				a.openDispatch()
+			if a.taskTab == 1 {
+				if iconButton(c, iconPlus, m.SchedNewEllipsis()).Clicked() {
+					a.openScheduleDialog(nil)
+				}
+			} else {
+				if iconButton(c, iconPlus, m.TasksDispatchEllipsis()).Clicked() {
+					a.openDispatch()
+				}
 			}
 		}
 	})
+	if a.schedulesSupported() {
+		ui.Box(c).Padding(4, 12, 8, 12).Children(func() {
+			// 左边定时任务、右边派发任务；taskTab 零值仍对应派发任务以兼容不支持 schedules.v1 的旧节点
+			seg := 1
+			if a.taskTab == 1 {
+				seg = 0
+			}
+			if segmentedBadges(c, &seg, m.TasksTitle(), []int{a.scheduleUnreadCount(), 0}, m.TasksTabSchedules(), m.TasksTabDispatched()) {
+				if seg == 0 {
+					a.taskTab = 1
+				} else {
+					a.taskTab = 0
+				}
+			}
+		})
+	}
+	if a.taskTab == 1 {
+		ui.Column(c).Grow(1).MinHeight(0).Focusable().FocusRing(false).Label(m.SchedList()).Children(func() {
+			a.scheduleSidebarList(c)
+		})
+		return
+	}
 	// 可以聚焦：点过列表后方向键归它，不被别处拿走（和历史页一样）
 	ui.Column(c).Grow(1).MinHeight(0).Focusable().FocusRing(false).Label(m.TasksList()).Children(func() {
 		if len(a.tasks) == 0 {

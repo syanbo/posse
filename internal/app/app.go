@@ -113,6 +113,7 @@ type workspace struct {
 type taskInfo struct {
 	ID, Title, Spec, Coordinator, WorkspaceID, Worker, Agent, Status, Summary, Report string
 	DiscussionID                                                                      string // 讨论成员的专用 worker：在讨论里追加，不在任务页
+	ScheduleID                                                                        string // 定时任务专属 worker：由定时收件箱统一通知
 	Workspace, WorkspaceKind, Branch, BaseRef                                         string
 	Repos                                                                             []wsRepo
 	CreatedAt                                                                         time.Time
@@ -320,6 +321,8 @@ type app struct {
 
 	// 任务总览
 	taskHome bool // 只要总览：不自动打开上次看的任务
+	taskTab  int  // 任务页顶部分段：0 派发任务，1 定时任务
+	sched    schedulesView
 	specMD   struct {
 		src    string
 		blocks []mdBlock
@@ -333,8 +336,9 @@ type app struct {
 	replyText     string
 	noteText      string
 	// wantTask 由界面线程写、轮询协程读：总览里正在看哪个任务
-	wantMu   sync.Mutex
-	wantTask string
+	wantMu    sync.Mutex
+	wantTask  string
+	wantSched string
 
 	history            historyView
 	usage              usageView                    // 右侧"技能与工具"面板
@@ -695,6 +699,8 @@ func Run(c *client.Client) error {
 				a.win.Update(func() { a.openTerminal(parts[1], parts[2]) })
 			case len(parts) == 2 && parts[0] == "posse-task":
 				a.win.Update(func() { a.openTask(parts[1]) })
+			case len(parts) == 3 && parts[0] == "posse-sched":
+				a.win.Update(func() { a.openSchedule(parts[1]) })
 			case len(parts) == 2 && parts[0] == "posse-disc":
 				a.win.Update(func() { a.openDiscussion(parts[1]) })
 			default:
@@ -812,23 +818,27 @@ func (a *app) connectLocal(ctx context.Context) {
 // pollResult 是一次轮询拿到的、界面要显示的数据。内存按界面显示的精度（MB）记，
 // 只有零头变了不算变化。
 type pollResult struct {
-	err        string
-	projects   []project
-	workspaces []workspace
-	tasks      []taskInfo
-	running    int
-	daemonMB   string
-	selfMB     string
-	totalMB    string
-	detail     *taskDetail
-	diff       *worktreeDiff
-	diffFor    string
-	daemonKB   int64
-	selfKB     int64
-	termKB     int64
-	awake      *awakeStatus
-	usage      *planStatus
-	daemonInfo daemonStatus // 版本、构建、pid、启动时间（设置页的"关于"用），连着的手机
+	err         string
+	projects    []project
+	workspaces  []workspace
+	tasks       []taskInfo
+	schedules   []scheduleInfo
+	schedOK     bool
+	schedDetail *scheduleDetail
+	schedUnsup  bool
+	running     int
+	daemonMB    string
+	selfMB      string
+	totalMB     string
+	detail      *taskDetail
+	diff        *worktreeDiff
+	diffFor     string
+	daemonKB    int64
+	selfKB      int64
+	termKB      int64
+	awake       *awakeStatus
+	usage       *planStatus
+	daemonInfo  daemonStatus // 版本、构建、pid、启动时间（设置页的"关于"用），连着的手机
 }
 
 func (a *app) refresh() {
@@ -893,6 +903,23 @@ func (a *app) refreshRequest(q appRequest) {
 	}
 	if err == nil {
 		err = q.invoke(ctx, "task.list", nil, &r.tasks)
+	}
+	if err == nil {
+		// 旧版常驻进程或精简 mock 不含 schedule.list 时静默降级隐藏入口；非 unknown 失败保留上一份列表不清空
+		if serr := q.invoke(ctx, "schedule.list", nil, &r.schedules); serr != nil {
+			var re *rpc.Error
+			if errors.As(serr, &re) && re.Code == rpc.CodeUnknown {
+				r.schedUnsup = true
+			}
+		} else {
+			r.schedOK = true
+			if sid := a.wantedSchedule(); sid != "" {
+				var sd scheduleDetail
+				if q.invoke(ctx, "schedule.show", map[string]any{"id": sid, "limit": 30}, &sd) == nil {
+					r.schedDetail = &sd
+				}
+			}
+		}
 	}
 	if err == nil {
 		a.pollGitTraceRequest(ctx, st.GitTraceSeq, q)
@@ -991,6 +1018,10 @@ func (a *app) refreshRequest(q appRequest) {
 		// apply 会就地排序，r 还要留给下次比较
 		a.apply(slices.Clone(r.projects), slices.Clone(r.workspaces))
 		a.applyTasks(r.tasks)
+		a.sched.unsupported = r.schedUnsup
+		if r.schedOK {
+			a.applySchedules(slices.Clone(r.schedules), r.schedDetail)
+		}
 		if r.detail != nil && r.detail.ID == a.taskSel {
 			a.detail = r.detail
 		}

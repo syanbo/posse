@@ -36706,3 +36706,917 @@ func ScreenSaverUnlockAction() string { return In(i18n.Locale()).ScreenSaverUnlo
 func (msgs Messages) ScreenSaverUnlockAction() string {
 	return Catalog.Format(msgs.locale, "screenSaverUnlockAction", nil)
 }
+
+// TasksTabDispatched says "Tasks"
+// in the language the app shows.
+//
+// Tasks sidebar segmented control: dispatched tasks tab.
+func TasksTabDispatched() string { return In(i18n.Locale()).TasksTabDispatched() }
+
+// TasksTabDispatched says "Tasks"
+// in the language of msgs.
+//
+// Tasks sidebar segmented control: dispatched tasks tab.
+func (msgs Messages) TasksTabDispatched() string {
+	return Catalog.Format(msgs.locale, "tasksTabDispatched", nil)
+}
+
+// TasksTabSchedules says "Schedules"
+// in the language the app shows.
+//
+// Tasks sidebar segmented control: scheduled background tasks tab.
+func TasksTabSchedules() string { return In(i18n.Locale()).TasksTabSchedules() }
+
+// TasksTabSchedules says "Schedules"
+// in the language of msgs.
+//
+// Tasks sidebar segmented control: scheduled background tasks tab.
+func (msgs Messages) TasksTabSchedules() string {
+	return Catalog.Format(msgs.locale, "tasksTabSchedules", nil)
+}
+
+// SchedTitle says "Scheduled Tasks"
+// in the language the app shows.
+//
+// Scheduled tasks overview title and empty card heading.
+func SchedTitle() string { return In(i18n.Locale()).SchedTitle() }
+
+// SchedTitle says "Scheduled Tasks"
+// in the language of msgs.
+//
+// Scheduled tasks overview title and empty card heading.
+func (msgs Messages) SchedTitle() string {
+	return Catalog.Format(msgs.locale, "schedTitle", nil)
+}
+
+// SchedList says "Scheduled Task List"
+// in the language the app shows.
+//
+// Accessibility label for the scheduled tasks list in the sidebar.
+func SchedList() string { return In(i18n.Locale()).SchedList() }
+
+// SchedList says "Scheduled Task List"
+// in the language of msgs.
+//
+// Accessibility label for the scheduled tasks list in the sidebar.
+func (msgs Messages) SchedList() string {
+	return Catalog.Format(msgs.locale, "schedList", nil)
+}
+
+// SchedNewEllipsis says "New Schedule…"
+// in the language the app shows.
+//
+// Tooltip and button to open the new scheduled task dialog.
+func SchedNewEllipsis() string { return In(i18n.Locale()).SchedNewEllipsis() }
+
+// SchedNewEllipsis says "New Schedule…"
+// in the language of msgs.
+//
+// Tooltip and button to open the new scheduled task dialog.
+func (msgs Messages) SchedNewEllipsis() string {
+	return Catalog.Format(msgs.locale, "schedNewEllipsis", nil)
+}
+
+// SchedNewTitle says "New Scheduled Task"
+// in the language the app shows.
+//
+// Dialog heading when creating a scheduled task.
+func SchedNewTitle() string { return In(i18n.Locale()).SchedNewTitle() }
+
+// SchedNewTitle says "New Scheduled Task"
+// in the language of msgs.
+//
+// Dialog heading when creating a scheduled task.
+func (msgs Messages) SchedNewTitle() string {
+	return Catalog.Format(msgs.locale, "schedNewTitle", nil)
+}
+
+// SchedEditTitle says "Edit Scheduled Task"
+// in the language the app shows.
+//
+// Dialog heading when editing a scheduled task.
+func SchedEditTitle() string { return In(i18n.Locale()).SchedEditTitle() }
+
+// SchedEditTitle says "Edit Scheduled Task"
+// in the language of msgs.
+//
+// Dialog heading when editing a scheduled task.
+func (msgs Messages) SchedEditTitle() string {
+	return Catalog.Format(msgs.locale, "schedEditTitle", nil)
+}
+
+// SchedEmptyTitle says "No Scheduled Tasks"
+// in the language the app shows.
+//
+// Empty state heading when no scheduled tasks exist.
+func SchedEmptyTitle() string { return In(i18n.Locale()).SchedEmptyTitle() }
+
+// SchedEmptyTitle says "No Scheduled Tasks"
+// in the language of msgs.
+//
+// Empty state heading when no scheduled tasks exist.
+func (msgs Messages) SchedEmptyTitle() string {
+	return Catalog.Format(msgs.locale, "schedEmptyTitle", nil)
+}
+
+// SchedEmptyBody says "Run recurring background checks in isolated git worktrees with zero-token prechecks, cross-run memory, and quiet inbo…"
+// in the language the app shows.
+//
+// Empty state description on the scheduled tasks page.
+func SchedEmptyBody() string { return In(i18n.Locale()).SchedEmptyBody() }
+
+// SchedEmptyBody says "Run recurring background checks in isolated git worktrees with zero-token prechecks, cross-run memory, and quiet inbo…"
+// in the language of msgs.
+//
+// Empty state description on the scheduled tasks page.
+func (msgs Messages) SchedEmptyBody() string {
+	return Catalog.Format(msgs.locale, "schedEmptyBody", nil)
+}
+
+// SchedHomeNote says "Select a scheduled task on the left to inspect its run inbox, memory, or trigger a test run."
+// in the language the app shows.
+//
+// Overview card body when schedules exist but none is selected.
+func SchedHomeNote() string { return In(i18n.Locale()).SchedHomeNote() }
+
+// SchedHomeNote says "Select a scheduled task on the left to inspect its run inbox, memory, or trigger a test run."
+// in the language of msgs.
+//
+// Overview card body when schedules exist but none is selected.
+func (msgs Messages) SchedHomeNote() string {
+	return Catalog.Format(msgs.locale, "schedHomeNote", nil)
+}
+
+// SchedStatusEnabled says "Enabled"
+// in the language the app shows.
+//
+// Badge label for an enabled scheduled task.
+func SchedStatusEnabled() string { return In(i18n.Locale()).SchedStatusEnabled() }
+
+// SchedStatusEnabled says "Enabled"
+// in the language of msgs.
+//
+// Badge label for an enabled scheduled task.
+func (msgs Messages) SchedStatusEnabled() string {
+	return Catalog.Format(msgs.locale, "schedStatusEnabled", nil)
+}
+
+// SchedStatusPaused says "Paused"
+// in the language the app shows.
+//
+// Badge label for a paused scheduled task.
+func SchedStatusPaused() string { return In(i18n.Locale()).SchedStatusPaused() }
+
+// SchedStatusPaused says "Paused"
+// in the language of msgs.
+//
+// Badge label for a paused scheduled task.
+func (msgs Messages) SchedStatusPaused() string {
+	return Catalog.Format(msgs.locale, "schedStatusPaused", nil)
+}
+
+// SchedEnable says "Enable"
+// in the language the app shows.
+//
+// Button to enable a paused scheduled task.
+func SchedEnable() string { return In(i18n.Locale()).SchedEnable() }
+
+// SchedEnable says "Enable"
+// in the language of msgs.
+//
+// Button to enable a paused scheduled task.
+func (msgs Messages) SchedEnable() string {
+	return Catalog.Format(msgs.locale, "schedEnable", nil)
+}
+
+// SchedPause says "Pause"
+// in the language the app shows.
+//
+// Button to pause an enabled scheduled task.
+func SchedPause() string { return In(i18n.Locale()).SchedPause() }
+
+// SchedPause says "Pause"
+// in the language of msgs.
+//
+// Button to pause an enabled scheduled task.
+func (msgs Messages) SchedPause() string {
+	return Catalog.Format(msgs.locale, "schedPause", nil)
+}
+
+// SchedRunNow says "Run Now"
+// in the language the app shows.
+//
+// Button to trigger a scheduled task immediately, bypassing precheck.
+func SchedRunNow() string { return In(i18n.Locale()).SchedRunNow() }
+
+// SchedRunNow says "Run Now"
+// in the language of msgs.
+//
+// Button to trigger a scheduled task immediately, bypassing precheck.
+func (msgs Messages) SchedRunNow() string {
+	return Catalog.Format(msgs.locale, "schedRunNow", nil)
+}
+
+// SchedEdit says "Edit"
+// in the language the app shows.
+//
+// Button to edit a scheduled task.
+func SchedEdit() string { return In(i18n.Locale()).SchedEdit() }
+
+// SchedEdit says "Edit"
+// in the language of msgs.
+//
+// Button to edit a scheduled task.
+func (msgs Messages) SchedEdit() string {
+	return Catalog.Format(msgs.locale, "schedEdit", nil)
+}
+
+// SchedDelete says "Delete"
+// in the language the app shows.
+//
+// Button to delete a scheduled task.
+func SchedDelete() string { return In(i18n.Locale()).SchedDelete() }
+
+// SchedDelete says "Delete"
+// in the language of msgs.
+//
+// Button to delete a scheduled task.
+func (msgs Messages) SchedDelete() string {
+	return Catalog.Format(msgs.locale, "schedDelete", nil)
+}
+
+// SchedDeleteConfirm says "Delete scheduled task “{name}”?"
+// in the language the app shows.
+//
+// Confirmation dialog title when deleting a scheduled task.
+func SchedDeleteConfirm(name string) string { return In(i18n.Locale()).SchedDeleteConfirm(name) }
+
+// SchedDeleteConfirm says "Delete scheduled task “{name}”?"
+// in the language of msgs.
+//
+// Confirmation dialog title when deleting a scheduled task.
+func (msgs Messages) SchedDeleteConfirm(name string) string {
+	return Catalog.Format(msgs.locale, "schedDeleteConfirm", map[string]any{"name": name})
+}
+
+// SchedDeleteBody says "This removes the schedule, its run history, and its memory.md file. Existing git worktrees are not deleted."
+// in the language the app shows.
+//
+// Confirmation dialog body when deleting a scheduled task.
+func SchedDeleteBody() string { return In(i18n.Locale()).SchedDeleteBody() }
+
+// SchedDeleteBody says "This removes the schedule, its run history, and its memory.md file. Existing git worktrees are not deleted."
+// in the language of msgs.
+//
+// Confirmation dialog body when deleting a scheduled task.
+func (msgs Messages) SchedDeleteBody() string {
+	return Catalog.Format(msgs.locale, "schedDeleteBody", nil)
+}
+
+// SchedMarkAllRead says "Mark All Read"
+// in the language the app shows.
+//
+// Button to mark all runs of the selected schedule as read.
+func SchedMarkAllRead() string { return In(i18n.Locale()).SchedMarkAllRead() }
+
+// SchedMarkAllRead says "Mark All Read"
+// in the language of msgs.
+//
+// Button to mark all runs of the selected schedule as read.
+func (msgs Messages) SchedMarkAllRead() string {
+	return Catalog.Format(msgs.locale, "schedMarkAllRead", nil)
+}
+
+// SchedMarkRead says "Mark Read"
+// in the language the app shows.
+//
+// Button on a single run card to clear its unread badge.
+func SchedMarkRead() string { return In(i18n.Locale()).SchedMarkRead() }
+
+// SchedMarkRead says "Mark Read"
+// in the language of msgs.
+//
+// Button on a single run card to clear its unread badge.
+func (msgs Messages) SchedMarkRead() string {
+	return Catalog.Format(msgs.locale, "schedMarkRead", nil)
+}
+
+// SchedOpenTask says "Open Task"
+// in the language the app shows.
+//
+// Button on a run card to jump to the underlying task and worker terminal.
+func SchedOpenTask() string { return In(i18n.Locale()).SchedOpenTask() }
+
+// SchedOpenTask says "Open Task"
+// in the language of msgs.
+//
+// Button on a run card to jump to the underlying task and worker terminal.
+func (msgs Messages) SchedOpenTask() string {
+	return Catalog.Format(msgs.locale, "schedOpenTask", nil)
+}
+
+// SchedNextRun says "Next: {at, date, ::MMMd} {at, date, ::jm}"
+// in the language the app shows.
+//
+// Next scheduled run timestamp.
+func SchedNextRun(at time.Time) string { return In(i18n.Locale()).SchedNextRun(at) }
+
+// SchedNextRun says "Next: {at, date, ::MMMd} {at, date, ::jm}"
+// in the language of msgs.
+//
+// Next scheduled run timestamp.
+func (msgs Messages) SchedNextRun(at time.Time) string {
+	return Catalog.Format(msgs.locale, "schedNextRun", map[string]any{"at": at})
+}
+
+// SchedRunAt says "{at, date, ::MMMd} {at, date, ::jm}"
+// in the language the app shows.
+//
+// Timestamp of a scheduled run entry.
+func SchedRunAt(at time.Time) string { return In(i18n.Locale()).SchedRunAt(at) }
+
+// SchedRunAt says "{at, date, ::MMMd} {at, date, ::jm}"
+// in the language of msgs.
+//
+// Timestamp of a scheduled run entry.
+func (msgs Messages) SchedRunAt(at time.Time) string {
+	return Catalog.Format(msgs.locale, "schedRunAt", map[string]any{"at": at})
+}
+
+// SchedSectionConfig says "Configuration"
+// in the language the app shows.
+//
+// Card heading for schedule configuration details.
+func SchedSectionConfig() string { return In(i18n.Locale()).SchedSectionConfig() }
+
+// SchedSectionConfig says "Configuration"
+// in the language of msgs.
+//
+// Card heading for schedule configuration details.
+func (msgs Messages) SchedSectionConfig() string {
+	return Catalog.Format(msgs.locale, "schedSectionConfig", nil)
+}
+
+// SchedSectionMemory says "Cross-Run Memory (memory.md)"
+// in the language the app shows.
+//
+// Card heading for persistent memory.md preview.
+func SchedSectionMemory() string { return In(i18n.Locale()).SchedSectionMemory() }
+
+// SchedSectionMemory says "Cross-Run Memory (memory.md)"
+// in the language of msgs.
+//
+// Card heading for persistent memory.md preview.
+func (msgs Messages) SchedSectionMemory() string {
+	return Catalog.Format(msgs.locale, "schedSectionMemory", nil)
+}
+
+// SchedMemoryEmpty says "No memory recorded yet. The agent updates memory.md after its first run."
+// in the language the app shows.
+//
+// Placeholder text when memory.md does not exist yet.
+func SchedMemoryEmpty() string { return In(i18n.Locale()).SchedMemoryEmpty() }
+
+// SchedMemoryEmpty says "No memory recorded yet. The agent updates memory.md after its first run."
+// in the language of msgs.
+//
+// Placeholder text when memory.md does not exist yet.
+func (msgs Messages) SchedMemoryEmpty() string {
+	return Catalog.Format(msgs.locale, "schedMemoryEmpty", nil)
+}
+
+// SchedSectionRuns says "Run Inbox & History"
+// in the language the app shows.
+//
+// Card heading for recent runs of a scheduled task.
+func SchedSectionRuns() string { return In(i18n.Locale()).SchedSectionRuns() }
+
+// SchedSectionRuns says "Run Inbox & History"
+// in the language of msgs.
+//
+// Card heading for recent runs of a scheduled task.
+func (msgs Messages) SchedSectionRuns() string {
+	return Catalog.Format(msgs.locale, "schedSectionRuns", nil)
+}
+
+// SchedRunsEmpty says "No runs yet. Click Run Now to test permissions and output before enabling."
+// in the language the app shows.
+//
+// Placeholder text when a schedule has no recorded runs yet.
+func SchedRunsEmpty() string { return In(i18n.Locale()).SchedRunsEmpty() }
+
+// SchedRunsEmpty says "No runs yet. Click Run Now to test permissions and output before enabling."
+// in the language of msgs.
+//
+// Placeholder text when a schedule has no recorded runs yet.
+func (msgs Messages) SchedRunsEmpty() string {
+	return Catalog.Format(msgs.locale, "schedRunsEmpty", nil)
+}
+
+// SchedFieldName says "Name, e.g. Weekday Morning Audit"
+// in the language the app shows.
+//
+// Placeholder for the schedule name input.
+func SchedFieldName() string { return In(i18n.Locale()).SchedFieldName() }
+
+// SchedFieldName says "Name, e.g. Weekday Morning Audit"
+// in the language of msgs.
+//
+// Placeholder for the schedule name input.
+func (msgs Messages) SchedFieldName() string {
+	return Catalog.Format(msgs.locale, "schedFieldName", nil)
+}
+
+// SchedFieldCron says "Cron (e.g. 0 9 * * 1-5)"
+// in the language the app shows.
+//
+// Placeholder for the cron expression input.
+func SchedFieldCron() string { return In(i18n.Locale()).SchedFieldCron() }
+
+// SchedFieldCron says "Cron (e.g. 0 9 * * 1-5)"
+// in the language of msgs.
+//
+// Placeholder for the cron expression input.
+func (msgs Messages) SchedFieldCron() string {
+	return Catalog.Format(msgs.locale, "schedFieldCron", nil)
+}
+
+// SchedFieldTimezone says "Timezone (e.g. Asia/Shanghai)"
+// in the language the app shows.
+//
+// Placeholder for the timezone input.
+func SchedFieldTimezone() string { return In(i18n.Locale()).SchedFieldTimezone() }
+
+// SchedFieldTimezone says "Timezone (e.g. Asia/Shanghai)"
+// in the language of msgs.
+//
+// Placeholder for the timezone input.
+func (msgs Messages) SchedFieldTimezone() string {
+	return Catalog.Format(msgs.locale, "schedFieldTimezone", nil)
+}
+
+// SchedFieldPrecheck says "Optional precheck shell command (non-zero skips run with zero tokens)"
+// in the language the app shows.
+//
+// Placeholder for the precheck command input.
+func SchedFieldPrecheck() string { return In(i18n.Locale()).SchedFieldPrecheck() }
+
+// SchedFieldPrecheck says "Optional precheck shell command (non-zero skips run with zero tokens)"
+// in the language of msgs.
+//
+// Placeholder for the precheck command input.
+func (msgs Messages) SchedFieldPrecheck() string {
+	return Catalog.Format(msgs.locale, "schedFieldPrecheck", nil)
+}
+
+// SchedFieldPrompt says "Self-contained prompt: what to check, what to report, and when to stay silent (NO_REPORT)."
+// in the language the app shows.
+//
+// Placeholder for the schedule prompt area.
+func SchedFieldPrompt() string { return In(i18n.Locale()).SchedFieldPrompt() }
+
+// SchedFieldPrompt says "Self-contained prompt: what to check, what to report, and when to stay silent (NO_REPORT)."
+// in the language of msgs.
+//
+// Placeholder for the schedule prompt area.
+func (msgs Messages) SchedFieldPrompt() string {
+	return Catalog.Format(msgs.locale, "schedFieldPrompt", nil)
+}
+
+// SchedPresetHourly says "Hourly"
+// in the language the app shows.
+//
+// Quick cron preset button for hourly execution.
+func SchedPresetHourly() string { return In(i18n.Locale()).SchedPresetHourly() }
+
+// SchedPresetHourly says "Hourly"
+// in the language of msgs.
+//
+// Quick cron preset button for hourly execution.
+func (msgs Messages) SchedPresetHourly() string {
+	return Catalog.Format(msgs.locale, "schedPresetHourly", nil)
+}
+
+// SchedPresetDaily says "Daily 09:00"
+// in the language the app shows.
+//
+// Quick cron preset button for daily 09:00 execution.
+func SchedPresetDaily() string { return In(i18n.Locale()).SchedPresetDaily() }
+
+// SchedPresetDaily says "Daily 09:00"
+// in the language of msgs.
+//
+// Quick cron preset button for daily 09:00 execution.
+func (msgs Messages) SchedPresetDaily() string {
+	return Catalog.Format(msgs.locale, "schedPresetDaily", nil)
+}
+
+// SchedPresetWeekdays says "Weekdays 09:00"
+// in the language the app shows.
+//
+// Quick cron preset button for weekday 09:00 execution.
+func SchedPresetWeekdays() string { return In(i18n.Locale()).SchedPresetWeekdays() }
+
+// SchedPresetWeekdays says "Weekdays 09:00"
+// in the language of msgs.
+//
+// Quick cron preset button for weekday 09:00 execution.
+func (msgs Messages) SchedPresetWeekdays() string {
+	return Catalog.Format(msgs.locale, "schedPresetWeekdays", nil)
+}
+
+// SchedPresetWeekly says "Mon 09:00"
+// in the language the app shows.
+//
+// Quick cron preset button for weekly Monday 09:00 execution.
+func SchedPresetWeekly() string { return In(i18n.Locale()).SchedPresetWeekly() }
+
+// SchedPresetWeekly says "Mon 09:00"
+// in the language of msgs.
+//
+// Quick cron preset button for weekly Monday 09:00 execution.
+func (msgs Messages) SchedPresetWeekly() string {
+	return Catalog.Format(msgs.locale, "schedPresetWeekly", nil)
+}
+
+// SchedWSNewPerRun says "New Worktree Each Run"
+// in the language the app shows.
+//
+// Workspace mode option: create an isolated git worktree per run.
+func SchedWSNewPerRun() string { return In(i18n.Locale()).SchedWSNewPerRun() }
+
+// SchedWSNewPerRun says "New Worktree Each Run"
+// in the language of msgs.
+//
+// Workspace mode option: create an isolated git worktree per run.
+func (msgs Messages) SchedWSNewPerRun() string {
+	return Catalog.Format(msgs.locale, "schedWSNewPerRun", nil)
+}
+
+// SchedWSExisting says "Existing Workspace"
+// in the language the app shows.
+//
+// Workspace mode option: run directly in the selected workspace.
+func SchedWSExisting() string { return In(i18n.Locale()).SchedWSExisting() }
+
+// SchedWSExisting says "Existing Workspace"
+// in the language of msgs.
+//
+// Workspace mode option: run directly in the selected workspace.
+func (msgs Messages) SchedWSExisting() string {
+	return Catalog.Format(msgs.locale, "schedWSExisting", nil)
+}
+
+// SchedPermLabel says "Unattended Permission"
+// in the language the app shows.
+//
+// Accessibility label for unattended permission segmented control.
+func SchedPermLabel() string { return In(i18n.Locale()).SchedPermLabel() }
+
+// SchedPermLabel says "Unattended Permission"
+// in the language of msgs.
+//
+// Accessibility label for unattended permission segmented control.
+func (msgs Messages) SchedPermLabel() string {
+	return Catalog.Format(msgs.locale, "schedPermLabel", nil)
+}
+
+// SchedPermReadOnly says "Read-Only"
+// in the language the app shows.
+//
+// Permission mode option: read-only inspection.
+func SchedPermReadOnly() string { return In(i18n.Locale()).SchedPermReadOnly() }
+
+// SchedPermReadOnly says "Read-Only"
+// in the language of msgs.
+//
+// Permission mode option: read-only inspection.
+func (msgs Messages) SchedPermReadOnly() string {
+	return Catalog.Format(msgs.locale, "schedPermReadOnly", nil)
+}
+
+// SchedPermAsk says "Ask"
+// in the language the app shows.
+//
+// Permission mode option: ask for approval.
+func SchedPermAsk() string { return In(i18n.Locale()).SchedPermAsk() }
+
+// SchedPermAsk says "Ask"
+// in the language of msgs.
+//
+// Permission mode option: ask for approval.
+func (msgs Messages) SchedPermAsk() string {
+	return Catalog.Format(msgs.locale, "schedPermAsk", nil)
+}
+
+// SchedPermSkip says "Auto-Approve"
+// in the language the app shows.
+//
+// Permission mode option: skip prompts inside isolated worktree.
+func SchedPermSkip() string { return In(i18n.Locale()).SchedPermSkip() }
+
+// SchedPermSkip says "Auto-Approve"
+// in the language of msgs.
+//
+// Permission mode option: skip prompts inside isolated worktree.
+func (msgs Messages) SchedPermSkip() string {
+	return Catalog.Format(msgs.locale, "schedPermSkip", nil)
+}
+
+// SchedUseMemory says "Enable cross-run memory (memory.md)"
+// in the language the app shows.
+//
+// Checkbox label to mount memory.md across runs.
+func SchedUseMemory() string { return In(i18n.Locale()).SchedUseMemory() }
+
+// SchedUseMemory says "Enable cross-run memory (memory.md)"
+// in the language of msgs.
+//
+// Checkbox label to mount memory.md across runs.
+func (msgs Messages) SchedUseMemory() string {
+	return Catalog.Format(msgs.locale, "schedUseMemory", nil)
+}
+
+// SchedNotifyMobile says "Send mobile push notification on findings or failure"
+// in the language the app shows.
+//
+// Checkbox label to notify paired phones.
+func SchedNotifyMobile() string { return In(i18n.Locale()).SchedNotifyMobile() }
+
+// SchedNotifyMobile says "Send mobile push notification on findings or failure"
+// in the language of msgs.
+//
+// Checkbox label to notify paired phones.
+func (msgs Messages) SchedNotifyMobile() string {
+	return Catalog.Format(msgs.locale, "schedNotifyMobile", nil)
+}
+
+// SchedLarkTarget says "Lark Direct Push"
+// in the language the app shows.
+//
+// Label for selecting an optional Lark bot/chat destination.
+func SchedLarkTarget() string { return In(i18n.Locale()).SchedLarkTarget() }
+
+// SchedLarkTarget says "Lark Direct Push"
+// in the language of msgs.
+//
+// Label for selecting an optional Lark bot/chat destination.
+func (msgs Messages) SchedLarkTarget() string {
+	return Catalog.Format(msgs.locale, "schedLarkTarget", nil)
+}
+
+// SchedLarkNone says "None"
+// in the language the app shows.
+//
+// Option label when no Lark push destination is selected.
+func SchedLarkNone() string { return In(i18n.Locale()).SchedLarkNone() }
+
+// SchedLarkNone says "None"
+// in the language of msgs.
+//
+// Option label when no Lark push destination is selected.
+func (msgs Messages) SchedLarkNone() string {
+	return Catalog.Format(msgs.locale, "schedLarkNone", nil)
+}
+
+// SchedSavePausedHint says "New schedules start paused so you can test permissions and output first."
+// in the language the app shows.
+//
+// Hint text at the bottom of the new schedule dialog.
+func SchedSavePausedHint() string { return In(i18n.Locale()).SchedSavePausedHint() }
+
+// SchedSavePausedHint says "New schedules start paused so you can test permissions and output first."
+// in the language of msgs.
+//
+// Hint text at the bottom of the new schedule dialog.
+func (msgs Messages) SchedSavePausedHint() string {
+	return Catalog.Format(msgs.locale, "schedSavePausedHint", nil)
+}
+
+// SchedSavePaused says "Save (Paused)"
+// in the language the app shows.
+//
+// Dialog button to save a new schedule in paused state.
+func SchedSavePaused() string { return In(i18n.Locale()).SchedSavePaused() }
+
+// SchedSavePaused says "Save (Paused)"
+// in the language of msgs.
+//
+// Dialog button to save a new schedule in paused state.
+func (msgs Messages) SchedSavePaused() string {
+	return Catalog.Format(msgs.locale, "schedSavePaused", nil)
+}
+
+// SchedSaveAndTest says "Save & Test Run"
+// in the language the app shows.
+//
+// Dialog button to save a new schedule and immediately trigger a test run.
+func SchedSaveAndTest() string { return In(i18n.Locale()).SchedSaveAndTest() }
+
+// SchedSaveAndTest says "Save & Test Run"
+// in the language of msgs.
+//
+// Dialog button to save a new schedule and immediately trigger a test run.
+func (msgs Messages) SchedSaveAndTest() string {
+	return Catalog.Format(msgs.locale, "schedSaveAndTest", nil)
+}
+
+// SchedRunQueued says "Queued"
+// in the language the app shows.
+//
+// Schedule run status label: queued.
+func SchedRunQueued() string { return In(i18n.Locale()).SchedRunQueued() }
+
+// SchedRunQueued says "Queued"
+// in the language of msgs.
+//
+// Schedule run status label: queued.
+func (msgs Messages) SchedRunQueued() string {
+	return Catalog.Format(msgs.locale, "schedRunQueued", nil)
+}
+
+// SchedRunPrechecking says "Precheck"
+// in the language the app shows.
+//
+// Schedule run status label: running precheck command.
+func SchedRunPrechecking() string { return In(i18n.Locale()).SchedRunPrechecking() }
+
+// SchedRunPrechecking says "Precheck"
+// in the language of msgs.
+//
+// Schedule run status label: running precheck command.
+func (msgs Messages) SchedRunPrechecking() string {
+	return Catalog.Format(msgs.locale, "schedRunPrechecking", nil)
+}
+
+// SchedRunSkippedPrecheck says "Precheck Skipped"
+// in the language the app shows.
+//
+// Schedule run status label: skipped by precheck with zero token usage.
+func SchedRunSkippedPrecheck() string { return In(i18n.Locale()).SchedRunSkippedPrecheck() }
+
+// SchedRunSkippedPrecheck says "Precheck Skipped"
+// in the language of msgs.
+//
+// Schedule run status label: skipped by precheck with zero token usage.
+func (msgs Messages) SchedRunSkippedPrecheck() string {
+	return Catalog.Format(msgs.locale, "schedRunSkippedPrecheck", nil)
+}
+
+// SchedRunRunning says "Running"
+// in the language the app shows.
+//
+// Schedule run status label: agent is running.
+func SchedRunRunning() string { return In(i18n.Locale()).SchedRunRunning() }
+
+// SchedRunRunning says "Running"
+// in the language of msgs.
+//
+// Schedule run status label: agent is running.
+func (msgs Messages) SchedRunRunning() string {
+	return Catalog.Format(msgs.locale, "schedRunRunning", nil)
+}
+
+// SchedRunNeedsReview says "Needs Review"
+// in the language the app shows.
+//
+// Schedule run status label: completed with findings waiting for review.
+func SchedRunNeedsReview() string { return In(i18n.Locale()).SchedRunNeedsReview() }
+
+// SchedRunNeedsReview says "Needs Review"
+// in the language of msgs.
+//
+// Schedule run status label: completed with findings waiting for review.
+func (msgs Messages) SchedRunNeedsReview() string {
+	return Catalog.Format(msgs.locale, "schedRunNeedsReview", nil)
+}
+
+// SchedRunSilentOK says "Silent OK"
+// in the language the app shows.
+//
+// Schedule run status label: completed with NO_REPORT and archived quietly.
+func SchedRunSilentOK() string { return In(i18n.Locale()).SchedRunSilentOK() }
+
+// SchedRunSilentOK says "Silent OK"
+// in the language of msgs.
+//
+// Schedule run status label: completed with NO_REPORT and archived quietly.
+func (msgs Messages) SchedRunSilentOK() string {
+	return Catalog.Format(msgs.locale, "schedRunSilentOK", nil)
+}
+
+// SchedRunFailed says "Failed"
+// in the language the app shows.
+//
+// Schedule run status label: failed or exited unexpectedly.
+func SchedRunFailed() string { return In(i18n.Locale()).SchedRunFailed() }
+
+// SchedRunFailed says "Failed"
+// in the language of msgs.
+//
+// Schedule run status label: failed or exited unexpectedly.
+func (msgs Messages) SchedRunFailed() string {
+	return Catalog.Format(msgs.locale, "schedRunFailed", nil)
+}
+
+// SchedRunTimedOut says "Timed Out"
+// in the language the app shows.
+//
+// Schedule run status label: stopped automatically after reaching timeout.
+func SchedRunTimedOut() string { return In(i18n.Locale()).SchedRunTimedOut() }
+
+// SchedRunTimedOut says "Timed Out"
+// in the language of msgs.
+//
+// Schedule run status label: stopped automatically after reaching timeout.
+func (msgs Messages) SchedRunTimedOut() string {
+	return Catalog.Format(msgs.locale, "schedRunTimedOut", nil)
+}
+
+// SchedRunMissed says "Missed"
+// in the language the app shows.
+//
+// Schedule run status label: skipped due to sleep/offline grace expiry or
+// overlap.
+func SchedRunMissed() string { return In(i18n.Locale()).SchedRunMissed() }
+
+// SchedRunMissed says "Missed"
+// in the language of msgs.
+//
+// Schedule run status label: skipped due to sleep/offline grace expiry or
+// overlap.
+func (msgs Messages) SchedRunMissed() string {
+	return Catalog.Format(msgs.locale, "schedRunMissed", nil)
+}
+
+// SchedRunLost says "Interrupted"
+// in the language the app shows.
+//
+// Schedule run status label: interrupted by unexpected daemon restart.
+func SchedRunLost() string { return In(i18n.Locale()).SchedRunLost() }
+
+// SchedRunLost says "Interrupted"
+// in the language of msgs.
+//
+// Schedule run status label: interrupted by unexpected daemon restart.
+func (msgs Messages) SchedRunLost() string {
+	return Catalog.Format(msgs.locale, "schedRunLost", nil)
+}
+
+// SchedMetaWorktreeKeep says "Keep latest {count} worktrees"
+// in the language the app shows.
+//
+// Config summary label showing worktree retention limit.
+func SchedMetaWorktreeKeep(count int) string { return In(i18n.Locale()).SchedMetaWorktreeKeep(count) }
+
+// SchedMetaWorktreeKeep says "Keep latest {count} worktrees"
+// in the language of msgs.
+//
+// Config summary label showing worktree retention limit.
+func (msgs Messages) SchedMetaWorktreeKeep(count int) string {
+	return Catalog.Format(msgs.locale, "schedMetaWorktreeKeep", map[string]any{"count": count})
+}
+
+// SchedMetaTimeout says "Timeout {minutes}m · Grace {grace}m"
+// in the language the app shows.
+//
+// Config summary label showing run timeout and sleep grace window.
+func SchedMetaTimeout(minutes int, grace int) string {
+	return In(i18n.Locale()).SchedMetaTimeout(minutes, grace)
+}
+
+// SchedMetaTimeout says "Timeout {minutes}m · Grace {grace}m"
+// in the language of msgs.
+//
+// Config summary label showing run timeout and sleep grace window.
+func (msgs Messages) SchedMetaTimeout(minutes int, grace int) string {
+	return Catalog.Format(msgs.locale, "schedMetaTimeout", map[string]any{"minutes": minutes, "grace": grace})
+}
+
+// SchedNoticeReview says "Scheduled task needs review"
+// in the language the app shows.
+//
+// Desktop notification title when a scheduled run completes with findings.
+func SchedNoticeReview() string { return In(i18n.Locale()).SchedNoticeReview() }
+
+// SchedNoticeReview says "Scheduled task needs review"
+// in the language of msgs.
+//
+// Desktop notification title when a scheduled run completes with findings.
+func (msgs Messages) SchedNoticeReview() string {
+	return Catalog.Format(msgs.locale, "schedNoticeReview", nil)
+}
+
+// SchedNoticeFailed says "Scheduled task failed"
+// in the language the app shows.
+//
+// Desktop notification title when a scheduled run fails or times out.
+func SchedNoticeFailed() string { return In(i18n.Locale()).SchedNoticeFailed() }
+
+// SchedNoticeFailed says "Scheduled task failed"
+// in the language of msgs.
+//
+// Desktop notification title when a scheduled run fails or times out.
+func (msgs Messages) SchedNoticeFailed() string {
+	return Catalog.Format(msgs.locale, "schedNoticeFailed", nil)
+}

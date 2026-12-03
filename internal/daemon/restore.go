@@ -1157,6 +1157,25 @@ func (d *Daemon) restoreLaunchOptions(t store.Terminal, w store.Workspace) (agen
 	}
 	m, err := d.store.MemberByWorker(t.ID)
 	if err != nil {
+		// 定时任务 worker 重启/恢复时同样继承其权限档位与只读环境变量
+		if sc, _, serr := d.store.ScheduleByWorker(t.ID); serr == nil {
+			chosen := agent.NormalizeResumeModel(t.Agent, sc.Model, sc.Effort, sc.Fast)
+			if chosen.IsZero() {
+				chosen = sessionModel
+			}
+			perm := mapSchedulePermission(sc.Permission)
+			var extraEnv []string
+			if perm == agent.PermissionReadOnly {
+				extraEnv = append(extraEnv, "POSSE_READONLY=1")
+			}
+			return agent.Model{
+				Name:       chosen.Name,
+				Effort:     chosen.Effort,
+				Fast:       chosen.Fast,
+				Worker:     true,
+				Permission: perm,
+			}, extraEnv
+		}
 		return sessionModel, nil
 	}
 	disc, err := d.store.Discussion(m.Discussion)

@@ -134,7 +134,7 @@ func Open(path string) (*Store, error) {
 	}
 	// 单写者足够，也避免 SQLITE_BUSY
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema + taskSchema + traceSchema + discussionSchema + discTraceSchema + antigravitySchema + larkSchema + roleSchema); err != nil {
+	if _, err := db.Exec(schema + taskSchema + traceSchema + discussionSchema + discTraceSchema + antigravitySchema + larkSchema + roleSchema + scheduleSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
@@ -147,6 +147,10 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
 	if err := addColumn(db, "projects", "sort_order", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate: %w", err)
+	}
+	if err := addColumn(db, "schedule_runs", "owned_workspace", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
@@ -224,7 +228,7 @@ func Open(path string) (*Store, error) {
 func mergeCursorIntoGrok(db *sql.DB) error {
 	for _, c := range [][2]string{
 		{"terminals", "agent"}, {"tasks", "agent"}, {"disc_members", "agent"}, {"disc_messages", "author_agent"},
-		{"disc_executions", "agent"}, {"disc_exec_trace", "agent"}, {"roles", "agent"}, {"lark_bindings", "agent"}, {"traces", "agent"},
+		{"disc_executions", "agent"}, {"disc_exec_trace", "agent"}, {"roles", "agent"}, {"lark_bindings", "agent"}, {"traces", "agent"}, {"schedules", "agent"},
 	} {
 		if _, err := db.Exec(`UPDATE ` + c[0] + ` SET ` + c[1] + `='grok' WHERE ` + c[1] + `='cursor'`); err != nil {
 			return err

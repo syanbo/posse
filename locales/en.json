@@ -13048,5 +13048,293 @@
   "screenSaverUnlockAction": "Unlock",
   "@screenSaverUnlockAction": {
     "description": "Subtle local button shown on the screen saver overlay in shortcut unlock mode as a fallback when a global shortcut is intercepted."
+  },
+  "tasksTabDispatched": "Tasks",
+  "@tasksTabDispatched": {
+    "description": "Tasks sidebar segmented control: dispatched tasks tab."
+  },
+  "tasksTabSchedules": "Schedules",
+  "@tasksTabSchedules": {
+    "description": "Tasks sidebar segmented control: scheduled background tasks tab."
+  },
+  "schedTitle": "Scheduled Tasks",
+  "@schedTitle": {
+    "description": "Scheduled tasks overview title and empty card heading."
+  },
+  "schedList": "Scheduled Task List",
+  "@schedList": {
+    "description": "Accessibility label for the scheduled tasks list in the sidebar."
+  },
+  "schedNewEllipsis": "New Schedule…",
+  "@schedNewEllipsis": {
+    "description": "Tooltip and button to open the new scheduled task dialog."
+  },
+  "schedNewTitle": "New Scheduled Task",
+  "@schedNewTitle": {
+    "description": "Dialog heading when creating a scheduled task."
+  },
+  "schedEditTitle": "Edit Scheduled Task",
+  "@schedEditTitle": {
+    "description": "Dialog heading when editing a scheduled task."
+  },
+  "schedEmptyTitle": "No Scheduled Tasks",
+  "@schedEmptyTitle": {
+    "description": "Empty state heading when no scheduled tasks exist."
+  },
+  "schedEmptyBody": "Run recurring background checks in isolated git worktrees with zero-token prechecks, cross-run memory, and quiet inbox review.",
+  "@schedEmptyBody": {
+    "description": "Empty state description on the scheduled tasks page."
+  },
+  "schedHomeNote": "Select a scheduled task on the left to inspect its run inbox, memory, or trigger a test run.",
+  "@schedHomeNote": {
+    "description": "Overview card body when schedules exist but none is selected."
+  },
+  "schedStatusEnabled": "Enabled",
+  "@schedStatusEnabled": {
+    "description": "Badge label for an enabled scheduled task."
+  },
+  "schedStatusPaused": "Paused",
+  "@schedStatusPaused": {
+    "description": "Badge label for a paused scheduled task."
+  },
+  "schedEnable": "Enable",
+  "@schedEnable": {
+    "description": "Button to enable a paused scheduled task."
+  },
+  "schedPause": "Pause",
+  "@schedPause": {
+    "description": "Button to pause an enabled scheduled task."
+  },
+  "schedRunNow": "Run Now",
+  "@schedRunNow": {
+    "description": "Button to trigger a scheduled task immediately, bypassing precheck."
+  },
+  "schedEdit": "Edit",
+  "@schedEdit": {
+    "description": "Button to edit a scheduled task."
+  },
+  "schedDelete": "Delete",
+  "@schedDelete": {
+    "description": "Button to delete a scheduled task."
+  },
+  "schedDeleteConfirm": "Delete scheduled task “{name}”?",
+  "@schedDeleteConfirm": {
+    "description": "Confirmation dialog title when deleting a scheduled task.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "schedDeleteBody": "This removes the schedule, its run history, and its memory.md file. Existing git worktrees are not deleted.",
+  "@schedDeleteBody": {
+    "description": "Confirmation dialog body when deleting a scheduled task."
+  },
+  "schedMarkAllRead": "Mark All Read",
+  "@schedMarkAllRead": {
+    "description": "Button to mark all runs of the selected schedule as read."
+  },
+  "schedMarkRead": "Mark Read",
+  "@schedMarkRead": {
+    "description": "Button on a single run card to clear its unread badge."
+  },
+  "schedOpenTask": "Open Task",
+  "@schedOpenTask": {
+    "description": "Button on a run card to jump to the underlying task and worker terminal."
+  },
+  "schedNextRun": "Next: {at, date, ::MMMd} {at, date, ::jm}",
+  "@schedNextRun": {
+    "description": "Next scheduled run timestamp.",
+    "placeholders": {
+      "at": {
+        "type": "DateTime"
+      }
+    }
+  },
+  "schedRunAt": "{at, date, ::MMMd} {at, date, ::jm}",
+  "@schedRunAt": {
+    "description": "Timestamp of a scheduled run entry.",
+    "placeholders": {
+      "at": {
+        "type": "DateTime"
+      }
+    }
+  },
+  "schedSectionConfig": "Configuration",
+  "@schedSectionConfig": {
+    "description": "Card heading for schedule configuration details."
+  },
+  "schedSectionMemory": "Cross-Run Memory (memory.md)",
+  "@schedSectionMemory": {
+    "description": "Card heading for persistent memory.md preview."
+  },
+  "schedMemoryEmpty": "No memory recorded yet. The agent updates memory.md after its first run.",
+  "@schedMemoryEmpty": {
+    "description": "Placeholder text when memory.md does not exist yet."
+  },
+  "schedSectionRuns": "Run Inbox & History",
+  "@schedSectionRuns": {
+    "description": "Card heading for recent runs of a scheduled task."
+  },
+  "schedRunsEmpty": "No runs yet. Click Run Now to test permissions and output before enabling.",
+  "@schedRunsEmpty": {
+    "description": "Placeholder text when a schedule has no recorded runs yet."
+  },
+  "schedFieldName": "Name, e.g. Weekday Morning Audit",
+  "@schedFieldName": {
+    "description": "Placeholder for the schedule name input."
+  },
+  "schedFieldCron": "Cron (e.g. 0 9 * * 1-5)",
+  "@schedFieldCron": {
+    "description": "Placeholder for the cron expression input."
+  },
+  "schedFieldTimezone": "Timezone (e.g. Asia/Shanghai)",
+  "@schedFieldTimezone": {
+    "description": "Placeholder for the timezone input."
+  },
+  "schedFieldPrecheck": "Optional precheck shell command (non-zero skips run with zero tokens)",
+  "@schedFieldPrecheck": {
+    "description": "Placeholder for the precheck command input."
+  },
+  "schedFieldPrompt": "Self-contained prompt: what to check, what to report, and when to stay silent (NO_REPORT).",
+  "@schedFieldPrompt": {
+    "description": "Placeholder for the schedule prompt area."
+  },
+  "schedPresetHourly": "Hourly",
+  "@schedPresetHourly": {
+    "description": "Quick cron preset button for hourly execution."
+  },
+  "schedPresetDaily": "Daily 09:00",
+  "@schedPresetDaily": {
+    "description": "Quick cron preset button for daily 09:00 execution."
+  },
+  "schedPresetWeekdays": "Weekdays 09:00",
+  "@schedPresetWeekdays": {
+    "description": "Quick cron preset button for weekday 09:00 execution."
+  },
+  "schedPresetWeekly": "Mon 09:00",
+  "@schedPresetWeekly": {
+    "description": "Quick cron preset button for weekly Monday 09:00 execution."
+  },
+  "schedWSNewPerRun": "New Worktree Each Run",
+  "@schedWSNewPerRun": {
+    "description": "Workspace mode option: create an isolated git worktree per run."
+  },
+  "schedWSExisting": "Existing Workspace",
+  "@schedWSExisting": {
+    "description": "Workspace mode option: run directly in the selected workspace."
+  },
+  "schedPermLabel": "Unattended Permission",
+  "@schedPermLabel": {
+    "description": "Accessibility label for unattended permission segmented control."
+  },
+  "schedPermReadOnly": "Read-Only",
+  "@schedPermReadOnly": {
+    "description": "Permission mode option: read-only inspection."
+  },
+  "schedPermAsk": "Ask",
+  "@schedPermAsk": {
+    "description": "Permission mode option: ask for approval."
+  },
+  "schedPermSkip": "Auto-Approve",
+  "@schedPermSkip": {
+    "description": "Permission mode option: skip prompts inside isolated worktree."
+  },
+  "schedUseMemory": "Enable cross-run memory (memory.md)",
+  "@schedUseMemory": {
+    "description": "Checkbox label to mount memory.md across runs."
+  },
+  "schedNotifyMobile": "Send mobile push notification on findings or failure",
+  "@schedNotifyMobile": {
+    "description": "Checkbox label to notify paired phones."
+  },
+  "schedLarkTarget": "Lark Direct Push",
+  "@schedLarkTarget": {
+    "description": "Label for selecting an optional Lark bot/chat destination."
+  },
+  "schedLarkNone": "None",
+  "@schedLarkNone": {
+    "description": "Option label when no Lark push destination is selected."
+  },
+  "schedSavePausedHint": "New schedules start paused so you can test permissions and output first.",
+  "@schedSavePausedHint": {
+    "description": "Hint text at the bottom of the new schedule dialog."
+  },
+  "schedSavePaused": "Save (Paused)",
+  "@schedSavePaused": {
+    "description": "Dialog button to save a new schedule in paused state."
+  },
+  "schedSaveAndTest": "Save & Test Run",
+  "@schedSaveAndTest": {
+    "description": "Dialog button to save a new schedule and immediately trigger a test run."
+  },
+  "schedRunQueued": "Queued",
+  "@schedRunQueued": {
+    "description": "Schedule run status label: queued."
+  },
+  "schedRunPrechecking": "Precheck",
+  "@schedRunPrechecking": {
+    "description": "Schedule run status label: running precheck command."
+  },
+  "schedRunSkippedPrecheck": "Precheck Skipped",
+  "@schedRunSkippedPrecheck": {
+    "description": "Schedule run status label: skipped by precheck with zero token usage."
+  },
+  "schedRunRunning": "Running",
+  "@schedRunRunning": {
+    "description": "Schedule run status label: agent is running."
+  },
+  "schedRunNeedsReview": "Needs Review",
+  "@schedRunNeedsReview": {
+    "description": "Schedule run status label: completed with findings waiting for review."
+  },
+  "schedRunSilentOK": "Silent OK",
+  "@schedRunSilentOK": {
+    "description": "Schedule run status label: completed with NO_REPORT and archived quietly."
+  },
+  "schedRunFailed": "Failed",
+  "@schedRunFailed": {
+    "description": "Schedule run status label: failed or exited unexpectedly."
+  },
+  "schedRunTimedOut": "Timed Out",
+  "@schedRunTimedOut": {
+    "description": "Schedule run status label: stopped automatically after reaching timeout."
+  },
+  "schedRunMissed": "Missed",
+  "@schedRunMissed": {
+    "description": "Schedule run status label: skipped due to sleep/offline grace expiry or overlap."
+  },
+  "schedRunLost": "Interrupted",
+  "@schedRunLost": {
+    "description": "Schedule run status label: interrupted by unexpected daemon restart."
+  },
+  "schedMetaWorktreeKeep": "Keep latest {count} worktrees",
+  "@schedMetaWorktreeKeep": {
+    "description": "Config summary label showing worktree retention limit.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "schedMetaTimeout": "Timeout {minutes}m · Grace {grace}m",
+  "@schedMetaTimeout": {
+    "description": "Config summary label showing run timeout and sleep grace window.",
+    "placeholders": {
+      "minutes": {
+        "type": "int"
+      },
+      "grace": {
+        "type": "int"
+      }
+    }
+  },
+  "schedNoticeReview": "Scheduled task needs review",
+  "@schedNoticeReview": {
+    "description": "Desktop notification title when a scheduled run completes with findings."
+  },
+  "schedNoticeFailed": "Scheduled task failed",
+  "@schedNoticeFailed": {
+    "description": "Desktop notification title when a scheduled run fails or times out."
   }
 }

@@ -38,6 +38,7 @@ type taskInfo struct {
 	Questions     int                   `json:"questions"`          // 还没回复的问题
 	Messages      []store.Message       `json:"messages,omitempty"`
 	Screen        []string              `json:"screen,omitempty"`
+	ScheduleID    string                `json:"scheduleId,omitempty"` // 所属定时任务 ID，非空时由定时收件箱统一通知
 }
 
 // taskInfo 的 idx 为 nil 时逐条查询工作区和项目，列表接口传入批量查好的 idx。
@@ -320,9 +321,16 @@ func (d *Daemon) taskList(ctx context.Context, raw json.RawMessage) (any, error)
 	if err != nil {
 		return nil, err
 	}
+	taskIDs := make([]string, len(ts))
+	for i, t := range ts {
+		taskIDs[i] = t.ID
+	}
+	schedByTask, _ := d.store.ScheduleIDsByTasks(taskIDs)
 	out := []taskInfo{}
 	for _, t := range ts {
-		out = append(out, d.taskInfo(t, questions, idx))
+		ti := d.taskInfo(t, questions, idx)
+		ti.ScheduleID = schedByTask[t.ID]
+		out = append(out, ti)
 	}
 	return out, nil
 }
@@ -413,6 +421,7 @@ type taskDoneParams struct {
 	Summary string `json:"summary"`
 	Report  string `json:"report"`
 	Failed  bool   `json:"failed"`
+	Silent  bool   `json:"silent"`
 	// 讨论任务必带：这一轮的 execution ID 和完整回复正文
 	Execution string `json:"execution"`
 	Body      string `json:"body"`
@@ -452,6 +461,7 @@ func (d *Daemon) taskDone(ctx context.Context, raw json.RawMessage) (any, error)
 		return nil, err
 	}
 	t, _ = d.store.Task(t.ID)
+	d.onScheduleTaskEnded(t.ID, status, p.Summary, p.Report, p.Silent)
 	return d.taskInfo(t, nil, nil), nil
 }
 
@@ -846,6 +856,7 @@ func (d *Daemon) taskClose(ctx context.Context, raw json.RawMessage) (any, error
 	d.destroyTerminal(t.Worker, 2*time.Second)
 	d.taskNotify()
 	t, _ = d.store.Task(t.ID)
+	d.onScheduleTaskEnded(t.ID, store.TaskStopped, "stopped by user", "", false)
 	return d.taskInfo(t, nil, nil), nil
 }
 
@@ -889,6 +900,7 @@ func (d *Daemon) workerGone(terminalID, reason string) {
 		exit := store.Message{ID: store.NewID("m_"), TaskID: t.ID, Kind: "exit", Body: reason, CreatedAt: time.Now()}
 		if ok, err := d.store.EndTask(t.ID, store.TaskExited, &exit, store.ExecInterrupted, reason, true, time.Now()); err == nil && ok {
 			d.taskNotify()
+			d.onScheduleTaskEnded(t.ID, store.TaskExited, reason, "", false)
 			go d.deliver(t.Coordinator)
 		}
 	}

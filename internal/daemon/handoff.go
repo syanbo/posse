@@ -273,9 +273,10 @@ func (d *Daemon) daemonHandoff(ctx context.Context, raw json.RawMessage, stop co
 		for _, e := range exits {
 			d.onExitGen(e.id, e.runGen, e.code)
 		}
-		// 交接期间暂停的讨论派发、协作恢复
+		// 交接期间暂停的讨论派发、定时任务调度、协作恢复
 		d.collabPause(true)
 		d.discKick()
+		d.schedKick()
 		return nil, rpc.Errorf(rpc.CodeInternal, "handoff: %v", err)
 	}
 	log.Printf("handed off %d terminals to pid %d", n, pid)

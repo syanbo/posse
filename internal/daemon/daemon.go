@@ -500,6 +500,7 @@ type Daemon struct {
 	agents       agentScan                                                // 本机装了哪些 agent（agents.go）
 	models       agentModelsState                                         // 本机各家 agent 可用模型缓存（models.go）
 	disc         discState                                                // 讨论的调度（discussion.go）
+	sched        schedState                                               // 定时任务调度（schedule.go）
 	collab       collabState                                              // 讨论的局域网协作（collab.go、collab_join.go）
 	perms        permissionHub                                            // 手机与飞书共用的权限审批协调（permission.go）
 	lark         larkState                                                // 飞书多机器人网关（lark.go）
@@ -670,6 +671,7 @@ func Run(ctx context.Context, cfg Config) error {
 		d.reconcileDiscussions(true)
 	} else {
 		d.disc.waitLock.Store(true)
+		d.sched.waitLock.Store(true)
 	}
 	// 交接过来的终端还用着旧进程的副本，上一个常驻进程崩溃时留下的登记在这里去掉；
 	// 另在宽限期满后兜底扫一次，避免无终端退出事件时旧版本目录长期滞留。
@@ -722,6 +724,7 @@ func Run(ctx context.Context, cfg Config) error {
 	go d.detectLoop(ctx)
 	d.disc.settle = discSettle
 	go d.discLoop(ctx)
+	go d.schedLoop(ctx)
 	go d.mobileStageLoop(ctx)
 	if in == nil {
 		d.startMobile()
@@ -752,10 +755,22 @@ func Run(ctx context.Context, cfg Config) error {
 				d.reconcileDiscussions(false)
 				d.disc.waitLock.Store(false)
 				d.disc.mu.Unlock()
+				// 拿锁后复查一次调度 running/prechecking 对账，避免交接瞬间遗留的 prechecking 永远占槽
+				d.sched.mu.Lock()
+				var liveWorkers []string
+				d.mu.Lock()
+				for id := range d.terms {
+					liveWorkers = append(liveWorkers, id)
+				}
+				d.mu.Unlock()
+				_ = d.store.MarkRunningScheduleRunsLost(time.Now(), liveWorkers)
+				d.sched.waitLock.Store(false)
+				d.sched.mu.Unlock()
 				// 协作端口和到房主的连接也在拿到锁之后：两代进程不会同时接受写入
 				d.collabStart(ctx)
 				d.larkStart(ctx)
 				d.discKick()
+				d.schedKick()
 				return
 			}
 		}()
@@ -800,6 +815,7 @@ func reconcileRecords(st *store.Store, keep []string, handoff bool) error {
 		}},
 		{"prune ended terminals", st.PruneTerminals},
 		{"mark running tasks lost", func() error { return st.MarkRunningTasksLost(time.Now(), keep) }},
+		{"mark running schedule runs lost", func() error { return st.MarkRunningScheduleRunsLost(time.Now(), keep) }},
 	}
 	for _, step := range steps {
 		err := step.run()
@@ -919,6 +935,16 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("task.send", d.taskSend)
 	srv.Handle("task.close", d.taskClose)
 	srv.Handle("task.clear", d.taskClear)
+	srv.Handle("schedule.list", d.scheduleList)
+	srv.Handle("schedule.show", d.scheduleShow)
+	srv.Handle("schedule.runs", d.scheduleRuns)
+	srv.Handle("schedule.create", d.scheduleCreate)
+	srv.Handle("schedule.update", d.scheduleUpdate)
+	srv.Handle("schedule.delete", d.scheduleDelete)
+	srv.Handle("schedule.run", d.scheduleRun)
+	srv.Handle("schedule.markRead", d.scheduleMarkRead)
+	srv.Handle("schedule.memoryWrite", d.scheduleMemoryWrite)
+	srv.Handle("schedule.larkTargets", d.scheduleLarkTargets)
 	srv.Handle("files.entry", d.filesEntry)
 	srv.Handle("files.trash", d.filesTrash)
 	srv.Handle("files.version", d.filesVersion)

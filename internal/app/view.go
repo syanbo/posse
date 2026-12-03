@@ -38,6 +38,7 @@ func (a *app) build(c *ui.Context) {
 	board := a.selected == taskBoardID
 	if !board {
 		a.setWantedTask("")
+		a.setWantedSchedule("")
 	}
 	if a.activeDiscKey() == "" {
 		a.setWantedDisc("", 0)
@@ -242,6 +243,7 @@ func (a *app) build(c *ui.Context) {
 	a.newWorkspaceDialog(c)
 	a.historyResumeDialog(c)
 	a.dispatchDialog(c)
+	a.scheduleDialog(c)
 	a.newDiscussionDialog(c)
 	a.editDiscussionDialog(c)
 	a.memberDialog(c)

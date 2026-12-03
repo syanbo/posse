@@ -1,0 +1,598 @@
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"strings"
+	"time"
+)
+
+// Schedule 定义一条持久化的后台定时任务。
+type Schedule struct {
+	ID             string     `json:"id"`
+	Name           string     `json:"name"`
+	Enabled        bool       `json:"enabled"`
+	Expr           string     `json:"expr"` // 5 段 Cron 或预设名
+	Timezone       string     `json:"timezone,omitempty"`
+	GraceMinutes   int        `json:"graceMinutes"`            // 休眠唤醒宽限分钟数；0 表示不补跑，默认 30
+	OverlapPolicy  string     `json:"overlapPolicy"`           // skip | queue | cancel_prev
+	PrecheckCmd    string     `json:"precheckCmd,omitempty"`   // 定时触发前门控 Shell；非 0 退出记 skipped_precheck
+	PrecheckSec    int        `json:"precheckSec"`             // Precheck 超时秒数，默认 60
+	ProjectID      string     `json:"projectId"`               // 所属项目 ID
+	WorkspaceID    string     `json:"workspaceId,omitempty"`   // existing 模式目标工作区，或 new-per-run 参考工作区
+	WorkspaceMode  string     `json:"workspaceMode"`           // new-per-run | existing
+	BaseBranch     string     `json:"baseBranch,omitempty"`    // new-per-run 基准分支
+	KeepWorktrees  int        `json:"keepWorktrees"`           // new-per-run 自动保留最近 N 份临时 worktree，默认 3
+	Agent          string     `json:"agent"`                   // claude | codex | grok | antigravity
+	Model          string     `json:"model,omitempty"`         // 可选模型覆写
+	Effort         string     `json:"effort,omitempty"`        // 可选思考深度
+	Fast           *bool      `json:"fast,omitempty"`          // 可选快速模式
+	Permission     string     `json:"permission"`              // readonly | ask | skip
+	Prompt         string     `json:"prompt"`                  // 自包含任务指令
+	TimeoutSec     int        `json:"timeoutSec"`              // 单次运行硬超时秒数，默认 900
+	UseMemory      bool       `json:"useMemory"`               // 是否挂载 $POSSE_HOME/schedules/<id>/memory.md
+	NotifyDesktop  bool       `json:"notifyDesktop"`           // 桌面端通知与角标
+	NotifyMobile   bool       `json:"notifyMobile"`            // 手机 APNs 推送
+	NotifyLarkBot  string     `json:"notifyLarkBot,omitempty"` // 飞书机器人 ID（可选）
+	NotifyLarkChat string     `json:"notifyLarkChat,omitempty"`
+	NextRunAt      *time.Time `json:"nextRunAt,omitempty"`
+	LastRunAt      *time.Time `json:"lastRunAt,omitempty"`
+	CreatedAt      time.Time  `json:"createdAt"`
+	UpdatedAt      time.Time  `json:"updatedAt"`
+}
+
+// ScheduleRun 是某条定时任务的一次执行记录（包含门控跳过与休眠错过）。
+type ScheduleRun struct {
+	ID             string     `json:"id"`
+	ScheduleID     string     `json:"scheduleId"`
+	TriggerKind    string     `json:"triggerKind"` // cron | catchup | manual | test
+	ScheduledAt    time.Time  `json:"scheduledAt"`
+	StartedAt      *time.Time `json:"startedAt,omitempty"`
+	EndedAt        *time.Time `json:"endedAt,omitempty"`
+	Status         string     `json:"status"` // queued | prechecking | skipped_precheck | running | needs_review | silent_ok | failed | timed_out | missed | lost
+	TaskID         string     `json:"taskId,omitempty"`
+	WorkspaceID    string     `json:"workspaceId,omitempty"`
+	OwnedWorkspace bool       `json:"ownedWorkspace,omitempty"` // 仅 true 表示本次 run 专属新建的 worktree，才允许自动清理
+	PrecheckExit   *int       `json:"precheckExit,omitempty"`
+	PrecheckOut    string     `json:"precheckOut,omitempty"`
+	Summary        string     `json:"summary,omitempty"`
+	Report         string     `json:"report,omitempty"`
+	Unread         bool       `json:"unread"`
+	CreatedAt      time.Time  `json:"createdAt"`
+}
+
+const (
+	ScheduleOverlapSkip       = "skip"
+	ScheduleOverlapQueue      = "queue"
+	ScheduleOverlapCancelPrev = "cancel_prev"
+
+	ScheduleWSNewPerRun = "new-per-run"
+	ScheduleWSExisting  = "existing"
+
+	SchedulePermReadOnly = "readonly"
+	SchedulePermAsk      = "ask"
+	SchedulePermSkip     = "skip"
+
+	ScheduleTriggerCron    = "cron"
+	ScheduleTriggerCatchup = "catchup"
+	ScheduleTriggerManual  = "manual"
+	ScheduleTriggerTest    = "test"
+
+	ScheduleRunQueued          = "queued"
+	ScheduleRunPrechecking     = "prechecking"
+	ScheduleRunSkippedPrecheck = "skipped_precheck"
+	ScheduleRunRunning         = "running"
+	ScheduleRunNeedsReview     = "needs_review"
+	ScheduleRunSilentOK        = "silent_ok"
+	ScheduleRunFailed          = "failed"
+	ScheduleRunTimedOut        = "timed_out"
+	ScheduleRunMissed          = "missed"
+	ScheduleRunLost            = "lost"
+)
+
+// ScheduleRunActive 报告一次执行是否仍在排队、门控或运行中。
+func ScheduleRunActive(status string) bool {
+	return status == ScheduleRunQueued || status == ScheduleRunPrechecking || status == ScheduleRunRunning
+}
+
+// ScheduleRunInFlight 报告一次执行是否正在占用门控或运行槽位（不含 queued）。
+func ScheduleRunInFlight(status string) bool {
+	return status == ScheduleRunPrechecking || status == ScheduleRunRunning
+}
+
+const scheduleSchema = `
+CREATE TABLE IF NOT EXISTS schedules (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	enabled INTEGER NOT NULL DEFAULT 0,
+	expr TEXT NOT NULL,
+	timezone TEXT NOT NULL DEFAULT '',
+	grace_minutes INTEGER NOT NULL DEFAULT 30,
+	overlap_policy TEXT NOT NULL DEFAULT 'skip',
+	precheck_cmd TEXT NOT NULL DEFAULT '',
+	precheck_sec INTEGER NOT NULL DEFAULT 60,
+	project_id TEXT NOT NULL,
+	workspace_id TEXT NOT NULL DEFAULT '',
+	workspace_mode TEXT NOT NULL DEFAULT 'new-per-run',
+	base_branch TEXT NOT NULL DEFAULT '',
+	keep_worktrees INTEGER NOT NULL DEFAULT 3,
+	agent TEXT NOT NULL,
+	model TEXT NOT NULL DEFAULT '',
+	effort TEXT NOT NULL DEFAULT '',
+	fast INTEGER,
+	permission TEXT NOT NULL DEFAULT 'readonly',
+	prompt TEXT NOT NULL,
+	timeout_sec INTEGER NOT NULL DEFAULT 900,
+	use_memory INTEGER NOT NULL DEFAULT 1,
+	notify_desktop INTEGER NOT NULL DEFAULT 1,
+	notify_mobile INTEGER NOT NULL DEFAULT 1,
+	notify_lark_bot TEXT NOT NULL DEFAULT '',
+	notify_lark_chat TEXT NOT NULL DEFAULT '',
+	next_run_at INTEGER,
+	last_run_at INTEGER,
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS schedule_runs (
+	id TEXT PRIMARY KEY,
+	schedule_id TEXT NOT NULL REFERENCES schedules(id) ON DELETE CASCADE,
+	trigger_kind TEXT NOT NULL,
+	scheduled_at INTEGER NOT NULL,
+	started_at INTEGER,
+	ended_at INTEGER,
+	status TEXT NOT NULL,
+	task_id TEXT NOT NULL DEFAULT '',
+	workspace_id TEXT NOT NULL DEFAULT '',
+	owned_workspace INTEGER NOT NULL DEFAULT 0,
+	precheck_exit INTEGER,
+	precheck_out TEXT NOT NULL DEFAULT '',
+	summary TEXT NOT NULL DEFAULT '',
+	report TEXT NOT NULL DEFAULT '',
+	unread INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS schedule_runs_auto_slot ON schedule_runs(schedule_id, scheduled_at) WHERE trigger_kind IN ('cron','catchup');
+CREATE INDEX IF NOT EXISTS schedule_runs_sched ON schedule_runs(schedule_id, scheduled_at DESC);
+CREATE INDEX IF NOT EXISTS schedule_runs_task ON schedule_runs(task_id);
+CREATE INDEX IF NOT EXISTS schedule_runs_ws ON schedule_runs(workspace_id);
+CREATE INDEX IF NOT EXISTS schedule_runs_status ON schedule_runs(status);
+`
+
+const scheduleCols = `id,name,enabled,expr,timezone,grace_minutes,overlap_policy,precheck_cmd,precheck_sec,project_id,workspace_id,workspace_mode,base_branch,keep_worktrees,agent,model,effort,fast,permission,prompt,timeout_sec,use_memory,notify_desktop,notify_mobile,notify_lark_bot,notify_lark_chat,next_run_at,last_run_at,created_at,updated_at`
+
+const scheduleRunCols = `id,schedule_id,trigger_kind,scheduled_at,started_at,ended_at,status,task_id,workspace_id,owned_workspace,precheck_exit,precheck_out,summary,report,unread,created_at`
+
+func scanSchedule(row interface{ Scan(...any) error }) (Schedule, error) {
+	var s Schedule
+	var enabled, useMem, nDesk, nMob int
+	var fast, nextRun, lastRun sql.NullInt64
+	var created, updated int64
+	err := row.Scan(
+		&s.ID, &s.Name, &enabled, &s.Expr, &s.Timezone, &s.GraceMinutes, &s.OverlapPolicy,
+		&s.PrecheckCmd, &s.PrecheckSec, &s.ProjectID, &s.WorkspaceID, &s.WorkspaceMode, &s.BaseBranch, &s.KeepWorktrees,
+		&s.Agent, &s.Model, &s.Effort, &fast, &s.Permission, &s.Prompt, &s.TimeoutSec,
+		&useMem, &nDesk, &nMob, &s.NotifyLarkBot, &s.NotifyLarkChat, &nextRun, &lastRun, &created, &updated,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return s, ErrNotFound
+	}
+	if err != nil {
+		return s, err
+	}
+	s.Enabled = enabled != 0
+	s.UseMemory = useMem != 0
+	s.NotifyDesktop = nDesk != 0
+	s.NotifyMobile = nMob != 0
+	if fast.Valid {
+		v := fast.Int64 != 0
+		s.Fast = &v
+	}
+	if nextRun.Valid {
+		t := fromMS(nextRun.Int64)
+		s.NextRunAt = &t
+	}
+	if lastRun.Valid {
+		t := fromMS(lastRun.Int64)
+		s.LastRunAt = &t
+	}
+	s.CreatedAt = fromMS(created)
+	s.UpdatedAt = fromMS(updated)
+	return s, nil
+}
+
+func scanScheduleRun(row interface{ Scan(...any) error }) (ScheduleRun, error) {
+	var r ScheduleRun
+	var scheduled, created int64
+	var started, ended, preExit sql.NullInt64
+	var ownedWS, unread int
+	err := row.Scan(
+		&r.ID, &r.ScheduleID, &r.TriggerKind, &scheduled, &started, &ended,
+		&r.Status, &r.TaskID, &r.WorkspaceID, &ownedWS, &preExit, &r.PrecheckOut,
+		&r.Summary, &r.Report, &unread, &created,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, ErrNotFound
+	}
+	if err != nil {
+		return r, err
+	}
+	r.ScheduledAt = fromMS(scheduled)
+	if started.Valid {
+		t := fromMS(started.Int64)
+		r.StartedAt = &t
+	}
+	if ended.Valid {
+		t := fromMS(ended.Int64)
+		r.EndedAt = &t
+	}
+	r.OwnedWorkspace = ownedWS != 0
+	if preExit.Valid {
+		v := int(preExit.Int64)
+		r.PrecheckExit = &v
+	}
+	r.Unread = unread != 0
+	r.CreatedAt = fromMS(created)
+	return r, nil
+}
+
+func nullableMS(t *time.Time) any {
+	if t == nil {
+		return nil
+	}
+	return ms(*t)
+}
+
+func nullableBool(v *bool) any {
+	if v == nil {
+		return nil
+	}
+	if *v {
+		return 1
+	}
+	return 0
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func (s *Store) AddSchedule(sc Schedule) error {
+	_, err := s.db.Exec(`INSERT INTO schedules(`+scheduleCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		sc.ID, sc.Name, boolInt(sc.Enabled), sc.Expr, sc.Timezone, sc.GraceMinutes, sc.OverlapPolicy,
+		sc.PrecheckCmd, sc.PrecheckSec, sc.ProjectID, sc.WorkspaceID, sc.WorkspaceMode, sc.BaseBranch, sc.KeepWorktrees,
+		sc.Agent, sc.Model, sc.Effort, nullableBool(sc.Fast), sc.Permission, sc.Prompt, sc.TimeoutSec,
+		boolInt(sc.UseMemory), boolInt(sc.NotifyDesktop), boolInt(sc.NotifyMobile), sc.NotifyLarkBot, sc.NotifyLarkChat,
+		nullableMS(sc.NextRunAt), nullableMS(sc.LastRunAt), ms(sc.CreatedAt), ms(sc.UpdatedAt),
+	)
+	return err
+}
+
+func (s *Store) UpdateSchedule(sc Schedule) error {
+	res, err := s.db.Exec(`UPDATE schedules SET
+		name=?, enabled=?, expr=?, timezone=?, grace_minutes=?, overlap_policy=?,
+		precheck_cmd=?, precheck_sec=?, project_id=?, workspace_id=?, workspace_mode=?, base_branch=?, keep_worktrees=?,
+		agent=?, model=?, effort=?, fast=?, permission=?, prompt=?, timeout_sec=?,
+		use_memory=?, notify_desktop=?, notify_mobile=?, notify_lark_bot=?, notify_lark_chat=?,
+		next_run_at=?, last_run_at=?, updated_at=?
+		WHERE id=?`,
+		sc.Name, boolInt(sc.Enabled), sc.Expr, sc.Timezone, sc.GraceMinutes, sc.OverlapPolicy,
+		sc.PrecheckCmd, sc.PrecheckSec, sc.ProjectID, sc.WorkspaceID, sc.WorkspaceMode, sc.BaseBranch, sc.KeepWorktrees,
+		sc.Agent, sc.Model, sc.Effort, nullableBool(sc.Fast), sc.Permission, sc.Prompt, sc.TimeoutSec,
+		boolInt(sc.UseMemory), boolInt(sc.NotifyDesktop), boolInt(sc.NotifyMobile), sc.NotifyLarkBot, sc.NotifyLarkChat,
+		nullableMS(sc.NextRunAt), nullableMS(sc.LastRunAt), ms(sc.UpdatedAt), sc.ID,
+	)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// AdvanceScheduleNext 仅推进 next_run_at（绝不覆写 last_run_at），仅供调度器或规则变更使用。
+func (s *Store) AdvanceScheduleNext(id string, nextRunAt *time.Time, updatedAt time.Time) error {
+	_, err := s.db.Exec(`UPDATE schedules SET next_run_at=?, updated_at=? WHERE id=?`,
+		nullableMS(nextRunAt), ms(updatedAt), id)
+	return err
+}
+
+// SetScheduleLastRun 仅更新最近执行时间（绝不回写 next_run_at，彻底杜绝异步执行游标回退）。
+func (s *Store) SetScheduleLastRun(id string, lastRunAt time.Time, updatedAt time.Time) error {
+	_, err := s.db.Exec(`UPDATE schedules SET last_run_at=?, updated_at=? WHERE id=?`,
+		ms(lastRunAt), ms(updatedAt), id)
+	return err
+}
+
+func (s *Store) DisableSchedulesForProject(projectID string, updatedAt time.Time) error {
+	_, err := s.db.Exec(`UPDATE schedules SET enabled=0, next_run_at=NULL, updated_at=? WHERE project_id=?`,
+		ms(updatedAt), projectID)
+	return err
+}
+
+func (s *Store) DeleteSchedule(id string) error {
+	res, err := s.db.Exec(`DELETE FROM schedules WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) Schedule(id string) (Schedule, error) {
+	return scanSchedule(s.db.QueryRow(`SELECT `+scheduleCols+` FROM schedules WHERE id=?`, id))
+}
+
+func (s *Store) Schedules() ([]Schedule, error) {
+	rows, err := s.db.Query(`SELECT ` + scheduleCols + ` FROM schedules ORDER BY enabled DESC, created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Schedule
+	for rows.Next() {
+		sc, err := scanSchedule(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sc)
+	}
+	return out, rows.Err()
+}
+
+// AddScheduleRun 写入一次调度记录；自动槽位命中 schedule_runs_auto_slot 唯一索引时返回 inserted=false 且不报错。
+func (s *Store) AddScheduleRun(r ScheduleRun) (inserted bool, err error) {
+	var preExit any
+	if r.PrecheckExit != nil {
+		preExit = *r.PrecheckExit
+	}
+	res, err := s.db.Exec(`INSERT OR IGNORE INTO schedule_runs(`+scheduleRunCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		r.ID, r.ScheduleID, r.TriggerKind, ms(r.ScheduledAt), nullableMS(r.StartedAt), nullableMS(r.EndedAt),
+		r.Status, r.TaskID, r.WorkspaceID, boolInt(r.OwnedWorkspace), preExit, r.PrecheckOut, r.Summary, r.Report, boolInt(r.Unread), ms(r.CreatedAt),
+	)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// ClaimQueuedScheduleRun 原子把 queued 转为 prechecking 并记下 started_at。
+func (s *Store) ClaimQueuedScheduleRun(id string, startedAt time.Time) (bool, error) {
+	res, err := s.db.Exec(`UPDATE schedule_runs SET status=?, started_at=? WHERE id=? AND status=?`,
+		ScheduleRunPrechecking, ms(startedAt), id, ScheduleRunQueued)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// MarkScheduleRunRunning 仅当当前仍处于 prechecking 时绑定 task_id/workspace_id 并转为 running，防止已被取消的 run 复活。
+func (s *Store) MarkScheduleRunRunning(id, taskID, workspaceID string, ownedWS bool, preExit *int, preOut string) (bool, error) {
+	var pe any
+	if preExit != nil {
+		pe = *preExit
+	}
+	res, err := s.db.Exec(`UPDATE schedule_runs SET status=?, task_id=?, workspace_id=?, owned_workspace=?, precheck_exit=?, precheck_out=? WHERE id=? AND status=?`,
+		ScheduleRunRunning, taskID, workspaceID, boolInt(ownedWS), pe, preOut, id, ScheduleRunPrechecking)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// FinishScheduleRunCAS 仅当当前状态仍在 allowedFrom（非终态）时原子写入终态，保证超时、取消与正常汇报最多一人获胜。
+func (s *Store) FinishScheduleRunCAS(id string, allowedFrom []string, r ScheduleRun) (bool, error) {
+	if len(allowedFrom) == 0 {
+		return false, nil
+	}
+	ph := strings.Repeat("?,", len(allowedFrom))
+	ph = ph[:len(ph)-1]
+	var pe any
+	if r.PrecheckExit != nil {
+		pe = *r.PrecheckExit
+	}
+	args := make([]any, 0, 10+len(allowedFrom))
+	args = append(args, nullableMS(r.EndedAt), r.Status, r.TaskID, r.WorkspaceID, boolInt(r.OwnedWorkspace), pe, r.PrecheckOut, r.Summary, r.Report, boolInt(r.Unread), id)
+	for _, st := range allowedFrom {
+		args = append(args, st)
+	}
+	res, err := s.db.Exec(`UPDATE schedule_runs SET ended_at=?, status=?, task_id=CASE WHEN ?<>'' THEN ? ELSE task_id END, workspace_id=CASE WHEN ?<>'' THEN ? ELSE workspace_id END, owned_workspace=CASE WHEN ?=1 THEN 1 ELSE owned_workspace END, precheck_exit=COALESCE(?, precheck_exit), precheck_out=CASE WHEN ?<>'' THEN ? ELSE precheck_out END, summary=?, report=?, unread=? WHERE id=? AND status IN (`+ph+`)`,
+		append([]any{
+			nullableMS(r.EndedAt), r.Status,
+			r.TaskID, r.TaskID,
+			r.WorkspaceID, r.WorkspaceID,
+			boolInt(r.OwnedWorkspace),
+			pe,
+			r.PrecheckOut, r.PrecheckOut,
+			r.Summary, r.Report, boolInt(r.Unread),
+			id,
+		}, args[11:]...)...,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+func (s *Store) ScheduleRun(id string) (ScheduleRun, error) {
+	return scanScheduleRun(s.db.QueryRow(`SELECT `+scheduleRunCols+` FROM schedule_runs WHERE id=?`, id))
+}
+
+func (s *Store) ScheduleRunByTask(taskID string) (ScheduleRun, error) {
+	return scanScheduleRun(s.db.QueryRow(`SELECT `+scheduleRunCols+` FROM schedule_runs WHERE task_id=? ORDER BY created_at DESC LIMIT 1`, taskID))
+}
+
+// ScheduleByWorker 按 worker 终端 ID 反查关联的定时任务与最近一次运行记录（供恢复/重启继承只读权限）。
+func (s *Store) ScheduleByWorker(workerID string) (Schedule, ScheduleRun, error) {
+	run, err := scanScheduleRun(s.db.QueryRow(`SELECT `+scheduleRunCols+` FROM schedule_runs WHERE task_id IN (SELECT id FROM tasks WHERE worker=?) ORDER BY created_at DESC LIMIT 1`, workerID))
+	if err != nil {
+		return Schedule{}, ScheduleRun{}, err
+	}
+	sc, err := s.Schedule(run.ScheduleID)
+	if err != nil {
+		return Schedule{}, ScheduleRun{}, err
+	}
+	return sc, run, nil
+}
+
+// ScheduleIDsByTasks 批量查一组 taskID 对应的 schedule_id（供任务列表标明归属与通知去重）。
+func (s *Store) ScheduleIDsByTasks(taskIDs []string) (map[string]string, error) {
+	out := map[string]string{}
+	if len(taskIDs) == 0 {
+		return out, nil
+	}
+	ph := strings.Repeat("?,", len(taskIDs))
+	ph = ph[:len(ph)-1]
+	args := make([]any, len(taskIDs))
+	for i, id := range taskIDs {
+		args[i] = id
+	}
+	rows, err := s.db.Query(`SELECT task_id, schedule_id FROM schedule_runs WHERE task_id IN (`+ph+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var tid, sid string
+		if err := rows.Scan(&tid, &sid); err != nil {
+			return nil, err
+		}
+		out[tid] = sid
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ScheduleRuns(scheduleID string, limit int) ([]ScheduleRun, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	var rows *sql.Rows
+	var err error
+	if scheduleID != "" {
+		rows, err = s.db.Query(`SELECT `+scheduleRunCols+` FROM schedule_runs WHERE schedule_id=? ORDER BY scheduled_at DESC, created_at DESC LIMIT ?`, scheduleID, limit)
+	} else {
+		rows, err = s.db.Query(`SELECT `+scheduleRunCols+` FROM schedule_runs ORDER BY scheduled_at DESC, created_at DESC LIMIT ?`, limit)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ScheduleRun
+	for rows.Next() {
+		r, err := scanScheduleRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// OwnedScheduleWorkspaces 按时间倒序返回某定时任务所有 owned_workspace=1 的工作区 ID（去重、不截断）。
+func (s *Store) OwnedScheduleWorkspaces(scheduleID string) ([]string, error) {
+	rows, err := s.db.Query(`SELECT workspace_id FROM schedule_runs WHERE schedule_id=? AND owned_workspace=1 AND workspace_id<>'' GROUP BY workspace_id ORDER BY MAX(created_at) DESC`, scheduleID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var wsID string
+		if err := rows.Scan(&wsID); err != nil {
+			return nil, err
+		}
+		out = append(out, wsID)
+	}
+	return out, rows.Err()
+}
+
+// ScheduleWorkspaceBlocked 检查指定工作区在全量运行历史中是否仍有未读或活跃记录，有则禁止自动清理。
+func (s *Store) ScheduleWorkspaceBlocked(workspaceID string) (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT count(*) FROM schedule_runs WHERE workspace_id=? AND (unread=1 OR status IN ('queued','prechecking','running'))`, workspaceID).Scan(&n)
+	return n > 0, err
+}
+
+func (s *Store) ActiveScheduleRuns(scheduleID string) ([]ScheduleRun, error) {
+	var rows *sql.Rows
+	var err error
+	if scheduleID != "" {
+		rows, err = s.db.Query(`SELECT `+scheduleRunCols+` FROM schedule_runs WHERE schedule_id=? AND status IN ('queued','prechecking','running') ORDER BY created_at ASC`, scheduleID)
+	} else {
+		rows, err = s.db.Query(`SELECT ` + scheduleRunCols + ` FROM schedule_runs WHERE status IN ('queued','prechecking','running') ORDER BY created_at ASC`)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ScheduleRun
+	for rows.Next() {
+		r, err := scanScheduleRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) MarkScheduleRunRead(runID string) (string, error) {
+	var sid string
+	_ = s.db.QueryRow(`SELECT schedule_id FROM schedule_runs WHERE id=?`, runID).Scan(&sid)
+	_, err := s.db.Exec(`UPDATE schedule_runs SET unread=0 WHERE id=?`, runID)
+	return sid, err
+}
+
+func (s *Store) MarkScheduleAllRead(scheduleID string) error {
+	_, err := s.db.Exec(`UPDATE schedule_runs SET unread=0 WHERE schedule_id=?`, scheduleID)
+	return err
+}
+
+func (s *Store) UnreadScheduleCounts() (map[string]int, error) {
+	rows, err := s.db.Query(`SELECT schedule_id, count(*) FROM schedule_runs WHERE unread=1 GROUP BY schedule_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var id string
+		var n int
+		if err := rows.Scan(&id, &n); err != nil {
+			return nil, err
+		}
+		out[id] = n
+	}
+	return out, rows.Err()
+}
+
+// MarkRunningScheduleRunsLost 把上次 daemon 异常退出遗留且未随热交接保留的运行中记录标为 lost。
+func (s *Store) MarkRunningScheduleRunsLost(now time.Time, keepWorkers []string) error {
+	if _, err := s.db.Exec(`UPDATE schedule_runs SET status=?, ended_at=?, unread=1 WHERE status=?`,
+		ScheduleRunLost, ms(now), ScheduleRunPrechecking); err != nil {
+		return err
+	}
+	if len(keepWorkers) == 0 {
+		_, err := s.db.Exec(`UPDATE schedule_runs SET status=?, ended_at=?, unread=1 WHERE status=?`,
+			ScheduleRunLost, ms(now), ScheduleRunRunning)
+		return err
+	}
+	ph := strings.Repeat("?,", len(keepWorkers))
+	ph = ph[:len(ph)-1]
+	args := make([]any, 0, len(keepWorkers)+3)
+	args = append(args, ScheduleRunLost, ms(now), ScheduleRunRunning)
+	for _, w := range keepWorkers {
+		args = append(args, w)
+	}
+	_, err := s.db.Exec(`UPDATE schedule_runs SET status=?, ended_at=?, unread=1 WHERE status=? AND task_id NOT IN (SELECT id FROM tasks WHERE worker IN (`+ph+`))`, args...)
+	return err
+}

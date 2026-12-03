@@ -1,0 +1,268 @@
+package cli
+
+import (
+	"flag"
+	"fmt"
+	"strings"
+	"time"
+
+	"posse/internal/store"
+)
+
+type scheduleInfo struct {
+	store.Schedule
+	ProjectName   string             `json:"projectName,omitempty"`
+	WorkspaceName string             `json:"workspaceName,omitempty"`
+	UnreadCount   int                `json:"unreadCount"`
+	LastRun       *store.ScheduleRun `json:"lastRun,omitempty"`
+}
+
+type scheduleDetail struct {
+	scheduleInfo
+	Memory string              `json:"memory,omitempty"`
+	Runs   []store.ScheduleRun `json:"runs"`
+}
+
+func cmdScheduleList(e *env, args []string) error {
+	if _, err := parse(flag.NewFlagSet("schedule list", flag.ContinueOnError), args); err != nil {
+		return err
+	}
+	var list []scheduleInfo
+	return e.do("schedule.list", nil, &list, func() {
+		if len(list) == 0 {
+			fmt.Fprintln(e.out, "no schedules")
+			return
+		}
+		for _, s := range list {
+			state := "paused"
+			if s.Enabled {
+				state = "enabled"
+			}
+			next := "-"
+			if s.NextRunAt != nil {
+				next = s.NextRunAt.Local().Format("01-02 15:04")
+			}
+			unread := ""
+			if s.UnreadCount > 0 {
+				unread = fmt.Sprintf("  unread=%d", s.UnreadCount)
+			}
+			fmt.Fprintf(e.out, "%s  %-7s  %-14s  %-11s  next=%-11s  %s%s\n",
+				s.ID, state, s.Expr, s.Agent, next, s.Name, unread)
+		}
+	})
+}
+
+func cmdScheduleShow(e *env, args []string) error {
+	fs := flag.NewFlagSet("schedule show", flag.ContinueOnError)
+	limit := fs.Int("limit", 20, "")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "schedule show"); err != nil {
+		return err
+	}
+	var d scheduleDetail
+	return e.do("schedule.show", map[string]any{"id": pos[0], "limit": *limit}, &d, func() {
+		state := "paused"
+		if d.Enabled {
+			state = "enabled"
+		}
+		fmt.Fprintf(e.out, "%s  %s  [%s]\n", d.ID, d.Name, state)
+		fmt.Fprintf(e.out, "  cron: %s  tz: %s  grace: %dm  overlap: %s  timeout: %ds\n",
+			d.Expr, d.Timezone, d.GraceMinutes, d.OverlapPolicy, d.TimeoutSec)
+		fmt.Fprintf(e.out, "  agent: %s  permission: %s  workspace: %s (%s, keep %d)\n",
+			d.Agent, d.Permission, d.WorkspaceName, d.WorkspaceMode, d.KeepWorktrees)
+		if d.PrecheckCmd != "" {
+			fmt.Fprintf(e.out, "  precheck: %s (timeout %ds)\n", d.PrecheckCmd, d.PrecheckSec)
+		}
+		if d.NextRunAt != nil {
+			fmt.Fprintf(e.out, "  next run: %s\n", d.NextRunAt.Local().Format(time.RFC3339))
+		}
+		if len(d.Runs) > 0 {
+			fmt.Fprintln(e.out, "  recent runs:")
+			for _, r := range d.Runs {
+				mark := " "
+				if r.Unread {
+					mark = "*"
+				}
+				fmt.Fprintf(e.out, "  %s %s  %-16s  %-8s  %s  %s\n",
+					mark, r.ID, r.Status, r.TriggerKind, r.ScheduledAt.Local().Format("01-02 15:04"), r.Summary)
+			}
+		}
+	})
+}
+
+func cmdScheduleCreate(e *env, args []string) error {
+	fs := flag.NewFlagSet("schedule create", flag.ContinueOnError)
+	name := fs.String("name", "", "")
+	cronExpr := fs.String("cron", "", "")
+	tz := fs.String("tz", "", "")
+	project := fs.String("project", "", "")
+	workspace := fs.String("workspace", "", "")
+	wsMode := fs.String("workspace-mode", store.ScheduleWSNewPerRun, "")
+	baseBranch := fs.String("base", "", "")
+	keepWT := fs.Int("keep-worktrees", 3, "")
+	ag := fs.String("agent", "", "")
+	model := fs.String("model", "", "")
+	effort := fs.String("effort", "", "")
+	perm := fs.String("permission", store.SchedulePermReadOnly, "")
+	prompt := fs.String("prompt", "", "")
+	precheck := fs.String("precheck", "", "")
+	preSec := fs.Int("precheck-timeout", 60, "")
+	timeoutSec := fs.Int("timeout", 900, "")
+	grace := fs.Int("grace", 30, "")
+	overlap := fs.String("overlap", store.ScheduleOverlapSkip, "")
+	noMemory := fs.Bool("no-memory", false, "")
+	noMobile := fs.Bool("no-mobile", false, "")
+	larkBot := fs.String("lark-bot", "", "")
+	larkChat := fs.String("lark-chat", "", "")
+	enabled := fs.Bool("enabled", false, "")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if *prompt == "" && len(pos) > 0 {
+		*prompt = strings.Join(pos, " ")
+	}
+	if strings.TrimSpace(*name) == "" || strings.TrimSpace(*cronExpr) == "" || strings.TrimSpace(*prompt) == "" || strings.TrimSpace(*ag) == "" {
+		return need(nil, 1, "schedule create")
+	}
+	useMem := !*noMemory
+	notifyMob := !*noMobile
+	params := map[string]any{
+		"name":           *name,
+		"enabled":        *enabled,
+		"expr":           *cronExpr,
+		"timezone":       *tz,
+		"graceMinutes":   *grace,
+		"overlapPolicy":  *overlap,
+		"precheckCmd":    *precheck,
+		"precheckSec":    *preSec,
+		"project":        *project,
+		"workspace":      *workspace,
+		"workspaceMode":  *wsMode,
+		"baseBranch":     *baseBranch,
+		"keepWorktrees":  *keepWT,
+		"agent":          *ag,
+		"model":          *model,
+		"effort":         *effort,
+		"permission":     *perm,
+		"prompt":         *prompt,
+		"timeoutSec":     *timeoutSec,
+		"useMemory":      useMem,
+		"notifyMobile":   notifyMob,
+		"notifyLarkBot":  *larkBot,
+		"notifyLarkChat": *larkChat,
+	}
+	var out scheduleInfo
+	return e.do("schedule.create", params, &out, func() {
+		state := "paused"
+		if out.Enabled {
+			state = "enabled"
+		}
+		fmt.Fprintf(e.out, "created schedule %s (%s) [%s]\n", out.ID, out.Name, state)
+	})
+}
+
+func cmdScheduleEnable(e *env, args []string) error  { return cmdScheduleToggle(e, args, true) }
+func cmdScheduleDisable(e *env, args []string) error { return cmdScheduleToggle(e, args, false) }
+
+func cmdScheduleToggle(e *env, args []string, enabled bool) error {
+	name := "schedule disable"
+	if enabled {
+		name = "schedule enable"
+	}
+	pos, err := parse(flag.NewFlagSet(name, flag.ContinueOnError), args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, name); err != nil {
+		return err
+	}
+	var out scheduleInfo
+	return e.do("schedule.update", map[string]any{"id": pos[0], "enabled": enabled}, &out, func() {
+		state := "paused"
+		if out.Enabled {
+			state = "enabled"
+		}
+		fmt.Fprintf(e.out, "%s is now %s\n", out.ID, state)
+	})
+}
+
+func cmdScheduleRun(e *env, args []string) error {
+	fs := flag.NewFlagSet("schedule run", flag.ContinueOnError)
+	testRun := fs.Bool("test", false, "")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "schedule run"); err != nil {
+		return err
+	}
+	var out store.ScheduleRun
+	return e.do("schedule.run", map[string]any{"id": pos[0], "test": *testRun}, &out, func() {
+		fmt.Fprintf(e.out, "triggered %s (%s) -> %s\n", out.ID, out.TriggerKind, out.Status)
+	})
+}
+
+func cmdScheduleRuns(e *env, args []string) error {
+	fs := flag.NewFlagSet("schedule runs", flag.ContinueOnError)
+	limit := fs.Int("limit", 30, "")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	id := ""
+	if len(pos) > 0 {
+		id = pos[0]
+	}
+	var runs []store.ScheduleRun
+	return e.do("schedule.runs", map[string]any{"id": id, "limit": *limit}, &runs, func() {
+		if len(runs) == 0 {
+			fmt.Fprintln(e.out, "no runs")
+			return
+		}
+		for _, r := range runs {
+			fmt.Fprintf(e.out, "%s  %s  %-16s  %-8s  %s  %s\n",
+				r.ID, r.ScheduleID, r.Status, r.TriggerKind, r.ScheduledAt.Local().Format("01-02 15:04"), r.Summary)
+		}
+	})
+}
+
+func cmdScheduleRm(e *env, args []string) error {
+	pos, err := parse(flag.NewFlagSet("schedule rm", flag.ContinueOnError), args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "schedule rm"); err != nil {
+		return err
+	}
+	return e.do("schedule.delete", map[string]any{"id": pos[0]}, nil, func() {
+		fmt.Fprintf(e.out, "deleted schedule %s\n", pos[0])
+	})
+}
+
+func cmdScheduleMemoryWrite(e *env, args []string) error {
+	fs := flag.NewFlagSet("schedule memory-write", flag.ContinueOnError)
+	body := fs.String("body", "", "")
+	bodyFile := fs.String("body-file", "", "")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	text := *body
+	if *bodyFile != "" {
+		var rerr error
+		text, rerr = readSpec("", *bodyFile)
+		if rerr != nil {
+			return rerr
+		}
+	} else if text == "" && len(pos) > 0 {
+		text = strings.Join(pos, " ")
+	}
+	var out map[string]any
+	return e.do("schedule.memoryWrite", map[string]any{"caller": caller(), "body": text}, &out, func() {
+		fmt.Fprintln(e.out, "updated schedule memory")
+	})
+}

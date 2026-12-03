@@ -1,0 +1,831 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+
+	"posse/internal/agent"
+	"posse/internal/store"
+	"posse/locales"
+)
+
+type scheduleInfo struct {
+	store.Schedule
+	ProjectName   string             `json:"projectName,omitempty"`
+	WorkspaceName string             `json:"workspaceName,omitempty"`
+	UnreadCount   int                `json:"unreadCount"`
+	LastRun       *store.ScheduleRun `json:"lastRun,omitempty"`
+}
+
+type scheduleDetail struct {
+	scheduleInfo
+	Memory string              `json:"memory,omitempty"`
+	Runs   []store.ScheduleRun `json:"runs"`
+}
+
+type scheduleLarkTarget struct {
+	BotID   string `json:"botId"`
+	BotName string `json:"botName"`
+	ChatID  string `json:"chatId"`
+	Label   string `json:"label"`
+}
+
+type schedulesView struct {
+	list        []scheduleInfo
+	sel         string
+	home        bool
+	detail      *scheduleDetail
+	listState   ui.ListState
+	lastRunKey  map[string]string
+	unsupported bool
+	larkTargets []scheduleLarkTarget
+
+	// 新建/编辑定时任务对话框
+	editing       bool
+	submitting    bool
+	dialogGen     uint64
+	editID        string
+	origWorkspace string
+	origLarkBot   string
+	origLarkChat  string
+	larkLoaded    bool
+	fWorkspace    string
+	fName         string
+	fExpr         string
+	fTimezone     string
+	fAgent        string
+	fWSMode       int // 0 new-per-run, 1 existing
+	fPerm         int // 0 readonly, 1 ask, 2 skip
+	fPrecheck     string
+	fPrompt       string
+	fUseMemory    bool
+	fNotifyMobile bool
+	fLarkTarget   int // 0 none, 1..len(larkTargets)
+}
+
+func (a *app) schedulesSupported() bool {
+	if a.remoteInfo != nil && !slices.Contains(a.remoteInfo.Features, "schedules.v1") {
+		return false
+	}
+	return !a.sched.unsupported
+}
+
+func (a *app) scheduleUnreadCount() int {
+	n := 0
+	for _, s := range a.sched.list {
+		n += s.UnreadCount
+	}
+	return n
+}
+
+func (a *app) scheduleByID(id string) *scheduleInfo {
+	for i := range a.sched.list {
+		if a.sched.list[i].ID == id {
+			return &a.sched.list[i]
+		}
+	}
+	return nil
+}
+
+func (a *app) wantedSchedule() string {
+	a.wantMu.Lock()
+	defer a.wantMu.Unlock()
+	return a.wantSched
+}
+
+func (a *app) setWantedSchedule(id string) {
+	a.wantMu.Lock()
+	a.wantSched = id
+	a.wantMu.Unlock()
+}
+
+func (a *app) openSchedule(id string) {
+	a.selected, a.taskTab, a.revealSel = taskBoardID, 1, true
+	a.selectSchedule(id)
+}
+
+func (a *app) selectSchedule(id string) {
+	if a.sched.sel == id && !a.sched.home {
+		return
+	}
+	a.sched.home = false
+	a.sched.sel = id
+	a.sched.detail = nil
+	a.setWantedSchedule(id)
+	a.pollForce.Store(true)
+	if !a.refreshQueued.Swap(true) {
+		go a.refresh()
+	}
+}
+
+func (a *app) applySchedules(list []scheduleInfo, detail *scheduleDetail) {
+	a.sched.list = list
+	if detail != nil && detail.ID == a.sched.sel {
+		a.sched.detail = detail
+	}
+	if a.sched.sel != "" && a.scheduleByID(a.sched.sel) == nil {
+		a.sched.sel, a.sched.detail = "", nil
+	}
+	if a.sched.lastRunKey == nil {
+		a.sched.lastRunKey = map[string]string{}
+	}
+	for id := range a.sched.lastRunKey {
+		if a.scheduleByID(id) == nil {
+			delete(a.sched.lastRunKey, id)
+		}
+	}
+	m := appL()
+	for _, sc := range list {
+		if sc.LastRun == nil {
+			continue
+		}
+		key := sc.LastRun.ID + ":" + sc.LastRun.Status
+		prev, seen := a.sched.lastRunKey[sc.ID]
+		a.sched.lastRunKey[sc.ID] = key
+		if !seen || prev == key || !sc.NotifyDesktop || !sc.LastRun.Unread {
+			continue
+		}
+		var title string
+		switch sc.LastRun.Status {
+		case store.ScheduleRunNeedsReview:
+			title = m.SchedNoticeReview()
+		case store.ScheduleRunFailed, store.ScheduleRunTimedOut:
+			title = m.SchedNoticeFailed()
+		default:
+			continue
+		}
+		if a.state.NotifyOff || a.screenSaverActive() || (a.win.IsFocused() && a.selected == taskBoardID && a.taskTab == 1 && a.sched.sel == sc.ID) {
+			continue
+		}
+		n := mygo.NewNotification(mygo.NotificationOptions{ID: "posse-sched:" + sc.ID + ":" + sc.LastRun.ID, Title: title, Body: sc.Name, Group: "tasks"})
+		go func() {
+			if err := n.Show(); err != nil {
+				log.Printf("schedule notification: %v", err)
+			}
+		}()
+	}
+}
+
+// --- 动作
+
+func (a *app) openScheduleDialog(edit *scheduleInfo) {
+	if !a.request().canWrite() {
+		return
+	}
+	s := &a.sched
+	s.editing = true
+	s.submitting = false
+	s.dialogGen++
+	gen := s.dialogGen
+	s.larkLoaded = false
+	if edit != nil {
+		s.editID = edit.ID
+		s.origWorkspace = edit.WorkspaceName
+		s.origLarkBot = edit.NotifyLarkBot
+		s.origLarkChat = edit.NotifyLarkChat
+		s.fName = edit.Name
+		s.fExpr = edit.Expr
+		s.fTimezone = edit.Timezone
+		s.fAgent = edit.Agent
+		s.fWorkspace = edit.WorkspaceName
+		if edit.WorkspaceMode == store.ScheduleWSExisting {
+			s.fWSMode = 1
+		} else {
+			s.fWSMode = 0
+		}
+		switch edit.Permission {
+		case store.SchedulePermAsk:
+			s.fPerm = 1
+		case store.SchedulePermSkip:
+			s.fPerm = 2
+		default:
+			s.fPerm = 0
+		}
+		if s.fPerm == 0 && !agent.SupportsHardReadOnly(s.fAgent) {
+			s.fPerm = 1
+		}
+		s.fPrecheck = edit.PrecheckCmd
+		s.fPrompt = edit.Prompt
+		s.fUseMemory = edit.UseMemory
+		s.fNotifyMobile = edit.NotifyMobile
+		s.fLarkTarget = 0
+		for i, lt := range s.larkTargets {
+			if lt.BotID == edit.NotifyLarkBot && lt.ChatID == edit.NotifyLarkChat {
+				s.fLarkTarget = i + 1
+				break
+			}
+		}
+	} else {
+		s.editID = ""
+		s.origWorkspace = ""
+		s.origLarkBot = ""
+		s.origLarkChat = ""
+		s.fName = ""
+		s.fExpr = "0 9 * * 1-5"
+		s.fTimezone = ""
+		choices := a.agentChoices()
+		if len(choices) > 0 {
+			s.fAgent = choices[0]
+		} else {
+			s.fAgent = agent.Known[0]
+		}
+		if w := a.workspace(a.selected); w != nil {
+			s.fWorkspace = w.Label
+		} else if len(a.workspaces) > 0 {
+			s.fWorkspace = a.workspaces[0].Label
+		}
+		s.fWSMode = 0
+		s.fPerm = 0
+		if !agent.SupportsHardReadOnly(s.fAgent) {
+			s.fPerm = 1
+		}
+		s.fPrecheck = ""
+		s.fPrompt = ""
+		s.fUseMemory = true
+		s.fNotifyMobile = true
+		s.fLarkTarget = 0
+	}
+	r := a.request()
+	if r.client == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var targets []scheduleLarkTarget
+		if r.invoke(ctx, "schedule.larkTargets", nil, &targets) == nil {
+			r.update(func() {
+				if a.sched.dialogGen != gen {
+					return
+				}
+				a.sched.larkTargets = targets
+				a.sched.larkLoaded = true
+				if edit != nil {
+					for i, lt := range targets {
+						if lt.BotID == edit.NotifyLarkBot && lt.ChatID == edit.NotifyLarkChat {
+							a.sched.fLarkTarget = i + 1
+							break
+						}
+					}
+				}
+			})
+		}
+	}()
+}
+
+func (a *app) submitScheduleDialog(runTest bool) {
+	if !a.request().canWrite() || a.sched.submitting {
+		return
+	}
+	s := &a.sched
+	w := a.workspaceByLabel(s.fWorkspace)
+	if (s.editID == "" && w == nil) || strings.TrimSpace(s.fName) == "" || strings.TrimSpace(s.fExpr) == "" || strings.TrimSpace(s.fPrompt) == "" {
+		return
+	}
+	wsMode := store.ScheduleWSNewPerRun
+	if s.fWSMode == 1 {
+		wsMode = store.ScheduleWSExisting
+	}
+	perm := store.SchedulePermReadOnly
+	switch s.fPerm {
+	case 1:
+		perm = store.SchedulePermAsk
+	case 2:
+		perm = store.SchedulePermSkip
+	}
+	editID := s.editID
+	gen := s.dialogGen
+	params := map[string]any{
+		"name":          strings.TrimSpace(s.fName),
+		"expr":          strings.TrimSpace(s.fExpr),
+		"timezone":      strings.TrimSpace(s.fTimezone),
+		"workspaceMode": wsMode,
+		"agent":         s.fAgent,
+		"permission":    perm,
+		"precheckCmd":   strings.TrimSpace(s.fPrecheck),
+		"prompt":        strings.TrimSpace(s.fPrompt),
+		"useMemory":     s.fUseMemory,
+		"notifyMobile":  s.fNotifyMobile,
+	}
+	// 编辑 project 级计划时，未显式选择新工作区则不覆写原 projectId/workspaceId
+	if w != nil && (editID == "" || s.fWorkspace != s.origWorkspace) {
+		params["workspace"] = w.ID
+	}
+	// 仅在加载完飞书目标后或新建时提交飞书配置，防止编辑态丢失原有 bot/chat
+	if editID == "" || s.larkLoaded {
+		larkBot, larkChat := "", ""
+		if s.fLarkTarget > 0 && s.fLarkTarget <= len(s.larkTargets) {
+			lt := s.larkTargets[s.fLarkTarget-1]
+			larkBot, larkChat = lt.BotID, lt.ChatID
+		}
+		if editID == "" || larkBot != s.origLarkBot || larkChat != s.origLarkChat {
+			params["notifyLarkBot"] = larkBot
+			params["notifyLarkChat"] = larkChat
+		}
+	}
+	s.submitting = true
+	r := a.request()
+	go func() {
+		var saved scheduleInfo
+		var err error
+		if editID == "" {
+			params["enabled"] = false
+			err = r.call("schedule.create", params, &saved, 15*time.Second)
+			if err == nil && runTest && saved.ID != "" {
+				r.call("schedule.run", map[string]any{"id": saved.ID, "test": true}, nil, 15*time.Second)
+			}
+		} else {
+			params["id"] = editID
+			err = r.call("schedule.update", params, &saved, 15*time.Second)
+		}
+		r.update(func() {
+			if a.sched.dialogGen != gen {
+				return
+			}
+			a.sched.submitting = false
+			if err == nil {
+				a.sched.editing = false
+			}
+		})
+		if err != nil {
+			return
+		}
+		r.refresh()
+		if saved.ID != "" {
+			r.update(func() {
+				a.taskTab = 1
+				a.selectSchedule(saved.ID)
+			})
+		}
+	}()
+}
+
+func (a *app) toggleScheduleEnabled(sc scheduleInfo) {
+	if !a.request().canWrite() {
+		return
+	}
+	r := a.request()
+	next := !sc.Enabled
+	go func() {
+		r.call("schedule.update", map[string]any{"id": sc.ID, "enabled": next}, nil, 10*time.Second)
+		r.refresh()
+	}()
+}
+
+func (a *app) runScheduleNow(sc scheduleInfo) {
+	if !a.request().canWrite() {
+		return
+	}
+	r := a.request()
+	go func() {
+		r.call("schedule.run", map[string]any{"id": sc.ID}, nil, 15*time.Second)
+		r.refresh()
+	}()
+}
+
+func (a *app) markScheduleRead(scheduleID, runID string) {
+	if !a.request().canWrite() {
+		return
+	}
+	r := a.request()
+	go func() {
+		params := map[string]any{}
+		if runID != "" {
+			params["runId"] = runID
+		} else {
+			params["id"] = scheduleID
+		}
+		r.call("schedule.markRead", params, nil, 10*time.Second)
+		r.refresh()
+	}()
+}
+
+func (a *app) askDeleteSchedule(m locales.Messages, sc scheduleInfo) {
+	if !a.request().canWrite() {
+		return
+	}
+	r := a.request()
+	a.confirm(m.SchedDeleteConfirm(sc.Name), m.SchedDeleteBody(), m.SchedDelete(), func() {
+		go func() {
+			r.call("schedule.delete", map[string]any{"id": sc.ID}, nil, 10*time.Second)
+			r.refresh()
+		}()
+	})
+}
+
+// --- 侧栏与主区界面
+
+func (a *app) scheduleSidebarList(c *ui.Context) {
+	t, m := c.Theme(), L(c)
+	c.After(30 * time.Second)
+	if len(a.sched.list) == 0 {
+		ui.Text(c, m.SchedEmptyTitle()).FontSize(fsSmall).TextColor(t.TextMuted).Padding(4, 20)
+		return
+	}
+	a.sched.listState.Key = func(i int) any { return a.sched.list[i].ID }
+	fadeEdges(ui.List(c, &a.sched.listState, len(a.sched.list), func(i int) {
+		a.scheduleRow(c, a.sched.list[i])
+	}).Grow(1).Padding(0, 0, 8, 0).Gap(4), &a.sched.listState, colors(t).side)
+}
+
+func (a *app) scheduleRow(c *ui.Context, sc scheduleInfo) {
+	t, m := c.Theme(), L(c)
+	row := ui.Row(c.Key(sc.ID)).Margin(0, 8).Padding(8, 12).Gap(8).Radius(rControl).AlignItems(ui.Start)
+	selectedBg(c, row, a.sched.sel == sc.ID && !a.sched.home)
+	row.Children(func() {
+		ui.Box(c).Padding(2, 0, 0, 0).Children(func() {
+			agentTile(c, sc.Agent, smallIcon())
+		})
+		ui.Column(c).Grow(1).Shrink(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, sc.Name).FontSize(fsBody).FontWeight(fwMedium).MaxLines(1).Shrink(1).MinWidth(0)
+				ui.Spacer(c)
+				if sc.UnreadCount > 0 {
+					ui.Text(c, fmt.Sprint(sc.UnreadCount)).FontSize(fsSmall).FontWeight(fwBold).FontFeatures("tnum").TextColor(colors(t).honey).Shrink(0)
+				}
+			})
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, sc.Expr).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).MaxLines(1).Shrink(1)
+				statusLbl, statusCol := m.SchedStatusPaused(), t.TextMuted
+				if sc.Enabled {
+					statusLbl, statusCol = m.SchedStatusEnabled(), colors(t).sage
+				}
+				ui.Spacer(c)
+				ui.Text(c, statusLbl).FontSize(fsSmall).TextColor(statusCol).Shrink(0)
+			})
+			if sc.Enabled && sc.NextRunAt != nil {
+				ui.Text(c, m.SchedNextRun(sc.NextRunAt.Local())).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).MaxLines(1)
+			} else if sc.WorkspaceName != "" {
+				ui.Text(c, sc.WorkspaceName).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(1)
+			}
+		})
+	})
+	if row.Clicked() {
+		a.selectSchedule(sc.ID)
+	}
+}
+
+func (a *app) scheduleBoard(c *ui.Context) {
+	if a.sched.home {
+		a.setWantedSchedule("")
+	} else {
+		a.setWantedSchedule(a.sched.sel)
+	}
+	m := L(c)
+	sel := a.scheduleByID(a.sched.sel)
+	if !a.sched.home && sel == nil && len(a.sched.list) > 0 {
+		a.selectSchedule(a.sched.list[0].ID)
+		sel = &a.sched.list[0]
+	}
+
+	a.band(c, func() {
+		label := m.SchedTitle()
+		if sel != nil && !a.sched.home {
+			label = sel.Name
+		}
+		titleText(c, label, fsTitle).MaxLines(1).Shrink(1).MinWidth(0)
+		ui.Spacer(c)
+		if sel != nil && !a.sched.home && a.request().canWrite() {
+			if sel.UnreadCount > 0 {
+				if iconButton(c, iconCheck, m.SchedMarkAllRead()).Clicked() {
+					a.markScheduleRead(sel.ID, "")
+				}
+			}
+			if iconButton(c, iconBolt, m.SchedRunNow()).Clicked() {
+				a.runScheduleNow(*sel)
+			}
+			toggleIcon, toggleLbl := iconPlay, m.SchedEnable()
+			if sel.Enabled {
+				toggleIcon, toggleLbl = iconPause, m.SchedPause()
+			}
+			if iconButton(c, toggleIcon, toggleLbl).Clicked() {
+				a.toggleScheduleEnabled(*sel)
+			}
+			if iconButton(c, iconPencil, m.SchedEdit()).Clicked() {
+				a.openScheduleDialog(sel)
+			}
+			if iconButton(c, iconTrash, m.SchedDelete()).Clicked() {
+				a.askDeleteSchedule(m, *sel)
+			}
+		}
+		a.closeBoardButton(c)
+	})
+
+	if len(a.sched.list) == 0 {
+		a.scheduleEmptyBoard(c)
+		return
+	}
+	ui.Column(c).Grow(1).MinHeight(0).Padding(pageGap).Children(func() {
+		if sel != nil && !a.sched.home {
+			ui.Scroll(c).Grow(1).Children(func() { a.scheduleDetailView(c, *sel) })
+			return
+		}
+		a.scheduleOverviewCard(c)
+	})
+}
+
+func (a *app) scheduleEmptyBoard(c *ui.Context) {
+	t, m := c.Theme(), L(c)
+	ui.Column(c).Grow(1).Center().Padding(pageGap).Children(func() {
+		emptyCard(c).MaxWidth(440).Padding(24).Gap(12).Children(func() {
+			tile(c, iconTasks, 48, colors(t).tint, t.Accent)
+			ui.Column(c).Gap(6).Children(func() {
+				titleText(c, m.SchedEmptyTitle(), fsPage)
+				ui.Text(c, m.SchedEmptyBody()).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.5)
+			})
+			if a.request().canWrite() {
+				if pressable(accentButton(c, m.SchedNewEllipsis())).Clicked() {
+					a.openScheduleDialog(nil)
+				}
+			}
+		})
+	})
+}
+
+func (a *app) scheduleOverviewCard(c *ui.Context) {
+	t, m := c.Theme(), L(c)
+	ui.Column(c).Grow(1).Center().Children(func() {
+		emptyCard(c).MaxWidth(440).Padding(24).Gap(12).Children(func() {
+			tile(c, iconTasks, 48, colors(t).tint, t.Accent)
+			ui.Column(c).Gap(6).Children(func() {
+				titleText(c, m.SchedTitle(), fsPage)
+				ui.Text(c, m.SchedHomeNote()).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.5)
+			})
+		})
+	})
+}
+
+func (a *app) scheduleDetailView(c *ui.Context, sc scheduleInfo) {
+	t, m := c.Theme(), L(c)
+	var detail *scheduleDetail
+	if a.sched.detail != nil && a.sched.detail.ID == sc.ID {
+		detail = a.sched.detail
+	}
+
+	ui.Column(c).Gap(pageGap).Padding(0, 0, 16, 0).Children(func() {
+		// 配置摘要卡片
+		a.block(c, m.SchedSectionConfig(), func() {
+			ui.Column(c).Gap(8).Children(func() {
+				ui.Row(c).Gap(12).Wrap().AlignItems(ui.Center).Children(func() {
+					agentTile(c, sc.Agent, smallIcon())
+					ui.Text(c, agentTitle(sc.Agent)).FontSize(fsBody).FontWeight(fwMedium)
+					ui.Text(c, sc.Expr).FontSize(fsCode).Font(monoFont).TextColor(t.TextMuted)
+					if sc.Timezone != "" {
+						ui.Text(c, sc.Timezone).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted)
+					}
+					statusLbl, statusCol := m.SchedStatusPaused(), t.TextMuted
+					if sc.Enabled {
+						statusLbl, statusCol = m.SchedStatusEnabled(), colors(t).sage
+					}
+					ui.Text(c, statusLbl).FontSize(fsSmall).FontWeight(fwMedium).TextColor(statusCol)
+					if sc.Enabled && sc.NextRunAt != nil {
+						ui.Text(c, m.SchedNextRun(sc.NextRunAt.Local())).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted)
+					}
+				})
+				ui.Row(c).Gap(12).Wrap().AlignItems(ui.Center).Children(func() {
+					wsLabel := sc.WorkspaceName
+					if wsLabel == "" {
+						wsLabel = sc.ProjectName
+					}
+					if wsLabel != "" {
+						ui.Text(c, wsLabel).FontSize(fsSmall).TextColor(t.TextMuted)
+					}
+					modeLbl := m.SchedWSNewPerRun()
+					if sc.WorkspaceMode == store.ScheduleWSExisting {
+						modeLbl = m.SchedWSExisting()
+					}
+					ui.Text(c, modeLbl).FontSize(fsSmall).TextColor(t.TextMuted)
+					if sc.WorkspaceMode == store.ScheduleWSNewPerRun {
+						ui.Text(c, m.SchedMetaWorktreeKeep(sc.KeepWorktrees)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted)
+					}
+					ui.Text(c, schedulePermLabel(m, sc.Permission)).FontSize(fsSmall).TextColor(t.TextMuted)
+					ui.Text(c, m.SchedMetaTimeout(max(1, sc.TimeoutSec/60), sc.GraceMinutes)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted)
+				})
+				if sc.PrecheckCmd != "" {
+					ui.Box(c).Background(colors(t).code).Radius(rRow).Padding(8, 12).Children(func() {
+						ui.Text(c, sc.PrecheckCmd).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).Selectable()
+					})
+				}
+				ui.Text(c, sc.Prompt).FontSize(fsBody).LineHeight(1.55).Selectable()
+			})
+		})
+
+		// memory.md 卡片
+		if sc.UseMemory {
+			a.block(c, m.SchedSectionMemory(), func() {
+				if detail != nil && strings.TrimSpace(detail.Memory) != "" {
+					ui.Text(c, detail.Memory).FontSize(fsSmall).LineHeight(1.55).TextColor(t.TextMuted).Selectable()
+				} else {
+					ui.Text(c, m.SchedMemoryEmpty()).FontSize(fsSmall).TextColor(t.TextMuted)
+				}
+			})
+		}
+
+		// 运行收件箱卡片
+		a.block(c, m.SchedSectionRuns(), func() {
+			if detail == nil || len(detail.Runs) == 0 {
+				ui.Text(c, m.SchedRunsEmpty()).FontSize(fsBody).TextColor(t.TextMuted)
+				return
+			}
+			ui.Column(c).Gap(8).Children(func() {
+				for _, run := range detail.Runs {
+					a.scheduleRunCard(c, sc, run)
+				}
+			})
+		})
+	})
+}
+
+func (a *app) scheduleRunCard(c *ui.Context, sc scheduleInfo, run store.ScheduleRun) {
+	t, m := c.Theme(), L(c)
+	lbl, col := scheduleRunStatus(m, t, run.Status)
+	ui.Column(c.Key(run.ID)).Background(colors(t).code).Radius(rControl).Padding(12).Gap(6).Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+			ui.Text(c, lbl).FontSize(fsSmall).FontWeight(fwBold).TextColor(col)
+			ui.Text(c, m.SchedRunAt(run.ScheduledAt.Local())).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted)
+			ui.Text(c, run.TriggerKind).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted)
+			if run.StartedAt != nil && run.EndedAt != nil && !run.EndedAt.Before(*run.StartedAt) {
+				dur := run.EndedAt.Sub(*run.StartedAt).Truncate(time.Second)
+				ui.Text(c, dur.String()).FontSize(fsSmall).Font(monoFont).FontFeatures("tnum").TextColor(t.TextMuted)
+			}
+			ui.Spacer(c)
+			if run.TaskID != "" {
+				if pressable(textButton(c, m.SchedOpenTask())).Clicked() {
+					a.taskTab = 0
+					a.openTask(run.TaskID)
+				}
+			}
+			if run.Unread && a.request().canWrite() {
+				if pressable(textButton(c, m.SchedMarkRead())).Clicked() {
+					a.markScheduleRead(sc.ID, run.ID)
+				}
+			}
+		})
+		if run.Summary != "" {
+			ui.Text(c, run.Summary).FontSize(fsBody).LineHeight(1.5).Selectable()
+		}
+		if run.PrecheckOut != "" {
+			ui.Text(c, run.PrecheckOut).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).Selectable()
+		}
+	})
+}
+
+func schedulePermLabel(m locales.Messages, perm string) string {
+	switch perm {
+	case store.SchedulePermAsk:
+		return m.SchedPermAsk()
+	case store.SchedulePermSkip:
+		return m.SchedPermSkip()
+	default:
+		return m.SchedPermReadOnly()
+	}
+}
+
+func scheduleRunStatus(m locales.Messages, t *ui.Theme, status string) (string, ui.Color) {
+	p := colors(t)
+	switch status {
+	case store.ScheduleRunQueued:
+		return m.SchedRunQueued(), p.sky
+	case store.ScheduleRunPrechecking:
+		return m.SchedRunPrechecking(), p.sky
+	case store.ScheduleRunSkippedPrecheck:
+		return m.SchedRunSkippedPrecheck(), t.TextMuted
+	case store.ScheduleRunRunning:
+		return m.SchedRunRunning(), t.Accent
+	case store.ScheduleRunNeedsReview:
+		return m.SchedRunNeedsReview(), p.honey
+	case store.ScheduleRunSilentOK:
+		return m.SchedRunSilentOK(), p.sage
+	case store.ScheduleRunFailed:
+		return m.SchedRunFailed(), t.Danger
+	case store.ScheduleRunTimedOut:
+		return m.SchedRunTimedOut(), t.Danger
+	case store.ScheduleRunMissed:
+		return m.SchedRunMissed(), t.TextMuted
+	case store.ScheduleRunLost:
+		return m.SchedRunLost(), t.Danger
+	default:
+		return status, t.TextMuted
+	}
+}
+
+// --- 新建 / 编辑对话框
+
+func (a *app) scheduleDialog(c *ui.Context) {
+	t, m := c.Theme(), L(c)
+	s := &a.sched
+	ui.Modal(c, &s.editing, func() {
+		ui.Column(c).Width(520).Gap(12).Children(func() {
+			heading := m.SchedNewTitle()
+			if s.editID != "" {
+				heading = m.SchedEditTitle()
+			}
+			titleText(c, heading, fsTitle)
+
+			chooseWorkspaceTitle(c, &s.fWorkspace, a.workspaceChoices(m, a.workspaces))
+			fieldInput(c, &s.fName, m.SchedFieldName()).AutoFocus()
+
+			ui.Row(c).Gap(6).Wrap().Children(func() {
+				for _, p := range []struct {
+					label string
+					expr  string
+				}{
+					{m.SchedPresetHourly(), "0 * * * *"},
+					{m.SchedPresetDaily(), "0 9 * * *"},
+					{m.SchedPresetWeekdays(), "0 9 * * 1-5"},
+					{m.SchedPresetWeekly(), "0 9 * * 1"},
+				} {
+					if pressable(textButton(c, p.label)).Clicked() {
+						s.fExpr = p.expr
+					}
+				}
+			})
+			ui.Row(c).Gap(8).Children(func() {
+				fieldInput(c, &s.fExpr, m.SchedFieldCron()).Basis(0).MinWidth(0).Grow(1)
+				fieldInput(c, &s.fTimezone, m.SchedFieldTimezone()).Basis(0).MinWidth(0).Grow(1)
+			})
+
+			choices := a.agentChoices()
+			if len(choices) == 0 {
+				choices = agent.Known
+			}
+			agIdx := max(0, slices.Index(choices, s.fAgent))
+			agLabels := make([]string, len(choices))
+			for i, name := range choices {
+				agLabels[i] = agentTitle(name)
+			}
+			if segmented(c, &agIdx, m.TasksAssignTo(), agLabels...) {
+				s.fAgent = choices[agIdx]
+				if s.fPerm == 0 && !agent.SupportsHardReadOnly(s.fAgent) {
+					s.fPerm = 1
+				}
+			}
+			segmented(c, &s.fWSMode, m.TasksWorkDir(), m.SchedWSNewPerRun(), m.SchedWSExisting())
+			if agent.SupportsHardReadOnly(s.fAgent) {
+				segmented(c, &s.fPerm, m.SchedPermLabel(), m.SchedPermReadOnly(), m.SchedPermAsk(), m.SchedPermSkip())
+			} else {
+				// 不支持硬只读的引擎（如 Grok）不展示只读项，避免提交必败组合
+				if s.fPerm == 0 {
+					s.fPerm = 1
+				}
+				pIdx := s.fPerm - 1
+				if segmented(c, &pIdx, m.SchedPermLabel(), m.SchedPermAsk(), m.SchedPermSkip()) {
+					s.fPerm = pIdx + 1
+				}
+			}
+
+			fieldInput(c, &s.fPrecheck, m.SchedFieldPrecheck())
+			fieldArea(c, &s.fPrompt, m.SchedFieldPrompt(), 112)
+
+			ui.Row(c).Gap(16).Wrap().Children(func() {
+				ui.Checkbox(c.Key("sched-mem"), &s.fUseMemory, m.SchedUseMemory())
+				ui.Checkbox(c.Key("sched-mob"), &s.fNotifyMobile, m.SchedNotifyMobile())
+			})
+
+			if len(s.larkTargets) > 0 {
+				opts := make([]string, 0, len(s.larkTargets)+1)
+				opts = append(opts, m.SchedLarkNone())
+				for _, lt := range s.larkTargets {
+					opts = append(opts, lt.Label)
+				}
+				if s.fLarkTarget >= len(opts) {
+					s.fLarkTarget = 0
+				}
+				segmented(c, &s.fLarkTarget, m.SchedLarkTarget(), opts...)
+			}
+
+			if s.editID == "" {
+				ui.Text(c, m.SchedSavePausedHint()).FontSize(fsSmall).TextColor(t.TextMuted)
+			}
+
+			ready := !s.submitting && a.request().canWrite() && (s.editID != "" || a.workspaceByLabel(s.fWorkspace) != nil) && strings.TrimSpace(s.fName) != "" && strings.TrimSpace(s.fExpr) != "" && strings.TrimSpace(s.fPrompt) != ""
+			ui.Row(c).Gap(8).Justify(ui.End).Padding(6, 0, 0, 0).Children(func() {
+				if pressable(textButton(c, m.CommonCancel())).Clicked() {
+					s.editing = false
+				}
+				if s.editID == "" {
+					btnPaused := textButton(c, m.SchedSavePaused()).Disabled(!ready)
+					if pressable(btnPaused).Clicked() && ready {
+						a.submitScheduleDialog(false)
+					}
+					btnTest := accentButton(c, m.SchedSaveAndTest()).Disabled(!ready)
+					if pressable(btnTest).Clicked() && ready {
+						a.submitScheduleDialog(true)
+					}
+				} else {
+					btnSave := accentButton(c, m.CommonSave()).Disabled(!ready)
+					if pressable(btnSave).Clicked() && ready {
+						a.submitScheduleDialog(false)
+					}
+				}
+			})
+		})
+	})
+}
