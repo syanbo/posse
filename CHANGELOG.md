@@ -3,6 +3,16 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.65
+
+- 新增 macOS 全屏隐私屏保：配合防休眠（特别是「Posse 运行时，屏幕也亮」）在挂机或离开工位时用无边框全屏遮罩覆盖所有显示器，显存占用极低，不替代系统锁屏；支持「纯黑」与「极简时钟」（整分防烧屏微移）两种画面、底栏咖啡杯/顶部窗口菜单/随处搜索/全局快捷键（默认 `⌃⌥⌘L`）手动触发以及按空闲时长自动开启（手机看桌面时自动跳过，系统锁屏/休眠时自动收起）；支持快捷键与 Argon2id 本地密码两种轻量解锁方式，屏保期间自动隐藏菜单栏与 Dock、抑制通知横幅并拦截外部焦点抢占。
+- 统一文档与群聊标签关闭返回链：将原仅限网页标签的关闭回切逻辑统一推广至普通文件、Markdown、HTML 预览、图片、视频、Git Diff、分支比较、历史会话及群聊标签，关闭时稳定回到来源会话并恢复焦点；同步补齐切离可见网页与本地 HTML 预览时的原生 WebView 失焦，以及打开文档与返回来源格时的休眠预览协同。
+
+### English
+
+- Added macOS full-screen Privacy Screen Saver: pairs with Keep Awake (especially “Keep Display On”) to cover every connected display with ultra-low-memory borderless shields while tasks keep running, without replacing macOS Lock Screen; supports Pure Black and Minimal Clock (with subtle minute-aligned burn-in drift) displays, manual activation via the status bar Keep Awake menu, Window menu, Search Everywhere, or a customizable global shortcut (default `⌃⌥⌘L`), and optional idle auto-start (paused while Remote Desktop is active and auto-dismissed on system lock/sleep); supports shortcut or Argon2id local password unlock while suppressing notification banners and external focus steals.
+- Unified tab-close return navigation across documents and group chats: extended source-session return and focus restoration from web tabs to files, Markdown, HTML preview, images, videos, Git diffs, branch comparisons, history sessions, and group chat tabs; also aligned native WebView blur when leaving visible web/HTML tabs and parked-preview coordination.
+
 ## 0.1.64
 
 - 新增全局角色库与工作区群聊升级：推出全局角色库、CLI 与桌面端「角色」管理页（替代原全局导航「讨论」），并将讨论升级为工作区侧栏「群聊」分组与主区域群聊标签页，支持按需入群、多引擎只读隔离、分屏多群聊独立草稿与后台终端折叠；飞书机器人与角色配置解耦并统一在触发话题内回复。
