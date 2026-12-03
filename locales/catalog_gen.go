@@ -37183,6 +37183,34 @@ func (msgs Messages) SchedFieldPrompt() string {
 	return Catalog.Format(msgs.locale, "schedFieldPrompt", nil)
 }
 
+// SchedFieldScript says "Script to run (default /bin/sh, or #! shebang e.g. #!/usr/bin/env python3); exit 0 with empty output or NO_REPORT arc…"
+// in the language the app shows.
+//
+// Placeholder for the shell script input area in a shell-only schedule.
+func SchedFieldScript() string { return In(i18n.Locale()).SchedFieldScript() }
+
+// SchedFieldScript says "Script to run (default /bin/sh, or #! shebang e.g. #!/usr/bin/env python3); exit 0 with empty output or NO_REPORT arc…"
+// in the language of msgs.
+//
+// Placeholder for the shell script input area in a shell-only schedule.
+func (msgs Messages) SchedFieldScript() string {
+	return Catalog.Format(msgs.locale, "schedFieldScript", nil)
+}
+
+// SchedAgentShell says "Shell"
+// in the language the app shows.
+//
+// Label for the agent-less shell script execution mode of a scheduled task.
+func SchedAgentShell() string { return In(i18n.Locale()).SchedAgentShell() }
+
+// SchedAgentShell says "Shell"
+// in the language of msgs.
+//
+// Label for the agent-less shell script execution mode of a scheduled task.
+func (msgs Messages) SchedAgentShell() string {
+	return Catalog.Format(msgs.locale, "schedAgentShell", nil)
+}
+
 // SchedPresetHourly says "Hourly"
 // in the language the app shows.
 //

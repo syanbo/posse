@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"posse/internal/agent"
 	"posse/internal/cronx"
@@ -30,6 +31,7 @@ import (
 const (
 	schedTickInterval   = 15 * time.Second
 	schedMaxPrecheck    = 4 << 10  // Precheck 输出截断上限（4 KiB）
+	schedMaxShellOut    = 32 << 10 // 纯脚本模式合并 stdout/stderr 截断上限（32 KiB）
 	schedMaxMemoryRead  = 16 << 10 // 详情页单次读取 memory.md 上限
 	schedMaxMemoryWrite = 32 << 10 // worker 通过窄接口写入 memory.md 上限
 	schedDefaultGrace   = 30
@@ -477,12 +479,16 @@ func (d *Daemon) executeScheduleRun(runCtx context.Context, cancel context.Cance
 		}
 		if !passed {
 			endNow := d.schedNow()
+			skipMsg := fmt.Sprintf("Precheck exited with code %d; skipped agent run.", exitCode)
+			if sc.Agent == store.ScheduleAgentShell {
+				skipMsg = fmt.Sprintf("Precheck exited with code %d; skipped script run.", exitCode)
+			}
 			won, _ := d.store.FinishScheduleRunCAS(run.ID, []string{store.ScheduleRunPrechecking}, store.ScheduleRun{
 				EndedAt:      &endNow,
 				Status:       store.ScheduleRunSkippedPrecheck,
 				PrecheckExit: &exitCode,
 				PrecheckOut:  out,
-				Summary:      fmt.Sprintf("Precheck exited with code %d; skipped agent run.", exitCode),
+				Summary:      skipMsg,
 				Unread:       false,
 			})
 			if won {
@@ -505,6 +511,12 @@ func (d *Daemon) executeScheduleRun(runCtx context.Context, cancel context.Cance
 	}
 	run.WorkspaceID = w.ID
 	run.OwnedWorkspace = ownedWS
+
+	// 纯脚本模式：直接以独立进程组运行 /bin/sh -c，不拉起 Agent 终端，完整复用 Worktree 隔离、硬超时与收件箱
+	if sc.Agent == store.ScheduleAgentShell {
+		d.executeScheduleShellRun(opCtx, runCtx, sc, run, w, ownedWS, totalLimit)
+		return
+	}
 
 	// 3. 准备 memory.md（若开启）
 	memPath := ""
@@ -606,9 +618,219 @@ func scheduleLaunchEnv(sc store.Schedule, run store.ScheduleRun, t store.Task, m
 	return env
 }
 
+func (d *Daemon) executeScheduleShellRun(opCtx, runCtx context.Context, sc store.Schedule, run store.ScheduleRun, w store.Workspace, ownedWS bool, totalLimit time.Duration) {
+	startNow := d.schedNow()
+	d.handoff.startMu.RLock()
+	curRun, rerr := d.store.ScheduleRun(run.ID)
+	if rerr != nil || curRun.Status != store.ScheduleRunPrechecking || runCtx.Err() != nil {
+		d.handoff.startMu.RUnlock()
+		if ownedWS {
+			go d.cleanupOwnedWorkspace(w.ID)
+		}
+		return
+	}
+	marked, merr := d.store.MarkScheduleRunRunning(run.ID, "", w.ID, ownedWS, run.PrecheckExit, run.PrecheckOut)
+	d.handoff.startMu.RUnlock()
+	if merr != nil || !marked {
+		if ownedWS {
+			go d.cleanupOwnedWorkspace(w.ID)
+		}
+		return
+	}
+	_ = d.store.SetScheduleLastRun(sc.ID, startNow, startNow)
+	d.taskNotify()
+
+	exitCode, out, _ := runShellCommand(opCtx, w.Path, sc.Prompt, d.scheduleShellEnv(sc, run, w), schedMaxShellOut)
+	if runCtx.Err() != nil {
+		// 已被 cancel_prev、timeoutScheduleRun 或 daemon 停止取消，不覆盖终态
+		if sc.WorkspaceMode == store.ScheduleWSNewPerRun {
+			go d.pruneScheduleWorktrees(sc)
+		}
+		return
+	}
+
+	endNow := d.schedNow()
+	nextStatus := store.ScheduleRunFailed
+	unread := true
+	summary := ""
+	report := ""
+
+	switch {
+	case errors.Is(opCtx.Err(), context.DeadlineExceeded):
+		nextStatus = store.ScheduleRunTimedOut
+		summary = fmt.Sprintf("Timed out after %s and stopped automatically.", totalLimit)
+		report = strings.TrimSpace(out)
+	case exitCode == 0:
+		trimmed := strings.TrimSpace(out)
+		isSilent := trimmed == "" || isNoReportSummary(trimmed)
+		if isSilent && run.WorkspaceID != "" {
+			if d.scheduleWorkspaceDirtyOrUnknown(run.WorkspaceID) {
+				isSilent = false
+			}
+		}
+		if isSilent {
+			nextStatus = store.ScheduleRunSilentOK
+			unread = false
+			if trimmed != "" {
+				summary = firstLineSummary(trimmed, 200)
+				if trimmed != summary {
+					report = trimmed
+				}
+			} else {
+				summary = "Script exited with code 0 (silent)."
+			}
+		} else {
+			nextStatus = store.ScheduleRunNeedsReview
+			unread = true
+			if trimmed == "" {
+				summary = "Workspace has uncommitted changes to review."
+			} else {
+				summary, report = summarizeShellOutput(trimmed, 0)
+			}
+		}
+	default:
+		nextStatus = store.ScheduleRunFailed
+		unread = true
+		summary, report = summarizeShellOutput(out, exitCode)
+	}
+
+	won, err := d.store.FinishScheduleRunCAS(run.ID, []string{store.ScheduleRunRunning}, store.ScheduleRun{
+		EndedAt:        &endNow,
+		Status:         nextStatus,
+		WorkspaceID:    run.WorkspaceID,
+		OwnedWorkspace: run.OwnedWorkspace,
+		PrecheckExit:   run.PrecheckExit,
+		PrecheckOut:    run.PrecheckOut,
+		Summary:        summary,
+		Report:         report,
+		Unread:         unread,
+	})
+	if err != nil || !won {
+		return
+	}
+	_ = d.store.SetScheduleLastRun(sc.ID, endNow, endNow)
+	run.Status = nextStatus
+	run.EndedAt = &endNow
+	run.Summary = summary
+	run.Report = report
+	run.Unread = unread
+	d.taskNotify()
+	if nextStatus == store.ScheduleRunNeedsReview || nextStatus == store.ScheduleRunFailed || nextStatus == store.ScheduleRunTimedOut {
+		d.notifyScheduleRun(sc, run)
+	}
+	if sc.WorkspaceMode == store.ScheduleWSNewPerRun {
+		go d.pruneScheduleWorktrees(sc)
+	}
+	d.schedKick()
+}
+
+func (d *Daemon) scheduleShellEnv(sc store.Schedule, run store.ScheduleRun, w store.Workspace) []string {
+	overrides := map[string]string{
+		"GIT_TRACE2_EVENT":       "0",
+		"POSSE_HOME":             d.cfg.Home,
+		"POSSE_SOCKET":           SocketPath(d.cfg.Home),
+		"POSSE_WORKSPACE_ID":     w.ID,
+		"POSSE_SCHEDULE_ID":      sc.ID,
+		"POSSE_SCHEDULE_RUN_ID":  run.ID,
+		"POSSE_SCHEDULE_TRIGGER": run.TriggerKind,
+	}
+	binDir := filepath.Join(d.cfg.Home, "bin")
+	base := os.Environ()
+	out := make([]string, 0, len(base)+len(overrides)+1)
+	sawPath := false
+	for _, kv := range base {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		if k == "PATH" {
+			sawPath = true
+			if v == "" {
+				out = append(out, "PATH="+binDir)
+			} else if !strings.HasPrefix(v, binDir+string(os.PathListSeparator)) {
+				out = append(out, "PATH="+binDir+string(os.PathListSeparator)+v)
+			} else {
+				out = append(out, kv)
+			}
+			continue
+		}
+		if _, skip := overrides[k]; skip {
+			continue
+		}
+		out = append(out, kv)
+	}
+	if !sawPath {
+		out = append(out, "PATH="+binDir)
+	}
+	for k, v := range overrides {
+		out = append(out, k+"="+v)
+	}
+	return out
+}
+
+func firstLineSummary(s string, maxLen int) string {
+	s = strings.TrimSpace(s)
+	if idx := strings.IndexByte(s, '\n'); idx >= 0 {
+		s = strings.TrimSpace(s[:idx])
+	}
+	if len(s) > maxLen {
+		// 按 rune 截断避免切碎 UTF-8 字符
+		var b strings.Builder
+		for _, r := range s {
+			if b.Len()+len(string(r)) > maxLen-3 {
+				break
+			}
+			b.WriteRune(r)
+		}
+		return b.String() + "..."
+	}
+	return s
+}
+
+func summarizeShellOutput(out string, exitCode int) (summary, report string) {
+	trimmed := strings.TrimSpace(out)
+	if exitCode == 0 {
+		summary = firstLineSummary(trimmed, 220)
+		if trimmed != summary {
+			report = trimmed
+		}
+		return summary, report
+	}
+	if trimmed == "" {
+		return fmt.Sprintf("Script exited with code %d.", exitCode), ""
+	}
+	first := firstLineSummary(trimmed, 180)
+	summary = fmt.Sprintf("Script exited with code %d: %s", exitCode, first)
+	if trimmed != first {
+		report = trimmed
+	}
+	return summary, report
+}
+
+func normalizeScheduleAgent(name string) string {
+	if strings.EqualFold(strings.TrimSpace(name), store.ScheduleAgentShell) {
+		return store.ScheduleAgentShell
+	}
+	return agent.NormalizeName(name)
+}
+
+func isValidScheduleAgent(ag string) bool {
+	return ag == store.ScheduleAgentShell || slices.Contains(agent.Known, ag)
+}
+
+func allowedScheduleAgents() string {
+	all := make([]string, 0, len(agent.Known)+1)
+	all = append(all, agent.Known...)
+	all = append(all, store.ScheduleAgentShell)
+	return strings.Join(all, ", ")
+}
+
 func (d *Daemon) validateScheduleAgent(sc store.Schedule) error {
+	if sc.Agent == store.ScheduleAgentShell {
+		return nil
+	}
 	if !slices.Contains(agent.Known, sc.Agent) {
-		return rpc.Errorf(rpc.CodeBadRequest, "unsupported agent %q (%s)", sc.Agent, strings.Join(agent.Known, ", "))
+		return rpc.Errorf(rpc.CodeBadRequest, "unsupported agent %q (%s)", sc.Agent, allowedScheduleAgents())
 	}
 	if normalizePerm(sc.Permission) == store.SchedulePermReadOnly && !agent.SupportsHardReadOnly(sc.Agent) {
 		return rpc.Errorf(rpc.CodeBadRequest, "%s does not support strict read-only mode", sc.Agent)
@@ -921,6 +1143,16 @@ func (d *Daemon) sendScheduleLarkCard(sc store.Schedule, run store.ScheduleRun) 
 	if body == "" {
 		body = "(no summary)"
 	}
+	if rep := strings.TrimSpace(run.Report); rep != "" && rep != body {
+		if len(rep) > 1500 {
+			rep = rep[:1500]
+			for !utf8.ValidString(rep) && len(rep) > 0 {
+				rep = rep[:len(rep)-1]
+			}
+			rep += "\n...(truncated)"
+		}
+		body = body + "\n\n```\n" + rep + "\n```"
+	}
 	card := lark.BuildNoticeCard(title, template, body)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -963,15 +1195,51 @@ func (l *limitedBuffer) String() string {
 func runSchedulePrecheck(ctx context.Context, dir, cmdStr string, timeoutSec int) (exitCode int, output string, passed bool) {
 	tctx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
 	defer cancel()
-	cmd := exec.Command("/bin/sh", "-c", cmdStr)
+	exitCode, output, err := runShellCommand(tctx, dir, cmdStr, append(os.Environ(), "GIT_TRACE2_EVENT=0"), schedMaxPrecheck)
+	return exitCode, output, exitCode == 0 && err == nil
+}
+
+// runShellCommand 在独立进程组内执行脚本（默认 /bin/sh -c；首行带 #! 时写临时可执行脚本交由系统解析 shebang），
+// 支持上下文取消/超时强杀整组进程并限制输出内存。
+func runShellCommand(ctx context.Context, dir, cmdStr string, env []string, maxBytes int) (exitCode int, output string, runErr error) {
+	script := strings.TrimPrefix(cmdStr, "\ufeff")
+	var cmd *exec.Cmd
+	if strings.HasPrefix(script, "#!") {
+		// 规范化 CRLF，避免 Unix execve 把首行末尾的 \r 当作解释器路径的一部分
+		normalized := strings.ReplaceAll(script, "\r\n", "\n")
+		if !strings.HasSuffix(normalized, "\n") {
+			normalized += "\n"
+		}
+		f, err := os.CreateTemp("", "posse-sched-*")
+		if err != nil {
+			return 1, err.Error(), err
+		}
+		tmpPath := f.Name()
+		defer os.Remove(tmpPath)
+		if err := f.Chmod(0o700); err != nil {
+			_ = f.Close()
+			return 1, err.Error(), err
+		}
+		if _, err := f.WriteString(normalized); err != nil {
+			_ = f.Close()
+			return 1, err.Error(), err
+		}
+		// 必须先关闭写句柄再 exec，防止 Linux 返回 ETXTBSY
+		if err := f.Close(); err != nil {
+			return 1, err.Error(), err
+		}
+		cmd = exec.Command(tmpPath)
+	} else {
+		cmd = exec.Command("/bin/sh", "-c", script)
+	}
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GIT_TRACE2_EVENT=0")
+	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	outBuf := &limitedBuffer{limit: schedMaxPrecheck}
+	outBuf := &limitedBuffer{limit: maxBytes}
 	cmd.Stdout = outBuf
 	cmd.Stderr = outBuf
 	if err := cmd.Start(); err != nil {
-		return 1, err.Error(), false
+		return 1, err.Error(), err
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
@@ -979,31 +1247,31 @@ func runSchedulePrecheck(ctx context.Context, dir, cmdStr string, timeoutSec int
 	var err error
 	select {
 	case err = <-done:
-	case <-tctx.Done():
+	case <-ctx.Done():
 		if cmd.Process != nil {
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		}
 		select {
 		case err = <-done:
 		case <-time.After(2 * time.Second):
-			err = tctx.Err()
+			err = ctx.Err()
 		}
 	}
 	out := outBuf.String()
-	if errors.Is(tctx.Err(), context.DeadlineExceeded) {
-		return 124, out, false
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return 124, out, ctx.Err()
 	}
-	if errors.Is(tctx.Err(), context.Canceled) {
-		return 130, out, false
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return 130, out, ctx.Err()
 	}
 	if err == nil {
-		return 0, out, true
+		return 0, out, nil
 	}
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
-		return ee.ExitCode(), out, false
+		return ee.ExitCode(), out, err
 	}
-	return 1, strings.TrimSpace(out + "\n" + err.Error()), false
+	return 1, strings.TrimSpace(out + "\n" + err.Error()), err
 }
 
 func (d *Daemon) scheduleMemoryPath(scheduleID string) string {
@@ -1326,19 +1594,23 @@ func (d *Daemon) scheduleCreate(_ context.Context, raw json.RawMessage) (any, er
 	p.Prompt = strings.TrimSpace(p.Prompt)
 	p.Expr = cronx.NormalizePreset(p.Expr)
 	p.Timezone = strings.TrimSpace(p.Timezone)
-	p.Agent = agent.NormalizeName(p.Agent)
+	p.Agent = normalizeScheduleAgent(p.Agent)
 	if p.Name == "" {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "schedule name required")
 	}
 	if p.Prompt == "" {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "schedule prompt required")
 	}
-	if !slices.Contains(agent.Known, p.Agent) {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "agent required (%s)", strings.Join(agent.Known, ", "))
+	if !isValidScheduleAgent(p.Agent) {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "agent required (%s)", allowedScheduleAgents())
 	}
-	perm := normalizePerm(p.Permission)
-	if perm == store.SchedulePermReadOnly && !agent.SupportsHardReadOnly(p.Agent) {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "%s does not support strict read-only mode", p.Agent)
+	isShell := p.Agent == store.ScheduleAgentShell
+	perm := ""
+	if !isShell {
+		perm = normalizePerm(p.Permission)
+		if perm == store.SchedulePermReadOnly && !agent.SupportsHardReadOnly(p.Agent) {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "%s does not support strict read-only mode", p.Agent)
+		}
 	}
 	parsed, loc, err := cronx.Validate(p.Expr, p.Timezone)
 	if err != nil {
@@ -1394,16 +1666,22 @@ func (d *Daemon) scheduleCreate(_ context.Context, raw json.RawMessage) (any, er
 	if p.TimeoutSec != nil {
 		timeoutSec = normalizeTimeoutSec(*p.TimeoutSec)
 	}
-	useMem := true
-	if p.UseMemory != nil {
+	useMem := !isShell
+	if p.UseMemory != nil && !isShell {
 		useMem = *p.UseMemory
+	}
+	modelName := strings.TrimSpace(p.Model)
+	effort := strings.TrimSpace(p.Effort)
+	fast := p.Fast
+	if isShell {
+		modelName, effort, fast = "", "", nil
 	}
 	nDesk := true
 	if p.NotifyDesktop != nil {
 		nDesk = *p.NotifyDesktop
 	}
-	nMob := true
-	if p.NotifyMobile != nil {
+	nMob := !isShell
+	if p.NotifyMobile != nil && !isShell {
 		nMob = *p.NotifyMobile
 	}
 
@@ -1427,9 +1705,9 @@ func (d *Daemon) scheduleCreate(_ context.Context, raw json.RawMessage) (any, er
 		BaseBranch:     strings.TrimSpace(p.BaseBranch),
 		KeepWorktrees:  keepWT,
 		Agent:          p.Agent,
-		Model:          strings.TrimSpace(p.Model),
-		Effort:         strings.TrimSpace(p.Effort),
-		Fast:           p.Fast,
+		Model:          modelName,
+		Effort:         effort,
+		Fast:           fast,
 		Permission:     perm,
 		Prompt:         p.Prompt,
 		TimeoutSec:     timeoutSec,
@@ -1519,9 +1797,9 @@ func (d *Daemon) scheduleUpdate(_ context.Context, raw json.RawMessage) (any, er
 		sc.KeepWorktrees = normalizeKeepWorktrees(*p.KeepWorktrees)
 	}
 	if p.Agent != nil {
-		ag := agent.NormalizeName(*p.Agent)
-		if !slices.Contains(agent.Known, ag) {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "unsupported agent %q (%s)", *p.Agent, strings.Join(agent.Known, ", "))
+		ag := normalizeScheduleAgent(*p.Agent)
+		if !isValidScheduleAgent(ag) {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "unsupported agent %q (%s)", *p.Agent, allowedScheduleAgents())
 		}
 		sc.Agent = ag
 	}
@@ -1537,8 +1815,27 @@ func (d *Daemon) scheduleUpdate(_ context.Context, raw json.RawMessage) (any, er
 	if p.Permission != nil {
 		sc.Permission = normalizePerm(*p.Permission)
 	}
-	if sc.Permission == store.SchedulePermReadOnly && !agent.SupportsHardReadOnly(sc.Agent) {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "%s does not support strict read-only mode", sc.Agent)
+	if p.UseMemory != nil {
+		sc.UseMemory = *p.UseMemory
+	}
+	if sc.Agent == store.ScheduleAgentShell {
+		sc.Permission = ""
+		sc.UseMemory = false
+		sc.NotifyMobile = false
+		sc.Model = ""
+		sc.Effort = ""
+		sc.Fast = nil
+	} else {
+		if sc.Permission == "" {
+			if agent.SupportsHardReadOnly(sc.Agent) {
+				sc.Permission = store.SchedulePermReadOnly
+			} else {
+				sc.Permission = store.SchedulePermAsk
+			}
+		}
+		if sc.Permission == store.SchedulePermReadOnly && !agent.SupportsHardReadOnly(sc.Agent) {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "%s does not support strict read-only mode", sc.Agent)
+		}
 	}
 	if p.Prompt != nil {
 		if pr := strings.TrimSpace(*p.Prompt); pr != "" {
@@ -1547,9 +1844,6 @@ func (d *Daemon) scheduleUpdate(_ context.Context, raw json.RawMessage) (any, er
 	}
 	if p.TimeoutSec != nil {
 		sc.TimeoutSec = normalizeTimeoutSec(*p.TimeoutSec)
-	}
-	if p.UseMemory != nil {
-		sc.UseMemory = *p.UseMemory
 	}
 	if p.NotifyDesktop != nil {
 		sc.NotifyDesktop = *p.NotifyDesktop

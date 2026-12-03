@@ -2519,6 +2519,8 @@
   "schedFieldTimezone": "时区（如 Asia/Shanghai）",
   "schedFieldPrecheck": "可选 Precheck 命令（非 0 退出直接跳过，零 Token 消耗）",
   "schedFieldPrompt": "自包含任务指令：检查什么、何时汇报、无异常时用 NO_REPORT 静默归档。",
+  "schedFieldScript": "定时执行的脚本（默认 /bin/sh，支持首行 #! 如 #!/usr/bin/env python3）；退出码 0 且无输出或 NO_REPORT 时静默归档。",
+  "schedAgentShell": "纯脚本",
   "schedPresetHourly": "每小时",
   "schedPresetDaily": "每天 09:00",
   "schedPresetWeekdays": "工作日 09:00",

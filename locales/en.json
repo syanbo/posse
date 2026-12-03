@@ -13200,6 +13200,14 @@
   "@schedFieldPrompt": {
     "description": "Placeholder for the schedule prompt area."
   },
+  "schedFieldScript": "Script to run (default /bin/sh, or #! shebang e.g. #!/usr/bin/env python3); exit 0 with empty output or NO_REPORT archives silently.",
+  "@schedFieldScript": {
+    "description": "Placeholder for the shell script input area in a shell-only schedule."
+  },
+  "schedAgentShell": "Shell",
+  "@schedAgentShell": {
+    "description": "Label for the agent-less shell script execution mode of a scheduled task."
+  },
   "schedPresetHourly": "Hourly",
   "@schedPresetHourly": {
     "description": "Quick cron preset button for hourly execution."

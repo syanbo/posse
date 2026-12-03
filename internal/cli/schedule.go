@@ -71,8 +71,13 @@ func cmdScheduleShow(e *env, args []string) error {
 		fmt.Fprintf(e.out, "%s  %s  [%s]\n", d.ID, d.Name, state)
 		fmt.Fprintf(e.out, "  cron: %s  tz: %s  grace: %dm  overlap: %s  timeout: %ds\n",
 			d.Expr, d.Timezone, d.GraceMinutes, d.OverlapPolicy, d.TimeoutSec)
-		fmt.Fprintf(e.out, "  agent: %s  permission: %s  workspace: %s (%s, keep %d)\n",
-			d.Agent, d.Permission, d.WorkspaceName, d.WorkspaceMode, d.KeepWorktrees)
+		if d.Agent == store.ScheduleAgentShell {
+			fmt.Fprintf(e.out, "  executor: shell  workspace: %s (%s, keep %d)\n",
+				d.WorkspaceName, d.WorkspaceMode, d.KeepWorktrees)
+		} else {
+			fmt.Fprintf(e.out, "  agent: %s  permission: %s  workspace: %s (%s, keep %d)\n",
+				d.Agent, d.Permission, d.WorkspaceName, d.WorkspaceMode, d.KeepWorktrees)
+		}
 		if d.PrecheckCmd != "" {
 			fmt.Fprintf(e.out, "  precheck: %s (timeout %ds)\n", d.PrecheckCmd, d.PrecheckSec)
 		}
@@ -108,6 +113,7 @@ func cmdScheduleCreate(e *env, args []string) error {
 	effort := fs.String("effort", "", "")
 	perm := fs.String("permission", store.SchedulePermReadOnly, "")
 	prompt := fs.String("prompt", "", "")
+	command := fs.String("command", "", "")
 	precheck := fs.String("precheck", "", "")
 	preSec := fs.Int("precheck-timeout", 60, "")
 	timeoutSec := fs.Int("timeout", 900, "")
@@ -121,6 +127,9 @@ func cmdScheduleCreate(e *env, args []string) error {
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
+	}
+	if *prompt == "" && strings.TrimSpace(*command) != "" {
+		*prompt = *command
 	}
 	if *prompt == "" && len(pos) > 0 {
 		*prompt = strings.Join(pos, " ")

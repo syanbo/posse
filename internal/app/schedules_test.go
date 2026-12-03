@@ -161,6 +161,75 @@ func TestSchedulesBoardAndReadOnlyGuard(t *testing.T) {
 	}
 }
 
+func TestScheduleShellModeUI(t *testing.T) {
+	a := previewApp(t)
+	now := time.Date(2026, 12, 4, 9, 0, 0, 0, time.Local)
+	ended := now.Add(3 * time.Second)
+	sh := scheduleInfo{
+		Schedule: store.Schedule{
+			ID:            "sc_shell",
+			Name:          "每日磁盘空间检查",
+			Enabled:       false,
+			Expr:          "0 9 * * *",
+			WorkspaceMode: store.ScheduleWSExisting,
+			Agent:         store.ScheduleAgentShell,
+			Prompt:        "df -h /",
+			TimeoutSec:    60,
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		},
+		ProjectName:   "posse",
+		WorkspaceName: "posse / main",
+		UnreadCount:   1,
+	}
+	a.selected = taskBoardID
+	a.taskTab = 1
+	a.sched.list = []scheduleInfo{sh}
+	a.sched.sel = sh.ID
+	a.sched.detail = &scheduleDetail{
+		scheduleInfo: sh,
+		Runs: []store.ScheduleRun{{
+			ID:          "sr_sh1",
+			ScheduleID:  sh.ID,
+			TriggerKind: store.ScheduleTriggerManual,
+			ScheduledAt: now,
+			StartedAt:   &now,
+			EndedAt:     &ended,
+			Status:      store.ScheduleRunNeedsReview,
+			Summary:     "Filesystem Size Used Avail",
+			Report:      "Filesystem Size Used Avail\n/dev/disk3s1 460Gi 210Gi 250Gi",
+			Unread:      true,
+		}},
+	}
+
+	tt := newPreviewTester(a, false)
+	tt.Frame()
+	if _, ok := tt.Find("纯脚本"); !ok {
+		t.Fatalf("expected shell label in schedule detail")
+	}
+	if _, ok := tt.Find("df -h /"); !ok {
+		t.Fatalf("expected shell command body in schedule detail")
+	}
+	if !tt.HasText("/dev/disk3s1") {
+		t.Fatalf("expected run report output in run card")
+	}
+	if _, ok := tt.Find("跨次记忆"); ok {
+		t.Fatalf("shell schedule must not render memory.md section")
+	}
+
+	// 打开编辑弹窗：应选中纯脚本并隐藏权限档位与 memory/mobile 开关
+	a.openScheduleDialog(&sh)
+	tt.Frame()
+	if _, ok := tt.Find("纯脚本"); !ok {
+		t.Fatalf("expected shell option in schedule dialog")
+	}
+	for _, hidden := range []string{"只读", "需审批", "自动放行", "启用跨次记忆（memory.md）"} {
+		if _, ok := tt.Find(hidden); ok {
+			t.Errorf("shell schedule dialog must hide %q", hidden)
+		}
+	}
+}
+
 func TestScheduleDialogRender(t *testing.T) {
 	a := previewApp(t)
 	a.selected = taskBoardID

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -208,7 +209,7 @@ func (a *app) openScheduleDialog(edit *scheduleInfo) {
 		default:
 			s.fPerm = 0
 		}
-		if s.fPerm == 0 && !agent.SupportsHardReadOnly(s.fAgent) {
+		if s.fAgent != store.ScheduleAgentShell && s.fPerm == 0 && !agent.SupportsHardReadOnly(s.fAgent) {
 			s.fPerm = 1
 		}
 		s.fPrecheck = edit.PrecheckCmd
@@ -294,11 +295,19 @@ func (a *app) submitScheduleDialog(runTest bool) {
 		wsMode = store.ScheduleWSExisting
 	}
 	perm := store.SchedulePermReadOnly
-	switch s.fPerm {
-	case 1:
-		perm = store.SchedulePermAsk
-	case 2:
-		perm = store.SchedulePermSkip
+	useMem := s.fUseMemory
+	notifyMob := s.fNotifyMobile
+	if s.fAgent == store.ScheduleAgentShell {
+		perm = ""
+		useMem = false
+		notifyMob = false
+	} else {
+		switch s.fPerm {
+		case 1:
+			perm = store.SchedulePermAsk
+		case 2:
+			perm = store.SchedulePermSkip
+		}
 	}
 	editID := s.editID
 	gen := s.dialogGen
@@ -311,8 +320,8 @@ func (a *app) submitScheduleDialog(runTest bool) {
 		"permission":    perm,
 		"precheckCmd":   strings.TrimSpace(s.fPrecheck),
 		"prompt":        strings.TrimSpace(s.fPrompt),
-		"useMemory":     s.fUseMemory,
-		"notifyMobile":  s.fNotifyMobile,
+		"useMemory":     useMem,
+		"notifyMobile":  notifyMob,
 	}
 	// 编辑 project 级计划时，未显式选择新工作区则不覆写原 projectId/workspaceId
 	if w != nil && (editID == "" || s.fWorkspace != s.origWorkspace) {
@@ -441,7 +450,7 @@ func (a *app) scheduleRow(c *ui.Context, sc scheduleInfo) {
 	selectedBg(c, row, a.sched.sel == sc.ID && !a.sched.home)
 	row.Children(func() {
 		ui.Box(c).Padding(2, 0, 0, 0).Children(func() {
-			agentTile(c, sc.Agent, smallIcon())
+			scheduleAgentTile(c, sc.Agent, smallIcon())
 		})
 		ui.Column(c).Grow(1).Shrink(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
@@ -574,8 +583,8 @@ func (a *app) scheduleDetailView(c *ui.Context, sc scheduleInfo) {
 		a.block(c, m.SchedSectionConfig(), func() {
 			ui.Column(c).Gap(8).Children(func() {
 				ui.Row(c).Gap(12).Wrap().AlignItems(ui.Center).Children(func() {
-					agentTile(c, sc.Agent, smallIcon())
-					ui.Text(c, agentTitle(sc.Agent)).FontSize(fsBody).FontWeight(fwMedium)
+					scheduleAgentTile(c, sc.Agent, smallIcon())
+					ui.Text(c, scheduleAgentLabel(m, sc.Agent)).FontSize(fsBody).FontWeight(fwMedium)
 					ui.Text(c, sc.Expr).FontSize(fsCode).Font(monoFont).TextColor(t.TextMuted)
 					if sc.Timezone != "" {
 						ui.Text(c, sc.Timezone).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted)
@@ -605,7 +614,9 @@ func (a *app) scheduleDetailView(c *ui.Context, sc scheduleInfo) {
 					if sc.WorkspaceMode == store.ScheduleWSNewPerRun {
 						ui.Text(c, m.SchedMetaWorktreeKeep(sc.KeepWorktrees)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted)
 					}
-					ui.Text(c, schedulePermLabel(m, sc.Permission)).FontSize(fsSmall).TextColor(t.TextMuted)
+					if sc.Agent != store.ScheduleAgentShell {
+						ui.Text(c, schedulePermLabel(m, sc.Permission)).FontSize(fsSmall).TextColor(t.TextMuted)
+					}
 					ui.Text(c, m.SchedMetaTimeout(max(1, sc.TimeoutSec/60), sc.GraceMinutes)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted)
 				})
 				if sc.PrecheckCmd != "" {
@@ -613,12 +624,18 @@ func (a *app) scheduleDetailView(c *ui.Context, sc scheduleInfo) {
 						ui.Text(c, sc.PrecheckCmd).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).Selectable()
 					})
 				}
-				ui.Text(c, sc.Prompt).FontSize(fsBody).LineHeight(1.55).Selectable()
+				if sc.Agent == store.ScheduleAgentShell {
+					ui.Box(c).Background(colors(t).code).Radius(rRow).Padding(8, 12).Children(func() {
+						ui.Text(c, sc.Prompt).FontSize(fsSmall).Font(monoFont).LineHeight(1.5).Selectable()
+					})
+				} else {
+					ui.Text(c, sc.Prompt).FontSize(fsBody).LineHeight(1.55).Selectable()
+				}
 			})
 		})
 
 		// memory.md 卡片
-		if sc.UseMemory {
+		if sc.UseMemory && sc.Agent != store.ScheduleAgentShell {
 			a.block(c, m.SchedSectionMemory(), func() {
 				if detail != nil && strings.TrimSpace(detail.Memory) != "" {
 					ui.Text(c, detail.Memory).FontSize(fsSmall).LineHeight(1.55).TextColor(t.TextMuted).Selectable()
@@ -671,10 +688,38 @@ func (a *app) scheduleRunCard(c *ui.Context, sc scheduleInfo, run store.Schedule
 		if run.Summary != "" {
 			ui.Text(c, run.Summary).FontSize(fsBody).LineHeight(1.5).Selectable()
 		}
+		if rep := strings.TrimSpace(run.Report); rep != "" && rep != strings.TrimSpace(run.Summary) {
+			ui.Text(c, trimScheduleOutput(rep, 4000)).FontSize(fsSmall).Font(monoFont).LineHeight(1.45).TextColor(t.TextMuted).Selectable()
+		}
 		if run.PrecheckOut != "" {
 			ui.Text(c, run.PrecheckOut).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).Selectable()
 		}
 	})
+}
+
+func scheduleAgentLabel(m locales.Messages, ag string) string {
+	if ag == store.ScheduleAgentShell {
+		return m.SchedAgentShell()
+	}
+	return agentTitle(ag)
+}
+
+func scheduleAgentTile(c *ui.Context, ag string, size float32) ui.Element {
+	if ag == store.ScheduleAgentShell {
+		return agentIcon(c, ag, size).Tooltip(scheduleAgentLabel(L(c), ag))
+	}
+	return agentTile(c, ag, size)
+}
+
+func trimScheduleOutput(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	s = s[:limit]
+	for !utf8.ValidString(s) && len(s) > 0 {
+		s = s[:len(s)-1]
+	}
+	return s + "\n..."
 }
 
 func schedulePermLabel(m locales.Messages, perm string) string {
@@ -752,42 +797,54 @@ func (a *app) scheduleDialog(c *ui.Context) {
 				fieldInput(c, &s.fTimezone, m.SchedFieldTimezone()).Basis(0).MinWidth(0).Grow(1)
 			})
 
-			choices := a.agentChoices()
-			if len(choices) == 0 {
-				choices = agent.Known
+			baseChoices := a.agentChoices()
+			if len(baseChoices) == 0 {
+				baseChoices = agent.Known
 			}
+			choices := make([]string, 0, len(baseChoices)+1)
+			choices = append(choices, baseChoices...)
+			choices = append(choices, store.ScheduleAgentShell)
 			agIdx := max(0, slices.Index(choices, s.fAgent))
 			agLabels := make([]string, len(choices))
 			for i, name := range choices {
-				agLabels[i] = agentTitle(name)
+				agLabels[i] = scheduleAgentLabel(m, name)
 			}
 			if segmented(c, &agIdx, m.TasksAssignTo(), agLabels...) {
 				s.fAgent = choices[agIdx]
-				if s.fPerm == 0 && !agent.SupportsHardReadOnly(s.fAgent) {
+				if s.fAgent != store.ScheduleAgentShell && s.fPerm == 0 && !agent.SupportsHardReadOnly(s.fAgent) {
 					s.fPerm = 1
 				}
 			}
+			isShell := s.fAgent == store.ScheduleAgentShell
 			segmented(c, &s.fWSMode, m.TasksWorkDir(), m.SchedWSNewPerRun(), m.SchedWSExisting())
-			if agent.SupportsHardReadOnly(s.fAgent) {
-				segmented(c, &s.fPerm, m.SchedPermLabel(), m.SchedPermReadOnly(), m.SchedPermAsk(), m.SchedPermSkip())
-			} else {
-				// 不支持硬只读的引擎（如 Grok）不展示只读项，避免提交必败组合
-				if s.fPerm == 0 {
-					s.fPerm = 1
-				}
-				pIdx := s.fPerm - 1
-				if segmented(c, &pIdx, m.SchedPermLabel(), m.SchedPermAsk(), m.SchedPermSkip()) {
-					s.fPerm = pIdx + 1
+			if !isShell {
+				if agent.SupportsHardReadOnly(s.fAgent) {
+					segmented(c, &s.fPerm, m.SchedPermLabel(), m.SchedPermReadOnly(), m.SchedPermAsk(), m.SchedPermSkip())
+				} else {
+					// 不支持硬只读的引擎（如 Grok）不展示只读项，避免提交必败组合
+					if s.fPerm == 0 {
+						s.fPerm = 1
+					}
+					pIdx := s.fPerm - 1
+					if segmented(c, &pIdx, m.SchedPermLabel(), m.SchedPermAsk(), m.SchedPermSkip()) {
+						s.fPerm = pIdx + 1
+					}
 				}
 			}
 
 			fieldInput(c, &s.fPrecheck, m.SchedFieldPrecheck())
-			fieldArea(c, &s.fPrompt, m.SchedFieldPrompt(), 112)
+			promptHint := m.SchedFieldPrompt()
+			if isShell {
+				promptHint = m.SchedFieldScript()
+			}
+			fieldArea(c, &s.fPrompt, promptHint, 112)
 
-			ui.Row(c).Gap(16).Wrap().Children(func() {
-				ui.Checkbox(c.Key("sched-mem"), &s.fUseMemory, m.SchedUseMemory())
-				ui.Checkbox(c.Key("sched-mob"), &s.fNotifyMobile, m.SchedNotifyMobile())
-			})
+			if !isShell {
+				ui.Row(c).Gap(16).Wrap().Children(func() {
+					ui.Checkbox(c.Key("sched-mem"), &s.fUseMemory, m.SchedUseMemory())
+					ui.Checkbox(c.Key("sched-mob"), &s.fNotifyMobile, m.SchedNotifyMobile())
+				})
+			}
 
 			if len(s.larkTargets) > 0 {
 				opts := make([]string, 0, len(s.larkTargets)+1)

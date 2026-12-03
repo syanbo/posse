@@ -99,7 +99,7 @@ func init() {
 		{"task clear", "Forget finished tasks", "", cmdTaskClear},
 		{"schedule list", "List scheduled background tasks", "", cmdScheduleList},
 		{"schedule show", "Show a scheduled task and its run history", "<schedule> [--limit N]", cmdScheduleShow},
-		{"schedule create", "Create a scheduled task (paused by default unless --enabled)", "--name N --cron EXPR --agent A (--workspace W | --project P) --prompt P [--tz TZ] [--precheck CMD] [--workspace-mode new-per-run|existing] [--permission readonly|ask|skip] [--timeout SEC] [--grace MIN] [--enabled]", cmdScheduleCreate},
+		{"schedule create", "Create a scheduled task (paused by default unless --enabled)", "--name N --cron EXPR --agent A|shell (--workspace W | --project P) (--prompt P | --command CMD) [--tz TZ] [--precheck CMD] [--workspace-mode new-per-run|existing] [--permission readonly|ask|skip] [--timeout SEC] [--grace MIN] [--enabled]", cmdScheduleCreate},
 		{"schedule enable", "Enable a scheduled task", "<schedule>", cmdScheduleEnable},
 		{"schedule disable", "Pause a scheduled task", "<schedule>", cmdScheduleDisable},
 		{"schedule run", "Trigger a scheduled task immediately (bypasses precheck)", "<schedule> [--test]", cmdScheduleRun},

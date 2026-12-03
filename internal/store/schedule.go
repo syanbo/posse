@@ -23,7 +23,7 @@ type Schedule struct {
 	WorkspaceMode  string     `json:"workspaceMode"`           // new-per-run | existing
 	BaseBranch     string     `json:"baseBranch,omitempty"`    // new-per-run 基准分支
 	KeepWorktrees  int        `json:"keepWorktrees"`           // new-per-run 自动保留最近 N 份临时 worktree，默认 3
-	Agent          string     `json:"agent"`                   // claude | codex | grok | antigravity
+	Agent          string     `json:"agent"`                   // claude | codex | grok | antigravity | shell
 	Model          string     `json:"model,omitempty"`         // 可选模型覆写
 	Effort         string     `json:"effort,omitempty"`        // 可选思考深度
 	Fast           *bool      `json:"fast,omitempty"`          // 可选快速模式
@@ -62,6 +62,8 @@ type ScheduleRun struct {
 }
 
 const (
+	ScheduleAgentShell = "shell"
+
 	ScheduleOverlapSkip       = "skip"
 	ScheduleOverlapQueue      = "queue"
 	ScheduleOverlapCancelPrev = "cancel_prev"
