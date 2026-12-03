@@ -155,6 +155,18 @@ func ReadStatus(ctx context.Context, dir string) (*Status, error) {
 	return st, err
 }
 
+// ReadStatusLight 只读变动清单和进行中的操作，不扫索引算 IndexID，
+// 供文件栏关闭时驱动状态栏变更数芯片的轻量后台轮询使用。
+func ReadStatusLight(ctx context.Context, dir string) (*Status, error) {
+	out, err := runRaw(ctx, dir, nil, nil, "status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all")
+	if err != nil {
+		return nil, err
+	}
+	st := parseStatus(out)
+	st.Operation = inProgressFast(ctx, dir)
+	return st, nil
+}
+
 // IndexID 只读索引条目，不取可选锁，也不受 index 的 stat 缓存刷新影响。
 // 同一次状态检查已经流过这份清单时直接用它的指纹，避免文件多的仓库把清单读第二遍。
 func IndexID(ctx context.Context, dir string) (string, error) {
@@ -251,6 +263,43 @@ func inProgress(ctx context.Context, dir string) string {
 		return "revert"
 	}
 	return ""
+}
+
+// inProgressFast 先直接查仓库根的 .git 目录；worktree/子模块等指针文件则只调一次 git rev-parse --git-dir，
+// 既省去 5 次 rev-parse，又完全遵循 Git 自身的路径与符号链接解析语义。
+func inProgressFast(ctx context.Context, dir string) string {
+	gdir := fastGitDir(ctx, dir)
+	if gdir == "" {
+		return inProgress(ctx, dir)
+	}
+	exists := func(name string) bool {
+		_, err := os.Stat(filepath.Join(gdir, name))
+		return err == nil
+	}
+	switch {
+	case exists("rebase-merge"), exists("rebase-apply"):
+		return "rebase"
+	case exists("MERGE_HEAD"):
+		return "merge"
+	case exists("CHERRY_PICK_HEAD"):
+		return "cherry-pick"
+	case exists("REVERT_HEAD"):
+		return "revert"
+	}
+	return ""
+}
+
+func fastGitDir(ctx context.Context, dir string) string {
+	p := filepath.Join(dir, ".git")
+	if fi, err := os.Stat(p); err == nil && fi.IsDir() {
+		return p
+	}
+	b, err := runRaw(ctx, dir, nil, nil, "rev-parse", "--path-format=absolute", "--git-dir")
+	if err != nil {
+		return ""
+	}
+	// 只去行尾换行，不删目录名本身可能带有的尾部空格。
+	return strings.TrimRight(string(b), "\r\n")
 }
 
 // LineStats 是一个文件增删的行数；二进制文件 Binary 为真。

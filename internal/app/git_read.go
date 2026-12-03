@@ -225,6 +225,7 @@ func (a *app) pollTargetRepo(g *gitState, full bool) {
 				return
 			}
 			g.poll.done()
+			g.pollLight = false
 			if g.pollAgain {
 				g.pollAgain = false
 				g.poll.at = time.Time{}
@@ -246,6 +247,8 @@ func (a *app) pollTargetRepo(g *gitState, full bool) {
 			out.Status.Entries = slices.DeleteFunc(out.Status.Entries, func(e gitx.Entry) bool { return v.nestedEntry(g, e) })
 			old := g.status
 			g.status = out.Status
+			g.statusLight = !full
+			g.upgradeDue = !full
 			if full {
 				g.head, g.stashes = out.Head, out.Stashes
 			}

@@ -53,6 +53,9 @@ type gitState struct {
 	closed             bool                  // 多个仓库时改动页里收起了这个仓库
 	poll               panelPoll
 	pollAgain          bool    // 读的期间要求重读（refreshRepo），读完再读一次
+	pollLight          bool    // 当前在途轮询是否只读轻量状态
+	statusLight        bool    // 最近一次 status 来自轻量后台轮询（未拉 IndexID / 行数统计 / 暂存）
+	upgradeDue         bool    // 切回前景时需要补读一次完整状态；发起即消费，失败后按前景周期节流重试
 	busy               string  // 正在执行的操作，期间按钮不可点
 	busyKind           gitKind // 正在执行的操作的代号，逻辑按它判断，busy 只用来显示
 	updateBranch       string  // 正在更新的分支；分支菜单的「更新」在原处转圈，不另插一行

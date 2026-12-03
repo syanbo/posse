@@ -374,6 +374,125 @@ func (a *app) branchButton(c *ui.Context, w *workspace) {
 	}
 }
 
+type changesSummary struct {
+	total     int
+	conflicts int
+	changed   int
+	untracked int
+	repos     []repoChangeCount
+}
+
+type repoChangeCount struct {
+	name  string
+	count int
+}
+
+func (v *filesView) changesSummary() changesSummary {
+	var s changesSummary
+	if v == nil {
+		return s
+	}
+	multi := v.multiRepo()
+	for _, g := range v.repos.list {
+		if g.status == nil || len(g.status.Entries) == 0 {
+			continue
+		}
+		n := len(g.status.Entries)
+		s.total += n
+		for _, e := range g.status.Entries {
+			switch {
+			case e.Conflict:
+				s.conflicts++
+			case e.Untracked:
+				s.untracked++
+			default:
+				s.changed++
+			}
+		}
+		if multi {
+			s.repos = append(s.repos, repoChangeCount{name: v.repoName(g), count: n})
+		}
+	}
+	return s
+}
+
+func (a *app) changesBadgeTip(m locales.Messages, v *filesView, s changesSummary) string {
+	lines := []string{a.withKey(m.GitChangesBadgeTitle(s.total), "changes")}
+	if v.multiRepo() {
+		if s.conflicts > 0 {
+			lines = append(lines, m.GitChangesBadgeConflicts(s.conflicts))
+		}
+		const maxRepos = 8
+		shown := min(len(s.repos), maxRepos)
+		for _, rc := range s.repos[:shown] {
+			lines = append(lines, m.GitChangesBadgeRepo(rc.name, rc.count))
+		}
+		if more := len(s.repos) - shown; more > 0 {
+			lines = append(lines, m.GitChangesBadgeMoreRepos(more))
+		}
+	} else {
+		var parts []string
+		if s.conflicts > 0 {
+			parts = append(parts, m.GitChangesBadgeConflicts(s.conflicts))
+		}
+		if s.changed > 0 {
+			parts = append(parts, m.GitChangesBadgeChanged(s.changed))
+		}
+		if s.untracked > 0 {
+			parts = append(parts, m.GitChangesBadgeUnversioned(s.untracked))
+		}
+		if len(parts) > 0 {
+			lines = append(lines, strings.Join(parts, m.GitChangesBadgeSeparator()))
+		}
+	}
+	if v.repos.partial {
+		lines = append(lines, m.GitReposPartial())
+	}
+	return strings.Join(lines, "\n")
+}
+
+// changesButton 是状态栏（或标签栏）里紧挨 Git 日志的改动文件数芯片，0 改动时隐藏；点击开关文件栏"改动"页。
+func (a *app) changesButton(c *ui.Context, w *workspace) {
+	v := a.files[w.ID]
+	if v == nil {
+		return
+	}
+	s := v.changesSummary()
+	if s.total == 0 {
+		return
+	}
+	t := c.Theme()
+	countText := strconv.Itoa(s.total)
+	if v.repos.partial {
+		countText += "+"
+	}
+	b := ui.Row(c.Key("git-changes")).Height(sz(24)).Padding(0, chipPad).Gap(4).Radius(rRow).AlignItems(ui.Center).Shrink(0)
+	if a.state.GitInTabBar {
+		b.Height(sz(26)).Padding(0, chipPad)
+	}
+	b.Role(ui.RoleButton).Label(L(c).GitChangesBadgeTitle(s.total)).Tooltip(a.changesBadgeTip(L(c), v, s))
+	open := a.filesPanelOpen() && a.state.FilesPanelTab == "" && v.side == sideChanges
+	bg := ui.Transparent
+	fg := t.TextMuted
+	switch {
+	case open:
+		bg, fg = colors(t).tint, t.Text
+	case b.Hovered():
+		bg, fg = colors(t).wash, t.Text
+	}
+	if s.conflicts > 0 {
+		fg = t.Danger
+	}
+	b.Background(b.AnimateColor("bg", bg, hover))
+	b.Children(func() {
+		ui.Icon(c, iconChanges).FontSize(fsBody).TextColor(fg).Shrink(0)
+		ui.Text(c, countText).FontSize(fsSmall).FontFeatures("tnum").TextColor(fg).SingleLine()
+	})
+	if b.Clicked() {
+		a.toggleFilesPanel(w, sideChanges)
+	}
+}
+
 // branchPopupView 画分支弹窗，浮在主区域左下角、分支按钮上面（分支在标签栏时浮在右上角、按钮下面），点外面或 Esc 关闭。
 func (a *app) branchPopupView(c *ui.Context, w *workspace) {
 	bp := a.branchPop

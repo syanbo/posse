@@ -68,6 +68,7 @@ var (
 	iconFolderLink = icon(folderShape + `<path d="M9.5 16.25v-1a2.25 2.25 0 0 1 2.25-2.25h3.75"/><path d="m13.75 11 2 2-2 2"/>`)
 	iconFileLink   = icon(fileShape + `<path d="M9 17v-.75A2.25 2.25 0 0 1 11.25 14h3"/><path d="m12.75 12 2 2-2 2"/>`)
 	iconFile       = icon(fileShape)
+	iconChanges    = icon(fileShape + `<path d="M11.5 9.75v4M9.5 11.75h4M9.5 16.5h4"/>`) // 文件加减号：工作区改动文件数
 	iconTag        = icon(`<path d="M4.5 4.5h7l8 8-7 7-8-8z"/><circle cx="8.5" cy="8.5" r="1.25"/>`)
 	iconRevertHunk = icon(`<path d="m6 7 5 5-5 5M13 7l5 5-5 5"/>`) // diff 里每处改动旁的 >>，照 WebStorm
 	iconRollback   = icon(`<g transform="translate(0 -0.5)"><path d="M9 14 4.5 9.5 9 5"/><path d="M4.75 9.5h9.5a5.25 5.25 0 0 1 0 10.5H11"/></g>`)

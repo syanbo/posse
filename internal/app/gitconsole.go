@@ -165,6 +165,7 @@ type termGitRun struct {
 // addTermRuns 把终端里的命令按时间排进记录。编号取负的序号，和界面的不撞；
 // initial 是窗口打开后第一次取的历史，里面失败的不再标红点。
 func (a *app) addTermRuns(recs []termGitRun, initial bool) {
+	var nudgeDirs []string
 	for _, x := range recs {
 		if x.Start.Before(a.state.GitConsoleCleared) {
 			continue
@@ -185,6 +186,9 @@ func (a *app) addTermRuns(recs []termGitRun, initial bool) {
 		if slices.ContainsFunc(a.gitRuns, func(o gitx.Run) bool { return o.ID == r.ID }) {
 			continue
 		}
+		if !initial && r.Dir != "" {
+			nudgeDirs = append(nudgeDirs, r.Dir)
+		}
 		if r.Err != "" && !initial {
 			a.flagConsoleErr(r.Dir)
 		}
@@ -195,6 +199,39 @@ func (a *app) addTermRuns(recs []termGitRun, initial bool) {
 		a.gitRuns = slices.Insert(a.gitRuns, i, r)
 	}
 	a.trimGitRuns()
+	a.nudgeReposForDirs(nudgeDirs)
+}
+
+// nudgeReposForDirs 在终端或手机跑完 git 命令后，让对应仓库下一帧立刻重读状态，不等后台轮询周期。
+func (a *app) nudgeReposForDirs(dirs []string) {
+	if len(dirs) == 0 || len(a.files) == 0 {
+		return
+	}
+	under := func(dir, root string) bool {
+		return root != "" && (dir == root || strings.HasPrefix(dir, root+string(filepath.Separator)))
+	}
+	for _, v := range a.files {
+		if v == nil || !v.repos.scanned {
+			continue
+		}
+		for _, g := range v.repos.list {
+			matched := false
+			for _, dir := range dirs {
+				if under(dir, g.real) || under(dir, g.repo) || slices.ContainsFunc(g.aliases, func(alias string) bool { return under(dir, alias) }) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+			if g.poll.busy {
+				g.pollAgain = true
+			} else {
+				g.poll.at = time.Time{}
+			}
+		}
+	}
 }
 
 // flagConsoleErr 记下 dir 里有没看过的失败命令。

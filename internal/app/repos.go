@@ -24,6 +24,9 @@ const (
 	// gitPollOther 是不是当前仓库的多久读一次：只读 status，给文件树标记和行号旁的改动用。
 	// 每个仓库每次全量读要起七八个 git 进程，十几个仓库都按 1.5 秒读就是每秒几十个
 	gitPollOther = 10 * time.Second
+	// 文件栏关闭时的后台轻量轮询周期：驱动状态栏变更数芯片，只在当前工作区慢速拉取轻量 status。
+	gitPollBgCurrent = 5 * time.Second
+	gitPollBgOther   = 15 * time.Second
 	// repoRescanEvery 是多久重新找一次仓库：新克隆进来、软链删掉。工作区目录本身变了（顶层加了、删了目录）马上找
 	repoRescanEvery = time.Minute
 )
@@ -313,14 +316,33 @@ func (a *app) useRepo(v *filesView, g *gitState) {
 
 // pollRepos 是文件内容看得见时每帧的 Git 部分：没找过仓库先找，到点了重找，各仓库到点了读状态。
 func (a *app) pollRepos(c *ui.Context, v *filesView) {
+	a.pollReposMode(c, v, false)
+}
+
+// pollReposBackground 是文件栏关闭时当前工作区的轻量 Git 轮询，让状态栏变更数芯片保持最新，
+// 同时也保持空工作区的仓库重扫，能发现新建或克隆进来的仓库。
+func (a *app) pollReposBackground(c *ui.Context, w *workspace) {
+	if w == nil || w.Missing || a.remoteOffline() {
+		return
+	}
+	v := a.filesFor(w)
+	a.pollReposMode(c, v, true)
+}
+
+// pollReposMode 统一驱动前景（文件栏可见）与后台（文件栏关闭）两种档位的仓库扫描与状态轮询。
+func (a *app) pollReposMode(c *ui.Context, v *filesView, background bool) {
 	if a.remoteHost() && !a.targetGitSession(v) {
 		return
 	}
 	rs := &v.repos
+	pollEvery := gitPollEvery
+	if background {
+		pollEvery = gitPollBgCurrent
+	}
 	localTarget := !a.remoteHost() && a.targetGitReady()
 	scanReady := true
 	if localTarget && rs.err != "" {
-		if wait := gitPollEvery - time.Since(rs.scanAt); wait > 0 {
+		if wait := pollEvery - time.Since(rs.scanAt); wait > 0 {
 			scanReady = false
 			if c != nil {
 				c.After(wait)
@@ -332,31 +354,51 @@ func (a *app) pollRepos(c *ui.Context, v *filesView) {
 		a.scanRepos(v)
 	}
 	if !rs.scanned {
-		if scanReady && (!a.remoteHost() || time.Since(rs.scanAt) >= gitPollEvery) {
+		if scanReady && (!a.remoteHost() || time.Since(rs.scanAt) >= pollEvery) {
 			a.scanRepos(v)
 		}
 		if c != nil {
-			c.After(gitPollEvery)
+			c.After(pollEvery)
 		}
 		return
 	}
 	a.followRepo(v)
-	if !rs.scanning && scanReady && a.rescanDue(c, v) {
+	if !rs.scanning && scanReady && a.rescanDueEvery(c, v, pollEvery) {
 		a.scanRepos(v)
 	}
 	for _, g := range rs.list {
+		// 从后台轻量轮询切回前景：本机所有仅持有轻量快照的仓库都补读带 IndexID 的状态（行数统计与储藏仍只读当前仓库），
+		// 远端 Full=false 已含校验过的 IndexID，仅当前仓库需要补读完整状态。upgradeDue 发起即消费，失败后按前景周期节流。
+		needUpgrade := g.upgradeDue && (!a.remoteHost() || g == v.git)
+		if !background && needUpgrade {
+			if g.poll.busy && g.pollLight {
+				g.pollAgain = true
+			} else if !g.poll.busy {
+				g.upgradeDue = false
+				g.poll.at = time.Time{}
+			}
+		}
 		every := gitPollOther
-		if g == v.git {
+		if background {
+			every = gitPollBgOther
+			if g == v.git {
+				every = gitPollBgCurrent
+			}
+		} else if g == v.git {
 			every = gitPollEvery
 		}
 		if g.poll.due(c, every) {
-			a.pollRepo(g, g == v.git)
+			a.pollRepoMode(g, !background && g == v.git, background)
 		}
 	}
 }
 
 // rescanDue 报告该重新找仓库了：项目的开关变了、工作区目录变了、到点了。没找全的不自动重找，免得每分钟都扫一遍大目录。
 func (a *app) rescanDue(c *ui.Context, v *filesView) bool {
+	return a.rescanDueEvery(c, v, gitPollEvery)
+}
+
+func (a *app) rescanDueEvery(c *ui.Context, v *filesView, pollEvery time.Duration) bool {
 	if a.remoteHost() && !a.targetGitReady() {
 		return false
 	}
@@ -371,13 +413,13 @@ func (a *app) rescanDue(c *ui.Context, v *filesView) bool {
 		return true
 	} else {
 		if c != nil {
-			c.After(min(wait, gitPollEvery))
+			c.After(min(wait, pollEvery))
 		}
 	}
 	if a.remoteHost() {
 		return false
 	}
-	if time.Since(rs.statAt) >= gitPollEvery {
+	if time.Since(rs.statAt) >= pollEvery {
 		rs.statAt = time.Now()
 		if fi, err := os.Stat(v.root); err == nil && !fi.ModTime().Equal(rs.rootMod) {
 			return true
@@ -388,6 +430,15 @@ func (a *app) rescanDue(c *ui.Context, v *filesView) bool {
 
 // pollRepo 在后台读一个仓库的状态，读完交回界面线程。full 为假时只读 status（不是当前仓库）。
 func (a *app) pollRepo(g *gitState, full bool) {
+	a.pollRepoMode(g, full, false)
+}
+
+// pollRepoMode 在后台读一个仓库的状态；light 为真时本机走轻量 status（单次 git status，不扫索引），远端走 Full=false。
+func (a *app) pollRepoMode(g *gitState, full, light bool) {
+	if light {
+		full = false
+	}
+	g.pollLight = light
 	if a.remoteHost() {
 		a.pollTargetRepo(g, full)
 		return
@@ -400,13 +451,16 @@ func (a *app) pollRepo(g *gitState, full bool) {
 		var stashes []gitx.Stash
 		var err error
 		if root != "" {
-			if st, err = gitx.ReadStatus(ctx, root); err == nil && full {
+			if light {
+				st, err = gitx.ReadStatusLight(ctx, root)
+			} else if st, err = gitx.ReadStatus(ctx, root); err == nil && full {
 				head, _ = gitx.NumStatHEAD(ctx, root)
 				stashes, _ = gitx.Stashes(ctx, root)
 			}
 		}
 		a.update(func() {
 			g.poll.done()
+			g.pollLight = false
 			if g.pollAgain {
 				g.pollAgain = false
 				g.poll.at = time.Time{}
@@ -422,6 +476,8 @@ func (a *app) pollRepo(g *gitState, full bool) {
 			g.err = ""
 			st.Entries = slices.DeleteFunc(st.Entries, func(e gitx.Entry) bool { return g.v.nestedEntry(g, e) })
 			g.status = st
+			g.statusLight = light
+			g.upgradeDue = light
 			if full {
 				g.head, g.stashes = head, stashes
 			}
@@ -598,8 +654,14 @@ func (a *app) gitBranch(w *workspace) string {
 			}
 			return statusBranch(v.git)
 		}
-		if !v.git.poll.busy && time.Since(v.git.poll.at) >= gitPollEvery {
-			a.refreshRepo(v.git)
+		every := gitPollEvery
+		shown := a.filesShown(w)
+		if !shown {
+			every = gitPollBgCurrent
+		}
+		if !v.git.poll.busy && time.Since(v.git.poll.at) >= every {
+			v.git.poll.busy = true
+			a.pollRepoMode(v.git, shown, !shown)
 		}
 		return statusBranch(v.git)
 	}

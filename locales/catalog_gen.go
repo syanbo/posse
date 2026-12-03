@@ -8743,6 +8743,124 @@ func (msgs Messages) GitChanges() string {
 	return Catalog.Format(msgs.locale, "gitChanges", nil)
 }
 
+// GitChangesBadgeChanged says "{count} changed"
+// in the language the app shows.
+//
+// Status bar changed-files chip tooltip: tracked modified, added, deleted,
+// or renamed file count.
+func GitChangesBadgeChanged(count int) string { return In(i18n.Locale()).GitChangesBadgeChanged(count) }
+
+// GitChangesBadgeChanged says "{count} changed"
+// in the language of msgs.
+//
+// Status bar changed-files chip tooltip: tracked modified, added, deleted,
+// or renamed file count.
+func (msgs Messages) GitChangesBadgeChanged(count int) string {
+	return Catalog.Format(msgs.locale, "gitChangesBadgeChanged", map[string]any{"count": count})
+}
+
+// GitChangesBadgeConflicts says "{count, plural, one {# conflict} other {# conflicts}}"
+// in the language the app shows.
+//
+// Status bar changed-files chip tooltip: number of conflicted files.
+func GitChangesBadgeConflicts(count int) string {
+	return In(i18n.Locale()).GitChangesBadgeConflicts(count)
+}
+
+// GitChangesBadgeConflicts says "{count, plural, one {# conflict} other {# conflicts}}"
+// in the language of msgs.
+//
+// Status bar changed-files chip tooltip: number of conflicted files.
+func (msgs Messages) GitChangesBadgeConflicts(count int) string {
+	return Catalog.Format(msgs.locale, "gitChangesBadgeConflicts", map[string]any{"count": count})
+}
+
+// GitChangesBadgeMoreRepos says "+{count, plural, one {# more repository} other {# more repositories}}"
+// in the language the app shows.
+//
+// Status bar changed-files chip tooltip when more than 8 repositories have
+// changes.
+func GitChangesBadgeMoreRepos(count int) string {
+	return In(i18n.Locale()).GitChangesBadgeMoreRepos(count)
+}
+
+// GitChangesBadgeMoreRepos says "+{count, plural, one {# more repository} other {# more repositories}}"
+// in the language of msgs.
+//
+// Status bar changed-files chip tooltip when more than 8 repositories have
+// changes.
+func (msgs Messages) GitChangesBadgeMoreRepos(count int) string {
+	return Catalog.Format(msgs.locale, "gitChangesBadgeMoreRepos", map[string]any{"count": count})
+}
+
+// GitChangesBadgeRepo says "{repo}: {count, plural, one {# file} other {# files}}"
+// in the language the app shows.
+//
+// Status bar changed-files chip tooltip: changed file count for one
+// repository in a multi-repository workspace.
+func GitChangesBadgeRepo(repo string, count int) string {
+	return In(i18n.Locale()).GitChangesBadgeRepo(repo, count)
+}
+
+// GitChangesBadgeRepo says "{repo}: {count, plural, one {# file} other {# files}}"
+// in the language of msgs.
+//
+// Status bar changed-files chip tooltip: changed file count for one
+// repository in a multi-repository workspace.
+func (msgs Messages) GitChangesBadgeRepo(repo string, count int) string {
+	return Catalog.Format(msgs.locale, "gitChangesBadgeRepo", map[string]any{"repo": repo, "count": count})
+}
+
+// GitChangesBadgeSeparator says ", "
+// in the language the app shows.
+//
+// Separator between breakdown counts in the status bar changed-files chip
+// tooltip.
+func GitChangesBadgeSeparator() string { return In(i18n.Locale()).GitChangesBadgeSeparator() }
+
+// GitChangesBadgeSeparator says ", "
+// in the language of msgs.
+//
+// Separator between breakdown counts in the status bar changed-files chip
+// tooltip.
+func (msgs Messages) GitChangesBadgeSeparator() string {
+	return Catalog.Format(msgs.locale, "gitChangesBadgeSeparator", nil)
+}
+
+// GitChangesBadgeTitle says "Changes: {count, plural, one {# file} other {# files}}"
+// in the language the app shows.
+//
+// Accessible label and first tooltip line of the status bar changed-files
+// chip.
+func GitChangesBadgeTitle(count int) string { return In(i18n.Locale()).GitChangesBadgeTitle(count) }
+
+// GitChangesBadgeTitle says "Changes: {count, plural, one {# file} other {# files}}"
+// in the language of msgs.
+//
+// Accessible label and first tooltip line of the status bar changed-files
+// chip.
+func (msgs Messages) GitChangesBadgeTitle(count int) string {
+	return Catalog.Format(msgs.locale, "gitChangesBadgeTitle", map[string]any{"count": count})
+}
+
+// GitChangesBadgeUnversioned says "{count} unversioned"
+// in the language the app shows.
+//
+// Status bar changed-files chip tooltip: number of untracked (unversioned)
+// files.
+func GitChangesBadgeUnversioned(count int) string {
+	return In(i18n.Locale()).GitChangesBadgeUnversioned(count)
+}
+
+// GitChangesBadgeUnversioned says "{count} unversioned"
+// in the language of msgs.
+//
+// Status bar changed-files chip tooltip: number of untracked (unversioned)
+// files.
+func (msgs Messages) GitChangesBadgeUnversioned(count int) string {
+	return Catalog.Format(msgs.locale, "gitChangesBadgeUnversioned", map[string]any{"count": count})
+}
+
 // GitCherryPick says "Cherry-pick"
 // in the language the app shows.
 //

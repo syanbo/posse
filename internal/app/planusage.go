@@ -148,6 +148,7 @@ func (a *app) statusBar(c *ui.Context, w *workspace) {
 			if toggleIconButtonSized(c, "git-log", iconGitLog, a.withKey(L(c).GitLogTitle(), "gitLog"), a.logPanelOpen(), sz(24), fsBody, rRow) {
 				a.toggleLogPanel(w)
 			}
+			a.changesButton(c, w)
 		}
 		// 分支在这里时用量靠右、挨着内存，否则照旧在左端；窗口窄时裁掉用量，右边的按钮不被挤出去
 		plan := ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Clip().AlignItems(ui.Center)

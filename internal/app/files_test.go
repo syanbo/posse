@@ -526,7 +526,15 @@ func TestFilesPanelHistoryTab(t *testing.T) {
 		tt.Frame()
 		pass(tt, 20*time.Millisecond)
 	}
-	if !tt.HasText("改动") {
+	hasChangesTab := func() bool {
+		for _, s := range tt.Texts() {
+			if s == "改动" || strings.HasPrefix(s, "改动 ") {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasChangesTab() {
 		t.Fatal("files tabs missing")
 	}
 	r, ok := tt.Find("文件")
@@ -535,7 +543,7 @@ func TestFilesPanelHistoryTab(t *testing.T) {
 	}
 	tt.ClickAt(r.X+r.W/2-r.W-4, r.Y+r.H/2)
 	tt.Frame()
-	if a.state.FilesPanelTab != tabHistory || tt.HasText("改动") {
+	if a.state.FilesPanelTab != tabHistory || hasChangesTab() {
 		t.Fatalf("history tab: %q", a.state.FilesPanelTab)
 	}
 	a.toggleFilesPanel(w, sideFiles)

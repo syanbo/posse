@@ -1927,8 +1927,12 @@ func (a *app) main(c *ui.Context, w *workspace, cur *terminalInfo) {
 	a.overPanelButton = false
 	a.markRead(cur)
 	// 目录不在了就不读：每一下都失败
-	if a.filesShown(w) && !w.Missing {
-		a.filesTick(c, w)
+	if !w.Missing {
+		if a.filesShown(w) {
+			a.filesTick(c, w)
+		} else {
+			a.pollReposBackground(c, w)
+		}
 	}
 	// 文件栏停靠在最右边，挤窄左边的标签栏和终端（编辑器）
 	// 打开、收起时文件栏从右边缘滑进滑出。终端只在开始（打开）或结束（收起）时改一次宽度：
@@ -1997,6 +2001,7 @@ func (a *app) tabBarButtons(c *ui.Context, w *workspace) {
 		if b.Clicked() {
 			a.toggleLogPanel(w)
 		}
+		a.changesButton(c, w)
 	}
 	// 图片、技能与工具、命令速查跟着会话走，放在终端右上角（sessionButtons）；历史按项目，在文件栏里
 	// 文件栏开着时开关在它的顶栏右端，和关着时同一个位置（照 Orca）

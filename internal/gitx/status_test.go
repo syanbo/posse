@@ -381,6 +381,90 @@ func TestStatusIndexID(t *testing.T) {
 	}
 }
 
+func TestReadStatusLight(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepo(t)
+	write(t, filepath.Join(dir, "a.txt"), "one\nTWO\nthree\n")
+	write(t, filepath.Join(dir, "new.txt"), "untracked\n")
+
+	st, err := ReadStatusLight(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Head != "main" || st.Commit == "" || st.Operation != "" {
+		t.Fatalf("light status header = %+v", st)
+	}
+	if st.IndexID != "" {
+		t.Fatalf("ReadStatusLight should skip IndexID, got %q", st.IndexID)
+	}
+	if len(st.Entries) != 2 {
+		t.Fatalf("light status entries = %+v", st.Entries)
+	}
+
+	// worktree 的 .git 是 gitdir 指针文件，inProgressFast 应直接命中其中的操作标记
+	wt := filepath.Join(t.TempDir(), "wt")
+	gitIn(t, dir, "worktree", "add", "-q", "-b", "feat", wt)
+	gdir := fastGitDir(ctx, wt)
+	if gdir == "" {
+		t.Fatal("fastGitDir returned empty for worktree")
+	}
+	write(t, filepath.Join(gdir, "MERGE_HEAD"), st.Commit+"\n")
+	wst, err := ReadStatusLight(ctx, wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wst.Operation != "merge" {
+		t.Fatalf("worktree light status operation = %q, want merge", wst.Operation)
+	}
+
+	// gitdir 指针带真实尾部空格、以及软链后接 ".." 路径时，也必须与 Git 一致识别操作标记。
+	spaceParent := t.TempDir()
+	spaceGitDir := filepath.Join(spaceParent, "real-git-dir ")
+	spaceWork := filepath.Join(spaceParent, "work-space")
+	if err := os.MkdirAll(spaceWork, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, spaceWork, "init", "-q", "-b", "main", "--separate-git-dir", spaceGitDir)
+	gitIn(t, spaceWork, "config", "user.email", "t@example.com")
+	gitIn(t, spaceWork, "config", "user.name", "t")
+	write(t, filepath.Join(spaceWork, "f.txt"), "hi\n")
+	gitIn(t, spaceWork, "add", ".")
+	gitIn(t, spaceWork, "commit", "-q", "-m", "init")
+	head := strings.TrimSpace(gitIn(t, spaceWork, "rev-parse", "HEAD"))
+	write(t, filepath.Join(spaceGitDir, "MERGE_HEAD"), head+"\n")
+	if sst, err := ReadStatusLight(ctx, spaceWork); err != nil || sst.Operation != "merge" {
+		t.Fatalf("trailing-space gitdir light status = (%+v, %v), want operation=merge", sst, err)
+	}
+
+	// 软链 + ".." 路径指针
+	symBase := t.TempDir()
+	realNested := filepath.Join(symBase, "real", "nested")
+	if err := os.MkdirAll(realNested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	symGitDir := filepath.Join(symBase, "real", "target.git")
+	symWork := filepath.Join(symBase, "work")
+	if err := os.MkdirAll(symWork, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, symWork, "init", "-q", "-b", "main", "--separate-git-dir", symGitDir)
+	gitIn(t, symWork, "config", "user.email", "t@example.com")
+	gitIn(t, symWork, "config", "user.name", "t")
+	write(t, filepath.Join(symWork, "f.txt"), "hi\n")
+	gitIn(t, symWork, "add", ".")
+	gitIn(t, symWork, "commit", "-q", "-m", "init")
+	linkDir := filepath.Join(symWork, "link")
+	if err := os.Symlink(realNested, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(symWork, ".git"), "gitdir: link/../target.git\n")
+	symHead := strings.TrimSpace(gitIn(t, symWork, "rev-parse", "HEAD"))
+	write(t, filepath.Join(symGitDir, "MERGE_HEAD"), symHead+"\n")
+	if lst, err := ReadStatusLight(ctx, symWork); err != nil || lst.Operation != "merge" {
+		t.Fatalf("symlink+dotdot gitdir light status = (%+v, %v), want operation=merge", lst, err)
+	}
+}
+
 // 测试里按暂存区、工作区两边看一项的状态：界面直接看 X、Y。
 func (e Entry) Staged() bool { return !e.Untracked && !e.Conflict && e.X != '.' }
 

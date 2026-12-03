@@ -40,7 +40,7 @@ func baseRepository(w *workspace, v *filesView) bool {
 
 func (a *app) pollTargetTrack(c *ui.Context, w *workspace) *trackInfo {
 	v := a.filesFor(w)
-	a.pollRepos(c, v)
+	a.pollReposMode(c, v, !a.filesShown(w))
 	g := v.git
 	tr := &trackInfo{}
 	if baseRepository(w, v) {

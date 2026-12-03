@@ -34,6 +34,18 @@ func (a *app) targetCommit(m locales.Messages, v *filesView) {
 	if w == nil {
 		return
 	}
+	// 任一目标仓库尚未拿到完整基线（含 IndexID）时整批拒绝并触发刷新，避免多仓库提交只成功一部分。
+	incomplete := false
+	for _, t := range targets {
+		if t.g.status == nil || t.g.status.IndexID == "" {
+			a.refreshRepo(t.g)
+			incomplete = true
+		}
+	}
+	if incomplete {
+		a.err = errtext.Text(rpc.Errorf(rpc.CodeBadRequest, "invalid Git commit parameters"))
+		return
+	}
 	original := v.ch.message
 	left, failed := len(targets), false
 	finish := func(t commitTarget, out rpc.GitCommitResult) {
