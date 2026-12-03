@@ -308,7 +308,8 @@ type discBoard struct {
 
 	// 输入区：当前草稿内嵌，切换后留在 drafts 中。
 	discDraft
-	drafts map[string]discDraft
+	drafts     map[string]discDraft
+	focusInput string // 切回群聊标签时一次性把键盘焦点交给对应群聊输入框
 
 	panel     bool // 右边一栏开着
 	search    string
@@ -2076,6 +2077,10 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 			}
 		}
 		in := ui.TextAreaBase(c.Key("disc-input"), &b.text).Placeholder(placeholder).Label(placeholder).Height(sz(64)).FontSize(fsBody)
+		if b.focusInput == d.key {
+			b.focusInput = ""
+			in.Focus()
+		}
 		sent = a.pressedIn(in, "sendMessage") && !in.Composing()
 		// 打 @ 弹出候选（回答问题时不弹）：光标前是 @ 加没打完的名字，没按 Esc 关掉过
 		if b.at.caretTo >= 0 && b.at.focus {

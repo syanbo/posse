@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -74,6 +75,8 @@ type webDoc struct {
 	dev webDevState
 	// onClose 在 closeWeb 销毁标签时连带回收关联弹窗与定时器
 	onClose func()
+	// returnKey 是打开或切入这个网页标签前所在的标签键（终端、群聊或文件）；关闭当前网页标签时若它仍在，优先切回它。
+	returnKey string
 }
 
 var webSeq int
@@ -124,7 +127,12 @@ func loadPage(p *mygo.Page, link string) error {
 }
 
 // openWeb 在工作区的文件标签里新开一个网页标签，键盘交给页面。
-func (a *app) openWeb(w *workspace, link string) { a.openWebTab(w, link, true) }
+func (a *app) openWeb(w *workspace, link string) { a.openWebTabFrom(w, link, "", true) }
+
+// openWebFrom 在工作区的文件标签里新开一个网页标签并显式记录发起方标签键（如链接所在的终端或父网页）。
+func (a *app) openWebFrom(w *workspace, link, sourceKey string) {
+	a.openWebTabFrom(w, link, sourceKey, true)
+}
 
 // openNewWeb 主动新开空白网页标签并自动聚焦地址栏，供标签栏「+」菜单、文件菜单与快捷键调用。
 func (a *app) openNewWeb(w *workspace) {
@@ -146,11 +154,108 @@ func (a *app) openNewWeb(w *workspace) {
 	}
 }
 
+// webReturnTarget 返回打开或切入网页标签前，工作区当前正在看的标签键（优先当前活动标签，否则回退当前终端）。
+func (a *app) webReturnTarget(w *workspace) string {
+	if w == nil {
+		return ""
+	}
+	if k := a.currentKey(w); k != "" {
+		return k
+	}
+	if cur := a.currentTerminal(w); cur != nil {
+		return cur.ID
+	}
+	return ""
+}
+
+// rememberWebReturn 记录切入网页标签 d 前所在的标签键 prev；同分栏（或单独成格/未分栏）时更新。
+// 若 prev 的返回链已指向 d（例如父子网页间手动来回切），先把 d 从原链摘出并接续其旧来源，再把 d 指向 prev。
+func (a *app) rememberWebReturn(w *workspace, d *fileDoc, prev string) {
+	if w == nil || d == nil || d.web == nil || prev == "" {
+		return
+	}
+	self := docKey(d)
+	if prev == self {
+		return
+	}
+	// 按目标工作区自身的分栏布局判断，避免后台工作区复用网页时误读前台工作区的 splitShown/cols。
+	if st, ok := a.layoutOf(w.ID); ok {
+		var leafD, leafP *paneNode
+		for _, l := range st.Root.leaves(nil) {
+			if slices.Contains(l.Tabs, self) {
+				leafD = l
+			}
+			if slices.Contains(l.Tabs, prev) {
+				leafP = l
+			}
+		}
+		if leafD != nil && leafP != nil && leafD != leafP {
+			keys := a.tabKeys(w)
+			for _, k := range leafD.Tabs {
+				if k != self && slices.Contains(keys, k) {
+					return
+				}
+			}
+		}
+	}
+	if v := a.files[w.ID]; v != nil && v.webReturnCycle(self, prev) {
+		v.rewireWebReturn(self, d.web.returnKey)
+	}
+	d.web.returnKey = prev
+}
+
+// webReturnCycle 检查把 fromKey 的返回目标设为 targetKey 是否会沿已有网页标签链形成环。
+func (v *filesView) webReturnCycle(fromKey, targetKey string) bool {
+	seen := map[string]bool{fromKey: true}
+	cur := targetKey
+	for cur != "" {
+		if seen[cur] {
+			return true
+		}
+		seen[cur] = true
+		next := ""
+		for _, d := range v.docs {
+			if d.web != nil && docKey(d) == cur {
+				next = d.web.returnKey
+				break
+			}
+		}
+		cur = next
+	}
+	return false
+}
+
+// rewireWebReturn 在关闭 deadKey 时，把指向它的其它网页标签的返回目标接续到 fallback，避免中途关掉中间网页后断链。
+func (v *filesView) rewireWebReturn(deadKey, fallback string) {
+	if v == nil || deadKey == "" {
+		return
+	}
+	for _, d := range v.docs {
+		if d.web == nil || d.web.returnKey != deadKey {
+			continue
+		}
+		self := docKey(d)
+		if fallback == "" || fallback == self || v.webReturnCycle(self, fallback) {
+			d.web.returnKey = ""
+		} else {
+			d.web.returnKey = fallback
+		}
+	}
+}
+
 // openWebTab 新开网页标签并切过去；focus 为 false 时键盘留在原处（posse web open 或新建空白页）。
 func (a *app) openWebTab(w *workspace, link string, focus bool) (*webDoc, *fileDoc) {
+	return a.openWebTabFrom(w, link, "", focus)
+}
+
+func (a *app) openWebTabFrom(w *workspace, link, sourceKey string, focus bool) (*webDoc, *fileDoc) {
+	prev := a.resolveWebSource(w, sourceKey)
+	if w != nil && w.ID == a.selected && a.parkedPreviewCol(w) == a.pane {
+		a.clearParkedPreview()
+	}
 	v := a.showFiles(w)
 	webSeq++
-	wd := &webDoc{id: webSeq, url: link, addr: link, loading: link != "", pageZoom: 1}
+	wd := &webDoc{id: webSeq, url: link, addr: link, loading: link != "", pageZoom: 1, returnKey: prev}
 	var fallback *time.Timer
 	wd.onClose = func() {
 		if fallback != nil {
@@ -301,7 +406,7 @@ func (a *app) openWebTab(w *workspace, link string, focus bool) (*webDoc, *fileD
 		})
 	})
 	// 区分普通新标签链接与 OAuth 等脚本弹窗：后者弹紧凑原生子窗口保留 window.opener。
-	wsID := w.ID
+	wsID, openerKey := w.ID, docKey(d)
 	p.SetWindowOpenHandler(func(req mygo.WindowOpenRequest) *mygo.WindowOptions {
 		switch classifyWindowOpen(req) {
 		case windowOpenPopup:
@@ -315,7 +420,7 @@ func (a *app) openWebTab(w *workspace, link string, focus bool) (*webDoc, *fileD
 			link := req.URL
 			a.win.Update(func() {
 				if w := a.workspace(wsID); w != nil {
-					a.openWeb(w, link)
+					a.openWebFrom(w, link, openerKey)
 				} else {
 					mygo.Shell.OpenExternal(link)
 				}
@@ -403,11 +508,40 @@ func (a *app) trustCertAndReload(wd *webDoc, rc *rejectedCert, clearSub bool) {
 	apply()
 }
 
+// resolveWebSource 在有明确发起方标签键且该标签仍在工作区中时使用它（分栏下同步把焦点格切到发起方所在格），
+// 否则回退到工作区当前活动标签。
+func (a *app) resolveWebSource(w *workspace, sourceKey string) string {
+	if w != nil && sourceKey != "" && a.hasTabKey(w, sourceKey) {
+		if w.ID == a.selected && a.splitShown() {
+			if col := a.colOf(sourceKey); col >= 0 && col != a.pane {
+				a.focusColumn(w, col, false)
+			}
+		}
+		return sourceKey
+	}
+	return a.webReturnTarget(w)
+}
+
 // reuseWebTab 在同一工作区内切到指定的网页标签并跳转。focus 跟新开标签的规则一致。
 func (a *app) reuseWebTab(w *workspace, d *fileDoc, link string, focus bool) {
+	a.reuseWebTabFrom(w, d, link, "", focus)
+}
+
+func (a *app) reuseWebTabFrom(w *workspace, d *fileDoc, link, sourceKey string, focus bool) {
+	prev := a.resolveWebSource(w, sourceKey)
+	if w != nil && w.ID == a.selected {
+		targetCol := a.colOf(docKey(d))
+		if targetCol < 0 {
+			targetCol = a.pane
+		}
+		if a.parkedPreviewCol(w) == targetCol {
+			a.clearParkedPreview()
+		}
+	}
 	v := a.showFiles(w)
 	v.cur = d
 	d.focus = focus
+	a.rememberWebReturn(w, d, prev)
 	a.loadWeb(d.web, link)
 	d.web.used = time.Now()
 }
@@ -474,6 +608,10 @@ func (a *app) loadWeb(wd *webDoc, link string) {
 		return
 	}
 	wd.url = link
+	if wd.view == nil || wd.view.IsDestroyed() {
+		wd.loading, wd.progress = false, 0
+		return
+	}
 	a.ensureLocalCertHandler(wd, link)
 	if err := loadPage(wd.view.Page(), link); err != nil {
 		wd.url, wd.loading, wd.progress, wd.failed = link, false, 0, errtext.Text(err)
@@ -725,6 +863,10 @@ func (a *app) webView(c *ui.Context, w *workspace, d *fileDoc) {
 					}
 				}
 			})
+			if d.focus && wd.url == "" && !wd.loading {
+				d.focus = false
+				wd.addrFocus = true
+			}
 			if wd.addrFocus {
 				wd.addrFocus = false
 				in.Focus()
@@ -873,7 +1015,9 @@ func (a *app) webView(c *ui.Context, w *workspace, d *fileDoc) {
 	})
 	if d.focus {
 		d.focus = false
-		wd.view.Focus()
+		if wd.view != nil && !wd.view.IsDestroyed() {
+			wd.view.Focus()
+		}
 	}
 }
 

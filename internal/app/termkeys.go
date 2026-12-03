@@ -188,9 +188,11 @@ func (a *app) tabOrder(w *workspace) []tabStop {
 }
 
 func (a *app) selectTab(w *workspace, t tabStop) {
+	prev := a.currentKey(w)
 	a.clearParkedPreview()
 	if t.doc != nil {
 		a.showFiles(w).cur = t.doc
+		a.rememberWebReturn(w, t.doc, prev)
 		return
 	}
 	a.activeTerm[w.ID] = t.term

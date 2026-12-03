@@ -88,7 +88,7 @@ func (a *app) openLink(v *termView, link string, mods ui.Modifiers) bool {
 			return true
 		case isWebURL(link):
 			if w := a.termWorkspace(v); w != nil {
-				a.openWeb(w, link)
+				a.openWebFrom(w, link, v.id)
 				return true
 			}
 		}
@@ -199,7 +199,7 @@ func (a *app) openLinkWeb(card *linkCard) bool {
 	if w == nil {
 		return false
 	}
-	a.openWeb(w, fileURL(card.path))
+	a.openWebFrom(w, fileURL(card.path), card.term)
 	return true
 }
 
@@ -568,11 +568,11 @@ func (a *app) urlCardItems(c *ui.Context, card *linkCard) {
 	w := a.cardWorkspace(card)
 	web := isWebURL(card.url) && w != nil
 	if web && linkCardItem(c, iconGlobe, L(c).LinksOpenInPosse(), a.posseKeys(L(c))) {
-		a.openWeb(w, card.url)
+		a.openWebFrom(w, card.url, card.term)
 		a.linkCard = nil
 	}
 	if web {
-		a.reuseWebLink(c, w, card.url)
+		a.reuseWebLink(c, w, card.url, card.term)
 	}
 	// 不是 http、https 的网址两种按法都交给系统，写在 Posse 里打开的那个
 	label, keys := L(c).CommonOpen(), a.posseKeys(L(c))
@@ -585,9 +585,9 @@ func (a *app) urlCardItems(c *ui.Context, card *linkCard) {
 	}
 }
 
-func (a *app) reuseWebLink(c *ui.Context, w *workspace, link string) {
+func (a *app) reuseWebLink(c *ui.Context, w *workspace, link, sourceKey string) {
 	if d := a.reusableWebTab(w, 0); d != nil && linkCardItem(c, iconForward, L(c).LinksOpenInCurrentWebTab(), "") {
-		a.reuseWebTab(w, d, link, true)
+		a.reuseWebTabFrom(w, d, link, sourceKey, true)
 		a.linkCard = nil
 	}
 }
@@ -634,7 +634,7 @@ func (a *app) pathCardItems(c *ui.Context, card *linkCard, width float32) {
 			a.openLinkWeb(card)
 			a.linkCard = nil
 		}
-		a.reuseWebLink(c, w, fileURL(card.path))
+		a.reuseWebLink(c, w, fileURL(card.path), card.term)
 		fileKeys = ""
 	}
 	if !card.isDir && linkCardItem(c, iconFile, L(c).LinksOpenInFileTab(), fileKeys) {

@@ -380,10 +380,12 @@ func (a *app) shortcuts(c *ui.Context, w *workspace, cur *terminalInfo) {
 		a.menuCloseTab = false
 		if !c.ModalOpen() {
 			a.closeTab(L(c))
+			c.AnimationFrame()
 		}
 	}
 	if a.pressed(c, "closeTab") {
 		a.closeTab(L(c))
+		c.AnimationFrame()
 	}
 	// ⌃- 回到跳走之前的位置、⌃⇧- 再往前（和 VS Code 一样；⌘[ 是编辑器的减少缩进）
 	if w != nil && a.pressed(c, "jumpBack") {
@@ -428,7 +430,14 @@ func (a *app) shortcuts(c *ui.Context, w *workspace, cur *terminalInfo) {
 		for _, kc := range a.keysFor("selectTab") {
 			for i, k := range keys {
 				if i < len(tabList) && a.keyRec == nil && c.Shortcut(kc.mods, k) {
+					prev := a.currentKey(w)
+					if a.parkedPreviewCol(w) == a.pane {
+						a.clearParkedPreview()
+					}
 					a.selectKey(w, tabList[i], true)
+					if d := a.docByKey(w, tabList[i]); d != nil {
+						a.rememberWebReturn(w, d, prev)
+					}
 				}
 			}
 		}

@@ -458,6 +458,15 @@ func (a *app) carryDocs(w *workspace, old, v *filesView) {
 			v.tree.SetExpanded(filepath.Join(v.root, rel), true)
 		}
 	}
+	if len(rename) > 0 {
+		for _, d := range v.docs {
+			if d.web != nil {
+				if n, ok := rename[d.web.returnKey]; ok {
+					d.web.returnKey = n
+				}
+			}
+		}
+	}
 	if st, ok := a.layoutOf(w.ID); ok && len(rename) > 0 {
 		st = st.clone()
 		for _, l := range st.Root.leaves(nil) {
@@ -492,22 +501,28 @@ func (a *app) showFiles(w *workspace) *filesView {
 	return v
 }
 
-// leaveFiles 从文件标签切回之前的终端；没有打开的终端时留在文件标签。
+// leaveFiles 从文件标签切回之前的会话（终端或群聊）；没有打开的会话时留在文件标签。
 func (a *app) leaveFiles(w *workspace) {
-	open := a.openTerminals(w)
-	if len(open) == 0 {
+	if w == nil {
 		return
 	}
 	v := a.files[w.ID]
-	if v != nil && slices.ContainsFunc(open, func(t terminalInfo) bool { return t.ID == v.prevTerm }) {
-		a.activeTerm[w.ID] = v.prevTerm
+	if v != nil && v.prevTerm != "" && !isDocKey(v.prevTerm) && a.hasTabKey(w, v.prevTerm) {
+		a.selectKey(w, v.prevTerm, true)
+		return
+	}
+	open := a.openTerminals(w)
+	if len(open) == 0 {
+		if len(a.openDiscTabs[w.ID]) > 0 {
+			a.selectKey(w, discTabKey(a.openDiscTabs[w.ID][0]), true)
+		}
 		return
 	}
 	if f := a.splitFocusTerm(w); f != "" {
-		a.activeTerm[w.ID] = f
+		a.selectKey(w, f, true)
 		return
 	}
-	a.activeTerm[w.ID] = open[0].ID
+	a.selectKey(w, open[0].ID, true)
 }
 
 // saveFilesState 把打开的文件和展开的目录记进 ui.json。
@@ -1057,9 +1072,7 @@ func (a *app) closeDocs(v *filesView, docs []*fileDoc) {
 		}
 	}
 	drop := func() {
-		for _, d := range docs {
-			a.dropDoc(v, d)
-		}
+		a.dropDocs(v, docs)
 	}
 	if len(dirty) > 0 {
 		a.askUnsaved(dirty, drop)
@@ -1080,43 +1093,125 @@ func (v *filesView) insertDoc(d *fileDoc) {
 }
 
 func (a *app) dropDoc(v *filesView, d *fileDoc) {
-	i := slices.Index(v.docs, d)
-	if i < 0 {
+	a.dropDocs(v, []*fileDoc{d})
+}
+
+func (a *app) dropDocs(v *filesView, docs []*fileDoc) {
+	if v == nil || len(docs) == 0 {
 		return
 	}
-	// followDoc 只用来看当前标签换了没有：最后一个文件关掉后它不再更新，会一直拽着关掉的文档（大图的位图上百 MB）
-	if v.repos.followDoc == d {
-		v.repos.followDoc = nil
+	var targets []*fileDoc
+	closing := make(map[*fileDoc]bool, len(docs))
+	closingKeys := make(map[string]bool, len(docs))
+	for _, d := range docs {
+		if d == nil || closing[d] || !slices.Contains(v.docs, d) {
+			continue
+		}
+		closing[d] = true
+		closingKeys[docKey(d)] = true
+		targets = append(targets, d)
 	}
-	if len(d.documentViews()) == 1 && d.imgInfo.w*d.imgInfo.h > imageBigPixels && d.img != nil {
-		// 等这一帧画完、不再引用它的位图，再把内存还给系统
-		time.AfterFunc(time.Second, debug.FreeOSMemory)
+	if len(targets) == 0 {
+		return
 	}
-	// 分了栏：选中的换成同一格挨着的标签（可能是终端），不跳到别的格。要在拿掉文件之前算，才知道谁挨着它
-	if w := a.workspace(v.wsID); w != nil {
-		if _, ok := a.layoutOf(w.ID); ok {
-			a.dropColumnKey(w, docKey(d))
-			v.docs = slices.Delete(v.docs, i, i+1)
+	w := a.workspace(v.wsID)
+	origCur := v.cur
+	origIdx := slices.Index(v.docs, origCur)
+	origActive := w != nil && a.filesActive(w) && origCur != nil
+	closingCur := origActive && closing[origCur]
+	// 仅在关闭操作开始时原本就是激活的网页标签，才解析它的返回链（跳过同样在本次批量关闭集合里的中间网页）。
+	origReturn := ""
+	if closingCur && origCur.web != nil {
+		cur := origCur.web.returnKey
+		seen := map[string]bool{docKey(origCur): true}
+		for cur != "" && closingKeys[cur] {
+			if seen[cur] {
+				cur = ""
+				break
+			}
+			seen[cur] = true
+			next := ""
+			for _, td := range targets {
+				if docKey(td) == cur {
+					if td.web != nil {
+						next = td.web.returnKey
+					}
+					break
+				}
+			}
+			cur = next
+		}
+		origReturn = cur
+	}
+	for _, d := range targets {
+		// followDoc 只用来看当前标签换了没有：最后一个文件关掉后它不再更新，会一直拽着关掉的文档（大图的位图上百 MB）
+		if v.repos.followDoc == d {
+			v.repos.followDoc = nil
+		}
+		if len(d.documentViews()) == 1 && d.imgInfo.w*d.imgInfo.h > imageBigPixels && d.img != nil {
+			// 等这一帧画完、不再引用它的位图，再把内存还给系统
+			time.AfterFunc(time.Second, debug.FreeOSMemory)
+		}
+	}
+	removeDocs := func() {
+		for _, d := range targets {
+			deadKey := docKey(d)
+			fallback := ""
+			if d.web != nil {
+				fallback = d.web.returnKey
+			}
+			if idx := slices.Index(v.docs, d); idx >= 0 {
+				v.docs = slices.Delete(v.docs, idx, idx+1)
+			}
+			v.rewireWebReturn(deadKey, fallback)
 			d.releaseView()
-			if v.cur == d {
+		}
+	}
+	// 分了栏：整批从分栏里拿掉并只切一次目标（优先同格里的来源或挨着的标签），不因逐个删除临时激活后台网页。
+	if w != nil {
+		if _, ok := a.layoutOf(w.ID); ok {
+			origKey := ""
+			if closingCur {
+				origKey = docKey(origCur)
+			}
+			found := a.dropColumnKeysWithReturn(w, closingKeys, origKey, origReturn)
+			removeDocs()
+			if v.cur != nil && closing[v.cur] {
 				v.cur = nil
+				if !found && closingCur && origReturn != "" && a.hasTabKey(w, origReturn) {
+					a.selectKey(w, origReturn, true)
+				}
 			}
 			a.saveFilesState(v)
 			return
 		}
 	}
-	v.docs = slices.Delete(v.docs, i, i+1)
-	d.releaseView()
-	if v.cur == d {
+	removeDocs()
+	if closingCur && origReturn != "" && a.hasTabKey(w, origReturn) {
+		if isDocKey(origReturn) {
+			a.selectKey(w, origReturn, true)
+		} else {
+			v.cur = nil
+			if len(v.docs) > 0 {
+				v.cur = v.docs[min(max(origIdx, 0), len(v.docs)-1)]
+			}
+			a.saveFilesState(v)
+			a.selectKey(w, origReturn, true)
+		}
+		return
+	}
+	if origCur != nil && closing[origCur] {
 		v.cur = nil
 		if len(v.docs) > 0 {
-			v.cur = v.docs[min(i, len(v.docs)-1)]
-			v.cur.focus = true
+			v.cur = v.docs[min(max(origIdx, 0), len(v.docs)-1)]
+			if closingCur {
+				v.cur.focus = true
+			}
 		}
 	}
 	a.saveFilesState(v)
 	// 最后一个文件关了，文件标签也就不显示了，切回之前的终端
-	if w := a.workspace(v.wsID); len(v.docs) == 0 && a.filesActive(w) {
+	if len(v.docs) == 0 && a.filesActive(w) {
 		a.leaveFiles(w)
 	}
 }

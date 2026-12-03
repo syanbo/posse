@@ -451,7 +451,7 @@ func (a *app) openUsageURL(c *ui.Context, cur *terminalInfo, link string, mods u
 	if system || w == nil {
 		c.OpenURL(link)
 	} else {
-		a.openWeb(w, link)
+		a.openWebFrom(w, link, cur.ID)
 	}
 	return true
 }

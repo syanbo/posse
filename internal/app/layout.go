@@ -148,6 +148,11 @@ func (a *app) tabKeys(w *workspace) []string {
 	return keys
 }
 
+// hasTabKey 报告标签键 key 当前是否仍在工作区 w 的打开标签列表里。
+func (a *app) hasTabKey(w *workspace, key string) bool {
+	return w != nil && key != "" && slices.Contains(a.tabKeys(w), key)
+}
+
 // docByKey 是标签键对应的打开的文件，没有时为 nil。
 func (a *app) docByKey(w *workspace, key string) *fileDoc {
 	v := a.files[w.ID]
@@ -210,6 +215,9 @@ func (a *app) selectKey(w *workspace, key string, focus bool) {
 		}
 		a.activeTerm[w.ID] = key
 		a.selectDiscussion(rk)
+		if focus {
+			a.disc.focusInput = rk
+		}
 	case key != "":
 		a.activeTerm[w.ID] = key
 		if focus {
@@ -864,31 +872,85 @@ func adjacent(n *paneNode, id, other string, side dropSide) bool {
 
 // dropColumnKey 在用户关掉标签时把它从分栏里拿掉：焦点格选中的是它就换成同一格挨着的，那格空了焦点给旁边的格。
 func (a *app) dropColumnKey(w *workspace, key string) {
+	a.dropColumnKeysWithReturn(w, map[string]bool{key: true}, key, "")
+}
+
+func (a *app) dropColumnKeysWithReturn(w *workspace, deadKeys map[string]bool, origKey, returnKey string) bool {
 	saved, ok := a.layoutOf(w.ID)
-	if !ok {
-		return
+	if !ok || len(deadKeys) == 0 {
+		return false
 	}
 	st := saved.clone()
-	from := a.removeKey(w, &st, key)
-	if from == nil {
-		return
+	tabOrder := a.tabKeys(w)
+	focusID := st.Focus
+	wasCurrent := deadKeys[a.currentKey(w)]
+	var foundAny, closedActiveInFocus bool
+	var focusLeaf *paneNode
+	for _, l := range st.Root.leaves(nil) {
+		if l.ID == focusID {
+			focusLeaf = l
+		}
+		if !slices.ContainsFunc(l.Tabs, func(k string) bool { return deadKeys[k] }) {
+			continue
+		}
+		foundAny = true
+		prevActive := l.Active
+		activeClosed := deadKeys[prevActive]
+		if l.ID == focusID && activeClosed {
+			closedActiveInFocus = true
+		}
+		l.Tabs = slices.DeleteFunc(l.Tabs, func(k string) bool { return deadKeys[k] })
+		// 同一格里还在的标签，按标签栏的顺序
+		var rest []string
+		at := -1
+		for _, k := range tabOrder {
+			if k == prevActive {
+				at = len(rest)
+			} else if slices.Contains(l.Tabs, k) {
+				rest = append(rest, k)
+			}
+		}
+		if activeClosed || !slices.Contains(rest, l.Active) {
+			l.Active = ""
+			switch {
+			case prevActive == origKey && returnKey != "" && slices.Contains(rest, returnKey):
+				l.Active = returnKey
+			case len(rest) > 0:
+				l.Active = rest[min(max(at, 0), len(rest)-1)]
+			}
+		}
 	}
-	focused := st.Focus == from.ID
+	if !foundAny {
+		return false
+	}
 	previewPane := a.parkedPreviewPaneID(w)
 	// 只收起这样空掉且未被休眠预览占用的格：别的格里一时不在列表里的终端（交接）还要回到原来那格
 	prune(&st, func(l *paneNode) bool { return len(l.Tabs) > 0 || (previewPane != "" && l.ID == previewPane) })
+	prunedFocused := focusLeaf != nil && st.leaf(focusID) == nil
+	// 网页单独成格关闭后若它所在的格被收起，优先把焦点切回来源会话所在的格。
+	if prunedFocused && returnKey != "" && !deadKeys[returnKey] && a.hasTabKey(w, returnKey) {
+		for _, l := range st.Root.leaves(nil) {
+			if slices.Contains(l.Tabs, returnKey) {
+				st.Focus = l.ID
+				l.Active = returnKey
+				break
+			}
+		}
+	}
 	next := ""
 	if l := st.leaf(st.Focus); l != nil {
 		next = l.Active
 	}
 	a.setLayout(w.ID, st)
 	// 休眠预览格刚关掉最后一个底层标签时，保留预览与当前焦点格，不把选中切走。
-	if previewPane != "" && from.ID == previewPane && len(from.Tabs) == 0 && st.Focus == previewPane {
-		return
+	if previewPane != "" && focusID == previewPane && focusLeaf != nil && len(focusLeaf.Tabs) == 0 && st.Focus == previewPane {
+		return true
 	}
-	if focused || a.currentKey(w) == key {
+	// 仅在关掉了焦点格当前标签、当前全局标签或焦点格被收起时交接焦点，关同格后台标签不打断地址栏/查找框输入。
+	if closedActiveInFocus || wasCurrent || prunedFocused {
 		a.selectKey(w, next, true)
 	}
+	return true
 }
 
 // focusColumn 把焦点换到第 i 格：选中那格选中的标签。focus 表示把键盘焦点也给它（切换格的快捷键），

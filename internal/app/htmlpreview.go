@@ -91,7 +91,7 @@ func (a *app) newHTMLPage(w *workspace, d *fileDoc) *htmlPage {
 	pg.view = wv
 	p := wv.Page()
 	p.SetPermissionHandler(func(mygo.PermissionRequest) bool { return false })
-	wsID, self := w.ID, filepath.Clean(d.path)
+	wsID, self, openerKey := w.ID, filepath.Clean(d.path), docKey(d)
 	p.OnWillNavigate(func(e *mygo.NavigateEvent) {
 		// 页内锚点、页面自己刷新还是这个文件，照常跳
 		if u, err := url.Parse(e.URL); err == nil && u.Scheme == "file" && filepath.Clean(u.Path) == self {
@@ -99,11 +99,11 @@ func (a *app) newHTMLPage(w *workspace, d *fileDoc) *htmlPage {
 		}
 		e.PreventDefault()
 		link := e.URL
-		a.win.Update(func() { a.openPreviewLink(wsID, link) })
+		a.win.Update(func() { a.openPreviewLinkFrom(wsID, link, openerKey) })
 	})
 	p.SetWindowOpenHandler(func(req mygo.WindowOpenRequest) *mygo.WindowOptions {
 		link := req.URL
-		a.win.Update(func() { a.openPreviewLink(wsID, link) })
+		a.win.Update(func() { a.openPreviewLinkFrom(wsID, link, openerKey) })
 		return nil
 	})
 	p.OnPageTitleUpdated(func(e *mygo.TitleEvent) { e.PreventDefault() })
@@ -116,10 +116,14 @@ func (a *app) newHTMLPage(w *workspace, d *fileDoc) *htmlPage {
 // openPreviewLink 打开网页预览里点的链接：网址在网页标签里打开，本地文件在文件标签里打开（网页也是预览），
 // 别的（mailto: 这类）和工作区已经不在时交给系统。
 func (a *app) openPreviewLink(wsID, link string) {
+	a.openPreviewLinkFrom(wsID, link, "")
+}
+
+func (a *app) openPreviewLinkFrom(wsID, link, openerKey string) {
 	w := a.workspace(wsID)
 	switch {
 	case w != nil && isWebURL(link):
-		a.openWeb(w, link)
+		a.openWebFrom(w, link, openerKey)
 	case w != nil && isFileURL(link):
 		if path, line := parseFileURL(link); path != "" {
 			a.openFile(w, path, line, [2]int{})
@@ -240,7 +244,7 @@ func (a *app) remoteHTMLLink(w *workspace, d *fileDoc, pg *htmlPage, s *htmlReso
 		return
 	}
 	if (u.Scheme == "http" || u.Scheme == "https") && !previewLocalURL(link) {
-		a.openPreviewLink(w.ID, link)
+		a.openPreviewLinkFrom(w.ID, link, docKey(d))
 		return
 	}
 	path, err := s.resolve(u)
