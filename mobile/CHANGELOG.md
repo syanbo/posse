@@ -3,6 +3,16 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.1.53
+
+- 首页会话列表支持长按拖拽混排排序（Agent 会话与普通终端自由混排），支持向左滑动快捷操作（固定 / 取消固定 / 关闭 / 打开）以及在项目与工作区行右侧一键快捷新建会话。
+- 配合桌面端 `0.1.66` 隐私屏保穿透看桌面能力，Mac 开着隐私屏保时手机进入「看桌面」可直接穿透黑屏查看并操作真实桌面。
+
+### English
+
+- Added drag-to-reorder across mixed Agent and terminal sessions on the Home screen, swipe-left quick actions (pin, unpin, close, open), and one-tap `+` session creation buttons on project and workspace rows.
+- Pairs with Posse desktop `0.1.66` Privacy Screen Saver passthrough so Remote Desktop seamlessly views and controls the real Mac desktop while the Mac screen stays covered.
+
 ## 0.1.52
 
 - 看桌面支持外接硬件键盘默认直通 Mac 输入，并配合桌面端完善锁屏隔离、长按连发与修饰键状态协同。
