@@ -583,6 +583,7 @@ var zh = [][2]string{
 	// 终端、agent
 	{"terminal id required", "没有指定终端"},
 	{"terminal %s not found", "找不到终端 {1}"},
+	{"directory %s no longer exists", "目录 {1} 已经不在了"},
 	{"terminal has exited", "终端已经退出了"},
 	{"terminal exited before %q appeared", "终端在出现 {1} 之前退出了"},
 	{"terminal exited (code %d) before status %s", "终端在变成 {2} 之前退出了（退出码 {1}）"},

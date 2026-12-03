@@ -4,14 +4,20 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"posse/internal/agent"
 	"posse/internal/host"
@@ -200,6 +206,40 @@ func (d *Daemon) startAgentWith(launch launchFunc, w store.Workspace, dir, name 
 	return s, nil
 }
 
+func validateTerminalDir(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return rpc.Errorf(rpc.CodeNotFound, "directory %s no longer exists", dir)
+		case errors.Is(err, syscall.ENOTDIR):
+			return rpc.Errorf(rpc.CodeBadRequest, "%s is not a directory", dir)
+		case errors.Is(err, fs.ErrPermission):
+			return rpc.Errorf(rpc.CodePermissionDenied, "no permission to access %s", dir)
+		default:
+			return err
+		}
+	}
+	if !info.IsDir() {
+		return rpc.Errorf(rpc.CodeBadRequest, "%s is not a directory", dir)
+	}
+	// os.Stat 只验证上级目录穿透权限，目标目录缺少进入权限（x）时 chdir 才会 EACCES。
+	if err := unix.Access(dir, unix.X_OK); err != nil {
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return rpc.Errorf(rpc.CodeNotFound, "directory %s no longer exists", dir)
+		case errors.Is(err, syscall.ENOTDIR):
+			return rpc.Errorf(rpc.CodeBadRequest, "%s is not a directory", dir)
+		case errors.Is(err, fs.ErrPermission), errors.Is(err, syscall.EACCES):
+			return rpc.Errorf(rpc.CodePermissionDenied, "no permission to access %s", dir)
+		}
+	}
+	return nil
+}
+
 func (d *Daemon) startTerminal(w store.Workspace, argv []string, agentName string, cols, rows int, extraEnv ...string) (*session, error) {
 	return d.launchTerminal(w, argv, agentName, cols, rows, store.Terminal{}, extraEnv...)
 }
@@ -239,6 +279,9 @@ func (d *Daemon) launchTerminalWithReceiptLocked(ctx context.Context, w store.Wo
 	}
 	if revive.Cwd != "" {
 		dir = revive.Cwd
+	}
+	if err := validateTerminalDir(dir); err != nil {
+		return nil, err
 	}
 	env := append([]string{
 		"POSSE_HOME=" + d.cfg.Home,
@@ -363,6 +406,12 @@ func (d *Daemon) launchTerminalWithReceiptLocked(ctx context.Context, w store.Wo
 		OnTitle: onStartTitle, OnTitleMeta: onTitleMeta, OnExit: onExit, OnProgramStatus: onProgramStatus, Colors: d.window.current(),
 	})
 	if err != nil {
+		// 仅在目录本身于预检后失效时改写报错，避免把 shell 缺失误报成目录问题。
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.ENOTDIR) {
+			if dirErr := validateTerminalDir(dir); dirErr != nil {
+				return nil, dirErr
+			}
+		}
 		return nil, err
 	}
 	info := t.Info()

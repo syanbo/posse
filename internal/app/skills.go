@@ -594,6 +594,9 @@ func (a *app) skillDetailActions(c *ui.Context, sk skills.Skill) {
 					a.err = errtext.Text(err)
 				} else {
 					a.askSkillCommand(m, m.SkillsUpdateConfirm(sk.Name), m.SkillsUpdateBody(sk.Source), skills.ShellLine(args), a.skillsWorkspace(), false)
+					if a.skillRun.open {
+						a.skillRun.anyWS = true
+					}
 				}
 			}
 		}
@@ -755,6 +758,9 @@ func (a *app) issueRow(c *ui.Context, is skills.Issue) {
 						a.err = errtext.Text(err)
 					} else {
 						a.askSkillCommand(m, m.SkillsRemoveFromLockConfirm(is.Name), m.SkillsRemoveFromLockBody(), skills.ShellLine(args), a.skillsWorkspace(), false)
+						if a.skillRun.open {
+							a.skillRun.anyWS = true
+						}
 					}
 				}
 			}
@@ -1042,15 +1048,29 @@ func (a *app) skillChangeDialog(c *ui.Context) {
 
 // --- 装、删、更新：拼好 npx skills 的命令，确认后在工作区里开一个终端跑，输出和它的提问都看得见
 
-// skillsWorkspace 是技能页跑命令、打开文件用的工作区：上次看的那个，没有就第一个。
+// skillsWorkspace 是技能页跑命令、打开文件用的工作区：优先上次看的那个，目录已丢失时退到第一个可用的工作区。
 func (a *app) skillsWorkspace() *workspace {
-	if w := a.workspace(a.lastWS); w != nil {
+	if w := a.workspace(a.lastWS); a.skillsWorkspaceUsable(w) {
 		return w
 	}
-	if len(a.workspaces) > 0 {
-		return &a.workspaces[0]
+	for i := range a.workspaces {
+		if a.skillsWorkspaceUsable(&a.workspaces[i]) {
+			return &a.workspaces[i]
+		}
 	}
 	return nil
+}
+
+func (a *app) skillsWorkspaceUsable(w *workspace) bool {
+	if w == nil || w.Missing {
+		return false
+	}
+	// 真实本机窗口现查一次磁盘，避免目录刚被删、还没轮询标成 Missing 时仍拿它起终端。
+	if (a.c != nil || a.host != nil) && !a.remoteHost() && w.Path != "" {
+		info, err := os.Stat(w.Path)
+		return err == nil && info.IsDir()
+	}
+	return true
 }
 
 // askSkillRemove 确认后用 npx skills 删掉它装的技能，连同各家的链接。
@@ -1065,6 +1085,9 @@ func (a *app) askSkillRemove(m locales.Messages, sk skills.Skill, w *workspace, 
 		return
 	}
 	a.askSkillCommand(m, m.SkillsDeleteConfirm(sk.Name), m.SkillsDeleteBody(strings.Join(list, "\n")), skills.ShellLine(args), w, false)
+	if a.skillRun.open {
+		a.skillRun.anyWS = global
+	}
 }
 
 // askTrashSkill 确认后把指向技能的链接和技能目录移到废纸篓（先移链接：中途失败也不留下断链）。
@@ -1354,7 +1377,9 @@ func (a *app) skillInstallDialog(c *ui.Context) {
 				if brew := skills.FindBrew(); brew != "" && w != nil {
 					// 两个对话框不叠着：装好后再点「安装…」
 					v.open = false
-					a.askSkillCommand(m, m.SkillsInstallNode(), m.SkillsInstallNodeBody(), installNodeLine(brew), w, true)
+					a.askSkillCommand(m, m.SkillsInstallNode(), m.SkillsInstallNodeBody(), installNodeLine(brew), w, false)
+					a.skillRun.anyWS = true
+					a.startSkillRun(m)
 				} else {
 					c.OpenURL("https://nodejs.org/")
 				}
@@ -1370,7 +1395,9 @@ func (a *app) skillInstallDialog(c *ui.Context) {
 				a.listInstallSource(w)
 			} else if submitted && ready && w != nil {
 				v.open = false
-				a.askSkillCommand(m, m.SkillsInstallTitle(), "", skills.ShellLine(v.install().Args()), w, true)
+				a.askSkillCommand(m, m.SkillsInstallTitle(), "", skills.ShellLine(v.install().Args()), w, false)
+				a.skillRun.anyWS = v.global
+				a.startSkillRun(m)
 			}
 		})
 	})

@@ -1,6 +1,8 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -22,14 +24,16 @@ type skillRunView struct {
 	about   string
 	line    string // 要跑的 shell 命令
 	ws      string
+	anyWS   bool // 全局技能命令不绑定特定工作区，原工作区失效时重试可切换
 	request appRequest
 
-	id       string             // 跑起来后的终端
-	term     *terminal.Terminal // 接入它的视图
-	starting bool
-	gen      int    // 每次开跑加一：等终端建好时认得出是不是这一次
-	err      string // 建终端失败的原因：错误条被对话框挡着，在框里也写一遍
-	exit     *int   // 命令退出码，还在跑时为空
+	id         string             // 跑起来后的终端
+	term       *terminal.Terminal // 接入它的视图
+	starting   bool
+	gen        int    // 每次开跑加一：等终端建好时认得出是不是这一次
+	err        string // 建终端失败的原因：错误条被对话框挡着，在框里也写一遍
+	errUnknown bool   // 建终端回包丢失，结果未知：禁止直接重跑或并发复制
+	exit       *int   // 命令退出码，还在跑时为空
 
 	// posse 是在装 Posse 自带的技能：失败了可以改成直接复制 posseNames（posseClaude 为真时给 Claude 建链接）
 	posse       bool
@@ -54,8 +58,25 @@ func (a *app) askSkillCommand(m locales.Messages, title, about, line string, w *
 // startSkillRun 建终端跑命令。命令跑完 shell 就退出，终端的退出码就是命令的。
 func (a *app) startSkillRun(m locales.Messages) {
 	r := &a.skillRun
+	if r.starting || r.errUnknown {
+		return
+	}
+	if r.anyWS && !a.skillsWorkspaceUsable(a.workspace(r.ws)) {
+		if w := a.skillsWorkspace(); w != nil {
+			r.ws = w.ID
+		} else {
+			if r.posse {
+				names, claude := r.posseNames, r.posseClaude
+				r.open = false
+				a.copyPosseSkills(names, claude)
+				return
+			}
+			r.err = m.SkillsRunOpenError(m.SkillsNeedProject())
+			return
+		}
+	}
 	r.gen++
-	r.starting, r.err = true, ""
+	r.starting, r.err, r.errUnknown = true, "", false
 	ws, line, gen := r.ws, r.line, r.gen
 	q := r.request
 	if q.app == nil {
@@ -64,8 +85,10 @@ func (a *app) startSkillRun(m locales.Messages) {
 	}
 	go func() {
 		var t terminalInfo
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
 		// 命令是 POSIX sh 的写法：fish、csh 用户的 shell 读不懂，经 agent.ShellCommand 交给 /bin/sh
-		err := q.call("terminal.create", map[string]any{"workspace": ws, "command": agent.ShellCommand(line)}, &t, 10*time.Second)
+		err := q.invoke(ctx, "terminal.create", map[string]any{"workspace": ws, "command": agent.ShellCommand(line)}, &t)
 		a.update(func() {
 			if r.gen != gen {
 				// 等终端建好时对话框已经关了或换了一次：命令照跑，留在标签栏里
@@ -77,6 +100,8 @@ func (a *app) startSkillRun(m locales.Messages) {
 				return
 			}
 			if err != nil {
+				var re *rpc.Error
+				r.errUnknown = errors.As(err, &re) && re.Code == rpc.CodeOutcomeUnknown
 				r.err = m.SkillsRunOpenError(errtext.Text(err))
 				return
 			}
@@ -200,8 +225,13 @@ func (a *app) skillRunDialog(c *ui.Context) {
 					if pressable(textButton(c, m.CommonCancel())).Clicked() {
 						r.open = false
 					}
+					if r.posse && r.err != "" && !r.errUnknown && !r.starting && pressable(textButton(c, m.SkillsRunCopyInstead())).Clicked() {
+						names, claude := r.posseNames, r.posseClaude
+						r.open = false
+						a.copyPosseSkills(names, claude)
+					}
 					run := ui.Box(c).Shrink(0)
-					if r.starting {
+					if r.starting || r.errUnknown {
 						run.Disabled(true).Opacity(0.5)
 					}
 					run.Children(func() {
@@ -231,9 +261,23 @@ func (a *app) skillRunDialog(c *ui.Context) {
 					}
 					if pressable(accentButton(c, m.CommonRetry())).Clicked() {
 						title, about, line, ws := r.title, r.about, r.line, a.workspace(r.ws)
-						posse, names, claude := r.posse, r.posseNames, r.posseClaude
-						a.askSkillCommand(m, title, about, line, ws, true)
-						a.skillRun.posse, a.skillRun.posseNames, a.skillRun.posseClaude = posse, names, claude
+						anyWS, posse, names, claude := r.anyWS, r.posse, r.posseNames, r.posseClaude
+						if anyWS && !a.skillsWorkspaceUsable(ws) {
+							ws = a.skillsWorkspace()
+						}
+						if ws == nil {
+							if posse {
+								r.open = false
+								a.copyPosseSkills(names, claude)
+							} else {
+								r.err = m.SkillsRunOpenError(m.SkillsNeedProject())
+							}
+						} else {
+							a.askSkillCommand(m, title, about, line, ws, false)
+							a.skillRun.anyWS = anyWS
+							a.skillRun.posse, a.skillRun.posseNames, a.skillRun.posseClaude = posse, names, claude
+							a.startSkillRun(m)
+						}
 					}
 				}
 			})

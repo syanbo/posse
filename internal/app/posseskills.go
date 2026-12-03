@@ -52,14 +52,14 @@ func (a *app) installPosseSkills(m locales.Messages) {
 		return
 	}
 	claude := st.LinkClaude()
-	src, err := skills.WritePosseSource()
-	if err != nil {
-		a.err = errtext.Text(err)
-		return
-	}
 	w := a.skillsWorkspace()
 	if st.Installed() && !st.NPX || w == nil {
 		a.copyPosseSkills(names, claude)
+		return
+	}
+	src, err := skills.WritePosseSource()
+	if err != nil {
+		a.err = errtext.Text(err)
 		return
 	}
 	title := m.SkillsPosseRunTitle()
@@ -67,8 +67,10 @@ func (a *app) installPosseSkills(m locales.Messages) {
 		title = m.SkillsPosseUpdateRunTitle()
 	}
 	line := skills.PosseInstallLine(src, homeDir, names, claude)
-	a.askSkillCommand(m, title, m.SkillsPosseRunBody(strings.Join(names, m.SkillsListSeparator())), line, w, true)
+	a.askSkillCommand(m, title, m.SkillsPosseRunBody(strings.Join(names, m.SkillsListSeparator())), line, w, false)
+	a.skillRun.anyWS = true
 	a.skillRun.posse, a.skillRun.posseNames, a.skillRun.posseClaude = true, names, claude
+	a.startSkillRun(m)
 }
 
 // copyPosseSkills 不经 npx 直接放好技能文件，完了重读、重扫。
