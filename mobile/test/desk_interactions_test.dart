@@ -194,7 +194,10 @@ void main() {
         expect(find.byKey(const Key('desk-toolbar-back')), findsNothing);
         expect(find.byKey(const Key('desk-status')), findsNothing);
         expect(find.byKey(const Key('desk-chrome-restore')), findsOneWidget);
-        expect(find.byKey(const Key('desk-chrome-hidden-pill')), findsOneWidget);
+        expect(
+          find.byKey(const Key('desk-chrome-hidden-pill')),
+          findsOneWidget,
+        );
       }
 
       // 1. 通过右侧恢复钮恢复（并验证支持沿右边上下拖动）
@@ -251,17 +254,40 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      // 3. 通过外接键盘 ⌃⌥⌘T 双向切换隐藏与恢复，且拦截不发给 Mac
+      // 3. 通过外接键盘 ⌃⌥⌘T 双向切换隐藏与恢复：拦截 T 不发给 Mac，且已按下的修饰键全部成对释放
+      void expectOnlyBalancedModifiers(List<DeskWireEvent> events) {
+        final held = <int>{};
+        for (final ev in events) {
+          expect(
+            ev.kind,
+            anyOf(deskEventKeyDown, deskEventKeyUp),
+            reason: 'unexpected non-key event: ${ev.kind}',
+          );
+          expect(
+            ev.hid,
+            isNot(0x17),
+            reason: 'T must be swallowed locally and never sent to Mac',
+          );
+          if (ev.kind == deskEventKeyDown) {
+            held.add(ev.hid);
+          } else {
+            held.remove(ev.hid);
+          }
+        }
+        expect(held, isEmpty, reason: 'all modifiers must be released');
+      }
+
       receiver.timeline.clear();
       await sendCtrlOptCmdT();
       expect(find.byKey(const Key('desk-toolbar')), findsNothing);
       expect(find.byKey(const Key('desk-chrome-restore')), findsOneWidget);
-      expect(receiver.timeline, isEmpty);
+      expectOnlyBalancedModifiers(receiver.timeline);
 
+      receiver.timeline.clear();
       await sendCtrlOptCmdT();
       expect(find.byKey(const Key('desk-toolbar')), findsOneWidget);
       expect(find.byKey(const Key('desk-chrome-restore')), findsNothing);
-      expect(receiver.timeline, isEmpty);
+      expectOnlyBalancedModifiers(receiver.timeline);
 
       // 4. 模态底部面板打开时，⌃⌥⌘T 不被下层页面误拦截切换控件显隐
       await tester.tap(find.byKey(const Key('desk-toolbar-toggle')));
@@ -270,9 +296,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('desk-observe-switch')), findsOneWidget);
       await sendCtrlOptCmdT();
-      Navigator.of(
-        tester.element(find.byKey(const Key('desk-observe-switch'))),
-      ).pop();
+      Navigator.of(tester.element(find.byKey(const Key('desk-observe-switch'))))
+          .pop();
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('desk-toolbar')), findsOneWidget);
       expect(find.byKey(const Key('desk-chrome-restore')), findsNothing);
@@ -321,57 +346,61 @@ void main() {
       receiver.timeline.clear();
       await tester.tap(find.byKey(const Key('desk-key-switchApp')));
       await tester.pump();
-      expect(
-        receiver.timeline.map((e) => (e.kind, e.hid, e.mods)).toList(),
-        [
-          (deskEventKeyDown, deskModHid(DeskMod.command), deskModBit(DeskMod.command)),
-          (deskEventKeyDown, 0x2B, deskModBit(DeskMod.command)),
-          (deskEventKeyUp, 0x2B, deskModBit(DeskMod.command)),
-          (deskEventKeyUp, deskModHid(DeskMod.command), 0),
-        ],
-      );
+      expect(receiver.timeline.map((e) => (e.kind, e.hid, e.mods)).toList(), [
+        (
+          deskEventKeyDown,
+          deskModHid(DeskMod.command),
+          deskModBit(DeskMod.command),
+        ),
+        (deskEventKeyDown, 0x2B, deskModBit(DeskMod.command)),
+        (deskEventKeyUp, 0x2B, deskModBit(DeskMod.command)),
+        (deskEventKeyUp, deskModHid(DeskMod.command), 0),
+      ]);
 
       // 点 ⌘Space（spotlight）
       receiver.timeline.clear();
       await tester.tap(find.byKey(const Key('desk-key-spotlight')));
       await tester.pump();
-      expect(
-        receiver.timeline.map((e) => (e.kind, e.hid, e.mods)).toList(),
-        [
-          (deskEventKeyDown, deskModHid(DeskMod.command), deskModBit(DeskMod.command)),
-          (deskEventKeyDown, 0x2C, deskModBit(DeskMod.command)),
-          (deskEventKeyUp, 0x2C, deskModBit(DeskMod.command)),
-          (deskEventKeyUp, deskModHid(DeskMod.command), 0),
-        ],
-      );
+      expect(receiver.timeline.map((e) => (e.kind, e.hid, e.mods)).toList(), [
+        (
+          deskEventKeyDown,
+          deskModHid(DeskMod.command),
+          deskModBit(DeskMod.command),
+        ),
+        (deskEventKeyDown, 0x2C, deskModBit(DeskMod.command)),
+        (deskEventKeyUp, 0x2C, deskModBit(DeskMod.command)),
+        (deskEventKeyUp, deskModHid(DeskMod.command), 0),
+      ]);
 
       // 点 ⌃↓（appWindows）
       receiver.timeline.clear();
       await tester.tap(find.byKey(const Key('desk-key-appWindows')));
       await tester.pump();
-      expect(
-        receiver.timeline.map((e) => (e.kind, e.hid, e.mods)).toList(),
-        [
-          (deskEventKeyDown, deskModHid(DeskMod.control), deskModBit(DeskMod.control)),
-          (deskEventKeyDown, 0x51, deskModBit(DeskMod.control)),
-          (deskEventKeyUp, 0x51, deskModBit(DeskMod.control)),
-          (deskEventKeyUp, deskModHid(DeskMod.control), 0),
-        ],
-      );
+      expect(receiver.timeline.map((e) => (e.kind, e.hid, e.mods)).toList(), [
+        (
+          deskEventKeyDown,
+          deskModHid(DeskMod.control),
+          deskModBit(DeskMod.control),
+        ),
+        (deskEventKeyDown, 0x51, deskModBit(DeskMod.control)),
+        (deskEventKeyUp, 0x51, deskModBit(DeskMod.control)),
+        (deskEventKeyUp, deskModHid(DeskMod.control), 0),
+      ]);
 
       // 之前点亮的 ⇧ 仍然有效，按 Tab 应带完整 Shift 按下/松开批次并随后消耗
       receiver.timeline.clear();
       await tester.tap(find.byKey(const Key('desk-key-Tab')));
       await tester.pump();
-      expect(
-        receiver.timeline.map((e) => (e.kind, e.hid, e.mods)).toList(),
-        [
-          (deskEventKeyDown, deskModHid(DeskMod.shift), deskModBit(DeskMod.shift)),
-          (deskEventKeyDown, 0x2B, deskModBit(DeskMod.shift)),
-          (deskEventKeyUp, 0x2B, deskModBit(DeskMod.shift)),
-          (deskEventKeyUp, deskModHid(DeskMod.shift), 0),
-        ],
-      );
+      expect(receiver.timeline.map((e) => (e.kind, e.hid, e.mods)).toList(), [
+        (
+          deskEventKeyDown,
+          deskModHid(DeskMod.shift),
+          deskModBit(DeskMod.shift),
+        ),
+        (deskEventKeyDown, 0x2B, deskModBit(DeskMod.shift)),
+        (deskEventKeyUp, 0x2B, deskModBit(DeskMod.shift)),
+        (deskEventKeyUp, deskModHid(DeskMod.shift), 0),
+      ]);
 
       await tester.pumpWidget(const SizedBox.shrink());
       await _flush(tester);
@@ -413,9 +442,8 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(observeSwitch);
       await tester.pumpAndSettle();
-      Navigator.of(
-        tester.element(find.byKey(const Key('desk-observe-switch'))),
-      ).pop();
+      Navigator.of(tester.element(find.byKey(const Key('desk-observe-switch'))))
+          .pop();
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('desk-observe-switch')), findsNothing);
 
@@ -429,9 +457,17 @@ void main() {
       expect(receiver.timeline, isEmpty);
 
       // 本地双指捏合缩放照常生效
-      final beforeW = tester.getSize(find.byKey(const Key('desk-picture'))).width;
-      final left = await tester.startGesture(const Offset(360, 200), pointer: 1);
-      final right = await tester.startGesture(const Offset(440, 200), pointer: 2);
+      final beforeW = tester
+          .getSize(find.byKey(const Key('desk-picture')))
+          .width;
+      final left = await tester.startGesture(
+        const Offset(360, 200),
+        pointer: 1,
+      );
+      final right = await tester.startGesture(
+        const Offset(440, 200),
+        pointer: 2,
+      );
       await left.moveBy(const Offset(-60, 0));
       await right.moveBy(const Offset(60, 0));
       await left.up();
@@ -450,10 +486,7 @@ void main() {
 
       await tester.tapAt(const Offset(400, 200));
       await tester.pump();
-      expect(
-        receiver.timeline.any((e) => e.kind == deskEventDown),
-        isTrue,
-      );
+      expect(receiver.timeline.any((e) => e.kind == deskEventDown), isTrue);
 
       await tester.pumpWidget(const SizedBox.shrink());
       await _flush(tester);
@@ -512,9 +545,15 @@ void main() {
       final padCenter = tester.getCenter(
         find.byKey(const Key('desk-laptop-trackpad')),
       );
-      final p1 = await tester.startGesture(padCenter + const Offset(-40, 0), pointer: 21);
+      final p1 = await tester.startGesture(
+        padCenter + const Offset(-40, 0),
+        pointer: 21,
+      );
       final p2 = await tester.startGesture(padCenter, pointer: 22);
-      final p3 = await tester.startGesture(padCenter + const Offset(40, 0), pointer: 23);
+      final p3 = await tester.startGesture(
+        padCenter + const Offset(40, 0),
+        pointer: 23,
+      );
       await p1.moveBy(const Offset(30, 0));
       await p2.moveBy(const Offset(30, 0));
       await p3.moveBy(const Offset(30, 0));
@@ -522,7 +561,10 @@ void main() {
       await p2.up();
       await p3.up();
       await tester.pump();
-      expect(receiver.timeline.where((e) => e.kind == deskEventDown), isNotEmpty);
+      expect(
+        receiver.timeline.where((e) => e.kind == deskEventDown),
+        isNotEmpty,
+      );
       expect(receiver.timeline.where((e) => e.kind == deskEventUp), isEmpty);
 
       // 立即触摸上半屏舞台 -> 应同步释放触控板的续拖宽限（发出 buttonUp）
@@ -777,6 +819,239 @@ void main() {
       expect(directReverseEvents, isNotEmpty);
       expect(directReverseEvents.first.dx, lessThan(0));
       expect(directReverseEvents.first.dy, lessThan(0));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _flush(tester);
+    },
+  );
+
+  testWidgets(
+    'hardware keyboard types directly without tapping keyboard icon, supports chords/repeat, and yields to system keyboard',
+    (tester) async {
+      addTearDown(tester.view.reset);
+      _mockChannels(tester);
+      _setSurface(tester, const Size(900, 600));
+
+      final rpc = _FakeRpc();
+      final receiver = _FakeReceiver();
+      final model = _FakeModel(rpc);
+      addTearDown(model.dispose);
+      addTearDown(rpc.frames.close);
+      addTearDown(receiver.frames.close);
+      model.updateSettings((s) => s.deskGesturesSeen = true);
+
+      var popped = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          home: Navigator(
+            pages: [
+              const MaterialPage<void>(child: SizedBox.shrink()),
+              MaterialPage<void>(
+                child: DeskPage(model: model, receiver: receiver),
+              ),
+            ],
+            onDidRemovePage: (_) => popped = true,
+          ),
+        ),
+      );
+      await _waitSubscribed(tester, rpc);
+      receiver.emitVideo();
+      await tester.pumpAndSettle();
+
+      // 1. 不点上方【键盘图标】，点击画面选中输入框后直接敲蓝牙键盘
+      await tester.tapAt(const Offset(400, 300));
+      await tester.pump();
+      receiver.timeline.clear();
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyH);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await _flush(tester);
+
+      // Tab/Space/Enter 均被舞台消费，不误触返回键或工具条
+      expect(popped, isFalse);
+      expect(find.byKey(const Key('desk-toolbar-keyboard')), findsNothing);
+      expect(
+        receiver.timeline
+            .where(
+              (e) => e.kind == deskEventKeyDown || e.kind == deskEventKeyUp,
+            )
+            .map((e) => (e.kind, e.hid, e.mods))
+            .toList(),
+        [
+          (deskEventKeyDown, 0x0B, 0),
+          (deskEventKeyUp, 0x0B, 0),
+          (deskEventKeyDown, 0x2B, 0),
+          (deskEventKeyUp, 0x2B, 0),
+          (deskEventKeyDown, 0x2C, 0),
+          (deskEventKeyUp, 0x2C, 0),
+          (deskEventKeyDown, 0x28, 0),
+          (deskEventKeyUp, 0x28, 0),
+          (deskEventKeyDown, 0x50, 0),
+          (deskEventKeyUp, 0x50, 0),
+        ],
+      );
+
+      // 2. 组合快捷键 ⌘C 与长按退格连发
+      receiver.timeline.clear();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyC);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyC);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.backspace);
+      await tester.sendKeyRepeatEvent(LogicalKeyboardKey.backspace);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.backspace);
+      await _flush(tester);
+
+      const cmdBit = 1 << 3;
+      expect(receiver.timeline.map((e) => (e.kind, e.hid, e.mods)).toList(), [
+        (deskEventKeyDown, 0xE3, cmdBit),
+        (deskEventKeyDown, 0x06, cmdBit),
+        (deskEventKeyUp, 0x06, cmdBit),
+        (deskEventKeyUp, 0xE3, 0),
+        (deskEventKeyDown, 0x2A, 0),
+        (deskEventKeyDown, 0x2A, 0),
+        (deskEventKeyUp, 0x2A, 0),
+      ]);
+
+      // 3. 点击【键盘图标】切入隐藏输入框后，硬件键盘直通暂停（避免与 TextField 重复发字）
+      await tester.tap(find.byKey(const Key('desk-toolbar-toggle')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('desk-toolbar-keyboard')));
+      await tester.pumpAndSettle();
+      receiver.timeline.clear();
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+      await _flush(tester);
+      expect(
+        receiver.timeline.where(
+          (e) => e.kind == deskEventKeyDown || e.kind == deskEventKeyUp,
+        ),
+        isEmpty,
+      );
+
+      // 4. 收起【键盘图标】后自动恢复硬件键盘直通
+      await tester.tap(find.byKey(const Key('desk-toolbar-toggle')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('desk-toolbar-keyboard')));
+      await tester.pumpAndSettle();
+      receiver.timeline.clear();
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyB);
+      await _flush(tester);
+      expect(receiver.timeline.map((e) => (e.kind, e.hid, e.mods)).toList(), [
+        (deskEventKeyDown, 0x05, 0),
+        (deskEventKeyUp, 0x05, 0),
+      ]);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _flush(tester);
+    },
+  );
+
+  testWidgets(
+    'hardware keyboard blocks and releases held keys on modals, observe mode, debug panel, and inactive lifecycle',
+    (tester) async {
+      addTearDown(tester.view.reset);
+      _mockChannels(tester);
+      _setSurface(tester, const Size(900, 600));
+
+      final rpc = _FakeRpc();
+      final receiver = _FakeReceiver();
+      final model = _FakeModel(rpc);
+      addTearDown(model.dispose);
+      addTearDown(rpc.frames.close);
+      addTearDown(receiver.frames.close);
+      model.updateSettings((s) => s.deskGesturesSeen = true);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          home: DeskPage(model: model, receiver: receiver),
+        ),
+      );
+      await _waitSubscribed(tester, rpc);
+      receiver.emitVideo();
+      await tester.pumpAndSettle();
+
+      // 1. 按住 Shift 期间打开设置弹窗 -> 自动释放 Shift，且弹窗打开期间按键不发给 Mac
+      receiver.timeline.clear();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await _flush(tester);
+      expect(receiver.timeline.map((e) => (e.kind, e.hid)).toList(), [
+        (deskEventKeyDown, 0xE1),
+      ]);
+
+      receiver.timeline.clear();
+      await tester.tap(find.byKey(const Key('desk-toolbar-toggle')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('desk-toolbar-settings')));
+      await tester.pumpAndSettle();
+      expect(receiver.timeline.map((e) => (e.kind, e.hid)).toList(), [
+        (deskEventKeyUp, 0xE1),
+      ]);
+
+      // 弹窗内敲键不发给 Mac
+      receiver.timeline.clear();
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+      await _flush(tester);
+      expect(receiver.timeline, isEmpty);
+
+      // 在设置里开启观察模式并关闭弹窗 -> 观察模式下不转发任何按键
+      await tester.tap(find.byKey(const Key('desk-observe-switch')));
+      await tester.pumpAndSettle();
+      Navigator.of(tester.element(find.byKey(const Key('desk-observe-switch'))))
+          .pop();
+      await tester.pumpAndSettle();
+
+      receiver.timeline.clear();
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+      await _flush(tester);
+      expect(receiver.timeline, isEmpty);
+
+      // 切回控制模式后恢复直通
+      await tester.tap(find.byKey(const Key('desk-observe-exit')));
+      await tester.pumpAndSettle();
+      receiver.timeline.clear();
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+      await _flush(tester);
+      expect(receiver.timeline.map((e) => (e.kind, e.hid)).toList(), [
+        (deskEventKeyDown, 0x04),
+        (deskEventKeyUp, 0x04),
+      ]);
+
+      // 2. 展开连接详情浮层时暂停转发，关闭后恢复
+      await tester.tap(find.byKey(const Key('desk-status')));
+      await tester.pumpAndSettle();
+      receiver.timeline.clear();
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+      await _flush(tester);
+      expect(receiver.timeline, isEmpty);
+
+      await tester.tap(find.byKey(const Key('desk-status')));
+      await tester.pumpAndSettle();
+
+      // 3. 按住键时进入 inactive 生命周期自动释放防卡键
+      receiver.timeline.clear();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await _flush(tester);
+      expect(receiver.timeline.map((e) => (e.kind, e.hid)).toList(), [
+        (deskEventKeyDown, 0xE3),
+      ]);
+
+      receiver.timeline.clear();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await _flush(tester);
+      expect(receiver.timeline.map((e) => (e.kind, e.hid)).toList(), [
+        (deskEventKeyUp, 0xE3),
+      ]);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await _flush(tester);
 
       await tester.pumpWidget(const SizedBox.shrink());
       await _flush(tester);

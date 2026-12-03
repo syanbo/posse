@@ -20,6 +20,7 @@ import 'displays.dart';
 import 'direct.dart';
 import 'events.dart';
 import 'frame_rate.dart';
+import 'hardware_keys.dart';
 import 'resolution.dart';
 import 'gestures.dart';
 import 'hint.dart';
@@ -103,6 +104,9 @@ class _DeskPageState extends State<DeskPage>
   final _watch = Stopwatch();
   final _marks = <_Mark>[];
   final _keyboard = FocusNode();
+  final _stageFocus = FocusNode(debugLabel: 'desk-stage');
+  final _hardwareKeys = DeskHardwareKeys();
+  KeyEvent? _consumedHardwareEvent;
   final _typing = DeskTyping();
   late final _input = TextEditingController.fromValue(_typing.padded);
   final _chrome = DeskChrome();
@@ -338,6 +342,7 @@ class _DeskPageState extends State<DeskPage>
     _moveFlusher.dispose();
     // 让还在跑的订阅停在下一次检查，松开先于退订发出。
     _gen++;
+    _hardwareKeys.releaseAll(_link);
     _link.release();
     _retry?.cancel();
     if (_watchClosed case final closed?) unawaited(_closeWatch(closed));
@@ -346,6 +351,7 @@ class _DeskPageState extends State<DeskPage>
     _keyboard.removeListener(_keyboardChanged);
     _input.removeListener(_onTyped);
     _keyboard.dispose();
+    _stageFocus.dispose();
     _input.dispose();
     if (_ui != null) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
@@ -371,6 +377,8 @@ class _DeskPageState extends State<DeskPage>
         _setBackground(false);
         break;
       case AppLifecycleState.inactive:
+        _releaseHardwareKeys();
+        break;
       case AppLifecycleState.detached:
         break;
     }
@@ -816,20 +824,70 @@ class _DeskPageState extends State<DeskPage>
     });
   }
 
-  bool _onHardwareKey(KeyEvent event) {
-    if (!mounted || event is! KeyDownEvent) return false;
+  bool get _canForwardHardwareKeys {
+    if (!mounted || _stopped || _background) return false;
+    if (_observeOnly || _debugOpen) return false;
+    if (_hintOpen || !widget.model.settings.deskGesturesSeen) return false;
+    if (_keyboard.hasFocus) return false;
+    if (!_stats.video) return false;
     if (ModalRoute.of(context)?.isCurrent == false) return false;
-    if (event.logicalKey != LogicalKeyboardKey.keyT) return false;
-    final hw = HardwareKeyboard.instance;
-    if (hw.isControlPressed && hw.isAltPressed && hw.isMetaPressed) {
-      if (_chromeHidden) {
-        _restoreChrome();
-      } else {
-        _hideChrome();
-      }
-      return true;
+    return true;
+  }
+
+  void _focusStageIfIdle() {
+    if (!mounted || _keyboard.hasFocus) return;
+    if (ModalRoute.of(context)?.isCurrent == false) return;
+    if (!_stageFocus.hasFocus) {
+      _stageFocus.requestFocus();
     }
-    return false;
+  }
+
+  void _releaseHardwareKeys() {
+    if (!_hardwareKeys.hasPressed) return;
+    _hardwareKeys.releaseAll(_link);
+    _noteInput();
+  }
+
+  bool _onHardwareKey(KeyEvent event) {
+    _consumedHardwareEvent = null;
+    if (!mounted) return false;
+    if (ModalRoute.of(context)?.isCurrent == false) return false;
+    if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.keyT) {
+      final hw = HardwareKeyboard.instance;
+      if (hw.isControlPressed && hw.isAltPressed && hw.isMetaPressed) {
+        _hardwareKeys.swallowLocalShortcut(0x17, _link);
+        if (_chromeHidden) {
+          _restoreChrome();
+        } else {
+          _hideChrome();
+        }
+        _noteInput();
+        _consumedHardwareEvent = event;
+        return true;
+      }
+    }
+    if (!_canForwardHardwareKeys) return false;
+    final hadSoftMods = _mods.any;
+    final handled = _hardwareKeys.handle(
+      event,
+      link: _link,
+      physicalKeysPressed: HardwareKeyboard.instance.physicalKeysPressed,
+      consumeSoftMods: hadSoftMods ? _mods.consume : null,
+      onLog: (label) => _log.add(DeskKeyEvent(label)),
+    );
+    if (!handled) return false;
+    _consumedHardwareEvent = event;
+    _noteInput();
+    if (hadSoftMods && !_mods.any && mounted) setState(() {});
+    return true;
+  }
+
+  KeyEventResult _onStageKeyEvent(FocusNode node, KeyEvent event) {
+    if (identical(event, _consumedHardwareEvent)) {
+      _consumedHardwareEvent = null;
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
   }
 
   void _setObserveOnly(bool on) {
@@ -856,7 +914,12 @@ class _DeskPageState extends State<DeskPage>
       _debugOpen = !_debugOpen;
       _toolbarOpen = false;
     });
-    if (_debugOpen) _keyboard.unfocus();
+    if (_debugOpen) {
+      _releaseHardwareKeys();
+      _keyboard.unfocus();
+    } else {
+      _focusStageIfIdle();
+    }
   }
 
   void _toggleToolbar(bool landscape) {
@@ -879,6 +942,7 @@ class _DeskPageState extends State<DeskPage>
   };
 
   Future<void> _showSettings() async {
+    _releaseHardwareKeys();
     _keyboard.unfocus();
     final help = await showDeskSettings(
       context,
@@ -897,6 +961,7 @@ class _DeskPageState extends State<DeskPage>
       _gestures.trackpad = !_observeOnly && widget.model.settings.deskTrackpad;
       if (help == true) _hintOpen = true;
     });
+    if (help != true) _focusStageIfIdle();
   }
 
   void _dismissHint() {
@@ -904,6 +969,7 @@ class _DeskPageState extends State<DeskPage>
       widget.model.updateSettings((s) => s.deskGesturesSeen = true);
     }
     setState(() => _hintOpen = false);
+    _focusStageIfIdle();
   }
 
   void _followComputer() {
@@ -918,9 +984,11 @@ class _DeskPageState extends State<DeskPage>
   void _keyboardChanged() {
     final up = _keyboard.hasFocus;
     if (up) {
+      _releaseHardwareKeys();
       if (_typing.reopened(_input.text) case final pad?) _input.value = pad;
     } else {
       _hadSystemKeyboard = false;
+      _focusStageIfIdle();
     }
     if (!mounted || up == _keyboardUp) return;
     setState(() {
@@ -1245,6 +1313,7 @@ class _DeskPageState extends State<DeskPage>
   Future<void> _pickView() async {
     final rpc = _rpcNow;
     if (rpc == null) return;
+    _releaseHardwareKeys();
     _keyboard.unfocus();
     final key = _computerKey;
     final gen = _gen;
@@ -1284,8 +1353,10 @@ class _DeskPageState extends State<DeskPage>
       ),
     );
     if (!mounted || pick == null || gen != _gen || !identical(rpc, _rpcNow)) {
+      _focusStageIfIdle();
       return;
     }
+    _focusStageIfIdle();
     if (pick.window) {
       if (pick.id == _displays.window?.id) return;
     } else {
@@ -1540,6 +1611,7 @@ class _DeskPageState extends State<DeskPage>
   Future<void> _releaseHeld() async {
     _gestures.releaseGrace();
     _padGestures.releaseGrace();
+    _hardwareKeys.releaseAll(_link);
     _link.release();
     await _sendTail;
     await _drainPackets();
@@ -1764,6 +1836,7 @@ class _DeskPageState extends State<DeskPage>
   }
 
   void _down(PointerDownEvent event) {
+    _focusStageIfIdle();
     _pointer(() {
       _padGestures.releaseGrace();
       final local = event.localPosition;
@@ -1820,6 +1893,7 @@ class _DeskPageState extends State<DeskPage>
 
   void _padDown(PointerDownEvent event) {
     if (_observeOnly && !_chromeHidden) return;
+    _focusStageIfIdle();
     _pointer(() {
       _gestures.releaseGrace();
       _syncPadFromStage();
@@ -1997,13 +2071,16 @@ class _DeskPageState extends State<DeskPage>
   /// 锁屏时输密码：弹层里输入，可以记住或忘掉。
   Future<void> _unlock() async {
     if (!_canSendPassword()) return;
+    _releaseHardwareKeys();
     final key = _computerKey;
     final answer = await askMacPassword(
       context,
       canRemember: key != null,
       saved: _passwordSaved,
     );
-    if (!mounted || answer == null) return;
+    if (!mounted) return;
+    _focusStageIfIdle();
+    if (answer == null) return;
     final password = answer.password;
     if (password == null) {
       // 只有记着密码时才有「忘掉」，这时 key 一定有
@@ -2109,11 +2186,7 @@ class _DeskPageState extends State<DeskPage>
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            ReiconView(
-              Reicons.lock,
-              size: Ic.small,
-              color: colors.muted,
-            ),
+            ReiconView(Reicons.lock, size: Ic.small, color: colors.muted),
             const SizedBox(width: 6),
             Text(
               context.l10n.deskMacLocked,
@@ -2172,9 +2245,7 @@ class _DeskPageState extends State<DeskPage>
     } else {
       _keyboard.requestFocus();
       // 焦点仍在但系统键盘已被外部收起时，主动请系统重新拉起输入法。
-      unawaited(
-        SystemChannels.textInput.invokeMethod<void>('TextInput.show'),
-      );
+      unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.show'));
     }
   }
 
@@ -2227,79 +2298,87 @@ class _DeskPageState extends State<DeskPage>
                         1 +
                         MediaQuery.paddingOf(context).bottom
                   : 0);
-    return Scaffold(
-      backgroundColor: DeskColors.letterbox,
-      resizeToAvoidBottomInset: false,
-      body: Stack(
-        children: [
-          Positioned(
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: stageBottomOffset,
-            child: _stage(
-              colors,
-              landscape,
-              covered,
-              posture: posture,
-              stageSize: Size(screenSize.width, stageHeight),
-            ),
-          ),
-          if (!isLaptop)
+    return Focus(
+      focusNode: _stageFocus,
+      autofocus: true,
+      onKeyEvent: _onStageKeyEvent,
+      child: Scaffold(
+        backgroundColor: DeskColors.letterbox,
+        resizeToAvoidBottomInset: false,
+        body: Stack(
+          children: [
             Positioned(
               left: 0,
+              top: 0,
               right: 0,
-              bottom: keyboard,
-              child: AnimatedSize(
-                duration: const Duration(milliseconds: 160),
-                curve: Curves.easeOutCubic,
-                alignment: Alignment.bottomCenter,
-                child: keys
-                    ? DeskKeyBar(
-                        mods: _mods,
-                        keyboardUp: _keyboardUp,
-                        dense: landscape,
-                        onKeyboard: _toggleKeyboard,
-                        onKey: _press,
-                        onModTap: (mod) => setState(() => _mods.tap(mod)),
-                        onModLock: (mod) => setState(() => _mods.lock(mod)),
+              bottom: stageBottomOffset,
+              child: _stage(
+                colors,
+                landscape,
+                covered,
+                posture: posture,
+                stageSize: Size(screenSize.width, stageHeight),
+              ),
+            ),
+            if (!isLaptop)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: keyboard,
+                child: AnimatedSize(
+                  duration: const Duration(milliseconds: 160),
+                  curve: Curves.easeOutCubic,
+                  alignment: Alignment.bottomCenter,
+                  child: keys
+                      ? DeskKeyBar(
+                          mods: _mods,
+                          keyboardUp: _keyboardUp,
+                          dense: landscape,
+                          onKeyboard: _toggleKeyboard,
+                          onKey: _press,
+                          onModTap: (mod) => setState(() => _mods.tap(mod)),
+                          onModLock: (mod) => setState(() => _mods.lock(mod)),
+                        )
+                      : const SizedBox.shrink(),
+                ),
+              ),
+            if (isLaptop && bottomBounds != null)
+              Positioned(
+                left: 0,
+                right: 0,
+                top: bottomBounds.top,
+                bottom: keyboard > 0
+                    ? math.min(
+                        keyboard,
+                        math.max(
+                          0.0,
+                          screenSize.height - bottomBounds.top - 44,
+                        ),
                       )
-                    : const SizedBox.shrink(),
+                    : 0,
+                child: DeskLaptopDeck(
+                  mods: _mods,
+                  systemKeyboardUp: systemKeyboardActive,
+                  systemKeyboardVisible: _keyboardVisible,
+                  padOnly: _padOnly,
+                  bottomSafePadding: keyboard > 0
+                      ? 0
+                      : MediaQuery.paddingOf(context).bottom,
+                  onToggleSystemKeyboard: _toggleKeyboard,
+                  onTogglePadOnly: _togglePadOnly,
+                  onKey: _press,
+                  onBackspace: _pressBackspace,
+                  onChar: _typeDeckChar,
+                  onModTap: (mod) => setState(() => _mods.tap(mod)),
+                  onModLock: (mod) => setState(() => _mods.lock(mod)),
+                  onPadDown: _padDown,
+                  onPadMove: _padMove,
+                  onPadUp: _padUp,
+                  onPadCancel: _padCancel,
+                ),
               ),
-            ),
-          if (isLaptop && bottomBounds != null)
-            Positioned(
-              left: 0,
-              right: 0,
-              top: bottomBounds.top,
-              bottom: keyboard > 0
-                  ? math.min(
-                      keyboard,
-                      math.max(0.0, screenSize.height - bottomBounds.top - 44),
-                    )
-                  : 0,
-              child: DeskLaptopDeck(
-                mods: _mods,
-                systemKeyboardUp: systemKeyboardActive,
-                systemKeyboardVisible: _keyboardVisible,
-                padOnly: _padOnly,
-                bottomSafePadding: keyboard > 0
-                    ? 0
-                    : MediaQuery.paddingOf(context).bottom,
-                onToggleSystemKeyboard: _toggleKeyboard,
-                onTogglePadOnly: _togglePadOnly,
-                onKey: _press,
-                onBackspace: _pressBackspace,
-                onChar: _typeDeckChar,
-                onModTap: (mod) => setState(() => _mods.tap(mod)),
-                onModLock: (mod) => setState(() => _mods.lock(mod)),
-                onPadDown: _padDown,
-                onPadMove: _padMove,
-                onPadUp: _padUp,
-                onPadCancel: _padCancel,
-              ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -2444,7 +2523,9 @@ class _DeskPageState extends State<DeskPage>
           if (showTopStack)
             Positioned(
               top: panelTop,
-              left: bookLeft != null ? math.max(16.0, pad.left + 16) : 64 + pad.left,
+              left: bookLeft != null
+                  ? math.max(16.0, pad.left + 16)
+                  : 64 + pad.left,
               right: bookLeft != null
                   ? math.max(0.0, stageSize.width - bookLeft.right) + 16
                   : 64 + pad.right,
@@ -2737,7 +2818,10 @@ class _DeskPageState extends State<DeskPage>
               onPressed: () => _setObserveOnly(false),
               child: Text(
                 l.deskObserveExit,
-                style: const TextStyle(fontSize: Fs.small, fontWeight: Fw.medium),
+                style: const TextStyle(
+                  fontSize: Fs.small,
+                  fontWeight: Fw.medium,
+                ),
               ),
             ),
           ],
@@ -3079,9 +3163,7 @@ class _DeskPageState extends State<DeskPage>
             mainAxisSize: MainAxisSize.min,
             children: [
               ReiconView(
-                failed
-                    ? Reicons.error
-                    : Reicons.desktopOff,
+                failed ? Reicons.error : Reicons.desktopOff,
                 size: Ic.large,
                 color: failed ? colors.danger : colors.muted,
               ),
@@ -3287,6 +3369,7 @@ class _DeskPageState extends State<DeskPage>
   }
 
   Future<void> _connectSheet() async {
+    _releaseHardwareKeys();
     final host = TextEditingController(text: _udpHost ?? '');
     final port = TextEditingController(
       text: _customPort == null ? '' : '$_customPort',
@@ -3302,7 +3385,9 @@ class _DeskPageState extends State<DeskPage>
         builder: (sheet) {
           final c = PosseColors.of(sheet);
           final keyboard = MediaQuery.viewInsetsOf(sheet).bottom;
-          final safeBottom = keyboard > 0 ? 0.0 : MediaQuery.paddingOf(sheet).bottom;
+          final safeBottom = keyboard > 0
+              ? 0.0
+              : MediaQuery.paddingOf(sheet).bottom;
           return StatefulBuilder(
             builder: (context, setSheet) {
               void apply() {
@@ -3409,6 +3494,7 @@ class _DeskPageState extends State<DeskPage>
         },
       );
     } finally {
+      _focusStageIfIdle();
       // 弹层关掉的这一帧还在用控制器，等画完再释放。
       WidgetsBinding.instance.addPostFrameCallback((_) {
         host.dispose();
