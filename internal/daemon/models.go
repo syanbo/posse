@@ -101,8 +101,16 @@ func (d *Daemon) loadLastGoodLocked() {
 		return
 	}
 	for k, v := range saved {
+		rawKey := strings.ToLower(strings.TrimSpace(k))
+		if rawKey == "cursor" || rawKey == "cursor-agent" || rawKey == "cursoragent" {
+			continue
+		}
 		name := agent.NormalizeName(k)
 		if name == "" || v.Error != "" || isStaticModelFallback(name, v) || len(v.Models) == 0 {
+			continue
+		}
+		// 跳过升级前旧版 `grok models` 落盘的扁平 CLI 列表，避免冷启动首查盖住结构化的 models_cache.json。
+		if name == "grok" && v.Source != "cache" {
 			continue
 		}
 		if s.lastGood == nil {

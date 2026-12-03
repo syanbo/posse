@@ -548,3 +548,45 @@ func TestStoreTaskFastRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadLastGoodSkipsLegacyCursorAndFlatGrokCLI(t *testing.T) {
+	d, _ := newTestDaemon(t)
+	grokHome := t.TempDir()
+	t.Setenv("GROK_HOME", grokHome)
+	cacheDir := filepath.Join(grokHome, "agent-host")
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cacheJSON := `{
+		"models": {
+			"grok-4.7": {
+				"name": "grok-4.7",
+				"clientDisplayName": "Grok 4.7",
+				"parameterDefinitions": [
+					{"id": "reasoning_effort", "parameterType": {"enumParameter": {"values": [{"value": "low"}, {"value": "high"}]}}},
+					{"id": "fast", "parameterType": {"booleanParameter": {"values": [{"value": "true"}]}}}
+				]
+			}
+		}
+	}`
+	if err := os.WriteFile(filepath.Join(cacheDir, "models_cache.json"), []byte(cacheJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 写入升级前残留的 cursor 与扁平 grok (source=cli) 缓存。
+	stale := map[string]agent.ModelList{
+		"cursor": {Agent: "cursor", Source: "cli", Models: []agent.ModelOption{{ID: "old-cursor"}}},
+		"grok":   {Agent: "grok", Source: "cli", Models: []agent.ModelOption{{ID: "old-flat"}}},
+	}
+	raw, _ := json.Marshal(stale)
+	if err := os.WriteFile(filepath.Join(d.cfg.Home, "models.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.agents.mu.Lock()
+	d.agents.installed = []string{"grok"}
+	d.agents.mu.Unlock()
+
+	got := d.fetchAgentModels(context.Background(), "grok", false)
+	if got.Source != "cache" || len(got.Models) != 1 || got.Models[0].ID != "grok-4.7" || !got.Models[0].SupportsFast {
+		t.Fatalf("expected cold-start grok fetch to read models_cache.json instead of stale cli cache, got: %+v", got)
+	}
+}
