@@ -2,12 +2,14 @@ package app
 
 import (
 	"fmt"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 )
 
 func TestWikiLinks(t *testing.T) {
@@ -167,5 +169,121 @@ func TestMermaidManyBlocks(t *testing.T) {
 	tt.Frame()
 	if diagramsPending() {
 		t.Fatal("画好的图又被重画")
+	}
+}
+
+func TestMarkdownCodeHighlightAndSearchMerge(t *testing.T) {
+	// 1. 常见围栏语言（含 ArkTS/ets、带文件名后缀 ts:app.ts、多行注释、HTML pre/code）都能生成词法高亮
+	src := strings.Join([]string{
+		"```ets",
+		`} else if (call.method == "init") {`,
+		`  let appkey = call.argument("appKey") as string`,
+		`  /* multi`,
+		`     line comment */`,
+		`  // 中文注释`,
+		"}",
+		"```",
+		"",
+		"```ts:app.ts",
+		"const n = 42",
+		"```",
+		"",
+		"```",
+		"plain untagged block",
+		"```",
+		"",
+		`<pre><code class="language-go">func hi() string { return "ok" }</code></pre>`,
+	}, "\n")
+	bs := parseMarkdownDoc(src)
+	if len(bs) != 4 {
+		t.Fatalf("expected 4 code blocks, got %d: %+v", len(bs), bs)
+	}
+	etsBlock := bs[0]
+	hasKind := func(toks []mdCodeToken, k editor.TokenKind) bool {
+		return slices.ContainsFunc(toks, func(tok mdCodeToken) bool { return tok.kind == k })
+	}
+	for _, want := range []editor.TokenKind{editor.TokenKeyword, editor.TokenString, editor.TokenComment} {
+		if !hasKind(etsBlock.codeTokens, want) {
+			t.Fatalf("ets block missing token kind %v: %+v", want, etsBlock.codeTokens)
+		}
+	}
+	// 多行注释第二行也必须保持 TokenComment
+	line2Start := strings.Index(etsBlock.code, "line comment")
+	if !slices.ContainsFunc(etsBlock.codeTokens, func(tok mdCodeToken) bool {
+		return tok.kind == editor.TokenComment && tok.start <= line2Start && tok.end >= line2Start+len("line comment")
+	}) {
+		t.Fatalf("multi-line comment continuation not highlighted: %+v", etsBlock.codeTokens)
+	}
+	if !hasKind(bs[1].codeTokens, editor.TokenKeyword) || !hasKind(bs[1].codeTokens, editor.TokenNumber) {
+		t.Fatalf("ts:app.ts suffix language not tokenized: %+v", bs[1].codeTokens)
+	}
+	if len(bs[2].codeTokens) != 0 {
+		t.Fatalf("untagged block should stay plain, got %+v", bs[2].codeTokens)
+	}
+	if !hasKind(bs[3].codeTokens, editor.TokenKeyword) || !hasKind(bs[3].codeTokens, editor.TokenString) {
+		t.Fatalf("HTML <pre><code class=\"language-go\"> not tokenized: %+v", bs[3].codeTokens)
+	}
+
+	// 2. 合并词法前景色与跨词法边界的搜索背景色：不丢字节，同时保留前景色与 mark/markOn 背景色
+	lightTheme := posseTheme(false)
+	edTheme := editor.DefaultTheme(lightTheme)
+	p := colors(lightTheme)
+	marks := markRanges(etsBlock.code, []string{"call.method", "appkey"})
+	if len(marks) < 2 {
+		t.Fatalf("expected >= 2 marks, got %+v", marks)
+	}
+	spans := buildCodeSpans(etsBlock.code, etsBlock.codeTokens, marks, 1, edTheme, p.mark, p.markOn)
+	var rebuilt strings.Builder
+	var sawSyntaxOnly, sawMark, sawMarkOn bool
+	for _, sp := range spans {
+		rebuilt.WriteString(sp.Text)
+		if sp.Color.A > 0 && sp.Background.A == 0 {
+			sawSyntaxOnly = true
+		}
+		if sp.Background == p.mark {
+			sawMark = true
+		}
+		if sp.Background == p.markOn {
+			sawMarkOn = true
+		}
+	}
+	if rebuilt.String() != etsBlock.code {
+		t.Fatalf("rebuilt code mismatch:\ngot:  %q\nwant: %q", rebuilt.String(), etsBlock.code)
+	}
+	if !sawSyntaxOnly || !sawMark || !sawMarkOn {
+		t.Fatalf("expected syntax + mark + markOn spans, got syntax=%v mark=%v markOn=%v", sawSyntaxOnly, sawMark, sawMarkOn)
+	}
+
+	// 3. 像素级校验：mdView 渲染的代码块在亮/暗主题下确实画出关键字的彩色像素（不再是纯黑白灰）
+	for _, dark := range []bool{false, true} {
+		tt := newTester(func(c *ui.Context) {
+			ui.Column(c).Fill().Padding(16).Children(func() {
+				mdView{size: 16}.page(c, []mdBlock{etsBlock})
+			})
+		}, 760, 260)
+		tt.SetScale(2)
+		tt.SetDark(dark)
+		tt.Frame()
+		tt.Frame()
+		img := tt.Image()
+		b := img.Bounds()
+		colored := 0
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			for x := b.Min.X; x < b.Max.X; x++ {
+				cr, cg, cb, _ := img.At(x, y).RGBA()
+				r8, g8, b8 := int(cr>>8), int(cg>>8), int(cb>>8)
+				// 饱和色像素（关键字红 / 字符串蓝），区别于黑白灰文字和卡片底色
+				if max(r8, max(g8, b8))-min(r8, min(g8, b8)) > 55 {
+					colored++
+				}
+			}
+		}
+		if colored < 40 {
+			t.Fatalf("dark=%v rendered code block lacks syntax-colored pixels: colored=%d", dark, colored)
+		}
+		if os.Getenv("POSSE_PREVIEW_DIR") != "" {
+			suffix := map[bool]string{true: "dark", false: "light"}[dark]
+			savePNG(t, tt, "md-code-highlight-"+suffix+".png")
+		}
 	}
 }

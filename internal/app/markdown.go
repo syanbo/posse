@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
@@ -57,20 +58,26 @@ type mdInline struct {
 	img   *mdImg // 图片（文件预览）：text 为空，url 是包着它的链接
 }
 
+type mdCodeToken struct {
+	start, end int // 相对 mdBlock.code 的字节范围
+	kind       editor.TokenKind
+}
+
 type mdBlock struct {
-	kind    mdKind
-	level   int        // 标题级别
-	inlines []mdInline // 段落和标题
-	code    string     // 代码块
-	lang    string     // 代码块的语言（围栏后面写的）
-	blocks  []mdBlock  // 引用的内容
-	items   []mdItem   // 列表项
-	ordered bool
-	start   int
-	rows    [][][]mdInline // 表格，第一行是表头
-	align   []ui.Align
-	size    *mdTableSize // 表格量好的列宽，块复制时共用
-	meta    []mdField    // 文件开头的 YAML 头部
+	kind       mdKind
+	level      int        // 标题级别
+	inlines    []mdInline // 段落和标题
+	code       string     // 代码块
+	lang       string     // 代码块的语言（围栏后面写的）
+	codeTokens []mdCodeToken
+	blocks     []mdBlock // 引用的内容
+	items      []mdItem  // 列表项
+	ordered    bool
+	start      int
+	rows       [][][]mdInline // 表格，第一行是表头
+	align      []ui.Align
+	size       *mdTableSize // 表格量好的列宽，块复制时共用
+	meta       []mdField    // 文件开头的 YAML 头部
 	// 以下只出自文件预览里的 HTML（markdown_html.go）
 	textAlign ui.Align // 段落、标题的对齐（align="center" 等）
 	grid      *mdGrid  // HTML 表格：格子里是任意的块
@@ -190,7 +197,7 @@ func (m mdConv) block(c ast.Node) []mdBlock {
 	case *ast.Heading:
 		out = append(out, mdBlock{kind: mdHeading, level: c.Level, inlines: m.inlines(c)})
 	case *ast.FencedCodeBlock:
-		out = append(out, mdBlock{kind: mdCode, code: mdLines(c.Lines(), src), lang: string(c.Language(src))})
+		out = append(out, newCodeBlock(mdLines(c.Lines(), src), string(c.Language(src))))
 	case *ast.CodeBlock:
 		out = append(out, mdBlock{kind: mdCode, code: mdLines(c.Lines(), src)})
 	case *ast.HTMLBlock:
@@ -506,12 +513,7 @@ func (r mdView) codeBlock(c *ui.Context, b mdBlock) {
 			}
 			ui.ScrollHorizontal(c).Children(func() {
 				ui.Box(c).Padding(pad).Children(func() {
-					if r.find == nil {
-						highlighted(c, b.code, r.words).Font(monoFont).FontSize(r.mono()).LineHeight(1.45).NoWrap()
-						return
-					}
-					from := r.find.total
-					r.find.reveal(ui.RichText(c, r.marked(c, b.code, ui.Span{})...).Font(monoFont).FontSize(r.mono()).LineHeight(1.45).NoWrap(), from)
+					r.codeContent(c, b)
 				})
 			})
 		}
@@ -941,4 +943,153 @@ func webURL(u string) bool {
 
 func codeBackground(t *ui.Theme) ui.Color {
 	return colors(t).code
+}
+
+// maxHighlightCodeBytes 避免超大粘贴日志在解析阶段阻塞界面线程。
+const maxHighlightCodeBytes = 256 << 10
+
+func newCodeBlock(code, lang string) mdBlock {
+	return mdBlock{
+		kind:       mdCode,
+		code:       code,
+		lang:       lang,
+		codeTokens: tokenizeMarkdownCode(code, lang),
+	}
+}
+
+// codeLanguage 按代码围栏语言名查找编辑器词法器，兼容 "ts:app.ts"、"go,linenos" 这类带后缀写法。
+func codeLanguage(lang string) *editor.Language {
+	lang = strings.TrimSpace(lang)
+	if lang == "" {
+		return nil
+	}
+	if l := editor.LanguageNamed(lang); l != nil {
+		return l
+	}
+	if i := strings.IndexAny(lang, ":,{ "); i > 0 {
+		return editor.LanguageNamed(lang[:i])
+	}
+	return nil
+}
+
+// tokenizeMarkdownCode 在解析阶段按行执行词法分析，跨行保留状态（如多行注释与模板串），
+// 返回相对 code 的字节区间供每帧渲染直接复用。
+func tokenizeMarkdownCode(code, lang string) []mdCodeToken {
+	if code == "" || lang == "" || strings.EqualFold(lang, "mermaid") || len(code) > maxHighlightCodeBytes {
+		return nil
+	}
+	language := codeLanguage(lang)
+	if language == nil || language.Tokenizer == nil {
+		return nil
+	}
+	var out []mdCodeToken
+	var state uint64
+	var scratch []editor.Token
+	for off := 0; off <= len(code); {
+		nl := strings.IndexByte(code[off:], '\n')
+		var line string
+		if nl < 0 {
+			line = code[off:]
+		} else {
+			line = code[off : off+nl]
+		}
+		scratch, state = language.Tokenizer.Tokenize(line, state, scratch[:0])
+		prev := 0
+		for _, tok := range scratch {
+			end := min(max(tok.End, prev), len(line))
+			if tok.Kind != editor.TokenText && end > prev {
+				out = append(out, mdCodeToken{start: off + prev, end: off + end, kind: tok.Kind})
+			}
+			prev = end
+		}
+		if nl < 0 {
+			break
+		}
+		off += nl + 1
+	}
+	return out
+}
+
+// codeContent 渲染代码块正文：将预计算的词法高亮前景色与搜索/查找命中背景色精确合并，
+// 保证跨词法边界的搜索词（如 "call.method"）也能完整命中并高亮。
+func (r mdView) codeContent(c *ui.Context, b mdBlock) {
+	t := c.Theme()
+	p := colors(t)
+	var marks [][2]int
+	from := 0
+	curMark := -1
+	if r.find != nil {
+		from = r.find.total
+		marks = markRanges(b.code, r.find.words())
+		r.find.total += len(marks)
+		if r.find.cur >= from && r.find.cur < from+len(marks) {
+			curMark = r.find.cur - from
+		}
+	} else {
+		marks = markRanges(b.code, r.words)
+	}
+
+	var el ui.Element
+	if len(b.codeTokens) == 0 && len(marks) == 0 {
+		el = ui.Text(c, b.code)
+	} else {
+		var edTheme *editor.Theme
+		if len(b.codeTokens) > 0 {
+			edTheme = editor.DefaultTheme(t)
+		}
+		spans := buildCodeSpans(b.code, b.codeTokens, marks, curMark, edTheme, p.mark, p.markOn)
+		el = ui.RichText(c, spans...)
+	}
+	el.Font(monoFont).FontSize(r.mono()).LineHeight(1.45).NoWrap()
+	if r.find != nil {
+		r.find.reveal(el, from)
+	}
+}
+
+func buildCodeSpans(code string, tokens []mdCodeToken, marks [][2]int, curMark int, edTheme *editor.Theme, markBg, markOnBg ui.Color) []ui.Span {
+	if code == "" {
+		return nil
+	}
+	spans := make([]ui.Span, 0, len(tokens)+len(marks)+1)
+	var lastStart int
+	pos, ti, mi := 0, 0, 0
+	for pos < len(code) {
+		for ti < len(tokens) && tokens[ti].end <= pos {
+			ti++
+		}
+		for mi < len(marks) && marks[mi][1] <= pos {
+			mi++
+		}
+		next := len(code)
+		var fg, bg ui.Color
+		if ti < len(tokens) {
+			if tokens[ti].start > pos {
+				next = min(next, tokens[ti].start)
+			} else {
+				next = min(next, tokens[ti].end)
+				if edTheme != nil {
+					fg = edTheme.TokenColor(tokens[ti].kind)
+				}
+			}
+		}
+		if mi < len(marks) {
+			if marks[mi][0] > pos {
+				next = min(next, marks[mi][0])
+			} else {
+				next = min(next, marks[mi][1])
+				bg = markBg
+				if mi == curMark {
+					bg = markOnBg
+				}
+			}
+		}
+		if k := len(spans) - 1; k >= 0 && spans[k].Color == fg && spans[k].Background == bg {
+			spans[k].Text = code[lastStart:next]
+		} else {
+			lastStart = pos
+			spans = append(spans, ui.Span{Text: code[pos:next], Color: fg, Background: bg})
+		}
+		pos = next
+	}
+	return spans
 }

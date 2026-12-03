@@ -379,7 +379,7 @@ func parseMDLiveDoc(src string) *mdLiveDoc {
 			isMermaid: strings.EqualFold(lang, "mermaid"),
 		}
 		if !fence.isMermaid && lang != "" {
-			if language := editor.LanguageNamed(lang); language != nil && language.Tokenizer != nil {
+			if language := codeLanguage(lang); language != nil && language.Tokenizer != nil {
 				fence.tokens = tokenizeFence(language.Tokenizer, codeLines)
 			}
 		}

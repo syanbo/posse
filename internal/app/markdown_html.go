@@ -490,7 +490,7 @@ func (h *hconv) node(n *hnode, st mdStyle, url string, pre bool) {
 			}
 		}
 		walk(n)
-		h.emit(mdBlock{kind: mdCode, code: strings.Trim(b.String(), "\n"), lang: lang})
+		h.emit(newCodeBlock(strings.Trim(b.String(), "\n"), lang))
 	case "table":
 		h.emit(tableOf(n))
 	case "details":
