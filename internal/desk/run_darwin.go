@@ -72,6 +72,12 @@ type engine struct {
 	// checking 是每秒的窗口检查还没做完，不叠着做
 	checking atomic.Bool
 
+	// excludeWins 是整屏采集需排除的 CGWindowID（如隐私屏保遮罩窗），与 --exclude-app 一起过滤。
+	excludeWinMu  sync.Mutex
+	excludeWins   []uint32
+	filterSeq     atomic.Uint64
+	filterRunning atomic.Bool
+
 	encMu       sync.Mutex
 	enc         uintptr
 	codec       byte
@@ -186,6 +192,7 @@ func runDarwin(o Options) error {
 		mac: mac, opt: o, out: o.Frames,
 		pend: map[uint64]*stamp{}, stop: make(chan struct{}), wake: make(chan struct{}, 1),
 		nalLen: 4, born: time.Now(),
+		excludeWins: NormalizeWindowIDs(o.ExcludeWindows),
 	}
 	e.activePicture = pictureSetting(o.Resolution, 1)
 	e.picture.Store(e.activePicture)
@@ -331,17 +338,178 @@ func (e *engine) gotContent(content objc.ID, msg string) {
 	e.writeDisplays()
 }
 
-// displayFilter 是采整块屏的过滤器，去掉被排除的 App。
+// displayFilter 是采整块屏的过滤器，去掉被排除的 App 和指定窗口（如隐私屏保遮罩窗）。
 func (e *engine) displayFilter(display, content objc.ID) objc.ID {
+	f, _ := e.buildDisplayFilter(display, content)
+	return f
+}
+
+func (e *engine) buildDisplayFilter(display, content objc.ID) (filter objc.ID, missedWindows bool) {
 	m := e.mac
+	excludeWins := e.excludedWindowIDs()
+	if len(excludeWins) > 0 {
+		wins, matched := e.excludedWindows(content, excludeWins)
+		return m.initFilter(m.alloc(m.clsFilter, m.sel("alloc")), m.sel("initWithDisplay:excludingWindows:"), display, wins), matched < len(excludeWins)
+	}
 	if len(e.opt.Exclude) == 0 {
 		empty := m.emptyArray(m.clsArray, m.sel("array"))
-		return m.initFilter(m.alloc(m.clsFilter, m.sel("alloc")), m.sel("initWithDisplay:excludingWindows:"), display, empty)
+		return m.initFilter(m.alloc(m.clsFilter, m.sel("alloc")), m.sel("initWithDisplay:excludingWindows:"), display, empty), false
 	}
 	// exceptingWindows 留空：被排除的 App 不把单个窗口再捞回来。
 	apps := e.excludedApplications(content)
 	windows := m.emptyArray(m.clsArray, m.sel("array"))
-	return m.initFilterApps(m.alloc(m.clsFilter, m.sel("alloc")), m.sel("initWithDisplay:excludingApplications:exceptingWindows:"), display, apps, windows)
+	return m.initFilterApps(m.alloc(m.clsFilter, m.sel("alloc")), m.sel("initWithDisplay:excludingApplications:exceptingWindows:"), display, apps, windows), false
+}
+
+func (e *engine) excludedWindowIDs() []uint32 {
+	e.excludeWinMu.Lock()
+	defer e.excludeWinMu.Unlock()
+	return slices.Clone(e.excludeWins)
+}
+
+func (e *engine) setExcludedWindows(ids []uint32) {
+	norm := NormalizeWindowIDs(ids)
+	e.excludeWinMu.Lock()
+	if slices.Equal(e.excludeWins, norm) {
+		e.excludeWinMu.Unlock()
+		return
+	}
+	e.excludeWins = norm
+	e.excludeWinMu.Unlock()
+	e.filterSeq.Add(1)
+	if e.filterRunning.CompareAndSwap(false, true) {
+		go e.refreshDisplayFilter()
+	}
+}
+
+// refreshDisplayFilter 热更新正在采集整屏的 SCContentFilter，不重启流和编码器。
+func (e *engine) refreshDisplayFilter() {
+	finish := func(seq uint64) bool {
+		if e.filterSeq.Load() != seq {
+			return false
+		}
+		e.filterRunning.Store(false)
+		if e.filterSeq.Load() == seq || e.stopping.Load() {
+			return true
+		}
+		return !e.filterRunning.CompareAndSwap(false, true)
+	}
+	retries := 0
+	var retrySeq uint64
+	for {
+		seq := e.filterSeq.Load()
+		if seq != retrySeq {
+			retrySeq = seq
+			retries = 0
+		}
+		if e.stopping.Load() {
+			e.filterRunning.Store(false)
+			return
+		}
+		e.streamMu.Lock()
+		stream, dispID := e.stream, e.displayID
+		watchingWin := e.watching().ID != 0
+		e.streamMu.Unlock()
+		if stream == 0 || dispID == 0 || watchingWin {
+			if finish(seq) {
+				return
+			}
+			continue
+		}
+		display, content, err := e.fetchDisplay(dispID)
+		if err != nil {
+			e.logf("update excluded windows: %v", err)
+			if retries < 2 && e.filterSeq.Load() == seq && !e.stopping.Load() {
+				retries++
+				time.Sleep(time.Duration(retries) * 150 * time.Millisecond)
+				continue
+			}
+			if finish(seq) {
+				return
+			}
+			continue
+		}
+		e.streamMu.Lock()
+		if e.stopping.Load() || e.stream != stream || e.displayID != dispID || e.watching().ID != 0 {
+			e.streamMu.Unlock()
+			e.mac.withPool(func() {
+				e.mac.release(display, e.mac.sel("release"))
+				e.mac.release(content, e.mac.sel("release"))
+			})
+			if finish(seq) {
+				return
+			}
+			continue
+		}
+		type updateRes struct {
+			failed bool
+			msg    string
+		}
+		var filter objc.ID
+		var missed bool
+		done := make(chan updateRes, 1)
+		block := objc.NewBlock(func(_ objc.Block, err objc.ID) {
+			var res updateRes
+			if err != 0 {
+				res.failed = true
+				res.msg = e.mac.goString(e.mac.init(err, e.mac.sel("localizedDescription")))
+			}
+			done <- res
+		})
+		e.mac.withPool(func() {
+			filter, missed = e.buildDisplayFilter(display, content)
+			e.mac.release(display, e.mac.sel("release"))
+			e.mac.release(content, e.mac.sel("release"))
+			if filter != 0 {
+				e.mac.updateFilter(stream, e.mac.sel("updateContentFilter:completionHandler:"), filter, uintptr(block))
+			}
+		})
+		if filter == 0 {
+			e.streamMu.Unlock()
+			block.Release()
+			if finish(seq) {
+				return
+			}
+			continue
+		}
+		shouldRetry := false
+		select {
+		case res := <-done:
+			block.Release()
+			if res.failed {
+				e.mac.withPool(func() { e.mac.release(filter, e.mac.sel("release")) })
+				e.logf("update excluded windows: %s", res.msg)
+				shouldRetry = true
+			} else {
+				old := e.parts.filter
+				e.parts.filter = filter
+				if old != 0 {
+					e.mac.withPool(func() { e.mac.release(old, e.mac.sel("release")) })
+				}
+				e.force.Store(true)
+				// 新上屏的遮罩窗可能稍晚进入 SCShareableContent.windows，短退避补刷一次。
+				shouldRetry = missed
+			}
+		case <-time.After(2 * time.Second):
+			// 超时后由后台等待晚回调统一释放 block 与临时 filter，避免泄露或野指针。
+			e.logf("update excluded windows: no answer from ScreenCaptureKit")
+			go func(b objc.Block, f objc.ID, ch <-chan updateRes) {
+				<-ch
+				b.Release()
+				e.mac.withPool(func() { e.mac.release(f, e.mac.sel("release")) })
+			}(block, filter, done)
+			shouldRetry = true
+		}
+		e.streamMu.Unlock()
+		if shouldRetry && retries < 2 && e.filterSeq.Load() == seq && !e.stopping.Load() {
+			retries++
+			time.Sleep(time.Duration(retries) * 150 * time.Millisecond)
+			continue
+		}
+		if finish(seq) {
+			return
+		}
+	}
 }
 
 // streamParts 是一个采集流用着、要等流停下才能放的对象。
@@ -1373,6 +1541,8 @@ func (e *engine) control() {
 			go e.writeWindows()
 		case CtrlWindow:
 			e.selectTarget(true, c.Window)
+		case CtrlExcludeWindows:
+			e.setExcludedWindows(c.Windows)
 		}
 	}
 }
@@ -1814,7 +1984,12 @@ func (e *engine) fetchShareable(what string, pick func(content objc.ID) objc.ID)
 		err     error
 	}
 	ch := make(chan result, 1)
+	var timedOut atomic.Bool
 	block := objc.NewBlock(func(_ objc.Block, content, nserr objc.ID) {
+		if timedOut.Load() {
+			ch <- result{}
+			return
+		}
 		if content == 0 {
 			msg := "no shareable content"
 			if nserr != 0 {
@@ -1833,8 +2008,24 @@ func (e *engine) fetchShareable(what string, pick func(content objc.ID) objc.ID)
 	e.mac.getContent(e.mac.clsShareable, e.mac.sel("getShareableContentWithCompletionHandler:"), uintptr(block))
 	select {
 	case r := <-ch:
+		block.Release()
 		return r.found, r.content, r.err
 	case <-time.After(3 * time.Second):
+		timedOut.Store(true)
+		go func(b objc.Block, c <-chan result) {
+			r := <-c
+			b.Release()
+			if r.found != 0 || r.content != 0 {
+				e.mac.withPool(func() {
+					if r.found != 0 {
+						e.mac.release(r.found, e.mac.sel("release"))
+					}
+					if r.content != 0 {
+						e.mac.release(r.content, e.mac.sel("release"))
+					}
+				})
+			}
+		}(block, ch)
 		return 0, 0, fmt.Errorf("shareable content timed out")
 	}
 }
@@ -1877,6 +2068,52 @@ func (e *engine) excludedApplications(content objc.ID) objc.ID {
 	}
 	e.logf("excluding %s", strings.Join(names, ", "))
 	return m.arrayCount(m.clsArray, m.sel("arrayWithObjects:count:"), unsafe.Pointer(&ptrs[0]), len(ptrs))
+}
+
+// excludedWindows 从分享内容里挑出所有需要排除的 SCWindow（指定 CGWindowID 与被排除 App 的全部窗口），
+// 同时返回本次实际命中的指定窗口 ID 数量。
+func (e *engine) excludedWindows(content objc.ID, wantWindows []uint32) (objc.ID, int) {
+	m := e.mac
+	empty := m.emptyArray(m.clsArray, m.sel("array"))
+	if content == 0 {
+		return empty, 0
+	}
+	list := m.init(content, m.sel("windows"))
+	n := m.count(list, m.sel("count"))
+	winIDs := make([]uint32, n)
+	bundles := make([]string, n)
+	objs := make([]objc.ID, n)
+	for i := range n {
+		w := m.at(list, m.sel("objectAtIndex:"), i)
+		objs[i] = w
+		winIDs[i] = uint32(m.integer(w, m.sel("windowID")))
+		if app := m.init(w, m.sel("owningApplication")); app != 0 {
+			bundles[i] = m.goString(m.init(app, m.sel("bundleIdentifier")))
+		}
+	}
+	hit, missing := pickExcludedWindows(winIDs, bundles, wantWindows, e.opt.Exclude)
+	for _, id := range missing {
+		e.logf("exclude app %s is not running", id)
+	}
+	matchedWant := 0
+	if len(wantWindows) > 0 {
+		seen := make(map[uint32]struct{}, len(wantWindows))
+		for _, idx := range hit {
+			if slices.Contains(wantWindows, winIDs[idx]) {
+				seen[winIDs[idx]] = struct{}{}
+			}
+		}
+		matchedWant = len(seen)
+	}
+	if len(hit) == 0 {
+		return empty, matchedWant
+	}
+	ptrs := make([]uintptr, len(hit))
+	for i, idx := range hit {
+		ptrs[i] = uintptr(objs[idx])
+	}
+	e.logf("excluding %d windows (ids=%v, matched=%d/%d)", len(hit), wantWindows, matchedWant, len(wantWindows))
+	return m.arrayCount(m.clsArray, m.sel("arrayWithObjects:count:"), unsafe.Pointer(&ptrs[0]), len(ptrs)), matchedWant
 }
 
 func (e *engine) stopStream() {

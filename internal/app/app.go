@@ -947,7 +947,7 @@ func (a *app) refreshRequest(q appRequest) {
 	if err != nil {
 		r = pollResult{err: errtext.Text(err)}
 		if statusOK {
-			r.daemonInfo = daemonStatus{Version: st.Version, Build: st.Build, Edition: st.Edition, Pid: st.Pid, Home: st.Home, Terminals: st.Terminals, StartedAt: st.StartedAt}
+			r.daemonInfo = daemonStatus{Version: st.Version, Build: st.Build, Edition: st.Edition, Pid: st.Pid, Home: st.Home, Terminals: st.Terminals, StartedAt: st.StartedAt, DeskViewer: st.DeskViewer}
 			if !q.client.Remote {
 				a.autoUpgrade(r.daemonInfo)
 			}
@@ -1003,6 +1003,15 @@ func (a *app) refreshRequest(q appRequest) {
 			if r.daemonInfo.Pid != 0 {
 				a.daemon = r.daemonInfo
 			}
+			// 本机常驻进程失联时立刻退出穿透态恢复遮罩拦截；若 status 已成功但后续列表失败，仍同步最新 DeskViewer 与 Pid。
+			if !a.remoteHost() && a == a.windowOwner() {
+				if r.daemonInfo.Pid != 0 {
+					a.onLocalDaemonPid(r.daemonInfo.Pid)
+					a.syncScreenSaverDeskViewer(r.daemonInfo.DeskViewer)
+				} else {
+					a.syncScreenSaverDeskViewer("")
+				}
+			}
 			return
 		}
 		// 只清掉轮询自己报的连接错误，动作的报错留着等用户关掉
@@ -1031,6 +1040,10 @@ func (a *app) refreshRequest(q appRequest) {
 		a.pruneDiffs()
 		if !a.remoteHost() {
 			a.invalidatePluginDeviceWindows()
+			if a == a.windowOwner() {
+				a.onLocalDaemonPid(info.Pid)
+				a.syncScreenSaverDeskViewer(info.DeskViewer)
+			}
 		}
 	})
 }

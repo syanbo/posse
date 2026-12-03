@@ -80,14 +80,25 @@ func webDrawerMin() float32                { return sz(130) }
 func webDrawerMax() float32                { return sz(460) }
 func webFindInputWidth() float32           { return sz(200) }
 func webProgressBarHeight() float32        { return 2 }
-func fsScreenSaverClock() float32          { return sz(64) }
-func screenSaverPanelWidth() float32       { return sz(420) }
+func screenSaverPanelWidth() float32       { return sz(480) }
 func screenSaverPanelHeight() float32      { return sz(240) }
-func screenSaverInputWidth() float32       { return sz(228) }
-func screenSaverPillHeight() float32       { return sz(34) }
-func screenSaverSubmitBox() float32        { return sz(22) }
-func screenSaverHintHeight() float32       { return sz(20) }
-func screenSaverLockIcon() float32         { return sz(20) }
+func screenSaverTopSlotHeight() float32    { return sz(112) }
+func screenSaverActionSlotHeight() float32 { return sz(76) }
+func screenSaverSlotGap() float32          { return sz(12) }
+func screenSaverDotPitch() float32         { return sz(10) }
+func screenSaverDotSize() float32          { return sz(7) }
+func screenSaverDotRadius() float32        { return sz(1.5) }
+func screenSaverDotGlowBlur() float32      { return sz(5) }
+
+// paintScreenSaverDotGlow 为点阵时钟点亮的 LED 方点叠加极轻柔光晕（集中收敛到 style.go 遵循设计规则）。
+func paintScreenSaverDotGlow(p *ui.Painter, cell ui.Rect, radius, blur float32) {
+	p.Shadow(cell, radius, 0, 0, blur, 0, screenSaverDotGlow)
+}
+func screenSaverInputWidth() float32 { return sz(228) }
+func screenSaverPillHeight() float32 { return sz(34) }
+func screenSaverSubmitBox() float32  { return sz(22) }
+func screenSaverHintHeight() float32 { return sz(20) }
+func screenSaverLockIcon() float32   { return sz(20) }
 
 // miniBox 是标签、文件行里的小按钮（关闭、继续），放 fsSmall 的图标。
 func miniBox() float32 { return iconSize + 4 }
@@ -280,6 +291,9 @@ var (
 	black                      = ui.Hex("#000000")
 	qrMuted                    = ui.Hex("#6B6966")
 	screenSaverClockFg         = ui.Hex("#98989D")
+	screenSaverDotOff          = ui.Hex("#17171B")
+	screenSaverDotOn           = ui.Hex("#D4D4D8")
+	screenSaverDotGlow         = ui.Hex("#FFFFFF1A")
 	screenSaverHintFg          = ui.Hex("#71717A")
 	screenSaverPillBg          = ui.Hex("#161618")
 	screenSaverPillHoverBg     = ui.Hex("#202024")

@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -17,6 +19,8 @@ import (
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/crypto/argon2"
 
+	"posse/internal/daemon"
+	"posse/internal/desk"
 	"posse/locales"
 )
 
@@ -70,10 +74,13 @@ type screenSaverDisplay struct {
 type shieldWindow interface {
 	SetBounds(mygo.Rectangle)
 	ShowInactive()
+	SetIgnoreMouseEvents(bool)
+	NativeWindowID() uint32
 	Close()
 }
 
 type localDaemonSnapshot struct {
+	Pid        int
 	DeskViewer string
 	AwakeMode  string
 	HasAwake   bool
@@ -84,6 +91,8 @@ type screenSaverState struct {
 	active          bool
 	style           string
 	unlock          string
+	salt            string // 活动会话冻结的密码盐快照，防止穿透期间修改设置破坏当前解锁
+	hash            string // 活动会话冻结的密码哈希快照
 	shields         map[int64]shieldWindow
 	displays        []screenSaverDisplay
 	panel           *mygo.Window
@@ -98,9 +107,28 @@ type screenSaverState struct {
 	clockDriftStep  int
 	lastClockMinute int64
 
-	// autoEnabled 供后台 1s ticker 无锁判断是否需要调度主线程检查，关闭自动屏保时零开销。
+	// autoEnabled 和 tickActive 供后台 1s ticker 无锁判断是否需要调度主线程，空闲纯黑本机屏保零空转。
 	autoEnabled   atomic.Bool
+	tickActive    atomic.Bool
 	idleProbeBusy atomic.Bool
+	deskProbeBusy atomic.Bool
+
+	// deskViewer、passthrough 与 localUnlocking 管理「手机看桌面时电脑保持黑屏、手机端穿透操作」的联动态。
+	deskViewer     string
+	passthrough    bool
+	localUnlocking bool
+	lastDaemonPid  int
+	excludeMu      sync.Mutex
+	excludeWins    []uint32
+	excludeVer     uint64
+	excludeAcked   uint64
+	excludeSending bool
+
+	// 点阵时钟按秒缓存，避免同秒内密码输入等重绘重复构造布尔网格。
+	dotCacheText string
+	dotCacheCols int
+	dotCacheRows int
+	dotCacheLit  []bool
 
 	registeredAccels []string
 	hotkeyConflict   bool
@@ -117,24 +145,28 @@ type screenSaverState struct {
 	pwdErr       string
 
 	// 测试替身，生产为 nil
-	nowFn              func() time.Time
-	idleFn             func() time.Duration
-	displaysFn         func() []screenSaverDisplay
-	cursorFn           func() mygo.Point
-	appActiveFn        func() bool
-	isDarwinFn         func() bool
-	hasModalFn         func() bool
-	newShieldFn        func(d screenSaverDisplay, onActivity func(clicked bool)) shieldWindow
-	openPanelFn        func(target screenSaverDisplay)
-	closePanelFn       func()
-	presentationFn     func(bool)
-	hideCursorFn       func(bool)
-	registerHotkeyFn   func(string, func()) error
-	unregisterFn       func(string)
-	focusPanelFn       func()
-	postMainFn         func(func())
-	probeLocalStatusFn func(context.Context) (localDaemonSnapshot, bool)
-	showingRemoteFn    func() bool
+	nowFn                 func() time.Time
+	idleFn                func() time.Duration
+	displaysFn            func() []screenSaverDisplay
+	cursorFn              func() mygo.Point
+	appActiveFn           func() bool
+	isDarwinFn            func() bool
+	hasModalFn            func() bool
+	newShieldFn           func(d screenSaverDisplay, onActivity func(clicked bool)) shieldWindow
+	openPanelFn           func(target screenSaverDisplay)
+	closePanelFn          func()
+	presentationFn        func(bool)
+	hideCursorFn          func(bool)
+	registerHotkeyFn      func(string, func()) error
+	unregisterFn          func(string)
+	focusPanelFn          func()
+	postMainFn            func(func())
+	probeLocalStatusFn    func(context.Context) (localDaemonSnapshot, bool)
+	showingRemoteFn       func() bool
+	setPanelPassthroughFn func(passthrough bool)
+	syncExcludeFn         func(ids []uint32) error
+	notifySuppressedFn    func(bool)
+	drawWhenOccludedFn    func(bool)
 }
 
 func (a *app) ssNow() time.Time {
@@ -218,6 +250,41 @@ func (a *app) ssSetPresentation(on bool) {
 		return
 	}
 	mygo.SetScreenShieldPresentation(on)
+}
+
+func (a *app) ssSetNotifySuppressed(suppress bool) {
+	if a.screenSaver.notifySuppressedFn != nil {
+		a.screenSaver.notifySuppressedFn(suppress)
+		return
+	}
+	mygo.SetScreenShieldNotifySuppressed(suppress)
+}
+
+// ssSetDrawWhenOccluded 在穿透模式下临时放开遮挡绘制，确保正式发行包被黑屏盖住时底层终端仍持续刷新。
+func (a *app) ssSetDrawWhenOccluded(on bool) {
+	want := on || daemon.RunningDevBundle()
+	if a.screenSaver.drawWhenOccludedFn != nil {
+		a.screenSaver.drawWhenOccludedFn(want)
+		return
+	}
+	ui.DrawWhenOccluded = want
+	if on && a.win != nil {
+		a.win.Invalidate()
+	}
+}
+
+func (a *app) syncScreenSaverTickFlag() {
+	owner := a.windowOwner()
+	s := &owner.screenSaver
+	need := s.active && (owner.ssShowingRemote() || s.localUnlocking)
+	s.tickActive.Store(need)
+}
+
+func (a *app) screenSaverPassthrough() bool {
+	if owner := a.windowOwner(); owner != nil {
+		return owner.screenSaver.active && owner.screenSaver.passthrough && !owner.screenSaver.localUnlocking
+	}
+	return a.screenSaver.active && a.screenSaver.passthrough && !a.screenSaver.localUnlocking
 }
 
 func (a *app) ssSetCursorHidden(hide bool) {
@@ -352,11 +419,11 @@ func (a *app) startScreenSaverWatch(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-tick.C:
-				// 关闭自动屏保时不向主线程投递任务，避免每秒无谓唤醒与重绘主窗口。
-				if !owner.screenSaver.autoEnabled.Load() {
+				// 仅在开启自动屏保，或屏保开启且需要远端轮询/本地解锁超时检查时才唤醒主线程。
+				if !owner.screenSaver.autoEnabled.Load() && !owner.screenSaver.tickActive.Load() {
 					continue
 				}
-				owner.ssPostMain(owner.checkScreenSaverIdle)
+				owner.ssPostMain(owner.onScreenSaverTick)
 			}
 		}
 	}()
@@ -493,6 +560,14 @@ func (a *app) handleScreenSaverHotkey() {
 		owner.stopScreenSaver()
 		return
 	}
+	if owner.screenSaver.passthrough {
+		// 穿透期间在电脑上按全局快捷键，临时恢复遮罩拦截并唤出本地密码框解锁。
+		owner.screenSaver.localUnlocking = true
+		owner.syncScreenSaverTickFlag()
+		owner.applyScreenSaverShieldMouse()
+		owner.applyScreenSaverPanelMode()
+		owner.syncScreenSaverExcludedWindows()
+	}
 	owner.wakeScreenSaver(true)
 }
 
@@ -509,6 +584,13 @@ func (a *app) startScreenSaver() {
 	// 手动从原生菜单开启时立刻结束可能进行中的快捷键录制，避免录制态阻断后续解锁。
 	owner.clearKeyRecording()
 	if owner.screenSaver.active {
+		if owner.screenSaver.passthrough {
+			owner.screenSaver.localUnlocking = true
+			owner.syncScreenSaverTickFlag()
+			owner.applyScreenSaverShieldMouse()
+			owner.applyScreenSaverPanelMode()
+			owner.syncScreenSaverExcludedWindows()
+		}
 		owner.wakeScreenSaver(true)
 		return
 	}
@@ -517,9 +599,22 @@ func (a *app) startScreenSaver() {
 		return
 	}
 	s := &owner.screenSaver
+	if !owner.ssShowingRemote() {
+		s.deskViewer = owner.daemon.DeskViewer
+	}
+	passthrough := s.deskViewer != ""
 	s.active = true
+	s.passthrough = passthrough
+	s.localUnlocking = false
 	s.style = owner.screenSaverStyle()
 	s.unlock = owner.screenSaverUnlockMode()
+	// 冻结当前会话的密码凭据快照，防止穿透期间被误清空或替换导致本地锁死。
+	if s.unlock == screenSaverUnlockPassword {
+		s.salt = owner.state.ScreenSaverPasswordSalt
+		s.hash = owner.state.ScreenSaverPasswordHash
+	} else {
+		s.salt, s.hash = "", ""
+	}
 	s.displays = displays
 	s.clockDriftStep = 0
 	s.lastClockMinute = owner.ssNow().Unix() / 60
@@ -527,17 +622,31 @@ func (a *app) startScreenSaver() {
 	s.inputErr = ""
 	s.panelFocused = false
 	s.cursorHidden = false
-	s.wakeUntil = owner.ssNow().Add(screenSaverWakeHint)
-	if s.unlock == screenSaverUnlockPassword {
-		s.wakeUntil = owner.ssNow().Add(screenSaverWakePassword)
-		s.focusInput = true
+	if passthrough {
+		s.wakeUntil = time.Time{}
+		s.focusInput = false
+	} else {
+		s.wakeUntil = owner.ssNow().Add(screenSaverWakeHint)
+		if s.unlock == screenSaverUnlockPassword {
+			s.wakeUntil = owner.ssNow().Add(screenSaverWakePassword)
+			s.focusInput = true
+		}
 	}
 
-	owner.ssSetPresentation(true)
+	owner.syncScreenSaverTickFlag()
+	// 通知抑制独立于菜单栏展示选项，贯穿整个隐私屏保生命周期。
+	owner.ssSetNotifySuppressed(true)
+	// 穿透模式不隐藏系统菜单栏和 Dock，并允许底层窗口被黑屏遮挡时持续绘制。
+	if passthrough {
+		owner.ssSetDrawWhenOccluded(true)
+	} else {
+		owner.ssSetPresentation(true)
+	}
 	if owner.win != nil {
 		owner.installMenu()
 	}
 	owner.openScreenSaverWindows(displays)
+	owner.syncScreenSaverExcludedWindows()
 }
 
 // stopScreenSaver 幂等退出全屏隐私屏保，释放所有遮罩窗并恢复菜单、展示选项与空闲基准。
@@ -548,6 +657,9 @@ func (a *app) stopScreenSaver() {
 		return
 	}
 	s.active = false
+	s.passthrough = false
+	s.localUnlocking = false
+	s.salt, s.hash = "", ""
 	s.input = ""
 	s.inputErr = ""
 	s.focusInput = false
@@ -555,9 +667,13 @@ func (a *app) stopScreenSaver() {
 	s.displays = nil
 	s.panelDisplayID = 0
 
+	owner.syncScreenSaverTickFlag()
 	owner.closeScreenSaverWindows()
+	owner.syncScreenSaverExcludedWindows()
+	owner.ssSetDrawWhenOccluded(false)
 	owner.ssSetCursorHidden(false)
 	owner.ssSetPresentation(false)
+	owner.ssSetNotifySuppressed(false)
 	owner.resetScreenSaverIdle()
 	if owner.win != nil {
 		owner.installMenu()
@@ -605,6 +721,7 @@ func (a *app) openScreenSaverWindows(displays []screenSaverDisplay) {
 	for _, d := range displays {
 		w := owner.createShieldWindow(d)
 		if w != nil {
+			w.SetIgnoreMouseEvents(s.passthrough)
 			w.ShowInactive()
 			s.shields[d.ID] = w
 		}
@@ -614,6 +731,9 @@ func (a *app) openScreenSaverWindows(displays []screenSaverDisplay) {
 	s.panelDisplayID = target.ID
 	if s.openPanelFn != nil {
 		s.openPanelFn(target)
+		if s.setPanelPassthroughFn != nil {
+			s.setPanelPassthroughFn(s.passthrough && !s.localUnlocking)
+		}
 		return
 	}
 
@@ -655,9 +775,18 @@ func (a *app) openScreenSaverWindows(displays []screenSaverDisplay) {
 		panel.Invalidate()
 	})
 	s.panel = panel
-	panel.Show()
-	s.panelFocused = panel.IsFocused()
-	panel.Invalidate()
+	if s.passthrough {
+		// 穿透态下不抢前台焦点：纯黑样式保持隐藏，时钟样式仅静默置顶并穿透鼠标。
+		panel.SetIgnoreMouseEvents(true)
+		if s.style == screenSaverStyleClock {
+			panel.ShowInactive()
+			panel.Invalidate()
+		}
+	} else {
+		panel.Show()
+		s.panelFocused = panel.IsFocused()
+		panel.Invalidate()
+	}
 }
 
 func (a *app) closeScreenSaverWindows() {
@@ -681,7 +810,7 @@ func (a *app) closeScreenSaverWindows() {
 func (a *app) onScreenSaverShieldActivity(displayID int64, clicked bool) {
 	owner := a.windowOwner()
 	s := &owner.screenSaver
-	if !s.active {
+	if !s.active || s.passthrough {
 		return
 	}
 	if displayID != 0 && displayID != s.panelDisplayID {
@@ -744,6 +873,7 @@ func (a *app) onScreenSaverDisplaysChanged() {
 			continue
 		}
 		if w := owner.createShieldWindow(d); w != nil {
+			w.SetIgnoreMouseEvents(s.passthrough && !s.localUnlocking)
 			w.ShowInactive()
 			s.shields[d.ID] = w
 		}
@@ -757,6 +887,7 @@ func (a *app) onScreenSaverDisplaysChanged() {
 		}
 	}
 	owner.repositionScreenSaverPanel()
+	owner.syncScreenSaverExcludedWindows()
 }
 
 func (a *app) repositionScreenSaverPanel() {
@@ -771,6 +902,12 @@ func (a *app) repositionScreenSaverPanel() {
 	}
 	bounds := screenSaverPanelBounds(target.Bounds, s.clockDriftOffset())
 	s.panel.SetBounds(bounds)
+	if s.passthrough && !s.localUnlocking {
+		if s.style == screenSaverStyleClock {
+			s.panel.ShowInactive()
+		}
+		return
+	}
 	if s.panelFocused {
 		s.panel.Focus()
 	} else {
@@ -835,6 +972,267 @@ func screenSaverPanelBounds(display mygo.Rectangle, drift mygo.Point) mygo.Recta
 	x = min(max(x, display.X), display.X+max(display.Width-w, 0))
 	y = min(max(y, display.Y), display.Y+max(display.Height-h, 0))
 	return mygo.Rectangle{X: x, Y: y, Width: w, Height: h}
+}
+
+// onScreenSaverTick 由后台 1 秒定时器切回主线程调用：检查空闲自动触发、本地密码解锁超时，以及远端视图本机看桌面状态。
+func (a *app) onScreenSaverTick() {
+	owner := a.windowOwner()
+	s := &owner.screenSaver
+	owner.checkScreenSaverIdle()
+	if s.active && s.passthrough && s.localUnlocking && !owner.ssNow().Before(s.wakeUntil) {
+		s.localUnlocking = false
+		s.input = ""
+		s.inputErr = ""
+		s.focusInput = false
+		owner.syncScreenSaverTickFlag()
+		owner.applyScreenSaverShieldMouse()
+		owner.applyScreenSaverPanelMode()
+		owner.syncScreenSaverExcludedWindows()
+	}
+	if s.active && owner.ssShowingRemote() {
+		owner.probeLocalScreenSaverDeskViewer()
+	}
+}
+
+// syncScreenSaverDeskViewer 在本机看桌面观看者变化时联动切换隐私屏保穿透态：
+// 手机看桌面时电脑端保持黑屏遮挡，遮罩窗放开鼠标穿透且交还菜单栏/Dock 给采集端。
+func (a *app) syncScreenSaverDeskViewer(viewer string) {
+	owner := a.windowOwner()
+	s := &owner.screenSaver
+	if s.deskViewer == viewer {
+		return
+	}
+	s.deskViewer = viewer
+	if !s.active {
+		return
+	}
+	want := viewer != ""
+	if s.passthrough == want {
+		return
+	}
+	s.passthrough = want
+	s.localUnlocking = false
+	owner.syncScreenSaverTickFlag()
+	owner.applyScreenSaverPassthrough()
+}
+
+func (a *app) applyScreenSaverShieldMouse() {
+	owner := a.windowOwner()
+	s := &owner.screenSaver
+	ignore := s.passthrough && !s.localUnlocking
+	for _, w := range s.shields {
+		if w != nil {
+			w.SetIgnoreMouseEvents(ignore)
+		}
+	}
+}
+
+func (a *app) applyScreenSaverPassthrough() {
+	owner := a.windowOwner()
+	s := &owner.screenSaver
+	owner.applyScreenSaverShieldMouse()
+	if s.passthrough {
+		s.wakeUntil = time.Time{}
+		s.input = ""
+		s.inputErr = ""
+		s.focusInput = false
+		s.panelFocused = false
+		owner.ssSetCursorHidden(false)
+		owner.ssSetPresentation(false)
+		owner.ssSetDrawWhenOccluded(true)
+	} else {
+		owner.ssSetDrawWhenOccluded(false)
+		owner.ssSetPresentation(true)
+	}
+	owner.applyScreenSaverPanelMode()
+	owner.syncScreenSaverExcludedWindows()
+}
+
+func (a *app) applyScreenSaverPanelMode() {
+	owner := a.windowOwner()
+	s := &owner.screenSaver
+	panelPassthrough := s.passthrough && !s.localUnlocking
+	if s.setPanelPassthroughFn != nil {
+		s.setPanelPassthroughFn(panelPassthrough)
+	}
+	if s.panel == nil {
+		return
+	}
+	if panelPassthrough {
+		// 先 Hide 释放可能持有的键盘焦点，时钟样式再以不抢焦点、忽略鼠标的方式重新静默显示。
+		s.panel.Hide()
+		s.panel.SetIgnoreMouseEvents(true)
+		s.panelFocused = false
+		if s.style == screenSaverStyleClock {
+			s.panel.ShowInactive()
+			s.panel.Invalidate()
+		}
+		return
+	}
+	s.panel.SetIgnoreMouseEvents(false)
+	// 退出穿透态（手机断开）或本地按热键唤起密码框时收回键盘焦点，防止物理按键落入底层应用。
+	s.panel.Show()
+	s.panelFocused = s.panel.IsFocused()
+	s.panel.Invalidate()
+}
+
+// onLocalDaemonPid 在发现本机常驻进程 PID 变化（重启/交接）时强制重报当前屏保排除窗口集合（含空集）。
+func (a *app) onLocalDaemonPid(pid int) {
+	if pid == 0 {
+		return
+	}
+	owner := a.windowOwner()
+	s := &owner.screenSaver
+	if s.lastDaemonPid == pid {
+		return
+	}
+	prev := s.lastDaemonPid
+	s.lastDaemonPid = pid
+	if prev != 0 {
+		owner.forceSyncScreenSaverExcludedWindows()
+	}
+}
+
+// screenSaverExcludedWindows 返回当前隐私屏保遮罩窗（纯黑底窗与交互浮窗）的 CGWindowID 集合。
+func (a *app) screenSaverExcludedWindows() []uint32 {
+	owner := a.windowOwner()
+	s := &owner.screenSaver
+	s.excludeMu.Lock()
+	defer s.excludeMu.Unlock()
+	return slices.Clone(s.excludeWins)
+}
+
+func (a *app) collectScreenSaverWindowIDs() []uint32 {
+	owner := a.windowOwner()
+	s := &owner.screenSaver
+	if !s.active {
+		return nil
+	}
+	ids := make([]uint32, 0, len(s.shields)+1)
+	for _, w := range s.shields {
+		if w != nil {
+			if id := w.NativeWindowID(); id != 0 {
+				ids = append(ids, id)
+			}
+		}
+	}
+	if s.panel != nil {
+		if id := s.panel.NativeWindowID(); id != 0 {
+			ids = append(ids, id)
+		}
+	}
+	return desk.NormalizeWindowIDs(ids)
+}
+
+// syncScreenSaverExcludedWindows 把当前屏保窗口 ID 串行按序同步给本机常驻进程，确认后才去重，避免异步倒序或丢失。
+func (a *app) syncScreenSaverExcludedWindows() {
+	a.pushScreenSaverExcludedWindows(false)
+}
+
+func (a *app) forceSyncScreenSaverExcludedWindows() {
+	a.pushScreenSaverExcludedWindows(true)
+}
+
+func (a *app) pushScreenSaverExcludedWindows(force bool) {
+	owner := a.windowOwner()
+	s := &owner.screenSaver
+	ids := owner.collectScreenSaverWindowIDs()
+	s.excludeMu.Lock()
+	changed := !slices.Equal(s.excludeWins, ids)
+	if changed {
+		s.excludeWins = slices.Clone(ids)
+	}
+	if changed || force || s.excludeAcked != s.excludeVer {
+		s.excludeVer++
+	} else {
+		s.excludeMu.Unlock()
+		return
+	}
+	if s.syncExcludeFn != nil {
+		ver := s.excludeVer
+		snap := slices.Clone(s.excludeWins)
+		s.excludeMu.Unlock()
+		if err := s.syncExcludeFn(snap); err == nil {
+			s.excludeMu.Lock()
+			if s.excludeAcked < ver {
+				s.excludeAcked = ver
+			}
+			s.excludeMu.Unlock()
+		}
+		return
+	}
+	if owner.c == nil || s.excludeSending {
+		s.excludeMu.Unlock()
+		return
+	}
+	s.excludeSending = true
+	s.excludeMu.Unlock()
+	go owner.drainScreenSaverExcludedWindows()
+}
+
+func (a *app) drainScreenSaverExcludedWindows() {
+	owner := a.windowOwner()
+	s := &owner.screenSaver
+	for {
+		s.excludeMu.Lock()
+		if s.excludeAcked == s.excludeVer {
+			s.excludeSending = false
+			s.excludeMu.Unlock()
+			return
+		}
+		ver := s.excludeVer
+		snap := slices.Clone(s.excludeWins)
+		s.excludeMu.Unlock()
+
+		ctx, cancel := context.WithTimeout(context.Background(), screenSaverLocalProbeTimeout)
+		err := owner.c.Call(ctx, "desk.excludeWindows", struct {
+			Windows []uint32 `json:"windows"`
+		}{Windows: snap}, nil)
+		cancel()
+
+		s.excludeMu.Lock()
+		if err == nil {
+			if s.excludeAcked < ver {
+				s.excludeAcked = ver
+			}
+			if s.excludeAcked == s.excludeVer {
+				s.excludeSending = false
+				s.excludeMu.Unlock()
+				return
+			}
+			s.excludeMu.Unlock()
+			continue
+		}
+		// 失败时结束本次发送，保留未确认版本供下次状态刷新或常驻进程重连后重报。
+		s.excludeSending = false
+		s.excludeMu.Unlock()
+		return
+	}
+}
+
+func (a *app) probeLocalScreenSaverDeskViewer() {
+	owner := a.windowOwner()
+	s := &owner.screenSaver
+	if !s.deskProbeBusy.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer s.deskProbeBusy.Store(false)
+		ctx, cancel := context.WithTimeout(context.Background(), screenSaverLocalProbeTimeout)
+		defer cancel()
+		snap, ok := owner.probeLocalDaemonStatus(ctx)
+		owner.ssPostMain(func() {
+			if !ok {
+				// 探测不到本机常驻进程时安全退出穿透态，恢复实体屏遮罩拦截。
+				owner.syncScreenSaverDeskViewer("")
+				return
+			}
+			if snap.Pid != 0 {
+				owner.onLocalDaemonPid(snap.Pid)
+			}
+			owner.syncScreenSaverDeskViewer(snap.DeskViewer)
+		})
+	}()
 }
 
 // checkScreenSaverIdle 按本机空闲时长和自动策略决定是否自动开启屏保。
@@ -937,13 +1335,14 @@ func (a *app) probeLocalDaemonStatus(ctx context.Context) (localDaemonSnapshot, 
 		return localDaemonSnapshot{}, false
 	}
 	var st struct {
+		Pid        int          `json:"pid"`
 		DeskViewer string       `json:"deskViewer"`
 		Awake      *awakeStatus `json:"awake"`
 	}
 	if err := owner.c.Call(ctx, "daemon.status", nil, &st); err != nil {
 		return localDaemonSnapshot{}, false
 	}
-	snap := localDaemonSnapshot{DeskViewer: st.DeskViewer}
+	snap := localDaemonSnapshot{Pid: st.Pid, DeskViewer: st.DeskViewer}
 	if st.Awake != nil {
 		snap.AwakeMode = st.Awake.Mode
 		snap.HasAwake = true
@@ -991,7 +1390,11 @@ func (a *app) pressedScreenSaverKey(c *ui.Context) bool {
 func (a *app) submitScreenSaverPassword(m locales.Messages) {
 	owner := a.windowOwner()
 	s := &owner.screenSaver
-	if verifyScreenSaverPassword(s.input, owner.state.ScreenSaverPasswordSalt, owner.state.ScreenSaverPasswordHash) {
+	salt, hash := s.salt, s.hash
+	if salt == "" || hash == "" {
+		salt, hash = owner.state.ScreenSaverPasswordSalt, owner.state.ScreenSaverPasswordHash
+	}
+	if verifyScreenSaverPassword(s.input, salt, hash) {
 		owner.stopScreenSaver()
 		return
 	}
@@ -1001,7 +1404,267 @@ func (a *app) submitScreenSaverPassword(m locales.Messages) {
 	s.wakeUntil = owner.ssNow().Add(screenSaverWakePassword)
 }
 
-// buildScreenSaverPanel 绘制全局唯一的屏保交互浮窗：锁定深色主题、纯黑底、极简时钟与真焦点守卫密码框。
+// dotClockGlyphs 定义 5×7 点阵字形（Dots Engine 风格方形 LED 矩阵），支持 24h 与 12h 钟点显示。
+var dotClockGlyphs = map[rune][]string{
+	'0': {
+		".###.",
+		"#...#",
+		"#...#",
+		"#...#",
+		"#...#",
+		"#...#",
+		".###.",
+	},
+	'1': {
+		"..#..",
+		".##..",
+		"..#..",
+		"..#..",
+		"..#..",
+		"..#..",
+		".###.",
+	},
+	'2': {
+		".###.",
+		"#...#",
+		"....#",
+		"..##.",
+		".#...",
+		"#....",
+		"#####",
+	},
+	'3': {
+		".###.",
+		"#...#",
+		"....#",
+		"..##.",
+		"....#",
+		"#...#",
+		".###.",
+	},
+	'4': {
+		"...#.",
+		"..##.",
+		".#.#.",
+		"#..#.",
+		"#####",
+		"...#.",
+		"...#.",
+	},
+	'5': {
+		"#####",
+		"#....",
+		"####.",
+		"....#",
+		"....#",
+		"#...#",
+		".###.",
+	},
+	'6': {
+		".###.",
+		"#...#",
+		"#....",
+		"####.",
+		"#...#",
+		"#...#",
+		".###.",
+	},
+	'7': {
+		"#####",
+		"....#",
+		"...#.",
+		"..#..",
+		".#...",
+		".#...",
+		".#...",
+	},
+	'8': {
+		".###.",
+		"#...#",
+		"#...#",
+		".###.",
+		"#...#",
+		"#...#",
+		".###.",
+	},
+	'9': {
+		".###.",
+		"#...#",
+		"#...#",
+		".####",
+		"....#",
+		"#...#",
+		".###.",
+	},
+	':': {
+		".",
+		".",
+		"#",
+		".",
+		"#",
+		".",
+		".",
+	},
+	'A': {
+		".###.",
+		"#...#",
+		"#...#",
+		"#####",
+		"#...#",
+		"#...#",
+		"#...#",
+	},
+	'P': {
+		"####.",
+		"#...#",
+		"#...#",
+		"####.",
+		"#....",
+		"#....",
+		"#....",
+	},
+	'M': {
+		"#...#",
+		"##.##",
+		"#.#.#",
+		"#...#",
+		"#...#",
+		"#...#",
+		"#...#",
+	},
+	' ': {
+		"..",
+		"..",
+		"..",
+		"..",
+		"..",
+		"..",
+		"..",
+	},
+}
+
+// splitDotClockText 把本地化钟点文本拆为纯数字冒号串与时段文本（如中文「上午」「下午」、英文「AM」「PM」），
+// 既保留 12 小时制完整语义，又保证点阵始终按固定 8 字符宽渲染、跨整点不缩放不抖动。
+func splitDotClockText(text string) (digits, period string) {
+	var d, p strings.Builder
+	for _, r := range text {
+		if (r >= '0' && r <= '9') || r == ':' {
+			d.WriteRune(r)
+		} else if r != ' ' && r != '\u00a0' && r != '\u202f' {
+			p.WriteRune(r)
+		}
+	}
+	return d.String(), strings.TrimSpace(p.String())
+}
+
+// buildDotClockMatrix 把纯数字冒号钟点展开为固定 41×9（对应 HH:MM:SS + 1 圈暗底边框）的布尔点阵（行优先）。
+// 12 小时制 1 位数小时（如 9:59:59）在固定 41 列矩阵中居中排布，跳到 10:00:00 时外框与点距零变化。
+func buildDotClockMatrix(text string) (cols, rows int, lit []bool) {
+	const (
+		glyphRows = 7
+		pad       = 1
+		gap       = 1
+		// 固定 6 个 5 列数字 + 2 个 1 列冒号 + 7 个 1 列间隙 + 左右各 1 列边框 = 41 列
+		fixedCols = 41
+	)
+	digits, _ := splitDotClockText(text)
+	var glyphs [][]string
+	for _, r := range digits {
+		if g, ok := dotClockGlyphs[r]; ok {
+			glyphs = append(glyphs, g)
+		}
+	}
+	if len(glyphs) == 0 {
+		return 0, 0, nil
+	}
+	contentCols := 0
+	for i, g := range glyphs {
+		if i > 0 {
+			contentCols += gap
+		}
+		contentCols += len(g[0])
+	}
+	cols = max(fixedCols, contentCols+pad*2)
+	rows = glyphRows + pad*2
+	lit = make([]bool, cols*rows)
+	x := (cols - contentCols) / 2
+	for i, g := range glyphs {
+		if i > 0 {
+			x += gap
+		}
+		for row, line := range g {
+			for col := 0; col < len(line); col++ {
+				if line[col] == '#' {
+					lit[(pad+row)*cols+(x+col)] = true
+				}
+			}
+		}
+		x += len(g[0])
+	}
+	return cols, rows, lit
+}
+
+// paintDotClock 绘制 Dots Engine 风格点阵时钟：外圈暗底网格 + 柔和微光方形点阵，尺寸固定且按秒缓存防抖动。
+func (a *app) paintDotClock(c *ui.Context, timeText string) {
+	s := &a.windowOwner().screenSaver
+	if s.dotCacheText != timeText || len(s.dotCacheLit) == 0 {
+		s.dotCacheCols, s.dotCacheRows, s.dotCacheLit = buildDotClockMatrix(timeText)
+		s.dotCacheText = timeText
+	}
+	cols, rows, lit := s.dotCacheCols, s.dotCacheRows, s.dotCacheLit
+	if cols == 0 || rows == 0 {
+		return
+	}
+	_, period := splitDotClockText(timeText)
+	pitch := screenSaverDotPitch()
+	dot := screenSaverDotSize()
+	radius := screenSaverDotRadius()
+	glowBlur := screenSaverDotGlowBlur()
+	maxW := screenSaverPanelWidth() - 40
+	rawW := float32(cols-1)*pitch + dot
+	if rawW > maxW && rawW > 0 {
+		scale := maxW / rawW
+		pitch *= scale
+		dot *= scale
+		radius *= scale
+		glowBlur *= scale
+	}
+	w := float32(cols-1)*pitch + dot
+	h := float32(rows-1)*pitch + dot
+
+	ui.Column(c.Key("ss-clock-wrap")).AlignItems(ui.Center).Gap(4).Children(func() {
+		if period != "" {
+			ui.Text(c.Key("ss-clock-period"), period).
+				FontSize(fsSmall).
+				TextColor(screenSaverHintFg).
+				SingleLine()
+		}
+		ui.Box(c.Key("ss-clock")).
+			Size(w, h).Shrink(0).
+			Label(timeText).
+			Draw(func(p *ui.Painter, r ui.Rect) {
+				for row := range rows {
+					y := r.Y + float32(row)*pitch
+					for col := range cols {
+						cell := ui.Rect{
+							X: r.X + float32(col)*pitch,
+							Y: y,
+							W: dot,
+							H: dot,
+						}
+						if lit[row*cols+col] {
+							paintScreenSaverDotGlow(p, cell, radius, glowBlur)
+							p.Fill(cell, screenSaverDotOn, radius)
+						} else {
+							p.Fill(cell, screenSaverDotOff, radius)
+						}
+					}
+				}
+			})
+	})
+}
+
+// buildScreenSaverPanel 绘制全局唯一的屏保交互浮窗：锁定深色主题、纯黑底、点阵时钟与固定槽位防抖动交互区。
 func (a *app) buildScreenSaverPanel(c *ui.Context) {
 	owner := a.windowOwner()
 	s := &owner.screenSaver
@@ -1013,7 +1676,7 @@ func (a *app) buildScreenSaverPanel(c *ui.Context) {
 		Grow(1).Shrink(1).
 		Background(black).
 		AlignItems(ui.Center).Justify(ui.Center).
-		Gap(16).Padding(20)
+		Gap(screenSaverSlotGap()).Padding(20)
 
 	if !s.active {
 		return
@@ -1045,155 +1708,175 @@ func (a *app) buildScreenSaverPanel(c *ui.Context) {
 			s.input = ""
 			s.inputErr = ""
 		}
-		owner.ssSetCursorHidden(true)
+		if s.passthrough {
+			if s.localUnlocking {
+				s.localUnlocking = false
+				owner.ssPostMain(func() {
+					if s.active && s.passthrough && !s.localUnlocking {
+						owner.syncScreenSaverTickFlag()
+						owner.applyScreenSaverShieldMouse()
+						owner.applyScreenSaverPanelMode()
+						owner.syncScreenSaverExcludedWindows()
+					}
+				})
+			}
+		} else {
+			owner.ssSetCursorHidden(true)
+		}
 	}
 
 	if s.style == screenSaverStyleClock {
 		curMin := now.Unix() / 60
 		if s.lastClockMinute != 0 && curMin != s.lastClockMinute {
 			s.lastClockMinute = curMin
-			owner.advanceScreenSaverClock()
+			// 仅在静默未唤醒时微移防烧屏，避免输入密码或点击解锁瞬间窗口跳动。
+			if !awake {
+				owner.advanceScreenSaverClock()
+			}
 		} else if s.lastClockMinute == 0 {
 			s.lastClockMinute = curMin
 		}
-		nextMin := now.Truncate(time.Minute).Add(time.Minute)
-		c.After(max(nextMin.Sub(now), time.Second))
+		nextSec := now.Truncate(time.Second).Add(time.Second)
+		c.After(max(nextSec.Sub(now), 50*time.Millisecond))
 	}
 
+	// 固定上下双槽高度，确保唤醒、切换焦点、输入密码与报错时时钟及输入框像素坐标全程不抖动。
 	root.Children(func() {
-		if s.style == screenSaverStyleClock {
-			ui.Text(c.Key("ss-clock"), m.AppTime(now)).
-				FontSize(fsScreenSaverClock()).
-				FontWeight(fwClock).
-				FontFeatures("tnum").
-				TextColor(screenSaverClockFg).
-				SingleLine()
-		}
-		if !awake {
-			return
-		}
-		if s.unlock == screenSaverUnlockShortcut {
-			ui.Column(c.Key("ss-shortcut-box")).AlignItems(ui.Center).Gap(12).Children(func() {
-				if s.style != screenSaverStyleClock {
-					ui.Icon(c.Key("ss-lock-icon"), iconLock).FontSize(screenSaverLockIcon()).TextColor(screenSaverHintFg)
+		ui.Column(c.Key("ss-top-slot")).
+			Height(screenSaverTopSlotHeight()).Shrink(0).
+			AlignItems(ui.Center).Justify(ui.End).
+			Children(func() {
+				if s.style == screenSaverStyleClock {
+					owner.paintDotClock(c, m.AppTimeSeconds(now))
+				} else if awake {
+					ui.Icon(c.Key("ss-lock-icon"), iconLock).FontSize(screenSaverLockIcon()).TextColor(screenSaverHintFg).Margin(0, 0, 8, 0)
 				}
-				// 快捷键模式下提供极简暗色胶囊本地解锁按钮：若外部软件静默截走 Carbon 全局热键仍可可靠退出。
-				btnH := sz(30)
-				btn := ui.ButtonBase(c.Key("ss-local-unlock")).
-					Height(btnH).Padding(0, 20).Radius(full(btnH)).
-					Border(hairline, screenSaverPillBorder).
-					Label(m.ScreenSaverUnlockAction())
-				bg := screenSaverPillBg
-				if btn.Hovered() {
-					bg = screenSaverPillHoverBg
-				}
-				btn.Background(btn.AnimateColor("bg", bg, hover))
-				btn.Children(func() {
-					ui.Text(c, m.ScreenSaverUnlockAction()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(screenSaverClockFg).SingleLine()
-				})
-				if btn.Clicked() {
-					owner.stopScreenSaver()
-				}
-				ui.Text(c.Key("ss-shortcut-hint"), m.ScreenSaverUnlockHint(owner.screenSaverShortcutLabel())).
-					FontSize(fsSmall).
-					TextColor(screenSaverHintFg).
-					SingleLine()
 			})
-			return
-		}
 
-		// 密码解锁模式：仅在浮窗持有键盘焦点且应用活跃时渲染输入框，降低失焦盲打把密码输入到底层应用的风险。
-		hasFocus := s.panelFocused && owner.ssAppActive()
-		if !hasFocus {
-			ui.Column(c.Key("ss-focus-box")).AlignItems(ui.Center).Gap(8).Children(func() {
-				if s.style != screenSaverStyleClock {
-					ui.Icon(c.Key("ss-lock-icon"), iconLock).FontSize(screenSaverLockIcon()).TextColor(screenSaverHintFg)
+		ui.Column(c.Key("ss-action-slot")).
+			Height(screenSaverActionSlotHeight()).Shrink(0).
+			AlignItems(ui.Center).Justify(ui.Start).
+			Children(func() {
+				if !awake {
+					return
 				}
-				hint := m.ScreenSaverUnlockClickOnlyHint()
-				if keys := owner.keyText("screenSaver"); keys != "" {
-					hint = m.ScreenSaverUnlockClickHint(keys)
-				}
-				ui.Text(c.Key("ss-focus-hint"), hint).
-					FontSize(fsSmall).
-					TextColor(screenSaverHintFg).
-					SingleLine()
-			})
-			return
-		}
-
-		// 无外层套框的单层胶囊密码槽（对标 macOS 锁屏），右下内置圆形提交箭头按钮，底部预留固定行高错误位避免抖动。
-		ui.Column(c.Key("ss-password-area")).AlignItems(ui.Center).Gap(8).Children(func() {
-			if s.style != screenSaverStyleClock {
-				ui.Icon(c.Key("ss-lock-icon"), iconLock).FontSize(screenSaverLockIcon()).TextColor(screenSaverHintFg).Margin(0, 0, 4, 0)
-			}
-			pillH := screenSaverPillHeight()
-			pill := ui.Row(c.Key("ss-password-pill")).
-				Width(screenSaverInputWidth()).Height(pillH).
-				Padding(0, 6, 0, 16).Gap(6).
-				Radius(full(pillH)).
-				Background(screenSaverPillBg).
-				AlignItems(ui.Center)
-			var in ui.Element
-			pill.Children(func() {
-				in = ui.TextInputBase(c.Key("ss-password-input"), &s.input).
-					Placeholder(m.ScreenSaverPasswordPlaceholder()).
-					Label(m.ScreenSaverPasswordPlaceholder()).
-					FontSize(fsBody).
-					Password().InputMethod(false).
-					Grow(1).Shrink(1).MinWidth(0)
-				if s.focusInput {
-					in.Focus()
-					s.focusInput = false
-				}
-				if in.Changed() {
-					s.inputErr = ""
-					s.wakeUntil = owner.ssNow().Add(screenSaverWakePassword)
-				}
-				if in.Submitted() {
-					owner.submitScreenSaverPassword(m)
+				if s.unlock == screenSaverUnlockShortcut {
+					ui.Column(c.Key("ss-shortcut-box")).AlignItems(ui.Center).Gap(12).Children(func() {
+						// 快捷键模式下提供极简暗色胶囊本地解锁按钮：若外部软件静默截走 Carbon 全局热键仍可可靠退出。
+						btnH := sz(30)
+						btn := ui.ButtonBase(c.Key("ss-local-unlock")).
+							Height(btnH).Padding(0, 20).Radius(full(btnH)).
+							Border(hairline, screenSaverPillBorder).
+							Label(m.ScreenSaverUnlockAction())
+						bg := screenSaverPillBg
+						if btn.Hovered() {
+							bg = screenSaverPillHoverBg
+						}
+						btn.Background(btn.AnimateColor("bg", bg, hover))
+						btn.Children(func() {
+							ui.Text(c, m.ScreenSaverUnlockAction()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(screenSaverClockFg).SingleLine()
+						})
+						if btn.Clicked() {
+							owner.stopScreenSaver()
+						}
+						ui.Text(c.Key("ss-shortcut-hint"), m.ScreenSaverUnlockHint(owner.screenSaverShortcutLabel())).
+							FontSize(fsSmall).
+							TextColor(screenSaverHintFg).
+							SingleLine()
+					})
+					return
 				}
 
-				// 右侧提交按钮：空输入时为透明底弱箭头，有输入时亮起为柔和银白圆钮。
-				box := screenSaverSubmitBox()
-				ready := s.input != ""
-				sub := ui.ButtonBase(c.Key("ss-password-submit")).
-					Size(box, box).Shrink(0).
-					Radius(full(box)).
-					AlignItems(ui.Center).Justify(ui.Center).
-					Label(m.ScreenSaverUnlockAction())
-				subBg, subFg := ui.Transparent, screenSaverHintFg
-				if ready {
-					subBg, subFg = screenSaverSubmitReadyBg, black
-					if sub.Hovered() {
-						subBg = screenSaverSubmitHoverBg
+				// 密码解锁模式：仅在浮窗持有键盘焦点且应用活跃时渲染输入框，降低失焦盲打把密码输入到底层应用的风险。
+				hasFocus := s.panelFocused && owner.ssAppActive()
+				if !hasFocus {
+					ui.Row(c.Key("ss-focus-box")).
+						Height(screenSaverPillHeight()).
+						AlignItems(ui.Center).Justify(ui.Center).
+						Children(func() {
+							hint := m.ScreenSaverUnlockClickOnlyHint()
+							if keys := owner.keyText("screenSaver"); keys != "" {
+								hint = m.ScreenSaverUnlockClickHint(keys)
+							}
+							ui.Text(c.Key("ss-focus-hint"), hint).
+								FontSize(fsSmall).
+								TextColor(screenSaverHintFg).
+								SingleLine()
+						})
+					return
+				}
+
+				// 无外层套框的单层胶囊密码槽（对标 macOS 锁屏），右下内置圆形提交箭头按钮，底部预留固定行高错误位避免抖动。
+				ui.Column(c.Key("ss-password-area")).AlignItems(ui.Center).Gap(8).Children(func() {
+					pillH := screenSaverPillHeight()
+					pill := ui.Row(c.Key("ss-password-pill")).
+						Width(screenSaverInputWidth()).Height(pillH).
+						Padding(0, 6, 0, 16).Gap(6).
+						Radius(full(pillH)).
+						Background(screenSaverPillBg).
+						AlignItems(ui.Center)
+					var in ui.Element
+					pill.Children(func() {
+						in = ui.TextInputBase(c.Key("ss-password-input"), &s.input).
+							Placeholder(m.ScreenSaverPasswordPlaceholder()).
+							Label(m.ScreenSaverPasswordPlaceholder()).
+							FontSize(fsBody).
+							Password().InputMethod(false).
+							Grow(1).Shrink(1).MinWidth(0)
+						if s.focusInput {
+							in.Focus()
+							s.focusInput = false
+						}
+						if in.Changed() {
+							s.inputErr = ""
+							s.wakeUntil = owner.ssNow().Add(screenSaverWakePassword)
+						}
+						if in.Submitted() {
+							owner.submitScreenSaverPassword(m)
+						}
+
+						// 右侧提交按钮：空输入时为透明底弱箭头，有输入时亮起为柔和银白圆钮。
+						box := screenSaverSubmitBox()
+						ready := s.input != ""
+						sub := ui.ButtonBase(c.Key("ss-password-submit")).
+							Size(box, box).Shrink(0).
+							Radius(full(box)).
+							AlignItems(ui.Center).Justify(ui.Center).
+							Label(m.ScreenSaverUnlockAction())
+						subBg, subFg := ui.Transparent, screenSaverHintFg
+						if ready {
+							subBg, subFg = screenSaverSubmitReadyBg, black
+							if sub.Hovered() {
+								subBg = screenSaverSubmitHoverBg
+							}
+						}
+						sub.Background(subBg)
+						sub.Children(func() {
+							ui.Icon(c, iconArrowRight).FontSize(fsSmall).TextColor(subFg)
+						})
+						if ready && sub.Clicked() {
+							owner.submitScreenSaverPassword(m)
+						}
+					})
+					border := screenSaverPillBorder
+					switch {
+					case s.inputErr != "":
+						border = screenSaverErrBorder
+					case in.Focused():
+						border = screenSaverPillFocusBorder
 					}
-				}
-				sub.Background(subBg)
-				sub.Children(func() {
-					ui.Icon(c, iconArrowRight).FontSize(fsSmall).TextColor(subFg)
-				})
-				if ready && sub.Clicked() {
-					owner.submitScreenSaverPassword(m)
-				}
-			})
-			border := screenSaverPillBorder
-			switch {
-			case s.inputErr != "":
-				border = screenSaverErrBorder
-			case in.Focused():
-				border = screenSaverPillFocusBorder
-			}
-			pill.Border(hairline, border)
+					pill.Border(hairline, border)
 
-			ui.Row(c.Key("ss-password-status")).Height(screenSaverHintHeight()).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-				if s.inputErr != "" {
-					ui.Text(c.Key("ss-password-err"), s.inputErr).
-						FontSize(fsSmall).
-						TextColor(screenSaverErrFg).
-						SingleLine()
-				}
+					ui.Row(c.Key("ss-password-status")).Height(screenSaverHintHeight()).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+						if s.inputErr != "" {
+							ui.Text(c.Key("ss-password-err"), s.inputErr).
+								FontSize(fsSmall).
+								TextColor(screenSaverErrFg).
+								SingleLine()
+						}
+					})
+				})
 			})
-		})
 	})
 }
 

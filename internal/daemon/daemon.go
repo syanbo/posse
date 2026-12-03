@@ -877,6 +877,7 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("server.autostart.status", d.serverAutostartStatus)
 	srv.Handle("server.autostart.set", d.serverAutostartSet)
 	srv.Handle("desk.stop", d.deskStop)
+	srv.Handle("desk.excludeWindows", d.deskSetExcludeWindows)
 	srv.Handle("daemon.handoff", func(ctx context.Context, raw json.RawMessage) (any, error) {
 		return d.daemonHandoff(ctx, raw, stop)
 	})

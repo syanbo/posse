@@ -3,6 +3,7 @@ package desk
 import (
 	"bytes"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -87,6 +88,8 @@ func TestControlRoundTrip(t *testing.T) {
 		{Kind: CtrlWindow, Window: 4242},
 		{Kind: CtrlAckFrame, Frame: 0x123456789abcdef0},
 		{Kind: CtrlLTRRefresh},
+		{Kind: CtrlExcludeWindows, Windows: []uint32{900, 100, 900, 0}},
+		{Kind: CtrlExcludeWindows},
 	}
 	for _, c := range controls {
 		if err := WriteControl(&buf, c); err != nil {
@@ -102,7 +105,8 @@ func TestControlRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.Kind != want.Kind || got.Bitrate != want.Bitrate || got.Display != want.Display || got.FPS != want.FPS || got.Window != want.Window || got.Frame != want.Frame || len(got.Events) != len(want.Events) {
+		wantWins := NormalizeWindowIDs(want.Windows)
+		if got.Kind != want.Kind || got.Bitrate != want.Bitrate || got.Display != want.Display || got.FPS != want.FPS || got.Window != want.Window || got.Frame != want.Frame || len(got.Events) != len(want.Events) || !slices.Equal(got.Windows, wantWins) {
 			t.Fatalf("control = %+v, want %+v", got, want)
 		}
 	}
@@ -144,6 +148,18 @@ func TestBadControlNamesItsKind(t *testing.T) {
 	buf.Write([]byte{2, 0, 0, 0, CtrlFPS, 9})
 	if _, err := ReadControl(&buf); err == nil || !strings.Contains(err.Error(), "control 6") {
 		t.Fatalf("err = %v", err)
+	}
+	buf.Reset()
+	buf.Write([]byte{3, 0, 0, 0, CtrlExcludeWindows, 1, 2})
+	if _, err := ReadControl(&buf); err == nil || !strings.Contains(err.Error(), "control 13") {
+		t.Fatalf("err = %v", err)
+	}
+	tooMany := make([]uint32, MaxExcludeWindows+1)
+	for i := range tooMany {
+		tooMany[i] = uint32(i + 1)
+	}
+	if err := WriteControl(&buf, Control{Kind: CtrlExcludeWindows, Windows: tooMany}); err == nil {
+		t.Fatal("expected WriteControl to reject > MaxExcludeWindows")
 	}
 }
 

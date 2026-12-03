@@ -15,27 +15,28 @@ import (
 
 func init() {
 	commands = append(commands,
-		command{"desk helper", "Capture the main display and write encoded frames to stdout", "[--seconds N] [--codec hevc|h264] [--long-edge N] [--resolution 0|720|1080|1440] [--bench] [--probe] [--mov FILE] [--exclude-app BUNDLE_ID] [--display ID] [--selftest] [--input-test] [--quiet]", cmdDeskHelper},
-		command{"desk spawn", "Run the desktop helper as its own responsible process", "[--seconds N] [--codec hevc|h264] [--long-edge N] [--resolution 0|720|1080|1440] [--bench] [--probe] [--mov FILE] [--exclude-app BUNDLE_ID] [--input-test]", cmdDeskSpawn},
-		command{"desk cast", "Send the desktop helper to a UDP receiver", "[--addr HOST:PORT] [--seconds N] [--codec hevc|h264] [--long-edge N] [--resolution 0|720|1080|1440] [--exclude-app BUNDLE_ID]", cmdDeskCast},
+		command{"desk helper", "Capture the main display and write encoded frames to stdout", "[--seconds N] [--codec hevc|h264] [--long-edge N] [--resolution 0|720|1080|1440] [--bench] [--probe] [--mov FILE] [--exclude-app BUNDLE_ID] [--exclude-window ID] [--display ID] [--selftest] [--input-test] [--quiet]", cmdDeskHelper},
+		command{"desk spawn", "Run the desktop helper as its own responsible process", "[--seconds N] [--codec hevc|h264] [--long-edge N] [--resolution 0|720|1080|1440] [--bench] [--probe] [--mov FILE] [--exclude-app BUNDLE_ID] [--exclude-window ID] [--input-test]", cmdDeskSpawn},
+		command{"desk cast", "Send the desktop helper to a UDP receiver", "[--addr HOST:PORT] [--seconds N] [--codec hevc|h264] [--long-edge N] [--resolution 0|720|1080|1440] [--exclude-app BUNDLE_ID] [--exclude-window ID]", cmdDeskCast},
 	)
 }
 
 // deskOpts 是 desk helper、spawn、cast 共用的参数。
 type deskOpts struct {
-	seconds    int
-	codec      string
-	bench      bool
-	probe      bool
-	mov        string
-	selfTest   bool
-	inputTest  bool
-	quiet      bool
-	addr       string
-	resolution int
-	longEdge   int
-	exclude    []string
-	display    uint
+	seconds        int
+	codec          string
+	bench          bool
+	probe          bool
+	mov            string
+	selfTest       bool
+	inputTest      bool
+	quiet          bool
+	addr           string
+	resolution     int
+	longEdge       int
+	exclude        []string
+	excludeWindows []uint32
+	display        uint
 }
 
 func deskFlags(args []string) (deskOpts, error) {
@@ -56,6 +57,8 @@ func deskFlags(args []string) (deskOpts, error) {
 	fs.UintVar(&o.display, "display", 0, "")
 	var ex multiFlag
 	fs.Var(&ex, "exclude-app", "")
+	var exWin multiFlag
+	fs.Var(&exWin, "exclude-window", "")
 	if _, err := parse(fs, args); err != nil {
 		return o, err
 	}
@@ -70,7 +73,15 @@ func deskFlags(args []string) (deskOpts, error) {
 			return o, fmt.Errorf("--exclude-app needs a bundle id")
 		}
 	}
+	for _, raw := range exWin {
+		v, err := strconv.ParseUint(raw, 10, 32)
+		if err != nil || v == 0 {
+			return o, fmt.Errorf("--exclude-window needs a positive window id")
+		}
+		o.excludeWindows = append(o.excludeWindows, uint32(v))
+	}
 	o.exclude = ex
+	o.excludeWindows = desk.NormalizeWindowIDs(o.excludeWindows)
 	return o, nil
 }
 
@@ -104,6 +115,9 @@ func (o deskOpts) helperArgs() []string {
 	for _, id := range o.exclude {
 		args = append(args, "--exclude-app", id)
 	}
+	for _, id := range o.excludeWindows {
+		args = append(args, "--exclude-window", strconv.FormatUint(uint64(id), 10))
+	}
 	if o.display > 0 {
 		args = append(args, "--display", strconv.FormatUint(uint64(o.display), 10))
 	}
@@ -115,7 +129,7 @@ func cmdDeskHelper(_ *env, args []string) error {
 	if err != nil {
 		return err
 	}
-	return desk.Run(desk.Options{Seconds: o.seconds, Codec: o.codec, Bench: o.bench, Probe: o.probe, Mov: o.mov, SelfTest: o.selfTest, InputTest: o.inputTest, Quiet: o.quiet, LongEdge: o.longEdge, Resolution: desk.PinnedResolution(int64(o.resolution)), Exclude: o.exclude, Display: uint32(o.display)})
+	return desk.Run(desk.Options{Seconds: o.seconds, Codec: o.codec, Bench: o.bench, Probe: o.probe, Mov: o.mov, SelfTest: o.selfTest, InputTest: o.inputTest, Quiet: o.quiet, LongEdge: o.longEdge, Resolution: desk.PinnedResolution(int64(o.resolution)), Exclude: o.exclude, ExcludeWindows: o.excludeWindows, Display: uint32(o.display)})
 }
 
 func cmdDeskSpawn(_ *env, args []string) error {

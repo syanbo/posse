@@ -59,6 +59,11 @@ type deskState struct {
 	viewer  string // 正在看的手机名字，空是没人在看
 	stopped bool   // 是桌面手机页点了停止
 	cancel  context.CancelFunc
+	control io.Writer // 正在观看时的加锁控制管道，用于热更新排除窗口
+	// excludeWindows 是本机隐私屏保等需在整屏采集时排除的 CGWindowID，跨重启保留至窗口清除。
+	excludeWindows []uint32
+	excludeSeq     uint64
+	excludeWriteMu sync.Mutex // 串行按序向 control 下发最新排除列表，防并发倒序
 	// 最近一次知道的缺失授权：screen（屏幕录制）、accessibility（辅助功能）。只有看过一次才知道。
 	missing []string
 }
@@ -116,8 +121,20 @@ func (d *Daemon) deskLaunch(ctx context.Context, req mobile.DeskRequest, codec s
 	}
 	var resolution atomic.Uint32
 	resolution.Store(desk.PinnedResolution(int64(req.Resolution)))
+	var lastSpawnMu sync.Mutex
+	var lastSpawnExclude []uint32
 	spawn := func(display uint32) (deskProc, []byte, byte, error) {
-		proc, head, status, err := deskSpawnFirst(append(deskSpawnArgs(args, display), "--resolution", strconv.Itoa(int(resolution.Load()))))
+		exWins := d.deskExcludeWindows()
+		spawnArgs := append(deskSpawnArgs(args, display), "--resolution", strconv.Itoa(int(resolution.Load())))
+		for _, id := range exWins {
+			spawnArgs = append(spawnArgs, "--exclude-window", strconv.FormatUint(uint64(id), 10))
+		}
+		proc, head, status, err := deskSpawnFirst(spawnArgs)
+		if err == nil {
+			lastSpawnMu.Lock()
+			lastSpawnExclude = exWins
+			lastSpawnMu.Unlock()
+		}
 		if status != 0 {
 			d.deskNoteStatus(status)
 		}
@@ -172,8 +189,32 @@ func (d *Daemon) deskLaunch(ctx context.Context, req mobile.DeskRequest, codec s
 	done := make(chan error, 1)
 	frames, out := io.Pipe()
 	helper := newDeskHelper(spawn, proc, req.Display, out)
-	go helper.run()
 	control := desk.LockWriter(helper)
+	// 子进程意外重启后在切换到新管道前立即重放当前最新的排除窗口集合，避免重启空档采到黑屏。
+	helper.onRestart = func(w io.Writer) error {
+		cur := d.deskExcludeWindows()
+		lastSpawnMu.Lock()
+		same := slices.Equal(cur, lastSpawnExclude)
+		lastSpawnMu.Unlock()
+		if same {
+			return nil
+		}
+		return desk.WriteControl(w, desk.Control{Kind: desk.CtrlExcludeWindows, Windows: cur})
+	}
+	// 注册控制管道并补齐子进程拉起空档内变化的排除窗口集合，串行按序写入避免倒序。
+	d.desk.excludeWriteMu.Lock()
+	d.desk.mu.Lock()
+	d.desk.control = control
+	curExclude := slices.Clone(d.desk.excludeWindows)
+	d.desk.mu.Unlock()
+	lastSpawnMu.Lock()
+	initExclude := slices.Clone(lastSpawnExclude)
+	lastSpawnMu.Unlock()
+	if !slices.Equal(curExclude, initExclude) {
+		_ = desk.WriteControl(control, desk.Control{Kind: desk.CtrlExcludeWindows, Windows: curExclude})
+	}
+	d.desk.excludeWriteMu.Unlock()
+	go helper.run()
 	// 子进程回的窗口列表；一次只问一个，问的人等不到就不要了
 	windows := make(chan []byte, 1)
 	var wmu sync.Mutex
@@ -232,7 +273,7 @@ func (d *Daemon) deskLaunch(ctx context.Context, req mobile.DeskRequest, codec s
 		d.deskAwake(false)
 		d.desk.mu.Lock()
 		byUser := d.desk.stopped
-		d.desk.viewer, d.desk.cancel, d.desk.stopped = "", nil, false
+		d.desk.viewer, d.desk.cancel, d.desk.control, d.desk.stopped = "", nil, nil, false
 		d.desk.mu.Unlock()
 		reason := deskEndReason(serveErr, byUser, ctx.Err() != nil)
 		log.Printf("desk: %s stopped: %s (%v)", req.Device, reason, serveErr)
@@ -425,10 +466,14 @@ func (d *Daemon) deskAwake(on bool) {
 	d.refreshAwake()
 }
 
-// deskStatus 给 daemon.status：谁在看，缺哪几项授权。
+// deskStatus 给 daemon.status：谁在看，缺哪几项授权。仅在采集真正就绪后才对外报告 viewer，
+// 避免申请录屏权限或启动失败空档被误判为正在看桌面。
 func (d *Daemon) deskStatus() (viewer string, missing []string) {
 	d.desk.mu.Lock()
 	defer d.desk.mu.Unlock()
+	if d.desk.cancel == nil {
+		return "", slices.Clone(d.desk.missing)
+	}
 	return d.desk.viewer, slices.Clone(d.desk.missing)
 }
 
@@ -445,6 +490,55 @@ func (d *Daemon) deskStop(ctx context.Context, _ json.RawMessage) (any, error) {
 	}
 	cancel()
 	return map[string]bool{"stopped": true}, nil
+}
+
+// deskExcludeWindows 返回当前整屏采集需排除的窗口 ID 副本。
+func (d *Daemon) deskExcludeWindows() []uint32 {
+	d.desk.mu.Lock()
+	defer d.desk.mu.Unlock()
+	return slices.Clone(d.desk.excludeWindows)
+}
+
+// deskUpdateExcludeWindows 更新需排除的窗口 ID；若正在看桌面，串行按最新版本向控制管道热更新。
+func (d *Daemon) deskUpdateExcludeWindows(ids []uint32) {
+	norm := desk.NormalizeWindowIDs(ids)
+	d.desk.mu.Lock()
+	if slices.Equal(d.desk.excludeWindows, norm) {
+		d.desk.mu.Unlock()
+		return
+	}
+	d.desk.excludeWindows = norm
+	d.desk.excludeSeq++
+	d.desk.mu.Unlock()
+
+	d.desk.excludeWriteMu.Lock()
+	defer d.desk.excludeWriteMu.Unlock()
+	d.desk.mu.Lock()
+	ctrl := d.desk.control
+	latest := slices.Clone(d.desk.excludeWindows)
+	d.desk.mu.Unlock()
+	if ctrl != nil {
+		_ = desk.WriteControl(ctrl, desk.Control{Kind: desk.CtrlExcludeWindows, Windows: latest})
+	}
+}
+
+// deskSetExcludeWindows 接收本机窗口上报的屏保遮罩窗口 ID 列表（拒绝经 desktop.call 转发的远端调用）。
+func (d *Daemon) deskSetExcludeWindows(ctx context.Context, raw json.RawMessage) (any, error) {
+	if isDesktopRequest(ctx) {
+		return nil, rpc.Errorf(rpc.CodePermissionDenied, "desk.excludeWindows is local-only")
+	}
+	var p struct {
+		Windows []uint32 `json:"windows"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	norm := desk.NormalizeWindowIDs(p.Windows)
+	if len(norm) > desk.MaxExcludeWindows {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "too many excluded windows (max %d)", desk.MaxExcludeWindows)
+	}
+	d.deskUpdateExcludeWindows(norm)
+	return map[string]bool{"ok": true}, nil
 }
 
 // deskRelay 读 $POSSE_HOME/desk.json 里的中转设置（地址和登记用的密钥）。没有就是不用中转：

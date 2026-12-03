@@ -96,6 +96,8 @@ type macAPI struct {
 	sendObj        func(objc.ID, objc.SEL, objc.ID) objc.ID
 	// updateConfig 是 -[SCStream updateConfiguration:completionHandler:]，运行中改帧率
 	updateConfig func(objc.ID, objc.SEL, objc.ID, uintptr)
+	// updateFilter 是 -[SCStream updateContentFilter:completionHandler:]，运行中热更新排除窗口
+	updateFilter func(objc.ID, objc.SEL, objc.ID, uintptr)
 	// doubleVal 是返回 double 的无参消息（doubleValue），sendInt 是带一个整数参数、返回对象的消息
 	doubleVal func(objc.ID, objc.SEL) float64
 	sendInt   func(objc.ID, objc.SEL, int) objc.ID
@@ -241,6 +243,7 @@ func loadMac() (*macAPI, error) {
 	bind(&m.urlAsset, msg)
 	bind(&m.sendObj, msg)
 	bind(&m.updateConfig, msg)
+	bind(&m.updateFilter, msg)
 	bind(&m.doubleVal, msg)
 	bind(&m.sendInt, msg)
 

@@ -213,15 +213,16 @@ const (
 	CtrlKeyframe byte = 1
 	CtrlBitrate  byte = 2
 	// 3 以前是停止（CtrlStop），父进程从来不发、子进程靠控制管道关闭停下：别再挪作他用
-	CtrlInput      byte = 4
-	CtrlDisplay    byte = 5
-	CtrlFPS        byte = 6
-	CtrlScale      byte = 7  // 画面长边除以几：1 原样，2 减半（码率低到 15 帧及以下时，关键帧小得多）
-	CtrlWindows    byte = 8  // 要窗口列表，子进程回一帧 KindWindows
-	CtrlWindow     byte = 9  // 只看这个窗口（CGWindowID）；CtrlDisplay 回到整块屏
-	CtrlResolution byte = 10 // 清晰度和自动缩放一起更新，避免中间档位重建
-	CtrlAckFrame   byte = 11 // 负载 8 字节小端 uint64：手机连续无损送解的最大帧号
-	CtrlLTRRefresh byte = 12 // 请求优先用已确认 LTR 编无花屏恢复帧，无可用 LTR 时回退强制 IDR
+	CtrlInput          byte = 4
+	CtrlDisplay        byte = 5
+	CtrlFPS            byte = 6
+	CtrlScale          byte = 7  // 画面长边除以几：1 原样，2 减半（码率低到 15 帧及以下时，关键帧小得多）
+	CtrlWindows        byte = 8  // 要窗口列表，子进程回一帧 KindWindows
+	CtrlWindow         byte = 9  // 只看这个窗口（CGWindowID）；CtrlDisplay 回到整块屏
+	CtrlResolution     byte = 10 // 清晰度和自动缩放一起更新，避免中间档位重建
+	CtrlAckFrame       byte = 11 // 负载 8 字节小端 uint64：手机连续无损送解的最大帧号
+	CtrlLTRRefresh     byte = 12 // 请求优先用已确认 LTR 编无花屏恢复帧，无可用 LTR 时回退强制 IDR
+	CtrlExcludeWindows byte = 13 // 负载 N 个小端 uint32：整屏采集时排除的 CGWindowID（如隐私屏保遮罩窗）
 )
 
 // Control 是父进程写给子进程的一条控制。码率只在 CtrlBitrate 时有意义，单位是比特每秒。
@@ -229,6 +230,7 @@ const (
 // FPS 只在 CtrlFPS 时有意义，是每秒最多采几帧。Scale 是长边除数，由 CtrlScale 或 CtrlResolution 携带。
 // Resolution 只在 CtrlResolution 时有意义，和 Scale 一起应用。Window 只在 CtrlWindow 时有意义，是要看的窗口。
 // Frame 只在 CtrlAckFrame 时有意义，是手机确认已连续送入解码器的最大帧号。
+// Windows 只在 CtrlExcludeWindows 时有意义，是整屏采集需排除的窗口 ID 列表。
 type Control struct {
 	Kind       byte
 	Bitrate    uint32
@@ -239,6 +241,7 @@ type Control struct {
 	Window     uint32
 	Resolution uint32
 	Frame      uint64
+	Windows    []uint32
 }
 
 // WriteControl 写成 4 字节长度加内容。长度包含类型字节。
@@ -262,6 +265,16 @@ func WriteControl(w io.Writer, c Control) error {
 		body = make([]byte, 9)
 		body[0] = c.Kind
 		binary.LittleEndian.PutUint64(body[1:], c.Frame)
+	case CtrlExcludeWindows:
+		ids := NormalizeWindowIDs(c.Windows)
+		if len(ids) > MaxExcludeWindows {
+			return fmt.Errorf("desk: too many excluded windows (%d > %d)", len(ids), MaxExcludeWindows)
+		}
+		body = make([]byte, 1+4*len(ids))
+		body[0] = c.Kind
+		for i, id := range ids {
+			binary.LittleEndian.PutUint32(body[1+4*i:], id)
+		}
 	case CtrlInput:
 		ev, err := EncodeInput(c.Events)
 		if err != nil {
@@ -337,6 +350,21 @@ func ReadControl(r io.Reader) (Control, error) {
 			c.Window = v
 		default:
 			c.Scale = v
+		}
+	case CtrlExcludeWindows:
+		if (len(buf)-1)%4 != 0 {
+			return Control{}, fmt.Errorf("desk: control %d has %d bytes, want 1+4*N", c.Kind, len(buf))
+		}
+		n := (len(buf) - 1) / 4
+		if n > MaxExcludeWindows {
+			return Control{}, fmt.Errorf("desk: control %d has %d windows, max %d", c.Kind, n, MaxExcludeWindows)
+		}
+		if n > 0 {
+			ids := make([]uint32, n)
+			for i := range n {
+				ids[i] = binary.LittleEndian.Uint32(buf[1+4*i:])
+			}
+			c.Windows = NormalizeWindowIDs(ids)
 		}
 	case CtrlInput:
 		ev, err := DecodeInput(buf[1:])

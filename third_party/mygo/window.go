@@ -1138,6 +1138,17 @@ func (w *Window) SetIgnoreMouseEvents(v bool) {
 	w.do(func(n platform.Window) { n.SetIgnoreMouseEvents(v) })
 }
 
+// NativeWindowID returns the platform native window identifier when supported
+// (macOS CGWindowID via NSWindow.windowNumber), or 0 otherwise.
+func (w *Window) NativeWindowID() uint32 {
+	return get(w, func(n platform.Window) uint32 {
+		if ider, ok := n.(interface{ NativeWindowID() uint32 }); ok {
+			return ider.NativeWindowID()
+		}
+		return 0
+	})
+}
+
 // SetActiveAppearance keeps the window drawn as active, the key window of
 // the app in front, while it is not (macOS): its controls and material keep
 // their active look, as the clear Liquid Glass (VibrancyGlassClear) stays

@@ -174,6 +174,7 @@ func (b *Backend) Run() error {
 }
 
 func (b *Backend) Quit() {
+	SetScreenShieldNotifySuppressed(false)
 	SetScreenShieldPresentation(false)
 	HideCursorUntilMouseMoves(false)
 	if send(b.app, "modalWindow") != 0 {
@@ -331,6 +332,7 @@ func registerAppDelegate() {
 			}
 		}),
 		method("applicationWillTerminate:", func(self id, _ objc.SEL, n id) {
+			SetScreenShieldNotifySuppressed(false)
 			SetScreenShieldPresentation(false)
 			HideCursorUntilMouseMoves(false)
 			theBackend.h.Terminating()

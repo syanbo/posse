@@ -29,7 +29,8 @@ var (
 // deskHelper 管着一次观看里的采集子进程：把它的帧原样转给 Serve，子进程换了也是同一条帧流；
 // 写控制管道的人经它写到当前的子进程。
 type deskHelper struct {
-	spawn func(display uint32) (deskProc, []byte, byte, error)
+	spawn     func(display uint32) (deskProc, []byte, byte, error)
+	onRestart func(ctrl io.Writer) error
 	// deskRestart*、deskHelperQuiet 在创建时取一份，观看过程中不变
 	limit                int
 	window, delay, quiet time.Duration
@@ -195,6 +196,14 @@ func (h *deskHelper) restart(cause error) error {
 		}
 		if h.windowID != 0 {
 			if err := desk.WriteControl(proc.Control(), desk.Control{Kind: desk.CtrlWindow, Window: h.windowID}); err != nil {
+				h.mu.Unlock()
+				stopDeskProc(proc)
+				cause = err
+				continue
+			}
+		}
+		if h.onRestart != nil {
+			if err := h.onRestart(proc.Control()); err != nil {
 				h.mu.Unlock()
 				stopDeskProc(proc)
 				cause = err

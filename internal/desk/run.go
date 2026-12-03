@@ -25,6 +25,8 @@ type Options struct {
 	Mov       string
 	// Exclude 是采集时排除窗口的 App bundle id，可重复。
 	Exclude []string
+	// ExcludeWindows 是整屏采集时按 CGWindowID 排除的窗口（如隐私屏保遮罩窗），可重复。
+	ExcludeWindows []uint32
 	// LongEdge 是输出长边的像素上限，0 用 1920。
 	LongEdge int
 	// Resolution 为固定矩形上限的档位，0 沿用 LongEdge。

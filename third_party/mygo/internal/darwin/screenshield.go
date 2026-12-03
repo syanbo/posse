@@ -22,8 +22,9 @@ const (
 )
 
 var (
-	screenShieldPresentationOn bool
-	screenShieldPrevOptions    uintptr
+	screenShieldPresentationOn   bool
+	screenShieldPrevOptions      uintptr
+	screenShieldNotifySuppressed bool
 )
 
 // registerScreenShieldClasses 注册全屏隐私遮罩专用窗口类与纯黑底视图类。
@@ -73,6 +74,8 @@ func (w *window) createScreenShield() {
 	send(w.win, "setTitle:", uintptr(nsString(o.Title)))
 	send(w.win, "setTabbingMode:", 2) // NSWindowTabbingModeDisallowed
 	send(w.win, "setHidesOnDeactivate:", 0)
+	// 禁止随 ⌘H 隐藏应用一起隐藏，保证穿透模式下隐藏主窗口时实体屏遮罩不露出桌面。
+	send(w.win, "setCanHide:", 0)
 	send(w.win, "setHasShadow:", 0)
 	send(w.win, "setMovable:", 0)
 	// 整值覆盖 collectionBehavior，避免 FullScreenAuxiliary 与 FullScreenPrimary/None 互斥崩溃。
@@ -154,6 +157,12 @@ func SetScreenShieldPresentation(active bool) {
 	})
 }
 
+// SetScreenShieldNotifySuppressed 独立控制隐私屏保期间是否抑制前台及排队通知横幅，
+// 避免穿透态释放菜单栏/Dock presentationOptions 时泄露敏感通知。
+func SetScreenShieldNotifySuppressed(suppress bool) {
+	screenShieldNotifySuppressed = suppress
+}
+
 // HasModalWindow 报告当前是否存在应用级模态对话框（NSApp.modalWindow != nil）。
 func HasModalWindow() bool {
 	if theBackend == nil || theBackend.app == 0 {
@@ -170,4 +179,16 @@ func HideCursorUntilMouseMoves(hide bool) {
 	withPool(func() {
 		send(class("NSCursor"), "setHiddenUntilMouseMoves:", boolArg(hide))
 	})
+}
+
+// NativeWindowID 返回 macOS NSWindow 当前在 WindowServer 中的 CGWindowID；窗口尚未上屏或已关闭时返回 0。
+func (w *window) NativeWindowID() uint32 {
+	if w.closed || w.win == 0 {
+		return 0
+	}
+	n := sendInt(w.win, "windowNumber")
+	if n <= 0 {
+		return 0
+	}
+	return uint32(n)
 }

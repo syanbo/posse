@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,16 +18,20 @@ import (
 )
 
 type fakeShield struct {
-	id         int64
-	bounds     mygo.Rectangle
-	shown      int
-	closed     bool
-	onActivity func(bool)
+	id          int64
+	nativeID    uint32
+	bounds      mygo.Rectangle
+	shown       int
+	ignoreMouse bool
+	closed      bool
+	onActivity  func(bool)
 }
 
-func (f *fakeShield) SetBounds(r mygo.Rectangle) { f.bounds = r }
-func (f *fakeShield) ShowInactive()              { f.shown++ }
-func (f *fakeShield) Close()                     { f.closed = true }
+func (f *fakeShield) SetBounds(r mygo.Rectangle)  { f.bounds = r }
+func (f *fakeShield) ShowInactive()               { f.shown++ }
+func (f *fakeShield) SetIgnoreMouseEvents(v bool) { f.ignoreMouse = v }
+func (f *fakeShield) NativeWindowID() uint32      { return f.nativeID }
+func (f *fakeShield) Close()                      { f.closed = true }
 
 func newTestScreenSaverApp(t *testing.T, now *time.Time) *app {
 	t.Helper()
@@ -54,7 +59,7 @@ func newTestScreenSaverApp(t *testing.T, now *time.Time) *app {
 	a.screenSaver.cursorFn = func() mygo.Point { return mygo.Point{X: 500, Y: 500} }
 	a.screenSaver.appActiveFn = func() bool { return true }
 	a.screenSaver.newShieldFn = func(d screenSaverDisplay, onActivity func(bool)) shieldWindow {
-		return &fakeShield{id: d.ID, bounds: d.Bounds, onActivity: onActivity}
+		return &fakeShield{id: d.ID, nativeID: uint32(1000 + d.ID), bounds: d.Bounds, onActivity: onActivity}
 	}
 	a.screenSaver.openPanelFn = func(screenSaverDisplay) {}
 	a.screenSaver.closePanelFn = func() {}
@@ -395,16 +400,26 @@ func TestScreenSaverPanelUI(t *testing.T) {
 	a.state.ScreenSaverStyle = screenSaverStyleClock
 	a.handleScreenSaverHotkey()
 
-	tt := newTester(a.buildScreenSaverPanel, 420, 240)
+	tt := newTester(a.buildScreenSaverPanel, 480, 240)
 	tt.Frame()
 
-	// 极简时钟、快捷键提示与本地解锁按钮
-	if !tt.HasText("20:15") {
-		t.Fatalf("expected clock time 20:15, got %v", tt.Texts())
+	// 点阵时钟（含秒）、快捷键提示与本地解锁按钮
+	clockRect, ok := tt.Find("20:15:00")
+	if !ok {
+		t.Fatalf("expected dot clock label 20:15:00")
 	}
 	if !tt.HasText("⌃⌥⌘L") || !tt.HasText("解锁") {
 		t.Fatalf("expected shortcut hint and local unlock button, got %v", tt.Texts())
 	}
+
+	// 静默未唤醒态与唤醒态时钟几何坐标完全一致，无上下抖动
+	a.screenSaver.wakeUntil = now.Add(-time.Second)
+	tt.Frame()
+	if idleRect, ok := tt.Find("20:15:00"); !ok || idleRect != clockRect {
+		t.Fatalf("clock shifted between awake (%+v) and idle (%+v)", clockRect, idleRect)
+	}
+	a.screenSaver.wakeUntil = now.Add(screenSaverWakeHint)
+	tt.Frame()
 
 	// 窗口内快捷键同样遵守 300ms 防抖
 	now = now.Add(100 * time.Millisecond)
@@ -439,7 +454,7 @@ func TestScreenSaverPanelUI(t *testing.T) {
 		t.Fatalf("expected Esc to unlock when shortcut cleared")
 	}
 
-	// 密码模式：不显示本地解锁按钮，且具备真焦点守卫
+	// 密码模式：不显示本地解锁按钮，且具备真焦点守卫；切换焦点、打字、报错与跨整分钟均不抖动
 	salt, hash, err := hashScreenSaverPassword("open99")
 	if err != nil {
 		t.Fatal(err)
@@ -457,16 +472,46 @@ func TestScreenSaverPanelUI(t *testing.T) {
 	if !strings.Contains(strings.Join(tt.Texts(), " "), "点击屏幕") {
 		t.Fatalf("expected focus guard prompt when unfocused, got %v", tt.Texts())
 	}
+	if unfocusedRect, ok := tt.Find("20:15:03"); !ok || unfocusedRect != clockRect {
+		t.Fatalf("clock shifted in unfocused password guard: got %+v want %+v", unfocusedRect, clockRect)
+	}
 
-	// 拿到真焦点后显示密码框：输错提示，点右侧提交按钮或回车输对解锁
+	// 拿到真焦点后显示密码框：输错提示，点右侧提交按钮或回车输对解锁；全过程时钟与防烧屏偏移零抖动
 	a.screenSaver.panelFocused = true
 	a.screenSaver.focusInput = true
 	tt.Frame()
+	if focusedRect, ok := tt.Find("20:15:03"); !ok || focusedRect != clockRect {
+		t.Fatalf("clock shifted when password input focused: got %+v want %+v", focusedRect, clockRect)
+	}
+	driftBefore := a.screenSaver.clockDriftStep
 	tt.Type("bad")
+	tt.Frame()
+	if typingRect, ok := tt.Find("20:15:03"); !ok || typingRect != clockRect {
+		t.Fatalf("clock shifted while typing password: got %+v want %+v", typingRect, clockRect)
+	}
+	// 输入密码期间跳秒、跨整分钟只更新时刻数字，不触发防烧屏窗口偏移且时钟几何零抖动
+	now = now.Add(time.Second)
+	a.screenSaver.wakeUntil = now.Add(screenSaverWakePassword)
+	tt.Frame()
+	if nextSecRect, ok := tt.Find("20:15:04"); !ok || nextSecRect != clockRect {
+		t.Fatalf("clock shifted on second tick during password entry: got %+v want %+v", nextSecRect, clockRect)
+	}
+	now = now.Add(time.Minute)
+	a.screenSaver.wakeUntil = now.Add(screenSaverWakePassword)
+	tt.Frame()
+	if a.screenSaver.clockDriftStep != driftBefore {
+		t.Fatalf("clock drifted during active password entry: %d -> %d", driftBefore, a.screenSaver.clockDriftStep)
+	}
+	if nextMinRect, ok := tt.Find("20:16:04"); !ok || nextMinRect != clockRect {
+		t.Fatalf("clock shifted on minute rollover during password entry: got %+v want %+v", nextMinRect, clockRect)
+	}
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
 	if !a.screenSaverActive() || !tt.HasText("密码不正确") {
 		t.Fatalf("expected wrong password error, active=%v texts=%v", a.screenSaverActive(), tt.Texts())
+	}
+	if errRect, ok := tt.Find("20:16:04"); !ok || errRect != clockRect {
+		t.Fatalf("clock shifted on wrong password error: got %+v want %+v", errRect, clockRect)
 	}
 
 	tt.Type("open99")
@@ -558,7 +603,7 @@ func TestPreviewScreenSaver(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	now := time.Date(2026, 12, 3, 20, 48, 0, 0, time.Local)
+	now := time.Date(2026, 12, 3, 20, 48, 35, 0, time.Local)
 	a := newTestScreenSaverApp(t, &now)
 	salt, hash, err := hashScreenSaverPassword("preview123")
 	if err != nil {
@@ -574,7 +619,7 @@ func TestPreviewScreenSaver(t *testing.T) {
 	a.startScreenSaver()
 	a.screenSaver.panelFocused = true
 	a.screenSaver.input = "123456"
-	tt1 := newTester(a.buildScreenSaverPanel, 420, 240)
+	tt1 := newTester(a.buildScreenSaverPanel, 480, 240)
 	tt1.Frame()
 	saveTestPNG(t, filepath.Join(dir, "screensaver-panel-filled.png"), tt1)
 
@@ -612,4 +657,174 @@ func TestPreviewScreenSaver(t *testing.T) {
 	}, 640, 560)
 	tt2.Frame()
 	saveTestPNG(t, filepath.Join(dir, "screensaver-settings.png"), tt2)
+}
+
+func TestScreenSaverDeskPassthrough(t *testing.T) {
+	now := time.Date(2026, 12, 4, 3, 0, 0, 0, time.Local)
+	a := newTestScreenSaverApp(t, &now)
+
+	var presCalls []bool
+	var notifyCalls []bool
+	var occludedCalls []bool
+	var panelPassthroughCalls []bool
+	var synced [][]uint32
+	a.screenSaver.presentationFn = func(on bool) { presCalls = append(presCalls, on) }
+	a.screenSaver.notifySuppressedFn = func(on bool) { notifyCalls = append(notifyCalls, on) }
+	a.screenSaver.drawWhenOccludedFn = func(on bool) { occludedCalls = append(occludedCalls, on) }
+	a.screenSaver.setPanelPassthroughFn = func(v bool) { panelPassthroughCalls = append(panelPassthroughCalls, v) }
+	a.screenSaver.syncExcludeFn = func(ids []uint32) error {
+		synced = append(synced, ids)
+		return nil
+	}
+
+	// 1. 先开屏保，再连上手机看桌面：电脑保持黑屏，遮罩切换鼠标穿透、放开菜单栏与 Dock、开启遮挡绘制、通知抑制保持开启
+	a.startScreenSaver()
+	if !a.screenSaverActive() || a.screenSaver.passthrough {
+		t.Fatalf("expected active non-passthrough saver")
+	}
+	if len(synced) != 1 || !slices.Equal(synced[0], []uint32{1001, 1002}) {
+		t.Fatalf("initial synced windows = %v, want [[1001 1002]]", synced)
+	}
+	if len(notifyCalls) == 0 || !notifyCalls[len(notifyCalls)-1] {
+		t.Fatalf("notify suppression should be active, got %v", notifyCalls)
+	}
+	for _, w := range a.screenSaver.shields {
+		if w.(*fakeShield).ignoreMouse {
+			t.Fatalf("shield should intercept mouse before phone watches")
+		}
+	}
+
+	a.syncScreenSaverDeskViewer("iPhone 16 Pro")
+	if !a.screenSaverActive() || !a.screenSaver.passthrough || !a.screenSaverPassthrough() {
+		t.Fatalf("expected saver to stay active in passthrough mode")
+	}
+	for _, w := range a.screenSaver.shields {
+		if !w.(*fakeShield).ignoreMouse {
+			t.Fatalf("shield should ignore mouse during phone viewing")
+		}
+	}
+	if len(presCalls) < 2 || presCalls[len(presCalls)-1] {
+		t.Fatalf("presentation should be released during passthrough, got %v", presCalls)
+	}
+	if !notifyCalls[len(notifyCalls)-1] {
+		t.Fatalf("notify suppression must remain active during passthrough, got %v", notifyCalls)
+	}
+	if len(occludedCalls) == 0 || !occludedCalls[len(occludedCalls)-1] {
+		t.Fatalf("drawWhenOccluded should be enabled during passthrough, got %v", occludedCalls)
+	}
+	if len(panelPassthroughCalls) == 0 || !panelPassthroughCalls[len(panelPassthroughCalls)-1] {
+		t.Fatalf("panel should enter passthrough, got %v", panelPassthroughCalls)
+	}
+
+	// 常驻进程重启（PID 变化）强制重报当前排除窗口
+	a.onLocalDaemonPid(100)
+	prevSynced := len(synced)
+	a.onLocalDaemonPid(200)
+	if len(synced) != prevSynced+1 || !slices.Equal(synced[len(synced)-1], []uint32{1001, 1002}) {
+		t.Fatalf("daemon pid change should re-sync excluded windows, got %v", synced)
+	}
+
+	// 穿透期间热插拔新增一块屏，新黑底窗直接穿透且重新上报窗口 ID
+	a.screenSaver.displaysFn = func() []screenSaverDisplay {
+		return []screenSaverDisplay{
+			{ID: 1, Bounds: mygo.Rectangle{X: 0, Y: 0, Width: 1728, Height: 1117}, Primary: true},
+			{ID: 3, Bounds: mygo.Rectangle{X: 1728, Y: 0, Width: 1920, Height: 1080}},
+		}
+	}
+	a.onScreenSaverDisplaysChanged()
+	if sh3, ok := a.screenSaver.shields[3].(*fakeShield); !ok || !sh3.ignoreMouse {
+		t.Fatalf("hotplugged shield should inherit passthrough=true")
+	}
+	if !slices.Equal(synced[len(synced)-1], []uint32{1001, 1003}) {
+		t.Fatalf("hotplug synced windows = %v, want [1001 1003]", synced[len(synced)-1])
+	}
+
+	// 2. 手机退出看桌面后，屏保保持开启并恢复拦截鼠标与 presentation
+	a.syncScreenSaverDeskViewer("")
+	if !a.screenSaverActive() || a.screenSaver.passthrough {
+		t.Fatalf("expected saver to remain active and exit passthrough")
+	}
+	for _, w := range a.screenSaver.shields {
+		if w.(*fakeShield).ignoreMouse {
+			t.Fatalf("shield should restore mouse interception after phone disconnects")
+		}
+	}
+	if !presCalls[len(presCalls)-1] {
+		t.Fatalf("presentation should be re-enabled after phone disconnects, got %v", presCalls)
+	}
+
+	// 3. 退出屏保清空排除列表并解除通知抑制
+	a.stopScreenSaver()
+	if len(synced[len(synced)-1]) != 0 {
+		t.Fatalf("stop should clear excluded windows, got %v", synced[len(synced)-1])
+	}
+	if notifyCalls[len(notifyCalls)-1] {
+		t.Fatalf("stop should clear notify suppression, got %v", notifyCalls)
+	}
+
+	// 4. 手机已在看桌面时手动开启屏保（密码模式）：冻结凭据、按全局快捷键临时恢复遮罩拦截并唤出密码框，
+	// 20 秒后由定时 tick 不依赖重绘自动回落穿透态
+	salt, hash, err := hashScreenSaverPassword("pass123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.state.ScreenSaverUnlock = screenSaverUnlockPassword
+	a.state.ScreenSaverPasswordSalt = salt
+	a.state.ScreenSaverPasswordHash = hash
+	a.daemon.DeskViewer = "iPhone 16 Pro"
+	presBefore := len(presCalls)
+	a.startScreenSaver()
+	if !a.screenSaverActive() || !a.screenSaver.passthrough {
+		t.Fatalf("starting saver while watching should enter passthrough immediately")
+	}
+	if len(presCalls) != presBefore {
+		t.Fatalf("starting saver in passthrough should not enable presentation, got %v", presCalls[presBefore:])
+	}
+	// 活动期间清空 settings 中的密码凭据，不影响当前冻结快照解锁
+	a.state.ScreenSaverPasswordSalt = ""
+	a.state.ScreenSaverPasswordHash = ""
+
+	now = now.Add(time.Second)
+	a.handleScreenSaverHotkey()
+	if !a.screenSaver.localUnlocking || panelPassthroughCalls[len(panelPassthroughCalls)-1] {
+		t.Fatalf("hotkey in password passthrough should wake local unlock panel")
+	}
+	for _, w := range a.screenSaver.shields {
+		if w.(*fakeShield).ignoreMouse {
+			t.Fatalf("shields should temporarily intercept mouse during local password entry")
+		}
+	}
+	// 超过 20 秒后，无需浮窗重绘，由 onScreenSaverTick 直接回落穿透态
+	now = now.Add(screenSaverWakePassword + time.Second)
+	a.onScreenSaverTick()
+	if a.screenSaver.localUnlocking || !panelPassthroughCalls[len(panelPassthroughCalls)-1] {
+		t.Fatalf("expired local unlock should return panel to passthrough via tick")
+	}
+	for _, w := range a.screenSaver.shields {
+		if !w.(*fakeShield).ignoreMouse {
+			t.Fatalf("shields should resume passthrough after local unlock expires")
+		}
+	}
+
+	// 使用冻结的原密码依然可以可靠解锁
+	now = now.Add(time.Second)
+	a.handleScreenSaverHotkey()
+	a.screenSaver.input = "pass123"
+	a.submitScreenSaverPassword(appL())
+	if a.screenSaverActive() {
+		t.Fatalf("frozen password snapshot should unlock even after settings credentials cleared")
+	}
+
+	// 5. 12 小时制点阵时钟：保留中文上午/下午与英文 AM/PM，9:59:59 与 10:00:00 固定 41 列宽不抖动
+	c9, r9, _ := buildDotClockMatrix("9:59:59 AM")
+	c10, r10, _ := buildDotClockMatrix("10:00:00 AM")
+	if c9 != 41 || c10 != 41 || r9 != 9 || r10 != 9 {
+		t.Fatalf("12h dot matrix dimensions changed: 9h=%dx%d 10h=%dx%d", c9, r9, c10, r10)
+	}
+	if d, p := splitDotClockText("上午3:04:05"); d != "3:04:05" || p != "上午" {
+		t.Fatalf("splitDotClockText zh AM = (%q, %q)", d, p)
+	}
+	if d, p := splitDotClockText("下午3:04:05"); d != "3:04:05" || p != "下午" {
+		t.Fatalf("splitDotClockText zh PM = (%q, %q)", d, p)
+	}
 }

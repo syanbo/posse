@@ -5,6 +5,9 @@ package mygo
 // SetScreenShieldPresentation 在非 macOS 平台上为空操作。
 func SetScreenShieldPresentation(bool) {}
 
+// SetScreenShieldNotifySuppressed 在非 macOS 平台上为空操作。
+func SetScreenShieldNotifySuppressed(bool) {}
+
 // HideCursorUntilMouseMoves 在非 macOS 平台上为空操作。
 func HideCursorUntilMouseMoves(bool) {}
 

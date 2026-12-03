@@ -347,3 +347,79 @@ func TestDeskPinnedFPS(t *testing.T) {
 		t.Fatal("chose a frame rate after the watch ended")
 	}
 }
+
+func (c *teeControl) excludeWindowsSeen(t *testing.T) [][]uint32 {
+	t.Helper()
+	c.mu.Lock()
+	r := strings.NewReader(string(c.log))
+	c.mu.Unlock()
+	var out [][]uint32
+	for r.Len() > 0 {
+		m, err := desk.ReadControl(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.Kind == desk.CtrlExcludeWindows {
+			out = append(out, m.Windows)
+		}
+	}
+	return out
+}
+
+// 屏保窗口 ID 在观看前已上报时随 --exclude-window 启动参数下发，观看中变化实时下发 CtrlExcludeWindows。
+func TestDeskExcludeWindows(t *testing.T) {
+	var spawnedArgs []string
+	var ctl *teeControl
+	withDeskSpawn(t, func(args []string) (deskProc, error) {
+		spawnedArgs = slices.Clone(args)
+		p := newFakeDeskProc(t, []desk.Frame{configFrame()}, true)
+		ctl = &teeControl{WriteCloser: p.cw}
+		return teeDeskProc{p, ctl}, nil
+	})
+	d := &Daemon{}
+	if _, err := d.deskSetExcludeWindows(context.Background(), json.RawMessage(`{"windows":[502,501,502,0]}`)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if _, err := d.deskStart(ctx, deskRequest(), func(mobile.DeskEvent) {}); err != nil {
+		t.Fatal(err)
+	}
+	var gotFlagWins []string
+	for i := 0; i+1 < len(spawnedArgs); i++ {
+		if spawnedArgs[i] == "--exclude-window" {
+			gotFlagWins = append(gotFlagWins, spawnedArgs[i+1])
+		}
+	}
+	if !slices.Equal(gotFlagWins, []string{"501", "502"}) {
+		t.Fatalf("spawned --exclude-window = %v, want [501 502]", gotFlagWins)
+	}
+	// 相同列表不重复下发，变化时经 CtrlExcludeWindows 实时下发
+	d.deskUpdateExcludeWindows([]uint32{501, 502})
+	if seen := ctl.excludeWindowsSeen(t); len(seen) != 0 {
+		t.Fatalf("unexpected duplicate exclude control: %v", seen)
+	}
+	if _, err := d.deskSetExcludeWindows(context.Background(), json.RawMessage(`{"windows":[601]}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.deskSetExcludeWindows(context.Background(), json.RawMessage(`{"windows":[]}`)); err != nil {
+		t.Fatal(err)
+	}
+	seen := ctl.excludeWindowsSeen(t)
+	if len(seen) != 2 || !slices.Equal(seen[0], []uint32{601}) || len(seen[1]) != 0 {
+		t.Fatalf("exclude controls = %v, want [[601] []]", seen)
+	}
+	// 拒绝经 desktop.call 转发的远端调用与超限输入
+	remoteCtx := context.WithValue(context.Background(), desktopCallContext{}, desktopRequestContext{})
+	if _, err := d.deskSetExcludeWindows(remoteCtx, json.RawMessage(`{"windows":[701]}`)); err == nil {
+		t.Fatal("expected remote desk.excludeWindows to be rejected")
+	}
+	tooMany := make([]uint32, desk.MaxExcludeWindows+1)
+	for i := range tooMany {
+		tooMany[i] = uint32(i + 1)
+	}
+	rawTooMany, _ := json.Marshal(map[string]any{"windows": tooMany})
+	if _, err := d.deskSetExcludeWindows(context.Background(), rawTooMany); err == nil {
+		t.Fatal("expected > MaxExcludeWindows to be rejected")
+	}
+}

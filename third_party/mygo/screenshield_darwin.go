@@ -13,6 +13,14 @@ func SetScreenShieldPresentation(active bool) {
 	onMain(func() { darwin.SetScreenShieldPresentation(active) })
 }
 
+// SetScreenShieldNotifySuppressed 独立控制隐私屏保期间是否抑制前台及排队通知横幅。
+func SetScreenShieldNotifySuppressed(suppress bool) {
+	if !App.IsReady() {
+		return
+	}
+	onMain(func() { darwin.SetScreenShieldNotifySuppressed(suppress) })
+}
+
 // HideCursorUntilMouseMoves 调用 NSCursor setHiddenUntilMouseMoves:，
 // 在屏保静止时隐藏系统鼠标指针，物理鼠标移动后由系统自动恢复。
 func HideCursorUntilMouseMoves(hide bool) {

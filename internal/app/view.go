@@ -283,7 +283,7 @@ func (a *app) build(c *ui.Context) {
 }
 
 func (a *app) shortcuts(c *ui.Context, w *workspace, cur *terminalInfo) {
-	if a.screenSaverActive() {
+	if a.screenSaverActive() && !a.screenSaverPassthrough() {
 		return
 	}
 	// 离开设置页的快捷键分类就不再录了，免得快捷键一直不认
