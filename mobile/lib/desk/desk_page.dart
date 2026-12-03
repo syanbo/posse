@@ -106,7 +106,7 @@ class _DeskPageState extends State<DeskPage>
   final _keyboard = FocusNode();
   final _stageFocus = FocusNode(debugLabel: 'desk-stage');
   final _hardwareKeys = DeskHardwareKeys();
-  KeyEvent? _consumedHardwareEvent;
+  final _consumedHardwareEvents = Set<KeyEvent>.identity();
   final _typing = DeskTyping();
   late final _input = TextEditingController.fromValue(_typing.padded);
   final _chrome = DeskChrome();
@@ -135,6 +135,8 @@ class _DeskPageState extends State<DeskPage>
   DeskPoint? _lastDirectTap;
   var _keyboardVisible = false;
   var _hadSystemKeyboard = false;
+  var _unfocusingDismissedKeyboard = false;
+  var _inactive = false;
 
   StreamSubscription<DeskStats>? _statsSub;
   StreamSubscription<Map<String, Object?>>? _deskFrames;
@@ -149,7 +151,7 @@ class _DeskPageState extends State<DeskPage>
   final _packets = <Uint8List>[];
   var _sendTail = Future<void>.value();
   final _inputLine = ValueNotifier<(int, int)>((0, 0));
-  Set<DeskMod> _dragMods = {};
+  List<int> _dragExtraMods = const [];
   late final DeskMoveFlusher _moveFlusher;
   late final Ticker _ticker;
   final _frame = ValueNotifier<int>(0);
@@ -343,6 +345,7 @@ class _DeskPageState extends State<DeskPage>
     // 让还在跑的订阅停在下一次检查，松开先于退订发出。
     _gen++;
     _hardwareKeys.releaseAll(_link);
+    _hardwareKeys.dispose();
     _link.release();
     _retry?.cancel();
     if (_watchClosed case final closed?) unawaited(_closeWatch(closed));
@@ -371,12 +374,15 @@ class _DeskPageState extends State<DeskPage>
     switch (state) {
       case AppLifecycleState.paused:
       case AppLifecycleState.hidden:
+        _inactive = true;
         _setBackground(true);
         break;
       case AppLifecycleState.resumed:
+        _inactive = false;
         _setBackground(false);
         break;
       case AppLifecycleState.inactive:
+        _inactive = true;
         _releaseHardwareKeys();
         break;
       case AppLifecycleState.detached:
@@ -628,12 +634,11 @@ class _DeskPageState extends State<DeskPage>
     final x = deskAxis(at.x);
     final y = deskAxis(at.y);
     final locked = _lockedMods();
-    final bits = deskModBits(locked);
     _link.batch(() {
-      _modsDown(locked, bits);
+      final added = _modsDownExtra(locked);
       _link.buttonDown(button, clicks, x, y);
       _link.buttonUp(button, clicks, x, y);
-      _modsUp(locked, bits);
+      _modsUpExtra(added);
     });
   }
 
@@ -642,40 +647,50 @@ class _DeskPageState extends State<DeskPage>
     final y = deskAxis(at.y);
     switch (phase) {
       case DeskDragPhase.down:
-        _dragMods = _lockedMods();
-        final bits = deskModBits(_dragMods);
+        final locked = _lockedMods();
         _link.batch(() {
-          _modsDown(_dragMods, bits);
+          _dragExtraMods = _modsDownExtra(locked);
           _link.buttonDown(deskButtonLeft, 1, x, y);
         });
       case DeskDragPhase.move:
         _link.move(x, y);
         _scheduleMove();
       case DeskDragPhase.up:
-        final mods = _dragMods;
-        _dragMods = {};
+        final added = _dragExtraMods;
+        _dragExtraMods = const [];
         _link.batch(() {
           _link.buttonUp(deskButtonLeft, 1, x, y);
-          _modsUp(mods, deskModBits(mods));
+          _modsUpExtra(added);
         });
     }
   }
 
-  void _modsDown(Set<DeskMod> mods, int bits) {
-    var held = 0;
+  /// 仅为硬件键盘当前尚未按住的修饰键补发 keyDown，返回本次新增按下的修饰键 HID 列表，
+  /// 避免触摸点击/拖动/屏幕快捷键结束时误释放实体键盘仍在按住的修饰键。
+  List<int> _modsDownExtra(Set<DeskMod> mods) {
+    if (mods.isEmpty) return const [];
+    final added = <int>[];
+    var heldBits = _hardwareKeys.activeModBits;
     for (final mod in deskModPressOrder) {
       if (!mods.contains(mod)) continue;
-      held |= deskModBit(mod);
-      _link.keyDown(deskModHid(mod), held);
+      final hid = deskModHid(mod);
+      if (_hardwareKeys.isModHeld(hid)) continue;
+      heldBits |= deskModBit(mod);
+      _link.keyDown(hid, heldBits);
+      added.add(hid);
     }
+    return added;
   }
 
-  void _modsUp(Set<DeskMod> mods, int bits) {
-    var held = bits;
-    for (final mod in deskModPressOrder.reversed) {
-      if (!mods.contains(mod)) continue;
-      held &= ~deskModBit(mod);
-      _link.keyUp(deskModHid(mod), held);
+  void _modsUpExtra(List<int> added) {
+    if (added.isEmpty) return;
+    var heldBits = _hardwareKeys.activeModBits;
+    for (final hid in added) {
+      heldBits |= deskHardwareModBit[hid] ?? 0;
+    }
+    for (final hid in added.reversed) {
+      heldBits &= ~(deskHardwareModBit[hid] ?? 0);
+      _link.keyUp(hid, heldBits);
     }
   }
 
@@ -825,8 +840,8 @@ class _DeskPageState extends State<DeskPage>
   }
 
   bool get _canForwardHardwareKeys {
-    if (!mounted || _stopped || _background) return false;
-    if (_observeOnly || _debugOpen) return false;
+    if (!mounted || _stopped || _background || _inactive) return false;
+    if (_observeOnly || _debugOpen || _macLocked) return false;
     if (_hintOpen || !widget.model.settings.deskGesturesSeen) return false;
     if (_keyboard.hasFocus) return false;
     if (!_stats.video) return false;
@@ -848,43 +863,72 @@ class _DeskPageState extends State<DeskPage>
     _noteInput();
   }
 
+  ({Set<DeskMod> once, Set<DeskMod> locked}) _consumeSoftModsSplit() {
+    final once = <DeskMod>{};
+    final locked = <DeskMod>{};
+    for (final mod in DeskMod.values) {
+      switch (_mods.mode(mod)) {
+        case DeskModMode.once:
+          once.add(mod);
+        case DeskModMode.locked:
+          locked.add(mod);
+        case DeskModMode.off:
+          break;
+      }
+    }
+    _mods.consume();
+    return (once: once, locked: locked);
+  }
+
+  void _markHardwareEventConsumed(KeyEvent event) {
+    if (_consumedHardwareEvents.length >= 16) {
+      _consumedHardwareEvents.clear();
+    }
+    _consumedHardwareEvents.add(event);
+  }
+
   bool _onHardwareKey(KeyEvent event) {
-    _consumedHardwareEvent = null;
     if (!mounted) return false;
     if (ModalRoute.of(context)?.isCurrent == false) return false;
     if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.keyT) {
       final hw = HardwareKeyboard.instance;
       if (hw.isControlPressed && hw.isAltPressed && hw.isMetaPressed) {
-        _hardwareKeys.swallowLocalShortcut(0x17, _link);
+        _hardwareKeys.swallowLocalShortcut(event.physicalKey, _link);
         if (_chromeHidden) {
           _restoreChrome();
         } else {
           _hideChrome();
         }
         _noteInput();
-        _consumedHardwareEvent = event;
+        _markHardwareEventConsumed(event);
         return true;
       }
     }
     if (!_canForwardHardwareKeys) return false;
-    final hadSoftMods = _mods.any;
+    final hadOnceMods = DeskMod.values.any(
+      (mod) => _mods.mode(mod) == DeskModMode.once,
+    );
     final handled = _hardwareKeys.handle(
       event,
       link: _link,
       physicalKeysPressed: HardwareKeyboard.instance.physicalKeysPressed,
-      consumeSoftMods: hadSoftMods ? _mods.consume : null,
+      consumeSoftMods: _mods.any ? _consumeSoftModsSplit : null,
       onLog: (label) => _log.add(DeskKeyEvent(label)),
+      onRepeatEmitted: _noteInput,
     );
     if (!handled) return false;
-    _consumedHardwareEvent = event;
+    _markHardwareEventConsumed(event);
     _noteInput();
-    if (hadSoftMods && !_mods.any && mounted) setState(() {});
+    if (hadOnceMods &&
+        !DeskMod.values.any((mod) => _mods.mode(mod) == DeskModMode.once) &&
+        mounted) {
+      setState(() {});
+    }
     return true;
   }
 
   KeyEventResult _onStageKeyEvent(FocusNode node, KeyEvent event) {
-    if (identical(event, _consumedHardwareEvent)) {
-      _consumedHardwareEvent = null;
+    if (_consumedHardwareEvents.remove(event)) {
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -899,6 +943,8 @@ class _DeskPageState extends State<DeskPage>
     if (on) {
       _keyboard.unfocus();
       unawaited(_releaseHeld());
+    } else {
+      _focusStageIfIdle();
     }
   }
 
@@ -1264,6 +1310,7 @@ class _DeskPageState extends State<DeskPage>
           case 'accessibility':
             setState(() => _noAccess = false);
           case 'locked':
+            _releaseHardwareKeys();
             setState(() => _macLocked = true);
             unawaited(_checkSaved());
           case 'unlocked':
@@ -1953,12 +2000,12 @@ class _DeskPageState extends State<DeskPage>
   /// 按完整修饰键按下 -> 主键按下/松开 -> 修饰键松开批次发送组合键，
   /// 确保依赖修饰键抬起确认的系统快捷键（如 ⌘Tab、⌘Space、⌃↓）在 macOS 稳定生效。
   void _sendChordKey(int hid, Set<DeskMod> mods) {
-    final bits = deskModBits(mods);
+    final bits = deskModBits(mods) | _hardwareKeys.activeModBits;
     _link.batch(() {
-      if (mods.isNotEmpty) _modsDown(mods, bits);
+      final added = _modsDownExtra(mods);
       _link.keyDown(hid, bits);
       _link.keyUp(hid, bits);
-      if (mods.isNotEmpty) _modsUp(mods, bits);
+      _modsUpExtra(added);
     });
   }
 
@@ -2280,7 +2327,19 @@ class _DeskPageState extends State<DeskPage>
     // 键盘和快捷键栏盖在画面上，画面不跟着缩：缩了整张桌面变小，字更难看清
     final keyboard = MediaQuery.viewInsetsOf(context).bottom;
     _keyboardVisible = keyboard > 0;
-    if (_keyboardVisible) _hadSystemKeyboard = true;
+    if (_keyboardVisible) {
+      _hadSystemKeyboard = true;
+    } else if (_hadSystemKeyboard &&
+        _keyboard.hasFocus &&
+        !_unfocusingDismissedKeyboard) {
+      // 软键盘曾弹出、被系统返回键等外部收起但焦点残留时，退回舞台焦点恢复硬件键盘直通。
+      _unfocusingDismissedKeyboard = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _unfocusingDismissedKeyboard = false;
+        if (!mounted || _keyboardVisible || !_keyboard.hasFocus) return;
+        _keyboard.unfocus();
+      });
+    }
     final systemKeyboardActive =
         _keyboardVisible || (_keyboardUp && !_hadSystemKeyboard);
     final isLaptop = posture.isLaptop && posture.topBounds != null;

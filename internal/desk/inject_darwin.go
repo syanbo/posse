@@ -29,9 +29,10 @@ const (
 	cgButtonLeft  = 0
 	cgButtonRight = 1
 
-	cgFieldClickState       = 1  // kCGMouseEventClickState
-	cgFieldScrollContinuous = 88 // kCGScrollWheelEventIsContinuous
-	cgScrollPixel           = 0  // kCGScrollEventUnitPixel
+	cgFieldClickState         = 1  // kCGMouseEventClickState
+	cgFieldKeyboardAutorepeat = 8  // kCGKeyboardEventAutorepeat
+	cgFieldScrollContinuous   = 88 // kCGScrollWheelEventIsContinuous
+	cgScrollPixel             = 0  // kCGScrollEventUnitPixel
 
 	ucActionDisplay = 3
 	ucNoDeadKeys    = 1
@@ -496,7 +497,8 @@ func (in *injector) key(ev Event) {
 		return
 	}
 	down := ev.Kind == EventKeyDown
-	in.postKey(code, down, modifierFlags(ev.Mods)|keyFlags(code))
+	repeat := down && in.keys[code]
+	in.postKeyEvent(0, code, down, modifierFlags(ev.Mods)|keyFlags(code), repeat)
 	if down {
 		in.keys[code] = true
 	} else {
@@ -749,6 +751,10 @@ func (in *injector) postKey(code uint16, down bool, flags uint64) {
 
 // postKeyTo 的 pid 含义同 post。
 func (in *injector) postKeyTo(pid int32, code uint16, down bool, flags uint64) bool {
+	return in.postKeyEvent(pid, code, down, flags, false)
+}
+
+func (in *injector) postKeyEvent(pid int32, code uint16, down bool, flags uint64, autorepeat bool) bool {
 	if in.mac.cgKey == nil {
 		return false
 	}
@@ -759,6 +765,9 @@ func (in *injector) postKeyTo(pid int32, code uint16, down bool, flags uint64) b
 	defer in.mac.cfRelease(ev)
 	if in.mac.cgSetFlags != nil {
 		in.mac.cgSetFlags(ev, flags)
+	}
+	if autorepeat && in.mac.cgSetInt != nil {
+		in.mac.cgSetInt(ev, cgFieldKeyboardAutorepeat, 1)
 	}
 	return in.post(pid, ev)
 }

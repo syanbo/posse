@@ -60,6 +60,30 @@ func TestScrollEventCreate(t *testing.T) {
 	})
 }
 
+func TestKeyboardAutorepeatField(t *testing.T) {
+	mac, err := loadMac()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mac.cgKey == nil || mac.cgSetInt == nil || mac.cgGetInt == nil {
+		t.Fatal("keyboard symbols missing")
+	}
+	mac.withPool(func() {
+		ev := mac.cgKey(0, 0x33, true) // kVK_Delete
+		if ev == 0 {
+			t.Fatal("key event is nil")
+		}
+		defer mac.cfRelease(ev)
+		if got := mac.cgGetInt(ev, cgFieldKeyboardAutorepeat); got != 0 {
+			t.Fatalf("initial autorepeat = %d, want 0", got)
+		}
+		mac.cgSetInt(ev, cgFieldKeyboardAutorepeat, 1)
+		if got := mac.cgGetInt(ev, cgFieldKeyboardAutorepeat); got != 1 {
+			t.Fatalf("autorepeat = %d, want 1", got)
+		}
+	})
+}
+
 func TestKeyLayoutLetters(t *testing.T) {
 	mac, err := loadMac()
 	if err != nil {

@@ -254,27 +254,19 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      // 3. 通过外接键盘 ⌃⌥⌘T 双向切换隐藏与恢复：拦截 T 不发给 Mac，且已按下的修饰键全部成对释放
+      // 3. 通过外接键盘 ⌃⌥⌘T 双向切换隐藏与恢复：拦截 T 不发给 Mac，且已按下的三个修饰键按精确顺序成对释放
       void expectOnlyBalancedModifiers(List<DeskWireEvent> events) {
-        final held = <int>{};
-        for (final ev in events) {
-          expect(
-            ev.kind,
-            anyOf(deskEventKeyDown, deskEventKeyUp),
-            reason: 'unexpected non-key event: ${ev.kind}',
-          );
-          expect(
-            ev.hid,
-            isNot(0x17),
-            reason: 'T must be swallowed locally and never sent to Mac',
-          );
-          if (ev.kind == deskEventKeyDown) {
-            held.add(ev.hid);
-          } else {
-            held.remove(ev.hid);
-          }
-        }
-        expect(held, isEmpty, reason: 'all modifiers must be released');
+        const ctrl = 1 << 0;
+        const alt = 1 << 2;
+        const cmd = 1 << 3;
+        expect(events.map((e) => (e.kind, e.hid, e.mods)).toList(), [
+          (deskEventKeyDown, 0xE0, ctrl),
+          (deskEventKeyDown, 0xE2, ctrl | alt),
+          (deskEventKeyDown, 0xE3, ctrl | alt | cmd),
+          (deskEventKeyUp, 0xE0, alt | cmd),
+          (deskEventKeyUp, 0xE2, cmd),
+          (deskEventKeyUp, 0xE3, 0),
+        ]);
       }
 
       receiver.timeline.clear();
@@ -1035,7 +1027,7 @@ void main() {
       await tester.tap(find.byKey(const Key('desk-status')));
       await tester.pumpAndSettle();
 
-      // 3. 按住键时进入 inactive 生命周期自动释放防卡键
+      // 3. 按住键时进入 inactive 生命周期自动释放防卡键，且 inactive 期间拒绝新键直至 resumed
       receiver.timeline.clear();
       await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
       await _flush(tester);
@@ -1049,9 +1041,168 @@ void main() {
       expect(receiver.timeline.map((e) => (e.kind, e.hid)).toList(), [
         (deskEventKeyUp, 0xE3),
       ]);
+      receiver.timeline.clear();
       await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+      await _flush(tester);
+      expect(receiver.timeline, isEmpty);
+
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await _flush(tester);
+      receiver.timeline.clear();
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+      await _flush(tester);
+      expect(receiver.timeline.map((e) => (e.kind, e.hid)).toList(), [
+        (deskEventKeyDown, 0x04),
+        (deskEventKeyUp, 0x04),
+      ]);
+
+      // 4. Mac 锁屏到达时立刻释放硬件按键并在锁屏期间阻止直通，解锁后恢复直通
+      receiver.timeline.clear();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await _flush(tester);
+      expect(receiver.timeline.map((e) => (e.kind, e.hid)).toList(), [
+        (deskEventKeyDown, 0xE1),
+      ]);
+
+      receiver.timeline.clear();
+      rpc.frames.add({'type': 'state', 'state': 'locked'});
+      await tester.pumpAndSettle();
+      expect(receiver.timeline.map((e) => (e.kind, e.hid)).toList(), [
+        (deskEventKeyUp, 0xE1),
+      ]);
+      receiver.timeline.clear();
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyP);
+      await _flush(tester);
+      expect(receiver.timeline, isEmpty);
+
+      rpc.frames.add({'type': 'state', 'state': 'unlocked'});
+      await tester.pumpAndSettle();
+      receiver.timeline.clear();
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyP);
+      await _flush(tester);
+      expect(receiver.timeline.map((e) => (e.kind, e.hid)).toList(), [
+        (deskEventKeyDown, 0x13),
+        (deskEventKeyUp, 0x13),
+      ]);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _flush(tester);
+    },
+  );
+
+  testWidgets(
+    'hardware keyboard coordinates modifiers with touch/keybar and recovers when system dismisses IME',
+    (tester) async {
+      addTearDown(tester.view.reset);
+      _mockChannels(tester);
+      _setSurface(tester, const Size(900, 600));
+
+      final rpc = _FakeRpc();
+      final receiver = _FakeReceiver();
+      final model = _FakeModel(rpc);
+      addTearDown(model.dispose);
+      addTearDown(rpc.frames.close);
+      addTearDown(receiver.frames.close);
+      model.updateSettings((s) {
+        s.deskGesturesSeen = true;
+        s.deskTrackpad = false;
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          home: DeskPage(model: model, receiver: receiver),
+        ),
+      );
+      await _waitSubscribed(tester, rpc);
+      receiver.emitVideo();
+      await tester.pumpAndSettle();
+
+      // 1. 展开快捷键栏，锁定 ⌘ 并点亮一次性 ⇧；敲物理键后 ⇧ 熄灭而 ⌘ 保持锁定
+      await tester.tap(find.byKey(const Key('desk-toolbar-toggle')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('desk-toolbar-shortcuts')));
+      await tester.pumpAndSettle();
+
+      await tester.longPress(find.text('⌘'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('⇧'));
+      await tester.pumpAndSettle();
+
+      const shiftBit = 1 << 1;
+      const cmdBit = 1 << 3;
+      receiver.timeline.clear();
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+      await _flush(tester);
+      expect(receiver.timeline.map((e) => (e.kind, e.hid, e.mods)).toList(), [
+        (deskEventKeyDown, 0xE1, shiftBit),
+        (deskEventKeyDown, 0xE3, shiftBit | cmdBit),
+        (deskEventKeyDown, 0x04, shiftBit | cmdBit),
+        (deskEventKeyUp, 0x04, shiftBit | cmdBit),
+        (deskEventKeyUp, 0xE3, shiftBit),
+        (deskEventKeyUp, 0xE1, 0),
+      ]);
+
+      // 2. 同时按住物理 ⌘ 并点击画面：不会因为屏幕锁定 ⌘ 而提前发出物理 ⌘ 的 keyUp
+      receiver.timeline.clear();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await _flush(tester);
+      expect(receiver.timeline.map((e) => (e.kind, e.hid)).toList(), [
+        (deskEventKeyDown, 0xE3),
+      ]);
+
+      receiver.timeline.clear();
+      await tester.tapAt(const Offset(400, 300));
+      await _flush(tester);
+      expect(
+        receiver.timeline.where(
+          (e) => e.kind == deskEventKeyUp && e.hid == 0xE3,
+        ),
+        isEmpty,
+      );
+
+      // 松开物理 ⌘，解除屏幕 ⌘ 锁定
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await _flush(tester);
+      await tester.tap(find.text('⌘'));
+      await tester.pumpAndSettle();
+
+      // 3. 按住物理 ⇧ 再点屏幕方向键 ↑：应带着物理 ⇧ 发出 ⇧↑
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await _flush(tester);
+      receiver.timeline.clear();
+      await tester.tap(find.byKey(const Key('desk-key-↑')));
+      await _flush(tester);
+      expect(receiver.timeline.map((e) => (e.kind, e.hid, e.mods)).toList(), [
+        (deskEventKeyDown, 0x52, shiftBit),
+        (deskEventKeyUp, 0x52, shiftBit),
+      ]);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await _flush(tester);
+
+      // 4. 点开【键盘图标】并模拟软键盘弹起 -> 系统外部收起（viewInsets 归零）自动恢复硬件直通
+      await tester.tap(find.byKey(const Key('desk-toolbar-toggle')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('desk-toolbar-keyboard')));
+      tester.view.viewInsets = const FakeViewPadding(bottom: 240);
+      await tester.pumpAndSettle();
+
+      receiver.timeline.clear();
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+      await _flush(tester);
+      expect(receiver.timeline, isEmpty);
+
+      tester.view.viewInsets = FakeViewPadding.zero;
+      await tester.pumpAndSettle();
+      receiver.timeline.clear();
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyB);
+      await _flush(tester);
+      expect(receiver.timeline.map((e) => (e.kind, e.hid)).toList(), [
+        (deskEventKeyDown, 0x05),
+        (deskEventKeyUp, 0x05),
+      ]);
 
       await tester.pumpWidget(const SizedBox.shrink());
       await _flush(tester);

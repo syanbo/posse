@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 
 import 'mods.dart';
@@ -295,82 +297,121 @@ String deskHardwareKeyLabel(int hid, int modBits) {
   return deskChord(mods, base);
 }
 
+class _HeldKey {
+  _HeldKey({
+    required this.physical,
+    required this.hid,
+    required this.persistentTempMods,
+    required this.onceTempMods,
+  });
+
+  final PhysicalKeyboardKey physical;
+  final int hid;
+
+  /// 该键持续需要的临时修饰键（如小键盘 +/* 的 Shift 或快捷键栏 locked 修饰键），松开此键时释放。
+  final Set<int> persistentTempMods;
+
+  /// 来自快捷键栏 once 的一次性修饰键：松开此键或紧接着按下不带该修饰键的新普通键时释放。
+  final Set<int> onceTempMods;
+}
+
 /// 看桌面外接硬件键盘（蓝牙键盘 / 妙控键盘）HID 直通状态机。
 ///
-/// 负责物理键到 Mac USB HID 的实时转发、长按连发、左右修饰键追踪、
-/// 与屏幕快捷键栏虚拟修饰键的合并，以及切 App/弹窗/失焦时的防卡键清理。
+/// 以物理键（[PhysicalKeyboardKey]）为主键追踪状态：
+/// - 统一管理硬件修饰键、小键盘临时 Shift 与屏幕快捷键栏 once/locked 修饰键的持有引用，
+///   仅在持有状态由无变有 / 由有变无时收发修饰键 Down/Up，避免多键滚动或与触屏操作冲突；
+/// - 对共享同一目标 HID 的物理键（如主排 1 与小键盘 1）做引用计数，防提前抬键；
+/// - 为不派发原生 [KeyRepeatEvent] 的平台（如 iPadOS Flutter 引擎）提供定时长按连发，
+///   一旦收到原生连发事件自动让位，避免双倍连发；
+/// - 在切后台/失活/弹窗/锁屏/观察模式时统一释放全部按键防卡键。
 class DeskHardwareKeys {
-  /// 已发给 Mac 且尚未发 keyUp 的物理 HID 集合。
-  final Set<int> _pressed = <int>{};
+  DeskHardwareKeys({
+    this.repeatDelay = const Duration(milliseconds: 450),
+    this.repeatInterval = const Duration(milliseconds: 40),
+  });
 
-  /// 为某个普通键临时按下的屏幕快捷键栏（或小键盘 Shift）修饰键 HID，
-  /// 在该普通键抬起或整体释放时成对补发 keyUp。
-  final Map<int, List<int>> _tempModsForKey = <int, List<int>>{};
+  final Duration repeatDelay;
+  final Duration repeatInterval;
 
-  /// 已被本地快捷键（如 ⌃⌥⌘T）消费的键，忽略其后续 repeat/up，避免向 Mac 发半截按键。
-  final Set<int> _swallowed = <int>{};
+  /// 已向 Mac 发出 Down 且尚未发出 Up 的普通物理键。
+  final Map<PhysicalKeyboardKey, _HeldKey> _heldKeys = {};
 
-  bool get hasPressed => _pressed.isNotEmpty || _tempModsForKey.isNotEmpty;
+  /// 同目标 HID 的活跃普通物理键计数（解决主排键与小键盘别名共享 HID 撞键）。
+  final Map<int, int> _hidRefCount = {};
 
-  /// 当前仍按着的所有修饰键（硬件按住 + 临时补发的软修饰键）组合位掩码。
+  /// 已按住的实体修饰键：物理键 -> 修饰键 HID（0xE0–0xE7）。
+  final Map<PhysicalKeyboardKey, int> _hwModsByPhysical = {};
+
+  /// 已被本地快捷键（如 ⌃⌥⌘T）消费的物理键，吞掉后续 repeat/up，兼容非 QWERTY 布局。
+  final Set<PhysicalKeyboardKey> _swallowed = {};
+
+  Timer? _repeatDelayTimer;
+  Timer? _repeatPeriodicTimer;
+  PhysicalKeyboardKey? _repeatingPhysical;
+  var _nativeRepeatObserved = false;
+
+  bool get hasPressed => _heldKeys.isNotEmpty || _hwModsByPhysical.isNotEmpty;
+
+  /// 某侧修饰键 HID（0xE0–0xE7）此刻是否在 Mac 端处于按下状态（实体按住或被任意活跃键临时持有）。
+  bool isModHeld(int modHid) {
+    if (_hwModsByPhysical.values.contains(modHid)) return true;
+    for (final held in _heldKeys.values) {
+      if (held.persistentTempMods.contains(modHid) ||
+          held.onceTempMods.contains(modHid)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// 当前所有活跃修饰键（硬件 + 临时）组合的 8 位协议掩码。
   int get activeModBits {
     var bits = 0;
-    for (final hid in _pressed) {
-      bits |= deskHardwareModBit[hid] ?? 0;
-    }
-    for (final temps in _tempModsForKey.values) {
-      for (final hid in temps) {
-        bits |= deskHardwareModBit[hid] ?? 0;
+    for (final entry in deskHardwareModBit.entries) {
+      if (isModHeld(entry.key)) {
+        bits |= entry.value;
       }
     }
     return bits;
   }
 
-  /// 是否已有某侧相同语义的修饰键被硬件或临时键按住。
-  bool _isTempModHeldElsewhere(int modHid, {int? excludingKey}) {
-    if (_pressed.contains(modHid)) return true;
-    for (final entry in _tempModsForKey.entries) {
-      if (entry.key == excludingKey) continue;
-      if (entry.value.contains(modHid)) return true;
-    }
-    return false;
+  /// 是否有某语义修饰键（不区分左右）已由硬件实体按住。
+  bool _isSemanticHwModHeld(int leftModHid) {
+    final rightModHid = leftModHid + 4;
+    return _hwModsByPhysical.values.contains(leftModHid) ||
+        _hwModsByPhysical.values.contains(rightModHid);
   }
 
-  /// 本地快捷键消费某个键：吞掉该键后续 repeat/up，并释放此前已发给 Mac 的硬件按键。
-  void swallowLocalShortcut(int hid, DeskInputLink link) {
-    _swallowed.add(hid);
+  void dispose() {
+    _cancelRepeat();
+  }
+
+  /// 本地快捷键消费某个物理键：按物理键吞掉后续 repeat/up，并释放此前已发给 Mac 的全部按键。
+  void swallowLocalShortcut(PhysicalKeyboardKey physical, DeskInputLink link) {
+    _swallowed.add(physical);
     releaseAll(link);
   }
 
   /// 释放全部已发往 Mac 且未抬起的硬件按键与临时修饰键（先普通键，后修饰键）。
   void releaseAll(DeskInputLink link) {
-    if (_pressed.isEmpty && _tempModsForKey.isEmpty) return;
-    final nonMods = <int>[];
-    final mods = <int>[];
-    for (final hid in _pressed) {
-      if (deskHardwareModBit.containsKey(hid)) {
-        mods.add(hid);
-      } else {
-        nonMods.add(hid);
-      }
-    }
-    final tempMods = <int>{};
-    for (final list in _tempModsForKey.values) {
-      tempMods.addAll(list);
-    }
+    _cancelRepeat();
+    if (_heldKeys.isEmpty && _hwModsByPhysical.isEmpty) return;
+    final activeHids = _hidRefCount.keys.toList();
+    final activeMods = [
+      for (final hid in deskHardwareModBit.keys)
+        if (isModHeld(hid)) hid,
+    ];
     link.batch(() {
       var bits = activeModBits;
-      for (final hid in nonMods) {
-        _pressed.remove(hid);
+      _heldKeys.clear();
+      _hidRefCount.clear();
+      for (final hid in activeHids) {
         link.keyUp(hid, bits);
       }
-      _tempModsForKey.clear();
-      // 修饰键去重后按已释放后的位掩码依次松开。
-      final allMods = <int>{...tempMods, ...mods};
-      for (final hid in allMods) {
-        _pressed.remove(hid);
-        bits &= ~(deskHardwareModBit[hid] ?? 0);
-        link.keyUp(hid, bits);
+      _hwModsByPhysical.clear();
+      for (final modHid in activeMods) {
+        bits &= ~(deskHardwareModBit[modHid] ?? 0);
+        link.keyUp(modHid, bits);
       }
     });
   }
@@ -381,99 +422,144 @@ class DeskHardwareKeys {
     KeyEvent event, {
     required DeskInputLink link,
     required Set<PhysicalKeyboardKey> physicalKeysPressed,
-    Set<DeskMod> Function()? consumeSoftMods,
+    ({Set<DeskMod> once, Set<DeskMod> locked}) Function()? consumeSoftMods,
     void Function(String label)? onLog,
+    void Function()? onRepeatEmitted,
   }) {
     final resolved = resolveDeskHardwareKey(event);
     if (resolved == null) return false;
+    final physical = event.physicalKey;
     final hid = resolved.hid;
     final isMod = deskHardwareModBit.containsKey(hid);
 
     if (event is KeyDownEvent) {
       // Flutter 启动或恢复焦点时同步 CapsLock 锁态会派发合成按下，不发给 Mac。
       if (event.synthesized && hid == _hidCapsLock) return false;
-      _swallowed.remove(hid);
+      _swallowed.remove(physical);
       if (isMod) {
-        if (_pressed.contains(hid)) return true;
-        _pressed.add(hid);
-        link.keyDown(hid, activeModBits);
+        if (_hwModsByPhysical.containsKey(physical)) return true;
+        final wasHeld = isModHeld(hid);
+        _hwModsByPhysical[physical] = hid;
+        if (!wasHeld) {
+          link.keyDown(hid, activeModBits);
+        }
         return true;
       }
       if (event.synthesized) return false;
       link.batch(() {
         _syncModifiers(link, physicalKeysPressed);
-        final extraMods = <int>[];
-        if (resolved.forceShift &&
-            (activeModBits & ((1 << 1) | (1 << 5))) == 0) {
-          extraMods.add(_hidLeftShift);
+        // 清理上一个键遗留的 once 临时修饰键，避免按住前键滚按新键时串味。
+        _releaseOnceMods(link);
+        final persistentMods = <int>{};
+        final onceMods = <int>{};
+        if (resolved.forceShift && !_isSemanticHwModHeld(_hidLeftShift)) {
+          persistentMods.add(_hidLeftShift);
         }
         if (consumeSoftMods != null) {
           final soft = consumeSoftMods();
           for (final mod in deskModPressOrder) {
-            if (!soft.contains(mod)) continue;
             final modHid = deskModHid(mod);
-            final bit = deskHardwareModBit[modHid] ?? 0;
-            // 同语义修饰键（左或右）未按住时才补发临时修饰键。
-            if ((activeModBits & (bit | (bit << 4))) == 0 &&
-                !extraMods.contains(modHid)) {
-              extraMods.add(modHid);
+            if (_isSemanticHwModHeld(modHid)) continue;
+            if (soft.locked.contains(mod)) {
+              persistentMods.add(modHid);
+            } else if (soft.once.contains(mod)) {
+              onceMods.add(modHid);
             }
           }
         }
-        if (extraMods.isNotEmpty) {
-          // 若同一普通键之前残留临时修饰键，先合并去重。
-          final existing = _tempModsForKey[hid];
-          for (final modHid in extraMods) {
-            if (existing == null || !existing.contains(modHid)) {
-              _tempModsForKey.putIfAbsent(hid, () => <int>[]).add(modHid);
-              link.keyDown(modHid, activeModBits);
-            }
+        // 已按住同一物理键又来 Down（极端平台乱序）时，先拆旧引用避免计数泄漏。
+        final previous = _heldKeys.remove(physical);
+        if (previous != null) {
+          _decrementHid(previous.hid);
+          _releaseModsIfUnheld(link, {
+            ...previous.persistentTempMods,
+            ...previous.onceTempMods,
+          });
+        }
+        final neededMods = [
+          for (final mod in deskModPressOrder)
+            if (persistentMods.contains(deskModHid(mod)) ||
+                onceMods.contains(deskModHid(mod)))
+              deskModHid(mod),
+        ];
+        final wasModHeld = <int, bool>{
+          for (final modHid in neededMods) modHid: isModHeld(modHid),
+        };
+        final held = _HeldKey(
+          physical: physical,
+          hid: hid,
+          persistentTempMods: persistentMods,
+          onceTempMods: onceMods,
+        );
+        var modBits = activeModBits;
+        _heldKeys[physical] = held;
+        for (final modHid in neededMods) {
+          if (!(wasModHeld[modHid] ?? false)) {
+            modBits |= deskHardwareModBit[modHid] ?? 0;
+            link.keyDown(modHid, modBits);
           }
         }
-        _pressed.add(hid);
+        final prevCount = _hidRefCount[hid] ?? 0;
+        _hidRefCount[hid] = prevCount + 1;
         final bits = activeModBits;
         link.keyDown(hid, bits);
         onLog?.call(deskHardwareKeyLabel(hid, bits));
       });
+      _armRepeat(
+        physical: physical,
+        hid: hid,
+        link: link,
+        onLog: onLog,
+        onRepeatEmitted: onRepeatEmitted,
+      );
       return true;
     }
 
     if (event is KeyRepeatEvent) {
-      if (_swallowed.contains(hid)) return true;
+      if (_swallowed.contains(physical)) return true;
       if (isMod || hid == _hidCapsLock) return true;
+      // 平台原生派发 repeat 时自动停用内置连发定时器，永不双倍连发。
+      _nativeRepeatObserved = true;
+      _cancelRepeat();
+      // 只有当前仍处于已转发按住状态的物理键才允许连发，防止释放后迟到 repeat 导致卡键。
+      final held = _heldKeys[physical];
+      if (held == null) return true;
       final bits = activeModBits;
-      link.keyDown(hid, bits);
-      onLog?.call(deskHardwareKeyLabel(hid, bits));
+      link.keyDown(held.hid, bits);
+      onLog?.call(deskHardwareKeyLabel(held.hid, bits));
       return true;
     }
 
     if (event is KeyUpEvent) {
-      if (_swallowed.remove(hid)) return true;
-      // 合成松开只补发给之前确实发过 keyDown 的键，避免向 Mac 发孤立 keyUp。
-      if (event.synthesized && !_pressed.contains(hid)) {
-        return false;
-      }
-      if (!_pressed.contains(hid) && !_tempModsForKey.containsKey(hid)) {
-        // 弹窗关闭、切回前景或 swallowLocalShortcut 提前释放后的残余松开静默消费。
+      if (_swallowed.remove(physical)) return true;
+      if (isMod) {
+        if (!_hwModsByPhysical.containsKey(physical)) {
+          return !event.synthesized;
+        }
+        final modHid = _hwModsByPhysical.remove(physical)!;
+        if (!isModHeld(modHid)) {
+          link.keyUp(modHid, activeModBits);
+        }
         return true;
       }
+      final held = _heldKeys[physical];
+      if (held == null) {
+        // 合成松开仅补发给已按下的键；非合成残余松开静默消费。
+        return !event.synthesized;
+      }
+      if (_repeatingPhysical == physical) {
+        _cancelRepeat();
+      }
       link.batch(() {
-        _pressed.remove(hid);
         final keyUpBits = activeModBits;
-        link.keyUp(hid, keyUpBits);
-        final tempMods = _tempModsForKey.remove(hid);
-        if (tempMods != null) {
-          var remaining = tempMods.toList();
-          while (remaining.isNotEmpty) {
-            final modHid = remaining.removeLast();
-            if (_isTempModHeldElsewhere(modHid, excludingKey: hid)) continue;
-            var bitsAfter = activeModBits;
-            for (final rest in remaining) {
-              bitsAfter |= deskHardwareModBit[rest] ?? 0;
-            }
-            link.keyUp(modHid, bitsAfter);
-          }
+        _heldKeys.remove(physical);
+        if (_decrementHid(held.hid)) {
+          link.keyUp(held.hid, keyUpBits);
         }
+        _releaseModsIfUnheld(link, {
+          ...held.persistentTempMods,
+          ...held.onceTempMods,
+        });
       });
       return true;
     }
@@ -481,34 +567,120 @@ class DeskHardwareKeys {
     return false;
   }
 
-  /// 在真实普通键按下前，与 Flutter 当前物理按键表对齐修饰键状态，
+  /// 减一次目标 HID 引用计数；归零时返回 true（调用方应发 keyUp）。
+  bool _decrementHid(int hid) {
+    final next = (_hidRefCount[hid] ?? 1) - 1;
+    if (next <= 0) {
+      _hidRefCount.remove(hid);
+      return true;
+    }
+    _hidRefCount[hid] = next;
+    return false;
+  }
+
+  /// 清掉当前所有已按住键上的 once 临时修饰键，释放不再有持有者的修饰键。
+  void _releaseOnceMods(DeskInputLink link) {
+    final candidates = <int>{};
+    for (final held in _heldKeys.values) {
+      if (held.onceTempMods.isEmpty) continue;
+      candidates.addAll(held.onceTempMods);
+      held.onceTempMods.clear();
+    }
+    if (candidates.isNotEmpty) {
+      _releaseModsIfUnheld(link, candidates);
+    }
+  }
+
+  /// 检查候选修饰键集合：凡是已没有任何持有者的，按逆序补发 keyUp。
+  void _releaseModsIfUnheld(DeskInputLink link, Set<int> candidates) {
+    if (candidates.isEmpty) return;
+    final toRelease = [
+      for (final mod in deskModPressOrder.reversed)
+        if (candidates.contains(deskModHid(mod)) && !isModHeld(deskModHid(mod)))
+          deskModHid(mod),
+    ];
+    if (toRelease.isEmpty) return;
+    var remainingBits = activeModBits;
+    for (final modHid in toRelease) {
+      remainingBits |= deskHardwareModBit[modHid] ?? 0;
+    }
+    for (final modHid in toRelease) {
+      remainingBits &= ~(deskHardwareModBit[modHid] ?? 0);
+      link.keyUp(modHid, remainingBits);
+    }
+  }
+
+  void _armRepeat({
+    required PhysicalKeyboardKey physical,
+    required int hid,
+    required DeskInputLink link,
+    void Function(String label)? onLog,
+    void Function()? onRepeatEmitted,
+  }) {
+    _cancelRepeat();
+    if (_nativeRepeatObserved || hid == _hidCapsLock) return;
+    _repeatingPhysical = physical;
+    void emit() {
+      final held = _heldKeys[physical];
+      if (held == null || _repeatingPhysical != physical) {
+        _cancelRepeat();
+        return;
+      }
+      final bits = activeModBits;
+      link.keyDown(held.hid, bits);
+      onLog?.call(deskHardwareKeyLabel(held.hid, bits));
+      onRepeatEmitted?.call();
+    }
+
+    _repeatDelayTimer = Timer(repeatDelay, () {
+      _repeatDelayTimer = null;
+      if (_repeatingPhysical != physical || !_heldKeys.containsKey(physical)) {
+        return;
+      }
+      emit();
+      _repeatPeriodicTimer = Timer.periodic(repeatInterval, (_) => emit());
+    });
+  }
+
+  void _cancelRepeat() {
+    _repeatDelayTimer?.cancel();
+    _repeatDelayTimer = null;
+    _repeatPeriodicTimer?.cancel();
+    _repeatPeriodicTimer = null;
+    _repeatingPhysical = null;
+  }
+
+  /// 在真实普通键按下前，与 Flutter 当前物理按键表对齐实体修饰键状态，
   /// 修复系统快捷键（如 ⌘Tab / ⌘Space）切走后丢失 KeyUp 或切回后已按住的偏差。
   void _syncModifiers(
     DeskInputLink link,
     Set<PhysicalKeyboardKey> physicalKeysPressed,
   ) {
-    final currentMods = <int>{};
+    final currentMods = <PhysicalKeyboardKey, int>{};
     for (final key in physicalKeysPressed) {
       final usage = key.usbHidUsage;
       if ((usage & _hidPageMask) != _hidKeyboardPage) continue;
       final id = usage & 0xFFFF;
       if (deskHardwareModBit.containsKey(id)) {
-        currentMods.add(id);
+        currentMods[key] = id;
       }
     }
     final stale = [
-      for (final hid in _pressed)
-        if (deskHardwareModBit.containsKey(hid) && !currentMods.contains(hid))
-          hid,
+      for (final entry in _hwModsByPhysical.entries)
+        if (!currentMods.containsKey(entry.key)) entry.key,
     ];
-    for (final hid in stale) {
-      _pressed.remove(hid);
-      link.keyUp(hid, activeModBits);
+    for (final physical in stale) {
+      final modHid = _hwModsByPhysical.remove(physical)!;
+      if (!isModHeld(modHid)) {
+        link.keyUp(modHid, activeModBits);
+      }
     }
-    for (final hid in currentMods) {
-      if (!_pressed.contains(hid)) {
-        _pressed.add(hid);
-        link.keyDown(hid, activeModBits);
+    for (final entry in currentMods.entries) {
+      if (_hwModsByPhysical.containsKey(entry.key)) continue;
+      final wasHeld = isModHeld(entry.value);
+      _hwModsByPhysical[entry.key] = entry.value;
+      if (!wasHeld) {
+        link.keyDown(entry.value, activeModBits);
       }
     }
   }
