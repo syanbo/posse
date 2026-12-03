@@ -1,9 +1,11 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -176,7 +178,7 @@ func cleanStringSlice(in []string) []string {
 	return out
 }
 
-func (d *Daemon) roleSave(_ context.Context, raw json.RawMessage) (any, error) {
+func (d *Daemon) roleSave(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p roleSaveParams
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
@@ -195,7 +197,76 @@ func (d *Daemon) roleSave(_ context.Context, raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, rpc.Errorf(rpc.CodeInternal, "save role: %v", err)
 	}
-	return saved, nil
+	pending := 0
+	if role.ID != "" {
+		pending = d.propagateRole(ctx, saved)
+	}
+	return roleSaveResult{Role: saved, PendingMembers: pending}, nil
+}
+
+// roleSaveResult 在角色字段之外报告还在执行、要等下一个新 worker 才用上新配置的成员数。
+type roleSaveResult struct {
+	store.Role
+	PendingMembers int `json:"pendingMembers,omitempty"`
+}
+
+// propagateRole 把改过的角色同步到本机群聊里绑定它的成员（加入的群聊由房主记公开配置，不在这里改），
+// 并刷新指向这些成员的飞书绑定；返回要等当前一轮结束、下个新 worker 才生效的成员数。
+func (d *Daemon) propagateRole(ctx context.Context, role store.Role) int {
+	ms, err := d.store.ActiveMembers()
+	if err != nil {
+		return 0
+	}
+	_, finish, err := d.beginWorkspaceOperation(ctx)
+	if err != nil {
+		return 0
+	}
+	defer finish()
+	pending := 0
+	changed := false
+	for _, m := range ms {
+		if m.RoleID != role.ID {
+			continue
+		}
+		disc, derr := d.store.Discussion(m.Discussion)
+		if derr != nil || disc.Mirror || disc.Status != store.DiscussionActive {
+			continue
+		}
+		out, wait, aerr := d.applyRoleToMember(m, role)
+		if aerr != nil {
+			log.Printf("role %s: update member %s: %v", role.ID, m.ID, aerr)
+			continue
+		}
+		if wait {
+			pending++
+		}
+		changed = true
+		d.refreshLarkBindingsForMember(out)
+	}
+	if changed {
+		d.taskNotify()
+	}
+	return pending
+}
+
+// larkRoleReferences 列出飞书配置里仍引用该角色的机器人和群分身（显示名）。
+func (d *Daemon) larkRoleReferences(roleID string) []string {
+	cfg, err := lark.LoadConfig(d.cfg.Home)
+	if err != nil {
+		return nil
+	}
+	var refs []string
+	for _, b := range cfg.Bots {
+		if b.RoleID == roleID {
+			refs = append(refs, b.Name)
+		}
+		for _, ch := range b.Chats {
+			if ch.RoleID == roleID {
+				refs = append(refs, b.Name+" / "+cmp.Or(ch.Name, ch.ChatID))
+			}
+		}
+	}
+	return refs
 }
 
 func (d *Daemon) roleDelete(_ context.Context, raw json.RawMessage) (any, error) {
@@ -226,6 +297,9 @@ func (d *Daemon) roleDelete(_ context.Context, raw json.RawMessage) (any, error)
 	}
 	if err != nil {
 		return nil, rpc.Errorf(rpc.CodeInternal, "find role: %v", err)
+	}
+	if refs := d.larkRoleReferences(found.ID); len(refs) > 0 {
+		return nil, rpc.Errorf(rpc.CodeConflict, "role %q is still used by Feishu bots: %s", found.Name, strings.Join(refs, ", "))
 	}
 	if err := d.store.DeleteRole(found.ID); err != nil {
 		return nil, rpc.Errorf(rpc.CodeInternal, "delete role: %v", err)

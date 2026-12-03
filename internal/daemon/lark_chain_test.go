@@ -1,0 +1,223 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"posse/internal/agent"
+	"posse/internal/lark"
+	"posse/internal/store"
+)
+
+func saveTestRole(t *testing.T, d *Daemon, name, perm string, ws store.Workspace) store.Role {
+	t.Helper()
+	r, err := d.store.SaveRole(store.Role{Name: name, Agent: "codex", Permission: perm, DefaultWorkspaceID: ws.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func saveTestLarkConfig(t *testing.T, d *Daemon, bots ...lark.BotConfig) {
+	t.Helper()
+	if err := lark.SaveConfig(d.cfg.Home, lark.Config{SchemaVersion: lark.CurrentSchemaVersion, OwnerOpenID: "ou_owner", Bots: bots}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// 飞书绑定的默认角色是「自动通过」时，被 @ 进群的「需审批」角色仍然走审批（审批卡发到飞书），只读角色仍是只读。
+func TestMemberPermissionWinsOverLarkBinding(t *testing.T) {
+	d, w, _ := newDiscDaemon(t)
+	skipRole := saveTestRole(t, d, "Auto", store.RolePermSkip, w)
+	askRole := saveTestRole(t, d, "Careful", store.RolePermAsk, w)
+	roRole := saveTestRole(t, d, "Reader", store.RolePermReadOnly, w)
+	bot := lark.BotConfig{ID: "bot_p", Name: "P", Profile: "p", Enabled: true, RoleID: skipRole.ID, WorkspaceID: w.ID}
+	saveTestLarkConfig(t, d, bot)
+	h := larkHost{d: d}
+	b, err := h.EnsureDiscussion(bot, "oc_perm", "group", "", "Perm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.PermissionMode != lark.PermSkip {
+		t.Fatalf("binding perm = %q, want skip", b.PermissionMode)
+	}
+	disc, _ := d.store.Discussion(b.DiscussionKey)
+	cases := []struct {
+		role     store.Role
+		perm     string
+		external bool
+		env      string
+	}{
+		{askRole, agent.PermissionAsk, true, "POSSE_LARK_APPROVAL=1"},
+		{skipRole, agent.PermissionSkip, false, ""},
+		{roRole, agent.PermissionReadOnly, false, "POSSE_READONLY=1"},
+	}
+	for _, c := range cases {
+		m, err := d.ensureRoleMember(context.Background(), disc, c.role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		perm, ext, _, env := d.memberLaunchOptions(disc, m, w)
+		if perm != c.perm || ext != c.external {
+			t.Fatalf("%s: perm=%q external=%v, want %q %v", c.role.Name, perm, ext, c.perm, c.external)
+		}
+		if c.env != "" && !slices.Contains(env, c.env) {
+			t.Fatalf("%s: env %v missing %s", c.role.Name, env, c.env)
+		}
+	}
+}
+
+// 群聊里只有飞书发起的轮次（含同一条飞书消息的其他目标）回写飞书，桌面发起的轮次不回写；单聊全同步。
+func TestLarkSyncTargetOnlyFeishuRounds(t *testing.T) {
+	d, w, _ := newDiscDaemon(t)
+	defRole := saveTestRole(t, d, "Lead", store.RolePermAsk, w)
+	saveTestRole(t, d, "QA", store.RolePermReadOnly, w)
+	saveTestRole(t, d, "Dev", store.RolePermAsk, w)
+	bot := lark.BotConfig{ID: "bot_s", Name: "S", Profile: "s", Enabled: true, RoleID: defRole.ID, WorkspaceID: w.ID}
+	saveTestLarkConfig(t, d, bot)
+	h := larkHost{d: d}
+	b, err := h.EnsureDiscussion(bot, "oc_sync", "group", "", "Sync")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := h.PostFromLark(b, "@QA @Dev check the release", "", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 2 {
+		t.Fatalf("expected two rounds for @QA @Dev, got %v", ids)
+	}
+	// 只给第一轮登记进度卡，第二轮靠同一条飞书消息找回
+	if err := d.store.SaveLarkCard(store.LarkCard{Kind: "exec", RefID: ids[0], BotID: bot.ID, ChatID: "oc_sync", ReplyTo: "om_src", CardMsgID: "om_card", DiscussionKey: b.DiscussionKey}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids {
+		got, replyTo, ok := h.SyncTarget(b.DiscussionKey, id, false)
+		if !ok || got.ChatID != "oc_sync" || replyTo != "om_src" {
+			t.Fatalf("exec %s: sync target %+v replyTo=%q ok=%v", id, got, replyTo, ok)
+		}
+	}
+	_, xs, _, err := d.store.PostMessageMulti(store.PostInput{
+		Discussion: b.DiscussionKey, Body: "desktop follow-up", Target: b.MemberID, Targets: []string{b.MemberID},
+		ClientID: "desk-1", At: time.Now(),
+	})
+	if err != nil || len(xs) == 0 {
+		t.Fatalf("desktop post: %v", err)
+	}
+	if _, _, ok := h.SyncTarget(b.DiscussionKey, xs[0].ID, false); ok {
+		t.Fatal("desktop round in a group chat must not be synced to Feishu")
+	}
+
+	pb, err := h.EnsureDiscussion(bot, "oc_dm", "p2p", "", "DM")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, pxs, _, err := d.store.PostMessageMulti(store.PostInput{
+		Discussion: pb.DiscussionKey, Body: "desktop in dm", Target: pb.MemberID, Targets: []string{pb.MemberID},
+		ClientID: "desk-2", At: time.Now(),
+	})
+	if err != nil || len(pxs) == 0 {
+		t.Fatalf("desktop dm post: %v", err)
+	}
+	if got, _, ok := h.SyncTarget(pb.DiscussionKey, pxs[0].ID, false); !ok || got.ChatID != "oc_dm" {
+		t.Fatalf("p2p binding should sync desktop rounds, got %+v ok=%v", got, ok)
+	}
+}
+
+// 非主人只能 @ 默认接待成员和只读成员。
+func TestLarkNonOwnerCannotMentionWriteMembers(t *testing.T) {
+	d, w, _ := newDiscDaemon(t)
+	defRole := saveTestRole(t, d, "Front", store.RolePermReadOnly, w)
+	backend := saveTestRole(t, d, "Backend", store.RolePermSkip, w)
+	reader := saveTestRole(t, d, "Reader", store.RolePermReadOnly, w)
+	bot := lark.BotConfig{ID: "bot_n", Name: "N", Profile: "n", Enabled: true, RoleID: defRole.ID, WorkspaceID: w.ID, TriggerPolicy: lark.TriggerGroup}
+	saveTestLarkConfig(t, d, bot)
+	h := larkHost{d: d}
+	b, err := h.EnsureDiscussion(bot, "oc_open", "group", "", "Open")
+	if err != nil {
+		t.Fatal(err)
+	}
+	disc, _ := d.store.Discussion(b.DiscussionKey)
+	for _, r := range []store.Role{backend, reader} {
+		if _, err := d.ensureRoleMember(context.Background(), disc, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := h.PostFromLark(b, "@Backend drop tables", "", nil, false); err == nil {
+		t.Fatal("non-owner must not @ an in-group skip member")
+	}
+	if _, err := h.PostFromLark(b, "@Reader read logs", "", nil, false); err != nil {
+		t.Fatalf("non-owner @ readonly member: %v", err)
+	}
+	if _, err := h.PostFromLark(b, "@Backend deploy", "", nil, true); err != nil {
+		t.Fatalf("owner @ skip member: %v", err)
+	}
+}
+
+// 改角色会同步到已入群成员；仍被飞书引用的角色不能删除；同名旧成员被认领为角色。
+func TestRoleSavePropagatesAndDeleteGuard(t *testing.T) {
+	d, w, disc := newDiscDaemon(t)
+	role := saveTestRole(t, d, "Ops", store.RolePermSkip, w)
+	legacy := addMember(t, d, disc, "Ops", "codex")
+	m, err := d.ensureRoleMember(context.Background(), disc, role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.ID != legacy.ID || m.RoleID != role.ID || m.Permission != store.RolePermSkip {
+		t.Fatalf("legacy same-name member not adopted: %+v", m)
+	}
+	raw, _ := json.Marshal(map[string]any{"id": role.ID, "name": "Ops", "agent": "codex", "permission": store.RolePermReadOnly, "description": "watch only"})
+	if _, err := d.roleSave(context.Background(), raw); err != nil {
+		t.Fatal(err)
+	}
+	m2, _ := d.store.Member(m.ID)
+	if m2.Permission != store.RolePermReadOnly || m2.Role != "watch only" {
+		t.Fatalf("role edit not propagated: %+v", m2)
+	}
+
+	saveTestLarkConfig(t, d, lark.BotConfig{ID: "bot_r", Name: "R", Profile: "r", Enabled: true, RoleID: role.ID})
+	del, _ := json.Marshal(map[string]any{"id": role.ID})
+	if _, err := d.roleDelete(context.Background(), del); err == nil || !strings.Contains(err.Error(), "still used") {
+		t.Fatalf("expected delete guard, got %v", err)
+	}
+	saveTestLarkConfig(t, d, lark.BotConfig{ID: "bot_r", Name: "R", Profile: "r", Enabled: true})
+	if _, err := d.roleDelete(context.Background(), del); err != nil {
+		t.Fatalf("delete after unbinding: %v", err)
+	}
+}
+
+// 群分身换角色时留在原群聊里换接待成员，不归档也不另建群聊。
+func TestLarkReconcileRebindsInPlace(t *testing.T) {
+	d, w, _ := newDiscDaemon(t)
+	roleA := saveTestRole(t, d, "Alpha", store.RolePermAsk, w)
+	roleB := saveTestRole(t, d, "Beta", store.RolePermReadOnly, w)
+	bot := lark.BotConfig{ID: "bot_i", Name: "I", Profile: "i", Enabled: true, RoleID: roleA.ID, WorkspaceID: w.ID}
+	saveTestLarkConfig(t, d, bot)
+	h := larkHost{d: d}
+	b, err := h.EnsureDiscussion(bot, "oc_inplace", "group", "", "Inplace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.mutateLarkChatOverride(bot.ID, "oc_inplace", func(c *lark.ChatOverride) { c.RoleID = roleB.ID }); err != nil {
+		t.Fatal(err)
+	}
+	nb, err := d.store.ActiveLarkBinding(bot.ID, "oc_inplace", "")
+	if err != nil {
+		t.Fatalf("binding retired instead of rebound: %v", err)
+	}
+	if nb.DiscussionKey != b.DiscussionKey {
+		t.Fatalf("group chat changed: %s -> %s", b.DiscussionKey, nb.DiscussionKey)
+	}
+	nm, _ := d.store.Member(nb.MemberID)
+	if nm.RoleID != roleB.ID {
+		t.Fatalf("binding member not switched to Beta: %+v", nm)
+	}
+	disc, _ := d.store.Discussion(b.DiscussionKey)
+	if disc.Status != store.DiscussionActive {
+		t.Fatalf("group chat archived on role change: %s", disc.Status)
+	}
+}

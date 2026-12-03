@@ -283,7 +283,21 @@ func (h *fakeHost) ResetBinding(botID, chatID, threadKey string) error {
 	return nil
 }
 
-func (h *fakeHost) PostFromLark(b store.LarkBinding, body, metaHeader string, atts []string, isOwner bool) (string, error) {
+func (h *fakeHost) ResolveRole(sel string) (string, string, error) {
+	if strings.EqualFold(sel, "QA") {
+		return "role_qa", "QA", nil
+	}
+	return "", "", errors.New("role not found")
+}
+
+func (h *fakeHost) RoleNames() []string { return []string{"QA"} }
+
+func (h *fakeHost) SyncTarget(discKey, _ string, _ bool) (store.LarkBinding, string, bool) {
+	b, err := h.BindingByDiscussion(discKey)
+	return b, "", err == nil
+}
+
+func (h *fakeHost) PostFromLark(b store.LarkBinding, body, metaHeader string, atts []string, isOwner bool) ([]string, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.posted = append(h.posted, metaHeader+"\n"+body)
@@ -301,7 +315,7 @@ func (h *fakeHost) PostFromLark(b store.LarkBinding, body, metaHeader string, at
 		st = h.nextExecStat
 	}
 	h.execSnaps[id] = ExecSnap{ID: id, Discussion: b.DiscussionKey, Agent: b.Agent, Workspace: "Works/main", State: st, StartedAt: &now}
-	return id, nil
+	return []string{id}, nil
 }
 
 func (h *fakeHost) MatchesRoleOrMember(bot BotConfig, chatID, threadKey, text string) bool {
@@ -1435,17 +1449,28 @@ func TestGatewayChatOverridesAndSecurity(t *testing.T) {
 		t.Fatalf("non-owner must not execute privileged slash commands, switched=%q ws=%q mutated=%+v", fh.switched, fh.switchedWS, fh.mutated)
 	}
 
-	// 4. 主人在群内执行 /mention off 与 /role clear 成功写入
+	// 4. 主人在群内执行 /mention off 与 /role <角色名> 成功写入；未知角色不写
 	gw.HandleMessage(context.Background(), bot, MessageEvent{
 		MessageID: "om_owner_mention", ChatID: "oc_open_grp", ChatType: "group", SenderID: "ou_owner",
 		MessageType: "text", Content: "/mention off",
 	})
 	gw.HandleMessage(context.Background(), bot, MessageEvent{
 		MessageID: "om_owner_role", ChatID: "oc_open_grp", ChatType: "group", SenderID: "ou_owner",
-		MessageType: "text", Content: "/role clear",
+		MessageType: "text", Content: "/role qa",
 	})
-	if len(fh.mutated) != 2 || !fh.mutated[0].NoMention || fh.mutated[1].Role == nil || *fh.mutated[1].Role != "" {
-		t.Fatalf("expected owner /mention off and /role clear mutations, got %+v", fh.mutated)
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_owner_role_bad", ChatID: "oc_open_grp", ChatType: "group", SenderID: "ou_owner",
+		MessageType: "text", Content: "/role nobody",
+	})
+	if len(fh.mutated) != 2 || !fh.mutated[0].NoMention || fh.mutated[1].RoleID != "role_qa" {
+		t.Fatalf("expected owner /mention off and /role qa mutations, got %+v", fh.mutated)
+	}
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_owner_role_inherit", ChatID: "oc_open_grp", ChatType: "group", SenderID: "ou_owner",
+		MessageType: "text", Content: "/role inherit",
+	})
+	if len(fh.mutated) != 3 || fh.mutated[2].RoleID != "" {
+		t.Fatalf("expected /role inherit to clear chat role, got %+v", fh.mutated)
 	}
 
 	// 5. parseBotChats 解析真实 +chat-list 输出

@@ -93,17 +93,21 @@ func (s *Store) LarkBindingByDiscussion(discKey string) (LarkBinding, error) {
 }
 
 func (s *Store) ListLarkBindings(botID string) ([]LarkBinding, error) {
-	var rows *sql.Rows
-	var err error
 	if botID != "" {
-		rows, err = s.db.Query(`
-			SELECT id, bot_id, chat_id, chat_type, thread_key, discussion_key, member_id, workspace_id, agent, permission_mode, active, created_at, updated_at
-			FROM lark_bindings WHERE bot_id=? AND active=1 ORDER BY updated_at DESC`, botID)
-	} else {
-		rows, err = s.db.Query(`
-			SELECT id, bot_id, chat_id, chat_type, thread_key, discussion_key, member_id, workspace_id, agent, permission_mode, active, created_at, updated_at
-			FROM lark_bindings WHERE active=1 ORDER BY updated_at DESC`)
+		return s.queryLarkBindings(`WHERE bot_id=? AND active=1`, botID)
 	}
+	return s.queryLarkBindings(`WHERE active=1`)
+}
+
+// LarkBindingsByDiscussion 是绑到该讨论的全部活跃飞书绑定（最近更新的在前）；几个飞书会话可以绑同一个群聊。
+func (s *Store) LarkBindingsByDiscussion(discKey string) ([]LarkBinding, error) {
+	return s.queryLarkBindings(`WHERE discussion_key=? AND active=1`, discKey)
+}
+
+func (s *Store) queryLarkBindings(where string, args ...any) ([]LarkBinding, error) {
+	rows, err := s.db.Query(`
+		SELECT id, bot_id, chat_id, chat_type, thread_key, discussion_key, member_id, workspace_id, agent, permission_mode, active, created_at, updated_at
+		FROM lark_bindings `+where+` ORDER BY updated_at DESC`, args...)
 	if err != nil {
 		return nil, err
 	}

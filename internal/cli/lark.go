@@ -3,9 +3,11 @@ package cli
 import (
 	"flag"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"posse/internal/lark"
+	"posse/internal/store"
 )
 
 func cmdLarkProfiles(e *env, args []string) error {
@@ -109,6 +111,8 @@ func cmdLarkAdd(e *env, args []string) error {
 	trigger := fs.String("trigger", lark.TriggerSelf, "who can trigger in groups (self|allowlist|group)")
 	groupCtx := fs.Int("group-context", 0, "auto-include latest N group messages as context (0=off, max 50)")
 	role := fs.String("role", "", "default role / instructions for this bot")
+	roleID := fs.String("role-id", "", "default global role ID or name")
+	discussion := fs.String("discussion", "", "bind to an existing Posse group chat key")
 	owner := fs.String("owner", "", "override owner Feishu open_id")
 	enable := fs.Bool("enable", true, "enable bot immediately")
 	var allowUsers, allowChats, trustedScripts, readOnlyHosts multiFlag
@@ -130,6 +134,10 @@ func cmdLarkAdd(e *env, args []string) error {
 	}
 	visited := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+	resolvedRole, err := resolveLarkRoleID(e, *roleID)
+	if err != nil {
+		return err
+	}
 	bot := lark.BotConfig{
 		ID:                *id,
 		Name:              *name,
@@ -141,6 +149,8 @@ func cmdLarkAdd(e *env, args []string) error {
 		Effort:            *effort,
 		PermissionMode:    *perm,
 		Role:              *role,
+		RoleID:            resolvedRole,
+		DiscussionKey:     strings.TrimSpace(*discussion),
 		SessionMode:       *sessionMode,
 		TriggerPolicy:     *trigger,
 		GroupContextCount: *groupCtx,
@@ -149,15 +159,21 @@ func cmdLarkAdd(e *env, args []string) error {
 		TrustedScripts:    []string(trustedScripts),
 		ReadOnlyHosts:     []string(readOnlyHosts),
 	}
+	var rev int64
 	if existingID := strings.TrimSpace(*id); existingID != "" {
-		var listed struct {
-			Bots []lark.BotConfig `json:"bots"`
-		}
-		if err := e.call("lark.bots.list", nil, &listed); err != nil {
+		listed, err := loadLarkBots(e)
+		if err != nil {
 			return err
 		}
+		rev = listed.Revision
 		for _, b := range listed.Bots {
 			if b.ID == existingID {
+				if !visited["role-id"] {
+					bot.RoleID = b.RoleID
+				}
+				if !visited["discussion"] {
+					bot.DiscussionKey = b.DiscussionKey
+				}
 				if !visited["allow-user"] {
 					bot.AllowedUsers = b.AllowedUsers
 				}
@@ -174,14 +190,7 @@ func cmdLarkAdd(e *env, args []string) error {
 			}
 		}
 	}
-	var saved lark.BotConfig
-	if err := e.call("lark.bots.save", map[string]any{"ownerOpenId": *owner, "bot": bot, "preserveChats": true}, &saved); err != nil {
-		return err
-	}
-	return e.emit(saved, func() {
-		fmt.Fprintf(e.out, "saved bot %s (%s, profile=%s, agent=%s, enabled=%v)\n",
-			saved.ID, saved.Name, saved.Profile, saved.Agent, saved.Enabled)
-	})
+	return saveLarkBot(e, *owner, bot, rev)
 }
 
 func cmdLarkEdit(e *env, args []string) error {
@@ -198,6 +207,8 @@ func cmdLarkEdit(e *env, args []string) error {
 	trigger := fs.String("trigger", "", "who can trigger in groups (self|allowlist|group)")
 	groupCtx := fs.Int("group-context", 0, "auto-include latest N group messages as context (0=off, max 50)")
 	role := fs.String("role", "", "default role / instructions for this bot")
+	roleID := fs.String("role-id", "", "default global role ID or name (empty clears)")
+	discussion := fs.String("discussion", "", "bind to an existing Posse group chat key (empty clears)")
 	owner := fs.String("owner", "", "override owner Feishu open_id")
 	enable := fs.Bool("enable", false, "enable or disable bot")
 	clearScripts := fs.Bool("clear-trusted-scripts", false, "clear all trusted scripts")
@@ -233,24 +244,25 @@ func cmdLarkEdit(e *env, args []string) error {
 	if err := lark.ValidateBotPolicy(checkHosts, checkScripts); err != nil {
 		return fmt.Errorf("lark edit: %w", err)
 	}
-	var listed struct {
-		OwnerOpenID string           `json:"ownerOpenId"`
-		Bots        []lark.BotConfig `json:"bots"`
-	}
-	if err := e.call("lark.bots.list", nil, &listed); err != nil {
-		return err
-	}
-	var bot lark.BotConfig
-	found := false
-	for _, b := range listed.Bots {
-		if b.ID == target || b.Name == target || b.Profile == target {
-			bot = b
-			found = true
-			break
+	var resolvedRole string
+	if visited["role-id"] {
+		if resolvedRole, err = resolveLarkRoleID(e, *roleID); err != nil {
+			return err
 		}
 	}
+	listed, err := loadLarkBots(e)
+	if err != nil {
+		return err
+	}
+	bot, found := findLarkBot(listed.Bots, target)
 	if !found {
 		return fmt.Errorf("lark edit: bot %q not found", target)
+	}
+	if visited["role-id"] {
+		bot.RoleID = resolvedRole
+	}
+	if visited["discussion"] {
+		bot.DiscussionKey = strings.TrimSpace(*discussion)
 	}
 	if visited["name"] {
 		bot.Name = *name
@@ -320,14 +332,77 @@ func cmdLarkEdit(e *env, args []string) error {
 	} else if visited["read-only-host"] {
 		bot.ReadOnlyHosts = []string(readOnlyHosts)
 	}
+	return saveLarkBot(e, *owner, bot, listed.Revision)
+}
+
+// saveLarkBot 保存机器人默认配置；preserveChats 让常驻进程沿用现有路由绑定，CLI 改默认值不会丢群配置。
+func saveLarkBot(e *env, owner string, bot lark.BotConfig, rev int64) error {
+	params := map[string]any{"ownerOpenId": owner, "bot": bot, "preserveChats": true}
+	if rev > 0 {
+		params["expectedRev"] = rev
+	}
 	var saved lark.BotConfig
-	if err := e.call("lark.bots.save", map[string]any{"ownerOpenId": *owner, "bot": bot, "preserveChats": true}, &saved); err != nil {
+	if err := e.call("lark.bots.save", params, &saved); err != nil {
 		return err
 	}
 	return e.emit(saved, func() {
-		fmt.Fprintf(e.out, "saved bot %s (%s, profile=%s, agent=%s, enabled=%v)\n",
+		line := fmt.Sprintf("saved bot %s (%s, profile=%s, agent=%s, enabled=%v",
 			saved.ID, saved.Name, saved.Profile, saved.Agent, saved.Enabled)
+		if saved.RoleID != "" {
+			line += ", role=" + saved.RoleID
+		}
+		if saved.DiscussionKey != "" {
+			line += ", discussion=" + saved.DiscussionKey
+		}
+		fmt.Fprintln(e.out, line+")")
 	})
+}
+
+type larkBotsListing struct {
+	Revision    int64            `json:"revision"`
+	OwnerOpenID string           `json:"ownerOpenId"`
+	Bots        []lark.BotConfig `json:"bots"`
+}
+
+func loadLarkBots(e *env) (larkBotsListing, error) {
+	var listed larkBotsListing
+	err := e.call("lark.bots.list", nil, &listed)
+	return listed, err
+}
+
+// findLarkBot 按 ID、显示名或 lark-cli profile 查找机器人，ID 精确匹配优先。
+func findLarkBot(bots []lark.BotConfig, target string) (lark.BotConfig, bool) {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return lark.BotConfig{}, false
+	}
+	for _, b := range bots {
+		if b.ID == target {
+			return b, true
+		}
+	}
+	for _, b := range bots {
+		if b.Name == target || b.Profile == target {
+			return b, true
+		}
+	}
+	return lark.BotConfig{}, false
+}
+
+// resolveLarkRoleID 把角色名或 ID 换成全局角色 ID；空串表示清除绑定。
+func resolveLarkRoleID(e *env, sel string) (string, error) {
+	sel = strings.TrimSpace(sel)
+	if sel == "" {
+		return "", nil
+	}
+	var r store.Role
+	if err := e.call("role.get", map[string]string{"role": sel}, &r); err != nil {
+		return "", err
+	}
+	if r.ID == "" {
+		return "", fmt.Errorf("role %q not found", sel)
+	}
+	return r.ID, nil
 }
 
 func cmdLarkToggle(on bool) func(*env, []string) error {
@@ -367,5 +442,263 @@ func cmdLarkRemove(e *env, args []string) error {
 	}
 	return e.emit(out, func() {
 		fmt.Fprintf(e.out, "removed %s\n", fs.Arg(0))
+	})
+}
+
+// larkChatRow 是 `lark chat list` 的一行：路由绑定加上解析出的角色名。
+type larkChatRow struct {
+	lark.ChatOverride
+	RoleName string `json:"roleName,omitempty"`
+}
+
+func cmdLarkChatList(e *env, args []string) error {
+	fs := flag.NewFlagSet("lark chat list", flag.ContinueOnError)
+	joined := fs.Bool("joined", false, "list chats the bot has joined on Feishu instead of configured bindings")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return need(nil, 1, "lark chat list")
+	}
+	listed, err := loadLarkBots(e)
+	if err != nil {
+		return err
+	}
+	bot, ok := findLarkBot(listed.Bots, pos[0])
+	if !ok {
+		return fmt.Errorf("lark chat list: bot %q not found", pos[0])
+	}
+	if *joined {
+		var res lark.ChatListResult
+		if err := e.call("lark.bots.chats", map[string]any{"botId": bot.ID}, &res); err != nil {
+			return err
+		}
+		return e.emit(res, func() {
+			if len(res.Chats) == 0 {
+				fmt.Fprintln(e.out, "(bot has not joined any group chats)")
+				return
+			}
+			for _, c := range res.Chats {
+				mark := " "
+				if _, bound := bot.ChatOverrideOf(c.ChatID); bound {
+					mark = "*"
+				}
+				fmt.Fprintf(e.out, "%s %-24s  %s\n", mark, c.ChatID, c.Name)
+			}
+			if res.HasMore {
+				fmt.Fprintln(e.out, "(more chats not shown)")
+			}
+		})
+	}
+	names := larkRoleNames(e, bot.Chats)
+	rows := make([]larkChatRow, 0, len(bot.Chats))
+	for _, c := range bot.Chats {
+		rows = append(rows, larkChatRow{ChatOverride: c, RoleName: names[c.RoleID]})
+	}
+	out := struct {
+		BotID    string        `json:"botId"`
+		Revision int64         `json:"revision"`
+		Chats    []larkChatRow `json:"chats"`
+	}{bot.ID, listed.Revision, rows}
+	return e.emit(out, func() {
+		if len(rows) == 0 {
+			fmt.Fprintf(e.out, "(no chat bindings for %s; run `posse lark chat set %s <chatId>`)\n", bot.ID, bot.ID)
+			return
+		}
+		for _, r := range rows {
+			fmt.Fprintln(e.out, formatLarkChatRow(r))
+		}
+	})
+}
+
+func formatLarkChatRow(r larkChatRow) string {
+	inherit := func(v string) string {
+		if v == "" {
+			return "-"
+		}
+		return v
+	}
+	role := "-"
+	switch {
+	case r.RoleName != "" && r.RoleID != "":
+		role = r.RoleName + "(" + r.RoleID + ")"
+	case r.RoleID != "":
+		role = r.RoleID
+	}
+	ctx := "-"
+	if r.GroupContextCount != nil {
+		ctx = strconv.Itoa(*r.GroupContextCount)
+	}
+	return fmt.Sprintf("%-24s  %-16s  role=%s  discussion=%s  session=%s  trigger=%s  noMention=%v  ctx=%s",
+		r.ChatID, inherit(r.Name), role, inherit(r.DiscussionKey), inherit(r.SessionMode), inherit(r.TriggerPolicy), r.NoMention, ctx)
+}
+
+// larkRoleNames 尽力把绑定里的角色 ID 换成显示名；查不到时只显示 ID。
+func larkRoleNames(e *env, chats []lark.ChatOverride) map[string]string {
+	names := map[string]string{}
+	hasRole := false
+	for _, c := range chats {
+		if c.RoleID != "" {
+			hasRole = true
+			break
+		}
+	}
+	if !hasRole {
+		return names
+	}
+	var out struct {
+		Roles []store.Role `json:"roles"`
+	}
+	if err := e.call("role.list", nil, &out); err != nil {
+		return names
+	}
+	for _, r := range out.Roles {
+		names[r.ID] = r.Name
+	}
+	return names
+}
+
+func cmdLarkChatSet(e *env, args []string) error {
+	fs := flag.NewFlagSet("lark chat set", flag.ContinueOnError)
+	name := fs.String("name", "", "binding display name (empty inherits the bot name)")
+	roleID := fs.String("role-id", "", "global role ID or name (empty inherits the bot role)")
+	discussion := fs.String("discussion", "", "bind to an existing Posse group chat key (empty auto-creates)")
+	ws := fs.String("workspace", "", "Posse workspace ID or name (empty inherits)")
+	sessionMode := fs.String("session", "", "session mode (chat|thread, empty inherits)")
+	trigger := fs.String("trigger", "", "who can trigger (self|allowlist|group, empty inherits)")
+	groupCtx := fs.String("group-context", "", "auto-include latest N group messages (0-50, empty inherits)")
+	noMention := fs.String("no-mention", "", "trigger without @mention (true|false)")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 2 {
+		return need(nil, 2, "lark chat set")
+	}
+	visited := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+	chatID := strings.TrimSpace(pos[1])
+	switch *sessionMode {
+	case "", lark.SessionChat, lark.SessionThread:
+	default:
+		return fmt.Errorf("lark chat set: invalid --session %q (chat|thread)", *sessionMode)
+	}
+	switch *trigger {
+	case "", lark.TriggerSelf, lark.TriggerAllowlist, lark.TriggerGroup:
+	default:
+		return fmt.Errorf("lark chat set: invalid --trigger %q (self|allowlist|group)", *trigger)
+	}
+	var ctxCount *int
+	if v := strings.TrimSpace(*groupCtx); visited["group-context"] && v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 || n > 50 {
+			return fmt.Errorf("lark chat set: --group-context must be 0-50 or empty, got %q", *groupCtx)
+		}
+		ctxCount = &n
+	}
+	var mention bool
+	if visited["no-mention"] {
+		if mention, err = strconv.ParseBool(strings.TrimSpace(*noMention)); err != nil {
+			return fmt.Errorf("lark chat set: --no-mention must be true or false, got %q", *noMention)
+		}
+	}
+	var resolvedRole string
+	if visited["role-id"] {
+		if resolvedRole, err = resolveLarkRoleID(e, *roleID); err != nil {
+			return err
+		}
+	}
+	listed, err := loadLarkBots(e)
+	if err != nil {
+		return err
+	}
+	bot, ok := findLarkBot(listed.Bots, pos[0])
+	if !ok {
+		return fmt.Errorf("lark chat set: bot %q not found", pos[0])
+	}
+	// 常驻进程整条替换绑定，所以先取现值，只改显式传入的字段，旧版覆写字段原样带回
+	ov, _ := bot.ChatOverrideOf(chatID)
+	ov.ChatID = chatID
+	if visited["name"] {
+		ov.Name = strings.TrimSpace(*name)
+	}
+	if visited["role-id"] {
+		ov.RoleID = resolvedRole
+	}
+	if visited["discussion"] {
+		ov.DiscussionKey = strings.TrimSpace(*discussion)
+	}
+	if visited["workspace"] {
+		ov.WorkspaceID = strings.TrimSpace(*ws)
+	}
+	if visited["session"] {
+		ov.SessionMode = *sessionMode
+	}
+	if visited["trigger"] {
+		ov.TriggerPolicy = *trigger
+	}
+	if visited["group-context"] {
+		ov.GroupContextCount = ctxCount
+	}
+	if visited["no-mention"] {
+		ov.NoMention = mention
+	}
+	if err := lark.ValidateChatOverride(ov); err != nil {
+		return fmt.Errorf("lark chat set: %w", err)
+	}
+	params := map[string]any{"botId": bot.ID, "chat": ov}
+	if listed.Revision > 0 {
+		params["expectedRev"] = listed.Revision
+	}
+	var saved lark.BotConfig
+	if err := e.call("lark.bots.chat.save", params, &saved); err != nil {
+		return err
+	}
+	cur, ok := saved.ChatOverrideOf(chatID)
+	if !ok {
+		cur = ov
+	}
+	row := larkChatRow{ChatOverride: cur}
+	if cur.RoleID != "" {
+		row.RoleName = larkRoleNames(e, []lark.ChatOverride{cur})[cur.RoleID]
+	}
+	return e.emit(row, func() {
+		fmt.Fprintf(e.out, "saved chat binding for %s:\n%s\n", saved.ID, formatLarkChatRow(row))
+	})
+}
+
+func cmdLarkChatRemove(e *env, args []string) error {
+	fs := flag.NewFlagSet("lark chat rm", flag.ContinueOnError)
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 2 {
+		return need(nil, 2, "lark chat rm")
+	}
+	chatID := strings.TrimSpace(pos[1])
+	listed, err := loadLarkBots(e)
+	if err != nil {
+		return err
+	}
+	bot, ok := findLarkBot(listed.Bots, pos[0])
+	if !ok {
+		return fmt.Errorf("lark chat rm: bot %q not found", pos[0])
+	}
+	if _, bound := bot.ChatOverrideOf(chatID); !bound {
+		return fmt.Errorf("lark chat rm: chat %q has no binding on bot %s", chatID, bot.ID)
+	}
+	params := map[string]any{"botId": bot.ID, "chatId": chatID}
+	if listed.Revision > 0 {
+		params["expectedRev"] = listed.Revision
+	}
+	var saved lark.BotConfig
+	if err := e.call("lark.bots.chat.delete", params, &saved); err != nil {
+		return err
+	}
+	out := map[string]any{"botId": saved.ID, "chatId": chatID, "removed": true}
+	return e.emit(out, func() {
+		fmt.Fprintf(e.out, "removed chat binding %s from %s\n", chatID, saved.ID)
 	})
 }

@@ -3,6 +3,7 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -86,7 +87,8 @@ func (d *Daemon) resolveRoleWorkspace(disc store.Discussion, role store.Role) (s
 	return store.Workspace{}, rpc.Errorf(rpc.CodeBadRequest, "no workspace available for role %q", role.Name)
 }
 
-// ensureRoleMember 确保全局角色已作为活跃成员加入指定群聊（已存在同 RoleID 或同名活跃成员时直接复用）：
+// ensureRoleMember 确保全局角色已作为活跃成员加入指定群聊：同 RoleID 的活跃成员直接复用；
+// 同名但没绑角色的旧成员认领为该角色（按角色配置更新）；同名却绑了别的角色时报冲突，不冒名复用。
 // 本机群聊直接写入本地库；Mirror 群聊采用两阶段编排——先向房主注册成员，再保存本机 OwnConfig。
 func (d *Daemon) ensureRoleMember(_ context.Context, disc store.Discussion, role store.Role) (store.Member, error) {
 	if disc.Status != store.DiscussionActive {
@@ -97,16 +99,34 @@ func (d *Daemon) ensureRoleMember(_ context.Context, disc store.Discussion, role
 		return store.Member{}, err
 	}
 	removedCount := 0
-	for _, m := range ms {
+	var sameName *store.Member
+	for i, m := range ms {
 		if m.RemovedAt != nil {
 			if (m.RoleID != "" && m.RoleID == role.ID) || strings.EqualFold(m.Name, role.Name) {
 				removedCount++
 			}
 			continue
 		}
-		if (m.RoleID != "" && m.RoleID == role.ID) || strings.EqualFold(m.Name, role.Name) {
+		if m.RoleID != "" && m.RoleID == role.ID {
 			return m, nil
 		}
+		if strings.EqualFold(m.Name, role.Name) && sameName == nil {
+			sameName = &ms[i]
+		}
+	}
+	if sameName != nil {
+		if sameName.RoleID != "" {
+			return store.Member{}, rpc.Errorf(rpc.CodeConflict, "member name %q is already used by another role in this group chat", sameName.Name)
+		}
+		if disc.Mirror {
+			return *sameName, nil
+		}
+		out, _, aerr := d.applyRoleToMember(*sameName, role)
+		if aerr != nil {
+			return store.Member{}, discError(aerr)
+		}
+		d.taskNotify()
+		return out, nil
 	}
 	// 使用确定性 clientID 由 AddMemberOnce 单事务防并发重复插入；附带已移除计数避免移除后再次拉入命中旧记录。
 	clientID := fmt.Sprintf("auto-role:%s:%d", role.ID, removedCount)
@@ -196,6 +216,65 @@ func (d *Daemon) ensureRoleMember(_ context.Context, disc store.Discussion, role
 	return d.store.Member(memberID)
 }
 
+// applyRoleToMember 把角色最新配置写到本机成员上（名字在群内不冲突时跟随角色改名），生效时机见 commitMemberConfig。
+// 调用方负责持有工作区操作锁。
+func (d *Daemon) applyRoleToMember(m store.Member, role store.Role) (out store.Member, pending bool, err error) {
+	next := m
+	next.RoleID = role.ID
+	next.Role = strings.TrimSpace(role.Description)
+	next.Permission = normalizeMemberPermission(role.Permission)
+	if a := agent.NormalizeName(role.Agent); a != "" {
+		next.Agent = a
+		next.Model = role.Model
+		next.Effort = role.Effort
+	}
+	if !strings.EqualFold(next.Name, role.Name) {
+		taken := false
+		if ms, lerr := d.store.Members(m.Discussion); lerr == nil {
+			for _, o := range ms {
+				if o.ID != m.ID && o.RemovedAt == nil && strings.EqualFold(o.Name, role.Name) {
+					taken = true
+					break
+				}
+			}
+		}
+		if !taken {
+			next.Name = role.Name
+		}
+	}
+	if next.Name == m.Name && next.RoleID == m.RoleID && next.Role == m.Role && next.Permission == m.Permission &&
+		next.Agent == m.Agent && next.Model == m.Model && next.Effort == m.Effort {
+		return m, false, nil
+	}
+	return d.commitMemberConfig(m, next)
+}
+
+// commitMemberConfig 写入成员新配置：Agent、模型、思考深度、权限或工作区变了且成员空闲时立即应用并关掉旧 worker，
+// 成员忙时先写配置、等下一个新 worker 生效（pending=true）；其余改动不打断现有 worker。
+func (d *Daemon) commitMemberConfig(m, next store.Member) (out store.Member, pending bool, err error) {
+	runtimeChanged := next.Agent != m.Agent || next.Model != m.Model || next.Effort != m.Effort ||
+		next.Permission != m.Permission || next.WorkspaceID != m.WorkspaceID
+	if runtimeChanged && m.Worker != "" {
+		old, updated, aerr := d.store.UpdateMemberApplyNow(next)
+		if aerr == nil {
+			if old.Worker != "" {
+				d.perms.ClearTerminal(old.Worker)
+				d.destroyTerminal(old.Worker, 2*time.Second)
+			}
+			return updated, false, nil
+		}
+		if !errors.Is(aerr, store.ErrBusyMember) {
+			return m, false, aerr
+		}
+		pending = true
+	}
+	out, err = d.store.UpdateMember(next)
+	if err != nil {
+		return m, false, err
+	}
+	return out, pending, nil
+}
+
 // resolveMemberOrRole 先在群聊活跃成员中查找；找不到时按全局角色库查找并按需自动入群。
 func (d *Daemon) resolveMemberOrRole(ctx context.Context, disc store.Discussion, sel, skipMember string) (store.Member, error) {
 	t, err := d.findMember(disc, sel, skipMember)
@@ -220,9 +299,33 @@ func (d *Daemon) resolveMemberOrRole(ctx context.Context, disc store.Discussion,
 	return m, nil
 }
 
-// memberLaunchOptions 合并群聊成员权限（含全局角色只读约束）与飞书审批配置，同时输出 Codex 只读放行目录。
+// memberLaunchOptions 以成员自己的权限为准拉起 worker，同时输出 Codex 只读放行目录：
+// 飞书绑定只决定「需审批」时把审批卡发到飞书，不能把同群其他角色的「自动通过」带给本成员；
+// 只有没带权限的旧成员（飞书旧版直接建的成员）才沿用绑定上的权限模式。
 func (d *Daemon) memberLaunchOptions(disc store.Discussion, m store.Member, w store.Workspace) (permOverride string, externalApproval bool, notesDir string, extraEnv []string) {
-	permOverride, externalApproval, extraEnv = d.larkLaunchOptions(disc.Key)
+	larkPerm, larkExternal, larkEnv := d.larkLaunchOptions(disc.Key)
+	var boundEnv []string
+	if b, ok := d.activeLarkBinding(disc.Key); ok {
+		boundEnv = d.larkApprovalEnv(b)
+	}
+	switch m.Permission {
+	case store.RolePermAsk:
+		permOverride = agent.PermissionAsk
+		if boundEnv != nil {
+			externalApproval = true
+			extraEnv = append(extraEnv, boundEnv...)
+		}
+	case store.RolePermSkip:
+		permOverride = agent.PermissionSkip
+	case store.RolePermReadOnly:
+		// 只读角色优先级最高：绝不因飞书 skip 或全局 skip 放开写权限；飞书环境仍带上供 hook 读机器人白名单
+		permOverride = agent.PermissionReadOnly
+		extraEnv = append(extraEnv, boundEnv...)
+		extraEnv = append(extraEnv, "POSSE_READONLY=1")
+	default:
+		permOverride, externalApproval = larkPerm, larkExternal
+		extraEnv = append(extraEnv, larkEnv...)
+	}
 	if m.RoleID != "" {
 		extraEnv = append(extraEnv, "POSSE_ROLE_ID="+m.RoleID)
 	}
@@ -238,21 +341,6 @@ func (d *Daemon) memberLaunchOptions(disc store.Discussion, m store.Member, w st
 		if m.Permission == store.RolePermReadOnly {
 			// 提前创建目录，确保 Codex Seatbelt 沙盒能够正确挂载该目录的可写规则。
 			_ = os.MkdirAll(notesDir, 0o700)
-		}
-	}
-	switch m.Permission {
-	case store.RolePermReadOnly:
-		// 只读角色优先级最高：绝不因飞书 skip 或全局 skip 放开写权限
-		permOverride = agent.PermissionReadOnly
-		externalApproval = false
-		extraEnv = append(extraEnv, "POSSE_READONLY=1")
-	case store.RolePermAsk:
-		if permOverride == "" {
-			permOverride = agent.PermissionAsk
-		}
-	case store.RolePermSkip:
-		if permOverride == "" {
-			permOverride = agent.PermissionSkip
 		}
 	}
 	return permOverride, externalApproval, notesDir, extraEnv

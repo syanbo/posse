@@ -34,6 +34,14 @@ type ExecSnap struct {
 	TraceCount int
 }
 
+// execCardTitle 是执行相关卡片的标题：机器人（分身）名字后面跟实际答题的群聊成员名，多角色群里看得出是谁答的。
+func execCardTitle(botName string, snap ExecSnap) string {
+	if snap.MemberName != "" && !strings.EqualFold(snap.MemberName, botName) {
+		return botName + " · " + snap.MemberName
+	}
+	return botName
+}
+
 // QuestionSnap 是重启/交接后从存储恢复提问卡片所需的快照信息。
 type QuestionSnap struct {
 	Discussion string
@@ -52,11 +60,13 @@ type Host interface {
 	EnsureDiscussion(bot BotConfig, chatID, chatType, threadKey, titleHint string) (store.LarkBinding, error)
 	ActiveBinding(botID, chatID, threadKey string) (store.LarkBinding, error)
 	BindingByDiscussion(discKey string) (store.LarkBinding, error)
+	// SyncTarget 决定一轮执行的结果/提问回写到哪个飞书会话（不该回写时 ok=false），replyTo 是应引用回复的飞书消息。
+	SyncTarget(discKey, execID string, followRoot bool) (binding store.LarkBinding, replyTo string, ok bool)
 	BindingByTerminal(termID string) (store.LarkBinding, bool)
 	SwitchAgent(binding store.LarkBinding, agentName, model string) (store.LarkBinding, error)
 	SwitchWorkspace(binding store.LarkBinding, query string) (store.LarkBinding, error)
 	ResetBinding(botID, chatID, threadKey string) error
-	PostFromLark(binding store.LarkBinding, body, metaHeader string, attachments []string, isOwner bool) (execID string, err error)
+	PostFromLark(binding store.LarkBinding, body, metaHeader string, attachments []string, isOwner bool) (execIDs []string, err error)
 	MatchesRoleOrMember(bot BotConfig, chatID, threadKey, text string) bool
 	AnswerQuestion(questionID, body string) error
 	StopExecution(execID string) error
@@ -110,6 +120,12 @@ type threadMessageFetcher interface {
 // chatOverrideUpdater 由 Daemon 实现，在统一配置锁下按群增量更新覆写并同步活跃绑定。
 type chatOverrideUpdater interface {
 	MutateChatOverride(botID, chatID string, mutate func(*ChatOverride)) (BotConfig, error)
+}
+
+// roleDirectory 由 Daemon 实现，供 `/role` 按名字或 ID 查全局角色。
+type roleDirectory interface {
+	ResolveRole(sel string) (id, name string, err error)
+	RoleNames() []string
 }
 
 type activePerm struct {
@@ -689,7 +705,7 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ev Message
 	owner := g.Config().OwnerOpenID
 	isOwner := owner != "" && ev.SenderID == owner
 
-	execID, err := g.host.PostFromLark(binding, body, metaHeader, atts, isOwner)
+	execIDs, err := g.host.PostFromLark(binding, body, metaHeader, atts, isOwner)
 	if err != nil {
 		if stagedBatch != nil {
 			g.closeStagedCard(ctx, stagedBatch, "cancelled")
@@ -700,58 +716,84 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ev Message
 	if stagedBatch != nil {
 		g.closeStagedCard(ctx, stagedBatch, "submitted")
 	}
+	brief := summarizePromptBrief(body, 28)
+	for _, execID := range execIDs {
+		g.startExecCard(ctx, bot, binding, execCardTarget{
+			execID: execID, chatID: ev.ChatID, threadKey: threadKey, rootID: ev.RootID,
+			replyTo: msgID, inThread: inThread, brief: brief,
+		})
+	}
+}
 
+// execCardTarget 描述一张进度卡发到哪里；reuseCardID 非空时先尝试把已有卡片（如附件暂存卡）原地改成进度卡。
+type execCardTarget struct {
+	execID      string
+	chatID      string
+	threadKey   string
+	rootID      string
+	replyTo     string
+	inThread    bool
+	brief       string
+	reuseCardID string
+}
+
+// startExecCard 为飞书发起的一轮执行发进度卡并登记，后续进度刷新与结果回写都靠这条记录找回发起的会话。
+func (g *Gateway) startExecCard(ctx context.Context, bot BotConfig, binding store.LarkBinding, t execCardTarget) {
 	wsLabel := g.workspaceLabel(binding.WorkspaceID)
-	cardBotName := bot.Name
-	if snap, ok := g.host.ExecutionSnapshot(execID); ok {
+	cardName := bot.Name
+	if snap, ok := g.host.ExecutionSnapshot(t.execID); ok {
 		if snap.Workspace != "" {
 			wsLabel = snap.Workspace
 		}
-		if snap.MemberName != "" && !strings.EqualFold(snap.MemberName, bot.Name) {
-			cardBotName = bot.Name + " · " + snap.MemberName
-		}
+		cardName = execCardTitle(bot.Name, snap)
 	}
-	prevExecID := g.queuedBehindExecID(binding.DiscussionKey, execID)
-	agentLabel := g.execAgentLabel(execID, binding.Agent, bot.Model, bot.Effort)
-	cardJSON := BuildProgressCard(bot.ID, cardBotName, agentLabel, wsLabel, execID, tr("Queued"), "0s", "", "", "", 0, prevExecID)
-	cardMsgID, err := g.client.ReplyCard(ctx, bot.Profile, msgID, inThread, cardJSON)
-	if err != nil {
-		log.Printf("lark bot %s: reply progress card: %v", bot.Name, err)
-		return
+	prevExecID := g.queuedBehindExecID(binding.DiscussionKey, t.execID)
+	agentLabel := g.execAgentLabel(t.execID, binding.Agent, bot.Model, bot.Effort)
+	cardJSON := BuildProgressCard(bot.ID, cardName, agentLabel, wsLabel, t.execID, tr("Queued"), "0s", "", "", "", 0, prevExecID)
+	cardMsgID := t.reuseCardID
+	if cardMsgID == "" || g.client.PatchCard(ctx, bot.Profile, cardMsgID, cardJSON) != nil {
+		sentID, serr := g.client.ReplyCard(ctx, bot.Profile, t.replyTo, t.inThread, cardJSON)
+		if serr != nil || sentID == "" {
+			sentID, serr = g.client.SendCard(ctx, bot.Profile, t.chatID, cardJSON)
+		}
+		if serr != nil || sentID == "" {
+			log.Printf("lark bot %s: reply progress card: %v", bot.Name, serr)
+			return
+		}
+		cardMsgID = sentID
 	}
 	_ = g.host.SaveCard(store.LarkCard{
 		Kind:          "exec",
-		RefID:         execID,
+		RefID:         t.execID,
 		BotID:         bot.ID,
-		ChatID:        ev.ChatID,
-		ReplyTo:       msgID,
+		ChatID:        t.chatID,
+		ReplyTo:       t.replyTo,
 		CardMsgID:     cardMsgID,
 		DiscussionKey: binding.DiscussionKey,
 		Status:        "active",
 	})
-	brief := summarizePromptBrief(body, 28)
 	g.mu.Lock()
-	g.markChatInterleavedLocked(ev.ChatID, threadKey, ev.RootID, execID)
-	if brief != "" {
+	g.markChatInterleavedLocked(t.chatID, t.threadKey, t.rootID, t.execID)
+	if t.brief != "" {
 		if g.promptBriefs == nil {
 			g.promptBriefs = map[string]string{}
 		}
 		if len(g.promptBriefs) >= 256 {
 			g.promptBriefs = map[string]string{}
 		}
-		g.promptBriefs[execID] = brief
+		g.promptBriefs[t.execID] = t.brief
 	}
-	g.activeCards[execID] = &activeCard{
+	g.activeCards[t.execID] = &activeCard{
 		botID:       bot.ID,
 		profile:     bot.Profile,
-		botName:     bot.Name,
-		execID:      execID,
-		chatID:      ev.ChatID,
-		threadKey:   threadKey,
-		replyTo:     msgID,
-		inThread:    inThread,
+		botName:     cardName,
+		execID:      t.execID,
+		chatID:      t.chatID,
+		threadKey:   t.threadKey,
+		replyTo:     t.replyTo,
+		inThread:    t.inThread,
 		cardMsgID:   cardMsgID,
-		promptBrief: brief,
+		promptBrief: t.brief,
 		lastJSON:    cardJSON,
 	}
 	g.mu.Unlock()
@@ -1104,7 +1146,7 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 			"`/status` — " + tr("Show current binding and active round"),
 			"`/stop` — " + tr("Stop the active round"),
 			"`/mention on|off` — " + tr("Require @mention or allow direct messages in this group"),
-			"`/role <text|clear|inherit>` — " + tr("Set, clear, or inherit this group's role prompt"),
+			"`/role [name|inherit]` — " + tr("Switch this chat to a global role, or back to the bot's default role"),
 		}, "\n")
 		g.replyNotice(ctx, bot, msgID, inThread, bot.Name+" — "+tr("Commands"), "blue", help)
 		return true
@@ -1176,7 +1218,7 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 			g.replyNotice(ctx, bot, msgID, inThread, tr("Error"), "red", err.Error())
 			return true
 		}
-		g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "green", tr("Started a fresh session; your next message will begin a new discussion."))
+		g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "green", tr("Started a fresh session; earlier messages in this group chat are no longer sent as context."))
 		return true
 
 	case "/stop":
@@ -1236,42 +1278,40 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 		if !isOwner {
 			return true
 		}
-		if ev.ChatType != "group" {
-			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("This command only applies to group chats."))
-			return true
-		}
-		if rest == "" {
-			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("Usage: `/role <prompt>`, `/role clear`, or `/role inherit`"))
-			return true
-		}
 		updater, ok := g.host.(chatOverrideUpdater)
-		if !ok {
+		roles, rok := g.host.(roleDirectory)
+		if !ok || !rok {
 			g.replyNotice(ctx, bot, msgID, inThread, tr("Error"), "red", tr("Group overrides are not supported."))
 			return true
 		}
-		low := strings.ToLower(rest)
-		if _, err := updater.MutateChatOverride(rawBot.ID, ev.ChatID, func(c *ChatOverride) {
-			switch low {
-			case "inherit":
-				c.Role = nil
-			case "clear":
-				empty := ""
-				c.Role = &empty
-			default:
-				v := rest
-				c.Role = &v
+		if rest == "" {
+			names := roles.RoleNames()
+			list := tr("No global roles yet; create one in Posse first.")
+			if len(names) > 0 {
+				list = "`" + strings.Join(names, "`, `") + "`"
 			}
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("Usage: `/role <role name>` or `/role inherit`")+"\n\n"+list)
+			return true
+		}
+		roleID, roleName := "", ""
+		if !strings.EqualFold(rest, "inherit") {
+			id, name, err := roles.ResolveRole(rest)
+			if err != nil {
+				g.replyNotice(ctx, bot, msgID, inThread, tr("Error"), "red", err.Error())
+				return true
+			}
+			roleID, roleName = id, name
+		}
+		if _, err := updater.MutateChatOverride(rawBot.ID, ev.ChatID, func(c *ChatOverride) {
+			c.RoleID = roleID
 		}); err != nil {
 			g.replyNotice(ctx, bot, msgID, inThread, tr("Error"), "red", err.Error())
 			return true
 		}
-		switch low {
-		case "inherit":
-			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "green", tr("Group role reset to inherit bot default; takes effect on next message."))
-		case "clear":
-			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "green", tr("Group role cleared; takes effect on next message."))
-		default:
-			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "green", tr("Group role updated; takes effect on next message."))
+		if roleID == "" {
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "green", tr("This chat now uses the bot's default role; takes effect on next message."))
+		} else {
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "green", fmt.Sprintf("%s: `%s`", tr("Switched role to"), roleName))
 		}
 		return true
 
@@ -1713,8 +1753,8 @@ func isActiveExecState(st string) bool {
 
 // OnExecFinished 在讨论执行结束时刷新对应飞书卡片（或发送新卡片以实现桌面/手机→飞书反向同步）。
 func (g *Gateway) OnExecFinished(discKey, execID, outcome, body string) {
-	binding, err := g.host.BindingByDiscussion(discKey)
-	if err != nil {
+	binding, syncReplyTo, ok := g.host.SyncTarget(discKey, execID, false)
+	if !ok {
 		return
 	}
 	bot, ok := g.botByID(binding.BotID)
@@ -1745,8 +1785,9 @@ func (g *Gateway) OnExecFinished(discKey, execID, outcome, body string) {
 		}
 	}
 	agentLabel := FormatModelLabel(agentName, model, effort)
+	cardName := execCardTitle(effBot.Name, snap)
 
-	cardJSON, truncated := BuildResultCard(effBot.ID, effBot.Name, agentLabel, wsLabel, execID, outcome, elapsed, snap.TraceCount, body)
+	cardJSON, truncated := BuildResultCard(effBot.ID, cardName, agentLabel, wsLabel, execID, outcome, elapsed, snap.TraceCount, body)
 
 	g.mu.Lock()
 	ac := g.activeCards[execID]
@@ -1771,6 +1812,10 @@ func (g *Gateway) OnExecFinished(discKey, execID, outcome, body string) {
 	} else if stored, err := g.host.GetCard("exec", execID); err == nil {
 		progressMsgID = stored.CardMsgID
 		replyTo = stored.ReplyTo
+	}
+	if replyTo == "" {
+		// 同一条飞书消息 @ 了多位成员、或重试出来的轮次没有自己的进度卡时，引用回复发起的那条飞书消息
+		replyTo = syncReplyTo
 	}
 
 	// patchProgress 在单卡锁下先关闭后续进度轮询并等待在途进度补丁结束，再执行最终 PatchCard。
@@ -1853,7 +1898,7 @@ func (g *Gateway) OnExecFinished(discKey, execID, outcome, body string) {
 		if inPlaceFailed {
 			closedTimeout = 5 * time.Second
 		}
-		closedCard := BuildProgressClosedCard(effBot.Name, agentLabel, wsLabel, outcome, elapsed, snap.TraceCount)
+		closedCard := BuildProgressClosedCard(cardName, agentLabel, wsLabel, outcome, elapsed, snap.TraceCount)
 		if err := patchProgress(closedCard, closedTimeout); err != nil {
 			log.Printf("lark bot %s: patch progress closed card: %v", bot.Name, err)
 		}
@@ -1923,8 +1968,8 @@ func (g *Gateway) OnDesktopUserMessage(discKey, body string) {
 
 // OnQuestion 当讨论里的 worker 发起 `posse task ask` 提问时，在飞书发送选项/表单卡片。
 func (g *Gateway) OnQuestion(discKey, execID, questionID, agentName, question string, choices []string, multi bool) {
-	binding, err := g.host.BindingByDiscussion(discKey)
-	if err != nil {
+	binding, syncReplyTo, ok := g.host.SyncTarget(discKey, execID, true)
+	if !ok {
 		return
 	}
 	bot, ok := g.botByID(binding.BotID)
@@ -1933,15 +1978,22 @@ func (g *Gateway) OnQuestion(discKey, execID, questionID, agentName, question st
 	}
 	effBot, _ := bot.EffectiveForChat(binding.ChatID)
 	agentLabel := g.execAgentLabel(execID, agentName, effBot.Model, effBot.Effort)
-	cardJSON := BuildQuestionCard(effBot.ID, effBot.Name, agentLabel, questionID, question, choices, multi, "")
+	snap, _ := g.host.ExecutionSnapshot(execID)
+	qTitle := execCardTitle(effBot.Name, snap)
+	cardJSON := BuildQuestionCard(effBot.ID, qTitle, agentLabel, questionID, question, choices, multi, "")
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
 	var cardMsgID string
 	sentThreadKey := ""
+	replyTo := syncReplyTo
 	if ec, err := g.host.GetCard("exec", execID); err == nil && ec.ReplyTo != "" {
+		replyTo = ec.ReplyTo
+	}
+	if replyTo != "" {
+		var err error
 		inThread := binding.ThreadKey != ""
-		cardMsgID, err = g.client.ReplyCard(ctx, effBot.Profile, ec.ReplyTo, inThread, cardJSON)
+		cardMsgID, err = g.client.ReplyCard(ctx, effBot.Profile, replyTo, inThread, cardJSON)
 		if err == nil && inThread {
 			sentThreadKey = binding.ThreadKey
 		}
@@ -1961,7 +2013,7 @@ func (g *Gateway) OnQuestion(discKey, execID, questionID, agentName, question st
 	})
 	g.mu.Lock()
 	g.qCards[questionID] = questionMem{
-		botID: effBot.ID, chatID: binding.ChatID, profile: effBot.Profile, botName: effBot.Name,
+		botID: effBot.ID, chatID: binding.ChatID, profile: effBot.Profile, botName: qTitle,
 		agentName: agentLabel, question: question, choices: choices, multi: multi, cardMsgID: cardMsgID,
 	}
 	g.mu.Unlock()
@@ -2804,54 +2856,23 @@ func (g *Gateway) submitStagedBatch(ctx context.Context, bot BotConfig, b *stage
 
 	owner := g.Config().OwnerOpenID
 	isOwner := owner != "" && b.senderID == owner
-	execID, err := g.host.PostFromLark(binding, "", metaHeader, atts, isOwner)
+	execIDs, err := g.host.PostFromLark(binding, "", metaHeader, atts, isOwner)
 	if err != nil {
 		if cardID != "" {
 			_ = g.client.PatchCard(ctx, bot.Profile, cardID, BuildNoticeCard(tr("Error"), "red", err.Error()))
 		}
 		return
 	}
-
-	wsLabel := g.workspaceLabel(binding.WorkspaceID)
-	prevExecID := g.queuedBehindExecID(binding.DiscussionKey, execID)
-	agentLabel := g.execAgentLabel(execID, binding.Agent, bot.Model, bot.Effort)
-	cardJSON := BuildProgressCard(bot.ID, bot.Name, agentLabel, wsLabel, execID, tr("Queued"), "0s", "", "", "", 0, prevExecID)
-	finalCardID := cardID
-	if finalCardID == "" || g.client.PatchCard(ctx, bot.Profile, finalCardID, cardJSON) != nil {
-		sentID, serr := g.client.ReplyCard(ctx, bot.Profile, lastItem.msgID, b.inThread, cardJSON)
-		if serr != nil || sentID == "" {
-			sentID, serr = g.client.SendCard(ctx, bot.Profile, b.chatID, cardJSON)
+	for i, execID := range execIDs {
+		t := execCardTarget{
+			execID: execID, chatID: b.chatID, threadKey: b.threadKey, rootID: lastItem.rootID,
+			replyTo: lastItem.msgID, inThread: b.inThread,
 		}
-		if serr != nil || sentID == "" {
-			return
+		if i == 0 {
+			t.reuseCardID = cardID
 		}
-		finalCardID = sentID
+		g.startExecCard(ctx, bot, binding, t)
 	}
-	_ = g.host.SaveCard(store.LarkCard{
-		Kind:          "exec",
-		RefID:         execID,
-		BotID:         bot.ID,
-		ChatID:        b.chatID,
-		ReplyTo:       lastItem.msgID,
-		CardMsgID:     finalCardID,
-		DiscussionKey: binding.DiscussionKey,
-		Status:        "active",
-	})
-	g.mu.Lock()
-	g.markChatInterleavedLocked(b.chatID, b.threadKey, lastItem.rootID, execID)
-	g.activeCards[execID] = &activeCard{
-		botID:     bot.ID,
-		profile:   bot.Profile,
-		botName:   bot.Name,
-		execID:    execID,
-		chatID:    b.chatID,
-		threadKey: b.threadKey,
-		replyTo:   lastItem.msgID,
-		inThread:  b.inThread,
-		cardMsgID: finalCardID,
-		lastJSON:  cardJSON,
-	}
-	g.mu.Unlock()
 }
 
 func (g *Gateway) downloadAttachmentsList(ctx context.Context, bot BotConfig, items []stagedAttachment) ([]string, string, map[string]bool) {

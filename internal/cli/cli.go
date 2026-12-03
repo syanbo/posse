@@ -177,11 +177,14 @@ func init() {
 		{"mobile rm", "Unpair a phone", "<device>", cmdMobileRm},
 		{"lark profiles", "List lark-cli bot profiles on this Mac", "", cmdLarkProfiles},
 		{"lark list", "List configured Feishu bots and connection status", "", cmdLarkList},
-		{"lark add", "Add or update a Feishu bot binding", "--profile P [--id ID] [--name N] [--workspace W] [--agent A] [--permission ask|skip] [--session chat|thread] [--trigger self|allowlist|group] [--role R] [--trusted-script PATH]... [--read-only-host HOST]...", cmdLarkAdd},
-		{"lark edit", "Update fields of an existing Feishu bot binding", "<bot> [--name N] [--profile P] [--workspace W] [--agent A] [--permission ask|skip] [--session chat|thread] [--trigger self|allowlist|group] [--role R] [--trusted-script PATH]... [--read-only-host HOST]...", cmdLarkEdit},
+		{"lark add", "Add or update a Feishu bot binding", "--profile P [--id ID] [--name N] [--workspace W] [--agent A] [--permission ask|skip] [--session chat|thread] [--trigger self|allowlist|group] [--role R] [--role-id ROLE] [--discussion KEY] [--trusted-script PATH]... [--read-only-host HOST]...", cmdLarkAdd},
+		{"lark edit", "Update fields of an existing Feishu bot binding", "<bot> [--name N] [--profile P] [--workspace W] [--agent A] [--permission ask|skip] [--session chat|thread] [--trigger self|allowlist|group] [--role R] [--role-id ROLE] [--discussion KEY] [--trusted-script PATH]... [--read-only-host HOST]...", cmdLarkEdit},
 		{"lark enable", "Enable a Feishu bot", "<bot>", cmdLarkToggle(true)},
 		{"lark disable", "Disable a Feishu bot", "<bot>", cmdLarkToggle(false)},
 		{"lark rm", "Remove a Feishu bot configuration", "<bot>", cmdLarkRemove},
+		{"lark chat list", "List per-chat routing bindings of a Feishu bot", "<bot> [--joined]", cmdLarkChatList},
+		{"lark chat set", "Create or update a per-chat routing binding", "<bot> <chatId> [--name N] [--role-id ROLE] [--discussion KEY] [--workspace W] [--session chat|thread] [--trigger self|allowlist|group] [--group-context N] [--no-mention true|false]", cmdLarkChatSet},
+		{"lark chat rm", "Remove a per-chat routing binding", "<bot> <chatId>", cmdLarkChatRemove},
 		{"mobile relay", "Relay for phones outside the LAN: check it, use an invite code, stop using it, or (admin) invite someone", "[set <code> | clear | invite <name>]", cmdMobileRelay},
 		{"mobile tailscale", "Built-in Tailscale node: check status, turn on/off, trigger browser login, or reset identity", "[on [--hostname H] [--control-url URL] [--auth-key KEY] [--disable-bind-interface] | off | login | reset]", cmdMobileTailscale},
 		{"usage", "Show plan usage of Claude, Codex, Grok and Cursor (updated as they run)", "", cmdUsage},
@@ -281,6 +284,13 @@ func wantsHelp(args []string) bool {
 }
 
 func lookup(args []string) (*command, []string) {
+	if len(args) >= 3 {
+		for i := range commands {
+			if commands[i].name == args[0]+" "+args[1]+" "+args[2] {
+				return &commands[i], args[3:]
+			}
+		}
+	}
 	if len(args) >= 2 {
 		for i := range commands {
 			if commands[i].name == args[0]+" "+args[1] {

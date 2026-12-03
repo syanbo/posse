@@ -318,7 +318,7 @@ func TestLarkModelValidationReconcileAndSwitchAgent(t *testing.T) {
 		t.Fatalf("SwitchAgent across agents must clear old model/effort, got: %+v", m)
 	}
 
-	// 3. 群分身把 model 从 nil 改成显式 ""（恢复 Agent 默认）应触发旧绑定退役
+	// 3. 群分身把 model 从 nil 改成显式 ""（恢复 Agent 默认）：留在原群聊里就地更新接待成员，不退役绑定
 	empty := ""
 	chatPayload, _ := json.Marshal(map[string]any{
 		"botId": "lbot_m1",
@@ -330,8 +330,12 @@ func TestLarkModelValidationReconcileAndSwitchAgent(t *testing.T) {
 	if _, err := d.larkBotChatSave(context.Background(), chatPayload); err != nil {
 		t.Fatalf("larkBotChatSave: %v", err)
 	}
-	if _, err := d.store.ActiveLarkBinding("lbot_m1", "oc_switch", ""); err != store.ErrNotFound {
-		t.Fatalf("expected active binding to be deactivated after model override change, got err=%v", err)
+	nb, err := d.store.ActiveLarkBinding("lbot_m1", "oc_switch", "")
+	if err != nil || nb.DiscussionKey != b.DiscussionKey {
+		t.Fatalf("expected binding kept in the same group chat after model override change, got %+v err=%v", nb, err)
+	}
+	if nm, _ := d.store.Member(nb.MemberID); nm.Model != "" {
+		t.Fatalf("expected member model reset to agent default, got %+v", nm)
 	}
 
 	// 4. B1 回归：已缓存目录知晓 gemini-4-carbon 不支持 xhigh 时，群分身继承父级 xhigh 必须被拒绝

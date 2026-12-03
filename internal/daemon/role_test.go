@@ -86,7 +86,7 @@ func TestRoleRPCs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("roleSave: %v", err)
 	}
-	saved := savedAny.(store.Role)
+	saved := savedAny.(roleSaveResult).Role
 	if saved.ID == "" || saved.Permission != store.RolePermReadOnly {
 		t.Fatalf("unexpected saved role: %+v", saved)
 	}

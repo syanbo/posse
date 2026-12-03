@@ -132,11 +132,11 @@ func TestLarkV1MigrationAndRoleRouting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	execID, err := h.PostFromLark(bNew, "@QA check regression logs", "", nil, true)
+	execIDs, err := h.PostFromLark(bNew, "@QA check regression logs", "", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	x, err := d.store.Execution(execID)
+	x, err := d.store.Execution(execIDs[0])
 	if err != nil {
 		t.Fatal(err)
 	}

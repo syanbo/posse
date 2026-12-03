@@ -4,7 +4,12 @@ Posse 常驻进程原生托管多个本机 `lark-cli` profile 长连接（无需
 
 ## 架构与存储
 
-- **多机器人与单机器人按群分身配置**：存放在 `$POSSE_HOME/lark-bots.json`（`internal/lark/config.go`，由常驻进程 `cfgMu` 统一串行持久化与热加载），可同时启用多个飞书自建应用 profile，每个机器人独立配置默认工作区、默认 Agent、默认模型与思考深度（`model` / `effort`，经 `agent.models` RPC 动态发现本机各家 CLI 可用模型并缓存，Antigravity 按基础模型聚合档位、Cursor 平铺展示且不设独立思考深度，同时保留自定义输入兜底）、权限审批模式（`ask` / `skip`）、群聊会话粒度（`chat` 按群共享 / `thread` 按话题隔离）、触发白名单（`self` / `allowlist` / `group`）、群聊近期上下文条数（`groupContextCount`，默认关闭，可选 10/20/30 或 CLI 指定 0~50）与角色说明；同时支持在单个机器人下按 `chatId` 配置多个**群分身**（`chats[]`），独立覆写显示名、工作区、Agent、模型与思考深度（三态：`nil` 继承 / `""` 显式用 Agent 默认 / 非空覆写；非空覆写须同时指定 Agent，跨 Agent 时自动清空父级模型与思考深度）、权限模式、会话粒度、触发权限、角色说明（支持继承/自定义/清空）以及免 `@` 直接触发（`noMention`，开启后无需 `@` 即可直发消息和暂存纯附件，但显式 `@` 他人时仍不插嘴；需飞书应用已开通全群消息权限）。修改群分身或上级默认配置中的工作区/Agent/模型/思考深度/角色/权限/会话粒度时，常驻进程自动退役该群旧活跃绑定并清理旧 worker 审批缓存，下一条消息按新配置开启新会话。
+- **渠道连接与路由绑定**：存放在 `$POSSE_HOME/lark-bots.json`（`internal/lark/config.go`，`schemaVersion=2`，由常驻进程 `cfgMu` 统一串行持久化与热加载），可同时启用多个飞书自建应用 profile。
+  - **机器人（渠道连接）**：profile、主人、触发白名单（`self` / `allowlist` / `group`）、`allowedChats`、机器人级只读白名单（`readOnlyHosts` / `trustedScripts`）、群聊会话粒度（`chat` / `thread`）、群上下文条数（`groupContextCount`，默认关闭，可选 10/20/30 或 CLI 指定 0~50），以及默认接待的全局角色（`roleId`）、默认工作区和可选的目标群聊（`discussionKey`）。
+  - **群分身（路由绑定，`chats[]`）**：按 `chatId` 只配置显示名、目标群聊（已有群聊或首条消息自动新建）、接待角色（`roleId`，空则用机器人默认角色）、工作区、会话粒度、触发权限、群上下文条数和免 `@`（`noMention`，开启后无需 `@` 即可直发消息和暂存纯附件，显式 `@` 他人时仍不插嘴；需飞书应用已开通全群消息权限）。
+  - **角色是唯一来源**：绑了角色后 Agent、模型、思考深度、职责和权限只认全局角色（`resolveBotRole`），机器人和群分身上的旧版三态覆写不再参与，群分身保存时自动清掉；工作区属于路由，群分身/机器人显式指定的优先，没指定才用角色默认工作区。未绑角色的旧配置仍按机器人字段运行。v1 配置启动时自动迁移为全局角色 + `roleId`（原文件备份为 `lark-bots.v1.bak.json`）。
+  - **改配置**：只换角色、Agent、模型、权限或工作区时，常驻进程取消原接待成员的排队轮次、清理其审批缓存，留在原群聊里改由新角色成员接待（`rebindLarkMember`），不归档也不另建群聊；profile、目标群聊或会话粒度变了才退役旧绑定（飞书独占新建的单成员群聊顺带归档），下一条消息按新路由建绑定。`thread` 模式按话题隔离，每个话题仍各对应一个群聊。
+  - **改/删角色**：保存角色时同步到本机群聊里绑定它的成员（`propagateRole`：Agent、模型、思考深度或权限变了且成员空闲立即应用并关掉旧 worker，忙时等下一个新 worker 生效，响应带 `pendingMembers`；名字在群内不冲突时跟随改名），并刷新指向这些成员的飞书绑定；加入的局域网群聊由房主记公开配置，不在本机改。仍被机器人或群分身引用的角色拒绝删除并列出引用方。
 - **引用展开、单聊附件暂存、短文本防抖与群上下文**：回复飞书里的某条消息再 `@机器人` 时，网关自动通过 `im +messages-mget --download-resources` 拉取被引用消息的正文与图片/文件附件一并传给 Agent（即使回复里只打了 `@机器人` 也生效）；单聊（`p2p`）直接发送纯文件或纯图片时，网关不立即启动无指令执行，而是暂存附件（15 分钟有效，连续发多个附件自动合并到同一张暂存提示卡）并保留原始文件名，待用户紧接着发文字说明（或引用该文件回复）时一次合并提交且不重复下载，也可点击暂存卡的 `[立即发送]` / `[取消]` 按钮直接触发或清空；同一发送者在 1.5 秒静默窗内连发多条纯文本消息（最长合并 6 秒）会自动拼成一次 Agent 回合（快捷命令 `/...` 绕过防抖）；配置了 `groupContextCount > 0` 时，群聊 `@` 还会自动附带该群最近 N 条未撤回消息作为背景上下文（自动排除当前消息与已展开的父消息）。
 - **本机私有表**（`internal/store/lark.go`，不进入局域网协作同步）：
   - `lark_bindings`：`(bot_id, chat_id, thread_key) → discussion_key` 与当前活跃成员、工作区、Agent、权限模式；
@@ -31,10 +36,12 @@ Posse 常驻进程原生托管多个本机 `lark-cli` profile 长连接（无需
 - **选项问答**：worker 调用 `posse task ask --choice` 时自动发选项按钮 + 自定义输入表单卡片（短选项横排，超过 3 项或文字较长自动转纵向全宽按钮避免截断）；加 `--multi` 时渲染为 `form` 表单内的纵向 `checker` 复选框列表（关闭删除线样式）+ 底部可选附言输入框 + 统一提交按钮，支持仅勾选、仅输入或勾选加附言一次提交；点击或提交直接调用 `answerDiscussion` 并同步桌面/手机，热交接后也能从 `lark_cards` 与问题记录兜底映射并收拢卡片状态。
 - **同事工作群安全边界**：
   - `[允许]` / `[拒绝]` 权限审批、`[停止]`、`[重试]` 与切换 Agent/工作区按钮强制校验 `operator_id == ownerOpenId`；
-  - 反向同步规则：**群聊只将 Agent 的最终回复同步回飞书群，不把桌面/手机发给 Agent 的内部追问刷到同事群**；**单聊（`p2p`）双向全同步**。
+  - 反向同步规则（`SyncTarget`）：**群聊只回写飞书发起的轮次**（自己有执行卡，或重试链上的原轮次、同一条飞书消息的其他目标有执行卡），回到发起它的那个飞书会话和机器人，桌面/手机发起的轮次和角色之间互相 `@` 的中间轮次不刷到同事群；中间轮次的提问按链根找回飞书发起的那一轮，好让主人在飞书回答；**单聊（`p2p`）双向全同步**。几个飞书会话绑同一个群聊时各自只收自己发起的结果。
+  - 多角色路由：正文开头连续的 `@角色名` / `@成员名`（最多 8 个）各排一轮、各发一张进度卡，卡片标题写「机器人名 · 成员名」；未命中时交给默认接待成员。非主人只能用默认接待成员和只读成员，也只能自动拉入只读全局角色。
+  - 权限以成员自己的角色为准（`memberLaunchOptions`）：同群默认角色是「自动通过」时，被 `@` 进来的「需审批」角色仍走审批（审批卡发到飞书），只读角色始终只读；只有没带权限的旧成员沿用绑定上的权限模式。只读白名单 = 机器人级白名单 + 该成员角色自己的白名单，常驻进程与 CLI hook 口径一致，机器人默认角色的白名单不外溢给同群其他角色。
 
 ## 飞书快捷命令与 CLI
 
-- 飞书内支持 `/agent [name]`、`/ws [name]`（别名 `/workspace`）、`/new`、`/status`、`/stop`、`/mention on|off`、`/role <text|clear|inherit>`、`/help`（所有修改会话、执行或配置的命令均强制仅限 Posse 主人执行）。
-- CLI 管理：`posse lark profiles`、`posse lark list`、`posse lark add --profile <p> [--name ...] [--workspace ...] [--agent ...] [--model ...] [--effort ...] [--permission ...] [--session ...] [--trigger ...] [--group-context N] [--role ...] [--owner ...] [--allow-user ...] [--allow-chat ...] [--trusted-script PATH]... [--read-only-host HOST]...`、`posse lark edit <bot> [... --clear-trusted-scripts --clear-read-only-hosts]`、`posse lark enable/disable <id>`、`posse lark rm <id>`（各子命令均支持 `-h` 查看完整选项）。
+- 飞书内支持 `/agent [name]`、`/ws [name]`（别名 `/workspace`）、`/new`、`/status`、`/stop`、`/mention on|off`、`/role [角色名|inherit]`（不带参数列出全局角色；带角色名把本会话切到该角色，`inherit` 恢复机器人默认角色）、`/help`（所有修改会话、执行或配置的命令均强制仅限 Posse 主人执行）。`/new` 在原群聊里结束在途轮次并推进上下文游标，不新建群聊。
+- CLI 管理：`posse lark profiles`、`posse lark list`、`posse lark add --profile <p> [--name ...] [--workspace ...] [--agent ...] [--model ...] [--effort ...] [--permission ...] [--session ...] [--trigger ...] [--group-context N] [--role ...] [--owner ...] [--allow-user ...] [--allow-chat ...] [--trusted-script PATH]... [--read-only-host HOST]... [--role-id R] [--discussion KEY]`、`posse lark edit <bot> [... --role-id R --discussion KEY --clear-trusted-scripts --clear-read-only-hosts]`、`posse lark chat list <bot> [--joined]`、`posse lark chat set <bot> <chatId> [--name N] [--role-id R] [--discussion KEY] [--workspace W] [--session chat|thread] [--trigger self|allowlist|group] [--group-context N] [--no-mention true|false]`、`posse lark chat rm <bot> <chatId>`、`posse lark enable/disable <id>`、`posse lark rm <id>`（各子命令均支持 `-h` 查看完整选项）。
 - 桌面管理与识别：「设置 › 飞书机器人」（支持自动通过 `im +chat-list --as bot` 拉取机器人已加入的飞书群一键点选配置群分身，支持在默认工作区直接选择任意本地文件夹并自动加入工作区）；飞书机器人/群分身拉起的讨论终端在 `terminalInfo` 及手机标签快照中带 `lark: true`，桌面侧栏、标签栏、休眠预览标签、内存浮窗以及手机端首页/顶栏/休眠详情/主机详情的 Agent 图标左下角均叠白底官方三色飞书角标（与右上角固定图钉角标成对角线排布、互不冲突）。

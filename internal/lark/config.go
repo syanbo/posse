@@ -264,6 +264,14 @@ func NormalizeChatOverride(c ChatOverride) ChatOverride {
 		}
 		c.GroupContextCount = &n
 	}
+	if c.RoleID != "" {
+		// 绑了全局角色后 Agent、模型、思考深度、职责和权限只认角色，旧版覆写字段不再保存
+		c.Agent = ""
+		c.Model = nil
+		c.Effort = nil
+		c.Role = nil
+		c.PermissionMode = ""
+	}
 	return c
 }
 

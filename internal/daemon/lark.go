@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -88,37 +90,36 @@ func (d *Daemon) larkStart(ctx context.Context) {
 	gw.Start(ctx, cfg)
 }
 
-// resolveBotRole 按 bot.RoleID 从全局角色库加载最新配置并合并回运行时 BotConfig（角色未配置项保留原值）。
+// resolveBotRole 按 bot.RoleID 从全局角色库加载最新配置：绑定了角色时 Agent、模型、思考深度、职责和权限只认角色，
+// 机器人上的旧字段不再参与；工作区属于路由，群分身/机器人显式指定的优先，没指定才用角色默认工作区。
+// 角色只读白名单不并进机器人，只随该角色成员自己的 worker 生效。
 func (d *Daemon) resolveBotRole(bot lark.BotConfig) (lark.BotConfig, *store.Role) {
 	if d.store == nil || strings.TrimSpace(bot.RoleID) == "" {
 		return bot, nil
 	}
 	role, err := d.store.FindRole(bot.RoleID)
 	if err != nil {
+		log.Printf("lark bot %s: role %s not found, falling back to bot defaults", bot.ID, bot.RoleID)
 		return bot, nil
 	}
-	if role.Agent != "" {
-		bot.Agent = role.Agent
-		bot.Model = role.Model
-		bot.Effort = role.Effort
+	bot.Agent = agent.NormalizeName(role.Agent)
+	if bot.Agent == "" {
+		if name, perr := d.pickDefaultMemberAgent(); perr == nil {
+			bot.Agent = name
+		} else {
+			bot.Agent = "antigravity"
+		}
 	}
-	if role.Description != "" {
-		bot.Role = role.Description
-	}
-	if role.DefaultWorkspaceID != "" && bot.WorkspaceID == "" {
+	bot.Model = role.Model
+	bot.Effort = role.Effort
+	bot.Role = role.Description
+	if bot.WorkspaceID == "" {
 		bot.WorkspaceID = role.DefaultWorkspaceID
 	}
-	switch role.Permission {
-	case store.RolePermSkip:
+	if role.Permission == store.RolePermSkip {
 		bot.PermissionMode = lark.PermSkip
-	case store.RolePermAsk, store.RolePermReadOnly:
+	} else {
 		bot.PermissionMode = lark.PermAsk
-	}
-	if len(role.ReadOnlyHosts) > 0 {
-		bot.ReadOnlyHosts = append(append([]string(nil), bot.ReadOnlyHosts...), role.ReadOnlyHosts...)
-	}
-	if len(role.TrustedScripts) > 0 {
-		bot.TrustedScripts = append(append([]string(nil), bot.TrustedScripts...), role.TrustedScripts...)
 	}
 	return bot, &role
 }
@@ -158,8 +159,8 @@ func (d *Daemon) larkReadOnlyRoots(terminalID string) agent.ScratchRoots {
 		return roots
 	}
 	if b, ok := (larkHost{d: d}).BindingByTerminal(terminalID); ok {
+		// 只取机器人级白名单，与 CLI hook 实时读取的范围一致；角色白名单只给该角色自己的 worker
 		if bot, ok := d.larkBotByID(b.BotID); ok {
-			bot, _ = d.resolveBotRole(bot)
 			roots.ReadOnlyHosts = append(roots.ReadOnlyHosts, bot.ReadOnlyHosts...)
 			roots.TrustedScripts = append(roots.TrustedScripts, bot.TrustedScripts...)
 		}
@@ -181,32 +182,43 @@ func (d *Daemon) larkReadOnlyRoots(terminalID string) agent.ScratchRoots {
 	return roots
 }
 
-func (d *Daemon) larkLaunchOptions(discKey string) (permOverride string, externalApproval bool, extraEnv []string) {
+// activeLarkBinding 返回群聊当前活跃的飞书绑定。
+func (d *Daemon) activeLarkBinding(discKey string) (store.LarkBinding, bool) {
 	if d.store == nil || discKey == "" {
-		return "", false, nil
+		return store.LarkBinding{}, false
 	}
 	b, err := d.store.LarkBindingByDiscussion(discKey)
 	if err != nil || !b.Active {
+		return store.LarkBinding{}, false
+	}
+	return b, true
+}
+
+// larkApprovalEnv 是飞书审批模式 worker 的环境变量，只带机器人级白名单。
+func (d *Daemon) larkApprovalEnv(b store.LarkBinding) []string {
+	var scripts, hosts string
+	if bot, ok := d.larkBotByID(b.BotID); ok {
+		scripts = strings.Join(bot.TrustedScripts, ":")
+		hosts = strings.Join(bot.ReadOnlyHosts, ",")
+	}
+	return []string{
+		"POSSE_LARK_APPROVAL=1",
+		"POSSE_LARK_BOT_ID=" + b.BotID,
+		"POSSE_LARK_TRUSTED_SCRIPTS=" + scripts,
+		"POSSE_LARK_READONLY_HOSTS=" + hosts,
+	}
+}
+
+// larkLaunchOptions 是没带权限的旧成员沿用的绑定级权限（带权限的成员见 memberLaunchOptions）。
+func (d *Daemon) larkLaunchOptions(discKey string) (permOverride string, externalApproval bool, extraEnv []string) {
+	b, ok := d.activeLarkBinding(discKey)
+	if !ok {
 		return "", false, nil
 	}
 	if b.PermissionMode == lark.PermSkip {
 		return agent.PermissionSkip, false, nil
 	}
-	extraEnv = []string{
-		"POSSE_LARK_APPROVAL=1",
-		"POSSE_LARK_BOT_ID=" + b.BotID,
-	}
-	var scripts, hosts string
-	if bot, ok := d.larkBotByID(b.BotID); ok {
-		bot, _ = d.resolveBotRole(bot)
-		scripts = strings.Join(bot.TrustedScripts, ":")
-		hosts = strings.Join(bot.ReadOnlyHosts, ",")
-	}
-	extraEnv = append(extraEnv,
-		"POSSE_LARK_TRUSTED_SCRIPTS="+scripts,
-		"POSSE_LARK_READONLY_HOSTS="+hosts,
-	)
-	return agent.PermissionAsk, true, extraEnv
+	return agent.PermissionAsk, true, d.larkApprovalEnv(b)
 }
 
 func (d *Daemon) larkOnExecFinished(discKey, execID, outcome, body string) {
@@ -632,6 +644,81 @@ func (d *Daemon) deleteLarkChatOverride(botID, chatID string, expectedRev int64)
 	return nextBot, nil
 }
 
+// refreshLarkBindingsForMember 让指向该成员的活跃飞书绑定跟上成员最新的 Agent、工作区和权限。
+func (d *Daemon) refreshLarkBindingsForMember(m store.Member) {
+	bs, err := d.store.ListLarkBindings("")
+	if err != nil {
+		return
+	}
+	for _, b := range bs {
+		if !b.Active || b.MemberID != m.ID {
+			continue
+		}
+		b.Agent = m.Agent
+		b.WorkspaceID = m.WorkspaceID
+		if m.Permission == store.RolePermSkip {
+			b.PermissionMode = lark.PermSkip
+		} else if m.Permission != "" {
+			b.PermissionMode = lark.PermAsk
+		}
+		_ = d.store.SaveLarkBinding(b)
+	}
+}
+
+func larkRoutingChanged(a, b lark.BotConfig) bool {
+	return a.Profile != b.Profile || a.DiscussionKey != b.DiscussionKey || a.SessionMode != b.SessionMode
+}
+
+// rebindLarkMember 不换群聊，只让活跃绑定改由当前生效配置对应的成员接待：绑了角色就让该角色入群（已在群里则复用）；
+// 没绑角色的旧配置就地更新原接待成员。显式工作区和成员不一致时一并改到成员上。
+func (d *Daemon) rebindLarkMember(ctx context.Context, b store.LarkBinding, eff lark.BotConfig, role *store.Role) (store.LarkBinding, error) {
+	disc, err := d.store.Discussion(b.DiscussionKey)
+	if err != nil {
+		return b, err
+	}
+	if disc.Status != store.DiscussionActive || disc.Mirror {
+		return b, errors.New("bound group chat is not an active local group chat")
+	}
+	var m store.Member
+	if role != nil {
+		if m, err = d.ensureRoleMember(ctx, disc, *role); err != nil {
+			return b, err
+		}
+	} else {
+		cur, merr := d.store.Member(b.MemberID)
+		if merr != nil || cur.RemovedAt != nil {
+			return b, errors.New("bound member is gone")
+		}
+		next := cur
+		next.Agent, next.Model, next.Effort = eff.Agent, eff.Model, eff.Effort
+		if !agent.CanJoinDiscussion(next.Agent) {
+			next.Agent, next.Model, next.Effort = "antigravity", "", ""
+		}
+		next.Role = eff.Role
+		if m, _, err = d.commitMemberConfig(cur, next); err != nil {
+			return b, err
+		}
+	}
+	if eff.WorkspaceID != "" && m.WorkspaceID != eff.WorkspaceID {
+		if w, werr := d.store.Workspace(eff.WorkspaceID); werr == nil {
+			next := m
+			next.WorkspaceID = w.ID
+			next.WorkspaceLabel = d.workspaceLabel(w)
+			if m, _, err = d.commitMemberConfig(m, next); err != nil {
+				return b, err
+			}
+		}
+	}
+	b.MemberID = m.ID
+	b.Agent = m.Agent
+	b.WorkspaceID = m.WorkspaceID
+	b.PermissionMode = eff.PermissionMode
+	if err := d.store.SaveLarkBinding(b); err != nil {
+		return b, err
+	}
+	return b, nil
+}
+
 func larkEffectiveRuntimeChanged(a, b lark.BotConfig) bool {
 	return a.Profile != b.Profile ||
 		a.RoleID != b.RoleID ||
@@ -660,17 +747,19 @@ func (d *Daemon) reconcileLarkBotChanges(ctx context.Context, prevBot, nextBot l
 	}
 }
 
-// reconcileLarkChatBindings 在群分身或上级默认配置发生实质变更（profile、工作区、Agent、角色、权限、会话粒度）时，
-// 先取消该群旧讨论中尚未启动的排队轮次（防止旧队列在绑定退役后退回全局默认权限启动），
-// 再退役旧活跃绑定并清理旧 worker 审批缓存，使下一条消息按新配置与新启动参数生效。
+// reconcileLarkChatBindings 在群分身或上级默认配置发生实质变更时，先取消该群旧讨论中尚未启动的排队轮次
+// （防止旧队列按旧成员的权限启动）并清理旧 worker 审批缓存。
+// 只换角色、Agent、模型、权限或工作区时留在原群聊里换接待成员，不归档也不另建群聊；
+// profile、目标群聊或会话粒度变了才退役旧绑定（飞书独占新建的单成员群聊顺带归档），下一条消息按新路由建绑定。
 func (d *Daemon) reconcileLarkChatBindings(ctx context.Context, prevBot, nextBot lark.BotConfig, chatID string) {
 	prevEff, _ := prevBot.EffectiveForChat(chatID)
 	nextEff, _ := nextBot.EffectiveForChat(chatID)
 	prevResolved, _ := d.resolveBotRole(prevEff)
-	nextResolved, _ := d.resolveBotRole(nextEff)
+	nextResolved, nextRole := d.resolveBotRole(nextEff)
 	if !larkEffectiveRuntimeChanged(prevResolved, nextResolved) {
 		return
 	}
+	rerouted := larkRoutingChanged(prevResolved, nextResolved)
 	_, finish, err := d.beginWorkspaceOperation(ctx)
 	if err != nil {
 		return
@@ -685,10 +774,14 @@ func (d *Daemon) reconcileLarkChatBindings(ctx context.Context, prevBot, nextBot
 		if b.ChatID != chatID {
 			continue
 		}
-		// 查该讨论的全部执行，确保连同尚未启动的 queued/blocked 排队轮次一并取消。
+		// 查该讨论的全部执行，确保连同尚未启动的 queued/blocked 排队轮次一并取消；
+		// 留在原群聊时只取消原接待成员的排队轮次，不碰同群其他成员。
 		execs, _ := d.store.Executions(b.DiscussionKey)
 		hasRunning := false
 		for _, x := range execs {
+			if !rerouted && x.Member != b.MemberID {
+				continue
+			}
 			if store.ExecPending(x.State) {
 				_, _ = d.store.CancelExecution(x.ID)
 				d.larkOnExecFinished(x.Discussion, x.ID, store.ExecStopped, "group configuration changed")
@@ -696,6 +789,16 @@ func (d *Daemon) reconcileLarkChatBindings(ctx context.Context, prevBot, nextBot
 			}
 			if store.ExecActive(x.State) {
 				hasRunning = true
+			}
+		}
+		if !rerouted {
+			if m, err := d.store.Member(b.MemberID); err == nil && m.Worker != "" {
+				d.perms.ClearTerminal(m.Worker)
+			}
+			if _, rerr := d.rebindLarkMember(ctx, b, nextResolved, nextRole); rerr == nil {
+				continue
+			} else {
+				log.Printf("lark bot %s chat %s: rebind in place failed, retiring binding: %v", nextBot.ID, chatID, rerr)
 			}
 		}
 		// 判断是否属于飞书独占新建的单成员讨论：
@@ -811,6 +914,61 @@ func (h larkHost) BindingByDiscussion(discKey string) (store.LarkBinding, error)
 	return h.d.store.LarkBindingByDiscussion(discKey)
 }
 
+// SyncTarget 决定一轮执行的结果或提问回写到哪个飞书会话，返回目标绑定和应引用回复的飞书消息：
+// 飞书发起的轮次（自己有执行卡，或重试链上的原轮次、同一条飞书消息的其他目标有执行卡）回到发起它的那个会话；
+// 单聊绑定双向全同步，其余轮次也回写；群聊里桌面发起的轮次和成员之间互相 @ 的中间轮次不回写，
+// 只有提问（followRoot）按链根找回飞书发起的那一轮，好让主人在飞书里回答。
+func (h larkHost) SyncTarget(discKey, execID string, followRoot bool) (store.LarkBinding, string, bool) {
+	bindings, err := h.d.store.LarkBindingsByDiscussion(discKey)
+	if err != nil || len(bindings) == 0 {
+		return store.LarkBinding{}, "", false
+	}
+	var execs []store.Execution
+	execsLoaded := false
+	queue := []string{execID}
+	seen := map[string]bool{}
+	for len(queue) > 0 && len(seen) < 32 {
+		id := queue[0]
+		queue = queue[1:]
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if c, cerr := h.d.store.LarkCard("exec", id); cerr == nil {
+			for _, b := range bindings {
+				if b.BotID == c.BotID && b.ChatID == c.ChatID {
+					return b, c.ReplyTo, true
+				}
+			}
+		}
+		x, xerr := h.d.store.Execution(id)
+		if xerr != nil {
+			continue
+		}
+		queue = append(queue, x.RetryOf)
+		if followRoot {
+			queue = append(queue, x.Root)
+		}
+		if x.Message != "" && x.Depth == 0 {
+			if !execsLoaded {
+				execs, _ = h.d.store.Executions(discKey)
+				execsLoaded = true
+			}
+			for _, o := range execs {
+				if o.Message == x.Message && o.ID != x.ID {
+					queue = append(queue, o.ID)
+				}
+			}
+		}
+	}
+	for _, b := range bindings {
+		if b.ChatType == "p2p" {
+			return b, "", true
+		}
+	}
+	return store.LarkBinding{}, "", false
+}
+
 func (h larkHost) BindingByTerminal(termID string) (store.LarkBinding, bool) {
 	if termID == "" {
 		return store.LarkBinding{}, false
@@ -841,16 +999,14 @@ func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, threadK
 		if disc, err := h.d.store.Discussion(b.DiscussionKey); err == nil && disc.Status == store.DiscussionActive && !disc.Mirror {
 			// 若路由显式切换到了另一已有群聊，重新绑定
 			if fixedDiscKey == "" || fixedDiscKey == b.DiscussionKey {
-				// 核对已绑定成员与当前目标角色是否一致；不一致时切到新角色成员并刷新绑定。
+				// 核对已绑定成员与当前目标角色是否一致；不一致时在原群聊里切到新角色成员并刷新绑定。
 				if boundRole != nil {
 					curM, merr := h.d.store.Member(b.MemberID)
 					if merr != nil || curM.RemovedAt != nil || curM.RoleID != boundRole.ID {
-						if nm, nerr := h.d.ensureRoleMember(context.Background(), disc, *boundRole); nerr == nil {
-							b.MemberID = nm.ID
-							b.Agent = nm.Agent
-							b.WorkspaceID = nm.WorkspaceID
-							b.PermissionMode = effBot.PermissionMode
-							_ = h.d.store.SaveLarkBinding(b)
+						if nb, rerr := h.d.rebindLarkMember(context.Background(), b, effBot, boundRole); rerr == nil {
+							b = nb
+						} else {
+							return store.LarkBinding{}, rerr
 						}
 					}
 				}
@@ -1269,10 +1425,10 @@ func (h larkHost) MatchesRoleOrMember(bot lark.BotConfig, chatID, threadKey, tex
 	return err == nil
 }
 
-func (h larkHost) PostFromLark(b store.LarkBinding, body, metaHeader string, attachments []string, isOwner bool) (string, error) {
+func (h larkHost) PostFromLark(b store.LarkBinding, body, metaHeader string, attachments []string, isOwner bool) ([]string, error) {
 	disc, err := h.d.store.Discussion(b.DiscussionKey)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	var attIn []discAttachIn
 	for _, p := range attachments {
@@ -1280,33 +1436,54 @@ func (h larkHost) PostFromLark(b store.LarkBinding, body, metaHeader string, att
 	}
 	atts, cleanup, err := h.d.copyAttachments(disc, attIn)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	for _, p := range attachments {
 		_ = os.Remove(p)
 	}
-	// 支持飞书群内直接 @角色名（匹配群内活跃成员或本机全局角色库）精准路由，未命中时回退默认绑定成员。
-	// 安全边界：全群触发（TriggerGroup）下非主人仅可路由到已在群内成员或只读全局角色，禁止自动召唤非只读高权限角色。
-	targetID := b.MemberID
+	// 正文开头连续的 @角色名 / @成员名（最多 store.MaxTargets 个）各排一轮，未命中时交给默认接待成员。
+	// 安全边界：非主人只能用默认接待成员和只读成员，也只能自动拉入只读全局角色。
+	var targets []string
 	postBody := body
 	known := h.larkKnownMentionNames(disc.Key)
-	if mentionName, stripped := extractLeadingRoleMention(body, known...); mentionName != "" {
+	for len(targets) < store.MaxTargets {
+		mentionName, stripped := extractLeadingRoleMention(postBody, known...)
+		if mentionName == "" {
+			break
+		}
+		// 只有 @ 没有正文时 extractLeadingRoleMention 原样返回全文，路由后不再往后找
+		last := strings.TrimSpace(stripped) == strings.TrimSpace(postBody)
+		var target store.Member
 		if m, ferr := h.d.findMember(disc, mentionName, ""); ferr == nil && m.ID != "" {
-			targetID = m.ID
-			postBody = stripped
+			if !isOwner && m.ID != b.MemberID && m.Permission != store.RolePermReadOnly {
+				cleanup()
+				return nil, errors.New("only the Posse owner can @ non-readonly members other than the default one")
+			}
+			target = m
 		} else if role, rerr := h.d.store.FindRole(mentionName); rerr == nil {
 			if !isOwner && role.Permission != store.RolePermReadOnly {
 				cleanup()
-				return "", errors.New("only the Posse owner can invite non-readonly global roles")
+				return nil, errors.New("only the Posse owner can invite non-readonly global roles")
 			}
 			resolved, aerr := h.d.ensureRoleMember(context.Background(), disc, role)
 			if aerr != nil {
 				cleanup()
-				return "", aerr
+				return nil, aerr
 			}
-			targetID = resolved.ID
-			postBody = stripped
+			target = resolved
+		} else {
+			break
 		}
+		if !slices.Contains(targets, target.ID) {
+			targets = append(targets, target.ID)
+		}
+		postBody = stripped
+		if last {
+			break
+		}
+	}
+	if len(targets) == 0 {
+		targets = []string{b.MemberID}
 	}
 	fullBody := postBody
 	if metaHeader != "" {
@@ -1319,22 +1496,48 @@ func (h larkHost) PostFromLark(b store.LarkBinding, body, metaHeader string, att
 	_, xs, _, err := h.d.store.PostMessageMulti(store.PostInput{
 		Discussion:  disc.Key,
 		Body:        fullBody,
-		Target:      targetID,
-		Targets:     []string{targetID},
+		Target:      targets[0],
+		Targets:     targets,
 		ClientID:    "lark-" + store.NewID(""),
 		Attachments: atts,
 		At:          time.Now(),
 	})
 	if err != nil {
 		cleanup()
-		return "", err
+		return nil, err
 	}
 	h.d.taskNotify()
 	h.d.discKick()
 	if len(xs) == 0 {
-		return "", errors.New("failed to schedule execution")
+		return nil, errors.New("failed to schedule execution")
 	}
-	return xs[0].ID, nil
+	ids := make([]string, 0, len(xs))
+	for _, x := range xs {
+		ids = append(ids, x.ID)
+	}
+	return ids, nil
+}
+
+// ResolveRole 按 ID 或名字查全局角色（供飞书 `/role` 切换本会话角色）。
+func (h larkHost) ResolveRole(sel string) (string, string, error) {
+	r, err := h.d.store.FindRole(strings.TrimPrefix(strings.TrimSpace(sel), "@"))
+	if err != nil {
+		return "", "", fmt.Errorf("role %q not found", sel)
+	}
+	return r.ID, r.Name, nil
+}
+
+// RoleNames 是全局角色名列表（按角色页顺序）。
+func (h larkHost) RoleNames() []string {
+	rs, err := h.d.store.Roles()
+	if err != nil {
+		return nil
+	}
+	out := make([]string, 0, len(rs))
+	for _, r := range rs {
+		out = append(out, r.Name)
+	}
+	return out
 }
 
 func (h larkHost) AnswerQuestion(questionID, body string) error {
