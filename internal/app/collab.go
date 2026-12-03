@@ -400,7 +400,10 @@ func (a *app) askLeave(m interface {
 	q := a.discussionRequest()
 	key := d.key
 	a.confirm(m.CollabLeaveTitle(), m.CollabLeaveBody(), m.CollabLeave(), func() {
-		q.discCall("discussion.leave", map[string]any{"discussion": key})
+		if q.call("discussion.leave", map[string]any{"discussion": key}, nil, 30*time.Second) == nil {
+			q.update(func() { a.closeDiscTabsForRoom(key) })
+			q.refresh()
+		}
 	})
 }
 

@@ -191,15 +191,20 @@ func (df *diffDoc) cancelWorktreeDiff() {
 func (a *app) refreshWorktreeDiff(w *workspace, v *filesView, d *fileDoc) {
 	s := d.diff.diffSpec
 	key := compareKey(s.root, s.worktreeBase.revision, "", true)
+	prev := docKey(d)
 	for _, owner := range v.docs {
 		if owner.path == key && owner.comp != nil {
+			a.clearParkedPreviewForKey(w, docKey(owner))
+			a.activateExistingTabInLayout(w, docKey(owner))
 			v.cur = owner
+			a.rememberTabReturn(w, docKey(owner), prev)
 			a.loadCompare(v, owner)
 			return
 		}
 	}
 	// 原比较标签已经关闭；仍使用该 diff 所属仓库，不借当前仓库的路径。
-	owner := &fileDoc{fileDocument: &fileDocument{path: key, started: true}, comp: &compareDoc{root: s.root, other: s.worktreeBase.revision, files: true}}
+	a.clearParkedPreviewForKey(w, "")
+	owner := &fileDoc{fileDocument: &fileDocument{path: key, started: true}, comp: &compareDoc{root: s.root, other: s.worktreeBase.revision, files: true}, returnKey: prev}
 	v.insertDoc(owner)
 	a.loadCompare(v, owner)
 }

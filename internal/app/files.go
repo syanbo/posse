@@ -133,6 +133,8 @@ type fileDoc struct {
 	// hint 是编辑器顶上一闪而过的提示（没找到定义），hintAt 是开始显示的时间
 	hint   string
 	hintAt time.Time
+	// returnKey 是打开或切入这个标签前所在的标签键（终端、群聊或其他文档）；关闭当前标签时若它仍在，优先切回它。
+	returnKey string
 }
 
 func newFileDoc(path string) *fileDoc {
@@ -418,11 +420,16 @@ func (v *filesView) restoreDocs(saved filesState) {
 func (a *app) carryDocs(w *workspace, old, v *filesView) {
 	rename := map[string]string{}
 	moved := make(map[*fileDocument]bool)
+	type deadReturn struct {
+		key, fallback string
+	}
+	var dropped []deadReturn
 	v.nextDocView = old.nextDocView
 	for _, d := range old.docs {
 		switch {
 		case d.web != nil, d.hist != nil:
 		case d.virtual():
+			dropped = append(dropped, deadReturn{key: docKey(d), fallback: d.returnKey})
 			continue
 		default:
 			if rel, err := filepath.Rel(old.root, d.path); !moved[d.fileDocument] && err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
@@ -460,11 +467,41 @@ func (a *app) carryDocs(w *workspace, old, v *filesView) {
 	}
 	if len(rename) > 0 {
 		for _, d := range v.docs {
-			if d.web != nil {
-				if n, ok := rename[d.web.returnKey]; ok {
-					d.web.returnKey = n
-				}
+			if n, ok := rename[d.returnKey]; ok {
+				d.returnKey = n
 			}
+		}
+		for rk, ret := range a.discReturn[w.ID] {
+			if n, ok := rename[ret]; ok {
+				a.discReturn[w.ID][rk] = n
+			}
+		}
+	}
+	if len(dropped) > 0 {
+		dropMap := make(map[string]string, len(dropped))
+		for _, dr := range dropped {
+			fb := dr.fallback
+			if n, ok := rename[fb]; ok {
+				fb = n
+			}
+			dropMap[dr.key] = fb
+		}
+		for _, dr := range dropped {
+			cur := dropMap[dr.key]
+			seen := map[string]bool{dr.key: true}
+			for cur != "" {
+				fb, ok := dropMap[cur]
+				if !ok {
+					break
+				}
+				if seen[cur] {
+					cur = ""
+					break
+				}
+				seen[cur] = true
+				cur = fb
+			}
+			a.rewireTabReturn(w, dr.key, cur)
 		}
 	}
 	if st, ok := a.layoutOf(w.ID); ok && len(rename) > 0 {
@@ -705,15 +742,25 @@ func (a *app) invalidateList(v *filesView) {
 
 // openFile 打开文件并切过去，标签常驻；line 从 1 起，0 表示不跳行。
 func (a *app) openFile(w *workspace, path string, line int, span [2]int) {
-	a.openDoc(w, path, line, span, false)
+	a.openDocFrom(w, path, line, span, false, "")
+}
+
+// openFileFrom 打开文件并显式记录发起方标签键（如链接所在的终端或网页预览）。
+func (a *app) openFileFrom(w *workspace, path string, line int, span [2]int, sourceKey string) {
+	a.openDocFrom(w, path, line, span, false, sourceKey)
 }
 
 // previewFile 是文件树里的单击：用预览标签打开，换掉上一个还没常驻的预览标签。
 func (a *app) previewFile(w *workspace, path string) {
-	a.openDoc(w, path, 0, [2]int{}, true)
+	a.openDocFrom(w, path, 0, [2]int{}, true, "")
 }
 
 func (a *app) openDoc(w *workspace, path string, line int, span [2]int, preview bool) {
+	a.openDocFrom(w, path, line, span, preview, "")
+}
+
+func (a *app) openDocFrom(w *workspace, path string, line int, span [2]int, preview bool, sourceKey string) {
+	prev := a.resolveDocSource(w, sourceKey)
 	v := a.showFiles(w)
 	path = filepath.Clean(path)
 	// 从哪来的都是跳转（⌘P、检索、链接卡片、改动列表、跳到定义）：记下出发的位置，⌃- 回去。
@@ -753,20 +800,39 @@ func (a *app) openDoc(w *workspace, path string, line int, span [2]int, preview 
 	case d != nil:
 		// 已经开着的预览标签被正常打开（双击、跳转）就常驻
 		d.transient = d.transient && preview
+		a.clearParkedPreviewForKey(w, docKey(d))
+		a.activateExistingTabInLayout(w, docKey(d))
+		a.rememberTabReturn(w, docKey(d), prev)
 	case preview && slices.ContainsFunc(v.docs, replaceable):
 		i := slices.IndexFunc(v.docs, replaceable)
-		oldKey := docKey(v.docs[i])
-		v.docs[i].releaseView()
+		oldDoc := v.docs[i]
+		oldKey := docKey(oldDoc)
+		inherited := oldDoc.returnKey
+		a.clearParkedPreviewForKey(w, oldKey)
+		oldDoc.releaseView()
 		d = newFileDoc(path)
 		d.transient = true
+		newKey := docKey(d)
 		// 分栏里原地换：被换掉的是这格唯一的标签时，先删旧的会把这格收掉、新的跑到别格
-		a.renameColumnKey(w.ID, oldKey, docKey(d))
-		v.rewireWebReturn(oldKey, docKey(d))
+		a.renameColumnKey(w.ID, oldKey, newKey)
 		v.docs[i] = d
+		a.rewireTabReturn(w, oldKey, newKey)
+		if prev == oldKey {
+			a.rememberTabReturn(w, newKey, inherited)
+		} else {
+			a.rememberTabReturn(w, newKey, prev)
+		}
 	default:
+		a.clearParkedPreviewForKey(w, "")
 		d = newFileDoc(path)
 		d.transient = preview
+		if prev != docKey(d) {
+			d.returnKey = prev
+		}
 		v.insertDoc(d)
+	}
+	if w.ID == a.selected {
+		a.blurVisibleWebView(w, docKey(d))
 	}
 	v.cur = d
 	d.focus = true
@@ -1062,6 +1128,11 @@ func (a *app) closeDoc(v *filesView, d *fileDoc) {
 
 // closeDocs 关闭几个文档，其中有未保存改动的先一起问一次。
 func (a *app) closeDocs(v *filesView, docs []*fileDoc) {
+	a.closeDocsKeeping(v, docs, nil)
+}
+
+// closeDocsKeeping 同 closeDocs，但指定右键保留锚点文档 keep（「关闭其他」「关闭右侧」关闭激活标签时优先切回 keep，不跳回终端）。
+func (a *app) closeDocsKeeping(v *filesView, docs []*fileDoc, keepDoc *fileDoc) {
 	var dirty, lastViews []*fileDoc
 	keep := make(map[*fileDocument]bool)
 	for _, d := range v.docs {
@@ -1080,7 +1151,7 @@ func (a *app) closeDocs(v *filesView, docs []*fileDoc) {
 		}
 	}
 	drop := func() {
-		a.dropDocs(v, docs)
+		a.dropDocsKeeping(v, docs, keepDoc)
 	}
 	if len(dirty) > 0 {
 		a.askUnsaved(dirty, drop)
@@ -1100,38 +1171,201 @@ func (v *filesView) insertDoc(d *fileDoc) {
 	v.cur = d
 }
 
-// resolveClosingReturn 解析正在关闭的网页标签 startKey 的最终返回键，跳过同批也在关闭集合里的中间网页。
-func (v *filesView) resolveClosingReturn(startKey string, closingKeys map[string]bool) string {
-	if v == nil || startKey == "" {
+// docReturnTarget 返回打开或切入标签前，工作区当前正在看的标签键（优先当前活动标签，否则回退当前终端）。
+func (a *app) docReturnTarget(w *workspace) string {
+	if w == nil {
 		return ""
 	}
-	var start *fileDoc
-	for _, d := range v.docs {
-		if docKey(d) == startKey {
-			start = d
-			break
+	if k := a.currentKey(w); k != "" {
+		return k
+	}
+	if cur := a.currentTerminal(w); cur != nil {
+		return cur.ID
+	}
+	return ""
+}
+
+// resolveDocSource 在有明确发起方标签键且该标签仍在工作区中时使用它（分栏下同步把焦点格切到发起方所在格），
+// 否则回退到工作区当前活动标签。
+func (a *app) resolveDocSource(w *workspace, sourceKey string) string {
+	if w != nil && sourceKey != "" && a.hasTabKey(w, sourceKey) {
+		if w.ID == a.selected && a.splitShown() {
+			if col := a.colOf(sourceKey); col >= 0 && col != a.pane {
+				a.focusColumn(w, col, false)
+			}
+		}
+		return sourceKey
+	}
+	return a.docReturnTarget(w)
+}
+
+// clearParkedPreviewForKey 在目标标签所在格（或当前焦点格）正被休眠预览覆盖时退出预览。
+func (a *app) clearParkedPreviewForKey(w *workspace, key string) {
+	if w == nil || w.ID != a.selected {
+		return
+	}
+	targetCol := a.pane
+	if key != "" {
+		if col := a.colOf(key); col >= 0 {
+			targetCol = col
 		}
 	}
-	if start == nil || start.web == nil {
+	if a.parkedPreviewCol(w) == targetCol {
+		a.clearParkedPreview()
+	}
+}
+
+func (a *app) tabReturnKey(w *workspace, key string) string {
+	if w == nil || key == "" {
 		return ""
 	}
-	cur := start.web.returnKey
+	switch {
+	case isDocKey(key):
+		if d := a.docByKey(w, key); d != nil {
+			return d.returnKey
+		}
+	case isDiscKey(key):
+		if m := a.discReturn[w.ID]; m != nil {
+			return m[discRoomKey(key)]
+		}
+	}
+	return ""
+}
+
+func (a *app) setTabReturnKey(w *workspace, key, target string) {
+	if w == nil || key == "" {
+		return
+	}
+	switch {
+	case isDocKey(key):
+		if d := a.docByKey(w, key); d != nil {
+			d.returnKey = target
+		}
+	case isDiscKey(key):
+		rk := discRoomKey(key)
+		if target == "" {
+			if m := a.discReturn[w.ID]; m != nil {
+				delete(m, rk)
+				if len(m) == 0 {
+					delete(a.discReturn, w.ID)
+				}
+			}
+			return
+		}
+		if a.discReturn == nil {
+			a.discReturn = map[string]map[string]string{}
+		}
+		if a.discReturn[w.ID] == nil {
+			a.discReturn[w.ID] = map[string]string{}
+		}
+		a.discReturn[w.ID][rk] = target
+	}
+}
+
+// tabReturnCycle 检查把 fromKey 的返回目标设为 targetKey 是否会沿已有返回链形成环。
+func (a *app) tabReturnCycle(w *workspace, fromKey, targetKey string) bool {
+	if w == nil || fromKey == "" || targetKey == "" {
+		return false
+	}
+	seen := map[string]bool{fromKey: true}
+	cur := targetKey
+	for cur != "" {
+		if seen[cur] {
+			return true
+		}
+		seen[cur] = true
+		cur = a.tabReturnKey(w, cur)
+	}
+	return false
+}
+
+// rewireTabReturn 在关闭或原地替换 deadKey 时，把指向它的其它文档/群聊标签的返回目标接续到 fallback，避免断链。
+func (a *app) rewireTabReturn(w *workspace, deadKey, fallback string) {
+	if w == nil || deadKey == "" {
+		return
+	}
+	if v := a.files[w.ID]; v != nil {
+		for _, d := range v.docs {
+			if d.returnKey != deadKey {
+				continue
+			}
+			self := docKey(d)
+			if fallback == "" || fallback == self || a.tabReturnCycle(w, self, fallback) {
+				d.returnKey = ""
+			} else {
+				d.returnKey = fallback
+			}
+		}
+	}
+	if m := a.discReturn[w.ID]; m != nil {
+		for rk, ret := range m {
+			if ret != deadKey {
+				continue
+			}
+			self := discTabKey(rk)
+			if fallback == "" || fallback == self || a.tabReturnCycle(w, self, fallback) {
+				delete(m, rk)
+			} else {
+				m[rk] = fallback
+			}
+		}
+		if len(m) == 0 {
+			delete(a.discReturn, w.ID)
+		}
+	}
+}
+
+// rememberTabReturn 记录切入文档或群聊标签 targetKey 前所在的标签键 prev；同分栏（或单独成格/未分栏）时更新。
+// 若 prev 的返回链已指向 targetKey（例如父子标签间手动来回切），先把 targetKey 从原链摘出并接续其旧来源，再指向 prev。
+func (a *app) rememberTabReturn(w *workspace, targetKey, prev string) {
+	if w == nil || targetKey == "" || prev == "" || prev == targetKey {
+		return
+	}
+	if !isDocKey(targetKey) && !isDiscKey(targetKey) {
+		return
+	}
+	if isDocKey(targetKey) && a.docByKey(w, targetKey) == nil {
+		return
+	}
+	// 按目标工作区自身的分栏布局判断，避免后台工作区复用标签时误读前台工作区的 splitShown/cols。
+	if st, ok := a.layoutOf(w.ID); ok {
+		var leafT, leafP *paneNode
+		for _, l := range st.Root.leaves(nil) {
+			if slices.Contains(l.Tabs, targetKey) {
+				leafT = l
+			}
+			if slices.Contains(l.Tabs, prev) {
+				leafP = l
+			}
+		}
+		if leafT != nil && leafP != nil && leafT != leafP {
+			keys := a.tabKeys(w)
+			for _, k := range leafT.Tabs {
+				if k != targetKey && slices.Contains(keys, k) {
+					return
+				}
+			}
+		}
+	}
+	if a.tabReturnCycle(w, targetKey, prev) {
+		a.rewireTabReturn(w, targetKey, a.tabReturnKey(w, targetKey))
+	}
+	a.setTabReturnKey(w, targetKey, prev)
+}
+
+// resolveClosingReturn 解析正在关闭的文档/群聊标签 startKey 的最终返回键，跳过同批也在关闭集合里的中间标签。
+func (a *app) resolveClosingReturn(w *workspace, startKey string, closingKeys map[string]bool) string {
+	if w == nil || startKey == "" {
+		return ""
+	}
+	cur := a.tabReturnKey(w, startKey)
 	seen := map[string]bool{startKey: true}
 	for cur != "" && closingKeys[cur] {
 		if seen[cur] {
 			return ""
 		}
 		seen[cur] = true
-		next := ""
-		for _, d := range v.docs {
-			if docKey(d) == cur {
-				if d.web != nil {
-					next = d.web.returnKey
-				}
-				break
-			}
-		}
-		cur = next
+		cur = a.tabReturnKey(w, cur)
 	}
 	return cur
 }
@@ -1141,6 +1375,10 @@ func (a *app) dropDoc(v *filesView, d *fileDoc) {
 }
 
 func (a *app) dropDocs(v *filesView, docs []*fileDoc) {
+	a.dropDocsKeeping(v, docs, nil)
+}
+
+func (a *app) dropDocsKeeping(v *filesView, docs []*fileDoc, keep *fileDoc) {
 	if v == nil || len(docs) == 0 {
 		return
 	}
@@ -1163,10 +1401,15 @@ func (a *app) dropDocs(v *filesView, docs []*fileDoc) {
 	origIdx := slices.Index(v.docs, origCur)
 	origActive := w != nil && a.filesActive(w) && origCur != nil
 	closingCur := origActive && closing[origCur]
-	// 仅在关闭操作开始时原本就是激活的网页标签，才解析它的返回链（跳过同样在本次批量关闭集合里的中间网页）。
+	// 指定了保留锚点（关闭其他/关闭右侧）且锚点仍在工作区时，优先切到锚点不沿返回链跳离文件区；
+	// 否则在关闭操作开始时原本激活的文档标签，解析其返回链（跳过同批关闭的中间标签）。
 	origReturn := ""
-	if closingCur && origCur.web != nil {
-		origReturn = v.resolveClosingReturn(docKey(origCur), closingKeys)
+	if closingCur {
+		if keep != nil && !closing[keep] && slices.Contains(v.docs, keep) {
+			origReturn = docKey(keep)
+		} else {
+			origReturn = a.resolveClosingReturn(w, docKey(origCur), closingKeys)
+		}
 	}
 	for _, d := range targets {
 		// followDoc 只用来看当前标签换了没有：最后一个文件关掉后它不再更新，会一直拽着关掉的文档（大图的位图上百 MB）
@@ -1181,14 +1424,11 @@ func (a *app) dropDocs(v *filesView, docs []*fileDoc) {
 	removeDocs := func() {
 		for _, d := range targets {
 			deadKey := docKey(d)
-			fallback := ""
-			if d.web != nil {
-				fallback = d.web.returnKey
-			}
+			fallback := d.returnKey
 			if idx := slices.Index(v.docs, d); idx >= 0 {
 				v.docs = slices.Delete(v.docs, idx, idx+1)
 			}
-			v.rewireWebReturn(deadKey, fallback)
+			a.rewireTabReturn(w, deadKey, fallback)
 			d.releaseView()
 		}
 	}
@@ -1557,7 +1797,7 @@ func searchRows(hits []files.Hit) []searchRow {
 	return rows
 }
 
-// pruneFiles 去掉已经不在的工作区的文件标签；有未保存改动的留着，免得改动丢掉。
+// pruneFiles 去掉已经不在的工作区的文件标签、群聊标签与返回链；有未保存改动的留着，免得改动丢掉。
 func (a *app) pruneFiles() {
 	for id, v := range a.files {
 		if a.workspace(id) != nil {
@@ -1569,6 +1809,16 @@ func (a *app) pruneFiles() {
 			}
 			v.cancelGitReads()
 			delete(a.files, id)
+		}
+	}
+	for id := range a.openDiscTabs {
+		if id != chatVirtualID && a.workspace(id) == nil {
+			delete(a.openDiscTabs, id)
+		}
+	}
+	for id := range a.discReturn {
+		if id != chatVirtualID && a.workspace(id) == nil {
+			delete(a.discReturn, id)
 		}
 	}
 }

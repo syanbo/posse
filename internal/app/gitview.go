@@ -419,10 +419,21 @@ func diffKey(abs string, s diffSpec) string {
 // openDiff 在文档区打开一个文件的 diff。每个工作区只有一个 diff 标签：已经开着就在里面换成这个文件，
 // 排版和忽略空白沿用；换文件用 diff 上方的文件菜单或 F7。
 func (a *app) openDiff(w *workspace, s diffSpec, siblings []diffSpec, first bool) {
+	a.openDiffMode(w, s, siblings, first, false)
+}
+
+func (a *app) openDiffMode(w *workspace, s diffSpec, siblings []diffSpec, first, background bool) {
 	if a.remoteHost() && !a.targetGitReady() {
 		return
 	}
-	v := a.showFiles(w)
+	prev := ""
+	var v *filesView
+	if background {
+		v = a.filesFor(w)
+	} else {
+		prev = a.docReturnTarget(w)
+		v = a.showFiles(w)
+	}
 	if s.root == "" {
 		s.root = v.git.repo
 	}
@@ -438,7 +449,11 @@ func (a *app) openDiff(w *workspace, s diffSpec, siblings []diffSpec, first bool
 		if d.diff == nil {
 			continue
 		}
-		v.cur = d
+		oldKey := docKey(d)
+		if !background {
+			a.clearParkedPreviewForKey(w, oldKey)
+			v.cur = d
+		}
 		if d.path == key && (s.worktreeBase == nil || d.diff.compareErr == "") {
 			// 同内容复用时同步最新文件组和标签，避免 reflog 顺移或共享父提交串组
 			if siblings != nil {
@@ -447,33 +462,60 @@ func (a *app) openDiff(w *workspace, s diffSpec, siblings []diffSpec, first bool
 			if s.label != "" {
 				d.diff.label = s.label
 			}
+			if !background {
+				a.activateExistingTabInLayout(w, oldKey)
+				if w.ID == a.selected {
+					a.blurVisibleWebView(w, oldKey)
+				}
+				if prev != oldKey {
+					a.rememberTabReturn(w, oldKey, prev)
+				}
+			}
 			return
 		}
 		df.state.Layout, df.state.IgnoreWhitespace = d.diff.state.Layout, d.diff.state.IgnoreWhitespace
 		d.cancelGitContent()
 		d.path, d.diff, d.kind, d.err = key, df, docLoading, ""
+		newKey := docKey(d)
+		if oldKey != newKey {
+			a.renameColumnKey(w.ID, oldKey, newKey)
+			a.rewireTabReturn(w, oldKey, newKey)
+		}
+		if !background {
+			a.activateExistingTabInLayout(w, newKey)
+			if w.ID == a.selected {
+				a.blurVisibleWebView(w, newKey)
+			}
+			// 在 diff 内部切下一个文件（prev == oldKey）时保留原返回来源，关 diff 仍回到最初的会话/文件。
+			if prev != oldKey {
+				a.rememberTabReturn(w, newKey, prev)
+			}
+		}
 		a.loadDiff(v, d)
 		return
 	}
 	d := &fileDoc{fileDocument: &fileDocument{path: key}, diff: df}
+	if !background {
+		a.clearParkedPreviewForKey(w, "")
+		if prev != docKey(d) {
+			d.returnKey = prev
+		}
+		if w.ID == a.selected {
+			a.blurVisibleWebView(w, docKey(d))
+		}
+	}
+	prevCur := v.cur
 	v.insertDoc(d)
+	if background && prevCur != nil && prevCur.diff == nil {
+		v.cur = prevCur
+	}
 	d.started = true
 	a.loadDiff(v, d)
 }
 
 // reopenDiff 换掉已经开着的 diff。人正在看比较或终端时留在原地，diff 在后台重读。
-// openDiff 会切到文件标签；这里把工作区原来的活动标签和返回终端记回来，自动 Fetch 才不会把人从终端拽走。
-func (a *app) reopenDiff(w *workspace, v *filesView, s diffSpec, siblings []diffSpec, first bool) {
-	cur := v.cur
-	active, prev := a.activeTerm[w.ID], v.prevTerm
-	a.openDiff(w, s, siblings, first)
-	if cur != nil && cur.diff == nil {
-		v.cur = cur
-	}
-	if active != filesTabID {
-		a.activeTerm[w.ID] = active
-		v.prevTerm = prev
-	}
+func (a *app) reopenDiff(w *workspace, _ *filesView, s diffSpec, siblings []diffSpec, first bool) {
+	a.openDiffMode(w, s, siblings, first, true)
 }
 
 // diffGroup 是 diff 标签里可以切换的文件：比较、提交里同一组的文件，没有就是改动列表。

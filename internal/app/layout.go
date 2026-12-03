@@ -193,11 +193,7 @@ func (a *app) selectKey(w *workspace, key string, focus bool) {
 	// 键盘焦点只给看得见的工作区：在侧栏关掉别的工作区的会话时不把焦点拉到当前终端上
 	focus = focus && w.ID == a.selected
 	if focus {
-		if prev := a.currentWebDoc(); prev != nil {
-			if curDoc := a.docByKey(w, key); curDoc == nil || curDoc.web != prev {
-				prev.view.Blur()
-			}
-		}
+		a.blurVisibleWebView(w, key)
 	}
 	switch {
 	case isDocKey(key):
@@ -237,6 +233,31 @@ func (a *app) selectKey(w *workspace, key string, focus bool) {
 func (a *app) layoutOf(wsID string) (layoutState, bool) {
 	st, ok := a.state.Panes[wsID]
 	return st, ok
+}
+
+// activateExistingTabInLayout 在显式打开或切到已存在于分栏布局某格的标签时，
+// 同步将该格的 Active 与 Focus 写回 layoutState，避免焦点格为空休眠预览格时被 syncColumns 挡住。
+func (a *app) activateExistingTabInLayout(w *workspace, key string) {
+	if w == nil || key == "" {
+		return
+	}
+	st, ok := a.layoutOf(w.ID)
+	if !ok {
+		return
+	}
+	for _, l := range st.Root.leaves(nil) {
+		if slices.Contains(l.Tabs, key) {
+			if l.Active != key || st.Focus != l.ID {
+				st = st.clone()
+				if nl := st.leaf(l.ID); nl != nil {
+					nl.Active = key
+					st.Focus = nl.ID
+					a.setLayoutState(w.ID, st, false)
+				}
+			}
+			return
+		}
+	}
 }
 
 // setLayout 记下分栏，不到两格就删掉记录（回到一格）。焦点格不在了换成第一格。
@@ -807,6 +828,7 @@ func (a *app) splitFileTab(w *workspace, d *fileDoc, i int, side dropSide) {
 	dest := st.newID()
 	v.nextDocView++
 	view := d.addView(v.nextDocView)
+	view.returnKey = docKey(d)
 	d.transient = false
 	v.docs = slices.Insert(v.docs, at+1, view)
 	st.leaf(id).Active = docKey(d)
@@ -923,8 +945,8 @@ func (a *app) dropColumnKeysWithReturn(w *workspace, deadKeys map[string]bool, o
 			if activeClosed {
 				if prevActive == origKey && returnKey != "" {
 					paneReturn = returnKey
-				} else if v := a.files[w.ID]; v != nil && isDocKey(prevActive) {
-					paneReturn = v.resolveClosingReturn(prevActive, deadKeys)
+				} else if isDocKey(prevActive) || isDiscKey(prevActive) {
+					paneReturn = a.resolveClosingReturn(w, prevActive, deadKeys)
 				}
 			}
 			switch {
@@ -989,22 +1011,18 @@ func (a *app) focusColumn(w *workspace, i int, focus bool) {
 		a.setLayout(w.ID, st)
 	}
 	if i == a.parkedPreviewCol(w) {
+		if focus {
+			a.blurVisibleWebView(w, "")
+			a.parkedPreview.focus = true
+		}
 		// 同步底层选择保证 syncColumns 维持该格焦点，但不把键盘焦点给被预览覆盖的终端或文件。
 		if col.active != "" {
 			a.selectKey(w, col.active, false)
 		}
-		if focus {
-			if prevWeb := a.currentWebDoc(); prevWeb != nil {
-				prevWeb.view.Blur()
-			}
-			a.parkedPreview.focus = true
-		}
 		return
 	}
 	a.selectKey(w, col.active, focus)
-	if d := a.docByKey(w, col.active); d != nil {
-		a.rememberWebReturn(w, d, prev)
-	}
+	a.rememberTabReturn(w, col.active, prev)
 }
 
 // splitNew 是「向右分栏」「向下分栏」：在焦点格那一边拆出一格，放一个新 shell。

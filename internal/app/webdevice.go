@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"posse/locales"
@@ -187,10 +188,50 @@ func (a *app) currentHTMLPage() *htmlPage {
 		return nil
 	}
 	v := a.files[w.ID]
-	if v == nil || v.cur == nil || !v.cur.htmlPreview() || v.cur.page == nil || v.cur.page.view == nil {
+	if v == nil || v.cur == nil || !v.cur.htmlPreview() || v.cur.page == nil || v.cur.page.view == nil || v.cur.page.view.IsDestroyed() {
 		return nil
 	}
 	return v.cur.page
+}
+
+// blurWebView 在测试里可替换，用于观测可见原生 WebView 是否按预期失焦。
+var blurWebView = func(wv *mygo.WebView) {
+	if wv != nil && !wv.IsDestroyed() {
+		wv.Blur()
+	}
+}
+
+// blurVisibleWebView 在焦点离开可见网页标签或本地 HTML 预览时，主动失焦当前工作区其余所有原生 WebView
+// （含远端 HTML 重载中的 pending 视图），避免分栏下仍可见的页面继续吞掉键盘输入。
+func (a *app) blurVisibleWebView(w *workspace, nextKey string) {
+	sw := a.workspace(a.selected)
+	if sw == nil {
+		return
+	}
+	v := a.files[sw.ID]
+	if v == nil {
+		return
+	}
+	var keep *fileDoc
+	if w != nil && w.ID == sw.ID && nextKey != "" {
+		keep = a.docByKey(w, nextKey)
+	}
+	for _, d := range v.docs {
+		if d == keep {
+			continue
+		}
+		if d.web != nil && d.web.view != nil {
+			blurWebView(d.web.view)
+		}
+		if d.page != nil {
+			if d.page.view != nil {
+				blurWebView(d.page.view)
+			}
+			if d.page.pending != nil {
+				blurWebView(d.page.pending)
+			}
+		}
+	}
 }
 
 // menuWeb 是 View 菜单的网页命令：当前不是网页标签、网页预览时什么也不做。

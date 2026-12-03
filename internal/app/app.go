@@ -336,35 +336,36 @@ type app struct {
 	wantTask string
 
 	history            historyView
-	usage              usageView             // 右侧"技能与工具"面板
-	cheat              cheatView             // 右侧"命令速查"面板
-	panelShown         float32               // 右侧面板滑入的进度，1 是停稳了
-	recent             recentView            // 右侧历史面板
-	skills             skillsView            // 侧栏的「技能」页
-	roles              rolesView             // 侧栏的「角色」页
-	openDiscTabs       map[string][]string   // 各工作区已打开的群聊 Tab（wsID → roomKeys）
-	groupChatsOpen     *bool                 // 工作区侧栏置顶「群聊」分组是否展开
-	discArchivedOpen   bool                  // 群聊分组内「已归档」子项是否展开
-	discWorkersOpen    map[string]*bool      // 各工作区底部「群聊后台终端」折叠状态
-	discWorkersAuto    map[string]bool       // 各工作区上一帧是否存在 waiting 群聊终端（边沿触发自动展开）
-	skillsTab          skillsPanelView       // 文件栏的「技能」页签
-	skillChange        skillChangeView       // 开关技能的确认框
-	skillInstall       skillInstallView      // 安装技能的对话框
-	skillRun           skillRunView          // 技能的安装、更新、删除：对话框里嵌终端跑命令
-	hiddenTerms        map[string]bool       // 不进标签栏和侧栏的终端（技能命令的对话框里那个）
-	skillNew           skillNewView          // 新建项目技能的对话框
-	posseSkills        posseSkillsView       // Posse 自带技能装了没有（posseskills.go）
-	images             imagesView            // 右侧图片面板
-	mobile             mobileView            // 侧栏「手机」页：配对码和已配对的手机
-	mem                memView               // 底栏的内存浮窗
-	planOpen           bool                  // 状态栏的套餐用量详情
-	emptyHeight        float32               // 空工作区页滚动区上一帧的高度
-	emptyWidth         float32               // 空工作区页滚动区上一帧的宽度
-	files              map[string]*filesView // 工作区 ID → 文件标签
-	pluginDev          pluginDeviceState     // L3 通用设备画布插件状态（Android / iOS 等）
-	quick              quickOpen             // ⌘P 快速打开
-	defPick            defPick               // 几处同名定义的选择对话框（definition.go）
-	unsaved            *unsavedAsk           // 问要不要保存修改的对话框
+	usage              usageView                    // 右侧"技能与工具"面板
+	cheat              cheatView                    // 右侧"命令速查"面板
+	panelShown         float32                      // 右侧面板滑入的进度，1 是停稳了
+	recent             recentView                   // 右侧历史面板
+	skills             skillsView                   // 侧栏的「技能」页
+	roles              rolesView                    // 侧栏的「角色」页
+	openDiscTabs       map[string][]string          // 各工作区已打开的群聊 Tab（wsID → roomKeys）
+	discReturn         map[string]map[string]string // 各工作区群聊 Tab 的返回目标（wsID → roomKey → tabKey）
+	groupChatsOpen     *bool                        // 工作区侧栏置顶「群聊」分组是否展开
+	discArchivedOpen   bool                         // 群聊分组内「已归档」子项是否展开
+	discWorkersOpen    map[string]*bool             // 各工作区底部「群聊后台终端」折叠状态
+	discWorkersAuto    map[string]bool              // 各工作区上一帧是否存在 waiting 群聊终端（边沿触发自动展开）
+	skillsTab          skillsPanelView              // 文件栏的「技能」页签
+	skillChange        skillChangeView              // 开关技能的确认框
+	skillInstall       skillInstallView             // 安装技能的对话框
+	skillRun           skillRunView                 // 技能的安装、更新、删除：对话框里嵌终端跑命令
+	hiddenTerms        map[string]bool              // 不进标签栏和侧栏的终端（技能命令的对话框里那个）
+	skillNew           skillNewView                 // 新建项目技能的对话框
+	posseSkills        posseSkillsView              // Posse 自带技能装了没有（posseskills.go）
+	images             imagesView                   // 右侧图片面板
+	mobile             mobileView                   // 侧栏「手机」页：配对码和已配对的手机
+	mem                memView                      // 底栏的内存浮窗
+	planOpen           bool                         // 状态栏的套餐用量详情
+	emptyHeight        float32                      // 空工作区页滚动区上一帧的高度
+	emptyWidth         float32                      // 空工作区页滚动区上一帧的宽度
+	files              map[string]*filesView        // 工作区 ID → 文件标签
+	pluginDev          pluginDeviceState            // L3 通用设备画布插件状态（Android / iOS 等）
+	quick              quickOpen                    // ⌘P 快速打开
+	defPick            defPick                      // 几处同名定义的选择对话框（definition.go）
+	unsaved            *unsavedAsk                  // 问要不要保存修改的对话框
 	unsavedSeq         uint64
 	confirmCancel      func()
 	confirmSeq         uint64
@@ -1322,9 +1323,17 @@ func (a *app) findTerminal(id string) (*workspace, *terminalInfo) {
 
 // openTerminal 选中工作区并切到其中的终端，侧栏滚到它。
 func (a *app) openTerminal(workspaceID, terminalID string) {
-	a.clearParkedPreview()
+	w := a.workspace(workspaceID)
+	if workspaceID == a.selected {
+		a.clearParkedPreviewForKey(w, terminalID)
+	} else {
+		a.clearParkedPreview()
+	}
+	a.blurVisibleWebView(w, terminalID)
 	a.selected, a.revealSel = workspaceID, true
 	a.activeTerm[workspaceID] = terminalID
+	a.activateExistingTabInLayout(w, terminalID)
+	a.focusTerm = true
 }
 
 // installMenu 换掉 mygo 的默认菜单：macOS 先把按键交给菜单，默认的"关闭窗口"占着 ⌘W，界面收不到，

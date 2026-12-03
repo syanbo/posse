@@ -722,7 +722,7 @@ func (a *app) docTab(c *ui.Context, w *workspace, v *filesView, d *fileDoc, deta
 			a.clearParkedPreview()
 		}
 		a.selectKey(w, docKey(d), true)
-		a.rememberWebReturn(w, d, prev)
+		a.rememberTabReturn(w, docKey(d), prev)
 	}
 }
 
@@ -739,10 +739,10 @@ func (a *app) docTabMenu(c *ui.Context, m *popMenu, v *filesView, d *fileDoc) {
 	others := slices.Concat(v.docs[:i], v.docs[i+1:])
 	right := slices.Clone(v.docs[i+1:])
 	if m.Item(L(c).FilesCloseOthers()).Disabled(len(others) == 0).Chosen() {
-		a.closeDocs(v, others)
+		a.closeDocsKeeping(v, others, d)
 	}
 	if m.Item(L(c).FilesCloseRight()).Disabled(len(right) == 0).Chosen() {
-		a.closeDocs(v, right)
+		a.closeDocsKeeping(v, right, d)
 	}
 	if m.Item(L(c).FilesCloseAll()).Chosen() {
 		a.closeDocs(v, slices.Clone(v.docs))

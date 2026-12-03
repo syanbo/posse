@@ -189,7 +189,7 @@ func (a *app) openLinkFile(card *linkCard) bool {
 	if w == nil {
 		return false
 	}
-	a.openFile(w, card.path, card.line, [2]int{})
+	a.openFileFrom(w, card.path, card.line, [2]int{}, card.term)
 	return true
 }
 

@@ -110,16 +110,16 @@ func TestWebTabNestedMiddleCloseAndParentChildFlip(t *testing.T) {
 	// 1. 顺序关闭：t2 -> web1 -> web2；依次关闭得 web1 -> t2。
 	_, d1 := a.openWebTab(w, "https://a.example", true)
 	_, d2 := a.openWebTab(w, "https://b.example", true)
-	if d2.web.returnKey != docKey(d1) {
-		t.Fatalf("d2.returnKey = %q, want %q", d2.web.returnKey, docKey(d1))
+	if d2.returnKey != docKey(d1) {
+		t.Fatalf("d2.returnKey = %q, want %q", d2.returnKey, docKey(d1))
 	}
 
 	a.closeTab(appL())
 	if !a.filesActive(w) || a.files[w.ID].cur != d1 {
 		t.Fatalf("closing child web tab should return to d1: active=%q cur=%v", a.activeTerm[w.ID], a.files[w.ID].cur)
 	}
-	if d1.web.returnKey != "t2" {
-		t.Fatalf("d1.returnKey was clobbered to %q, want t2", d1.web.returnKey)
+	if d1.returnKey != "t2" {
+		t.Fatalf("d1.returnKey was clobbered to %q, want t2", d1.returnKey)
 	}
 
 	a.closeTab(appL())
@@ -132,9 +132,9 @@ func TestWebTabNestedMiddleCloseAndParentChildFlip(t *testing.T) {
 	_, dB := a.openWebTab(w, "https://b2.example", true)
 	prev := a.currentKey(w)
 	a.selectKey(w, docKey(dA), true)
-	a.rememberWebReturn(w, dA, prev)
-	if dA.web.returnKey != docKey(dB) || dB.web.returnKey != "t2" {
-		t.Fatalf("after flip back to parent: dA.ret=%q dB.ret=%q, want %q / t2", dA.web.returnKey, dB.web.returnKey, docKey(dB))
+	a.rememberTabReturn(w, docKey(dA), prev)
+	if dA.returnKey != docKey(dB) || dB.returnKey != "t2" {
+		t.Fatalf("after flip back to parent: dA.ret=%q dB.ret=%q, want %q / t2", dA.returnKey, dB.returnKey, docKey(dB))
 	}
 	a.closeTab(appL())
 	if !a.filesActive(w) || a.files[w.ID].cur != dB {
@@ -152,8 +152,8 @@ func TestWebTabNestedMiddleCloseAndParentChildFlip(t *testing.T) {
 	if !a.filesActive(w) || a.files[w.ID].cur != d4 {
 		t.Fatalf("closing inactive d3 switched away from d4: active=%q cur=%v", a.activeTerm[w.ID], a.files[w.ID].cur)
 	}
-	if d4.web.returnKey != "t2" {
-		t.Fatalf("d4.returnKey = %q, want inherited t2", d4.web.returnKey)
+	if d4.returnKey != "t2" {
+		t.Fatalf("d4.returnKey = %q, want inherited t2", d4.returnKey)
 	}
 	a.closeTab(appL())
 	if a.activeTerm[w.ID] != "t2" {
@@ -213,7 +213,7 @@ func TestWebTabInactiveCloseAndReuseAndFallback(t *testing.T) {
 	a.selectKey(w, "t1", true)
 	prev := a.currentKey(w)
 	a.selectKey(w, docKey(d2), true)
-	a.rememberWebReturn(w, d2, prev)
+	a.rememberTabReturn(w, docKey(d2), prev)
 	a.closeTab(appL())
 	if a.activeTerm[w.ID] != "t1" {
 		t.Fatalf("after re-entering from t1 and closing: active=%q, want t1", a.activeTerm[w.ID])
@@ -266,8 +266,8 @@ func TestWebTabBackgroundWorkspaceReuseUsesTargetLayout(t *testing.T) {
 
 	// CLI 在后台复用 w2 的 W：必须按 w2 自己的分栏判断，不能把同格来源 b2 覆盖成左格 b1。
 	a.reuseWebTab(bw, wd, "https://b.example/2", false)
-	if wd.web.returnKey != "b2" {
-		t.Fatalf("background workspace reuse overwrote same-pane returnKey: got %q, want b2", wd.web.returnKey)
+	if wd.returnKey != "b2" {
+		t.Fatalf("background workspace reuse overwrote same-pane returnKey: got %q, want b2", wd.returnKey)
 	}
 }
 
@@ -285,8 +285,8 @@ func TestWebTabExplicitSourceAndDirectoryMoveAndInactiveSplitFocus(t *testing.T)
 		t.Fatal("openLinkWeb returned false")
 	}
 	frame(a, w)
-	if a.pane != 1 || a.files[w.ID].cur.web.returnKey != "t2" {
-		t.Fatalf("openLinkWeb from unfocused pane t2: pane=%d ret=%q, want 1/t2", a.pane, a.files[w.ID].cur.web.returnKey)
+	if a.pane != 1 || a.files[w.ID].cur.returnKey != "t2" {
+		t.Fatalf("openLinkWeb from unfocused pane t2: pane=%d ret=%q, want 1/t2", a.pane, a.files[w.ID].cur.returnKey)
 	}
 	a.closeTab(appL())
 	frame(a, w)
@@ -319,8 +319,8 @@ func TestWebTabExplicitSourceAndDirectoryMoveAndInactiveSplitFocus(t *testing.T)
 	vOld.docs = []*fileDoc{dF, dG}
 	vOld.cur = dF
 	_, dWeb := a2.openWebTab(w2, "https://moved.example", true)
-	if dWeb.web.returnKey != docKey(dF) {
-		t.Fatalf("dWeb.returnKey = %q, want %q", dWeb.web.returnKey, docKey(dF))
+	if dWeb.returnKey != docKey(dF) {
+		t.Fatalf("dWeb.returnKey = %q, want %q", dWeb.returnKey, docKey(dF))
 	}
 	w2.Path = newRoot
 	vNew := a2.filesFor(w2)
@@ -522,7 +522,7 @@ func TestWebTabSplitCloseClearsTargetParkedPreviewAndEmptyPreviewExit(t *testing
 	a2, w2 := columnsApp()
 	w2.Terminals = []terminalInfo{{ID: "t_parked", Agent: "codex", Pinned: true, Parked: true}}
 	_, wd2 := a2.openWebTab(w2, "https://empty-prev.example", true)
-	wd2.web.returnKey = ""
+	wd2.returnKey = ""
 	a2.state.Panes = map[string]layoutState{
 		"w1": {Root: paneNode{Split: splitH, Kids: []paneNode{{ID: "p1"}, leaf("p2", docKey(wd2))}}, Focus: "p2"},
 	}
@@ -561,8 +561,8 @@ func TestWebTabSplitBackgroundReuseDoesNotStealFocusPane(t *testing.T) {
 	if a.pane != 0 || a.activeTerm["w1"] != "t1" {
 		t.Fatalf("background reuse stole focus pane: pane=%d active=%q, want 0/t1", a.pane, a.activeTerm["w1"])
 	}
-	if a.cols[1].active != docKey(wd) || wd.web.url != "https://new.example" || wd.web.returnKey != "t2" {
-		t.Fatalf("right pane reuse state wrong: col1=%q url=%q ret=%q", a.cols[1].active, wd.web.url, wd.web.returnKey)
+	if a.cols[1].active != docKey(wd) || wd.web.url != "https://new.example" || wd.returnKey != "t2" {
+		t.Fatalf("right pane reuse state wrong: col1=%q url=%q ret=%q", a.cols[1].active, wd.web.url, wd.returnKey)
 	}
 
 	// 在右格网页标签获焦时，点击侧栏左格会话应把键盘焦点交回左格终端，直接键入字符能进入左格终端。
@@ -653,8 +653,8 @@ func TestWebTabNonFocusedSplitPaneCloseAndFocusColumnReturn(t *testing.T) {
 	// 用 focusColumn 模拟 ⌘] / 点击网页内容区切入独立网页格（pane 2）。
 	a2.focusColumn(w2, 2, true)
 	frame(a2, w2)
-	if wd.web.returnKey != "t2" {
-		t.Fatalf("focusColumn into standalone web pane did not update returnKey: got %q, want t2", wd.web.returnKey)
+	if wd.returnKey != "t2" {
+		t.Fatalf("focusColumn into standalone web pane did not update returnKey: got %q, want t2", wd.returnKey)
 	}
 	a2.closeTab(appL())
 	frame(a2, w2)
@@ -740,8 +740,8 @@ func TestWebTabArchivedDiscPickingOverlayAndTransientPreviewAndNestedSplit(t *te
 	a3.openDoc(w3, bFile, 0, [2]int{}, true)
 	dB := v3.cur
 	frame(a3, w3)
-	if dW.web.returnKey != docKey(dB) {
-		t.Fatalf("replacing transient preview did not rewire web returnKey: got %q, want %q", dW.web.returnKey, docKey(dB))
+	if dW.returnKey != docKey(dB) {
+		t.Fatalf("replacing transient preview did not rewire web returnKey: got %q, want %q", dW.returnKey, docKey(dB))
 	}
 	// 切到嵌套分栏 p3 关闭 W：p3 收起，焦点回到 p1 的 b.md。
 	a3.focusColumn(w3, 2, true)

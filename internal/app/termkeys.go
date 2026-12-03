@@ -218,9 +218,7 @@ func (a *app) selectTab(w *workspace, t tabStop) {
 		}
 	}
 	a.selectKey(w, key, true)
-	if t.doc != nil {
-		a.rememberWebReturn(w, t.doc, prev)
-	}
+	a.rememberTabReturn(w, key, prev)
 }
 
 // stepWorkspace 按侧栏的顺序（置顶草稿，再是各项目及其工作区）找 w 之后 / 之前第一个有标签的工作区，到头了绕回来；

@@ -79,15 +79,29 @@ func (a *app) openCompare(w *workspace, other, cur string, files bool) {
 	}
 	// 比较要整块地方看上下两栏，底部的日志浮层盖着下半截，先收起
 	a.setLogPanel(false)
+	prev := a.docReturnTarget(w)
 	v := a.showFiles(w)
 	key := compareKey(v.git.repo, other, cur, files)
 	for _, d := range v.docs {
 		if d.path == key {
+			a.clearParkedPreviewForKey(w, docKey(d))
+			a.activateExistingTabInLayout(w, docKey(d))
+			if w.ID == a.selected {
+				a.blurVisibleWebView(w, docKey(d))
+			}
 			v.cur = d
+			a.rememberTabReturn(w, docKey(d), prev)
 			return
 		}
 	}
+	a.clearParkedPreviewForKey(w, "")
 	d := &fileDoc{fileDocument: &fileDocument{path: key, started: true}, comp: &compareDoc{root: v.git.repo, other: other, cur: cur, files: files}}
+	if prev != docKey(d) {
+		d.returnKey = prev
+	}
+	if w.ID == a.selected {
+		a.blurVisibleWebView(w, docKey(d))
+	}
 	v.insertDoc(d)
 	a.loadCompare(v, d)
 }

@@ -119,6 +119,20 @@ func (a *app) migrateVirtualDiscTabs() {
 		}
 		delete(a.openDiscTabs, chatVirtualID)
 	}
+	if vret := a.discReturn[chatVirtualID]; len(vret) > 0 {
+		if a.discReturn == nil {
+			a.discReturn = map[string]map[string]string{}
+		}
+		if a.discReturn[cw.ID] == nil {
+			a.discReturn[cw.ID] = map[string]string{}
+		}
+		for rk, ret := range vret {
+			if _, exists := a.discReturn[cw.ID][rk]; !exists {
+				a.discReturn[cw.ID][rk] = ret
+			}
+		}
+		delete(a.discReturn, chatVirtualID)
+	}
 	if isDiscKey(a.activeTerm[chatVirtualID]) {
 		a.activeTerm[cw.ID] = a.activeTerm[chatVirtualID]
 		delete(a.activeTerm, chatVirtualID)
@@ -183,21 +197,51 @@ func (a *app) openDiscTab(roomKey string) {
 		owner.openDiscTabs[wsID] = append(owner.openDiscTabs[wsID], roomKey)
 	}
 	tabKey := discTabKey(roomKey)
-	owner.clearParkedPreview()
+	targetW := owner.workspace(wsID)
+	if targetW == nil && wsID == chatVirtualID {
+		targetW = &workspace{ID: chatVirtualID}
+	}
+	prev := ""
+	if targetW != nil {
+		prev = owner.docReturnTarget(targetW)
+	}
+	if wsID == owner.selected {
+		owner.clearParkedPreviewForKey(targetW, tabKey)
+	} else {
+		owner.clearParkedPreview()
+	}
+	owner.blurVisibleWebView(targetW, tabKey)
 	owner.selected, owner.revealSel = wsID, true
 	owner.activeTerm[wsID] = tabKey
 	// 若该工作区已分栏且该群聊已在某格中，把焦点格切过去；否则交给 syncColumns 放进焦点格
-	if st, ok := owner.layoutOf(wsID); ok {
-		for _, l := range st.Root.leaves(nil) {
-			if slices.Contains(l.Tabs, tabKey) {
-				l.Active = tabKey
-				st.Focus = l.ID
-				owner.setLayoutState(wsID, st, false)
-				break
-			}
+	owner.activateExistingTabInLayout(targetW, tabKey)
+	owner.selectDiscussion(roomKey)
+	owner.disc.focusInput = roomKey
+	if targetW != nil {
+		owner.rememberTabReturn(targetW, tabKey, prev)
+	}
+}
+
+// closeDiscTabsForRoom 在退出共享讨论等场景下关闭所有工作区（含虚拟草稿）中对应 roomKey 的群聊标签。
+func (a *app) closeDiscTabsForRoom(roomKey string) {
+	if roomKey == "" {
+		return
+	}
+	var wsIDs []string
+	for wsID, list := range a.openDiscTabs {
+		if slices.Contains(list, roomKey) {
+			wsIDs = append(wsIDs, wsID)
 		}
 	}
-	owner.selectDiscussion(roomKey)
+	for _, wsID := range wsIDs {
+		w := a.workspace(wsID)
+		if w == nil && wsID == chatVirtualID {
+			w = &workspace{ID: chatVirtualID}
+		}
+		if w != nil {
+			a.closeDiscTab(w, roomKey)
+		}
+	}
 }
 
 // closeDiscTab 关闭工作区里的一个群聊 Tab（仅收起视图，不归档或删除群聊）。
@@ -211,32 +255,44 @@ func (a *app) closeDiscTab(w *workspace, roomKey string) {
 		return
 	}
 	key := discTabKey(roomKey)
+	origKey := a.currentKey(w)
+	closingCur := origKey == key
+	fallback := a.tabReturnKey(w, key)
+	origReturn := ""
+	if closingCur {
+		origReturn = a.resolveClosingReturn(w, key, map[string]bool{key: true})
+	}
+
+	// 从分栏树移除并优先切回来源标签（需在删除 openDiscTabs 前读取关闭前标签顺序与来源状态）。
+	handledSplit := false
+	if _, ok := a.layoutOf(w.ID); ok {
+		handledSplit = a.dropColumnKeysWithReturn(w, map[string]bool{key: true}, origKey, origReturn)
+	}
+
 	a.openDiscTabs[w.ID] = slices.Delete(list, idx, idx+1)
 	if len(a.openDiscTabs[w.ID]) == 0 {
 		delete(a.openDiscTabs, w.ID)
 	}
+	a.setTabReturnKey(w, key, "")
+	a.rewireTabReturn(w, key, fallback)
 
-	// 从分栏树移除并选相邻标签
-	if st, ok := a.layoutOf(w.ID); ok {
-		if from := a.removeKey(w, &st, key); from != nil {
-			if len(from.Tabs) == 0 {
-				prune(&st, func(l *paneNode) bool { return len(l.Tabs) > 0 })
-			}
-			a.setLayout(w.ID, st)
-			if l := st.leaf(st.Focus); l != nil && l.Active != "" {
-				a.selectKey(w, l.Active, true)
-			}
+	if handledSplit {
+		if a.activeTerm[w.ID] == key {
+			a.activeTerm[w.ID] = ""
 		}
-	}
-	if a.activeTerm[w.ID] == key {
-		next := ""
-		keys := a.tabKeys(w)
-		if len(keys) > 0 {
-			next = keys[len(keys)-1]
-		}
-		a.activeTerm[w.ID] = next
-		if next != "" {
-			a.selectKey(w, next, true)
+	} else if a.activeTerm[w.ID] == key {
+		if origReturn != "" && a.hasTabKey(w, origReturn) {
+			a.selectKey(w, origReturn, true)
+		} else {
+			next := ""
+			keys := a.tabKeys(w)
+			if len(keys) > 0 {
+				next = keys[len(keys)-1]
+			}
+			a.activeTerm[w.ID] = next
+			if next != "" {
+				a.selectKey(w, next, true)
+			}
 		}
 	}
 	if a.activeDiscKey() == "" {
@@ -502,10 +558,12 @@ func (a *app) discTab(c *ui.Context, w *workspace, roomKey string, i int, active
 	})
 	a.reorderableTab(c, row, w, key, i)
 	if row.Clicked() && !closeClicked && !(active && focused) {
+		prev := a.currentKey(w)
 		if i == a.parkedPreviewCol(w) {
 			a.clearParkedPreview()
 		}
 		a.selectKey(w, key, true)
+		a.rememberTabReturn(w, key, prev)
 	}
 }
 

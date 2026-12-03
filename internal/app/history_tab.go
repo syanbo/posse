@@ -87,9 +87,7 @@ func (a *app) openHistoryTab(w *workspace, s history.Session, hit *history.Hit, 
 	if w == nil {
 		return
 	}
-	if a.parkedPreviewCol(w) == a.pane {
-		a.clearParkedPreview()
-	}
+	prev := a.docReturnTarget(w)
 	v := a.showFiles(w)
 	path := historyDocPath(s)
 	seq, q := -1, ""
@@ -120,7 +118,10 @@ func (a *app) openHistoryTab(w *workspace, s history.Session, hit *history.Hit, 
 	}
 	switch {
 	case d != nil:
+		a.clearParkedPreviewForKey(w, docKey(d))
+		a.activateExistingTabInLayout(w, docKey(d))
 		d.transient = d.transient && preview
+		a.rememberTabReturn(w, docKey(d), prev)
 		if hd := d.hist; hd != nil {
 			hd.session = s
 			if hit != nil {
@@ -136,17 +137,33 @@ func (a *app) openHistoryTab(w *workspace, s history.Session, hit *history.Hit, 
 		}
 	case preview && slices.ContainsFunc(v.docs, replaceable):
 		i := slices.IndexFunc(v.docs, replaceable)
-		oldKey := docKey(v.docs[i])
-		v.docs[i].releaseView()
+		oldDoc := v.docs[i]
+		oldKey := docKey(oldDoc)
+		inherited := oldDoc.returnKey
+		a.clearParkedPreviewForKey(w, oldKey)
+		oldDoc.releaseView()
 		d = newHistoryDoc(path, s, seq, q, a.daemon.HistoryGen, true)
-		a.renameColumnKey(w.ID, oldKey, docKey(d))
-		v.rewireWebReturn(oldKey, docKey(d))
+		newKey := docKey(d)
+		a.renameColumnKey(w.ID, oldKey, newKey)
 		v.docs[i] = d
+		a.rewireTabReturn(w, oldKey, newKey)
+		if prev == oldKey {
+			a.rememberTabReturn(w, newKey, inherited)
+		} else {
+			a.rememberTabReturn(w, newKey, prev)
+		}
 		a.loadHistoryDoc(d, false)
 	default:
+		a.clearParkedPreviewForKey(w, "")
 		d = newHistoryDoc(path, s, seq, q, a.daemon.HistoryGen, preview)
+		if prev != docKey(d) {
+			d.returnKey = prev
+		}
 		v.insertDoc(d)
 		a.loadHistoryDoc(d, false)
+	}
+	if w.ID == a.selected {
+		a.blurVisibleWebView(w, docKey(d))
 	}
 	v.cur = d
 	d.focus = true

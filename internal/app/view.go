@@ -435,9 +435,7 @@ func (a *app) shortcuts(c *ui.Context, w *workspace, cur *terminalInfo) {
 						a.clearParkedPreview()
 					}
 					a.selectKey(w, tabList[i], true)
-					if d := a.docByKey(w, tabList[i]); d != nil {
-						a.rememberWebReturn(w, d, prev)
-					}
+					a.rememberTabReturn(w, tabList[i], prev)
 				}
 			}
 		}
