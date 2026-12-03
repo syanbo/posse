@@ -333,7 +333,7 @@ func remoteMemoryRows(res rpc.DaemonMemoryResult) []memWorkspace {
 				}
 			}
 			row.terms = append(row.terms, memTerminal{
-				term:  terminalInfo{ID: t.ID, Title: t.Title, Agent: t.Agent},
+				term:  terminalInfo{ID: t.ID, Title: t.Title, Agent: t.Agent, Running: true},
 				kb:    t.KB,
 				procs: procs,
 			})

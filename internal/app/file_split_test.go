@@ -56,20 +56,26 @@ func TestFileTabSplitMenu(t *testing.T) {
 				t.Fatalf("split did not open a focused view of the same file: %+v", a.cols)
 			}
 
-			// 两边可以切换到不同模式，源码改动会立即同步到另一边实时编辑缓冲区。
+			// 两边可以切换到不同模式，源码改动会立即同步到另一边预览与实时编辑缓冲区。
 			copyView.preview = false
 			tt.Frame()
 			tt.Key(ui.Cmd, ui.KeyA)
 			tt.Type("# Split draft")
 			tt.Frame()
-			if !original.mdPreview() || copyView.mdPreview() ||
-				original.liveBuf == nil || original.liveBuf.String() != "# Split draft" ||
+			if !original.mdPreview() || !original.mdReadOnly || copyView.mdPreview() ||
+				!tt.HasText("Split draft") ||
 				original.ed.Buffer.String() != "# Split draft" || !original.isModified() {
 				t.Fatalf("split edit or preview state was lost: %q", original.ed.Buffer.String())
 			}
+			// 切到实时编辑态后，共享缓冲区的草稿同步到 liveBuf；撤销后两边同步恢复干净状态。
+			original.mdReadOnly = false
+			tt.Frame()
+			if original.liveBuf == nil || original.liveBuf.String() != "# Split draft" {
+				t.Fatalf("split live edit buffer did not sync: %v", original.liveBuf)
+			}
 			tt.Key(ui.Cmd, ui.KeyZ)
 			tt.Frame()
-			if original.isModified() {
+			if original.isModified() || original.liveBuf.String() == "# Split draft" {
 				t.Fatal("undo left the shared document dirty")
 			}
 

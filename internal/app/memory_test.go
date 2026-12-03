@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -200,9 +201,13 @@ func TestMemoryPopoverContextMenuRestartAndClose(t *testing.T) {
 	}
 
 	restartedID := make(chan string, 1)
+	wsID, wsLabel := w.ID, displayName(w)
+	projects := slices.Clone(a.projects)
+	workspaces := slices.Clone(a.workspaces)
 	f.mu.Lock()
 	f.desktopCall = func(_ context.Context, call rpc.DesktopCall) (any, error) {
-		if call.Method == "terminal.restart" {
+		switch call.Method {
+		case "terminal.restart":
 			var p struct {
 				Terminal string `json:"terminal"`
 			}
@@ -211,9 +216,29 @@ func TestMemoryPopoverContextMenuRestartAndClose(t *testing.T) {
 			case restartedID <- p.Terminal:
 			default:
 			}
-			tInfo := w.Terminals[0]
+			tInfo := popTerm
 			tInfo.RunGen = 2
 			return tInfo, nil
+		case "project.list":
+			return projects, nil
+		case "workspace.list":
+			return workspaces, nil
+		case "daemon.memory":
+			// 快速重启完成后会重置 mem.poll.at；若下一帧立即触发远端内存刷新，须返回同一会话避免把测试行清空。
+			return rpc.DaemonMemoryResult{
+				TotalKB: 820 << 10,
+				Workspaces: []rpc.DaemonMemoryWorkspace{{
+					ID:    wsID,
+					Label: wsLabel,
+					KB:    820 << 10,
+					Terminals: []rpc.DaemonMemoryTerminal{{
+						ID:    popTerm.ID,
+						Title: popTerm.Name,
+						Agent: popTerm.Agent,
+						KB:    820 << 10,
+					}},
+				}},
+			}, nil
 		}
 		return nil, nil
 	}
@@ -292,6 +317,7 @@ func TestMemoryPopoverContextMenuRestartAndClose(t *testing.T) {
 	viewerApp, _ := requestTestApp(t, "remote-viewer-mem")
 	a.host = viewerApp.host
 	a.mem.open = true
+	a.mem.poll.at = time.Now().Add(time.Hour)
 	ttViewer := newPreviewTester(a, false)
 	settle(ttViewer)
 	if rV, ok := ttViewer.Find("MemPopoverOnlyRow"); ok {

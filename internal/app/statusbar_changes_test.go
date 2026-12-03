@@ -299,8 +299,9 @@ func TestStatusBarUpgradeFailureDoesNotRetryStorm(t *testing.T) {
 		return v.repos.scanned && v.git.status != nil && v.git.statusLight && !v.git.poll.busy
 	})
 
-	// 破坏仓库后打开文件栏：只触发一次前景升级，失败后不得把 poll.at 清零循环重试。
-	if err := os.RemoveAll(filepath.Join(root, ".git")); err != nil {
+	// 破坏仓库索引后打开文件栏：不改工作区根目录 mtime（避免压力下触发目录重扫把 v.git 换成 none），
+	// 只触发一次前景升级，失败后不得把 poll.at 清零循环重试。
+	if err := os.WriteFile(filepath.Join(root, ".git", "index"), []byte("corrupt"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	a.openFilesPanel(&a.workspaces[0], sideChanges)
