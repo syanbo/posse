@@ -647,6 +647,13 @@ func TestPreviewScreenSaver(t *testing.T) {
 	tt1.Frame()
 	saveTestPNG(t, filepath.Join(dir, "screensaver-panel-shortcut.png"), tt1)
 
+	// 6. 屏保浮窗（点阵时钟秒变化中段过渡态：35 -> 36，140ms）
+	now = now.Add(time.Second)
+	tt1.Frame()
+	now = now.Add(dotClockMorphDuration / 2)
+	tt1.Frame()
+	saveTestPNG(t, filepath.Join(dir, "screensaver-panel-morph.png"), tt1)
+
 	// 2. 设置页防休眠与隐私屏保卡片
 	a.stopScreenSaver()
 	tt2 := newTester(func(c *ui.Context) {
@@ -837,5 +844,57 @@ func TestScreenSaverDeskPassthrough(t *testing.T) {
 	}
 	if d, p := splitDotClockText("下午3:04:05"); d != "3:04:05" || p != "下午" {
 		t.Fatalf("splitDotClockText zh PM = (%q, %q)", d, p)
+	}
+}
+
+func TestDotClockSecondMorph(t *testing.T) {
+	now := time.Date(2026, 12, 4, 20, 48, 35, 0, time.Local)
+	a := newTestScreenSaverApp(t, &now)
+	a.state.ScreenSaverStyle = screenSaverStyleClock
+	a.startScreenSaver()
+
+	tt := newTester(a.buildScreenSaverPanel, 480, 240)
+	tt.Frame()
+	// 首次展示不触发历史残影过渡
+	if !a.screenSaver.dotMorphStart.IsZero() {
+		t.Fatalf("initial dot clock render must not morph from empty state")
+	}
+	imgBefore := tt.Image()
+
+	// 秒数从 35 切到 36：在 t=0 应启动过渡，中段（140ms）与前后稳态均存在像素差异
+	now = now.Add(time.Second)
+	tt.Frame()
+	if !a.screenSaver.dotMorphStart.Equal(now) {
+		t.Fatalf("dotMorphStart = %v, want %v", a.screenSaver.dotMorphStart, now)
+	}
+	if len(a.screenSaver.dotPrevLight) != len(a.screenSaver.dotCacheLit) {
+		t.Fatalf("dotPrevLight len = %d, want %d", len(a.screenSaver.dotPrevLight), len(a.screenSaver.dotCacheLit))
+	}
+
+	now = now.Add(dotClockMorphDuration / 2)
+	tt.Frame()
+	imgMid := tt.Image()
+	prog, anim := dotClockMorphProgress(a.screenSaver.dotMorphStart, now, false)
+	if !anim || prog <= 0.4 || prog >= 0.6 {
+		t.Fatalf("midpoint morph progress = (%v, %v), want animating near 0.5", prog, anim)
+	}
+
+	now = now.Add(dotClockMorphDuration)
+	tt.Frame()
+	imgAfter := tt.Image()
+	if progEnd, animEnd := dotClockMorphProgress(a.screenSaver.dotMorphStart, now, false); animEnd || progEnd != 1 {
+		t.Fatalf("finished morph progress = (%v, %v), want (1, false)", progEnd, animEnd)
+	}
+
+	if bytes.Equal(imgBefore.Pix, imgMid.Pix) || bytes.Equal(imgMid.Pix, imgAfter.Pix) || bytes.Equal(imgBefore.Pix, imgAfter.Pix) {
+		t.Fatalf("expected distinct pixels across before / mid-morph / after frames")
+	}
+
+	// 开启系统减少动态效果后直接跳切，不启动过渡动画
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	now = now.Add(time.Second)
+	tt.Frame()
+	if !a.screenSaver.dotMorphStart.IsZero() {
+		t.Fatalf("ReduceMotion must skip dot clock morph animation")
 	}
 }

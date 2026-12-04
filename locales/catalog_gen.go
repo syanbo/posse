@@ -26773,6 +26773,24 @@ func (msgs Messages) UpdateDownloading(version string, percent int) string {
 	return Catalog.Format(msgs.locale, "updateDownloading", map[string]any{"version": version, "percent": percent})
 }
 
+// UpdateDownloadingTitle says "Downloading {version}"
+// in the language the app shows.
+//
+// About settings update card: heading above the dot-matrix progress bar
+// while downloading an update. Values: version.
+func UpdateDownloadingTitle(version string) string {
+	return In(i18n.Locale()).UpdateDownloadingTitle(version)
+}
+
+// UpdateDownloadingTitle says "Downloading {version}"
+// in the language of msgs.
+//
+// About settings update card: heading above the dot-matrix progress bar
+// while downloading an update. Values: version.
+func (msgs Messages) UpdateDownloadingTitle(version string) string {
+	return Catalog.Format(msgs.locale, "updateDownloadingTitle", map[string]any{"version": version})
+}
+
 // UpdateInstallError says "Update failed. Posse was not changed: {error}"
 // in the language the app shows.
 //

@@ -9654,6 +9654,15 @@
       }
     }
   },
+  "updateDownloadingTitle": "Downloading {version}",
+  "@updateDownloadingTitle": {
+    "description": "About settings update card: heading above the dot-matrix progress bar while downloading an update. Values: version.",
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
   "updateInstallError": "Update failed. Posse was not changed: {error}",
   "@updateInstallError": {
     "description": "About settings update card or sidebar update notice: error message for InstallError. Values: error.",

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/ui"
 )
 
 func TestUpdateDue(t *testing.T) {
@@ -92,5 +94,114 @@ func TestLocalNotes(t *testing.T) {
 		if got := localNotes(c.notes, c.lang); got != c.want {
 			t.Errorf("localNotes(%q, %s) = %q，要 %q", c.notes, c.lang, got, c.want)
 		}
+	}
+}
+
+func TestUpdateProgressDotMatrix(t *testing.T) {
+	// 填充边缘平滑：前沿左侧满亮，右侧熄灭，100% 时末列满亮
+	if got := dotProgressFill(0, 40, 0.5); got != 1 {
+		t.Fatalf("dotProgressFill(0, 40, 0.5) = %v, want 1", got)
+	}
+	if got := dotProgressFill(39, 40, 0.5); got != 0 {
+		t.Fatalf("dotProgressFill(39, 40, 0.5) = %v, want 0", got)
+	}
+	if got := dotProgressFill(39, 40, 1.0); got != 1 {
+		t.Fatalf("dotProgressFill(39, 40, 1.0) = %v, want 1", got)
+	}
+	// 减少动态效果时星点静默且不定长波峰居中
+	if got := dotProgressSparkle(5, 0.3, true); got != 0 {
+		t.Fatalf("ReduceMotion sparkle = %v, want 0", got)
+	}
+	if center, edge := dotProgressWave(20, 41, 0, true), dotProgressWave(0, 41, 0, true); center <= edge {
+		t.Fatalf("ReduceMotion wave center=%v edge=%v, want center > edge", center, edge)
+	}
+
+	// 空闲、检查中、下载中、就绪与安装中：按钮位置与点阵条几何全程不抖动
+	a := previewApp(t)
+	var cur updateView
+	tt := newTester(func(c *ui.Context) {
+		c.SetTheme(posseTheme(true))
+		ui.Column(c).Grow(1).Padding(16).Gap(12).Children(func() {
+			a.updateCard(c, "", cur)
+			ui.Text(c, "after-card-marker").FontSize(fsSmall)
+		})
+	}, 640, 420)
+
+	cur = updateView{phase: updateIdle}
+	tt.Frame()
+	btnIdle, ok := tt.Find("检查更新")
+	if !ok {
+		t.Fatalf("idle state missing check button")
+	}
+	afterIdle, ok := tt.Find("after-card-marker")
+	if !ok {
+		t.Fatalf("missing after-card marker")
+	}
+
+	cur = updateView{phase: updateChecking, busy: true}
+	tt.Frame()
+	if !tt.HasText("正在检查更新…") {
+		t.Fatalf("checking state missing heading, texts=%v", tt.Texts())
+	}
+	if btnCheck, ok := tt.Find("检查更新"); !ok || btnCheck != btnIdle {
+		t.Fatalf("check button shifted in checking: got %+v want %+v", btnCheck, btnIdle)
+	}
+	if afterCheck, _ := tt.Find("after-card-marker"); afterCheck != afterIdle {
+		t.Fatalf("card height shifted in checking: got %+v want %+v", afterCheck, afterIdle)
+	}
+
+	cur = updateView{phase: updateDownloading, busy: true, version: "0.9.0", percent: 68, done: 29_500_000, total: 43_400_000}
+	tt.Frame()
+	for _, want := range []string{"正在下载 0.9.0", "68%", "更新时终端不会断开。"} {
+		if !tt.HasText(want) {
+			t.Fatalf("downloading state missing %q, texts=%v", want, tt.Texts())
+		}
+	}
+	if btnDown, _ := tt.Find("检查更新"); btnDown != btnIdle {
+		t.Fatalf("check button shifted in downloading: got %+v want %+v", btnDown, btnIdle)
+	}
+	if barDown, ok := tt.Find("正在下载 0.9.0…68%"); !ok || barDown.H != updateDotMatrixHeight() {
+		t.Fatalf("downloading progress bar rect = %+v (ok=%v), want height %v", barDown, ok, updateDotMatrixHeight())
+	}
+	if afterDown, _ := tt.Find("after-card-marker"); afterDown != afterIdle {
+		t.Fatalf("card height shifted in downloading: got %+v want %+v", afterDown, afterIdle)
+	}
+
+	cur = updateView{phase: updateReady, version: "0.9.0"}
+	tt.Frame()
+	if btnReady, _ := tt.Find("检查更新"); btnReady != btnIdle {
+		t.Fatalf("check button shifted in ready: got %+v want %+v", btnReady, btnIdle)
+	}
+	if afterReady, _ := tt.Find("after-card-marker"); afterReady != afterIdle {
+		t.Fatalf("card height shifted in ready (without notes): got %+v want %+v", afterReady, afterIdle)
+	}
+}
+
+func TestPreviewUpdateProgress(t *testing.T) {
+	dir := os.Getenv("POSSE_PREVIEW_DIR")
+	if dir == "" {
+		t.Skip("POSSE_PREVIEW_DIR not set")
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a := previewApp(t)
+	for _, dark := range []bool{true, false} {
+		suffix := "light"
+		if dark {
+			suffix = "dark"
+		}
+		tt := newTester(func(c *ui.Context) {
+			c.SetTheme(posseTheme(dark))
+			ui.Column(c).Grow(1).Background(colors(c.Theme()).canvas).Padding(20).Gap(16).Children(func() {
+				a.updateCard(c, "", updateView{phase: updateIdle})
+				a.updateCard(c, "", updateView{phase: updateChecking, busy: true})
+				a.updateCard(c, "", updateView{phase: updateDownloading, busy: true, version: "0.9.0", percent: 78, done: 34_200_000, total: 43_800_000})
+				a.updateCard(c, "", updateView{phase: updateReady, version: "0.9.0"})
+			})
+		}, 640, 740)
+		tt.SetScale(2)
+		tt.Frame()
+		saveTestPNG(t, filepath.Join(dir, "update-progress-"+suffix+".png"), tt)
 	}
 }

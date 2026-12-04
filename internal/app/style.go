@@ -89,10 +89,57 @@ func screenSaverDotPitch() float32         { return sz(10) }
 func screenSaverDotSize() float32          { return sz(7) }
 func screenSaverDotRadius() float32        { return sz(1.5) }
 func screenSaverDotGlowBlur() float32      { return sz(5) }
+func updateDotPitch() float32              { return sz(7) }
+func updateDotSize() float32               { return sz(4.5) }
+func updateProgressHeadMinHeight() float32 { return sz(20) }
+func updateProgressFootMinHeight() float32 { return sz(18) }
+func updateDotMatrixHeight() float32 {
+	return float32(updateDotRows-1)*updateDotPitch() + updateDotSize()
+}
 
-// paintScreenSaverDotGlow 为点阵时钟点亮的 LED 方点叠加极轻柔光晕（集中收敛到 style.go 遵循设计规则）。
-func paintScreenSaverDotGlow(p *ui.Painter, cell ui.Rect, radius, blur float32) {
-	p.Shadow(cell, radius, 0, 0, blur, 0, screenSaverDotGlow)
+const updateDotRows = 3
+
+// paintScreenSaverDot 按亮度（0..1）绘制屏保点阵的单颗 LED 方点：暗底格、随亮度缩放的柔光、主体与高光核心。
+func paintScreenSaverDot(p *ui.Painter, cell ui.Rect, radius, blur, light float32) {
+	p.Fill(cell, screenSaverDotOff, radius)
+	if light <= 0.004 {
+		return
+	}
+	light = min(light, 1)
+	p.Shadow(cell, radius, 0, 0, blur, 0, screenSaverDotGlow.Alpha(light))
+	p.Fill(cell, screenSaverDotOn.Alpha(light), radius)
+	if light > 0.62 {
+		core := (light - 0.62) / 0.38
+		p.Fill(cell, screenSaverDotCore.Alpha(core*0.28), radius)
+	}
+}
+
+// paintUpdateProgressDot 按亮度（0..1）绘制设置页更新进度点阵的单颗圆点（Charging 风格：暗底点阵、双层柔光与亮核）。
+func paintUpdateProgressDot(p *ui.Painter, cell ui.Rect, radius, pitch float32, dark bool, accent ui.Color, light float32) {
+	floorAlpha := float32(0.14)
+	if dark {
+		floorAlpha = 0.16
+	}
+	p.Fill(cell, accent.Alpha(floorAlpha), radius)
+	if light <= 0.004 {
+		return
+	}
+	light = min(light, 1)
+	if dark {
+		p.Shadow(cell, radius, 0, 0, pitch*1.0, 0, accent.Alpha(0.28*light))
+		p.Shadow(cell, radius, 0, 0, pitch*0.4, 0, accent.Alpha(0.55*light))
+	} else {
+		p.Shadow(cell, radius, 0, 0, pitch*0.35, 0, accent.Alpha(0.22*light))
+	}
+	p.Fill(cell, accent.Alpha(light), radius)
+	if light > 0.62 {
+		core := (light - 0.62) / 0.38
+		if dark {
+			p.Fill(cell, white.Alpha(core*0.32), radius)
+		} else {
+			p.Fill(cell, accent.Mix(black, 0.25).Alpha(core*0.22), radius)
+		}
+	}
 }
 func screenSaverInputWidth() float32 { return sz(228) }
 func screenSaverPillHeight() float32 { return sz(34) }
@@ -293,6 +340,7 @@ var (
 	screenSaverClockFg         = ui.Hex("#98989D")
 	screenSaverDotOff          = ui.Hex("#17171B")
 	screenSaverDotOn           = ui.Hex("#D4D4D8")
+	screenSaverDotCore         = ui.Hex("#FFFFFF")
 	screenSaverDotGlow         = ui.Hex("#FFFFFF1A")
 	screenSaverHintFg          = ui.Hex("#71717A")
 	screenSaverPillBg          = ui.Hex("#161618")

@@ -1803,6 +1803,7 @@
   "updateChecking": "正在检查更新…",
   "updateCurrentNote": "已是最新版本（{time}检查）。",
   "updateDownloading": "正在下载 {version}…{percent}%",
+  "updateDownloadingTitle": "正在下载 {version}",
   "updateInstallError": "更新失败，Posse 没有改动：{error}",
   "updateInstalling": "正在更新…",
   "updateMoveToApplications": "把 Posse 移到「应用程序」文件夹后才能自动更新。",

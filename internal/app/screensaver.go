@@ -40,6 +40,9 @@ const (
 	screenSaverWakeHint           = 4 * time.Second
 	screenSaverWakePassword       = 20 * time.Second
 	screenSaverLocalProbeTimeout  = 2 * time.Second
+	// 点阵时钟秒切换采用 Dots Engine 的 flow 过渡（约 280ms 缓入缓出），过渡结束后停帧不空转。
+	dotClockMorphDuration = 280 * time.Millisecond
+	dotClockMorphFrame    = time.Second / 60
 
 	// Argon2id 参数：1 次迭代、64 MiB 内存、4 线程、32 字节摘要（单次约 30ms，轻量安全）。
 	screenSaverArgonTime    = 1
@@ -124,11 +127,13 @@ type screenSaverState struct {
 	excludeAcked   uint64
 	excludeSending bool
 
-	// 点阵时钟按秒缓存，避免同秒内密码输入等重绘重复构造布尔网格。
-	dotCacheText string
-	dotCacheCols int
-	dotCacheRows int
-	dotCacheLit  []bool
+	// 点阵时钟按秒缓存，并记录上一秒亮度快照用于秒变化时的平滑过渡。
+	dotCacheText  string
+	dotCacheCols  int
+	dotCacheRows  int
+	dotCacheLit   []bool
+	dotPrevLight  []float32
+	dotMorphStart time.Time
 
 	registeredAccels []string
 	hotkeyConflict   bool
@@ -618,6 +623,10 @@ func (a *app) startScreenSaver() {
 	s.displays = displays
 	s.clockDriftStep = 0
 	s.lastClockMinute = owner.ssNow().Unix() / 60
+	s.dotCacheText = ""
+	s.dotCacheLit = nil
+	s.dotPrevLight = nil
+	s.dotMorphStart = time.Time{}
 	s.input = ""
 	s.inputErr = ""
 	s.panelFocused = false
@@ -666,6 +675,10 @@ func (a *app) stopScreenSaver() {
 	s.panelFocused = false
 	s.displays = nil
 	s.panelDisplayID = 0
+	s.dotCacheText = ""
+	s.dotCacheLit = nil
+	s.dotPrevLight = nil
+	s.dotMorphStart = time.Time{}
 
 	owner.syncScreenSaverTickFlag()
 	owner.closeScreenSaverWindows()
@@ -1604,17 +1617,73 @@ func buildDotClockMatrix(text string) (cols, rows int, lit []bool) {
 	return cols, rows, lit
 }
 
-// paintDotClock 绘制 Dots Engine 风格点阵时钟：外圈暗底网格 + 柔和微光方形点阵，尺寸固定且按秒缓存防抖动。
+func easeInOutCubic(t float32) float32 {
+	t = max(0, min(t, 1))
+	if t < 0.5 {
+		return 4 * t * t * t
+	}
+	u := -2*t + 2
+	return 1 - u*u*u/2
+}
+
+// dotClockMorphProgress 计算点阵时钟秒变化过渡的缓动进度及是否仍在动画期。
+func dotClockMorphProgress(start, now time.Time, reduceMotion bool) (float32, bool) {
+	if reduceMotion || start.IsZero() {
+		return 1, false
+	}
+	elapsed := now.Sub(start)
+	if elapsed <= 0 {
+		return 0, true
+	}
+	if elapsed >= dotClockMorphDuration {
+		return 1, false
+	}
+	return easeInOutCubic(float32(elapsed) / float32(dotClockMorphDuration)), true
+}
+
+func dotClockCellLight(prev []float32, lit []bool, idx int, p float32) float32 {
+	target := float32(0)
+	if lit[idx] {
+		target = 1
+	}
+	if p >= 1 || len(prev) != len(lit) {
+		return target
+	}
+	from := prev[idx]
+	return from + (target-from)*p
+}
+
+// paintDotClock 绘制 Dots Engine 风格点阵时钟：外圈暗底网格 + 柔和微光方形点阵，秒变化时平滑过渡且尺寸固定防抖动。
 func (a *app) paintDotClock(c *ui.Context, timeText string) {
 	s := &a.windowOwner().screenSaver
+	still := c.Preferences().ReduceMotion
+	now := c.Now()
+	if s.nowFn != nil {
+		now = s.nowFn()
+	}
 	if s.dotCacheText != timeText || len(s.dotCacheLit) == 0 {
-		s.dotCacheCols, s.dotCacheRows, s.dotCacheLit = buildDotClockMatrix(timeText)
+		newCols, newRows, newLit := buildDotClockMatrix(timeText)
+		if !still && s.dotCacheText != "" && s.dotCacheCols == newCols && s.dotCacheRows == newRows && len(s.dotCacheLit) == len(newLit) {
+			prevP, _ := dotClockMorphProgress(s.dotMorphStart, now, false)
+			prev := make([]float32, len(newLit))
+			for i := range newLit {
+				prev[i] = dotClockCellLight(s.dotPrevLight, s.dotCacheLit, i, prevP)
+			}
+			s.dotPrevLight = prev
+			s.dotMorphStart = now
+		} else {
+			s.dotPrevLight = nil
+			s.dotMorphStart = time.Time{}
+		}
+		s.dotCacheCols, s.dotCacheRows, s.dotCacheLit = newCols, newRows, newLit
 		s.dotCacheText = timeText
 	}
 	cols, rows, lit := s.dotCacheCols, s.dotCacheRows, s.dotCacheLit
 	if cols == 0 || rows == 0 {
 		return
 	}
+	prev := s.dotPrevLight
+	morphStart := s.dotMorphStart
 	_, period := splitDotClockText(timeText)
 	pitch := screenSaverDotPitch()
 	dot := screenSaverDotSize()
@@ -1643,6 +1712,15 @@ func (a *app) paintDotClock(c *ui.Context, timeText string) {
 			Size(w, h).Shrink(0).
 			Label(timeText).
 			Draw(func(p *ui.Painter, r ui.Rect) {
+				frameNow := p.Now()
+				if s.nowFn != nil {
+					frameNow = s.nowFn()
+				}
+				prog, animating := dotClockMorphProgress(morphStart, frameNow, still)
+				if animating {
+					rem := dotClockMorphDuration - max(frameNow.Sub(morphStart), 0)
+					p.After(min(dotClockMorphFrame, max(rem, time.Millisecond)))
+				}
 				for row := range rows {
 					y := r.Y + float32(row)*pitch
 					for col := range cols {
@@ -1652,12 +1730,8 @@ func (a *app) paintDotClock(c *ui.Context, timeText string) {
 							W: dot,
 							H: dot,
 						}
-						if lit[row*cols+col] {
-							paintScreenSaverDotGlow(p, cell, radius, glowBlur)
-							p.Fill(cell, screenSaverDotOn, radius)
-						} else {
-							p.Fill(cell, screenSaverDotOff, radius)
-						}
+						light := dotClockCellLight(prev, lit, row*cols+col, prog)
+						paintScreenSaverDot(p, cell, radius, glowBlur, light)
 					}
 				}
 			})
