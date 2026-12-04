@@ -810,7 +810,7 @@ func (a *app) closeScreenSaverWindows() {
 func (a *app) onScreenSaverShieldActivity(displayID int64, clicked bool) {
 	owner := a.windowOwner()
 	s := &owner.screenSaver
-	if !s.active || s.passthrough {
+	if !s.active || (s.passthrough && !s.localUnlocking) {
 		return
 	}
 	if displayID != 0 && displayID != s.panelDisplayID {

@@ -383,7 +383,7 @@ type WindowOptions struct {
 	// takes the keyboard without activating the app.
 	Panel bool
 
-	// Posse：ScreenShield 创建全屏隐私遮罩层窗口（macOS 无边框 styleMask=0、
+	// Posse：ScreenShield 创建全屏隐私遮罩层面板（macOS 无边框非激活 NSPanel、
 	// NSScreenSaverWindowLevel+ScreenShieldLevel、跨全屏 Space、不裁剪 frame）。
 	ScreenShield      bool
 	ScreenShieldLevel int

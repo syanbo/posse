@@ -328,22 +328,22 @@ func (e *engine) gotContent(content objc.ID, msg string) {
 		e.halt(err)
 		return
 	}
-	err := e.openStream(e.displayFilter(display, content))
+	filter, missed := e.buildDisplayFilter(display, content)
+	err := e.openStream(filter)
 	e.streamMu.Unlock()
 	if err != nil {
 		e.halt(err)
 		return
 	}
+	if missed {
+		e.scheduleFilterRefresh()
+	}
 	e.logf("capturing display %d %dx%d -> %dx%d %s low-latency=%v, started after %s", chosen, pw, ph, tw, th, codecName(e.codec), e.lowLatency, time.Since(e.born).Round(time.Millisecond))
 	e.writeDisplays()
 }
 
-// displayFilter 是采整块屏的过滤器，去掉被排除的 App 和指定窗口（如隐私屏保遮罩窗）。
-func (e *engine) displayFilter(display, content objc.ID) objc.ID {
-	f, _ := e.buildDisplayFilter(display, content)
-	return f
-}
-
+// buildDisplayFilter 构造采整块屏的过滤器，去掉被排除的 App 和指定窗口（如隐私屏保遮罩窗），
+// 并报告是否有指定的排除窗口尚未出现在本次 SCShareableContent 中。
 func (e *engine) buildDisplayFilter(display, content objc.ID) (filter objc.ID, missedWindows bool) {
 	m := e.mac
 	excludeWins := e.excludedWindowIDs()
@@ -376,6 +376,13 @@ func (e *engine) setExcludedWindows(ids []uint32) {
 	}
 	e.excludeWins = norm
 	e.excludeWinMu.Unlock()
+	e.scheduleFilterRefresh()
+}
+
+func (e *engine) scheduleFilterRefresh() {
+	if e.stopping.Load() {
+		return
+	}
 	e.filterSeq.Add(1)
 	if e.filterRunning.CompareAndSwap(false, true) {
 		go e.refreshDisplayFilter()
@@ -1942,7 +1949,12 @@ func (e *engine) displayLocked(want uint32, force bool) error {
 	e.shown.Store(id)
 	e.writeConfig()
 	e.force.Store(true)
-	return e.openStream(e.displayFilter(display, content))
+	filter, missed := e.buildDisplayFilter(display, content)
+	err = e.openStream(filter)
+	if err == nil && missed {
+		e.scheduleFilterRefresh()
+	}
+	return err
 }
 
 // resizeLocked 在输出尺寸变了时按新尺寸重开编码器。采集要先停。

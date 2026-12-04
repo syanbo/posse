@@ -11,6 +11,7 @@ import (
 // Posse：全屏隐私屏保遮罩窗（ScreenShield）的 macOS 实现，独立成文件以减少上游 window.go 合并冲突。
 const (
 	nsScreenSaverWindowLevel = 1000
+	screenShieldStyleMask    = styleNonactivatingPanel
 
 	collectionStationary = 1 << 4
 
@@ -27,9 +28,11 @@ var (
 	screenShieldNotifySuppressed bool
 )
 
-// registerScreenShieldClasses 注册全屏隐私遮罩专用窗口类与纯黑底视图类。
+// registerScreenShieldClasses 注册全屏隐私遮罩专用面板类与纯黑底视图类。
+// 必须继承 NSPanel 并搭配 styleNonactivatingPanel，WindowServer 才允许常规应用在
+// 其他应用的原生全屏 Space 上方显示遮罩与交互浮窗。
 func registerScreenShieldClasses() {
-	classDef("MyGoScreenShieldWindow", "NSWindow", nil, []objc.MethodDef{
+	classDef("MyGoScreenShieldWindow", "NSPanel", nil, []objc.MethodDef{
 		// 原样返回 frameRect，防止 AppKit 在刘海屏或菜单栏未收起时把全屏遮罩压回 visibleFrame。
 		method("constrainFrameRect:toScreen:", func(self id, _ objc.SEL, frame NSRect, _ id) NSRect {
 			return frame
@@ -39,6 +42,8 @@ func registerScreenShieldClasses() {
 			return w != nil && !w.opts.Blank
 		}),
 		method("canBecomeMainWindow", func(self id, _ objc.SEL) bool { return false }),
+		// 吞掉 NSPanel 默认的 Esc 关闭行为（cancelOperation: 会绕过 windowShouldClose:）。
+		method("cancelOperation:", func(self id, _ objc.SEL, _ id) {}),
 	})
 
 	fireActivity := func(self id, clicked bool) {
@@ -65,9 +70,10 @@ func registerScreenShieldClasses() {
 func (w *window) createScreenShield() {
 	o := w.opts
 	content := NSRect{Size: NSSize{float64(o.Width), float64(o.Height)}}
-	// styleMask = 0（NSWindowStyleMaskBorderless）：无标题栏与系统圆角，铺满屏幕四角不漏光。
+	// Borderless(0) | NonactivatingPanel：无标题栏与系统圆角，铺满屏幕四角不漏光，
+	// 且允许 WindowServer 在其他应用的原生全屏 Space 上方正常上屏。
 	w.win = msgInitWindow(send(class("MyGoScreenShieldWindow"), "alloc"), sel("initWithContentRect:styleMask:backing:defer:"),
-		content, 0, nsBackingStoreBuffered, false)
+		content, screenShieldStyleMask, nsBackingStoreBuffered, false)
 	send(w.win, "setReleasedWhenClosed:", 0)
 	w.delegate = alloc("MyGoWindowDelegate")
 	send(w.win, "setDelegate:", uintptr(w.delegate))

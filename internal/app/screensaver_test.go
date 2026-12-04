@@ -784,6 +784,12 @@ func TestScreenSaverDeskPassthrough(t *testing.T) {
 	a.state.ScreenSaverPasswordSalt = ""
 	a.state.ScreenSaverPasswordHash = ""
 
+	// 穿透态下未唤起本地解锁时，底窗活动保持静默不抢焦点也不移动浮窗
+	a.onScreenSaverShieldActivity(3, true)
+	if a.screenSaver.panelDisplayID != 1 {
+		t.Fatalf("passthrough shield activity should not move panel, got display %d", a.screenSaver.panelDisplayID)
+	}
+
 	now = now.Add(time.Second)
 	a.handleScreenSaverHotkey()
 	if !a.screenSaver.localUnlocking || panelPassthroughCalls[len(panelPassthroughCalls)-1] {
@@ -793,6 +799,11 @@ func TestScreenSaverDeskPassthrough(t *testing.T) {
 		if w.(*fakeShield).ignoreMouse {
 			t.Fatalf("shields should temporarily intercept mouse during local password entry")
 		}
+	}
+	// 本地解锁期间点击另一块屏的遮罩窗，应把密码浮窗移到该屏
+	a.onScreenSaverShieldActivity(3, true)
+	if a.screenSaver.panelDisplayID != 3 {
+		t.Fatalf("clicking another display during localUnlocking should move panel to display 3, got %d", a.screenSaver.panelDisplayID)
 	}
 	// 超过 20 秒后，无需浮窗重绘，由 onScreenSaverTick 直接回落穿透态
 	now = now.Add(screenSaverWakePassword + time.Second)
