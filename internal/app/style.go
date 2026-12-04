@@ -605,6 +605,45 @@ func fadeEdges(list ui.Element, s *ui.ListState, bg ui.Color) ui.Element {
 	})
 }
 
+// fadeHorizontalEdges 在横向滚动条（标签栏等）还有溢出内容的一侧叠一层缓动渐隐，
+// 宽度随可滚余量平滑收放，避免标签在左缘或右侧按钮旁被硬截断。
+func fadeHorizontalEdges(scroll ui.Element, s *ui.ScrollState, bg ui.Color) ui.Element {
+	const (
+		maxFade = 24
+		eps     = 0.5
+	)
+	return scroll.DrawOver(func(p *ui.Painter, r ui.Rect) {
+		if s == nil || s.MaxX <= eps || r.W <= 0 || r.H <= 0 {
+			return
+		}
+		capW := min(float32(maxFade), r.W/3)
+		if s.X > eps {
+			w := min(capW, s.X*1.5)
+			p.FillGradient(ui.Rect{X: r.X, Y: r.Y, W: w, H: r.H}, ui.LinearGradient{
+				Angle: 90,
+				Stops: []ui.GradientStop{
+					{Color: bg, At: 0},
+					{Color: bg.Alpha(0.62), At: 0.35},
+					{Color: bg.Alpha(0.2), At: 0.7},
+					{Color: bg.Alpha(0), At: 1},
+				},
+			}, 0)
+		}
+		if rem := s.MaxX - s.X; rem > eps {
+			w := min(capW, rem*1.5)
+			p.FillGradient(ui.Rect{X: r.X + r.W - w, Y: r.Y, W: w, H: r.H}, ui.LinearGradient{
+				Angle: 90,
+				Stops: []ui.GradientStop{
+					{Color: bg.Alpha(0), At: 0},
+					{Color: bg.Alpha(0.2), At: 0.3},
+					{Color: bg.Alpha(0.62), At: 0.65},
+					{Color: bg, At: 1},
+				},
+			}, 0)
+		}
+	})
+}
+
 // fadeIn 从左到右由透明渐变到 bgs 依次叠起来的底色（半透明的底要先垫下面那层），给浮在文字上的按钮做渐隐。
 // 先合成一个不透明色再画一层渐变：逐层各画一遍渐变时，中段底层已压暗、上层还没盖回来，会凹出一块暗色。
 func fadeIn(p *ui.Painter, r ui.Rect, bgs ...ui.Color) {

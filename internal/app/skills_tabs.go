@@ -28,8 +28,12 @@ func (a *app) skillTabs(c *ui.Context, sk skills.Skill) {
 	for _, d := range docs {
 		names[d.name(m)]++
 	}
-	strip := ui.ScrollHorizontal(c.Key("skill-tabs:" + sk.Dir)).Shrink(1).MinWidth(0).
-		Height(sz(28)).AlignSelf(ui.Center).Scrollbars(false)
+	scroll := r.tabScroll(sk.Dir)
+	strip := fadeHorizontalEdges(
+		ui.ScrollHorizontal(c.Key("skill-tabs:"+sk.Dir)).TrackScroll(scroll).Shrink(1).MinWidth(0).
+			Height(sz(28)).AlignSelf(ui.Center).Scrollbars(false),
+		scroll, colors(c.Theme()).band,
+	)
 	if w := strip.Bounds().W; r.stripWidth != w {
 		r.stripWidth, r.reveal = w, true
 	}

@@ -26,8 +26,21 @@ type skillReaderView struct {
 	root, path string
 	doc        *fileDoc
 	tabs       map[string][]*fileDoc
+	scroll     map[string]*ui.ScrollState
 	reveal     bool
 	stripWidth float32
+}
+
+func (r *skillReaderView) tabScroll(dir string) *ui.ScrollState {
+	if r.scroll == nil {
+		r.scroll = map[string]*ui.ScrollState{}
+	}
+	s := r.scroll[dir]
+	if s == nil {
+		s = &ui.ScrollState{}
+		r.scroll[dir] = s
+	}
+	return s
 }
 
 func (a *app) skillFileActive() bool {

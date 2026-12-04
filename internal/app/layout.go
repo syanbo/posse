@@ -1601,8 +1601,12 @@ func (a *app) columnStrip(c *ui.Context, w *workspace, i int) {
 	}
 	a.tabFileDrop(c, seg, w, i)
 	seg.Children(func() {
-		strip := ui.ScrollHorizontal(c.Key("tabs")).Shrink(1).MinWidth(0).
-			Height(titleHeight(c) + 24).AlignSelf(ui.Start).AlignItems(ui.Start)
+		scroll := a.tabScrollState(w.ID + ":" + col.id)
+		strip := fadeHorizontalEdges(
+			ui.ScrollHorizontal(c.Key("tabs")).TrackScroll(scroll).Shrink(1).MinWidth(0).
+				Height(titleHeight(c)+24).AlignSelf(ui.Start).AlignItems(ui.Start),
+			scroll, p.band,
+		)
 		// 文件栏滑进来、窗口变窄之后，当前标签可能被挤到外面：宽度变了就再滚一次
 		if sw := strip.Bounds().W; i < maxColumns && sw != a.tabStripW[i] {
 			a.tabStripW[i], a.shownTab[i] = sw, ""
@@ -1665,6 +1669,19 @@ func (a *app) columnStrip(c *ui.Context, w *workspace, i int) {
 			ui.Row(c).Shrink(0).Gap(2).AlignItems(ui.Center).Children(func() { a.tabBarButtons(c, w) })
 		}
 	})
+}
+
+// tabScrollState 返回指定工作区分栏标签栏的横向滚动状态，按工作区与分栏 ID 隔离，切工作区不串位。
+func (a *app) tabScrollState(key string) *ui.ScrollState {
+	if a.tabScroll == nil {
+		a.tabScroll = map[string]*ui.ScrollState{}
+	}
+	s := a.tabScroll[key]
+	if s == nil {
+		s = &ui.ScrollState{}
+		a.tabScroll[key] = s
+	}
+	return s
 }
 
 // tabMark 在分栏时给焦点格选中的标签底下画一道强调色的短线，看得出键盘在哪格。

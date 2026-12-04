@@ -235,8 +235,11 @@ func (a *app) previewBoard(c *ui.Context) {
 			titleText(c, m.PreviewBoardTitle(), fsTitle)
 			ui.Spacer(c)
 		} else {
-			ui.ScrollHorizontal(c.Key("preview-tabs")).Grow(1).Shrink(1).Basis(0).MinWidth(0).
-				Height(sz(28)).AlignSelf(ui.Center).Scrollbars(false).Children(func() {
+			fadeHorizontalEdges(
+				ui.ScrollHorizontal(c.Key("preview-tabs")).TrackScroll(&a.previewScroll).Grow(1).Shrink(1).Basis(0).MinWidth(0).
+					Height(sz(28)).AlignSelf(ui.Center).Scrollbars(false),
+				&a.previewScroll, colors(c.Theme()).band,
+			).Children(func() {
 				ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
 					for _, d := range v.docs {
 						active := d == v.cur

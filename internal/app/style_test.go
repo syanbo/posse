@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"os"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -143,6 +144,105 @@ func TestFadeEdges(t *testing.T) {
 	}
 	if r, g := px(298); r < 240 || g > 20 {
 		t.Fatalf("bottom faded at the end: r=%d g=%d", r, g)
+	}
+}
+
+// 横向渐隐只画在还有溢出内容的一侧：开头只渐隐右边，滚到中间两边都渐隐，滚到末尾只渐隐左边，内容放得下时两边都不画。
+func TestFadeHorizontalEdges(t *testing.T) {
+	var s ui.ScrollState
+	bg := ui.Hex("#FFFFFF")
+	red := ui.Hex("#FF0000")
+	contentW := float32(600)
+	tt := newTester(func(c *ui.Context) {
+		ui.Row(c).Fill().Background(bg).Children(func() {
+			fadeHorizontalEdges(
+				ui.ScrollHorizontal(c.Key("h")).TrackScroll(&s).Width(200).Height(40).Scrollbars(false),
+				&s, bg,
+			).Children(func() {
+				ui.Box(c).Width(contentW).Height(40).Shrink(0).Background(red)
+			})
+		})
+	}, 200, 40)
+	tt.Frame()
+	tt.Frame()
+	px := func(x int) (r, g uint8) {
+		img := tt.Image()
+		c := img.RGBAAt(x*img.Rect.Dx()/200, 20*img.Rect.Dy()/40)
+		return c.R, c.G
+	}
+	// 最左端：左边不渐隐（纯红），右边渐隐（趋近白底）
+	if r, g := px(1); r < 240 || g > 20 {
+		t.Fatalf("left faded at start: r=%d g=%d", r, g)
+	}
+	if _, g := px(198); g < 200 {
+		t.Fatalf("right not faded at start: g=%d", g)
+	}
+	// 滚到中间：左右两边都渐隐
+	s.X = 120
+	tt.Frame()
+	tt.Frame()
+	if _, g := px(1); g < 200 {
+		t.Fatalf("left not faded in middle: g=%d", g)
+	}
+	if _, g := px(198); g < 200 {
+		t.Fatalf("right not faded in middle: g=%d", g)
+	}
+	// 滚到最右端：左边渐隐，右边不渐隐（纯红）
+	s.X = s.MaxX
+	tt.Frame()
+	tt.Frame()
+	if _, g := px(1); g < 200 {
+		t.Fatalf("left not faded at end: g=%d", g)
+	}
+	if r, g := px(198); r < 240 || g > 20 {
+		t.Fatalf("right faded at end: r=%d g=%d", r, g)
+	}
+	// 内容没溢出时两边都不画渐隐
+	contentW = 160
+	s.X = 0
+	tt.Frame()
+	tt.Frame()
+	if r, g := px(1); r < 240 || g > 20 {
+		t.Fatalf("left faded without overflow: r=%d g=%d", r, g)
+	}
+	if r, g := px(158); r < 240 || g > 20 {
+		t.Fatalf("right faded without overflow: r=%d g=%d", r, g)
+	}
+}
+
+// 真实工作区标签栏溢出时左右两侧随滚动状态渐隐，且按工作区分栏独立保存滚动位置。
+func TestTabStripHorizontalFade(t *testing.T) {
+	a := previewApp(t)
+	offlineClient(t, a)
+	a.selected = "w1"
+	a.workspaces[0].Terminals = []terminalInfo{
+		{ID: "t1", Agent: "antigravity", Name: "Incident Triage Alpha", Running: true, Lark: true, AgentState: state("idle")},
+		{ID: "t2", Agent: "claude", Name: "UI Redesign Optimization", Running: true, AgentState: state("working")},
+		{ID: "t3", Agent: "codex", Name: "Database Migration Plan", Running: true, AgentState: state("idle")},
+		{ID: "t4", Agent: "antigravity", Name: "Works Incident Triage Followup", Running: true, Lark: true, AgentState: state("idle")},
+		{ID: "t5", Agent: "grok", Name: "Release Packaging Checklist", Running: true, AgentState: state("idle")},
+		{ID: "t6", Agent: "claude", Name: "Performance Benchmark Suite", Running: true, AgentState: state("idle")},
+	}
+	a.activeTerm["w1"] = "t3"
+	tt := newPreviewTester(a, true)
+	tt.Frame()
+	tt.Frame()
+	scroll := a.tabScrollState("w1:")
+	if scroll.MaxX <= 0 {
+		t.Fatalf("expected overflowing tab strip, got MaxX=%v", scroll.MaxX)
+	}
+	scroll.X = scroll.MaxX / 2
+	tt.Frame()
+	tt.Frame()
+	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
+		savePNG(t, tt, "tab-strip-fade-dark.png")
+		ttLight := newPreviewTester(a, false)
+		ttLight.Frame()
+		ttLight.Frame()
+		scroll.X = scroll.MaxX / 2
+		ttLight.Frame()
+		ttLight.Frame()
+		savePNG(t, ttLight, "tab-strip-fade-light.png")
 	}
 }
 

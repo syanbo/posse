@@ -474,7 +474,9 @@ type app struct {
 	nameSent             map[string]string    // 已经交给常驻进程的标签名（terminal.rename），每个只发一次
 	renameQ              chan termNameRequest // 交给按顺序发改名的协程（renameWorker）
 	renameOnce           sync.Once
-	tabStripW            [maxColumns]float32 // 各栏标签栏能放标签的宽度，变了就把当前标签再滚进来
+	tabStripW            [maxColumns]float32        // 各栏标签栏能放标签的宽度，变了就把当前标签再滚进来
+	tabScroll            map[string]*ui.ScrollState // 各工作区分栏标签栏的横向滚动状态（按 工作区:分栏ID 隔离）
+	previewScroll        ui.ScrollState             // 临时预览顶栏标签的横向滚动状态
 	// overPanelButton 是这一帧指针是否在标签栏的面板按钮上：在按钮上按下交给按钮切换，不算点了面板外面
 	overPanelButton bool
 	resizingPanel   bool            // 正在拖文件栏的左边缘，松手时写 ui.json
