@@ -3,6 +3,14 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.1.54
+
+- 配合桌面端 `0.1.67` 新增 Antigravity 与 Claude Code「后台等待」状态展示，在首页会话列表、顶栏会话切换条与终端界面清晰区分后台等待态。
+
+### English
+
+- Pairs with Posse desktop `0.1.67` to display the new Background Waiting status for Antigravity and Claude Code across the Home session list, top session bar, and terminal view.
+
 ## 0.1.53
 
 - 首页会话列表支持长按拖拽混排排序（Agent 会话与普通终端自由混排），支持向左滑动快捷操作（固定 / 取消固定 / 关闭 / 打开）以及在项目与工作区行右侧一键快捷新建会话。
