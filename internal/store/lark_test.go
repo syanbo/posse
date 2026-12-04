@@ -136,3 +136,40 @@ func TestLarkLegacyThreadBindingsDeactivated(t *testing.T) {
 		t.Fatalf("discussion history must be preserved, got %+v err=%v", d, err)
 	}
 }
+
+func TestLarkCardThreadIDRoundTrip(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "posse.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	want := LarkCard{
+		Kind:          "exec",
+		RefID:         "x_thread",
+		BotID:         "bot1",
+		ChatID:        "oc_1",
+		ReplyTo:       "om_src",
+		ThreadID:      "omt_1",
+		CardMsgID:     "om_card_1",
+		DiscussionKey: "fp/d1",
+		Status:        "active",
+	}
+	if err := s.SaveLarkCard(want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.LarkCard("exec", "x_thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ReplyTo != "om_src" || got.ThreadID != "omt_1" || got.CardMsgID != "om_card_1" {
+		t.Fatalf("LarkCard = %+v, want replyTo=om_src threadId=omt_1 cardMsgId=om_card_1", got)
+	}
+	byMsg, err := s.LarkCardByMessageID("om_card_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if byMsg.ThreadID != "omt_1" {
+		t.Fatalf("LarkCardByMessageID threadId = %q, want omt_1", byMsg.ThreadID)
+	}
+}

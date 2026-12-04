@@ -194,6 +194,7 @@ func Open(path string) (*Store, error) {
 		{"disc_members", "permission", "TEXT NOT NULL DEFAULT ''"},
 		{"disc_members", "context_since_seq", "INTEGER NOT NULL DEFAULT 0"},
 		{"messages", "client_id", "TEXT NOT NULL DEFAULT ''"},
+		{"lark_cards", "thread_id", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := addColumn(db, c[0], c[1], c[2]); err != nil {
 			db.Close()

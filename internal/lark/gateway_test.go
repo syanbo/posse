@@ -304,9 +304,18 @@ func (h *fakeHost) ExecutionForTerminal(termID string) (ExecSnap, bool) {
 	return snap, ok
 }
 
-func (h *fakeHost) SyncTarget(discKey, _ string, _ bool) (store.LarkBinding, string, bool) {
+func (h *fakeHost) SyncTarget(discKey, execID string, _ bool) (store.LarkBinding, string, string, bool) {
 	b, err := h.BindingByDiscussion(discKey)
-	return b, "", err == nil
+	if err != nil {
+		return store.LarkBinding{}, "", "", false
+	}
+	h.mu.Lock()
+	c, ok := h.cards["exec:"+execID]
+	h.mu.Unlock()
+	if ok {
+		return b, c.ReplyTo, c.ThreadID, true
+	}
+	return b, "", "", true
 }
 
 func (h *fakeHost) PostFromLark(b store.LarkBinding, body, metaHeader string, atts []string, isOwner bool) ([]string, error) {
@@ -660,29 +669,30 @@ func TestGatewayOnExecFinishedInPlaceVsInterleaved(t *testing.T) {
 		}
 	})
 
-	// 2. 群聊回复落在触发消息的话题里：主聊天流里的无关发言不打断话题内进度卡；同话题内的新回复才触发底部轻量引用提醒
-	t.Run("in place with quote notice when group message interleaved", func(t *testing.T) {
-		fc := &fakeClient{}
+	// 2. 群聊主聊天流（含普通引用回复）默认直接引用回复在主聊天流；主聊天流插话才触发底部轻量引用提醒，话题内闲聊不打断主聊天流进度卡
+	t.Run("in place with quote notice when group main stream message interleaved", func(t *testing.T) {
+		fc := &fakeClient{recentMsgs: []FetchedMessage{{MessageID: "om_reply_1"}}}
 		fh := newFakeHost()
 		gw := NewGateway(t.TempDir(), fc, fh)
 		gw.Reload(Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
 
+		// 即使是对主聊天流消息的普通引用回复（有 RootID/ParentID 但无 ThreadID），也保持直接回复主聊天流，不建话题
 		gw.HandleMessage(context.Background(), bot, MessageEvent{
-			MessageID: "om_q2", ChatID: "oc_grp", ChatType: "group",
+			MessageID: "om_q2", ChatID: "oc_grp", ChatType: "group", ParentID: "om_prev", RootID: "om_prev",
 			SenderID: "ou_owner", Content: "@Works Triage 查一下", Mentions: []MessageMention{{Name: "Works Triage"}},
 		})
-		if len(fc.sent) != 1 || !fc.sent[0].inThread || fc.sent[0].target != "om_q2" {
-			t.Fatalf("expected group progress card replied in thread of om_q2, got %+v", fc.sent)
+		if len(fc.sent) != 1 || fc.sent[0].inThread || fc.sent[0].target != "om_q2" {
+			t.Fatalf("expected group main-stream progress card replied outside thread of om_q2, got %+v", fc.sent)
 		}
-		// 主流闲聊不打断话题内进度卡
+		// 别的话题内闲聊不打断主聊天流进度卡
+		gw.HandleMessage(context.Background(), bot, MessageEvent{
+			MessageID: "om_chatter_thread", ChatID: "oc_grp", ChatType: "group", RootID: "om_other", ThreadID: "omt_other",
+			SenderID: "ou_colleague", Content: "话题里聊别的",
+		})
+		// 主聊天流里的同事发言才算插队
 		gw.HandleMessage(context.Background(), bot, MessageEvent{
 			MessageID: "om_chatter_main", ChatID: "oc_grp", ChatType: "group",
 			SenderID: "ou_colleague", Content: "顺便问下下午开会吗",
-		})
-		// 同一话题里的插话才算插队
-		gw.HandleMessage(context.Background(), bot, MessageEvent{
-			MessageID: "om_chatter_thread", ChatID: "oc_grp", ChatType: "group", RootID: "om_q2", ThreadID: "omt_q2",
-			SenderID: "ou_colleague", Content: "我也在看这个",
 		})
 		gw.OnExecFinished("self/d_oc_grp", "x_1", "done", "已查明原因")
 		if len(fc.patched) != 1 || fc.patched[0].target != "om_reply_1" || !strings.Contains(fc.patched[0].cardJSON, "已查明原因") {
@@ -691,51 +701,59 @@ func TestGatewayOnExecFinishedInPlaceVsInterleaved(t *testing.T) {
 		if len(fc.sent) != 1 {
 			t.Fatalf("expected no duplicate result card at bottom, got %+v", fc.sent)
 		}
-		if len(fc.repliedTexts) != 1 || fc.repliedTexts[0].target != "om_reply_1" || !fc.repliedTexts[0].inThread || fc.repliedTexts[0].text == "" {
-			t.Fatalf("expected in-thread lightweight quote notice replying to progress card, got %+v", fc.repliedTexts)
+		if len(fc.repliedTexts) != 1 || fc.repliedTexts[0].target != "om_reply_1" || fc.repliedTexts[0].inThread || fc.repliedTexts[0].text == "" {
+			t.Fatalf("expected main-stream lightweight quote notice replying to progress card, got %+v", fc.repliedTexts)
 		}
 	})
 
-	// 2b. 群聊主流闲聊不会打断话题内的进度卡，也允许两个不同话题共用同一个群聊绑定且各自回在自己的话题里
-	t.Run("group replies stay in triggering topic without splitting binding", func(t *testing.T) {
+	// 2b. 用户在飞书话题内发言时，回复留在原话题内且不拆分群聊绑定；主聊天流闲聊不打断话题内进度卡，同话题插话才触发话题内提醒
+	t.Run("group thread messages stay in original topic without splitting binding", func(t *testing.T) {
 		fc := &fakeClient{threadMsgs: []FetchedMessage{{MessageID: "om_reply_1"}}}
 		fh := newFakeHost()
 		gw := NewGateway(t.TempDir(), fc, fh)
 		gw.Reload(Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
 
 		gw.HandleMessage(context.Background(), bot, MessageEvent{
-			MessageID: "om_topic_a", ChatID: "oc_shared_grp", ChatType: "group",
+			MessageID: "om_topic_a", ChatID: "oc_shared_grp", ChatType: "group", RootID: "om_root_a", ThreadID: "omt_a",
 			SenderID: "ou_owner", Content: "@Works Triage 看下问题 A", Mentions: []MessageMention{{Name: "Works Triage"}},
 		})
-		// 主流里别的同事发言不打断话题 A
+		// 主聊天流普通发言（以及主聊天流对根消息的普通引用）都不打断话题 A
 		gw.HandleMessage(context.Background(), bot, MessageEvent{
-			MessageID: "om_main_noise", ChatID: "oc_shared_grp", ChatType: "group",
+			MessageID: "om_main_noise", ChatID: "oc_shared_grp", ChatType: "group", RootID: "om_root_a",
 			SenderID: "ou_colleague", Content: "中午吃什么",
 		})
 		gw.OnExecFinished("self/d_oc_shared_grp", "x_1", "done", "A 结论")
 		if len(fc.repliedTexts) != 0 {
 			t.Fatalf("main stream chatter must not interleave topic reply, got notices=%+v", fc.repliedTexts)
 		}
-		// 第二个话题共用同一个群绑定，但卡片回在 om_topic_b 话题里
+		// 第二个话题（以及主聊天流发言）共用同一个群绑定，且各自回到发起位置
 		fh.mu.Lock()
 		fh.nextExecID = "x_2"
 		fh.mu.Unlock()
 		gw.HandleMessage(context.Background(), bot, MessageEvent{
-			MessageID: "om_topic_b", ChatID: "oc_shared_grp", ChatType: "group",
+			MessageID: "om_topic_b", ChatID: "oc_shared_grp", ChatType: "group", RootID: "om_root_b", ThreadID: "omt_b",
 			SenderID: "ou_owner", Content: "@Works Triage 看下问题 B", Mentions: []MessageMention{{Name: "Works Triage"}},
 		})
+		gw.HandleMessage(context.Background(), bot, MessageEvent{
+			MessageID: "om_topic_b_chatter", ChatID: "oc_shared_grp", ChatType: "group", RootID: "om_root_b", ThreadID: "omt_b",
+			SenderID: "ou_colleague", Content: "补充一点上下文",
+		})
+		gw.OnExecFinished("self/d_oc_shared_grp", "x_2", "done", "B 结论")
 		if len(fh.bindings) != 1 {
 			t.Fatalf("expected one shared group binding across topics, got %d (%+v)", len(fh.bindings), fh.bindings)
 		}
 		if len(fc.sent) != 2 || !fc.sent[0].inThread || fc.sent[0].target != "om_topic_a" || !fc.sent[1].inThread || fc.sent[1].target != "om_topic_b" {
-			t.Fatalf("expected each group message to reply in its own topic, sent=%+v", fc.sent)
+			t.Fatalf("expected thread messages to reply in their own topics, sent=%+v", fc.sent)
+		}
+		if len(fc.repliedTexts) != 1 || fc.repliedTexts[0].target != "om_reply_2" || !fc.repliedTexts[0].inThread {
+			t.Fatalf("expected in-thread quote notice when same topic interleaved, notices=%+v", fc.repliedTexts)
 		}
 	})
 
-	// 3. 本地未收到插队事件，但远端话题最新消息已不是进度卡：兜底识别插队，原地更新原卡 + 话题底部发轻量引用提醒
+	// 3. 本地未收到插队事件，但远端最新消息已不是进度卡：兜底识别插队，原地更新原卡 + 底部发轻量引用提醒
 	t.Run("in place with quote notice when remote latest message differs", func(t *testing.T) {
 		fc := &fakeClient{
-			threadMsgs: []FetchedMessage{{MessageID: "om_newer_msg"}},
+			recentMsgs: []FetchedMessage{{MessageID: "om_newer_msg"}},
 		}
 		fh := newFakeHost()
 		gw := NewGateway(t.TempDir(), fc, fh)
@@ -752,8 +770,8 @@ func TestGatewayOnExecFinishedInPlaceVsInterleaved(t *testing.T) {
 		if len(fc.sent) != 1 {
 			t.Fatalf("expected no new result card when remote latest message differs, got %+v", fc.sent)
 		}
-		if len(fc.repliedTexts) != 1 || fc.repliedTexts[0].target != "om_reply_1" {
-			t.Fatalf("expected lightweight quote notice when remote latest message differs, got %+v", fc.repliedTexts)
+		if len(fc.repliedTexts) != 1 || fc.repliedTexts[0].target != "om_reply_1" || fc.repliedTexts[0].inThread {
+			t.Fatalf("expected main-stream lightweight quote notice when remote latest message differs, got %+v", fc.repliedTexts)
 		}
 	})
 
@@ -924,6 +942,38 @@ func TestGatewayOnExecFinishedInPlaceVsInterleaved(t *testing.T) {
 		}
 	})
 
+	// 8b. 群聊主聊天流重试继续发在主聊天流（不变成话题）
+	t.Run("group main stream retry stays outside thread", func(t *testing.T) {
+		fc := &fakeClient{
+			recentMsgs: []FetchedMessage{{MessageID: "om_reply_2"}},
+		}
+		fh := newFakeHost()
+		gw := NewGateway(t.TempDir(), fc, fh)
+		gw.Reload(Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
+
+		gw.HandleMessage(context.Background(), bot, MessageEvent{
+			MessageID: "om_m1", ChatID: "oc_grp_m", ChatType: "group",
+			SenderID: "ou_owner", Content: "@Works Triage 主流查一下", Mentions: []MessageMention{{Name: "Works Triage"}},
+		})
+		gw.OnExecFinished("self/d_oc_grp_m", "x_1", "failed", "临时出错")
+		now := time.Now()
+		fh.mu.Lock()
+		fh.execSnaps["x_retry"] = ExecSnap{ID: "x_retry", Discussion: "self/d_oc_grp_m", Agent: "antigravity", Workspace: "Works/main", State: "running", StartedAt: &now}
+		fh.mu.Unlock()
+
+		retryVal, _ := json.Marshal(map[string]string{"action": "exec_retry", "botId": bot.ID, "execId": "x_1"})
+		gw.HandleCardAction(context.Background(), bot, CardActionEvent{
+			EventID: "ev_retry_main", OperatorID: "ou_owner", ChatID: "oc_grp_m", MessageID: "om_reply_1", ActionValue: string(retryVal),
+		})
+		gw.OnExecFinished("self/d_oc_grp_m", "x_retry", "done", "主流重试完成")
+		if fc.threadCalls != 0 {
+			t.Fatalf("main stream retry must not query thread messages, threadCalls=%d", fc.threadCalls)
+		}
+		if len(fc.sent) != 2 || fc.sent[1].inThread || fc.sent[1].target != "om_m1" {
+			t.Fatalf("expected main-stream retry card outside thread replying to om_m1, sent=%+v", fc.sent)
+		}
+	})
+
 	// 9. 空正文手动停止时若 PatchCard 失败，降级发送新结果卡，不留僵尸停止按钮
 	t.Run("manual stop patch failure falls back to new card", func(t *testing.T) {
 		fc := &fakeClient{patchErr: errors.New("patch timeout")}
@@ -953,11 +1003,11 @@ func TestGatewayOnExecFinishedInPlaceVsInterleaved(t *testing.T) {
 			SenderID: "ou_owner", Content: "@Works Triage 查一下", Mentions: []MessageMention{{Name: "Works Triage"}},
 		})
 		gw.HandleMessage(context.Background(), bot, MessageEvent{
-			MessageID: "om_chatter10", ChatID: "oc_grp10", ChatType: "group", RootID: "om_q10", ThreadID: "omt_q10",
+			MessageID: "om_chatter10", ChatID: "oc_grp10", ChatType: "group",
 			SenderID: "ou_colleague", Content: "插一句话",
 		})
 		gw.OnExecFinished("self/d_oc_grp10", "x_1", "interrupted", "执行中断")
-		if len(fc.repliedTexts) != 1 || fc.repliedTexts[0].text != tr("Execution failed — tap the quote above for details")+" — 查一下" {
+		if len(fc.repliedTexts) != 1 || fc.repliedTexts[0].inThread || fc.repliedTexts[0].text != tr("Execution failed — tap the quote above for details")+" — 查一下" {
 			t.Fatalf("expected failure quote notice for interrupted outcome, got %+v", fc.repliedTexts)
 		}
 	})
@@ -2114,8 +2164,8 @@ func TestGatewayRoleMentionAndContext(t *testing.T) {
 	}
 }
 
-// 群里两个角色并行时，审批卡落在发起审批的那个 worker 自己那一轮的话题里，不串到别的角色的话题。
-func TestGatewayPermissionCardFollowsWorkerTopic(t *testing.T) {
+// 群里两个角色并行时，审批卡和提问卡各自跟随发起那一轮的位置：主聊天流发在主聊天流，话题内发在原话题，互不串位。
+func TestGatewayPermissionAndQuestionFollowWorkerLocation(t *testing.T) {
 	bot := NormalizeBot(BotConfig{
 		ID: "lbot_p", Name: "Works Triage", Profile: "bot-a", Enabled: true,
 		WorkspaceID: "w_works", Agent: "antigravity", PermissionMode: PermAsk, TriggerPolicy: TriggerSelf,
@@ -2125,31 +2175,47 @@ func TestGatewayPermissionCardFollowsWorkerTopic(t *testing.T) {
 	gw := NewGateway(t.TempDir(), fc, fh)
 	gw.Reload(Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
 
+	// A 发起在群主聊天流
 	gw.HandleMessage(context.Background(), bot, MessageEvent{
 		MessageID: "om_a", ChatID: "oc_par", ChatType: "group",
 		SenderID: "ou_owner", Content: "@Works Triage A", Mentions: []MessageMention{{Name: "Works Triage"}},
 	})
+	// B 发起在飞书话题 omt_b 内
 	fh.mu.Lock()
 	fh.nextExecID = "x_2"
 	fh.mu.Unlock()
 	gw.HandleMessage(context.Background(), bot, MessageEvent{
-		MessageID: "om_b", ChatID: "oc_par", ChatType: "group",
+		MessageID: "om_b", ChatID: "oc_par", ChatType: "group", RootID: "om_root_b", ThreadID: "omt_b",
 		SenderID: "ou_owner", Content: "@Works Triage B", Mentions: []MessageMention{{Name: "Works Triage"}},
 	})
 	b, _ := fh.ActiveBinding(bot.ID, "oc_par")
 	fh.mu.Lock()
+	fh.termBinding["t_a"] = b
 	fh.termBinding["t_b"] = b
-	fh.termExec = map[string]string{"t_b": "x_2"}
+	fh.termExec = map[string]string{"t_a": "x_1", "t_b": "x_2"}
 	fh.mu.Unlock()
-	sentBefore := len(fc.sent)
-	if !gw.WatchPermission(PermNotice{ID: "perm_b", TerminalID: "t_b", Agent: "antigravity", Tool: "run_command", Summary: "rm x"}) {
-		t.Fatal("expected permission card to be sent")
+
+	// A 的审批卡和提问卡都留在主聊天流（inThread=false）
+	if !gw.WatchPermission(PermNotice{ID: "perm_a", TerminalID: "t_a", Agent: "antigravity", Tool: "run_command", Summary: "rm a"}) {
+		t.Fatal("expected permission card for A")
 	}
-	if len(fc.sent) != sentBefore+1 {
-		t.Fatalf("expected one permission card, sent=%+v", fc.sent[sentBefore:])
+	if last := fc.sent[len(fc.sent)-1]; last.inThread || last.target != "om_a" {
+		t.Fatalf("permission card for main-stream round should stay outside thread of om_a, got %+v", last)
 	}
-	last := fc.sent[len(fc.sent)-1]
-	if !last.inThread || last.target != "om_b" {
-		t.Fatalf("permission card should reply in topic of om_b, got %+v", last)
+	gw.OnQuestion(b.DiscussionKey, "x_1", "q_a", "antigravity", "主聊天流提问", []string{"是", "否"}, false)
+	if last := fc.sent[len(fc.sent)-1]; last.inThread || last.target != "om_a" {
+		t.Fatalf("question card for main-stream round should stay outside thread of om_a, got %+v", last)
+	}
+
+	// B 的审批卡和提问卡都留在话题 omt_b 内（inThread=true）
+	if !gw.WatchPermission(PermNotice{ID: "perm_b", TerminalID: "t_b", Agent: "antigravity", Tool: "run_command", Summary: "rm b"}) {
+		t.Fatal("expected permission card for B")
+	}
+	if last := fc.sent[len(fc.sent)-1]; !last.inThread || last.target != "om_b" {
+		t.Fatalf("permission card for thread round should reply in topic of om_b, got %+v", last)
+	}
+	gw.OnQuestion(b.DiscussionKey, "x_2", "q_b", "antigravity", "话题内提问", []string{"是", "否"}, false)
+	if last := fc.sent[len(fc.sent)-1]; !last.inThread || last.target != "om_b" {
+		t.Fatalf("question card for thread round should reply in topic of om_b, got %+v", last)
 	}
 }

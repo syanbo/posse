@@ -913,14 +913,14 @@ func (h larkHost) BindingByDiscussion(discKey string) (store.LarkBinding, error)
 	return h.d.store.LarkBindingByDiscussion(discKey)
 }
 
-// SyncTarget 决定一轮执行的结果或提问回写到哪个飞书会话，返回目标绑定和应引用回复的飞书消息：
+// SyncTarget 决定一轮执行的结果或提问回写到哪个飞书会话，返回目标绑定、应引用回复的飞书消息与原话题 ID：
 // 飞书发起的轮次（自己有执行卡，或重试链上的原轮次、同一条飞书消息的其他目标有执行卡）回到发起它的那个会话；
 // 单聊绑定双向全同步，其余轮次也回写；群聊里桌面发起的轮次和成员之间互相 @ 的中间轮次不回写，
 // 只有提问（followRoot）按链根找回飞书发起的那一轮，好让主人在飞书里回答。
-func (h larkHost) SyncTarget(discKey, execID string, followRoot bool) (store.LarkBinding, string, bool) {
+func (h larkHost) SyncTarget(discKey, execID string, followRoot bool) (store.LarkBinding, string, string, bool) {
 	bindings, err := h.d.store.LarkBindingsByDiscussion(discKey)
 	if err != nil || len(bindings) == 0 {
-		return store.LarkBinding{}, "", false
+		return store.LarkBinding{}, "", "", false
 	}
 	var execs []store.Execution
 	execsLoaded := false
@@ -936,7 +936,7 @@ func (h larkHost) SyncTarget(discKey, execID string, followRoot bool) (store.Lar
 		if c, cerr := h.d.store.LarkCard("exec", id); cerr == nil {
 			for _, b := range bindings {
 				if b.BotID == c.BotID && b.ChatID == c.ChatID {
-					return b, c.ReplyTo, true
+					return b, c.ReplyTo, c.ThreadID, true
 				}
 			}
 		}
@@ -962,10 +962,10 @@ func (h larkHost) SyncTarget(discKey, execID string, followRoot bool) (store.Lar
 	}
 	for _, b := range bindings {
 		if b.ChatType == "p2p" {
-			return b, "", true
+			return b, "", "", true
 		}
 	}
-	return store.LarkBinding{}, "", false
+	return store.LarkBinding{}, "", "", false
 }
 
 func (h larkHost) BindingByTerminal(termID string) (store.LarkBinding, bool) {

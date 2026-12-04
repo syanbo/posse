@@ -60,8 +60,8 @@ type Host interface {
 	EnsureDiscussion(bot BotConfig, chatID, chatType, titleHint string) (store.LarkBinding, error)
 	ActiveBinding(botID, chatID string) (store.LarkBinding, error)
 	BindingByDiscussion(discKey string) (store.LarkBinding, error)
-	// SyncTarget 决定一轮执行的结果/提问回写到哪个飞书会话（不该回写时 ok=false），replyTo 是应引用回复的飞书消息。
-	SyncTarget(discKey, execID string, followRoot bool) (binding store.LarkBinding, replyTo string, ok bool)
+	// SyncTarget 决定一轮执行的结果/提问回写到哪个飞书会话（不该回写时 ok=false），replyTo 是应引用回复的飞书消息，threadID 是原消息所在话题 ID（主聊天流为空）。
+	SyncTarget(discKey, execID string, followRoot bool) (binding store.LarkBinding, replyTo, threadID string, ok bool)
 	BindingByTerminal(termID string) (store.LarkBinding, bool)
 	SwitchAgent(binding store.LarkBinding, agentName, model string) (store.LarkBinding, error)
 	SwitchWorkspace(binding store.LarkBinding, query string) (store.LarkBinding, error)
@@ -573,8 +573,8 @@ func (g *Gateway) handleMessage(ctx context.Context, bot BotConfig, ev MessageEv
 		return
 	}
 
-	// 群聊里机器人的进度、提问、结果都回在触发消息的话题里，不刷主聊天流
-	inThread := ev.ChatType == "group"
+	// 默认直接引用回复在主聊天流；仅用户自己在飞书话题内发言时才回复在原话题里
+	inThread := topic != ""
 	body := stripLeadingMentions(ev.Content, ev.Mentions, bot.Name, ident.BotAppName)
 	isOwner := owner != "" && ev.SenderID == owner
 
@@ -771,16 +771,6 @@ func (g *Gateway) startExecCard(ctx context.Context, bot BotConfig, binding stor
 		}
 		cardMsgID = sentID
 	}
-	_ = g.host.SaveCard(store.LarkCard{
-		Kind:          "exec",
-		RefID:         t.execID,
-		BotID:         bot.ID,
-		ChatID:        t.chatID,
-		ReplyTo:       t.replyTo,
-		CardMsgID:     cardMsgID,
-		DiscussionKey: binding.DiscussionKey,
-		Status:        "active",
-	})
 	rootID := t.rootID
 	if rootID == "" && sentInThread {
 		rootID = t.replyTo
@@ -790,6 +780,17 @@ func (g *Gateway) startExecCard(ctx context.Context, bot BotConfig, binding stor
 		cardTopic = ""
 		rootID = ""
 	}
+	_ = g.host.SaveCard(store.LarkCard{
+		Kind:          "exec",
+		RefID:         t.execID,
+		BotID:         bot.ID,
+		ChatID:        t.chatID,
+		ReplyTo:       t.replyTo,
+		ThreadID:      cardTopic,
+		CardMsgID:     cardMsgID,
+		DiscussionKey: binding.DiscussionKey,
+		Status:        "active",
+	})
 	g.mu.Lock()
 	g.markChatInterleavedLocked(t.chatID, cardTopic, rootID, t.execID)
 	if t.brief != "" {
@@ -818,19 +819,13 @@ func (g *Gateway) startExecCard(ctx context.Context, bot BotConfig, binding stor
 	g.mu.Unlock()
 }
 
-// topicOf 是群聊消息所在的飞书话题：已在话题里就用它，否则机器人回复会以这条消息为根新开话题。
-// 话题只决定回复落在哪里和插队判断，不再划分会话；单聊没有话题。
+// topicOf 返回群聊消息所在的飞书话题 ID（omt_...）；主聊天流发言（含普通引用回复）和单聊均返回空。
+// 话题只决定回复落在哪里和插队判断，不划分会话。
 func topicOf(ev MessageEvent) string {
 	if ev.ChatType != "group" {
 		return ""
 	}
-	if ev.ThreadID != "" {
-		return ev.ThreadID
-	}
-	if ev.RootID != "" {
-		return ev.RootID
-	}
-	return ev.MsgID()
+	return strings.TrimSpace(ev.ThreadID)
 }
 
 func (g *Gateway) refreshBotIdentity(ctx context.Context, r *botRunner, force bool) BotIdentity {
@@ -1486,17 +1481,32 @@ func (g *Gateway) HandleCardAction(ctx context.Context, bot BotConfig, ev CardAc
 		if !isOwner {
 			return
 		}
-		origReplyTo := ""
+		origReplyTo, topic := "", ""
 		if prevCard, err := g.host.GetCard("exec", val["execId"]); err == nil {
 			origReplyTo = prevCard.ReplyTo
+			topic = prevCard.ThreadID
+		}
+		if origReplyTo == "" || topic == "" {
+			if prevCard, err := g.host.GetCard("result", val["execId"]); err == nil {
+				if origReplyTo == "" {
+					origReplyTo = prevCard.ReplyTo
+				}
+				if topic == "" {
+					topic = prevCard.ThreadID
+				}
+			}
 		}
 		if newID, err := g.host.RetryExecution(val["execId"]); err == nil && newID != "" && ev.MessageID != "" {
 			if snap, ok := g.host.ExecutionSnapshot(newID); ok {
 				effBot, _ := bot.EffectiveForChat(ev.ChatID)
-				inThread := false
+				isGroup := true
 				if binding, berr := g.host.BindingByDiscussion(snap.Discussion); berr == nil {
-					inThread = binding.ChatType == "group"
+					isGroup = binding.ChatType == "group"
 					effBot, _ = bot.EffectiveForChat(binding.ChatID)
+				}
+				inThread := isGroup && topic != ""
+				if !inThread {
+					topic = ""
 				}
 				prevExecID := g.queuedBehindExecID(snap.Discussion, newID)
 				agentLabel := FormatModelLabel(snap.Agent, snap.Model, snap.Effort)
@@ -1508,10 +1518,6 @@ func (g *Gateway) HandleCardAction(ctx context.Context, bot BotConfig, ev CardAc
 				replyTarget := origReplyTo
 				if replyTarget == "" {
 					replyTarget = ev.MessageID
-				}
-				topic := ""
-				if inThread {
-					topic = replyTarget
 				}
 				if replyTarget != "" {
 					cardMsgID, sendErr = g.client.ReplyCard(ctx, bot.Profile, replyTarget, inThread, cardJSON)
@@ -1527,10 +1533,14 @@ func (g *Gateway) HandleCardAction(ctx context.Context, bot BotConfig, ev CardAc
 					log.Printf("lark bot %s: send retry progress card: %v", bot.Name, sendErr)
 					return
 				}
-				g.markChatInterleaved(ev.ChatID, topic, topic, newID)
+				rootID := ""
+				if inThread {
+					rootID = replyTarget
+				}
+				g.markChatInterleaved(ev.ChatID, topic, rootID, newID)
 				_ = g.host.SaveCard(store.LarkCard{
 					Kind: "exec", RefID: newID, BotID: bot.ID, ChatID: ev.ChatID,
-					ReplyTo: origReplyTo, CardMsgID: cardMsgID, DiscussionKey: snap.Discussion, Status: "active",
+					ReplyTo: origReplyTo, ThreadID: topic, CardMsgID: cardMsgID, DiscussionKey: snap.Discussion, Status: "active",
 				})
 				g.mu.Lock()
 				retryBrief := ""
@@ -1542,7 +1552,7 @@ func (g *Gateway) HandleCardAction(ctx context.Context, bot BotConfig, ev CardAc
 				}
 				g.activeCards[newID] = &activeCard{
 					botID: bot.ID, profile: bot.Profile, botName: retryName,
-					execID: newID, chatID: ev.ChatID, topic: topic, rootID: topic,
+					execID: newID, chatID: ev.ChatID, topic: topic, rootID: rootID,
 					replyTo: origReplyTo, inThread: inThread, cardMsgID: cardMsgID,
 					promptBrief: retryBrief, lastJSON: cardJSON,
 				}
@@ -1771,7 +1781,7 @@ func isActiveExecState(st string) bool {
 
 // OnExecFinished 在讨论执行结束时刷新对应飞书卡片（或发送新卡片以实现桌面/手机→飞书反向同步）。
 func (g *Gateway) OnExecFinished(discKey, execID, outcome, body string) {
-	binding, syncReplyTo, ok := g.host.SyncTarget(discKey, execID, false)
+	binding, syncReplyTo, syncThreadID, ok := g.host.SyncTarget(discKey, execID, false)
 	if !ok {
 		return
 	}
@@ -1819,24 +1829,30 @@ func (g *Gateway) OnExecFinished(discKey, execID, outcome, body string) {
 		g.mu.Unlock()
 	}()
 
-	var progressMsgID, replyTo, topic string
-	inThread := binding.ChatType == "group"
+	var progressMsgID, replyTo, topic, rootID string
+	inThread := false
 	if ac != nil {
 		progressMsgID = ac.cardMsgID
 		replyTo = ac.replyTo
 		inThread = ac.inThread
 		topic = ac.topic
+		rootID = ac.rootID
 	} else if stored, err := g.host.GetCard("exec", execID); err == nil {
 		progressMsgID = stored.CardMsgID
 		replyTo = stored.ReplyTo
+		topic = stored.ThreadID
+		inThread = binding.ChatType == "group" && topic != ""
+	} else if binding.ChatType == "group" && syncThreadID != "" {
+		topic = syncThreadID
+		inThread = true
 	}
 	if replyTo == "" {
 		// 同一条飞书消息 @ 了多位成员、或重试出来的轮次没有自己的进度卡时，引用回复发起的那条飞书消息
 		replyTo = syncReplyTo
 	}
-	if inThread && topic == "" {
-		// 重启后没有内存里的卡片记录时，话题按触发消息找（话题内回复会落到同一话题）
-		topic = replyTo
+	if !inThread {
+		topic = ""
+		rootID = ""
 	}
 
 	// patchProgress 在单卡锁下先关闭后续进度轮询并等待在途进度补丁结束，再执行最终 PatchCard。
@@ -1858,7 +1874,7 @@ func (g *Gateway) OnExecFinished(discKey, execID, outcome, body string) {
 		if err := patchProgress(cardJSON, 10*time.Second); err == nil {
 			if err := g.host.SaveCard(store.LarkCard{
 				Kind: "result", RefID: execID, BotID: bot.ID, ChatID: binding.ChatID,
-				ReplyTo: replyTo, CardMsgID: progressMsgID, DiscussionKey: discKey, Status: outcome,
+				ReplyTo: replyTo, ThreadID: topic, CardMsgID: progressMsgID, DiscussionKey: discKey, Status: outcome,
 			}); err != nil {
 				log.Printf("lark bot %s: save stopped result card: %v", bot.Name, err)
 			}
@@ -1876,7 +1892,7 @@ func (g *Gateway) OnExecFinished(discKey, execID, outcome, body string) {
 		if err := patchProgress(cardJSON, 10*time.Second); err == nil {
 			if err := g.host.SaveCard(store.LarkCard{
 				Kind: "result", RefID: execID, BotID: bot.ID, ChatID: binding.ChatID,
-				ReplyTo: replyTo, CardMsgID: progressMsgID, DiscussionKey: discKey, Status: outcome,
+				ReplyTo: replyTo, ThreadID: topic, CardMsgID: progressMsgID, DiscussionKey: discKey, Status: outcome,
 			}); err != nil {
 				log.Printf("lark bot %s: save in-place result card: %v", bot.Name, err)
 			}
@@ -1898,11 +1914,12 @@ func (g *Gateway) OnExecFinished(discKey, execID, outcome, body string) {
 				} else if noticeID == "" {
 					log.Printf("lark bot %s: send interleaved reply notice returned empty message_id", bot.Name)
 				} else {
-					sentTopic := ""
+					sentTopic, sentRoot := "", ""
 					if inThread {
 						sentTopic = topic
+						sentRoot = rootID
 					}
-					g.markChatInterleaved(binding.ChatID, sentTopic, "", execID)
+					g.markChatInterleaved(binding.ChatID, sentTopic, sentRoot, execID)
 				}
 			}
 			return
@@ -1927,13 +1944,14 @@ func (g *Gateway) OnExecFinished(discKey, execID, outcome, body string) {
 
 	var resultMsgID string
 	var sendErr error
-	sentTopic := ""
+	sentTopic, sentRoot := "", ""
 	if replyTo != "" {
 		rctx, rcancel := context.WithTimeout(context.Background(), 15*time.Second)
 		resultMsgID, sendErr = g.client.ReplyCard(rctx, bot.Profile, replyTo, inThread, cardJSON)
 		rcancel()
 		if sendErr == nil && inThread {
 			sentTopic = topic
+			sentRoot = rootID
 		}
 		if sendErr != nil {
 			sctx, scancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -1948,10 +1966,10 @@ func (g *Gateway) OnExecFinished(discKey, execID, outcome, body string) {
 	if sendErr != nil {
 		log.Printf("lark bot %s: send result card: %v", bot.Name, sendErr)
 	} else if resultMsgID != "" {
-		g.markChatInterleaved(binding.ChatID, sentTopic, "", execID)
+		g.markChatInterleaved(binding.ChatID, sentTopic, sentRoot, execID)
 		if err := g.host.SaveCard(store.LarkCard{
 			Kind: "result", RefID: execID, BotID: bot.ID, ChatID: binding.ChatID,
-			ReplyTo: replyTo, CardMsgID: resultMsgID, DiscussionKey: discKey, Status: outcome,
+			ReplyTo: replyTo, ThreadID: sentTopic, CardMsgID: resultMsgID, DiscussionKey: discKey, Status: outcome,
 		}); err != nil {
 			log.Printf("lark bot %s: save result card: %v", bot.Name, err)
 		}
@@ -1989,7 +2007,7 @@ func (g *Gateway) OnDesktopUserMessage(discKey, body string) {
 
 // OnQuestion 当讨论里的 worker 发起 `posse task ask` 提问时，在飞书发送选项/表单卡片。
 func (g *Gateway) OnQuestion(discKey, execID, questionID, agentName, question string, choices []string, multi bool) {
-	binding, syncReplyTo, ok := g.host.SyncTarget(discKey, execID, true)
+	binding, syncReplyTo, syncThreadID, ok := g.host.SyncTarget(discKey, execID, true)
 	if !ok {
 		return
 	}
@@ -2008,26 +2026,41 @@ func (g *Gateway) OnQuestion(discKey, execID, questionID, agentName, question st
 	var cardMsgID string
 	sentTopic, sentRoot := "", ""
 	replyTo := syncReplyTo
-	if ec, err := g.host.GetCard("exec", execID); err == nil && ec.ReplyTo != "" {
-		replyTo = ec.ReplyTo
+	topic := syncThreadID
+	rootID := ""
+	haveActive := false
+	inThread := false
+	g.mu.Lock()
+	if ac := g.activeCards[execID]; ac != nil {
+		haveActive = true
+		if ac.replyTo != "" {
+			replyTo = ac.replyTo
+		}
+		inThread = ac.inThread
+		topic = ac.topic
+		rootID = ac.rootID
+	}
+	g.mu.Unlock()
+	if !haveActive {
+		if ec, err := g.host.GetCard("exec", execID); err == nil {
+			if ec.ReplyTo != "" {
+				replyTo = ec.ReplyTo
+			}
+			if ec.ThreadID != "" {
+				topic = ec.ThreadID
+			}
+		}
+		inThread = binding.ChatType == "group" && topic != ""
 	}
 	if replyTo != "" {
 		var err error
-		inThread := binding.ChatType == "group"
 		cardMsgID, err = g.client.ReplyCard(ctx, effBot.Profile, replyTo, inThread, cardJSON)
 		if err == nil && inThread {
-			sentTopic = replyTo
-			sentRoot = replyTo
-			g.mu.Lock()
-			if ac := g.activeCards[execID]; ac != nil {
-				if ac.topic != "" {
-					sentTopic = ac.topic
-				}
-				if ac.rootID != "" {
-					sentRoot = ac.rootID
-				}
+			sentTopic = topic
+			sentRoot = rootID
+			if sentRoot == "" {
+				sentRoot = replyTo
 			}
-			g.mu.Unlock()
 		}
 		if err != nil {
 			cardMsgID, _ = g.client.SendCard(ctx, effBot.Profile, binding.ChatID, cardJSON)
@@ -2041,7 +2074,7 @@ func (g *Gateway) OnQuestion(discKey, execID, questionID, agentName, question st
 	g.markChatInterleaved(binding.ChatID, sentTopic, sentRoot, "")
 	_ = g.host.SaveCard(store.LarkCard{
 		Kind: "question", RefID: questionID, BotID: effBot.ID, ChatID: binding.ChatID,
-		CardMsgID: cardMsgID, DiscussionKey: discKey, Status: "waiting",
+		ReplyTo: replyTo, ThreadID: sentTopic, CardMsgID: cardMsgID, DiscussionKey: discKey, Status: "waiting",
 	})
 	g.mu.Lock()
 	g.qCards[questionID] = questionMem{
@@ -2266,7 +2299,7 @@ func (g *Gateway) WatchPermission(req PermNotice) bool {
 	var cardMsgID string
 	sentTopic, sentRoot := "", ""
 	if binding.ChatType == "group" {
-		// 按发起审批的 worker 找它自己这一轮，多角色并行时审批卡才不会落到别的角色的话题里
+		// 按发起审批的 worker 找它自己这一轮，多角色并行时审批卡才能准确跟随原触发消息（主聊天流或原话题）
 		snap, ok := ExecSnap{}, false
 		if tf, has := g.host.(terminalExecFinder); has {
 			snap, ok = tf.ExecutionForTerminal(req.TerminalID)
@@ -2275,23 +2308,31 @@ func (g *Gateway) WatchPermission(req PermNotice) bool {
 		}
 		if ok && snap.ID != "" {
 			var replyTo string
+			var inThread bool
+			haveActive := false
 			g.mu.Lock()
 			if ac := g.activeCards[snap.ID]; ac != nil {
-				replyTo, sentTopic, sentRoot = ac.replyTo, ac.topic, ac.rootID
+				haveActive = true
+				replyTo, sentTopic, sentRoot, inThread = ac.replyTo, ac.topic, ac.rootID, ac.inThread
 			}
 			g.mu.Unlock()
-			if replyTo == "" {
-				if ec, err := g.host.GetCard("exec", snap.ID); err == nil && ec.ReplyTo != "" {
-					replyTo = ec.ReplyTo
+			if !haveActive {
+				if ec, err := g.host.GetCard("exec", snap.ID); err == nil {
+					if ec.ReplyTo != "" {
+						replyTo = ec.ReplyTo
+					}
+					if ec.ThreadID != "" {
+						sentTopic = ec.ThreadID
+						inThread = true
+					}
 				}
 			}
 			if replyTo != "" {
-				if sentID, rerr := g.client.ReplyCard(ctx, effBot.Profile, replyTo, true, cardJSON); rerr == nil && sentID != "" {
+				if sentID, rerr := g.client.ReplyCard(ctx, effBot.Profile, replyTo, inThread, cardJSON); rerr == nil && sentID != "" {
 					cardMsgID = sentID
-					if sentTopic == "" {
-						sentTopic = replyTo
-					}
-					if sentRoot == "" {
+					if !inThread {
+						sentTopic, sentRoot = "", ""
+					} else if sentRoot == "" {
 						sentRoot = replyTo
 					}
 				}
@@ -2356,6 +2397,9 @@ func (g *Gateway) markChatInterleavedLocked(chatID, topic, rootID, excludeExecID
 			continue
 		}
 		if ac.inThread {
+			if topic == "" {
+				continue
+			}
 			matchID := func(v string) bool {
 				return v != "" && (v == ac.topic || v == ac.rootID || v == ac.replyTo)
 			}

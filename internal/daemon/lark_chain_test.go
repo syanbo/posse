@@ -120,14 +120,14 @@ func TestLarkSyncTargetOnlyFeishuRounds(t *testing.T) {
 	if len(ids) != 2 {
 		t.Fatalf("expected two rounds for @QA @Dev, got %v", ids)
 	}
-	// 只给第一轮登记进度卡，第二轮靠同一条飞书消息找回
-	if err := d.store.SaveLarkCard(store.LarkCard{Kind: "exec", RefID: ids[0], BotID: bot.ID, ChatID: "oc_sync", ReplyTo: "om_src", CardMsgID: "om_card", DiscussionKey: b.DiscussionKey}); err != nil {
+	// 只给第一轮登记进度卡，第二轮靠同一条飞书消息找回（含原话题 ID 透传）
+	if err := d.store.SaveLarkCard(store.LarkCard{Kind: "exec", RefID: ids[0], BotID: bot.ID, ChatID: "oc_sync", ReplyTo: "om_src", ThreadID: "omt_sync", CardMsgID: "om_card", DiscussionKey: b.DiscussionKey}); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range ids {
-		got, replyTo, ok := h.SyncTarget(b.DiscussionKey, id, false)
-		if !ok || got.ChatID != "oc_sync" || replyTo != "om_src" {
-			t.Fatalf("exec %s: sync target %+v replyTo=%q ok=%v", id, got, replyTo, ok)
+		got, replyTo, threadID, ok := h.SyncTarget(b.DiscussionKey, id, false)
+		if !ok || got.ChatID != "oc_sync" || replyTo != "om_src" || threadID != "omt_sync" {
+			t.Fatalf("exec %s: sync target %+v replyTo=%q threadID=%q ok=%v", id, got, replyTo, threadID, ok)
 		}
 	}
 	_, xs, _, err := d.store.PostMessageMulti(store.PostInput{
@@ -137,7 +137,7 @@ func TestLarkSyncTargetOnlyFeishuRounds(t *testing.T) {
 	if err != nil || len(xs) == 0 {
 		t.Fatalf("desktop post: %v", err)
 	}
-	if _, _, ok := h.SyncTarget(b.DiscussionKey, xs[0].ID, false); ok {
+	if _, _, _, ok := h.SyncTarget(b.DiscussionKey, xs[0].ID, false); ok {
 		t.Fatal("desktop round in a group chat must not be synced to Feishu")
 	}
 
@@ -152,7 +152,7 @@ func TestLarkSyncTargetOnlyFeishuRounds(t *testing.T) {
 	if err != nil || len(pxs) == 0 {
 		t.Fatalf("desktop dm post: %v", err)
 	}
-	if got, _, ok := h.SyncTarget(pb.DiscussionKey, pxs[0].ID, false); !ok || got.ChatID != "oc_dm" {
+	if got, _, _, ok := h.SyncTarget(pb.DiscussionKey, pxs[0].ID, false); !ok || got.ChatID != "oc_dm" {
 		t.Fatalf("p2p binding should sync desktop rounds, got %+v ok=%v", got, ok)
 	}
 }

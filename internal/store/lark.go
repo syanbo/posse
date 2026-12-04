@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS lark_cards (
 	bot_id TEXT NOT NULL,
 	chat_id TEXT NOT NULL,
 	reply_to TEXT NOT NULL DEFAULT '',
+	thread_id TEXT NOT NULL DEFAULT '',
 	card_msg_id TEXT NOT NULL,
 	discussion_key TEXT NOT NULL DEFAULT '',
 	status TEXT NOT NULL DEFAULT '',
@@ -73,6 +74,7 @@ type LarkCard struct {
 	BotID         string    `json:"botId"`
 	ChatID        string    `json:"chatId"`
 	ReplyTo       string    `json:"replyTo,omitempty"`
+	ThreadID      string    `json:"threadId,omitempty"`
 	CardMsgID     string    `json:"cardMsgId"`
 	DiscussionKey string    `json:"discussionKey,omitempty"`
 	Status        string    `json:"status,omitempty"`
@@ -178,21 +180,23 @@ func (s *Store) SaveLarkCard(c LarkCard) error {
 		c.UpdatedAt = time.Now()
 	}
 	_, err := s.db.Exec(`
-		INSERT INTO lark_cards(kind, ref_id, bot_id, chat_id, reply_to, card_msg_id, discussion_key, status, updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?)
+		INSERT INTO lark_cards(kind, ref_id, bot_id, chat_id, reply_to, thread_id, card_msg_id, discussion_key, status, updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(kind, ref_id) DO UPDATE SET
+			reply_to=excluded.reply_to,
+			thread_id=excluded.thread_id,
 			card_msg_id=excluded.card_msg_id,
 			status=excluded.status,
 			updated_at=excluded.updated_at`,
-		c.Kind, c.RefID, c.BotID, c.ChatID, c.ReplyTo, c.CardMsgID, c.DiscussionKey, c.Status, ms(c.UpdatedAt))
+		c.Kind, c.RefID, c.BotID, c.ChatID, c.ReplyTo, c.ThreadID, c.CardMsgID, c.DiscussionKey, c.Status, ms(c.UpdatedAt))
 	return err
 }
 
 func (s *Store) LarkCard(kind, refID string) (LarkCard, error) {
 	var c LarkCard
 	var updated int64
-	err := s.db.QueryRow(`SELECT kind, ref_id, bot_id, chat_id, reply_to, card_msg_id, discussion_key, status, updated_at FROM lark_cards WHERE kind=? AND ref_id=?`,
-		kind, refID).Scan(&c.Kind, &c.RefID, &c.BotID, &c.ChatID, &c.ReplyTo, &c.CardMsgID, &c.DiscussionKey, &c.Status, &updated)
+	err := s.db.QueryRow(`SELECT kind, ref_id, bot_id, chat_id, reply_to, thread_id, card_msg_id, discussion_key, status, updated_at FROM lark_cards WHERE kind=? AND ref_id=?`,
+		kind, refID).Scan(&c.Kind, &c.RefID, &c.BotID, &c.ChatID, &c.ReplyTo, &c.ThreadID, &c.CardMsgID, &c.DiscussionKey, &c.Status, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return c, ErrNotFound
 	}
@@ -203,8 +207,8 @@ func (s *Store) LarkCard(kind, refID string) (LarkCard, error) {
 func (s *Store) LarkCardByMessageID(cardMsgID string) (LarkCard, error) {
 	var c LarkCard
 	var updated int64
-	err := s.db.QueryRow(`SELECT kind, ref_id, bot_id, chat_id, reply_to, card_msg_id, discussion_key, status, updated_at FROM lark_cards WHERE card_msg_id=? ORDER BY updated_at DESC LIMIT 1`,
-		cardMsgID).Scan(&c.Kind, &c.RefID, &c.BotID, &c.ChatID, &c.ReplyTo, &c.CardMsgID, &c.DiscussionKey, &c.Status, &updated)
+	err := s.db.QueryRow(`SELECT kind, ref_id, bot_id, chat_id, reply_to, thread_id, card_msg_id, discussion_key, status, updated_at FROM lark_cards WHERE card_msg_id=? ORDER BY updated_at DESC LIMIT 1`,
+		cardMsgID).Scan(&c.Kind, &c.RefID, &c.BotID, &c.ChatID, &c.ReplyTo, &c.ThreadID, &c.CardMsgID, &c.DiscussionKey, &c.Status, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return c, ErrNotFound
 	}
