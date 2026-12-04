@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.68
+
+- 优化侧栏与停靠面板收放动效：左侧模块栏及右侧文件栏、群聊详情栏、技能文件栏统一改用物理弹簧连续收放，顶栏开关按钮与留白无缝联动，滑移期间冻结可见终端的 PTY 尺寸并在落定后一次性提交，彻底消除空洞占位、跳变与终端重排闪烁。
+- 增强状态栏 Git 改动芯片与网页体验：状态栏改动芯片按新增、修改、删除与冲突分色展示；新增网页与本地 HTML 访问历史及空白页快捷筛选，并修复网页标签切换时 Metal 同步事务导致的卡顿。
+- 升级点阵屏保、加载动效与历史性能：屏保点阵时钟新增秒变化动画、更新进度改用主题色点阵，双端小尺寸加载动画统一为六边形流光；优化会话历史索引查询、非阻塞首屏与顶栏进度布局，为横向标签栏左右溢出边缘增加柔和渐隐，并简化侧栏收起态群聊数量样式。
+
+### English
+
+- Upgraded sidebar and docked panel transitions: switched the left sidebar and right docked panels (Files, Group Chat details, and Skill files) to continuous spring animations with smooth titlebar button and inset coupling, deferring PTY resizes during motion to eliminate layout jumps and terminal reflow flicker.
+- Improved Git status chip and built-in Web tabs: color-coded the status-bar Git changes chip by additions, modifications, deletions, and conflicts; added Web and local HTML visit history with blank-tab quick filtering, and fixed Metal transaction stalls when switching Web tabs.
+- Refined screen saver, loading indicators, and history performance: added second-transition animations to the dot-matrix clock, switched update progress to accent dot-matrix indicators, and unified small loading animations across desktop and mobile as a hexagonal shimmer; sped up session history indexing with non-blocking first paint, added soft edge fades to overflowing tab strips, and simplified collapsed sidebar group-chat counts.
+
 ## 0.1.67
 
 - 新增命令行工具一键安装、路径/深链接打开与外部文件临时预览：支持在桌面端一键安装 `posse` CLI，通过本地路径或深链接直接打开项目，并支持经命令行或直接拖入项目标签栏/临时预览顶栏打开外部文件临时预览。
