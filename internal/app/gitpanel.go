@@ -847,7 +847,7 @@ func (a *app) diffView(c *ui.Context, v *filesView, d *fileDoc) {
 			t := c.Theme()
 			bar.Row().Gap(4)
 			bar.Children(func() {
-				btn := ui.ButtonBase(c).Key("revert").Padding(0, 8).Height(sz(20)).Radius(rSmall).Background(t.Surface).Label(L(c).GitRollbackChange())
+				btn := ui.ButtonBase(c.Key("revert")).Padding(0, 8).Height(sz(20)).Radius(rSmall).Background(t.Surface).Label(L(c).GitRollbackChange())
 				btn.Children(func() { ui.Text(c, L(c).GitRollback()).FontSize(fsSmall) })
 				if btn.Clicked() {
 					a.revertHunk(L(c), v, d, act.Index)

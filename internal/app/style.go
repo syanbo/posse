@@ -519,6 +519,8 @@ func buildOneTheme(dark bool, custom *plugin.ResolvedTheme) (*ui.Theme, palette,
 	}
 
 	t.Radius = rControl
+	// 失焦窗口保持主题色：避免多窗（如设备投屏/浮窗）并排时内置控件变灰而自绘侧栏与按钮仍为橙色
+	t.InactiveAccent = t.Accent
 	// 照 Orca：能点的地方是手形指针，拖动中是抓握的手
 	t.PointerCursor = true
 	t.FlatText, t.FontSize, t.FontWeight = !uiSmooth, fsBody, fwBody
