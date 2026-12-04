@@ -210,7 +210,7 @@ func (d *fileDoc) errText(m locales.Messages) string {
 	return d.err
 }
 
-// virtual 报告这个标签页不对应磁盘上的文件（diff、比较、网页、历史会话）：不轮询磁盘，不记进 ui.json。
+// virtual 报告这个标签页不对应磁盘上的文件（diff、比较、网页、历史会话）：不轮询磁盘；其中网页标签另经 filesState.Tabs 持久化。
 func (d *fileDoc) virtual() bool {
 	return d.diff != nil || d.comp != nil || d.log != nil || d.web != nil || d.hist != nil
 }
@@ -292,13 +292,14 @@ type searchRow struct {
 
 // filesView 是一个工作区的文件标签。
 type filesView struct {
-	push     *pushState
-	remote   bool
-	transfer *fileTransfer
-	pollSeq  uint64
-	dirSeq   map[string]uint64
-	wsID     string
-	root     string
+	push       *pushState
+	remote     bool
+	dirsLoaded bool // 目录树是否已触发首次目录读取（仅恢复标签栏时不提前发目录 RPC）
+	transfer   *fileTransfer
+	pollSeq    uint64
+	dirSeq     map[string]uint64
+	wsID       string
+	root       string
 	// realRoot 是 root 解析过软链的路径。工作区是指向仓库子目录的软链时，仓库根目录只能照 git 给的真实路径写，
 	// 文件路径要在两种写法之间换算（realPath、shownPath）
 	realRoot string
@@ -349,9 +350,32 @@ type filesView struct {
 }
 
 // filesFor 返回工作区的文件标签，没有就新建，并恢复上次打开的文件和展开的目录。
+// savedFilesView 仅在工作区存在已加载或 ui.json 持久化的标签时按需恢复内存标签列表，不触发目录树读取。
+func (a *app) savedFilesView(w *workspace) *filesView {
+	if w == nil {
+		return nil
+	}
+	if v := a.files[w.ID]; v != nil && v.root == filepath.Clean(w.Path) {
+		return v
+	}
+	saved := a.state.Files[w.ID]
+	if len(saved.Open) == 0 && len(saved.Tabs) == 0 {
+		return nil
+	}
+	return a.initFilesView(w, false)
+}
+
 func (a *app) filesFor(w *workspace) *filesView {
+	return a.initFilesView(w, true)
+}
+
+func (a *app) initFilesView(w *workspace, loadDirs bool) *filesView {
 	old := a.files[w.ID]
 	if old != nil && old.root == filepath.Clean(w.Path) {
+		if loadDirs && !old.dirsLoaded {
+			old.dirsLoaded = true
+			a.loadDirs(old, old.tree.SetExpanded(old.root, true))
+		}
 		return old
 	}
 	v := &filesView{wsID: w.ID, root: filepath.Clean(w.Path), tree: files.NewTree(w.Path), remote: a.remoteHost()}
@@ -364,7 +388,10 @@ func (a *app) filesFor(w *workspace) *filesView {
 	if old != nil {
 		old.cancelGitReads()
 		a.carryDocs(w, old, v)
-		a.loadDirs(v, v.tree.SetExpanded(v.root, true))
+		if loadDirs {
+			v.dirsLoaded = true
+			a.loadDirs(v, v.tree.SetExpanded(v.root, true))
+		}
 		a.saveFilesState(v)
 		return v
 	}
@@ -375,10 +402,18 @@ func (a *app) filesFor(w *workspace) *filesView {
 		}
 	}
 	v.restoreDocs(saved)
-	if v.cur == nil && len(v.docs) > 0 {
-		v.cur = v.docs[len(v.docs)-1]
+	if v.cur == nil {
+		for i := len(v.docs) - 1; i >= 0; i-- {
+			if !v.docs[i].virtual() {
+				v.cur = v.docs[i]
+				break
+			}
+		}
 	}
-	a.loadDirs(v, v.tree.SetExpanded(v.root, true))
+	if loadDirs {
+		v.dirsLoaded = true
+		a.loadDirs(v, v.tree.SetExpanded(v.root, true))
+	}
 	return v
 }
 
@@ -392,6 +427,16 @@ func (v *filesView) restoreDocs(saved filesState) {
 	byPath := make(map[string]*fileDoc)
 	seen := make(map[string]bool)
 	for _, t := range tabs {
+		if link := persistableWebURL(t.WebURL); link != "" {
+			d := newDormantWebDoc(t.Path, link, t.WebTitle)
+			key := docKey(d)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			v.docs = append(v.docs, d)
+			continue
+		}
 		if t.Path == "" || t.View < 0 {
 			continue
 		}
@@ -562,7 +607,7 @@ func (a *app) leaveFiles(w *workspace) {
 	a.selectKey(w, open[0].ID, true)
 }
 
-// saveFilesState 把打开的文件和展开的目录记进 ui.json。
+// saveFilesState 把打开的文件、网页标签和展开的目录记进 ui.json。
 func (a *app) saveFilesState(v *filesView) {
 	if v == nil {
 		return
@@ -571,19 +616,29 @@ func (a *app) saveFilesState(v *filesView) {
 	if v.tree != nil {
 		st.Expanded = v.tree.Expansions()
 	}
-	hasExtraView := false
+	hasCustomTabs := false
 	seen := make(map[string]bool)
 	for _, d := range v.docs {
-		if !d.virtual() {
+		switch {
+		case d.web != nil:
+			if link := persistableWebURL(d.web.url); link != "" {
+				st.Tabs = append(st.Tabs, fileTabState{
+					Path:     d.path,
+					WebURL:   link,
+					WebTitle: d.web.title,
+				})
+				hasCustomTabs = true
+			}
+		case !d.virtual():
 			st.Tabs = append(st.Tabs, fileTabState{Path: d.path, View: d.viewID})
-			hasExtraView = hasExtraView || d.viewID != 0
+			hasCustomTabs = hasCustomTabs || d.viewID != 0
 			if !seen[d.path] {
 				st.Open = append(st.Open, d.path)
 				seen[d.path] = true
 			}
 		}
 	}
-	if !hasExtraView {
+	if !hasCustomTabs {
 		st.Tabs = nil
 	}
 	if v.cur != nil && !v.cur.virtual() {
@@ -592,7 +647,7 @@ func (a *app) saveFilesState(v *filesView) {
 	if a.state.Files == nil {
 		a.state.Files = map[string]filesState{}
 	}
-	if len(st.Open) == 0 && len(st.Expanded) == 0 {
+	if len(st.Open) == 0 && len(st.Tabs) == 0 && len(st.Expanded) == 0 {
 		delete(a.state.Files, v.wsID)
 	} else {
 		a.state.Files[v.wsID] = st
@@ -1809,6 +1864,18 @@ func (a *app) pruneFiles() {
 			}
 			v.cancelGitReads()
 			delete(a.files, id)
+		}
+	}
+	if len(a.workspaces) > 0 && len(a.state.Files) > 0 {
+		pruned := false
+		for id := range a.state.Files {
+			if a.workspace(id) == nil && a.files[id] == nil {
+				delete(a.state.Files, id)
+				pruned = true
+			}
+		}
+		if pruned {
+			a.saveState()
 		}
 	}
 	for id := range a.openDiscTabs {

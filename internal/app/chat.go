@@ -325,18 +325,10 @@ func (a *app) scratchItem(c *ui.Context) bool {
 		return true
 	}
 
-	open := a.sectionsOpen[w.ProjectID]
-	if open == nil {
-		open = new(bool)
-		*open = true
-		if a.sectionsOpen == nil {
-			a.sectionsOpen = map[string]*bool{}
-		}
-		a.sectionsOpen[w.ProjectID] = open
-	}
+	open := a.sectionOpenPtr(w.ProjectID)
 	sessions := sidebarSessions(w.Terminals)
-	if a.revealSel && a.selected == w.ID && !*open && a.selectedSession(w) != "" {
-		*open = true
+	if a.revealSel && a.selected == w.ID && !*open && !a.keepCollapsedOnReveal() && a.selectedSession(w) != "" {
+		a.setSectionOpen(w.ProjectID, true)
 	}
 	collapsed := !*open
 	selected := a.selected == w.ID && a.activeDiscKey() == "" && (collapsed || a.selectedSession(w) == "")
@@ -377,7 +369,10 @@ func (a *app) scratchItem(c *ui.Context) bool {
 						if len(sessions) > 0 {
 							before := *open
 							navDisclosure(c, open, l.SidebarShowSessions(len(sessions)), l.SidebarHideSessions(len(sessions)))
-							discToggled = *open != before
+							if *open != before {
+								discToggled = true
+								a.setSectionOpen(w.ProjectID, *open)
+							}
 						}
 					})
 				}
@@ -389,12 +384,12 @@ func (a *app) scratchItem(c *ui.Context) bool {
 		if row.Clicked() && !plusClicked && !discToggled {
 			a.focusWorkspaceSurface(w)
 			if len(sessions) > 0 {
-				*open = !*open || !wasSelected
+				a.setSectionOpen(w.ProjectID, !*open || !wasSelected)
 			}
 		}
 		if a.revealSel && selected {
 			row.ScrollIntoView()
-			a.revealSel = false
+			a.revealSel, a.revealKeepWS = false, ""
 		}
 		a.scratchContextMenu(c, row, w)
 		if !a.state.SidebarHidden {

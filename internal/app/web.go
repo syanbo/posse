@@ -28,6 +28,7 @@ import (
 type webDoc struct {
 	id               int // posse web 里的标签编号，窗口进程内不重复
 	view             *mygo.WebView
+	dormant          bool   // 从 ui.json 恢复后尚未挂载 WebView，点开可见时再按需创建并载入
 	url              string // 当前地址
 	title            string
 	addr             string // 地址栏里的文字，编辑中和 url 不同
@@ -78,6 +79,75 @@ type webDoc struct {
 }
 
 var webSeq int
+
+// persistableWebURL 返回适合写入 ui.json 的网址；仅保留可重新打开的 http/https/file 协议，
+// 过滤空白页、about:blank、blob:、data: 等临时地址。
+func persistableWebURL(raw string) string {
+	link := strings.TrimSpace(raw)
+	if link == "" {
+		return ""
+	}
+	u, err := url.Parse(link)
+	if err != nil {
+		return ""
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https":
+		if u.Host == "" {
+			return ""
+		}
+		return link
+	case "file":
+		if u.Path == "" {
+			return ""
+		}
+		return link
+	default:
+		return ""
+	}
+}
+
+// reserveSavedWebIDs 启动读取 ui.json 时预留所有工作区已持久化的 web:<n> 编号，
+// 避免在其他工作区先开新网页时与尚未访问工作区的恢复标签撞号。
+func reserveSavedWebIDs(all map[string]filesState) {
+	for _, st := range all {
+		for _, t := range st.Tabs {
+			if persistableWebURL(t.WebURL) == "" {
+				continue
+			}
+			if id, ok := parseWebDocID(t.Path); ok && id > webSeq {
+				webSeq = id
+			}
+		}
+	}
+}
+
+// parseWebDocID 从 "web:<n>" 解析正整数标签编号。
+func parseWebDocID(path string) (int, bool) {
+	raw, ok := strings.CutPrefix(path, "web:")
+	if !ok {
+		return 0, false
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+// newDormantWebDoc 从 ui.json 恢复一个休眠态网页标签：先不建 WebView，保留原编号与标题。
+func newDormantWebDoc(path, link, title string) *fileDoc {
+	id, ok := parseWebDocID(path)
+	if !ok {
+		webSeq++
+		id = webSeq
+		path = "web:" + strconv.Itoa(id)
+	} else if id > webSeq {
+		webSeq = id
+	}
+	wd := &webDoc{id: id, dormant: true, url: link, addr: link, title: title, pageZoom: 1}
+	return &fileDoc{fileDocument: &fileDocument{path: path, started: true}, web: wd}
+}
 
 func (wd *webDoc) desiredPageZoom() float64 {
 	if wd == nil || wd.pageZoom <= 0 {
@@ -161,6 +231,32 @@ func (a *app) openWebTabFrom(w *workspace, link, sourceKey string, focus bool) (
 	v := a.showFiles(w)
 	webSeq++
 	wd := &webDoc{id: webSeq, url: link, addr: link, loading: link != "", pageZoom: 1}
+	d := &fileDoc{fileDocument: &fileDocument{path: "web:" + strconv.Itoa(webSeq), started: true}, web: wd, focus: focus, returnKey: prev}
+	if focus && w != nil && w.ID == a.selected {
+		a.blurVisibleWebView(w, docKey(d))
+	}
+	v.insertDoc(d)
+	_ = a.mountWebView(w, d, false)
+	if persistableWebURL(link) != "" {
+		a.saveFilesState(v)
+	}
+	return wd, d
+}
+
+// mountWebView 为新建或从 ui.json 恢复的休眠网页标签挂载 WKWebView 并开始载入当前网址。
+// immediate 为真时（如 CLI 唤醒后台休眠标签）立即发起载入，不等待首帧布局。
+func (a *app) mountWebView(w *workspace, d *fileDoc, immediate bool) error {
+	if d == nil || d.web == nil {
+		return nil
+	}
+	wd := d.web
+	if wd.view != nil && !wd.view.IsDestroyed() {
+		wd.dormant = false
+		return nil
+	}
+	wd.dormant = false
+	link := wd.url
+	wd.loading = link != ""
 	var fallback *time.Timer
 	wd.onClose = func() {
 		if fallback != nil {
@@ -173,14 +269,10 @@ func (a *app) openWebTabFrom(w *workspace, link, sourceKey string, focus bool) (
 		}
 		a.closePopupsFor(wd)
 	}
-	d := &fileDoc{fileDocument: &fileDocument{path: "web:" + strconv.Itoa(webSeq), started: true}, web: wd, focus: focus, returnKey: prev}
-	if focus && w != nil && w.ID == a.selected {
-		a.blurVisibleWebView(w, docKey(d))
-	}
-	v.insertDoc(d)
 	if a.win == nil {
 		d.kind, d.errMsg = docError, locales.Messages.WebUnavailable
-		return wd, d
+		wd.loading = false
+		return fmt.Errorf("web view unavailable")
 	}
 	// posse web 的脚本先注入一次，console 与失败请求从页面脚本运行前就开始记。
 	// 网址在下面挂好事件后再载入：本地文件要经 LoadFile，不能交给 WebViewOptions.URL。
@@ -223,7 +315,8 @@ func (a *app) openWebTabFrom(w *workspace, link, sourceKey string, focus bool) (
 	wv, err := a.win.NewWebView(opts)
 	if err != nil {
 		d.kind, d.err = docError, errtext.Text(err)
-		return wd, d
+		wd.loading = false
+		return err
 	}
 	wd.view = wv
 	p := wv.Page()
@@ -231,6 +324,8 @@ func (a *app) openWebTabFrom(w *workspace, link, sourceKey string, focus bool) (
 	p.OnDidNavigate(func(string) {
 		a.win.Update(func() {
 			// 新页面可能没有 <title>，不留上一页的标题。
+			hadTitle := wd.title != ""
+			prevURL := wd.url
 			wd.hasCommittedOnce = true
 			wd.certRetryOnce = false
 			wd.title, wd.failed, wd.failedCode, wd.crashed = "", "", 0, false
@@ -240,6 +335,10 @@ func (a *app) openWebTabFrom(w *workspace, link, sourceKey string, focus bool) (
 				wd.findMatches, wd.findActive, wd.findLastQuery = 0, 0, ""
 			}
 			a.syncWeb(wd)
+			// 地址未变但标题被新导航清空时同步落盘，避免重开残留上一页标题
+			if hadTitle && wd.title == "" && persistableWebURL(wd.url) == persistableWebURL(prevURL) && persistableWebURL(wd.url) != "" {
+				a.saveWebDocState(wd)
+			}
 		})
 	})
 	p.OnDidFinishLoad(func() {
@@ -278,9 +377,13 @@ func (a *app) openWebTabFrom(w *workspace, link, sourceKey string, focus bool) (
 				wd.failedCode = e.Code
 				wd.progress = 0
 				if e.URL != "" {
+					prev := wd.url
 					wd.url = e.URL
 					if !wd.editing {
 						wd.addr = wd.url
+					}
+					if persistableWebURL(wd.url) != persistableWebURL(prev) {
+						a.saveWebDocState(wd)
 					}
 				}
 				// 主文档发生跨主机/跨端口重定向至本地自签名证书时，回调阶段 wd.url 尚未更新，这里把被拒证书提升为主文档证书。
@@ -294,7 +397,15 @@ func (a *app) openWebTabFrom(w *workspace, link, sourceKey string, focus bool) (
 	p.OnPageTitleUpdated(func(e *mygo.TitleEvent) {
 		e.PreventDefault()
 		title := e.Title
-		a.win.Update(func() { wd.title = title })
+		a.win.Update(func() {
+			if wd.title == title {
+				return
+			}
+			wd.title = title
+			if persistableWebURL(wd.url) != "" {
+				a.saveWebDocState(wd)
+			}
+		})
 	})
 	p.SetPermissionHandler(func(req mygo.PermissionRequest) bool {
 		return a.handleWebPermission(wd, req)
@@ -314,7 +425,10 @@ func (a *app) openWebTabFrom(w *workspace, link, sourceKey string, focus bool) (
 		})
 	})
 	// 区分普通新标签链接与 OAuth 等脚本弹窗：后者弹紧凑原生子窗口保留 window.opener。
-	wsID, openerKey := w.ID, docKey(d)
+	wsID, openerKey := "", docKey(d)
+	if w != nil {
+		wsID = w.ID
+	}
 	p.SetWindowOpenHandler(func(req mygo.WindowOpenRequest) *mygo.WindowOptions {
 		switch classifyWindowOpen(req) {
 		case windowOpenPopup:
@@ -337,7 +451,7 @@ func (a *app) openWebTabFrom(w *workspace, link, sourceKey string, focus bool) (
 		return nil
 	})
 	if link != "" {
-		if w.ID == a.selected {
+		if !immediate && w != nil && w.ID == a.selected {
 			wd.firstURL = link
 			// 遮挡或切走时没有布局，后台的 posse web 仍要能载入。
 			fallback = time.AfterFunc(100*time.Millisecond, func() { a.win.Update(firstLoad) })
@@ -345,7 +459,21 @@ func (a *app) openWebTabFrom(w *workspace, link, sourceKey string, focus bool) (
 			a.loadWeb(wd, link)
 		}
 	}
-	return wd, d
+	return nil
+}
+
+func (a *app) saveWebDocState(wd *webDoc) {
+	if wd == nil {
+		return
+	}
+	for _, v := range a.files {
+		for _, d := range v.docs {
+			if d.web == wd {
+				a.saveFilesState(v)
+				return
+			}
+		}
+	}
 }
 
 // ensureLocalCertHandler 仅在访问环回/局域网（含 http 页调本地 https API）时懒挂证书处理器，避免给普通公网 TLS 增加主线程校验开销。
@@ -417,11 +545,11 @@ func (a *app) trustCertAndReload(wd *webDoc, rc *rejectedCert, clearSub bool) {
 }
 
 // reuseWebTab 在同一工作区内切到指定的网页标签并跳转。focus 跟新开标签的规则一致。
-func (a *app) reuseWebTab(w *workspace, d *fileDoc, link string, focus bool) {
-	a.reuseWebTabFrom(w, d, link, "", focus)
+func (a *app) reuseWebTab(w *workspace, d *fileDoc, link string, focus bool) error {
+	return a.reuseWebTabFrom(w, d, link, "", focus)
 }
 
-func (a *app) reuseWebTabFrom(w *workspace, d *fileDoc, link, sourceKey string, focus bool) {
+func (a *app) reuseWebTabFrom(w *workspace, d *fileDoc, link, sourceKey string, focus bool) error {
 	// 后台 CLI 复用（focus=false 且无显式发起方）且网页位于非焦点分栏格时，仅更新该格内活动标签并加载，不抢走当前焦点格。
 	if !focus && sourceKey == "" && w != nil && d != nil {
 		if st, ok := a.layoutOf(w.ID); ok {
@@ -442,9 +570,17 @@ func (a *app) reuseWebTabFrom(w *workspace, d *fileDoc, link, sourceKey string, 
 						a.setLayout(w.ID, st)
 					}
 				}
-				a.loadWeb(d.web, link)
+				if d.web.dormant {
+					d.web.url, d.web.addr, d.web.title = link, link, ""
+					if err := a.mountWebView(w, d, true); err != nil {
+						return err
+					}
+					a.saveWebDocState(d.web)
+				} else {
+					a.loadWeb(d.web, link)
+				}
 				d.web.used = time.Now()
-				return
+				return nil
 			}
 		}
 	}
@@ -458,17 +594,26 @@ func (a *app) reuseWebTabFrom(w *workspace, d *fileDoc, link, sourceKey string, 
 	v.cur = d
 	d.focus = focus
 	a.rememberTabReturn(w, docKey(d), prev)
-	a.loadWeb(d.web, link)
+	if d.web.dormant {
+		d.web.url, d.web.addr, d.web.title = link, link, ""
+		if err := a.mountWebView(w, d, !focus); err != nil {
+			return err
+		}
+		a.saveWebDocState(d.web)
+	} else {
+		a.loadWeb(d.web, link)
+	}
 	d.web.used = time.Now()
+	return nil
 }
 
 func (a *app) reusableWebTab(w *workspace, id int) *fileDoc {
-	v := a.files[w.ID]
+	v := a.savedFilesView(w)
 	if v == nil {
 		return nil
 	}
 	if id == 0 {
-		if v.cur.isLiveWebTab() {
+		if v.cur.isWebTab() {
 			return v.cur
 		}
 		wd := currentWeb(a.webDocs(w))
@@ -478,7 +623,7 @@ func (a *app) reusableWebTab(w *workspace, id int) *fileDoc {
 		id = wd.id
 	}
 	for _, d := range v.docs {
-		if d.isLiveWebTab() && d.web.id == id {
+		if d.isWebTab() && d.web.id == id {
 			return d
 		}
 	}
@@ -487,6 +632,10 @@ func (a *app) reusableWebTab(w *workspace, id int) *fileDoc {
 
 func (d *fileDoc) isLiveWebTab() bool {
 	return d != nil && d.web != nil && d.web.view != nil && !d.web.view.IsDestroyed()
+}
+
+func (d *fileDoc) isWebTab() bool {
+	return d != nil && d.web != nil && (d.web.dormant || (d.web.view != nil && !d.web.view.IsDestroyed()))
 }
 
 // syncWeb 从 WebKit 读回地址和导航状态。只在主线程调。
@@ -503,27 +652,43 @@ func (a *app) syncWeb(wd *webDoc) {
 		}
 	}
 	// 载入失败时没有提交过页面，WebKit 给的地址是空的，留着原来的
+	urlChanged := false
 	if u := p.URL(); u != "" && wd.failed == "" {
+		urlChanged = persistableWebURL(u) != persistableWebURL(wd.url)
 		wd.url = u
 	}
 	if !wd.editing {
 		wd.addr = wd.url
 	}
+	if urlChanged {
+		a.saveWebDocState(wd)
+	}
 }
 
 // loadWeb 在网页标签里跳到新网址：地址栏回车和 posse web goto 共用。只在主线程调。
 func (a *app) loadWeb(wd *webDoc, link string) {
+	prevURL := wd.url
+	urlChanged := persistableWebURL(link) != persistableWebURL(prevURL)
 	wd.failed, wd.failedCode, wd.crashed, wd.loading = "", 0, false, true
 	wd.failedCert, wd.subCert, wd.certRetryOnce = nil, nil, false
 	wd.progress = 0.08
+	if urlChanged {
+		wd.title = ""
+	}
 	if !wd.editing {
 		wd.addr = link
 	}
 	if wd.firstURL != "" {
 		wd.firstURL, wd.url = link, link
+		if urlChanged {
+			a.saveWebDocState(wd)
+		}
 		return
 	}
 	wd.url = link
+	if urlChanged {
+		a.saveWebDocState(wd)
+	}
 	if wd.view == nil || wd.view.IsDestroyed() {
 		wd.loading, wd.progress = false, 0
 		return

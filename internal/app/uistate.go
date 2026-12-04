@@ -32,6 +32,8 @@ type uiState struct {
 	SidebarWidth         float32                    `json:"sidebarWidth,omitempty"`         // 侧栏的宽度，0 表示默认
 	ProjectMetaHidden    bool                       `json:"projectMetaHidden,omitempty"`    // 侧栏的项目行不显示分支和路径，只留名字
 	SidebarGroup         string                     `json:"sidebarGroup,omitempty"`         // 侧栏的看法：空是按项目，sidebarByStatus 是运行中的会话平铺
+	CollapsedSections    []string                   `json:"collapsedSections,omitempty"`    // 工作台侧栏收起的项目（含草稿项目）ID
+	GroupChatsCollapsed  bool                       `json:"groupChatsCollapsed,omitempty"`  // 工作台侧栏置顶「群聊」分组是否收起
 	TopTiles             []string                   `json:"topTiles,omitempty"`             // 旧版全局页面和固定工作区的混合顺序
 	NavigationOrder      []string                   `json:"navigationOrder,omitempty"`      // 全局导航顺序
 	HostOrder            []string                   `json:"hostOrder,omitempty"`            // 左侧导航栏远端主机的显示顺序（只存在本机 ui.json）
@@ -171,18 +173,20 @@ func cloneAgentLaunch(m map[string]agentLaunchPref) map[string]agentLaunchPref {
 	return out
 }
 
-// filesState 是一个工作区的文件标签，路径都是绝对路径。
+// filesState 是一个工作区的文件和网页标签，文件路径为绝对路径，网页标签以 Path="web:<id>" 加 WebURL 保存。
 type filesState struct {
 	Open        []string       `json:"open,omitempty"`
 	Current     string         `json:"current,omitempty"`
 	Expanded    []string       `json:"expanded,omitempty"`
-	Tabs        []fileTabState `json:"tabs,omitempty"` // 有额外视图时保留每个标签的顺序和身份。
+	Tabs        []fileTabState `json:"tabs,omitempty"` // 有额外视图或网页标签时保留每个标签的顺序和身份。
 	CurrentView int            `json:"currentView,omitempty"`
 }
 
 type fileTabState struct {
-	Path string `json:"path"`
-	View int    `json:"view,omitempty"`
+	Path     string `json:"path"`
+	View     int    `json:"view,omitempty"`
+	WebURL   string `json:"webUrl,omitempty"`
+	WebTitle string `json:"webTitle,omitempty"`
 }
 
 // cloneFilesState 深拷贝，交给写 ui.json 的协程，界面线程接着改原来的不会有数据竞争。
@@ -260,11 +264,15 @@ func migrateCursorUIState(s *uiState) {
 // 晚开始的协程也可能先写完、被早的盖掉。按发起的顺序编号，一次只写一个，比已写的旧就不写。
 var (
 	uiSaveSeq atomic.Uint64
+	uiSaveWG  sync.WaitGroup
 	uiSave    struct {
 		sync.Mutex
 		written map[string]uint64
 	}
 )
+
+// flushUIStateSaves 等待所有已发起的 ui.json 后台落盘完成，供窗口正常退出前收尾。
+func flushUIStateSaves() { uiSaveWG.Wait() }
 
 func saveUIStateSeq(home string, s uiState, seq uint64) error {
 	b, err := json.Marshal(s)

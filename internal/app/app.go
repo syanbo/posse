@@ -255,6 +255,7 @@ type app struct {
 
 	selected       string                // 侧栏选中的工作区 ID
 	revealSel      bool                  // 下一帧把选中项滚进可见区
+	revealKeepWS   string                // 启动恢复滚动的目标工作区：仅对该工作区保留已收起的侧栏分组，不吞掉后续显式跳转
 	activeTerm     map[string]string     // 工作区 ID → 选中的终端 ID
 	resumingSeq    uint64                // 显式唤醒请求序号
 	resumingParked map[string]parkResume // 正在显式唤醒（terminal.resume）的固定休眠会话，绑定请求身份防跨主机残留
@@ -725,6 +726,7 @@ func Run(c *client.Client) error {
 	if stopCtl != nil {
 		stopCtl()
 	}
+	flushUIStateSaves()
 	return err
 }
 
@@ -1139,11 +1141,19 @@ func (a *app) apply(ps []project, ws []workspace) {
 		}
 	}
 	a.prunePanes(time.Now())
-	for _, p := range ps {
-		if a.sectionsOpen[p.ID] == nil {
-			open := true
-			a.sectionsOpen[p.ID] = &open
+	if len(ps) > 0 && len(a.state.CollapsedSections) > 0 {
+		valid := make(map[string]bool, len(ps))
+		for _, p := range ps {
+			valid[p.ID] = true
 		}
+		kept := slices.DeleteFunc(slices.Clone(a.state.CollapsedSections), func(id string) bool { return !valid[id] })
+		if len(kept) != len(a.state.CollapsedSections) {
+			a.state.CollapsedSections = kept
+			a.saveState()
+		}
+	}
+	for _, p := range ps {
+		a.sectionOpenPtr(p.ID)
 	}
 	// 只在选中的工作区被删掉时换到第一个；任务、历史、手机、设置、群聊和尚未建盘的虚拟草稿页不是工作区，要保留
 	if a.selected == chatVirtualID {
@@ -1970,6 +1980,7 @@ func (a *app) saveStateFile() {
 	}
 	s := a.state
 	s.ProjectOrder = slices.Clone(s.ProjectOrder)
+	s.CollapsedSections = slices.Clone(s.CollapsedSections)
 	s.UsageOrder = slices.Clone(s.UsageOrder)
 	s.TopTiles = slices.Clone(s.TopTiles)
 	s.NavigationOrder = slices.Clone(s.NavigationOrder)
@@ -1990,7 +2001,12 @@ func (a *app) saveStateFile() {
 	s.ChatLaunch.agentLaunchPref = s.ChatLaunch.agentLaunchPref.clone()
 	// 编号在这里取：协程开始的先后不等于发起的先后
 	seq := uiSaveSeq.Add(1)
-	go saveUIStateSeq(a.home, s, seq)
+	home := a.home
+	uiSaveWG.Add(1)
+	go func() {
+		defer uiSaveWG.Done()
+		_ = saveUIStateSeq(home, s, seq)
+	}()
 }
 
 func (a *app) setFontSize(size float32) {

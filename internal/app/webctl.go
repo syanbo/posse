@@ -141,9 +141,9 @@ func (a *app) webWorkspace(id string) (*workspace, error) {
 // webDocs 是工作区里的网页标签，按标签栏的顺序。只在主线程调。
 func (a *app) webDocs(w *workspace) []*webDoc {
 	var out []*webDoc
-	if v := a.files[w.ID]; v != nil {
+	if v := a.savedFilesView(w); v != nil {
 		for _, d := range v.docs {
-			if d.isLiveWebTab() {
+			if d.isWebTab() {
 				out = append(out, d.web)
 			}
 		}
@@ -162,25 +162,48 @@ func currentWeb(docs []*webDoc) *webDoc {
 	return cur
 }
 
-// findWeb 按请求找网页标签。只在主线程调。
-func (a *app) findWeb(t webTarget) (*webDoc, error) {
+// findWeb 按请求找网页标签；若命中从 ui.json 恢复的休眠标签，立即挂载其 WebView。只在主线程调。
+func (a *app) findWeb(t webTarget) (*webDoc, bool, error) {
 	w, err := a.webWorkspace(t.Workspace)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	docs := a.webDocs(w)
 	if len(docs) == 0 {
-		return nil, rpc.Errorf(rpc.CodeNotFound, "workspace %s has no web tab; open one with posse web open <url>", w.Label)
+		return nil, false, rpc.Errorf(rpc.CodeNotFound, "workspace %s has no web tab; open one with posse web open <url>", w.Label)
 	}
+	var wd *webDoc
 	if t.Tab == 0 {
-		return currentWeb(docs), nil
-	}
-	for _, wd := range docs {
-		if wd.id == t.Tab {
-			return wd, nil
+		wd = currentWeb(docs)
+	} else {
+		for _, item := range docs {
+			if item.id == t.Tab {
+				wd = item
+				break
+			}
 		}
 	}
-	return nil, missingWebTab(w, t.Tab)
+	if wd == nil {
+		return nil, false, missingWebTab(w, t.Tab)
+	}
+	woke := false
+	if wd.dormant {
+		woke = true
+		if v := a.files[w.ID]; v != nil {
+			for _, d := range v.docs {
+				if d.web == wd {
+					if err := a.mountWebView(w, d, true); err != nil {
+						return nil, false, rpc.Errorf(rpc.CodeInternal, "%s", err)
+					}
+					break
+				}
+			}
+		}
+	}
+	if wd.view == nil || wd.view.IsDestroyed() {
+		return nil, false, rpc.Errorf(rpc.CodeInternal, "web tab %d view unavailable", wd.id)
+	}
+	return wd, woke, nil
 }
 
 func missingWebTab(w *workspace, id int) error {
@@ -219,9 +242,10 @@ func webTargetError(wd *webDoc) error {
 // target 在主线程上找网页标签，交回它的页面供后台调用（Eval、截图会等页面，不能占着主线程）。
 func (a *app) target(ctx context.Context, t webTarget) (webHandle, error) {
 	var h webHandle
+	var woke bool
 	var ferr error
 	err := a.onMain(ctx, func() {
-		wd, err := a.findWeb(t)
+		wd, didWake, err := a.findWeb(t)
 		switch {
 		case err != nil:
 			ferr = err
@@ -230,13 +254,60 @@ func (a *app) target(ctx context.Context, t webTarget) (webHandle, error) {
 				ferr = terr
 				return
 			}
+			woke = didWake
 			h = webHandle{id: wd.id, view: wd.view, waitingForPlacement: wd.firstURL != "", empty: wd.url == "" && !wd.loading}
 		}
 	})
 	if err != nil {
 		return h, err
 	}
-	return h, ferr
+	if ferr != nil {
+		return h, ferr
+	}
+	if woke && h.view != nil {
+		if err := a.waitForWebWake(ctx, t, h); err != nil {
+			return h, err
+		}
+	}
+	return h, nil
+}
+
+// waitForWebWake 在 CLI 首次唤醒休眠网页后等待本次导航提交或结束，避免首条 eval/snapshot/screenshot 落到空白页。
+func (a *app) waitForWebWake(ctx context.Context, t webTarget, h webHandle) error {
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if h.view.IsDestroyed() {
+			return rpc.Errorf(rpc.CodeNotFound, "web tab %d was closed", h.id)
+		}
+		_, pending, loading := h.view.NavigationState()
+		var done bool
+		var terr error
+		if err := a.onMain(ctx, func() {
+			wd, _, err := a.findWeb(t)
+			if err != nil {
+				terr = err
+				return
+			}
+			if e := webTargetError(wd); e != nil {
+				terr = e
+				return
+			}
+			done = (wd.hasCommittedOnce && !pending && !loading) || (!wd.loading && !pending && !loading)
+		}); err != nil {
+			return err
+		}
+		if terr != nil {
+			return terr
+		}
+		if done || time.Now().After(deadline) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(30 * time.Millisecond):
+		}
+	}
 }
 
 // closedErr 把页面已销毁时的报错换成标签已关。
@@ -312,7 +383,10 @@ func (a *app) webOpen(ctx context.Context, params json.RawMessage) (any, error) 
 			}
 			d.web.used = time.Now()
 		} else {
-			a.reuseWebTab(w, d, link, false)
+			if err := a.reuseWebTab(w, d, link, false); err != nil {
+				ferr = rpc.Errorf(rpc.CodeInternal, "%s", err)
+				return
+			}
 		}
 		tab = webTab{Tab: d.web.id, URL: link, Loading: d.web.loading, Failed: d.web.failed, Current: true}
 	})
@@ -339,7 +413,7 @@ func (a *app) webNav(ctx context.Context, params json.RawMessage) (any, error) {
 	}
 	var ferr error
 	err := a.onMain(ctx, func() {
-		wd, err := a.findWeb(p.webTarget)
+		wd, _, err := a.findWeb(p.webTarget)
 		if err != nil {
 			ferr = err
 			return
@@ -533,7 +607,7 @@ func (a *app) webDevToolsToggle(ctx context.Context, params json.RawMessage) (an
 	var opened bool
 	var ferr error
 	err := a.onMain(ctx, func() {
-		wd, err := a.findWeb(p)
+		wd, _, err := a.findWeb(p)
 		if err != nil {
 			ferr = err
 			return
@@ -574,7 +648,7 @@ func (a *app) webDeviceSet(ctx context.Context, params json.RawMessage) (any, er
 	var tab int
 	var ferr error
 	err := a.onMain(ctx, func() {
-		wd, err := a.findWeb(p.webTarget)
+		wd, _, err := a.findWeb(p.webTarget)
 		if err != nil {
 			ferr = err
 			return

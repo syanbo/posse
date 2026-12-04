@@ -26,8 +26,13 @@ func newHostApp(c *client.Client, home string) *app {
 		pollWake: make(chan struct{}, 1),
 	}
 	a.selected, a.revealSel = a.state.Selected, true
+	if a.state.Selected != "" && !isBoard(a.state.Selected) {
+		a.revealKeepWS = a.state.Selected
+	}
 	a.lastWS = a.state.LastWorkspace
 	a.disc.panel = !a.state.DiscPanelHidden
+	a.groupChatsOpenPtr()
+	reserveSavedWebIDs(a.state.Files)
 	if !c.Remote {
 		a.permission, a.disabled = agent.PermissionMode(c.Home), agent.Disabled(c.Home)
 		a.restoreAll, a.chatDir = agent.RestoreAll(c.Home), agent.ChatDir(c.Home)

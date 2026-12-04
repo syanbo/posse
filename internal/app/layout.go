@@ -451,9 +451,11 @@ func pruneNode(n paneNode, keep func(*paneNode) bool) (paneNode, bool) {
 func (a *app) syncColumns(w *workspace) {
 	a.cols, a.tree, a.pane, a.split, a.focusHidden = a.cols[:0], nil, 0, false, false
 	saved, ok := a.layoutOf(w.ID)
-	// 刚打开窗口、第一次选这个工作区时打开的文件还没恢复：先恢复，不然格里的文件当成不在了
-	if ok && a.files[w.ID] == nil && slices.ContainsFunc(saved.Root.leaves(nil), func(l *paneNode) bool { return slices.ContainsFunc(l.Tabs, isDocKey) }) {
-		a.filesFor(w)
+	// 刚打开窗口、第一次选这个工作区时打开的文件或网页还没恢复：仅恢复标签元数据，不提前拉起目录树读取
+	if a.files[w.ID] == nil {
+		if a.savedFilesView(w) == nil && ok && slices.ContainsFunc(saved.Root.leaves(nil), func(l *paneNode) bool { return slices.ContainsFunc(l.Tabs, isDocKey) }) {
+			a.initFilesView(w, false)
+		}
 	}
 	keys := a.tabKeys(w)
 	single := func() {

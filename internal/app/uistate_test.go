@@ -1,14 +1,17 @@
 package app
 
 import (
-	"posse/internal/history"
-
 	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"posse/internal/client"
+	"posse/internal/history"
+	"posse/locales"
 )
 
 func ids(ps []project) []string {
@@ -357,5 +360,210 @@ func TestSaveUIStateOrder(t *testing.T) {
 	}
 	if got := loadUIState(home).Selected; got != "newer" {
 		t.Fatalf("selected = %q, want newer", got)
+	}
+}
+
+// TestSidebarCollapsedPersistence 验证工作台侧栏的项目（含单/多工作区、草稿）与「群聊」折叠状态写入 ui.json，
+// 窗口重开后保留收起态不被启动滚动误展开，且已删除项目的 ID 会被清理。
+func TestSidebarCollapsedPersistence(t *testing.T) {
+	home := t.TempDir()
+	a := previewApp(t)
+	offlineClient(t, a)
+	previewDiscussion(a)
+	a.home = ""
+	a.selected = "w8" // 落在多工作区项目 p6（Works）内
+
+	// 收起 p1（单工作区）、p6（含当前选中工作区 w8 的多工作区）以及置顶「群聊」分组
+	a.setSectionOpen("p1", false)
+	a.setSectionOpen("p6", false)
+	a.setGroupChatsOpen(false)
+	a.state.Selected = "w8"
+	if err := saveUIStateSeq(home, a.state, uiSaveSeq.Add(1)); err != nil {
+		t.Fatal(err)
+	}
+
+	// 模拟退出窗口后重新打开（newHostApp 会设 revealSel=true、revealKeepCollapsed=true）
+	b := newHostApp(&client.Client{Socket: filepath.Join(t.TempDir(), "none.sock")}, home)
+	b.home = ""
+	b.projects, b.workspaces = slices.Clone(a.projects), slices.Clone(a.workspaces)
+	b.apply(b.projects, b.workspaces)
+	previewDiscussion(b)
+	b.selected = "w8"
+	tt := newTester(b.build, 1200, 760)
+	tt.Frame()
+	if *b.sectionOpenPtr("p1") || *b.sectionOpenPtr("p6") || *b.groupChatsOpenPtr() {
+		t.Fatalf("reopened sections expanded unexpectedly: p1=%v p6=%v groupChats=%v",
+			*b.sectionOpenPtr("p1"), *b.sectionOpenPtr("p6"), *b.groupChatsOpenPtr())
+	}
+	if b.revealSel || b.revealKeepWS != "" {
+		t.Fatalf("startup reveal flags not cleared: revealSel=%v keep=%q", b.revealSel, b.revealKeepWS)
+	}
+
+	// 主动定位（非启动恢复）仍应自动展开包含目标工作区的收起项目
+	b.selected, b.revealSel = "w8", true
+	tt.Frame()
+	if !*b.sectionOpenPtr("p6") {
+		t.Fatal("explicit reveal did not expand collapsed project p6")
+	}
+
+	// 退出停留在设置页重开后，首次显式跳到已收起项目时不应被启动标记吞掉
+	a.state.Selected = settingsBoardID
+	if err := saveUIStateSeq(home, a.state, uiSaveSeq.Add(1)); err != nil {
+		t.Fatal(err)
+	}
+	s := newHostApp(&client.Client{Socket: filepath.Join(t.TempDir(), "none.sock")}, home)
+	s.home = ""
+	s.projects, s.workspaces = slices.Clone(a.projects), slices.Clone(a.workspaces)
+	s.apply(s.projects, s.workspaces)
+	previewDiscussion(s)
+	s.selected, s.revealSel = "w8", true
+	newTester(s.build, 1200, 760).Frame()
+	if !*s.sectionOpenPtr("p6") {
+		t.Fatal("reopening from settings swallowed explicit reveal of collapsed project p6")
+	}
+
+	// 显式打开群聊（含已归档群聊）应自动展开收起的群聊分组与归档子组
+	s.setGroupChatsOpen(false)
+	s.discArchivedOpen = false
+	s.openDiscTab("fp/d_3")
+	if !*s.groupChatsOpenPtr() || !s.discArchivedOpen {
+		t.Fatalf("openDiscTab did not expand collapsed group chats / archived: open=%v archived=%v",
+			*s.groupChatsOpenPtr(), s.discArchivedOpen)
+	}
+
+	// 项目被移除后清理残余的 collapsedSections 记录
+	b.setSectionOpen("p_removed", false)
+	b.apply(b.projects, b.workspaces)
+	if slices.Contains(b.state.CollapsedSections, "p_removed") {
+		t.Fatalf("stale project ID not pruned from CollapsedSections: %v", b.state.CollapsedSections)
+	}
+}
+
+// TestWebTabsPersistAndLazyRestore 验证网页标签持久化与重开窗口时的懒加载恢复：
+// 1. 保留文件与网页混排顺序及分栏位置，不把 web:N 写入旧字段 Open，过滤空白页与 about:blank；
+// 2. 重开窗口单栏模式下恢复到标签栏但不自动切走终端，网页处于休眠态（view == nil），再次保存不丢失；
+// 3. 推进 webSeq 避免与恢复标签撞键，点开网页标签后退出休眠态触发按需挂载。
+func TestWebTabsPersistAndLazyRestore(t *testing.T) {
+	home := t.TempDir()
+	a := previewApp(t)
+	offlineClient(t, a)
+	a.home = ""
+	w := a.workspace("w1")
+	if w == nil {
+		t.Fatal("missing workspace w1")
+	}
+	v := a.filesFor(w)
+	filePath := filepath.Join(w.Path, "README.md")
+	fileDoc1 := newFileDoc(filePath)
+	v.docs = []*fileDoc{fileDoc1}
+
+	wd1, d1 := a.openWebTab(w, "https://example.com/docs", false)
+	wd1.title = "API Docs"
+	a.saveFilesState(v)
+	// 空白页与非可重开协议（about:blank / blob: / data: / javascript:）不应持久化
+	for _, bad := range []string{"", "about:blank", "blob:https://example.com/123", "data:text/html,<h1>x</h1>", "javascript:alert(1)"} {
+		a.openWebTab(w, bad, false)
+	}
+	a.saveFilesState(v)
+
+	saved := a.state.Files[w.ID]
+	if slices.Contains(saved.Open, d1.path) {
+		t.Fatalf("legacy Open must not include virtual web path: %v", saved.Open)
+	}
+	if len(saved.Tabs) != 2 || saved.Tabs[0].Path != filePath || saved.Tabs[1].Path != d1.path ||
+		saved.Tabs[1].WebURL != "https://example.com/docs" || saved.Tabs[1].WebTitle != "API Docs" {
+		t.Fatalf("unexpected persisted tabs: %+v", saved.Tabs)
+	}
+
+	// 写入 ui.json 并另起窗口，先在未访问 w1 的情况下验证：
+	// 1. CLI webDocs(w1) 能直接看到持久化网页且不触发目录树读取（dirsLoaded == false）；
+	// 2. 在另一个工作区先开新网页时，webSeq 已被预留，不会与 w1 恢复编号撞号。
+	if err := saveUIStateSeq(home, a.state, uiSaveSeq.Add(1)); err != nil {
+		t.Fatal(err)
+	}
+	b := newHostApp(&client.Client{Socket: filepath.Join(t.TempDir(), "none.sock")}, home)
+	b.home = ""
+	b.projects, b.workspaces = slices.Clone(a.projects), slices.Clone(a.workspaces)
+	b.apply(b.projects, b.workspaces)
+	b.selected = "w5"
+	wb := b.workspace(w.ID)
+	if w5 := b.workspace("w5"); w5 != nil {
+		_, dOther := b.openWebTab(w5, "https://other.example", false)
+		if dOther.path == d1.path {
+			t.Fatalf("web tab in another workspace collided with reserved saved ID %q", d1.path)
+		}
+	}
+	if docs := b.webDocs(wb); len(docs) != 1 || docs[0].url != "https://example.com/docs" || !docs[0].dormant {
+		t.Fatalf("CLI webDocs on unselected workspace missed restored web tab: %+v", docs)
+	}
+	if b.files[w.ID] == nil || b.files[w.ID].dirsLoaded {
+		t.Fatalf("restoring tab bar metadata must not trigger eager directory reads: view=%+v", b.files[w.ID])
+	}
+
+	// 切到 w1 验证单栏恢复：保留在标签栏、停留在终端、保持休眠
+	b.selected = w.ID
+	b.syncColumns(wb)
+
+	if len(b.cols) != 1 || !slices.Contains(b.cols[0].tabs, docKey(d1)) || !slices.Contains(b.cols[0].tabs, docKey(fileDoc1)) {
+		t.Fatalf("restored tabs missing in single-pane bar: cols=%+v", b.cols)
+	}
+	if b.cols[0].active == docKey(d1) {
+		t.Fatalf("single-pane restore should stay on terminal instead of activating web tab: active=%q", b.cols[0].active)
+	}
+	restored := b.docByKey(wb, docKey(d1))
+	if restored == nil || restored.web == nil || !restored.web.dormant || restored.web.view != nil {
+		t.Fatalf("restored web tab should stay dormant with nil view: %+v", restored)
+	}
+	if got := restored.name(locales.In("zh-Hans")); got != "API Docs" {
+		t.Fatalf("dormant web tab title = %q, want API Docs", got)
+	}
+
+	// 未点击休眠标签再次保存：仍然保留在 ui.json
+	b.saveFilesState(b.files[w.ID])
+	if got := b.state.Files[w.ID].Tabs; len(got) != 2 || got[1].WebURL != "https://example.com/docs" {
+		t.Fatalf("re-saving dormant web tab lost state: %+v", got)
+	}
+
+	// 跳转到新地址时清空上一页标题再落盘，避免新 URL 配旧标题
+	b.loadWeb(restored.web, "https://example.com/next")
+	if restored.web.title != "" || b.state.Files[w.ID].Tabs[1].WebTitle != "" || b.state.Files[w.ID].Tabs[1].WebURL != "https://example.com/next" {
+		t.Fatalf("loadWeb left stale title in state: title=%q tab=%+v", restored.web.title, b.state.Files[w.ID].Tabs[1])
+	}
+
+	// 无窗口时复用休眠标签应返回错误而非假成功
+	restored.web.dormant = true
+	if err := b.reuseWebTab(wb, restored, "https://example.com/reuse", false); err == nil {
+		t.Fatal("reuseWebTab without window should report mount error")
+	}
+
+	// 点击切到休眠网页标签并渲染一帧：触发按需挂载（dormant 转为 false）
+	restored.web.dormant = true
+	b.selectKey(wb, docKey(restored), true)
+	tt := newTester(b.build, 1200, 760)
+	tt.Frame()
+	if restored.web.dormant {
+		t.Fatal("visiting restored web tab did not wake it from dormant state")
+	}
+
+	// 删除工作区后 pruneFiles 同步清理 ui.json 中已失效的 Files 记录
+	b.state.Files["w_deleted"] = filesState{Tabs: []fileTabState{{Path: "web:99", WebURL: "https://stale.example"}}}
+	b.pruneFiles()
+	if _, ok := b.state.Files["w_deleted"]; ok {
+		t.Fatal("pruneFiles did not remove deleted workspace entry from state.Files")
+	}
+
+	// 分栏模式：Panes 里引用 doc:web:<n> 经重启后仍留在原分栏格
+	c := newHostApp(&client.Client{Socket: filepath.Join(t.TempDir(), "none.sock")}, home)
+	c.home = ""
+	c.projects, c.workspaces = slices.Clone(a.projects), slices.Clone(a.workspaces)
+	c.state.Panes = map[string]layoutState{
+		w.ID: twoCols([]string{"t1"}, []string{docKey(d1)}, 0),
+	}
+	c.apply(c.projects, c.workspaces)
+	c.selected = w.ID
+	wc := c.workspace(w.ID)
+	c.syncColumns(wc)
+	if len(c.cols) != 2 || !slices.Equal(c.cols[1].tabs, []string{docKey(d1)}) {
+		t.Fatalf("split-pane web tab not restored into original column: %+v", c.cols)
 	}
 }

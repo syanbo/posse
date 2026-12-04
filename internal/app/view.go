@@ -754,21 +754,70 @@ func (a *app) sidebarKeys(nav ui.Element) {
 	}
 }
 
+func (a *app) sectionOpenPtr(id string) *bool {
+	if a.sectionsOpen == nil {
+		a.sectionsOpen = map[string]*bool{}
+	}
+	if open := a.sectionsOpen[id]; open != nil {
+		return open
+	}
+	v := !slices.Contains(a.state.CollapsedSections, id)
+	a.sectionsOpen[id] = &v
+	return &v
+}
+
+func (a *app) setSectionOpen(id string, open bool) {
+	ptr := a.sectionOpenPtr(id)
+	changed := *ptr != open
+	*ptr = open
+	idx := slices.Index(a.state.CollapsedSections, id)
+	if !open && idx < 0 {
+		a.state.CollapsedSections = append(a.state.CollapsedSections, id)
+		changed = true
+	} else if open && idx >= 0 {
+		a.state.CollapsedSections = slices.Delete(a.state.CollapsedSections, idx, idx+1)
+		changed = true
+	}
+	if changed {
+		a.saveState()
+	}
+}
+
+func (a *app) groupChatsOpenPtr() *bool {
+	if a.groupChatsOpen == nil {
+		v := !a.state.GroupChatsCollapsed
+		a.groupChatsOpen = &v
+	}
+	return a.groupChatsOpen
+}
+
+func (a *app) setGroupChatsOpen(open bool) {
+	ptr := a.groupChatsOpenPtr()
+	changed := *ptr != open
+	*ptr = open
+	if a.state.GroupChatsCollapsed != !open {
+		a.state.GroupChatsCollapsed = !open
+		changed = true
+	}
+	if changed {
+		a.saveState()
+	}
+}
+
+func (a *app) keepCollapsedOnReveal() bool {
+	return a.revealKeepWS != "" && a.revealKeepWS == a.selected
+}
+
 // projectItem 是侧栏里的一个项目。只有主工作区时项目行就是它，agent 会话缩进在下面；
 // 有其他工作区时多一层：项目标题行下面是各工作区（主工作区单独占一行），会话再缩进在各自工作区下面。
 // 收起时项目行汇总所有终端的状态，等你处理也看得到。reveal 表示要定位的工作区在这个项目里。
 func (a *app) projectItem(c *ui.Context, p project, ws []workspace, reveal bool) {
 	head := ws[0]
-	open := a.sectionsOpen[p.ID]
-	if open == nil {
-		open = new(bool)
-		*open = true
-		a.sectionsOpen[p.ID] = open
-	}
+	open := a.sectionOpenPtr(p.ID)
 	nested := len(ws) > 1
-	// 要定位的行在收起的项目里时先展开；只有主工作区、定位的又不是会话时项目行本身就看得见
-	if reveal && a.revealSel && !*open && (nested || a.selectedSession(a.workspace(a.selected)) != "") {
-		*open = true
+	// 要定位的行在收起的项目里时先展开；启动恢复滚动时尊重用户保存的收起状态，不强制展开
+	if reveal && a.revealSel && !*open && !a.keepCollapsedOnReveal() && (nested || a.selectedSession(a.workspace(a.selected)) != "") {
+		a.setSectionOpen(p.ID, true)
 	}
 	group := ui.Column(c.Key(p.ID)).Gap(2).Shrink(0)
 	// 展开收起时子项的高度跟着动画伸缩（箭头同时转），收起动画走完才不画
@@ -780,21 +829,27 @@ func (a *app) projectItem(c *ui.Context, p project, ws []workspace, reveal bool)
 	group.Children(func() {
 		if !nested {
 			sessions := sidebarSessions(head.Terminals)
+			discToggled := false
 			var toggle func()
 			if len(sessions) > 0 {
 				toggle = func() {
+					before := *open
 					navDisclosure(c, open, L(c).SidebarShowSessions(len(sessions)), L(c).SidebarHideSessions(len(sessions)))
+					if *open != before {
+						discToggled = true
+						a.setSectionOpen(p.ID, *open)
+					}
 				}
 			}
 			// 单击项目行就展开；已经选中并展开时再单击收起（当前看群聊 Tab 时点项目行切回工作区，不误折叠）
 			wasSelected := a.selected == head.ID && a.activeDiscKey() == ""
-			if row := a.sidebarItem(c, head, p.Name, false, !*open, toggle); row.Clicked() && len(sessions) > 0 {
-				*open = !*open || !wasSelected
+			if row := a.sidebarItem(c, head, p.Name, false, !*open, toggle); row.Clicked() && !discToggled && len(sessions) > 0 {
+				a.setSectionOpen(p.ID, !*open || !wasSelected)
 			}
 			collapsible(c, shown, func() { a.workspaceSessionRows(c, head, sessions, nil) })
 			return
 		}
-		a.projectHeader(c, p, ws, open)
+		a.projectHeader(c, p, ws, open, reveal)
 		collapsible(c, shown, func() {
 			links := &remoteLinks{handles: a.linkHandleMap()}
 			list := ui.Column(c).Gap(2).Padding(0, 0, 0, navIndent)
@@ -862,7 +917,7 @@ const navPad = 10
 const navEnd = 12
 
 // projectHeader 是有多个工作区的项目的标题行：只管展开收起，不选中工作区；收起时汇总所有工作区的终端。
-func (a *app) projectHeader(c *ui.Context, p project, ws []workspace, open *bool) {
+func (a *app) projectHeader(c *ui.Context, p project, ws []workspace, open *bool, reveal bool) {
 	running, status := 0, ""
 	for i := range ws {
 		r, s := a.terminalSummary(ws[i].Terminals)
@@ -871,11 +926,17 @@ func (a *app) projectHeader(c *ui.Context, p project, ws []workspace, open *bool
 			status = s
 		}
 	}
+	discToggled := false
 	trailing := func() {
 		if !*open {
 			summaryTrailing(c, running, status)
 		}
+		before := *open
 		navDisclosure(c, open, L(c).SidebarShowWorkspaces(len(ws)), L(c).SidebarHideWorkspaces(len(ws)))
+		if *open != before {
+			discToggled = true
+			a.setSectionOpen(p.ID, *open)
+		}
 	}
 	icon := func() { a.projectGlyph(c, a.projIcons[p.ID], a.projectDefaultIcon(p.ID)) }
 	sub := shortPath(ws[0].Path)
@@ -883,8 +944,12 @@ func (a *app) projectHeader(c *ui.Context, p project, ws []workspace, open *bool
 		sub = ""
 	}
 	row := a.navRowAt(c, "head", false, icon, a.projectTitle(L(c), p), sub, "", trailing)
-	if row.Clicked() {
-		*open = !*open
+	if row.Clicked() && !discToggled {
+		a.setSectionOpen(p.ID, !*open)
+	}
+	if reveal && a.revealSel && a.keepCollapsedOnReveal() && !*open {
+		row.ScrollIntoView()
+		a.revealSel, a.revealKeepWS = false, ""
 	}
 	if a.isChat(ws[0].ID) {
 		w0 := ws[0]
@@ -1058,7 +1123,7 @@ func (a *app) sidebarItem(c *ui.Context, w workspace, label string, nested, coll
 	}
 	if a.revealSel && selected {
 		item.ScrollIntoView()
-		a.revealSel = false
+		a.revealSel, a.revealKeepWS = false, ""
 	}
 	if a.isChat(w.ID) {
 		wc := w
@@ -1308,7 +1373,7 @@ func (a *app) navSession(c *ui.Context, w workspace, term terminalInfo, selected
 	}
 	if a.revealSel && selected {
 		row.ScrollIntoView()
-		a.revealSel = false
+		a.revealSel, a.revealKeepWS = false, ""
 	}
 	contextMenu(c, row, func(m *popMenu) {
 		l := L(c)

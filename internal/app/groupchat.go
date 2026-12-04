@@ -196,7 +196,13 @@ func (a *app) openDiscTab(roomKey string) {
 		owner.lastWS = curW.ID
 		owner.blurVisibleWebView(curW, tabKey)
 	}
-	owner.selected, owner.revealSel = tabKey, true
+	owner.selected, owner.revealSel, owner.revealKeepWS = tabKey, true, ""
+	if !*owner.groupChatsOpenPtr() {
+		owner.setGroupChatsOpen(true)
+	}
+	if s := owner.discussion(roomKey); s != nil && s.Status == "archived" {
+		owner.discArchivedOpen = true
+	}
 	owner.selectDiscussion(roomKey)
 	owner.disc.focusInput = roomKey
 }
@@ -307,15 +313,11 @@ func (a *app) groupChatsSidebar(c *ui.Context) bool {
 		return false
 	}
 	m, t, p := L(c), c.Theme(), colors(c.Theme())
-	if a.groupChatsOpen == nil {
-		open := true
-		a.groupChatsOpen = &open
-	}
-	open := a.groupChatsOpen
+	open := a.groupChatsOpenPtr()
 	questions, unread := a.discCounts()
 
 	var plus ui.Element
-	plusClicked := false
+	plusClicked, discToggled := false, false
 	trailing := func() {
 		if !*open {
 			if questions > 0 {
@@ -347,14 +349,19 @@ func (a *app) groupChatsSidebar(c *ui.Context) bool {
 					a.openJoin()
 				}
 			})
+			before := *open
 			navDisclosure(c, open, m.GroupChatShow(), m.GroupChatHide())
+			if *open != before {
+				discToggled = true
+				a.setGroupChatsOpen(*open)
+			}
 		})
 	}
 
 	icon := func() { ui.Icon(c, iconDiscussion).FontSize(iconSize).TextColor(t.Accent).Shrink(0) }
 	head := a.navRowAt(c, "groupchats-head", false, icon, m.GroupChatTitle(), "", "", trailing)
-	if head.Clicked() && !plusClicked && !plus.Hovered() {
-		*open = !*open
+	if head.Clicked() && !plusClicked && !discToggled && !plus.Hovered() {
+		a.setGroupChatsOpen(!*open)
 	}
 
 	target := float32(0)

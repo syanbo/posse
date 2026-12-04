@@ -454,6 +454,9 @@ func (a *app) docArea(c *ui.Context, w *workspace, v *filesView, d *fileDoc, sco
 		return
 	}
 	if d.web != nil {
+		if d.web.dormant {
+			_ = a.mountWebView(w, d, false)
+		}
 		if d.web.view == nil {
 			a.docMessage(c, v, d, d.errText(L(c)))
 		} else {
