@@ -530,3 +530,52 @@ func TestCompressedCodexScans(t *testing.T) {
 		t.Fatalf("rescan %+v %v", again, err)
 	}
 }
+
+func TestCursorIDEStampIgnoresSHM(t *testing.T) {
+	home := t.TempDir()
+	dbPath := cursorIDEDatabase(home)
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=journal_mode(WAL)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	const id1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	cursorIDEPut(t, db, "composerData:"+id1, `{"name":"First","createdAt":1790000000000,"lastUpdatedAt":1790500000000,"fullConversationHeadersOnly":[{"bubbleId":"b1","type":1}]}`)
+	cursorIDEPut(t, db, "bubbleId:"+id1+":b1", `{"type":1,"text":"walstampfirst"}`)
+	// 边界和大小写键不应被主键区间查询 [composerData:, composerData;) 收录。
+	for _, key := range []string{"composerData;edge", "composerDatb:edge", "ComposerData:upper"} {
+		cursorIDEPut(t, db, key, `{"name":"ShouldSkip","createdAt":1790000000000,"lastUpdatedAt":1790500000000,"fullConversationHeadersOnly":[{"bubbleId":"bx","type":1}]}`)
+	}
+
+	x := openIndex(t)
+	update(t, x, home)
+	if ss, err := x.Sessions(context.Background(), ListOptions{}); err != nil || len(ss) != 1 || ss[0].ID != id1 {
+		t.Fatalf("indexed sessions = %+v %v, want only %s", ss, err, id1)
+	}
+	before := cursorDBStamp(dbPath)
+	// 不覆盖正被 WAL 映射的 -shm 文件，仅推进其 mtime，验证缓存戳不变。
+	shmPath := dbPath + "-shm"
+	future := time.Now().Add(time.Hour)
+	if _, err := os.Stat(shmPath); err == nil {
+		if err := os.Chtimes(shmPath, future, future); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if after := cursorDBStamp(dbPath); after != before {
+		t.Fatalf("cursorDBStamp changed on -shm mtime update: %s -> %s", before, after)
+	}
+	// 新写入会更新 -wal 或主库，缓存戳必须变化并收录新会话。
+	const id2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+	cursorIDEPut(t, db, "composerData:"+id2, `{"name":"Second","createdAt":1790600000000,"lastUpdatedAt":1790700000000,"fullConversationHeadersOnly":[{"bubbleId":"b2","type":1}]}`)
+	cursorIDEPut(t, db, "bubbleId:"+id2+":b2", `{"type":1,"text":"walstampsecond"}`)
+	db.Close()
+	update(t, x, home)
+	if hits := search(t, x, "walstampsecond", SearchOptions{}); len(hits) != 1 || hits[0].ID != id2 {
+		t.Fatalf("second chat not indexed after WAL update: %+v", hits)
+	}
+}

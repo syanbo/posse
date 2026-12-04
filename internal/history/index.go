@@ -125,6 +125,8 @@ func (x *Index) Update(ctx context.Context, roots Roots, progress func(Progress)
 	seen := map[string]bool{}
 	// unsettled 是这次升级解析规则时有文件没重读成、也没能标记下次重读的 agent：不写新版本号，下次整家再重读
 	unsettled := map[string]bool{}
+	metaMtimes := map[string]int64{}
+	var metaTouches []metaTouch
 	for i, src := range sources {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -135,7 +137,8 @@ func (x *Index) Update(ctx context.Context, roots Roots, progress func(Progress)
 			// 进度作废，整份重读；会话 ID 不变
 			k.size, k.offset = -1, math.MaxInt64
 		}
-		if err := x.updateFile(ctx, src, k, roots); err != nil {
+		touch, err := x.updateFileWithCache(ctx, src, k, roots, metaMtimes)
+		if err != nil {
 			// 单个文件读不了（权限、半截写入）不影响其他文件，下次再试
 			if errors.Is(err, context.Canceled) {
 				return err
@@ -147,10 +150,15 @@ func (x *Index) Update(ctx context.Context, roots Roots, progress func(Progress)
 					unsettled[src.agent] = true
 				}
 			}
+		} else if touch.id != 0 {
+			metaTouches = append(metaTouches, touch)
 		}
 		if progress != nil && (i%20 == 0 || i == len(sources)-1) {
 			progress(Progress{Done: i + 1, Total: len(sources)})
 		}
+	}
+	if err := x.applyMetaTouches(ctx, metaTouches); err != nil && errors.Is(err, context.Canceled) {
+		return err
 	}
 	ideDone, err := x.updateCursorIDE(ctx, roots, known, sources, seen, redo["grok"])
 	if err != nil {
@@ -252,25 +260,122 @@ func mtimeOf(path string) int64 {
 	return fi.ModTime().UnixNano()
 }
 
+type metaTouch struct {
+	id        int64
+	metaMtime int64
+}
+
+func (x *Index) applyMetaTouches(ctx context.Context, touches []metaTouch) error {
+	if len(touches) == 0 {
+		return nil
+	}
+	tx, err := x.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmt, err := tx.PrepareContext(ctx, `UPDATE sessions SET meta_mtime=? WHERE id=?`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, t := range touches {
+		if _, err := stmt.ExecContext(ctx, t.metaMtime, t.id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (x *Index) updateFile(ctx context.Context, src source, k knownFile, roots Roots) error {
+	touch, err := x.updateFileWithCache(ctx, src, k, roots, nil)
+	if err != nil {
+		return err
+	}
+	if touch.id != 0 {
+		return x.applyMetaTouches(ctx, []metaTouch{touch})
+	}
+	return nil
+}
+
+func (x *Index) updateFileWithCache(ctx context.Context, src source, k knownFile, roots Roots, metaMtimes map[string]int64) (metaTouch, error) {
 	// 先 stat：绝大多数文件没变，不用打开
 	fi, err := os.Stat(src.transcript)
 	if err != nil {
-		return err
+		return metaTouch{}, err
 	}
 	size, mtime := fi.Size(), fi.ModTime().UnixNano()
 	metaMtime := int64(0)
 	if src.meta != "" {
-		metaMtime = mtimeOf(src.meta)
+		if metaMtimes != nil {
+			if mt, ok := metaMtimes[src.meta]; ok {
+				metaMtime = mt
+			} else {
+				metaMtime = mtimeOf(src.meta)
+				metaMtimes[src.meta] = metaMtime
+			}
+		} else {
+			metaMtime = mtimeOf(src.meta)
+		}
 	}
 	if k.id != 0 && size == k.size && mtime == k.mtime && metaMtime == k.metaMtime {
 		if p, ok := x.externalParent(src, sessionIDHint(src, k.state)); !ok || p == k.parent {
-			return nil
+			return metaTouch{}, nil
+		}
+	}
+	// 正文文件未变、只是共享元数据文件（如 agy 的 conversation_metadata.json）或外部父子关系变了：
+	// 在内存里比对元数据，确实没变化时跳过打开正文和独立写事务，统一在末尾批量推进 meta_mtime。
+	// 压缩文件和 updates.jsonl 原来变化时整份 reset 重读，不走快路径以保持语义一致。
+	compressed := strings.HasSuffix(src.transcript, ".jsonl.zst")
+	replay := filepath.Base(src.transcript) == "updates.jsonl"
+	forceReset := false
+	if k.id != 0 && size == k.size && mtime == k.mtime && k.state != "" && !compressed && !replay {
+		var st fileState
+		if json.Unmarshal([]byte(k.state), &st) == nil {
+			wasSkip := st.Skip
+			if mr, ok := src.parser.(metaReader); ok && src.meta != "" && metaMtime != k.metaMtime {
+				if mr.meta(src.meta, &st) != nil {
+					metaMtime = 0
+				}
+			}
+			if src.agent == "codex" {
+				if t := x.loadCodexTitles(roots).titles[st.SessionID]; t != "" {
+					st.Title = t
+				}
+			}
+			if st.Cwd == "" && src.cwd != nil {
+				st.Cwd = src.cwd()
+			}
+			if st.Updated == 0 {
+				st.Updated = fi.ModTime().UnixMilli()
+			}
+			if st.Created == 0 {
+				st.Created = st.Updated
+			}
+			if st.SessionID == "" {
+				st.SessionID = sessionIDFromPath(src.transcript)
+				if src.agent == "grok" && (st.SessionID == "updates" || st.SessionID == "chat_history") {
+					st.SessionID = filepath.Base(filepath.Dir(src.transcript))
+				}
+			}
+			x.applyParent(src, &st)
+			// 从跳过变成不跳过时标记强制整份重读，补回此前未入库的正文消息。
+			if wasSkip && !st.Skip {
+				forceReset = true
+			} else {
+				if stateJSON, merr := json.Marshal(st); merr == nil && string(stateJSON) == k.state && st.Parent == k.parent {
+					if metaMtime != k.metaMtime {
+						return metaTouch{id: k.id, metaMtime: metaMtime}, nil
+					}
+					return metaTouch{}, nil
+				}
+				return metaTouch{}, x.save(ctx, src, k, false, st, nil, size, mtime, k.offset, k.tail, metaMtime)
+			}
 		}
 	}
 	f, err := os.Open(src.transcript)
 	if err != nil {
-		return err
+		return metaTouch{}, err
 	}
 	defer f.Close()
 
@@ -279,9 +384,7 @@ func (x *Index) updateFile(ctx context.Context, src source, k knownFile, roots R
 	// 压缩后的 rollout 不是按行追加的：文件一变就整份解开重读，进度按压缩文件的长度记。
 	// updates.jsonl 的一条回复跨多次追加。读完会把还没写完的半条刷进库，缓冲又不进 state，
 	// 下次只读新行会把后半段当成另一条，所以文件一变也整份重读。
-	compressed := strings.HasSuffix(src.transcript, ".jsonl.zst")
-	replay := filepath.Base(src.transcript) == "updates.jsonl"
-	reset := compressed || replay || k.id == 0 || size < k.offset || !tailMatches(f, k.offset, k.tail)
+	reset := forceReset || compressed || replay || k.id == 0 || size < k.offset || !tailMatches(f, k.offset, k.tail)
 	if reset {
 		offset = 0
 	} else if k.state != "" {
@@ -298,18 +401,18 @@ func (x *Index) updateFile(ctx context.Context, src source, k knownFile, roots R
 	if compressed {
 		msgs, err = readCompressed(f, src.parser, &st)
 		if err != nil {
-			return err
+			return metaTouch{}, err
 		}
 		offset = size
 		tail = fileTail(f, size)
 	} else if size > offset {
 		if _, err := f.Seek(offset, io.SeekStart); err != nil {
-			return err
+			return metaTouch{}, err
 		}
 		var n int64
 		msgs, n, tail, err = readLines(f, src.parser, &st)
 		if err != nil {
-			return err
+			return metaTouch{}, err
 		}
 		offset += n
 		if n == 0 && !reset {
@@ -347,7 +450,7 @@ func (x *Index) updateFile(ctx context.Context, src source, k knownFile, roots R
 		}
 	}
 	x.applyParent(src, &st)
-	return x.save(ctx, src, k, reset, st, msgs, size, mtime, offset, tail, metaMtime)
+	return metaTouch{}, x.save(ctx, src, k, reset, st, msgs, size, mtime, offset, tail, metaMtime)
 }
 
 type zstdReadCloser struct {

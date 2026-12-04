@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,6 +37,8 @@ type historyState struct {
 	progress    history.Progress
 	lastRun     time.Time
 	lastErr     string
+	statsStamp  string
+	statsCache  history.Stats
 	revision    uint64                       // 删除使进行中的旧索引失效，不能把旧轮完成当作已刷新。
 	gen         uint64                       // 一轮索引做完就加一，历史页靠它刷新，不必每秒重查。
 	again       bool                         // 这一轮还在跑时目录又有变化，做完再来一轮。
@@ -117,6 +120,14 @@ func (d *Daemon) refreshHistory(ctx context.Context, force bool, wait time.Durat
 	h.mu.Unlock()
 	if done == nil {
 		return false
+	}
+	if wait <= 0 {
+		select {
+		case <-done:
+			return false
+		default:
+			return true
+		}
 	}
 	t := time.NewTimer(wait)
 	defer t.Stop()
@@ -209,12 +220,45 @@ type historyStatus struct {
 }
 
 func (d *Daemon) historyStatus(ctx context.Context, indexing bool) historyStatus {
+	return d.historyStatusFrom(ctx, indexing, nil, false)
+}
+
+func (d *Daemon) historyStatusFrom(ctx context.Context, indexing bool, roots []history.Session, haveRoots bool) historyStatus {
 	st := historyStatus{Indexing: indexing}
+	h := &d.history
 	var statsErr error
 	if idx, err := d.historyIndex(); err == nil {
-		st.Stats, statsErr = idx.Stats(ctx)
+		if haveRoots {
+			st.Stats, statsErr = idx.StatsFrom(ctx, roots)
+		} else {
+			stamp, serr := idx.StatsStamp(ctx)
+			if serr != nil {
+				statsErr = serr
+			} else if stamp != "" {
+				h.mu.Lock()
+				hit := h.statsStamp == stamp
+				cached := h.statsCache
+				h.mu.Unlock()
+				if hit {
+					cached.ByAgent = maps.Clone(cached.ByAgent)
+					st.Stats = cached
+				} else {
+					computed, cerr := idx.Stats(ctx)
+					statsErr = cerr
+					if cerr == nil {
+						st.Stats = computed
+						saved := computed
+						saved.ByAgent = maps.Clone(computed.ByAgent)
+						h.mu.Lock()
+						h.statsStamp, h.statsCache = stamp, saved
+						h.mu.Unlock()
+					}
+				}
+			} else {
+				st.Stats, statsErr = idx.Stats(ctx)
+			}
+		}
 	}
-	h := &d.history
 	h.mu.Lock()
 	st.Progress, st.Error = h.progress, h.lastErr
 	h.mu.Unlock()
@@ -225,11 +269,12 @@ func (d *Daemon) historyStatus(ctx context.Context, indexing bool) historyStatus
 }
 
 type historyQueryParams struct {
-	Query string `json:"query"`
-	Agent string `json:"agent"`
-	Cwd   string `json:"cwd"`
-	Role  string `json:"role"`
-	Limit int    `json:"limit"`
+	Query   string `json:"query"`
+	Agent   string `json:"agent"`
+	Cwd     string `json:"cwd"`
+	Role    string `json:"role"`
+	Limit   int    `json:"limit"`
+	StaleOK bool   `json:"staleOk,omitempty"`
 }
 
 func (p historyQueryParams) validate() error {
@@ -271,7 +316,11 @@ func (d *Daemon) historySearch(ctx context.Context, raw json.RawMessage) (any, e
 	if err := p.validate(); err != nil {
 		return nil, err
 	}
-	indexing := d.refreshHistory(ctx, false, historyWait)
+	wait := historyWait
+	if p.StaleOK {
+		wait = 0
+	}
+	indexing := d.refreshHistory(ctx, false, wait)
 	idx, err := d.historyIndex()
 	if err != nil {
 		return nil, err
@@ -295,7 +344,11 @@ func (d *Daemon) historyList(ctx context.Context, raw json.RawMessage) (any, err
 	if err := p.validate(); err != nil {
 		return nil, err
 	}
-	indexing := d.refreshHistory(ctx, false, historyWait)
+	wait := historyWait
+	if p.StaleOK {
+		wait = 0
+	}
+	indexing := d.refreshHistory(ctx, false, wait)
 	idx, err := d.historyIndex()
 	if err != nil {
 		return nil, err
@@ -307,7 +360,8 @@ func (d *Daemon) historyList(ctx context.Context, raw json.RawMessage) (any, err
 	if ss == nil {
 		ss = []history.Session{}
 	}
-	return historyListResult{Sessions: ss, Status: d.historyStatus(ctx, indexing)}, nil
+	haveRoots := p.Agent == "" && p.Cwd == "" && p.Limit == 0
+	return historyListResult{Sessions: ss, Status: d.historyStatusFrom(ctx, indexing, ss, haveRoots)}, nil
 }
 
 func (d *Daemon) historyBrief(ctx context.Context, raw json.RawMessage) (any, error) {

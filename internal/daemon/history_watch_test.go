@@ -145,6 +145,115 @@ func TestHistoryRootsSignatureSymlinkAndCancel(t *testing.T) {
 	}
 }
 
+func TestHistoryRootsSignaturePrunesLargeArtifacts(t *testing.T) {
+	home := t.TempDir()
+	brain := filepath.Join(home, ".gemini", "antigravity-cli", "brain")
+	tx := filepath.Join(brain, "11111111-1111-4111-8111-111111111111", ".system_generated", "logs", "transcript.jsonl")
+	if err := os.MkdirAll(filepath.Dir(tx), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tx, []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cursorProj := filepath.Join(home, ".cursor", "projects")
+	curTx := filepath.Join(cursorProj, "p1", "agent-transcripts", "s1", "s1.jsonl")
+	if err := os.MkdirAll(filepath.Dir(curTx), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(curTx, []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	roots := []string{brain, cursorProj}
+	s0, ok := historyRootsSignature(context.Background(), roots)
+	if !ok {
+		t.Fatal("initial signature failed")
+	}
+	// 无关的 steps/scratch 产物和 Cursor terminals 目录变动不应触发指纹变化。
+	noise1 := filepath.Join(brain, "11111111-1111-4111-8111-111111111111", ".system_generated", "steps", "1", "output.json")
+	noise2 := filepath.Join(cursorProj, "p1", "terminals", "t1.json")
+	for _, p := range []string{noise1, noise2} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("{}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s1, ok := historyRootsSignature(context.Background(), roots)
+	if !ok || s1 != s0 {
+		t.Fatalf("noise changed signature: %v -> %v", s0, s1)
+	}
+	// 修改共享元数据或转录文件必须触发指纹变化。
+	meta := filepath.Join(home, ".gemini", "antigravity-cli", "cache", "conversation_metadata.json")
+	if err := os.MkdirAll(filepath.Dir(meta), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(meta, []byte(`{"conversations":{}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s2, ok := historyRootsSignature(context.Background(), roots)
+	if !ok || s2 == s1 {
+		t.Fatalf("metadata update did not change signature")
+	}
+	// 新增子会话文件和新会话目录必须触发指纹变化。
+	sub := filepath.Join(cursorProj, "p1", "agent-transcripts", "s1", "subagents", "sub1.jsonl")
+	if err := os.MkdirAll(filepath.Dir(sub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sub, []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s3, ok := historyRootsSignature(context.Background(), roots)
+	if !ok || s3 == s2 {
+		t.Fatalf("subagent transcript did not change signature")
+	}
+	newBrainTx := filepath.Join(brain, "22222222-2222-4222-8222-222222222222", ".system_generated", "logs", "transcript.jsonl")
+	if err := os.MkdirAll(filepath.Dir(newBrainTx), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(newBrainTx, []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s4, ok := historyRootsSignature(context.Background(), roots)
+	if !ok || s4 == s3 {
+		t.Fatalf("new brain session did not change signature")
+	}
+}
+
+func TestHistoryListStaleOKNonBlocking(t *testing.T) {
+	d, _ := newTestDaemon(t)
+	root := t.TempDir()
+	d.cfg.HistoryRoots = &history.Roots{Home: root}
+	t.Cleanup(d.closeHistory)
+	// 放一个阻塞中的 running 通道模拟慢索引，staleOk 必须立即返回而不等 historyWait。
+	blocked := make(chan struct{})
+	d.history.mu.Lock()
+	d.history.running = blocked
+	d.history.mu.Unlock()
+	t.Cleanup(func() {
+		d.history.mu.Lock()
+		if d.history.running == blocked {
+			d.history.running = nil
+		}
+		d.history.mu.Unlock()
+		close(blocked)
+	})
+	raw, _ := json.Marshal(map[string]any{"staleOk": true})
+	start := time.Now()
+	res, err := d.historyList(context.Background(), raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dt := time.Since(start); dt > 500*time.Millisecond {
+		t.Fatalf("staleOk historyList blocked for %v", dt)
+	}
+	got, ok := res.(historyListResult)
+	if !ok || !got.Status.Indexing {
+		t.Fatalf("result = %#v, want Indexing=true", res)
+	}
+}
+
 func waitHistoryWatch(t *testing.T, d *Daemon, want bool) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)

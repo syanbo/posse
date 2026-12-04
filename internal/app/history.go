@@ -130,19 +130,21 @@ type historyView struct {
 	// groupOpen 是点过的分组展开与否；没点过的只有第一组展开
 	groupOpen map[string]bool
 	// childOpen 是点过的父会话子会话展开与否；未点过的默认收起
-	childOpen   map[string]bool
-	hits        []history.Hit // 有搜索词时
-	anyWord     bool          // 没有同时含所有词的结果，列出的是含任一词的
-	status      historyStatus
-	syncRequest *appRequest
-	loaded      bool
-	sel         string // 选中的会话（sessionKey）
-	hitSeq      int    // 从搜索结果打开时命中的消息序号，-1 表示没有
-	placed      bool   // 打开会话后是否已经定位过
-	detail      *historyDetail
-	detailReq   uint64 // 同一会话再次打开也只接收最后一次详情请求。
-	tools       bool   // 显示工具调用
-	list        ui.ListState
+	childOpen     map[string]bool
+	hits          []history.Hit // 有搜索词时
+	anyWord       bool          // 没有同时含所有词的结果，列出的是含任一词的
+	status        historyStatus
+	syncRequest   *appRequest
+	syncManual    bool      // 用户主动点击了同步按钮，期间不延迟隐藏转圈
+	indexingSince time.Time // 后台静默索引首次出现的时间，短于 400ms 不闪“正在索引”
+	loaded        bool
+	sel           string // 选中的会话（sessionKey）
+	hitSeq        int    // 从搜索结果打开时命中的消息序号，-1 表示没有
+	placed        bool   // 打开会话后是否已经定位过
+	detail        *historyDetail
+	detailReq     uint64 // 同一会话再次打开也只接收最后一次详情请求。
+	tools         bool   // 显示工具调用
+	list          ui.ListState
 	// resQuery、resAgent 是列表上这份结果对应的查询条件：新结果回来之前照旧显示它，
 	// 不至于一敲字就闪出"没有找到"；换了条件的结果回来时列表回到顶部
 	resQuery     string
@@ -273,8 +275,24 @@ func (h *historyView) want() (query string, agent int, req int) {
 
 // --- 数据
 
+func (h *historyView) showIndexing(c *ui.Context) bool {
+	if !h.status.Indexing || h.failed != "" {
+		return false
+	}
+	if h.syncManual || h.indexingSince.IsZero() {
+		return true
+	}
+	if wait := time.Until(h.indexingSince.Add(400 * time.Millisecond)); wait > 0 {
+		if c != nil {
+			c.After(wait)
+		}
+		return false
+	}
+	return true
+}
+
 func (h *historyView) syncBusy() bool {
-	return (h.syncRequest != nil && h.syncRequest.current()) || (h.status.Indexing && h.failed == "")
+	return (h.syncRequest != nil && h.syncRequest.current()) || h.showIndexing(nil)
 }
 
 func (a *app) syncHistory() {
@@ -283,6 +301,7 @@ func (a *app) syncHistory() {
 		return
 	}
 	h.syncRequest = &r
+	h.syncManual = true
 	go func() {
 		var status historyStatus
 		ctx, cancel := context.WithTimeout(a.windowContext(), 30*time.Second)
@@ -295,11 +314,14 @@ func (a *app) syncHistory() {
 			}
 			h.syncRequest = nil
 			if err != nil {
+				h.syncManual = false
 				a.err = errtext.Text(err)
 				return
 			}
 			h.status, h.failed = status, ""
 			if !status.Indexing {
+				h.syncManual = false
+				h.indexingSince = time.Time{}
 				a.reloadOpenDetail()
 			}
 			a.searchHistory(0)
@@ -320,7 +342,9 @@ func (a *app) searchHistory(delay time.Duration) {
 	time.AfterFunc(delay, func() { r.fetchHistory(req) })
 }
 
-func (r appRequest) fetchHistory(req int) {
+func (r appRequest) fetchHistory(req int) { r.fetchHistoryMode(req, true) }
+
+func (r appRequest) fetchHistoryMode(req int, staleOK bool) {
 	a := r.app
 	h := &a.history
 	query, agentIdx, cur := h.want()
@@ -332,7 +356,11 @@ func (r appRequest) fetchHistory(req int) {
 	if query != "" {
 		limit = historySearchLimit
 	}
+	// 交互式打开/筛选/搜索传 staleOk 先出结果再由 historyGen 静默跟进；后台 15 秒周期刷新不传，避免反复闪“正在索引”。
 	params := map[string]any{"query": query, "agent": historyAgents[agentIdx], "limit": limit}
+	if staleOK {
+		params["staleOk"] = true
+	}
 	var res struct {
 		Sessions []history.Session `json:"sessions"`
 		Hits     []history.Hit     `json:"hits"`
@@ -372,6 +400,14 @@ func (r appRequest) fetchHistory(req int) {
 		}
 		if h.status.Indexing && !res.Status.Indexing {
 			a.reloadOpenDetail()
+		}
+		if res.Status.Indexing {
+			if h.indexingSince.IsZero() {
+				h.indexingSince = time.Now()
+			}
+		} else {
+			h.indexingSince = time.Time{}
+			h.syncManual = false
 		}
 		h.loaded, h.failed = true, ""
 		h.status, h.anyWord = res.Status, res.Any
@@ -415,7 +451,8 @@ func (a *app) historyTick() {
 		return
 	}
 	r := a.request()
-	go r.fetchHistory(req)
+	// 后台周期刷新时页面已有数据，不传 staleOk，让百毫秒级增量更新直接完结，避免反复闪“正在索引”。
+	go r.fetchHistoryMode(req, false)
 	r.update(func() { a.reloadOpenDetail() })
 }
 
@@ -441,10 +478,12 @@ func (a *app) releaseHistory() {
 	h.mu.Unlock()
 	h.detailReq++
 	h.syncRequest = nil
+	h.syncManual = false
+	h.indexingSince = time.Time{}
 	h.status = historyStatus{}
 	h.detail.closeImages()
 	h.sessions, h.groups, h.hits, h.detail = nil, nil, nil, nil
-	h.sel, h.loaded, h.placed = "", false, false
+	h.sel, h.loaded, h.placed, h.askedAt = "", false, false, time.Time{}
 	h.list, h.messages = ui.ListState{}, ui.ListState{}
 }
 
@@ -456,6 +495,7 @@ func (a *app) setHistoryVisible(v bool) {
 	h.mu.Unlock()
 	if !v {
 		h.syncRequest = nil
+		h.syncManual = false
 		h.detail.closeImages()
 	}
 	if opened {
@@ -929,17 +969,39 @@ func (a *app) historyBoard(c *ui.Context) {
 
 // historySidebar 是历史页的模块侧栏：标题行带按 agent 筛选，下面是搜索框、分组方式和会话列表。
 func (a *app) historySidebar(c *ui.Context) {
+	t := c.Theme()
 	h := &a.history
 	m := L(c)
+	waiting := h.showWaiting(c)
+	showIdx := h.showIndexing(c)
 	a.moduleHeader(c, a.moduleLabel(c, historyBoardID, m.HistoryTitle()), func() {
-		if a.request().canWrite() && a.supportsTargetFeature("history.index.v1") {
-			if h.syncBusy() {
-				ui.Box(c).Size(compactBox(), compactBox()).Center().Shrink(0).Tooltip(m.HistoryIndexing()).Children(func() {
-					ui.Spinner(c).Size(fsBody, fsBody).Label(m.HistoryIndexing())
-				})
-			} else if pressable(iconButtonSized(c.Key("history-sync"), iconRefresh, m.HistorySync(), compactBox(), fsBody)).Clicked() {
-				a.syncHistory()
+		canSync := a.request().canWrite() && a.supportsTargetFeature("history.index.v1")
+		busy := (canSync && h.syncRequest != nil && h.syncRequest.current()) || showIdx || waiting
+		if busy {
+			tip := m.HistoryIndexing()
+			progress := ""
+			if showIdx && h.status.Progress.Total > 0 {
+				done, total := fmt.Sprint(h.status.Progress.Done), fmt.Sprint(h.status.Progress.Total)
+				tip = m.HistoryIndexingProgress(done, total)
+				progress = done + "/" + total
+			} else if waiting && !showIdx {
+				if strings.TrimSpace(h.query) != "" {
+					tip = m.HistorySearching()
+				} else {
+					tip = m.HistoryLoading()
+				}
 			}
+			// 进度与转圈固定留在顶栏行内，避免插在列表上方导致会话列表上下抖动。
+			ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Tooltip(tip).Children(func() {
+				if progress != "" {
+					ui.Text(c, progress).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine()
+				}
+				ui.Box(c).Size(compactBox(), compactBox()).Center().Shrink(0).Children(func() {
+					hexSpinner(c, fsBody, t.TextMuted, tip)
+				})
+			})
+		} else if canSync && pressable(iconButtonSized(c.Key("history-sync"), iconRefresh, m.HistorySync(), compactBox(), fsBody)).Clicked() {
+			a.syncHistory()
 		}
 		a.historyAgentMenu(c)
 	})
@@ -1144,20 +1206,29 @@ func contextMeta(c *ui.Context, d *historyDetail) func() {
 	}
 }
 
-// historyNotice 是列表上方的一行说明：建索引进度、退而求其次的结果。
+// showWaiting 在请求超过 150ms 仍未返回时报告需要显示加载态，快的查询不闪。
+func (h *historyView) showWaiting(c *ui.Context) bool {
+	if !(h.pending() || (!h.loaded && !h.askedAt.IsZero())) || h.failed != "" {
+		return false
+	}
+	if wait := time.Until(h.askedAt.Add(150 * time.Millisecond)); wait > 0 {
+		if c != nil {
+			c.After(wait)
+		}
+		return false
+	}
+	return true
+}
+
+// historyNotice 是列表上方的一行说明：报错、退而求其次的结果，以及空列表时的首次加载/建索引说明。
+// 已有列表时，加载与建索引状态固定展示在顶栏，不在这里插入文本顶动列表。
 func (a *app) historyNotice(c *ui.Context, searching bool) {
 	t := c.Theme()
 	h := &a.history
 	var msg string
-	// 结果没回来时先照旧显示上一次的；超过 150ms 才提示，快的查询不闪
-	waiting := false
-	if h.pending() && h.failed == "" {
-		if wait := time.Until(h.askedAt.Add(150 * time.Millisecond)); wait > 0 {
-			c.After(wait)
-		} else {
-			waiting = true
-		}
-	}
+	hasList := len(h.sessions) > 0 || len(h.hits) > 0
+	waiting := !hasList && h.showWaiting(c)
+	showIdx := !hasList && h.showIndexing(c)
 	m := L(c)
 	switch {
 	case h.failed != "":
@@ -1166,9 +1237,9 @@ func (a *app) historyNotice(c *ui.Context, searching bool) {
 		msg = m.HistorySearching()
 	case waiting:
 		msg = m.HistoryLoading()
-	case h.status.Indexing && h.status.Progress.Total > 0:
+	case showIdx && h.status.Progress.Total > 0:
 		msg = m.HistoryIndexingProgress(fmt.Sprint(h.status.Progress.Done), fmt.Sprint(h.status.Progress.Total))
-	case h.status.Indexing:
+	case showIdx:
 		msg = m.HistoryIndexing()
 	case h.status.Error != "":
 		msg = m.HistoryIndexFailed(errtext.Message(h.status.Error))

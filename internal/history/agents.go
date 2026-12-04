@@ -224,9 +224,10 @@ func discoverAntigravity(r Roots) []source {
 			best[id] = pick{p, mt}
 		}
 	}
+	metaCache := &antigravityMetaCache{}
 	var out []source
 	for id, p := range best {
-		out = append(out, source{agent: "antigravity", transcript: p.path, meta: meta, parent: parents[id], parser: antigravityParser{id: id, full: &antigravityFull{path: p.path}}})
+		out = append(out, source{agent: "antigravity", transcript: p.path, meta: meta, parent: parents[id], parser: antigravityParser{id: id, full: &antigravityFull{path: p.path}, metaCache: metaCache}})
 	}
 	return out
 }

@@ -327,8 +327,34 @@ type antigravityRecord struct {
 }
 
 type antigravityParser struct {
-	id   string
-	full *antigravityFull
+	id        string
+	full      *antigravityFull
+	metaCache *antigravityMetaCache
+}
+
+// antigravityMetaCache 在单轮索引里复用共享的 conversation_metadata.json，避免每个会话重复读盘和解析。
+type antigravityMetaCache struct {
+	path   string
+	loaded bool
+	data   antigravityMetadata
+	err    error
+}
+
+func (c *antigravityMetaCache) load(path string) (*antigravityMetadata, error) {
+	if !c.loaded || c.path != path {
+		c.path, c.loaded = path, true
+		b, err := os.ReadFile(path)
+		if err != nil {
+			c.err = err
+			return nil, err
+		}
+		c.data = antigravityMetadata{}
+		c.err = json.Unmarshal(b, &c.data)
+	}
+	if c.err != nil {
+		return nil, c.err
+	}
+	return &c.data, nil
 }
 
 var antigravityTypes = quoted("USER_INPUT", "PLANNER_RESPONSE", "GENERIC")
@@ -407,13 +433,23 @@ func (p antigravityParser) line(raw []byte, st *fileState) []Message {
 }
 
 func (p antigravityParser) meta(path string, st *fileState) error {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	var data antigravityMetadata
-	if err = json.Unmarshal(b, &data); err != nil {
-		return err
+	var data *antigravityMetadata
+	if p.metaCache != nil {
+		var err error
+		data, err = p.metaCache.load(path)
+		if err != nil {
+			return err
+		}
+	} else {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		var parsed antigravityMetadata
+		if err = json.Unmarshal(b, &parsed); err != nil {
+			return err
+		}
+		data = &parsed
 	}
 	st.SessionID = p.id
 	if m, ok := data.Conversations[p.id]; ok {

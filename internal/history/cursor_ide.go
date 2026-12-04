@@ -5,11 +5,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -51,8 +53,9 @@ func (x *Index) updateCursorIDE(ctx context.Context, roots Roots, known map[stri
 			transcripts[sessionIDFromPath(src.transcript)] = true
 		}
 	}
-	// WAL 里的新写入不改主库长度。把 -wal / -shm 算进戳，否则 Cursor 开着时索引一直停在上次 checkpoint。
-	stamp := cursorDBStamp(dbPath)
+	// WAL 里的新写入改 -wal，checkpoint 改主库；-shm 是共享内存索引，只读打开也会改它的 mtime，不能算进戳。
+	// 同时纳入已有 Cursor CLI 转录 ID 摘要，避免 CLI 转录被删后同 ID 的 IDE 对话因库戳未变而迟迟不补入。
+	stamp := cursorDBStamp(dbPath) + cursorTranscriptsStamp(transcripts)
 	var have string
 	err = x.db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key=?`, "cursor-ide").Scan(&have)
 	if err != nil && err != sql.ErrNoRows {
@@ -68,7 +71,8 @@ func (x *Index) updateCursorIDE(ctx context.Context, roots Roots, known map[stri
 		return false, nil
 	}
 	defer db.Close()
-	rows, err := db.QueryContext(ctx, `SELECT key, value FROM cursorDiskKV WHERE key LIKE 'composerData:%'`)
+	// 按主键区间查：LIKE 用不上 key 的索引，大库每次都会全表扫描。
+	rows, err := db.QueryContext(ctx, `SELECT key, value FROM cursorDiskKV WHERE key >= ? AND key < ?`, "composerData:", "composerData;")
 	if err != nil {
 		if ctx.Err() != nil {
 			return false, ctx.Err()
@@ -151,9 +155,26 @@ func (x *Index) updateCursorIDE(ctx context.Context, roots Roots, known map[stri
 	return err == nil, err
 }
 
+func cursorTranscriptsStamp(transcripts map[string]bool) string {
+	if len(transcripts) == 0 {
+		return ""
+	}
+	ids := make([]string, 0, len(transcripts))
+	for id := range transcripts {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	h := sha256.New()
+	for _, id := range ids {
+		_, _ = h.Write([]byte(id))
+		_, _ = h.Write([]byte{0})
+	}
+	return "t:" + hex.EncodeToString(h.Sum(nil)[:8])
+}
+
 func cursorDBStamp(path string) string {
 	var b strings.Builder
-	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+	for _, p := range []string{path, path + "-wal"} {
 		fi, err := os.Stat(p)
 		if err != nil {
 			b.WriteString("0/0;")

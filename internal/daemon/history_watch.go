@@ -192,6 +192,79 @@ func isHistoryWatchFile(name string) bool {
 	return false
 }
 
+func isAntigravityBrainRoot(walkRoot string) bool {
+	if filepath.Base(walkRoot) != "brain" {
+		return false
+	}
+	switch filepath.Base(filepath.Dir(walkRoot)) {
+	case "antigravity", "antigravity-ide", "antigravity-cli":
+		return true
+	}
+	return false
+}
+
+func isTranscriptProjectsRoot(walkRoot string) bool {
+	if filepath.Base(walkRoot) != "projects" {
+		return false
+	}
+	switch filepath.Base(filepath.Dir(walkRoot)) {
+	case ".cursor", "agent-host":
+		return true
+	}
+	return false
+}
+
+func hashPathInfo(sum interface{ Write([]byte) (int, error) }, buf *[16]byte, p string, isDir bool, info fs.FileInfo) {
+	_, _ = sum.Write([]byte(p))
+	var kind byte
+	if isDir {
+		kind = 1
+	}
+	_, _ = sum.Write([]byte{kind})
+	binary.LittleEndian.PutUint64(buf[:8], uint64(info.Size()))
+	binary.LittleEndian.PutUint64(buf[8:], uint64(info.ModTime().UnixNano()))
+	_, _ = sum.Write(buf[:])
+}
+
+// hashAntigravityBrain 只 stat 每个会话的 transcript.jsonl 与共享元数据，避免递归扫描 steps/产物等上万无关文件。
+func hashAntigravityBrain(ctx context.Context, sum interface{ Write([]byte) (int, error) }, buf *[16]byte, origRoot, walkRoot string, seenEntries *int) bool {
+	base := filepath.Dir(origRoot)
+	for _, extra := range []string{
+		filepath.Join(base, "cache", "conversation_metadata.json"),
+		filepath.Join(base, "conversation_summaries.db"),
+		filepath.Join(base, "conversation_summaries.db-wal"),
+	} {
+		if ctx.Err() != nil {
+			return false
+		}
+		if info, err := os.Stat(extra); err == nil {
+			*seenEntries++
+			hashPathInfo(sum, buf, extra, info.IsDir(), info)
+		}
+	}
+	entries, err := os.ReadDir(walkRoot)
+	if err != nil {
+		return true
+	}
+	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return false
+		}
+		if *seenEntries >= historyWatchMaxEntries {
+			break
+		}
+		// 允许 brain/<id> 为指向会话目录的软链接：直接对 transcript.jsonl 做 stat，避免 IsDir 漏掉软链接目录。
+		p := filepath.Join(walkRoot, entry.Name(), ".system_generated", "logs", "transcript.jsonl")
+		info, err := os.Stat(p)
+		if err != nil {
+			continue
+		}
+		*seenEntries++
+		hashPathInfo(sum, buf, p, false, info)
+	}
+	return true
+}
+
 // historyRootsSignature 对会话目录树里相关条目做可取消、带上限的轻量指纹；
 // 解析顶层根路径的软链接（支持数据目录软链），内部 WalkDir 不跟随任意子软链以防成环。
 func historyRootsSignature(ctx context.Context, roots []string) (uint64, bool) {
@@ -208,12 +281,35 @@ func historyRootsSignature(ctx context.Context, roots []string) (uint64, bool) {
 		}
 		_, _ = sum.Write([]byte(root))
 		_, _ = sum.Write([]byte{0})
+		if isAntigravityBrainRoot(walkRoot) || isAntigravityBrainRoot(root) {
+			if !hashAntigravityBrain(ctx, sum, &buf, root, walkRoot, &seenEntries) {
+				return 0, false
+			}
+			continue
+		}
+		transcriptOnly := isTranscriptProjectsRoot(walkRoot)
 		err := filepath.WalkDir(walkRoot, func(p string, d fs.DirEntry, err error) error {
 			if ctx.Err() != nil {
 				return errWatchStop
 			}
 			if err != nil {
 				return nil
+			}
+			if transcriptOnly && p != walkRoot {
+				if rel, rerr := filepath.Rel(walkRoot, p); rerr == nil {
+					depth := strings.Count(rel, string(filepath.Separator))
+					if d.IsDir() {
+						if depth == 0 {
+							// projects/<project> 目录本身会因 terminals/mcps 建删改 mtime，只继续下钻，不计入指纹。
+							return nil
+						}
+						if depth == 1 && d.Name() != "agent-transcripts" {
+							return fs.SkipDir
+						}
+					} else if depth <= 1 {
+						return nil
+					}
+				}
 			}
 			if seenEntries >= historyWatchMaxEntries {
 				return errWatchStop
@@ -226,15 +322,7 @@ func historyRootsSignature(ctx context.Context, roots []string) (uint64, bool) {
 			if ierr != nil {
 				return nil
 			}
-			_, _ = sum.Write([]byte(p))
-			var kind byte
-			if d.IsDir() {
-				kind = 1
-			}
-			_, _ = sum.Write([]byte{kind})
-			binary.LittleEndian.PutUint64(buf[:8], uint64(info.Size()))
-			binary.LittleEndian.PutUint64(buf[8:], uint64(info.ModTime().UnixNano()))
-			_, _ = sum.Write(buf[:])
+			hashPathInfo(sum, &buf, p, d.IsDir(), info)
 			return nil
 		})
 		if errors.Is(err, errWatchStop) && ctx.Err() != nil {

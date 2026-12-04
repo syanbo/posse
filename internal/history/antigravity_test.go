@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 const antigravitySID = "22222222-2222-4222-8222-222222222222"
@@ -270,5 +271,51 @@ func TestAntigravityTitle(t *testing.T) {
 	// 非 UUID 不读取 annotations 目录，避免路径穿越。
 	if got := AntigravityTitle(home, "../"+antigravitySID); got != "" {
 		t.Fatalf("invalid id = %q", got)
+	}
+}
+
+func TestAntigravitySharedMetaFastTouch(t *testing.T) {
+	home := t.TempDir()
+	sid1 := antigravitySID
+	sid2 := "33333333-3333-4333-8333-333333333333"
+	for _, sid := range []string{sid1, sid2} {
+		p := AntigravityTranscriptPath(home, sid)
+		writeFile(t, p, `{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","created_at":"2026-11-22T01:00:00Z","content":"<USER_REQUEST>hello `+sid+`</USER_REQUEST>"}`+"\n")
+	}
+	metaPath := filepath.Join(AntigravityBase(home), "cache", "conversation_metadata.json")
+	writeFile(t, metaPath, `{"conversations":{
+		"`+sid1+`":{"summary":{"ID":"`+sid1+`","Title":"Title One","WorkspaceURIs":["file:///work/one"],"UpdatedAt":"2026-11-22T01:00:00Z"}},
+		"`+sid2+`":{"summary":{"ID":"`+sid2+`","Title":"Title Two","WorkspaceURIs":["file:///work/two"],"UpdatedAt":"2026-11-22T01:00:00Z"}}
+	}}`)
+
+	x := openIndex(t)
+	update(t, x, home)
+
+	// 只改 sid1 的标题，并推进共享 conversation_metadata.json 的 mtime；sid2 内容未变也应推进 meta_mtime。
+	writeFile(t, metaPath, `{"conversations":{
+		"`+sid1+`":{"summary":{"ID":"`+sid1+`","Title":"Title One Updated","WorkspaceURIs":["file:///work/one"],"UpdatedAt":"2026-11-22T02:00:00Z"}},
+		"`+sid2+`":{"summary":{"ID":"`+sid2+`","Title":"Title Two","WorkspaceURIs":["file:///work/two"],"UpdatedAt":"2026-11-22T01:00:00Z"}}
+	}}`)
+	next := time.Now().Add(2 * time.Second)
+	if err := os.Chtimes(metaPath, next, next); err != nil {
+		t.Fatal(err)
+	}
+	wantMtime := mtimeOf(metaPath)
+
+	update(t, x, home)
+	s1, err := x.Find(context.Background(), sid1)
+	if err != nil || s1.Title != "Title One Updated" {
+		t.Fatalf("sid1 = %+v %v", s1, err)
+	}
+	s2, err := x.Find(context.Background(), sid2)
+	if err != nil || s2.Title != "Title Two" {
+		t.Fatalf("sid2 = %+v %v", s2, err)
+	}
+	var gotMtime int64
+	if err := x.db.QueryRow(`SELECT meta_mtime FROM sessions WHERE path=?`, AntigravityTranscriptPath(home, sid2)).Scan(&gotMtime); err != nil {
+		t.Fatal(err)
+	}
+	if gotMtime != wantMtime {
+		t.Fatalf("unchanged session meta_mtime = %d, want %d", gotMtime, wantMtime)
 	}
 }

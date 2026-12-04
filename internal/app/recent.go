@@ -22,6 +22,7 @@ type recentView struct {
 	sessions []history.Session
 	loaded   bool
 	poll     panelPoll
+	gen      uint64 // 最近一次加载对应的 daemon.HistoryGen，后台索引推进时立刻刷新
 	listReq  int
 	previews map[string]recentPreview // 键是 agent:会话 ID
 
@@ -107,7 +108,11 @@ func (a *app) pollRecent(c *ui.Context, w *workspace) {
 	r := &a.recent
 	key := w.ProjectID
 	if r.key != key {
-		*r = recentView{key: key}
+		*r = recentView{key: key, gen: a.daemon.HistoryGen}
+	}
+	if a.daemon.HistoryGen != 0 && r.gen != a.daemon.HistoryGen && !r.poll.busy {
+		r.gen = a.daemon.HistoryGen
+		r.poll.at = time.Time{}
 	}
 	if !r.poll.due(c, recentRefresh) {
 		return
@@ -126,7 +131,7 @@ func (a *app) pollRecent(c *ui.Context, w *workspace) {
 			var res struct {
 				Sessions []history.Session `json:"sessions"`
 			}
-			params := map[string]any{"cwd": dir, "limit": recentLimit}
+			params := map[string]any{"cwd": dir, "limit": recentLimit, "staleOk": true}
 			if agentName != "" {
 				params["agent"] = agentName
 			}
@@ -254,7 +259,7 @@ func (a *app) searchRecent(w *workspace, delay time.Duration) {
 				Hits []history.Hit `json:"hits"`
 				Any  bool          `json:"any"`
 			}
-			params := map[string]any{"cwd": dir, "query": q, "limit": recentLimit}
+			params := map[string]any{"cwd": dir, "query": q, "limit": recentLimit, "staleOk": true}
 			if agentName != "" {
 				params["agent"] = agentName
 			}

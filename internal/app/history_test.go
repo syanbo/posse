@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -347,8 +348,9 @@ func TestStatusParamsReportsHistoryPage(t *testing.T) {
 // 列表不截断，搜索仍只取最相关的一批。分组条数才和顶上的总会话数一致。
 func TestHistoryListUnlimited(t *testing.T) {
 	var got struct {
-		Limit int    `json:"limit"`
-		Query string `json:"query"`
+		Limit   int    `json:"limit"`
+		Query   string `json:"query"`
+		StaleOK bool   `json:"staleOk"`
 	}
 	_, c := startFakeDaemon(t, map[string]rpc.Handler{
 		"history.list": func(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -371,8 +373,8 @@ func TestHistoryListUnlimited(t *testing.T) {
 	h.mu.Unlock()
 	a.request().fetchHistory(1)
 	a.runPending()
-	if got.Query != "" || got.Limit != 0 {
-		t.Fatalf("list query=%q limit=%d, want all sessions", got.Query, got.Limit)
+	if got.Query != "" || got.Limit != 0 || !got.StaleOK {
+		t.Fatalf("list query=%q limit=%d staleOk=%v, want all sessions non-blocking", got.Query, got.Limit, got.StaleOK)
 	}
 	h.mu.Lock()
 	h.wQuery = "磁盘"
@@ -380,8 +382,8 @@ func TestHistoryListUnlimited(t *testing.T) {
 	h.mu.Unlock()
 	a.request().fetchHistory(2)
 	a.runPending()
-	if got.Query != "磁盘" || got.Limit != historySearchLimit {
-		t.Fatalf("search query=%q limit=%d", got.Query, got.Limit)
+	if got.Query != "磁盘" || got.Limit != historySearchLimit || !got.StaleOK {
+		t.Fatalf("search query=%q limit=%d staleOk=%v", got.Query, got.Limit, got.StaleOK)
 	}
 }
 
@@ -896,4 +898,58 @@ func TestHistoryReviewEdgeCases(t *testing.T) {
 			t.Fatalf("recent search did not show anyWord notice and hit: %v", tt.Texts())
 		}
 	})
+}
+
+func TestHistoryIndexingDoesNotShiftList(t *testing.T) {
+	a := previewApp(t)
+	now := time.Now()
+	sess := history.Session{
+		Agent: "codex", ID: "s1", Path: "/tmp/s1.jsonl", Title: "稳定不抖动的会话", Cwd: "/work/posse",
+		UpdatedAt: now.Add(-time.Minute), Messages: 10,
+	}
+	a.history.loaded = true
+	a.history.status = historyStatus{Sessions: 1, Messages: 10, ByAgent: map[string]int{"codex": 1}}
+	a.history.setSessions([]history.Session{sess})
+
+	tt := newTester(func(c *ui.Context) {
+		ui.Column(c).Width(280).Height(520).Children(func() { a.historySidebar(c) })
+	}, 280, 520)
+	tt.Frame()
+	before, ok := tt.Find("稳定不抖动的会话")
+	if !ok {
+		t.Fatalf("session card missing before indexing: %v", tt.Texts())
+	}
+
+	a.history.status.Indexing = true
+	a.history.status.Progress = history.Progress{Done: 120, Total: 1214}
+	tt.Frame()
+	after, ok := tt.Find("稳定不抖动的会话")
+	if !ok {
+		t.Fatalf("session card missing during indexing: %v", tt.Texts())
+	}
+	if before.Y != after.Y {
+		t.Fatalf("session card shifted during indexing: Y %.1f -> %.1f", before.Y, after.Y)
+	}
+	prog, ok := tt.Find("120/1214")
+	if !ok {
+		t.Fatalf("header missing compact progress: %v", tt.Texts())
+	}
+	title, ok := tt.Find("历史")
+	if !ok || prog.Y >= before.Y || prog.Y-title.Y > 24 || title.Y-prog.Y > 24 {
+		t.Fatalf("progress not aligned in header: title=%+v prog=%+v card=%+v", title, prog, before)
+	}
+	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
+		for _, dark := range []bool{false, true} {
+			suffix := "light"
+			if dark {
+				suffix = "dark"
+			}
+			pa := previewApp(t)
+			previewHistory(pa, "")
+			savePNG(t, newPreviewTester(pa, dark), "history-idle-"+suffix+".png")
+			pa.history.status.Indexing = true
+			pa.history.status.Progress = history.Progress{Done: 120, Total: 1214}
+			savePNG(t, newPreviewTester(pa, dark), "history-indexing-"+suffix+".png")
+		}
+	}
 }

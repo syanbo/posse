@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -236,43 +237,11 @@ func fromMS(v int64) time.Time {
 	return time.UnixMilli(v)
 }
 
-// sessionCols 是 scanSession 读的列，prefix 是表的别名（如 "s."）。
-// 模型、思考深度与最后两条对话预览只记在增量读取的状态里，不单独成列。
-func sessionCols(prefix string) string {
-	var b strings.Builder
-	for _, c := range []string{"agent", "session_id", "title", "first_prompt", "cwd", "branch", "created_at", "updated_at", "messages", "path", "parent"} {
-		b.WriteString(prefix + c + ", ")
-	}
-	st := "NULLIF(" + prefix + "state, '')"
-	b.WriteString("COALESCE(json_extract(" + st + ", '$.model'), ''), ")
-	b.WriteString("COALESCE(json_extract(" + st + ", '$.effort'), ''), ")
-	b.WriteString("COALESCE(json_extract(" + st + ", '$.lastMsg.role'), ''), ")
-	b.WriteString("COALESCE(json_extract(" + st + ", '$.lastMsg.text'), ''), ")
-	b.WriteString("COALESCE(json_extract(" + st + ", '$.prevMsg.role'), ''), ")
-	b.WriteString("COALESCE(json_extract(" + st + ", '$.prevMsg.text'), '')")
-	return b.String()
-}
-
-func scanSession(sc interface{ Scan(...any) error }, extra ...any) (Session, error) {
-	var s Session
-	var first string
-	var created, updated int64
-	var lastRole, lastText, prevRole, prevText string
-	dest := append([]any{&s.Agent, &s.ID, &s.Title, &first, &s.Cwd, &s.Branch, &created, &updated, &s.Messages, &s.Path, &s.Parent, &s.Model, &s.Effort, &lastRole, &lastText, &prevRole, &prevText}, extra...)
-	if err := sc.Scan(dest...); err != nil {
-		return s, err
-	}
-	if s.Title == "" {
-		s.Title = first
-	}
-	if lastText != "" {
-		s.LastMsg = &PreviewLine{Role: lastRole, Text: lastText}
-	}
-	if prevText != "" {
-		s.PrevMsg = &PreviewLine{Role: prevRole, Text: prevText}
-	}
-	s.CreatedAt, s.UpdatedAt = fromMS(created), fromMS(updated)
-	return s, nil
+// groupKeyOf 按 agent 规则构造会话合并键，第二列叫 gkey。
+// Codex 新格式（history_mode=paginated）的会话会分成几个文件（同一 session_id 合并为一个会话），
+// 别家同一个 ID 的不同文件是不同会话，按 path 区分。
+func groupKeyOf(alias string) string {
+	return alias + `agent AS agent, CASE ` + alias + `agent WHEN 'codex' THEN ` + alias + `session_id ELSE ` + alias + `path END AS gkey`
 }
 
 type ListOptions struct {
@@ -309,30 +278,6 @@ func (o ListOptions) where(alias string) (string, []any) {
 
 func likeEscape(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
-}
-
-// groupKeyOf 是 groupKey 带上表别名，第二列叫 gkey。
-func groupKeyOf(alias string) string {
-	return alias + `agent AS agent, CASE ` + alias + `agent WHEN 'codex' THEN ` + alias + `session_id ELSE ` + alias + `path END AS gkey`
-}
-
-// Codex 新格式（history_mode=paginated）的会话会分成几个文件：后一段的 session_meta 带 history_base，
-// 接着前一段往下记，会话 ID 相同。索引里每个文件一行，查询时按 groupKey 合成一个会话：信息取最新的一段，
-// 消息数相加，创建时间取最早的一段。别家同一个 ID 的不同文件是不同的会话（Cursor 在两个项目里
-// 出现过同一个 ID、内容毫不相干的对话），按文件分开。
-const groupKey = `agent, CASE agent WHEN 'codex' THEN session_id ELSE path END`
-
-// merged 是合并后的会话表，供 FROM 使用：part 为 1 的行代表一个会话，parts 是它有几段。
-// where 筛的是每一段（ListOptions.where 用空别名生成）。Codex 子线程续写的段不带父线程，
-// parent 取同一会话任一段的（不受 where 影响：只有继承历史、没有消息的第一段也算）。
-func merged(where string) string {
-	return `(SELECT id, agent, session_id, title, cwd, branch, updated_at, path, state,
-		CASE agent WHEN 'codex' THEN COALESCE((SELECT MAX(q.parent) FROM sessions q WHERE q.agent = 'codex' AND q.session_id = sessions.session_id), '')
-			ELSE parent END AS parent,
-		FIRST_VALUE(first_prompt) OVER (PARTITION BY ` + groupKey + ` ORDER BY created_at, id) AS first_prompt,
-		MIN(created_at) OVER g AS created_at, SUM(messages) OVER g AS messages, COUNT(*) OVER g AS parts,
-		ROW_NUMBER() OVER (PARTITION BY ` + groupKey + ` ORDER BY updated_at DESC, id DESC) AS part
-		FROM sessions` + where + ` WINDOW g AS (PARTITION BY ` + groupKey + `))`
 }
 
 // part 是分成几段的会话里的一段，offset 是它的消息序号在整个会话里要加的数。
@@ -387,24 +332,124 @@ func (x *Index) Sessions(ctx context.Context, o ListOptions) ([]Session, error) 
 	return out, nil
 }
 
-// nested 是 o 筛出的全部会话挂好父子关系，不截断。
-func (x *Index) nested(ctx context.Context, o ListOptions) ([]Session, error) {
-	where, args := o.where("")
-	q := `SELECT ` + sessionCols("") + ` FROM ` + merged(where) + ` WHERE part = 1 ORDER BY updated_at DESC`
+type sessionStateView struct {
+	Model   string       `json:"model"`
+	Effort  string       `json:"effort"`
+	LastMsg *PreviewLine `json:"lastMsg"`
+	PrevMsg *PreviewLine `json:"prevMsg"`
+}
+
+func applySessionState(s *Session, raw string) {
+	if raw == "" {
+		return
+	}
+	var st sessionStateView
+	if json.Unmarshal([]byte(raw), &st) != nil {
+		return
+	}
+	s.Model, s.Effort = st.Model, st.Effort
+	if st.LastMsg != nil && st.LastMsg.Text != "" {
+		s.LastMsg = st.LastMsg
+	}
+	if st.PrevMsg != nil && st.PrevMsg.Text != "" {
+		s.PrevMsg = st.PrevMsg
+	}
+}
+
+// queryMergedSessions 查出满足 where 的会话并合并 Codex 分段：
+// 避免在 SQLite 里跑多层窗口函数、相关子查询和 6 次 json_extract。
+func (x *Index) queryMergedSessions(ctx context.Context, where string, args []any) ([]Session, error) {
+	q := `SELECT id, agent, session_id, title, first_prompt, cwd, branch, created_at, updated_at, messages, path, parent, state
+		FROM sessions` + where + ` ORDER BY updated_at DESC, id DESC`
 	rows, err := x.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []Session
+	type item struct {
+		s          Session
+		first      string
+		earliestAt int64
+		earliestID int64
+	}
+	var items []item
+	codexIdx := map[string]int{}
+	hasCodex := false
 	for rows.Next() {
-		s, err := scanSession(rows)
+		var id, created, updated int64
+		var s Session
+		var first, state string
+		if err := rows.Scan(&id, &s.Agent, &s.ID, &s.Title, &first, &s.Cwd, &s.Branch, &created, &updated, &s.Messages, &s.Path, &s.Parent, &state); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if s.Agent == "codex" {
+			hasCodex = true
+			if idx, ok := codexIdx[s.ID]; ok {
+				it := &items[idx]
+				it.s.Messages += s.Messages
+				if created < it.earliestAt || (created == it.earliestAt && id < it.earliestID) {
+					it.earliestAt, it.earliestID = created, id
+					it.first = first
+				}
+				continue
+			}
+			codexIdx[s.ID] = len(items)
+		}
+		applySessionState(&s, state)
+		s.UpdatedAt = fromMS(updated)
+		items = append(items, item{s: s, first: first, earliestAt: created, earliestID: id})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Codex 子线程续写的段可能不带父线程（且首段可能无消息未进 where），统一补全同会话任一段的 parent。
+	if hasCodex {
+		var prows *sql.Rows
+		if len(codexIdx) == 1 {
+			var onlySID string
+			for sid := range codexIdx {
+				onlySID = sid
+			}
+			prows, err = x.db.QueryContext(ctx, `SELECT session_id, MAX(parent) FROM sessions WHERE agent = 'codex' AND session_id = ? AND parent != '' GROUP BY session_id`, onlySID)
+		} else {
+			prows, err = x.db.QueryContext(ctx, `SELECT session_id, MAX(parent) FROM sessions WHERE agent = 'codex' AND parent != '' GROUP BY session_id`)
+		}
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, s)
+		for prows.Next() {
+			var sid, parent string
+			if err := prows.Scan(&sid, &parent); err != nil {
+				prows.Close()
+				return nil, err
+			}
+			if idx, ok := codexIdx[sid]; ok {
+				items[idx].s.Parent = parent
+			}
+		}
+		prows.Close()
+		if err := prows.Err(); err != nil {
+			return nil, err
+		}
 	}
-	if err := rows.Err(); err != nil {
+	out := make([]Session, len(items))
+	for i := range items {
+		s := items[i].s
+		if s.Title == "" {
+			s.Title = items[i].first
+		}
+		s.CreatedAt = fromMS(items[i].earliestAt)
+		out[i] = s
+	}
+	return out, nil
+}
+
+// nested 是 o 筛出的全部会话挂好父子关系，不截断。
+func (x *Index) nested(ctx context.Context, o ListOptions) ([]Session, error) {
+	where, args := o.where("")
+	out, err := x.queryMergedSessions(ctx, where, args)
+	if err != nil {
 		return nil, err
 	}
 	return nestSessions(out), nil
@@ -422,24 +467,24 @@ func (x *Index) Find(ctx context.Context, id string) (Session, error) {
 		}
 		return Session{}, err
 	}
-	rows, err := x.db.QueryContext(ctx, `SELECT `+sessionCols("")+` FROM `+merged("")+` WHERE part = 1 AND agent IN (`+supportedAgentsSQL+`) AND (session_id = ? OR session_id LIKE ? ESCAPE '\') ORDER BY session_id = ? DESC, updated_at DESC LIMIT 6`,
-		id, likeEscape(id)+"%", id)
+	found, err := x.queryMergedSessions(ctx,
+		` WHERE agent IN (`+supportedAgentsSQL+`) AND (session_id = ? OR session_id LIKE ? ESCAPE '\')`,
+		[]any{id, likeEscape(id) + "%"})
 	if err != nil {
 		return Session{}, err
 	}
-	var found []Session
-	for rows.Next() {
-		s, err := scanSession(rows)
-		if err != nil {
-			rows.Close()
-			return Session{}, err
+	slices.SortStableFunc(found, func(a, b Session) int {
+		aExact, bExact := a.ID == id, b.ID == id
+		if aExact != bExact {
+			if aExact {
+				return -1
+			}
+			return 1
 		}
-		found = append(found, s)
-	}
-	// 索引只有一个连接，补查 Parts 之前先关掉结果集
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return Session{}, err
+		return b.UpdatedAt.Compare(a.UpdatedAt)
+	})
+	if len(found) > 6 {
+		found = found[:6]
 	}
 	switch {
 	case len(found) == 0:
@@ -467,12 +512,14 @@ func (x *Index) FindAgentSession(ctx context.Context, agentName, id string) (Ses
 		}
 		return Session{}, err
 	}
-	row := x.db.QueryRowContext(ctx, `SELECT `+sessionCols("")+` FROM `+merged("")+` WHERE part = 1 AND agent = ? AND session_id = ? ORDER BY updated_at DESC LIMIT 1`, agentName, id)
-	s, err := scanSession(row)
-	if errors.Is(err, sql.ErrNoRows) {
+	found, err := x.queryMergedSessions(ctx, ` WHERE agent = ? AND session_id = ?`, []any{agentName, id})
+	if err != nil {
+		return Session{}, err
+	}
+	if len(found) == 0 {
 		return Session{}, ErrNotFound
 	}
-	return s, err
+	return found[0], nil
 }
 
 // FindPath 返回包含这个会话文件的会话：同一个 ID 有几个不同会话时（见 groupKey）用它定位。
@@ -483,17 +530,40 @@ func (x *Index) FindPath(ctx context.Context, path string) (Session, error) {
 		}
 		return Session{}, err
 	}
-	row := x.db.QueryRowContext(ctx, `SELECT `+sessionCols("m.")+` FROM `+merged("")+` m JOIN sessions s
-		ON s.path = ? AND m.agent = s.agent AND (m.path = s.path OR (m.agent = 'codex' AND m.session_id = s.session_id))
-		WHERE m.part = 1 AND m.messages > 0`, path)
-	s, err := scanSession(row)
+	var agentName, sid, title, first, cwd, branch, p, parent, state string
+	var created, updated int64
+	var messages int
+	err := x.db.QueryRowContext(ctx, `SELECT agent, session_id, title, first_prompt, cwd, branch, created_at, updated_at, messages, path, parent, state
+		FROM sessions WHERE path = ?`, path).Scan(
+		&agentName, &sid, &title, &first, &cwd, &branch, &created, &updated, &messages, &p, &parent, &state)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, ErrNotFound
 	}
 	if err != nil {
 		return Session{}, err
 	}
-	return x.withParts(ctx, s)
+	if agentName == "codex" {
+		mergedList, err := x.queryMergedSessions(ctx, ` WHERE agent = 'codex' AND session_id = ?`, []any{sid})
+		if err != nil {
+			return Session{}, err
+		}
+		if len(mergedList) == 0 || mergedList[0].Messages <= 0 {
+			return Session{}, ErrNotFound
+		}
+		return x.withParts(ctx, mergedList[0])
+	}
+	if messages <= 0 {
+		return Session{}, ErrNotFound
+	}
+	s := Session{
+		Agent: agentName, ID: sid, Title: title, Cwd: cwd, Branch: branch,
+		CreatedAt: fromMS(created), UpdatedAt: fromMS(updated), Messages: messages, Path: p, Parent: parent,
+	}
+	if s.Title == "" {
+		s.Title = first
+	}
+	applySessionState(&s, state)
+	return s, nil
 }
 
 // withParts 给分成几段的会话填上 Parts。
@@ -626,6 +696,7 @@ func (x *Index) search(ctx context.Context, terms []term, match string, o Search
 		titled = `SELECT '' AS agent, '' AS gkey WHERE ? IS NULL`
 	}
 	listWhere, listArgs := o.where("")
+	// 第一步只对 FTS 命中的候选会话按索引查出排序与摘要元数据，不对全表 sessions 跑窗口函数。
 	q := `WITH hits AS (
 		SELECT m.id, ` + groupKeyOf("s.") + `, m.seq, m.role, m.at, f.rank AS rank, s.path
 		FROM messages_fts f JOIN messages m ON m.id = f.rowid JOIN sessions s ON s.id = m.session
@@ -640,24 +711,91 @@ func (x *Index) search(ctx context.Context, terms []term, match string, o Search
 	), titled AS (` + titled + `
 	), cand AS (
 		SELECT agent, gkey FROM best UNION SELECT agent, gkey FROM titled
-	), sess AS (
-		SELECT *, CASE agent WHEN 'codex' THEN session_id ELSE path END AS gkey FROM ` + merged(listWhere) + ` WHERE part = 1
+	), sess_meta AS (
+		SELECT c.agent, c.gkey, MAX(s.updated_at) AS updated_at, COUNT(*) AS parts
+		FROM cand c JOIN sessions s ON c.agent = 'codex' AND s.agent = 'codex' AND s.session_id = c.gkey
+		` + where + `
+		GROUP BY c.agent, c.gkey
+		UNION ALL
+		SELECT c.agent, c.gkey, s.updated_at AS updated_at, 1 AS parts
+		FROM cand c JOIN sessions s ON c.agent <> 'codex' AND s.agent = c.agent AND s.path = c.gkey
+		` + where + `
 	)
-	SELECT ` + sessionCols("s.") + `, COALESCE(b.n, 0), COALESCE(b.role, ''), COALESCE(b.seq, 0), COALESCE(b.at, 0),
-		COALESCE(m.text, ''), t.agent IS NOT NULL AS title_hit, COALESCE(b.path, ''), s.parts
-	FROM cand c JOIN sess s ON s.agent = c.agent AND s.gkey = c.gkey
+	SELECT c.agent, c.gkey, COALESCE(b.n, 0), COALESCE(b.role, ''), COALESCE(b.seq, 0), COALESCE(b.at, 0),
+		COALESCE(m.text, ''), t.agent IS NOT NULL AS title_hit, COALESCE(b.path, ''), sm.parts
+	FROM cand c JOIN sess_meta sm ON sm.agent = c.agent AND sm.gkey = c.gkey
 	LEFT JOIN best b ON b.agent = c.agent AND b.gkey = c.gkey
 	LEFT JOIN messages m ON m.id = b.id
 	LEFT JOIN titled t ON t.agent = c.agent AND t.gkey = c.gkey
-	ORDER BY title_hit DESC, COALESCE(b.rank - 0.5 * ln(b.n), 0) ASC, s.updated_at DESC LIMIT ?`
+	ORDER BY title_hit DESC, COALESCE(b.rank - 0.5 * ln(b.n), 0) ASC, sm.updated_at DESC LIMIT ?`
 	all := append(msgArgs, match, match)
-	all = append(all, listArgs...)
+	all = append(all, args...)
+	all = append(all, args...)
 	all = append(all, limit)
 	rows, err := x.db.QueryContext(ctx, q, all...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	type rawHit struct {
+		agent, gkey string
+		matches     int
+		role        string
+		seq         int
+		at          int64
+		text        string
+		titleHit    bool
+		hitPath     string
+		nparts      int
+	}
+	var rawHits []rawHit
+	var codexIDs, otherPaths []string
+	for rows.Next() {
+		var r rawHit
+		if err := rows.Scan(&r.agent, &r.gkey, &r.matches, &r.role, &r.seq, &r.at, &r.text, &r.titleHit, &r.hitPath, &r.nparts); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if r.agent == "codex" {
+			codexIDs = append(codexIDs, r.gkey)
+		} else {
+			otherPaths = append(otherPaths, r.gkey)
+		}
+		rawHits = append(rawHits, r)
+	}
+	// 索引只有一个连接，补查会话详情与 Parts 之前先关掉结果集
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(rawHits) == 0 {
+		return nil, nil
+	}
+	// 第二步只对最终 Top limit 候选加载并合并完整会话元数据。
+	var conds []string
+	candArgs := append([]any{}, listArgs...)
+	if len(codexIDs) > 0 {
+		b, _ := json.Marshal(codexIDs)
+		conds = append(conds, `(agent = 'codex' AND session_id IN (SELECT value FROM json_each(?)))`)
+		candArgs = append(candArgs, string(b))
+	}
+	if len(otherPaths) > 0 {
+		b, _ := json.Marshal(otherPaths)
+		conds = append(conds, `(agent <> 'codex' AND path IN (SELECT value FROM json_each(?)))`)
+		candArgs = append(candArgs, string(b))
+	}
+	sessList, err := x.queryMergedSessions(ctx, listWhere+` AND (`+strings.Join(conds, " OR ")+`)`, candArgs)
+	if err != nil {
+		return nil, err
+	}
+	type sessKey struct{ agent, gkey string }
+	byKey := make(map[sessKey]Session, len(sessList))
+	for _, s := range sessList {
+		gk := s.Path
+		if s.Agent == "codex" {
+			gk = s.ID
+		}
+		byKey[sessKey{s.Agent, gk}] = s
+	}
 	ns := needles(terms)
 	var out []Hit
 	type partHit struct {
@@ -665,32 +803,28 @@ func (x *Index) search(ctx context.Context, terms []term, match string, o Search
 		path string
 	}
 	var partHits []partHit
-	for rows.Next() {
-		var h Hit
-		var at int64
-		var text string
-		var titleHit bool
-		var hitPath string
-		var nparts int
-		s, err := scanSession(rows, &h.Matches, &h.Role, &h.Seq, &at, &text, &titleHit, &hitPath, &nparts)
-		if err != nil {
-			return nil, err
+	for _, r := range rawHits {
+		s, ok := byKey[sessKey{r.agent, r.gkey}]
+		if !ok {
+			continue
 		}
-		if nparts > 1 && hitPath != "" {
-			partHits = append(partHits, partHit{len(out), hitPath})
+		h := Hit{
+			Session: s,
+			Matches: r.matches,
+			Role:    r.role,
+			Seq:     r.seq,
+			At:      fromMS(r.at),
 		}
-		h.Session, h.At = s, fromMS(at)
+		if r.nparts > 1 && r.hitPath != "" {
+			partHits = append(partHits, partHit{len(out), r.hitPath})
+		}
+		text := r.text
 		if text == "" {
 			// 只有标题命中
 			h.Role, text = "title", s.Title
 		}
 		h.Snippet, h.Spans = snippet(text, ns, 120)
 		out = append(out, h)
-	}
-	// 索引只有一个连接，换算序号之前先关掉结果集
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
 	}
 	for _, ph := range partHits {
 		// 命中的序号是那一段里的，换成整个会话里的
@@ -715,14 +849,24 @@ type Stats struct {
 	IndexedAt time.Time      `json:"indexedAt,omitzero"`
 }
 
-func (x *Index) Stats(ctx context.Context) (Stats, error) {
+// StatsStamp 返回能识别索引内容变化的轻量指纹，供调用方按需缓存 Stats。
+func (x *Index) StatsStamp(ctx context.Context) (string, error) {
+	if ok, err := x.ready(ctx); !ok {
+		return "", err
+	}
+	var at string
+	var rows, msgs int64
+	err := x.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT value FROM meta WHERE key='indexed_at'), ''), COUNT(*), COALESCE(SUM(messages), 0) FROM sessions`).Scan(&at, &rows, &msgs)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s|%d|%d", at, rows, msgs), nil
+}
+
+// StatsFrom 直接用已经查好的全量顶层会话汇总规模，避免 history.list 重复扫描数据库。
+func (x *Index) StatsFrom(ctx context.Context, roots []Session) (Stats, error) {
 	st := Stats{ByAgent: map[string]int{}}
 	if ok, err := x.ready(ctx); !ok {
-		return st, err
-	}
-	// 和列表同一套父子关系：挂在父会话下的不另算一条，会话数等于列表的顶层条数
-	roots, err := x.nested(ctx, ListOptions{})
-	if err != nil {
 		return st, err
 	}
 	for _, s := range roots {
@@ -735,4 +879,17 @@ func (x *Index) Stats(ctx context.Context) (Stats, error) {
 		st.IndexedAt, _ = time.Parse(time.RFC3339Nano, at)
 	}
 	return st, nil
+}
+
+func (x *Index) Stats(ctx context.Context) (Stats, error) {
+	st := Stats{ByAgent: map[string]int{}}
+	if ok, err := x.ready(ctx); !ok {
+		return st, err
+	}
+	// 和列表同一套父子关系：挂在父会话下的不另算一条，会话数等于列表的顶层条数
+	roots, err := x.nested(ctx, ListOptions{})
+	if err != nil {
+		return st, err
+	}
+	return x.StatsFrom(ctx, roots)
 }
