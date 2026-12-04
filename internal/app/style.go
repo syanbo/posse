@@ -962,6 +962,11 @@ func sessionAgentTile(c *ui.Context, agent string, size float32, pinned, parked,
 	return wrap
 }
 
+// larkIcon 按官方三色绘制飞书渠道图标，供群聊卡片等位置替代文字标签使用。
+func larkIcon(c *ui.Context, size float32, label string) ui.Element {
+	return ui.Image(c, iconLarkBadge).Size(size, size).Fit(ui.Contain).Shrink(0).Label(label).Tooltip(label)
+}
+
 // agentIcon 是不带悬停提示的 agentTile，用在旁边已经写着名字或用不着提示的地方。
 func agentIcon(c *ui.Context, agent string, size float32) ui.Element {
 	t := c.Theme()

@@ -1,15 +1,21 @@
 package app
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"posse/internal/client"
+	"posse/internal/rpc"
 	"posse/internal/store"
 )
 
@@ -311,7 +317,7 @@ func TestGroupChatLeaveToWorkspaceAndRunningSidebar(t *testing.T) {
 
 // TestGroupChatAtGlobalRolesAndLarkBadge 验证：
 // 1. 输入框 @ 同时检索群内成员与尚未入群的全局角色，句首选中进接收者列表，句中已有接单目标时保留 @角色名 触发自然编排；
-// 2. 侧栏群聊行根据结构化 s.Lark 显示「飞书」标牌，无需标题硬拼 [Feishu]。
+// 2. 侧栏群聊行根据结构化 s.Lark 显示飞书图标（带「飞书」标签/提示，不再是文字胶囊），并与侧栏子级按 navIndent 对齐。
 func TestGroupChatAtGlobalRolesAndLarkBadge(t *testing.T) {
 	a := previewApp(t)
 	offlineClient(t, a)
@@ -355,14 +361,187 @@ func TestGroupChatAtGlobalRolesAndLarkBadge(t *testing.T) {
 		t.Fatalf("mid-body @ global role: out=%q targets=%v", out, a.disc.targets)
 	}
 
-	// 侧栏结构化飞书标牌渲染
+	// 侧栏结构化飞书图标渲染、群聊卡片缩进及「群聊后台终端」行与会话行对齐
+	a.workspaces[0].Terminals = append(a.workspaces[0].Terminals, terminalInfo{
+		ID: "t_gc_align", WorkspaceID: a.workspaces[0].ID, Agent: "codex", Title: "Codex 审查", Running: true, AgentState: state("idle"),
+		DiscussionID: "fp/d_1", DiscussionTitle: "重做登录流程", MemberName: "Codex 审查",
+	})
+	a.indexWorkspaces()
 	a.selected = a.workspaces[0].ID
 	tt := newTester(func(c *ui.Context) {
 		ui.Column(c).Fill().Children(func() { a.sidebar(c) })
 	}, 320, 900)
 	settle(tt)
-	if !tt.HasText("飞书") {
-		t.Fatal("structured Feishu badge missing on group chat sidebar row")
+	larkRect, ok := tt.Find("飞书")
+	if !ok {
+		t.Fatal("structured Feishu icon missing on group chat sidebar row")
+	}
+	if larkRect.W != smallIcon() || larkRect.H != smallIcon() {
+		t.Fatalf("Feishu badge should render as smallIcon square: got %gx%g, want %gx%g", larkRect.W, larkRect.H, smallIcon(), smallIcon())
+	}
+	headRect, ok := tt.Find("群聊")
+	if !ok {
+		t.Fatal("group chats header missing")
+	}
+	cardRect, ok := tt.Find(a.disc.list[0].Title)
+	if !ok {
+		t.Fatal("group chat card missing")
+	}
+	if got, want := cardRect.X, headRect.X+navIndent; got != want {
+		t.Fatalf("group chat card X = %g, want %g (head=%g + navIndent=%d)", got, want, headRect.X, navIndent)
+	}
+	if got, want := cardRect.X+cardRect.W, headRect.X+headRect.W; got != want {
+		t.Fatalf("group chat card right edge = %g, want %g", got, want)
+	}
+	archRect, ok := tt.Find("已归档 (1)")
+	if !ok {
+		t.Fatal("archived group chats toggle missing")
+	}
+	if got, want := archRect.X, headRect.X+navIndent+navPad; got != want {
+		t.Fatalf("archived label X = %g, want %g (aligned with group chat card text)", got, want)
+	}
+	workersRect, ok := tt.Find("群聊后台终端 (1)")
+	if !ok {
+		t.Fatal("group chat background workers row missing")
+	}
+	if got, want := workersRect.X, headRect.X+navIndent+navPad+smallIcon()+8; got != want {
+		t.Fatalf("group chat workers label X = %g, want %g (aligned with session titles)", got, want)
+	}
+}
+
+// TestDiscWorkersCollapsedStatusBadge 验证收起的「群聊后台终端」汇总展示未读/运行/待处理标识，
+// 展开后由各终端行自行显示，不重复挂在折叠行尾。
+func TestDiscWorkersCollapsedStatusBadge(t *testing.T) {
+	a := previewApp(t)
+	offlineClient(t, a)
+	// 只留一个工作区与单个后台终端，避免其他会话的「已完成/待处理」干扰断言
+	a.projects = a.projects[:1]
+	a.workspaces = []workspace{{
+		ID: "w1", ProjectID: a.projects[0].ID, Name: "main", Label: a.projects[0].Name + "/main", Kind: "main", Path: "/Users/x/Apps",
+		Terminals: []terminalInfo{
+			{ID: "t_reg", WorkspaceID: "w1", Agent: "claude", Title: "常规会话", Running: true, AgentState: state("idle")},
+			{ID: "t_gc_u", WorkspaceID: "w1", Agent: "codex", Title: "Codex 审查", Running: true, Unread: true, AgentState: state("idle"), DiscussionID: "fp/d_1"},
+		},
+	}}
+	a.indexWorkspaces()
+	a.selected = "w1"
+	a.activeTerm["w1"] = "t_reg"
+	tt := newTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() { a.sidebar(c) })
+	}, 320, 600)
+	settle(tt)
+	if !tt.HasText("群聊后台终端 (1)") || !tt.HasText("已完成") {
+		t.Fatalf("collapsed workers row should surface unread done badge: %v", tt.Texts())
+	}
+
+	// 展开后折叠行尾不再重复，改由子行显示；手动收起带 waiting 的后台终端仍保留「待处理」标识
+	if err := tt.Click("群聊后台终端 (1)"); err != nil {
+		t.Fatalf("expand workers group: %v", err)
+	}
+	settle(tt)
+	if !tt.HasText("Codex 审查") {
+		t.Fatalf("expanded worker missing: %v", tt.Texts())
+	}
+	a.workspaces[0].Terminals[1].AgentState = state("waiting")
+	a.workspaces[0].Terminals[1].Unread = false
+	a.indexWorkspaces()
+	open := false
+	a.discWorkersOpen["w1"] = &open
+	a.discWorkersAuto["w1"] = true
+	settle(tt)
+	if !tt.HasText("待处理") {
+		t.Fatalf("manually collapsed waiting worker should keep pending badge: %v", tt.Texts())
+	}
+}
+
+// TestNewDiscussionWorktreeMode 验证「新建讨论」弹窗支持为 Git 项目切换「新建 worktree」：
+// 1. Git 项目展示「已有工作区 / 新建 worktree」分段切换，非 Git 项目隐藏并回落到已有工作区；
+// 2. 切到「新建 worktree」提交时向 discussion.create 发送 worktree 与 clientId，不附带旧工作区 ID；
+// 3. RPC 失败时保留弹窗与已填内容，成功后关闭弹窗并打开新讨论。
+func TestNewDiscussionWorktreeMode(t *testing.T) {
+	a := previewApp(t)
+	previewDiscussion(a)
+	var mu sync.Mutex
+	var gotParams map[string]any
+	failNext := true
+	done := make(chan struct{}, 2)
+	srv := rpc.NewServer()
+	srv.Handle("discussion.create", func(_ context.Context, raw json.RawMessage) (any, error) {
+		mu.Lock()
+		gotParams = nil
+		_ = json.Unmarshal(raw, &gotParams)
+		shouldFail := failNext
+		failNext = false
+		mu.Unlock()
+		defer func() { done <- struct{}{} }()
+		if shouldFail {
+			return nil, fmt.Errorf("worktree already exists")
+		}
+		return discSummary{Key: "fp/d_new", Title: "登录改造", Status: "active", ProjectID: "p1", ProjectName: "Apps", WorkspaceID: "w_new"}, nil
+	})
+	srv.Handle("discussion.list", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"seq": 1, "items": a.disc.list}, nil
+	})
+	srv.Handle("discussion.show", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"discussion": discSummary{Key: "fp/d_new", Title: "登录改造", Status: "active", ProjectID: "p1", ProjectName: "Apps", WorkspaceID: "w_new"}}, nil
+	})
+	a.c = &client.Client{Socket: startAppTestRPC(t, srv)}
+	a.projects[0].Kind = "git"
+	a.lastWS = "w1" // Apps
+	a.openNewDiscussion()
+	a.disc.newTitle = "登录改造"
+	a.disc.newWorktree = "feat/login"
+
+	tt := newTester(func(c *ui.Context) {
+		a.runPending()
+		ui.Box(c).Fill().Children(func() { a.newDiscussionDialog(c) })
+	}, 640, 560)
+	settle(tt)
+	if !tt.HasText("已有工作区") || !tt.HasText("新建 worktree") {
+		t.Fatalf("git project should show worktree mode switch: %v", tt.Texts())
+	}
+	if err := tt.Click("新建 worktree"); err != nil {
+		t.Fatalf("click new worktree tab: %v", err)
+	}
+	settle(tt)
+	if a.disc.newMode != 1 {
+		t.Fatalf("newMode = %d, want 1", a.disc.newMode)
+	}
+
+	// 第一次提交失败：弹窗保持打开、内容不丢失且允许重试
+	if err := tt.Click("创建"); err != nil {
+		t.Fatalf("click create (first): %v", err)
+	}
+	<-done
+	until(t, tt, "busy cleared after error", func() bool { return !a.disc.newBusy })
+	if !a.disc.newOpen || a.disc.newTitle != "登录改造" {
+		t.Fatalf("failed create should keep modal open and editable: open=%v busy=%v title=%q", a.disc.newOpen, a.disc.newBusy, a.disc.newTitle)
+	}
+	mu.Lock()
+	paramsCopy := gotParams
+	mu.Unlock()
+	if paramsCopy["worktree"] != "feat/login" || paramsCopy["workspace"] != nil || paramsCopy["clientId"] == "" {
+		t.Fatalf("unexpected discussion.create params: %+v", paramsCopy)
+	}
+
+	// 第二次提交成功：关闭弹窗并切到新讨论
+	if err := tt.Click("创建"); err != nil {
+		t.Fatalf("click create (retry): %v", err)
+	}
+	<-done
+	until(t, tt, "modal closed after success", func() bool { return !a.disc.newOpen })
+	if a.disc.newBusy || a.activeDiscKey() != "fp/d_new" {
+		t.Fatalf("successful create state unexpected: open=%v busy=%v active=%q", a.disc.newOpen, a.disc.newBusy, a.activeDiscKey())
+	}
+
+	// 非 Git 项目隐藏切换并重置 newMode
+	a.projects[0].Kind = "folder"
+	a.openNewDiscussion()
+	a.disc.newProj = a.projects[0].Name
+	a.disc.newMode = 1
+	settle(tt)
+	if _, found := tt.Find("新建 worktree"); a.disc.newMode != 0 || found {
+		t.Fatalf("non-git project must hide worktree switch: mode=%d found=%v texts=%v", a.disc.newMode, found, tt.Texts())
 	}
 }
 
@@ -445,8 +624,22 @@ func TestPreviewGroupChatInWorkspace(t *testing.T) {
 		a := previewApp(t)
 		offlineClient(t, a)
 		previewDiscussion(a)
+		a.disc.list[0].Lark = true
+		a.disc.list[1].Lark = true
+		a.disc.list[1].Shared = true
 		a.chatDir = "/Users/x/Chat"
 		for i := range a.workspaces {
+			if a.workspaces[i].Path == a.chatDir {
+				a.workspaces[i].Terminals = []terminalInfo{
+					{ID: "t_draft_1", WorkspaceID: a.workspaces[i].ID, Agent: "antigravity", Title: "X Post Summary", Running: true, AgentState: state("idle")},
+				}
+			}
+			if a.workspaces[i].ID == "w1" {
+				a.workspaces[i].Terminals = append(a.workspaces[i].Terminals, terminalInfo{
+					ID: "t_gc_w1", WorkspaceID: "w1", Agent: "codex", Title: "Codex 审查", Running: true, Unread: true, AgentState: state("idle"),
+					DiscussionID: "fp/d_1", DiscussionTitle: "重做登录流程", MemberName: "Codex 审查",
+				})
+			}
 			if a.workspaces[i].ID == "w5" {
 				a.workspaces[i].Terminals = append(a.workspaces[i].Terminals, terminalInfo{
 					ID: "t_gc_w5", WorkspaceID: "w5", Agent: "codex", Title: "Codex 审查", Running: true, AgentState: state("working"),
@@ -458,6 +651,17 @@ func TestPreviewGroupChatInWorkspace(t *testing.T) {
 		a.openDiscTab("fp/d_1")
 		a.disc.panel = true
 		savePNG(t, newPreviewTester(a, dark), "groupchat-workspace-"+suffix+".png")
+
+		// 场景 1b：新建讨论弹窗（Git 项目切到「新建 worktree」模式）
+		nd := previewApp(t)
+		offlineClient(t, nd)
+		previewDiscussion(nd)
+		nd.lastWS = "w5" // Skill（Git 项目）
+		nd.openNewDiscussion()
+		nd.disc.newTitle = "重做登录流程"
+		nd.disc.newMode = 1
+		nd.disc.newWorktree = "feat/redesign-login"
+		savePNG(t, newPreviewTesterSize(nd, dark, 720, 620), "groupchat-new-worktree-"+suffix+".png")
 
 		// 场景 2：从群聊点「打开终端」切到后台 worker 终端（顶部保留一键返回群聊的托管条）
 		b := previewApp(t)

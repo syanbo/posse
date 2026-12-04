@@ -1293,3 +1293,48 @@ func TestDiscCreateClientID(t *testing.T) {
 		t.Fatalf("client id leaked: %s", raw)
 	}
 }
+
+// TestDiscCreateWorktree 验证 discussion.create 支持一步新建 worktree 作为讨论默认工作区：
+// 1. Git 项目传 worktree 时先建独立 worktree 并绑定到 WorkspaceID；
+// 2. 相同 clientId 重试直接返回已有讨论，不重复建 worktree；
+// 3. 非 Git 项目传 worktree 时拒绝创建。
+func TestDiscCreateWorktree(t *testing.T) {
+	d, w := newTestDaemon(t)
+	gitDir := t.TempDir()
+	readGitRepo(t, gitDir, true)
+	added := call(t, d.projectAdd, map[string]any{"path": gitDir, "name": "gitproj"}).(projectInfo)
+	mainWS, err := d.store.Workspaces(added.ID)
+	if err != nil || len(mainWS) == 0 {
+		t.Fatalf("main workspace missing: %v", err)
+	}
+	params := map[string]any{"title": "登录改造", "project": added.ID, "worktree": "feat-login", "clientId": "disc-wt-1"}
+	first := call(t, d.discCreate, params).(store.Discussion)
+	if first.WorkspaceID == "" || first.WorkspaceID == mainWS[0].ID {
+		t.Fatalf("expected dedicated worktree workspace, got %q (main=%q)", first.WorkspaceID, mainWS[0].ID)
+	}
+	wt, err := d.store.Workspace(first.WorkspaceID)
+	if err != nil {
+		t.Fatalf("created worktree workspace missing: %v", err)
+	}
+	if wt.Kind != "worktree" || wt.Branch != "feat-login" {
+		t.Fatalf("unexpected worktree workspace: %+v", wt)
+	}
+
+	// 同一个 clientId 重试不会报错也不重复建 worktree
+	again := call(t, d.discCreate, params).(store.Discussion)
+	if again.Key != first.Key || again.WorkspaceID != first.WorkspaceID {
+		t.Fatalf("idempotent retry mismatch: got %+v, want %+v", again, first)
+	}
+	wsList, err := d.store.Workspaces(added.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(wsList) != 2 {
+		t.Fatalf("workspaces count = %d, want 2 (main + feat-login)", len(wsList))
+	}
+
+	// 非 Git 项目拒绝创建 worktree
+	if _, err := callErr(d.discCreate, map[string]any{"title": "非 git", "project": w.ProjectID, "worktree": "bad-wt"}); err == nil || !strings.Contains(err.Error(), "not a git repository") {
+		t.Fatalf("non-git worktree create error = %v, want not a git repository", err)
+	}
+}

@@ -372,25 +372,31 @@ func (a *app) groupChatsSidebar(c *ui.Context) bool {
 			}
 		}
 		curKey := a.activeDiscKey()
+		// 群聊卡片与分界线共用 navIndent 缩进对齐到侧栏子级；
+		// 「已归档」行参考「群聊后台终端」用 statusSlot 放折叠箭头，让「已归档 (N)」文字与卡片正文左对齐。
 		ui.Column(c).Gap(2).Padding(2, 0, 2, 0).Children(func() {
 			if len(activeList) == 0 && len(archivedList) == 0 {
-				ui.Row(c).Height(sz(28)).Padding(0, navPad).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).Height(sz(28)).Padding(0, navPad, 0, navIndent+navPad).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, m.GroupChatEmpty()).FontSize(fsSmall).TextColor(p.faint).SingleLine()
 				})
 				return
 			}
-			for i, s := range activeList {
-				if i > 0 {
-					line := hline(c).Margin(0, navPad)
-					// 紧挨选中项的分界线隐藏并保留等高占位，避免切换选中时列表抖动
-					if curKey == activeList[i-1].Key || curKey == s.Key {
-						line.Background(ui.Transparent)
+			if len(activeList) > 0 {
+				ui.Column(c).Gap(2).Padding(0, 0, 0, navIndent).Children(func() {
+					for i, s := range activeList {
+						if i > 0 {
+							line := hline(c).Margin(0, navPad)
+							// 紧挨选中项的分界线隐藏并保留等高占位，避免切换选中时列表抖动
+							if curKey == activeList[i-1].Key || curKey == s.Key {
+								line.Background(ui.Transparent)
+							}
+						}
+						a.groupChatSidebarRow(c, m, s, curKey == s.Key)
 					}
-				}
-				a.groupChatSidebarRow(c, m, s, curKey == s.Key)
+				})
 			}
 			if len(archivedList) > 0 {
-				archRow := ui.Row(c.Key("groupchats-archived-toggle")).Height(sz(26)).Padding(0, navPad).Gap(6).Radius(rRow).
+				archRow := ui.Row(c.Key("groupchats-archived-toggle")).Height(sz(28)).Radius(rRow).
 					AlignItems(ui.Center).Role(ui.RoleButton).Focusable()
 				archBg := ui.Transparent
 				if archRow.Hovered() {
@@ -402,22 +408,30 @@ func (a *app) groupChatsSidebar(c *ui.Context) bool {
 					if a.discArchivedOpen {
 						chevron = iconDown
 					}
-					ui.Icon(c, chevron).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
-					ui.Text(c, m.GroupChatArchivedCount(len(archivedList))).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine()
+					statusSlot(c, func() {
+						ui.Box(c).Size(smallIcon(), smallIcon()).Center().Shrink(0).Children(func() {
+							ui.Icon(c, chevron).FontSize(fsSmall).TextColor(t.TextMuted)
+						})
+					})
+					ui.Row(c).Padding(0, navPad).Grow(1).Shrink(1).Basis(0).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, m.GroupChatArchivedCount(len(archivedList))).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine()
+					})
 				})
 				if archRow.Clicked() {
 					a.discArchivedOpen = !a.discArchivedOpen
 				}
 				if a.discArchivedOpen {
-					for i, s := range archivedList {
-						if i > 0 {
-							line := hline(c).Margin(0, navPad)
-							if curKey == archivedList[i-1].Key || curKey == s.Key {
-								line.Background(ui.Transparent)
+					ui.Column(c).Gap(2).Padding(0, 0, 0, navIndent).Children(func() {
+						for i, s := range archivedList {
+							if i > 0 {
+								line := hline(c).Margin(0, navPad)
+								if curKey == archivedList[i-1].Key || curKey == s.Key {
+									line.Background(ui.Transparent)
+								}
 							}
+							a.groupChatSidebarRow(c, m, s, curKey == s.Key)
 						}
-						a.groupChatSidebarRow(c, m, s, curKey == s.Key)
-					}
+					})
 				}
 			}
 		})
@@ -486,8 +500,7 @@ func (a *app) groupChatSidebarRow(c *ui.Context, m locales.Messages, s discSumma
 				ui.Text(c, origin).FontSize(fsSmall).TextColor(p.faint).SingleLine().Shrink(1).MinWidth(0)
 			}
 			if s.Lark {
-				ui.Text(c, m.GroupChatLarkBadge()).FontSize(fsSmall).TextColor(t.TextMuted).
-					Padding(0, 4).Radius(rSmall).Background(p.fill).SingleLine().Shrink(0)
+				larkIcon(c, smallIcon(), m.GroupChatLarkBadge())
 			}
 			if s.Shared {
 				ui.Icon(c, iconShare).FontSize(fsSmall).TextColor(t.Accent).Tooltip(m.CollabSharedBadge()).Shrink(0)
@@ -704,16 +717,22 @@ func (a *app) discWorkersGroup(c *ui.Context, w workspace, workers []terminalInf
 		open = &v
 		a.discWorkersOpen[w.ID] = open
 	}
-	// 边沿触发自动展开：新进入 waiting 或侧栏定位到其中某个后台终端时自动展开一次，之后允许用户手动折叠
+	// 边沿触发自动展开：新进入 waiting 或侧栏定位到其中某个后台终端时自动展开一次，之后允许用户手动折叠；
+	// 折叠态按 statusRank 汇总最要紧的后台状态（待处理 > 完成未读 > 工作中 > 等待任务 > 启动中），避免未读或运行态被静默藏起。
 	hasWaiting := false
 	hasSelected := false
+	status, statusID := "", ""
 	cur := ""
 	if a.selected == w.ID {
 		cur = a.selectedSession(a.workspace(w.ID))
 	}
 	for _, term := range workers {
-		if a.sessionStatus(term) == agent.StatusWaiting {
+		s := a.sessionStatus(term)
+		if s == agent.StatusWaiting {
 			hasWaiting = true
+		}
+		if statusRank(s) > statusRank(status) {
+			status, statusID = s, term.ID
 		}
 		if cur != "" && term.ID == cur {
 			hasSelected = true
@@ -728,7 +747,9 @@ func (a *app) discWorkersGroup(c *ui.Context, w workspace, workers []terminalInf
 	a.discWorkersAuto[w.ID] = hasWaiting
 	expanded := *open
 
-	row := ui.Row(c.Key("disc-workers-"+w.ID)).Height(sz(28)).Padding(0, navPad, 0, navIndent).Gap(6).Radius(rRow).
+	// 与 navSession 共用 statusSlot + Padding(0, navPad) + Gap(8) 布局：
+	// 折叠箭头对齐上方状态星号槽中线，群聊图标与文字分别和上下会话行的 agent 图标、标题像素对齐。
+	row := ui.Row(c.Key("disc-workers-" + w.ID)).Height(sz(28)).Radius(rRow).
 		AlignItems(ui.Center).Role(ui.RoleButton).Focusable()
 	rowBg := ui.Transparent
 	if row.Hovered() {
@@ -740,12 +761,26 @@ func (a *app) discWorkersGroup(c *ui.Context, w workspace, workers []terminalInf
 		if expanded {
 			chev = iconDown
 		}
-		ui.Icon(c, chev).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
-		ui.Icon(c, iconDiscussion).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
-		ui.Text(c, m.GroupChatWorkers(len(workers))).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-		if hasWaiting {
-			statusGlyph(c, agent.StatusWaiting, fsSmall)
-		}
+		statusSlot(c, func() {
+			ui.Box(c).Size(smallIcon(), smallIcon()).Center().Shrink(0).Children(func() {
+				ui.Icon(c, chev).FontSize(fsSmall).TextColor(t.TextMuted)
+			})
+		})
+		ui.Row(c).Padding(0, navPad).Gap(8).Grow(1).Shrink(1).Basis(0).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, iconDiscussion).FontSize(smallIcon()).TextColor(t.TextMuted).Shrink(0)
+			ui.Text(c, m.GroupChatWorkers(len(workers))).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+			if !expanded && status != "" {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+					switch status {
+					case agent.StatusWaiting:
+						pendingLabel(c)
+					case statusUnread:
+						doneLabel(c)
+					}
+					a.statusIcon(c, statusID, status, smallIcon())
+				})
+			}
+		})
 	})
 	if row.Clicked() {
 		*open = !*open

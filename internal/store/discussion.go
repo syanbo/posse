@@ -574,6 +574,22 @@ func (s *Store) DiscussionSeq() (int64, error) {
 
 // --- 讨论
 
+// DiscussionByClientID 按客户端幂等键查已创建的讨论，用于重试时跳过重复建 worktree。
+func (s *Store) DiscussionByClientID(client string) (Discussion, error) {
+	if client == "" {
+		return Discussion{}, ErrNotFound
+	}
+	var key string
+	err := s.db.QueryRow(`SELECT key FROM discussions WHERE client_id=?`, client).Scan(&key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Discussion{}, ErrNotFound
+	}
+	if err != nil {
+		return Discussion{}, err
+	}
+	return s.Discussion(key)
+}
+
 // CreateDiscussion 新建讨论，返回它的 key。client 是客户端的请求 ID（手机应答丢了用同一个 ID 重试）：
 // 这个 ID 已经建过讨论时不再建，返回那一条的 key。client_id 只在本机去重，不同步、不给客户端。
 func (s *Store) CreateDiscussion(d Discussion, client string) (string, error) {

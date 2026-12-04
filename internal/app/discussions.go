@@ -327,11 +327,15 @@ type discBoard struct {
 	searchQ   string // 已提交的搜索词
 	searchSeq uint64
 
-	newOpen  bool
-	newTitle string
-	newDesc  string
-	newProj  string
-	newWS    string
+	newOpen     bool
+	newTitle    string
+	newDesc     string
+	newProj     string
+	newWS       string
+	newMode     int // 0 用已有工作区，1 新建 worktree
+	newWorktree string
+	newClient   string
+	newBusy     bool
 
 	form   memberForm
 	edit   discEditForm
@@ -895,9 +899,12 @@ func (a *app) discRow(c *ui.Context, s discSummary) {
 				ui.Text(c, m.CollabHostedBy(s.ProjectName)).FontSize(fsSmall).TextColor(p.faint).MaxLines(1).Shrink(1).MinWidth(0)
 			default:
 				ui.Text(c, a.projectTitle(m, project{ID: s.ProjectID, Name: s.ProjectName})).FontSize(fsSmall).TextColor(p.faint).MaxLines(1).Shrink(1).MinWidth(0)
-				if s.Shared {
-					ui.Icon(c, iconShare).FontSize(fsSmall).TextColor(t.Accent).Tooltip(m.CollabSharedBadge()).Shrink(0)
-				}
+			}
+			if s.Lark {
+				larkIcon(c, smallIcon(), m.GroupChatLarkBadge())
+			}
+			if s.Shared {
+				ui.Icon(c, iconShare).FontSize(fsSmall).TextColor(t.Accent).Tooltip(m.CollabSharedBadge()).Shrink(0)
 			}
 			ui.Spacer(c)
 			switch {
@@ -3150,6 +3157,8 @@ func (a *app) openNewDiscussion() {
 	}
 	b := &a.disc
 	b.newOpen, b.newTitle, b.newDesc = true, "", ""
+	b.newMode, b.newWorktree = 0, "discuss-"+randomSuffix()
+	b.newClient, b.newBusy = fmt.Sprintf("c_%x", time.Now().UnixNano()), false
 	if w := a.workspace(a.lastWS); w != nil {
 		if p := a.projectOf(w); p != nil {
 			b.newProj, b.newWS = p.Name, w.Label
@@ -3181,9 +3190,14 @@ func (a *app) newDiscussionDialog(c *ui.Context) {
 				ui.Text(c, m.DiscProject()).FontSize(fsSmall).TextColor(t.TextMuted)
 				if a.projectSelect(c, &b.newProj) {
 					b.newWS = ""
+					b.newMode = 0
 				}
 			})
 			p := a.projectByName(b.newProj)
+			isGit := p != nil && p.Kind == "git"
+			if !isGit {
+				b.newMode = 0
+			}
 			if p != nil {
 				workspaces := a.byProject[p.ID]
 				if len(workspaces) > 0 && !slices.ContainsFunc(workspaces, func(w workspace) bool { return w.Label == b.newWS }) {
@@ -3191,29 +3205,53 @@ func (a *app) newDiscussionDialog(c *ui.Context) {
 				}
 				ui.Column(c).Gap(6).Children(func() {
 					ui.Text(c, m.DiscDefaultWorkspace()).FontSize(fsSmall).TextColor(t.TextMuted)
-					chooseWorkspaceTitle(c, &b.newWS, a.workspaceChoices(m, workspaces))
-					ui.Text(c, m.DiscDefaultWorkspaceNote()).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.45)
+					if isGit {
+						segmented(c, &b.newMode, m.DiscDefaultWorkspace(), m.DiscExistingWorkspace(), m.DiscNewWorktree())
+					}
+					if isGit && b.newMode == 1 {
+						fieldInput(c, &b.newWorktree, m.TasksBranchPlaceholder())
+						ui.Text(c, m.DiscWorktreeNote()).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.45)
+					} else {
+						chooseWorkspaceTitle(c, &b.newWS, a.workspaceChoices(m, workspaces))
+						ui.Text(c, m.DiscDefaultWorkspaceNote()).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.45)
+					}
 				})
 			}
-			ready := strings.TrimSpace(b.newTitle) != "" && p != nil
+			ready := strings.TrimSpace(b.newTitle) != "" && p != nil && (b.newMode == 0 || strings.TrimSpace(b.newWorktree) != "")
 			ui.Row(c).Gap(8).Justify(ui.End).Padding(8, 0, 0, 0).Children(func() {
 				if pressable(textButton(c, m.CommonCancel())).Clicked() {
 					b.newOpen = false
+					b.newBusy = false
 				}
-				if pressable(accentButton(c, m.DiscCreate()).Disabled(!ready)).Clicked() && ready {
-					b.newOpen = false
-					params := map[string]any{"title": strings.TrimSpace(b.newTitle), "description": strings.TrimSpace(b.newDesc), "project": p.ID}
-					if w := a.workspaceByLabel(b.newWS); w != nil {
+				if pressable(accentButton(c, m.DiscCreate()).Disabled(!ready || b.newBusy)).Clicked() && ready && !b.newBusy {
+					b.newBusy = true
+					clientID := b.newClient
+					params := map[string]any{"title": strings.TrimSpace(b.newTitle), "description": strings.TrimSpace(b.newDesc), "project": p.ID, "clientId": clientID}
+					if isGit && b.newMode == 1 {
+						params["worktree"] = strings.TrimSpace(b.newWorktree)
+					} else if w := a.workspaceByLabel(b.newWS); w != nil {
 						params["workspace"] = w.ID
 					}
 					q := a.discussionRequest()
 					go func() {
 						var d discSummary
-						if q.call("discussion.create", params, &d, 10*time.Second) != nil {
+						err := q.call("discussion.create", params, &d, 30*time.Second)
+						if err != nil {
+							q.update(func() {
+								if q.app.disc.newClient == clientID {
+									q.app.disc.newBusy = false
+								}
+							})
 							return
 						}
 						q.refresh()
-						q.update(func() { q.app.openDiscussion(d.Key) })
+						q.update(func() {
+							if q.app.disc.newClient == clientID {
+								q.app.disc.newOpen = false
+								q.app.disc.newBusy = false
+							}
+							q.app.openDiscussion(d.Key)
+						})
 					}()
 				}
 			})

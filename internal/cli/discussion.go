@@ -106,6 +106,7 @@ func cmdDiscussionCreate(e *env, args []string) error {
 	desc := fs.String("description", "", "")
 	project := fs.String("project", "", "")
 	ws := fs.String("workspace", "", "")
+	worktree := fs.String("worktree", "", "")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -117,7 +118,7 @@ func cmdDiscussionCreate(e *env, args []string) error {
 		*ws = os.Getenv("POSSE_WORKSPACE_ID")
 	}
 	var d discussionInfo
-	return e.do("discussion.create", map[string]any{"caller": caller(), "title": *title, "description": *desc, "project": *project, "workspace": *ws}, &d, func() {
+	return e.do("discussion.create", map[string]any{"caller": caller(), "title": *title, "description": *desc, "project": *project, "workspace": *ws, "worktree": *worktree}, &d, func() {
 		fmt.Fprintf(e.out, "created discussion %s: %s\n", d.Key, d.Title)
 		fmt.Fprintf(e.out, "add members with: posse discussion add-member %s --name N --agent claude|codex|grok|cursor|antigravity\n", d.Key)
 	})

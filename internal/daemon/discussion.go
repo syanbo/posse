@@ -643,6 +643,8 @@ type discCreateParams struct {
 	Description string `json:"description"`
 	Project     string `json:"project"`
 	Workspace   string `json:"workspace"`
+	Worktree    string `json:"worktree"`
+	Base        string `json:"base"`
 	// ClientID 是这次新建的请求 ID：应答丢了用同一个 ID 重试不会建出两个
 	ClientID string `json:"clientId"`
 }
@@ -660,6 +662,15 @@ func (d *Daemon) discCreate(ctx context.Context, raw json.RawMessage) (any, erro
 	}
 	if len(p.ClientID) > 100 {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "clientId too long")
+	}
+	if p.ClientID != "" {
+		existing, err := d.store.DiscussionByClientID(p.ClientID)
+		if err == nil {
+			return existing, nil
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
 	}
 	var proj store.Project
 	var ws store.Workspace
@@ -679,6 +690,19 @@ func (d *Daemon) discCreate(ctx context.Context, raw json.RawMessage) (any, erro
 	id, err := d.identity()
 	if err != nil {
 		return nil, err
+	}
+	if wt := strings.TrimSpace(p.Worktree); wt != "" {
+		if proj.Kind != "git" {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "project %s is not a git repository; pick an existing workspace", proj.Name)
+		}
+		base := strings.TrimSpace(p.Base)
+		if base == "" && ws.Kind == "worktree" {
+			base = ws.Branch
+		}
+		ws, _, err = d.createWorkspace(ctx, proj, workspaceCreateParams{Name: wt, Mode: "worktree", Base: base})
+		if err != nil {
+			return nil, err
+		}
 	}
 	for range 3 {
 		local := collaboration.NewDiscussionID()
