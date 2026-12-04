@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -23,6 +22,8 @@ type editEvent struct {
 	key   Key
 	text  string
 	caret int
+	// repeat marks a command whose key, held down, repeats (commandKey).
+	repeat bool
 	// replace makes an insertion or a composition take the runes from to
 	// to instead of the selection, as an input method asked.
 	replace  bool
@@ -51,6 +52,7 @@ type editor struct {
 	queue              []editEvent
 	multiline          bool
 	readOnly           bool   // selectable text: selected and copied, not edited
+	maxLength          int    // UTF-16 units the user may enter, none when <= 0 (MaxLength)
 	source             string // the text of selectable text
 	password           bool
 	// onPaste sees a paste before it is inserted (OnPaste).
@@ -109,22 +111,30 @@ type editor struct {
 	undo, redo       []undoStep
 	lastEdit         time.Time
 	// now is the time, the engine's (engine.now), for what depends on it.
+	// sys is the text system of the window the editor draws in, the
+	// engine's: a Tester's window shapes apart from the others' (#1722).
 	now       func() time.Time
+	sys       *text.System
 	coalesce  bool
 	dragging  bool
 	dragMoved bool // Posse: avoid re-hit-testing stationary clicks against cleared per-frame ranges
-	dragUnit  int  // 1 rune, 2 word, 3 line
+	dragUnit  int  // 1 rune, 2 word, 3 paragraph
 	dragStart [2]int
 	pressMods Modifiers
 	contentW  float32
 }
 
-func newEditor(now func() time.Time) *editor { return &editor{now: now} }
+func newEditor(now func() time.Time, sys *text.System) *editor {
+	return &editor{now: now, sys: sys}
+}
 
 func (ed *editor) String() string { return ed.buf.string() }
 
 // edit replaces the runes from a to z with s, and tells the area.
 func (ed *editor) edit(a, z int, s string) {
+	// An edit ends the drag of a press: a pointer still down would take the
+	// caret back to it, and the next key would land there or replace what it selects.
+	ed.dragging = false
 	first, old, after := ed.buf.replace(a, z, s)
 	if ed.area != nil {
 		ed.area.edited(&ed.buf, first, old, after)
@@ -135,6 +145,7 @@ func (ed *editor) edit(a, z int, s string) {
 // set in each build and its edits follow.
 type editorOptions struct {
 	readOnly, password bool
+	maxLength          int
 	onPaste            func(text string) bool
 	onTextKey          func(k TextKey) bool
 }
@@ -143,8 +154,8 @@ type editorOptions struct {
 // the options its pending edits apply by, and this build's start from
 // the defaults.
 func (ed *editor) rebuild() {
-	ed.shown = editorOptions{ed.readOnly, ed.password, ed.onPaste, ed.onTextKey}
-	ed.readOnly, ed.password, ed.lines, ed.onPaste, ed.onTextKey = false, false, [2]int{}, nil, nil
+	ed.shown = editorOptions{ed.readOnly, ed.password, ed.maxLength, ed.onPaste, ed.onTextKey}
+	ed.readOnly, ed.password, ed.maxLength, ed.lines, ed.onPaste, ed.onTextKey = false, false, 0, [2]int{}, nil, nil
 	ed.placeholderColorSet = false
 	ed.caretWidth = 1
 }
@@ -154,21 +165,32 @@ func (ed *editor) rebuild() {
 // returns, before this build's ReadOnly or OnPaste, and follows what the
 // user saw.
 func (ed *editor) withShown(fn func()) {
-	now := editorOptions{ed.readOnly, ed.password, ed.onPaste, ed.onTextKey}
+	now := editorOptions{ed.readOnly, ed.password, ed.maxLength, ed.onPaste, ed.onTextKey}
 	o := ed.shown
-	ed.readOnly, ed.password, ed.onPaste, ed.onTextKey = o.readOnly, o.password, o.onPaste, o.onTextKey
+	ed.readOnly, ed.password, ed.maxLength, ed.onPaste, ed.onTextKey = o.readOnly, o.password, o.maxLength, o.onPaste, o.onTextKey
 	fn()
-	ed.readOnly, ed.password, ed.onPaste, ed.onTextKey = now.readOnly, now.password, now.onPaste, now.onTextKey
+	ed.readOnly, ed.password, ed.maxLength, ed.onPaste, ed.onTextKey = now.readOnly, now.password, now.maxLength, now.onPaste, now.onTextKey
 }
 
-func (ed *editor) insert(s string) {
+func (ed *editor) insert(s string) { ed.insertText(s, true) }
+
+// paste inserts s as a step of undo of its own, even one character, as
+// NSTextView's paste.
+func (ed *editor) paste(s string) { ed.insertText(s, false) }
+
+// insertText replaces the selection with s; one character typed joins the
+// typing before it in a step of undo.
+func (ed *editor) insertText(s string, typing bool) {
 	if ed.readOnly {
 		return
 	}
-	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = lineBreaks.Replace(s)
 	a, b := ed.selection()
 	ranges := ed.selectedRanges()
-	ed.record(a == b && utf8.RuneCountInString(s) == 1)
+	if a == b && len(ranges) == 0 && ed.fit(a, a, s) == "" {
+		return // nothing fits (MaxLength): no step of undo either
+	}
+	ed.record(typing && a == b && utf8.RuneCountInString(s) == 1)
 	if len(ranges) == 0 {
 		ed.replace(ed.caret, ed.caret, s)
 	} else {
@@ -254,6 +276,12 @@ func (ed *editor) process(c *context, e *node) {
 		if ed.dragMoved || x != st.pressX || y != st.pressY {
 			ed.dragMoved = true
 			ed.drag(x, y)
+		}
+		if a := ed.area; a != nil && a.noWrap && (x < ed.originX || x > ed.originX+ed.contentW) {
+			// Past a side of a text area scrolling sideways, the
+			// selection goes on there frame after frame, as far as the
+			// pointer is out, with the pointer still.
+			rt.animating = true
 		}
 	}
 }

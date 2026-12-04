@@ -151,9 +151,9 @@ func (b *Backend) buildMenu(m *platform.Menu, bar bool, owner int, accels map[ac
 		}
 		if it.Submenu != nil {
 			sub := b.buildMenu(it.Submenu, false, owner, accels, dpi)
-			procAppendMenuW.Call(h, flags|mfPopup, sub, uintptr(unsafe.Pointer(u16(it.Label))))
+			procAppendMenuW.Call(h, flags|mfPopup, sub, uintptr(unsafe.Pointer(u16(menuLabel(it)))))
 			bitmap(it, uint32(pos), true)
-			look(&menuLook{label: it.Label, submenu: true, icon: it.Icon})
+			look(&menuLook{label: menuLabel(it), submenu: true, icon: it.Icon})
 			continue
 		}
 		if it.Checked {
@@ -164,7 +164,7 @@ func (b *Backend) buildMenu(m *platform.Menu, bar bool, owner int, accels map[ac
 			e.dpi = dpi
 		}
 		cmd := b.menus.add(e)
-		label := it.Label
+		label := menuLabel(it)
 		if it.Native != 0 {
 			// WebView2's item shows its shortcut as WebView2 words it, and
 			// WebView2 hears its key.
@@ -181,7 +181,7 @@ func (b *Backend) buildMenu(m *platform.Menu, bar bool, owner int, accels map[ac
 		}
 		procAppendMenuW.Call(h, flags, uintptr(cmd), uintptr(unsafe.Pointer(u16(label))))
 		e.bmp = bitmap(it, uint32(cmd), false)
-		e.look = look(&menuLook{label: it.Label, accel: e.accel, radio: e.radio, icon: it.Icon})
+		e.look = look(&menuLook{label: menuLabel(it), accel: e.accel, radio: e.radio, icon: it.Icon})
 		if e.radio && e.look == nil {
 			setItemInfo(h, cmd, label, it.Enabled, it.Checked, true, false)
 		}
@@ -261,6 +261,43 @@ func (w *window) revealMenu(wp, lp uintptr) uintptr {
 	return r
 }
 
+// takeKeyboardForMenus gives the window itself the keyboard for the menu
+// loop of its bar, which starts in it, when the page of its web view has
+// it. The page's window is WebView2's, of another process, whose thread
+// shares the window's input: while it keeps the keyboard, the keys typed
+// in the menus (the arrows, Escape, Alt, the letters) go to whichever of
+// the two threads reads them first, and those the page reads are lost to
+// the menus, which stay open and don't answer, or reach the page behind
+// them. Win32 keeps the keyboard in the menus by reading the thread's
+// keys in their loop, which holds only while the keyboard is in the
+// thread, as the window's own controls are.
+func (w *window) takeKeyboardForMenus() {
+	if w.controller == 0 || w.menusHaveKeyboard {
+		return
+	}
+	focus, _, _ := procGetFocus.Call()
+	if focus == 0 || focus == w.hwnd {
+		return
+	}
+	if t, _, _ := procGetWindowThreadProcessId.Call(focus, 0); uint32(t) == currentThreadID() {
+		return
+	}
+	w.menusHaveKeyboard = true // WM_SETFOCUS leaves the keyboard in the window
+	procSetFocus.Call(w.hwnd)
+}
+
+// giveKeyboardBack gives the page the keyboard that takeKeyboardForMenus
+// took, once the menus close, unless it went elsewhere meanwhile.
+func (w *window) giveKeyboardBack() {
+	if !w.menusHaveKeyboard {
+		return
+	}
+	w.menusHaveKeyboard = false
+	if focus, _, _ := procGetFocus.Call(); focus == w.hwnd && !w.closed {
+		w.focusWebView()
+	}
+}
+
 // popupMenuBar opens the menus of the menu bar from the top-left corner of
 // a window without room for the bar, below the title bar the page draws,
 // when Alt or F10 would take the keyboard to the bar; Alt and a letter
@@ -300,7 +337,7 @@ func (w *window) popupMenuBar(key uintptr) {
 		w.menuKey = menuKey{popup: popup, key: key}
 		postMessage(w.hwnd, wmChar, key, 0)
 	}
-	cmd := w.b.trackPopup(popup, w.hwnd, pt, 0)
+	cmd := w.b.trackPopup(popup, w.hwnd, pt, 0, nil)
 	w.menuKey = menuKey{}
 	for i := count - 1; i >= 0; i-- {
 		procRemoveMenu.Call(popup, uintptr(i), mfByPosition)
@@ -351,12 +388,12 @@ func (b *Backend) UpdateMenuItem(it *platform.MenuItem) {
 		if e.uid != it.ID {
 			continue
 		}
-		label := it.Label
+		label := menuLabel(it)
 		if e.accel != "" {
 			label += "\t" + e.accel
 		}
 		if e.look != nil {
-			e.look.label, e.look.icon = it.Label, it.Icon
+			e.look.label, e.look.icon = menuLabel(it), it.Icon
 			if it.Icon != nil && !e.look.icons {
 				b.menus.iconColumn(e.menu)
 			}
@@ -402,9 +439,8 @@ func (b *Backend) focusedWindow() *window {
 	return b.windows[fg]
 }
 
-// editRole performs the edit roles in the page. The page needs a user
-// gesture for them, which DevTools evaluation provides; paste types the
-// clipboard's text, since pages may not read the clipboard.
+// editRole performs the edit roles in the page, or sends them to native UI.
+// DevTools evaluation gives document.execCommand a user gesture.
 func editRole(w *window, role string) bool {
 	commands := map[string]string{
 		"undo": "undo", "redo": "redo", "cut": "cut", "copy": "copy",
@@ -422,7 +458,23 @@ func editRole(w *window, role string) bool {
 		return true
 	}
 	switch role {
-	case "paste", "pasteAndMatchStyle":
+	case "paste":
+		// Run Chromium's paste command with every clipboard format. The
+		// page sees keydown and keyup, but an Unidentified key without
+		// modifiers avoids invoking its Ctrl+V handlers too.
+		w.withWebView(func() {
+			w.focusWebView() // the menu has closed
+			w.devtools("Input.dispatchKeyEvent", `{"type":"rawKeyDown","key":"Unidentified","commands":["paste"]}`, func(_ string, err error) {
+				if err != nil {
+					return
+				}
+				w.withWebView(func() {
+					w.devtools("Input.dispatchKeyEvent", `{"type":"keyUp","key":"Unidentified"}`, nil)
+				})
+			})
+		})
+		return true
+	case "pasteAndMatchStyle":
 		text := clipboard{w.b}.ReadText()
 		params, _ := json.Marshal(map[string]string{"text": text})
 		w.withWebView(func() { w.devtools("Input.insertText", string(params), nil) })
@@ -500,22 +552,39 @@ func (b *Backend) PopupMenu(m *platform.Menu, pw platform.Window, pos *platform.
 		// Its right edge at the point, laid out from the right.
 		flags = tpmRightAlign | tpmLayoutRTL
 	}
-	cmd := b.trackPopup(menu, owner, pt, flags)
+	cmd := b.trackPopup(menu, owner, pt, flags, nil)
 	if cmd != 0 {
 		b.menuCommand(cmd, w)
 	}
 }
 
 // trackPopup shows a popup menu, with TrackPopupMenuEx's flags besides
-// those it always gives, and returns the chosen command, or 0.
-func (b *Backend) trackPopup(menu, owner uintptr, pt point, flags uintptr) uint16 {
+// those it always gives, out of the rectangle exclude unless it is nil,
+// and returns the chosen command, or 0.
+func (b *Backend) trackPopup(menu, owner uintptr, pt point, flags uintptr, exclude *rect) uint16 {
 	// The owner must be in the foreground, or the menu does not close
 	// when the user clicks elsewhere.
 	procSetForegroundWindow.Call(owner)
 	// Windows creates the menu's window before WM_ENTERMENULOOP.
 	b.hookMenus(true)
 	defer b.hookMenus(false)
-	cmd, _, _ := procTrackPopupMenuEx.Call(menu, tpmReturnCmd|tpmRightButton|flags, uintptr(pt.X), uintptr(pt.Y), owner, 0)
+	// The windows the loop creates meanwhile are a popup's, which stays
+	// open on Alt (menuProc).
+	b.popups++
+	defer func() { b.popups-- }()
+	// Its items are measured and drawn at the DPI of the monitor it shows
+	// on, as buildMenu made their icons, not at the owner's: the hidden
+	// application window, which owns the menus of trays and those without
+	// a window, has the DPI of the monitor at 0,0 as the app started.
+	old := b.popupDPI
+	b.popupDPI = monitorDPI(monitorAt(int(pt.X), int(pt.Y)))
+	defer func() { b.popupDPI = old }()
+	var params *tpmParams
+	if exclude != nil {
+		params = &tpmParams{Exclude: *exclude}
+		params.Size = uint32(unsafe.Sizeof(*params))
+	}
+	cmd, _, _ := procTrackPopupMenuEx.Call(menu, tpmReturnCmd|tpmRightButton|flags, uintptr(pt.X), uintptr(pt.Y), owner, uintptr(unsafe.Pointer(params)))
 	postMessage(owner, 0, 0, 0) // WM_NULL, as the documentation asks
 	return uint16(cmd)
 }
@@ -619,4 +688,18 @@ func atoi(s string) int {
 		n = n*10 + int(c-'0')
 	}
 	return n
+}
+
+// menuLabel is the text of an item's menu entry: its label, in which an
+// ampersand marks the mnemonic, and its subtitle and badge after it, in
+// which it is an ampersand.
+func menuLabel(it *platform.MenuItem) string {
+	label := it.Label
+	if it.Subtitle != "" {
+		label += " — " + strings.ReplaceAll(it.Subtitle, "&", "&&")
+	}
+	if it.Badge != "" {
+		label += "  " + strings.ReplaceAll(it.Badge, "&", "&&")
+	}
+	return label
 }

@@ -69,7 +69,7 @@ func (w *Window) NewWebView(opts WebViewOptions) (*WebView, error) {
 	if err != nil {
 		return nil, err
 	}
-	if w.content == nil {
+	if !w.content {
 		return nil, errNoContent
 	}
 	var v *WebView
@@ -219,6 +219,7 @@ func (w *Window) placeWebViews(views []platform.WebViewPlacement) {
 						placed = append(placed, n.onFirstPlacement)
 						n.onFirstPlacement = nil
 					}
+					n.scaleX, n.scaleY = p.Scale()
 				}
 			}
 		}
@@ -257,6 +258,7 @@ func (w *Window) destroyWebView() {
 	cancel := w.pageCancel
 	w.mu.Unlock()
 	cancel()
+	fire(&w.onClosed)
 }
 
 // destroyWebViews closes the web views of a window that closed. Main
@@ -299,9 +301,10 @@ type webViewNative struct {
 	platform.Window
 	web platform.WebView
 	// frame is where the window's view last showed the web view, while
-	// shown; misplaced is set once a view of another window placed it,
-	// which is logged once.
+	// shown, scaled by scaleX and scaleY; misplaced is set once a view of
+	// another window placed it, which is logged once.
 	frame              platform.RectF
+	scaleX, scaleY     float64
 	shown              bool
 	misplaced          bool
 	onFirstPlacement   func()
@@ -373,6 +376,7 @@ func (n *webViewNative) Zoom() float64          { return n.web.Zoom() }
 func (n *webViewNative) SetUserAgent(ua string) { n.web.SetUserAgent(ua) }
 func (n *webViewNative) UserAgent() string      { return n.web.UserAgent() }
 func (n *webViewNative) ProcessID() int         { return n.web.ProcessID() }
+func (n *webViewNative) GPUProcessID() int      { return n.web.GPUProcessID() }
 func (n *webViewNative) IsAudible() bool        { return n.web.IsAudible() }
 func (n *webViewNative) EstimatedProgress() float64 {
 	return n.web.EstimatedProgress()

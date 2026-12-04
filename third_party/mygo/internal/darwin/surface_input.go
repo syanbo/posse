@@ -1,4 +1,4 @@
-//go:build darwin
+//go:build darwin && !ios
 
 package darwin
 
@@ -64,11 +64,22 @@ func (s *surface) markedRange() nsRange {
 	return nsRange{Location: uint(units(doc[:start])), Length: uint(units(doc[start:end]))}
 }
 
+// textInput returns the active text input state, falling back to the last
+// active state kept across windowDidResignKey: while this view remains first
+// responder (e.g. while the macOS Character Viewer panel is open).
+func (s *surface) textInput() platform.TextInputState {
+	if s.input.Active {
+		return s.input
+	}
+	return s.blurred
+}
+
 func (s *surface) selectedRange() nsRange {
-	if !s.input.Active {
+	in := s.textInput()
+	if !in.Active {
 		return nsRange{Location: nsNotFound}
 	}
-	if c := s.input.Client; c != nil {
+	if c := in.Client; c != nil {
 		r := c.Selection().Range
 		return nsRange{Location: uint(r.Start), Length: uint(max(0, r.End-r.Start))}
 	}
@@ -119,7 +130,7 @@ func (s *surface) textRange(r nsRange) (from, to int) {
 }
 
 func (s *surface) substring(r nsRange, actual *nsRange) id {
-	if c := s.input.Client; c != nil {
+	if c := s.textInput().Client; c != nil {
 		start, end := clampNSRange(r, 1<<31)
 		text, rangeUsed := c.TextForRange(platform.TextRange{Start: start, End: end})
 		if actual != nil {
@@ -148,11 +159,26 @@ func (s *surface) setMarkedText(text string, selected, replacement nsRange) {
 		ev.From, ev.To = s.textRange(replacement)
 	}
 	s.marked, s.markedSel = text, selected
-	s.send(ev)
+	if !s.send(ev) && text != "" {
+		// The content left it, as a terminal does the dead key of a key
+		// it sent as Alt (Option as Alt): given up, rather than composed
+		// with the next key.
+		if s.keyDown {
+			s.refused = true
+		} else {
+			s.discardComposition()
+		}
+	}
+}
+
+// discardComposition has the input method give up its composition.
+func (s *surface) discardComposition() {
+	s.marked = ""
+	send(send(s.view, "inputContext"), "discardMarkedText")
 }
 
 func (s *surface) insertText(text string, replacement nsRange) {
-	if c := s.input.Client; c != nil {
+	if c := s.textInput().Client; c != nil {
 		c.ReplaceText(clientRange(replacement), text)
 		return
 	}
@@ -196,6 +222,13 @@ func (s *surface) unmarkText() {
 		s.marked = ""
 		s.send(platform.SurfaceEvent{Kind: platform.TextComposition})
 	}
+}
+
+// interpretKeys has the input method interpret a key the surface's view
+// got; it answers with the view's NSTextInputClient methods. The GUI tests
+// stand in for an input method here (TestKeyComposing).
+var interpretKeys = func(view, ev id) {
+	send(view, "interpretKeyEvents:", uintptr(nsArray(ev)))
 }
 
 // typedChars returns the text of a key's characters, without the control

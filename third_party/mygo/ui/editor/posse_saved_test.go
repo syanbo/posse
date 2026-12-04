@@ -31,8 +31,12 @@ func TestPosseMarkSnapshotSaved(t *testing.T) {
 	if s.Version() >= version || s.String() != "saved\n" {
 		t.Fatal("snapshot changed after editing")
 	}
-	if !b.Undo() || b.String() != "saved\n" || b.Modified() {
-		t.Fatal("undo to the saved snapshot must be clean")
+	if !b.Undo() || b.String() != "saved\n" || !b.Modified() {
+		t.Fatal("undo text with changed line ending must remain modified")
+	}
+	b.SetLineEnding("\r\n")
+	if b.Modified() {
+		t.Fatal("restoring saved line ending after undo to snapshot must be clean")
 	}
 	if !b.Undo() || b.String() != "first\n" || !b.Modified() {
 		t.Fatal("undo before the saved snapshot must remain available and modified")

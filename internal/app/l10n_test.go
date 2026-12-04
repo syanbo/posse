@@ -137,6 +137,9 @@ func TestCatalogGenerated(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "mygo.json"), []byte(cfg), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module posse\n\ngo 1.27.4\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.Command("go", "tool", "mygo", "generate", dir)
 	cmd.Dir = root
 	if out, err := cmd.CombinedOutput(); err != nil {

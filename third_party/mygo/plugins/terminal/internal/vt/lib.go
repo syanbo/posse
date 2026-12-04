@@ -335,6 +335,8 @@ var enums = []struct {
 	{"GhosttyTerminalData", "MOUSE_TRACKING", dataMouseTracking},
 	{"GhosttyTerminalData", "MOUSE_SHAPE", dataMouseShape},
 	{"GhosttyRowData", "WRAP", rowDataWrap},
+	{"GhosttyRowData", "SEMANTIC_PROMPT", rowDataSemanticPrompt},
+	{"GhosttyRowSemanticPrompt", "PROMPT_CONTINUATION", int64(PromptContinuation)},
 	{"GhosttyRenderStateRowData", "RAW", rowDataRaw},
 	{"GhosttyKittyGraphicsPlacementData", "Z", placementZ},
 	{"GhosttyKittyGraphicsImageData", "GENERATION", imageGeneration},

@@ -71,7 +71,7 @@ internal/deskrelay     看桌面与手机 QUIC 共用的 UDP 中转协议、鉴�
 tools                  验收与发布工具：desksession、deskshape、deskrelay（改中转协议须重部署）、servermanifest（无头服务端清单签发校验）
 scripts                dev.sh、dev-app.sh、ts-tags.sh、build-plugins.sh、build-server.sh、release.sh、github-release.sh、homebrew-cask.sh、ios-adhoc.sh、android-release.sh、android-tools.sh 等
 mobile                 Flutter 手机客户端（fvm 固定版本；third_party/flterm 终端组件；packages/posse_quic Go FFI 库）
-third_party/mygo       带改动的 mygo v0.7.4（改动与升级方法见其中的 POSSE.md）
+third_party/mygo       带改动的 mygo v0.11.1（改动与升级方法见其中的 POSSE.md）
 ```
 
 ## 模块文档路由

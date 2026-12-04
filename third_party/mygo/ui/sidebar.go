@@ -54,7 +54,7 @@ func coreSidebar(c *context, selected *string, fn func()) *node {
 	e.afterInput(sb.keys)
 	// The item chosen has the focus for assistive technology, as a list's
 	// row chosen does.
-	e.activeDescendant = sb.chosen
+	e.activeDescendant = refTo(sb.chosen)
 	return e
 }
 
@@ -77,13 +77,15 @@ func (sb *sidebarBuild) keys() {
 	if s := e.st; s.typing && s.typed != "" {
 		// From the item after the one chosen, round to it: the same letter
 		// again goes to the next item starting with it.
-		start := at
-		if len([]rune(s.typed)) > 1 {
+		typed, start := strings.ToLower(s.typed), at
+		if strings.Count(typed, typed[:1]) == len(typed) {
+			typed = typed[:1]
+		} else {
 			start = at - 1
 		}
 		for k := 1; k <= len(items); k++ {
 			j := (start + k + len(items)) % len(items)
-			if strings.HasPrefix(strings.ToLower(items[j].label), strings.ToLower(s.typed)) {
+			if strings.HasPrefix(strings.ToLower(items[j].label), typed) {
 				to = j
 				break
 			}
@@ -181,7 +183,7 @@ func coreSidebarItem(c *context, id string, icon *SVG, label string) *node {
 			sb.chosen = item
 		}
 	}
-	iconColor := t.Accent
+	iconColor := c.accent(t)
 	switch {
 	case chosen && focused:
 		item.checked = 2
@@ -203,7 +205,7 @@ func coreSidebarItem(c *context, id string, icon *SVG, label string) *node {
 		e := sb.e
 		item.DrawOver(func(p *Painter, r Rect) {
 			if e.FocusVisible() {
-				p.FocusRing(r, item.radius)
+				p.focusRingOf(e, r, item.radius)
 			}
 		})
 	}

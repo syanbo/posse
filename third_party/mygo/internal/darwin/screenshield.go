@@ -105,10 +105,7 @@ func (w *window) createScreenShield() {
 		send(w.win, "setContentView:", uintptr(w.view))
 		w.b.byShieldView[w.view] = w
 	} else {
-		w.fillWindow(content)
-		if o.CornerRadius > 0 {
-			w.roundContent(o.CornerRadius)
-		}
+		w.fillWindow(content, o.CornerRadius)
 	}
 
 	r := platform.Rect{X: o.X, Y: o.Y, Width: o.Width, Height: o.Height}

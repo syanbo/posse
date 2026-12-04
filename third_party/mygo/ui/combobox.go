@@ -23,7 +23,9 @@ type comboboxParts struct {
 	// pointer is where the pointer was when it last highlighted an option.
 	// typed is set while the text is what the user typed since the popup
 	// opened, which Filtering reports. shown is the option last scrolled
-	// into view as the highlight moved to it.
+	// into view as the highlight moved to it. empty is set while the
+	// popup shows no options but something else, as a row saying that
+	// nothing matches, which assistive technology was told.
 	highlight *int
 	values    *[]string
 	next      []string
@@ -31,6 +33,7 @@ type comboboxParts struct {
 	pointer   *[2]float32
 	typed     *bool
 	shown     *string
+	empty     *bool
 	chosen    string
 	isChosen  bool
 }
@@ -40,7 +43,9 @@ type comboboxParts struct {
 // as the user types, clicks it or presses Down. Up and Down move among the
 // options, Enter or a click chooses one, which Chosen reports, and
 // Escape, or the input losing the focus, closes the popup. Assistive
-// technology sees a combo box, and follows the option the arrows are on.
+// technology sees a combo box, and follows the option the arrows are on;
+// tell it with AutoComplete when the options are those matching what was
+// typed (AutoCompleteList).
 //
 //	cb := ui.ComboboxBase(c, &app.query)
 //	cb.Input.Padding(6, 10).Border(1, gray).Label("Font")
@@ -77,6 +82,7 @@ func comboboxBase(c *context, text *string, first bool) *comboboxParts {
 		pointer:   coreLocal(in, "pointer", func() [2]float32 { return [2]float32{} }),
 		typed:     coreLocal(in, "typed", func() bool { return false }),
 		shown:     coreLocal(in, "shown", func() string { return "" }),
+		empty:     coreLocal(in, "empty", func() bool { return false }),
 	}
 	in.afterInput(func() {
 		p.chosen, p.isChosen = "", false
@@ -166,19 +172,29 @@ func (p *comboboxParts) SetOpen(o bool) {
 func (p *comboboxParts) Filtering() bool { return *p.typed }
 
 // Popup shows the popup below the input, at least as wide, while it is
-// open: fn styles the panel and builds the options with Item. It returns
-// the panel, or nil while closed or without options.
+// open: fn styles the panel and builds the options with Item. A popup
+// without options shows only while it holds something else to read, as a
+// row saying that nothing matches, which assistive technology reads out
+// as it appears:
+//
+//	if len(matches) == 0 {
+//		ui.Text(c, "No matches found").Padding(6, 10)
+//	}
+//
+// It returns the panel, or nil while it does not show.
 func (p *comboboxParts) Popup(fn func(panel *node)) *node {
 	c := p.c
 	p.next, p.items = p.next[:0], p.items[:0]
 	if !*p.open {
-		*p.values, *p.shown = (*p.values)[:0], ""
+		*p.values, *p.shown, *p.empty = (*p.values)[:0], "", false
 		return nil
 	}
 	b := p.anchor.Bounds()
 	var panel *node
 	coreOverlay(c, func() {
-		panel = coreBox(c).MinWidth(b.W).Role(RoleList).AttachTo(p.anchor, AnchorBottomStart, AnchorTopStart)
+		// Keyed by the input: its identity is its own, not the place it
+		// shows in (toast.go).
+		panel = coreBox(c).Key(mix(p.anchor.id, optionsPanelKey)).MinWidth(b.W).Role(RoleList).AttachTo(p.anchor, AnchorBottomStart, AnchorTopStart)
 		// Pressing an option keeps the focus in the input.
 		panel.flags |= flagClickable | flagKeepFocus
 		panel.Cursor(CursorDefault) // Posse
@@ -195,11 +211,24 @@ func (p *comboboxParts) Popup(fn func(panel *node)) *node {
 		item.setPos, item.setSize = i+1, n
 	}
 	if h := *p.highlight; h >= 0 && h < n {
-		p.Input.activeDescendant = p.items[h]
+		p.Input.activeDescendant = refTo(p.items[h])
 	}
-	if n == 0 {
+	if n > 0 {
+		*p.empty = false
+		return panel
+	}
+	// No options: the keys have none to move to, and the focus stays in
+	// the input. What else the panel holds, as a row saying that nothing
+	// matches, shows, and is read out as it appears.
+	text := panel.innerText()
+	if text == "" {
 		panel.flags |= flagInvisible // nothing to show
+		p.Input.expanded, *p.empty = false, false
 		return nil
+	}
+	if !*p.empty {
+		*p.empty = true
+		c.Announce(text)
 	}
 	return panel
 }
@@ -291,11 +320,11 @@ func field(c *context, fn func() *node) (*node, *node) {
 	f.flags |= flagClickable | flagHover
 	var in *node
 	f.Children(func() { in = fn() })
-	in.nameFrom = f
-	f.focusTo = in
+	in.nameFrom = refTo(f)
+	f.focusTo = refTo(in)
 	f.styleFn = func(f *node) { inputBorder(t, f, in) }
 	if f.Clicked() {
-		in.Focus()
+		in.focus(false)
 	}
 	return f, in
 }
@@ -322,17 +351,20 @@ func chevronDown(c *context) *node {
 func coreCombobox(c *context, selected *string, options []string) *node {
 	t := c.theme
 	var p *comboboxParts
-	var text *string
+	var text, seen *string
 	f, in := field(c, func() *node {
 		text = coreLocal(c.parent, "combobox", func() string { return *selected })
+		// seen is the choice the text was last made from.
+		seen = coreLocal(c.parent, "comboboxSeen", func() string { return *selected })
 		p = comboboxBase(c, text, true)
 		p.Input.Grow(1).MinWidth(t.Space(25))
+		p.Input.autoComplete = AutoCompleteList // typing filters the options
 		arrow := chevronDown(c)
 		arrow.flags |= flagClickable | flagKeepFocus
 		arrow.afterInput(func() {
 			if arrow.Clicked() {
 				p.SetOpen(!p.Open())
-				p.Input.Focus()
+				p.Input.focus(false)
 				if p.Open() {
 					// As a click in the text opening them does.
 					p.Input.st.editor.selectAll()
@@ -369,7 +401,13 @@ func coreCombobox(c *context, selected *string, options []string) *node {
 			// What was typed matched no choice.
 			*text = *selected
 			in.st.editor.setText(*selected)
+		} else if *selected != *seen && !p.Filtering() {
+			// A choice the app set while the field has the focus, unless
+			// the user is typing to filter.
+			*text = *selected
+			in.st.editor.setText(*selected)
 		}
+		*seen = *selected
 	})
 	return f
 }
@@ -384,6 +422,7 @@ func coreCombobox(c *context, selected *string, options []string) *node {
 func coreAutocomplete(c *context, value *string, suggestions []string) *node {
 	p := comboboxBase(c, value, false)
 	in := p.Input
+	in.autoComplete = AutoCompleteList
 	t := c.theme
 	in.Padding(t.Space(1.5), t.Space(2.5)).Radius(t.Radius).Background(t.Surface).Border(1, t.Border)
 	in.styleFn = func(e *node) { inputBorder(t, e, e) }
@@ -440,7 +479,7 @@ func coreSearchField(c *context, query *string) *node {
 					*query = ""
 					in.st.editor.setText("")
 					in.st.markChanged()
-					in.Focus()
+					in.focus(false)
 					c.rt.consumed = true
 				}
 			})
@@ -461,7 +500,7 @@ func coreSearchField(c *context, query *string) *node {
 
 // searchIcon is a magnifying glass, MingCute's search icon (Apache License
 // 2.0, https://github.com/Richard9394/MingCute/blob/main/LICENSE).
-var searchIcon = MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2" d="M14.5 14.5L20 20m-4-10a6 6 0 1 1-12 0a6 6 0 0 1 12 0Z"/></svg>`))
+var searchIcon = parseIcon([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2" d="M14.5 14.5L20 20m-4-10a6 6 0 1 1-12 0a6 6 0 0 1 12 0Z"/></svg>`))
 
 // magnifier shows the magnifying glass of a field for searching, in the
 // muted color of the theme's text, no higher than a line of the field's
@@ -477,7 +516,8 @@ func magnifier(c *context) *node {
 // it while empty takes out the last. The suggestions containing what was
 // typed show below it, those not already tokens: Up and Down move among
 // them, and Enter or a click adds one. Changed reports a change; name it
-// with Label.
+// with Label. Query binds what is being typed, for suggestions the app
+// looks up and matches itself as the user types.
 //
 //	ui.TokenField(c, &app.tags, allTags).Label("Tags")
 func coreTokenField(c *context, tokens *[]string, suggestions []string) *node {
@@ -533,6 +573,8 @@ func coreTokenField(c *context, tokens *[]string, suggestions []string) *node {
 			in = p.Input
 			if len(suggestions) == 0 {
 				in.role = RoleAuto // a text field
+			} else {
+				in.autoComplete = AutoCompleteList
 			}
 			in.st.editor.leaveEmptyBackspace = true
 			in.afterInput(func() {
@@ -546,10 +588,18 @@ func coreTokenField(c *context, tokens *[]string, suggestions []string) *node {
 	})
 	f.Wrap()
 	p.anchor = f
+	// What Query finds the field and its text by. The last build's Query
+	// says whether the app matches the suggestions itself.
+	tq := coreLocal(f, tokenQueryKey{}, func() tokenQuery { return tokenQuery{} })
+	tq.text, tq.bound, tq.binding = query, tq.binding, false
 
 	var shown []string
 	if q := strings.TrimSpace(*query); q != "" && p.Filtering() {
-		for _, s := range matching(suggestions, q) {
+		options := suggestions
+		if !tq.bound {
+			options = matching(suggestions, q)
+		}
+		for _, s := range options {
 			if !slices.Contains(*tokens, s) {
 				shown = append(shown, s)
 			}
@@ -577,4 +627,77 @@ func coreTokenField(c *context, tokens *[]string, suggestions []string) *node {
 		}
 	})
 	return f
+}
+
+// tokenQueryKey is the local of a TokenField that Query finds it by.
+type tokenQueryKey struct{}
+
+// tokenQuery is the text being typed in a TokenField: text is where the
+// field keeps it, and published what Query last wrote to the app's
+// string, which tells a write of the app's from the field's own. binding
+// tells that Query was called since the field was last built, and bound
+// that it was before this build: the app matches the suggestions itself.
+type tokenQuery struct {
+	text           *string
+	published      string
+	bound, binding bool
+}
+
+// Query binds *q to the text being typed in a TokenField's input, for an
+// app that looks up suggestions as the user types, as a mail's recipients
+// in an address book. The field writes the text to *q as Query is called,
+// after its constructor took what was typed; what an input method is
+// composing comes as it is committed, as in a text input's value. Adding
+// a token clears it. Changed, asked after Query, also reports a change of
+// the text, for the app to look up after a pause in typing, and the app
+// passes what it found as the suggestions of a later build. The app
+// matches them itself: the field shows them as given, in their order,
+// leaving out only those already tokens, rather than those containing
+// the text, so that a lookup folding accents finds Émile for "emile".
+// Writing *q sets the input's text, as setting a text input's value does,
+// without a change to report. With Query, assistive technology sees a
+// combo box whose suggestions complete what was typed, even while there
+// are none to show. Elements other than a TokenField ignore it.
+//
+//	to := ui.TokenField(c, &app.to, app.found).Label("To").Query(&app.query)
+//	if to.Changed() {
+//		app.typedAt = c.Now() // look up once typing pauses
+//	}
+func (e *node) Query(q *string) *node {
+	in := e.resolve(e.focusTo)
+	if q == nil || !e.hasState() || in == nil {
+		return e
+	}
+	tq, ok := e.st.locals[tokenQueryKey{}].(*tokenQuery)
+	if !ok {
+		return e
+	}
+	e.c.rt.applyInputs()
+	tq.binding = true
+	if !tq.bound {
+		// This build matched the suggestions with the text: build again
+		// to show them as the app gives them.
+		e.c.rt.consumed = true
+	}
+	// Suggestions come as the user types: the input is a combo box while
+	// there are none yet, rather than a text field turning into one as
+	// they come and go.
+	in.role, in.autoComplete = RoleComboBox, AutoCompleteList
+	switch {
+	case *q != tq.published:
+		// The app wrote *q: the input shows it, as a text input shows a
+		// value the app sets, and the suggestions match it as the view
+		// builds again.
+		*tq.text = *q
+		if ed := in.st.editor; ed != nil && ed.buf.s != *q {
+			ed.setText(*q)
+			ed.compose = ""
+		}
+		e.c.rt.consumed = true
+	case *q != *tq.text:
+		*q = *tq.text
+		e.st.markChanged()
+	}
+	tq.published = *q
+	return e
 }

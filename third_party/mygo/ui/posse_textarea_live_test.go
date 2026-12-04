@@ -2,6 +2,8 @@ package ui
 
 import (
 	"testing"
+
+	"github.com/egoist/mygo/internal/text"
 )
 
 // TestTextRangeHiddenAndStyle verifies that Hidden collapses syntax markers
@@ -38,7 +40,7 @@ func TestTextRangeHiddenAndStyle(t *testing.T) {
 
 	// Overlapping ranges merge per attribute: later color overrides earlier,
 	// while earlier italic/weight remain intact.
-	ed := newEditor(nil)
+	ed := newEditor(nil, text.Shared())
 	ed.ranges = []TextRange{
 		{Start: 0, End: 10, Color: Hex("#111111"), Weight: 700, Italic: true},
 		{Start: 4, End: 8, Color: Hex("#222222"), Underline: true},

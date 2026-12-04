@@ -1,8 +1,10 @@
-//go:build darwin
+//go:build darwin && !ios
 
 package darwin
 
 import (
+	"errors"
+	"math"
 	"slices"
 	"sync"
 
@@ -22,6 +24,12 @@ import (
 // takes no mouse moves where the content painted over it. Its delegate is
 // the web view's alone, never the NSWindow's, so it hears only of its
 // page.
+//
+// Between the clip view and the web view, a pane at the web view's frame
+// cuts it to the corners of the content's hole. A transform of the
+// content scaling the page scales the pane's bounds: the web view keeps
+// its size, which the page lays out at, and shows scaled, as AppKit draws
+// and finds the pointer in views of scaled bounds.
 
 // nsViewMinYMargin is NSViewMinYMargin: the margin below a view grows,
 // which keeps its distance to the top of an unflipped superview.
@@ -46,10 +54,14 @@ func (s *surface) NewWebView(o *platform.WindowOptions, h platform.WindowHandler
 		// Posse：禁自动伸缩掩码（由 PlaceWebViews 在同一 CATransaction 精准写入 frame），避免宿主高度变化时 AppKit 私自偏移与缓存失配。
 		send(v.clip, "setAutoresizingMask:", 0)
 		send(v.clip, "setHidden:", 1)
+		v.pane = msgInitRect(send(class("MyGoClipView"), "alloc"), sel("initWithFrame:"), NSRect{})
+		send(v.pane, "setWantsLayer:", 1)
+		send(send(v.pane, "layer"), "setMasksToBounds:", 1)
 		if o.BackgroundColor != nil && !o.Transparent {
 			v.clipBackground(*o.BackgroundColor)
 		}
-		send(v.clip, "addSubview:", uintptr(v.web))
+		send(v.pane, "addSubview:", uintptr(v.web))
+		send(v.clip, "addSubview:", uintptr(v.pane))
 		send(host.view, "addSubview:positioned:relativeTo:", uintptr(v.clip), nsWindowBelow, uintptr(s.view))
 	})
 	b.byDelegate[v.delegate] = v
@@ -58,12 +70,43 @@ func (s *surface) NewWebView(o *platform.WindowOptions, h platform.WindowHandler
 	return v, nil
 }
 
+// EmbedView puts a view of a native module under the surface, which places
+// it as it places web views.
+func (s *surface) EmbedView(view uintptr) (platform.WebView, error) {
+	host := s.w
+	if host.closed {
+		return nil, errors.New("darwin: the window is closed")
+	}
+	// It has no page to tell of: its handler is its host's, which hears
+	// nothing from it.
+	v := &window{b: host.b, h: host.h, opts: &platform.WindowOptions{}, win: host.win, host: host, foreign: true, web: id(view)}
+	withPool(func() {
+		retain(v.web)
+		send(v.web, "removeFromSuperview")
+		send(v.web, "setAutoresizingMask:", 0)
+		v.clip = msgInitRect(send(class("MyGoClipView"), "alloc"), sel("initWithFrame:"), NSRect{})
+		send(v.clip, "setWantsLayer:", 1)
+		send(send(v.clip, "layer"), "setMasksToBounds:", 1)
+		send(v.clip, "setAutoresizingMask:", nsViewMinYMargin)
+		send(v.clip, "setHidden:", 1)
+		v.pane = msgInitRect(send(class("MyGoClipView"), "alloc"), sel("initWithFrame:"), NSRect{})
+		send(v.pane, "setWantsLayer:", 1)
+		send(send(v.pane, "layer"), "setMasksToBounds:", 1)
+		send(v.pane, "addSubview:", uintptr(v.web))
+		send(v.clip, "addSubview:", uintptr(v.pane))
+		send(host.view, "addSubview:positioned:relativeTo:", uintptr(v.clip), nsWindowBelow, uintptr(s.view))
+	})
+	host.webViews = append(host.webViews, v)
+	return v, nil
+}
+
 // nsWindowBelow is NSWindowBelow, for addSubview:positioned:relativeTo:.
 const nsWindowBelow = ^uintptr(0)
 
-// clipBackground fills the clip view with c until the page paints.
+// clipBackground fills the pane with c until the page paints, inside the
+// page's corners.
 func (w *window) clipBackground(c platform.Color) {
-	send(send(w.clip, "layer"), "setBackgroundColor:", uintptr(send(nsColor(c), "CGColor")))
+	send(send(w.pane, "layer"), "setBackgroundColor:", uintptr(send(nsColor(c), "CGColor")))
 }
 
 // PlaceWebViews shows the window's web views where the content shows
@@ -85,18 +128,47 @@ func (s *surface) PlaceWebViews(views []platform.WebViewPlacement) {
 			if !ok || v.host != host || v.closed {
 				continue
 			}
+			if v.foreign && send(v.web, "superview") != v.pane {
+				// A view of a native module that another window showed
+				// since: back to this one.
+				send(v.pane, "addSubview:", uintptr(v.web))
+				v.placedValid = false
+			}
 			c, f := p.Clip, p.Frame
+			pw, ph := p.Size()
 			clipRect := NSRect{Origin: NSPoint{c.X, height - c.Y - c.H}, Size: NSSize{c.W, c.H}}
-			webRect := NSRect{Origin: NSPoint{f.X - c.X, f.Y - c.Y}, Size: NSSize{f.W, f.H}}
-			// Posse：仅矩形或宿主高度确实变化时才调 setFrame:，避免每帧无意义触发布局打断 WKWebView 惯性滚动。
+			paneRect := NSRect{Origin: NSPoint{f.X - c.X, f.Y - c.Y}, Size: NSSize{f.W, f.H}}
+			pageSize := NSSize{pw, ph}
+			// Posse：仅几何/缩放/圆角/透明度确实变化时才调用 AppKit/CATransaction 写属性，
+			// 避免每帧重复 setFrame:/setBoundsSize:/roundPane/setAlphaValue: 打断 WKWebView 惯性滚动。
 			if !v.placedValid || v.placedHostH != height || v.placedClip != clipRect {
 				msgSetRect(v.clip, sel("setFrame:"), clipRect)
 				v.placedClip = clipRect
 			}
-			if !v.placedValid || v.placedWeb != webRect {
-				// The clip view is flipped.
-				msgSetRect(v.web, sel("setFrame:"), webRect)
-				v.placedWeb = webRect
+			// The clip view is flipped, and so is the pane, whose bounds
+			// are the page's size, scaled to its frame.
+			if !v.placedValid || v.placedPane != paneRect {
+				msgSetRect(v.pane, sel("setFrame:"), paneRect)
+				v.placedPane = paneRect
+			}
+			sizeChanged := !v.placedValid || v.placedPageSize != pageSize
+			if sizeChanged {
+				msgSetSize(v.pane, sel("setBoundsSize:"), pageSize)
+				msgSetRect(v.web, sel("setFrame:"), NSRect{Size: pageSize})
+				v.placedPageSize = pageSize
+			}
+			if sizeChanged || v.placedRadii != p.Radii {
+				v.roundPane(p.Radii, pw, ph)
+				v.placedRadii = p.Radii
+			}
+			// The placement's opacity fades the page itself, over what is
+			// behind the window too, as a flyout over a parent left live.
+			// The layer's own opacity is a 32-bit float, which a double's
+			// low half reads as none at all: the view's alpha takes a
+			// CGFloat, and fades what is inside it, the page with it.
+			if !v.placedValid || v.placedOpacity != p.Opacity {
+				msgSetFloat(v.clip, sel("setAlphaValue:"), p.Opacity)
+				v.placedOpacity = p.Opacity
 			}
 			v.placedHostH = height
 			v.placedValid = true
@@ -118,11 +190,116 @@ func (s *surface) PlaceWebViews(views []platform.WebViewPlacement) {
 			}
 		}
 		s.stackWebViews(shown)
+		if len(s.glassShown) > 0 {
+			s.stackGlass(s.glassShown, true)
+		}
 	})
 	// Posse：若此前指针在 WebView 上被跳过移动，而本帧被遮罩/菜单/弹框新覆盖，立即补发一次当前真实坐标刷新 UI 悬停与拾取。
 	if s.overWeb && s.hasLastMouse && s.webViewAt(s.lastMouseX, s.lastMouseY) == nil {
 		s.overWeb = false
 		s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: s.lastMouseX, Y: s.lastMouseY})
+	}
+}
+
+var (
+	paneOnce        sync.Once
+	msgPointToLayer func(obj id, sel objc.SEL, p NSPoint) NSPoint
+	cgPathCreate    func() uintptr
+	cgPathMoveTo    func(path, transform uintptr, x, y float64)
+	cgPathArcTo     func(path, transform uintptr, x1, y1, x2, y2, radius float64)
+	cgPathClose     func(path uintptr)
+	cgPathRelease   func(path uintptr)
+)
+
+// roundPane cuts the pane of the web view w, its bounds width by height,
+// to corners of radii, in its bounds' units, from the top-left clockwise,
+// as continuous as the content's when they are the same.
+func (w *window) roundPane(radii [4]float64, width, height float64) {
+	paneOnce.Do(func() {
+		purego.RegisterFunc(&msgPointToLayer, msgSendAddr)
+		purego.RegisterLibFunc(&cgPathCreate, libCG, "CGPathCreateMutable")
+		purego.RegisterLibFunc(&cgPathMoveTo, libCG, "CGPathMoveToPoint")
+		purego.RegisterLibFunc(&cgPathArcTo, libCG, "CGPathAddArcToPoint")
+		purego.RegisterLibFunc(&cgPathClose, libCG, "CGPathCloseSubpath")
+		purego.RegisterLibFunc(&cgPathRelease, libCG, "CGPathRelease")
+	})
+	layer := send(w.pane, "layer")
+	if radii == [4]float64{} {
+		msgSetFloat(layer, sel("setCornerRadius:"), 0)
+		w.unmask(layer)
+		return
+	}
+	// The pane's corners in its layer, which AppKit scales and flips as
+	// it does: by the layer's own transform, or its sublayers'.
+	toLayer := func(x, y float64) NSPoint { return msgPointToLayer(w.pane, sel("convertPointToLayer:"), NSPoint{x, y}) }
+	corners := [4]NSPoint{toLayer(0, 0), toLayer(width, 0), toLayer(width, height), toLayer(0, height)}
+	k := math.Abs(corners[1].X-corners[0].X) / width // the layer's units per the bounds'
+	same, r := true, 0.0
+	for _, v := range radii {
+		if v > 0 && r > 0 && v != r {
+			same = false
+		}
+		r = max(r, v)
+	}
+	if same {
+		// kCALayerMinXMinYCorner and the others, for the corners whose
+		// radius is not 0, by where they are in the layer.
+		var mask uint
+		for i, v := range radii {
+			if v <= 0 {
+				continue
+			}
+			p, o := corners[i], corners[(i+2)%4]
+			bit := uint(1)
+			if p.X > o.X {
+				bit <<= 1
+			}
+			if p.Y > o.Y {
+				bit <<= 2
+			}
+			mask |= bit
+		}
+		w.unmask(layer)
+		msgSetFloat(layer, sel("setCornerRadius:"), r*k)
+		send(layer, "setCornerCurve:", uintptr(nsString("continuous")))
+		send(layer, "setMaskedCorners:", uintptr(mask))
+		return
+	}
+	// Corners of different radii, circular: a mask of their path, at the
+	// layer's bounds, which may not start at 0, 0.
+	msgSetFloat(layer, sel("setCornerRadius:"), 0)
+	b := msgRect(layer, sel("bounds"))
+	for i := range corners {
+		corners[i].X -= b.Origin.X
+		corners[i].Y -= b.Origin.Y
+	}
+	path := cgPathCreate()
+	mid := func(a, b NSPoint) NSPoint { return NSPoint{(a.X + b.X) / 2, (a.Y + b.Y) / 2} }
+	start := mid(corners[3], corners[0])
+	cgPathMoveTo(path, 0, start.X, start.Y)
+	for i := range 4 {
+		p, next := corners[i], mid(corners[i], corners[(i+1)%4])
+		cgPathArcTo(path, 0, p.X, p.Y, next.X, next.Y, radii[i]*k)
+	}
+	cgPathClose(path)
+	send(class("CATransaction"), "begin")
+	send(class("CATransaction"), "setDisableActions:", 1)
+	if w.mask == 0 {
+		w.mask = send(send(class("CAShapeLayer"), "alloc"), "init")
+		send(layer, "setMask:", uintptr(w.mask))
+	}
+	msgSetRect(w.mask, sel("setFrame:"), b)
+	send(w.mask, "setPath:", path)
+	send(class("CATransaction"), "commit")
+	cgPathRelease(path)
+}
+
+// unmask takes away the mask of the pane's layer.
+func (w *window) unmask(layer id) {
+	if w.mask != 0 {
+		send(layer, "setMask:", 0)
+		release(w.mask)
+		w.mask = 0
 	}
 }
 
@@ -263,6 +440,15 @@ func (w *window) closeWebView() {
 		if w.hasKeyboard() && w.host.surface != nil {
 			send(w.win, "makeFirstResponder:", uintptr(w.host.surface.view))
 		}
+		if w.foreign {
+			send(w.web, "removeFromSuperview")
+			send(w.clip, "removeFromSuperview")
+			release(w.web)
+			release(w.mask)
+			release(w.pane)
+			release(w.clip)
+			return
+		}
 		w.stopObserving()
 		if !w.opts.NoBridge {
 			send(w.ucc, "removeScriptMessageHandlerForName:", uintptr(nsString("mygo")))
@@ -281,6 +467,8 @@ func (w *window) closeWebView() {
 		w.lastMouseDown = 0
 		release(w.ucc)
 		release(w.web)
+		release(w.mask)
+		release(w.pane)
 		release(w.clip)
 		// WebKit may still hold the delegate as the page goes.
 		autorelease(w.delegate)
@@ -350,10 +538,17 @@ func webViewMethods() []objc.MethodDef {
 		sendSuper(self, "MyGoWebView", cmd, uintptr(ev))
 	}
 	return []objc.MethodDef{
-		// The first click in a window that is not key is the page's, as it
-		// is native UI's (MyGoSurfaceView): WKWebView answers no, which
-		// spends the click on making the window key.
-		method("acceptsFirstMouse:", func(self id, _ objc.SEL, ev id) bool { return true }),
+		// An embedded page follows its host window's activation policy.
+		method("acceptsFirstMouse:", func(self id, _ objc.SEL, ev id) bool {
+			w := theBackend.byWebView[self]
+			if w == nil {
+				return true
+			}
+			if w.host != nil {
+				w = w.host
+			}
+			return !w.opts.ConsumeActivationClick
+		}),
 		method("scrollWheel:", func(self id, cmd objc.SEL, ev id) {
 			w := theBackend.byWebView[self]
 			if w == nil || w.host == nil || w.host.surface == nil || w.opts == nil || !w.opts.ScrollToContainer {
@@ -390,9 +585,72 @@ func webViewMethods() []objc.MethodDef {
 	}
 }
 
+// unhandledKey gives the content a key that the page of the web view in
+// the clip view clip left unhandled, and reports whether it did. WebKit
+// sends such a key on up the responder chain, to the clip view: the
+// surface, a sibling of the clip view, would never get it. Tab stays out
+// of it, as WebKit moves the keyboard with it.
+func unhandledKey(clip, ev id) bool {
+	w := clipWebView(clip)
+	if w == nil {
+		return false
+	}
+	k := eventKey(ev)
+	if k == platform.KeyTab {
+		return false
+	}
+	w.host.surface.send(platform.SurfaceEvent{Kind: platform.WebViewKey, Key: k, PhysicalKey: physicalKey(ev), Mods: eventMods(ev), Repeat: sendBool(ev, "isARepeat"), WebView: w})
+	return true
+}
+
+// unhandledCommand gives the content the key k of a command the page of
+// the web view in the clip view clip left, and reports whether it did.
+func unhandledCommand(clip id, k platform.Key) bool {
+	w := clipWebView(clip)
+	if w == nil {
+		return false
+	}
+	w.host.surface.send(platform.SurfaceEvent{Kind: platform.WebViewKey, Key: k, WebView: w})
+	return true
+}
+
+// clipWebView returns the web view in the clip view clip, or in the pane
+// inside it, which is the web view's next responder, while its window
+// shows native UI.
+func clipWebView(clip id) *window {
+	for _, v := range theBackend.byWebView {
+		if v.clip == clip || v.pane == clip {
+			if v.host == nil || v.host.closed || v.host.surface == nil {
+				return nil
+			}
+			return v
+		}
+	}
+	return nil
+}
+
 func registerClipViewClass() {
 	classDef("MyGoClipView", "NSView", nil, []objc.MethodDef{
 		method("isFlipped", func(self id, _ objc.SEL) bool { return true }),
+		method("keyDown:", func(self id, cmd objc.SEL, ev id) {
+			if !unhandledKey(self, ev) {
+				sendSuper(self, "MyGoClipView", cmd, uintptr(ev))
+			}
+		}),
+		// An Escape (or Cmd+.) the page left comes as the command it stands
+		// for: WebKit sends the commands its web process does not know up
+		// the responder chain first, and resends the key only if no
+		// responder took the command, which a panel, as a flyout's, does.
+		// NSView has no cancelOperation: of its own: a command no web view
+		// takes goes on up the responder chain, as NSResponder's
+		// doCommandBySelector: sends it.
+		method("cancelOperation:", func(self id, cmd objc.SEL, sender id) {
+			if !unhandledCommand(self, platform.KeyEscape) {
+				if next := send(self, "nextResponder"); next != 0 {
+					send(next, "doCommandBySelector:", uintptr(cmd))
+				}
+			}
+		}),
 		// Assistive technology finds the page in the element of the
 		// content showing it, not beside the content.
 		method("accessibilityChildren", func(self id, _ objc.SEL) id { return nsArray() }),

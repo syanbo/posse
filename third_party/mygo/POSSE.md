@@ -1,6 +1,6 @@
 # Posse 带的 mygo
 
-github.com/egoist/mygo v0.7.4 的副本，go.mod 用 replace 指向这里。去掉了 website、examples、docs、测试文件和 testdata 目录，其余原样。
+github.com/egoist/mygo v0.11.1 的副本，go.mod 用 replace 指向这里。去掉了 website、examples、docs、docs-zh、benchmarks、native/internal/roundtrip、顶层及子目录隐藏配置（含 .gitignore）、上游测试文件（*_test.go、*.test.ts）和 testdata 目录，其余原样。
 
 ## 改动
 
@@ -14,7 +14,7 @@ github.com/egoist/mygo v0.7.4 的副本，go.mod 用 replace 指向这里。去�
 
 `ui/editor/languages.go`：新增鸿蒙 ArkTS（`Name: "ArkTS"`，`.ets` 及 `.d.ets`，`ets`/`arkts` 围栏别名），复用 TypeScript 词法与 `@` 装饰器并补充 `struct` 关键字。测试见 `ui/editor/posse_languages_test.go`。
 
-`ui/editor/posse_saved.go`：加 `Buffer.MarkSnapshotSaved(Snapshot)`，在 Buffer 的互斥锁内只把已保存文本设为提交快照的 rope，不改当前文本、版本、撤销/重做或行尾设置。异步保存期间的新编辑保持 Modified，撤销回已提交文本时恢复干净；保存字节由 `Snapshot.WriteTo` 按快照的行尾输出。调用方负责拒绝过期保存请求及属于其他 Buffer 的快照。测试见 `posse_saved_test.go`，包括并发快照、编辑和标记的 race 检查。
+`ui/editor/posse_saved.go`：加 `Buffer.MarkSnapshotSaved(Snapshot)`，在 Buffer 的互斥锁内只把已保存文本与行尾设为提交快照的 `s.t` 与 `s.ends`，不改当前文本、版本、撤销/重做或行尾设置。异步保存期间的新编辑或行尾改动保持 Modified，撤回文本并还原已保存行尾时恢复干净；保存字节由 `Snapshot.WriteTo` 按快照的行尾输出。调用方负责拒绝过期保存请求及属于其他 Buffer 的快照。测试见 `posse_saved_test.go`，包括并发快照、编辑和标记的 race 检查。
 
 `ui/editor` 的 diff 查看器：
 
@@ -24,22 +24,20 @@ github.com/egoist/mygo v0.7.4 的副本，go.mod 用 replace 指向这里。去�
 - `diffview.go`、`diffside.go`：加 `DiffState.RenderHunkMark`，左右对照时在旧版一侧的右边缘（挨着分隔线）给每处改动放一个按钮（`hunkTop` 找这处改动在旧版一侧的位置，没有行时是占位块），Posse 画成 WebStorm 的 `>>`；加 `DiffState.OldNumbersRight`，左右对照时旧版一侧的行号栏放到右边缘，两列行号挨着分隔线，`>>` 在行号左边（编辑器选项 `gutterRight`、`gutterExtra`，`editor.go` 的 `textLeft`、`rightGutter`、`inGutter`，`paint.go`、`input.go` 里原来按行号栏在左边算的地方改用它们）。
 - `editor.go`、`input.go`、`paint.go`：左右对照的横向滚动加一个两边共用的位置（`sharedScroll.x`），上限取两边里最远的（`maxX`），每边按自己的上限截；唯一的横向滚动条（新版一侧，`bar` 按 `sideways` 给 `ui.Scrollbar` 的长度和位置；共用滚动时 `noScrollbar` 的旧版一侧不显示横向的，`FitContent` 不共用滚动时两边照上游各有横向的）、滚轮和光标跟随都改它（`sideways`、`setScrollX`）。旧版行号在右边时文字区更窄，原来新版滚到头时旧版行尾还压在行号栏下面；只有旧版超宽时新版也显示横向滚动条。
 - `diffview.go`：加 `DiffState.Split`、`SplitDragging`，左右对照时旧版一侧占的宽度比例（0 是一半），分隔线上盖一条 5 DIP 宽的拖动条（`split-grip`，按上一帧的宽度摆），拖动改比例、限制在 0.15 到 0.85，拖动中 `SplitDragging` 为真，应用在松手后保存。
-- `diffahead.go`、`diffmodel.go`：加 `CompareTexts`（任何协程都能调，和 `DiffState` 一样比较两段文字）和 `DiffState.UseComparison`：下一次整体比较时两边文字和忽略空白的设置都和算过的一样，就直接用结果（`diffModel.takeAhead`），否则照常比较。Posse 在读文件的协程里先比好，几 MB 的文件不卡界面线程。
+- `diffahead.go`、`diffmodel.go`：加 `CompareTexts`（任何协程都能调，按只读 `eol: true` 语义直接走 `compare`，不触发上游大文件后台任务）和 `DiffState.UseComparison`：下一次整体比较时两边文字、`IgnoreWhitespace` 与 `eol` 设置都和算过的一样，就直接用结果（`diffModel.takeAhead` 并清掉在途 `diffJob`），否则照常比较；同时 `diffModel` 的 `lines`/`sameLine`/`diffJob` 同步兼容 `IgnoreWhitespace`。Posse 在读文件的协程里先比好，几 MB 的文件不卡界面线程。
 - `diffview.go`、`diffside.go`：加 `DiffState.Current`（改动的序号加一，0 表示没有），这一处的底色和行号栏比别的改动深、竖条总是显示，F7 上下切换时看得出走到了哪。
 
 `ui/editor` 的编辑器（`gitdiff.go`、`input.go`、`paint.go`、`state.go`）：加 `State.OnChangeClick`，点行号栏里相对 DiffBase 的改动色条时回调（改动序号和这一行底边的位置），色条的位置抽成 `changeBarX` 和绘制共用；加 `State.Changes`（改动列表和改之前的内容）、`State.RevertChange`（回滚一处，可以撤销）、`State.LineBottom`（某一行底边相对编辑器顶的位置）。Posse 用它们做 WebStorm 那样的改动卡片。
 
-`ui/editor` 的跳到定义（`state.go`、`editor.go`、`input.go`、`build.go`、`paint.go`）：加 `State.LinkAt`，按住 Command 时指针下要画下划线的范围（Posse 用它认引号里的路径和网址），没设或返回空范围时是指针下的词；`pointerMove` 记下这段（`link`），`build` 在 Command 按住、指针在文字上、设了 `OnDefinition` 时把指针换成手形（`linkOn`），`paint` 在这段下面画一条 1 DIP 的线，照 Zed 按住 Command 时的链接样式。
+`ui/editor` 的跳到定义（`state.go`、`input.go`）：加 `State.LinkAt`，按住 Command 时指针下要画下划线的范围（Posse 用它认引号里的路径和网址）；在上游 `editor.linkAt` 内优先调用 `ed.o.linkAt(off)`，没设或返回空范围时回退上游词匹配，并共用上游的链接下划线与手形指针绘制。
 
 `ui/editor` 的粗体字重和字体平滑（`state.go`、`diffview.go`、`editor.go`、`paint.go`、`view.go`）：粗体和斜体的记号上游 0.6.4 起自己画（`faceStyle`）；加 `State.BoldWeight`、`DiffState.BoldWeight`，设了时代替上游 `boldWeight()` 的 700（`view.boldW`）；`Font.Antialiased` 开着时 `paintRow` 不用字体平滑画字（`setStyle` 记下它，它不进排版的 `text.Style`）。`ui/glyphs.go` 为此加 `Painter.TextLineWith`：可以不平滑，颜色透明的字不画。
-
-`locale.go`：加 `App.ChosenLocale`，读出应用选的语言（`SetLocale` 存下的，跟随系统时为空串）；上游只能设、读不出，Posse 的设置页要显示选中的那项。
 
 `ui/window.go`：加 `ui.DrawWhenOccluded`，开着时窗口被完全挡住也照常画（`windowHost.occluded` 一直报没挡住，`holdFrame` 不再扣帧）。Posse 只在 PosseDev.app 里开，验收工具从别的窗口后面截图、操作它，不用把它叫到最前。
 
 `ui/scroll.go`：`adoptScroll` 在鼠标滚轮的一格正在途中、应用把位置写成「到头」（跟随末尾的日志每帧写 `math.MaxFloat32`）而内容已经在头上时，不算应用接管、不清掉滚轮；内容这一帧变长时照常由布局放到新的末尾。上游这样会吞掉停在底部时往上滚的第一格：事件后的第一帧滚轮还没走（或不到容差），应用照常跟随写了一次。应用写别的位置仍然接管。测试见 `ui/posse_scroll_test.go`（`go test github.com/egoist/mygo/ui`）。
 
-`ui/runtime.go`：`commit` 重置命中表 `rt.hits` 时先 `clear` 再截断。上游只截断，表里每项带元素的状态，长度之外的旧项会让较大一帧之后已剪掉的状态一直可达，直到又画出那么多元素：长讨论翻 12 页后关掉，约 2 万个状态、离屏约 38 MB 放不掉。测试见 `ui/posse_memory_test.go`。
+`ui/runtime.go`：`commit` 重置命中表 `rt.hits` 与 `rt.liftHits` 时先 `clear` 再截断。上游只截断，表里每项带元素的状态，长度之外的旧项会让较大一帧之后已剪掉的状态一直可达，直到又画出那么多元素：长讨论翻 12 页后关掉，约 2 万个状态、离屏约 38 MB 放不掉。测试见 `ui/posse_memory_test.go`。
 
 `ui/headless.go`：加 `Tester.MoveWith`、`Tester.ScrollWith`，带修饰键移动指针、滚动（平台每个指针事件都带当前修饰键，`Move` 不带会把修饰键清掉）。
 
@@ -63,13 +61,13 @@ github.com/egoist/mygo v0.7.4 的副本，go.mod 用 replace 指向这里。去�
 
 `ui/text_layout.go`：加 `TextGeneration`，导出文本系统的代数：字体超过 512 个时整批释放、代数加一，之前 `ShapeText` 排好的 `TextLayout` 不能再画（Core Text 的字体已释放，画了会崩）。Posse 的 Mermaid 图按缩放缓存标签的排版，用它判断要不要重排。
 
-`internal/text/layout.go`、`internal/text/coretext_darwin.go`、`ui/textinput.go`、`ui/editor.go`、`ui/editor_layout.go`、`ui/editor_navigation.go`、`ui/textarea.go`、`ui/textbuffer.go`、`ui/editor_input.go`、`ui/textlines.go`、`ui/text_layout.go`、`ui/api_gen.go`：为 Markdown 实时预览编辑扩展 `TextArea` 排版原语——`text.Span.Hidden` 把语法标记折叠为零宽不绘制对象且保留字符索引；`TextRange` 补齐 `Background`、`Radius`、`Font`、`Size`、`Italic`、`Underline`、`Strikethrough`、`Hidden` 及内联对象占位；新增 `TextGap`/`Element.TextGaps`（段前段后间距、左右缩进、悬挂偏移 `Hang`、行高覆盖）、`TextBlock`/`Element.TextBlocks`（将多行折叠为定高或零高块，`paragraph.measured` 区分零高与未测，编辑时按行号增量平移 `appliedGaps`/`appliedBlocks` 保留缓存并准确清理失效折叠块）与 `Element.ReplaceText`（保留撤销栈的就地替换）；`area.moveVertical` 逐视觉行跨 `TextGap` 与折叠/零高块上下导航；`editor.dragMoved` 避免静止点击在每帧重建清空 `ranges` 时误触发 `drag` 造成偏移选区；`TextKey` 新增 `Selection`/`Replace`/`SetSelection` 支持可撤销按键辅助；`area.layout` 仅在首次重建恢复外部保存的 `ScrollState.Y` 时量上方段落并取消初始光标自动 reveal；`TextLines` 新增 `Ready`、`Visible`、`Scroll`、`ContentOrigin`、`LineHeight`、`ParaRect`、`LineObjects`、`IndexAt`。测试见 `ui/posse_textarea_live_test.go`。
+`internal/text/layout.go`、`internal/text/coretext_darwin.go`、`internal/text/clusters.go`、`ui/textinput.go`、`ui/editor.go`、`ui/editor_layout.go`、`ui/editor_navigation.go`、`ui/textarea.go`、`ui/textbuffer.go`、`ui/editor_input.go`、`ui/textlines.go`、`ui/text_layout.go`、`ui/api_gen.go`：为 Markdown 实时预览编辑扩展 `TextArea` 排版原语——`text.Span.Hidden`（编解码位标志 `32`）把语法标记折叠为零宽不绘制对象且保留字符索引；`TextRange` 补齐 `Background`、`Radius`、`Font`、`Size`、`Italic`、`Underline`、`Strikethrough`、`Hidden` 及内联对象占位；新增 `TextGap`/`Element.TextGaps`（段前段后间距、左右缩进、悬挂偏移 `Hang`、行高覆盖）、`TextBlock`/`Element.TextBlocks`（将多行折叠为定高或零高块，`paragraph.measured` 区分零高与未测，编辑时按行号增量平移 `appliedGaps`/`appliedBlocks` 保留缓存并准确清理失效折叠块）；`Element.ReplaceText` 已改用上游原生实现；`area.moveVertical` 逐视觉行跨 `TextGap` 与折叠/零高块上下导航；`editor.dragMoved` 避免静止点击在每帧重建清空 `ranges` 时误触发 `drag` 造成偏移选区；`TextKey` 新增 `Selection`/`Replace`/`SetSelection` 支持可撤销按键辅助；`area.layout` 仅在首次重建恢复外部保存的 `ScrollState.Y` 时量上方段落并取消初始光标自动 reveal；`TextLines` 新增 `Ready`、`Visible`、`Scroll`、`ContentOrigin`、`LineHeight`、`ParaRect`、`LineObjects`、`IndexAt`。测试见 `ui/posse_textarea_live_test.go`。
 
 `ui/modtap.go`：加 `Context.DoubleTap`，认出单独连按两下同一个修饰键（每下按住不超过 350ms、两下间隔不超过 450ms，中间没按别的键、没按鼠标），返回那个修饰键和累计次数。`input.go` 的 `modsChanged` 喂给它，`keyDownPhysical` 和按下鼠标时清掉进行中的；`api_gen.go` 的包装是手加的（`go generate ./ui` 会冲掉其他手改的包装）。Posse 的双击 ⇧ 打开随处搜索用它：界面只能逐帧读 `Modifiers`，两下按松可能落在同一帧之间，也看不到交给焦点元素的按键。
 
 `ui/frame.go`：加 `Context.ModalOpen`，报告上一帧有没有对话框在最上层；Posse 的菜单项（⌘W 关闭标签）在帧外触发，用它和快捷键一样在对话框打开时不动作。
 
-`internal/gpu/metal/metal.go`：窗口的 drawable 最多 2 个（上游是 3 个）。上游在窗口 2 秒没画东西后才还掉多的那个，Posse 的窗口一直在画（终端光标闪烁、状态栏每秒刷新），第三个一直占着，约 30 MB。另按 `holeKey` 比较相邻两帧的 `OpHole` 几何：仅层属性变化或 WebView 洞位置/尺寸/显隐变化时才走 `presentsWithTransaction` + `waitUntilScheduled` 同步提交，静态 WebView 滚动时零脏区直接跳过绘制、局部重绘走异步提交，避免每帧同步事务阻塞滚动；从 `presentsWithTransaction` 同步帧切回异步帧时在显式 `CATransaction` 中关闭 `presentsWithTransaction` 并由后台 `presenter` 线程获取下一张 drawable（`r.stash`），避免 2-drawable 池下主线程同步调 `nextDrawable` 触发 1 秒超时卡顿；`internal/darwin/surface.go` 在 `frameNow` 结束刷新 `lastFrame` 并阻止同一 `caPass` 轮次（尤其是刚以 `presentsWithTransaction` 提交后）经 `drawSoon`/`mygoTick`/`mygoTimer` 重入绘制，避免在事务提交前死锁 `nextDrawable`；`internal/darwin/webview.go` 的 `PlaceWebViews` 缓存上次 `clip`/`web` 矩形且隐藏时不清空 `placedValid`，仅几何或宿主高度确实变化时才调 `setFrame:`；`internal/darwin/surface.go` 指针停留在无遮盖 WebView 上时跳过重复 `NSEventTypeMouseMoved` 转发。
+`internal/gpu/metal/metal.go`：窗口的 drawable 最多 2 个（上游是 3 个）。上游在窗口 2 秒没画东西后才还掉多的那个，Posse 的窗口一直在画（终端光标闪烁、状态栏每秒刷新），第三个一直占着，约 30 MB。另按 `holeKey` 比较相邻两帧的 `OpHole` 几何：仅层属性变化或 WebView 洞位置/尺寸/显隐变化时才走 `presentsWithTransaction` + `waitUntilScheduled` 同步提交，静态 WebView 滚动时零脏区直接跳过绘制、局部重绘走异步提交，避免每帧同步事务阻塞滚动；从 `presentsWithTransaction` 同步帧切回异步帧时在显式 `CATransaction` 中关闭 `presentsWithTransaction` 并由后台 `presenter` 线程获取下一张 drawable（`r.stash`），避免 2-drawable 池下主线程同步调 `nextDrawable` 触发 1 秒超时卡顿；`internal/darwin/surface.go` 在 `frameNow` 结束刷新 `lastFrame` 并阻止同一 `caPass` 轮次（尤其是刚以 `presentsWithTransaction` 提交后）经 `drawSoon`/`mygoTick`/`mygoTimer` 重入绘制，避免在事务提交前死锁 `nextDrawable`；`internal/darwin/webview.go` 的 `PlaceWebViews` 缓存上次 `clip`/`pane`/`pageSize`/`Radii`/`Opacity` 与宿主高度且隐藏时不清空 `placedValid`，仅几何或视觉属性确实变化时才调 `setFrame:`/`setBoundsSize:`/`roundPane`/`setAlphaValue:`；`internal/darwin/surface.go` 指针停留在无遮盖 WebView 上时跳过重复 `NSEventTypeMouseMoved` 转发。
 
 终端插件 `plugins/terminal`（新加的方法放在 `posse.go`，升级时少冲突）：
 

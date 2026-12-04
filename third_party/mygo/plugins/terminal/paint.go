@@ -1,9 +1,13 @@
 package terminal
 
 import (
+	"bytes"
+	"encoding/binary"
+	"hash/maphash"
 	"math"
 	"slices"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/plugins/terminal/internal/vt"
 	"github.com/egoist/mygo/ui"
@@ -38,6 +42,14 @@ type rowCache struct {
 	// filled tells that every cell has a background of its own, other
 	// than the default, from which PaddingExtend extends.
 	filled bool
+	// key is what the row was made from (rowKey), and hash its hash.
+	key  []byte
+	hash uint64
+}
+
+// clear empties the row, keeping its slices for the next.
+func (l *rowCache) clear() {
+	*l = rowCache{bgs: l.bgs[:0], runs: l.runs[:0], decos: l.decos[:0], boxes: l.boxes[:0], wide: l.wide[:0], holders: l.holders[:0], key: l.key[:0]}
 }
 
 type bgSpan struct {
@@ -50,11 +62,13 @@ type bgSpan struct {
 }
 
 // glyphRun is the glyphs of a run of cells of one style, placed in their
-// cells, with X from the left of the grid in DIPs.
+// cells, with X from the left of the grid in DIPs, on the baseline moved
+// down by dy.
 type glyphRun struct {
 	glyphs []ui.Glyph
 	cols   []int16 // the column of each glyph
 	c      ui.Color
+	dy     float32
 }
 
 type deco struct {
@@ -95,7 +109,7 @@ func (v *view) layout(r ui.Rect, scale float32) {
 		// Posse: 小窗口缩小整张远端网格，备用屏幕的底行和右侧也必须看得见。
 		if fk != v.baseFont {
 			v.baseFont = fk
-			v.baseCellW, v.baseCellH, _ = fontCellMetrics(fk)
+			_, v.baseCellW, v.baseCellH, _ = fontCellMetrics(fk)
 		}
 		ratio := min(float32(max(w/cols, 1))/float32(v.baseCellW), float32(max(h/rows, 1))/float32(v.baseCellH), 1)
 		fk.size *= ratio
@@ -105,7 +119,7 @@ func (v *view) layout(r ui.Rect, scale float32) {
 		for i := range v.fonts {
 			v.fonts[i] = fk.variant(i)
 		}
-		v.cellW, v.cellH, v.baseline = fontCellMetrics(fk)
+		v.fitW, v.cellW, v.cellH, v.baseline = fontCellMetrics(fk)
 		v.shaped.clear()
 		v.lines = v.lines[:0]
 	}
@@ -118,7 +132,7 @@ func (v *view) layout(r ui.Rect, scale float32) {
 }
 
 // Posse: 原字号与适配窗口后的字号共用度量，原字号结果缓存在 view 上。
-func fontCellMetrics(fk fontKey) (width, height, baseline int) {
+func fontCellMetrics(fk fontKey) (fitW, width, height, baseline int) {
 	font := fk.variant(0)
 	m := font.Metrics()
 	adv := float32(0)
@@ -126,7 +140,8 @@ func fontCellMetrics(fk fontKey) (width, height, baseline int) {
 		adv = max(adv, g.Advance)
 	}
 	scale := fk.scale
-	width = max(int(math.Ceil(float64(adv*scale-0.05))), 1)
+	fitW = max(int(math.Ceil(float64(adv*scale-0.05))), 1)
+	width = max(int(math.Ceil(float64(adv*fk.cellWidth*scale-0.05))), 1)
 	height = max(int(math.Ceil(float64((m.Ascent+m.Descent+m.LineGap)*fk.lineHeight*scale-0.05))), 1)
 	baseline = int(math.Round(float64((float32(height)-(m.Ascent+m.Descent)*scale)/2 + m.Ascent*scale)))
 	return
@@ -163,6 +178,7 @@ func (v *view) paint(p *ui.Painter, r ui.Rect) {
 		t.rs.BeginUpdate(t.term)
 	}
 	v.scrollbar = t.term.Scrollbar()
+	v.barStyle = ui.ScrollbarStyle{}.Resolve(p.Theme())
 	contrast := t.opts.MinimumContrast
 	tc, tr := t.term.Size()
 	v.matches, v.matchBuf = t.viewportMatches(v.matches, v.matchBuf, tc, tr)
@@ -175,22 +191,152 @@ func (v *view) paint(p *ui.Painter, r ui.Rect) {
 		rs.EndUpdate()
 	}
 	colors := rs.Colors()
-	full := rs.Dirty() == vt.Full || colors != v.colors || contrast != v.contrast
-	v.colors, v.contrast, v.cursor = colors, contrast, rs.Cursor()
 	cols, rows := rs.Size()
-	if len(v.lines) != rows {
-		v.lines = append(v.lines[:0], make([]rowCache, rows)...)
-		full = true
+	// No row of the last frame is taken when the colors or the number
+	// of rows changed: every row is made again.
+	prev := v.lines
+	if colors != v.colors || contrast != v.contrast || len(prev) != rows {
+		prev = nil
 	}
-	rs.Rows()
-	for y := 0; y < rows && rs.NextRow(); y++ {
-		line := &v.lines[y]
-		if full || !line.ok || rs.RowDirty() {
-			v.buildRow(line, rs, cols)
-		}
-	}
+	all := prev == nil || rs.Dirty() == vt.Full
+	v.colors, v.contrast, v.cursor = colors, contrast, rs.Cursor()
+	v.updateRows(rs, prev, all, cols, rows)
 	rs.Clean()
 	v.draw(p, r)
+}
+
+// updateRows makes the rows of the frame from the render state. A row the
+// render state did not mark as changed keeps its place. A row it marked
+// takes a row of the last frame, prev, made from the same cells, as a
+// row that scrolled up does, and only a row that shows something new is
+// made again. all tells that any row may have changed, as when the screen
+// scrolled, which marks every row.
+//
+// The rows of the frame go into v.spare's places, which become v.lines,
+// and prev's become v.spare. A row moves by swapping places with the row
+// it replaces, so that each row's slices are its own and the next frame
+// reuses them.
+func (v *view) updateRows(rs *vt.RenderState, prev []rowCache, all bool, cols, rows int) {
+	next := v.spare
+	if cap(next) < rows {
+		next = make([]rowCache, rows)
+	}
+	next = next[:rows]
+	v.taken = append(v.taken[:0], make([]bool, len(prev))...)
+	take := func(line *rowCache, j int) {
+		*line, prev[j] = prev[j], *line
+		v.taken[j] = true
+	}
+	y := 0
+	for rs.Rows(); y < rows && rs.NextRow(); y++ {
+		line := &next[y]
+		// A row the render state left as it was keeps its place, unless a
+		// row above showing the same took it: that row's slot then holds
+		// one from an older frame.
+		if !all && prev[y].ok && !v.taken[y] && !rs.RowDirty() {
+			take(line, y)
+			continue
+		}
+		cells := rs.RowCells()
+		v.key = v.rowKey(v.key[:0], rs, cells, cols)
+		h := maphash.Bytes(rowSeed, v.key)
+		if j := v.sameRow(prev, y, h, v.key); j >= 0 {
+			take(line, j)
+			continue
+		}
+		v.buildRow(line, rs, cells, cols)
+		line.key, line.hash = append(line.key[:0], v.key...), h
+	}
+	for ; y < rows; y++ {
+		next[y].clear()
+	}
+	v.lines, v.spare = next, v.lines
+}
+
+// rowSeed seeds the hashes of rows' keys.
+var rowSeed = maphash.MakeSeed()
+
+// sameRow returns the index of a row of prev not taken yet made from key,
+// whose hash is h, trying the one at y first; or -1.
+func (v *view) sameRow(prev []rowCache, y int, h uint64, key []byte) int {
+	same := func(j int) bool {
+		l := &prev[j]
+		return !v.taken[j] && l.ok && l.hash == h && bytes.Equal(l.key, key)
+	}
+	if y < len(prev) && same(y) {
+		return y
+	}
+	for j := range prev {
+		if same(j) {
+			return j
+		}
+	}
+	return -1
+}
+
+// rowKey appends to k what buildRow makes the render state's current row
+// from: the cells of its columns, their styles, graphemes and
+// backgrounds, and its selection. The ids of styles are the row's page's
+// own: each style is written in full where it first appears, and the
+// cells after it refer to it by its place among the row's styles. The
+// empty cells that end the row are only counted.
+func (v *view) rowKey(k []byte, rs *vt.RenderState, cells []vt.Cell, cols int) []byte {
+	u32 := binary.LittleEndian.AppendUint32
+	cells = cells[:min(len(cells), cols)]
+	n := len(cells)
+	for len(cells) > 0 && cells[len(cells)-1] == (vt.Cell{}) {
+		cells = cells[:len(cells)-1]
+	}
+	a, b, sel := rs.RowSelection()
+	k = slices.Grow(k, 17+11*len(cells))
+	k = u32(k, uint32(cols))
+	k = u32(k, uint32(n))
+	k = u32(k, uint32(a))
+	k = u32(k, uint32(b))
+	k = append(k, bit(sel))
+	ids := v.keyStyles[:0]
+	for x, c := range cells {
+		k = u32(k, uint32(c.Codepoint))
+		k = append(k, byte(c.Wide), bit(c.Grapheme)|bit(c.HasBackground)<<1|bit(c.Palette)<<2, c.Background.R, c.Background.G, c.Background.B)
+		// The style's place among the row's, from 1, or 0 for the
+		// default, and the style itself where it first appears.
+		n := 0
+		if c.Style != 0 {
+			n = slices.Index(ids, c.Style) + 1
+		}
+		if c.Style != 0 && n == 0 {
+			ids = append(ids, c.Style)
+			k = binary.LittleEndian.AppendUint16(k, uint16(len(ids)))
+			k = appendStyle(k, rs.CellStyle(x))
+		} else {
+			k = binary.LittleEndian.AppendUint16(k, uint16(n))
+		}
+		if c.Grapheme {
+			v.graphemes = rs.CellGraphemes(x, v.graphemes[:0])
+			k = u32(k, uint32(len(v.graphemes)))
+			for _, r := range v.graphemes {
+				k = u32(k, uint32(r))
+			}
+		}
+	}
+	v.keyStyles = ids
+	return k
+}
+
+// appendStyle appends a style to a row's key.
+func appendStyle(k []byte, s vt.Style) []byte {
+	for _, c := range [...]vt.Color{s.FG, s.BG, s.UnderlineColor} {
+		k = append(k, c.Kind, c.Index, c.RGB.R, c.RGB.G, c.RGB.B)
+	}
+	k = append(k, bit(s.Bold)|bit(s.Italic)<<1|bit(s.Faint)<<2|bit(s.Blink)<<3|bit(s.Inverse)<<4|bit(s.Invisible)<<5|bit(s.Strikethrough)<<6|bit(s.Overline)<<7)
+	return binary.LittleEndian.AppendUint32(k, uint32(s.Underline))
+}
+
+func bit(b bool) byte {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // resolved is a cell's style with its colors resolved.
@@ -267,15 +413,21 @@ func contrasted(fg, bg ui.Color, ratio float32) ui.Color {
 // luminance returns the relative luminance of an sRGB color, from 0 for
 // black to 1 for white.
 func luminance(c ui.Color) float32 {
-	lin := func(v uint8) float64 {
+	return float32(0.2126*linear[c.R] + 0.7152*linear[c.G] + 0.0722*linear[c.B])
+}
+
+// linear holds each sRGB component value in linear light, from 0 to 1.
+var linear = func() (t [256]float64) {
+	for v := range t {
 		f := float64(v) / 255
 		if f <= 0.04045 {
-			return f / 12.92
+			t[v] = f / 12.92
+		} else {
+			t[v] = math.Pow((f+0.055)/1.055, 2.4)
 		}
-		return math.Pow((f+0.055)/1.055, 2.4)
 	}
-	return float32(0.2126*lin(c.R) + 0.7152*lin(c.G) + 0.0722*lin(c.B))
-}
+	return t
+}()
 
 // contrast returns the contrast ratio of two luminances, from 1 to 21.
 func contrast(a, b float32) float32 {
@@ -302,10 +454,11 @@ type rowStyle struct {
 	r  resolved
 }
 
-// buildRow makes the cache of the render state's current row.
-func (v *view) buildRow(line *rowCache, rs *vt.RenderState, cols int) {
-	*line = rowCache{ok: true, bgs: line.bgs[:0], runs: line.runs[:0], decos: line.decos[:0], boxes: line.boxes[:0], wide: line.wide[:0], holders: line.holders[:0], filled: true}
-	cells := rs.RowCells()
+// buildRow makes the cache of the render state's current row, whose
+// cells RowCells returned.
+func (v *view) buildRow(line *rowCache, rs *vt.RenderState, cells []vt.Cell, cols int) {
+	line.clear()
+	line.ok, line.filled = true, true
 	line.selA, line.selB, line.sel = rs.RowSelection()
 	def := resolved{fg: color(v.colors.Foreground), bg: color(v.colors.Background)}
 	def.shapeFg = def.fg
@@ -446,21 +599,17 @@ func (v *view) shapeRun(line *rowCache, text []rune, cols []int16, widths []int8
 	if len(text) == 0 {
 		return
 	}
-	shaped := v.shape(string(text), variant, 1)
-	cw := float32(v.cellW) / v.scale
-	out := glyphRun{c: fg}
-	// The row's glyphs of last time are still in the capacity of its runs
-	// (buildRow only truncates them): reuse them. The painter copies the
-	// glyphs it draws. (Posse)
-	if n := len(line.runs); n < cap(line.runs) {
-		old := line.runs[:n+1][n]
-		out.glyphs, out.cols = old.glyphs[:0], old.cols[:0]
-	}
-	out.glyphs, out.cols = slices.Grow(out.glyphs, len(shaped)), slices.Grow(out.cols, len(shaped))
+	shaped := v.shape(text, variant, 1)
+	cw, fw := float32(v.cellW)/v.scale, float32(v.fitW)/v.scale
+	out := line.nextRun(fg, 0)
 	// The glyphs of a cell, or of the cells a ligature spans, keep their
 	// places relative to each other and are centered in the cells, as the
 	// glyphs of fallback fonts, wider or narrower than a cell, are. Those
-	// too wide, as emoji are, shrink to fit, as in Ghostty.
+	// too wide, as emoji are, shrink to fit, as in Ghostty: to cells at the
+	// font's own advance, so that Font.CellWidth spaces glyphs without
+	// resizing them. They shrink toward the middle of the cell, in runs of
+	// their own, rather than sink to the baseline.
+	mid := (float32(v.baseline) - float32(v.cellH)/2) / v.scale // the middle, above the baseline
 	for i := 0; i < len(shaped); {
 		first := max(0, min(shaped[i].Cluster, len(cols)-1))
 		col := cols[first]
@@ -481,12 +630,15 @@ func (v *view) shapeRun(line *rowCache, text []rune, cols []int16, widths []int8
 			span += int(widths[k])
 		}
 		room := float32(max(span, 1)) * cw
+		fit := float32(max(span, 1)) * fw
 		group := shaped[i : j+1]
-		if f := room / (x1 - x0); f < 0.95 && x1 > x0 {
+		dy := float32(0)
+		if f := fit / (x1 - x0); f < 0.95 && x1 > x0 {
 			// Too wide: the same text, smaller.
-			small := v.shape(string(text[first:last+1]), variant, max(f, 0.5))
+			f = max(f, 0.5)
+			small := v.shape(text[first:last+1], variant, f)
 			if len(small) > 0 {
-				group = small
+				group, dy = small, -(1-f)*mid
 				x0, x1 = small[0].X, small[0].X+small[0].Advance
 				for _, g := range small {
 					x0, x1 = min(x0, g.X), max(x1, g.X+g.Advance)
@@ -498,6 +650,12 @@ func (v *view) shapeRun(line *rowCache, text []rune, cols []int16, widths []int8
 			off = 0
 		}
 		cellX := float32(col) * cw
+		if dy != out.dy {
+			if len(out.glyphs) > 0 {
+				line.runs = append(line.runs, out)
+			}
+			out = line.nextRun(fg, dy)
+		}
 		for _, gl := range group {
 			gl.X = cellX + off + (gl.X - x0)
 			out.glyphs = append(out.glyphs, gl)
@@ -508,19 +666,41 @@ func (v *view) shapeRun(line *rowCache, text []rune, cols []int16, widths []int8
 	line.runs = append(line.runs, out)
 }
 
+// nextRun returns an empty run of glyphs to append to the row next, with
+// the slices of the run that was there when the row was made before.
+func (l *rowCache) nextRun(c ui.Color, dy float32) glyphRun {
+	r := glyphRun{c: c, dy: dy}
+	if n := len(l.runs); n < cap(l.runs) {
+		old := l.runs[:n+1][n]
+		r.glyphs, r.cols = old.glyphs[:0], old.cols[:0]
+	}
+	return r
+}
+
 // shape shapes text in a variant of the font, at a fraction of its size,
-// from the cache.
-func (v *view) shape(text string, variant int, scale float32) []ui.Glyph {
-	k := shapeKey{text, variant, scale}
+// from the cache. The cache's key is the variant, the fraction and the
+// text in UTF-8, written in v.shapeKey: text shaped before costs no
+// string.
+func (v *view) shape(text []rune, variant int, scale float32) []ui.Glyph {
+	k := append(v.shapeKey[:0], byte(variant))
+	k = binary.LittleEndian.AppendUint32(k, math.Float32bits(scale))
+	for _, r := range text {
+		k = utf8.AppendRune(k, r)
+	}
+	v.shapeKey = k
 	if g, ok := v.shaped.get(k); ok {
 		return g
 	}
+	key := string(k)
 	f := v.fonts[variant&3]
 	f.Size *= scale
-	g := ui.Shape(text, f)
-	v.shaped.put(k, g)
+	g := ui.Shape(key[keyText:], f)
+	v.shaped.put(key, g)
 	return g
 }
+
+// keyText is where the text starts in a key of the cache of shaped text.
+const keyText = 5
 
 // draw draws the rows and the cursor.
 func (v *view) draw(p *ui.Painter, r ui.Rect) {
@@ -631,7 +811,7 @@ func (v *view) draw(p *ui.Painter, r ui.Rect) {
 			for _, run := range line.runs {
 				for i, col := range run.cols {
 					if int(col) == v.cursor.X {
-						p.Glyphs(run.glyphs[i:i+1], ox, ry+base, curText)
+						p.Glyphs(run.glyphs[i:i+1], ox, ry+base+run.dy, curText)
 					}
 				}
 			}
@@ -725,7 +905,7 @@ func (v *view) drawText(p *ui.Painter, line *rowCache, ox, ry, cw, ch, base floa
 		return c
 	}
 	for _, run := range line.runs {
-		p.Glyphs(run.glyphs, ox, ry+base, pick(run.c))
+		p.Glyphs(run.glyphs, ox, ry+base+run.dy, pick(run.c))
 	}
 	for _, b := range line.boxes {
 		drawBox(p, b.r, ui.Rect{X: ox + float32(b.x)*cw, Y: ry, W: cw, H: ch}, pick(b.c))
@@ -736,12 +916,12 @@ func (v *view) drawText(p *ui.Painter, line *rowCache, ox, ry, cw, ch, base floa
 	}
 }
 
-// linkColor is the color of the hovered link's underline: its text's, or
-// the foreground's.
-func (v *view) linkColor(line *rowCache, x0, x1 int) ui.Color {
+// linkColor is the color of the hovered link's underline in the line's
+// columns a up to b: its text's, or the foreground's.
+func (v *view) linkColor(line *rowCache, a, b int) ui.Color {
 	for _, run := range line.runs {
 		for _, col := range run.cols {
-			if int(col) >= x0 && int(col) < x1 {
+			if int(col) >= a && int(col) < b {
 				return run.c
 			}
 		}
@@ -763,8 +943,11 @@ func (v *view) cursorRect(ox, oy, cw, ch float32) (r ui.Rect, c, text ui.Color, 
 	c = color(v.colors.Foreground)
 	if v.colors.HasCursor {
 		c = color(v.colors.Cursor)
-	} else if v.theme.Cursor.A > 0 {
-		c = v.theme.Cursor
+	}
+	// The terminal's colors are opaque: the theme's cursor keeps its alpha
+	// unless a program set another (OSC 12).
+	if th := v.theme.Cursor; th.A > 0 && (!v.colors.HasCursor || v.colors.Cursor == rgb(th)) {
+		c = th
 	}
 	text = color(v.colors.Background)
 	if v.theme.CursorText.A > 0 {
@@ -864,7 +1047,9 @@ func (v *view) drawScrollbar(p *ui.Painter, r ui.Rect) {
 	if !v.inView && !v.barHeld {
 		return
 	}
-	p.Scrollbar(bar(v.scrollbar, r), ui.ScrollbarState{Dragging: v.barHeld, Color: color(v.colors.Foreground)})
+	b := bar(v.scrollbar, r)
+	b.Style = v.barStyle
+	p.Scrollbar(b, ui.ScrollbarState{Hovered: v.barHover, Dragging: v.barHeld, Color: color(v.colors.Foreground)})
 }
 
 // bar returns the scroll bar of the scrollback sb, along the right edge of
@@ -876,18 +1061,12 @@ func bar(sb vt.Scrollbar, box ui.Rect) ui.Scrollbar {
 // lru caches shaped text.
 type lru struct {
 	cap  int
-	m    map[shapeKey]*lruEntry
+	m    map[string]*lruEntry
 	head lruEntry // a ring of the entries, most recent first
 }
 
-type shapeKey struct {
-	text    string
-	variant int
-	scale   float32
-}
-
 type lruEntry struct {
-	k          shapeKey
+	k          string
 	g          []ui.Glyph
 	prev, next *lruEntry
 }
@@ -898,12 +1077,13 @@ func (c *lru) init(n int) {
 }
 
 func (c *lru) clear() {
-	c.m = map[shapeKey]*lruEntry{}
+	c.m = map[string]*lruEntry{}
 	c.head.prev, c.head.next = &c.head, &c.head
 }
 
-func (c *lru) get(k shapeKey) ([]ui.Glyph, bool) {
-	e := c.m[k]
+// get returns the glyphs of the key k, written in bytes.
+func (c *lru) get(k []byte) ([]ui.Glyph, bool) {
+	e := c.m[string(k)]
 	if e == nil {
 		return nil, false
 	}
@@ -912,7 +1092,7 @@ func (c *lru) get(k shapeKey) ([]ui.Glyph, bool) {
 	return e.g, true
 }
 
-func (c *lru) put(k shapeKey, g []ui.Glyph) {
+func (c *lru) put(k string, g []ui.Glyph) {
 	if len(c.m) >= c.cap {
 		last := c.head.prev
 		c.unlink(last)

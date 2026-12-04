@@ -10,6 +10,29 @@ import (
 	time "time"
 )
 
+// Emphasized reports whether the List, Table or Outline using s shows its
+// chosen rows and cells in the accent, with the accent's text color: while
+// it has the focus, or a menu or popover opened from it does, and always
+// with KeepAccent or a SelectionColor (which they show in, with
+// SelectionTextColor); otherwise they show in gray, with the text's own
+// color.
+// It has the same lifetime as Focused. Builders of cells, of an Outline's
+// items and of rows given to List as a function read it, with what tells
+// them they are chosen, for text of a color of its own to show on the
+// accent, as ListRow.Emphasized tells a row of Rows:
+//
+//	color := c.Theme().TextMuted
+//	if app.grid.CellSelected(row, col) && app.grid.Emphasized(c) {
+//		color = c.Theme().AccentText
+//	}
+func (_handle *ListState) Emphasized(c *Context) bool {
+	_ctx := c.build()
+	if _ctx == nil {
+		return false
+	}
+	return _handle.coreEmphasized(_ctx)
+}
+
 // Focus gives the list the keyboard focus and reports whether it was
 // built in the current pass of c. A pending focus request can wait until
 // a hidden list returns:
@@ -106,6 +129,17 @@ func (_handle *Route) View(c *Context, fn func(r *Route)) Element {
 	return wrapElement(_e)
 }
 
+// InSystemStack reports whether the system shows r's pages as its own
+// stack of screens (SystemStack), with its navigation bar: the view then
+// shows no bar of its own over them, nor a back button.
+func (_handle *Router) InSystemStack(c *Context) bool {
+	_ctx := c.build()
+	if _ctx == nil {
+		return false
+	}
+	return _handle.coreInSystemStack(_ctx)
+}
+
 // View builds the page shown with fn, in a column taking the room it is
 // given, and returns the column. As a page slides in, it builds the one
 // going away too, which takes neither the pointer nor the keyboard.
@@ -118,6 +152,25 @@ func (_handle *Router) View(c *Context, fn func(r *Route)) Element {
 	_e := _handle.coreView(_ctx, fn)
 	_ctx.rt.endBuild()
 	return wrapElement(_e)
+}
+
+// Item creates a section of the accordion, open while *open: a
+// CollapsibleBase, whose Trigger is its header, which a click opens and
+// closes, as do Enter and Space, and the arrows, Home and End leave for
+// the other sections' headers; Panel builds what shows below it while it
+// is open. Assistive technology sees the header as a disclosure, expanded
+// while open.
+func (_handle AccordionParts) Item(open *bool) CollapsibleParts {
+	_parts := _handle.resolve()
+	if _parts == nil {
+		return CollapsibleParts{}
+	}
+	_ctx := _parts.c
+	_ = _ctx
+	_ctx.rt.beginBuild()
+	_p := _parts.Item(open)
+	_ctx.rt.endBuild()
+	return wrapCollapsibleParts(_p)
 }
 
 // Panel builds fn in the panel of the collapsible while it is open, and as
@@ -205,8 +258,16 @@ func (_handle ComboboxParts) Open() bool {
 }
 
 // Popup shows the popup below the input, at least as wide, while it is
-// open: fn styles the panel and builds the options with Item. It returns
-// the panel, or nil while closed or without options.
+// open: fn styles the panel and builds the options with Item. A popup
+// without options shows only while it holds something else to read, as a
+// row saying that nothing matches, which assistive technology reads out
+// as it appears:
+//
+//	if len(matches) == 0 {
+//		ui.Text(c, "No matches found").Padding(6, 10)
+//	}
+//
+// It returns the panel, or nil while it does not show.
 func (_handle ComboboxParts) Popup(fn func(panel Element)) Element {
 	_parts := _handle.resolve()
 	if _parts == nil {
@@ -336,6 +397,27 @@ func (_handle *Context) DoubleTap() (Modifiers, uint64) {
 	return _ctx.DoubleTap()
 }
 
+// FocusTakesText reports whether the element with the keyboard focus takes
+// text, typed or composed: a text input or text area, or an editor of
+// rich text or code, that is not read only, or an element that takes text
+// itself (HandleTextInput, TextCaret). It is the web's guard of
+// single-key shortcuts (isContentEditable, an input or a textarea, the
+// role textbox): a command palette's letters step aside while a field
+// takes them as text.
+//
+//	if !c.FocusTakesText() && c.Shortcut(0, ui.KeyK) {
+//		app.palette = true
+//	}
+//
+// It is false while the window does not have the keyboard, as the
+// window tells the system's input methods then.
+func (_handle *Context) FocusTakesText() bool {
+	_ctx := _handle.build()
+	if _ctx == nil {
+		return false
+	}
+	return _ctx.FocusTakesText()
+}
 // Instant reports whether this frame shows animated values at once
 // (DisableAnimations). Views read it to render a change settled in the same
 // frames where its animations are disabled.
@@ -345,6 +427,43 @@ func (_handle *Context) Instant() bool {
 		return false
 	}
 	return _ctx.Instant()
+}
+
+// KeyDown reports whether key is held down in the window, whichever
+// element has the focus and whether or not one took the key, without
+// taking it from them: a cheat sheet of shortcuts lights the keys held
+// while its search field has the focus. A frame that reads it is drawn
+// again as the keys held change. Keys count as shortcuts take them (a
+// chord of a key the layout types no US key for, as S on a Cyrillic
+// layout, by its position); the modifier keys are Modifiers'. A key whose
+// press ran a menu item's shortcut went to the menu, not the window. The
+// window lets go of every key as it loses the keyboard, whose releases go
+// elsewhere.
+func (_handle *Context) KeyDown(key Key) bool {
+	_ctx := _handle.build()
+	if _ctx == nil {
+		return false
+	}
+	return _ctx.KeyDown(key)
+}
+
+// KeysDown returns the keys held down in the window, as KeyDown tells
+// them, in the order they were pressed; nil while none is. A cheat sheet
+// fades the rows of shortcuts that use none of them:
+//
+//	held := c.KeysDown()
+//	for _, s := range app.shortcuts {
+//		row := shortcutRow(c, s)
+//		if len(held) > 0 && !s.usesAny(held) {
+//			row.Opacity(0.4)
+//		}
+//	}
+func (_handle *Context) KeysDown() []Key {
+	_ctx := _handle.build()
+	if _ctx == nil {
+		return nil
+	}
+	return _ctx.KeysDown()
 }
 
 // Locale returns the language the app shows (mygo.App.Locale), a BCP 47
@@ -368,6 +487,16 @@ func (_handle *Context) MeasureText(width float32, spans ...Span) (float32, floa
 		return 0, 0
 	}
 	return _ctx.MeasureText(width, spans...)
+}
+
+// MenuPresentation returns how the window shows its popup menus
+// (SetMenuPresentation).
+func (_handle *Context) MenuPresentation() MenuPresentation {
+	_ctx := _handle.build()
+	if _ctx == nil {
+		return *new(MenuPresentation)
+	}
+	return _ctx.MenuPresentation()
 }
 
 // Modifiers returns the modifier keys held now, as the last key, pointer
@@ -431,6 +560,7 @@ func (_handle *Context) Preferences() Preferences {
 // ReadClipboard returns the text on the clipboard, and WriteClipboard
 // puts text there, for widgets that copy and paste themselves. Call them
 // on the main thread: in the view, or in an input handler.
+// WriteClipboardThen tells whether the text got there.
 func (_handle *Context) ReadClipboard() string {
 	_ctx := _handle.build()
 	if _ctx == nil {
@@ -472,6 +602,39 @@ func (_handle *Context) Router() *Router {
 	return _ctx.Router()
 }
 
+// SafeArea returns how far in from each edge of the window what the system
+// draws covers it, in DIPs: a phone's bars, its cutout and the keyboard. The
+// window's root keeps its content inside them; what draws in the Overlay, as
+// a sheet, or under them, reads them here.
+func (_handle *Context) SafeArea() (float32, float32, float32, float32) {
+	_ctx := _handle.build()
+	if _ctx == nil {
+		return 0, 0, 0, 0
+	}
+	return _ctx.SafeArea()
+}
+
+// SetMenuPresentation sets how the window shows its popup menus: those of
+// ContextMenu and Menu, the menus MyGo's widgets build with them, as a
+// table's header and cell menus, and the editing menu of text inputs and
+// selectable text. With PopoverMenus they draw in the window as
+// PopoverMenu draws its menu, with its keys, focus and roles, so that an
+// app with a look of its own shows no menu of the desktop's beside its
+// own; with SystemMenus, the default, the system shows them. It stays
+// until set again. PopoverMenu and PopoverMenuButton draw theirs in the
+// window whatever it is. Only the menus MyGo builds follow it: the menu
+// bar, the tray's menu and the Dock's stay the system's, and a web view's
+// are the web view's own.
+//
+//	c.SetMenuPresentation(ui.PopoverMenus)
+func (_handle *Context) SetMenuPresentation(p MenuPresentation) {
+	_ctx := _handle.build()
+	if _ctx == nil {
+		return
+	}
+	_ctx.SetMenuPresentation(p)
+}
+
 // SetTheme makes the frame use t, for the window's root and the widgets
 // created after the call. Inside the children of a Themed, which keep its
 // theme, t is for the root and the widgets after the Themed.
@@ -494,7 +657,8 @@ func (_handle *Context) SetTheme(t *Theme) {
 // What the view sees is zoomed: Size, TitleBar, Bounds and every length
 // are in the content's DIPs, z of them to the window's. The pointer, text
 // input, input methods, accessibility, context menus, drags and web views
-// follow it.
+// follow it. The window's own sizes are not zoomed: Window.SetContentSize
+// and Window.ContentSize are in the window's DIPs, z times the content's.
 //
 //	c.SetZoom(app.zoom) // 1.25 for 125%
 func (_handle *Context) SetZoom(z float32) {
@@ -517,6 +681,26 @@ func (_handle *Context) Shortcut(mods Modifiers, key Key) bool {
 	}
 	_ctx.rt.applyInputs()
 	return _ctx.Shortcut(mods, key)
+}
+
+// ShortcutRepeated reports whether the key that the last Shortcut to
+// report one took came as the auto-repeat of a key held down, as the web's
+// KeyboardEvent.repeat: Context's, an Element's, a list's or an overlay's,
+// and those that run OnShortcut's actions, which can ask it as they run.
+// An action that steps while the key is held takes every key; a toggle
+// takes the press alone, and lets the repeats go by:
+//
+//	if c.Shortcut(0, ui.KeyT) && !c.ShortcutRepeated() {
+//		app.panel = !app.panel
+//	}
+//
+// It is false in a frame no shortcut took a key in yet.
+func (_handle *Context) ShortcutRepeated() bool {
+	_ctx := _handle.build()
+	if _ctx == nil {
+		return false
+	}
+	return _ctx.ShortcutRepeated()
 }
 
 // Size returns the size of the window's content in DIPs.
@@ -548,6 +732,10 @@ func (_handle *Context) Theme() *Theme {
 //
 //	bar := c.TitleBar()
 //	ui.Row(c).Height(max(bar.Height, 32)).Padding(0, bar.Right, 0, bar.Left).DragWindow()
+//
+// A sidebar under the controls starts below Bottom:
+//
+//	ui.Column(c).Padding(bar.Bottom+8, 0, 0, 0)
 func (_handle *Context) TitleBar() TitleBar {
 	_ctx := _handle.build()
 	if _ctx == nil {
@@ -616,12 +804,72 @@ func (_handle *Context) Vibrancy() bool {
 	return _ctx.Vibrancy()
 }
 
+// WindowActive reports whether the window is drawn as active: the window
+// the user's input goes to, as native apps draw it, while it or one of its
+// flyouts has the keyboard (and always as Window.SetActiveAppearance keeps
+// it). The built-in widgets fade their accent to gray in a window that is
+// not, as AppKit's do (Theme.InactiveAccent), and macOS fades the
+// window's material. A frame that reads it is drawn again as it changes;
+// draw what shows which window has the user's input in a view of your own
+// with it:
+//
+//	icon := c.Theme().Accent
+//	if !c.WindowActive() {
+//		icon = c.Theme().TextMuted
+//	}
+func (_handle *Context) WindowActive() bool {
+	_ctx := _handle.build()
+	if _ctx == nil {
+		return false
+	}
+	return _ctx.WindowActive()
+}
+
+// WindowHidden reports whether nothing of the window shows on screen, as
+// the web's document.hidden: it is minimized, hidden, on another space or
+// desktop, or covered by other windows, as far as the system tells (see
+// the platform differences). A view that shows a clock, a price or what
+// plays stops working while it is hidden, and refreshes as it shows
+// again: the view builds once as it hides, and again as it shows, from
+// the first time it asks. Frames that only move what shows wait while it
+// is hidden anyway.
+//
+//	app.ticker.SetPaused(c.WindowHidden())
+func (_handle *Context) WindowHidden() bool {
+	_ctx := _handle.build()
+	if _ctx == nil {
+		return false
+	}
+	return _ctx.WindowHidden()
+}
+
 func (_handle *Context) WriteClipboard(s string) {
 	_ctx := _handle.build()
 	if _ctx == nil {
 		return
 	}
 	_ctx.WriteClipboard(s)
+}
+
+// WriteClipboardThen puts text on the clipboard as WriteClipboard does,
+// and done, unless nil, gets what came of it a moment later, before a
+// frame builds anew with what it changed, as navigator.clipboard's
+// writeText resolves or rejects: an error when the text did not get
+// there, as when another app holds the clipboard, or a browser refuses
+// a write the user did not act for (a press or a key, a moment before).
+// A copy button shows "Copied" or "Failed" with it:
+//
+//	if ui.Button(c, "Copy").Clicked() {
+//		c.WriteClipboardThen(link, func(err error) {
+//			app.copied, app.copyFailed = err == nil, err != nil
+//		})
+//	}
+func (_handle *Context) WriteClipboardThen(s string, done func(err error)) {
+	_ctx := _handle.build()
+	if _ctx == nil {
+		return
+	}
+	_ctx.WriteClipboardThen(s, done)
 }
 
 // Zoom returns the zoom SetZoom set, 1 for none.
@@ -664,6 +912,36 @@ func Accordion(c *Context, fn func()) Element {
 	return wrapElement(_e)
 }
 
+// AccordionBase creates an accordion without a look: a column of
+// sections, each a CollapsibleBase that Item makes, opening and closing
+// on its own, whose headers Up and Down move the keyboard focus between,
+// as do Home and End. Build the sections in Root:
+//
+//	acc := ui.AccordionBase(c)
+//	acc.Root.Gap(4).Children(func() {
+//		for i := range app.sections {
+//			s := &app.sections[i]
+//			item := acc.Item(&s.open)
+//			item.Trigger.Padding(8, 12).Radius(6).Children(func() {
+//				ui.Text(c, s.title).Grow(1)
+//				ui.Icon(c, chevron).Rotate(180 * item.Progress())
+//			})
+//			item.Panel(func() { s.build(c) })
+//		}
+//	})
+//
+// Accordion is AccordionBase with the theme's look.
+func AccordionBase(c *Context) AccordionParts {
+	_ctx := c.build()
+	if _ctx == nil {
+		return AccordionParts{}
+	}
+	_ctx.rt.beginBuild()
+	_p := coreAccordionBase(_ctx)
+	_ctx.rt.endBuild()
+	return wrapAccordionParts(_p)
+}
+
 // AccordionItem creates a section of an Accordion: a header showing title,
 // which a click opens and closes, as do Enter and Space, and below it what
 // fn builds while *open is true. Changed reports a click.
@@ -687,11 +965,12 @@ func AccordionItem(c *Context, title string, open *bool, fn func()) Element {
 // the frame Escape closes it, and -1 otherwise. An alert that must be
 // answered stays open by setting *open back to true on AlertDismissed.
 // Assistive technology sees an alert named by title and described by
-// message.
+// message. AlertDialogWith marks an action that deletes data as
+// destructive.
 //
-//	switch ui.AlertDialog(c, &app.asking, "Delete “Notes”?", "You can't undo this.", "Cancel", "Delete") {
+//	switch ui.AlertDialog(c, &app.asking, "Save changes?", "Your changes are lost if you don't save them.", "Don't Save", "Save") {
 //	case 1:
-//		app.delete()
+//		app.save()
 //	}
 func AlertDialog(c *Context, open *bool, title string, message string, buttons ...string) int {
 	_ctx := c.build()
@@ -699,6 +978,25 @@ func AlertDialog(c *Context, open *bool, title string, message string, buttons .
 		return 0
 	}
 	return coreAlertDialog(_ctx, open, title, message, buttons...)
+}
+
+// AlertDialogWith shows an alert as AlertDialog does, with buttons
+// that may be destructive: the default, in the accent color, with the
+// focus, which Enter clicks, is the last button that is not, as Cancel
+// beside Delete, and an alert with only destructive buttons has none, the
+// alert holding the focus.
+//
+//	switch ui.AlertDialogWith(c, &app.asking, "Delete “Notes”?", "You can't undo this.",
+//		ui.AlertButton{Label: "Cancel"}, ui.AlertButton{Label: "Delete", Destructive: true}) {
+//	case 1:
+//		app.delete()
+//	}
+func AlertDialogWith(c *Context, open *bool, title string, message string, buttons ...AlertButton) int {
+	_ctx := c.build()
+	if _ctx == nil {
+		return 0
+	}
+	return coreAlertDialogWith(_ctx, open, title, message, buttons...)
 }
 
 // Autocomplete creates a text input editing *value, which suggests below
@@ -777,7 +1075,8 @@ func Box(c *Context) Element {
 // path control, separated by chevrons: the items but the last are links,
 // which a click chooses, as Enter does, setting *chosen to its index, which
 // Changed reports. Long items shorten with an ellipsis as room runs short.
-// Assistive technology sees links in a group; name it with Label.
+// Assistive technology sees links in a navigation landmark, which Label
+// names, and the last item as the current page.
 //
 //	path := []string{"Macintosh HD", "Users", "ada", "Documents"}
 //	if ui.Breadcrumbs(c, path, &app.chosen).Label("Path").Changed() {
@@ -891,6 +1190,53 @@ func CheckboxGroup(c *Context, label string, fn func()) Element {
 	return wrapElement(_e)
 }
 
+// CheckboxState creates a check box that can be mixed, with a label: a
+// click, or Space while it has the focus, checks it, or unchecks it when
+// it is checked, setting *state, and Changed reports a click. It shows a
+// dash while mixed, and assistive technology sees it mixed. CheckboxGroup
+// is one over the check boxes it holds.
+func CheckboxState(c *Context, state *CheckState, label string) Element {
+	_ctx := c.build()
+	if _ctx == nil {
+		return Element{}
+	}
+	_ctx.rt.beginBuild()
+	_e := coreCheckboxState(_ctx, state, label)
+	_ctx.rt.endBuild()
+	return wrapElement(_e)
+}
+
+// CheckboxStateBase creates a check box without a look that can be mixed,
+// as a "select all" box in a table's header, checked when every row is
+// and mixed when some are: a row that sets *state to CheckOn when
+// clicked, or with Space while it has the focus, or to CheckOff when it
+// is CheckOn, which Changed reports, and that assistive technology sees
+// as a check box, checked, unchecked or mixed. Draw its box from *state;
+// CheckboxState is CheckboxStateBase with the theme's look.
+//
+//	all := ui.CheckOff
+//	switch n := app.selectedCount(); {
+//	case n == len(app.rows):
+//		all = ui.CheckOn
+//	case n > 0:
+//		all = ui.CheckMixed
+//	}
+//	cb := ui.CheckboxStateBase(c, &all).Label("Select all")
+//	cb.Children(func() { app.box(c, all) }) // a dash while mixed
+//	if cb.Changed() {
+//		app.selectAll(all == ui.CheckOn)
+//	}
+func CheckboxStateBase(c *Context, state *CheckState) Element {
+	_ctx := c.build()
+	if _ctx == nil {
+		return Element{}
+	}
+	_ctx.rt.beginBuild()
+	_e := coreCheckboxStateBase(_ctx, state)
+	_ctx.rt.endBuild()
+	return wrapElement(_e)
+}
+
 // Collapsible creates a disclosure, as SwiftUI's DisclosureGroup: label
 // beside an arrow, which a click opens and closes, as do Enter and Space,
 // showing below it what fn builds while *open is true. The arrow turns
@@ -996,7 +1342,9 @@ func Combobox(c *Context, selected *string, options []string) Element {
 // as the user types, clicks it or presses Down. Up and Down move among the
 // options, Enter or a click chooses one, which Chosen reports, and
 // Escape, or the input losing the focus, closes the popup. Assistive
-// technology sees a combo box, and follows the option the arrows are on.
+// technology sees a combo box, and follows the option the arrows are on;
+// tell it with AutoComplete when the options are those matching what was
+// typed (AutoCompleteList).
 //
 //	cb := ui.ComboboxBase(c, &app.query)
 //	cb.Input.Padding(6, 10).Border(1, gray).Label("Font")
@@ -1026,6 +1374,27 @@ func ComboboxBase(c *Context, text *string) ComboboxParts {
 	return wrapComboboxParts(_p)
 }
 
+// ContextMenuBase gives target a context menu without a look, which shows
+// while *open is true, as MenuBase's: it opens where target is clicked
+// with the secondary button, or Control-clicked on macOS, and, while
+// target or an element inside it has the focus, below it when the menu
+// key or Shift+F10 is pressed. Build it in Popup, as MenuBase's; it has
+// the same keys, and assistive technology sees it so. PopoverMenu draws
+// its menu with these parts, in the theme's look.
+//
+//	m := ui.ContextMenuBase(c, row, &app.rowMenu)
+//	m.Popup(func(panel ui.Element) { ... })
+func ContextMenuBase(c *Context, target Element, open *bool) MenuParts {
+	_ctx := c.build()
+	if _ctx == nil {
+		return MenuParts{}
+	}
+	_ctx.rt.beginBuild()
+	_p := coreContextMenuBase(_ctx, target.nodeFor(_ctx.rt), open)
+	_ctx.rt.endBuild()
+	return wrapMenuParts(_p)
+}
+
 // DataDragOver makes e a native destination, as DropData does, and returns
 // the advertised formats and operations while a matching drag is over it.
 // Hover never invokes a data provider.
@@ -1036,6 +1405,7 @@ func DataDragOver(e Element, options transfer.DropOptions) (transfer.Offer, bool
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return coreDataDragOver(e.nodeFor(_ctx.rt), options)
 }
 
@@ -1119,6 +1489,7 @@ func DragOver[T any](e Element) (T, bool) {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return coreDragOver[T](e.nodeFor(_ctx.rt))
 }
 
@@ -1135,6 +1506,7 @@ func Drop[T any](e Element) (T, bool) {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return coreDrop[T](e.nodeFor(_ctx.rt))
 }
 
@@ -1148,6 +1520,7 @@ func DropData(e Element, options transfer.DropOptions) (transfer.Drop, bool) {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return coreDropData(e.nodeFor(_ctx.rt), options)
 }
 
@@ -1155,7 +1528,9 @@ func DropData(e Element, options transfer.DropOptions) (transfer.Drop, bool) {
 // file's name in Finder: a double click on it, or Enter while it has the
 // focus, shows a text input of it, with the text before its extension
 // selected. Enter keeps what was typed, as moving the focus away does, and
-// Escape goes back; Changed reports a new value.
+// Escape goes back; Changed reports a new value. A click on the text takes
+// the focus and goes on where it would on a Text, to a card around it that
+// takes clicks (Clicked), which chooses what the text names.
 //
 // In a List's or a Table's rows, the list keeps the focus and the text
 // takes none: Enter on macOS, and F2, edit the text of the row chosen,
@@ -1377,6 +1752,19 @@ func Link(c *Context, label string, url string) Element {
 // Local returns state of type T that element e keeps from frame to frame,
 // keyed by key among its states; init creates it the first time. Custom
 // widgets keep what they need with it, on the element they create.
+//
+// The element owns what init made. When a frame no longer builds it, a
+// value that is an io.Closer (T or *T has Close() error) is closed once,
+// on the main thread, after that frame, as the web aborts an
+// AbortController as an element is removed: a component cancels in Close
+// the work it started, as a streaming request, a ticker or a subscription:
+//
+//	s := ui.Local(e, "stream", func() *stream { return startStream(url) })
+//
+// An element leaving with an exit transition closes them once its exit
+// ended, and every element as its window closes. A nil value is not
+// closed, and Close's error is ignored. Keep a value the element must not
+// close, as one the app shares, in the app's state.
 func Local[T any](e Element, key any, init func() T) *T {
 	_node := e.node()
 	if _node == nil {
@@ -1384,7 +1772,54 @@ func Local[T any](e Element, key any, init func() T) *T {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return coreLocal[T](e.nodeFor(_ctx.rt), key, init)
+}
+
+// MenuBase creates a menu button without a look, whose menu shows while
+// *open is true: a button that takes the focus and opens the menu as the
+// pointer goes down on it, or for Enter, Space, Up or Down while it has the
+// focus, and closes it when pressed again. Give the trigger children, and
+// build the menu in Popup with Item, CheckItem, RadioItem and
+// SubmenuItem, and the submenus with Submenu; an item's Clicked reports
+// its choice, which closes the menu:
+//
+//	m := ui.MenuBase(c, &app.menuOpen)
+//	m.Trigger.Padding(6).Radius(6).Children(func() { ui.Icon(c, dots) })
+//	m.Popup(func(panel ui.Element) {
+//		panel.Padding(4).Radius(8).Background(t.Background).Border(1, t.Border)
+//		item := m.Item().Padding(6, 10).Radius(4)
+//		if item.Highlighted() {
+//			item.Background(t.Accent).TextColor(t.AccentText)
+//		}
+//		item.Children(func() { ui.Text(c, "Duplicate") })
+//		if item.Clicked() {
+//			app.duplicate()
+//		}
+//	})
+//
+// The menu has the keys of PopoverMenu's: it takes the focus as it opens,
+// on its first item when the keyboard opened it, and gives it back as it
+// closes; Up and Down move the highlight among its items, past those
+// disabled, as do Home, End and typing the first letters of an item;
+// Right opens a submenu and Left closes it, the other way round right to
+// left (Direction); Enter and Space choose an item, Escape closes the
+// submenu on top, and Tab and a press outside the menu close it. The
+// pointer highlights the item it moves onto, opening its submenu, but for
+// those it crosses heading for a submenu that shows, which stays open
+// until the pointer rests on one of them (menuAimGrace).
+// Assistive technology sees a menu button, expanded while its menu shows,
+// and a menu of items, check box items and radio items. PopoverMenuButton
+// draws its menu with these parts, in the theme's look.
+func MenuBase(c *Context, open *bool) MenuParts {
+	_ctx := c.build()
+	if _ctx == nil {
+		return MenuParts{}
+	}
+	_ctx.rt.beginBuild()
+	_p := coreMenuBase(_ctx, open)
+	_ctx.rt.endBuild()
+	return wrapMenuParts(_p)
 }
 
 // MenuButton creates a button showing label and an arrow, which opens a
@@ -1413,8 +1848,9 @@ func MenuButton(c *Context, label string, build func(m *Menu)) Element {
 
 // Meter creates a bar showing value between lo and hi, as AppKit's level
 // indicator and the web's meter: the theme's Success color, or Warning and
-// Danger from the levels given, nil for none. Assistive technology sees a
-// level indicator of that value; name it with Label.
+// Danger from the levels given, nil for none, or the levels' own colors.
+// Background colors its track. Assistive technology sees a level
+// indicator of that value; name it with Label.
 //
 //	ui.Meter(c, app.disk.Used, 0, app.disk.Size, &ui.MeterLevels{Warning: 0.8 * size, Critical: 0.95 * size}).Label("Disk")
 func Meter(c *Context, value float64, lo float64, hi float64, levels *MeterLevels) Element {
@@ -1442,11 +1878,56 @@ func Modal(c *Context, open *bool, fn func()) Element {
 	return wrapElement(_e)
 }
 
+// NativeView shows a view of the platform, a value of a native module's
+// interface that embeds native.View (an NSView on macOS), in the element's
+// content box, as WebView shows a web view: it has no size of its own and
+// takes its size from layout, it is cut to the element's Radius, and what
+// paints after it shows over it, its children first. Make the view once,
+// outside the view function, and show it from there:
+//
+//	ui.NativeView(c, app.player).Fill().Children(func() {
+//		ui.Text(c, caption).Absolute().Left(24).Bottom(24)
+//	})
+//
+// The view takes the pointer where it shows, and the keyboard once
+// clicked or tabbed into, as any view of the platform. A view the frame
+// does not build hides and keeps its state; one closed leaves the window.
+// Where views of the platform cannot show, as in browsers, the element
+// shows nothing.
+//
+// v is nil where the module has no implementation, its constructor having
+// returned errors.ErrUnsupported: the element is then a plain box, which
+// paints its background and children, so a view can show something else
+// in the view's place.
+func NativeView(c *Context, v PlatformView) Element {
+	_ctx := c.build()
+	if _ctx == nil {
+		return Element{}
+	}
+	_ctx.rt.beginBuild()
+	_e := coreNativeView(_ctx, v)
+	_ctx.rt.endBuild()
+	return wrapElement(_e)
+}
+
+// NewRecorder returns a Recorder of view, in frames of the size o gives.
+func NewRecorder(view func(c *Context), o RecorderOptions) *Recorder {
+	return coreNewRecorder(func(c *context) { view(makeContext(c)) }, o)
+}
+
 // NewTester starts testing view in a window of width×height DIPs. Two
 // elements given one key under one parent make it panic where the second
 // was given, as apps only log it.
 func NewTester(view func(c *Context), width int, height int) *Tester {
 	return coreNewTester(func(c *context) { view(makeContext(c)) }, width, height)
+}
+
+// NewTesterWith starts testing view in a window of width×height DIPs, as
+// NewTester does, with the desktop's settings of o from the first frame:
+//
+//	tt := ui.NewTesterWith(view, 400, 300, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+func NewTesterWith(view func(c *Context), width int, height int, o TesterOptions) *Tester {
+	return coreNewTesterWith(func(c *context) { view(makeContext(c)) }, width, height, o)
 }
 
 // NumberInput creates a text input editing *value as a number between lo
@@ -1474,12 +1955,13 @@ func NumberInput(c *Context, value *float64, lo float64, hi float64, step float6
 // children's children with Option (Alt). row builds the content of an
 // item's row, after its arrow; Gap, Padding and the rest are a List's.
 //
-// The outline builds only the rows in view, as a List does, so trees of
-// any size are as fast as small ones. With s.List.Selected or Selection,
-// rows are chosen as a List's, and while the outline has the focus, Right
-// opens the item chosen or goes to its first child, and Left closes it or
-// goes to its parent, with Option on macOS and Shift elsewhere, as in GTK,
-// opening and closing all inside.
+// The outline builds only the rows in view, as a List does. It walks the
+// open items in every frame, unless s.Generation tells it when children
+// changes, which keeps trees of any size as fast as small ones. With
+// s.List.Selected or Selection, rows are chosen as a List's, and while
+// the outline has the focus, Right opens the item chosen or goes to its
+// first child, and Left closes it or goes to its parent, with Option on
+// macOS and Shift elsewhere, as in GTK, opening and closing all inside.
 //
 //	app.files.List.Selected = &app.file
 //	ui.Outline(c, &app.files, []string{"/"}, func(dir string) []string {
@@ -1585,13 +2067,16 @@ func PopoverBase(c *Context, anchor Element, open *bool, fn func(panel Element))
 //			}
 //		}
 //	})
-func PopoverMenuButton(c *Context, label string, build func(m *Menu)) Element {
+//
+// Its options place the menu and open it from the app, as
+// Element.PopoverMenuButton's do.
+func PopoverMenuButton(c *Context, label string, build func(m *Menu), options ...PopoverMenuButtonOptions) Element {
 	_ctx := c.build()
 	if _ctx == nil {
 		return Element{}
 	}
 	_ctx.rt.beginBuild()
-	_e := corePopoverMenuButton(_ctx, label, build)
+	_e := corePopoverMenuButton(_ctx, label, build, options...)
 	_ctx.rt.endBuild()
 	return wrapElement(_e)
 }
@@ -1608,10 +2093,27 @@ func PrimaryButton(c *Context, label string) Element {
 	return wrapElement(_e)
 }
 
+// PrimarySplitButton creates a split button (SplitButton) in the accent
+// color, for the main action, as PrimaryButton is.
+func PrimarySplitButton(c *Context, label string) SplitButtonParts {
+	_ctx := c.build()
+	if _ctx == nil {
+		return SplitButtonParts{}
+	}
+	_ctx.rt.beginBuild()
+	_p := corePrimarySplitButton(_ctx, label)
+	_ctx.rt.endBuild()
+	return wrapSplitButtonParts(_p)
+}
+
 // Progress creates a progress bar filled to value between 0 and 1; a
 // negative value shows activity of unknown length. It fills from its
 // start: the right right to left (Direction). Reverse fills it from the
-// other side.
+// other side. It fills in the accent color, or the color TextColor gives
+// it, as a quota bar in a product's own color, over a track in the
+// theme's Border color, or the one Background gives it.
+//
+//	ui.Progress(c, app.used/app.quota).TextColor(brand).Label("Storage")
 func Progress(c *Context, value float64) Element {
 	_ctx := c.build()
 	if _ctx == nil {
@@ -1827,6 +2329,8 @@ func SearchField(c *Context, query *string) Element {
 // click chooses a segment, as do the arrows while it has the focus, and
 // Changed reports a new choice. Assistive technology sees a radio group;
 // name it with Label. For icons, build the segments with SegmentedBase.
+// Its segments are as wide as their labels; FillEqually makes it as wide
+// as its parent, its segments sharing the width.
 //
 //	ui.Segmented(c, &app.view, "List", "Grid").Label("View")
 func Segmented(c *Context, selected *int, labels ...string) Element {
@@ -1870,10 +2374,11 @@ func Select(c *Context, selected *string, options []string) Element {
 
 // SelectBase creates a select without a look: a trigger that opens a
 // popup of options, which choose *selected. With the focus on the
-// trigger, the arrows open the popup and move among its options, Enter
-// and Space choose one, and Escape closes it; the trigger's Changed
-// reports a new choice. Give the trigger children showing the choice, and
-// build the options in Popup with Item:
+// trigger, the arrows open the popup and move among its options, past
+// those disabled, as do Home and End; Enter and Space choose one, and
+// Escape closes it; the trigger's Changed reports a new choice. Give the
+// trigger children showing the choice, and build the options in Popup
+// with Item:
 //
 //	sel := ui.SelectBase(c, &app.size)
 //	sel.Trigger.Padding(6, 10).Border(1, gray).Children(func() {
@@ -1898,6 +2403,24 @@ func SelectBase[T comparable](c *Context, selected *T) SelectParts[T] {
 	}
 	_ctx.rt.beginBuild()
 	_p := coreSelectBase[T](_ctx, selected)
+	_ctx.rt.endBuild()
+	return wrapSelectParts[T](_p)
+}
+
+// SelectBaseOpen is SelectBase whose popup shows while *open, a flag the
+// caller owns, as PopoverBase's: the select sets it as it opens and
+// closes, and the caller may set it too, as typing on the closed trigger
+// opens the popup, or Tab moving on closes it. The highlight starts on the
+// choice each time the popup opens. Owning the flag, the caller can keep
+// the popup a little longer as it closes, to shrink it back into the
+// trigger.
+func SelectBaseOpen[T comparable](c *Context, selected *T, open *bool) SelectParts[T] {
+	_ctx := c.build()
+	if _ctx == nil {
+		return SelectParts[T]{}
+	}
+	_ctx.rt.beginBuild()
+	_p := coreSelectBaseOpen[T](_ctx, selected, open)
 	_ctx.rt.endBuild()
 	return wrapSelectParts[T](_p)
 }
@@ -2034,7 +2557,12 @@ func Spinner(c *Context) Element {
 // it has the keyboard focus: *size is the width of first, which the
 // divider keeps 40 DIPs from either edge. With less room than that, first
 // gives way, keeping *size for when there is room again. Changed reports a
-// move. Right to left (Direction), first is on the right.
+// move. Right to left (Direction), first is on the right. SplitReset makes
+// a double click on the divider put first back at a size the app chooses,
+// and SplitSecond makes *size the width of second instead, as a panel at
+// the end of a window takes. SplitGap spaces the panes apart by a number
+// of DIPs without drawing the 1 DIP divider line, including 0 for flush
+// panes, and SplitLimits gives either pane a minimum and a maximum size.
 //
 //	ui.Split(c, &app.sidebar, app.files, app.editor).Fill()
 func Split(c *Context, size *float32, first func(), second func()) Element {
@@ -2046,6 +2574,46 @@ func Split(c *Context, size *float32, first func(), second func()) Element {
 	_e := coreSplit(_ctx, size, first, second)
 	_ctx.rt.endBuild()
 	return wrapElement(_e)
+}
+
+// SplitButton creates a button joined to an arrow that opens a menu of
+// related actions, as Save beside Save As…: one control drawn as Button
+// is, with the face and the border its two segments share and a line
+// between them, each lighting up apart as the pointer hovers and presses
+// it. Button, its leading segment, shows label and does the action; give
+// Arrow, its trailing segment, the menu with Menu, or with
+// PopoverMenuButton for one MyGo draws in the window, which opens below
+// the arrow as a menu button's does:
+//
+//	save := ui.SplitButton(c, "Save")
+//	save.Arrow.Menu(func(m *ui.Menu) {
+//		if m.Item("Save As…").Chosen() {
+//			app.saveAs()
+//		}
+//	})
+//	if save.Button.Clicked() {
+//		app.save()
+//	}
+//
+// It is one stop of Tab, and Left and Right move the focus between its
+// segments, the other way round right to left, where the arrow is on the
+// left. Enter and Space click Button while it has the focus, and open the
+// menu while Arrow has it, as do Up and Down; Alt+Down opens it from
+// Button too. Assistive technology sees a group of a button and a menu
+// button, named More options until Arrow's Label names it, expanded while
+// its menu shows. Disabled on Group disables the whole control, and on
+// Button the action alone, leaving the menu. In a toolbar it takes no face
+// of its own until hovered, as the toolbar's buttons. PrimarySplitButton
+// is one in the accent color.
+func SplitButton(c *Context, label string) SplitButtonParts {
+	_ctx := c.build()
+	if _ctx == nil {
+		return SplitButtonParts{}
+	}
+	_ctx.rt.beginBuild()
+	_p := coreSplitButton(_ctx, label)
+	_ctx.rt.endBuild()
+	return wrapSplitButtonParts(_p)
 }
 
 // SplitPercent is Split with *p the percentage of the room first takes,
@@ -2158,9 +2726,12 @@ func SwitchBase(c *Context, on *bool) Element {
 // the rows of its section scroll under it.
 //
 // The user resizes columns by dragging the edges of their headers, and
-// moves them by dragging the headers, which s.Columns keeps; columns wider
+// moves them by dragging the headers, which s.Columns keeps; Changed
+// reports the new layout once the user lets go, or once a double click
+// fits a column to its cells, for the app to save. Columns wider
 // than the table scroll sideways, the header with them. With s.Sort, a
-// click on the header of a Sortable column sorts the rows by it; with
+// click on the header of a Sortable column sorts the rows by it, as Enter
+// and Space do on the header Tab reached; with
 // s.SortBy, a Cmd-click or a Shift-click sorts by it after the others;
 // with s.HeaderMenu, the header has a context menu.
 //
@@ -2214,8 +2785,8 @@ func Tabs(c *Context, selected *int, labels ...string) Element {
 // TabsBase creates a list of n tabs without a look, of which *selected is
 // the index of the one chosen. A click chooses a tab, as do the arrows,
 // Home and End while one has the keyboard focus, which follows the
-// choice; List's Changed reports a new choice. Build the tabs in List
-// with Tab:
+// choice, past the tabs disabled; List's Changed reports a new choice.
+// Build the tabs in List with Tab:
 //
 //	tabs := ui.TabsBase(c, &app.tab, len(names))
 //	tabs.List.Gap(4).Children(func() {
@@ -2455,10 +3026,10 @@ func ToastBase(c *Context, t Toast) ToastParts {
 //		}
 //	})
 //
-// The time of the toasts stops while the pointer rests on viewport, the
-// keyboard focus is in it, or the window is in the background. viewport
-// stays while no toast shows, for the last one to go with an exit
-// transition. It returns viewport.
+// The time of the toasts stops while the pointer rests on viewport or the
+// keyboard focus is in it with the window's, and runs on while the window
+// is in the background. viewport stays while no toast shows, for the
+// last one to go with an exit transition. It returns viewport.
 func ToastViewportBase(c *Context, fn func(viewport Element, toasts []Toast)) Element {
 	_ctx := c.build()
 	if _ctx == nil {
@@ -2529,7 +3100,8 @@ func ToggleGroup(c *Context, fn func()) Element {
 // it while empty takes out the last. The suggestions containing what was
 // typed show below it, those not already tokens: Up and Down move among
 // them, and Enter or a click adds one. Changed reports a change; name it
-// with Label.
+// with Label. Query binds what is being typed, for suggestions the app
+// looks up and matches itself as the user types.
 //
 //	ui.TokenField(c, &app.tags, allTags).Label("Tags")
 func TokenField(c *Context, tokens *[]string, suggestions []string) Element {
@@ -2577,10 +3149,14 @@ func Toolbar(c *Context, fn func()) Element {
 // builds its content. It shows once the pointer has rested on anchor for
 // 0.6 seconds, at once as anchor gets the keyboard focus from the
 // keyboard, and at once too within 0.4 seconds of another tip going, as
-// the pointer moves along a toolbar. It goes as the pointer leaves anchor
-// or presses it, and with Escape, until the pointer comes back or the
-// focus does. Over elements inside one another, the innermost one's tip
-// shows; one shows at a time.
+// the pointer moves along a toolbar; the theme's TooltipDelay changes
+// both. It goes as the pointer leaves anchor
+// or presses it, as a menu or popover of anchor opens, and with Escape,
+// until the pointer comes back or the focus does; it does not show while
+// that menu or popover shows. Over elements inside one another, the
+// innermost one's tip shows; one shows at a time. A disabled anchor shows
+// its tip under the pointer too, to tell why it is disabled, as AppKit's
+// and GTK's do, while it takes no click and no focus.
 //
 // The tip goes above anchor, centered, or below it where there is no room
 // above; fn may place it elsewhere with AttachTo, as after it:
@@ -2607,9 +3183,10 @@ func TooltipBase(c *Context, anchor Element, fn func(tip Element)) Element {
 }
 
 // Tree creates a tree, whose items TreeItem builds in fn. While an item
-// has the keyboard focus, Up and Down move it to the items around, Right
-// opens the item or moves to its first child, and Left closes it or moves
-// to its parent.
+// has the keyboard focus, Up and Down move it to the items around, Home
+// and End to the first and the last, Right opens the item or moves to its
+// first child, Left closes it or moves to its parent, and typing the first
+// letters of an item moves to it. The tree is one stop of Tab.
 //
 //	ui.Tree(c, func() {
 //		ui.TreeItem(c, "src", &app.srcOpen, func() {
@@ -2617,6 +3194,8 @@ func TooltipBase(c *Context, anchor Element, fn func(tip Element)) Element {
 //		})
 //		ui.TreeItem(c, "go.mod", nil, nil)
 //	})
+//
+// Tree is TreeBase with the theme's look.
 func Tree(c *Context, fn func()) Element {
 	_ctx := c.build()
 	if _ctx == nil {
@@ -2626,6 +3205,58 @@ func Tree(c *Context, fn func()) Element {
 	_e := coreTree(_ctx, fn)
 	_ctx.rt.endBuild()
 	return wrapElement(_e)
+}
+
+// TreeBase creates a tree without a look, as the web's role="tree": a
+// column of items that Item makes, each a row the caller styles and fills,
+// built inside the item it belongs to with Group. The tree is one stop of
+// Tab, which goes to the item that had the focus last, or the one
+// Selected; while an item has the focus, Up and Down move it to the items
+// around, Home and End to the first and the last, Right opens the item or
+// moves to its first child, Left closes it or moves to its parent (the
+// other way round right to left), and typing the first letters of an
+// item moves to it. Build the items in Root:
+//
+//	tree := ui.TreeBase(c)
+//	tree.Root.Gap(2).Children(func() {
+//		var node func(n *Node)
+//		node = func(n *Node) {
+//			c.Key(n.path) // the focus follows it as items above open
+//			item := tree.Item(n.open) // nil for a leaf
+//			item.Row.Gap(4).Padding(4, 8).PaddingStart(8 + 16*float32(item.Depth())).Radius(6)
+//			if item.Row.FocusVisible() {
+//				item.Row.Background(gray)
+//			}
+//			item.Row.Children(func() {
+//				arrow := ui.Box(c).Size(16, 16)
+//				if n.open != nil && arrow.Clicked() {
+//					*n.open = !*n.open
+//				}
+//				ui.Text(c, n.name)
+//			})
+//			item.Group(func() {
+//				for _, k := range n.children {
+//					node(k)
+//				}
+//			})
+//		}
+//		for _, n := range app.roots {
+//			node(n)
+//		}
+//	})
+//
+// Tree is TreeBase with the theme's look. TreeBase builds every item
+// that shows; for trees of thousands of items, use Outline, which builds
+// only the rows in view, with a Prefix of your own.
+func TreeBase(c *Context) TreeParts {
+	_ctx := c.build()
+	if _ctx == nil {
+		return TreeParts{}
+	}
+	_ctx.rt.beginBuild()
+	_p := coreTreeBase(_ctx)
+	_ctx.rt.endBuild()
+	return wrapTreeParts(_p)
 }
 
 // TreeItem creates an item of a Tree showing label, inside the item it is
@@ -2660,10 +3291,11 @@ func TreeItem(c *Context, label string, open *bool, children func()) Element {
 //
 // The video moves on only while the view builds it and some of the window
 // shows: one that went out of the view, or a window out of sight, goes on
-// from where it stood. Each frame of the video is a frame of the window,
-// which After asks for as it comes due. While the desktop asks for less
-// motion (Preferences.ReduceMotion), it shows its first frame and does
-// not play.
+// from where it stood; a system's video with sound plays on, unseen, as a
+// browser's does. Each frame of the video is a frame of the window, which
+// After asks for as it comes due. While the desktop asks for less motion
+// (Preferences.ReduceMotion), a decoder's video, and a system's muted one,
+// shows its first frame and does not play.
 func Video(c *Context, p *VideoPlayer) Element {
 	_ctx := c.build()
 	if _ctx == nil {
@@ -2707,8 +3339,10 @@ func View(view func(c *Context)) *Content {
 // menus, dialogs, tooltips and toasts. The page takes the pointer where
 // it shows and nothing painted over it takes it, and the keyboard once
 // clicked, focused (mygo.WebView.Focus) or tabbed into: Tab stops at the
-// element. Its background and border paint around the page, which its
-// opacity fades, and assistive technology finds the page inside it.
+// element. The keys the page leaves unhandled come to the native UI as if
+// the element had the focus, which the shortcuts around it and the
+// window's see. Its background and border paint around the page, which
+// its opacity fades, and assistive technology finds the page inside it.
 func WebView(c *Context, v NativeWebView) Element {
 	_ctx := c.build()
 	if _ctx == nil {
@@ -2716,6 +3350,152 @@ func WebView(c *Context, v NativeWebView) Element {
 	}
 	_ctx.rt.beginBuild()
 	_e := coreWebView(_ctx, v)
+	_ctx.rt.endBuild()
+	return wrapElement(_e)
+}
+
+// CheckItem creates an item, as Item does, that assistive technology sees
+// as a check box item, checked while checked is set: flip what it shows
+// when it is Clicked.
+func (_handle MenuParts) CheckItem(checked bool) Element {
+	_parts := _handle.resolve()
+	if _parts == nil {
+		return Element{}
+	}
+	_ctx := _parts.c
+	_ = _ctx
+	_ctx.rt.beginBuild()
+	_e := _parts.CheckItem(checked)
+	_ctx.rt.endBuild()
+	return wrapElement(_e)
+}
+
+// Group creates a group of the items that fn builds in the menu being
+// built, a row that fn styles: the keys take it as one item, Up and Down
+// moving onto it at its item checked, else its first, and Left and Right
+// move among its items, round from the last to the first, the other way
+// round right to left (Direction), instead of opening and closing
+// submenus. Its items show, are highlighted by the pointer and are chosen
+// as the others are; a row of radio items that KeepOpen, as a theme's
+// Light, Dark and System, switches without closing the menu:
+//
+//	m.Group(func(row ui.Element) {
+//		row.Gap(4).Label("Theme")
+//		for _, th := range []string{"Light", "Dark", "System"} {
+//			item := m.RadioItem(app.theme == th).KeepOpen().Padding(4, 8)
+//			item.Children(func() { ui.Text(c, th) })
+//			if item.Clicked() {
+//				app.theme = th
+//			}
+//		}
+//	})
+//
+// Assistive technology sees a group, named by its Label, of the items in
+// it, which it counts on their own. It returns the group.
+func (_handle MenuParts) Group(fn func(group Element)) Element {
+	_parts := _handle.resolve()
+	if _parts == nil {
+		return Element{}
+	}
+	_ctx := _parts.c
+	_ = _ctx
+	_ctx.rt.beginBuild()
+	_e := _parts.Group(func(group *node) { fn(wrapElement(group)) })
+	_ctx.rt.endBuild()
+	return wrapElement(_e)
+}
+
+// Item creates an item of the menu being built in Popup or Submenu: a row
+// that is Highlighted while the pointer or the keys are on it, and whose
+// Clicked reports its choice, by the pointer, Enter or Space, which closes
+// the menu, unless KeepOpen. Give it children; Disabled leaves it out of
+// the keys' way and of the pointer's. Assistive technology sees a menu
+// item.
+func (_handle MenuParts) Item() Element {
+	_parts := _handle.resolve()
+	if _parts == nil {
+		return Element{}
+	}
+	_ctx := _parts.c
+	_ = _ctx
+	_ctx.rt.beginBuild()
+	_e := _parts.Item()
+	_ctx.rt.endBuild()
+	return wrapElement(_e)
+}
+
+// Open reports whether the menu shows.
+func (_handle MenuParts) Open() bool {
+	_parts := _handle.resolve()
+	if _parts == nil {
+		return false
+	}
+	_ctx := _parts.c
+	_ = _ctx
+	return _parts.Open()
+}
+
+// Popup shows the menu while it is open: below the trigger of a menu
+// button, lined up with its start, or above it where the window has no
+// room, and a context menu after where it opened, or before it, as from a
+// corner. fn styles the panel, a column that scrolls the items past the
+// room the window has, and builds the items in it. It returns the panel,
+// or nil while the menu is closed.
+func (_handle MenuParts) Popup(fn func(panel Element)) Element {
+	_parts := _handle.resolve()
+	if _parts == nil {
+		return Element{}
+	}
+	_ctx := _parts.c
+	_ = _ctx
+	_ctx.rt.beginBuild()
+	_e := _parts.Popup(func(panel *node) { fn(wrapElement(panel)) })
+	_ctx.rt.endBuild()
+	return wrapElement(_e)
+}
+
+// RadioItem creates an item, as Item does, that assistive technology sees
+// as a radio item, the one chosen of its group while selected is set.
+func (_handle MenuParts) RadioItem(selected bool) Element {
+	_parts := _handle.resolve()
+	if _parts == nil {
+		return Element{}
+	}
+	_ctx := _parts.c
+	_ = _ctx
+	_ctx.rt.beginBuild()
+	_e := _parts.RadioItem(selected)
+	_ctx.rt.endBuild()
+	return wrapElement(_e)
+}
+
+// Submenu builds the submenu of item, a SubmenuItem of the menu being
+// built, while it shows: fn styles its panel, after the item and lined up
+// with it, and builds its items, as Popup's.
+func (_handle MenuParts) Submenu(item Element, fn func(panel Element)) {
+	_parts := _handle.resolve()
+	if _parts == nil {
+		return
+	}
+	_ctx := _parts.c
+	_ = _ctx
+	_parts.Submenu(item.nodeFor(_ctx.rt), func(panel *node) { fn(wrapElement(panel)) })
+}
+
+// SubmenuItem creates an item, as Item does, that opens a submenu instead
+// of being chosen: as the pointer moves onto it or clicks it, and for
+// Right, Enter or Space while it is highlighted. Build the submenu with
+// Submenu. Assistive technology sees a menu item that expands, expanded
+// while its submenu shows.
+func (_handle MenuParts) SubmenuItem() Element {
+	_parts := _handle.resolve()
+	if _parts == nil {
+		return Element{}
+	}
+	_ctx := _parts.c
+	_ = _ctx
+	_ctx.rt.beginBuild()
+	_e := _parts.SubmenuItem()
 	_ctx.rt.endBuild()
 	return wrapElement(_e)
 }
@@ -2739,7 +3519,9 @@ func (_handle Element) Absolute() Element {
 // as it builds the element's node, only while assistive technology reads
 // the window: what costs too much to give every frame, as the text of a
 // large document. The node is a type internal to this module, so only
-// its packages describe elements so, as package ui/editor does.
+// its packages describe elements so, as package ui/editor does. The
+// elements inside a text field described so show to assistive technology
+// too, as those of other text fields do not.
 func (_handle Element) Access(fn func(n *platform.AccessNode)) Element {
 	_node := _handle.node()
 	if _node == nil {
@@ -2748,6 +3530,110 @@ func (_handle Element) Access(fn func(n *platform.AccessNode)) Element {
 	_ctx := _node.c
 	_ = _ctx
 	return wrapElement(_node.Access(fn))
+}
+
+// AccessChildren has fn add nodes of its own inside the element's, after
+// Access's fn described it and before the elements inside it, only while
+// assistive technology reads the window: what stands for parts of the
+// element that are no elements, as the lines a diff viewer shows, each
+// read as added or deleted. fn reads the element's node, parent, and adds
+// each node with add, whose Parent it sets; their IDs must be no
+// element's, and the same for the same part from frame to frame. Actions
+// on them do nothing. As Access, it takes the module's internal type.
+func (_handle Element) AccessChildren(fn func(parent *platform.AccessNode, add func(arg0 platform.AccessNode))) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.AccessChildren(fn))
+}
+
+// AccessDisabled tells assistive technology that the element and those
+// inside it are unavailable when off is true, as HTML's aria-disabled
+// does, while they keep the keyboard focus, their place in the Tab order,
+// the pointer and their look: a screen reader still reaches them and reads
+// them, as dimmed or unavailable, with their Description, which can say
+// why. It is for what the user must still find while it cannot be used,
+// as a menu item whose action is blocked, a tab disabled but still in the
+// arrows' order, or a submit button while the form is not valid:
+//
+//	del := ui.Button(c, "Delete project").AccessDisabled(app.locked)
+//	if app.locked {
+//		del.Description("Unlock the project to delete it")
+//	}
+//	if del.Clicked() && !app.locked {
+//		app.deleteProject()
+//	}
+//
+// It only tells: clicks and keys still reach the element, which the view
+// ignores while it is unavailable, and it does not dim it, which the view
+// styles itself if it wants. Assistive technology focuses it, but neither
+// presses nor edits it. Disabled does all of it at once: no clicks, no
+// focus, and half the opacity.
+func (_handle Element) AccessDisabled(off bool) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.AccessDisabled(off))
+}
+
+// AccessHidden leaves the element and those inside it out of what
+// assistive technology reads when hide is true, while they still show, as
+// HTML's aria-hidden does: none of them is in its tree, their text names
+// no element around them, and it can neither press, focus nor edit them.
+// The pointer and the keyboard still reach them, unless they IgnoreInput
+// too, which makes them inert, as HTML's inert does; without it, keep the
+// keyboard focus out of them, where assistive technology cannot follow.
+//
+// What shows but is not there to read is so read once, or not at all: a
+// page sliding out beside the one that replaces it, the cards peeking from
+// behind the front one of a stack, a copy of a text fading into another:
+//
+//	if app.leaving >= 0 {
+//		page(c, app.leaving).Absolute().Translate(-x, 0).IgnoreInput(true).AccessHidden(true)
+//	}
+//	page(c, app.tab).Translate(width-x, 0)
+//
+// RoleNone leaves out the element but not those inside it.
+func (_handle Element) AccessHidden(hide bool) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.AccessHidden(hide))
+}
+
+// AccessSelected tells assistive technology whether the element, a tab,
+// an option, a row, a cell or an item of a tree of your own, is
+// selected, as ARIA's aria-selected, without the accent background and
+// text color Selected paints: for one that shows its choice its own way,
+// as a tab underlined or a row with a check mark.
+//
+//	tab := ui.ButtonBase(c).Role(ui.RoleTab).Label(name).AccessSelected(i == app.tab)
+//	if i == app.tab {
+//		tab.Bold()
+//	}
+//
+// It sets the state Selected sets, which Checked also sets on these
+// roles, so every platform reads it as Selected's: a row or a cell saying
+// whether it is selected, false or true, is one its table or grid
+// chooses among others (Selectable). It only tells: the view shows the
+// choice, and changes it as the element is clicked.
+func (_handle Element) AccessSelected(on bool) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.AccessSelected(on))
 }
 
 // ActiveDescendant tells assistive technology that d has the keyboard
@@ -2814,13 +3700,14 @@ func (_handle Element) Animate(key any, target float32, d time.Duration) float32
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.Animate(key, target, d)
 }
 
 // AnimateColor returns a color that goes to target as a says, mixed with
 // premultiplied alpha as transitions mix colors, so that a color fading
-// from transparent keeps its hue; key tells apart the element's animated
-// colors. It starts at the first target. As changing colors moves
+// from transparent keeps its hue, in sRGB or, with a's Oklab, in Oklab;
+// key tells apart the element's animated colors. It starts at the first target. As changing colors moves
 // nothing, colors still change smoothly while the desktop asks for less
 // motion; DisableAnimations shows them at once.
 func (_handle Element) AnimateColor(key any, target Color, a Animation) Color {
@@ -2830,6 +3717,7 @@ func (_handle Element) AnimateColor(key any, target Color, a Animation) Color {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.AnimateColor(key, target, a)
 }
 
@@ -2839,10 +3727,28 @@ func (_handle Element) AnimateColor(key any, target Color, a Animation) Color {
 // Animation and the Web Animations API run transforms and opacity: the
 // cheapest motion there is, which a view large or slow to build keeps
 // smooth. The pointer, carets and overlays follow it as they follow
-// transforms. It starts at the first pose. While the desktop asks for less
-// motion, it moves at once, and only fades smoothly.
+// transforms. While the desktop asks for less motion, it moves at once,
+// and only fades smoothly.
 //
 //	card.AnimatePose(ui.Pose{Y: lift, Scale: 1.02}, ui.Snappy)
+//
+// It starts at the first pose: an element that the frame before did not
+// pose, as one built for the first time, shows at p at once, and moves
+// only when a later frame poses it elsewhere. To come in from a pose, as
+// a flyout's panel rising as it shows, pose the element there in one
+// build, ask for another frame (Context.Invalidate), and pose it at its
+// place in the next:
+//
+//	entered := ui.Local(panel, "entered", func() bool { return false })
+//	p := ui.Pose{}
+//	if !*entered {
+//		p, *entered = ui.Pose{Y: 8, Fade: 1}, true
+//		c.Invalidate()
+//	}
+//	panel.AnimatePose(p, ui.Snappy)
+//
+// An element appearing in a parent that the frame before showed comes in
+// with the Enter of its Transition too.
 func (_handle Element) AnimatePose(p Pose, a Animation) Element {
 	_node := _handle.node()
 	if _node == nil {
@@ -2860,7 +3766,9 @@ func (_handle Element) AnimatePose(p Pose, a Animation) Element {
 // on the way, or a new kind of Animation, takes over from where the value
 // is: a spring keeps its velocity, even that of a curve. When the desktop
 // asks for less motion (Preferences.ReduceMotion), the value goes to its
-// target at once.
+// target at once, unless a's NonMotion says it moves nothing, as a fade:
+//
+//	op := e.AnimateTo("fade", target, ui.Animation{Duration: 200 * time.Millisecond, NonMotion: true})
 func (_handle Element) AnimateTo(key any, target float32, a Animation) float32 {
 	_node := _handle.node()
 	if _node == nil {
@@ -2868,6 +3776,7 @@ func (_handle Element) AnimateTo(key any, target float32, a Animation) float32 {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.AnimateTo(key, target, a)
 }
 
@@ -2880,6 +3789,7 @@ func (_handle Element) AnimateWith(key any, target float32, d time.Duration, eas
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.AnimateWith(key, target, d, ease)
 }
 
@@ -2893,6 +3803,7 @@ func (_handle Element) Arrived(key any) bool {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.Arrived(key)
 }
 
@@ -2924,6 +3835,23 @@ func (_handle Element) Attach(at Anchor, self Anchor) Element {
 	return wrapElement(_node.Attach(at, self))
 }
 
+// AttachEdgeMargin sets how far an element placed with AttachTo stays
+// from the window's edges, v DIPs on each side, where it is 4 unless set:
+// a panel that must not touch the edges of a small window keeps 12 from
+// them, as the inset-modified containing block of CSS Anchor Positioning
+// keeps a positioned box inside the insets given to it. It is the room
+// the element flips and moves to stay in, and that one scrolling is
+// limited to.
+func (_handle Element) AttachEdgeMargin(v float32) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.AttachEdgeMargin(v))
+}
+
 // AttachTo takes the element out of its parent's layout, as Attach does,
 // and puts its point self on the point at of target's box, wherever target
 // is in the window: built in an Overlay, a panel goes below a button with
@@ -2937,7 +3865,8 @@ func (_handle Element) Attach(at Anchor, self Anchor) Element {
 //
 // The element is target's popover: its elements follow target as Tab
 // moves, and a press on target is not outside it (PressedOutside). Build
-// target before it, in the same frame.
+// target before it, in the same frame. AttachedAnchors tells the side it
+// went to.
 func (_handle Element) AttachTo(target Element, at Anchor, self Anchor) Element {
 	_node := _handle.node()
 	if _node == nil {
@@ -2948,16 +3877,105 @@ func (_handle Element) AttachTo(target Element, at Anchor, self Anchor) Element 
 	return wrapElement(_node.AttachTo(target.nodeFor(_ctx.rt), at, self))
 }
 
-// AutoFocus gives the element the keyboard focus in the frame it appears,
-// as the first field of a dialog.
-func (_handle Element) AutoFocus() Element {
+// AttachedAnchors returns the points of its target's box and of its own
+// that AttachTo put together as the layout placed the element: those
+// asked for, or, where it went to the other side of target or the other
+// way along it to stay in the window, those across or down from them, as
+// Floating UI's placement: AnchorTop and AnchorBottom for a panel asked
+// below its button, with AttachTo(button, ui.AnchorBottom, ui.AnchorTop),
+// that went above it. Start and end anchors stay start and end ones. The
+// view reads the last frame's, which are those asked for until the
+// element is laid out, as in the frame it first shows; Draw reads this
+// frame's. From that first frame, AttachedOrigin puts the element's
+// transform origin on its own point, and a Motion's Flip mirrors its
+// Enter and Exit, on the side the layout chose. An element not attached
+// to another returns its Attach anchors, or AnchorTopLeft twice without
+// them.
+func (_handle Element) AttachedAnchors() (Anchor, Anchor) {
+	_node := _handle.node()
+	if _node == nil {
+		return *new(Anchor), *new(Anchor)
+	}
+	_ctx := _node.c
+	_ = _ctx
+	_node.markStateRead()
+	return _node.AttachedAnchors()
+}
+
+// AttachedOrigin sets the transform origin on the element's own point
+// that AttachTo puts on its target, on whichever side of it the layout
+// puts the element (AttachedAnchors), from the frame it shows: a tooltip
+// or a menu scaling in, or out, grows from the edge nearest its trigger,
+// as Radix's popper transform origin. It replaces TransformOrigin on an
+// element attached to another.
+func (_handle Element) AttachedOrigin() Element {
 	_node := _handle.node()
 	if _node == nil {
 		return Element{}
 	}
 	_ctx := _node.c
 	_ = _ctx
-	return wrapElement(_node.AutoFocus())
+	return wrapElement(_node.AttachedOrigin())
+}
+
+// AutoComplete tells assistive technology what the suggestions of a
+// text input or a combobox of your own complete as the user types, as
+// ARIA's aria-autocomplete: AutoCompleteList for a popup of the values
+// matching what was typed, which screen readers announce with the field
+// so that the user knows to look there, AutoCompleteInline for the text
+// completed in place. It only tells it: the view shows the suggestions
+// itself, as in ComboboxBase's popup. Combobox, Autocomplete, and a
+// TokenField with suggestions or a Query, tell AutoCompleteList
+// themselves; AutoCompleteNone takes it back.
+func (_handle Element) AutoComplete(kind AutoComplete) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.AutoComplete(kind))
+}
+
+// AutoFocus gives the element the keyboard focus in the frame it appears,
+// as the first field of a dialog. Its options, as Focus's, keep the scroll
+// where the user left it with PreventScroll.
+func (_handle Element) AutoFocus(options ...FocusOptions) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	_node.markStateRead()
+	return wrapElement(_node.AutoFocus(options...))
+}
+
+// Autocorrect turns an on-screen keyboard's corrections and suggestions on
+// or off for a text input, on by default where the keyboard has them.
+func (_handle Element) Autocorrect(on bool) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	_node.markStateRead()
+	return wrapElement(_node.Autocorrect(on))
+}
+
+// Autofill tells the system what a text input holds, for it to offer it
+// from its passwords and contacts, as with iOS's Passwords above the
+// keyboard.
+func (_handle Element) Autofill(k AutofillKind) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	_node.markStateRead()
+	return wrapElement(_node.Autofill(k))
 }
 
 // BackfaceHidden hides the element, and takes it from the pointer, while
@@ -2986,6 +4004,23 @@ func (_handle Element) Background(c Color) Element {
 	_ctx := _node.c
 	_ = _ctx
 	return wrapElement(_node.Background(c))
+}
+
+// Balance wraps the element's text in lines of about the same length, as
+// CSS's text-wrap: balance does: a heading or a short callout that takes
+// two lines takes two of half its length each, rather than a full line
+// and a word alone on the next. The text takes as many lines as it would
+// without it, at the width layout gives it, and keeps its alignment
+// within that width. Each paragraph is balanced on its own, once a
+// layout, as the text system keeps it.
+func (_handle Element) Balance() Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.Balance())
 }
 
 // Basis sets the size along the parent's main axis before growing or
@@ -3170,6 +4205,7 @@ func (_handle Element) Bounds() Rect {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.Bounds()
 }
 
@@ -3187,7 +4223,23 @@ func (_handle Element) Browse() Element {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return wrapElement(_node.Browse())
+}
+
+// Busy tells assistive technology whether the element's content is about
+// to change, as a region loading, or one updated in several steps:
+// screen readers wait until it is no longer busy to read what changed in
+// it. A placeholder standing in for the content, as a skeleton or a
+// spinner, says what is happening (a RoleStatus labelled "Loading").
+func (_handle Element) Busy(on bool) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.Busy(on))
 }
 
 // Cache keeps what the element paints, with its children, in a bitmap of
@@ -3196,26 +4248,35 @@ func (_handle Element) Browse() Element {
 // as a card of gradients, blurred images and large shadows, under or
 // around a drawing that moves. A frame redrawing where something above or
 // next to it changed then draws the bitmap there, not each of its layers,
-// and moving, scaling or rotating the element (Translate, Scale, Rotate,
-// AnimatePose) moves the bitmap, not what it holds.
+// and moving or rotating the element (Translate, Rotate, AnimatePose)
+// moves the bitmap, not what it holds.
 //
-// The bitmap is the size of the element's box at the window's scale, and
-// of what it and those inside it paint around it: shadows, focus rings,
-// and children beyond the box that it does not clip, as Draw callbacks
-// paint (within the box and the shadows' reach). It is drawn again when
-// what the subtree paints changes: built anew with other content, laid
-// out at another size, at another scale or in another theme, or as
-// something inside it moves on its own (Painter.AnimationFrame, a pose,
-// a transition), as then it is every frame. Painting the window still
-// paints the subtree, to tell; frames that only paint the drawings that
-// asked for them (Painter.AnimationFrame, Painter.After) do not.
+// The bitmap holds the element's box, and what it and those inside it
+// paint around it: shadows, focus rings, and children beyond the box that
+// it does not clip, as Draw callbacks paint (within the box and the
+// shadows' reach), in the pixels it shows on: at the window's scale times
+// the scale the element's transform draws it at (Scale, AnimatePose,
+// Transition's ScaleContent), so that scaled up it is as sharp as the
+// subtree laid out larger. At rest it is drawn at that scale itself, on
+// whole pixels where the transform only scales and moves it; while the
+// scale changes, as an animation grows it, at steps of about 9% (at or
+// above the scale), drawn again only as the scale crosses one, and once
+// more at the scale itself in the frame after it stops. It is drawn
+// again, too, when what the subtree paints changes: built anew with other
+// content, laid out at another size, at another window scale or in
+// another theme, or as something inside it moves on its own
+// (Painter.AnimationFrame, a pose, a transition), as then it is every
+// frame. Painting the window still paints the subtree, to tell; frames
+// that only paint the drawings that asked for them
+// (Painter.AnimationFrame, Painter.After) do not.
 //
 // As in an effect's bitmap (Effect), its text is smoothed in grayscale
 // where the subtree paints no opaque background under it, web views
 // inside it do not show, and a subtree larger than 8192 pixels across is
-// drawn as it is. The bitmap is drawn at the window's scale, so that
-// turned, or scaled up by a transform, it shows a little softer than the
-// shapes it holds would.
+// drawn as it is. A bitmap drawn larger than the window's scale is at
+// most 4096 pixels across, and 8 times the window's scale: beyond, it is
+// stretched as before. Turned, skewed or in perspective, the bitmap is
+// resampled, and shows a little softer than the shapes it holds would.
 func (_handle Element) Cache() Element {
 	_node := _handle.node()
 	if _node == nil {
@@ -3224,6 +4285,31 @@ func (_handle Element) Cache() Element {
 	_ctx := _node.c
 	_ = _ctx
 	return wrapElement(_node.Cache())
+}
+
+// Capitalize sets what an on-screen keyboard capitalizes as one types.
+func (_handle Element) Capitalize(c Capitalization) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	_node.markStateRead()
+	return wrapElement(_node.Capitalize(c))
+}
+
+// CaretColor sets the color of the insertion caret of the text inputs in
+// the element, as CSS's caret-color does, a field's own text color for
+// one; the theme's accent is the color elsewhere.
+func (_handle Element) CaretColor(c Color) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.CaretColor(c))
 }
 
 // CaretWidth sets this input's painted caret width in DIPs for this build.
@@ -3238,6 +4324,7 @@ func (_handle Element) CaretWidth(width float32) Element {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return wrapElement(_node.CaretWidth(width))
 }
 
@@ -3261,12 +4348,14 @@ func (_handle Element) Changed() bool {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.Changed()
 }
 
 // Checked tells assistive technology whether the element, as a check box,
-// switch, radio button, toggle button or menu item of your own, is on.
-// Bases set it from their value.
+// switch, radio button, toggle button or menu item of your own, is on, or
+// whether an option (RoleOption) is selected. Bases set it from their
+// value.
 func (_handle Element) Checked(on bool) Element {
 	_node := _handle.node()
 	if _node == nil {
@@ -3275,6 +4364,32 @@ func (_handle Element) Checked(on bool) Element {
 	_ctx := _node.c
 	_ = _ctx
 	return wrapElement(_node.Checked(on))
+}
+
+// ChildExit says where the children of the element that leave in this
+// frame go, in place of the Exit of their Transitions: those whose
+// Transition has an Exit, which are copied as they go. It suits an exit
+// decided as they leave, as a calendar, a wizard or a carousel stepping
+// forward or back, whose page going goes the way of the step that sent
+// it, even when the step turned around in the frame it went:
+//
+//	dir := float32(app.dir) // 1 forward, -1 back
+//	ui.Box(c).Fill().ChildExit(ui.Motion{X: -40 * dir}).Children(func() {
+//		ui.Column(c.Key(app.page)).Absolute().Fill().Transition(ui.ElementTransition{
+//			Enter: &ui.Motion{X: 40 * dir},
+//			Exit:  &ui.Motion{X: -40 * dir},
+//		})
+//	})
+//
+// Copies already on their way go on as they went.
+func (_handle Element) ChildExit(m Motion) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.ChildExit(m))
 }
 
 // ClickModifiers returns the modifier keys held as the element was last
@@ -3287,6 +4402,7 @@ func (_handle Element) ClickModifiers() Modifiers {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.ClickModifiers()
 }
 
@@ -3299,6 +4415,7 @@ func (_handle Element) Clicked() bool {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	_ctx.rt.applyInputs()
 	return _node.Clicked()
 }
@@ -3312,6 +4429,7 @@ func (_handle Element) Clicks() int {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	_ctx.rt.applyInputs()
 	return _node.Clicks()
 }
@@ -3325,6 +4443,44 @@ func (_handle Element) Clip() Element {
 	_ctx := _node.c
 	_ = _ctx
 	return wrapElement(_node.Clip())
+}
+
+// ClipInset clips the element and what is inside it, its background,
+// shadows, border and children, to its box inset by top, right, bottom and
+// left DIPs, with corners rounded by radius, as CSS's clip-path: inset()
+// does. A negative inset reaches beyond the box on that side, as a clip
+// along one axis that leaves a shadow whole along the other. The insets
+// may change every frame, as values an element animates do:
+//
+//	hidden := float32(100)
+//	if app.open {
+//		hidden = 0
+//	}
+//	card.ClipInsetPercent(0, card.AnimateTo("wipe", hidden, ui.Smooth), 0, 0, 0)
+//
+// What the clip hides takes no clicks.
+func (_handle Element) ClipInset(top float32, right float32, bottom float32, left float32, radius float32) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.ClipInset(top, right, bottom, left, radius))
+}
+
+// ClipInsetPercent is ClipInset with insets in percent of the box: top
+// and bottom of its height, right and left of its width, as CSS's inset()
+// takes percentages. An inset going from 100 to 0 wipes the element in
+// from the other side.
+func (_handle Element) ClipInsetPercent(top float32, right float32, bottom float32, left float32, radius float32) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.ClipInsetPercent(top, right, bottom, left, radius))
 }
 
 // ClipX hides what the children draw left and right of the element, and
@@ -3360,9 +4516,39 @@ func (_handle Element) Column() Element {
 	return wrapElement(_node.Column())
 }
 
+// ColumnCount tells assistive technology how many columns a table, grid
+// or tree grid of your own has, built or not (aria-colcount).
+func (_handle Element) ColumnCount(n int) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.ColumnCount(n))
+}
+
+// ColumnIndex tells assistive technology the place of a cell or a column
+// header among all the columns of its table, grid or tree grid, from 1
+// (aria-colindex): for one that builds only the columns in view, or
+// leaves some out. Cells without one follow the one before them, after
+// the columns it covers (ColumnSpan).
+func (_handle Element) ColumnIndex(i int) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.ColumnIndex(i))
+}
+
 // ColumnSpan makes the element span n columns of its grid, or, for a
 // negative n, every column from its start to the grid's last, as a header
-// across a grid does.
+// across a grid does. A cell of a table or a grid (RoleCell,
+// RoleColumnHeader, RoleRowHeader) tells assistive technology it covers
+// them, as ARIA's aria-colspan, whether or not its row lays it out in a
+// grid: screen readers read a cell covering two columns as one.
 func (_handle Element) ColumnSpan(n int) Element {
 	_node := _handle.node()
 	if _node == nil {
@@ -3419,6 +4605,7 @@ func (_handle Element) Composing() bool {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.Composing()
 }
 
@@ -3459,7 +4646,8 @@ func (_handle Element) ContentTransition(t ContentTransition) Element {
 // items. The system shows it where the element is clicked with the
 // secondary button, or Control-clicked on macOS, and, while the element or
 // one inside it has the focus, below it when the menu key or Shift+F10 is
-// pressed. build runs when the menu opens, and again in the frame after an
+// pressed; in a list, while the list has the focus and the element's row
+// is chosen. build runs when the menu opens, and again in the frame after an
 // item was chosen, where the item's Chosen reports it:
 //
 //	row.ContextMenu(func(m *ui.Menu) {
@@ -3486,7 +4674,8 @@ func (_handle Element) ContentTransition(t ContentTransition) Element {
 //		m.EditItems()
 //	})
 //
-// PopoverMenu draws the same menu in the window, with the theme's look.
+// PopoverMenu draws the same menu in the window, with the theme's look, as
+// ContextMenu does while the window draws its menus (SetMenuPresentation).
 func (_handle Element) ContextMenu(build func(m *Menu)) Element {
 	_node := _handle.node()
 	if _node == nil {
@@ -3494,6 +4683,7 @@ func (_handle Element) ContextMenu(build func(m *Menu)) Element {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return wrapElement(_node.ContextMenu(build))
 }
 
@@ -3509,9 +4699,24 @@ func (_handle Element) ContextMenuAsked() (x, y float32, ok bool) {
 	_ctx := _node.c
 	_ = _ctx
 	_ctx.rt.applyInputs()
+	_node.markStateRead()
 	return _node.ContextMenuAsked()
 }
 
+// Controls tells assistive technology that the element controls the
+// content or the presence of target, as ARIA's aria-controls: the
+// region a disclosure button opens, or the list a filter's input
+// narrows. Screen readers offer to move to it. Call it once target is
+// built, once for each element it controls.
+func (_handle Element) Controls(target Element) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.Controls(target.nodeFor(_ctx.rt)))
+}
 // CopyData sets what Copy, its shortcut and the context menu's put on
 // the clipboard for the selection of a Selectable container: fn gets its
 // parts, as SelectedTexts returns them, and returns the data, as a
@@ -3525,6 +4730,20 @@ func (_handle Element) CopyData(fn func(parts []SelectedText) transfer.Data) Ele
 	_ctx := _node.c
 	_ = _ctx
 	return wrapElement(_node.CopyData(fn))
+}
+
+// Current tells assistive technology that the element is the current one
+// of the items around it, as the page the user is on in a breadcrumb
+// trail or a navigation bar, which screen readers read with it ("current
+// page"). CurrentNone takes it back.
+func (_handle Element) Current(kind Current) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.Current(kind))
 }
 
 // Cursor sets the pointer's shape over the element.
@@ -3574,6 +4793,29 @@ func (_handle Element) DecorationThickness(v float32) Element {
 	return wrapElement(_node.DecorationThickness(v))
 }
 
+// DescribedBy has desc, an element the view draws, as a hint below a
+// field or a help text beside it, describe the element to assistive
+// technology, as ARIA's aria-describedby does: screen readers read desc's
+// text after the element's name and value, as a Description, which it
+// follows. The text is desc's Label, else the texts inside it, as a
+// sentence with a link in it, read as one; it counts even when desc is
+// hidden from assistive technology (AccessHidden). Call it once both are
+// built, before or after the element, once for each element describing
+// it, in the order to read them. On a Field, it describes the field's
+// control.
+//
+//	hint := ui.Text(c, "16 digits, no spaces").TextColor(t.TextMuted)
+//	ui.TextInput(c, &app.card).Label("Card number").DescribedBy(hint)
+func (_handle Element) DescribedBy(desc Element) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.DescribedBy(desc.nodeFor(_ctx.rt)))
+}
+
 // Description tells assistive technology more about the element than its
 // name, as help text it reads after it. On a Field, the text shows below
 // the control, and describes it.
@@ -3585,6 +4827,22 @@ func (_handle Element) Description(s string) Element {
 	_ctx := _node.c
 	_ = _ctx
 	return wrapElement(_node.Description(s))
+}
+
+// DimDisabled sets whether the element shows at half its opacity, with
+// what is inside it, while Disabled disables it, as it does by default,
+// bases too; an element disabled by one around it dims with that one. A
+// widget of your own that shows being disabled in a look of its own, as
+// a card that keeps the reason it is unavailable readable, turns it off
+// and styles itself while IsDisabled.
+func (_handle Element) DimDisabled(dim bool) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.DimDisabled(dim))
 }
 
 // Direction lays the element and what is inside it out in d, whatever the
@@ -3609,7 +4867,9 @@ func (_handle Element) Direction(d Direction) Element {
 }
 
 // Disabled disables the element and those inside it when d is true: they
-// report no clicks, take no focus, and widgets look disabled.
+// report no clicks, take no focus, and show at half their opacity, unless
+// DimDisabled turns that off. AccessDisabled keeps their clicks and their
+// focus, for what assistive technology must still reach.
 func (_handle Element) Disabled(d bool) Element {
 	_node := _handle.node()
 	if _node == nil {
@@ -3685,6 +4945,7 @@ func (_handle Element) DoubleClicked() bool {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	_ctx.rt.applyInputs()
 	return _node.DoubleClicked()
 }
@@ -3701,6 +4962,7 @@ func (_handle Element) Drag(value any) Element {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return wrapElement(_node.Drag(value))
 }
 
@@ -3715,6 +4977,7 @@ func (_handle Element) DragData(data transfer.Data, options ...transfer.DragOpti
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return wrapElement(_node.DragData(data, options...))
 }
 
@@ -3728,13 +4991,16 @@ func (_handle Element) DragDataFrom(data func() transfer.Data, options ...transf
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return wrapElement(_node.DragDataFrom(data, options...))
 }
 
-// DragEnded reports whether the pointer pressing the element, and moving,
-// let go since the last frame, with how fast it moved then, as
-// DragVelocity: a spring taking over (SpringOptions.Velocity) keeps the
-// fling going. A click, which does not move, ends no drag.
+// DragEnded reports whether the pointer pressing the element with the
+// primary button, and moving, let go since the last frame, with how fast
+// it moved then, as DragVelocity: a spring taking over
+// (SpringOptions.Velocity) keeps the fling going. A click, which does not
+// move, ends no drag, nor does a drag with another button, nor a press
+// the system canceled (PressCanceled).
 func (_handle Element) DragEnded() (float32, float32, bool) {
 	_node := _handle.node()
 	if _node == nil {
@@ -3742,7 +5008,24 @@ func (_handle Element) DragEnded() (float32, float32, bool) {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.DragEnded()
+}
+
+// DragMissed reports, in the frame after, that the value the element
+// drags (Drag) was let go over no element taking it, and where, in the
+// window's coordinates: outside the window when it was let go past its
+// edge, as to tear a tab out into a window of its own. A drag given up,
+// with Escape, is not missed.
+func (_handle Element) DragMissed() (Point, bool) {
+	_node := _handle.node()
+	if _node == nil {
+		return *new(Point), false
+	}
+	_ctx := _node.c
+	_ = _ctx
+	_node.markStateRead()
+	return _node.DragMissed()
 }
 
 // DragOffset returns where Draggable shows the element in this frame,
@@ -3758,12 +5041,14 @@ func (_handle Element) DragOffset() Point {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.DragOffset()
 }
 
 // DragVelocity returns how fast, in DIPs per second along the element's
 // local axes, the pointer pressing the element moves now: zero once it
-// stops for a moment, or while nothing presses the element.
+// stops for a moment, or while nothing presses the element with the
+// primary button (Dragged).
 func (_handle Element) DragVelocity() (float32, float32) {
 	_node := _handle.node()
 	if _node == nil {
@@ -3771,6 +5056,7 @@ func (_handle Element) DragVelocity() (float32, float32) {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.DragVelocity()
 }
 
@@ -3799,8 +5085,10 @@ func (_handle Element) DragWindow() Element {
 // building the view, as AnimatePose moves it. Dragging reports that the
 // pointer drags it, once the pointer moved a few DIPs, Transitioning that
 // it moves, and DragOffset where it shows. A press dragging it is no
-// click; a press catches it as it moves. While the desktop asks for less
-// motion (Preferences.ReduceMotion), it goes to rest at once.
+// click; a press catches it as it moves. A press the system cancels
+// (PressCanceled) throws nothing, and the element goes back to where the
+// press took it. While the desktop asks for less motion
+// (Preferences.ReduceMotion), it goes to rest at once.
 //
 //	sheet.Draggable(&app.sheet, ui.DraggableOptions{
 //		Axis:   ui.Vertical,
@@ -3814,11 +5102,15 @@ func (_handle Element) Draggable(offset *Point, o DraggableOptions) Element {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return wrapElement(_node.Draggable(offset, o))
 }
 
 // Dragged reports how far the pointer moved in the element's local axes
-// since the last frame while pressing it.
+// since the last frame while pressing it with the primary button, as
+// Pressed: a drag with another button moves nothing (PressedButton). The
+// moves just before the pointer let go come while the element is still
+// pressed, and the press ends in the build after.
 func (_handle Element) Dragged() (float32, float32, bool) {
 	_node := _handle.node()
 	if _node == nil {
@@ -3826,6 +5118,7 @@ func (_handle Element) Dragged() (float32, float32, bool) {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.Dragged()
 }
 
@@ -3838,6 +5131,7 @@ func (_handle Element) Dragging() bool {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.Dragging()
 }
 
@@ -3894,6 +5188,7 @@ func (_handle Element) DroppedFiles() []string {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.DroppedFiles()
 }
 
@@ -3968,6 +5263,29 @@ func (_handle Element) Error(msg string) Element {
 	return wrapElement(_node.Error(msg))
 }
 
+// ErrorMessage has msg, an element the view draws holding the message of
+// the element's error, tell assistive technology why its value is not
+// valid, as ARIA's aria-errormessage does: while the element is invalid
+// (Invalid, Error), screen readers read msg's text with it, first in its
+// description, and those that follow the relation go to msg. While it is
+// valid, msg says nothing of it, so the view may keep msg built, empty or
+// hidden. Call it once both are built, once for each element holding a
+// message. On a Field, it is the field's control's message.
+//
+//	in := ui.TextInput(c, &app.email).Label("Email").Invalid(app.emailError != "")
+//	if app.emailError != "" {
+//		in.ErrorMessage(ui.Text(c, app.emailError).TextColor(t.Danger))
+//	}
+func (_handle Element) ErrorMessage(msg Element) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.ErrorMessage(msg.nodeFor(_ctx.rt)))
+}
+
 // Expanded tells assistive technology whether what the element opens
 // shows, as the popup of a button or the section below a header.
 func (_handle Element) Expanded(open bool) Element {
@@ -3989,6 +5307,7 @@ func (_handle Element) FileDragOver() bool {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.FileDragOver()
 }
 
@@ -4001,6 +5320,26 @@ func (_handle Element) Fill() Element {
 	_ctx := _node.c
 	_ = _ctx
 	return wrapElement(_node.Fill())
+}
+
+// FillEqually makes a Segmented or a ToggleGroup as wide as its parent's
+// content, as FillWidth does, and shares that width equally among its
+// segments, as AppKit's fillEqually distribution: the one chosen takes
+// its share, its label in the middle, and a label longer than its share
+// ends with an ellipsis. The segments look and behave as they do
+// otherwise, disabled ones too. Call it on SegmentedBase's Track after
+// building its segments; on other elements it is FillWidth. A width set
+// after it sets the control's, which its segments share still.
+//
+//	ui.Segmented(c, &app.theme, "Light", "Dark", "System").FillEqually().Label("Appearance")
+func (_handle Element) FillEqually() Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.FillEqually())
 }
 
 // FillHeight makes the element as tall as its parent's content.
@@ -4050,22 +5389,34 @@ func (_handle Element) FixedLineHeight(v float32) Element {
 
 // Focus gives the element the keyboard focus. Called in every frame, it
 // keeps it there; AutoFocus gives it once. A field around an input, as
-// SearchField's, gives it to its input, where typing goes.
-func (_handle Element) Focus() Element {
+// SearchField's, gives it to its input, where typing goes. When the focus
+// moves to it, it scrolls the containers around it as little as shows it
+// with room for its focus ring, as Tab does and the web's focus() does;
+// ScrollIntoView lines it up otherwise. While a pointer button is held it
+// scrolls nothing: what a press focuses, as the line a grip moves, is
+// under the pointer.
+//
+// Its options, as the web's focus() options, keep the scroll where the
+// user left it: the focus returned to a cell of a grid when a dialog
+// closes, without scrolling the grid.
+//
+//	cell.Focus(ui.FocusOptions{PreventScroll: true})
+func (_handle Element) Focus(options ...FocusOptions) Element {
 	_node := _handle.node()
 	if _node == nil {
 		return Element{}
 	}
 	_ctx := _node.c
 	_ = _ctx
-	return wrapElement(_node.Focus())
+	_node.markStateRead()
+	return wrapElement(_node.Focus(options...))
 }
 
 // FocusGroup makes the elements inside the element that take the focus one
 // stop of Tab, as the controls of a toolbar, a radio group or a tab list
 // are: Tab moves the focus into the group, to the element of it that had
-// it last (else the radio button or tab chosen, else the first), and on
-// out of it; the
+// it last (else the radio button or tab chosen, else the first; in a
+// radio group or a tab list, the one chosen first), and on out of it; the
 // arrows that o names move it among them, round from the last to the
 // first, and Home and End to the first and the last. An element inside
 // that takes those keys itself, as a slider or a text input does, keeps
@@ -4078,6 +5429,33 @@ func (_handle Element) FocusGroup(o Orientation) Element {
 	_ctx := _node.c
 	_ = _ctx
 	return wrapElement(_node.FocusGroup(o))
+}
+
+// FocusLeft reports whether the keyboard focus left the element since the
+// last frame: it was on the element or inside it, and is now outside it,
+// or nowhere, as the window lost the keyboard. That is the web's focusout
+// whose relatedTarget the element does not contain. The overlays attached
+// to the element and to those inside it (AttachTo), as a combobox's list
+// or a button's popover, count as inside it, as does the element it is
+// attached to, as PressedOutside has them: a combobox closes as the focus
+// leaves its field, but not as it moves into its list.
+//
+//	field := ui.TextInput(c, &app.query)
+//	if field.FocusLeft() {
+//		app.open = false
+//	}
+//
+// Where the focus went is what the elements tell as they are built
+// (Focused, FocusWithin), and a Handle's FocusWithin before its control
+// is.
+func (_handle Element) FocusLeft() bool {
+	_node := _handle.node()
+	if _node == nil {
+		return false
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return _node.FocusLeft()
 }
 
 // FocusRing sets whether MyGo rings the element when it has the keyboard
@@ -4094,6 +5472,35 @@ func (_handle Element) FocusRing(show bool) Element {
 	return wrapElement(_node.FocusRing(show))
 }
 
+// FocusRingColor sets the color of the element's focus ring, in place of
+// the theme's Focus, as for an element on a background the theme's ring
+// does not stand out on.
+func (_handle Element) FocusRingColor(color Color) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.FocusRingColor(color))
+}
+
+// FocusRingOffset sets how far outside the element's edge its focus ring
+// goes, in DIPs, in place of the theme's FocusRingOffset: 0 puts it on
+// the edge, and a negative offset inside it, as for an element whose
+// ancestor clips what goes past it, as a header in an accordion's box.
+// Its corners follow the element's, as CSS's outline does. The widgets
+// that ring a part of themselves, as a check box its box, ring it so.
+func (_handle Element) FocusRingOffset(d float32) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.FocusRingOffset(d))
+}
+
 // FocusVisible reports whether the element has the keyboard focus and
 // should show it, because it came from the keyboard.
 func (_handle Element) FocusVisible() bool {
@@ -4103,6 +5510,7 @@ func (_handle Element) FocusVisible() bool {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.FocusVisible()
 }
 
@@ -4115,6 +5523,7 @@ func (_handle Element) FocusWithin() bool {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.FocusWithin()
 }
 
@@ -4138,6 +5547,7 @@ func (_handle Element) Focused() bool {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.Focused()
 }
 
@@ -4317,6 +5727,23 @@ func (_handle Element) HandleTextInput(client TextInputClient) Element {
 	return wrapElement(_node.HandleTextInput(client))
 }
 
+// HasPopup tells assistive technology the kind of popup the element
+// opens, as a button opening a list of options (PopupListBox) or a menu
+// (PopupMenu), which Expanded says shows: screen readers read it with the
+// element ("pop-up button", "menu button") and offer to open it.
+// PopupNone takes it back. Menu buttons (Menu, PopoverMenuButton,
+// MenuButton, MenuBase) tell PopupMenu themselves; HasPopup, before or
+// after, wins over it.
+func (_handle Element) HasPopup(kind Popup) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.HasPopup(kind))
+}
+
 // Height sets the height in DIPs.
 func (_handle Element) Height(v float32) Element {
 	_node := _handle.node()
@@ -4362,8 +5789,8 @@ func (_handle Element) Hidden(hide bool) Element {
 	return wrapElement(_node.Hidden(hide))
 }
 
-// Highlighted reports whether an option of a select is the one the pointer
-// or the arrows are on.
+// Highlighted reports whether an option of a select, or an item of a menu
+// (MenuBase), is the one the pointer or the arrows are on.
 func (_handle Element) Highlighted() bool {
 	_node := _handle.node()
 	if _node == nil {
@@ -4374,12 +5801,45 @@ func (_handle Element) Highlighted() bool {
 	return _node.Highlighted()
 }
 
+// HitTest sets where in its box the element takes the pointer: where fn
+// reports true for the pointer at (x, y), in the coordinates Draw paints
+// in, r being its box as Draw gets it. Elsewhere the pointer reaches what
+// is under it, as with PassThrough, so that a pie's segment, a map's
+// region or a ring takes a press, the hover and the cursor only where it
+// paints, as SVG's pointer-events: visiblePainted. The elements inside it
+// take the pointer as they would; fn runs as the pointer moves and
+// presses, on the window's thread, and only tests:
+//
+//	ring := func(r ui.Rect) *ui.Path {
+//		var p ui.Path
+//		cx, cy := r.X+r.W/2, r.Y+r.H/2
+//		return p.Circle(cx, cy, r.W/2).Circle(cx, cy, r.W/2-12).FillRule(ui.EvenOdd)
+//	}
+//	ui.Box(c).Size(120, 120).
+//		Draw(func(p *ui.Painter, r ui.Rect) { p.FillPath(ring(r), accent) }).
+//		HitTest(func(x, y float32, r ui.Rect) bool { return ring(r).Contains(x, y) }).
+//		OnClick(func() { … })
+func (_handle Element) HitTest(fn func(x float32, y float32, r Rect) bool) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.HitTest(fn))
+}
+
 // Hovered reports whether the pointer is over the element. While the
 // pointer presses an element, the elements it was over as the press began,
 // as those around the element pressed, stay hovered as long as it is over
 // them, as in CSS, and the others hover no more: a button that shows over
 // a row stays as it is pressed, and dragging over other elements does not
 // light them up.
+//
+// Read as the view builds, the pointer coming over the element or leaving
+// it builds the view anew, every element of it; read in a Draw callback,
+// as the window paints, it only paints the last frame's elements again,
+// as the toolkit's controls do for their hovered looks.
 func (_handle Element) Hovered() bool {
 	_node := _handle.node()
 	if _node == nil {
@@ -4387,6 +5847,7 @@ func (_handle Element) Hovered() bool {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.Hovered()
 }
 
@@ -4398,6 +5859,7 @@ func (_handle Element) ID() uint64 {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.ID()
 }
 
@@ -4430,7 +5892,8 @@ func (_handle Element) ID() uint64 {
 //	})
 //
 // Unlike HTML's inert, it leaves them to assistive technology. Invisible
-// and Hidden hide them from it too, and Disabled takes their press away.
+// and Hidden hide them from it too, and Disabled takes their press away;
+// AccessHidden hides them from it alone.
 func (_handle Element) IgnoreInput(ignore bool) Element {
 	_node := _handle.node()
 	if _node == nil {
@@ -4443,7 +5906,9 @@ func (_handle Element) IgnoreInput(ignore bool) Element {
 
 // InView reports whether some of the element showed in the window in the
 // frame before, within the scroll containers and clips around it: to
-// animate it in as it scrolls into view, as Motion's whileInView.
+// animate it in as it scrolls into view, as Motion's whileInView. When
+// what it answers from changes, as a scroll brings the element in, MyGo
+// builds another frame, so that the view reads the new answer.
 func (_handle Element) InView() bool {
 	_node := _handle.node()
 	if _node == nil {
@@ -4451,7 +5916,53 @@ func (_handle Element) InView() bool {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.InView()
+}
+
+// InViewAmount reports whether at least amount of the element's area,
+// from 0 to 1, showed in the frame before, within the window and the
+// scroll containers and clips around it, grown by margin as InViewMargin
+// grows them: as IntersectionObserver's threshold, and Motion's amount
+// for whileInView and useInView, and builds another frame when what it
+// answers from changes, as InView does. An impression counts once half of a
+// card shows with 0.5, an animation starts at a fifth of it with 0.2,
+// and 1 waits for all of it; 0 is InViewMargin. Its area is that of its
+// box as transforms move it, the box holding them as InView's clips do.
+//
+//	card := ui.Column(c).Key(ad.ID)
+//	if card.InViewAmount(0.5) {
+//		app.counted(ad.ID)
+//	}
+func (_handle Element) InViewAmount(amount float32, margin ...float32) bool {
+	_node := _handle.node()
+	if _node == nil {
+		return false
+	}
+	_ctx := _node.c
+	_ = _ctx
+	_node.markStateRead()
+	return _node.InViewAmount(amount, margin...)
+}
+
+// InViewMargin reports whether some of the element showed in the frame
+// before, as InView does, with the window and the scroll containers
+// around it grown by margin, in DIPs, CSS style as Padding: all sides,
+// vertical and horizontal, or top, right, bottom and left. As
+// IntersectionObserver's rootMargin and scrollMargin, a margin of 200
+// has the element in view once it is within 200 DIPs of showing, to load
+// what it shows before it scrolls in, and a negative one only once it is
+// that far inside; other clips around it clip it as they do. As InView
+// does, it has MyGo build another frame when what it answers from changes.
+func (_handle Element) InViewMargin(margin ...float32) bool {
+	_node := _handle.node()
+	if _node == nil {
+		return false
+	}
+	_ctx := _node.c
+	_ = _ctx
+	_node.markStateRead()
+	return _node.InViewMargin(margin...)
 }
 
 // InputMethod sets whether the system's input methods compose text for the
@@ -4485,6 +5996,28 @@ func (_handle Element) InsetShadow(x float32, y float32, blur float32, spread fl
 	_ctx := _node.c
 	_ = _ctx
 	return wrapElement(_node.InsetShadow(x, y, blur, spread, c))
+}
+
+// Invalid marks the element's value as not valid, as ARIA's aria-invalid,
+// without a message: assistive technology reads the element as invalid,
+// and a text input draws its border in the theme's Danger color, but its
+// description stays as it is. It suits a required field marked as the
+// user leaves it empty, whose message waits for the form to be submitted,
+// or a control whose message is an element of its own (ErrorMessage). On
+// a Field, it marks the field's control. false leaves the element as it
+// is: valid, unless Error, or the control's own check of what is typed
+// into it, marks it.
+//
+//	ui.TextInput(c, &app.card).Label("Card number").
+//		Invalid(app.cardTouched && app.card == "")
+func (_handle Element) Invalid(on bool) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.Invalid(on))
 }
 
 // Invisible hides the element and its children, which keep their room in
@@ -4533,6 +6066,7 @@ func (_handle Element) Jump(key any, value float32) float32 {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.Jump(key, value)
 }
 
@@ -4586,11 +6120,75 @@ func (_handle Element) KeepFocus() Element {
 	return wrapElement(_node.KeepFocus())
 }
 
+// KeepOpen keeps a menu open as its item is chosen (MenuBase,
+// ContextMenuBase): by the pointer, Enter or Space, the item reports
+// Clicked and stays highlighted, as a check box item flipping a setting
+// one may flip again, or a radio item of a Group switching the theme
+// while the menu shows it.
+func (_handle Element) KeepOpen() Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.KeepOpen())
+}
+
+// KeepScrollbars keeps this scroll container's scroll bars showing while its
+// content overflows it, with the pointer over it or not, rather than only
+// while it is hovered or a bar is dragged: a view whose place in its content
+// matters, as a long diff filling a window, shows how far down it is. The
+// bars look and take presses as they do on hover; Scrollbars(false) and
+// ScrollbarAxes still hide them. It applies where Scrollbars does (a code
+// editor's State has KeepScrollbars), and is not inherited.
+func (_handle Element) KeepScrollbars(keep bool) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.KeepScrollbars(keep))
+}
+
+// KeyShortcuts tells assistive technology a key, with exactly the
+// modifiers mods, that presses or focuses the element, as ARIA's
+// aria-keyshortcuts: the window's shortcut that runs a toolbar button's
+// command, or opens a command palette, which screen readers read with the
+// element's name. It is written as the platform's menus write it ("⌘K"
+// for Cmd+K on macOS, "Ctrl+K" elsewhere). It only tells the key: handle
+// it with Shortcut on the context, or OnWindowShortcut. Call it once for
+// each key that does.
+func (_handle Element) KeyShortcuts(mods Modifiers, key Key) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.KeyShortcuts(mods, key))
+}
+
+// Keyboard chooses the on-screen keyboard's layout for a text input, on
+// phones and tablets.
+func (_handle Element) Keyboard(k KeyboardType) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	_node.markStateRead()
+	return wrapElement(_node.Keyboard(k))
+}
+
 // Keyframes plays a sequence, holding its last value when done. It starts
 // on the first call, with the first frame's value. Keep the element and
 // key stable, and change Run when changing the sequence. Only active
 // playback asks for animation frames. Reduced motion completes playback at
-// its final value, including when the preference changes mid-sequence.
+// its final value, including when the preference changes mid-sequence,
+// unless the options' NonMotion says the sequence moves nothing.
 func (_handle Element) Keyframes(key any, frames []Keyframe, options ...KeyframeOptions) float32 {
 	_node := _handle.node()
 	if _node == nil {
@@ -4598,6 +6196,7 @@ func (_handle Element) Keyframes(key any, frames []Keyframe, options ...Keyframe
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.Keyframes(key, frames, options...)
 }
 
@@ -4613,6 +6212,29 @@ func (_handle Element) Label(s string) Element {
 	return wrapElement(_node.Label(s))
 }
 
+// LabelledBy has label, a text the view draws as the element's caption,
+// name the element for assistive technology, in place of its Label or the
+// text inside it, as ARIA's aria-labelledby does, and gives a click on
+// label to the element, as HTML's <label for> does: the click focuses it,
+// as a text input, or in a group of controls, as a RadioGroup, the one
+// chosen, else the first, and clicks a check box, a switch or a radio
+// button, as a Field's label does. Call it once both are built, before or
+// after the element:
+//
+//	label := ui.Text(c, "Card number").TextColor(t.TextMuted)
+//	ui.TextInput(c, &app.card).LabelledBy(label)
+//
+// A label that is no text names the element by its Label.
+func (_handle Element) LabelledBy(label Element) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.LabelledBy(label.nodeFor(_ctx.rt)))
+}
+
 // Lang sets the language of the element's text, and of the text of the
 // elements inside it, as a BCP 47 tag, as HTML's lang attribute does: the
 // system's text stack draws the glyphs of that language, as the Han
@@ -4622,8 +6244,12 @@ func (_handle Element) Label(s string) Element {
 //
 //	ui.Text(c, "直").Lang("ja")
 //
-// "" takes the language of the elements around it. Browsers draw text in
-// the page's language whatever the element's.
+// Korean text ("ko", "ko-KR") breaks its lines between words, at spaces
+// and after punctuation, as Korean is written and as CSS's word-break:
+// keep-all has it, rather than between any two syllables; a word longer
+// than a line still breaks within it. "" takes the language of the
+// elements around it. Browsers draw text in the page's language whatever
+// the element's.
 func (_handle Element) Lang(tag string) Element {
 	_node := _handle.node()
 	if _node == nil {
@@ -4643,6 +6269,7 @@ func (_handle Element) LayoutBounds() Rect {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.LayoutBounds()
 }
 
@@ -4667,7 +6294,8 @@ func (_handle Element) LeftPercent(p float32) Element {
 }
 
 // LetterSpacing adds v DIPs after every character of text, or tightens it
-// with a negative v, as for labels in capitals.
+// with a negative v, as for labels in capitals; 0 takes away that of the
+// text around it, as for a number within such a label.
 func (_handle Element) LetterSpacing(v float32) Element {
 	_node := _handle.node()
 	if _node == nil {
@@ -4725,6 +6353,7 @@ func (_handle Element) Lines(min int, max int) Element {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return wrapElement(_node.Lines(min, max))
 }
 
@@ -4736,7 +6365,22 @@ func (_handle Element) LocalToWindow(x float32, y float32) (float32, float32) {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.LocalToWindow(x, y)
+}
+
+// LongPressed reports whether a finger held the element still for half a
+// second since the last frame, on a touch screen. The press then clicks
+// nothing as it lifts.
+func (_handle Element) LongPressed() bool {
+	_node := _handle.node()
+	if _node == nil {
+		return false
+	}
+	_ctx := _node.c
+	_ = _ctx
+	_node.markStateRead()
+	return _node.LongPressed()
 }
 
 // Loop returns the progress of an animation that starts over every
@@ -4752,6 +6396,7 @@ func (_handle Element) Loop(key any, period time.Duration, ease Easing) float32 
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.Loop(key, period, ease)
 }
 
@@ -4767,6 +6412,17 @@ func (_handle Element) Margin(v ...float32) Element {
 	return wrapElement(_node.Margin(v...))
 }
 
+// MarginBottom sets only the bottom margin.
+func (_handle Element) MarginBottom(v float32) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.MarginBottom(v))
+}
+
 func (_handle Element) MarginEnd(v float32) Element {
 	_node := _handle.node()
 	if _node == nil {
@@ -4775,6 +6431,28 @@ func (_handle Element) MarginEnd(v float32) Element {
 	_ctx := _node.c
 	_ = _ctx
 	return wrapElement(_node.MarginEnd(v))
+}
+
+// MarginLeft sets only the margin on the physical left edge.
+func (_handle Element) MarginLeft(v float32) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.MarginLeft(v))
+}
+
+// MarginRight sets only the margin on the physical right edge.
+func (_handle Element) MarginRight(v float32) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.MarginRight(v))
 }
 
 // MarginStart and MarginEnd set the margin on the side lines start and
@@ -4788,6 +6466,17 @@ func (_handle Element) MarginStart(v float32) Element {
 	_ctx := _node.c
 	_ = _ctx
 	return wrapElement(_node.MarginStart(v))
+}
+
+// MarginTop sets only the top margin.
+func (_handle Element) MarginTop(v float32) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.MarginTop(v))
 }
 
 // MarginX sets the left and right margins.
@@ -4812,6 +6501,90 @@ func (_handle Element) MarginY(v float32) Element {
 	return wrapElement(_node.MarginY(v))
 }
 
+// MaskConicGradient masks the element and what is inside it by a conic
+// gradient, as MaskLinearGradient does by a linear one: a ring revealed
+// as its stops turn.
+func (_handle Element) MaskConicGradient(g ConicGradient) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.MaskConicGradient(g))
+}
+
+// MaskLinearGradient masks the element and what is inside it by a linear
+// gradient across its box, as CSS's mask-image: linear-gradient() does:
+// each point shows as much as the gradient's alpha there, whatever its
+// colors, and nothing shows outside the box (or the inset of ClipInset).
+// A list whose rows fade out at its top and bottom edges:
+//
+//	black := ui.RGB(0, 0, 0)
+//	fade := []ui.GradientStop{{ui.Transparent, 0}, {black, 0.1}, {black, 0.9}, {ui.Transparent, 1}}
+//	list.MaskLinearGradient(ui.LinearGradient{Angle: 180, Stops: fade})
+//
+// Each thing drawn is masked on its own, rather than the element drawn
+// into a layer first, as Opacity fades a group: where the mask lets a
+// part through, a row's background shows what is under it too.
+func (_handle Element) MaskLinearGradient(g LinearGradient) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.MaskLinearGradient(g))
+}
+
+// MaskRadialGradient masks the element and what is inside it by a radial
+// gradient, as MaskLinearGradient does by a linear one: a vignette, or a
+// spotlight.
+func (_handle Element) MaskRadialGradient(g RadialGradient) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.MaskRadialGradient(g))
+}
+
+// Masks masks the element and what is inside it by layers of masks, the
+// first on top, each composited with those after it as its Composite
+// says, as CSS's mask-image with mask-composite does: each point shows as
+// much as the result's alpha there, and nothing shows outside the box (or
+// the inset of ClipInset). It replaces MaskLinearGradient and the others,
+// which make one layer, and they replace it. A ring 1.5 DIPs wide, of a
+// gradient, its middle cut out by a layer over the content box:
+//
+//	black := ui.RGB(0, 0, 0)
+//	solid := ui.LinearGradient{From: black, To: black}
+//	ui.Box(c).Size(120, 40).Radius(20).Padding(1.5).Gradient(pink, violet, 90).Masks(
+//		ui.Mask{Image: solid, Box: ui.MaskContentBox, Composite: ui.MaskExclude},
+//		ui.Mask{Image: solid},
+//	)
+//
+// and a crescent, a disc less one beside it:
+//
+//	disc := func(x, y float32) ui.RadialGradient {
+//		return ui.RadialGradient{Center: ui.Point{X: x, Y: y}, Radius: 40,
+//			Stops: []ui.GradientStop{{black, 0.98}, {ui.Transparent, 1}}}
+//	}
+//	moon.Masks(ui.Mask{Image: disc(0.5, 0.5), Composite: ui.MaskSubtract}, ui.Mask{Image: disc(0.7, 0.35)})
+//
+// Layers that are not one gradient across the border box make a mask of
+// their alpha, drawn once for each size the element paints at.
+func (_handle Element) Masks(layers ...Mask) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.Masks(layers...))
+}
+
 func (_handle Element) MaxHeight(v float32) Element {
 	_node := _handle.node()
 	if _node == nil {
@@ -4830,6 +6603,23 @@ func (_handle Element) MaxHeightPercent(p float32) Element {
 	_ctx := _node.c
 	_ = _ctx
 	return wrapElement(_node.MaxHeightPercent(p))
+}
+
+// MaxLength keeps the user from making a text input's value longer than n,
+// counted as HTML's maxlength counts it, in UTF-16 code units, a newline
+// as one: text typed, pasted or committed by an input method is cut to
+// what fits at the caret, and replacing a selection takes what fits in its
+// place. A value the app sets is not cut. n <= 0 means no limit.
+// Like ReadOnly, it holds for the input that comes until the next frame.
+func (_handle Element) MaxLength(n int) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	_node.markStateRead()
+	return wrapElement(_node.MaxLength(n))
 }
 
 // MaxLines shows at most n lines of the element's text, ending it with an
@@ -4897,7 +6687,8 @@ func (_handle Element) MaximizeButton() Element {
 //	})
 //
 // PopoverMenuButton draws the same menu in the window, with the theme's
-// look.
+// look, as Menu does while the window draws its menus
+// (SetMenuPresentation).
 func (_handle Element) Menu(build func(m *Menu)) Element {
 	_node := _handle.node()
 	if _node == nil {
@@ -4905,6 +6696,7 @@ func (_handle Element) Menu(build func(m *Menu)) Element {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return wrapElement(_node.Menu(build))
 }
 
@@ -4940,7 +6732,11 @@ func (_handle Element) MinWidth(v float32) Element {
 }
 
 // MinWidthPercent, MinHeightPercent, MaxWidthPercent and MaxHeightPercent
-// bound the size by a percentage of the parent's.
+// bound the size by a percentage of the parent's. With a bound in DIPs
+// too, both apply: the larger minimum and the smaller maximum, as CSS's
+// max-width: min(78%, 34rem) for a chat bubble:
+//
+//	ui.Box(c).MaxWidthPercent(78).MaxWidth(544)
 func (_handle Element) MinWidthPercent(p float32) Element {
 	_node := _handle.node()
 	if _node == nil {
@@ -4978,8 +6774,60 @@ func (_handle Element) Modal() Element {
 	return wrapElement(_node.Modal())
 }
 
+// Multiline tells assistive technology that an element of the text box
+// role (Role(RoleTextField)) that MyGo does not edit takes several lines,
+// as ARIA's aria-multiline. Text inputs and text areas know it
+// themselves, from the control they are, and other roles ignore it.
+func (_handle Element) Multiline(on bool) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	_node.markStateRead()
+	return wrapElement(_node.Multiline(on))
+}
+
+// Multiselectable tells assistive technology whether the user chooses
+// several of the items of the element, a list, grid, tree or tree grid
+// of your own, as ARIA's aria-multiselectable: screen readers offer to
+// choose more than one. Its rows or items say which are chosen with
+// Checked, or Selected, which shows it too. Lists, tables and grid views
+// with a Selection tell it themselves.
+func (_handle Element) Multiselectable(on bool) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.Multiselectable(on))
+}
+
+// NoShadow takes off the outer and inner shadows added so far, as CSS's
+// box-shadow: none, so that the Shadow and InsetShadow calls after it
+// start afresh.
+func (_handle Element) NoShadow() Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.NoShadow())
+}
+
 // NoWrap keeps each line of the element's text whole, breaking it only at
 // newlines, even where it overflows the element.
+//
+// On a TextArea (TextAreaBase, TextAreaBuffer), it keeps each line the
+// user types whole too, as a list of URLs or a code snippet holds one
+// item a line: a line wider than the area scrolls sideways, with the
+// wheel (Shift and the wheel with a mouse), the touchpad and a horizontal
+// scroll bar, and the caret stays in view as the user types, moves it or
+// drags a selection past a side. Without it, a text area wraps its lines
+// at its width. A TextInput keeps its line whole anyway.
 func (_handle Element) NoWrap() Element {
 	_node := _handle.node()
 	if _node == nil {
@@ -4990,14 +6838,91 @@ func (_handle Element) NoWrap() Element {
 	return wrapElement(_node.NoWrap())
 }
 
+// ObjectPosition places an Image's picture in its box where Fit leaves
+// room around it, or crops it, as CSS's object-position: x and y are
+// fractions of that room across and down, 0 by the left or top edge, 1 by
+// the right or bottom one, and 0.5, as by default, in the middle. An
+// avatar's face, near the top of its photo, stays in view with
+//
+//	ui.Image(c, photo).Size(40, 40).Fit(ui.Cover).ObjectPosition(0.5, 0.15)
+//
+// as object-position: 50% 15%; the edge keywords are 0 and 1, as
+// ObjectPosition(1, 0) for right top. Values beyond 0 and 1 move the
+// picture further, past the box's edges.
+func (_handle Element) ObjectPosition(x float32, y float32) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.ObjectPosition(x, y))
+}
+
+// ObserveInput has fn see the input that comes to the element or to an
+// element inside it, without taking it, as an ancestor listening to the
+// keydown events that bubble up to it from the focus: keys pressed and
+// released (with Repeat), text typed and composed, and the edit commands
+// of the menus while the element or one of its descendants has the
+// keyboard focus, and the pointer pressed and released over it. fn runs on
+// the main thread before the element the input goes to gets it (the
+// capture phase of UI Events), the outermost of the elements observing
+// first, with X and Y relative to its own box; the input then goes on as
+// it would without fn, to HandleInput, the text inputs, shortcuts, Tab and
+// the rest, which may move the focus. A frame follows the input fn sees.
+//
+// fn sees what HandleInput would see at the focus, whatever takes it,
+// keys a Shortcut takes and Tab among them, but not the keys the system or
+// the menus take before the window gets them (an edit command of the menus
+// comes instead, InputCommand), the keys a web view takes while it has the
+// focus, nor the input of the popovers, menus and dialogs the element
+// opens, which are not inside it. A key that moved the focus, as Tab,
+// comes up where the focus went, as with UI Events. A disabled element
+// observes nothing.
+//
+// It is for a region that reacts to any input in it, such as a demo that
+// stops playing at the first key pressed in it, or a panel that closes a
+// hint as soon as one of its fields is typed in.
+func (_handle Element) ObserveInput(fn func(ev InputEvent)) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.ObserveInput(fn))
+}
+
 // OnPaste has fn see a paste into a text input, by Cmd+V, Ctrl+V or a
 // Paste menu item, before it is inserted, on the main thread as the paste
 // comes: text is the clipboard's text, empty when it holds none, as with
-// an image, which the app reads from the clipboard itself. fn reports
+// an image, which fn reads with Services.ReadClipboardData. fn reports
 // whether it took the paste; a paste taken changes nothing, its selection
 // and undo history included, as when a web page prevents a paste's
 // default and attaches a large block instead of inserting it. Like
 // ReadOnly, it holds for the input that comes until the next frame.
+//
+// fn runs between frames, where an Element kept from the view is no
+// longer valid, and the input writes what it holds over its bound value,
+// so setting the value from fn is lost. To put text of its own in place
+// of the paste, as a link to an image it attaches, fn keeps the text and
+// the view inserts it with ReplaceText as it is built again, which a
+// paste seen by fn does at once:
+//
+//	svc := c.Services()
+//	in := ui.TextArea(c, &app.draft).OnPaste(func(string) bool {
+//		img := svc.ReadClipboardData(transfer.PNG)
+//		if len(img.Items()) == 0 {
+//			return false // text pastes as usual
+//		}
+//		app.insert = app.attach(img) // "![image](https://…)"
+//		return true
+//	})
+//	if app.insert != "" {
+//		start, end := in.TextSelection()
+//		in.ReplaceText(start, end, app.insert) // a step of undo
+//		app.insert = ""
+//	}
 func (_handle Element) OnPaste(fn func(text string) bool) Element {
 	_node := _handle.node()
 	if _node == nil {
@@ -5005,6 +6930,7 @@ func (_handle Element) OnPaste(fn func(text string) bool) Element {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return wrapElement(_node.OnPaste(fn))
 }
 
@@ -5047,10 +6973,52 @@ func (_handle Element) OnTextKey(fn func(k TextKey) bool) Element {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return wrapElement(_node.OnTextKey(fn))
 }
 
-// Opacity makes the element and its children translucent.
+// OnUnmount has fn run when the element goes: once, on the main thread,
+// after the first frame that no longer builds it, as a Local that is an
+// io.Closer closes, without a type to give a Close. A view stops in fn
+// the work it started, as a streaming request, a ticker or a
+// subscription:
+//
+//	e := ui.Column(c)
+//	cancel := ui.Local(e, "feed", func() context.CancelFunc {
+//		ctx, cancel := context.WithCancel(context.Background())
+//		go read(ctx, url)
+//		return cancel
+//	})
+//	e.OnUnmount(*cancel)
+//
+// Call it as the element is built, after Key: each call replaces the
+// function, and the last one given runs. A frame that does not call it
+// keeps the one given before, and a nil fn takes it away. An element
+// leaving with an exit transition runs fn once its exit ended, and every
+// element as its window closes. fn may change the app's state; ask for
+// the frame that shows it with Window.Invalidate, or Invalidate of the
+// c.Services() the view kept.
+func (_handle Element) OnUnmount(fn func()) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	_node.markStateRead()
+	return wrapElement(_node.OnUnmount(fn))
+}
+
+// Opacity makes the element and its children translucent as one group,
+// as CSS's opacity does: what they paint is composited first and then
+// faded, so that children overlapping one another, or the element's
+// background under them, never show through each other. Where nothing
+// they paint overlaps, they paint faded each on its own, which looks the
+// same and costs nothing more; otherwise they render into a layer of the
+// GPU first, in which text is smoothed in grayscale, as in Cache's. A web
+// view or a material reading its backdrop inside the element shows
+// through no layer: there each thing fades on its own. Disabled's dimming
+// fades each thing on its own too.
 func (_handle Element) Opacity(o float32) Element {
 	_node := _handle.node()
 	if _node == nil {
@@ -5059,6 +7027,30 @@ func (_handle Element) Opacity(o float32) Element {
 	_ctx := _node.c
 	_ = _ctx
 	return wrapElement(_node.Opacity(o))
+}
+
+// Orientation tells assistive technology which way the element runs, as
+// ARIA's aria-orientation: Vertical for a slider, separator, splitter,
+// toolbar, tab list or menu of your own going up and down, which screen
+// readers then read as vertical, Horizontal for one going across. It only tells it: the view lays the element out and
+// handles its keys itself (FocusGroup). A slider or a separator told
+// neither runs across, a separator taller than wide up and down; other
+// elements have no orientation. A SliderBase going up says so itself
+// (Vertical).
+//
+//	ui.Box(c).Size(4, 200).Draw(drawTrack).
+//		Role(ui.RoleSlider).Label("Volume").Range(0, 100, app.volume).
+//		Focusable().Orientation(ui.Vertical)
+//
+// Any other value, as Horizontal|Vertical, takes it back.
+func (_handle Element) Orientation(o Orientation) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.Orientation(o))
 }
 
 // OverlayShortcut reports whether the key with exactly the modifiers mods
@@ -5093,6 +7085,17 @@ func (_handle Element) Padding(v ...float32) Element {
 	return wrapElement(_node.Padding(v...))
 }
 
+// PaddingBottom sets only the bottom padding.
+func (_handle Element) PaddingBottom(v float32) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.PaddingBottom(v))
+}
+
 func (_handle Element) PaddingEnd(v float32) Element {
 	_node := _handle.node()
 	if _node == nil {
@@ -5101,6 +7104,28 @@ func (_handle Element) PaddingEnd(v float32) Element {
 	_ctx := _node.c
 	_ = _ctx
 	return wrapElement(_node.PaddingEnd(v))
+}
+
+// PaddingLeft sets only the padding on the physical left edge.
+func (_handle Element) PaddingLeft(v float32) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.PaddingLeft(v))
+}
+
+// PaddingRight sets only the padding on the physical right edge.
+func (_handle Element) PaddingRight(v float32) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.PaddingRight(v))
 }
 
 // PaddingStart sets the padding on the side lines start: the left, or
@@ -5114,6 +7139,17 @@ func (_handle Element) PaddingStart(v float32) Element {
 	_ctx := _node.c
 	_ = _ctx
 	return wrapElement(_node.PaddingStart(v))
+}
+
+// PaddingTop sets only the top padding.
+func (_handle Element) PaddingTop(v float32) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.PaddingTop(v))
 }
 
 // PaddingX sets the left and right padding.
@@ -5160,6 +7196,7 @@ func (_handle Element) Password() Element {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return wrapElement(_node.Password())
 }
 
@@ -5185,6 +7222,7 @@ func (_handle Element) Placeholder(s string) Element {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return wrapElement(_node.Placeholder(s))
 }
 
@@ -5198,12 +7236,14 @@ func (_handle Element) PlaceholderColor(color Color) Element {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return wrapElement(_node.PlaceholderColor(color))
 }
 
 // PointerPosition returns the pointer's position relative to the
 // element's box and whether it is over the element. Elements asking for it
-// get a frame whenever the pointer moves over them.
+// get a frame whenever the pointer moves over them. The build that reads
+// the last moves of a press on the element sees where the pointer let go.
 func (_handle Element) PointerPosition() (float32, float32, bool) {
 	_node := _handle.node()
 	if _node == nil {
@@ -5211,6 +7251,7 @@ func (_handle Element) PointerPosition() (float32, float32, bool) {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.PointerPosition()
 }
 
@@ -5237,31 +7278,40 @@ func (_handle Element) PointerPosition() (float32, float32, bool) {
 //	})
 //
 // The menu takes the focus as it opens and gives it back as it closes, to
-// the element that had it. Up and Down move among its items, past those
-// disabled, as do Home, End and typing the first letters of an item;
-// Right opens a submenu and Left closes it, the other way round right to
-// left (Direction); Enter and Space choose an item, Escape closes the
-// submenu on top, and a press outside the menu closes it. It shows below
-// and after where it opened, and on the other side where the window has
-// no room. Assistive technology sees a menu of items, check box items and
-// radio items, as the system's.
+// the element that had it. Up and Down move among its items, as do Home,
+// End and typing the first letters of an item: past those disabled, as
+// macOS's and Linux's menus do, and onto them on Windows, as its menus do.
+// A disabled item shows its Tooltip as the pointer rests on it, and
+// choosing it does nothing. Right opens a submenu and Left closes it, the
+// other way round right to left (Direction); Enter and Space choose an
+// item, Escape closes the submenu on top, and a press outside the menu
+// closes it. It shows below and after where it opened, and on the other
+// side where the window has no room. Assistive technology sees a menu of
+// items, check box items and radio items, as the system's. ContextMenuBase
+// is such a menu without a look, for items of a layout of one's own.
 //
 // PopoverMenuButton draws the menu of a menu button so.
-func (_handle Element) PopoverMenu(build func(m *Menu)) Element {
+//
+// Its options style the panel of the menu and of its submenus, and the
+// rows of their items, as a menu button's (PopoverMenuOptions): a context
+// menu that unfolds from where it opened, as the app's drawn menu buttons
+// do.
+func (_handle Element) PopoverMenu(build func(m *Menu), options ...PopoverMenuOptions) Element {
 	_node := _handle.node()
 	if _node == nil {
 		return Element{}
 	}
 	_ctx := _node.c
 	_ = _ctx
-	return wrapElement(_node.PopoverMenu(build))
+	_node.markStateRead()
+	return wrapElement(_node.PopoverMenu(build, options...))
 }
 
 // PopoverMenuButton makes the element a menu button, as Menu does, whose
 // menu MyGo draws in the window with the theme's look, as PopoverMenu
 // draws a context menu, rather than the system showing one of its own. It
 // opens below the element, or above it where the window has no room, as
-// the pointer goes down on it, and for Enter, Space or Down while it has
+// the pointer goes down on it, and for Enter, Space, Up or Down while it has
 // the focus, which it takes. build fills it with the items Menu's
 // function takes, and the item chosen reports Chosen as there:
 //
@@ -5281,19 +7331,107 @@ func (_handle Element) PopoverMenu(build func(m *Menu)) Element {
 // it too. Opened by the keyboard, it starts on its first item. Assistive
 // technology sees a menu button, expanded while its menu shows, and the
 // menu as PopoverMenu's. The function PopoverMenuButton is a button with
-// such a menu, as MenuButton is one with a menu of the system's.
-func (_handle Element) PopoverMenuButton(build func(m *Menu)) Element {
+// such a menu, as MenuButton is one with a menu of the system's, and
+// MenuBase a menu button without a look.
+//
+// Its options place the menu elsewhere along the button, let the app open
+// and close it, and style its panel (PopoverMenuButtonOptions): the menu
+// of a toolbar's button at the window's end lines up with the button's
+// end, and closes from an event of the app's:
+//
+//	more.PopoverMenuButton(build, ui.PopoverMenuButtonOptions{
+//		At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd, Open: &app.moreOpen,
+//	})
+func (_handle Element) PopoverMenuButton(build func(m *Menu), options ...PopoverMenuButtonOptions) Element {
 	_node := _handle.node()
 	if _node == nil {
 		return Element{}
 	}
 	_ctx := _node.c
 	_ = _ctx
-	return wrapElement(_node.PopoverMenuButton(build))
+	_node.markStateRead()
+	return wrapElement(_node.PopoverMenuButton(build, options...))
 }
 
-// Pressed reports whether the element is being pressed with the pointer,
-// unless it is disabled.
+// PositionInSet tells assistive technology which item of its set the
+// element is, pos from 1, and how many items the set has, size, as ARIA's
+// aria-posinset and aria-setsize: for an item of a list, list box, tree,
+// menu or tab list of your own whose set is not what is built around it,
+// as one built only where it shows, or a tree laid out flat in one
+// column (with Level), so that screen readers read "3 of 50". Either at
+// 0 or less is not given: the place the element's widget gives it, if
+// any, stands.
+//
+//	for i := app.first; i < app.last; i++ { // only those in view
+//		ui.Row(c).Role(ui.RoleOption).PositionInSet(i+1, len(app.results)).
+//			Children(func() { ui.Text(c, app.results[i]) })
+//	}
+//
+// It wins over the place a ComboboxBase, SelectBase, MenuBase, Tree or
+// GridView gives its items, which counts those it builds, as for a
+// combobox showing the first 50 of 1,000 results. A List's rows keep
+// theirs, which say which of all its rows they are, built or not, and
+// place the rows of its table on macOS and Windows; a row or a cell of a
+// grid of your own says its place with RowIndex and ColumnIndex.
+func (_handle Element) PositionInSet(pos int, size int) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.PositionInSet(pos, size))
+}
+
+// PreserveSpaces keeps the spaces the element's text ends its lines with,
+// and a text of only spaces, with their advance, as CSS's white-space:
+// break-spaces does: a gap made of spaces between two texts in a row, or
+// the padding a monospaced column is aligned with. Without it spaces
+// ending a line take no room, as with white-space: normal.
+func (_handle Element) PreserveSpaces() Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.PreserveSpaces())
+}
+
+// PressCanceled reports whether the press of the element ended since the
+// last frame without the pointer letting go, as Pointer Events'
+// pointercancel: the system took it (a browser turning a touch into the
+// page's scrolling, the window losing the mouse capture or the pointer's
+// grab, a menu taking the release), or the window lost the keyboard. Such
+// a press clicks nothing (Clicked) and ends no drag (DragEnded), and
+// Pressed turns false: undo what the press began, as a preview a drag
+// showed, rather than commit it.
+//
+//	dx, _, held := handle.Dragged()
+//	switch {
+//	case held:
+//		app.preview += dx
+//	case handle.PressCanceled():
+//		app.preview = 0
+//	case app.preview != 0:
+//		app.width, app.preview = app.width+app.preview, 0
+//	}
+func (_handle Element) PressCanceled() bool {
+	_node := _handle.node()
+	if _node == nil {
+		return false
+	}
+	_ctx := _node.c
+	_ = _ctx
+	_node.markStateRead()
+	return _node.PressCanceled()
+}
+
+// Pressed reports whether the element is being pressed with the pointer's
+// primary button, or, focused, held down with Space, which clicks it as
+// it goes up, unless it is disabled. A press of another button, as a
+// right-click's, is no press here, as CSS's :active and drags on the web
+// have it: PressedButton tells which button presses the element.
 func (_handle Element) Pressed() bool {
 	_node := _handle.node()
 	if _node == nil {
@@ -5301,7 +7439,40 @@ func (_handle Element) Pressed() bool {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.Pressed()
+}
+
+// PressedButton returns the button of the pointer pressing the element, 0
+// for the primary, 1 the secondary and 2 the middle, while the press
+// lasts, wherever the pointer goes, as Dragged; ok is false while nothing
+// presses it, or it is disabled. Pressed, Dragged, DragVelocity and
+// DragEnded follow the primary button alone; an element that pans with
+// the middle button, as a canvas, reads the button here and where the
+// pointer goes with PointerPosition.
+func (_handle Element) PressedButton() (int, bool) {
+	_node := _handle.node()
+	if _node == nil {
+		return 0, false
+	}
+	_ctx := _node.c
+	_ = _ctx
+	_node.markStateRead()
+	return _node.PressedButton()
+}
+
+// PressedInside reports whether the pointer went down since the last
+// frame on the element, inside it, or in a popover attached to it, as
+// PressedOutside reports one outside. Unlike Pressed and Clicked, the
+// element does not take the pointer.
+func (_handle Element) PressedInside() bool {
+	_node := _handle.node()
+	if _node == nil {
+		return false
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return _node.PressedInside()
 }
 
 // PressedOutside reports whether the pointer went down since the last
@@ -5320,7 +7491,96 @@ func (_handle Element) PressedOutside() bool {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.PressedOutside()
+}
+
+// PressedPointer returns the device pressing the element and how hard it
+// presses, from 0 to 1, as of the press's last move, while the press
+// lasts, as PressedButton; ok is false while nothing presses it, or it is
+// disabled. As InputEvent.Pressure, a device that tells no pressure, as a
+// mouse, presses 0.5. A signature pad widens its stroke with a pen's
+// pressure, and goes by the pointer's speed for a mouse. Elements asking
+// for it get a frame whenever the pointer moves or the pressure changes.
+func (_handle Element) PressedPointer() (PointerType, float32, bool) {
+	_node := _handle.node()
+	if _node == nil {
+		return *new(PointerType), 0, false
+	}
+	_ctx := _node.c
+	_ = _ctx
+	_node.markStateRead()
+	return _node.PressedPointer()
+}
+
+// Pretty keeps the last line of each paragraph of the element's text from
+// holding a single word, as CSS's text-wrap: pretty does at least: the
+// line before gives it a word, and the lines before stay as they are. A
+// paragraph of body text then ends on more than one word, at no cost to
+// the rest of its lines; Balance balances them all instead.
+func (_handle Element) Pretty() Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.Pretty())
+}
+
+// PullToRefresh lets a finger pull a scroll container's content past its top
+// to refresh it, as with iOS's UIRefreshControl and Android's swipe to
+// refresh, each drawn as on its system: an indicator shows, spinning while
+// s.Refreshing. It reports whether the finger just asked to refresh: fetch
+// what's new, and set s.Refreshing to false.
+//
+//	list := ui.Scroll(c).Fill()
+//	if list.PullToRefresh(&app.refresh) {
+//		go func() {
+//			items := fetch()
+//			win.Update(func() { app.items, app.refresh.Refreshing = items, false })
+//		}()
+//	}
+func (_handle Element) PullToRefresh(s *RefreshState) bool {
+	_node := _handle.node()
+	if _node == nil {
+		return false
+	}
+	_ctx := _node.c
+	_ = _ctx
+	_node.markStateRead()
+	return _node.PullToRefresh(s)
+}
+
+// Query binds *q to the text being typed in a TokenField's input, for an
+// app that looks up suggestions as the user types, as a mail's recipients
+// in an address book. The field writes the text to *q as Query is called,
+// after its constructor took what was typed; what an input method is
+// composing comes as it is committed, as in a text input's value. Adding
+// a token clears it. Changed, asked after Query, also reports a change of
+// the text, for the app to look up after a pause in typing, and the app
+// passes what it found as the suggestions of a later build. The app
+// matches them itself: the field shows them as given, in their order,
+// leaving out only those already tokens, rather than those containing
+// the text, so that a lookup folding accents finds Émile for "emile".
+// Writing *q sets the input's text, as setting a text input's value does,
+// without a change to report. With Query, assistive technology sees a
+// combo box whose suggestions complete what was typed, even while there
+// are none to show. Elements other than a TokenField ignore it.
+//
+//	to := ui.TokenField(c, &app.to, app.found).Label("To").Query(&app.query)
+//	if to.Changed() {
+//		app.typedAt = c.Now() // look up once typing pauses
+//	}
+func (_handle Element) Query(q *string) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	_node.markStateRead()
+	return wrapElement(_node.Query(q))
 }
 
 // RadialGradient fills the element with a radial gradient, its colors
@@ -5368,6 +7628,17 @@ func (_handle Element) Range(lo float64, hi float64, value float64) Element {
 // change it: the text can still be selected and copied, from the keyboard
 // too, as it takes the focus, without a caret; assistive technology reads
 // it as read-only.
+//
+// On an element of your own that MyGo does not edit or operate, a widget
+// that draws its value and handles its keys itself, it only tells
+// assistive technology that the element is read-only, as ARIA's
+// aria-readonly, and takes set-value, increment and decrement from it:
+// for a text box
+// (RoleTextField), combo box, check box, switch, slider, stepper, radio
+// group, list box, grid or tree grid, and for the cells and headers
+// (RoleCell, RoleColumnHeader, RoleRowHeader) of a grid or a tree grid,
+// not of a table. Other roles, and MyGo's own controls but for the text
+// inputs and text areas it is meant for, ignore it.
 func (_handle Element) ReadOnly(on bool) Element {
 	_node := _handle.node()
 	if _node == nil {
@@ -5375,7 +7646,45 @@ func (_handle Element) ReadOnly(on bool) Element {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return wrapElement(_node.ReadOnly(on))
+}
+
+// ReplaceText replaces the runes of a text input from start to end with s,
+// as an edit, a step of undo of its own: Undo brings back the text the
+// user had, and Redo s again. A command that writes a message replaces all
+// of it, from 0 to math.MaxInt; a completion, the word before the caret.
+// The offsets are kept within the text, as SetTextSelection's, and what was
+// typed in this frame is applied first. Setting the bound value instead
+// takes the new text into the last step, which suits a reformat of what
+// the user typed, not a text that replaces it (see TextInput). As a paste
+// does, it puts the caret after s, and a single-line input takes line
+// breaks as spaces; MaxLength does not cut it, as it does not cut a value
+// the app sets. Changed reports it. It does nothing when the runes are s
+// already.
+func (_handle Element) ReplaceText(start int, end int, s string) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	_node.markStateRead()
+	return wrapElement(_node.ReplaceText(start, end, s))
+}
+
+// ReturnKey sets what the return key of an on-screen keyboard says, for a
+// single-line input. It submits the input as Enter does; ReturnNext moves
+// the focus on as well.
+func (_handle Element) ReturnKey(k ReturnKeyType) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	_node.markStateRead()
+	return wrapElement(_node.ReturnKey(k))
 }
 
 // Reverse lays the children out in the other direction: a Row from right
@@ -5411,6 +7720,7 @@ func (_handle Element) MiddleClicked() bool {
 	_ctx := _node.c
 	_ = _ctx
 	_ctx.rt.applyInputs()
+	_node.markStateRead()
 	return _node.MiddleClicked()
 }
 
@@ -5423,6 +7733,7 @@ func (_handle Element) RightClicked() bool {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	_ctx.rt.applyInputs()
 	return _node.RightClicked()
 }
@@ -5447,6 +7758,21 @@ func (_handle Element) Role(r Role) Element {
 	_ctx := _node.c
 	_ = _ctx
 	return wrapElement(_node.Role(r))
+}
+
+// RoleDescription tells assistive technology what to call the element's
+// role, in place of its own, as ARIA's aria-roledescription: "carousel"
+// for a group of slides, and "slide" for each. Screen readers read it
+// where they would read the role, so give it in the user's language, and
+// keep the role, which says how to use the element. "" reads the role.
+func (_handle Element) RoleDescription(s string) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.RoleDescription(s))
 }
 
 // Rotate rotates an element clockwise around its transform origin, which
@@ -5508,10 +7834,60 @@ func (_handle Element) Row() Element {
 	return wrapElement(_node.Row())
 }
 
+// RowClicked reports, while a row of a List or a Table builds, that the
+// row was clicked since the last frame with the pointer over the element:
+// a row's content acts on a click this way and leaves the click to the
+// row, which goes on choosing, where Clicked would take it, so that the
+// row's ListState.Label names what takes the click, for typing its first
+// letters, screen readers and Tester.Click alike. It reports each click of
+// the primary button without modifiers, on the row chosen too, and not the
+// keys that move the choice, nor a Shift- or Cmd-click extending it. A
+// double click reports its first click here and its second with
+// RowDoubleClicked, as on the systems' own lists. Assistive technology
+// pressing the row, without the pointer, reports it to the first element
+// asking. In a list that does not choose its rows, asking makes the row
+// take the click. Outside the rows of a List or a Table it reports
+// nothing, which a Tester makes a panic and an app logs once: Clicked is
+// the element's own click there.
+//
+//	ui.List(c, &app.files, len(app.names), func(i int) {
+//		if ui.Text(c, app.names[i]).Padding(6, 12).FillWidth().RowClicked() {
+//			app.open(i)
+//		}
+//	})
+func (_handle Element) RowClicked() bool {
+	_node := _handle.node()
+	if _node == nil {
+		return false
+	}
+	_ctx := _node.c
+	_ = _ctx
+	_node.markStateRead()
+	return _node.RowClicked()
+}
+
+// RowCount tells assistive technology how many rows a table, grid or tree
+// grid of your own has, built or not, header rows included, as ARIA's
+// aria-rowcount: one that builds only the rows in view says how many it
+// has, which screen readers read with the rows' RowIndex, as "row 4,121
+// of 10,000". The rows of a List and a Table say which of all they are
+// themselves.
+func (_handle Element) RowCount(n int) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.RowCount(n))
+}
+
 // RowDoubleClicked reports, while a row of a List or a Table builds, that
 // the row was double-clicked since the last frame with the pointer over the
 // element: a cell sees its row's double click this way and leaves the click
-// to the row, which chooses, where DoubleClicked would take it.
+// to the row, which chooses, where DoubleClicked would take it. Outside
+// the rows of a List or a Table it reports nothing, which a Tester makes a
+// panic and an app logs once.
 //
 //	ui.Table(c, &app.list, cols, len(app.rows), func(row, col int) {
 //		cell := ui.Box(c).FillWidth().Children(func() { ui.Text(c, app.rows[row][col]) })
@@ -5526,11 +7902,29 @@ func (_handle Element) RowDoubleClicked() bool {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.RowDoubleClicked()
 }
 
+// RowIndex tells assistive technology the place of a row, or of a cell,
+// among all the rows of its table, grid or tree grid, from 1 for the
+// first, header rows included, as ARIA's aria-rowindex: for one that
+// builds only the rows in view, with its RowCount. A cell takes its row's.
+func (_handle Element) RowIndex(i int) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.RowIndex(i))
+}
+
 // RowSpan makes the element span n rows of its grid, or, for a negative n,
-// every row from its start to the last the grid sets.
+// every row from its start to the last the grid sets. A cell of a table
+// or a grid tells assistive technology it covers them, as ARIA's
+// aria-rowspan: the cells of the rows below it then say their columns
+// with ColumnIndex where they follow it.
 func (_handle Element) RowSpan(n int) Element {
 	_node := _handle.node()
 	if _node == nil {
@@ -5607,17 +8001,61 @@ func (_handle Element) Scale(x float32, y float32) Element {
 
 // ScrollIntoView scrolls the containers around the element as little as
 // shows it, once the frame is laid out: an element added in this frame
-// comes into view with it. Call it in the frame it should come into view,
-// as when it is added or chosen: in every frame, it would keep the user
-// from scrolling it away.
-func (_handle Element) ScrollIntoView() Element {
+// comes into view with it, and one with the keyboard focus with room for
+// its focus ring. Call it in the frame it should come into view, as when
+// it is added or chosen: in every frame, it would keep the user from
+// scrolling it away.
+//
+// Its options line the element up elsewhere in the containers, or glide
+// there, as the web's scrollIntoView options do: the current match of a
+// search, centered smoothly.
+//
+//	if app.matchMoved {
+//		hit.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollCenter, Animation: &ui.Smooth})
+//	}
+func (_handle Element) ScrollIntoView(options ...ScrollIntoViewOptions) Element {
 	_node := _handle.node()
 	if _node == nil {
 		return Element{}
 	}
 	_ctx := _node.c
 	_ = _ctx
-	return wrapElement(_node.ScrollIntoView())
+	return wrapElement(_node.ScrollIntoView(options...))
+}
+
+// ScrollSnap makes the scroll container (Scroll, ScrollHorizontal,
+// ScrollBoth, List) come to rest at the places the elements in it mark
+// with SnapAlign, as CSS's scroll-snap-type does, on the axes it scrolls:
+//
+//   - a touchpad, its momentum after a fling, and a finger on a
+//     touchscreen glide on to the nearest once they have settled, and so
+//     does a thumb of a scroll bar once it is let go;
+//   - a notch of a wheel, the arrow keys, Page Up and Page Down, Home and
+//     End and a press on a scroll bar's track go to the next place that
+//     way, past where it was, as far as they scroll.
+//
+// A place lines an element up with the container's content box, inside
+// its padding, so that the first of a strip of cards rests where it
+// starts. An element larger than the view rests anywhere it fills the
+// view. Resting at an element, the container stays at it as the layout
+// moves it, as when the window resizes, and an element of one coming into
+// view (ScrollIntoView, the focus) lines it up. Where the app scrolls the
+// container, with its ScrollState, ScrollTo or a List's ListState, it
+// stays. While the desktop asks for less motion, it rests at once.
+//
+//	ui.ScrollHorizontal(c).ScrollSnap(ui.SnapMandatory).Padding(16).Gap(12).Children(func() {
+//		for _, card := range app.cards {
+//			cardView(c, card).SnapAlign(ui.Start)
+//		}
+//	})
+func (_handle Element) ScrollSnap(s Snap) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.ScrollSnap(s))
 }
 
 // ScrollWith moves the element's content sideways as far as scroller, a
@@ -5631,6 +8069,24 @@ func (_handle Element) ScrollWith(scroller Element) Element {
 	_ctx := _node.c
 	_ = _ctx
 	return wrapElement(_node.ScrollWith(scroller.nodeFor(_ctx.rt)))
+}
+
+// ScrollbarAxes controls the horizontal and vertical indicators and their
+// pointer hit targets independently. Both are enabled by default, showing
+// while the container overflows and is hovered, or as KeepScrollbars says.
+// Hiding the axis being dragged ends that drag. Wheel, TrackScroll, keyboard
+// focus and accessibility still scroll both axes.
+// Scrollbars(false) hides both regardless of call order; Scrollbars(true)
+// preserves the axis settings. It applies where Scrollbars does and is not
+// inherited. Omitting it in the next build enables both axes again.
+func (_handle Element) ScrollbarAxes(horizontal bool, vertical bool) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.ScrollbarAxes(horizontal, vertical))
 }
 
 // ScrollbarInsets moves a scroll container's scroll bars in from its
@@ -5652,11 +8108,37 @@ func (_handle Element) ScrollbarInsets(v ...float32) Element {
 	return wrapElement(_node.ScrollbarInsets(v...))
 }
 
+// ScrollbarStyle styles this scroll container's scroll bars, as a theme's
+// ScrollbarStyle does every scroll bar: their track and thumb colors, the
+// widths of their bars and thumbs, their corners and shortest thumb. Its
+// zero fields follow the theme's, so leaving it out draws as the theme
+// does; it applies to Scroll, ScrollHorizontal, ScrollBoth, List and Table,
+// and is not inherited.
+//
+//	// As VS Code's editor: a 14 DIP square thumb in a 14 DIP bar, flush
+//	// with its ends.
+//	ui.Scroll(c).ScrollbarStyle(ui.ScrollbarStyle{
+//		TrackWidth: 14, ThumbWidth: 14, Square: true, Flush: true, MinLength: 20,
+//		Thumb: ui.RGBA(121, 121, 121, 0.4),
+//		Hover: ui.RGBA(100, 100, 100, 0.7),
+//		Active: ui.RGBA(191, 191, 191, 0.4),
+//	})
+func (_handle Element) ScrollbarStyle(s ScrollbarStyle) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.ScrollbarStyle(s))
+}
+
 // Scrollbars controls the overlay indicators and their pointer hit targets on
 // this scroll container. They show on hover by default. With false, scrolling
 // by wheel, TrackScroll, keyboard focus and accessibility remains available.
-// It applies to Scroll, ScrollHorizontal, ScrollBoth and List, not the internal
-// indicators of custom controls such as a code editor, and is not inherited.
+// It applies to Scroll, ScrollHorizontal, ScrollBoth, List and Table, not the
+// internal indicators of custom controls such as a code editor (whose State
+// has NoScrollbars), and is not inherited.
 func (_handle Element) Scrollbars(visible bool) Element {
 	_node := _handle.node()
 	if _node == nil {
@@ -5667,9 +8149,26 @@ func (_handle Element) Scrollbars(visible bool) Element {
 	return wrapElement(_node.Scrollbars(visible))
 }
 
+// Search makes a text input one for searching, in the frames that call
+// it, as ARIA's searchbox and HTML's <input type=search>: assistive
+// technology reads it as a search field, as it reads a SearchField's
+// input, while the view draws it as it likes, with an icon and a clear
+// button of its own, and handles its keys. Name it with Label.
+//
+//	ui.TextInput(c, &app.query).Placeholder("Search").Label("Search mail").Search()
+func (_handle Element) Search() Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.Search())
+}
+
 // Selectable lets the user select and copy text by dragging, double-clicking
-// a word, triple-clicking a line, or using Shift with the arrows. Its context
-// menu has Copy and Select All; Cmd+C copies the selection.
+// a word, triple-clicking a paragraph, or using Shift with the arrows. Its
+// context menu has Copy and Select All; Cmd+C copies the selection.
 //
 // On a container, its Text and RichText descendants share one selection.
 // Copy joins their selected text with newlines, in the order they were built.
@@ -5711,7 +8210,30 @@ func (_handle Element) SelectedTexts() []SelectedText {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.SelectedTexts()
+}
+
+// Selecting reports whether the pointer is selecting text of a Selectable
+// container, or of a Selectable paragraph alone: pressed on its text and
+// held down, until it lets go. Unlike Pressed, it leaves the element as
+// it is, and its text selectable: once it turns false, the selection is
+// the one the user made, as an app that offers what to do with the
+// selection shows it as the button goes up.
+//
+//	sel := text.SelectedTexts()
+//	if len(sel) > 0 && !text.Selecting() {
+//		// a button beside the selection
+//	}
+func (_handle Element) Selecting() bool {
+	_node := _handle.node()
+	if _node == nil {
+		return false
+	}
+	_ctx := _node.c
+	_ = _ctx
+	_node.markStateRead()
+	return _node.Selecting()
 }
 
 // SelectionColor sets the highlight of selected text in the element and
@@ -5737,6 +8259,7 @@ func (_handle Element) SetChanged() Element {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return wrapElement(_node.SetChanged())
 }
 
@@ -5750,6 +8273,7 @@ func (_handle Element) SetTextSelection(start int, end int) Element {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return wrapElement(_node.SetTextSelection(start, end))
 }
 
@@ -5763,6 +8287,7 @@ func (_handle Element) Settled(key any) bool {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.Settled(key)
 }
 
@@ -5789,6 +8314,7 @@ func (_handle Element) Shortcut(mods Modifiers, key Key) bool {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	_ctx.rt.applyInputs()
 	return _node.Shortcut(mods, key)
 }
@@ -5840,6 +8366,153 @@ func (_handle Element) Skew(x float32, y float32) Element {
 	return wrapElement(_node.Skew(x, y))
 }
 
+// SnapAlign marks a place where the nearest scroll container around the
+// element rests, if it snaps (ScrollSnap): where the element's start,
+// center or end, as a is Start, Center or End, lines up with the
+// container's, on both axes, as CSS's scroll-snap-align. Start is the left
+// of what scrolls sideways, its right right to left (Direction), and the
+// top of what scrolls vertically.
+func (_handle Element) SnapAlign(a Align) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.SnapAlign(a))
+}
+
+// SnapAlignX marks a place as SnapAlign does, sideways only: a container
+// that scrolls both ways rests anywhere vertically.
+func (_handle Element) SnapAlignX(a Align) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.SnapAlignX(a))
+}
+
+// SnapAlignY marks a place as SnapAlign does, vertically only.
+func (_handle Element) SnapAlignY(a Align) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.SnapAlignY(a))
+}
+
+// Sort tells assistive technology the order a table's rows are sorted in
+// by the column whose header the element is (RoleColumnHeader), as ARIA's
+// aria-sort: for a sortable table of your own, whose headers show it.
+// Table's headers tell it from ListState.Sort and SortBy.
+func (_handle Element) Sort(dir SortDirection) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.Sort(dir))
+}
+
+// SplitGap spaces the two panes of a Split apart by v DIPs without drawing
+// the 1 DIP divider line between them, as two cards side by side or panes
+// that draw their own edges: SplitGap(0) puts them flush with no line, and
+// a positive v leaves that room between them, where the resize handle sits.
+//
+//	ui.Split(c, &app.sidebar, app.files, app.editor).SplitGap(8).Fill()
+func (_handle Element) SplitGap(v float32) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	_node.markStateRead()
+	return wrapElement(_node.SplitGap(v))
+}
+
+// SplitLimits gives the panes of a Split a minimum and a maximum size, in
+// DIPs whichever the split's unit: the divider stops where a pane would
+// leave its limits, as it stops 40 DIPs from either edge, both as the user
+// drags it and as the arrows move it, and the panes keep within them as
+// the room changes. Where the limits can't all hold, or don't fill the
+// room:
+//
+//   - a pane's minimum wins over its maximum;
+//   - when the room is smaller than both minimums together, both panes
+//     keep them and overflow the end of the split, which the window, or
+//     a Clip around it, cuts: give the window a minimum size that holds
+//     them;
+//   - when the room is larger than both maximums together, both panes
+//     keep them and the rest of the room, after the second, stays empty.
+//
+// A size outside the limits is kept, and shown within them, until the
+// user moves the divider. As with SplitReset, the input applies the limits
+// of the build before, and the layout those of this build.
+//
+//	// A side panel between 280 and 480 DIPs wide, after a chat no
+//	// narrower than 360.
+//	ui.Split(c, &app.chatWidth, app.chat, app.panel).SplitLimits(ui.SplitLimits{
+//		FirstMin: 360, SecondMin: 280, SecondMax: 480,
+//	})
+func (_handle Element) SplitLimits(l SplitLimits) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	_node.markStateRead()
+	return wrapElement(_node.SplitLimits(l))
+}
+
+// SplitReset makes a double click on the divider of a Split put the first
+// pane at v, or the second with SplitSecond, in the split's own unit: DIPs
+// for Split and SplitVertical, a percentage for SplitPercent and
+// SplitVerticalPercent. A split without it keeps its size on a double
+// click. The value is kept even when the window is too small to show it,
+// so the pane takes it back when there is room again.
+//
+//	ui.Split(c, &app.sidebar, app.files, app.editor).SplitReset(220)
+func (_handle Element) SplitReset(v float32) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	_node.markStateRead()
+	return wrapElement(_node.SplitReset(v))
+}
+
+// SplitSecond makes *size of a Split the size of its second pane rather
+// than its first's, the pane on the right of Split (on the left right to
+// left) and at the bottom of SplitVertical, as a chat's list of members or
+// an inspector at the end of a window, or a terminal under an editor: the
+// first pane then takes the rest of the room. The divider, its arrows and
+// the 40 DIPs it keeps from either edge stay as they are; with less room,
+// the first pane gives way down to its 40 DIPs, then the second, keeping
+// *size for when there is room again. SplitReset puts the second pane at
+// its value. Of SplitPercent and SplitVerticalPercent, *p is the second
+// pane's percentage of the room.
+//
+//	ui.Split(c, &app.membersWidth, app.chat, app.members).SplitSecond().Fill()
+func (_handle Element) SplitSecond() Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	_node.markStateRead()
+	return wrapElement(_node.SplitSecond())
+}
+
 // Spring returns a value following target with a spring, as AnimateTo
 // does with Animation{Spring: options}: Smooth's spring without options.
 func (_handle Element) Spring(key any, target float32, options ...SpringOptions) float32 {
@@ -5849,6 +8522,7 @@ func (_handle Element) Spring(key any, target float32, options ...SpringOptions)
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.Spring(key, target, options...)
 }
 
@@ -5889,7 +8563,50 @@ func (_handle Element) Step(step float64) Element {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return wrapElement(_node.Step(step))
+}
+
+// Sticky keeps the element in its parent's flow, where it takes its room,
+// and holds it inside the scroll container around it while its parent is
+// in view, as CSS's position: sticky does: Top, Right, Bottom and Left (or
+// Start and End, and their percentages of the container's size) say how far
+// in from the container's edges, inside its border, it stays. It moves no
+// further than its parent's content box, so the parent leaving the view
+// takes it along, and the next one's comes up in its place: a day's heading
+// at the top of a timeline until the next day pushes it out, or the check
+// box choosing all the rows at the left of a table scrolling sideways.
+//
+//	ui.Scroll(c).Fill().Children(func() {
+//		for _, day := range app.days {
+//			ui.Column(c).Children(func() {
+//				ui.Text(c, day.Title).Bold().Background(t.Surface).Sticky().Top(0)
+//				for _, ev := range day.Events {
+//					eventRow(c, ev)
+//				}
+//			})
+//		}
+//	})
+//
+// Each axis follows the nearest container scrolling that way, or one
+// following another sideways (ScrollWith), or else the window: a heading
+// in a table scrolling sideways in a page scrolling down sticks to the
+// page's top and to the table's start. Where both insets of an axis are
+// set and the container is too small for both, Top wins, and Left, or
+// Right right to left. Without insets, the element stays where the flow
+// puts it. It paints above its siblings, as Absolute elements do, and the
+// pointer, assistive technology and the focus ring find it where it shows;
+// the focus and assistive technology still take it in its place among
+// them. Sticky does nothing to an Absolute element, nor to one inside a
+// text.
+func (_handle Element) Sticky() Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.Sticky())
 }
 
 // Strikethrough strikes text through.
@@ -5926,7 +8643,41 @@ func (_handle Element) Submitted() bool {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.Submitted()
+}
+
+// TabSize puts the tab stops of the element's text every n spaces of its
+// font from the start of each line, as CSS's tab-size: a tab advances
+// to the next of them, as a code block indents with tabs of 2 or 4
+// columns. A space is as wide as the font's, letter spacing included.
+// Without it, or with n at 0, tabs advance as the system's text stack
+// sets them, which differs between systems.
+func (_handle Element) TabSize(n float32) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.TabSize(n))
+}
+
+// TabStop makes the element focusable, and sets whether Tab and Shift+Tab
+// stop at it, as they do at a Focusable element. One that is no tab stop
+// is HTML's tabindex="-1": it takes the focus from a click, from Focus and
+// AutoFocus, and from assistive technology, while Tab passes over it, on
+// to what is inside it and after it: a container that takes the focus to
+// hold its keys, as a card or a dialog's panel, without coming before its
+// own controls.
+func (_handle Element) TabStop(stop bool) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.TabStop(stop))
 }
 
 // TextAlign aligns the lines of text: Start, Center or End.
@@ -5950,6 +8701,7 @@ func (_handle Element) TextAnchorCaret() (int, int) {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.TextAnchorCaret()
 }
 
@@ -5968,7 +8720,11 @@ func (_handle Element) TextBackground(c Color) Element {
 // TextCaret has the element take text from the system's input methods
 // while it has the keyboard focus, with their composition at r, the caret,
 // relative to the element's box: candidate windows show there. Its
-// InputText and Compose events (HandleInput) bring the text.
+// InputText and Compose events (HandleInput) bring the text. A key that
+// types text comes first, as InputKeyDown, and its text after it even when
+// fn took the key: the input method has it, which an Option chord types a
+// character with on macOS (Option+F, ƒ), so an element acting on such a
+// key itself drops the InputText that follows it.
 func (_handle Element) TextCaret(r Rect) Element {
 	_node := _handle.node()
 	if _node == nil {
@@ -5992,16 +8748,6 @@ func (_handle Element) TextColor(c Color) Element {
 
 // ReplaceText replaces runes [from, to) of a text input as an undoable edit,
 // publishing to its bound value or TextBuffer without clearing undo history. (Posse)
-func (_handle Element) ReplaceText(from, to int, s string) Element {
-	_node := _handle.node()
-	if _node == nil {
-		return Element{}
-	}
-	_ctx := _node.c
-	_ = _ctx
-	return wrapElement(_node.ReplaceText(from, to, s))
-}
-
 // TextBlocks folds line ranges of a TextArea into fixed-height blocks in this
 // frame. Blocks must be non-overlapping; overlapping later blocks are ignored. (Posse)
 func (_handle Element) TextBlocks(blocks ...TextBlock) Element {
@@ -6011,6 +8757,7 @@ func (_handle Element) TextBlocks(blocks ...TextBlock) Element {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return wrapElement(_node.TextBlocks(blocks...))
 }
 
@@ -6023,6 +8770,7 @@ func (_handle Element) TextGaps(gaps ...TextGap) Element {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return wrapElement(_node.TextGaps(gaps...))
 }
 
@@ -6040,6 +8788,7 @@ func (_handle Element) TextRanges(ranges ...TextRange) Element {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return wrapElement(_node.TextRanges(ranges...))
 }
 
@@ -6053,7 +8802,47 @@ func (_handle Element) TextSelection() (int, int) {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.TextSelection()
+}
+
+// TextShadow casts a shadow of the element's text, as CSS's text-shadow:
+// the shapes of its glyphs, offset by x and y DIPs, blurred by blur, in c,
+// under the glyphs and their strokes, as a chart's labels over its bars
+// or a caption over a photo take one to stand out. The text of the
+// elements inside takes it too, and theirs where they set one; a
+// transparent c casts none, where those around it cast one. A span's
+// Shadow sets one for its text. The shadow of color glyphs, as emoji, is
+// that of their pixels' shape; underlines and strikethroughs cast none.
+//
+//	ui.Text(c, "Golden hour").TextColor(ui.RGB(255, 255, 255)).TextShadow(0, 1, 4, ui.RGBA(0, 0, 0, 0.6))
+func (_handle Element) TextShadow(x float32, y float32, blur float32, c Color) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.TextShadow(x, y, blur, c))
+}
+
+// TextStroke strokes the outlines of the glyphs of text width DIPs wide
+// in c, under their fill, as CSS's -webkit-text-stroke with paint-order:
+// stroke fill: the half of the stroke outside the glyphs shows around
+// them, a halo of c, as a chart's labels over its bars take one of the
+// background's color to stand out. A text's strokes all go under all
+// its glyphs, so that one glyph's stroke never covers its neighbor; the
+// stroke goes around the edge of the pixels of color glyphs, as emoji.
+// Underlines and strikethroughs are not stroked. A width of 0 strokes
+// nothing, where the elements around it stroke their text.
+func (_handle Element) TextStroke(width float32, c Color) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.TextStroke(width, c))
 }
 
 // Timeline returns the timeline the element keeps under key, playing it
@@ -6071,10 +8860,11 @@ func (_handle Element) TextSelection() (int, int) {
 // valid while the view builds this frame.
 //
 // While the desktop asks for less motion (Preferences.ReduceMotion), a
-// timeline that would play is at once where it would come to rest, but
-// Seek, Progress and Paused still put and hold its playhead, as a drag
-// still moves a Draggable element. DisableAnimations does not change a
-// timeline, which plays on its own, as Keyframes do: jump it with Seek.
+// timeline that would play is at once where it would come to rest, unless
+// o's NonMotion says it moves nothing, but Seek, Progress and Paused still
+// put and hold its playhead, as a drag still moves a Draggable element.
+// DisableAnimations does not change a timeline, which plays on its own,
+// as Keyframes do: jump it with Seek.
 func (_handle Element) Timeline(key any, o TimelineOptions) *Timeline {
 	_node := _handle.node()
 	if _node == nil {
@@ -6082,6 +8872,7 @@ func (_handle Element) Timeline(key any, o TimelineOptions) *Timeline {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.Timeline(key, o)
 }
 
@@ -6125,6 +8916,41 @@ func (_handle Element) TopPercent(p float32) Element {
 	return wrapElement(_node.TopPercent(p))
 }
 
+// Touches returns the fingers on a touchscreen that landed on the element
+// or on an element inside it, every one down and those that lifted or
+// were canceled since the last build, in the order they landed, unless the
+// element is disabled. Each keeps its ID for as long as it touches, so that
+// a view tells them apart and recognizes gestures of its own, as a
+// whiteboard turning the page as four fingers swipe or clearing it as five
+// tap:
+//
+//	for _, t := range canvas.Touches() {
+//		switch t.Phase {
+//		case ui.TouchBegan, ui.TouchMoved:
+//			strokes.Draw(t.ID, t.X, t.Y)
+//		case ui.TouchEnded, ui.TouchCanceled:
+//			strokes.End(t.ID)
+//		}
+//	}
+//
+// The fingers still do what they do without it, which apps that do not ask
+// see alone: a tap clicks, one finger scrolls, two pinch. The window
+// follows its fingers once a view asks: those down before, and lifting
+// later, are not told of. Windows, Linux and browsers report touches;
+// macOS has no touchscreens, and a trackpad's fingers, which are not points
+// on the screen, report none. Elements asking for them get a frame
+// whenever a finger lands, moves or lifts.
+func (_handle Element) Touches() []Touch {
+	_node := _handle.node()
+	if _node == nil {
+		return nil
+	}
+	_ctx := _node.c
+	_ = _ctx
+	_node.markStateRead()
+	return _node.Touches()
+}
+
 // TrackLines keeps in l where the text area lays out its lines.
 func (_handle Element) TrackLines(l *TextLines) Element {
 	_node := _handle.node()
@@ -6133,6 +8959,7 @@ func (_handle Element) TrackLines(l *TextLines) Element {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return wrapElement(_node.TrackLines(l))
 }
 
@@ -6157,11 +8984,13 @@ func (_handle Element) TrackScroll(s *ScrollState) Element {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return wrapElement(_node.TrackScroll(s))
 }
 
-// Transform sets the element's visual transform. Its origin is the center
-// of its border box unless TransformOrigin changes it.
+// Transform sets the element's visual transform, in place of the one it
+// had, TranslatePercent's included. Its origin is the center of its
+// border box unless TransformOrigin changes it.
 func (_handle Element) Transform(t Transform) Element {
 	_node := _handle.node()
 	if _node == nil {
@@ -6199,8 +9028,8 @@ func (_handle Element) TransformOrigin(x float32, y float32) Element {
 //
 // Changes made by resizing the window do not animate. While the desktop
 // asks for less motion (Preferences.ReduceMotion), nothing moves: colors
-// still change smoothly, and an Enter or Exit that fades without
-// collapsing fades in place.
+// still change smoothly, and an Enter or Exit that fades or blurs without
+// collapsing fades and blurs in place.
 func (_handle Element) Transition(t ElementTransition) Element {
 	_node := _handle.node()
 	if _node == nil {
@@ -6221,6 +9050,7 @@ func (_handle Element) Transitioning() bool {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.Transitioning()
 }
 
@@ -6235,6 +9065,97 @@ func (_handle Element) Translate(x float32, y float32) Element {
 	return wrapElement(_node.Translate(x, y))
 }
 
+// TranslatePercent moves the element by x and y percent of its own width
+// and height, as CSS's translate(-50%, -50%) does: of its border box as
+// the frame lays it out, so that it is in place from its first frame and
+// follows its size as it changes. It acts after the element's other
+// transforms, wherever it is called among them, and before its pose
+// (AnimatePose), and adds to a TranslatePercent before it. A callout
+// centered above a point:
+//
+//	ui.Box(c).Absolute().Left(p.X).Top(p.Y).TranslatePercent(-50, -100)
+func (_handle Element) TranslatePercent(x float32, y float32) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.TranslatePercent(x, y))
+}
+
+// TranslateZ moves the element z DIPs toward the viewer after its
+// existing transform, as TranslationZ: follow it with Perspective to see
+// it nearer or farther. A card lifting toward the viewer as it turns over:
+//
+//	card.RotateY(turn).TranslateZ(lift).Perspective(800)
+func (_handle Element) TranslateZ(z float32) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.TranslateZ(z))
+}
+
+// TruncateMiddle puts the ellipsis of text that SingleLine or MaxLines
+// cuts in the middle of its last line rather than at its end, so that it
+// keeps both its start and its end, about as wide each, in the room
+// layout gives it: a list of files shows "src/components/…/picker.go",
+// whose folder and file's name both show. TruncateStart, with it, cuts
+// the start instead.
+func (_handle Element) TruncateMiddle() Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.TruncateMiddle())
+}
+
+// TruncateStart puts the ellipsis of text that SingleLine or MaxLines
+// cuts at the start of its last line rather than at its end, so that it
+// keeps as much of its end as fits the room layout gives it: a list of
+// files shows "…/theme/picker.go", whose file's name and nearest folders
+// show where its start does not matter. With TruncateMiddle too, the
+// start is cut.
+func (_handle Element) TruncateStart() Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.TruncateStart())
+}
+
+// Truncated reports whether the previous frame cut the element's text
+// with an ellipsis, as MaxLines and SingleLine do when it does not fit,
+// or text inside it, as a Button's label: as Bounds, it is false for an
+// element the previous frame lacked. Its full text can show as a
+// tooltip only when it is cut, as the web's title with text-overflow:
+// ellipsis:
+//
+//	t := ui.Text(c, name).MaxLines(1)
+//	if t.Truncated() {
+//		t.Tooltip(name)
+//	}
+//
+// Text that NoWrap lets overflow, or a clip hides, is not cut; nor is a
+// text input's, or a popup's attached to the element.
+func (_handle Element) Truncated() bool {
+	_node := _handle.node()
+	if _node == nil {
+		return false
+	}
+	_ctx := _node.c
+	_ = _ctx
+	_node.markStateRead()
+	return _node.Truncated()
+}
+
 // Underline underlines text.
 func (_handle Element) Underline() Element {
 	_node := _handle.node()
@@ -6244,6 +9165,21 @@ func (_handle Element) Underline() Element {
 	_ctx := _node.c
 	_ = _ctx
 	return wrapElement(_node.Underline())
+}
+
+// UnderlineOffset puts underlines v DIPs below the baseline, measured to
+// their top, or above it when negative, as CSS's text-underline-offset:
+// a link's underline a few pixels lower than the font puts it, clear of
+// the descenders. Underlines skipping the ink of descenders skip it where
+// they then are. The font places them otherwise.
+func (_handle Element) UnderlineOffset(v float32) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.UnderlineOffset(v))
 }
 
 // Unselectable excludes a paragraph or container subtree from a surrounding
@@ -6260,7 +9196,8 @@ func (_handle Element) Unselectable() Element {
 }
 
 // Value sets what assistive technology reads as the element's value, as
-// the choice a button opening a popup shows.
+// the choice a button opening a popup shows, or the text of a range's
+// value beside its number (aria-valuetext), as "3 of 10 steps".
 func (_handle Element) Value(s string) Element {
 	_node := _handle.node()
 	if _node == nil {
@@ -6280,6 +9217,7 @@ func (_handle Element) Velocity(key any) float32 {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.Velocity(key)
 }
 
@@ -6294,6 +9232,7 @@ func (_handle Element) Vertical() Element {
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return wrapElement(_node.Vertical())
 }
 
@@ -6330,6 +9269,22 @@ func (_handle Element) WidthPercent(p float32) Element {
 	return wrapElement(_node.WidthPercent(p))
 }
 
+// WindowDoubleClicked reports a double click on a DragWindow handle,
+// which then no longer maximizes the window: the view does what a double
+// click there means to it, as a sidebar starting something new. The
+// handle still moves the window, which DoubleClicked would stop.
+func (_handle Element) WindowDoubleClicked() bool {
+	_node := _handle.node()
+	if _node == nil {
+		return false
+	}
+	_ctx := _node.c
+	_ = _ctx
+	_node.markStateRead()
+	_ctx.rt.applyInputs()
+	return _node.WindowDoubleClicked()
+}
+
 // WindowToLocal maps a window point into the previous frame's border box.
 // ok is false for singular transforms, which take no pointer input.
 func (_handle Element) WindowToLocal(x float32, y float32) (float32, float32, bool) {
@@ -6339,6 +9294,7 @@ func (_handle Element) WindowToLocal(x float32, y float32) (float32, float32, bo
 	}
 	_ctx := _node.c
 	_ = _ctx
+	_node.markStateRead()
 	return _node.WindowToLocal(x, y)
 }
 
@@ -6365,6 +9321,56 @@ func (_handle Element) WrapReverse() Element {
 	return wrapElement(_node.WrapReverse())
 }
 
+// ZIndex orders the element's painting among its siblings, as CSS's
+// z-index does: those with a higher value paint later, above those with a
+// lower one, whatever their order in the tree, and take the pointer first
+// where they overlap. Siblings with the same value paint as they would
+// without one: those in the flow in the order they were built, then the
+// absolute and sticky ones in theirs. The default is 0; a negative value
+// paints the element under its siblings, still above its parent's
+// background. The copy of an element leaving with its Exit
+// (ElementTransition) keeps the z-index the element had, under its
+// siblings of the same one: a dialog fading out stays above the page.
+//
+// It moves the element with all that is inside it, as one, among its
+// siblings alone: it does not reach past its parent, which still clips it
+// where it clips, nor mix the elements inside it with those of other
+// parents, as if each element with a value other than 0 made a stacking
+// context, as in CSS. Nothing else changes: the layout, the order Tab
+// moves the focus in and what assistive technology reads follow the tree.
+//
+// A stack of overlapping avatars, the first on top:
+//
+//	ui.Row(c).Children(func() {
+//		for i, u := range users {
+//			a := ui.Avatar(c, u.Name, u.Photo).ZIndex(len(users) - i)
+//			if i > 0 {
+//				a.Margin(0, 0, 0, -8)
+//			}
+//		}
+//	})
+//
+// A cell of a grid growing as the pointer is over it, above the cells
+// after it:
+//
+//	cell := ui.Box(c).Size(80, 80)
+//	if cell.Hovered() {
+//		cell.Scale(1.2, 1.2).ZIndex(1)
+//	}
+//
+// The window's content stays under its overlays (Overlay) whatever its
+// z-index, and overlays keep the order they open in; an element inside a
+// text (inline) paints with its text.
+func (_handle Element) ZIndex(z int) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.ZIndex(z))
+}
+
 // Segment creates segment i: a radio button choosing i. Style it from
 // whether i is the one chosen, and give it children.
 func (_handle SegmentedParts) Segment(i int) Element {
@@ -6381,8 +9387,10 @@ func (_handle SegmentedParts) Segment(i int) Element {
 }
 
 // Highlight moves the highlight to the option of value while the popup
-// shows, as a select of your own may do as the user types the option's
-// first letters; Enter then chooses it.
+// shows, unless it is disabled, as a select of your own may do as the
+// user types the option's first letters; Enter then chooses it. Called
+// before Popup as the popup opens, it highlights the option once Popup
+// builds it.
 func (_handle SelectParts[T]) Highlight(value T) {
 	_parts := _handle.resolve()
 	if _parts == nil {
@@ -6395,8 +9403,12 @@ func (_handle SelectParts[T]) Highlight(value T) {
 
 // Item creates an option choosing value: a row that is Highlighted when
 // the pointer or the arrows are on it, and chooses value and closes the
-// popup when clicked. The option the highlight moves to scrolls into view,
-// once, so that the wheel scrolls on past it.
+// popup when clicked. Disabled leaves it out of the keys' way and of the
+// pointer's. The option the highlight moves to scrolls into view, once,
+// so that the wheel scrolls on past it. Assistive technology reads it as
+// an option of a list box (RoleOption), selected while it is
+// highlighted, as a native select's; focusing it highlights it, and
+// pressing it chooses it.
 func (_handle SelectParts[T]) Item(value T) Element {
 	_parts := _handle.resolve()
 	if _parts == nil {
@@ -6438,8 +9450,23 @@ func (_handle SelectParts[T]) Popup(fn func(panel Element)) Element {
 	return wrapElement(_e)
 }
 
+// SetOpen opens or closes the popup, as typing on the closed trigger may
+// open it, or Tab moving on close it. It opens with the highlight on the
+// choice, which Highlight then moves.
+func (_handle SelectParts[T]) SetOpen(o bool) {
+	_parts := _handle.resolve()
+	if _parts == nil {
+		return
+	}
+	_ctx := _parts.c
+	_ = _ctx
+	_parts.SetOpen(o)
+}
+
 // Tab creates tab i of the list: a row that takes the focus and chooses
-// i when clicked. Style it from whether i is the one chosen.
+// i when clicked. Style it from whether i is the one chosen. Disabled
+// leaves it out of the keys' way and of the pointer's, and assistive
+// technology sees it disabled.
 func (_handle TabsParts) Tab(i int) Element {
 	_parts := _handle.resolve()
 	if _parts == nil {
@@ -6454,8 +9481,8 @@ func (_handle TabsParts) Tab(i int) Element {
 }
 
 // ActionButton creates a button without a look, as ButtonBase does, that
-// runs the toast's OnAction and closes it. Give it children, as the
-// toast's Action.
+// runs the toast's OnAction and closes it, unless OnAction added a toast
+// with its ID. Give it children, as the toast's Action.
 func (_handle ToastParts) ActionButton() Element {
 	_parts := _handle.resolve()
 	if _parts == nil {
@@ -6496,6 +9523,79 @@ func (_handle ToastParts) Left() time.Duration {
 	_ctx := _parts.c
 	_ = _ctx
 	return _parts.Left()
+}
+
+// Depth returns how deep the item is: 0 at the top, 1 inside an item at
+// the top, and so on, to indent its row by.
+func (_handle TreeItemParts) Depth() int {
+	_parts := _handle.resolve()
+	if _parts == nil {
+		return 0
+	}
+	_ctx := _parts.c
+	_ = _ctx
+	return _parts.Depth()
+}
+
+// Group builds the items inside the item, which fn makes with the tree's
+// Item, while it is open, in a column below the item's row. It returns the
+// column, to style, as with a line along it, and nil while the item is
+// closed or a leaf.
+func (_handle TreeItemParts) Group(fn func()) Element {
+	_parts := _handle.resolve()
+	if _parts == nil {
+		return Element{}
+	}
+	_ctx := _parts.c
+	_ = _ctx
+	_ctx.rt.beginBuild()
+	_e := _parts.Group(fn)
+	_ctx.rt.endBuild()
+	return wrapElement(_e)
+}
+
+// Item creates an item of the tree, at the top or, inside Group, in the
+// item that Group is of. With a nil open it is a leaf; otherwise the items
+// Group builds inside it show while *open is true, which Right and Left
+// set, as does assistive technology. A key given with Context.Key just
+// before keeps its focus on it, and on the items inside it, as items
+// above open and close.
+func (_handle TreeParts) Item(open *bool) TreeItemParts {
+	_parts := _handle.resolve()
+	if _parts == nil {
+		return TreeItemParts{}
+	}
+	_ctx := _parts.c
+	_ = _ctx
+	_ctx.rt.beginBuild()
+	_p := _parts.Item(open)
+	_ctx.rt.endBuild()
+	return wrapTreeItemParts(_p)
+}
+
+// AccordionParts contains checked handles for the parts of a custom widget.
+type AccordionParts struct {
+	Root Element
+	part uint32
+}
+
+func wrapAccordionParts(p accordionParts) AccordionParts {
+	c := p.c
+	if c == nil {
+		return AccordionParts{}
+	}
+	_slot := c.rt.keepPart(&p)
+	return AccordionParts{part: _slot, Root: wrapElement(p.Root)}
+}
+func (p AccordionParts) resolve() *accordionParts {
+	n := p.Root.node()
+	if n == nil {
+		return nil
+	}
+	if int(p.part) >= len(n.c.rt.parts) {
+		return nil
+	}
+	return n.c.rt.parts[p.part].(*accordionParts)
 }
 
 // CollapsibleParts contains checked handles for the parts of a custom widget.
@@ -6551,6 +9651,34 @@ func (p ComboboxParts) resolve() *comboboxParts {
 	return n.c.rt.parts[p.part].(*comboboxParts)
 }
 
+// MenuParts contains checked handles for the parts of a custom widget.
+type MenuParts struct {
+	Trigger Element
+	part    uint32
+}
+
+func wrapMenuParts(p *menuParts) MenuParts {
+	if p == nil {
+		return MenuParts{}
+	}
+	c := p.c
+	if c == nil {
+		return MenuParts{}
+	}
+	_slot := c.rt.keepPart(p)
+	return MenuParts{part: _slot, Trigger: wrapElement(p.Trigger)}
+}
+func (p MenuParts) resolve() *menuParts {
+	n := p.Trigger.node()
+	if n == nil {
+		return nil
+	}
+	if int(p.part) >= len(n.c.rt.parts) {
+		return nil
+	}
+	return n.c.rt.parts[p.part].(*menuParts)
+}
+
 // SegmentedParts contains checked handles for the parts of a custom widget.
 type SegmentedParts struct {
 	Track Element
@@ -6604,6 +9732,33 @@ func (p SelectParts[T]) resolve() *selectParts[T] {
 	return n.c.rt.parts[p.part].(*selectParts[T])
 }
 
+// SplitButtonParts contains checked handles for the parts of a custom widget.
+type SplitButtonParts struct {
+	Group  Element
+	Button Element
+	Arrow  Element
+	part   uint32
+}
+
+func wrapSplitButtonParts(p splitButtonParts) SplitButtonParts {
+	c := p.c
+	if c == nil {
+		return SplitButtonParts{}
+	}
+	_slot := c.rt.keepPart(&p)
+	return SplitButtonParts{part: _slot, Group: wrapElement(p.Group), Button: wrapElement(p.Button), Arrow: wrapElement(p.Arrow)}
+}
+func (p SplitButtonParts) resolve() *splitButtonParts {
+	n := p.Group.node()
+	if n == nil {
+		return nil
+	}
+	if int(p.part) >= len(n.c.rt.parts) {
+		return nil
+	}
+	return n.c.rt.parts[p.part].(*splitButtonParts)
+}
+
 // TabsParts contains checked handles for the parts of a custom widget.
 type TabsParts struct {
 	List Element
@@ -6652,4 +9807,54 @@ func (p ToastParts) resolve() *toastParts {
 		return nil
 	}
 	return n.c.rt.parts[p.part].(*toastParts)
+}
+
+// TreeItemParts contains checked handles for the parts of a custom widget.
+type TreeItemParts struct {
+	Row  Element
+	part uint32
+}
+
+func wrapTreeItemParts(p treeItemParts) TreeItemParts {
+	c := p.c
+	if c == nil {
+		return TreeItemParts{}
+	}
+	_slot := c.rt.keepPart(&p)
+	return TreeItemParts{part: _slot, Row: wrapElement(p.Row)}
+}
+func (p TreeItemParts) resolve() *treeItemParts {
+	n := p.Row.node()
+	if n == nil {
+		return nil
+	}
+	if int(p.part) >= len(n.c.rt.parts) {
+		return nil
+	}
+	return n.c.rt.parts[p.part].(*treeItemParts)
+}
+
+// TreeParts contains checked handles for the parts of a custom widget.
+type TreeParts struct {
+	Root Element
+	part uint32
+}
+
+func wrapTreeParts(p treeParts) TreeParts {
+	c := p.c
+	if c == nil {
+		return TreeParts{}
+	}
+	_slot := c.rt.keepPart(&p)
+	return TreeParts{part: _slot, Root: wrapElement(p.Root)}
+}
+func (p TreeParts) resolve() *treeParts {
+	n := p.Root.node()
+	if n == nil {
+		return nil
+	}
+	if int(p.part) >= len(n.c.rt.parts) {
+		return nil
+	}
+	return n.c.rt.parts[p.part].(*treeParts)
 }

@@ -23,7 +23,7 @@ func TestPosseNoBridgeAndProgress(t *testing.T) {
 			NoBridge:      true,
 			PreloadScript: preload,
 		},
-	}, nil, 0, nil)
+	}, nil, nil, 0, nil)
 	t.Cleanup(func() { w.close() })
 
 	fw := w.native.(*fake.Window)

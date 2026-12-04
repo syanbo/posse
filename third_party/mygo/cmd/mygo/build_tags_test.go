@@ -19,7 +19,7 @@ func TestProductionTagsRespectsGOFLAGSBoundaries(t *testing.T) {
 	if slices.Contains(got, "ts_omit_netstack") {
 		t.Fatalf("productionTags misparsed -tags= inside quoted -ldflags: %v", got)
 	}
-	for _, want := range []string{"ts_omit_logtail", "foo", inspectorTag} {
+	for _, want := range []string{"ts_omit_logtail", "foo", noDownloadTag, inspectorTag} {
 		if !slices.Contains(got, want) {
 			t.Fatalf("productionTags missing %q: %v", want, got)
 		}
@@ -32,7 +32,7 @@ func TestProductionTagsRespectsGOFLAGSBoundaries(t *testing.T) {
 		t.Fatalf("unexpected productionTags for legacy quotes: %v", args2)
 	}
 	got2 := splitGOFLAGS(args2[1])
-	want2 := []string{"legacy", "prod", "foo", "bar,baz", inspectorTag}
+	want2 := []string{"legacy", "prod", "foo", "bar,baz", noDownloadTag, inspectorTag}
 	if !slices.Equal(got2, want2) {
 		t.Fatalf("productionTags legacy round-trip = %v, want %v (raw=%q)", got2, want2, args2[1])
 	}
@@ -44,8 +44,21 @@ func TestProductionTagsRespectsGOFLAGSBoundaries(t *testing.T) {
 		t.Fatalf("unexpected productionTags for quote/space tags: %v", args3)
 	}
 	got3 := splitGOFLAGS(args3[1])
-	want3 := []string{"foo'bar", "hello world", "ts_omit_logtail", inspectorTag}
+	want3 := []string{"foo'bar", "hello world", "ts_omit_logtail", noDownloadTag, inspectorTag}
 	if !slices.Equal(got3, want3) {
 		t.Fatalf("productionTags quote/space round-trip = %v, want %v (raw=%q)", got3, want3, args3[1])
+	}
+
+	// MYGO_INSPECTOR=1 保留检查器时仍须带上 mygo_nodownload
+	t.Setenv("MYGO_INSPECTOR", "1")
+	t.Setenv("GOFLAGS", "-tags=ts_omit_logtail")
+	args4 := productionTags(false)
+	if len(args4) != 2 || args4[0] != "-tags" {
+		t.Fatalf("unexpected productionTags with MYGO_INSPECTOR=1: %v", args4)
+	}
+	got4 := strings.Split(args4[1], ",")
+	want4 := []string{"ts_omit_logtail", noDownloadTag}
+	if !slices.Equal(got4, want4) {
+		t.Fatalf("productionTags with MYGO_INSPECTOR=1 = %v, want %v", got4, want4)
 	}
 }

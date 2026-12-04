@@ -3,15 +3,16 @@ package terminal
 import (
 	"regexp"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 )
 
 // urlPattern finds the URLs programs print as text, which a Command+click
-// opens as it does hyperlinks.
-var urlPattern = regexp.MustCompile(`(?:https?|ftp|file)://[^\s"'<>` + "`" + `\x00-\x1f` + fullWidthPunct + `]+|mailto:[^\s"'<>` + "`" + fullWidthPunct + `]+`)
+// opens as it does hyperlinks. A URL sends what is not ASCII encoded, so it
+// ends at the first such character: the CJK text or full-width punctuation
+// that often follows one without a space.
+var urlPattern = regexp.MustCompile(`(?:(?:https?|ftp|file)://|mailto:)[^\s"'<>` + "`" + `\x00-\x1f\x7f-\x{10ffff}]+`)
 
-// fullWidthPunct ends a URL or a path: Chinese and Japanese text puts its
+// fullWidthPunct ends a path: Chinese and Japanese text puts its
 // punctuation right after one, with no space, as "见 ~/a.md)，然后" does.
 // (Posse)
 const fullWidthPunct = "。，、；：！？（）【】「」『』〈〉《》…“”‘’"
@@ -21,23 +22,13 @@ const pathLineSuffix = `(?::\d+(?::\d+)?(?:-\d+(?::\d+)?)?|#[Ll]\d+(?:[Cc]\d+)?(
 
 // pathPattern finds the file paths programs print as text: absolute, from
 // ~, ./ or ../, with a slash, or a file name with an extension; each may end in
-// :line, :line:col, :line-line, or #Lline-Lline.
+// :line, :line:col, :line-line, or #Lline-Lline. (Posse)
 var pathPattern = regexp.MustCompile(`(?:(?:~|\.{1,2})?/[^\s"'<>` + "`" + `\x00-\x1f:` + fullWidthPunct + `]+|[\w.@+-]+(?:/[\w.@+-]+)+/?)` + pathLineSuffix + `|[\w@+-][\w.@+-]*\.\w+` + pathLineSuffix)
 
 // urlAt returns the URL of text, a row whose runes are in columns cols, at
 // column col, and the columns it spans, x0 up to x1, or "".
 func urlAt(text []rune, cols []int, col int) (url string, x0, x1 int) {
 	return matchAt(urlPattern, text, cols, col)
-}
-
-// pathAt returns the file path of text at column col, as urlAt, or "".
-func pathAt(text []rune, cols []int, col int) (path string, x0, x1 int) {
-	p, x0, x1 := matchAt(pathPattern, text, cols, col)
-	// Do not turn dotted numbers such as version 1.2.3 into file links.
-	if !strings.ContainsAny(p, "/:") && strings.IndexFunc(p, unicode.IsLetter) < 0 {
-		return "", 0, 0
-	}
-	return p, x0, x1
 }
 
 func matchAt(re *regexp.Regexp, text []rune, cols []int, col int) (string, int, int) {

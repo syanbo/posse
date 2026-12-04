@@ -12,16 +12,17 @@ type DiffComparison struct {
 	old, new    string
 	hunks       []diff.Hunk
 	ignoreSpace bool
+	eol         bool
 }
 
-// CompareTexts compares old and new as a DiffState showing them would,
+// CompareTexts compares old and new as a read-only DiffState showing them would,
 // whitespace-blind when ignoreSpace is set. It is safe to call from any
 // goroutine (Posse).
 func CompareTexts(old, new string, ignoreSpace bool) *DiffComparison {
-	m := diffModel{ignoreSpace: ignoreSpace}
+	m := diffModel{ignoreSpace: ignoreSpace, eol: true}
 	o, n := lf(old), lf(new)
-	m.full(rope.New(o), rope.New(n), 0, 0)
-	return &DiffComparison{old: o, new: n, hunks: m.hunks, ignoreSpace: ignoreSpace}
+	hunks := m.compare(rope.New(o), rope.New(n))
+	return &DiffComparison{old: o, new: n, hunks: hunks, ignoreSpace: ignoreSpace, eol: true}
 }
 
 // UseComparison has the next comparison of the whole texts take c's
@@ -34,11 +35,12 @@ func (d *DiffState) UseComparison(c *DiffComparison) { d.model.ahead = c }
 func (d *diffModel) takeAhead(oldText, newText rope.Text) bool {
 	c := d.ahead
 	d.ahead = nil
-	if c == nil || c.ignoreSpace != d.ignoreSpace ||
+	if c == nil || c.ignoreSpace != d.ignoreSpace || c.eol != d.eol ||
 		oldText.Len() != len(c.old) || newText.Len() != len(c.new) ||
 		oldText.String() != c.old || newText.String() != c.new {
 		return false
 	}
+	d.job = nil
 	d.hunks = c.hunks
 	return true
 }
