@@ -143,7 +143,8 @@ type surface struct {
 	// The display link runs while frames follow each other (linkRunning),
 	// and due is whether its next tick draws one. Without a display link,
 	// a timer paces frames at the display's rate: timing is true while
-	// one is due. lastFrame is when the last frame began, and framePass
+	// one is due. lastFrame is when the last frame finished (Posse: refreshed
+	// at the end of frameNow as well), and framePass
 	// the pass of the run loop that drew it (caPass); resized tells that
 	// the view changed size or scale since.
 	linkRunning bool
@@ -264,7 +265,9 @@ func (s *surface) RequestFrame() {
 		switch {
 		case s.linkRunning:
 			s.due = true
-		case time.Since(s.lastFrame) > 2*s.refresh() && (s.visible() || !s.drawn):
+		// Posse：同一 runloop 轮次已画过帧时不再 drawSoon 重入，避免在 Core Animation 提交
+		// presentsWithTransaction 事务前再次取 drawable 触发主线程 1 秒超时死锁。
+		case time.Since(s.lastFrame) > 2*s.refresh() && s.framePass != caPass && (s.visible() || !s.drawn):
 			// After a pause, the frame draws at once, in this pass of the
 			// run loop (drawSoon). A window out of sight waits for the
 			// link, which ticks once it shows: AppKit draws the views of
@@ -287,9 +290,13 @@ func (s *surface) RequestFrame() {
 	}
 	// One refresh after the last frame, or at once after a pause.
 	delay := s.refresh() - time.Since(s.lastFrame)
-	if delay <= 0 {
+	// Posse：同轮次已画过帧时不经 drawSoon 重入，改为按下一刷新周期定时绘制。
+	if delay <= 0 && s.framePass != caPass {
 		s.drawSoon()
 		return
+	}
+	if delay <= 0 {
+		delay = s.refresh()
 	}
 	s.timing = true
 	withPool(func() {
@@ -325,6 +332,11 @@ func (s *surface) drawSoon() {
 		s.soon = false
 		// A frame drawn since, as a resize's, drew what this one would.
 		if s.w.b.surfaceOf(s.view) != s || s.lastFrame != last {
+			return
+		}
+		// Posse：同轮次刚以 presentsWithTransaction 提交过帧时延后到下一轮次，避免事务未提交前死锁 nextDrawable。
+		if s.framePass == caPass && s.presentsWithTransaction() {
+			s.RequestFrame()
 			return
 		}
 		s.frameNow(false)
@@ -373,6 +385,8 @@ func (s *surface) frameNow(paced bool) {
 	armPass()
 	s.lastFrame = time.Now()
 	s.deferred = s.send(platform.SurfaceEvent{Kind: platform.SurfaceFrame, Paced: paced}) && paced
+	// Posse：以帧结束时刻刷新 lastFrame，避免较慢的一帧刚结束就被 RequestFrame 误判为空闲后首帧而同轮次 drawSoon。
+	s.lastFrame = time.Now()
 }
 
 // presentsWithTransaction reports whether the GPU renderer's CAMetalLayer
@@ -936,12 +950,22 @@ func registerSurfaceClass() {
 				// frame shows with the window's changes then.
 				return
 			}
+			// Posse：同轮次刚以 presentsWithTransaction 提交过帧时等下一次垂直同步再画。
+			if s.framePass == caPass && s.presentsWithTransaction() {
+				s.due = true
+				return
+			}
 			s.frameNow(true)
 		}),
 		method("mygoTimer:", func(self id, _ objc.SEL, timer id) {
 			// A closed window's view lives until its timer fires.
 			if s := b().surfaceOf(self); s != nil {
 				s.timing = false
+				// Posse：同轮次刚以 presentsWithTransaction 提交过帧时延后重排，避免事务未提交前死锁 nextDrawable。
+				if s.framePass == caPass && s.presentsWithTransaction() {
+					s.RequestFrame()
+					return
+				}
 				s.frameNow(false)
 			}
 		}),

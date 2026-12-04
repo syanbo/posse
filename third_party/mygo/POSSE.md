@@ -69,7 +69,7 @@ github.com/egoist/mygo v0.7.4 的副本，go.mod 用 replace 指向这里。去�
 
 `ui/frame.go`：加 `Context.ModalOpen`，报告上一帧有没有对话框在最上层；Posse 的菜单项（⌘W 关闭标签）在帧外触发，用它和快捷键一样在对话框打开时不动作。
 
-`internal/gpu/metal/metal.go`：窗口的 drawable 最多 2 个（上游是 3 个）。上游在窗口 2 秒没画东西后才还掉多的那个，Posse 的窗口一直在画（终端光标闪烁、状态栏每秒刷新），第三个一直占着，约 30 MB。另按 `holeKey` 比较相邻两帧的 `OpHole` 几何：仅层属性变化或 WebView 洞位置/尺寸/显隐变化时才走 `presentsWithTransaction` + `waitUntilScheduled` 同步提交，静态 WebView 滚动时零脏区直接跳过绘制、局部重绘走异步提交，避免每帧同步事务阻塞滚动；`internal/darwin/webview.go` 的 `PlaceWebViews` 缓存上次 `clip`/`web` 矩形仅变化时才调 `setFrame:`；`internal/darwin/surface.go` 指针停留在无遮盖 WebView 上时跳过重复 `NSEventTypeMouseMoved` 转发。
+`internal/gpu/metal/metal.go`：窗口的 drawable 最多 2 个（上游是 3 个）。上游在窗口 2 秒没画东西后才还掉多的那个，Posse 的窗口一直在画（终端光标闪烁、状态栏每秒刷新），第三个一直占着，约 30 MB。另按 `holeKey` 比较相邻两帧的 `OpHole` 几何：仅层属性变化或 WebView 洞位置/尺寸/显隐变化时才走 `presentsWithTransaction` + `waitUntilScheduled` 同步提交，静态 WebView 滚动时零脏区直接跳过绘制、局部重绘走异步提交，避免每帧同步事务阻塞滚动；从 `presentsWithTransaction` 同步帧切回异步帧时在显式 `CATransaction` 中关闭 `presentsWithTransaction` 并由后台 `presenter` 线程获取下一张 drawable（`r.stash`），避免 2-drawable 池下主线程同步调 `nextDrawable` 触发 1 秒超时卡顿；`internal/darwin/surface.go` 在 `frameNow` 结束刷新 `lastFrame` 并阻止同一 `caPass` 轮次（尤其是刚以 `presentsWithTransaction` 提交后）经 `drawSoon`/`mygoTick`/`mygoTimer` 重入绘制，避免在事务提交前死锁 `nextDrawable`；`internal/darwin/webview.go` 的 `PlaceWebViews` 缓存上次 `clip`/`web` 矩形且隐藏时不清空 `placedValid`，仅几何或宿主高度确实变化时才调 `setFrame:`；`internal/darwin/surface.go` 指针停留在无遮盖 WebView 上时跳过重复 `NSEventTypeMouseMoved` 转发。
 
 终端插件 `plugins/terminal`（新加的方法放在 `posse.go`，升级时少冲突）：
 

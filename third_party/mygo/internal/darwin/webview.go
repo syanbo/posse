@@ -113,7 +113,8 @@ func (s *surface) PlaceWebViews(views []platform.WebViewPlacement) {
 					send(host.win, "makeFirstResponder:", uintptr(s.view))
 				}
 				send(v.clip, "setHidden:", 1)
-				v.placedValid = false
+				// Posse：隐藏时不清空 placedValid；clip 与 web 均禁用了 autoresizing，
+				// 切回同尺寸标签可跳过无意义 setFrame:，若隐藏期间窗口或分栏变了仍会由矩形/高度比对触发更新。
 			}
 		}
 		s.stackWebViews(shown)

@@ -1687,16 +1687,31 @@ func (r *Renderer) render(s *scene.Scene) error {
 	if changed {
 		r.forgetFrames()
 	}
+	// Posse：从 presentsWithTransaction 同步帧切回异步帧时（如切进/切出网页标签），
+	// 先在显式 CATransaction 中关闭 presentsWithTransaction（即使本帧零脏区也及时复位），
+	// 有脏区时再由后台 presenter 线程获取下一张 drawable（r.stash）；避免 2-drawable 池下
+	// 主线程同步调 nextDrawable 与刚提交的事务 drawable 互相等待触发 1 秒超时卡顿。
+	if !sync && r.synced {
+		tx := class("CATransaction")
+		send(tx, "begin")
+		send(tx, "setDisableActions:", 1)
+		send(r.layer, "setPresentsWithTransaction:", 0)
+		send(tx, "commit")
+		r.synced = false
+	}
 	r.diff.Wide = r.wide
 	damage, known := r.diff.Diff(s)
 	if known && len(damage) == 0 && !sync {
 		r.redrew = redrewNothing
 		return nil
 	}
-	if !sync && r.fetched != nil && !r.pre.ready(r.fetched) {
-		// The next drawable is being fetched: the frame is built now and
-		// drawn into it once the presenter has it.
-		return r.stash(s, damage, known)
+	if !sync && r.fetched != nil {
+		r.pre.start(r.layer)
+		if !r.pre.ready(r.fetched) {
+			// The next drawable is being fetched: the frame is built now and
+			// drawn into it once the presenter has it.
+			return r.stash(s, damage, known)
+		}
 	}
 	var drawable id
 	cb, err := r.drawFrame(s, damage, known, func() id {
