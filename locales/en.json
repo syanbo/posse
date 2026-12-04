@@ -3424,9 +3424,9 @@
   "@gitChanges": {
     "description": "Group header for changed files in the Changes view, and the diff tab label for workspace changes against HEAD."
   },
-  "gitChangesBadgeChanged": "{count} changed",
-  "@gitChangesBadgeChanged": {
-    "description": "Status bar changed-files chip tooltip: tracked modified, added, deleted, or renamed file count.",
+  "gitChangesBadgeAdded": "{count} added",
+  "@gitChangesBadgeAdded": {
+    "description": "Status bar changed-files chip tooltip: added and untracked file count.",
     "placeholders": {
       "count": {
         "type": "int"
@@ -3436,6 +3436,24 @@
   "gitChangesBadgeConflicts": "{count, plural, one {# conflict} other {# conflicts}}",
   "@gitChangesBadgeConflicts": {
     "description": "Status bar changed-files chip tooltip: number of conflicted files.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "gitChangesBadgeDeleted": "{count} deleted",
+  "@gitChangesBadgeDeleted": {
+    "description": "Status bar changed-files chip tooltip: deleted file count.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "gitChangesBadgeModified": "{count} modified",
+  "@gitChangesBadgeModified": {
+    "description": "Status bar changed-files chip tooltip: modified or renamed file count.",
     "placeholders": {
       "count": {
         "type": "int"
@@ -3470,15 +3488,6 @@
   "gitChangesBadgeTitle": "Changes: {count, plural, one {# file} other {# files}}",
   "@gitChangesBadgeTitle": {
     "description": "Accessible label and first tooltip line of the status bar changed-files chip.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "gitChangesBadgeUnversioned": "{count} unversioned",
-  "@gitChangesBadgeUnversioned": {
-    "description": "Status bar changed-files chip tooltip: number of untracked (unversioned) files.",
     "placeholders": {
       "count": {
         "type": "int"

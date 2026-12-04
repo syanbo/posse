@@ -67,8 +67,11 @@ func TestStatusBarChangesChipLifecycle(t *testing.T) {
 	if _, ok := tt.Find(label2); !ok {
 		t.Fatalf("missing changes chip label %q", label2)
 	}
+	if !tt.HasText("+1") || !tt.HasText("~1") {
+		t.Fatalf("expected compact chip counts +1 and ~1, got %v", tt.Texts())
+	}
 	tip := a.changesBadgeTip(m, v, v.changesSummary())
-	if !strings.Contains(tip, m.GitChangesBadgeChanged(1)) || !strings.Contains(tip, m.GitChangesBadgeUnversioned(1)) {
+	if !strings.Contains(tip, m.GitChangesBadgeAdded(1)) || !strings.Contains(tip, m.GitChangesBadgeModified(1)) {
 		t.Fatalf("unexpected single-repo tooltip:\n%s", tip)
 	}
 
@@ -132,7 +135,7 @@ func TestStatusBarChangesMultiRepoAndTooltip(t *testing.T) {
 	v.git = v.repos.list[0]
 
 	s := v.changesSummary()
-	if s.total != 12 || s.conflicts != 1 || s.untracked != 1 || s.changed != 10 || len(s.repos) != 10 {
+	if s.total != 12 || s.conflicts != 1 || s.added != 1 || s.modified != 10 || s.deleted != 0 || len(s.repos) != 10 {
 		t.Fatalf("unexpected multi-repo summary: %+v", s)
 	}
 	for _, lang := range []string{"zh-Hans", "en"} {
@@ -155,11 +158,91 @@ func TestStatusBarChangesMultiRepoAndTooltip(t *testing.T) {
 		}
 	}
 
-	// partial 扫描时芯片数字应带 "+"。
+	// 芯片按分类渲染紧凑计数，partial 扫描时末尾追加 "…"。
 	tt := newTester(a.build, 1200, 760)
 	tt.Frame()
-	if !tt.HasText("12+") {
-		t.Fatalf("expected partial badge text 12+, got %v", tt.Texts())
+	for _, want := range []string{"!1", "+1", "~10", "…"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected multi-repo partial badge text %q, got %v", want, tt.Texts())
+		}
+	}
+}
+
+func TestStatusBarChangesBreakdownAndChip(t *testing.T) {
+	a := previewApp(t)
+	w := &a.workspaces[0]
+	w.Path = "/tmp/single"
+	v := a.filesFor(w)
+	v.repos.scanned = true
+	v.repos.scanAt = time.Now()
+	v.repos.single = true
+	g := &gitState{
+		v:       v,
+		repo:    w.Path,
+		real:    w.Path,
+		headRef: "main",
+		headAt:  time.Now(),
+		poll:    panelPoll{at: time.Now()},
+		status: &gitx.Status{
+			Head: "main",
+			Entries: []gitx.Entry{
+				{Path: "conflict.go", X: 'U', Y: 'U', Conflict: true},
+				{Path: "staged_new.go", X: 'A', Y: '.'},
+				{Path: "staged_new_edited.go", X: 'A', Y: 'M'},
+				{Path: "untracked1.go", X: '?', Y: '?', Untracked: true},
+				{Path: "untracked2.go", X: '?', Y: '?', Untracked: true},
+				{Path: "untracked3.go", X: '?', Y: '?', Untracked: true},
+				{Path: "mod1.go", X: '.', Y: 'M'},
+				{Path: "mod2.go", X: 'M', Y: '.'},
+				{Path: "renamed.go", Orig: "old.go", X: 'R', Y: '.'},
+				{Path: "del1.go", X: '.', Y: 'D'},
+				{Path: "del2.go", X: 'D', Y: '.'},
+				{Path: "added_then_deleted.go", X: 'A', Y: 'D'},
+			},
+		},
+	}
+	v.git = g
+	v.repos.list = []*gitState{g}
+
+	s := v.changesSummary()
+	if s.total != 12 || s.conflicts != 1 || s.added != 5 || s.modified != 3 || s.deleted != 3 {
+		t.Fatalf("unexpected breakdown summary: %+v", s)
+	}
+
+	tt := newTester(a.build, 1200, 760)
+	tt.Frame()
+	for _, want := range []string{"!1", "+5", "~3", "-3"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected chip token %q, got %v", want, tt.Texts())
+		}
+	}
+
+	for _, lang := range []string{"zh-Hans", "en"} {
+		m := locales.In(lang)
+		tip := a.changesBadgeTip(m, v, s)
+		wantLine := strings.Join([]string{
+			m.GitChangesBadgeConflicts(1),
+			m.GitChangesBadgeAdded(5),
+			m.GitChangesBadgeModified(3),
+			m.GitChangesBadgeDeleted(3),
+		}, m.GitChangesBadgeSeparator())
+		if !strings.Contains(tip, wantLine) {
+			t.Errorf("[%s] tooltip missing %q:\n%s", lang, wantLine, tip)
+		}
+	}
+
+	// 只有已暂存新增和删除时，不显示修改项。
+	g.status.Entries = []gitx.Entry{
+		{Path: "only_staged_new.go", X: 'A', Y: '.'},
+		{Path: "only_del.go", X: '.', Y: 'D'},
+	}
+	s2 := v.changesSummary()
+	if s2.added != 1 || s2.deleted != 1 || s2.modified != 0 {
+		t.Fatalf("unexpected staged-only summary: %+v", s2)
+	}
+	tt.Frame()
+	if !tt.HasText("+1") || !tt.HasText("-1") || tt.HasText("~1") {
+		t.Fatalf("expected +1 and -1 without ~, got %v", tt.Texts())
 	}
 }
 
@@ -368,8 +451,10 @@ func TestPreviewStatusBarChanges(t *testing.T) {
 		v.repos.scanAt = time.Now()
 		v.repos.statAt = time.Now()
 		entries := []gitx.Entry{
+			{Path: "internal/app/new_chip.go", X: 'A', Y: '.'},
 			{Path: "internal/app/branchpop.go", X: '.', Y: 'M'},
 			{Path: "internal/app/repos.go", X: 'M', Y: '.'},
+			{Path: "internal/app/legacy.go", X: '.', Y: 'D'},
 			{Path: "internal/app/statusbar_changes_test.go", X: '?', Y: '?', Untracked: true},
 		}
 		if conflict {

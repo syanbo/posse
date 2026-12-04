@@ -377,8 +377,9 @@ func (a *app) branchButton(c *ui.Context, w *workspace) {
 type changesSummary struct {
 	total     int
 	conflicts int
-	changed   int
-	untracked int
+	added     int
+	modified  int
+	deleted   int
 	repos     []repoChangeCount
 }
 
@@ -404,9 +405,18 @@ func (v *filesView) changesSummary() changesSummary {
 			case e.Conflict:
 				s.conflicts++
 			case e.Untracked:
-				s.untracked++
+				s.added++
 			default:
-				s.changed++
+				letter := gitx.StatusLetter(e)
+				switch {
+				case letter == 'D':
+					s.deleted++
+				case e.X == 'A' || letter == 'A':
+					// 暂存新增后又在工作区编辑（AM）相对 HEAD 仍属新增文件，AD 已在上面归入删除。
+					s.added++
+				default:
+					s.modified++
+				}
 			}
 		}
 		if multi {
@@ -435,11 +445,14 @@ func (a *app) changesBadgeTip(m locales.Messages, v *filesView, s changesSummary
 		if s.conflicts > 0 {
 			parts = append(parts, m.GitChangesBadgeConflicts(s.conflicts))
 		}
-		if s.changed > 0 {
-			parts = append(parts, m.GitChangesBadgeChanged(s.changed))
+		if s.added > 0 {
+			parts = append(parts, m.GitChangesBadgeAdded(s.added))
 		}
-		if s.untracked > 0 {
-			parts = append(parts, m.GitChangesBadgeUnversioned(s.untracked))
+		if s.modified > 0 {
+			parts = append(parts, m.GitChangesBadgeModified(s.modified))
+		}
+		if s.deleted > 0 {
+			parts = append(parts, m.GitChangesBadgeDeleted(s.deleted))
 		}
 		if len(parts) > 0 {
 			lines = append(lines, strings.Join(parts, m.GitChangesBadgeSeparator()))
@@ -462,10 +475,6 @@ func (a *app) changesButton(c *ui.Context, w *workspace) {
 		return
 	}
 	t := c.Theme()
-	countText := strconv.Itoa(s.total)
-	if v.repos.partial {
-		countText += "+"
-	}
 	b := ui.Row(c.Key("git-changes")).Height(sz(24)).Padding(0, chipPad).Gap(4).Radius(rRow).AlignItems(ui.Center).Shrink(0)
 	if a.state.GitInTabBar {
 		b.Height(sz(26)).Padding(0, chipPad)
@@ -473,20 +482,39 @@ func (a *app) changesButton(c *ui.Context, w *workspace) {
 	b.Role(ui.RoleButton).Label(L(c).GitChangesBadgeTitle(s.total)).Tooltip(a.changesBadgeTip(L(c), v, s))
 	open := a.filesPanelOpen() && a.state.FilesPanelTab == "" && v.side == sideChanges
 	bg := ui.Transparent
-	fg := t.TextMuted
+	iconColor := t.TextMuted
 	switch {
 	case open:
-		bg, fg = colors(t).tint, t.Text
+		bg, iconColor = colors(t).tint, t.Text
 	case b.Hovered():
-		bg, fg = colors(t).wash, t.Text
+		bg, iconColor = colors(t).wash, t.Text
 	}
 	if s.conflicts > 0 {
-		fg = t.Danger
+		iconColor = t.Danger
 	}
 	b.Background(b.AnimateColor("bg", bg, hover))
 	b.Children(func() {
-		ui.Icon(c, iconChanges).FontSize(fsBody).TextColor(fg).Shrink(0)
-		ui.Text(c, countText).FontSize(fsSmall).FontFeatures("tnum").TextColor(fg).SingleLine()
+		ui.Icon(c, iconChanges).FontSize(fsBody).TextColor(iconColor).Shrink(0)
+		stat := func(text string, color ui.Color) {
+			ui.Text(c, text).FontSize(fsSmall).FontFeatures("tnum").TextColor(color).SingleLine()
+		}
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			if s.conflicts > 0 {
+				stat("!"+strconv.Itoa(s.conflicts), t.Danger)
+			}
+			if s.added > 0 {
+				stat("+"+strconv.Itoa(s.added), colors(t).sage)
+			}
+			if s.modified > 0 {
+				stat("~"+strconv.Itoa(s.modified), colors(t).sky)
+			}
+			if s.deleted > 0 {
+				stat("-"+strconv.Itoa(s.deleted), t.TextMuted)
+			}
+			if v.repos.partial {
+				stat("…", t.TextMuted)
+			}
+		})
 	})
 	if b.Clicked() {
 		a.toggleFilesPanel(w, sideChanges)
