@@ -4,6 +4,23 @@ package errtext
 // 只收界面上会出现的；只有 agent 经 CLI 才碰得到的（task 编排的提示等）不收。
 // 按顺序匹配、第一条匹配上的生效，越具体的放越前面。
 var zh = [][2]string{
+	{"existing file at %s is not managed by Posse", "{1} 已存在且不由 Posse 管理"},
+	{"Posse executable not found at %s", "在 {1} 找不到 Posse 可执行文件"},
+	{"Posse executable path is empty", "无法定位 Posse 可执行文件路径"},
+	{"cannot create %s: %w", "无法创建目录 {1}：{2}"},
+	{"cannot create symlink at %s: %w", "无法在 {1} 创建命令链接：{2}"},
+	{"cannot install symlink at %s: %w", "无法安装命令链接到 {1}：{2}"},
+	{"cannot remove %s: %w", "无法移除 {1}：{2}"},
+	{"path not found: %s", "找不到路径：{1}"},
+	{"unsupported file type (must be a folder or regular file): %s", "不支持该文件类型（仅支持文件夹或普通文件）：{1}"},
+	{"screen saver is active", "屏保开启期间无法唤醒窗口"},
+	{"invalid open URL: %w", "打开链接格式无效：{1}"},
+	{"unsupported URL scheme %q", "不支持的链接协议 {1}"},
+	{"unsupported URL action %q", "不支持的链接动作 {1}"},
+	{"posse://open requires a path query parameter", "posse://open 缺少 path 参数"},
+	{"posse://file requires an absolute path", "posse://file 需要绝对路径"},
+	{"open URL path escapes home directory", "打开链接中的路径超出了主目录范围"},
+	{"open URL path must be absolute: %q", "打开链接中的路径必须是绝对路径：{1}"},
 	{"schedule name required", "请填写定时任务名称"},
 	{"schedule prompt required", "请填写定时任务指令"},
 	{"schedule not found", "找不到该定时任务"},

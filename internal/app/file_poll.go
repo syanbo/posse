@@ -39,14 +39,16 @@ func (a *app) pollFileChanges(v *filesView) {
 	if v.dirSeq == nil {
 		v.dirSeq = map[string]uint64{}
 	}
-	for _, dir := range v.tree.Visible() {
-		v.dirSeq[dir]++
-		st, ok := v.tree.Stamp(dir)
-		if !ok {
-			st = files.Stamp{Missing: true}
+	if v.tree != nil {
+		for _, dir := range v.tree.Visible() {
+			v.dirSeq[dir]++
+			st, ok := v.tree.Stamp(dir)
+			if !ok {
+				st = files.Stamp{Missing: true}
+			}
+			dirs = append(dirs, dirRequest{dir, st, v.dirSeq[dir]})
+			paths = append(paths, dir)
 		}
-		dirs = append(dirs, dirRequest{dir, st, v.dirSeq[dir]})
-		paths = append(paths, dir)
 	}
 	seen := make(map[*fileDocument]bool)
 	for _, d := range v.docs {

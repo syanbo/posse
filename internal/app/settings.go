@@ -22,6 +22,7 @@ const settingsBoardID = "settings"
 
 func (a *app) openSettings() {
 	a.openBoard(settingsBoardID)
+	a.windowOwner().refreshCLIInfo()
 }
 
 // settingsTabs 是设置页左边的分类，右边只放选中的一类。
@@ -71,6 +72,7 @@ func (a *app) settingsBoard(c *ui.Context) {
 					switch tab {
 					case "general":
 						a.languageSettings(c)
+						a.cliSettings(c)
 						a.chatSettings(c)
 						a.awakeSettings(c)
 						a.restoreSettings(c)

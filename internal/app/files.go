@@ -609,7 +609,7 @@ func (a *app) leaveFiles(w *workspace) {
 
 // saveFilesState 把打开的文件、网页标签和展开的目录记进 ui.json。
 func (a *app) saveFilesState(v *filesView) {
-	if v == nil {
+	if v == nil || v.wsID == previewBoardID {
 		return
 	}
 	var st filesState
@@ -898,7 +898,7 @@ func (a *app) openDocFrom(w *workspace, path string, line int, span [2]int, prev
 		d.gotoLine, d.gotoSpan, d.preview = line, span, false
 		d.mdScroll.X, d.mdScroll.Y = 0, 0 // 再切回预览时从头看，不回到跳行之前读到的地方
 	}
-	if strings.HasPrefix(path, v.root+string(filepath.Separator)) {
+	if v.root != "" && v.tree != nil && strings.HasPrefix(path, v.root+string(filepath.Separator)) {
 		a.loadDirs(v, v.tree.Reveal(path))
 	}
 	a.saveFilesState(v)
@@ -1483,7 +1483,9 @@ func (a *app) dropDocsKeeping(v *filesView, docs []*fileDoc, keep *fileDoc) {
 			if idx := slices.Index(v.docs, d); idx >= 0 {
 				v.docs = slices.Delete(v.docs, idx, idx+1)
 			}
-			a.rewireTabReturn(w, deadKey, fallback)
+			if w != nil {
+				a.rewireTabReturn(w, deadKey, fallback)
+			}
 			d.releaseView()
 		}
 	}
@@ -1544,17 +1546,25 @@ func (a *app) dropDocsKeeping(v *filesView, docs []*fileDoc, keep *fileDoc) {
 		}
 	}
 	a.saveFilesState(v)
+	// 临时预览的最后一个文件关了，自动退出临时预览板回到原工作区
+	if len(v.docs) == 0 && v.wsID == previewBoardID && a.selected == previewBoardID {
+		a.closeBoard()
+		return
+	}
 	// 最后一个文件关了，文件标签也就不显示了，切回之前的终端
 	if len(v.docs) == 0 && a.filesActive(w) {
 		a.leaveFiles(w)
 	}
 }
 
-// dirtyDocs 是所有工作区里有未保存改动的文档。
+// dirtyDocs 是所有工作区及临时预览里有未保存改动的文档。
 func (a *app) dirtyDocs() []*fileDoc {
 	var out []*fileDoc
 	seen := make(map[*fileDocument]bool)
-	for _, v := range a.files {
+	collect := func(v *filesView) {
+		if v == nil {
+			return
+		}
 		for _, d := range v.docs {
 			if d.needsSave() && !seen[d.fileDocument] {
 				out = append(out, d)
@@ -1562,6 +1572,10 @@ func (a *app) dirtyDocs() []*fileDoc {
 			}
 		}
 	}
+	for _, v := range a.files {
+		collect(v)
+	}
+	collect(a.preview)
 	return out
 }
 
@@ -1741,6 +1755,9 @@ func (a *app) finishClose() {
 
 // relInside 是 path 相对 root 的路径；不在 root 下（别的工作区、工作区外的文件）时 ok 为 false。
 func relInside(root, path string) (rel string, ok bool) {
+	if root == "" {
+		return "", false
+	}
 	rel, err := filepath.Rel(root, path)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", false

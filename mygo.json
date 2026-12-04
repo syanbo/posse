@@ -5,6 +5,9 @@
   "main": "./cmd/posse",
   "icon": "design/icon.png",
   "out": "build",
+  "urlSchemes": [
+    "posse"
+  ],
   "i18n": {
     "dir": "locales",
     "source": "en"
@@ -17,6 +20,26 @@
     "minimumSystemVersion": "13.0",
     "signingIdentity": "AA5D5665F2707C1752F4B05DD20A1AA59CE17125",
     "icon": "design/Posse.icon",
+    "infoPlist": {
+      "CFBundleDocumentTypes": [
+        {
+          "CFBundleTypeName": "Folder",
+          "CFBundleTypeRole": "Viewer",
+          "LSHandlerRank": "Alternate",
+          "LSItemContentTypes": [
+            "public.folder"
+          ]
+        },
+        {
+          "CFBundleTypeName": "File",
+          "CFBundleTypeRole": "Editor",
+          "LSHandlerRank": "Alternate",
+          "LSItemContentTypes": [
+            "public.item"
+          ]
+        }
+      ]
+    },
     "notarize": {
       "keychainProfile": "posse"
     }

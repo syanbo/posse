@@ -57,3 +57,8 @@
 
 - Antigravity 作为第五家 agent 出现在新建、讨论、历史筛选、技能和 MCP 状态中，图标与品牌色统一。会话 ID 已绑定时可看媒体和技能工具统计，切换会话后统计读取新会话文件。历史详情显示已用 token；套餐用量栏显示 `agy /usage` 的配额。
 - Antigravity 技能页识别个人仓库目录和插件；项目技能页签、命令速查也读取当前 agy 启动时加的 `--add-dir`。标准目录下的技能可确认后通过 `skills.json` 的 `exclude` 开关。MCP 页显示插件的服务和配置状态，能手动测试已启用服务的独立握手；当前对话里的连接状态用原生 `/mcp` 查看。发现与写入规则见 [Antigravity 接入](../plans/antigravity.md)。
+- 命令行一键安装与外部打开（`internal/cliinstall`、`internal/cli/open.go`、`internal/app/open.go`）：
+  - **一键安装 CLI**：应用菜单「Posse › 安装“posse”命令…」和设置页「通用 › 命令行工具」卡片可将软链原子安装到 `~/.local/bin/posse`（开发包 `PosseDev.app` 隔离到 `~/.posse-dev/bin/posse-dev`，绝不改写日常链接），仅覆盖或卸载 Posse 受管软链，不破坏已有同名脚本；安装成功后弹出提示框说明路径与基本用法（不在 `PATH` 中时附加提示）。
+  - **命令行、系统打开方式与 `posse://` 深链接**：支持 `posse .`、`posse <dir>`、`posse <file[:line[:col]]>`、`posse open <path|posse://url>...`、`open -a Posse <dir|file>`（`mygo.json` 声明 `public.folder` / `public.item` 为 `Alternate`）、拖放到 Dock 图标，以及 `posse://open?path=...`、`posse://file/<abs-path>`（开发包隔离为 `posse-dev://`）。热启动通过 `app.sock` 的 `app.open` 直达运行中窗口（屏保开启时不唤醒；看远端主机时自动切回本机并等待重连就绪）；冷启动后台拉起 `.app` 等待 `app.sock` 就绪后完成打开，不阻塞终端。
+  - **目录与文件语义**：目录精确匹配已有项目或工作区时直接切换；未登记目录自动 `project.add`（含重名自动避让）并仅切到主工作区、不新建终端（来自 `posse://` 的新目录先弹确认框；只读查看端拒绝新增目录）。文件按最长前缀命中已有工作区时切过去打开文件标签；不属于任何已有项目的外部文件进入非持久化「临时预览」板（`previewBoard`，支持多文件标签、Markdown/HTML/图片/视频/编辑/保存/`⌘W`/`⌘S`/`⌘F`/缩放与未保存拦截，0 项目也可用，不写入 `ui.json`，关空自动回到原工作区）。
+  - **配合 macOS 快捷指令**：在「快捷指令」App 中用「获取选定的访达项目 / 选择文件夹」接「打开文件（使用 Posse）」、或用「运行 Shell 脚本」执行 `~/.local/bin/posse "$@"`、或用「打开 URL」调用 `posse://open?path=...`，再为该快捷指令绑定全局快捷键即可一键打开项目。

@@ -108,8 +108,16 @@ func (a *app) goToDefinition(m locales.Messages, w *workspace, v *filesView, d *
 			d.hint, d.hintAt = m.FilesPathNotFound(lk.Text), time.Now()
 			return
 		}
+		if w == nil {
+			a.openLocalFile(p, line, [2]int{})
+			return
+		}
 		v.jumpFrom = &origin
 		a.openFile(w, p, line, [2]int{})
+		return
+	}
+	if w == nil || v == nil || v.root == "" {
+		d.hint, d.hintAt = m.FilesNoDefinition(lk.Text), time.Now()
 		return
 	}
 	word, qual := lk.Text, lk.Qual

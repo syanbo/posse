@@ -242,6 +242,9 @@ func (a *app) documentOwner(d *fileDoc) *app {
 	}
 	for _, id := range a.views.order {
 		owner := a.views.all[id]
+		if owner.preview != nil && slices.Contains(owner.preview.docs, d) {
+			return owner
+		}
 		for _, f := range owner.files {
 			if slices.Contains(f.docs, d) {
 				return owner

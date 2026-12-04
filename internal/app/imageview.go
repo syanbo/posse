@@ -348,12 +348,16 @@ func (a *app) zoomMenuButton(c *ui.Context, d *fileDoc) {
 	})
 }
 
-// frontImage 返回前台的图片或视频文档：工作区选中文件标签、当前文件是图片或视频且未被休眠预览覆盖；没有就是 nil。
+// frontImage 返回前台的图片或视频文档：工作区选中文件标签或临时预览板、当前文件是图片或视频且未被休眠预览覆盖；没有就是 nil。
 func (a *app) frontImage(w *workspace) *fileDoc {
-	if a.parkedPreviewFocused(w) || !a.filesActive(w) {
+	if a.parkedPreviewFocused(w) {
 		return nil
 	}
-	if d := a.filesFor(w).cur; d != nil && (d.kind == docImage || d.kind == docVideo) && d.diff == nil && d.comp == nil {
+	v := a.activeFilesView(w)
+	if v == nil {
+		return nil
+	}
+	if d := v.cur; d != nil && (d.kind == docImage || d.kind == docVideo) && d.diff == nil && d.comp == nil {
 		return d
 	}
 	return nil

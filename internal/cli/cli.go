@@ -48,6 +48,7 @@ var commands []command
 func init() {
 	commands = []command{
 		{"app", "Open the Posse window", "", cmdApp},
+		{"open", "Open a folder as a project or preview a file in Posse", "<path|posse://url>... [--line N]", cmdOpen},
 		{"daemon start", "Start the daemon if it is not running", "", cmdDaemonStart},
 		{"daemon run", "Run the daemon in the foreground", "", cmdDaemonRun},
 		{"daemon status", "Show daemon status", "", cmdDaemonStatus},
@@ -246,12 +247,21 @@ func Main(args []string) int {
 	}
 	cmd, cargs := lookup(rest)
 	if cmd == nil {
-		if handled, code := e.tryPluginCLI(rest); handled {
-			return code
+		if target, ok := implicitOpenArgs(rest); ok {
+			cmd, cargs = lookupOpenCommand(), target
+		} else if !hasBuiltinPrefix(rest[0]) {
+			if handled, code := e.tryPluginCLI(rest); handled {
+				return code
+			}
+			if target, ok := existingPathOpenArgs(rest); ok {
+				cmd, cargs = lookupOpenCommand(), target
+			}
 		}
-		fmt.Fprintf(e.errOut, "posse: unknown command %q\n\n", strings.Join(rest, " "))
-		usage(e.errOut)
-		return 2
+		if cmd == nil {
+			fmt.Fprintf(e.errOut, "posse: unknown command %q\n\n", strings.Join(rest, " "))
+			usage(e.errOut)
+			return 2
+		}
 	}
 	// agent 常先试 --help 看用法；posse run <script> --help 交给脚本自身处理
 	if wantsHelp(cargs) && (cmd.name != "run" || len(cargs) == 0 || strings.HasPrefix(cargs[0], "-")) {
@@ -272,7 +282,7 @@ func Main(args []string) int {
 // guardsDailyHome 列出非 .app 二进制不得直接对日常 ~/.posse 执行的高危命令。
 func guardsDailyHome(name string) bool {
 	switch name {
-	case "app", "daemon start", "daemon run", "daemon stop", "daemon handoff", "daemon prune-runtimes":
+	case "app", "open", "daemon start", "daemon run", "daemon stop", "daemon handoff", "daemon prune-runtimes":
 		return true
 	}
 	return false

@@ -36,16 +36,16 @@ func (p *htmlPage) destroy() {
 }
 
 // htmlPreview 画网页预览，第一次显示时建页面。
-func (a *app) htmlPreview(c *ui.Context, w *workspace, d *fileDoc) {
+func (a *app) htmlPreview(c *ui.Context, w *workspace, v *filesView, d *fileDoc) {
 	t := c.Theme()
 	if d.page == nil {
-		d.page = a.newHTMLPage(w, d)
+		d.page = a.newHTMLPageIn(w, v, d)
 	}
 	pg := d.page
 	if pg.remote {
 		if !pg.request.current() {
 			pg.destroy()
-			d.page = a.newHTMLPage(w, d)
+			d.page = a.newHTMLPageIn(w, v, d)
 			pg = d.page
 		} else if d.seen != pg.seen && !d.seen.Missing {
 			a.reloadRemoteHTML(w, d, pg)
@@ -60,7 +60,10 @@ func (a *app) htmlPreview(c *ui.Context, w *workspace, d *fileDoc) {
 		if msg == "" {
 			msg = L(c).WebUnavailable()
 		}
-		a.docMessage(c, a.files[w.ID], d, msg)
+		if v == nil && w != nil {
+			v = a.files[w.ID]
+		}
+		a.docMessage(c, v, d, msg)
 		return
 	}
 	// agent 改写了文件就重新载入；被删掉时留着最后一次的页面，顶上的横条说明
@@ -72,6 +75,10 @@ func (a *app) htmlPreview(c *ui.Context, w *workspace, d *fileDoc) {
 }
 
 func (a *app) newHTMLPage(w *workspace, d *fileDoc) *htmlPage {
+	return a.newHTMLPageIn(w, nil, d)
+}
+
+func (a *app) newHTMLPageIn(w *workspace, v *filesView, d *fileDoc) *htmlPage {
 	pg := &htmlPage{seen: d.seen}
 	if a.remoteHost() {
 		pg.remote, pg.request = true, a.request()
@@ -91,7 +98,13 @@ func (a *app) newHTMLPage(w *workspace, d *fileDoc) *htmlPage {
 	pg.view = wv
 	p := wv.Page()
 	p.SetPermissionHandler(func(mygo.PermissionRequest) bool { return false })
-	wsID, self, openerKey := w.ID, filepath.Clean(d.path), docKey(d)
+	wsID := ""
+	if v != nil {
+		wsID = v.wsID
+	} else if w != nil {
+		wsID = w.ID
+	}
+	self, openerKey := filepath.Clean(d.path), docKey(d)
 	p.OnWillNavigate(func(e *mygo.NavigateEvent) {
 		// 页内锚点、页面自己刷新还是这个文件，照常跳
 		if u, err := url.Parse(e.URL); err == nil && u.Scheme == "file" && filepath.Clean(u.Path) == self {
@@ -120,6 +133,12 @@ func (a *app) openPreviewLink(wsID, link string) {
 }
 
 func (a *app) openPreviewLinkFrom(wsID, link, openerKey string) {
+	if wsID == previewBoardID && isFileURL(link) {
+		if path, line := parseFileURL(link); path != "" {
+			a.openLocalFile(path, line, [2]int{})
+		}
+		return
+	}
 	w := a.workspace(wsID)
 	switch {
 	case w != nil && isWebURL(link):

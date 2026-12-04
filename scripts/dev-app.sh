@@ -127,6 +127,9 @@ plist=$new/Contents/Info.plist
 plutil -replace CFBundleIdentifier -string com.dengbo.posse.dev "$plist"
 plutil -replace CFBundleName -string PosseDev "$plist"
 plutil -replace CFBundleDisplayName -string "Posse Dev" "$plist"
+# 开发包隔离使用 posse-dev://，避免抢占日常 Posse.app 的 posse:// 注册；整块写入兼容旧增量底包缺键场景
+plutil -replace CFBundleURLTypes -json '[{"CFBundleURLName":"com.dengbo.posse.dev","CFBundleURLSchemes":["posse-dev"]}]' "$plist"
+plutil -replace CFBundleDocumentTypes -json '[{"CFBundleTypeName":"Folder","CFBundleTypeRole":"Viewer","LSHandlerRank":"Alternate","LSItemContentTypes":["public.folder"]},{"CFBundleTypeName":"File","CFBundleTypeRole":"Editor","LSHandlerRank":"Alternate","LSItemContentTypes":["public.item"]}]' "$plist"
 
 # 复制来的 dylib 是日常包打包时签的，证书换过团队后强化运行时不让加载，要一起重签
 for lib in "$new"/Contents/Resources/*.dylib; do

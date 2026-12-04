@@ -103,7 +103,11 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 	f.shortcuts(c, a, scope)
 
 	mt := newMDLiveMetrics(a.mdSize())
-	imgs := a.docImages(d, w.Path)
+	wsPath := ""
+	if w != nil {
+		wsPath = w.Path
+	}
+	imgs := a.docImages(d, wsPath)
 	edTheme := editor.DefaultTheme(t)
 
 	// 依据外层容器宽度居中版心（最大 820 按字号缩放），左右至少留出 hangMin 给标题 # 悬挂。

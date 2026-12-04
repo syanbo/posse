@@ -13352,5 +13352,151 @@
   "schedNoticeFailed": "Scheduled task failed",
   "@schedNoticeFailed": {
     "description": "Desktop notification title when a scheduled run fails or times out."
+  },
+  "menuInstallCLI": "Install \"{command}\" Command…",
+  "@menuInstallCLI": {
+    "description": "App menu item to install the Posse command-line symlink.",
+    "placeholders": {
+      "command": {
+        "type": "String",
+        "example": "posse"
+      }
+    }
+  },
+  "cliInstalledTitle": "\"{command}\" command installed to {dir}",
+  "@cliInstalledTitle": {
+    "description": "Dialog title shown after installing the Posse CLI symlink.",
+    "placeholders": {
+      "command": {
+        "type": "String",
+        "example": "posse"
+      },
+      "dir": {
+        "type": "String",
+        "example": "~/.local/bin"
+      }
+    }
+  },
+  "cliInstalledBody": "In a terminal, run \"{command} .\" to open the current folder, or \"{command} <file>\" to preview a file.",
+  "@cliInstalledBody": {
+    "description": "Dialog body explaining how to use the installed Posse CLI.",
+    "placeholders": {
+      "command": {
+        "type": "String",
+        "example": "posse"
+      }
+    }
+  },
+  "cliInstalledPathHint": "Add {dir} to your PATH if the command is not found in a new terminal.",
+  "@cliInstalledPathHint": {
+    "description": "Extra hint when the CLI installation directory is not yet in PATH.",
+    "placeholders": {
+      "dir": {
+        "type": "String",
+        "example": "~/.local/bin"
+      }
+    }
+  },
+  "settingsCLITitle": "Command Line",
+  "@settingsCLITitle": {
+    "description": "Settings card title for installing the Posse CLI command."
+  },
+  "settingsCLINote": "Open folders as projects or preview files from any terminal, Finder, or macOS Shortcuts.",
+  "@settingsCLINote": {
+    "description": "Settings card description for the Posse CLI command."
+  },
+  "settingsCLIInstalled": "Installed at {path}",
+  "@settingsCLIInstalled": {
+    "description": "Status line when the Posse CLI symlink is installed and up to date.",
+    "placeholders": {
+      "path": {
+        "type": "String",
+        "example": "~/.local/bin/posse"
+      }
+    }
+  },
+  "settingsCLIOutdated": "Installed at {path} (points to another Posse copy)",
+  "@settingsCLIOutdated": {
+    "description": "Status line when the Posse CLI symlink points to a different copy of Posse.",
+    "placeholders": {
+      "path": {
+        "type": "String",
+        "example": "~/.local/bin/posse"
+      }
+    }
+  },
+  "settingsCLIConflict": "{path} already exists and is not managed by Posse",
+  "@settingsCLIConflict": {
+    "description": "Status line when an unmanaged file occupies the Posse CLI path.",
+    "placeholders": {
+      "path": {
+        "type": "String",
+        "example": "~/.local/bin/posse"
+      }
+    }
+  },
+  "settingsCLINotInstalled": "Not installed ({path})",
+  "@settingsCLINotInstalled": {
+    "description": "Status line when the Posse CLI symlink is not installed.",
+    "placeholders": {
+      "path": {
+        "type": "String",
+        "example": "~/.local/bin/posse"
+      }
+    }
+  },
+  "settingsCLIOtherInPATH": "Also found in PATH: {path}",
+  "@settingsCLIOtherInPATH": {
+    "description": "Secondary line showing another posse binary already available on PATH.",
+    "placeholders": {
+      "path": {
+        "type": "String",
+        "example": "/opt/homebrew/bin/posse"
+      }
+    }
+  },
+  "settingsCLIInstall": "Install",
+  "@settingsCLIInstall": {
+    "description": "Button label to install the Posse CLI symlink."
+  },
+  "settingsCLIReinstall": "Update",
+  "@settingsCLIReinstall": {
+    "description": "Button label to update an existing Posse CLI symlink."
+  },
+  "settingsCLIUninstall": "Remove",
+  "@settingsCLIUninstall": {
+    "description": "Button label to remove the Posse CLI symlink."
+  },
+  "settingsCLIUsage": "Run \"{command} .\" to open a folder, \"{command} <file>\" to preview a file, or use macOS Shortcuts with Open Files in Posse.",
+  "@settingsCLIUsage": {
+    "description": "Usage tip inside the Command Line settings card.",
+    "placeholders": {
+      "command": {
+        "type": "String",
+        "example": "posse"
+      }
+    }
+  },
+  "previewBoardTitle": "Quick Preview",
+  "@previewBoardTitle": {
+    "description": "Title of the temporary preview board for external files outside any project."
+  },
+  "previewBoardEmpty": "No files open for preview",
+  "@previewBoardEmpty": {
+    "description": "Empty state text for the temporary external file preview board."
+  },
+  "openURLAddProjectConfirm": "Open {path} as a project?",
+  "@openURLAddProjectConfirm": {
+    "description": "Confirmation title before adding a folder opened via a posse:// URL as a project.",
+    "placeholders": {
+      "path": {
+        "type": "String",
+        "example": "~/code/demo"
+      }
+    }
+  },
+  "openURLAddProjectBody": "Opened via a posse:// link. Posse will add this folder to your projects and switch to its main workspace.",
+  "@openURLAddProjectBody": {
+    "description": "Confirmation explanation before adding a folder opened via a posse:// URL."
   }
 }

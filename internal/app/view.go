@@ -47,7 +47,7 @@ func (a *app) build(c *ui.Context) {
 	a.setMobileVisible(a.selected == mobileBoardID)
 	a.setSkillsVisible(a.selected == skillsBoardID)
 	a.setRolesVisible(a.selected == rolesBoardID)
-	if a.loaded && a.selected != chatVirtualID && !isDiscKey(a.selected) && a.selected != a.state.Selected {
+	if a.loaded && a.selected != chatVirtualID && a.selected != previewBoardID && !isDiscKey(a.selected) && a.selected != a.state.Selected {
 		a.state.Selected = a.selected
 		a.saveState()
 	}
@@ -71,7 +71,23 @@ func (a *app) build(c *ui.Context) {
 	if a.parkedPreview.termID != "" && (w == nil || a.parkedPreview.wsID != w.ID) {
 		a.clearParkedPreview()
 	}
-	if w != nil {
+	if a.selected == previewBoardID && a.preview != nil && len(a.preview.docs) > 0 {
+		if a.pressed(c, "nextTab") {
+			a.stepPreviewTab(1)
+		}
+		if a.pressed(c, "prevTab") {
+			a.stepPreviewTab(-1)
+		}
+		keys := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9}
+		for _, kc := range a.keysFor("selectTab") {
+			for i, k := range keys {
+				if i < len(a.preview.docs) && a.keyRec == nil && c.Shortcut(kc.mods, k) {
+					a.preview.cur = a.preview.docs[i]
+					a.preview.cur.focus = true
+				}
+			}
+		}
+	} else if w != nil {
 		a.syncColumns(w)
 	}
 	cur := a.currentTerminal(w)
@@ -178,6 +194,8 @@ func (a *app) build(c *ui.Context) {
 					a.skillsBoard(c)
 				case a.selected == settingsBoardID:
 					a.settingsBoard(c)
+				case a.selected == previewBoardID:
+					a.previewBoard(c)
 				default:
 					if !a.remoteLandingCard(c, w) {
 						a.main(c, w, cur)
@@ -295,7 +313,23 @@ func (a *app) shortcuts(c *ui.Context, w *workspace, cur *terminalInfo) {
 		return
 	}
 	if a.pressed(c, "newTerminal") {
-		if w != nil {
+		if a.selected == previewBoardID && a.preview != nil && len(a.preview.docs) > 0 {
+			if a.pressed(c, "nextTab") {
+				a.stepPreviewTab(1)
+			}
+			if a.pressed(c, "prevTab") {
+				a.stepPreviewTab(-1)
+			}
+			keys := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9}
+			for _, kc := range a.keysFor("selectTab") {
+				for i, k := range keys {
+					if i < len(a.preview.docs) && a.keyRec == nil && c.Shortcut(kc.mods, k) {
+						a.preview.cur = a.preview.docs[i]
+						a.preview.cur.focus = true
+					}
+				}
+			}
+		} else if w != nil {
 			a.startTerminal(w.ID, "")
 		} else if a.selected == chatVirtualID && a.loaded && a.request().canWrite() && a.chatPath() != "" {
 			a.startTerminal(chatVirtualID, "")
@@ -315,7 +349,23 @@ func (a *app) shortcuts(c *ui.Context, w *workspace, cur *terminalInfo) {
 			a.openQuick(w, quickAll)
 		}
 	}
-	if w != nil {
+	if a.selected == previewBoardID && a.preview != nil && len(a.preview.docs) > 0 {
+		if a.pressed(c, "nextTab") {
+			a.stepPreviewTab(1)
+		}
+		if a.pressed(c, "prevTab") {
+			a.stepPreviewTab(-1)
+		}
+		keys := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9}
+		for _, kc := range a.keysFor("selectTab") {
+			for i, k := range keys {
+				if i < len(a.preview.docs) && a.keyRec == nil && c.Shortcut(kc.mods, k) {
+					a.preview.cur = a.preview.docs[i]
+					a.preview.cur.focus = true
+				}
+			}
+		}
+	} else if w != nil {
 		if a.pressed(c, "quickOpen") {
 			a.openQuick(w, quickFiles)
 		}
@@ -377,13 +427,14 @@ func (a *app) shortcuts(c *ui.Context, w *workspace, cur *terminalInfo) {
 		}
 	}
 	if a.filesActive(w) {
-		v := a.filesFor(w)
-		a.gitShortcuts(c, w, v)
-		if a.pressed(c, "save") && v.cur != nil {
-			a.saveDoc(L(c), v.cur, nil)
+		a.gitShortcuts(c, w, a.filesFor(w))
+	}
+	if fv := a.activeFilesView(w); fv != nil && fv.cur != nil {
+		if a.pressed(c, "save") {
+			a.saveDoc(L(c), fv.cur, nil)
 		}
-		if v.cur != nil && isJSON(v.cur.path) && a.pressed(c, "formatJSON") {
-			a.formatJSON(L(c), v.cur)
+		if isJSON(fv.cur.path) && a.pressed(c, "formatJSON") {
+			a.formatJSON(L(c), fv.cur)
 		}
 	}
 	// 打包的 app 里 ⌘W 先被菜单拿走（installMenu），菜单只记下来，到这里和快捷键一样在有对话框时不动
@@ -425,7 +476,23 @@ func (a *app) shortcuts(c *ui.Context, w *workspace, cur *terminalInfo) {
 	case a.pressed(c, "zoomReset"):
 		a.zoomActiveView(w, 0)
 	}
-	if w != nil {
+	if a.selected == previewBoardID && a.preview != nil && len(a.preview.docs) > 0 {
+		if a.pressed(c, "nextTab") {
+			a.stepPreviewTab(1)
+		}
+		if a.pressed(c, "prevTab") {
+			a.stepPreviewTab(-1)
+		}
+		keys := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9}
+		for _, kc := range a.keysFor("selectTab") {
+			for i, k := range keys {
+				if i < len(a.preview.docs) && a.keyRec == nil && c.Shortcut(kc.mods, k) {
+					a.preview.cur = a.preview.docs[i]
+					a.preview.cur.focus = true
+				}
+			}
+		}
+	} else if w != nil {
 		if a.pressed(c, "nextTab") {
 			a.stepTab(w, 1)
 		}
@@ -481,7 +548,7 @@ func (a *app) zoomActiveView(w *workspace, step float32) {
 		}
 	}
 	size, def, setSize := a.fontSize, float32(defaultFontSize), a.setFontSize
-	if a.filesActive(w) || a.skillFileActive() || a.selected == historyBoardID && a.history.detail != nil || a.selected == taskBoardID && a.task(a.taskSel) != nil && !a.taskHome || a.parkedPreviewFocused(w) && a.parkedPreview.detail != nil {
+	if a.activeFilesView(w) != nil || a.skillFileActive() || a.selected == historyBoardID && a.history.detail != nil || a.selected == taskBoardID && a.task(a.taskSel) != nil && !a.taskHome || a.parkedPreviewFocused(w) && a.parkedPreview.detail != nil {
 		size, def, setSize = a.editorSize, defaultEditorFontSize, a.setEditorFontSize
 	}
 	if step == 0 {
@@ -491,9 +558,9 @@ func (a *app) zoomActiveView(w *workspace, step float32) {
 	}
 }
 
-// isBoard 报告选中的是不是任务、历史、技能、手机、设置这几个不属于工作区的页面。
+// isBoard 报告选中的是不是任务、历史、技能、手机、设置或临时预览这几个不属于工作区的页面。
 func isBoard(id string) bool {
-	return id == taskBoardID || id == historyBoardID || id == rolesBoardID || id == skillsBoardID || id == mobileBoardID || id == settingsBoardID || id == discBoardID
+	return id == taskBoardID || id == historyBoardID || id == rolesBoardID || id == skillsBoardID || id == mobileBoardID || id == settingsBoardID || id == discBoardID || id == previewBoardID
 }
 
 // closeBoard 关掉当前的任务、历史、手机或设置页，回到上次看的工作区，放掉页面读进来的内容；

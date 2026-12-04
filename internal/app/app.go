@@ -29,6 +29,7 @@ import (
 
 	"posse/internal/agent"
 	"posse/internal/client"
+	"posse/internal/cliinstall"
 	"posse/internal/daemon"
 	"posse/internal/errtext"
 	"posse/internal/gitx"
@@ -369,10 +370,17 @@ type app struct {
 	emptyHeight        float32                      // 空工作区页滚动区上一帧的高度
 	emptyWidth         float32                      // 空工作区页滚动区上一帧的宽度
 	files              map[string]*filesView        // 工作区 ID → 文件标签
-	pluginDev          pluginDeviceState            // L3 通用设备画布插件状态（Android / iOS 等）
-	quick              quickOpen                    // ⌘P 快速打开
-	defPick            defPick                      // 几处同名定义的选择对话框（definition.go）
-	unsaved            *unsavedAsk                  // 问要不要保存修改的对话框
+	preview            *filesView                   // 临时外部文件预览视图（不持久化到 ui.json）
+	cliInfo            cliinstall.Info              // 缓存的 CLI 安装状态，避免每帧系统调用
+	cliInfoLoaded      bool
+	cliInstallOpts     func() cliinstall.Options // 单测注入用，nil 时走默认配置
+	openMu             sync.Mutex
+	openReady          chan struct{}      // 本机首轮/重连同步完成后广播关闭
+	pendingOpens       []pendingOpenEntry // 冷启动或重连前到达的 OnOpenFile/OnOpenURL 请求队列
+	pluginDev          pluginDeviceState  // L3 通用设备画布插件状态（Android / iOS 等）
+	quick              quickOpen          // ⌘P 快速打开
+	defPick            defPick            // 几处同名定义的选择对话框（definition.go）
+	unsaved            *unsavedAsk        // 问要不要保存修改的对话框
 	unsavedSeq         uint64
 	confirmCancel      func()
 	confirmSeq         uint64
@@ -655,6 +663,18 @@ func Run(c *client.Client) error {
 	if a.state.IconSize > 0 {
 		iconSize = a.state.IconSize
 	}
+	// Run 之前注册 OnOpenFile / OnOpenURL：macOS 冷启动的 openURLs 事件可能早于 WhenReady 到达
+	mygo.App.OnOpenFile(func(path string) {
+		a.handleOSOpenFile(path)
+	})
+	mygo.App.OnOpenURL(func(raw string) {
+		a.handleOSOpenURL(raw)
+	})
+	mygo.App.OnDidBecomeActive(func() {
+		if a.win != nil {
+			a.win.Update(func() { a.refreshCLIInfo() })
+		}
+	})
 	// Run 之前设好，窗口一出来就是选定的深浅和 L0 主题，不先按系统画一帧
 	a.loadPluginsAndThemes()
 	mygo.Theme.SetSource(themeSource(a.state.Theme))
@@ -1199,6 +1219,7 @@ func (a *app) apply(ps []project, ws []workspace) {
 		}
 	}
 	a.updateBadge()
+	a.notifyOpenReady()
 	a.pruneFiles()
 }
 
@@ -1425,6 +1446,9 @@ func (a *app) installMenu() {
 			{Label: locales.MenuSettings(), Accelerator: a.accel("settings"), Click: func(*mygo.MenuItem, *mygo.Window) {
 				a.win.Update(a.openSettings)
 			}},
+			{Label: locales.MenuInstallCLI(cliinstall.DefaultCommand(daemon.RunningDevBundle())), Click: func(*mygo.MenuItem, *mygo.Window) {
+				a.win.Update(func() { a.windowOwner().installCLICommand(true) })
+			}},
 			mygo.Separator(),
 			{Role: mygo.RoleServices},
 			mygo.Separator(),
@@ -1576,6 +1600,14 @@ func (a *app) accel(id string) string {
 func (a *app) closeTab(m locales.Messages) {
 	if a.skillFileActive() {
 		a.closeSkillDocument(a.skills.reader.path)
+		return
+	}
+	if a.selected == previewBoardID {
+		if a.preview != nil && a.preview.cur != nil {
+			a.closeDoc(a.preview, a.preview.cur)
+		} else {
+			a.closeBoard()
+		}
 		return
 	}
 	if isBoard(a.selected) || isDiscKey(a.selected) {

@@ -152,9 +152,9 @@ func (a *app) revealInFiles(w *workspace, path string) {
 	v.reveal, v.revealCur, v.revealScroll = path, v.cur, true
 }
 
-// revealable 报告文件树能不能定位到 d：diff、日志这类不是文件，工作区外的文件不在树上。
+// revealable 报告文件树能不能定位到 d：diff、日志和无文件树的临时预览不在树上，工作区外的文件也不在树上。
 func revealable(v *filesView, d *fileDoc) bool {
-	return d != nil && !d.virtual() && strings.HasPrefix(d.path, v.root+string(filepath.Separator))
+	return v != nil && v.root != "" && v.tree != nil && d != nil && !d.virtual() && strings.HasPrefix(d.path, v.root+string(filepath.Separator))
 }
 
 // revealCurrent 在文件树里定位当前文件（⌥F1、文件栏顶栏和文件顶栏的准星）。

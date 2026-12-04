@@ -37680,3 +37680,285 @@ func SchedNoticeFailed() string { return In(i18n.Locale()).SchedNoticeFailed() }
 func (msgs Messages) SchedNoticeFailed() string {
 	return Catalog.Format(msgs.locale, "schedNoticeFailed", nil)
 }
+
+// MenuInstallCLI says "Install \"{command}\" Command…"
+// in the language the app shows.
+//
+// App menu item to install the Posse command-line symlink.
+func MenuInstallCLI(command string) string { return In(i18n.Locale()).MenuInstallCLI(command) }
+
+// MenuInstallCLI says "Install \"{command}\" Command…"
+// in the language of msgs.
+//
+// App menu item to install the Posse command-line symlink.
+func (msgs Messages) MenuInstallCLI(command string) string {
+	return Catalog.Format(msgs.locale, "menuInstallCLI", map[string]any{"command": command})
+}
+
+// CliInstalledTitle says "\"{command}\" command installed to {dir}"
+// in the language the app shows.
+//
+// Dialog title shown after installing the Posse CLI symlink.
+func CliInstalledTitle(command string, dir string) string {
+	return In(i18n.Locale()).CliInstalledTitle(command, dir)
+}
+
+// CliInstalledTitle says "\"{command}\" command installed to {dir}"
+// in the language of msgs.
+//
+// Dialog title shown after installing the Posse CLI symlink.
+func (msgs Messages) CliInstalledTitle(command string, dir string) string {
+	return Catalog.Format(msgs.locale, "cliInstalledTitle", map[string]any{"command": command, "dir": dir})
+}
+
+// CliInstalledBody says "In a terminal, run \"{command} .\" to open the current folder, or \"{command} <file>\" to preview a file."
+// in the language the app shows.
+//
+// Dialog body explaining how to use the installed Posse CLI.
+func CliInstalledBody(command string) string { return In(i18n.Locale()).CliInstalledBody(command) }
+
+// CliInstalledBody says "In a terminal, run \"{command} .\" to open the current folder, or \"{command} <file>\" to preview a file."
+// in the language of msgs.
+//
+// Dialog body explaining how to use the installed Posse CLI.
+func (msgs Messages) CliInstalledBody(command string) string {
+	return Catalog.Format(msgs.locale, "cliInstalledBody", map[string]any{"command": command})
+}
+
+// CliInstalledPathHint says "Add {dir} to your PATH if the command is not found in a new terminal."
+// in the language the app shows.
+//
+// Extra hint when the CLI installation directory is not yet in PATH.
+func CliInstalledPathHint(dir string) string { return In(i18n.Locale()).CliInstalledPathHint(dir) }
+
+// CliInstalledPathHint says "Add {dir} to your PATH if the command is not found in a new terminal."
+// in the language of msgs.
+//
+// Extra hint when the CLI installation directory is not yet in PATH.
+func (msgs Messages) CliInstalledPathHint(dir string) string {
+	return Catalog.Format(msgs.locale, "cliInstalledPathHint", map[string]any{"dir": dir})
+}
+
+// SettingsCLITitle says "Command Line"
+// in the language the app shows.
+//
+// Settings card title for installing the Posse CLI command.
+func SettingsCLITitle() string { return In(i18n.Locale()).SettingsCLITitle() }
+
+// SettingsCLITitle says "Command Line"
+// in the language of msgs.
+//
+// Settings card title for installing the Posse CLI command.
+func (msgs Messages) SettingsCLITitle() string {
+	return Catalog.Format(msgs.locale, "settingsCLITitle", nil)
+}
+
+// SettingsCLINote says "Open folders as projects or preview files from any terminal, Finder, or macOS Shortcuts."
+// in the language the app shows.
+//
+// Settings card description for the Posse CLI command.
+func SettingsCLINote() string { return In(i18n.Locale()).SettingsCLINote() }
+
+// SettingsCLINote says "Open folders as projects or preview files from any terminal, Finder, or macOS Shortcuts."
+// in the language of msgs.
+//
+// Settings card description for the Posse CLI command.
+func (msgs Messages) SettingsCLINote() string {
+	return Catalog.Format(msgs.locale, "settingsCLINote", nil)
+}
+
+// SettingsCLIInstalled says "Installed at {path}"
+// in the language the app shows.
+//
+// Status line when the Posse CLI symlink is installed and up to date.
+func SettingsCLIInstalled(path string) string { return In(i18n.Locale()).SettingsCLIInstalled(path) }
+
+// SettingsCLIInstalled says "Installed at {path}"
+// in the language of msgs.
+//
+// Status line when the Posse CLI symlink is installed and up to date.
+func (msgs Messages) SettingsCLIInstalled(path string) string {
+	return Catalog.Format(msgs.locale, "settingsCLIInstalled", map[string]any{"path": path})
+}
+
+// SettingsCLIOutdated says "Installed at {path} (points to another Posse copy)"
+// in the language the app shows.
+//
+// Status line when the Posse CLI symlink points to a different copy of
+// Posse.
+func SettingsCLIOutdated(path string) string { return In(i18n.Locale()).SettingsCLIOutdated(path) }
+
+// SettingsCLIOutdated says "Installed at {path} (points to another Posse copy)"
+// in the language of msgs.
+//
+// Status line when the Posse CLI symlink points to a different copy of
+// Posse.
+func (msgs Messages) SettingsCLIOutdated(path string) string {
+	return Catalog.Format(msgs.locale, "settingsCLIOutdated", map[string]any{"path": path})
+}
+
+// SettingsCLIConflict says "{path} already exists and is not managed by Posse"
+// in the language the app shows.
+//
+// Status line when an unmanaged file occupies the Posse CLI path.
+func SettingsCLIConflict(path string) string { return In(i18n.Locale()).SettingsCLIConflict(path) }
+
+// SettingsCLIConflict says "{path} already exists and is not managed by Posse"
+// in the language of msgs.
+//
+// Status line when an unmanaged file occupies the Posse CLI path.
+func (msgs Messages) SettingsCLIConflict(path string) string {
+	return Catalog.Format(msgs.locale, "settingsCLIConflict", map[string]any{"path": path})
+}
+
+// SettingsCLINotInstalled says "Not installed ({path})"
+// in the language the app shows.
+//
+// Status line when the Posse CLI symlink is not installed.
+func SettingsCLINotInstalled(path string) string {
+	return In(i18n.Locale()).SettingsCLINotInstalled(path)
+}
+
+// SettingsCLINotInstalled says "Not installed ({path})"
+// in the language of msgs.
+//
+// Status line when the Posse CLI symlink is not installed.
+func (msgs Messages) SettingsCLINotInstalled(path string) string {
+	return Catalog.Format(msgs.locale, "settingsCLINotInstalled", map[string]any{"path": path})
+}
+
+// SettingsCLIOtherInPATH says "Also found in PATH: {path}"
+// in the language the app shows.
+//
+// Secondary line showing another posse binary already available on PATH.
+func SettingsCLIOtherInPATH(path string) string {
+	return In(i18n.Locale()).SettingsCLIOtherInPATH(path)
+}
+
+// SettingsCLIOtherInPATH says "Also found in PATH: {path}"
+// in the language of msgs.
+//
+// Secondary line showing another posse binary already available on PATH.
+func (msgs Messages) SettingsCLIOtherInPATH(path string) string {
+	return Catalog.Format(msgs.locale, "settingsCLIOtherInPATH", map[string]any{"path": path})
+}
+
+// SettingsCLIInstall says "Install"
+// in the language the app shows.
+//
+// Button label to install the Posse CLI symlink.
+func SettingsCLIInstall() string { return In(i18n.Locale()).SettingsCLIInstall() }
+
+// SettingsCLIInstall says "Install"
+// in the language of msgs.
+//
+// Button label to install the Posse CLI symlink.
+func (msgs Messages) SettingsCLIInstall() string {
+	return Catalog.Format(msgs.locale, "settingsCLIInstall", nil)
+}
+
+// SettingsCLIReinstall says "Update"
+// in the language the app shows.
+//
+// Button label to update an existing Posse CLI symlink.
+func SettingsCLIReinstall() string { return In(i18n.Locale()).SettingsCLIReinstall() }
+
+// SettingsCLIReinstall says "Update"
+// in the language of msgs.
+//
+// Button label to update an existing Posse CLI symlink.
+func (msgs Messages) SettingsCLIReinstall() string {
+	return Catalog.Format(msgs.locale, "settingsCLIReinstall", nil)
+}
+
+// SettingsCLIUninstall says "Remove"
+// in the language the app shows.
+//
+// Button label to remove the Posse CLI symlink.
+func SettingsCLIUninstall() string { return In(i18n.Locale()).SettingsCLIUninstall() }
+
+// SettingsCLIUninstall says "Remove"
+// in the language of msgs.
+//
+// Button label to remove the Posse CLI symlink.
+func (msgs Messages) SettingsCLIUninstall() string {
+	return Catalog.Format(msgs.locale, "settingsCLIUninstall", nil)
+}
+
+// SettingsCLIUsage says "Run \"{command} .\" to open a folder, \"{command} <file>\" to preview a file, or use macOS Shortcuts with Open Files in P…"
+// in the language the app shows.
+//
+// Usage tip inside the Command Line settings card.
+func SettingsCLIUsage(command string) string { return In(i18n.Locale()).SettingsCLIUsage(command) }
+
+// SettingsCLIUsage says "Run \"{command} .\" to open a folder, \"{command} <file>\" to preview a file, or use macOS Shortcuts with Open Files in P…"
+// in the language of msgs.
+//
+// Usage tip inside the Command Line settings card.
+func (msgs Messages) SettingsCLIUsage(command string) string {
+	return Catalog.Format(msgs.locale, "settingsCLIUsage", map[string]any{"command": command})
+}
+
+// PreviewBoardTitle says "Quick Preview"
+// in the language the app shows.
+//
+// Title of the temporary preview board for external files outside any
+// project.
+func PreviewBoardTitle() string { return In(i18n.Locale()).PreviewBoardTitle() }
+
+// PreviewBoardTitle says "Quick Preview"
+// in the language of msgs.
+//
+// Title of the temporary preview board for external files outside any
+// project.
+func (msgs Messages) PreviewBoardTitle() string {
+	return Catalog.Format(msgs.locale, "previewBoardTitle", nil)
+}
+
+// PreviewBoardEmpty says "No files open for preview"
+// in the language the app shows.
+//
+// Empty state text for the temporary external file preview board.
+func PreviewBoardEmpty() string { return In(i18n.Locale()).PreviewBoardEmpty() }
+
+// PreviewBoardEmpty says "No files open for preview"
+// in the language of msgs.
+//
+// Empty state text for the temporary external file preview board.
+func (msgs Messages) PreviewBoardEmpty() string {
+	return Catalog.Format(msgs.locale, "previewBoardEmpty", nil)
+}
+
+// OpenURLAddProjectConfirm says "Open {path} as a project?"
+// in the language the app shows.
+//
+// Confirmation title before adding a folder opened via a posse:// URL as a
+// project.
+func OpenURLAddProjectConfirm(path string) string {
+	return In(i18n.Locale()).OpenURLAddProjectConfirm(path)
+}
+
+// OpenURLAddProjectConfirm says "Open {path} as a project?"
+// in the language of msgs.
+//
+// Confirmation title before adding a folder opened via a posse:// URL as a
+// project.
+func (msgs Messages) OpenURLAddProjectConfirm(path string) string {
+	return Catalog.Format(msgs.locale, "openURLAddProjectConfirm", map[string]any{"path": path})
+}
+
+// OpenURLAddProjectBody says "Opened via a posse:// link. Posse will add this folder to your projects and switch to its main workspace."
+// in the language the app shows.
+//
+// Confirmation explanation before adding a folder opened via a posse://
+// URL.
+func OpenURLAddProjectBody() string { return In(i18n.Locale()).OpenURLAddProjectBody() }
+
+// OpenURLAddProjectBody says "Opened via a posse:// link. Posse will add this folder to your projects and switch to its main workspace."
+// in the language of msgs.
+//
+// Confirmation explanation before adding a folder opened via a posse://
+// URL.
+func (msgs Messages) OpenURLAddProjectBody() string {
+	return Catalog.Format(msgs.locale, "openURLAddProjectBody", nil)
+}

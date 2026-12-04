@@ -333,6 +333,11 @@ func (a *app) pauseHiddenVideos() {
 			check(d)
 		}
 	}
+	if a.preview != nil {
+		for _, d := range a.preview.docs {
+			check(d)
+		}
+	}
 	for _, docs := range a.skills.reader.tabs {
 		for _, d := range docs {
 			check(d)

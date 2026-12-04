@@ -527,7 +527,7 @@ func (a *app) docArea(c *ui.Context, w *workspace, v *filesView, d *fileDoc, sco
 			return
 		}
 		if d.htmlPreview() {
-			a.htmlPreview(c, w, d)
+			a.htmlPreview(c, w, v, d)
 			return
 		}
 		d.ed.Font, d.ed.LineHeight, d.ed.BoldWeight = a.editorFont(), a.state.EditorLineHeight, a.editorBoldWeight()
@@ -780,9 +780,11 @@ func (a *app) docTabMenu(c *ui.Context, m *popMenu, v *filesView, d *fileDoc) {
 // docBar 是文件上方的一行：相对路径和操作。
 func (a *app) docBar(c *ui.Context, w *workspace, v *filesView, d *fileDoc) {
 	t := c.Theme()
-	rel, err := filepath.Rel(v.root, d.path)
-	if err != nil || strings.HasPrefix(rel, "..") {
-		rel = shortPath(d.path)
+	rel := shortPath(d.path)
+	if v != nil && v.root != "" {
+		if r, err := filepath.Rel(v.root, d.path); err == nil && !strings.HasPrefix(r, "..") {
+			rel = r
+		}
 	}
 	ui.Row(c).Height(sz(30)).Shrink(0).Padding(0, 8, 0, 16).Gap(4).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, rel).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).SingleLine().Shrink(1).Selectable()
@@ -978,8 +980,12 @@ func isMarkdown(path string) bool {
 // 版心随字号等比放宽，放大后一行的字数不变。
 func (a *app) markdownPreview(c *ui.Context, w *workspace, d *fileDoc, scope ui.Element) {
 	m := L(c)
+	wsPath := ""
+	if w != nil {
+		wsPath = w.Path
+	}
 	a.markdownFileView(c, d, scope, mdView{
-		imgs: a.docImages(d, w.Path),
+		imgs: a.docImages(d, wsPath),
 		wiki: func(target string) { a.openWiki(m, w, d.path, target) },
 	})
 }
@@ -1018,6 +1024,10 @@ func (a *app) openWiki(m locales.Messages, w *workspace, from, target string) {
 	}
 	if _, err := os.Stat(p); err != nil {
 		a.err = m.FilesWikiNotFound(target, p)
+		return
+	}
+	if w == nil {
+		a.openLocalFile(p, 0, [2]int{})
 		return
 	}
 	a.openFile(w, p, 0, [2]int{})
