@@ -172,7 +172,7 @@ func TestStepLineHeight(t *testing.T) {
 func TestNoLiteralType(t *testing.T) {
 	text := regexp.MustCompile(`FontSize\([0-9]|FontWeight\([0-9]|\b(Size|Weight)(: | = )[0-9]|\.Radius\([0-9]`)
 	icon := regexp.MustCompile(`ui\.Icon\(.*FontSize\((sz\()?[0-9]|(iconButtonSized|quietIconButton)\(.*, [0-9]+, [0-9]+\)|` +
-		`(agentTile|agentIcon|statusGlyph|statusIcon|taskGlyphIcon|posseLoader)\(c, .*[ (][0-9]+[,)]`)
+		`(agentTile|agentIcon|statusGlyph|statusIcon|taskGlyphIcon|posseLoader|hexSpinner)\(c, .*[ (][0-9]+[,)]`)
 	files, _ := filepath.Glob("*.go")
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {

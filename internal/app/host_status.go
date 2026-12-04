@@ -126,7 +126,7 @@ func (a *app) hostChip(c *ui.Context) {
 			if c.Preferences().ReduceMotion {
 				ui.Icon(c, iconHexOutline).FontSize(fsSmall).TextColor(p.honey).Shrink(0)
 			} else {
-				ui.Spinner(c).Size(fsSmall, fsSmall).TextColor(p.honey).Shrink(0)
+				hexSpinner(c, fsSmall, p.honey, stage)
 			}
 			ui.Text(c, stage).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine().Ellipsis("…").MaxWidth(hostChipNameMax()).Shrink(1).MinWidth(0)
 		})
@@ -141,7 +141,7 @@ func (a *app) hostChip(c *ui.Context) {
 			if c.Preferences().ReduceMotion {
 				ui.Icon(c, iconHexOutline).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
 			} else {
-				ui.Spinner(c).Size(fsSmall, fsSmall).TextColor(t.TextMuted).Shrink(0)
+				hexSpinner(c, fsSmall, t.TextMuted, stage)
 			}
 			ui.Text(c, stage).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine().Ellipsis("…").MaxWidth(hostChipNameMax()).Shrink(1).MinWidth(0)
 		})

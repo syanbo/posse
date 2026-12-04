@@ -513,7 +513,7 @@ func (a *app) hostOverviewUpgradeSection(c *ui.Context, owner *app, d *hostDialo
 					if c.Preferences().ReduceMotion {
 						ui.Icon(c, iconHexOutline).FontSize(fsSmall).TextColor(p.honey).Shrink(0)
 					} else {
-						ui.Spinner(c).Size(fsSmall, fsSmall).TextColor(p.honey).Shrink(0)
+						hexSpinner(c, fsSmall, p.honey, target.upgradeStageText(m))
 					}
 					ui.Text(c, target.upgradeStageText(m)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.Text).Grow(1).Shrink(1).SingleLine().Ellipsis("…")
 					if target.upgradeCancel != nil {
@@ -552,7 +552,7 @@ func (a *app) hostOverviewUpgradeSection(c *ui.Context, owner *app, d *hostDialo
 		case target.upgradeChecking:
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				if !c.Preferences().ReduceMotion {
-					ui.Spinner(c).Size(fsSmall, fsSmall).TextColor(t.TextMuted).Shrink(0)
+					hexSpinner(c, fsSmall, t.TextMuted, m.HostUpgradeChecking())
 				}
 				ui.Text(c, m.HostUpgradeChecking()).FontSize(fsSmall).TextColor(t.TextMuted)
 			})

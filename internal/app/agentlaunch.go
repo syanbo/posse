@@ -499,7 +499,7 @@ func (a *app) drawAgentLaunchContent(c *ui.Context, panel ui.Element, opts agent
 			})
 			if loading {
 				ui.Box(c).Size(compactBox(), compactBox()).Center().Shrink(0).Children(func() {
-					ui.Spinner(c).Size(smallIcon(), smallIcon())
+					hexSpinner(c, smallIcon(), c.Theme().TextMuted, "")
 				})
 			} else if pressable(iconButtonSized(c.Key("model-refresh-"+name), iconRefresh, m.CommonRefresh(), compactBox(), smallIcon())).Clicked() {
 				a.ensureAgentModels(name, true)
@@ -679,7 +679,7 @@ func (a *app) drawAgentLaunchContent(c *ui.Context, panel ui.Element, opts agent
 			})
 			if loading && len(models) == 0 {
 				ui.Row(c).Padding(6, 8).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Spinner(c).Size(smallIcon(), smallIcon())
+					hexSpinner(c, smallIcon(), t.Accent, "")
 					ui.Text(c, m.CommonLoading()).FontSize(fsSmall).TextColor(t.TextMuted)
 				})
 			} else if list.Error != "" && len(models) == 0 {

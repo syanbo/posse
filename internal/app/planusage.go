@@ -567,7 +567,7 @@ func (a *app) planPanel(c *ui.Context, us []usage.Usage) {
 			// 查询进行中按钮换成转圈
 			if a.planBusy {
 				ui.Row(c.Key("plan-refreshing")).Size(buttonBox(), buttonBox()).Shrink(0).Justify(ui.Center).AlignItems(ui.Center).
-					Tooltip(L(c).UsageRefreshing()).Children(func() { ui.Spinner(c).Label(L(c).UsageRefreshing()) })
+					Tooltip(L(c).UsageRefreshing()).Children(func() { hexSpinner(c, iconSize, c.Theme().TextMuted, L(c).UsageRefreshing()) })
 			} else if a.request().canWrite() && pressable(iconButtonSized(c.Key("plan-refresh"), iconRefresh, L(c).UsageRefreshTip(), buttonBox(), iconSize)).Clicked() {
 				a.refreshPlan(L(c))
 			}

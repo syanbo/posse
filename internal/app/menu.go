@@ -530,7 +530,7 @@ func drawMenuItems(c *ui.Context, leftPanel ui.Element, m *popMenu, st *menuStat
 					case it.lead != nil:
 						it.lead()
 					case it.spin:
-						ui.Spinner(c).Size(iconSize, iconSize)
+						hexSpinner(c, iconSize, c.Theme().Accent, "")
 					case it.icon != nil:
 						ui.Icon(c, it.icon).FontSize(iconSize).TextColor(iconFg)
 					case !separateChecks:

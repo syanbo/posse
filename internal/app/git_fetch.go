@@ -328,7 +328,7 @@ func (a *app) hideFetchBusy(g *gitState) bool {
 func fetchSpinner(c *ui.Context) bool {
 	m := L(c)
 	spin := ui.Row(c.Key("fetching")).Size(buttonBox(), buttonBox()).Shrink(0).Justify(ui.Center).AlignItems(ui.Center).Role(ui.RoleButton).Label(m.BranchCancelFetch()).Tooltip(m.BranchFetchingTip())
-	spin.Children(func() { ui.Spinner(c).Label(m.BranchFetching()) })
+	spin.Children(func() { hexSpinner(c, iconSize, c.Theme().Accent, m.BranchFetching()) })
 	return spin.Clicked()
 }
 

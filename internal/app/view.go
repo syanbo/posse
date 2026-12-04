@@ -2057,6 +2057,80 @@ func posseLoader(c *ui.Context, size float32, color ui.Color, still bool) ui.Ele
 	})
 }
 
+// hexSpinner 是按钮与行内的小转圈，和手机端 HexSpinner（mobile/lib/ui/loading.dart）一致：
+// 圆角六边形描边，1/3 周长的亮边顺时针绕行并带渐隐拖尾，1.1 秒一圈；减弱动态效果时停在一帧上。
+func hexSpinner(c *ui.Context, size float32, color ui.Color, label string) ui.Element {
+	const cycle = 1100 * time.Millisecond
+	still := c.Preferences().ReduceMotion
+	if label == "" {
+		label = L(c).CommonLoading()
+	}
+	return ui.Box(c).Size(size, size).Shrink(0).Role(ui.RoleProgress).Label(label).Draw(func(p *ui.Painter, r ui.Rect) {
+		stroke := max(float32(1.5), min(r.W, r.H)/9)
+		rad := min(r.W, r.H)/2 - stroke/2
+		if rad <= 0 {
+			return
+		}
+		cx, cy := r.X+r.W/2, r.Y+r.H/2
+		round := rad * 0.22
+		k := round / rad
+		corner := func(i int) (float32, float32) {
+			a := math.Pi/3*float64(i%6) - math.Pi/2
+			return cx + float32(math.Cos(a))*rad, cy + float32(math.Sin(a))*rad
+		}
+		buildHex := func() (ui.Path, float32) {
+			var path ui.Path
+			for i := range 6 {
+				vx, vy := corner(i)
+				px, py := corner(i + 5)
+				nx, ny := corner(i + 1)
+				fx, fy := vx+(px-vx)*k, vy+(py-vy)*k
+				tx, ty := vx+(nx-vx)*k, vy+(ny-vy)*k
+				if i == 0 {
+					path.MoveTo(fx, fy)
+				} else {
+					path.LineTo(fx, fy)
+				}
+				path.QuadTo(vx, vy, tx, ty)
+			}
+			path.Close()
+			// 120 度圆角二次贝塞尔弧长约等于 2*round*0.906，加上 6 段直边 (rad - 2*round)。
+			total := 6 * ((rad - 2*round) + 2*round*0.906)
+			return path, total
+		}
+		outline, total := buildHex()
+		p.StrokePath(&outline, stroke, color.Alpha(0.2))
+
+		phase := float32(0.2)
+		if !still {
+			now := time.Duration(p.Now().UnixNano())
+			phase = float32(now%cycle) / float32(cycle)
+			p.After(pulseFrame - now%pulseFrame)
+		}
+		span := total / 3
+		headDist := phase * total
+		tailDist := headDist - span
+		if tailDist < 0 {
+			tailDist += total
+		}
+		seg, _ := buildHex()
+		seg.Dash(-tailDist, span, total-span)
+		// 起点在顶点 0 逆时针退 round 处（约 -11°），折算成 ConicGradient 顺时针角度。
+		const startOffsetDeg = -11.0
+		tailDeg := float32(math.Mod(float64(tailDist/total*360+startOffsetDeg)+360, 360))
+		clear := color.Alpha(0)
+		p.StrokePathConicGradient(&seg, stroke, ui.ConicGradient{
+			Angle: tailDeg,
+			Stops: []ui.GradientStop{
+				{At: 0, Color: clear},
+				{At: 0.34, Color: color},
+				{At: 0.67, Color: color},
+				{At: 0.67, Color: clear},
+			},
+		})
+	})
+}
+
 // easeOut 是先快后慢的缓动（Flutter 的 Curves.easeOut 近似）。
 func easeOut(x float32) float32 { return 1 - (1-x)*(1-x)*(1-x) }
 

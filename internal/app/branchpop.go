@@ -623,7 +623,7 @@ func popupRow(c *ui.Context, icon *ui.SVG, label, keys string, spin bool) bool {
 	row.Children(func() {
 		switch {
 		case spin:
-			ui.Spinner(c).Size(iconSize, iconSize)
+			hexSpinner(c, iconSize, c.Theme().Accent, "")
 		case icon != nil:
 			ui.Icon(c, icon).FontSize(fsBody).TextColor(t.TextMuted).Shrink(0)
 		default:

@@ -7,6 +7,7 @@ import '../app_state.dart';
 import '../chat/transcript.dart' show chatWho;
 import '../l10n/l10n.dart';
 import '../protocol/rpc.dart';
+import '../ui/loading.dart';
 import '../ui/reicon.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
@@ -638,11 +639,7 @@ class _NewSessionSheetState extends State<_NewSessionSheet> {
               title: Text(l.sessionModel),
               subtitle: Text(_modelSubtitle(l, catalog, pref)),
               trailing: _shownLoading && displayModels(catalog).isEmpty
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
+                  ? const HexSpinner(size: Ic.small)
                   : null,
               onTap: _busy ? null : () => _pickModel(ag),
             ),
@@ -1133,13 +1130,9 @@ class _ModelPickerSheetState extends State<_ModelPickerSheet> {
                       ),
                     ),
                     if (loading)
-                      const Padding(
-                        padding: EdgeInsets.all(12),
-                        child: SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        ),
+                      Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: HexSpinner(size: Ic.small, color: c.muted),
                       )
                     else
                       IconButton(
