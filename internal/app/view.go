@@ -150,26 +150,38 @@ func (a *app) build(c *ui.Context) {
 		a.pluginDev.docked.drawn = false
 	}
 	root := ui.Row(c).Fill().AlignItems(ui.Stretch)
-	// 收起、展开时侧栏从左边缘滑出滑进。主区域只在展开开始、收起结束时改一次宽度，
-	// 免得终端里的程序跟着动画反复按新列数重排（和右边的文件栏一样）
+	// 收起、展开时侧栏外槽按弹簧进度连续缩宽，主区域实时跟随填满或让位；
+	// 动画进行中冻结可见终端的 PTY 尺寸，落定后一次性提交，避免反复按新列数重排。
 	// 有没有模块侧栏各用一路动画：在手机、设置这类没有侧栏的页面和工作区之间切换时换了一路，直接到位不滑动，
-	// 只有点开关收起、展开才滑
+	// 只有点开关收起、展开才滑。
 	open, slide := float32(1), "sidebar"
 	if !a.hasContextSidebar() {
 		open, slide = 0, "sidebar-none"
 	} else if a.state.SidebarHidden {
 		open = 0
 	}
-	a.sidebarShown = root.AnimateTo(slide, open, ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut})
+	rawSide := root.AnimateTo(slide, open, panelSlideAnim)
+	sideProgress := panelSlideProgress(rawSide)
+	a.sidebarShown = sideProgress
+	a.sidebarAnimating = a.hasContextSidebar() && !root.Settled(slide)
+	a.filesPanelAnimating, a.filesPanelSlotW = false, 0
+	sideFullW := a.sidebarWidth() + 1
+	if a.hasContextSidebar() {
+		a.sidebarSlotW = panelSlotWidth(sideFullW, sideProgress)
+	} else {
+		a.sidebarSlotW = 0
+	}
 	root.Children(func() {
 		a.navigation(c)
 		if a.sidebarSlot() {
-			width := a.sidebarWidth() + 1
-			ui.Box(c).Width(width).Shrink(0).Clip().Background(p.side).Children(func() {
-				ui.Row(c).Absolute().Top(0).Bottom(0).Left(-(1 - a.sidebarShown) * width).Width(width).AlignItems(ui.Stretch).Children(func() {
-					ui.Column(c).Width(a.sidebarWidth()).Shrink(0).Background(p.side).Children(func() { a.sidebar(c) })
-					vline(c)
+			ui.Box(c).Width(a.sidebarSlotW).Shrink(0).Clip().Background(p.side).Children(func() {
+				// 内层左对齐锁定完整宽度，竖分隔线贴在外槽右缘，收起时文字保持在左缘淡出而不被先推出视野。
+				ui.Column(c).Absolute().Top(0).Bottom(0).Left(0).Width(a.sidebarWidth()).Background(p.side).Children(func() {
+					a.sidebarWithOpacity(c, sideProgress)
 				})
+				if a.sidebarSlotW > 0 {
+					vline(c).Absolute().Top(0).Bottom(0).Right(0)
+				}
 			})
 		}
 		// 只占剩下的宽度：标签多了也不撑出窗口（右边停靠的文件栏要完整显示）
@@ -211,23 +223,27 @@ func (a *app) build(c *ui.Context) {
 			a.statusBar(c, bw)
 		})
 		a.pluginSurfaceDock(c)
-		// 最后画，压在分隔线和主区域上面，才接得到分隔线两侧的拖动
-		if a.hasContextSidebar() && !a.state.SidebarHidden {
+		// 最后画，压在分隔线和主区域上面，才接得到分隔线两侧的拖动；动画途中不挂载避免误触
+		if a.hasContextSidebar() && !a.state.SidebarHidden && a.sidebarShown >= 0.99 {
 			a.sidebarGrip(c)
 		}
 		a.pluginSurfaceGrip(c)
 	})
-	// 应用名固定在红绿灯右边，不跟着侧栏滑动。侧栏开关展开时在侧栏顶栏最右边，
-	// 侧栏不占位置时跟在应用名后面，好再点开
+	// 应用名固定在红绿灯右边，不跟着侧栏滑动；侧栏开关始终由同一浮层绘制，
+	// 展开时贴在侧栏顶栏最右端，收起时随侧栏左移并在应用名右侧自然停驻，全程无闪现跳变。
 	ui.Row(c).Absolute().Top(0).Left(c.TitleBar().Left + titleGap).Height(titleHeight(c)).Gap(appNameGap).AlignItems(ui.Center).Children(func() {
 		name := titleText(c, appName(), fsBody).Width(appNameWidth(c)).Shrink(0)
 		if a.state.SidebarHidden || !a.workspaceModule() || a.state.SidebarGroup == sidebarByStatus || !a.scratchPinned() {
 			a.chatPickerView(c, name)
 		}
-		if a.hasContextSidebar() && !a.sidebarSlot() {
-			a.sidebarButton(c)
-		}
 	})
+	if a.hasContextSidebar() {
+		xClosed := c.TitleBar().Left + titleGap + appNameWidth(c) + appNameGap
+		xBtn := max(xClosed, navigationWidth()+a.sidebarSlotW-1-iconBarPad()-buttonBox())
+		ui.Row(c).Absolute().Top(0).Left(xBtn).Height(titleHeight(c)).Padding(0, 0, hairline, 0).AlignItems(ui.Center).Children(func() {
+			a.sidebarButton(c)
+		})
+	}
 	if a.chatPicker != nil && a.selected != a.chatPicker.openedSelected {
 		a.chatPicker = nil
 	}
@@ -636,9 +652,52 @@ func (a *app) sidebarButton(c *ui.Context) {
 	}
 }
 
-// sidebarSlot 报告侧栏占不占位置：展开着，或者收起动画还没走完。
+// panelSlideAnim 驱动侧栏与右侧停靠面板的物理弹簧收放：
+// 中途反向保留瞬时速度，系统开启减少动态效果时由 mygo 自动瞬切。
+var panelSlideAnim = ui.Animation{
+	Spring: ui.SpringOptions{
+		Duration:  320 * time.Millisecond,
+		Bounce:    0.1,
+		Precision: 0.005,
+	},
+}
+
+// panelSlideProgress 将弹簧进度夹紧到 [0, 1]，防止欠阻尼微回弹产生负宽或溢宽。
+func panelSlideProgress(raw float32) float32 {
+	return min(max(raw, 0), 1)
+}
+
+// panelSlotWidth 返回动画中侧栏或停靠面板当前占用的整数宽度。
+func panelSlotWidth(full, progress float32) float32 {
+	if progress <= 0 {
+		return 0
+	}
+	if progress >= 1 {
+		return full
+	}
+	return float32(math.Round(float64(full * progress)))
+}
+
+// paneResizeDeferred 报告主区域两侧停靠面板是否正处于宽度连续滑移的中间态；
+// 收起进入最后收尾像素（<=8px）时提前解除冻结，避免终端右侧多等收尾留白。
+func (a *app) paneResizeDeferred() bool {
+	const settleMargin = 8
+	sideFull := a.sidebarWidth() + 1
+	sideMoving := a.hasContextSidebar() && a.sidebarAnimating && a.sidebarSlotW > 0 && a.sidebarSlotW < sideFull
+	if sideMoving && a.state.SidebarHidden && a.sidebarSlotW <= settleMargin {
+		sideMoving = false
+	}
+	filesFull := a.filesPanelWidth() + 1
+	filesMoving := a.filesPanelAnimating && a.filesPanelSlotW > 0 && a.filesPanelSlotW < filesFull
+	if filesMoving && !a.filesPanelOpen() && a.filesPanelSlotW <= settleMargin {
+		filesMoving = false
+	}
+	return sideMoving || filesMoving
+}
+
+// sidebarSlot 报告侧栏占不占位置：展开着，或者收起动画还没完全合上。
 func (a *app) sidebarSlot() bool {
-	return a.hasContextSidebar() && (!a.state.SidebarHidden || a.sidebarShown > 0)
+	return a.hasContextSidebar() && (!a.state.SidebarHidden || a.sidebarSlotW > 0)
 }
 
 // 红绿灯右边的应用名占的宽度（跟着界面字号），和应用名加侧栏开关一共占的宽度。
@@ -693,17 +752,15 @@ func appNameWidth(c *ui.Context) float32 {
 // appNameWidths 只在界面线程读写。
 var appNameWidths = map[[2]float32]float32{}
 
-// barInset 是侧栏不占位置时主区域顶栏左边要让出的宽度：红绿灯和浮在旁边的应用名，
-// 有模块侧栏可展开时还有侧栏开关；没有模块侧栏的页面不画开关，也不给它留位置。
+// barInset 是主区域顶栏左边需要避让红绿灯、应用名和侧栏开关的连续宽度：
+// 侧栏滑移途中按当前槽宽无缝互补，避免收起末帧或展开首帧跳动。
 func (a *app) barInset(c *ui.Context) float32 {
-	if a.sidebarSlot() {
-		return 0
-	}
 	lead := appNameWidth(c)
 	if a.hasContextSidebar() {
 		lead += appNameGap + buttonBox()
 	}
-	return max(0, c.TitleBar().Left+titleGap+lead-navigationWidth())
+	chromeRight := c.TitleBar().Left + titleGap + lead
+	return max(0, chromeRight-(navigationWidth()+a.sidebarSlotW))
 }
 
 // sidebarGrip 是侧栏右边缘的拖动条，松手才写 ui.json。
@@ -730,66 +787,71 @@ func titleHeight(c *ui.Context) float32 { return max(c.TitleBar().Height, 40) }
 // --- 侧栏
 
 func (a *app) sidebar(c *ui.Context) {
+	a.sidebarWithOpacity(c, 1)
+}
+
+func (a *app) sidebarWithOpacity(c *ui.Context, opacity float32) {
 	t := c.Theme()
-	bar := c.TitleBar()
-	ui.Row(c).Height(titleHeight(c)).Shrink(0).Padding(0, iconBarPad(), 0, max(0, bar.Left+titleGap-navigationWidth())).DragWindow().AlignItems(ui.Center).
-		BorderWidth(0, 0, hairline, 0).BorderColor(colors(t).line).Children(func() {
-		// 应用名浮在这里（见 build），留出它的位置
-		ui.Box(c).Width(appNameWidth(c)).Shrink(0)
-		ui.Spacer(c)
-		a.sidebarButton(c)
-	})
-	a.navOrder, a.navCur = a.navOrder[:0], -1
-	defer a.sidebarNotices(c)
-	switch a.selected {
-	case discBoardID:
-		a.discussionSidebar(c)
-		return
-	case taskBoardID:
-		a.taskSidebar(c)
-		return
-	case historyBoardID:
-		a.historySidebar(c)
-		return
-	case skillsBoardID:
-		a.skillsSidebar(c)
-		return
+	// 顶栏只负责铺底色、画底线和拖窗口；应用名和侧栏开关由顶部浮层统一连续定位。
+	ui.Row(c).Height(titleHeight(c)).Shrink(0).DragWindow().AlignItems(ui.Center).
+		BorderWidth(0, 0, hairline, 0).BorderColor(colors(t).line)
+	body := ui.Column(c).Grow(1).MinHeight(0)
+	if opacity < 1 {
+		body.Opacity(opacity)
 	}
-	a.sidebarGroupSwitch(c)
-	nav := ui.Scroll(c).Grow(1).Focusable().Label(L(c).SidebarWorkspaces())
-	a.projectDrop(c, nav)
-	nav.Children(func() {
-		ui.Column(c).Padding(0, navEnd, 12, trafficLightX-navPad).Gap(2).Children(func() {
-			if a.state.SidebarGroup == sidebarByStatus {
-				if a.groupChatsSidebar(c) {
-					hline(c).Margin(4, 0, 4, navPad)
-				}
-				a.runningList(c)
-				return
-			}
-			hasScratch := a.scratchItem(c)
-			hasGroupChats := a.groupChatsSidebar(c)
-			hasTopGroup := hasScratch || hasGroupChats
-			// 要定位的工作区所在的项目
-			reveal := ""
-			if w := a.workspace(a.selected); a.revealSel && w != nil {
-				reveal = w.ProjectID
-			}
-			// 遍历拷贝：拖放排序会在这一帧里改 a.projects
-			a.navProjects = append(a.navProjects[:0], a.projects...)
-			hasProject := false
-			for _, p := range a.navProjects {
-				if ws := a.byProject[p.ID]; len(ws) > 0 && !a.chatOnly(ws) {
-					if hasTopGroup && !hasProject {
+	body.Children(func() {
+		a.navOrder, a.navCur = a.navOrder[:0], -1
+		defer a.sidebarNotices(c)
+		switch a.selected {
+		case discBoardID:
+			a.discussionSidebar(c)
+			return
+		case taskBoardID:
+			a.taskSidebar(c)
+			return
+		case historyBoardID:
+			a.historySidebar(c)
+			return
+		case skillsBoardID:
+			a.skillsSidebar(c)
+			return
+		}
+		a.sidebarGroupSwitch(c)
+		nav := ui.Scroll(c).Grow(1).Focusable().Label(L(c).SidebarWorkspaces())
+		a.projectDrop(c, nav)
+		nav.Children(func() {
+			ui.Column(c).Padding(0, navEnd, 12, trafficLightX-navPad).Gap(2).Children(func() {
+				if a.state.SidebarGroup == sidebarByStatus {
+					if a.groupChatsSidebar(c) {
 						hline(c).Margin(4, 0, 4, navPad)
 					}
-					hasProject = true
-					a.projectItem(c, p, ws, reveal == p.ID)
+					a.runningList(c)
+					return
 				}
-			}
+				hasScratch := a.scratchItem(c)
+				hasGroupChats := a.groupChatsSidebar(c)
+				hasTopGroup := hasScratch || hasGroupChats
+				// 要定位的工作区所在的项目
+				reveal := ""
+				if w := a.workspace(a.selected); a.revealSel && w != nil {
+					reveal = w.ProjectID
+				}
+				// 遍历拷贝：拖放排序会在这一帧里改 a.projects
+				a.navProjects = append(a.navProjects[:0], a.projects...)
+				hasProject := false
+				for _, p := range a.navProjects {
+					if ws := a.byProject[p.ID]; len(ws) > 0 && !a.chatOnly(ws) {
+						if hasTopGroup && !hasProject {
+							hline(c).Margin(4, 0, 4, navPad)
+						}
+						hasProject = true
+						a.projectItem(c, p, ws, reveal == p.ID)
+					}
+				}
+			})
 		})
+		a.sidebarKeys(nav)
 	})
-	a.sidebarKeys(nav)
 }
 
 // 侧栏列表共用焦点路由，方向键只在当前列表的可见行之间移动。
@@ -2189,31 +2251,34 @@ func (a *app) main(c *ui.Context, w *workspace, cur *terminalInfo) {
 			a.pollReposBackground(c, w)
 		}
 	}
-	// 文件栏停靠在最右边，挤窄左边的标签栏和终端（编辑器）
-	// 打开、收起时文件栏从右边缘滑进滑出。终端只在开始（打开）或结束（收起）时改一次宽度：
-	// 动画里每帧改宽度会让终端里的程序反复按新列数重排
+	// 文件栏停靠在最右边，按弹簧进度连续缩宽并带动主区域平滑让位；
+	// 动画期间终端冻结 PTY 尺寸，落定后一次性提交，避免反复按新列数重排。
 	row := ui.Row(c).Grow(1).AlignItems(ui.Stretch)
 	open := float32(0)
 	if a.filesPanelOpen() {
 		open = 1
 	}
-	a.filesPanelShown = row.AnimateTo("files-panel", open, ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut})
+	rawFiles := row.AnimateTo("files-panel", open, panelSlideAnim)
+	filesProgress := panelSlideProgress(rawFiles)
+	a.filesPanelShown = filesProgress
+	a.filesPanelAnimating = !row.Settled("files-panel")
+	filesFullW := a.filesPanelWidth() + 1
+	a.filesPanelSlotW = panelSlotWidth(filesFullW, filesProgress)
 	row.Children(func() {
 		// Basis(0)+Clip：标签多到放不下时左边自己裁掉，不把文件栏挤出窗口
 		ui.Column(c).Grow(1).Shrink(1).Basis(0).MinWidth(0).Clip().Children(func() { a.mainColumn(c, w, cur) })
-		if a.filesPanelOpen() || a.filesPanelShown > 0 {
-			width := a.filesPanelWidth() + 1
-			ui.Box(c).Width(width).Shrink(0).Clip().Background(p.card).Children(func() {
-				ui.Row(c).Absolute().Top(0).Bottom(0).Left((1 - a.filesPanelShown) * width).Width(width).AlignItems(ui.Stretch).Children(func() {
+		if a.filesPanelOpen() || a.filesPanelSlotW > 0 {
+			ui.Box(c).Width(a.filesPanelSlotW).Shrink(0).Clip().Background(p.band).Children(func() {
+				ui.Row(c).Absolute().Top(0).Bottom(0).Left(0).Width(filesFullW).AlignItems(ui.Stretch).Children(func() {
 					vline(c)
-					a.filesPanel(c, w)
-				})
-				// 开关固定在右上角，和关着时标签栏里的同一个位置（底下让出 1 像素的分隔线），不跟着文件栏滑动
-				ui.Row(c).Absolute().Top(0).Right(iconBarPad()).Height(titleHeight(c)).Padding(0, 0, hairline, 0).AlignItems(ui.Center).Children(func() {
-					a.filesPanelButton(c, w)
+					a.filesPanel(c, w, filesProgress)
 				})
 			})
 		}
+		// 开关始终固定在工作区右上角（底下让出底线），收起与展开全程不跳位也不闪现
+		ui.Row(c).Absolute().Top(0).Right(iconBarPad()).Height(titleHeight(c)).Padding(0, 0, hairline, 0).AlignItems(ui.Center).Children(func() {
+			a.filesPanelButton(c, w)
+		})
 	})
 }
 
@@ -2259,9 +2324,9 @@ func (a *app) tabBarButtons(c *ui.Context, w *workspace) {
 		a.changesButton(c, w)
 	}
 	// 图片、技能与工具、命令速查跟着会话走，放在终端右上角（sessionButtons）；历史按项目，在文件栏里
-	// 文件栏开着时开关在它的顶栏右端，和关着时同一个位置（照 Orca）
-	if !a.filesPanelOpen() && a.filesPanelShown == 0 {
-		a.filesPanelButton(c, w)
+	// 文件栏开关始终浮在工作区右上角（见 main），这里按文件栏当前槽宽连续互补留位，避免按钮跳动。
+	if reserve := max(0, buttonBox()-a.filesPanelSlotW); reserve > 0 {
+		ui.Box(c).Width(reserve).Shrink(0)
 	}
 }
 
@@ -2542,6 +2607,7 @@ func (a *app) termPane(c *ui.Context, i int, cur *terminalInfo) {
 	// 留一点内边距，文字不贴边
 	area := ui.Box(c.Key(i)).Grow(1).Background(t.Background).Padding(6, 4, 2, 12).Ref(&a.termAreaRef[i])
 	v.dir = v.term.Dir()
+	v.term.SetResizeDeferred(a.paneResizeDeferred())
 	area.Children(func() {
 		tv := terminal.View(c.Key(v.id), v.term).Fill()
 		// 分栏时只有焦点格自动拿焦点：几格都要的话谁拿到看搭界面的顺序

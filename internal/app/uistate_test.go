@@ -254,9 +254,10 @@ func findTab(t *testing.T, a *app, tt *ui.Tester, project, label string) ui.Rect
 }
 
 func settle(tt *ui.Tester) {
-	for range 4 {
+	for range 5 {
 		tt.Frame()
-		pass(tt, 80*time.Millisecond)
+		pass(tt, 60*time.Millisecond)
+		tt.Advance(60 * time.Millisecond)
 	}
 	tt.Frame()
 }

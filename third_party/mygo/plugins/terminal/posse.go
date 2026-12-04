@@ -67,6 +67,14 @@ func (t *Terminal) readConnState() bool {
 	return true
 }
 
+// SetResizeDeferred 控制是否因外部布局动画暂时冻结终端网格与 PTY Resize。
+// 解除冻结时触发重绘，下一帧按最终视口尺寸一次性提交。Posse。
+func (t *Terminal) SetResizeDeferred(deferred bool) {
+	if t.resizeDeferred.Swap(deferred) && !deferred {
+		t.redraw()
+	}
+}
+
 // sizePinned 报告连接要求本地网格停在握手尺寸上。手机占着终端时，常驻进程不按窗口改 PTY，
 // 本地若跟着窗口变宽，之后的输出会对不齐。
 func (t *Terminal) sizePinned() bool {

@@ -758,9 +758,10 @@ func (a *app) discContentBody(c *ui.Context, roomKey string) {
 	if panelOpen {
 		open = 1
 	}
-	shown := body.AnimateTo("details", open, ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut})
+	raw := body.AnimateTo("details", open, panelSlideAnim)
+	shown := panelSlideProgress(raw)
 	drag := ui.Local(body, "resize", func() rightPanelDrag { return rightPanelDrag{} })
-	resizable := panelOpen && shown == 1 && !compact
+	resizable := panelOpen && shown >= 0.99 && !compact
 	if !resizable {
 		*drag = rightPanelDrag{}
 	}
@@ -776,25 +777,35 @@ func (a *app) discContentBody(c *ui.Context, roomKey string) {
 			preferred := cmp.Or(drag.width, a.state.DiscPanelWidth, float32(discPanelDefault))
 			width = min(max(preferred, filesPanelMin), maxWidth)
 		}
-		hasPanel := panelOpen || shown > 0
+		slotW := panelSlotWidth(width, shown)
+		hasPanel := panelOpen || slotW > 0
 		covered := compact && hasPanel
 		if !covered || shown < 1 || !panelOpen {
 			thread := ui.Column(c.Key("disc-thread")).Grow(1).Shrink(1).Basis(0).MinWidth(0).IgnoreInput(covered)
-			// 和项目文件栏一样只在展开开始和收起结束时改宽，避免长消息逐帧重新换行。
 			if hasPanel && !compact {
-				thread.Margin(0, width, 0, 0)
+				thread.Margin(0, slotW, 0, 0)
 			}
 			thread.Children(func() { a.discDetailView(c, d, !covered) })
 		}
 		if !hasPanel {
 			return
 		}
-		panel := ui.Column(c.Key("disc-details-pane")).Absolute().Top(0).Bottom(0).Right(-(1 - shown) * width).Width(width).
-			Background(p.band).Clip().IgnoreInput(!panelOpen)
-		if !compact || shown < 1 {
-			panel.BorderWidth(0, 0, 0, hairline).BorderColor(p.line)
+		outer := ui.Box(c.Key("disc-details-pane")).Absolute().Top(0).Bottom(0).Background(p.band).Clip().IgnoreInput(!panelOpen)
+		if compact {
+			outer.Right(-(1 - shown) * width).Width(width)
+		} else {
+			outer.Right(0).Width(slotW)
 		}
-		panel.Children(func() { a.discPanel(c, d, compact) })
+		if !compact || shown < 1 {
+			outer.BorderWidth(0, 0, 0, hairline).BorderColor(p.line)
+		}
+		outer.Children(func() {
+			inner := ui.Column(c).Absolute().Top(0).Bottom(0).Left(0).Width(width)
+			if shown < 1 {
+				inner.Opacity(shown)
+			}
+			inner.Children(func() { a.discPanel(c, d, compact) })
+		})
 		if resizable {
 			a.rightPanelGrip(c.Key("disc-panel-grip"), drag, width, maxWidth, &a.state.DiscPanelWidth)
 		}

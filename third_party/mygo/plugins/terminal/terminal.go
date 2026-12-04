@@ -530,6 +530,7 @@ type Terminal struct {
 	in             inputQueue
 	readOnly       atomic.Bool // Posse: 握手期间和查看连接都禁止输入。
 	passiveQueries atomic.Bool // Posse: 多桌面并发同看一终端时，非主权读写端禁止自动回复 VT 查询，避免双份应答。
+	resizeDeferred atomic.Bool // Posse: 侧栏或停靠面板滑移动画期间暂停按视口改网格与发 PTY Resize，防反复 SIGWINCH。
 	awaitingState  bool        // Posse: mu 保护；只在握手前向连接交出初始期望尺寸。
 
 	// quoting is how dropped files' paths are quoted, for the program's
@@ -1329,6 +1330,14 @@ func (t *Terminal) resize(s gridSize) {
 // Options.ResizeByConn asks Conn for it, the screen keeping its size and
 // taking the cells' new metrics only; t.mu is held.
 func (t *Terminal) viewResize(s gridSize) {
+	// Posse: 布局滑移期间冻结网格和 PTY 尺寸，避免每帧触发 SIGWINCH；像素字号变化仍照常应用。
+	if !t.awaitingState && t.resizeDeferred.Load() {
+		if t.term != nil && (s.cellW != t.size.cellW || s.cellH != t.size.cellH) {
+			t.size.cellW, t.size.cellH = s.cellW, s.cellH
+			t.term.Resize(t.size.cols, t.size.rows, s.cellW, s.cellH)
+		}
+		return
+	}
 	// Posse: 查看端沿用连接决定网格的路径，窗口大小只改变显示字号。
 	// 手机占着尺寸时控制端也停在握手网格上，只把窗口想要的格子数告诉连接。
 	if !t.ReadOnly() && (!t.opts.ResizeByConn || !sizedConn(t.src)) {

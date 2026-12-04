@@ -316,3 +316,75 @@ func TestPossePassiveQueriesAllowsInputDropsAutoReply(t *testing.T) {
 		t.Fatalf("passive query writer sent %q, want only %q", got, "user-typed")
 	}
 }
+
+func TestPosseResizeDeferred(t *testing.T) {
+	local, peer := net.Pipe()
+	conn := &pinConn{
+		viewerTestConn: viewerTestConn{Conn: local, gate: make(chan struct{}), reading: make(chan struct{}), cols: 40, rows: 12},
+	}
+	term, err := New(Options{Conn: conn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make(chan []byte, 1)
+	go func() { b, _ := io.ReadAll(peer); out <- b }()
+	t.Cleanup(func() {
+		term.Close()
+		peer.Close()
+		<-out
+	})
+	close(conn.gate)
+	viewerTestWait(t, conn.reading)
+	tt := ui.NewTester(func(c *ui.Context) { View(c, term).Grow(1) }, 400, 300)
+	baseCols, baseRows := term.Size()
+	if baseCols <= 0 || baseRows <= 0 {
+		t.Fatalf("initial grid = %dx%d", baseCols, baseRows)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		conn.mu.Lock()
+		n := len(conn.got)
+		conn.mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	conn.mu.Lock()
+	conn.got = nil
+	conn.mu.Unlock()
+
+	term.SetResizeDeferred(true)
+	tt.SetSize(700, 300)
+	tt.SetSize(900, 300)
+	if cols, rows := term.Size(); cols != baseCols || rows != baseRows {
+		t.Fatalf("grid changed while deferred: %dx%d, want %dx%d", cols, rows, baseCols, baseRows)
+	}
+	time.Sleep(30 * time.Millisecond)
+	conn.mu.Lock()
+	mid := len(conn.got)
+	conn.mu.Unlock()
+	if mid != 0 {
+		t.Fatalf("conn resized while deferred: %d times", mid)
+	}
+
+	term.SetResizeDeferred(false)
+	tt.Frame()
+	if cols, _ := term.Size(); cols <= baseCols {
+		t.Fatalf("grid did not commit after un-deferring: %d <= %d", cols, baseCols)
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	var final [][2]int
+	for time.Now().Before(deadline) {
+		conn.mu.Lock()
+		final = append([][2]int(nil), conn.got...)
+		conn.mu.Unlock()
+		if len(final) > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(final) != 1 || final[0][0] <= baseCols {
+		t.Fatalf("final conn resizes = %v, want single wider resize", final)
+	}
+}

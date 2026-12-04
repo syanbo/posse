@@ -257,10 +257,7 @@ func (a *app) remoteLandingCard(c *ui.Context, w *workspace) bool {
 		return false
 	}
 	width, _ := c.Size()
-	available := width - navigationWidth() - 2*hostLandingPad
-	if a.sidebarSlot() {
-		available -= a.sidebarWidth() + 1
-	}
+	available := width - navigationWidth() - 2*hostLandingPad - a.sidebarSlotW
 	minWidth := min(hostStatusCardMinWidth(), max(0, available))
 	ui.Column(c.Key("remote-landing")).Grow(1).Children(func() {
 		a.band(c, func() {})

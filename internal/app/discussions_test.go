@@ -273,7 +273,7 @@ func TestDiscussionPanelSlide(t *testing.T) {
 			click(t, tt, "显示详情")
 			tt.Advance(70 * time.Millisecond)
 			opening := fieldX()
-			tt.Advance(180 * time.Millisecond)
+			tt.Advance(450 * time.Millisecond)
 			open := fieldX()
 			if opening <= open {
 				t.Fatalf("panel did not slide in from the right: mid %v, end %v", opening, open)
@@ -282,17 +282,17 @@ func TestDiscussionPanelSlide(t *testing.T) {
 				t.Fatalf("panel opened at %v in a %d-wide window", open, width)
 			}
 			click(t, tt, "隐藏详情")
-			tt.Advance(55 * time.Millisecond)
+			tt.Advance(90 * time.Millisecond)
 			closing := fieldX()
 			click(t, tt, "显示详情")
-			tt.Advance(55 * time.Millisecond)
+			tt.Advance(140 * time.Millisecond)
 			reopened := fieldX()
 			if !(open < reopened && reopened < closing) {
 				t.Fatalf("panel did not reverse in motion: open %v, closing %v, reopening %v", open, closing, reopened)
 			}
-			tt.Advance(180 * time.Millisecond)
+			tt.Advance(450 * time.Millisecond)
 			click(t, tt, "隐藏详情")
-			tt.Advance(250 * time.Millisecond)
+			tt.Advance(500 * time.Millisecond)
 			if tt.HasText("搜索这个讨论") {
 				t.Fatal("closed panel still exposes its search field")
 			}

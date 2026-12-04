@@ -185,7 +185,7 @@ func TestSkillFilePanelSlideResizeAndCompactSelection(t *testing.T) {
 	if !ok {
 		t.Fatal("opening panel is missing the tree root")
 	}
-	tt.Advance(200 * time.Millisecond)
+	tt.Advance(450 * time.Millisecond)
 	root, ok := tt.Find("收起 demo")
 	if !ok || root.X >= mid.X {
 		t.Fatalf("panel did not slide in: mid %v, end %v", mid, root)

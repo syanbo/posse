@@ -432,9 +432,11 @@ type app struct {
 	quickGen              int                // 随处搜索里文本、符号检索的编号（nextQuickGen）
 	termAreaRef           [maxColumns]ui.Ref // 每一栏的终端内容区（终端和它上面的查找栏）
 	// 文件栏展开的进度：0 收起，1 打开，中间是动画
-	filesPanelShown float32
-	promptDlg       *promptState
-	push            *pushState
+	filesPanelShown     float32
+	filesPanelSlotW     float32 // 本帧文件栏实际占位宽度
+	filesPanelAnimating bool    // 文件栏弹簧动画尚在进行中
+	promptDlg           *promptState
+	push                *pushState
 	// 关窗口和退出的钩子里要读，用原子量
 	dirtyCount atomic.Int32 // 有未保存改动的文件数，每帧更新
 	closeOK    atomic.Bool  // 用户处理完未保存的改动，放行这次关闭
@@ -479,28 +481,30 @@ type app struct {
 	tabScroll            map[string]*ui.ScrollState // 各工作区分栏标签栏的横向滚动状态（按 工作区:分栏ID 隔离）
 	previewScroll        ui.ScrollState             // 临时预览顶栏标签的横向滚动状态
 	// overPanelButton 是这一帧指针是否在标签栏的面板按钮上：在按钮上按下交给按钮切换，不算点了面板外面
-	overPanelButton bool
-	resizingPanel   bool            // 正在拖文件栏的左边缘，松手时写 ui.json
-	resizingBranch  bool            // 正在拖分支弹窗的右边缘，松手时写 ui.json
-	resizingSide    bool            // 正在拖侧栏的右边缘，松手时写 ui.json
-	resizingSplit   string          // 正在拖的分栏线（gripKey），松手时写 ui.json
-	splitGrab       float32         // 拖分隔线时指针相对分隔线的按下偏移
-	splitDirty      bool            // 拖分隔线时已改动比例，松手或中止时写 ui.json
-	splitDbl        string          // 双击平分的分隔线键，在本次按压松手前抑制进入拖拽态
-	gripDrawn       bool            // 这一帧画了正在拖的分隔线
-	split           bool            // 这一帧主区域分成了几格（syncColumns 定）
-	focusHidden     bool            // 这一帧焦点格看不见（它的终端一时不在列表里）
-	splitPending    map[string]bool // 正在为「向右分栏」新开终端的工作区
-	sidebarShown    float32         // 侧栏滑进滑出的进度，1 是完全展开
-	resizingLog     bool            // 正在拖 Git 日志浮层的上边缘，松手时写 ui.json
-	resizingCompare bool            // 正在拖分支比较两栏之间的分隔条，松手时写 ui.json
-	resizingStash   bool            // 正在拖储藏分页上下两栏之间的分隔条，松手时写 ui.json
-	stashGripDrawn  bool            // 上一帧画了储藏分隔条；消失时兜底结束拖动并保存 ui.json
-	rollback        rollbackDlg
-	rollbackBox     dialogBox  // 回滚对话框拖到的位置、拉伸过的尺寸
-	rollbackDiffBox dialogBox  // 回滚对话框里点开的 diff 浮窗的
-	pushBox         dialogBox  // Push 对话框的
-	toasts          []ui.Toast // 等下一帧交给 mygo 显示的提示：后台操作完成时手里没有 Context
+	overPanelButton  bool
+	resizingPanel    bool            // 正在拖文件栏的左边缘，松手时写 ui.json
+	resizingBranch   bool            // 正在拖分支弹窗的右边缘，松手时写 ui.json
+	resizingSide     bool            // 正在拖侧栏的右边缘，松手时写 ui.json
+	resizingSplit    string          // 正在拖的分栏线（gripKey），松手时写 ui.json
+	splitGrab        float32         // 拖分隔线时指针相对分隔线的按下偏移
+	splitDirty       bool            // 拖分隔线时已改动比例，松手或中止时写 ui.json
+	splitDbl         string          // 双击平分的分隔线键，在本次按压松手前抑制进入拖拽态
+	gripDrawn        bool            // 这一帧画了正在拖的分隔线
+	split            bool            // 这一帧主区域分成了几格（syncColumns 定）
+	focusHidden      bool            // 这一帧焦点格看不见（它的终端一时不在列表里）
+	splitPending     map[string]bool // 正在为「向右分栏」新开终端的工作区
+	sidebarShown     float32         // 侧栏滑进滑出的进度，1 是完全展开
+	sidebarSlotW     float32         // 本帧侧栏实际占位宽度
+	sidebarAnimating bool            // 侧栏弹簧动画尚在进行中
+	resizingLog      bool            // 正在拖 Git 日志浮层的上边缘，松手时写 ui.json
+	resizingCompare  bool            // 正在拖分支比较两栏之间的分隔条，松手时写 ui.json
+	resizingStash    bool            // 正在拖储藏分页上下两栏之间的分隔条，松手时写 ui.json
+	stashGripDrawn   bool            // 上一帧画了储藏分隔条；消失时兜底结束拖动并保存 ui.json
+	rollback         rollbackDlg
+	rollbackBox      dialogBox  // 回滚对话框拖到的位置、拉伸过的尺寸
+	rollbackDiffBox  dialogBox  // 回滚对话框里点开的 diff 浮窗的
+	pushBox          dialogBox  // Push 对话框的
+	toasts           []ui.Toast // 等下一帧交给 mygo 显示的提示：后台操作完成时手里没有 Context
 
 	// overBranchButton 是指针是否在状态栏的分支按钮上，作用同 overPanelButton
 	overBranchButton bool

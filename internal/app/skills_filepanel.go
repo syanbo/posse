@@ -2,7 +2,6 @@ package app
 
 import (
 	"cmp"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -43,9 +42,10 @@ func (a *app) skillFileLayout(c *ui.Context, sk skills.Skill, content func(*ui.C
 	if open {
 		target = 1
 	}
-	shown := row.AnimateTo("files", target, ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut})
+	raw := row.AnimateTo("files", target, panelSlideAnim)
+	shown := panelSlideProgress(raw)
 	drag := ui.Local(row, "resize", func() rightPanelDrag { return rightPanelDrag{} })
-	resizable := open && shown == 1 && !compact && w > 0
+	resizable := open && shown >= 0.99 && !compact && w > 0
 	if !resizable {
 		*drag = rightPanelDrag{}
 	}
@@ -54,10 +54,11 @@ func (a *app) skillFileLayout(c *ui.Context, sk skills.Skill, content func(*ui.C
 		if !compact {
 			width = min(max(cmp.Or(drag.width, a.state.SkillPanelWidth, float32(filesPanelDefault)), filesPanelMin), maxWidth)
 		}
-		visible := open || shown > 0
+		slotW := panelSlotWidth(width, shown)
+		visible := open || slotW > 0
 		main := ui.Column(c.Key("skill-content")).Grow(1).Shrink(1).Basis(0).MinWidth(0).Clip().IgnoreInput(visible && compact)
 		if visible && !compact && w > 0 {
-			main.Margin(0, width, 0, 0)
+			main.Margin(0, slotW, 0, 0)
 		}
 		main.Children(func() { content(c) })
 		if !visible {
@@ -68,16 +69,26 @@ func (a *app) skillFileLayout(c *ui.Context, sk skills.Skill, content func(*ui.C
 			c.AnimationFrame()
 			return
 		}
-		panel := ui.Column(c.Key("skill-files-pane")).Absolute().Top(0).Bottom(0).Right(-(1 - shown) * width).Width(width).
-			Clip().Background(p.band).IgnoreInput(!open)
-		if !compact || shown < 1 {
-			panel.BorderWidth(0, 0, 0, hairline).BorderColor(p.line)
+		outer := ui.Box(c.Key("skill-files-pane")).Absolute().Top(0).Bottom(0).Clip().Background(p.band).IgnoreInput(!open)
+		if compact {
+			outer.Right(-(1 - shown) * width).Width(width)
+		} else {
+			outer.Right(0).Width(slotW)
 		}
-		panel.Children(func() {
-			ui.Row(c).Shrink(0).Padding(8, cardPad).Children(func() {
-				titleText(c, L(c).FilesPanelFilesTab(), fsBody)
+		if !compact || shown < 1 {
+			outer.BorderWidth(0, 0, 0, hairline).BorderColor(p.line)
+		}
+		outer.Children(func() {
+			inner := ui.Column(c).Absolute().Top(0).Bottom(0).Left(0).Width(width)
+			if shown < 1 {
+				inner.Opacity(shown)
+			}
+			inner.Children(func() {
+				ui.Row(c).Shrink(0).Padding(8, cardPad).Children(func() {
+					titleText(c, L(c).FilesPanelFilesTab(), fsBody)
+				})
+				a.skillFilesList(c, sk, compact)
 			})
-			a.skillFilesList(c, sk, compact)
 		})
 		if resizable {
 			a.rightPanelGrip(c.Key("skill-panel-grip"), drag, width, maxWidth, &a.state.SkillPanelWidth)

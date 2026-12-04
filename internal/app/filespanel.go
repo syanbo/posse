@@ -273,76 +273,91 @@ func (a *app) setFilesPanelTab(tab string) {
 
 // filesPanel 画文件栏：顶上和标签栏一样高，放"历史""文件""技能"三个图标页签和开关按钮；文件下面一行是文件、检索、改动。
 // 左边缘拖动调宽。
-func (a *app) filesPanel(c *ui.Context, w *workspace) {
+func (a *app) filesPanel(c *ui.Context, w *workspace, opacity float32) {
 	p := colors(c.Theme())
 	v := a.filesFor(w)
 	col := ui.Column(c).Width(a.filesPanelWidth()).Shrink(0).Background(p.band).Ref(&a.filesPanelRef)
 	col.Children(func() {
 		// 右边距和标签栏一样，开关按钮打开前后不挪位置
-		ui.Row(c).Height(titleHeight(c)).Shrink(0).Padding(0, 16, 0, 12).Gap(4).AlignItems(ui.Center).
-			Background(p.band).BorderWidth(0, 0, hairline, 0).BorderColor(p.line).DragWindow().Children(func() {
-			tab := a.state.FilesPanelTab
-			if panelTab(c, iconHistory, L(c).FilesPanelHistoryTab(), tab == tabHistory) {
-				a.setFilesPanelTab(tabHistory)
+		head := ui.Row(c).Height(titleHeight(c)).Shrink(0).Padding(0, 16, 0, 12).Gap(4).AlignItems(ui.Center).
+			Background(p.band).BorderWidth(0, 0, hairline, 0).BorderColor(p.line).DragWindow()
+		head.Children(func() {
+			tabs := ui.Row(c).Grow(1).MinWidth(0).Gap(4).AlignItems(ui.Center)
+			if opacity < 1 {
+				tabs.Opacity(opacity)
 			}
-			if panelTab(c, iconFile, L(c).FilesPanelFilesTab(), tab == "") {
-				a.setFilesPanelTab("")
-			}
-			if panelTab(c, iconSkill, L(c).FilesPanelSkillsTab(), tab == tabSkills) {
-				a.setFilesPanelTab(tabSkills)
-			}
-			ui.Spacer(c)
-			if tab == "" && !w.Missing && v.side == sideFiles && !v.search.active() {
-				if a.remoteHost() {
-					disabled := v.transfer != nil || !a.request().saveAllowed()
-					wrap := ui.Box(c).Shrink(0).Disabled(disabled)
-					if disabled {
-						wrap.Opacity(0.5)
+			tabs.Children(func() {
+				tab := a.state.FilesPanelTab
+				if panelTab(c, iconHistory, L(c).FilesPanelHistoryTab(), tab == tabHistory) {
+					a.setFilesPanelTab(tabHistory)
+				}
+				if panelTab(c, iconFile, L(c).FilesPanelFilesTab(), tab == "") {
+					a.setFilesPanelTab("")
+				}
+				if panelTab(c, iconSkill, L(c).FilesPanelSkillsTab(), tab == tabSkills) {
+					a.setFilesPanelTab(tabSkills)
+				}
+				ui.Spacer(c)
+				if tab == "" && !w.Missing && v.side == sideFiles && !v.search.active() {
+					if a.remoteHost() {
+						disabled := v.transfer != nil || !a.request().saveAllowed()
+						wrap := ui.Box(c).Shrink(0).Disabled(disabled)
+						if disabled {
+							wrap.Opacity(0.5)
+						}
+						wrap.Children(func() {
+							btn := iconButton(c.Key("file-upload"), iconArrowUp, L(c).FilesUpload())
+							if !disabled {
+								menuButton(c, btn, func(m *popMenu) {
+									if m.Item(L(c).FilesUpload()).Icon(iconFile).Chosen() {
+										a.chooseUpload(L(c), v, v.root)
+									}
+									if m.Item(L(c).FilesUploadFolder()).Icon(iconFolder).Chosen() {
+										a.chooseUploadFolder(L(c), v, v.root)
+									}
+								})
+							}
+						})
+					}
+					// 没有能定位的文件时置灰：外面包一层先禁用，按钮里的悬停才不亮
+					wrap := ui.Box(c).Shrink(0)
+					if !revealable(v, v.cur) {
+						wrap.Disabled(true).Opacity(0.5)
 					}
 					wrap.Children(func() {
-						btn := iconButton(c.Key("file-upload"), iconArrowUp, L(c).FilesUpload())
-						if !disabled {
-							menuButton(c, btn, func(m *popMenu) {
-								if m.Item(L(c).FilesUpload()).Icon(iconFile).Chosen() {
-									a.chooseUpload(L(c), v, v.root)
-								}
-								if m.Item(L(c).FilesUploadFolder()).Icon(iconFolder).Chosen() {
-									a.chooseUploadFolder(L(c), v, v.root)
-								}
-							})
+						if iconButton(c.Key("tree-locate"), iconLocate, a.withKey(L(c).FilesRevealCurrent(), "revealFile")).Clicked() {
+							a.revealCurrent(w)
 						}
 					})
-				}
-				// 没有能定位的文件时置灰：外面包一层先禁用，按钮里的悬停才不亮
-				wrap := ui.Box(c).Shrink(0)
-				if !revealable(v, v.cur) {
-					wrap.Disabled(true).Opacity(0.5)
-				}
-				wrap.Children(func() {
-					if iconButton(c.Key("tree-locate"), iconLocate, a.withKey(L(c).FilesRevealCurrent(), "revealFile")).Clicked() {
-						a.revealCurrent(w)
+					if iconButton(c.Key("tree-collapse"), iconCollapse, L(c).FilesCollapseAll()).Clicked() {
+						v.tree.CollapseAll()
+						v.reveal = ""
+						a.saveFilesState(v)
 					}
-				})
-				if iconButton(c.Key("tree-collapse"), iconCollapse, L(c).FilesCollapseAll()).Clicked() {
-					v.tree.CollapseAll()
-					v.reveal = ""
-					a.saveFilesState(v)
 				}
-			}
+			})
 			// 开关按钮浮在这里（见 main），留出它的位置
-			ui.Box(c).Width(28).Shrink(0)
+			ui.Box(c).Width(buttonBox()).Shrink(0)
 		})
-		switch {
-		case a.state.FilesPanelTab == tabHistory:
-			a.recentList(c, w)
-		case a.state.FilesPanelTab == tabSkills && !w.Missing:
-			a.skillsPanel(c, w)
-		case w.Missing:
-			ui.Text(c, L(c).FilesWorkspaceGone()).FontSize(fsSmall).TextColor(c.Theme().TextMuted).Padding(12, 16)
-		default:
-			a.filesSide(c, w, v)
+		body := ui.Column(c).Grow(1).MinHeight(0)
+		if opacity < 1 {
+			body.Opacity(opacity)
 		}
-		a.filesPanelGrip(c)
+		body.Children(func() {
+			switch {
+			case a.state.FilesPanelTab == tabHistory:
+				a.recentList(c, w)
+			case a.state.FilesPanelTab == tabSkills && !w.Missing:
+				a.skillsPanel(c, w)
+			case w.Missing:
+				ui.Text(c, L(c).FilesWorkspaceGone()).FontSize(fsSmall).TextColor(c.Theme().TextMuted).Padding(12, 16)
+			default:
+				a.filesSide(c, w, v)
+			}
+		})
+		if a.filesPanelOpen() && a.filesPanelShown >= 0.99 {
+			a.filesPanelGrip(c)
+		}
 	})
 }
 

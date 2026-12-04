@@ -388,3 +388,78 @@ func TestNavigationDragReorderAndGaplessDrop(t *testing.T) {
 		t.Fatalf("after host upward drop HostOrder = %v, want [h1 h2]", a.state.HostOrder)
 	}
 }
+
+// 侧栏与右侧文件栏收起/展开时，外层槽宽连续变化（无空洞跳变）、顶部开关平滑跟随停驻，
+// 动画途中冻结终端 PTY Resize，落定后恢复。
+func TestSidebarContinuousSlideAndDeferredTerminalResize(t *testing.T) {
+	a := previewApp(t)
+	tt := newPreviewTester(a, true)
+
+	fullSide := a.sidebarWidth() + 1
+	openBtn, ok := tt.Find(a.withKey("收起侧栏", "toggleSidebar"))
+	if !ok {
+		t.Fatal("open sidebar toggle missing")
+	}
+	if a.sidebarSlotW != fullSide || a.paneResizeDeferred() {
+		t.Fatalf("initial sidebar slotW=%v full=%v deferred=%v", a.sidebarSlotW, fullSide, a.paneResizeDeferred())
+	}
+
+	tt.Key(ui.Cmd, ui.KeyB)
+	tt.Frame()
+	tt.Advance(70 * time.Millisecond)
+	midW := a.sidebarSlotW
+	if midW <= 0 || midW >= fullSide {
+		t.Fatalf("sidebar slot width did not shrink continuously: mid=%v full=%v", midW, fullSide)
+	}
+	if !a.paneResizeDeferred() {
+		t.Fatal("terminal resize not deferred during sidebar collapse")
+	}
+	midBtn, ok := tt.Find(a.withKey("展开侧栏", "toggleSidebar"))
+	if !ok {
+		t.Fatal("sidebar toggle disappeared mid-animation")
+	}
+	if midBtn.X >= openBtn.X {
+		t.Fatalf("sidebar toggle did not glide left: open=%v mid=%v", openBtn.X, midBtn.X)
+	}
+
+	settle(tt)
+	if a.sidebarSlotW != 0 || a.paneResizeDeferred() {
+		t.Fatalf("collapsed sidebar slotW=%v deferred=%v", a.sidebarSlotW, a.paneResizeDeferred())
+	}
+	closedBtn, ok := tt.Find(a.withKey("展开侧栏", "toggleSidebar"))
+	if !ok {
+		t.Fatal("collapsed sidebar toggle missing")
+	}
+	if closedBtn.X > midBtn.X {
+		t.Fatalf("sidebar toggle jumped backwards: mid=%v closed=%v", midBtn.X, closedBtn.X)
+	}
+
+	// 右侧文件栏开关始终固定在右上角，动画期间槽宽连续变化并冻结终端 Resize
+	filesBtnLabel := a.withKey("文件栏", "filesPanel")
+	beforeFilesBtn, ok := tt.Find(filesBtnLabel)
+	if !ok {
+		t.Fatal("files panel toggle missing")
+	}
+	a.openFilesPanel(a.workspace(a.selected), sideFiles)
+	tt.Frame()
+	tt.Advance(70 * time.Millisecond)
+	fullFiles := a.filesPanelWidth() + 1
+	if a.filesPanelSlotW <= 0 || a.filesPanelSlotW >= fullFiles {
+		t.Fatalf("files panel slot width did not grow continuously: mid=%v full=%v", a.filesPanelSlotW, fullFiles)
+	}
+	if !a.paneResizeDeferred() {
+		t.Fatal("terminal resize not deferred during files panel open")
+	}
+	midFilesBtn, ok := tt.Find(filesBtnLabel)
+	if !ok || midFilesBtn.X != beforeFilesBtn.X {
+		t.Fatalf("files panel toggle moved mid-animation: before=%v mid=%v ok=%v", beforeFilesBtn.X, midFilesBtn.X, ok)
+	}
+	settle(tt)
+	if a.filesPanelSlotW != fullFiles || a.paneResizeDeferred() {
+		t.Fatalf("opened files panel slotW=%v full=%v deferred=%v", a.filesPanelSlotW, fullFiles, a.paneResizeDeferred())
+	}
+	afterFilesBtn, ok := tt.Find(filesBtnLabel)
+	if !ok || afterFilesBtn.X != beforeFilesBtn.X {
+		t.Fatalf("files panel toggle shifted after open: before=%v after=%v ok=%v", beforeFilesBtn.X, afterFilesBtn.X, ok)
+	}
+}

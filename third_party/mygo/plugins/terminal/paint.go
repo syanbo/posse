@@ -84,6 +84,7 @@ func (v *view) layout(r ui.Rect, scale float32) {
 	fk := f.key(scale)
 	viewer := t.ReadOnly() && !t.awaitingState
 	pinned := !t.awaitingState && t.sizePinned()
+	deferred := !t.awaitingState && t.resizeDeferred.Load()
 	cols, rows := t.size.cols, t.size.rows
 	t.mu.Unlock()
 	v.size = [2]float32{r.W, r.H}
@@ -110,8 +111,8 @@ func (v *view) layout(r ui.Rect, scale float32) {
 	}
 	v.wantCols, v.wantRows = max(w/v.cellW, 1), max(h/v.cellH, 1)
 	v.cols, v.rows = v.wantCols, v.wantRows
-	if viewer || pinned {
-		// Posse: 链接、选区和鼠标命中始终用远端/握手实际列数，不能拿窗口宽度编码行坐标。
+	if viewer || pinned || deferred {
+		// Posse: 链接、选区和鼠标命中始终用远端/握手或冻结中的实际列数，不能拿窗口宽度编码行坐标。
 		v.cols, v.rows = cols, rows
 	}
 }
