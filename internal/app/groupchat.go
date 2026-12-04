@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -323,7 +324,7 @@ func (a *app) groupChatsSidebar(c *ui.Context) bool {
 			if questions > 0 {
 				statusGlyph(c, agent.StatusWaiting, fsSmall)
 			} else if unread > 0 {
-				unreadBadge(c, unread)
+				ui.Text(c, fmt.Sprint(unread)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine()
 			}
 		}
 		// 与草稿行的「+ / 折叠箭头」同尺寸（miniBox + fsSmall）同间距（Gap 4），让两行加号像素对齐

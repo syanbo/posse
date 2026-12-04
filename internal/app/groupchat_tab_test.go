@@ -880,3 +880,60 @@ func TestGroupChatPollHostSwitchVanishedAndMemberMenu(t *testing.T) {
 		t.Fatal("member more menu vanished when moving pointer onto menu item")
 	}
 }
+
+// TestGroupChatCollapsedCountMatchesDraftStyle 验证收起的「群聊」行尾数量使用与「草稿」一致的纯文本样式并像素对齐。
+func TestGroupChatCollapsedCountMatchesDraftStyle(t *testing.T) {
+	a := previewApp(t)
+	offlineClient(t, a)
+	previewDiscussion(a)
+	a.chatDir = "/Users/x/Chat"
+	// 仅保留草稿项目与三个无等待问题的未读活跃群聊：草稿行显示「2」，群聊行显示「3」（同为一位等宽数字 tnum）
+	var chatWS workspace
+	for _, w := range a.workspaces {
+		if w.Path == a.chatDir {
+			chatWS = w
+			break
+		}
+	}
+	chatWS.Terminals = []terminalInfo{
+		{ID: "t_c1", WorkspaceID: chatWS.ID, Agent: "claude", Title: "草稿一", Running: true, AgentState: state("idle")},
+		{ID: "t_c2", WorkspaceID: chatWS.ID, Agent: "codex", Title: "草稿二", Running: true, AgentState: state("idle")},
+	}
+	a.projects = []project{{ID: chatWS.ProjectID, Name: chatWS.Project, Path: chatWS.Path}}
+	a.workspaces = []workspace{chatWS}
+	a.selected = chatWS.ID
+	a.indexWorkspaces()
+	a.setSectionOpen(chatWS.ProjectID, false)
+	a.setGroupChatsOpen(false)
+	lastMsg := &discMessage{Kind: "assistant", Body: "已完成"}
+	a.disc.list = []discSummary{
+		{Key: "fp/u1", Title: "群聊一", Status: "active", MsgSeq: 3, Members: 2, Last: lastMsg},
+		{Key: "fp/u2", Title: "群聊二", Status: "active", MsgSeq: 5, Members: 2, Last: lastMsg},
+		{Key: "fp/u3", Title: "群聊三", Status: "active", MsgSeq: 2, Members: 2, Last: lastMsg},
+	}
+	a.state.DiscRead = map[string]int64{}
+
+	tt := newPreviewTesterSize(a, true, 320, 260)
+	settle(tt)
+
+	if _, ok := tt.Find("草稿"); !ok {
+		t.Fatal("draft row missing in workspace sidebar")
+	}
+	if _, ok := tt.Find("群聊"); !ok {
+		t.Fatal("group chat row missing in workspace sidebar")
+	}
+	draftCount, ok := tt.Find("2")
+	if !ok {
+		t.Fatal("draft running count '2' missing")
+	}
+	gcCount, ok := tt.Find("3")
+	if !ok {
+		t.Fatal("group chat unread count '3' missing")
+	}
+	if draftCount.X != gcCount.X || draftCount.W != gcCount.W || draftCount.H != gcCount.H {
+		t.Fatalf("group chat count rect %v does not match draft count rect %v", gcCount, draftCount)
+	}
+	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
+		savePNG(t, tt, "groupchat-collapsed-count-dark.png")
+	}
+}
