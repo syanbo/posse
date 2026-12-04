@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"posse/internal/agent"
+	"posse/locales"
 )
 
 func TestUnreadStatus(t *testing.T) {
@@ -64,5 +65,46 @@ func TestSummaryWaitingTasks(t *testing.T) {
 	ts[0].AgentState = &agentState{Status: agent.StatusWorking}
 	if _, s := a.terminalSummary(ts); s != agent.StatusWorking {
 		t.Fatalf("summary = %q, want working", s)
+	}
+}
+
+func TestBackgroundWaitStatusAndTaskGlyph(t *testing.T) {
+	a := &app{}
+	bgTerm := terminalInfo{
+		ID: "bg", Agent: "antigravity", Running: true, Unread: true,
+		AgentState: &agentState{Status: agent.StatusIdle, BackgroundWait: true},
+	}
+	// 未读完成优先于后台等待（先亮铃铛，看过后露出时钟）。
+	if s := a.sessionStatus(bgTerm); s != statusUnread {
+		t.Fatalf("unread bg session = %q, want unread", s)
+	}
+	bgTerm.Unread = false
+	if s := a.sessionStatus(bgTerm); s != statusBackground {
+		t.Fatalf("read bg session = %q, want background", s)
+	}
+	// 汇总优先级：tasks > background > starting > idle。
+	ts := []terminalInfo{
+		{ID: "start", Agent: "claude", Running: true, AgentState: &agentState{Status: agent.StatusStarting}},
+		bgTerm,
+	}
+	if _, s := a.terminalSummary(ts); s != statusBackground {
+		t.Fatalf("summary(starting, bg) = %q, want background", s)
+	}
+	if runRank(agent.StatusWorking) <= runRank(statusBackground) || runRank(statusBackground) <= runRank(agent.StatusStarting) {
+		t.Fatalf("unexpected runRank order: working=%d bg=%d starting=%d",
+			runRank(agent.StatusWorking), runRank(statusBackground), runRank(agent.StatusStarting))
+	}
+	// 运行中的任务 worker 挂起定时器时：未读先显示铃铛，已读显示时钟与「后台等待」短文案。
+	unreadBG := bgTerm
+	unreadBG.Unread = true
+	if g := taskGlyph(taskInfo{Status: "running", Terminal: &unreadBG}); g != statusUnread {
+		t.Fatalf("taskGlyph(unread running bg worker) = %q, want unread", g)
+	}
+	if g := taskGlyph(taskInfo{Status: "running", Terminal: &bgTerm}); g != statusBackground {
+		t.Fatalf("taskGlyph(running bg worker) = %q, want background", g)
+	}
+	m := locales.In("zh-Hans")
+	if got := taskStatusText(m, taskInfo{Status: "running", Terminal: &bgTerm}); got != m.TasksStatusBackground() {
+		t.Fatalf("taskStatusText(read bg worker) = %q, want %q", got, m.TasksStatusBackground())
 	}
 }

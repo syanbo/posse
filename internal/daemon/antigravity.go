@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"log"
@@ -20,22 +21,31 @@ import (
 
 const antigravityReportFresh = 5 * time.Second
 
+// antigravityStatuslineClearQuiet 是 statusLine 报后台任务清零后用于避开 Stop 前夕在途子进程的防抖窗口。测试里可改短。
+var antigravityStatuslineClearQuiet = 300 * time.Millisecond
+
 // antigravityStopDelivery 记录 Antigravity Stop hook 返回 decision:"continue" 后的待确认任务提醒。
 // 在确认 agy 确实接住续跑前，若 RPC 回应丢失或 agy 未续跑而停下，按此记录回退 nudged_at 并交由普通 deliver 补发。
 type antigravityStopDelivery struct {
 	IDs       []string  `json:"ids,omitempty"`
 	SessionID string    `json:"sessionId,omitempty"`
 	At        time.Time `json:"at,omitempty"`
+	BGWait    bool      `json:"bgWait,omitempty"`
 	gen       uint64
 	token     uint64
 }
 
 func (s *session) resetAntigravityTransientLocked() {
-	s.agyStoppedAt, s.agyStoppedGen, s.agyStoppedNormal = time.Time{}, 0, false
-	s.agyBackgroundBusy = false
+	s.agyStoppedAt, s.agyStoppedGen, s.agyStoppedNormal, s.agyStoppedBG = time.Time{}, 0, false, false
+	s.agyBackgroundBusy, s.agyBusyAt = false, time.Time{}
 	s.agyPlanFromWorking = false
 	s.agyPlanCleared = false
 	s.agyDelivery = antigravityStopDelivery{}
+	s.agyPreInvocationSeen = false
+	s.agyTurnAt = time.Time{}
+	s.agyStatuslineSeen, s.agyStatuslinePG, s.agyStatuslineSID, s.agyStatuslineAt = false, 0, "", time.Time{}
+	s.agyStatuslineClearToken++
+	s.agyTaskCount, s.agyRunningSubagents = 0, 0
 }
 
 type antigravityStatus struct {
@@ -56,8 +66,13 @@ type antigravityStatus struct {
 			CacheRead   int `json:"cache_read_input_tokens"`
 		} `json:"current_usage"`
 	} `json:"context_window"`
-	PlanTier string                                  `json:"plan_tier"`
-	Quota    map[string]usage.AntigravityStatusQuota `json:"quota"`
+	PlanTier   string                                  `json:"plan_tier"`
+	Quota      map[string]usage.AntigravityStatusQuota `json:"quota"`
+	AgentState string                                  `json:"agent_state"`
+	TaskCount  int                                     `json:"task_count"`
+	Subagents  []struct {
+		Status string `json:"status"`
+	} `json:"subagents"`
 }
 
 func (d *Daemon) antigravityStatusline(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -76,18 +91,21 @@ func (d *Daemon) antigravityStatusline(ctx context.Context, raw json.RawMessage)
 	if s == nil || !s.Running() || d.foreground(s) != "antigravity" {
 		return nil, nil
 	}
+	_, gen := d.foregroundGen(s)
 	s.agyReportMu.Lock()
-	defer s.agyReportMu.Unlock()
 	if ctx.Err() != nil {
+		s.agyReportMu.Unlock()
 		return nil, nil
 	}
 	pg := s.Foreground()
 	name, _ := agent.OfProcess(pg)
 	if name != "antigravity" || pg == s.agyReportPG && !p.At.After(s.agyReportAt) {
+		s.agyReportMu.Unlock()
 		return nil, nil
 	}
 	id := history.AntigravityOpenSession(d.agentDataHome(), procmem.OpenFiles(pg))
 	if id != p.Payload.Session {
+		s.agyReportMu.Unlock()
 		return nil, nil
 	}
 	if d.usageAgentOn("antigravity") {
@@ -99,6 +117,7 @@ func (d *Daemon) antigravityStatusline(ctx context.Context, raw json.RawMessage)
 		}
 	}
 	if id == "" {
+		s.agyReportMu.Unlock()
 		return nil, nil
 	}
 	title := strings.TrimSpace(p.Payload.Title)
@@ -144,7 +163,158 @@ func (d *Daemon) antigravityStatusline(ctx context.Context, raw json.RawMessage)
 			log.Printf("save Antigravity context: %v", err)
 		}
 	}
+	s.agyReportMu.Unlock()
+
+	runningSubagents := 0
+	for _, sub := range p.Payload.Subagents {
+		if strings.EqualFold(strings.TrimSpace(sub.Status), "running") {
+			runningSubagents++
+		}
+	}
+	d.updateAntigravityStatuslineState(s, gen, pg, id, p.At, p.Payload.TaskCount, runningSubagents)
 	return nil, nil
+}
+
+// updateAntigravityStatuslineState 在释放 agyReportMu 后独立获取 s.mu 更新后台任务/子 agent 状态，
+// 避免与 antigravityStopHook 等路径形成 agyReportMu <-> s.mu 锁序反转。
+func (d *Daemon) updateAntigravityStatuslineState(s *session, gen uint64, pg int, sid string, at time.Time, taskCount, runningSubagents int) {
+	var prev, next host.AgentState
+	var notifyAfter, changed bool
+	var scheduleClear bool
+	var clearDelay time.Duration
+	var clearToken uint64
+	var clearStateAt time.Time
+
+	s.mu.Lock()
+	if s.agent != "antigravity" || s.agentGen != gen || !s.Running() {
+		s.mu.Unlock()
+		return
+	}
+	// 第二阶段重新核对当前会话与单调时间，防止切会话后旧 statusLine 覆盖新会话快照。
+	cur := s.Agent()
+	if cur.SessionID != "" && cur.SessionID != sid {
+		s.mu.Unlock()
+		return
+	}
+	if s.agyStatuslineSeen && at.Before(s.agyStatuslineAt) {
+		s.mu.Unlock()
+		return
+	}
+	if s.agyStatuslineSeen && s.agyStatuslinePG == pg && s.agyStatuslineSID == sid && !at.After(s.agyStatuslineAt) {
+		s.mu.Unlock()
+		return
+	}
+	s.agyStatuslineSeen = true
+	s.agyStatuslinePG = pg
+	s.agyStatuslineSID = sid
+	s.agyStatuslineAt = at
+	s.agyTaskCount = taskCount
+	s.agyRunningSubagents = runningSubagents
+	if taskCount > 0 || runningSubagents > 0 {
+		s.agyStatuslineClearToken++
+	}
+
+	switch {
+	case cur.Status == agent.StatusIdle && cur.BackgroundWait && runningSubagents > 0 && !at.Before(s.agyStoppedAt):
+		// 晚到的运行中子 agent 快照：立即从后台等待拉回工作中并恢复保守标记。
+		s.agyBackgroundBusy, s.agyBusyAt = true, time.Now()
+		s.agyStoppedBG = false
+		prev, next, changed = s.UpdateAgent(func(cur host.AgentState) (host.AgentState, bool) {
+			if cur.Status != agent.StatusIdle || !cur.BackgroundWait {
+				return cur, false
+			}
+			st := cur
+			st.Status, st.Event, st.At = agent.StatusWorking, "statusline", time.Now()
+			st.SessionID = cmp.Or(cur.SessionID, sid)
+			st.BackgroundWait = false
+			return st, true
+		})
+		notifyAfter = changed
+	case s.agyBackgroundBusy && s.agyPreInvocationSeen && runningSubagents == 0 && taskCount > 0 &&
+		(cur.Status == agent.StatusWorking || (!s.agyPlanCleared && isAntigravityApprovePlanWaiting(cur))):
+		// Stop(fullyIdle=false) 先于最新 statusLine 到达（如子 agent 刚结束但定时器仍在，期间可能已出现 Approve plan）：
+		// 在此收敛到后台等待，并保留原 working 的完成未读语义。
+		fromWorking := cur.Status == agent.StatusWorking || s.agyPlanFromWorking
+		s.agyBackgroundBusy, s.agyBusyAt = false, time.Time{}
+		s.agyStoppedAt, s.agyStoppedGen, s.agyStoppedNormal, s.agyStoppedBG = time.Now(), s.agentGen, true, true
+		prev, next, changed = s.UpdateAgent(func(cur host.AgentState) (host.AgentState, bool) {
+			if cur.Status != agent.StatusWorking && !isAntigravityApprovePlanWaiting(cur) {
+				return cur, false
+			}
+			idle := cur
+			idle.Status, idle.Event, idle.At = agent.StatusIdle, "Stop", time.Now()
+			idle.SessionID = cmp.Or(cur.SessionID, sid)
+			idle.Message, idle.ToolName, idle.ToolInput, idle.Prompt = "", "", "", ""
+			idle.BackgroundWait = true
+			return keepWorking(idle, cur), true
+		})
+		if changed {
+			s.agyPlanFromWorking = false
+			if fromWorking {
+				prev.Status = agent.StatusWorking
+			}
+		}
+		notifyAfter = changed
+	case cur.Status == agent.StatusIdle && cur.BackgroundWait && taskCount == 0 && runningSubagents == 0:
+		// 后台任务/定时器在空闲时被取消或静默结束：若超出防抖窗口则立即清除；
+		// 若落在防抖窗口内则预约一次到期复查，避免上游不再发第二帧导致时钟常驻。
+		settleAt := cur.At.Add(antigravityStatuslineClearQuiet)
+		if at.After(settleAt) {
+			s.agyStoppedBG = false
+			s.agyStatuslineClearToken++
+			prev, next, changed = s.UpdateAgent(func(cur host.AgentState) (host.AgentState, bool) {
+				if cur.Status != agent.StatusIdle || !cur.BackgroundWait {
+					return cur, false
+				}
+				idle := cur
+				idle.BackgroundWait = false
+				return idle, true
+			})
+		} else {
+			s.agyStatuslineClearToken++
+			clearToken = s.agyStatuslineClearToken
+			clearStateAt = cur.At
+			clearDelay = max(time.Until(settleAt), 10*time.Millisecond)
+			scheduleClear = true
+		}
+	}
+	s.mu.Unlock()
+	if notifyAfter {
+		d.afterAgent(s, prev, next)
+	}
+	if scheduleClear {
+		time.AfterFunc(clearDelay, func() {
+			d.checkAntigravityBackgroundWaitClear(s, gen, clearToken, pg, sid, clearStateAt)
+		})
+	}
+}
+
+func (d *Daemon) checkAntigravityBackgroundWaitClear(s *session, gen, token uint64, pg int, sid string, stateAt time.Time) {
+	if s == nil || d.stopping.Load() || d.handoff.active() || !s.Running() {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.agent != "antigravity" || s.agentGen != gen || s.agyStatuslineClearToken != token {
+		return
+	}
+	if !s.agyStatuslineSeen || s.agyStatuslinePG != pg || s.agyStatuslineSID != sid ||
+		s.agyTaskCount != 0 || s.agyRunningSubagents != 0 {
+		return
+	}
+	cur := s.Agent()
+	if cur.Status != agent.StatusIdle || !cur.BackgroundWait || !cur.At.Equal(stateAt) {
+		return
+	}
+	s.agyStoppedBG = false
+	s.UpdateAgent(func(cur host.AgentState) (host.AgentState, bool) {
+		if cur.Status != agent.StatusIdle || !cur.BackgroundWait || !cur.At.Equal(stateAt) {
+			return cur, false
+		}
+		idle := cur
+		idle.BackgroundWait = false
+		return idle, true
+	})
 }
 
 // antigravityHook 处理交接、写入与 Stop（回合结束确认及未读任务提醒续跑），其余状态继续以 OSC 和前台进程为准。
@@ -164,16 +334,15 @@ func (d *Daemon) antigravityHook(ctx context.Context, s *session, p hookEventPar
 		return hookEventResult{}
 	}
 	switch p.Event {
+	case "PreInvocation":
+		// 定时器/后台任务到期或用户新输入触发新一轮模型调用时毫秒级触发，负责把后台等待态拉回工作中。
+		d.antigravityWakeWorking(s, payload.Session, "PreInvocation", true)
 	case "PostToolUse":
-		s.mu.Lock()
-		s.hookSeq++
-		if s.agent == "antigravity" && (s.agyDelivery.SessionID == "" || s.agyDelivery.SessionID == payload.Session) {
-			s.agyDelivery = antigravityStopDelivery{}
-		}
-		s.mu.Unlock()
+		// 仅写工具受 matcher 覆盖；顺手作为唤醒兜底，但不承担 schedule 到期唤醒职责。
+		d.antigravityWakeWorking(s, payload.Session, "PostToolUse", false)
 		d.noteWrites(s, "antigravity", payload.Session, agent.ToolWrites(p.Agent, p.Event, p.Payload))
 	case "Stop":
-		return d.antigravityStopHook(s, payload.Session, payload.TerminationReason, payload.FullyIdle)
+		return d.antigravityStopHook(s, pg, payload.Session, payload.TerminationReason, payload.FullyIdle)
 	case "SessionStart":
 		dir := procmem.Cwd(pg)
 		if !filepath.IsAbs(dir) || filepath.Dir(dir) == dir {
@@ -194,6 +363,58 @@ func (d *Daemon) antigravityHook(ctx context.Context, s *session, p hookEventPar
 	return hookEventResult{}
 }
 
+// antigravityWakeWorking 在主会话收到 PreInvocation 或写工具 PostToolUse 时清理旧的停止/续跑瞬态，
+// 并在当前停在空闲或 Approve plan 时把状态拉回工作中；同步重置 oscStatus 防止后续 Approve plan 被 prevOSC 吞掉。
+func (d *Daemon) antigravityWakeWorking(s *session, sid, event string, fromPreInvocation bool) {
+	name, gen := d.foregroundGen(s)
+	if name != "antigravity" {
+		return
+	}
+	var prev, next host.AgentState
+	var changed bool
+	s.mu.Lock()
+	if s.agent != "antigravity" || s.agentGen != gen {
+		s.mu.Unlock()
+		return
+	}
+	s.hookSeq++
+	if fromPreInvocation {
+		s.agyPreInvocationSeen = true
+		s.agyTurnAt = time.Now()
+	}
+	s.agyStatuslineClearToken++
+	if s.agyDelivery.SessionID == "" || s.agyDelivery.SessionID == sid {
+		s.agyDelivery = antigravityStopDelivery{}
+	}
+	s.agyStoppedAt, s.agyStoppedGen, s.agyStoppedNormal, s.agyStoppedBG = time.Time{}, 0, false, false
+	s.agyBackgroundBusy, s.agyBusyAt = false, time.Time{}
+	s.agyPlanFromWorking = false
+
+	cur := s.Agent()
+	shouldWake := cur.Status == agent.StatusIdle && (fromPreInvocation || cur.BackgroundWait) ||
+		(fromPreInvocation && isAntigravityApprovePlanWaiting(cur))
+	if shouldWake {
+		if s.osc == "antigravity" {
+			s.oscStatus, s.oscMsg, s.oscTurn = agent.StatusWorking, "", true
+		}
+		prev, next, changed = s.UpdateAgent(func(cur host.AgentState) (host.AgentState, bool) {
+			if cur.Status == agent.StatusWorking && !cur.BackgroundWait {
+				return cur, false
+			}
+			st := cur
+			st.Status, st.Event, st.At = agent.StatusWorking, event, time.Now()
+			st.SessionID = cmp.Or(cur.SessionID, sid)
+			st.Message, st.ToolName, st.ToolInput, st.Prompt = "", "", "", ""
+			st.BackgroundWait = false
+			return st, true
+		})
+	}
+	s.mu.Unlock()
+	if changed {
+		d.afterAgent(s, prev, next)
+	}
+}
+
 func isAntigravityKnownStopReason(reason string) bool {
 	switch reason {
 	case "NO_TOOL_CALL", "MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS", "MAX_TOKEN_BUDGET_EXCEEDED",
@@ -204,11 +425,13 @@ func isAntigravityKnownStopReason(reason string) bool {
 }
 
 // antigravityStopHook 处理 agy 原生 Stop hook（所有真实提问、授权、信任确认都不会触发 Stop）：
-//  1. 显式 fullyIdle=false 时标记后台任务仍在跑，不续跑且抑制屏幕兜底；
-//  2. 正常结束（NO_TOOL_CALL）且显式 fullyIdle=true 时优先把待提醒的任务消息经 decision:"continue" 交给本轮续跑；
-//  3. 其他已确认终止且显式 fullyIdle=true（或无待提醒的正常结束）记录回合刚结束，让紧随其后的 Approve plan 直接按空闲落盘；
+//  1. 显式 fullyIdle=false 且存在运行中子 agent（或未确认 PreInvocation/statusLine）时走保守路径：标记后台任务仍在跑，不续跑且抑制屏幕兜底；
+//  2. 显式 fullyIdle=false 且已确认具备 PreInvocation 与 statusLine、无运行中子 agent（如 schedule 定时器或后台命令）时，
+//     允许正常结束走 decision:"continue" 投递待提醒任务消息，无提醒时直接降回空闲并置 BackgroundWait=true；
+//  3. 正常结束（NO_TOOL_CALL）且显式 fullyIdle=true 时优先把待提醒的任务消息经 decision:"continue" 交给本轮续跑；
+//  4. 其他已确认终止且显式 fullyIdle=true（或无待提醒的正常结束）记录回合刚结束，让紧随其后的 Approve plan 直接按空闲落盘；
 //     若 Approve plan 碰巧先到，在同一把锁内立即降回空闲并补发提醒。
-func (d *Daemon) antigravityStopHook(s *session, sid, reason string, fullyIdle *bool) hookEventResult {
+func (d *Daemon) antigravityStopHook(s *session, pg int, sid, reason string, fullyIdle *bool) hookEventResult {
 	name, gen := d.foregroundGen(s)
 	if name != "antigravity" {
 		return hookEventResult{}
@@ -216,6 +439,7 @@ func (d *Daemon) antigravityStopHook(s *session, sid, reason string, fullyIdle *
 	explicitIdle := fullyIdle != nil && *fullyIdle
 	explicitBusy := fullyIdle != nil && !*fullyIdle
 	normalStop := reason == "NO_TOOL_CALL"
+	knownStop := isAntigravityKnownStopReason(reason)
 
 	s.mu.Lock()
 	if s.agent != "antigravity" || s.agentGen != gen {
@@ -227,16 +451,24 @@ func (d *Daemon) antigravityStopHook(s *session, sid, reason string, fullyIdle *
 	if s.agyDelivery.SessionID == "" || s.agyDelivery.SessionID == sid {
 		s.agyDelivery = antigravityStopDelivery{}
 	}
-	if explicitBusy {
-		s.agyBackgroundBusy = true
-		s.agyStoppedAt, s.agyStoppedGen, s.agyStoppedNormal = time.Time{}, 0, false
+	freshStatusline := s.agyStatuslineSeen &&
+		s.agyStatuslinePG == pg && s.agyStatuslineSID == sid &&
+		s.agyTaskCount > 0 &&
+		(s.agyTurnAt.IsZero() || !s.agyStatuslineAt.Before(s.agyTurnAt))
+	canBGWait := explicitBusy && knownStop &&
+		s.agyPreInvocationSeen &&
+		freshStatusline &&
+		s.agyRunningSubagents == 0
+	if explicitBusy && !canBGWait {
+		s.agyBackgroundBusy, s.agyBusyAt = true, time.Now()
+		s.agyStoppedAt, s.agyStoppedGen, s.agyStoppedNormal, s.agyStoppedBG = time.Time{}, 0, false, false
 		s.mu.Unlock()
 		return hookEventResult{}
 	}
-	s.agyBackgroundBusy = false
+	s.agyBackgroundBusy, s.agyBusyAt = false, time.Time{}
 	s.mu.Unlock()
 
-	if normalStop && explicitIdle {
+	if normalStop && (explicitIdle || canBGWait) {
 		if text, ids := d.takeNudge(s.ID); text != "" {
 			now := time.Now()
 			s.mu.Lock()
@@ -250,30 +482,65 @@ func (d *Daemon) antigravityStopHook(s *session, sid, reason string, fullyIdle *
 				IDs:       ids,
 				SessionID: sid,
 				At:        now,
+				BGWait:    canBGWait,
 				gen:       gen,
 				token:     s.agyDeliveryToken,
 			}
 			s.agyDelivery = del
-			s.agyStoppedAt, s.agyStoppedGen, s.agyStoppedNormal = time.Time{}, 0, false
+			s.agyStoppedAt, s.agyStoppedGen, s.agyStoppedNormal, s.agyStoppedBG = time.Time{}, 0, false, false
 			s.mu.Unlock()
 			d.scheduleAntigravityStopDeliveryCheck(s, del)
 			return hookEventResult{Deliver: text}
 		}
 	}
 
-	if !explicitIdle || !isAntigravityKnownStopReason(reason) {
+	if (!explicitIdle && !canBGWait) || !knownStop {
 		return hookEventResult{}
 	}
 
 	var prev, next host.AgentState
-	var changed bool
+	var changed, notifyAfter bool
 	s.mu.Lock()
 	if s.agent == "antigravity" && s.agentGen == gen {
 		s.agyStoppedAt = time.Now()
 		s.agyStoppedGen = gen
 		s.agyStoppedNormal = normalStop
-		// 若 OSC blocked ("Approve plan") 碰巧比 Stop 先到，在同一临界区内立即降回空闲并消费标记。
-		if !s.agyPlanCleared && isAntigravityApprovePlanWaiting(s.Agent()) {
+		s.agyStoppedBG = canBGWait
+		cur := s.Agent()
+		switch {
+		case canBGWait && (cur.Status == agent.StatusWorking || (!s.agyPlanCleared && isAntigravityApprovePlanWaiting(cur))):
+			fromWorking := cur.Status == agent.StatusWorking || s.agyPlanFromWorking
+			prev, next, changed = s.UpdateAgent(func(cur host.AgentState) (host.AgentState, bool) {
+				if cur.Status != agent.StatusWorking && !isAntigravityApprovePlanWaiting(cur) {
+					return cur, false
+				}
+				idle := cur
+				idle.Status, idle.Event, idle.At = agent.StatusIdle, "Stop", time.Now()
+				idle.SessionID = cmp.Or(cur.SessionID, sid)
+				idle.Message, idle.ToolName, idle.ToolInput, idle.Prompt = "", "", "", ""
+				idle.BackgroundWait = true
+				return keepWorking(idle, cur), true
+			})
+			if changed {
+				s.agyPlanFromWorking = false
+				if normalStop && fromWorking {
+					prev.Status = agent.StatusWorking
+				}
+				notifyAfter = true
+			}
+		case canBGWait && cur.Status == agent.StatusIdle && !cur.BackgroundWait:
+			// OSC done 先于带后台任务的 Stop(false) 到达：为本轮已空闲态补上后台等待标记，不重复触发完成通知。
+			prev, next, changed = s.UpdateAgent(func(cur host.AgentState) (host.AgentState, bool) {
+				if cur.Status != agent.StatusIdle || cur.BackgroundWait {
+					return cur, false
+				}
+				idle := cur
+				idle.SessionID = cmp.Or(cur.SessionID, sid)
+				idle.BackgroundWait = true
+				return idle, true
+			})
+		case explicitIdle && !s.agyPlanCleared && isAntigravityApprovePlanWaiting(cur):
+			// 若 OSC blocked ("Approve plan") 碰巧比 Stop 先到，在同一临界区内立即降回空闲并消费标记。
 			fromWorking := s.agyPlanFromWorking
 			prev, next, changed = s.UpdateAgent(func(cur host.AgentState) (host.AgentState, bool) {
 				if !isAntigravityApprovePlanWaiting(cur) {
@@ -281,20 +548,34 @@ func (d *Daemon) antigravityStopHook(s *session, sid, reason string, fullyIdle *
 				}
 				idle := cur
 				idle.Status, idle.Event, idle.At = agent.StatusIdle, eventAntigravityApprovePlanIdle, time.Now()
+				idle.SessionID = cmp.Or(cur.SessionID, sid)
 				idle.Message, idle.ToolName, idle.ToolInput, idle.Prompt = "", "", "", ""
+				idle.BackgroundWait = false
 				return keepWorking(idle, cur), true
 			})
 			if changed {
-				s.agyStoppedAt, s.agyStoppedGen, s.agyStoppedNormal = time.Time{}, 0, false
+				s.agyStoppedAt, s.agyStoppedGen, s.agyStoppedNormal, s.agyStoppedBG = time.Time{}, 0, false, false
 				s.agyPlanFromWorking = false
 				if normalStop && fromWorking {
 					prev.Status = agent.StatusWorking
 				}
+				notifyAfter = true
 			}
+		case explicitIdle && cur.Status == agent.StatusIdle && cur.BackgroundWait:
+			// 之前已处于后台等待，本次收到 fullyIdle=true：立即清掉后台等待标记。
+			prev, next, changed = s.UpdateAgent(func(cur host.AgentState) (host.AgentState, bool) {
+				if cur.Status != agent.StatusIdle || !cur.BackgroundWait {
+					return cur, false
+				}
+				idle := cur
+				idle.SessionID = cmp.Or(cur.SessionID, sid)
+				idle.BackgroundWait = false
+				return idle, true
+			})
 		}
 	}
 	s.mu.Unlock()
-	if changed {
+	if notifyAfter {
 		d.afterAgent(s, prev, next)
 	}
 	return hookEventResult{}
@@ -358,6 +639,7 @@ func (d *Daemon) checkAntigravityStopDelivery(s *session, wantToken uint64) {
 				idle := cur
 				idle.Status, idle.Event, idle.At = agent.StatusIdle, eventAntigravityApprovePlanIdle, time.Now()
 				idle.Message, idle.ToolName, idle.ToolInput, idle.Prompt = "", "", "", ""
+				idle.BackgroundWait = del.BGWait
 				return keepWorking(idle, cur), true
 			})
 			if stateChanged && fromWorking {
@@ -394,6 +676,7 @@ func (d *Daemon) checkAntigravityStopDelivery(s *session, wantToken uint64) {
 				}
 				idle := cur
 				idle.Status, idle.At = agent.StatusIdle, time.Now()
+				idle.BackgroundWait = del.BGWait
 				return keepWorking(idle, cur), true
 			})
 			needDeliver = !stateChanged

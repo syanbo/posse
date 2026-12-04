@@ -49,6 +49,7 @@ type agentState struct {
 	Status, Message           string
 	SessionID, TranscriptPath string
 	Title                     string // posse session title 起的会话名
+	BackgroundWait            bool   // 主线程已空闲，但仍有定时或非子 agent 后台任务
 }
 
 type terminalInfo struct {

@@ -917,3 +917,26 @@ func TestPhoneIdentityMergesTokens(t *testing.T) {
 		t.Fatal("remove did not drop every token of the phone")
 	}
 }
+
+func TestPosseStatusBackgroundWait(t *testing.T) {
+	term := Terminal{ID: "t1", Agent: "antigravity", Status: "idle", Running: true, BackgroundWait: true}
+	if got := agentState(term); got != "done" {
+		t.Fatalf("agentState = %q, want done", got)
+	}
+	if got := posseStatus(term); got != "background" {
+		t.Fatalf("posseStatus(bg) = %q, want background", got)
+	}
+	// 未读完成优先于后台等待；等待任务优先于未读。
+	term.Unread = true
+	if got := posseStatus(term); got != "unread" {
+		t.Fatalf("posseStatus(unread+bg) = %q, want unread", got)
+	}
+	term.Tasks = true
+	if got := posseStatus(term); got != "tasks" {
+		t.Fatalf("posseStatus(tasks+unread+bg) = %q, want tasks", got)
+	}
+	term.Tasks, term.Unread, term.BackgroundWait = false, false, false
+	if got := posseStatus(term); got != "idle" {
+		t.Fatalf("posseStatus(idle) = %q, want idle", got)
+	}
+}

@@ -61,35 +61,52 @@ type session struct {
 	resumeToken string      // 本次休眠恢复尝试的唯一令牌，非休眠恢复启动时为空
 	restarting  atomic.Bool // 正在原地重启并关闭旧进程：抑制旧进程 onExitGen 的延迟退库与误报 workerGone
 
-	nameMu             sync.Mutex // 改名写库单独串行，不能让数据库等待占住 PTY 回调用的 mu
-	resumeMu           sync.Mutex // 恢复记录写库单独串行，避免并发覆盖或持 mu 等 SQLite
-	mu                 sync.Mutex
-	agent              string // 终端里的 agent：启动时指定的，或之后在前台认出来的
-	agentGen           uint64 // agent 实例代际，启动、切换或退出递增，用来挡住过期的退出和标题事件
-	model              string // 当前会话的模型 ID（启动指定或 statusLine 实时上报）
-	effort             string // 当前会话的思考深度
-	fast               *bool  // 启动时显式覆盖的快速模式（nil 表示沿用默认）
-	hooked             bool   // agent 是 posse 启动的那个，带着注入的 hooks
-	agentPg            int    // agent 的进程组（组长就是 agent 进程），在前台认出它或收到 hook 时记下，0 是还不知道
-	fg                 int    // 上次检查时的前台进程组
-	agyDir             string
-	agyDirs            []string
-	agyRecordedSID     string
-	agyStoppedAt       time.Time // 最近一次经 Antigravity Stop hook（fullyIdle=true）确认回合结束的时间
-	agyStoppedGen      uint64
-	agyStoppedNormal   bool                    // 这次 Stop 是否为正常完成（NO_TOOL_CALL），决定反序降级时是否保留完成语义
-	agyBackgroundBusy  bool                    // Stop 明确报 fullyIdle=false：有后台子任务仍在跑，禁止屏幕兜底误降为空闲
-	agyPlanFromWorking bool                    // 当前 Approve plan waiting 来自 working，降回 idle 时可还原完成副作用
-	agyPlanCleared     bool                    // 收到 OSC clear 后置位，阻止已排队的屏幕兜底复用旧 AgentState
-	agyDelivery        antigravityStopDelivery // Stop 返回 continue 后的待确认提醒
-	agyDeliveryToken   uint64
-	agyReportMu        sync.Mutex
-	agyReportPG        int
-	agyReportAt        time.Time
-	agyReportSID       string
-	agyReportTitle     string
-	agyReportModel     string
-	agyReportEffort    string
+	nameMu                  sync.Mutex // 改名写库单独串行，不能让数据库等待占住 PTY 回调用的 mu
+	resumeMu                sync.Mutex // 恢复记录写库单独串行，避免并发覆盖或持 mu 等 SQLite
+	mu                      sync.Mutex
+	agent                   string // 终端里的 agent：启动时指定的，或之后在前台认出来的
+	agentGen                uint64 // agent 实例代际，启动、切换或退出递增，用来挡住过期的退出和标题事件
+	model                   string // 当前会话的模型 ID（启动指定或 statusLine 实时上报）
+	effort                  string // 当前会话的思考深度
+	fast                    *bool  // 启动时显式覆盖的快速模式（nil 表示沿用默认）
+	hooked                  bool   // agent 是 posse 启动的那个，带着注入的 hooks
+	agentPg                 int    // agent 的进程组（组长就是 agent 进程），在前台认出它或收到 hook 时记下，0 是还不知道
+	fg                      int    // 上次检查时的前台进程组
+	agyDir                  string
+	agyDirs                 []string
+	agyRecordedSID          string
+	agyStoppedAt            time.Time // 最近一次经 Antigravity Stop hook 确认回合结束的时间
+	agyStoppedGen           uint64
+	agyStoppedNormal        bool                    // 这次 Stop 是否为正常完成（NO_TOOL_CALL），决定反序降级时是否保留完成语义
+	agyStoppedBG            bool                    // 这次 Stop 是否以「后台等待」结束，供随后的 Approve plan 折算保留 BackgroundWait
+	agyBackgroundBusy       bool                    // Stop 明确报 fullyIdle=false 且无法确认无子 agent：保持工作中并禁止屏幕兜底误降为空闲
+	agyBusyAt               time.Time               // 进入 agyBackgroundBusy 的时间，供后续 statusLine 反序收敛校验
+	agyPlanFromWorking      bool                    // 当前 Approve plan waiting 来自 working，降回 idle 时可还原完成副作用
+	agyPlanCleared          bool                    // 收到 OSC clear 后置位，阻止已排队的屏幕兜底复用旧 AgentState
+	agyDelivery             antigravityStopDelivery // Stop 返回 continue 后的待确认提醒
+	agyDeliveryToken        uint64
+	agyPreInvocationSeen    bool      // 当前实例已收到过 PreInvocation hook（旧版未重启的 agy 不进入 BackgroundWait，防止唤醒丢失）
+	agyTurnAt               time.Time // 最近一次主会话 PreInvocation 时间，用于判定 statusLine 快照是否已反映本轮状态
+	agyStatuslineSeen       bool      // 以下 statusLine 状态机字段统一归 s.mu 保护，避免与 agyReportMu 锁序反转
+	agyStatuslinePG         int
+	agyStatuslineSID        string
+	agyStatuslineAt         time.Time
+	agyStatuslineClearToken uint64
+	agyTaskCount            int
+	agyRunningSubagents     int
+	claudePendingBGWait     bool // Claude Stop 携带后台等待但因 preferOSC 暂留非 idle，待随后的 OSC done/idle 补上
+	claudePendingBGWaitSID  string
+	claudeParkedBGWait      bool // Claude Stop 同时存在子 agent 与定时/后台任务，待最后一个子 agent 结束宽限回退时恢复后台等待
+	claudeParkedBGWaitSID   string
+	claudeSessionBGWait     bool // 当前 Claude 会话最近一次显式 Stop/StopFailure 确认存在定时/后台任务，供缺任务字段的 StopFailure 恢复
+	claudeSessionBGWaitSID  string
+	agyReportMu             sync.Mutex
+	agyReportPG             int
+	agyReportAt             time.Time
+	agyReportSID            string
+	agyReportTitle          string
+	agyReportModel          string
+	agyReportEffort         string
 	// grok 上次空闲时标题里的会话名：工作中的标题只是状态，手机的标签名用它
 	grokName string
 	// agentTitle 是当前 agent 运行期间看到过的最后一个非空终端标题，agent 退出回 shell 时用来留住手机标签名。
@@ -168,6 +185,9 @@ func (s *session) markHooked(name, sessionID string) uint64 {
 		s.unread = false
 		s.agyDir, s.agyDirs = "", nil
 		s.resetAntigravityTransientLocked()
+		s.claudePendingBGWait, s.claudePendingBGWaitSID = false, ""
+		s.claudeParkedBGWait, s.claudeParkedBGWaitSID = false, ""
+		s.claudeSessionBGWait, s.claudeSessionBGWaitSID = false, ""
 		s.discussionTurn = discussionTurn{}
 		// 切到新 agent 实例时清空上个实例残留的退出态、会话 ID 与标题（session.mu → Terminal.mu）。
 		s.ResetAgent(host.AgentState{SessionID: sessionID, At: time.Now()})
@@ -433,6 +453,9 @@ func (s *session) detectAgent() (name string, hooked, changed bool, sid string, 
 		s.unread = false
 		s.agyDir, s.agyDirs = "", nil
 		s.resetAntigravityTransientLocked()
+		s.claudePendingBGWait, s.claudePendingBGWaitSID = false, ""
+		s.claudeParkedBGWait, s.claudeParkedBGWaitSID = false, ""
+		s.claudeSessionBGWait, s.claudeSessionBGWaitSID = false, ""
 		s.discussionTurn = discussionTurn{}
 		sid = agent.SessionFromArgs(found, args)
 		// 切换 agent 与重置终端状态放进同一临界区，避免旧退出在两者之间覆盖新实例状态。
@@ -620,6 +643,9 @@ func Run(ctx context.Context, cfg Config) error {
 		awake: newAwake(cfg.Home), userZdotdir: userZdotdir(cfg.Home), host: host.Local{}}
 	d.perms.SetRootsResolver(d.larkReadOnlyRoots)
 
+	if err := d.launcher.EnsureAntigravityHooks(); err != nil {
+		log.Printf("ensure antigravity hooks: %v", err)
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	context.AfterFunc(ctx, func() { d.exiting.Store(true) })
@@ -640,6 +666,9 @@ func Run(ctx context.Context, cfg Config) error {
 			log.Printf("link %s: %v", PosseLink(cfg.Home), lerr)
 		} else {
 			d.launcher.Exe = linked
+		}
+		if herr := d.launcher.EnsureAntigravityHooks(); herr != nil {
+			log.Printf("ensure antigravity hooks: %v", herr)
 		}
 		keep, ln = in.ids(), in.ln
 		// 回话成功才开始读 PTY：失败时旧进程恢复读，这边不能先读走输出

@@ -516,6 +516,195 @@ func TestAntigravityStopDeliveryRecoveryAndGuards(t *testing.T) {
 	})
 }
 
+func TestAntigravityBackgroundWait(t *testing.T) {
+	origClear := antigravityStatuslineClearQuiet
+	antigravityStatuslineClearQuiet = 30 * time.Millisecond
+	t.Cleanup(func() { antigravityStatuslineClearQuiet = origClear })
+	setFastAntigravityApprovePlanQuiet(t, 40*time.Millisecond)
+
+	sid := "22222222-2222-2222-2222-222222222222"
+	d, w := newTestDaemon(t)
+	s := startFakeAntigravityWithLock(t, d, w, sid)
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "working", App: "antigravity"})
+
+	reportStatus := func(at time.Time, tasks int, subs []map[string]any) {
+		t.Helper()
+		payload := map[string]any{
+			"product":         "antigravity",
+			"conversation_id": sid,
+			"agent_state":     "initializing",
+			"task_count":      tasks,
+		}
+		if subs != nil {
+			payload["subagents"] = subs
+		}
+		call(t, d.antigravityStatusline, map[string]any{
+			"terminal": s.ID, "at": at, "payload": payload,
+		})
+	}
+	stopHook := func(reason string, fullyIdle bool) hookEventResult {
+		return call(t, d.hookEvent, map[string]any{
+			"terminalId": s.ID, "agent": "antigravity", "event": "Stop",
+			"payload": map[string]any{
+				"conversationId":    sid,
+				"terminationReason": reason,
+				"fullyIdle":         fullyIdle,
+			},
+		}).(hookEventResult)
+	}
+	preInv := func() {
+		call(t, d.hookEvent, map[string]any{
+			"terminalId": s.ID, "agent": "antigravity", "event": "PreInvocation",
+			"payload": map[string]any{"conversationId": sid},
+		})
+	}
+
+	lastAt := time.Now()
+	nextAt := func(delta time.Duration) time.Time {
+		now := time.Now()
+		if now.After(lastAt) {
+			lastAt = now
+		}
+		if delta < time.Millisecond {
+			delta = time.Millisecond
+		}
+		lastAt = lastAt.Add(delta)
+		return lastAt
+	}
+
+	// 1. 未见 PreInvocation（存量旧 agy 进程）时，Stop(fullyIdle=false) 走保守路径保持 working。
+	reportStatus(nextAt(0), 1, nil)
+	stopHook("NO_TOOL_CALL", false)
+	if st := wantStatus(t, s, agent.StatusWorking); st.BackgroundWait {
+		t.Fatalf("legacy agy without PreInvocation should stay working: %+v", st)
+	}
+
+	// 2. 收到 PreInvocation 且 statusLine 报有运行中子 agent：Stop(fullyIdle=false) 仍保持 working。
+	preInv()
+	reportStatus(nextAt(time.Millisecond), 1, []map[string]any{{"status": "running"}})
+	stopHook("NO_TOOL_CALL", false)
+	if st := wantStatus(t, s, agent.StatusWorking); st.BackgroundWait {
+		t.Fatalf("running subagent should stay working: %+v", st)
+	}
+	// 子 agent 结束、定时器仍在：后续 statusLine 反序收敛到 StatusIdle + BackgroundWait。
+	reportStatus(nextAt(time.Millisecond), 1, []map[string]any{{"status": "completed"}})
+	if st := wantStatus(t, s, agent.StatusIdle); !st.BackgroundWait {
+		t.Fatalf("expected convergence to BackgroundWait after subagent completed: %+v", st)
+	}
+	if n := d.workingAgents(); n != 0 {
+		t.Fatalf("workingAgents = %d, want 0 while in BackgroundWait", n)
+	}
+
+	// 3. 重复 OSC working 不覆盖 BackgroundWait。
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "working", App: "antigravity"})
+	if st := wantStatus(t, s, agent.StatusIdle); !st.BackgroundWait {
+		t.Fatalf("duplicate OSC working clobbered BackgroundWait: %+v", st)
+	}
+
+	// 4. 定时器到点触发 PreInvocation 唤醒回 working 并清 BackgroundWait。
+	preInv()
+	if st := wantStatus(t, s, agent.StatusWorking); st.BackgroundWait {
+		t.Fatalf("PreInvocation did not wake BackgroundWait: %+v", st)
+	}
+
+	// 5. 常规设好定时器：Stop(fullyIdle=false) 直接进 StatusIdle + BackgroundWait，记未读且不计入工作中。
+	reportStatus(nextAt(time.Millisecond), 1, nil)
+	stopHook("NO_TOOL_CALL", false)
+	if st := wantStatus(t, s, agent.StatusIdle); !st.BackgroundWait {
+		t.Fatalf("Stop(fullyIdle=false) with timer should set BackgroundWait: %+v", st)
+	}
+	if !s.isUnread() {
+		t.Fatal("entering BackgroundWait from working should mark unread")
+	}
+
+	// 6. 紧随其后的 Approve plan 保持空闲且保留 BackgroundWait。
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "blocked", App: "antigravity", Msg: "Approve plan"})
+	if st := wantStatus(t, s, agent.StatusIdle); !st.BackgroundWait {
+		t.Fatalf("Approve plan after BGWait Stop lost BackgroundWait: %+v", st)
+	}
+
+	// 7. pauseForHandoff 导出 OSC 与 AgyPreInvocationSeen，便于交接后防 SIGWINCH 覆盖。
+	ht, ptyFile, err := pauseForHandoff(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ptyFile != nil {
+		ptyFile.Close()
+	}
+	if !ht.AgyPreInvocationSeen || ht.OSC != "antigravity" || !ht.Term.Agent.BackgroundWait {
+		t.Fatalf("handoffTerm missing BGWait/OSC fields: osc=%q status=%q pre=%v bg=%v",
+			ht.OSC, ht.OSCStatus, ht.AgyPreInvocationSeen, ht.Term.Agent.BackgroundWait)
+	}
+	s.Resume()
+
+	// 8. 空闲期 statusLine 报 task_count=0：单份落在防抖窗口内也应预约到期复查并自动清回纯空闲，不依赖第二份报告。
+	reportStatus(nextAt(2*time.Millisecond), 0, nil)
+	if st := s.Agent(); !st.BackgroundWait {
+		t.Fatalf("early zero task_count should wait for settle window: %+v", st)
+	}
+	for deadline := time.Now().Add(time.Second); ; time.Sleep(15 * time.Millisecond) {
+		if st := s.Agent(); st.Status == agent.StatusIdle && !st.BackgroundWait {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("single early zero task_count never cleared BackgroundWait: %+v", s.Agent())
+		}
+	}
+
+	// 8b. 子 agent 仍运行时：上一轮旧 statusLine 不能让本轮 Stop(false) 提前进 BackgroundWait；
+	// 且若期间出现 Approve plan，子 agent 完成后新 statusLine 也能正确收敛到 BackgroundWait。
+	preInv()
+	stopHook("NO_TOOL_CALL", false)
+	if st := wantStatus(t, s, agent.StatusWorking); st.BackgroundWait {
+		t.Fatalf("stale pre-turn statusLine must not trigger BackgroundWait: %+v", st)
+	}
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "blocked", App: "antigravity", Msg: "Approve plan"})
+	wantStatus(t, s, agent.StatusWaiting)
+	reportStatus(nextAt(time.Millisecond), 1, []map[string]any{{"status": "completed"}})
+	if st := wantStatus(t, s, agent.StatusIdle); !st.BackgroundWait {
+		t.Fatalf("Approve plan blocked convergence to BackgroundWait: %+v", st)
+	}
+
+	// 8c. 晚到 runningSubagents > 0 的 statusLine 应把后台等待拉回 working。
+	reportStatus(nextAt(time.Millisecond), 1, []map[string]any{{"status": "running"}})
+	if st := wantStatus(t, s, agent.StatusWorking); st.BackgroundWait {
+		t.Fatalf("late running subagent statusLine did not restore working: %+v", st)
+	}
+
+	// 8d. OSC done 先于带后台任务的 Stop(false) 到达时，补上 BackgroundWait。
+	preInv()
+	reportStatus(nextAt(time.Millisecond), 1, nil)
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "done", App: "antigravity"})
+	wantStatus(t, s, agent.StatusIdle)
+	stopHook("NO_TOOL_CALL", false)
+	if st := wantStatus(t, s, agent.StatusIdle); !st.BackgroundWait {
+		t.Fatalf("Stop(false) after OSC done did not backfill BackgroundWait: %+v", st)
+	}
+
+	// 9. Stop(fullyIdle=false) 携带待提醒任务时允许走 decision:continue；失败走普通 done 且仍有任务时保留 BackgroundWait。
+	preInv()
+	reportStatus(nextAt(time.Millisecond), 1, nil)
+	task := call(t, d.taskStart, map[string]any{
+		"caller": s.ID, "workspace": w.ID, "title": "bg-continue", "spec": "do it", "command": []string{"/bin/cat"},
+	}).(taskInfo)
+	call(t, d.taskDone, map[string]any{"task": task.ID, "caller": task.Worker, "summary": "done"})
+	res := stopHook("NO_TOOL_CALL", false)
+	if res.Deliver == "" {
+		t.Fatal("expected Stop(fullyIdle=false) without subagents to allow continue delivery")
+	}
+	wantStatus(t, s, agent.StatusWorking)
+	// 模拟未续跑、收到普通 done 且最新 statusLine 仍有任务：应保留 BackgroundWait。
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "done", App: "antigravity"})
+	if st := wantStatus(t, s, agent.StatusIdle); !st.BackgroundWait {
+		t.Fatalf("failed continue fallback via OSC done should preserve BackgroundWait: %+v", st)
+	}
+	// OSC clear 必须清掉 BackgroundWait。
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "clear", App: "antigravity"})
+	if st := s.Agent(); st.BackgroundWait {
+		t.Fatalf("OSC clear did not clear BackgroundWait: %+v", st)
+	}
+}
+
 func emitToScreen(t *testing.T, s *session, text string) {
 	t.Helper()
 	// 测试里的假 worker 跑 /bin/cat，回显写入的内容作为终端屏幕输出。

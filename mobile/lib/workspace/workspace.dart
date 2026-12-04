@@ -455,6 +455,7 @@ String sessionDetail(AppLocalizations l, SessionTab tab) {
     AgentState.done => l.sessionDetailDone,
     AgentState.unread => l.sessionStateUnread,
     AgentState.tasks => l.sessionStateTasks,
+    AgentState.background => l.sessionStateBackground,
     AgentState.starting => l.sessionStateStarting,
     AgentState.lost => l.sessionDetailLost,
     _ =>
@@ -1211,9 +1212,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     var best = AgentState.none;
     // 照桌面 statusRank：待处理最要紧，其次是完成了还没看
     int rank(AgentState s) => switch (s) {
-      AgentState.waiting => 5,
-      AgentState.unread => 4,
-      AgentState.working || AgentState.tasks => 3,
+      AgentState.waiting => 6,
+      AgentState.unread => 5,
+      AgentState.working => 4,
+      AgentState.tasks => 3,
+      AgentState.background => 2,
       AgentState.starting => 1,
       _ => 0,
     };
@@ -2829,9 +2832,10 @@ class _RenameDialogState extends State<_RenameDialog> {
 
 /// 「运行中」的排序：要你处理的在前，空闲在后，还没恢复的最后。
 int runRank(AgentState state) => switch (state) {
-  AgentState.waiting => 5,
-  AgentState.unread => 4,
-  AgentState.working || AgentState.tasks => 3,
+  AgentState.waiting => 6,
+  AgentState.unread => 5,
+  AgentState.working || AgentState.tasks => 4,
+  AgentState.background => 3,
   AgentState.starting => 2,
   AgentState.lost => 0,
   _ => 1,

@@ -64,6 +64,7 @@ class SessionTitle extends StatelessWidget {
             AgentState.waiting => l.chatStateWaiting,
             AgentState.done || AgentState.unread => l.chatStateDone,
             AgentState.tasks => l.chatStateTasks,
+            AgentState.background => l.chatStateBackground,
             AgentState.starting => l.chatStateStarting,
             _ =>
               tab.agent == null

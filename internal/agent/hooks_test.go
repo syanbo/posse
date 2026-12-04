@@ -64,6 +64,47 @@ func TestMapEventBackgroundTasks(t *testing.T) {
 	}
 }
 
+func TestMapEventBackgroundWait(t *testing.T) {
+	// 仅有非子 agent 后台 shell：主线程空闲但标记 BackgroundWait。
+	st, ok := MapEvent("claude", "Stop", json.RawMessage(`{"session_id":"s1","background_tasks":[{"id":"b1","type":"shell","status":"running"}]}`))
+	if !ok || st.Status != StatusIdle || !st.BackgroundWait || len(st.Subagents) != 0 {
+		t.Fatalf("background shell Stop = %+v ok=%v", st, ok)
+	}
+	// 已完成的后台 shell 不算后台等待。
+	st, ok = MapEvent("claude", "Stop", json.RawMessage(`{"session_id":"s1","background_tasks":[{"id":"b1","type":"shell","status":"completed"}]}`))
+	if !ok || st.Status != StatusIdle || st.BackgroundWait {
+		t.Fatalf("completed shell Stop = %+v ok=%v", st, ok)
+	}
+	// 存在活跃 session_crons 时标记 BackgroundWait。
+	st, ok = MapEvent("claude", "Stop", json.RawMessage(`{"session_id":"s1","session_crons":[{"id":"c1"}]}`))
+	if !ok || st.Status != StatusIdle || !st.BackgroundWait {
+		t.Fatalf("session_crons Stop = %+v ok=%v", st, ok)
+	}
+	// 同时存在运行中子 agent 时由 Subagents 维持 working，不置 BackgroundWait，但 HasBackgroundWork 返回 true。
+	mixed := json.RawMessage(`{"session_id":"s1","session_crons":[{"id":"c1"}],"background_tasks":[{"id":"a1","type":"subagent","status":"running"}]}`)
+	st, ok = MapEvent("claude", "Stop", mixed)
+	if !ok || st.Status != StatusIdle || st.BackgroundWait || len(st.Subagents) != 1 {
+		t.Fatalf("subagent + cron Stop = %+v ok=%v", st, ok)
+	}
+	if !HasBackgroundWork("claude", "Stop", mixed) {
+		t.Fatal("HasBackgroundWork should report true when subagent and cron coexist")
+	}
+	// StopFailure 缺少任务字段时保留原 BackgroundWait，不把未知当清零。
+	st, ok = MapEvent("claude", "StopFailure", json.RawMessage(`{"session_id":"s1","error":"rate_limit"}`))
+	if !ok || st.Status != StatusIdle || !st.KeepBackgroundWait {
+		t.Fatalf("StopFailure without task fields = %+v ok=%v", st, ok)
+	}
+	// 60s idle_prompt 与手动 PostCompact 保留原有 BackgroundWait。
+	st, ok = MapEvent("claude", "Notification", json.RawMessage(`{"session_id":"s1","notification_type":"idle_prompt"}`))
+	if !ok || st.Status != StatusIdle || !st.KeepBackgroundWait {
+		t.Fatalf("idle_prompt = %+v ok=%v", st, ok)
+	}
+	st, ok = MapEvent("claude", "PostCompact", json.RawMessage(`{"session_id":"s1","trigger":"manual"}`))
+	if !ok || st.Status != StatusIdle || !st.KeepBackgroundWait {
+		t.Fatalf("PostCompact = %+v ok=%v", st, ok)
+	}
+}
+
 func TestMapEventPrompt(t *testing.T) {
 	ask := `{"z":1,"a":2}`
 	st, ok := MapEvent("claude", "PreToolUse", json.RawMessage(

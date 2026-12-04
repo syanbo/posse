@@ -9245,6 +9245,10 @@
   "@tasksStatusAwaitDispatcher": {
     "description": "Tasks page: status of a running task whose worker asked the dispatching agent a question."
   },
+  "tasksStatusBackground": "Background Wait",
+  "@tasksStatusBackground": {
+    "description": "Tasks page: status of a running task whose worker is idle while scheduled or background tasks remain active."
+  },
   "tasksStatusExited": "Exited without reporting",
   "@tasksStatusExited": {
     "description": "Tasks page: status of a task whose worker exited before reporting."
@@ -9414,6 +9418,10 @@
         "type": "String"
       }
     }
+  },
+  "termStatusBackground": "Background Wait: idle with scheduled or background tasks",
+  "@termStatusBackground": {
+    "description": "Tooltip of an agent status icon: the main session is idle while scheduled or background tasks remain active."
   },
   "termStatusExited": "Exited",
   "@termStatusExited": {

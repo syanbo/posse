@@ -61,3 +61,28 @@ func TestTitleIsNotDeliveredToDifferentHookSession(t *testing.T) {
 		t.Fatalf("delivered another session's title: %q", title)
 	}
 }
+
+func TestBackgroundWaitMergeAndSessionSwitch(t *testing.T) {
+	tm := &Terminal{agent: AgentState{Status: "idle", BackgroundWait: true}}
+	// 首次从空 SessionID 绑定不应清空 BackgroundWait。
+	tm.SetTitle("first title", "s1", false)
+	if st := tm.Agent(); st.SessionID != "s1" || !st.BackgroundWait {
+		t.Fatalf("first session bind cleared BackgroundWait: %+v", st)
+	}
+	// 同会话附带空闲事件（KeepBackgroundWait=true）应保留 BackgroundWait，且瞬态位不落盘。
+	tm.SetAgent(AgentState{SessionID: "s1", Status: "idle", Event: "Notification", KeepBackgroundWait: true})
+	if st := tm.Agent(); !st.BackgroundWait || st.KeepBackgroundWait {
+		t.Fatalf("KeepBackgroundWait failed: %+v", st)
+	}
+	// 切到不同非空会话时清空 BackgroundWait。
+	tm.SetTitle("second title", "s2", false)
+	if st := tm.Agent(); st.SessionID != "s2" || st.BackgroundWait {
+		t.Fatalf("session switch kept BackgroundWait: %+v", st)
+	}
+	// 非 idle 状态必须清空 BackgroundWait。
+	tm.SetAgent(AgentState{SessionID: "s2", Status: "idle", BackgroundWait: true})
+	tm.SetAgent(AgentState{SessionID: "s2", Status: "working", BackgroundWait: true})
+	if st := tm.Agent(); st.BackgroundWait {
+		t.Fatalf("working kept BackgroundWait: %+v", st)
+	}
+}

@@ -25663,6 +25663,22 @@ func (msgs Messages) TasksStatusAwaitDispatcher() string {
 	return Catalog.Format(msgs.locale, "tasksStatusAwaitDispatcher", nil)
 }
 
+// TasksStatusBackground says "Background Wait"
+// in the language the app shows.
+//
+// Tasks page: status of a running task whose worker is idle while scheduled
+// or background tasks remain active.
+func TasksStatusBackground() string { return In(i18n.Locale()).TasksStatusBackground() }
+
+// TasksStatusBackground says "Background Wait"
+// in the language of msgs.
+//
+// Tasks page: status of a running task whose worker is idle while scheduled
+// or background tasks remain active.
+func (msgs Messages) TasksStatusBackground() string {
+	return Catalog.Format(msgs.locale, "tasksStatusBackground", nil)
+}
+
 // TasksStatusExited says "Exited without reporting"
 // in the language the app shows.
 //
@@ -26183,6 +26199,22 @@ func TermStarting(name string) string { return In(i18n.Locale()).TermStarting(na
 // or “Terminal”.
 func (msgs Messages) TermStarting(name string) string {
 	return Catalog.Format(msgs.locale, "termStarting", map[string]any{"name": name})
+}
+
+// TermStatusBackground says "Background Wait: idle with scheduled or background tasks"
+// in the language the app shows.
+//
+// Tooltip of an agent status icon: the main session is idle while scheduled
+// or background tasks remain active.
+func TermStatusBackground() string { return In(i18n.Locale()).TermStatusBackground() }
+
+// TermStatusBackground says "Background Wait: idle with scheduled or background tasks"
+// in the language of msgs.
+//
+// Tooltip of an agent status icon: the main session is idle while scheduled
+// or background tasks remain active.
+func (msgs Messages) TermStatusBackground() string {
+	return Catalog.Format(msgs.locale, "termStatusBackground", nil)
 }
 
 // TermStatusExited says "Exited"

@@ -1426,8 +1426,12 @@ func (d *Daemon) hookEvent(ctx context.Context, raw json.RawMessage) (any, error
 			gen = s.markHooked(p.Agent, agent.SessionOf(p.Payload))
 		}
 	}
+	isIdleNotice := p.Agent == "claude" && p.Event == "Notification" && ok && st.Status == agent.StatusIdle
 	s.mu.Lock()
-	s.hookSeq++
+	if !isIdleNotice {
+		// 60s idle_prompt 是纯空闲提醒而非进展信号，绝不能递增 hookSeq 误取消挂起的 Stop 续跑失败回退。
+		s.hookSeq++
+	}
 	seq := s.hookSeq
 	s.mu.Unlock()
 	if pending != nil {
@@ -1438,8 +1442,9 @@ func (d *Daemon) hookEvent(ctx context.Context, raw json.RawMessage) (any, error
 	if !ok {
 		return map[string]bool{"ignored": true}, nil
 	}
+	rawBGWait := st.BackgroundWait
+	hasBGWork := agent.HasBackgroundWork(p.Agent, p.Event, p.Payload)
 	st.At = time.Now()
-	st.Status = s.preferOSC(st.Status)
 	// Codex 结束别的会话时也报 SessionEnd，进程照样在跑：实测有它自己去结束几天前的旧会话的，还没发过消息
 	// （终端还没记下会话）时也分不清是不是自己的。hook 在 Codex 退出前同步调用，等一会儿看进程还在不在再定
 	if st.Status == agent.StatusExited && p.Agent == "codex" {
@@ -1450,18 +1455,93 @@ func (d *Daemon) hookEvent(ctx context.Context, raw json.RawMessage) (any, error
 	// 摘掉 agent 的原因只记在这里：之后终端列表不再给 agentState，用户反馈"agent 不见了"时靠 daemon.log 查
 	if st.Status == agent.StatusExited {
 		log.Printf("terminal %s: %s %s ends session %s (terminal was on %s)", s.ID, p.Agent, p.Event, st.SessionID, s.Agent().SessionID)
+		res := hookEventResult{}
+		s.discussionHook(p.Agent, p.Event, p.Payload, false)
+		res.AgentState = d.exitAgentFor(s, st, gen, st.SessionID, true)
+		d.saveResume(s, false)
+		res.Brief = d.sessionBrief(ctx, s, p)
+		return res, nil
 	}
 	res := hookEventResult{}
+	var deliverIDs []string
 	// 任务提醒由 hook 交给 agent：不用等它空闲往终端里打字，也不会和用户的键入撞上
 	if agent.DeliversOn(p.Agent, p.Event, p.Payload) {
-		var ids []string
-		if res.Deliver, ids = d.takeNudge(s.ID); res.Deliver != "" && agent.EndsTurn(p.Event) {
+		res.Deliver, deliverIDs = d.takeNudge(s.ID)
+	}
+	continued := res.Deliver != "" && agent.EndsTurn(p.Event)
+	// takeNudge 之后在同一 s.mu 临界区内读取最新 OSC、更新 Claude 后台等待瞬态并写入终端状态，
+	// 防止 takeNudge 期间刚落盘的 OSC done 被过期的 working 覆盖。
+	var prev, next host.AgentState
+	var updated bool
+	s.mu.Lock()
+	if gen == 0 || s.agentGen == gen {
+		if continued {
 			st.Status = agent.StatusWorking // 交了提醒，agent 不停下，接着处理
-			time.AfterFunc(stopDeliveryGrace, func() { d.checkStopDelivery(s, seq, ids) })
+			st.BackgroundWait = false
+		} else {
+			st.Status = s.preferOSCLocked(st.Status)
 		}
+		if p.Agent == "claude" && s.agent == "claude" {
+			curSID := cmp.Or(st.SessionID, s.Agent().SessionID)
+			if s.claudeSessionBGWaitSID != "" && curSID != "" && s.claudeSessionBGWaitSID != curSID {
+				s.claudeSessionBGWait, s.claudeSessionBGWaitSID = false, ""
+			}
+			switch {
+			case continued:
+				// 已交由本轮续跑，切勿留下待补标记，免得上一轮残余 OSC done 误把续跑态标成后台等待。
+				s.claudePendingBGWait, s.claudePendingBGWaitSID = false, ""
+				s.claudeParkedBGWait, s.claudeParkedBGWaitSID = false, ""
+				if p.Event == "Stop" || (p.Event == "StopFailure" && !st.KeepBackgroundWait) {
+					s.claudeSessionBGWait, s.claudeSessionBGWaitSID = hasBGWork, curSID
+				}
+			case p.Event == "Stop" || p.Event == "StopFailure":
+				if p.Event == "Stop" || !st.KeepBackgroundWait {
+					s.claudeSessionBGWait, s.claudeSessionBGWaitSID = hasBGWork, curSID
+				} else if s.claudeSessionBGWait && len(st.Subagents) == 0 {
+					// StopFailure 未附带任务列表时，按当前会话已知的后台任务状态恢复。
+					rawBGWait = true
+					if st.Status == agent.StatusIdle {
+						st.BackgroundWait = true
+						st.KeepBackgroundWait = false
+					}
+				}
+				switch {
+				case len(st.Subagents) > 0:
+					// 同时存在运行中子 agent 与定时/后台任务：子 agent 走完宽限回退时恢复后台等待。
+					s.claudeParkedBGWait, s.claudeParkedBGWaitSID = hasBGWork, curSID
+					s.claudePendingBGWait, s.claudePendingBGWaitSID = false, ""
+				case st.Status != agent.StatusIdle && rawBGWait:
+					// Stop 先于 OSC done/idle 到达时 preferOSC 暂留非 idle（working 或 blocked），记下待补标记交给随后的 OSC done 落盘。
+					s.claudePendingBGWait, s.claudePendingBGWaitSID = true, curSID
+					s.claudeParkedBGWait, s.claudeParkedBGWaitSID = false, ""
+				case !st.KeepBackgroundWait:
+					s.claudePendingBGWait, s.claudePendingBGWaitSID = false, ""
+					s.claudeParkedBGWait, s.claudeParkedBGWaitSID = false, ""
+				}
+			case p.Event == "SessionStart":
+				s.claudePendingBGWait, s.claudePendingBGWaitSID = false, ""
+				s.claudeParkedBGWait, s.claudeParkedBGWaitSID = false, ""
+				s.claudeSessionBGWait, s.claudeSessionBGWaitSID = false, ""
+			case st.Status == agent.StatusWorking || st.Status == agent.StatusWaiting:
+				s.claudePendingBGWait, s.claudePendingBGWaitSID = false, ""
+				s.claudeParkedBGWait, s.claudeParkedBGWaitSID = false, ""
+			}
+		}
+		prev, next, updated = s.UpdateAgent(func(cur host.AgentState) (host.AgentState, bool) {
+			return keepWorking(st, cur), true
+		})
+	} else {
+		next = s.Agent()
+	}
+	s.mu.Unlock()
+	if continued {
+		time.AfterFunc(stopDeliveryGrace, func() { d.checkStopDelivery(s, gen, seq, deliverIDs, rawBGWait) })
 	}
 	s.discussionHook(p.Agent, p.Event, p.Payload, res.Deliver != "")
-	res.AgentState = d.setAgentFor(s, st, gen)
+	if updated {
+		d.afterAgent(s, prev, next)
+	}
+	res.AgentState = next
 	if p.Agent == "codex" && (p.Event == "Stop" || p.Event == "Interrupt") {
 		d.discKick()
 	}
@@ -1627,9 +1707,24 @@ func (d *Daemon) subagentStopped(s *session, id string) {
 	}
 	at := st.At
 	time.AfterFunc(subagentGrace, func() {
+		var prev, next host.AgentState
+		var changed bool
+		s.mu.Lock()
 		cur := s.Agent()
 		if cur.At.Equal(at) && cur.Status == agent.StatusWorking && len(cur.Subagents) == 0 {
-			d.setAgent(s, host.AgentState{Status: agent.StatusIdle, Event: cur.Event, Message: cur.Message, At: time.Now()})
+			bgWait := s.claudeParkedBGWait && (s.claudeParkedBGWaitSID == "" || cur.SessionID == "" || s.claudeParkedBGWaitSID == cur.SessionID)
+			s.claudeParkedBGWait, s.claudeParkedBGWaitSID = false, ""
+			idle := host.AgentState{Status: agent.StatusIdle, Event: cur.Event, Message: cur.Message, BackgroundWait: bgWait, At: time.Now()}
+			prev, next, changed = s.UpdateAgent(func(c host.AgentState) (host.AgentState, bool) {
+				if !c.At.Equal(at) || c.Status != agent.StatusWorking || len(c.Subagents) != 0 {
+					return c, false
+				}
+				return keepWorking(idle, c), true
+			})
+		}
+		s.mu.Unlock()
+		if changed {
+			d.afterAgent(s, prev, next)
 		}
 	})
 }

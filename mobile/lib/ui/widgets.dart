@@ -191,7 +191,7 @@ class _PathPainter extends CustomPainter {
 }
 
 /// agent 的状态。工作区的 permission 和标签的 waiting 都是待处理。
-/// 后四个只用来显示（[shownStateOf]）：启动中、等派出去的任务、本轮完成了还没看、上一个常驻进程留下还没恢复。
+/// 后五个只用来显示（[shownStateOf]）：启动中、等派出去的任务、后台等待、本轮完成了还没看、上一个常驻进程留下还没恢复。
 enum AgentState {
   working,
   waiting,
@@ -200,6 +200,7 @@ enum AgentState {
   none,
   starting,
   tasks,
+  background,
   unread,
   lost,
 }
@@ -220,6 +221,7 @@ AgentState shownStateOf(String? state, String? posse) => switch (posse) {
   'waiting' => AgentState.waiting,
   'idle' => AgentState.done,
   'tasks' => AgentState.tasks,
+  'background' => AgentState.background,
   'unread' => AgentState.unread,
   'lost' => AgentState.lost,
   'parked' => AgentState.none,
@@ -256,11 +258,15 @@ class StatusHex extends StatelessWidget {
         switch (state) {
           AgentState.working ||
           AgentState.starting ||
+          AgentState.background ||
           AgentState.lost => c.muted,
           AgentState.waiting => c.honey,
           AgentState.tasks || AgentState.unread => c.accent,
           _ => c.faint,
         };
+    if (state == AgentState.background) {
+      return ReiconView(Reicons.clock, size: size, color: color);
+    }
     final animate = !still && this.color == null;
     if (state == AgentState.tasks) {
       return CustomPaint(

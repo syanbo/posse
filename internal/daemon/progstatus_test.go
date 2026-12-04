@@ -449,3 +449,161 @@ func TestAntigravityApprovePlanIdleFallbackGuards(t *testing.T) {
 		wantStatus(t, s2, agent.StatusWaiting)
 	})
 }
+
+// Claude Stop 带 session_crons 或后台 shell 且先于 OSC done 到达时：
+// preferOSC 暂留 working，随后 OSC done 补上 BackgroundWait；60s idle_prompt 不清标记；新轮次清空。
+func TestClaudeBackgroundWaitOSCOrderingAndIdlePrompt(t *testing.T) {
+	d, s, _ := oscTerminal(t, "claude")
+	call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "claude", "event": "UserPromptSubmit",
+		"payload": map[string]any{"session_id": "cs1"},
+	})
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "working", App: "claude-code"})
+	wantStatus(t, s, agent.StatusWorking)
+
+	// Stop 先到、OSC done 后到：先暂留 working，记下待补标记。
+	call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "claude", "event": "Stop",
+		"payload": map[string]any{"session_id": "cs1", "session_crons": []map[string]any{{"id": "c1"}}},
+	})
+	wantStatus(t, s, agent.StatusWorking)
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "done", App: "claude-code"})
+	if st := wantStatus(t, s, agent.StatusIdle); !st.BackgroundWait {
+		t.Fatalf("expected BackgroundWait after Claude OSC done: %+v", st)
+	}
+
+	// 60s idle_prompt 与手动 PostCompact 不能清空 BackgroundWait。
+	call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "claude", "event": "Notification",
+		"payload": map[string]any{"session_id": "cs1", "notification_type": "idle_prompt"},
+	})
+	if st := wantStatus(t, s, agent.StatusIdle); !st.BackgroundWait {
+		t.Fatalf("idle_prompt cleared BackgroundWait: %+v", st)
+	}
+	call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "claude", "event": "PostCompact",
+		"payload": map[string]any{"session_id": "cs1", "trigger": "manual"},
+	})
+	if st := wantStatus(t, s, agent.StatusIdle); !st.BackgroundWait {
+		t.Fatalf("PostCompact cleared BackgroundWait: %+v", st)
+	}
+
+	// 新一轮 UserPromptSubmit + OSC working 清空 BackgroundWait；下一轮无 cron 的 Stop 回到纯空闲。
+	call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "claude", "event": "UserPromptSubmit",
+		"payload": map[string]any{"session_id": "cs1"},
+	})
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "working", App: "claude-code"})
+	if st := wantStatus(t, s, agent.StatusWorking); st.BackgroundWait {
+		t.Fatalf("working did not clear BackgroundWait: %+v", st)
+	}
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "done", App: "claude-code"})
+	call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "claude", "event": "Stop",
+		"payload": map[string]any{"session_id": "cs1"},
+	})
+	if st := wantStatus(t, s, agent.StatusIdle); st.BackgroundWait {
+		t.Fatalf("plain Stop kept BackgroundWait: %+v", st)
+	}
+
+	// blocked 后直接 Stop(cron) + OSC done：不得丢掉后台等待标记。
+	call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "claude", "event": "UserPromptSubmit",
+		"payload": map[string]any{"session_id": "cs1"},
+	})
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "working", App: "claude-code"})
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "blocked", App: "claude-code", Msg: "Approve"})
+	call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "claude", "event": "Stop",
+		"payload": map[string]any{"session_id": "cs1", "session_crons": []map[string]any{{"id": "c2"}}},
+	})
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "done", App: "claude-code"})
+	if st := wantStatus(t, s, agent.StatusIdle); !st.BackgroundWait {
+		t.Fatalf("Stop(cron) from blocked lost BackgroundWait: %+v", st)
+	}
+
+	// 新一轮出错触发缺少任务字段的 StopFailure 时，按会话记忆恢复原 BackgroundWait。
+	call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "claude", "event": "UserPromptSubmit",
+		"payload": map[string]any{"session_id": "cs1"},
+	})
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "working", App: "claude-code"})
+	wantStatus(t, s, agent.StatusWorking)
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "done", App: "claude-code"})
+	call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "claude", "event": "StopFailure",
+		"payload": map[string]any{"session_id": "cs1", "error": "rate_limit"},
+	})
+	if st := wantStatus(t, s, agent.StatusIdle); !st.BackgroundWait {
+		t.Fatalf("StopFailure without task fields after new turn cleared BackgroundWait: %+v", st)
+	}
+
+	// 同时存在子 agent 和 cron，最后一个子 agent 结束走宽限回退后应恢复 BackgroundWait。
+	origSubGrace := subagentGrace
+	subagentGrace = 30 * time.Millisecond
+	t.Cleanup(func() { subagentGrace = origSubGrace })
+	call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "claude", "event": "UserPromptSubmit",
+		"payload": map[string]any{"session_id": "cs1"},
+	})
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "working", App: "claude-code"})
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "done", App: "claude-code"})
+	call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "claude", "event": "Stop",
+		"payload": map[string]any{
+			"session_id":    "cs1",
+			"session_crons": []map[string]any{{"id": "c3"}},
+			"background_tasks": []map[string]any{
+				{"id": "sub1", "type": "subagent", "status": "running"},
+			},
+		},
+	})
+	wantStatus(t, s, agent.StatusWorking)
+	call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "claude", "event": "SubagentStop",
+		"payload": map[string]any{"session_id": "cs1", "agent_id": "sub1"},
+	})
+	for deadline := time.Now().Add(time.Second); ; time.Sleep(15 * time.Millisecond) {
+		if st := s.Agent(); st.Status == agent.StatusIdle && st.BackgroundWait {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("subagentGrace fallback did not restore BackgroundWait: %+v", s.Agent())
+		}
+	}
+
+	// 60s idle_prompt 不得取消 Stop 续跑失败回退。
+	origStopGrace := stopDeliveryGrace
+	stopDeliveryGrace = 60 * time.Millisecond
+	t.Cleanup(func() { stopDeliveryGrace = origStopGrace })
+	call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "claude", "event": "UserPromptSubmit",
+		"payload": map[string]any{"session_id": "cs1"},
+	})
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "working", App: "claude-code"})
+	wantStatus(t, s, agent.StatusWorking)
+	task := call(t, d.taskStart, map[string]any{
+		"caller": s.ID, "workspace": s.WorkspaceID, "title": "claude-continue", "spec": "do it", "command": []string{"/bin/cat"},
+	}).(taskInfo)
+	call(t, d.taskDone, map[string]any{"task": task.ID, "caller": task.Worker, "summary": "done"})
+	res := call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "claude", "event": "Stop",
+		"payload": map[string]any{"session_id": "cs1", "session_crons": []map[string]any{{"id": "c4"}}},
+	}).(hookEventResult)
+	if res.Deliver == "" {
+		t.Fatal("expected Claude Stop to deliver task nudge")
+	}
+	// 期间收到 idle_prompt 不得取消 checkStopDelivery 回退。
+	call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "claude", "event": "Notification",
+		"payload": map[string]any{"session_id": "cs1", "notification_type": "idle_prompt"},
+	})
+	for deadline := time.Now().Add(time.Second); ; time.Sleep(15 * time.Millisecond) {
+		if st := s.Agent(); st.Status == agent.StatusIdle && st.BackgroundWait {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("idle_prompt canceled checkStopDelivery fallback: %+v", s.Agent())
+		}
+	}
+}

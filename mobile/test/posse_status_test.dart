@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:posse_mobile/chat/session_bar.dart';
 import 'package:posse_mobile/l10n/l10n.dart';
+import 'package:posse_mobile/ui/reicon.dart';
 import 'package:posse_mobile/ui/theme.dart';
 import 'package:posse_mobile/ui/widgets.dart';
 import 'package:posse_mobile/workspace/models.dart';
@@ -20,6 +22,7 @@ void main() {
     final tabs = parseTabs('p::w', [
       _tab('a', state: 'working', posse: 'tasks'),
       _tab('b', state: 'done', posse: 'unread'),
+      _tab('bg', state: 'done', posse: 'background'),
       _tab('c', state: 'working', posse: 'starting'),
       _tab('d', posse: 'lost'),
       // 旧常驻进程不给 posseStatus：照 state
@@ -28,16 +31,21 @@ void main() {
     expect(tabs.map((t) => t.shown), [
       AgentState.tasks,
       AgentState.unread,
+      AgentState.background,
       AgentState.starting,
       AgentState.lost,
       AgentState.working,
     ]);
-    // 等任务时 state 照旧是工作中，在不在干活的判断不变
+    // 等任务时 state 照旧是工作中；后台等待时 state 为 done，不按忙碌处理
     expect(agentStateOf(tabs.first.state), AgentState.working);
+    expect(agentStateOf(tabs[2].state), AgentState.done);
+    expect(runRank(AgentState.working), greaterThan(runRank(AgentState.background)));
+    expect(runRank(AgentState.background), greaterThan(runRank(AgentState.starting)));
     final zh = lookupAppLocalizations(const Locale('zh'));
     expect(tabs.map((t) => sessionDetail(zh, t)), [
       '等待任务',
       '本轮完成，还没看',
+      '后台等待',
       '启动中',
       '未恢复，点开时拉起',
       '工作中',
@@ -64,6 +72,7 @@ void main() {
               children: [
                 StatusHex(state: AgentState.starting),
                 StatusHex(state: AgentState.tasks),
+                StatusHex(state: AgentState.background),
                 StatusHex(state: AgentState.unread),
                 StatusHex(state: AgentState.lost),
               ],
@@ -73,7 +82,7 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 500));
       expect(tester.takeException(), isNull);
-      expect(find.byType(StatusHex), findsNWidgets(4));
+      expect(find.byType(StatusHex), findsNWidgets(5));
     }
     // 离开后计时器停掉，测试不会报还有挂着的计时器
     await tester.pumpWidget(const SizedBox());
@@ -152,6 +161,33 @@ void main() {
         ),
       );
       expect(find.byKey(const Key('agent-tile-lark-badge')), findsOneWidget);
+    }
+  });
+
+  testWidgets('SessionTitle renders background wait label and muted clock', (
+    tester,
+  ) async {
+    final tab = parseTabs('p::w', [
+      _tab('bg', state: 'done', posse: 'background'),
+    ]).single;
+    for (final still in [false, true]) {
+      final theme = posseTheme(Brightness.dark);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: MediaQuery(
+            data: MediaQueryData(disableAnimations: still),
+            child: Scaffold(body: SessionTitle(tab: tab)),
+          ),
+        ),
+      );
+      expect(find.text('后台等待'), findsOneWidget);
+      final icon = tester.widget<ReiconView>(find.byType(ReiconView));
+      expect(icon.icon, Reicons.clock);
+      expect(icon.color, theme.extension<PosseColors>()!.muted);
     }
   });
 }

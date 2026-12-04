@@ -254,3 +254,92 @@ func TestHandoffLegacyPendingStartEndsTaskAndBlocksDeliver(t *testing.T) {
 		t.Fatal("deliver must not consume or inject nudge into retired/unknown agent terminal")
 	}
 }
+
+func TestHandoffCarriesOSCAndBackgroundWaitTransient(t *testing.T) {
+	roundtrip := func(t *testing.T, src *Daemon, s *session) (*Daemon, *session) {
+		t.Helper()
+		ht, ptyFile, err := pauseForHandoff(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(handoffBatch{Version: handoffVersion, Terms: []handoffTerm{ht}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var batch handoffBatch
+		if err := json.Unmarshal(data, &batch); err != nil {
+			t.Fatal(err)
+		}
+		dst, _ := newTestDaemon(t)
+		if err := dst.adopt(&incoming{batch: batch, ptys: []*os.File{ptyFile}}); err != nil {
+			t.Fatal(err)
+		}
+		got := dst.terms[s.ID]
+		got.Resume()
+		src.mu.Lock()
+		delete(src.terms, s.ID)
+		src.mu.Unlock()
+		return dst, got
+	}
+
+	t.Run("claude pending background wait survives handoff before OSC done", func(t *testing.T) {
+		d, s, _ := oscTerminal(t, "claude")
+		call(t, d.hookEvent, map[string]any{
+			"terminalId": s.ID, "agent": "claude", "event": "UserPromptSubmit",
+			"payload": map[string]any{"session_id": "cs1"},
+		})
+		d.onProgramStatus(s.ID, host.ProgramStatus{State: "working", App: "claude-code"})
+		call(t, d.hookEvent, map[string]any{
+			"terminalId": s.ID, "agent": "claude", "event": "Stop",
+			"payload": map[string]any{"session_id": "cs1", "session_crons": []map[string]any{{"id": "c1"}}},
+		})
+		d2, s2 := roundtrip(t, d, s)
+		d2.onProgramStatus(s2.ID, host.ProgramStatus{State: "done", App: "claude-code"})
+		if st := wantStatus(t, s2, agent.StatusIdle); !st.BackgroundWait {
+			t.Fatalf("handoff dropped Claude pending BackgroundWait: %+v", st)
+		}
+	})
+
+	t.Run("claude blocked turn keeps oscTurn across handoff", func(t *testing.T) {
+		d, s, _ := oscTerminal(t, "claude")
+		call(t, d.hookEvent, map[string]any{
+			"terminalId": s.ID, "agent": "claude", "event": "UserPromptSubmit",
+			"payload": map[string]any{"session_id": "cs2"},
+		})
+		d.onProgramStatus(s.ID, host.ProgramStatus{State: "working", App: "claude-code"})
+		d.onProgramStatus(s.ID, host.ProgramStatus{State: "blocked", App: "claude-code", Msg: "Approve"})
+		d2, s2 := roundtrip(t, d, s)
+		d2.onProgramStatus(s2.ID, host.ProgramStatus{State: "working", App: "claude-code"})
+		wantStatus(t, s2, agent.StatusWorking)
+	})
+
+	t.Run("antigravity fresh Stop(false) and OSC state survive handoff before Approve plan", func(t *testing.T) {
+		d, w := newTestDaemon(t)
+		sid := "33333333-3333-3333-3333-333333333333"
+		s := startFakeAntigravityWithLock(t, d, w, sid)
+		d.onProgramStatus(s.ID, host.ProgramStatus{State: "working", App: "antigravity"})
+		call(t, d.hookEvent, map[string]any{
+			"terminalId": s.ID, "agent": "antigravity", "event": "PreInvocation",
+			"payload": map[string]any{"conversationId": sid},
+		})
+		call(t, d.antigravityStatusline, map[string]any{
+			"terminal": s.ID, "at": time.Now().Add(5 * time.Millisecond),
+			"payload": map[string]any{"product": "antigravity", "conversation_id": sid, "task_count": 1},
+		})
+		call(t, d.hookEvent, map[string]any{
+			"terminalId": s.ID, "agent": "antigravity", "event": "Stop",
+			"payload": map[string]any{"conversationId": sid, "terminationReason": "NO_TOOL_CALL", "fullyIdle": false},
+		})
+		d2, s2 := roundtrip(t, d, s)
+		// SIGWINCH 重绘重发 OSC working 不应把后台等待覆写回 working。
+		d2.onProgramStatus(s2.ID, host.ProgramStatus{State: "working", App: "antigravity"})
+		if st := wantStatus(t, s2, agent.StatusIdle); !st.BackgroundWait {
+			t.Fatalf("SIGWINCH OSC working after handoff clobbered BackgroundWait: %+v", st)
+		}
+		// 紧随其后的 Approve plan 也应保持空闲与后台等待。
+		d2.onProgramStatus(s2.ID, host.ProgramStatus{State: "blocked", App: "antigravity", Msg: "Approve plan"})
+		if st := wantStatus(t, s2, agent.StatusIdle); !st.BackgroundWait {
+			t.Fatalf("Approve plan after handoff lost BackgroundWait: %+v", st)
+		}
+	})
+}

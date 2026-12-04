@@ -1003,11 +1003,11 @@ func (d *Daemon) takeNudge(terminalID string) (string, []string) {
 // stopDeliveryGrace 是本轮结束时交了提醒后，等 agent 接着做（发出下一个 hook 事件）的时间。测试里改短。
 var stopDeliveryGrace = 90 * time.Second
 
-// checkStopDelivery 在交了提醒的 Stop 之后 stopDeliveryGrace 调用：这期间没再收到 hook 事件，
-// 说明 agent 没接着做（回应没送到、或它没理会），把提醒退回去，状态记回空闲，由 deliver 往终端里打字。
-func (d *Daemon) checkStopDelivery(s *session, seq uint64, ids []string) {
+// checkStopDelivery 在交了提醒的 Stop 之后 stopDeliveryGrace 调用：这期间没再收到进展性 hook 事件，
+// 说明 agent 没接着做（回应没送到、或它没理会），把提醒退回去，状态记回空闲并还原原后台等待标记，由 deliver 往终端里打字。
+func (d *Daemon) checkStopDelivery(s *session, gen, seq uint64, ids []string, bgWait bool) {
 	s.mu.Lock()
-	quiet := s.hookSeq == seq
+	quiet := s.hookSeq == seq && (gen == 0 || s.agentGen == gen)
 	s.mu.Unlock()
 	if !quiet || !s.Running() || d.stopping.Load() {
 		return
@@ -1015,7 +1015,8 @@ func (d *Daemon) checkStopDelivery(s *session, seq uint64, ids []string) {
 	d.store.UnmarkNudged(ids)
 	st := s.Agent()
 	st.Status, st.At = agent.StatusIdle, time.Now()
-	d.setAgent(s, st)
+	st.BackgroundWait = bgWait
+	d.setAgentFor(s, st, gen)
 }
 
 // --- worktree 改动与合并

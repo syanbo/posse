@@ -42,10 +42,12 @@ func (a *app) sidebarGroupSwitch(c *ui.Context) {
 func runRank(status string) int {
 	switch status {
 	case agent.StatusWaiting:
-		return 5
+		return 6
 	case statusUnread:
-		return 4
+		return 5
 	case agent.StatusWorking, statusTasks:
+		return 4
+	case statusBackground:
 		return 3
 	case agent.StatusStarting:
 		return 2

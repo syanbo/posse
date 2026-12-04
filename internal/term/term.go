@@ -70,8 +70,12 @@ type AgentState struct {
 	NativeTitle string `json:"nativeTitle,omitempty"`
 	// Subagents 是还在跑的后台子 agent（Claude 主线程 Stop 的 background_tasks，SubagentStop 划掉）：
 	// 它们跑着时主线程停下不算本轮完成
-	Subagents []string  `json:"subagents,omitempty"`
-	At        time.Time `json:"at"`
+	Subagents []string `json:"subagents,omitempty"`
+	// BackgroundWait 表示主线程已空闲，但仍有定时任务或非子 agent 后台任务挂起等待。
+	BackgroundWait bool `json:"backgroundWait,omitempty"`
+	// KeepBackgroundWait 仅用于同会话附带空闲事件（如 Claude 60s idle_prompt、PostCompact）在 mergeAgent 中保留原 BackgroundWait，不序列化。
+	KeepBackgroundWait bool      `json:"-"`
+	At                 time.Time `json:"at"`
 }
 
 var libOnce sync.Once
@@ -842,12 +846,16 @@ func (t *Terminal) ResetAgent(s AgentState) {
 func (t *Terminal) SetTitle(title, sessionID string, pending bool) {
 	t.mu.Lock()
 	if sessionID != "" && t.agent.SessionID != sessionID {
+		switched := t.agent.SessionID != ""
 		t.agent.SessionID = sessionID
 		// 旧会话的消息、审批和子 agent 不能跟着新标题归到新会话。
 		t.agent.TranscriptPath, t.agent.Message = "", ""
 		t.agent.ToolName, t.agent.ToolInput, t.agent.Prompt = "", "", ""
 		t.agent.Subagents = nil
 		t.agent.NativeTitle = ""
+		if switched {
+			t.agent.BackgroundWait = false
+		}
 	}
 	t.agent.Title, t.agent.TitlePending = title, pending
 	t.mu.Unlock()
@@ -908,6 +916,7 @@ func (t *Terminal) mergeAgent(s AgentState) AgentState {
 	// 有的事件不带会话信息，沿用之前拿到的。离开等待就清掉卡片，免得上一张审批卡
 	// 停在已经继续干活的会话上。仍在等待、但这次没带新提示的事件要留着原卡片：
 	// Claude 的 Notification permission_prompt 会在答题卡还在时再响一次，payload 是空的。
+	switched := t.agent.SessionID != "" && s.SessionID != "" && s.SessionID != t.agent.SessionID
 	if s.SessionID == "" {
 		s.SessionID = t.agent.SessionID
 	}
@@ -924,6 +933,12 @@ func (t *Terminal) mergeAgent(s AgentState) AgentState {
 	if s.Subagents == nil && s.SessionID == t.agent.SessionID {
 		s.Subagents = t.agent.Subagents
 	}
+	if s.Status != "idle" {
+		s.BackgroundWait = false
+	} else if !s.BackgroundWait && s.KeepBackgroundWait && !switched && t.agent.Status == "idle" {
+		s.BackgroundWait = t.agent.BackgroundWait
+	}
+	s.KeepBackgroundWait = false
 	if s.Status != "waiting" {
 		s.ToolName, s.ToolInput, s.Prompt = "", "", ""
 	} else if s.Prompt == "" {

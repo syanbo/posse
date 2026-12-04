@@ -34,6 +34,8 @@ type hookPayload struct {
 	Error            string          `json:"error"`
 	// BackgroundTasks 是 Claude 的 Stop 带的、这一轮结束时还在跑的后台任务
 	BackgroundTasks []backgroundTask `json:"background_tasks"`
+	// SessionCrons 是 Claude 的 Stop 带的当前会话活跃定时任务列表
+	SessionCrons []json.RawMessage `json:"session_crons"`
 }
 
 type backgroundTask struct {
@@ -55,6 +57,32 @@ func runningSubagents(p hookPayload) []string {
 		}
 	}
 	return ids
+}
+
+// hasClaudeBackgroundWait 报告 Claude 本轮结束时是否仍有非子 agent 后台任务（shell、monitor）或活跃定时任务。
+func hasClaudeBackgroundWait(p hookPayload) bool {
+	if len(p.SessionCrons) > 0 {
+		return true
+	}
+	for _, t := range p.BackgroundTasks {
+		if !agentTasks[t.Type] && t.Status == "running" {
+			return true
+		}
+	}
+	return false
+}
+
+// HasBackgroundWork 报告本轮 Stop/StopFailure 载荷中是否带有非子 agent 后台任务（shell/monitor）或活跃定时任务。
+// 即使同时存在运行中子 agent，也返回 true，供常驻进程在最后一个子 agent 结束后转为后台等待。
+func HasBackgroundWork(agentName, event string, payload json.RawMessage) bool {
+	if agentName != "claude" || (event != "Stop" && event != "StopFailure") || len(payload) == 0 {
+		return false
+	}
+	var p hookPayload
+	if json.Unmarshal(payload, &p) != nil || p.AgentID != "" {
+		return false
+	}
+	return hasClaudeBackgroundWait(p)
 }
 
 // SessionOf 取 hook 事件里的会话 ID，没带时为空。
@@ -104,6 +132,21 @@ func MapEvent(agentName, event string, payload json.RawMessage) (term.AgentState
 		switch event {
 		case "Stop", "StopFailure":
 			st.Subagents = runningSubagents(p)
+			if event == "StopFailure" && p.BackgroundTasks == nil && p.SessionCrons == nil {
+				// StopFailure 载荷不保证附带任务列表；两个字段都缺失时保留同会话既有后台等待标记。
+				st.KeepBackgroundWait = true
+			} else if len(st.Subagents) == 0 && hasClaudeBackgroundWait(p) {
+				st.BackgroundWait = true
+			}
+		case "Notification":
+			// 60s idle_prompt 不携带 background_tasks / session_crons，不能清掉已有的后台等待标记。
+			if st.Status == StatusIdle {
+				st.KeepBackgroundWait = true
+			}
+		case "PostCompact":
+			if st.Status == StatusIdle {
+				st.KeepBackgroundWait = true
+			}
 		case "SessionStart":
 			// 重新打开的会话里没有还在跑的后台任务
 			st.Subagents = []string{}

@@ -164,6 +164,12 @@ func taskGlyph(t taskInfo) string {
 		return agent.StatusWaiting
 	case t.Status == "running":
 		if t.Terminal != nil && t.Terminal.AgentState != nil && t.Terminal.AgentState.Status != "" {
+			if t.Terminal.AgentState.Status == agent.StatusIdle && t.Terminal.AgentState.BackgroundWait {
+				if t.Terminal.Unread {
+					return statusUnread
+				}
+				return statusBackground
+			}
 			return t.Terminal.AgentState.Status
 		}
 		return agent.StatusWorking
@@ -182,8 +188,13 @@ func taskStatusText(m locales.Messages, t taskInfo) string {
 		if t.Questions > 0 {
 			return m.TasksStatusAwaitDispatcher()
 		}
-		if t.Terminal != nil && t.Terminal.AgentState != nil && t.Terminal.AgentState.Status == agent.StatusWaiting {
-			return m.TasksStatusNeedsApproval()
+		if t.Terminal != nil && t.Terminal.AgentState != nil {
+			if t.Terminal.AgentState.Status == agent.StatusWaiting {
+				return m.TasksStatusNeedsApproval()
+			}
+			if t.Terminal.AgentState.Status == agent.StatusIdle && t.Terminal.AgentState.BackgroundWait && !t.Terminal.Unread {
+				return m.TasksStatusBackground()
+			}
 		}
 		return m.CommonInProgress()
 	case "done":

@@ -322,6 +322,10 @@
   "@chatSent": {
     "description": "Chat: status next to a message the user just sent, once the computer accepted it."
   },
+  "chatStateBackground": "Background Wait",
+  "@chatStateBackground": {
+    "description": "Chat: status line when the main session is idle while scheduled or background tasks remain active."
+  },
   "chatStateDone": "Turn Finished",
   "@chatStateDone": {
     "description": "Chat: status line when the agent finished its turn."
@@ -2695,6 +2699,10 @@
   "sessionStarting": "Starting…",
   "@sessionStarting": {
     "description": "New Session: button label while starting."
+  },
+  "sessionStateBackground": "Background Wait",
+  "@sessionStateBackground": {
+    "description": "Session status: the main session is idle while scheduled or background tasks remain active."
   },
   "sessionStateIdle": "Idle",
   "@sessionStateIdle": {

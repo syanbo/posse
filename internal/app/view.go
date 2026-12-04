@@ -1347,10 +1347,14 @@ func (a *app) navSession(c *ui.Context, w workspace, term terminalInfo, selected
 // 不是在干活，也不用用户处理。
 const statusTasks = "tasks"
 
+// statusBackground 是界面自己的状态：主会话已空闲，仍有定时或非子 agent 后台任务挂起等待。
+const statusBackground = "background"
+
 // statusLost 是界面自己的状态：上一个常驻进程留下、还没恢复的终端，切到它时才拉起。
 const statusLost = "lost"
 
-// sessionStatus 是会话显示的状态：有进行中的任务、自己又没在干别的时是"等待任务"。
+// sessionStatus 是会话显示的状态：有进行中的任务、自己又没在干别的时是"等待任务"；
+// 看过本轮完成且仍有定时/后台任务挂起时是"后台等待"。
 func (a *app) sessionStatus(term terminalInfo) string {
 	if term.Lost {
 		return statusLost
@@ -1362,7 +1366,13 @@ func (a *app) sessionStatus(term terminalInfo) string {
 	if a.runningFor[term.ID] > 0 && (term.WaitingTasks || status == agent.StatusIdle) {
 		return statusTasks
 	}
-	return a.shownStatus(term, status)
+	if shown := a.shownStatus(term, status); shown != "" {
+		return shown
+	}
+	if status == agent.StatusIdle && term.AgentState != nil && term.AgentState.BackgroundWait {
+		return statusBackground
+	}
+	return ""
 }
 
 // workspaceMenu 是工作区行（和项目标题行）的右键菜单。
@@ -1737,12 +1747,14 @@ func (a *app) terminalSummary(ts []terminalInfo) (running int, status string) {
 func statusRank(s string) int {
 	switch s {
 	case agent.StatusWaiting:
-		return 5
+		return 6
 	case statusUnread:
-		return 4
+		return 5
 	case agent.StatusWorking:
-		return 3
+		return 4
 	case statusTasks:
+		return 3
+	case statusBackground:
 		return 2
 	case agent.StatusStarting:
 		return 1
@@ -1765,6 +1777,8 @@ func statusGlyph(c *ui.Context, status string, size float32) {
 		icon, color = iconHexOutline, p.sage
 	case agent.StatusStarting:
 		icon, color = iconHexOutline, t.TextMuted
+	case statusBackground:
+		icon, color = iconClock, t.TextMuted
 	case statusLost:
 		icon, color = iconHexLost, t.TextMuted
 	}
@@ -1931,6 +1945,8 @@ func statusText(m locales.Messages, status string) string {
 		return m.TermStatusExited()
 	case statusTasks:
 		return m.TermStatusTasks()
+	case statusBackground:
+		return m.TermStatusBackground()
 	case statusUnread:
 		return m.TermStatusUnread()
 	case statusLost:

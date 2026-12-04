@@ -500,6 +500,12 @@ abstract class AppLocalizations {
   /// **'Sent'**
   String get chatSent;
 
+  /// Chat: status line when the main session is idle while scheduled or background tasks remain active.
+  ///
+  /// In en, this message translates to:
+  /// **'Background Wait'**
+  String get chatStateBackground;
+
   /// Chat: status line when the agent finished its turn.
   ///
   /// In en, this message translates to:
@@ -3439,6 +3445,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Starting…'**
   String get sessionStarting;
+
+  /// Session status: the main session is idle while scheduled or background tasks remain active.
+  ///
+  /// In en, this message translates to:
+  /// **'Background Wait'**
+  String get sessionStateBackground;
 
   /// Session status: the agent is idle.
   ///

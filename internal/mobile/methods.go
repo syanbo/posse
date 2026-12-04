@@ -123,8 +123,8 @@ type Terminal struct {
 	Prompt                string // interactivePrompt
 	Running               bool
 	CreatedAt, LastOutput time.Time
-	// 下面六个照桌面侧栏：等它派出去的任务、本轮完成了还没看、重启待恢复、已固定、已固定休眠（Running 为假）、飞书分身绑定终端
-	Tasks, Unread, Lost, Pinned, Parked, Lark bool
+	// 下面七个照桌面侧栏：等它派出去的任务、本轮完成了还没看、后台等待、重启待恢复、已固定、已固定休眠（Running 为假）、飞书分身绑定终端
+	Tasks, Unread, BackgroundWait, Lost, Pinned, Parked, Lark bool
 }
 
 func ms(t time.Time) int64 {
@@ -198,6 +198,8 @@ func posseStatus(t Terminal) string {
 		return "tasks"
 	case t.Unread:
 		return "unread"
+	case t.Status == "idle" && t.BackgroundWait:
+		return "background"
 	}
 	switch t.Status {
 	case "starting", "working", "waiting", "idle":
@@ -1013,7 +1015,7 @@ func (c *conn) eventsStream(ctx contextDone, id string) {
 				if t.Running {
 					st = agentState(t)
 				}
-				b.WriteString("|" + t.ID + ":" + t.Agent + ":" + st + ":" + tabTitle(t) + ":" + t.SessionID + ":" + t.Prompt)
+				b.WriteString("|" + t.ID + ":" + t.Agent + ":" + st + ":" + posseStatus(t) + ":" + tabTitle(t) + ":" + t.SessionID + ":" + t.Prompt)
 			}
 			b.WriteByte('\n')
 		}

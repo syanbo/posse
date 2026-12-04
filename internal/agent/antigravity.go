@@ -153,6 +153,12 @@ func IsAntigravityHookDir(path string) bool {
 	return base == antigravityHookDirName || base == antigravityLarkHookDirName || base == antigravityReadOnlyHookDirName
 }
 
+// EnsureAntigravityHooks 写出或刷新 Posse 专用的 Antigravity hooks 配置目录。
+func (l Launcher) EnsureAntigravityHooks() error {
+	_, err := l.writeAntigravityHooks()
+	return err
+}
+
 func (l Launcher) writeAntigravityHooks() (string, error) {
 	if l.Exe == "" || l.Home == "" {
 		return "", nil
@@ -163,7 +169,8 @@ func (l Launcher) writeAntigravityHooks() (string, error) {
 	}
 	data, err := json.MarshalIndent(map[string]any{
 		"posse-handoff-and-traces": map[string]any{
-			"SessionStart": []any{handler("SessionStart", 3)},
+			"SessionStart":  []any{handler("SessionStart", 3)},
+			"PreInvocation": []any{handler("PreInvocation", 3)},
 			"PostToolUse": []any{map[string]any{
 				"matcher": antigravityWriteTools,
 				"hooks":   []any{handler("PostToolUse", 3)},

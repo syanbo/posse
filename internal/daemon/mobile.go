@@ -250,10 +250,11 @@ func (h mobileHost) State() mobile.State {
 				SessionID: a.SessionID, TranscriptPath: a.TranscriptPath,
 				ToolName: a.ToolName, ToolInput: a.ToolInput, Prompt: a.Prompt,
 				Running: true, CreatedAt: s.CreatedAt, LastOutput: s.LastOutput(),
-				Tasks:  coordinating[s.ID] && (d.waitingTasks(s.ID) || a.Status == agent.StatusIdle),
-				Unread: a.Status == agent.StatusIdle && v.agent != "" && v.unread,
-				Pinned: v.pinned,
-				Lark:   larkIDs[s.ID],
+				Tasks:          coordinating[s.ID] && (d.waitingTasks(s.ID) || a.Status == agent.StatusIdle),
+				Unread:         a.Status == agent.StatusIdle && v.agent != "" && v.unread,
+				BackgroundWait: a.Status == agent.StatusIdle && v.agent != "" && a.BackgroundWait,
+				Pinned:         v.pinned,
+				Lark:           larkIDs[s.ID],
 			})
 		}
 		// 还没恢复或已固定休眠的终端也列出来，按 ID 去重；lost 点开时拉起，parked 须经 terminal.resume 显式唤醒。

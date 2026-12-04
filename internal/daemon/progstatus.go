@@ -73,10 +73,22 @@ func (d *Daemon) onProgramStatus(id string, ps host.ProgramStatus) {
 		s.mu.Lock()
 		if s.agent == name && s.agentGen == gen {
 			s.setOSCLocked("", "", "")
-			s.agyStoppedAt, s.agyStoppedGen, s.agyStoppedNormal = time.Time{}, 0, false
-			s.agyBackgroundBusy = false
+			s.agyStoppedAt, s.agyStoppedGen, s.agyStoppedNormal, s.agyStoppedBG = time.Time{}, 0, false, false
+			s.agyBackgroundBusy, s.agyBusyAt = false, time.Time{}
 			s.agyPlanFromWorking = false
 			s.agyPlanCleared = true
+			s.claudePendingBGWait, s.claudePendingBGWaitSID = false, ""
+			s.claudeParkedBGWait, s.claudeParkedBGWaitSID = false, ""
+			if s.Agent().BackgroundWait {
+				s.UpdateAgent(func(cur host.AgentState) (host.AgentState, bool) {
+					if !cur.BackgroundWait {
+						return cur, false
+					}
+					st := cur
+					st.BackgroundWait = false
+					return st, true
+				})
+			}
 		}
 		s.mu.Unlock()
 		return
@@ -120,10 +132,12 @@ func (d *Daemon) onProgramStatus(id string, ps host.ProgramStatus) {
 	// Stop 返回 continue 后的待确认提醒：若 agy 直接停下（idle/done/error 或 Approve plan），说明未续跑，立刻退回 nudged_at 补发；
 	// 若进入真正阻塞（提问/授权/信任），说明续跑已推进到交互步骤，结清待确认记录。
 	stoppedByDeliveryFail := false
+	deliveryBGWait := false
 	if hasPendingDelivery {
 		switch {
 		case rawStatus == agent.StatusIdle || isApprovePlan:
 			unmarkIDs = s.agyDelivery.IDs
+			deliveryBGWait = s.agyDelivery.BGWait
 			s.agyDelivery = antigravityStopDelivery{}
 			stoppedByDeliveryFail = true
 		case rawStatus == agent.StatusWaiting:
@@ -133,17 +147,19 @@ func (d *Daemon) onProgramStatus(id string, ps host.ProgramStatus) {
 
 	approvePlanStopped := false
 	stoppedNormal := false
+	stoppedBG := false
 	switch {
 	case isApprovePlan:
 		if hasFreshStop || stoppedByDeliveryFail {
 			approvePlanStopped = true
 			stoppedNormal = s.agyStoppedNormal || stoppedByDeliveryFail
-			s.agyStoppedAt, s.agyStoppedGen, s.agyStoppedNormal = time.Time{}, 0, false
+			stoppedBG = s.agyStoppedBG || (stoppedByDeliveryFail && deliveryBGWait)
+			s.agyStoppedAt, s.agyStoppedGen, s.agyStoppedNormal, s.agyStoppedBG = time.Time{}, 0, false, false
 		}
 	default:
 		// 任何非 Approve plan 的 OSC（working、done/idle/error、真实 blocked）立即作废旧 Stop 标记。
-		s.agyStoppedAt, s.agyStoppedGen, s.agyStoppedNormal = time.Time{}, 0, false
-		s.agyBackgroundBusy = false
+		s.agyStoppedAt, s.agyStoppedGen, s.agyStoppedNormal, s.agyStoppedBG = time.Time{}, 0, false, false
+		s.agyBackgroundBusy, s.agyBusyAt = false, time.Time{}
 		s.agyPlanFromWorking = false
 	}
 
@@ -160,13 +176,34 @@ func (d *Daemon) onProgramStatus(id string, ps host.ProgramStatus) {
 		return
 	}
 
+	wantBG := false
+	switch {
+	case status == agent.StatusIdle && approvePlanStopped:
+		wantBG = stoppedBG
+	case status == agent.StatusIdle && stoppedByDeliveryFail && deliveryBGWait:
+		// 续跑失败走普通 done：仅当最新 statusLine 仍确认存在后台任务且无子 agent 时保留后台等待。
+		wantBG = s.agyTaskCount > 0 && s.agyRunningSubagents == 0
+	case status == agent.StatusIdle && name == "claude":
+		curSID := s.Agent().SessionID
+		if s.claudePendingBGWait && (s.claudePendingBGWaitSID == "" || curSID == "" || s.claudePendingBGWaitSID == curSID) {
+			wantBG = true
+		}
+		s.claudePendingBGWait, s.claudePendingBGWaitSID = false, ""
+	default:
+		s.claudePendingBGWait, s.claudePendingBGWaitSID = false, ""
+		if status == agent.StatusWorking || status == agent.StatusWaiting {
+			s.claudeParkedBGWait, s.claudeParkedBGWaitSID = false, ""
+		}
+	}
+
 	prev, next, ok = s.UpdateAgent(func(cur host.AgentState) (host.AgentState, bool) {
-		if cur.Status == status && !(crossBlockedKind && status == agent.StatusWaiting) {
+		if cur.Status == status && cur.BackgroundWait == wantBG && !(crossBlockedKind && status == agent.StatusWaiting) {
 			return cur, false
 		}
 		st := cur
 		st.Status, st.At = status, at
 		st.Event = eventOSC
+		st.BackgroundWait = wantBG
 		// 等待时的说明是在等什么，离开等待就不再成立；空闲时沿用的是 Stop 带来的最后一条回复
 		if cur.Status == agent.StatusWaiting {
 			st.Message = ""
@@ -213,7 +250,11 @@ func (d *Daemon) onProgramStatus(id string, ps host.ProgramStatus) {
 		d.store.UnmarkNudged(unmarkIDs)
 	}
 	if ok {
-		d.afterAgent(s, prev, next)
+		if prev.Status != next.Status || next.Status == agent.StatusWaiting {
+			d.afterAgent(s, prev, next)
+		} else if len(unmarkIDs) > 0 && next.Status == agent.StatusIdle {
+			go d.deliver(s.ID)
+		}
 		if armPlanCheck {
 			time.AfterFunc(antigravityApprovePlanQuiet, func() { d.checkAntigravityApprovePlanIdle(s) })
 		}
@@ -369,6 +410,10 @@ func (s *session) oscActive() bool {
 func (s *session) preferOSC(status string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.preferOSCLocked(status)
+}
+
+func (s *session) preferOSCLocked(status string) string {
 	if s.osc == "" || s.osc != s.agent {
 		return status
 	}

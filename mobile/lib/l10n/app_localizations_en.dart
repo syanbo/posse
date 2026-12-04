@@ -259,6 +259,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get chatSent => 'Sent';
 
   @override
+  String get chatStateBackground => 'Background Wait';
+
+  @override
   String get chatStateDone => 'Turn Finished';
 
   @override
@@ -1983,6 +1986,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get sessionStarting => 'Starting…';
+
+  @override
+  String get sessionStateBackground => 'Background Wait';
 
   @override
   String get sessionStateIdle => 'Idle';

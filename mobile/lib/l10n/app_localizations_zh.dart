@@ -249,6 +249,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get chatSent => '已发送';
 
   @override
+  String get chatStateBackground => '后台等待';
+
+  @override
   String get chatStateDone => '本轮完成';
 
   @override
@@ -1889,6 +1892,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get sessionStarting => '正在启动…';
+
+  @override
+  String get sessionStateBackground => '后台等待';
 
   @override
   String get sessionStateIdle => '空闲';
