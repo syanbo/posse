@@ -319,8 +319,9 @@ type app struct {
 	chatDir      string        // 聊天磁贴的目录，也在 agents.json（chat.go）
 	chatAdding   *appRequest   // 正在登记聊天项目的固定请求，旧结果不清掉后来的请求。
 	chatPicker   *chatLaunchPicker
-	home         string  // $POSSE_HOME，ui.json 所在目录；为空时不保存
-	state        uiState // 写进 ui.json 的界面状态
+	home         string          // $POSSE_HOME，ui.json 所在目录；为空时不保存
+	state        uiState         // 写进 ui.json 的界面状态
+	webHist      webHistoryStore // 网页与本地 HTML 访问历史（$POSSE_HOME/web-history.json）
 
 	// 任务总览
 	taskHome bool // 只要总览：不自动打开上次看的任务

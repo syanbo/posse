@@ -74,6 +74,11 @@ type webDoc struct {
 	findTimer     *time.Timer
 	// 开发者抽屉与元素拾取状态（web_dev.go）
 	dev webDevState
+	// 空白网页主页（最近页面与星标）筛选与键盘选择状态（homeSel 为 1-based，0 表示未显式选中）
+	homeFilter    int
+	homeSel       int
+	homeLastQuery string
+	homeMoved     bool
 	// onClose 在 closeWeb 销毁标签时连带回收关联弹窗与定时器
 	onClose func()
 }
@@ -335,6 +340,9 @@ func (a *app) mountWebView(w *workspace, d *fileDoc, immediate bool) error {
 				wd.findMatches, wd.findActive, wd.findLastQuery = 0, 0, ""
 			}
 			a.syncWeb(wd)
+			if persistableWebURL(wd.url) != "" {
+				a.recordWebHistoryVisit(wd.url, wd.title, a.workspaceForWebDoc(wd))
+			}
 			// 地址未变但标题被新导航清空时同步落盘，避免重开残留上一页标题
 			if hadTitle && wd.title == "" && persistableWebURL(wd.url) == persistableWebURL(prevURL) && persistableWebURL(wd.url) != "" {
 				a.saveWebDocState(wd)
@@ -404,6 +412,7 @@ func (a *app) mountWebView(w *workspace, d *fileDoc, immediate bool) error {
 			wd.title = title
 			if persistableWebURL(wd.url) != "" {
 				a.saveWebDocState(wd)
+				a.updateWebHistoryTitle(wd.url, wd.title, a.workspaceForWebDoc(wd))
 			}
 		})
 	})
@@ -662,6 +671,9 @@ func (a *app) syncWeb(wd *webDoc) {
 	}
 	if urlChanged {
 		a.saveWebDocState(wd)
+		if wd.hasCommittedOnce && wd.failed == "" {
+			a.recordWebHistoryVisit(wd.url, wd.title, a.workspaceForWebDoc(wd))
+		}
 	}
 }
 
@@ -896,7 +908,14 @@ func (a *app) webView(c *ui.Context, w *workspace, d *fileDoc) {
 		c.After(webPoll)
 	}
 
-	// 工具栏（常驻 6 项：后退、前进、刷新、地址栏[内嵌缩放芯片]、手机、抽屉[带红点] + ⋯ 溢出菜单）。
+	isStartPage := wd.url == "" && !wd.loading
+	var homeStarred, homeRecent, homeFlat []webHistoryEntry
+	homeActiveIdx := -1
+	if isStartPage {
+		homeStarred, homeRecent, homeFlat, homeActiveIdx = a.webHomeItems(wd)
+	}
+
+	// 工具栏（常驻 6 项：后退、前进、刷新、地址栏[内嵌缩放芯片与星标]、手机、抽屉[带红点] + ⋯ 溢出菜单）。
 	toolbar := ui.Column(c.Key("web-toolbar")).Shrink(0).Background(colors(t).band)
 	toolbar.Children(func() {
 		ui.Row(c).Height(sz(36)).Shrink(0).Padding(0, 8).Gap(2).AlignItems(ui.Center).Children(func() {
@@ -928,9 +947,13 @@ func (a *app) webView(c *ui.Context, w *workspace, d *fileDoc) {
 			}
 			ui.Box(c).Width(4)
 			var in ui.Element
+			addrPlaceholder := m.WebAddressPlaceholder()
+			if isStartPage && len(a.webHistory().entries) > 0 {
+				addrPlaceholder = m.WebAddressOrSearchPlaceholder()
+			}
 			ui.Row(c).Grow(1).Shrink(1).AlignItems(ui.Center).Gap(4).Children(func() {
 				ui.Column(c).Grow(1).Shrink(1).Children(func() {
-					in = fieldInput(c, &wd.addr, m.WebAddressPlaceholder())
+					in = fieldInput(c, &wd.addr, addrPlaceholder)
 				})
 				if wd.device == "" && math.Abs(wd.desiredPageZoom()-1) > 0.01 {
 					pct := int(math.Round(wd.desiredPageZoom() * 100))
@@ -941,6 +964,16 @@ func (a *app) webView(c *ui.Context, w *workspace, d *fileDoc) {
 					})
 					if chip.Clicked() {
 						a.stepWebZoom(wd, 0)
+					}
+				}
+				if persistableWebURL(wd.url) != "" {
+					starred := a.isWebURLStarred(wd.url)
+					tip := m.WebHistoryStar()
+					if starred {
+						tip = m.WebHistoryUnstar()
+					}
+					if starIconButton(c, "web-star", starred, tip) {
+						a.toggleWebURLStar(wd.url, wd.title, w)
 					}
 				}
 			})
@@ -954,19 +987,23 @@ func (a *app) webView(c *ui.Context, w *workspace, d *fileDoc) {
 				in.Focus()
 			}
 			wd.editing = in.Focused()
-			if in.Submitted() {
-				if link := webAddress(wd.addr); link != "" {
-					wd.editing = false
-					a.loadWeb(wd, link)
-					if wd.view != nil {
-						wd.view.Focus()
+			if isStartPage {
+				a.handleWebHomeKeys(w, d, in, homeFlat, &homeActiveIdx)
+			} else {
+				if in.Submitted() {
+					if link := webAddress(wd.addr); link != "" {
+						wd.editing = false
+						a.loadWeb(wd, link)
+						if wd.view != nil {
+							wd.view.Focus()
+						}
 					}
 				}
-			}
-			if in.Shortcut(0, ui.KeyEscape) {
-				wd.addr = wd.url
-				if wd.url != "" && wd.view != nil {
-					wd.view.Focus()
+				if in.Shortcut(0, ui.KeyEscape) {
+					wd.addr = wd.url
+					if wd.url != "" && wd.view != nil {
+						wd.view.Focus()
+					}
 				}
 			}
 			ui.Box(c).Width(4)
@@ -1080,10 +1117,11 @@ func (a *app) webView(c *ui.Context, w *workspace, d *fileDoc) {
 					}
 				})
 			case wd.url == "" && !wd.loading:
-				ui.Column(c.Key("web-empty")).Grow(1).Center().Gap(8).Padding(24).Background(colors(t).canvas).Children(func() {
-					ui.Icon(c, iconGlobe).FontSize(fsPage).TextColor(t.TextMuted)
-					ui.Text(c, m.WebEmptyHint()).FontSize(fsBody).TextColor(t.TextMuted)
-				})
+				activeKey := ""
+				if homeActiveIdx >= 0 && homeActiveIdx < len(homeFlat) {
+					activeKey = homeFlat[homeActiveIdx].Key
+				}
+				a.webStartView(c, w, d, homeStarred, homeRecent, activeKey)
 			case !wd.hasCommittedOnce:
 				// 首次文档提交前（含中途停止加载）画主题底色占位，消除深色主题首屏闪白且不关闭 WebKit drawsBackground。
 				ui.Box(c.Key("web-placeholder")).Grow(1).Background(colors(t).canvas)

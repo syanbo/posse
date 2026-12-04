@@ -190,6 +190,9 @@ func (a *app) openPreviewFile(path string, line int, span [2]int) {
 	}
 	v.cur = d
 	d.focus = true
+	if !a.remoteHost() && isHTML(path) {
+		a.recordLocalHTMLHistoryVisit(path, htmlDocTitle(d), nil)
+	}
 	if line > 0 {
 		d.gotoLine, d.gotoSpan, d.preview = line, span, false
 		d.mdScroll.X, d.mdScroll.Y = 0, 0

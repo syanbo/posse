@@ -29059,6 +29059,286 @@ func (msgs Messages) WebSendSent(target string) string {
 	return Catalog.Format(msgs.locale, "webSendSent", map[string]any{"target": target})
 }
 
+// WebAddressOrSearchPlaceholder says "Enter URL or search recent pages"
+// in the language the app shows.
+//
+// Address bar placeholder on a blank web tab when browsing history is
+// available.
+func WebAddressOrSearchPlaceholder() string { return In(i18n.Locale()).WebAddressOrSearchPlaceholder() }
+
+// WebAddressOrSearchPlaceholder says "Enter URL or search recent pages"
+// in the language of msgs.
+//
+// Address bar placeholder on a blank web tab when browsing history is
+// available.
+func (msgs Messages) WebAddressOrSearchPlaceholder() string {
+	return Catalog.Format(msgs.locale, "webAddressOrSearchPlaceholder", nil)
+}
+
+// WebHistoryFilterLabel says "Filter recent pages"
+// in the language the app shows.
+//
+// Accessibility label for the category segmented control on the blank web
+// tab.
+func WebHistoryFilterLabel() string { return In(i18n.Locale()).WebHistoryFilterLabel() }
+
+// WebHistoryFilterLabel says "Filter recent pages"
+// in the language of msgs.
+//
+// Accessibility label for the category segmented control on the blank web
+// tab.
+func (msgs Messages) WebHistoryFilterLabel() string {
+	return Catalog.Format(msgs.locale, "webHistoryFilterLabel", nil)
+}
+
+// WebHistoryFilterWeb says "Web"
+// in the language the app shows.
+//
+// Blank web tab filter option showing web URLs only.
+func WebHistoryFilterWeb() string { return In(i18n.Locale()).WebHistoryFilterWeb() }
+
+// WebHistoryFilterWeb says "Web"
+// in the language of msgs.
+//
+// Blank web tab filter option showing web URLs only.
+func (msgs Messages) WebHistoryFilterWeb() string {
+	return Catalog.Format(msgs.locale, "webHistoryFilterWeb", nil)
+}
+
+// WebHistoryFilterHTML says "Local HTML"
+// in the language the app shows.
+//
+// Blank web tab filter option showing local HTML files only.
+func WebHistoryFilterHTML() string { return In(i18n.Locale()).WebHistoryFilterHTML() }
+
+// WebHistoryFilterHTML says "Local HTML"
+// in the language of msgs.
+//
+// Blank web tab filter option showing local HTML files only.
+func (msgs Messages) WebHistoryFilterHTML() string {
+	return Catalog.Format(msgs.locale, "webHistoryFilterHTML", nil)
+}
+
+// WebHistoryStarred says "Starred"
+// in the language the app shows.
+//
+// Section heading for starred pages on the blank web tab.
+func WebHistoryStarred() string { return In(i18n.Locale()).WebHistoryStarred() }
+
+// WebHistoryStarred says "Starred"
+// in the language of msgs.
+//
+// Section heading for starred pages on the blank web tab.
+func (msgs Messages) WebHistoryStarred() string {
+	return Catalog.Format(msgs.locale, "webHistoryStarred", nil)
+}
+
+// WebHistoryStar says "Star"
+// in the language the app shows.
+//
+// Button tooltip and menu item to star a web page or local HTML file.
+func WebHistoryStar() string { return In(i18n.Locale()).WebHistoryStar() }
+
+// WebHistoryStar says "Star"
+// in the language of msgs.
+//
+// Button tooltip and menu item to star a web page or local HTML file.
+func (msgs Messages) WebHistoryStar() string {
+	return Catalog.Format(msgs.locale, "webHistoryStar", nil)
+}
+
+// WebHistoryUnstar says "Remove Star"
+// in the language the app shows.
+//
+// Button tooltip and menu item to remove star from a web page or local HTML
+// file.
+func WebHistoryUnstar() string { return In(i18n.Locale()).WebHistoryUnstar() }
+
+// WebHistoryUnstar says "Remove Star"
+// in the language of msgs.
+//
+// Button tooltip and menu item to remove star from a web page or local HTML
+// file.
+func (msgs Messages) WebHistoryUnstar() string {
+	return Catalog.Format(msgs.locale, "webHistoryUnstar", nil)
+}
+
+// WebHistoryRemove says "Remove from History"
+// in the language the app shows.
+//
+// Button tooltip and menu item to delete a single entry from recent pages.
+func WebHistoryRemove() string { return In(i18n.Locale()).WebHistoryRemove() }
+
+// WebHistoryRemove says "Remove from History"
+// in the language of msgs.
+//
+// Button tooltip and menu item to delete a single entry from recent pages.
+func (msgs Messages) WebHistoryRemove() string {
+	return Catalog.Format(msgs.locale, "webHistoryRemove", nil)
+}
+
+// WebHistoryClear says "Clear History"
+// in the language the app shows.
+//
+// Button on the blank web tab to clear unstarred recent pages.
+func WebHistoryClear() string { return In(i18n.Locale()).WebHistoryClear() }
+
+// WebHistoryClear says "Clear History"
+// in the language of msgs.
+//
+// Button on the blank web tab to clear unstarred recent pages.
+func (msgs Messages) WebHistoryClear() string {
+	return Catalog.Format(msgs.locale, "webHistoryClear", nil)
+}
+
+// WebHistoryClearTitle says "Clear Recent Pages"
+// in the language the app shows.
+//
+// Confirmation dialog title when clearing unstarred recent pages.
+func WebHistoryClearTitle() string { return In(i18n.Locale()).WebHistoryClearTitle() }
+
+// WebHistoryClearTitle says "Clear Recent Pages"
+// in the language of msgs.
+//
+// Confirmation dialog title when clearing unstarred recent pages.
+func (msgs Messages) WebHistoryClearTitle() string {
+	return Catalog.Format(msgs.locale, "webHistoryClearTitle", nil)
+}
+
+// WebHistoryClearBody says "Remove all unstarred pages from history? Starred pages will be kept."
+// in the language the app shows.
+//
+// Confirmation dialog body when clearing unstarred recent pages.
+func WebHistoryClearBody() string { return In(i18n.Locale()).WebHistoryClearBody() }
+
+// WebHistoryClearBody says "Remove all unstarred pages from history? Starred pages will be kept."
+// in the language of msgs.
+//
+// Confirmation dialog body when clearing unstarred recent pages.
+func (msgs Messages) WebHistoryClearBody() string {
+	return Catalog.Format(msgs.locale, "webHistoryClearBody", nil)
+}
+
+// WebHistoryClearConfirm says "Clear"
+// in the language the app shows.
+//
+// Confirmation dialog confirm button for clearing unstarred recent pages.
+func WebHistoryClearConfirm() string { return In(i18n.Locale()).WebHistoryClearConfirm() }
+
+// WebHistoryClearConfirm says "Clear"
+// in the language of msgs.
+//
+// Confirmation dialog confirm button for clearing unstarred recent pages.
+func (msgs Messages) WebHistoryClearConfirm() string {
+	return Catalog.Format(msgs.locale, "webHistoryClearConfirm", nil)
+}
+
+// WebHistoryNoMatch says "No matching pages"
+// in the language the app shows.
+//
+// Empty state shown when the address bar filter matches no history entries.
+func WebHistoryNoMatch() string { return In(i18n.Locale()).WebHistoryNoMatch() }
+
+// WebHistoryNoMatch says "No matching pages"
+// in the language of msgs.
+//
+// Empty state shown when the address bar filter matches no history entries.
+func (msgs Messages) WebHistoryNoMatch() string {
+	return Catalog.Format(msgs.locale, "webHistoryNoMatch", nil)
+}
+
+// WebHistoryFilterEmpty says "No pages in this category"
+// in the language the app shows.
+//
+// Empty state shown when the selected category filter has no pages.
+func WebHistoryFilterEmpty() string { return In(i18n.Locale()).WebHistoryFilterEmpty() }
+
+// WebHistoryFilterEmpty says "No pages in this category"
+// in the language of msgs.
+//
+// Empty state shown when the selected category filter has no pages.
+func (msgs Messages) WebHistoryFilterEmpty() string {
+	return Catalog.Format(msgs.locale, "webHistoryFilterEmpty", nil)
+}
+
+// WebHistoryEnterToOpen says "Press Return to open {url}"
+// in the language the app shows.
+//
+// Hint below empty search results when the address bar contains a valid
+// URL.
+func WebHistoryEnterToOpen(url string) string { return In(i18n.Locale()).WebHistoryEnterToOpen(url) }
+
+// WebHistoryEnterToOpen says "Press Return to open {url}"
+// in the language of msgs.
+//
+// Hint below empty search results when the address bar contains a valid
+// URL.
+func (msgs Messages) WebHistoryEnterToOpen(url string) string {
+	return Catalog.Format(msgs.locale, "webHistoryEnterToOpen", map[string]any{"url": url})
+}
+
+// WebHistoryFileMissing says "File missing"
+// in the language the app shows.
+//
+// Inline status badge on a local HTML history row when the file no longer
+// exists on disk.
+func WebHistoryFileMissing() string { return In(i18n.Locale()).WebHistoryFileMissing() }
+
+// WebHistoryFileMissing says "File missing"
+// in the language of msgs.
+//
+// Inline status badge on a local HTML history row when the file no longer
+// exists on disk.
+func (msgs Messages) WebHistoryFileMissing() string {
+	return Catalog.Format(msgs.locale, "webHistoryFileMissing", nil)
+}
+
+// WebHistoryMissingErr says "Can’t open {name}: file no longer exists"
+// in the language the app shows.
+//
+// Error banner shown when trying to open a deleted local HTML file from
+// history.
+func WebHistoryMissingErr(name string) string { return In(i18n.Locale()).WebHistoryMissingErr(name) }
+
+// WebHistoryMissingErr says "Can’t open {name}: file no longer exists"
+// in the language of msgs.
+//
+// Error banner shown when trying to open a deleted local HTML file from
+// history.
+func (msgs Messages) WebHistoryMissingErr(name string) string {
+	return Catalog.Format(msgs.locale, "webHistoryMissingErr", map[string]any{"name": name})
+}
+
+// WebHistoryOpenInWeb says "Open in Web Tab"
+// in the language the app shows.
+//
+// Context menu item to open a local HTML history entry inside the web tab.
+func WebHistoryOpenInWeb() string { return In(i18n.Locale()).WebHistoryOpenInWeb() }
+
+// WebHistoryOpenInWeb says "Open in Web Tab"
+// in the language of msgs.
+//
+// Context menu item to open a local HTML history entry inside the web tab.
+func (msgs Messages) WebHistoryOpenInWeb() string {
+	return Catalog.Format(msgs.locale, "webHistoryOpenInWeb", nil)
+}
+
+// WebHistoryOpenInPreview says "Open as File Preview"
+// in the language the app shows.
+//
+// Context menu item to open a local HTML history entry in the HTML file
+// preview tab.
+func WebHistoryOpenInPreview() string { return In(i18n.Locale()).WebHistoryOpenInPreview() }
+
+// WebHistoryOpenInPreview says "Open as File Preview"
+// in the language of msgs.
+//
+// Context menu item to open a local HTML history entry in the HTML file
+// preview tab.
+func (msgs Messages) WebHistoryOpenInPreview() string {
+	return Catalog.Format(msgs.locale, "webHistoryOpenInPreview", nil)
+}
+
 // DiscAddMember says "Add"
 // in the language the app shows.
 //

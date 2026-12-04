@@ -457,7 +457,7 @@ func (a *app) docArea(c *ui.Context, w *workspace, v *filesView, d *fileDoc, sco
 		if d.web.dormant {
 			_ = a.mountWebView(w, d, false)
 		}
-		if d.web.view == nil {
+		if d.web.view == nil && (d.web.url != "" || d.web.loading) {
 			a.docMessage(c, v, d, d.errText(L(c)))
 		} else {
 			a.webView(c, w, d)
@@ -800,6 +800,16 @@ func (a *app) docBar(c *ui.Context, w *workspace, v *filesView, d *fileDoc) {
 			a.videoBar(c, v, d)
 		}
 		if d.kind == docText && hasPreview(d.path) {
+			if !a.remoteHost() && isHTML(d.path) {
+				starred := a.isLocalHTMLStarred(d.path)
+				tip := L(c).WebHistoryStar()
+				if starred {
+					tip = L(c).WebHistoryUnstar()
+				}
+				if starIconButton(c, "html-star", starred, tip) {
+					a.toggleLocalHTMLStar(d.path, htmlDocTitle(d), w)
+				}
+			}
 			if isMarkdown(d.path) && a.canEditDoc(d) {
 				a.mdModeSwitch(c, d)
 			} else {

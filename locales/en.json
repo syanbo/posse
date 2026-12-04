@@ -10554,6 +10554,92 @@
       }
     }
   },
+  "webAddressOrSearchPlaceholder": "Enter URL or search recent pages",
+  "@webAddressOrSearchPlaceholder": {
+    "description": "Address bar placeholder on a blank web tab when browsing history is available."
+  },
+  "webHistoryFilterLabel": "Filter recent pages",
+  "@webHistoryFilterLabel": {
+    "description": "Accessibility label for the category segmented control on the blank web tab."
+  },
+  "webHistoryFilterWeb": "Web",
+  "@webHistoryFilterWeb": {
+    "description": "Blank web tab filter option showing web URLs only."
+  },
+  "webHistoryFilterHTML": "Local HTML",
+  "@webHistoryFilterHTML": {
+    "description": "Blank web tab filter option showing local HTML files only."
+  },
+  "webHistoryStarred": "Starred",
+  "@webHistoryStarred": {
+    "description": "Section heading for starred pages on the blank web tab."
+  },
+  "webHistoryStar": "Star",
+  "@webHistoryStar": {
+    "description": "Button tooltip and menu item to star a web page or local HTML file."
+  },
+  "webHistoryUnstar": "Remove Star",
+  "@webHistoryUnstar": {
+    "description": "Button tooltip and menu item to remove star from a web page or local HTML file."
+  },
+  "webHistoryRemove": "Remove from History",
+  "@webHistoryRemove": {
+    "description": "Button tooltip and menu item to delete a single entry from recent pages."
+  },
+  "webHistoryClear": "Clear History",
+  "@webHistoryClear": {
+    "description": "Button on the blank web tab to clear unstarred recent pages."
+  },
+  "webHistoryClearTitle": "Clear Recent Pages",
+  "@webHistoryClearTitle": {
+    "description": "Confirmation dialog title when clearing unstarred recent pages."
+  },
+  "webHistoryClearBody": "Remove all unstarred pages from history? Starred pages will be kept.",
+  "@webHistoryClearBody": {
+    "description": "Confirmation dialog body when clearing unstarred recent pages."
+  },
+  "webHistoryClearConfirm": "Clear",
+  "@webHistoryClearConfirm": {
+    "description": "Confirmation dialog confirm button for clearing unstarred recent pages."
+  },
+  "webHistoryNoMatch": "No matching pages",
+  "@webHistoryNoMatch": {
+    "description": "Empty state shown when the address bar filter matches no history entries."
+  },
+  "webHistoryFilterEmpty": "No pages in this category",
+  "@webHistoryFilterEmpty": {
+    "description": "Empty state shown when the selected category filter has no pages."
+  },
+  "webHistoryEnterToOpen": "Press Return to open {url}",
+  "@webHistoryEnterToOpen": {
+    "description": "Hint below empty search results when the address bar contains a valid URL.",
+    "placeholders": {
+      "url": {
+        "type": "String"
+      }
+    }
+  },
+  "webHistoryFileMissing": "File missing",
+  "@webHistoryFileMissing": {
+    "description": "Inline status badge on a local HTML history row when the file no longer exists on disk."
+  },
+  "webHistoryMissingErr": "Can’t open {name}: file no longer exists",
+  "@webHistoryMissingErr": {
+    "description": "Error banner shown when trying to open a deleted local HTML file from history.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "webHistoryOpenInWeb": "Open in Web Tab",
+  "@webHistoryOpenInWeb": {
+    "description": "Context menu item to open a local HTML history entry inside the web tab."
+  },
+  "webHistoryOpenInPreview": "Open as File Preview",
+  "@webHistoryOpenInPreview": {
+    "description": "Context menu item to open a local HTML history entry in the HTML file preview tab."
+  },
   "discAddMember": "Add",
   "@discAddMember": {
     "description": "Add Member dialog: default button."

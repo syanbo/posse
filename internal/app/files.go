@@ -895,6 +895,9 @@ func (a *app) openDocFrom(w *workspace, path string, line int, span [2]int, prev
 	d.focus = true
 	v.recent = slices.Insert(slices.DeleteFunc(v.recent, func(p string) bool { return p == path }), 0, path)
 	v.recent = v.recent[:min(len(v.recent), 30)]
+	if !a.remoteHost() && isHTML(path) {
+		a.recordLocalHTMLHistoryVisit(path, htmlDocTitle(d), w)
+	}
 	if line > 0 {
 		// 跳到某一行（检索结果、路径:行号）要看源码，Markdown 也切到编辑器
 		d.gotoLine, d.gotoSpan, d.preview = line, span, false
@@ -1121,6 +1124,9 @@ func (a *app) applyContent(d *fileDoc, c files.Content, err error) {
 			view.ed.Select(off, off)
 		}
 		d.modStale = true
+		if !a.remoteHost() && isHTML(d.path) {
+			a.updateLocalHTMLHistoryTitle(d.path, extractHTMLTitle(c.Text))
+		}
 		return
 	}
 	d.kind = docText
@@ -1132,6 +1138,9 @@ func (a *app) applyContent(d *fileDoc, c files.Content, err error) {
 	}
 	d.resetLiveFromEditor()
 	d.modStale = true
+	if !a.remoteHost() && isHTML(d.path) {
+		a.updateLocalHTMLHistoryTitle(d.path, extractHTMLTitle(c.Text))
+	}
 }
 
 // readError 是读文件失败时文件标签显示的报错：认得的两种给 Posse 自己的说明，其余经 errtext。
