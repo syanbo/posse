@@ -100,7 +100,9 @@ type fileDoc struct {
 	*fileDocument
 	viewID int // 普通标签沿用路径键，额外拆出的视图有独立的键。
 	// transient 是预览标签（照 Orca）：文件树里单击打开，再单击别的文件就被换掉；双击、改了内容就常驻
-	transient  bool
+	transient bool
+	// ephemeral 是经外部拖入项目 Tab 栏打开的工作区外临时预览文件：不写入 ui.json，重开窗口后不残留
+	ephemeral  bool
 	ed         editor.State
 	iv         imageView
 	vv         videoView
@@ -629,7 +631,7 @@ func (a *app) saveFilesState(v *filesView) {
 				})
 				hasCustomTabs = true
 			}
-		case !d.virtual():
+		case !d.virtual() && !d.ephemeral:
 			st.Tabs = append(st.Tabs, fileTabState{Path: d.path, View: d.viewID})
 			hasCustomTabs = hasCustomTabs || d.viewID != 0
 			if !seen[d.path] {
@@ -641,7 +643,7 @@ func (a *app) saveFilesState(v *filesView) {
 	if !hasCustomTabs {
 		st.Tabs = nil
 	}
-	if v.cur != nil && !v.cur.virtual() {
+	if v.cur != nil && !v.cur.virtual() && !v.cur.ephemeral {
 		st.Current, st.CurrentView = v.cur.path, v.cur.viewID
 	}
 	if a.state.Files == nil {

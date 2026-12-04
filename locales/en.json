@@ -13498,5 +13498,13 @@
   "openURLAddProjectBody": "Opened via a posse:// link. Posse will add this folder to your projects and switch to its main workspace.",
   "@openURLAddProjectBody": {
     "description": "Confirmation explanation before adding a folder opened via a posse:// URL."
+  },
+  "tabDropRemoteUnsupported": "Cannot preview local files on a remote host",
+  "@tabDropRemoteUnsupported": {
+    "description": "Error when dropping local files onto a remote host workspace tab bar."
+  },
+  "tabDropNotFile": "Drop a file to preview it; drop folders onto the project sidebar",
+  "@tabDropNotFile": {
+    "description": "Error when dropping folders or non-regular files onto the workspace tab bar."
   }
 }

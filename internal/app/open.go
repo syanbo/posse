@@ -230,7 +230,7 @@ func (a *app) previewBoard(c *ui.Context) {
 			a.pollFiles(v)
 		}
 	}
-	a.band(c, func() {
+	bar := a.band(c, func() {
 		if v == nil || len(v.docs) == 0 {
 			titleText(c, m.PreviewBoardTitle(), fsTitle)
 			ui.Spacer(c)
@@ -258,6 +258,7 @@ func (a *app) previewBoard(c *ui.Context) {
 			a.closePreviewBoard()
 		}
 	})
+	a.tabFileDrop(c, bar, nil, -1)
 	if v == nil || v.cur == nil {
 		t := c.Theme()
 		ui.Column(c).Grow(1).Center().Gap(12).Children(func() {
@@ -276,6 +277,67 @@ func (a *app) previewBoard(c *ui.Context) {
 	panel.Children(func() {
 		a.docArea(c, nil, v, v.cur, panel)
 	})
+}
+
+// tabFileDrop 让工作区标签栏和临时预览顶栏接住外部拖入的普通文件并直接打开预览（如 .js/.png/.md）。
+// 拖到工作区外的文件标记为 ephemeral，不写入 ui.json；文件夹给出提示，不与侧栏拖入目录和终端拖入贴路径冲突。
+func (a *app) tabFileDrop(c *ui.Context, bar ui.Element, w *workspace, col int) {
+	if bar.FileDragOver() && !a.remoteHost() && (w == nil || w.ID != chatVirtualID) {
+		accent := c.Theme().Accent
+		bar.DrawOver(func(p *ui.Painter, r ui.Rect) {
+			p.Stroke(ui.Rect{X: r.X + 1, Y: r.Y + 1, W: r.W - 2, H: r.H - 2}, accent, rControl, 2)
+		})
+	}
+	dropped := bar.DroppedFiles()
+	if len(dropped) == 0 {
+		return
+	}
+	l := L(c)
+	if a.remoteHost() {
+		a.err = l.TabDropRemoteUnsupported()
+		return
+	}
+	if w != nil && w.ID == chatVirtualID {
+		return
+	}
+	var regular []string
+	for _, raw := range dropped {
+		p := filepath.Clean(raw)
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() && fi.Mode().IsRegular() {
+			regular = append(regular, p)
+		}
+	}
+	if len(regular) == 0 {
+		a.err = l.TabDropNotFile()
+		return
+	}
+	if w == nil {
+		for _, p := range regular {
+			a.openPreviewFile(p, 0, [2]int{})
+		}
+		return
+	}
+	if a.splitShown() && col >= 0 && col != a.pane {
+		a.focusColumn(w, col, false)
+	}
+	v := a.filesFor(w)
+	for _, p := range regular {
+		existed := false
+		for _, x := range v.docs {
+			if x.path == p {
+				existed = true
+				break
+			}
+		}
+		a.openFile(w, p, 0, [2]int{})
+		// 外部拖进来的非工作区文件不持久化到 ui.json，重开窗口后不残留。
+		if !existed && v.cur != nil && v.cur.path == p {
+			if _, inside := relInside(v.root, p); !inside {
+				v.cur.ephemeral = true
+				a.saveFilesState(v)
+			}
+		}
+	}
 }
 
 // --- 外部打开（CLI app.open / OnOpenFile / OnOpenURL 统一收口）

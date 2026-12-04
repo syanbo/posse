@@ -824,9 +824,9 @@ func cardTitle(c *ui.Context, title string) ui.Element {
 }
 
 // band 是主区域顶上的一条栏：页面标题和操作，可以拖动窗口。
-func (a *app) band(c *ui.Context, fn func()) {
+func (a *app) band(c *ui.Context, fn func()) ui.Element {
 	p := colors(c.Theme())
-	ui.Row(c).Height(titleHeight(c)).Shrink(0).Padding(0, 16, 0, 20+a.barInset(c)).Gap(8).Background(p.band).
+	return ui.Row(c).Height(titleHeight(c)).Shrink(0).Padding(0, 16, 0, 20+a.barInset(c)).Gap(8).Background(p.band).
 		BorderWidth(0, 0, hairline, 0).BorderColor(p.line).DragWindow().Children(fn)
 }
 

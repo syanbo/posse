@@ -1599,6 +1599,7 @@ func (a *app) columnStrip(c *ui.Context, w *workspace, i int) {
 	if col.top {
 		seg.DragWindow()
 	}
+	a.tabFileDrop(c, seg, w, i)
 	seg.Children(func() {
 		strip := ui.ScrollHorizontal(c.Key("tabs")).Shrink(1).MinWidth(0).
 			Height(titleHeight(c) + 24).AlignSelf(ui.Start).AlignItems(ui.Start)

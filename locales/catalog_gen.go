@@ -37962,3 +37962,33 @@ func OpenURLAddProjectBody() string { return In(i18n.Locale()).OpenURLAddProject
 func (msgs Messages) OpenURLAddProjectBody() string {
 	return Catalog.Format(msgs.locale, "openURLAddProjectBody", nil)
 }
+
+// TabDropRemoteUnsupported says "Cannot preview local files on a remote host"
+// in the language the app shows.
+//
+// Error when dropping local files onto a remote host workspace tab bar.
+func TabDropRemoteUnsupported() string { return In(i18n.Locale()).TabDropRemoteUnsupported() }
+
+// TabDropRemoteUnsupported says "Cannot preview local files on a remote host"
+// in the language of msgs.
+//
+// Error when dropping local files onto a remote host workspace tab bar.
+func (msgs Messages) TabDropRemoteUnsupported() string {
+	return Catalog.Format(msgs.locale, "tabDropRemoteUnsupported", nil)
+}
+
+// TabDropNotFile says "Drop a file to preview it; drop folders onto the project sidebar"
+// in the language the app shows.
+//
+// Error when dropping folders or non-regular files onto the workspace tab
+// bar.
+func TabDropNotFile() string { return In(i18n.Locale()).TabDropNotFile() }
+
+// TabDropNotFile says "Drop a file to preview it; drop folders onto the project sidebar"
+// in the language of msgs.
+//
+// Error when dropping folders or non-regular files onto the workspace tab
+// bar.
+func (msgs Messages) TabDropNotFile() string {
+	return Catalog.Format(msgs.locale, "tabDropNotFile", nil)
+}

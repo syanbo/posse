@@ -388,3 +388,112 @@ func TestSettingsCLIInstallAndUninstall(t *testing.T) {
 		t.Fatalf("expected StateNotInstalled after uninstall, got %+v", a.cliInfo)
 	}
 }
+
+func TestTabBarDropExternalFilesPreview(t *testing.T) {
+	wsDir := t.TempDir()
+	extDir := t.TempDir()
+	inFile := filepath.Join(wsDir, "inside.js")
+	extJS := filepath.Join(extDir, "demo.js")
+	extMD := filepath.Join(extDir, "guide.md")
+	extPNG := filepath.Join(extDir, "pic.png")
+	// 最小合法 1x1 透明 PNG
+	pngBytes := []byte{
+		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+		0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89,
+		0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54,
+		0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01,
+		0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00,
+		0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+	}
+	if err := os.WriteFile(inFile, []byte("console.log('in');\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(extJS, []byte("export const x = 1;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(extMD, []byte("# Preview\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(extPNG, pngBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a := newOpenTestApp(t, nil)
+	a.projects = []project{{ID: "p1", Name: "demo", Path: wsDir, Kind: "folder"}}
+	a.workspaces = []workspace{{ID: "w1", ProjectID: "p1", Name: "main", Path: wsDir, Kind: "main"}}
+	a.indexWorkspaces()
+	a.selected = "w1"
+
+	tt := newTester(a.build, 1200, 760)
+	tt.Frame()
+
+	// 顶部工作区 Tab 栏坐标（侧栏宽约 248 + 导航宽 41，x=500 y=20 落在顶部标签栏内）。
+	tabX, tabY := float32(500), float32(20)
+
+	// 1. 拖入 .js / .png / .md 三个外部文件到项目 Tab 栏：全部打开为标签且不写入 ui.json。
+	if !tt.DropFiles(tabX, tabY, extJS, extPNG, extMD) {
+		t.Fatal("DropFiles on workspace tab bar did not deliver")
+	}
+	tt.Frame()
+	fv := a.files["w1"]
+	if fv == nil || len(fv.docs) != 3 {
+		t.Fatalf("expected 3 dropped external docs in w1, got %+v", fv)
+	}
+	for _, d := range fv.docs {
+		if !d.ephemeral {
+			t.Fatalf("expected external dropped doc %q to be ephemeral", d.path)
+		}
+	}
+	if st, ok := a.state.Files["w1"]; ok && len(st.Open) > 0 {
+		t.Fatalf("ephemeral dropped external files must not be persisted to ui.json: %+v", st.Open)
+	}
+
+	// 2. 拖入工作区内文件：打开且持久化（ephemeral=false）。
+	if !tt.DropFiles(tabX, tabY, inFile) {
+		t.Fatal("DropFiles for workspace file did not deliver")
+	}
+	tt.Frame()
+	if fv.cur == nil || fv.cur.path != inFile || fv.cur.ephemeral {
+		t.Fatalf("expected inside.js opened as normal doc, got cur=%+v", fv.cur)
+	}
+	if st := a.state.Files["w1"]; len(st.Open) != 1 || st.Open[0] != inFile {
+		t.Fatalf("expected only inside.js persisted, got %+v", st.Open)
+	}
+
+	// 3. 仅拖入文件夹到 Tab 栏：报错提示，不新增标签。
+	a.err = ""
+	if !tt.DropFiles(tabX, tabY, extDir) {
+		t.Fatal("DropFiles for folder did not deliver")
+	}
+	tt.Frame()
+	if a.err == "" {
+		t.Fatal("expected error when dropping a folder onto tab bar")
+	}
+
+	// 4. 在临时预览板顶栏拖入外部文件：直接追加到临时预览板。
+	a.err = ""
+	a.openPreviewFile(extMD, 0, [2]int{})
+	tt.Frame()
+	if !tt.DropFiles(tabX, tabY, extJS) {
+		t.Fatal("DropFiles on previewBoard top bar did not deliver")
+	}
+	tt.Frame()
+	if a.preview == nil || len(a.preview.docs) != 2 {
+		t.Fatalf("expected 2 docs in previewBoard after drop, got %+v", a.preview)
+	}
+
+	// 5. 远端主机工作区 Tab 栏拖入本机文件：拒绝并报错。
+	a.selected = "w1"
+	a.c.Remote = true
+	a.err = ""
+	tt.Frame()
+	if !tt.DropFiles(tabX, tabY, extJS) {
+		t.Fatal("DropFiles on remote workspace tab bar did not deliver")
+	}
+	tt.Frame()
+	if a.err == "" {
+		t.Fatal("expected error when dropping local file onto remote tab bar")
+	}
+}

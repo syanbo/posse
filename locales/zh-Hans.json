@@ -2572,5 +2572,7 @@
   "previewBoardTitle": "临时预览",
   "previewBoardEmpty": "没有正在预览的文件",
   "openURLAddProjectConfirm": "将 {path} 添加为项目并打开？",
-  "openURLAddProjectBody": "来自 posse:// 链接的请求。确认后将把该文件夹加入项目列表并切到主工作区。"
+  "openURLAddProjectBody": "来自 posse:// 链接的请求。确认后将把该文件夹加入项目列表并切到主工作区。",
+  "tabDropRemoteUnsupported": "远端主机暂不支持拖入本机文件预览",
+  "tabDropNotFile": "请拖入文件以预览；文件夹请拖到左侧项目列表"
 }
