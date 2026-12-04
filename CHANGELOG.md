@@ -3,6 +3,20 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.67
+
+- 新增命令行工具一键安装、路径/深链接打开与外部文件临时预览：支持在桌面端一键安装 `posse` CLI，通过本地路径或深链接直接打开项目，并支持经命令行或直接拖入项目标签栏/临时预览顶栏打开外部文件临时预览。
+- 新增 Antigravity 与 Claude Code「后台等待」状态：识别后台等待任务并在桌面端、手机端与热交接中统一保持和展示。
+- 优化工作台、网页标签与群聊体验：持久化工作台侧栏折叠状态并为网页标签启用恢复时懒加载；优化侧栏群聊对齐与飞书角标展示，补齐收起态状态标识，并支持在群聊中直接创建 worktree。
+- 调整飞书群聊回复策略并修复隐私屏保：飞书群聊默认直接引用回复在主聊天流，仅用户在飞书话题内发起的发言自动留在原话题；隐私屏保改用非激活面板以正确覆盖全屏空间，并补全切屏时的 `SCContentFilter` 排除重试。
+
+### English
+
+- Added one-click CLI installation, path/deep-link project opening, and external file temporary preview: install the `posse` command-line tool in one click, open projects via local paths or deep links, and preview external files via CLI or by dragging them directly onto the project tab bar or temporary preview header.
+- Added Background Waiting status for Antigravity and Claude Code: detects background-waiting states and displays them consistently across desktop, mobile, and daemon handoffs.
+- Improved Workspace, Web Tabs, and Group Chat experience: persisted Workspace sidebar collapse state and switched restored Web tabs to lazy loading; refined sidebar Group Chat alignment and Feishu badges, added collapsed status indicators, and added worktree creation inside Group Chats.
+- Adjusted Feishu group reply behavior and fixed Privacy Screen Saver: Feishu group chats now reply directly in the main chat stream by default and stay in-thread only when triggered inside a Feishu thread; switched Privacy Screen Saver shields to non-activating panels to cover full-screen spaces and added retry handling for display-switch exclusion.
+
 ## 0.1.66
 
 - 隐私屏保支持手机穿透看桌面与无抖动点阵时钟：Mac 开着隐私屏保（或手机观看中开启屏保）时，电脑端保持纯黑/点阵时钟遮罩，遮罩窗自动切入鼠标穿透并经 `SCContentFilter` 整屏排除，手机端不断流且可直接看到并操作底层真实桌面（保留 Posse 主窗口与菜单栏/Dock），断开后自动恢复拦截；屏保时钟升级为 5×7 LED 点阵风格（含秒，按整秒刷新，12 小时制保留本地化时段标签），固定双槽几何布局并仅在静默未唤醒时执行防烧屏微移，输入密码与报错零抖动。
