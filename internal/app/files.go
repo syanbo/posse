@@ -374,7 +374,7 @@ func (a *app) filesFor(w *workspace) *filesView {
 func (a *app) initFilesView(w *workspace, loadDirs bool) *filesView {
 	old := a.files[w.ID]
 	if old != nil && old.root == filepath.Clean(w.Path) {
-		if loadDirs && !old.dirsLoaded {
+		if loadDirs && !old.dirsLoaded && old.tree != nil {
 			old.dirsLoaded = true
 			a.loadDirs(old, old.tree.SetExpanded(old.root, true))
 		}
