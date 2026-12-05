@@ -14,6 +14,9 @@ func TestSettingsWindowNavigationHistoryAndSearch(t *testing.T) {
 	if !a.settingsOpen() {
 		t.Fatal("expected settings window to be marked open")
 	}
+	if a.settingsRoute() != settingsRouteAbout {
+		t.Fatalf("expected default settings route %q, got %q", settingsRouteAbout, a.settingsRoute())
+	}
 	if a.selected != "w1" {
 		t.Fatalf("opening standalone settings changed main window selection to %q", a.selected)
 	}

@@ -87,7 +87,7 @@ var settingsNavItems = []settingsNavItem{
 
 func settingsTopTab(route string) string {
 	if route == "" {
-		return settingsRouteGeneral
+		return settingsRouteAbout
 	}
 	top, _, _ := strings.Cut(route, "/")
 	return top
@@ -143,8 +143,8 @@ func (a *app) settingsRoute() string {
 		s.histIdx = 0
 	}
 	if s.route == "" {
-		s.route = settingsRouteGeneral
-		owner.settingsTab = settingsRouteGeneral
+		s.route = settingsRouteAbout
+		owner.settingsTab = settingsRouteAbout
 		s.history = []string{s.route}
 		s.histIdx = 0
 	}
@@ -155,7 +155,7 @@ func (a *app) navigateSettings(route string) {
 	owner := a.windowOwner()
 	s := &owner.settings
 	if route == "" {
-		route = settingsRouteGeneral
+		route = settingsRouteAbout
 	}
 	cur := owner.settingsRoute()
 	s.search = ""
@@ -273,7 +273,7 @@ func (a *app) settingsForward() {
 func (a *app) openSettings() {
 	owner := a.windowOwner()
 	if owner.settingsRoute() == "" {
-		owner.navigateSettings(settingsRouteGeneral)
+		owner.navigateSettings(settingsRouteAbout)
 	}
 	owner.showSettingsWindow()
 }
@@ -682,30 +682,39 @@ func (a *app) settingsWindowView(c *ui.Context) {
 	owner.sysMenuView(c)
 }
 
-// settingsServiceHeroNav 渲染侧栏顶部的 Posse 服务状态行（App Icon + 实时副标题）。
+// settingsServiceHeroNav 渲染侧栏顶部的 Posse 服务状态行（App Icon + 实时状态圆点与副标题）。
 func (a *app) settingsServiceHeroNav(c *ui.Context, selected bool) {
 	t, p, m := c.Theme(), colors(c.Theme()), L(c)
 	v := a.upd.view()
 	d := a.daemon
 	stale := d.Pid != 0 && d.Build != daemon.Build
 
-	subColor := t.TextMuted
+	subColor := settingsServiceSubColor(c, selected)
+	dotColor := p.faint
 	sub := m.SettingsDaemonNotConnected()
 	switch {
 	case v.phase == updateReady:
 		subColor = p.honey
+		dotColor = p.honey
 		sub = m.SettingsServiceUpdateReady(v.version)
 	case stale:
 		subColor = p.honey
+		dotColor = p.honey
 		sub = m.SettingsServiceStale()
 	case d.Pid != 0:
 		c.After(time.Minute)
+		dotColor = p.sage
 		sub = m.SettingsServiceRunning(agoInline(m, d.StartedAt))
 	}
 
 	row := ui.Row(c.Key("settings-nav:about")).Padding(8, 8).Gap(8).Radius(rControl).
-		AlignItems(ui.Center).Role(ui.RoleTab).Selected(selected).Label(m.SettingsTabService())
-	selectedBg(c, row, selected)
+		AlignItems(ui.Center).Role(ui.RoleTab).Checked(selected).AccessSelected(selected).Label(m.SettingsTabService())
+	settingsServiceHeroRow(c, row, selected)
+	titleWeight := fwMedium
+	if selected {
+		titleWeight = fwBold
+	}
+	dotSz := settingsServiceDotSize()
 	row.Children(func() {
 		badgeSz := settingsHeroBadgeSize()
 		badgeRadius := badgeSz * 0.24
@@ -718,8 +727,11 @@ func (a *app) settingsServiceHeroNav(c *ui.Context, selected bool) {
 			}
 		})
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, m.SettingsTabService()).FontSize(fsBody).FontWeight(fwMedium).MaxLines(1)
-			ui.Text(c, sub).FontSize(fsSmall).TextColor(subColor).MaxLines(1)
+			ui.Text(c, m.SettingsTabService()).FontSize(fsBody).FontWeight(titleWeight).TextColor(t.Text).MaxLines(1)
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Box(c).Size(dotSz, dotSz).Radius(full(dotSz)).Background(dotColor).Shrink(0)
+				ui.Text(c, sub).FontSize(fsSmall).TextColor(subColor).MaxLines(1).Shrink(1)
+			})
 		})
 	})
 	if row.Clicked() {

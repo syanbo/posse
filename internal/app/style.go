@@ -158,6 +158,7 @@ const (
 func settingsSidebarWidth() float32         { return sz(220) }
 func settingsHeaderHeight() float32         { return sz(48) }
 func settingsHeroBadgeSize() float32        { return sz(30) }
+func settingsServiceDotSize() float32       { return sz(6) }
 func settingsSchemeThumbHeight() float32    { return sz(74) }
 func settingsSwatchHeight() float32         { return sz(58) }
 func settingsRowMinHeight() float32         { return sz(42) }
@@ -179,6 +180,45 @@ func themeEditorPreviewChipSize() float32   { return sz(18) }
 func settingsGroupCard(c *ui.Context) ui.Element {
 	p := colors(c.Theme())
 	return ui.Column(c).Background(p.card).Radius(rCard).Border(hairline, p.line)
+}
+
+// settingsServiceHeroRow 渲染设置窗口侧栏顶部「Posse 服务」摘要卡的悬停与选中态：
+// 选中态采用强调色淡底 + 极细强调内描边，不借用 mygo Selected() 以免把字色覆成 AccentText。
+func settingsServiceHeroRow(c *ui.Context, row ui.Element, selected bool) ui.Element {
+	t, p := c.Theme(), colors(c.Theme())
+	row.Background(selectedColor(c, row, selected))
+	still := c.Preferences().ReduceMotion
+	selTarget := float32(0)
+	if selected {
+		selTarget = 1
+	}
+	sel := selTarget
+	if !still {
+		sel = row.AnimateTo("hero-sel", selTarget, hover)
+	}
+	strokeAlpha := float32(0.24)
+	if t.Dark {
+		strokeAlpha = 0.34
+	}
+	strokeCol := t.Accent.Alpha(strokeAlpha * sel)
+	idleLine := p.line.Alpha(0.55)
+	hovered := row.Hovered()
+	return row.DrawOver(func(painter *ui.Painter, r ui.Rect) {
+		if sel > 0.01 {
+			painter.Stroke(r, strokeCol, rControl, hairline)
+		} else if hovered {
+			painter.Stroke(r, idleLine, rControl, hairline)
+		}
+	})
+}
+
+// settingsServiceSubColor 返回「Posse 服务」侧栏副标题字色：选中态略提亮，保证在淡强调底上清晰可读。
+func settingsServiceSubColor(c *ui.Context, selected bool) ui.Color {
+	t := c.Theme()
+	if selected {
+		return t.Text.Alpha(0.75)
+	}
+	return t.TextMuted
 }
 
 // settingsHistoryPill 是设置窗口顶栏的 < | > 历史导航胶囊。

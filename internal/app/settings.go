@@ -445,9 +445,6 @@ func (a *app) themeSettings(c *ui.Context) {
 				Tooltip(owner.withKey(m.SettingsThemeQuickPreview(), "switchTheme")).Clicked() {
 				owner.openThemePicker(themePickerHostSettings)
 			}
-			if pressable(compactButton(c.Key("go-plug-themes"), m.SettingsThemeManagePlugins())).Clicked() {
-				owner.navigateSettings(settingsRoutePlugins)
-			}
 		})
 	}
 

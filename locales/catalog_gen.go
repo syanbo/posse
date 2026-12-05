@@ -39891,22 +39891,6 @@ func (msgs Messages) SettingsThemePresets() string {
 	return Catalog.Format(msgs.locale, "settingsThemePresets", nil)
 }
 
-// SettingsThemeManagePlugins says "Manage Plugins"
-// in the language the app shows.
-//
-// Inline link button in Settings › Appearance to jump to the Plugins
-// category.
-func SettingsThemeManagePlugins() string { return In(i18n.Locale()).SettingsThemeManagePlugins() }
-
-// SettingsThemeManagePlugins says "Manage Plugins"
-// in the language of msgs.
-//
-// Inline link button in Settings › Appearance to jump to the Plugins
-// category.
-func (msgs Messages) SettingsThemeManagePlugins() string {
-	return Catalog.Format(msgs.locale, "settingsThemeManagePlugins", nil)
-}
-
 // SettingsLarkBotsSection says "Bots & Group Routes"
 // in the language the app shows.
 //

@@ -14131,10 +14131,6 @@
   "@settingsThemePresets": {
     "description": "Subheading inside the Theme card for built-in and plugin color themes."
   },
-  "settingsThemeManagePlugins": "Manage Plugins",
-  "@settingsThemeManagePlugins": {
-    "description": "Inline link button in Settings › Appearance to jump to the Plugins category."
-  },
   "settingsLarkBotsSection": "Bots & Group Routes",
   "@settingsLarkBotsSection": {
     "description": "Section heading in Settings › Feishu Bots listing configured bots."
