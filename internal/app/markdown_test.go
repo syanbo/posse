@@ -287,3 +287,55 @@ func TestMarkdownCodeHighlightAndSearchMerge(t *testing.T) {
 		}
 	}
 }
+
+func TestMarkdownCalloutParsingAndRender(t *testing.T) {
+	src := strings.Join([]string{
+		"> [!NOTE]",
+		"> 紧跟提示正文",
+		"",
+		"> [!WARNING]",
+		">",
+		"> 隔行警告正文",
+		"",
+		"> 普通引用内容",
+	}, "\n")
+	bs := parseMarkdownDoc(src)
+	if len(bs) != 3 {
+		t.Fatalf("blocks = %d, want 3", len(bs))
+	}
+	if bs[0].kind != mdQuote || bs[0].alert != alertNote || bs[0].alertTitle != "[!NOTE]" || !bs[0].alertInline || len(bs[0].blocks) != 1 {
+		t.Fatalf("first block = %+v", bs[0])
+	}
+	if bs[1].kind != mdQuote || bs[1].alert != alertWarning || bs[1].alertTitle != "[!WARNING]" || bs[1].alertInline || len(bs[1].blocks) != 1 {
+		t.Fatalf("second block = %+v", bs[1])
+	}
+	if bs[2].kind != mdQuote || bs[2].alert != alertNone {
+		t.Fatalf("third block should remain plain quote: %+v", bs[2])
+	}
+
+	// 渲染预览并校验 Callout 卡片带彩色竖条与淡底像素
+	tt := newTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Padding(16).Children(func() {
+			mdView{size: 13}.page(c, bs[:1])
+		})
+	}, 640, 140)
+	tt.SetScale(2)
+	tt.SetDark(true)
+	tt.Frame()
+	tt.Frame()
+	img := tt.Image()
+	b := img.Bounds()
+	blueAccent := 0
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			cr, cg, cb, _ := img.At(x, y).RGBA()
+			r8, g8, b8 := int(cr>>8), int(cg>>8), int(cb>>8)
+			if b8 > r8+30 && b8 > g8+10 {
+				blueAccent++
+			}
+		}
+	}
+	if blueAccent < 200 {
+		t.Fatalf("preview callout missing blue accent bar/tint pixels: got %d", blueAccent)
+	}
+}

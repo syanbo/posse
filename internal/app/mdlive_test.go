@@ -734,3 +734,107 @@ func TestPreviewMDLive(t *testing.T) {
 	render("mdpreview-dark", true, false, true)
 	render("mdpreview-light", false, false, true)
 }
+
+// TestMDLiveMatchesPreviewLayout 校验预览模式与实时编辑模式渲染同一份典型 Markdown 文档时，
+// 版心位置、块间距、Frontmatter、列表、Callout、表格、代码块和分割线的视觉一致性。
+func TestMDLiveMatchesPreviewLayout(t *testing.T) {
+	root := t.TempDir()
+	mdPath := filepath.Join(root, "ALIGN.md")
+	sample := strings.Join([]string{
+		"---",
+		"title: 模式一致性校验",
+		"status: ready",
+		"---",
+		"",
+		"# 一级标题与 `code`",
+		"",
+		"这是一段包含 **加粗**、*斜体*、`inline` 和 [链接](https://example.com) 的正文。",
+		"",
+		"## 列表与引用",
+		"",
+		"- 无序一",
+		"  - 嵌套子项",
+		"- [ ] 待办任务",
+		"- [x] 已完成任务",
+		"1. **技术路线只有一条可行**：所有主流商业产品（Multilogin Mimic、GoLogin Orbita、Kameleo Chroma、Octo、Dolphin、AdsPower SunBrowser）都是 Chromium 级魔改，需要验证多行折行后的悬挂缩进与预览模式完全一致。",
+		"2. 有序二项",
+		"",
+		"> 普通引用内容",
+		"",
+		"> [!NOTE]",
+		"> 提示卡片内容",
+		"",
+		"| 产品 | 国别 | 内核 | 起价（月付） | 免费额度 | 自动化 | 特色 |",
+		"| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+		"| Multilogin | 爱沙尼亚 | Mimic(Chromium)+Stealthfox(Firefox，已停更) | $11/10 环境 | 5 | API、Selenium/Puppeteer/Playwright | 送代理流量+云手机分钟 |",
+		"| GoLogin | 美/俄背景 | Orbita(Chromium) | $9/100 | 3 | REST API | Win/Mac/Linux/Android/Web 云版 |",
+		"",
+		"```go",
+		"func main() {}",
+		"```",
+		"",
+		"---",
+		"",
+		"末尾段落。",
+	}, "\n")
+	if err := os.WriteFile(mdPath, []byte(sample), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	capture := func(readOnly bool) [][3]uint8 {
+		a := previewApp(t)
+		a.state.SidebarHidden = true
+		w := &a.workspaces[0]
+		w.Path = root
+		a.selected = w.ID
+		a.openFile(w, mdPath, 0, [2]int{})
+		tt := newTester(func(c *ui.Context) { a.build(c) }, 960, 860)
+		tt.SetScale(2)
+		tt.SetDark(true)
+		v := a.filesFor(w)
+		until(t, tt, "loaded", func() bool {
+			return v.cur != nil && v.cur.kind == docText && v.cur.ed.Buffer != nil
+		})
+		v.cur.mdReadOnly = readOnly
+		settle(tt)
+		img := tt.Image()
+		b := img.Bounds()
+		// 只取文档内容区（跳过左侧导航栏 x<120、顶部标签/路径栏 y<160、底部状态栏 y>b.Max.Y-80）
+		var out [][3]uint8
+		for y := 160; y < b.Max.Y-80; y++ {
+			for x := 120; x < b.Max.X-20; x++ {
+				cr, cg, cb, _ := img.At(x, y).RGBA()
+				out = append(out, [3]uint8{uint8(cr >> 8), uint8(cg >> 8), uint8(cb >> 8)})
+			}
+		}
+		return out
+	}
+
+	prevPx := capture(true)
+	livePx := capture(false)
+	if len(prevPx) != len(livePx) || len(prevPx) == 0 {
+		t.Fatalf("captured pixel count mismatch: prev=%d live=%d", len(prevPx), len(livePx))
+	}
+	diff := 0
+	for i := range prevPx {
+		dr := int(prevPx[i][0]) - int(livePx[i][0])
+		dg := int(prevPx[i][1]) - int(livePx[i][1])
+		db := int(prevPx[i][2]) - int(livePx[i][2])
+		if dr < 0 {
+			dr = -dr
+		}
+		if dg < 0 {
+			dg = -dg
+		}
+		if db < 0 {
+			db = -db
+		}
+		if dr+dg+db > 15 {
+			diff++
+		}
+	}
+	ratio := float64(diff) / float64(len(prevPx))
+	if ratio > 0.03 {
+		t.Fatalf("preview vs live content pixel diff ratio = %.2f%% (%d/%d), want <= 3%%", ratio*100, diff, len(prevPx))
+	}
+}

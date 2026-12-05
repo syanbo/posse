@@ -702,15 +702,18 @@ type TextRange struct {
 
 // TextGap adjusts the layout of a paragraph in a TextArea: vertical space
 // before and after it, horizontal insets, a hanging negative x-offset (such
-// as Markdown heading "#" markers), and an optional line-height override. (Posse)
+// as Markdown heading "#" markers), a first-line-only hanging indent (such as
+// Markdown list items whose wrapped lines stay aligned at Left), and an
+// optional line-height override. (Posse)
 type TextGap struct {
-	Line       int
-	Before     float32
-	After      float32
-	Left       float32
-	Right      float32
-	Hang       float32
-	LineHeight float32
+	Line          int
+	Before        float32
+	After         float32
+	Left          float32
+	Right         float32
+	Hang          float32
+	FirstLineHang float32
+	LineHeight    float32
 }
 
 // TextBlock folds paragraphs First through Last (inclusive) of a TextArea

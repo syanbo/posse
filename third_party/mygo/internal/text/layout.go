@@ -130,8 +130,8 @@ type Params struct {
 	NoBreakWords bool
 	// Indent moves the first line of the text this many DIPs from the
 	// start of its paragraph's direction, the left or the right, and
-	// wraps it that much narrower, as CSS's text-indent; 0 or less is
-	// none. The lines after a newline are not indented.
+	// wraps it that much narrower, as CSS's text-indent; negative values
+	// hang the first line outward and widen it correspondingly. (Posse)
 	Indent float32
 	// Justify stretches every line that Width wraps to Width, the
 	// whitespace ending it left out, by widening the spaces between its
@@ -1198,7 +1198,7 @@ func realign(n, l *Layout) int {
 func alignedAt(l *Layout, i int, p Params, box float32) float32 {
 	line := &l.Lines[i]
 	lo, hi := float32(0), box
-	if indent := max(p.Indent, 0); i == 0 {
+	if indent := p.Indent; i == 0 && indent != 0 {
 		if line.RTL {
 			hi -= indent
 		} else {
@@ -1439,7 +1439,7 @@ func (s *System) layout(p Params) *cached {
 		}
 		start = end + 1
 	}
-	indent := max(p.Indent, 0)
+	indent := p.Indent
 	for i, line := range l.Lines {
 		if i == 0 {
 			line.Width += indent
@@ -1552,7 +1552,7 @@ func (s *System) paragraph(out []Line, p Params, spans []Span, runes []rune, sta
 	var shaped []shapedLine
 	indent := float32(0)
 	if start == 0 {
-		indent = max(p.Indent, 0)
+		indent = p.Indent
 	}
 	if len(text) > 0 {
 		width := max(p.Width, 0)

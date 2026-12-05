@@ -64,20 +64,23 @@ type mdCodeToken struct {
 }
 
 type mdBlock struct {
-	kind       mdKind
-	level      int        // 标题级别
-	inlines    []mdInline // 段落和标题
-	code       string     // 代码块
-	lang       string     // 代码块的语言（围栏后面写的）
-	codeTokens []mdCodeToken
-	blocks     []mdBlock // 引用的内容
-	items      []mdItem  // 列表项
-	ordered    bool
-	start      int
-	rows       [][][]mdInline // 表格，第一行是表头
-	align      []ui.Align
-	size       *mdTableSize // 表格量好的列宽，块复制时共用
-	meta       []mdField    // 文件开头的 YAML 头部
+	kind        mdKind
+	level       int        // 标题级别
+	inlines     []mdInline // 段落和标题
+	code        string     // 代码块
+	lang        string     // 代码块的语言（围栏后面写的）
+	codeTokens  []mdCodeToken
+	blocks      []mdBlock // 引用的内容
+	alert       mdLiveAlert
+	alertTitle  string
+	alertInline bool
+	items       []mdItem // 列表项
+	ordered     bool
+	start       int
+	rows        [][][]mdInline // 表格，第一行是表头
+	align       []ui.Align
+	size        *mdTableSize // 表格量好的列宽，块复制时共用
+	meta        []mdField    // 文件开头的 YAML 头部
 	// 以下只出自文件预览里的 HTML（markdown_html.go）
 	textAlign ui.Align // 段落、标题的对齐（align="center" 等）
 	grid      *mdGrid  // HTML 表格：格子里是任意的块
@@ -208,7 +211,8 @@ func (m mdConv) block(c ast.Node) []mdBlock {
 		}
 		out = append(out, mdBlock{kind: mdCode, code: strings.TrimSpace(code)})
 	case *ast.Blockquote:
-		out = append(out, mdBlock{kind: mdQuote, blocks: m.blocks(c)})
+		alert, title, inline, blocks := extractQuoteAlert(m.blocks(c))
+		out = append(out, mdBlock{kind: mdQuote, alert: alert, alertTitle: title, alertInline: inline, blocks: blocks})
 	case *ast.List:
 		b := mdBlock{kind: mdList, ordered: c.IsOrdered(), start: c.Start}
 		for it := c.FirstChild(); it != nil; it = it.NextSibling() {
@@ -243,6 +247,41 @@ func (m mdConv) block(c ast.Node) []mdBlock {
 		out = append(out, m.blocks(c)...)
 	}
 	return out
+}
+
+// extractQuoteAlert 识别引用块首行的 GitHub Callout 标记（[!NOTE] 等），拆出提示类型、标题与剩余内容块。
+func extractQuoteAlert(blocks []mdBlock) (alert mdLiveAlert, title string, inline bool, rest []mdBlock) {
+	if len(blocks) == 0 || blocks[0].kind != mdPara || len(blocks[0].inlines) == 0 {
+		return alertNone, "", false, blocks
+	}
+	first := blocks[0].inlines[0]
+	if first.style != 0 || first.url != "" || first.img != nil {
+		return alertNone, "", false, blocks
+	}
+	head, tail, hasNL := strings.Cut(first.text, "\n")
+	if !hasNL && len(blocks[0].inlines) > 1 {
+		return alertNone, "", false, blocks
+	}
+	head = strings.TrimSpace(head)
+	m := reLiveAlert.FindStringSubmatch(head)
+	if m == nil {
+		return alertNone, "", false, blocks
+	}
+	alert = parseAlertKind(m[1])
+	out := make([]mdBlock, len(blocks))
+	copy(out, blocks)
+	if hasNL {
+		var ins []mdInline
+		if tail != "" {
+			ins = append(ins, mdInline{text: tail})
+		}
+		ins = append(ins, out[0].inlines[1:]...)
+		if len(ins) > 0 {
+			out[0].inlines = ins
+			return alert, head, true, out
+		}
+	}
+	return alert, head, false, out[1:]
 }
 
 func mdLines(lines *text.Segments, src []byte) string {
@@ -442,6 +481,22 @@ func (r mdView) block(c *ui.Context, b mdBlock) {
 	case mdCode:
 		r.codeBlock(c, b)
 	case mdQuote:
+		if b.alert != alertNone {
+			ac := alertColor(t, b.alert)
+			ui.Row(c).AlignItems(ui.Stretch).Radius(rRow).Background(soft(t, ac)).Clip().Children(func() {
+				ui.Box(c).Width(r.em(4)).Shrink(0).Background(ac)
+				ui.Column(c).Grow(1).Shrink(1).Padding(r.gapEm(8), r.gapEm(12), r.gapEm(8), r.gapEm(12)).TextColor(t.Text).Children(func() {
+					r.inline(c, []mdInline{{text: b.alertTitle}}).FontSize(r.body()).FontWeight(fwBold).LineHeight(r.lead()).TextColor(ac)
+					if len(b.blocks) > 0 {
+						if !b.alertInline {
+							ui.Box(c).Height(r.gapEm(16)).Shrink(0)
+						}
+						r.page(c, b.blocks)
+					}
+				})
+			})
+			return
+		}
 		// 左边一条 .25em 的竖线，内容隔 1em、用次要色
 		ui.Row(c).AlignItems(ui.Stretch).Gap(r.gapEm(16)).Children(func() {
 			ui.Box(c).Width(r.em(4)).Shrink(0).Background(colors(t).line)

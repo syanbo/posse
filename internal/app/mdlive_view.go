@@ -22,38 +22,100 @@ type mdLiveMetrics struct {
 	smallSize float32
 	codePadX  float32
 	codePadY  float32
-	hangMin   float32
+	listColW  float32
 }
+
+const mdMinPadX float32 = 24
 
 func newMDLiveMetrics(size float32) mdLiveMetrics {
-	return mdLiveMetrics{
+	small, _, _, _ := typeScale(size)
+	m := mdLiveMetrics{
 		size:      size,
 		monoSize:  size * 0.85,
-		smallSize: size * 0.875,
-		codePadX:  16 * size / 16,
-		codePadY:  12 * size / 16,
-		hangMin:   max(size*2.8, 36),
+		smallSize: small,
 	}
+	m.codePadX = m.gapEm(16)
+	m.codePadY = m.gapEm(16)
+	m.listColW = m.gapEm(32)
+	return m
 }
 
-func (m mdLiveMetrics) em(px float32) float32 { return px * m.size / 16 }
+func (m mdLiveMetrics) em(px float32) float32    { return px * m.size / 16 }
+func (m mdLiveMetrics) gapEm(px float32) float32 { return float32(math.Round(float64(m.em(px)))) }
 
 func (m mdLiveMetrics) headingSize(level int) float32 {
 	scales := [6]float32{2, 1.5, 1.25, 1, 0.875, 0.85}
 	return m.size * scales[min(max(level-1, 0), 5)]
 }
 
+// mdLiveBlockGap 对齐 mdView.page 的块间距规则：标题上与分割线上下 24em，其余 16em。
+func mdLiveBlockGap(mt mdLiveMetrics, prev, next mdLiveKind) float32 {
+	if next == liveLineHeading || next == liveLineRule || prev == liveLineRule {
+		return mt.gapEm(24)
+	}
+	return mt.gapEm(16)
+}
+
+// liveTopGap 计算紧邻前一个非空块（无空行分隔）时，当前块起始行应补足的上方块间距。
+func liveTopGap(doc *mdLiveDoc, li int, mt mdLiveMetrics) float32 {
+	if li <= 0 || li >= len(doc.info) {
+		return 0
+	}
+	prev := doc.info[li-1]
+	if prev.kind == liveLineNormal && prev.blank {
+		return 0
+	}
+	cur := doc.info[li]
+	switch cur.kind {
+	case liveLineHeading, liveLineRule, liveLineFenceOpen, liveLineImage:
+		return mdLiveBlockGap(mt, prev.kind, cur.kind)
+	case liveLineTable:
+		if prev.kind != liveLineTable || prev.tableIdx != cur.tableIdx {
+			return mdLiveBlockGap(mt, prev.kind, cur.kind)
+		}
+	case liveLineQuote:
+		if prev.kind != liveLineQuote || prev.quoteAlert != cur.quoteAlert {
+			return mdLiveBlockGap(mt, prev.kind, cur.kind)
+		}
+	case liveLineList:
+		if prev.kind != liveLineList || (prev.listDepth == cur.listDepth && prev.listOrdered != cur.listOrdered) {
+			return mdLiveBlockGap(mt, prev.kind, cur.kind)
+		}
+	case liveLineNormal:
+		if !cur.blank && prev.kind != liveLineNormal {
+			return mdLiveBlockGap(mt, prev.kind, cur.kind)
+		}
+	}
+	return 0
+}
+
+// mdLiveFMLayout 缓存 Frontmatter 折叠态逐行排版结果，与 mdView 的属性列表保持一致。
+type mdLiveFMLayout struct {
+	keyW   float32
+	colGap float32
+	rows   []mdLiveFMRow
+	totalH float32
+}
+
+type mdLiveFMRow struct {
+	indent float32
+	y      float32
+	key    *ui.TextLayout
+	val    *ui.TextLayout
+}
+
 // mdLiveTableLayout 缓存表格折叠态的列宽与逐格排版，用于计算折叠高度并在 DrawOver 绘制。
 type mdLiveTableLayout struct {
-	cols     int
-	colW     []float32
-	rowH     []float32
-	cells    [][]*ui.TextLayout
-	totalW   float32
-	totalH   float32
-	padX     float32
-	padY     float32
-	outerPad float32
+	cols       int
+	colW       []float32
+	rowH       []float32
+	cells      [][]*ui.TextLayout
+	totalW     float32
+	totalH     float32
+	padX       float32
+	padY       float32
+	wide       bool
+	scrollBarH float32
 }
 
 type mdLiveFoldKind uint8
@@ -67,19 +129,23 @@ const (
 )
 
 type mdLiveFoldDraw struct {
-	kind    mdLiveFoldKind
-	first   int
-	last    int
-	height  float32
-	table   *mdLiveTableLayout
-	tableBk *mdBlock
-	diag    *diagram.Diagram
-	img     mdImgEntry
-	imgAlt  string
+	kind     mdLiveFoldKind
+	first    int
+	last     int
+	height   float32
+	topGap   float32
+	fm       *mdLiveFMLayout
+	table    *mdLiveTableLayout
+	tableBk  *mdBlock
+	tableIdx int
+	diag     *diagram.Diagram
+	img      mdImgEntry
+	imgAlt   string
 }
 
 type mdLiveCardDraw struct {
 	first, last int
+	topGap      float32
 	alert       mdLiveAlert
 	isCode      bool
 	isTable     bool
@@ -110,7 +176,7 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 	imgs := a.docImages(d, wsPath)
 	edTheme := editor.DefaultTheme(t)
 
-	// 依据外层容器宽度居中版心（最大 820 按字号缩放），左右至少留出 hangMin 给标题 # 悬挂。
+	// 依据外层容器宽度居中版心（最大 820 按字号缩放），最小左右留白与预览模式同为 24。
 	wrap := ui.Box(c).Grow(1)
 	boxW := wrap.Bounds().W
 	if boxW > 0 {
@@ -119,13 +185,16 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 		boxW = lv.boxW
 	}
 	maxBody := 820 * mt.size / defaultEditorFontSize
-	padX := mt.hangMin
+	padX := mdMinPadX
 	if boxW > 0 {
-		padX = max(float32(math.Floor(float64((boxW-maxBody)/2))), mt.hangMin)
+		padX = max(float32(math.Floor(float64((boxW-maxBody)/2))), mdMinPadX)
 	}
 	contentW := max(min(boxW-2*padX, maxBody), 240)
 	if boxW <= 0 {
 		contentW = maxBody
+	}
+	clampHang := func(w float32) float32 {
+		return min(w, max(padX-4, 0))
 	}
 
 	// 先构建 TextAreaBufferBase，拿到本帧焦点与选区，再叠加 TextRanges / TextGaps / TextBlocks。
@@ -240,12 +309,38 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 			cards  []mdLiveCardDraw
 		)
 
-		// 1. YAML Frontmatter
+		// 0. 块间空行折叠：未聚焦时把连续空行折成与预览一致的块间距（16em / 24em），文首文末空行折为 0；
+		// 光标落入或查找命中时立即取消折叠，恢复正常可编辑空行。
+		for li := 0; li < len(doc.lines); {
+			if doc.info[li].kind != liveLineNormal || !doc.info[li].blank {
+				li++
+				continue
+			}
+			b0 := li
+			for li+1 < len(doc.lines) && doc.info[li+1].kind == liveLineNormal && doc.info[li+1].blank {
+				li++
+			}
+			b1 := li
+			li++
+			if b0 == 0 && b1 == len(doc.lines)-1 {
+				continue
+			}
+			if blockActive(b0, b1) {
+				continue
+			}
+			h := float32(0)
+			if b0 > 0 && b1 < len(doc.lines)-1 {
+				h = mdLiveBlockGap(mt, doc.info[b0-1].kind, doc.info[b1+1].kind)
+			}
+			blocks = append(blocks, ui.TextBlock{First: b0, Last: b1, Height: h})
+		}
+
+		// 1. YAML Frontmatter（折叠态对齐预览的无框属性列表；聚焦时展开为源码编辑卡）
 		if doc.fmEndLine >= 0 {
 			if !blockActive(0, doc.fmEndLine) {
-				fmH := measureFrontmatterHeight(doc.fmFields, mt)
-				blocks = append(blocks, ui.TextBlock{First: 0, Last: doc.fmEndLine, Height: fmH})
-				folds = append(folds, mdLiveFoldDraw{kind: foldFrontmatter, first: 0, last: doc.fmEndLine, height: fmH})
+				fm := layoutLiveFrontmatter(doc.fmFields, contentW, mt)
+				blocks = append(blocks, ui.TextBlock{First: 0, Last: doc.fmEndLine, Height: fm.totalH})
+				folds = append(folds, mdLiveFoldDraw{kind: foldFrontmatter, first: 0, last: doc.fmEndLine, height: fm.totalH, fm: fm})
 			} else {
 				cards = append(cards, mdLiveCardDraw{first: 0, last: doc.fmEndLine, isFront: true})
 				for li := 0; li <= doc.fmEndLine; li++ {
@@ -262,7 +357,7 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 						g.Before = mt.codePadY
 					}
 					if li == doc.fmEndLine {
-						g.After = mt.codePadY + mt.em(8)
+						g.After = mt.codePadY
 					}
 					gaps = append(gaps, g)
 				}
@@ -273,56 +368,59 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 		for fi := range doc.fences {
 			fc := &doc.fences[fi]
 			active := blockActive(fc.startLine, fc.endLine)
+			topGap := liveTopGap(doc, fc.startLine, mt)
 			if fc.isMermaid {
 				diag := diagramOf(c, fc.code)
 				if !active && diag != nil && diag.Err == "" {
 					dw, dh := diag.Size()
-					pad := mt.em(16)
-					availW := max(contentW-2*pad, 120)
+					const padTop, padX, padBottom float32 = 8, 12, 12
+					availW := max(contentW-2*padX, 120)
 					scale := float32(1)
 					if dw > availW && dw > 0 {
 						scale = availW / dw
 					}
-					totalH := float32(math.Ceil(float64(dh*scale))) + 2*pad + mt.em(8)
+					totalH := topGap + float32(math.Ceil(float64(dh*scale))) + padTop + padBottom
 					blocks = append(blocks, ui.TextBlock{First: fc.startLine, Last: fc.endLine, Height: totalH})
-					folds = append(folds, mdLiveFoldDraw{kind: foldMermaid, first: fc.startLine, last: fc.endLine, height: totalH, diag: diag})
+					folds = append(folds, mdLiveFoldDraw{kind: foldMermaid, first: fc.startLine, last: fc.endLine, height: totalH, topGap: topGap, diag: diag})
 					continue
 				}
 				errMsg := ""
 				if diag != nil && diag.Err != "" {
 					errMsg = m.MarkdownDiagramFailed(errtext.Message(diag.Err))
 				}
-				cards = append(cards, mdLiveCardDraw{first: fc.startLine, last: fc.endLine, isCode: true, errMsg: errMsg})
-				appendCodeFenceStyle(doc, fc, true, errMsg != "", mt, t, p, edTheme, &ranges, &gaps, &blocks)
+				cards = append(cards, mdLiveCardDraw{first: fc.startLine, last: fc.endLine, topGap: topGap, isCode: true, errMsg: errMsg})
+				appendCodeFenceStyle(doc, fc, true, errMsg != "", topGap, mt, t, p, edTheme, &ranges, &gaps, &blocks)
 				continue
 			}
-			cards = append(cards, mdLiveCardDraw{first: fc.startLine, last: fc.endLine, isCode: true})
-			appendCodeFenceStyle(doc, fc, active, false, mt, t, p, edTheme, &ranges, &gaps, &blocks)
+			cards = append(cards, mdLiveCardDraw{first: fc.startLine, last: fc.endLine, topGap: topGap, isCode: true})
+			appendCodeFenceStyle(doc, fc, active, false, topGap, mt, t, p, edTheme, &ranges, &gaps, &blocks)
 		}
 
-		// 3. GFM 表格（非焦点折叠为圆角对齐表；焦点时同卡片切等宽源码，| 淡色、表头加粗）
+		// 3. GFM 表格（非焦点折叠为与预览一致的直角对齐表；焦点时同卡片切等宽源码，| 淡色、表头加粗）
 		textGen := ui.TextGeneration()
 		for ti := range doc.tables {
 			tbl := &doc.tables[ti]
+			topGap := liveTopGap(doc, tbl.startLine, mt)
 			if !blockActive(tbl.startLine, tbl.endLine) {
 				if tbl.cached == nil || tbl.cacheW != contentW || tbl.cacheSize != mt.size || tbl.cacheDark != t.Dark || tbl.cacheGen != textGen {
 					tbl.cached = layoutLiveTable(t, &tbl.block, contentW, mt)
 					tbl.cacheW, tbl.cacheSize, tbl.cacheDark, tbl.cacheGen = contentW, mt.size, t.Dark, textGen
 				}
 				tl := tbl.cached
-				blocks = append(blocks, ui.TextBlock{First: tbl.startLine, Last: tbl.endLine, Height: tl.totalH})
-				folds = append(folds, mdLiveFoldDraw{kind: foldTable, first: tbl.startLine, last: tbl.endLine, height: tl.totalH, table: tl, tableBk: &tbl.block})
+				totalH := topGap + tl.totalH
+				blocks = append(blocks, ui.TextBlock{First: tbl.startLine, Last: tbl.endLine, Height: totalH})
+				folds = append(folds, mdLiveFoldDraw{kind: foldTable, first: tbl.startLine, last: tbl.endLine, height: totalH, topGap: topGap, table: tl, tableBk: &tbl.block, tableIdx: ti})
 				continue
 			}
-			cards = append(cards, mdLiveCardDraw{first: tbl.startLine, last: tbl.endLine, isTable: true})
+			cards = append(cards, mdLiveCardDraw{first: tbl.startLine, last: tbl.endLine, topGap: topGap, isTable: true})
 			for li := tbl.startLine; li <= tbl.endLine; li++ {
 				l := doc.lines[li]
 				g := ui.TextGap{Line: li, Left: mt.codePadX, Right: mt.codePadX, LineHeight: 1.45}
 				if li == tbl.startLine {
-					g.Before = mt.codePadY
+					g.Before = topGap + mt.codePadY
 				}
 				if li == tbl.endLine {
-					g.After = mt.codePadY + mt.em(8)
+					g.After = mt.codePadY
 				}
 				gaps = append(gaps, g)
 				if l.runeEnd <= l.runeStart {
@@ -352,12 +450,16 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 		// 4. 独立图片行
 		for ii := range doc.images {
 			im := doc.images[ii]
+			topGap := liveTopGap(doc, im.line, mt)
 			entry := imgs.get(c, im.img.src)
 			if !lineActive(im.line) && (entry.src != nil || !entry.done) {
-				ih := liveImageHeight(entry, contentW, mt)
+				ih := topGap + liveImageHeight(entry, contentW, mt)
 				blocks = append(blocks, ui.TextBlock{First: im.line, Last: im.line, Height: ih})
-				folds = append(folds, mdLiveFoldDraw{kind: foldImage, first: im.line, last: im.line, height: ih, img: entry, imgAlt: im.img.alt})
+				folds = append(folds, mdLiveFoldDraw{kind: foldImage, first: im.line, last: im.line, height: ih, topGap: topGap, img: entry, imgAlt: im.img.alt})
 				continue
+			}
+			if topGap > 0 {
+				gaps = append(gaps, ui.TextGap{Line: im.line, Before: topGap})
 			}
 			l := doc.lines[im.line]
 			if l.runeEnd > l.runeStart {
@@ -366,30 +468,38 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 		}
 
 		// 5. 逐行处理标题、分割线、引用/Callout、列表/任务列表与行内语法
+		quoteStep := mt.em(4) + mt.gapEm(16)
 		for li := range doc.lines {
 			info := doc.info[li]
 			l := doc.lines[li]
 			switch info.kind {
 			case liveLineFrontmatter, liveLineFenceOpen, liveLineFenceBody, liveLineFenceClose, liveLineTable, liveLineImage:
 				continue
+			case liveLineNormal:
+				if !info.blank {
+					if topGap := liveTopGap(doc, li, mt); topGap > 0 {
+						gaps = append(gaps, ui.TextGap{Line: li, Before: topGap})
+					}
+				}
 			case liveLineRule:
+				topGap := liveTopGap(doc, li, mt)
 				if !lineActive(li) {
-					h := mt.em(24)
+					h := topGap + mt.em(4)
 					blocks = append(blocks, ui.TextBlock{First: li, Last: li, Height: h})
-					folds = append(folds, mdLiveFoldDraw{kind: foldRule, first: li, last: li, height: h})
+					folds = append(folds, mdLiveFoldDraw{kind: foldRule, first: li, last: li, height: h, topGap: topGap})
 				} else if l.runeEnd > l.runeStart {
 					ranges = append(ranges, ui.TextRange{Start: l.runeStart, End: l.runeEnd, Color: p.faint})
-					gaps = append(gaps, ui.TextGap{Line: li, Before: mt.em(8), After: mt.em(8)})
+					if topGap > 0 {
+						gaps = append(gaps, ui.TextGap{Line: li, Before: topGap})
+					}
 				}
 				continue
 			case liveLineHeading:
 				hSize := mt.headingSize(info.headingLevel)
-				g := ui.TextGap{Line: li, Before: mt.em(16), After: mt.em(6), LineHeight: 1.25}
-				if li == 0 || (doc.fmEndLine >= 0 && li == doc.fmEndLine+1) {
-					g.Before = mt.em(4)
-				}
+				// TextArea 的 LineHeight 基于正文基础字号计算，按标题倍率换算以对齐预览里 hSize * 1.25 的行高。
+				g := ui.TextGap{Line: li, Before: liveTopGap(doc, li, mt), LineHeight: 1.25 * hSize / mt.size}
 				if info.headingLevel <= 2 {
-					g.After = mt.em(12)
+					g.After = float32(math.Round(float64(hSize*0.3))) + hairline
 				}
 				if l.runeEnd > l.runeStart {
 					r := ui.TextRange{Start: l.runeStart, End: l.runeEnd, Size: hSize, Weight: fwBold}
@@ -403,23 +513,26 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 					if !lineActive(li) {
 						ranges = append(ranges, ui.TextRange{Start: l.runeStart, End: pEnd, Hidden: true})
 					} else {
-						// Writer 风格：# 向左悬挂在版心左侧留白，标题正文零横向跳动
+						// Writer 风格：# 仅首行向左悬挂在版心左侧留白，折行正文保持左对齐且窄窗不越界
 						ranges = append(ranges, ui.TextRange{Start: l.runeStart, End: pEnd, Color: p.faint, Weight: fwBody, Size: hSize})
-						g.Hang, _ = c.MeasureText(0, ui.Span{Text: info.prefixText, Size: hSize, Weight: fwBody})
+						hang, _ := c.MeasureText(0, ui.Span{Text: info.prefixText, Size: hSize, Weight: fwBody})
+						g.FirstLineHang = clampHang(hang)
 					}
 				}
 				gaps = append(gaps, g)
 			case liveLineQuote:
-				left := float32(info.quoteDepth) * mt.em(16)
+				topGap := liveTopGap(doc, li, mt)
+				var g ui.TextGap
 				if info.quoteAlert != alertNone {
-					left += mt.em(8)
-				}
-				g := ui.TextGap{Line: li, Left: left, Right: mt.em(8)}
-				if li == 0 || doc.info[li-1].kind != liveLineQuote {
-					g.Before = mt.em(6)
-				}
-				if li+1 >= len(doc.lines) || doc.info[li+1].kind != liveLineQuote {
-					g.After = mt.em(6)
+					g = ui.TextGap{Line: li, Left: mt.em(4) + mt.gapEm(12), Right: mt.gapEm(12)}
+					if li == 0 || doc.info[li-1].kind != liveLineQuote || doc.info[li-1].quoteAlert != info.quoteAlert {
+						g.Before = topGap + mt.gapEm(8)
+					}
+					if li+1 >= len(doc.lines) || doc.info[li+1].kind != liveLineQuote || doc.info[li+1].quoteAlert != info.quoteAlert {
+						g.After = mt.gapEm(8)
+					}
+				} else {
+					g = ui.TextGap{Line: li, Left: float32(info.quoteDepth) * quoteStep, Before: topGap}
 				}
 				if l.runeEnd > l.runeStart {
 					col := t.TextMuted
@@ -439,41 +552,51 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 						ranges = append(ranges, ui.TextRange{Start: l.runeStart, End: pEnd, Hidden: true})
 					} else {
 						ranges = append(ranges, ui.TextRange{Start: l.runeStart, End: pEnd, Color: p.faint})
-						g.Hang, _ = c.MeasureText(0, ui.Span{Text: info.prefixText, Size: mt.size})
+						hang, _ := c.MeasureText(0, ui.Span{Text: info.prefixText, Size: mt.size})
+						g.FirstLineHang = clampHang(hang)
 					}
 				}
 				gaps = append(gaps, g)
 			case liveLineList:
-				indentPx := float32(info.listDepth) * mt.em(20)
-				gaps = append(gaps, ui.TextGap{Line: li, Left: indentPx, Before: mt.em(2), After: mt.em(2)})
+				indentPx := float32(info.listDepth) * mt.listColW
+				before := liveTopGap(doc, li, mt)
+				if before == 0 && li > 0 && doc.info[li-1].kind == liveLineList {
+					// 嵌套子列表紧接父项（与 mdView.item 对齐），同级或返回外层隔 4em。
+					if doc.info[li-1].listDepth >= info.listDepth {
+						before = mt.gapEm(4)
+					}
+				}
+				g := ui.TextGap{Line: li, Left: indentPx, Before: before}
 				mStart := l.runeStart
 				mEnd := min(l.runeStart+info.listMarker, l.runeEnd)
 				if info.taskCheck != 0 {
-					// 只要光标没有直接落进 "- [ ] " 标记内部（且不在鼠标按下瞬间），就展示可点击的圆角复选框
+					// 只要光标没有直接落进 "- [ ] " 标记内部（且不在鼠标按下瞬间），就展示可点击的圆角复选框；
+					// Left 退到正文起点、FirstLineHang 向左挂出标记栏，确保多行折行与预览一致悬挂对齐。
 					caretInMarker := focused && !el.Pressed() && selStart >= mStart && selStart < mEnd && selEnd <= mEnd
 					if !caretInMarker && mEnd > mStart {
+						g.Left = indentPx + mt.listColW
+						g.FirstLineHang = mt.listColW
 						ranges = append(ranges, ui.TextRange{
 							Start:         mStart,
 							End:           mStart + 1,
-							ObjectWidth:   mt.em(22),
+							ObjectWidth:   mt.listColW,
 							ObjectHeight:  mt.size * 0.85,
 							ObjectDescent: mt.size * 0.15,
 						})
 						if mEnd > mStart+1 {
 							ranges = append(ranges, ui.TextRange{Start: mStart + 1, End: mEnd, Hidden: true})
 						}
-						if info.taskCheck == 2 && l.runeEnd > mEnd {
-							ranges = append(ranges, ui.TextRange{Start: mEnd, End: l.runeEnd, Color: t.TextMuted})
-						}
 					} else if mEnd > mStart {
 						ranges = append(ranges, ui.TextRange{Start: mStart, End: mEnd, Color: p.faint, Font: monoFont, Size: mt.monoSize})
 					}
 				} else if !info.listOrdered {
 					if !lineActive(li) && mEnd > mStart {
+						g.Left = indentPx + mt.listColW
+						g.FirstLineHang = mt.listColW
 						ranges = append(ranges, ui.TextRange{
 							Start:         mStart,
 							End:           mStart + 1,
-							ObjectWidth:   mt.em(18),
+							ObjectWidth:   mt.listColW,
 							ObjectHeight:  mt.size * 0.8,
 							ObjectDescent: mt.size * 0.1,
 						})
@@ -484,13 +607,29 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 						ranges = append(ranges, ui.TextRange{Start: mStart, End: mEnd, Color: p.faint})
 					}
 				} else if mEnd > mStart {
-					// 有序列表保留数字序号并次要化着色
-					numStart := min(l.runeStart+info.listIndent, mEnd)
-					if numStart > mStart {
-						ranges = append(ranges, ui.TextRange{Start: mStart, End: numStart, Hidden: true})
+					if !lineActive(li) {
+						colW := orderedListColWidth(doc, li, mt)
+						g.Left = indentPx + colW
+						g.FirstLineHang = colW
+						ranges = append(ranges, ui.TextRange{
+							Start:         mStart,
+							End:           mStart + 1,
+							ObjectWidth:   colW,
+							ObjectHeight:  mt.size * 0.85,
+							ObjectDescent: mt.size * 0.15,
+						})
+						if mEnd > mStart+1 {
+							ranges = append(ranges, ui.TextRange{Start: mStart + 1, End: mEnd, Hidden: true})
+						}
+					} else {
+						numStart := min(l.runeStart+info.listIndent, mEnd)
+						if numStart > mStart {
+							ranges = append(ranges, ui.TextRange{Start: mStart, End: numStart, Hidden: true})
+						}
+						ranges = append(ranges, ui.TextRange{Start: numStart, End: mEnd, Color: t.TextMuted})
 					}
-					ranges = append(ranges, ui.TextRange{Start: numStart, End: mEnd, Color: t.TextMuted})
 				}
+				gaps = append(gaps, g)
 			}
 
 			// 行内语法（Span 级精准展开，未命中的同行为渲染态）
@@ -514,7 +653,11 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 					r := ui.TextRange{Start: in.openEnd, End: in.closeStart}
 					switch in.kind {
 					case inlineCode:
-						r.Font, r.Size, r.Background, r.Radius = monoFont, mt.monoSize, codeBackground(t), rRow
+						codeSize := mt.monoSize
+						if info.kind == liveLineHeading {
+							codeSize = mt.headingSize(info.headingLevel) * 0.85
+						}
+						r.Font, r.Size, r.Background, r.Radius = monoFont, codeSize, codeBackground(t), rRow
 					case inlineBoldItalic:
 						r.Weight, r.Italic = fwBold, true
 					case inlineBold:
@@ -554,6 +697,34 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 		if cmdClick {
 			a.handleLiveLinkClick(m, w, d, doc, lv, cmdClickCX, el)
 		}
+
+		// 宽表格横向滚动（触控板水平滑动或 Shift+滚轮），其余输入放行给 TextArea 自身处理。
+		el.HandleInput(func(ev ui.InputEvent) bool {
+			if ev.Kind != ui.InputScroll || len(lv.wideTables) == 0 {
+				return false
+			}
+			dx := ev.DX
+			if dx == 0 && ev.Mods&ui.Shift != 0 {
+				dx = ev.DY
+			}
+			if dx == 0 {
+				return false
+			}
+			ox, oy, _ := lv.lines.ContentOrigin()
+			cx := ev.X - ox
+			cy := ev.Y - oy + lv.lines.Scroll()
+			for _, hit := range lv.wideTables {
+				r := hit.rect
+				if cx >= r.X && cx <= r.X+r.W && cy >= r.Y && cy <= r.Y+r.H && hit.tableIdx >= 0 && hit.tableIdx < len(doc.tables) {
+					tbl := &doc.tables[hit.tableIdx]
+					next := min(max(tbl.scrollX+dx, 0), hit.maxX)
+					changed := next != tbl.scrollX
+					tbl.scrollX = next
+					return changed || math.Abs(float64(ev.DX)) > math.Abs(float64(ev.DY))
+				}
+			}
+			return false
+		})
 
 		// 智能回车（列表续行）与 Tab 缩进（基于回调当下最新文本，走 TextKey.Replace 支持 ⌘Z 撤销）
 		el.OnTextKey(func(k ui.TextKey) bool {
@@ -601,6 +772,7 @@ func appendCodeFenceStyle(
 	doc *mdLiveDoc,
 	fc *mdLiveFence,
 	active, showErrPad bool,
+	topGap float32,
 	mt mdLiveMetrics,
 	t *ui.Theme,
 	p palette,
@@ -619,7 +791,7 @@ func appendCodeFenceStyle(
 		topPad += mt.smallSize*1.5 + mt.em(4)
 	}
 	if !active {
-		*blocks = append(*blocks, ui.TextBlock{First: fc.startLine, Last: fc.startLine, Height: topPad})
+		*blocks = append(*blocks, ui.TextBlock{First: fc.startLine, Last: fc.startLine, Height: topGap + topPad})
 		if hasClose {
 			*blocks = append(*blocks, ui.TextBlock{First: fc.endLine, Last: fc.endLine, Height: mt.codePadY})
 		}
@@ -635,7 +807,7 @@ func appendCodeFenceStyle(
 				}
 			}
 		}
-		openGap := ui.TextGap{Line: fc.startLine, Before: topPad - mt.em(4), Left: mt.codePadX, Right: mt.codePadX, LineHeight: 1.45}
+		openGap := ui.TextGap{Line: fc.startLine, Before: topGap + max(topPad-mt.em(4), 0), Left: mt.codePadX, Right: mt.codePadX, LineHeight: 1.45 * 0.85}
 		if !hasClose && bodyEnd == fc.startLine {
 			openGap.After = mt.codePadY
 		}
@@ -645,12 +817,13 @@ func appendCodeFenceStyle(
 			if closeLine.runeEnd > closeLine.runeStart {
 				*ranges = append(*ranges, ui.TextRange{Start: closeLine.runeStart, End: closeLine.runeEnd, Font: monoFont, Size: mt.monoSize, Color: p.faint})
 			}
-			*gaps = append(*gaps, ui.TextGap{Line: fc.endLine, After: mt.codePadY, Left: mt.codePadX, Right: mt.codePadX, LineHeight: 1.45})
+			*gaps = append(*gaps, ui.TextGap{Line: fc.endLine, After: mt.codePadY, Left: mt.codePadX, Right: mt.codePadX, LineHeight: 1.45 * 0.85})
 		}
 	}
 	for li := fc.startLine + 1; li <= bodyEnd; li++ {
 		l := doc.lines[li]
-		g := ui.TextGap{Line: li, Left: mt.codePadX, Right: mt.codePadX, LineHeight: 1.45}
+		// TextArea 的 LineHeight 基于正文基础字号计算，乘以 0.85 对齐预览里 monoSize * 1.45 的实际行高。
+		g := ui.TextGap{Line: li, Left: mt.codePadX, Right: mt.codePadX, LineHeight: 1.45 * 0.85}
 		if !hasClose && li == bodyEnd {
 			g.After = mt.codePadY
 		}
@@ -667,6 +840,24 @@ func appendCodeFenceStyle(
 			}
 		}
 	}
+}
+
+// orderedListColWidth 按同层连续有序列表中最长序号计算标记栏宽度，与 mdView.list 一致。
+func orderedListColWidth(doc *mdLiveDoc, li int, mt mdLiveMetrics) float32 {
+	depth := doc.info[li].listDepth
+	start := li
+	for start > 0 && doc.info[start-1].kind == liveLineList && doc.info[start-1].listOrdered && doc.info[start-1].listDepth == depth {
+		start--
+	}
+	end := li
+	for end+1 < len(doc.info) && doc.info[end+1].kind == liveLineList && doc.info[end+1].listOrdered && doc.info[end+1].listDepth == depth {
+		end++
+	}
+	maxLen := 0
+	for i := start; i <= end; i++ {
+		maxLen = max(maxLen, len(doc.info[i].listOrdText))
+	}
+	return max(mt.listColW, float32(math.Ceil(float64(float32(maxLen)*mt.size*0.6)))+mt.gapEm(6))
 }
 
 func (lv *mdLiveView) updateFindHits(buf *ui.TextBuffer, query string) {
@@ -797,11 +988,8 @@ func drawLiveBackgrounds(painter *ui.Painter, rect ui.Rect, doc *mdLiveDoc, lv *
 		if card.last < first || card.first > last {
 			continue
 		}
-		y0 := baseY + lv.lines.Top(card.first)
+		y0 := baseY + lv.lines.Top(card.first) + card.topGap
 		y1 := baseY + lv.lines.Top(card.last+1)
-		if card.isFront || card.isTable {
-			y1 -= mt.em(8)
-		}
 		if y1 > y0 {
 			box := ui.Rect{X: baseX, Y: y0, W: cw, H: y1 - y0}
 			painter.Fill(box, codeBackground(t), rRow)
@@ -810,22 +998,24 @@ func drawLiveBackgrounds(painter *ui.Painter, rect ui.Rect, doc *mdLiveDoc, lv *
 			}
 			if card.errMsg != "" {
 				tl := ui.ShapeText(card.errMsg, ui.Font{Size: mt.smallSize}, max(cw-2*mt.codePadX, 80))
-				painter.TextLayout(tl, baseX+mt.codePadX, y0+mt.em(6), t.Danger)
+				painter.TextLayout(tl, baseX+mt.codePadX, y0+mt.codePadY, t.Danger)
 			}
 		}
 	}
 
-	// 2. H1/H2 底部细线与引用块左竖条 / Callout 淡底
+	// 2. H1/H2 底部细线（位置与 mdView.headingBlock 的 round(size*0.3) 保持一致）
 	for li := first; li <= last && li < len(doc.info); li++ {
 		info := doc.info[li]
 		if info.kind == liveLineHeading && info.headingLevel <= 2 {
 			pr := lv.lines.ParaRect(li)
-			ly := baseY + pr.Y + pr.H + mt.em(6)
+			ly := baseY + pr.Y + pr.H + float32(math.Round(float64(mt.headingSize(info.headingLevel)*0.3)))
 			painter.Line(baseX, ly, baseX+cw, ly, hairline, p.line)
 		}
 	}
 
-	// 连续引用块合并绘制竖条和 Callout 淡底（向前找到完整块起点，避免滚动到中途出现假圆角）
+	// 3. 连续引用块合并绘制竖条和 Callout 淡底（向前找到完整块起点，避免滚动到中途出现假圆角）
+	quoteStep := mt.em(4) + mt.gapEm(16)
+	barW := mt.em(4)
 	for li := first; li <= last && li < len(doc.info); {
 		if doc.info[li].kind != liveLineQuote {
 			li++
@@ -840,22 +1030,32 @@ func drawLiveBackgrounds(painter *ui.Painter, rect ui.Rect, doc *mdLiveDoc, lv *
 		for end+1 < len(doc.info) && doc.info[end+1].kind == liveLineQuote && doc.info[end+1].quoteAlert == alert {
 			end++
 		}
-		y0 := baseY + lv.lines.Top(start) + mt.em(2)
-		y1 := baseY + lv.lines.Top(end+1) - mt.em(2)
-		if y1 > y0 {
-			barW := mt.em(3)
-			if alert != alertNone {
+		if alert != alertNone {
+			y0 := baseY + lv.lines.Top(start) + liveTopGap(doc, start, mt)
+			y1 := baseY + lv.lines.Top(end+1)
+			if y1 > y0 {
 				ac := alertColor(t, alert)
 				cardRect := ui.Rect{X: baseX, Y: y0, W: cw, H: y1 - y0}
-				painter.Fill(cardRect, soft(t, ac), rRow)
-				painter.Fill(ui.Rect{X: baseX, Y: y0, W: barW, H: y1 - y0}, ac, full(barW))
-			} else {
-				for q := max(start, first); q <= min(end, last); q++ {
-					qy0 := baseY + lv.lines.Top(q)
-					qy1 := baseY + lv.lines.Top(q+1)
+				painter.Clip(cardRect, rRow, func() {
+					painter.Fill(cardRect, soft(t, ac), 0)
+					painter.Fill(ui.Rect{X: baseX, Y: y0, W: barW, H: y1 - y0}, ac, 0)
+				})
+			}
+		} else {
+			for q := max(start, first); q <= min(end, last); q++ {
+				qy0 := baseY + lv.lines.Top(q)
+				if q == start {
+					qy0 = baseY + lv.lines.ParaRect(q).Y
+				}
+				qy1 := baseY + lv.lines.Top(q+1)
+				if q == end {
+					pr := lv.lines.ParaRect(q)
+					qy1 = baseY + pr.Y + pr.H
+				}
+				if qy1 > qy0 {
 					for d := range doc.info[q].quoteDepth {
-						bx := baseX + float32(d)*mt.em(16) + mt.em(2)
-						painter.Fill(ui.Rect{X: bx, Y: qy0, W: barW, H: qy1 - qy0}, p.line, full(barW))
+						bx := baseX + float32(d)*quoteStep
+						painter.Fill(ui.Rect{X: bx, Y: qy0, W: barW, H: qy1 - qy0}, p.line, 0)
 					}
 				}
 			}
@@ -875,32 +1075,44 @@ func drawLiveOverlays(painter *ui.Painter, rect ui.Rect, doc *mdLiveDoc, lv *mdL
 	baseY := rect.Y + oy - scroll
 
 	// 1. 折叠块绘制（Frontmatter、表格、Mermaid、图片、分割线）
+	lv.wideTables = lv.wideTables[:0]
 	for _, fd := range folds {
 		if fd.last < first || fd.first > last {
 			continue
 		}
-		y := baseY + lv.lines.Top(fd.first)
-		box := ui.Rect{X: baseX, Y: y, W: cw, H: fd.height}
+		y := baseY + lv.lines.Top(fd.first) + fd.topGap
+		box := ui.Rect{X: baseX, Y: y, W: cw, H: fd.height - fd.topGap}
 		switch fd.kind {
 		case foldRule:
-			mid := y + fd.height/2
-			painter.Fill(ui.Rect{X: baseX, Y: mid - mt.em(1.5), W: cw, H: mt.em(3)}, p.line, full(mt.em(3)))
+			painter.Fill(ui.Rect{X: baseX, Y: y, W: cw, H: mt.em(4)}, p.line, 0)
 		case foldFrontmatter:
-			drawLiveFrontmatter(painter, box, doc.fmFields, mt, t, p)
+			if fd.fm != nil {
+				drawLiveFrontmatter(painter, box, fd.fm, t)
+			}
 		case foldTable:
 			if fd.table != nil && fd.tableBk != nil {
-				drawLiveTable(painter, box, fd.table, fd.tableBk, t, p)
+				var scrollX *float32
+				if fd.tableIdx >= 0 && fd.tableIdx < len(doc.tables) {
+					scrollX = &doc.tables[fd.tableIdx].scrollX
+				}
+				if maxX := drawLiveTable(painter, box, fd.table, fd.tableBk, scrollX, t, p); maxX > 0 && fd.tableIdx >= 0 {
+					lv.wideTables = append(lv.wideTables, mdLiveWideTableHit{
+						tableIdx: fd.tableIdx,
+						rect:     ui.Rect{X: 0, Y: lv.lines.Top(fd.first) + fd.topGap, W: min(fd.table.totalW, cw), H: fd.table.totalH},
+						maxX:     maxX,
+					})
+				}
 			}
 		case foldMermaid:
 			if fd.diag != nil {
-				drawLiveMermaid(painter, box, fd.diag, mt, t)
+				drawLiveMermaid(painter, box, fd.diag, t)
 			}
 		case foldImage:
-			drawLiveImage(painter, box, fd.img, fd.imgAlt, mt, t, p)
+			drawLiveImage(painter, box, fd.img, fd.imgAlt, mt, t)
 		}
 	}
 
-	// 2. 列表圆点与任务复选框（经 LineObjects 精确对齐基线，并记录本帧实际绘制区供下一帧点击命中）
+	// 2. 列表圆点、任务复选框与有序列表序号（对齐 mdView.list 的 32em 左栏与首行中线）
 	lv.checkboxes = lv.checkboxes[:0]
 	for li := first; li <= last && li < len(doc.info); li++ {
 		info := doc.info[li]
@@ -912,50 +1124,81 @@ func drawLiveOverlays(painter *ui.Painter, rect ui.Rect, doc *mdLiveDoc, lv *mdL
 			continue
 		}
 		r := objs[0].Rect
-		wx, wy := baseX+r.X, baseY+r.Y
+		pr := lv.lines.ParaRect(li)
+		firstLineH := mt.size * 1.5
+		wx := baseX + r.X
 		if info.taskCheck != 0 {
-			side := mt.em(14)
-			cbContent := ui.Rect{X: r.X + (r.W-side)/2 - mt.em(2), Y: r.Y + (r.H-side)/2, W: side, H: side}
+			side := mt.size * 14 / 16
+			gap := mt.size * 6 / 16
+			cbContent := ui.Rect{
+				X: r.X + r.W - gap - side,
+				Y: pr.Y + (firstLineH-side)/2,
+				W: side,
+				H: side,
+			}
 			lv.checkboxes = append(lv.checkboxes, mdLiveCheckboxHit{line: li, rect: cbContent})
 			cb := ui.Rect{X: baseX + cbContent.X, Y: baseY + cbContent.Y, W: side, H: side}
 			drawTaskCheckBox(painter, cb, info.taskCheck == 2, t)
 		} else if !info.listOrdered {
 			d := mt.size * 0.3
-			dot := ui.Rect{X: wx + r.W/2 - d/2 - mt.em(2), Y: wy + (r.H-d)/2, W: d, H: d}
+			dot := ui.Rect{
+				X: wx + r.W - mt.size*0.7 - d/2,
+				Y: baseY + pr.Y + (firstLineH-d)/2,
+				W: d,
+				H: d,
+			}
 			switch min(info.listDepth, 2) {
 			case 0:
 				painter.Fill(dot, t.TextMuted, d/2)
 			case 1:
 				painter.Stroke(dot, t.TextMuted, d/2, 1.2)
 			default:
-				painter.Fill(dot, t.TextMuted, 0)
+				painter.Fill(dot, t.TextMuted, 1)
 			}
+		} else if info.listOrdText != "" {
+			tl := ui.ShapeText(info.listOrdText, ui.Font{Size: mt.size, LineHeight: 1.5, Features: "tnum"}, 0)
+			sw, _ := tl.Size()
+			painter.TextLayout(tl, wx+r.W-mt.gapEm(6)-sw, baseY+pr.Y, t.TextMuted)
 		}
 	}
 }
 
-func measureFrontmatterHeight(fields []mdField, mt mdLiveMetrics) float32 {
-	rowH := mt.smallSize*1.5 + mt.em(4)
-	return float32(len(fields))*rowH + mt.em(20) + mt.em(10)
+func layoutLiveFrontmatter(fields []mdField, contentW float32, mt mdLiveMetrics) *mdLiveFMLayout {
+	const rowGap float32 = 6
+	const colGap float32 = 16
+	keyW := mt.gapEm(146)
+	valW := max(contentW-keyW-colGap, 40)
+	font := ui.Font{Size: mt.smallSize, LineHeight: 1.5}
+	rows := make([]mdLiveFMRow, len(fields))
+	var y float32
+	for i, f := range fields {
+		if i > 0 {
+			y += rowGap
+		}
+		indent := float32(f.depth) * treeIndent
+		kt := ui.ShapeText(f.key, font, max(keyW-indent, 24))
+		_, kh := kt.Size()
+		var vt *ui.TextLayout
+		var vh float32
+		if f.value != "" {
+			vt = ui.ShapeText(f.value, font, valW)
+			_, vh = vt.Size()
+		}
+		rh := max(max(kh, vh), mt.smallSize*1.5)
+		rows[i] = mdLiveFMRow{indent: indent, y: y, key: kt, val: vt}
+		y += rh
+	}
+	return &mdLiveFMLayout{keyW: keyW, colGap: colGap, rows: rows, totalH: y}
 }
 
-func drawLiveFrontmatter(painter *ui.Painter, box ui.Rect, fields []mdField, mt mdLiveMetrics, t *ui.Theme, p palette) {
-	pad := mt.em(10)
-	card := ui.Rect{X: box.X, Y: box.Y, W: box.W, H: box.H - mt.em(10)}
-	painter.Fill(card, codeBackground(t), rRow)
-	painter.Stroke(card, p.line, rRow, hairline)
-	keyW := min(mt.em(140), card.W*0.3)
-	rowH := mt.smallSize*1.5 + mt.em(4)
-	y := card.Y + pad
-	for _, f := range fields {
-		indent := float32(f.depth) * mt.em(12)
-		kt := ui.ShapeText(f.key, ui.Font{Size: mt.smallSize}, max(keyW-indent-mt.em(8), 24))
-		painter.TextLayout(kt, card.X+pad+indent, y, t.TextMuted)
-		if f.value != "" {
-			vt := ui.ShapeText(f.value, ui.Font{Size: mt.smallSize}, max(card.W-keyW-2*pad, 40))
-			painter.TextLayout(vt, card.X+pad+keyW, y, t.Text)
+func drawLiveFrontmatter(painter *ui.Painter, box ui.Rect, fm *mdLiveFMLayout, t *ui.Theme) {
+	for _, row := range fm.rows {
+		if row.key != nil {
+			painter.TextLayout(row.key, box.X+row.indent, box.Y+row.y, t.TextMuted)
 		}
-		y += rowH
+		if row.val != nil {
+			painter.TextLayout(row.val, box.X+fm.keyW+fm.colGap, box.Y+row.y, t.Text)
+		}
 	}
 }
 
@@ -967,14 +1210,13 @@ func layoutLiveTable(t *ui.Theme, b *mdBlock, availW float32, mt mdLiveMetrics) 
 	if cols == 0 {
 		return &mdLiveTableLayout{totalH: mt.em(24)}
 	}
-	padX := mt.em(12)
-	padY := mt.em(6)
-	outerPad := mt.em(8)
-	colW := make([]float32, cols)
-	minCol := mt.em(56)
-	if availW > 0 && float32(cols)*minCol > availW {
-		minCol = max(float32(math.Floor(float64(availW/float32(cols)))), 12)
-	}
+	padX := mt.gapEm(13)
+	padY := mt.gapEm(6)
+	cellPad := 2*padX + 1
+	minW := make([]float32, cols)
+	maxW := make([]float32, cols)
+	baseFont := ui.Font{Size: mt.size, LineHeight: 1.5}
+	cjk := map[ui.Span]float32{}
 	for ri, row := range b.rows {
 		for ci := range cols {
 			var cell []mdInline
@@ -982,64 +1224,116 @@ func layoutLiveTable(t *ui.Theme, b *mdBlock, availW float32, mt mdLiveMetrics) 
 				cell = row[ci]
 			}
 			spans := liveCellSpans(t, cell, ri == 0, mt)
-			l := ui.ShapeRichText(spans, ui.Font{Size: mt.size, LineHeight: 1.45}, 0)
+			l := ui.ShapeRichText(spans, baseFont, 0)
 			lw, _ := l.Size()
-			colW[ci] = max(colW[ci], lw+2*padX)
-		}
-	}
-	sumW := float32(0)
-	for ci := range cols {
-		colW[ci] = max(colW[ci], minCol)
-		sumW += colW[ci]
-	}
-	if sumW > availW && availW > 0 {
-		scale := availW / sumW
-		sumW = 0
-		for ci := range cols {
-			colW[ci] = max(float32(math.Floor(float64(colW[ci]*scale))), minCol)
-			sumW += colW[ci]
-		}
-		if sumW > availW {
-			fix := availW / sumW
-			sumW = 0
-			for ci := range cols {
-				colW[ci] = max(float32(math.Floor(float64(colW[ci]*fix))), 1)
-				sumW += colW[ci]
+			maxW[ci] = max(maxW[ci], lw+cellPad)
+			for _, sp := range spans {
+				for _, word := range strings.Fields(sp.Text) {
+					var run []rune
+					flush := func() {
+						if len(run) > 0 {
+							sp.Text = string(run)
+							wl := ui.ShapeRichText([]ui.Span{sp}, baseFont, 0)
+							ww, _ := wl.Size()
+							minW[ci] = max(minW[ci], ww+cellPad)
+							run = run[:0]
+						}
+					}
+					for _, ch := range word {
+						if !wideRune(ch) {
+							run = append(run, ch)
+							continue
+						}
+						flush()
+						key := sp
+						key.Text = ""
+						ww, ok := cjk[key]
+						if !ok {
+							sp.Text = string(rune(0x4E2D))
+							wl := ui.ShapeRichText([]ui.Span{sp}, baseFont, 0)
+							ww, _ = wl.Size()
+							cjk[key] = ww
+						}
+						minW[ci] = max(minW[ci], ww+cellPad)
+					}
+					flush()
+				}
 			}
+			minW[ci] = max(minW[ci], cellPad)
 		}
+	}
+	var sumMin, sumMax float32 = 2, 2 // 外框余量，与 mdView.table 一致
+	for ci := range cols {
+		sumMin += minW[ci]
+		sumMax += maxW[ci]
+	}
+	colW := make([]float32, cols)
+	wide := false
+	switch {
+	case availW > 0 && sumMax <= availW:
+		copy(colW, maxW)
+	case availW > 0 && sumMin <= availW && sumMax > sumMin:
+		for ci := range cols {
+			colW[ci] = minW[ci] + (availW-sumMin)*(maxW[ci]-minW[ci])/(sumMax-sumMin)
+		}
+	default:
+		// 宽表格与 mdView.table 保持同一列宽策略（每列保底 minW、封顶 360），绝不压碎单词，溢出部分横向滚动。
+		wide = availW > 0
+		for ci := range cols {
+			colW[ci] = max(minW[ci], min(maxW[ci], 360))
+		}
+	}
+	totalW := float32(2 * hairline)
+	for ci := range cols {
+		totalW += colW[ci]
+		if ci+1 < cols {
+			totalW += hairline
+		}
+	}
+	if availW > 0 && !wide {
+		totalW = min(totalW, availW)
 	}
 	cells := make([][]*ui.TextLayout, len(b.rows))
 	rowH := make([]float32, len(b.rows))
-	totalH := outerPad
+	totalH := float32(2 * hairline) // 上下外框边线，与 mdView.table 的 Grid.BorderWidth(hairline) 一致
 	for ri, row := range b.rows {
 		cells[ri] = make([]*ui.TextLayout, cols)
-		maxH := mt.size * 1.45
+		maxH := mt.size * 1.5
 		for ci := range cols {
 			var cell []mdInline
 			if ci < len(row) {
 				cell = row[ci]
 			}
 			spans := liveCellSpans(t, cell, ri == 0, mt)
-			cellPad := min(padX, colW[ci]/4)
-			tl := ui.ShapeRichText(spans, ui.Font{Size: mt.size, LineHeight: 1.45}, max(colW[ci]-2*cellPad, 8))
+			cellPadX := min(padX, colW[ci]/4)
+			tl := ui.ShapeRichText(spans, baseFont, max(colW[ci]-2*cellPadX, 8))
 			cells[ri][ci] = tl
 			_, lh := tl.Size()
 			maxH = max(maxH, lh)
 		}
-		rowH[ri] = maxH + 2*padY
-		totalH += rowH[ri]
+		h := maxH + 2*padY
+		if ri+1 < len(b.rows) {
+			h += hairline
+		}
+		rowH[ri] = h
+		totalH += h
 	}
-	totalH += outerPad
+	scrollBarH := float32(0)
+	if wide && availW > 0 && totalW > availW {
+		scrollBarH = 12 // 与 mdView.table 的 ScrollHorizontal 底部滚动条留白一致
+		totalH += scrollBarH
+	}
 	return &mdLiveTableLayout{
-		cols:     cols,
-		colW:     colW,
-		rowH:     rowH,
-		cells:    cells,
-		totalW:   min(sumW, availW),
-		totalH:   totalH,
-		padX:     padX,
-		padY:     padY,
-		outerPad: outerPad,
+		cols:       cols,
+		colW:       colW,
+		rowH:       rowH,
+		cells:      cells,
+		totalW:     totalW,
+		totalH:     totalH,
+		padX:       padX,
+		padY:       padY,
+		wide:       wide,
+		scrollBarH: scrollBarH,
 	}
 }
 
@@ -1070,16 +1364,28 @@ func liveCellSpans(t *ui.Theme, cell []mdInline, header bool, mt mdLiveMetrics) 
 	return out
 }
 
-func drawLiveTable(painter *ui.Painter, box ui.Rect, tl *mdLiveTableLayout, b *mdBlock, t *ui.Theme, p palette) {
-	tableRect := ui.Rect{X: box.X, Y: box.Y + tl.outerPad, W: tl.totalW, H: tl.totalH - 2*tl.outerPad}
-	painter.Clip(tableRect, rRow, func() {
-		y := tableRect.Y
+func drawLiveTable(painter *ui.Painter, box ui.Rect, tl *mdLiveTableLayout, b *mdBlock, scrollX *float32, t *ui.Theme, p palette) float32 {
+	viewW := min(tl.totalW, box.W)
+	tableH := tl.totalH - tl.scrollBarH
+	maxScroll := max(tl.totalW-viewW, 0)
+	sx := float32(0)
+	if scrollX != nil {
+		sx = min(max(*scrollX, 0), maxScroll)
+		*scrollX = sx
+	}
+	viewRect := ui.Rect{X: box.X, Y: box.Y, W: viewW, H: tableH}
+	painter.Clip(viewRect, 0, func() {
+		y := viewRect.Y + hairline
 		for ri := range tl.cells {
 			h := tl.rowH[ri]
-			if ri == 0 || stripe(ri, true) {
-				painter.Fill(ui.Rect{X: tableRect.X, Y: y, W: tableRect.W, H: h}, codeBackground(t), 0)
+			contentH := h
+			if ri+1 < len(tl.cells) {
+				contentH -= hairline
 			}
-			x := tableRect.X
+			if stripe(ri, true) {
+				painter.Fill(ui.Rect{X: viewRect.X, Y: y, W: viewRect.W, H: contentH}, codeBackground(t), 0)
+			}
+			x := viewRect.X + hairline - sx
 			for ci := 0; ci < tl.cols; ci++ {
 				w := tl.colW[ci]
 				cellLayout := tl.cells[ri][ci]
@@ -1098,59 +1404,68 @@ func drawLiveTable(painter *ui.Painter, box ui.Rect, tl *mdLiveTableLayout, b *m
 					painter.TextLayout(cellLayout, tx, y+tl.padY, t.Text)
 				}
 				if ci+1 < tl.cols {
-					painter.Line(x+w, y, x+w, y+h, hairline, p.line)
+					painter.Line(x+w, y, x+w, y+contentH, hairline, p.line)
+					x += w + hairline
+				} else {
+					x += w
 				}
-				x += w
 			}
 			if ri+1 < len(tl.cells) {
-				painter.Line(tableRect.X, y+h, tableRect.X+tableRect.W, y+h, hairline, p.line)
+				painter.Line(viewRect.X, y+contentH, viewRect.X+viewRect.W, y+contentH, hairline, p.line)
 			}
 			y += h
 		}
 	})
-	painter.Stroke(tableRect, p.line, rRow, hairline)
+	painter.Stroke(viewRect, p.line, 0, hairline)
+	if maxScroll > 0 && tl.scrollBarH > 0 {
+		const barH float32 = 4
+		barY := viewRect.Y + viewRect.H + (tl.scrollBarH-barH)/2
+		thumbW := max(viewW*viewW/tl.totalW, 24)
+		thumbX := viewRect.X + (viewW-thumbW)*(sx/maxScroll)
+		painter.Fill(ui.Rect{X: thumbX, Y: barY, W: thumbW, H: barH}, p.faint, barH/2)
+	}
+	return maxScroll
 }
 
-func drawLiveMermaid(painter *ui.Painter, box ui.Rect, diag *diagram.Diagram, mt mdLiveMetrics, t *ui.Theme) {
-	pad := mt.em(16)
-	card := ui.Rect{X: box.X, Y: box.Y + mt.em(4), W: box.W, H: box.H - mt.em(8)}
-	painter.Fill(card, codeBackground(t), rRow)
+func drawLiveMermaid(painter *ui.Painter, box ui.Rect, diag *diagram.Diagram, t *ui.Theme) {
+	const padTop, padX, padBottom float32 = 8, 12, 12
+	painter.Fill(box, codeBackground(t), rRow)
 	dw, dh := diag.Size()
-	availW := max(card.W-2*pad, 1)
-	availH := max(card.H-2*pad, 1)
+	availW := max(box.W-2*padX, 1)
+	availH := max(box.H-padTop-padBottom, 1)
 	scale := min(float32(1), min(availW/max(dw, 1), availH/max(dh, 1)))
 	rw, rh := dw*scale, dh*scale
-	dst := ui.Rect{X: card.X + (card.W-rw)/2, Y: card.Y + (card.H-rh)/2, W: rw, H: rh}
+	dst := ui.Rect{X: box.X + (box.W-rw)/2, Y: box.Y + padTop + (availH-rh)/2, W: rw, H: rh}
 	diag.Draw(painter, dst)
 }
 
 func liveImageHeight(entry mdImgEntry, availW float32, mt mdLiveMetrics) float32 {
 	if entry.src == nil || entry.w <= 0 || entry.h <= 0 {
-		return mt.em(48)
+		return mt.smallSize*1.5 + 2*mt.gapEm(2)
 	}
 	w, h := entry.w, entry.h
 	if w > availW && availW > 0 {
 		h = h * availW / w
 	}
-	return min(max(h, mt.em(32)), mt.em(560)) + mt.em(16)
+	return max(h, 1)
 }
 
-func drawLiveImage(painter *ui.Painter, box ui.Rect, entry mdImgEntry, alt string, mt mdLiveMetrics, t *ui.Theme, p palette) {
-	pad := mt.em(8)
+func drawLiveImage(painter *ui.Painter, box ui.Rect, entry mdImgEntry, alt string, mt mdLiveMetrics, t *ui.Theme) {
 	if entry.src == nil {
-		card := ui.Rect{X: box.X, Y: box.Y + pad, W: box.W, H: box.H - 2*pad}
-		painter.Fill(card, codeBackground(t), rRow)
 		label := alt
 		if label == "" {
 			label = "..."
 		}
-		tl := ui.ShapeText(label, ui.Font{Size: mt.smallSize}, max(card.W-2*mt.em(12), 40))
-		_, th := tl.Size()
-		painter.TextLayout(tl, card.X+mt.em(12), card.Y+(card.H-th)/2, t.TextMuted)
+		tl := ui.ShapeText(label, ui.Font{Size: mt.smallSize}, max(box.W-2*mt.gapEm(8), 40))
+		tw, th := tl.Size()
+		padX, padY := mt.gapEm(8), mt.gapEm(2)
+		pill := ui.Rect{X: box.X, Y: box.Y, W: min(tw+2*padX, box.W), H: th + 2*padY}
+		painter.Fill(pill, codeBackground(t), rSmall)
+		painter.TextLayout(tl, pill.X+padX, pill.Y+padY, t.TextMuted)
 		return
 	}
 	availW := box.W
-	availH := max(box.H-2*pad, 1)
+	availH := max(box.H, 1)
 	w, h := entry.w, entry.h
 	if w > availW && w > 0 {
 		h = h * availW / w
@@ -1160,11 +1475,8 @@ func drawLiveImage(painter *ui.Painter, box ui.Rect, entry mdImgEntry, alt strin
 		w = w * availH / h
 		h = availH
 	}
-	dst := ui.Rect{X: box.X, Y: box.Y + pad, W: w, H: h}
-	painter.Clip(dst, rRow, func() {
-		painter.Image(entry.src, dst, ui.Contain)
-	})
-	painter.Stroke(dst, p.line, rRow, hairline)
+	dst := ui.Rect{X: box.X, Y: box.Y, W: w, H: h}
+	painter.Image(entry.src, dst, ui.Contain)
 }
 
 func alertColor(t *ui.Theme, kind mdLiveAlert) ui.Color {

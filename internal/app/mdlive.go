@@ -18,12 +18,20 @@ type mdLiveCheckboxHit struct {
 	rect ui.Rect
 }
 
+// mdLiveWideTableHit 记录上一帧绘制的宽表格内容区与索引，供水平滚轮/触控板滑动横向滚动表格。
+type mdLiveWideTableHit struct {
+	tableIdx int
+	rect     ui.Rect
+	maxX     float32
+}
+
 // mdLiveView 保存单个文件标签页的 Markdown 实时编辑视图状态。
 type mdLiveView struct {
 	lines      ui.TextLines
 	ref        ui.Ref
 	boxW       float32 // 缓存最近一次有效容器宽，切回标签首帧即对齐版心与滚动位置
 	checkboxes []mdLiveCheckboxHit
+	wideTables []mdLiveWideTableHit
 	// 鼠标按下期间冻结展开状态，避免 PointerDown 瞬间展开语法把文字推偏、造成误选或丢失复选框命中区。
 	idleFocus bool
 	idleSel   [2]int
@@ -88,6 +96,7 @@ type mdLiveTable struct {
 	cacheSize          float32
 	cacheDark          bool
 	cacheGen           uint64
+	scrollX            float32 // 宽表格横向滚动偏移
 }
 
 type mdLiveImage struct {
@@ -129,6 +138,7 @@ type mdLiveLineInfo struct {
 	alertHeader  bool        // 是否是 > [!NOTE] 这一行
 	listDepth    int         // 列表嵌套缩进层级
 	listOrdered  bool        // 是否有序列表
+	listOrdText  string      // 有序列表序号文本（如 "1."）
 	listIndent   int         // 行首空白 rune 数
 	listMarker   int         // 列表标记结束相对行首的 rune 偏移（含后面的空格）
 	taskCheck    int8        // 0 非任务，1 未勾选，2 已勾选
@@ -503,6 +513,7 @@ func parseMDLiveDoc(src string) *mdLiveDoc {
 			doc.info[i].kind = liveLineList
 			doc.info[i].listDepth = info.listDepth
 			doc.info[i].listOrdered = info.listOrdered
+			doc.info[i].listOrdText = info.listOrdText
 			doc.info[i].listIndent = info.listIndent
 			doc.info[i].listMarker = info.listMarker
 			doc.info[i].prefixRunes = info.prefixRunes
@@ -702,6 +713,7 @@ func parseListLine(line string, lineRuneStart int) (info mdLiveLineInfo, content
 	} else if m := reLiveOrdered.FindStringSubmatch(line); m != nil {
 		indentStr, markerStr, spaceStr, rest = m[1], m[2], m[3], m[4]
 		info.listOrdered = true
+		info.listOrdText = markerStr
 	} else {
 		return mdLiveLineInfo{}, 0, false
 	}

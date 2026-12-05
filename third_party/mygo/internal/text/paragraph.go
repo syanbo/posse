@@ -28,12 +28,12 @@ func (s *System) breakLines(text []rune, style Style, spans []Span, width, inden
 		return e.shape(text, style, spans, 0, rtl, wholeWords)
 	}
 	pads := padded(spans)
-	if indent <= 0 && hy == nil && !pads {
+	if indent == 0 && hy == nil && !pads {
 		return e.shape(text, style, spans, width, rtl, wholeWords)
 	}
 	var out []shapedLine
 	for pos := 0; pos < len(text); {
-		limit, first := width, len(out) == 0 && indent > 0
+		limit, first := width, len(out) == 0 && indent != 0
 		if first {
 			limit = max(width-indent, 1)
 		}

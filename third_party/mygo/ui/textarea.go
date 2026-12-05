@@ -366,6 +366,9 @@ func (a *area) paraLayout(ed *editor, p int) *text.Layout {
 	if gap.Left != 0 || gap.Right != 0 {
 		params.Width = max(a.params.Width-gap.Left-gap.Right, 1)
 	}
+	if gap.FirstLineHang > 0 {
+		params.Indent = -gap.FirstLineHang
+	}
 	if gap.LineHeight > 0 {
 		params.Style.LineHeight = gap.LineHeight
 	}

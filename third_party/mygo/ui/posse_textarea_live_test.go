@@ -284,3 +284,35 @@ func TestTextAreaReplaceTextUndoAndBlockShift(t *testing.T) {
 		}
 	}
 }
+
+// TestTextGapFirstLineHang verifies FirstLineHang offsets only the first visual
+// line outward (with matching extra width) while wrapped continuation lines
+// stay aligned at Left. (Posse)
+func TestTextGapFirstLineHang(t *testing.T) {
+	txt := "1. This is a long list item that wraps onto a second visual line inside a narrow box."
+	var lines TextLines
+	tt := NewTester(func(c *Context) {
+		TextArea(c, &txt).Fill().TrackLines(&lines).
+			TextRanges(
+				TextRange{Start: 0, End: 1, ObjectWidth: 26, ObjectHeight: 12, ObjectDescent: 2},
+				TextRange{Start: 1, End: 3, Hidden: true},
+			).
+			TextGaps(TextGap{Line: 0, Left: 26, FirstLineHang: 26})
+	}, 240, 140)
+	tt.Frame()
+
+	objs := lines.LineObjects(0)
+	if len(objs) != 1 {
+		t.Fatalf("LineObjects = %d, want 1", len(objs))
+	}
+	if objs[0].Rect.X > 1 || objs[0].Rect.X < -1 {
+		t.Fatalf("inline marker X = %v, want ~0 (Left 26 - FirstLineHang 26)", objs[0].Rect.X)
+	}
+	pr := lines.ParaRect(0)
+	if pr.X < 25 || pr.X > 27 {
+		t.Fatalf("ParaRect.X = %v, want ~26", pr.X)
+	}
+	if pr.H < 30 {
+		t.Fatalf("expected wrapped multi-line height > 30, got %v", pr.H)
+	}
+}
