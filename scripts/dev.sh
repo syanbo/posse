@@ -7,9 +7,9 @@ usage() {
 Usage: scripts/dev.sh <command> [args...]
 
 Commands:
-  build [--refresh-base]   Build and replace build/dev/PosseDev.app (and link official plugins)
+  build [--refresh-base]   Build and replace build/dev/PosseDev.app (incrementally installs official plugins)
   open  [--refresh-base]   Build, replace, and open PosseDev.app in background
-  plugins                  Build and link official plugins into ~/.posse-dev/plugins
+  plugins                  Force-rebuild and install official dev plugins into ~/.posse-dev/plugins
   cli   <args...>          Run PosseDev.app CLI against ~/.posse-dev
   status                   Show ~/.posse-dev daemon status
   stop                     Quit PosseDev window and stop ~/.posse-dev daemon (closes dev terminals)
@@ -143,15 +143,47 @@ clean_dev() {
 	fi
 }
 
+ensure_dev_plugins() {
+	pdir=$dev_home/plugins
+	stamp=$pdir/.dev-stamp
+	arch=${GOARCH:-$(uname -m)}
+	case "$arch" in
+	arm64 | aarch64) arch=arm64 ;;
+	x86_64 | amd64) arch=amd64 ;;
+	esac
+	sign_id=${POSSE_SIGN_IDENTITY:-}
+	if [ -z "$sign_id" ] && [ -f "$repo/mygo.json" ]; then
+		sign_id=$(plutil -extract macos.signingIdentity raw "$repo/mygo.json" 2>/dev/null || true)
+	fi
+	sign_id=${sign_id:--}
+	want_stamp="${repo}|${arch}|${sign_id}"
+
+	need=0
+	if [ ! -f "$stamp" ] || [ "$(cat "$stamp" 2>/dev/null || true)" != "$want_stamp" ]; then
+		need=1
+	elif [ -L "$pdir/posse.ios" ] || [ -L "$pdir/posse.android" ]; then
+		need=1
+	elif [ ! -x "$pdir/posse.ios/bin/PossePluginIOS.app/Contents/MacOS/posse-plugin-ios" ] ||
+		[ ! -x "$pdir/posse.android/bin/PossePluginAndroid.app/Contents/MacOS/posse-plugin-android" ]; then
+		need=1
+	elif [ -n "$(find "$repo/plugins" "$repo/internal/deviceui" "$repo/internal/plugin" "$repo/internal/procmem" "$repo/internal/spawn" "$repo/scripts/build-plugins.sh" "$repo/go.mod" "$repo/go.sum" "$repo/mygo.json" -newer "$stamp" -print -quit 2>/dev/null)" ]; then
+		need=1
+	fi
+
+	if [ "$need" -eq 1 ]; then
+		"$script_dir/build-plugins.sh" --dev-link "$dev_home"
+	fi
+}
+
 case "$cmd" in
 build)
 	shift
-	"$script_dir/build-plugins.sh" --dev-link "$dev_home"
+	ensure_dev_plugins
 	exec "$script_dir/dev-app.sh" "$@"
 	;;
 open)
 	shift
-	"$script_dir/build-plugins.sh" --dev-link "$dev_home"
+	ensure_dev_plugins
 	exec "$script_dir/dev-app.sh" --open "$@"
 	;;
 plugins)

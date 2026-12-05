@@ -14,7 +14,7 @@ esac
 DEV_LINK_HOME=""
 RELEASE_DIR=""
 NOTARIZE_PROFILE=""
-SIGN_ID="${POSSE_SIGN_IDENTITY:--}"
+SIGN_ID="${POSSE_SIGN_IDENTITY:-}"
 OUT_BASE="$ROOT/build/plugins/darwin-$ARCH"
 
 while [[ $# -gt 0 ]]; do
@@ -27,6 +27,20 @@ while [[ $# -gt 0 ]]; do
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done
+
+DEV_MODE=0
+if [[ -n "$DEV_LINK_HOME" && -z "$RELEASE_DIR" ]]; then
+  DEV_MODE=1
+fi
+
+# 开发模式默认复用 mygo.json 里的正式开发证书，保持 Designated Requirement 稳定（按 Bundle ID + Team ID 记住 TCC 授权），
+# 避免 ad-hoc 签名每次重编改 CDHash 导致系统反复弹窗；非开发模式未传 --sign 时保留 ad-hoc 兜底。
+if [[ -z "$SIGN_ID" ]]; then
+  if [[ "$DEV_MODE" -eq 1 && -f "$ROOT/mygo.json" ]]; then
+    SIGN_ID="$(plutil -extract macos.signingIdentity raw "$ROOT/mygo.json" 2>/dev/null || true)"
+  fi
+  SIGN_ID="${SIGN_ID:--}"
+fi
 
 LDFLAGS=""
 if [[ -n "$RELEASE_DIR" ]]; then
@@ -45,12 +59,28 @@ codesign_item() {
       codesign --force --sign - "$target"
     fi
   else
+    # 本地开发构建不联网打时间戳（与 dev-app.sh 一致），正式发版/公证保留 --timestamp。
+    local ts_flag="--timestamp"
+    if [[ "$DEV_MODE" -eq 1 && -z "$NOTARIZE_PROFILE" ]]; then
+      ts_flag="--timestamp=none"
+    fi
     if [[ -n "$ent" ]]; then
-      codesign --force --options runtime --timestamp --sign "$SIGN_ID" --entitlements "$ent" "$target"
+      codesign --force --options runtime "$ts_flag" --sign "$SIGN_ID" --entitlements "$ent" "$target"
     else
-      codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$target"
+      codesign --force --options runtime "$ts_flag" --sign "$SIGN_ID" "$target"
     fi
   fi
+}
+
+patch_dev_plist() {
+  local plist="$1"
+  local bundle_id="$2"
+  local display_name="$3"
+  if [[ "$DEV_MODE" -ne 1 ]]; then
+    return
+  fi
+  plutil -replace CFBundleIdentifier -string "$bundle_id" "$plist"
+  plutil -replace CFBundleDisplayName -string "$display_name" "$plist"
 }
 
 build_ios() {
@@ -60,9 +90,11 @@ build_ios() {
   mkdir -p "$app/Contents/MacOS" "$dir/skills"
   cp "$ROOT/plugins/ios/plugin.json" "$dir/plugin.json"
   cp "$ROOT/plugins/ios/Info.plist" "$app/Contents/Info.plist"
+  patch_dev_plist "$app/Contents/Info.plist" "com.dengbo.posse.dev.plugin.ios" "Posse Plugin iOS Dev"
   cp -R "$ROOT/plugins/ios/skills/posse-ios" "$dir/skills/"
   (cd "$ROOT" && GOARCH="$ARCH" GOOS=darwin go build -ldflags="$LDFLAGS" -o "$app/Contents/MacOS/posse-plugin-ios" ./plugins/ios/cmd/posse-plugin-ios)
   codesign_item "$app" "$ROOT/plugins/ios/entitlements.plist"
+  codesign --verify --strict "$app"
   echo "built posse.ios -> $dir"
 }
 
@@ -73,6 +105,7 @@ build_android() {
   mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/android" "$dir/skills"
   cp "$ROOT/plugins/android/plugin.json" "$dir/plugin.json"
   cp "$ROOT/plugins/android/Info.plist" "$app/Contents/Info.plist"
+  patch_dev_plist "$app/Contents/Info.plist" "com.dengbo.posse.dev.plugin.android" "Posse Plugin Android Dev"
   cp -R "$ROOT/plugins/android/skills/posse-android" "$dir/skills/"
   cp "$ROOT/plugins/android/resources/darwin-$ARCH/android/adb" "$app/Contents/Resources/android/adb"
   cp "$ROOT/plugins/android/resources/darwin/android/scrcpy-server" "$app/Contents/Resources/android/scrcpy-server"
@@ -80,6 +113,7 @@ build_android() {
   (cd "$ROOT" && GOARCH="$ARCH" GOOS=darwin go build -ldflags="$LDFLAGS" -o "$app/Contents/MacOS/posse-plugin-android" ./plugins/android/cmd/posse-plugin-android)
   codesign_item "$app/Contents/Resources/android/adb"
   codesign_item "$app"
+  codesign --verify --strict "$app"
   echo "built posse.android -> $dir"
 }
 
@@ -87,10 +121,26 @@ build_ios
 build_android
 
 if [[ -n "$DEV_LINK_HOME" ]]; then
-  mkdir -p "$DEV_LINK_HOME/plugins"
-  ln -sfn "$OUT_BASE/posse.ios" "$DEV_LINK_HOME/plugins/posse.ios"
-  ln -sfn "$OUT_BASE/posse.android" "$DEV_LINK_HOME/plugins/posse.android"
-  echo "linked official plugins into $DEV_LINK_HOME/plugins"
+  pdir="$DEV_LINK_HOME/plugins"
+  mkdir -p "$pdir"
+  # 复制到 $DEV_LINK_HOME/plugins 而非软链回仓库（仓库可能在 ~/Desktop 等受保护目录下），
+  # 且用隐藏暂存目录原子替换，避免覆盖运行中二进制或被插件扫描器读到半成品。
+  for id in posse.ios posse.android; do
+    dest="$pdir/$id"
+    stage="$pdir/.staging-$id"
+    backup="$pdir/.backup-$id"
+    rm -rf "$stage" "$backup"
+    ditto "$OUT_BASE/$id" "$stage"
+    if [[ -L "$dest" ]]; then
+      rm -f "$dest"
+    elif [[ -d "$dest" ]]; then
+      mv "$dest" "$backup"
+    fi
+    mv "$stage" "$dest"
+    rm -rf "$backup"
+  done
+  printf '%s|%s|%s\n' "$ROOT" "$ARCH" "$SIGN_ID" > "$pdir/.dev-stamp"
+  echo "installed official dev plugins into $pdir"
 fi
 
 if [[ -n "$RELEASE_DIR" ]]; then
