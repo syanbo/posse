@@ -297,7 +297,7 @@ func (a *app) closeLarkBotEditor() {
 	l.botWSPicking = false
 	l.botWSErr = ""
 	if wasEditing && a.settingsRoute() == settingsRouteLarkBot {
-		a.navigateSettings(settingsRouteLark)
+		a.leaveSettingsSubpage(settingsRouteLarkBot, settingsRouteLark)
 	}
 }
 
@@ -310,7 +310,7 @@ func (a *app) closeLarkChatEditor() {
 	l.chatWSPicking = false
 	l.chatWSErr = ""
 	if wasEditing && a.settingsRoute() == settingsRouteLarkChat {
-		a.navigateSettings(settingsRouteLark)
+		a.leaveSettingsSubpage(settingsRouteLarkChat, settingsRouteLark)
 	}
 }
 

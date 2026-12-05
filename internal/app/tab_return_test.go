@@ -667,10 +667,10 @@ func TestMixedDocAndDiscReturnChainFlipAndBoardVirtualDisc(t *testing.T) {
 		t.Fatalf("step 3 close doc.html should return to t1: active=%q focusTerm=%v", a.activeTerm[w.ID], a.focusTerm)
 	}
 
-	// 2. 从非工作区看板（rolesBoardID）打开群聊进入独立单顶栏视图，⌘W 返回保存的最近工作区。
+	// 2. 从非工作区看板（skillsBoardID）打开群聊进入独立单顶栏视图，⌘W 返回保存的最近工作区。
 	roomB := "local/v2"
 	a2 := &app{
-		selected:   rolesBoardID,
+		selected:   skillsBoardID,
 		state:      uiState{LastWorkspace: "w2"},
 		workspaces: []workspace{{ID: "w1"}, {ID: "w2"}},
 		activeTerm: map[string]string{},
@@ -678,11 +678,11 @@ func TestMixedDocAndDiscReturnChainFlipAndBoardVirtualDisc(t *testing.T) {
 	a2.indexWorkspaces()
 	a2.openDiscTab(roomB)
 	if a2.selected != discTabKey(roomB) {
-		t.Fatalf("openDiscTab from rolesBoard selected=%q, want %q", a2.selected, discTabKey(roomB))
+		t.Fatalf("openDiscTab from skillsBoard selected=%q, want %q", a2.selected, discTabKey(roomB))
 	}
 	a2.closeTab(appL())
 	if a2.selected != "w2" || !a2.focusTerm {
-		t.Fatalf("closeTab from rolesBoard->disc selected=%q focusTerm=%v, want w2/true", a2.selected, a2.focusTerm)
+		t.Fatalf("closeTab from skillsBoard->disc selected=%q focusTerm=%v, want w2/true", a2.selected, a2.focusTerm)
 	}
 }
 

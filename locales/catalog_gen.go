@@ -36371,48 +36371,6 @@ func (msgs Messages) RolesModalCreateAndSelect() string {
 	return Catalog.Format(msgs.locale, "rolesModalCreateAndSelect", nil)
 }
 
-// RolesModalModeManage says "Manage"
-// in the language the app shows.
-//
-// Mode badge in the unified role modal when opened for library management.
-func RolesModalModeManage() string { return In(i18n.Locale()).RolesModalModeManage() }
-
-// RolesModalModeManage says "Manage"
-// in the language of msgs.
-//
-// Mode badge in the unified role modal when opened for library management.
-func (msgs Messages) RolesModalModeManage() string {
-	return Catalog.Format(msgs.locale, "rolesModalModeManage", nil)
-}
-
-// RolesModalModeMulti says "Multi-select"
-// in the language the app shows.
-//
-// Mode badge in the unified role modal when selecting multiple roles.
-func RolesModalModeMulti() string { return In(i18n.Locale()).RolesModalModeMulti() }
-
-// RolesModalModeMulti says "Multi-select"
-// in the language of msgs.
-//
-// Mode badge in the unified role modal when selecting multiple roles.
-func (msgs Messages) RolesModalModeMulti() string {
-	return Catalog.Format(msgs.locale, "rolesModalModeMulti", nil)
-}
-
-// RolesModalModeSingle says "Select"
-// in the language the app shows.
-//
-// Mode badge in the unified role modal when selecting a single role.
-func RolesModalModeSingle() string { return In(i18n.Locale()).RolesModalModeSingle() }
-
-// RolesModalModeSingle says "Select"
-// in the language of msgs.
-//
-// Mode badge in the unified role modal when selecting a single role.
-func (msgs Messages) RolesModalModeSingle() string {
-	return Catalog.Format(msgs.locale, "rolesModalModeSingle", nil)
-}
-
 // RolesModalPickRecipients says "Select Roles to Mention"
 // in the language the app shows.
 //

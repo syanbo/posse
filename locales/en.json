@@ -12937,18 +12937,6 @@
   "@rolesModalCreateAndSelect": {
     "description": "Primary submit button label when creating a new role inside picker mode."
   },
-  "rolesModalModeManage": "Manage",
-  "@rolesModalModeManage": {
-    "description": "Mode badge in the unified role modal when opened for library management."
-  },
-  "rolesModalModeMulti": "Multi-select",
-  "@rolesModalModeMulti": {
-    "description": "Mode badge in the unified role modal when selecting multiple roles."
-  },
-  "rolesModalModeSingle": "Select",
-  "@rolesModalModeSingle": {
-    "description": "Mode badge in the unified role modal when selecting a single role."
-  },
   "rolesModalPickRecipients": "Select Roles to Mention",
   "@rolesModalPickRecipients": {
     "description": "Title of the unified role modal when choosing recipients in a group chat."

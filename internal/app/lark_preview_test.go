@@ -77,6 +77,13 @@ func TestPreviewLarkSettings(t *testing.T) {
 			},
 		}
 		savePNG(t, newSettingsPreviewTesterSize(a, dark, settingsWindowWidth, 980), "settings-lark-"+suffix+".png")
+
+		// 真实设置窗口尺寸（880x650）下打开统一角色选择弹框（单选列表态 & 二级编辑态）
+		a.openRolesSingleModal(roleModalHostSettings, "选择绑定角色", true, "未绑定角色（自定义）", "r_triage", nil)
+		savePNG(t, newSettingsPreviewTesterSize(a, dark, settingsWindowWidth, settingsWindowHeight), "settings-lark-role-modal-"+suffix+".png")
+		a.openRoleEditor(nil)
+		a.roles.form.name = "值班排查"
+		savePNG(t, newSettingsPreviewTesterSize(a, dark, settingsWindowWidth, settingsWindowHeight), "settings-lark-role-edit-"+suffix+".png")
 	}
 }
 

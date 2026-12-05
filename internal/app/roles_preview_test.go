@@ -90,40 +90,42 @@ func samplePreviewRoles() []store.Role {
 
 func TestRolesBoardRenderAndModal(t *testing.T) {
 	a := previewApp(t)
-	a.selected = rolesBoardID
+	a.selected = "w1"
 	a.roles.loaded = true
 	a.roles.list = samplePreviewRoles()
 	// 负数 Color 渲染不应 panic
 	a.roles.list[0].Color = -3
+	a.openRolesManageModal()
 	tt := newPreviewTesterSize(a, false, 1180, 760)
 	if !tt.HasText("架构师") || !tt.HasText("审查官") || !tt.HasText("只读") {
-		t.Fatal("roles board did not render expected role cards")
+		t.Fatal("roles modal did not render expected role cards")
 	}
-	// 非整除列数（4 张卡片排 3 列：3 + 1）时，第二行首卡须与第一行首卡严格左右对齐
-	a4 := previewApp(t)
-	a4.selected = rolesBoardID
-	a4.roles.loaded = true
-	a4.roles.list = samplePreviewRoles()[:4]
-	tt4 := newPreviewTesterSize(a4, false, 1200, 760)
-	t0, ok0 := tt4.Find("架构师")
-	t3, ok3 := tt4.Find("审查官")
-	if !ok0 || !ok3 || t0.X != t3.X {
-		t.Fatalf("second row left misaligned: row1=%+v(%v) row2=%+v(%v)", t0, ok0, t3, ok3)
+	// 非整除列数（3 张卡片排 2 列：2 + 1）时，第二行首卡须与第一行首卡严格左右对齐
+	a3 := previewApp(t)
+	a3.selected = "w1"
+	a3.roles.loaded = true
+	a3.roles.list = samplePreviewRoles()[:3]
+	a3.openRolesManageModal()
+	tt3 := newPreviewTesterSize(a3, false, 1200, 760)
+	t0, ok0 := tt3.Find("架构师")
+	t2, ok2 := tt3.Find("后端")
+	if !ok0 || !ok2 || t0.X != t2.X {
+		t.Fatalf("second row left misaligned: row1=%+v(%v) row2=%+v(%v)", t0, ok0, t2, ok2)
 	}
 	var delXs []float32
-	for _, info := range tt4.AccessAll() {
+	for _, info := range tt3.AccessAll() {
 		if info.Name == "删除" {
 			delXs = append(delXs, info.Bounds.X)
 		}
 	}
-	if len(delXs) != 4 || delXs[0] != delXs[3] {
+	if len(delXs) != 3 || delXs[0] != delXs[2] {
 		t.Fatalf("second row right edge misaligned: delete button Xs = %v", delXs)
 	}
 	if err := tt.Click("新建角色"); err != nil {
 		t.Fatalf("click new role: %v", err)
 	}
-	if !a.roles.form.open || !tt.HasText("权限模式") {
-		t.Fatal("role editor modal did not open")
+	if !a.roles.modal.open || !a.roles.modal.editing || !tt.HasText("权限模式") {
+		t.Fatal("role editor view did not open inside modal")
 	}
 }
 
@@ -240,9 +242,10 @@ func TestRolesEditorPreservesAllowlistsAndSavesGrokModel(t *testing.T) {
 
 func TestRolesEmptyAndErrorStates(t *testing.T) {
 	a := previewApp(t)
-	a.selected = rolesBoardID
+	a.selected = "w1"
 	a.roles.loaded = true
 	a.roles.err = "boom"
+	a.openRolesManageModal()
 	tt := newPreviewTesterSize(a, false, 1100, 700)
 	if tt.HasText("还没有角色") {
 		t.Fatal("error state must not show empty state card")
@@ -356,7 +359,7 @@ func TestRolesEditorAvatarSaveRemoveAndSVG(t *testing.T) {
 	if a.roles.form.avatar != sha {
 		t.Fatalf("duplicateRole avatar = %q, want %q", a.roles.form.avatar, sha)
 	}
-	a.roles.form.open = false
+	a.closeRolesModal()
 
 	// 编辑后传新图 avatarData
 	a.openRoleEditor(&orig)
@@ -371,7 +374,7 @@ func TestRolesEditorAvatarSaveRemoveAndSVG(t *testing.T) {
 	mu.Lock()
 	savedParams = nil
 	mu.Unlock()
-	a.selected = rolesBoardID
+	a.selected = "w1"
 	a.roles.loaded = true
 	a.roles.list = []store.Role{orig}
 	a.openRoleEditor(&orig)
@@ -448,12 +451,12 @@ func TestRolesUnifiedModalNavigationSearchAndInlineEdit(t *testing.T) {
 	a.roles.modal.search = ""
 	tt.Frame()
 
-	// 点击新建进入弹框内二级编辑态（不另起第二层弹窗）
+	// 点击新建进入弹框内二级编辑态
 	if err := tt.Click("新建角色"); err != nil {
 		t.Fatalf("click new role in modal: %v", err)
 	}
-	if !a.roles.modal.editing || a.roles.form.open {
-		t.Fatalf("expected inline editing in modal, editing=%v form.open=%v", a.roles.modal.editing, a.roles.form.open)
+	if !a.roles.modal.open || !a.roles.modal.editing {
+		t.Fatalf("expected inline editing in modal, open=%v editing=%v", a.roles.modal.open, a.roles.modal.editing)
 	}
 	if err := tt.Click("返回列表"); err != nil {
 		t.Fatalf("click back to list: %v", err)
@@ -562,12 +565,13 @@ func TestPreviewRoles(t *testing.T) {
 			suffix = "dark"
 		}
 		a := previewApp(t)
-		a.selected = rolesBoardID
+		a.selected = "w1"
 		a.roles.loaded = true
 		a.roles.list = samplePreviewRoles()
 		// 前两个角色配自定义透明圆形头像，其余保持圆形色标首字，方便对照视觉效果
 		a.roles.list[0].Avatar = installPreviewRoleAvatar(t, a, color.NRGBA{R: 217, G: 119, B: 87, A: 255}, color.NRGBA{R: 255, G: 248, B: 240, A: 255})
 		a.roles.list[4].Avatar = installPreviewRoleAvatar(t, a, color.NRGBA{R: 62, G: 142, B: 208, A: 255}, color.NRGBA{R: 240, G: 248, B: 255, A: 255})
+		a.openRolesManageModal()
 		savePNG(t, newPreviewTesterSize(a, dark, 1200, 760), "roles-grid-"+suffix+".png")
 
 		// 编辑弹窗预览（含自定义圆形头像 + 移除按钮）
@@ -586,9 +590,10 @@ func TestPreviewRoles(t *testing.T) {
 
 		// 空状态预览
 		aEmpty := previewApp(t)
-		aEmpty.selected = rolesBoardID
+		aEmpty.selected = "w1"
 		aEmpty.roles.loaded = true
 		aEmpty.roles.list = nil
+		aEmpty.openRolesManageModal()
 		savePNG(t, newPreviewTesterSize(aEmpty, dark, 1200, 760), "roles-empty-"+suffix+".png")
 
 		// 群聊同步角色圆形头像预览（侧栏叠放头像、消息气泡、右栏成员列表、输入框接收者芯片）

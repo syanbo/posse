@@ -3,6 +3,7 @@ package app
 import (
 	"cmp"
 	_ "embed"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -171,16 +172,61 @@ func (a *app) navigateSettings(route string) {
 
 func (a *app) syncSettingsRouteSideEffects(route string) {
 	owner := a.windowOwner()
-	owner.settingsTab = settingsTopTab(route)
+	s := &owner.settings
+	if owner.roles.modal.open && owner.roles.modal.host == roleModalHostSettings {
+		owner.closeRolesModal()
+	}
 	if route != settingsRouteKeys {
 		owner.keyRec = nil
 	}
-	if route != settingsRouteLarkBot {
+	switch route {
+	case settingsRouteLarkBot:
+		owner.lark.editing = true
+		owner.lark.chatEditing = false
+	case settingsRouteLarkChat:
 		owner.lark.editing = false
-	}
-	if route != settingsRouteLarkChat {
+		botExists := owner.lark.chatBotID != "" && slices.ContainsFunc(owner.lark.bots, func(b lark.BotConfig) bool { return b.ID == owner.lark.chatBotID })
+		if botExists {
+			owner.lark.chatEditing = true
+		} else {
+			owner.lark.chatEditing = false
+			// 关联机器人已不存在时，纠正失效的子页历史项回到飞书主页，避免顶栏面包屑与列表页分裂
+			s.route = settingsRouteLark
+			if s.histIdx >= 0 && s.histIdx < len(s.history) {
+				s.history[s.histIdx] = settingsRouteLark
+			}
+			route = settingsRouteLark
+		}
+	default:
+		owner.lark.editing = false
 		owner.lark.chatEditing = false
 	}
+	owner.settingsTab = settingsTopTab(route)
+}
+
+// leaveSettingsSubpage 在取消或保存子页表单后退出当前子页回到父页，并移除该条临时子页历史，
+// 防止点击「返回 / 前进」再次掉进已取消或已提交的空表单。
+func (a *app) leaveSettingsSubpage(subRoute, parentRoute string) {
+	owner := a.windowOwner()
+	s := &owner.settings
+	if s.route != subRoute {
+		return
+	}
+	if s.histIdx >= 0 && s.histIdx < len(s.history) {
+		s.history = slices.Delete(s.history, s.histIdx, len(s.history))
+		s.histIdx--
+	}
+	if s.histIdx < 0 || s.histIdx >= len(s.history) {
+		s.history = []string{parentRoute}
+		s.histIdx = 0
+	} else if s.history[s.histIdx] != parentRoute {
+		s.history = append(s.history, parentRoute)
+		s.histIdx = len(s.history) - 1
+	}
+	s.route = s.history[s.histIdx]
+	s.search = ""
+	owner.syncSettingsRouteSideEffects(s.route)
+	owner.invalidateAllWindows()
 }
 
 func (a *app) settingsCanBack() bool {

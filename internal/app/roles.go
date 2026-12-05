@@ -25,7 +25,6 @@ import (
 const rolesBoardID = "roles"
 
 type roleFormState struct {
-	open           bool
 	busy           bool
 	seq            uint64
 	id             string
@@ -85,7 +84,6 @@ type roleModalState struct {
 }
 
 type rolesView struct {
-	visible       bool
 	loading       bool
 	loaded        bool
 	reloadPending bool
@@ -117,15 +115,6 @@ func (a *app) availableGlobalRoles() []store.Role {
 func (a *app) ensureRolesLoaded() {
 	owner := a.rolesOwner()
 	if owner != nil && owner.loaded && !owner.roles.loaded && !owner.roles.loading {
-		owner.loadRoles()
-	}
-}
-
-func (a *app) setRolesVisible(v bool) {
-	owner := a.rolesOwner()
-	opened := v && !owner.roles.visible
-	owner.roles.visible = v
-	if opened {
 		owner.loadRoles()
 	}
 }
@@ -176,17 +165,13 @@ func (a *app) rolesSidebarItem(c *ui.Context) ui.Element {
 	owner := a.rolesOwner()
 	m := L(c)
 	modalActive := owner.roles.modal.open && owner.roles.modal.host == roleModalHostMain && owner.roles.modal.mode == roleModalManage
-	item := navigationButton(c, rolesBoardID, iconRole, a.moduleLabel(c, rolesBoardID, m.RolesTitle()), modalActive || a.selected == rolesBoardID, nil)
+	item := navigationButton(c, rolesBoardID, iconRole, a.moduleLabel(c, rolesBoardID, m.RolesTitle()), modalActive, nil)
 	if item.Clicked() {
 		if modalActive {
 			owner.closeRolesModal()
 		} else {
 			owner.openRolesManageModal()
 		}
-	}
-	if a.revealSel && a.selected == rolesBoardID {
-		item.ScrollIntoView()
-		a.revealSel = false
 	}
 	return item
 }
@@ -197,7 +182,6 @@ func (a *app) openRolesModal(host roleModalHost, mode roleModalMode, title strin
 	if owner.roles.form.busy || owner.roles.form.avatarPicking {
 		return
 	}
-	owner.roles.form.open = false
 	owner.roles.modal = roleModalState{
 		open:        true,
 		host:        host,
@@ -208,7 +192,7 @@ func (a *app) openRolesModal(host roleModalHost, mode roleModalMode, title strin
 		selected:    slices.Clone(selected),
 		maxSelect:   maxSelect,
 		onConfirm:   onConfirm,
-		focusSearch: true,
+		focusSearch: len(owner.roles.list) > 4,
 	}
 	owner.loadRoles()
 	if host == roleModalHostSettings {
@@ -281,7 +265,13 @@ func (a *app) openRoleEditor(r *store.Role) {
 	if owner.roles.form.busy {
 		return
 	}
-	inModal := owner.roles.modal.open
+	if !owner.roles.modal.open {
+		owner.roles.modal = roleModalState{
+			open: true,
+			host: roleModalHostMain,
+			mode: roleModalManage,
+		}
+	}
 	owner.roles.form.seq++
 	seq := owner.roles.form.seq
 	choices := owner.discussionAgentChoices()
@@ -292,15 +282,12 @@ func (a *app) openRoleEditor(r *store.Role) {
 		}
 		nextColor := store.NormalizeRoleColor(len(owner.roles.list))
 		owner.roles.form = roleFormState{
-			open:    !inModal,
 			seq:     seq,
 			agent:   defaultAgent,
 			permIdx: 1,
 			color:   nextColor,
 		}
-		if inModal {
-			owner.roles.modal.editing = true
-		}
+		owner.roles.modal.editing = true
 		if defaultAgent != "" {
 			owner.ensureAgentModels(defaultAgent, false)
 		}
@@ -329,7 +316,6 @@ func (a *app) openRoleEditor(r *store.Role) {
 		wsID = ""
 	}
 	owner.roles.form = roleFormState{
-		open:           !inModal,
 		seq:            seq,
 		id:             r.ID,
 		name:           r.Name,
@@ -347,9 +333,7 @@ func (a *app) openRoleEditor(r *store.Role) {
 		readOnlyHosts:  slices.Clone(r.ReadOnlyHosts),
 		trustedScripts: slices.Clone(r.TrustedScripts),
 	}
-	if inModal {
-		owner.roles.modal.editing = true
-	}
+	owner.roles.modal.editing = true
 	if ag != "" {
 		owner.ensureAgentModels(ag, false)
 	}
@@ -423,7 +407,6 @@ func (a *app) saveRoleForm() {
 				owner.invalidateSettingsWindow()
 				return
 			}
-			owner.roles.form.open = false
 			owner.roles.form.err = ""
 			owner.roles.form.avatarData = nil
 			owner.roles.form.avatarPreview = nil
@@ -493,8 +476,7 @@ func (a *app) pickRoleAvatar(m locales.Messages, seq uint64) {
 	owner.update(func() {
 		f := &owner.roles.form
 		f.avatarPicking = false
-		inEdit := f.open || (owner.roles.modal.open && owner.roles.modal.editing)
-		if !inEdit || f.seq != seq {
+		if !owner.roles.modal.open || !owner.roles.modal.editing || f.seq != seq {
 			return
 		}
 		switch {
@@ -710,66 +692,6 @@ func rolePermBadge(c *ui.Context, m locales.Messages, perm string) {
 	})
 }
 
-func (a *app) rolesBoard(c *ui.Context) {
-	owner := a.rolesOwner()
-	t, m := c.Theme(), L(c)
-	if !owner.roles.loaded && !owner.roles.loading {
-		owner.loadRoles()
-	}
-	hasRoles := len(owner.roles.list) > 0
-	a.band(c, func() {
-		titleText(c, a.moduleLabel(c, rolesBoardID, m.RolesTitle()), fsTitle)
-		if hasRoles {
-			ui.Text(c, m.RolesCount(len(owner.roles.list))).FontSize(fsSmall).TextColor(t.TextMuted).FontFeatures("tnum").Shrink(0)
-		}
-		ui.Spacer(c)
-		// 空状态卡片自带「导入推荐角色 / 新建角色」主操作，仅在已有角色时在顶栏显示，确保一屏仅一个主按钮
-		if hasRoles {
-			if pressable(textButton(c.Key("roles-presets"), m.RolesImportPresets())).Disabled(owner.roles.busy || owner.roles.form.busy).Clicked() {
-				owner.importRolePresets(m)
-			}
-			if pressable(accentButton(c.Key("roles-new"), m.RolesNew())).Disabled(owner.roles.form.busy).Clicked() {
-				owner.openRoleEditor(nil)
-			}
-		}
-		a.closeBoardButton(c)
-	})
-	ui.Scroll(c.Key("roles-scroll")).Grow(1).MinHeight(0).Children(func() {
-		ui.Column(c).Padding(24).Gap(16).AlignItems(ui.Center).Children(func() {
-			ui.Column(c).WidthPercent(100).MaxWidth(sz(1040)).Gap(16).Children(func() {
-				if owner.roles.err != "" {
-					owner.rolesErrorBanner(c, m)
-				}
-				if !hasRoles {
-					// 首次加载中不闪烁空状态；加载报错时仅展示错误横幅与重试按钮
-					if owner.roles.loading || owner.roles.err != "" {
-						return
-					}
-					owner.rolesEmptyState(c, m)
-					return
-				}
-				cols := 2
-				ww, _ := c.Size()
-				dockW := float32(0)
-				if owner.pluginDev.docked != nil {
-					dockW = owner.deviceDockWidth()
-				}
-				avail := ww - navigationWidth() - dockW - 48
-				if avail >= sz(920) {
-					cols = 3
-				} else if avail < sz(600) {
-					cols = 1
-				}
-				ui.Grid(c.Key("roles-grid")).Columns(cols).Gap(pageGap).AlignItems(ui.Stretch).Children(func() {
-					for _, r := range owner.roles.list {
-						owner.roleCard(c, m, r)
-					}
-				})
-			})
-		})
-	})
-}
-
 func (a *app) rolesErrorBanner(c *ui.Context, m locales.Messages) {
 	t := c.Theme()
 	ui.Row(c).Padding(8, 12).Gap(8).Radius(rControl).Background(soft(t, t.Danger)).AlignItems(ui.Center).Children(func() {
@@ -786,85 +708,18 @@ func (a *app) rolesErrorBanner(c *ui.Context, m locales.Messages) {
 
 func (a *app) rolesEmptyState(c *ui.Context, m locales.Messages) {
 	t := c.Theme()
-	ui.Column(c).Padding(32, 0).AlignItems(ui.Center).Children(func() {
-		card(c).Width(sz(460)).Padding(24).Gap(16).AlignItems(ui.Center).Children(func() {
-			tile(c, iconRole, tileLarge(), colors(t).tint, t.Accent)
-			ui.Column(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				titleText(c, m.RolesEmptyTitle(), fsPage)
-				ui.Text(c, m.RolesEmptyNote()).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.5).TextAlign(ui.Center).Wrap()
-			})
-			ui.Row(c).Gap(8).Children(func() {
-				if pressable(accentButton(c.Key("roles-empty-presets"), m.RolesImportPresets())).Disabled(a.roles.busy || a.roles.form.busy).Clicked() {
-					a.importRolePresets(m)
-				}
-				if pressable(textButton(c.Key("roles-empty-new"), m.RolesNew())).Disabled(a.roles.form.busy).Clicked() {
-					a.openRoleEditor(nil)
-				}
-			})
+	ui.Column(c).Padding(24, 16).Gap(12).AlignItems(ui.Center).Children(func() {
+		tile(c, iconRole, tileLarge(), colors(t).tint, t.Accent)
+		ui.Column(c).Gap(6).AlignItems(ui.Center).MaxWidth(sz(380)).Children(func() {
+			titleText(c, m.RolesEmptyTitle(), fsTitle)
+			ui.Text(c, m.RolesEmptyNote()).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.5).TextAlign(ui.Center).Wrap()
 		})
-	})
-}
-
-func (a *app) roleCard(c *ui.Context, m locales.Messages, r store.Role) {
-	t := c.Theme()
-	box := card(c.Key("role-card-" + r.ID)).MinWidth(0).Padding(16).Gap(12)
-	box.Children(func() {
-		// 顶行：圆形角色头像 + 角色名 + 权限徽标
-		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-			a.roleAvatar(c, r, tileMedium())
-			ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, r.Name).FontSize(fsTitle).FontWeight(fwMedium).SingleLine().Shrink(1).MinWidth(0)
-					ui.Spacer(c)
-					rolePermBadge(c, m, r.Permission)
-				})
-				if r.DefaultWorkspaceID != "" {
-					if ws := a.workspace(r.DefaultWorkspaceID); ws != nil {
-						ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-							ui.Icon(c, iconFolder).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
-							ui.Text(c, a.workspaceLabel(m, *ws)).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(1).MinWidth(0)
-						})
-					}
-				}
-			})
-		})
-		// 职责描述
-		desc := strings.TrimSpace(r.Description)
-		descColor := t.TextMuted
-		if desc == "" {
-			desc = m.RolesNoDesc()
-			descColor = colors(t).faint
-		}
-		ui.Text(c, desc).FontSize(fsBody).TextColor(descColor).LineHeight(1.5).MaxLines(3).Grow(1)
-
-		hline(c)
-
-		// 底行：Agent + 模型/档位 + 操作按钮
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			if r.Agent != "" {
-				agentIcon(c, r.Agent, smallIcon())
-				ui.Text(c, agentTitle(r.Agent)).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted).SingleLine().Shrink(0)
-				if modelPart := lark.FormatModelLabel("", r.Model, r.Effort); modelPart != "" {
-					ui.Text(c, modelPart).FontSize(fsSmall).TextColor(colors(t).faint).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-				} else {
-					ui.Spacer(c)
-				}
-			} else {
-				ui.Text(c, m.CommonDefault()).FontSize(fsSmall).TextColor(colors(t).faint).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+		ui.Row(c).Gap(8).Children(func() {
+			if pressable(accentButton(c.Key("roles-empty-presets"), m.RolesImportPresets())).Disabled(a.roles.busy || a.roles.form.busy).Clicked() {
+				a.importRolePresets(m)
 			}
-			disabled := a.roles.busy || a.roles.form.busy
-			if iconButtonSized(c.Key("role-edit-"+r.ID), iconPencil, m.RolesEditTitle(), compactBox(), smallIcon()).Disabled(disabled).Clicked() {
-				copyRole := r
-				a.openRoleEditor(&copyRole)
-			}
-			if iconButtonSized(c.Key("role-dup-"+r.ID), iconCopy, m.RolesDuplicate(), compactBox(), smallIcon()).Disabled(disabled).Clicked() {
-				a.duplicateRole(m, r)
-			}
-			if iconButtonSized(c.Key("role-del-"+r.ID), iconTrash, m.CommonDelete(), compactBox(), smallIcon()).Disabled(disabled).Clicked() {
-				roleID, roleName := r.ID, r.Name
-				a.confirm(m.RolesDeleteConfirm(roleName), m.RolesDeleteConfirmBody(), m.CommonDelete(), func() {
-					a.deleteRole(roleID)
-				})
+			if pressable(textButton(c.Key("roles-empty-new"), m.RolesNew())).Disabled(a.roles.form.busy).Clicked() {
+				a.openRoleEditor(nil)
 			}
 		})
 	})
@@ -876,45 +731,6 @@ func (a *app) workspaceLabel(m locales.Messages, w workspace) string {
 		return proj
 	}
 	return proj + " / " + w.Name
-}
-
-func (a *app) roleEditorDialog(c *ui.Context) {
-	owner := a.rolesOwner()
-	t, m := c.Theme(), L(c)
-	f := &owner.roles.form
-	if !f.open {
-		return
-	}
-	if owner.loaded && f.wsID != "" && owner.workspace(f.wsID) == nil {
-		f.wsID = ""
-	}
-	ui.Modal(c, &f.open, func() {
-		ui.Column(c).Width(sz(480)).Gap(12).Children(func() {
-			title := m.RolesNewTitle()
-			if f.id != "" {
-				title = m.RolesEditTitle()
-			}
-			titleText(c, title, fsTitle)
-			if owner.roleEditorFields(c, m, f) {
-				f.open = true
-			}
-			// 底部按钮
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if pressable(textButton(c.Key("role-cancel"), m.CommonCancel())).Disabled(f.busy).Clicked() {
-					f.open = false
-				}
-				canSave := strings.TrimSpace(f.name) != "" && !f.busy && (f.agent == "" || agent.CanJoinDiscussion(f.agent))
-				if pressable(accentButton(c.Key("role-save"), m.CommonSave())).Disabled(!canSave).Clicked() {
-					owner.saveRoleForm()
-				}
-			})
-		})
-	})
-	// 保存或选图进行中锁定弹窗，防止 Esc 或点击外部遮罩关闭后状态串扰
-	if f.busy || f.avatarPicking {
-		f.open = true
-	}
-	_ = t
 }
 
 // roleEditorFields 渲染角色新建/编辑表单正文，复用于独立编辑弹窗与统一角色弹框的二级编辑视图。
@@ -1086,26 +902,31 @@ func (a *app) roleModalDialog(c *ui.Context, host roleModalHost) {
 	if !rm.open || rm.host != host {
 		return
 	}
-	t, p, m := c.Theme(), colors(c.Theme()), L(c)
+	m := L(c)
 	f := &owner.roles.form
 	if !owner.roles.loaded && !owner.roles.loading {
 		owner.loadRoles()
 	}
 
+	// 按所在窗口留出舒适的四周遮罩呼吸区，设置窗口（880x650）采用更紧凑的宽度与高度上限
 	ww, wh := c.Size()
-	modalW := min(sz(780), max(sz(420), ww-64))
-	modalH := min(sz(600), max(sz(380), wh-64))
+	modalW := min(sz(680), max(sz(420), ww-120))
+	scrollMaxH := min(sz(440), max(sz(240), wh-220))
+	if host == roleModalHostSettings {
+		modalW = min(sz(540), max(sz(400), ww-160))
+		scrollMaxH = min(sz(340), max(sz(220), wh-230))
+	}
 
 	wasEditing := rm.editing
 	open := true
 	pickerEscaped := false
 	ui.Modal(c, &open, func() {
-		ui.Column(c.Key("role-modal-root")).Width(modalW).Height(modalH).Gap(12).Children(func() {
+		ui.Column(c.Key("role-modal-root")).Width(modalW).Gap(12).Children(func() {
 			if rm.editing {
-				pickerEscaped = owner.roleModalEditView(c, m, rm, f)
+				pickerEscaped = owner.roleModalEditView(c, m, rm, f, scrollMaxH)
 				return
 			}
-			owner.roleModalListView(c, m, rm, modalW)
+			owner.roleModalListView(c, m, rm, modalW, scrollMaxH)
 		})
 	})
 
@@ -1124,32 +945,20 @@ func (a *app) roleModalDialog(c *ui.Context, host roleModalHost) {
 			owner.closeRolesModal()
 		}
 	}
-	_ = t
-	_ = p
 }
 
-func (a *app) roleModalListView(c *ui.Context, m locales.Messages, rm *roleModalState, modalW float32) {
+func (a *app) roleModalListView(c *ui.Context, m locales.Messages, rm *roleModalState, modalW, scrollMaxH float32) {
 	owner := a.rolesOwner()
 	t, p := c.Theme(), colors(c.Theme())
 	hasRoles := len(owner.roles.list) > 0
 
-	// 顶栏：标题 + 模式标签 + 计数 + 导入推荐 / 新建角色 / 关闭
+	// 顶栏：标题 + 计数 + 导入推荐（管理模式） / 新建角色 / 关闭
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 		title := rm.title
 		if title == "" {
 			title = m.RolesTitle()
 		}
 		titleText(c, title, fsTitle)
-		modeLabel := m.RolesModalModeManage()
-		switch rm.mode {
-		case roleModalMulti:
-			modeLabel = m.RolesModalModeMulti()
-		case roleModalSingle:
-			modeLabel = m.RolesModalModeSingle()
-		}
-		ui.Box(c).Padding(2, 6).Radius(rSmall).Background(p.tint).Shrink(0).Children(func() {
-			ui.Text(c, modeLabel).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent).SingleLine()
-		})
 		if hasRoles {
 			ui.Text(c, m.RolesCount(len(owner.roles.list))).FontSize(fsSmall).TextColor(t.TextMuted).FontFeatures("tnum").Shrink(0)
 		}
@@ -1169,8 +978,8 @@ func (a *app) roleModalListView(c *ui.Context, m locales.Messages, rm *roleModal
 		}
 	})
 
-	// 工具栏：搜索框 + 权限筛选分段
-	if hasRoles || rm.search != "" {
+	// 超过 4 位角色或已输入筛选条件时显示搜索框与权限筛选，少角色时保持轻盈安静
+	if len(owner.roles.list) > 4 || rm.search != "" || rm.permFilter != 0 {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 			searchBox := ui.Row(c.Key("rm-search-box")).Height(sz(30)).Padding(0, 4, 0, 8).Gap(6).Radius(rControl).Background(p.fill).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0)
 			var in ui.Element
@@ -1199,38 +1008,9 @@ func (a *app) roleModalListView(c *ui.Context, m locales.Messages, rm *roleModal
 		owner.rolesErrorBanner(c, m)
 	}
 
-	// 主内容滚动区
-	ui.Scroll(c.Key("rm-scroll")).Grow(1).MinHeight(0).Children(func() {
-		ui.Column(c).Padding(4, 2).Gap(12).Children(func() {
-			// 单选且允许「不绑定 / 继承默认 / 不使用模板」的顶部快捷行
-			if rm.mode == roleModalSingle && rm.allowNone {
-				noneSelected := len(rm.selected) == 0
-				noneBorder := ui.Transparent
-				noneBg := p.fill
-				if noneSelected {
-					noneBorder = t.Accent
-					noneBg = p.tint
-				}
-				noneRow := ui.Row(c.Key("rm-pick-none")).Padding(8, 12).Gap(8).Radius(rControl).
-					Background(noneBg).BorderWidth(focusRing).BorderColor(noneBorder).
-					AlignItems(ui.Center).Role(ui.RoleButton).Label(rm.noneLabel).Focusable()
-				if !noneSelected && noneRow.Hovered() {
-					noneRow.Background(p.fillHi)
-				}
-				noneRow.Children(func() {
-					ui.Text(c, rm.noneLabel).FontSize(fsBody).FontWeight(fwMedium).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-					roleSelectDot(c, noneSelected)
-				})
-				if noneRow.Clicked() {
-					cb := rm.onConfirm
-					owner.closeRolesModal()
-					if cb != nil {
-						cb(nil)
-					}
-					return
-				}
-			}
-
+	// 主内容区：高度随内容自适应，超出上限时内部滚动
+	ui.Scroll(c.Key("rm-scroll")).MaxHeight(scrollMaxH).Children(func() {
+		ui.Column(c).Padding(2, 0).Gap(8).Children(func() {
 			if !hasRoles {
 				if owner.roles.loading || owner.roles.err != "" {
 					return
@@ -1241,14 +1021,14 @@ func (a *app) roleModalListView(c *ui.Context, m locales.Messages, rm *roleModal
 
 			filtered := filterModalRoles(owner.roles.list, rm.search, rm.permFilter)
 			if len(filtered) == 0 {
-				ui.Column(c).Padding(32, 16).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Column(c).Padding(24, 16).Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, m.RolesModalNoMatches()).FontSize(fsBody).TextColor(t.TextMuted)
 				})
 				return
 			}
 
 			cols := 2
-			if modalW < sz(560) {
+			if modalW < sz(620) {
 				cols = 1
 			}
 			ui.Grid(c.Key("rm-grid")).Columns(cols).Gap(pageGap).AlignItems(ui.Stretch).Children(func() {
@@ -1265,7 +1045,6 @@ func (a *app) roleModalListView(c *ui.Context, m locales.Messages, rm *roleModal
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 		switch rm.mode {
 		case roleModalMulti:
-			// 已选角色圆形头像预览叠放 + 计数
 			if len(rm.selected) > 0 {
 				ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
 					shown := min(len(rm.selected), 5)
@@ -1290,7 +1069,20 @@ func (a *app) roleModalListView(c *ui.Context, m locales.Messages, rm *roleModal
 				}
 			}
 		case roleModalSingle:
-			ui.Text(c, m.RolesModalSingleHint()).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(1).MinWidth(0)
+			if rm.allowNone {
+				noneSelected := len(rm.selected) == 0
+				btn := pressable(textButton(c.Key("rm-pick-none"), rm.noneLabel)).Disabled(noneSelected)
+				if btn.Clicked() {
+					cb := rm.onConfirm
+					owner.closeRolesModal()
+					if cb != nil {
+						cb(nil)
+					}
+					return
+				}
+			} else {
+				ui.Text(c, m.RolesModalSingleHint()).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(1).MinWidth(0)
+			}
 			ui.Spacer(c)
 			if pressable(textButton(c.Key("rm-close-foot"), m.CommonClose())).Clicked() {
 				owner.closeRolesModal()
@@ -1311,14 +1103,12 @@ func (a *app) roleModalCard(c *ui.Context, m locales.Messages, rm *roleModalStat
 	selectable := rm.mode != roleModalManage
 	selected := selectable && slices.Contains(rm.selected, r.ID)
 
-	borderColor := ui.Transparent
+	// 遵循 design.md：选中用强调色淡底 tint + 勾选圆点，悬停用中性 fillHi，不画厚重描边
 	bg := p.fill
 	if selected {
-		borderColor = t.Accent
 		bg = p.tint
 	}
-	box := ui.Column(c.Key("rm-card-" + r.ID)).MinWidth(0).Padding(12).Gap(8).Radius(rCard).
-		Background(bg).BorderWidth(focusRing).BorderColor(borderColor)
+	box := ui.Column(c.Key("rm-card-" + r.ID)).MinWidth(0).Padding(12).Gap(8).Radius(rControl).Background(bg)
 	if selectable {
 		box.Role(ui.RoleButton).Label(r.Name).Focusable()
 		if !selected && box.Hovered() {
@@ -1428,7 +1218,7 @@ func roleSelectDot(c *ui.Context, selected bool) {
 	ui.Box(c).Size(szDot, szDot).Radius(full(szDot)).Background(ui.Transparent).BorderWidth(hairline).BorderColor(p.line).Shrink(0)
 }
 
-func (a *app) roleModalEditView(c *ui.Context, m locales.Messages, rm *roleModalState, f *roleFormState) bool {
+func (a *app) roleModalEditView(c *ui.Context, m locales.Messages, rm *roleModalState, f *roleFormState, scrollMaxH float32) bool {
 	owner := a.rolesOwner()
 	t, p := c.Theme(), colors(c.Theme())
 	isNew := f.id == ""
@@ -1456,13 +1246,11 @@ func (a *app) roleModalEditView(c *ui.Context, m locales.Messages, rm *roleModal
 
 	hline(c)
 
-	// 表单滚动正文
+	// 表单滚动正文（与弹框同宽，去掉多余左右空隙）
 	pickerEscaped := false
-	ui.Scroll(c.Key("rm-edit-scroll")).Grow(1).MinHeight(0).Children(func() {
-		ui.Column(c).Padding(4, 24, 12, 24).AlignItems(ui.Center).Children(func() {
-			ui.Column(c).WidthPercent(100).MaxWidth(sz(520)).Gap(12).Children(func() {
-				pickerEscaped = owner.roleEditorFields(c, m, f)
-			})
+	ui.Scroll(c.Key("rm-edit-scroll")).MaxHeight(scrollMaxH).Children(func() {
+		ui.Column(c).Padding(4, 2, 12, 2).Gap(12).Children(func() {
+			pickerEscaped = owner.roleEditorFields(c, m, f)
 		})
 	})
 
