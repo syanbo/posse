@@ -3,6 +3,16 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.71
+
+- 修复 SSH 远端终端内全屏 TUI（如 Codex CLI）的复制快捷键失效问题：当终端自身无原生选区且程序启用 Kitty 键盘协议时自动转发复制键，多桌面并发可写端在主动键鼠交互后的短窗口内放行程序 OSC 52 写剪贴板；针对远端 macOS 主机新增单次 RPC 剪贴板版本号增量回读，将远端程序直接写入 `NSPasteboard` 的新文本同步回本机剪贴板（不泄露既有剪贴板内容，旧版远端服务端自动降级直传按键）。
+- 新增内置主题与主题导出能力：新增 Claude 与 Grok Bot 两套浅色/深色主题家族；外观设置页、主题右键菜单、主题编辑器与 `posse theme export` CLI 均支持导出主题配置，方便分享与备份。
+
+### English
+
+- Fixed the copy shortcut in fullscreen TUIs (such as Codex CLI) over remote SSH terminals: forwards the Kitty copy key when no native terminal selection exists and allows OSC 52 clipboard writes during a short active-interaction window on concurrent writable desktops; for remote macOS hosts, adds a single-RPC pasteboard `changeCount` delta sync so programs that write directly to remote `NSPasteboard` copy back to the local clipboard without exposing pre-existing clipboard data (with automatic fallback for older remote daemons).
+- Added built-in themes and theme export: introduced Claude and Grok Bot light/dark theme families, and added theme export across Appearance settings, theme context menus, the Theme Editor, and the `posse theme export` CLI.
+
 ## 0.1.70
 
 - 推出完整主题模式与可视化自定义主题编辑器：内置 8 套精选主题家族（Posse 默认、Merino、Tokyo Night、Catppuccin、Coastal Linen、Forest 与 2 套始终深色 Abyssal Trench、Cathode Amber），同步驱动窗口 UI、16 色终端与光标、代码编辑器/Diff 语法高亮、Markdown/Mermaid 及移动端终端光标；新增快捷颜色主题实时预览面板（`⇧⌘T`）、Ghostty/iTerm2/VS Code 主题导入、`posse theme` CLI 热切换、强调色覆盖（带对比度保护）、窗口液态/系统毛玻璃材质、窗格密度与非聚焦分栏压暗、可选 Claude Code CLI 主题安全联动，以及 22 色 + 内嵌 SV/色相/明度工作台的可视化主题编辑器与 Mayoi 风格选中徽标交互。
