@@ -13,6 +13,12 @@ import (
 	"posse/internal/rpc"
 )
 
+const (
+	// 切走已连接的 SSH 远程主机后，保留会话与心跳的空闲宽限时间；超时无访问再释放控制并断开 SSH。
+	defaultRemoteIdleTTL        = 3 * time.Minute
+	backgroundHeartbeatInterval = 4 * time.Second
+)
+
 type hostTransport struct {
 	client *client.Client
 	info   *rpc.RemoteInfo
@@ -26,10 +32,19 @@ type hostAttempt struct {
 	onReady func(*app)
 }
 
+type hostLive struct {
+	app       *app
+	ctx       context.Context
+	cancel    context.CancelFunc
+	idleTimer *time.Timer
+	lastBeat  time.Time
+}
+
 // 控制器的选择状态只在界面线程修改；后台只持有单次请求与固定 Client。
 // dialMu 包住传输握手及 Info 的复制，取消后的旧建连不能排到新建连之后再操作缓存。
 type hostTransportCleanup interface {
 	Park()
+	Resume(string) bool
 	Disconnect(string)
 	Close()
 }
@@ -40,7 +55,10 @@ type hostConnections struct {
 	cancel       context.CancelFunc
 	pool         hostTransportCleanup
 	closing      map[string]uint64
-	active       *hostAttempt
+	dialing      *hostAttempt
+	liveMu       sync.Mutex
+	live         map[string]*hostLive
+	idleTTL      time.Duration
 	closed       bool
 	jobs         sync.WaitGroup
 	dialMu       sync.Mutex
@@ -52,7 +70,15 @@ type hostConnections struct {
 func newHostConnections(v *hostViews) *hostConnections {
 	ctx, cancel := context.WithCancel(context.Background())
 	pool := remote.NewConnections()
-	k := &hostConnections{views: v, ctx: ctx, cancel: cancel, pool: pool, closing: make(map[string]uint64)}
+	k := &hostConnections{
+		views:   v,
+		ctx:     ctx,
+		cancel:  cancel,
+		pool:    pool,
+		closing: make(map[string]uint64),
+		live:    make(map[string]*hostLive),
+		idleTTL: defaultRemoteIdleTTL,
+	}
 	k.dial = func(ctx context.Context, h remote.Host, opts remote.Options) (hostTransport, error) {
 		s, err := pool.Open(ctx, h, opts)
 		if err != nil {
@@ -93,8 +119,13 @@ func (k *hostConnections) connectRemoteReady(h remote.Host, start bool, onReady 
 	}
 	a := k.views.forHost(newHostSession(h.ID, windowClientLabel()), &client.Client{Remote: true})
 	k.views.activate(h.ID)
-	k.leave()
-	k.release(a.host.detach())
+	k.cancelDial()
+	if prev := k.takeLive(h.ID); prev != nil {
+		prev.cancel()
+		k.release(a.host.detach())
+	} else {
+		k.release(a.host.detach())
+	}
 	a.viewGeneration.Add(1)
 	a.closeTargetPreviews()
 	a.ensurePanes([maxColumns]string{})
@@ -107,7 +138,7 @@ func (k *hostConnections) connectRemoteReady(h remote.Host, start bool, onReady 
 	a.connecting, a.connectStage, a.connectPct, a.err = true, initialStage, 0, ""
 	ctx, cancel := context.WithCancel(k.ctx)
 	r := &hostAttempt{app: a, ctx: ctx, cancel: cancel, onReady: onReady}
-	k.active = r
+	k.dialing = r
 	generation := a.host.snapshot().Generation
 	opts := remote.Options{
 		Start:       start,
@@ -119,7 +150,7 @@ func (k *hostConnections) connectRemoteReady(h remote.Host, start bool, onReady 
 		},
 		Progress: func(stage remote.Stage, pct float64) {
 			a.update(func() {
-				if k.closed || k.active != r || ctx.Err() != nil {
+				if k.closed || k.dialing != r || ctx.Err() != nil {
 					return
 				}
 				a.connectStage, a.connectPct = stage, pct
@@ -140,19 +171,22 @@ func (k *hostConnections) connectRemoteReady(h remote.Host, start bool, onReady 
 		if err == nil {
 			err = ctx.Err()
 		}
+		live := &hostLive{app: a, ctx: ctx, cancel: cancel, lastBeat: time.Now()}
 		a.update(func() {
-			if k.closed || k.active != r {
+			if k.closed || k.dialing != r {
 				return
 			}
+			k.dialing = nil
 			a.connecting, a.connectStage, a.connectPct = false, "", 0
 			if ctx.Err() != nil {
-				k.failed(r, ctx.Err())
+				k.teardownApp(a, ctx.Err())
 				return
 			}
 			if err != nil {
-				k.failed(r, err)
+				k.teardownApp(a, err)
 				return
 			}
+			k.setLive(h.ID, live)
 			a.connectedHost = h
 			if transport.client != nil && transport.client.Platform != "" {
 				a.platform = transport.client.Platform
@@ -166,6 +200,9 @@ func (k *hostConnections) connectRemoteReady(h remote.Host, start bool, onReady 
 			}
 			a.pollForce.Store(true)
 			a.wakePoll()
+			if k.views.active.Load() != a {
+				k.background(h.ID)
+			}
 			if r.onReady != nil && a.displayed() == a && a.host.snapshot().Connected {
 				r.onReady(a)
 			}
@@ -176,22 +213,170 @@ func (k *hostConnections) connectRemoteReady(h remote.Host, start bool, onReady 
 		select {
 		case <-ctx.Done():
 		case <-transport.done:
-			a.update(func() { k.failed(r, errors.New("SSH connection closed")) })
+			a.update(func() { k.failLive(live, errors.New("SSH connection closed")) })
 		}
 	})
 }
 
-// leave 在切显示主机前调用，不能等后台网络返回才使旧认证失效。
-func (k *hostConnections) leave() {
-	if k.active != nil {
-		k.active.cancel()
-		k.active.app.connecting = false
-		k.active.app.connectStage = ""
-		k.active.app.connectPct = 0
-		k.active = nil
+func (k *hostConnections) liveFor(id string) *hostLive {
+	k.liveMu.Lock()
+	defer k.liveMu.Unlock()
+	return k.live[id]
+}
+
+func (k *hostConnections) setLive(id string, live *hostLive) {
+	k.liveMu.Lock()
+	if old := k.live[id]; old != nil && old != live {
+		if old.idleTimer != nil {
+			old.idleTimer.Stop()
+			old.idleTimer = nil
+		}
+		old.cancel()
+	}
+	k.live[id] = live
+	k.liveMu.Unlock()
+}
+
+func (k *hostConnections) takeLive(id string) *hostLive {
+	k.liveMu.Lock()
+	defer k.liveMu.Unlock()
+	live := k.live[id]
+	if live != nil {
+		if live.idleTimer != nil {
+			live.idleTimer.Stop()
+			live.idleTimer = nil
+		}
+		delete(k.live, id)
+	}
+	return live
+}
+
+func (k *hostConnections) removeLive(live *hostLive) bool {
+	if live == nil {
+		return false
+	}
+	k.liveMu.Lock()
+	defer k.liveMu.Unlock()
+	if k.live[live.app.viewID] != live {
+		return false
+	}
+	if live.idleTimer != nil {
+		live.idleTimer.Stop()
+		live.idleTimer = nil
+	}
+	delete(k.live, live.app.viewID)
+	return true
+}
+
+// cancelDial 取消尚未连上的在途拨号与认证弹窗，不影响已连上并留在后台保活的其他远程主机。
+func (k *hostConnections) cancelDial() {
+	if k.dialing != nil {
+		k.dialing.cancel()
+		k.dialing.app.connecting = false
+		k.dialing.app.connectStage = ""
+		k.dialing.app.connectPct = 0
+		k.dialing = nil
 	}
 	k.views.local.sshAuth.cancelPending(false)
+}
+
+// background 在切离已连接的远程主机时停放其底层传输并启动空闲断连计时器。
+func (k *hostConnections) background(id string) bool {
+	k.liveMu.Lock()
+	live := k.live[id]
+	if live == nil || k.closed {
+		k.liveMu.Unlock()
+		return false
+	}
+	if live.idleTimer != nil {
+		live.idleTimer.Stop()
+		live.idleTimer = nil
+	}
+	ttl := k.idleTTL
+	if ttl > 0 {
+		live.idleTimer = time.AfterFunc(ttl, func() {
+			live.app.update(func() { k.expireIdle(live) })
+		})
+	}
+	k.liveMu.Unlock()
 	k.pool.Park()
+	return true
+}
+
+// resume 在切回仍在后台保活的远程主机时停掉空闲计时器并恢复活动传输，不重新拨号。
+func (k *hostConnections) resume(id string) bool {
+	k.liveMu.Lock()
+	live := k.live[id]
+	if live == nil || k.closed {
+		k.liveMu.Unlock()
+		return false
+	}
+	if live.idleTimer != nil {
+		live.idleTimer.Stop()
+		live.idleTimer = nil
+	}
+	k.liveMu.Unlock()
+	k.pool.Resume(id)
+	return true
+}
+
+func (k *hostConnections) expireIdle(live *hostLive) {
+	if k.closed || live == nil {
+		return
+	}
+	k.liveMu.Lock()
+	if k.live[live.app.viewID] != live || live.idleTimer == nil {
+		k.liveMu.Unlock()
+		return
+	}
+	if k.views.active.Load() == live.app {
+		live.idleTimer = nil
+		k.liveMu.Unlock()
+		return
+	}
+	if live.app.upgrading.Load() {
+		ttl := k.idleTTL
+		if ttl > 0 {
+			live.idleTimer = time.AfterFunc(ttl, func() {
+				live.app.update(func() { k.expireIdle(live) })
+			})
+		} else {
+			live.idleTimer = nil
+		}
+		k.liveMu.Unlock()
+		return
+	}
+	live.idleTimer = nil
+	delete(k.live, live.app.viewID)
+	k.liveMu.Unlock()
+	live.cancel()
+	k.teardownApp(live.app, context.Canceled)
+}
+
+// disconnectLiveIfConfigChanged 在外部修改或移除 hosts.json 后回收连接参数已失效的后台保活主机。
+func (k *hostConnections) disconnectLiveIfConfigChanged(savedByID map[string]remote.Host) {
+	if k.closed {
+		return
+	}
+	active := k.views.active.Load()
+	var stale []*hostLive
+	k.liveMu.Lock()
+	for id, live := range k.live {
+		if live.app == active || live.app.upgrading.Load() {
+			continue
+		}
+		saved, ok := savedByID[id]
+		if !ok || !saved.SameConnection(live.app.connectedHost) {
+			stale = append(stale, live)
+		}
+	}
+	k.liveMu.Unlock()
+	for _, live := range stale {
+		if k.views.suspendedRemote != nil && k.views.suspendedRemote.id == live.app.viewID {
+			k.views.suspendedRemote = nil
+		}
+		k.failLive(live, context.Canceled)
+	}
 }
 
 func (k *hostConnections) release(l hostLease) {
@@ -200,13 +385,15 @@ func (k *hostConnections) release(l hostLease) {
 	}
 }
 
-func (k *hostConnections) failed(r *hostAttempt, err error) {
-	if k.closed || k.active != r {
+func (k *hostConnections) failLive(live *hostLive, err error) {
+	if k.closed || !k.removeLive(live) {
 		return
 	}
-	r.cancel()
-	k.active = nil
-	a := r.app
+	live.cancel()
+	k.teardownApp(live.app, err)
+}
+
+func (k *hostConnections) teardownApp(a *app, err error) {
 	lease := a.host.detach()
 	generation := a.host.snapshot().Generation
 	a.viewGeneration.Add(1)
@@ -259,11 +446,20 @@ func (k *hostConnections) disconnect(id string) {
 	if k.views.suspendedRemote != nil && k.views.suspendedRemote.id == id {
 		k.views.suspendedRemote = nil
 	}
-	if k.active != nil && k.active.app.viewID == id {
-		// 主动断开已建立的会话持久化记入本机 ui.json，切走或重启后再点磁贴也不自动重连；
+	if k.dialing != nil && k.dialing.app.viewID == id {
 		// 取消尚未连上的拨号不阻断再次点击重试。
-		k.views.local.setHostManuallyDisconnected(id, !k.active.app.connecting)
-		k.failed(k.active, context.Canceled)
+		r := k.dialing
+		k.dialing = nil
+		r.cancel()
+		k.views.local.sshAuth.cancelPending(false)
+		k.views.local.setHostManuallyDisconnected(id, false)
+		k.teardownApp(r.app, context.Canceled)
+		return
+	}
+	if live := k.liveFor(id); live != nil {
+		// 主动断开已建立的会话持久化记入本机 ui.json，切走或重启后再点磁贴也不自动重连。
+		k.views.local.setHostManuallyDisconnected(id, true)
+		k.failLive(live, context.Canceled)
 		return
 	}
 	k.views.local.setHostManuallyDisconnected(id, true)
@@ -499,14 +695,42 @@ func (k *hostConnections) heartbeat(a *app) bool {
 				}
 				return
 			}
-			if k.closed || a.upgradeHandingOff.Load() || k.active == nil || k.active.app != a || a.host.snapshot().Generation != before.Generation {
+			live := k.liveFor(a.viewID)
+			if k.closed || a.upgradeHandingOff.Load() || live == nil || live.app != a || a.host.snapshot().Generation != before.Generation {
 				return
 			}
-			k.failed(k.active, err)
+			k.failLive(live, err)
 		})
 		return false
 	}
+	if a != k.views.local {
+		k.liveMu.Lock()
+		if live := k.live[a.viewID]; live != nil && live.app == a {
+			live.lastBeat = time.Now()
+		}
+		k.liveMu.Unlock()
+	}
 	return true
+}
+
+// heartbeatBackground 替后台保活中的远程主机定期续租（daemon 桌面租约 15 秒过期），
+// 避免 3 分钟宽限期内切回时因租约过期掉成只读。
+func (k *hostConnections) heartbeatBackground(current *app) {
+	now := time.Now()
+	var due []*app
+	k.liveMu.Lock()
+	for _, live := range k.live {
+		if live.app == current {
+			continue
+		}
+		if now.Sub(live.lastBeat) >= backgroundHeartbeatInterval {
+			due = append(due, live.app)
+		}
+	}
+	k.liveMu.Unlock()
+	for _, a := range due {
+		k.heartbeat(a)
+	}
 }
 
 // close 只在窗口真正结束后调用，此时不再接受界面动作；等待的后台工作不依赖界面队列。
@@ -516,7 +740,18 @@ func (k *hostConnections) close() {
 	}
 	k.closed = true
 	k.cancel()
-	k.leave()
+	k.cancelDial()
+	k.liveMu.Lock()
+	for id, live := range k.live {
+		if live.idleTimer != nil {
+			live.idleTimer.Stop()
+			live.idleTimer = nil
+		}
+		live.cancel()
+		delete(k.live, id)
+	}
+	k.liveMu.Unlock()
+	k.pool.Park()
 	k.views.local.sshAuth.cancelPending(true)
 	for _, a := range k.views.all {
 		a.closeTargetPreviews()

@@ -147,8 +147,12 @@ func (v *hostViews) show(id string) bool {
 	} else if id != localHostID {
 		v.suspendedRemote = nil
 	}
+	keptLive := false
 	if v.local.hosts != nil {
-		v.local.hosts.leave()
+		v.local.hosts.cancelDial()
+		if old != v.local && old.host != nil && old.host.snapshot().Connected {
+			keptLive = v.local.hosts.background(old.viewID)
+		}
 	} else {
 		v.local.sshAuth.cancelPending(false)
 	}
@@ -157,7 +161,7 @@ func (v *hostViews) show(id string) bool {
 	}
 	old.viewGeneration.Add(1)
 	old.closeTargetPreviews()
-	if old.host != nil {
+	if old.host != nil && !keptLive {
 		lease := old.host.detach()
 		if v.local.hosts != nil {
 			v.local.hosts.release(lease)
@@ -201,6 +205,9 @@ func (v *hostViews) show(id string) bool {
 	next.pollForce.Store(true)
 	next.focused.Store(v.focused())
 	v.active.Store(next)
+	if next != v.local && v.local.hosts != nil {
+		v.local.hosts.resume(next.viewID)
+	}
 	next.updateBadge()
 	v.local.wakePoll()
 	return true
@@ -222,6 +229,8 @@ func (v *hostViews) copyPreferences(a *app) {
 	a.editorSize = editorSizeOf(a.state)
 	a.locale = v.local.locale
 	a.keysVer++
+	a.applyTermFont()
+	a.applyCopyOnSelect()
 }
 
 func (v *hostViews) dirtyDocs() []*fileDoc {

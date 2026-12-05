@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -137,7 +138,7 @@ func TestHostMenuRemoteLifecycle(t *testing.T) {
 	old := b.host.snapshot()
 	b.releaseHost(old)
 	viewer := b.host.snapshot()
-	if !viewer.Connected || viewer.Controlled || b.host.matches(old) || k.active == nil {
+	if !viewer.Connected || viewer.Controlled || b.host.matches(old) || k.liveFor(b.viewID) == nil {
 		t.Fatal("release did not immediately revoke control while keeping the connection")
 	}
 	awaitHostUpdate(t, b)
@@ -605,7 +606,8 @@ func TestHostOpenRespectsManualDisconnect(t *testing.T) {
 		return hostTransport{client: base, done: make(chan struct{})}, nil
 	}
 
-	// 首次点击远端磁贴正常建连，正常切回本机再切回远端应自动重连。
+	// 首次点击远端磁贴正常建连；宽限期内切回本机再切回远端应直接复用在线会话，不重新拨号。
+	k.idleTTL = 60 * time.Millisecond
 	a.openHost(h)
 	awaitHostUpdate(t, b)
 	if !b.host.snapshot().Connected || dials.Load() != 1 {
@@ -613,9 +615,27 @@ func TestHostOpenRespectsManualDisconnect(t *testing.T) {
 	}
 	b.selectLocalHost()
 	a.openHost(h)
-	awaitHostUpdate(t, b)
-	if !b.host.snapshot().Connected || dials.Load() != 2 {
-		t.Fatalf("normal host switch did not auto-reconnect: snap=%+v dials=%d", b.host.snapshot(), dials.Load())
+	if b.connecting || !b.host.snapshot().Connected || dials.Load() != 1 {
+		t.Fatalf("quick host switch unexpectedly redialed: connecting=%v snap=%+v dials=%d", b.connecting, b.host.snapshot(), dials.Load())
+	}
+	// 切回本机超过空闲保活时间自动断开后，再点击远端磁贴应自动重连。
+	b.selectLocalHost()
+	for range 80 {
+		b.runPending()
+		if !b.host.snapshot().Connected {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if b.host.snapshot().Connected {
+		t.Fatal("background remote host did not disconnect after idle TTL")
+	}
+	a.openHost(h)
+	for i := 0; i < 4 && b.connecting; i++ {
+		awaitHostUpdate(t, b)
+	}
+	if b.connecting || !b.host.snapshot().Connected || dials.Load() != 2 {
+		t.Fatalf("switch after idle timeout did not auto-reconnect: connecting=%v snap=%+v dials=%d", b.connecting, b.host.snapshot(), dials.Load())
 	}
 
 	// 主动点击「断开连接」后切回本机，再点击远端磁贴只切入已断开视图，不自动重连。
@@ -653,7 +673,7 @@ func TestHostOpenRespectsManualDisconnect(t *testing.T) {
 		t.Fatalf("openHost after restart auto-reconnected manually disconnected host: view=%v dials=%d", reopened, freshDials.Load())
 	}
 
-	// 显式「重新连接」会清除主动断开标记并重新连上，之后正常切换恢复无感重连。
+	// 显式「重新连接」会清除主动断开标记并重新连上，之后宽限期内切换直接保持在线。
 	b.selectRemoteHost(h)
 	for i := 0; i < 4 && b.connecting; i++ {
 		awaitHostUpdate(t, b)
@@ -663,15 +683,19 @@ func TestHostOpenRespectsManualDisconnect(t *testing.T) {
 	}
 	b.selectLocalHost()
 	a.openHost(h)
-	for i := 0; i < 4 && b.connecting; i++ {
-		awaitHostUpdate(t, b)
-	}
-	if !b.host.snapshot().Connected || dials.Load() != 4 {
-		t.Fatalf("switch after explicit reconnect did not resume auto-reconnect: snap=%+v dials=%d", b.host.snapshot(), dials.Load())
+	if b.connecting || !b.host.snapshot().Connected || dials.Load() != 3 {
+		t.Fatalf("quick switch after explicit reconnect unexpectedly redialed: connecting=%v snap=%+v dials=%d", b.connecting, b.host.snapshot(), dials.Load())
 	}
 
 	// 取消尚未连上的拨号不记为主动断开，切走后再次点击磁贴仍可重新尝试建连。
 	b.selectLocalHost()
+	for range 80 {
+		b.runPending()
+		if !b.host.snapshot().Connected {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	holdNext.Store(true)
 	a.openHost(h)
 	if !b.connecting {

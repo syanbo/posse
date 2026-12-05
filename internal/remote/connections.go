@@ -224,6 +224,35 @@ func (p *Connections) Park() {
 	p.parkLocked()
 }
 
+// Resume 把空闲缓存中仍存活的主机恢复为当前活动传输并停掉它的空闲计时器，不重新拨号。
+func (p *Connections) Resume(id string) bool {
+	if p == nil || id == "" {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return false
+	}
+	if p.active != nil && p.active.Host.ID == id && sessionAlive(p.active) {
+		return true
+	}
+	entry := p.idle[id]
+	if entry == nil {
+		return false
+	}
+	delete(p.idle, id)
+	entry.timer.Stop()
+	if !sessionAlive(entry.session) {
+		p.closeLocked(entry.session)
+		return false
+	}
+	p.parkLocked()
+	p.active = entry.session
+	p.activeConfig = entry.config
+	return true
+}
+
 func (p *Connections) parkLocked() {
 	s := p.active
 	p.active = nil

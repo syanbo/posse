@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/ui"
+
 	"posse/internal/client"
 	"posse/internal/rpc"
 )
@@ -227,5 +230,56 @@ func TestHostTerminalSkillLateCreateAfterSwitch(t *testing.T) {
 	awaitHostUpdate(t, a)
 	if a.skillRun.term != nil || a.skillRun.starting || a.skillRun.open || len(a.hiddenTerms) != 0 {
 		t.Fatal("late creation reopened hidden skill dialog")
+	}
+}
+
+func TestHostTerminalReadOnlyContextMenuAndCopyOnSelectSync(t *testing.T) {
+	v, local, remoteApp := hostViewsFixture(t)
+	conn := &hostViewConn{closed: make(chan struct{})}
+	term, err := terminal.New(terminal.Options{Conn: conn, ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { term.Close() })
+	term.Resize(80, 24)
+	term.Feed([]byte("hello remote world\r\n"))
+
+	tv := &termView{id: "t1", term: term}
+	remoteApp.panes[0] = tv
+	t.Cleanup(func() { remoteApp.panes[0] = nil })
+	v.active.Store(remoteApp)
+
+	// 1. 只读查看态下，终端右键菜单应禁用「粘贴」和「清屏」，避免静默失效。
+	seq := 0
+	m := newPopMenu(&seq, -1)
+	remoteApp.termMenu(appL(), m, tv, "t1")
+	var pasteDisabled, clearDisabled, foundPaste, foundClear bool
+	for _, it := range m.items {
+		switch it.label {
+		case appL().CommonPaste():
+			foundPaste, pasteDisabled = true, it.disabled
+		case appL().TermClear():
+			foundClear, clearDisabled = true, it.disabled
+		}
+	}
+	if !foundPaste || !pasteDisabled || !foundClear || !clearDisabled {
+		t.Fatalf("read-only termMenu items: paste=(%v,%v) clear=(%v,%v)", foundPaste, pasteDisabled, foundClear, clearDisabled)
+	}
+
+	// 2. 在本机独立设置窗口开启「选中即复制」时，必须实时同步到当前已接入的远端终端。
+	local.setCopyOnSelect(true)
+	if !remoteApp.state.TermCopyOnSelect {
+		t.Fatal("remote host state did not receive TermCopyOnSelect")
+	}
+	tt := newTester(func(c *ui.Context) {
+		terminal.View(c.Key("t1"), term).Fill()
+	}, 600, 300)
+	tt.Frame()
+	tt.Press(4, 10)
+	tt.Move(90, 10)
+	tt.Release(90, 10)
+	tt.Frame()
+	if got := tt.Clipboard(); got == "" {
+		t.Fatal("copy-on-select did not sync to already-attached remote terminal")
 	}
 }

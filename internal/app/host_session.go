@@ -26,6 +26,7 @@ type hostSession struct {
 	automaticInstance string
 	retryBusyGen      uint64
 	blockedInstance   string
+	yieldedInstance   string
 	returnLease       hostLease
 	returnRequested   bool
 	pendingRelease    hostLease
@@ -135,6 +136,10 @@ func (h *hostSession) connectAtMode(ctx context.Context, base *client.Client, ex
 	}
 	h.returnLease = hostLease{}
 	h.retryBusyGen = 0
+	if copy.Remote && autoTakeRemote {
+		// 显式连接或重连远端只保留主动释放的阻断，不被此前断线或心跳超时留下的阻断永久卡在查看态。
+		h.blockedInstance = h.yieldedInstance
+	}
 	h.generation++
 	h.base = &copy
 	generation := h.generation
@@ -269,6 +274,7 @@ func (h *hostSession) yield(expected hostSnapshot) hostLease {
 	h.automaticInstance = h.current.Desktop.InstanceID
 	h.retryBusyGen = 0
 	h.blockedInstance = h.current.Desktop.InstanceID
+	h.yieldedInstance = h.current.Desktop.InstanceID
 	h.generation++
 	h.current.Generation = h.generation
 	h.current.Controlled = false
@@ -352,6 +358,7 @@ func (h *hostSession) takeLocked(ctx context.Context, generation uint64, base *c
 		h.mu.Lock()
 		if h.generation == generation && h.base == base {
 			h.blockedInstance = ""
+			h.yieldedInstance = ""
 			h.retryBusyGen = 0
 		}
 		h.mu.Unlock()

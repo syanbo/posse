@@ -240,3 +240,20 @@ func TestConnectionsCloseWaitsForLateDial(t *testing.T) {
 		t.Fatal("late master leaked after Close")
 	}
 }
+
+func TestConnectionsResumeStopsIdleTimer(t *testing.T) {
+	p := testConnections(t)
+	p.ttl = 50 * time.Millisecond
+	a := openConnection(t, p, connectionHost("a"))
+	p.Park()
+	if !p.Resume(a.Host.ID) {
+		t.Fatal("Resume failed for parked live session")
+	}
+	time.Sleep(110 * time.Millisecond)
+	if !p.Connected(a.Host.ID) || !sessionAlive(a) {
+		t.Fatal("resumed session was closed by stale idle timer")
+	}
+	if p.Resume("missing") {
+		t.Fatal("Resume succeeded for unknown host")
+	}
+}

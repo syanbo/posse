@@ -706,6 +706,91 @@ func TestHostSessionLocalHandoffBusyRetriesAutomatically(t *testing.T) {
 	}
 }
 
+func TestHostSessionRemoteReconnectAutoTakesAfterHeartbeatLoss(t *testing.T) {
+	for _, concurrent := range []bool{false, true} {
+		name := "legacy"
+		if concurrent {
+			name = "concurrent"
+		}
+		t.Run(name, func(t *testing.T) {
+			f, c := newHostControlFixture(t)
+			c.Remote = true
+			f.mu.Lock()
+			f.state.Concurrent = concurrent
+			f.mu.Unlock()
+			ctx := context.Background()
+			h := newHostSession("remote", "window")
+
+			if err := h.connectRemoteAt(ctx, c, h.snapshot().Generation); err != nil {
+				t.Fatalf("initial connectRemoteAt: %v", err)
+			}
+			if !h.snapshot().Controlled {
+				t.Fatalf("initial remote connect did not take control: %+v", h.snapshot())
+			}
+
+			// 模拟 SSH 断线前的心跳失败：refresh 写入 blockedInstance 并降为查看态。
+			f.mu.Lock()
+			f.heartbeatFail = true
+			f.mu.Unlock()
+			if err := h.refresh(ctx); err != nil {
+				t.Fatalf("refresh on heartbeat failure: %v", err)
+			}
+			if h.snapshot().Controlled {
+				t.Fatal("heartbeat failure did not demote to viewer")
+			}
+
+			// 模拟 SSH 断开并恢复后显式重连同一远端实例：应自动恢复控制，无需手动点接管。
+			h.detach()
+			f.mu.Lock()
+			f.heartbeatFail = false
+			f.state.Owner = ""
+			f.state.Epoch++
+			f.mu.Unlock()
+			if err := h.connectRemoteAt(ctx, c, h.snapshot().Generation); err != nil {
+				t.Fatalf("reconnect connectRemoteAt: %v", err)
+			}
+			if !h.snapshot().Connected || !h.snapshot().Controlled {
+				t.Fatalf("remote reconnect after heartbeat loss stayed viewer: %+v", h.snapshot())
+			}
+
+			// 若旧版非并发服务端此刻已被另一端占用，重连仍不得抢占对方控制权。
+			if !concurrent {
+				h.detach()
+				f.mu.Lock()
+				f.state.Owner, f.state.Label = "other-desktop", "Other Mac"
+				f.state.Epoch++
+				f.mu.Unlock()
+				if err := h.connectRemoteAt(ctx, c, h.snapshot().Generation); err != nil {
+					t.Fatalf("occupied reconnect: %v", err)
+				}
+				if h.snapshot().Controlled {
+					t.Fatalf("remote reconnect stole legacy control from another owner: %+v", h.snapshot())
+				}
+			}
+
+			// 若是用户主动 yield 释放控制，重连同一实例仍应保持查看态。
+			f.mu.Lock()
+			f.state.Owner = ""
+			f.state.Epoch++
+			f.mu.Unlock()
+			if err := h.connectRemoteAt(ctx, c, h.snapshot().Generation); err != nil {
+				t.Fatalf("retake before yield: %v", err)
+			}
+			lease := h.yield(h.snapshot())
+			if err := lease.release(ctx); err != nil {
+				t.Fatalf("yield release: %v", err)
+			}
+			h.detach()
+			if err := h.connectRemoteAt(ctx, c, h.snapshot().Generation); err != nil {
+				t.Fatalf("reconnect after yield: %v", err)
+			}
+			if h.snapshot().Controlled {
+				t.Fatalf("remote reconnect bypassed explicit yield: %+v", h.snapshot())
+			}
+		})
+	}
+}
+
 func (h *hostSession) connect(ctx context.Context, base *client.Client) error {
 	return h.connectAt(ctx, base, h.snapshot().Generation)
 }

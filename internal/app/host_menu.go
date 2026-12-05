@@ -73,11 +73,15 @@ func (a *app) loadHostMenu() {
 	if owner.hostMenu.names == nil {
 		owner.hostMenu.names = make(map[string]string)
 	}
+	savedByID := make(map[string]remote.Host, len(hosts))
 	for _, h := range hosts {
 		owner.hostMenu.names[h.ID] = h.Name
+		savedByID[h.ID] = h
 	}
 	if err != nil {
 		a.err = errtext.Text(err)
+	} else if owner.hosts != nil {
+		owner.hosts.disconnectLiveIfConfigChanged(savedByID)
 	}
 }
 
@@ -234,10 +238,11 @@ func (a *app) hostActionsBuild(m locales.Messages, h remote.Host, active bool) f
 		s = a.host.snapshot()
 	}
 	connecting, releasing := a.connecting, a.hostMenu.releasing != 0
-	upgrading := false
+	upgrading, bgConnected := false, false
 	if a.views != nil {
 		if v := a.views.all[h.ID]; v != nil {
 			upgrading = v.upgrading.Load()
+			bgConnected = !active && v.host != nil && v.host.snapshot().Connected
 		}
 	}
 	return func(menu *popMenu) {
@@ -273,6 +278,13 @@ func (a *app) hostActionsBuild(m locales.Messages, h remote.Host, active bool) f
 				if menu.Item(m.HostDisconnect()).Disabled(upgrading).Chosen() {
 					a.windowOwner().hosts.disconnect(h.ID)
 				}
+			}
+		} else if bgConnected {
+			if menu.Item(m.HostSwitchHere()).Chosen() {
+				a.openHost(h)
+			}
+			if menu.Item(m.HostDisconnect()).Disabled(upgrading).Chosen() {
+				a.windowOwner().hosts.disconnect(h.ID)
 			}
 		} else {
 			if menu.Item(m.HostConnect()).Disabled(upgrading).Chosen() {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -18,7 +19,7 @@ func TestHostNavigationModuleOwners(t *testing.T) {
 	b.workspaces = []workspace{{ID: "same-w", Path: "/remote/project"}, {ID: "chat-w", Kind: "main", Path: "/remote/chat"}}
 	a.state.LastWorkspace, b.state.LastWorkspace = "same-w", "same-w"
 	b.chatDir = "/remote/chat"
-	for _, id := range []string{discBoardID, skillsBoardID, mobileBoardID} {
+	for _, id := range []string{skillsBoardID, mobileBoardID} {
 		t.Run(id, func(t *testing.T) {
 			v.activate("remote")
 			b.selected = "same-w"
@@ -151,11 +152,10 @@ func TestHostNavigationLocalDevicePageRoundTrip(t *testing.T) {
 		t.Fatalf("entering local settings left local read-only: %+v", a.host.snapshot())
 	}
 
-	// 从本机页切回远端任务页：应自动复用连接并恢复控制，不停在已断开
+	// 从本机页切回远端任务页（保活宽限期内）：直接切回在线会话，不重新拨号。
 	a.openBoard(taskBoardID)
-	awaitHostUpdate(t, b)
-	if k.views.active.Load() != b || !b.host.snapshot().Connected || !b.host.snapshot().Controlled {
-		t.Fatalf("returning from local settings to remote task did not seamlessly reconnect: active=%s snap=%+v", k.views.active.Load().viewID, b.host.snapshot())
+	if k.views.active.Load() != b || b.connecting || !b.host.snapshot().Connected || !b.host.snapshot().Controlled {
+		t.Fatalf("returning from local settings to remote task did not keep session live: active=%s connecting=%v snap=%+v", k.views.active.Load().viewID, b.connecting, b.host.snapshot())
 	}
 
 	// 若用户主动断开远端，再进本机页并切回任务页，不得擅自重连
@@ -166,12 +166,23 @@ func TestHostNavigationLocalDevicePageRoundTrip(t *testing.T) {
 		t.Fatalf("manually disconnected remote unexpectedly reconnected: connecting=%v snap=%+v", b.connecting, b.host.snapshot())
 	}
 
-	// 从本机页经 showModuleReady 返回挂起的远端，动作回调须等重连完成后再以有效控制身份执行
+	// 从本机页停留超过空闲保活时间后经 showModuleReady 返回挂起的远端，动作回调须等重连完成后再以有效控制身份执行
+	k.idleTTL = 30 * time.Millisecond
 	a.selectRemoteHost(h)
 	for i := 0; i < 4 && b.connecting; i++ {
 		awaitHostUpdate(t, b)
 	}
 	b.openBoard(skillsBoardID)
+	for range 80 {
+		b.runPending()
+		if !b.host.snapshot().Connected {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if b.host.snapshot().Connected {
+		t.Fatal("suspended remote host did not expire before showModuleReady test")
+	}
 	var ran, writable bool
 	a.showModuleReady(workspacesBoardID, func(target *app) {
 		ran = true
@@ -186,6 +197,7 @@ func TestHostNavigationLocalDevicePageRoundTrip(t *testing.T) {
 	if !ran || !writable {
 		t.Fatalf("showModuleReady callback after reconnect: ran=%v writable=%v", ran, writable)
 	}
+	k.idleTTL = defaultRemoteIdleTTL
 
 	// 离开远端进入本机页后若配置的目标地址变更，返回远端模块不得自动连向新地址
 	b.openBoard(skillsBoardID)

@@ -485,7 +485,7 @@ func TestHostUpgradeStateMachineHeartbeatBusyViewerAndSeamlessReattach(t *testin
 		t.Fatal("expected controller mode")
 	}
 	b.panes[0] = &termView{id: "term-keep"}
-	k.active = &hostAttempt{app: b, cancel: func() {}}
+	k.setLive(b.viewID, &hostLive{app: b, ctx: k.ctx, cancel: func() {}, lastBeat: time.Now()})
 
 	// 2a. 遇到 rpc.CodeBusy：保留原连接与分栏，设置报错文本。
 	k.upgrade = func(context.Context, string, remote.Options) (rpc.RemoteInfo, bool, error) {
@@ -610,7 +610,7 @@ func TestHostUpgradeStateMachineHeartbeatBusyViewerAndSeamlessReattach(t *testin
 	}
 	b.panes[0] = nil // 清理占位 termView，避免切走或 Cleanup 中 ensurePanes 关闭 nil Terminal
 
-	// 3. P1-3 + P1-6 回归：升级期间切走（detach）再切回后取消 Stage 1，应自动重连活动视图而非停在断开态。
+	// 3. P1-3 + P1-6 回归：升级期间切走再切回后取消 Stage 1，后台保活维持连接不断开；若期间发生 detach，取消后仍自动恢复连接。
 	cancelEntered := make(chan struct{})
 	k.upgrade = func(ctx context.Context, _ string, _ remote.Options) (rpc.RemoteInfo, bool, error) {
 		close(cancelEntered)
@@ -626,8 +626,12 @@ func TestHostUpgradeStateMachineHeartbeatBusyViewerAndSeamlessReattach(t *testin
 	}
 	k.upgradeRemote(h.ID)
 	<-cancelEntered
-	a.selectLocalHost() // 切走（触发 b.host.detach()）
-	// 即使 b 已 detach，编辑连接字段仍被视为热升级中变更而禁止。
+	a.selectLocalHost() // 切走（后台保活保留连接，不触发 detach）
+	if !b.host.snapshot().Connected {
+		t.Fatal("switching away during upgrade unexpectedly detached live host")
+	}
+	// 即使显式 detach 模拟升级期间断连，编辑连接字段仍被视为热升级中变更而禁止。
+	b.host.detach()
 	a.openHostDialog(h)
 	a.hostDlg.target = "changed@host.example"
 	if !a.editingLiveConnectionChanged(&a.hostDlg) {

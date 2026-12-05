@@ -818,6 +818,9 @@ func (a *app) poll(ctx context.Context) {
 		} else if current == a.windowOwner() {
 			a.discussionRequest().refreshDiscussions()
 		}
+		if a.hosts != nil {
+			a.hosts.heartbeatBackground(current)
+		}
 		a.checkReplaced()
 		a.checkHostsFile()
 		select {

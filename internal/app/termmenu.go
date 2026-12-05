@@ -21,11 +21,12 @@ func (a *app) termMenu(lm locales.Messages, m *popMenu, v *termView, id string) 
 	if v.term == nil {
 		return
 	}
+	readOnly := v.term.ReadOnly()
 	sel := v.term.Selection()
 	if m.Item(lm.CommonCopy()).Icon(iconCopy).Shortcut(ui.Cmd, ui.KeyC).Disabled(sel == "").Chosen() {
 		writeClipboard(sel)
 	}
-	if m.Item(lm.CommonPaste()).Icon(iconPaste).Shortcut(ui.Cmd, ui.KeyV).Chosen() {
+	if m.Item(lm.CommonPaste()).Icon(iconPaste).Shortcut(ui.Cmd, ui.KeyV).Disabled(readOnly).Chosen() {
 		v.term.PasteClipboard()
 	}
 	if m.Item(lm.CommonSelectAll()).Icon(iconSelectAll).Shortcut(ui.Cmd, ui.KeyA).Chosen() {
@@ -57,7 +58,7 @@ func (a *app) termMenu(lm locales.Messages, m *popMenu, v *termView, id string) 
 		}
 	}
 	m.Separator()
-	if m.Item(lm.TermClear()).Icon(iconEraser).Keys(a.keyText("termClear")).Chosen() {
+	if m.Item(lm.TermClear()).Icon(iconEraser).Disabled(readOnly).Keys(a.keyText("termClear")).Chosen() {
 		a.clearTerminal(lm, v, id)
 	}
 	if t != nil {

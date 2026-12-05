@@ -106,9 +106,14 @@ func (a *app) copyOnSelect() terminal.CopyOnSelect {
 	return terminal.CopyOnSelectNone
 }
 
+func (a *app) applyCopyOnSelect() {
+	mode := a.copyOnSelect()
+	a.eachPane(func(v *termView) { v.term.SetCopyOnSelect(mode) })
+}
+
 func (a *app) setCopyOnSelect(on bool) {
 	a.state.TermCopyOnSelect = on
-	a.eachPane(func(v *termView) { v.term.SetCopyOnSelect(a.copyOnSelect()) })
+	a.applyCopyOnSelect()
 	a.saveState()
 }
 
