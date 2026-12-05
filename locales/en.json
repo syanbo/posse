@@ -12978,6 +12978,19 @@
   "@rolesModalConfirm": {
     "description": "Primary confirm button label in multi-select mode of the unified role modal."
   },
+  "rolesPresetsAdded": "{count, plural, one {Imported 1 starter role} other {Imported # starter roles}}",
+  "@rolesPresetsAdded": {
+    "description": "Feedback text shown after importing missing starter preset roles.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "rolesPresetsAllExist": "All starter roles are already in your library.",
+  "@rolesPresetsAllExist": {
+    "description": "Feedback text shown when importing starter roles finds all presets already exist."
+  },
   "groupChatTitle": "Group Chats",
   "@groupChatTitle": {
     "description": "Pinned workspace sidebar section heading for group chats."

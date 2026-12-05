@@ -36507,6 +36507,36 @@ func (msgs Messages) RolesModalConfirm() string {
 	return Catalog.Format(msgs.locale, "rolesModalConfirm", nil)
 }
 
+// RolesPresetsAdded says "{count, plural, one {Imported 1 starter role} other {Imported # starter roles}}"
+// in the language the app shows.
+//
+// Feedback text shown after importing missing starter preset roles.
+func RolesPresetsAdded(count int) string { return In(i18n.Locale()).RolesPresetsAdded(count) }
+
+// RolesPresetsAdded says "{count, plural, one {Imported 1 starter role} other {Imported # starter roles}}"
+// in the language of msgs.
+//
+// Feedback text shown after importing missing starter preset roles.
+func (msgs Messages) RolesPresetsAdded(count int) string {
+	return Catalog.Format(msgs.locale, "rolesPresetsAdded", map[string]any{"count": count})
+}
+
+// RolesPresetsAllExist says "All starter roles are already in your library."
+// in the language the app shows.
+//
+// Feedback text shown when importing starter roles finds all presets
+// already exist.
+func RolesPresetsAllExist() string { return In(i18n.Locale()).RolesPresetsAllExist() }
+
+// RolesPresetsAllExist says "All starter roles are already in your library."
+// in the language of msgs.
+//
+// Feedback text shown when importing starter roles finds all presets
+// already exist.
+func (msgs Messages) RolesPresetsAllExist() string {
+	return Catalog.Format(msgs.locale, "rolesPresetsAllExist", nil)
+}
+
 // GroupChatTitle says "Group Chats"
 // in the language the app shows.
 //

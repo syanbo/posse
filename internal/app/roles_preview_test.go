@@ -555,6 +555,67 @@ func TestRolesUnifiedModalInlineCreateAutoSelects(t *testing.T) {
 	}
 }
 
+func TestRolesPresetsButtonVisibilityAndNotice(t *testing.T) {
+	a := previewApp(t)
+	a.selected = "w1"
+	a.roles.loaded = true
+	// 4 个英文内置推荐角色均已存在时，顶栏不再显示「导入推荐角色」
+	a.roles.list = []store.Role{
+		{ID: "r1", Name: "Architect", Permission: store.RolePermReadOnly, Color: 0},
+		{ID: "r2", Name: "Frontend", Permission: store.RolePermAsk, Color: 1},
+		{ID: "r3", Name: "Backend", Permission: store.RolePermAsk, Color: 2},
+		{ID: "r4", Name: "Reviewer", Permission: store.RolePermReadOnly, Color: 3},
+	}
+	a.openRolesManageModal()
+	tt := newPreviewTesterSize(a, false, 1200, 760)
+	if tt.HasText("导入推荐角色") {
+		t.Fatal("import presets button should hide when all starter presets already exist")
+	}
+	// 删除其中一个后按钮重新出现
+	a.roles.list = a.roles.list[:3]
+	tt.Frame()
+	if !tt.HasText("导入推荐角色") {
+		t.Fatal("import presets button should show when a starter preset is missing")
+	}
+}
+
+func TestRolesModalResizablePersistsAndSwitchesColumns(t *testing.T) {
+	a := previewApp(t)
+	a.home = ""
+	a.selected = "w1"
+	a.roles.loaded = true
+	a.roles.list = samplePreviewRoles()
+	a.openRolesManageModal()
+
+	// 1. 默认宽度 680 时为 2 列：第 1、2 张卡同行，第 3 张在第二行
+	tt := newPreviewTesterSize(a, false, 1360, 820)
+	r0, ok0 := tt.Find("架构师")
+	r1, ok1 := tt.Find("前端")
+	r2, ok2 := tt.Find("后端")
+	if !ok0 || !ok1 || !ok2 || r0.Y != r1.Y || r2.Y <= r0.Y {
+		t.Fatalf("expected 2 columns by default: r0=%+v r1=%+v r2=%+v", r0, r1, r2)
+	}
+
+	// 2. 拖拽弹框右边缘把手向右拉宽（中心 x=680，默认宽 sz(680)，右边缘抓手 Right(-16) 宽 10 落在 center+modalW/2+6..+16）
+	gripX := float32(1360)/2 + sz(680)/2 + 11
+	gripY := float32(410)
+	tt.Press(gripX, gripY)
+	tt.Move(gripX+140, gripY)
+	tt.Release(gripX+140, gripY)
+	if a.state.RoleModalWidth < sz(900) {
+		t.Fatalf("RoleModalWidth = %v, want >= %v after dragging right grip", a.state.RoleModalWidth, sz(900))
+	}
+
+	// 3. 拉宽后自动切为 3 列：前 3 张卡（架构师、前端、后端）在同一行
+	tt.Frame()
+	r0, _ = tt.Find("架构师")
+	r1, _ = tt.Find("前端")
+	r2, _ = tt.Find("后端")
+	if r0.Y != r1.Y || r1.Y != r2.Y {
+		t.Fatalf("expected 3 columns after widening: r0=%+v r1=%+v r2=%+v", r0, r1, r2)
+	}
+}
+
 func TestPreviewRoles(t *testing.T) {
 	if os.Getenv("POSSE_PREVIEW_DIR") == "" {
 		t.Skip("set POSSE_PREVIEW_DIR to render previews")

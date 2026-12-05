@@ -66,6 +66,16 @@ const (
 	roleModalHostSettings                      // 挂在独立设置窗口
 )
 
+// roleModalResizeDrag 记录主窗口角色弹框边缘/角落拖拽缩放的实时状态。
+type roleModalResizeDrag struct {
+	active         bool
+	dirX, dirY     int // -1=左/上, 0=不改, +1=右/下
+	startW, startH float32
+	curW, curH     float32
+	grabX, grabY   float32
+	hadCustomH     bool
+}
+
 // roleModalState 承载全局统一的角色弹框：集浏览管理、单选/多选与弹框内二级新建编辑于一体。
 type roleModalState struct {
 	open        bool
@@ -81,6 +91,7 @@ type roleModalState struct {
 	onConfirm   func(ids []string)
 	editing     bool // true 时在弹框内切到二级新建/编辑视图，避免弹窗套弹窗
 	focusSearch bool
+	resize      roleModalResizeDrag
 }
 
 type rolesView struct {
@@ -91,6 +102,8 @@ type rolesView struct {
 	busy          bool
 	list          []store.Role
 	err           string
+	notice        string
+	noticeUntil   time.Time
 	form          roleFormState
 	modal         roleModalState
 }
@@ -572,6 +585,7 @@ func (a *app) importRolePresets(m locales.Messages) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		var out struct {
+			Added []store.Role `json:"added"`
 			Roles []store.Role `json:"roles"`
 		}
 		err := client.Call(ctx, "role.presets", map[string]any{"roles": presets}, &out)
@@ -580,6 +594,7 @@ func (a *app) importRolePresets(m locales.Messages) {
 			owner.roles.busy = false
 			if err != nil {
 				owner.roles.err = errtext.Text(err)
+				owner.invalidateSettingsWindow()
 				return
 			}
 			owner.roles.err = ""
@@ -588,9 +603,44 @@ func (a *app) importRolePresets(m locales.Messages) {
 			owner.roles.reloadPending = false
 			owner.roles.list = out.Roles
 			owner.roles.loaded = true
+			if len(out.Added) > 0 {
+				owner.roles.notice = m.RolesPresetsAdded(len(out.Added))
+			} else {
+				owner.roles.notice = m.RolesPresetsAllExist()
+			}
+			owner.roles.noticeUntil = time.Now().Add(4 * time.Second)
 			owner.invalidateSettingsWindow()
 		})
 	}()
+}
+
+// hasMissingRolePresets 判断 4 个内置推荐预设是否仍有尚未导入的项（按当前语言与中/英文同义名去重，
+// 与常驻进程 presetAliases 保持一致），全部存在时顶栏隐藏「导入推荐角色」按钮避免无效点击。
+func hasMissingRolePresets(m locales.Messages, roles []store.Role) bool {
+	existing := make(map[string]bool, len(roles))
+	for _, r := range roles {
+		existing[strings.ToLower(strings.TrimSpace(r.Name))] = true
+	}
+	en, zh := locales.In("en"), locales.In("zh-Hans")
+	groups := [][3]string{
+		{m.RolesPresetArchitectName(), en.RolesPresetArchitectName(), zh.RolesPresetArchitectName()},
+		{m.RolesPresetFrontendName(), en.RolesPresetFrontendName(), zh.RolesPresetFrontendName()},
+		{m.RolesPresetBackendName(), en.RolesPresetBackendName(), zh.RolesPresetBackendName()},
+		{m.RolesPresetReviewerName(), en.RolesPresetReviewerName(), zh.RolesPresetReviewerName()},
+	}
+	for _, g := range groups {
+		found := false
+		for _, alias := range g {
+			if existing[strings.ToLower(strings.TrimSpace(alias))] {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return true
+		}
+	}
+	return false
 }
 
 func roleInitial(name string) string {
@@ -908,25 +958,52 @@ func (a *app) roleModalDialog(c *ui.Context, host roleModalHost) {
 		owner.loadRoles()
 	}
 
-	// 按所在窗口留出舒适的四周遮罩呼吸区，设置窗口（880x650）采用更紧凑的宽度与高度上限
+	// 按所在窗口留出舒适的四周遮罩呼吸区；主窗口弹框支持自由拖拽拉伸并持久化到 ui.json
 	ww, wh := c.Size()
-	modalW := min(sz(680), max(sz(420), ww-120))
-	scrollMaxH := min(sz(440), max(sz(240), wh-220))
+	minW := sz(460)
+	maxW := max(minW, ww-88)
+	minH := sz(320)
+	maxH := max(minH, wh-88)
+
+	var modalW, fixedH, scrollMaxH float32
 	if host == roleModalHostSettings {
 		modalW = min(sz(540), max(sz(400), ww-160))
 		scrollMaxH = min(sz(340), max(sz(220), wh-230))
+	} else {
+		defW := min(sz(680), max(minW, ww-120))
+		modalW = defW
+		if rm.resize.active && rm.resize.dirX != 0 && rm.resize.curW > 0 {
+			modalW = min(max(rm.resize.curW, minW), maxW)
+		} else if owner.state.RoleModalWidth > 0 {
+			modalW = min(max(owner.state.RoleModalWidth, minW), maxW)
+		}
+
+		if rm.resize.active && rm.resize.dirY != 0 && rm.resize.curH > 0 {
+			fixedH = min(max(rm.resize.curH, minH), maxH)
+		} else if owner.state.RoleModalHeight > 0 {
+			fixedH = min(max(owner.state.RoleModalHeight, minH), maxH)
+		}
+		scrollMaxH = min(sz(440), max(sz(240), wh-220))
 	}
 
 	wasEditing := rm.editing
+	wasResizing := rm.resize.active
 	open := true
 	pickerEscaped := false
 	ui.Modal(c, &open, func() {
-		ui.Column(c.Key("role-modal-root")).Width(modalW).Gap(12).Children(func() {
+		root := ui.Column(c.Key("role-modal-root")).Width(modalW).Gap(12)
+		if fixedH > 0 {
+			root.Height(fixedH)
+		}
+		root.Children(func() {
 			if rm.editing {
-				pickerEscaped = owner.roleModalEditView(c, m, rm, f, scrollMaxH)
-				return
+				pickerEscaped = owner.roleModalEditView(c, m, rm, f, fixedH > 0, scrollMaxH)
+			} else {
+				owner.roleModalListView(c, m, rm, modalW, fixedH > 0, scrollMaxH)
 			}
-			owner.roleModalListView(c, m, rm, modalW, scrollMaxH)
+			if host == roleModalHostMain {
+				owner.roleModalResizeGrips(c, root, rm, modalW, minW, maxW, minH, maxH)
+			}
 		})
 	})
 
@@ -936,8 +1013,8 @@ func (a *app) roleModalDialog(c *ui.Context, host roleModalHost) {
 	}
 	if !open {
 		switch {
-		case f.busy || f.avatarPicking || pickerEscaped || confirming:
-			// 锁定弹框：保存中、选图中、模型选择器吃掉 Esc 或正弹出删除确认时不关闭
+		case f.busy || f.avatarPicking || pickerEscaped || confirming || wasResizing || rm.resize.active:
+			// 锁定弹框：保存中、选图中、缩放拖拽中、模型选择器吃掉 Esc 或正弹出删除确认时不关闭
 		case wasEditing:
 			// 二级编辑态按 Esc / 点遮罩先退回角色列表，不直接丢弃整个选择流程
 			rm.editing = false
@@ -947,7 +1024,108 @@ func (a *app) roleModalDialog(c *ui.Context, host roleModalHost) {
 	}
 }
 
-func (a *app) roleModalListView(c *ui.Context, m locales.Messages, rm *roleModalState, modalW, scrollMaxH float32) {
+// roleModalResizeGrips 在主窗口角色弹框四边与底角挂载拖拽缩放热区：
+// 因弹框居中，拖拉单侧边缘时按 2× 指针位移增减宽高，使被抓边缘紧跟光标不漂移；双击任意把手恢复默认自适应尺寸。
+func (a *app) roleModalResizeGrips(c *ui.Context, root ui.Element, rm *roleModalState, modalW, minW, maxW, minH, maxH float32) {
+	owner := a.rolesOwner()
+	t, p := c.Theme(), colors(c.Theme())
+	// 在构建帧提前读取包围盒数值，HandleInput 回调里不能再持有 ui.Element 引用
+	rootBounds := root.Bounds()
+	bindGrip := func(grip ui.Element, dirX, dirY int) {
+		grip.HandleInput(func(ev ui.InputEvent) bool {
+			if ev.Button != 0 {
+				return false
+			}
+			switch ev.Kind {
+			case ui.InputPointerDown:
+				if ev.Clicks >= 2 {
+					rm.resize = roleModalResizeDrag{}
+					if owner.state.RoleModalWidth != 0 || owner.state.RoleModalHeight != 0 {
+						owner.state.RoleModalWidth = 0
+						owner.state.RoleModalHeight = 0
+						owner.saveState()
+					}
+					return true
+				}
+				curW, curH := rootBounds.W, rootBounds.H
+				if curW <= 0 {
+					curW = modalW
+				}
+				if curH <= 0 {
+					curH = minH
+				}
+				rm.resize = roleModalResizeDrag{
+					active:     true,
+					dirX:       dirX,
+					dirY:       dirY,
+					startW:     curW,
+					startH:     curH,
+					curW:       curW,
+					curH:       curH,
+					grabX:      ev.X,
+					grabY:      ev.Y,
+					hadCustomH: owner.state.RoleModalHeight > 0,
+				}
+				return true
+			case ui.InputPointerMove, ui.InputPointerUp:
+				if !rm.resize.active {
+					return false
+				}
+				if ev.Canceled {
+					rm.resize = roleModalResizeDrag{}
+					return true
+				}
+				if rm.resize.dirX != 0 {
+					nextW := rm.resize.curW + float32(2*rm.resize.dirX)*(ev.X-rm.resize.grabX)
+					rm.resize.curW = min(max(nextW, minW), maxW)
+				}
+				if rm.resize.dirY != 0 {
+					nextH := rm.resize.curH + float32(2*rm.resize.dirY)*(ev.Y-rm.resize.grabY)
+					rm.resize.curH = min(max(nextH, minH), maxH)
+				}
+				if ev.Kind == ui.InputPointerUp {
+					changed := false
+					if rm.resize.dirX != 0 && rm.resize.curW != rm.resize.startW {
+						owner.state.RoleModalWidth = rm.resize.curW
+						changed = true
+					}
+					if rm.resize.dirY != 0 && (rm.resize.curH != rm.resize.startH || rm.resize.hadCustomH) {
+						owner.state.RoleModalHeight = rm.resize.curH
+						changed = true
+					}
+					rm.resize = roleModalResizeDrag{}
+					if changed {
+						owner.saveState()
+					}
+				}
+				return true
+			default:
+				return false
+			}
+		})
+	}
+
+	// 四边隐形缩放热区（外扩贴合 Modal 20px 内边距外缘）
+	bindGrip(ui.Box(c.Key("rm-grip-r")).Absolute().Right(-16).Top(8).Bottom(8).Width(10).Cursor(ui.CursorResizeEW).KeepFocus(), 1, 0)
+	bindGrip(ui.Box(c.Key("rm-grip-l")).Absolute().Left(-16).Top(8).Bottom(8).Width(10).Cursor(ui.CursorResizeEW).KeepFocus(), -1, 0)
+	bindGrip(ui.Box(c.Key("rm-grip-b")).Absolute().Bottom(-16).Left(8).Right(8).Height(10).Cursor(ui.CursorResizeNS).KeepFocus(), 0, 1)
+	bindGrip(ui.Box(c.Key("rm-grip-t")).Absolute().Top(-16).Left(8).Right(8).Height(10).Cursor(ui.CursorResizeNS).KeepFocus(), 0, -1)
+
+	// 左下角与右下角对角缩放热区；右下角绘制轻巧双斜线提示可拖拽拉伸
+	bindGrip(ui.Box(c.Key("rm-grip-bl")).Absolute().Left(-16).Bottom(-16).Size(16, 16).Cursor(ui.CursorResizeNESW).KeepFocus(), -1, 1)
+	br := ui.Box(c.Key("rm-grip-br")).Absolute().Right(-16).Bottom(-16).Size(16, 16).Cursor(ui.CursorResizeNWSE).KeepFocus()
+	bindGrip(br, 1, 1)
+	brColor := p.faint
+	if br.Hovered() || (rm.resize.active && rm.resize.dirX == 1 && rm.resize.dirY == 1) {
+		brColor = t.Accent
+	}
+	br.Draw(func(pt *ui.Painter, r ui.Rect) {
+		pt.Line(r.X+r.W-4, r.Y+r.H-10, r.X+r.W-10, r.Y+r.H-4, hairline, brColor)
+		pt.Line(r.X+r.W-4, r.Y+r.H-6, r.X+r.W-6, r.Y+r.H-4, hairline, brColor)
+	})
+}
+
+func (a *app) roleModalListView(c *ui.Context, m locales.Messages, rm *roleModalState, modalW float32, fixedHeight bool, scrollMaxH float32) {
 	owner := a.rolesOwner()
 	t, p := c.Theme(), colors(c.Theme())
 	hasRoles := len(owner.roles.list) > 0
@@ -963,7 +1141,7 @@ func (a *app) roleModalListView(c *ui.Context, m locales.Messages, rm *roleModal
 			ui.Text(c, m.RolesCount(len(owner.roles.list))).FontSize(fsSmall).TextColor(t.TextMuted).FontFeatures("tnum").Shrink(0)
 		}
 		ui.Spacer(c)
-		if rm.mode == roleModalManage && hasRoles {
+		if rm.mode == roleModalManage && hasRoles && hasMissingRolePresets(m, owner.roles.list) {
 			if pressable(textButton(c.Key("rm-presets"), m.RolesImportPresets())).Disabled(owner.roles.busy || owner.roles.form.busy).Clicked() {
 				owner.importRolePresets(m)
 			}
@@ -1008,8 +1186,14 @@ func (a *app) roleModalListView(c *ui.Context, m locales.Messages, rm *roleModal
 		owner.rolesErrorBanner(c, m)
 	}
 
-	// 主内容区：高度随内容自适应，超出上限时内部滚动
-	ui.Scroll(c.Key("rm-scroll")).MaxHeight(scrollMaxH).Children(func() {
+	// 主内容区：未手动定高时随内容自适应，手动拉伸高度后由滚动区弹性填满
+	sc := ui.Scroll(c.Key("rm-scroll"))
+	if fixedHeight {
+		sc.Grow(1).MinHeight(0)
+	} else {
+		sc.MaxHeight(scrollMaxH)
+	}
+	sc.Children(func() {
 		ui.Column(c).Padding(2, 0).Gap(8).Children(func() {
 			if !hasRoles {
 				if owner.roles.loading || owner.roles.err != "" {
@@ -1028,7 +1212,10 @@ func (a *app) roleModalListView(c *ui.Context, m locales.Messages, rm *roleModal
 			}
 
 			cols := 2
-			if modalW < sz(620) {
+			switch {
+			case modalW >= sz(900):
+				cols = 3
+			case modalW < sz(600):
 				cols = 1
 			}
 			ui.Grid(c.Key("rm-grid")).Columns(cols).Gap(pageGap).AlignItems(ui.Stretch).Children(func() {
@@ -1088,7 +1275,13 @@ func (a *app) roleModalListView(c *ui.Context, m locales.Messages, rm *roleModal
 				owner.closeRolesModal()
 			}
 		default:
-			ui.Text(c, m.RolesCount(len(owner.roles.list))).FontSize(fsSmall).TextColor(t.TextMuted).FontFeatures("tnum").SingleLine()
+			if owner.roles.notice != "" && time.Now().Before(owner.roles.noticeUntil) {
+				c.After(time.Until(owner.roles.noticeUntil))
+				ui.Text(c, owner.roles.notice).FontSize(fsSmall).TextColor(p.sage).SingleLine().Shrink(1).MinWidth(0)
+			} else {
+				owner.roles.notice = ""
+				ui.Text(c, m.RolesCount(len(owner.roles.list))).FontSize(fsSmall).TextColor(t.TextMuted).FontFeatures("tnum").SingleLine()
+			}
 			ui.Spacer(c)
 			if pressable(textButton(c.Key("rm-done"), m.CommonClose())).Clicked() {
 				owner.closeRolesModal()
@@ -1218,7 +1411,7 @@ func roleSelectDot(c *ui.Context, selected bool) {
 	ui.Box(c).Size(szDot, szDot).Radius(full(szDot)).Background(ui.Transparent).BorderWidth(hairline).BorderColor(p.line).Shrink(0)
 }
 
-func (a *app) roleModalEditView(c *ui.Context, m locales.Messages, rm *roleModalState, f *roleFormState, scrollMaxH float32) bool {
+func (a *app) roleModalEditView(c *ui.Context, m locales.Messages, rm *roleModalState, f *roleFormState, fixedHeight bool, scrollMaxH float32) bool {
 	owner := a.rolesOwner()
 	t, p := c.Theme(), colors(c.Theme())
 	isNew := f.id == ""
@@ -1248,7 +1441,13 @@ func (a *app) roleModalEditView(c *ui.Context, m locales.Messages, rm *roleModal
 
 	// 表单滚动正文（与弹框同宽，去掉多余左右空隙）
 	pickerEscaped := false
-	ui.Scroll(c.Key("rm-edit-scroll")).MaxHeight(scrollMaxH).Children(func() {
+	sc := ui.Scroll(c.Key("rm-edit-scroll"))
+	if fixedHeight {
+		sc.Grow(1).MinHeight(0)
+	} else {
+		sc.MaxHeight(scrollMaxH)
+	}
+	sc.Children(func() {
 		ui.Column(c).Padding(4, 2, 12, 2).Gap(12).Children(func() {
 			pickerEscaped = owner.roleEditorFields(c, m, f)
 		})

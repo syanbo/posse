@@ -2473,6 +2473,8 @@
   "rolesModalSingleHint": "点击卡片直接选中，或右上角新建并立即选中。",
   "rolesModalNoMatches": "没有匹配的角色，可以直接右上角新建一个。",
   "rolesModalConfirm": "确定",
+  "rolesPresetsAdded": "已导入 {count} 位推荐角色",
+  "rolesPresetsAllExist": "推荐角色已全部存在",
   "groupChatTitle": "群聊",
   "groupChatNew": "新建群聊…",
   "groupChatJoin": "加入群聊…",
