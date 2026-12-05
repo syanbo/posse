@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.69
+
+- 重构桌面端「设置」为独立窗口：采用双栏布局、顶部「Posse 服务」状态入口、素雅单色分类导航、全局中英文搜索（`⌘F`）与 `< | >` 历史前进后退；表单升级为分组卡片结构，新增外观三联主题缩略图、L0 主题色板卡与紧凑排版步进条，平铺展示通知、防休眠与隐私屏保；多主机浏览远端时打开设置不切走主窗口工作区，再次点击侧栏设置图标可平滑收起。
+- 对齐 Markdown 预览与实时编辑排版样式：统一预览与实时编辑的标题、列表、代码块、引用与段落视觉层级，补齐 Callout 渲染并优化行内输入体验。
+- 升级内置 MyGo 引擎至 v0.11.1：完成框架同步并适配失焦窗口主题色、列表 Key 顺序与大文件 Diff 校验。
+
+### English
+
+- Redesigned desktop Settings as a standalone window: features a two-column layout, a top Posse Service status entry, monochrome category navigation, bilingual global search (`⌘F`), and `< | >` history navigation; reorganized preferences into grouped form cards with 3-mode appearance thumbnails, L0 theme color swatches, compact typography steppers, and flattened Notifications, Keep Awake, and Privacy Screen Saver cards; opening Settings never disturbs active remote host workspaces, and clicking the sidebar Settings button again toggles it cleanly.
+- Aligned Markdown preview and Live Edit typography: unified heading, list, code block, blockquote, and paragraph styling across modes, added Callout support, and refined inline editing behavior.
+- Upgraded embedded MyGo framework to v0.11.1: synced upstream updates and adapted unfocused window theme colors, list key ordering, and large-file Diff checks.
+
 ## 0.1.68
 
 - 优化侧栏与停靠面板收放动效：左侧模块栏及右侧文件栏、群聊详情栏、技能文件栏统一改用物理弹簧连续收放，顶栏开关按钮与留白无缝联动，滑移期间冻结可见终端的 PTY 尺寸并在落定后一次性提交，彻底消除空洞占位、跳变与终端重排闪烁。
