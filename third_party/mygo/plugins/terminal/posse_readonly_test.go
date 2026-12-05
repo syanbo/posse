@@ -388,3 +388,267 @@ func TestPosseResizeDeferred(t *testing.T) {
 		t.Fatalf("final conn resizes = %v, want single wider resize", final)
 	}
 }
+
+func TestPosseCopyKeyForwardsToKittyProgram(t *testing.T) {
+	origGOOS := goos
+	goos = "darwin"
+	t.Cleanup(func() { goos = origGOOS })
+
+	drain := func(t *testing.T, term *Terminal, peer net.Conn) string {
+		t.Helper()
+		written := make(chan struct{})
+		term.in.pushDone(nil, func() { close(written) })
+		viewerTestWait(t, written)
+		term.Close()
+		b, _ := io.ReadAll(peer)
+		return string(b)
+	}
+
+	t.Run("legacy and modifyOtherKeys send nothing without selection", func(t *testing.T) {
+		for _, seq := range []string{"", "\x1b[>4;2m"} {
+			term, conn, _, out := newViewerTest(t, false, Options{})
+			close(conn.gate)
+			viewerTestWait(t, conn.reading)
+			if seq != "" {
+				term.Feed([]byte(seq))
+			}
+			tt := ui.NewTester(func(c *ui.Context) { View(c, term).Grow(1).AutoFocus() }, 500, 260)
+			tt.Frame()
+			tt.Command("copy")
+			tt.Key(ui.Cmd, ui.KeyC)
+			written := make(chan struct{})
+			term.in.pushDone(nil, func() { close(written) })
+			viewerTestWait(t, written)
+			term.Close()
+			if got := string(<-out); got != "" {
+				t.Fatalf("mode %q: copy without selection sent %q, want empty", seq, got)
+			}
+		}
+	})
+
+	t.Run("kitty protocol forwards Cmd+C when no native selection", func(t *testing.T) {
+		local, peer := net.Pipe()
+		conn := &viewerTestConn{Conn: local, gate: make(chan struct{}), reading: make(chan struct{}), cols: 80, rows: 24}
+		term, err := New(Options{Conn: conn})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { term.Close(); peer.Close() })
+		out := make(chan string, 1)
+		go func() { b, _ := io.ReadAll(peer); out <- string(b) }()
+		close(conn.gate)
+		viewerTestWait(t, conn.reading)
+		// 模拟 Codex 开启 Kitty 键盘协议（CSI > 7 u）与鼠标跟踪
+		term.Feed([]byte("\x1b[>7u\x1b[?1000h\x1b[?1006h"))
+		tt := ui.NewTester(func(c *ui.Context) { View(c, term).Grow(1).AutoFocus() }, 600, 300)
+		tt.Frame()
+		tt.Command("copy")
+		tt.Key(ui.Cmd, ui.KeyC)
+		written := make(chan struct{})
+		term.in.pushDone(nil, func() { close(written) })
+		viewerTestWait(t, written)
+		term.Close()
+		got := <-out
+		// 两次复制（菜单命令 + 快捷键）均应向程序发送 Kitty 协议的 Super+C（CSI 99;9u）
+		if got != "\x1b[99;9u\x1b[99;9u" {
+			t.Fatalf("kitty Cmd+C forwarded %q, want %q", got, "\x1b[99;9u\x1b[99;9u")
+		}
+	})
+
+	t.Run("native selection copies locally without forwarding", func(t *testing.T) {
+		local, peer := net.Pipe()
+		conn := &viewerTestConn{Conn: local, gate: make(chan struct{}), reading: make(chan struct{}), cols: 80, rows: 24}
+		term, err := New(Options{Conn: conn})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { term.Close(); peer.Close() })
+		close(conn.gate)
+		viewerTestWait(t, conn.reading)
+		term.Feed([]byte("hello native\x1b[>7u"))
+		tt := ui.NewTester(func(c *ui.Context) { View(c, term).Grow(1).AutoFocus() }, 600, 300)
+		tt.Frame()
+		term.SelectAll()
+		tt.Command("copy")
+		if got := tt.Clipboard(); !strings.Contains(got, "hello native") {
+			t.Fatalf("clipboard = %q, want hello native", got)
+		}
+		if sent := drain(t, term, peer); sent != "" {
+			t.Fatalf("copy with native selection forwarded %q", sent)
+		}
+	})
+
+	t.Run("read-only viewer never forwards Cmd+C", func(t *testing.T) {
+		term, conn, _, out := newViewerTest(t, true, Options{})
+		close(conn.gate)
+		viewerTestWait(t, conn.reading)
+		term.Feed([]byte("\x1b[>7u"))
+		tt := ui.NewTester(func(c *ui.Context) { View(c, term).Grow(1).AutoFocus() }, 600, 300)
+		tt.Frame()
+		tt.Command("copy")
+		tt.Key(ui.Cmd, ui.KeyC)
+		term.Close()
+		if got := string(<-out); got != "" {
+			t.Fatalf("read-only viewer forwarded %q", got)
+		}
+	})
+
+	t.Run("OnForwardCopy host interception and fallback", func(t *testing.T) {
+		var gotSeqs []string
+		intercept := true
+		local, peer := net.Pipe()
+		conn := &viewerTestConn{Conn: local, gate: make(chan struct{}), reading: make(chan struct{}), cols: 80, rows: 24}
+		term, err := New(Options{
+			Conn: conn,
+			OnForwardCopy: func(seq []byte) bool {
+				gotSeqs = append(gotSeqs, string(seq))
+				return intercept
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { term.Close(); peer.Close() })
+		out := make(chan string, 1)
+		go func() { b, _ := io.ReadAll(peer); out <- string(b) }()
+		close(conn.gate)
+		viewerTestWait(t, conn.reading)
+		term.Feed([]byte("\x1b[>7u"))
+		tt := ui.NewTester(func(c *ui.Context) { View(c, term).Grow(1).AutoFocus() }, 600, 300)
+		tt.Frame()
+		// 宿主接管时不直接写 PTY 流
+		tt.Command("copy")
+		// 宿主返回 false 时退回直接写 PTY 流
+		intercept = false
+		tt.Command("copy")
+		written := make(chan struct{})
+		term.in.pushDone(nil, func() { close(written) })
+		viewerTestWait(t, written)
+		term.Close()
+		if len(gotSeqs) != 2 || gotSeqs[0] != "\x1b[99;9u" || gotSeqs[1] != "\x1b[99;9u" {
+			t.Fatalf("OnForwardCopy got %q, want two %q", gotSeqs, "\x1b[99;9u")
+		}
+		if got := <-out; got != "\x1b[99;9u" {
+			t.Fatalf("PTY output = %q, want single fallback %q", got, "\x1b[99;9u")
+		}
+	})
+
+	t.Run("non-darwin forwards Ctrl+Shift+C only in Kitty mode", func(t *testing.T) {
+		goos = "linux"
+		t.Cleanup(func() { goos = "darwin" })
+		for _, tc := range []struct {
+			name string
+			mode string
+			want string
+		}{
+			{"legacy never sends Ctrl+C", "", ""},
+			{"modifyOtherKeys skipped", "\x1b[>4;2m", ""},
+			{"kitty sends Ctrl+Shift+C", "\x1b[>7u", "\x1b[99;6u"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				local, peer := net.Pipe()
+				conn := &viewerTestConn{Conn: local, gate: make(chan struct{}), reading: make(chan struct{}), cols: 80, rows: 24}
+				term, err := New(Options{Conn: conn})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { term.Close(); peer.Close() })
+				out := make(chan string, 1)
+				go func() { b, _ := io.ReadAll(peer); out <- string(b) }()
+				close(conn.gate)
+				viewerTestWait(t, conn.reading)
+				if tc.mode != "" {
+					term.Feed([]byte(tc.mode))
+				}
+				tt := ui.NewTester(func(c *ui.Context) { View(c, term).Grow(1).AutoFocus() }, 600, 300)
+				tt.Frame()
+				tt.Command("copy")
+				written := make(chan struct{})
+				term.in.pushDone(nil, func() { close(written) })
+				viewerTestWait(t, written)
+				term.Close()
+				if got := <-out; got != tc.want {
+					t.Fatalf("got %q, want %q", got, tc.want)
+				}
+			})
+		}
+	})
+}
+
+func TestPossePassiveQueriesOSC52AfterActiveCopy(t *testing.T) {
+	origGOOS := goos
+	goos = "darwin"
+	t.Cleanup(func() { goos = origGOOS })
+
+	local, peer := net.Pipe()
+	base := &viewerTestConn{
+		Conn:    local,
+		cols:    80,
+		rows:    24,
+		gate:    make(chan struct{}),
+		reading: make(chan struct{}),
+	}
+	conn := &passiveQueryConn{viewerTestConn: base, answerQueries: false}
+	term, err := New(Options{Conn: conn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make(chan []byte, 1)
+	go func() { b, _ := io.ReadAll(peer); out <- b }()
+	t.Cleanup(func() { term.Close(); peer.Close() })
+
+	close(base.gate)
+	viewerTestWait(t, base.reading)
+	term.Feed([]byte("\x1b[>7u\x1b[?1000h\x1b[?1003h\x1b[?1006h"))
+	tt := ui.NewTester(func(c *ui.Context) { View(c, term).Grow(1).AutoFocus() }, 600, 300)
+	tt.Frame()
+	tt.SetClipboard("initial")
+
+	// 1. 无主动交互与仅鼠标悬停（1003h）都不放行非主权并发端的 OSC 52。
+	tt.Move(40, 40)
+	tt.Frame()
+	term.Feed([]byte("\x1b]52;c;cGFzc2l2ZQ==\x07"))
+	tt.Frame()
+	if got := tt.Clipboard(); got != "initial" {
+		t.Fatalf("passive hover allowed OSC 52 overwrite: %q", got)
+	}
+
+	// 2. 用户在本端按 ⌘C 转发给程序后，程序回写的 OSC 52 应写入本机剪贴板；
+	//    同时 VT 查询与 OSC 52 读剪贴板仍保持静默拦截。
+	tt.Command("copy")
+	term.Feed([]byte("\x1b[c\x1b]52;c;?\x07\x1b]52;c;54On5b2V56S65L6L\x07"))
+	tt.Frame()
+	if got := tt.Clipboard(); got != "烧录示例" {
+		t.Fatalf("clipboard after active Cmd+C = %q, want %q", got, "烧录示例")
+	}
+
+	// 3. 交互时间窗过期后，未操作端的 OSC 52 重新被拦截；鼠标按下/松开（Codex 划选）会再次放行。
+	term.lastUserInput.Store(time.Now().Add(-passiveClipboardWindow - time.Second).UnixNano())
+	term.Feed([]byte("\x1b]52;c;c3RhbGU=\x07"))
+	tt.Frame()
+	if got := tt.Clipboard(); got != "烧录示例" {
+		t.Fatalf("expired passive window allowed OSC 52 overwrite: %q", got)
+	}
+	v := term.v
+	x, y := float32(v.ox)+float32(v.cellW)/2, float32(v.oy)+float32(v.cellH)/2
+	tt.Press(x, y)
+	tt.Move(x+float32(4*v.cellW), y)
+	tt.Release(x+float32(4*v.cellW), y)
+	term.Feed([]byte("\x1b]52;c;ZHJhZy1jb3B5\x07"))
+	tt.Frame()
+	if got := tt.Clipboard(); got != "drag-copy" {
+		t.Fatalf("clipboard after mouse select = %q, want %q", got, "drag-copy")
+	}
+
+	written := make(chan struct{})
+	term.in.pushDone(nil, func() { close(written) })
+	viewerTestWait(t, written)
+	term.Close()
+	sent := string(<-out)
+	if !strings.Contains(sent, "\x1b[99;9u") {
+		t.Fatalf("expected forwarded Cmd+C in PTY input, got %q", sent)
+	}
+	if strings.Contains(sent, "\x1b[?") && !strings.Contains(sent, "\x1b[<") {
+		t.Fatalf("passive query desktop unexpectedly replied to DA query: %q", sent)
+	}
+}

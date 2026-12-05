@@ -175,6 +175,7 @@ type termView struct {
 	// attached 是接入的时间，painted 是屏幕上出现过内容；两者给 startingHint 用
 	attached time.Time
 	painted  bool
+	copySeq  atomic.Uint64 // 每次复制或远端复制转发递增，避免迟到的 RPC 覆盖更新的剪贴板内容
 	find     termFind
 }
 
@@ -1989,12 +1990,14 @@ func (a *app) attachView(id string) *termView {
 		CopyOnSelect: a.copyOnSelect(),
 		// ⌘= ⌘- ⌘0 由界面的快捷键改设置里的字号（setFontSize），不让终端自己再临时缩放这一个：
 		// 两边各改各的，设置页的数字和终端实际的字号会对不上
-		OnZoom:      func(terminal.Zoom) bool { return true },
-		LinkClick:   func(link string, mods ui.Modifiers) bool { return a.openLink(v, link, mods) },
-		LinkUsable:  func(link string) bool { return a.linkUsable(v, link) },
-		OnHoverLink: func(link string) { a.onHoverLink(v, link) },
-		OnKey:       func(mods ui.Modifiers, key ui.Key) bool { return a.termKey(v, id, mods, key) },
-		OnText:      func(text string) bool { return a.termFindText(v, text) },
+		OnZoom:        func(terminal.Zoom) bool { return true },
+		OnCopy:        func(_ string, _ terminal.CopySource) { v.copySeq.Add(1) },
+		OnForwardCopy: func(seq []byte) bool { return a.forwardRemoteCopyKey(v, id, seq) },
+		LinkClick:     func(link string, mods ui.Modifiers) bool { return a.openLink(v, link, mods) },
+		LinkUsable:    func(link string) bool { return a.linkUsable(v, link) },
+		OnHoverLink:   func(link string) { a.onHoverLink(v, link) },
+		OnKey:         func(mods ui.Modifiers, key ui.Key) bool { return a.termKey(v, id, mods, key) },
+		OnText:        func(text string) bool { return a.termFindText(v, text) },
 		// 剪贴板里只有图片时 Cmd+V 拿不到文本：和 Orca 一样，由 Posse 把图片存成临时文件、粘贴它的路径，
 		// Claude 和 Codex 会把粘贴的图片路径当成附件。
 		ContextMenu: func(x, y float32) {

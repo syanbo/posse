@@ -114,6 +114,50 @@ func (a *app) clearTerminal(m locales.Messages, v *termView, id string) {
 	}()
 }
 
+// forwardRemoteCopyKey 在连接远端 macOS 主机时，将无终端原生选区的 Kitty 复制键交给远端 daemon 执行：
+// 远端 macOS 程序（如 Codex）可能直接写远端 NSPasteboard 而不发 OSC 52，
+// daemon 仅在版本号递增时回传新文本并写回本机剪贴板；旧版远端 daemon 自动退回直接写 PTY 流。
+func (a *app) forwardRemoteCopyKey(v *termView, id string, seq []byte) bool {
+	if !a.remoteHost() || a.targetPlatform() != "darwin" || v == nil || v.term == nil || v.term.ReadOnly() || len(seq) == 0 {
+		return false
+	}
+	r := a.request()
+	if !r.canWrite() {
+		return false
+	}
+	data := string(seq)
+	copyGen := v.copySeq.Add(1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		var res struct {
+			Changed bool   `json:"changed"`
+			Text    string `json:"text"`
+		}
+		err := r.invoke(ctx, "terminal.copyKey", map[string]any{
+			"terminal": id,
+			"data":     data,
+		}, &res)
+		var re *rpc.Error
+		switch {
+		case errors.As(err, &re) && re.Code == rpc.CodeUnknown:
+			// 旧版远端常驻进程尚未提供 terminal.copyKey：退回把复制键直接写进 PTY 流。
+			r.update(func() {
+				if a.live(v) && v.term != nil && !v.term.ReadOnly() {
+					v.term.Send([]byte(data))
+				}
+			})
+		case err == nil && res.Changed && res.Text != "":
+			r.update(func() {
+				if a.live(v) && v.copySeq.Load() == copyGen {
+					writeTextClipboard(res.Text)
+				}
+			})
+		}
+	}()
+	return true
+}
+
 // stepTab 是 ⌘⇧] / ⌘⇧[（和 ⌃Tab / ⌃⇧Tab）：按侧栏从上到下的顺序切到下一个 / 上一个标签，侧栏的高亮只往一个方向走。
 // 一个工作区里先是不在侧栏里的终端（已退出的、等着恢复的 shell）和文件（侧栏里高亮工作区那一行），再是侧栏里列在它下面的会话（agent 和 shell）。
 // 到头了切到下一个 / 上一个有标签的工作区（跨项目），停在它的第一个 / 最后一个标签；只有这一个工作区有标签时在它里面绕回来。

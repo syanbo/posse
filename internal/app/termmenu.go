@@ -72,6 +72,9 @@ func (a *app) termMenu(lm locales.Messages, m *popMenu, v *termView, id string) 
 // writeClipboard 写剪贴板：菜单的回调里拿不到 ui.Context。
 func writeClipboard(s string) { mygo.Clipboard.Write(transfer.TextData(s)) }
 
+// writeTextClipboard 允许单测拦截剪贴板写入，避免改写本机系统剪贴板。
+var writeTextClipboard = writeClipboard
+
 // pathDrag 是拖到终端上贴入路径的东西：文件栏里的文件或目录（path），或图片面板里的一张图（image，
 // 工具调用里的截图要放下时先写成临时文件，所以带整项）。只用这一种类型：mygo 的一个元素只认一种拖放类型，
 // 后登记的会盖掉先登记的。

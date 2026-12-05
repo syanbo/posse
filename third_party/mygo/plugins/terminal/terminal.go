@@ -240,6 +240,10 @@ type Options struct {
 	// program's (OSC 52), as by tells. An app may say so, as Ghostty's
 	// app-notifications = clipboard-copy does with a toast.
 	OnCopy func(text string, by CopySource)
+	// OnForwardCopy sees the Kitty copy key sequence before it is written
+	// directly to the PTY when the terminal has no native selection; return
+	// true when the host handles sending it. (Posse)
+	OnForwardCopy func(seq []byte) bool
 	// OnSearch runs on the main thread as the status of the search
 	// changes (Terminal.Search): as matches are found and selected, and
 	// once the search ends, with a zero status. A find bar shows its
@@ -545,10 +549,11 @@ func (r *ClipboardRequest) answer(a int8) {
 type Terminal struct {
 	opts           Options
 	in             inputQueue
-	readOnly       atomic.Bool // Posse: 握手期间和查看连接都禁止输入。
-	passiveQueries atomic.Bool // Posse: 多桌面并发同看一终端时，非主权读写端禁止自动回复 VT 查询，避免双份应答。
-	resizeDeferred atomic.Bool // Posse: 侧栏或停靠面板滑移动画期间暂停按视口改网格与发 PTY Resize，防反复 SIGWINCH。
-	awaitingState  bool        // Posse: mu 保护；只在握手前向连接交出初始期望尺寸。
+	readOnly       atomic.Bool  // Posse: 握手期间和查看连接都禁止输入。
+	passiveQueries atomic.Bool  // Posse: 多桌面并发同看一终端时，非主权读写端禁止自动回复 VT 查询，避免双份应答。
+	lastUserInput  atomic.Int64 // Posse: 非主权并发端最近一次主动键鼠交互时间（UnixNano）。
+	resizeDeferred atomic.Bool  // Posse: 侧栏或停靠面板滑移动画期间暂停按视口改网格与发 PTY Resize，防反复 SIGWINCH。
+	awaitingState  bool         // Posse: mu 保护；只在握手前向连接交出初始期望尺寸。
 
 	// quoting is how dropped files' paths are quoted, for the program's
 	// shell.
@@ -673,7 +678,7 @@ func New(opts Options) (*Terminal, error) {
 		TitleChanged: func() { t.events.title = true },
 		RenderHold:   t.renderHold,
 		Clipboard: func(text string, primary bool) bool {
-			if primary || t.opts.NoClipboardWrite || t.ReadOnly() || t.passiveQueries.Load() { // Posse: 查看端与非主权并发端不接收程序写剪贴板。
+			if primary || t.opts.NoClipboardWrite || t.ReadOnly() || (t.passiveQueries.Load() && !t.recentUserInput()) { // Posse: 查看端禁用；非主权并发端仅在刚发生主动交互后放行程序 OSC 52 写剪贴板。
 				return false
 			}
 			t.clipOut = queue(t.clipOut, text)

@@ -655,7 +655,9 @@ func (v *view) input(ev ui.InputEvent) bool {
 	case ui.InputCommand:
 		switch ev.Text {
 		case "copy":
-			v.copy(false)
+			if !v.copy(false) { // Posse: 终端无原生选区时转发给启用 Kitty 协议的程序（如 Codex）。
+				v.forwardCopyKey()
+			}
 		case "paste":
 			v.paste()
 		case "selectAll":
@@ -783,7 +785,13 @@ func (v *view) perform(a Action, performable bool) bool {
 	case ActionIgnore:
 		return true
 	case ActionCopy:
-		return v.copy(performable)
+		if v.copy(performable) {
+			return true
+		}
+		if !performable { // Posse: 非 performable 复制键无终端选区时转发给程序。
+			return v.forwardCopyKey()
+		}
+		return false
 	case ActionPaste:
 		return v.paste()
 	case ActionSelectAll:
@@ -995,6 +1003,9 @@ func (v *view) encodeKey(k vt.KeyEvent, press bool) bool {
 	if len(b) == 0 {
 		return false
 	}
+	if k.Action != vt.KeyRelease {
+		t.markUserInput()
+	}
 	t.in.push(append([]byte(nil), b...))
 	if press {
 		t.term.ScrollToBottom()
@@ -1034,6 +1045,7 @@ func (v *view) sendText(text string) {
 		t.term.SetSelection(nil)
 	}
 	t.mu.Unlock()
+	t.markUserInput()
 	t.Send([]byte(text))
 	v.blinkStart = time.Now()
 }
@@ -1718,6 +1730,9 @@ func (v *view) report(ev ui.InputEvent) bool {
 	v.mouse.Sync(t.term, v.ox*2+v.cols*v.cellW, v.oy*2+v.rows*v.cellH, v.cellW, v.cellH, v.ox, v.oy, pressed)
 	out := v.mouse.Encode(action, b, vtMods(ev.Mods), ev.X*v.scale, ev.Y*v.scale)
 	if len(out) > 0 {
+		if ev.Kind == ui.InputPointerDown || ev.Kind == ui.InputPointerUp {
+			t.markUserInput()
+		}
 		t.in.push(append([]byte(nil), out...))
 	}
 	return ev.Kind != ui.InputPointerMove || len(out) > 0

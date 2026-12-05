@@ -32,13 +32,13 @@ type desktopOperation struct {
 	cancel         context.CancelFunc
 	bytes          int
 	saveInputBytes int
-	// secret 标记响应包含一次性凭据（如手机配对码）：绝不写入缓存的 value.Result，也不允许经重复提交或状态查询回放。
+	// secret 标记响应包含一次性敏感结果（如手机配对码、剪贴板内容）：绝不写入缓存的 value.Result，也不允许经重复提交或状态查询回放。
 	secret bool
 	direct chan json.RawMessage
 }
 
 func desktopSecretResult(method string) bool {
-	return method == "mobile.pair"
+	return method == "mobile.pair" || method == "terminal.copyKey"
 }
 
 // 只记当前控制代次的滑动窗口，回收结果后也不能把旧序号当作新操作执行。
@@ -252,7 +252,12 @@ func (d *Daemon) runDesktopOperation(ctx context.Context, op *desktopOperation, 
 		}
 	}
 	errorBytes, _ := json.Marshal(failure)
-	if len(encoded)+len(errorBytes) > desktopResultLimit {
+	limit := desktopResultLimit
+	if op.secret {
+		// 一次性敏感结果不落入通用回执缓存，按总缓存上限兜底即可（如远端剪贴板大段文本）。
+		limit = desktopCacheLimit
+	}
+	if len(encoded)+len(errorBytes) > limit {
 		encoded = nil
 		failure = rpc.Errorf(rpc.CodeOutcomeUnknown, "desktop operation result is too large to retain; inspect the current state")
 		errorBytes, _ = json.Marshal(failure)

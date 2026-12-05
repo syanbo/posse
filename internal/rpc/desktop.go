@@ -49,7 +49,7 @@ func DesktopMethod(method string) (write, allowed bool) {
 		"plugin.list", "plugin.dump", "plugin.doctor", "plugin.scripts", "plugin.devices", "plugin.approvals":
 		return false, true
 	case "git.history", "git.integrate", "git.stash", "git.commit", "git.paths", "git.branch", "git.update", "git.push", "git.fetch", "chat.ensure", "project.add", "project.set", "project.reorder", "project.rm", "workspace.create", "workspace.rm", "workspace.relocate", "workspace.merge",
-		"terminal.create", "terminal.clear", "terminal.rename", "terminal.pin", "terminal.park", "terminal.resume", "terminal.restart", "terminal.seen", "terminal.reclaimSize", "terminal.close",
+		"terminal.create", "terminal.clear", "terminal.copyKey", "terminal.rename", "terminal.pin", "terminal.park", "terminal.resume", "terminal.restart", "terminal.seen", "terminal.reclaimSize", "terminal.close",
 		"task.start", "task.reply", "task.send", "task.close", "task.clear", "schedule.create", "schedule.update", "schedule.delete", "schedule.run", "schedule.markRead", "history.index", "history.resume", "history.trash", "files.save", "files.mkdir", "files.trash", "files.pasteImage", "files.pasteFile",
 		"awake.set", "usage.refresh", "server.autostart.set", "mobile.pair", "mobile.rm",
 		"plugin.reload", "plugin.enable", "plugin.disable", "plugin.stop", "plugin.setSettings", "plugin.approve", "plugin.reclaim", "plugin.surfaceInput", "plugin.surfaceAction", "plugin.surfaceViewers", "plugin.deviceAction":

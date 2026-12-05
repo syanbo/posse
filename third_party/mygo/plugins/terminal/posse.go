@@ -2,9 +2,75 @@ package terminal
 
 import (
 	"regexp"
+	"time"
 
 	"github.com/egoist/mygo/plugins/terminal/internal/vt"
 )
+
+// Posse: 非主权并发端在发生主动键鼠交互后的短窗口内放行程序 OSC 52 写剪贴板，
+// 既支持远端 TUI（如 Codex、tmux、vim）在当前桌面复制，又不让空闲桌面被另一端覆盖剪贴板。
+const passiveClipboardWindow = 5 * time.Second
+
+func (t *Terminal) markUserInput() {
+	t.lastUserInput.Store(time.Now().UnixNano())
+}
+
+func (t *Terminal) recentUserInput() bool {
+	ts := t.lastUserInput.Load()
+	if ts == 0 {
+		return false
+	}
+	d := time.Since(time.Unix(0, ts))
+	return d >= 0 && d <= passiveClipboardWindow
+}
+
+// Posse: 终端自身无选区时（如 Codex 等全屏 TUI 开启鼠标跟踪并自行维护选区），
+// 若程序启用了 Kitty 键盘协议（CSI ... u），将复制快捷键转发给程序（macOS 为 ⌘C / CSI 99;9u，
+// 其他平台为 Ctrl+Shift+C / CSI 99;6u），由程序把内部选区写入剪贴板或经 OSC 52 回写；
+// 传统模式与 modifyOtherKeys 不发送，避免误发 \x03 或未知控制序列。
+func (v *view) forwardCopyKey() bool {
+	t := v.t
+	if t.ReadOnly() {
+		return false
+	}
+	ev := vt.KeyEvent{
+		Action:    vt.KeyPress,
+		Key:       vt.KeyC,
+		Mods:      vt.ModCtrl | vt.ModShift,
+		Unshifted: 'c',
+	}
+	if goos == "darwin" {
+		ev.Mods = vt.ModSuper
+		ev.Text = "c"
+	}
+	t.mu.Lock()
+	if t.term == nil {
+		t.mu.Unlock()
+		return false
+	}
+	if v.keys == nil {
+		var err error
+		if v.keys, err = vt.NewKeyEncoder(); err != nil {
+			t.mu.Unlock()
+			return false
+		}
+	}
+	v.keys.Sync(t.term, t.opts.OptionAsAlt)
+	b := v.keys.Encode(ev)
+	if len(b) < 2 || b[len(b)-1] != 'u' {
+		t.mu.Unlock()
+		return false
+	}
+	seq := append([]byte(nil), b...)
+	onForward := t.opts.OnForwardCopy
+	t.markUserInput()
+	t.mu.Unlock()
+	if onForward != nil && onForward(seq) {
+		return true
+	}
+	t.in.push(seq)
+	return true
+}
 
 // Posse: 连接在读输出的协程交出状态，不能让界面线程等 SSH 握手。
 type stateConn interface {

@@ -1109,6 +1109,92 @@ func (d *Daemon) terminalClear(ctx context.Context, raw json.RawMessage) (any, e
 	return d.terminalInfo(s), nil
 }
 
+const (
+	copyKeyDefaultWait  = 350 * time.Millisecond
+	copyKeyMaxWait      = 1000 * time.Millisecond
+	copyKeyPollInterval = 15 * time.Millisecond
+	copyKeyMaxDataBytes = 64
+	copyKeyMaxTextBytes = 512 << 10
+)
+
+type terminalCopyKeyParams struct {
+	Terminal string `json:"terminal"`
+	Data     string `json:"data"`
+	WaitMs   int    `json:"waitMs,omitempty"`
+}
+
+type terminalCopyKeyResult struct {
+	Changed bool   `json:"changed"`
+	Text    string `json:"text,omitempty"`
+}
+
+func (d *Daemon) clipboardChangeCount() (int64, bool) {
+	if d.clipChangeCount != nil {
+		return d.clipChangeCount()
+	}
+	return sysClipboardChangeCount()
+}
+
+func (d *Daemon) clipboardText(maxBytes int) (string, bool) {
+	if d.clipText != nil {
+		return d.clipText(maxBytes)
+	}
+	return sysClipboardText(maxBytes)
+}
+
+// terminalCopyKey 在发送复制快捷键前记录本机剪贴板版本号，发送后在短窗口内检测是否发生新写入，
+// 仅在版本号变化时回传新文本，用于远端 macOS 上程序（如 Codex）直接写 NSPasteboard 而不发 OSC 52 的场景。
+func (d *Daemon) terminalCopyKey(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p terminalCopyKeyParams
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	if len(p.Data) == 0 || len(p.Data) > copyKeyMaxDataBytes {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid copy key sequence")
+	}
+	s, err := d.sessionForRequest(ctx, p.Terminal)
+	if err != nil {
+		return nil, err
+	}
+	if err := d.mustRunning(s); err != nil {
+		return nil, err
+	}
+	before, supported := d.clipboardChangeCount()
+	if err := s.SendContext(ctx, []byte(p.Data)); err != nil {
+		return nil, err
+	}
+	if !supported {
+		return terminalCopyKeyResult{}, nil
+	}
+	wait := copyKeyDefaultWait
+	if p.WaitMs > 0 {
+		wait = min(time.Duration(p.WaitMs)*time.Millisecond, copyKeyMaxWait)
+	}
+	interval := d.clipPollInterval
+	if interval <= 0 {
+		interval = copyKeyPollInterval
+	}
+	deadline := time.NewTimer(wait)
+	defer deadline.Stop()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		if after, ok := d.clipboardChangeCount(); ok && after != before {
+			// 程序可能先 clearContents 再 setString，若瞬间读到空文本继续等待至写入完成或超时。
+			if text, ok := d.clipboardText(copyKeyMaxTextBytes); ok && text != "" {
+				return terminalCopyKeyResult{Changed: true, Text: text}, nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-deadline.C:
+			return terminalCopyKeyResult{}, nil
+		case <-ticker.C:
+		}
+	}
+}
+
 // terminalRename 记下用户给标签起的名字，空字符串恢复默认。
 func (d *Daemon) terminalRename(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {

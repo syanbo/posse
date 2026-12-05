@@ -283,3 +283,157 @@ func TestHostTerminalReadOnlyContextMenuAndCopyOnSelectSync(t *testing.T) {
 		t.Fatal("copy-on-select did not sync to already-attached remote terminal")
 	}
 }
+
+func TestHostTerminalRemoteDarwinCopyKey(t *testing.T) {
+	origWrite := writeTextClipboard
+	var copied []string
+	writeTextClipboard = func(s string) { copied = append(copied, s) }
+	t.Cleanup(func() { writeTextClipboard = origWrite })
+
+	newAttached := func(t *testing.T, a *app, f *hostControlFixture, id string) (*termView, <-chan string) {
+		t.Helper()
+		ptyCh := make(chan string, 1)
+		f.mu.Lock()
+		f.attach = func(ctx context.Context, raw json.RawMessage, conn net.Conn, reader *bufio.Reader) error {
+			rpc.WriteResult(conn, map[string]any{"cols": 80, "rows": 24, "readOnly": false})
+			if err := rpc.WriteFrame(conn, rpc.FrameSnapshot, []byte("\x1b[>7u")); err != nil {
+				return err
+			}
+			var got []byte
+			for {
+				kind, payload, err := rpc.ReadFrame(reader)
+				if err != nil {
+					ptyCh <- string(got)
+					return err
+				}
+				if kind == rpc.FrameInput {
+					got = append(got, payload...)
+					if string(got) == "\x1b[99;9u" {
+						ptyCh <- string(got)
+						return nil
+					}
+				}
+			}
+		}
+		f.mu.Unlock()
+		a.ensurePanes([maxColumns]string{id})
+		t.Cleanup(func() { a.ensurePanes([maxColumns]string{}) })
+		tv := a.panes[0]
+		if tv == nil {
+			t.Fatal("terminal not attached")
+		}
+		tv.term.Resize(80, 24)
+		deadline := time.Now().Add(2 * time.Second)
+		for tv.term.ReadOnly() && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		if tv.term.ReadOnly() {
+			t.Fatal("terminal stayed read-only")
+		}
+		return tv, ptyCh
+	}
+
+	t.Run("remote darwin syncs changed clipboard text", func(t *testing.T) {
+		copied = nil
+		a, f := requestTestApp(t, "remote")
+		a.platform = "darwin"
+		takeRequestTestControl(t, a)
+		tv, _ := newAttached(t, a, f, "t-mac")
+
+		var gotMethod string
+		var gotParams struct {
+			Terminal string `json:"terminal"`
+			Data     string `json:"data"`
+		}
+		f.mu.Lock()
+		f.desktopCall = func(_ context.Context, p rpc.DesktopCall) (any, error) {
+			gotMethod = p.Method
+			_ = json.Unmarshal(p.Params, &gotParams)
+			return map[string]any{"changed": true, "text": "烧录示例"}, nil
+		}
+		f.mu.Unlock()
+
+		if !a.forwardRemoteCopyKey(tv, "t-mac", []byte("\x1b[99;9u")) {
+			t.Fatal("remote darwin did not intercept copy key")
+		}
+		awaitHostUpdate(t, a)
+		if gotMethod != "terminal.copyKey" || gotParams.Terminal != "t-mac" || gotParams.Data != "\x1b[99;9u" {
+			t.Fatalf("RPC = %q %+v", gotMethod, gotParams)
+		}
+		if len(copied) != 1 || copied[0] != "烧录示例" {
+			t.Fatalf("clipboard writes = %q, want [%q]", copied, "烧录示例")
+		}
+	})
+
+	t.Run("newer local or OSC 52 copy prevents stale RPC overwrite", func(t *testing.T) {
+		copied = nil
+		a, f := requestTestApp(t, "remote")
+		a.platform = "darwin"
+		takeRequestTestControl(t, a)
+		tv, _ := newAttached(t, a, f, "t-race")
+
+		release := make(chan struct{})
+		f.mu.Lock()
+		f.desktopCall = func(_ context.Context, p rpc.DesktopCall) (any, error) {
+			<-release
+			return map[string]any{"changed": true, "text": "stale-rpc"}, nil
+		}
+		f.mu.Unlock()
+
+		if !a.forwardRemoteCopyKey(tv, "t-race", []byte("\x1b[99;9u")) {
+			t.Fatal("remote darwin did not intercept copy key")
+		}
+		// 模拟 OSC 52 或新一次复制先到达（递增 copySeq）
+		tv.copySeq.Add(1)
+		close(release)
+		awaitHostUpdate(t, a)
+		if len(copied) != 0 {
+			t.Fatalf("stale RPC overwrote newer clipboard: %q", copied)
+		}
+	})
+
+	t.Run("old remote daemon unknown method falls back to PTY stream", func(t *testing.T) {
+		copied = nil
+		a, f := requestTestApp(t, "remote")
+		a.platform = "darwin"
+		takeRequestTestControl(t, a)
+		tv, ptyCh := newAttached(t, a, f, "t-old")
+
+		f.mu.Lock()
+		f.desktopCall = func(_ context.Context, p rpc.DesktopCall) (any, error) {
+			return nil, rpc.Errorf(rpc.CodeUnknown, "unknown method")
+		}
+		f.mu.Unlock()
+
+		if !a.forwardRemoteCopyKey(tv, "t-old", []byte("\x1b[99;9u")) {
+			t.Fatal("remote darwin did not intercept copy key")
+		}
+		awaitHostUpdate(t, a)
+		select {
+		case got := <-ptyCh:
+			if got != "\x1b[99;9u" {
+				t.Fatalf("fallback PTY input = %q, want %q", got, "\x1b[99;9u")
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("fallback copy key never reached PTY")
+		}
+	})
+
+	t.Run("remote linux and local darwin bypass RPC", func(t *testing.T) {
+		aLinux, fLinux := requestTestApp(t, "remote")
+		aLinux.platform = "linux"
+		takeRequestTestControl(t, aLinux)
+		tvLinux, _ := newAttached(t, aLinux, fLinux, "t-linux")
+		if aLinux.forwardRemoteCopyKey(tvLinux, "t-linux", []byte("\x1b[99;9u")) {
+			t.Fatal("remote linux should not use terminal.copyKey RPC")
+		}
+
+		aLocal, fLocal := requestTestApp(t, "local")
+		aLocal.platform = "darwin"
+		takeRequestTestControl(t, aLocal)
+		tvLocal, _ := newAttached(t, aLocal, fLocal, "t-local")
+		if aLocal.forwardRemoteCopyKey(tvLocal, "t-local", []byte("\x1b[99;9u")) {
+			t.Fatal("local darwin should not use terminal.copyKey RPC")
+		}
+	})
+}
