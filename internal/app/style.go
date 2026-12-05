@@ -1068,7 +1068,7 @@ func sidebarCardColor(c *ui.Context, row ui.Element, selected bool) (bg, ring ui
 }
 
 // memberAvatarStack 画 Orca 风格的叠放成员/角色头像组（图标尺寸与侧栏会话 iconSize 一致，最多展示 4 个，外圈抠边，超出显示 +N）。
-func memberAvatarStack(c *ui.Context, members []discMemberBrief, total int, ringBg ui.Color) {
+func (a *app) memberAvatarStack(c *ui.Context, members []discMemberBrief, total int, ringBg ui.Color) {
 	t, p := c.Theme(), colors(c.Theme())
 	if len(members) == 0 {
 		ui.Icon(c, iconDiscussion).FontSize(fsSmall).TextColor(p.faint).Shrink(0)
@@ -1087,22 +1087,19 @@ func memberAvatarStack(c *ui.Context, members []discMemberBrief, total int, ring
 		ui.Box(c).Size(stackW, outer).Shrink(0).Children(func() {
 			for i := range shown {
 				mb := members[i]
-				// 按顺序向右错开叠放，外圈用 ringBg 抠边，品牌色块紧挨也不糊成一团
+				// 绑定全局角色或无引擎时画圆形角色头像与圆形外圈抠边；普通成员保留 Agent 色块
+				useRole := mb.RoleID != "" || mb.Agent == ""
+				outerRadius := outer * 0.3
+				if useRole {
+					outerRadius = full(outer)
+				}
+				// 按顺序向右错开叠放，外圈用 ringBg 抠边，头像紧挨也不糊成一团
 				ui.Box(c.Key(fmt.Sprint("ms-", i, "-", mb.ID))).Absolute().Top(0).Left(float32(i)*step).
-					Size(outer, outer).Radius(outer * 0.3).Background(ringBg).Center().Children(func() {
-					if mb.Agent != "" {
-						agentIcon(c, mb.Agent, tileSz)
+					Size(outer, outer).Radius(outerRadius).Background(ringBg).Center().Children(func() {
+					if useRole {
+						a.roleAvatarView(c, nil, mb.Avatar, mb.Name, mb.Color, tileSz, &ringBg)
 					} else {
-						roleColor := dataColor(t, mb.Color)
-						tile(c, iconRole, tileSz, soft(t, roleColor).Over(ringBg), roleColor)
-					}
-					if mb.RoleID != "" && mb.Agent != "" {
-						// 绑定全局角色的成员在右下角叠一颗极小的角色色标圆点，一眼区分普通成员与角色成员
-						dot := float32(4.5)
-						dotRing := dot + 1.5
-						ui.Box(c).Absolute().Bottom(-1).Right(-1).Size(dotRing, dotRing).Radius(full(dotRing)).Background(ringBg).Center().PassThrough().Children(func() {
-							ui.Box(c).Size(dot, dot).Radius(full(dot)).Background(dataColor(t, mb.Color))
-						})
+						agentIcon(c, mb.Agent, tileSz)
 					}
 				})
 			}

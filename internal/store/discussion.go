@@ -666,6 +666,7 @@ type MemberBrief struct {
 	Agent  string `json:"agent,omitempty"`
 	RoleID string `json:"roleId,omitempty"`
 	Color  int    `json:"color,omitempty"`
+	Avatar string `json:"avatar,omitempty"`
 }
 
 // DiscussionSummary 是列表里的一行：最近一条消息、待回答的问题、进行中和排队的请求。
@@ -709,7 +710,7 @@ func (s *Store) DiscussionSummaries() ([]DiscussionSummary, error) {
 			AND EXISTS (SELECT 1 FROM disc_executions x WHERE x.id=q.execution AND x.state='waiting' AND x.owner IN ('', ?))`, d.Key, s.Self()).Scan(&x.Questions)
 		s.db.QueryRow(`SELECT COUNT(*) FROM disc_executions WHERE discussion=? AND state IN `+inList(activeStates), d.Key).Scan(&x.Active)
 		s.db.QueryRow(`SELECT COUNT(*) FROM disc_executions WHERE discussion=? AND state IN `+inList(pendingStates), d.Key).Scan(&x.Pending)
-		rows, err := s.db.Query(`SELECT m.id, m.name, m.agent, m.role_id, COALESCE(r.color, 0)
+		rows, err := s.db.Query(`SELECT m.id, m.name, m.agent, m.role_id, COALESCE(r.color, 0), COALESCE(r.avatar, '')
 			FROM disc_members m LEFT JOIN roles r ON r.id = m.role_id
 			WHERE m.discussion=? AND m.removed_at IS NULL
 			ORDER BY m.created_at ASC, m.rowid ASC`, d.Key)
@@ -718,7 +719,7 @@ func (s *Store) DiscussionSummaries() ([]DiscussionSummary, error) {
 		}
 		for rows.Next() {
 			var mb MemberBrief
-			if err := rows.Scan(&mb.ID, &mb.Name, &mb.Agent, &mb.RoleID, &mb.Color); err != nil {
+			if err := rows.Scan(&mb.ID, &mb.Name, &mb.Agent, &mb.RoleID, &mb.Color, &mb.Avatar); err != nil {
 				rows.Close()
 				return nil, err
 			}

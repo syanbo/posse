@@ -52,12 +52,23 @@ func TestRoleCLICommands(t *testing.T) {
 		return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", p.Role)
 	})
 	srv.Handle("role.save", func(_ context.Context, raw json.RawMessage) (any, error) {
-		var r store.Role
-		if err := json.Unmarshal(raw, &r); err != nil {
+		var p struct {
+			store.Role
+			AvatarPath   string `json:"avatarPath"`
+			AvatarRemove bool   `json:"avatarRemove"`
+		}
+		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, err
 		}
+		r := p.Role
 		if r.ID == "" {
 			r.ID = "role_ops1"
+		}
+		switch {
+		case p.AvatarRemove:
+			r.Avatar = ""
+		case p.AvatarPath != "":
+			r.Avatar = "sha_" + filepath.Base(p.AvatarPath)
 		}
 		roles[r.ID] = r
 		return r, nil
@@ -101,6 +112,7 @@ func TestRoleCLICommands(t *testing.T) {
 		"--effort", "high",
 		"--permission", "readonly",
 		"--color", "5",
+		"--avatar", "/tmp/ops.png",
 		"--read-only-host", "sentry.example.com",
 		"--trusted-script", "/usr/local/bin/diag.sh",
 	)
@@ -111,7 +123,7 @@ func TestRoleCLICommands(t *testing.T) {
 		OK     bool       `json:"ok"`
 		Result store.Role `json:"result"`
 	}
-	if err := json.Unmarshal([]byte(out), &addResp); err != nil || !addResp.OK || addResp.Result.ID == "" {
+	if err := json.Unmarshal([]byte(out), &addResp); err != nil || !addResp.OK || addResp.Result.ID == "" || addResp.Result.Avatar != "sha_ops.png" {
 		t.Fatalf("unexpected add response: %s (%v)", out, err)
 	}
 
@@ -153,8 +165,12 @@ func TestRoleCLICommands(t *testing.T) {
 	if out, errOut, code := run(false, "role", "init-presets"); code != 0 {
 		t.Fatalf("init-presets failed (%d): out=%s err=%s", code, out, errOut)
 	}
-	if out, errOut, code := run(false, "role", "show", "Ops"); code != 0 || !strings.Contains(out, "color:       2") {
+	if out, errOut, code := run(false, "role", "show", "Ops"); code != 0 || !strings.Contains(out, "color:       2") || !strings.Contains(out, "avatar:      sha_ops.png") {
 		t.Fatalf("role show failed (%d): out=%s err=%s", code, out, errOut)
+	}
+	// 清除头像
+	if out, errOut, code := run(true, "role", "edit", "Ops", "--clear-avatar"); code != 0 || strings.Contains(out, `"avatar":`) {
+		t.Fatalf("role clear-avatar failed (%d): out=%s err=%s", code, out, errOut)
 	}
 	if out, errOut, code := run(false, "role", "rm", "Ops"); code != 0 {
 		t.Fatalf("role rm failed (%d): out=%s err=%s", code, out, errOut)

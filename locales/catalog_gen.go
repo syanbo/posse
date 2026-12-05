@@ -36209,6 +36209,94 @@ func (msgs Messages) RolesAgentClear() string {
 	return Catalog.Format(msgs.locale, "rolesAgentClear", nil)
 }
 
+// RolesAvatarLabel says "Avatar"
+// in the language the app shows.
+//
+// Field label for the custom circular avatar in the role editor.
+func RolesAvatarLabel() string { return In(i18n.Locale()).RolesAvatarLabel() }
+
+// RolesAvatarLabel says "Avatar"
+// in the language of msgs.
+//
+// Field label for the custom circular avatar in the role editor.
+func (msgs Messages) RolesAvatarLabel() string {
+	return Catalog.Format(msgs.locale, "rolesAvatarLabel", nil)
+}
+
+// RolesAvatarChoose says "Choose Image…"
+// in the language the app shows.
+//
+// Button label to pick an image file as the role avatar.
+func RolesAvatarChoose() string { return In(i18n.Locale()).RolesAvatarChoose() }
+
+// RolesAvatarChoose says "Choose Image…"
+// in the language of msgs.
+//
+// Button label to pick an image file as the role avatar.
+func (msgs Messages) RolesAvatarChoose() string {
+	return Catalog.Format(msgs.locale, "rolesAvatarChoose", nil)
+}
+
+// RolesAvatarRemove says "Remove Avatar"
+// in the language the app shows.
+//
+// Button label to remove the custom avatar of a role and fall back to the
+// badge initial.
+func RolesAvatarRemove() string { return In(i18n.Locale()).RolesAvatarRemove() }
+
+// RolesAvatarRemove says "Remove Avatar"
+// in the language of msgs.
+//
+// Button label to remove the custom avatar of a role and fall back to the
+// badge initial.
+func (msgs Messages) RolesAvatarRemove() string {
+	return Catalog.Format(msgs.locale, "rolesAvatarRemove", nil)
+}
+
+// RolesAvatarPickTitle says "Choose a Role Avatar"
+// in the language the app shows.
+//
+// File chooser dialog title when picking a custom role avatar.
+func RolesAvatarPickTitle() string { return In(i18n.Locale()).RolesAvatarPickTitle() }
+
+// RolesAvatarPickTitle says "Choose a Role Avatar"
+// in the language of msgs.
+//
+// File chooser dialog title when picking a custom role avatar.
+func (msgs Messages) RolesAvatarPickTitle() string {
+	return Catalog.Format(msgs.locale, "rolesAvatarPickTitle", nil)
+}
+
+// RolesAvatarHint says "PNG, JPEG, GIF, WebP, or SVG. Transparent backgrounds are kept and cropped to a circle."
+// in the language the app shows.
+//
+// Helper hint below the role avatar buttons.
+func RolesAvatarHint() string { return In(i18n.Locale()).RolesAvatarHint() }
+
+// RolesAvatarHint says "PNG, JPEG, GIF, WebP, or SVG. Transparent backgrounds are kept and cropped to a circle."
+// in the language of msgs.
+//
+// Helper hint below the role avatar buttons.
+func (msgs Messages) RolesAvatarHint() string {
+	return Catalog.Format(msgs.locale, "rolesAvatarHint", nil)
+}
+
+// RolesAvatarImageError says "Couldn’t use this image. Choose a PNG, JPEG, GIF, WebP, or SVG under 20 MB."
+// in the language the app shows.
+//
+// Error text shown in the role editor when the selected avatar image cannot
+// be decoded or is too large.
+func RolesAvatarImageError() string { return In(i18n.Locale()).RolesAvatarImageError() }
+
+// RolesAvatarImageError says "Couldn’t use this image. Choose a PNG, JPEG, GIF, WebP, or SVG under 20 MB."
+// in the language of msgs.
+//
+// Error text shown in the role editor when the selected avatar image cannot
+// be decoded or is too large.
+func (msgs Messages) RolesAvatarImageError() string {
+	return Catalog.Format(msgs.locale, "rolesAvatarImageError", nil)
+}
+
 // GroupChatTitle says "Group Chats"
 // in the language the app shows.
 //

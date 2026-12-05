@@ -1,6 +1,7 @@
 package app
 
 import (
+	"image/color"
 	"os"
 	"testing"
 
@@ -21,8 +22,9 @@ func TestPreviewLarkSettings(t *testing.T) {
 		a := previewApp(t)
 		a.openSettingsRoute(settingsRouteLark)
 		a.roles.loaded = true
+		triageAvatar := installPreviewRoleAvatar(t, a, color.NRGBA{R: 62, G: 142, B: 208, A: 255}, color.NRGBA{R: 240, G: 248, B: 255, A: 255})
 		a.roles.list = []store.Role{
-			{ID: "r_triage", Name: "Works 排查官", Description: "只读定位线上报障与日志，给出结论与回复话术。", Agent: "antigravity", Model: "gemini-4-neon", Effort: "medium", Permission: store.RolePermReadOnly, Color: 0},
+			{ID: "r_triage", Name: "Works 排查官", Description: "只读定位线上报障与日志，给出结论与回复话术。", Agent: "antigravity", Model: "gemini-4-neon", Effort: "medium", Permission: store.RolePermReadOnly, Color: 0, Avatar: triageAvatar},
 			{ID: "r_review", Name: "代码审查官", Description: "专注 Posse 仓库开发与代码审查。", Agent: "codex", Model: "gpt-6.2-sol", Effort: "high", Permission: store.RolePermReadOnly, Color: 3},
 		}
 		a.disc.list = []discSummary{

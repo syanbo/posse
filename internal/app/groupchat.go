@@ -497,7 +497,7 @@ func (a *app) groupChatSidebarRow(c *ui.Context, m locales.Messages, s discSumma
 		ui.Text(c, sub).FontSize(fsSmall).TextColor(subColor).SingleLine().MinWidth(0)
 		// 第三行：Orca 风格叠放成员/角色头像组 + 来源项目/飞书标签 + 右侧实时状态图形
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(2, 0, 0, 0).Children(func() {
-			memberAvatarStack(c, s.MemberList, s.Members, ringBg)
+			a.memberAvatarStack(c, s.MemberList, s.Members, ringBg)
 			origin := ""
 			if s.Mirror {
 				origin = m.CollabHostedBy(s.ProjectName)

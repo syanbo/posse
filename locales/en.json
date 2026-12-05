@@ -12893,6 +12893,30 @@
   "@rolesAgentClear": {
     "description": "Button label to clear the pinned agent of a role so it follows the caller default."
   },
+  "rolesAvatarLabel": "Avatar",
+  "@rolesAvatarLabel": {
+    "description": "Field label for the custom circular avatar in the role editor."
+  },
+  "rolesAvatarChoose": "Choose Image…",
+  "@rolesAvatarChoose": {
+    "description": "Button label to pick an image file as the role avatar."
+  },
+  "rolesAvatarRemove": "Remove Avatar",
+  "@rolesAvatarRemove": {
+    "description": "Button label to remove the custom avatar of a role and fall back to the badge initial."
+  },
+  "rolesAvatarPickTitle": "Choose a Role Avatar",
+  "@rolesAvatarPickTitle": {
+    "description": "File chooser dialog title when picking a custom role avatar."
+  },
+  "rolesAvatarHint": "PNG, JPEG, GIF, WebP, or SVG. Transparent backgrounds are kept and cropped to a circle.",
+  "@rolesAvatarHint": {
+    "description": "Helper hint below the role avatar buttons."
+  },
+  "rolesAvatarImageError": "Couldn’t use this image. Choose a PNG, JPEG, GIF, WebP, or SVG under 20 MB.",
+  "@rolesAvatarImageError": {
+    "description": "Error text shown in the role editor when the selected avatar image cannot be decoded or is too large."
+  },
   "groupChatTitle": "Group Chats",
   "@groupChatTitle": {
     "description": "Pinned workspace sidebar section heading for group chats."

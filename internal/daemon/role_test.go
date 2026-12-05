@@ -1,12 +1,20 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"posse/internal/errtext"
+	"posse/internal/roleavatar"
 	"posse/internal/store"
 )
 
@@ -120,5 +128,158 @@ func TestRoleRPCs(t *testing.T) {
 	}
 	if _, err := d.roleGet(ctx, getBytes); err == nil {
 		t.Fatal("expected not found after delete")
+	}
+}
+
+func makeTestRolePNG(t *testing.T, fill color.NRGBA) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, 64, 48))
+	for y := 8; y < 40; y++ {
+		for x := 16; x < 48; x++ {
+			img.SetNRGBA(x, y, fill)
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestRoleAvatarSavePreserveReplaceAndPrune(t *testing.T) {
+	d, _ := newTestDaemon(t)
+	ctx := context.Background()
+
+	// 1. 通过 avatarPath 导入透明 PNG 头像
+	img1Path := filepath.Join(t.TempDir(), "a.png")
+	if err := os.WriteFile(img1Path, makeTestRolePNG(t, color.NRGBA{R: 220, G: 80, B: 60, A: 255}), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(roleSaveParams{
+		Name:       "Designer",
+		Permission: store.RolePermAsk,
+		Color:      1,
+		AvatarPath: img1Path,
+	})
+	res, err := d.roleSave(ctx, b)
+	if err != nil {
+		t.Fatalf("save with avatarPath: %v", err)
+	}
+	r1 := res.(roleSaveResult).Role
+	if !roleavatar.ValidSHA(r1.Avatar) || !roleavatar.Has(d.cfg.Home, r1.Avatar) {
+		t.Fatalf("saved avatar invalid or missing: %q", r1.Avatar)
+	}
+	// 确认保留透明像素
+	rawSaved, err := roleavatar.Read(d.cfg.Home, r1.Avatar)
+	if err != nil {
+		t.Fatalf("read saved avatar: %v", err)
+	}
+	dec, _, err := image.Decode(bytes.NewReader(rawSaved))
+	if err != nil {
+		t.Fatalf("decode saved avatar: %v", err)
+	}
+	if _, _, _, alpha := dec.At(0, 0).RGBA(); alpha != 0 {
+		t.Fatalf("expected transparent corner, got alpha=%d", alpha)
+	}
+
+	// 关联到活跃群聊成员，验证 DiscussionSummaries 带出 Avatar 且改头像推进版本号
+	disc := store.Discussion{Key: "d_avatar", Title: "Avatar Room", Status: store.DiscussionActive, CreatedAt: time.Now()}
+	if _, err := d.store.CreateDiscussion(disc, ""); err != nil {
+		t.Fatal(err)
+	}
+	mem := store.Member{ID: store.NewID("dmb_"), Discussion: disc.Key, Name: r1.Name, Agent: "claude", RoleID: r1.ID, WorkspaceID: "w1", CreatedAt: time.Now()}
+	if _, _, err := d.store.AddMemberOnce(mem, ""); err != nil {
+		t.Fatal(err)
+	}
+	seqBefore, err := d.store.DiscussionSeq()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sums, err := d.store.DiscussionSummaries()
+	if err != nil || len(sums) != 1 || len(sums[0].MemberList) != 1 || sums[0].MemberList[0].Avatar != r1.Avatar {
+		t.Fatalf("summaries before replace = %+v (err=%v)", sums, err)
+	}
+
+	// 2. 仅修改名称且不传任何头像字段时，保留原头像不丢失
+	b, _ = json.Marshal(roleSaveParams{
+		ID:         r1.ID,
+		Name:       "Lead Designer",
+		Permission: store.RolePermAsk,
+		Color:      1,
+	})
+	res, err = d.roleSave(ctx, b)
+	if err != nil {
+		t.Fatalf("save preserving avatar: %v", err)
+	}
+	if got := res.(roleSaveResult).Role.Avatar; got != r1.Avatar {
+		t.Fatalf("avatar lost on name-only edit: got %q want %q", got, r1.Avatar)
+	}
+
+	// 3. 复用同一份头像建第二个角色，然后更换第一个角色头像（通过 avatarData）
+	b, _ = json.Marshal(roleSaveParams{
+		Name:       "Designer Copy",
+		Permission: store.RolePermAsk,
+		Color:      2,
+		Avatar:     r1.Avatar,
+	})
+	resCopy, err := d.roleSave(ctx, b)
+	if err != nil {
+		t.Fatalf("save copy with shared avatar: %v", err)
+	}
+	rCopy := resCopy.(roleSaveResult).Role
+	if rCopy.Avatar != r1.Avatar {
+		t.Fatalf("copy avatar = %q, want %q", rCopy.Avatar, r1.Avatar)
+	}
+
+	img2 := makeTestRolePNG(t, color.NRGBA{R: 40, G: 140, B: 230, A: 255})
+	b, _ = json.Marshal(roleSaveParams{
+		ID:         r1.ID,
+		Name:       "Lead Designer",
+		Permission: store.RolePermAsk,
+		Color:      1,
+		AvatarData: img2,
+	})
+	res, err = d.roleSave(ctx, b)
+	if err != nil {
+		t.Fatalf("replace avatar via data: %v", err)
+	}
+	r2 := res.(roleSaveResult).Role
+	if r2.Avatar == "" || r2.Avatar == r1.Avatar {
+		t.Fatalf("expected new avatar sha, got %q", r2.Avatar)
+	}
+	// 旧图仍被 rCopy 引用，不能误删
+	if !roleavatar.Has(d.cfg.Home, r1.Avatar) || !roleavatar.Has(d.cfg.Home, r2.Avatar) {
+		t.Fatalf("shared avatar pruned prematurely: old=%v new=%v", roleavatar.Has(d.cfg.Home, r1.Avatar), roleavatar.Has(d.cfg.Home, r2.Avatar))
+	}
+	if seqAfter, err := d.store.DiscussionSeq(); err != nil || seqAfter <= seqBefore {
+		t.Fatalf("expected disc_meta.seq to advance on role avatar change (before=%d after=%d err=%v)", seqBefore, seqAfter, err)
+	}
+
+	// 4. 移除 r1 头像后，r2.Avatar 变成孤儿文件被自动清理
+	b, _ = json.Marshal(roleSaveParams{
+		ID:           r1.ID,
+		Name:         "Lead Designer",
+		Permission:   store.RolePermAsk,
+		Color:        1,
+		AvatarRemove: true,
+	})
+	res, err = d.roleSave(ctx, b)
+	if err != nil {
+		t.Fatalf("remove avatar: %v", err)
+	}
+	if res.(roleSaveResult).Role.Avatar != "" {
+		t.Fatalf("expected empty avatar after remove")
+	}
+	if roleavatar.Has(d.cfg.Home, r2.Avatar) {
+		t.Fatalf("orphan avatar %s was not pruned", r2.Avatar)
+	}
+
+	// 5. 删除 rCopy 后，r1.Avatar 不再被任何角色引用而被清理
+	delBytes, _ := json.Marshal(map[string]string{"id": rCopy.ID})
+	if _, err := d.roleDelete(ctx, delBytes); err != nil {
+		t.Fatalf("delete copy: %v", err)
+	}
+	if roleavatar.Has(d.cfg.Home, r1.Avatar) {
+		t.Fatalf("deleted role avatar %s was not pruned", r1.Avatar)
 	}
 }

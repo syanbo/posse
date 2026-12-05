@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"os"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -13,6 +14,7 @@ import (
 	"posse/internal/agent"
 	"posse/internal/errtext"
 	"posse/internal/lark"
+	"posse/internal/roleavatar"
 	"posse/internal/rpc"
 	"posse/internal/store"
 )
@@ -33,6 +35,10 @@ type roleSaveParams struct {
 	Effort             string   `json:"effort,omitempty"`
 	Permission         string   `json:"permission,omitempty"` // readonly | ask | skip
 	Color              int      `json:"color"`
+	Avatar             string   `json:"avatar,omitempty"`
+	AvatarPath         string   `json:"avatarPath,omitempty"`
+	AvatarData         []byte   `json:"avatarData,omitempty"`
+	AvatarRemove       bool     `json:"avatarRemove,omitempty"`
 	DefaultWorkspaceID string   `json:"defaultWorkspaceId,omitempty"`
 	ReadOnlyHosts      []string `json:"readOnlyHosts,omitempty"`
 	TrustedScripts     []string `json:"trustedScripts,omitempty"`
@@ -187,7 +193,71 @@ func (d *Daemon) roleSave(ctx context.Context, raw json.RawMessage) (any, error)
 	if err != nil {
 		return nil, err
 	}
+
+	// 新图片读取与裁剪在锁外执行，避免大图片阻塞其他头像操作
+	var newImg []byte
+	if !p.AvatarRemove {
+		src := p.AvatarData
+		if len(src) == 0 && strings.TrimSpace(p.AvatarPath) != "" {
+			path := strings.TrimSpace(p.AvatarPath)
+			st, err := os.Stat(path)
+			if err != nil || !st.Mode().IsRegular() || st.Size() > roleavatar.MaxSource {
+				return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", roleavatar.ErrBadAvatar)
+			}
+			if src, err = os.ReadFile(path); err != nil {
+				return nil, rpc.Errorf(rpc.CodeBadRequest, "read image: %v", err)
+			}
+		}
+		if len(src) > 0 {
+			if newImg, err = roleavatar.Normalize(src); err != nil {
+				return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
+			}
+		}
+	}
+
+	d.avatarMu.Lock()
+	var prevAvatar string
+	var prevColor int
+	hasPrev := false
+	if role.ID != "" {
+		if cur, cerr := d.store.Role(role.ID); cerr == nil {
+			prevAvatar = cur.Avatar
+			prevColor = cur.Color
+			hasPrev = true
+		}
+	}
+	switch {
+	case p.AvatarRemove:
+		role.Avatar = ""
+	case len(newImg) > 0:
+		sha, err := roleavatar.Save(d.cfg.Home, newImg)
+		if err != nil {
+			d.avatarMu.Unlock()
+			return nil, rpc.Errorf(rpc.CodeInternal, "save role avatar: %v", err)
+		}
+		role.Avatar = sha
+	case strings.TrimSpace(p.Avatar) != "":
+		sha := strings.TrimSpace(p.Avatar)
+		if !roleavatar.ValidSHA(sha) {
+			d.avatarMu.Unlock()
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid role avatar")
+		}
+		if roleavatar.Has(d.cfg.Home, sha) {
+			role.Avatar = sha
+		} else {
+			role.Avatar = ""
+		}
+	case hasPrev:
+		// 未传入新图、未清除且未显式指定摘要时保留现有头像，兼容旧客户端与仅改其他字段的调用
+		role.Avatar = prevAvatar
+	}
+
 	saved, err := d.store.SaveRole(role)
+	if err == nil && (saved.Avatar != prevAvatar || len(newImg) > 0 || p.AvatarRemove) {
+		d.pruneRoleAvatarsLocked()
+	}
+	d.avatarMu.Unlock()
+
 	if errors.Is(err, store.ErrRoleNameTaken) {
 		return nil, rpc.Errorf(rpc.CodeConflict, "role %q already exists", role.Name)
 	}
@@ -200,8 +270,25 @@ func (d *Daemon) roleSave(ctx context.Context, raw json.RawMessage) (any, error)
 	pending := 0
 	if role.ID != "" {
 		pending = d.propagateRole(ctx, saved)
+		if hasPrev && (saved.Avatar != prevAvatar || saved.Color != prevColor) {
+			d.taskNotify()
+		}
 	}
 	return roleSaveResult{Role: saved, PendingMembers: pending}, nil
+}
+
+// pruneRoleAvatarsLocked 清理不再被任何角色引用的头像文件；调用方须持有 d.avatarMu。
+func (d *Daemon) pruneRoleAvatarsLocked() {
+	if d.store == nil || d.cfg.Home == "" {
+		return
+	}
+	keep, err := d.store.RoleAvatarsInUse()
+	if err != nil {
+		return
+	}
+	if err := roleavatar.Prune(d.cfg.Home, keep); err != nil {
+		log.Printf("prune role avatars: %v", err)
+	}
 }
 
 // roleSaveResult 在角色字段之外报告还在执行、要等下一个新 worker 才用上新配置的成员数。
@@ -301,7 +388,13 @@ func (d *Daemon) roleDelete(_ context.Context, raw json.RawMessage) (any, error)
 	if refs := d.larkRoleReferences(found.ID); len(refs) > 0 {
 		return nil, rpc.Errorf(rpc.CodeConflict, "role %q is still used by Feishu bots: %s", found.Name, strings.Join(refs, ", "))
 	}
-	if err := d.store.DeleteRole(found.ID); err != nil {
+	d.avatarMu.Lock()
+	err = d.store.DeleteRole(found.ID)
+	if err == nil && found.Avatar != "" {
+		d.pruneRoleAvatarsLocked()
+	}
+	d.avatarMu.Unlock()
+	if err != nil {
 		return nil, rpc.Errorf(rpc.CodeInternal, "delete role: %v", err)
 	}
 	return map[string]any{"deleted": found.ID}, nil

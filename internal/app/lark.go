@@ -508,7 +508,10 @@ func (a *app) larkSettings(c *ui.Context) {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
 					ui.Text(c, bot.Profile).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).SingleLine()
 					if boundRole != nil {
-						ui.Text(c, boundRole.Name).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent).SingleLine()
+						ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+							a.roleAvatar(c, *boundRole, smallIcon())
+							ui.Text(c, boundRole.Name).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent).SingleLine()
+						})
 					}
 					if wsLabel != "" {
 						ui.Text(c, wsLabel).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
@@ -565,10 +568,10 @@ func (a *app) larkSettings(c *ui.Context) {
 							chatAgent = chatRole.Agent
 						}
 						ui.Row(c.Key("lark-chat:" + bot.ID + ":" + ov.ChatID)).Padding(8).Gap(8).AlignItems(ui.Center).Background(colors(t).fill).Radius(rRow).Children(func() {
-							if chatAgent != "" {
+							if chatRole != nil {
+								a.roleAvatar(c, *chatRole, iconSize)
+							} else if chatAgent != "" {
 								agentIcon(c, chatAgent, smallIcon())
-							} else if chatRole != nil {
-								ui.Icon(c, iconRole).FontSize(smallIcon()).TextColor(dataColor(t, chatRole.Color)).Shrink(0)
 							}
 							ui.Column(c).Gap(2).Shrink(1).Children(func() {
 								ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -994,24 +997,63 @@ func (a *app) findGlobalRole(id string) *store.Role {
 }
 
 func (a *app) larkRoleRow(c *ui.Context, key string, allowInherit bool, roleID *string) {
-	m := L(c)
+	t, m := c.Theme(), L(c)
+	a.ensureRolesLoaded()
 	roles := a.availableGlobalRoles()
 	firstLabel := m.LarkRoleUnbound()
 	if allowInherit {
 		firstLabel = m.LarkInherit()
 	}
-	choices := []workspaceChoice{{title: firstLabel, value: ""}}
-	for _, r := range roles {
-		choices = append(choices, workspaceChoice{title: r.Name, value: r.ID})
-	}
+	var curRole *store.Role
 	selected := *roleID
-	if !slices.ContainsFunc(choices, func(item workspaceChoice) bool { return item.value == selected }) {
+	for i := range roles {
+		if roles[i].ID == selected {
+			curRole = &roles[i]
+			break
+		}
+	}
+	if curRole == nil {
 		selected = ""
 	}
+	label := firstLabel
+	if curRole != nil {
+		label = curRole.Name
+	}
 	settingsRow(c, m.LarkBindRole(), func() {
-		if chooseWorkspaceTitle(c.Key(key), &selected, choices) {
-			*roleID = selected
+		btn := ui.Row(c.Key(key)).MinHeight(buttonBox()).Padding(4, 8).Gap(6).Radius(rControl).AlignItems(ui.Center).Role(ui.RoleButton).Label(label).Focusable()
+		bg := colors(t).fill
+		if btn.Hovered() {
+			bg = colors(t).fillHi
 		}
+		btn.Background(btn.AnimateColor("bg", bg, hover))
+		pressable(btn)
+		btn.Children(func() {
+			if curRole != nil {
+				a.roleAvatar(c, *curRole, smallIcon())
+			}
+			fg := t.Text
+			if curRole == nil {
+				fg = t.TextMuted
+			}
+			ui.Text(c, label).FontSize(fsBody).TextColor(fg).SingleLine().Shrink(1).MinWidth(0)
+			ui.Icon(c, iconDown).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+		})
+		menuButton(c, btn, func(pm *popMenu) {
+			if pm.Item(firstLabel).Checked(selected == "").Chosen() {
+				*roleID = ""
+			}
+			if len(roles) > 0 {
+				pm.Separator()
+			}
+			for _, r := range roles {
+				rc := r
+				if pm.Item(rc.Name).Checked(selected == rc.ID).Lead(func() {
+					a.roleAvatar(c, rc, smallIcon())
+				}).Chosen() {
+					*roleID = rc.ID
+				}
+			}
+		})
 	})
 }
 

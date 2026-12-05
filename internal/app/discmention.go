@@ -188,15 +188,9 @@ func (a *app) atPopup(c *ui.Context, d *discDetail, box ui.Element, cands []atCa
 			row.Children(func() {
 				switch {
 				case x.member != nil:
-					agentTile(c, x.member.Agent, smallIcon())
+					a.memberRoleAvatar(c, x.member.RoleID, x.member.Agent, smallIcon())
 				case x.role != nil:
-					if x.role.Agent != "" {
-						agentTile(c, x.role.Agent, smallIcon())
-					} else {
-						ui.Box(c).Size(smallIcon(), smallIcon()).Center().Shrink(0).Children(func() {
-							ui.Icon(c, iconRole).FontSize(fsSmall).TextColor(dataColor(t, x.role.Color))
-						})
-					}
+					a.roleAvatar(c, *x.role, smallIcon())
 				default:
 					ui.Box(c).Size(smallIcon(), smallIcon()).Center().Shrink(0).Children(func() {
 						ui.Icon(c, iconAt).FontSize(fsSmall).TextColor(t.TextMuted)

@@ -310,6 +310,7 @@ type app struct {
 	profile      profileState
 	lark         larkUIState
 	avatars      map[string]avatarEntry // 头像图片，键是摘要
+	roleAvatars  map[string]avatarEntry // 全局角色自定义头像缓存，键是摘要（仅由 windowOwner 持有）
 	locale       string                 // 设置页选的界面语言（mygo.App.ChosenLocale），空是跟随系统
 	termPick     fontPick
 	editorPick   fontPick

@@ -70,6 +70,9 @@ func cmdRoleShow(e *env, args []string) error {
 		fmt.Fprintf(e.out, "name:        %s\n", r.Name)
 		fmt.Fprintf(e.out, "permission:  %s\n", r.Permission)
 		fmt.Fprintf(e.out, "color:       %d\n", r.Color)
+		if r.Avatar != "" {
+			fmt.Fprintf(e.out, "avatar:      %s\n", r.Avatar)
+		}
 		if r.Agent != "" {
 			fmt.Fprintf(e.out, "agent:       %s\n", r.Agent)
 		}
@@ -104,6 +107,7 @@ func cmdRoleAdd(e *env, args []string) error {
 	perm := fs.String("permission", store.RolePermAsk, "permission mode (readonly|ask|skip)")
 	ws := fs.String("workspace", "", "optional default workspace ID or name")
 	color := fs.Int("color", 0, "palette color index (0..5)")
+	avatar := fs.String("avatar", "", "optional custom avatar image path")
 	var readOnlyHosts, trustedScripts multiFlag
 	fs.Var(&readOnlyHosts, "read-only-host", "allowed HTTPS read-only query host (repeatable)")
 	fs.Var(&trustedScripts, "trusted-script", "trusted script absolute path or directory ending with / (repeatable)")
@@ -112,7 +116,7 @@ func cmdRoleAdd(e *env, args []string) error {
 		return err
 	}
 	if len(pos) > 0 || strings.TrimSpace(*name) == "" {
-		return fmt.Errorf("usage: posse role add --name <name> [--desc D] [--agent A] [--model M] [--effort E] [--permission readonly|ask|skip] [--workspace W] [--color 0..5] [--read-only-host HOST]... [--trusted-script PATH]...")
+		return fmt.Errorf("usage: posse role add --name <name> [--desc D] [--agent A] [--model M] [--effort E] [--permission readonly|ask|skip] [--workspace W] [--color 0..5] [--avatar PATH] [--read-only-host HOST]... [--trusted-script PATH]...")
 	}
 	var saved store.Role
 	if err := e.call("role.save", map[string]any{
@@ -124,6 +128,7 @@ func cmdRoleAdd(e *env, args []string) error {
 		"permission":         *perm,
 		"defaultWorkspaceId": *ws,
 		"color":              *color,
+		"avatarPath":         *avatar,
 		"readOnlyHosts":      []string(readOnlyHosts),
 		"trustedScripts":     []string(trustedScripts),
 	}, &saved); err != nil {
@@ -144,6 +149,8 @@ func cmdRoleEdit(e *env, args []string) error {
 	perm := fs.String("permission", "", "permission mode (readonly|ask|skip)")
 	ws := fs.String("workspace", "", "default workspace ID or name (empty string clears when passed)")
 	color := fs.Int("color", 0, "palette color index (0..5)")
+	avatar := fs.String("avatar", "", "custom avatar image path")
+	clearAvatar := fs.Bool("clear-avatar", false, "remove custom avatar")
 	var readOnlyHosts, trustedScripts multiFlag
 	fs.Var(&readOnlyHosts, "read-only-host", "replace read-only host allowlist (repeatable)")
 	fs.Var(&trustedScripts, "trusted-script", "replace trusted scripts allowlist (repeatable)")
@@ -157,7 +164,7 @@ func cmdRoleEdit(e *env, args []string) error {
 		return err
 	}
 	if len(pos) > 1 {
-		return fmt.Errorf("usage: posse role edit <role> [--name N] [--desc D] [--agent A] [--model M] [--effort E] [--permission readonly|ask|skip] [--workspace W] [--color 0..5]")
+		return fmt.Errorf("usage: posse role edit <role> [--name N] [--desc D] [--agent A] [--model M] [--effort E] [--permission readonly|ask|skip] [--workspace W] [--color 0..5] [--avatar PATH] [--clear-avatar]")
 	}
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
@@ -209,8 +216,27 @@ func cmdRoleEdit(e *env, args []string) error {
 	} else if set["trusted-script"] {
 		cur.TrustedScripts = []string(trustedScripts)
 	}
+	params := map[string]any{
+		"id":                 cur.ID,
+		"name":               cur.Name,
+		"description":        cur.Description,
+		"agent":              cur.Agent,
+		"model":              cur.Model,
+		"effort":             cur.Effort,
+		"permission":         cur.Permission,
+		"color":              cur.Color,
+		"avatar":             cur.Avatar,
+		"defaultWorkspaceId": cur.DefaultWorkspaceID,
+		"readOnlyHosts":      cur.ReadOnlyHosts,
+		"trustedScripts":     cur.TrustedScripts,
+	}
+	if *clearAvatar {
+		params["avatarRemove"] = true
+	} else if set["avatar"] {
+		params["avatarPath"] = *avatar
+	}
 	var saved store.Role
-	if err := e.call("role.save", cur, &saved); err != nil {
+	if err := e.call("role.save", params, &saved); err != nil {
 		return err
 	}
 	return e.emit(saved, func() {

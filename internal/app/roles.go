@@ -3,16 +3,20 @@ package app
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/agent"
 	"posse/internal/errtext"
 	"posse/internal/lark"
+	"posse/internal/roleavatar"
 	"posse/internal/store"
 	"posse/locales"
 )
@@ -37,6 +41,11 @@ type roleFormState struct {
 	modelDirty     bool
 	permIdx        int // 0=只读 | 1=需审批 | 2=自动
 	color          int
+	avatar         string
+	avatarData     []byte
+	avatarPreview  ui.ImageSource
+	avatarRemove   bool
+	avatarPicking  bool
 	wsID           string
 	readOnlyHosts  []string
 	trustedScripts []string
@@ -69,6 +78,14 @@ func (a *app) availableGlobalRoles() []store.Role {
 		return nil
 	}
 	return owner.roles.list
+}
+
+// ensureRolesLoaded 在本机客户端已就绪且尚未加载全局角色库时触发一次加载，确保群聊/飞书等入口及时拿到角色头像。
+func (a *app) ensureRolesLoaded() {
+	owner := a.rolesOwner()
+	if owner != nil && owner.loaded && !owner.roles.loaded && !owner.roles.loading {
+		owner.loadRoles()
+	}
 }
 
 func (a *app) setRolesVisible(v bool) {
@@ -214,6 +231,7 @@ func (a *app) openRoleEditor(r *store.Role) {
 		origEffort:     r.Effort,
 		permIdx:        rolePermIndex(r.Permission),
 		color:          store.NormalizeRoleColor(r.Color),
+		avatar:         r.Avatar,
 		wsID:           wsID,
 		readOnlyHosts:  slices.Clone(r.ReadOnlyHosts),
 		trustedScripts: slices.Clone(r.TrustedScripts),
@@ -266,9 +284,17 @@ func (a *app) saveRoleForm() {
 		"readOnlyHosts":      slices.Clone(f.readOnlyHosts),
 		"trustedScripts":     slices.Clone(f.trustedScripts),
 	}
+	switch {
+	case f.avatarRemove:
+		params["avatarRemove"] = true
+	case len(f.avatarData) > 0:
+		params["avatarData"] = slices.Clone(f.avatarData)
+	case f.avatar != "":
+		params["avatar"] = f.avatar
+	}
 	client := owner.c
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		var saved store.Role
 		err := client.Call(ctx, "role.save", params, &saved)
 		cancel()
@@ -283,9 +309,72 @@ func (a *app) saveRoleForm() {
 			}
 			owner.roles.form.open = false
 			owner.roles.form.err = ""
+			owner.roles.form.avatarData = nil
+			owner.roles.form.avatarPreview = nil
+			owner.roles.form.avatarRemove = false
 			owner.loadRoles()
+			owner.refresh()
 		})
 	}()
+}
+
+// pickRoleAvatar 打开系统选图窗口并离线裁成正方形透明 PNG，支持常见位图与 SVG。
+func (a *app) pickRoleAvatar(m locales.Messages, seq uint64) {
+	owner := a.rolesOwner()
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Parent:      owner.win,
+		Title:       m.RolesAvatarPickTitle(),
+		ButtonLabel: m.RolesAvatarChoose(),
+		Filters: []mygo.FileFilter{{
+			Name:       m.SettingsProfileImages(),
+			Extensions: []string{"png", "jpg", "jpeg", "gif", "webp", "svg"},
+		}},
+	})
+	var (
+		pngData []byte
+		preview ui.ImageSource
+	)
+	if err == nil && len(paths) > 0 {
+		pngData, err = normalizeRoleAvatarFile(paths[0])
+		if err == nil {
+			preview, err = ui.DecodeBitmap(pngData)
+		}
+	}
+	owner.update(func() {
+		f := &owner.roles.form
+		f.avatarPicking = false
+		if !f.open || f.seq != seq {
+			return
+		}
+		switch {
+		case err != nil:
+			f.err = m.RolesAvatarImageError()
+		case preview != nil:
+			f.avatarData = pngData
+			f.avatarPreview = preview
+			f.avatarRemove = false
+			f.err = ""
+		}
+	})
+}
+
+func normalizeRoleAvatarFile(path string) ([]byte, error) {
+	st, err := os.Stat(path)
+	if err != nil || !st.Mode().IsRegular() || st.Size() > roleavatar.MaxSource {
+		return nil, roleavatar.ErrBadAvatar
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if strings.EqualFold(filepath.Ext(path), ".svg") {
+		svg, err := ui.ParseSVG(raw)
+		if err != nil {
+			return nil, roleavatar.ErrBadAvatar
+		}
+		return roleavatar.NormalizeImage(rasterSVG(svg, roleavatar.Side))
+	}
+	return roleavatar.Normalize(raw)
 }
 
 func (a *app) deleteRole(id string) {
@@ -376,6 +465,82 @@ func roleInitial(name string) string {
 	return strings.ToUpper(string(r))
 }
 
+// roleAvatarImage 从 $POSSE_HOME/role-avatars/<sha>.png 读取并缓存角色自定义头像位图。
+func (a *app) roleAvatarImage(sha string) ui.ImageSource {
+	if sha == "" {
+		return nil
+	}
+	owner := a.rolesOwner()
+	if owner == nil {
+		return nil
+	}
+	if owner.roleAvatars == nil {
+		owner.roleAvatars = map[string]avatarEntry{}
+	}
+	e, ok := owner.roleAvatars[sha]
+	if ok && (e.img != nil || time.Since(e.checked) < 3*time.Second) || owner.home == "" {
+		return e.img
+	}
+	e = avatarEntry{checked: time.Now()}
+	if data, err := roleavatar.Read(owner.home, sha); err == nil {
+		if bm, err := ui.DecodeBitmap(data); err == nil {
+			e.img = bm
+		}
+	}
+	owner.roleAvatars[sha] = e
+	return e.img
+}
+
+// roleAvatarView 绘制统一风格的圆形角色头像：有自定义图片时保留透明底并铺在色标淡底圆内，否则绘制圆形色标首字。
+// bgOver 非空时用于叠放头像等需要不透明底色的场景，避免透明头像透出下层元素。
+func (a *app) roleAvatarView(c *ui.Context, preview ui.ImageSource, sha, name string, colorIdx int, size float32, bgOver *ui.Color) ui.Element {
+	t := c.Theme()
+	accent := dataColor(t, store.NormalizeRoleColor(colorIdx))
+	bg := soft(t, accent)
+	if bgOver != nil {
+		bg = bg.Over(*bgOver)
+	}
+	img := preview
+	if img == nil && sha != "" {
+		img = a.roleAvatarImage(sha)
+	}
+	box := ui.Box(c).Size(size, size).Radius(full(size)).Background(bg).Center().Shrink(0)
+	if img != nil {
+		return box.Children(func() {
+			ui.Image(c, img).Size(size, size).Fit(ui.Cover).Radius(full(size))
+		})
+	}
+	ch := roleInitial(name)
+	fontSize, weight := fsSmall, fwMedium
+	switch {
+	case size >= tileLarge():
+		fontSize, weight = fsPage, fwBold
+	case size >= tileMedium():
+		fontSize, weight = fsTitle, fwBold
+	}
+	if w, _ := c.MeasureText(0, ui.Span{Text: ch, Size: fontSize, Weight: weight}); w > size*0.72 {
+		fontSize *= size * 0.72 / w
+	}
+	return box.Children(func() {
+		ui.Text(c, ch).FontSize(fontSize).FontWeight(weight).TextColor(accent).SingleLine()
+	})
+}
+
+// roleAvatar 绘制角色的圆形头像。
+func (a *app) roleAvatar(c *ui.Context, r store.Role, size float32) ui.Element {
+	return a.roleAvatarView(c, nil, r.Avatar, r.Name, r.Color, size, nil)
+}
+
+// memberRoleAvatar 为群聊成员绘制头像：绑定全局角色且角色存在时显示角色圆形头像，否则退回 Agent 色块图标。
+func (a *app) memberRoleAvatar(c *ui.Context, roleID, fallbackAgent string, size float32) ui.Element {
+	if roleID != "" {
+		if r := a.findGlobalRole(roleID); r != nil {
+			return a.roleAvatar(c, *r, size)
+		}
+	}
+	return agentTile(c, fallbackAgent, size)
+}
+
 func rolePermBadge(c *ui.Context, m locales.Messages, perm string) {
 	t, p := c.Theme(), colors(c.Theme())
 	label, bg, fg := m.RolesPermAsk(), soft(t, p.honey), p.honey
@@ -440,18 +605,11 @@ func (a *app) rolesBoard(c *ui.Context) {
 				} else if avail < sz(600) {
 					cols = 1
 				}
-				for i := 0; i < len(owner.roles.list); i += cols {
-					ui.Row(c.Key(fmt.Sprintf("roles-row-%d", i))).Gap(pageGap).AlignItems(ui.Stretch).Children(func() {
-						for j := 0; j < cols; j++ {
-							idx := i + j
-							if idx < len(owner.roles.list) {
-								owner.roleCard(c, m, owner.roles.list[idx])
-							} else {
-								ui.Box(c).Grow(1).Basis(0)
-							}
-						}
-					})
-				}
+				ui.Grid(c.Key("roles-grid")).Columns(cols).Gap(pageGap).AlignItems(ui.Stretch).Children(func() {
+					for _, r := range owner.roles.list {
+						owner.roleCard(c, m, r)
+					}
+				})
 			})
 		})
 	})
@@ -494,14 +652,11 @@ func (a *app) rolesEmptyState(c *ui.Context, m locales.Messages) {
 
 func (a *app) roleCard(c *ui.Context, m locales.Messages, r store.Role) {
 	t := c.Theme()
-	accent := dataColor(t, r.Color)
-	box := card(c.Key("role-card-" + r.ID)).Grow(1).Shrink(1).Basis(0).MinWidth(0).Padding(16).Gap(12)
+	box := card(c.Key("role-card-" + r.ID)).MinWidth(0).Padding(16).Gap(12)
 	box.Children(func() {
-		// 顶行：色标工牌头像 + 角色名 + 权限徽标
+		// 顶行：圆形角色头像 + 角色名 + 权限徽标
 		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-			ui.Box(c).Size(tileMedium(), tileMedium()).Radius(rControl).Background(soft(t, accent)).Center().Shrink(0).Children(func() {
-				ui.Text(c, roleInitial(r.Name)).FontSize(fsTitle).FontWeight(fwBold).TextColor(accent)
-			})
+			a.roleAvatar(c, r, tileMedium())
 			ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, r.Name).FontSize(fsTitle).FontWeight(fwMedium).SingleLine().Shrink(1).MinWidth(0)
@@ -598,6 +753,33 @@ func (a *app) roleEditorDialog(c *ui.Context) {
 			}
 
 			ui.Column(c).Gap(12).Disabled(f.busy).Children(func() {
+				// 头像：左侧圆形实时预览，右侧选择/移除图片与格式提示
+				ui.Column(c).Gap(6).Children(func() {
+					ui.Text(c, m.RolesAvatarLabel()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
+					ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+						previewSHA := f.avatar
+						if f.avatarRemove {
+							previewSHA = ""
+						}
+						owner.roleAvatarView(c, f.avatarPreview, previewSHA, f.name, f.color, tileLarge(), nil)
+						ui.Column(c).Gap(6).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+							ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+								if pressable(textButton(c.Key("role-avatar-pick"), m.RolesAvatarChoose())).Disabled(f.avatarPicking).Clicked() {
+									f.avatarPicking = true
+									go owner.pickRoleAvatar(m, f.seq)
+								}
+								hasCustom := f.avatarPreview != nil || (f.avatar != "" && !f.avatarRemove)
+								if hasCustom && pressable(textButton(c.Key("role-avatar-remove"), m.RolesAvatarRemove())).Clicked() {
+									f.avatarData = nil
+									f.avatarPreview = nil
+									f.avatarRemove = true
+								}
+							})
+							ui.Text(c, m.RolesAvatarHint()).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.45)
+						})
+					})
+				})
+
 				// 名称
 				ui.Column(c).Gap(4).Children(func() {
 					ui.Text(c, m.RolesNameLabel()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
@@ -723,8 +905,8 @@ func (a *app) roleEditorDialog(c *ui.Context) {
 			})
 		})
 	})
-	// 保存进行中锁定弹窗，防止 Esc 或点击外部遮罩关闭后状态串扰
-	if f.busy {
+	// 保存或选图进行中锁定弹窗，防止 Esc 或点击外部遮罩关闭后状态串扰
+	if f.busy || f.avatarPicking {
 		f.open = true
 	}
 }

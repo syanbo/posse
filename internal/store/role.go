@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS roles (
 	effort TEXT NOT NULL DEFAULT '',
 	permission TEXT NOT NULL DEFAULT 'ask',
 	color INTEGER NOT NULL DEFAULT 0,
+	avatar TEXT NOT NULL DEFAULT '',
 	default_workspace_id TEXT NOT NULL DEFAULT '',
 	readonly_hosts TEXT NOT NULL DEFAULT '',
 	trusted_scripts TEXT NOT NULL DEFAULT '',
@@ -56,6 +57,7 @@ type Role struct {
 	Effort             string    `json:"effort,omitempty"`
 	Permission         string    `json:"permission"` // readonly | ask | skip
 	Color              int       `json:"color"`      // 0..5 调色板索引
+	Avatar             string    `json:"avatar,omitempty"`
 	DefaultWorkspaceID string    `json:"defaultWorkspaceId,omitempty"`
 	ReadOnlyHosts      []string  `json:"readOnlyHosts,omitempty"`
 	TrustedScripts     []string  `json:"trustedScripts,omitempty"`
@@ -69,7 +71,7 @@ var (
 	ErrRoleNameTaken = errors.New("role name already exists")
 )
 
-const roleCols = `id,name,description,agent,model,effort,permission,color,default_workspace_id,readonly_hosts,trusted_scripts,sort_order,created_at,updated_at`
+const roleCols = `id,name,description,agent,model,effort,permission,color,avatar,default_workspace_id,readonly_hosts,trusted_scripts,sort_order,created_at,updated_at`
 
 func scanRole(row interface{ Scan(...any) error }) (Role, error) {
 	var r Role
@@ -77,7 +79,7 @@ func scanRole(row interface{ Scan(...any) error }) (Role, error) {
 	var created, updated int64
 	err := row.Scan(
 		&r.ID, &r.Name, &r.Description, &r.Agent, &r.Model, &r.Effort,
-		&r.Permission, &r.Color, &r.DefaultWorkspaceID,
+		&r.Permission, &r.Color, &r.Avatar, &r.DefaultWorkspaceID,
 		&hostsJSON, &scriptsJSON, &r.SortOrder, &created, &updated,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -178,9 +180,9 @@ func (s *Store) SaveRole(r Role) (Role, error) {
 			_ = tx.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) FROM roles`).Scan(&maxOrder)
 			r.SortOrder = maxOrder + 1
 		}
-		_, err = tx.Exec(`INSERT INTO roles(`+roleCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		_, err = tx.Exec(`INSERT INTO roles(`+roleCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			r.ID, r.Name, r.Description, r.Agent, r.Model, r.Effort,
-			r.Permission, r.Color, r.DefaultWorkspaceID,
+			r.Permission, r.Color, r.Avatar, r.DefaultWorkspaceID,
 			hostsJSON, scriptsJSON, r.SortOrder, ms(r.CreatedAt), ms(r.UpdatedAt))
 		if err != nil {
 			if strings.Contains(err.Error(), "UNIQUE") {
@@ -191,7 +193,8 @@ func (s *Store) SaveRole(r Role) (Role, error) {
 	} else {
 		var existingCreated int64
 		var existingOrder, existingColor int
-		err = tx.QueryRow(`SELECT created_at, sort_order, color FROM roles WHERE id=?`, r.ID).Scan(&existingCreated, &existingOrder, &existingColor)
+		var existingAvatar string
+		err = tx.QueryRow(`SELECT created_at, sort_order, color, avatar FROM roles WHERE id=?`, r.ID).Scan(&existingCreated, &existingOrder, &existingColor, &existingAvatar)
 		if errors.Is(err, sql.ErrNoRows) {
 			return Role{}, ErrNotFound
 		}
@@ -203,9 +206,9 @@ func (s *Store) SaveRole(r Role) (Role, error) {
 			r.SortOrder = existingOrder
 		}
 		r.UpdatedAt = now
-		_, err = tx.Exec(`UPDATE roles SET name=?, description=?, agent=?, model=?, effort=?, permission=?, color=?, default_workspace_id=?, readonly_hosts=?, trusted_scripts=?, sort_order=?, updated_at=? WHERE id=?`,
+		_, err = tx.Exec(`UPDATE roles SET name=?, description=?, agent=?, model=?, effort=?, permission=?, color=?, avatar=?, default_workspace_id=?, readonly_hosts=?, trusted_scripts=?, sort_order=?, updated_at=? WHERE id=?`,
 			r.Name, r.Description, r.Agent, r.Model, r.Effort,
-			r.Permission, r.Color, r.DefaultWorkspaceID,
+			r.Permission, r.Color, r.Avatar, r.DefaultWorkspaceID,
 			hostsJSON, scriptsJSON, r.SortOrder, ms(r.UpdatedAt), r.ID)
 		if err != nil {
 			if strings.Contains(err.Error(), "UNIQUE") {
@@ -213,8 +216,8 @@ func (s *Store) SaveRole(r Role) (Role, error) {
 			}
 			return Role{}, err
 		}
-		// 仅改角色颜色不触发成员配置写回，但侧栏成员头像色点依赖该颜色：若有活跃成员引用该角色，推进讨论列表版本号。
-		if r.Color != existingColor {
+		// 仅改角色颜色或头像不触发成员配置写回，但侧栏成员头像组依赖这两项：若有活跃成员引用该角色，推进讨论列表版本号。
+		if r.Color != existingColor || r.Avatar != existingAvatar {
 			var hasRef int
 			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM disc_members WHERE role_id=? AND removed_at IS NULL)`, r.ID).Scan(&hasRef); err != nil {
 				return Role{}, err
@@ -308,4 +311,22 @@ func (s *Store) ReorderRoles(ids []string) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// RoleAvatarsInUse 返回所有全局角色正在引用的自定义头像摘要集合，供常驻进程清理孤儿头像文件。
+func (s *Store) RoleAvatarsInUse() (map[string]bool, error) {
+	rows, err := s.db.Query(`SELECT DISTINCT avatar FROM roles WHERE avatar!=''`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var sha string
+		if err := rows.Scan(&sha); err != nil {
+			return nil, err
+		}
+		out[sha] = true
+	}
+	return out, rows.Err()
 }

@@ -41,6 +41,7 @@ type discMemberBrief struct {
 	Agent  string `json:"agent,omitempty"`
 	RoleID string `json:"roleId,omitempty"`
 	Color  int    `json:"color,omitempty"`
+	Avatar string `json:"avatar,omitempty"`
 }
 
 type discSummary struct {
@@ -904,7 +905,7 @@ func (a *app) discRow(c *ui.Context, s discSummary) {
 		}
 		ui.Text(c, preview).FontSize(fsSmall).TextColor(color).MaxLines(2).LineHeight(1.4)
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(2, 0, 0, 0).Children(func() {
-			memberAvatarStack(c, s.MemberList, s.Members, ringBg)
+			a.memberAvatarStack(c, s.MemberList, s.Members, ringBg)
 			switch {
 			case s.Mirror:
 				ui.Text(c, m.CollabHostedBy(s.ProjectName)).FontSize(fsSmall).TextColor(p.faint).MaxLines(1).Shrink(1).MinWidth(0)
@@ -1324,11 +1325,16 @@ func (a *app) discMessageRow(c *ui.Context, d *discDetail, msg discMessage) {
 			a.discOwnMessage(c, d, msg, hovered)
 			return
 		}
-		// 头像：成员是它的 agent 图标，人是他的头像（没有画首字）；名字按身份取最新的，消息里存的是发送时的
+		// 头像：绑定全局角色的成员显示角色圆形头像，其余成员显示 agent 图标，人是他的头像（没有画首字）；名字按身份取最新的
 		author, avatar := msg.AuthorName, ""
 		switch msg.Kind {
 		case "reply", "question", "delegate":
-			agentTile(c, msg.AuthorAgent, tileMedium())
+			a.ensureRolesLoaded()
+			roleID := ""
+			if mem := d.member(msg.AuthorMember); mem != nil {
+				roleID = mem.RoleID
+			}
+			a.memberRoleAvatar(c, roleID, msg.AuthorAgent, tileMedium())
 		default:
 			if p := d.person(msg.AuthorID); p != nil {
 				author, avatar = cmp.Or(p.Name, author), p.Avatar
@@ -1830,7 +1836,11 @@ func (a *app) execCard(c *ui.Context, d *discDetail, x discExec, showMember bool
 	box.Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
 			if showMember {
-				agentTile(c, x.Agent, fsSmall)
+				roleID := ""
+				if member != nil {
+					roleID = member.RoleID
+				}
+				a.memberRoleAvatar(c, roleID, x.Agent, fsSmall)
 				ui.Text(c, name).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Text).Shrink(0)
 			}
 			switch glyph {
@@ -1948,7 +1958,11 @@ func (a *app) execLine(c *ui.Context, d *discDetail, x discExec, name, text, gly
 	ui.Column(c.Key("exec-" + x.ID)).Gap(4).MinWidth(0).Children(func() {
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
 			if showMember {
-				agentTile(c, x.Agent, fsSmall)
+				roleID := ""
+				if mem := d.member(x.Member); mem != nil {
+					roleID = mem.RoleID
+				}
+				a.memberRoleAvatar(c, roleID, x.Agent, fsSmall)
 				ui.Text(c, name).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted).Shrink(0)
 			}
 			if glyph == "ended" {
@@ -2070,9 +2084,7 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 		return
 	}
 	// 打开群聊输入框时若尚未加载全局角色库，静默拉取一次供 @ 候选与接收者菜单使用
-	if owner := a.rolesOwner(); owner != nil && owner.loaded && !owner.roles.loaded && !owner.roles.loading {
-		a.loadRoles()
-	}
+	a.ensureRolesLoaded()
 	globalRoles := a.availableGlobalRoles()
 	roleByID := func(id string) *store.Role {
 		for i := range globalRoles {
@@ -2244,7 +2256,7 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 					for _, tid := range b.targets {
 						if mem := d.member(tid); mem != nil {
 							ui.Row(c.Key("target-chip-"+tid)).Gap(4).MinHeight(compactBox()).Padding(2, 4, 2, 8).Shrink(1).MinWidth(0).Radius(rRow).Background(colors(t).tint).AlignItems(ui.Center).Children(func() {
-								agentTile(c, mem.Agent, fsSmall)
+								a.memberRoleAvatar(c, mem.RoleID, mem.Agent, fsSmall)
 								ui.Text(c, "@"+mem.Name).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent).SingleLine().Shrink(1).MinWidth(0).Tooltip(mem.Name)
 								if pressable(iconButtonSized(c.Key("rm-target-"+tid), iconClose, m.CommonRemove(), miniBox(), fsSmall)).Clicked() {
 									b.removeTarget(tid)
@@ -2254,11 +2266,7 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 						}
 						if r := roleByID(tid); r != nil {
 							ui.Row(c.Key("target-chip-"+tid)).Gap(4).MinHeight(compactBox()).Padding(2, 4, 2, 8).Shrink(1).MinWidth(0).Radius(rRow).Background(colors(t).tint).AlignItems(ui.Center).Children(func() {
-								if r.Agent != "" {
-									agentTile(c, r.Agent, fsSmall)
-								} else {
-									ui.Icon(c, iconRole).FontSize(fsSmall).TextColor(dataColor(t, r.Color)).Shrink(0)
-								}
+								a.roleAvatar(c, *r, fsSmall)
 								ui.Text(c, "@"+r.Name).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent).SingleLine().Shrink(1).MinWidth(0).Tooltip(r.Name)
 								if pressable(iconButtonSized(c.Key("rm-target-"+tid), iconClose, m.CommonRemove(), miniBox(), fsSmall)).Clicked() {
 									b.removeTarget(tid)
@@ -2305,13 +2313,14 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 						}
 						// 能 @ 自己的 Agent 和拥有者放开给自己的；别的列出来但点不了，要请它的拥有者安排
 						for _, mem := range members {
-							label := "@" + mem.Name
-							if !d.mine(mem.Owner) {
-								label = m.CollabOthersAgent(mem.Name, d.ownerName(mem.Owner))
+							mc := mem
+							label := "@" + mc.Name
+							if !d.mine(mc.Owner) {
+								label = m.CollabOthersAgent(mc.Name, d.ownerName(mc.Owner))
 							}
-							it := pm.Item(label).Checked(b.hasTarget(mem.ID)).Lead(func() { agentTile(c, mem.Agent, smallIcon()) }).Disabled(!d.canUse(mem))
+							it := pm.Item(label).Checked(b.hasTarget(mc.ID)).Lead(func() { a.memberRoleAvatar(c, mc.RoleID, mc.Agent, smallIcon()) }).Disabled(!d.canUse(mc))
 							if it.Chosen() {
-								b.toggleTarget(mem.ID, discMaxTargets)
+								b.toggleTarget(mc.ID, discMaxTargets)
 							}
 						}
 						// 尚未入群的全局角色：选中后随消息发送自动按需入群
@@ -2330,11 +2339,7 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 								for _, r := range unjoined {
 									rc := r
 									it := pm.Item("@" + rc.Name).Checked(b.hasTarget(rc.ID)).Lead(func() {
-										if rc.Agent != "" {
-											agentTile(c, rc.Agent, smallIcon())
-										} else {
-											ui.Icon(c, iconRole).FontSize(smallIcon()).TextColor(dataColor(t, rc.Color)).Shrink(0)
-										}
+										a.roleAvatar(c, rc, smallIcon())
 									})
 									if it.Chosen() {
 										b.toggleTarget(rc.ID, discMaxTargets)
@@ -2410,6 +2415,7 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 func (a *app) discComposerInactive(c *ui.Context, d *discDetail) {
 	t, m := c.Theme(), L(c)
 	dr := a.disc.drafts[d.key]
+	a.ensureRolesLoaded()
 	globalRoles := a.availableGlobalRoles()
 	roleByID := func(id string) *store.Role {
 		for i := range globalRoles {
@@ -2437,16 +2443,12 @@ func (a *app) discComposerInactive(c *ui.Context, d *discDetail) {
 					for _, tid := range dr.targets {
 						if mem := d.member(tid); mem != nil {
 							ui.Row(c.Key("inactive-target-"+tid)).Gap(4).MinHeight(compactBox()).Padding(2, 8).Radius(rRow).Background(colors(t).tint).AlignItems(ui.Center).Children(func() {
-								agentTile(c, mem.Agent, fsSmall)
+								a.memberRoleAvatar(c, mem.RoleID, mem.Agent, fsSmall)
 								ui.Text(c, "@"+mem.Name).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent).SingleLine()
 							})
 						} else if r := roleByID(tid); r != nil {
 							ui.Row(c.Key("inactive-target-"+tid)).Gap(4).MinHeight(compactBox()).Padding(2, 8).Radius(rRow).Background(colors(t).tint).AlignItems(ui.Center).Children(func() {
-								if r.Agent != "" {
-									agentTile(c, r.Agent, fsSmall)
-								} else {
-									ui.Icon(c, iconRole).FontSize(fsSmall).TextColor(dataColor(t, r.Color)).Shrink(0)
-								}
+								a.roleAvatar(c, *r, fsSmall)
 								ui.Text(c, "@"+r.Name).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent).SingleLine()
 							})
 						}
@@ -2970,7 +2972,8 @@ func (a *app) memberRow(c *ui.Context, d *discDetail, mem discMember) {
 	}
 	row.Children(func() {
 		// 与首行 MinHeight(miniBox()) 光学居中对齐
-		icon := agentTile(c, mem.Agent, iconSize)
+		a.ensureRolesLoaded()
+		icon := a.memberRoleAvatar(c, mem.RoleID, mem.Agent, iconSize)
 		icon.Margin(2, 0, 0, 0)
 		ui.Column(c).Gap(4).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).MinHeight(miniBox()).Children(func() {
@@ -3430,11 +3433,7 @@ func (a *app) memberDialog(c *ui.Context) {
 										chip.Background(colors(t).fill)
 									}
 									chip.Children(func() {
-										if rc.Agent != "" {
-											agentTile(c, rc.Agent, smallIcon())
-										} else {
-											ui.Icon(c, iconRole).FontSize(smallIcon()).TextColor(dataColor(t, rc.Color)).Shrink(0)
-										}
+										a.roleAvatar(c, rc, smallIcon())
 										fg := t.Text
 										if picked {
 											fg = t.Accent

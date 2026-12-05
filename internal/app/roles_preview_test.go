@@ -1,9 +1,13 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"image"
+	"image/color"
 	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
@@ -11,8 +15,11 @@ import (
 
 	"posse/internal/agent"
 	"posse/internal/client"
+	"posse/internal/lark"
+	"posse/internal/roleavatar"
 	"posse/internal/rpc"
 	"posse/internal/store"
+	"posse/locales"
 )
 
 func samplePreviewRoles() []store.Role {
@@ -91,6 +98,26 @@ func TestRolesBoardRenderAndModal(t *testing.T) {
 	tt := newPreviewTesterSize(a, false, 1180, 760)
 	if !tt.HasText("架构师") || !tt.HasText("审查官") || !tt.HasText("只读") {
 		t.Fatal("roles board did not render expected role cards")
+	}
+	// 非整除列数（4 张卡片排 3 列：3 + 1）时，第二行首卡须与第一行首卡严格左右对齐
+	a4 := previewApp(t)
+	a4.selected = rolesBoardID
+	a4.roles.loaded = true
+	a4.roles.list = samplePreviewRoles()[:4]
+	tt4 := newPreviewTesterSize(a4, false, 1200, 760)
+	t0, ok0 := tt4.Find("架构师")
+	t3, ok3 := tt4.Find("审查官")
+	if !ok0 || !ok3 || t0.X != t3.X {
+		t.Fatalf("second row left misaligned: row1=%+v(%v) row2=%+v(%v)", t0, ok0, t3, ok3)
+	}
+	var delXs []float32
+	for _, info := range tt4.AccessAll() {
+		if info.Name == "删除" {
+			delXs = append(delXs, info.Bounds.X)
+		}
+	}
+	if len(delXs) != 4 || delXs[0] != delXs[3] {
+		t.Fatalf("second row right edge misaligned: delete button Xs = %v", delXs)
 	}
 	if err := tt.Click("新建角色"); err != nil {
 		t.Fatalf("click new role: %v", err)
@@ -225,6 +252,170 @@ func TestRolesEmptyAndErrorStates(t *testing.T) {
 	}
 }
 
+// installPreviewRoleAvatar 在测试 POSSE_HOME 写入一张带透明底的几何徽章 PNG 作为角色自定义头像，返回摘要。
+func installPreviewRoleAvatar(t *testing.T, a *app, bg, fg color.NRGBA) string {
+	t.Helper()
+	if a.home == "" {
+		a.home = t.TempDir()
+	}
+	const s = 96
+	img := image.NewNRGBA(image.Rect(0, 0, s, s))
+	cx, cy := float64(s)/2, float64(s)/2
+	for y := range s {
+		for x := range s {
+			dx, dy := float64(x)+0.5-cx, float64(y)+0.5-cy
+			d2 := dx*dx + dy*dy
+			switch {
+			case d2 <= 22*22:
+				img.SetNRGBA(x, y, fg)
+			case d2 <= 36*36:
+				img.SetNRGBA(x, y, bg)
+			default:
+				img.SetNRGBA(x, y, color.NRGBA{A: 0})
+			}
+		}
+	}
+	data, err := roleavatar.NormalizeImage(img)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha, err := roleavatar.Save(a.home, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sha
+}
+
+func TestRolesEditorAvatarSaveRemoveAndSVG(t *testing.T) {
+	// 1. 验证 PNG 与 SVG 文件均可归一化为带透明底的 PNG
+	dir := t.TempDir()
+	svgPath := filepath.Join(dir, "badge.svg")
+	if err := os.WriteFile(svgPath, []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="20" fill="#d97757"/></svg>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	svgPNG, err := normalizeRoleAvatarFile(svgPath)
+	if err != nil {
+		t.Fatalf("normalizeRoleAvatarFile(svg): %v", err)
+	}
+	dec, format, err := image.Decode(bytes.NewReader(svgPNG))
+	if err != nil || format != "png" {
+		t.Fatalf("svg normalized decode = %s err=%v", format, err)
+	}
+	if _, _, _, a := dec.At(0, 0).RGBA(); a != 0 {
+		t.Fatalf("svg corner alpha = %d, want 0 (transparent)", a)
+	}
+
+	// 2. 编辑器保留原头像、复制继承头像、提交 avatarData 与点击移除后提交 avatarRemove
+	var mu sync.Mutex
+	var savedParams map[string]any
+	srv := rpc.NewServer()
+	srv.Handle("role.save", func(_ context.Context, raw json.RawMessage) (any, error) {
+		var m map[string]any
+		_ = json.Unmarshal(raw, &m)
+		mu.Lock()
+		savedParams = m
+		mu.Unlock()
+		return store.Role{ID: "role_arch", Name: "架构师"}, nil
+	})
+	srv.Handle("role.list", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"roles": []store.Role{}}, nil
+	})
+	sock := startAppTestRPC(t, srv)
+	waitSaved := func() map[string]any {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			mu.Lock()
+			got := savedParams
+			mu.Unlock()
+			if got != nil {
+				return got
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		return nil
+	}
+	a := previewApp(t)
+	a.c = &client.Client{Socket: sock}
+	waitIdle := func() bool {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			a.runPending()
+			if !a.roles.form.busy {
+				return true
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		return false
+	}
+
+	sha := installPreviewRoleAvatar(t, a, color.NRGBA{R: 56, G: 132, B: 220, A: 255}, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+	orig := store.Role{ID: "role_arch", Name: "架构师", Permission: store.RolePermReadOnly, Color: 0, Avatar: sha}
+
+	// 复制角色应继承原头像
+	a.duplicateRole(locales.In("zh-Hans"), orig)
+	if a.roles.form.avatar != sha {
+		t.Fatalf("duplicateRole avatar = %q, want %q", a.roles.form.avatar, sha)
+	}
+	a.roles.form.open = false
+
+	// 编辑后传新图 avatarData
+	a.openRoleEditor(&orig)
+	a.roles.form.avatarData = svgPNG
+	a.saveRoleForm()
+	got1 := waitSaved()
+	if got1 == nil || got1["avatarData"] == nil || !waitIdle() {
+		t.Fatalf("expected avatarData in save params, got %+v", got1)
+	}
+
+	// 点击移除头像按钮后应提交 avatarRemove=true
+	mu.Lock()
+	savedParams = nil
+	mu.Unlock()
+	a.selected = rolesBoardID
+	a.roles.loaded = true
+	a.roles.list = []store.Role{orig}
+	a.openRoleEditor(&orig)
+	tt := newPreviewTesterSize(a, false, 1180, 760)
+	if err := tt.Click("移除头像"); err != nil {
+		t.Fatalf("click remove avatar: %v", err)
+	}
+	if !a.roles.form.avatarRemove {
+		t.Fatal("avatarRemove should be true after clicking 移除头像")
+	}
+	a.saveRoleForm()
+	got2 := waitSaved()
+	if got2 == nil || got2["avatarRemove"] != true || !waitIdle() {
+		t.Fatalf("expected avatarRemove=true, got %+v", got2)
+	}
+}
+
+func TestLarkRolePickerShowsAndSelects(t *testing.T) {
+	a := previewApp(t)
+	a.openSettingsRoute(settingsRouteLark)
+	sha := installPreviewRoleAvatar(t, a, color.NRGBA{R: 217, G: 119, B: 87, A: 255}, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+	a.roles.loaded = true
+	a.roles.list = []store.Role{
+		{ID: "r_triage", Name: "Works 排查官", Agent: "antigravity", Permission: store.RolePermReadOnly, Color: 0, Avatar: sha},
+		{ID: "r_review", Name: "代码审查官", Agent: "codex", Permission: store.RolePermReadOnly, Color: 3},
+	}
+	a.lark = larkUIState{
+		loaded:   true,
+		editing:  true,
+		draft:    lark.BotConfig{ID: "lbot_1", Name: "Bot", Profile: "p1"},
+		statuses: map[string]lark.BotStatus{},
+	}
+	tt := newSettingsPreviewTesterSize(a, false, settingsWindowWidth, 860)
+	if err := tt.Click("未绑定角色（自定义）"); err != nil {
+		t.Fatalf("open lark role menu: %v", err)
+	}
+	if err := tt.Click("Works 排查官"); err != nil {
+		t.Fatalf("pick role from menu: %v", err)
+	}
+	if a.lark.draft.RoleID != "r_triage" {
+		t.Fatalf("draft.RoleID = %q, want r_triage", a.lark.draft.RoleID)
+	}
+}
+
 func TestPreviewRoles(t *testing.T) {
 	if os.Getenv("POSSE_PREVIEW_DIR") == "" {
 		t.Skip("set POSSE_PREVIEW_DIR to render previews")
@@ -238,9 +429,12 @@ func TestPreviewRoles(t *testing.T) {
 		a.selected = rolesBoardID
 		a.roles.loaded = true
 		a.roles.list = samplePreviewRoles()
+		// 前两个角色配自定义透明圆形头像，其余保持圆形色标首字，方便对照视觉效果
+		a.roles.list[0].Avatar = installPreviewRoleAvatar(t, a, color.NRGBA{R: 217, G: 119, B: 87, A: 255}, color.NRGBA{R: 255, G: 248, B: 240, A: 255})
+		a.roles.list[4].Avatar = installPreviewRoleAvatar(t, a, color.NRGBA{R: 62, G: 142, B: 208, A: 255}, color.NRGBA{R: 240, G: 248, B: 255, A: 255})
 		savePNG(t, newPreviewTesterSize(a, dark, 1200, 760), "roles-grid-"+suffix+".png")
 
-		// 编辑弹窗预览
+		// 编辑弹窗预览（含自定义圆形头像 + 移除按钮）
 		a.modelCatalogs = map[string]agent.ModelList{
 			"antigravity": {
 				Agent:  "antigravity",
@@ -252,7 +446,7 @@ func TestPreviewRoles(t *testing.T) {
 		}
 		editRole := a.roles.list[4]
 		a.openRoleEditor(&editRole)
-		savePNG(t, newPreviewTesterSize(a, dark, 1200, 760), "roles-editor-"+suffix+".png")
+		savePNG(t, newPreviewTesterSize(a, dark, 1200, 820), "roles-editor-"+suffix+".png")
 
 		// 空状态预览
 		aEmpty := previewApp(t)
@@ -260,5 +454,28 @@ func TestPreviewRoles(t *testing.T) {
 		aEmpty.roles.loaded = true
 		aEmpty.roles.list = nil
 		savePNG(t, newPreviewTesterSize(aEmpty, dark, 1200, 760), "roles-empty-"+suffix+".png")
+
+		// 群聊同步角色圆形头像预览（侧栏叠放头像、消息气泡、右栏成员列表、输入框接收者芯片）
+		aGC := previewApp(t)
+		previewDiscussion(aGC)
+		aGC.roles.loaded = true
+		aGC.roles.list = samplePreviewRoles()
+		archAvatar := installPreviewRoleAvatar(t, aGC, color.NRGBA{R: 217, G: 119, B: 87, A: 255}, color.NRGBA{R: 255, G: 248, B: 240, A: 255})
+		aGC.roles.list[0].Avatar = archAvatar
+		if len(aGC.disc.list) > 0 && len(aGC.disc.list[0].MemberList) >= 2 {
+			aGC.disc.list[0].MemberList[0].RoleID = "role_arch"
+			aGC.disc.list[0].MemberList[0].Color = 0
+			aGC.disc.list[0].MemberList[0].Avatar = archAvatar
+			aGC.disc.list[0].MemberList[1].RoleID = "role_rev"
+			aGC.disc.list[0].MemberList[1].Color = 3
+		}
+		if aGC.disc.d != nil && len(aGC.disc.d.members) >= 2 {
+			aGC.disc.d.members[0].RoleID = "role_arch"
+			aGC.disc.d.members[1].RoleID = "role_rev"
+			aGC.disc.targets = []string{aGC.disc.d.members[0].ID, "role_fe"}
+		}
+		aGC.selected = discTabKey(aGC.disc.list[0].Key)
+		aGC.disc.panel = true
+		savePNG(t, newPreviewTesterSize(aGC, dark, 1320, 800), "roles-groupchat-"+suffix+".png")
 	}
 }
