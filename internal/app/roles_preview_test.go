@@ -727,6 +727,145 @@ func TestRolesLiveUsageAndQuickLaunchTarget(t *testing.T) {
 	}
 }
 
+func TestRolesP1CapabilitiesRepoDiscoverAndAIGenerate(t *testing.T) {
+	var mu sync.Mutex
+	var savedParams map[string]any
+	srv := rpc.NewServer()
+	srv.Handle("role.discover", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{
+			"roles": []roleDiscovered{
+				{
+					SourceKind: "claude",
+					SourcePath: ".claude/agents/sec-auditor.md",
+					Role: store.Role{
+						Name:        "Security Auditor",
+						Description: "Audit concurrency and auth boundaries.",
+						Agent:       "claude",
+						Permission:  store.RolePermReadOnly,
+						Color:       3,
+						Skills:      []string{"code-review"},
+					},
+				},
+			},
+		}, nil
+	})
+	srv.Handle("role.generate", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{
+			"generator": "claude",
+			"role": store.Role{
+				Name:        "并发审查官",
+				Description: "专注 Go 并发与锁安全排查，只提结论不改文件。",
+				Agent:       "codex",
+				Permission:  store.RolePermReadOnly,
+				Color:       3,
+				Skills:      []string{"code-review"},
+			},
+		}, nil
+	})
+	srv.Handle("role.save", func(_ context.Context, raw json.RawMessage) (any, error) {
+		var m map[string]any
+		_ = json.Unmarshal(raw, &m)
+		mu.Lock()
+		savedParams = m
+		mu.Unlock()
+		return store.Role{ID: "role_imported", Name: m["name"].(string), Permission: store.RolePermReadOnly}, nil
+	})
+	srv.Handle("role.list", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"roles": samplePreviewRoles()}, nil
+	})
+	srv.Handle("lark.bots.list", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"bots": []lark.BotConfig{}}, nil
+	})
+	sock := startAppTestRPC(t, srv)
+
+	a := previewApp(t)
+	a.c = &client.Client{Socket: sock}
+	a.selected = a.workspaces[0].ID
+	a.roles.loaded = true
+	a.roles.list = samplePreviewRoles()[:2]
+	a.roles.skillsLoaded = true
+	a.roles.skillsDir = a.workspaces[0].Path
+	a.roles.skillOptions = []roleSkillOption{
+		{Name: "ui-design", Desc: "遵循设计规范"},
+		{Name: "code-review", Desc: "边界与并发审查"},
+	}
+	a.openRolesManageModal()
+
+	// 1. 仓库发现：等待 role.discover 返回并在弹框展示仓库卡片 + 来源筛选
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		a.runPending()
+		if a.roles.repoLoaded && len(a.roles.repoRoles) == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	tt := newPreviewTesterSize(a, false, 1200, 760)
+	// 切到「仓库」来源筛选，确保仓库发现卡片直接展示在首行可见区
+	if err := tt.Click("仓库 1"); err != nil {
+		t.Fatalf("click repo source filter: %v", err)
+	}
+	if !tt.HasText("Security Auditor") || !tt.HasText(".claude/agents/sec-auditor.md") || !tt.HasText("转存本机") {
+		t.Fatalf("discovered repo role card missing in modal: texts=%v", tt.Texts())
+	}
+
+	// 2. 点击「转存本机」通过 role.save 落库并带上 skills
+	if err := tt.Click("转存本机"); err != nil {
+		t.Fatalf("click import repo role: %v", err)
+	}
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		a.runPending()
+		mu.Lock()
+		done := savedParams != nil && !a.roles.busy
+		mu.Unlock()
+		if done {
+			break
+		}
+	}
+	mu.Lock()
+	gotSaved := savedParams
+	mu.Unlock()
+	if gotSaved == nil || gotSaved["name"] != "Security Auditor" {
+		t.Fatalf("repo import save params = %+v", gotSaved)
+	}
+
+	// 3. 新建态：一句话 AI 生成填充表单，再切到「能力与边界」勾选技能与添加可写路径
+	a.openRoleEditor(nil)
+	a.roles.form.aiPrompt = "专注 Go 并发审查"
+	tt.Frame()
+	if err := tt.Click("AI 生成"); err != nil {
+		t.Fatalf("click AI generate: %v", err)
+	}
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		a.runPending()
+		if !a.roles.form.aiBusy && a.roles.form.name != "" {
+			break
+		}
+	}
+	if a.roles.form.name != "并发审查官" || a.roles.form.permIdx != 0 || !slices.Equal(a.roles.form.skills, []string{"code-review"}) {
+		t.Fatalf("AI generated form unexpected: name=%q permIdx=%d skills=%v", a.roles.form.name, a.roles.form.permIdx, a.roles.form.skills)
+	}
+
+	// 切到「能力与边界」页：勾选 ui-design 技能
+	a.roles.form.tab = 1
+	a.roles.form.permIdx = 1 // 需审批，显示文件可写路径编辑框
+	tt.Frame()
+	if err := tt.Click("ui-design"); err != nil {
+		t.Fatalf("toggle skill ui-design: %v", err)
+	}
+	if !slices.Contains(a.roles.form.skills, "ui-design") {
+		t.Fatalf("skill ui-design was not mounted: %v", a.roles.form.skills)
+	}
+	a.roles.form.newWritePath = "internal/app/**"
+	tt.Frame()
+	if err := tt.Click("添加"); err != nil {
+		t.Fatalf("click add write path: %v", err)
+	}
+	if !slices.Contains(a.roles.form.writePaths, "internal/app/**") {
+		t.Fatalf("write path not added: %v", a.roles.form.writePaths)
+	}
+}
+
 func TestPreviewRoles(t *testing.T) {
 	if os.Getenv("POSSE_PREVIEW_DIR") == "" {
 		t.Skip("set POSSE_PREVIEW_DIR to render previews")
@@ -754,10 +893,37 @@ func TestPreviewRoles(t *testing.T) {
 		a.workspaces[0].Terminals = append(a.workspaces[0].Terminals,
 			terminalInfo{ID: "t_arch_live", WorkspaceID: a.workspaces[0].ID, Agent: "claude", RoleID: "role_arch", Running: true},
 		)
+		a.roles.list[0].Skills = []string{"archify", "code-review"}
+		a.roles.list[1].Skills = []string{"ui-design"}
+		a.roles.list[1].WritePaths = []string{"internal/app/**", "locales/**"}
+		a.roles.repoLoaded = true
+		a.roles.repoWSID = a.selected
+		a.roles.repoRoles = []roleDiscovered{
+			{
+				SourceKind: "claude",
+				SourcePath: ".claude/agents/security-auditor.md",
+				Role: store.Role{
+					Name:        "Security Auditor",
+					Description: "Audit concurrency, signing, and TCC boundaries without modifying files.",
+					Agent:       "claude",
+					Permission:  store.RolePermReadOnly,
+					Color:       4,
+					Skills:      []string{"code-review"},
+				},
+			},
+		}
+		a.roles.skillsLoaded = true
+		a.roles.skillsDir = a.workspaces[0].Path
+		a.roles.skillOptions = []roleSkillOption{
+			{Name: "ui-design", Desc: "遵循 docs/design.md 颜色、字号与间距规范"},
+			{Name: "code-review", Desc: "检查边界条件、并发锁与回归清单"},
+			{Name: "go-test", Desc: "Go 单元测试与竞态检查"},
+			{Name: "lark-doc", Desc: "读取与同步飞书需求文档"},
+		}
 		a.openRolesManageModal()
 		savePNG(t, newPreviewTesterSize(a, dark, 1200, 760), "roles-grid-"+suffix+".png")
 
-		// 编辑弹窗预览（含自定义圆形头像 + 移除按钮）
+		// 编辑弹窗预览（基础页含自定义圆形头像 + 能力与边界页）
 		a.modelCatalogs = map[string]agent.ModelList{
 			"antigravity": {
 				Agent:  "antigravity",
@@ -767,9 +933,12 @@ func TestPreviewRoles(t *testing.T) {
 				},
 			},
 		}
-		editRole := a.roles.list[4]
+		editRole := a.roles.list[1]
+		editRole.ReadOnlyHosts = []string{"docs.example.com"}
 		a.openRoleEditor(&editRole)
 		savePNG(t, newPreviewTesterSize(a, dark, 1200, 820), "roles-editor-"+suffix+".png")
+		a.roles.form.tab = 1
+		savePNG(t, newPreviewTesterSize(a, dark, 1200, 820), "roles-editor-caps-"+suffix+".png")
 
 		// 空状态预览
 		aEmpty := previewApp(t)

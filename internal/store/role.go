@@ -23,6 +23,8 @@ CREATE TABLE IF NOT EXISTS roles (
 	default_workspace_id TEXT NOT NULL DEFAULT '',
 	readonly_hosts TEXT NOT NULL DEFAULT '',
 	trusted_scripts TEXT NOT NULL DEFAULT '',
+	skills TEXT NOT NULL DEFAULT '',
+	write_paths TEXT NOT NULL DEFAULT '',
 	sort_order INTEGER NOT NULL DEFAULT 0,
 	created_at INTEGER NOT NULL,
 	updated_at INTEGER NOT NULL
@@ -61,6 +63,8 @@ type Role struct {
 	DefaultWorkspaceID string    `json:"defaultWorkspaceId,omitempty"`
 	ReadOnlyHosts      []string  `json:"readOnlyHosts,omitempty"`
 	TrustedScripts     []string  `json:"trustedScripts,omitempty"`
+	Skills             []string  `json:"skills,omitempty"`
+	WritePaths         []string  `json:"writePaths,omitempty"`
 	SortOrder          int       `json:"sortOrder,omitempty"`
 	CreatedAt          time.Time `json:"createdAt"`
 	UpdatedAt          time.Time `json:"updatedAt"`
@@ -71,16 +75,16 @@ var (
 	ErrRoleNameTaken = errors.New("role name already exists")
 )
 
-const roleCols = `id,name,description,agent,model,effort,permission,color,avatar,default_workspace_id,readonly_hosts,trusted_scripts,sort_order,created_at,updated_at`
+const roleCols = `id,name,description,agent,model,effort,permission,color,avatar,default_workspace_id,readonly_hosts,trusted_scripts,skills,write_paths,sort_order,created_at,updated_at`
 
 func scanRole(row interface{ Scan(...any) error }) (Role, error) {
 	var r Role
-	var hostsJSON, scriptsJSON string
+	var hostsJSON, scriptsJSON, skillsJSON, writePathsJSON string
 	var created, updated int64
 	err := row.Scan(
 		&r.ID, &r.Name, &r.Description, &r.Agent, &r.Model, &r.Effort,
 		&r.Permission, &r.Color, &r.Avatar, &r.DefaultWorkspaceID,
-		&hostsJSON, &scriptsJSON, &r.SortOrder, &created, &updated,
+		&hostsJSON, &scriptsJSON, &skillsJSON, &writePathsJSON, &r.SortOrder, &created, &updated,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrNotFound
@@ -94,6 +98,12 @@ func scanRole(row interface{ Scan(...any) error }) (Role, error) {
 	}
 	if scriptsJSON != "" {
 		_ = json.Unmarshal([]byte(scriptsJSON), &r.TrustedScripts)
+	}
+	if skillsJSON != "" {
+		_ = json.Unmarshal([]byte(skillsJSON), &r.Skills)
+	}
+	if writePathsJSON != "" {
+		_ = json.Unmarshal([]byte(writePathsJSON), &r.WritePaths)
 	}
 	r.CreatedAt = fromMS(created)
 	r.UpdatedAt = fromMS(updated)
@@ -143,7 +153,7 @@ func (s *Store) SaveRole(r Role) (Role, error) {
 		r.Permission = RolePermAsk
 	}
 	r.Color = NormalizeRoleColor(r.Color)
-	var hostsJSON, scriptsJSON string
+	var hostsJSON, scriptsJSON, skillsJSON, writePathsJSON string
 	if len(r.ReadOnlyHosts) > 0 {
 		b, _ := json.Marshal(r.ReadOnlyHosts)
 		hostsJSON = string(b)
@@ -151,6 +161,14 @@ func (s *Store) SaveRole(r Role) (Role, error) {
 	if len(r.TrustedScripts) > 0 {
 		b, _ := json.Marshal(r.TrustedScripts)
 		scriptsJSON = string(b)
+	}
+	if len(r.Skills) > 0 {
+		b, _ := json.Marshal(r.Skills)
+		skillsJSON = string(b)
+	}
+	if len(r.WritePaths) > 0 {
+		b, _ := json.Marshal(r.WritePaths)
+		writePathsJSON = string(b)
 	}
 
 	tx, err := s.db.Begin()
@@ -180,10 +198,10 @@ func (s *Store) SaveRole(r Role) (Role, error) {
 			_ = tx.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) FROM roles`).Scan(&maxOrder)
 			r.SortOrder = maxOrder + 1
 		}
-		_, err = tx.Exec(`INSERT INTO roles(`+roleCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		_, err = tx.Exec(`INSERT INTO roles(`+roleCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			r.ID, r.Name, r.Description, r.Agent, r.Model, r.Effort,
 			r.Permission, r.Color, r.Avatar, r.DefaultWorkspaceID,
-			hostsJSON, scriptsJSON, r.SortOrder, ms(r.CreatedAt), ms(r.UpdatedAt))
+			hostsJSON, scriptsJSON, skillsJSON, writePathsJSON, r.SortOrder, ms(r.CreatedAt), ms(r.UpdatedAt))
 		if err != nil {
 			if strings.Contains(err.Error(), "UNIQUE") {
 				return Role{}, ErrRoleNameTaken
@@ -206,10 +224,10 @@ func (s *Store) SaveRole(r Role) (Role, error) {
 			r.SortOrder = existingOrder
 		}
 		r.UpdatedAt = now
-		_, err = tx.Exec(`UPDATE roles SET name=?, description=?, agent=?, model=?, effort=?, permission=?, color=?, avatar=?, default_workspace_id=?, readonly_hosts=?, trusted_scripts=?, sort_order=?, updated_at=? WHERE id=?`,
+		_, err = tx.Exec(`UPDATE roles SET name=?, description=?, agent=?, model=?, effort=?, permission=?, color=?, avatar=?, default_workspace_id=?, readonly_hosts=?, trusted_scripts=?, skills=?, write_paths=?, sort_order=?, updated_at=? WHERE id=?`,
 			r.Name, r.Description, r.Agent, r.Model, r.Effort,
 			r.Permission, r.Color, r.Avatar, r.DefaultWorkspaceID,
-			hostsJSON, scriptsJSON, r.SortOrder, ms(r.UpdatedAt), r.ID)
+			hostsJSON, scriptsJSON, skillsJSON, writePathsJSON, r.SortOrder, ms(r.UpdatedAt), r.ID)
 		if err != nil {
 			if strings.Contains(err.Error(), "UNIQUE") {
 				return Role{}, ErrRoleNameTaken

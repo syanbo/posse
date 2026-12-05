@@ -33,6 +33,18 @@ func commandResumes(cmd []string) bool {
 	return strings.Contains(text, "--resume") || strings.Contains(text, " resume '")
 }
 
+// roleCapabilityNote 生成角色挂载技能与文件可写路径约束的统一提示，供独立角色终端与群聊成员共用。
+func roleCapabilityNote(r store.Role) string {
+	var b strings.Builder
+	if len(r.Skills) > 0 {
+		fmt.Fprintf(&b, "Mounted Skills (load and follow their SKILL.md when relevant): %s\n", strings.Join(r.Skills, ", "))
+	}
+	if r.Permission != store.RolePermReadOnly && len(r.WritePaths) > 0 {
+		fmt.Fprintf(&b, "Allowed Write Paths: %s. Do not modify files outside these paths without explicit user confirmation.\n", strings.Join(r.WritePaths, ", "))
+	}
+	return strings.TrimSpace(b.String())
+}
+
 // roleBrief 生成以全局角色启动独立终端时注入给 Agent 的角色职责与权限边界说明。
 func (d *Daemon) roleBrief(roleID string) string {
 	if roleID == "" || d.store == nil {
@@ -55,6 +67,10 @@ func (d *Daemon) roleBrief(roleID string) string {
 	if desc := strings.TrimSpace(r.Description); desc != "" {
 		b.WriteString("\nRole Instructions:\n")
 		b.WriteString(desc)
+	}
+	if capNote := roleCapabilityNote(r); capNote != "" {
+		b.WriteString("\n")
+		b.WriteString(capNote)
 	}
 	return b.String()
 }

@@ -3316,7 +3316,7 @@
   "@gitAmend": {
     "description": "Checkbox under the commit message in the Changes view: amend the last commit."
   },
-  "gitAmendOneRepo": "Only one repository's last commit can be amended",
+  "gitAmendOneRepo": "Only one repository’s last commit can be amended",
   "@gitAmendOneRepo": {
     "description": "Tooltip of the disabled Amend checkbox, and error, when files of several repositories are selected for commit."
   },
@@ -4456,7 +4456,7 @@
   "@historyCopyResumeCommand": {
     "description": "History: button that copies the shell command resuming the session."
   },
-  "historyDeleteCursorBody": "This deletes the chat from Cursor's database. It cannot be recovered. Other chats are left as they are.",
+  "historyDeleteCursorBody": "This deletes the chat from Cursor’s database. It cannot be recovered. Other chats are left as they are.",
   "@historyDeleteCursorBody": {
     "description": "History: confirmation body for deleting one Cursor IDE chat from state.vscdb."
   },
@@ -12116,11 +12116,11 @@
   "@larkFieldRole": {
     "description": "Form label for the bot's role prompt."
   },
-  "larkFieldRolePlaceholder": "Describe this bot's responsibilities, workflow, preferred skills, or output format…",
+  "larkFieldRolePlaceholder": "Describe this bot’s responsibilities, workflow, preferred skills, or output format…",
   "@larkFieldRolePlaceholder": {
     "description": "Placeholder text inside the multi-line role & instructions textarea for a Feishu bot."
   },
-  "larkFieldRoleHint": "Injected into the bot's discussion prompt (supports multiple lines)",
+  "larkFieldRoleHint": "Injected into the bot’s discussion prompt (supports multiple lines)",
   "@larkFieldRoleHint": {
     "description": "Helper hint under the Role & Instructions label."
   },
@@ -13038,6 +13038,133 @@
         "type": "int"
       }
     }
+  },
+  "rolesSourceAll": "All",
+  "@rolesSourceAll": {
+    "description": "Source filter tab showing both local and repository-discovered roles."
+  },
+  "rolesSourceLocal": "Local",
+  "@rolesSourceLocal": {
+    "description": "Source filter tab showing only local library roles."
+  },
+  "rolesSourceRepo": "Repo",
+  "@rolesSourceRepo": {
+    "description": "Source filter tab showing repository-discovered role files."
+  },
+  "rolesRepoBadge": "Git",
+  "@rolesRepoBadge": {
+    "description": "Compact badge on a repository-discovered role card."
+  },
+  "rolesRepoImport": "Save to Library",
+  "@rolesRepoImport": {
+    "description": "Button on a repository-discovered role card to copy it into the local role library."
+  },
+  "rolesRepoImported": "Saved “{name}” to your role library",
+  "@rolesRepoImported": {
+    "description": "Notice shown after importing a repository-discovered role into the local library.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "rolesSkillsBadge": "{count, plural, one {# skill} other {# skills}}",
+  "@rolesSkillsBadge": {
+    "description": "Badge on a role card showing how many skills are mounted.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "rolesPathsScopedBadge": "Scoped paths",
+  "@rolesPathsScopedBadge": {
+    "description": "Badge on a role card indicating file write paths are restricted."
+  },
+  "rolesEditTabBase": "Basic",
+  "@rolesEditTabBase": {
+    "description": "First tab in the role editor for identity, model, permission, and description."
+  },
+  "rolesEditTabCaps": "Capabilities",
+  "@rolesEditTabCaps": {
+    "description": "Second tab in the role editor for skills, write paths, hosts, and scripts."
+  },
+  "rolesAIGenPlaceholder": "Describe the role you want (e.g. Go concurrency reviewer)…",
+  "@rolesAIGenPlaceholder": {
+    "description": "Placeholder for the one-sentence AI role generator input."
+  },
+  "rolesAIGenAction": "AI Fill",
+  "@rolesAIGenAction": {
+    "description": "Button that asks an installed CLI agent to draft role fields from a sentence."
+  },
+  "rolesAIGenRunning": "Generating…",
+  "@rolesAIGenRunning": {
+    "description": "Button label while AI role generation is running."
+  },
+  "rolesAIGenDone": "Draft filled — review and save.",
+  "@rolesAIGenDone": {
+    "description": "Confirmation text shown after AI role generation fills the form."
+  },
+  "rolesSkillsLabel": "Mounted Skills",
+  "@rolesSkillsLabel": {
+    "description": "Field label for selecting installed skills to mount on a role."
+  },
+  "rolesSkillsSearchPlaceholder": "Filter installed skills…",
+  "@rolesSkillsSearchPlaceholder": {
+    "description": "Placeholder for filtering installed skills inside the role editor."
+  },
+  "rolesSkillsEmpty": "No installed skills found on this Mac.",
+  "@rolesSkillsEmpty": {
+    "description": "Empty state text when no installed skills are available to mount."
+  },
+  "rolesSkillsSelectedCount": "{count, plural, =0 {None mounted} one {# mounted} other {# mounted}}",
+  "@rolesSkillsSelectedCount": {
+    "description": "Summary count of skills mounted on the role.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "rolesWritePathsLabel": "Allowed Write Paths",
+  "@rolesWritePathsLabel": {
+    "description": "Field label for configuring allowed file write path globs for a role."
+  },
+  "rolesWritePathsPlaceholder": "e.g. internal/app/** or docs/**",
+  "@rolesWritePathsPlaceholder": {
+    "description": "Placeholder for adding an allowed write path pattern."
+  },
+  "rolesWritePathsReadOnlyHint": "Read-only roles cannot modify any files.",
+  "@rolesWritePathsReadOnlyHint": {
+    "description": "Hint shown in place of write path controls when role permission is read-only."
+  },
+  "rolesWritePathsEmptyHint": "Leave empty to allow editing any file in the workspace.",
+  "@rolesWritePathsEmptyHint": {
+    "description": "Hint shown when no write path restrictions are configured."
+  },
+  "rolesReadOnlyHostsLabel": "Read-Only Allowed Hosts",
+  "@rolesReadOnlyHostsLabel": {
+    "description": "Field label for read-only HTTP hosts allowed for this role."
+  },
+  "rolesReadOnlyHostsPlaceholder": "e.g. sentry.example.com",
+  "@rolesReadOnlyHostsPlaceholder": {
+    "description": "Placeholder for adding an allowed read-only host."
+  },
+  "rolesTrustedScriptsLabel": "Trusted Scripts",
+  "@rolesTrustedScriptsLabel": {
+    "description": "Field label for trusted read-only script paths allowed for this role."
+  },
+  "rolesTrustedScriptsPlaceholder": "e.g. /usr/local/bin/diag.sh",
+  "@rolesTrustedScriptsPlaceholder": {
+    "description": "Placeholder for adding a trusted script path."
+  },
+  "rolesChipAdd": "Add",
+  "@rolesChipAdd": {
+    "description": "Button to append an item to a role capability list (write paths, hosts, scripts)."
+  },
+  "rolesChipRemove": "Remove",
+  "@rolesChipRemove": {
+    "description": "Tooltip/label for removing a chip from a role capability list."
   },
   "groupChatTitle": "Group Chats",
   "@groupChatTitle": {

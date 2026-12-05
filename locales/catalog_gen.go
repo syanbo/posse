@@ -8525,14 +8525,14 @@ func (msgs Messages) GitAmend() string {
 	return Catalog.Format(msgs.locale, "gitAmend", nil)
 }
 
-// GitAmendOneRepo says "Only one repository's last commit can be amended"
+// GitAmendOneRepo says "Only one repository’s last commit can be amended"
 // in the language the app shows.
 //
 // Tooltip of the disabled Amend checkbox, and error, when files of several
 // repositories are selected for commit.
 func GitAmendOneRepo() string { return In(i18n.Locale()).GitAmendOneRepo() }
 
-// GitAmendOneRepo says "Only one repository's last commit can be amended"
+// GitAmendOneRepo says "Only one repository’s last commit can be amended"
 // in the language of msgs.
 //
 // Tooltip of the disabled Amend checkbox, and error, when files of several
@@ -11523,14 +11523,14 @@ func (msgs Messages) HistoryCopyResumeCommand() string {
 	return Catalog.Format(msgs.locale, "historyCopyResumeCommand", nil)
 }
 
-// HistoryDeleteCursorBody says "This deletes the chat from Cursor's database. It cannot be recovered. Other chats are left as they are."
+// HistoryDeleteCursorBody says "This deletes the chat from Cursor’s database. It cannot be recovered. Other chats are left as they are."
 // in the language the app shows.
 //
 // History: confirmation body for deleting one Cursor IDE chat from
 // state.vscdb.
 func HistoryDeleteCursorBody() string { return In(i18n.Locale()).HistoryDeleteCursorBody() }
 
-// HistoryDeleteCursorBody says "This deletes the chat from Cursor's database. It cannot be recovered. Other chats are left as they are."
+// HistoryDeleteCursorBody says "This deletes the chat from Cursor’s database. It cannot be recovered. Other chats are left as they are."
 // in the language of msgs.
 //
 // History: confirmation body for deleting one Cursor IDE chat from
@@ -33537,14 +33537,14 @@ func (msgs Messages) LarkFieldRole() string {
 	return Catalog.Format(msgs.locale, "larkFieldRole", nil)
 }
 
-// LarkFieldRolePlaceholder says "Describe this bot's responsibilities, workflow, preferred skills, or output format…"
+// LarkFieldRolePlaceholder says "Describe this bot’s responsibilities, workflow, preferred skills, or output format…"
 // in the language the app shows.
 //
 // Placeholder text inside the multi-line role & instructions textarea for a
 // Feishu bot.
 func LarkFieldRolePlaceholder() string { return In(i18n.Locale()).LarkFieldRolePlaceholder() }
 
-// LarkFieldRolePlaceholder says "Describe this bot's responsibilities, workflow, preferred skills, or output format…"
+// LarkFieldRolePlaceholder says "Describe this bot’s responsibilities, workflow, preferred skills, or output format…"
 // in the language of msgs.
 //
 // Placeholder text inside the multi-line role & instructions textarea for a
@@ -33553,13 +33553,13 @@ func (msgs Messages) LarkFieldRolePlaceholder() string {
 	return Catalog.Format(msgs.locale, "larkFieldRolePlaceholder", nil)
 }
 
-// LarkFieldRoleHint says "Injected into the bot's discussion prompt (supports multiple lines)"
+// LarkFieldRoleHint says "Injected into the bot’s discussion prompt (supports multiple lines)"
 // in the language the app shows.
 //
 // Helper hint under the Role & Instructions label.
 func LarkFieldRoleHint() string { return In(i18n.Locale()).LarkFieldRoleHint() }
 
-// LarkFieldRoleHint says "Injected into the bot's discussion prompt (supports multiple lines)"
+// LarkFieldRoleHint says "Injected into the bot’s discussion prompt (supports multiple lines)"
 // in the language of msgs.
 //
 // Helper hint under the Role & Instructions label.
@@ -36645,6 +36645,416 @@ func RolesLiveDiscCount(count int) string { return In(i18n.Locale()).RolesLiveDi
 // role.
 func (msgs Messages) RolesLiveDiscCount(count int) string {
 	return Catalog.Format(msgs.locale, "rolesLiveDiscCount", map[string]any{"count": count})
+}
+
+// RolesSourceAll says "All"
+// in the language the app shows.
+//
+// Source filter tab showing both local and repository-discovered roles.
+func RolesSourceAll() string { return In(i18n.Locale()).RolesSourceAll() }
+
+// RolesSourceAll says "All"
+// in the language of msgs.
+//
+// Source filter tab showing both local and repository-discovered roles.
+func (msgs Messages) RolesSourceAll() string {
+	return Catalog.Format(msgs.locale, "rolesSourceAll", nil)
+}
+
+// RolesSourceLocal says "Local"
+// in the language the app shows.
+//
+// Source filter tab showing only local library roles.
+func RolesSourceLocal() string { return In(i18n.Locale()).RolesSourceLocal() }
+
+// RolesSourceLocal says "Local"
+// in the language of msgs.
+//
+// Source filter tab showing only local library roles.
+func (msgs Messages) RolesSourceLocal() string {
+	return Catalog.Format(msgs.locale, "rolesSourceLocal", nil)
+}
+
+// RolesSourceRepo says "Repo"
+// in the language the app shows.
+//
+// Source filter tab showing repository-discovered role files.
+func RolesSourceRepo() string { return In(i18n.Locale()).RolesSourceRepo() }
+
+// RolesSourceRepo says "Repo"
+// in the language of msgs.
+//
+// Source filter tab showing repository-discovered role files.
+func (msgs Messages) RolesSourceRepo() string {
+	return Catalog.Format(msgs.locale, "rolesSourceRepo", nil)
+}
+
+// RolesRepoBadge says "Git"
+// in the language the app shows.
+//
+// Compact badge on a repository-discovered role card.
+func RolesRepoBadge() string { return In(i18n.Locale()).RolesRepoBadge() }
+
+// RolesRepoBadge says "Git"
+// in the language of msgs.
+//
+// Compact badge on a repository-discovered role card.
+func (msgs Messages) RolesRepoBadge() string {
+	return Catalog.Format(msgs.locale, "rolesRepoBadge", nil)
+}
+
+// RolesRepoImport says "Save to Library"
+// in the language the app shows.
+//
+// Button on a repository-discovered role card to copy it into the local
+// role library.
+func RolesRepoImport() string { return In(i18n.Locale()).RolesRepoImport() }
+
+// RolesRepoImport says "Save to Library"
+// in the language of msgs.
+//
+// Button on a repository-discovered role card to copy it into the local
+// role library.
+func (msgs Messages) RolesRepoImport() string {
+	return Catalog.Format(msgs.locale, "rolesRepoImport", nil)
+}
+
+// RolesRepoImported says "Saved “{name}” to your role library"
+// in the language the app shows.
+//
+// Notice shown after importing a repository-discovered role into the local
+// library.
+func RolesRepoImported(name string) string { return In(i18n.Locale()).RolesRepoImported(name) }
+
+// RolesRepoImported says "Saved “{name}” to your role library"
+// in the language of msgs.
+//
+// Notice shown after importing a repository-discovered role into the local
+// library.
+func (msgs Messages) RolesRepoImported(name string) string {
+	return Catalog.Format(msgs.locale, "rolesRepoImported", map[string]any{"name": name})
+}
+
+// RolesSkillsBadge says "{count, plural, one {# skill} other {# skills}}"
+// in the language the app shows.
+//
+// Badge on a role card showing how many skills are mounted.
+func RolesSkillsBadge(count int) string { return In(i18n.Locale()).RolesSkillsBadge(count) }
+
+// RolesSkillsBadge says "{count, plural, one {# skill} other {# skills}}"
+// in the language of msgs.
+//
+// Badge on a role card showing how many skills are mounted.
+func (msgs Messages) RolesSkillsBadge(count int) string {
+	return Catalog.Format(msgs.locale, "rolesSkillsBadge", map[string]any{"count": count})
+}
+
+// RolesPathsScopedBadge says "Scoped paths"
+// in the language the app shows.
+//
+// Badge on a role card indicating file write paths are restricted.
+func RolesPathsScopedBadge() string { return In(i18n.Locale()).RolesPathsScopedBadge() }
+
+// RolesPathsScopedBadge says "Scoped paths"
+// in the language of msgs.
+//
+// Badge on a role card indicating file write paths are restricted.
+func (msgs Messages) RolesPathsScopedBadge() string {
+	return Catalog.Format(msgs.locale, "rolesPathsScopedBadge", nil)
+}
+
+// RolesEditTabBase says "Basic"
+// in the language the app shows.
+//
+// First tab in the role editor for identity, model, permission, and
+// description.
+func RolesEditTabBase() string { return In(i18n.Locale()).RolesEditTabBase() }
+
+// RolesEditTabBase says "Basic"
+// in the language of msgs.
+//
+// First tab in the role editor for identity, model, permission, and
+// description.
+func (msgs Messages) RolesEditTabBase() string {
+	return Catalog.Format(msgs.locale, "rolesEditTabBase", nil)
+}
+
+// RolesEditTabCaps says "Capabilities"
+// in the language the app shows.
+//
+// Second tab in the role editor for skills, write paths, hosts, and
+// scripts.
+func RolesEditTabCaps() string { return In(i18n.Locale()).RolesEditTabCaps() }
+
+// RolesEditTabCaps says "Capabilities"
+// in the language of msgs.
+//
+// Second tab in the role editor for skills, write paths, hosts, and
+// scripts.
+func (msgs Messages) RolesEditTabCaps() string {
+	return Catalog.Format(msgs.locale, "rolesEditTabCaps", nil)
+}
+
+// RolesAIGenPlaceholder says "Describe the role you want (e.g. Go concurrency reviewer)…"
+// in the language the app shows.
+//
+// Placeholder for the one-sentence AI role generator input.
+func RolesAIGenPlaceholder() string { return In(i18n.Locale()).RolesAIGenPlaceholder() }
+
+// RolesAIGenPlaceholder says "Describe the role you want (e.g. Go concurrency reviewer)…"
+// in the language of msgs.
+//
+// Placeholder for the one-sentence AI role generator input.
+func (msgs Messages) RolesAIGenPlaceholder() string {
+	return Catalog.Format(msgs.locale, "rolesAIGenPlaceholder", nil)
+}
+
+// RolesAIGenAction says "AI Fill"
+// in the language the app shows.
+//
+// Button that asks an installed CLI agent to draft role fields from a
+// sentence.
+func RolesAIGenAction() string { return In(i18n.Locale()).RolesAIGenAction() }
+
+// RolesAIGenAction says "AI Fill"
+// in the language of msgs.
+//
+// Button that asks an installed CLI agent to draft role fields from a
+// sentence.
+func (msgs Messages) RolesAIGenAction() string {
+	return Catalog.Format(msgs.locale, "rolesAIGenAction", nil)
+}
+
+// RolesAIGenRunning says "Generating…"
+// in the language the app shows.
+//
+// Button label while AI role generation is running.
+func RolesAIGenRunning() string { return In(i18n.Locale()).RolesAIGenRunning() }
+
+// RolesAIGenRunning says "Generating…"
+// in the language of msgs.
+//
+// Button label while AI role generation is running.
+func (msgs Messages) RolesAIGenRunning() string {
+	return Catalog.Format(msgs.locale, "rolesAIGenRunning", nil)
+}
+
+// RolesAIGenDone says "Draft filled — review and save."
+// in the language the app shows.
+//
+// Confirmation text shown after AI role generation fills the form.
+func RolesAIGenDone() string { return In(i18n.Locale()).RolesAIGenDone() }
+
+// RolesAIGenDone says "Draft filled — review and save."
+// in the language of msgs.
+//
+// Confirmation text shown after AI role generation fills the form.
+func (msgs Messages) RolesAIGenDone() string {
+	return Catalog.Format(msgs.locale, "rolesAIGenDone", nil)
+}
+
+// RolesSkillsLabel says "Mounted Skills"
+// in the language the app shows.
+//
+// Field label for selecting installed skills to mount on a role.
+func RolesSkillsLabel() string { return In(i18n.Locale()).RolesSkillsLabel() }
+
+// RolesSkillsLabel says "Mounted Skills"
+// in the language of msgs.
+//
+// Field label for selecting installed skills to mount on a role.
+func (msgs Messages) RolesSkillsLabel() string {
+	return Catalog.Format(msgs.locale, "rolesSkillsLabel", nil)
+}
+
+// RolesSkillsSearchPlaceholder says "Filter installed skills…"
+// in the language the app shows.
+//
+// Placeholder for filtering installed skills inside the role editor.
+func RolesSkillsSearchPlaceholder() string { return In(i18n.Locale()).RolesSkillsSearchPlaceholder() }
+
+// RolesSkillsSearchPlaceholder says "Filter installed skills…"
+// in the language of msgs.
+//
+// Placeholder for filtering installed skills inside the role editor.
+func (msgs Messages) RolesSkillsSearchPlaceholder() string {
+	return Catalog.Format(msgs.locale, "rolesSkillsSearchPlaceholder", nil)
+}
+
+// RolesSkillsEmpty says "No installed skills found on this Mac."
+// in the language the app shows.
+//
+// Empty state text when no installed skills are available to mount.
+func RolesSkillsEmpty() string { return In(i18n.Locale()).RolesSkillsEmpty() }
+
+// RolesSkillsEmpty says "No installed skills found on this Mac."
+// in the language of msgs.
+//
+// Empty state text when no installed skills are available to mount.
+func (msgs Messages) RolesSkillsEmpty() string {
+	return Catalog.Format(msgs.locale, "rolesSkillsEmpty", nil)
+}
+
+// RolesSkillsSelectedCount says "{count, plural, =0 {None mounted} one {# mounted} other {# mounted}}"
+// in the language the app shows.
+//
+// Summary count of skills mounted on the role.
+func RolesSkillsSelectedCount(count int) string {
+	return In(i18n.Locale()).RolesSkillsSelectedCount(count)
+}
+
+// RolesSkillsSelectedCount says "{count, plural, =0 {None mounted} one {# mounted} other {# mounted}}"
+// in the language of msgs.
+//
+// Summary count of skills mounted on the role.
+func (msgs Messages) RolesSkillsSelectedCount(count int) string {
+	return Catalog.Format(msgs.locale, "rolesSkillsSelectedCount", map[string]any{"count": count})
+}
+
+// RolesWritePathsLabel says "Allowed Write Paths"
+// in the language the app shows.
+//
+// Field label for configuring allowed file write path globs for a role.
+func RolesWritePathsLabel() string { return In(i18n.Locale()).RolesWritePathsLabel() }
+
+// RolesWritePathsLabel says "Allowed Write Paths"
+// in the language of msgs.
+//
+// Field label for configuring allowed file write path globs for a role.
+func (msgs Messages) RolesWritePathsLabel() string {
+	return Catalog.Format(msgs.locale, "rolesWritePathsLabel", nil)
+}
+
+// RolesWritePathsPlaceholder says "e.g. internal/app/** or docs/**"
+// in the language the app shows.
+//
+// Placeholder for adding an allowed write path pattern.
+func RolesWritePathsPlaceholder() string { return In(i18n.Locale()).RolesWritePathsPlaceholder() }
+
+// RolesWritePathsPlaceholder says "e.g. internal/app/** or docs/**"
+// in the language of msgs.
+//
+// Placeholder for adding an allowed write path pattern.
+func (msgs Messages) RolesWritePathsPlaceholder() string {
+	return Catalog.Format(msgs.locale, "rolesWritePathsPlaceholder", nil)
+}
+
+// RolesWritePathsReadOnlyHint says "Read-only roles cannot modify any files."
+// in the language the app shows.
+//
+// Hint shown in place of write path controls when role permission is
+// read-only.
+func RolesWritePathsReadOnlyHint() string { return In(i18n.Locale()).RolesWritePathsReadOnlyHint() }
+
+// RolesWritePathsReadOnlyHint says "Read-only roles cannot modify any files."
+// in the language of msgs.
+//
+// Hint shown in place of write path controls when role permission is
+// read-only.
+func (msgs Messages) RolesWritePathsReadOnlyHint() string {
+	return Catalog.Format(msgs.locale, "rolesWritePathsReadOnlyHint", nil)
+}
+
+// RolesWritePathsEmptyHint says "Leave empty to allow editing any file in the workspace."
+// in the language the app shows.
+//
+// Hint shown when no write path restrictions are configured.
+func RolesWritePathsEmptyHint() string { return In(i18n.Locale()).RolesWritePathsEmptyHint() }
+
+// RolesWritePathsEmptyHint says "Leave empty to allow editing any file in the workspace."
+// in the language of msgs.
+//
+// Hint shown when no write path restrictions are configured.
+func (msgs Messages) RolesWritePathsEmptyHint() string {
+	return Catalog.Format(msgs.locale, "rolesWritePathsEmptyHint", nil)
+}
+
+// RolesReadOnlyHostsLabel says "Read-Only Allowed Hosts"
+// in the language the app shows.
+//
+// Field label for read-only HTTP hosts allowed for this role.
+func RolesReadOnlyHostsLabel() string { return In(i18n.Locale()).RolesReadOnlyHostsLabel() }
+
+// RolesReadOnlyHostsLabel says "Read-Only Allowed Hosts"
+// in the language of msgs.
+//
+// Field label for read-only HTTP hosts allowed for this role.
+func (msgs Messages) RolesReadOnlyHostsLabel() string {
+	return Catalog.Format(msgs.locale, "rolesReadOnlyHostsLabel", nil)
+}
+
+// RolesReadOnlyHostsPlaceholder says "e.g. sentry.example.com"
+// in the language the app shows.
+//
+// Placeholder for adding an allowed read-only host.
+func RolesReadOnlyHostsPlaceholder() string { return In(i18n.Locale()).RolesReadOnlyHostsPlaceholder() }
+
+// RolesReadOnlyHostsPlaceholder says "e.g. sentry.example.com"
+// in the language of msgs.
+//
+// Placeholder for adding an allowed read-only host.
+func (msgs Messages) RolesReadOnlyHostsPlaceholder() string {
+	return Catalog.Format(msgs.locale, "rolesReadOnlyHostsPlaceholder", nil)
+}
+
+// RolesTrustedScriptsLabel says "Trusted Scripts"
+// in the language the app shows.
+//
+// Field label for trusted read-only script paths allowed for this role.
+func RolesTrustedScriptsLabel() string { return In(i18n.Locale()).RolesTrustedScriptsLabel() }
+
+// RolesTrustedScriptsLabel says "Trusted Scripts"
+// in the language of msgs.
+//
+// Field label for trusted read-only script paths allowed for this role.
+func (msgs Messages) RolesTrustedScriptsLabel() string {
+	return Catalog.Format(msgs.locale, "rolesTrustedScriptsLabel", nil)
+}
+
+// RolesTrustedScriptsPlaceholder says "e.g. /usr/local/bin/diag.sh"
+// in the language the app shows.
+//
+// Placeholder for adding a trusted script path.
+func RolesTrustedScriptsPlaceholder() string {
+	return In(i18n.Locale()).RolesTrustedScriptsPlaceholder()
+}
+
+// RolesTrustedScriptsPlaceholder says "e.g. /usr/local/bin/diag.sh"
+// in the language of msgs.
+//
+// Placeholder for adding a trusted script path.
+func (msgs Messages) RolesTrustedScriptsPlaceholder() string {
+	return Catalog.Format(msgs.locale, "rolesTrustedScriptsPlaceholder", nil)
+}
+
+// RolesChipAdd says "Add"
+// in the language the app shows.
+//
+// Button to append an item to a role capability list (write paths, hosts,
+// scripts).
+func RolesChipAdd() string { return In(i18n.Locale()).RolesChipAdd() }
+
+// RolesChipAdd says "Add"
+// in the language of msgs.
+//
+// Button to append an item to a role capability list (write paths, hosts,
+// scripts).
+func (msgs Messages) RolesChipAdd() string {
+	return Catalog.Format(msgs.locale, "rolesChipAdd", nil)
+}
+
+// RolesChipRemove says "Remove"
+// in the language the app shows.
+//
+// Tooltip/label for removing a chip from a role capability list.
+func RolesChipRemove() string { return In(i18n.Locale()).RolesChipRemove() }
+
+// RolesChipRemove says "Remove"
+// in the language of msgs.
+//
+// Tooltip/label for removing a chip from a role capability list.
+func (msgs Messages) RolesChipRemove() string {
+	return Catalog.Format(msgs.locale, "rolesChipRemove", nil)
 }
 
 // GroupChatTitle says "Group Chats"

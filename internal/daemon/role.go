@@ -42,6 +42,8 @@ type roleSaveParams struct {
 	DefaultWorkspaceID string   `json:"defaultWorkspaceId,omitempty"`
 	ReadOnlyHosts      []string `json:"readOnlyHosts,omitempty"`
 	TrustedScripts     []string `json:"trustedScripts,omitempty"`
+	Skills             []string `json:"skills,omitempty"`
+	WritePaths         []string `json:"writePaths,omitempty"`
 }
 
 func (d *Daemon) roleList(_ context.Context, _ json.RawMessage) (any, error) {
@@ -133,6 +135,24 @@ func (d *Daemon) normalizeRoleParams(p roleSaveParams) (store.Role, error) {
 	if err := lark.ValidateBotPolicy(hosts, scripts); err != nil {
 		return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
 	}
+	skillsList := cleanStringSlice(p.Skills)
+	if len(skillsList) > maxRoleSkills {
+		return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "role has too many skills")
+	}
+	for _, sk := range skillsList {
+		if len(sk) > maxRoleSkillBytes || strings.ContainsAny(sk, "\r\n") {
+			return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "invalid role skill %q", sk)
+		}
+	}
+	writePaths := cleanStringSlice(p.WritePaths)
+	if len(writePaths) > maxRoleWritePaths {
+		return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "role has too many write paths")
+	}
+	for _, wp := range writePaths {
+		if len(wp) > maxRoleWritePathLen || strings.ContainsAny(wp, "\r\n") {
+			return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "invalid role write path %q", wp)
+		}
+	}
 
 	model := strings.TrimSpace(p.Model)
 	effort := strings.ToLower(strings.TrimSpace(p.Effort))
@@ -167,6 +187,8 @@ func (d *Daemon) normalizeRoleParams(p roleSaveParams) (store.Role, error) {
 		DefaultWorkspaceID: wsID,
 		ReadOnlyHosts:      hosts,
 		TrustedScripts:     scripts,
+		Skills:             skillsList,
+		WritePaths:         writePaths,
 	}, nil
 }
 

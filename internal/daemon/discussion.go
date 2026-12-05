@@ -273,7 +273,13 @@ func (d *Daemon) startRound(m store.Member, x store.Execution) {
 	}
 	t := store.Task{ID: taskID, Title: agent.Truncate(disc.Title+" · "+m.Name, 60), Spec: "", WorkspaceID: w.ID, Agent: m.Agent, Model: m.Model, Effort: m.Effort,
 		Status: store.TaskRunning, DiscussionID: disc.Key, CreatedAt: time.Now()}
-	t.Spec = discWorkerPrompt(disc, m, t, cx, w)
+	var rolePtr *store.Role
+	if m.RoleID != "" {
+		if r, rerr := d.store.Role(m.RoleID); rerr == nil {
+			rolePtr = &r
+		}
+	}
+	t.Spec = discWorkerPrompt(disc, m, t, cx, w, rolePtr)
 	// 拉起终端和登记任务在同一段交接读锁里：交接取终端快照时，要么还没拉起，要么任务已经登记好，
 	// 不会把一个没登记的终端交出去。读锁不可重入，里面用不加锁的拉起
 	d.handoff.startMu.RLock()
@@ -378,11 +384,17 @@ func (d *Daemon) releaseHold(m store.Member, x store.Execution) {
 }
 
 // discWorkerPrompt 是专用 worker 的启动提示：只带身份、轮次和领取指令，请求正文统一经 discussion read 领取。
-func discWorkerPrompt(disc store.Discussion, m store.Member, t store.Task, x store.Execution, w store.Workspace) string {
+func discWorkerPrompt(disc store.Discussion, m store.Member, t store.Task, x store.Execution, w store.Workspace, role *store.Role) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "You are %q, a member of the Posse discussion %q (%s). Task ID: %s.\n", m.Name, disc.Title, disc.Key, t.ID)
 	if m.Role != "" {
 		fmt.Fprintf(&b, "Your role in this discussion: %s\n", m.Role)
+	}
+	if role != nil {
+		if capNote := roleCapabilityNote(*role); capNote != "" {
+			b.WriteString(capNote)
+			b.WriteByte('\n')
+		}
 	}
 	if m.Permission == store.RolePermReadOnly {
 		b.WriteString("STRICT READ-ONLY MODE: You must not modify, create, or delete repository files or run mutating commands. Inspect, review, and research only; you may write your report files under $POSSE_NOTES/discussions/" + m.ID + "/.\n")

@@ -767,7 +767,11 @@ func (d *Daemon) terminalCreate(ctx context.Context, raw json.RawMessage) (any, 
 			ag = agent.NormalizeName(role.Agent)
 		}
 		if ag == "" {
-			for _, cand := range d.enabledAgents() {
+			cands := d.enabledAgents()
+			if cands == nil {
+				cands = agent.WithoutDisabled(d.cfg.Home, agent.Known)
+			}
+			for _, cand := range cands {
 				if agent.CanJoinDiscussion(cand) {
 					ag = cand
 					break

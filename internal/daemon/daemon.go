@@ -477,8 +477,9 @@ type Daemon struct {
 	desktop    desktopControl
 	writes     writecoord.Coordinator
 
-	avatarMu sync.Mutex // 头像落盘、改引用和回收不交错（profile.go）
-	chatMu   sync.Mutex // 同时到达的聊天创建只登记一次项目。
+	avatarMu      sync.Mutex
+	roleGenRunner func(ctx context.Context, agentName, prompt string) (string, error) // 仅供单测注入，避免联网调外部 CLI // 头像落盘、改引用和回收不交错（profile.go）
+	chatMu        sync.Mutex                                                          // 同时到达的聊天创建只登记一次项目。
 
 	mu      sync.Mutex
 	terms   map[string]*session
@@ -1090,6 +1091,8 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("role.delete", d.roleDelete)
 	srv.Handle("role.reorder", d.roleReorder)
 	srv.Handle("role.presets", d.rolePresets)
+	srv.Handle("role.discover", d.roleDiscover)
+	srv.Handle("role.generate", d.roleGenerate)
 	srv.Handle("profile.get", d.profileGet)
 	srv.Handle("profile.set", d.profileSet)
 	srv.HandleStream("terminal.attach", d.terminalAttach)
