@@ -599,7 +599,7 @@ func (a *app) themeEditorDialog(c *ui.Context) {
 		zh := isChineseLocale(c)
 		ui.Column(c).Width(themeEditorModalWidth()).MaxWidthPercent(100).Shrink(1).MinHeight(0).Gap(8).Children(func() {
 			// 1. 顶栏（固定不随滚动区卷走）：调色板徽标 + 标题输入框（带随机骰子）+ 浅/深色切换胶囊
-			ui.Row(c).Gap(12).AlignItems(ui.Center).Shrink(0).Children(func() {
+			ui.Row(c).Gap(12).AlignItems(ui.Center).Padding(0, 0, 4, 0).Shrink(0).Children(func() {
 				themeEditorBadge(c)
 				nameBg := p.card
 				if t.Dark {
@@ -637,8 +637,6 @@ func (a *app) themeEditorDialog(c *ui.Context) {
 					owner.themeEditorSetDark(m, !te.dark)
 				}
 			})
-
-			hline(c)
 
 			// 中间主体放入可滚动容器，确保最小窗口高度或大字号下底栏主操作按钮始终可见可点。
 			ui.Scroll(c.Key("te-scroll")).Shrink(1).MinHeight(0).Children(func() {
@@ -698,10 +696,8 @@ func (a *app) themeEditorDialog(c *ui.Context) {
 				})
 			})
 
-			hline(c)
-
 			// 6. 底栏（固定）：左 还原（+ 编辑态柔红删除胶囊），右 取消 + 保存并应用全圆角胶囊
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(4, 0, 0, 0).Shrink(0).Children(func() {
 				dirty := te.isDirty()
 				if pressable(pillGhostButton(c.Key("te-revert"), m.ThemeEditorRevert(), !dirty || te.saving)).Clicked() {
 					owner.themeEditorRevert()
