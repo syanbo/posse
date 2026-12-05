@@ -153,25 +153,20 @@ func (a *app) stepTab(w *workspace, dir int) {
 	}
 }
 
-// tabStop 是标签栏里的一个标签：终端、打开的文件或群聊。
+// tabStop 是标签栏里的一个标签：终端或打开的文件。
 type tabStop struct {
 	term string
 	doc  *fileDoc
-	disc string
 }
 
 func (t tabStop) key() string {
-	switch {
-	case t.doc != nil:
+	if t.doc != nil {
 		return docKey(t.doc)
-	case t.disc != "":
-		return discTabKey(t.disc)
-	default:
-		return t.term
 	}
+	return t.term
 }
 
-// tabOrder 是工作区的标签按侧栏的顺序：不在侧栏里的终端、文件和群聊按标签栏的先后，再是侧栏里的会话按侧栏的先后
+// tabOrder 是工作区的标签按侧栏的顺序：不在侧栏里的终端和文件按标签栏的先后，再是侧栏里的会话按侧栏的先后
 // （worker 跟在派发它的会话后面，和 sessionRows 一样）。
 func (a *app) tabOrder(w *workspace) []tabStop {
 	var tabs []tabStop
@@ -186,9 +181,6 @@ func (a *app) tabOrder(w *workspace) []tabStop {
 		for _, d := range v.docs {
 			tabs = append(tabs, tabStop{doc: d})
 		}
-	}
-	for _, rk := range a.openDiscTabs[w.ID] {
-		tabs = append(tabs, tabStop{disc: rk})
 	}
 	top, children := a.sessionTree(sessions)
 	// 和 sessionRows 一样多留一层余量，防止数据成环时无限递归

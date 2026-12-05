@@ -518,11 +518,6 @@ func (a *app) carryDocs(w *workspace, old, v *filesView) {
 				d.returnKey = n
 			}
 		}
-		for rk, ret := range a.discReturn[w.ID] {
-			if n, ok := rename[ret]; ok {
-				a.discReturn[w.ID][rk] = n
-			}
-		}
 	}
 	if len(dropped) > 0 {
 		dropMap := make(map[string]string, len(dropped))
@@ -585,7 +580,7 @@ func (a *app) showFiles(w *workspace) *filesView {
 	return v
 }
 
-// leaveFiles 从文件标签切回之前的会话（终端或群聊）；没有打开的会话时留在文件标签。
+// leaveFiles 从文件标签切回之前的终端；没有打开的终端时留在文件标签。
 func (a *app) leaveFiles(w *workspace) {
 	if w == nil {
 		return
@@ -597,9 +592,6 @@ func (a *app) leaveFiles(w *workspace) {
 	}
 	open := a.openTerminals(w)
 	if len(open) == 0 {
-		if len(a.openDiscTabs[w.ID]) > 0 {
-			a.selectKey(w, discTabKey(a.openDiscTabs[w.ID][0]), true)
-		}
 		return
 	}
 	if f := a.splitFocusTerm(w); f != "" {
@@ -1282,49 +1274,21 @@ func (a *app) clearParkedPreviewForKey(w *workspace, key string) {
 }
 
 func (a *app) tabReturnKey(w *workspace, key string) string {
-	if w == nil || key == "" {
+	if w == nil || key == "" || !isDocKey(key) {
 		return ""
 	}
-	switch {
-	case isDocKey(key):
-		if d := a.docByKey(w, key); d != nil {
-			return d.returnKey
-		}
-	case isDiscKey(key):
-		if m := a.discReturn[w.ID]; m != nil {
-			return m[discRoomKey(key)]
-		}
+	if d := a.docByKey(w, key); d != nil {
+		return d.returnKey
 	}
 	return ""
 }
 
 func (a *app) setTabReturnKey(w *workspace, key, target string) {
-	if w == nil || key == "" {
+	if w == nil || key == "" || !isDocKey(key) {
 		return
 	}
-	switch {
-	case isDocKey(key):
-		if d := a.docByKey(w, key); d != nil {
-			d.returnKey = target
-		}
-	case isDiscKey(key):
-		rk := discRoomKey(key)
-		if target == "" {
-			if m := a.discReturn[w.ID]; m != nil {
-				delete(m, rk)
-				if len(m) == 0 {
-					delete(a.discReturn, w.ID)
-				}
-			}
-			return
-		}
-		if a.discReturn == nil {
-			a.discReturn = map[string]map[string]string{}
-		}
-		if a.discReturn[w.ID] == nil {
-			a.discReturn[w.ID] = map[string]string{}
-		}
-		a.discReturn[w.ID][rk] = target
+	if d := a.docByKey(w, key); d != nil {
+		d.returnKey = target
 	}
 }
 
@@ -1345,7 +1309,7 @@ func (a *app) tabReturnCycle(w *workspace, fromKey, targetKey string) bool {
 	return false
 }
 
-// rewireTabReturn 在关闭或原地替换 deadKey 时，把指向它的其它文档/群聊标签的返回目标接续到 fallback，避免断链。
+// rewireTabReturn 在关闭或原地替换 deadKey 时，把指向它的其它文档标签的返回目标接续到 fallback，避免断链。
 func (a *app) rewireTabReturn(w *workspace, deadKey, fallback string) {
 	if w == nil || deadKey == "" {
 		return
@@ -1363,34 +1327,18 @@ func (a *app) rewireTabReturn(w *workspace, deadKey, fallback string) {
 			}
 		}
 	}
-	if m := a.discReturn[w.ID]; m != nil {
-		for rk, ret := range m {
-			if ret != deadKey {
-				continue
-			}
-			self := discTabKey(rk)
-			if fallback == "" || fallback == self || a.tabReturnCycle(w, self, fallback) {
-				delete(m, rk)
-			} else {
-				m[rk] = fallback
-			}
-		}
-		if len(m) == 0 {
-			delete(a.discReturn, w.ID)
-		}
-	}
 }
 
-// rememberTabReturn 记录切入文档或群聊标签 targetKey 前所在的标签键 prev；同分栏（或单独成格/未分栏）时更新。
+// rememberTabReturn 记录切入文档标签 targetKey 前所在的标签键 prev；同分栏（或单独成格/未分栏）时更新。
 // 若 prev 的返回链已指向 targetKey（例如父子标签间手动来回切），先把 targetKey 从原链摘出并接续其旧来源，再指向 prev。
 func (a *app) rememberTabReturn(w *workspace, targetKey, prev string) {
 	if w == nil || targetKey == "" || prev == "" || prev == targetKey {
 		return
 	}
-	if !isDocKey(targetKey) && !isDiscKey(targetKey) {
+	if !isDocKey(targetKey) {
 		return
 	}
-	if isDocKey(targetKey) && a.docByKey(w, targetKey) == nil {
+	if a.docByKey(w, targetKey) == nil {
 		return
 	}
 	// 按目标工作区自身的分栏布局判断，避免后台工作区复用标签时误读前台工作区的 splitShown/cols。
@@ -1910,16 +1858,6 @@ func (a *app) pruneFiles() {
 		}
 		if pruned {
 			a.saveState()
-		}
-	}
-	for id := range a.openDiscTabs {
-		if id != chatVirtualID && a.workspace(id) == nil {
-			delete(a.openDiscTabs, id)
-		}
-	}
-	for id := range a.discReturn {
-		if id != chatVirtualID && a.workspace(id) == nil {
-			delete(a.discReturn, id)
 		}
 	}
 }

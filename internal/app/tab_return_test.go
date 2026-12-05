@@ -326,70 +326,6 @@ func TestGroupChatTabCloseReturnsToSourceSingleAndSplit(t *testing.T) {
 	if a.selected != w.ID || a.activeTerm[w.ID] != "t1" || !a.focusTerm {
 		t.Fatalf("closing group chat view should return to w1/t1: selected=%q active=%q focusTerm=%v", a.selected, a.activeTerm[w.ID], a.focusTerm)
 	}
-
-	// 2. 遗留工作区群聊 Tab 退回链仍兼容：t1 -> 群聊 room1 -> 文件 note.md；先关后台 room1，再关 note.md 仍回到 t1。
-	note := filepath.Join(root, "note.md")
-	_ = os.WriteFile(note, []byte("# note"), 0o644)
-	a.openDiscTabs = map[string][]string{w.ID: {room1}}
-	a.activeTerm[w.ID] = discTabKey(room1)
-	a.rememberTabReturn(w, discTabKey(room1), "t1")
-	a.openFile(w, note, 0, [2]int{})
-	dNote := a.files[w.ID].cur
-	if dNote.returnKey != discTabKey(room1) {
-		t.Fatalf("note.returnKey = %q, want %q", dNote.returnKey, discTabKey(room1))
-	}
-	a.closeDiscTab(w, room1)
-	if !a.filesActive(w) || a.files[w.ID].cur != dNote || dNote.returnKey != "t1" {
-		t.Fatalf("closing background disc tab should rewire note to t1: active=%q cur=%v ret=%q", a.activeTerm[w.ID], a.files[w.ID].cur, dNote.returnKey)
-	}
-	a.focusTerm = false
-	a.closeTab(appL())
-	if a.activeTerm[w.ID] != "t1" || !a.focusTerm {
-		t.Fatalf("closing note after background disc closed: active=%q focusTerm=%v, want t1/true", a.activeTerm[w.ID], a.focusTerm)
-	}
-
-	// 3. 遗留分栏群聊格关闭仍可回到原格。
-	a2, w2 := columnsApp()
-	a2.disc.list = []discSummary{{Key: room1, WorkspaceID: w2.ID, Title: "讨论 1"}}
-	a2.state.Panes = map[string]layoutState{
-		"w1": twoCols([]string{"t1", "t2"}, []string{"t3"}, 0),
-	}
-	a2.activeTerm["w1"] = "t1"
-	frame(a2, w2)
-	a2.openDiscTabs = map[string][]string{w2.ID: {room1}}
-	a2.activeTerm[w2.ID] = discTabKey(room1)
-	a2.rememberTabReturn(w2, discTabKey(room1), "t1")
-	frame(a2, w2)
-	a2.moveTab(w2, discTabKey(room1), 1, sideRight)
-	frame(a2, w2)
-	if a2.pane != 2 {
-		t.Fatalf("expected standalone disc pane 2, got %d", a2.pane)
-	}
-	a2.focusTerm = false
-	a2.closeTab(appL())
-	frame(a2, w2)
-	if a2.pane != 0 || a2.activeTerm["w1"] != "t1" || !a2.focusTerm {
-		t.Fatalf("closing standalone disc pane should return to pane 0 t1: pane=%d active=%q focusTerm=%v", a2.pane, a2.activeTerm["w1"], a2.focusTerm)
-	}
-
-	// 4. 虚拟聊天工作区迁入真实草稿工作区时，同步迁移 discReturn。
-	chatDir := t.TempDir()
-	a3 := &app{
-		selected:     chatVirtualID,
-		chatDir:      chatDir,
-		workspaces:   []workspace{{ID: "chat1", Kind: "main", Path: chatDir}},
-		activeTerm:   map[string]string{chatVirtualID: discTabKey(room1)},
-		openDiscTabs: map[string][]string{chatVirtualID: {room1}},
-		discReturn:   map[string]map[string]string{chatVirtualID: {room1: "t_prev"}},
-	}
-	a3.indexWorkspaces()
-	a3.migrateVirtualDiscTabs()
-	if got := a3.discReturn["chat1"][room1]; got != "t_prev" {
-		t.Fatalf("migrateVirtualDiscTabs lost discReturn: got %q, want t_prev", got)
-	}
-	if _, ok := a3.discReturn[chatVirtualID]; ok {
-		t.Fatal("migrateVirtualDiscTabs did not clean chatVirtualID discReturn")
-	}
 }
 
 func TestHTMLPreviewBlurGuard(t *testing.T) {
@@ -627,47 +563,8 @@ func TestParkedPreviewCrossPaneWithEmptyPreviewAndOpenDisc(t *testing.T) {
 	}
 }
 
-func TestMixedDocAndDiscReturnChainFlipAndBoardVirtualDisc(t *testing.T) {
-	a, w, root := webReturnTestApp(t)
-	htmlPath := filepath.Join(root, "doc.html")
-	goPath := filepath.Join(root, "note.go")
-	_ = os.WriteFile(htmlPath, []byte("<h1>doc</h1>"), 0o644)
-	_ = os.WriteFile(goPath, []byte("package note"), 0o644)
-	room1 := "local/r_mix"
-	a.disc.list = []discSummary{{Key: room1, WorkspaceID: w.ID, Title: "混合链"}}
-
-	// 1. 四级链（显式构造遗留工作区群聊标签）：t1 -> 群聊 room1 -> 本地 HTML -> note.go；手动切回 room1 触发去环倒切，然后连按 ⌘W 全部关闭回到 t1。
-	a.selectKey(w, "t1", true)
-	a.openDiscTabs = map[string][]string{w.ID: {room1}}
-	a.selectKey(w, discTabKey(room1), true)
-	a.rememberTabReturn(w, discTabKey(room1), "t1")
-	a.openFile(w, htmlPath, 0, [2]int{})
-	dHTML := a.files[w.ID].cur
-	a.openFile(w, goPath, 0, [2]int{})
-	dGo := a.files[w.ID].cur
-
-	prev := a.currentKey(w)
-	a.selectKey(w, discTabKey(room1), true)
-	a.rememberTabReturn(w, discTabKey(room1), prev)
-	// 倒切后应不构成环：room1 -> note.go -> html -> t1。
-	if a.tabReturnKey(w, discTabKey(room1)) != docKey(dGo) || dGo.returnKey != docKey(dHTML) || dHTML.returnKey != "t1" {
-		t.Fatalf("mixed flip chain wrong: disc=%q go=%q html=%q", a.tabReturnKey(w, discTabKey(room1)), dGo.returnKey, dHTML.returnKey)
-	}
-	a.closeTab(appL())
-	if !a.filesActive(w) || a.files[w.ID].cur != dGo {
-		t.Fatalf("step 1 close disc should go to note.go: active=%q cur=%v", a.activeTerm[w.ID], a.files[w.ID].cur)
-	}
-	a.closeTab(appL())
-	if !a.filesActive(w) || a.files[w.ID].cur != dHTML {
-		t.Fatalf("step 2 close note.go should go to doc.html: active=%q cur=%v", a.activeTerm[w.ID], a.files[w.ID].cur)
-	}
-	a.focusTerm = false
-	a.closeTab(appL())
-	if a.activeTerm[w.ID] != "t1" || !a.focusTerm {
-		t.Fatalf("step 3 close doc.html should return to t1: active=%q focusTerm=%v", a.activeTerm[w.ID], a.focusTerm)
-	}
-
-	// 2. 从非工作区看板（skillsBoardID）打开群聊进入独立单顶栏视图，⌘W 返回保存的最近工作区。
+func TestBoardToStandaloneDiscReturn(t *testing.T) {
+	// 从非工作区看板（skillsBoardID）打开群聊进入独立单顶栏视图，⌘W 返回保存的最近工作区。
 	roomB := "local/v2"
 	a2 := &app{
 		selected:   skillsBoardID,
@@ -686,7 +583,7 @@ func TestMixedDocAndDiscReturnChainFlipAndBoardVirtualDisc(t *testing.T) {
 	}
 }
 
-func TestCarryDocsRewiresDroppedVirtualGitDocsAndPruneDiscOrphans(t *testing.T) {
+func TestCarryDocsRewiresDroppedVirtualGitDocsAndCloseDiscRoom(t *testing.T) {
 	a, w, oldRoot := webReturnTestApp(t)
 	newRoot := t.TempDir()
 	mainOld := filepath.Join(oldRoot, "main.go")
@@ -707,33 +604,14 @@ func TestCarryDocsRewiresDroppedVirtualGitDocsAndPruneDiscOrphans(t *testing.T) 
 		t.Fatalf("closing main.go after carryDocs: active=%q focusTerm=%v, want t2/true", a.activeTerm[w.ID], a.focusTerm)
 	}
 
-	// 2. pruneFiles 清理已移除工作区的 openDiscTabs 与 discReturn，但保留 chatVirtualID。
-	a.openDiscTabs = map[string][]string{
-		"gone_ws":     {"r_gone"},
-		w.ID:          {"r_live"},
-		chatVirtualID: {"r_virtual"},
+	// 2. closeDiscTabsForRoom 关闭独立群聊视图并返回原工作区。
+	a.openDiscTab("r_live")
+	if a.selected != discTabKey("r_live") {
+		t.Fatalf("openDiscTab failed: selected=%q", a.selected)
 	}
-	a.discReturn = map[string]map[string]string{
-		"gone_ws":     {"r_gone": "t_gone"},
-		w.ID:          {"r_live": "t2"},
-		chatVirtualID: {"r_virtual": "disc:r0"},
-	}
-	a.pruneFiles()
-	if _, ok := a.openDiscTabs["gone_ws"]; ok {
-		t.Fatal("pruneFiles did not remove gone_ws from openDiscTabs")
-	}
-	if _, ok := a.discReturn["gone_ws"]; ok {
-		t.Fatal("pruneFiles did not remove gone_ws from discReturn")
-	}
-	if len(a.openDiscTabs[chatVirtualID]) != 1 || a.discReturn[chatVirtualID]["r_virtual"] != "disc:r0" {
-		t.Fatal("pruneFiles should keep chatVirtualID disc state")
-	}
-
-	// 3. closeDiscTabsForRoom 关闭所有工作区里对应 roomKey 的群聊标签并回收返回链。
-	a.activeTerm[w.ID] = discTabKey("r_live")
 	a.closeDiscTabsForRoom("r_live")
-	if len(a.openDiscTabs[w.ID]) != 0 || a.discReturn[w.ID]["r_live"] != "" || a.activeTerm[w.ID] != "t2" {
-		t.Fatalf("closeDiscTabsForRoom failed: tabs=%v ret=%v active=%q", a.openDiscTabs[w.ID], a.discReturn[w.ID], a.activeTerm[w.ID])
+	if a.selected != w.ID {
+		t.Fatalf("closeDiscTabsForRoom selected=%q, want %q", a.selected, w.ID)
 	}
 }
 

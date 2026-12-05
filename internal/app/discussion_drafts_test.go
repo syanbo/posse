@@ -161,7 +161,7 @@ func TestDiscussionDraftClosedPageDoesNotMarkRead(t *testing.T) {
 			return nil, errors.New("offline test")
 		},
 	})
-	a := &app{c: c, selected: discBoardID}
+	a := &app{c: c, selected: discTabKey("a")}
 	switchDraft(a, "a")
 	a.disc.text = "message"
 	a.state.DiscRead = map[string]int64{"a": 3}
@@ -225,12 +225,12 @@ func TestDiscussionDraftRetryIdentity(t *testing.T) {
 func TestDiscussionDraftModuleSwitch(t *testing.T) {
 	a := previewApp(t)
 	switchDraft(a, "a")
-	a.selected = discBoardID
+	a.selected = discTabKey("a")
 	a.disc.text, a.disc.answerQ = "unfinished answer", "q1"
 	request := a.disc.beginSend("q1", "unfinished answer", true)
 	a.closeBoard()
-	if a.selected == discBoardID {
-		t.Fatal("discussion module did not close")
+	if a.selected == discTabKey("a") {
+		t.Fatal("discussion page did not close")
 	}
 	a.refreshQueued.Store(true)
 	a.openDiscussion("a")

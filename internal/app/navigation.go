@@ -45,14 +45,14 @@ func (a *app) navigationOrder() []string {
 func (a *app) workspaceModule() bool { return !isBoard(a.selected) }
 func (a *app) hasContextSidebar() bool {
 	switch a.selected {
-	case discBoardID, taskBoardID, historyBoardID, skillsBoardID:
+	case taskBoardID, historyBoardID, skillsBoardID:
 		return true
 	}
 	return !isBoard(a.selected)
 }
 
 func localModule(id string) bool {
-	return id == discBoardID || id == rolesBoardID || id == skillsBoardID || id == mobileBoardID
+	return id == rolesBoardID || id == skillsBoardID || id == mobileBoardID
 }
 
 func (a *app) moduleOwner(id string) *app {
@@ -549,22 +549,5 @@ func (a *app) moduleHeader(c *ui.Context, title string, actions func()) ui.Eleme
 		a.hostHeaderBadge(c)
 		ui.Spacer(c)
 		actions()
-	})
-}
-
-func (a *app) discussionSidebar(c *ui.Context) {
-	m := L(c)
-	a.moduleHeader(c, a.moduleLabel(c, discBoardID, m.DiscTitle()), func() {
-		if iconButton(c, iconPlus, m.DiscNewEllipsis()).Disabled(len(a.projects) == 0).Clicked() && len(a.projects) > 0 {
-			a.openNewDiscussion()
-		}
-	})
-	ui.Row(c).Padding(0, 16, 8, 16).Children(func() {
-		if textButton(c.Key("disc-join"), m.CollabJoinEllipsis()).Clicked() {
-			a.openJoin()
-		}
-	})
-	ui.Scroll(c).Grow(1).MinHeight(0).Label(m.DiscList()).Children(func() {
-		ui.Column(c).Gap(4).Children(func() { a.discListView(c) })
 	})
 }

@@ -226,7 +226,7 @@ func loadUIState(home string) uiState {
 	if s.LastWorkspace == chatVirtualID {
 		s.LastWorkspace = ""
 	}
-	if s.Selected == discBoardID || s.Selected == "chat" || s.Selected == chatVirtualID || s.Selected == previewBoardID || isDiscKey(s.Selected) {
+	if s.Selected == "discussions" || s.Selected == "chat" || s.Selected == chatVirtualID || s.Selected == previewBoardID || isDiscKey(s.Selected) {
 		s.Selected = s.LastWorkspace
 	}
 	if s.FilesPanelHistory {

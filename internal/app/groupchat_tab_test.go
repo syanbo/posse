@@ -69,9 +69,6 @@ func TestGroupChatSidebarPlacementAndTabLifecycle(t *testing.T) {
 	if got := a.activeDiscKey(); got != "fp/d_1" {
 		t.Fatalf("activeDiscKey = %q, want fp/d_1", got)
 	}
-	if len(a.openDiscTabs) != 0 {
-		t.Fatalf("openDiscTabs = %v, want empty (group chat must not mix into workspace tabs)", a.openDiscTabs)
-	}
 	// 主区只有群聊自己的单层顶栏：不再出现工作区标签栏的新建终端按钮，顶栏右侧也不再显示易产生歧义的 × 关闭按钮
 	if _, ok := tt.Find("新建终端"); ok {
 		t.Fatal("workspace tab bar unexpectedly shown above standalone group chat")

@@ -7,7 +7,7 @@ var globalTiles = []string{taskBoardID, historyBoardID, rolesBoardID, skillsBoar
 // 旧磁贴只拆一次：全局入口留在导航顺序里（已移入工作区侧栏的 discussions/chat 自动清理），工作区 id 仍记在 pinnedWorkspaces，界面不再显示。
 func migrateNavigation(s *uiState) {
 	for _, id := range s.TopTiles {
-		if id == "" || id == discBoardID || id == "chat" {
+		if id == "" || id == "discussions" || id == "chat" {
 			continue
 		}
 		dst := &s.PinnedWorkspaces
@@ -20,7 +20,7 @@ func migrateNavigation(s *uiState) {
 	}
 	s.TopTiles = nil
 	s.NavigationOrder = slices.DeleteFunc(s.NavigationOrder, func(id string) bool {
-		return id == discBoardID || id == "chat"
+		return id == "discussions" || id == "chat"
 	})
 }
 

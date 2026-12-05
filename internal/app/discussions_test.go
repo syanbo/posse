@@ -139,7 +139,6 @@ func TestDiscussionTitleBar(t *testing.T) {
 	title := "[Feishu] 登录流程排查 · https://example.com/record/" + strings.Repeat("0123456789abcdef", 8)
 	a.disc.list[0].Title, a.disc.d.info.Title = title, title
 	tt.Frame()
-	closeLabel := a.withKey("关闭", "closeTab")
 	checkBar := func(width int) {
 		t.Helper()
 		var titles int
@@ -148,19 +147,19 @@ func TestDiscussionTitleBar(t *testing.T) {
 				titles++
 			}
 		}
-		// 左边讨论列表占一份，右边主区域只应出现一次标题。
-		if titles != 2 {
-			t.Fatalf("found %d copies of the selected title in the window", titles)
+		// 侧栏群聊行（行标签 + 文字）占 2 份，右侧主区单顶栏只应出现 1 份标题。
+		if titles != 3 {
+			t.Fatalf("found %d copies of the selected title in the window, want 3", titles)
 		}
-		closeButton := center(t, tt, closeLabel)
-		if count, ok := tt.Find("2 个成员"); !ok || count.W < countSize.W || count.Y+count.H > 2*closeButton.Y {
+		detailButton := center(t, tt, "显示详情")
+		if count, ok := tt.Find("2 个成员"); !ok || count.W < countSize.W || count.Y+count.H > 2*detailButton.Y {
 			t.Fatalf("member count clipped or outside title bar: %+v, needs width %g", count, countSize.W)
 		}
 		var right float32
-		for _, label := range []string{"更多", "显示详情", closeLabel} {
+		for _, label := range []string{"更多", "显示详情"} {
 			r, ok := tt.Find(label)
-			if !ok || r.W <= 0 || r.H <= 0 || r.X < right || r.X+r.W > float32(width) || closeButton.Y < r.Y || closeButton.Y >= r.Y+r.H {
-				t.Fatalf("title bar action %q at %+v, previous right %g, close at %+v", label, r, right, closeButton)
+			if !ok || r.W <= 0 || r.H <= 0 || r.X < right || r.X+r.W > float32(width) || detailButton.Y < r.Y || detailButton.Y >= r.Y+r.H {
+				t.Fatalf("title bar action %q at %+v, previous right %g, detail at %+v", label, r, right, detailButton)
 			}
 			right = r.X + r.W
 		}
@@ -190,8 +189,8 @@ func TestDiscussionTitleBar(t *testing.T) {
 		t.Fatal("discussion menu did not open")
 	}
 	tt.Key(0, ui.KeyEscape)
-	click(t, tt, closeLabel)
-	if a.selected == discBoardID {
+	a.closeBoard()
+	if isDiscKey(a.selected) {
 		t.Fatal("discussion page did not close")
 	}
 }
@@ -206,7 +205,7 @@ func TestDiscussionPanelRemountLayout(t *testing.T) {
 			mounted := false
 			tt := newTester(func(c *ui.Context) {
 				if mounted {
-					a.discBoard(c)
+					a.groupChatPage(c, d.key)
 				}
 			}, width, 700)
 			tt.SetPreferences(ui.Preferences{ReduceMotion: true})
@@ -222,7 +221,7 @@ func TestDiscussionPanelRemountLayout(t *testing.T) {
 				t.Fatal("header missing title or member count")
 			}
 			if width == 460 {
-				if count.Y < title.Y+title.H-1 || !tt.HasText("关闭") || d.seen != 0 {
+				if count.Y < title.Y+title.H-1 || !tt.HasText("隐藏详情") || d.seen != 0 {
 					t.Fatalf("compact header or overlay: title=%+v count=%+v seen=%d", title, count, d.seen)
 				}
 			} else if d.seen != d.msgs[0].Seq {

@@ -85,7 +85,7 @@ func TestDiscussionLocalPollWhileRemoteDisplayed(t *testing.T) {
 		},
 	})
 	a.state.DiscRead = map[string]int64{"room": 3}
-	a.disc.sel, a.selected = "room", discBoardID
+	a.disc.sel, a.selected = "room", discTabKey("room")
 	a.setWantedDisc("room", 1)
 	// 即使隐藏对象留下旧详情意图，后台轮询也只能取列表。
 	a.poll(ctx)
@@ -147,7 +147,7 @@ func TestDiscussionLocalDraftAndAttachmentSurviveHostSwitch(t *testing.T) {
 	})
 	v.activate(localHostID)
 	switchDraft(a, "room")
-	a.selected = discBoardID
+	a.selected = discTabKey("room")
 	path := filepath.Join(t.TempDir(), "local.png")
 	if err := os.WriteFile(path, []byte("attachment"), 0o600); err != nil {
 		t.Fatal(err)

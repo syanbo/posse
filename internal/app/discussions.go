@@ -24,9 +24,6 @@ import (
 	"posse/locales"
 )
 
-// discBoardID 是侧栏「讨论」一项的 ID；工作区 ID 都以 w_ 开头，不会冲突。
-const discBoardID = "discussions"
-
 // 一页消息；读进来的消息最多 discWindow 条，再往前（后）翻时从另一头丢掉，内存不随翻过的页数一直涨
 const (
 	discPage   = 50
@@ -700,46 +697,9 @@ func (a *app) discCounts() (questions, unread int) {
 	return
 }
 
-// --- 页面
+// --- 群聊正文与详情栏
 
-func (a *app) discBoard(c *ui.Context) {
-	b := &a.disc
-	m := L(c)
-	// 回到讨论页（离开时清掉了意图）才重新登记；不在每一帧写版本，免得盖掉跳到最新这类意图
-	if key, _ := a.wantedDisc(); b.sel != "" && key != b.sel {
-		var rev int64
-		if b.d != nil && b.d.key == b.sel {
-			rev = b.d.rev
-		}
-		a.setWantedDisc(b.sel, rev)
-	}
-	selected := a.discussion(b.sel)
-	if selected == nil && len(b.list) > 0 {
-		selected = &b.list[0]
-		a.selectDiscussion(selected.Key)
-	}
-	a.band(c, func() {
-		if selected != nil && b.d != nil && b.d.key == selected.Key {
-			a.discHeaderInfo(c, b.d)
-			a.discHeaderActions(c, b.d)
-		} else {
-			label := m.DiscTitle()
-			if selected != nil {
-				label = selected.Title
-			}
-			titleText(c, label, fsTitle).MaxLines(1).Shrink(1).MinWidth(0)
-			ui.Spacer(c)
-		}
-		a.closeBoardButton(c)
-	})
-	if len(b.list) == 0 {
-		a.discEmpty(c)
-		return
-	}
-	a.discContentBody(c, b.sel)
-}
-
-// discContentBody 是群聊的消息流与可滑出右侧详情栏，由工作区群聊 Tab 与兼容态 discBoard 共用。
+// discContentBody 是群聊的消息流与可滑出右侧详情栏，由独立群聊视图 groupChatPage 调用。
 func (a *app) discContentBody(c *ui.Context, roomKey string) {
 	b, m := &a.disc, L(c)
 	p := colors(c.Theme())
@@ -817,133 +777,6 @@ const discPanelDefault = 260
 
 // discMinMessages 是消息区至少要留的宽度，跟着字号。
 func discMinMessages() float32 { return sz(420) }
-
-func (a *app) discEmpty(c *ui.Context) {
-	t, m := c.Theme(), L(c)
-	ui.Column(c).Grow(1).Center().Children(func() {
-		emptyCard(c).MaxWidth(460).Padding(24).Gap(16).Children(func() {
-			tile(c, iconDiscussion, 48, colors(t).tint, t.Accent)
-			ui.Column(c).Gap(6).Children(func() {
-				titleText(c, m.DiscEmptyTitle(), fsPage)
-				ui.Text(c, m.DiscEmptyBody()).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.5)
-			})
-			ui.Row(c).Gap(8).Children(func() {
-				btn := accentButton(c, m.DiscNewEllipsis()).Disabled(len(a.projects) == 0)
-				if pressable(btn).Clicked() && len(a.projects) > 0 {
-					a.openNewDiscussion()
-				}
-				if pressable(textButton(c.Key("disc-join"), m.CollabJoinEllipsis())).Clicked() {
-					a.openJoin()
-				}
-			})
-		})
-	})
-}
-
-func (a *app) discListView(c *ui.Context) {
-	t, m := c.Theme(), L(c)
-	c.After(30 * time.Second)
-	archived := false
-	for i, s := range a.disc.list {
-		if s.Status == "archived" && !archived {
-			archived = true
-			if i > 0 {
-				hline(c).Margin(8, 12, 4, 12)
-			}
-			ui.Text(c.Key("section-archived"), m.DiscSectionArchived()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted).Padding(8, 20, 4, 20)
-		} else if i > 0 {
-			line := hline(c).Margin(0, 20)
-			if a.disc.sel == a.disc.list[i-1].Key || a.disc.sel == s.Key {
-				line.Background(ui.Transparent)
-			}
-		}
-		a.discRow(c, s)
-	}
-}
-
-func (a *app) discRow(c *ui.Context, s discSummary) {
-	t, m := c.Theme(), L(c)
-	p := colors(t)
-	archived := s.Status == "archived"
-	row := ui.Column(c.Key(s.Key)).Margin(0, 8).Padding(8, 12).Gap(4).Radius(rControl).AlignItems(ui.Stretch)
-	bg, ringBg := sidebarCardColor(c, row, a.disc.sel == s.Key)
-	row.Background(bg)
-	unread := a.discUnread(s)
-	row.Children(func() {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			title := ui.Text(c, s.Title).FontSize(fsBody).FontWeight(fwMedium).MaxLines(1).Grow(1).Shrink(1).MinWidth(0)
-			if archived {
-				title.TextColor(t.TextMuted)
-			}
-			if unread > 0 {
-				unreadBadge(c, unread).Tooltip(m.DiscUnreadTip(unread))
-			}
-			at := s.CreatedAt
-			if s.Last != nil {
-				at = s.Last.CreatedAt
-			}
-			ui.Text(c, elapsed(m, at)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).Shrink(0)
-		})
-		preview, color := "", t.TextMuted
-		switch {
-		case a.discMentioned(s):
-			preview, color = m.DiscMentionedYou(), t.Accent
-		case s.Questions > 0:
-			preview, color = m.DiscQuestionsWaiting(s.Questions), p.honey
-		case s.Requests > 0:
-			preview, color = m.CollabRequestsBadge(s.Requests), p.honey
-		case s.Joined == "pending":
-			preview, color = m.CollabListPending(), p.honey
-		case s.Joined == "leaving":
-			preview, color = m.CollabListLeaving(), p.honey
-		case s.Joined == "rejected" || s.Joined == "removed" || s.Joined == "left":
-			preview = m.CollabListLeft()
-		case s.Last != nil:
-			preview = discPreview(m, *s.Last, a.disc.self)
-		default:
-			preview = m.DiscNoMessages()
-		}
-		ui.Text(c, preview).FontSize(fsSmall).TextColor(color).MaxLines(2).LineHeight(1.4)
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(2, 0, 0, 0).Children(func() {
-			a.memberAvatarStack(c, s.MemberList, s.Members, ringBg)
-			switch {
-			case s.Mirror:
-				ui.Text(c, m.CollabHostedBy(s.ProjectName)).FontSize(fsSmall).TextColor(p.faint).MaxLines(1).Shrink(1).MinWidth(0)
-			default:
-				ui.Text(c, a.projectTitle(m, project{ID: s.ProjectID, Name: s.ProjectName})).FontSize(fsSmall).TextColor(p.faint).MaxLines(1).Shrink(1).MinWidth(0)
-			}
-			if s.Lark {
-				larkIcon(c, smallIcon(), m.GroupChatLarkBadge())
-			}
-			if s.Shared {
-				ui.Icon(c, iconShare).FontSize(fsSmall).TextColor(t.Accent).Tooltip(m.CollabSharedBadge()).Shrink(0)
-			}
-			ui.Spacer(c)
-			switch {
-			case s.Questions > 0:
-				statusGlyph(c, agent.StatusWaiting, fsSmall)
-			case s.Active > 0:
-				statusGlyph(c, agent.StatusWorking, fsSmall)
-			case archived:
-				ui.Icon(c, iconArchive).FontSize(fsSmall).TextColor(p.faint).Shrink(0)
-			}
-		})
-	})
-	if row.Clicked() {
-		a.selectDiscussion(s.Key)
-	}
-	if !s.Mirror {
-		contextMenu(c, row, func(pm *popMenu) {
-			if archived {
-				if pm.Item(m.CommonRestore()).Icon(iconRollback).Chosen() {
-					a.discArchive(s.Key, false)
-				}
-			} else if pm.Item(m.DiscArchive()).Icon(iconArchive).Chosen() {
-				a.askArchiveSummary(m, s)
-			}
-		})
-	}
-}
 
 func discPreview(m locales.Messages, msg discMessage, self string) string {
 	// 侧栏单/双行预览有界折叠空白，避免每次重绘扫描整条数百 KB 的长回复。

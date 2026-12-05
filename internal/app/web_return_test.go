@@ -57,53 +57,6 @@ func TestWebTabCloseReturnsToPreviousSessionWithOpenFiles(t *testing.T) {
 	}
 }
 
-func TestWebTabCloseReturnsToDiscussionTabAndFocusesComposer(t *testing.T) {
-	a := previewApp(t)
-	offlineClient(t, a)
-	previewDiscussion(a)
-	w := a.workspace("w5")
-	if w == nil {
-		t.Fatal("previewApp missing w5")
-	}
-	a.selected = w.ID
-	roomKey := "fp/d_1"
-	discKey := discTabKey(roomKey)
-	a.openDiscTabs = map[string][]string{w.ID: {roomKey}}
-	a.selectKey(w, discKey, true)
-	readme := filepath.Join(w.Path, "README.md")
-	if a.state.Files == nil {
-		a.state.Files = map[string]filesState{}
-	}
-	a.state.Files[w.ID] = filesState{Open: []string{readme}, Current: readme}
-
-	// 从群聊打开网页后通过菜单 ⌘W 关闭：不仅回到群聊标签，输入框也能直接接收键盘字符。
-	tt := newTester(a.build, 1200, 760)
-	tt.Frame()
-	a.openWebTab(w, "https://example.com", true)
-	tt.Frame()
-	a.menuCloseTab = true
-	tt.Frame()
-	tt.Frame()
-	if a.activeTerm[w.ID] != discKey {
-		t.Fatalf("with other files: activeTerm=%q, want %q", a.activeTerm[w.ID], discKey)
-	}
-	tt.Type("hello disc")
-	tt.Frame()
-	if a.disc.text != "hello disc" {
-		t.Fatalf("discussion composer did not receive keyboard input after closing web tab: got %q", a.disc.text)
-	}
-
-	// 即使没有其它文件（且工作区只有群聊、没有终端），关掉最后一个网页也要回到原群聊。
-	w.Terminals = nil
-	a.files[w.ID].docs = nil
-	a.files[w.ID].cur = nil
-	a.openWebTab(w, "https://example.com/2", true)
-	a.closeTab(appL())
-	if a.activeTerm[w.ID] != discKey {
-		t.Fatalf("without terminals: activeTerm=%q, want %q", a.activeTerm[w.ID], discKey)
-	}
-}
-
 func TestWebTabNestedMiddleCloseAndParentChildFlip(t *testing.T) {
 	a, w, _ := webReturnTestApp(t)
 
@@ -443,30 +396,8 @@ func TestWebTabCloseInOtherPopulatedSplitPaneStaysInPane(t *testing.T) {
 	}
 }
 
-func TestWebTabStepTabFocusDiscAndParkedPreview(t *testing.T) {
-	// 1. 仅群聊 + 网页标签时，⌘⇧] / ⌘⇧[ 能在群聊与网页间正常循环切换。
-	a := previewApp(t)
-	offlineClient(t, a)
-	previewDiscussion(a)
-	w := a.workspace("w5")
-	a.selected = w.ID
-	w.Terminals = nil
-	roomKey := "fp/d_1"
-	discKey := discTabKey(roomKey)
-	a.openDiscTabs = map[string][]string{w.ID: {roomKey}}
-	a.selectKey(w, discKey, true)
-	_, wd := a.openWebTab(w, "https://disc-step.example", true)
-	// 从网页按 ⌘⇧] 绕回群聊（或按 ⌘⇧[ 切回群聊），再按回来。
-	a.stepTab(w, 1)
-	if a.selected != w.ID || a.activeTerm[w.ID] != discKey {
-		t.Fatalf("stepTab from web should reach disc tab: selected=%q active=%q", a.selected, a.activeTerm[w.ID])
-	}
-	a.stepTab(w, -1)
-	if a.selected != w.ID || !a.filesActive(w) || a.files[w.ID].cur != wd {
-		t.Fatalf("stepTab back from disc should reach web tab: selected=%q active=%q", a.selected, a.activeTerm[w.ID])
-	}
-
-	// 2. 通过 stepTab 切入空白网页标签时应设 focus=true，渲染后地址栏获焦。
+func TestWebTabStepTabFocusAndParkedPreview(t *testing.T) {
+	// 通过 stepTab 切入空白网页标签时应设 focus=true，渲染后地址栏获焦。
 	a2, w2, _ := webReturnTestApp(t)
 	a2.openNewWeb(w2)
 	blankDoc := a2.files[w2.ID].cur
@@ -664,19 +595,13 @@ func TestWebTabNonFocusedSplitPaneCloseAndFocusColumnReturn(t *testing.T) {
 }
 
 func TestWebTabArchivedDiscPickingOverlayAndTransientPreviewAndNestedSplit(t *testing.T) {
-	// 1. 切回已归档群聊时 disc.focusInput 应被消费清空，不残留到后续恢复。
+	// 1. 打开已归档群聊时 disc.focusInput 应被消费清空，不残留到后续恢复。
 	a := previewApp(t)
 	offlineClient(t, a)
 	previewDiscussion(a)
-	w := a.workspace("w5")
-	a.selected = w.ID
 	roomKey := "fp/d_1"
-	discKey := discTabKey(roomKey)
 	a.disc.d.info.Status = "archived"
-	a.openDiscTabs = map[string][]string{w.ID: {roomKey}}
-	a.selectKey(w, discKey, true)
-	a.openWebTab(w, "https://arch.example", true)
-	a.closeTab(appL())
+	a.openDiscTab(roomKey)
 	if a.disc.focusInput != roomKey {
 		t.Fatalf("expected focusInput=%q before render, got %q", roomKey, a.disc.focusInput)
 	}

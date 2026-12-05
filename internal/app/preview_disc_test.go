@@ -22,7 +22,7 @@ func previewDiscussion(a *app) {
 	now := time.Now()
 	at := func(min int) time.Time { return now.Add(-time.Duration(min) * time.Minute) }
 	key := "fp/d_1"
-	a.selected = discBoardID
+	a.selected = discTabKey(key)
 	ago := at(1)
 	a.disc.list = []discSummary{
 		{Key: key, Title: "重做登录流程", ProjectID: "p5", ProjectName: "Skill", Status: "active", MsgSeq: 9, CreatedAt: at(90), Questions: 1, Active: 1, Members: 2,
@@ -242,10 +242,7 @@ func renderDiscussionPreviews(t *testing.T, dark bool, suffix string) {
 	a.disc.list[0].Status = "archived"
 	savePNG(t, newPreviewTester(a, dark), "discussions-archived-"+suffix+".png")
 
-	// 空页面、新建讨论和成员对话框
-	a = previewApp(t)
-	a.selected = discBoardID
-	savePNG(t, newPreviewTester(a, dark), "discussions-empty-"+suffix+".png")
+	// 新建讨论和成员对话框
 	a = previewApp(t)
 	previewDiscussion(a)
 	a.openNewDiscussion()

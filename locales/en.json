@@ -10877,14 +10877,6 @@
   "@discEffortPlaceholder": {
     "description": "Member dialog: effort field placeholder."
   },
-  "discEmptyBody": "Talk with several agents in one place. @ a member to send it a request; its reply comes back here, and you can open its terminal any time.",
-  "@discEmptyBody": {
-    "description": "Discussions page empty state body."
-  },
-  "discEmptyTitle": "No discussions yet",
-  "@discEmptyTitle": {
-    "description": "Discussions page empty state title."
-  },
   "discEveryone": "Everyone",
   "@discEveryone": {
     "description": "Discussion input: recipient when no member is @-mentioned."
@@ -10945,10 +10937,6 @@
   "@discKeyMessages": {
     "description": "Discussion side panel: section title."
   },
-  "discList": "Discussions",
-  "@discList": {
-    "description": "Accessibility label of the discussion list."
-  },
   "discLoadOlder": "Load earlier messages",
   "@discLoadOlder": {
     "description": "Discussion: button at the top of the loaded messages."
@@ -10997,10 +10985,6 @@
   "discMore": "More",
   "@discMore": {
     "description": "Discussion header: more actions button tooltip."
-  },
-  "discNewEllipsis": "New Discussion…",
-  "@discNewEllipsis": {
-    "description": "Discussions page: button that opens the New Discussion dialog."
   },
   "discNewMessages": "{count, plural, one {# new message} other {# new messages}}",
   "@discNewMessages": {
@@ -11165,10 +11149,6 @@
   "@discSearchPlaceholder": {
     "description": "Discussion search field placeholder."
   },
-  "discSectionArchived": "Archived",
-  "@discSectionArchived": {
-    "description": "Discussion list: section of archived discussions."
-  },
   "discSend": "Send",
   "@discSend": {
     "description": "Discussion input: send button."
@@ -11218,10 +11198,6 @@
   "discSummaryClear": "Clear Summary",
   "@discSummaryClear": {
     "description": "Discussion more menu: removes the discussion summary."
-  },
-  "discTitle": "Discussions",
-  "@discTitle": {
-    "description": "Sidebar tile name and Discussions page title."
   },
   "discTitlePlaceholder": "Title, as “Redesign the login flow”",
   "@discTitlePlaceholder": {
@@ -11379,10 +11355,6 @@
   "collabJoinCheck": "Check with the host that this fingerprint matches the one they see.",
   "@collabJoinCheck": {
     "description": "Join dialog: verify the fingerprint out of band."
-  },
-  "collabJoinEllipsis": "Join…",
-  "@collabJoinEllipsis": {
-    "description": "Discussions page button: join a discussion hosted on another Mac."
   },
   "collabJoinFrom": "“{title}” hosted by {host}",
   "@collabJoinFrom": {

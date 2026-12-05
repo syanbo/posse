@@ -298,17 +298,13 @@ func (a *app) scratchItem(c *ui.Context) bool {
 				a.scratchContextMenu(c, plus, nil)
 			}
 		}
-		selected := a.selected == chatVirtualID && a.activeDiscKey() == ""
+		selected := a.selected == chatVirtualID
 		icon := func() { ui.Icon(c, iconScratch).FontSize(iconSize).TextColor(t.Accent).Shrink(0) }
 		row := a.navRowAt(c, "chat-scratch", selected, icon, l.ChatTitle(), "", "", trailing)
 		if row.Clicked() && !plusClicked {
 			// 单击未创建的草稿行仅切到虚拟启动页，不提前写盘建目录；真正启动会话时才创建。
 			a.clearParkedPreview()
 			a.selected, a.revealSel = chatVirtualID, true
-			if isDiscKey(a.activeTerm[chatVirtualID]) {
-				a.activeTerm[chatVirtualID] = ""
-				a.setWantedDisc("", 0)
-			}
 		}
 		if a.revealSel && selected {
 			row.ScrollIntoView()

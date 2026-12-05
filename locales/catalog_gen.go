@@ -30013,34 +30013,6 @@ func (msgs Messages) DiscEffortPlaceholder() string {
 	return Catalog.Format(msgs.locale, "discEffortPlaceholder", nil)
 }
 
-// DiscEmptyBody says "Talk with several agents in one place. @ a member to send it a request; its reply comes back here, and you can open i…"
-// in the language the app shows.
-//
-// Discussions page empty state body.
-func DiscEmptyBody() string { return In(i18n.Locale()).DiscEmptyBody() }
-
-// DiscEmptyBody says "Talk with several agents in one place. @ a member to send it a request; its reply comes back here, and you can open i…"
-// in the language of msgs.
-//
-// Discussions page empty state body.
-func (msgs Messages) DiscEmptyBody() string {
-	return Catalog.Format(msgs.locale, "discEmptyBody", nil)
-}
-
-// DiscEmptyTitle says "No discussions yet"
-// in the language the app shows.
-//
-// Discussions page empty state title.
-func DiscEmptyTitle() string { return In(i18n.Locale()).DiscEmptyTitle() }
-
-// DiscEmptyTitle says "No discussions yet"
-// in the language of msgs.
-//
-// Discussions page empty state title.
-func (msgs Messages) DiscEmptyTitle() string {
-	return Catalog.Format(msgs.locale, "discEmptyTitle", nil)
-}
-
 // DiscEveryone says "Everyone"
 // in the language the app shows.
 //
@@ -30257,20 +30229,6 @@ func (msgs Messages) DiscKeyMessages() string {
 	return Catalog.Format(msgs.locale, "discKeyMessages", nil)
 }
 
-// DiscList says "Discussions"
-// in the language the app shows.
-//
-// Accessibility label of the discussion list.
-func DiscList() string { return In(i18n.Locale()).DiscList() }
-
-// DiscList says "Discussions"
-// in the language of msgs.
-//
-// Accessibility label of the discussion list.
-func (msgs Messages) DiscList() string {
-	return Catalog.Format(msgs.locale, "discList", nil)
-}
-
 // DiscLoadOlder says "Load earlier messages"
 // in the language the app shows.
 //
@@ -30425,20 +30383,6 @@ func DiscMore() string { return In(i18n.Locale()).DiscMore() }
 // Discussion header: more actions button tooltip.
 func (msgs Messages) DiscMore() string {
 	return Catalog.Format(msgs.locale, "discMore", nil)
-}
-
-// DiscNewEllipsis says "New Discussion…"
-// in the language the app shows.
-//
-// Discussions page: button that opens the New Discussion dialog.
-func DiscNewEllipsis() string { return In(i18n.Locale()).DiscNewEllipsis() }
-
-// DiscNewEllipsis says "New Discussion…"
-// in the language of msgs.
-//
-// Discussions page: button that opens the New Discussion dialog.
-func (msgs Messages) DiscNewEllipsis() string {
-	return Catalog.Format(msgs.locale, "discNewEllipsis", nil)
 }
 
 // DiscNewMessages says "{count, plural, one {# new message} other {# new messages}}"
@@ -30865,20 +30809,6 @@ func (msgs Messages) DiscSearchPlaceholder() string {
 	return Catalog.Format(msgs.locale, "discSearchPlaceholder", nil)
 }
 
-// DiscSectionArchived says "Archived"
-// in the language the app shows.
-//
-// Discussion list: section of archived discussions.
-func DiscSectionArchived() string { return In(i18n.Locale()).DiscSectionArchived() }
-
-// DiscSectionArchived says "Archived"
-// in the language of msgs.
-//
-// Discussion list: section of archived discussions.
-func (msgs Messages) DiscSectionArchived() string {
-	return Catalog.Format(msgs.locale, "discSectionArchived", nil)
-}
-
 // DiscSend says "Send"
 // in the language the app shows.
 //
@@ -31023,20 +30953,6 @@ func DiscSummaryClear() string { return In(i18n.Locale()).DiscSummaryClear() }
 // Discussion more menu: removes the discussion summary.
 func (msgs Messages) DiscSummaryClear() string {
 	return Catalog.Format(msgs.locale, "discSummaryClear", nil)
-}
-
-// DiscTitle says "Discussions"
-// in the language the app shows.
-//
-// Sidebar tile name and Discussions page title.
-func DiscTitle() string { return In(i18n.Locale()).DiscTitle() }
-
-// DiscTitle says "Discussions"
-// in the language of msgs.
-//
-// Sidebar tile name and Discussions page title.
-func (msgs Messages) DiscTitle() string {
-	return Catalog.Format(msgs.locale, "discTitle", nil)
 }
 
 // DiscTitlePlaceholder says "Title, as “Redesign the login flow”"
@@ -31517,20 +31433,6 @@ func CollabJoinCheck() string { return In(i18n.Locale()).CollabJoinCheck() }
 // Join dialog: verify the fingerprint out of band.
 func (msgs Messages) CollabJoinCheck() string {
 	return Catalog.Format(msgs.locale, "collabJoinCheck", nil)
-}
-
-// CollabJoinEllipsis says "Join…"
-// in the language the app shows.
-//
-// Discussions page button: join a discussion hosted on another Mac.
-func CollabJoinEllipsis() string { return In(i18n.Locale()).CollabJoinEllipsis() }
-
-// CollabJoinEllipsis says "Join…"
-// in the language of msgs.
-//
-// Discussions page button: join a discussion hosted on another Mac.
-func (msgs Messages) CollabJoinEllipsis() string {
-	return Catalog.Format(msgs.locale, "collabJoinEllipsis", nil)
 }
 
 // CollabJoinFrom says "“{title}” hosted by {host}"

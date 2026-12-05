@@ -9,7 +9,7 @@ import (
 )
 
 func TestNavigationMigration(t *testing.T) {
-	s := uiState{TopTiles: []string{historyBoardID, "w1", discBoardID, taskBoardID, "gone", "w1", mobileBoardID}}
+	s := uiState{TopTiles: []string{historyBoardID, "w1", "discussions", taskBoardID, "gone", "w1", mobileBoardID}}
 	migrateNavigation(&s)
 	if !slices.Equal(s.NavigationOrder, []string{historyBoardID, taskBoardID, mobileBoardID}) || !slices.Equal(s.PinnedWorkspaces, []string{"w1", "gone"}) || s.TopTiles != nil {
 		t.Fatalf("migration: %+v", s)
@@ -36,7 +36,7 @@ func TestNavigationMigration(t *testing.T) {
 func TestChatNavigation(t *testing.T) {
 	a := previewApp(t)
 	offlineClient(t, a)
-	a.state.NavigationOrder = []string{"chat", discBoardID, taskBoardID}
+	a.state.NavigationOrder = []string{"chat", "discussions", taskBoardID}
 	w := &a.workspaces[0]
 	a.chatDir = w.Path
 	a.selected = "w6"

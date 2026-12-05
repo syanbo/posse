@@ -348,34 +348,32 @@ type app struct {
 	wantSched string
 
 	history            historyView
-	usage              usageView                    // 右侧"技能与工具"面板
-	cheat              cheatView                    // 右侧"命令速查"面板
-	panelShown         float32                      // 右侧面板滑入的进度，1 是停稳了
-	recent             recentView                   // 右侧历史面板
-	skills             skillsView                   // 侧栏的「技能」页
-	roles              rolesView                    // 侧栏的「角色」页
-	openDiscTabs       map[string][]string          // 各工作区已打开的群聊 Tab（wsID → roomKeys）
-	discReturn         map[string]map[string]string // 各工作区群聊 Tab 的返回目标（wsID → roomKey → tabKey）
-	groupChatsOpen     *bool                        // 工作区侧栏置顶「群聊」分组是否展开
-	discArchivedOpen   bool                         // 群聊分组内「已归档」子项是否展开
-	discWorkersOpen    map[string]*bool             // 各工作区底部「群聊后台终端」折叠状态
-	discWorkersAuto    map[string]bool              // 各工作区上一帧是否存在 waiting 群聊终端（边沿触发自动展开）
-	skillsTab          skillsPanelView              // 文件栏的「技能」页签
-	skillChange        skillChangeView              // 开关技能的确认框
-	skillInstall       skillInstallView             // 安装技能的对话框
-	skillRun           skillRunView                 // 技能的安装、更新、删除：对话框里嵌终端跑命令
-	hiddenTerms        map[string]bool              // 不进标签栏和侧栏的终端（技能命令的对话框里那个）
-	skillNew           skillNewView                 // 新建项目技能的对话框
-	posseSkills        posseSkillsView              // Posse 自带技能装了没有（posseskills.go）
-	images             imagesView                   // 右侧图片面板
-	mobile             mobileView                   // 侧栏「手机」页：配对码和已配对的手机
-	mem                memView                      // 底栏的内存浮窗
-	planOpen           bool                         // 状态栏的套餐用量详情
-	emptyHeight        float32                      // 空工作区页滚动区上一帧的高度
-	emptyWidth         float32                      // 空工作区页滚动区上一帧的宽度
-	files              map[string]*filesView        // 工作区 ID → 文件标签
-	preview            *filesView                   // 临时外部文件预览视图（不持久化到 ui.json）
-	cliInfo            cliinstall.Info              // 缓存的 CLI 安装状态，避免每帧系统调用
+	usage              usageView             // 右侧"技能与工具"面板
+	cheat              cheatView             // 右侧"命令速查"面板
+	panelShown         float32               // 右侧面板滑入的进度，1 是停稳了
+	recent             recentView            // 右侧历史面板
+	skills             skillsView            // 侧栏的「技能」页
+	roles              rolesView             // 侧栏的「角色」页
+	groupChatsOpen     *bool                 // 工作区侧栏置顶「群聊」分组是否展开
+	discArchivedOpen   bool                  // 群聊分组内「已归档」子项是否展开
+	discWorkersOpen    map[string]*bool      // 各工作区底部「群聊后台终端」折叠状态
+	discWorkersAuto    map[string]bool       // 各工作区上一帧是否存在 waiting 群聊终端（边沿触发自动展开）
+	skillsTab          skillsPanelView       // 文件栏的「技能」页签
+	skillChange        skillChangeView       // 开关技能的确认框
+	skillInstall       skillInstallView      // 安装技能的对话框
+	skillRun           skillRunView          // 技能的安装、更新、删除：对话框里嵌终端跑命令
+	hiddenTerms        map[string]bool       // 不进标签栏和侧栏的终端（技能命令的对话框里那个）
+	skillNew           skillNewView          // 新建项目技能的对话框
+	posseSkills        posseSkillsView       // Posse 自带技能装了没有（posseskills.go）
+	images             imagesView            // 右侧图片面板
+	mobile             mobileView            // 侧栏「手机」页：配对码和已配对的手机
+	mem                memView               // 底栏的内存浮窗
+	planOpen           bool                  // 状态栏的套餐用量详情
+	emptyHeight        float32               // 空工作区页滚动区上一帧的高度
+	emptyWidth         float32               // 空工作区页滚动区上一帧的宽度
+	files              map[string]*filesView // 工作区 ID → 文件标签
+	preview            *filesView            // 临时外部文件预览视图（不持久化到 ui.json）
+	cliInfo            cliinstall.Info       // 缓存的 CLI 安装状态，避免每帧系统调用
 	cliInfoLoaded      bool
 	cliInstallOpts     func() cliinstall.Options // 单测注入用，nil 时走默认配置
 	openMu             sync.Mutex
@@ -1648,15 +1646,6 @@ func (a *app) closeTab(m locales.Messages) {
 		return
 	}
 	w := a.workspace(a.selected)
-	if w == nil {
-		w = a.virtualChatWorkspace()
-	}
-	if w != nil {
-		if id := a.activeTerm[w.ID]; isDiscKey(id) {
-			a.closeDiscTab(w, discRoomKey(id))
-			return
-		}
-	}
 	if a.parkedPreviewFocused(w) {
 		a.clearParkedPreview()
 		return
@@ -1900,7 +1889,7 @@ func (a *app) currentTerminal(w *workspace) *terminalInfo {
 		return nil
 	}
 	id := a.activeTerm[w.ID]
-	if id == filesTabID || isDiscKey(id) {
+	if id == filesTabID {
 		return nil
 	}
 	for i := range w.Terminals {

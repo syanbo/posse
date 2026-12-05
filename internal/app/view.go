@@ -53,11 +53,7 @@ func (a *app) build(c *ui.Context) {
 		a.state.Selected = a.selected
 		a.saveState()
 	}
-	a.migrateVirtualDiscTabs()
 	w := a.workspace(a.selected)
-	if w == nil {
-		w = a.virtualChatWorkspace()
-	}
 	if w != nil && a.remoteHost() {
 		// 首次读取失败时还没有分支按钮，仍需约下一帧才能重试。
 		c.After(gitPollEvery)
@@ -199,8 +195,6 @@ func (a *app) build(c *ui.Context) {
 					a.taskBoard(c)
 				case a.selected == historyBoardID:
 					a.historyBoard(c)
-				case a.selected == discBoardID:
-					a.discBoard(c)
 				case isDiscKey(a.selected):
 					a.groupChatPage(c, discRoomKey(a.selected))
 				case a.selected == mobileBoardID:
@@ -576,10 +570,10 @@ func (a *app) zoomActiveView(w *workspace, step float32) {
 
 // isBoard 报告选中的是不是任务、历史、技能、手机或临时预览这几个不属于工作区的页面。
 func isBoard(id string) bool {
-	return id == taskBoardID || id == historyBoardID || id == skillsBoardID || id == mobileBoardID || id == discBoardID || id == previewBoardID
+	return id == taskBoardID || id == historyBoardID || id == skillsBoardID || id == mobileBoardID || id == previewBoardID
 }
 
-// closeBoard 关掉当前的任务、历史、手机或设置页，回到上次看的工作区，放掉页面读进来的内容；
+// closeBoard 关掉当前的任务、历史、手机、群聊或临时预览页，回到上次看的工作区，放掉页面读进来的内容；
 // 再打开时重新读。
 func (a *app) closeBoard() {
 	switch a.selected {
@@ -587,9 +581,6 @@ func (a *app) closeBoard() {
 		a.releaseHistory()
 	case taskBoardID:
 		a.detail, a.taskSel, a.taskHome, a.taskScroll = nil, "", false, ""
-	case discBoardID:
-		// 离开页面停止取详情，草稿和附件仍属于原讨论。
-		a.setWantedDisc("", 0)
 	case mobileBoardID:
 		a.mobile.devices = nil
 	case skillsBoardID:
@@ -801,9 +792,6 @@ func (a *app) sidebarWithOpacity(c *ui.Context, opacity float32) {
 		a.navOrder, a.navCur = a.navOrder[:0], -1
 		defer a.sidebarNotices(c)
 		switch a.selected {
-		case discBoardID:
-			a.discussionSidebar(c)
-			return
 		case taskBoardID:
 			a.taskSidebar(c)
 			return
@@ -1167,7 +1155,7 @@ func (a *app) selectedSession(w *workspace) string {
 	if pt := a.previewingParked(w); pt != nil && a.parkedPreviewFocused(w) {
 		return pt.ID
 	}
-	if a.filesActive(w) || isDiscKey(a.activeTerm[w.ID]) {
+	if a.filesActive(w) {
 		return ""
 	}
 	if cur := a.currentTerminal(w); cur != nil && (cur.Running || (cur.Lost || cur.Parked) && cur.Agent != "") {
@@ -1666,7 +1654,7 @@ func (a *app) reorderableTab(c *ui.Context, e ui.Element, w *workspace, key stri
 		e.Opacity(0.4)
 	}
 	index := func(k string) int { return slices.Index(a.tabKeys(w), k) }
-	same := func(k string) bool { return isDocKey(k) == isDocKey(key) && isDiscKey(k) == isDiscKey(key) }
+	same := func(k string) bool { return isDocKey(k) == isDocKey(key) }
 	moves := func(k string) bool { return col >= 0 && a.colOf(k) != col && a.cols[col].id != "" }
 	if g, over := ui.DragOver[tabDrag](e); over && g.ws == w.ID && g.key != key && (same(g.key) || moves(g.key)) {
 		if same(g.key) {
@@ -1688,20 +1676,8 @@ func (a *app) reorderableTab(c *ui.Context, e ui.Element, w *workspace, key stri
 
 // reorderTabs 把标签 from 挪到同类的标签 to 的位置（往后拖落在它后面，往前拖落在它前面）。
 func (a *app) reorderTabs(w *workspace, from, to string) {
-	if isDiscKey(from) {
-		if !isDiscKey(to) {
-			return
-		}
-		list := a.openDiscTabs[w.ID]
-		i, j := slices.Index(list, discRoomKey(from)), slices.Index(list, discRoomKey(to))
-		if i >= 0 && j >= 0 {
-			moved := list[i]
-			a.openDiscTabs[w.ID] = slices.Insert(slices.Delete(list, i, i+1), j, moved)
-		}
-		return
-	}
 	if !isDocKey(from) {
-		if isDocKey(to) || isDiscKey(to) {
+		if isDocKey(to) {
 			return
 		}
 		order := moveTerminal(w.Terminals, from, to)

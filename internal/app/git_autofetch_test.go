@@ -101,7 +101,7 @@ func TestAutoFetchTargetControlAndVisibility(t *testing.T) {
 				if remote {
 					v.git.branches.list = []gitx.Branch{{Name: "stale-reference"}}
 				}
-				for _, page := range []string{settingsBoardID, discBoardID, "another-workspace"} {
+				for _, page := range []string{settingsBoardID, discTabKey("fp/d_1"), "another-workspace"} {
 					a.selected = page
 					tt.Frame()
 				}
@@ -137,7 +137,7 @@ func TestAutoFetchTargetControlAndVisibility(t *testing.T) {
 				if calls.Load() != 1 || a.fetchAt["p"] != at {
 					t.Fatal("Fetch repeated within five minutes")
 				}
-				for _, page := range []string{settingsBoardID, discBoardID} {
+				for _, page := range []string{settingsBoardID, discTabKey("fp/d_1")} {
 					expireAutoFetch(a)
 					a.selected = page
 					tt.Frame()
