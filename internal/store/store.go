@@ -72,6 +72,7 @@ type Terminal struct {
 	Title         string     `json:"title,omitempty"` // 用户给标签起的名字，空是默认（会话标题或终端标题）
 	Command       []string   `json:"command"`
 	Agent         string     `json:"agent,omitempty"`
+	RoleID        string     `json:"roleId,omitempty"`        // 可选：以全局角色启动的独立终端归属角色 ID
 	SessionID     string     `json:"sessionId,omitempty"`     // agent 的会话，重启后按它续接
 	Model         string     `json:"model,omitempty"`         // 当前或最后一次会话使用的模型，重启/恢复时沿用
 	Effort        string     `json:"effort,omitempty"`        // 当前或最后一次会话使用的思考深度
@@ -154,7 +155,7 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
-	for _, c := range [][2]string{{"tasks", "model"}, {"tasks", "effort"}, {"tasks", "discussion_id"}, {"terminals", "session_id"}, {"terminals", "model"}, {"terminals", "effort"}, {"terminals", "cwd"}, {"terminals", "dir"}, {"terminals", "label"}, {"terminals", "session_title"}, {"terminals", "fallback_title"}, {"terminals", "session_title_key"}, {"terminals", "resume_token"}, {"messages", "outcome"}} {
+	for _, c := range [][2]string{{"tasks", "model"}, {"tasks", "effort"}, {"tasks", "discussion_id"}, {"terminals", "role_id"}, {"terminals", "session_id"}, {"terminals", "model"}, {"terminals", "effort"}, {"terminals", "cwd"}, {"terminals", "dir"}, {"terminals", "label"}, {"terminals", "session_title"}, {"terminals", "fallback_title"}, {"terminals", "session_title_key"}, {"terminals", "resume_token"}, {"messages", "outcome"}} {
 		if err := addColumn(db, c[0], c[1], "TEXT NOT NULL DEFAULT ''"); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("migrate: %w", err)
@@ -525,8 +526,8 @@ func (s *Store) AddTerminal(t Terminal) error {
 	if runGen <= 0 {
 		runGen = 1
 	}
-	_, err := s.db.Exec(`INSERT INTO terminals(id,workspace_id,title,command,agent,session_id,model,effort,fast,cwd,dir,pinned,run_gen,state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		t.ID, t.WorkspaceID, t.Title, string(cmd), t.Agent, t.SessionID, t.Model, t.Effort, fastToSQL(t.Fast), t.Cwd, dir, t.Pinned, runGen, t.State, ms(t.CreatedAt))
+	_, err := s.db.Exec(`INSERT INTO terminals(id,workspace_id,title,command,agent,role_id,session_id,model,effort,fast,cwd,dir,pinned,run_gen,state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		t.ID, t.WorkspaceID, t.Title, string(cmd), t.Agent, t.RoleID, t.SessionID, t.Model, t.Effort, fastToSQL(t.Fast), t.Cwd, dir, t.Pinned, runGen, t.State, ms(t.CreatedAt))
 	return err
 }
 
@@ -745,7 +746,7 @@ func (s *Store) DormantTerminal(id string) (Terminal, error) {
 }
 
 func (s *Store) restorableTerminals(stateCond, cond string, args ...any) ([]Terminal, error) {
-	rows, err := s.db.Query(`SELECT t.id,t.workspace_id,t.title,t.command,t.agent,t.session_id,t.model,t.effort,t.fast,t.cwd,t.dir,t.label,t.session_title,t.fallback_title,t.session_title_key,t.pinned,t.run_gen,t.state,t.created_at FROM terminals t
+	rows, err := s.db.Query(`SELECT t.id,t.workspace_id,t.title,t.command,t.agent,t.role_id,t.session_id,t.model,t.effort,t.fast,t.cwd,t.dir,t.label,t.session_title,t.fallback_title,t.session_title_key,t.pinned,t.run_gen,t.state,t.created_at FROM terminals t
 		JOIN workspaces w ON w.id=t.workspace_id WHERE `+stateCond+cond+` ORDER BY t.created_at`, args...)
 	if err != nil {
 		return nil, err
@@ -757,7 +758,7 @@ func (s *Store) restorableTerminals(stateCond, cond string, args ...any) ([]Term
 		var cmd, titleKey string
 		var fast sql.NullInt64
 		var at int64
-		if err := rows.Scan(&t.ID, &t.WorkspaceID, &t.Title, &cmd, &t.Agent, &t.SessionID, &t.Model, &t.Effort, &fast, &t.Cwd, &t.Dir, &t.Label, &t.SessionTitle, &t.FallbackTitle, &titleKey, &t.Pinned, &t.RunGen, &t.State, &at); err != nil {
+		if err := rows.Scan(&t.ID, &t.WorkspaceID, &t.Title, &cmd, &t.Agent, &t.RoleID, &t.SessionID, &t.Model, &t.Effort, &fast, &t.Cwd, &t.Dir, &t.Label, &t.SessionTitle, &t.FallbackTitle, &titleKey, &t.Pinned, &t.RunGen, &t.State, &at); err != nil {
 			return nil, err
 		}
 		t.Fast = fastFromSQL(fast)
@@ -786,7 +787,7 @@ func (s *Store) TerminalResume(id string) (Terminal, error) {
 	t := Terminal{ID: id}
 	var titleKey string
 	var fast sql.NullInt64
-	err := s.db.QueryRow(`SELECT title,agent,session_id,model,effort,fast,cwd,dir,label,session_title,fallback_title,session_title_key,pinned,run_gen,resume_token FROM terminals WHERE id=?`, id).Scan(&t.Title, &t.Agent, &t.SessionID, &t.Model, &t.Effort, &fast, &t.Cwd, &t.Dir, &t.Label, &t.SessionTitle, &t.FallbackTitle, &titleKey, &t.Pinned, &t.RunGen, &t.ResumeToken)
+	err := s.db.QueryRow(`SELECT title,agent,role_id,session_id,model,effort,fast,cwd,dir,label,session_title,fallback_title,session_title_key,pinned,run_gen,resume_token FROM terminals WHERE id=?`, id).Scan(&t.Title, &t.Agent, &t.RoleID, &t.SessionID, &t.Model, &t.Effort, &fast, &t.Cwd, &t.Dir, &t.Label, &t.SessionTitle, &t.FallbackTitle, &titleKey, &t.Pinned, &t.RunGen, &t.ResumeToken)
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, ErrNotFound
 	}

@@ -36537,6 +36537,102 @@ func (msgs Messages) RolesPresetsAllExist() string {
 	return Catalog.Format(msgs.locale, "rolesPresetsAllExist", nil)
 }
 
+// RolesLaunchMenu says "Start as Role"
+// in the language the app shows.
+//
+// Submenu in the new terminal and workspace menus to launch a standalone
+// terminal using a global role.
+func RolesLaunchMenu() string { return In(i18n.Locale()).RolesLaunchMenu() }
+
+// RolesLaunchMenu says "Start as Role"
+// in the language of msgs.
+//
+// Submenu in the new terminal and workspace menus to launch a standalone
+// terminal using a global role.
+func (msgs Messages) RolesLaunchMenu() string {
+	return Catalog.Format(msgs.locale, "rolesLaunchMenu", nil)
+}
+
+// RolesManageMenu says "Manage Roles…"
+// in the language the app shows.
+//
+// Item at the bottom of the Start as Role submenu that opens the unified
+// role modal.
+func RolesManageMenu() string { return In(i18n.Locale()).RolesManageMenu() }
+
+// RolesManageMenu says "Manage Roles…"
+// in the language of msgs.
+//
+// Item at the bottom of the Start as Role submenu that opens the unified
+// role modal.
+func (msgs Messages) RolesManageMenu() string {
+	return Catalog.Format(msgs.locale, "rolesManageMenu", nil)
+}
+
+// RolesStartInWorkspace says "Start terminal in {workspace}"
+// in the language the app shows.
+//
+// Tooltip of the quick-launch play button on a role card. workspace is the
+// target workspace label.
+func RolesStartInWorkspace(workspace string) string {
+	return In(i18n.Locale()).RolesStartInWorkspace(workspace)
+}
+
+// RolesStartInWorkspace says "Start terminal in {workspace}"
+// in the language of msgs.
+//
+// Tooltip of the quick-launch play button on a role card. workspace is the
+// target workspace label.
+func (msgs Messages) RolesStartInWorkspace(workspace string) string {
+	return Catalog.Format(msgs.locale, "rolesStartInWorkspace", map[string]any{"workspace": workspace})
+}
+
+// RolesLiveLarkCount says "{count, plural, one {# Feishu bot} other {# Feishu bots}}"
+// in the language the app shows.
+//
+// Badge on a role card showing how many Feishu bots use this role.
+func RolesLiveLarkCount(count int) string { return In(i18n.Locale()).RolesLiveLarkCount(count) }
+
+// RolesLiveLarkCount says "{count, plural, one {# Feishu bot} other {# Feishu bots}}"
+// in the language of msgs.
+//
+// Badge on a role card showing how many Feishu bots use this role.
+func (msgs Messages) RolesLiveLarkCount(count int) string {
+	return Catalog.Format(msgs.locale, "rolesLiveLarkCount", map[string]any{"count": count})
+}
+
+// RolesLiveTermCount says "{count, plural, one {# terminal} other {# terminals}}"
+// in the language the app shows.
+//
+// Badge on a role card showing how many running standalone terminals use
+// this role.
+func RolesLiveTermCount(count int) string { return In(i18n.Locale()).RolesLiveTermCount(count) }
+
+// RolesLiveTermCount says "{count, plural, one {# terminal} other {# terminals}}"
+// in the language of msgs.
+//
+// Badge on a role card showing how many running standalone terminals use
+// this role.
+func (msgs Messages) RolesLiveTermCount(count int) string {
+	return Catalog.Format(msgs.locale, "rolesLiveTermCount", map[string]any{"count": count})
+}
+
+// RolesLiveDiscCount says "{count, plural, one {# group chat} other {# group chats}}"
+// in the language the app shows.
+//
+// Badge on a role card showing how many active group chats include this
+// role.
+func RolesLiveDiscCount(count int) string { return In(i18n.Locale()).RolesLiveDiscCount(count) }
+
+// RolesLiveDiscCount says "{count, plural, one {# group chat} other {# group chats}}"
+// in the language of msgs.
+//
+// Badge on a role card showing how many active group chats include this
+// role.
+func (msgs Messages) RolesLiveDiscCount(count int) string {
+	return Catalog.Format(msgs.locale, "rolesLiveDiscCount", map[string]any{"count": count})
+}
+
 // GroupChatTitle says "Group Chats"
 // in the language the app shows.
 //

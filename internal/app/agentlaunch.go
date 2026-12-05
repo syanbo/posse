@@ -357,8 +357,36 @@ func (a *app) addAgentMenuItems(c *ui.Context, m *popMenu, w workspace, paneIdx 
 			a.startAgentWithPref(w.ID, ag)
 		}
 	}
+	if !a.remoteHost() {
+		a.ensureRolesLoaded()
+		if roles := a.availableGlobalRoles(); len(roles) > 0 {
+			if len(agents) > 0 {
+				m.Separator()
+			}
+			m.Submenu(lm.RolesLaunchMenu(), func(sm *popMenu) {
+				for _, r := range roles {
+					r := r
+					it := sm.Item(r.Name).Lead(func() {
+						a.roleAvatar(c, r, iconSize)
+					}).Tail(func() {
+						roleMenuTail(c, lm, r)
+					}).Disabled(!writable)
+					if it.Chosen() {
+						if paneIdx >= 0 && paneIdx != a.pane {
+							a.focusColumn(&w, paneIdx, false)
+						}
+						a.startRoleTerminal(w.ID, r.ID)
+					}
+				}
+				sm.Separator()
+				if sm.Item(lm.RolesManageMenu()).Icon(iconRole).Chosen() {
+					a.openRolesManageModal()
+				}
+			}).Icon(iconRole).Disabled(!writable)
+		}
+	}
 	if withShell {
-		if len(agents) > 0 {
+		if len(agents) > 0 || (!a.remoteHost() && len(a.availableGlobalRoles()) > 0) {
 			m.Separator()
 		}
 		label := lm.TermName()

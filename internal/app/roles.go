@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -208,6 +209,9 @@ func (a *app) openRolesModal(host roleModalHost, mode roleModalMode, title strin
 		focusSearch: len(owner.roles.list) > 4,
 	}
 	owner.loadRoles()
+	if !owner.lark.loaded && !owner.lark.loading && owner.c != nil {
+		owner.loadLark()
+	}
 	if host == roleModalHostSettings {
 		owner.invalidateSettingsWindow()
 	}
@@ -1338,9 +1342,38 @@ func (a *app) roleModalCard(c *ui.Context, m locales.Messages, rm *roleModalStat
 		}
 		ui.Text(c, desc).FontSize(fsSmall).TextColor(descColor).LineHeight(1.45).MaxLines(2).Grow(1)
 
+		// 活状态行：仅在存在飞书绑定、活跃终端或活跃群聊时轻量化透出，静息角色保持安静
+		if usage := owner.roleLiveUsage(r.ID); usage.any() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+				if len(usage.larkBots) > 0 {
+					label := usage.larkBots[0]
+					if len(usage.larkBots) > 1 {
+						label = m.RolesLiveLarkCount(len(usage.larkBots))
+					}
+					tip := strings.Join(usage.larkBots, ", ")
+					ui.Row(c).Padding(2, 6).Gap(4).Radius(rSmall).Background(p.wash).AlignItems(ui.Center).Shrink(1).MinWidth(0).Tooltip(tip).Children(func() {
+						larkIcon(c, fsSmall, tip)
+						ui.Text(c, label).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(1).MinWidth(0)
+					})
+				}
+				if usage.termCount > 0 {
+					ui.Row(c).Padding(2, 6).Gap(4).Radius(rSmall).Background(soft(t, p.sage)).AlignItems(ui.Center).Shrink(0).Children(func() {
+						ui.Icon(c, iconTerminal).FontSize(fsSmall).TextColor(p.sage).Shrink(0)
+						ui.Text(c, m.RolesLiveTermCount(usage.termCount)).FontSize(fsSmall).FontWeight(fwMedium).TextColor(p.sage).FontFeatures("tnum").SingleLine()
+					})
+				}
+				if usage.discCount > 0 {
+					ui.Row(c).Padding(2, 6).Gap(4).Radius(rSmall).Background(p.wash).AlignItems(ui.Center).Shrink(0).Children(func() {
+						ui.Icon(c, iconDiscussion).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+						ui.Text(c, m.RolesLiveDiscCount(usage.discCount)).FontSize(fsSmall).TextColor(t.TextMuted).FontFeatures("tnum").SingleLine()
+					})
+				}
+			})
+		}
+
 		hline(c)
 
-		// 底行：Agent + 模型 + 快捷编辑/复制/删除
+		// 底行：Agent + 模型 + 一键启动终端（管理模式） / 编辑 / 复制 / 删除
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			if r.Agent != "" {
 				agentIcon(c, r.Agent, smallIcon())
@@ -1354,6 +1387,16 @@ func (a *app) roleModalCard(c *ui.Context, m locales.Messages, rm *roleModalStat
 				ui.Text(c, m.CommonDefault()).FontSize(fsSmall).TextColor(p.faint).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 			}
 			disabled := owner.roles.busy || owner.roles.form.busy
+			if rm.mode == roleModalManage && rm.host == roleModalHostMain && !owner.remoteHost() && owner.request().canWrite() {
+				if targetWS := owner.roleLaunchTargetWorkspace(r); targetWS != nil {
+					wsLabel := owner.workspaceLabel(m, *targetWS)
+					if iconButtonSized(c.Key("rm-run-"+r.ID), iconPlay, m.RolesStartInWorkspace(wsLabel), compactBox(), smallIcon()).Disabled(disabled).Clicked() {
+						actionClicked = true
+						owner.closeRolesModal()
+						owner.startRoleTerminal(targetWS.ID, r.ID)
+					}
+				}
+			}
 			if iconButtonSized(c.Key("rm-edit-"+r.ID), iconPencil, m.RolesEditTitle(), compactBox(), smallIcon()).Disabled(disabled).Clicked() {
 				actionClicked = true
 				copyRole := r
@@ -1498,4 +1541,89 @@ func filterModalRoles(roles []store.Role, search string, permFilter int) []store
 		out = append(out, r)
 	}
 	return out
+}
+
+type roleUsage struct {
+	larkBots  []string
+	termCount int
+	discCount int
+}
+
+func (u roleUsage) any() bool {
+	return len(u.larkBots) > 0 || u.termCount > 0 || u.discCount > 0
+}
+
+// roleLiveUsage 汇总角色在当前界面内存态里的实时关联：飞书绑定机器人、运行中独立终端与活跃群聊。
+func (a *app) roleLiveUsage(roleID string) roleUsage {
+	var u roleUsage
+	if roleID == "" {
+		return u
+	}
+	seenBots := map[string]bool{}
+	for _, b := range a.lark.bots {
+		matched := b.RoleID == roleID
+		if !matched {
+			for _, ch := range b.Chats {
+				if ch.RoleID == roleID {
+					matched = true
+					break
+				}
+			}
+		}
+		if matched {
+			name := cmp.Or(strings.TrimSpace(b.Name), strings.TrimSpace(b.Profile), b.ID)
+			if name != "" && !seenBots[name] {
+				seenBots[name] = true
+				u.larkBots = append(u.larkBots, name)
+			}
+		}
+	}
+	for i := range a.workspaces {
+		for _, term := range a.workspaces[i].Terminals {
+			if term.RoleID == roleID && term.Running && !term.Parked && !term.Lost {
+				u.termCount++
+			}
+		}
+	}
+	for _, s := range a.disc.list {
+		if s.Status == "archived" {
+			continue
+		}
+		if slices.ContainsFunc(s.MemberList, func(mb discMemberBrief) bool { return mb.RoleID == roleID }) {
+			u.discCount++
+		}
+	}
+	return u
+}
+
+// roleLaunchTargetWorkspace 解析角色卡片一键启动的目标工作区：优先当前正在查看的工作区，其次角色默认工作区，最后兜底首个工作区。
+func (a *app) roleLaunchTargetWorkspace(r store.Role) *workspace {
+	if w := a.workspace(a.selected); w != nil {
+		return w
+	}
+	if r.DefaultWorkspaceID != "" {
+		if w := a.workspace(r.DefaultWorkspaceID); w != nil {
+			return w
+		}
+	}
+	for i := range a.workspaces {
+		if !a.isChat(a.workspaces[i].ID) {
+			return &a.workspaces[i]
+		}
+	}
+	if len(a.workspaces) > 0 {
+		return &a.workspaces[0]
+	}
+	return nil
+}
+
+// roleMenuTail 在「以角色启动」子菜单项尾部轻量化展示引擎与权限摘要。
+func roleMenuTail(c *ui.Context, m locales.Messages, r store.Role) {
+	t := c.Theme()
+	ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+		if r.Agent != "" {
+			ui.Text(c, agentTitle(r.Agent)).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
+		}
+		rolePermBadge(c, m, r.Permission)
+	})
 }

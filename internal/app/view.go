@@ -118,6 +118,9 @@ func (a *app) build(c *ui.Context) {
 	a.stashGripDrawn = false
 
 	a.shortcuts(c, w, cur)
+	if a.loaded && !a.remoteHost() {
+		a.ensureRolesLoaded()
+	}
 	// 看不见的文件内容放掉文件清单，再显示时重列；快速打开要用清单
 	for id, v := range a.files {
 		if v.remote {
@@ -1414,7 +1417,10 @@ func (a *app) navSession(c *ui.Context, w workspace, term terminalInfo, selected
 		if selected {
 			ringBg = colors(c.Theme()).tint.Over(ringBg)
 		}
-		sessionAgentTile(c, iconAgent, smallIcon(), term.Pinned, term.Parked, term.Lark, ringBg).Tooltip(iconTip)
+		tileEl := a.sessionTerminalTile(c, term, iconAgent, smallIcon(), term.Pinned, term.Parked, term.Lark, ringBg)
+		if term.RoleID == "" || a.findGlobalRole(term.RoleID) == nil {
+			tileEl.Tooltip(iconTip)
+		}
 	}
 	key := "line-" + term.ID
 	if shadow {
@@ -2926,7 +2932,7 @@ func (a *app) tab(c *ui.Context, w *workspace, term terminalInfo, i int, active,
 		// agent 终端（含已固定会话退出回 shell 后保留原身份或带固定/飞书角标的终端）用色块图标；还没有标题时照旧写名字，标签不至于只剩图标。
 		// 图标和左边的状态格一样大
 		if hasTile {
-			sessionAgentTile(c, iconAgent, smallIcon(), term.Pinned, false, term.Lark, rowBg.Over(colors(t).band))
+			a.sessionTerminalTile(c, term, iconAgent, smallIcon(), term.Pinned, false, term.Lark, rowBg.Over(colors(t).band))
 		}
 		if renaming {
 			a.renameInput(c, term)
@@ -3139,7 +3145,7 @@ func displayAgent(t terminalInfo) string {
 
 // hasSessionTile 报告终端标签和内存浮窗是否使用带品牌色块/角标的图标，而不是裸终端符号。
 func hasSessionTile(t terminalInfo) bool {
-	return displayAgent(t) != "" || t.Pinned || t.Lark
+	return displayAgent(t) != "" || t.RoleID != "" || t.Pinned || t.Lark
 }
 
 func sessionID(t terminalInfo) string {

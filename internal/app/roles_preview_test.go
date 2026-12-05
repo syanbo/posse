@@ -626,6 +626,102 @@ func TestRolesModalResizablePersistsAndSwitchesColumns(t *testing.T) {
 	}
 }
 
+func TestRolesLiveUsageAndQuickLaunchTarget(t *testing.T) {
+	var mu sync.Mutex
+	var created []map[string]any
+	srv := rpc.NewServer()
+	srv.Handle("terminal.create", func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p map[string]any
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		created = append(created, p)
+		mu.Unlock()
+		return terminalInfo{ID: "t_role_new", WorkspaceID: p["workspace"].(string), Agent: "claude", RoleID: p["roleId"].(string), Running: true}, nil
+	})
+	srv.Handle("role.list", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"roles": samplePreviewRoles()}, nil
+	})
+	srv.Handle("lark.bots.list", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"bots": []lark.BotConfig{}}, nil
+	})
+	sock := startAppTestRPC(t, srv)
+
+	a := previewApp(t)
+	a.c = &client.Client{Socket: sock}
+	a.roles.loaded = true
+	a.roles.list = samplePreviewRoles()
+	a.lark.loaded = true
+	a.lark.bots = []lark.BotConfig{
+		{ID: "bot_ops", Name: "值班分身", RoleID: "role_ops"},
+		{ID: "bot_rev", Name: "评审机器人", Chats: []lark.ChatOverride{{ChatID: "oc_1", RoleID: "role_rev"}}},
+	}
+	a.disc.list = []discSummary{
+		{Key: "d_active", Title: "需求评审", Status: "active", MemberList: []discMemberBrief{{ID: "m1", RoleID: "role_arch"}, {ID: "m2", RoleID: "role_rev"}}},
+		{Key: "d_arch", Title: "旧群聊", Status: "archived", MemberList: []discMemberBrief{{ID: "m3", RoleID: "role_arch"}}},
+	}
+	// w1 放一个运行中的 role_arch 终端和一个已退出终端，核对只计运行中数量且标签回退显示角色名
+	a.workspaces[0].Terminals = append(a.workspaces[0].Terminals,
+		terminalInfo{ID: "t_arch_live", WorkspaceID: a.workspaces[0].ID, Agent: "claude", RoleID: "role_arch", Running: true},
+		terminalInfo{ID: "t_arch_done", WorkspaceID: a.workspaces[0].ID, Agent: "claude", RoleID: "role_arch", Running: false},
+	)
+	if gotName, _ := a.terminalDisplay(locales.In("zh-Hans"), terminalInfo{ID: "t_arch_live", Agent: "claude", RoleID: "role_arch", Running: true}); gotName != "架构师" {
+		t.Fatalf("terminalDisplay(role) name = %q, want 架构师", gotName)
+	}
+
+	// 核对活状态统计：role_arch 1 终端 + 1 活跃群聊（忽略已归档群聊与已退出终端）；role_ops 1 飞书机器人；role_rev 1 飞书群分身 + 1 群聊
+	if u := a.roleLiveUsage("role_arch"); u.termCount != 1 || u.discCount != 1 || len(u.larkBots) != 0 {
+		t.Fatalf("role_arch usage = %+v", u)
+	}
+	if u := a.roleLiveUsage("role_ops"); len(u.larkBots) != 1 || u.larkBots[0] != "值班分身" {
+		t.Fatalf("role_ops usage = %+v", u)
+	}
+	if u := a.roleLiveUsage("role_rev"); len(u.larkBots) != 1 || u.larkBots[0] != "评审机器人" || u.discCount != 1 {
+		t.Fatalf("role_rev usage = %+v", u)
+	}
+
+	// 目标工作区优先「当前所在工作区」：当前选在 w2 时，即便 role_ops 配了 DefaultWorkspaceID=w1，仍应落到 w2
+	w1, w2 := a.workspaces[0], a.workspaces[1]
+	a.selected = w2.ID
+	if got := a.roleLaunchTargetWorkspace(a.roles.list[4]); got == nil || got.ID != w2.ID {
+		t.Fatalf("target when viewing w2 = %+v, want %s", got, w2.ID)
+	}
+	// 不在工作区视图时，回退到角色默认工作区 w1
+	a.selected = ""
+	if got := a.roleLaunchTargetWorkspace(a.roles.list[4]); got == nil || got.ID != w1.ID {
+		t.Fatalf("target when outside workspace = %+v, want %s", got, w1.ID)
+	}
+
+	// 在弹框里点击 role_ops 的一键启动按钮：渲染活状态且向当前工作区 w2 发 terminal.create(roleId)
+	a.selected = w2.ID
+	a.openRolesManageModal()
+	tt := newPreviewTesterSize(a, false, 1200, 760)
+	if !tt.HasText("值班分身") || !tt.HasText("1 个终端") || !tt.HasText("1 个群聊") {
+		t.Fatal("role modal cards missing expected live status badges")
+	}
+	wantTip := locales.In("zh-Hans").RolesStartInWorkspace(a.workspaceLabel(locales.In("zh-Hans"), w2))
+	if err := tt.Click(wantTip); err != nil {
+		t.Fatalf("click quick launch %q: %v", wantTip, err)
+	}
+	if a.roles.modal.open {
+		t.Fatal("role modal should close after clicking quick launch")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(created)
+		mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(created) == 0 || created[0]["workspace"] != w2.ID || created[0]["roleId"] != "role_arch" {
+		t.Fatalf("created = %+v, want workspace=%s roleId=role_arch", created, w2.ID)
+	}
+}
+
 func TestPreviewRoles(t *testing.T) {
 	if os.Getenv("POSSE_PREVIEW_DIR") == "" {
 		t.Skip("set POSSE_PREVIEW_DIR to render previews")
@@ -639,9 +735,20 @@ func TestPreviewRoles(t *testing.T) {
 		a.selected = "w1"
 		a.roles.loaded = true
 		a.roles.list = samplePreviewRoles()
-		// 前两个角色配自定义透明圆形头像，其余保持圆形色标首字，方便对照视觉效果
+		// 前两个角色配自定义透明圆形头像，其余保持圆形色标首字，并补充活状态数据方便对照视觉效果
 		a.roles.list[0].Avatar = installPreviewRoleAvatar(t, a, color.NRGBA{R: 217, G: 119, B: 87, A: 255}, color.NRGBA{R: 255, G: 248, B: 240, A: 255})
 		a.roles.list[4].Avatar = installPreviewRoleAvatar(t, a, color.NRGBA{R: 62, G: 142, B: 208, A: 255}, color.NRGBA{R: 240, G: 248, B: 255, A: 255})
+		a.lark.loaded = true
+		a.lark.bots = []lark.BotConfig{
+			{ID: "bot_ops", Name: "值班分身", RoleID: "role_ops"},
+			{ID: "bot_rev", Name: "评审机器人", RoleID: "role_rev"},
+		}
+		a.disc.list = []discSummary{
+			{Key: "d_1", Title: "需求评审", Status: "active", MemberList: []discMemberBrief{{ID: "m1", RoleID: "role_arch"}, {ID: "m2", RoleID: "role_rev"}}},
+		}
+		a.workspaces[0].Terminals = append(a.workspaces[0].Terminals,
+			terminalInfo{ID: "t_arch_live", WorkspaceID: a.workspaces[0].ID, Agent: "claude", RoleID: "role_arch", Running: true},
+		)
 		a.openRolesManageModal()
 		savePNG(t, newPreviewTesterSize(a, dark, 1200, 760), "roles-grid-"+suffix+".png")
 

@@ -359,7 +359,7 @@ func (d *Daemon) lostInfo(t store.Terminal) terminalInfo {
 
 func (d *Daemon) lostInfoWithMeta(t store.Terminal, meta store.DiscussionTerminalMeta) terminalInfo {
 	return terminalInfo{ID: t.ID, WorkspaceID: t.WorkspaceID, Title: lostFallback(t), SessionTitle: t.SessionTitle, Name: t.Title, Command: t.Command, Dir: t.Cwd,
-		Agent: t.Agent, SessionID: t.SessionID, CreatedAt: t.CreatedAt, Lost: t.State == "lost", Pinned: t.Pinned, Parked: t.State == "parked", RunGen: t.RunGen,
+		Agent: t.Agent, RoleID: t.RoleID, SessionID: t.SessionID, CreatedAt: t.CreatedAt, Lost: t.State == "lost", Pinned: t.Pinned, Parked: t.State == "parked", RunGen: t.RunGen,
 		Lark: meta.LarkActive, DiscussionID: meta.DiscussionID, DiscussionTitle: meta.DiscussionTitle, MemberName: meta.MemberName}
 }
 

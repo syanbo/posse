@@ -53,6 +53,7 @@ type session struct {
 	// 建好后不变的信息，从 Terminal.Info 抄一份，免得到处调方法
 	ID          string
 	WorkspaceID string
+	RoleID      string // 可选：以全局角色启动的独立终端归属角色 ID
 	Dir         string
 	origDir     string // 启动时的原始目录（用于聊天子目录归属，不随恢复后的前台目录改变）
 	Command     []string

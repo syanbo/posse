@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"posse/internal/agent"
 	"posse/internal/errtext"
 	"posse/internal/roleavatar"
 	"posse/internal/store"
@@ -281,5 +282,78 @@ func TestRoleAvatarSavePreserveReplaceAndPrune(t *testing.T) {
 	}
 	if roleavatar.Has(d.cfg.Home, r1.Avatar) {
 		t.Fatalf("deleted role avatar %s was not pruned", r1.Avatar)
+	}
+}
+
+func TestTerminalCreateWithRoleAndBrief(t *testing.T) {
+	d, w := newTestDaemon(t)
+	d.launcher = agent.Launcher{Exe: "/bin/true", Home: d.cfg.Home}
+	ctx := context.Background()
+
+	// 在 PATH 中放一个假 claude 脚本，确保 PTY 可立即启动且保持存活供 hook 校验
+	binDir := t.TempDir()
+	fakeClaude := filepath.Join(binDir, "claude")
+	if err := os.WriteFile(fakeClaude, []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	role, err := d.store.SaveRole(store.Role{
+		Name:        "Security Auditor",
+		Description: "Audit concurrency and boundary risks without editing files.",
+		Agent:       "claude",
+		Model:       "claude-opus-5-5",
+		Effort:      "high",
+		Permission:  store.RolePermReadOnly,
+		Color:       3,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. roleId 与 command 互斥
+	rawBad, _ := json.Marshal(map[string]any{"workspace": w.ID, "roleId": role.ID, "command": []string{"/bin/sh"}})
+	if _, err := d.terminalCreate(ctx, rawBad); err == nil || !strings.Contains(err.Error(), "role and command are exclusive") {
+		t.Fatalf("expected exclusive error, got %v", err)
+	}
+
+	// 2. 不存在的角色报 not found
+	rawMissing, _ := json.Marshal(map[string]any{"workspace": w.ID, "roleId": "role_missing"})
+	if _, err := d.terminalCreate(ctx, rawMissing); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("expected not found error, got %v", err)
+	}
+
+	// 3. 以全局角色启动独立终端：保留 RoleID、写入只读隔离参数与数据库记录，并在 SessionStart 返回角色说明
+	rawOK, _ := json.Marshal(map[string]any{"workspace": w.ID, "roleId": role.ID})
+	res, err := d.terminalCreate(ctx, rawOK)
+	if err != nil {
+		t.Fatalf("terminalCreate(roleId): %v", err)
+	}
+	info := res.(terminalInfo)
+	if info.RoleID != role.ID || info.Agent != "claude" {
+		t.Fatalf("terminalInfo = %+v, want roleId=%s agent=claude", info, role.ID)
+	}
+	cmdStr := strings.Join(info.Command, " ")
+	if !strings.Contains(cmdStr, "claude-opus-5-5") || !strings.Contains(cmdStr, "--effort 'high'") || !strings.Contains(cmdStr, "--disallowedTools") {
+		t.Fatalf("role launch command missing model/effort/readonly flags: %q", cmdStr)
+	}
+	stored, err := d.store.TerminalResume(info.ID)
+	if err != nil || stored.RoleID != role.ID {
+		t.Fatalf("stored TerminalResume = %+v, %v; want roleId=%s", stored, err, role.ID)
+	}
+
+	s := d.liveSession(info.ID)
+	if s == nil {
+		t.Fatal("live session missing")
+	}
+	brief := d.sessionBrief(ctx, s, hookEventParams{
+		Agent:   "claude",
+		Event:   "SessionStart",
+		Payload: json.RawMessage(`{"source":"startup","session_id":"sid-role-1"}`),
+	})
+	if !strings.Contains(brief, "Active Posse Role: Security Auditor") ||
+		!strings.Contains(brief, "read-only") ||
+		!strings.Contains(brief, "Audit concurrency and boundary risks") {
+		t.Fatalf("unexpected role SessionStart brief: %q", brief)
 	}
 }

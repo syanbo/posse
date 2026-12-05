@@ -12991,6 +12991,50 @@
   "@rolesPresetsAllExist": {
     "description": "Feedback text shown when importing starter roles finds all presets already exist."
   },
+  "rolesLaunchMenu": "Start as Role",
+  "@rolesLaunchMenu": {
+    "description": "Submenu in the new terminal and workspace menus to launch a standalone terminal using a global role."
+  },
+  "rolesManageMenu": "Manage Roles…",
+  "@rolesManageMenu": {
+    "description": "Item at the bottom of the Start as Role submenu that opens the unified role modal."
+  },
+  "rolesStartInWorkspace": "Start terminal in {workspace}",
+  "@rolesStartInWorkspace": {
+    "description": "Tooltip of the quick-launch play button on a role card. workspace is the target workspace label.",
+    "placeholders": {
+      "workspace": {
+        "type": "String"
+      }
+    }
+  },
+  "rolesLiveLarkCount": "{count, plural, one {# Feishu bot} other {# Feishu bots}}",
+  "@rolesLiveLarkCount": {
+    "description": "Badge on a role card showing how many Feishu bots use this role.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "rolesLiveTermCount": "{count, plural, one {# terminal} other {# terminals}}",
+  "@rolesLiveTermCount": {
+    "description": "Badge on a role card showing how many running standalone terminals use this role.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "rolesLiveDiscCount": "{count, plural, one {# group chat} other {# group chats}}",
+  "@rolesLiveDiscCount": {
+    "description": "Badge on a role card showing how many active group chats include this role.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "groupChatTitle": "Group Chats",
   "@groupChatTitle": {
     "description": "Pinned workspace sidebar section heading for group chats."

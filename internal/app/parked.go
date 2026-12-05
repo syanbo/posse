@@ -242,7 +242,7 @@ func (a *app) parkedTab(c *ui.Context, w *workspace, term terminalInfo, i int, a
 		if active {
 			ringBg = t.SurfacePressed
 		}
-		sessionAgentTile(c, term.Agent, smallIcon(), true, true, term.Lark, ringBg)
+		a.sessionTerminalTile(c, term, term.Agent, smallIcon(), true, true, term.Lark, ringBg)
 		if renaming {
 			a.renameInput(c, term)
 			return

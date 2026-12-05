@@ -43,6 +43,7 @@ type handoffHello struct {
 type handoffTerm struct {
 	Term                host.Record             `json:"term"`
 	Agent               string                  `json:"agent,omitempty"`
+	RoleID              string                  `json:"roleId,omitempty"` // 兼容可选字段：以全局角色启动的独立终端归属角色 ID，不升 handoffVersion
 	Model               string                  `json:"model,omitempty"`
 	Effort              string                  `json:"effort,omitempty"`
 	Fast                *bool                   `json:"fast,omitempty"`
@@ -434,7 +435,7 @@ func pauseForHandoff(s *session) (handoffTerm, *os.File, error) {
 	s.mu.Lock()
 	rec.Agent = s.Agent()
 	ht := handoffTerm{
-		Term: rec, Agent: s.agent, Model: s.model, Effort: s.effort, Fast: cloneBoolPtr(s.fast), Hooked: s.hooked, HookedPg: s.agentPg, Fg: s.fg, Unread: s.unread,
+		Term: rec, Agent: s.agent, RoleID: s.RoleID, Model: s.model, Effort: s.effort, Fast: cloneBoolPtr(s.fast), Hooked: s.hooked, HookedPg: s.agentPg, Fg: s.fg, Unread: s.unread,
 		Runtime: s.runtime, DiscussionTurn: s.discussionTurn, AntigravityDelivery: s.agyDelivery,
 		TitleState: true, GrokName: s.grokName, AgentTitle: s.agentTitle,
 		ExitedAgent: s.exitedAgent, ExitedSessionTitle: s.exitedSessionTitle, ExitedTitle: s.exitedTitle, Pinned: s.pinned, RunGen: s.runGen, ResumeToken: s.resumeToken,
@@ -623,7 +624,11 @@ func (d *Daemon) adopt(in *incoming) error {
 			agyStoppedNormal = ht.AgyStoppedNormal
 			agyStoppedBG = ht.AgyStoppedBG
 		}
-		s := &session{Terminal: t, ID: info.ID, WorkspaceID: info.WorkspaceID, Dir: info.Dir, origDir: origDir, Command: info.Command, CreatedAt: info.CreatedAt, runGen: runGen, resumeToken: resumeToken,
+		roleID := ht.RoleID
+		if roleID == "" && rerr == nil {
+			roleID = r.RoleID
+		}
+		s := &session{Terminal: t, ID: info.ID, WorkspaceID: info.WorkspaceID, RoleID: roleID, Dir: info.Dir, origDir: origDir, Command: info.Command, CreatedAt: info.CreatedAt, runGen: runGen, resumeToken: resumeToken,
 			agent: ht.Agent, agentGen: agentGen, model: model, effort: effort, fast: fast, hooked: ht.Hooked, agentPg: ht.HookedPg, fg: ht.Fg, pinned: pinned, unread: ht.Unread, runtime: ht.Runtime, discussionTurn: ht.DiscussionTurn,
 			agyDelivery: agyDelivery, agyDeliveryToken: agyDeliveryToken, agyPreInvocationSeen: ht.AgyPreInvocationSeen,
 			agyStoppedAt: agyStoppedAt, agyStoppedGen: agyStoppedGen, agyStoppedNormal: agyStoppedNormal, agyStoppedBG: agyStoppedBG, agyBackgroundBusy: ht.AgyBackgroundBusy,

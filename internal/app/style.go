@@ -1129,13 +1129,36 @@ const parkedTileOpacity = 0.55
 // sessionAgentTile 同 agentTile；parked 时降低底层色块透明度，pinned 时在右上角叠图钉角标，
 // lark 时在左下角叠白底官方三色飞书角标，外圈均用所在区域底色抠出细边。
 func sessionAgentTile(c *ui.Context, agent string, size float32, pinned, parked, lark bool, ringBg ui.Color) ui.Element {
-	if !pinned && !parked && !lark {
+	return sessionTileWithBadges(c, size, pinned, parked, lark, ringBg, func() ui.Element {
 		return agentTile(c, agent, size)
+	})
+}
+
+// sessionTerminalTile 为终端渲染行首/标签图标：绑定全局角色时显示圆形角色头像，否则回退为引擎色块，统一叠加固定/休眠/飞书角标。
+func (a *app) sessionTerminalTile(c *ui.Context, term terminalInfo, iconAgent string, size float32, pinned, parked, lark bool, ringBg ui.Color) ui.Element {
+	if term.RoleID != "" {
+		a.ensureRolesLoaded()
+		if role := a.findGlobalRole(term.RoleID); role != nil {
+			tip := role.Name
+			if iconAgent != "" {
+				tip = role.Name + " · " + agentTitle(iconAgent)
+			}
+			return sessionTileWithBadges(c, size, pinned, parked, lark, ringBg, func() ui.Element {
+				return a.roleAvatar(c, *role, size).Tooltip(tip)
+			})
+		}
+	}
+	return sessionAgentTile(c, iconAgent, size, pinned, parked, lark, ringBg)
+}
+
+func sessionTileWithBadges(c *ui.Context, size float32, pinned, parked, lark bool, ringBg ui.Color, drawBase func() ui.Element) ui.Element {
+	if !pinned && !parked && !lark {
+		return drawBase()
 	}
 	t := c.Theme()
 	wrap := ui.Box(c).Size(size, size).Shrink(0)
 	wrap.Children(func() {
-		base := agentTile(c, agent, size)
+		base := drawBase()
 		if parked {
 			base.Opacity(parkedTileOpacity)
 		}

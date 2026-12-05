@@ -356,8 +356,12 @@ func (d *Daemon) antigravityHook(ctx context.Context, s *session, p hookEventPar
 			return hookEventResult{}
 		}
 		d.refreshHistory(ctx, false, 500*time.Millisecond)
+		var dirBrief string
 		if brief, err := d.indexedAntigravityBrief(ctx, dir, payload.Session); err == nil {
-			return hookEventResult{Brief: brief}
+			dirBrief = brief
+		}
+		if combined := joinBriefs(d.roleBrief(s.RoleID), dirBrief); combined != "" {
+			return hookEventResult{Brief: combined}
 		}
 	}
 	return hookEventResult{}

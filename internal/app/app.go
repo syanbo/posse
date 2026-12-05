@@ -55,6 +55,7 @@ type agentState struct {
 
 type terminalInfo struct {
 	ID, WorkspaceID, Title, Agent string
+	RoleID                        string // 以全局角色启动的独立终端归属角色 ID
 	ExitedAgent                   string // 退出回 shell 后保留的上次 agent 名，已固定会话继续显示原图标
 	SessionID                     string // 休眠或未恢复时保留的会话 ID
 	SessionTitle                  string // 退出或未恢复时保留的显式会话标题，优先级高于任务标题
@@ -2140,6 +2141,35 @@ func (a *app) startTerminalWith(workspaceID, agentName string, model agent.Model
 		var t terminalInfo
 		err := r.call("terminal.create", params, &t, 10*time.Second)
 		// 先刷新让新终端进列表再选中：列表里还没有它时 currentTerminal 会把选中换回第一个
+		r.refresh()
+		if err == nil {
+			r.update(func() { a.openTerminal(workspaceID, t.ID) })
+		}
+	}()
+}
+
+// startRoleTerminal 以全局角色在指定工作区启动一个独立终端（沿用角色的引擎、模型、权限与职责说明）。
+func (a *app) startRoleTerminal(workspaceID, roleID string) {
+	if roleID == "" {
+		return
+	}
+	if workspaceID == chatVirtualID {
+		a.ensureChatAnd(appL(), func(wsID string) {
+			a.startRoleTerminal(wsID, roleID)
+		})
+		return
+	}
+	r := a.request()
+	if !r.canWrite() {
+		return
+	}
+	params := map[string]any{"workspace": workspaceID, "roleId": roleID}
+	if w := a.workspace(workspaceID); w != nil && a.isChat(w.ID) {
+		params["requireChat"] = true
+	}
+	go func() {
+		var t terminalInfo
+		err := r.call("terminal.create", params, &t, 10*time.Second)
 		r.refresh()
 		if err == nil {
 			r.update(func() { a.openTerminal(workspaceID, t.ID) })
