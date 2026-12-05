@@ -12917,6 +12917,79 @@
   "@rolesAvatarImageError": {
     "description": "Error text shown in the role editor when the selected avatar image cannot be decoded or is too large."
   },
+  "rolesModalSearchPlaceholder": "Search by name, responsibilities, or agent…",
+  "@rolesModalSearchPlaceholder": {
+    "description": "Search input placeholder in the unified role modal."
+  },
+  "rolesModalFilterAll": "All",
+  "@rolesModalFilterAll": {
+    "description": "Filter option showing roles of all permission modes in the role modal."
+  },
+  "rolesModalBack": "Back",
+  "@rolesModalBack": {
+    "description": "Button label to return from the inline role editor to the role list inside the unified role modal."
+  },
+  "rolesModalAutoSelectTag": "Selected after save",
+  "@rolesModalAutoSelectTag": {
+    "description": "Badge shown when creating a new role from a picker mode, indicating it will be selected automatically upon saving."
+  },
+  "rolesModalCreateAndSelect": "Create & Select",
+  "@rolesModalCreateAndSelect": {
+    "description": "Primary submit button label when creating a new role inside picker mode."
+  },
+  "rolesModalModeManage": "Manage",
+  "@rolesModalModeManage": {
+    "description": "Mode badge in the unified role modal when opened for library management."
+  },
+  "rolesModalModeMulti": "Multi-select",
+  "@rolesModalModeMulti": {
+    "description": "Mode badge in the unified role modal when selecting multiple roles."
+  },
+  "rolesModalModeSingle": "Select",
+  "@rolesModalModeSingle": {
+    "description": "Mode badge in the unified role modal when selecting a single role."
+  },
+  "rolesModalPickRecipients": "Select Roles to Mention",
+  "@rolesModalPickRecipients": {
+    "description": "Title of the unified role modal when choosing recipients in a group chat."
+  },
+  "rolesModalPickTemplate": "Choose Role Template",
+  "@rolesModalPickTemplate": {
+    "description": "Title of the unified role modal when choosing a role template in the add-member dialog."
+  },
+  "rolesModalPickLarkRole": "Choose Bound Role",
+  "@rolesModalPickLarkRole": {
+    "description": "Title of the unified role modal when binding a role to a Feishu bot or chat override."
+  },
+  "rolesModalTemplateNone": "No template (custom)",
+  "@rolesModalTemplateNone": {
+    "description": "Option to clear role template selection when adding a group chat member."
+  },
+  "rolesModalBrowseOrNew": "Browse All / New Role…",
+  "@rolesModalBrowseOrNew": {
+    "description": "Menu and @-popup footer action that opens the unified role modal to browse or create roles."
+  },
+  "rolesModalSelectedCount": "{count, plural, =0 {No role selected (everyone)} one {1 role selected} other {# roles selected}}",
+  "@rolesModalSelectedCount": {
+    "description": "Footer selection summary in multi-select mode of the unified role modal.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "rolesModalSingleHint": "Click a role to select, or create a new one.",
+  "@rolesModalSingleHint": {
+    "description": "Footer helper text in single-select mode of the unified role modal."
+  },
+  "rolesModalNoMatches": "No matching roles. Create one right here.",
+  "@rolesModalNoMatches": {
+    "description": "Empty search result text inside the unified role modal."
+  },
+  "rolesModalConfirm": "Confirm",
+  "@rolesModalConfirm": {
+    "description": "Primary confirm button label in multi-select mode of the unified role modal."
+  },
   "groupChatTitle": "Group Chats",
   "@groupChatTitle": {
     "description": "Pinned workspace sidebar section heading for group chats."

@@ -280,6 +280,7 @@ func (a *app) build(c *ui.Context) {
 	a.editDiscussionDialog(c)
 	a.memberDialog(c)
 	a.roleEditorDialog(c)
+	a.roleModalDialog(c, roleModalHostMain)
 	a.joinDialog(c)
 	a.inviteDialog(c)
 	a.quickDialog(c)

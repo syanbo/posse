@@ -36297,6 +36297,258 @@ func (msgs Messages) RolesAvatarImageError() string {
 	return Catalog.Format(msgs.locale, "rolesAvatarImageError", nil)
 }
 
+// RolesModalSearchPlaceholder says "Search by name, responsibilities, or agent…"
+// in the language the app shows.
+//
+// Search input placeholder in the unified role modal.
+func RolesModalSearchPlaceholder() string { return In(i18n.Locale()).RolesModalSearchPlaceholder() }
+
+// RolesModalSearchPlaceholder says "Search by name, responsibilities, or agent…"
+// in the language of msgs.
+//
+// Search input placeholder in the unified role modal.
+func (msgs Messages) RolesModalSearchPlaceholder() string {
+	return Catalog.Format(msgs.locale, "rolesModalSearchPlaceholder", nil)
+}
+
+// RolesModalFilterAll says "All"
+// in the language the app shows.
+//
+// Filter option showing roles of all permission modes in the role modal.
+func RolesModalFilterAll() string { return In(i18n.Locale()).RolesModalFilterAll() }
+
+// RolesModalFilterAll says "All"
+// in the language of msgs.
+//
+// Filter option showing roles of all permission modes in the role modal.
+func (msgs Messages) RolesModalFilterAll() string {
+	return Catalog.Format(msgs.locale, "rolesModalFilterAll", nil)
+}
+
+// RolesModalBack says "Back"
+// in the language the app shows.
+//
+// Button label to return from the inline role editor to the role list
+// inside the unified role modal.
+func RolesModalBack() string { return In(i18n.Locale()).RolesModalBack() }
+
+// RolesModalBack says "Back"
+// in the language of msgs.
+//
+// Button label to return from the inline role editor to the role list
+// inside the unified role modal.
+func (msgs Messages) RolesModalBack() string {
+	return Catalog.Format(msgs.locale, "rolesModalBack", nil)
+}
+
+// RolesModalAutoSelectTag says "Selected after save"
+// in the language the app shows.
+//
+// Badge shown when creating a new role from a picker mode, indicating it
+// will be selected automatically upon saving.
+func RolesModalAutoSelectTag() string { return In(i18n.Locale()).RolesModalAutoSelectTag() }
+
+// RolesModalAutoSelectTag says "Selected after save"
+// in the language of msgs.
+//
+// Badge shown when creating a new role from a picker mode, indicating it
+// will be selected automatically upon saving.
+func (msgs Messages) RolesModalAutoSelectTag() string {
+	return Catalog.Format(msgs.locale, "rolesModalAutoSelectTag", nil)
+}
+
+// RolesModalCreateAndSelect says "Create & Select"
+// in the language the app shows.
+//
+// Primary submit button label when creating a new role inside picker mode.
+func RolesModalCreateAndSelect() string { return In(i18n.Locale()).RolesModalCreateAndSelect() }
+
+// RolesModalCreateAndSelect says "Create & Select"
+// in the language of msgs.
+//
+// Primary submit button label when creating a new role inside picker mode.
+func (msgs Messages) RolesModalCreateAndSelect() string {
+	return Catalog.Format(msgs.locale, "rolesModalCreateAndSelect", nil)
+}
+
+// RolesModalModeManage says "Manage"
+// in the language the app shows.
+//
+// Mode badge in the unified role modal when opened for library management.
+func RolesModalModeManage() string { return In(i18n.Locale()).RolesModalModeManage() }
+
+// RolesModalModeManage says "Manage"
+// in the language of msgs.
+//
+// Mode badge in the unified role modal when opened for library management.
+func (msgs Messages) RolesModalModeManage() string {
+	return Catalog.Format(msgs.locale, "rolesModalModeManage", nil)
+}
+
+// RolesModalModeMulti says "Multi-select"
+// in the language the app shows.
+//
+// Mode badge in the unified role modal when selecting multiple roles.
+func RolesModalModeMulti() string { return In(i18n.Locale()).RolesModalModeMulti() }
+
+// RolesModalModeMulti says "Multi-select"
+// in the language of msgs.
+//
+// Mode badge in the unified role modal when selecting multiple roles.
+func (msgs Messages) RolesModalModeMulti() string {
+	return Catalog.Format(msgs.locale, "rolesModalModeMulti", nil)
+}
+
+// RolesModalModeSingle says "Select"
+// in the language the app shows.
+//
+// Mode badge in the unified role modal when selecting a single role.
+func RolesModalModeSingle() string { return In(i18n.Locale()).RolesModalModeSingle() }
+
+// RolesModalModeSingle says "Select"
+// in the language of msgs.
+//
+// Mode badge in the unified role modal when selecting a single role.
+func (msgs Messages) RolesModalModeSingle() string {
+	return Catalog.Format(msgs.locale, "rolesModalModeSingle", nil)
+}
+
+// RolesModalPickRecipients says "Select Roles to Mention"
+// in the language the app shows.
+//
+// Title of the unified role modal when choosing recipients in a group chat.
+func RolesModalPickRecipients() string { return In(i18n.Locale()).RolesModalPickRecipients() }
+
+// RolesModalPickRecipients says "Select Roles to Mention"
+// in the language of msgs.
+//
+// Title of the unified role modal when choosing recipients in a group chat.
+func (msgs Messages) RolesModalPickRecipients() string {
+	return Catalog.Format(msgs.locale, "rolesModalPickRecipients", nil)
+}
+
+// RolesModalPickTemplate says "Choose Role Template"
+// in the language the app shows.
+//
+// Title of the unified role modal when choosing a role template in the
+// add-member dialog.
+func RolesModalPickTemplate() string { return In(i18n.Locale()).RolesModalPickTemplate() }
+
+// RolesModalPickTemplate says "Choose Role Template"
+// in the language of msgs.
+//
+// Title of the unified role modal when choosing a role template in the
+// add-member dialog.
+func (msgs Messages) RolesModalPickTemplate() string {
+	return Catalog.Format(msgs.locale, "rolesModalPickTemplate", nil)
+}
+
+// RolesModalPickLarkRole says "Choose Bound Role"
+// in the language the app shows.
+//
+// Title of the unified role modal when binding a role to a Feishu bot or
+// chat override.
+func RolesModalPickLarkRole() string { return In(i18n.Locale()).RolesModalPickLarkRole() }
+
+// RolesModalPickLarkRole says "Choose Bound Role"
+// in the language of msgs.
+//
+// Title of the unified role modal when binding a role to a Feishu bot or
+// chat override.
+func (msgs Messages) RolesModalPickLarkRole() string {
+	return Catalog.Format(msgs.locale, "rolesModalPickLarkRole", nil)
+}
+
+// RolesModalTemplateNone says "No template (custom)"
+// in the language the app shows.
+//
+// Option to clear role template selection when adding a group chat member.
+func RolesModalTemplateNone() string { return In(i18n.Locale()).RolesModalTemplateNone() }
+
+// RolesModalTemplateNone says "No template (custom)"
+// in the language of msgs.
+//
+// Option to clear role template selection when adding a group chat member.
+func (msgs Messages) RolesModalTemplateNone() string {
+	return Catalog.Format(msgs.locale, "rolesModalTemplateNone", nil)
+}
+
+// RolesModalBrowseOrNew says "Browse All / New Role…"
+// in the language the app shows.
+//
+// Menu and @-popup footer action that opens the unified role modal to
+// browse or create roles.
+func RolesModalBrowseOrNew() string { return In(i18n.Locale()).RolesModalBrowseOrNew() }
+
+// RolesModalBrowseOrNew says "Browse All / New Role…"
+// in the language of msgs.
+//
+// Menu and @-popup footer action that opens the unified role modal to
+// browse or create roles.
+func (msgs Messages) RolesModalBrowseOrNew() string {
+	return Catalog.Format(msgs.locale, "rolesModalBrowseOrNew", nil)
+}
+
+// RolesModalSelectedCount says "{count, plural, =0 {No role selected (everyone)} one {1 role selected} other {# roles selected}}"
+// in the language the app shows.
+//
+// Footer selection summary in multi-select mode of the unified role modal.
+func RolesModalSelectedCount(count int) string {
+	return In(i18n.Locale()).RolesModalSelectedCount(count)
+}
+
+// RolesModalSelectedCount says "{count, plural, =0 {No role selected (everyone)} one {1 role selected} other {# roles selected}}"
+// in the language of msgs.
+//
+// Footer selection summary in multi-select mode of the unified role modal.
+func (msgs Messages) RolesModalSelectedCount(count int) string {
+	return Catalog.Format(msgs.locale, "rolesModalSelectedCount", map[string]any{"count": count})
+}
+
+// RolesModalSingleHint says "Click a role to select, or create a new one."
+// in the language the app shows.
+//
+// Footer helper text in single-select mode of the unified role modal.
+func RolesModalSingleHint() string { return In(i18n.Locale()).RolesModalSingleHint() }
+
+// RolesModalSingleHint says "Click a role to select, or create a new one."
+// in the language of msgs.
+//
+// Footer helper text in single-select mode of the unified role modal.
+func (msgs Messages) RolesModalSingleHint() string {
+	return Catalog.Format(msgs.locale, "rolesModalSingleHint", nil)
+}
+
+// RolesModalNoMatches says "No matching roles. Create one right here."
+// in the language the app shows.
+//
+// Empty search result text inside the unified role modal.
+func RolesModalNoMatches() string { return In(i18n.Locale()).RolesModalNoMatches() }
+
+// RolesModalNoMatches says "No matching roles. Create one right here."
+// in the language of msgs.
+//
+// Empty search result text inside the unified role modal.
+func (msgs Messages) RolesModalNoMatches() string {
+	return Catalog.Format(msgs.locale, "rolesModalNoMatches", nil)
+}
+
+// RolesModalConfirm says "Confirm"
+// in the language the app shows.
+//
+// Primary confirm button label in multi-select mode of the unified role
+// modal.
+func RolesModalConfirm() string { return In(i18n.Locale()).RolesModalConfirm() }
+
+// RolesModalConfirm says "Confirm"
+// in the language of msgs.
+//
+// Primary confirm button label in multi-select mode of the unified role
+// modal.
+func (msgs Messages) RolesModalConfirm() string {
+	return Catalog.Format(msgs.locale, "rolesModalConfirm", nil)
+}
+
 // GroupChatTitle says "Group Chats"
 // in the language the app shows.
 //

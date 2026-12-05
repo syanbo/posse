@@ -208,6 +208,28 @@ func (a *app) atPopup(c *ui.Context, d *discDetail, box ui.Element, cands []atCa
 				b.text = a.pickAt(b.text, at, query, x)
 			}
 		}
+		if d.writable() {
+			hline(c).Margin(2, 4)
+			more := ui.Row(c.Key("at-open-role-modal")).Gap(8).Padding(6, 8).Radius(rRow).AlignItems(ui.Center).Role(ui.RoleButton).Label(m.RolesModalBrowseOrNew())
+			moreBg := ui.Transparent
+			if more.Hovered() {
+				moreBg = colors(t).wash
+			}
+			more.Background(more.AnimateColor("bg", moreBg, hover))
+			more.Children(func() {
+				ui.Box(c).Size(smallIcon(), smallIcon()).Center().Shrink(0).Children(func() {
+					ui.Icon(c, iconRole).FontSize(fsSmall).TextColor(t.Accent)
+				})
+				ui.Text(c, m.RolesModalBrowseOrNew()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent).MaxLines(1).Shrink(1)
+			})
+			if more.Clicked() {
+				r := []rune(b.text)
+				end := min(at+1+len([]rune(query)), len(r))
+				b.text = string(r[:at]) + string(r[end:])
+				b.at = atState{caretTo: at, skip: at + 1}
+				a.openDiscRoleRecipientsModal(d, activeMembers(d), m)
+			}
+		}
 	})
 }
 

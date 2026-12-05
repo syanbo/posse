@@ -596,6 +596,7 @@ func (a *app) settingsWindowView(c *ui.Context) {
 	})
 
 	owner.pluginSettingsDialogs(c)
+	owner.roleModalDialog(c, roleModalHostSettings)
 	owner.settingsConfirmDialog(c)
 	owner.sysMenuView(c)
 }

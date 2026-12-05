@@ -1038,22 +1038,12 @@ func (a *app) larkRoleRow(c *ui.Context, key string, allowInherit bool, roleID *
 			ui.Text(c, label).FontSize(fsBody).TextColor(fg).SingleLine().Shrink(1).MinWidth(0)
 			ui.Icon(c, iconDown).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
 		})
-		menuButton(c, btn, func(pm *popMenu) {
-			if pm.Item(firstLabel).Checked(selected == "").Chosen() {
-				*roleID = ""
-			}
-			if len(roles) > 0 {
-				pm.Separator()
-			}
-			for _, r := range roles {
-				rc := r
-				if pm.Item(rc.Name).Checked(selected == rc.ID).Lead(func() {
-					a.roleAvatar(c, rc, smallIcon())
-				}).Chosen() {
-					*roleID = rc.ID
-				}
-			}
-		})
+		if btn.Clicked() {
+			a.openRolesSingleModal(roleModalHostSettings, m.RolesModalPickLarkRole(), true, firstLabel, selected, func(id string) {
+				*roleID = id
+				a.windowOwner().invalidateSettingsWindow()
+			})
+		}
 	})
 }
 

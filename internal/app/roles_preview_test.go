@@ -414,6 +414,142 @@ func TestLarkRolePickerShowsAndSelects(t *testing.T) {
 	if a.lark.draft.RoleID != "r_triage" {
 		t.Fatalf("draft.RoleID = %q, want r_triage", a.lark.draft.RoleID)
 	}
+	if a.roles.modal.open {
+		t.Fatal("single-select role modal should close after picking a role")
+	}
+}
+
+func TestRolesUnifiedModalNavigationSearchAndInlineEdit(t *testing.T) {
+	a := previewApp(t)
+	a.selected = "w1"
+	a.roles.loaded = true
+	a.roles.list = samplePreviewRoles()
+	tt := newPreviewTesterSize(a, false, 1200, 760)
+
+	// 点击左侧全局导航「角色」直接打开统一弹框，不切换当前工作区
+	if err := tt.Click("角色"); err != nil {
+		t.Fatalf("click nav roles: %v", err)
+	}
+	if !a.roles.modal.open || a.roles.modal.mode != roleModalManage || a.roles.modal.host != roleModalHostMain {
+		t.Fatalf("unexpected modal state: %+v", a.roles.modal)
+	}
+	if a.selected != "w1" {
+		t.Fatalf("selected switched away from workspace: got %q", a.selected)
+	}
+
+	// 按权限与关键词过滤
+	a.roles.modal.permFilter = 1 // 只读
+	a.roles.modal.search = "审查"
+	tt.Frame()
+	if !tt.HasText("审查官") || tt.HasText("前端") {
+		t.Fatal("modal filter did not narrow roles as expected")
+	}
+	a.roles.modal.permFilter = 0
+	a.roles.modal.search = ""
+	tt.Frame()
+
+	// 点击新建进入弹框内二级编辑态（不另起第二层弹窗）
+	if err := tt.Click("新建角色"); err != nil {
+		t.Fatalf("click new role in modal: %v", err)
+	}
+	if !a.roles.modal.editing || a.roles.form.open {
+		t.Fatalf("expected inline editing in modal, editing=%v form.open=%v", a.roles.modal.editing, a.roles.form.open)
+	}
+	if err := tt.Click("返回列表"); err != nil {
+		t.Fatalf("click back to list: %v", err)
+	}
+	if a.roles.modal.editing || !a.roles.modal.open {
+		t.Fatalf("expected return to modal list, editing=%v open=%v", a.roles.modal.editing, a.roles.modal.open)
+	}
+}
+
+func TestRolesUnifiedModalInlineCreateAutoSelects(t *testing.T) {
+	srv := rpc.NewServer()
+	srv.Handle("role.save", func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			Name       string `json:"name"`
+			Permission string `json:"permission"`
+			Color      int    `json:"color"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		return store.Role{ID: "role_sec_new", Name: p.Name, Permission: p.Permission, Color: p.Color}, nil
+	})
+	srv.Handle("role.list", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"roles": []store.Role{{ID: "role_sec_new", Name: "安全审计", Permission: store.RolePermAsk}}}, nil
+	})
+	sock := startAppTestRPC(t, srv)
+
+	a := previewApp(t)
+	a.c = &client.Client{Socket: sock}
+	a.openSettingsRoute(settingsRouteLark)
+	a.roles.loaded = true
+	a.roles.list = samplePreviewRoles()[:2]
+	a.lark = larkUIState{
+		loaded:   true,
+		editing:  true,
+		draft:    lark.BotConfig{ID: "lbot_1", Name: "Bot", Profile: "p1"},
+		statuses: map[string]lark.BotStatus{},
+	}
+
+	tt := newSettingsPreviewTesterSize(a, false, settingsWindowWidth, 860)
+	if err := tt.Click("未绑定角色（自定义）"); err != nil {
+		t.Fatalf("open lark role modal: %v", err)
+	}
+	if !a.roles.modal.open || a.roles.modal.host != roleModalHostSettings || a.roles.modal.mode != roleModalSingle {
+		t.Fatalf("expected settings single modal, got %+v", a.roles.modal)
+	}
+	if err := tt.Click("新建角色"); err != nil {
+		t.Fatalf("open inline create in lark role modal: %v", err)
+	}
+	a.roles.form.name = "安全审计"
+	tt.Frame()
+	if err := tt.Click("创建并选中"); err != nil {
+		t.Fatalf("click create and select: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		a.runPending()
+		if !a.roles.form.busy && !a.roles.modal.open {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if a.roles.modal.open {
+		t.Fatal("single-select modal did not close after inline create")
+	}
+	if a.lark.draft.RoleID != "role_sec_new" {
+		t.Fatalf("draft.RoleID = %q, want role_sec_new", a.lark.draft.RoleID)
+	}
+
+	// 多选模式：新建后自动勾中并停留在列表等待确认
+	var confirmed []string
+	a.openRolesMultiModal("选择接收角色", []string{"role_arch"}, 4, func(ids []string) {
+		confirmed = ids
+	})
+	a.openRoleEditor(nil)
+	a.roles.form.name = "安全审计"
+	a.saveRoleForm()
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		a.runPending()
+		if !a.roles.form.busy && !a.roles.modal.editing {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !a.roles.modal.open || a.roles.modal.editing {
+		t.Fatalf("multi-select modal should return to list after inline create: %+v", a.roles.modal)
+	}
+	if !slices.Contains(a.roles.modal.selected, "role_sec_new") {
+		t.Fatalf("newly created role not auto-checked in multi-select: %v", a.roles.modal.selected)
+	}
+	ttMain := newPreviewTesterSize(a, false, 1200, 760)
+	if err := ttMain.Click("确定"); err != nil {
+		t.Fatalf("confirm multi-select: %v", err)
+	}
+	if !slices.Contains(confirmed, "role_arch") || !slices.Contains(confirmed, "role_sec_new") {
+		t.Fatalf("confirmed = %v, want role_arch and role_sec_new", confirmed)
+	}
 }
 
 func TestPreviewRoles(t *testing.T) {
@@ -477,5 +613,13 @@ func TestPreviewRoles(t *testing.T) {
 		aGC.selected = discTabKey(aGC.disc.list[0].Key)
 		aGC.disc.panel = true
 		savePNG(t, newPreviewTesterSize(aGC, dark, 1320, 800), "roles-groupchat-"+suffix+".png")
+
+		// 统一角色弹框预览：多选模式（盖在群聊上）+ 弹框内二级新建视图
+		aGC.openRolesMultiModal("选择接收角色", []string{"role_arch", "role_rev"}, 4, nil)
+		savePNG(t, newPreviewTesterSize(aGC, dark, 1200, 780), "roles-modal-multi-"+suffix+".png")
+
+		aGC.openRoleEditor(nil)
+		aGC.roles.form.name = "安全审计"
+		savePNG(t, newPreviewTesterSize(aGC, dark, 1200, 780), "roles-modal-edit-"+suffix+".png")
 	}
 }

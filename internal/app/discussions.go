@@ -2346,6 +2346,10 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 									}
 								}
 							}
+							pm.Separator()
+							if pm.Item(m.RolesModalBrowseOrNew()).Icon(iconRole).Chosen() {
+								a.openDiscRoleRecipientsModal(d, members, m)
+							}
 						}
 						if d.collab != nil {
 							var people []discPerson
@@ -2412,6 +2416,54 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 
 // discComposerInactive 渲染分屏中非焦点群聊格的只读输入区：仅展示该群聊自己保存在 drafts[d.key] 中的草稿与接收者，
 // 点击任意区域将焦点切到该群聊，彻底隔离双群聊输入态与接收者芯片。
+// openDiscRoleRecipientsModal 打开统一角色弹框（多选模式）选择当前群聊的接收角色；
+// 已绑定全局角色的群内成员与未入群全局角色共用角色 ID 勾选，普通自定义成员保持原样保留。
+func (a *app) openDiscRoleRecipientsModal(d *discDetail, members []discMember, m locales.Messages) {
+	b := &a.disc
+	var initRoles []string
+	var customTargets []string
+	for _, tid := range b.targets {
+		if mem := d.member(tid); mem != nil {
+			if mem.RoleID != "" {
+				if !slices.Contains(initRoles, mem.RoleID) {
+					initRoles = append(initRoles, mem.RoleID)
+				}
+				continue
+			}
+			customTargets = append(customTargets, tid)
+			continue
+		}
+		if a.findGlobalRole(tid) != nil && !slices.Contains(initRoles, tid) {
+			initRoles = append(initRoles, tid)
+		}
+	}
+	maxRoles := max(discMaxTargets-len(customTargets), 1)
+	a.openRolesMultiModal(m.RolesModalPickRecipients(), initRoles, maxRoles, func(roleIDs []string) {
+		next := slices.Clone(customTargets)
+		curMembers := activeMembers(d)
+		for _, rid := range roleIDs {
+			r := a.findGlobalRole(rid)
+			targetID := rid
+			for _, mem := range curMembers {
+				if !d.canUse(mem) {
+					continue
+				}
+				if (mem.RoleID != "" && mem.RoleID == rid) || (r != nil && strings.EqualFold(mem.Name, r.Name)) {
+					targetID = mem.ID
+					break
+				}
+			}
+			if !slices.Contains(next, targetID) && len(next) < discMaxTargets {
+				next = append(next, targetID)
+			}
+		}
+		b.targets = next
+		if len(next) > 0 {
+			b.mention = ""
+		}
+	})
+}
+
 func (a *app) discComposerInactive(c *ui.Context, d *discDetail) {
 	t, m := c.Theme(), L(c)
 	dr := a.disc.drafts[d.key]
@@ -3381,6 +3433,7 @@ func (a *app) memberDialog(c *ui.Context) {
 	}
 	d := b.d
 	editing := d.member(f.id)
+	wasRoleModalOpen := a.rolesOwner().roles.modal.open
 	ui.Modal(c, &f.open, func() {
 		ui.Column(c).Width(480).Gap(12).Children(func() {
 			title := m.DiscAddMemberTitle()
@@ -3417,64 +3470,73 @@ func (a *app) memberDialog(c *ui.Context) {
 			}
 			ui.Column(c).Gap(12).Disabled(f.busy).Children(func() {
 				if editing == nil {
-					if roles := a.availableGlobalRoles(); len(roles) > 0 {
-						ui.Column(c).Gap(6).Children(func() {
-							ui.Text(c, m.GroupChatRoleFromLibrary()).FontSize(fsSmall).TextColor(t.TextMuted)
-							ui.Row(c).Gap(6).Wrap().Children(func() {
-								for _, r := range roles {
-									rc := r
-									picked := f.roleID == rc.ID
-									chip := ui.Row(c.Key("member-role-tpl-"+rc.ID)).Gap(4).Padding(4, 8).Radius(rControl).AlignItems(ui.Center).Role(ui.RoleButton).Focusable()
-									if picked {
-										chip.Background(colors(t).tint)
-									} else if chip.Hovered() {
-										chip.Background(colors(t).wash)
-									} else {
-										chip.Background(colors(t).fill)
+					a.ensureRolesLoaded()
+					curTpl := a.findGlobalRole(f.roleID)
+					tplLabel := m.RolesModalTemplateNone()
+					if curTpl != nil {
+						tplLabel = curTpl.Name
+					}
+					ui.Column(c).Gap(6).Children(func() {
+						ui.Text(c, m.GroupChatRoleFromLibrary()).FontSize(fsSmall).TextColor(t.TextMuted)
+						btn := ui.Row(c.Key("member-role-tpl-picker")).MinHeight(buttonBox()).Padding(4, 8).Gap(6).Radius(rControl).AlignItems(ui.Center).Role(ui.RoleButton).Label(tplLabel).Focusable()
+						bg := colors(t).fill
+						if btn.Hovered() {
+							bg = colors(t).fillHi
+						}
+						btn.Background(btn.AnimateColor("bg", bg, hover))
+						pressable(btn)
+						btn.Children(func() {
+							if curTpl != nil {
+								a.roleAvatar(c, *curTpl, smallIcon())
+							}
+							fg := t.Text
+							if curTpl == nil {
+								fg = t.TextMuted
+							}
+							ui.Text(c, tplLabel).FontSize(fsBody).TextColor(fg).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+							if curTpl != nil {
+								rolePermBadge(c, m, curTpl.Permission)
+							}
+							ui.Icon(c, iconDown).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+						})
+						if btn.Clicked() {
+							choicesCopy := slices.Clone(choices)
+							wsChoicesCopy := slices.Clone(wsChoices)
+							a.openRolesSingleModal(roleModalHostMain, m.RolesModalPickTemplate(), true, m.RolesModalTemplateNone(), f.roleID, func(roleID string) {
+								if roleID == "" {
+									f.roleID = ""
+									f.permission = ""
+									return
+								}
+								rc := a.findGlobalRole(roleID)
+								if rc == nil {
+									return
+								}
+								f.roleID = rc.ID
+								f.name = rc.Name
+								f.role = rc.Description
+								f.permission = rc.Permission
+								if rc.Agent != "" && slices.Contains(choicesCopy, rc.Agent) {
+									f.agent = rc.Agent
+									f.model, f.effort, f.modelLabel = rc.Model, rc.Effort, ""
+									if agentCanConfigureModel(f.agent) && a.modelsSupported() {
+										a.ensureAgentModels(f.agent, false)
 									}
-									chip.Children(func() {
-										a.roleAvatar(c, rc, smallIcon())
-										fg := t.Text
-										if picked {
-											fg = t.Accent
-										}
-										ui.Text(c, rc.Name).FontSize(fsSmall).TextColor(fg).SingleLine()
-									})
-									if chip.Clicked() {
-										if picked {
-											// 再次点击已选角色芯片取消关联
-											f.roleID = ""
-											f.permission = ""
-										} else {
-											f.roleID = rc.ID
-											f.name = rc.Name
-											f.role = rc.Description
-											f.permission = rc.Permission
-											if rc.Agent != "" && slices.Contains(choices, rc.Agent) {
-												f.agent = rc.Agent
-												f.model, f.effort, f.modelLabel = rc.Model, rc.Effort, ""
-												if agentCanConfigureModel(f.agent) && a.modelsSupported() {
-													a.ensureAgentModels(f.agent, false)
-												}
-											} else if rc.Agent == "" {
-												// 切到未固定引擎的通用角色时清空旧模型与深度，避免残留上一个角色芯片的参数
-												f.model, f.effort, f.modelLabel = "", "", ""
-											}
-											if rc.DefaultWorkspaceID != "" {
-												for _, wc := range wsChoices {
-													if wc.ID == rc.DefaultWorkspaceID {
-														f.ws = wc.Label
-														f.mode = 0
-														break
-													}
-												}
-											}
+								} else if rc.Agent == "" {
+									f.model, f.effort, f.modelLabel = "", "", ""
+								}
+								if rc.DefaultWorkspaceID != "" {
+									for _, wc := range wsChoicesCopy {
+										if wc.ID == rc.DefaultWorkspaceID {
+											f.ws = wc.Label
+											f.mode = 0
+											break
 										}
 									}
 								}
 							})
-						})
-					}
+						}
+					})
 				}
 				if len(choices) == 0 {
 					ui.Text(c, m.TasksNoAgents()).FontSize(fsBody).TextColor(t.TextMuted)
@@ -3586,4 +3648,7 @@ func (a *app) memberDialog(c *ui.Context) {
 			})
 		})
 	})
+	if wasRoleModalOpen || a.rolesOwner().roles.modal.open {
+		f.open = true
+	}
 }
