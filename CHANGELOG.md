@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.70
+
+- 推出完整主题模式与可视化自定义主题编辑器：内置 8 套精选主题家族（Posse 默认、Merino、Tokyo Night、Catppuccin、Coastal Linen、Forest 与 2 套始终深色 Abyssal Trench、Cathode Amber），同步驱动窗口 UI、16 色终端与光标、代码编辑器/Diff 语法高亮、Markdown/Mermaid 及移动端终端光标；新增快捷颜色主题实时预览面板（`⇧⌘T`）、Ghostty/iTerm2/VS Code 主题导入、`posse theme` CLI 热切换、强调色覆盖（带对比度保护）、窗口液态/系统毛玻璃材质、窗格密度与非聚焦分栏压暗、可选 Claude Code CLI 主题安全联动，以及 22 色 + 内嵌 SV/色相/明度工作台的可视化主题编辑器与 Mayoi 风格选中徽标交互。
+- 全面升级全局角色与协作小队体验：将角色管理与选择统一为可自由拉伸的独立弹框，支持自定义圆形头像（群聊与飞书同步展示）、以全局角色直启独立终端并展示实时关联状态；新增角色挂载技能、文件可写范围、只读主机白名单、受信脚本、仓库角色发现与一句话 AI 生成角色，并支持角色长期记忆（自动注入上下文）与小队模板一键拉群。
+- 优化设置窗口与远端主机稳定性：打开设置默认进入「Posse 服务」并升级服务卡选中态与运行状态圆点，精简外观页顶栏动作按钮，移除旧版讨论页、旧角色看板及工作区内嵌群聊标签残留代码，并修复飞书子页前进返回历史栈；切走远端 SSH 主机时后台保活 3 分钟、重连自动恢复控制，并同步远端终端复制设置。
+
+### English
+
+- Introduced full Theme Mode and a Visual Theme Editor: ships with 8 curated theme families (Posse Default, Merino, Tokyo Night, Catppuccin, Coastal Linen, Forest, plus 2 always-dark themes Abyssal Trench and Cathode Amber) driving window UI, 16-color terminals and cursors, code editor/Diff syntax highlighting, Markdown/Mermaid, and mobile terminal cursors; added the quick live-preview theme switcher (`⇧⌘T`), Ghostty/iTerm2/VS Code theme import, `posse theme` CLI hot reload, contrast-safe accent color overrides, Liquid Glass and System Vibrancy window materials, pane density and inactive pane dimming, opt-in Claude Code CLI theme sync, a 22-color visual editor with an inline SV/Hue/Brightness workbench, and pop-in selection check badges.
+- Upgraded global Roles and collaborative Teams: unified role management and selection into a resizable standalone modal with custom circular avatars (synced across group chats and Feishu) and direct role terminal launch with live linkage status; added role skill mounting, writable file scopes, read-only host allowlists, trusted scripts, repository role discovery, one-line AI role generation, persistent role memory injected into context, and one-click Team template group chats.
+- Refined Settings and remote SSH stability: Settings now opens on Posse Service by default with a refined selected state and live status indicator, streamlined Appearance header actions, removed legacy Discussions/Roles boards and inline workspace group-chat tab remnants, and fixed Feishu subpage back/forward history; switching away from an SSH host now keeps it alive in the background for 3 minutes with automatic control recovery on reconnect and synced remote terminal copy settings.
+
 ## 0.1.69
 
 - 重构桌面端「设置」为独立窗口：采用双栏布局、顶部「Posse 服务」状态入口、素雅单色分类导航、全局中英文搜索（`⌘F`）与 `< | >` 历史前进后退；表单升级为分组卡片结构，新增外观三联主题缩略图、L0 主题色板卡与紧凑排版步进条，平铺展示通知、防休眠与隐私屏保；多主机浏览远端时打开设置不切走主窗口工作区，再次点击侧栏设置图标可平滑收起。
