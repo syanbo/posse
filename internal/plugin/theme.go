@@ -458,7 +458,10 @@ func loadPosseTheme(path string, dark bool) (ResolvedTheme, []string, error) {
 		return ResolvedTheme{}, nil, fmt.Errorf("parse theme json: %w", err)
 	}
 	res := DefaultResolvedTheme(dark)
-	res.Family = f.Family
+	res.ID = strings.TrimSpace(f.ID)
+	res.Family = strings.TrimSpace(f.Family)
+	res.Name = strings.TrimSpace(f.Name)
+	res.NameZh = strings.TrimSpace(f.NameZh)
 	res.Desc = f.Desc
 	res.DescZh = f.DescZh
 	res.AlwaysDark = f.AlwaysDark

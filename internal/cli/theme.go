@@ -16,13 +16,14 @@ import (
 )
 
 type cliThemeEntry struct {
-	ID         string `json:"id"`
-	Family     string `json:"family,omitempty"`
-	Name       string `json:"name"`
-	Appearance string `json:"appearance"`
-	AlwaysDark bool   `json:"alwaysDark,omitempty"`
-	Source     string `json:"source"`
-	PluginID   string `json:"pluginId,omitempty"`
+	ID         string               `json:"id"`
+	Family     string               `json:"family,omitempty"`
+	Name       string               `json:"name"`
+	Appearance string               `json:"appearance"`
+	AlwaysDark bool                 `json:"alwaysDark,omitempty"`
+	Source     string               `json:"source"`
+	PluginID   string               `json:"pluginId,omitempty"`
+	resolved   plugin.ResolvedTheme `json:"-"`
 }
 
 type cliThemeState struct {
@@ -147,7 +148,7 @@ func collectAllCLIThemes(home string) ([]cliThemeEntry, error) {
 				id = "posse-warm-light"
 			}
 			out = append(out, cliThemeEntry{
-				ID: id, Family: bf.ID, Name: bf.Name, Appearance: "light", Source: "builtin",
+				ID: id, Family: bf.ID, Name: bf.Name, Appearance: "light", Source: "builtin", resolved: *bf.Light,
 			})
 		}
 		if bf.Dark != nil {
@@ -156,7 +157,7 @@ func collectAllCLIThemes(home string) ([]cliThemeEntry, error) {
 				id = "posse-warm-dark"
 			}
 			out = append(out, cliThemeEntry{
-				ID: id, Family: bf.ID, Name: bf.Name, Appearance: "dark", AlwaysDark: bf.AlwaysDark, Source: "builtin",
+				ID: id, Family: bf.ID, Name: bf.Name, Appearance: "dark", AlwaysDark: bf.AlwaysDark, Source: "builtin", resolved: *bf.Dark,
 			})
 		}
 	}
@@ -193,6 +194,7 @@ func collectAllCLIThemes(home string) ([]cliThemeEntry, error) {
 					AlwaysDark: res.AlwaysDark,
 					Source:     "plugin",
 					PluginID:   p.Manifest.ID,
+					resolved:   res,
 				},
 				fam: famKey,
 			})
@@ -505,6 +507,137 @@ func cmdThemeImport(e *env, args []string) error {
 		fmt.Fprintf(e.out, "Imported %s theme %q as %s (%s)\n", res.Format, res.Name, res.ScopedID, res.Appearance)
 		e.warnClaudeSync(syncStatus, syncErr)
 	})
+}
+
+func cmdThemeExport(e *env, args []string) error {
+	fs := flag.NewFlagSet("theme export", flag.ContinueOnError)
+	outPath := fs.String("out", "", "destination Posse theme JSON file path (omit to print JSON to stdout)")
+	appearance := fs.String("appearance", "", "variant to export when selecting a dual-mode family or active theme: light or dark")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 1 {
+		return fmt.Errorf("unexpected extra arguments: %s", strings.Join(pos[1:], " "))
+	}
+	wantApp := strings.ToLower(strings.TrimSpace(*appearance))
+	if wantApp != "" && wantApp != "light" && wantApp != "dark" {
+		return fmt.Errorf("invalid appearance %q (want light or dark)", *appearance)
+	}
+	entries, err := collectAllCLIThemes(e.home)
+	if err != nil {
+		return err
+	}
+	target := "active"
+	if len(pos) == 1 && strings.TrimSpace(pos[0]) != "" {
+		target = strings.TrimSpace(pos[0])
+	}
+	res, err := resolveCLIExportTheme(e.home, entries, target, wantApp)
+	if err != nil {
+		return err
+	}
+	dst := strings.TrimSpace(*outPath)
+	if dst != "" {
+		if err := plugin.ExportThemeFile(dst, res); err != nil {
+			return err
+		}
+		appLabel := "light"
+		if res.Dark {
+			appLabel = "dark"
+		}
+		return e.emit(map[string]any{
+			"id":         res.ID,
+			"name":       res.Name,
+			"appearance": appLabel,
+			"path":       dst,
+		}, func() {
+			fmt.Fprintf(e.out, "Exported theme %q (%s) to %s\n", res.Name, appLabel, dst)
+		})
+	}
+	data, err := plugin.MarshalPosseThemeJSON(res)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(e.out, "%s\n", data)
+	return err
+}
+
+func resolveCLIExportTheme(home string, entries []cliThemeEntry, target, wantApp string) (plugin.ResolvedTheme, error) {
+	low := strings.ToLower(strings.TrimSpace(target))
+	if low == "" || low == "active" {
+		raw, err := readUIStateRaw(home)
+		if err != nil {
+			return plugin.ResolvedTheme{}, err
+		}
+		st := extractThemeState(raw)
+		dark := wantApp == "dark"
+		if wantApp == "" {
+			if d, known := cliEffectiveDark(st, entries); known {
+				dark = d
+			} else {
+				dark = true
+			}
+		}
+		slotID := st.Light
+		if dark {
+			slotID = st.Dark
+		}
+		var res plugin.ResolvedTheme
+		found := false
+		if slotID != "" {
+			for _, it := range entries {
+				if strings.EqualFold(it.ID, slotID) {
+					res = it.resolved
+					found = true
+					break
+				}
+			}
+		}
+		if !found {
+			res = plugin.DefaultResolvedTheme(dark)
+		}
+		if st.Accent != "" {
+			plugin.ApplyAccentOverride(&res, st.Accent)
+		}
+		return res, nil
+	}
+	if low == "default" || low == "posse-warm" || low == "posse" {
+		return plugin.DefaultResolvedTheme(wantApp != "light"), nil
+	}
+	// 先精确按 ID 匹配
+	for _, it := range entries {
+		if strings.EqualFold(it.ID, target) {
+			return it.resolved, nil
+		}
+	}
+	// 再按家族、插件 ID 或名称匹配（双模默认取 dark，或遵循 --appearance）
+	var lightHit, darkHit *cliThemeEntry
+	for i := range entries {
+		it := &entries[i]
+		if strings.EqualFold(it.Family, target) || strings.EqualFold(it.Name, target) || (it.PluginID != "" && strings.EqualFold(it.PluginID, target)) {
+			if it.Appearance == "light" && lightHit == nil {
+				lightHit = it
+			}
+			if it.Appearance == "dark" && darkHit == nil {
+				darkHit = it
+			}
+		}
+	}
+	switch {
+	case wantApp == "light" && lightHit != nil:
+		return lightHit.resolved, nil
+	case wantApp == "dark" && darkHit != nil:
+		return darkHit.resolved, nil
+	case wantApp == "" && darkHit != nil:
+		return darkHit.resolved, nil
+	case wantApp == "" && lightHit != nil:
+		return lightHit.resolved, nil
+	case lightHit != nil:
+		return lightHit.resolved, nil
+	case darkHit != nil:
+		return darkHit.resolved, nil
+	}
+	return plugin.ResolvedTheme{}, fmt.Errorf("theme %q not found", target)
 }
 
 func applyCLIThemeTarget(raw map[string]any, entries []cliThemeEntry, target string) error {

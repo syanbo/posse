@@ -97,3 +97,53 @@ func TestSaveUpdateAndDeleteCustomTheme(t *testing.T) {
 		t.Fatalf("expected symlinked themes subdir overwrite refused")
 	}
 }
+
+func TestExportCustomThemeRoundTrip(t *testing.T) {
+	home := t.TempDir()
+	base := DefaultResolvedTheme(true)
+	in := TerminalPaletteInput{
+		Name:       "Amber Velvet",
+		Appearance: "dark",
+		Background: RGBA{0x18, 0x15, 0x12, 255},
+		Foreground: RGBA{0xF2, 0xEB, 0xE1, 255},
+		Cursor:     RGBA{0xD7, 0x77, 0x57, 255},
+		CursorText: RGBA{0x18, 0x15, 0x12, 255},
+		Selection:  RGBA{0x44, 0x35, 0x2A, 255},
+		SelText:    RGBA{0xFF, 0xFF, 0xFF, 255},
+		Palette:    base.Terminal.Palette,
+	}
+	saved, err := SaveCustomTheme(home, "", in)
+	if err != nil {
+		t.Fatalf("SaveCustomTheme: %v", err)
+	}
+	if fn := ExportThemeFilename(saved.Name, saved.ThemeID); fn != "amber-velvet.json" {
+		t.Fatalf("unexpected default export filename %q", fn)
+	}
+
+	outFile := filepath.Join(t.TempDir(), "nested", "custom-export.json")
+	if err := ExportThemeFile(outFile, saved.Resolved); err != nil {
+		t.Fatalf("ExportThemeFile: %v", err)
+	}
+
+	// 软链目标文件必须拒绝覆写。
+	symDst := filepath.Join(t.TempDir(), "link.json")
+	if err := os.Symlink(outFile, symDst); err != nil {
+		t.Fatal(err)
+	}
+	if err := ExportThemeFile(symDst, saved.Resolved); err == nil {
+		t.Fatalf("expected symlink export destination refused")
+	}
+
+	// 导入到全新目录后，主题名称、明暗、背景、前景与光标色必须无损还原。
+	home2 := t.TempDir()
+	imp, err := ImportThemeFile(home2, outFile, "")
+	if err != nil {
+		t.Fatalf("ImportThemeFile round-trip: %v", err)
+	}
+	if imp.Format != "posse" || imp.Name != "Amber Velvet" || imp.Appearance != "dark" {
+		t.Fatalf("unexpected round-trip import metadata: %+v", imp)
+	}
+	if imp.Resolved.UI.Background != in.Background || imp.Resolved.UI.Text != in.Foreground || imp.Resolved.Terminal.Cursor != in.Cursor {
+		t.Fatalf("round-trip colors drifted: bg=%+v fg=%+v cursor=%+v", imp.Resolved.UI.Background, imp.Resolved.UI.Text, imp.Resolved.Terminal.Cursor)
+	}
+}

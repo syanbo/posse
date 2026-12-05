@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/errtext"
@@ -43,6 +45,7 @@ type themeEditorState struct {
 	touched         bool
 	saving          bool
 	err             string
+	notice          string
 	focusName       bool
 
 	slots       [themeSlotCount]themeColorSlot
@@ -293,6 +296,7 @@ func (a *app) closeThemeEditor() {
 	owner.themeEdit.activeSlot = -1
 	owner.themeEdit.saving = false
 	owner.themeEdit.err = ""
+	owner.themeEdit.notice = ""
 	owner.applyActiveThemes()
 	owner.invalidateAllWindows()
 }
@@ -335,6 +339,7 @@ func (a *app) themeEditorSeedFromPreset(seed plugin.ResolvedTheme) {
 	te.loadColors(cols)
 	te.touched = true
 	te.err = ""
+	te.notice = ""
 	if te.activeSlot >= 0 && te.activeSlot < themeSlotCount {
 		te.pickH, te.pickS, te.pickV = themeEditorHSVFromRGBA(te.slots[te.activeSlot].color)
 	}
@@ -352,6 +357,7 @@ func (a *app) themeEditorRevert() {
 	te.loadColors(te.initial)
 	te.touched = te.editingPluginID != ""
 	te.err = ""
+	te.notice = ""
 	te.activeSlot = -1
 	if te.preview {
 		owner.applyActiveThemes()
@@ -371,6 +377,7 @@ func (a *app) themeEditorApplySlotColor(idx int, c plugin.RGBA) {
 	te.slots[idx].invalid = false
 	te.touched = true
 	te.err = ""
+	te.notice = ""
 	if te.preview {
 		owner.applyActiveThemes()
 	}
@@ -392,6 +399,7 @@ func (a *app) saveThemeEditor(m locales.Messages) {
 	}
 	te.saving = true
 	te.err = ""
+	te.notice = ""
 	te.opSeq++
 	seq := te.opSeq
 	home := owner.home
@@ -428,6 +436,98 @@ func (a *app) saveThemeEditorSync(m locales.Messages) error {
 	res, err := plugin.SaveCustomTheme(owner.home, te.editingPluginID, te.buildPaletteInput())
 	owner.finishThemeEditorSave(seq, res, err)
 	return err
+}
+
+func (te *themeEditorState) buildExportResolved(m locales.Messages) (plugin.ResolvedTheme, error) {
+	if te.hasInvalidHex() {
+		return plugin.ResolvedTheme{}, errThemeInvalidHex
+	}
+	in := te.buildPaletteInput()
+	if strings.TrimSpace(in.Name) == "" {
+		if te.dark {
+			in.Name = m.ThemeEditorUntitledDark()
+		} else {
+			in.Name = m.ThemeEditorUntitledLight()
+		}
+	}
+	res := plugin.DeriveThemeFromTerminalColors(in)
+	res.Name = in.Name
+	return res, nil
+}
+
+// exportThemeEditor 弹出系统保存框将当前可视化编辑器草稿导出为标准 Posse JSON 主题文件。
+func (a *app) exportThemeEditor(m locales.Messages) {
+	owner := a.windowOwner()
+	te := &owner.themeEdit
+	if te.saving {
+		return
+	}
+	res, err := te.buildExportResolved(m)
+	if err != nil {
+		te.err = m.ThemeEditorInvalidHex()
+		te.notice = ""
+		return
+	}
+	te.err = ""
+	te.notice = ""
+	seq := te.opSeq
+	title := m.SettingsThemeExportTitle()
+	filterName := m.SettingsThemeExportFilter()
+	defName := plugin.ExportThemeFilename(res.Name, res.ID)
+	go func() {
+		dst, err := saveDialog(mygo.SaveDialogOptions{
+			Parent:            owner.settingsDialogParent(),
+			Title:             title,
+			DefaultPath:       defName,
+			Filters:           []mygo.FileFilter{{Name: filterName, Extensions: []string{"json"}}},
+			CreateDirectories: true,
+		})
+		if err != nil {
+			owner.runOnMain(func() { owner.finishThemeEditorExport(seq, m, res.Name, "", err) })
+			return
+		}
+		if strings.TrimSpace(dst) == "" {
+			return
+		}
+		if filepath.Ext(dst) == "" {
+			dst += ".json"
+		}
+		err = plugin.ExportThemeFile(dst, res)
+		owner.runOnMain(func() { owner.finishThemeEditorExport(seq, m, res.Name, dst, err) })
+	}()
+}
+
+// exportThemeEditorSync 同步导出当前编辑器草稿到指定路径，供单测直接验收。
+func (a *app) exportThemeEditorSync(m locales.Messages, dstPath string) error {
+	owner := a.windowOwner()
+	te := &owner.themeEdit
+	res, err := te.buildExportResolved(m)
+	if err != nil {
+		te.err = m.ThemeEditorInvalidHex()
+		te.notice = ""
+		return err
+	}
+	seq := te.opSeq
+	err = plugin.ExportThemeFile(dstPath, res)
+	owner.finishThemeEditorExport(seq, m, res.Name, dstPath, err)
+	return err
+}
+
+func (a *app) finishThemeEditorExport(seq uint64, m locales.Messages, name, dstPath string, err error) {
+	owner := a.windowOwner()
+	te := &owner.themeEdit
+	owner.finishThemeExport(name, dstPath, err)
+	if te.opSeq != seq || !te.open {
+		return
+	}
+	if err != nil {
+		te.err = errtext.Text(err)
+		te.notice = ""
+	} else {
+		te.err = ""
+		te.notice = m.SettingsThemeExportSuccess(name)
+	}
+	owner.invalidateAllWindows()
 }
 
 func (a *app) finishThemeEditorSave(seq uint64, res plugin.ImportedThemeResult, err error) {
@@ -582,6 +682,9 @@ func (a *app) finishDeleteCustomTheme(pluginID string, editorSeq uint64, err err
 	}
 	owner.plugins.themeImportName = ""
 	owner.plugins.themeImportErr = ""
+	owner.plugins.themeExportName = ""
+	owner.plugins.themeExportPath = ""
+	owner.plugins.themeExportErr = ""
 	owner.loadPluginsAndThemes()
 	owner.invalidateAllWindows()
 }
@@ -618,11 +721,13 @@ func (a *app) themeEditorDialog(c *ui.Context) {
 					}
 					if nameIn.Changed() {
 						te.err = ""
+						te.notice = ""
 					}
 					if iconButtonSized(c.Key("te-rand-name"), iconDice, m.ThemeEditorRandomName(), compactBox(), smallIcon()).
 						Tooltip(m.ThemeEditorRandomName()).Clicked() {
 						te.name = randomThemeEditorName(te.name)
 						te.err = ""
+						te.notice = ""
 					}
 				})
 				themeEditorNameBox(c, nameBox, nameIn.Focused())
@@ -687,20 +792,27 @@ func (a *app) themeEditorDialog(c *ui.Context) {
 						owner.themeEditorHSVPicker(c)
 					}
 
-					// 5. 校验或保存报错条
+					// 5. 校验或保存/导出反馈条
 					if te.err != "" {
 						ui.Row(c.Key("te-err")).Padding(8, 12).Radius(rControl).Background(soft(t, t.Danger)).AlignItems(ui.Center).Children(func() {
 							ui.Text(c, te.err).FontSize(fsSmall).TextColor(t.Danger).Wrap()
+						})
+					} else if te.notice != "" {
+						ui.Row(c.Key("te-notice")).Padding(8, 12).Radius(rControl).Background(soft(t, p.sage)).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, te.notice).FontSize(fsSmall).TextColor(p.sage).Wrap()
 						})
 					}
 				})
 			})
 
-			// 6. 底栏（固定）：左 还原（+ 编辑态柔红删除胶囊），右 取消 + 保存并应用全圆角胶囊
+			// 6. 底栏（固定）：左 还原 + 导出（+ 编辑态柔红删除胶囊），右 取消 + 保存并应用全圆角胶囊
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(4, 0, 0, 0).Shrink(0).Children(func() {
 				dirty := te.isDirty()
 				if pressable(pillGhostButton(c.Key("te-revert"), m.ThemeEditorRevert(), !dirty || te.saving)).Clicked() {
 					owner.themeEditorRevert()
+				}
+				if pressable(pillButton(c.Key("te-export"), m.ThemeEditorExport())).Disabled(te.saving).Clicked() {
+					owner.exportThemeEditor(m)
 				}
 				if te.editingPluginID != "" {
 					if pressable(pillDangerButton(c.Key("te-delete"), m.SettingsThemeDeleteMenu())).Disabled(te.saving).Clicked() {

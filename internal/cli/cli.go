@@ -218,6 +218,7 @@ func init() {
 		{"theme list", "List built-in and plugin color themes with the active selection", "", cmdThemeList},
 		{"theme set", "Update the active color theme, appearance, material, density, or Claude sync", "[id|family] [--mode system|light|dark] [--light ID] [--dark ID] [--accent HEX|none] [--material solid|glass|native] [--density compact|comfortable] [--inactive-dim true|false] [--sync-claude true|false] [--force-sync-claude]", cmdThemeSet},
 		{"theme import", "Import a Ghostty, iTerm2, VS Code, or Posse theme file as a local plugin", "<file> [--name NAME] [--apply]", cmdThemeImport},
+		{"theme export", "Export a built-in, custom, or active color theme as Posse JSON", "[id|family|active] [--out FILE] [--appearance light|dark]", cmdThemeExport},
 		{"run", "Run a single-file script from $POSSE_HOME/scripts", "[script] [args...]", cmdRunScript},
 		{"version", "Print the version", "", cmdVersion},
 	}

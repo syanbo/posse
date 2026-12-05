@@ -21,6 +21,7 @@ import (
 	"posse/internal/client"
 	"posse/internal/errtext"
 	"posse/internal/plugin"
+	"posse/locales"
 )
 
 type pluginThemeOption struct {
@@ -83,6 +84,9 @@ type pluginHostState struct {
 	families          []themeFamilyOption
 	themeImportName   string
 	themeImportErr    string
+	themeExportName   string
+	themeExportPath   string
+	themeExportErr    string
 	ghosttyChecked    bool
 	ghosttyName       string
 	ghosttyPath       string
@@ -264,17 +268,25 @@ func (a *app) loadPluginsAndThemes() {
 	ph.families = families
 	ph.loaded = true
 
-	// 兼容旧版 ui.json 升级：若未开启 ThemeSplit 但当前浅/深组合不属于任何单一家族，自动切为独立双槽模式。
+	// 兼容旧版 ui.json 升级：若未开启 ThemeSplit 但当前浅/深组合不属于任何单一家族，自动切为独立双槽模式；
+	// 若旧内置预设已被替换或卸载导致双槽均失效，则归回默认展示家族网格，不误切入独立双槽。
 	if !owner.state.ThemeSplit && (owner.state.ThemeLight != "" || owner.state.ThemeDark != "") {
-		matched := false
-		for _, fam := range families {
-			if owner.isThemeFamilySelectedState(fam, owner.state.ThemeLight, owner.state.ThemeDark, false) {
-				matched = true
-				break
+		lightValid := owner.state.ThemeLight == "" || findThemeOption(lights, owner.state.ThemeLight) != nil
+		darkValid := owner.state.ThemeDark == "" || findThemeOption(darks, owner.state.ThemeDark) != nil
+		if !lightValid && !darkValid {
+			owner.state.ThemeLight = ""
+			owner.state.ThemeDark = ""
+		} else {
+			matched := false
+			for _, fam := range families {
+				if owner.isThemeFamilySelectedState(fam, owner.state.ThemeLight, owner.state.ThemeDark, false) {
+					matched = true
+					break
+				}
 			}
-		}
-		if !matched {
-			owner.state.ThemeSplit = true
+			if !matched {
+				owner.state.ThemeSplit = true
+			}
 		}
 	}
 	owner.applyActiveThemes()
@@ -714,6 +726,9 @@ func (a *app) finishThemeImport(res plugin.ImportedThemeResult, err error) {
 	ph := &owner.plugins
 	ph.themeImportErr = ""
 	ph.themeImportName = ""
+	ph.themeExportErr = ""
+	ph.themeExportName = ""
+	ph.themeExportPath = ""
 	if err != nil {
 		ph.themeImportErr = errtext.Text(err)
 		owner.invalidateAllWindows()
@@ -727,6 +742,94 @@ func (a *app) finishThemeImport(res plugin.ImportedThemeResult, err error) {
 		}
 	}
 	ph.themeImportName = res.Name
+	owner.invalidateAllWindows()
+}
+
+// activeResolvedTheme 返回当前生效的完整主题色表（按 dark 槽位，含 AlwaysDark 与强调色覆盖）。
+func (a *app) activeResolvedTheme(dark bool) plugin.ResolvedTheme {
+	owner := a.windowOwner()
+	ph := &owner.plugins
+	var res plugin.ResolvedTheme
+	if forced, ok := owner.activeThemeAlwaysDark(); ok {
+		res = *forced
+	} else {
+		_, lid, did, _ := owner.effectiveThemeSelection()
+		id := lid
+		list := ph.lightList
+		if dark {
+			id = did
+			list = ph.darkList
+		}
+		if id != "" {
+			if opt := findThemeOption(list, id); opt != nil {
+				res = opt.Resolved
+			} else if bt, ok := plugin.BuiltinThemeByID(id); ok {
+				res = bt
+			} else {
+				res = plugin.DefaultResolvedTheme(dark)
+			}
+		} else {
+			res = plugin.DefaultResolvedTheme(dark)
+		}
+	}
+	if accent := strings.TrimSpace(owner.state.ThemeAccent); accent != "" {
+		plugin.ApplyAccentOverride(&res, accent)
+	}
+	return res
+}
+
+// promptExportTheme 弹出系统保存框并将指定主题导出为标准 Posse JSON 文件。
+func (a *app) promptExportTheme(m locales.Messages, res plugin.ResolvedTheme) {
+	owner := a.windowOwner()
+	title := m.SettingsThemeExportTitle()
+	filterName := m.SettingsThemeExportFilter()
+	defName := plugin.ExportThemeFilename(res.Name, res.ID)
+	go func() {
+		dst, err := saveDialog(mygo.SaveDialogOptions{
+			Parent:            owner.settingsDialogParent(),
+			Title:             title,
+			DefaultPath:       defName,
+			Filters:           []mygo.FileFilter{{Name: filterName, Extensions: []string{"json"}}},
+			CreateDirectories: true,
+		})
+		if err != nil {
+			owner.runOnMain(func() { owner.finishThemeExport(res.Name, "", err) })
+			return
+		}
+		if strings.TrimSpace(dst) == "" {
+			return
+		}
+		if filepath.Ext(dst) == "" {
+			dst += ".json"
+		}
+		err = plugin.ExportThemeFile(dst, res)
+		owner.runOnMain(func() { owner.finishThemeExport(res.Name, dst, err) })
+	}()
+}
+
+// exportThemeToPathSync 同步导出主题到指定路径并更新提示状态，供单测直接验收。
+func (a *app) exportThemeToPathSync(dstPath string, res plugin.ResolvedTheme) error {
+	owner := a.windowOwner()
+	err := plugin.ExportThemeFile(dstPath, res)
+	owner.finishThemeExport(res.Name, dstPath, err)
+	return err
+}
+
+func (a *app) finishThemeExport(name, dstPath string, err error) {
+	owner := a.windowOwner()
+	ph := &owner.plugins
+	ph.themeImportErr = ""
+	ph.themeImportName = ""
+	ph.themeExportErr = ""
+	ph.themeExportName = ""
+	ph.themeExportPath = ""
+	if err != nil {
+		ph.themeExportErr = errtext.Text(err)
+		owner.invalidateAllWindows()
+		return
+	}
+	ph.themeExportName = name
+	ph.themeExportPath = dstPath
 	owner.invalidateAllWindows()
 }
 

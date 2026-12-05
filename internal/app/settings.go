@@ -441,6 +441,9 @@ func (a *app) themeSettings(c *ui.Context) {
 					owner.importThemeFromPath(paths[0])
 				}()
 			}
+			if pressable(compactButton(c.Key("export-theme-btn"), m.SettingsThemeExport())).Clicked() {
+				owner.promptExportTheme(m, owner.activeResolvedTheme(t.Dark))
+			}
 			if pressable(compactTintButton(c.Key("open-theme-picker"), m.SettingsThemeQuickPreview())).
 				Tooltip(owner.withKey(m.SettingsThemeQuickPreview(), "switchTheme")).Clicked() {
 				owner.openThemePicker(themePickerHostSettings)
@@ -556,24 +559,31 @@ func (a *app) pluginThemeSwatches(c *ui.Context) {
 										owner.openEditThemeEditor(*singleOpt)
 									}
 								}
-								if pm.Item(m.SettingsThemeDuplicateMenu()).Icon(iconCopy).Chosen() {
-									var seed plugin.ResolvedTheme
+								resolveFamilyVariant := func() (plugin.ResolvedTheme, bool) {
 									seedDark := t.Dark || famCopy.AlwaysDark
 									switch {
 									case seedDark && famCopy.Dark != nil:
-										seed = famCopy.Dark.Resolved
+										return famCopy.Dark.Resolved, true
 									case !seedDark && famCopy.Light != nil:
-										seed = famCopy.Light.Resolved
+										return famCopy.Light.Resolved, false
 									case famCopy.Dark != nil:
-										seed = famCopy.Dark.Resolved
-										seedDark = true
+										return famCopy.Dark.Resolved, true
 									case famCopy.Light != nil:
-										seed = famCopy.Light.Resolved
-										seedDark = false
+										return famCopy.Light.Resolved, false
 									default:
-										seed = plugin.DefaultResolvedTheme(seedDark)
+										return plugin.DefaultResolvedTheme(seedDark), seedDark
 									}
+								}
+								if pm.Item(m.SettingsThemeDuplicateMenu()).Icon(iconCopy).Chosen() {
+									seed, seedDark := resolveFamilyVariant()
 									owner.openDuplicateThemeEditor(m, name, seedDark, seed)
+								}
+								if pm.Item(m.SettingsThemeExportMenu()).Icon(iconSave).Chosen() {
+									seed, _ := resolveFamilyVariant()
+									if strings.TrimSpace(seed.Name) == "" {
+										seed.Name = name
+									}
+									owner.promptExportTheme(m, seed)
 								}
 								if editable {
 									pm.Separator()
@@ -676,6 +686,13 @@ func (a *app) pluginThemeSwatches(c *ui.Context) {
 									if pm.Item(m.SettingsThemeDuplicateMenu()).Icon(iconCopy).Chosen() {
 										owner.openDuplicateThemeEditor(m, itCopy.name, darkStrip, itCopy.resolved)
 									}
+									if pm.Item(m.SettingsThemeExportMenu()).Icon(iconSave).Chosen() {
+										res := itCopy.resolved
+										if strings.TrimSpace(res.Name) == "" {
+											res.Name = itCopy.name
+										}
+										owner.promptExportTheme(m, res)
+									}
 									if editable {
 										pm.Separator()
 										if pm.Item(m.SettingsThemeDeleteMenu()).Icon(iconTrash).Danger().Chosen() {
@@ -730,6 +747,19 @@ func (a *app) pluginThemeSwatches(c *ui.Context) {
 		ui.Row(c.Key("theme-import-ok")).Margin(0, cardPad, 12, cardPad).Padding(8, 12).Radius(rControl).
 			Background(soft(t, p.sage)).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, m.SettingsThemeImportSuccess(ph.themeImportName)).FontSize(fsSmall).TextColor(p.sage)
+		})
+	} else if ph.themeExportErr != "" {
+		ui.Row(c.Key("theme-export-err")).Margin(0, cardPad, 12, cardPad).Padding(8, 12).Radius(rControl).
+			Background(soft(t, t.Danger)).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, ph.themeExportErr).FontSize(fsSmall).TextColor(t.Danger)
+		})
+	} else if ph.themeExportName != "" {
+		ui.Row(c.Key("theme-export-ok")).Margin(0, cardPad, 12, cardPad).Padding(8, 12).Radius(rControl).
+			Background(soft(t, p.sage)).AlignItems(ui.Center).Gap(8).Tooltip(ph.themeExportPath).Children(func() {
+			ui.Text(c, m.SettingsThemeExportSuccess(ph.themeExportName)).FontSize(fsSmall).TextColor(p.sage).Shrink(0)
+			if ph.themeExportPath != "" {
+				ui.Text(c, shortPath(ph.themeExportPath)).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(1)
+			}
 		})
 	}
 

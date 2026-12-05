@@ -489,7 +489,7 @@ func settingsSearchCatalog(m locales.Messages) []settingsSearchEntry {
 				en.SettingsThemePresets(), zh.SettingsThemePresets(), en.SettingsThemeSplitLabel(), zh.SettingsThemeSplitLabel(),
 				en.SettingsThemeQuickPreview(), zh.SettingsThemeQuickPreview(), en.KeysSwitchThemeLabel(), zh.KeysSwitchThemeLabel(),
 				en.SettingsThemeAlwaysDarkBadge(), zh.SettingsThemeAlwaysDarkBadge(),
-				en.SettingsThemeImport(), zh.SettingsThemeImport(), en.SettingsThemeNew(), zh.SettingsThemeNew(), en.SettingsThemeAccentLabel(), zh.SettingsThemeAccentLabel(),
+				en.SettingsThemeImport(), zh.SettingsThemeImport(), en.SettingsThemeExport(), zh.SettingsThemeExport(), en.SettingsThemeNew(), zh.SettingsThemeNew(), en.SettingsThemeAccentLabel(), zh.SettingsThemeAccentLabel(),
 				en.SettingsThemeMaterialLabel(), zh.SettingsThemeMaterialLabel(), en.SettingsThemeMaterialGlass(), zh.SettingsThemeMaterialGlass(),
 				en.SettingsThemeSyncClaudeLabel(), zh.SettingsThemeSyncClaudeLabel(), en.ThemeEditorColorsTitle(), zh.ThemeEditorColorsTitle(),
 				en.ThemeEditorSaveApply(), zh.ThemeEditorSaveApply(), "vibrancy glass claude custom editor create")},

@@ -91,33 +91,100 @@ func initBuiltinThemes() {
 		}),
 	})
 
-	// 4. Catppuccin（Latte + Mocha）
-	catLight := DeriveThemeFromTerminalColors(TerminalPaletteInput{
-		ID: "catppuccin-latte", Family: "catppuccin", Name: "Catppuccin",
-		Desc:       "Soothing pastel Latte and Mocha",
+	// 4. Claude（复刻 Mayoi Claude：象牙白与暖近黑，配 Claude 橙与蓝紫选区）
+	claudeLight := DeriveThemeFromTerminalColors(TerminalPaletteInput{
+		ID: "claude-light", Family: "claude", Name: "Claude",
+		Desc:       "Ivory and near-black, with Claude's orange",
 		Builtin:    true,
-		Background: mustRGBA("#EFF1F5"), Foreground: mustRGBA("#4C4F69"),
-		Cursor: mustRGBA("#8839EF"), CursorText: mustRGBA("#EFF1F5"),
-		Accent: mustRGBA("#8839EF"),
-		Band:   mustRGBA("#E6E9EF"), Canvas: mustRGBA("#DCE0E8"), Raised: mustRGBA("#FFFFFF"), Code: mustRGBA("#E6E9EF"),
+		Background: mustRGBA("#FDFCFA"), Foreground: mustRGBA("#1A1918"),
+		Cursor: mustRGBA("#C4613F"), CursorText: mustRGBA("#FDFCFA"),
+		Selection: RGBA{87, 105, 247, 41},
+		Accent:    mustRGBA("#C4613F"),
+		Band:      mustRGBA("#F5F4F1"), Canvas: mustRGBA("#EEEDE9"), Raised: mustRGBA("#FFFFFF"), Code: mustRGBA("#F5F4F1"),
 		Palette: pal([16]string{
-			"#4C4F69", "#D20F39", "#40A02B", "#DF8E1D", "#1E66F5", "#EA76CB", "#179299", "#5C5F77",
-			"#6C6F85", "#D20F39", "#40A02B", "#DF8E1D", "#1E66F5", "#EA76CB", "#179299", "#7C7F93",
+			"#1A1918", "#AB2B3F", "#2C7A39", "#966C1E", "#3A63C8", "#C8207C", "#0F6E6E", "#86847E",
+			"#66645F", "#C8374F", "#3C9A4C", "#B08428", "#5769F7", "#E0409A", "#1F8A8A", "#4A4843",
 		}),
 	})
-	catDark := DeriveThemeFromTerminalColors(TerminalPaletteInput{
-		ID: "catppuccin-mocha", Family: "catppuccin", Name: "Catppuccin",
-		Desc:       "Soothing pastel Latte and Mocha",
+	claudeLight.UI.Surface = mustRGBA("#F4F3EF")
+	claudeLight.UI.SurfaceHover = mustRGBA("#EBE9E4")
+	claudeLight.UI.SurfacePress = mustRGBA("#E2E0DA")
+	claudeLight.UI.Border = mustRGBA("#DCDAD4")
+	claudeLight.UI.TextMuted = mustRGBA("#66645F")
+	claudeLight.UI.Selection = RGBA{87, 105, 247, 41}
+	claudeLight.UI.Focus = RGBA{196, 97, 63, 128}
+	claudeLight.UI.Danger = mustRGBA("#AB2B3F")
+	claudeLight.Palette.Honey = mustRGBA("#966C1E")
+	claudeLight.Palette.Sage = mustRGBA("#2C7A39")
+	claudeLight.Palette.Faint = mustRGBA("#8A8882")
+	claudeLight.Palette.GitUntracked = mustRGBA("#C8374F")
+	claudeLight.Palette.Data = [6]RGBA{
+		mustRGBA("#C4613F"), mustRGBA("#5769F7"), mustRGBA("#2C7A39"),
+		mustRGBA("#C8207C"), mustRGBA("#966C1E"), mustRGBA("#0F6E6E"),
+	}
+	claudeLight.Editor = ResolvedEditorSyntax{
+		Keyword:  mustRGBA("#4C5EE0"),
+		Type:     mustRGBA("#0F6E6E"),
+		Function: mustRGBA("#B0532F"),
+		Constant: mustRGBA("#966C1E"),
+		String:   mustRGBA("#2C7A39"),
+		Comment:  mustRGBA("#87857F"),
+		Tag:      mustRGBA("#C8207C"),
+		Added:    mustRGBA("#2C7A39"),
+		Deleted:  mustRGBA("#C8374F"),
+		Modified: mustRGBA("#5769F7"),
+	}
+	finalizeTheme(&claudeLight)
+
+	claudeDark := DeriveThemeFromTerminalColors(TerminalPaletteInput{
+		ID: "claude-dark", Family: "claude", Name: "Claude",
+		Desc:       "Ivory and near-black, with Claude's orange",
 		Builtin:    true,
-		Background: mustRGBA("#1E1E2E"), Foreground: mustRGBA("#CDD6F4"),
-		Cursor: mustRGBA("#CBA6F7"), CursorText: mustRGBA("#1E1E2E"),
-		Accent: mustRGBA("#CBA6F7"),
-		Band:   mustRGBA("#181825"), Canvas: mustRGBA("#11111B"), Raised: mustRGBA("#313244"), Code: mustRGBA("#181825"),
+		Background: mustRGBA("#1A1917"), Foreground: mustRGBA("#ECEBE6"),
+		Cursor: mustRGBA("#D77757"), CursorText: mustRGBA("#1A1917"),
+		Selection: RGBA{177, 185, 249, 61},
+		Accent:    mustRGBA("#D77757"),
+		Band:      mustRGBA("#141312"), Canvas: mustRGBA("#11100F"), Raised: mustRGBA("#201F1D"), Code: mustRGBA("#171615"),
 		Palette: pal([16]string{
-			"#45475A", "#F38BA8", "#A6E3A1", "#F9E2AF", "#89B4FA", "#F5C2E7", "#94E2D5", "#BAC2DE",
-			"#585B70", "#F38BA8", "#A6E3A1", "#F9E2AF", "#89B4FA", "#F5C2E7", "#94E2D5", "#A6ADC8",
+			"#34322F", "#FF6B80", "#4EBA65", "#F2C14E", "#6A9FE0", "#FD5DB1", "#5FB3A6", "#C9C8C3",
+			"#62605B", "#FF8A9B", "#6FD685", "#FFD451", "#8DB8F0", "#FF85C6", "#7FCFC2", "#FFFFFF",
 		}),
 	})
+	claudeDark.UI.Surface = mustRGBA("#201F1D")
+	claudeDark.UI.SurfaceHover = mustRGBA("#272523")
+	claudeDark.UI.SurfacePress = mustRGBA("#2E2C29")
+	claudeDark.UI.Border = mustRGBA("#34322F")
+	claudeDark.UI.TextMuted = mustRGBA("#9A9893")
+	claudeDark.UI.AccentHover = mustRGBA("#DB8568")
+	claudeDark.UI.AccentPress = mustRGBA("#B7654A")
+	claudeDark.UI.Selection = RGBA{177, 185, 249, 61}
+	claudeDark.UI.Focus = RGBA{215, 119, 87, 140}
+	claudeDark.UI.Danger = mustRGBA("#FF6B80")
+	claudeDark.Palette.Honey = mustRGBA("#F2C14E")
+	claudeDark.Palette.Sage = mustRGBA("#4EBA65")
+	claudeDark.Palette.Faint = mustRGBA("#6B6964")
+	claudeDark.Palette.GitUntracked = mustRGBA("#FF6B80")
+	claudeDark.Palette.Line = RGBA{255, 245, 230, 22}
+	claudeDark.Palette.Wash = RGBA{255, 245, 230, 13}
+	claudeDark.Palette.Fill = RGBA{255, 245, 230, 22}
+	claudeDark.Palette.FillHi = RGBA{255, 245, 230, 36}
+	claudeDark.Palette.Data = [6]RGBA{
+		mustRGBA("#D77757"), mustRGBA("#B1B9F9"), mustRGBA("#4EBA65"),
+		mustRGBA("#FD5DB1"), mustRGBA("#F2C14E"), mustRGBA("#5FB3A6"),
+	}
+	claudeDark.Editor = ResolvedEditorSyntax{
+		Keyword:  mustRGBA("#B1B9F9"),
+		Type:     mustRGBA("#5FB3A6"),
+		Function: mustRGBA("#F0A585"),
+		Constant: mustRGBA("#F2C55C"),
+		String:   mustRGBA("#8FCF8F"),
+		Comment:  mustRGBA("#7A7873"),
+		Tag:      mustRGBA("#FD5DB1"),
+		Added:    mustRGBA("#4EBA65"),
+		Deleted:  mustRGBA("#FF6B80"),
+		Modified: mustRGBA("#B1B9F9"),
+	}
+	finalizeTheme(&claudeDark)
 
 	// 5. Coastal Linen（参考 Rex：暖纸亚麻与玄武岩海青）
 	linenLight := DeriveThemeFromTerminalColors(TerminalPaletteInput{
@@ -147,33 +214,99 @@ func initBuiltinThemes() {
 		}),
 	})
 
-	// 6. Forest（参考 Mayoi Qoder：森林绿与墨青）
-	forestLight := DeriveThemeFromTerminalColors(TerminalPaletteInput{
-		ID: "forest-light", Family: "forest", Name: "Forest",
-		Desc:       "Crisp sage paper and forest green",
+	// 6. Grok Bot（复刻 Mayoi Grok Bot：Sand 黑白灰阶与蓝色强调）
+	grokBotLight := DeriveThemeFromTerminalColors(TerminalPaletteInput{
+		ID: "grok-bot-light", Family: "grok-bot", Name: "Grok Bot",
+		Desc:       "Grok Bot's Sand: monochrome, with its blue",
 		Builtin:    true,
-		Background: mustRGBA("#F7FAF8"), Foreground: mustRGBA("#1D2B24"),
-		Cursor: mustRGBA("#238656"), CursorText: mustRGBA("#F7FAF8"),
-		Accent: mustRGBA("#238656"),
-		Band:   mustRGBA("#EDF3EF"), Canvas: mustRGBA("#E4EDE7"), Raised: mustRGBA("#FFFFFF"), Code: mustRGBA("#ECF2EE"),
+		Background: mustRGBA("#FFFFFF"), Foreground: mustRGBA("#1C1C1C"),
+		Cursor: mustRGBA("#0B6DD3"), CursorText: mustRGBA("#FFFFFF"),
+		Selection: RGBA{30, 134, 252, 51},
+		Accent:    mustRGBA("#0B6DD3"),
+		Band:      mustRGBA("#F5F5F5"), Canvas: mustRGBA("#EFEFEF"), Raised: mustRGBA("#FFFFFF"), Code: mustRGBA("#F5F5F5"),
 		Palette: pal([16]string{
-			"#1D2B24", "#CC3F4C", "#238656", "#A46B12", "#2C74B3", "#7E57C2", "#1F8A8C", "#5B6F64",
-			"#52675C", "#DB525E", "#2D9B65", "#B47918", "#3B86C7", "#916BD4", "#2B9D9F", "#768A7F",
+			// ANSI 15 采用 Sand Light 弱灰 #808080，满足浅底 >= 2.5 对比度要求。
+			"#1C1C1C", "#CD2834", "#00854A", "#AA6300", "#0B6DD3", "#C62378", "#008273", "#878787",
+			"#656565", "#E72E3B", "#10AB61", "#DA830E", "#1680F3", "#E52F8B", "#10A693", "#808080",
 		}),
 	})
-	forestDark := DeriveThemeFromTerminalColors(TerminalPaletteInput{
-		ID: "forest-dark", Family: "forest", Name: "Forest",
-		Desc:       "Deep pine charcoal and emerald",
+	grokBotLight.UI.Surface = mustRGBA("#F1F1F1")
+	grokBotLight.UI.SurfaceHover = mustRGBA("#E8E8E8")
+	grokBotLight.UI.SurfacePress = mustRGBA("#DFDFDF")
+	grokBotLight.UI.Border = mustRGBA("#E5E5E5")
+	grokBotLight.UI.TextMuted = mustRGBA("#656565")
+	grokBotLight.UI.Selection = RGBA{30, 134, 252, 51}
+	grokBotLight.UI.Focus = RGBA{22, 128, 243, 128}
+	grokBotLight.UI.Danger = mustRGBA("#E72E3B")
+	grokBotLight.Palette.Honey = mustRGBA("#DA830E")
+	grokBotLight.Palette.Sage = mustRGBA("#10AB61")
+	grokBotLight.Palette.Faint = mustRGBA("#808080")
+	grokBotLight.Palette.GitUntracked = mustRGBA("#E72E3B")
+	grokBotLight.Palette.Data = [6]RGBA{
+		mustRGBA("#1680F3"), mustRGBA("#7547D0"), mustRGBA("#00854A"),
+		mustRGBA("#C62378"), mustRGBA("#DA830E"), mustRGBA("#008273"),
+	}
+	grokBotLight.Editor = ResolvedEditorSyntax{
+		Keyword:  mustRGBA("#7547D0"),
+		Type:     mustRGBA("#008273"),
+		Function: mustRGBA("#0B6DD3"),
+		Constant: mustRGBA("#C14C00"),
+		String:   mustRGBA("#00854A"),
+		Comment:  mustRGBA("#878787"),
+		Tag:      mustRGBA("#CD2834"),
+		Added:    mustRGBA("#00854A"),
+		Deleted:  mustRGBA("#CD2834"),
+		Modified: mustRGBA("#1680F3"),
+	}
+	finalizeTheme(&grokBotLight)
+
+	grokBotDark := DeriveThemeFromTerminalColors(TerminalPaletteInput{
+		ID: "grok-bot-dark", Family: "grok-bot", Name: "Grok Bot",
+		Desc:       "Grok Bot's Sand: monochrome, with its blue",
 		Builtin:    true,
-		Background: mustRGBA("#141E18"), Foreground: mustRGBA("#D3E2D8"),
-		Cursor: mustRGBA("#49C285"), CursorText: mustRGBA("#141E18"),
-		Accent: mustRGBA("#49C285"),
-		Band:   mustRGBA("#111914"), Canvas: mustRGBA("#0C120E"), Raised: mustRGBA("#1E2C23"), Code: mustRGBA("#0F1712"),
+		Background: mustRGBA("#161616"), Foreground: mustRGBA("#EDEDED"),
+		Cursor: mustRGBA("#4D9BFF"), CursorText: mustRGBA("#161616"),
+		Selection: RGBA{24, 132, 252, 77},
+		Accent:    mustRGBA("#4D9BFF"),
+		Band:      mustRGBA("#0E0E0E"), Canvas: mustRGBA("#0A0A0A"), Raised: mustRGBA("#1F1F1F"), Code: mustRGBA("#121212"),
 		Palette: pal([16]string{
-			"#1E2C23", "#E56B73", "#49C285", "#E2B459", "#67ACE8", "#B18AE8", "#56C2C2", "#A9BEB0",
-			"#587061", "#F2828A", "#63D69C", "#F0C571", "#80BEFA", "#C4A0F5", "#6ED6D6", "#E4EFE8",
+			"#2A2825", "#D7766C", "#91C17A", "#CFB47C", "#93ADFF", "#BC97FF", "#29C6BE", "#D7D1C9",
+			"#8D867E", "#FF908B", "#A4CB92", "#E3CB98", "#AEC2FF", "#CDB5FF", "#59D6CF", "#F2EDE5",
 		}),
 	})
+	grokBotDark.UI.Surface = mustRGBA("#1F1F1F")
+	grokBotDark.UI.SurfaceHover = mustRGBA("#262626")
+	grokBotDark.UI.SurfacePress = mustRGBA("#2E2E2E")
+	grokBotDark.UI.Border = mustRGBA("#262626")
+	grokBotDark.UI.TextMuted = mustRGBA("#A9A9A9")
+	grokBotDark.UI.Selection = RGBA{24, 132, 252, 77}
+	grokBotDark.UI.Focus = RGBA{77, 155, 255, 140}
+	grokBotDark.UI.Danger = mustRGBA("#FF6463")
+	grokBotDark.Palette.Honey = mustRGBA("#E28600")
+	grokBotDark.Palette.Sage = mustRGBA("#00BA69")
+	grokBotDark.Palette.Faint = mustRGBA("#737373")
+	grokBotDark.Palette.GitUntracked = mustRGBA("#FF6463")
+	grokBotDark.Palette.Line = RGBA{255, 255, 255, 22}
+	grokBotDark.Palette.Wash = RGBA{255, 255, 255, 15}
+	grokBotDark.Palette.Fill = RGBA{255, 255, 255, 23}
+	grokBotDark.Palette.FillHi = RGBA{255, 255, 255, 36}
+	grokBotDark.Palette.Data = [6]RGBA{
+		mustRGBA("#4D9BFF"), mustRGBA("#BC97FF"), mustRGBA("#91C17A"),
+		mustRGBA("#D7766C"), mustRGBA("#CFB47C"), mustRGBA("#29C6BE"),
+	}
+	grokBotDark.Editor = ResolvedEditorSyntax{
+		Keyword:  mustRGBA("#BC97FF"),
+		Type:     mustRGBA("#29C6BE"),
+		Function: mustRGBA("#93ADFF"),
+		Constant: mustRGBA("#D59556"),
+		String:   mustRGBA("#91C17A"),
+		Comment:  mustRGBA("#8D867E"),
+		Tag:      mustRGBA("#D7766C"),
+		Added:    mustRGBA("#9ECE6A"),
+		Deleted:  mustRGBA("#F7768E"),
+		Modified: mustRGBA("#4D9BFF"),
+	}
+	finalizeTheme(&grokBotDark)
 
 	// 7. Abyssal Trench（参考 Rex：深海青磷，Always Dark）
 	abyssalDark := DeriveThemeFromTerminalColors(TerminalPaletteInput{
@@ -222,9 +355,9 @@ func initBuiltinThemes() {
 			Light: &tokyoLight, Dark: &tokyoDark,
 		},
 		{
-			ID: "catppuccin", Name: "Catppuccin",
-			Desc:  "Soothing pastel Latte and Mocha",
-			Light: &catLight, Dark: &catDark,
+			ID: "claude", Name: "Claude",
+			Desc:  "Ivory and near-black, with Claude's orange",
+			Light: &claudeLight, Dark: &claudeDark,
 		},
 		{
 			ID: "coastal-linen", Name: "Coastal Linen",
@@ -232,9 +365,9 @@ func initBuiltinThemes() {
 			Light: &linenLight, Dark: &linenDark,
 		},
 		{
-			ID: "forest", Name: "Forest",
-			Desc:  "Pine charcoal and emerald green",
-			Light: &forestLight, Dark: &forestDark,
+			ID: "grok-bot", Name: "Grok Bot",
+			Desc:  "Grok Bot's Sand: monochrome, with its blue",
+			Light: &grokBotLight, Dark: &grokBotDark,
 		},
 		{
 			ID: "abyssal-trench", Name: "Abyssal Trench",

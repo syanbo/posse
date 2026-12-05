@@ -174,6 +174,55 @@ func DeleteCustomTheme(home, pluginID string) error {
 	return nil
 }
 
+// ExportThemeFilename 生成主题导出的默认文件名（<slug>.json）。
+func ExportThemeFilename(name, fallbackID string) string {
+	base := strings.TrimSpace(name)
+	if base == "" {
+		base = strings.TrimSpace(fallbackID)
+	}
+	return themeSlugForName(base) + ".json"
+}
+
+// ExportThemeFile 将 ResolvedTheme 导出为可无损重新导入的标准 Posse 主题 JSON 文件。
+func ExportThemeFile(dstPath string, t ResolvedTheme) error {
+	dst := strings.TrimSpace(dstPath)
+	if dst == "" {
+		return fmt.Errorf("export path is empty")
+	}
+	if lfi, err := os.Lstat(dst); err == nil {
+		if lfi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to overwrite symlinked export path")
+		}
+		if lfi.IsDir() {
+			return fmt.Errorf("export path is a directory")
+		}
+	}
+	if strings.TrimSpace(t.Name) == "" {
+		if strings.TrimSpace(t.ID) != "" {
+			t.Name = strings.TrimSpace(t.ID)
+		} else {
+			t.Name = "Custom Theme"
+		}
+	}
+	if strings.TrimSpace(t.ID) == "" {
+		t.ID = themeSlugForName(t.Name)
+	}
+	if strings.TrimSpace(t.Family) == "" {
+		t.Family = inferThemeFamily(t.ID)
+	}
+	data, err := MarshalPosseThemeJSON(t)
+	if err != nil {
+		return fmt.Errorf("encode exported theme: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return fmt.Errorf("create export directory: %w", err)
+	}
+	if err := writeFileAtomic(dst, append(data, '\n'), 0o644); err != nil {
+		return fmt.Errorf("write exported theme: %w", err)
+	}
+	return nil
+}
+
 func allocateCustomThemeID(home, baseSlug, displayName string) (slug, pluginID string) {
 	try := func(s string) (string, string, bool) {
 		pid := "custom." + s

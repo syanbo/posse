@@ -134,24 +134,24 @@ func TestThemePickerLivePreviewIsolationAndRollback(t *testing.T) {
 		t.Fatalf("clearing query should restore preview to highlighted first item")
 	}
 
-	// 再次预览 catppuccin 后关闭设置窗口：必须自动取消并恢复原主题
-	a.themePick.query = "catppuccin"
+	// 再次预览 claude 后关闭设置窗口：必须自动取消并恢复原主题
+	a.themePick.query = "claude"
 	tt.Frame()
-	if posseTheme(true).Background != ui.Hex("#1E1E2E") {
-		t.Fatalf("expected catppuccin preview bg #1E1E2E, got %+v", posseTheme(true).Background)
+	if posseTheme(true).Background != ui.Hex("#1A1917") {
+		t.Fatalf("expected claude preview bg #1A1917, got %+v", posseTheme(true).Background)
 	}
 	a.closeSettingsWindow()
 	if a.themePick.open {
 		t.Fatalf("closing settings window should cancel settings-hosted theme picker")
 	}
-	if a.state.ThemeDark != "" || posseTheme(true).Background == ui.Hex("#1E1E2E") {
+	if a.state.ThemeDark != "" || posseTheme(true).Background == ui.Hex("#1A1917") {
 		t.Fatalf("closing settings window should roll back preview cleanly")
 	}
 
 	// 独立双槽混搭下打开面板，只切外观按 Enter 不应覆盖双槽主题
 	a.state.ThemeSplit = true
 	a.state.ThemeLight = "merino-light"
-	a.state.ThemeDark = "catppuccin-mocha"
+	a.state.ThemeDark = "grok-bot-dark"
 	a.applyActiveThemes()
 	a.openThemePicker(themePickerHostMain)
 	a.themePick.previewTheme = "dark"
@@ -162,7 +162,7 @@ func TestThemePickerLivePreviewIsolationAndRollback(t *testing.T) {
 	ttMain.Frame()
 	ttMain.Key(0, ui.KeyEnter)
 	ttMain.Frame()
-	if a.state.Theme != "dark" || a.state.ThemeLight != "merino-light" || a.state.ThemeDark != "catppuccin-mocha" || !a.state.ThemeSplit {
+	if a.state.Theme != "dark" || a.state.ThemeLight != "merino-light" || a.state.ThemeDark != "grok-bot-dark" || !a.state.ThemeSplit {
 		t.Fatalf("appearance-only Enter overwrote split themes: %+v", a.state)
 	}
 }
@@ -253,10 +253,19 @@ func TestPluginDarkOnlyAlwaysDarkAndNamespaceIsolation(t *testing.T) {
 		t.Fatalf("enabling ThemeSplit from AlwaysDark plugin should reset light slot, got %+v", a.state)
 	}
 	a.state.ThemeLight = "merino-light"
-	a.state.ThemeDark = "catppuccin-mocha"
+	a.state.ThemeDark = "claude-dark"
 	a.alignThemeSplit(false, true)
-	if a.state.ThemeSplit || a.state.ThemeLight != "catppuccin-latte" || a.state.ThemeDark != "catppuccin-mocha" {
+	if a.state.ThemeSplit || a.state.ThemeLight != "claude-light" || a.state.ThemeDark != "claude-dark" {
 		t.Fatalf("disabling ThemeSplit should unify to dark slot's family, got light=%q dark=%q split=%v", a.state.ThemeLight, a.state.ThemeDark, a.state.ThemeSplit)
+	}
+
+	// 4. 旧版已移除内置预设（如 forest-light / forest-dark）加载时归回默认，不误触发 ThemeSplit。
+	stale := &app{home: t.TempDir()}
+	stale.state.ThemeLight = "forest-light"
+	stale.state.ThemeDark = "forest-dark"
+	stale.loadPluginsAndThemes()
+	if stale.state.ThemeSplit || stale.state.ThemeLight != "" || stale.state.ThemeDark != "" {
+		t.Fatalf("removed builtin presets should reset cleanly without enabling ThemeSplit, got %+v", stale.state)
 	}
 }
 

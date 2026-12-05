@@ -120,20 +120,52 @@ func TestThemeEditorLifecycleAndPreviewIsolation(t *testing.T) {
 		t.Fatalf("stale async save callback must not close newly opened theme editor")
 	}
 
-	// 6. 在最小高度窗口（settingsWindowMinHeight=520）渲染可视化编辑器弹框（含展开 HSV 选色板），确保底栏主按钮不裁切。
+	// 6. 在最小高度窗口（settingsWindowMinHeight=520）渲染可视化编辑器弹框（含展开 HSV 选色板），确保底栏主按钮与导出按钮不裁切。
 	a.themeEdit.activeSlot = themeSlotCursor
 	a.themeEdit.pickH, a.themeEdit.pickS, a.themeEdit.pickV = themeEditorHSVFromRGBA(a.themeEdit.slots[themeSlotCursor].color)
 	tt := newTester(a.settingsWindowView, settingsWindowMinWidth, settingsWindowMinHeight)
 	tt.Frame()
 	tt.Advance(250 * time.Millisecond)
 	tt.Frame()
-	if !tt.HasText("保存并应用") || !tt.HasText("终端基础色") || !tt.HasText("色相") {
-		t.Fatalf("expected theme editor modal and inline HSV picker rendered")
+	if !tt.HasText("保存并应用") || !tt.HasText("导出…") || !tt.HasText("终端基础色") || !tt.HasText("色相") {
+		t.Fatalf("expected theme editor modal, export button and inline HSV picker rendered")
 	}
 	if saveRect, ok := tt.Find("保存并应用"); !ok || saveRect.W <= 0 || saveRect.H <= 0 || saveRect.Y+saveRect.H > float32(settingsWindowMinHeight) {
 		t.Fatalf("Save & Apply button clipped on min-height window: ok=%v rect=%+v", ok, saveRect)
 	}
+
+	// 6b. 编辑器内导出当前草稿：非法色值阻止导出，合法草稿导出为可重新导入的 Posse JSON 并展示成功提示。
+	a.themeEdit.name = "Cobalt Export"
+	a.themeEditorSetDark(m, true)
+	a.themeEdit.slots[themeSlotBG].invalid = true
+	if err := a.exportThemeEditorSync(m, filepath.Join(t.TempDir(), "bad.json")); err == nil {
+		t.Fatalf("expected invalid hex to block export")
+	}
+	a.themeEditorApplySlotColor(themeSlotBG, plugin.RGBA{R: 0x15, G: 0x18, B: 0x22, A: 255})
+	exportDst := filepath.Join(t.TempDir(), "cobalt-export.json")
+	if err := a.exportThemeEditorSync(m, exportDst); err != nil {
+		t.Fatalf("exportThemeEditorSync: %v", err)
+	}
+	if a.themeEdit.notice == "" || a.plugins.themeExportName != "Cobalt Export" || a.plugins.themeExportPath != exportDst {
+		t.Fatalf("expected export notice populated, notice=%q name=%q path=%q", a.themeEdit.notice, a.plugins.themeExportName, a.plugins.themeExportPath)
+	}
 	a.closeThemeEditor()
+
+	// 6c. 导出后的 JSON 文件可经导入流程无损回载，且导出按钮与横幅在设置页正常渲染。
+	impHome := t.TempDir()
+	b := previewApp(t)
+	b.home = impHome
+	b.loadPluginsAndThemes()
+	b.importThemeFromPathSync(exportDst)
+	if b.plugins.themeImportErr != "" || b.plugins.themeImportName != "Cobalt Export" {
+		t.Fatalf("re-import exported theme failed: name=%q err=%q", b.plugins.themeImportName, b.plugins.themeImportErr)
+	}
+	if err := b.exportThemeToPathSync(filepath.Join(t.TempDir(), "active.json"), b.activeResolvedTheme(true)); err != nil {
+		t.Fatalf("exportThemeToPathSync active theme: %v", err)
+	}
+	if b.plugins.themeExportName != "Cobalt Export" {
+		t.Fatalf("expected active export name Cobalt Export, got %q", b.plugins.themeExportName)
+	}
 
 	// 7. 删除自定义主题后自动回退内置默认，且不会把非分离模式静默切为 ThemeSplit。
 	if err := a.deleteCustomThemeSync("custom.my-cobalt-studio"); err != nil {

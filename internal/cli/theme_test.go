@@ -39,6 +39,8 @@ func TestCLIThemeListSetAndImport(t *testing.T) {
 			err = cmdThemeSet(e, clean[2:])
 		case "theme import":
 			err = cmdThemeImport(e, clean[2:])
+		case "theme export":
+			err = cmdThemeExport(e, clean[2:])
 		default:
 			t.Fatalf("unexpected command %v", clean)
 		}
@@ -184,5 +186,25 @@ func TestCLIThemeListSetAndImport(t *testing.T) {
 	}
 	if _, err := runCLI("theme", "set", "--density", "bogus"); err == nil {
 		t.Fatalf("expected invalid density error")
+	}
+
+	// 6. theme export：支持导出自定义/导入主题到文件、导出内置主题到 stdout，并可重新导入。
+	exportFile := filepath.Join(t.TempDir(), "solar-export.json")
+	expJSON, err := runCLI("theme", "export", "imported.solar-night:solar-night", "--out", exportFile, "--json")
+	if err != nil {
+		t.Fatalf("theme export --out: %v", err)
+	}
+	if !strings.Contains(expJSON, `"name":"Solar Night"`) || !strings.Contains(expJSON, exportFile) {
+		t.Fatalf("unexpected theme export json: %s", expJSON)
+	}
+	stdoutExport, err := runCLI("theme", "export", "grok-bot", "--appearance", "dark")
+	if err != nil {
+		t.Fatalf("theme export grok-bot stdout: %v", err)
+	}
+	if !strings.Contains(stdoutExport, `"#161616"`) || !strings.Contains(stdoutExport, `"#4D9BFF"`) {
+		t.Fatalf("unexpected grok-bot dark export json: %s", stdoutExport)
+	}
+	if _, err := runCLI("theme", "import", exportFile, "--name", "Solar Reimported"); err != nil {
+		t.Fatalf("re-import exported theme via CLI: %v", err)
 	}
 }

@@ -40181,18 +40181,18 @@ func (msgs Messages) ThemeDescTokyoNight() string {
 	return Catalog.Format(msgs.locale, "themeDescTokyoNight", nil)
 }
 
-// ThemeDescCatppuccin says "Soothing pastel Latte and Mocha"
+// ThemeDescClaude says "Ivory and near-black, with Claude's orange"
 // in the language the app shows.
 //
-// Short description for the built-in Catppuccin color theme.
-func ThemeDescCatppuccin() string { return In(i18n.Locale()).ThemeDescCatppuccin() }
+// Short description for the built-in Claude color theme.
+func ThemeDescClaude() string { return In(i18n.Locale()).ThemeDescClaude() }
 
-// ThemeDescCatppuccin says "Soothing pastel Latte and Mocha"
+// ThemeDescClaude says "Ivory and near-black, with Claude's orange"
 // in the language of msgs.
 //
-// Short description for the built-in Catppuccin color theme.
-func (msgs Messages) ThemeDescCatppuccin() string {
-	return Catalog.Format(msgs.locale, "themeDescCatppuccin", nil)
+// Short description for the built-in Claude color theme.
+func (msgs Messages) ThemeDescClaude() string {
+	return Catalog.Format(msgs.locale, "themeDescClaude", nil)
 }
 
 // ThemeDescCoastalLinen says "Warm linen paper and sea teal"
@@ -40209,18 +40209,18 @@ func (msgs Messages) ThemeDescCoastalLinen() string {
 	return Catalog.Format(msgs.locale, "themeDescCoastalLinen", nil)
 }
 
-// ThemeDescForest says "Pine charcoal and emerald green"
+// ThemeDescGrokBot says "Grok Bot's Sand: monochrome, with its blue"
 // in the language the app shows.
 //
-// Short description for the built-in Forest color theme.
-func ThemeDescForest() string { return In(i18n.Locale()).ThemeDescForest() }
+// Short description for the built-in Grok Bot color theme.
+func ThemeDescGrokBot() string { return In(i18n.Locale()).ThemeDescGrokBot() }
 
-// ThemeDescForest says "Pine charcoal and emerald green"
+// ThemeDescGrokBot says "Grok Bot's Sand: monochrome, with its blue"
 // in the language of msgs.
 //
-// Short description for the built-in Forest color theme.
-func (msgs Messages) ThemeDescForest() string {
-	return Catalog.Format(msgs.locale, "themeDescForest", nil)
+// Short description for the built-in Grok Bot color theme.
+func (msgs Messages) ThemeDescGrokBot() string {
+	return Catalog.Format(msgs.locale, "themeDescGrokBot", nil)
 }
 
 // ThemeDescAbyssalTrench says "Deep ocean navy and cyan glow"
@@ -40311,6 +40311,96 @@ func SettingsThemeImportSuccess(name string) string {
 // Inline confirmation message shown after importing a color theme.
 func (msgs Messages) SettingsThemeImportSuccess(name string) string {
 	return Catalog.Format(msgs.locale, "settingsThemeImportSuccess", map[string]any{"name": name})
+}
+
+// SettingsThemeExport says "Export…"
+// in the language the app shows.
+//
+// Inline button in Settings › Appearance to export the active color theme
+// as a Posse JSON file.
+func SettingsThemeExport() string { return In(i18n.Locale()).SettingsThemeExport() }
+
+// SettingsThemeExport says "Export…"
+// in the language of msgs.
+//
+// Inline button in Settings › Appearance to export the active color theme
+// as a Posse JSON file.
+func (msgs Messages) SettingsThemeExport() string {
+	return Catalog.Format(msgs.locale, "settingsThemeExport", nil)
+}
+
+// SettingsThemeExportMenu says "Export Theme…"
+// in the language the app shows.
+//
+// Context menu item on a theme swatch to export it as a Posse JSON file.
+func SettingsThemeExportMenu() string { return In(i18n.Locale()).SettingsThemeExportMenu() }
+
+// SettingsThemeExportMenu says "Export Theme…"
+// in the language of msgs.
+//
+// Context menu item on a theme swatch to export it as a Posse JSON file.
+func (msgs Messages) SettingsThemeExportMenu() string {
+	return Catalog.Format(msgs.locale, "settingsThemeExportMenu", nil)
+}
+
+// SettingsThemeExportTitle says "Export color theme"
+// in the language the app shows.
+//
+// Save dialog title when exporting a color theme.
+func SettingsThemeExportTitle() string { return In(i18n.Locale()).SettingsThemeExportTitle() }
+
+// SettingsThemeExportTitle says "Export color theme"
+// in the language of msgs.
+//
+// Save dialog title when exporting a color theme.
+func (msgs Messages) SettingsThemeExportTitle() string {
+	return Catalog.Format(msgs.locale, "settingsThemeExportTitle", nil)
+}
+
+// SettingsThemeExportFilter says "Posse Theme JSON"
+// in the language the app shows.
+//
+// File filter label in the theme export save dialog.
+func SettingsThemeExportFilter() string { return In(i18n.Locale()).SettingsThemeExportFilter() }
+
+// SettingsThemeExportFilter says "Posse Theme JSON"
+// in the language of msgs.
+//
+// File filter label in the theme export save dialog.
+func (msgs Messages) SettingsThemeExportFilter() string {
+	return Catalog.Format(msgs.locale, "settingsThemeExportFilter", nil)
+}
+
+// SettingsThemeExportSuccess says "Exported theme {name}"
+// in the language the app shows.
+//
+// Inline confirmation message shown after exporting a color theme.
+func SettingsThemeExportSuccess(name string) string {
+	return In(i18n.Locale()).SettingsThemeExportSuccess(name)
+}
+
+// SettingsThemeExportSuccess says "Exported theme {name}"
+// in the language of msgs.
+//
+// Inline confirmation message shown after exporting a color theme.
+func (msgs Messages) SettingsThemeExportSuccess(name string) string {
+	return Catalog.Format(msgs.locale, "settingsThemeExportSuccess", map[string]any{"name": name})
+}
+
+// ThemeEditorExport says "Export…"
+// in the language the app shows.
+//
+// Footer button in the visual theme editor modal to export the current
+// theme draft as a JSON file.
+func ThemeEditorExport() string { return In(i18n.Locale()).ThemeEditorExport() }
+
+// ThemeEditorExport says "Export…"
+// in the language of msgs.
+//
+// Footer button in the visual theme editor modal to export the current
+// theme draft as a JSON file.
+func (msgs Messages) ThemeEditorExport() string {
+	return Catalog.Format(msgs.locale, "themeEditorExport", nil)
 }
 
 // SettingsThemeAccentLabel says "Accent color"

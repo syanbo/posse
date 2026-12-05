@@ -156,6 +156,20 @@ func TestBuiltinThemesAndDerivation(t *testing.T) {
 	if len(fams) != 8 {
 		t.Fatalf("expected 8 builtin theme families, got %d", len(fams))
 	}
+	if fams[3].ID != "claude" || fams[5].ID != "grok-bot" {
+		t.Fatalf("expected slot 4=claude and slot 6=grok-bot, got %q and %q", fams[3].ID, fams[5].ID)
+	}
+	for _, removed := range []string{"catppuccin-latte", "catppuccin-mocha", "forest-light", "forest-dark"} {
+		if _, ok := BuiltinThemeByID(removed); ok {
+			t.Errorf("removed builtin theme %q should not exist", removed)
+		}
+	}
+	if claudeDark, ok := BuiltinThemeByID("claude-dark"); !ok || claudeDark.UI.Background != mustRGBA("#1A1917") || claudeDark.UI.Accent != mustRGBA("#D77757") || claudeDark.Editor.Keyword != mustRGBA("#B1B9F9") {
+		t.Fatalf("unexpected claude-dark theme: ok=%v bg=%+v accent=%+v kw=%+v", ok, claudeDark.UI.Background, claudeDark.UI.Accent, claudeDark.Editor.Keyword)
+	}
+	if grokDark, ok := BuiltinThemeByID("grok-bot-dark"); !ok || grokDark.UI.Background != mustRGBA("#161616") || grokDark.UI.Accent != mustRGBA("#4D9BFF") || grokDark.Editor.Keyword != mustRGBA("#BC97FF") {
+		t.Fatalf("unexpected grok-bot-dark theme: ok=%v bg=%+v accent=%+v kw=%+v", ok, grokDark.UI.Background, grokDark.UI.Accent, grokDark.Editor.Keyword)
+	}
 	all := BuiltinThemes()
 	if len(all) != 12 {
 		t.Fatalf("expected 12 non-default builtin variants (5 pairs + 2 always-dark), got %d", len(all))

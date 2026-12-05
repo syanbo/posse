@@ -59,12 +59,12 @@ func themeFamilyDesc(m locales.Messages, zh bool, f themeFamilyOption) string {
 			return m.ThemeDescMerino()
 		case "tokyo-night":
 			return m.ThemeDescTokyoNight()
-		case "catppuccin":
-			return m.ThemeDescCatppuccin()
+		case "claude":
+			return m.ThemeDescClaude()
 		case "coastal-linen":
 			return m.ThemeDescCoastalLinen()
-		case "forest":
-			return m.ThemeDescForest()
+		case "grok-bot":
+			return m.ThemeDescGrokBot()
 		case "abyssal-trench":
 			return m.ThemeDescAbyssalTrench()
 		case "cathode-amber":

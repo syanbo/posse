@@ -14211,17 +14211,17 @@
   "@themeDescTokyoNight": {
     "description": "Short description for the built-in Tokyo Night color theme."
   },
-  "themeDescCatppuccin": "Soothing pastel Latte and Mocha",
-  "@themeDescCatppuccin": {
-    "description": "Short description for the built-in Catppuccin color theme."
+  "themeDescClaude": "Ivory and near-black, with Claude's orange",
+  "@themeDescClaude": {
+    "description": "Short description for the built-in Claude color theme."
   },
   "themeDescCoastalLinen": "Warm linen paper and sea teal",
   "@themeDescCoastalLinen": {
     "description": "Short description for the built-in Coastal Linen color theme."
   },
-  "themeDescForest": "Pine charcoal and emerald green",
-  "@themeDescForest": {
-    "description": "Short description for the built-in Forest color theme."
+  "themeDescGrokBot": "Grok Bot's Sand: monochrome, with its blue",
+  "@themeDescGrokBot": {
+    "description": "Short description for the built-in Grok Bot color theme."
   },
   "themeDescAbyssalTrench": "Deep ocean navy and cyan glow",
   "@themeDescAbyssalTrench": {
@@ -14246,6 +14246,30 @@
   "settingsThemeImportSuccess": "Imported theme {name}",
   "@settingsThemeImportSuccess": {
     "description": "Inline confirmation message shown after importing a color theme."
+  },
+  "settingsThemeExport": "Export…",
+  "@settingsThemeExport": {
+    "description": "Inline button in Settings › Appearance to export the active color theme as a Posse JSON file."
+  },
+  "settingsThemeExportMenu": "Export Theme…",
+  "@settingsThemeExportMenu": {
+    "description": "Context menu item on a theme swatch to export it as a Posse JSON file."
+  },
+  "settingsThemeExportTitle": "Export color theme",
+  "@settingsThemeExportTitle": {
+    "description": "Save dialog title when exporting a color theme."
+  },
+  "settingsThemeExportFilter": "Posse Theme JSON",
+  "@settingsThemeExportFilter": {
+    "description": "File filter label in the theme export save dialog."
+  },
+  "settingsThemeExportSuccess": "Exported theme {name}",
+  "@settingsThemeExportSuccess": {
+    "description": "Inline confirmation message shown after exporting a color theme."
+  },
+  "themeEditorExport": "Export…",
+  "@themeEditorExport": {
+    "description": "Footer button in the visual theme editor modal to export the current theme draft as a JSON file."
   },
   "settingsThemeAccentLabel": "Accent color",
   "@settingsThemeAccentLabel": {
