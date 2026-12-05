@@ -33,6 +33,7 @@ func TestRoleCLICommands(t *testing.T) {
 	})
 
 	roles := map[string]store.Role{}
+	memories := map[string]string{}
 	srv := rpc.NewServer()
 	srv.Handle("role.list", func(_ context.Context, _ json.RawMessage) (any, error) {
 		list := make([]store.Role, 0, len(roles))
@@ -86,6 +87,36 @@ func TestRoleCLICommands(t *testing.T) {
 	})
 	srv.Handle("role.presets", func(_ context.Context, _ json.RawMessage) (any, error) {
 		return map[string]any{"added": []store.Role{}, "roles": []store.Role{}}, nil
+	})
+	srv.Handle("role.memory.get", func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			ID   string `json:"id"`
+			Role string `json:"role"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		for id, r := range roles {
+			if id == p.ID || id == p.Role || strings.EqualFold(r.Name, p.Role) {
+				c := memories[id]
+				return map[string]any{"id": id, "content": c, "bytes": len(c)}, nil
+			}
+		}
+		return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", p.Role)
+	})
+	srv.Handle("role.memory.set", func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			ID      string `json:"id"`
+			Role    string `json:"role"`
+			Content string `json:"content"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		for id, r := range roles {
+			if id == p.ID || id == p.Role || strings.EqualFold(r.Name, p.Role) {
+				c := strings.TrimSpace(p.Content)
+				memories[id] = c
+				return map[string]any{"id": id, "content": c, "bytes": len(c)}, nil
+			}
+		}
+		return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", p.Role)
 	})
 	go srv.Serve(ctx, ln)
 
@@ -173,6 +204,16 @@ func TestRoleCLICommands(t *testing.T) {
 	// 清除头像
 	if out, errOut, code := run(true, "role", "edit", "Ops", "--clear-avatar"); code != 0 || strings.Contains(out, `"avatar":`) {
 		t.Fatalf("role clear-avatar failed (%d): out=%s err=%s", code, out, errOut)
+	}
+	// 6. 角色长期记忆读写追加清空
+	if out, errOut, code := run(false, "role", "memory", "Ops", "--set", "- keep read-only"); code != 0 || !strings.Contains(out, "- keep read-only") {
+		t.Fatalf("role memory --set failed (%d): out=%s err=%s", code, out, errOut)
+	}
+	if out, errOut, code := run(false, "role", "memory", "Ops", "--append", "check locks"); code != 0 || !strings.Contains(out, "- check locks") {
+		t.Fatalf("role memory --append failed (%d): out=%s err=%s", code, out, errOut)
+	}
+	if out, errOut, code := run(false, "role", "memory", "Ops", "--clear"); code != 0 || !strings.Contains(out, "(empty)") {
+		t.Fatalf("role memory --clear failed (%d): out=%s err=%s", code, out, errOut)
 	}
 	if out, errOut, code := run(false, "role", "rm", "Ops"); code != 0 {
 		t.Fatalf("role rm failed (%d): out=%s err=%s", code, out, errOut)

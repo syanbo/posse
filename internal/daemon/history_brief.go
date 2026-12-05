@@ -72,6 +72,10 @@ func (d *Daemon) roleBrief(roleID string) string {
 		b.WriteString("\n")
 		b.WriteString(capNote)
 	}
+	if mem := d.roleMemorySection(r.ID); mem != "" {
+		b.WriteString("\n")
+		b.WriteString(mem)
+	}
 	return b.String()
 }
 

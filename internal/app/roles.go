@@ -51,11 +51,16 @@ type roleFormState struct {
 	trustedScripts []string
 	skills         []string
 	writePaths     []string
-	tab            int // 0=基础 | 1=能力与边界
+	tab            int // 0=基础 | 1=能力与边界 | 2=记忆
 	skillSearch    string
 	newWritePath   string
 	newHost        string
 	newScript      string
+	memory         string
+	memoryQuick    string
+	memoryLoaded   bool
+	memoryLoading  bool
+	memoryDirty    bool
 	aiPrompt       string
 	aiBusy         bool
 	aiNotice       string
@@ -102,6 +107,8 @@ type roleModalState struct {
 	maxSelect    int // 0 表示不限
 	onConfirm    func(ids []string)
 	editing      bool // true 时在弹框内切到二级新建/编辑视图，避免弹窗套弹窗
+	viewTab      int  // 0=角色 | 1=小队（仅主窗口管理模式显示）
+	squadEditing bool // true 时在弹框内切到小队新建/编辑视图
 	focusSearch  bool
 	launchWSID   string // 管理模式顶栏手动切换的一键启动目标工作区，空表示跟随当前所在工作区
 	resize       roleModalResizeDrag
@@ -129,6 +136,12 @@ type rolesView struct {
 	skillsLoading bool
 	skillsSeq     uint64
 	aiSeq         uint64
+	squads        []store.Squad
+	squadsLoaded  bool
+	squadsLoading bool
+	squadsReload  bool
+	squadsSeq     uint64
+	squadForm     squadFormState
 }
 
 func (a *app) rolesOwner() *app {
@@ -215,7 +228,7 @@ func (a *app) rolesSidebarItem(c *ui.Context) ui.Element {
 // openRolesModal 打开统一角色弹框（管理 / 单选 / 多选共用），不切换底层工作区/终端视图。
 func (a *app) openRolesModal(host roleModalHost, mode roleModalMode, title string, allowNone bool, noneLabel string, selected []string, maxSelect int, onConfirm func(ids []string)) {
 	owner := a.rolesOwner()
-	if owner.roles.busy || owner.roles.form.busy || owner.roles.form.aiBusy || owner.roles.form.avatarPicking {
+	if owner.roles.busy || owner.roles.form.busy || owner.roles.form.aiBusy || owner.roles.form.avatarPicking || owner.roles.squadForm.busy {
 		return
 	}
 	prevSettings := owner.roles.modal.open && owner.roles.modal.host == roleModalHostSettings
@@ -237,6 +250,7 @@ func (a *app) openRolesModal(host roleModalHost, mode roleModalMode, title strin
 		owner.loadLark()
 	}
 	if mode == roleModalManage && host == roleModalHostMain {
+		owner.loadSquads()
 		if targetWS := owner.roleLaunchTargetWorkspace(&owner.roles.modal, store.Role{}); targetWS != nil {
 			owner.loadRepoRoles(targetWS.ID, true)
 		}
@@ -273,13 +287,14 @@ func (a *app) openRolesMultiModal(title string, selected []string, maxSelect int
 
 func (a *app) closeRolesModal() {
 	owner := a.rolesOwner()
-	if owner.roles.busy || owner.roles.form.busy || owner.roles.form.aiBusy || owner.roles.form.avatarPicking {
+	if owner.roles.busy || owner.roles.form.busy || owner.roles.form.aiBusy || owner.roles.form.avatarPicking || owner.roles.squadForm.busy {
 		return
 	}
 	wasSettings := owner.roles.modal.host == roleModalHostSettings
 	owner.roles.aiSeq++
 	owner.roles.modal.open = false
 	owner.roles.modal.editing = false
+	owner.roles.modal.squadEditing = false
 	if wasSettings {
 		owner.invalidateSettingsWindow()
 	}
@@ -309,7 +324,7 @@ func rolePermFromIndex(idx int) string {
 
 func (a *app) openRoleEditor(r *store.Role) {
 	owner := a.rolesOwner()
-	if owner.roles.busy || owner.roles.form.busy || owner.roles.form.aiBusy || owner.roles.form.avatarPicking {
+	if owner.roles.busy || owner.roles.form.busy || owner.roles.form.aiBusy || owner.roles.form.avatarPicking || owner.roles.squadForm.busy {
 		return
 	}
 	owner.roles.aiSeq++
@@ -330,10 +345,11 @@ func (a *app) openRoleEditor(r *store.Role) {
 		}
 		nextColor := store.NormalizeRoleColor(len(owner.roles.list))
 		owner.roles.form = roleFormState{
-			seq:     seq,
-			agent:   defaultAgent,
-			permIdx: 1,
-			color:   nextColor,
+			seq:          seq,
+			agent:        defaultAgent,
+			permIdx:      1,
+			color:        nextColor,
+			memoryLoaded: true,
 		}
 		owner.roles.modal.editing = true
 		if defaultAgent != "" {
@@ -384,6 +400,11 @@ func (a *app) openRoleEditor(r *store.Role) {
 		writePaths:     slices.Clone(r.WritePaths),
 	}
 	owner.roles.modal.editing = true
+	if r.ID != "" {
+		owner.loadRoleMemory(r.ID, seq)
+	} else {
+		owner.roles.form.memoryLoaded = true
+	}
 	if ag != "" {
 		owner.ensureAgentModels(ag, false)
 	}
@@ -431,6 +452,12 @@ func (a *app) saveRoleForm() {
 	f.trustedScripts = appendUniqueTrimmed(f.trustedScripts, f.newScript)
 	f.newScript = ""
 
+	if strings.TrimSpace(f.memoryQuick) != "" {
+		f.memory = appendRoleMemoryNote(f.memory, f.memoryQuick)
+		f.memoryQuick = ""
+		f.memoryDirty = true
+	}
+
 	params := map[string]any{
 		"id":                 f.id,
 		"name":               strings.TrimSpace(f.name),
@@ -445,6 +472,9 @@ func (a *app) saveRoleForm() {
 		"trustedScripts":     slices.Clone(f.trustedScripts),
 		"skills":             slices.Clone(f.skills),
 		"writePaths":         slices.Clone(f.writePaths),
+	}
+	if f.memoryLoaded || f.memoryDirty || f.id == "" {
+		params["memory"] = f.memory
 	}
 	switch {
 	case f.avatarRemove:
@@ -1033,6 +1063,7 @@ func (a *app) roleModalDialog(c *ui.Context, host roleModalHost) {
 	}
 
 	wasEditing := rm.editing
+	wasSquadEditing := rm.squadEditing
 	wasResizing := rm.resize.active
 	open := true
 	pickerEscaped := false
@@ -1042,10 +1073,13 @@ func (a *app) roleModalDialog(c *ui.Context, host roleModalHost) {
 			root.Height(fixedH)
 		}
 		root.Children(func() {
-			if rm.editing {
+			switch {
+			case rm.editing:
 				pickerEscaped = owner.roleModalEditView(c, m, rm, f, fixedH > 0, scrollMaxH)
-			} else {
-				owner.roleModalListView(c, m, rm, modalW, fixedH > 0, scrollMaxH)
+			case rm.squadEditing:
+				a.roleModalSquadEditView(c, m, rm, &owner.roles.squadForm, fixedH > 0, scrollMaxH)
+			default:
+				a.roleModalListView(c, m, rm, modalW, fixedH > 0, scrollMaxH)
 			}
 			if host == roleModalHostMain {
 				owner.roleModalResizeGrips(c, root, rm, modalW, minW, maxW, minH, maxH)
@@ -1059,11 +1093,13 @@ func (a *app) roleModalDialog(c *ui.Context, host roleModalHost) {
 	}
 	if !open {
 		switch {
-		case f.busy || f.aiBusy || f.avatarPicking || pickerEscaped || confirming || wasResizing || rm.resize.active:
+		case owner.roles.busy || f.busy || f.aiBusy || f.avatarPicking || owner.roles.squadForm.busy || pickerEscaped || confirming || wasResizing || rm.resize.active:
 			// 锁定弹框：保存中、AI 生成中、选图中、缩放拖拽中、模型选择器吃掉 Esc 或正弹出删除确认时不关闭
 		case wasEditing:
 			// 二级编辑态按 Esc / 点遮罩先退回角色列表，不直接丢弃整个选择流程
 			rm.editing = false
+		case wasSquadEditing:
+			rm.squadEditing = false
 		default:
 			owner.closeRolesModal()
 		}
@@ -1171,22 +1207,45 @@ func (a *app) roleModalResizeGrips(c *ui.Context, root ui.Element, rm *roleModal
 	})
 }
 
+func countMemoryNotes(s string) int {
+	n := 0
+	for _, line := range strings.Split(s, "\n") {
+		if strings.TrimSpace(line) != "" {
+			n++
+		}
+	}
+	return n
+}
+
 func (a *app) roleModalListView(c *ui.Context, m locales.Messages, rm *roleModalState, modalW float32, fixedHeight bool, scrollMaxH float32) {
 	owner := a.rolesOwner()
 	t, p := c.Theme(), colors(c.Theme())
 	hasRoles := len(owner.roles.list) > 0
+	showSquadsTab := rm.mode == roleModalManage && rm.host == roleModalHostMain && !a.remoteHost()
+	if !showSquadsTab {
+		rm.viewTab = 0
+	}
+	onSquads := showSquadsTab && rm.viewTab == 1
 
-	// 顶栏：标题 + 计数（及临时导入提示） + 导入推荐（管理模式缺失预设时） / 新建（图标） / 关闭
+	// 顶栏：管理模式提供「角色 | 小队」切换，其余模式显示标题；右侧依次放计数、目标工作区、提示与操作按钮
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-		title := rm.title
-		if title == "" {
-			title = m.RolesTitle()
+		if showSquadsTab {
+			segmented(c.Key("rm-view-tab"), &rm.viewTab, m.RolesTitle(), m.RolesModalTabRoles(), m.RolesModalTabSquads())
+		} else {
+			title := rm.title
+			if title == "" {
+				title = m.RolesTitle()
+			}
+			titleText(c, title, fsTitle)
 		}
-		titleText(c, title, fsTitle)
-		if hasRoles {
+		if onSquads {
+			if len(owner.roles.squads) > 0 {
+				ui.Text(c, m.RolesSquadCount(len(owner.roles.squads))).FontSize(fsSmall).TextColor(t.TextMuted).FontFeatures("tnum").Shrink(0)
+			}
+		} else if hasRoles {
 			ui.Text(c, m.RolesCount(len(owner.roles.list))).FontSize(fsSmall).TextColor(t.TextMuted).FontFeatures("tnum").Shrink(0)
 		}
-		if rm.mode == roleModalManage && rm.host == roleModalHostMain && hasRoles && !a.remoteHost() && owner.request().canWrite() {
+		if rm.mode == roleModalManage && rm.host == roleModalHostMain && (hasRoles || onSquads) && !a.remoteHost() && owner.request().canWrite() {
 			if targetWS := owner.roleLaunchTargetWorkspace(rm, store.Role{}); targetWS != nil {
 				wsLabel := owner.workspaceLabel(m, *targetWS)
 				pill := ui.Row(c.Key("rm-target-ws")).Height(compactBox()).Padding(0, 8).Gap(4).Radius(rSmall).AlignItems(ui.Center).
@@ -1228,14 +1287,27 @@ func (a *app) roleModalListView(c *ui.Context, m locales.Messages, rm *roleModal
 			}
 		}
 		ui.Spacer(c)
-		if rm.mode == roleModalManage && hasRoles && hasMissingRolePresets(m, owner.roles.list) {
-			if pressable(textButton(c.Key("rm-presets"), m.RolesImportPresets())).Disabled(owner.roles.busy || owner.roles.form.busy).Clicked() {
-				owner.importRolePresets(m)
+		if onSquads {
+			if len(owner.roles.squads) > 0 && hasRoles && hasMissingSquadPresets(m, owner.roles.squads) {
+				if pressable(textButton(c.Key("rm-sq-presets"), m.RolesSquadImportPresets())).Disabled(owner.roles.busy || owner.roles.squadForm.busy).Clicked() {
+					owner.importSquadPresets(m)
+				}
 			}
-		}
-		if hasRoles || rm.mode != roleModalManage {
-			if iconButtonSized(c.Key("rm-new"), iconPlus, m.RolesNew(), compactBox(), smallIcon()).Disabled(owner.roles.form.busy).Clicked() {
-				owner.openRoleEditor(nil)
+			if len(owner.roles.squads) > 0 && hasRoles {
+				if iconButtonSized(c.Key("rm-sq-new"), iconPlus, m.RolesSquadNew(), compactBox(), smallIcon()).Disabled(owner.roles.busy || owner.roles.squadForm.busy).Clicked() {
+					owner.openSquadEditor(nil)
+				}
+			}
+		} else {
+			if rm.mode == roleModalManage && hasRoles && hasMissingRolePresets(m, owner.roles.list) {
+				if pressable(textButton(c.Key("rm-presets"), m.RolesImportPresets())).Disabled(owner.roles.busy || owner.roles.form.busy).Clicked() {
+					owner.importRolePresets(m)
+				}
+			}
+			if hasRoles || rm.mode != roleModalManage {
+				if iconButtonSized(c.Key("rm-new"), iconPlus, m.RolesNew(), compactBox(), smallIcon()).Disabled(owner.roles.form.busy).Clicked() {
+					owner.openRoleEditor(nil)
+				}
 			}
 		}
 		if iconButtonSized(c.Key("rm-close"), iconClose, m.CommonClose(), compactBox(), smallIcon()).Clicked() {
@@ -1243,9 +1315,9 @@ func (a *app) roleModalListView(c *ui.Context, m locales.Messages, rm *roleModal
 		}
 	})
 
-	// 超过 4 位角色、存在仓库发现角色或已输入筛选条件时显示搜索框与筛选栏
-	showRepo := rm.mode == roleModalManage && rm.host == roleModalHostMain && len(owner.roles.repoRoles) > 0
-	if len(owner.roles.list) > 4 || showRepo || rm.search != "" || rm.permFilter != 0 || rm.sourceFilter != 0 {
+	// 超过 4 位角色、存在仓库发现角色或已输入筛选条件时显示搜索框与筛选栏（仅角色页签）
+	showRepo := !onSquads && rm.mode == roleModalManage && rm.host == roleModalHostMain && len(owner.roles.repoRoles) > 0
+	if !onSquads && (len(owner.roles.list) > 4 || showRepo || rm.search != "" || rm.permFilter != 0 || rm.sourceFilter != 0) {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 			searchBox := ui.Row(c.Key("rm-search-box")).Height(sz(30)).Padding(0, 4, 0, 8).Gap(6).Radius(rControl).Background(p.fill).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0)
 			var in ui.Element
@@ -1288,6 +1360,10 @@ func (a *app) roleModalListView(c *ui.Context, m locales.Messages, rm *roleModal
 	}
 	sc.Children(func() {
 		ui.Column(c).Padding(2, cardPad).Gap(8).Children(func() {
+			if onSquads {
+				a.roleModalSquadsBody(c, m, rm, modalW)
+				return
+			}
 			if !hasRoles && !showRepo {
 				if owner.roles.loading || owner.roles.err != "" {
 					return
@@ -1573,7 +1649,8 @@ func (a *app) roleModalEditView(c *ui.Context, m locales.Messages, rm *roleModal
 		if f.permIdx != 0 {
 			capBadge += len(f.writePaths)
 		}
-		segmentedBadges(c.Key("rm-edit-tab"), &f.tab, title, []int{0, capBadge}, m.RolesEditTabBase(), m.RolesEditTabCaps())
+		memBadge := countMemoryNotes(f.memory)
+		segmentedBadges(c.Key("rm-edit-tab"), &f.tab, title, []int{0, capBadge, memBadge}, m.RolesEditTabBase(), m.RolesEditTabCaps(), m.RolesEditTabMemory())
 		if isNew && rm.mode != roleModalManage {
 			ui.Box(c).Padding(2, 6).Radius(rSmall).Background(p.tint).Shrink(0).Children(func() {
 				ui.Text(c, m.RolesModalAutoSelectTag()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent).SingleLine()
@@ -1602,9 +1679,12 @@ func (a *app) roleModalEditView(c *ui.Context, m locales.Messages, rm *roleModal
 					ui.Text(c, f.err).FontSize(fsSmall).TextColor(t.Danger)
 				})
 			}
-			if f.tab == 1 {
+			switch f.tab {
+			case 1:
 				owner.roleEditorCapabilitiesTab(c, m, f)
-			} else {
+			case 2:
+				owner.roleEditorMemoryTab(c, m, f)
+			default:
 				if isNew {
 					owner.roleAIGenerateBar(c, m, f)
 				}

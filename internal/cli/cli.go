@@ -118,6 +118,7 @@ func init() {
 		{"role rm", "Delete a global agent role", "<role>", cmdRoleRm},
 		{"role reorder", "Reorder global agent roles by ID or name", "<role>...", cmdRoleReorder},
 		{"role init-presets", "Add recommended starter roles if missing", "", cmdRoleInitPresets},
+		{"role memory", "Read or update a role's long-term memory", "<role> [--set TEXT | --append TEXT | --clear]", cmdRoleMemory},
 		{"discussion create", "Start a discussion about a project", "--title T [--description D] [--project P | --workspace W] [--worktree B]", cmdDiscussionCreate},
 		{"discussion show", "Show a discussion's members and recent messages", "<discussion> [--limit N]", cmdDiscussionShow},
 		{"discussion add-member", "Add an agent member (its worker starts when first @-mentioned)", "<discussion> --name N --agent claude|codex|grok|antigravity [--role R] [--model M] [--effort E] [--workspace W | --worktree NAME] [--access owner|all|PERSON,...] [--client-id ID]", cmdDiscussionAddMember},

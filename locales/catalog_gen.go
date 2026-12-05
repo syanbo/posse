@@ -37057,6 +37057,574 @@ func (msgs Messages) RolesChipRemove() string {
 	return Catalog.Format(msgs.locale, "rolesChipRemove", nil)
 }
 
+// RolesEditTabMemory says "Memory"
+// in the language the app shows.
+//
+// Third tab in the role editor for long-term role memory.
+func RolesEditTabMemory() string { return In(i18n.Locale()).RolesEditTabMemory() }
+
+// RolesEditTabMemory says "Memory"
+// in the language of msgs.
+//
+// Third tab in the role editor for long-term role memory.
+func (msgs Messages) RolesEditTabMemory() string {
+	return Catalog.Format(msgs.locale, "rolesEditTabMemory", nil)
+}
+
+// RolesMemoryLabel says "Long-Term Memory"
+// in the language the app shows.
+//
+// Field label for role long-term Markdown memory.
+func RolesMemoryLabel() string { return In(i18n.Locale()).RolesMemoryLabel() }
+
+// RolesMemoryLabel says "Long-Term Memory"
+// in the language of msgs.
+//
+// Field label for role long-term Markdown memory.
+func (msgs Messages) RolesMemoryLabel() string {
+	return Catalog.Format(msgs.locale, "rolesMemoryLabel", nil)
+}
+
+// RolesMemoryHint says "Saved in role-memory/<id>.md and injected automatically into standalone role terminals and group chat rounds."
+// in the language the app shows.
+//
+// Explanation of how role long-term memory is stored and injected.
+func RolesMemoryHint() string { return In(i18n.Locale()).RolesMemoryHint() }
+
+// RolesMemoryHint says "Saved in role-memory/<id>.md and injected automatically into standalone role terminals and group chat rounds."
+// in the language of msgs.
+//
+// Explanation of how role long-term memory is stored and injected.
+func (msgs Messages) RolesMemoryHint() string {
+	return Catalog.Format(msgs.locale, "rolesMemoryHint", nil)
+}
+
+// RolesMemoryPlaceholder says "Record project conventions, pitfalls, review checklists, or preferences for this role…"
+// in the language the app shows.
+//
+// Placeholder text inside the role long-term memory text area.
+func RolesMemoryPlaceholder() string { return In(i18n.Locale()).RolesMemoryPlaceholder() }
+
+// RolesMemoryPlaceholder says "Record project conventions, pitfalls, review checklists, or preferences for this role…"
+// in the language of msgs.
+//
+// Placeholder text inside the role long-term memory text area.
+func (msgs Messages) RolesMemoryPlaceholder() string {
+	return Catalog.Format(msgs.locale, "rolesMemoryPlaceholder", nil)
+}
+
+// RolesMemoryQuickPlaceholder says "Quickly append one note (Enter to add)…"
+// in the language the app shows.
+//
+// Placeholder for the single-line quick note input in the role memory tab.
+func RolesMemoryQuickPlaceholder() string { return In(i18n.Locale()).RolesMemoryQuickPlaceholder() }
+
+// RolesMemoryQuickPlaceholder says "Quickly append one note (Enter to add)…"
+// in the language of msgs.
+//
+// Placeholder for the single-line quick note input in the role memory tab.
+func (msgs Messages) RolesMemoryQuickPlaceholder() string {
+	return Catalog.Format(msgs.locale, "rolesMemoryQuickPlaceholder", nil)
+}
+
+// RolesMemoryClear says "Clear"
+// in the language the app shows.
+//
+// Button to clear the role's long-term memory text.
+func RolesMemoryClear() string { return In(i18n.Locale()).RolesMemoryClear() }
+
+// RolesMemoryClear says "Clear"
+// in the language of msgs.
+//
+// Button to clear the role's long-term memory text.
+func (msgs Messages) RolesMemoryClear() string {
+	return Catalog.Format(msgs.locale, "rolesMemoryClear", nil)
+}
+
+// RolesMemoryLoading says "Loading memory…"
+// in the language the app shows.
+//
+// Status text while loading existing role memory from daemon.
+func RolesMemoryLoading() string { return In(i18n.Locale()).RolesMemoryLoading() }
+
+// RolesMemoryLoading says "Loading memory…"
+// in the language of msgs.
+//
+// Status text while loading existing role memory from daemon.
+func (msgs Messages) RolesMemoryLoading() string {
+	return Catalog.Format(msgs.locale, "rolesMemoryLoading", nil)
+}
+
+// RolesMemoryBytes says "{count} B"
+// in the language the app shows.
+//
+// Byte length counter for role long-term memory.
+func RolesMemoryBytes(count int) string { return In(i18n.Locale()).RolesMemoryBytes(count) }
+
+// RolesMemoryBytes says "{count} B"
+// in the language of msgs.
+//
+// Byte length counter for role long-term memory.
+func (msgs Messages) RolesMemoryBytes(count int) string {
+	return Catalog.Format(msgs.locale, "rolesMemoryBytes", map[string]any{"count": count})
+}
+
+// RolesModalTabRoles says "Roles"
+// in the language the app shows.
+//
+// Segmented tab in the role modal header to view individual roles.
+func RolesModalTabRoles() string { return In(i18n.Locale()).RolesModalTabRoles() }
+
+// RolesModalTabRoles says "Roles"
+// in the language of msgs.
+//
+// Segmented tab in the role modal header to view individual roles.
+func (msgs Messages) RolesModalTabRoles() string {
+	return Catalog.Format(msgs.locale, "rolesModalTabRoles", nil)
+}
+
+// RolesModalTabSquads says "Squads"
+// in the language the app shows.
+//
+// Segmented tab in the role modal header to view reusable squad templates.
+func RolesModalTabSquads() string { return In(i18n.Locale()).RolesModalTabSquads() }
+
+// RolesModalTabSquads says "Squads"
+// in the language of msgs.
+//
+// Segmented tab in the role modal header to view reusable squad templates.
+func (msgs Messages) RolesModalTabSquads() string {
+	return Catalog.Format(msgs.locale, "rolesModalTabSquads", nil)
+}
+
+// RolesSquadCount says "{count, plural, one {1 squad} other {# squads}}"
+// in the language the app shows.
+//
+// Badge showing the total number of saved squad templates.
+func RolesSquadCount(count int) string { return In(i18n.Locale()).RolesSquadCount(count) }
+
+// RolesSquadCount says "{count, plural, one {1 squad} other {# squads}}"
+// in the language of msgs.
+//
+// Badge showing the total number of saved squad templates.
+func (msgs Messages) RolesSquadCount(count int) string {
+	return Catalog.Format(msgs.locale, "rolesSquadCount", map[string]any{"count": count})
+}
+
+// RolesSquadNew says "New Squad"
+// in the language the app shows.
+//
+// Button and editor title for creating a new squad template.
+func RolesSquadNew() string { return In(i18n.Locale()).RolesSquadNew() }
+
+// RolesSquadNew says "New Squad"
+// in the language of msgs.
+//
+// Button and editor title for creating a new squad template.
+func (msgs Messages) RolesSquadNew() string {
+	return Catalog.Format(msgs.locale, "rolesSquadNew", nil)
+}
+
+// RolesSquadEditTitle says "Edit Squad"
+// in the language the app shows.
+//
+// Editor title when editing an existing squad template.
+func RolesSquadEditTitle() string { return In(i18n.Locale()).RolesSquadEditTitle() }
+
+// RolesSquadEditTitle says "Edit Squad"
+// in the language of msgs.
+//
+// Editor title when editing an existing squad template.
+func (msgs Messages) RolesSquadEditTitle() string {
+	return Catalog.Format(msgs.locale, "rolesSquadEditTitle", nil)
+}
+
+// RolesSquadImportPresets says "Import starter squads"
+// in the language the app shows.
+//
+// Button to seed recommended starter squad templates.
+func RolesSquadImportPresets() string { return In(i18n.Locale()).RolesSquadImportPresets() }
+
+// RolesSquadImportPresets says "Import starter squads"
+// in the language of msgs.
+//
+// Button to seed recommended starter squad templates.
+func (msgs Messages) RolesSquadImportPresets() string {
+	return Catalog.Format(msgs.locale, "rolesSquadImportPresets", nil)
+}
+
+// RolesSquadPresetsAdded says "{count, plural, one {Added 1 starter squad} other {Added # starter squads}}"
+// in the language the app shows.
+//
+// Toast notice shown after importing starter squads.
+func RolesSquadPresetsAdded(count int) string { return In(i18n.Locale()).RolesSquadPresetsAdded(count) }
+
+// RolesSquadPresetsAdded says "{count, plural, one {Added 1 starter squad} other {Added # starter squads}}"
+// in the language of msgs.
+//
+// Toast notice shown after importing starter squads.
+func (msgs Messages) RolesSquadPresetsAdded(count int) string {
+	return Catalog.Format(msgs.locale, "rolesSquadPresetsAdded", map[string]any{"count": count})
+}
+
+// RolesSquadPresetsAllExist says "Starter squads are already in your library."
+// in the language the app shows.
+//
+// Toast notice when all starter squads already exist.
+func RolesSquadPresetsAllExist() string { return In(i18n.Locale()).RolesSquadPresetsAllExist() }
+
+// RolesSquadPresetsAllExist says "Starter squads are already in your library."
+// in the language of msgs.
+//
+// Toast notice when all starter squads already exist.
+func (msgs Messages) RolesSquadPresetsAllExist() string {
+	return Catalog.Format(msgs.locale, "rolesSquadPresetsAllExist", nil)
+}
+
+// RolesSquadEmptyTitle says "No squads yet"
+// in the language the app shows.
+//
+// Empty state heading on the Squads tab.
+func RolesSquadEmptyTitle() string { return In(i18n.Locale()).RolesSquadEmptyTitle() }
+
+// RolesSquadEmptyTitle says "No squads yet"
+// in the language of msgs.
+//
+// Empty state heading on the Squads tab.
+func (msgs Messages) RolesSquadEmptyTitle() string {
+	return Catalog.Format(msgs.locale, "rolesSquadEmptyTitle", nil)
+}
+
+// RolesSquadEmptyNote says "Bundle roles into reusable squads to launch a pre-assembled group chat in one click."
+// in the language the app shows.
+//
+// Empty state body text on the Squads tab.
+func RolesSquadEmptyNote() string { return In(i18n.Locale()).RolesSquadEmptyNote() }
+
+// RolesSquadEmptyNote says "Bundle roles into reusable squads to launch a pre-assembled group chat in one click."
+// in the language of msgs.
+//
+// Empty state body text on the Squads tab.
+func (msgs Messages) RolesSquadEmptyNote() string {
+	return Catalog.Format(msgs.locale, "rolesSquadEmptyNote", nil)
+}
+
+// RolesSquadNameLabel says "Squad Name"
+// in the language the app shows.
+//
+// Field label for squad name.
+func RolesSquadNameLabel() string { return In(i18n.Locale()).RolesSquadNameLabel() }
+
+// RolesSquadNameLabel says "Squad Name"
+// in the language of msgs.
+//
+// Field label for squad name.
+func (msgs Messages) RolesSquadNameLabel() string {
+	return Catalog.Format(msgs.locale, "rolesSquadNameLabel", nil)
+}
+
+// RolesSquadNamePlaceholder says "e.g. Delivery Pipeline, Cross-Review Squad"
+// in the language the app shows.
+//
+// Placeholder text for squad name.
+func RolesSquadNamePlaceholder() string { return In(i18n.Locale()).RolesSquadNamePlaceholder() }
+
+// RolesSquadNamePlaceholder says "e.g. Delivery Pipeline, Cross-Review Squad"
+// in the language of msgs.
+//
+// Placeholder text for squad name.
+func (msgs Messages) RolesSquadNamePlaceholder() string {
+	return Catalog.Format(msgs.locale, "rolesSquadNamePlaceholder", nil)
+}
+
+// RolesSquadDescLabel says "Description"
+// in the language the app shows.
+//
+// Field label for squad collaboration description.
+func RolesSquadDescLabel() string { return In(i18n.Locale()).RolesSquadDescLabel() }
+
+// RolesSquadDescLabel says "Description"
+// in the language of msgs.
+//
+// Field label for squad collaboration description.
+func (msgs Messages) RolesSquadDescLabel() string {
+	return Catalog.Format(msgs.locale, "rolesSquadDescLabel", nil)
+}
+
+// RolesSquadDescPlaceholder says "Describe when to use this squad and how roles should collaborate…"
+// in the language the app shows.
+//
+// Placeholder text for squad description.
+func RolesSquadDescPlaceholder() string { return In(i18n.Locale()).RolesSquadDescPlaceholder() }
+
+// RolesSquadDescPlaceholder says "Describe when to use this squad and how roles should collaborate…"
+// in the language of msgs.
+//
+// Placeholder text for squad description.
+func (msgs Messages) RolesSquadDescPlaceholder() string {
+	return Catalog.Format(msgs.locale, "rolesSquadDescPlaceholder", nil)
+}
+
+// RolesSquadModeLabel says "Collaboration Mode"
+// in the language the app shows.
+//
+// Field label for squad collaboration mode.
+func RolesSquadModeLabel() string { return In(i18n.Locale()).RolesSquadModeLabel() }
+
+// RolesSquadModeLabel says "Collaboration Mode"
+// in the language of msgs.
+//
+// Field label for squad collaboration mode.
+func (msgs Messages) RolesSquadModeLabel() string {
+	return Catalog.Format(msgs.locale, "rolesSquadModeLabel", nil)
+}
+
+// RolesSquadModeFree says "Free"
+// in the language the app shows.
+//
+// Free-form squad collaboration mode.
+func RolesSquadModeFree() string { return In(i18n.Locale()).RolesSquadModeFree() }
+
+// RolesSquadModeFree says "Free"
+// in the language of msgs.
+//
+// Free-form squad collaboration mode.
+func (msgs Messages) RolesSquadModeFree() string {
+	return Catalog.Format(msgs.locale, "rolesSquadModeFree", nil)
+}
+
+// RolesSquadModePipeline says "Pipeline"
+// in the language the app shows.
+//
+// Sequential handoff squad collaboration mode.
+func RolesSquadModePipeline() string { return In(i18n.Locale()).RolesSquadModePipeline() }
+
+// RolesSquadModePipeline says "Pipeline"
+// in the language of msgs.
+//
+// Sequential handoff squad collaboration mode.
+func (msgs Messages) RolesSquadModePipeline() string {
+	return Catalog.Format(msgs.locale, "rolesSquadModePipeline", nil)
+}
+
+// RolesSquadModeParallel says "Parallel"
+// in the language the app shows.
+//
+// Parallel cross-check squad collaboration mode.
+func RolesSquadModeParallel() string { return In(i18n.Locale()).RolesSquadModeParallel() }
+
+// RolesSquadModeParallel says "Parallel"
+// in the language of msgs.
+//
+// Parallel cross-check squad collaboration mode.
+func (msgs Messages) RolesSquadModeParallel() string {
+	return Catalog.Format(msgs.locale, "rolesSquadModeParallel", nil)
+}
+
+// RolesSquadModeFreeHint says "Members join the same group chat and respond whenever mentioned."
+// in the language the app shows.
+//
+// Hint text explaining free squad collaboration mode.
+func RolesSquadModeFreeHint() string { return In(i18n.Locale()).RolesSquadModeFreeHint() }
+
+// RolesSquadModeFreeHint says "Members join the same group chat and respond whenever mentioned."
+// in the language of msgs.
+//
+// Hint text explaining free squad collaboration mode.
+func (msgs Messages) RolesSquadModeFreeHint() string {
+	return Catalog.Format(msgs.locale, "rolesSquadModeFreeHint", nil)
+}
+
+// RolesSquadModePipelineHint says "Roles hand off sequentially in the selected order (1 → 2 → 3)."
+// in the language the app shows.
+//
+// Hint text explaining pipeline squad collaboration mode.
+func RolesSquadModePipelineHint() string { return In(i18n.Locale()).RolesSquadModePipelineHint() }
+
+// RolesSquadModePipelineHint says "Roles hand off sequentially in the selected order (1 → 2 → 3)."
+// in the language of msgs.
+//
+// Hint text explaining pipeline squad collaboration mode.
+func (msgs Messages) RolesSquadModePipelineHint() string {
+	return Catalog.Format(msgs.locale, "rolesSquadModePipelineHint", nil)
+}
+
+// RolesSquadModeParallelHint says "Roles analyze independently in parallel so you can compare findings."
+// in the language the app shows.
+//
+// Hint text explaining parallel squad collaboration mode.
+func RolesSquadModeParallelHint() string { return In(i18n.Locale()).RolesSquadModeParallelHint() }
+
+// RolesSquadModeParallelHint says "Roles analyze independently in parallel so you can compare findings."
+// in the language of msgs.
+//
+// Hint text explaining parallel squad collaboration mode.
+func (msgs Messages) RolesSquadModeParallelHint() string {
+	return Catalog.Format(msgs.locale, "rolesSquadModeParallelHint", nil)
+}
+
+// RolesSquadRolesLabel says "Squad Members"
+// in the language the app shows.
+//
+// Field label for picking roles belonging to a squad.
+func RolesSquadRolesLabel() string { return In(i18n.Locale()).RolesSquadRolesLabel() }
+
+// RolesSquadRolesLabel says "Squad Members"
+// in the language of msgs.
+//
+// Field label for picking roles belonging to a squad.
+func (msgs Messages) RolesSquadRolesLabel() string {
+	return Catalog.Format(msgs.locale, "rolesSquadRolesLabel", nil)
+}
+
+// RolesSquadRolesSelected says "{count, plural, =0 {None selected} one {1 selected} other {# selected}}"
+// in the language the app shows.
+//
+// Counter showing how many roles are picked for a squad.
+func RolesSquadRolesSelected(count int) string {
+	return In(i18n.Locale()).RolesSquadRolesSelected(count)
+}
+
+// RolesSquadRolesSelected says "{count, plural, =0 {None selected} one {1 selected} other {# selected}}"
+// in the language of msgs.
+//
+// Counter showing how many roles are picked for a squad.
+func (msgs Messages) RolesSquadRolesSelected(count int) string {
+	return Catalog.Format(msgs.locale, "rolesSquadRolesSelected", map[string]any{"count": count})
+}
+
+// RolesSquadRolesEmpty says "Create roles first before assembling a squad."
+// in the language the app shows.
+//
+// Empty state hint inside the squad member picker when no roles exist.
+func RolesSquadRolesEmpty() string { return In(i18n.Locale()).RolesSquadRolesEmpty() }
+
+// RolesSquadRolesEmpty says "Create roles first before assembling a squad."
+// in the language of msgs.
+//
+// Empty state hint inside the squad member picker when no roles exist.
+func (msgs Messages) RolesSquadRolesEmpty() string {
+	return Catalog.Format(msgs.locale, "rolesSquadRolesEmpty", nil)
+}
+
+// RolesSquadLaunch says "Launch Chat"
+// in the language the app shows.
+//
+// Primary action button on a squad card to create a group chat with all
+// squad roles.
+func RolesSquadLaunch() string { return In(i18n.Locale()).RolesSquadLaunch() }
+
+// RolesSquadLaunch says "Launch Chat"
+// in the language of msgs.
+//
+// Primary action button on a squad card to create a group chat with all
+// squad roles.
+func (msgs Messages) RolesSquadLaunch() string {
+	return Catalog.Format(msgs.locale, "rolesSquadLaunch", nil)
+}
+
+// RolesSquadLaunchInWorkspace says "Launch group chat in {workspace}"
+// in the language the app shows.
+//
+// Tooltip showing which workspace the squad group chat will launch in.
+func RolesSquadLaunchInWorkspace(workspace string) string {
+	return In(i18n.Locale()).RolesSquadLaunchInWorkspace(workspace)
+}
+
+// RolesSquadLaunchInWorkspace says "Launch group chat in {workspace}"
+// in the language of msgs.
+//
+// Tooltip showing which workspace the squad group chat will launch in.
+func (msgs Messages) RolesSquadLaunchInWorkspace(workspace string) string {
+	return Catalog.Format(msgs.locale, "rolesSquadLaunchInWorkspace", map[string]any{"workspace": workspace})
+}
+
+// RolesSquadDeleteConfirm says "Delete squad “{name}”?"
+// in the language the app shows.
+//
+// Confirmation dialog title when deleting a squad template.
+func RolesSquadDeleteConfirm(name string) string {
+	return In(i18n.Locale()).RolesSquadDeleteConfirm(name)
+}
+
+// RolesSquadDeleteConfirm says "Delete squad “{name}”?"
+// in the language of msgs.
+//
+// Confirmation dialog title when deleting a squad template.
+func (msgs Messages) RolesSquadDeleteConfirm(name string) string {
+	return Catalog.Format(msgs.locale, "rolesSquadDeleteConfirm", map[string]any{"name": name})
+}
+
+// RolesSquadDeleteConfirmBody says "Existing group chats launched from this squad will not be affected."
+// in the language the app shows.
+//
+// Confirmation dialog body when deleting a squad template.
+func RolesSquadDeleteConfirmBody() string { return In(i18n.Locale()).RolesSquadDeleteConfirmBody() }
+
+// RolesSquadDeleteConfirmBody says "Existing group chats launched from this squad will not be affected."
+// in the language of msgs.
+//
+// Confirmation dialog body when deleting a squad template.
+func (msgs Messages) RolesSquadDeleteConfirmBody() string {
+	return Catalog.Format(msgs.locale, "rolesSquadDeleteConfirmBody", nil)
+}
+
+// RolesSquadPresetPipelineName says "Delivery Pipeline"
+// in the language the app shows.
+//
+// Starter squad template name for sequential delivery pipeline.
+func RolesSquadPresetPipelineName() string { return In(i18n.Locale()).RolesSquadPresetPipelineName() }
+
+// RolesSquadPresetPipelineName says "Delivery Pipeline"
+// in the language of msgs.
+//
+// Starter squad template name for sequential delivery pipeline.
+func (msgs Messages) RolesSquadPresetPipelineName() string {
+	return Catalog.Format(msgs.locale, "rolesSquadPresetPipelineName", nil)
+}
+
+// RolesSquadPresetPipelineDesc says "Break down requirements, implement changes, and audit before landing."
+// in the language the app shows.
+//
+// Starter squad template description for sequential delivery pipeline.
+func RolesSquadPresetPipelineDesc() string { return In(i18n.Locale()).RolesSquadPresetPipelineDesc() }
+
+// RolesSquadPresetPipelineDesc says "Break down requirements, implement changes, and audit before landing."
+// in the language of msgs.
+//
+// Starter squad template description for sequential delivery pipeline.
+func (msgs Messages) RolesSquadPresetPipelineDesc() string {
+	return Catalog.Format(msgs.locale, "rolesSquadPresetPipelineDesc", nil)
+}
+
+// RolesSquadPresetReviewName says "Cross-Review Squad"
+// in the language the app shows.
+//
+// Starter squad template name for parallel cross-review.
+func RolesSquadPresetReviewName() string { return In(i18n.Locale()).RolesSquadPresetReviewName() }
+
+// RolesSquadPresetReviewName says "Cross-Review Squad"
+// in the language of msgs.
+//
+// Starter squad template name for parallel cross-review.
+func (msgs Messages) RolesSquadPresetReviewName() string {
+	return Catalog.Format(msgs.locale, "rolesSquadPresetReviewName", nil)
+}
+
+// RolesSquadPresetReviewDesc says "Two roles independently review designs or diffs and cross-check blind spots."
+// in the language the app shows.
+//
+// Starter squad template description for parallel cross-review.
+func RolesSquadPresetReviewDesc() string { return In(i18n.Locale()).RolesSquadPresetReviewDesc() }
+
+// RolesSquadPresetReviewDesc says "Two roles independently review designs or diffs and cross-check blind spots."
+// in the language of msgs.
+//
+// Starter squad template description for parallel cross-review.
+func (msgs Messages) RolesSquadPresetReviewDesc() string {
+	return Catalog.Format(msgs.locale, "rolesSquadPresetReviewDesc", nil)
+}
+
 // GroupChatTitle says "Group Chats"
 // in the language the app shows.
 //

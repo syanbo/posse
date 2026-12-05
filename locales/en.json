@@ -13166,6 +13166,196 @@
   "@rolesChipRemove": {
     "description": "Tooltip/label for removing a chip from a role capability list."
   },
+  "rolesEditTabMemory": "Memory",
+  "@rolesEditTabMemory": {
+    "description": "Third tab in the role editor for long-term role memory."
+  },
+  "rolesMemoryLabel": "Long-Term Memory",
+  "@rolesMemoryLabel": {
+    "description": "Field label for role long-term Markdown memory."
+  },
+  "rolesMemoryHint": "Saved in role-memory/<id>.md and injected automatically into standalone role terminals and group chat rounds.",
+  "@rolesMemoryHint": {
+    "description": "Explanation of how role long-term memory is stored and injected."
+  },
+  "rolesMemoryPlaceholder": "Record project conventions, pitfalls, review checklists, or preferences for this role…",
+  "@rolesMemoryPlaceholder": {
+    "description": "Placeholder text inside the role long-term memory text area."
+  },
+  "rolesMemoryQuickPlaceholder": "Quickly append one note (Enter to add)…",
+  "@rolesMemoryQuickPlaceholder": {
+    "description": "Placeholder for the single-line quick note input in the role memory tab."
+  },
+  "rolesMemoryClear": "Clear",
+  "@rolesMemoryClear": {
+    "description": "Button to clear the role's long-term memory text."
+  },
+  "rolesMemoryLoading": "Loading memory…",
+  "@rolesMemoryLoading": {
+    "description": "Status text while loading existing role memory from daemon."
+  },
+  "rolesMemoryBytes": "{count} B",
+  "@rolesMemoryBytes": {
+    "description": "Byte length counter for role long-term memory.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "rolesModalTabRoles": "Roles",
+  "@rolesModalTabRoles": {
+    "description": "Segmented tab in the role modal header to view individual roles."
+  },
+  "rolesModalTabSquads": "Squads",
+  "@rolesModalTabSquads": {
+    "description": "Segmented tab in the role modal header to view reusable squad templates."
+  },
+  "rolesSquadCount": "{count, plural, one {1 squad} other {# squads}}",
+  "@rolesSquadCount": {
+    "description": "Badge showing the total number of saved squad templates.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "rolesSquadNew": "New Squad",
+  "@rolesSquadNew": {
+    "description": "Button and editor title for creating a new squad template."
+  },
+  "rolesSquadEditTitle": "Edit Squad",
+  "@rolesSquadEditTitle": {
+    "description": "Editor title when editing an existing squad template."
+  },
+  "rolesSquadImportPresets": "Import starter squads",
+  "@rolesSquadImportPresets": {
+    "description": "Button to seed recommended starter squad templates."
+  },
+  "rolesSquadPresetsAdded": "{count, plural, one {Added 1 starter squad} other {Added # starter squads}}",
+  "@rolesSquadPresetsAdded": {
+    "description": "Toast notice shown after importing starter squads.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "rolesSquadPresetsAllExist": "Starter squads are already in your library.",
+  "@rolesSquadPresetsAllExist": {
+    "description": "Toast notice when all starter squads already exist."
+  },
+  "rolesSquadEmptyTitle": "No squads yet",
+  "@rolesSquadEmptyTitle": {
+    "description": "Empty state heading on the Squads tab."
+  },
+  "rolesSquadEmptyNote": "Bundle roles into reusable squads to launch a pre-assembled group chat in one click.",
+  "@rolesSquadEmptyNote": {
+    "description": "Empty state body text on the Squads tab."
+  },
+  "rolesSquadNameLabel": "Squad Name",
+  "@rolesSquadNameLabel": {
+    "description": "Field label for squad name."
+  },
+  "rolesSquadNamePlaceholder": "e.g. Delivery Pipeline, Cross-Review Squad",
+  "@rolesSquadNamePlaceholder": {
+    "description": "Placeholder text for squad name."
+  },
+  "rolesSquadDescLabel": "Description",
+  "@rolesSquadDescLabel": {
+    "description": "Field label for squad collaboration description."
+  },
+  "rolesSquadDescPlaceholder": "Describe when to use this squad and how roles should collaborate…",
+  "@rolesSquadDescPlaceholder": {
+    "description": "Placeholder text for squad description."
+  },
+  "rolesSquadModeLabel": "Collaboration Mode",
+  "@rolesSquadModeLabel": {
+    "description": "Field label for squad collaboration mode."
+  },
+  "rolesSquadModeFree": "Free",
+  "@rolesSquadModeFree": {
+    "description": "Free-form squad collaboration mode."
+  },
+  "rolesSquadModePipeline": "Pipeline",
+  "@rolesSquadModePipeline": {
+    "description": "Sequential handoff squad collaboration mode."
+  },
+  "rolesSquadModeParallel": "Parallel",
+  "@rolesSquadModeParallel": {
+    "description": "Parallel cross-check squad collaboration mode."
+  },
+  "rolesSquadModeFreeHint": "Members join the same group chat and respond whenever mentioned.",
+  "@rolesSquadModeFreeHint": {
+    "description": "Hint text explaining free squad collaboration mode."
+  },
+  "rolesSquadModePipelineHint": "Roles hand off sequentially in the selected order (1 → 2 → 3).",
+  "@rolesSquadModePipelineHint": {
+    "description": "Hint text explaining pipeline squad collaboration mode."
+  },
+  "rolesSquadModeParallelHint": "Roles analyze independently in parallel so you can compare findings.",
+  "@rolesSquadModeParallelHint": {
+    "description": "Hint text explaining parallel squad collaboration mode."
+  },
+  "rolesSquadRolesLabel": "Squad Members",
+  "@rolesSquadRolesLabel": {
+    "description": "Field label for picking roles belonging to a squad."
+  },
+  "rolesSquadRolesSelected": "{count, plural, =0 {None selected} one {1 selected} other {# selected}}",
+  "@rolesSquadRolesSelected": {
+    "description": "Counter showing how many roles are picked for a squad.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "rolesSquadRolesEmpty": "Create roles first before assembling a squad.",
+  "@rolesSquadRolesEmpty": {
+    "description": "Empty state hint inside the squad member picker when no roles exist."
+  },
+  "rolesSquadLaunch": "Launch Chat",
+  "@rolesSquadLaunch": {
+    "description": "Primary action button on a squad card to create a group chat with all squad roles."
+  },
+  "rolesSquadLaunchInWorkspace": "Launch group chat in {workspace}",
+  "@rolesSquadLaunchInWorkspace": {
+    "description": "Tooltip showing which workspace the squad group chat will launch in.",
+    "placeholders": {
+      "workspace": {
+        "type": "String"
+      }
+    }
+  },
+  "rolesSquadDeleteConfirm": "Delete squad “{name}”?",
+  "@rolesSquadDeleteConfirm": {
+    "description": "Confirmation dialog title when deleting a squad template.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "rolesSquadDeleteConfirmBody": "Existing group chats launched from this squad will not be affected.",
+  "@rolesSquadDeleteConfirmBody": {
+    "description": "Confirmation dialog body when deleting a squad template."
+  },
+  "rolesSquadPresetPipelineName": "Delivery Pipeline",
+  "@rolesSquadPresetPipelineName": {
+    "description": "Starter squad template name for sequential delivery pipeline."
+  },
+  "rolesSquadPresetPipelineDesc": "Break down requirements, implement changes, and audit before landing.",
+  "@rolesSquadPresetPipelineDesc": {
+    "description": "Starter squad template description for sequential delivery pipeline."
+  },
+  "rolesSquadPresetReviewName": "Cross-Review Squad",
+  "@rolesSquadPresetReviewName": {
+    "description": "Starter squad template name for parallel cross-review."
+  },
+  "rolesSquadPresetReviewDesc": "Two roles independently review designs or diffs and cross-check blind spots.",
+  "@rolesSquadPresetReviewDesc": {
+    "description": "Starter squad template description for parallel cross-review."
+  },
   "groupChatTitle": "Group Chats",
   "@groupChatTitle": {
     "description": "Pinned workspace sidebar section heading for group chats."

@@ -445,6 +445,10 @@ func (d *Daemon) renderContext(src store.ContextSource) (string, []store.Context
 				b.WriteString(capNote)
 				b.WriteByte('\n')
 			}
+			if mem := d.roleMemorySection(r.ID); mem != "" {
+				b.WriteString(mem)
+				b.WriteByte('\n')
+			}
 		}
 	}
 	b.WriteString("Members:\n")

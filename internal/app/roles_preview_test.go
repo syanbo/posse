@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -893,6 +894,163 @@ func TestRolesP1CapabilitiesRepoDiscoverAndAIGenerate(t *testing.T) {
 	}
 }
 
+func TestRolesP2MemoryTabAndSquadsLaunch(t *testing.T) {
+	var mu sync.Mutex
+	var savedRoleParams map[string]any
+	var savedSquadParams map[string]any
+	var launchedSquad map[string]any
+
+	srv := rpc.NewServer()
+	srv.Handle("role.memory.get", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"id": "role_arch", "content": "- 先画调用链再改代码", "bytes": 28}, nil
+	})
+	srv.Handle("role.save", func(_ context.Context, raw json.RawMessage) (any, error) {
+		var m map[string]any
+		_ = json.Unmarshal(raw, &m)
+		mu.Lock()
+		savedRoleParams = m
+		mu.Unlock()
+		return store.Role{ID: "role_arch", Name: "架构师", Permission: store.RolePermReadOnly}, nil
+	})
+	srv.Handle("role.list", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"roles": samplePreviewRoles()}, nil
+	})
+	srv.Handle("squad.list", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"squads": []store.Squad{
+			{ID: "squad_pipe", Name: "开发交付小队", Description: "拆解→实现→审查", Mode: store.SquadModePipeline, RoleIDs: []string{"role_arch", "role_be", "role_rev"}},
+		}}, nil
+	})
+	srv.Handle("squad.save", func(_ context.Context, raw json.RawMessage) (any, error) {
+		var m map[string]any
+		_ = json.Unmarshal(raw, &m)
+		mu.Lock()
+		savedSquadParams = m
+		mu.Unlock()
+		return store.Squad{ID: "squad_new", Name: m["name"].(string), Mode: m["mode"].(string), RoleIDs: []string{"role_arch", "role_rev"}}, nil
+	})
+	srv.Handle("squad.launch", func(_ context.Context, raw json.RawMessage) (any, error) {
+		var m map[string]any
+		_ = json.Unmarshal(raw, &m)
+		mu.Lock()
+		launchedSquad = m
+		mu.Unlock()
+		return map[string]any{"discussion": store.Discussion{Key: "d_squad_1", Title: "开发交付小队"}}, nil
+	})
+	srv.Handle("lark.bots.list", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"bots": []lark.BotConfig{}}, nil
+	})
+	srv.Handle("role.discover", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"roles": []roleDiscovered{}}, nil
+	})
+	sock := startAppTestRPC(t, srv)
+
+	a := previewApp(t)
+	a.c = &client.Client{Socket: sock}
+	a.selected = a.workspaces[0].ID
+	a.roles.loaded = true
+	a.roles.list = samplePreviewRoles()
+	a.openRolesManageModal()
+
+	// 1. 切到「小队」页签：显示小队卡片，并测试新建小队与一键拉群
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		a.runPending()
+		if a.roles.squadsLoaded && len(a.roles.squads) == 1 {
+			break
+		}
+	}
+	tt := newPreviewTesterSize(a, false, 1200, 760)
+	if err := tt.Click("小队"); err != nil {
+		t.Fatalf("click squads tab: %v", err)
+	}
+	if !tt.HasText("开发交付小队") || !tt.HasText("一键拉群") {
+		t.Fatalf("squad card missing in squads tab: texts=%v", tt.Texts())
+	}
+
+	// 新建小队并勾选两个角色
+	if err := tt.Click("新建小队"); err != nil {
+		t.Fatalf("click new squad: %v", err)
+	}
+	a.roles.squadForm.name = "双模型审查"
+	tt.Frame()
+	if err := tt.Click("架构师"); err != nil {
+		t.Fatalf("pick role 架构师: %v", err)
+	}
+	if err := tt.Click("审查官"); err != nil {
+		t.Fatalf("pick role 审查官: %v", err)
+	}
+	if err := tt.Click("保存"); err != nil {
+		t.Fatalf("save squad: %v", err)
+	}
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		a.runPending()
+		mu.Lock()
+		done := savedSquadParams != nil && !a.roles.squadForm.busy
+		mu.Unlock()
+		if done {
+			break
+		}
+	}
+	mu.Lock()
+	gotSq := savedSquadParams
+	mu.Unlock()
+	if gotSq == nil || gotSq["name"] != "双模型审查" {
+		t.Fatalf("squad.save params = %+v", gotSq)
+	}
+
+	// 一键拉群
+	tt.Frame()
+	if err := tt.Click("一键拉群"); err != nil {
+		t.Fatalf("click launch squad: %v", err)
+	}
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		a.runPending()
+		mu.Lock()
+		done := launchedSquad != nil && !a.roles.busy
+		mu.Unlock()
+		if done {
+			break
+		}
+	}
+	mu.Lock()
+	gotLaunch := launchedSquad
+	mu.Unlock()
+	if gotLaunch == nil || gotLaunch["id"] != "squad_pipe" || gotLaunch["workspace"] != a.workspaces[0].ID {
+		t.Fatalf("squad.launch params = %+v", gotLaunch)
+	}
+
+	// 2. 编辑角色第三页签「记忆」：异步加载已有记忆，快速追加草稿在保存时自动合并提交
+	editR := a.roles.list[0]
+	a.openRoleEditor(&editR)
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		a.runPending()
+		if a.roles.form.memoryLoaded {
+			break
+		}
+	}
+	if a.roles.form.memory != "- 先画调用链再改代码" {
+		t.Fatalf("loaded role memory = %q", a.roles.form.memory)
+	}
+	a.roles.form.tab = 2
+	a.roles.form.memoryQuick = "避免硬编码间距"
+	a.saveRoleForm()
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		a.runPending()
+		mu.Lock()
+		done := savedRoleParams != nil && !a.roles.form.busy
+		mu.Unlock()
+		if done {
+			break
+		}
+	}
+	mu.Lock()
+	gotRole := savedRoleParams
+	mu.Unlock()
+	memStr, _ := gotRole["memory"].(string)
+	if !strings.Contains(memStr, "先画调用链再改代码") || !strings.Contains(memStr, "- 避免硬编码间距") {
+		t.Fatalf("saved memory = %q", memStr)
+	}
+}
+
 func TestPreviewRoles(t *testing.T) {
 	if os.Getenv("POSSE_PREVIEW_DIR") == "" {
 		t.Skip("set POSSE_PREVIEW_DIR to render previews")
@@ -966,6 +1124,34 @@ func TestPreviewRoles(t *testing.T) {
 		savePNG(t, newPreviewTesterSize(a, dark, 1200, 820), "roles-editor-"+suffix+".png")
 		a.roles.form.tab = 1
 		savePNG(t, newPreviewTesterSize(a, dark, 1200, 820), "roles-editor-caps-"+suffix+".png")
+		a.roles.form.tab = 2
+		a.roles.form.memoryLoaded = true
+		a.roles.form.memory = "- 间距与字号严格使用 style.go 常量\n- 卡片使用浅底色块，不叠加外框描边\n- 改完界面必须跑 TestSpacingScale 与离屏预览"
+		savePNG(t, newPreviewTesterSize(a, dark, 1200, 820), "roles-editor-memory-"+suffix+".png")
+
+		// 小队列表与小队编辑预览
+		a.roles.modal.editing = false
+		a.roles.squadsLoaded = true
+		a.roles.squads = []store.Squad{
+			{
+				ID:          "squad_pipe",
+				Name:        "开发交付小队",
+				Description: "按需求拆解、实现落地与代码审查的顺序接力协作。",
+				Mode:        store.SquadModePipeline,
+				RoleIDs:     []string{"role_arch", "role_fe", "role_rev"},
+			},
+			{
+				ID:          "squad_rev",
+				Name:        "双模型交叉审查",
+				Description: "两位角色并行独立审查方案或代码改动，交叉补齐盲区。",
+				Mode:        store.SquadModeParallel,
+				RoleIDs:     []string{"role_arch", "role_rev"},
+			},
+		}
+		a.roles.modal.viewTab = 1
+		savePNG(t, newPreviewTesterSize(a, dark, 1200, 760), "roles-squads-"+suffix+".png")
+		a.openSquadEditor(&a.roles.squads[0])
+		savePNG(t, newPreviewTesterSize(a, dark, 1200, 820), "roles-squad-editor-"+suffix+".png")
 
 		// 空状态预览
 		aEmpty := previewApp(t)

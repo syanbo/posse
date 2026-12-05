@@ -44,6 +44,7 @@ type roleSaveParams struct {
 	TrustedScripts     []string `json:"trustedScripts,omitempty"`
 	Skills             []string `json:"skills,omitempty"`
 	WritePaths         []string `json:"writePaths,omitempty"`
+	Memory             *string  `json:"memory,omitempty"`
 }
 
 func (d *Daemon) roleList(_ context.Context, _ json.RawMessage) (any, error) {
@@ -218,6 +219,9 @@ func (d *Daemon) roleSave(ctx context.Context, raw json.RawMessage) (any, error)
 	if err != nil {
 		return nil, err
 	}
+	if p.Memory != nil && len(normalizeRoleMemoryContent(*p.Memory)) > maxRoleMemoryBytes {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "role memory is too long")
+	}
 
 	// 新图片读取与裁剪在锁外执行，避免大图片阻塞其他头像操作
 	var newImg []byte
@@ -291,6 +295,11 @@ func (d *Daemon) roleSave(ctx context.Context, raw json.RawMessage) (any, error)
 	}
 	if err != nil {
 		return nil, rpc.Errorf(rpc.CodeInternal, "save role: %v", err)
+	}
+	if p.Memory != nil {
+		if _, _, merr := d.writeRoleMemory(saved.ID, *p.Memory); merr != nil {
+			return nil, merr
+		}
 	}
 	pending := 0
 	if role.ID != "" {
@@ -422,6 +431,7 @@ func (d *Daemon) roleDelete(_ context.Context, raw json.RawMessage) (any, error)
 	if err != nil {
 		return nil, rpc.Errorf(rpc.CodeInternal, "delete role: %v", err)
 	}
+	d.deleteRoleMemory(found.ID)
 	return map[string]any{"deleted": found.ID}, nil
 }
 

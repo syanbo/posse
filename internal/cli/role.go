@@ -343,3 +343,78 @@ func cmdRoleReorder(e *env, args []string) error {
 		}
 	})
 }
+
+func cmdRoleMemory(e *env, args []string) error {
+	fs := flag.NewFlagSet("role memory", flag.ContinueOnError)
+	setText := fs.String("set", "", "replace role long-term memory content")
+	appendText := fs.String("append", "", "append a note to role long-term memory")
+	clearMem := fs.Bool("clear", false, "clear role long-term memory")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "role memory"); err != nil {
+		return err
+	}
+	if len(pos) > 1 {
+		return fmt.Errorf("usage: posse role memory <role> [--set TEXT | --append TEXT | --clear]")
+	}
+	visited := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+	modes := 0
+	for _, k := range []string{"set", "append", "clear"} {
+		if visited[k] {
+			modes++
+		}
+	}
+	if modes > 1 {
+		return fmt.Errorf("use at most one of --set, --append, or --clear")
+	}
+
+	type memResp struct {
+		ID      string `json:"id"`
+		Content string `json:"content"`
+		Bytes   int    `json:"bytes"`
+	}
+	var out memResp
+	switch {
+	case *clearMem:
+		if err := e.call("role.memory.set", map[string]any{"role": pos[0], "content": ""}, &out); err != nil {
+			return err
+		}
+	case visited["set"]:
+		if err := e.call("role.memory.set", map[string]any{"role": pos[0], "content": *setText}, &out); err != nil {
+			return err
+		}
+	case visited["append"]:
+		var cur memResp
+		if err := e.call("role.memory.get", map[string]any{"role": pos[0]}, &cur); err != nil {
+			return err
+		}
+		note := strings.TrimSpace(*appendText)
+		next := cur.Content
+		if note != "" {
+			if next != "" {
+				next += "\n"
+			}
+			if !strings.HasPrefix(note, "- ") && !strings.HasPrefix(note, "* ") {
+				note = "- " + note
+			}
+			next += note
+		}
+		if err := e.call("role.memory.set", map[string]any{"id": cur.ID, "content": next}, &out); err != nil {
+			return err
+		}
+	default:
+		if err := e.call("role.memory.get", map[string]any{"role": pos[0]}, &out); err != nil {
+			return err
+		}
+	}
+	return e.emit(out, func() {
+		if out.Content == "" {
+			fmt.Fprintln(e.out, "(empty)")
+			return
+		}
+		fmt.Fprintln(e.out, out.Content)
+	})
+}
