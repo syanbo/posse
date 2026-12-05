@@ -1183,7 +1183,7 @@ func pickBox(c *ui.Context, key, name string, state int) bool {
 	if state == pickSome {
 		box.Mixed()
 	}
-	accent, line := t.Accent, colors(t).faint
+	accent, fg, line := t.Accent, t.AccentText, colors(t).faint
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
 		if state == pickNone {
 			p.Stroke(r, line, 4, 1.2)
@@ -1191,12 +1191,12 @@ func pickBox(c *ui.Context, key, name string, state int) bool {
 		}
 		p.Fill(r, accent, 4)
 		if state == pickSome {
-			p.Fill(ui.Rect{X: r.X + 3.5, Y: r.Y + r.H/2 - 0.8, W: r.W - 7, H: 1.6}, white, 1)
+			p.Fill(ui.Rect{X: r.X + 3.5, Y: r.Y + r.H/2 - 0.8, W: r.W - 7, H: 1.6}, fg, 1)
 			return
 		}
 		var path ui.Path
 		path.MoveTo(r.X+3.5, r.Y+7.2).LineTo(r.X+6, r.Y+9.6).LineTo(r.X+10.5, r.Y+4.6)
-		p.StrokePath(&path, 1.6, white)
+		p.StrokePath(&path, 1.6, fg)
 	})
 	return box.Changed()
 }

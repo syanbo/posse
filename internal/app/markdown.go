@@ -705,7 +705,7 @@ func drawTaskCheckBox(p *ui.Painter, r ui.Rect, checked bool, t *ui.Theme) {
 	path.MoveTo(r.X+r.W*0.25, r.Y+r.H*0.51).
 		LineTo(r.X+r.W*0.43, r.Y+r.H*0.69).
 		LineTo(r.X+r.W*0.75, r.Y+r.H*0.33)
-	p.StrokePath(&path, max(1.5, r.W*1.6/14), white)
+	p.StrokePath(&path, max(1.5, r.W*1.6/14), t.AccentText)
 }
 
 // cellPadX、cellPadY 是表格格子的内边距（GitHub 的 6px 13px）。

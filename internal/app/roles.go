@@ -1623,7 +1623,7 @@ func roleSelectDot(c *ui.Context, selected bool) {
 	szDot := iconSize
 	if selected {
 		ui.Box(c).Size(szDot, szDot).Radius(full(szDot)).Background(t.Accent).Center().Shrink(0).Children(func() {
-			ui.Icon(c, iconCheck).FontSize(fsSmall).TextColor(white)
+			ui.Icon(c, iconCheck).FontSize(fsSmall).TextColor(t.AccentText)
 		})
 		return
 	}

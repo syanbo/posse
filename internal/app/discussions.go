@@ -1087,8 +1087,8 @@ func (a *app) discMessages(c *ui.Context, d *discDetail, visible bool) {
 				pill.Background(pill.AnimateColor("bg", bg, hover))
 				pressable(pill)
 				pill.Children(func() {
-					ui.Icon(c, iconArrowDown).FontSize(fsSmall).TextColor(white)
-					ui.Text(c, m.DiscJumpLatest()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(white)
+					ui.Icon(c, iconArrowDown).FontSize(fsSmall).TextColor(t.AccentText)
+					ui.Text(c, m.DiscJumpLatest()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.AccentText)
 				})
 				elevFloat(c, pill)
 				if pill.Clicked() {
@@ -1107,8 +1107,8 @@ func (a *app) discMessages(c *ui.Context, d *discDetail, visible bool) {
 				pill.Background(pill.AnimateColor("bg", bg, hover))
 				pressable(pill)
 				pill.Children(func() {
-					ui.Icon(c, iconArrowDown).FontSize(fsSmall).TextColor(white)
-					ui.Text(c, m.DiscNewMessages(fresh)).FontSize(fsSmall).FontWeight(fwMedium).FontFeatures("tnum").TextColor(white)
+					ui.Icon(c, iconArrowDown).FontSize(fsSmall).TextColor(t.AccentText)
+					ui.Text(c, m.DiscNewMessages(fresh)).FontSize(fsSmall).FontWeight(fwMedium).FontFeatures("tnum").TextColor(t.AccentText)
 				})
 				elevFloat(c, pill)
 				if pill.Clicked() {
@@ -1338,7 +1338,7 @@ func (a *app) discMessageTags(c *ui.Context, d *discDetail, msg discMessage, chi
 	}
 	if msg.MentionName != "" {
 		if d.collab != nil && msg.Mention == d.collab.Self {
-			ui.Text(c, m.DiscAtYou()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(white).
+			ui.Text(c, m.DiscAtYou()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.AccentText).
 				Padding(2, 6).Radius(rSmall).Background(t.Accent).Shrink(0)
 		} else {
 			ui.Text(c, "@"+msg.MentionName).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted).
