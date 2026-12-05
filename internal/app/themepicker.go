@@ -100,6 +100,9 @@ func familyPreviewColors(f themeFamilyOption, wantDark bool) (bg, fg, accent ui.
 // openThemePicker 打开快捷颜色主题实时预览面板，并将当前配置拷贝到独立预览字段中。
 func (a *app) openThemePicker(host int) {
 	owner := a.windowOwner()
+	if owner.themeEdit.open {
+		owner.closeThemeEditor()
+	}
 	if !owner.plugins.loaded {
 		owner.loadPluginsAndThemes()
 	}

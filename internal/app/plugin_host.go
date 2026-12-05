@@ -328,11 +328,27 @@ func (a *app) activeThemeAlwaysDark() (*plugin.ResolvedTheme, bool) {
 	return nil, false
 }
 
+// themePreviewing 报告当前是否处于不落盘的实时预览状态（快捷主题面板或可视化主题编辑器预览）。
+func (a *app) themePreviewing() bool {
+	owner := a.windowOwner()
+	return owner.themePick.open || (owner.themeEdit.open && owner.themeEdit.preview)
+}
+
 // syncThemeSource 将有效的外观模式同步给 mygo 窗口（幂等跳过无变化的调用）：
-// 若当前激活 AlwaysDark 主题，临时切为深色外观以保持系统标题栏一致，同时保留用户原本的 Theme 偏好。
+// 若当前激活 AlwaysDark 主题或可视化编辑器正在实时预览，临时切为目标外观以保持系统标题栏一致，同时保留用户原本的 Theme 偏好。
 func (a *app) syncThemeSource() {
 	owner := a.windowOwner()
 	if owner.win == nil {
+		return
+	}
+	if owner.themeEdit.open && owner.themeEdit.preview {
+		target := mygo.ThemeLight
+		if owner.themeEdit.dark {
+			target = mygo.ThemeDark
+		}
+		if mygo.Theme.Source() != target {
+			mygo.Theme.SetSource(target)
+		}
 		return
 	}
 	theme, _, _, _ := owner.effectiveThemeSelection()
@@ -345,7 +361,7 @@ func (a *app) syncThemeSource() {
 	}
 }
 
-// applyActiveThemes 根据当前生效主题（持久化配置或快捷预览态）原子更新全局主题快照，
+// applyActiveThemes 根据当前生效主题（持久化配置或快捷/编辑器实时预览态）原子更新全局主题快照，
 // 并刷新所有已打开的终端与窗口。
 func (a *app) applyActiveThemes() {
 	owner := a.windowOwner()
@@ -373,11 +389,22 @@ func (a *app) applyActiveThemes() {
 			}
 		}
 	}
-	set := applyPluginThemeSet(lightTheme, darkTheme, owner.state.ThemeAccent)
+	accent := owner.state.ThemeAccent
+	if owner.themeEdit.open && owner.themeEdit.preview {
+		draft := owner.themeEdit.deriveResolved()
+		if owner.themeEdit.dark {
+			darkTheme = &draft
+		} else {
+			lightTheme = &draft
+		}
+		// 编辑主题自身配色时预览原生强调色，不被外部 accentOverride 掩盖。
+		accent = ""
+	}
+	set := applyPluginThemeSet(lightTheme, darkTheme, accent)
 	owner.syncThemeSource()
 	owner.syncWindowMaterial()
 	owner.syncTerminalThemes(set.termLight, set.termDark)
-	if !owner.themePick.open {
+	if !owner.themePreviewing() {
 		owner.propagateWindowPrefs()
 		if owner.state.ThemeSyncClaude {
 			owner.syncClaudeThemeAsync(false)
@@ -401,6 +428,9 @@ func (a *app) propagateWindowPrefs() {
 // effectiveThemeDark 判断当前生效的窗口与终端是否处于深色外观（考虑 AlwaysDark、手动外观与系统深浅）。
 func (a *app) effectiveThemeDark() bool {
 	owner := a.windowOwner()
+	if owner.themeEdit.open && owner.themeEdit.preview {
+		return owner.themeEdit.dark
+	}
 	if _, forceDark := owner.activeThemeAlwaysDark(); forceDark {
 		return true
 	}
@@ -528,7 +558,7 @@ func (a *app) forceSyncClaudeTheme() {
 
 func (a *app) syncClaudeThemeAsync(force bool) {
 	owner := a.windowOwner()
-	if owner.home == "" || owner.themePick.open {
+	if owner.home == "" || owner.themePreviewing() {
 		return
 	}
 	ph := &owner.plugins
@@ -630,6 +660,9 @@ func (a *app) reloadThemeFromDisk() {
 	owner := a.windowOwner()
 	if owner.themePick.open {
 		owner.cancelThemePicker()
+	}
+	if owner.themeEdit.open {
+		owner.closeThemeEditor()
 	}
 	prevSyncClaude := owner.state.ThemeSyncClaude
 	disk := loadUIState(owner.home)

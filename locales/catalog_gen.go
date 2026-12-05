@@ -40684,3 +40684,561 @@ func SettingsInactivePaneDimNote() string { return In(i18n.Locale()).SettingsIna
 func (msgs Messages) SettingsInactivePaneDimNote() string {
 	return Catalog.Format(msgs.locale, "settingsInactivePaneDimNote", nil)
 }
+
+// SettingsThemeNew says "New"
+// in the language the app shows.
+//
+// Button label in Settings › Appearance to create a new custom theme in
+// the visual theme editor.
+func SettingsThemeNew() string { return In(i18n.Locale()).SettingsThemeNew() }
+
+// SettingsThemeNew says "New"
+// in the language of msgs.
+//
+// Button label in Settings › Appearance to create a new custom theme in
+// the visual theme editor.
+func (msgs Messages) SettingsThemeNew() string {
+	return Catalog.Format(msgs.locale, "settingsThemeNew", nil)
+}
+
+// SettingsThemeEditMenu says "Edit theme…"
+// in the language the app shows.
+//
+// Context menu item on a custom or imported theme swatch to edit its
+// colors.
+func SettingsThemeEditMenu() string { return In(i18n.Locale()).SettingsThemeEditMenu() }
+
+// SettingsThemeEditMenu says "Edit theme…"
+// in the language of msgs.
+//
+// Context menu item on a custom or imported theme swatch to edit its
+// colors.
+func (msgs Messages) SettingsThemeEditMenu() string {
+	return Catalog.Format(msgs.locale, "settingsThemeEditMenu", nil)
+}
+
+// SettingsThemeDuplicateMenu says "Duplicate as new theme…"
+// in the language the app shows.
+//
+// Context menu item on any theme swatch to open the visual theme editor
+// seeded with its colors.
+func SettingsThemeDuplicateMenu() string { return In(i18n.Locale()).SettingsThemeDuplicateMenu() }
+
+// SettingsThemeDuplicateMenu says "Duplicate as new theme…"
+// in the language of msgs.
+//
+// Context menu item on any theme swatch to open the visual theme editor
+// seeded with its colors.
+func (msgs Messages) SettingsThemeDuplicateMenu() string {
+	return Catalog.Format(msgs.locale, "settingsThemeDuplicateMenu", nil)
+}
+
+// SettingsThemeDeleteMenu says "Delete theme"
+// in the language the app shows.
+//
+// Context menu item to delete a custom or imported theme.
+func SettingsThemeDeleteMenu() string { return In(i18n.Locale()).SettingsThemeDeleteMenu() }
+
+// SettingsThemeDeleteMenu says "Delete theme"
+// in the language of msgs.
+//
+// Context menu item to delete a custom or imported theme.
+func (msgs Messages) SettingsThemeDeleteMenu() string {
+	return Catalog.Format(msgs.locale, "settingsThemeDeleteMenu", nil)
+}
+
+// SettingsThemeDeleteTitle says "Delete theme \"{name}\"?"
+// in the language the app shows.
+//
+// Confirmation dialog title when deleting a custom or imported theme.
+func SettingsThemeDeleteTitle(name string) string {
+	return In(i18n.Locale()).SettingsThemeDeleteTitle(name)
+}
+
+// SettingsThemeDeleteTitle says "Delete theme \"{name}\"?"
+// in the language of msgs.
+//
+// Confirmation dialog title when deleting a custom or imported theme.
+func (msgs Messages) SettingsThemeDeleteTitle(name string) string {
+	return Catalog.Format(msgs.locale, "settingsThemeDeleteTitle", map[string]any{"name": name})
+}
+
+// SettingsThemeDeleteBody says "This removes the local theme plugin from disk. Built-in themes are unaffected."
+// in the language the app shows.
+//
+// Confirmation dialog body when deleting a custom or imported theme.
+func SettingsThemeDeleteBody() string { return In(i18n.Locale()).SettingsThemeDeleteBody() }
+
+// SettingsThemeDeleteBody says "This removes the local theme plugin from disk. Built-in themes are unaffected."
+// in the language of msgs.
+//
+// Confirmation dialog body when deleting a custom or imported theme.
+func (msgs Messages) SettingsThemeDeleteBody() string {
+	return Catalog.Format(msgs.locale, "settingsThemeDeleteBody", nil)
+}
+
+// ThemeEditorUntitledLight says "Untitled Light Theme"
+// in the language the app shows.
+//
+// Default name when creating a new light custom theme.
+func ThemeEditorUntitledLight() string { return In(i18n.Locale()).ThemeEditorUntitledLight() }
+
+// ThemeEditorUntitledLight says "Untitled Light Theme"
+// in the language of msgs.
+//
+// Default name when creating a new light custom theme.
+func (msgs Messages) ThemeEditorUntitledLight() string {
+	return Catalog.Format(msgs.locale, "themeEditorUntitledLight", nil)
+}
+
+// ThemeEditorUntitledDark says "Untitled Dark Theme"
+// in the language the app shows.
+//
+// Default name when creating a new dark custom theme.
+func ThemeEditorUntitledDark() string { return In(i18n.Locale()).ThemeEditorUntitledDark() }
+
+// ThemeEditorUntitledDark says "Untitled Dark Theme"
+// in the language of msgs.
+//
+// Default name when creating a new dark custom theme.
+func (msgs Messages) ThemeEditorUntitledDark() string {
+	return Catalog.Format(msgs.locale, "themeEditorUntitledDark", nil)
+}
+
+// ThemeEditorNamePlaceholder says "Theme name"
+// in the language the app shows.
+//
+// Placeholder in the visual theme editor name input.
+func ThemeEditorNamePlaceholder() string { return In(i18n.Locale()).ThemeEditorNamePlaceholder() }
+
+// ThemeEditorNamePlaceholder says "Theme name"
+// in the language of msgs.
+//
+// Placeholder in the visual theme editor name input.
+func (msgs Messages) ThemeEditorNamePlaceholder() string {
+	return Catalog.Format(msgs.locale, "themeEditorNamePlaceholder", nil)
+}
+
+// ThemeEditorRandomName says "Generate random theme name"
+// in the language the app shows.
+//
+// Tooltip and accessibility label for the dice button in the theme editor
+// name input.
+func ThemeEditorRandomName() string { return In(i18n.Locale()).ThemeEditorRandomName() }
+
+// ThemeEditorRandomName says "Generate random theme name"
+// in the language of msgs.
+//
+// Tooltip and accessibility label for the dice button in the theme editor
+// name input.
+func (msgs Messages) ThemeEditorRandomName() string {
+	return Catalog.Format(msgs.locale, "themeEditorRandomName", nil)
+}
+
+// ThemeEditorLightBadge says "Light Theme"
+// in the language the app shows.
+//
+// Appearance pill label in the visual theme editor when Light mode is
+// selected.
+func ThemeEditorLightBadge() string { return In(i18n.Locale()).ThemeEditorLightBadge() }
+
+// ThemeEditorLightBadge says "Light Theme"
+// in the language of msgs.
+//
+// Appearance pill label in the visual theme editor when Light mode is
+// selected.
+func (msgs Messages) ThemeEditorLightBadge() string {
+	return Catalog.Format(msgs.locale, "themeEditorLightBadge", nil)
+}
+
+// ThemeEditorDarkBadge says "Dark Theme"
+// in the language the app shows.
+//
+// Appearance pill label in the visual theme editor when Dark mode is
+// selected.
+func ThemeEditorDarkBadge() string { return In(i18n.Locale()).ThemeEditorDarkBadge() }
+
+// ThemeEditorDarkBadge says "Dark Theme"
+// in the language of msgs.
+//
+// Appearance pill label in the visual theme editor when Dark mode is
+// selected.
+func (msgs Messages) ThemeEditorDarkBadge() string {
+	return Catalog.Format(msgs.locale, "themeEditorDarkBadge", nil)
+}
+
+// ThemeEditorColorsTitle says "Colors"
+// in the language the app shows.
+//
+// Section title for color swatches in the visual theme editor.
+func ThemeEditorColorsTitle() string { return In(i18n.Locale()).ThemeEditorColorsTitle() }
+
+// ThemeEditorColorsTitle says "Colors"
+// in the language of msgs.
+//
+// Section title for color swatches in the visual theme editor.
+func (msgs Messages) ThemeEditorColorsTitle() string {
+	return Catalog.Format(msgs.locale, "themeEditorColorsTitle", nil)
+}
+
+// ThemeEditorSeedFrom says "Base on preset"
+// in the language the app shows.
+//
+// Menu button label in the visual theme editor to load colors from an
+// existing preset.
+func ThemeEditorSeedFrom() string { return In(i18n.Locale()).ThemeEditorSeedFrom() }
+
+// ThemeEditorSeedFrom says "Base on preset"
+// in the language of msgs.
+//
+// Menu button label in the visual theme editor to load colors from an
+// existing preset.
+func (msgs Messages) ThemeEditorSeedFrom() string {
+	return Catalog.Format(msgs.locale, "themeEditorSeedFrom", nil)
+}
+
+// ThemeEditorLivePreview says "Preview"
+// in the language the app shows.
+//
+// Toggle label in the visual theme editor for live previewing unsaved
+// edits.
+func ThemeEditorLivePreview() string { return In(i18n.Locale()).ThemeEditorLivePreview() }
+
+// ThemeEditorLivePreview says "Preview"
+// in the language of msgs.
+//
+// Toggle label in the visual theme editor for live previewing unsaved
+// edits.
+func (msgs Messages) ThemeEditorLivePreview() string {
+	return Catalog.Format(msgs.locale, "themeEditorLivePreview", nil)
+}
+
+// ThemeEditorTerminalGroup says "Terminal"
+// in the language the app shows.
+//
+// Group heading for the 6 core terminal color cards in the visual theme
+// editor.
+func ThemeEditorTerminalGroup() string { return In(i18n.Locale()).ThemeEditorTerminalGroup() }
+
+// ThemeEditorTerminalGroup says "Terminal"
+// in the language of msgs.
+//
+// Group heading for the 6 core terminal color cards in the visual theme
+// editor.
+func (msgs Messages) ThemeEditorTerminalGroup() string {
+	return Catalog.Format(msgs.locale, "themeEditorTerminalGroup", nil)
+}
+
+// ThemeEditorANSIStandard says "ANSI Standard"
+// in the language the app shows.
+//
+// Group heading for ANSI colors 0-7 in the visual theme editor.
+func ThemeEditorANSIStandard() string { return In(i18n.Locale()).ThemeEditorANSIStandard() }
+
+// ThemeEditorANSIStandard says "ANSI Standard"
+// in the language of msgs.
+//
+// Group heading for ANSI colors 0-7 in the visual theme editor.
+func (msgs Messages) ThemeEditorANSIStandard() string {
+	return Catalog.Format(msgs.locale, "themeEditorANSIStandard", nil)
+}
+
+// ThemeEditorANSIBright says "ANSI Bright"
+// in the language the app shows.
+//
+// Group heading for ANSI colors 8-15 in the visual theme editor.
+func ThemeEditorANSIBright() string { return In(i18n.Locale()).ThemeEditorANSIBright() }
+
+// ThemeEditorANSIBright says "ANSI Bright"
+// in the language of msgs.
+//
+// Group heading for ANSI colors 8-15 in the visual theme editor.
+func (msgs Messages) ThemeEditorANSIBright() string {
+	return Catalog.Format(msgs.locale, "themeEditorANSIBright", nil)
+}
+
+// ThemeEditorColorBackground says "Background"
+// in the language the app shows.
+//
+// Swatch label for terminal background color.
+func ThemeEditorColorBackground() string { return In(i18n.Locale()).ThemeEditorColorBackground() }
+
+// ThemeEditorColorBackground says "Background"
+// in the language of msgs.
+//
+// Swatch label for terminal background color.
+func (msgs Messages) ThemeEditorColorBackground() string {
+	return Catalog.Format(msgs.locale, "themeEditorColorBackground", nil)
+}
+
+// ThemeEditorColorText says "Text"
+// in the language the app shows.
+//
+// Swatch label for terminal foreground text color.
+func ThemeEditorColorText() string { return In(i18n.Locale()).ThemeEditorColorText() }
+
+// ThemeEditorColorText says "Text"
+// in the language of msgs.
+//
+// Swatch label for terminal foreground text color.
+func (msgs Messages) ThemeEditorColorText() string {
+	return Catalog.Format(msgs.locale, "themeEditorColorText", nil)
+}
+
+// ThemeEditorColorCursor says "Cursor"
+// in the language the app shows.
+//
+// Swatch label for terminal cursor color.
+func ThemeEditorColorCursor() string { return In(i18n.Locale()).ThemeEditorColorCursor() }
+
+// ThemeEditorColorCursor says "Cursor"
+// in the language of msgs.
+//
+// Swatch label for terminal cursor color.
+func (msgs Messages) ThemeEditorColorCursor() string {
+	return Catalog.Format(msgs.locale, "themeEditorColorCursor", nil)
+}
+
+// ThemeEditorColorCursorText says "Cursor Text"
+// in the language the app shows.
+//
+// Swatch label for terminal cursor text color.
+func ThemeEditorColorCursorText() string { return In(i18n.Locale()).ThemeEditorColorCursorText() }
+
+// ThemeEditorColorCursorText says "Cursor Text"
+// in the language of msgs.
+//
+// Swatch label for terminal cursor text color.
+func (msgs Messages) ThemeEditorColorCursorText() string {
+	return Catalog.Format(msgs.locale, "themeEditorColorCursorText", nil)
+}
+
+// ThemeEditorColorSelection says "Selection"
+// in the language the app shows.
+//
+// Swatch label for terminal selection background color.
+func ThemeEditorColorSelection() string { return In(i18n.Locale()).ThemeEditorColorSelection() }
+
+// ThemeEditorColorSelection says "Selection"
+// in the language of msgs.
+//
+// Swatch label for terminal selection background color.
+func (msgs Messages) ThemeEditorColorSelection() string {
+	return Catalog.Format(msgs.locale, "themeEditorColorSelection", nil)
+}
+
+// ThemeEditorColorSelectedText says "Selected Text"
+// in the language the app shows.
+//
+// Swatch label for terminal selected text color.
+func ThemeEditorColorSelectedText() string { return In(i18n.Locale()).ThemeEditorColorSelectedText() }
+
+// ThemeEditorColorSelectedText says "Selected Text"
+// in the language of msgs.
+//
+// Swatch label for terminal selected text color.
+func (msgs Messages) ThemeEditorColorSelectedText() string {
+	return Catalog.Format(msgs.locale, "themeEditorColorSelectedText", nil)
+}
+
+// ThemeEditorColorBlack says "Black"
+// in the language the app shows.
+//
+// ANSI color name.
+func ThemeEditorColorBlack() string { return In(i18n.Locale()).ThemeEditorColorBlack() }
+
+// ThemeEditorColorBlack says "Black"
+// in the language of msgs.
+//
+// ANSI color name.
+func (msgs Messages) ThemeEditorColorBlack() string {
+	return Catalog.Format(msgs.locale, "themeEditorColorBlack", nil)
+}
+
+// ThemeEditorColorRed says "Red"
+// in the language the app shows.
+//
+// ANSI color name.
+func ThemeEditorColorRed() string { return In(i18n.Locale()).ThemeEditorColorRed() }
+
+// ThemeEditorColorRed says "Red"
+// in the language of msgs.
+//
+// ANSI color name.
+func (msgs Messages) ThemeEditorColorRed() string {
+	return Catalog.Format(msgs.locale, "themeEditorColorRed", nil)
+}
+
+// ThemeEditorColorGreen says "Green"
+// in the language the app shows.
+//
+// ANSI color name.
+func ThemeEditorColorGreen() string { return In(i18n.Locale()).ThemeEditorColorGreen() }
+
+// ThemeEditorColorGreen says "Green"
+// in the language of msgs.
+//
+// ANSI color name.
+func (msgs Messages) ThemeEditorColorGreen() string {
+	return Catalog.Format(msgs.locale, "themeEditorColorGreen", nil)
+}
+
+// ThemeEditorColorYellow says "Yellow"
+// in the language the app shows.
+//
+// ANSI color name.
+func ThemeEditorColorYellow() string { return In(i18n.Locale()).ThemeEditorColorYellow() }
+
+// ThemeEditorColorYellow says "Yellow"
+// in the language of msgs.
+//
+// ANSI color name.
+func (msgs Messages) ThemeEditorColorYellow() string {
+	return Catalog.Format(msgs.locale, "themeEditorColorYellow", nil)
+}
+
+// ThemeEditorColorBlue says "Blue"
+// in the language the app shows.
+//
+// ANSI color name.
+func ThemeEditorColorBlue() string { return In(i18n.Locale()).ThemeEditorColorBlue() }
+
+// ThemeEditorColorBlue says "Blue"
+// in the language of msgs.
+//
+// ANSI color name.
+func (msgs Messages) ThemeEditorColorBlue() string {
+	return Catalog.Format(msgs.locale, "themeEditorColorBlue", nil)
+}
+
+// ThemeEditorColorMagenta says "Magenta"
+// in the language the app shows.
+//
+// ANSI color name.
+func ThemeEditorColorMagenta() string { return In(i18n.Locale()).ThemeEditorColorMagenta() }
+
+// ThemeEditorColorMagenta says "Magenta"
+// in the language of msgs.
+//
+// ANSI color name.
+func (msgs Messages) ThemeEditorColorMagenta() string {
+	return Catalog.Format(msgs.locale, "themeEditorColorMagenta", nil)
+}
+
+// ThemeEditorColorCyan says "Cyan"
+// in the language the app shows.
+//
+// ANSI color name.
+func ThemeEditorColorCyan() string { return In(i18n.Locale()).ThemeEditorColorCyan() }
+
+// ThemeEditorColorCyan says "Cyan"
+// in the language of msgs.
+//
+// ANSI color name.
+func (msgs Messages) ThemeEditorColorCyan() string {
+	return Catalog.Format(msgs.locale, "themeEditorColorCyan", nil)
+}
+
+// ThemeEditorColorWhite says "White"
+// in the language the app shows.
+//
+// ANSI color name.
+func ThemeEditorColorWhite() string { return In(i18n.Locale()).ThemeEditorColorWhite() }
+
+// ThemeEditorColorWhite says "White"
+// in the language of msgs.
+//
+// ANSI color name.
+func (msgs Messages) ThemeEditorColorWhite() string {
+	return Catalog.Format(msgs.locale, "themeEditorColorWhite", nil)
+}
+
+// ThemeEditorHue says "Hue"
+// in the language the app shows.
+//
+// Hue slider label inside the inline color picker.
+func ThemeEditorHue() string { return In(i18n.Locale()).ThemeEditorHue() }
+
+// ThemeEditorHue says "Hue"
+// in the language of msgs.
+//
+// Hue slider label inside the inline color picker.
+func (msgs Messages) ThemeEditorHue() string {
+	return Catalog.Format(msgs.locale, "themeEditorHue", nil)
+}
+
+// ThemeEditorBrightness says "Brightness"
+// in the language the app shows.
+//
+// Brightness slider label inside the inline color picker.
+func ThemeEditorBrightness() string { return In(i18n.Locale()).ThemeEditorBrightness() }
+
+// ThemeEditorBrightness says "Brightness"
+// in the language of msgs.
+//
+// Brightness slider label inside the inline color picker.
+func (msgs Messages) ThemeEditorBrightness() string {
+	return Catalog.Format(msgs.locale, "themeEditorBrightness", nil)
+}
+
+// ThemeEditorInvalidHex says "Fix invalid hex color values before saving."
+// in the language the app shows.
+//
+// Inline validation error shown in the visual theme editor when any color
+// input is invalid.
+func ThemeEditorInvalidHex() string { return In(i18n.Locale()).ThemeEditorInvalidHex() }
+
+// ThemeEditorInvalidHex says "Fix invalid hex color values before saving."
+// in the language of msgs.
+//
+// Inline validation error shown in the visual theme editor when any color
+// input is invalid.
+func (msgs Messages) ThemeEditorInvalidHex() string {
+	return Catalog.Format(msgs.locale, "themeEditorInvalidHex", nil)
+}
+
+// ThemeEditorRevert says "Revert"
+// in the language the app shows.
+//
+// Footer button restoring the theme editor colors back to when the dialog
+// opened.
+func ThemeEditorRevert() string { return In(i18n.Locale()).ThemeEditorRevert() }
+
+// ThemeEditorRevert says "Revert"
+// in the language of msgs.
+//
+// Footer button restoring the theme editor colors back to when the dialog
+// opened.
+func (msgs Messages) ThemeEditorRevert() string {
+	return Catalog.Format(msgs.locale, "themeEditorRevert", nil)
+}
+
+// ThemeEditorSaveApply says "Save & Apply"
+// in the language the app shows.
+//
+// Primary footer button in the visual theme editor.
+func ThemeEditorSaveApply() string { return In(i18n.Locale()).ThemeEditorSaveApply() }
+
+// ThemeEditorSaveApply says "Save & Apply"
+// in the language of msgs.
+//
+// Primary footer button in the visual theme editor.
+func (msgs Messages) ThemeEditorSaveApply() string {
+	return Catalog.Format(msgs.locale, "themeEditorSaveApply", nil)
+}
+
+// ThemeEditorCopyName says "{name} Copy"
+// in the language the app shows.
+//
+// Default name when duplicating an existing theme in the visual theme
+// editor.
+func ThemeEditorCopyName(name string) string { return In(i18n.Locale()).ThemeEditorCopyName(name) }
+
+// ThemeEditorCopyName says "{name} Copy"
+// in the language of msgs.
+//
+// Default name when duplicating an existing theme in the visual theme
+// editor.
+func (msgs Messages) ThemeEditorCopyName(name string) string {
+	return Catalog.Format(msgs.locale, "themeEditorCopyName", map[string]any{"name": name})
+}

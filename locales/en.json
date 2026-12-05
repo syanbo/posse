@@ -14356,5 +14356,167 @@
   "settingsInactivePaneDimNote": "Softly dim unfocused panes when splitting a workspace.",
   "@settingsInactivePaneDimNote": {
     "description": "Helper text under the inactive split pane dimming toggle."
+  },
+  "settingsThemeNew": "New",
+  "@settingsThemeNew": {
+    "description": "Button label in Settings › Appearance to create a new custom theme in the visual theme editor."
+  },
+  "settingsThemeEditMenu": "Edit theme…",
+  "@settingsThemeEditMenu": {
+    "description": "Context menu item on a custom or imported theme swatch to edit its colors."
+  },
+  "settingsThemeDuplicateMenu": "Duplicate as new theme…",
+  "@settingsThemeDuplicateMenu": {
+    "description": "Context menu item on any theme swatch to open the visual theme editor seeded with its colors."
+  },
+  "settingsThemeDeleteMenu": "Delete theme",
+  "@settingsThemeDeleteMenu": {
+    "description": "Context menu item to delete a custom or imported theme."
+  },
+  "settingsThemeDeleteTitle": "Delete theme \"{name}\"?",
+  "@settingsThemeDeleteTitle": {
+    "description": "Confirmation dialog title when deleting a custom or imported theme.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsThemeDeleteBody": "This removes the local theme plugin from disk. Built-in themes are unaffected.",
+  "@settingsThemeDeleteBody": {
+    "description": "Confirmation dialog body when deleting a custom or imported theme."
+  },
+  "themeEditorUntitledLight": "Untitled Light Theme",
+  "@themeEditorUntitledLight": {
+    "description": "Default name when creating a new light custom theme."
+  },
+  "themeEditorUntitledDark": "Untitled Dark Theme",
+  "@themeEditorUntitledDark": {
+    "description": "Default name when creating a new dark custom theme."
+  },
+  "themeEditorNamePlaceholder": "Theme name",
+  "@themeEditorNamePlaceholder": {
+    "description": "Placeholder in the visual theme editor name input."
+  },
+  "themeEditorRandomName": "Generate random theme name",
+  "@themeEditorRandomName": {
+    "description": "Tooltip and accessibility label for the dice button in the theme editor name input."
+  },
+  "themeEditorLightBadge": "Light Theme",
+  "@themeEditorLightBadge": {
+    "description": "Appearance pill label in the visual theme editor when Light mode is selected."
+  },
+  "themeEditorDarkBadge": "Dark Theme",
+  "@themeEditorDarkBadge": {
+    "description": "Appearance pill label in the visual theme editor when Dark mode is selected."
+  },
+  "themeEditorColorsTitle": "Colors",
+  "@themeEditorColorsTitle": {
+    "description": "Section title for color swatches in the visual theme editor."
+  },
+  "themeEditorSeedFrom": "Base on preset",
+  "@themeEditorSeedFrom": {
+    "description": "Menu button label in the visual theme editor to load colors from an existing preset."
+  },
+  "themeEditorLivePreview": "Preview",
+  "@themeEditorLivePreview": {
+    "description": "Toggle label in the visual theme editor for live previewing unsaved edits."
+  },
+  "themeEditorTerminalGroup": "Terminal",
+  "@themeEditorTerminalGroup": {
+    "description": "Group heading for the 6 core terminal color cards in the visual theme editor."
+  },
+  "themeEditorANSIStandard": "ANSI Standard",
+  "@themeEditorANSIStandard": {
+    "description": "Group heading for ANSI colors 0-7 in the visual theme editor."
+  },
+  "themeEditorANSIBright": "ANSI Bright",
+  "@themeEditorANSIBright": {
+    "description": "Group heading for ANSI colors 8-15 in the visual theme editor."
+  },
+  "themeEditorColorBackground": "Background",
+  "@themeEditorColorBackground": {
+    "description": "Swatch label for terminal background color."
+  },
+  "themeEditorColorText": "Text",
+  "@themeEditorColorText": {
+    "description": "Swatch label for terminal foreground text color."
+  },
+  "themeEditorColorCursor": "Cursor",
+  "@themeEditorColorCursor": {
+    "description": "Swatch label for terminal cursor color."
+  },
+  "themeEditorColorCursorText": "Cursor Text",
+  "@themeEditorColorCursorText": {
+    "description": "Swatch label for terminal cursor text color."
+  },
+  "themeEditorColorSelection": "Selection",
+  "@themeEditorColorSelection": {
+    "description": "Swatch label for terminal selection background color."
+  },
+  "themeEditorColorSelectedText": "Selected Text",
+  "@themeEditorColorSelectedText": {
+    "description": "Swatch label for terminal selected text color."
+  },
+  "themeEditorColorBlack": "Black",
+  "@themeEditorColorBlack": {
+    "description": "ANSI color name."
+  },
+  "themeEditorColorRed": "Red",
+  "@themeEditorColorRed": {
+    "description": "ANSI color name."
+  },
+  "themeEditorColorGreen": "Green",
+  "@themeEditorColorGreen": {
+    "description": "ANSI color name."
+  },
+  "themeEditorColorYellow": "Yellow",
+  "@themeEditorColorYellow": {
+    "description": "ANSI color name."
+  },
+  "themeEditorColorBlue": "Blue",
+  "@themeEditorColorBlue": {
+    "description": "ANSI color name."
+  },
+  "themeEditorColorMagenta": "Magenta",
+  "@themeEditorColorMagenta": {
+    "description": "ANSI color name."
+  },
+  "themeEditorColorCyan": "Cyan",
+  "@themeEditorColorCyan": {
+    "description": "ANSI color name."
+  },
+  "themeEditorColorWhite": "White",
+  "@themeEditorColorWhite": {
+    "description": "ANSI color name."
+  },
+  "themeEditorHue": "Hue",
+  "@themeEditorHue": {
+    "description": "Hue slider label inside the inline color picker."
+  },
+  "themeEditorBrightness": "Brightness",
+  "@themeEditorBrightness": {
+    "description": "Brightness slider label inside the inline color picker."
+  },
+  "themeEditorInvalidHex": "Fix invalid hex color values before saving.",
+  "@themeEditorInvalidHex": {
+    "description": "Inline validation error shown in the visual theme editor when any color input is invalid."
+  },
+  "themeEditorRevert": "Revert",
+  "@themeEditorRevert": {
+    "description": "Footer button restoring the theme editor colors back to when the dialog opened."
+  },
+  "themeEditorSaveApply": "Save & Apply",
+  "@themeEditorSaveApply": {
+    "description": "Primary footer button in the visual theme editor."
+  },
+  "themeEditorCopyName": "{name} Copy",
+  "@themeEditorCopyName": {
+    "description": "Default name when duplicating an existing theme in the visual theme editor.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
   }
 }

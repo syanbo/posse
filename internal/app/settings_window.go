@@ -369,6 +369,9 @@ func (a *app) showSettingsWindow() {
 		if owner.themePick.open && owner.themePick.host == themePickerHostSettings {
 			owner.cancelThemePicker()
 		}
+		if owner.themeEdit.open {
+			owner.closeThemeEditor()
+		}
 		if owner.win != nil {
 			owner.win.Invalidate()
 		}
@@ -486,9 +489,10 @@ func settingsSearchCatalog(m locales.Messages) []settingsSearchEntry {
 				en.SettingsThemePresets(), zh.SettingsThemePresets(), en.SettingsThemeSplitLabel(), zh.SettingsThemeSplitLabel(),
 				en.SettingsThemeQuickPreview(), zh.SettingsThemeQuickPreview(), en.KeysSwitchThemeLabel(), zh.KeysSwitchThemeLabel(),
 				en.SettingsThemeAlwaysDarkBadge(), zh.SettingsThemeAlwaysDarkBadge(),
-				en.SettingsThemeImport(), zh.SettingsThemeImport(), en.SettingsThemeAccentLabel(), zh.SettingsThemeAccentLabel(),
+				en.SettingsThemeImport(), zh.SettingsThemeImport(), en.SettingsThemeNew(), zh.SettingsThemeNew(), en.SettingsThemeAccentLabel(), zh.SettingsThemeAccentLabel(),
 				en.SettingsThemeMaterialLabel(), zh.SettingsThemeMaterialLabel(), en.SettingsThemeMaterialGlass(), zh.SettingsThemeMaterialGlass(),
-				en.SettingsThemeSyncClaudeLabel(), zh.SettingsThemeSyncClaudeLabel(), "vibrancy glass claude")},
+				en.SettingsThemeSyncClaudeLabel(), zh.SettingsThemeSyncClaudeLabel(), en.ThemeEditorColorsTitle(), zh.ThemeEditorColorsTitle(),
+				en.ThemeEditorSaveApply(), zh.ThemeEditorSaveApply(), "vibrancy glass claude custom editor create")},
 		{settingsRouteAppearance, "interface", m.SettingsInterfaceTitle(), m.SettingsInterfaceNote(),
 			kw(en.SettingsInterfaceTitle(), zh.SettingsInterfaceTitle(), en.SettingsFontSize(), zh.SettingsFontSize(), en.SettingsFontWeight(), zh.SettingsFontWeight(), en.SettingsIconSize(), zh.SettingsIconSize(), en.SettingsFontSmoothing(), zh.SettingsFontSmoothing())},
 		{settingsRouteAppearance, "layout", m.SettingsWindowLayoutTitle(), m.SettingsFilesPanel(),
@@ -672,6 +676,7 @@ func (a *app) settingsWindowView(c *ui.Context) {
 
 	owner.pluginSettingsDialogs(c)
 	owner.themePickerDialog(c, themePickerHostSettings)
+	owner.themeEditorDialog(c)
 	owner.roleModalDialog(c, roleModalHostSettings)
 	owner.settingsConfirmDialog(c)
 	owner.sysMenuView(c)

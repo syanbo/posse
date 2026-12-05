@@ -863,6 +863,7 @@ type TerminalPaletteInput struct {
 	NameZh     string
 	Desc       string
 	DescZh     string
+	Appearance string // 可选显式明暗（"light" / "dark"），空时按 Background 感知亮度自动判定
 	AlwaysDark bool
 	Builtin    bool
 	Background RGBA
@@ -884,6 +885,12 @@ func DeriveThemeFromTerminalColors(in TerminalPaletteInput) ResolvedTheme {
 	bg := RGBA{in.Background.R, in.Background.G, in.Background.B, 255}
 	fg := in.Foreground.Over(bg)
 	dark := IsDarkColor(bg)
+	switch strings.ToLower(strings.TrimSpace(in.Appearance)) {
+	case "dark":
+		dark = true
+	case "light":
+		dark = false
+	}
 
 	res := DefaultResolvedTheme(dark)
 	res.ID = in.ID

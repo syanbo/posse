@@ -31,7 +31,7 @@ func (a *app) build(c *ui.Context) {
 	prevOwnerShade := owner.shade.Swap(curShade)
 	if prevOwnerShade != curShade {
 		owner.syncWindowMaterial()
-		if prevOwnerShade != 0 && owner.state.ThemeSyncClaude && !owner.themePick.open {
+		if prevOwnerShade != 0 && owner.state.ThemeSyncClaude && !owner.themePreviewing() {
 			owner.syncClaudeThemeAsync(false)
 		}
 	}

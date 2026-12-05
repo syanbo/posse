@@ -254,6 +254,7 @@ type app struct {
 	navProjects []project         // 侧栏这一帧遍历的项目，复用底层数组
 	plugins     pluginHostState   // 本机插件目录、L0 主题、脚本与 plugin.subscribe 状态（只由 windowOwner 持有）
 	themePick   themePickerState  // 快捷颜色主题实时预览面板（⇧⌘T，只由 windowOwner 持有）
+	themeEdit   themeEditorState  // 可视化自定义主题编辑器弹框（只由 windowOwner 持有）
 	screenSaver screenSaverState  // 本机全屏隐私屏保运行时状态（只由 windowOwner 持有）
 
 	selected       string                // 侧栏选中的工作区 ID

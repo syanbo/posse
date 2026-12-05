@@ -591,6 +591,9 @@ func (a *app) startScreenSaver() {
 	if owner.themePick.open {
 		owner.cancelThemePicker()
 	}
+	if owner.themeEdit.open {
+		owner.closeThemeEditor()
+	}
 	if owner.screenSaver.active {
 		if owner.screenSaver.passthrough {
 			owner.screenSaver.localUnlocking = true

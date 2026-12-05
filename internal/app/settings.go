@@ -425,6 +425,9 @@ func (a *app) themeSettings(c *ui.Context) {
 
 	rightAction := func() {
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			if pressable(compactIconButton(c.Key("new-theme-btn"), iconPlus, m.SettingsThemeNew())).Clicked() {
+				owner.openNewThemeEditor(m, t.Dark)
+			}
 			if pressable(compactButton(c.Key("import-theme-btn"), m.SettingsThemeImport())).Clicked() {
 				title := m.SettingsThemeImportTitle()
 				go func() {
@@ -542,6 +545,53 @@ func (a *app) pluginThemeSwatches(c *ui.Context) {
 							if btn.Clicked() && !selected {
 								owner.selectThemeFamily(f, true)
 							}
+							famCopy := f
+							contextMenu(c, btn, func(pm *popMenu) {
+								var singleOpt *pluginThemeOption
+								if famCopy.Light != nil && famCopy.Dark == nil {
+									singleOpt = famCopy.Light
+								} else if famCopy.Dark != nil && famCopy.Light == nil {
+									singleOpt = famCopy.Dark
+								}
+								editable := !famCopy.Builtin && singleOpt != nil && owner.isSingleThemeCustomPlugin(famCopy.PluginID)
+								if editable {
+									if pm.Item(m.SettingsThemeEditMenu()).Icon(iconScratch).Chosen() {
+										owner.openEditThemeEditor(*singleOpt)
+									}
+								}
+								if pm.Item(m.SettingsThemeDuplicateMenu()).Icon(iconCopy).Chosen() {
+									var seed plugin.ResolvedTheme
+									seedDark := t.Dark || famCopy.AlwaysDark
+									switch {
+									case seedDark && famCopy.Dark != nil:
+										seed = famCopy.Dark.Resolved
+									case !seedDark && famCopy.Light != nil:
+										seed = famCopy.Light.Resolved
+									case famCopy.Dark != nil:
+										seed = famCopy.Dark.Resolved
+										seedDark = true
+									case famCopy.Light != nil:
+										seed = famCopy.Light.Resolved
+										seedDark = false
+									default:
+										seed = plugin.DefaultResolvedTheme(seedDark)
+									}
+									owner.openDuplicateThemeEditor(m, name, seedDark, seed)
+								}
+								if editable {
+									pm.Separator()
+									if pm.Item(m.SettingsThemeDeleteMenu()).Icon(iconTrash).Danger().Chosen() {
+										pid := famCopy.PluginID
+										delName := name
+										owner.settingsConfirm(
+											m.SettingsThemeDeleteTitle(delName),
+											m.SettingsThemeDeleteBody(),
+											m.CommonDelete(),
+											func() { owner.deleteCustomTheme(pid) },
+										)
+									}
+								}
+							})
 						}
 						for pad := end - start; pad < cols; pad++ {
 							ui.Box(c).Grow(1).Shrink(1).Basis(0).MinWidth(0)
@@ -561,26 +611,33 @@ func (a *app) pluginThemeSwatches(c *ui.Context) {
 					defDots[i] = pluginColor(dc)
 				}
 				type swatchItem struct {
-					id     string
-					rawID  string
-					name   string
-					bg     ui.Color
-					fg     ui.Color
-					accent ui.Color
-					dots   []ui.Color
+					id       string
+					rawID    string
+					pluginID string
+					name     string
+					builtin  bool
+					opt      *pluginThemeOption
+					resolved plugin.ResolvedTheme
+					bg       ui.Color
+					fg       ui.Color
+					accent   ui.Color
+					dots     []ui.Color
 				}
 				items := []swatchItem{{
-					id: "", name: m.SettingsThemeBuiltin(),
+					id: "", name: m.SettingsThemeBuiltin(), builtin: true, resolved: defTheme,
 					bg: pluginColor(defTheme.UI.Background), fg: pluginColor(defTheme.UI.Text),
 					accent: pluginColor(defTheme.UI.Accent), dots: defDots,
 				}}
-				for _, o := range opts {
+				for i := range opts {
+					o := opts[i]
+					optCopy := o
 					dots := make([]ui.Color, 0, len(o.Resolved.Palette.Data))
 					for _, dc := range o.Resolved.Palette.Data {
 						dots = append(dots, pluginColor(dc))
 					}
 					items = append(items, swatchItem{
-						id: o.ID, rawID: o.RawID, name: themeOptionName(zh, o),
+						id: o.ID, rawID: o.RawID, pluginID: o.PluginID, name: themeOptionName(zh, o),
+						builtin: o.Builtin, opt: &optCopy, resolved: o.Resolved,
 						bg: pluginColor(o.Resolved.UI.Background), fg: pluginColor(o.Resolved.UI.Text),
 						accent: pluginColor(o.Resolved.UI.Accent), dots: dots,
 					})
@@ -611,6 +668,31 @@ func (a *app) pluginThemeSwatches(c *ui.Context) {
 								if btn.Clicked() && !selected {
 									onSelect(item.id)
 								}
+								itCopy := item
+								contextMenu(c, btn, func(pm *popMenu) {
+									editable := !itCopy.builtin && itCopy.opt != nil && owner.isSingleThemeCustomPlugin(itCopy.pluginID)
+									if editable {
+										if pm.Item(m.SettingsThemeEditMenu()).Icon(iconScratch).Chosen() {
+											owner.openEditThemeEditor(*itCopy.opt)
+										}
+									}
+									if pm.Item(m.SettingsThemeDuplicateMenu()).Icon(iconCopy).Chosen() {
+										owner.openDuplicateThemeEditor(m, itCopy.name, darkStrip, itCopy.resolved)
+									}
+									if editable {
+										pm.Separator()
+										if pm.Item(m.SettingsThemeDeleteMenu()).Icon(iconTrash).Danger().Chosen() {
+											pid := itCopy.pluginID
+											delName := itCopy.name
+											owner.settingsConfirm(
+												m.SettingsThemeDeleteTitle(delName),
+												m.SettingsThemeDeleteBody(),
+												m.CommonDelete(),
+												func() { owner.deleteCustomTheme(pid) },
+											)
+										}
+									}
+								})
 							}
 							for pad := end - start; pad < cols; pad++ {
 								ui.Box(c).Grow(1).Shrink(1).Basis(0).MinWidth(0)
