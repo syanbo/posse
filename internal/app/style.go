@@ -161,6 +161,7 @@ func settingsHeroBadgeSize() float32     { return sz(30) }
 func settingsSchemeThumbHeight() float32 { return sz(74) }
 func settingsSwatchHeight() float32      { return sz(58) }
 func settingsRowMinHeight() float32      { return sz(42) }
+func settingsPresetHeadHeight() float32  { return sz(18) }
 func settingsContentMaxWidth() float32   { return 660 }
 
 // settingsGroupCard 是设置窗口 Grouped Form 的圆角分组容器，用 hairline 细线与底色分层。
@@ -184,15 +185,21 @@ func settingsSelectRing(c *ui.Context, e ui.Element, selected bool) ui.Element {
 		stroke, width = t.Accent, 2
 	}
 	return e.DrawOver(func(painter *ui.Painter, r ui.Rect) {
-		inset := width / 2
-		painter.Stroke(ui.Rect{X: r.X + inset, Y: r.Y + inset, W: r.W - width, H: r.H - width}, stroke, rControl-inset, width)
+		// MyGo 的 Painter.Stroke 按 border-box 从外缘向内描边，直接传 r 避免外侧露出 1pt 底色白边。
+		painter.Stroke(r, stroke, rControl, width)
 	})
 }
 
 // paintSchemeThumb 绘制外观设置中「跟随系统 / 浅色 / 深色」的迷你窗口缩略图，
 // 使用当前生效的浅/深色主题底色，让用户直观看到切换后的窗口外观。
-func paintSchemeThumb(p *ui.Painter, r ui.Rect, mode string, accent ui.Color) {
+func paintSchemeThumb(p *ui.Painter, r ui.Rect, mode string, accent ui.Color, selected bool) {
 	s := currentThemeSet()
+	// 选中态外圈有 2pt 不透明强调描边，内容裁剪内缩 0.5pt 消除高分屏浅色底在深色背景下的外缘抗锯齿白边。
+	clipR, clipRad := r, float32(rControl)
+	if selected {
+		clipR = ui.Rect{X: r.X + 0.5, Y: r.Y + 0.5, W: r.W - 1, H: r.H - 1}
+		clipRad = rControl - 0.5
+	}
 	drawHalf := func(clip ui.Rect, dark bool) {
 		p.Clip(clip, 0, func() {
 			bg := s.palLight.canvas
@@ -212,7 +219,7 @@ func paintSchemeThumb(p *ui.Painter, r ui.Rect, mode string, accent ui.Color) {
 			if accent.A > 0 {
 				acc = accent
 			}
-			p.Fill(r, bg, rControl)
+			p.Fill(clipR, bg, clipRad)
 			sideW := r.W * 0.31
 			p.Fill(ui.Rect{X: r.X, Y: r.Y, W: sideW, H: r.H}, side, 0)
 			p.Fill(ui.Rect{X: r.X + sideW, Y: r.Y, W: hairline, H: r.H}, line, 0)
@@ -236,15 +243,16 @@ func paintSchemeThumb(p *ui.Painter, r ui.Rect, mode string, accent ui.Color) {
 			p.Fill(ui.Rect{X: bx + 6, Y: r.Y + 10 + r.H*0.42 + 12, W: bw * 0.54, H: 3.5}, bar, 1.75)
 		})
 	}
-	p.Clip(r, rControl, func() {
+	p.Clip(clipR, clipRad, func() {
 		switch mode {
 		case "light":
-			drawHalf(r, false)
+			drawHalf(clipR, false)
 		case "dark":
-			drawHalf(r, true)
+			drawHalf(clipR, true)
 		default:
-			drawHalf(ui.Rect{X: r.X, Y: r.Y, W: r.W / 2, H: r.H}, false)
-			drawHalf(ui.Rect{X: r.X + r.W/2, Y: r.Y, W: r.W - r.W/2, H: r.H}, true)
+			splitX := r.X + r.W/2
+			drawHalf(ui.Rect{X: clipR.X, Y: clipR.Y, W: splitX - clipR.X, H: clipR.H}, false)
+			drawHalf(ui.Rect{X: splitX, Y: clipR.Y, W: clipR.X + clipR.W - splitX, H: clipR.H}, true)
 		}
 	})
 }
@@ -283,7 +291,7 @@ func paintAccentDot(p *ui.Painter, r ui.Rect, fill, ring ui.Color, selected bool
 // paintThemePickerDot 在快捷主题预览面板的行首绘制紧凑迷你色板（底色 + 3 颗主色点）。
 func paintThemePickerDot(p *ui.Painter, r ui.Rect, bg, accent, c1, c2, border ui.Color) {
 	p.Fill(r, bg, rRow)
-	p.Stroke(ui.Rect{X: r.X + hairline/2, Y: r.Y + hairline/2, W: r.W - hairline, H: r.H - hairline}, border, rRow-hairline/2, hairline)
+	p.Stroke(r, border, rRow, hairline)
 	dots := [3]ui.Color{accent, c1, c2}
 	dotD := float32(7)
 	gap := float32(3)
@@ -296,8 +304,13 @@ func paintThemePickerDot(p *ui.Painter, r ui.Rect, bg, accent, c1, c2, border ui
 }
 
 // paintThemeSwatch 绘制外观设置中的主题色板卡（Aa + ~/ 强调胶囊 + 六色数据点）。
-func paintThemeSwatch(p *ui.Painter, r ui.Rect, bg, fg, accent ui.Color, dots []ui.Color) {
-	p.Fill(r, bg, rControl)
+func paintThemeSwatch(p *ui.Painter, r ui.Rect, bg, fg, accent ui.Color, dots []ui.Color, selected bool) {
+	fillR, fillRad := r, float32(rControl)
+	if selected {
+		fillR = ui.Rect{X: r.X + 0.5, Y: r.Y + 0.5, W: r.W - 1, H: r.H - 1}
+		fillRad = rControl - 0.5
+	}
+	p.Fill(fillR, bg, fillRad)
 	f := ui.Font{Size: fsBody, Weight: fwBold}
 	g := ui.Shape("Aa", f)
 	m := f.Metrics()
@@ -1512,6 +1525,26 @@ func compactButton(c *ui.Context, label string) ui.Element {
 	b.Background(b.AnimateColor("bg", bg, hover))
 	b.Children(func() {
 		ui.Text(c, label).FontSize(fsSmall).FontWeight(fwMedium).Margin(0, 0, 2*cjkLift, 0).SingleLine()
+	})
+	return b
+}
+
+// compactTintButton 是轻量强调的紧凑按钮（与 compactButton 同高同圆角，tint 淡底配强调色字）。
+func compactTintButton(c *ui.Context, label string) ui.Element {
+	t := c.Theme()
+	p := colors(t)
+	b := ui.ButtonBase(c).Height(sz(24)).Padding(0, 8).Radius(rRow).Label(label).Shrink(0)
+	bg := p.tint
+	if b.Hovered() {
+		if t.Dark {
+			bg = t.Accent.Alpha(0.28)
+		} else {
+			bg = t.Accent.Alpha(0.18)
+		}
+	}
+	b.Background(b.AnimateColor("bg", bg, hover))
+	b.Children(func() {
+		ui.Text(c, label).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent).Margin(0, 0, 2*cjkLift, 0).SingleLine()
 	})
 	return b
 }

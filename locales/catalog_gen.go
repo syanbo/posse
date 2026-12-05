@@ -39977,14 +39977,14 @@ func (msgs Messages) SettingsThemeAlwaysDarkBadge() string {
 	return Catalog.Format(msgs.locale, "settingsThemeAlwaysDarkBadge", nil)
 }
 
-// SettingsThemeAlwaysDarkNote says "This theme is always dark and keeps its dark palette even when Light appearance is selected."
+// SettingsThemeAlwaysDarkNote says "Always-dark theme stays dark in Light mode."
 // in the language the app shows.
 //
 // Inline note in Settings › Appearance when an always-dark theme is
 // active.
 func SettingsThemeAlwaysDarkNote() string { return In(i18n.Locale()).SettingsThemeAlwaysDarkNote() }
 
-// SettingsThemeAlwaysDarkNote says "This theme is always dark and keeps its dark palette even when Light appearance is selected."
+// SettingsThemeAlwaysDarkNote says "Always-dark theme stays dark in Light mode."
 // in the language of msgs.
 //
 // Inline note in Settings › Appearance when an always-dark theme is

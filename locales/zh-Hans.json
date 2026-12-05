@@ -2709,7 +2709,7 @@
   "menuTheme": "主题",
   "menuSwitchTheme": "颜色主题…",
   "settingsThemeAlwaysDarkBadge": "始终深色",
-  "settingsThemeAlwaysDarkNote": "该主题始终为深色，即使外观选了浅色也会保持深色配色。",
+  "settingsThemeAlwaysDarkNote": "始终深色主题，浅色外观下仍保持深色",
   "settingsThemeSplitLabel": "分别指定浅色与深色主题",
   "settingsThemeSplitNote": "为浅色和深色外观各自选用不同主题，不再按主题家族成对联动。",
   "settingsThemeQuickPreview": "快捷预览",

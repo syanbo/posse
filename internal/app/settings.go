@@ -411,7 +411,7 @@ func (a *app) themeSettings(c *ui.Context) {
 	if !ph.loaded {
 		owner.loadPluginsAndThemes()
 	}
-	t, p, m := c.Theme(), colors(c.Theme()), L(c)
+	t, m := c.Theme(), L(c)
 	sel := max(slices.Index(themeSources, owner.state.Theme), 0)
 	modes := []struct {
 		id    string
@@ -424,15 +424,8 @@ func (a *app) themeSettings(c *ui.Context) {
 	_, alwaysDark := owner.activeThemeAlwaysDark()
 
 	rightAction := func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			imp := ui.ButtonBase(c.Key("import-theme-btn")).Padding(2, 8).Radius(rSmall).Label(m.SettingsThemeImport())
-			if imp.Hovered() {
-				imp.Background(p.wash)
-			}
-			imp.Children(func() {
-				ui.Text(c, m.SettingsThemeImport()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted).SingleLine()
-			})
-			if imp.Clicked() {
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			if pressable(compactButton(c.Key("import-theme-btn"), m.SettingsThemeImport())).Clicked() {
 				title := m.SettingsThemeImportTitle()
 				go func() {
 					paths, err := openDialog(mygo.OpenDialogOptions{
@@ -445,25 +438,11 @@ func (a *app) themeSettings(c *ui.Context) {
 					owner.importThemeFromPath(paths[0])
 				}()
 			}
-			btn := ui.ButtonBase(c.Key("open-theme-picker")).Padding(2, 8).Radius(rSmall).
-				Label(m.SettingsThemeQuickPreview()).Tooltip(owner.withKey(m.SettingsThemeQuickPreview(), "switchTheme"))
-			if btn.Hovered() {
-				btn.Background(p.wash)
-			}
-			btn.Children(func() {
-				ui.Text(c, m.SettingsThemeQuickPreview()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent).SingleLine()
-			})
-			if btn.Clicked() {
+			if pressable(compactTintButton(c.Key("open-theme-picker"), m.SettingsThemeQuickPreview())).
+				Tooltip(owner.withKey(m.SettingsThemeQuickPreview(), "switchTheme")).Clicked() {
 				owner.openThemePicker(themePickerHostSettings)
 			}
-			link := ui.ButtonBase(c.Key("go-plug-themes")).Padding(2, 8).Radius(rSmall).Label(m.SettingsThemeManagePlugins())
-			if link.Hovered() {
-				link.Background(p.wash)
-			}
-			link.Children(func() {
-				ui.Text(c, m.SettingsThemeManagePlugins()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted).SingleLine()
-			})
-			if link.Clicked() {
+			if pressable(compactButton(c.Key("go-plug-themes"), m.SettingsThemeManagePlugins())).Clicked() {
 				owner.navigateSettings(settingsRoutePlugins)
 			}
 		})
@@ -476,12 +455,16 @@ func (a *app) themeSettings(c *ui.Context) {
 				selected := i == sel
 				opt := ui.Column(c.Key("scheme:" + md.id)).Grow(1).Shrink(1).Basis(0).MinWidth(0).Gap(6).
 					AlignItems(ui.Center).Role(ui.RoleRadio).Checked(selected).Label(md.label)
+				if alwaysDark && md.id == "light" {
+					opt.Opacity(0.55).Tooltip(m.SettingsThemeAlwaysDarkNote())
+				}
 				opt.Children(func() {
 					thumb := ui.Box(c).WidthPercent(100).Height(settingsSchemeThumbHeight()).Radius(rControl)
 					settingsSelectRing(c, thumb, selected)
 					modeName := md.id
+					thumbSel := selected
 					thumb.Draw(func(painter *ui.Painter, r ui.Rect) {
-						paintSchemeThumb(painter, r, modeName, ui.Color{})
+						paintSchemeThumb(painter, r, modeName, ui.Color{}, thumbSel)
 					})
 					lbl := ui.Text(c, md.label).FontSize(fsSmall)
 					if selected {
@@ -495,12 +478,6 @@ func (a *app) themeSettings(c *ui.Context) {
 				}
 			}
 		})
-		if alwaysDark && owner.state.Theme != "dark" {
-			ui.Row(c.Key("always-dark-note")).Margin(0, cardPad, 12, cardPad).Padding(8, 12).Radius(rControl).
-				Background(p.fill).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, m.SettingsThemeAlwaysDarkNote()).FontSize(fsSmall).TextColor(t.TextMuted)
-			})
-		}
 		a.pluginThemeSwatches(c)
 	})
 }
@@ -517,10 +494,21 @@ func (a *app) pluginThemeSwatches(c *ui.Context) {
 	zh := isChineseLocale(c)
 
 	const cols = 4
+	_, alwaysDark := owner.activeThemeAlwaysDark()
 	if !owner.state.ThemeSplit {
 		settingsDivider(c)
 		ui.Column(c.Key("preset-families")).Padding(12, cardPad).Gap(8).Children(func() {
-			ui.Text(c, m.SettingsThemePresets()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
+			// 始终深色提示内联固定在「配色预设」同一标题行右侧（恒定单行高），切主题时零垂直位移、不抖动。
+			ui.Row(c.Key("preset-head")).Height(settingsPresetHeadHeight()).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, m.SettingsThemePresets()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted).Shrink(0)
+				ui.Spacer(c)
+				if alwaysDark && owner.state.Theme != "dark" {
+					ui.Row(c.Key("always-dark-note")).Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0).Tooltip(m.SettingsThemeAlwaysDarkNote()).Children(func() {
+						ui.Icon(c, iconInfo).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+						ui.Text(c, m.SettingsThemeAlwaysDarkNote()).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(1)
+					})
+				}
+			})
 			ui.Column(c).Gap(12).Children(func() {
 				for start := 0; start < len(ph.families); start += cols {
 					end := min(start+cols, len(ph.families))
@@ -535,8 +523,9 @@ func (a *app) pluginThemeSwatches(c *ui.Context) {
 							btn.Children(func() {
 								sw := ui.Box(c).WidthPercent(100).Height(settingsSwatchHeight()).Radius(rControl)
 								settingsSelectRing(c, sw, selected)
+								swSel := selected
 								sw.Draw(func(painter *ui.Painter, r ui.Rect) {
-									paintThemeSwatch(painter, r, bg, fg, accent, dots)
+									paintThemeSwatch(painter, r, bg, fg, accent, dots, swSel)
 								})
 								lbl := ui.Text(c, name).FontSize(fsSmall).SingleLine()
 								if selected {
@@ -608,8 +597,9 @@ func (a *app) pluginThemeSwatches(c *ui.Context) {
 								btn.Children(func() {
 									sw := ui.Box(c).WidthPercent(100).Height(settingsSwatchHeight()).Radius(rControl)
 									settingsSelectRing(c, sw, selected)
+									swSel := selected
 									sw.Draw(func(painter *ui.Painter, r ui.Rect) {
-										paintThemeSwatch(painter, r, item.bg, item.fg, item.accent, item.dots)
+										paintThemeSwatch(painter, r, item.bg, item.fg, item.accent, item.dots, swSel)
 									})
 									lbl := ui.Text(c, item.name).FontSize(fsSmall).SingleLine()
 									if selected {

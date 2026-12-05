@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"image/png"
 	"os"
 	"path/filepath"
 	"testing"
@@ -78,6 +79,37 @@ func TestPhase3SettingsUIAndPaneLayout(t *testing.T) {
 	tt := newTester(a.settingsWindowView, settingsWindowWidth, 1400)
 	tt.SetVibrancy(true)
 	tt.Frame()
+
+	// 验证点击 AlwaysDark 主题（Abyssal Trench）与普通双模主题（Merino）之间切换时，
+	// 4×2 预设网格的垂直位置完全不变（零抖动），且内联提示正常出现。
+	tt.Frame()
+	beforeRect, ok := tt.Find("Abyssal Trench")
+	if !ok {
+		t.Fatalf("expected Abyssal Trench swatch visible")
+	}
+	if err := tt.Click("Abyssal Trench"); err != nil {
+		t.Fatalf("click Abyssal Trench: %v", err)
+	}
+	tt.Frame()
+	afterRect, ok := tt.Find("Abyssal Trench")
+	if !ok {
+		t.Fatalf("expected Abyssal Trench swatch visible after click")
+	}
+	if beforeRect.Y != afterRect.Y {
+		t.Fatalf("selecting AlwaysDark theme shifted swatch grid vertically: before Y=%g, after Y=%g", beforeRect.Y, afterRect.Y)
+	}
+	if !tt.HasText("始终深色主题，浅色外观下仍保持深色") {
+		t.Fatalf("expected inline AlwaysDark hint in preset header row")
+	}
+	// 切回双模主题（Merino）后网格垂直位置仍不变，且浅色外观恢复生效。
+	if err := tt.Click("Merino"); err != nil {
+		t.Fatalf("click Merino: %v", err)
+	}
+	tt.Frame()
+	backRect, ok := tt.Find("Abyssal Trench")
+	if !ok || backRect.Y != beforeRect.Y {
+		t.Fatalf("switching back from AlwaysDark shifted swatch grid: before Y=%g, back Y=%g", beforeRect.Y, backRect.Y)
+	}
 
 	// 切换窗口材质 -> 液态玻璃
 	if err := tt.Click("液态玻璃"); err != nil {
@@ -182,4 +214,48 @@ func waitClaudeTheme(t *testing.T, path, want string) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for claude settings theme=%q, got %q", want, readClaudeThemeField(t, path))
+}
+
+// TestPreviewThemeAppearance 离屏渲染外观设置页（Merino 深色 + 跟随系统、Abyssal Trench 始终深色），
+// 仅在设置 POSSE_PREVIEW_DIR 时输出 PNG 供视觉自检。
+func TestPreviewThemeAppearance(t *testing.T) {
+	dir := os.Getenv("POSSE_PREVIEW_DIR")
+	if dir == "" {
+		return
+	}
+	t.Cleanup(func() { applyPluginThemeSet(nil, nil) })
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	save := func(name string, tt *ui.Tester) {
+		t.Helper()
+		f, err := os.Create(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, tt.Image()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	a := previewApp(t)
+	a.home = ""
+	a.state.Theme = ""
+	a.state.ThemeLight = "merino-light"
+	a.state.ThemeDark = "merino-dark"
+	a.loadPluginsAndThemes()
+	a.openSettingsRoute(settingsRouteAppearance)
+
+	tt := newTester(a.settingsWindowView, settingsWindowWidth, settingsWindowHeight)
+	tt.SetScale(2)
+	tt.SetDark(true)
+	tt.Frame()
+	save("appearance-merino-dark.png", tt)
+
+	if err := tt.Click("Abyssal Trench"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	save("appearance-abyssal-always-dark.png", tt)
 }
