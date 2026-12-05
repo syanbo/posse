@@ -64,6 +64,7 @@ func (a *app) ctlServer() *rpc.Server {
 	s := rpc.NewServer()
 	s.Handle("app.focus", a.ctlFocus)
 	s.Handle("app.open", a.ctlOpen)
+	s.Handle("theme.reload", a.ctlThemeReload)
 	s.Handle("web.list", a.webList)
 	s.Handle("web.open", a.webOpen)
 	s.Handle("web.nav", a.webNav)
@@ -83,6 +84,14 @@ func (a *app) ctlFocus(ctx context.Context, _ json.RawMessage) (any, error) {
 		}
 		a.win.Show()
 		a.win.Focus()
+	})
+}
+
+// ctlThemeReload 在 CLI 修改 ui.json 主题配置或导入主题后，把磁盘上的主题 5 字段热同步到运行中的窗口，
+// 避免桌面端后续 saveState 覆盖 CLI 的修改。
+func (a *app) ctlThemeReload(ctx context.Context, _ json.RawMessage) (any, error) {
+	return nil, a.onMain(ctx, func() {
+		a.windowOwner().reloadThemeFromDisk()
 	})
 }
 

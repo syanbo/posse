@@ -2728,5 +2728,18 @@
   "themeDescCoastalLinen": "暖纸亚麻与玄武岩海青",
   "themeDescForest": "竹纸松墨与森林绿",
   "themeDescAbyssalTrench": "深海藏蓝与青磷微光",
-  "themeDescCathodeAmber": "复古暖琥珀荧光终端"
+  "themeDescCathodeAmber": "复古暖琥珀荧光终端",
+  "settingsThemeImport": "导入…",
+  "settingsThemeImportTitle": "选择主题文件",
+  "settingsThemeImportGhostty": "从 Ghostty 导入（{name}）",
+  "settingsThemeImportSuccess": "已导入主题 {name}",
+  "settingsThemeAccentLabel": "强调色",
+  "settingsThemeAccentNote": "覆盖当前主题的强调色，同步用于主按钮、聚焦框与终端光标。",
+  "settingsThemeAccentAuto": "跟随主题",
+  "settingsThemeAccentTerracotta": "陶土橙",
+  "settingsThemeAccentBlue": "钴蓝",
+  "settingsThemeAccentGreen": "森林绿",
+  "settingsThemeAccentPurple": "电紫",
+  "settingsThemeAccentAmber": "琥珀金",
+  "settingsThemeAccentRose": "玫瑰红"
 }

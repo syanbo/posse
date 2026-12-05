@@ -40266,3 +40266,195 @@ func ThemeDescCathodeAmber() string { return In(i18n.Locale()).ThemeDescCathodeA
 func (msgs Messages) ThemeDescCathodeAmber() string {
 	return Catalog.Format(msgs.locale, "themeDescCathodeAmber", nil)
 }
+
+// SettingsThemeImport says "Import…"
+// in the language the app shows.
+//
+// Inline button in Settings › Appearance to import a Ghostty, iTerm2, VS
+// Code, or Posse theme file.
+func SettingsThemeImport() string { return In(i18n.Locale()).SettingsThemeImport() }
+
+// SettingsThemeImport says "Import…"
+// in the language of msgs.
+//
+// Inline button in Settings › Appearance to import a Ghostty, iTerm2, VS
+// Code, or Posse theme file.
+func (msgs Messages) SettingsThemeImport() string {
+	return Catalog.Format(msgs.locale, "settingsThemeImport", nil)
+}
+
+// SettingsThemeImportTitle says "Choose a theme file"
+// in the language the app shows.
+//
+// File picker title when importing a color theme.
+func SettingsThemeImportTitle() string { return In(i18n.Locale()).SettingsThemeImportTitle() }
+
+// SettingsThemeImportTitle says "Choose a theme file"
+// in the language of msgs.
+//
+// File picker title when importing a color theme.
+func (msgs Messages) SettingsThemeImportTitle() string {
+	return Catalog.Format(msgs.locale, "settingsThemeImportTitle", nil)
+}
+
+// SettingsThemeImportGhostty says "Import from Ghostty ({name})"
+// in the language the app shows.
+//
+// Action button to import the detected local Ghostty color theme.
+func SettingsThemeImportGhostty(name string) string {
+	return In(i18n.Locale()).SettingsThemeImportGhostty(name)
+}
+
+// SettingsThemeImportGhostty says "Import from Ghostty ({name})"
+// in the language of msgs.
+//
+// Action button to import the detected local Ghostty color theme.
+func (msgs Messages) SettingsThemeImportGhostty(name string) string {
+	return Catalog.Format(msgs.locale, "settingsThemeImportGhostty", map[string]any{"name": name})
+}
+
+// SettingsThemeImportSuccess says "Imported theme {name}"
+// in the language the app shows.
+//
+// Inline confirmation message shown after importing a color theme.
+func SettingsThemeImportSuccess(name string) string {
+	return In(i18n.Locale()).SettingsThemeImportSuccess(name)
+}
+
+// SettingsThemeImportSuccess says "Imported theme {name}"
+// in the language of msgs.
+//
+// Inline confirmation message shown after importing a color theme.
+func (msgs Messages) SettingsThemeImportSuccess(name string) string {
+	return Catalog.Format(msgs.locale, "settingsThemeImportSuccess", map[string]any{"name": name})
+}
+
+// SettingsThemeAccentLabel says "Accent color"
+// in the language the app shows.
+//
+// Row label in Settings › Appearance for overriding the active theme's
+// accent color.
+func SettingsThemeAccentLabel() string { return In(i18n.Locale()).SettingsThemeAccentLabel() }
+
+// SettingsThemeAccentLabel says "Accent color"
+// in the language of msgs.
+//
+// Row label in Settings › Appearance for overriding the active theme's
+// accent color.
+func (msgs Messages) SettingsThemeAccentLabel() string {
+	return Catalog.Format(msgs.locale, "settingsThemeAccentLabel", nil)
+}
+
+// SettingsThemeAccentNote says "Override the active theme accent for primary buttons, focus rings, and terminal cursor."
+// in the language the app shows.
+//
+// Helper text under the accent color override row.
+func SettingsThemeAccentNote() string { return In(i18n.Locale()).SettingsThemeAccentNote() }
+
+// SettingsThemeAccentNote says "Override the active theme accent for primary buttons, focus rings, and terminal cursor."
+// in the language of msgs.
+//
+// Helper text under the accent color override row.
+func (msgs Messages) SettingsThemeAccentNote() string {
+	return Catalog.Format(msgs.locale, "settingsThemeAccentNote", nil)
+}
+
+// SettingsThemeAccentAuto says "Theme"
+// in the language the app shows.
+//
+// Chip label resetting the accent color override back to the active theme
+// default.
+func SettingsThemeAccentAuto() string { return In(i18n.Locale()).SettingsThemeAccentAuto() }
+
+// SettingsThemeAccentAuto says "Theme"
+// in the language of msgs.
+//
+// Chip label resetting the accent color override back to the active theme
+// default.
+func (msgs Messages) SettingsThemeAccentAuto() string {
+	return Catalog.Format(msgs.locale, "settingsThemeAccentAuto", nil)
+}
+
+// SettingsThemeAccentTerracotta says "Terracotta"
+// in the language the app shows.
+//
+// Preset accent color swatch label.
+func SettingsThemeAccentTerracotta() string { return In(i18n.Locale()).SettingsThemeAccentTerracotta() }
+
+// SettingsThemeAccentTerracotta says "Terracotta"
+// in the language of msgs.
+//
+// Preset accent color swatch label.
+func (msgs Messages) SettingsThemeAccentTerracotta() string {
+	return Catalog.Format(msgs.locale, "settingsThemeAccentTerracotta", nil)
+}
+
+// SettingsThemeAccentBlue says "Cobalt"
+// in the language the app shows.
+//
+// Preset accent color swatch label.
+func SettingsThemeAccentBlue() string { return In(i18n.Locale()).SettingsThemeAccentBlue() }
+
+// SettingsThemeAccentBlue says "Cobalt"
+// in the language of msgs.
+//
+// Preset accent color swatch label.
+func (msgs Messages) SettingsThemeAccentBlue() string {
+	return Catalog.Format(msgs.locale, "settingsThemeAccentBlue", nil)
+}
+
+// SettingsThemeAccentGreen says "Forest"
+// in the language the app shows.
+//
+// Preset accent color swatch label.
+func SettingsThemeAccentGreen() string { return In(i18n.Locale()).SettingsThemeAccentGreen() }
+
+// SettingsThemeAccentGreen says "Forest"
+// in the language of msgs.
+//
+// Preset accent color swatch label.
+func (msgs Messages) SettingsThemeAccentGreen() string {
+	return Catalog.Format(msgs.locale, "settingsThemeAccentGreen", nil)
+}
+
+// SettingsThemeAccentPurple says "Violet"
+// in the language the app shows.
+//
+// Preset accent color swatch label.
+func SettingsThemeAccentPurple() string { return In(i18n.Locale()).SettingsThemeAccentPurple() }
+
+// SettingsThemeAccentPurple says "Violet"
+// in the language of msgs.
+//
+// Preset accent color swatch label.
+func (msgs Messages) SettingsThemeAccentPurple() string {
+	return Catalog.Format(msgs.locale, "settingsThemeAccentPurple", nil)
+}
+
+// SettingsThemeAccentAmber says "Amber"
+// in the language the app shows.
+//
+// Preset accent color swatch label.
+func SettingsThemeAccentAmber() string { return In(i18n.Locale()).SettingsThemeAccentAmber() }
+
+// SettingsThemeAccentAmber says "Amber"
+// in the language of msgs.
+//
+// Preset accent color swatch label.
+func (msgs Messages) SettingsThemeAccentAmber() string {
+	return Catalog.Format(msgs.locale, "settingsThemeAccentAmber", nil)
+}
+
+// SettingsThemeAccentRose says "Rose"
+// in the language the app shows.
+//
+// Preset accent color swatch label.
+func SettingsThemeAccentRose() string { return In(i18n.Locale()).SettingsThemeAccentRose() }
+
+// SettingsThemeAccentRose says "Rose"
+// in the language of msgs.
+//
+// Preset accent color swatch label.
+func (msgs Messages) SettingsThemeAccentRose() string {
+	return Catalog.Format(msgs.locale, "settingsThemeAccentRose", nil)
+}

@@ -14234,5 +14234,57 @@
   "themeDescCathodeAmber": "Warm phosphor amber terminal",
   "@themeDescCathodeAmber": {
     "description": "Short description for the built-in Cathode Amber color theme."
+  },
+  "settingsThemeImport": "Import…",
+  "@settingsThemeImport": {
+    "description": "Inline button in Settings › Appearance to import a Ghostty, iTerm2, VS Code, or Posse theme file."
+  },
+  "settingsThemeImportTitle": "Choose a theme file",
+  "@settingsThemeImportTitle": {
+    "description": "File picker title when importing a color theme."
+  },
+  "settingsThemeImportGhostty": "Import from Ghostty ({name})",
+  "@settingsThemeImportGhostty": {
+    "description": "Action button to import the detected local Ghostty color theme."
+  },
+  "settingsThemeImportSuccess": "Imported theme {name}",
+  "@settingsThemeImportSuccess": {
+    "description": "Inline confirmation message shown after importing a color theme."
+  },
+  "settingsThemeAccentLabel": "Accent color",
+  "@settingsThemeAccentLabel": {
+    "description": "Row label in Settings › Appearance for overriding the active theme's accent color."
+  },
+  "settingsThemeAccentNote": "Override the active theme accent for primary buttons, focus rings, and terminal cursor.",
+  "@settingsThemeAccentNote": {
+    "description": "Helper text under the accent color override row."
+  },
+  "settingsThemeAccentAuto": "Theme",
+  "@settingsThemeAccentAuto": {
+    "description": "Chip label resetting the accent color override back to the active theme default."
+  },
+  "settingsThemeAccentTerracotta": "Terracotta",
+  "@settingsThemeAccentTerracotta": {
+    "description": "Preset accent color swatch label."
+  },
+  "settingsThemeAccentBlue": "Cobalt",
+  "@settingsThemeAccentBlue": {
+    "description": "Preset accent color swatch label."
+  },
+  "settingsThemeAccentGreen": "Forest",
+  "@settingsThemeAccentGreen": {
+    "description": "Preset accent color swatch label."
+  },
+  "settingsThemeAccentPurple": "Violet",
+  "@settingsThemeAccentPurple": {
+    "description": "Preset accent color swatch label."
+  },
+  "settingsThemeAccentAmber": "Amber",
+  "@settingsThemeAccentAmber": {
+    "description": "Preset accent color swatch label."
+  },
+  "settingsThemeAccentRose": "Rose",
+  "@settingsThemeAccentRose": {
+    "description": "Preset accent color swatch label."
   }
 }

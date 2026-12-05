@@ -249,6 +249,37 @@ func paintSchemeThumb(p *ui.Painter, r ui.Rect, mode string, accent ui.Color) {
 	})
 }
 
+// themeAccentPreset 是外观设置里可选的强调色微调预设，全部颜色集中在 style.go 定义。
+type themeAccentPreset struct {
+	hex   string
+	color ui.Color
+	label func(locales.Messages) string
+}
+
+var themeAccentPresets = []themeAccentPreset{
+	{"#D97757", ui.Hex("#D97757"), locales.Messages.SettingsThemeAccentTerracotta},
+	{"#2F81F7", ui.Hex("#2F81F7"), locales.Messages.SettingsThemeAccentBlue},
+	{"#238656", ui.Hex("#238656"), locales.Messages.SettingsThemeAccentGreen},
+	{"#8839EF", ui.Hex("#8839EF"), locales.Messages.SettingsThemeAccentPurple},
+	{"#D99B26", ui.Hex("#D99B26"), locales.Messages.SettingsThemeAccentAmber},
+	{"#D9468F", ui.Hex("#D9468F"), locales.Messages.SettingsThemeAccentRose},
+}
+
+// paintAccentDot 绘制外观设置的强调色圆点按钮，选中时画出同心外环。
+func paintAccentDot(p *ui.Painter, r ui.Rect, fill, ring ui.Color, selected bool) {
+	if selected {
+		inset := float32(1)
+		p.Stroke(ui.Rect{X: r.X + inset, Y: r.Y + inset, W: r.W - 2*inset, H: r.H - 2*inset}, ring, (r.W-2*inset)/2, 1.5)
+		pad := float32(3.5)
+		inner := ui.Rect{X: r.X + pad, Y: r.Y + pad, W: r.W - 2*pad, H: r.H - 2*pad}
+		p.Fill(inner, fill, inner.W/2)
+		return
+	}
+	pad := float32(2)
+	inner := ui.Rect{X: r.X + pad, Y: r.Y + pad, W: r.W - 2*pad, H: r.H - 2*pad}
+	p.Fill(inner, fill, inner.W/2)
+}
+
 // paintThemePickerDot 在快捷主题预览面板的行首绘制紧凑迷你色板（底色 + 3 颗主色点）。
 func paintThemePickerDot(p *ui.Painter, r ui.Rect, bg, accent, c1, c2, border ui.Color) {
 	p.Fill(r, bg, rRow)
@@ -524,9 +555,13 @@ func currentThemeSet() *resolvedThemeSet {
 	return s
 }
 
-// applyPluginThemeSet 原子切换生效的 L0 浅/深色主题（传 nil 回退对应内置默认主题）。
-func applyPluginThemeSet(light, dark *plugin.ResolvedTheme) *resolvedThemeSet {
-	s := buildThemeSet(light, dark)
+// applyPluginThemeSet 原子切换生效的 L0 浅/深色主题（传 nil 回退对应内置默认主题），可选叠加强调色覆盖。
+func applyPluginThemeSet(light, dark *plugin.ResolvedTheme, accentOverride ...string) *resolvedThemeSet {
+	var accent string
+	if len(accentOverride) > 0 {
+		accent = strings.TrimSpace(accentOverride[0])
+	}
+	s := buildThemeSetWithAccent(light, dark, accent)
 	activeThemes.Store(s)
 	return s
 }
@@ -536,8 +571,27 @@ func pluginColor(c plugin.RGBA) ui.Color {
 }
 
 func buildThemeSet(customLight, customDark *plugin.ResolvedTheme) *resolvedThemeSet {
-	lt, lp, lterm, led, lwin := buildOneTheme(false, customLight)
-	dt, dp, dterm, ded, dwin := buildOneTheme(true, customDark)
+	return buildThemeSetWithAccent(customLight, customDark, "")
+}
+
+func buildThemeSetWithAccent(customLight, customDark *plugin.ResolvedTheme, accentOverride string) *resolvedThemeSet {
+	applyAccent := func(dark bool, base *plugin.ResolvedTheme) *plugin.ResolvedTheme {
+		if accentOverride == "" {
+			return base
+		}
+		var cp plugin.ResolvedTheme
+		if base != nil {
+			cp = *base
+		} else {
+			cp = plugin.DefaultResolvedTheme(dark)
+		}
+		if !plugin.ApplyAccentOverride(&cp, accentOverride) {
+			return base
+		}
+		return &cp
+	}
+	lt, lp, lterm, led, lwin := buildOneTheme(false, applyAccent(false, customLight))
+	dt, dp, dterm, ded, dwin := buildOneTheme(true, applyAccent(true, customDark))
 	var lid, did string
 	if customLight != nil {
 		lid = customLight.ID
@@ -573,6 +627,7 @@ func buildOneTheme(dark bool, custom *plugin.ResolvedTheme) (*ui.Theme, palette,
 			t.Border = ui.Hex("#3A3936")
 			t.Text, t.TextMuted = ui.Hex(term.DarkForeground), ui.Hex("#B4B2AC")
 			t.Accent, t.AccentHover, t.AccentPressed = ui.Hex("#D97757"), ui.Hex("#E38C70"), ui.Hex("#C4643F")
+			t.AccentText = pluginColor(plugin.DefaultResolvedTheme(true).UI.AccentText)
 			t.Selection, t.Focus = ui.RGBA(217, 119, 87, 0.35), ui.RGBA(217, 119, 87, 0.6)
 			p = palette{
 				honey: ui.Hex("#F2AA2E"), sage: ui.Hex("#8DBB92"), gitUntracked: ui.Hex("#E88F89"),

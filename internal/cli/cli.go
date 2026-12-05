@@ -215,6 +215,9 @@ func init() {
 		{"plugin dump", "Print resolved plugin settings and their sources", "[id]", cmdPluginDump},
 		{"plugin doctor", "Validate installed plugins, themes, and executables", "", cmdPluginDoctor},
 		{"plugin logs", "Show recent stdout/stderr logs for a plugin", "<id> [--lines 100]", cmdPluginLogs},
+		{"theme list", "List built-in and plugin color themes with the active selection", "", cmdThemeList},
+		{"theme set", "Update the active color theme, appearance mode, or accent override", "[id|family] [--mode system|light|dark] [--light ID] [--dark ID] [--accent HEX|none]", cmdThemeSet},
+		{"theme import", "Import a Ghostty, iTerm2, VS Code, or Posse theme file as a local plugin", "<file> [--name NAME] [--apply]", cmdThemeImport},
 		{"run", "Run a single-file script from $POSSE_HOME/scripts", "[script] [args...]", cmdRunScript},
 		{"version", "Print the version", "", cmdVersion},
 	}

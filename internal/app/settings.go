@@ -425,6 +425,26 @@ func (a *app) themeSettings(c *ui.Context) {
 
 	rightAction := func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			imp := ui.ButtonBase(c.Key("import-theme-btn")).Padding(2, 8).Radius(rSmall).Label(m.SettingsThemeImport())
+			if imp.Hovered() {
+				imp.Background(p.wash)
+			}
+			imp.Children(func() {
+				ui.Text(c, m.SettingsThemeImport()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted).SingleLine()
+			})
+			if imp.Clicked() {
+				title := m.SettingsThemeImportTitle()
+				go func() {
+					paths, err := openDialog(mygo.OpenDialogOptions{
+						Parent: owner.settingsDialogParent(),
+						Title:  title,
+					})
+					if err != nil || len(paths) == 0 {
+						return
+					}
+					owner.importThemeFromPath(paths[0])
+				}()
+			}
 			btn := ui.ButtonBase(c.Key("open-theme-picker")).Padding(2, 8).Radius(rSmall).
 				Label(m.SettingsThemeQuickPreview()).Tooltip(owner.withKey(m.SettingsThemeQuickPreview(), "switchTheme"))
 			if btn.Hovered() {
@@ -621,6 +641,71 @@ func (a *app) pluginThemeSwatches(c *ui.Context) {
 			owner.applyActiveThemes()
 		})
 	}
+
+	// 若探测到本机 Ghostty 主题，且存在对应文件，提供一键导入快捷行
+	owner.ensureGhosttyThemeDetected()
+	if ph.ghosttyPath != "" {
+		settingsDivider(c)
+		settingsFormRow(c, m.SettingsThemeImportGhostty(ph.ghosttyName), shortPath(ph.ghosttyPath), func() {
+			if pressable(compactButton(c.Key("import-ghostty"), m.SettingsThemeImport())).Clicked() {
+				owner.importThemeFromPath(ph.ghosttyPath)
+			}
+		})
+	}
+	if ph.themeImportErr != "" {
+		ui.Row(c.Key("theme-import-err")).Margin(0, cardPad, 12, cardPad).Padding(8, 12).Radius(rControl).
+			Background(soft(t, t.Danger)).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, ph.themeImportErr).FontSize(fsSmall).TextColor(t.Danger)
+		})
+	} else if ph.themeImportName != "" {
+		ui.Row(c.Key("theme-import-ok")).Margin(0, cardPad, 12, cardPad).Padding(8, 12).Radius(rControl).
+			Background(soft(t, p.sage)).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, m.SettingsThemeImportSuccess(ph.themeImportName)).FontSize(fsSmall).TextColor(p.sage)
+		})
+	}
+
+	// 强调色微调行：跟随主题 + 6 颗精选强调色圆点
+	settingsDivider(c)
+	settingsFormRow(c, m.SettingsThemeAccentLabel(), m.SettingsThemeAccentNote(), func() {
+		ui.Row(c.Key("theme-accent-bar")).Gap(6).AlignItems(ui.Center).Children(func() {
+			autoSel := strings.TrimSpace(owner.state.ThemeAccent) == ""
+			autoBtn := ui.ButtonBase(c.Key("accent-auto")).Height(sz(24)).Padding(0, 8).Radius(full(sz(24))).
+				Role(ui.RoleRadio).Checked(autoSel).Label(m.SettingsThemeAccentAuto())
+			if autoSel {
+				autoBtn.Background(p.tint)
+			} else if autoBtn.Hovered() {
+				autoBtn.Background(p.fillHi)
+			} else {
+				autoBtn.Background(p.fill)
+			}
+			autoBtn.Children(func() {
+				lbl := ui.Text(c, m.SettingsThemeAccentAuto()).FontSize(fsSmall).SingleLine()
+				if autoSel {
+					lbl.FontWeight(fwMedium).TextColor(t.Accent)
+				} else {
+					lbl.TextColor(t.TextMuted)
+				}
+			})
+			if autoBtn.Clicked() && !autoSel {
+				owner.setThemeAccent("")
+			}
+			for _, ap := range themeAccentPresets {
+				preset := ap
+				sel := strings.EqualFold(owner.state.ThemeAccent, preset.hex)
+				lbl := preset.label(m)
+				dot := ui.ButtonBase(c.Key("accent:"+preset.hex)).Size(sz(22), sz(22)).Radius(full(sz(22))).
+					Role(ui.RoleRadio).Checked(sel).Label(lbl).Tooltip(lbl)
+				ringCol := t.Text
+				fillCol := preset.color
+				dot.Draw(func(painter *ui.Painter, r ui.Rect) {
+					paintAccentDot(painter, r, fillCol, ringCol, sel)
+				})
+				if dot.Clicked() && !sel {
+					owner.setThemeAccent(preset.hex)
+				}
+			}
+		})
+	})
 
 	settingsDivider(c)
 	settingsFormRow(c, m.SettingsThemeSplitLabel(), m.SettingsThemeSplitNote(), func() {

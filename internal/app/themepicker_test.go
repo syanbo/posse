@@ -259,3 +259,65 @@ func TestPluginDarkOnlyAlwaysDarkAndNamespaceIsolation(t *testing.T) {
 		t.Fatalf("disabling ThemeSplit should unify to dark slot's family, got light=%q dark=%q split=%v", a.state.ThemeLight, a.state.ThemeDark, a.state.ThemeSplit)
 	}
 }
+
+func TestThemeAccentOverrideAndFileImportFlow(t *testing.T) {
+	t.Cleanup(func() {
+		applyPluginThemeSet(nil, nil)
+	})
+	home := t.TempDir()
+	t.Cleanup(flushUIStateSaves)
+
+	a := &app{home: home}
+	a.loadPluginsAndThemes()
+
+	// 1. 在默认主题上叠加钴蓝强调色，UI Accent、终端光标与编辑器光标必须同步更新
+	a.setThemeAccent("#2F81F7")
+	if posseTheme(true).Accent != ui.Hex("#2F81F7") || posseTheme(false).Accent != ui.Hex("#2F81F7") {
+		t.Fatalf("accent override not applied to builtin themes")
+	}
+	_, dtTerm := terminalThemes()
+	if dtTerm.Cursor != ui.Hex("#2F81F7") {
+		t.Fatalf("accent override not synced to terminal cursor: %+v", dtTerm.Cursor)
+	}
+	if editorTheme(true).Cursor != ui.Hex("#2F81F7") {
+		t.Fatalf("accent override not synced to editor cursor: %+v", editorTheme(true).Cursor)
+	}
+
+	// 重置为跟随主题
+	a.setThemeAccent("")
+	if posseTheme(true).Accent == ui.Hex("#2F81F7") {
+		t.Fatalf("resetting accent override did not restore default accent")
+	}
+
+	// 2. 通过 importThemeFromPathSync 导入 Ghostty 文件并自动激活
+	src := filepath.Join(t.TempDir(), "Nord Pulse")
+	if err := os.WriteFile(src, []byte("background = #101620\nforeground = #d8dee9\ncursor-color = #88c0d0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a.importThemeFromPathSync(src)
+	if a.plugins.themeImportErr != "" {
+		t.Fatalf("importThemeFromPathSync error: %s", a.plugins.themeImportErr)
+	}
+	if a.state.ThemeDark != "imported.nord-pulse:nord-pulse" {
+		t.Fatalf("imported theme not auto-selected, got ThemeDark=%q", a.state.ThemeDark)
+	}
+	if posseTheme(true).Background != ui.Hex("#101620") {
+		t.Fatalf("imported theme bg not active, got %+v", posseTheme(true).Background)
+	}
+
+	// 3. 验证 reloadThemeFromDisk 仅同步主题 5 字段且不丢其他内存态
+	a.state.UIFontSize = 16
+	if err := os.WriteFile(uiStatePath(home), []byte(`{"theme":"dark","themeLight":"merino-light","themeDark":"merino-dark","themeAccent":"#238656"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a.reloadThemeFromDisk()
+	if a.state.UIFontSize != 16 {
+		t.Fatalf("reloadThemeFromDisk overwrote unrelated state: UIFontSize=%v", a.state.UIFontSize)
+	}
+	if a.state.ThemeDark != "merino-dark" || a.state.ThemeAccent != "#238656" {
+		t.Fatalf("reloadThemeFromDisk did not apply disk theme: %+v", a.state)
+	}
+	if posseTheme(true).Background != ui.Hex("#0D1117") {
+		t.Fatalf("reloadThemeFromDisk did not hot-switch active theme")
+	}
+}

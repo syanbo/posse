@@ -69,6 +69,7 @@ var ReservedCLICommands = map[string]bool{
 	"agent":      true,
 	"web":        true,
 	"plugin":     true,
+	"theme":      true,
 	"run":        true,
 	"help":       true,
 	"version":    true,
@@ -327,7 +328,7 @@ func (m Manifest) Validate(pluginDir string) error {
 		if th.Appearance != "dark" && th.Appearance != "light" {
 			return fmt.Errorf("plugin %q: theme %q appearance must be dark or light", m.ID, th.ID)
 		}
-		if th.Format != "" && th.Format != "posse" && th.Format != "vscode" {
+		if th.Format != "" && th.Format != "posse" && th.Format != "vscode" && th.Format != "ghostty" && th.Format != "iterm2" {
 			return fmt.Errorf("plugin %q: theme %q unsupported format %q", m.ID, th.ID, th.Format)
 		}
 		if err := validateRelativePath(th.Path, "contributes.themes.path"); err != nil {

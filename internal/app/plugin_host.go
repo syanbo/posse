@@ -69,20 +69,25 @@ type pluginNewScriptDialog struct {
 }
 
 type pluginHostState struct {
-	loaded    bool
-	busyID    string
-	err       string
-	notice    string
-	plugins   []plugin.Installed
-	statuses  map[string]plugin.RuntimeStatus
-	scripts   []plugin.Script
-	lightList []pluginThemeOption
-	darkList  []pluginThemeOption
-	families  []themeFamilyOption
-	approvals []plugin.ApprovalRequest
-	subCancel context.CancelFunc
-	addDlg    *pluginAddDialog
-	scriptDlg *pluginNewScriptDialog
+	loaded          bool
+	busyID          string
+	err             string
+	notice          string
+	plugins         []plugin.Installed
+	statuses        map[string]plugin.RuntimeStatus
+	scripts         []plugin.Script
+	lightList       []pluginThemeOption
+	darkList        []pluginThemeOption
+	families        []themeFamilyOption
+	themeImportName string
+	themeImportErr  string
+	ghosttyChecked  bool
+	ghosttyName     string
+	ghosttyPath     string
+	approvals       []plugin.ApprovalRequest
+	subCancel       context.CancelFunc
+	addDlg          *pluginAddDialog
+	scriptDlg       *pluginNewScriptDialog
 }
 
 func (a *app) pluginHost() *pluginHostState {
@@ -357,9 +362,106 @@ func (a *app) applyActiveThemes() {
 			}
 		}
 	}
-	set := applyPluginThemeSet(lightTheme, darkTheme)
+	set := applyPluginThemeSet(lightTheme, darkTheme, owner.state.ThemeAccent)
 	owner.syncThemeSource()
 	owner.syncTerminalThemes(set.termLight, set.termDark)
+}
+
+// setThemeAccent 设置可选的强调色覆盖（空字符串恢复跟随主题默认），立即热切全部窗口与终端光标。
+func (a *app) setThemeAccent(hex string) {
+	owner := a.windowOwner()
+	hex = strings.TrimSpace(hex)
+	if strings.EqualFold(owner.state.ThemeAccent, hex) {
+		return
+	}
+	owner.state.ThemeAccent = hex
+	owner.saveState()
+	owner.applyActiveThemes()
+	owner.invalidateAllWindows()
+}
+
+// ensureGhosttyThemeDetected 惰性探测本机 Ghostty 配置里的主题文件，供设置页提供一键导入入口。
+func (a *app) ensureGhosttyThemeDetected() {
+	owner := a.windowOwner()
+	ph := &owner.plugins
+	if ph.ghosttyChecked {
+		return
+	}
+	ph.ghosttyChecked = true
+	if name, path, ok := plugin.DetectGhosttyTheme(""); ok {
+		ph.ghosttyName = name
+		ph.ghosttyPath = path
+	}
+}
+
+// reloadThemeFromDisk 从磁盘 ui.json 仅同步主题相关 5 字段（供 CLI theme.reload RPC 热同步，不覆盖其他内存态）。
+func (a *app) reloadThemeFromDisk() {
+	owner := a.windowOwner()
+	if owner.themePick.open {
+		owner.cancelThemePicker()
+	}
+	disk := loadUIState(owner.home)
+	owner.state.Theme = disk.Theme
+	owner.state.ThemeLight = disk.ThemeLight
+	owner.state.ThemeDark = disk.ThemeDark
+	owner.state.ThemeSplit = disk.ThemeSplit
+	owner.state.ThemeAccent = disk.ThemeAccent
+	if owner.views != nil {
+		for _, h := range owner.views.all {
+			if h != nil && h != owner {
+				copyWindowPreferences(&h.state, owner.state)
+			}
+		}
+	}
+	owner.loadPluginsAndThemes()
+	owner.refreshMenu()
+	owner.invalidateAllWindows()
+}
+
+// importThemeFromPath 在后台协程导入 Ghostty / iTerm2 / VS Code / Posse 主题文件、通知常驻进程重载插件并选中生效。
+func (a *app) importThemeFromPath(srcPath string) {
+	owner := a.windowOwner()
+	home := owner.home
+	c := owner.baseClient()
+	go func() {
+		res, err := plugin.ImportThemeFile(home, srcPath, "")
+		if err == nil && c != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			_ = c.Call(ctx, "plugin.reload", map[string]string{"id": res.PluginID}, nil)
+			cancel()
+		}
+		owner.runOnMain(func() {
+			owner.finishThemeImport(res, err)
+		})
+	}()
+}
+
+// importThemeFromPathSync 同步执行导入并应用结果，供单测直接验收。
+func (a *app) importThemeFromPathSync(srcPath string) {
+	owner := a.windowOwner()
+	res, err := plugin.ImportThemeFile(owner.home, srcPath, "")
+	owner.finishThemeImport(res, err)
+}
+
+func (a *app) finishThemeImport(res plugin.ImportedThemeResult, err error) {
+	owner := a.windowOwner()
+	ph := &owner.plugins
+	ph.themeImportErr = ""
+	ph.themeImportName = ""
+	if err != nil {
+		ph.themeImportErr = errtext.Text(err)
+		owner.invalidateAllWindows()
+		return
+	}
+	owner.loadPluginsAndThemes()
+	for _, fam := range owner.plugins.families {
+		if fam.PluginID == res.PluginID {
+			owner.selectThemeFamily(fam, true)
+			break
+		}
+	}
+	ph.themeImportName = res.Name
+	owner.invalidateAllWindows()
 }
 
 // themeFamilySlots 计算套用某个主题家族后的目标 (lightID, darkID, split) 槽位。
@@ -381,6 +483,8 @@ func themeFamilySlots(fam themeFamilyOption, curLight, curDark string, curSplit 
 // selectThemeFamily 套用一整套主题家族并落盘生效。
 func (a *app) selectThemeFamily(fam themeFamilyOption, persist bool) {
 	owner := a.windowOwner()
+	owner.plugins.themeImportName = ""
+	owner.plugins.themeImportErr = ""
 	owner.state.ThemeLight, owner.state.ThemeDark, owner.state.ThemeSplit = themeFamilySlots(
 		fam, owner.state.ThemeLight, owner.state.ThemeDark, owner.state.ThemeSplit,
 	)

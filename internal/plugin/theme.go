@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -415,6 +414,18 @@ func LoadThemeContribution(pluginDir string, tc ThemeContribution) (ResolvedThem
 		res, warns, err = loadPosseTheme(full, dark)
 	case "vscode":
 		res, warns, err = loadVSCodeTheme(pluginDir, full, dark)
+	case "ghostty":
+		raw, rerr := readBoundedFile(full, maxThemeFileBytes)
+		if rerr != nil {
+			return ResolvedTheme{}, nil, rerr
+		}
+		res, warns, err = ParseGhosttyTheme(raw, tc.ID, tc.Name)
+	case "iterm2":
+		raw, rerr := readBoundedFile(full, maxThemeFileBytes)
+		if rerr != nil {
+			return ResolvedTheme{}, nil, rerr
+		}
+		res, warns, err = ParseITermTheme(raw, tc.ID, tc.Name)
 	default:
 		return ResolvedTheme{}, nil, fmt.Errorf("unsupported theme format %q", format)
 	}
@@ -438,12 +449,12 @@ func LoadThemeContribution(pluginDir string, tc ThemeContribution) (ResolvedThem
 }
 
 func loadPosseTheme(path string, dark bool) (ResolvedTheme, []string, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := readBoundedFile(path, maxThemeFileBytes)
 	if err != nil {
 		return ResolvedTheme{}, nil, err
 	}
 	var f posseThemeFile
-	if err := json.Unmarshal(stripJSONC(raw), &f); err != nil {
+	if err := json.Unmarshal(stripJSONC(stripUTF8BOM(raw)), &f); err != nil {
 		return ResolvedTheme{}, nil, fmt.Errorf("parse theme json: %w", err)
 	}
 	res := DefaultResolvedTheme(dark)
@@ -457,6 +468,7 @@ func loadPosseTheme(path string, dark bool) (ResolvedTheme, []string, error) {
 	res.Terminal.SelectionText = RGBA{}
 	res.Editor = ResolvedEditorSyntax{}
 	var warns []string
+	applied := 0
 	applyOpaque := func(field, s string, dst *RGBA, bg RGBA) {
 		if strings.TrimSpace(s) == "" {
 			return
@@ -467,6 +479,7 @@ func loadPosseTheme(path string, dark bool) (ResolvedTheme, []string, error) {
 			return
 		}
 		*dst = c.Over(bg)
+		applied++
 	}
 	applyColor := func(field, s string, dst *RGBA) {
 		if strings.TrimSpace(s) == "" {
@@ -478,6 +491,7 @@ func loadPosseTheme(path string, dark bool) (ResolvedTheme, []string, error) {
 			return
 		}
 		*dst = c
+		applied++
 	}
 
 	applyOpaque("ui.background", f.UI.Background, &res.UI.Background, res.UI.Background)
@@ -575,6 +589,9 @@ func loadPosseTheme(path string, dark bool) (ResolvedTheme, []string, error) {
 	applyOpaque("editor.added", f.Editor.Added, &res.Editor.Added, bg)
 	applyOpaque("editor.deleted", f.Editor.Deleted, &res.Editor.Deleted, bg)
 	applyOpaque("editor.modified", f.Editor.Modified, &res.Editor.Modified, bg)
+	if applied == 0 {
+		return ResolvedTheme{}, warns, fmt.Errorf("posse theme json contains no color definitions")
+	}
 	return res, warns, nil
 }
 
@@ -711,12 +728,12 @@ func loadVSCodeTheme(pluginDir, path string, dark bool) (ResolvedTheme, []string
 
 // readVSCodeColors 解析 VS Code 主题（允许 JSONC 和单层同插件目录内相对 include）。
 func readVSCodeColors(pluginDir, path string, depth int) (map[string]string, []string, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := readBoundedFile(path, maxThemeFileBytes)
 	if err != nil {
 		return nil, nil, err
 	}
 	var tf vsCodeThemeFile
-	if err := json.Unmarshal(stripJSONC(raw), &tf); err != nil {
+	if err := json.Unmarshal(stripJSONC(stripUTF8BOM(raw)), &tf); err != nil {
 		return nil, nil, fmt.Errorf("parse vscode theme: %w", err)
 	}
 	out := make(map[string]string, len(tf.Colors))
@@ -991,6 +1008,131 @@ func DeriveThemeFromTerminalColors(in TerminalPaletteInput) ResolvedTheme {
 	res.Editor = ResolvedEditorSyntax{}
 	finalizeTheme(&res)
 	return res
+}
+
+// FormatHex 将 RGBA 序列化为 #RRGGBB 或带透明度的 #RRGGBBAA。
+func FormatHex(c RGBA) string {
+	if c.A == 255 {
+		return fmt.Sprintf("#%02X%02X%02X", c.R, c.G, c.B)
+	}
+	return fmt.Sprintf("#%02X%02X%02X%02X", c.R, c.G, c.B, c.A)
+}
+
+// ApplyAccentOverride 将用户自定义的强调色（十六进制）叠加到主题快照上，
+// 拒绝全透明色，自动保证强调色对底色具备可读对比度，并同步重算悬停/按下、选区/聚焦、
+// 主按钮自适应前景色 AccentText 以及终端光标/光标前景色 CursorText。
+func ApplyAccentOverride(t *ResolvedTheme, accentHex string) bool {
+	if t == nil {
+		return false
+	}
+	s := strings.TrimSpace(accentHex)
+	if s == "" {
+		return false
+	}
+	c, err := ParseColor(s)
+	if err != nil || c.A == 0 {
+		return false
+	}
+	// 忽略透明度取纯色，避免半透明强调色合成到底色上退化消失。
+	ac := RGBA{c.R, c.G, c.B, 255}
+	// 确保强调色作为链接、图标和光标时相对底色具备至少 3.5:1 可读对比度。
+	for step := 0; step < 8 && contrastRatio(ac, t.UI.Background) < 3.5; step++ {
+		if t.Dark {
+			ac = shiftLightness(ac, true, 0.05)
+		} else {
+			ac = shiftLightness(ac, false, 0.06)
+		}
+	}
+	t.UI.Accent = ac
+	t.UI.AccentHover = shiftLightness(ac, t.Dark, 0.06)
+	t.UI.AccentPress = shiftLightness(ac, t.Dark, -0.07)
+	if t.Dark {
+		t.UI.Selection = ac.WithAlpha(0.35)
+		t.UI.Focus = ac.WithAlpha(0.60)
+	} else {
+		t.UI.Selection = ac.WithAlpha(0.22)
+		t.UI.Focus = ac.WithAlpha(0.50)
+	}
+	t.Palette.Data[0] = ac
+	t.Terminal.Cursor = ac
+	t.Terminal.Selection = t.UI.Selection
+	finalizeTheme(t)
+	t.Terminal.CursorText = t.UI.AccentText
+	return true
+}
+
+// MarshalPosseThemeJSON 将规范化后的 ResolvedTheme 导出为标准 Posse 原生主题 JSON，
+// 供导入器持久化落盘及自定义主题导出共用。
+func MarshalPosseThemeJSON(t ResolvedTheme) ([]byte, error) {
+	var f posseThemeFile
+	f.ID = t.ID
+	f.Family = t.Family
+	f.Name = t.Name
+	f.NameZh = t.NameZh
+	f.Desc = t.Desc
+	f.DescZh = t.DescZh
+	if t.Dark {
+		f.Appearance = "dark"
+	} else {
+		f.Appearance = "light"
+	}
+	f.AlwaysDark = t.AlwaysDark
+
+	f.UI.Background = FormatHex(t.UI.Background)
+	f.UI.Surface = FormatHex(t.UI.Surface)
+	f.UI.SurfaceHover = FormatHex(t.UI.SurfaceHover)
+	f.UI.SurfacePress = FormatHex(t.UI.SurfacePress)
+	f.UI.Border = FormatHex(t.UI.Border)
+	f.UI.Text = FormatHex(t.UI.Text)
+	f.UI.TextMuted = FormatHex(t.UI.TextMuted)
+	f.UI.Accent = FormatHex(t.UI.Accent)
+	f.UI.AccentHover = FormatHex(t.UI.AccentHover)
+	f.UI.AccentPress = FormatHex(t.UI.AccentPress)
+	f.UI.Danger = FormatHex(t.UI.Danger)
+	f.UI.Selection = FormatHex(t.UI.Selection)
+	f.UI.Focus = FormatHex(t.UI.Focus)
+
+	f.Palette.Honey = FormatHex(t.Palette.Honey)
+	f.Palette.Sage = FormatHex(t.Palette.Sage)
+	f.Palette.Side = FormatHex(t.Palette.Side)
+	f.Palette.Canvas = FormatHex(t.Palette.Canvas)
+	f.Palette.Card = FormatHex(t.Palette.Card)
+	f.Palette.Band = FormatHex(t.Palette.Band)
+	f.Palette.Raised = FormatHex(t.Palette.Raised)
+	f.Palette.Code = FormatHex(t.Palette.Code)
+	f.Palette.Line = FormatHex(t.Palette.Line)
+	f.Palette.Faint = FormatHex(t.Palette.Faint)
+	f.Palette.GitUntracked = FormatHex(t.Palette.GitUntracked)
+	f.Palette.Data = make([]string, len(t.Palette.Data))
+	for i, c := range t.Palette.Data {
+		f.Palette.Data[i] = FormatHex(c)
+	}
+
+	f.Terminal.Background = FormatHex(t.Terminal.Background)
+	f.Terminal.Foreground = FormatHex(t.Terminal.Foreground)
+	f.Terminal.Cursor = FormatHex(t.Terminal.Cursor)
+	f.Terminal.CursorText = FormatHex(t.Terminal.CursorText)
+	f.Terminal.Selection = FormatHex(t.Terminal.Selection)
+	if t.Terminal.SelectionText.A > 0 {
+		f.Terminal.SelectionText = FormatHex(t.Terminal.SelectionText)
+	}
+	f.Terminal.Palette = make([]string, len(t.Terminal.Palette))
+	for i, c := range t.Terminal.Palette {
+		f.Terminal.Palette[i] = FormatHex(c)
+	}
+
+	f.Editor.Keyword = FormatHex(t.Editor.Keyword)
+	f.Editor.Type = FormatHex(t.Editor.Type)
+	f.Editor.Function = FormatHex(t.Editor.Function)
+	f.Editor.Constant = FormatHex(t.Editor.Constant)
+	f.Editor.String = FormatHex(t.Editor.String)
+	f.Editor.Comment = FormatHex(t.Editor.Comment)
+	f.Editor.Tag = FormatHex(t.Editor.Tag)
+	f.Editor.Added = FormatHex(t.Editor.Added)
+	f.Editor.Deleted = FormatHex(t.Editor.Deleted)
+	f.Editor.Modified = FormatHex(t.Editor.Modified)
+
+	return json.MarshalIndent(f, "", "  ")
 }
 
 // stripJSONC 剥离 JSONC 中的 // 行注释、/* */ 块注释和对象/数组尾逗号。
