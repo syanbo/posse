@@ -23,19 +23,11 @@ type keyRecording struct {
 func (a *app) keySettings(c *ui.Context) {
 	t := c.Theme()
 	q := strings.ToLower(strings.TrimSpace(a.keyQuery))
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Column(c).Grow(1).Children(func() { fieldInput(c, &a.keyQuery, L(c).KeysSearch()) })
-		if len(a.state.Keys) > 0 && pressable(textButton(c, L(c).KeysResetAll())).Clicked() {
-			a.state.Keys = nil
-			a.keysVer++
-			a.keyRec = nil
-			a.saveState()
-			a.refreshMenu()
-			a.windowOwner().syncGlobalShortcuts()
-		}
+	ui.Column(c).Gap(6).Children(func() {
+		clearableField(c.Key("keys-search"), &a.keyQuery, L(c).KeysSearch())
+		ui.Text(c, L(c).KeysNote()).
+			FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.5).Padding(0, 6)
 	})
-	ui.Text(c, L(c).KeysNote()).
-		FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.5)
 	var groups []keyGroup
 	byGroup := map[keyGroup][]*keyAction{}
 	for i := range allKeyActions {
@@ -52,14 +44,16 @@ func (a *app) keySettings(c *ui.Context) {
 		ui.Text(c, L(c).KeysEmpty()).FontSize(fsBody).TextColor(t.TextMuted).Padding(12, 0)
 	}
 	for _, g := range groups {
-		settingsCard(c, byGroup[g][0].groupLabel(L(c)), "", func() {
-			ui.Column(c).Gap(2).Children(func() {
+		settingsSection(c, byGroup[g][0].groupLabel(L(c)), "", nil, func() {
+			ui.Column(c).Padding(6, 8).Gap(2).Children(func() {
 				for _, ka := range byGroup[g] {
 					a.keyRow(c, ka)
 				}
 				// 双击 ⇧ 不是一组键，录不进上面的表，单独一个开关；默认关：用 ⇧ 切中英文的输入法会撞上
 				if g == keyGroupFiles {
-					settingsRow(c, L(c).KeysDoubleShift(), func() {
+					hline(c).Margin(4, 8)
+					ui.Row(c).MinHeight(sz(32)).Padding(4, 4, 4, 8).Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, L(c).KeysDoubleShift()).FontSize(fsBody).Grow(1).Shrink(1)
 						sel := 0
 						if a.state.DoubleShift {
 							sel = 1
@@ -92,7 +86,7 @@ func (a *app) keyRow(c *ui.Context, ka *keyAction) {
 	t := c.Theme()
 	keys := a.keysFor(ka.id)
 	_, changed := a.state.Keys[ka.id]
-	row := ui.Row(c.Key("key:"+ka.id)).MinHeight(sz(32)).Padding(2, 4, 2, 8).Gap(6).Radius(rControl).AlignItems(ui.Center)
+	row := ui.Row(c.Key("key:"+ka.id)).MinHeight(sz(32)).Padding(4, 4, 4, 8).Gap(6).Radius(rRow).AlignItems(ui.Center)
 	if row.Hovered() {
 		row.Background(colors(t).wash)
 	}
@@ -101,7 +95,7 @@ func (a *app) keyRow(c *ui.Context, ka *keyAction) {
 		if ka.note != nil {
 			label.Tooltip(ka.note(L(c)))
 		}
-		if changed && !ka.fixed && pressable(textButton(c.Key("reset"), L(c).CommonResetToDefault())).Clicked() {
+		if changed && !ka.fixed && pressable(compactButton(c.Key("reset"), L(c).CommonResetToDefault())).Clicked() {
 			a.setKeys(ka.id, ka.def)
 			a.keyRec = nil
 		}

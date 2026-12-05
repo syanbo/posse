@@ -52,7 +52,7 @@ func (a *app) hasContextSidebar() bool {
 }
 
 func localModule(id string) bool {
-	return id == discBoardID || id == rolesBoardID || id == skillsBoardID || id == mobileBoardID || id == settingsBoardID
+	return id == discBoardID || id == rolesBoardID || id == skillsBoardID || id == mobileBoardID
 }
 
 func (a *app) moduleOwner(id string) *app {
@@ -246,8 +246,8 @@ func (a *app) navigationItems(c *ui.Context, local, target *app) {
 	if a.staleApp && a.staleHidden {
 		a.staleDot(c)
 	}
-	if navigationButton(c, settingsBoardID, iconSettings, a.withKey(a.moduleLabel(c, settingsBoardID, m.SettingsTitle()), "settings"), a.selected == settingsBoardID, nil).Clicked() {
-		a.openSettings()
+	if navigationButton(c, settingsBoardID, iconSettings, a.withKey(a.moduleLabel(c, settingsBoardID, m.SettingsTitle()), "settings"), a.windowOwner().settingsOpen(), nil).Clicked() {
+		a.toggleSettings()
 	}
 }
 

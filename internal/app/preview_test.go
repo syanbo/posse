@@ -609,6 +609,19 @@ func newPreviewTesterSize(a *app, dark bool, w, h int) *ui.Tester {
 	return tt
 }
 
+func newSettingsPreviewTesterSize(a *app, dark bool, w, h int) *ui.Tester {
+	tt := newTester(a.settingsWindowView, w, h)
+	tt.SetScale(2)
+	tt.SetDark(dark)
+	tt.SetTitleBar(ui.TitleBar{Height: 40, Left: 70})
+	for range 3 {
+		tt.Frame()
+		pass(tt, 80*time.Millisecond)
+	}
+	tt.Frame()
+	return tt
+}
+
 // setUnread 把这些会话记成本轮完成了还没看（常驻进程报来的）。
 func setUnread(a *app, ids ...string) {
 	for i := range a.workspaces {
@@ -1333,33 +1346,33 @@ func TestPreview(t *testing.T) {
 		savePNG(t, newPreviewTester(a, dark), "mobile-"+suffix+".png")
 		a.daemon.DeskViewer, a.daemon.DeskMissing = "", nil
 
-		// 设置页：通用分类；关于里常驻进程还在跑旧的包
-		a.selected, a.settingsTab = settingsBoardID, ""
-		savePNG(t, newPreviewTester(a, dark), "settings-"+suffix+".png")
+		// 独立设置窗口离屏预览（880×650）：通用、服务与更新、个人资料、外观与界面、终端与编辑器、Agent、快捷键、通知与防休眠
+		a.openSettingsRoute(settingsRouteGeneral)
+		savePNG(t, newSettingsPreviewTesterSize(a, dark, settingsWindowWidth, settingsWindowHeight), "settings-"+suffix+".png")
 		// Agent 分类里套餐用量整个关掉：底栏不显示用量，卡片只剩总开关
-		a.settingsTab = "agent"
+		a.navigateSettings(settingsRouteAgent)
 		usageOn := a.daemon.Usage
 		a.daemon.Usage = &planStatus{Off: true}
-		savePNG(t, newPreviewTester(a, dark), "settings-usage-off-"+suffix+".png")
+		savePNG(t, newSettingsPreviewTesterSize(a, dark, settingsWindowWidth, settingsWindowHeight), "settings-usage-off-"+suffix+".png")
 		a.daemon.Usage = usageOn
-		a.settingsTab = "about"
+		a.navigateSettings(settingsRouteAbout)
 		a.daemon.Version, a.daemon.Build, a.daemon.Pid, a.daemon.StartedAt = "0.1.0", "663c0c7+ 2026-10-18T05:18:04Z", 53330, now.Add(-2*time.Hour)
-		savePNG(t, newPreviewTester(a, dark), "settings-about-"+suffix+".png")
+		savePNG(t, newSettingsPreviewTesterSize(a, dark, settingsWindowWidth, settingsWindowHeight), "settings-about-"+suffix+".png")
 		// 个人资料：选了一张图还没保存（预览、裁剪提示），一个加入的讨论还没同步到
 		a.profile = profileState{info: profileData{Name: "Mo", Pending: []struct{ Room, Title, Host, Reason string }{{Title: "登录页改版", Host: "Hana", Reason: "offline"}}},
 			name: "Mo", loaded: true, at: now.Add(time.Hour), pick: "/tmp/a.png"}
 		a.profile.preview = a.avatarImage(previewAvatar(a))
-		a.settingsTab = "profile"
-		savePNG(t, newPreviewTester(a, dark), "settings-profile-"+suffix+".png")
+		a.navigateSettings(settingsRouteProfile)
+		savePNG(t, newSettingsPreviewTesterSize(a, dark, settingsWindowWidth, settingsWindowHeight), "settings-profile-"+suffix+".png")
 		// 窄窗口：卡片跟着变窄、不被分类栏盖住；选图失败的报错写在卡片里
 		a.profile.err = locales.In("zh-Hans").SettingsProfileImageError()
-		savePNG(t, newPreviewTesterSize(a, dark, 860, 760), "settings-profile-narrow-"+suffix+".png")
+		savePNG(t, newSettingsPreviewTesterSize(a, dark, settingsWindowMinWidth, settingsWindowMinHeight), "settings-profile-narrow-"+suffix+".png")
 		a.profile.err = ""
-		// 设置页的英文和伪语言（en-XA 把英文加长、加重音）：看排版有没有截断
+		// 设置窗口的英文和伪语言（en-XA 把英文加长、加重音）：看排版有没有截断
 		for _, lang := range []string{"en", "en-XA"} {
-			for _, tab := range []string{"general", "profile", "appearance", "about", "agent", "keys"} {
-				a.settingsTab = tab
-				lt := newPreviewTester(a, dark)
+			for _, tab := range []string{settingsRouteGeneral, settingsRouteProfile, settingsRouteAppearance, settingsRouteTerminal, settingsRouteAbout, settingsRouteAgent, settingsRouteKeys, settingsRouteNotify} {
+				a.navigateSettings(tab)
+				lt := newSettingsPreviewTesterSize(a, dark, settingsWindowWidth, settingsWindowHeight)
 				lt.SetLocale(lang)
 				lt.Frame()
 				savePNG(t, lt, "settings-"+tab+"-"+lang+"-"+suffix+".png")
@@ -1367,32 +1380,34 @@ func TestPreview(t *testing.T) {
 		}
 		a.daemon.Pid = 0
 
-		// 设置页的快捷键：改过一项（有"恢复默认"），正在录另一项
-		a.settingsTab = "keys"
+		// 设置窗口的快捷键：改过一项（有"恢复默认"），正在录另一项
+		a.navigateSettings(settingsRouteKeys)
 		a.state.Keys = map[string][]string{"toggleSidebar": {"Super+j"}}
 		a.keyRec = &keyRecording{id: "newWorkspace", idx: 0}
-		savePNG(t, newPreviewTester(a, dark), "settings-keys-"+suffix+".png")
+		savePNG(t, newSettingsPreviewTesterSize(a, dark, settingsWindowWidth, settingsWindowHeight), "settings-keys-"+suffix+".png")
 		a.state.Keys, a.keyRec = nil, nil
 
-		// 设置页的外观：点左边的分类进来，点开终端的字体列表
+		// 设置窗口的外观与终端：点左边的分类进来，再切到终端与编辑器打开字体列表
 		systemFonts.once.Do(func() {})
 		systemFonts.list, systemFonts.done = []ui.FontFamily{{Name: "Courier New", Monospaced: true}, {Name: "Helvetica"},
 			{Name: "Menlo", Monospaced: true}, {Name: "Monaco", Monospaced: true}, {Name: "PingFang SC"}, {Name: "Times New Roman"}}, true
-		a.settingsTab = ""
-		ft := newPreviewTester(a, dark)
+		a.navigateSettings(settingsRouteGeneral)
+		ft := newSettingsPreviewTesterSize(a, dark, settingsWindowWidth, settingsWindowHeight)
 		if err := ft.Click("外观"); err != nil {
 			t.Fatal(err)
 		}
 		pass(ft, 300*time.Millisecond)
 		ft.Frame()
-		if a.settingsTab != "appearance" {
-			t.Fatalf("点了左边的外观，分类是 %q", a.settingsTab)
+		if a.settingsRoute() != settingsRouteAppearance {
+			t.Fatalf("点了左边的外观，分类是 %q", a.settingsRoute())
 		}
 		savePNG(t, ft, "settings-appearance-"+suffix+".png")
-		// 主题和界面两张卡片在上面，字体卡片要往下滚才看得见
-		ft.Scroll(900, 500, 0, 400)
+		if err := ft.Click("终端与编辑器"); err != nil {
+			t.Fatal(err)
+		}
 		pass(ft, 300*time.Millisecond)
 		ft.Frame()
+		savePNG(t, ft, "settings-terminal-"+suffix+".png")
 		if err := ft.Click("终端字体"); err != nil {
 			t.Fatal(err)
 		}
@@ -1404,14 +1419,20 @@ func TestPreview(t *testing.T) {
 		savePNG(t, ft, "settings-fonts-"+suffix+".png")
 		a.termPick = fontPick{}
 
-		// 设置页的外观：编辑器换了字体和字号，滚到下面看预览跟着变
-		a.settingsTab, a.editorFamily, a.editorSize = "appearance", "Menlo", 15
-		et := newPreviewTester(a, dark)
-		et.Scroll(800, 500, 0, 2000)
+		// 通知与防休眠（直接平铺通知、防休眠与隐私屏保三张分组卡片）
+		a.navigateSettings(settingsRouteNotify)
+		savePNG(t, newSettingsPreviewTesterSize(a, dark, settingsWindowWidth, settingsWindowHeight), "settings-notify-"+suffix+".png")
+
+		// 设置窗口的终端与编辑器：编辑器换了字体和字号，滚到下面看预览跟着变
+		a.navigateSettings(settingsRouteTerminal)
+		a.editorFamily, a.editorSize = "Menlo", 15
+		et := newSettingsPreviewTesterSize(a, dark, settingsWindowWidth, settingsWindowHeight)
+		et.Scroll(600, 400, 0, 1200)
 		pass(et, 300*time.Millisecond)
 		et.Frame()
 		savePNG(t, et, "settings-editor-"+suffix+".png")
-		a.editorFamily, a.editorSize, a.settingsTab = "", defaultEditorFontSize, ""
+		a.editorFamily, a.editorSize = "", defaultEditorFontSize
+		a.closeSettingsWindow()
 
 		// 底栏的内存浮窗
 		a = previewApp(t)

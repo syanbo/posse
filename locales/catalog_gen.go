@@ -38300,3 +38300,305 @@ func TabDropNotFile() string { return In(i18n.Locale()).TabDropNotFile() }
 func (msgs Messages) TabDropNotFile() string {
 	return Catalog.Format(msgs.locale, "tabDropNotFile", nil)
 }
+
+// SettingsSearchPlaceholder says "Search Settings"
+// in the language the app shows.
+//
+// Placeholder text for the global search field at the top of the standalone
+// Settings window sidebar.
+func SettingsSearchPlaceholder() string { return In(i18n.Locale()).SettingsSearchPlaceholder() }
+
+// SettingsSearchPlaceholder says "Search Settings"
+// in the language of msgs.
+//
+// Placeholder text for the global search field at the top of the standalone
+// Settings window sidebar.
+func (msgs Messages) SettingsSearchPlaceholder() string {
+	return Catalog.Format(msgs.locale, "settingsSearchPlaceholder", nil)
+}
+
+// SettingsSearchEmpty says "No matching settings"
+// in the language the app shows.
+//
+// Empty state shown when global settings search matches no items.
+func SettingsSearchEmpty() string { return In(i18n.Locale()).SettingsSearchEmpty() }
+
+// SettingsSearchEmpty says "No matching settings"
+// in the language of msgs.
+//
+// Empty state shown when global settings search matches no items.
+func (msgs Messages) SettingsSearchEmpty() string {
+	return Catalog.Format(msgs.locale, "settingsSearchEmpty", nil)
+}
+
+// SettingsSearchMatches says "{count, plural, one {1 result} other {# results}}"
+// in the language the app shows.
+//
+// Section heading showing how many settings items matched the global search
+// query.
+func SettingsSearchMatches(count int) string { return In(i18n.Locale()).SettingsSearchMatches(count) }
+
+// SettingsSearchMatches says "{count, plural, one {1 result} other {# results}}"
+// in the language of msgs.
+//
+// Section heading showing how many settings items matched the global search
+// query.
+func (msgs Messages) SettingsSearchMatches(count int) string {
+	return Catalog.Format(msgs.locale, "settingsSearchMatches", map[string]any{"count": count})
+}
+
+// SettingsBack says "Back"
+// in the language the app shows.
+//
+// Tooltip and accessibility label for the Back button in the Settings
+// window navigation bar.
+func SettingsBack() string { return In(i18n.Locale()).SettingsBack() }
+
+// SettingsBack says "Back"
+// in the language of msgs.
+//
+// Tooltip and accessibility label for the Back button in the Settings
+// window navigation bar.
+func (msgs Messages) SettingsBack() string {
+	return Catalog.Format(msgs.locale, "settingsBack", nil)
+}
+
+// SettingsForward says "Forward"
+// in the language the app shows.
+//
+// Tooltip and accessibility label for the Forward button in the Settings
+// window navigation bar.
+func SettingsForward() string { return In(i18n.Locale()).SettingsForward() }
+
+// SettingsForward says "Forward"
+// in the language of msgs.
+//
+// Tooltip and accessibility label for the Forward button in the Settings
+// window navigation bar.
+func (msgs Messages) SettingsForward() string {
+	return Catalog.Format(msgs.locale, "settingsForward", nil)
+}
+
+// SettingsTabService says "Posse Service"
+// in the language the app shows.
+//
+// Top hero sidebar item in the Settings window covering daemon status,
+// updates, and diagnostics.
+func SettingsTabService() string { return In(i18n.Locale()).SettingsTabService() }
+
+// SettingsTabService says "Posse Service"
+// in the language of msgs.
+//
+// Top hero sidebar item in the Settings window covering daemon status,
+// updates, and diagnostics.
+func (msgs Messages) SettingsTabService() string {
+	return Catalog.Format(msgs.locale, "settingsTabService", nil)
+}
+
+// SettingsTabTerminal says "Terminal & Editor"
+// in the language the app shows.
+//
+// Sidebar category in the Settings window for terminal and editor
+// typography, selection, and links.
+func SettingsTabTerminal() string { return In(i18n.Locale()).SettingsTabTerminal() }
+
+// SettingsTabTerminal says "Terminal & Editor"
+// in the language of msgs.
+//
+// Sidebar category in the Settings window for terminal and editor
+// typography, selection, and links.
+func (msgs Messages) SettingsTabTerminal() string {
+	return Catalog.Format(msgs.locale, "settingsTabTerminal", nil)
+}
+
+// SettingsTabNotify says "Notifications & Sleep"
+// in the language the app shows.
+//
+// Sidebar category in the Settings window for system notifications, prevent
+// sleep, and privacy screen saver.
+func SettingsTabNotify() string { return In(i18n.Locale()).SettingsTabNotify() }
+
+// SettingsTabNotify says "Notifications & Sleep"
+// in the language of msgs.
+//
+// Sidebar category in the Settings window for system notifications, prevent
+// sleep, and privacy screen saver.
+func (msgs Messages) SettingsTabNotify() string {
+	return Catalog.Format(msgs.locale, "settingsTabNotify", nil)
+}
+
+// SettingsServiceRunning says "Running · {ago}"
+// in the language the app shows.
+//
+// Subtitle on the Posse Service sidebar row showing the daemon is running
+// and when it started.
+func SettingsServiceRunning(ago string) string { return In(i18n.Locale()).SettingsServiceRunning(ago) }
+
+// SettingsServiceRunning says "Running · {ago}"
+// in the language of msgs.
+//
+// Subtitle on the Posse Service sidebar row showing the daemon is running
+// and when it started.
+func (msgs Messages) SettingsServiceRunning(ago string) string {
+	return Catalog.Format(msgs.locale, "settingsServiceRunning", map[string]any{"ago": ago})
+}
+
+// SettingsServiceUpdateReady says "Update {version} ready"
+// in the language the app shows.
+//
+// Subtitle on the Posse Service sidebar row when a staged app update is
+// ready to install.
+func SettingsServiceUpdateReady(version string) string {
+	return In(i18n.Locale()).SettingsServiceUpdateReady(version)
+}
+
+// SettingsServiceUpdateReady says "Update {version} ready"
+// in the language of msgs.
+//
+// Subtitle on the Posse Service sidebar row when a staged app update is
+// ready to install.
+func (msgs Messages) SettingsServiceUpdateReady(version string) string {
+	return Catalog.Format(msgs.locale, "settingsServiceUpdateReady", map[string]any{"version": version})
+}
+
+// SettingsServiceStale says "Daemon update available"
+// in the language the app shows.
+//
+// Subtitle on the Posse Service sidebar row when the running daemon build
+// differs from the window.
+func SettingsServiceStale() string { return In(i18n.Locale()).SettingsServiceStale() }
+
+// SettingsServiceStale says "Daemon update available"
+// in the language of msgs.
+//
+// Subtitle on the Posse Service sidebar row when the running daemon build
+// differs from the window.
+func (msgs Messages) SettingsServiceStale() string {
+	return Catalog.Format(msgs.locale, "settingsServiceStale", nil)
+}
+
+// SettingsServiceVersionMatch says "Matches window"
+// in the language the app shows.
+//
+// Status tag shown in Settings › Posse Service when the daemon build
+// matches the app window.
+func SettingsServiceVersionMatch() string { return In(i18n.Locale()).SettingsServiceVersionMatch() }
+
+// SettingsServiceVersionMatch says "Matches window"
+// in the language of msgs.
+//
+// Status tag shown in Settings › Posse Service when the daemon build
+// matches the app window.
+func (msgs Messages) SettingsServiceVersionMatch() string {
+	return Catalog.Format(msgs.locale, "settingsServiceVersionMatch", nil)
+}
+
+// SettingsDiagnosticsTitle says "Diagnostics & Data"
+// in the language the app shows.
+//
+// Section heading in Settings › Posse Service for opening logs, data
+// folder, and restarting the daemon.
+func SettingsDiagnosticsTitle() string { return In(i18n.Locale()).SettingsDiagnosticsTitle() }
+
+// SettingsDiagnosticsTitle says "Diagnostics & Data"
+// in the language of msgs.
+//
+// Section heading in Settings › Posse Service for opening logs, data
+// folder, and restarting the daemon.
+func (msgs Messages) SettingsDiagnosticsTitle() string {
+	return Catalog.Format(msgs.locale, "settingsDiagnosticsTitle", nil)
+}
+
+// SettingsSessionBehaviorTitle says "Sessions & Closing"
+// in the language the app shows.
+//
+// Section heading in Settings › General grouping terminal restoration and
+// close confirmation.
+func SettingsSessionBehaviorTitle() string { return In(i18n.Locale()).SettingsSessionBehaviorTitle() }
+
+// SettingsSessionBehaviorTitle says "Sessions & Closing"
+// in the language of msgs.
+//
+// Section heading in Settings › General grouping terminal restoration and
+// close confirmation.
+func (msgs Messages) SettingsSessionBehaviorTitle() string {
+	return Catalog.Format(msgs.locale, "settingsSessionBehaviorTitle", nil)
+}
+
+// SettingsTerminalInteractionTitle says "Selection & Links"
+// in the language the app shows.
+//
+// Section heading in Settings › Terminal & Editor grouping copy-on-select
+// and terminal link clicks.
+func SettingsTerminalInteractionTitle() string {
+	return In(i18n.Locale()).SettingsTerminalInteractionTitle()
+}
+
+// SettingsTerminalInteractionTitle says "Selection & Links"
+// in the language of msgs.
+//
+// Section heading in Settings › Terminal & Editor grouping copy-on-select
+// and terminal link clicks.
+func (msgs Messages) SettingsTerminalInteractionTitle() string {
+	return Catalog.Format(msgs.locale, "settingsTerminalInteractionTitle", nil)
+}
+
+// SettingsWindowLayoutTitle says "Window Layout"
+// in the language the app shows.
+//
+// Section heading in Settings › Appearance grouping sidebar metadata,
+// files panel, and Git placement.
+func SettingsWindowLayoutTitle() string { return In(i18n.Locale()).SettingsWindowLayoutTitle() }
+
+// SettingsWindowLayoutTitle says "Window Layout"
+// in the language of msgs.
+//
+// Section heading in Settings › Appearance grouping sidebar metadata,
+// files panel, and Git placement.
+func (msgs Messages) SettingsWindowLayoutTitle() string {
+	return Catalog.Format(msgs.locale, "settingsWindowLayoutTitle", nil)
+}
+
+// SettingsThemePresets says "Color Presets"
+// in the language the app shows.
+//
+// Subheading inside the Theme card for built-in and plugin color themes.
+func SettingsThemePresets() string { return In(i18n.Locale()).SettingsThemePresets() }
+
+// SettingsThemePresets says "Color Presets"
+// in the language of msgs.
+//
+// Subheading inside the Theme card for built-in and plugin color themes.
+func (msgs Messages) SettingsThemePresets() string {
+	return Catalog.Format(msgs.locale, "settingsThemePresets", nil)
+}
+
+// SettingsThemeManagePlugins says "Manage Plugins"
+// in the language the app shows.
+//
+// Inline link button in Settings › Appearance to jump to the Plugins
+// category.
+func SettingsThemeManagePlugins() string { return In(i18n.Locale()).SettingsThemeManagePlugins() }
+
+// SettingsThemeManagePlugins says "Manage Plugins"
+// in the language of msgs.
+//
+// Inline link button in Settings › Appearance to jump to the Plugins
+// category.
+func (msgs Messages) SettingsThemeManagePlugins() string {
+	return Catalog.Format(msgs.locale, "settingsThemeManagePlugins", nil)
+}
+
+// SettingsLarkBotsSection says "Bots & Group Routes"
+// in the language the app shows.
+//
+// Section heading in Settings › Feishu Bots listing configured bots.
+func SettingsLarkBotsSection() string { return In(i18n.Locale()).SettingsLarkBotsSection() }
+
+// SettingsLarkBotsSection says "Bots & Group Routes"
+// in the language of msgs.
+//
+// Section heading in Settings › Feishu Bots listing configured bots.
+func (msgs Messages) SettingsLarkBotsSection() string {
+	return Catalog.Format(msgs.locale, "settingsLarkBotsSection", nil)
+}

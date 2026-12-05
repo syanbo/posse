@@ -81,8 +81,8 @@ func TestRebindShortcut(t *testing.T) {
 // 设置页里点按键、按新组合录进去；录了别人在用的键，从那一项上去掉；Esc 取消。
 func TestRecordShortcut(t *testing.T) {
 	a := previewApp(t)
-	a.selected, a.settingsTab = settingsBoardID, "keys"
-	tt := newTester(a.build, 1200, 900)
+	a.openSettingsRoute(settingsRouteKeys)
+	tt := newTester(a.settingsWindowView, settingsWindowWidth, settingsWindowHeight)
 	tt.Frame()
 	if err := tt.Click("修改快捷键 ⌘B"); err != nil {
 		t.Fatal(err)

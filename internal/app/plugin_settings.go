@@ -46,120 +46,117 @@ func (a *app) pluginSettings(c *ui.Context) {
 		}
 	}
 
-	settingsCard(c, m.PluginsInstalledTitle(), m.PluginsInstalledNote(), func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			if pressable(accentButton(c, m.PluginsAddBtn())).Clicked() {
-				owner.plugins.addDlg = &pluginAddDialog{}
+	settingsSection(c, m.PluginsInstalledTitle(), m.PluginsInstalledNote(), func() {
+		if pressable(compactButton(c.Key("plug-open-dir"), m.PluginsOpenFolder())).Clicked() {
+			owner.openLocalDir(plugin.PluginsDir(owner.home))
+		}
+	}, func() {
+		ui.Column(c).Padding(12, cardPad).Gap(12).Children(func() {
+			for _, p := range ph.plugins {
+				id := p.Manifest.ID
+				st := ph.statuses[id]
+				statusLabel := m.PluginsStatusIdle()
+				statusColor := t.TextMuted
+				if p.LoadErr != "" {
+					statusLabel = p.LoadErr
+					statusColor = t.Danger
+				} else if !p.State.Enabled {
+					statusLabel = m.PluginsStatusDisabled()
+				} else if st.Running {
+					statusLabel = m.PluginsStatusRunning(formatPluginMemory(st.MemoryKB))
+					statusColor = colors(t).sage
+				}
+
+				ui.Row(c.Key("inst:"+id)).Gap(8).AlignItems(ui.Center).Padding(6, 0).Children(func() {
+					ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, p.Manifest.DisplayName(zh)).FontSize(fsBody).FontWeight(fwMedium)
+							if plugin.IsOfficialID(id) {
+								pluginOfficialBadge(c, m.PluginsOfficialBadge())
+							}
+							ui.Text(c, p.Manifest.Version).FontSize(fsSmall).TextColor(colors(t).faint)
+						})
+						if desc := p.Manifest.DisplayDescription(zh); desc != "" {
+							ui.Text(c, desc).FontSize(fsSmall).TextColor(t.TextMuted).Wrap()
+						}
+						ui.Text(c, statusLabel).FontSize(fsSmall).TextColor(statusColor)
+					})
+					ui.Row(c).Gap(6).Shrink(0).AlignItems(ui.Center).Children(func() {
+						if st.Running {
+							if pressable(textButton(c, m.PluginsStop())).Clicked() {
+								owner.stopPluginProcess(id)
+							}
+						}
+						toggleLabel := m.PluginsEnable()
+						if p.State.Enabled {
+							toggleLabel = m.PluginsDisable()
+						}
+						if pressable(textButton(c, toggleLabel).Disabled(ph.busyID != "")).Clicked() && ph.busyID == "" {
+							owner.setPluginEnabled(id, !p.State.Enabled)
+						}
+						if pressable(textButton(c, m.PluginsRemove()).Disabled(ph.busyID != "")).Clicked() && ph.busyID == "" {
+							owner.removePluginByID(id)
+						}
+					})
+				})
 			}
-			if pressable(textButton(c, m.PluginsReload())).Clicked() {
-				owner.loadPluginsAndThemes()
-				owner.refreshPluginStatuses()
+			if len(ph.plugins) > 0 && len(availableOfficial) > 0 {
+				hline(c)
 			}
-			if pressable(textButton(c, m.PluginsOpenFolder())).Clicked() {
-				owner.openLocalDir(plugin.PluginsDir(owner.home))
+			for _, off := range availableOfficial {
+				title, desc := officialPluginLabels(m, off)
+				ui.Row(c.Key("off:"+off.ID)).Gap(12).AlignItems(ui.Center).Padding(6, 0).Children(func() {
+					ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, title).FontSize(fsBody).FontWeight(fwMedium)
+							pluginOfficialBadge(c, m.PluginsOfficialBadge())
+						})
+						ui.Text(c, desc).FontSize(fsSmall).TextColor(t.TextMuted).Wrap()
+						ui.Text(c, m.PluginsStatusNotInstalled()).FontSize(fsSmall).TextColor(colors(t).faint)
+					})
+					if ph.busyID == off.ID {
+						accentButton(c, m.PluginsInstalling()).Disabled(true).Shrink(0)
+					} else if pressable(accentButton(c, m.PluginsInstall()).Disabled(ph.busyID != "")).Shrink(0).Clicked() && ph.busyID == "" {
+						owner.installOfficialPlugin(off)
+					}
+				})
 			}
 		})
-		for _, p := range ph.plugins {
-			id := p.Manifest.ID
-			st := ph.statuses[id]
-			statusLabel := m.PluginsStatusIdle()
-			statusColor := t.TextMuted
-			if p.LoadErr != "" {
-				statusLabel = p.LoadErr
-				statusColor = t.Danger
-			} else if !p.State.Enabled {
-				statusLabel = m.PluginsStatusDisabled()
-			} else if st.Running {
-				statusLabel = m.PluginsStatusRunning(formatPluginMemory(st.MemoryKB))
-				statusColor = colors(t).sage
-			}
-
-			ui.Row(c.Key("inst:"+id)).Gap(8).AlignItems(ui.Center).Padding(6, 0).Children(func() {
-				ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, p.Manifest.DisplayName(zh)).FontSize(fsBody).FontWeight(fwMedium)
-						if plugin.IsOfficialID(id) {
-							pluginOfficialBadge(c, m.PluginsOfficialBadge())
-						}
-						ui.Text(c, p.Manifest.Version).FontSize(fsSmall).TextColor(colors(t).faint)
-					})
-					if desc := p.Manifest.DisplayDescription(zh); desc != "" {
-						ui.Text(c, desc).FontSize(fsSmall).TextColor(t.TextMuted).Wrap()
-					}
-					ui.Text(c, statusLabel).FontSize(fsSmall).TextColor(statusColor)
-				})
-				ui.Row(c).Gap(6).Shrink(0).AlignItems(ui.Center).Children(func() {
-					if st.Running {
-						if pressable(textButton(c, m.PluginsStop())).Clicked() {
-							owner.stopPluginProcess(id)
-						}
-					}
-					toggleLabel := m.PluginsEnable()
-					if p.State.Enabled {
-						toggleLabel = m.PluginsDisable()
-					}
-					if pressable(textButton(c, toggleLabel).Disabled(ph.busyID != "")).Clicked() && ph.busyID == "" {
-						owner.setPluginEnabled(id, !p.State.Enabled)
-					}
-					if pressable(textButton(c, m.PluginsRemove()).Disabled(ph.busyID != "")).Clicked() && ph.busyID == "" {
-						owner.removePluginByID(id)
-					}
-				})
-			})
-		}
-		if len(ph.plugins) > 0 && len(availableOfficial) > 0 {
-			hline(c)
-		}
-		for _, off := range availableOfficial {
-			title, desc := officialPluginLabels(m, off)
-			ui.Row(c.Key("off:"+off.ID)).Gap(12).AlignItems(ui.Center).Padding(6, 0).Children(func() {
-				ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, title).FontSize(fsBody).FontWeight(fwMedium)
-						pluginOfficialBadge(c, m.PluginsOfficialBadge())
-					})
-					ui.Text(c, desc).FontSize(fsSmall).TextColor(t.TextMuted).Wrap()
-					ui.Text(c, m.PluginsStatusNotInstalled()).FontSize(fsSmall).TextColor(colors(t).faint)
-				})
-				if ph.busyID == off.ID {
-					accentButton(c, m.PluginsInstalling()).Disabled(true).Shrink(0)
-				} else if pressable(accentButton(c, m.PluginsInstall()).Disabled(ph.busyID != "")).Shrink(0).Clicked() && ph.busyID == "" {
-					owner.installOfficialPlugin(off)
-				}
-			})
-		}
 	})
 
 	// 2. 单文件用户脚本（$POSSE_HOME/scripts/）
-	settingsCard(c, m.PluginsScriptsTitle(), m.PluginsScriptsNote(), func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			if pressable(accentButton(c, m.PluginsNewScriptBtn())).Clicked() {
+	settingsSection(c, m.PluginsScriptsTitle(), m.PluginsScriptsNote(), func() {
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			if pressable(compactButton(c.Key("plug-open-scripts"), m.PluginsOpenScripts())).Clicked() {
+				owner.openLocalDir(plugin.ScriptsDir(owner.home))
+			}
+			if pressable(compactAccentButton(c.Key("plug-new-script"), m.PluginsNewScriptBtn())).Clicked() {
 				owner.plugins.scriptDlg = &pluginNewScriptDialog{
 					body: "#!/usr/bin/env bash\nset -euo pipefail\necho \"Hello from Posse script\"\n",
 				}
 			}
-			if pressable(textButton(c, m.PluginsOpenScripts())).Clicked() {
-				owner.openLocalDir(plugin.ScriptsDir(owner.home))
-			}
 		})
-		if len(ph.scripts) == 0 {
-			ui.Text(c, m.PluginsScriptsEmpty()).FontSize(fsSmall).TextColor(t.TextMuted).Wrap()
-			return
-		}
-		for _, sc := range ph.scripts {
-			script := sc
-			ui.Row(c.Key("script:"+sc.Name)).Gap(8).AlignItems(ui.Center).Padding(4, 0).Children(func() {
-				ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-					ui.Text(c, script.Title).FontSize(fsBody).FontWeight(fwMedium)
-					if script.Description != "" {
-						ui.Text(c, script.Description).FontSize(fsSmall).TextColor(t.TextMuted).Wrap()
+	}, func() {
+		ui.Column(c).Padding(12, cardPad).Gap(8).Children(func() {
+			if len(ph.scripts) == 0 {
+				ui.Text(c, m.PluginsScriptsEmpty()).FontSize(fsSmall).TextColor(t.TextMuted).Wrap()
+				return
+			}
+			for _, sc := range ph.scripts {
+				script := sc
+				ui.Row(c.Key("script:"+sc.Name)).Gap(8).AlignItems(ui.Center).Padding(4, 0).Children(func() {
+					ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+						ui.Text(c, script.Title).FontSize(fsBody).FontWeight(fwMedium)
+						if script.Description != "" {
+							ui.Text(c, script.Description).FontSize(fsSmall).TextColor(t.TextMuted).Wrap()
+						}
+					})
+					if pressable(textButton(c, m.PluginsRunScript())).Shrink(0).Clicked() {
+						owner.runUserScript(script)
 					}
 				})
-				if pressable(textButton(c, m.PluginsRunScript())).Shrink(0).Clicked() {
-					owner.runUserScript(script)
-				}
-			})
-		}
+			}
+		})
 	})
 }
 
@@ -261,7 +258,7 @@ func (a *app) drawPluginAddDialog(c *ui.Context) {
 						title := m.PluginsAddChooseFolder()
 						go func() {
 							paths, err := openDialog(mygo.OpenDialogOptions{
-								Parent:      owner.win,
+								Parent:      owner.settingsDialogParent(),
 								Title:       title,
 								ButtonLabel: title,
 								Directory:   true,
@@ -278,7 +275,7 @@ func (a *app) drawPluginAddDialog(c *ui.Context) {
 						title := m.PluginsAddChooseArchive()
 						go func() {
 							paths, err := openDialog(mygo.OpenDialogOptions{
-								Parent:      owner.win,
+								Parent:      owner.settingsDialogParent(),
 								Title:       title,
 								ButtonLabel: title,
 								Filters:     []mygo.FileFilter{{Name: title, Extensions: []string{"zip", "gz", "tgz"}}},

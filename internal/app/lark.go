@@ -282,24 +282,36 @@ func (a *app) openLarkBotEditor(bot lark.BotConfig) {
 	}
 	l.editing = true
 	a.ensureAgentModels(l.draft.Agent, false)
+	if a.settingsOpen() {
+		a.navigateSettings(settingsRouteLarkBot)
+		l.editing = true
+	}
 }
 
 func (a *app) closeLarkBotEditor() {
 	l := &a.lark
+	wasEditing := l.editing
 	l.editing = false
 	l.botEditGen++
 	l.botWSPickSeq++
 	l.botWSPicking = false
 	l.botWSErr = ""
+	if wasEditing && a.settingsRoute() == settingsRouteLarkBot {
+		a.navigateSettings(settingsRouteLark)
+	}
 }
 
 func (a *app) closeLarkChatEditor() {
 	l := &a.lark
+	wasEditing := l.chatEditing
 	l.chatEditing = false
 	l.chatEditGen++
 	l.chatWSPickSeq++
 	l.chatWSPicking = false
 	l.chatWSErr = ""
+	if wasEditing && a.settingsRoute() == settingsRouteLarkChat {
+		a.navigateSettings(settingsRouteLark)
+	}
 }
 
 func (a *app) openLarkChatEditor(botID string, ov lark.ChatOverride, isNew bool) {
@@ -389,6 +401,10 @@ func (a *app) openLarkChatEditor(botID string, ov lark.ChatOverride, isNew bool)
 		a.loadLarkBotChats(botID)
 	}
 	a.ensureAgentModels(effAgent, false)
+	if a.settingsOpen() {
+		a.navigateSettings(settingsRouteLarkChat)
+		l.chatEditing = true
+	}
 }
 
 func (a *app) toggleLarkBot(id string, on bool) {
@@ -441,35 +457,14 @@ func (a *app) larkSettings(c *ui.Context) {
 		a.loadRoles()
 	}
 
-	settingsCard(c, m.LarkTitle(), m.LarkNote(), func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			if l.owner != "" {
-				ui.Text(c, m.LarkOwnerLabel()+": "+l.owner).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).Shrink(1)
-			}
-			ui.Spacer(c)
-			if pressable(textButton(c.Key("lark-refresh"), m.LarkRefresh())).Clicked() {
-				a.loadLark()
-			}
-			if !l.editing && !l.chatEditing && pressable(accentButton(c.Key("lark-add"), m.LarkAddBot())).Clicked() {
-				defProfile := ""
-				if len(l.profiles) > 0 {
-					defProfile = l.profiles[0].Name
-				}
-				defWS := ""
-				if len(a.workspaces) > 0 {
-					defWS = a.workspaces[0].ID
-				}
-				a.openLarkBotEditor(lark.BotConfig{
-					Profile:        defProfile,
-					Name:           defProfile,
-					WorkspaceID:    defWS,
-					Agent:          "antigravity",
-					PermissionMode: lark.PermAsk,
-					TriggerPolicy:  lark.TriggerSelf,
-					Enabled:        true,
-				})
-			}
-		})
+	settingsCard(c, m.SettingsLarkBotsSection(), m.LarkNote(), func() {
+		if l.owner != "" {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, m.LarkOwnerLabel()).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+				ui.Spacer(c)
+				ui.Text(c, l.owner).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).Shrink(1)
+			})
+		}
 
 		if l.err != "" {
 			ui.Text(c, l.err).FontSize(fsSmall).TextColor(t.Danger)
@@ -627,6 +622,22 @@ func (a *app) larkSettings(c *ui.Context) {
 	if l.chatEditing {
 		a.larkChatEditor(c)
 	}
+}
+
+func (a *app) larkBotSubpage(c *ui.Context) {
+	if !a.lark.editing {
+		a.larkSettings(c)
+		return
+	}
+	a.larkBotEditor(c)
+}
+
+func (a *app) larkChatSubpage(c *ui.Context) {
+	if !a.lark.chatEditing {
+		a.larkSettings(c)
+		return
+	}
+	a.larkChatEditor(c)
 }
 
 func (a *app) larkWorkspaceLabel(m locales.Messages, id string) string {
@@ -1320,7 +1331,7 @@ func (a *app) pickLarkWorkspaceFolder(m locales.Messages, target larkPickTarget)
 	var dialogErr error
 	a.inDialog(func() []string {
 		paths, err := openDialog(mygo.OpenDialogOptions{
-			Parent:      a.win,
+			Parent:      a.settingsDialogParent(),
 			Title:       m.LarkChooseFolderTitle(),
 			ButtonLabel: m.ChatChooseButton(),
 			Directory:   true,

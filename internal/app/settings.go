@@ -12,111 +12,17 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/agent"
+	"posse/internal/cliinstall"
 	"posse/internal/daemon"
 	"posse/internal/errtext"
 	"posse/locales"
 )
 
-// settingsBoardID 是设置页的 ID，不在侧栏里，从 ⌘, 和侧栏顶栏的齿轮进来。
-const settingsBoardID = "settings"
-
-func (a *app) openSettings() {
-	a.openBoard(settingsBoardID)
-	a.windowOwner().refreshCLIInfo()
-}
-
-// settingsTabs 是设置页左边的分类，右边只放选中的一类。
-var settingsTabs = []struct {
-	id    string
-	label func(locales.Messages) string
-	icon  *ui.SVG
-}{
-	{"general", locales.Messages.SettingsTabGeneral, iconSettings},
-	{"profile", locales.Messages.SettingsTabProfile, iconPeople},
-	{"agent", locales.Messages.SettingsTabAgent, iconSkill},
-	{"appearance", locales.Messages.SettingsTabAppearance, iconAppearance},
-	{"plugins", locales.Messages.SettingsTabPlugins, iconExtensions},
-	{"keys", locales.Messages.SettingsTabKeys, iconKeyboard},
-	{"lark", locales.Messages.SettingsTabLark, iconDiscussion},
-	{"about", locales.Messages.SettingsTabAbout, iconInfo},
-}
-
-// settingsBoard 是设置页：左边分类，右边是这一类的卡片。通用（语言、防休眠、恢复终端、终端选区、通知）、Agent（权限、套餐用量）、
-// 外观（图标大小，终端和编辑器的字体、字号、预览）、快捷键（keysettings.go）、关于（版本、更新和重启常驻进程、日志和数据目录）。手机配对在「手机」页。
-func (a *app) settingsBoard(c *ui.Context) {
-	t := c.Theme()
-	m := L(c)
-	a.band(c, func() {
-		titleText(c, a.moduleLabel(c, settingsBoardID, m.SettingsTitle()), fsTitle)
-		ui.Spacer(c)
-		a.closeBoardButton(c)
-	})
-	tab := a.settingsTab
-	if tab == "" {
-		tab = settingsTabs[0].id
-	}
-	ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
-		p := colors(t)
-		ui.Column(c).Width(184).Shrink(0).Padding(16, 12).Gap(2).Background(p.side).BorderWidth(0, hairline, 0, 0).BorderColor(p.line).Children(func() {
-			for _, s := range settingsTabs {
-				icon := func() { ui.Icon(c, s.icon).FontSize(iconSize).TextColor(t.Accent).Shrink(0) }
-				if a.navRowAt(c, "settings:"+s.id, s.id == tab, icon, s.label(m), "", "", nil).Clicked() {
-					a.settingsTab = s.id
-				}
-			}
-		})
-		ui.Scroll(c.Key("settings:" + tab)).Grow(1).Shrink(1).Basis(0).MinWidth(0).Children(func() {
-			ui.Column(c).Padding(24).AlignItems(ui.Center).Children(func() {
-				// 窗口窄时跟着变窄：定宽居中会向两边溢出，左边被分类栏盖住
-				ui.Column(c).WidthPercent(100).MaxWidth(640).Gap(16).Children(func() {
-					switch tab {
-					case "general":
-						a.languageSettings(c)
-						a.cliSettings(c)
-						a.chatSettings(c)
-						a.awakeSettings(c)
-						a.restoreSettings(c)
-						a.selectSettings(c)
-						a.closeSettings(c)
-						a.linkSettings(c)
-						a.notifySettings(c)
-					case "profile":
-						a.profileSettings(c)
-					case "agent":
-						a.agentSettings(c)
-						a.permissionSettings(c)
-						a.planSettings(c)
-					case "appearance":
-						a.themeSettings(c)
-						a.interfaceSettings(c)
-						a.termFontSettings(c)
-						a.editorFontSettings(c)
-					case "plugins":
-						a.pluginSettings(c)
-					case "keys":
-						a.keySettings(c)
-					case "lark":
-						a.larkSettings(c)
-					case "about":
-						a.updateSettings(c)
-						a.aboutSettings(c)
-					}
-				})
-			})
-		})
-	})
-}
-
+// settingsCard 保持外部调用方（插件、快捷键、飞书、个人资料、套餐用量）兼容，采用 Rex 风格 Grouped Form：
+// 标题在卡片外侧上方，长说明作为卡片外侧下方脚注，卡片自身带 hairline 细线。
 func settingsCard(c *ui.Context, title, note string, body func()) {
-	t := c.Theme()
-	card(c).Padding(20).Gap(12).Children(func() {
-		ui.Column(c).Gap(4).Children(func() {
-			cardTitle(c, title)
-			if note != "" {
-				ui.Text(c, note).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.5)
-			}
-		})
-		body()
+	settingsSection(c, title, note, nil, func() {
+		ui.Column(c).Padding(12, cardPad).Gap(12).Children(body)
 	})
 }
 
@@ -128,55 +34,191 @@ func settingsRow(c *ui.Context, label string, right func()) {
 	})
 }
 
-func (a *app) awakeSettings(c *ui.Context) {
-	st := a.daemon.Awake
-	m := L(c)
-	settingsCard(c, m.SettingsAwakeTitle(), m.SettingsAwakeNote(), func() {
-		if st == nil {
-			ui.Text(c, m.SettingsUpdateDaemonFirst()).FontSize(fsBody).TextColor(c.Theme().TextMuted)
-		} else {
-			sel := 0
-			var labels []string
-			for i, m := range awakeModes {
-				labels = append(labels, m.seg(L(c)))
-				if m.mode == st.Mode {
-					sel = i
-				}
-			}
-			if segmented(c, &sel, m.SettingsAwakeTitle(), labels...) {
-				a.setAwake(awakeModes[sel].mode)
-			}
-			ui.Text(c, awakeTip(m, st)).FontSize(fsSmall).TextColor(c.Theme().TextMuted)
-		}
-		a.screenSaverSettings(c)
-	})
+// --- 1. Posse 服务（顶部 Hero：更新 + 常驻进程 + 诊断与数据）
+
+func (a *app) settingsServicePage(c *ui.Context) {
+	a.updateSettings(c)
+	a.aboutSettings(c)
 }
 
-// restoreSettings 是重启电脑或常驻进程之后怎么恢复上次的终端，见 internal/daemon/restore.go。
-func (a *app) restoreSettings(c *ui.Context) {
+// --- 2. 通用（语言、草稿目录、命令行工具、会话与关闭行为）
+
+func (a *app) settingsGeneralPage(c *ui.Context) {
+	a.languageGrouped(c)
+	a.chatDirGrouped(c)
+	a.cliGrouped(c)
+	a.sessionBehaviorGrouped(c)
+}
+
+func (a *app) languageGrouped(c *ui.Context) {
 	m := L(c)
-	settingsCard(c, m.SettingsRestoreTitle(), m.SettingsRestoreNote(), func() {
-		on := a.restoreAll
-		settingsRow(c, m.SettingsRestoreAll(), func() {
-			if ui.Switch(c.Key("restoreAll"), &on).Label(m.SettingsRestoreAll()).Changed() {
-				a.setRestoreAll(on)
+	langs := mygo.App.Languages()
+	labels := []string{m.SettingsLanguageSystem()}
+	sel := 0
+	chosen := ""
+	if a.locale != "" {
+		chosen = i18nMatchLocale(a.locale, langs)
+	}
+	for i, tag := range langs {
+		labels = append(labels, cmp.Or(autonymOf(tag), tag))
+		if tag == chosen {
+			sel = i + 1
+		}
+	}
+	settingsSection(c, m.SettingsLanguageTitle(), m.SettingsLanguageNote(), nil, func() {
+		settingsFormRow(c, m.SettingsLanguageTitle(), "", func() {
+			if segmented(c.Key("lang-seg"), &sel, m.SettingsLanguageTitle(), labels...) {
+				tag := ""
+				if sel > 0 {
+					tag = langs[sel-1]
+				}
+				a.setLocale(tag)
 			}
 		})
 	})
 }
 
-func (a *app) linkSettings(c *ui.Context) {
+func (a *app) chatDirGrouped(c *ui.Context) {
 	m := L(c)
-	settingsCard(c, m.SettingsLinkTitle(), m.SettingsLinkNote(), func() {
-		on := a.state.LinkClickOpens
-		settingsRow(c, m.SettingsLinkClickOpens(), func() {
-			if ui.Switch(c.Key("linkClickOpens"), &on).Label(m.SettingsLinkClickOpens()).Changed() {
-				a.state.LinkClickOpens = on
+	foot := m.ChatSettingsNote()
+	if grok := m.ChatGrokNote(); grok != "" {
+		foot += "\n" + grok
+	}
+	settingsSection(c, m.ChatTitle(), foot, nil, func() {
+		settingsFormRow(c, shortPath(a.chatPath()), "", func() {
+			if a.chatPath() != agent.DefaultChatDir() && pressable(textButton(c.Key("chat-reset"), m.CommonResetToDefault())).Clicked() {
+				a.setChatDir("")
+			}
+			if pressable(textButton(c.Key("chat-pick"), m.ChatChangeFolderButton())).Clicked() {
+				go a.pickChatDir(m)
+			}
+		})
+	})
+}
+
+func (a *app) cliGrouped(c *ui.Context) {
+	owner := a.windowOwner()
+	if !owner.cliInfoLoaded {
+		owner.refreshCLIInfo()
+	}
+	info := owner.cliInfo
+	t, p, m := c.Theme(), colors(c.Theme()), L(c)
+	linkText := shortPath(info.LinkPath)
+
+	var status string
+	statusColor := t.TextMuted
+	switch info.State {
+	case cliinstall.StateInstalled:
+		status = m.SettingsCLIInstalled(linkText)
+		statusColor = p.sage
+	case cliinstall.StateOutdated:
+		status = m.SettingsCLIOutdated(linkText)
+		statusColor = p.honey
+	case cliinstall.StateConflict:
+		status = m.SettingsCLIConflict(linkText)
+		statusColor = t.Danger
+	default:
+		status = m.SettingsCLINotInstalled(linkText)
+	}
+
+	settingsSection(c, m.SettingsCLITitle(), m.SettingsCLIUsage(info.Command), nil, func() {
+		ui.Row(c).MinHeight(settingsRowMinHeight()).Padding(8, cardPad).Gap(12).AlignItems(ui.Center).Children(func() {
+			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+				ui.Text(c, status).FontSize(fsBody).TextColor(statusColor).Wrap()
+				ui.Text(c, m.SettingsCLINote()).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.45).Wrap()
+			})
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+				if info.State == cliinstall.StateInstalled || info.State == cliinstall.StateOutdated {
+					if pressable(textButton(c.Key("cli-rm"), m.SettingsCLIUninstall())).Clicked() {
+						owner.uninstallCLICommand()
+					}
+				}
+				label := m.SettingsCLIInstall()
+				if info.State == cliinstall.StateInstalled || info.State == cliinstall.StateOutdated {
+					label = m.SettingsCLIReinstall()
+				}
+				if pressable(accentButton(c.Key("cli-inst"), label)).Disabled(info.State == cliinstall.StateConflict).Clicked() {
+					owner.installCLICommand(true)
+				}
+			})
+		})
+		if info.State == cliinstall.StateInstalled && !info.DirInPATH {
+			settingsDivider(c)
+			ui.Column(c).Padding(8, cardPad).Children(func() {
+				ui.Text(c, m.CliInstalledPathHint(shortPath(filepath.Dir(info.LinkPath)))).FontSize(fsSmall).TextColor(statusColor).LineHeight(1.45).Wrap()
+			})
+		}
+		if info.OtherInPATH != "" {
+			settingsDivider(c)
+			ui.Column(c).Padding(8, cardPad).Children(func() {
+				ui.Text(c, m.SettingsCLIOtherInPATH(shortPath(info.OtherInPATH))).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).LineHeight(1.45).Wrap()
+			})
+		}
+	})
+}
+
+func (a *app) sessionBehaviorGrouped(c *ui.Context) {
+	m := L(c)
+	settingsSection(c, m.SettingsSessionBehaviorTitle(), "", nil, func() {
+		restoreOn := a.restoreAll
+		settingsFormRow(c, m.SettingsRestoreAll(), m.SettingsRestoreNote(), func() {
+			if ui.Switch(c.Key("restoreAll"), &restoreOn).Label(m.SettingsRestoreAll()).Changed() {
+				a.setRestoreAll(restoreOn)
+			}
+		})
+		settingsDivider(c)
+		closeOn := !a.state.CloseNoConfirm
+		settingsFormRow(c, m.SettingsCloseConfirm(), m.SettingsCloseNote(), func() {
+			if ui.Switch(c.Key("closeConfirm"), &closeOn).Label(m.SettingsCloseConfirm()).Changed() {
+				a.state.CloseNoConfirm = !closeOn
 				a.saveState()
 			}
 		})
+	})
+}
+
+// --- 3. 个人资料
+
+func (a *app) settingsProfilePage(c *ui.Context) {
+	a.profileSettings(c)
+}
+
+// --- 4. 外观与界面（三联缩略图 + L0 主题色板卡 + 3 列界面排版 + 主窗口布局）
+
+func (a *app) settingsAppearancePage(c *ui.Context) {
+	a.themeSettings(c)
+	a.interfaceSettings(c)
+	a.windowLayoutSettings(c)
+}
+
+// --- 5. 终端与编辑器（终端 4 列排版+预览、选区与链接、编辑器 4 列排版+预览）
+
+func (a *app) settingsTerminalPage(c *ui.Context) {
+	a.termFontSettings(c)
+	a.terminalInteractionGrouped(c)
+	a.editorFontSettings(c)
+}
+
+func (a *app) terminalInteractionGrouped(c *ui.Context) {
+	m := L(c)
+	settingsSection(c, m.SettingsTerminalInteractionTitle(), m.SettingsLinkNote(), nil, func() {
+		copyOn := a.state.TermCopyOnSelect
+		settingsFormRow(c, m.SettingsCopyOnSelect(), m.SettingsSelectNote(), func() {
+			if ui.Switch(c.Key("termCopyOnSelect"), &copyOn).Label(m.SettingsCopyOnSelect()).Changed() {
+				a.setCopyOnSelect(copyOn)
+			}
+		})
+		settingsDivider(c)
+		clickOpen := a.state.LinkClickOpens
+		settingsFormRow(c, m.SettingsLinkClickOpens(), "", func() {
+			if ui.Switch(c.Key("linkClickOpens"), &clickOpen).Label(m.SettingsLinkClickOpens()).Changed() {
+				a.state.LinkClickOpens = clickOpen
+				a.saveState()
+			}
+		})
+		settingsDivider(c)
 		swap := a.state.LinkSwapSystem
-		settingsRow(c, m.SettingsLinkSwapSystem(), func() {
+		settingsFormRow(c, m.SettingsLinkSwapSystem(), "", func() {
 			if ui.Switch(c.Key("linkSwapSystem"), &swap).Label(m.SettingsLinkSwapSystem()).Changed() {
 				a.state.LinkSwapSystem = swap
 				a.saveState()
@@ -185,26 +227,63 @@ func (a *app) linkSettings(c *ui.Context) {
 	})
 }
 
-func (a *app) selectSettings(c *ui.Context) {
+// --- 6. Agent（各家开关 + 权限模式 + 套餐用量）
+
+func (a *app) settingsAgentPage(c *ui.Context) {
+	a.agentSettings(c)
+	a.permissionSettings(c)
+	a.planSettings(c)
+}
+
+// --- 7. 通知与防休眠（通知 + 防休眠 + 隐私屏保，三张分组卡片直接平铺）
+
+func (a *app) settingsNotifyPage(c *ui.Context) {
+	a.notifySettings(c)
+	a.awakeSettings(c)
+	a.screenSaverSection(c)
+}
+
+func (a *app) screenSaverSection(c *ui.Context) {
+	owner := a.windowOwner()
+	if !owner.ssIsDarwin() {
+		return
+	}
 	m := L(c)
-	settingsCard(c, m.SettingsSelectTitle(), m.SettingsSelectNote(), func() {
-		on := a.state.TermCopyOnSelect
-		settingsRow(c, m.SettingsCopyOnSelect(), func() {
-			if ui.Switch(c.Key("termCopyOnSelect"), &on).Label(m.SettingsCopyOnSelect()).Changed() {
-				a.setCopyOnSelect(on)
-			}
+	settingsSection(c, m.ScreenSaverTitle(), m.ScreenSaverNote(), func() {
+		if pressable(compactButton(c.Key("ss-start-now"), m.ScreenSaverStartNow())).Clicked() {
+			owner.startScreenSaver()
+		}
+	}, func() {
+		ui.Column(c).Padding(12, cardPad).Gap(12).Children(func() {
+			owner.screenSaverControls(c)
 		})
 	})
 }
 
-func (a *app) closeSettings(c *ui.Context) {
-	m := L(c)
-	settingsCard(c, m.SettingsCloseTitle(), m.SettingsCloseNote(), func() {
-		on := !a.state.CloseNoConfirm
-		settingsRow(c, m.SettingsCloseConfirm(), func() {
-			if ui.Switch(c.Key("closeConfirm"), &on).Label(m.SettingsCloseConfirm()).Changed() {
-				a.state.CloseNoConfirm = !on
-				a.saveState()
+// --- 细项实现
+
+func (a *app) awakeSettings(c *ui.Context) {
+	st := a.daemon.Awake
+	t, m := c.Theme(), L(c)
+
+	settingsSection(c, m.SettingsAwakeTitle(), m.SettingsAwakeNote(), nil, func() {
+		if st == nil {
+			ui.Column(c).Padding(12, cardPad).Children(func() {
+				ui.Text(c, m.SettingsUpdateDaemonFirst()).FontSize(fsBody).TextColor(t.TextMuted)
+			})
+			return
+		}
+		sel := 0
+		var labels []string
+		for i, am := range awakeModes {
+			labels = append(labels, am.seg(m))
+			if am.mode == st.Mode {
+				sel = i
+			}
+		}
+		settingsFormRow(c, m.SettingsAwakeTitle(), awakeTip(m, st), func() {
+			if segmented(c.Key("awake-seg"), &sel, m.SettingsAwakeTitle(), labels...) {
+				a.setAwake(awakeModes[sel].mode)
 			}
 		})
 	})
@@ -213,15 +292,16 @@ func (a *app) closeSettings(c *ui.Context) {
 // notifySettings 是系统通知和 Dock 角标。通知由窗口发，关掉窗口后就不再有。
 func (a *app) notifySettings(c *ui.Context) {
 	m := L(c)
-	settingsCard(c, m.SettingsNotifyTitle(), m.SettingsNotifyNote(), func() {
+	settingsSection(c, m.SettingsNotifyTitle(), m.SettingsNotifyNote(), nil, func() {
 		notify, badge := !a.state.NotifyOff, !a.state.BadgeOff
-		settingsRow(c, m.SettingsNotifySystem(), func() {
+		settingsFormRow(c, m.SettingsNotifySystem(), "", func() {
 			if ui.Switch(c.Key("notify"), &notify).Label(m.SettingsNotifySystem()).Changed() {
 				a.state.NotifyOff = !notify
 				a.saveState()
 			}
 		})
-		settingsRow(c, m.SettingsNotifyBadge(), func() {
+		settingsDivider(c)
+		settingsFormRow(c, m.SettingsNotifyBadge(), "", func() {
 			if ui.Switch(c.Key("badge"), &badge).Label(m.SettingsNotifyBadge()).Changed() {
 				a.state.BadgeOff = !badge
 				a.saveState()
@@ -251,29 +331,36 @@ var permissionModes = []struct {
 
 func (a *app) permissionSettings(c *ui.Context) {
 	m := L(c)
-	settingsCard(c, m.SettingsPermissionTitle(), m.SettingsPermissionNote(), func() {
-		sel := 0
-		var labels []string
-		for i, pm := range permissionModes {
-			labels = append(labels, pm.seg(m))
-			if pm.mode == a.permission {
-				sel = i
+	sel := 0
+	var labels []string
+	for i, pm := range permissionModes {
+		labels = append(labels, pm.seg(m))
+		if pm.mode == a.permission {
+			sel = i
+		}
+	}
+	settingsSection(c, m.SettingsPermissionTitle(), m.SettingsPermissionNote(), nil, func() {
+		settingsFormRow(c, m.SettingsPermissionTitle(), permissionModes[sel].tip(m), func() {
+			if segmented(c.Key("perm-seg"), &sel, m.SettingsPermissionTitle(), labels...) {
+				a.setPermission(permissionModes[sel].mode)
 			}
-		}
-		if segmented(c, &sel, m.SettingsPermissionTitle(), labels...) {
-			a.setPermission(permissionModes[sel].mode)
-		}
-		ui.Text(c, permissionModes[sel].tip(m)).FontSize(fsSmall).TextColor(c.Theme().TextMuted).LineHeight(1.5)
+		})
 	})
 }
 
-// agentSettings 是各家 agent 的开关：关掉的不出现在新建会话、派发任务、新建工作区和手机里，常驻进程也拒绝启动它。
+// agentSettings 是各家 agent 的开关：带各家品牌色块，关掉的不出现在新建会话、派发任务和手机里。
 func (a *app) agentSettings(c *ui.Context) {
 	m := L(c)
-	settingsCard(c, m.SettingsAgentsTitle(), m.SettingsAgentsNote(), func() {
-		for _, name := range a.installedAgents() {
+	installed := a.installedAgents()
+	settingsSection(c, m.SettingsAgentsTitle(), m.SettingsAgentsNote(), nil, func() {
+		for i, name := range installed {
+			if i > 0 {
+				settingsDivider(c)
+			}
 			on := !slices.Contains(a.disabled, name)
-			settingsRow(c, agentTitle(name), func() {
+			ui.Row(c.Key("ag-row:"+name)).MinHeight(settingsRowMinHeight()).Padding(8, cardPad).Gap(12).AlignItems(ui.Center).Children(func() {
+				agentIcon(c, name, iconSize)
+				ui.Text(c, agentTitle(name)).FontSize(fsBody).Grow(1).Shrink(1)
 				if ui.Switch(c.Key("agent:"+name), &on).Label(agentTitle(name)).Changed() {
 					a.setAgentEnabled(name, on)
 				}
@@ -315,50 +402,189 @@ func themeSource(s string) mygo.ThemeSource {
 	return mygo.ThemeSystem
 }
 
-// themeSettings 选窗口的深浅。终端的配色跟着窗口，随轮询报给常驻进程，手机照它画（statusParams）。
+// themeSettings 选窗口的深浅（Rex 风格三联缩略图）及 L0 主题插件色板卡。
 func (a *app) themeSettings(c *ui.Context) {
-	m := L(c)
+	t, m := c.Theme(), L(c)
 	sel := max(slices.Index(themeSources, a.state.Theme), 0)
-	settingsCard(c, m.SettingsThemeTitle(), m.SettingsThemeNote(), func() {
-		if segmented(c, &sel, m.SettingsThemeTitle(), m.SettingsThemeSystem(), m.SettingsThemeLight(), m.SettingsThemeDark()) {
-			a.state.Theme = themeSources[sel]
-			a.saveState()
-			mygo.Theme.SetSource(themeSource(a.state.Theme))
-		}
-		a.pluginThemePickers(c)
+	modes := []struct {
+		id    string
+		label string
+	}{
+		{"", m.SettingsThemeSystem()},
+		{"light", m.SettingsThemeLight()},
+		{"dark", m.SettingsThemeDark()},
+	}
+	settingsSection(c, m.SettingsThemeTitle(), m.SettingsThemeNote(), nil, func() {
+		// 三联视觉缩略图：跟随系统 / 浅色 / 深色
+		ui.Row(c.Key("theme-thumbs")).Padding(16, cardPad).Gap(12).Children(func() {
+			for i, md := range modes {
+				selected := i == sel
+				opt := ui.Column(c.Key("scheme:" + md.id)).Grow(1).Shrink(1).Basis(0).MinWidth(0).Gap(6).
+					AlignItems(ui.Center).Role(ui.RoleRadio).Checked(selected).Label(md.label)
+				opt.Children(func() {
+					thumb := ui.Box(c).WidthPercent(100).Height(settingsSchemeThumbHeight()).Radius(rControl)
+					settingsSelectRing(c, thumb, selected)
+					modeName := md.id
+					accent := t.Accent
+					thumb.Draw(func(painter *ui.Painter, r ui.Rect) {
+						paintSchemeThumb(painter, r, modeName, accent)
+					})
+					lbl := ui.Text(c, md.label).FontSize(fsSmall)
+					if selected {
+						lbl.FontWeight(fwBold).TextColor(t.Text)
+					} else {
+						lbl.TextColor(t.TextMuted)
+					}
+				})
+				if opt.Clicked() && i != sel {
+					a.state.Theme = themeSources[i]
+					a.saveState()
+					if a.windowOwner().win != nil {
+						mygo.Theme.SetSource(themeSource(a.state.Theme))
+					}
+					a.invalidateAllWindows()
+				}
+			}
+		})
+		a.pluginThemeSwatches(c)
 	})
 }
 
-// interfaceSettings 是界面的字号、字重、字体平滑和图标大小。
-func (a *app) interfaceSettings(c *ui.Context) {
-	m := L(c)
-	settingsCard(c, m.SettingsInterfaceTitle(), m.SettingsInterfaceNote(), func() {
-		setType := func(f func(s *uiState)) {
-			f(&a.state)
-			setUIType(a.state.UIFontSize, a.state.UIWeight, a.state.UIBoldWeight)
-			a.saveState()
-		}
-		settingsRow(c, m.SettingsFontSize(), func() {
-			fontSizeStepper(c, fsBody, defaultUIFontSize, func(size float32) {
-				setType(func(s *uiState) {
-					s.UIFontSize = 0
-					if size = min(max(size, minUIFontSize), maxUIFontSize); size != defaultUIFontSize {
-						s.UIFontSize = size
+// pluginThemeSwatches 在主题卡片内渲染内置与 L0 主题插件色板卡。
+func (a *app) pluginThemeSwatches(c *ui.Context) {
+	owner := a.windowOwner()
+	ph := &owner.plugins
+	if !ph.loaded {
+		owner.loadPluginsAndThemes()
+	}
+	t, p, m := c.Theme(), colors(c.Theme()), L(c)
+	zh := isChineseLocale(c)
+
+	renderStrip := func(key, label, currentID string, darkStrip bool, opts []pluginThemeOption, onSelect func(id string)) {
+		settingsDivider(c)
+		ui.Column(c.Key(key)).Padding(12, cardPad).Gap(8).Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, label).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted).Grow(1).Shrink(1)
+				if key == "preset-light" || len(ph.lightList) == 0 {
+					link := ui.ButtonBase(c.Key("go-plug-themes")).Padding(2, 6).Radius(rSmall).Label(m.SettingsThemeManagePlugins())
+					if link.Hovered() {
+						link.Background(p.wash)
 					}
+					link.Children(func() {
+						ui.Text(c, m.SettingsThemeManagePlugins()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent).SingleLine()
+					})
+					if link.Clicked() {
+						owner.navigateSettings(settingsRoutePlugins)
+					}
+				}
+			})
+
+			builtinTheme, builtinPal, _, _ := buildOneTheme(darkStrip, nil)
+			type swatchItem struct {
+				id     string
+				name   string
+				bg     ui.Color
+				fg     ui.Color
+				accent ui.Color
+				dots   []ui.Color
+			}
+			items := []swatchItem{{
+				id: "", name: m.SettingsThemeBuiltin(),
+				bg: builtinTheme.Background, fg: builtinTheme.Text, accent: builtinTheme.Accent, dots: builtinPal.data,
+			}}
+			for _, o := range opts {
+				dots := make([]ui.Color, 0, len(o.Resolved.Palette.Data))
+				for _, dc := range o.Resolved.Palette.Data {
+					dots = append(dots, pluginColor(dc))
+				}
+				items = append(items, swatchItem{
+					id: o.ID, name: themeOptionName(zh, o),
+					bg: pluginColor(o.Resolved.UI.Background), fg: pluginColor(o.Resolved.UI.Text),
+					accent: pluginColor(o.Resolved.UI.Accent), dots: dots,
 				})
+			}
+
+			ui.Row(c).Gap(8).Wrap().Children(func() {
+				for _, it := range items {
+					selected := it.id == currentID
+					item := it
+					btn := ui.Column(c.Key("sw:" + item.id)).Width(sz(126)).Gap(4).AlignItems(ui.Center).
+						Role(ui.RoleRadio).Checked(selected).Label(item.name)
+					btn.Children(func() {
+						sw := ui.Box(c).WidthPercent(100).Height(settingsSwatchHeight()).Radius(rControl)
+						settingsSelectRing(c, sw, selected)
+						sw.Draw(func(painter *ui.Painter, r ui.Rect) {
+							paintThemeSwatch(painter, r, item.bg, item.fg, item.accent, item.dots)
+						})
+						lbl := ui.Text(c, item.name).FontSize(fsSmall).MaxLines(1)
+						if selected {
+							lbl.FontWeight(fwMedium).TextColor(t.Text)
+						} else {
+							lbl.TextColor(t.TextMuted)
+						}
+					})
+					if btn.Clicked() && !selected {
+						onSelect(item.id)
+					}
+				}
 			})
 		})
-		settingsRow(c, m.SettingsFontWeight(), func() {
-			stepper(c, m.SettingsFontWeight(), fmt.Sprint(fwBody),
+	}
+
+	if len(ph.lightList) > 0 {
+		renderStrip("preset-light", m.SettingsThemeLightPreset(), owner.state.ThemeLight, false, ph.lightList, func(id string) {
+			owner.state.ThemeLight = id
+			owner.saveState()
+			owner.applyActiveThemes()
+		})
+	}
+	if len(ph.darkList) > 0 {
+		renderStrip("preset-dark", m.SettingsThemeDarkPreset(), owner.state.ThemeDark, true, ph.darkList, func(id string) {
+			owner.state.ThemeDark = id
+			owner.saveState()
+			owner.applyActiveThemes()
+		})
+	}
+	if len(ph.lightList) == 0 && len(ph.darkList) == 0 {
+		renderStrip("preset-builtin", m.SettingsThemePresets(), "", t.Dark, nil, func(string) {})
+	}
+}
+
+// interfaceSettings 是界面的字号、字重、粗体、图标大小与字体平滑（3 列紧凑排版条）。
+func (a *app) interfaceSettings(c *ui.Context) {
+	m := L(c)
+	setType := func(f func(s *uiState)) {
+		f(&a.state)
+		setUIType(a.state.UIFontSize, a.state.UIWeight, a.state.UIBoldWeight)
+		a.saveState()
+	}
+	settingsSection(c, m.SettingsInterfaceTitle(), m.SettingsInterfaceNote(), nil, func() {
+		ui.Row(c.Key("ui-typo-strip")).AlignItems(ui.Stretch).Children(func() {
+			settingsCompactStepper(c, "ui-size", m.SettingsFontSize(), fmt.Sprintf("%g", fsBody),
+				a.state.UIFontSize == 0,
+				func(d int) {
+					setType(func(s *uiState) {
+						next := min(max(fsBody+float32(d), minUIFontSize), maxUIFontSize)
+						s.UIFontSize = 0
+						if next != defaultUIFontSize {
+							s.UIFontSize = next
+						}
+					})
+				},
+				func() { setType(func(s *uiState) { s.UIFontSize = 0 }) })
+			vline(c).Margin(12, 0)
+			settingsCompactStepper(c, "ui-weight", m.SettingsFontWeight(), fmt.Sprint(fwBody),
+				a.state.UIWeight == 0,
 				func(d int) { setType(func(s *uiState) { s.UIWeight = stepWeight(fwBody, d) }) },
 				func() { setType(func(s *uiState) { s.UIWeight = 0 }) })
-		})
-		settingsRow(c, m.SettingsBoldWeight(), func() {
-			stepper(c, m.SettingsBoldWeight(), fmt.Sprint(fwBold),
+			vline(c).Margin(12, 0)
+			settingsCompactStepper(c, "ui-bold", m.SettingsBoldWeight(), fmt.Sprint(fwBold),
+				a.state.UIBoldWeight == 0,
 				func(d int) { setType(func(s *uiState) { s.UIBoldWeight = stepWeight(fwBold, d) }) },
 				func() { setType(func(s *uiState) { s.UIBoldWeight = 0 }) })
 		})
-		settingsRow(c, m.SettingsIconSize(), func() {
+		settingsDivider(c)
+		settingsFormRow(c, m.SettingsIconSize(), "", func() {
 			sel := 0
 			var labels []string
 			for i, s := range iconSizes {
@@ -367,7 +593,7 @@ func (a *app) interfaceSettings(c *ui.Context) {
 					sel = i
 				}
 			}
-			if segmented(c, &sel, m.SettingsIconSize(), labels...) {
+			if segmented(c.Key("icon-sz"), &sel, m.SettingsIconSize(), labels...) {
 				iconSize = iconSizes[sel].size
 				a.state.IconSize = 0
 				if iconSize != defaultIconSize {
@@ -376,54 +602,55 @@ func (a *app) interfaceSettings(c *ui.Context) {
 				a.saveState()
 			}
 		})
-		settingsRow(c, m.SettingsProjectMeta(), func() {
-			sel := 1
-			if a.state.ProjectMetaHidden {
-				sel = 0
-			}
-			if segmented(c, &sel, m.SettingsProjectMeta(), m.CommonOff(), m.CommonOn()) {
-				a.state.ProjectMetaHidden = sel == 0
+		settingsDivider(c)
+		smooth := uiSmooth
+		settingsFormRow(c, m.SettingsFontSmoothing(), "", func() {
+			if ui.Switch(c.Key("ui-smooth"), &smooth).Label(m.SettingsInterfaceFontSmoothing()).Changed() {
+				uiSmooth = smooth
+				a.state.UISmooth = uiSmooth
 				a.saveState()
 			}
 		})
-		settingsRow(c, m.SettingsWorkspaceMeta(), func() {
-			sel := 1
-			if a.state.WorkspaceMetaHidden {
-				sel = 0
-			}
-			if segmented(c, &sel, m.SettingsWorkspaceMeta(), m.CommonOff(), m.CommonOn()) {
-				a.state.WorkspaceMetaHidden = sel == 0
+	})
+}
+
+func (a *app) windowLayoutSettings(c *ui.Context) {
+	m := L(c)
+	settingsSection(c, m.SettingsWindowLayoutTitle(), "", nil, func() {
+		projMeta := !a.state.ProjectMetaHidden
+		settingsFormRow(c, m.SettingsProjectMeta(), "", func() {
+			if ui.Switch(c.Key("proj-meta"), &projMeta).Label(m.SettingsProjectMeta()).Changed() {
+				a.state.ProjectMetaHidden = !projMeta
 				a.saveState()
 			}
 		})
-		settingsRow(c, m.SettingsFilesPanel(), func() {
+		settingsDivider(c)
+		wsMeta := !a.state.WorkspaceMetaHidden
+		settingsFormRow(c, m.SettingsWorkspaceMeta(), "", func() {
+			if ui.Switch(c.Key("ws-meta"), &wsMeta).Label(m.SettingsWorkspaceMeta()).Changed() {
+				a.state.WorkspaceMetaHidden = !wsMeta
+				a.saveState()
+			}
+		})
+		settingsDivider(c)
+		settingsFormRow(c, m.SettingsFilesPanel(), "", func() {
 			sel := 0
 			if a.state.FilesPanelShared {
 				sel = 1
 			}
-			if segmented(c, &sel, m.SettingsFilesPanel(), m.SettingsFilesPanelPerProject(), m.SettingsFilesPanelShared()) {
+			if segmented(c.Key("files-panel"), &sel, m.SettingsFilesPanel(), m.SettingsFilesPanelPerProject(), m.SettingsFilesPanelShared()) {
 				a.setFilesPanelShared(sel == 1)
 			}
 		})
-		settingsRow(c, m.SettingsGitPlace(), func() {
+		settingsDivider(c)
+		settingsFormRow(c, m.SettingsGitPlace(), "", func() {
 			sel := 1
 			if a.state.GitInTabBar {
 				sel = 0
 			}
-			if segmented(c, &sel, m.SettingsGitPlace(), m.SettingsGitPlaceTabBar(), m.SettingsGitPlaceStatusBar()) {
+			if segmented(c.Key("git-place"), &sel, m.SettingsGitPlace(), m.SettingsGitPlaceTabBar(), m.SettingsGitPlaceStatusBar()) {
 				a.state.GitInTabBar = sel == 0
 				a.branchPop = nil
-				a.saveState()
-			}
-		})
-		settingsRow(c, m.SettingsFontSmoothing(), func() {
-			sel := 0
-			if uiSmooth {
-				sel = 1
-			}
-			if segmented(c, &sel, m.SettingsInterfaceFontSmoothing(), m.CommonOff(), m.CommonOn()) {
-				uiSmooth = sel == 1
-				a.state.UISmooth = uiSmooth
 				a.saveState()
 			}
 		})
@@ -432,72 +659,91 @@ func (a *app) interfaceSettings(c *ui.Context) {
 
 func (a *app) termFontSettings(c *ui.Context) {
 	m := L(c)
-	settingsCard(c, m.SettingsTerminalTitle(), m.SettingsTerminalNote(), func() {
-		settingsRow(c, m.SettingsFont(), func() {
+	settingsSection(c, m.SettingsTerminalTitle(), m.SettingsTerminalNote(), nil, func() {
+		settingsFormRow(c, m.SettingsFont(), "", func() {
 			a.fontPicker(c, &a.termPick, a.termFamily, m.SettingsTerminalFont(), termFontFamily, m.FontsDefault(defaultTermFontName), a.setTermFamily)
 		})
-		settingsRow(c, m.SettingsFontSize(), func() {
-			fontSizeStepper(c, a.fontSize, defaultFontSize, a.setFontSize)
+		settingsDivider(c)
+		a.fontTypographyStrip(c, "term", a.fontSize, defaultFontSize, a.setFontSize,
+			func(s *uiState) (*int, *int, *float32, *bool) {
+				return &s.TermWeight, &s.TermBoldWeight, &s.TermLineHeight, &s.TermSmooth
+			}, defaultTermLineHeight, maxTermLineHeight, a.setTermStyle)
+		settingsDivider(c)
+		ui.Column(c).Padding(12, cardPad).Children(func() {
+			ui.Column(c).Padding(12).Radius(rControl).Background(colors(c.Theme()).code).Children(func() {
+				a.termPreviewContent(c)
+			})
 		})
-		a.fontStyleRows(c, func(s *uiState) (*int, *int, *float32, *bool) {
-			return &s.TermWeight, &s.TermBoldWeight, &s.TermLineHeight, &s.TermSmooth
-		}, defaultTermLineHeight, maxTermLineHeight, a.setTermStyle)
-		a.termPreview(c)
-	})
-}
-
-// fontStyleRows 是终端、编辑器卡片里共用的字重、粗体字重、行高、字体平滑四行。fields 取出 ui.json 里
-// 对应的四项（0 和 false 是默认），set 改完后让它生效并保存。
-func (a *app) fontStyleRows(c *ui.Context, fields func(s *uiState) (weight, bold *int, lineHeight *float32, smooth *bool),
-	defLineHeight, maxLineHeight float32, set func(f func(s *uiState))) {
-	w, b, l, sm := fields(&a.state)
-	weight, bold := weightsOf(*w, *b)
-	lh := cmp.Or(*l, defLineHeight)
-	change := func(f func(w, b *int, l *float32, sm *bool)) {
-		set(func(s *uiState) { f(fields(s)) })
-	}
-	m := L(c)
-	settingsRow(c, m.SettingsFontWeight(), func() {
-		stepper(c, m.SettingsFontWeight(), fmt.Sprint(weight),
-			func(d int) { change(func(w, _ *int, _ *float32, _ *bool) { *w = stepWeight(weight, d) }) },
-			func() { change(func(w, _ *int, _ *float32, _ *bool) { *w = 0 }) })
-	})
-	settingsRow(c, m.SettingsBoldWeight(), func() {
-		stepper(c, m.SettingsBoldWeight(), fmt.Sprint(bold),
-			func(d int) { change(func(_, b *int, _ *float32, _ *bool) { *b = stepWeight(bold, d) }) },
-			func() { change(func(_, b *int, _ *float32, _ *bool) { *b = 0 }) })
-	})
-	settingsRow(c, m.SettingsLineHeight(), func() {
-		stepper(c, m.SettingsLineHeight(), fmt.Sprintf("%.1f", lh),
-			func(d int) {
-				change(func(_, _ *int, l *float32, _ *bool) { *l = stepLineHeight(lh, d, maxLineHeight) })
-			},
-			func() { change(func(_, _ *int, l *float32, _ *bool) { *l = 0 }) })
-	})
-	settingsRow(c, m.SettingsFontSmoothing(), func() {
-		sel := 0
-		if *sm {
-			sel = 1
-		}
-		if segmented(c, &sel, m.SettingsFontSmoothing(), m.CommonOff(), m.CommonOn()) {
-			change(func(_, _ *int, _ *float32, sm *bool) { *sm = sel == 1 })
-		}
+		settingsDivider(c)
+		smooth := a.state.TermSmooth
+		settingsFormRow(c, m.SettingsFontSmoothing(), "", func() {
+			if ui.Switch(c.Key("term-smooth"), &smooth).Label(m.SettingsFontSmoothing()).Changed() {
+				a.setTermStyle(func(s *uiState) { s.TermSmooth = smooth })
+			}
+		})
 	})
 }
 
 func (a *app) editorFontSettings(c *ui.Context) {
 	m := L(c)
-	settingsCard(c, m.SettingsEditorTitle(), m.SettingsEditorNote(), func() {
-		settingsRow(c, m.SettingsFont(), func() {
+	settingsSection(c, m.SettingsEditorTitle(), m.SettingsEditorNote(), nil, func() {
+		settingsFormRow(c, m.SettingsFont(), "", func() {
 			a.fontPicker(c, &a.editorPick, a.editorFamily, m.SettingsEditorFont(), editorFontFamily, m.FontsDefault(defaultEditorFontName), a.setEditorFamily)
 		})
-		settingsRow(c, m.SettingsFontSize(), func() {
-			fontSizeStepper(c, a.editorSize, defaultEditorFontSize, a.setEditorFontSize)
+		settingsDivider(c)
+		a.fontTypographyStrip(c, "ed", a.editorSize, defaultEditorFontSize, a.setEditorFontSize,
+			func(s *uiState) (*int, *int, *float32, *bool) {
+				return &s.EditorWeight, &s.EditorBoldWeight, &s.EditorLineHeight, &s.EditorSmooth
+			}, defaultEditorLineHeight, maxEditorLineHeight, a.setEditorStyle)
+		settingsDivider(c)
+		ui.Column(c).Padding(12, cardPad).Children(func() {
+			ui.Column(c).Padding(12).Radius(rControl).Background(colors(c.Theme()).code).Children(func() {
+				a.editorPreviewContent(c)
+			})
 		})
-		a.fontStyleRows(c, func(s *uiState) (*int, *int, *float32, *bool) {
-			return &s.EditorWeight, &s.EditorBoldWeight, &s.EditorLineHeight, &s.EditorSmooth
-		}, defaultEditorLineHeight, maxEditorLineHeight, a.setEditorStyle)
-		a.editorPreview(c)
+		settingsDivider(c)
+		smooth := a.state.EditorSmooth
+		settingsFormRow(c, m.SettingsFontSmoothing(), "", func() {
+			if ui.Switch(c.Key("ed-smooth"), &smooth).Label(m.SettingsFontSmoothing()).Changed() {
+				a.setEditorStyle(func(s *uiState) { s.EditorSmooth = smooth })
+			}
+		})
+	})
+}
+
+// fontTypographyStrip 渲染借鉴 Rex 的 4 列横排排版条（字号 | 字重 | 粗体 | 行高）。
+func (a *app) fontTypographyStrip(c *ui.Context, prefix string, curSize, defSize float32, setSize func(float32),
+	fields func(s *uiState) (weight, bold *int, lineHeight *float32, smooth *bool),
+	defLineHeight, maxLineHeight float32, setStyle func(f func(s *uiState))) {
+	w, b, l, _ := fields(&a.state)
+	weight, bold := weightsOf(*w, *b)
+	lh := cmp.Or(*l, defLineHeight)
+	change := func(f func(w, b *int, l *float32, sm *bool)) {
+		setStyle(func(s *uiState) { f(fields(s)) })
+	}
+	m := L(c)
+	ui.Row(c.Key(prefix + "-typo-strip")).AlignItems(ui.Stretch).Children(func() {
+		settingsCompactStepper(c, prefix+"-sz", m.SettingsFontSize(), fmt.Sprintf("%g", curSize),
+			curSize == defSize,
+			func(d int) { setSize(curSize + float32(d)) },
+			func() { setSize(defSize) })
+		vline(c).Margin(12, 0)
+		settingsCompactStepper(c, prefix+"-wt", m.SettingsFontWeight(), fmt.Sprint(weight),
+			*w == 0,
+			func(d int) { change(func(w, _ *int, _ *float32, _ *bool) { *w = stepWeight(weight, d) }) },
+			func() { change(func(w, _ *int, _ *float32, _ *bool) { *w = 0 }) })
+		vline(c).Margin(12, 0)
+		settingsCompactStepper(c, prefix+"-bd", m.SettingsBoldWeight(), fmt.Sprint(bold),
+			*b == 0,
+			func(d int) { change(func(_, b *int, _ *float32, _ *bool) { *b = stepWeight(bold, d) }) },
+			func() { change(func(_, b *int, _ *float32, _ *bool) { *b = 0 }) })
+		vline(c).Margin(12, 0)
+		settingsCompactStepper(c, prefix+"-lh", m.SettingsLineHeight(), fmt.Sprintf("%.1f", lh),
+			*l == 0,
+			func(d int) {
+				change(func(_, _ *int, l *float32, _ *bool) { *l = stepLineHeight(lh, d, maxLineHeight) })
+			},
+			func() { change(func(_, _ *int, l *float32, _ *bool) { *l = 0 }) })
 	})
 }
 
@@ -522,15 +768,44 @@ func versionLabel(m locales.Messages, version, build string) string {
 }
 
 func (a *app) aboutSettings(c *ui.Context) {
-	t := c.Theme()
+	t, p, m := c.Theme(), colors(c.Theme()), L(c)
 	d := a.daemon
 	stale := d.Build != daemon.Build
-	m := L(c)
-	settingsCard(c, m.SettingsAboutTitle(), "", func() {
-		settingsRow(c, m.SettingsAboutWindow(), func() {
+
+	updating, unsupported := a.upgrade.status(d.Pid)
+	canUpdate := d.Pid != 0 && stale && !unsupported && d.Build != ""
+	// 窗口比常驻进程旧（打开了旧的 Posse.app）时不催更新：更新会把常驻进程换成窗口的旧版本
+	windowOlder := false
+	if mine, ok := buildTime(daemon.Build); ok {
+		if theirs, ok := buildTime(d.Build); ok {
+			windowOlder = mine.Before(theirs)
+		}
+	}
+
+	var staleNote string
+	if d.Pid != 0 && stale {
+		staleNote = m.SettingsDaemonStale()
+		switch {
+		case updating:
+			staleNote = m.SettingsDaemonUpdating()
+		case !canUpdate:
+			staleNote = m.SettingsDaemonNeedsRestart()
+		case windowOlder:
+			staleNote = m.SettingsDaemonWindowOlder()
+		}
+	}
+
+	settingsSection(c, m.SettingsAboutDaemon(), staleNote, nil, func() {
+		settingsFormRow(c, m.SettingsAboutWindow(), "", func() {
 			ui.Text(c, versionLabel(m, daemon.Version, daemon.Build)).FontSize(fsCode).Font(monoFont).TextColor(t.TextMuted)
 		})
-		settingsRow(c, m.SettingsAboutDaemon(), func() {
+		settingsDivider(c)
+		daemonSub := ""
+		if d.Pid != 0 {
+			c.After(time.Minute)
+			daemonSub = m.SettingsDaemonStarted(fmt.Sprint(d.Pid), agoInline(m, d.StartedAt))
+		}
+		settingsFormRow(c, m.SettingsAboutDaemon(), daemonSub, func() {
 			switch {
 			case d.Pid == 0:
 				ui.Text(c, m.SettingsDaemonNotConnected()).FontSize(fsBody).TextColor(t.TextMuted)
@@ -541,58 +816,81 @@ func (a *app) aboutSettings(c *ui.Context) {
 			}
 		})
 		if d.Pid != 0 {
-			c.After(time.Minute)
-			settingsRow(c, "", func() {
-				ui.Text(c, m.SettingsDaemonStarted(fmt.Sprint(d.Pid), agoInline(m, d.StartedAt))).FontSize(fsSmall).TextColor(t.TextMuted)
+			settingsDivider(c)
+			ui.Row(c).MinHeight(settingsRowMinHeight()).Padding(8, cardPad).Gap(12).AlignItems(ui.Center).Children(func() {
+				if !stale {
+					ui.Box(c).Padding(2, 8).Radius(rSmall).Background(soft(t, p.sage)).Children(func() {
+						ui.Text(c, m.SettingsServiceVersionMatch()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(p.sage)
+					})
+				} else {
+					ui.Box(c).Padding(2, 8).Radius(rSmall).Background(soft(t, p.honey)).Children(func() {
+						ui.Text(c, m.SettingsServiceStale()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(p.honey)
+					})
+				}
+				ui.Spacer(c)
+				if canUpdate {
+					update := accentButton
+					if windowOlder {
+						update = textButton
+					}
+					b := pressable(update(c.Key("upd-daemon"), m.SettingsUpdateDaemon()))
+					if updating {
+						b.Disabled(true)
+					}
+					if b.Clicked() {
+						a.upgradeDaemon(m, d.Pid, false)
+					}
+				}
 			})
 		}
-		updating, unsupported := a.upgrade.status(d.Pid)
-		canUpdate := d.Pid != 0 && stale && !unsupported && d.Build != ""
-		// 窗口比常驻进程旧（打开了旧的 Posse.app）时不催更新：更新会把常驻进程换成窗口的旧版本
-		windowOlder := false
-		if mine, ok := buildTime(daemon.Build); ok {
-			if theirs, ok := buildTime(d.Build); ok {
-				windowOlder = mine.Before(theirs)
-			}
+	})
+
+	settingsSection(c, m.SettingsDiagnosticsTitle(), "", nil, func() {
+		logRow := ui.Row(c.Key("diag-log")).MinHeight(settingsRowMinHeight()).Padding(8, cardPad).Gap(12).
+			AlignItems(ui.Center).Role(ui.RoleButton).Label(m.SettingsOpenLog())
+		if logRow.Hovered() {
+			logRow.Background(p.wash)
 		}
-		if d.Pid != 0 && stale {
-			note := m.SettingsDaemonStale()
-			switch {
-			case updating:
-				note = m.SettingsDaemonUpdating()
-			case !canUpdate:
-				note = m.SettingsDaemonNeedsRestart()
-			case windowOlder:
-				note = m.SettingsDaemonWindowOlder()
-			}
-			ui.Text(c, note).FontSize(fsBody).TextColor(t.Text).LineHeight(1.5)
+		logRow.Children(func() {
+			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+				ui.Text(c, m.SettingsOpenLog()).FontSize(fsBody)
+				if a.home != "" {
+					ui.Text(c, shortPath(filepath.Join(a.home, "daemon.log"))).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).MaxLines(1)
+				}
+			})
+			ui.Icon(c, iconChevron).FontSize(fsSmall).TextColor(p.faint).Shrink(0)
+		})
+		if logRow.Clicked() && a.home != "" {
+			mygo.Shell.OpenPath(filepath.Join(a.home, "daemon.log"))
 		}
-		ui.Row(c).Gap(8).Padding(4, 0, 0, 0).Children(func() {
-			if canUpdate {
-				update := accentButton
-				if windowOlder {
-					update = textButton
+
+		settingsDivider(c)
+		dirRow := ui.Row(c.Key("diag-dir")).MinHeight(settingsRowMinHeight()).Padding(8, cardPad).Gap(12).
+			AlignItems(ui.Center).Role(ui.RoleButton).Label(m.SettingsOpenDataDir())
+		if dirRow.Hovered() {
+			dirRow.Background(p.wash)
+		}
+		dirRow.Children(func() {
+			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+				ui.Text(c, m.SettingsOpenDataDir()).FontSize(fsBody)
+				if a.home != "" {
+					ui.Text(c, shortPath(a.home)).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).MaxLines(1)
 				}
-				b := pressable(update(c, m.SettingsUpdateDaemon()))
-				if updating {
-					b.Disabled(true)
-				}
-				if b.Clicked() {
-					a.upgradeDaemon(m, d.Pid, false)
-				}
-			}
+			})
+			ui.Icon(c, iconChevron).FontSize(fsSmall).TextColor(p.faint).Shrink(0)
+		})
+		if dirRow.Clicked() && a.home != "" {
+			mygo.Shell.OpenPath(a.home)
+		}
+
+		settingsDivider(c)
+		settingsFormRow(c, m.SettingsRestartDaemon(), "", func() {
 			button := textButton
 			if d.Pid != 0 && stale && !canUpdate {
 				button = accentButton
 			}
-			if pressable(button(c, m.SettingsRestartDaemon())).Clicked() {
+			if pressable(button(c.Key("diag-restart"), m.SettingsRestartDaemon())).Clicked() {
 				a.askRestartDaemon(m)
-			}
-			if pressable(textButton(c, m.SettingsOpenLog())).Clicked() {
-				mygo.Shell.OpenPath(filepath.Join(a.home, "daemon.log"))
-			}
-			if pressable(textButton(c, m.SettingsOpenDataDir())).Clicked() {
-				mygo.Shell.OpenPath(a.home)
 			}
 		})
 	})
@@ -600,7 +898,7 @@ func (a *app) aboutSettings(c *ui.Context) {
 
 // askRestartDaemon 先确认再停掉常驻进程；下一次轮询连不上 socket 时，窗口用自己的包把它拉起来。
 func (a *app) askRestartDaemon(m locales.Messages) {
-	a.confirm(m.SettingsRestartDaemonConfirm(), m.SettingsRestartDaemonBody(max(a.daemon.Running, 0)), m.SettingsRestart(), func() {
+	a.settingsConfirm(m.SettingsRestartDaemonConfirm(), m.SettingsRestartDaemonBody(max(a.daemon.Running, 0)), m.SettingsRestart(), func() {
 		go func() {
 			a.call("daemon.stop", nil, nil, 5*time.Second)
 			a.refresh()

@@ -651,6 +651,10 @@ func (a *app) startScreenSaver() {
 	} else {
 		owner.ssSetPresentation(true)
 	}
+	if owner.settings.win != nil && owner.settings.win.IsVisible() {
+		owner.settings.hiddenBySS = true
+		owner.settings.win.Hide()
+	}
 	if owner.win != nil {
 		owner.installMenu()
 	}
@@ -688,6 +692,10 @@ func (a *app) stopScreenSaver() {
 	owner.ssSetPresentation(false)
 	owner.ssSetNotifySuppressed(false)
 	owner.resetScreenSaverIdle()
+	if owner.settings.hiddenBySS && owner.settings.win != nil {
+		owner.settings.hiddenBySS = false
+		owner.settings.win.Show()
+	}
 	if owner.win != nil {
 		owner.installMenu()
 		owner.win.Invalidate()
@@ -1954,25 +1962,12 @@ func (a *app) buildScreenSaverPanel(c *ui.Context) {
 	})
 }
 
-// screenSaverSettings 渲染设置页「防休眠」卡片内的隐私屏保子区块（仅 macOS 显示）。
-func (a *app) screenSaverSettings(c *ui.Context) {
+// screenSaverControls 渲染隐私屏保核心配置行，供设置窗口「通知与防休眠」分组与测试共用。
+func (a *app) screenSaverControls(c *ui.Context) {
 	owner := a.windowOwner()
-	if !owner.ssIsDarwin() {
-		return
-	}
 	t := c.Theme()
 	m := L(c)
 	s := &owner.screenSaver
-
-	ui.Row(c.Key("ss-sep")).Height(hairline).Background(colors(t).line).Margin(4, 0)
-
-	ui.Row(c.Key("ss-head")).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, m.ScreenSaverTitle()).FontSize(fsBody).FontWeight(fwMedium).Grow(1).Shrink(1)
-		if pressable(textButton(c.Key("ss-start-now"), m.ScreenSaverStartNow())).Clicked() {
-			owner.startScreenSaver()
-		}
-	})
-	ui.Text(c, m.ScreenSaverNote()).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.5)
 
 	// 屏保画面：纯黑 / 极简时钟
 	settingsRow(c, m.ScreenSaverStyle(), func() {
@@ -2058,8 +2053,8 @@ func (a *app) screenSaverSettings(c *ui.Context) {
 		}
 		ui.Text(c, note).FontSize(fsSmall).TextColor(noteColor).Grow(1).Shrink(1).LineHeight(1.4)
 		if pressable(textButton(c.Key("ss-edit-key"), m.ScreenSaverShortcutEdit())).Clicked() {
-			a.settingsTab = "keys"
-			a.keyQuery = m.KeysScreenSaverLabel()
+			owner.keyQuery = m.KeysScreenSaverLabel()
+			owner.navigateSettings(settingsRouteKeys)
 		}
 	})
 

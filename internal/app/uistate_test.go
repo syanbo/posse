@@ -310,7 +310,6 @@ func TestCloseBoard(t *testing.T) {
 		},
 		func() { a.tasks, a.sorted, a.selected = nil, nil, taskBoardID },
 		func() { a.mobile.shown, a.mobile.loadedAt, a.selected = true, time.Now(), mobileBoardID },
-		func() { a.openSettings() },
 	} {
 		open()
 		tt.Frame()
@@ -325,7 +324,7 @@ func TestCloseBoard(t *testing.T) {
 	if a.history.sessions != nil {
 		t.Fatal("history sessions kept after close")
 	}
-	a.openSettings()
+	a.mobile.shown, a.mobile.loadedAt, a.selected = true, time.Now(), mobileBoardID
 	tt.Frame()
 	tt.Key(ui.Cmd, ui.KeyW)
 	tt.Frame()

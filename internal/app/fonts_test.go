@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
@@ -111,11 +110,8 @@ func TestFontPickerSearchEnter(t *testing.T) {
 	systemFonts.mu.Lock()
 	systemFonts.list, systemFonts.labels, systemFonts.done = []ui.FontFamily{{Name: "Helvetica"}, {Name: "Menlo", Monospaced: true}, {Name: "Monaco", Monospaced: true}}, nil, true
 	systemFonts.mu.Unlock()
-	a.selected, a.settingsTab = settingsBoardID, "appearance"
-	tt := newPreviewTester(a, false)
-	// 主题和界面两张卡片在上面，字体卡片要往下滚才看得见
-	tt.Scroll(900, 500, 0, 400)
-	pass(tt, 300*time.Millisecond)
+	a.openSettingsRoute(settingsRouteTerminal)
+	tt := newTester(a.settingsWindowView, settingsWindowWidth, settingsWindowHeight)
 	tt.Frame()
 	if err := tt.Click("终端字体"); err != nil {
 		t.Fatal(err)

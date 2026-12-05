@@ -19,8 +19,7 @@ func TestPreviewLarkSettings(t *testing.T) {
 			suffix = "dark"
 		}
 		a := previewApp(t)
-		a.selected = settingsBoardID
-		a.settingsTab = "lark"
+		a.openSettingsRoute(settingsRouteLark)
 		a.roles.loaded = true
 		a.roles.list = []store.Role{
 			{ID: "r_triage", Name: "Works 排查官", Description: "只读定位线上报障与日志，给出结论与回复话术。", Agent: "antigravity", Model: "gemini-4-neon", Effort: "medium", Permission: store.RolePermReadOnly, Color: 0},
@@ -75,7 +74,7 @@ func TestPreviewLarkSettings(t *testing.T) {
 				Efforts: []string{"low", "medium", "high", "xhigh", "max"},
 			},
 		}
-		savePNG(t, newPreviewTesterSize(a, dark, 1200, 1060), "settings-lark-"+suffix+".png")
+		savePNG(t, newSettingsPreviewTesterSize(a, dark, settingsWindowWidth, 980), "settings-lark-"+suffix+".png")
 	}
 }
 

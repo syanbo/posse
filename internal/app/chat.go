@@ -622,7 +622,7 @@ func (a *app) chatSettings(c *ui.Context) {
 }
 
 func (a *app) pickChatDir(l locales.Messages) {
-	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.win, Title: l.ChatChooseFolderTitle(), ButtonLabel: l.ChatChooseButton(),
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.settingsDialogParent(), Title: l.ChatChooseFolderTitle(), ButtonLabel: l.ChatChooseButton(),
 		DefaultPath: nearestDir(a.chatPath()), Directory: true})
 	if err != nil || len(paths) == 0 {
 		return

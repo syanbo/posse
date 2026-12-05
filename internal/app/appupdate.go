@@ -311,10 +311,10 @@ func (a *app) runUpdateCheck(manual bool, run func() (stagedVersion string, err 
 	a.update(func() { a.finishUpdateCheck(seq, wasManual, checked, readyVersion) })
 }
 
-// viewingAbout 表示当前窗口正停在「设置 → 关于」页（多主机视图下按当前显示的主机判断）。
+// viewingAbout 表示独立设置窗口正停在「Posse 服务（关于与更新）」页。
 func (a *app) viewingAbout() bool {
-	d := a.displayed()
-	return d != nil && d.selected == settingsBoardID && d.settingsTab == "about"
+	owner := a.windowOwner()
+	return owner != nil && owner.settingsOpen() && owner.settingsRoute() == settingsRouteAbout
 }
 
 // finishUpdateCheck 在界面线程写回检查时间；若用户在「设置 → 关于」页手动查到新版并等到就绪，
@@ -487,6 +487,10 @@ func (a *app) restartToUpdate(m locales.Messages) {
 	}
 	if docs := a.dirtyDocs(); len(docs) > 0 {
 		// 答过了（保存或不保存）就往下走，不再查一遍：选了不保存的文件还是改过的
+		if owner := a.windowOwner(); owner.win != nil {
+			owner.win.Show()
+			owner.win.Focus()
+		}
 		a.askUnsaved(docs, func() { a.installAndRelaunch(m) })
 		return
 	}
@@ -585,8 +589,7 @@ func (a *app) updateBar(c *ui.Context) {
 }
 
 func (a *app) openAbout() {
-	a.windowOwner().settingsTab = "about"
-	a.openSettings()
+	a.openSettingsRoute(settingsRouteAbout)
 }
 
 // updateSettings 是设置「关于」里的更新卡片。
@@ -849,7 +852,7 @@ func (a *app) updateProgressPanel(c *ui.Context, v updateView) {
 
 func (a *app) updateCard(c *ui.Context, reason string, v updateView) {
 	t := c.Theme()
-	card(c).Padding(20).Gap(12).Children(func() {
+	settingsGroupCard(c).Padding(16, cardPad).Gap(12).Children(func() {
 		// 操作按钮固定放在卡片顶行右侧，确保点击检查更新及各阶段切换时按钮零位移、不抖动。
 		ui.Row(c.Key("update-card-head")).MinHeight(buttonBox()).Gap(8).AlignItems(ui.Center).Children(func() {
 			cardTitle(c, L(c).UpdateTitle()).Grow(1).Shrink(1)

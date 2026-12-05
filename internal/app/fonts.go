@@ -421,9 +421,8 @@ type termPreviewSeg struct {
 	text  string
 }
 
-// termPreview 照终端的配色、用终端同样的字体（字重、粗体、行高、平滑）画一段提示符、ls 和中英混排。
-// 和终端一样自己排字画出来：普通文字的字体平滑关不掉，用 RichText 看不出平滑的区别。
-func (a *app) termPreview(c *ui.Context) {
+// termPreviewContent 直接绘制终端预览文本块（不含外层「预览」标题），供 Grouped Form 内嵌代码块容器调用。
+func (a *app) termPreviewContent(c *ui.Context) {
 	t := c.Theme()
 	light, dark := terminalThemes()
 	th := light
@@ -438,28 +437,34 @@ func (a *app) termPreview(c *ui.Context) {
 	lineH := (m.Ascent + m.Descent + m.LineGap) * termLineHeightOf(a.state)
 	base := (lineH-(m.Ascent+m.Descent))/2 + m.Ascent
 	lines := termPreviewLines(L(c))
-	previewBlock(c, func() {
-		ui.Box(c).Height(lineH * float32(len(lines))).Draw(func(p *ui.Painter, r ui.Rect) {
-			for i, line := range lines {
-				x := r.X
-				for _, seg := range line {
-					f, col := font, th.Foreground
-					if seg.bold {
-						f = boldFont
-					}
-					if seg.color >= 0 {
-						col = th.Palette[seg.color]
-					}
-					g := ui.Shape(seg.text, f)
-					p.Glyphs(g, x, r.Y+float32(i)*lineH+base, col)
-					w := float32(0)
-					for _, gl := range g {
-						w = max(w, gl.X+gl.Advance)
-					}
-					x += w
+	ui.Box(c).Height(lineH * float32(len(lines))).Draw(func(p *ui.Painter, r ui.Rect) {
+		for i, line := range lines {
+			x := r.X
+			for _, seg := range line {
+				f, col := font, th.Foreground
+				if seg.bold {
+					f = boldFont
 				}
+				if seg.color >= 0 {
+					col = th.Palette[seg.color]
+				}
+				g := ui.Shape(seg.text, f)
+				p.Glyphs(g, x, r.Y+float32(i)*lineH+base, col)
+				w := float32(0)
+				for _, gl := range g {
+					w = max(w, gl.X+gl.Advance)
+				}
+				x += w
 			}
-		})
+		}
+	})
+}
+
+// termPreview 照终端的配色、用终端同样的字体（字重、粗体、行高、平滑）画一段提示符、ls 和中英混排。
+// 和终端一样自己排字画出来：普通文字的字体平滑关不掉，用 RichText 看不出平滑的区别。
+func (a *app) termPreview(c *ui.Context) {
+	previewBlock(c, func() {
+		a.termPreviewContent(c)
 	})
 }
 
@@ -472,8 +477,8 @@ func greet(name string) string {
 	return fmt.Sprintf("hi %%s => %%d", name, len(name))
 }`
 
-// editorPreview 是一个只读的真编辑器，高亮、行号、行高都和文件标签里一样。
-func (a *app) editorPreview(c *ui.Context) {
+// editorPreviewContent 直接渲染只读编辑器预览，供 Grouped Form 内嵌代码块容器调用。
+func (a *app) editorPreviewContent(c *ui.Context) {
 	m := L(c)
 	// 换了界面语言，示例代码跟着换
 	text := fmt.Sprintf(editorPreviewText, m.FontsEditorSampleComment(), m.FontsEditorSampleGreeting())
@@ -483,7 +488,12 @@ func (a *app) editorPreview(c *ui.Context) {
 		a.editorDemo.Buffer.SetLanguage(editor.LanguageFor("preview.go"))
 	}
 	a.editorDemo.Font, a.editorDemo.LineHeight, a.editorDemo.BoldWeight = a.editorFont(), a.state.EditorLineHeight, a.editorBoldWeight()
+	editor.View(c.Key("editor-preview"), a.editorDemo)
+}
+
+// editorPreview 是一个只读的真编辑器，高亮、行号、行高都和文件标签里一样。
+func (a *app) editorPreview(c *ui.Context) {
 	previewBlock(c, func() {
-		editor.View(c.Key("editor-preview"), a.editorDemo)
+		a.editorPreviewContent(c)
 	})
 }

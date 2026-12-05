@@ -26,7 +26,10 @@ func newHostApp(c *client.Client, home string) *app {
 		pollWake: make(chan struct{}, 1),
 	}
 	a.selected, a.revealSel = a.state.Selected, true
-	if a.state.Selected != "" && !isBoard(a.state.Selected) {
+	if a.selected == settingsBoardID {
+		a.selected = a.state.LastWorkspace
+	}
+	if a.selected != "" && !isBoard(a.selected) {
 		a.revealKeepWS = a.state.Selected
 	}
 	a.lastWS = a.state.LastWorkspace

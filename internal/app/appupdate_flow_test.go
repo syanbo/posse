@@ -68,15 +68,15 @@ func TestUpdateNoticeStaysCompactWithoutSidebar(t *testing.T) {
 	}
 	checkNotice()
 	click(t, tt, "更新内容")
-	if a.selected != settingsBoardID || a.settingsTab != "about" {
+	if !a.settingsOpen() || a.settingsRoute() != settingsRouteAbout {
 		t.Fatal("release notes did not open About")
 	}
-	// 停在「设置 → 关于」时不重复显示底部就绪卡片
+	// 停在「设置 → Posse 服务（关于）」时不重复显示底部就绪卡片
 	if tt.HasText("Posse 0.1.42 已就绪") {
 		t.Fatal("update notice should be hidden on Settings > About")
 	}
 	// 切到其他设置分类时仍紧凑显示在提示区，关掉后不再出现
-	a.settingsTab = "general"
+	a.navigateSettings(settingsRouteGeneral)
 	tt.Frame()
 	checkNotice()
 	click(t, tt, "关闭提示")
@@ -100,8 +100,8 @@ func TestManualUpdateInAboutSuppressesNotice(t *testing.T) {
 		if tt.HasText("Posse 0.1.57 已就绪") {
 			t.Fatal("update notice should stay hidden on Settings > About")
 		}
-		// 切回工作区后也不再弹出底部卡片
-		a.selected = "w1"
+		// 关掉设置窗口后也不再弹出底部卡片
+		a.closeSettingsWindow()
 		tt.Frame()
 		if tt.HasText("Posse 0.1.57 已就绪") {
 			t.Fatal("update notice shown after manual update finished in About")
@@ -138,7 +138,7 @@ func TestManualUpdateInAboutSuppressesNotice(t *testing.T) {
 		if tt.HasText("Posse 0.1.57 已就绪") {
 			t.Fatal("update notice should stay hidden while viewing About")
 		}
-		a.selected = "w1"
+		a.closeSettingsWindow()
 		tt.Frame()
 		if tt.HasText("Posse 0.1.57 已就绪") {
 			t.Fatal("update notice shown after leaving About when menu joined auto download")
@@ -161,8 +161,8 @@ func TestManualUpdateInAboutSuppressesNotice(t *testing.T) {
 		<-started
 		a.openAbout()
 		a.runUpdateCheck(true, func() (string, error) { return "", nil })
-		// 下载途中切回工作区
-		a.selected = "w1"
+		// 下载途中关闭或离开关于页
+		a.closeSettingsWindow()
 		close(release)
 		<-done
 
@@ -186,7 +186,7 @@ func TestManualUpdateInAboutSuppressesNotice(t *testing.T) {
 		if tt.HasText("Posse 0.1.57 已就绪") {
 			t.Fatal("update notice should stay hidden while viewing About")
 		}
-		a.selected = "w1"
+		a.closeSettingsWindow()
 		tt.Frame()
 		if !tt.HasText("Posse 0.1.57 已就绪") {
 			t.Fatal("update notice should appear after leaving About for auto check")

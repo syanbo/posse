@@ -529,12 +529,11 @@ func TestScreenSaverSettingsUI(t *testing.T) {
 	now := time.Date(2026, 12, 3, 20, 0, 0, 0, time.Local)
 	a := newTestScreenSaverApp(t, &now)
 
+	a.openSettingsRoute(settingsRouteNotify)
 	tt := newTester(func(c *ui.Context) {
 		c.SetTheme(posseTheme(true))
-		ui.Column(c).Grow(1).Padding(16).Children(func() {
-			a.awakeSettings(c)
-		})
-	}, 640, 720)
+		a.settingsWindowView(c)
+	}, settingsWindowWidth, settingsWindowHeight)
 	tt.Frame()
 
 	if !tt.HasText("隐私屏保") {
@@ -549,6 +548,8 @@ func TestScreenSaverSettingsUI(t *testing.T) {
 	if !a.screenSaver.pwdEditing || a.state.ScreenSaverUnlock == screenSaverUnlockPassword {
 		t.Fatalf("expected inline password form without switching unlock mode yet")
 	}
+	tt.Scroll(560, 400, 0, 240)
+	tt.Frame()
 
 	// 两次密码不一致报错
 	a.screenSaver.pwdDraft = "abc123"

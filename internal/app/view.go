@@ -204,8 +204,6 @@ func (a *app) build(c *ui.Context) {
 					a.rolesBoard(c)
 				case a.selected == skillsBoardID:
 					a.skillsBoard(c)
-				case a.selected == settingsBoardID:
-					a.settingsBoard(c)
 				case a.selected == previewBoardID:
 					a.previewBoard(c)
 				default:
@@ -303,7 +301,6 @@ func (a *app) build(c *ui.Context) {
 	a.hostDialog(c)
 	a.sshAuthDialog(c)
 	a.pluginDeviceDialogs(c)
-	a.pluginSettingsDialogs(c)
 	a.pauseHiddenVideos()
 	if owner := a.windowOwner(); owner != nil {
 		modalOpen := c.ModalOpen()
@@ -320,9 +317,9 @@ func (a *app) shortcuts(c *ui.Context, w *workspace, cur *terminalInfo) {
 	if a.screenSaverActive() && !a.screenSaverPassthrough() {
 		return
 	}
-	// 离开设置页的快捷键分类就不再录了，免得快捷键一直不认
-	if a.keyRec != nil && (a.selected != settingsBoardID || a.settingsTab != "keys") {
-		a.keyRec = nil
+	// 离开设置窗口的快捷键分类就不再录了，免得快捷键一直不认
+	if owner := a.windowOwner(); owner.keyRec != nil && (!owner.settingsOpen() || owner.settingsRoute() != settingsRouteKeys) {
+		owner.keyRec = nil
 	}
 	if a.windowOwner().ssIsDarwin() && a.pressed(c, "screenSaver") {
 		a.windowOwner().handleScreenSaverHotkey()
@@ -574,9 +571,9 @@ func (a *app) zoomActiveView(w *workspace, step float32) {
 	}
 }
 
-// isBoard 报告选中的是不是任务、历史、技能、手机、设置或临时预览这几个不属于工作区的页面。
+// isBoard 报告选中的是不是任务、历史、技能、手机或临时预览这几个不属于工作区的页面。
 func isBoard(id string) bool {
-	return id == taskBoardID || id == historyBoardID || id == rolesBoardID || id == skillsBoardID || id == mobileBoardID || id == settingsBoardID || id == discBoardID || id == previewBoardID
+	return id == taskBoardID || id == historyBoardID || id == rolesBoardID || id == skillsBoardID || id == mobileBoardID || id == discBoardID || id == previewBoardID
 }
 
 // closeBoard 关掉当前的任务、历史、手机或设置页，回到上次看的工作区，放掉页面读进来的内容；

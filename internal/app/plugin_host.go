@@ -172,6 +172,9 @@ func (a *app) syncTerminalThemes(light, dark interface{}) {
 	if owner.win != nil {
 		owner.win.Invalidate()
 	}
+	if owner.settings.win != nil {
+		owner.settings.win.Invalidate()
+	}
 }
 
 // refreshPluginStatuses 异步向本机 possed 拉取运行中插件的实时 PID、内存与待审批列表。
@@ -346,7 +349,12 @@ func (a *app) runOnMain(fn func()) {
 		return
 	}
 	if owner.win != nil {
-		owner.win.Update(fn)
+		owner.win.Update(func() {
+			fn()
+			if owner.settings.win != nil {
+				owner.settings.win.Invalidate()
+			}
+		})
 		return
 	}
 	fn()

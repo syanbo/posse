@@ -13610,5 +13610,98 @@
   "tabDropNotFile": "Drop a file to preview it; drop folders onto the project sidebar",
   "@tabDropNotFile": {
     "description": "Error when dropping folders or non-regular files onto the workspace tab bar."
+  },
+  "settingsSearchPlaceholder": "Search Settings",
+  "@settingsSearchPlaceholder": {
+    "description": "Placeholder text for the global search field at the top of the standalone Settings window sidebar."
+  },
+  "settingsSearchEmpty": "No matching settings",
+  "@settingsSearchEmpty": {
+    "description": "Empty state shown when global settings search matches no items."
+  },
+  "settingsSearchMatches": "{count, plural, one {1 result} other {# results}}",
+  "@settingsSearchMatches": {
+    "description": "Section heading showing how many settings items matched the global search query.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsBack": "Back",
+  "@settingsBack": {
+    "description": "Tooltip and accessibility label for the Back button in the Settings window navigation bar."
+  },
+  "settingsForward": "Forward",
+  "@settingsForward": {
+    "description": "Tooltip and accessibility label for the Forward button in the Settings window navigation bar."
+  },
+  "settingsTabService": "Posse Service",
+  "@settingsTabService": {
+    "description": "Top hero sidebar item in the Settings window covering daemon status, updates, and diagnostics."
+  },
+  "settingsTabTerminal": "Terminal & Editor",
+  "@settingsTabTerminal": {
+    "description": "Sidebar category in the Settings window for terminal and editor typography, selection, and links."
+  },
+  "settingsTabNotify": "Notifications & Sleep",
+  "@settingsTabNotify": {
+    "description": "Sidebar category in the Settings window for system notifications, prevent sleep, and privacy screen saver."
+  },
+  "settingsServiceRunning": "Running · {ago}",
+  "@settingsServiceRunning": {
+    "description": "Subtitle on the Posse Service sidebar row showing the daemon is running and when it started.",
+    "placeholders": {
+      "ago": {
+        "type": "String",
+        "example": "2 hours ago"
+      }
+    }
+  },
+  "settingsServiceUpdateReady": "Update {version} ready",
+  "@settingsServiceUpdateReady": {
+    "description": "Subtitle on the Posse Service sidebar row when a staged app update is ready to install.",
+    "placeholders": {
+      "version": {
+        "type": "String",
+        "example": "0.13.0"
+      }
+    }
+  },
+  "settingsServiceStale": "Daemon update available",
+  "@settingsServiceStale": {
+    "description": "Subtitle on the Posse Service sidebar row when the running daemon build differs from the window."
+  },
+  "settingsServiceVersionMatch": "Matches window",
+  "@settingsServiceVersionMatch": {
+    "description": "Status tag shown in Settings › Posse Service when the daemon build matches the app window."
+  },
+  "settingsDiagnosticsTitle": "Diagnostics & Data",
+  "@settingsDiagnosticsTitle": {
+    "description": "Section heading in Settings › Posse Service for opening logs, data folder, and restarting the daemon."
+  },
+  "settingsSessionBehaviorTitle": "Sessions & Closing",
+  "@settingsSessionBehaviorTitle": {
+    "description": "Section heading in Settings › General grouping terminal restoration and close confirmation."
+  },
+  "settingsTerminalInteractionTitle": "Selection & Links",
+  "@settingsTerminalInteractionTitle": {
+    "description": "Section heading in Settings › Terminal & Editor grouping copy-on-select and terminal link clicks."
+  },
+  "settingsWindowLayoutTitle": "Window Layout",
+  "@settingsWindowLayoutTitle": {
+    "description": "Section heading in Settings › Appearance grouping sidebar metadata, files panel, and Git placement."
+  },
+  "settingsThemePresets": "Color Presets",
+  "@settingsThemePresets": {
+    "description": "Subheading inside the Theme card for built-in and plugin color themes."
+  },
+  "settingsThemeManagePlugins": "Manage Plugins",
+  "@settingsThemeManagePlugins": {
+    "description": "Inline link button in Settings › Appearance to jump to the Plugins category."
+  },
+  "settingsLarkBotsSection": "Bots & Group Routes",
+  "@settingsLarkBotsSection": {
+    "description": "Section heading in Settings › Feishu Bots listing configured bots."
   }
 }

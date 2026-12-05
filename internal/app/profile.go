@@ -223,7 +223,7 @@ func (a *app) profileSettings(c *ui.Context) {
 
 // pickAvatar 选一张图做草稿：按常驻进程同样的裁法裁好给预览，保存时才真正换上。
 func (a *app) pickAvatar(m locales.Messages) {
-	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.win, Title: m.SettingsProfilePickTitle(), ButtonLabel: m.SettingsProfileChoose(),
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.settingsDialogParent(), Title: m.SettingsProfilePickTitle(), ButtonLabel: m.SettingsProfileChoose(),
 		Filters: []mygo.FileFilter{{Name: m.SettingsProfileImages(), Extensions: []string{"png", "jpg", "jpeg"}}}})
 	var preview ui.ImageSource
 	var path string

@@ -62,6 +62,10 @@ func (a *app) startLocale() {
 		a.rememberLocale(mygo.App.ChosenLocale())
 		setErrLang(locale)
 		a.installMenu()
+		if a.settings.win != nil {
+			a.settings.win.SetTitle(appL().SettingsTitle())
+			a.settings.win.Invalidate()
+		}
 	})
 }
 
@@ -83,6 +87,14 @@ func setErrLang(locale string) {
 	} else {
 		errtext.SetCurrent(errtext.EN)
 	}
+}
+
+func i18nMatchLocale(locale string, langs []string) string {
+	return i18n.Match([]string{locale}, langs)
+}
+
+func autonymOf(tag string) string {
+	return i18n.Autonym(tag)
 }
 
 // languageSettings 是语言卡片：跟随系统，或 Posse 写了的语言之一，各用自己的名字（i18n.Autonym）。

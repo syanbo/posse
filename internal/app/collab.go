@@ -359,8 +359,7 @@ func (a *app) personRow(c *ui.Context, d *discDetail, p discPerson) {
 	if d.collab != nil && p.FP == d.collab.Self {
 		contextMenu(c, row, func(pm *popMenu) {
 			if pm.Item(m.DiscEditProfile()).Icon(iconSettings).Chosen() {
-				a.openSettings()
-				a.settingsTab = "profile"
+				a.openSettingsRoute(settingsRouteProfile)
 			}
 		})
 		return

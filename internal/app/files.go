@@ -1715,7 +1715,13 @@ func (a *app) unsavedDialog(c *ui.Context) {
 // update 把 fn 交给界面线程执行。测试里没有窗口，先排着，下一帧开头执行（runPending）。
 func (a *app) update(fn func()) {
 	if a.win != nil {
-		a.win.Update(fn)
+		owner := a.windowOwner()
+		a.win.Update(func() {
+			fn()
+			if owner != nil && owner.settings.win != nil {
+				owner.settings.win.Invalidate()
+			}
+		})
 		return
 	}
 	a.pendingMu.Lock()

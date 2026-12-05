@@ -275,8 +275,9 @@ func TestHostViewsWindowStateRouting(t *testing.T) {
 	b.rememberLocale("zh-Hans")
 	b.selected = "remote-workspace"
 	b.openSettings()
-	if v.active.Load() != a || a.selected != settingsBoardID || b.selected != "remote-workspace" {
-		t.Fatal("settings changed a hidden view")
+	// 设置改为独立窗口：打开设置不切走主窗口里的远端视图，只在本机 windowOwner 上打开设置窗
+	if v.active.Load() != b || !a.settingsOpen() || b.selected != "remote-workspace" {
+		t.Fatal("settings disturbed active remote view or did not open locally")
 	}
 	if a.locale != "zh-Hans" || a.seenFor != "" {
 		t.Fatal("window locale or seen cache not restored")
@@ -286,14 +287,14 @@ func TestHostViewsWindowStateRouting(t *testing.T) {
 		t.Fatal("old local locale replaced window choice")
 	}
 	b.openAbout()
-	if v.active.Load() != a || a.settingsTab != "about" || a.selected != settingsBoardID {
-		t.Fatal("about page not routed locally")
+	if v.active.Load() != b || !a.settingsOpen() || a.settingsRoute() != settingsRouteAbout {
+		t.Fatal("about page not routed to local standalone settings window")
 	}
-	if !slices.Equal(badges, []int{1, 0, 1, 0, 1}) {
+	if !slices.Equal(badges, []int{1, 0}) {
 		t.Fatalf("system badge updates = %v", badges)
 	}
-	b.updateBadge()
-	if len(badges) != 5 {
+	a.updateBadge()
+	if len(badges) != 2 {
 		t.Fatal("hidden view changed global badge")
 	}
 }

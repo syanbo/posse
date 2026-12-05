@@ -18,7 +18,7 @@ func TestHostNavigationModuleOwners(t *testing.T) {
 	b.workspaces = []workspace{{ID: "same-w", Path: "/remote/project"}, {ID: "chat-w", Kind: "main", Path: "/remote/chat"}}
 	a.state.LastWorkspace, b.state.LastWorkspace = "same-w", "same-w"
 	b.chatDir = "/remote/chat"
-	for _, id := range []string{discBoardID, skillsBoardID, mobileBoardID, settingsBoardID} {
+	for _, id := range []string{discBoardID, skillsBoardID, mobileBoardID} {
 		t.Run(id, func(t *testing.T) {
 			v.activate("remote")
 			b.selected = "same-w"
@@ -144,34 +144,34 @@ func TestHostNavigationLocalDevicePageRoundTrip(t *testing.T) {
 		t.Fatalf("remote did not connect with control: %+v", b.host.snapshot())
 	}
 
-	// 从远端进入本机设置页：本机应自动请求控制，不卡只读
-	b.openBoard(settingsBoardID)
+	// 从远端进入本机技能页：本机应自动请求控制，不卡只读
+	b.openBoard(skillsBoardID)
 	a.connectLocal(context.Background())
 	if !a.host.snapshot().Connected || !a.host.snapshot().Controlled {
 		t.Fatalf("entering local settings left local read-only: %+v", a.host.snapshot())
 	}
 
-	// 从本机设置页切回远端任务页：应自动复用连接并恢复控制，不停在已断开
+	// 从本机页切回远端任务页：应自动复用连接并恢复控制，不停在已断开
 	a.openBoard(taskBoardID)
 	awaitHostUpdate(t, b)
 	if k.views.active.Load() != b || !b.host.snapshot().Connected || !b.host.snapshot().Controlled {
 		t.Fatalf("returning from local settings to remote task did not seamlessly reconnect: active=%s snap=%+v", k.views.active.Load().viewID, b.host.snapshot())
 	}
 
-	// 若用户主动断开远端，再进设置页并切回任务页，不得擅自重连
+	// 若用户主动断开远端，再进本机页并切回任务页，不得擅自重连
 	k.disconnect(h.ID)
-	b.openBoard(settingsBoardID)
+	b.openBoard(skillsBoardID)
 	a.openBoard(taskBoardID)
 	if b.connecting || b.host.snapshot().Connected {
 		t.Fatalf("manually disconnected remote unexpectedly reconnected: connecting=%v snap=%+v", b.connecting, b.host.snapshot())
 	}
 
-	// 从设置页经 showModuleReady 返回挂起的远端，动作回调须等重连完成后再以有效控制身份执行
+	// 从本机页经 showModuleReady 返回挂起的远端，动作回调须等重连完成后再以有效控制身份执行
 	a.selectRemoteHost(h)
 	for i := 0; i < 4 && b.connecting; i++ {
 		awaitHostUpdate(t, b)
 	}
-	b.openBoard(settingsBoardID)
+	b.openBoard(skillsBoardID)
 	var ran, writable bool
 	a.showModuleReady(workspacesBoardID, func(target *app) {
 		ran = true
@@ -187,8 +187,8 @@ func TestHostNavigationLocalDevicePageRoundTrip(t *testing.T) {
 		t.Fatalf("showModuleReady callback after reconnect: ran=%v writable=%v", ran, writable)
 	}
 
-	// 离开远端进入设置页后若配置的目标地址变更，返回远端模块不得自动连向新地址
-	b.openBoard(settingsBoardID)
+	// 离开远端进入本机页后若配置的目标地址变更，返回远端模块不得自动连向新地址
+	b.openBoard(skillsBoardID)
 	changed := h
 	changed.Target = "new-target.example"
 	writeHostMenuConfig(t, a, changed)
@@ -198,7 +198,7 @@ func TestHostNavigationLocalDevicePageRoundTrip(t *testing.T) {
 		t.Fatalf("changed host config unexpectedly auto-reconnected: connecting=%v snap=%+v", b.connecting, b.host.snapshot())
 	}
 
-	// 尚未连上的建连中状态切入设置页（原建连被取消），返回任务页不得自动重新拨号
+	// 尚未连上的建连中状态切入本机页（原建连被取消），返回任务页不得自动重新拨号
 	writeHostMenuConfig(t, a, h)
 	a.loadHostMenu()
 	blockDial := make(chan struct{})
@@ -216,7 +216,7 @@ func TestHostNavigationLocalDevicePageRoundTrip(t *testing.T) {
 	if !b.connecting {
 		t.Fatal("expected remote host to be connecting")
 	}
-	b.openBoard(settingsBoardID)
+	b.openBoard(skillsBoardID)
 	a.openBoard(taskBoardID)
 	if b.connecting || b.host.snapshot().Connected {
 		t.Fatalf("canceled dial unexpectedly auto-reconnected on module return: connecting=%v snap=%+v", b.connecting, b.host.snapshot())
@@ -236,7 +236,7 @@ func TestHostNavigationNewMenu(t *testing.T) {
 			b.selected = "remote-w"
 			a.selectRemoteHost(h)
 			awaitHostUpdate(t, b)
-			b.openSettings()
+			b.openBoard(skillsBoardID)
 			tt := newTester(func(c *ui.Context) {
 				ui.Row(c).Fill().Children(func() { v.active.Load().navigation(c) })
 			}, 900, 560)

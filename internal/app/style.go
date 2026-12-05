@@ -147,6 +147,128 @@ func screenSaverSubmitBox() float32  { return sz(22) }
 func screenSaverHintHeight() float32 { return sz(20) }
 func screenSaverLockIcon() float32   { return sz(20) }
 
+const (
+	settingsWindowWidth     = 880
+	settingsWindowHeight    = 650
+	settingsWindowMinWidth  = 720
+	settingsWindowMinHeight = 520
+)
+
+func settingsSidebarWidth() float32      { return sz(220) }
+func settingsHeaderHeight() float32      { return sz(48) }
+func settingsHeroBadgeSize() float32     { return sz(30) }
+func settingsSchemeThumbHeight() float32 { return sz(74) }
+func settingsSwatchHeight() float32      { return sz(58) }
+func settingsRowMinHeight() float32      { return sz(42) }
+func settingsContentMaxWidth() float32   { return 660 }
+
+// settingsGroupCard 是设置窗口 Grouped Form 的圆角分组容器，用 hairline 细线与底色分层。
+func settingsGroupCard(c *ui.Context) ui.Element {
+	p := colors(c.Theme())
+	return ui.Column(c).Background(p.card).Radius(rCard).Border(hairline, p.line)
+}
+
+// settingsHistoryPill 是设置窗口顶栏的 < | > 历史导航胶囊。
+func settingsHistoryPill(c *ui.Context) ui.Element {
+	p := colors(c.Theme())
+	h := buttonBox()
+	return ui.Row(c).Height(h).Radius(full(h)).Background(p.fill).Border(hairline, p.line).AlignItems(ui.Center).Shrink(0)
+}
+
+// settingsSelectRing 给外观缩略图和主题色板卡在最上层画选中强调描边，避免被内部自定义绘制遮盖。
+func settingsSelectRing(c *ui.Context, e ui.Element, selected bool) ui.Element {
+	t, p := c.Theme(), colors(c.Theme())
+	stroke, width := p.line, float32(hairline)
+	if selected {
+		stroke, width = t.Accent, 2
+	}
+	return e.DrawOver(func(painter *ui.Painter, r ui.Rect) {
+		inset := width / 2
+		painter.Stroke(ui.Rect{X: r.X + inset, Y: r.Y + inset, W: r.W - width, H: r.H - width}, stroke, rControl-inset, width)
+	})
+}
+
+// paintSchemeThumb 绘制外观设置中「跟随系统 / 浅色 / 深色」的迷你窗口缩略图。
+func paintSchemeThumb(p *ui.Painter, r ui.Rect, mode string, accent ui.Color) {
+	drawHalf := func(clip ui.Rect, dark bool) {
+		p.Clip(clip, 0, func() {
+			bg := ui.Hex("#F4F3F0")
+			side := ui.Hex("#EAE8E3")
+			cardBg := ui.Hex("#FFFFFF")
+			bar := ui.RGBA(31, 30, 29, 0.22)
+			line := ui.RGBA(0, 0, 0, 0.08)
+			if dark {
+				bg = ui.Hex("#171716")
+				side = ui.Hex("#222220")
+				cardBg = ui.Hex("#2A2A27")
+				bar = ui.RGBA(236, 235, 232, 0.24)
+				line = ui.RGBA(255, 255, 255, 0.08)
+			}
+			p.Fill(r, bg, rControl)
+			sideW := r.W * 0.31
+			p.Fill(ui.Rect{X: r.X, Y: r.Y, W: sideW, H: r.H}, side, 0)
+			p.Fill(ui.Rect{X: r.X + sideW, Y: r.Y, W: hairline, H: r.H}, line, 0)
+			// 迷你红绿灯
+			dotR := float32(2.2)
+			tlColors := []ui.Color{ui.Hex("#FF5F57"), ui.Hex("#FEBC2E"), ui.Hex("#28C840")}
+			for i, col := range tlColors {
+				p.Fill(ui.Rect{X: r.X + 6 + float32(i)*6.5, Y: r.Y + 7, W: dotR * 2, H: dotR * 2}, col, dotR)
+			}
+			// 迷你侧栏行
+			for i, w := range []float32{0.62, 0.48, 0.56} {
+				p.Fill(ui.Rect{X: r.X + 6, Y: r.Y + 18 + float32(i)*9, W: (sideW - 12) * w, H: 4}, bar, 2)
+			}
+			// 迷你卡片区
+			bx := r.X + sideW + 7
+			bw := r.W - sideW - 14
+			p.Fill(ui.Rect{X: bx, Y: r.Y + 10, W: bw, H: r.H * 0.42}, cardBg, rSmall)
+			p.Fill(ui.Rect{X: bx + 6, Y: r.Y + 16, W: bw * 0.42, H: 4.5}, accent, 2.25)
+			p.Fill(ui.Rect{X: bx + 6, Y: r.Y + 25, W: bw * 0.72, H: 3.5}, bar, 1.75)
+			p.Fill(ui.Rect{X: bx, Y: r.Y + 10 + r.H*0.42 + 6, W: bw, H: r.H * 0.28}, cardBg, rSmall)
+			p.Fill(ui.Rect{X: bx + 6, Y: r.Y + 10 + r.H*0.42 + 12, W: bw * 0.54, H: 3.5}, bar, 1.75)
+		})
+	}
+	p.Clip(r, rControl, func() {
+		switch mode {
+		case "light":
+			drawHalf(r, false)
+		case "dark":
+			drawHalf(r, true)
+		default:
+			drawHalf(ui.Rect{X: r.X, Y: r.Y, W: r.W / 2, H: r.H}, false)
+			drawHalf(ui.Rect{X: r.X + r.W/2, Y: r.Y, W: r.W - r.W/2, H: r.H}, true)
+		}
+	})
+}
+
+// paintThemeSwatch 绘制外观设置中的主题色板卡（Aa + ~/ 强调胶囊 + 六色数据点）。
+func paintThemeSwatch(p *ui.Painter, r ui.Rect, bg, fg, accent ui.Color, dots []ui.Color) {
+	p.Fill(r, bg, rControl)
+	f := ui.Font{Size: fsBody, Weight: fwBold}
+	g := ui.Shape("Aa", f)
+	m := f.Metrics()
+	p.Glyphs(g, r.X+10, r.Y+10+m.Ascent, fg)
+
+	// 右上角 ~/ 提示符胶囊
+	pillW, pillH := float32(28), float32(16)
+	pillR := ui.Rect{X: r.X + r.W - pillW - 9, Y: r.Y + 9, W: pillW, H: pillH}
+	p.Fill(pillR, accent.Alpha(0.18), rSmall)
+	mf := ui.Font{Family: monoFont, Size: fsSmall - 1, Weight: fwMedium}
+	mg := ui.Shape("~/", mf)
+	mm := mf.Metrics()
+	p.Glyphs(mg, pillR.X+6, pillR.Y+(pillH-(mm.Ascent+mm.Descent))/2+mm.Ascent, accent)
+
+	// 底部六颗数据色点
+	shown := min(len(dots), 6)
+	dotD := float32(8)
+	gap := float32(4)
+	startX := r.X + 10
+	dotY := r.Y + r.H - dotD - 10
+	for i := range shown {
+		p.Fill(ui.Rect{X: startX + float32(i)*(dotD+gap), Y: dotY, W: dotD, H: dotD}, dots[i], dotD/2)
+	}
+}
+
 // miniBox 是标签、文件行里的小按钮（关闭、继续），放 fsSmall 的图标。
 func miniBox() float32 { return iconSize + 4 }
 
