@@ -606,8 +606,8 @@ func TestRolesModalResizablePersistsAndSwitchesColumns(t *testing.T) {
 		t.Fatalf("expected 2 columns by default: r0=%+v r1=%+v r2=%+v", r0, r1, r2)
 	}
 
-	// 2. 拖拽弹框右边缘把手向右拉宽（中心 x=680，默认宽 sz(680)，右边缘抓手 Right(-16) 宽 10 落在 center+modalW/2+6..+16）
-	gripX := float32(1360)/2 + sz(680)/2 + 11
+	// 2. 拖拽弹框右边缘把手向右拉宽（中心 x=680，默认宽 sz(680)，右边缘抓手 Right(-22) 宽 8 落在 center+modalW/2+14..+22）
+	gripX := float32(1360)/2 + sz(680)/2 + 18
 	gripY := float32(410)
 	tt.Press(gripX, gripY)
 	tt.Move(gripX+140, gripY)
@@ -682,23 +682,28 @@ func TestRolesLiveUsageAndQuickLaunchTarget(t *testing.T) {
 	// 目标工作区优先「当前所在工作区」：当前选在 w2 时，即便 role_ops 配了 DefaultWorkspaceID=w1，仍应落到 w2
 	w1, w2 := a.workspaces[0], a.workspaces[1]
 	a.selected = w2.ID
-	if got := a.roleLaunchTargetWorkspace(a.roles.list[4]); got == nil || got.ID != w2.ID {
+	if got := a.roleLaunchTargetWorkspace(nil, a.roles.list[4]); got == nil || got.ID != w2.ID {
 		t.Fatalf("target when viewing w2 = %+v, want %s", got, w2.ID)
 	}
 	// 不在工作区视图时，回退到角色默认工作区 w1
 	a.selected = ""
-	if got := a.roleLaunchTargetWorkspace(a.roles.list[4]); got == nil || got.ID != w1.ID {
+	if got := a.roleLaunchTargetWorkspace(nil, a.roles.list[4]); got == nil || got.ID != w1.ID {
 		t.Fatalf("target when outside workspace = %+v, want %s", got, w1.ID)
 	}
+	// 弹框顶栏手动切过目标工作区时，以顶栏选择为准
+	if got := a.roleLaunchTargetWorkspace(&roleModalState{launchWSID: w1.ID}, a.roles.list[0]); got == nil || got.ID != w1.ID {
+		t.Fatalf("target with explicit launchWSID = %+v, want %s", got, w1.ID)
+	}
 
-	// 在弹框里点击 role_ops 的一键启动按钮：渲染活状态且向当前工作区 w2 发 terminal.create(roleId)
+	// 在弹框里点击一键启动按钮：顶栏直接外显目标项目/工作区、渲染活状态，并向当前工作区 w2 发 terminal.create(roleId)
 	a.selected = w2.ID
 	a.openRolesManageModal()
 	tt := newPreviewTesterSize(a, false, 1200, 760)
-	if !tt.HasText("值班分身") || !tt.HasText("1 个终端") || !tt.HasText("1 个群聊") {
-		t.Fatal("role modal cards missing expected live status badges")
+	wantWSLabel := a.workspaceLabel(locales.In("zh-Hans"), w2)
+	if !tt.HasText(wantWSLabel) || !tt.HasText("值班分身") || !tt.HasText("1 个终端") || !tt.HasText("1 个群聊") {
+		t.Fatalf("role modal missing target workspace %q or live status badges", wantWSLabel)
 	}
-	wantTip := locales.In("zh-Hans").RolesStartInWorkspace(a.workspaceLabel(locales.In("zh-Hans"), w2))
+	wantTip := locales.In("zh-Hans").RolesStartInWorkspace(wantWSLabel)
 	if err := tt.Click(wantTip); err != nil {
 		t.Fatalf("click quick launch %q: %v", wantTip, err)
 	}

@@ -3478,12 +3478,13 @@ func (a *app) memberDialog(c *ui.Context) {
 					}
 					ui.Column(c).Gap(6).Children(func() {
 						ui.Text(c, m.GroupChatRoleFromLibrary()).FontSize(fsSmall).TextColor(t.TextMuted)
-						btn := ui.Row(c.Key("member-role-tpl-picker")).MinHeight(buttonBox()).Padding(4, 8).Gap(6).Radius(rControl).AlignItems(ui.Center).Role(ui.RoleButton).Label(tplLabel).Focusable()
-						bg := colors(t).fill
+						p := colors(t)
+						btn := ui.Row(c.Key("member-role-tpl-picker")).Height(sz(32)).Padding(0, 12).Gap(8).Radius(rControl).AlignItems(ui.Center).Role(ui.RoleButton).Label(tplLabel).Focusable()
+						bg := p.fill
 						if btn.Hovered() {
-							bg = colors(t).fillHi
+							bg = p.fillHi
 						}
-						btn.Background(btn.AnimateColor("bg", bg, hover))
+						btn.Background(btn.AnimateColor("bg", bg, hover)).BorderWidth(hairline).BorderColor(p.line)
 						pressable(btn)
 						btn.Children(func() {
 							if curTpl != nil {

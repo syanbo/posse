@@ -13008,6 +13008,10 @@
       }
     }
   },
+  "rolesLaunchTargetTip": "Target workspace for quick launch (click to switch)",
+  "@rolesLaunchTargetTip": {
+    "description": "Tooltip of the workspace indicator pill in the role modal header."
+  },
   "rolesLiveLarkCount": "{count, plural, one {# Feishu bot} other {# Feishu bots}}",
   "@rolesLiveLarkCount": {
     "description": "Badge on a role card showing how many Feishu bots use this role.",

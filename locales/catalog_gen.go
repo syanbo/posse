@@ -36587,6 +36587,20 @@ func (msgs Messages) RolesStartInWorkspace(workspace string) string {
 	return Catalog.Format(msgs.locale, "rolesStartInWorkspace", map[string]any{"workspace": workspace})
 }
 
+// RolesLaunchTargetTip says "Target workspace for quick launch (click to switch)"
+// in the language the app shows.
+//
+// Tooltip of the workspace indicator pill in the role modal header.
+func RolesLaunchTargetTip() string { return In(i18n.Locale()).RolesLaunchTargetTip() }
+
+// RolesLaunchTargetTip says "Target workspace for quick launch (click to switch)"
+// in the language of msgs.
+//
+// Tooltip of the workspace indicator pill in the role modal header.
+func (msgs Messages) RolesLaunchTargetTip() string {
+	return Catalog.Format(msgs.locale, "rolesLaunchTargetTip", nil)
+}
+
 // RolesLiveLarkCount says "{count, plural, one {# Feishu bot} other {# Feishu bots}}"
 // in the language the app shows.
 //

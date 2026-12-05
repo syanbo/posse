@@ -546,7 +546,10 @@ func drawMenuItems(c *ui.Context, leftPanel ui.Element, m *popMenu, st *menuStat
 				ui.Text(c, it.keys).FontSize(fsSmall).TextColor(muted).Shrink(0)
 			}
 			if it.sub != nil {
-				ui.Icon(c, iconChevron).FontSize(fsSmall).TextColor(muted).Shrink(0)
+				// 与 it.panel 的 miniBox 居中容器同宽，确保同菜单内子菜单箭头与面板箭头严格纵向对齐
+				ui.Box(c).Size(miniBox(), miniBox()).Center().Shrink(0).Children(func() {
+					ui.Icon(c, iconChevron).FontSize(fsSmall).TextColor(muted)
+				})
 			} else if it.panel != nil {
 				ch := ui.Box(c.Key("chev")).Size(miniBox(), miniBox()).Radius(rSmall).Center().Shrink(0)
 				if !it.disabled {

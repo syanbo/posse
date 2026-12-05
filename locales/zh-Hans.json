@@ -2478,6 +2478,7 @@
   "rolesLaunchMenu": "以角色启动",
   "rolesManageMenu": "管理角色…",
   "rolesStartInWorkspace": "在 {workspace} 启动终端",
+  "rolesLaunchTargetTip": "一键启动的目标工作区（点击可切换）",
   "rolesLiveLarkCount": "{count} 个飞书机器人",
   "rolesLiveTermCount": "{count} 个终端",
   "rolesLiveDiscCount": "{count} 个群聊",

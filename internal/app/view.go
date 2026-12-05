@@ -2299,7 +2299,6 @@ func (a *app) newTerminalButton(c *ui.Context, w *workspace, i int) {
 	}
 	menuButton(c, iconButton(c.Key("new"), iconPlus, L(c).TabNewTerminal()), func(m *popMenu) {
 		a.addAgentMenuItems(c, m, *w, i, true, true, false)
-		m.Separator()
 		if m.Item(L(c).WebTabName()).Icon(iconGlobe).Keys(a.keyText("newWeb")).Chosen() {
 			if i >= 0 && i != a.pane {
 				a.focusColumn(w, i, false)

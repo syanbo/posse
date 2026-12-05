@@ -357,9 +357,11 @@ func (a *app) addAgentMenuItems(c *ui.Context, m *popMenu, w workspace, paneIdx 
 			a.startAgentWithPref(w.ID, ag)
 		}
 	}
+	hasRolesItem := false
 	if !a.remoteHost() {
 		a.ensureRolesLoaded()
 		if roles := a.availableGlobalRoles(); len(roles) > 0 {
+			hasRolesItem = true
 			if len(agents) > 0 {
 				m.Separator()
 			}
@@ -386,7 +388,7 @@ func (a *app) addAgentMenuItems(c *ui.Context, m *popMenu, w workspace, paneIdx 
 		}
 	}
 	if withShell {
-		if len(agents) > 0 || (!a.remoteHost() && len(a.availableGlobalRoles()) > 0) {
+		if len(agents) > 0 && !hasRolesItem {
 			m.Separator()
 		}
 		label := lm.TermName()

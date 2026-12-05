@@ -337,6 +337,16 @@ func TestAgentLaunchMenuDirectAndPanel(t *testing.T) {
 	if a.launchPanel.prompt != "" {
 		t.Fatalf("prompt should be cleared after launch, got %q", a.launchPanel.prompt)
 	}
+	wantSeq := uiSaveSeq.Load()
+	path := uiStatePath(a.home)
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		uiSave.Lock()
+		done := uiSave.written[path] >= wantSeq
+		uiSave.Unlock()
+		if done {
+			break
+		}
+	}
 }
 
 func TestAgentLaunchDialogSummaryStaysStable(t *testing.T) {

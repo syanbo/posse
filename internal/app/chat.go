@@ -131,7 +131,7 @@ func chooseWorkspaceTitle(c *ui.Context, value *string, choices []workspaceChoic
 			selected = title
 		}
 	}
-	if ui.Select(c, &selected, titles).Changed() {
+	if ui.Select(c, &selected, titles).Height(sz(32)).Changed() {
 		if i := slices.Index(titles, selected); i >= 0 {
 			*value = choices[i].value
 			return true

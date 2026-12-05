@@ -92,6 +92,7 @@ type roleModalState struct {
 	onConfirm   func(ids []string)
 	editing     bool // true 时在弹框内切到二级新建/编辑视图，避免弹窗套弹窗
 	focusSearch bool
+	launchWSID  string // 管理模式顶栏手动切换的一键启动目标工作区，空表示跟随当前所在工作区
 	resize      roleModalResizeDrag
 }
 
@@ -1109,8 +1110,8 @@ func (a *app) roleModalResizeGrips(c *ui.Context, root ui.Element, rm *roleModal
 		})
 	}
 
-	// 四边隐形缩放热区（外扩贴合 Modal 20px 内边距外缘）
-	bindGrip(ui.Box(c.Key("rm-grip-r")).Absolute().Right(-16).Top(8).Bottom(8).Width(10).Cursor(ui.CursorResizeEW).KeepFocus(), 1, 0)
+	// 四边隐形缩放热区（外扩贴合 Modal 20px 内边距外缘；右边让出滚动条区域避免抢占滚动条拖拽）
+	bindGrip(ui.Box(c.Key("rm-grip-r")).Absolute().Right(-22).Top(8).Bottom(8).Width(8).Cursor(ui.CursorResizeEW).KeepFocus(), 1, 0)
 	bindGrip(ui.Box(c.Key("rm-grip-l")).Absolute().Left(-16).Top(8).Bottom(8).Width(10).Cursor(ui.CursorResizeEW).KeepFocus(), -1, 0)
 	bindGrip(ui.Box(c.Key("rm-grip-b")).Absolute().Bottom(-16).Left(8).Right(8).Height(10).Cursor(ui.CursorResizeNS).KeepFocus(), 0, 1)
 	bindGrip(ui.Box(c.Key("rm-grip-t")).Absolute().Top(-16).Left(8).Right(8).Height(10).Cursor(ui.CursorResizeNS).KeepFocus(), 0, -1)
@@ -1143,6 +1144,38 @@ func (a *app) roleModalListView(c *ui.Context, m locales.Messages, rm *roleModal
 		titleText(c, title, fsTitle)
 		if hasRoles {
 			ui.Text(c, m.RolesCount(len(owner.roles.list))).FontSize(fsSmall).TextColor(t.TextMuted).FontFeatures("tnum").Shrink(0)
+		}
+		if rm.mode == roleModalManage && rm.host == roleModalHostMain && hasRoles && !owner.remoteHost() && owner.request().canWrite() {
+			if targetWS := owner.roleLaunchTargetWorkspace(rm, store.Role{}); targetWS != nil {
+				wsLabel := owner.workspaceLabel(m, *targetWS)
+				pill := ui.Row(c.Key("rm-target-ws")).Height(compactBox()).Padding(0, 8).Gap(4).Radius(rSmall).AlignItems(ui.Center).
+					Role(ui.RoleButton).Label(wsLabel).Tooltip(m.RolesLaunchTargetTip()).Shrink(1).MinWidth(0)
+				bg := p.fill
+				if pill.Hovered() {
+					bg = p.fillHi
+				}
+				pill.Background(pill.AnimateColor("bg", bg, hover))
+				pill.Children(func() {
+					ui.Icon(c, owner.wsIcon(targetWS)).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+					ui.Text(c, wsLabel).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(1).MinWidth(0)
+					if len(owner.workspaces) > 1 {
+						ui.Icon(c, iconDown).FontSize(fsSmall).TextColor(p.faint).Shrink(0)
+					}
+				})
+				if len(owner.workspaces) > 1 {
+					menuButton(c, pill, func(menu *popMenu) {
+						for _, proj := range owner.projects {
+							for _, w := range owner.byProject[proj.ID] {
+								w := w
+								lbl := owner.workspaceLabel(m, w)
+								if menu.Item(lbl).Icon(owner.wsIcon(&w)).Checked(w.ID == targetWS.ID).Chosen() {
+									rm.launchWSID = w.ID
+								}
+							}
+						}
+					})
+				}
+			}
 		}
 		if owner.roles.notice != "" {
 			if time.Now().Before(owner.roles.noticeUntil) {
@@ -1198,15 +1231,15 @@ func (a *app) roleModalListView(c *ui.Context, m locales.Messages, rm *roleModal
 		owner.rolesErrorBanner(c, m)
 	}
 
-	// 主内容区：未手动定高时随内容自适应，手动拉伸高度后由滚动区弹性填满
-	sc := ui.Scroll(c.Key("rm-scroll"))
+	// 主内容区：滚动区向两边扩进弹窗内边距，内容再缩回 cardPad，让滚动条靠外缘不压住卡片
+	sc := ui.Scroll(c.Key("rm-scroll")).Margin(0, -cardPad)
 	if fixedHeight {
 		sc.Grow(1).MinHeight(0)
 	} else {
 		sc.MaxHeight(scrollMaxH)
 	}
 	sc.Children(func() {
-		ui.Column(c).Padding(2, 0).Gap(8).Children(func() {
+		ui.Column(c).Padding(2, cardPad).Gap(8).Children(func() {
 			if !hasRoles {
 				if owner.roles.loading || owner.roles.err != "" {
 					return
@@ -1388,7 +1421,7 @@ func (a *app) roleModalCard(c *ui.Context, m locales.Messages, rm *roleModalStat
 			}
 			disabled := owner.roles.busy || owner.roles.form.busy
 			if rm.mode == roleModalManage && rm.host == roleModalHostMain && !owner.remoteHost() && owner.request().canWrite() {
-				if targetWS := owner.roleLaunchTargetWorkspace(r); targetWS != nil {
+				if targetWS := owner.roleLaunchTargetWorkspace(rm, r); targetWS != nil {
 					wsLabel := owner.workspaceLabel(m, *targetWS)
 					if iconButtonSized(c.Key("rm-run-"+r.ID), iconPlay, m.RolesStartInWorkspace(wsLabel), compactBox(), smallIcon()).Disabled(disabled).Clicked() {
 						actionClicked = true
@@ -1477,16 +1510,16 @@ func (a *app) roleModalEditView(c *ui.Context, m locales.Messages, rm *roleModal
 
 	hline(c)
 
-	// 表单滚动正文（与弹框同宽，去掉多余左右空隙）
+	// 表单滚动正文：滚动区向两边扩进弹窗内边距，内容缩回 cardPad，使滚动条靠右缘不压住输入框
 	pickerEscaped := false
-	sc := ui.Scroll(c.Key("rm-edit-scroll"))
+	sc := ui.Scroll(c.Key("rm-edit-scroll")).Margin(0, -cardPad)
 	if fixedHeight {
 		sc.Grow(1).MinHeight(0)
 	} else {
 		sc.MaxHeight(scrollMaxH)
 	}
 	sc.Children(func() {
-		ui.Column(c).Padding(4, 2, 12, 2).Gap(12).Children(func() {
+		ui.Column(c).Padding(4, cardPad, 12, cardPad).Gap(12).Children(func() {
 			pickerEscaped = owner.roleEditorFields(c, m, f)
 		})
 	})
@@ -1596,8 +1629,14 @@ func (a *app) roleLiveUsage(roleID string) roleUsage {
 	return u
 }
 
-// roleLaunchTargetWorkspace 解析角色卡片一键启动的目标工作区：优先当前正在查看的工作区，其次角色默认工作区，最后兜底首个工作区。
-func (a *app) roleLaunchTargetWorkspace(r store.Role) *workspace {
+// roleLaunchTargetWorkspace 解析角色卡片一键启动的目标工作区：
+// 优先用户在弹框顶栏显式切换的工作区，其次当前正在查看的工作区，再其次角色默认工作区，最后兜底首个工作区。
+func (a *app) roleLaunchTargetWorkspace(rm *roleModalState, r store.Role) *workspace {
+	if rm != nil && rm.launchWSID != "" {
+		if w := a.workspace(rm.launchWSID); w != nil {
+			return w
+		}
+	}
 	if w := a.workspace(a.selected); w != nil {
 		return w
 	}
