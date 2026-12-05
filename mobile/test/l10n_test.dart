@@ -61,6 +61,23 @@ void main() {
     expect(zh.difference(en), isEmpty, reason: 'app_zh.arb 多的键');
   });
 
+  test('app_en.arb 每个键都带非空 description 且不用直撇号', () {
+    final map = jsonDecode(File('lib/l10n/app_en.arb').readAsStringSync()) as Map;
+    final errors = <String>[];
+    for (final k in _keys('app_en.arb')) {
+      final meta = map['@$k'];
+      final desc = meta is Map ? (meta['description'] as String?) : null;
+      if (desc == null || desc.trim().isEmpty) {
+        errors.add('app_en.arb missing @$k.description');
+      }
+      final val = map[k];
+      if (val is String && val.contains("'")) {
+        errors.add("app_en.arb $k contains straight apostrophe '; use curly ’: $val");
+      }
+    }
+    if (errors.isNotEmpty) fail(errors.join('\n'));
+  });
+
   test('lib 里不写中文字面量', () {
     final errors = <String>[];
     final seen = <String>{};

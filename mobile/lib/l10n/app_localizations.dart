@@ -5249,7 +5249,7 @@ abstract class AppLocalizations {
   /// Mobile discussions: member subtitle for someone else's agent
   ///
   /// In en, this message translates to:
-  /// **'On {name}\'s computer'**
+  /// **'On {name}’s computer'**
   String discOnComputer(String name);
 
   /// Profile screen title and the settings section title: the user's name and avatar.
@@ -5261,7 +5261,7 @@ abstract class AppLocalizations {
   /// Profile screen: note that the profile belongs to the currently connected computer.
   ///
   /// In en, this message translates to:
-  /// **'This changes the profile of the connected computer, {computer}. It\'s used in all of its discussions; agents keep their own names and icons.'**
+  /// **'This changes the profile of the connected computer, {computer}. It’s used in all of its discussions; agents keep their own names and icons.'**
   String profileNote(String computer);
 
   /// Settings: subtitle of the profile row.
@@ -5327,7 +5327,7 @@ abstract class AppLocalizations {
   /// Reason in profilePending: the host runs an old version.
   ///
   /// In en, this message translates to:
-  /// **'the host\'s Posse is too old'**
+  /// **'the host’s Posse is too old'**
   String get profileUnsupported;
 
   /// Profile screen: the picked image is too large to send to the computer.

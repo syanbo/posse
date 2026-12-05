@@ -104,4 +104,25 @@ void main() {
     ];
     _report(errors, '改用 ui/reicon.dart 里的 ReiconView 和 Reicons');
   });
+
+  test('自定义弹窗统一经 showPosseDialog / showPosseConfirm，不直接调 showDialog', () {
+    final call = RegExp(r'\bshowDialog\s*[<(]');
+    final errors = <String>[
+      for (final s in sources)
+        if (s.path != 'ui/widgets.dart')
+          for (final (n, line) in s.lines())
+            if (call.hasMatch(line)) '${s.path}:$n ${line.trim()}',
+    ];
+    _report(errors, '弹窗统一改用 ui/widgets.dart 里的 showPosseConfirm / showPosseDialog');
+  });
+
+  test('看桌面隐藏输入框不得禁 autocorrect / enableSuggestions（防 iOS 第三方输入法锁死英文）', () {
+    final deskPage = sources.firstWhere((s) => s.path == 'desk/desk_page.dart');
+    final bad = RegExp(r'\b(autocorrect|enableSuggestions)\s*:\s*false\b');
+    final errors = <String>[
+      for (final (n, line) in deskPage.lines())
+        if (bad.hasMatch(line)) '${deskPage.path}:$n ${line.trim()}',
+    ];
+    _report(errors, 'desk_page.dart 隐藏输入框须保留 autocorrect 与 enableSuggestions');
+  });
 }

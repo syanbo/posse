@@ -4133,7 +4133,7 @@
   "@discCopy": {
     "description": "Mobile discussions: copy a message's text"
   },
-  "discOnComputer": "On {name}'s computer",
+  "discOnComputer": "On {name}’s computer",
   "@discOnComputer": {
     "description": "Mobile discussions: member subtitle for someone else's agent",
     "placeholders": {
@@ -4146,7 +4146,7 @@
   "@profileTitle": {
     "description": "Profile screen title and the settings section title: the user's name and avatar."
   },
-  "profileNote": "This changes the profile of the connected computer, {computer}. It's used in all of its discussions; agents keep their own names and icons.",
+  "profileNote": "This changes the profile of the connected computer, {computer}. It’s used in all of its discussions; agents keep their own names and icons.",
   "@profileNote": {
     "description": "Profile screen: note that the profile belongs to the currently connected computer.",
     "placeholders": {
@@ -4208,7 +4208,7 @@
   "@profileOffline": {
     "description": "Reason in profilePending: the host is offline."
   },
-  "profileUnsupported": "the host's Posse is too old",
+  "profileUnsupported": "the host’s Posse is too old",
   "@profileUnsupported": {
     "description": "Reason in profilePending: the host runs an old version."
   },

@@ -546,7 +546,7 @@ func (a *app) settingsWindowView(c *ui.Context) {
 	route := owner.settingsRoute()
 	topTab := settingsTopTab(route)
 
-	if owner.keyRec == nil && c.Shortcut(ui.Cmd, ui.KeyF) {
+	if owner.pressed(c, "editor.find") {
 		s.focusSearch = true
 	}
 

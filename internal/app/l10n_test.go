@@ -231,3 +231,46 @@ func TestNoFlatMessages(t *testing.T) {
 		}
 	}
 }
+
+// TestCatalogDescriptions 英文源表的每个 Posse 键都必须带 @<key>.description，供翻译和上下文核对。
+func TestCatalogDescriptions(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "locales", "en.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range catalogKeys(t, "en.json") {
+		raw, ok := m["@"+k]
+		if !ok {
+			t.Errorf("locales/en.json missing @%s metadata", k)
+			continue
+		}
+		var meta struct {
+			Description string `json:"description"`
+		}
+		if err := json.Unmarshal(raw, &meta); err != nil || strings.TrimSpace(meta.Description) == "" {
+			t.Errorf("locales/en.json @%s missing non-empty description", k)
+		}
+	}
+}
+
+// TestCatalogCurlyApostrophes 英文译文统一使用弯撇号 ’，不写直撇号 '。
+func TestCatalogCurlyApostrophes(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "locales", "en.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range catalogKeys(t, "en.json") {
+		var s string
+		if json.Unmarshal(m[k], &s) == nil && strings.Contains(s, "'") {
+			t.Errorf("locales/en.json %s contains straight apostrophe '; use curly ’: %q", k, s)
+		}
+	}
+}

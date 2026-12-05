@@ -61,6 +61,35 @@ func TestPlaceholders(t *testing.T) {
 	}
 }
 
+// TestNoDuplicateCatalogFormats 译文表里同一英文格式串不能重复登记，避免前一条静默遮蔽后一条。
+func TestNoDuplicateCatalogFormats(t *testing.T) {
+	for lang, c := range catalogs {
+		seen := map[string]int{}
+		for i, e := range c.entries {
+			if prev, ok := seen[e.format]; ok {
+				t.Errorf("%s entries[%d] duplicates entries[%d]: %q", lang, i, prev, e.format)
+			}
+			seen[e.format] = i
+		}
+	}
+}
+
+// TestUnsupportedPrintfVerbs 译文表格式串只允许 errtext.compile 支持的占位动词（%s/%q/%v/%d/%w）。
+func TestUnsupportedPrintfVerbs(t *testing.T) {
+	anyVerb := regexp.MustCompile(`%(?:[#+\- 0]*\d*(?:\.\d+)?[a-zA-Z%])`)
+	for lang, c := range catalogs {
+		for _, e := range c.entries {
+			for _, tok := range anyVerb.FindAllString(e.format, -1) {
+				switch tok {
+				case "%s", "%q", "%v", "%d", "%w", "%%":
+				default:
+					t.Errorf("%s: %q contains unsupported printf verb %s (errtext only matches %%s/%%q/%%v/%%d/%%w)", lang, e.format, tok)
+				}
+			}
+		}
+	}
+}
+
 func TestMessage(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{`workspace "foo" not found`, "找不到工作区 foo"},

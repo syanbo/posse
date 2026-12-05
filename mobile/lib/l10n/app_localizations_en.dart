@@ -3098,7 +3098,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String discOnComputer(String name) {
-    return 'On $name\'s computer';
+    return 'On $name’s computer';
   }
 
   @override
@@ -3106,7 +3106,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String profileNote(String computer) {
-    return 'This changes the profile of the connected computer, $computer. It\'s used in all of its discussions; agents keep their own names and icons.';
+    return 'This changes the profile of the connected computer, $computer. It’s used in all of its discussions; agents keep their own names and icons.';
   }
 
   @override
@@ -3144,7 +3144,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get profileOffline => 'sent when the host is back online';
 
   @override
-  String get profileUnsupported => 'the host\'s Posse is too old';
+  String get profileUnsupported => 'the host’s Posse is too old';
 
   @override
   String get profileImageTooLarge =>
