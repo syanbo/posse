@@ -150,7 +150,7 @@ func (a *app) generateRoleFromPrompt(m locales.Messages, locale string) {
 	}
 	client := owner.c
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 95*time.Second)
 		var out struct {
 			Role      store.Role `json:"role"`
 			Generator string     `json:"generator"`

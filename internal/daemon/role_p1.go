@@ -36,8 +36,8 @@ const (
 	maxRoleGenPrompt    = 1000
 	maxRoleGenStdout    = 256 << 10
 	maxRoleGenStderr    = 32 << 10
-	roleGenTimeout      = 55 * time.Second
-	roleGenPerAttempt   = 15 * time.Second
+	roleGenTimeout      = 90 * time.Second
+	roleGenPerAttempt   = 35 * time.Second
 )
 
 func hasControlChar(s string) bool {
@@ -686,7 +686,7 @@ func runRoleGenCLI(ctx context.Context, agentName, exe, path, home, prompt strin
 		args = []string{"-p", "--output-format", "text", "--no-session-persistence", "--tools", "", "--setting-sources", "user"}
 		stdin = prompt
 	case "antigravity":
-		args = []string{"--disable-slash-commands", "--sandbox", "--output-format", "text", "-p=" + prompt}
+		args = []string{"--disable-slash-commands", "--sandbox", "--effort", "low", "--output-format", "text", "-p=" + prompt}
 	case "codex":
 		args = []string{"exec", "--ephemeral", "-s", "read-only", "--skip-git-repo-check", "-"}
 		stdin = prompt
