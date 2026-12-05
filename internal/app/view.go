@@ -202,7 +202,7 @@ func (a *app) build(c *ui.Context) {
 		ui.Column(c).Grow(1).Shrink(1).Basis(0).MinWidth(0).Children(func() {
 			// 分支按钮只在工作区的主界面显示，分支弹窗也只在那里画
 			var bw *workspace
-			isMainWorkspace := !board && a.selected != historyBoardID && a.selected != discBoardID && !isDiscKey(a.selected) &&
+			isMainWorkspace := !board && a.selected != historyBoardID && !isDiscKey(a.selected) &&
 				a.selected != mobileBoardID && a.selected != rolesBoardID && a.selected != skillsBoardID && a.selected != previewBoardID
 			contentCol := ui.Column(c).Grow(1).MinHeight(0)
 			if !isMainWorkspace {
