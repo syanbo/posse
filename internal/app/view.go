@@ -24,8 +24,20 @@ import (
 func (a *app) build(c *ui.Context) {
 	a.frameSeq++
 	a.runPending()
+	owner := a.windowOwner()
 	c.SetTheme(posseTheme(c.Theme().Dark))
-	a.shade.Store(map[bool]int32{false: 1, true: 2}[c.Theme().Dark])
+	curShade := map[bool]int32{false: 1, true: 2}[c.Theme().Dark]
+	a.shade.Store(curShade)
+	prevOwnerShade := owner.shade.Swap(curShade)
+	if prevOwnerShade != curShade {
+		owner.syncWindowMaterial()
+		if prevOwnerShade != 0 && owner.state.ThemeSyncClaude && !owner.themePick.open {
+			owner.syncClaudeThemeAsync(false)
+		}
+	}
+	if c.Vibrancy() && normalizeThemeMaterial(owner.state.ThemeMaterial) != themeMaterialSolid {
+		c.Root().Background(ui.Transparent)
+	}
 	// 文字输入框、编辑器这些 mygo 自己的菜单也由 Posse 自绘（sysMenuView）
 	c.PresentMenus(a.presentMenu)
 	for _, t := range a.toasts {
@@ -33,8 +45,7 @@ func (a *app) build(c *ui.Context) {
 	}
 	a.toasts = nil
 	a.snapPanels(c)
-	t := c.Theme()
-	p := colors(t)
+	sideBg, _, canvasBg := chromeColors(c, owner.state.ThemeMaterial)
 	board := a.selected == taskBoardID
 	if !board {
 		a.setWantedTask("")
@@ -175,9 +186,10 @@ func (a *app) build(c *ui.Context) {
 	root.Children(func() {
 		a.navigation(c)
 		if a.sidebarSlot() {
-			ui.Box(c).Width(a.sidebarSlotW).Shrink(0).Clip().Background(p.side).Children(func() {
+			ui.Box(c).Width(a.sidebarSlotW).Shrink(0).Clip().Children(func() {
 				// 内层左对齐锁定完整宽度，竖分隔线贴在外槽右缘，收起时文字保持在左缘淡出而不被先推出视野。
-				ui.Column(c).Absolute().Top(0).Bottom(0).Left(0).Width(a.sidebarWidth()).Background(p.side).Children(func() {
+				// 外槽不重复铺底，避免玻璃材质下双层半透明叠加发灰。
+				ui.Column(c).Absolute().Top(0).Bottom(0).Left(0).Width(a.sidebarWidth()).Background(sideBg).Children(func() {
 					a.sidebarWithOpacity(c, sideProgress)
 				})
 				if a.sidebarSlotW > 0 {
@@ -185,11 +197,18 @@ func (a *app) build(c *ui.Context) {
 				}
 			})
 		}
-		// 只占剩下的宽度：标签多了也不撑出窗口（右边停靠的文件栏要完整显示）
-		ui.Column(c).Grow(1).Shrink(1).Basis(0).MinWidth(0).Background(p.canvas).Children(func() {
+		// 只占剩下的宽度：标签多了也不撑出窗口（右边停靠的文件栏要完整显示）。
+		// 外层列不铺 canvasBg，避免底栏 statusBar 与工作区顶栏/留白框在玻璃材质下发生双层半透明叠加。
+		ui.Column(c).Grow(1).Shrink(1).Basis(0).MinWidth(0).Children(func() {
 			// 分支按钮只在工作区的主界面显示，分支弹窗也只在那里画
 			var bw *workspace
-			ui.Column(c).Grow(1).MinHeight(0).Children(func() {
+			isMainWorkspace := !board && a.selected != historyBoardID && a.selected != discBoardID && !isDiscKey(a.selected) &&
+				a.selected != mobileBoardID && a.selected != rolesBoardID && a.selected != skillsBoardID && a.selected != previewBoardID
+			contentCol := ui.Column(c).Grow(1).MinHeight(0)
+			if !isMainWorkspace {
+				contentCol.Background(canvasBg)
+			}
+			contentCol.Children(func() {
 				switch {
 				case board:
 					a.taskBoard(c)
@@ -204,14 +223,16 @@ func (a *app) build(c *ui.Context) {
 				case a.selected == previewBoardID:
 					a.previewBoard(c)
 				default:
-					if !a.remoteLandingCard(c, w) {
+					if a.remoteLandingCard(c, w) {
+						contentCol.Background(canvasBg)
+					} else {
 						a.main(c, w, cur)
 						bw = w
 					}
 				}
 			})
 			if !a.sidebarSlot() {
-				ui.Column(c).AlignSelf(ui.Start).MaxWidth(sidebarMax()).Shrink(0).Children(func() {
+				ui.Column(c).AlignSelf(ui.Start).MaxWidth(sidebarMax()).Shrink(0).Background(canvasBg).Children(func() {
 					a.sidebarNotices(c)
 				})
 			}
@@ -2208,19 +2229,22 @@ func statusText(m locales.Messages, status string) string {
 // --- 主区域
 
 func (a *app) main(c *ui.Context, w *workspace, cur *terminalInfo) {
-	t := c.Theme()
-	p := colors(t)
+	_, _, canvasBg := chromeColors(c, a.windowOwner().state.ThemeMaterial)
 	if w == nil {
 		if a.selected == chatVirtualID && a.loaded && a.request().canWrite() && a.chatPath() != "" {
 			vw := workspace{ID: chatVirtualID, Kind: "main", Path: a.chatPath()}
 			a.band(c, func() {})
-			a.emptyWorkspace(c, &vw)
+			ui.Column(c).Grow(1).MinHeight(0).Background(canvasBg).Children(func() {
+				a.emptyWorkspace(c, &vw)
+			})
 			return
 		}
 		a.band(c, func() {})
-		if a.loaded && len(a.projects) == 0 {
-			a.firstRun(c)
-		}
+		ui.Column(c).Grow(1).MinHeight(0).Background(canvasBg).Children(func() {
+			if a.loaded && len(a.projects) == 0 {
+				a.firstRun(c)
+			}
+		})
 		return
 	}
 	a.overPanelButton = false
@@ -2250,7 +2274,8 @@ func (a *app) main(c *ui.Context, w *workspace, cur *terminalInfo) {
 		// Basis(0)+Clip：标签多到放不下时左边自己裁掉，不把文件栏挤出窗口
 		ui.Column(c).Grow(1).Shrink(1).Basis(0).MinWidth(0).Clip().Children(func() { a.mainColumn(c, w, cur) })
 		if a.filesPanelOpen() || a.filesPanelSlotW > 0 {
-			ui.Box(c).Width(a.filesPanelSlotW).Shrink(0).Clip().Background(p.band).Children(func() {
+			// 外槽不铺背景，由内层 filesPanel 单层绘制 bandBg，避免玻璃材质双层叠加。
+			ui.Box(c).Width(a.filesPanelSlotW).Shrink(0).Clip().Children(func() {
 				ui.Row(c).Absolute().Top(0).Bottom(0).Left(0).Width(filesFullW).AlignItems(ui.Stretch).Children(func() {
 					vline(c)
 					a.filesPanel(c, w, filesProgress)
@@ -2585,8 +2610,13 @@ func (a *app) mainBody(c *ui.Context, w *workspace, cur *terminalInfo) {
 func (a *app) termPane(c *ui.Context, i int, cur *terminalInfo) {
 	t := c.Theme()
 	v := a.panes[i]
-	// 留一点内边距，文字不贴边
-	area := ui.Box(c.Key(i)).Grow(1).Background(t.Background).Padding(6, 4, 2, 12).Ref(&a.termAreaRef[i])
+	// 留一点内边距，文字不贴边；舒展模式下略放宽内边距提升呼吸感
+	area := ui.Box(c.Key(i)).Grow(1).Background(t.Background).Ref(&a.termAreaRef[i])
+	if normalizePaneDensity(a.windowOwner().state.PaneDensity) == paneDensityComfortable {
+		area.Padding(8, 8, 6, 12)
+	} else {
+		area.Padding(6, 4, 2, 12)
+	}
 	v.dir = v.term.Dir()
 	v.term.SetResizeDeferred(a.paneResizeDeferred())
 	area.Children(func() {

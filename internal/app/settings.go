@@ -714,6 +714,45 @@ func (a *app) pluginThemeSwatches(c *ui.Context) {
 			owner.alignThemeSplit(split, t.Dark)
 		}
 	})
+
+	// 窗口背景材质（实色 / 液态玻璃 / 系统毛玻璃）
+	settingsDivider(c)
+	matOpts := []string{themeMaterialSolid, themeMaterialGlass, themeMaterialNative}
+	matSel := max(slices.Index(matOpts, normalizeThemeMaterial(owner.state.ThemeMaterial)), 0)
+	settingsFormRow(c, m.SettingsThemeMaterialLabel(), m.SettingsThemeMaterialNote(), func() {
+		if segmented(c.Key("theme-material"), &matSel, m.SettingsThemeMaterialLabel(),
+			m.SettingsThemeMaterialSolid(), m.SettingsThemeMaterialGlass(), m.SettingsThemeMaterialNative()) {
+			owner.setThemeMaterial(matOpts[matSel])
+		}
+	})
+
+	// Claude Code CLI 主题联动（显式 opt-in，含冲突检测与还原）
+	settingsDivider(c)
+	syncClaude := owner.state.ThemeSyncClaude
+	settingsFormRow(c, m.SettingsThemeSyncClaudeLabel(), m.SettingsThemeSyncClaudeNote(), func() {
+		if ui.Switch(c.Key("theme-sync-claude"), &syncClaude).Label(m.SettingsThemeSyncClaudeLabel()).Changed() {
+			owner.setThemeSyncClaude(syncClaude)
+		}
+	})
+	if ph.claudeSyncErr != "" {
+		ui.Row(c.Key("claude-sync-err")).Margin(0, cardPad, 12, cardPad).Padding(8, 12).Radius(rControl).
+			Background(soft(t, t.Danger)).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, ph.claudeSyncErr).FontSize(fsSmall).TextColor(t.Danger).Wrap()
+		})
+	} else if owner.state.ThemeSyncClaude && ph.claudeSyncStatus == agent.ClaudeSyncConflict {
+		ui.Row(c.Key("claude-sync-conflict")).Margin(0, cardPad, 12, cardPad).Padding(8, 12).Gap(8).Radius(rControl).
+			Background(soft(t, p.honey)).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, m.SettingsThemeSyncClaudeConflict(cmp.Or(ph.claudeSyncCurrent, m.CommonDefault()))).FontSize(fsSmall).TextColor(p.honey).Grow(1).Shrink(1).Wrap()
+			if pressable(compactButton(c.Key("claude-sync-force"), m.SettingsThemeSyncClaudeOverwrite())).Clicked() {
+				owner.forceSyncClaudeTheme()
+			}
+		})
+	} else if owner.state.ThemeSyncClaude && ph.claudeSyncStatus == agent.ClaudeSyncOK && ph.claudeSyncCurrent != "" {
+		ui.Row(c.Key("claude-sync-ok")).Margin(0, cardPad, 12, cardPad).Padding(8, 12).Radius(rControl).
+			Background(soft(t, p.sage)).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, m.SettingsThemeSyncClaudeSynced(ph.claudeSyncCurrent)).FontSize(fsSmall).TextColor(p.sage)
+		})
+	}
 }
 
 // interfaceSettings 是界面的字号、字重、粗体、图标大小与字体平滑（3 列紧凑排版条）。
@@ -781,8 +820,30 @@ func (a *app) interfaceSettings(c *ui.Context) {
 }
 
 func (a *app) windowLayoutSettings(c *ui.Context) {
+	owner := a.windowOwner()
 	m := L(c)
 	settingsSection(c, m.SettingsWindowLayoutTitle(), "", nil, func() {
+		densitySel := 0
+		if normalizePaneDensity(owner.state.PaneDensity) == paneDensityComfortable {
+			densitySel = 1
+		}
+		settingsFormRow(c, m.SettingsPaneDensityLabel(), "", func() {
+			if segmented(c.Key("pane-density"), &densitySel, m.SettingsPaneDensityLabel(), m.SettingsPaneDensityCompact(), m.SettingsPaneDensityComfortable()) {
+				if densitySel == 1 {
+					owner.setPaneDensity(paneDensityComfortable)
+				} else {
+					owner.setPaneDensity(paneDensityCompact)
+				}
+			}
+		})
+		settingsDivider(c)
+		dimInactive := owner.state.InactivePaneDim
+		settingsFormRow(c, m.SettingsInactivePaneDimLabel(), m.SettingsInactivePaneDimNote(), func() {
+			if ui.Switch(c.Key("inactive-pane-dim"), &dimInactive).Label(m.SettingsInactivePaneDimLabel()).Changed() {
+				owner.setInactivePaneDim(dimInactive)
+			}
+		})
+		settingsDivider(c)
 		projMeta := !a.state.ProjectMetaHidden
 		settingsFormRow(c, m.SettingsProjectMeta(), "", func() {
 			if ui.Switch(c.Key("proj-meta"), &projMeta).Label(m.SettingsProjectMeta()).Changed() {

@@ -2741,5 +2741,20 @@
   "settingsThemeAccentGreen": "森林绿",
   "settingsThemeAccentPurple": "电紫",
   "settingsThemeAccentAmber": "琥珀金",
-  "settingsThemeAccentRose": "玫瑰红"
+  "settingsThemeAccentRose": "玫瑰红",
+  "settingsThemeMaterialLabel": "窗口材质",
+  "settingsThemeMaterialNote": "在侧栏与窗口外框透出背景材质，终端与代码编辑器始终保持清晰不透明。",
+  "settingsThemeMaterialSolid": "实色",
+  "settingsThemeMaterialGlass": "液态玻璃",
+  "settingsThemeMaterialNative": "系统毛玻璃",
+  "settingsThemeSyncClaudeLabel": "同步 Claude Code 主题",
+  "settingsThemeSyncClaudeNote": "跟随当前明暗自动写入 ~/.claude/settings.json（dark-ansi / light-ansi），关闭时还原原配置。",
+  "settingsThemeSyncClaudeSynced": "Claude Code 已同步为 {theme}",
+  "settingsThemeSyncClaudeConflict": "检测到 Claude Code 主题已手动改为 {theme}，已暂停自动覆盖。",
+  "settingsThemeSyncClaudeOverwrite": "立即同步",
+  "settingsPaneDensityLabel": "窗格密度",
+  "settingsPaneDensityCompact": "紧凑",
+  "settingsPaneDensityComfortable": "舒展",
+  "settingsInactivePaneDimLabel": "压暗非聚焦分栏",
+  "settingsInactivePaneDimNote": "多栏分屏时柔和压暗非当前焦点窗格，突出正在操作的一格。"
 }

@@ -1359,11 +1359,17 @@ func (a *app) nodeView(c *ui.Context, w *workspace, n *nodeView, boxes *[]ui.Ele
 	if !h {
 		size = b.H
 	}
-	// 分隔线各占 hairline（0.5pt），算比例时去掉
-	size -= hairline * float32(len(n.kids)-1)
+	// 舒展模式下窗格已有 8pt 外留白与独立圆角细框，省去窗格间长分隔线避免三线并列（拖拽把手仍居中保留）。
+	comfortable := normalizePaneDensity(a.windowOwner().state.PaneDensity) == paneDensityComfortable
+	sep := float32(hairline)
+	if comfortable {
+		sep = 0
+	}
+	// 分隔线各占 sep，算比例时去掉
+	size -= sep * float32(len(n.kids)-1)
 	box.Children(func() {
 		for i, kid := range n.kids {
-			if i > 0 {
+			if i > 0 && sep > 0 {
 				if h {
 					vline(c)
 				} else {
@@ -1385,7 +1391,7 @@ func (a *app) nodeView(c *ui.Context, w *workspace, n *nodeView, boxes *[]ui.Ele
 		for i := 0; i < len(n.kids)-1; i++ {
 			at += n.weight[i] * max(size, 0)
 			a.splitGrip(c, w, box, n, i, at, size)
-			at += hairline
+			at += sep
 		}
 	})
 }
@@ -1458,21 +1464,59 @@ func (a *app) splitGrip(c *ui.Context, w *workspace, box ui.Element, n *nodeView
 // cellView 画一格：标签栏和下面的内容。内容接住拖来的标签，按下时换焦点格。
 func (a *app) cellView(c *ui.Context, w *workspace, i int, boxes *[]ui.Element) {
 	col := a.cols[i]
+	owner := a.windowOwner()
+	comfortable := normalizePaneDensity(owner.state.PaneDensity) == paneDensityComfortable
+	dimInactive := owner.state.InactivePaneDim && a.splitShown() && i != a.pane
+	t := c.Theme()
+	p := colors(t)
+	_, _, canvasBg := chromeColors(c, owner.state.ThemeMaterial)
 	ui.Column(c.Key("cell-" + col.id)).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
 		a.columnStrip(c, w, i)
 		// 目录不在了：提示条在第一格的标签栏下面；空工作区页自己有这些按钮
 		if w.Missing && i == 0 && (a.splitShown() || col.active == filesTabID || isDocKey(col.active) || a.panes[0] != nil || a.parkedPreviewCol(w) == 0) {
 			a.missingBar(c, w)
 		}
-		body := ui.Column(c.Key("body")).Grow(1).MinHeight(0)
-		if i < maxColumns {
-			body.Ref(&a.paneRef[i])
+		var body ui.Element
+		if comfortable {
+			outer := ui.Column(c.Key("body-pad")).Grow(1).MinHeight(0).Padding(8).Background(canvasBg)
+			outer.Children(func() {
+				borderCol := p.line
+				if a.splitShown() && i == a.pane {
+					borderCol = activePaneBorderColor(t)
+				}
+				body = ui.Column(c.Key("body")).Grow(1).MinHeight(0).Radius(rCard).Clip().Border(hairline, borderCol)
+				if i < maxColumns {
+					body.Ref(&a.paneRef[i])
+				}
+				if b := body.Bounds(); i < maxColumns {
+					a.cellSize[i] = ui.Point{X: b.W, Y: b.H}
+				}
+				body.Children(func() { a.columnBody(c, w, i) })
+				if dimInactive {
+					veil := inactivePaneDimColor(t)
+					body.DrawOver(func(pt *ui.Painter, r ui.Rect) {
+						pt.Fill(r, veil, rCard)
+					})
+				}
+				a.columnDrop(c, w, body, i)
+			})
+		} else {
+			body = ui.Column(c.Key("body")).Grow(1).MinHeight(0).Background(canvasBg)
+			if i < maxColumns {
+				body.Ref(&a.paneRef[i])
+			}
+			if b := body.Bounds(); i < maxColumns {
+				a.cellSize[i] = ui.Point{X: b.W, Y: b.H}
+			}
+			body.Children(func() { a.columnBody(c, w, i) })
+			if dimInactive {
+				veil := inactivePaneDimColor(t)
+				body.DrawOver(func(pt *ui.Painter, r ui.Rect) {
+					pt.Fill(r, veil, 0)
+				})
+			}
+			a.columnDrop(c, w, body, i)
 		}
-		if b := body.Bounds(); i < maxColumns {
-			a.cellSize[i] = ui.Point{X: b.W, Y: b.H}
-		}
-		body.Children(func() { a.columnBody(c, w, i) })
-		a.columnDrop(c, w, body, i)
 		*boxes = append(*boxes, body)
 	})
 }
@@ -1562,6 +1606,7 @@ func (a *app) columnBody(c *ui.Context, w *workspace, i int) {
 // 触控板和滚轮照常能滚。
 func (a *app) columnStrip(c *ui.Context, w *workspace, i int) {
 	p := colors(c.Theme())
+	_, bandBg, _ := chromeColors(c, a.windowOwner().state.ThemeMaterial)
 	col := a.cols[i]
 	corner := col.top && col.right
 	left, right := float32(8), float32(4)
@@ -1572,7 +1617,7 @@ func (a *app) columnStrip(c *ui.Context, w *workspace, i int) {
 		right = iconBarPad()
 	}
 	seg := ui.Row(c.Key("strip")).Height(titleHeight(c)).Shrink(0).Padding(0, right, 0, left).Gap(2).AlignItems(ui.Center).
-		Background(p.band).BorderWidth(0, 0, hairline, 0).BorderColor(p.line).Clip()
+		Background(bandBg).BorderWidth(0, 0, hairline, 0).BorderColor(p.line).Clip()
 	if col.top {
 		seg.DragWindow()
 	}
@@ -1582,7 +1627,7 @@ func (a *app) columnStrip(c *ui.Context, w *workspace, i int) {
 		strip := fadeHorizontalEdges(
 			ui.ScrollHorizontal(c.Key("tabs")).TrackScroll(scroll).Shrink(1).MinWidth(0).
 				Height(titleHeight(c)+24).AlignSelf(ui.Start).AlignItems(ui.Start),
-			scroll, p.band,
+			scroll, bandBg,
 		)
 		// 文件栏滑进来、窗口变窄之后，当前标签可能被挤到外面：宽度变了就再滚一次
 		if sw := strip.Bounds().W; i < maxColumns && sw != a.tabStripW[i] {

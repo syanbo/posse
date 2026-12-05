@@ -11,11 +11,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"posse/internal/agent"
 	"posse/internal/client"
 	"posse/internal/errtext"
 	"posse/internal/plugin"
@@ -69,25 +71,34 @@ type pluginNewScriptDialog struct {
 }
 
 type pluginHostState struct {
-	loaded          bool
-	busyID          string
-	err             string
-	notice          string
-	plugins         []plugin.Installed
-	statuses        map[string]plugin.RuntimeStatus
-	scripts         []plugin.Script
-	lightList       []pluginThemeOption
-	darkList        []pluginThemeOption
-	families        []themeFamilyOption
-	themeImportName string
-	themeImportErr  string
-	ghosttyChecked  bool
-	ghosttyName     string
-	ghosttyPath     string
-	approvals       []plugin.ApprovalRequest
-	subCancel       context.CancelFunc
-	addDlg          *pluginAddDialog
-	scriptDlg       *pluginNewScriptDialog
+	loaded            bool
+	busyID            string
+	err               string
+	notice            string
+	plugins           []plugin.Installed
+	statuses          map[string]plugin.RuntimeStatus
+	scripts           []plugin.Script
+	lightList         []pluginThemeOption
+	darkList          []pluginThemeOption
+	families          []themeFamilyOption
+	themeImportName   string
+	themeImportErr    string
+	ghosttyChecked    bool
+	ghosttyName       string
+	ghosttyPath       string
+	winVib            mygo.Vibrancy
+	winTint           string
+	settingsVib       mygo.Vibrancy
+	settingsTint      string
+	claudeSyncStatus  string
+	claudeSyncCurrent string
+	claudeSyncErr     string
+	claudeSyncMu      sync.Mutex
+	claudeSyncSeq     uint64
+	approvals         []plugin.ApprovalRequest
+	subCancel         context.CancelFunc
+	addDlg            *pluginAddDialog
+	scriptDlg         *pluginNewScriptDialog
 }
 
 func (a *app) pluginHost() *pluginHostState {
@@ -364,7 +375,227 @@ func (a *app) applyActiveThemes() {
 	}
 	set := applyPluginThemeSet(lightTheme, darkTheme, owner.state.ThemeAccent)
 	owner.syncThemeSource()
+	owner.syncWindowMaterial()
 	owner.syncTerminalThemes(set.termLight, set.termDark)
+	if !owner.themePick.open {
+		owner.propagateWindowPrefs()
+		if owner.state.ThemeSyncClaude {
+			owner.syncClaudeThemeAsync(false)
+		}
+	}
+}
+
+// propagateWindowPrefs 将本机 windowOwner 的外观/材质/布局偏好同步给所有已挂载远端主机视图。
+func (a *app) propagateWindowPrefs() {
+	owner := a.windowOwner()
+	if owner.views == nil {
+		return
+	}
+	for _, h := range owner.views.all {
+		if h != nil && h != owner {
+			copyWindowPreferences(&h.state, owner.state)
+		}
+	}
+}
+
+// effectiveThemeDark 判断当前生效的窗口与终端是否处于深色外观（考虑 AlwaysDark、手动外观与系统深浅）。
+func (a *app) effectiveThemeDark() bool {
+	owner := a.windowOwner()
+	if _, forceDark := owner.activeThemeAlwaysDark(); forceDark {
+		return true
+	}
+	theme, _, _, _ := owner.effectiveThemeSelection()
+	switch theme {
+	case "dark":
+		return true
+	case "light":
+		return false
+	}
+	switch owner.shade.Load() {
+	case 2:
+		return true
+	case 1:
+		return false
+	}
+	return mygo.Theme.IsDark()
+}
+
+// syncWindowMaterial 幂等同步主窗口与独立设置窗口的 MyGo Vibrancy（液态玻璃 / 系统毛玻璃 / 纯色）与着色。
+func (a *app) syncWindowMaterial() {
+	owner := a.windowOwner()
+	ph := &owner.plugins
+	mat := normalizeThemeMaterial(owner.state.ThemeMaterial)
+	var vib mygo.Vibrancy
+	var tint string
+	switch mat {
+	case themeMaterialGlass:
+		vib = mygo.VibrancyGlass
+		tint = vibrancyTintHex(owner.effectiveThemeDark())
+	case themeMaterialNative:
+		vib = mygo.VibrancySidebar
+	default:
+		vib = mygo.VibrancyNone
+	}
+	if owner.win != nil {
+		if ph.winVib != vib {
+			owner.win.SetVibrancy(vib)
+			ph.winVib = vib
+		}
+		if ph.winTint != tint {
+			_ = owner.win.SetVibrancyTint(tint)
+			ph.winTint = tint
+		}
+	}
+	if owner.settings.win != nil {
+		if ph.settingsVib != vib {
+			owner.settings.win.SetVibrancy(vib)
+			ph.settingsVib = vib
+		}
+		if ph.settingsTint != tint {
+			_ = owner.settings.win.SetVibrancyTint(tint)
+			ph.settingsTint = tint
+		}
+	} else {
+		ph.settingsVib = mygo.VibrancyNone
+		ph.settingsTint = ""
+	}
+}
+
+// setThemeMaterial 切换窗口背景材质（"" / "glass" / "native"）并立即刷新全部窗口。
+func (a *app) setThemeMaterial(mat string) {
+	owner := a.windowOwner()
+	norm := normalizeThemeMaterial(mat)
+	if normalizeThemeMaterial(owner.state.ThemeMaterial) == norm && owner.state.ThemeMaterial == norm {
+		return
+	}
+	owner.state.ThemeMaterial = norm
+	owner.propagateWindowPrefs()
+	owner.saveState()
+	owner.syncWindowMaterial()
+	owner.invalidateAllWindows()
+}
+
+// setPaneDensity 切换终端与分栏密度（"" 紧凑 / "comfortable" 舒展）。
+func (a *app) setPaneDensity(density string) {
+	owner := a.windowOwner()
+	norm := normalizePaneDensity(density)
+	if normalizePaneDensity(owner.state.PaneDensity) == norm && owner.state.PaneDensity == norm {
+		return
+	}
+	owner.state.PaneDensity = norm
+	owner.propagateWindowPrefs()
+	owner.saveState()
+	owner.invalidateAllWindows()
+}
+
+// setInactivePaneDim 开关分栏非聚焦窗格柔和压暗效果。
+func (a *app) setInactivePaneDim(on bool) {
+	owner := a.windowOwner()
+	if owner.state.InactivePaneDim == on {
+		return
+	}
+	owner.state.InactivePaneDim = on
+	owner.propagateWindowPrefs()
+	owner.saveState()
+	owner.invalidateAllWindows()
+}
+
+// setThemeSyncClaude 开关 Claude Code CLI 主题自动同步；开启时立即同步，关闭时安全还原原始配置。
+func (a *app) setThemeSyncClaude(on bool) {
+	owner := a.windowOwner()
+	if owner.state.ThemeSyncClaude == on {
+		return
+	}
+	owner.state.ThemeSyncClaude = on
+	owner.propagateWindowPrefs()
+	owner.saveState()
+	if on {
+		owner.syncClaudeThemeAsync(false)
+	} else {
+		owner.restoreClaudeThemeAsync()
+	}
+	owner.invalidateAllWindows()
+}
+
+// forceSyncClaudeTheme 在检测到用户手动改动冲突后，按用户显式确认强制覆盖同步。
+func (a *app) forceSyncClaudeTheme() {
+	owner := a.windowOwner()
+	if !owner.state.ThemeSyncClaude {
+		return
+	}
+	owner.syncClaudeThemeAsync(true)
+}
+
+func (a *app) syncClaudeThemeAsync(force bool) {
+	owner := a.windowOwner()
+	if owner.home == "" || owner.themePick.open {
+		return
+	}
+	ph := &owner.plugins
+	ph.claudeSyncSeq++
+	seq := ph.claudeSyncSeq
+	home := owner.home
+	dark := owner.effectiveThemeDark()
+	go func() {
+		ph.claudeSyncMu.Lock()
+		var (
+			res agent.ClaudeThemeSyncResult
+			err error
+		)
+		if force {
+			res, err = agent.ForceSyncClaudeTheme(home, dark)
+		} else {
+			res, err = agent.SyncClaudeTheme(home, dark)
+		}
+		ph.claudeSyncMu.Unlock()
+		owner.runOnMain(func() {
+			if ph.claudeSyncSeq != seq {
+				return
+			}
+			if err != nil {
+				ph.claudeSyncStatus = ""
+				ph.claudeSyncCurrent = ""
+				ph.claudeSyncErr = errtext.Text(err)
+			} else {
+				ph.claudeSyncStatus = res.Status
+				ph.claudeSyncCurrent = res.Current
+				ph.claudeSyncErr = ""
+			}
+			owner.invalidateAllWindows()
+		})
+	}()
+}
+
+func (a *app) restoreClaudeThemeAsync() {
+	owner := a.windowOwner()
+	ph := &owner.plugins
+	ph.claudeSyncSeq++
+	seq := ph.claudeSyncSeq
+	if owner.home == "" {
+		ph.claudeSyncStatus = ""
+		ph.claudeSyncCurrent = ""
+		ph.claudeSyncErr = ""
+		return
+	}
+	home := owner.home
+	go func() {
+		ph.claudeSyncMu.Lock()
+		_, err := agent.RestoreClaudeTheme(home)
+		ph.claudeSyncMu.Unlock()
+		owner.runOnMain(func() {
+			if ph.claudeSyncSeq != seq {
+				return
+			}
+			ph.claudeSyncStatus = ""
+			ph.claudeSyncCurrent = ""
+			if err != nil {
+				ph.claudeSyncErr = errtext.Text(err)
+			} else {
+				ph.claudeSyncErr = ""
+			}
+			owner.invalidateAllWindows()
+		})
+	}()
 }
 
 // setThemeAccent 设置可选的强调色覆盖（空字符串恢复跟随主题默认），立即热切全部窗口与终端光标。
@@ -394,26 +625,28 @@ func (a *app) ensureGhosttyThemeDetected() {
 	}
 }
 
-// reloadThemeFromDisk 从磁盘 ui.json 仅同步主题相关 5 字段（供 CLI theme.reload RPC 热同步，不覆盖其他内存态）。
+// reloadThemeFromDisk 从磁盘 ui.json 仅同步主题、材质与布局相关字段（供 CLI theme.reload RPC 热同步，不覆盖其他内存态）。
 func (a *app) reloadThemeFromDisk() {
 	owner := a.windowOwner()
 	if owner.themePick.open {
 		owner.cancelThemePicker()
 	}
+	prevSyncClaude := owner.state.ThemeSyncClaude
 	disk := loadUIState(owner.home)
 	owner.state.Theme = disk.Theme
 	owner.state.ThemeLight = disk.ThemeLight
 	owner.state.ThemeDark = disk.ThemeDark
 	owner.state.ThemeSplit = disk.ThemeSplit
 	owner.state.ThemeAccent = disk.ThemeAccent
-	if owner.views != nil {
-		for _, h := range owner.views.all {
-			if h != nil && h != owner {
-				copyWindowPreferences(&h.state, owner.state)
-			}
-		}
-	}
+	owner.state.ThemeMaterial = normalizeThemeMaterial(disk.ThemeMaterial)
+	owner.state.PaneDensity = normalizePaneDensity(disk.PaneDensity)
+	owner.state.InactivePaneDim = disk.InactivePaneDim
+	owner.state.ThemeSyncClaude = disk.ThemeSyncClaude
+	owner.propagateWindowPrefs()
 	owner.loadPluginsAndThemes()
+	if prevSyncClaude && !owner.state.ThemeSyncClaude {
+		owner.restoreClaudeThemeAsync()
+	}
 	owner.refreshMenu()
 	owner.invalidateAllWindows()
 }

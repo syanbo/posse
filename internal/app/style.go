@@ -672,6 +672,7 @@ func buildOneTheme(dark bool, custom *plugin.ResolvedTheme) (*ui.Theme, palette,
 		tt.Cursor, tt.CursorText = t.Accent, t.Background
 		tt.Selection = t.Selection
 		wc.Background, wc.Foreground = rgb(tt.Background), rgb(tt.Foreground)
+		wc.Cursor, wc.HasCursor = rgb(tt.Cursor), true
 		p = p.derive(t)
 		tt.Search, tt.SearchSelected = p.mark, p.markOn
 		tt.SearchText, tt.SearchSelectedText = t.Text, t.Text
@@ -737,6 +738,7 @@ func buildOneTheme(dark bool, custom *plugin.ResolvedTheme) (*ui.Theme, palette,
 			tt.SelectionText = pluginColor(custom.Terminal.SelectionText)
 		}
 		wc.Background, wc.Foreground = rgb(tt.Background), rgb(tt.Foreground)
+		wc.Cursor, wc.HasCursor = rgb(tt.Cursor), true
 		for i := range 16 {
 			c := pluginColor(custom.Terminal.Palette[i])
 			tt.Palette[i] = c
@@ -848,6 +850,87 @@ func windowColors(dark bool) term.Colors {
 		return s.winDark
 	}
 	return s.winLight
+}
+
+const (
+	themeMaterialSolid  = ""
+	themeMaterialGlass  = "glass"
+	themeMaterialNative = "native"
+
+	paneDensityCompact     = ""
+	paneDensityComfortable = "comfortable"
+)
+
+// normalizeThemeMaterial 归一化窗口背景材质取值，未知值回退为默认纯色。
+func normalizeThemeMaterial(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case themeMaterialGlass:
+		return themeMaterialGlass
+	case themeMaterialNative:
+		return themeMaterialNative
+	default:
+		return themeMaterialSolid
+	}
+}
+
+// normalizePaneDensity 归一化分栏与终端密度取值，未知值回退为默认紧凑模式。
+func normalizePaneDensity(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case paneDensityComfortable:
+		return paneDensityComfortable
+	default:
+		return paneDensityCompact
+	}
+}
+
+// chromeColors 按当前窗口材质与 Vibrancy 能力返回侧栏、工具条与画布背景色：
+// 纯色或不支持材质的平台返回 100% 不透明原色；开启玻璃材质时降低外框不透明度以透出底层毛玻璃，
+// 卡片、终端与代码编辑器始终保持不透明以确保阅读清晰度。
+func chromeColors(c *ui.Context, mat string) (sideBg, bandBg, canvasBg ui.Color) {
+	t := c.Theme()
+	p := colors(t)
+	m := normalizeThemeMaterial(mat)
+	if !c.Vibrancy() || m == themeMaterialSolid {
+		return p.side, p.band, p.canvas
+	}
+	switch m {
+	case themeMaterialGlass:
+		if t.Dark {
+			return p.side.Alpha(0.68), p.band.Alpha(0.76), p.canvas.Alpha(0.84)
+		}
+		return p.side.Alpha(0.66), p.band.Alpha(0.76), p.canvas.Alpha(0.84)
+	case themeMaterialNative:
+		if t.Dark {
+			return p.side.Alpha(0.48), p.band.Alpha(0.68), p.canvas.Alpha(0.82)
+		}
+		return p.side.Alpha(0.46), p.band.Alpha(0.66), p.canvas.Alpha(0.82)
+	default:
+		return p.side, p.band, p.canvas
+	}
+}
+
+// vibrancyTintHex 返回当前主题侧栏底色的 #RRGGBB 字符串，供 Liquid Glass 着色同步。
+func vibrancyTintHex(dark bool) string {
+	s := currentThemeSet()
+	bg := s.palLight.side
+	if dark {
+		bg = s.palDark.side
+	}
+	return fmt.Sprintf("#%02X%02X%02X", bg.R, bg.G, bg.B)
+}
+
+// inactivePaneDimColor 是分栏时压暗非聚焦窗格的柔和半透明幕布，向当前画布色自然收敛。
+func inactivePaneDimColor(t *ui.Theme) ui.Color {
+	p := colors(t)
+	if t.Dark {
+		return p.canvas.Alpha(0.28)
+	}
+	return p.canvas.Alpha(0.32)
+}
+
+// activePaneBorderColor 是舒展分栏模式下聚焦窗格的细强调边框色。
+func activePaneBorderColor(t *ui.Theme) ui.Color {
+	return t.Accent.Alpha(0.45)
 }
 
 // floating 是浮在内容上面的卡片（右侧面板、链接卡片、图片预览）：顶栏底色、描边和投影，位置由调用方定。
@@ -1211,7 +1294,8 @@ func cardTitle(c *ui.Context, title string) ui.Element {
 // band 是主区域顶上的一条栏：页面标题和操作，可以拖动窗口。
 func (a *app) band(c *ui.Context, fn func()) ui.Element {
 	p := colors(c.Theme())
-	return ui.Row(c).Height(titleHeight(c)).Shrink(0).Padding(0, 16, 0, 20+a.barInset(c)).Gap(8).Background(p.band).
+	_, bandBg, _ := chromeColors(c, a.windowOwner().state.ThemeMaterial)
+	return ui.Row(c).Height(titleHeight(c)).Shrink(0).Padding(0, 16, 0, 20+a.barInset(c)).Gap(8).Background(bandBg).
 		BorderWidth(0, 0, hairline, 0).BorderColor(p.line).DragWindow().Children(fn)
 }
 

@@ -38,6 +38,8 @@ var (
 type Colors struct {
 	Foreground, Background vt.RGB
 	Palette                [16]vt.RGB
+	Cursor                 vt.RGB
+	HasCursor              bool
 }
 
 // DefaultColors 是深浅外观下 Posse 的终端配色。
@@ -78,6 +80,7 @@ type colorsJSON struct {
 	Foreground string     `json:"foreground"`
 	Background string     `json:"background"`
 	Palette    [16]string `json:"palette"`
+	Cursor     string     `json:"cursor,omitempty"`
 }
 
 // MarshalJSON 写成 #rrggbb：交接记录和手机都读这个格式。
@@ -85,6 +88,9 @@ func (c Colors) MarshalJSON() ([]byte, error) {
 	j := colorsJSON{Foreground: rgbHex(c.Foreground), Background: rgbHex(c.Background)}
 	for i, v := range c.Palette {
 		j.Palette[i] = rgbHex(v)
+	}
+	if c.HasCursor {
+		j.Cursor = rgbHex(c.Cursor)
 	}
 	return json.Marshal(j)
 }
@@ -97,6 +103,13 @@ func (c *Colors) UnmarshalJSON(b []byte) error {
 	c.Foreground, c.Background = hexRGB(j.Foreground), hexRGB(j.Background)
 	for i, s := range j.Palette {
 		c.Palette[i] = hexRGB(s)
+	}
+	if j.Cursor != "" {
+		c.Cursor = hexRGB(j.Cursor)
+		c.HasCursor = true
+	} else {
+		c.Cursor = vt.RGB{}
+		c.HasCursor = false
 	}
 	return nil
 }

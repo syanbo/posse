@@ -88,6 +88,10 @@ type uiState struct {
 	ThemeDark            string                     `json:"themeDark,omitempty"`            // 深色模式选用的内置或 L0 插件主题 ID，空为内置默认
 	ThemeSplit           bool                       `json:"themeSplit,omitempty"`           // 是否在设置页分别指定浅色与深色主题（关闭时按家族一键联动）
 	ThemeAccent          string                     `json:"themeAccent,omitempty"`          // 可选强调色覆盖（#RRGGBB），空表示跟随主题默认强调色
+	ThemeMaterial        string                     `json:"themeMaterial,omitempty"`        // 窗口背景材质：空/"solid"（纯色）、"glass"（液态玻璃）、"native"（系统毛玻璃）
+	PaneDensity          string                     `json:"paneDensity,omitempty"`          // 终端与分栏密度：空/"compact"（紧凑贴边）、"comfortable"（舒展圆角留白）
+	InactivePaneDim      bool                       `json:"inactivePaneDim,omitempty"`      // 分栏时柔和压暗非聚焦窗格
+	ThemeSyncClaude      bool                       `json:"themeSyncClaude,omitempty"`      // 是否将明暗主题自动同步到 Claude Code CLI（dark-ansi / light-ansi）
 	UISmooth             bool                       `json:"uiSmooth,omitempty"`             // 界面文字用系统的字体平滑（更粗），默认不用
 	UIFontSize           float32                    `json:"uiFontSize,omitempty"`           // 界面正文字号，0 表示默认
 	UIWeight             int                        `json:"uiWeight,omitempty"`             // 界面正文字重，0 表示默认

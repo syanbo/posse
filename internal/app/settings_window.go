@@ -333,6 +333,9 @@ func (a *app) showSettingsWindow() {
 		Content:              ui.View(owner.settingsWindowView),
 	})
 	s.win = win
+	owner.plugins.settingsVib = mygo.VibrancyNone
+	owner.plugins.settingsTint = ""
+	owner.syncWindowMaterial()
 	win.OnShow(func() {
 		s.open = true
 		win.Invalidate()
@@ -483,11 +486,14 @@ func settingsSearchCatalog(m locales.Messages) []settingsSearchEntry {
 				en.SettingsThemePresets(), zh.SettingsThemePresets(), en.SettingsThemeSplitLabel(), zh.SettingsThemeSplitLabel(),
 				en.SettingsThemeQuickPreview(), zh.SettingsThemeQuickPreview(), en.KeysSwitchThemeLabel(), zh.KeysSwitchThemeLabel(),
 				en.SettingsThemeAlwaysDarkBadge(), zh.SettingsThemeAlwaysDarkBadge(),
-				en.SettingsThemeImport(), zh.SettingsThemeImport(), en.SettingsThemeAccentLabel(), zh.SettingsThemeAccentLabel())},
+				en.SettingsThemeImport(), zh.SettingsThemeImport(), en.SettingsThemeAccentLabel(), zh.SettingsThemeAccentLabel(),
+				en.SettingsThemeMaterialLabel(), zh.SettingsThemeMaterialLabel(), en.SettingsThemeMaterialGlass(), zh.SettingsThemeMaterialGlass(),
+				en.SettingsThemeSyncClaudeLabel(), zh.SettingsThemeSyncClaudeLabel(), "vibrancy glass claude")},
 		{settingsRouteAppearance, "interface", m.SettingsInterfaceTitle(), m.SettingsInterfaceNote(),
 			kw(en.SettingsInterfaceTitle(), zh.SettingsInterfaceTitle(), en.SettingsFontSize(), zh.SettingsFontSize(), en.SettingsFontWeight(), zh.SettingsFontWeight(), en.SettingsIconSize(), zh.SettingsIconSize(), en.SettingsFontSmoothing(), zh.SettingsFontSmoothing())},
 		{settingsRouteAppearance, "layout", m.SettingsWindowLayoutTitle(), m.SettingsFilesPanel(),
-			kw(en.SettingsWindowLayoutTitle(), zh.SettingsWindowLayoutTitle(), en.SettingsFilesPanel(), zh.SettingsFilesPanel(), en.SettingsGitPlace(), zh.SettingsGitPlace())},
+			kw(en.SettingsWindowLayoutTitle(), zh.SettingsWindowLayoutTitle(), en.SettingsFilesPanel(), zh.SettingsFilesPanel(), en.SettingsGitPlace(), zh.SettingsGitPlace(),
+				en.SettingsPaneDensityLabel(), zh.SettingsPaneDensityLabel(), en.SettingsInactivePaneDimLabel(), zh.SettingsInactivePaneDimLabel(), "density dim split")},
 		{settingsRouteTerminal, "termfont", m.SettingsTerminalTitle(), m.SettingsTerminalNote(),
 			kw(en.SettingsTerminalTitle(), zh.SettingsTerminalTitle(), en.SettingsTerminalFont(), zh.SettingsTerminalFont(), en.SettingsLineHeight(), zh.SettingsLineHeight())},
 		{settingsRouteTerminal, "termlink", m.SettingsTerminalInteractionTitle(), m.SettingsCopyOnSelect(),
@@ -554,9 +560,13 @@ func (a *app) settingsWindowView(c *ui.Context) {
 	owner := a.windowOwner()
 	owner.runPending()
 	c.SetTheme(posseTheme(c.Theme().Dark))
+	if c.Vibrancy() && normalizeThemeMaterial(owner.state.ThemeMaterial) != themeMaterialSolid {
+		c.Root().Background(ui.Transparent)
+	}
 	c.PresentMenus(owner.presentMenu)
 
 	t, p, m := c.Theme(), colors(c.Theme()), L(c)
+	sideBg, _, canvasBg := chromeColors(c, owner.state.ThemeMaterial)
 	s := &owner.settings
 	route := owner.settingsRoute()
 	topTab := settingsTopTab(route)
@@ -568,9 +578,10 @@ func (a *app) settingsWindowView(c *ui.Context) {
 		owner.openThemePicker(themePickerHostSettings)
 	}
 
-	ui.Row(c).Fill().Background(p.canvas).AlignItems(ui.Stretch).Children(func() {
-		// 左侧导航栏（纯色 p.side + 右侧细线）
-		ui.Column(c).Width(settingsSidebarWidth()).Shrink(0).Background(p.side).
+	// 外层 Row 不铺底色，由左右两栏各自绘制 sideBg / canvasBg，避免开启玻璃材质时双层半透明叠加。
+	ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
+		// 左侧导航栏（sideBg + 右侧细线）
+		ui.Column(c).Width(settingsSidebarWidth()).Shrink(0).Background(sideBg).
 			BorderWidth(0, hairline, 0, 0).BorderColor(p.line).Children(func() {
 			// 红绿灯拖拽占位区
 			ui.Row(c).Height(titleHeight(c)).Shrink(0).DragWindow()
@@ -615,7 +626,7 @@ func (a *app) settingsWindowView(c *ui.Context) {
 		})
 
 		// 右侧主内容区
-		ui.Column(c).Grow(1).Shrink(1).Basis(0).MinWidth(0).Background(p.canvas).Children(func() {
+		ui.Column(c).Grow(1).Shrink(1).Basis(0).MinWidth(0).Background(canvasBg).Children(func() {
 			owner.settingsDetailHeader(c, route)
 
 			ui.Scroll(c.Key("settings-body:" + route + ":" + strings.TrimSpace(s.search))).Grow(1).MinHeight(0).Children(func() {
@@ -716,8 +727,9 @@ func (a *app) settingsDetailHeader(c *ui.Context, route string) {
 	t, p, m := c.Theme(), colors(c.Theme()), L(c)
 	s := &a.settings
 
+	// 顶栏复用外层 canvasBg，避免在玻璃材质下与右侧主栏叠加第二层半透明底色。
 	ui.Row(c).Height(settingsHeaderHeight()).Shrink(0).Padding(0, 20).Gap(12).
-		Background(p.canvas).BorderWidth(0, 0, hairline, 0).BorderColor(p.line).
+		BorderWidth(0, 0, hairline, 0).BorderColor(p.line).
 		AlignItems(ui.Center).DragWindow().Children(func() {
 		// < | > 历史导航胶囊
 		settingsHistoryPill(c).Children(func() {

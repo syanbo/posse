@@ -332,7 +332,12 @@ func (t *Terminal) newEmu(cols, rows, scrollback int) (*vt.Terminal, error) {
 	}
 	emu.SetTerminfoName("xterm-256color")
 	c := t.colors.Load()
-	emu.SetColors(c.Foreground, c.Background, nil, c.palette256())
+	var cursorPtr *vt.RGB
+	if c.HasCursor {
+		cur := c.Cursor
+		cursorPtr = &cur
+	}
+	emu.SetColors(c.Foreground, c.Background, cursorPtr, c.palette256())
 	// 字素簇占其宽度的格数，与界面里的 MyGo 终端一致
 	emu.SetModeDefault(vt.ModeGraphemes, true)
 	emu.SetScrollback(scrollback)
@@ -538,7 +543,12 @@ func (t *Terminal) SetColors(c Colors) {
 	defer t.smu.Unlock()
 	t.colors.Store(&c)
 	if t.emu != nil {
-		t.emu.SetColors(c.Foreground, c.Background, nil, c.palette256())
+		var cursorPtr *vt.RGB
+		if c.HasCursor {
+			cur := c.Cursor
+			cursorPtr = &cur
+		}
+		t.emu.SetColors(c.Foreground, c.Background, cursorPtr, c.palette256())
 	}
 }
 

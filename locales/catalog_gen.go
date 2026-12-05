@@ -40458,3 +40458,229 @@ func SettingsThemeAccentRose() string { return In(i18n.Locale()).SettingsThemeAc
 func (msgs Messages) SettingsThemeAccentRose() string {
 	return Catalog.Format(msgs.locale, "settingsThemeAccentRose", nil)
 }
+
+// SettingsThemeMaterialLabel says "Window material"
+// in the language the app shows.
+//
+// Row label in Settings › Appearance for choosing the window backdrop
+// material.
+func SettingsThemeMaterialLabel() string { return In(i18n.Locale()).SettingsThemeMaterialLabel() }
+
+// SettingsThemeMaterialLabel says "Window material"
+// in the language of msgs.
+//
+// Row label in Settings › Appearance for choosing the window backdrop
+// material.
+func (msgs Messages) SettingsThemeMaterialLabel() string {
+	return Catalog.Format(msgs.locale, "settingsThemeMaterialLabel", nil)
+}
+
+// SettingsThemeMaterialNote says "Apply translucent glass behind the sidebar and chrome while keeping terminal and editor crisp."
+// in the language the app shows.
+//
+// Helper text under the window material selector.
+func SettingsThemeMaterialNote() string { return In(i18n.Locale()).SettingsThemeMaterialNote() }
+
+// SettingsThemeMaterialNote says "Apply translucent glass behind the sidebar and chrome while keeping terminal and editor crisp."
+// in the language of msgs.
+//
+// Helper text under the window material selector.
+func (msgs Messages) SettingsThemeMaterialNote() string {
+	return Catalog.Format(msgs.locale, "settingsThemeMaterialNote", nil)
+}
+
+// SettingsThemeMaterialSolid says "Solid"
+// in the language the app shows.
+//
+// Segmented option for opaque solid window surfaces.
+func SettingsThemeMaterialSolid() string { return In(i18n.Locale()).SettingsThemeMaterialSolid() }
+
+// SettingsThemeMaterialSolid says "Solid"
+// in the language of msgs.
+//
+// Segmented option for opaque solid window surfaces.
+func (msgs Messages) SettingsThemeMaterialSolid() string {
+	return Catalog.Format(msgs.locale, "settingsThemeMaterialSolid", nil)
+}
+
+// SettingsThemeMaterialGlass says "Liquid Glass"
+// in the language the app shows.
+//
+// Segmented option for tinted Liquid Glass vibrancy.
+func SettingsThemeMaterialGlass() string { return In(i18n.Locale()).SettingsThemeMaterialGlass() }
+
+// SettingsThemeMaterialGlass says "Liquid Glass"
+// in the language of msgs.
+//
+// Segmented option for tinted Liquid Glass vibrancy.
+func (msgs Messages) SettingsThemeMaterialGlass() string {
+	return Catalog.Format(msgs.locale, "settingsThemeMaterialGlass", nil)
+}
+
+// SettingsThemeMaterialNative says "System Blur"
+// in the language the app shows.
+//
+// Segmented option for native macOS sidebar vibrancy.
+func SettingsThemeMaterialNative() string { return In(i18n.Locale()).SettingsThemeMaterialNative() }
+
+// SettingsThemeMaterialNative says "System Blur"
+// in the language of msgs.
+//
+// Segmented option for native macOS sidebar vibrancy.
+func (msgs Messages) SettingsThemeMaterialNative() string {
+	return Catalog.Format(msgs.locale, "settingsThemeMaterialNative", nil)
+}
+
+// SettingsThemeSyncClaudeLabel says "Sync Claude Code theme"
+// in the language the app shows.
+//
+// Toggle label for syncing Posse's light/dark theme with Claude Code CLI
+// settings.
+func SettingsThemeSyncClaudeLabel() string { return In(i18n.Locale()).SettingsThemeSyncClaudeLabel() }
+
+// SettingsThemeSyncClaudeLabel says "Sync Claude Code theme"
+// in the language of msgs.
+//
+// Toggle label for syncing Posse's light/dark theme with Claude Code CLI
+// settings.
+func (msgs Messages) SettingsThemeSyncClaudeLabel() string {
+	return Catalog.Format(msgs.locale, "settingsThemeSyncClaudeLabel", nil)
+}
+
+// SettingsThemeSyncClaudeNote says "Keep ~/.claude/settings.json aligned with Posse (dark-ansi / light-ansi) and restore on disable."
+// in the language the app shows.
+//
+// Helper text under the Claude Code theme sync toggle.
+func SettingsThemeSyncClaudeNote() string { return In(i18n.Locale()).SettingsThemeSyncClaudeNote() }
+
+// SettingsThemeSyncClaudeNote says "Keep ~/.claude/settings.json aligned with Posse (dark-ansi / light-ansi) and restore on disable."
+// in the language of msgs.
+//
+// Helper text under the Claude Code theme sync toggle.
+func (msgs Messages) SettingsThemeSyncClaudeNote() string {
+	return Catalog.Format(msgs.locale, "settingsThemeSyncClaudeNote", nil)
+}
+
+// SettingsThemeSyncClaudeSynced says "Claude Code synced to {theme}"
+// in the language the app shows.
+//
+// Status notice showing the theme value synced into Claude Code settings.
+func SettingsThemeSyncClaudeSynced(theme string) string {
+	return In(i18n.Locale()).SettingsThemeSyncClaudeSynced(theme)
+}
+
+// SettingsThemeSyncClaudeSynced says "Claude Code synced to {theme}"
+// in the language of msgs.
+//
+// Status notice showing the theme value synced into Claude Code settings.
+func (msgs Messages) SettingsThemeSyncClaudeSynced(theme string) string {
+	return Catalog.Format(msgs.locale, "settingsThemeSyncClaudeSynced", map[string]any{"theme": theme})
+}
+
+// SettingsThemeSyncClaudeConflict says "Claude Code theme was manually changed to {theme}; automatic sync paused."
+// in the language the app shows.
+//
+// Warning shown when the user edited Claude Code's theme outside Posse.
+func SettingsThemeSyncClaudeConflict(theme string) string {
+	return In(i18n.Locale()).SettingsThemeSyncClaudeConflict(theme)
+}
+
+// SettingsThemeSyncClaudeConflict says "Claude Code theme was manually changed to {theme}; automatic sync paused."
+// in the language of msgs.
+//
+// Warning shown when the user edited Claude Code's theme outside Posse.
+func (msgs Messages) SettingsThemeSyncClaudeConflict(theme string) string {
+	return Catalog.Format(msgs.locale, "settingsThemeSyncClaudeConflict", map[string]any{"theme": theme})
+}
+
+// SettingsThemeSyncClaudeOverwrite says "Sync now"
+// in the language the app shows.
+//
+// Button label allowing the user to explicitly overwrite a conflicting
+// Claude Code theme.
+func SettingsThemeSyncClaudeOverwrite() string {
+	return In(i18n.Locale()).SettingsThemeSyncClaudeOverwrite()
+}
+
+// SettingsThemeSyncClaudeOverwrite says "Sync now"
+// in the language of msgs.
+//
+// Button label allowing the user to explicitly overwrite a conflicting
+// Claude Code theme.
+func (msgs Messages) SettingsThemeSyncClaudeOverwrite() string {
+	return Catalog.Format(msgs.locale, "settingsThemeSyncClaudeOverwrite", nil)
+}
+
+// SettingsPaneDensityLabel says "Pane density"
+// in the language the app shows.
+//
+// Row label in Settings › Appearance for choosing terminal/pane layout
+// density.
+func SettingsPaneDensityLabel() string { return In(i18n.Locale()).SettingsPaneDensityLabel() }
+
+// SettingsPaneDensityLabel says "Pane density"
+// in the language of msgs.
+//
+// Row label in Settings › Appearance for choosing terminal/pane layout
+// density.
+func (msgs Messages) SettingsPaneDensityLabel() string {
+	return Catalog.Format(msgs.locale, "settingsPaneDensityLabel", nil)
+}
+
+// SettingsPaneDensityCompact says "Compact"
+// in the language the app shows.
+//
+// Segmented option for edge-to-edge compact terminal panes.
+func SettingsPaneDensityCompact() string { return In(i18n.Locale()).SettingsPaneDensityCompact() }
+
+// SettingsPaneDensityCompact says "Compact"
+// in the language of msgs.
+//
+// Segmented option for edge-to-edge compact terminal panes.
+func (msgs Messages) SettingsPaneDensityCompact() string {
+	return Catalog.Format(msgs.locale, "settingsPaneDensityCompact", nil)
+}
+
+// SettingsPaneDensityComfortable says "Comfortable"
+// in the language the app shows.
+//
+// Segmented option for padded, rounded-frame terminal panes.
+func SettingsPaneDensityComfortable() string {
+	return In(i18n.Locale()).SettingsPaneDensityComfortable()
+}
+
+// SettingsPaneDensityComfortable says "Comfortable"
+// in the language of msgs.
+//
+// Segmented option for padded, rounded-frame terminal panes.
+func (msgs Messages) SettingsPaneDensityComfortable() string {
+	return Catalog.Format(msgs.locale, "settingsPaneDensityComfortable", nil)
+}
+
+// SettingsInactivePaneDimLabel says "Dim inactive split panes"
+// in the language the app shows.
+//
+// Toggle label for softly dimming unfocused panes in split layouts.
+func SettingsInactivePaneDimLabel() string { return In(i18n.Locale()).SettingsInactivePaneDimLabel() }
+
+// SettingsInactivePaneDimLabel says "Dim inactive split panes"
+// in the language of msgs.
+//
+// Toggle label for softly dimming unfocused panes in split layouts.
+func (msgs Messages) SettingsInactivePaneDimLabel() string {
+	return Catalog.Format(msgs.locale, "settingsInactivePaneDimLabel", nil)
+}
+
+// SettingsInactivePaneDimNote says "Softly dim unfocused panes when splitting a workspace."
+// in the language the app shows.
+//
+// Helper text under the inactive split pane dimming toggle.
+func SettingsInactivePaneDimNote() string { return In(i18n.Locale()).SettingsInactivePaneDimNote() }
+
+// SettingsInactivePaneDimNote says "Softly dim unfocused panes when splitting a workspace."
+// in the language of msgs.
+//
+// Helper text under the inactive split pane dimming toggle.
+func (msgs Messages) SettingsInactivePaneDimNote() string {
+	return Catalog.Format(msgs.locale, "settingsInactivePaneDimNote", nil)
+}

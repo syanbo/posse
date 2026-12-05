@@ -131,10 +131,11 @@ const chipPad = 8
 func (a *app) statusBar(c *ui.Context, w *workspace) {
 	t := c.Theme()
 	p := colors(t)
+	_, bandBg, _ := chromeColors(c, a.windowOwner().state.ThemeMaterial)
 	st := a.daemon.Usage
 	// 两头的按钮自带 chipPad 的左右内边距，文字离边 trafficLightX，和上面顶栏的图标对齐
 	ui.Row(c).Height(footHeight).Padding(0, trafficLightX-chipPad).Shrink(0).AlignItems(ui.Center).Clip().
-		Background(p.band).BorderWidth(hairline, 0, 0, 0).BorderColor(p.line).Children(func() {
+		Background(bandBg).BorderWidth(hairline, 0, 0, 0).BorderColor(p.line).Children(func() {
 		a.overBranchButton = false
 		offline := a.remoteOffline()
 		inBar := !a.state.GitInTabBar

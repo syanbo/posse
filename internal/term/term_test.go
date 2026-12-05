@@ -108,6 +108,23 @@ func TestColorsJSON(t *testing.T) {
 	if !c.Dark() || DefaultColors(false).Dark() {
 		t.Fatal("Dark() wrong")
 	}
+	// 带可选光标色时往返保持一致，未带时向后兼容不输出 cursor 字段。
+	if strings.Contains(string(b), `"cursor"`) {
+		t.Fatalf("unexpected cursor field when unset: %s", b)
+	}
+	c.Cursor = vt.RGB{R: 0xD9, G: 0x77, B: 0x57}
+	c.HasCursor = true
+	b2, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b2), `"cursor":"#d97757"`) {
+		t.Fatalf("expected cursor in json: %s", b2)
+	}
+	var back2 Colors
+	if err := json.Unmarshal(b2, &back2); err != nil || back2 != c {
+		t.Fatalf("cursor round trip %+v %v", back2, err)
+	}
 }
 
 func TestEnvironStripsHostAgentVars(t *testing.T) {

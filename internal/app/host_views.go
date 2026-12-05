@@ -269,6 +269,7 @@ func (a *app) documentOwner(d *fileDoc) *app {
 // 资源 ID、文件路径、讨论阅读位置、设备地址和更新记录留在各自上下文。
 func copyWindowPreferences(dst *uiState, src uiState) {
 	dst.Theme, dst.ThemeLight, dst.ThemeDark, dst.ThemeSplit, dst.ThemeAccent = src.Theme, src.ThemeLight, src.ThemeDark, src.ThemeSplit, src.ThemeAccent
+	dst.ThemeMaterial, dst.PaneDensity, dst.InactivePaneDim, dst.ThemeSyncClaude = src.ThemeMaterial, src.PaneDensity, src.InactivePaneDim, src.ThemeSyncClaude
 	dst.FontSize, dst.TermFont, dst.EditorFont, dst.EditorFontSize = src.FontSize, src.TermFont, src.EditorFont, src.EditorFontSize
 	dst.TermWeight, dst.TermBoldWeight, dst.TermLineHeight, dst.TermSmooth = src.TermWeight, src.TermBoldWeight, src.TermLineHeight, src.TermSmooth
 	dst.EditorWeight, dst.EditorBoldWeight, dst.EditorLineHeight, dst.EditorSmooth = src.EditorWeight, src.EditorBoldWeight, src.EditorLineHeight, src.EditorSmooth

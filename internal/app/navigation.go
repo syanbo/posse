@@ -129,8 +129,9 @@ func (a *app) openWorkspaces() {
 func (a *app) navigation(c *ui.Context) {
 	p := colors(c.Theme())
 	local, target := a.windowOwner(), a.moduleOwner(workspacesBoardID)
+	sideBg, _, _ := chromeColors(c, local.state.ThemeMaterial)
 	// 顶栏的底线和右边的分隔线都避开红绿灯：底线接上侧栏和主区域顶栏的线，竖线从顶栏下面开始
-	ui.Column(c.Key("global-navigation")).Width(navigationWidth()).Shrink(0).Background(p.side).Children(func() {
+	ui.Column(c.Key("global-navigation")).Width(navigationWidth()).Shrink(0).Background(sideBg).Children(func() {
 		ui.Box(c).Height(titleHeight(c)).Shrink(0).DragWindow().BorderWidth(0, 0, hairline, 0).BorderColor(p.line)
 		ui.Column(c).Grow(1).MinHeight(0).Padding(8, 4).Gap(8).AlignItems(ui.Center).BorderWidth(0, hairline, 0, 0).BorderColor(p.line).Children(func() {
 			a.navigationItems(c, local, target)

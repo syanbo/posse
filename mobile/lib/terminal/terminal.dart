@@ -1551,11 +1551,31 @@ TerminalTheme terminalTheme(
             background: colors.background,
             foreground: colors.foreground,
           ),
+    cursor: colors?.cursor == null
+        ? base.cursor
+        : CursorTheme(
+            color: DynamicColor.fixed(colors!.cursor!),
+            text: _cursorTextColor(colors.cursor!, colors.background),
+          ),
     fontFamily: monoFamily,
     fontFamilyFallback: monoFallback,
     fontSize: fontSize,
     minimumContrast: colors == null ? 3 : 1,
   );
+}
+
+/// 块状光标内字色对比度保护：光标色与终端背景对比度不足 3:1（如浅底配高亮琥珀光标）时，
+/// 自动按光标亮度回退黑/白固定色，确保光标下字符清晰可读。
+DynamicColor _cursorTextColor(Color cursor, Color background) {
+  final l1 = cursor.computeLuminance();
+  final l2 = background.computeLuminance();
+  final hi = l1 > l2 ? l1 : l2;
+  final lo = l1 > l2 ? l2 : l1;
+  final ratio = (hi + 0.05) / (lo + 0.05);
+  if (ratio >= 3.0) {
+    return const DynamicColor.cellBackground();
+  }
+  return DynamicColor.fixed(l1 > 0.4 ? Colors.black : Colors.white);
 }
 
 /// 终端四周留的空，文字不贴屏幕边。程序铺了底色时这一圈会接着画它的底色，看着是一片，

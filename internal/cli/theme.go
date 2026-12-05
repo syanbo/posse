@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"posse/internal/agent"
 	"posse/internal/plugin"
 	"posse/internal/rpc"
 )
@@ -25,24 +26,30 @@ type cliThemeEntry struct {
 }
 
 type cliThemeState struct {
-	Mode   string `json:"mode"`
-	Light  string `json:"light"`
-	Dark   string `json:"dark"`
-	Split  bool   `json:"split,omitempty"`
-	Accent string `json:"accent,omitempty"`
+	Mode             string `json:"mode"`
+	Light            string `json:"light"`
+	Dark             string `json:"dark"`
+	Split            bool   `json:"split,omitempty"`
+	Accent           string `json:"accent,omitempty"`
+	Material         string `json:"material"`
+	Density          string `json:"density"`
+	InactivePaneDim  bool   `json:"inactivePaneDim,omitempty"`
+	SyncClaude       bool   `json:"syncClaude,omitempty"`
+	ClaudeSyncStatus string `json:"claudeSyncStatus,omitempty"`
+	ClaudeSyncError  string `json:"claudeSyncError,omitempty"`
 }
 
 func uiJSONPath(home string) string { return filepath.Join(home, "ui.json") }
 
-// notifyAppThemeReload 尽力通知运行中的 Posse 桌面窗口从 ui.json 热重载主题，防止窗口旧内存态覆盖 CLI 写入。
-func (e *env) notifyAppThemeReload() {
+// notifyAppThemeReload 尽力通知运行中的 Posse 桌面窗口从 ui.json 热重载主题，返回是否成功触达窗口。
+func (e *env) notifyAppThemeReload() bool {
 	sock := rpc.AppCtlSocket(e.home)
 	if _, err := os.Stat(sock); err != nil {
-		return
+		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	_ = rpc.Call(ctx, sock, "theme.reload", nil, nil)
+	return rpc.Call(ctx, sock, "theme.reload", nil, nil) == nil
 }
 
 func readUIStateRaw(home string) (map[string]any, error) {
@@ -103,16 +110,30 @@ func extractThemeState(raw map[string]any) cliThemeState {
 		return ""
 	}
 	st := cliThemeState{
-		Mode:   str("theme"),
-		Light:  str("themeLight"),
-		Dark:   str("themeDark"),
-		Accent: str("themeAccent"),
+		Mode:     str("theme"),
+		Light:    str("themeLight"),
+		Dark:     str("themeDark"),
+		Accent:   str("themeAccent"),
+		Material: str("themeMaterial"),
+		Density:  str("paneDensity"),
 	}
 	if st.Mode == "" {
 		st.Mode = "system"
 	}
+	if st.Material == "" {
+		st.Material = "solid"
+	}
+	if st.Density == "" {
+		st.Density = "compact"
+	}
 	if b, ok := raw["themeSplit"].(bool); ok {
 		st.Split = b
+	}
+	if b, ok := raw["inactivePaneDim"].(bool); ok {
+		st.InactivePaneDim = b
+	}
+	if b, ok := raw["themeSyncClaude"].(bool); ok {
+		st.SyncClaude = b
 	}
 	return st
 }
@@ -204,9 +225,15 @@ func cmdThemeList(e *env, args []string) error {
 		"active": active,
 		"themes": entries,
 	}, func() {
-		fmt.Fprintf(e.out, "Active: mode=%s light=%s dark=%s", active.Mode, emptyOrDefault(active.Light, "default"), emptyOrDefault(active.Dark, "default"))
+		fmt.Fprintf(e.out, "Active: mode=%s light=%s dark=%s material=%s density=%s", active.Mode, emptyOrDefault(active.Light, "default"), emptyOrDefault(active.Dark, "default"), active.Material, active.Density)
 		if active.Accent != "" {
 			fmt.Fprintf(e.out, " accent=%s", active.Accent)
+		}
+		if active.InactivePaneDim {
+			fmt.Fprint(e.out, " inactiveDim=true")
+		}
+		if active.SyncClaude {
+			fmt.Fprint(e.out, " syncClaude=true")
 		}
 		fmt.Fprintln(e.out)
 		tw := e.table()
@@ -228,6 +255,11 @@ func cmdThemeSet(e *env, args []string) error {
 	light := fs.String("light", "", "explicit light theme id (use 'default' for built-in)")
 	dark := fs.String("dark", "", "explicit dark theme id (use 'default' for built-in)")
 	accent := fs.String("accent", "", "accent color override hex (#RRGGBB) or 'none' to reset")
+	material := fs.String("material", "", "window material: solid, glass, or native")
+	density := fs.String("density", "", "pane density: compact or comfortable")
+	inactiveDim := fs.String("inactive-dim", "", "dim inactive split panes: true or false")
+	syncClaude := fs.String("sync-claude", "", "sync Claude Code CLI theme: true or false")
+	forceSyncClaude := fs.Bool("force-sync-claude", false, "overwrite manual Claude Code theme changes when syncing")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -235,8 +267,8 @@ func cmdThemeSet(e *env, args []string) error {
 	if len(pos) > 1 {
 		return fmt.Errorf("unexpected extra arguments: %s", strings.Join(pos[1:], " "))
 	}
-	if len(pos) == 0 && *mode == "" && *light == "" && *dark == "" && *accent == "" {
-		return fmt.Errorf("specify a theme family/id or at least one flag (--mode, --light, --dark, --accent)")
+	if len(pos) == 0 && *mode == "" && *light == "" && *dark == "" && *accent == "" && *material == "" && *density == "" && *inactiveDim == "" && *syncClaude == "" && !*forceSyncClaude {
+		return fmt.Errorf("specify a theme family/id or at least one flag (--mode, --light, --dark, --accent, --material, --density, --inactive-dim, --sync-claude, --force-sync-claude)")
 	}
 
 	raw, err := readUIStateRaw(e.home)
@@ -275,6 +307,56 @@ func cmdThemeSet(e *env, args []string) error {
 		}
 	}
 
+	if *material != "" {
+		switch strings.ToLower(strings.TrimSpace(*material)) {
+		case "solid", "none", "default":
+			delete(raw, "themeMaterial")
+		case "glass":
+			raw["themeMaterial"] = "glass"
+		case "native", "blur":
+			raw["themeMaterial"] = "native"
+		default:
+			return fmt.Errorf("invalid window material %q (want solid, glass, or native)", *material)
+		}
+	}
+
+	if *density != "" {
+		switch strings.ToLower(strings.TrimSpace(*density)) {
+		case "compact", "default":
+			delete(raw, "paneDensity")
+		case "comfortable":
+			raw["paneDensity"] = "comfortable"
+		default:
+			return fmt.Errorf("invalid pane density %q (want compact or comfortable)", *density)
+		}
+	}
+
+	if *inactiveDim != "" {
+		v, ok := parseCLIBool(*inactiveDim)
+		if !ok {
+			return fmt.Errorf("invalid --inactive-dim value %q (want true or false)", *inactiveDim)
+		}
+		if v {
+			raw["inactivePaneDim"] = true
+		} else {
+			delete(raw, "inactivePaneDim")
+		}
+	}
+
+	var syncClaudeChanged *bool
+	if *syncClaude != "" {
+		v, ok := parseCLIBool(*syncClaude)
+		if !ok {
+			return fmt.Errorf("invalid --sync-claude value %q (want true or false)", *syncClaude)
+		}
+		if v {
+			raw["themeSyncClaude"] = true
+		} else {
+			delete(raw, "themeSyncClaude")
+		}
+		syncClaudeChanged = &v
+	}
+
 	if len(pos) > 0 {
 		target := strings.TrimSpace(pos[0])
 		if err := applyCLIThemeTarget(raw, entries, target); err != nil {
@@ -302,15 +384,67 @@ func cmdThemeSet(e *env, args []string) error {
 	if err := writeUIStateRaw(e.home, raw); err != nil {
 		return err
 	}
-	e.notifyAppThemeReload()
 	active := extractThemeState(raw)
+	// 无桌面窗口运行时，CLI 侧直接同步/还原 Claude Code 主题配置；有窗口时由 theme.reload 统一接管（强刷冲突例外）。
+	notified := e.notifyAppThemeReload()
+	if !notified || *forceSyncClaude {
+		active.ClaudeSyncStatus, active.ClaudeSyncError = e.syncClaudeOffline(active, entries, syncClaudeChanged, *forceSyncClaude)
+	}
 	return e.emit(active, func() {
-		fmt.Fprintf(e.out, "Updated theme: mode=%s light=%s dark=%s", active.Mode, emptyOrDefault(active.Light, "default"), emptyOrDefault(active.Dark, "default"))
+		fmt.Fprintf(e.out, "Updated theme: mode=%s light=%s dark=%s material=%s density=%s", active.Mode, emptyOrDefault(active.Light, "default"), emptyOrDefault(active.Dark, "default"), active.Material, active.Density)
 		if active.Accent != "" {
 			fmt.Fprintf(e.out, " accent=%s", active.Accent)
 		}
+		if active.InactivePaneDim {
+			fmt.Fprint(e.out, " inactiveDim=true")
+		}
+		if active.SyncClaude {
+			fmt.Fprint(e.out, " syncClaude=true")
+		}
 		fmt.Fprintln(e.out)
+		e.warnClaudeSync(active.ClaudeSyncStatus, active.ClaudeSyncError)
 	})
+}
+
+func (e *env) syncClaudeOffline(active cliThemeState, entries []cliThemeEntry, syncClaudeChanged *bool, force bool) (status, errMsg string) {
+	if syncClaudeChanged != nil && !*syncClaudeChanged {
+		res, err := agent.RestoreClaudeTheme(e.home)
+		if err != nil {
+			return "error", err.Error()
+		}
+		return res.Status, ""
+	}
+	if !active.SyncClaude {
+		return "", ""
+	}
+	dark, known := cliEffectiveDark(active, entries)
+	if !known {
+		return "", ""
+	}
+	var (
+		res agent.ClaudeThemeSyncResult
+		err error
+	)
+	if force {
+		res, err = agent.ForceSyncClaudeTheme(e.home, dark)
+	} else {
+		res, err = agent.SyncClaudeTheme(e.home, dark)
+	}
+	if err != nil {
+		return "error", err.Error()
+	}
+	return res.Status, ""
+}
+
+func (e *env) warnClaudeSync(status, errMsg string) {
+	switch status {
+	case agent.ClaudeSyncConflict:
+		fmt.Fprintln(e.errOut, "warning: Claude Code theme was manually modified; skipped automatic sync (pass --force-sync-claude to overwrite)")
+	case "error":
+		if errMsg != "" {
+			fmt.Fprintf(e.errOut, "warning: Claude Code theme sync failed: %s\n", errMsg)
+		}
+	}
 }
 
 func cmdThemeImport(e *env, args []string) error {
@@ -328,6 +462,7 @@ func cmdThemeImport(e *env, args []string) error {
 	if err != nil {
 		return err
 	}
+	var appliedRaw map[string]any
 	if *applyNow {
 		raw, err := readUIStateRaw(e.home)
 		if err != nil {
@@ -344,11 +479,31 @@ func cmdThemeImport(e *env, args []string) error {
 		if err := writeUIStateRaw(e.home, raw); err != nil {
 			return err
 		}
+		appliedRaw = raw
 	}
 	e.reloadDaemonPlugins(res.PluginID)
-	e.notifyAppThemeReload()
-	return e.emit(res, func() {
+	notified := e.notifyAppThemeReload()
+	var syncStatus, syncErr string
+	if *applyNow && !notified && appliedRaw != nil {
+		if entries, err := collectAllCLIThemes(e.home); err == nil {
+			syncStatus, syncErr = e.syncClaudeOffline(extractThemeState(appliedRaw), entries, nil, false)
+		}
+	}
+	outPayload := any(res)
+	if syncStatus != "" || syncErr != "" {
+		outPayload = struct {
+			plugin.ImportedThemeResult
+			ClaudeSyncStatus string `json:"claudeSyncStatus,omitempty"`
+			ClaudeSyncError  string `json:"claudeSyncError,omitempty"`
+		}{
+			ImportedThemeResult: res,
+			ClaudeSyncStatus:    syncStatus,
+			ClaudeSyncError:     syncErr,
+		}
+	}
+	return e.emit(outPayload, func() {
 		fmt.Fprintf(e.out, "Imported %s theme %q as %s (%s)\n", res.Format, res.Name, res.ScopedID, res.Appearance)
+		e.warnClaudeSync(syncStatus, syncErr)
 	})
 }
 
@@ -447,4 +602,34 @@ func emptyOrDefault(s, def string) string {
 		return def
 	}
 	return s
+}
+
+func parseCLIBool(s string) (bool, bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "true", "1", "on", "yes":
+		return true, true
+	case "false", "0", "off", "no":
+		return false, true
+	default:
+		return false, false
+	}
+}
+
+// cliEffectiveDark 在无运行中桌面窗口时判定 CLI 切换后的明确明暗状态（system 模式且非 AlwaysDark 返回 unknown）。
+func cliEffectiveDark(st cliThemeState, entries []cliThemeEntry) (dark, known bool) {
+	if !st.Split && st.Dark != "" && st.Light == st.Dark {
+		for _, it := range entries {
+			if it.AlwaysDark && strings.EqualFold(it.ID, st.Dark) {
+				return true, true
+			}
+		}
+	}
+	switch st.Mode {
+	case "dark":
+		return true, true
+	case "light":
+		return false, true
+	default:
+		return false, false
+	}
 }

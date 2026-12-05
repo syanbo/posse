@@ -104,4 +104,85 @@ func TestCLIThemeListSetAndImport(t *testing.T) {
 	if _, err := runCLI("theme", "set", "--accent", "#2F81F700"); err == nil {
 		t.Fatalf("expected transparent accent error")
 	}
+
+	// 5. Phase 3 标志：窗口材质、窗格密度、压暗非聚焦分栏与 Claude Code 主题同步
+	claudeDir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
+	claudeSettings := filepath.Join(claudeDir, "settings.json")
+	if err := os.WriteFile(claudeSettings, []byte("{\"theme\":\"dark\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runCLI("theme", "set", "--mode", "light", "--material", "glass", "--density", "comfortable", "--inactive-dim", "true", "--sync-claude", "true"); err != nil {
+		t.Fatalf("theme set phase3 flags: %v", err)
+	}
+	raw, err = readUIStateRaw(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw["themeMaterial"] != "glass" || raw["paneDensity"] != "comfortable" || raw["inactivePaneDim"] != true || raw["themeSyncClaude"] != true {
+		t.Fatalf("unexpected phase3 ui.json: %+v", raw)
+	}
+	// 此时前面导入的 solar-night 是 AlwaysDark（light==dark），应同步为 dark-ansi。
+	cb, err := os.ReadFile(claudeSettings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(cb), `"dark-ansi"`) {
+		t.Fatalf("expected dark-ansi for AlwaysDark theme, got %s", string(cb))
+	}
+	// 切回双模主题 + 浅色应同步为 light-ansi；离线导入深色并 --apply 应同步为 dark-ansi。
+	if _, err := runCLI("theme", "set", "merino", "--mode", "light"); err != nil {
+		t.Fatalf("theme set merino light: %v", err)
+	}
+	cb, _ = os.ReadFile(claudeSettings)
+	if !strings.Contains(string(cb), `"light-ansi"`) {
+		t.Fatalf("expected light-ansi after switching to dual-mode light, got %s", string(cb))
+	}
+	ghosttyDark2 := filepath.Join(t.TempDir(), "Nightfall")
+	if err := os.WriteFile(ghosttyDark2, []byte("background = #0c1018\nforeground = #d8e0ef\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runCLI("theme", "import", "--apply", ghosttyDark2); err != nil {
+		t.Fatalf("theme import --apply offline sync: %v", err)
+	}
+	cb, _ = os.ReadFile(claudeSettings)
+	if !strings.Contains(string(cb), `"dark-ansi"`) {
+		t.Fatalf("expected dark-ansi after offline import --apply dark theme, got %s", string(cb))
+	}
+	// 手动修改 Claude settings 后触发冲突，JSON 应回报 claudeSyncStatus=conflict 且不覆盖；--force-sync-claude 可强制同步。
+	if err := os.WriteFile(claudeSettings, []byte("{\"theme\":\"dark-daltonized\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	conflictJSON, err := runCLI("theme", "set", "merino", "--mode", "light", "--json")
+	if err != nil {
+		t.Fatalf("theme set on conflict: %v", err)
+	}
+	if !strings.Contains(conflictJSON, `"claudeSyncStatus":"conflict"`) {
+		t.Fatalf("expected claudeSyncStatus conflict in json, got %s", conflictJSON)
+	}
+	cb, _ = os.ReadFile(claudeSettings)
+	if !strings.Contains(string(cb), `"dark-daltonized"`) {
+		t.Fatalf("conflict should not overwrite manual claude theme, got %s", string(cb))
+	}
+	if _, err := runCLI("theme", "set", "merino", "--mode", "light", "--force-sync-claude"); err != nil {
+		t.Fatalf("theme set --force-sync-claude: %v", err)
+	}
+	cb, _ = os.ReadFile(claudeSettings)
+	if !strings.Contains(string(cb), `"light-ansi"`) {
+		t.Fatalf("expected light-ansi after --force-sync-claude, got %s", string(cb))
+	}
+	// 关闭同步后应还原回最早原始值 "dark"。
+	if _, err := runCLI("theme", "set", "--sync-claude", "false", "--material", "solid", "--density", "compact", "--inactive-dim", "false"); err != nil {
+		t.Fatalf("theme reset phase3 flags: %v", err)
+	}
+	cb, _ = os.ReadFile(claudeSettings)
+	if !strings.Contains(string(cb), `"dark"`) || strings.Contains(string(cb), `"light-ansi"`) {
+		t.Fatalf("expected original claude theme restored on disable, got %s", string(cb))
+	}
+	if _, err := runCLI("theme", "set", "--material", "bogus"); err == nil {
+		t.Fatalf("expected invalid material error")
+	}
+	if _, err := runCLI("theme", "set", "--density", "bogus"); err == nil {
+		t.Fatalf("expected invalid density error")
+	}
 }

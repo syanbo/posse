@@ -8,6 +8,7 @@ class TermColors {
     required this.foreground,
     required this.background,
     required this.palette,
+    this.cursor,
   });
 
   final Color foreground;
@@ -16,7 +17,10 @@ class TermColors {
   /// 16 色：黑红绿黄蓝品青白，再是各自的亮色。
   final List<Color> palette;
 
-  /// 解析 `{"foreground": "#rrggbb", "background": …, "palette": [16 个]}`，格式不对给 null。
+  /// 可选光标色：桌面自定义主题或强调色覆盖时随配色同步，旧版常驻进程不给则为 null。
+  final Color? cursor;
+
+  /// 解析 `{"foreground": "#rrggbb", "background": …, "palette": [16 个], "cursor": "#rrggbb"}`，格式不对给 null。
   static TermColors? parse(Object? raw) {
     if (raw is! Map) return null;
     final fg = _hex(raw['foreground']);
@@ -31,10 +35,12 @@ class TermColors {
       if (c == null) return null;
       palette.add(c);
     }
+    final cursor = _hex(raw['cursor']);
     return TermColors(
       foreground: fg,
       background: bg,
       palette: List.unmodifiable(palette),
+      cursor: cursor,
     );
   }
 
@@ -50,11 +56,12 @@ class TermColors {
       other is TermColors &&
       other.foreground == foreground &&
       other.background == background &&
+      other.cursor == cursor &&
       _same(other.palette, palette);
 
   @override
   int get hashCode =>
-      Object.hash(foreground, background, Object.hashAll(palette));
+      Object.hash(foreground, background, cursor, Object.hashAll(palette));
 
   static bool _same(List<Color> a, List<Color> b) {
     if (a.length != b.length) return false;

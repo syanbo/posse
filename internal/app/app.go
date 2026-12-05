@@ -705,6 +705,10 @@ func Run(c *client.Client) error {
 			TrafficLightPosition: &mygo.Point{X: trafficLightX, Y: 13},
 			Content:              ui.View(views.build),
 		})
+		a.syncWindowMaterial()
+		if a.state.ThemeSyncClaude {
+			a.syncClaudeThemeAsync(false)
+		}
 		a.watchClose()
 		mygo.App.OnQuit(a.stopScreenSaver)
 		mygo.App.OnQuit(a.unregisterGlobalShortcuts)

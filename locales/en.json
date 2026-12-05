@@ -14286,5 +14286,75 @@
   "settingsThemeAccentRose": "Rose",
   "@settingsThemeAccentRose": {
     "description": "Preset accent color swatch label."
+  },
+  "settingsThemeMaterialLabel": "Window material",
+  "@settingsThemeMaterialLabel": {
+    "description": "Row label in Settings › Appearance for choosing the window backdrop material."
+  },
+  "settingsThemeMaterialNote": "Apply translucent glass behind the sidebar and chrome while keeping terminal and editor crisp.",
+  "@settingsThemeMaterialNote": {
+    "description": "Helper text under the window material selector."
+  },
+  "settingsThemeMaterialSolid": "Solid",
+  "@settingsThemeMaterialSolid": {
+    "description": "Segmented option for opaque solid window surfaces."
+  },
+  "settingsThemeMaterialGlass": "Liquid Glass",
+  "@settingsThemeMaterialGlass": {
+    "description": "Segmented option for tinted Liquid Glass vibrancy."
+  },
+  "settingsThemeMaterialNative": "System Blur",
+  "@settingsThemeMaterialNative": {
+    "description": "Segmented option for native macOS sidebar vibrancy."
+  },
+  "settingsThemeSyncClaudeLabel": "Sync Claude Code theme",
+  "@settingsThemeSyncClaudeLabel": {
+    "description": "Toggle label for syncing Posse's light/dark theme with Claude Code CLI settings."
+  },
+  "settingsThemeSyncClaudeNote": "Keep ~/.claude/settings.json aligned with Posse (dark-ansi / light-ansi) and restore on disable.",
+  "@settingsThemeSyncClaudeNote": {
+    "description": "Helper text under the Claude Code theme sync toggle."
+  },
+  "settingsThemeSyncClaudeSynced": "Claude Code synced to {theme}",
+  "@settingsThemeSyncClaudeSynced": {
+    "description": "Status notice showing the theme value synced into Claude Code settings.",
+    "placeholders": {
+      "theme": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsThemeSyncClaudeConflict": "Claude Code theme was manually changed to {theme}; automatic sync paused.",
+  "@settingsThemeSyncClaudeConflict": {
+    "description": "Warning shown when the user edited Claude Code's theme outside Posse.",
+    "placeholders": {
+      "theme": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsThemeSyncClaudeOverwrite": "Sync now",
+  "@settingsThemeSyncClaudeOverwrite": {
+    "description": "Button label allowing the user to explicitly overwrite a conflicting Claude Code theme."
+  },
+  "settingsPaneDensityLabel": "Pane density",
+  "@settingsPaneDensityLabel": {
+    "description": "Row label in Settings › Appearance for choosing terminal/pane layout density."
+  },
+  "settingsPaneDensityCompact": "Compact",
+  "@settingsPaneDensityCompact": {
+    "description": "Segmented option for edge-to-edge compact terminal panes."
+  },
+  "settingsPaneDensityComfortable": "Comfortable",
+  "@settingsPaneDensityComfortable": {
+    "description": "Segmented option for padded, rounded-frame terminal panes."
+  },
+  "settingsInactivePaneDimLabel": "Dim inactive split panes",
+  "@settingsInactivePaneDimLabel": {
+    "description": "Toggle label for softly dimming unfocused panes in split layouts."
+  },
+  "settingsInactivePaneDimNote": "Softly dim unfocused panes when splitting a workspace.",
+  "@settingsInactivePaneDimNote": {
+    "description": "Helper text under the inactive split pane dimming toggle."
   }
 }

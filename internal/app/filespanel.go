@@ -275,12 +275,13 @@ func (a *app) setFilesPanelTab(tab string) {
 // 左边缘拖动调宽。
 func (a *app) filesPanel(c *ui.Context, w *workspace, opacity float32) {
 	p := colors(c.Theme())
+	_, bandBg, _ := chromeColors(c, a.windowOwner().state.ThemeMaterial)
 	v := a.filesFor(w)
-	col := ui.Column(c).Width(a.filesPanelWidth()).Shrink(0).Background(p.band).Ref(&a.filesPanelRef)
+	col := ui.Column(c).Width(a.filesPanelWidth()).Shrink(0).Background(bandBg).Ref(&a.filesPanelRef)
 	col.Children(func() {
-		// 右边距和标签栏一样，开关按钮打开前后不挪位置
+		// 右边距和标签栏一样，开关按钮打开前后不挪位置；复用 col 的单层 bandBg 避免玻璃材质叠加。
 		head := ui.Row(c).Height(titleHeight(c)).Shrink(0).Padding(0, 16, 0, 12).Gap(4).AlignItems(ui.Center).
-			Background(p.band).BorderWidth(0, 0, hairline, 0).BorderColor(p.line).DragWindow()
+			BorderWidth(0, 0, hairline, 0).BorderColor(p.line).DragWindow()
 		head.Children(func() {
 			tabs := ui.Row(c).Grow(1).MinWidth(0).Gap(4).AlignItems(ui.Center)
 			if opacity < 1 {
