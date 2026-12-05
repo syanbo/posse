@@ -39920,3 +39920,349 @@ func SettingsLarkBotsSection() string { return In(i18n.Locale()).SettingsLarkBot
 func (msgs Messages) SettingsLarkBotsSection() string {
 	return Catalog.Format(msgs.locale, "settingsLarkBotsSection", nil)
 }
+
+// KeysSwitchThemeLabel says "Switch Color Theme"
+// in the language the app shows.
+//
+// Keybinding label for opening the live color theme switcher.
+func KeysSwitchThemeLabel() string { return In(i18n.Locale()).KeysSwitchThemeLabel() }
+
+// KeysSwitchThemeLabel says "Switch Color Theme"
+// in the language of msgs.
+//
+// Keybinding label for opening the live color theme switcher.
+func (msgs Messages) KeysSwitchThemeLabel() string {
+	return Catalog.Format(msgs.locale, "keysSwitchThemeLabel", nil)
+}
+
+// MenuTheme says "Theme"
+// in the language the app shows.
+//
+// Submenu label under the View menu for appearance and color theme.
+func MenuTheme() string { return In(i18n.Locale()).MenuTheme() }
+
+// MenuTheme says "Theme"
+// in the language of msgs.
+//
+// Submenu label under the View menu for appearance and color theme.
+func (msgs Messages) MenuTheme() string {
+	return Catalog.Format(msgs.locale, "menuTheme", nil)
+}
+
+// MenuSwitchTheme says "Color Theme…"
+// in the language the app shows.
+//
+// Menu item to open the live color theme picker.
+func MenuSwitchTheme() string { return In(i18n.Locale()).MenuSwitchTheme() }
+
+// MenuSwitchTheme says "Color Theme…"
+// in the language of msgs.
+//
+// Menu item to open the live color theme picker.
+func (msgs Messages) MenuSwitchTheme() string {
+	return Catalog.Format(msgs.locale, "menuSwitchTheme", nil)
+}
+
+// SettingsThemeAlwaysDarkBadge says "Always dark"
+// in the language the app shows.
+//
+// Badge shown on dark-only color themes.
+func SettingsThemeAlwaysDarkBadge() string { return In(i18n.Locale()).SettingsThemeAlwaysDarkBadge() }
+
+// SettingsThemeAlwaysDarkBadge says "Always dark"
+// in the language of msgs.
+//
+// Badge shown on dark-only color themes.
+func (msgs Messages) SettingsThemeAlwaysDarkBadge() string {
+	return Catalog.Format(msgs.locale, "settingsThemeAlwaysDarkBadge", nil)
+}
+
+// SettingsThemeAlwaysDarkNote says "This theme is always dark and keeps its dark palette even when Light appearance is selected."
+// in the language the app shows.
+//
+// Inline note in Settings › Appearance when an always-dark theme is
+// active.
+func SettingsThemeAlwaysDarkNote() string { return In(i18n.Locale()).SettingsThemeAlwaysDarkNote() }
+
+// SettingsThemeAlwaysDarkNote says "This theme is always dark and keeps its dark palette even when Light appearance is selected."
+// in the language of msgs.
+//
+// Inline note in Settings › Appearance when an always-dark theme is
+// active.
+func (msgs Messages) SettingsThemeAlwaysDarkNote() string {
+	return Catalog.Format(msgs.locale, "settingsThemeAlwaysDarkNote", nil)
+}
+
+// SettingsThemeSplitLabel says "Separate light and dark themes"
+// in the language the app shows.
+//
+// Toggle label in Settings › Appearance to pick light and dark themes
+// independently.
+func SettingsThemeSplitLabel() string { return In(i18n.Locale()).SettingsThemeSplitLabel() }
+
+// SettingsThemeSplitLabel says "Separate light and dark themes"
+// in the language of msgs.
+//
+// Toggle label in Settings › Appearance to pick light and dark themes
+// independently.
+func (msgs Messages) SettingsThemeSplitLabel() string {
+	return Catalog.Format(msgs.locale, "settingsThemeSplitLabel", nil)
+}
+
+// SettingsThemeSplitNote says "Choose independent palettes for light and dark appearances instead of matching a theme family."
+// in the language the app shows.
+//
+// Helper text under the separate light/dark theme toggle.
+func SettingsThemeSplitNote() string { return In(i18n.Locale()).SettingsThemeSplitNote() }
+
+// SettingsThemeSplitNote says "Choose independent palettes for light and dark appearances instead of matching a theme family."
+// in the language of msgs.
+//
+// Helper text under the separate light/dark theme toggle.
+func (msgs Messages) SettingsThemeSplitNote() string {
+	return Catalog.Format(msgs.locale, "settingsThemeSplitNote", nil)
+}
+
+// SettingsThemeQuickPreview says "Quick Preview"
+// in the language the app shows.
+//
+// Inline button in Settings › Appearance to open the live theme preview
+// picker.
+func SettingsThemeQuickPreview() string { return In(i18n.Locale()).SettingsThemeQuickPreview() }
+
+// SettingsThemeQuickPreview says "Quick Preview"
+// in the language of msgs.
+//
+// Inline button in Settings › Appearance to open the live theme preview
+// picker.
+func (msgs Messages) SettingsThemeQuickPreview() string {
+	return Catalog.Format(msgs.locale, "settingsThemeQuickPreview", nil)
+}
+
+// ThemePickerTitle says "Color Theme"
+// in the language the app shows.
+//
+// Heading of the live color theme switcher modal.
+func ThemePickerTitle() string { return In(i18n.Locale()).ThemePickerTitle() }
+
+// ThemePickerTitle says "Color Theme"
+// in the language of msgs.
+//
+// Heading of the live color theme switcher modal.
+func (msgs Messages) ThemePickerTitle() string {
+	return Catalog.Format(msgs.locale, "themePickerTitle", nil)
+}
+
+// ThemePickerPlaceholder says "Filter color themes…"
+// in the language the app shows.
+//
+// Search input placeholder in the color theme switcher.
+func ThemePickerPlaceholder() string { return In(i18n.Locale()).ThemePickerPlaceholder() }
+
+// ThemePickerPlaceholder says "Filter color themes…"
+// in the language of msgs.
+//
+// Search input placeholder in the color theme switcher.
+func (msgs Messages) ThemePickerPlaceholder() string {
+	return Catalog.Format(msgs.locale, "themePickerPlaceholder", nil)
+}
+
+// ThemePickerEmpty says "No matching themes"
+// in the language the app shows.
+//
+// Empty state text when no color themes match the search query.
+func ThemePickerEmpty() string { return In(i18n.Locale()).ThemePickerEmpty() }
+
+// ThemePickerEmpty says "No matching themes"
+// in the language of msgs.
+//
+// Empty state text when no color themes match the search query.
+func (msgs Messages) ThemePickerEmpty() string {
+	return Catalog.Format(msgs.locale, "themePickerEmpty", nil)
+}
+
+// ThemePickerHintPreview says "↑↓ Preview"
+// in the language the app shows.
+//
+// Footer keyboard hint for arrow-key live preview in the color theme
+// switcher.
+func ThemePickerHintPreview() string { return In(i18n.Locale()).ThemePickerHintPreview() }
+
+// ThemePickerHintPreview says "↑↓ Preview"
+// in the language of msgs.
+//
+// Footer keyboard hint for arrow-key live preview in the color theme
+// switcher.
+func (msgs Messages) ThemePickerHintPreview() string {
+	return Catalog.Format(msgs.locale, "themePickerHintPreview", nil)
+}
+
+// ThemePickerHintApply says "Enter Apply"
+// in the language the app shows.
+//
+// Footer keyboard hint for confirming the selected color theme.
+func ThemePickerHintApply() string { return In(i18n.Locale()).ThemePickerHintApply() }
+
+// ThemePickerHintApply says "Enter Apply"
+// in the language of msgs.
+//
+// Footer keyboard hint for confirming the selected color theme.
+func (msgs Messages) ThemePickerHintApply() string {
+	return Catalog.Format(msgs.locale, "themePickerHintApply", nil)
+}
+
+// ThemePickerHintCancel says "Esc Cancel"
+// in the language the app shows.
+//
+// Footer keyboard hint for cancelling and restoring the previous color
+// theme.
+func ThemePickerHintCancel() string { return In(i18n.Locale()).ThemePickerHintCancel() }
+
+// ThemePickerHintCancel says "Esc Cancel"
+// in the language of msgs.
+//
+// Footer keyboard hint for cancelling and restoring the previous color
+// theme.
+func (msgs Messages) ThemePickerHintCancel() string {
+	return Catalog.Format(msgs.locale, "themePickerHintCancel", nil)
+}
+
+// ThemePickerPluginTag says "Plugin"
+// in the language the app shows.
+//
+// Badge identifying a theme contributed by a plugin.
+func ThemePickerPluginTag() string { return In(i18n.Locale()).ThemePickerPluginTag() }
+
+// ThemePickerPluginTag says "Plugin"
+// in the language of msgs.
+//
+// Badge identifying a theme contributed by a plugin.
+func (msgs Messages) ThemePickerPluginTag() string {
+	return Catalog.Format(msgs.locale, "themePickerPluginTag", nil)
+}
+
+// ThemePickerCurrentTag says "Current"
+// in the language the app shows.
+//
+// Badge identifying the currently active theme in the theme picker.
+func ThemePickerCurrentTag() string { return In(i18n.Locale()).ThemePickerCurrentTag() }
+
+// ThemePickerCurrentTag says "Current"
+// in the language of msgs.
+//
+// Badge identifying the currently active theme in the theme picker.
+func (msgs Messages) ThemePickerCurrentTag() string {
+	return Catalog.Format(msgs.locale, "themePickerCurrentTag", nil)
+}
+
+// ThemeDescPosseWarm says "Warm grey with terracotta accent"
+// in the language the app shows.
+//
+// Short description for the built-in Posse Default color theme.
+func ThemeDescPosseWarm() string { return In(i18n.Locale()).ThemeDescPosseWarm() }
+
+// ThemeDescPosseWarm says "Warm grey with terracotta accent"
+// in the language of msgs.
+//
+// Short description for the built-in Posse Default color theme.
+func (msgs Messages) ThemeDescPosseWarm() string {
+	return Catalog.Format(msgs.locale, "themeDescPosseWarm", nil)
+}
+
+// ThemeDescMerino says "Crisp graphite and cobalt blue"
+// in the language the app shows.
+//
+// Short description for the built-in Merino color theme.
+func ThemeDescMerino() string { return In(i18n.Locale()).ThemeDescMerino() }
+
+// ThemeDescMerino says "Crisp graphite and cobalt blue"
+// in the language of msgs.
+//
+// Short description for the built-in Merino color theme.
+func (msgs Messages) ThemeDescMerino() string {
+	return Catalog.Format(msgs.locale, "themeDescMerino", nil)
+}
+
+// ThemeDescTokyoNight says "Midnight indigo and lavender"
+// in the language the app shows.
+//
+// Short description for the built-in Tokyo Night color theme.
+func ThemeDescTokyoNight() string { return In(i18n.Locale()).ThemeDescTokyoNight() }
+
+// ThemeDescTokyoNight says "Midnight indigo and lavender"
+// in the language of msgs.
+//
+// Short description for the built-in Tokyo Night color theme.
+func (msgs Messages) ThemeDescTokyoNight() string {
+	return Catalog.Format(msgs.locale, "themeDescTokyoNight", nil)
+}
+
+// ThemeDescCatppuccin says "Soothing pastel Latte and Mocha"
+// in the language the app shows.
+//
+// Short description for the built-in Catppuccin color theme.
+func ThemeDescCatppuccin() string { return In(i18n.Locale()).ThemeDescCatppuccin() }
+
+// ThemeDescCatppuccin says "Soothing pastel Latte and Mocha"
+// in the language of msgs.
+//
+// Short description for the built-in Catppuccin color theme.
+func (msgs Messages) ThemeDescCatppuccin() string {
+	return Catalog.Format(msgs.locale, "themeDescCatppuccin", nil)
+}
+
+// ThemeDescCoastalLinen says "Warm linen paper and sea teal"
+// in the language the app shows.
+//
+// Short description for the built-in Coastal Linen color theme.
+func ThemeDescCoastalLinen() string { return In(i18n.Locale()).ThemeDescCoastalLinen() }
+
+// ThemeDescCoastalLinen says "Warm linen paper and sea teal"
+// in the language of msgs.
+//
+// Short description for the built-in Coastal Linen color theme.
+func (msgs Messages) ThemeDescCoastalLinen() string {
+	return Catalog.Format(msgs.locale, "themeDescCoastalLinen", nil)
+}
+
+// ThemeDescForest says "Pine charcoal and emerald green"
+// in the language the app shows.
+//
+// Short description for the built-in Forest color theme.
+func ThemeDescForest() string { return In(i18n.Locale()).ThemeDescForest() }
+
+// ThemeDescForest says "Pine charcoal and emerald green"
+// in the language of msgs.
+//
+// Short description for the built-in Forest color theme.
+func (msgs Messages) ThemeDescForest() string {
+	return Catalog.Format(msgs.locale, "themeDescForest", nil)
+}
+
+// ThemeDescAbyssalTrench says "Deep ocean navy and cyan glow"
+// in the language the app shows.
+//
+// Short description for the built-in Abyssal Trench color theme.
+func ThemeDescAbyssalTrench() string { return In(i18n.Locale()).ThemeDescAbyssalTrench() }
+
+// ThemeDescAbyssalTrench says "Deep ocean navy and cyan glow"
+// in the language of msgs.
+//
+// Short description for the built-in Abyssal Trench color theme.
+func (msgs Messages) ThemeDescAbyssalTrench() string {
+	return Catalog.Format(msgs.locale, "themeDescAbyssalTrench", nil)
+}
+
+// ThemeDescCathodeAmber says "Warm phosphor amber terminal"
+// in the language the app shows.
+//
+// Short description for the built-in Cathode Amber color theme.
+func ThemeDescCathodeAmber() string { return In(i18n.Locale()).ThemeDescCathodeAmber() }
+
+// ThemeDescCathodeAmber says "Warm phosphor amber terminal"
+// in the language of msgs.
+//
+// Short description for the built-in Cathode Amber color theme.
+func (msgs Messages) ThemeDescCathodeAmber() string {
+	return Catalog.Format(msgs.locale, "themeDescCathodeAmber", nil)
+}

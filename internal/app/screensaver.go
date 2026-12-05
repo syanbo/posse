@@ -586,8 +586,11 @@ func (a *app) startScreenSaver() {
 	if owner.ssHasModal() {
 		return
 	}
-	// 手动从原生菜单开启时立刻结束可能进行中的快捷键录制，避免录制态阻断后续解锁。
+	// 手动从原生菜单开启时立刻结束可能进行中的快捷键录制与主题预览，避免阻断后续解锁或污染配置。
 	owner.clearKeyRecording()
+	if owner.themePick.open {
+		owner.cancelThemePicker()
+	}
 	if owner.screenSaver.active {
 		if owner.screenSaver.passthrough {
 			owner.screenSaver.localUnlocking = true

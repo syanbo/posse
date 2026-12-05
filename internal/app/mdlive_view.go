@@ -174,7 +174,7 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 		wsPath = w.Path
 	}
 	imgs := a.docImages(d, wsPath)
-	edTheme := editor.DefaultTheme(t)
+	edTheme := editorTheme(t.Dark)
 
 	// 依据外层容器宽度居中版心（最大 820 按字号缩放），最小左右留白与预览模式同为 24。
 	wrap := ui.Box(c).Grow(1)

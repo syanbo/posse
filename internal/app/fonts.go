@@ -493,6 +493,7 @@ func (a *app) editorPreviewContent(c *ui.Context) {
 		a.editorDemo.Buffer.SetLanguage(editor.LanguageFor("preview.go"))
 	}
 	a.editorDemo.Font, a.editorDemo.LineHeight, a.editorDemo.BoldWeight = a.editorFont(), a.state.EditorLineHeight, a.editorBoldWeight()
+	a.editorDemo.Theme = editorTheme(c.Theme().Dark)
 	editor.View(c.Key("editor-preview"), a.editorDemo)
 }
 

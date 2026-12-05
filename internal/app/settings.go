@@ -15,6 +15,7 @@ import (
 	"posse/internal/cliinstall"
 	"posse/internal/daemon"
 	"posse/internal/errtext"
+	"posse/internal/plugin"
 	"posse/locales"
 )
 
@@ -402,10 +403,16 @@ func themeSource(s string) mygo.ThemeSource {
 	return mygo.ThemeSystem
 }
 
-// themeSettings 选窗口的深浅（Rex 风格三联缩略图）及 L0 主题插件色板卡。
+// themeSettings 选窗口的深浅（Rex 风格三联缩略图）、8 套内置精选与 L0 插件主题家族色板卡，
+// 以及可选的浅/深色独立双槽模式。
 func (a *app) themeSettings(c *ui.Context) {
-	t, m := c.Theme(), L(c)
-	sel := max(slices.Index(themeSources, a.state.Theme), 0)
+	owner := a.windowOwner()
+	ph := &owner.plugins
+	if !ph.loaded {
+		owner.loadPluginsAndThemes()
+	}
+	t, p, m := c.Theme(), colors(c.Theme()), L(c)
+	sel := max(slices.Index(themeSources, owner.state.Theme), 0)
 	modes := []struct {
 		id    string
 		label string
@@ -414,7 +421,35 @@ func (a *app) themeSettings(c *ui.Context) {
 		{"light", m.SettingsThemeLight()},
 		{"dark", m.SettingsThemeDark()},
 	}
-	settingsSection(c, m.SettingsThemeTitle(), m.SettingsThemeNote(), nil, func() {
+	_, alwaysDark := owner.activeThemeAlwaysDark()
+
+	rightAction := func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			btn := ui.ButtonBase(c.Key("open-theme-picker")).Padding(2, 8).Radius(rSmall).
+				Label(m.SettingsThemeQuickPreview()).Tooltip(owner.withKey(m.SettingsThemeQuickPreview(), "switchTheme"))
+			if btn.Hovered() {
+				btn.Background(p.wash)
+			}
+			btn.Children(func() {
+				ui.Text(c, m.SettingsThemeQuickPreview()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent).SingleLine()
+			})
+			if btn.Clicked() {
+				owner.openThemePicker(themePickerHostSettings)
+			}
+			link := ui.ButtonBase(c.Key("go-plug-themes")).Padding(2, 8).Radius(rSmall).Label(m.SettingsThemeManagePlugins())
+			if link.Hovered() {
+				link.Background(p.wash)
+			}
+			link.Children(func() {
+				ui.Text(c, m.SettingsThemeManagePlugins()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted).SingleLine()
+			})
+			if link.Clicked() {
+				owner.navigateSettings(settingsRoutePlugins)
+			}
+		})
+	}
+
+	settingsSection(c, m.SettingsThemeTitle(), m.SettingsThemeNote(), rightAction, func() {
 		// 三联视觉缩略图：跟随系统 / 浅色 / 深色
 		ui.Row(c.Key("theme-thumbs")).Padding(16, cardPad).Gap(12).Children(func() {
 			for i, md := range modes {
@@ -425,32 +460,33 @@ func (a *app) themeSettings(c *ui.Context) {
 					thumb := ui.Box(c).WidthPercent(100).Height(settingsSchemeThumbHeight()).Radius(rControl)
 					settingsSelectRing(c, thumb, selected)
 					modeName := md.id
-					accent := t.Accent
 					thumb.Draw(func(painter *ui.Painter, r ui.Rect) {
-						paintSchemeThumb(painter, r, modeName, accent)
+						paintSchemeThumb(painter, r, modeName, ui.Color{})
 					})
 					lbl := ui.Text(c, md.label).FontSize(fsSmall)
 					if selected {
-						lbl.FontWeight(fwBold).TextColor(t.Text)
+						lbl.FontWeight(fwMedium).TextColor(t.Text)
 					} else {
 						lbl.TextColor(t.TextMuted)
 					}
 				})
 				if opt.Clicked() && i != sel {
-					a.state.Theme = themeSources[i]
-					a.saveState()
-					if a.windowOwner().win != nil {
-						mygo.Theme.SetSource(themeSource(a.state.Theme))
-					}
-					a.invalidateAllWindows()
+					owner.setAppearanceMode(themeSources[i])
 				}
 			}
 		})
+		if alwaysDark && owner.state.Theme != "dark" {
+			ui.Row(c.Key("always-dark-note")).Margin(0, cardPad, 12, cardPad).Padding(8, 12).Radius(rControl).
+				Background(p.fill).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, m.SettingsThemeAlwaysDarkNote()).FontSize(fsSmall).TextColor(t.TextMuted)
+			})
+		}
 		a.pluginThemeSwatches(c)
 	})
 }
 
-// pluginThemeSwatches 在主题卡片内渲染内置与 L0 主题插件色板卡。
+// pluginThemeSwatches 在主题卡片内渲染内置 8 套精选与 L0 插件主题：
+// 默认按 4 列均匀网格展示「主题家族」（8 套内置恰好 4×2 齐整）；展开「分别指定浅色与深色主题」后支持自由混搭。
 func (a *app) pluginThemeSwatches(c *ui.Context) {
 	owner := a.windowOwner()
 	ph := &owner.plugins
@@ -460,94 +496,139 @@ func (a *app) pluginThemeSwatches(c *ui.Context) {
 	t, p, m := c.Theme(), colors(c.Theme()), L(c)
 	zh := isChineseLocale(c)
 
-	renderStrip := func(key, label, currentID string, darkStrip bool, opts []pluginThemeOption, onSelect func(id string)) {
+	const cols = 4
+	if !owner.state.ThemeSplit {
 		settingsDivider(c)
-		ui.Column(c.Key(key)).Padding(12, cardPad).Gap(8).Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, label).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted).Grow(1).Shrink(1)
-				if key == "preset-light" || len(ph.lightList) == 0 {
-					link := ui.ButtonBase(c.Key("go-plug-themes")).Padding(2, 6).Radius(rSmall).Label(m.SettingsThemeManagePlugins())
-					if link.Hovered() {
-						link.Background(p.wash)
-					}
-					link.Children(func() {
-						ui.Text(c, m.SettingsThemeManagePlugins()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent).SingleLine()
-					})
-					if link.Clicked() {
-						owner.navigateSettings(settingsRoutePlugins)
-					}
-				}
-			})
-
-			builtinTheme, builtinPal, _, _ := buildOneTheme(darkStrip, nil)
-			type swatchItem struct {
-				id     string
-				name   string
-				bg     ui.Color
-				fg     ui.Color
-				accent ui.Color
-				dots   []ui.Color
-			}
-			items := []swatchItem{{
-				id: "", name: m.SettingsThemeBuiltin(),
-				bg: builtinTheme.Background, fg: builtinTheme.Text, accent: builtinTheme.Accent, dots: builtinPal.data,
-			}}
-			for _, o := range opts {
-				dots := make([]ui.Color, 0, len(o.Resolved.Palette.Data))
-				for _, dc := range o.Resolved.Palette.Data {
-					dots = append(dots, pluginColor(dc))
-				}
-				items = append(items, swatchItem{
-					id: o.ID, name: themeOptionName(zh, o),
-					bg: pluginColor(o.Resolved.UI.Background), fg: pluginColor(o.Resolved.UI.Text),
-					accent: pluginColor(o.Resolved.UI.Accent), dots: dots,
-				})
-			}
-
-			ui.Row(c).Gap(8).Wrap().Children(func() {
-				for _, it := range items {
-					selected := it.id == currentID
-					item := it
-					btn := ui.Column(c.Key("sw:" + item.id)).Width(sz(126)).Gap(4).AlignItems(ui.Center).
-						Role(ui.RoleRadio).Checked(selected).Label(item.name)
-					btn.Children(func() {
-						sw := ui.Box(c).WidthPercent(100).Height(settingsSwatchHeight()).Radius(rControl)
-						settingsSelectRing(c, sw, selected)
-						sw.Draw(func(painter *ui.Painter, r ui.Rect) {
-							paintThemeSwatch(painter, r, item.bg, item.fg, item.accent, item.dots)
-						})
-						lbl := ui.Text(c, item.name).FontSize(fsSmall).MaxLines(1)
-						if selected {
-							lbl.FontWeight(fwMedium).TextColor(t.Text)
-						} else {
-							lbl.TextColor(t.TextMuted)
+		ui.Column(c.Key("preset-families")).Padding(12, cardPad).Gap(8).Children(func() {
+			ui.Text(c, m.SettingsThemePresets()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
+			ui.Column(c).Gap(12).Children(func() {
+				for start := 0; start < len(ph.families); start += cols {
+					end := min(start+cols, len(ph.families))
+					ui.Row(c.Key(fmt.Sprintf("fam-row:%d", start))).Gap(8).AlignItems(ui.Start).Children(func() {
+						for i := start; i < end; i++ {
+							f := ph.families[i]
+							selected := owner.isThemeFamilySelected(f)
+							bg, fg, accent, dots := familyPreviewColors(f, t.Dark || f.AlwaysDark)
+							name := themeFamilyLabel(m, zh, f)
+							btn := ui.Column(c.Key("fam:" + f.ID)).Grow(1).Shrink(1).Basis(0).MinWidth(0).Gap(4).
+								AlignItems(ui.Center).Role(ui.RoleRadio).Checked(selected).Label(name)
+							btn.Children(func() {
+								sw := ui.Box(c).WidthPercent(100).Height(settingsSwatchHeight()).Radius(rControl)
+								settingsSelectRing(c, sw, selected)
+								sw.Draw(func(painter *ui.Painter, r ui.Rect) {
+									paintThemeSwatch(painter, r, bg, fg, accent, dots)
+								})
+								lbl := ui.Text(c, name).FontSize(fsSmall).SingleLine()
+								if selected {
+									lbl.FontWeight(fwMedium).TextColor(t.Text)
+								} else {
+									lbl.TextColor(t.TextMuted)
+								}
+								if f.AlwaysDark {
+									ui.Box(c).Padding(0, 6).Radius(rSmall).Background(p.fill).Children(func() {
+										ui.Text(c, m.SettingsThemeAlwaysDarkBadge()).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
+									})
+								}
+							})
+							if btn.Clicked() && !selected {
+								owner.selectThemeFamily(f, true)
+							}
+						}
+						for pad := end - start; pad < cols; pad++ {
+							ui.Box(c).Grow(1).Shrink(1).Basis(0).MinWidth(0)
 						}
 					})
-					if btn.Clicked() && !selected {
-						onSelect(item.id)
-					}
 				}
 			})
 		})
-	}
-
-	if len(ph.lightList) > 0 {
+	} else {
+		renderStrip := func(key, label, currentID string, darkStrip bool, opts []pluginThemeOption, onSelect func(id string)) {
+			settingsDivider(c)
+			ui.Column(c.Key(key)).Padding(12, cardPad).Gap(8).Children(func() {
+				ui.Text(c, label).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
+				defTheme := plugin.DefaultResolvedTheme(darkStrip)
+				defDots := make([]ui.Color, len(defTheme.Palette.Data))
+				for i, dc := range defTheme.Palette.Data {
+					defDots[i] = pluginColor(dc)
+				}
+				type swatchItem struct {
+					id     string
+					rawID  string
+					name   string
+					bg     ui.Color
+					fg     ui.Color
+					accent ui.Color
+					dots   []ui.Color
+				}
+				items := []swatchItem{{
+					id: "", name: m.SettingsThemeBuiltin(),
+					bg: pluginColor(defTheme.UI.Background), fg: pluginColor(defTheme.UI.Text),
+					accent: pluginColor(defTheme.UI.Accent), dots: defDots,
+				}}
+				for _, o := range opts {
+					dots := make([]ui.Color, 0, len(o.Resolved.Palette.Data))
+					for _, dc := range o.Resolved.Palette.Data {
+						dots = append(dots, pluginColor(dc))
+					}
+					items = append(items, swatchItem{
+						id: o.ID, rawID: o.RawID, name: themeOptionName(zh, o),
+						bg: pluginColor(o.Resolved.UI.Background), fg: pluginColor(o.Resolved.UI.Text),
+						accent: pluginColor(o.Resolved.UI.Accent), dots: dots,
+					})
+				}
+				ui.Column(c).Gap(12).Children(func() {
+					for start := 0; start < len(items); start += cols {
+						end := min(start+cols, len(items))
+						ui.Row(c.Key(fmt.Sprintf("%s-row:%d", key, start))).Gap(8).AlignItems(ui.Start).Children(func() {
+							for i := start; i < end; i++ {
+								item := items[i]
+								selected := item.id == currentID || (item.rawID != "" && !strings.Contains(currentID, ":") && item.rawID == currentID)
+								btn := ui.Column(c.Key("sw:" + item.id)).Grow(1).Shrink(1).Basis(0).MinWidth(0).Gap(4).
+									AlignItems(ui.Center).Role(ui.RoleRadio).Checked(selected).Label(item.name)
+								btn.Children(func() {
+									sw := ui.Box(c).WidthPercent(100).Height(settingsSwatchHeight()).Radius(rControl)
+									settingsSelectRing(c, sw, selected)
+									sw.Draw(func(painter *ui.Painter, r ui.Rect) {
+										paintThemeSwatch(painter, r, item.bg, item.fg, item.accent, item.dots)
+									})
+									lbl := ui.Text(c, item.name).FontSize(fsSmall).SingleLine()
+									if selected {
+										lbl.FontWeight(fwMedium).TextColor(t.Text)
+									} else {
+										lbl.TextColor(t.TextMuted)
+									}
+								})
+								if btn.Clicked() && !selected {
+									onSelect(item.id)
+								}
+							}
+							for pad := end - start; pad < cols; pad++ {
+								ui.Box(c).Grow(1).Shrink(1).Basis(0).MinWidth(0)
+							}
+						})
+					}
+				})
+			})
+		}
 		renderStrip("preset-light", m.SettingsThemeLightPreset(), owner.state.ThemeLight, false, ph.lightList, func(id string) {
 			owner.state.ThemeLight = id
 			owner.saveState()
 			owner.applyActiveThemes()
 		})
-	}
-	if len(ph.darkList) > 0 {
 		renderStrip("preset-dark", m.SettingsThemeDarkPreset(), owner.state.ThemeDark, true, ph.darkList, func(id string) {
 			owner.state.ThemeDark = id
 			owner.saveState()
 			owner.applyActiveThemes()
 		})
 	}
-	if len(ph.lightList) == 0 && len(ph.darkList) == 0 {
-		renderStrip("preset-builtin", m.SettingsThemePresets(), "", t.Dark, nil, func(string) {})
-	}
+
+	settingsDivider(c)
+	settingsFormRow(c, m.SettingsThemeSplitLabel(), m.SettingsThemeSplitNote(), func() {
+		split := owner.state.ThemeSplit
+		if ui.Switch(c.Key("theme-split"), &split).Label(m.SettingsThemeSplitLabel()).Changed() {
+			owner.alignThemeSplit(split, t.Dark)
+		}
+	})
 }
 
 // interfaceSettings 是界面的字号、字重、粗体、图标大小与字体平滑（3 列紧凑排版条）。

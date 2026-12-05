@@ -531,6 +531,7 @@ func (a *app) docArea(c *ui.Context, w *workspace, v *filesView, d *fileDoc, sco
 			return
 		}
 		d.ed.Font, d.ed.LineHeight, d.ed.BoldWeight = a.editorFont(), a.state.EditorLineHeight, a.editorBoldWeight()
+		d.ed.Theme = editorTheme(c.Theme().Dark)
 		d.ed.Bindings = a.editorBindings()
 		d.ed.OnChangeClick = func(i int, _ float32) { d.change = &changePop{index: i} }
 		// 界面语言在这一帧里取好：回调是按键时才调的，那时 c 已经不在构建里，取到的是英文

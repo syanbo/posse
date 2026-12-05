@@ -79,6 +79,7 @@ var posseKeys = []keyAction{
 	{id: "closeTab", group: keyGroupWindow, groupLabel: locales.Messages.KeysGroupWindow, label: locales.Messages.KeysCloseTabLabel, def: []keyCombo{k(ui.Cmd, ui.KeyW)}, note: locales.Messages.KeysCloseTabNote},
 	{id: "closeWindow", group: keyGroupWindow, groupLabel: locales.Messages.KeysGroupWindow, label: locales.Messages.KeysCloseWindowLabel, def: []keyCombo{k(ui.Cmd|ui.Shift, ui.KeyW)}, note: locales.Messages.KeysCloseWindowNote},
 	{id: "settings", group: keyGroupWindow, groupLabel: locales.Messages.KeysGroupWindow, label: locales.Messages.KeysSettingsLabel, def: []keyCombo{k(ui.Cmd, ui.KeyComma)}, note: locales.Messages.KeysSettingsNote},
+	{id: "switchTheme", group: keyGroupWindow, groupLabel: locales.Messages.KeysGroupWindow, label: locales.Messages.KeysSwitchThemeLabel, def: []keyCombo{k(ui.Cmd|ui.Shift, ui.KeyT)}},
 	{id: "nextTab", group: keyGroupWindow, groupLabel: locales.Messages.KeysGroupWindow, label: locales.Messages.KeysNextTabLabel, def: []keyCombo{k(ui.Cmd|ui.Shift, ui.KeyBracketRight), k(ui.Ctrl, ui.KeyTab)}},
 	{id: "prevTab", group: keyGroupWindow, groupLabel: locales.Messages.KeysGroupWindow, label: locales.Messages.KeysPrevTabLabel, def: []keyCombo{k(ui.Cmd|ui.Shift, ui.KeyBracketLeft), k(ui.Ctrl|ui.Shift, ui.KeyTab)}},
 	{id: "selectTab", group: keyGroupWindow, groupLabel: locales.Messages.KeysGroupWindow, label: locales.Messages.KeysSelectTabLabel, def: []keyCombo{k(ui.Cmd, ui.Key1)}, fixed: true, text: "⌘1…9"},
@@ -380,7 +381,7 @@ func (a *app) setKeys(id string, ks []keyCombo) {
 
 // menuBarKeys 是装在菜单栏上的快捷键：改了要重装菜单。
 var menuBarKeys = map[string]bool{
-	"newWeb": true, "closeTab": true, "closeWindow": true, "settings": true,
+	"newWeb": true, "closeTab": true, "closeWindow": true, "settings": true, "switchTheme": true,
 	"webReload": true, "webHardReload": true, "webMobile": true,
 	"webDevTools": true, "webFind": true, "webInspect": true,
 	"zoomIn": true, "zoomOut": true, "zoomReset": true,

@@ -253,6 +253,7 @@ type app struct {
 	runningFor  map[string]int    // 派发方终端 ID → 它还在进行中的任务数
 	navProjects []project         // 侧栏这一帧遍历的项目，复用底层数组
 	plugins     pluginHostState   // 本机插件目录、L0 主题、脚本与 plugin.subscribe 状态（只由 windowOwner 持有）
+	themePick   themePickerState  // 快捷颜色主题实时预览面板（⇧⌘T，只由 windowOwner 持有）
 	screenSaver screenSaverState  // 本机全屏隐私屏保运行时状态（只由 windowOwner 持有）
 
 	selected       string                // 侧栏选中的工作区 ID
@@ -685,7 +686,11 @@ func Run(c *client.Client) error {
 	})
 	// Run 之前设好，窗口一出来就是选定的深浅和 L0 主题，不先按系统画一帧
 	a.loadPluginsAndThemes()
-	mygo.Theme.SetSource(themeSource(a.state.Theme))
+	if _, forceDark := a.activeThemeAlwaysDark(); forceDark {
+		mygo.Theme.SetSource(mygo.ThemeDark)
+	} else {
+		mygo.Theme.SetSource(themeSource(a.state.Theme))
+	}
 	registerHTMLResources()
 	mygo.App.WhenReady(func() {
 		a.win = mygo.NewWindow(mygo.WindowOptions{
@@ -1586,6 +1591,36 @@ func (a *app) installMenu() {
 					d := a.displayed()
 					d.zoomActiveView(d.workspace(d.selected), 0)
 				})
+			}},
+			mygo.Separator(),
+			{Label: locales.MenuTheme(), Submenu: []*mygo.MenuItem{
+				{Label: locales.MenuSwitchTheme(), Accelerator: a.accel("switchTheme"), Click: func(_ *mygo.MenuItem, win *mygo.Window) {
+					if a.isWebPopupWindow(win) {
+						return
+					}
+					host := themePickerHostMain
+					if a.isSettingsWindow(win) {
+						host = themePickerHostSettings
+					}
+					a.win.Update(func() {
+						owner := a.windowOwner()
+						if host == themePickerHostMain && owner.win != nil && !owner.screenSaverActive() {
+							owner.win.Show()
+							owner.win.Focus()
+						}
+						owner.openThemePicker(host)
+					})
+				}},
+				mygo.Separator(),
+				{Type: mygo.MenuItemRadio, Checked: a.windowOwner().state.Theme == "", Label: locales.SettingsThemeSystem(), Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.win.Update(func() { a.windowOwner().setAppearanceMode("") })
+				}},
+				{Type: mygo.MenuItemRadio, Checked: a.windowOwner().state.Theme == "light", Label: locales.SettingsThemeLight(), Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.win.Update(func() { a.windowOwner().setAppearanceMode("light") })
+				}},
+				{Type: mygo.MenuItemRadio, Checked: a.windowOwner().state.Theme == "dark", Label: locales.SettingsThemeDark(), Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.win.Update(func() { a.windowOwner().setAppearanceMode("dark") })
+				}},
 			}},
 			mygo.Separator(),
 			{Label: locales.MenuMobilePreview(), Accelerator: a.webOnlyAccel("webMobile"), Click: func(_ *mygo.MenuItem, win *mygo.Window) {

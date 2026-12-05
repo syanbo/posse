@@ -22,12 +22,33 @@ import (
 )
 
 type pluginThemeOption struct {
+	ID         string // 宿主页签与 ui.json 唯一 ID（内置为裸 ID，插件为 "<pluginID>:<rawID>"）
+	RawID      string // 插件 manifest 声明的原始主题 ID（用于兼容旧版 ui.json 裸 ID）
+	Family     string
+	PluginID   string
+	Name       string
+	NameZh     string
+	Desc       string
+	DescZh     string
+	Appearance string
+	AlwaysDark bool
+	Builtin    bool
+	Resolved   plugin.ResolvedTheme
+}
+
+// themeFamilyOption 将同家族的浅/深色主题聚合为一张可一键套用的预设项，
+// AlwaysDark 家族只含深色变体，浅色外观下仍保持深色氛围。
+type themeFamilyOption struct {
 	ID         string
 	PluginID   string
 	Name       string
 	NameZh     string
-	Appearance string
-	Resolved   plugin.ResolvedTheme
+	Desc       string
+	DescZh     string
+	Builtin    bool
+	AlwaysDark bool
+	Light      *pluginThemeOption
+	Dark       *pluginThemeOption
 }
 
 type pluginAddDialog struct {
@@ -57,6 +78,7 @@ type pluginHostState struct {
 	scripts   []plugin.Script
 	lightList []pluginThemeOption
 	darkList  []pluginThemeOption
+	families  []themeFamilyOption
 	approvals []plugin.ApprovalRequest
 	subCancel context.CancelFunc
 	addDlg    *pluginAddDialog
@@ -84,6 +106,49 @@ func (a *app) loadPluginsAndThemes() {
 	ph.scripts = scripts
 
 	var lights, darks []pluginThemeOption
+	var families []themeFamilyOption
+	seenLight := map[string]bool{}
+	seenDark := map[string]bool{}
+
+	// 先载入 8 套官方内置主题家族（Posse 默认 + 7 套精选），保证开箱即用。
+	for _, bf := range plugin.BuiltinThemeFamilies() {
+		fam := themeFamilyOption{
+			ID:         bf.ID,
+			Name:       bf.Name,
+			Desc:       bf.Desc,
+			Builtin:    true,
+			AlwaysDark: bf.AlwaysDark,
+		}
+		if bf.Light != nil {
+			opt := pluginThemeOption{
+				ID: bf.Light.ID, RawID: bf.Light.ID, Family: bf.ID, Name: bf.Light.Name, NameZh: bf.Light.NameZh,
+				Desc: bf.Light.Desc, DescZh: bf.Light.DescZh,
+				Appearance: "light", Builtin: true, Resolved: *bf.Light,
+			}
+			fam.Light = &opt
+			if opt.ID != "" {
+				lights = append(lights, opt)
+				seenLight[opt.ID] = true
+			}
+		}
+		if bf.Dark != nil {
+			opt := pluginThemeOption{
+				ID: bf.Dark.ID, RawID: bf.Dark.ID, Family: bf.ID, Name: bf.Dark.Name, NameZh: bf.Dark.NameZh,
+				Desc: bf.Dark.Desc, DescZh: bf.Dark.DescZh,
+				Appearance: "dark", AlwaysDark: bf.AlwaysDark, Builtin: true, Resolved: *bf.Dark,
+			}
+			fam.Dark = &opt
+			if opt.ID != "" {
+				darks = append(darks, opt)
+				seenDark[opt.ID] = true
+			}
+		}
+		families = append(families, fam)
+	}
+
+	// 再载入已启用的 L0 插件主题：使用 "<pluginID>:<rawID>" 命名空间彻底隔离内置与跨插件 ID 冲突。
+	plugFamIdx := map[string]int{}
+	plugFamCount := map[string]int{}
 	for _, p := range ph.plugins {
 		if !p.Active() {
 			continue
@@ -94,53 +159,317 @@ func (a *app) loadPluginsAndThemes() {
 				continue
 			}
 			res.PluginID = p.Manifest.ID
+			scopedID := p.Manifest.ID + ":" + res.ID
 			opt := pluginThemeOption{
-				ID:         res.ID,
+				ID:         scopedID,
+				RawID:      res.ID,
+				Family:     res.Family,
 				PluginID:   p.Manifest.ID,
 				Name:       res.Name,
 				NameZh:     res.NameZh,
+				Desc:       res.Desc,
+				DescZh:     res.DescZh,
 				Appearance: tc.Appearance,
+				AlwaysDark: res.AlwaysDark,
 				Resolved:   res,
 			}
 			if tc.Appearance == "dark" {
-				darks = append(darks, opt)
+				if !seenDark[opt.ID] {
+					darks = append(darks, opt)
+					seenDark[opt.ID] = true
+				}
 			} else {
-				lights = append(lights, opt)
+				if !seenLight[opt.ID] {
+					lights = append(lights, opt)
+					seenLight[opt.ID] = true
+				}
+			}
+			famKey := p.Manifest.ID + ":" + res.Family
+			idx, ok := plugFamIdx[famKey]
+			if !ok {
+				idx = len(families)
+				plugFamIdx[famKey] = idx
+				plugFamCount[p.Manifest.ID]++
+				families = append(families, themeFamilyOption{
+					ID:       "plugin:" + famKey,
+					PluginID: p.Manifest.ID,
+					Name:     res.Name,
+					NameZh:   res.NameZh,
+					Desc:     res.Desc,
+					DescZh:   res.DescZh,
+				})
+			}
+			optCopy := opt
+			if tc.Appearance == "dark" {
+				families[idx].Dark = &optCopy
+				if res.AlwaysDark {
+					families[idx].AlwaysDark = true
+				}
+			} else {
+				families[idx].Light = &optCopy
+			}
+		}
+	}
+	// 插件单家族若同时有浅/深变体，优先采用插件 Manifest 名称作为家族名，避免用「xxx（深色）」指代整套家族；
+	// 仅含深色变体的插件家族推导为 AlwaysDark，并同步回写 darkList 以便浅色外观下生效。
+	plugByID := map[string]plugin.Installed{}
+	for _, p := range ph.plugins {
+		plugByID[p.Manifest.ID] = p
+	}
+	for i := range families {
+		f := &families[i]
+		if f.Builtin {
+			continue
+		}
+		if f.Light != nil && f.Dark != nil && plugFamCount[f.PluginID] == 1 {
+			if p, ok := plugByID[f.PluginID]; ok {
+				if p.Manifest.Name != "" {
+					f.Name = p.Manifest.Name
+				}
+				if p.Manifest.NameZh != "" {
+					f.NameZh = p.Manifest.NameZh
+				}
+			}
+		}
+		if f.Light == nil && f.Dark != nil {
+			f.AlwaysDark = true
+			f.Dark.AlwaysDark = true
+			f.Dark.Resolved.AlwaysDark = true
+			for j := range darks {
+				if darks[j].ID == f.Dark.ID {
+					darks[j].AlwaysDark = true
+					darks[j].Resolved.AlwaysDark = true
+				}
 			}
 		}
 	}
 	ph.lightList = lights
 	ph.darkList = darks
+	ph.families = families
 	ph.loaded = true
-	owner.applyActiveThemes()
-}
 
-// applyActiveThemes 根据 ui.json 的 themeLight/themeDark 原子更新全局主题快照，
-// 并刷新所有已打开的终端视图（SetTheme），确保热切换立即覆盖全部界面与终端。
-func (a *app) applyActiveThemes() {
-	owner := a.windowOwner()
-	ph := &owner.plugins
-	var lightTheme, darkTheme *plugin.ResolvedTheme
-	if owner.state.ThemeLight != "" {
-		for i := range ph.lightList {
-			if ph.lightList[i].ID == owner.state.ThemeLight {
-				cp := ph.lightList[i].Resolved
-				lightTheme = &cp
+	// 兼容旧版 ui.json 升级：若未开启 ThemeSplit 但当前浅/深组合不属于任何单一家族，自动切为独立双槽模式。
+	if !owner.state.ThemeSplit && (owner.state.ThemeLight != "" || owner.state.ThemeDark != "") {
+		matched := false
+		for _, fam := range families {
+			if owner.isThemeFamilySelectedState(fam, owner.state.ThemeLight, owner.state.ThemeDark, false) {
+				matched = true
 				break
 			}
 		}
+		if !matched {
+			owner.state.ThemeSplit = true
+		}
 	}
-	if owner.state.ThemeDark != "" {
-		for i := range ph.darkList {
-			if ph.darkList[i].ID == owner.state.ThemeDark {
-				cp := ph.darkList[i].Resolved
+	owner.applyActiveThemes()
+}
+
+// findThemeOption 先按完整 ID 精确查找；对不含 ":" 的旧版裸插件 ID 回退按 RawID 匹配以向后兼容。
+func findThemeOption(list []pluginThemeOption, id string) *pluginThemeOption {
+	if id == "" {
+		return nil
+	}
+	for i := range list {
+		if list[i].ID == id {
+			return &list[i]
+		}
+	}
+	if !strings.Contains(id, ":") {
+		for i := range list {
+			if !list[i].Builtin && list[i].RawID == id {
+				return &list[i]
+			}
+		}
+	}
+	return nil
+}
+
+// effectiveThemeSelection 返回当前应渲染的主题状态：快捷预览面板打开期间读独立预览字段，不污染 owner.state。
+func (a *app) effectiveThemeSelection() (theme, lightID, darkID string, split bool) {
+	owner := a.windowOwner()
+	if owner.themePick.open {
+		tp := &owner.themePick
+		return tp.previewTheme, tp.previewLight, tp.previewDark, tp.previewSplit
+	}
+	return owner.state.Theme, owner.state.ThemeLight, owner.state.ThemeDark, owner.state.ThemeSplit
+}
+
+// activeThemeAlwaysDark 判断当前生效主题是否处于「始终深色」状态：
+// 非分离模式下，若浅/深双槽同指向一个纯深色主题，浅色外观也保持该深色氛围。
+func (a *app) activeThemeAlwaysDark() (*plugin.ResolvedTheme, bool) {
+	owner := a.windowOwner()
+	_, lid, did, split := owner.effectiveThemeSelection()
+	if split || did == "" || lid != did {
+		return nil, false
+	}
+	if opt := findThemeOption(owner.plugins.darkList, did); opt != nil && opt.AlwaysDark {
+		cp := opt.Resolved
+		return &cp, true
+	}
+	if bt, ok := plugin.BuiltinThemeByID(did); ok && bt.AlwaysDark {
+		return &bt, true
+	}
+	return nil, false
+}
+
+// syncThemeSource 将有效的外观模式同步给 mygo 窗口（幂等跳过无变化的调用）：
+// 若当前激活 AlwaysDark 主题，临时切为深色外观以保持系统标题栏一致，同时保留用户原本的 Theme 偏好。
+func (a *app) syncThemeSource() {
+	owner := a.windowOwner()
+	if owner.win == nil {
+		return
+	}
+	theme, _, _, _ := owner.effectiveThemeSelection()
+	target := themeSource(theme)
+	if _, forceDark := owner.activeThemeAlwaysDark(); forceDark {
+		target = mygo.ThemeDark
+	}
+	if mygo.Theme.Source() != target {
+		mygo.Theme.SetSource(target)
+	}
+}
+
+// applyActiveThemes 根据当前生效主题（持久化配置或快捷预览态）原子更新全局主题快照，
+// 并刷新所有已打开的终端与窗口。
+func (a *app) applyActiveThemes() {
+	owner := a.windowOwner()
+	ph := &owner.plugins
+	_, lid, did, _ := owner.effectiveThemeSelection()
+	var lightTheme, darkTheme *plugin.ResolvedTheme
+	if forced, ok := owner.activeThemeAlwaysDark(); ok {
+		cpL, cpD := *forced, *forced
+		lightTheme, darkTheme = &cpL, &cpD
+	} else {
+		if lid != "" {
+			if opt := findThemeOption(ph.lightList, lid); opt != nil {
+				cp := opt.Resolved
+				lightTheme = &cp
+			} else if bt, ok := plugin.BuiltinThemeByID(lid); ok && !bt.Dark {
+				lightTheme = &bt
+			}
+		}
+		if did != "" {
+			if opt := findThemeOption(ph.darkList, did); opt != nil {
+				cp := opt.Resolved
 				darkTheme = &cp
-				break
+			} else if bt, ok := plugin.BuiltinThemeByID(did); ok && bt.Dark {
+				darkTheme = &bt
 			}
 		}
 	}
 	set := applyPluginThemeSet(lightTheme, darkTheme)
+	owner.syncThemeSource()
 	owner.syncTerminalThemes(set.termLight, set.termDark)
+}
+
+// themeFamilySlots 计算套用某个主题家族后的目标 (lightID, darkID, split) 槽位。
+func themeFamilySlots(fam themeFamilyOption, curLight, curDark string, curSplit bool) (lightID, darkID string, split bool) {
+	switch {
+	case fam.AlwaysDark && fam.Dark != nil:
+		return fam.Dark.ID, fam.Dark.ID, false
+	case fam.Light != nil && fam.Dark != nil:
+		return fam.Light.ID, fam.Dark.ID, curSplit
+	case fam.Dark != nil:
+		return curLight, fam.Dark.ID, curSplit
+	case fam.Light != nil:
+		return fam.Light.ID, curDark, curSplit
+	default:
+		return curLight, curDark, curSplit
+	}
+}
+
+// selectThemeFamily 套用一整套主题家族并落盘生效。
+func (a *app) selectThemeFamily(fam themeFamilyOption, persist bool) {
+	owner := a.windowOwner()
+	owner.state.ThemeLight, owner.state.ThemeDark, owner.state.ThemeSplit = themeFamilySlots(
+		fam, owner.state.ThemeLight, owner.state.ThemeDark, owner.state.ThemeSplit,
+	)
+	if persist {
+		owner.saveState()
+	}
+	owner.applyActiveThemes()
+}
+
+// setAppearanceMode 从菜单或设置页切换窗口外观模式（"" / "light" / "dark"）并立即刷新全部窗口。
+func (a *app) setAppearanceMode(mode string) {
+	owner := a.windowOwner()
+	if owner.themePick.open {
+		owner.cancelThemePicker()
+	}
+	if owner.state.Theme == mode {
+		return
+	}
+	owner.state.Theme = mode
+	owner.saveState()
+	owner.applyActiveThemes()
+	owner.refreshMenu()
+	owner.invalidateAllWindows()
+}
+
+// alignThemeSplit 在设置页开关「分别指定浅色与深色主题」时做双向状态归一。
+func (a *app) alignThemeSplit(split, currentDark bool) {
+	owner := a.windowOwner()
+	ph := &owner.plugins
+	owner.state.ThemeSplit = split
+	if split {
+		// 切到独立双槽时，若浅色槽之前跟着 AlwaysDark 主题或不在浅色列表中，重置回默认浅色
+		if owner.state.ThemeLight != "" && findThemeOption(ph.lightList, owner.state.ThemeLight) == nil {
+			owner.state.ThemeLight = ""
+		}
+	} else {
+		// 切回家族模式时，以当前外观那一侧的主题为准找到所属家族并补齐另一侧
+		targetID := owner.state.ThemeLight
+		if currentDark {
+			targetID = owner.state.ThemeDark
+		}
+		matched := false
+		for _, fam := range ph.families {
+			if (currentDark && fam.Dark != nil && (fam.Dark.ID == targetID || (!fam.Builtin && fam.Dark.RawID == targetID))) ||
+				(!currentDark && fam.Light != nil && (fam.Light.ID == targetID || (!fam.Builtin && fam.Light.RawID == targetID))) {
+				owner.state.ThemeLight, owner.state.ThemeDark, _ = themeFamilySlots(fam, owner.state.ThemeLight, owner.state.ThemeDark, false)
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			owner.state.ThemeLight, owner.state.ThemeDark = "", ""
+		}
+	}
+	owner.saveState()
+	owner.applyActiveThemes()
+	owner.invalidateAllWindows()
+}
+
+func (a *app) isThemeFamilySelectedState(fam themeFamilyOption, lightID, darkID string, split bool) bool {
+	matchOpt := func(opt *pluginThemeOption, id string) bool {
+		if opt == nil {
+			return false
+		}
+		if opt.ID == id {
+			return true
+		}
+		return !opt.Builtin && !strings.Contains(id, ":") && opt.RawID == id
+	}
+	if fam.AlwaysDark && fam.Dark != nil {
+		return !split && matchOpt(fam.Dark, darkID) && matchOpt(fam.Dark, lightID)
+	}
+	if fam.Light != nil && fam.Dark != nil {
+		return matchOpt(fam.Light, lightID) && matchOpt(fam.Dark, darkID)
+	}
+	if fam.Dark != nil {
+		return matchOpt(fam.Dark, darkID)
+	}
+	if fam.Light != nil {
+		return matchOpt(fam.Light, lightID)
+	}
+	return false
+}
+
+// isThemeFamilySelected 判断当前生效状态是否正选中该主题家族。
+func (a *app) isThemeFamilySelected(fam themeFamilyOption) bool {
+	owner := a.windowOwner()
+	_, lid, did, split := owner.effectiveThemeSelection()
+	return owner.isThemeFamilySelectedState(fam, lid, did, split)
 }
 
 func (a *app) syncTerminalThemes(light, dark interface{}) {
@@ -169,12 +498,7 @@ func (a *app) syncTerminalThemes(light, dark interface{}) {
 			}
 		}
 	}
-	if owner.win != nil {
-		owner.win.Invalidate()
-	}
-	if owner.settings.win != nil {
-		owner.settings.win.Invalidate()
-	}
+	owner.invalidateAllWindows()
 }
 
 // refreshPluginStatuses 异步向本机 possed 拉取运行中插件的实时 PID、内存与待审批列表。

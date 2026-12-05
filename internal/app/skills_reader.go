@@ -374,6 +374,7 @@ func (a *app) skillDocumentView(c *ui.Context, sk skills.Skill) {
 	}
 	d.ed.Font, d.ed.LineHeight, d.ed.BoldWeight = a.editorFont(), a.state.EditorLineHeight, a.editorBoldWeight()
 	d.ed.Bindings = a.editorBindings()
+	d.ed.Theme = editorTheme(c.Theme().Dark)
 	editor.View(c.Key("skill-source:"+d.path), &d.ed).Grow(1).MinWidth(0).MinHeight(0)
 }
 

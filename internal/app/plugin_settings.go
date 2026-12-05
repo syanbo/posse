@@ -1,7 +1,6 @@
 package app
 
 import (
-	"slices"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -157,55 +156,6 @@ func (a *app) pluginSettings(c *ui.Context) {
 				})
 			}
 		})
-	})
-}
-
-// pluginThemePickers 在「设置 → 外观」主题卡片内渲染浅色/深色 L0 主题插件选择器。
-func (a *app) pluginThemePickers(c *ui.Context) {
-	owner := a.windowOwner()
-	ph := &owner.plugins
-	if !ph.loaded {
-		owner.loadPluginsAndThemes()
-	}
-	if len(ph.lightList) == 0 && len(ph.darkList) == 0 {
-		return
-	}
-	m := L(c)
-	zh := isChineseLocale(c)
-
-	renderPicker := func(label, currentID string, opts []pluginThemeOption, onSelect func(id string)) {
-		if len(opts) == 0 {
-			return
-		}
-		ids := make([]string, 0, len(opts)+1)
-		names := make([]string, 0, len(opts)+1)
-		ids = append(ids, "")
-		names = append(names, m.SettingsThemeBuiltin())
-		for _, o := range opts {
-			ids = append(ids, o.ID)
-			name := o.Name
-			if zh && o.NameZh != "" {
-				name = o.NameZh
-			}
-			names = append(names, name)
-		}
-		sel := max(slices.Index(ids, currentID), 0)
-		settingsRow(c, label, func() {
-			if segmented(c, &sel, label, names...) {
-				onSelect(ids[sel])
-			}
-		})
-	}
-
-	renderPicker(m.SettingsThemeLightPreset(), owner.state.ThemeLight, ph.lightList, func(id string) {
-		owner.state.ThemeLight = id
-		owner.saveState()
-		owner.applyActiveThemes()
-	})
-	renderPicker(m.SettingsThemeDarkPreset(), owner.state.ThemeDark, ph.darkList, func(id string) {
-		owner.state.ThemeDark = id
-		owner.saveState()
-		owner.applyActiveThemes()
 	})
 }
 

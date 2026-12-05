@@ -280,6 +280,7 @@ func (a *app) build(c *ui.Context) {
 	a.joinDialog(c)
 	a.inviteDialog(c)
 	a.quickDialog(c)
+	a.themePickerDialog(c, themePickerHostMain)
 	a.defDialog(c)
 	a.pushDialog(c)
 	a.promptDialog(c)
@@ -320,6 +321,10 @@ func (a *app) shortcuts(c *ui.Context, w *workspace, cur *terminalInfo) {
 	}
 	if a.windowOwner().ssIsDarwin() && a.pressed(c, "screenSaver") {
 		a.windowOwner().handleScreenSaverHotkey()
+		return
+	}
+	if a.pressed(c, "switchTheme") {
+		a.windowOwner().openThemePicker(themePickerHostMain)
 		return
 	}
 	if a.pressed(c, "newTerminal") {

@@ -126,6 +126,11 @@ func (a *app) invalidateAllWindows() {
 	if owner.settings.win != nil {
 		owner.settings.win.Invalidate()
 	}
+	for _, slot := range owner.pluginDev.detached {
+		if slot != nil && slot.win != nil {
+			slot.win.Invalidate()
+		}
+	}
 }
 
 func (a *app) settingsRoute() string {
@@ -358,6 +363,9 @@ func (a *app) showSettingsWindow() {
 		owner.keyRec = nil
 		owner.lark.editing = false
 		owner.lark.chatEditing = false
+		if owner.themePick.open && owner.themePick.host == themePickerHostSettings {
+			owner.cancelThemePicker()
+		}
 		if owner.win != nil {
 			owner.win.Invalidate()
 		}
@@ -383,6 +391,9 @@ func (a *app) closeSettingsWindow() {
 	owner.keyRec = nil
 	owner.lark.editing = false
 	owner.lark.chatEditing = false
+	if owner.themePick.open && owner.themePick.host == themePickerHostSettings {
+		owner.cancelThemePicker()
+	}
 	if win != nil {
 		win.Close()
 	}
@@ -468,7 +479,10 @@ func settingsSearchCatalog(m locales.Messages) []settingsSearchEntry {
 		{settingsRouteProfile, "profile", m.SettingsProfileTitle(), m.SettingsProfileNote(),
 			kw(en.SettingsProfileTitle(), zh.SettingsProfileTitle(), en.SettingsProfileName(), zh.SettingsProfileName(), "avatar")},
 		{settingsRouteAppearance, "theme", m.SettingsThemeTitle(), m.SettingsThemeNote(),
-			kw(en.SettingsThemeTitle(), zh.SettingsThemeTitle(), en.SettingsThemeDark(), zh.SettingsThemeDark(), en.SettingsThemeLight(), zh.SettingsThemeLight(), en.SettingsThemePresets(), zh.SettingsThemePresets())},
+			kw(en.SettingsThemeTitle(), zh.SettingsThemeTitle(), en.SettingsThemeDark(), zh.SettingsThemeDark(), en.SettingsThemeLight(), zh.SettingsThemeLight(),
+				en.SettingsThemePresets(), zh.SettingsThemePresets(), en.SettingsThemeSplitLabel(), zh.SettingsThemeSplitLabel(),
+				en.SettingsThemeQuickPreview(), zh.SettingsThemeQuickPreview(), en.KeysSwitchThemeLabel(), zh.KeysSwitchThemeLabel(),
+				en.SettingsThemeAlwaysDarkBadge(), zh.SettingsThemeAlwaysDarkBadge())},
 		{settingsRouteAppearance, "interface", m.SettingsInterfaceTitle(), m.SettingsInterfaceNote(),
 			kw(en.SettingsInterfaceTitle(), zh.SettingsInterfaceTitle(), en.SettingsFontSize(), zh.SettingsFontSize(), en.SettingsFontWeight(), zh.SettingsFontWeight(), en.SettingsIconSize(), zh.SettingsIconSize(), en.SettingsFontSmoothing(), zh.SettingsFontSmoothing())},
 		{settingsRouteAppearance, "layout", m.SettingsWindowLayoutTitle(), m.SettingsFilesPanel(),
@@ -548,6 +562,9 @@ func (a *app) settingsWindowView(c *ui.Context) {
 
 	if owner.pressed(c, "editor.find") {
 		s.focusSearch = true
+	}
+	if owner.pressed(c, "switchTheme") {
+		owner.openThemePicker(themePickerHostSettings)
 	}
 
 	ui.Row(c).Fill().Background(p.canvas).AlignItems(ui.Stretch).Children(func() {
@@ -642,6 +659,7 @@ func (a *app) settingsWindowView(c *ui.Context) {
 	})
 
 	owner.pluginSettingsDialogs(c)
+	owner.themePickerDialog(c, themePickerHostSettings)
 	owner.roleModalDialog(c, roleModalHostSettings)
 	owner.settingsConfirmDialog(c)
 	owner.sysMenuView(c)

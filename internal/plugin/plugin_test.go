@@ -151,6 +151,40 @@ func TestParseColorAndVSCodeTheme(t *testing.T) {
 	}
 }
 
+func TestBuiltinThemesAndDerivation(t *testing.T) {
+	fams := BuiltinThemeFamilies()
+	if len(fams) != 8 {
+		t.Fatalf("expected 8 builtin theme families, got %d", len(fams))
+	}
+	all := BuiltinThemes()
+	if len(all) != 12 {
+		t.Fatalf("expected 12 non-default builtin variants (5 pairs + 2 always-dark), got %d", len(all))
+	}
+	for _, th := range all {
+		if _, ok := BuiltinThemeByID(th.ID); !ok {
+			t.Errorf("BuiltinThemeByID(%q) missing", th.ID)
+		}
+		if th.Terminal.Cursor.A == 0 || th.Terminal.CursorText.A == 0 {
+			t.Errorf("theme %q missing cursor colors", th.ID)
+		}
+		if th.Editor.Keyword.A == 0 || th.Editor.String.A == 0 || th.Editor.Comment.A == 0 {
+			t.Errorf("theme %q missing derived editor syntax colors", th.ID)
+		}
+		if contrastRatio(th.UI.Text, th.UI.Background) < 4.5 {
+			t.Errorf("theme %q text/bg contrast too low: %.2f", th.ID, contrastRatio(th.UI.Text, th.UI.Background))
+		}
+		if contrastRatio(th.UI.AccentText, th.UI.Accent) < 4.5 {
+			t.Errorf("theme %q AccentText/Accent contrast too low: %.2f", th.ID, contrastRatio(th.UI.AccentText, th.UI.Accent))
+		}
+		if contrastRatio(th.Terminal.Palette[15], th.Terminal.Background) < 2.5 {
+			t.Errorf("theme %q ANSI 15/bg contrast too low: %.2f", th.ID, contrastRatio(th.Terminal.Palette[15], th.Terminal.Background))
+		}
+		if th.Palette.Card == th.Palette.Canvas {
+			t.Errorf("theme %q card and canvas must remain distinct", th.ID)
+		}
+	}
+}
+
 func TestSHMRingConcurrentAndSCM_RIGHTS(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("unix only")

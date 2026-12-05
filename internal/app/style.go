@@ -12,6 +12,7 @@ import (
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 
 	"posse/internal/mermaid/diagram"
 	"posse/internal/plugin"
@@ -188,21 +189,28 @@ func settingsSelectRing(c *ui.Context, e ui.Element, selected bool) ui.Element {
 	})
 }
 
-// paintSchemeThumb 绘制外观设置中「跟随系统 / 浅色 / 深色」的迷你窗口缩略图。
+// paintSchemeThumb 绘制外观设置中「跟随系统 / 浅色 / 深色」的迷你窗口缩略图，
+// 使用当前生效的浅/深色主题底色，让用户直观看到切换后的窗口外观。
 func paintSchemeThumb(p *ui.Painter, r ui.Rect, mode string, accent ui.Color) {
+	s := currentThemeSet()
 	drawHalf := func(clip ui.Rect, dark bool) {
 		p.Clip(clip, 0, func() {
-			bg := ui.Hex("#F4F3F0")
-			side := ui.Hex("#EAE8E3")
-			cardBg := ui.Hex("#FFFFFF")
-			bar := ui.RGBA(31, 30, 29, 0.22)
-			line := ui.RGBA(0, 0, 0, 0.08)
+			bg := s.palLight.canvas
+			side := s.palLight.side
+			cardBg := s.palLight.card
+			bar := s.light.Text.Alpha(0.22)
+			line := s.palLight.line
+			acc := s.light.Accent
 			if dark {
-				bg = ui.Hex("#171716")
-				side = ui.Hex("#222220")
-				cardBg = ui.Hex("#2A2A27")
-				bar = ui.RGBA(236, 235, 232, 0.24)
-				line = ui.RGBA(255, 255, 255, 0.08)
+				bg = s.palDark.canvas
+				side = s.palDark.side
+				cardBg = s.palDark.card
+				bar = s.dark.Text.Alpha(0.24)
+				line = s.palDark.line
+				acc = s.dark.Accent
+			}
+			if accent.A > 0 {
+				acc = accent
 			}
 			p.Fill(r, bg, rControl)
 			sideW := r.W * 0.31
@@ -222,7 +230,7 @@ func paintSchemeThumb(p *ui.Painter, r ui.Rect, mode string, accent ui.Color) {
 			bx := r.X + sideW + 7
 			bw := r.W - sideW - 14
 			p.Fill(ui.Rect{X: bx, Y: r.Y + 10, W: bw, H: r.H * 0.42}, cardBg, rSmall)
-			p.Fill(ui.Rect{X: bx + 6, Y: r.Y + 16, W: bw * 0.42, H: 4.5}, accent, 2.25)
+			p.Fill(ui.Rect{X: bx + 6, Y: r.Y + 16, W: bw * 0.42, H: 4.5}, acc, 2.25)
 			p.Fill(ui.Rect{X: bx + 6, Y: r.Y + 25, W: bw * 0.72, H: 3.5}, bar, 1.75)
 			p.Fill(ui.Rect{X: bx, Y: r.Y + 10 + r.H*0.42 + 6, W: bw, H: r.H * 0.28}, cardBg, rSmall)
 			p.Fill(ui.Rect{X: bx + 6, Y: r.Y + 10 + r.H*0.42 + 12, W: bw * 0.54, H: 3.5}, bar, 1.75)
@@ -241,6 +249,21 @@ func paintSchemeThumb(p *ui.Painter, r ui.Rect, mode string, accent ui.Color) {
 	})
 }
 
+// paintThemePickerDot 在快捷主题预览面板的行首绘制紧凑迷你色板（底色 + 3 颗主色点）。
+func paintThemePickerDot(p *ui.Painter, r ui.Rect, bg, accent, c1, c2, border ui.Color) {
+	p.Fill(r, bg, rRow)
+	p.Stroke(ui.Rect{X: r.X + hairline/2, Y: r.Y + hairline/2, W: r.W - hairline, H: r.H - hairline}, border, rRow-hairline/2, hairline)
+	dots := [3]ui.Color{accent, c1, c2}
+	dotD := float32(7)
+	gap := float32(3)
+	totalW := dotD*3 + gap*2
+	sx := r.X + (r.W-totalW)/2
+	sy := r.Y + (r.H-dotD)/2
+	for i, col := range dots {
+		p.Fill(ui.Rect{X: sx + float32(i)*(dotD+gap), Y: sy, W: dotD, H: dotD}, col, dotD/2)
+	}
+}
+
 // paintThemeSwatch 绘制外观设置中的主题色板卡（Aa + ~/ 强调胶囊 + 六色数据点）。
 func paintThemeSwatch(p *ui.Painter, r ui.Rect, bg, fg, accent ui.Color, dots []ui.Color) {
 	p.Fill(r, bg, rControl)
@@ -250,13 +273,14 @@ func paintThemeSwatch(p *ui.Painter, r ui.Rect, bg, fg, accent ui.Color, dots []
 	p.Glyphs(g, r.X+10, r.Y+10+m.Ascent, fg)
 
 	// 右上角 ~/ 提示符胶囊
-	pillW, pillH := float32(28), float32(16)
+	pillW, pillH := sz(28), sz(16)
 	pillR := ui.Rect{X: r.X + r.W - pillW - 9, Y: r.Y + 9, W: pillW, H: pillH}
 	p.Fill(pillR, accent.Alpha(0.18), rSmall)
-	mf := ui.Font{Family: monoFont, Size: fsSmall - 1, Weight: fwMedium}
+	mf := ui.Font{Family: monoFont, Size: fsSmall, Weight: fwMedium}
 	mg := ui.Shape("~/", mf)
+	mw, _ := p.MeasureText(0, ui.Span{Text: "~/", Font: monoFont, Size: fsSmall, Weight: fwMedium})
 	mm := mf.Metrics()
-	p.Glyphs(mg, pillR.X+6, pillR.Y+(pillH-(mm.Ascent+mm.Descent))/2+mm.Ascent, accent)
+	p.Glyphs(mg, pillR.X+(pillW-mw)/2, pillR.Y+(pillH-(mm.Ascent+mm.Descent))/2+mm.Ascent, accent)
 
 	// 底部六颗数据色点
 	shown := min(len(dots), 6)
@@ -480,6 +504,7 @@ type resolvedThemeSet struct {
 	light, dark         *ui.Theme
 	palLight, palDark   palette
 	termLight, termDark *terminal.Theme
+	edLight, edDark     *editor.Theme
 	winLight, winDark   term.Colors
 	lightID, darkID     string
 }
@@ -511,8 +536,8 @@ func pluginColor(c plugin.RGBA) ui.Color {
 }
 
 func buildThemeSet(customLight, customDark *plugin.ResolvedTheme) *resolvedThemeSet {
-	lt, lp, lterm, lwin := buildOneTheme(false, customLight)
-	dt, dp, dterm, dwin := buildOneTheme(true, customDark)
+	lt, lp, lterm, led, lwin := buildOneTheme(false, customLight)
+	dt, dp, dterm, ded, dwin := buildOneTheme(true, customDark)
 	var lid, did string
 	if customLight != nil {
 		lid = customLight.ID
@@ -524,12 +549,16 @@ func buildThemeSet(customLight, customDark *plugin.ResolvedTheme) *resolvedTheme
 		light: lt, dark: dt,
 		palLight: lp, palDark: dp,
 		termLight: lterm, termDark: dterm,
+		edLight: led, edDark: ded,
 		winLight: lwin, winDark: dwin,
 		lightID: lid, darkID: did,
 	}
 }
 
-func buildOneTheme(dark bool, custom *plugin.ResolvedTheme) (*ui.Theme, palette, *terminal.Theme, term.Colors) {
+func buildOneTheme(dark bool, custom *plugin.ResolvedTheme) (*ui.Theme, palette, *terminal.Theme, *editor.Theme, term.Colors) {
+	if custom != nil && (custom.Dark || custom.AlwaysDark) {
+		dark = true
+	}
 	var t *ui.Theme
 	var p palette
 	var tt *terminal.Theme
@@ -585,6 +614,8 @@ func buildOneTheme(dark bool, custom *plugin.ResolvedTheme) (*ui.Theme, palette,
 			}
 		}
 		tt.Background, tt.Foreground = t.Background, t.Text
+		tt.Cursor, tt.CursorText = t.Accent, t.Background
+		tt.Selection = t.Selection
 		wc.Background, wc.Foreground = rgb(tt.Background), rgb(tt.Foreground)
 		p = p.derive(t)
 		tt.Search, tt.SearchSelected = p.mark, p.markOn
@@ -607,6 +638,9 @@ func buildOneTheme(dark bool, custom *plugin.ResolvedTheme) (*ui.Theme, palette,
 		t.Accent = pluginColor(custom.UI.Accent)
 		t.AccentHover = pluginColor(custom.UI.AccentHover)
 		t.AccentPressed = pluginColor(custom.UI.AccentPress)
+		if custom.UI.AccentText.A > 0 {
+			t.AccentText = pluginColor(custom.UI.AccentText)
+		}
 		t.Danger = pluginColor(custom.UI.Danger)
 		t.Selection = pluginColor(custom.UI.Selection)
 		t.Focus = pluginColor(custom.UI.Focus)
@@ -629,6 +663,24 @@ func buildOneTheme(dark bool, custom *plugin.ResolvedTheme) (*ui.Theme, palette,
 
 		tt.Background = pluginColor(custom.Terminal.Background)
 		tt.Foreground = pluginColor(custom.Terminal.Foreground)
+		if custom.Terminal.Cursor.A > 0 {
+			tt.Cursor = pluginColor(custom.Terminal.Cursor)
+		} else {
+			tt.Cursor = t.Accent
+		}
+		if custom.Terminal.CursorText.A > 0 {
+			tt.CursorText = pluginColor(custom.Terminal.CursorText)
+		} else {
+			tt.CursorText = tt.Background
+		}
+		if custom.Terminal.Selection.A > 0 {
+			tt.Selection = pluginColor(custom.Terminal.Selection)
+		} else {
+			tt.Selection = t.Selection
+		}
+		if custom.Terminal.SelectionText.A > 0 {
+			tt.SelectionText = pluginColor(custom.Terminal.SelectionText)
+		}
 		wc.Background, wc.Foreground = rgb(tt.Background), rgb(tt.Foreground)
 		for i := range 16 {
 			c := pluginColor(custom.Terminal.Palette[i])
@@ -646,18 +698,85 @@ func buildOneTheme(dark bool, custom *plugin.ResolvedTheme) (*ui.Theme, palette,
 	// 照 Orca：能点的地方是手形指针，拖动中是抓握的手
 	t.PointerCursor = true
 	t.FlatText, t.FontSize, t.FontWeight = !uiSmooth, fsBody, fwBody
-	return t, p, tt, wc
+	ed := buildEditorTheme(t, p, custom)
+	return t, p, tt, ed, wc
 }
 
-// posseTheme 返回当前生效的深/浅色主题；卡片和终端一个颜色（Background）。
+// buildEditorTheme 根据当前窗口主题与可选主题语法色构造代码编辑器与 Diff 主题。
+func buildEditorTheme(t *ui.Theme, p palette, custom *plugin.ResolvedTheme) *editor.Theme {
+	ct := editor.DefaultTheme(t)
+	ct.Background = t.Background
+	ct.Text = t.Text
+	ct.Cursor = t.Accent
+	ct.Selection = t.Selection
+	ct.InactiveSelection = t.Selection.Alpha(0.55)
+	ct.Match = p.mark
+	ct.CurrentMatch = p.markOn
+	ct.Error = t.Danger
+	ct.Warning = p.honey
+	ct.Info = p.sky
+	ct.Hint = t.TextMuted
+	if custom == nil {
+		return ct
+	}
+	ed := custom.Editor
+	setTok := func(k editor.TokenKind, c plugin.RGBA) {
+		if c.A > 0 {
+			ct.Tokens[k].Color = pluginColor(c)
+		}
+	}
+	setTok(editor.TokenKeyword, ed.Keyword)
+	setTok(editor.TokenOperator, ed.Keyword)
+	setTok(editor.TokenType, ed.Type)
+	setTok(editor.TokenFunction, ed.Function)
+	setTok(editor.TokenMeta, ed.Function)
+	setTok(editor.TokenProperty, ed.Constant)
+	setTok(editor.TokenConstant, ed.Constant)
+	setTok(editor.TokenNumber, ed.Constant)
+	setTok(editor.TokenAttribute, ed.Constant)
+	setTok(editor.TokenString, ed.String)
+	setTok(editor.TokenEscape, ed.Constant)
+	setTok(editor.TokenRegexp, ed.Tag)
+	setTok(editor.TokenTag, ed.Tag)
+	setTok(editor.TokenComment, ed.Comment)
+	setTok(editor.TokenHeading, ed.Constant)
+	setTok(editor.TokenLink, ed.String)
+	setTok(editor.TokenCode, ed.String)
+	setTok(editor.TokenInserted, ed.Added)
+	setTok(editor.TokenDeleted, ed.Deleted)
+	setTok(editor.TokenInvalid, ed.Deleted)
+	if ed.Added.A > 0 {
+		ct.Added = pluginColor(ed.Added)
+	}
+	if ed.Deleted.A > 0 {
+		ct.Deleted = pluginColor(ed.Deleted)
+	}
+	if ed.Modified.A > 0 {
+		ct.Modified = pluginColor(ed.Modified)
+	}
+	return ct
+}
+
+// editorTheme 返回当前生效的深/浅色编辑器主题（含语法高亮与 Diff 增删色）。
+func editorTheme(dark bool) *editor.Theme {
+	s := currentThemeSet()
+	if dark {
+		return s.edDark
+	}
+	return s.edLight
+}
+
+// posseTheme 返回当前生效的深/浅色主题拷贝；卡片和终端一个颜色（Background）。
+// 返回值拷贝以保证 activeThemes 快照完全不可变。
 func posseTheme(dark bool) *ui.Theme {
 	s := currentThemeSet()
-	t := s.light
+	src := s.light
 	if dark {
-		t = s.dark
+		src = s.dark
 	}
-	t.FlatText, t.FontSize, t.FontWeight = !uiSmooth, fsBody, fwBody
-	return t
+	cp := *src
+	cp.FlatText, cp.FontSize, cp.FontWeight = !uiSmooth, fsBody, fwBody
+	return &cp
 }
 
 // terminalThemes 让终端底色跟着当前生效的 Posse 主题（含 L0 主题插件），而不是 mygo 默认底色。
@@ -1169,7 +1288,7 @@ func sessionTileWithBadges(c *ui.Context, size float32, pinned, parked, lark boo
 			offset := -ring * 0.26
 			ui.Box(c).Absolute().Top(offset).Right(offset).Size(ring, ring).Radius(full(ring)).Background(ringBg).Center().PassThrough().Children(func() {
 				ui.Box(c).Size(badge, badge).Radius(full(badge)).Background(t.Accent).Center().Children(func() {
-					ui.Icon(c, iconPinBadge).FontSize(badge * 0.72).TextColor(white)
+					ui.Icon(c, iconPinBadge).FontSize(badge * 0.72).TextColor(t.AccentText)
 				})
 			})
 		}
@@ -1270,7 +1389,7 @@ func compactAccentButton(c *ui.Context, label string) ui.Element {
 	}
 	b.Background(b.AnimateColor("bg", bg, hover))
 	b.Children(func() {
-		ui.Text(c, label).FontSize(fsSmall).FontWeight(fwMedium).TextColor(white).Margin(0, 0, 2*cjkLift, 0).SingleLine()
+		ui.Text(c, label).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.AccentText).Margin(0, 0, 2*cjkLift, 0).SingleLine()
 	})
 	return b
 }

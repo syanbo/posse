@@ -14138,5 +14138,101 @@
   "settingsLarkBotsSection": "Bots & Group Routes",
   "@settingsLarkBotsSection": {
     "description": "Section heading in Settings › Feishu Bots listing configured bots."
+  },
+  "keysSwitchThemeLabel": "Switch Color Theme",
+  "@keysSwitchThemeLabel": {
+    "description": "Keybinding label for opening the live color theme switcher."
+  },
+  "menuTheme": "Theme",
+  "@menuTheme": {
+    "description": "Submenu label under the View menu for appearance and color theme."
+  },
+  "menuSwitchTheme": "Color Theme…",
+  "@menuSwitchTheme": {
+    "description": "Menu item to open the live color theme picker."
+  },
+  "settingsThemeAlwaysDarkBadge": "Always dark",
+  "@settingsThemeAlwaysDarkBadge": {
+    "description": "Badge shown on dark-only color themes."
+  },
+  "settingsThemeAlwaysDarkNote": "This theme is always dark and keeps its dark palette even when Light appearance is selected.",
+  "@settingsThemeAlwaysDarkNote": {
+    "description": "Inline note in Settings › Appearance when an always-dark theme is active."
+  },
+  "settingsThemeSplitLabel": "Separate light and dark themes",
+  "@settingsThemeSplitLabel": {
+    "description": "Toggle label in Settings › Appearance to pick light and dark themes independently."
+  },
+  "settingsThemeSplitNote": "Choose independent palettes for light and dark appearances instead of matching a theme family.",
+  "@settingsThemeSplitNote": {
+    "description": "Helper text under the separate light/dark theme toggle."
+  },
+  "settingsThemeQuickPreview": "Quick Preview",
+  "@settingsThemeQuickPreview": {
+    "description": "Inline button in Settings › Appearance to open the live theme preview picker."
+  },
+  "themePickerTitle": "Color Theme",
+  "@themePickerTitle": {
+    "description": "Heading of the live color theme switcher modal."
+  },
+  "themePickerPlaceholder": "Filter color themes…",
+  "@themePickerPlaceholder": {
+    "description": "Search input placeholder in the color theme switcher."
+  },
+  "themePickerEmpty": "No matching themes",
+  "@themePickerEmpty": {
+    "description": "Empty state text when no color themes match the search query."
+  },
+  "themePickerHintPreview": "↑↓ Preview",
+  "@themePickerHintPreview": {
+    "description": "Footer keyboard hint for arrow-key live preview in the color theme switcher."
+  },
+  "themePickerHintApply": "Enter Apply",
+  "@themePickerHintApply": {
+    "description": "Footer keyboard hint for confirming the selected color theme."
+  },
+  "themePickerHintCancel": "Esc Cancel",
+  "@themePickerHintCancel": {
+    "description": "Footer keyboard hint for cancelling and restoring the previous color theme."
+  },
+  "themePickerPluginTag": "Plugin",
+  "@themePickerPluginTag": {
+    "description": "Badge identifying a theme contributed by a plugin."
+  },
+  "themePickerCurrentTag": "Current",
+  "@themePickerCurrentTag": {
+    "description": "Badge identifying the currently active theme in the theme picker."
+  },
+  "themeDescPosseWarm": "Warm grey with terracotta accent",
+  "@themeDescPosseWarm": {
+    "description": "Short description for the built-in Posse Default color theme."
+  },
+  "themeDescMerino": "Crisp graphite and cobalt blue",
+  "@themeDescMerino": {
+    "description": "Short description for the built-in Merino color theme."
+  },
+  "themeDescTokyoNight": "Midnight indigo and lavender",
+  "@themeDescTokyoNight": {
+    "description": "Short description for the built-in Tokyo Night color theme."
+  },
+  "themeDescCatppuccin": "Soothing pastel Latte and Mocha",
+  "@themeDescCatppuccin": {
+    "description": "Short description for the built-in Catppuccin color theme."
+  },
+  "themeDescCoastalLinen": "Warm linen paper and sea teal",
+  "@themeDescCoastalLinen": {
+    "description": "Short description for the built-in Coastal Linen color theme."
+  },
+  "themeDescForest": "Pine charcoal and emerald green",
+  "@themeDescForest": {
+    "description": "Short description for the built-in Forest color theme."
+  },
+  "themeDescAbyssalTrench": "Deep ocean navy and cyan glow",
+  "@themeDescAbyssalTrench": {
+    "description": "Short description for the built-in Abyssal Trench color theme."
+  },
+  "themeDescCathodeAmber": "Warm phosphor amber terminal",
+  "@themeDescCathodeAmber": {
+    "description": "Short description for the built-in Cathode Amber color theme."
   }
 }

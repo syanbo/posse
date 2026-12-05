@@ -90,14 +90,20 @@ func parseHexNibble(b byte) (uint8, error) {
 
 // ResolvedTheme 是经安全解析、Alpha 压平与对比度保底后的完整主题色表，可直接被 style.go 消费。
 type ResolvedTheme struct {
-	ID       string
-	PluginID string
-	Name     string
-	NameZh   string
-	Dark     bool
-	UI       ResolvedUIColors
-	Palette  ResolvedPaletteColors
-	Terminal ResolvedTerminalColors
+	ID         string
+	Family     string
+	PluginID   string
+	Name       string
+	NameZh     string
+	Desc       string
+	DescZh     string
+	Dark       bool
+	AlwaysDark bool
+	Builtin    bool
+	UI         ResolvedUIColors
+	Palette    ResolvedPaletteColors
+	Terminal   ResolvedTerminalColors
+	Editor     ResolvedEditorSyntax
 }
 
 type ResolvedUIColors struct {
@@ -111,6 +117,7 @@ type ResolvedUIColors struct {
 	Accent       RGBA
 	AccentHover  RGBA
 	AccentPress  RGBA
+	AccentText   RGBA // 主按钮与强调徽标上的自适应前景色（确保 WCAG 对比度 >= 4.5）
 	Danger       RGBA
 	Selection    RGBA
 	Focus        RGBA
@@ -138,29 +145,51 @@ type ResolvedPaletteColors struct {
 }
 
 type ResolvedTerminalColors struct {
-	Background RGBA
-	Foreground RGBA
-	Palette    [16]RGBA
+	Background    RGBA
+	Foreground    RGBA
+	Cursor        RGBA
+	CursorText    RGBA
+	Selection     RGBA
+	SelectionText RGBA
+	Palette       [16]RGBA
+}
+
+// ResolvedEditorSyntax 是代码编辑器、Diff 与 Markdown 代码块随主题联动的语法色表。
+type ResolvedEditorSyntax struct {
+	Keyword  RGBA
+	Type     RGBA
+	Function RGBA
+	Constant RGBA
+	String   RGBA
+	Comment  RGBA
+	Tag      RGBA
+	Added    RGBA
+	Deleted  RGBA
+	Modified RGBA
 }
 
 // DefaultResolvedTheme 返回 Posse 内置基线主题（与 internal/app/style.go 和 internal/term/colors.go 一致）。
 func DefaultResolvedTheme(dark bool) ResolvedTheme {
 	if dark {
 		return ResolvedTheme{
-			ID:   "builtin-dark",
-			Name: "Posse Dark",
-			Dark: true,
+			ID:      "builtin-dark",
+			Family:  "posse-warm",
+			Name:    "Posse Default",
+			Desc:    "Warm charcoal with terracotta accent",
+			Dark:    true,
+			Builtin: true,
 			UI: ResolvedUIColors{
-				Background:   mustRGBA("#1E1E1D"),
+				Background:   mustRGBA("#20201E"),
 				Surface:      mustRGBA("#2A2A27"),
 				SurfaceHover: mustRGBA("#31312E"),
 				SurfacePress: mustRGBA("#383835"),
 				Border:       mustRGBA("#3A3936"),
-				Text:         mustRGBA("#ECEBE4"),
+				Text:         mustRGBA("#ECEBE8"),
 				TextMuted:    mustRGBA("#B4B2AC"),
 				Accent:       mustRGBA("#D97757"),
 				AccentHover:  mustRGBA("#E38C70"),
 				AccentPress:  mustRGBA("#C4643F"),
+				AccentText:   mustRGBA("#141413"),
 				Danger:       mustRGBA("#E5534B"),
 				Selection:    RGBA{217, 119, 87, 89},
 				Focus:        RGBA{217, 119, 87, 153},
@@ -168,9 +197,9 @@ func DefaultResolvedTheme(dark bool) ResolvedTheme {
 			Palette: ResolvedPaletteColors{
 				Honey:        mustRGBA("#F2AA2E"),
 				Sage:         mustRGBA("#8DBB92"),
-				Side:         mustRGBA("#2A2A27"),
+				Side:         mustRGBA("#1C1C1B"),
 				Canvas:       mustRGBA("#171716"),
-				Card:         mustRGBA("#1E1E1D"),
+				Card:         mustRGBA("#20201E"),
 				Band:         mustRGBA("#1C1C1B"),
 				Raised:       mustRGBA("#2A2A27"),
 				Code:         mustRGBA("#141413"),
@@ -186,24 +215,42 @@ func DefaultResolvedTheme(dark bool) ResolvedTheme {
 					mustRGBA("#D97757"), mustRGBA("#7AA2F7"), mustRGBA("#5FBFA0"),
 					mustRGBA("#B36AD9"), mustRGBA("#D9A441"), mustRGBA("#4BB3B3"),
 				},
-				SearchText: mustRGBA("#1E1E1D"),
+				SearchText: mustRGBA("#20201E"),
 			},
 			Terminal: ResolvedTerminalColors{
-				Background: mustRGBA("#1E1E1D"),
-				Foreground: mustRGBA("#ECEBE4"),
+				Background: mustRGBA("#20201E"),
+				Foreground: mustRGBA("#ECEBE8"),
+				Cursor:     mustRGBA("#D97757"),
+				CursorText: mustRGBA("#20201E"),
+				Selection:  RGBA{217, 119, 87, 89},
 				Palette: [16]RGBA{
-					mustRGBA("#1E1E1D"), mustRGBA("#E06C75"), mustRGBA("#98C379"), mustRGBA("#E5C07B"),
-					mustRGBA("#61AFEF"), mustRGBA("#C678DD"), mustRGBA("#56B6C2"), mustRGBA("#DCDAD5"),
-					mustRGBA("#5C5B57"), mustRGBA("#E88388"), mustRGBA("#A8CC8C"), mustRGBA("#DBAB79"),
-					mustRGBA("#71BEF2"), mustRGBA("#D290E4"), mustRGBA("#66C2CD"), mustRGBA("#ECEBE4"),
+					mustRGBA("#000000"), mustRGBA("#CD3131"), mustRGBA("#0DBC79"), mustRGBA("#E5E510"),
+					mustRGBA("#2472C8"), mustRGBA("#BC3FBC"), mustRGBA("#11A8CD"), mustRGBA("#E5E5E5"),
+					mustRGBA("#666666"), mustRGBA("#F14C4C"), mustRGBA("#23D18B"), mustRGBA("#F5F543"),
+					mustRGBA("#3B8EEA"), mustRGBA("#D670D6"), mustRGBA("#29B8DB"), mustRGBA("#FFFFFF"),
 				},
+			},
+			Editor: ResolvedEditorSyntax{
+				Keyword:  mustRGBA("#FF7B72"),
+				Type:     mustRGBA("#FFA657"),
+				Function: mustRGBA("#D2A8FF"),
+				Constant: mustRGBA("#79C0FF"),
+				String:   mustRGBA("#A5D6FF"),
+				Comment:  mustRGBA("#8B949E"),
+				Tag:      mustRGBA("#7EE787"),
+				Added:    mustRGBA("#5ECC71"),
+				Deleted:  mustRGBA("#FF6762"),
+				Modified: mustRGBA("#69B1FF"),
 			},
 		}
 	}
 	return ResolvedTheme{
-		ID:   "builtin-light",
-		Name: "Posse Light",
-		Dark: false,
+		ID:      "builtin-light",
+		Family:  "posse-warm",
+		Name:    "Posse Default",
+		Desc:    "Warm ivory with terracotta accent",
+		Dark:    false,
+		Builtin: true,
 		UI: ResolvedUIColors{
 			Background:   mustRGBA("#FFFFFF"),
 			Surface:      mustRGBA("#F3F2EF"),
@@ -215,6 +262,7 @@ func DefaultResolvedTheme(dark bool) ResolvedTheme {
 			Accent:       mustRGBA("#C15F3C"),
 			AccentHover:  mustRGBA("#AD5333"),
 			AccentPress:  mustRGBA("#98482B"),
+			AccentText:   mustRGBA("#FFFFFF"),
 			Danger:       mustRGBA("#CF222E"),
 			Selection:    RGBA{193, 95, 60, 56},
 			Focus:        RGBA{193, 95, 60, 128},
@@ -222,7 +270,7 @@ func DefaultResolvedTheme(dark bool) ResolvedTheme {
 		Palette: ResolvedPaletteColors{
 			Honey:        mustRGBA("#B5700E"),
 			Sage:         mustRGBA("#3E8A4C"),
-			Side:         mustRGBA("#F3F2EF"),
+			Side:         mustRGBA("#F8F7F5"),
 			Canvas:       mustRGBA("#F4F3F0"),
 			Card:         mustRGBA("#FFFFFF"),
 			Band:         mustRGBA("#F8F7F5"),
@@ -245,12 +293,27 @@ func DefaultResolvedTheme(dark bool) ResolvedTheme {
 		Terminal: ResolvedTerminalColors{
 			Background: mustRGBA("#FFFFFF"),
 			Foreground: mustRGBA("#1F1E1D"),
+			Cursor:     mustRGBA("#C15F3C"),
+			CursorText: mustRGBA("#FFFFFF"),
+			Selection:  RGBA{193, 95, 60, 56},
 			Palette: [16]RGBA{
-				mustRGBA("#1F1E1D"), mustRGBA("#C93B3B"), mustRGBA("#2E7D32"), mustRGBA("#A16207"),
-				mustRGBA("#2563EB"), mustRGBA("#9333EA"), mustRGBA("#0E7490"), mustRGBA("#D4D3CE"),
-				mustRGBA("#73726E"), mustRGBA("#DC2626"), mustRGBA("#16A34A"), mustRGBA("#CA8A04"),
-				mustRGBA("#3B82F6"), mustRGBA("#A855F7"), mustRGBA("#0891B2"), mustRGBA("#F4F3F0"),
+				mustRGBA("#000000"), mustRGBA("#CD3131"), mustRGBA("#00BC00"), mustRGBA("#949800"),
+				mustRGBA("#0451A5"), mustRGBA("#BC05BC"), mustRGBA("#0598BC"), mustRGBA("#555555"),
+				mustRGBA("#666666"), mustRGBA("#CD3131"), mustRGBA("#14CE14"), mustRGBA("#B5BA00"),
+				mustRGBA("#0451A5"), mustRGBA("#BC05BC"), mustRGBA("#0598BC"), mustRGBA("#A5A5A5"),
 			},
+		},
+		Editor: ResolvedEditorSyntax{
+			Keyword:  mustRGBA("#CF222E"),
+			Type:     mustRGBA("#953800"),
+			Function: mustRGBA("#8250DF"),
+			Constant: mustRGBA("#0550AE"),
+			String:   mustRGBA("#0A3069"),
+			Comment:  mustRGBA("#6E7781"),
+			Tag:      mustRGBA("#116329"),
+			Added:    mustRGBA("#0DBE4E"),
+			Deleted:  mustRGBA("#FF2E3F"),
+			Modified: mustRGBA("#009FFF"),
 		},
 	}
 }
@@ -266,9 +329,13 @@ func mustRGBA(s string) RGBA {
 // posseThemeFile 是 Posse 原生主题 JSON 的序列化结构。
 type posseThemeFile struct {
 	ID         string `json:"id"`
+	Family     string `json:"family,omitempty"`
 	Name       string `json:"name"`
 	NameZh     string `json:"nameZh,omitempty"`
+	Desc       string `json:"desc,omitempty"`
+	DescZh     string `json:"descZh,omitempty"`
 	Appearance string `json:"appearance"`
+	AlwaysDark bool   `json:"alwaysDark,omitempty"`
 	UI         struct {
 		Background   string `json:"background"`
 		Surface      string `json:"surface"`
@@ -299,10 +366,26 @@ type posseThemeFile struct {
 		Data         []string `json:"data"`
 	} `json:"palette"`
 	Terminal struct {
-		Background string   `json:"background"`
-		Foreground string   `json:"foreground"`
-		Palette    []string `json:"palette"`
+		Background    string   `json:"background"`
+		Foreground    string   `json:"foreground"`
+		Cursor        string   `json:"cursor"`
+		CursorText    string   `json:"cursorText"`
+		Selection     string   `json:"selection"`
+		SelectionText string   `json:"selectionText"`
+		Palette       []string `json:"palette"`
 	} `json:"terminal"`
+	Editor struct {
+		Keyword  string `json:"keyword"`
+		Type     string `json:"type"`
+		Function string `json:"function"`
+		Constant string `json:"constant"`
+		String   string `json:"string"`
+		Comment  string `json:"comment"`
+		Tag      string `json:"tag"`
+		Added    string `json:"added"`
+		Deleted  string `json:"deleted"`
+		Modified string `json:"modified"`
+	} `json:"editor"`
 }
 
 // vsCodeThemeFile 是 VS Code Color Theme JSON 的最小子集结构。
@@ -339,6 +422,10 @@ func LoadThemeContribution(pluginDir string, tc ThemeContribution) (ResolvedThem
 		return ResolvedTheme{}, warns, err
 	}
 	res.ID = tc.ID
+	res.Builtin = false
+	if res.Family == "" {
+		res.Family = inferThemeFamily(tc.ID)
+	}
 	if tc.Name != "" {
 		res.Name = tc.Name
 	}
@@ -360,6 +447,15 @@ func loadPosseTheme(path string, dark bool) (ResolvedTheme, []string, error) {
 		return ResolvedTheme{}, nil, fmt.Errorf("parse theme json: %w", err)
 	}
 	res := DefaultResolvedTheme(dark)
+	res.Family = f.Family
+	res.Desc = f.Desc
+	res.DescZh = f.DescZh
+	res.AlwaysDark = f.AlwaysDark
+	res.Terminal.Cursor = RGBA{}
+	res.Terminal.CursorText = RGBA{}
+	res.Terminal.Selection = RGBA{}
+	res.Terminal.SelectionText = RGBA{}
+	res.Editor = ResolvedEditorSyntax{}
 	var warns []string
 	applyOpaque := func(field, s string, dst *RGBA, bg RGBA) {
 		if strings.TrimSpace(s) == "" {
@@ -441,6 +537,9 @@ func loadPosseTheme(path string, dark bool) (ResolvedTheme, []string, error) {
 	applyOpaque("palette.canvas", f.Palette.Canvas, &res.Palette.Canvas, bg)
 	applyOpaque("palette.card", f.Palette.Card, &res.Palette.Card, bg)
 	applyOpaque("palette.band", f.Palette.Band, &res.Palette.Band, bg)
+	if strings.TrimSpace(f.Palette.Band) == "" && strings.TrimSpace(f.Palette.Side) != "" {
+		res.Palette.Band = res.Palette.Side
+	}
 	applyOpaque("palette.raised", f.Palette.Raised, &res.Palette.Raised, bg)
 	applyOpaque("palette.code", f.Palette.Code, &res.Palette.Code, bg)
 	if f.Palette.Line != "" {
@@ -459,9 +558,23 @@ func loadPosseTheme(path string, dark bool) (ResolvedTheme, []string, error) {
 
 	applyOpaque("terminal.background", f.Terminal.Background, &res.Terminal.Background, bg)
 	applyOpaque("terminal.foreground", f.Terminal.Foreground, &res.Terminal.Foreground, res.Terminal.Background)
+	applyOpaque("terminal.cursor", f.Terminal.Cursor, &res.Terminal.Cursor, res.Terminal.Background)
+	applyOpaque("terminal.cursorText", f.Terminal.CursorText, &res.Terminal.CursorText, res.Terminal.Background)
+	applyColor("terminal.selection", f.Terminal.Selection, &res.Terminal.Selection)
+	applyOpaque("terminal.selectionText", f.Terminal.SelectionText, &res.Terminal.SelectionText, res.Terminal.Background)
 	for i := 0; i < len(f.Terminal.Palette) && i < 16; i++ {
 		applyOpaque(fmt.Sprintf("terminal.palette[%d]", i), f.Terminal.Palette[i], &res.Terminal.Palette[i], res.Terminal.Background)
 	}
+	applyOpaque("editor.keyword", f.Editor.Keyword, &res.Editor.Keyword, bg)
+	applyOpaque("editor.type", f.Editor.Type, &res.Editor.Type, bg)
+	applyOpaque("editor.function", f.Editor.Function, &res.Editor.Function, bg)
+	applyOpaque("editor.constant", f.Editor.Constant, &res.Editor.Constant, bg)
+	applyOpaque("editor.string", f.Editor.String, &res.Editor.String, bg)
+	applyOpaque("editor.comment", f.Editor.Comment, &res.Editor.Comment, bg)
+	applyOpaque("editor.tag", f.Editor.Tag, &res.Editor.Tag, bg)
+	applyOpaque("editor.added", f.Editor.Added, &res.Editor.Added, bg)
+	applyOpaque("editor.deleted", f.Editor.Deleted, &res.Editor.Deleted, bg)
+	applyOpaque("editor.modified", f.Editor.Modified, &res.Editor.Modified, bg)
 	return res, warns, nil
 }
 
@@ -471,6 +584,12 @@ func loadVSCodeTheme(pluginDir, path string, dark bool) (ResolvedTheme, []string
 		return ResolvedTheme{}, warns, err
 	}
 	res := DefaultResolvedTheme(dark)
+	res.Family = ""
+	res.Terminal.Cursor = RGBA{}
+	res.Terminal.CursorText = RGBA{}
+	res.Terminal.Selection = RGBA{}
+	res.Terminal.SelectionText = RGBA{}
+	res.Editor = ResolvedEditorSyntax{}
 
 	pick := func(keys ...string) (RGBA, bool) {
 		for _, k := range keys {
@@ -512,7 +631,7 @@ func loadVSCodeTheme(pluginDir, path string, dark bool) (ResolvedTheme, []string
 	if c, ok := pick("activityBar.background", "editorGroupHeader.tabsBackground", "sideBar.background"); ok {
 		res.Palette.Canvas = c.Over(bg)
 	}
-	if c, ok := pick("titleBar.activeBackground", "statusBar.background", "sideBar.background"); ok {
+	if c, ok := pick("titleBar.activeBackground", "sideBar.background", "statusBar.background"); ok {
 		res.Palette.Band = c.Over(bg)
 	}
 	if c, ok := pick("menu.background", "editorWidget.background", "dropdown.background", "sideBar.background"); ok {
@@ -557,12 +676,24 @@ func loadVSCodeTheme(pluginDir, path string, dark bool) (ResolvedTheme, []string
 		res.Palette.Faint = c.Over(bg)
 	}
 
-	// 终端前景/背景与 ANSI 16 色映射
+	// 终端前景/背景、光标、选区与 ANSI 16 色映射
 	if c, ok := pick("terminal.background"); ok {
 		res.Terminal.Background = c.Over(bg)
 	}
 	if c, ok := pick("terminal.foreground"); ok {
 		res.Terminal.Foreground = c.Over(res.Terminal.Background)
+	}
+	if c, ok := pick("terminalCursor.foreground", "editorCursor.foreground"); ok {
+		res.Terminal.Cursor = c.Over(res.Terminal.Background)
+	}
+	if c, ok := pick("terminalCursor.background"); ok {
+		res.Terminal.CursorText = c.Over(res.Terminal.Background)
+	}
+	if c, ok := pick("terminal.selectionBackground", "editor.selectionBackground"); ok {
+		res.Terminal.Selection = c
+	}
+	if c, ok := pick("terminal.selectionForeground", "editor.selectionForeground"); ok {
+		res.Terminal.SelectionText = c.Over(res.Terminal.Background)
 	}
 	ansiKeys := [16]string{
 		"terminal.ansiBlack", "terminal.ansiRed", "terminal.ansiGreen", "terminal.ansiYellow",
@@ -618,7 +749,7 @@ func readVSCodeColors(pluginDir, path string, depth int) (map[string]string, []s
 	return out, warns, nil
 }
 
-// finalizeTheme 执行不透明底色保底、卡片/画布最小明度差保底与搜索高亮对比度保底。
+// finalizeTheme 执行不透明底色保底、卡片/画布最小明度差保底、光标/编辑器语法色派生与搜索高亮对比度保底。
 func finalizeTheme(t *ResolvedTheme) {
 	// 卡片不画边框，完全靠 card 与 canvas 明度差区分；差值 < 0.02 时微调 canvas。
 	if math.Abs(relLuminance(t.Palette.Card)-relLuminance(t.Palette.Canvas)) < 0.02 {
@@ -628,15 +759,238 @@ func finalizeTheme(t *ResolvedTheme) {
 			t.Palette.Canvas = shiftLightness(t.Palette.Card, false, -0.04)
 		}
 	}
+	// 光标与选区回退
+	if t.Terminal.Cursor.A == 0 {
+		t.Terminal.Cursor = t.UI.Accent
+	}
+	if t.Terminal.CursorText.A == 0 {
+		t.Terminal.CursorText = t.Terminal.Background
+	}
+	if t.Terminal.Selection.A == 0 {
+		t.Terminal.Selection = t.UI.Selection
+	}
+	// 编辑器语法高亮缺省从终端 ANSI 16 色与语义色自动推导，确保切换任意主题后编辑器和 Markdown 代码块都风格一致。
+	fillColor := func(dst *RGBA, fallback RGBA) {
+		if dst.A == 0 {
+			*dst = fallback
+		}
+	}
+	fillColor(&t.Editor.Keyword, t.Terminal.Palette[1])
+	fillColor(&t.Editor.Type, t.Terminal.Palette[3])
+	fillColor(&t.Editor.Function, t.Terminal.Palette[5])
+	fillColor(&t.Editor.Constant, t.Terminal.Palette[4])
+	fillColor(&t.Editor.String, t.Terminal.Palette[2])
+	fillColor(&t.Editor.Comment, t.UI.TextMuted)
+	fillColor(&t.Editor.Tag, t.Terminal.Palette[6])
+	fillColor(&t.Editor.Added, t.Palette.Sage)
+	fillColor(&t.Editor.Deleted, t.UI.Danger)
+	fillColor(&t.Editor.Modified, t.Palette.Data[1])
+
+	// 主按钮与强调徽标上的前景色按 WCAG 对比度自适应选深色或纯白，避免亮强调色上白字不可读。
+	ink := RGBA{20, 20, 19, 255}
+	white := RGBA{255, 255, 255, 255}
+	if contrastRatio(t.UI.Accent, white) >= contrastRatio(t.UI.Accent, ink) {
+		t.UI.AccentText = white
+	} else {
+		t.UI.AccentText = ink
+	}
+
 	// 搜索当前命中底色为 honey @ 0.65 压在终端底色上；按 WCAG 对比度自适应选黑或白字。
 	markOn := t.Palette.Honey.WithAlpha(0.65).Over(t.Terminal.Background)
 	black := RGBA{0, 0, 0, 255}
-	white := RGBA{255, 255, 255, 255}
 	if contrastRatio(markOn, black) >= contrastRatio(markOn, white) {
 		t.Palette.SearchText = black
 	} else {
 		t.Palette.SearchText = white
 	}
+}
+
+// inferThemeFamily 根据主题 ID 推导所属家族（去掉常见 -light/-dark/-latte/-mocha 后缀）。
+func inferThemeFamily(id string) string {
+	low := strings.ToLower(strings.TrimSpace(id))
+	for _, suf := range []string{"-light", "-dark", "-latte", "-mocha"} {
+		if strings.HasSuffix(low, suf) && len(low) > len(suf) {
+			return low[:len(low)-len(suf)]
+		}
+	}
+	return low
+}
+
+// mixRGBA 线性混合两色并压成不透明色，供主题自动推导底色与辅助层。
+func mixRGBA(a, b RGBA, ratio float64) RGBA {
+	if ratio <= 0 {
+		return RGBA{a.R, a.G, a.B, 255}
+	}
+	if ratio >= 1 {
+		return RGBA{b.R, b.G, b.B, 255}
+	}
+	inv := 1.0 - ratio
+	return RGBA{
+		R: clampByte(float64(a.R)*inv + float64(b.R)*ratio),
+		G: clampByte(float64(a.G)*inv + float64(b.G)*ratio),
+		B: clampByte(float64(a.B)*inv + float64(b.B)*ratio),
+		A: 255,
+	}
+}
+
+// IsDarkColor 按 ITU-R BT.601 感知亮度判断底色是否为深色（与 term.Colors.Dark 算法一致）。
+func IsDarkColor(c RGBA) bool {
+	return 299*int(c.R)+587*int(c.G)+114*int(c.B) < 128*1000
+}
+
+// TerminalPaletteInput 是参考 Rex ThemeDerivation 的最小终端色板输入，供内置主题和 Ghostty/iTerm2 导入器共用。
+type TerminalPaletteInput struct {
+	ID         string
+	Family     string
+	Name       string
+	NameZh     string
+	Desc       string
+	DescZh     string
+	AlwaysDark bool
+	Builtin    bool
+	Background RGBA
+	Foreground RGBA
+	Cursor     RGBA
+	CursorText RGBA
+	Selection  RGBA
+	SelText    RGBA
+	Accent     RGBA
+	Band       RGBA // 可选覆盖顶栏/侧栏色
+	Canvas     RGBA // 可选覆盖画布色
+	Raised     RGBA // 可选覆盖浮层色
+	Code       RGBA // 可选覆盖代码块色
+	Palette    [16]RGBA
+}
+
+// DeriveThemeFromTerminalColors 从终端核心色自动推导完整的 UI、Palette 与 Editor 主题，并执行对比度与明度差守护。
+func DeriveThemeFromTerminalColors(in TerminalPaletteInput) ResolvedTheme {
+	bg := RGBA{in.Background.R, in.Background.G, in.Background.B, 255}
+	fg := in.Foreground.Over(bg)
+	dark := IsDarkColor(bg)
+
+	res := DefaultResolvedTheme(dark)
+	res.ID = in.ID
+	res.Family = in.Family
+	if res.Family == "" {
+		res.Family = inferThemeFamily(in.ID)
+	}
+	res.Name = in.Name
+	res.NameZh = in.NameZh
+	res.Desc = in.Desc
+	res.DescZh = in.DescZh
+	res.Dark = dark
+	res.AlwaysDark = in.AlwaysDark
+	res.Builtin = in.Builtin
+
+	accent := in.Accent
+	if accent.A == 0 {
+		if in.Cursor.A > 0 && contrastRatio(in.Cursor.Over(bg), bg) >= 2.6 {
+			accent = in.Cursor.Over(bg)
+		} else if in.Palette[4].A > 0 {
+			accent = in.Palette[4].Over(bg)
+		} else {
+			accent = res.UI.Accent
+		}
+	} else {
+		accent = accent.Over(bg)
+	}
+
+	var surface, band, canvas, raised, code, border, muted, faint RGBA
+	if dark {
+		surface = mixRGBA(bg, fg, 0.08)
+		band = mixRGBA(bg, RGBA{0, 0, 0, 255}, 0.14)
+		canvas = mixRGBA(bg, RGBA{0, 0, 0, 255}, 0.24)
+		raised = mixRGBA(bg, fg, 0.10)
+		code = mixRGBA(bg, RGBA{0, 0, 0, 255}, 0.28)
+		border = mixRGBA(bg, fg, 0.16)
+		muted = mixRGBA(fg, bg, 0.30)
+		faint = mixRGBA(fg, bg, 0.52)
+	} else {
+		surface = mixRGBA(bg, fg, 0.05)
+		band = mixRGBA(bg, fg, 0.035)
+		canvas = mixRGBA(bg, fg, 0.055)
+		raised = mixRGBA(bg, RGBA{255, 255, 255, 255}, 0.65)
+		code = mixRGBA(bg, fg, 0.045)
+		border = mixRGBA(bg, fg, 0.14)
+		muted = mixRGBA(fg, bg, 0.34)
+		faint = mixRGBA(fg, bg, 0.55)
+	}
+	if in.Band.A > 0 {
+		band = in.Band.Over(bg)
+	}
+	if in.Canvas.A > 0 {
+		canvas = in.Canvas.Over(bg)
+	}
+	if in.Raised.A > 0 {
+		raised = in.Raised.Over(bg)
+	}
+	if in.Code.A > 0 {
+		code = in.Code.Over(bg)
+	}
+
+	res.UI.Background = bg
+	res.UI.Surface = surface
+	res.UI.SurfaceHover = shiftLightness(surface, dark, 0.04)
+	res.UI.SurfacePress = shiftLightness(surface, dark, 0.08)
+	res.UI.Border = border
+	res.UI.Text = fg
+	res.UI.TextMuted = muted
+	res.UI.Accent = accent
+	res.UI.AccentHover = shiftLightness(accent, dark, 0.06)
+	res.UI.AccentPress = shiftLightness(accent, dark, -0.07)
+	if dark {
+		res.UI.Selection = accent.WithAlpha(0.35)
+		res.UI.Focus = accent.WithAlpha(0.60)
+	} else {
+		res.UI.Selection = accent.WithAlpha(0.22)
+		res.UI.Focus = accent.WithAlpha(0.50)
+	}
+
+	for i := range 16 {
+		if in.Palette[i].A > 0 {
+			res.Terminal.Palette[i] = in.Palette[i].Over(bg)
+		}
+	}
+	res.Terminal.Background = bg
+	res.Terminal.Foreground = fg
+	res.Terminal.Cursor = in.Cursor
+	res.Terminal.CursorText = in.CursorText
+	res.Terminal.Selection = in.Selection
+	res.Terminal.SelectionText = in.SelText
+
+	res.UI.Danger = res.Terminal.Palette[1]
+	res.Palette.Honey = res.Terminal.Palette[3]
+	res.Palette.Sage = res.Terminal.Palette[2]
+	res.Palette.GitUntracked = res.Terminal.Palette[1]
+	res.Palette.Side = band
+	res.Palette.Canvas = canvas
+	res.Palette.Card = bg
+	res.Palette.Band = band
+	res.Palette.Raised = raised
+	res.Palette.Code = code
+	res.Palette.Faint = faint
+	if dark {
+		res.Palette.Line = RGBA{fg.R, fg.G, fg.B, 24}
+		res.Palette.Wash = RGBA{fg.R, fg.G, fg.B, 14}
+		res.Palette.Fill = RGBA{fg.R, fg.G, fg.B, 24}
+		res.Palette.FillHi = RGBA{fg.R, fg.G, fg.B, 38}
+	} else {
+		res.Palette.Line = RGBA{fg.R, fg.G, fg.B, 22}
+		res.Palette.Wash = RGBA{fg.R, fg.G, fg.B, 11}
+		res.Palette.Fill = RGBA{fg.R, fg.G, fg.B, 16}
+		res.Palette.FillHi = RGBA{fg.R, fg.G, fg.B, 28}
+	}
+	res.Palette.Data = [6]RGBA{
+		accent,
+		res.Terminal.Palette[4],
+		res.Terminal.Palette[2],
+		res.Terminal.Palette[5],
+		res.Terminal.Palette[3],
+		res.Terminal.Palette[6],
+	}
+	res.Editor = ResolvedEditorSyntax{}
+	finalizeTheme(&res)
+	return res
 }
 
 // stripJSONC 剥离 JSONC 中的 // 行注释、/* */ 块注释和对象/数组尾逗号。

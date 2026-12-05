@@ -1090,7 +1090,7 @@ func (r mdView) codeContent(c *ui.Context, b mdBlock) {
 	} else {
 		var edTheme *editor.Theme
 		if len(b.codeTokens) > 0 {
-			edTheme = editor.DefaultTheme(t)
+			edTheme = editorTheme(t.Dark)
 		}
 		spans := buildCodeSpans(b.code, b.codeTokens, marks, curMark, edTheme, p.mark, p.markOn)
 		el = ui.RichText(c, spans...)
