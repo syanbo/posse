@@ -100,6 +100,16 @@ func TestRolesBoardRenderAndModal(t *testing.T) {
 	if !tt.HasText("架构师") || !tt.HasText("审查官") || !tt.HasText("只读") {
 		t.Fatal("roles modal did not render expected role cards")
 	}
+	// 角色计数只出现在顶栏一次，不与底栏重复
+	countHits := 0
+	for _, info := range tt.AccessAll() {
+		if info.Name == "6 位角色" {
+			countHits++
+		}
+	}
+	if countHits != 1 {
+		t.Fatalf("role count appeared %d times in manage modal, want 1", countHits)
+	}
 	// 非整除列数（3 张卡片排 2 列：2 + 1）时，第二行首卡须与第一行首卡严格左右对齐
 	a3 := previewApp(t)
 	a3.selected = "w1"

@@ -1130,7 +1130,7 @@ func (a *app) roleModalListView(c *ui.Context, m locales.Messages, rm *roleModal
 	t, p := c.Theme(), colors(c.Theme())
 	hasRoles := len(owner.roles.list) > 0
 
-	// 顶栏：标题 + 计数 + 导入推荐（管理模式） / 新建角色 / 关闭
+	// 顶栏：标题 + 计数（及临时导入提示） + 导入推荐（管理模式缺失预设时） / 新建（图标） / 关闭
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 		title := rm.title
 		if title == "" {
@@ -1140,6 +1140,14 @@ func (a *app) roleModalListView(c *ui.Context, m locales.Messages, rm *roleModal
 		if hasRoles {
 			ui.Text(c, m.RolesCount(len(owner.roles.list))).FontSize(fsSmall).TextColor(t.TextMuted).FontFeatures("tnum").Shrink(0)
 		}
+		if owner.roles.notice != "" {
+			if time.Now().Before(owner.roles.noticeUntil) {
+				c.After(time.Until(owner.roles.noticeUntil))
+				ui.Text(c, owner.roles.notice).FontSize(fsSmall).TextColor(p.sage).SingleLine().Shrink(1).MinWidth(0)
+			} else {
+				owner.roles.notice = ""
+			}
+		}
 		ui.Spacer(c)
 		if rm.mode == roleModalManage && hasRoles && hasMissingRolePresets(m, owner.roles.list) {
 			if pressable(textButton(c.Key("rm-presets"), m.RolesImportPresets())).Disabled(owner.roles.busy || owner.roles.form.busy).Clicked() {
@@ -1147,7 +1155,7 @@ func (a *app) roleModalListView(c *ui.Context, m locales.Messages, rm *roleModal
 			}
 		}
 		if hasRoles || rm.mode != roleModalManage {
-			if pressable(accentButton(c.Key("rm-new"), m.RolesNew())).Disabled(owner.roles.form.busy).Clicked() {
+			if iconButtonSized(c.Key("rm-new"), iconPlus, m.RolesNew(), compactBox(), smallIcon()).Disabled(owner.roles.form.busy).Clicked() {
 				owner.openRoleEditor(nil)
 			}
 		}
@@ -1226,9 +1234,12 @@ func (a *app) roleModalListView(c *ui.Context, m locales.Messages, rm *roleModal
 		})
 	})
 
+	// 底栏：管理模式顶栏已有计数与关闭图标，不再画重复底栏；仅单选/多选模式展示选择操作
+	if rm.mode == roleModalManage {
+		return
+	}
 	hline(c)
 
-	// 底栏
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 		switch rm.mode {
 		case roleModalMulti:
@@ -1269,22 +1280,6 @@ func (a *app) roleModalListView(c *ui.Context, m locales.Messages, rm *roleModal
 				}
 			} else {
 				ui.Text(c, m.RolesModalSingleHint()).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(1).MinWidth(0)
-			}
-			ui.Spacer(c)
-			if pressable(textButton(c.Key("rm-close-foot"), m.CommonClose())).Clicked() {
-				owner.closeRolesModal()
-			}
-		default:
-			if owner.roles.notice != "" && time.Now().Before(owner.roles.noticeUntil) {
-				c.After(time.Until(owner.roles.noticeUntil))
-				ui.Text(c, owner.roles.notice).FontSize(fsSmall).TextColor(p.sage).SingleLine().Shrink(1).MinWidth(0)
-			} else {
-				owner.roles.notice = ""
-				ui.Text(c, m.RolesCount(len(owner.roles.list))).FontSize(fsSmall).TextColor(t.TextMuted).FontFeatures("tnum").SingleLine()
-			}
-			ui.Spacer(c)
-			if pressable(textButton(c.Key("rm-done"), m.CommonClose())).Clicked() {
-				owner.closeRolesModal()
 			}
 		}
 	})
@@ -1416,9 +1411,9 @@ func (a *app) roleModalEditView(c *ui.Context, m locales.Messages, rm *roleModal
 	t, p := c.Theme(), colors(c.Theme())
 	isNew := f.id == ""
 
-	// 顶栏：返回列表 + 标题 + 自动选中标签 + 关闭
+	// 顶栏：返回图标 + 标题 + 自动选中标签 + 关闭
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-		if pressable(textButton(c.Key("rm-back"), m.RolesModalBack())).Disabled(f.busy || f.avatarPicking).Clicked() {
+		if iconButtonSized(c.Key("rm-back"), iconBack, m.RolesModalBack(), compactBox(), smallIcon()).Disabled(f.busy || f.avatarPicking).Clicked() {
 			rm.editing = false
 		}
 		title := m.RolesNewTitle()
