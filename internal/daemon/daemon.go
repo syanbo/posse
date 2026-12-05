@@ -477,8 +477,8 @@ type Daemon struct {
 	desktop    desktopControl
 	writes     writecoord.Coordinator
 
-	avatarMu      sync.Mutex
-	roleGenRunner func(ctx context.Context, agentName, prompt string) (string, error) // 仅供单测注入，避免联网调外部 CLI // 头像落盘、改引用和回收不交错（profile.go）
+	avatarMu      sync.Mutex                                                          // 头像落盘、改引用和回收不交错（profile.go）
+	roleGenRunner func(ctx context.Context, agentName, prompt string) (string, error) // 仅供单测注入，避免联网调外部 CLI
 	chatMu        sync.Mutex                                                          // 同时到达的聊天创建只登记一次项目。
 
 	mu      sync.Mutex

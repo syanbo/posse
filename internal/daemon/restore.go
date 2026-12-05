@@ -952,6 +952,7 @@ func (d *Daemon) restartTerminal(ctx context.Context, id string, cols, rows int,
 			Dir:           cmp.Or(s.origDir, s.Dir),
 			Cwd:           rec.cwd,
 			Agent:         rec.agent,
+			RoleID:        s.RoleID,
 			SessionID:     rec.sid,
 			Model:         rec.model,
 			Effort:        rec.effort,
@@ -1149,7 +1150,8 @@ func (d *Daemon) lookupSessionModel(agentName, sessionID string) agent.Model {
 
 // restoreLaunchOptions 为恢复或原地重启组装启动参数与环境：
 // 1. 绑定活跃讨论成员时继承其只读/飞书审批约束与环境变量，并优先采用成员显式配置的模型与思考深度（留空时回退会话记录）。
-// 2. 普通终端优先采用终端已落盘的模型/档位/快速模式，旧记录为空时按会话 ID 从历史索引兜底反查。
+// 2. 绑定全局角色的独立终端继承角色权限、环境变量（POSSE_ROLE_ID / POSSE_READONLY）与模型，角色已删时降级为需审批防止提权。
+// 3. 普通终端优先采用终端已落盘的模型/档位/快速模式，旧记录为空时按会话 ID 从历史索引兜底反查。
 func (d *Daemon) restoreLaunchOptions(t store.Terminal, w store.Workspace) (agent.Model, []string) {
 	sessionModel := d.savedOrHistoryModel(t)
 	if t.ID == "" || d.store == nil {
@@ -1175,6 +1177,29 @@ func (d *Daemon) restoreLaunchOptions(t store.Terminal, w store.Workspace) (agen
 				Worker:     true,
 				Permission: perm,
 			}, extraEnv
+		}
+		if t.RoleID != "" {
+			chosen := sessionModel
+			extraEnv := []string{"POSSE_ROLE_ID=" + t.RoleID}
+			if role, rerr := d.store.Role(t.RoleID); rerr == nil {
+				if chosen.IsZero() && (role.Agent == "" || t.Agent == agent.NormalizeName(role.Agent)) {
+					chosen.Name = role.Model
+					chosen.Effort = role.Effort
+				}
+				switch role.Permission {
+				case store.RolePermReadOnly:
+					chosen.Permission = agent.PermissionReadOnly
+					extraEnv = append(extraEnv, "POSSE_READONLY=1")
+				case store.RolePermSkip:
+					chosen.Permission = agent.PermissionSkip
+				default:
+					chosen.Permission = agent.PermissionAsk
+				}
+			} else {
+				// 角色已被删除或无法读取时按更保守的需审批降级，防止原只读/需审批终端提权到自动跳过
+				chosen.Permission = agent.PermissionAsk
+			}
+			return chosen, extraEnv
 		}
 		return sessionModel, nil
 	}

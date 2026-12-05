@@ -439,6 +439,14 @@ func (d *Daemon) renderContext(src store.ContextSource) (string, []store.Context
 	if src.Member.Role != "" {
 		fmt.Fprintf(&b, "Your role: %s\n", src.Member.Role)
 	}
+	if src.Member.RoleID != "" && d.store != nil {
+		if r, err := d.store.Role(src.Member.RoleID); err == nil {
+			if capNote := roleCapabilityNote(r); capNote != "" {
+				b.WriteString(capNote)
+				b.WriteByte('\n')
+			}
+		}
+	}
 	b.WriteString("Members:\n")
 	for _, m := range src.Members {
 		role := ""

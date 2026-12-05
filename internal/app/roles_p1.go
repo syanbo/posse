@@ -27,13 +27,29 @@ type roleSkillOption struct {
 	Desc string
 }
 
+const maxRoleSkillsUI = 32
+
+func appendUniqueTrimmed(dst []string, raw string) []string {
+	v := strings.TrimSpace(raw)
+	if v == "" || slices.Contains(dst, v) {
+		return dst
+	}
+	return append(dst, v)
+}
+
 // loadRepoRoles 异步扫描指定工作区目录内的仓库级角色定义（.posse/roles、.claude/agents、.cursor/agents）。
-func (a *app) loadRepoRoles(wsID string) {
+func (a *app) loadRepoRoles(wsID string, force bool) {
 	owner := a.rolesOwner()
-	if owner == nil || owner.c == nil || owner.remoteHost() || wsID == "" {
+	if owner == nil || owner.c == nil || a.remoteHost() || wsID == "" {
 		return
 	}
-	if owner.roles.repoWSID == wsID && owner.roles.repoLoaded {
+	if owner.roles.repoWSID != wsID {
+		owner.roles.repoRoles = nil
+		owner.roles.repoLoaded = false
+		if owner.roles.modal.sourceFilter == 2 {
+			owner.roles.modal.sourceFilter = 0
+		}
+	} else if !force && owner.roles.repoLoaded {
 		return
 	}
 	owner.roles.repoWSID = wsID
@@ -52,10 +68,11 @@ func (a *app) loadRepoRoles(wsID string) {
 			if owner.roles.repoSeq != seq {
 				return
 			}
-			owner.roles.repoLoaded = true
 			if err == nil {
+				owner.roles.repoLoaded = true
 				owner.roles.repoRoles = out.Roles
 			} else {
+				owner.roles.repoLoaded = false
 				owner.roles.repoRoles = nil
 			}
 			if len(owner.roles.repoRoles) == 0 && owner.roles.modal.sourceFilter == 2 {
@@ -120,8 +137,9 @@ func (a *app) generateRoleFromPrompt(m locales.Messages, locale string) {
 	f.aiBusy = true
 	f.aiNotice = ""
 	f.err = ""
-	f.aiSeq++
-	seq := f.aiSeq
+	formSeq := f.seq
+	owner.roles.aiSeq++
+	aiSeq := owner.roles.aiSeq
 	avail := make([]string, 0, len(owner.roles.skillOptions))
 	for _, sk := range owner.roles.skillOptions {
 		avail = append(avail, sk.Name)
@@ -132,7 +150,7 @@ func (a *app) generateRoleFromPrompt(m locales.Messages, locale string) {
 	}
 	client := owner.c
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		var out struct {
 			Role      store.Role `json:"role"`
 			Generator string     `json:"generator"`
@@ -144,7 +162,7 @@ func (a *app) generateRoleFromPrompt(m locales.Messages, locale string) {
 		}, &out)
 		cancel()
 		owner.update(func() {
-			if owner.roles.form.aiSeq != seq {
+			if owner.roles.aiSeq != aiSeq || owner.roles.form.seq != formSeq || !owner.roles.modal.open || !owner.roles.modal.editing {
 				return
 			}
 			owner.roles.form.aiBusy = false
@@ -207,11 +225,16 @@ func (a *app) importRepoRole(m locales.Messages, dr roleDiscovered) {
 		owner.update(func() {
 			owner.roles.busy = false
 			if err != nil {
-				// 同名冲突或模型校验不通过时，预填进编辑态让用户微调，不丢失解析结果
-				copyRole := dr.Role
-				copyRole.ID = ""
-				owner.openRoleEditor(&copyRole)
-				owner.roles.form.err = errtext.Text(err)
+				// 同名冲突或模型校验不通过时，若用户仍在列表页则预填进编辑态供微调；已关闭或正在编辑其他角色时仅记错误
+				if owner.roles.modal.open && !owner.roles.modal.editing {
+					copyRole := dr.Role
+					copyRole.ID = ""
+					owner.openRoleEditor(&copyRole)
+					owner.roles.form.err = errtext.Text(err)
+				} else {
+					owner.roles.err = errtext.Text(err)
+				}
+				owner.invalidateSettingsWindow()
 				return
 			}
 			if saved.ID != "" && !slices.ContainsFunc(owner.roles.list, func(x store.Role) bool { return x.ID == saved.ID }) {
@@ -221,6 +244,7 @@ func (a *app) importRepoRole(m locales.Messages, dr roleDiscovered) {
 			owner.roles.noticeUntil = time.Now().Add(4 * time.Second)
 			owner.loadRoles()
 			owner.refresh()
+			owner.invalidateSettingsWindow()
 		})
 	}()
 }
@@ -264,7 +288,7 @@ func (a *app) roleRepoCard(c *ui.Context, m locales.Messages, dr roleDiscovered)
 	owner := a.rolesOwner()
 	t, p := c.Theme(), colors(c.Theme())
 	r := dr.Role
-	box := ui.Column(c.Key("rm-repo-" + dr.SourcePath)).MinWidth(0).Padding(12).Gap(8).Radius(rControl).Background(p.fill).BorderWidth(hairline).BorderColor(p.line)
+	box := ui.Column(c.Key("rm-repo-" + dr.SourcePath)).MinWidth(0).Padding(12).Gap(8).Radius(rControl).Background(p.fill)
 	box.Children(func() {
 		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 			owner.roleAvatar(c, r, tileMedium())
@@ -376,20 +400,21 @@ func (a *app) roleEditorCapabilitiesTab(c *ui.Context, m locales.Messages, f *ro
 			}
 
 			if len(filtered) == 0 {
-				ui.Box(c).Padding(10, 12).Radius(rControl).Background(p.fill).Children(func() {
+				ui.Box(c).Padding(8, 12).Radius(rControl).Background(p.fill).Children(func() {
 					ui.Text(c, m.RolesSkillsEmpty()).FontSize(fsSmall).TextColor(p.faint)
 				})
 			} else {
 				ui.Grid(c.Key("role-skills-grid")).Columns(2).Gap(8).AlignItems(ui.Stretch).Children(func() {
 					for _, opt := range filtered {
 						mounted := slices.ContainsFunc(f.skills, func(s string) bool { return strings.EqualFold(s, opt.Name) })
+						atLimit := !mounted && len(f.skills) >= maxRoleSkillsUI
 						bg := p.fill
 						if mounted {
 							bg = p.tint
 						}
-						cell := ui.Row(c.Key("role-sk-"+opt.Name)).MinWidth(0).Padding(8, 10).Gap(8).Radius(rControl).
-							AlignItems(ui.Center).Background(bg).Role(ui.RoleCheckBox).Label(opt.Name).Checked(mounted).Focusable()
-						if !mounted && cell.Hovered() {
+						cell := ui.Row(c.Key("role-sk-"+opt.Name)).MinWidth(0).Padding(8, 12).Gap(8).Radius(rControl).
+							AlignItems(ui.Center).Background(bg).Role(ui.RoleCheckBox).Label(opt.Name).Checked(mounted).Disabled(atLimit).Focusable()
+						if !mounted && !atLimit && cell.Hovered() {
 							cell.Background(p.fillHi)
 						}
 						cell.Children(func() {
@@ -404,7 +429,7 @@ func (a *app) roleEditorCapabilitiesTab(c *ui.Context, m locales.Messages, f *ro
 						if cell.Clicked() {
 							if mounted {
 								f.skills = slices.DeleteFunc(f.skills, func(s string) bool { return strings.EqualFold(s, opt.Name) })
-							} else {
+							} else if len(f.skills) < maxRoleSkillsUI {
 								f.skills = append(f.skills, opt.Name)
 							}
 						}
@@ -439,9 +464,9 @@ func roleChipListField(c *ui.Context, m locales.Messages, key, label, placeholde
 			ui.Row(c).Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
 				for i, item := range *items {
 					idx := i
-					ui.Row(c.Key(key+"-chip-"+item)).Padding(2, 4, 2, 8).Gap(4).Radius(rSmall).Background(p.fill).AlignItems(ui.Center).Shrink(0).Children(func() {
-						ui.Text(c, item).FontSize(fsSmall).Font(monoFont).SingleLine()
-						if iconButtonSized(c.Key(key+"-rm-"+item), iconClose, m.RolesChipRemove(), miniBox(), fsSmall).Clicked() {
+					ui.Row(c.Key(key+"-chip-"+item)).Padding(2, 4, 2, 8).Gap(4).Radius(rSmall).Background(p.fill).AlignItems(ui.Center).Shrink(1).MinWidth(0).Tooltip(item).Children(func() {
+						ui.Text(c, item).FontSize(fsSmall).Font(monoFont).SingleLine().Shrink(1).MinWidth(0)
+						if iconButtonSized(c.Key(key+"-rm-"+item), iconClose, m.RolesChipRemove(), miniBox(), fsSmall).Shrink(0).Clicked() {
 							*items = slices.Delete(*items, idx, idx+1)
 						}
 					})
@@ -480,12 +505,12 @@ func (a *app) roleAIGenerateBar(c *ui.Context, m locales.Messages, f *roleFormSt
 	owner := a.rolesOwner()
 	t, p := c.Theme(), colors(c.Theme())
 	var wsPath string
-	if targetWS := owner.roleLaunchTargetWorkspace(&owner.roles.modal, store.Role{}); targetWS != nil {
+	if targetWS := owner.roleLaunchTargetWorkspace(&owner.roles.modal, store.Role{DefaultWorkspaceID: f.wsID}); targetWS != nil {
 		wsPath = targetWS.Path
 	}
 	owner.ensureRoleSkillOptions(wsPath)
 
-	ui.Column(c).Padding(10, 12).Gap(6).Radius(rControl).Background(p.tint).Children(func() {
+	ui.Column(c).Padding(12).Gap(6).Radius(rControl).Background(p.tint).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			var in ui.Element
 			ui.Box(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {

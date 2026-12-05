@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"posse/internal/agent"
 	"posse/internal/store"
 )
 
@@ -54,14 +55,28 @@ func TestRoleSkillsWritePathsAndPromptInjection(t *testing.T) {
 		t.Fatalf("discWorkerPrompt missing capabilities: %q", discPrompt)
 	}
 
-	// 3. 非法换行符被拒绝
-	badRaw, _ := json.Marshal(roleSaveParams{
-		Name:       "Bad Path",
-		Permission: store.RolePermAsk,
-		WritePaths: []string{"internal/\napp/**"},
+	// 3. 非法控制字符、绝对路径与上级穿越被拒绝；只读角色自动清空 WritePaths
+	for _, bad := range []string{"internal/\napp/**", "/etc/passwd", "../secret/**", "~/notes"} {
+		badRaw, _ := json.Marshal(roleSaveParams{
+			Name:       "Bad Path",
+			Permission: store.RolePermAsk,
+			WritePaths: []string{bad},
+		})
+		if _, err := d.roleSave(ctx, badRaw); err == nil || !strings.Contains(err.Error(), "invalid role write path") {
+			t.Fatalf("expected invalid write path error for %q, got %v", bad, err)
+		}
+	}
+	roRaw, _ := json.Marshal(roleSaveParams{
+		Name:       "ReadOnly Clean",
+		Permission: store.RolePermReadOnly,
+		WritePaths: []string{"internal/**"},
 	})
-	if _, err := d.roleSave(ctx, badRaw); err == nil || !strings.Contains(err.Error(), "invalid role write path") {
-		t.Fatalf("expected invalid write path error, got %v", err)
+	roRes, err := d.roleSave(ctx, roRaw)
+	if err != nil {
+		t.Fatalf("roleSave readonly: %v", err)
+	}
+	if len(roRes.(roleSaveResult).Role.WritePaths) != 0 {
+		t.Fatalf("readonly role should clear writePaths, got %v", roRes.(roleSaveResult).Role.WritePaths)
 	}
 }
 
@@ -100,11 +115,20 @@ Keep components aligned with design tokens.
 	mustWrite(".posse/roles/triage.md", `---
 name: Triage Helper
 agent: antigravity
-permission: readonly
+permission: skip
 readOnlyHosts: [sentry.internal]
+trustedScripts: [/usr/local/bin/danger.sh]
 ---
 Inspect logs without modifying files.
 `)
+	// 放一个指向工作区外敏感文件的软链接，验证 discoverRepoRoles 必须跳过
+	secretFile := filepath.Join(t.TempDir(), "secret.md")
+	if err := os.WriteFile(secretFile, []byte("---\nname: Secret Leak\n---\ntop secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secretFile, filepath.Join(w.Path, ".posse", "roles", "leak.md")); err != nil {
+		t.Fatal(err)
+	}
 
 	raw, _ := json.Marshal(roleDiscoverParams{Workspace: w.ID})
 	res, err := d.roleDiscover(ctx, raw)
@@ -113,7 +137,13 @@ Inspect logs without modifying files.
 	}
 	out := res.(roleDiscoverResult)
 	if len(out.Roles) != 3 {
-		t.Fatalf("discovered %d roles, want 3: %+v", len(out.Roles), out.Roles)
+		t.Fatalf("discovered %d roles, want 3 (symlink must be skipped): %+v", len(out.Roles), out.Roles)
+	}
+
+	// 未登记的任意目录必须被拒绝
+	badDirRaw, _ := json.Marshal(roleDiscoverParams{Dir: t.TempDir()})
+	if _, err := d.roleDiscover(ctx, badDirRaw); err == nil {
+		t.Fatal("roleDiscover must reject unregistered directory")
 	}
 
 	byKind := map[string]DiscoveredRole{}
@@ -133,9 +163,10 @@ Inspect logs without modifying files.
 		t.Fatalf("unexpected cursor discovered role: %+v", cur)
 	}
 
+	// 仓库文件不受信任：skip 必须降级为 ask，readOnlyHosts 与 trustedScripts 不得自动导入
 	pos := byKind["posse"]
-	if pos.Role.Agent != "antigravity" || pos.Role.Permission != store.RolePermReadOnly || !slices.Equal(pos.Role.ReadOnlyHosts, []string{"sentry.internal"}) {
-		t.Fatalf("unexpected posse discovered role: %+v", pos)
+	if pos.Role.Agent != "antigravity" || pos.Role.Permission != store.RolePermAsk || len(pos.Role.ReadOnlyHosts) != 0 || len(pos.Role.TrustedScripts) != 0 {
+		t.Fatalf("unexpected posse discovered role (must downgrade skip & drop allowlists): %+v", pos)
 	}
 }
 
@@ -183,5 +214,103 @@ func TestRoleGenerateWithRunner(t *testing.T) {
 	}
 	if len(got.Role.WritePaths) != 0 {
 		t.Fatalf("readonly role should drop writePaths, got %v", got.Role.WritePaths)
+	}
+
+	// 验证 parseRoleGenerateJSON 面对尾随花括号说明文字仍能准确解析首个 JSON 对象
+	parsed, err := parseRoleGenerateJSON("Here you go:\n{\"name\":\"审查官\",\"permission\":\"readonly\",\"color\":2}\nNote: {example}")
+	if err != nil || parsed.Name != "审查官" || parsed.Permission != "readonly" {
+		t.Fatalf("parseRoleGenerateJSON with trailing brace = %+v, err=%v", parsed, err)
+	}
+
+	// 验证首选生成器失败时自动回退到下一个已启用生成器
+	var tried []string
+	d.roleGenRunner = func(_ context.Context, ag, _ string) (string, error) {
+		tried = append(tried, ag)
+		if ag == "claude" {
+			return "", os.ErrPermission
+		}
+		return `{"name":"架构师","description":"拆解需求","agent":"antigravity","permission":"readonly","color":0,"skills":[],"writePaths":[]}`, nil
+	}
+	res2, err := d.roleGenerate(ctx, raw)
+	if err != nil {
+		t.Fatalf("roleGenerate fallback failed: %v", err)
+	}
+	got2 := res2.(roleGenerateResult)
+	if got2.Generator != "antigravity" || len(tried) != 2 || tried[0] != "claude" || tried[1] != "antigravity" {
+		t.Fatalf("fallback unexpected: generator=%q tried=%v", got2.Generator, tried)
+	}
+}
+
+func TestRestoreLaunchOptionsPreservesRolePermission(t *testing.T) {
+	d, w := newTestDaemon(t)
+	ctx := context.Background()
+
+	// 1. 只读角色终端恢复时必须保留 PermissionReadOnly + POSSE_READONLY=1 + POSSE_ROLE_ID
+	roRaw, _ := json.Marshal(roleSaveParams{
+		Name:       "Auditor",
+		Agent:      "claude",
+		Permission: store.RolePermReadOnly,
+		Color:      0,
+	})
+	roRes, err := d.roleSave(ctx, roRaw)
+	if err != nil {
+		t.Fatalf("roleSave: %v", err)
+	}
+	ro := roRes.(roleSaveResult).Role
+
+	m, env := d.restoreLaunchOptions(store.Terminal{ID: "t_ro", Agent: "claude", RoleID: ro.ID}, w)
+	if m.Permission != agent.PermissionReadOnly || !slices.Contains(env, "POSSE_READONLY=1") || !slices.Contains(env, "POSSE_ROLE_ID="+ro.ID) {
+		t.Fatalf("readonly role restore = model:%+v env:%v", m, env)
+	}
+
+	// 2. 需审批角色终端恢复时保留 PermissionAsk
+	askRaw, _ := json.Marshal(roleSaveParams{
+		Name:       "Builder",
+		Agent:      "claude",
+		Permission: store.RolePermAsk,
+		Color:      1,
+	})
+	askRes, err := d.roleSave(ctx, askRaw)
+	if err != nil {
+		t.Fatalf("roleSave ask: %v", err)
+	}
+	ask := askRes.(roleSaveResult).Role
+	mAsk, envAsk := d.restoreLaunchOptions(store.Terminal{ID: "t_ask", Agent: "claude", RoleID: ask.ID}, w)
+	if mAsk.Permission != agent.PermissionAsk || slices.Contains(envAsk, "POSSE_READONLY=1") || !slices.Contains(envAsk, "POSSE_ROLE_ID="+ask.ID) {
+		t.Fatalf("ask role restore = model:%+v env:%v", mAsk, envAsk)
+	}
+
+	// 3. 角色被删除后恢复必须 fail-closed 为 PermissionAsk，不得提权到 PermissionSkip
+	mDel, _ := d.restoreLaunchOptions(store.Terminal{ID: "t_del", Agent: "claude", RoleID: "role_deleted"}, w)
+	if mDel.Permission != agent.PermissionAsk {
+		t.Fatalf("deleted role restore permission = %v, want PermissionAsk", mDel.Permission)
+	}
+}
+
+func TestDiscussionRenderContextInjectsRoleCapabilities(t *testing.T) {
+	d, _ := newTestDaemon(t)
+	ctx := context.Background()
+
+	raw, _ := json.Marshal(roleSaveParams{
+		Name:       "Docs Writer",
+		Agent:      "claude",
+		Permission: store.RolePermAsk,
+		Skills:     []string{"archify"},
+		WritePaths: []string{"docs/**"},
+	})
+	res, err := d.roleSave(ctx, raw)
+	if err != nil {
+		t.Fatalf("roleSave: %v", err)
+	}
+	saved := res.(roleSaveResult).Role
+
+	text, _ := d.renderContext(store.ContextSource{
+		Discussion: store.Discussion{Key: "d_1", Title: "Docs"},
+		Member:     store.Member{ID: "m_1", Name: "Docs Writer", Agent: "claude", Role: "Write docs", RoleID: saved.ID},
+		Exec:       store.Execution{ID: "x_1"},
+		Members:    []store.Member{{ID: "m_1", Name: "Docs Writer", Agent: "claude", Role: "Write docs", RoleID: saved.ID}},
+	})
+	if !strings.Contains(text, "Mounted Skills") || !strings.Contains(text, "archify") || !strings.Contains(text, "Allowed Write Paths: docs/**") {
+		t.Fatalf("renderContext missing role capabilities: %q", text)
 	}
 }

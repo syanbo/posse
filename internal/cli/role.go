@@ -85,6 +85,12 @@ func cmdRoleShow(e *env, args []string) error {
 		if r.DefaultWorkspaceID != "" {
 			fmt.Fprintf(e.out, "workspace:   %s\n", r.DefaultWorkspaceID)
 		}
+		if len(r.Skills) > 0 {
+			fmt.Fprintf(e.out, "skills:      %s\n", strings.Join(r.Skills, ", "))
+		}
+		if len(r.WritePaths) > 0 {
+			fmt.Fprintf(e.out, "writePaths:  %s\n", strings.Join(r.WritePaths, ", "))
+		}
 		if len(r.ReadOnlyHosts) > 0 {
 			fmt.Fprintf(e.out, "hosts:       %s\n", strings.Join(r.ReadOnlyHosts, ", "))
 		}
@@ -108,15 +114,17 @@ func cmdRoleAdd(e *env, args []string) error {
 	ws := fs.String("workspace", "", "optional default workspace ID or name")
 	color := fs.Int("color", 0, "palette color index (0..5)")
 	avatar := fs.String("avatar", "", "optional custom avatar image path")
-	var readOnlyHosts, trustedScripts multiFlag
+	var readOnlyHosts, trustedScripts, skillsList, writePaths multiFlag
 	fs.Var(&readOnlyHosts, "read-only-host", "allowed HTTPS read-only query host (repeatable)")
 	fs.Var(&trustedScripts, "trusted-script", "trusted script absolute path or directory ending with / (repeatable)")
+	fs.Var(&skillsList, "skill", "mounted skill name (repeatable)")
+	fs.Var(&writePaths, "write-path", "allowed write path glob (repeatable)")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(pos) > 0 || strings.TrimSpace(*name) == "" {
-		return fmt.Errorf("usage: posse role add --name <name> [--desc D] [--agent A] [--model M] [--effort E] [--permission readonly|ask|skip] [--workspace W] [--color 0..5] [--avatar PATH] [--read-only-host HOST]... [--trusted-script PATH]...")
+		return fmt.Errorf("usage: posse role add --name <name> [--desc D] [--agent A] [--model M] [--effort E] [--permission readonly|ask|skip] [--workspace W] [--color 0..5] [--avatar PATH] [--skill S]... [--write-path P]... [--read-only-host HOST]... [--trusted-script PATH]...")
 	}
 	var saved store.Role
 	if err := e.call("role.save", map[string]any{
@@ -129,6 +137,8 @@ func cmdRoleAdd(e *env, args []string) error {
 		"defaultWorkspaceId": *ws,
 		"color":              *color,
 		"avatarPath":         *avatar,
+		"skills":             []string(skillsList),
+		"writePaths":         []string(writePaths),
 		"readOnlyHosts":      []string(readOnlyHosts),
 		"trustedScripts":     []string(trustedScripts),
 	}, &saved); err != nil {
@@ -151,11 +161,15 @@ func cmdRoleEdit(e *env, args []string) error {
 	color := fs.Int("color", 0, "palette color index (0..5)")
 	avatar := fs.String("avatar", "", "custom avatar image path")
 	clearAvatar := fs.Bool("clear-avatar", false, "remove custom avatar")
-	var readOnlyHosts, trustedScripts multiFlag
+	var readOnlyHosts, trustedScripts, skillsList, writePaths multiFlag
 	fs.Var(&readOnlyHosts, "read-only-host", "replace read-only host allowlist (repeatable)")
 	fs.Var(&trustedScripts, "trusted-script", "replace trusted scripts allowlist (repeatable)")
+	fs.Var(&skillsList, "skill", "replace mounted skills (repeatable)")
+	fs.Var(&writePaths, "write-path", "replace allowed write paths (repeatable)")
 	clearHosts := fs.Bool("clear-read-only-hosts", false, "clear read-only host allowlist")
 	clearScripts := fs.Bool("clear-trusted-scripts", false, "clear trusted scripts allowlist")
+	clearSkills := fs.Bool("clear-skills", false, "clear mounted skills")
+	clearWritePaths := fs.Bool("clear-write-paths", false, "clear allowed write paths")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -216,6 +230,16 @@ func cmdRoleEdit(e *env, args []string) error {
 	} else if set["trusted-script"] {
 		cur.TrustedScripts = []string(trustedScripts)
 	}
+	if *clearSkills {
+		cur.Skills = nil
+	} else if set["skill"] {
+		cur.Skills = []string(skillsList)
+	}
+	if *clearWritePaths {
+		cur.WritePaths = nil
+	} else if set["write-path"] {
+		cur.WritePaths = []string(writePaths)
+	}
 	params := map[string]any{
 		"id":                 cur.ID,
 		"name":               cur.Name,
@@ -227,6 +251,8 @@ func cmdRoleEdit(e *env, args []string) error {
 		"color":              cur.Color,
 		"avatar":             cur.Avatar,
 		"defaultWorkspaceId": cur.DefaultWorkspaceID,
+		"skills":             cur.Skills,
+		"writePaths":         cur.WritePaths,
 		"readOnlyHosts":      cur.ReadOnlyHosts,
 		"trustedScripts":     cur.TrustedScripts,
 	}

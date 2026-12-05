@@ -103,16 +103,18 @@ func TestRoleCLICommands(t *testing.T) {
 		return out.String(), errOut.String(), 0
 	}
 
-	// 1. 新增角色（含只读主机与受信脚本）
+	// 1. 新增角色（含技能、可写路径、只读主机与受信脚本）
 	out, errOut, code := run(true, "role", "add",
 		"--name", "Ops",
 		"--desc", "Read-only ops",
 		"--agent", "antigravity",
 		"--model", "gemini-4-neon",
 		"--effort", "high",
-		"--permission", "readonly",
+		"--permission", "ask",
 		"--color", "5",
 		"--avatar", "/tmp/ops.png",
+		"--skill", "code-review",
+		"--write-path", "internal/app/**",
 		"--read-only-host", "sentry.example.com",
 		"--trusted-script", "/usr/local/bin/diag.sh",
 	)
@@ -145,7 +147,7 @@ func TestRoleCLICommands(t *testing.T) {
 		t.Fatalf("unexpected edit response: %s (%v)", out, err)
 	}
 	got := editResp.Result
-	if got.Description != "Updated desc" || got.Agent != "codex" || got.Model != "" || got.Effort != "" || got.Color != 2 || len(got.ReadOnlyHosts) != 0 || !slices.Equal(got.TrustedScripts, []string{"/usr/local/bin/diag.sh"}) {
+	if got.Description != "Updated desc" || got.Agent != "codex" || got.Model != "" || got.Effort != "" || got.Color != 2 || len(got.ReadOnlyHosts) != 0 || !slices.Equal(got.TrustedScripts, []string{"/usr/local/bin/diag.sh"}) || !slices.Equal(got.Skills, []string{"code-review"}) || !slices.Equal(got.WritePaths, []string{"internal/app/**"}) {
 		t.Fatalf("unexpected edited role: %+v", got)
 	}
 
@@ -165,7 +167,7 @@ func TestRoleCLICommands(t *testing.T) {
 	if out, errOut, code := run(false, "role", "init-presets"); code != 0 {
 		t.Fatalf("init-presets failed (%d): out=%s err=%s", code, out, errOut)
 	}
-	if out, errOut, code := run(false, "role", "show", "Ops"); code != 0 || !strings.Contains(out, "color:       2") || !strings.Contains(out, "avatar:      sha_ops.png") {
+	if out, errOut, code := run(false, "role", "show", "Ops"); code != 0 || !strings.Contains(out, "color:       2") || !strings.Contains(out, "avatar:      sha_ops.png") || !strings.Contains(out, "skills:      code-review") || !strings.Contains(out, "writePaths:  internal/app/**") {
 		t.Fatalf("role show failed (%d): out=%s err=%s", code, out, errOut)
 	}
 	// 清除头像

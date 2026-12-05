@@ -140,17 +140,20 @@ func (d *Daemon) normalizeRoleParams(p roleSaveParams) (store.Role, error) {
 		return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "role has too many skills")
 	}
 	for _, sk := range skillsList {
-		if len(sk) > maxRoleSkillBytes || strings.ContainsAny(sk, "\r\n") {
+		if !validRoleSkill(sk) {
 			return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "invalid role skill %q", sk)
 		}
 	}
-	writePaths := cleanStringSlice(p.WritePaths)
-	if len(writePaths) > maxRoleWritePaths {
-		return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "role has too many write paths")
-	}
-	for _, wp := range writePaths {
-		if len(wp) > maxRoleWritePathLen || strings.ContainsAny(wp, "\r\n") {
-			return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "invalid role write path %q", wp)
+	var writePaths []string
+	if perm != store.RolePermReadOnly {
+		writePaths = cleanStringSlice(p.WritePaths)
+		if len(writePaths) > maxRoleWritePaths {
+			return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "role has too many write paths")
+		}
+		for _, wp := range writePaths {
+			if !validRoleWritePath(wp) {
+				return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "invalid role write path %q", wp)
+			}
 		}
 	}
 

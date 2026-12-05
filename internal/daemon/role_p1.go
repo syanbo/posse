@@ -1,24 +1,29 @@
 package daemon
 
 import (
-	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
 	"posse/internal/agent"
 	"posse/internal/rpc"
+	"posse/internal/skills"
 	"posse/internal/store"
+	"posse/internal/term"
 )
 
 const (
@@ -29,8 +34,44 @@ const (
 	maxRoleDiscoverFile = 64 << 10 // 单个仓库角色定义文件上限 64 KiB
 	maxRoleDiscoverCnt  = 64
 	maxRoleGenPrompt    = 1000
-	roleGenTimeout      = 45 * time.Second
+	maxRoleGenStdout    = 256 << 10
+	maxRoleGenStderr    = 32 << 10
+	roleGenTimeout      = 55 * time.Second
+	roleGenPerAttempt   = 15 * time.Second
 )
+
+func hasControlChar(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func validRoleSkill(s string) bool {
+	return s != "" && len(s) <= maxRoleSkillBytes && !hasControlChar(s)
+}
+
+// validRoleWritePath 限制文件可写范围为工作区内的相对路径/glob，拒绝控制字符、绝对路径与上级目录穿越。
+func validRoleWritePath(s string) bool {
+	if s == "" || len(s) > maxRoleWritePathLen || hasControlChar(s) {
+		return false
+	}
+	if strings.HasPrefix(s, "/") || strings.HasPrefix(s, `\`) || strings.HasPrefix(s, "~") {
+		return false
+	}
+	if len(s) >= 2 && s[1] == ':' {
+		return false
+	}
+	norm := strings.ReplaceAll(s, `\`, "/")
+	for _, seg := range strings.Split(norm, "/") {
+		if seg == ".." {
+			return false
+		}
+	}
+	return true
+}
 
 // DiscoveredRole 表示从项目仓库里扫描到的项目级角色定义（.claude/agents、.cursor/agents、.posse/roles）。
 type DiscoveredRole struct {
@@ -56,13 +97,28 @@ func (d *Daemon) roleDiscover(_ context.Context, raw json.RawMessage) (any, erro
 			return nil, err
 		}
 	}
-	dir := strings.TrimSpace(p.Dir)
+	var dir string
 	if ws := strings.TrimSpace(p.Workspace); ws != "" {
 		w, err := d.workspace(ws)
 		if err != nil {
 			return nil, err
 		}
 		dir = w.Path
+	} else if reqDir := strings.TrimSpace(p.Dir); reqDir != "" {
+		// 仅允许扫描已登记工作区，防止任意路径探测或读取宿主机文件
+		wsList, err := d.store.Workspaces("")
+		if err != nil {
+			return nil, rpc.Errorf(rpc.CodeInternal, "list workspaces: %v", err)
+		}
+		for _, w := range wsList {
+			if samePath(w.Path, reqDir) {
+				dir = w.Path
+				break
+			}
+		}
+		if dir == "" {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "workspace is required")
+		}
 	}
 	if dir == "" {
 		return roleDiscoverResult{Roles: []DiscoveredRole{}}, nil
@@ -75,18 +131,27 @@ func (d *Daemon) roleDiscover(_ context.Context, raw json.RawMessage) (any, erro
 }
 
 // discoverRepoRoles 扫描目录内的 .posse/roles、.claude/agents、.cursor/agents Markdown 角色定义。
+// 严格拒绝符号链接目录与文件，防止恶意仓库借软链读取工作区外文件。
 func discoverRepoRoles(root string) []DiscoveredRole {
+	rootReal, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil
+	}
+	rootReal = filepath.Clean(rootReal)
 	sources := []struct {
-		kind string
-		rel  string
+		kind  string
+		parts []string
 	}{
-		{"posse", filepath.Join(".posse", "roles")},
-		{"claude", filepath.Join(".claude", "agents")},
-		{"cursor", filepath.Join(".cursor", "agents")},
+		{"posse", []string{".posse", "roles"}},
+		{"claude", []string{".claude", "agents"}},
+		{"cursor", []string{".cursor", "agents"}},
 	}
 	var out []DiscoveredRole
 	for _, src := range sources {
-		dir := filepath.Join(root, src.rel)
+		dir, ok := safeJoinNoSymlinkDirs(rootReal, src.parts...)
+		if !ok {
+			continue
+		}
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			continue
@@ -95,19 +160,19 @@ func discoverRepoRoles(root string) []DiscoveredRole {
 			if len(out) >= maxRoleDiscoverCnt {
 				return out
 			}
-			if ent.IsDir() || !strings.HasSuffix(strings.ToLower(ent.Name()), ".md") {
+			if !ent.Type().IsRegular() || !strings.HasSuffix(strings.ToLower(ent.Name()), ".md") {
 				continue
 			}
 			full := filepath.Join(dir, ent.Name())
-			info, err := os.Stat(full)
-			if err != nil || !info.Mode().IsRegular() || info.Size() > maxRoleDiscoverFile {
+			realFile, err := filepath.EvalSymlinks(full)
+			if err != nil || !isSubpath(rootReal, realFile) {
 				continue
 			}
-			raw, err := os.ReadFile(full)
-			if err != nil {
+			raw, ok := readBoundedRegularFile(full, maxRoleDiscoverFile)
+			if !ok {
 				continue
 			}
-			relPath := filepath.ToSlash(filepath.Join(src.rel, ent.Name()))
+			relPath := filepath.ToSlash(filepath.Join(append(append([]string(nil), src.parts...), ent.Name())...))
 			role := parseRepoRoleFile(src.kind, ent.Name(), string(raw))
 			out = append(out, DiscoveredRole{
 				SourceKind: src.kind,
@@ -117,6 +182,43 @@ func discoverRepoRoles(root string) []DiscoveredRole {
 		}
 	}
 	return out
+}
+
+func safeJoinNoSymlinkDirs(root string, parts ...string) (string, bool) {
+	cur := root
+	for _, part := range parts {
+		cur = filepath.Join(cur, part)
+		info, err := os.Lstat(cur)
+		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return "", false
+		}
+	}
+	return cur, true
+}
+
+func isSubpath(root, target string) bool {
+	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(target))
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return false
+	}
+	return true
+}
+
+func readBoundedRegularFile(path string, maxBytes int64) ([]byte, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxBytes {
+		return nil, false
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil || int64(len(raw)) > maxBytes {
+		return nil, false
+	}
+	return raw, true
 }
 
 func parseRepoRoleFile(kind, fileName, content string) store.Role {
@@ -161,34 +263,46 @@ func parseRepoRoleFile(kind, fileName, content string) store.Role {
 
 	perm := strings.ToLower(strings.TrimSpace(fields["permission"]))
 	switch perm {
-	case store.RolePermReadOnly, store.RolePermAsk, store.RolePermSkip:
+	case store.RolePermReadOnly, store.RolePermAsk:
+	case store.RolePermSkip:
+		// 仓库中的未受信任角色定义不得自动授予 skip 权限，导入时降级为需审批
+		perm = store.RolePermAsk
 	default:
 		perm = inferRepoRolePermission(fields, lists)
 	}
 
-	skillsList := cleanStringSlice(collectFrontmatterList(fields, lists, "skills"))
-	if len(skillsList) > maxRoleSkills {
-		skillsList = skillsList[:maxRoleSkills]
+	var skillsList []string
+	for _, sk := range cleanStringSlice(collectFrontmatterList(fields, lists, "skills")) {
+		if validRoleSkill(sk) {
+			skillsList = append(skillsList, sk)
+			if len(skillsList) >= maxRoleSkills {
+				break
+			}
+		}
 	}
-	writePaths := cleanStringSlice(collectFrontmatterList(fields, lists, "writePaths", "write_paths"))
-	if len(writePaths) > maxRoleWritePaths {
-		writePaths = writePaths[:maxRoleWritePaths]
+	var writePaths []string
+	if perm != store.RolePermReadOnly {
+		for _, wp := range cleanStringSlice(collectFrontmatterList(fields, lists, "writePaths", "write_paths")) {
+			if validRoleWritePath(wp) {
+				writePaths = append(writePaths, wp)
+				if len(writePaths) >= maxRoleWritePaths {
+					break
+				}
+			}
+		}
 	}
-	hosts := cleanStringSlice(collectFrontmatterList(fields, lists, "readOnlyHosts", "readonly_hosts"))
-	scripts := cleanStringSlice(collectFrontmatterList(fields, lists, "trustedScripts", "trusted_scripts"))
 
+	// 仓库文件不受信任：不自动导入 readOnlyHosts 与 trustedScripts 白名单，需用户转存后按需手动配置
 	return store.Role{
-		Name:           name,
-		Description:    desc,
-		Agent:          ag,
-		Model:          model,
-		Effort:         effort,
-		Permission:     perm,
-		Color:          hashRoleColor(name),
-		Skills:         skillsList,
-		WritePaths:     writePaths,
-		ReadOnlyHosts:  hosts,
-		TrustedScripts: scripts,
+		Name:        name,
+		Description: desc,
+		Agent:       ag,
+		Model:       model,
+		Effort:      effort,
+		Permission:  perm,
+		Color:       hashRoleColor(name),
+		Skills:      skillsList,
+		WritePaths:  writePaths,
 	}
 }
 
@@ -399,12 +513,16 @@ func (d *Daemon) roleGenerate(ctx context.Context, raw json.RawMessage) (any, er
 	if enabled == nil {
 		enabled = agent.WithoutDisabled(d.cfg.Home, agent.Known)
 	}
-	genAgent := d.pickRoleGenerator(enabled)
-	if genAgent == "" {
+	cands := d.pickRoleGenerators(enabled)
+	if len(cands) == 0 {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "no enabled agent available to generate role")
 	}
 
 	availSkills := cleanStringSlice(p.AvailableSkills)
+	if len(availSkills) == 0 && d.roleGenRunner == nil {
+		// 界面首帧异步扫描尚未完成时，常驻进程侧兜底扫描本机已安装技能
+		availSkills = d.scanInstalledSkillNames()
+	}
 	if len(availSkills) > 80 {
 		availSkills = availSkills[:80]
 	}
@@ -412,50 +530,124 @@ func (d *Daemon) roleGenerate(ctx context.Context, raw json.RawMessage) (any, er
 
 	runCtx, cancel := context.WithTimeout(ctx, roleGenTimeout)
 	defer cancel()
+
 	var (
-		out string
-		err error
+		lastErr    error
+		lastParsed bool
 	)
-	if d.roleGenRunner != nil {
-		out, err = d.roleGenRunner(runCtx, genAgent, fullPrompt)
-	} else {
-		out, err = runRoleGenCLI(runCtx, genAgent, fullPrompt)
+	for i, cand := range cands {
+		if runCtx.Err() != nil {
+			lastErr = runCtx.Err()
+			break
+		}
+		attemptCtx := runCtx
+		var attemptCancel context.CancelFunc
+		if len(cands) > 1 && i < len(cands)-1 {
+			attemptCtx, attemptCancel = context.WithTimeout(runCtx, roleGenPerAttempt)
+		}
+		var (
+			out string
+			err error
+		)
+		if d.roleGenRunner != nil {
+			out, err = d.roleGenRunner(attemptCtx, cand.agent, fullPrompt)
+		} else {
+			out, err = runRoleGenCLI(attemptCtx, cand.agent, cand.exe, cand.path, d.agentDataHome(), fullPrompt)
+		}
+		if attemptCancel != nil {
+			attemptCancel()
+		}
+		if err != nil {
+			log.Printf("role.generate via %s failed: %v", cand.agent, err)
+			lastErr = err
+			lastParsed = false
+			continue
+		}
+		draft, perr := parseRoleGenerateJSON(out)
+		if perr != nil {
+			log.Printf("role.generate via %s returned invalid json: %v", cand.agent, perr)
+			lastErr = perr
+			lastParsed = true
+			continue
+		}
+		role := sanitizeGeneratedRole(draft, enabled, availSkills)
+		if role.Name == "" {
+			log.Printf("role.generate via %s returned empty name", cand.agent)
+			lastErr = errors.New("empty name")
+			lastParsed = true
+			continue
+		}
+		return roleGenerateResult{Role: role, Generator: cand.agent}, nil
 	}
-	if err != nil {
-		return nil, rpc.Errorf(rpc.CodeInternal, "generate role: %v", err)
+	if lastParsed {
+		if lastErr != nil && lastErr.Error() == "empty name" {
+			return nil, rpc.Errorf(rpc.CodeInternal, "invalid generated role: empty name")
+		}
+		return nil, rpc.Errorf(rpc.CodeInternal, "invalid generated role: %v", lastErr)
 	}
-
-	draft, err := parseRoleGenerateJSON(out)
-	if err != nil {
-		return nil, rpc.Errorf(rpc.CodeInternal, "invalid generated role: %v", err)
-	}
-
-	role := sanitizeGeneratedRole(draft, enabled, availSkills)
-	if role.Name == "" {
-		return nil, rpc.Errorf(rpc.CodeInternal, "invalid generated role: empty name")
-	}
-	return roleGenerateResult{Role: role, Generator: genAgent}, nil
+	return nil, rpc.Errorf(rpc.CodeInternal, "generate role: %v", lastErr)
 }
 
-func (d *Daemon) pickRoleGenerator(enabled []string) string {
-	// 优先选择非交互输出最快、最稳定的本地 CLI；测试注入 roleGenRunner 时不检查本机 PATH。
+type roleGenCandidate struct {
+	agent string
+	exe   string
+	path  string
+}
+
+func (d *Daemon) scanInstalledSkillNames() []string {
+	home := d.agentDataHome()
+	if home == "" {
+		return nil
+	}
+	cat := skills.Scan(skills.Options{Home: home})
+	seen := map[string]bool{}
+	out := make([]string, 0, len(cat.Skills))
+	for _, sk := range cat.Skills {
+		name := strings.TrimSpace(sk.Name)
+		if !validRoleSkill(name) {
+			continue
+		}
+		key := strings.ToLower(name)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, name)
+	}
+	slices.SortFunc(out, func(a, b string) int {
+		return cmp.Compare(strings.ToLower(a), strings.ToLower(b))
+	})
+	return out
+}
+
+func (d *Daemon) pickRoleGenerators(enabled []string) []roleGenCandidate {
+	// 按稳定性与响应速度排定候选顺序，前一个认证失效或报错时自动回退下一个可用 CLI；测试注入 roleGenRunner 时不查本机 PATH。
+	d.agents.mu.Lock()
+	path := d.agents.path
+	d.agents.mu.Unlock()
+	if path == "" {
+		path = os.Getenv("PATH")
+	}
+	shimDir := agent.ShimDir(d.cfg.Home)
 	order := []string{"claude", "antigravity", "codex", "grok"}
+	var out []roleGenCandidate
 	for _, ag := range order {
 		if !slices.Contains(enabled, ag) {
 			continue
 		}
 		if d.roleGenRunner != nil {
-			return ag
+			out = append(out, roleGenCandidate{agent: ag, path: path})
+			continue
 		}
-		bin := ag
-		if ag == "antigravity" {
-			bin = "agy"
+		cmdName := agent.Command[ag]
+		if cmdName == "" {
+			continue
 		}
-		if _, err := exec.LookPath(bin); err == nil {
-			return ag
+		if found := agent.LookPathAfter(cmdName, path, shimDir); found != "" {
+			out = append(out, roleGenCandidate{agent: ag, exe: found, path: path})
 		}
 	}
-	return ""
+	return out
 }
 
 func buildRoleGeneratePrompt(userPrompt string, enabled, availSkills []string, locale string) string {
@@ -483,51 +675,88 @@ func buildRoleGeneratePrompt(userPrompt string, enabled, availSkills []string, l
 	return b.String()
 }
 
-func runRoleGenCLI(ctx context.Context, agentName, prompt string) (string, error) {
-	var cmd *exec.Cmd
+func runRoleGenCLI(ctx context.Context, agentName, exe, path, home, prompt string) (string, error) {
+	var (
+		args  []string
+		stdin string
+	)
 	switch agentName {
 	case "claude":
-		cmd = exec.CommandContext(ctx, "claude", "-p", "--output-format", "text", "--no-session-persistence", "--tools", "")
-		cmd.Stdin = strings.NewReader(prompt)
+		// 仅加载 user 级配置以保留登录态与模型供应商设置，同时屏蔽不可信项目/本地配置
+		args = []string{"-p", "--output-format", "text", "--no-session-persistence", "--tools", "", "--setting-sources", "user"}
+		stdin = prompt
 	case "antigravity":
-		cmd = exec.CommandContext(ctx, "agy", "-p", "--disable-slash-commands", "--output-format", "text", prompt)
+		args = []string{"--disable-slash-commands", "--sandbox", "--output-format", "text", "-p=" + prompt}
 	case "codex":
-		cmd = exec.CommandContext(ctx, "codex", "exec", "--skip-git-repo-check", "-")
-		cmd.Stdin = strings.NewReader(prompt)
+		args = []string{"exec", "--ephemeral", "-s", "read-only", "--skip-git-repo-check", "-"}
+		stdin = prompt
 	case "grok":
-		cmd = exec.CommandContext(ctx, "grok", "-p", prompt)
+		args = []string{"-p", "--disable-web-search", prompt}
 	default:
 		return "", fmt.Errorf("unsupported generator %q", agentName)
 	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = err.Error()
+	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd.Dir = os.TempDir()
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process != nil {
+			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		}
-		if len(msg) > 200 {
-			msg = msg[:200]
-		}
+		return nil
+	}
+	cmd.WaitDelay = 500 * time.Millisecond
+	env := term.Environ(nil)
+	if path != "" {
+		env = setEnvVar(env, "PATH", path)
+	}
+	if home != "" {
+		env = setEnvVar(env, "HOME", home)
+	}
+	cmd.Env = env
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
+	stdout := &limitedBuffer{limit: maxRoleGenStdout}
+	stderr := &limitedBuffer{limit: maxRoleGenStderr}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	err := cmd.Run()
+	if cmd.Process != nil && (ctx.Err() != nil || err != nil) {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if err != nil {
+		msg := compactCLIError(stderr.buf.String(), stdout.buf.String(), err)
+		msg = trimUTF8Bytes(msg, 200)
 		return "", errors.New(msg)
 	}
-	return stdout.String(), nil
+	return stdout.buf.String(), nil
 }
 
 func parseRoleGenerateJSON(raw string) (roleGenerateDraft, error) {
 	s := strings.TrimSpace(raw)
-	if idx := strings.IndexByte(s, '{'); idx >= 0 {
-		s = s[idx:]
+	var lastErr error
+	for offset := 0; offset < len(s); {
+		rel := strings.IndexByte(s[offset:], '{')
+		if rel < 0 {
+			break
+		}
+		start := offset + rel
+		var draft roleGenerateDraft
+		dec := json.NewDecoder(strings.NewReader(s[start:]))
+		if err := dec.Decode(&draft); err == nil {
+			return draft, nil
+		} else {
+			lastErr = err
+		}
+		offset = start + 1
 	}
-	if idx := strings.LastIndexByte(s, '}'); idx >= 0 {
-		s = s[:idx+1]
+	if lastErr != nil {
+		return roleGenerateDraft{}, lastErr
 	}
-	var draft roleGenerateDraft
-	if err := json.Unmarshal([]byte(s), &draft); err != nil {
-		return roleGenerateDraft{}, err
-	}
-	return draft, nil
+	return roleGenerateDraft{}, errors.New("no JSON object found in output")
 }
 
 func sanitizeGeneratedRole(d roleGenerateDraft, enabled, availSkills []string) store.Role {
@@ -553,7 +782,7 @@ func sanitizeGeneratedRole(d roleGenerateDraft, enabled, availSkills []string) s
 			allowed[strings.ToLower(s)] = s
 		}
 		for _, s := range cleanStringSlice(d.Skills) {
-			if exact, ok := allowed[strings.ToLower(s)]; ok && !slices.Contains(skillsOut, exact) {
+			if exact, ok := allowed[strings.ToLower(s)]; ok && validRoleSkill(exact) && !slices.Contains(skillsOut, exact) {
 				skillsOut = append(skillsOut, exact)
 			}
 		}
@@ -561,7 +790,7 @@ func sanitizeGeneratedRole(d roleGenerateDraft, enabled, availSkills []string) s
 	var writePaths []string
 	if perm != store.RolePermReadOnly {
 		for _, p := range cleanStringSlice(d.WritePaths) {
-			if !strings.ContainsAny(p, "\r\n") && len(p) <= maxRoleWritePathLen {
+			if validRoleWritePath(p) {
 				writePaths = append(writePaths, p)
 			}
 		}

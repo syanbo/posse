@@ -36749,13 +36749,13 @@ func (msgs Messages) RolesSkillsBadge(count int) string {
 	return Catalog.Format(msgs.locale, "rolesSkillsBadge", map[string]any{"count": count})
 }
 
-// RolesPathsScopedBadge says "Scoped paths"
+// RolesPathsScopedBadge says "Path scope"
 // in the language the app shows.
 //
 // Badge on a role card indicating file write paths are restricted.
 func RolesPathsScopedBadge() string { return In(i18n.Locale()).RolesPathsScopedBadge() }
 
-// RolesPathsScopedBadge says "Scoped paths"
+// RolesPathsScopedBadge says "Path scope"
 // in the language of msgs.
 //
 // Badge on a role card indicating file write paths are restricted.
@@ -36955,13 +36955,13 @@ func (msgs Messages) RolesWritePathsReadOnlyHint() string {
 	return Catalog.Format(msgs.locale, "rolesWritePathsReadOnlyHint", nil)
 }
 
-// RolesWritePathsEmptyHint says "Leave empty to allow editing any file in the workspace."
+// RolesWritePathsEmptyHint says "Prompt guidance only — leave empty to allow editing any file. Use Read-only permission for hard enforcement."
 // in the language the app shows.
 //
 // Hint shown when no write path restrictions are configured.
 func RolesWritePathsEmptyHint() string { return In(i18n.Locale()).RolesWritePathsEmptyHint() }
 
-// RolesWritePathsEmptyHint says "Leave empty to allow editing any file in the workspace."
+// RolesWritePathsEmptyHint says "Prompt guidance only — leave empty to allow editing any file. Use Read-only permission for hard enforcement."
 // in the language of msgs.
 //
 // Hint shown when no write path restrictions are configured.

@@ -864,6 +864,33 @@ func TestRolesP1CapabilitiesRepoDiscoverAndAIGenerate(t *testing.T) {
 	if !slices.Contains(a.roles.form.writePaths, "internal/app/**") {
 		t.Fatalf("write path not added: %v", a.roles.form.writePaths)
 	}
+
+	// 4. 保存前自动刷入未点「添加」的输入框草稿，且切到只读时清空 writePaths
+	mu.Lock()
+	savedParams = nil
+	mu.Unlock()
+	a.roles.form.newWritePath = "locales/**"
+	a.roles.form.newHost = "docs.example.com"
+	a.roles.form.newScript = "/usr/local/bin/lint.sh"
+	a.saveRoleForm()
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		a.runPending()
+		mu.Lock()
+		done := savedParams != nil && !a.roles.form.busy
+		mu.Unlock()
+		if done {
+			break
+		}
+	}
+	mu.Lock()
+	flushed := savedParams
+	mu.Unlock()
+	rawWP, _ := json.Marshal(flushed["writePaths"])
+	var gotWP []string
+	_ = json.Unmarshal(rawWP, &gotWP)
+	if !slices.Contains(gotWP, "locales/**") {
+		t.Fatalf("unadded newWritePath draft was not flushed on save: %v", gotWP)
+	}
 }
 
 func TestPreviewRoles(t *testing.T) {

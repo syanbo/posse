@@ -59,7 +59,6 @@ type roleFormState struct {
 	aiPrompt       string
 	aiBusy         bool
 	aiNotice       string
-	aiSeq          uint64
 	err            string
 }
 
@@ -129,6 +128,7 @@ type rolesView struct {
 	skillsLoaded  bool
 	skillsLoading bool
 	skillsSeq     uint64
+	aiSeq         uint64
 }
 
 func (a *app) rolesOwner() *app {
@@ -215,9 +215,11 @@ func (a *app) rolesSidebarItem(c *ui.Context) ui.Element {
 // openRolesModal 打开统一角色弹框（管理 / 单选 / 多选共用），不切换底层工作区/终端视图。
 func (a *app) openRolesModal(host roleModalHost, mode roleModalMode, title string, allowNone bool, noneLabel string, selected []string, maxSelect int, onConfirm func(ids []string)) {
 	owner := a.rolesOwner()
-	if owner.roles.form.busy || owner.roles.form.aiBusy || owner.roles.form.avatarPicking {
+	if owner.roles.busy || owner.roles.form.busy || owner.roles.form.aiBusy || owner.roles.form.avatarPicking {
 		return
 	}
+	prevSettings := owner.roles.modal.open && owner.roles.modal.host == roleModalHostSettings
+	owner.roles.aiSeq++
 	owner.roles.modal = roleModalState{
 		open:        true,
 		host:        host,
@@ -236,10 +238,10 @@ func (a *app) openRolesModal(host roleModalHost, mode roleModalMode, title strin
 	}
 	if mode == roleModalManage && host == roleModalHostMain {
 		if targetWS := owner.roleLaunchTargetWorkspace(&owner.roles.modal, store.Role{}); targetWS != nil {
-			owner.loadRepoRoles(targetWS.ID)
+			owner.loadRepoRoles(targetWS.ID, true)
 		}
 	}
-	if host == roleModalHostSettings {
+	if prevSettings || host == roleModalHostSettings {
 		owner.invalidateSettingsWindow()
 	}
 }
@@ -271,10 +273,11 @@ func (a *app) openRolesMultiModal(title string, selected []string, maxSelect int
 
 func (a *app) closeRolesModal() {
 	owner := a.rolesOwner()
-	if owner.roles.form.busy || owner.roles.form.aiBusy || owner.roles.form.avatarPicking {
+	if owner.roles.busy || owner.roles.form.busy || owner.roles.form.aiBusy || owner.roles.form.avatarPicking {
 		return
 	}
 	wasSettings := owner.roles.modal.host == roleModalHostSettings
+	owner.roles.aiSeq++
 	owner.roles.modal.open = false
 	owner.roles.modal.editing = false
 	if wasSettings {
@@ -306,9 +309,10 @@ func rolePermFromIndex(idx int) string {
 
 func (a *app) openRoleEditor(r *store.Role) {
 	owner := a.rolesOwner()
-	if owner.roles.form.busy {
+	if owner.roles.busy || owner.roles.form.busy || owner.roles.form.aiBusy || owner.roles.form.avatarPicking {
 		return
 	}
+	owner.roles.aiSeq++
 	if !owner.roles.modal.open {
 		owner.roles.modal = roleModalState{
 			open: true,
@@ -414,6 +418,18 @@ func (a *app) saveRoleForm() {
 		lm := owner.resolvedPrefModel(f.agent, agentLaunchPref{Model: f.model, Effort: f.effort})
 		modelName, effortName = lm.Name, lm.Effort
 	}
+
+	if f.permIdx == 0 {
+		f.writePaths = nil
+		f.newWritePath = ""
+	} else {
+		f.writePaths = appendUniqueTrimmed(f.writePaths, f.newWritePath)
+		f.newWritePath = ""
+	}
+	f.readOnlyHosts = appendUniqueTrimmed(f.readOnlyHosts, f.newHost)
+	f.newHost = ""
+	f.trustedScripts = appendUniqueTrimmed(f.trustedScripts, f.newScript)
+	f.newScript = ""
 
 	params := map[string]any{
 		"id":                 f.id,
@@ -1170,7 +1186,7 @@ func (a *app) roleModalListView(c *ui.Context, m locales.Messages, rm *roleModal
 		if hasRoles {
 			ui.Text(c, m.RolesCount(len(owner.roles.list))).FontSize(fsSmall).TextColor(t.TextMuted).FontFeatures("tnum").Shrink(0)
 		}
-		if rm.mode == roleModalManage && rm.host == roleModalHostMain && hasRoles && !owner.remoteHost() && owner.request().canWrite() {
+		if rm.mode == roleModalManage && rm.host == roleModalHostMain && hasRoles && !a.remoteHost() && owner.request().canWrite() {
 			if targetWS := owner.roleLaunchTargetWorkspace(rm, store.Role{}); targetWS != nil {
 				wsLabel := owner.workspaceLabel(m, *targetWS)
 				pill := ui.Row(c.Key("rm-target-ws")).Height(compactBox()).Padding(0, 8).Gap(4).Radius(rSmall).AlignItems(ui.Center).
@@ -1195,7 +1211,7 @@ func (a *app) roleModalListView(c *ui.Context, m locales.Messages, rm *roleModal
 								lbl := owner.workspaceLabel(m, w)
 								if menu.Item(lbl).Icon(owner.wsIcon(&w)).Checked(w.ID == targetWS.ID).Chosen() {
 									rm.launchWSID = w.ID
-									owner.loadRepoRoles(w.ID)
+									owner.loadRepoRoles(w.ID, true)
 								}
 							}
 						}
@@ -1476,7 +1492,7 @@ func (a *app) roleModalCard(c *ui.Context, m locales.Messages, rm *roleModalStat
 				ui.Text(c, m.CommonDefault()).FontSize(fsSmall).TextColor(p.faint).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 			}
 			disabled := owner.roles.busy || owner.roles.form.busy
-			if rm.mode == roleModalManage && rm.host == roleModalHostMain && !owner.remoteHost() && owner.request().canWrite() {
+			if rm.mode == roleModalManage && rm.host == roleModalHostMain && !a.remoteHost() && owner.request().canWrite() {
 				if targetWS := owner.roleLaunchTargetWorkspace(rm, r); targetWS != nil {
 					wsLabel := owner.workspaceLabel(m, *targetWS)
 					if iconButtonSized(c.Key("rm-run-"+r.ID), iconPlay, m.RolesStartInWorkspace(wsLabel), compactBox(), smallIcon()).Disabled(disabled).Clicked() {
@@ -1502,7 +1518,7 @@ func (a *app) roleModalCard(c *ui.Context, m locales.Messages, rm *roleModalStat
 				if rm.host == roleModalHostSettings {
 					owner.settingsConfirm(m.RolesDeleteConfirm(roleName), m.RolesDeleteConfirmBody(), m.CommonDelete(), doDelete)
 				} else {
-					owner.confirm(m.RolesDeleteConfirm(roleName), m.RolesDeleteConfirmBody(), m.CommonDelete(), doDelete)
+					a.confirm(m.RolesDeleteConfirm(roleName), m.RolesDeleteConfirmBody(), m.CommonDelete(), doDelete)
 				}
 			}
 		})
@@ -1553,7 +1569,10 @@ func (a *app) roleModalEditView(c *ui.Context, m locales.Messages, rm *roleModal
 			title = m.RolesEditTitle()
 		}
 		titleText(c, title, fsTitle)
-		capBadge := len(f.skills) + len(f.writePaths) + len(f.readOnlyHosts) + len(f.trustedScripts)
+		capBadge := len(f.skills) + len(f.readOnlyHosts) + len(f.trustedScripts)
+		if f.permIdx != 0 {
+			capBadge += len(f.writePaths)
+		}
 		segmentedBadges(c.Key("rm-edit-tab"), &f.tab, title, []int{0, capBadge}, m.RolesEditTabBase(), m.RolesEditTabCaps())
 		if isNew && rm.mode != roleModalManage {
 			ui.Box(c).Padding(2, 6).Radius(rSmall).Background(p.tint).Shrink(0).Children(func() {

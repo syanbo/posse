@@ -13077,7 +13077,7 @@
       }
     }
   },
-  "rolesPathsScopedBadge": "Scoped paths",
+  "rolesPathsScopedBadge": "Path scope",
   "@rolesPathsScopedBadge": {
     "description": "Badge on a role card indicating file write paths are restricted."
   },
@@ -13138,7 +13138,7 @@
   "@rolesWritePathsReadOnlyHint": {
     "description": "Hint shown in place of write path controls when role permission is read-only."
   },
-  "rolesWritePathsEmptyHint": "Leave empty to allow editing any file in the workspace.",
+  "rolesWritePathsEmptyHint": "Prompt guidance only — leave empty to allow editing any file. Use Read-only permission for hard enforcement.",
   "@rolesWritePathsEmptyHint": {
     "description": "Hint shown when no write path restrictions are configured."
   },
