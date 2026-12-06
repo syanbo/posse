@@ -340,7 +340,12 @@ func (a *app) recentAgentMenu(c *ui.Context, w *workspace) {
 			if idx < 0 {
 				continue
 			}
-			if menu.Item(historyAgentLabel(m, ag)).Checked(r.agent == idx).Chosen() && r.agent != idx {
+			agName := ag
+			item := menu.Item(historyAgentLabel(m, agName)).Checked(r.agent == idx)
+			if agName != "" {
+				item.Lead(func() { agentIcon(c, agName, smallIcon()) })
+			}
+			if item.Chosen() && r.agent != idx {
 				r.agent = idx
 				r.poll.at, r.poll.busy = time.Time{}, false
 				a.pollRecent(c, w)

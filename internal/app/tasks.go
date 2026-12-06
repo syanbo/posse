@@ -1066,15 +1066,35 @@ func (a *app) dispatchDialog(c *ui.Context) {
 				a.dRoleID = ""
 			}
 			if selectedRole == nil {
-				ui.Row(c).Gap(16).Wrap().Children(func() {
+				p := colors(t)
+				ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
 					ui.Text(c, m.TasksAssignTo()).FontSize(fsBody).TextColor(t.TextMuted)
 					if a.dAgents == nil {
 						a.dAgents = map[string]bool{}
 					}
 					for _, name := range a.agentChoices() {
+						name := name
 						on := a.dAgents[name]
-						ui.Checkbox(c.Key("agent-"+name), &on, agentTitle(name))
-						a.dAgents[name] = on
+						chip := ui.Row(c.Key("agent-"+name)).Padding(4, 8).Gap(6).Radius(rControl).
+							AlignItems(ui.Center).Role(ui.RoleCheckBox).Label(agentTitle(name)).Checked(on).Focusable()
+						bg, fg := p.fill, t.TextMuted
+						if on {
+							bg, fg = p.tint, t.Text
+						} else if chip.Hovered() {
+							bg, fg = p.fillHi, t.Text
+						}
+						chip.Background(chip.AnimateColor("bg", bg, hover))
+						chip.Children(func() {
+							roleSelectDot(c, on)
+							agentIcon(c, name, smallIcon())
+							txt := ui.Text(c, agentTitle(name)).FontSize(fsSmall).TextColor(fg).SingleLine()
+							if on {
+								txt.FontWeight(fwMedium)
+							}
+						})
+						if chip.Clicked() {
+							a.dAgents[name] = !on
+						}
 					}
 					if len(a.agentChoices()) == 0 {
 						ui.Text(c, m.TasksNoAgents()).FontSize(fsBody).TextColor(t.TextMuted)

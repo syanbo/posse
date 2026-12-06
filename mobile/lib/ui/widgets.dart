@@ -1287,11 +1287,13 @@ class Segmented extends StatelessWidget {
     required this.labels,
     required this.selected,
     required this.onChanged,
+    this.leading,
   });
 
   final List<String> labels;
   final int selected;
   final ValueChanged<int> onChanged;
+  final List<Widget?>? leading;
 
   @override
   Widget build(BuildContext context) {
@@ -1314,17 +1316,33 @@ class Segmented extends StatelessWidget {
                   duration: const Duration(milliseconds: 150),
                   curve: Curves.easeOut,
                   alignment: Alignment.center,
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
                   decoration: BoxDecoration(
                     color: i == selected ? c.tint : Colors.transparent,
                     borderRadius: BorderRadius.circular(Rd.input - 2),
                   ),
-                  child: Text(
-                    labels[i],
-                    style: TextStyle(
-                      fontSize: Fs.body,
-                      fontWeight: Fw.medium,
-                      color: i == selected ? c.accent : c.muted,
-                    ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (leading != null &&
+                          i < leading!.length &&
+                          leading![i] != null) ...[
+                        leading![i]!,
+                        const SizedBox(width: 4),
+                      ],
+                      Flexible(
+                        child: Text(
+                          labels[i],
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: Fs.body,
+                            fontWeight: Fw.medium,
+                            color: i == selected ? c.accent : c.muted,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),

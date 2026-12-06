@@ -491,6 +491,10 @@ class _MemberPageState extends State<MemberPage> {
                         ignoring: locked,
                         child: Segmented(
                           labels: [for (final a in list) agentTitle(a)],
+                          leading: [
+                            for (final a in list)
+                              AgentTile(agent: a, size: Ic.small),
+                          ],
                           selected: max(0, list.indexOf(agent)),
                           onChanged: (i) => setState(() {
                             _agentPicked = true;
@@ -508,7 +512,14 @@ class _MemberPageState extends State<MemberPage> {
                           for (final a in list)
                             DropdownMenuItem(
                               value: a,
-                              child: Text(agentTitle(a)),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  AgentTile(agent: a, size: Ic.small),
+                                  const SizedBox(width: 8),
+                                  Text(agentTitle(a)),
+                                ],
+                              ),
                             ),
                         ],
                         onChanged: locked

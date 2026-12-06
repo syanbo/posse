@@ -3464,8 +3464,8 @@ func confirmButton(c *ui.Context, b ui.Element) ui.Element {
 func (a *app) newWorkspaceDialog(c *ui.Context) {
 	t, m := c.Theme(), L(c)
 	ui.Modal(c, &a.creating, func() {
-		// 英文的 agent 选择条（"Workspace Only" 加四家 agent）在 380 里放不下
-		ui.Column(c).Width(440).Gap(12).Children(func() {
+		// 英文的 agent 选择条（"Workspace Only" 加四家带图标 agent）在 440 里偏挤，给到 480
+		ui.Column(c).Width(480).Gap(12).Children(func() {
 			titleText(c, m.NewWorkspaceTitle(), fsTitle)
 			kind := ""
 			if p := a.projectByName(a.newProject); p != nil {
@@ -3514,7 +3514,12 @@ func (a *app) newWorkspaceDialog(c *ui.Context) {
 			}
 			labels := agentTitles(choices)
 			labels[0] = m.NewWorkspaceOnly()
-			segmented(c, &a.newAgent, m.NewWorkspaceStartWith(), labels...)
+			leads := make([]func(), len(choices))
+			for i := 1; i < len(choices); i++ {
+				ag := choices[i]
+				leads[i] = func() { agentIcon(c, ag, smallIcon()) }
+			}
+			segmentedIcons(c, &a.newAgent, m.NewWorkspaceStartWith(), 8, leads, labels...)
 			if a.newAgent != 0 {
 				selAg := choices[a.newAgent]
 				if agentCanConfigureModel(selAg) && a.modelsSupported() {

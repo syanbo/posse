@@ -2033,6 +2033,15 @@ func segmentedBadges(c *ui.Context, sel *int, label string, badges []int, option
 
 // segmentedPad 是分段的实现，pad 是每段两侧的留白。
 func segmentedPad(c *ui.Context, sel *int, label string, badges []int, pad float32, options ...string) bool {
+	return segmentedLeads(c, sel, label, badges, pad, nil, options...)
+}
+
+// segmentedIcons 是带前置图标的分段选择（用于定时任务、新建工作区等 agent 选择条）。
+func segmentedIcons(c *ui.Context, sel *int, label string, pad float32, leads []func(), options ...string) bool {
+	return segmentedLeads(c, sel, label, nil, pad, leads, options...)
+}
+
+func segmentedLeads(c *ui.Context, sel *int, label string, badges []int, pad float32, leads []func(), options ...string) bool {
 	t := c.Theme()
 	p := colors(t)
 	changed := false
@@ -2041,6 +2050,13 @@ func segmentedPad(c *ui.Context, sel *int, label string, badges []int, pad float
 			// 被拉宽时（对话框里）各段平分多出来的宽度；Grow 会把起始宽度设成 0，
 			// 字长的一段（"只建工作区"）要按字宽给够，不然被截成省略号
 			tw, _ := c.MeasureText(0, ui.Span{Text: o, Size: fsSmall})
+			var lead func()
+			if i < len(leads) {
+				lead = leads[i]
+			}
+			if lead != nil {
+				tw += smallIcon() + 4
+			}
 			n := 0
 			if i < len(badges) {
 				n = badges[i]
@@ -2062,7 +2078,10 @@ func segmentedPad(c *ui.Context, sel *int, label string, badges []int, pad float
 			}
 			seg.Background(seg.AnimateColor("bg", bg, hover))
 			seg.Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+					if lead != nil {
+						lead()
+					}
 					text := ui.Text(c, o).FontSize(fsSmall).TextColor(fg).Margin(0, 0, 2*cjkLift, 0).Shrink(0).SingleLine()
 					if i == *sel {
 						text.FontWeight(fwMedium)

@@ -1063,7 +1063,12 @@ func (a *app) historyAgentMenu(c *ui.Context) {
 			if idx < 0 {
 				continue
 			}
-			if menu.Item(historyAgentLabel(m, ag)).Checked(h.agent == idx).Chosen() && h.agent != idx {
+			agName := ag
+			item := menu.Item(historyAgentLabel(m, agName)).Checked(h.agent == idx)
+			if agName != "" {
+				item.Lead(func() { agentIcon(c, agName, smallIcon()) })
+			}
+			if item.Chosen() && h.agent != idx {
 				h.agent = idx
 				a.searchHistory(0)
 			}

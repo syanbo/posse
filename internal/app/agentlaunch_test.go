@@ -227,6 +227,7 @@ func TestAgentLaunchMenuDirectAndPanel(t *testing.T) {
 	a := previewApp(t)
 	a.home = t.TempDir()
 	a.c = c
+	a.daemon.Agents = []string{"claude", "codex", "antigravity"}
 	a.modelCatalogs = map[string]agent.ModelList{"claude": sampleClaudeCatalog()}
 	a.state.AgentLaunch = map[string]agentLaunchPref{
 		"claude": {Model: "claude-opus-5-5", ModelLabel: "Opus 5.5", Effort: "high", Fast: boolPtr(true)},
@@ -575,6 +576,7 @@ func TestAgentLaunchNewWorkspaceAndDispatch(t *testing.T) {
 	a := previewApp(t)
 	a.home = t.TempDir()
 	a.c = c
+	a.daemon.Agents = []string{"claude", "codex", "antigravity"}
 	a.modelCatalogs = map[string]agent.ModelList{"claude": sampleClaudeCatalog()}
 	a.state.AgentLaunch = map[string]agentLaunchPref{
 		"claude": {Model: "claude-opus-5-5", ModelLabel: "Opus 5.5", Effort: "medium"},

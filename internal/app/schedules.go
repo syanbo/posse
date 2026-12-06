@@ -877,10 +877,17 @@ func (a *app) scheduleDialog(c *ui.Context) {
 				choices = append(choices, store.ScheduleAgentShell)
 				agIdx := max(0, slices.Index(choices, s.fAgent))
 				agLabels := make([]string, len(choices))
+				agLeads := make([]func(), len(choices))
 				for i, name := range choices {
+					name := name
 					agLabels[i] = scheduleAgentLabel(m, name)
+					if name == store.ScheduleAgentShell {
+						agLeads[i] = func() { agentIcon(c, "", smallIcon()) }
+					} else {
+						agLeads[i] = func() { agentIcon(c, name, smallIcon()) }
+					}
 				}
-				if segmented(c, &agIdx, m.TasksAssignTo(), agLabels...) {
+				if segmentedIcons(c, &agIdx, m.TasksAssignTo(), 8, agLeads, agLabels...) {
 					s.fAgent = choices[agIdx]
 					if s.fAgent != store.ScheduleAgentShell && s.fPerm == 0 && !agent.SupportsHardReadOnly(s.fAgent) {
 						s.fPerm = 1
