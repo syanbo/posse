@@ -376,6 +376,7 @@ func TestReadOnlyCallerPeerPIDEnforcement(t *testing.T) {
 
 func TestGrokRoleTerminalInjectsSoulAndMemoryRulesAndClaudeCompactReinjects(t *testing.T) {
 	d, w := newTestDaemon(t)
+	d.launcher.Home = d.cfg.Home
 	savedAny, err := d.roleSave(context.Background(), roleStage1JSON(t, map[string]any{
 		"name":        "Grok Reviewer",
 		"description": "Fast code reviewer",
