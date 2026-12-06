@@ -309,3 +309,73 @@ func TestIsWorktree(t *testing.T) {
 		}
 	}
 }
+
+// 深色主题下主按钮正常态应为强调色底 + 白字；禁用态退回中性灰底 + 弱灰字，不出现半透明暗棕底配黑字。
+func TestAccentButtonColorsAndDisabledStyle(t *testing.T) {
+	t.Cleanup(func() {
+		applyPluginThemeSet(nil, nil)
+	})
+	applyPluginThemeSet(nil, nil)
+
+	const w, h = 420, 120
+	tt := newTester(func(c *ui.Context) {
+		th := posseTheme(true)
+		c.SetTheme(th)
+		ui.Row(c).Fill().Background(th.Background).Padding(20).Gap(12).AlignItems(ui.Center).Children(func() {
+			accentButton(c.Key("ab-on"), "启动终端")
+			accentButton(c.Key("ab-off"), "保存").Disabled(true)
+			pillAccentButton(c.Key("pb-off"), "应用").Disabled(true)
+			compactAccentButton(c.Key("cb-off"), "继续").Disabled(true)
+		})
+	}, w, h)
+	tt.Frame()
+	img := tt.Image()
+	sx := float32(img.Rect.Dx()) / w
+	sy := float32(img.Rect.Dy()) / h
+
+	inspect := func(label string) (bgR, bgG, bgB, maxR, maxG, maxB uint8) {
+		t.Helper()
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("button %q missing", label)
+		}
+		// tt.Find 返回按钮内文字节点矩形；向左退 6 DIP 落在按钮左右内边距的纯背景区，避免采到文字笔画
+		bgPx := img.RGBAAt(int((r.X-6)*sx), int((r.Y+r.H/2)*sy))
+		bgR, bgG, bgB = bgPx.R, bgPx.G, bgPx.B
+		x0, x1 := int(r.X*sx), int((r.X+r.W)*sx)
+		y0, y1 := int(r.Y*sy), int((r.Y+r.H)*sy)
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				px := img.RGBAAt(x, y)
+				if int(px.R)+int(px.G)+int(px.B) > int(maxR)+int(maxG)+int(maxB) {
+					maxR, maxG, maxB = px.R, px.G, px.B
+				}
+			}
+		}
+		return
+	}
+
+	// 1. 正常态主按钮：暖橙底 + 亮白字
+	bgR, _, bgB, maxR, maxG, maxB := inspect("启动终端")
+	if bgR < 180 || int(bgR)-int(bgB) < 80 {
+		t.Fatalf("enabled accentButton background not warm accent: R=%d B=%d", bgR, bgB)
+	}
+	if maxR < 220 || maxG < 220 || maxB < 220 {
+		t.Fatalf("enabled accentButton text not white: max RGB=(%d,%d,%d)", maxR, maxG, maxB)
+	}
+
+	// 2. 三种禁用态主按钮：中性灰底（无暖橙色偏）+ 可读弱灰字（明显亮于按钮底色）
+	for _, label := range []string{"保存", "应用", "继续"} {
+		bgR, bgG, bgB, maxR, maxG, maxB := inspect(label)
+		diff := int(bgR) - int(bgB)
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff > 15 {
+			t.Fatalf("disabled %q background should be neutral fill, got RGB=(%d,%d,%d)", label, bgR, bgG, bgB)
+		}
+		if int(maxR)-int(bgR) < 40 || int(maxG)-int(bgG) < 40 || int(maxB)-int(bgB) < 40 {
+			t.Fatalf("disabled %q text not legible over neutral fill: bg=(%d,%d,%d) maxText=(%d,%d,%d)", label, bgR, bgG, bgB, maxR, maxG, maxB)
+		}
+	}
+}

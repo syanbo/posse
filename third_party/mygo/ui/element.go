@@ -2210,6 +2210,27 @@ func (e *node) Disabled(d bool) *node {
 // and styles itself while IsDisabled.
 func (e *node) DimDisabled(dim bool) *node { e.undimmed = !dim; return e }
 
+// DisabledStyle sets the background and text color painted while IsDisabled
+// is true, and turns off this element's half-opacity dimming so disabled
+// primary buttons stay crisp instead of muddying into dark backgrounds. (Posse)
+func (e *node) DisabledStyle(bg, fg Color) *node {
+	prev := e.styleFn
+	e.styleFn = func(n *node) {
+		if prev != nil {
+			prev(n)
+		}
+		if n.IsDisabled() {
+			n.bg = bg
+			n.fill = fillColor
+			n.borderC = Color{}
+			n.ts.color = fg
+			n.ts.set |= setColor
+			n.undimmed = true
+		}
+	}
+	return e
+}
+
 // IsDisabled reports whether the element or an ancestor is disabled.
 func (e *node) IsDisabled() bool {
 	for p := e; p != nil; p = p.parent {

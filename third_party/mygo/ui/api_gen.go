@@ -418,6 +418,7 @@ func (_handle *Context) FocusTakesText() bool {
 	}
 	return _ctx.FocusTakesText()
 }
+
 // Instant reports whether this frame shows animated values at once
 // (DisableAnimations). Views read it to render a change settled in the same
 // frames where its animations are disabled.
@@ -4717,6 +4718,7 @@ func (_handle Element) Controls(target Element) Element {
 	_ = _ctx
 	return wrapElement(_node.Controls(target.nodeFor(_ctx.rt)))
 }
+
 // CopyData sets what Copy, its shortcut and the context menu's put on
 // the clipboard for the selection of a Selectable container: fn gets its
 // parts, as SelectedTexts returns them, and returns the data, as a
@@ -4878,6 +4880,19 @@ func (_handle Element) Disabled(d bool) Element {
 	_ctx := _node.c
 	_ = _ctx
 	return wrapElement(_node.Disabled(d))
+}
+
+// DisabledStyle sets the background and text color painted while IsDisabled
+// is true, and turns off this element's half-opacity dimming so disabled
+// primary buttons stay crisp instead of muddying into dark backgrounds. (Posse)
+func (_handle Element) DisabledStyle(bg, fg Color) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.DisabledStyle(bg, fg))
 }
 
 // Dismissed reports whether pressing Escape or clicking outside closed the

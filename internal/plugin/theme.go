@@ -116,7 +116,7 @@ type ResolvedUIColors struct {
 	Accent       RGBA
 	AccentHover  RGBA
 	AccentPress  RGBA
-	AccentText   RGBA // 主按钮与强调徽标上的自适应前景色（确保 WCAG 对比度 >= 4.5）
+	AccentText   RGBA // 主按钮与强调徽标上的自适应前景色（按 APCA 感知对比度选纯白或深色）
 	Danger       RGBA
 	Selection    RGBA
 	Focus        RGBA
@@ -188,7 +188,7 @@ func DefaultResolvedTheme(dark bool) ResolvedTheme {
 				Accent:       mustRGBA("#D97757"),
 				AccentHover:  mustRGBA("#E38C70"),
 				AccentPress:  mustRGBA("#C4643F"),
-				AccentText:   mustRGBA("#141413"),
+				AccentText:   mustRGBA("#FFFFFF"),
 				Danger:       mustRGBA("#E5534B"),
 				Selection:    RGBA{217, 119, 87, 89},
 				Focus:        RGBA{217, 119, 87, 153},
@@ -806,18 +806,15 @@ func finalizeTheme(t *ResolvedTheme) {
 	fillColor(&t.Editor.Deleted, t.UI.Danger)
 	fillColor(&t.Editor.Modified, t.Palette.Data[1])
 
-	// 主按钮与强调徽标上的前景色按 WCAG 对比度自适应选深色或纯白，避免亮强调色上白字不可读。
-	ink := RGBA{20, 20, 19, 255}
-	white := RGBA{255, 255, 255, 255}
-	if contrastRatio(t.UI.Accent, white) >= contrastRatio(t.UI.Accent, ink) {
-		t.UI.AccentText = white
-	} else {
-		t.UI.AccentText = ink
-	}
+	// 主按钮与强调徽标上的前景色按 APCA 感知对比度选纯白或深色：
+	// 相比 WCAG 2.1，APCA 在暖橙、钴蓝、海青等中亮高饱和强调色上更贴近人眼直觉，
+	// 仅在薄荷绿、琥珀黄等高亮荧光色上切换为深色字。
+	t.UI.AccentText = pickAccentText(t.UI.Accent)
 
 	// 搜索当前命中底色为 honey @ 0.65 压在终端底色上；按 WCAG 对比度自适应选黑或白字。
 	markOn := t.Palette.Honey.WithAlpha(0.65).Over(t.Terminal.Background)
 	black := RGBA{0, 0, 0, 255}
+	white := RGBA{255, 255, 255, 255}
 	if contrastRatio(markOn, black) >= contrastRatio(markOn, white) {
 		t.Palette.SearchText = black
 	} else {
@@ -1264,4 +1261,42 @@ func contrastRatio(a, b RGBA) float64 {
 		la, lb = lb, la
 	}
 	return (la + 0.05) / (lb + 0.05)
+}
+
+// apcaContrast 按 APCA（W3 0.0.98G-4g）计算文本与背景的感知对比度绝对值 |Lc|（0..108）。
+func apcaContrast(text, bg RGBA) float64 {
+	y := func(c RGBA) float64 {
+		v := 0.2126729*math.Pow(float64(c.R)/255.0, 2.4) +
+			0.7151522*math.Pow(float64(c.G)/255.0, 2.4) +
+			0.0721750*math.Pow(float64(c.B)/255.0, 2.4)
+		if v < 0.022 {
+			v += math.Pow(0.022-v, 1.414)
+		}
+		return v
+	}
+	yt, yb := y(text), y(bg)
+	if math.Abs(yb-yt) < 0.0005 {
+		return 0
+	}
+	if yb > yt {
+		sapc := (math.Pow(yb, 0.56) - math.Pow(yt, 0.57)) * 1.14
+		if sapc < 0.1 {
+			return 0
+		}
+		return (sapc - 0.027) * 100
+	}
+	sapc := (math.Pow(yb, 0.65) - math.Pow(yt, 0.62)) * 1.14
+	if sapc > -0.1 {
+		return 0
+	}
+	return -(sapc + 0.027) * 100
+}
+
+func pickAccentText(accent RGBA) RGBA {
+	ink := RGBA{20, 20, 19, 255}
+	white := RGBA{255, 255, 255, 255}
+	if apcaContrast(white, accent) >= apcaContrast(ink, accent) {
+		return white
+	}
+	return ink
 }

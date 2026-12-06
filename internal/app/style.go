@@ -1602,8 +1602,10 @@ func textButton(c *ui.Context, label string) ui.Element {
 }
 
 // accentButton 是主按钮（mygo 的 PrimaryButton），上内边距少 cjkLift、下内边距多 cjkLift；一屏里只放一个。
+// 禁用态统一退回中性填充底与弱字色，避免半透明强调色叠在深色底上变成暗底暗字。
 func accentButton(c *ui.Context, label string) ui.Element {
-	return liftButton(c, ui.PrimaryButton(c, label)).Radius(rControl)
+	p := colors(c.Theme())
+	return liftButton(c, ui.PrimaryButton(c, label)).Radius(rControl).DisabledStyle(p.fill, p.faint)
 }
 
 // compactButton 是放在 rCard 卡片或紧凑工具条里的次级按钮（高度 sz(24)、圆角 rRow 与外层 rCard 同心）。
@@ -1883,17 +1885,18 @@ func pillDangerButton(c *ui.Context, label string) ui.Element {
 // pillAccentButton 是主题编辑器底栏唯一的主操作全圆角强调胶囊按钮。
 func pillAccentButton(c *ui.Context, label string) ui.Element {
 	t := c.Theme()
+	p := colors(t)
 	h := sz(30)
-	b := ui.ButtonBase(c).Height(h).Padding(0, 16).Radius(full(h)).Label(label).Shrink(0)
+	b := ui.ButtonBase(c).Height(h).Padding(0, 16).Radius(full(h)).TextColor(t.AccentText).Label(label).Shrink(0)
 	bg := t.Accent
 	if b.Pressed() {
 		bg = t.AccentPressed
 	} else if b.Hovered() {
 		bg = t.AccentHover
 	}
-	b.Background(b.AnimateColor("bg", bg, hover))
+	b.Background(b.AnimateColor("bg", bg, hover)).DisabledStyle(p.fill, p.faint)
 	b.Children(func() {
-		ui.Text(c, label).FontSize(fsBody).FontWeight(fwMedium).TextColor(t.AccentText).Margin(0, 0, 2*cjkLift, 0).SingleLine()
+		ui.Text(c, label).FontSize(fsBody).FontWeight(fwMedium).Margin(0, 0, 2*cjkLift, 0).SingleLine()
 	})
 	return b
 }
@@ -1987,31 +1990,24 @@ func paintThemeEditorBrightnessBar(p *ui.Painter, r ui.Rect, hue, sat, val float
 // compactAccentButton 是紧凑主按钮，用于执行卡里唯一需要用户拍板的主动作。
 func compactAccentButton(c *ui.Context, label string) ui.Element {
 	t := c.Theme()
-	b := ui.ButtonBase(c).Height(sz(24)).Padding(0, 8).Radius(rRow).Label(label).Shrink(0)
+	p := colors(t)
+	b := ui.ButtonBase(c).Height(sz(24)).Padding(0, 8).Radius(rRow).TextColor(t.AccentText).Label(label).Shrink(0)
 	bg := t.Accent
 	if b.Pressed() {
 		bg = t.AccentPressed
 	} else if b.Hovered() {
 		bg = t.AccentHover
 	}
-	b.Background(b.AnimateColor("bg", bg, hover))
+	b.Background(b.AnimateColor("bg", bg, hover)).DisabledStyle(p.fill, p.faint)
 	b.Children(func() {
-		ui.Text(c, label).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.AccentText).Margin(0, 0, 2*cjkLift, 0).SingleLine()
+		ui.Text(c, label).FontSize(fsSmall).FontWeight(fwMedium).Margin(0, 0, 2*cjkLift, 0).SingleLine()
 	})
 	return b
 }
 
-// discSendButton 是群聊发送/回复按钮：禁用态用清晰的中性填充底与最弱字色，避免浅色主题下低透明度橙色难以辨认。
+// discSendButton 是群聊发送/回复按钮，禁用态沿用 accentButton 统一的中性填充底与弱字色。
 func discSendButton(c *ui.Context, label, tip string, disabled bool) ui.Element {
-	if !disabled {
-		return pressable(accentButton(c, label)).Tooltip(tip)
-	}
-	p := colors(c.Theme())
-	b := ui.ButtonBase(c).Height(sz(28)).Padding(0, 12).Radius(rControl).Background(p.fill).Label(label).Tooltip(tip).Disabled(true).Shrink(0)
-	b.Children(func() {
-		ui.Text(c, label).FontSize(fsBody).FontWeight(fwMedium).TextColor(p.faint).Margin(0, 0, 2*cjkLift, 0).SingleLine()
-	})
-	return b
+	return pressable(accentButton(c, label)).Tooltip(tip).Disabled(disabled)
 }
 
 func liftButton(c *ui.Context, b ui.Element) ui.Element {

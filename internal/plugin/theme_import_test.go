@@ -158,11 +158,20 @@ func TestDetectGhosttyThemeAndAccentOverride(t *testing.T) {
 	if th.UI.Accent != mustRGBA("#4FE3C1") || th.Terminal.Cursor != mustRGBA("#4FE3C1") {
 		t.Fatalf("accent override not applied: accent=%+v cursor=%+v", th.UI.Accent, th.Terminal.Cursor)
 	}
-	if contrastRatio(th.UI.AccentText, th.UI.Accent) < 4.5 {
-		t.Fatalf("accent override failed AccentText WCAG contrast: %.2f", contrastRatio(th.UI.AccentText, th.UI.Accent))
+	if apcaContrast(th.UI.AccentText, th.UI.Accent) < 50 {
+		t.Fatalf("accent override failed AccentText APCA contrast: %.2f", apcaContrast(th.UI.AccentText, th.UI.Accent))
+	}
+	if th.UI.AccentText == mustRGBA("#FFFFFF") {
+		t.Fatalf("bright cyan accent #4FE3C1 should pick dark AccentText, got white")
 	}
 	if th.Terminal.CursorText != th.UI.AccentText {
 		t.Fatalf("expected CursorText synced with AccentText, got %+v vs %+v", th.Terminal.CursorText, th.UI.AccentText)
+	}
+	if !ApplyAccentOverride(&th, "#D97757") {
+		t.Fatalf("ApplyAccentOverride warm orange failed")
+	}
+	if th.UI.AccentText != mustRGBA("#FFFFFF") {
+		t.Fatalf("warm orange accent #D97757 should pick white AccentText, got %+v", th.UI.AccentText)
 	}
 	if ApplyAccentOverride(&th, "#2F81F700") {
 		t.Fatalf("fully transparent accent should be rejected")

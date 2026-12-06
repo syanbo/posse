@@ -10,7 +10,7 @@
 
 ## 关键升级陷阱与不可丢弃补丁原因
 
-- **禁跑 `go generate ./ui`**：`api_gen.go` 中的 `DoubleTap`、`MiddleClicked`、`ClickedOutside`、`ContextMenuAsked` 为手工补丁，重新生成会覆盖。
+- **禁跑 `go generate ./ui`**：`api_gen.go` 中的 `DoubleTap`、`MiddleClicked`、`ClickedOutside`、`ContextMenuAsked`、`DisabledStyle` 为手工补丁，重新生成会覆盖。
 - **`ui.Tester` 虚拟时钟**：自 v0.5.5 起须用 `Advance` 推进时间，界面测试用 `until`/`settle`/`pass`。
 - **Metal 2-drawable 上限**：Posse 的闪烁光标 + 1s 轮询让上游 2s 空闲回收永不触发，2-drawable 上限省 ~30 MB；退出 `presentsWithTransaction` 须保留后台 `presenter` 暂存与 `caPass` 重入保护防 `nextDrawable` 1s 死锁。
 - **无障碍 30s 自动关闭**：仅在 VoiceOver/SwitchControl/Zoom 关闭时触发，且 `elementAsked` 须延迟重开（避免在 ObjC 方法执行中途释放当前元素）。

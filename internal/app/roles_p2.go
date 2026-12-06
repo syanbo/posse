@@ -639,7 +639,7 @@ func (a *app) roleModalSquadEditView(c *ui.Context, m locales.Messages, rm *role
 							cell.Children(func() {
 								if picked {
 									ui.Box(c).Size(iconSize, iconSize).Radius(full(iconSize)).Background(t.Accent).Center().Shrink(0).Children(func() {
-										ui.Text(c, fmt.Sprintf("%d", orderIdx+1)).FontSize(fsSmall).FontWeight(fwMedium).TextColor(white).FontFeatures("tnum").SingleLine()
+										ui.Text(c, fmt.Sprintf("%d", orderIdx+1)).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.AccentText).FontFeatures("tnum").SingleLine()
 									})
 								} else {
 									roleSelectDot(c, false)

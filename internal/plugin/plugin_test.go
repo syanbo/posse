@@ -187,8 +187,18 @@ func TestBuiltinThemesAndDerivation(t *testing.T) {
 		if contrastRatio(th.UI.Text, th.UI.Background) < 4.5 {
 			t.Errorf("theme %q text/bg contrast too low: %.2f", th.ID, contrastRatio(th.UI.Text, th.UI.Background))
 		}
-		if contrastRatio(th.UI.AccentText, th.UI.Accent) < 4.5 {
-			t.Errorf("theme %q AccentText/Accent contrast too low: %.2f", th.ID, contrastRatio(th.UI.AccentText, th.UI.Accent))
+		if apcaContrast(th.UI.AccentText, th.UI.Accent) < 50 {
+			t.Errorf("theme %q AccentText/Accent APCA contrast too low: %.2f", th.ID, apcaContrast(th.UI.AccentText, th.UI.Accent))
+		}
+		switch th.ID {
+		case "claude-light", "claude-dark", "merino-light", "merino-dark", "grok-bot-light", "grok-bot-dark", "tokyo-night-light", "tokyo-night-dark", "coastal-linen-light":
+			if th.UI.AccentText != mustRGBA("#FFFFFF") {
+				t.Errorf("theme %q should use white AccentText, got %+v", th.ID, th.UI.AccentText)
+			}
+		case "coastal-linen-dark", "abyssal-trench", "cathode-amber":
+			if th.UI.AccentText == mustRGBA("#FFFFFF") {
+				t.Errorf("bright accent theme %q should use dark AccentText, got white", th.ID)
+			}
 		}
 		if contrastRatio(th.Terminal.Palette[15], th.Terminal.Background) < 2.5 {
 			t.Errorf("theme %q ANSI 15/bg contrast too low: %.2f", th.ID, contrastRatio(th.Terminal.Palette[15], th.Terminal.Background))
