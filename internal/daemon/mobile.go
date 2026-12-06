@@ -413,7 +413,7 @@ func (h mobileHost) Agents() []string {
 	if got := h.d.enabledAgents(); got != nil {
 		return got
 	}
-	return agent.FallbackAgents()
+	return agent.SortByOrder(h.d.cfg.Home, agent.FallbackAgents())
 }
 
 func (h mobileHost) Usage() any {

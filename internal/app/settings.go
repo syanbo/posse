@@ -349,25 +349,62 @@ func (a *app) permissionSettings(c *ui.Context) {
 	})
 }
 
-// agentSettings 是各家 agent 的开关：带各家品牌色块，关掉的不出现在新建会话、派发任务和手机里。
+type agentOrderDrag struct{ name string }
+
+// agentSettings 是各家 agent 的开关与顺序：支持上下拖动调整默认优先顺序，关掉的不出现在新建会话、派发任务和手机里。
 func (a *app) agentSettings(c *ui.Context) {
-	m := L(c)
+	p, m := colors(c.Theme()), L(c)
 	installed := a.installedAgents()
 	settingsSection(c, m.SettingsAgentsTitle(), m.SettingsAgentsNote(), nil, func() {
 		for i, name := range installed {
 			if i > 0 {
 				settingsDivider(c)
 			}
+			name := name
 			on := !slices.Contains(a.disabled, name)
-			ui.Row(c.Key("ag-row:"+name)).MinHeight(settingsRowMinHeight()).Padding(8, cardPad).Gap(12).AlignItems(ui.Center).Children(func() {
-				agentIcon(c, name, iconSize)
-				ui.Text(c, agentTitle(name)).FontSize(fsBody).Grow(1).Shrink(1)
-				if ui.Switch(c.Key("agent:"+name), &on).Label(agentTitle(name)).Changed() {
-					a.setAgentEnabled(name, on)
+			slot := ui.Box(c.Key("ag-slot:" + name)).Children(func() {
+				row := ui.Row(c.Key("ag-row:"+name)).MinHeight(settingsRowMinHeight()).Padding(8, cardPad).Gap(12).AlignItems(ui.Center)
+				row.Children(func() {
+					if len(installed) > 1 {
+						ui.Icon(c, iconGrip).FontSize(smallIcon()).TextColor(p.faint).Shrink(0)
+					}
+					agentIcon(c, name, iconSize)
+					ui.Text(c, agentTitle(name)).FontSize(fsBody).Grow(1).Shrink(1)
+					if ui.Switch(c.Key("agent:"+name), &on).Label(agentTitle(name)).Changed() {
+						a.setAgentEnabled(name, on)
+					}
+				})
+				if len(installed) > 1 {
+					row.Drag(agentOrderDrag{name})
+					if row.Dragging() {
+						row.Opacity(0.4)
+					}
 				}
 			})
+			if len(installed) > 1 {
+				if d, over := ui.DragOver[agentOrderDrag](slot); over && d.name != name {
+					navDropMark(c, slot, slices.Index(installed, d.name) < slices.Index(installed, name))
+				}
+				if d, ok := ui.Drop[agentOrderDrag](slot); ok && d.name != name {
+					a.setAgentOrder(moveID(installed, d.name, name))
+					c.AnimationFrame()
+				}
+			}
 		}
 	})
+}
+
+func (a *app) setAgentOrder(order []string) {
+	if a.home != "" {
+		if err := agent.SetOrder(a.home, order); err != nil {
+			a.err = errtext.Text(err)
+			return
+		}
+		a.agentOrder = agent.Order(a.home)
+	} else {
+		a.agentOrder = slices.Clone(order)
+	}
+	a.invalidateAllWindows()
 }
 
 func (a *app) setAgentEnabled(name string, on bool) {

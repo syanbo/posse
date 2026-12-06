@@ -34,15 +34,15 @@ func TestDetectInShell(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(det.Found, []string{"claude", "antigravity"}) {
+	if !slices.Equal(det.Found, []string{"antigravity", "claude"}) {
 		t.Fatalf("found %v", det.Found)
 	}
-	if got := Installed(det.Found, det.Path+":"+shim, shim); !slices.Equal(got, []string{"claude", "antigravity"}) {
+	if got := Installed(det.Found, det.Path+":"+shim, shim); !slices.Equal(got, []string{"antigravity", "claude"}) {
 		t.Fatalf("installed %v", got)
 	}
 	// 之后新装进 PATH 的，只 stat 也认得出
 	writeExe(t, filepath.Join(bin, "codex"))
-	if got := Installed(det.Found, det.Path, shim); !slices.Equal(got, []string{"claude", "codex", "antigravity"}) {
+	if got := Installed(det.Found, det.Path, shim); !slices.Equal(got, []string{"antigravity", "claude", "codex"}) {
 		t.Fatalf("after install %v", got)
 	}
 }

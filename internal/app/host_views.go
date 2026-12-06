@@ -37,7 +37,7 @@ func newHostApp(c *client.Client, home string) *app {
 	a.groupChatsOpenPtr()
 	reserveSavedWebIDs(a.state.Files)
 	if !c.Remote {
-		a.permission, a.disabled = agent.PermissionMode(c.Home), agent.Disabled(c.Home)
+		a.permission, a.disabled, a.agentOrder = agent.PermissionMode(c.Home), agent.Disabled(c.Home), agent.Order(c.Home)
 		a.restoreAll, a.chatDir = agent.RestoreAll(c.Home), agent.ChatDir(c.Home)
 	}
 	return a

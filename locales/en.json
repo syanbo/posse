@@ -6967,7 +6967,7 @@
   "@settingsAboutWindow": {
     "description": "About card: label of the window's version row."
   },
-  "settingsAgentsNote": "Disabled agents are left out of new sessions, task dispatch, new workspaces and the phone, and the daemon won’t start them; ones already running keep going, and typing their command in a terminal still works. Only agents installed on this Mac are listed.",
+  "settingsAgentsNote": "Drag rows to set the display and default priority order (the first enabled agent is selected by default). Disabled agents are left out of new sessions, task dispatch, new workspaces and the phone, and the daemon won’t start them; ones already running keep going, and typing their command in a terminal still works. Only agents installed on this Mac are listed.",
   "@settingsAgentsNote": {
     "description": "Note of the Agents card."
   },

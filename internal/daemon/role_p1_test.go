@@ -223,21 +223,21 @@ func TestRoleGenerateWithRunner(t *testing.T) {
 		t.Fatalf("parseRoleGenerateJSON with trailing brace = %+v, err=%v", parsed, err)
 	}
 
-	// 验证首选生成器失败时自动回退到下一个已启用生成器
+	// 验证首选生成器（默认 antigravity）失败时自动回退到下一个已启用生成器（claude）
 	var tried []string
 	d.roleGenRunner = func(_ context.Context, ag, _ string) (string, error) {
 		tried = append(tried, ag)
-		if ag == "claude" {
+		if ag == "antigravity" {
 			return "", os.ErrPermission
 		}
-		return `{"name":"架构师","description":"拆解需求","agent":"antigravity","permission":"readonly","color":0,"skills":[],"writePaths":[]}`, nil
+		return `{"name":"架构师","description":"拆解需求","agent":"claude","permission":"readonly","color":0,"skills":[],"writePaths":[]}`, nil
 	}
 	res2, err := d.roleGenerate(ctx, raw)
 	if err != nil {
 		t.Fatalf("roleGenerate fallback failed: %v", err)
 	}
 	got2 := res2.(roleGenerateResult)
-	if got2.Generator != "antigravity" || len(tried) != 2 || tried[0] != "claude" || tried[1] != "antigravity" {
+	if got2.Generator != "claude" || len(tried) != 2 || tried[0] != "antigravity" || tried[1] != "claude" {
 		t.Fatalf("fallback unexpected: generator=%q tried=%v", got2.Generator, tried)
 	}
 }

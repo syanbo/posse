@@ -50,6 +50,7 @@ func settingsPath(home string) string { return filepath.Join(home, "agents.json"
 type agentSettings struct {
 	Permissions string   `json:"permissions,omitempty"`
 	Disabled    []string `json:"disabled,omitempty"` // 设置里关掉的 agent：菜单不列，常驻进程不启动
+	Order       []string `json:"order,omitempty"`    // 设置里拖动排序后的 agent 展示与默认优先顺序
 	// RestoreAll 是常驻进程启动时把上次留下的终端全部恢复；默认只列出来，接入时才恢复
 	RestoreAll bool `json:"restoreAll,omitempty"`
 	// ChatDir 是聊天磁贴的目录，空时用 ~/Posse；只由窗口写，见 chat.go
@@ -132,6 +133,63 @@ func SetEnabled(home, name string, on bool) error {
 		s.Disabled = nil
 	}
 	return saveSettings(home, s)
+}
+
+// Order 返回设置里保存的 agent 排序；未设置时返回 nil（沿用 Known 默认顺序）。
+func Order(home string) []string { return loadSettings(home).Order }
+
+// SetOrder 持久化设置里的 agent 排序（去重并过滤未知项，其余已知项按 Known 顺序补在末尾）。
+func SetOrder(home string, order []string) error {
+	clean := make([]string, 0, len(Known))
+	for _, raw := range order {
+		n := NormalizeName(raw)
+		if slices.Contains(Known, n) && !slices.Contains(clean, n) {
+			clean = append(clean, n)
+		}
+	}
+	for _, n := range Known {
+		if !slices.Contains(clean, n) {
+			clean = append(clean, n)
+		}
+	}
+	s := loadSettings(home)
+	if slices.Equal(clean, Known) {
+		s.Order = nil
+	} else {
+		s.Order = clean
+	}
+	return saveSettings(home, s)
+}
+
+// ApplyOrder 按 order 重排 names，保留 names 的 nil 语义（未检测完成），未出现在 order 中的项保持相对顺序追加在末尾。
+func ApplyOrder(names, order []string) []string {
+	if names == nil {
+		return nil
+	}
+	if len(names) <= 1 || len(order) == 0 {
+		return slices.Clone(names)
+	}
+	out := make([]string, 0, len(names))
+	for _, raw := range order {
+		n := NormalizeName(raw)
+		if slices.Contains(names, n) && !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	for _, n := range names {
+		if !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// SortByOrder 读取 home 下 agents.json 的自定义顺序并重排 names。
+func SortByOrder(home string, names []string) []string {
+	if home == "" {
+		return ApplyOrder(names, nil)
+	}
+	return ApplyOrder(names, Order(home))
 }
 
 // RestoreAll 是重启后是否一启动就恢复上次的全部终端，常驻进程启动时读。

@@ -18,8 +18,8 @@ import (
 	"strings"
 )
 
-// Known 是支持一键启动的 agent。
-var Known = []string{"claude", "codex", "grok", "antigravity"}
+// Known 是支持一键启动的 agent（默认顺序：antigravity 优先，可在设置中拖动调整）。
+var Known = []string{"antigravity", "claude", "codex", "grok"}
 
 // CanJoinDiscussion 要求讨论调度器能判断上一轮何时结束并领取下一轮。
 func CanJoinDiscussion(name string) bool { return slices.Contains(Known, name) }

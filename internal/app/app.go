@@ -322,6 +322,7 @@ type app struct {
 	editorDemo   *editor.State // 设置页编辑器预览的只读编辑器，第一次打开时建
 	permission   string        // agent 的权限档位，存在 $POSSE_HOME/agents.json
 	disabled     []string      // 设置里关掉的 agent，也在 agents.json
+	agentOrder   []string      // 设置里拖动排序后的 agent 顺序，也在 agents.json
 	restoreAll   bool          // 常驻进程启动时恢复全部终端，也在 agents.json
 	chatDir      string        // 聊天磁贴的目录，也在 agents.json（chat.go）
 	chatAdding   *appRequest   // 正在登记聊天项目的固定请求，旧结果不清掉后来的请求。
@@ -598,10 +599,16 @@ func (a *app) discussionAgentChoices() []string {
 	return slices.DeleteFunc(a.agentChoices(), func(name string) bool { return !agent.CanJoinDiscussion(name) })
 }
 
-// installedAgents 优先用常驻进程的安装检测结果，按当前版本支持的 agent 过滤（保留服务端顺序及检测中/为空语义）。
+// installedAgents 优先用常驻进程的安装检测结果，按当前版本支持的 agent 过滤并套用设置里的自定义顺序（保留检测中/为空语义）。
 func (a *app) installedAgents() []string {
+	order := a.agentOrder
+	if len(order) == 0 {
+		if owner := a.windowOwner(); owner != nil {
+			order = owner.agentOrder
+		}
+	}
 	if a.daemon.Agents == nil {
-		return agent.FallbackAgents()
+		return agent.ApplyOrder(agent.FallbackAgents(), order)
 	}
 	out := make([]string, 0, len(a.daemon.Agents))
 	for _, name := range a.daemon.Agents {
@@ -609,7 +616,7 @@ func (a *app) installedAgents() []string {
 			out = append(out, name)
 		}
 	}
-	return out
+	return agent.ApplyOrder(out, order)
 }
 
 // newAgentChoices 与新建工作区对话框的"同时启动"分段一一对应，0 是只建工作区。

@@ -101,6 +101,36 @@ func TestSetEnabled(t *testing.T) {
 	}
 }
 
+func TestAgentOrderDefaultAndCustom(t *testing.T) {
+	if len(Known) == 0 || Known[0] != "antigravity" {
+		t.Fatalf("Known[0] = %v, want antigravity first", Known)
+	}
+	home := t.TempDir()
+	if got := Order(home); got != nil {
+		t.Fatalf("initial Order = %v, want nil", got)
+	}
+	if err := SetOrder(home, []string{"codex", "antigravity", "unknown", "codex"}); err != nil {
+		t.Fatalf("SetOrder: %v", err)
+	}
+	want := []string{"codex", "antigravity", "claude", "grok"}
+	if got := Order(home); !slices.Equal(got, want) {
+		t.Fatalf("Order = %v, want %v", got, want)
+	}
+	if got := SortByOrder(home, []string{"claude", "antigravity", "codex"}); !slices.Equal(got, []string{"codex", "antigravity", "claude"}) {
+		t.Fatalf("SortByOrder = %v", got)
+	}
+	if SortByOrder(home, nil) != nil {
+		t.Fatal("SortByOrder(nil) must stay nil")
+	}
+	// 恢复到与 Known 相同顺序时清空持久化字段
+	if err := SetOrder(home, Known); err != nil {
+		t.Fatalf("reset SetOrder: %v", err)
+	}
+	if got := Order(home); got != nil {
+		t.Fatalf("reset Order = %v, want nil", got)
+	}
+}
+
 func TestPermissionReadOnlyIsolation(t *testing.T) {
 	home := t.TempDir()
 	// 全局模式设为 skip 时，显式 readonly 绝不能回退为 skip

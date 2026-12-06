@@ -647,7 +647,7 @@ func (d *Daemon) pickRoleGenerators(enabled []string) []roleGenCandidate {
 		path = os.Getenv("PATH")
 	}
 	shimDir := agent.ShimDir(d.cfg.Home)
-	order := []string{"claude", "antigravity", "codex", "grok"}
+	order := agent.SortByOrder(d.cfg.Home, agent.Known)
 	var out []roleGenCandidate
 	for _, ag := range order {
 		if !slices.Contains(enabled, ag) {

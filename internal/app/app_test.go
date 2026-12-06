@@ -275,6 +275,20 @@ func TestAgentChoices(t *testing.T) {
 	if got := a.agentChoices(); len(got) != 0 {
 		t.Fatalf("none: %v", got)
 	}
+
+	// 默认顺序 antigravity 在第一位，且支持按设置自定义顺序重排并持久化
+	a2 := &app{home: t.TempDir()}
+	if got := a2.agentChoices(); len(got) == 0 || got[0] != "antigravity" {
+		t.Fatalf("default agentChoices = %v, want antigravity first", got)
+	}
+	a2.daemon.Agents = []string{"antigravity", "claude", "codex", "grok"}
+	a2.setAgentOrder([]string{"codex", "antigravity", "claude", "grok"})
+	if got := a2.agentChoices(); !slices.Equal(got, []string{"codex", "antigravity", "claude", "grok"}) {
+		t.Fatalf("reordered agentChoices = %v", got)
+	}
+	if saved := agent.Order(a2.home); !slices.Equal(saved, []string{"codex", "antigravity", "claude", "grok"}) {
+		t.Fatalf("persisted agent.Order = %v", saved)
+	}
 }
 
 // 引用变了要重读的 diff：HEAD、分支名会随 fetch 移动，提交哈希不会。

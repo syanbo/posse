@@ -148,6 +148,7 @@ var (
 	iconLeave   = icon(`<path d="M13.75 4.75h-7a1.5 1.5 0 0 0-1.5 1.5v11.5a1.5 1.5 0 0 0 1.5 1.5h7"/><path d="M15.75 8.25 19.5 12l-3.75 3.75M19.25 12h-9.5"/>`)
 	iconAt      = icon(`<circle cx="12" cy="12" r="3.25"/><path d="M15.25 8.75v4.5a2.25 2.25 0 0 0 4.5 0V12a7.75 7.75 0 1 0-3.04 6.15"/>`)
 	iconMore    = icon(`<circle cx="6" cy="12" r=".9" fill="currentColor"/><circle cx="12" cy="12" r=".9" fill="currentColor"/><circle cx="18" cy="12" r=".9" fill="currentColor"/>`)
+	iconGrip    = icon(`<circle cx="9" cy="6.5" r="1" fill="currentColor"/><circle cx="15" cy="6.5" r="1" fill="currentColor"/><circle cx="9" cy="12" r="1" fill="currentColor"/><circle cx="15" cy="12" r="1" fill="currentColor"/><circle cx="9" cy="17.5" r="1" fill="currentColor"/><circle cx="15" cy="17.5" r="1" fill="currentColor"/>`)
 	iconArchive = icon(`<path d="M4.25 5.75h15.5v3.5H4.25zM5.75 9.25v8.5a1.5 1.5 0 0 0 1.5 1.5h9.5a1.5 1.5 0 0 0 1.5-1.5v-8.5M10 12.75h4"/>`)
 	iconReply   = icon(`<path d="M9.75 7.25 5 12l4.75 4.75M5.5 12h8.75a4.75 4.75 0 0 1 4.75 4.75v.5"/>`)
 	// 时钟加一圈回溯的箭头：以前的会话

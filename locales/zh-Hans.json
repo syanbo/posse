@@ -1289,7 +1289,7 @@
   "settingsAboutDaemon": "常驻进程",
   "settingsAboutTitle": "关于",
   "settingsAboutWindow": "窗口",
-  "settingsAgentsNote": "关掉的 agent 不出现在新建会话、派发任务、新建工作区和手机里，常驻进程也不再启动它；已经在运行的不受影响，在终端里自己敲命令照样能用。只列本机装了的。",
+  "settingsAgentsNote": "可上下拖动调整显示与默认优先顺序（排在最前的已启用 agent 将作为默认首选项）。关掉的 agent 不出现在新建会话、派发任务、新建工作区和手机里，常驻进程也不再启动它；已经在运行的不受影响，在终端里自己敲命令照样能用。只列本机装了的。",
   "settingsAgentsTitle": "Agent",
   "settingsAwakeNote": "Posse 运行时不让电脑休眠，屏幕照常熄灭；底栏的咖啡杯也能切换。「运行时亮屏」让屏幕也不熄：屏幕熄了会跟着锁屏。",
   "settingsAwakeTitle": "防休眠",

@@ -219,7 +219,7 @@ func sameReading(a, b Usage) bool {
 }
 
 // order 是列出的顺序，和 agent.Known 一致。
-var order = []string{"claude", "codex", "grok", "antigravity"}
+var order = []string{"antigravity", "claude", "codex", "grok"}
 
 // file 是 $POSSE_HOME/usage.json 的内容。
 type file struct {

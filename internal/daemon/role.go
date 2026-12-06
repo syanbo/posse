@@ -550,7 +550,7 @@ func (d *Daemon) roleReorder(ctx context.Context, raw json.RawMessage) (any, err
 func (d *Daemon) pickPresetAgent(prefer ...string) string {
 	enabled := d.enabledAgents()
 	installedKnown := d.installedAgents() != nil
-	order := append(append([]string(nil), prefer...), "claude", "codex", "antigravity", "grok")
+	order := append(append([]string(nil), prefer...), agent.SortByOrder(d.cfg.Home, agent.Known)...)
 	for _, name := range order {
 		if !agent.CanJoinDiscussion(name) {
 			continue
@@ -566,7 +566,7 @@ func (d *Daemon) pickPresetAgent(prefer ...string) string {
 	if len(prefer) > 0 {
 		return prefer[0]
 	}
-	return "claude"
+	return agent.Known[0]
 }
 
 type rolePresetSeed struct {

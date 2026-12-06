@@ -19123,13 +19123,13 @@ func (msgs Messages) SettingsAboutWindow() string {
 	return Catalog.Format(msgs.locale, "settingsAboutWindow", nil)
 }
 
-// SettingsAgentsNote says "Disabled agents are left out of new sessions, task dispatch, new workspaces and the phone, and the daemon won’t sta…"
+// SettingsAgentsNote says "Drag rows to set the display and default priority order (the first enabled agent is selected by default). Disabled ag…"
 // in the language the app shows.
 //
 // Note of the Agents card.
 func SettingsAgentsNote() string { return In(i18n.Locale()).SettingsAgentsNote() }
 
-// SettingsAgentsNote says "Disabled agents are left out of new sessions, task dispatch, new workspaces and the phone, and the daemon won’t sta…"
+// SettingsAgentsNote says "Drag rows to set the display and default priority order (the first enabled agent is selected by default). Disabled ag…"
 // in the language of msgs.
 //
 // Note of the Agents card.

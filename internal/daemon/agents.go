@@ -28,11 +28,12 @@ type agentScan struct {
 	path      string
 }
 
-// installedAgents 是本机装了的 agent（按 agent.Known 的顺序），还没检测完时为 nil。
+// installedAgents 是本机装了的 agent（按设置自定义顺序或 agent.Known 默认顺序），还没检测完时为 nil。
 func (d *Daemon) installedAgents() []string {
 	d.agents.mu.Lock()
-	defer d.agents.mu.Unlock()
-	return d.agents.installed
+	installed := d.agents.installed
+	d.agents.mu.Unlock()
+	return agent.SortByOrder(d.cfg.Home, installed)
 }
 
 // enabledAgents 是装了、又没在设置里关掉的 agent：手机的 agent 列表、任务派发的提示用它。
