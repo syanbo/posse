@@ -3,6 +3,16 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.73
+
+- 消除常驻进程锁序死锁并拆分 SQLite 只读连接池，补充退出与异常诊断兜底，提升高并发会话、群聊与定时任务下的稳定性。
+- 手机端文件服务接口新增本机绝对路径与 `~` 路径只读支持（含目录列举、文本/图片预览与分段读取），配合手机端 `0.1.57` 实现工作区外文件与目录直接预览。
+
+### English
+
+- Eliminated daemon lock-ordering deadlocks, split SQLite read-only connection pooling, and added exit/diagnostic safeguards for higher stability under concurrent sessions, group chats, and scheduled tasks.
+- Extended mobile file RPC endpoints to support read-only host absolute paths and `~` expansion (directory listing, text/image preview, and range reads), pairing with mobile `0.1.57` for outside-workspace file and folder previews.
+
 ## 0.1.72
 
 - 将桌面端「手机」页迁入独立设置窗口，精简左侧模块导航栏，并在主窗口底部状态栏按需展示当前在线手机连接状态。
