@@ -20,6 +20,7 @@ import '../ui/widgets.dart';
 import '../workspace/models.dart';
 import '../workspace/workspace.dart';
 import 'file_path.dart';
+import 'html_preview.dart';
 import 'markdown_doc.dart';
 import 'save.dart';
 import 'video.dart';
@@ -948,6 +949,7 @@ class FileViewer extends StatefulWidget {
 
 class _FileViewerState extends State<FileViewer> {
   String? _text;
+  String? _fullHtml;
   var _binary = false;
   var _truncated = false;
   var _isDirectory = false;
@@ -967,6 +969,8 @@ class _FileViewerState extends State<FileViewer> {
   String get _path => _pages[_index];
 
   bool get _markdown => {'md', 'markdown'}.contains(_ext(widget.path));
+  bool get _html => {'html', 'htm'}.contains(_ext(widget.path));
+  bool get _previewable => _markdown || _html;
 
   @override
   void initState() {
@@ -1000,12 +1004,18 @@ class _FileViewerState extends State<FileViewer> {
       await routeSettled(context);
       if (!mounted) return;
       final content = res['content'] as String? ?? '';
+      final truncated = res['truncated'] == true;
+      final binary = content.contains('\u0000');
       setState(() {
         // 读到 NUL 字节当二进制，不硬画乱码
-        _binary = content.contains('\u0000');
+        _binary = binary;
         _text = content;
-        _truncated = res['truncated'] == true;
+        _truncated = truncated;
       });
+      // 超过 512 KB 的 HTML 报告按完整内容拉取再预览，避免截断导致脚本和页面残缺
+      if (_html && truncated && !binary) {
+        unawaited(_loadFullHtml(rpc));
+      }
     } on RpcException catch (error) {
       if (!mounted) return;
       if (error.code == 'not_a_file') {
@@ -1018,6 +1028,24 @@ class _FileViewerState extends State<FileViewer> {
     }
   }
 
+  Future<void> _loadFullHtml(PhoneRpc rpc) async {
+    try {
+      final file = await fetchFile(
+        rpc,
+        worktree: widget.worktree,
+        path: widget.path,
+        cancelled: () => !mounted,
+        onProgress: (_, _) {},
+      );
+      if (!mounted) return;
+      final full = utf8.decode(await file.readAsBytes(), allowMalformed: true);
+      if (!mounted) return;
+      setState(() => _fullHtml = full);
+    } catch (_) {
+      // 完整拉取失败时保留已有的截断文本与提示条
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = PosseColors.of(context);
@@ -1026,7 +1054,7 @@ class _FileViewerState extends State<FileViewer> {
         titleSpacing: 0,
         title: FilePathTitle(_path),
         actions: [
-          if (!_isDirectory && _markdown && _text != null && !_binary)
+          if (!_isDirectory && _previewable && _text != null && !_binary)
             TextButton(
               style: TextButton.styleFrom(
                 backgroundColor: Colors.transparent,
@@ -1129,6 +1157,21 @@ class _FileViewerState extends State<FileViewer> {
     final text = _text;
     if (text == null) return const Center(child: PosseLoader());
     final notice = _truncated ? CodeNotice(context.l10n.filesTruncated) : null;
+    if (_html && !_source) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (_fullHtml == null) ?notice,
+          Expanded(
+            child: HtmlPreviewView(
+              key: ValueKey(widget.path),
+              html: _fullHtml ?? text,
+              backgroundColor: c.canvas,
+            ),
+          ),
+        ],
+      );
+    }
     if (_markdown && !_source) {
       return SelectionArea(
         child: Column(

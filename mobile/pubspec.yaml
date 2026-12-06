@@ -35,6 +35,7 @@ dependencies:
   web_socket_channel: ^3.0.3
   xml: ^7.0.1
   flutter_svg: ^2.3.2
+  webview_flutter: ^4.14.1
 
 dev_dependencies:
   flutter_test:
@@ -46,6 +47,7 @@ dev_dependencies:
   plugin_platform_interface: ^2.1.8
   # 测试里换掉播放器平台（VideoPlayerPlatform.instance），走 VideoView 真实的打开、释放流程
   video_player_platform_interface: ^6.9.0
+  webview_flutter_platform_interface: ^2.15.1
 
 flutter:
   uses-material-design: true
