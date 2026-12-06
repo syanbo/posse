@@ -60,6 +60,43 @@ func (h *permissionHub) ClearTerminal(terminalID string) {
 	h.mu.Unlock()
 }
 
+// CancelTerminal 清理该终端已缓存的同类放行规则，并立即拒绝并唤醒所有挂起中的审批等待（同步关闭飞书审批卡）。
+func (h *permissionHub) CancelTerminal(terminalID string) {
+	if terminalID == "" {
+		return
+	}
+	h.mu.Lock()
+	delete(h.sessionRules, terminalID)
+	var pending []*permWaiter
+	for _, w := range h.waits {
+		if w != nil && w.req.TerminalID == terminalID {
+			pending = append(pending, w)
+		}
+	}
+	h.mu.Unlock()
+	for _, w := range pending {
+		select {
+		case w.ch <- permOutcome{behavior: "deny", source: "cancelled"}:
+		default:
+		}
+	}
+}
+
+// HasPending 报告该终端当前是否存在尚未裁决的权限审批挂起请求。
+func (h *permissionHub) HasPending(terminalID string) bool {
+	if terminalID == "" {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, w := range h.waits {
+		if w != nil && w.req.TerminalID == terminalID {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *permissionHub) isSessionAllowed(terminalID string, keys []string) bool {
 	if terminalID == "" || len(keys) == 0 {
 		return false

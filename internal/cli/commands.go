@@ -1088,24 +1088,31 @@ func currentLarkScratchRoots() agent.ScratchRoots {
 	return roots
 }
 
-// currentReadOnlyScratchRoots 实时合并全局角色与飞书机器人的只读白名单（失败时 fail-closed 置空切片）。
+// currentReadOnlyScratchRoots 解析当前生效的只读白名单：
+// 绑定了全局角色（POSSE_ROLE_ID）时仅读取该角色的白名单（v3 单一事实源，绝不叠加机器人级白名单）；
+// 仅对未绑定角色的旧版飞书兼容终端回退读取 lark-bots.json。失败时 fail-closed 置空切片。
 func currentReadOnlyScratchRoots(socket string) agent.ScratchRoots {
-	roots := currentLarkScratchRoots()
 	roleID := strings.TrimSpace(os.Getenv("POSSE_ROLE_ID"))
-	if roleID == "" || socket == "" {
+	if roleID != "" {
+		roots := agent.DefaultScratchRoots()
+		roots.ReadOnlyHosts = nil
+		roots.TrustedScripts = nil
+		if socket == "" {
+			return roots
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		var role struct {
+			ReadOnlyHosts  []string `json:"readOnlyHosts"`
+			TrustedScripts []string `json:"trustedScripts"`
+		}
+		if err := rpc.Call(ctx, socket, "role.get", map[string]string{"id": roleID}, &role); err == nil {
+			roots.ReadOnlyHosts = role.ReadOnlyHosts
+			roots.TrustedScripts = role.TrustedScripts
+		}
 		return roots
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	var role struct {
-		ReadOnlyHosts  []string `json:"readOnlyHosts"`
-		TrustedScripts []string `json:"trustedScripts"`
-	}
-	if err := rpc.Call(ctx, socket, "role.get", map[string]string{"id": roleID}, &role); err == nil {
-		roots.ReadOnlyHosts = append(roots.ReadOnlyHosts, role.ReadOnlyHosts...)
-		roots.TrustedScripts = append(roots.TrustedScripts, role.TrustedScripts...)
-	}
-	return roots
+	return currentLarkScratchRoots()
 }
 
 // isSafeLarkToolCall 保留给现有测试与无 socket 场景使用。

@@ -204,6 +204,7 @@ func Open(path string) (*Store, error) {
 		{"disc_members", "permission", "TEXT NOT NULL DEFAULT ''"},
 		{"disc_members", "context_since_seq", "INTEGER NOT NULL DEFAULT 0"},
 		{"messages", "client_id", "TEXT NOT NULL DEFAULT ''"},
+		{"lark_bindings", "exclusive", "INTEGER NOT NULL DEFAULT 0"},
 		{"lark_cards", "thread_id", "TEXT NOT NULL DEFAULT ''"},
 		{"roles", "avatar", "TEXT NOT NULL DEFAULT ''"},
 	} {

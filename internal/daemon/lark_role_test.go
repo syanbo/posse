@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,7 +24,7 @@ func strPtr(s string) *string { return &s }
 // 1. v1 lark-bots.json 自动备份并无损迁移为全局角色 + RoleID，清空 ChatOverride 冗余覆写，重复调用幂等；
 // 2. EnsureDiscussion 支持绑定已有群聊与新建无 [Feishu] 前缀的标准群聊，DiscussionSummary.Lark == true；
 // 3. PostFromLark 支持飞书 @角色名 精准路由（未入群全局角色自动入群）；
-// 4. ResetBinding (/new) 原地推进 ContextSinceSeq 游标而不归档讨论或新建孤岛群聊。
+// 4. ResetBinding (/new) 按独占/共享精确分流：独占讨论原子归档并退役绑定，下条消息开启全新讨论。
 func TestLarkV1MigrationAndRoleRouting(t *testing.T) {
 	d, w, existingDisc := newDiscDaemon(t)
 
@@ -148,26 +150,27 @@ func TestLarkV1MigrationAndRoleRouting(t *testing.T) {
 		t.Fatalf("expected @QA mention to route to QA role, got member %+v", xm)
 	}
 
-	// 5. ResetBinding (/new) 原地重置上下文并推进游标，不归档群聊、不停用绑定
-	if err := h.ResetBinding(bot.ID, "oc_fresh"); err != nil {
+	// 5. ResetBinding (/new)：飞书独占讨论即使 @ 拉入过多个全局角色，/new 仍应原子归档旧讨论并退役绑定，下条消息开全新讨论
+	shared, err := h.ResetBinding(bot.ID, "oc_fresh")
+	if err != nil {
 		t.Fatal(err)
 	}
+	if shared {
+		t.Fatalf("expected exclusive feishu discussion (even after @QA) to be reset as non-shared")
+	}
 	discAfterReset, err := d.store.Discussion(bNew.DiscussionKey)
-	if err != nil || discAfterReset.Status != store.DiscussionActive {
-		t.Fatalf("expected discussion to stay active after /new, got status=%q err=%v", discAfterReset.Status, err)
+	if err != nil || discAfterReset.Status != store.DiscussionArchived {
+		t.Fatalf("expected exclusive discussion to be archived after /new, got status=%q err=%v", discAfterReset.Status, err)
 	}
-	bStillActive, err := d.store.ActiveLarkBinding(bot.ID, "oc_fresh")
-	if err != nil || !bStillActive.Active || bStillActive.DiscussionKey != bNew.DiscussionKey {
-		t.Fatalf("expected binding to remain active on same discussion after /new: %+v err=%v", bStillActive, err)
+	if _, err := d.store.ActiveLarkBinding(bot.ID, "oc_fresh"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected old exclusive binding deactivated after /new, got err=%v", err)
 	}
-	mAfterReset, err := d.store.Member(bNew.MemberID)
-	if err != nil || mAfterReset.ContextSinceSeq == 0 {
-		t.Fatalf("expected ContextSinceSeq advanced after /new, got %+v err=%v", mAfterReset, err)
+	bFreshNext, err := h.EnsureDiscussion(bot, "oc_fresh", "group", "Fresh")
+	if err != nil {
+		t.Fatal(err)
 	}
-	// 同群已拉入的其他成员（QA）也必须同步推进 ContextSinceSeq
-	qaAfterReset, err := d.store.Member(xm.ID)
-	if err != nil || qaAfterReset.ContextSinceSeq == 0 {
-		t.Fatalf("expected co-member QA ContextSinceSeq advanced after /new, got %+v err=%v", qaAfterReset, err)
+	if bFreshNext.DiscussionKey == bNew.DiscussionKey || !bFreshNext.Exclusive {
+		t.Fatalf("expected next message after /new to create a brand-new exclusive discussion, old=%s new=%+v", bNew.DiscussionKey, bFreshNext)
 	}
 }
 
@@ -322,8 +325,8 @@ func TestStage3ReviewRegressions(t *testing.T) {
 		t.Fatalf("post pending execution: %v", err)
 	}
 	execPendID := pxs[0].ID
-	if err := h.ResetBinding(botOnlyA.ID, "oc_pub"); err != nil {
-		t.Fatal(err)
+	if sharedReset, err := h.ResetBinding(botOnlyA.ID, "oc_pub"); err != nil || sharedReset {
+		t.Fatalf("expected exclusive reset without error, shared=%v err=%v", sharedReset, err)
 	}
 	if rx, err := d.store.Execution(execRunID); err != nil || rx.State != store.ExecStopped {
 		t.Fatalf("running execution not stopped by /new: state=%q err=%v", rx.State, err)
@@ -333,6 +336,9 @@ func TestStage3ReviewRegressions(t *testing.T) {
 	}
 	if pm, err := d.store.Member(bPub.MemberID); err != nil || pm.Paused != "" || pm.TaskID != "" || pm.Worker != "" {
 		t.Fatalf("member stuck paused or still bound after /new: %+v err=%v", pm, err)
+	}
+	if dd, err := d.store.Discussion(bPub.DiscussionKey); err != nil || dd.Status != store.DiscussionArchived {
+		t.Fatalf("expected exclusive discussion archived after /new, got status=%q err=%v", dd.Status, err)
 	}
 
 	// 7. P1-1: 中文无空格 @ + 含空格角色名 + 链深上限与私有成员过滤
@@ -401,5 +407,297 @@ func TestStage3ReviewRegressions(t *testing.T) {
 		if ids[i] != ids[0] {
 			t.Fatalf("concurrent ensureRoleMember inserted duplicate members: %v", ids)
 		}
+	}
+}
+
+// TestPhase1LarkV3MigrationWhitelistIsolation 验证 Phase 1.2 白名单按引用拓扑安全克隆隔离：
+//  1. 私聊机器人（TriggerSelf，带 TrustedScripts/ReadOnlyHosts）与公开群机器人（TriggerGroup，空白名单）共享同一全局角色时，
+//     迁移到 v3 自动克隆派生专属角色承接私聊白名单，绝不污染原共享角色；
+//  2. 仅被单一机器人独占的角色原地合并白名单；
+//  3. v2 迁移保留 lark-bots.v2.bak.json，且重复迁移幂等。
+func TestPhase1LarkV3MigrationWhitelistIsolation(t *testing.T) {
+	d, w, _ := newDiscDaemon(t)
+	sharedRole, err := d.store.SaveRole(store.Role{
+		Name:               "SharedBackend",
+		Description:        "Backend engineer",
+		Agent:              "claude",
+		Permission:         store.RolePermAsk,
+		DefaultWorkspaceID: w.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exclusiveRole, err := d.store.SaveRole(store.Role{
+		Name:               "SoloOps",
+		Description:        "Solo ops",
+		Agent:              "claude",
+		Permission:         store.RolePermAsk,
+		DefaultWorkspaceID: w.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scriptPath := filepath.Join(t.TempDir(), "deploy.sh")
+	if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\necho ok\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	v2 := lark.Config{
+		SchemaVersion: 2,
+		OwnerOpenID:   "ou_owner",
+		Bots: []lark.BotConfig{
+			{
+				ID:             "bot_priv",
+				Name:           "PrivateOps",
+				Profile:        "priv",
+				Enabled:        true,
+				RoleID:         sharedRole.ID,
+				TriggerPolicy:  lark.TriggerSelf,
+				ReadOnlyHosts:  []string{"internal.corp.local"},
+				TrustedScripts: []string{scriptPath},
+			},
+			{
+				ID:            "bot_pub",
+				Name:          "PublicQA",
+				Profile:       "pub",
+				Enabled:       true,
+				RoleID:        sharedRole.ID,
+				TriggerPolicy: lark.TriggerGroup,
+			},
+			{
+				ID:             "bot_solo",
+				Name:           "SoloBot",
+				Profile:        "solo",
+				Enabled:        true,
+				RoleID:         exclusiveRole.ID,
+				TriggerPolicy:  lark.TriggerSelf,
+				ReadOnlyHosts:  []string{"metrics.corp.local"},
+				TrustedScripts: []string{scriptPath},
+			},
+		},
+	}
+	if err := lark.SaveConfig(d.cfg.Home, v2); err != nil {
+		t.Fatal(err)
+	}
+
+	migrated, err := migrateLarkConfigToRoles(d.cfg.Home, d.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if migrated.SchemaVersion != lark.CurrentSchemaVersion {
+		t.Fatalf("expected schemaVersion=%d, got %d", lark.CurrentSchemaVersion, migrated.SchemaVersion)
+	}
+	if _, err := os.Stat(filepath.Join(d.cfg.Home, "lark-bots.v2.bak.json")); err != nil {
+		t.Fatalf("expected v2 backup file: %v", err)
+	}
+
+	privBot, pubBot, soloBot := migrated.Bots[0], migrated.Bots[1], migrated.Bots[2]
+	if privBot.RoleID == sharedRole.ID {
+		t.Fatalf("expected private bot sharing role with public bot to clone a dedicated role, still=%s", privBot.RoleID)
+	}
+	if pubBot.RoleID != sharedRole.ID {
+		t.Fatalf("expected public bot to stay on original shared role %s, got %s", sharedRole.ID, pubBot.RoleID)
+	}
+	if soloBot.RoleID != exclusiveRole.ID {
+		t.Fatalf("expected exclusive role to merge in place %s, got %s", exclusiveRole.ID, soloBot.RoleID)
+	}
+	for _, b := range migrated.Bots {
+		if len(b.ReadOnlyHosts) != 0 || len(b.TrustedScripts) != 0 || b.Agent != "" || b.PermissionMode != "" {
+			t.Fatalf("expected v3 bot cleaned of legacy fields/whitelists: %+v", b)
+		}
+	}
+
+	origSharedAfter, err := d.store.Role(sharedRole.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(origSharedAfter.ReadOnlyHosts) != 0 || len(origSharedAfter.TrustedScripts) != 0 {
+		t.Fatalf("shared role polluted with private whitelist: %+v", origSharedAfter)
+	}
+	clonedPrivRole, err := d.store.Role(privBot.RoleID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(clonedPrivRole.ReadOnlyHosts, "internal.corp.local") || !slices.Contains(clonedPrivRole.TrustedScripts, scriptPath) {
+		t.Fatalf("cloned private role missing whitelist: %+v", clonedPrivRole)
+	}
+	mergedSolo, err := d.store.Role(exclusiveRole.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(mergedSolo.ReadOnlyHosts, "metrics.corp.local") || !slices.Contains(mergedSolo.TrustedScripts, scriptPath) {
+		t.Fatalf("exclusive role missing merged whitelist: %+v", mergedSolo)
+	}
+
+	// 二次调用严格幂等
+	rolesBefore, _ := d.store.Roles()
+	if _, err := migrateLarkConfigToRoles(d.cfg.Home, d.store); err != nil {
+		t.Fatal(err)
+	}
+	rolesAfter, _ := d.store.Roles()
+	if len(rolesAfter) != len(rolesBefore) {
+		t.Fatalf("expected idempotent v3 migration, roles grew from %d to %d", len(rolesBefore), len(rolesAfter))
+	}
+}
+
+type fakePermWatcher struct {
+	mu       sync.Mutex
+	resolved []string
+}
+
+func (f *fakePermWatcher) WatchPermission(PermRequest) bool { return true }
+func (f *fakePermWatcher) PermissionResolved(reqID, behavior, source string) {
+	f.mu.Lock()
+	f.resolved = append(f.resolved, reqID+":"+behavior+":"+source)
+	f.mu.Unlock()
+}
+
+// TestPhase1ResetBindingSharedVsExclusiveAndPendingPerms 验证 Phase 1.1 关键边界：
+// 1. 绑定已有共享群聊时 /new 走分支 B：不归档群聊、不停用绑定、不碰同群其他成员、仅停止接待成员且不标 paused；
+// 2. 独占讨论存在无 TaskID 的 starting 轮次与挂起权限审批时，/new 单事务归档不报 ErrBusyDiscuss，挂起审批立即被取消，且 SyncTarget 退役后仍能凭 lark_cards 收拢终态卡。
+func TestPhase1ResetBindingSharedVsExclusiveAndPendingPerms(t *testing.T) {
+	d, w, sharedDisc := newDiscDaemon(t)
+	h := larkHost{d: d}
+
+	rMain, err := d.store.SaveRole(store.Role{Name: "MainBot", Agent: "claude", Permission: store.RolePermAsk, DefaultWorkspaceID: w.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rPeer, err := d.store.SaveRole(store.Role{Name: "PeerDev", Agent: "codex", Permission: store.RolePermAsk, DefaultWorkspaceID: w.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerMember, err := d.ensureRoleMember(context.Background(), sharedDisc, rPeer)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bot := lark.BotConfig{
+		ID:      "bot_p1",
+		Name:    "P1Bot",
+		Profile: "p1",
+		Enabled: true,
+		RoleID:  rMain.ID,
+		Chats: []lark.ChatOverride{{
+			ChatID:        "oc_shared",
+			DiscussionKey: sharedDisc.Key,
+		}},
+	}
+	if err := lark.SaveConfig(d.cfg.Home, lark.Config{SchemaVersion: lark.CurrentSchemaVersion, OwnerOpenID: "ou_owner", Bots: []lark.BotConfig{bot}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 共享群聊分支 B：同群 peerMember 有排队轮次时，/new 只停接待成员，不归档共享群也不取消 peerMember 的轮次
+	effShared, _ := bot.EffectiveForChat("oc_shared")
+	bShared, err := h.EnsureDiscussion(effShared, "oc_shared", "group", "Shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bShared.Exclusive {
+		t.Fatalf("expected bound existing discussion to have Exclusive=false")
+	}
+	_, peerExecs, _, err := d.store.PostMessageMulti(store.PostInput{
+		Discussion: sharedDisc.Key,
+		Body:       "peer work",
+		Target:     peerMember.ID,
+		Targets:    []string{peerMember.ID},
+		ClientID:   "peer-q-1",
+		At:         time.Now(),
+	})
+	if err != nil || len(peerExecs) == 0 {
+		t.Fatalf("post peer work: %v", err)
+	}
+	_, hostExecs, _, err := d.store.PostMessageMulti(store.PostInput{
+		Discussion: sharedDisc.Key,
+		Body:       "host work",
+		Target:     bShared.MemberID,
+		Targets:    []string{bShared.MemberID},
+		ClientID:   "host-q-1",
+		At:         time.Now(),
+	})
+	if err != nil || len(hostExecs) == 0 {
+		t.Fatalf("post host work: %v", err)
+	}
+
+	isShared, err := h.ResetBinding(bot.ID, "oc_shared")
+	if err != nil || !isShared {
+		t.Fatalf("expected shared=true reset without error, got shared=%v err=%v", isShared, err)
+	}
+	if sd, err := d.store.Discussion(sharedDisc.Key); err != nil || sd.Status != store.DiscussionActive {
+		t.Fatalf("shared discussion must stay active after /new: status=%q err=%v", sd.Status, err)
+	}
+	if px, err := d.store.Execution(peerExecs[0].ID); err != nil || px.State != store.ExecQueued {
+		t.Fatalf("peer member queued execution must not be cancelled: state=%q err=%v", px.State, err)
+	}
+	if hx, err := d.store.Execution(hostExecs[0].ID); err != nil || hx.State != store.ExecCancelled {
+		t.Fatalf("receiving member queued execution should be cancelled: state=%q err=%v", hx.State, err)
+	}
+	if hm, err := d.store.Member(bShared.MemberID); err != nil || hm.Paused != "" {
+		t.Fatalf("receiving member must not be paused after shared /new: %+v err=%v", hm, err)
+	}
+
+	// 2. 独占群聊分支 A：存在无 TaskID 的 starting 轮次 + 挂起权限审批 + lark_cards 兜底
+	bExcl, err := h.EnsureDiscussion(bot, "oc_p2p", "p2p", "DM")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bExcl.Exclusive {
+		t.Fatalf("expected auto-created p2p discussion to have Exclusive=true")
+	}
+	_, startExecs, _, err := d.store.PostMessageMulti(store.PostInput{
+		Discussion: bExcl.DiscussionKey,
+		Body:       "starting round",
+		Target:     bExcl.MemberID,
+		Targets:    []string{bExcl.MemberID},
+		ClientID:   "start-1",
+		At:         time.Now(),
+	})
+	if err != nil || len(startExecs) == 0 {
+		t.Fatalf("post starting work: %v", err)
+	}
+	// 人工置为 starting 且不绑定 TaskID，模拟 startRound 启动窗口
+	if _, ok, err := d.claimExecution(store.ClaimInput{Exec: startExecs[0].ID, At: time.Now()}); err != nil || !ok {
+		t.Fatalf("claim starting exec: ok=%v err=%v", ok, err)
+	}
+	_ = d.store.SaveLarkCard(store.LarkCard{
+		Kind: "exec", RefID: startExecs[0].ID, BotID: bot.ID, ChatID: "oc_p2p",
+		ReplyTo: "om_1", CardMsgID: "om_card_1", DiscussionKey: bExcl.DiscussionKey, Status: "active",
+	})
+
+	// 挂起一个终端权限等待，验证 CancelTerminal 立即取消返回 deny
+	watcher := &fakePermWatcher{}
+	d.perms.SetWatcher(watcher)
+	d.perms.timeout = 10 * time.Second
+	holdRes := make(chan string, 1)
+	go func() {
+		holdRes <- d.perms.Hold(context.Background(), "t_fake_hold", "claude", json.RawMessage(`{"tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/x"}}`), nil, nil)
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for !d.perms.HasPending("t_fake_hold") && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	d.perms.CancelTerminal("t_fake_hold")
+	select {
+	case res := <-holdRes:
+		if res != "deny" {
+			t.Fatalf("expected CancelTerminal to resolve Hold with deny, got %q", res)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("Hold did not unblock after CancelTerminal")
+	}
+
+	isSharedExcl, err := h.ResetBinding(bot.ID, "oc_p2p")
+	if err != nil || isSharedExcl {
+		t.Fatalf("expected exclusive reset even with taskless starting round, shared=%v err=%v", isSharedExcl, err)
+	}
+	if ed, err := d.store.Discussion(bExcl.DiscussionKey); err != nil || ed.Status != store.DiscussionArchived {
+		t.Fatalf("expected exclusive discussion archived, status=%q err=%v", ed.Status, err)
+	}
+	if sx, err := d.store.Execution(startExecs[0].ID); err != nil || sx.State != store.ExecStopped {
+		t.Fatalf("expected taskless starting round stopped, state=%q err=%v", sx.State, err)
+	}
+	// 绑定已退役后，SyncTarget(!followRoot) 仍应通过 lark_cards 兜底定位，确保卡片可收拢
+	tb, replyTo, _, ok := h.SyncTarget(bExcl.DiscussionKey, startExecs[0].ID, false)
+	if !ok || tb.BotID != bot.ID || tb.ChatID != "oc_p2p" || replyTo != "om_1" {
+		t.Fatalf("expected SyncTarget fallback via lark_cards after deactivation, got ok=%v tb=%+v replyTo=%q", ok, tb, replyTo)
 	}
 }

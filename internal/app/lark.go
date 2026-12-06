@@ -741,6 +741,11 @@ func (a *app) larkBotEditor(c *ui.Context) {
 				}
 			}
 		})
+		if d.TriggerPolicy != "" && d.TriggerPolicy != lark.TriggerSelf {
+			if br := a.findGlobalRole(d.RoleID); br != nil && len(br.TrustedScripts) > 0 {
+				ui.Text(c, m.LarkPublicTrustedScriptWarn()).FontSize(fsSmall).TextColor(colors(c.Theme()).honey)
+			}
+		}
 		ctxCounts := []int{0, 10, 20, 30}
 		ctxIdx := 0
 		switch {
@@ -960,6 +965,19 @@ func (a *app) larkChatEditor(c *ui.Context) {
 				}
 			}
 		})
+		effTrig := d.TriggerPolicy
+		if effTrig == "" {
+			effTrig = parentBot.TriggerPolicy
+		}
+		effRoleID := d.RoleID
+		if effRoleID == "" {
+			effRoleID = parentBot.RoleID
+		}
+		if effTrig != "" && effTrig != lark.TriggerSelf {
+			if cr := a.findGlobalRole(effRoleID); cr != nil && len(cr.TrustedScripts) > 0 {
+				ui.Text(c, m.LarkPublicTrustedScriptWarn()).FontSize(fsSmall).TextColor(colors(c.Theme()).honey)
+			}
+		}
 
 		ui.Text(c, m.LarkChatEffectHint()).FontSize(fsSmall).TextColor(t.TextMuted)
 

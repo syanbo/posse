@@ -23,7 +23,7 @@ const (
 	PermAsk  = "ask"  // 敏感工具走飞书/手机审批卡片（超时退回终端）
 	PermSkip = "skip" // 跳过工具审批
 
-	CurrentSchemaVersion = 2 // v2：渠道连接 + 路由绑定引用全局角色库（自动迁移 v1 冗余覆写）
+	CurrentSchemaVersion = 3 // v3：纯连接 + 路由绑定引用全局角色库，白名单与执行能力统一收口到 Role
 )
 
 // Config 存在 $POSSE_HOME/lark-bots.json，描述所有已配置的飞书机器人与全局主人身份。
@@ -179,16 +179,25 @@ func NormalizeBot(b BotConfig) BotConfig {
 	b.DiscussionKey = strings.TrimSpace(b.DiscussionKey)
 	b.WorkspaceID = strings.TrimSpace(b.WorkspaceID)
 	b.Agent = agent.NormalizeName(b.Agent)
-	if b.Agent == "" {
-		b.Agent = "antigravity"
-	}
 	b.Model = strings.TrimSpace(b.Model)
 	b.Effort = strings.ToLower(strings.TrimSpace(b.Effort))
 	if b.Name == "" {
 		b.Name = b.Profile
 	}
-	if b.PermissionMode != PermSkip {
-		b.PermissionMode = PermAsk
+	if b.RoleID != "" {
+		// v3：已绑定全局角色时执行能力由 Role 决定，不再强制回填旧版默认 Agent/PermissionMode
+		b.Agent = ""
+		b.Model = ""
+		b.Effort = ""
+		b.Role = ""
+		b.PermissionMode = ""
+	} else {
+		if b.Agent == "" {
+			b.Agent = "antigravity"
+		}
+		if b.PermissionMode != PermSkip {
+			b.PermissionMode = PermAsk
+		}
 	}
 	switch b.TriggerPolicy {
 	case TriggerAllowlist, TriggerGroup:
@@ -306,16 +315,20 @@ func ValidateChatOverride(c ChatOverride) error {
 // ValidateEffectiveBot 校验机器人自身及所有群分身在合并后的生效模型/思考深度是否合法。
 func ValidateEffectiveBot(b BotConfig) error {
 	norm := NormalizeBot(b)
-	if err := agent.ValidateModel(norm.Agent, agent.Model{Name: norm.Model, Effort: norm.Effort}); err != nil {
-		return err
+	if norm.RoleID == "" && norm.Agent != "" {
+		if err := agent.ValidateModel(norm.Agent, agent.Model{Name: norm.Model, Effort: norm.Effort}); err != nil {
+			return err
+		}
 	}
 	for _, ch := range norm.Chats {
 		if err := ValidateChatOverride(ch); err != nil {
 			return err
 		}
 		eff, _ := norm.EffectiveForChat(ch.ChatID)
-		if err := agent.ValidateModel(eff.Agent, agent.Model{Name: eff.Model, Effort: eff.Effort}); err != nil {
-			return err
+		if eff.RoleID == "" && eff.Agent != "" {
+			if err := agent.ValidateModel(eff.Agent, agent.Model{Name: eff.Model, Effort: eff.Effort}); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

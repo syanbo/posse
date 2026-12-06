@@ -167,18 +167,45 @@ func (a *app) groupChatsSidebar(c *ui.Context) bool {
 	}
 	shown := head.AnimateTo("groupchats-open", target, ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut})
 	collapsible(c, shown, func() {
+		var hasLocal, hasLark bool
+		for _, s := range a.disc.list {
+			if s.Status == "archived" {
+				continue
+			}
+			if s.Lark {
+				hasLark = true
+			} else {
+				hasLocal = true
+			}
+		}
+		showFilter := hasLocal && hasLark
+		if !showFilter && a.discFilter != 0 {
+			a.discFilter = 0
+		}
 		var activeList, archivedList []discSummary
 		for _, s := range a.disc.list {
 			if s.Status == "archived" {
 				archivedList = append(archivedList, s)
-			} else {
-				activeList = append(activeList, s)
+				continue
 			}
+			if a.discFilter == 1 && s.Lark {
+				continue
+			}
+			if a.discFilter == 2 && !s.Lark {
+				continue
+			}
+			activeList = append(activeList, s)
 		}
 		curKey := a.activeDiscKey()
 		// 群聊卡片与分界线共用 navIndent 缩进对齐到侧栏子级；
 		// 「已归档」行参考「群聊后台终端」用 statusSlot 放折叠箭头，让「已归档 (N)」文字与卡片正文左对齐。
 		ui.Column(c).Gap(2).Padding(2, 0, 2, 0).Children(func() {
+			if showFilter {
+				ui.Row(c).Gap(4).Padding(2, navPad, 4, navIndent+navPad).AlignItems(ui.Center).Children(func() {
+					segmented(c.Key("groupchats-filter"), &a.discFilter, m.GroupChatTitle(),
+						m.GroupChatFilterAll(), m.GroupChatFilterLocal(), m.GroupChatFilterLark())
+				})
+			}
 			if len(activeList) == 0 && len(archivedList) == 0 {
 				ui.Row(c).Height(sz(28)).Padding(0, navPad, 0, navIndent+navPad).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, m.GroupChatEmpty()).FontSize(fsSmall).TextColor(p.faint).SingleLine()

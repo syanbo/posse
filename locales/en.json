@@ -13425,6 +13425,18 @@
   "@groupChatLarkBadge": {
     "description": "Short tag shown on a group chat row when bound to an active Feishu channel."
   },
+  "groupChatFilterAll": "All",
+  "@groupChatFilterAll": {
+    "description": "Sidebar group chats filter option showing all active group chats."
+  },
+  "groupChatFilterLocal": "Local",
+  "@groupChatFilterLocal": {
+    "description": "Sidebar group chats filter option showing only non-Feishu group chats."
+  },
+  "groupChatFilterLark": "Feishu Chats",
+  "@groupChatFilterLark": {
+    "description": "Sidebar group chats filter option showing only Feishu-bound group chats."
+  },
   "groupChatRoleFromLibrary": "Fill from Role",
   "@groupChatRoleFromLibrary": {
     "description": "Label of the optional selector in the Add Member dialog that prefills fields from a saved global role."
@@ -13440,6 +13452,10 @@
   "larkRoleUnbound": "Unbound (Custom)",
   "@larkRoleUnbound": {
     "description": "Settings › Feishu: option meaning the bot is not bound to a global role and uses inline fields."
+  },
+  "larkPublicTrustedScriptWarn": "Warning: this role has trusted scripts configured. Non-owner group members can trigger them without approval under this trigger policy.",
+  "@larkPublicTrustedScriptWarn": {
+    "description": "Settings › Feishu: security warning shown when a non-self trigger policy is bound to a role that has trusted scripts."
   },
   "larkBindGroupChat": "Target Group Chat",
   "@larkBindGroupChat": {

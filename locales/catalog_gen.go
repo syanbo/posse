@@ -37775,6 +37775,48 @@ func (msgs Messages) GroupChatLarkBadge() string {
 	return Catalog.Format(msgs.locale, "groupChatLarkBadge", nil)
 }
 
+// GroupChatFilterAll says "All"
+// in the language the app shows.
+//
+// Sidebar group chats filter option showing all active group chats.
+func GroupChatFilterAll() string { return In(i18n.Locale()).GroupChatFilterAll() }
+
+// GroupChatFilterAll says "All"
+// in the language of msgs.
+//
+// Sidebar group chats filter option showing all active group chats.
+func (msgs Messages) GroupChatFilterAll() string {
+	return Catalog.Format(msgs.locale, "groupChatFilterAll", nil)
+}
+
+// GroupChatFilterLocal says "Local"
+// in the language the app shows.
+//
+// Sidebar group chats filter option showing only non-Feishu group chats.
+func GroupChatFilterLocal() string { return In(i18n.Locale()).GroupChatFilterLocal() }
+
+// GroupChatFilterLocal says "Local"
+// in the language of msgs.
+//
+// Sidebar group chats filter option showing only non-Feishu group chats.
+func (msgs Messages) GroupChatFilterLocal() string {
+	return Catalog.Format(msgs.locale, "groupChatFilterLocal", nil)
+}
+
+// GroupChatFilterLark says "Feishu Chats"
+// in the language the app shows.
+//
+// Sidebar group chats filter option showing only Feishu-bound group chats.
+func GroupChatFilterLark() string { return In(i18n.Locale()).GroupChatFilterLark() }
+
+// GroupChatFilterLark says "Feishu Chats"
+// in the language of msgs.
+//
+// Sidebar group chats filter option showing only Feishu-bound group chats.
+func (msgs Messages) GroupChatFilterLark() string {
+	return Catalog.Format(msgs.locale, "groupChatFilterLark", nil)
+}
+
 // GroupChatRoleFromLibrary says "Fill from Role"
 // in the language the app shows.
 //
@@ -37837,6 +37879,22 @@ func LarkRoleUnbound() string { return In(i18n.Locale()).LarkRoleUnbound() }
 // and uses inline fields.
 func (msgs Messages) LarkRoleUnbound() string {
 	return Catalog.Format(msgs.locale, "larkRoleUnbound", nil)
+}
+
+// LarkPublicTrustedScriptWarn says "Warning: this role has trusted scripts configured. Non-owner group members can trigger them without approval under th…"
+// in the language the app shows.
+//
+// Settings › Feishu: security warning shown when a non-self trigger
+// policy is bound to a role that has trusted scripts.
+func LarkPublicTrustedScriptWarn() string { return In(i18n.Locale()).LarkPublicTrustedScriptWarn() }
+
+// LarkPublicTrustedScriptWarn says "Warning: this role has trusted scripts configured. Non-owner group members can trigger them without approval under th…"
+// in the language of msgs.
+//
+// Settings › Feishu: security warning shown when a non-self trigger
+// policy is bound to a role that has trusted scripts.
+func (msgs Messages) LarkPublicTrustedScriptWarn() string {
+	return Catalog.Format(msgs.locale, "larkPublicTrustedScriptWarn", nil)
 }
 
 // LarkBindGroupChat says "Target Group Chat"

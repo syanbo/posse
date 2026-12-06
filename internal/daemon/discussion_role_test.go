@@ -13,7 +13,7 @@ import (
 // 1. discussion.post 按需 @ 全局角色（roleIds 或 targets）自动拉入群并排期，重复 @ 复用同一成员；
 // 2. 正文自然 @ 提及其他全局角色/群成员时，上下文附上 Collaborators mentioned 编排线索；
 // 3. 硬只读角色（Codex readonly）与写入角色同目录并发执行不触发 held，非硬只读（Cursor readonly）仍触发 held；
-// 4. SetMemberContextSinceSeq 推进后，后续轮次上下文跳过游标之前的历史消息。
+// 4. 再次 @ 同名角色复用已有成员并正常读取后续轮次上下文。
 func TestDiscussionOnDemandRoleJoinAndNaturalMentions(t *testing.T) {
 	d, w, disc := newDiscDaemon(t)
 
@@ -91,17 +91,9 @@ func TestDiscussionOnDemandRoleJoinAndNaturalMentions(t *testing.T) {
 	if s := d.liveSession(xr.Worker); s != nil {
 		d.setAgent(s, term.AgentState{Status: agent.StatusIdle})
 	}
-	// 推进 Reviewer 的上下文起点游标（模拟飞书 /new），再发新消息时不应带入此前历史
-	discNow, err := d.store.Discussion(disc.Key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := d.store.SetMemberContextSinceSeq(xr.Member, discNow.MsgSeq); err != nil {
-		t.Fatal(err)
-	}
 	r3 := call(t, d.discPost, map[string]any{
 		"discussion": disc.Key,
-		"body":       "fresh round after reset",
+		"body":       "follow-up round after reuse",
 		"targets":    []string{"Reviewer"},
 		"clientId":   "c-ondemand-3",
 	}).(discPostResult)
@@ -114,10 +106,7 @@ func TestDiscussionOnDemandRoleJoinAndNaturalMentions(t *testing.T) {
 	}
 	xr2 := waitExec(t, d, r3.Executions[0].ID, store.ExecRunning)
 	page2 := call(t, d.discRead, map[string]any{"execution": xr2.ID, "caller": xr2.Worker}).(store.ContextPage)
-	if strings.Contains(page2.Text, "please design login flow") {
-		t.Fatalf("context after SetMemberContextSinceSeq leaked old history:\n%s", page2.Text)
-	}
-	if !strings.Contains(page2.Text, "fresh round after reset") {
+	if !strings.Contains(page2.Text, "follow-up round after reuse") {
 		t.Fatalf("missing new request body:\n%s", page2.Text)
 	}
 }

@@ -64,6 +64,7 @@ type LarkBinding struct {
 	Agent          string    `json:"agent,omitempty"`
 	PermissionMode string    `json:"permissionMode,omitempty"` // ask | skip
 	Active         bool      `json:"active"`
+	Exclusive      bool      `json:"exclusive,omitempty"` // true 表示由飞书自动新建的专属讨论，/new 可直接归档换新
 	CreatedAt      time.Time `json:"createdAt"`
 	UpdatedAt      time.Time `json:"updatedAt"`
 }
@@ -82,7 +83,7 @@ type LarkCard struct {
 	UpdatedAt     time.Time `json:"updatedAt"`
 }
 
-const larkBindingCols = `id, bot_id, chat_id, chat_type, discussion_key, member_id, workspace_id, agent, permission_mode, active, created_at, updated_at`
+const larkBindingCols = `id, bot_id, chat_id, chat_type, discussion_key, member_id, workspace_id, agent, permission_mode, active, exclusive, created_at, updated_at`
 
 func (s *Store) ActiveLarkBinding(botID, chatID string) (LarkBinding, error) {
 	return scanLarkBinding(s.reader().QueryRow(`
@@ -142,17 +143,22 @@ func (s *Store) SaveLarkBinding(b LarkBinding) error {
 	if b.Active {
 		act = 1
 	}
+	excl := 0
+	if b.Exclusive {
+		excl = 1
+	}
 	_, err := s.db.Exec(`
-		INSERT INTO lark_bindings(id, bot_id, chat_id, chat_type, thread_key, discussion_key, member_id, workspace_id, agent, permission_mode, active, created_at, updated_at)
-		VALUES(?,?,?,?,'',?,?,?,?,?,?,?,?)
+		INSERT INTO lark_bindings(id, bot_id, chat_id, chat_type, thread_key, discussion_key, member_id, workspace_id, agent, permission_mode, active, exclusive, created_at, updated_at)
+		VALUES(?,?,?,?,'',?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET
 			member_id=excluded.member_id,
 			workspace_id=excluded.workspace_id,
 			agent=excluded.agent,
 			permission_mode=excluded.permission_mode,
 			active=excluded.active,
+			exclusive=excluded.exclusive,
 			updated_at=excluded.updated_at`,
-		b.ID, b.BotID, b.ChatID, b.ChatType, b.DiscussionKey, b.MemberID, b.WorkspaceID, b.Agent, b.PermissionMode, act, ms(b.CreatedAt), ms(b.UpdatedAt))
+		b.ID, b.BotID, b.ChatID, b.ChatType, b.DiscussionKey, b.MemberID, b.WorkspaceID, b.Agent, b.PermissionMode, act, excl, ms(b.CreatedAt), ms(b.UpdatedAt))
 	return err
 }
 
@@ -164,13 +170,14 @@ func (s *Store) DeactivateLarkBinding(botID, chatID string) error {
 
 func scanLarkBinding(row interface{ Scan(...any) error }) (LarkBinding, error) {
 	var b LarkBinding
-	var act int
+	var act, excl int
 	var created, updated int64
-	err := row.Scan(&b.ID, &b.BotID, &b.ChatID, &b.ChatType, &b.DiscussionKey, &b.MemberID, &b.WorkspaceID, &b.Agent, &b.PermissionMode, &act, &created, &updated)
+	err := row.Scan(&b.ID, &b.BotID, &b.ChatID, &b.ChatType, &b.DiscussionKey, &b.MemberID, &b.WorkspaceID, &b.Agent, &b.PermissionMode, &act, &excl, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return b, ErrNotFound
 	}
 	b.Active = act != 0
+	b.Exclusive = excl != 0
 	b.CreatedAt = fromMS(created)
 	b.UpdatedAt = fromMS(updated)
 	return b, err

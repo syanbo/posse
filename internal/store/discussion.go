@@ -282,10 +282,9 @@ type Member struct {
 	// Access 是除了拥有者还有谁能 @ 它、让它执行：空是只有拥有者，AccessAll 是讨论里所有人，
 	// 否则是逗号分隔、排好序的指纹。只有拥有者能改；拥有者的电脑按本机确认过的这份核对，不信房主那份
 	Access string `json:"access,omitempty"`
-	// RoleID、Permission、ContextSinceSeq 是本机扩展字段：不进局域网协议同步，兼容旧版房主与加入者。
-	RoleID          string `json:"roleId,omitempty"`
-	Permission      string `json:"permission,omitempty"`      // "" 继承 | "ask" | "skip" | "readonly"
-	ContextSinceSeq int64  `json:"contextSinceSeq,omitempty"` // 上下文截断起始序号（供飞书 /new 重置上下文，跳过此前旧历史）
+	// RoleID、Permission 是本机扩展字段：不进局域网协议同步，兼容旧版房主与加入者。
+	RoleID     string `json:"roleId,omitempty"`
+	Permission string `json:"permission,omitempty"` // "" 继承 | "ask" | "skip" | "readonly"
 }
 
 // AccessAll 是 Member.Access 的「讨论里所有人」。
@@ -448,14 +447,14 @@ func scanDiscussion(row interface{ Scan(...any) error }) (Discussion, error) {
 	return d, err
 }
 
-const memberCols = `id,discussion,name,role,agent,model,effort,workspace_id,workspace_label,config_version,task_id,worker,worker_config,paused,recv_seq,removed_at,rev,created_at,owner,generation,access,role_id,permission,context_since_seq`
+const memberCols = `id,discussion,name,role,agent,model,effort,workspace_id,workspace_label,config_version,task_id,worker,worker_config,paused,recv_seq,removed_at,rev,created_at,owner,generation,access,role_id,permission`
 
 func scanMember(row interface{ Scan(...any) error }) (Member, error) {
 	var m Member
 	var created int64
 	var removed sql.NullInt64
 	err := row.Scan(&m.ID, &m.Discussion, &m.Name, &m.Role, &m.Agent, &m.Model, &m.Effort, &m.WorkspaceID, &m.WorkspaceLabel, &m.ConfigVersion,
-		&m.TaskID, &m.Worker, &m.WorkerConfig, &m.Paused, &m.RecvSeq, &removed, &m.Rev, &created, &m.Owner, &m.Generation, &m.Access, &m.RoleID, &m.Permission, &m.ContextSinceSeq)
+		&m.TaskID, &m.Worker, &m.WorkerConfig, &m.Paused, &m.RecvSeq, &removed, &m.Rev, &created, &m.Owner, &m.Generation, &m.Access, &m.RoleID, &m.Permission)
 	if errors.Is(err, sql.ErrNoRows) {
 		return m, ErrNotFound
 	}
@@ -880,8 +879,8 @@ func addMember(tx *sql.Tx, m Member, client string) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(`INSERT INTO disc_members(id,discussion,name,role,agent,model,effort,workspace_id,workspace_label,config_version,rev,created_at,owner,generation,client_id,access,role_id,permission,context_since_seq) VALUES(?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?)`,
-		m.ID, m.Discussion, m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, rev, ms(m.CreatedAt), m.Owner, m.Generation, client, m.Access, m.RoleID, m.Permission, m.ContextSinceSeq)
+	_, err = tx.Exec(`INSERT INTO disc_members(id,discussion,name,role,agent,model,effort,workspace_id,workspace_label,config_version,rev,created_at,owner,generation,client_id,access,role_id,permission) VALUES(?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?)`,
+		m.ID, m.Discussion, m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, rev, ms(m.CreatedAt), m.Owner, m.Generation, client, m.Access, m.RoleID, m.Permission)
 	return err
 }
 
@@ -1079,26 +1078,144 @@ func (s *Store) SetMemberPaused(id, reason string) error {
 	})
 }
 
-// SetMemberContextSinceSeq 推进成员上下文起始序号（如飞书 /new 重置上下文，防止读回此前旧历史）。
-func (s *Store) SetMemberContextSinceSeq(id string, seq int64) error {
-	if seq < 0 {
-		seq = 0
-	}
-	return s.withTx(func(tx *sql.Tx) error {
-		m, err := scanMember(tx.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE id=?`, id))
-		if err != nil {
-			return err
+// HasCollabPeople 报告该讨论是否存在局域网外部协作者记录（不含房主本人）。
+func (s *Store) HasCollabPeople(key string) (bool, error) {
+	var exists int
+	err := s.reader().QueryRow(`SELECT EXISTS(SELECT 1 FROM collab_people WHERE room=? AND host=0)`, key).Scan(&exists)
+	return exists != 0, err
+}
+
+// ArchiveAndDrainDiscussion 在单个写事务内原子终止讨论的全部排队与在途轮次（含尚未绑定 TaskID 的 starting）、
+// 结束关联任务、解绑全部活跃成员 worker 并归档讨论，防止分步执行期间新消息插队触发 ErrBusyDiscuss。
+func (s *Store) ArchiveAndDrainDiscussion(key, reason string, at time.Time) (stoppedExecs []Execution, workers []string, err error) {
+	err = s.withTx(func(tx *sql.Tx) error {
+		d, derr := scanDiscussion(tx.QueryRow(`SELECT `+discCols+` FROM discussions WHERE key=?`, key))
+		if derr != nil {
+			return derr
 		}
-		if seq <= m.ContextSinceSeq {
+		if d.Status == DiscussionArchived {
 			return nil
 		}
-		rev, err := bump(tx, m.Discussion)
-		if err != nil {
-			return err
+		workerSet := map[string]bool{}
+		addWorker := func(w string) {
+			if w != "" && !workerSet[w] {
+				workerSet[w] = true
+				workers = append(workers, w)
+			}
 		}
-		_, err = tx.Exec(`UPDATE disc_members SET context_since_seq=?, recv_seq=MAX(recv_seq, ?), rev=? WHERE id=?`, seq, seq, rev, id)
-		return err
+		allStates := append(append([]string{}, pendingStates...), activeStates...)
+		xs, qerr := collect(tx, scanExecution, `SELECT `+execCols+` FROM disc_executions WHERE discussion=? AND state IN `+inList(allStates)+` ORDER BY created_at, rowid`, key)
+		if qerr != nil {
+			return qerr
+		}
+		rev, berr := bump(tx, key)
+		if berr != nil {
+			return berr
+		}
+		for _, x := range xs {
+			nextState := ExecStopped
+			if ExecPending(x.State) {
+				nextState = ExecCancelled
+			}
+			if _, uerr := tx.Exec(`UPDATE disc_executions SET state=?, reason=?, ended_at=?, rev=? WHERE id=?`, nextState, reason, ms(at), rev, x.ID); uerr != nil {
+				return uerr
+			}
+			if x.TaskID != "" {
+				if _, terr := tx.Exec(`UPDATE tasks SET status=?, summary='', report='', ended_at=? WHERE id=? AND status='running'`, TaskStopped, ms(at), x.TaskID); terr != nil {
+					return terr
+				}
+			}
+			addWorker(x.Worker)
+			x.State = nextState
+			x.Reason = reason
+			t := at
+			x.EndedAt = &t
+			x.Rev = rev
+			stoppedExecs = append(stoppedExecs, x)
+		}
+		msList, merr := collect(tx, scanMember, `SELECT `+memberCols+` FROM disc_members WHERE discussion=? AND removed_at IS NULL`, key)
+		if merr != nil {
+			return merr
+		}
+		for _, m := range msList {
+			addWorker(m.Worker)
+			if m.TaskID != "" {
+				if _, terr := tx.Exec(`UPDATE tasks SET status=?, summary='', report='', ended_at=? WHERE id=? AND status='running'`, TaskStopped, ms(at), m.TaskID); terr != nil {
+					return terr
+				}
+			}
+		}
+		if _, uerr := tx.Exec(`UPDATE disc_members SET task_id='', worker='', worker_config=0, paused='', rev=? WHERE discussion=? AND removed_at IS NULL`, rev, key); uerr != nil {
+			return uerr
+		}
+		_, uerr := tx.Exec(`UPDATE discussions SET status=?, archived_at=? WHERE key=?`, DiscussionArchived, ms(at), key)
+		return uerr
 	})
+	return stoppedExecs, workers, err
+}
+
+// DrainMemberForReset 在单个写事务内仅终止单个成员的排队与在途轮次（含无 TaskID 的 starting）、
+// 结束其关联任务并释放 worker（不标记 paused，不归档讨论、不触碰同群其他成员），供共享群聊 /new 使用。
+func (s *Store) DrainMemberForReset(memberID, reason string, at time.Time) (stoppedExecs []Execution, workers []string, err error) {
+	err = s.withTx(func(tx *sql.Tx) error {
+		m, merr := scanMember(tx.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE id=?`, memberID))
+		if merr != nil {
+			return merr
+		}
+		if m.RemovedAt != nil {
+			return ErrMemberGone
+		}
+		if aerr := activeDiscussion(tx, m.Discussion); aerr != nil {
+			return aerr
+		}
+		workerSet := map[string]bool{}
+		addWorker := func(w string) {
+			if w != "" && !workerSet[w] {
+				workerSet[w] = true
+				workers = append(workers, w)
+			}
+		}
+		allStates := append(append([]string{}, pendingStates...), activeStates...)
+		xs, qerr := collect(tx, scanExecution, `SELECT `+execCols+` FROM disc_executions WHERE member=? AND state IN `+inList(allStates)+` ORDER BY created_at, rowid`, memberID)
+		if qerr != nil {
+			return qerr
+		}
+		rev, berr := bump(tx, m.Discussion)
+		if berr != nil {
+			return berr
+		}
+		for _, x := range xs {
+			nextState := ExecStopped
+			if ExecPending(x.State) {
+				nextState = ExecCancelled
+			}
+			if _, uerr := tx.Exec(`UPDATE disc_executions SET state=?, reason=?, ended_at=?, rev=? WHERE id=?`, nextState, reason, ms(at), rev, x.ID); uerr != nil {
+				return uerr
+			}
+			if x.TaskID != "" {
+				if _, terr := tx.Exec(`UPDATE tasks SET status=?, summary='', report='', ended_at=? WHERE id=? AND status='running'`, TaskStopped, ms(at), x.TaskID); terr != nil {
+					return terr
+				}
+			}
+			addWorker(x.Worker)
+			x.State = nextState
+			x.Reason = reason
+			t := at
+			x.EndedAt = &t
+			x.Rev = rev
+			stoppedExecs = append(stoppedExecs, x)
+		}
+		addWorker(m.Worker)
+		if m.TaskID != "" {
+			if _, terr := tx.Exec(`UPDATE tasks SET status=?, summary='', report='', ended_at=? WHERE id=? AND status='running'`, TaskStopped, ms(at), m.TaskID); terr != nil {
+				return terr
+			}
+		}
+		_, uerr := tx.Exec(`UPDATE disc_members SET task_id='', worker='', worker_config=0, paused=CASE WHEN paused IN (?,?) THEN paused ELSE '' END, rev=? WHERE id=?`,
+			ConfigConflict, NeedsConfirm, rev, memberID)
+		return uerr
+	})
+	return stoppedExecs, workers, err
 }
 
 // --- 消息
@@ -2036,15 +2153,10 @@ func contextSource(tx querier, x Execution, m Member) (ContextSource, error) {
 		}
 	}
 	last := src.lastRequest()
-	if src.Key, err = collect(tx, scanDiscMessage, `SELECT `+dmsgCols+` FROM disc_messages WHERE discussion=? AND key_at IS NOT NULL AND seq>? AND seq<? ORDER BY seq`, x.Discussion, m.ContextSinceSeq, last); err != nil {
+	if src.Key, err = collect(tx, scanDiscMessage, `SELECT `+dmsgCols+` FROM disc_messages WHERE discussion=? AND key_at IS NOT NULL AND seq<? ORDER BY seq`, x.Discussion, last); err != nil {
 		return src, err
 	}
-	from := max(m.RecvSeq, m.ContextSinceSeq)
-	if m.ContextSinceSeq > 0 && src.Discussion.SummarySeq <= m.ContextSinceSeq {
-		// 飞书 /new 推进了上下文起点：跳过早于新起点的旧讨论摘要
-		src.Discussion.Summary = ""
-		src.Discussion.SummarySeq = 0
-	}
+	from := m.RecvSeq
 	if d := src.Discussion; d.Summary != "" && d.SummarySeq > from {
 		// 摘要覆盖的那一段落后太多：用摘要代替，成员要细节时按序号补读
 		upto := min(d.SummarySeq, src.Request.Seq-1)

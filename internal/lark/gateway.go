@@ -3,6 +3,7 @@ package lark
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -65,7 +66,7 @@ type Host interface {
 	BindingByTerminal(termID string) (store.LarkBinding, bool)
 	SwitchAgent(binding store.LarkBinding, agentName, model string) (store.LarkBinding, error)
 	SwitchWorkspace(binding store.LarkBinding, query string) (store.LarkBinding, error)
-	ResetBinding(botID, chatID string) error
+	ResetBinding(botID, chatID string) (shared bool, err error)
 	PostFromLark(binding store.LarkBinding, body, metaHeader string, attachments []string, isOwner bool) (execIDs []string, err error)
 	MatchesRoleOrMember(bot BotConfig, chatID, text string) bool
 	AnswerQuestion(questionID, body string) error
@@ -251,6 +252,7 @@ type Gateway struct {
 }
 
 type questionMem struct {
+	discKey   string
 	botID     string
 	chatID    string
 	profile   string
@@ -1168,6 +1170,10 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 		if !isOwner {
 			return true
 		}
+		if bot.RoleID != "" {
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "blue", tr("This chat is managed by a global role; use `/role <name>` to switch roles."))
+			return true
+		}
 		binding, err := g.host.EnsureDiscussion(bot, ev.ChatID, ev.ChatType, bot.Name)
 		if err != nil {
 			g.replyNotice(ctx, bot, msgID, inThread, tr("Error"), "red", err.Error())
@@ -1226,11 +1232,16 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 		if batch := g.takeStaged(ctx, skey); batch != nil {
 			g.closeStagedCard(ctx, batch, "cancelled")
 		}
-		if err := g.host.ResetBinding(bot.ID, ev.ChatID); err != nil {
+		shared, err := g.host.ResetBinding(bot.ID, ev.ChatID)
+		if err != nil {
 			g.replyNotice(ctx, bot, msgID, inThread, tr("Error"), "red", err.Error())
 			return true
 		}
-		g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "green", tr("Started a fresh session; earlier messages in this group chat are no longer sent as context."))
+		if shared {
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "green", tr("This chat is bound to a shared group chat; restarted the receiving member's session (shared history kept)."))
+		} else {
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "green", tr("Started a fresh conversation; the previous discussion has been archived."))
+		}
 		return true
 
 	case "/stop":
@@ -1333,7 +1344,14 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 			mentionMode = tr("Direct (no @)")
 		}
 		roleState := tr("Inherited")
-		if ov, ok := rawBot.ChatOverrideOf(ev.ChatID); ok && ov.Role != nil {
+		if bot.RoleID != "" {
+			roleState = bot.RoleID
+			if roles, ok := g.host.(roleDirectory); ok {
+				if _, rname, rerr := roles.ResolveRole(bot.RoleID); rerr == nil && rname != "" {
+					roleState = rname
+				}
+			}
+		} else if ov, ok := rawBot.ChatOverrideOf(ev.ChatID); ok && ov.Role != nil {
 			if *ov.Role == "" {
 				roleState = tr("None")
 			} else {
@@ -1496,7 +1514,13 @@ func (g *Gateway) HandleCardAction(ctx context.Context, bot BotConfig, ev CardAc
 				}
 			}
 		}
-		if newID, err := g.host.RetryExecution(val["execId"]); err == nil && newID != "" && ev.MessageID != "" {
+		if newID, err := g.host.RetryExecution(val["execId"]); err != nil {
+			if errors.Is(err, store.ErrArchived) || strings.Contains(strings.ToLower(err.Error()), "archived") {
+				if ev.MessageID != "" {
+					g.replyNotice(ctx, bot, ev.MessageID, false, bot.Name, "grey", tr("This conversation was archived by /new; send a new message instead."))
+				}
+			}
+		} else if newID != "" && ev.MessageID != "" {
 			if snap, ok := g.host.ExecutionSnapshot(newID); ok {
 				effBot, _ := bot.EffectiveForChat(ev.ChatID)
 				isGroup := true
@@ -2078,7 +2102,7 @@ func (g *Gateway) OnQuestion(discKey, execID, questionID, agentName, question st
 	})
 	g.mu.Lock()
 	g.qCards[questionID] = questionMem{
-		botID: effBot.ID, chatID: binding.ChatID, profile: effBot.Profile, botName: qTitle,
+		discKey: discKey, botID: effBot.ID, chatID: binding.ChatID, profile: effBot.Profile, botName: qTitle,
 		agentName: agentLabel, question: question, choices: choices, multi: multi, cardMsgID: cardMsgID,
 	}
 	g.mu.Unlock()
@@ -2270,6 +2294,25 @@ func (g *Gateway) OnQuestionAnswered(questionID, answer string) {
 	if hasCard && storedCard.Status != "answered" {
 		storedCard.Status = "answered"
 		_ = g.host.SaveCard(storedCard)
+	}
+}
+
+// CloseQuestionCardsForDiscussion 在飞书 /new 归档讨论前同步收拢该讨论所有挂起的问答卡片，避免残留可点击旧按钮。
+func (g *Gateway) CloseQuestionCardsForDiscussion(discKey string) {
+	if discKey == "" {
+		return
+	}
+	g.mu.Lock()
+	var qids []string
+	for qid, qm := range g.qCards {
+		if qm.discKey == discKey {
+			qids = append(qids, qid)
+		}
+	}
+	g.mu.Unlock()
+	label := tr("Reset by /new")
+	for _, qid := range qids {
+		g.OnQuestionAnswered(qid, label)
 	}
 }
 

@@ -158,24 +158,28 @@ func (d *Daemon) larkReadOnlyRoots(terminalID string) agent.ScratchRoots {
 	if d.store == nil || terminalID == "" {
 		return roots
 	}
-	if b, ok := (larkHost{d: d}).BindingByTerminal(terminalID); ok {
-		// 只取机器人级白名单，与 CLI hook 实时读取的范围一致；角色白名单只给该角色自己的 worker
-		if bot, ok := d.larkBotByID(b.BotID); ok {
-			roots.ReadOnlyHosts = append(roots.ReadOnlyHosts, bot.ReadOnlyHosts...)
-			roots.TrustedScripts = append(roots.TrustedScripts, bot.TrustedScripts...)
-		}
-	}
-	// 同时合并群聊成员关联的全局角色只读白名单
+	// 优先读取群聊成员或独立终端关联的全局角色白名单（v3 单一事实源）
+	roleBound := false
 	if meta, ok := d.store.DiscussionTerminal(terminalID); ok && meta.DiscussionID != "" {
 		if ms, err := d.store.Members(meta.DiscussionID); err == nil {
 			for _, m := range ms {
 				if m.Worker == terminalID && m.RoleID != "" {
+					roleBound = true
 					if role, rerr := d.store.FindRole(m.RoleID); rerr == nil {
 						roots.ReadOnlyHosts = append(roots.ReadOnlyHosts, role.ReadOnlyHosts...)
 						roots.TrustedScripts = append(roots.TrustedScripts, role.TrustedScripts...)
 					}
 					break
 				}
+			}
+		}
+	}
+	// 仅对尚未绑定全局角色的旧版兼容终端回退机器人级白名单，防止跨机器人叠加污染
+	if !roleBound {
+		if b, ok := (larkHost{d: d}).BindingByTerminal(terminalID); ok {
+			if bot, ok := d.larkBotByID(b.BotID); ok {
+				roots.ReadOnlyHosts = append(roots.ReadOnlyHosts, bot.ReadOnlyHosts...)
+				roots.TrustedScripts = append(roots.TrustedScripts, bot.TrustedScripts...)
 			}
 		}
 	}
@@ -229,6 +233,18 @@ func (d *Daemon) larkOnExecFinished(discKey, execID, outcome, body string) {
 	}
 	if gw := d.larkGateway(); gw != nil && discKey != "" && execID != "" {
 		go gw.OnExecFinished(discKey, execID, outcome, body)
+	}
+}
+
+// larkOnExecFinishedSync 同步刷新终态卡片，供 ResetBinding 在退役绑定前收拢在途进度卡，避免异步竞态留下僵尸卡。
+func (d *Daemon) larkOnExecFinishedSync(discKey, execID, outcome, body string) {
+	if execID != "" {
+		if x, err := d.store.Execution(execID); err == nil {
+			d.freezeExecModel(x.ID, x.Agent, x.Worker)
+		}
+	}
+	if gw := d.larkGateway(); gw != nil && discKey != "" && execID != "" {
+		gw.OnExecFinished(discKey, execID, outcome, body)
 	}
 }
 
@@ -317,6 +333,23 @@ func (d *Daemon) larkBotSave(ctx context.Context, raw json.RawMessage) (any, err
 		}
 	}
 	bot := lark.NormalizeBot(p.Bot)
+	if bot.RoleID != "" {
+		if len(bot.ReadOnlyHosts) > 0 || len(bot.TrustedScripts) > 0 {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "read-only hosts and trusted scripts are managed on the bound global role")
+		}
+		if d.store != nil {
+			if _, rerr := d.store.FindRole(bot.RoleID); rerr != nil {
+				return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", bot.RoleID)
+			}
+		}
+	}
+	for _, ch := range bot.Chats {
+		if ch.RoleID != "" && d.store != nil {
+			if _, rerr := d.store.FindRole(ch.RoleID); rerr != nil {
+				return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", ch.RoleID)
+			}
+		}
+	}
 	if bot.Profile == "" {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "lark bot profile is required")
 	}
@@ -374,6 +407,9 @@ func (d *Daemon) larkBotSave(ctx context.Context, raw json.RawMessage) (any, err
 		}
 		defer finish()
 	}
+	if cfg.SchemaVersion < lark.CurrentSchemaVersion {
+		cfg.SchemaVersion = lark.CurrentSchemaVersion
+	}
 	cfg.Revision++
 	if err := lark.SaveConfig(d.cfg.Home, cfg); err != nil {
 		return nil, err
@@ -413,6 +449,9 @@ func (d *Daemon) larkBotDelete(_ context.Context, raw json.RawMessage) (any, err
 		return nil, rpc.Errorf(rpc.CodeNotFound, "lark bot %s not found", p.ID)
 	}
 	cfg.Bots = out
+	if cfg.SchemaVersion < lark.CurrentSchemaVersion {
+		cfg.SchemaVersion = lark.CurrentSchemaVersion
+	}
 	cfg.Revision++
 	if err := lark.SaveConfig(d.cfg.Home, cfg); err != nil {
 		return nil, err
@@ -449,6 +488,9 @@ func (d *Daemon) larkBotToggle(_ context.Context, raw json.RawMessage) (any, err
 	}
 	if !found {
 		return nil, rpc.Errorf(rpc.CodeNotFound, "lark bot %s not found", p.ID)
+	}
+	if cfg.SchemaVersion < lark.CurrentSchemaVersion {
+		cfg.SchemaVersion = lark.CurrentSchemaVersion
 	}
 	cfg.Revision++
 	if err := lark.SaveConfig(d.cfg.Home, cfg); err != nil {
@@ -586,6 +628,9 @@ func (d *Daemon) mutateLarkChatOverrideOpts(botID, chatID string, createOnly boo
 	}
 	defer finish()
 	cfg.Bots[idx] = nextBot
+	if cfg.SchemaVersion < lark.CurrentSchemaVersion {
+		cfg.SchemaVersion = lark.CurrentSchemaVersion
+	}
 	cfg.Revision++
 	if err := lark.SaveConfig(d.cfg.Home, cfg); err != nil {
 		return lark.BotConfig{}, err
@@ -633,6 +678,9 @@ func (d *Daemon) deleteLarkChatOverride(botID, chatID string, expectedRev int64)
 	}
 	defer finish()
 	cfg.Bots[idx] = nextBot
+	if cfg.SchemaVersion < lark.CurrentSchemaVersion {
+		cfg.SchemaVersion = lark.CurrentSchemaVersion
+	}
 	cfg.Revision++
 	if err := lark.SaveConfig(d.cfg.Home, cfg); err != nil {
 		return lark.BotConfig{}, err
@@ -746,10 +794,33 @@ func (d *Daemon) reconcileLarkBotChanges(ctx context.Context, prevBot, nextBot l
 	}
 }
 
+// isSharedLarkDiscussion 精确判断某条飞书绑定所指的 Posse 讨论是否属于共享讨论：
+// 非飞书自动新建的专属讨论、配置显式绑定已有群聊、已开启局域网共享/含外部协作者、或存在其他活跃飞书绑定均视为共享讨论；
+// 飞书独占讨论内通过 @角色 拉入多个全局角色不改变其独占属性，/new 仍整群归档换新。
+func (d *Daemon) isSharedLarkDiscussion(eff lark.BotConfig, b store.LarkBinding, disc store.Discussion, allBindings []store.LarkBinding) bool {
+	if eff.DiscussionKey != "" || disc.Shared || disc.Mirror {
+		return true
+	}
+	// 存量库升级前已存在的活跃绑定按原始 Feishu 自动创建描述兼容识别为独占
+	exclusive := b.Exclusive || strings.HasPrefix(disc.Description, "Feishu chat ")
+	if !exclusive {
+		return true
+	}
+	if hasPeople, err := d.store.HasCollabPeople(disc.Key); err == nil && hasPeople {
+		return true
+	}
+	for _, ob := range allBindings {
+		if ob.DiscussionKey == b.DiscussionKey && ob.ID != b.ID {
+			return true
+		}
+	}
+	return false
+}
+
 // reconcileLarkChatBindings 在群分身或上级默认配置发生实质变更时，先取消该群旧讨论中尚未启动的排队轮次
 // （防止旧队列按旧成员的权限启动）并清理旧 worker 审批缓存。
 // 只换角色、Agent、模型、权限或工作区时留在原群聊里换接待成员，不归档也不另建群聊；
-// profile、目标群聊或会话粒度变了才退役旧绑定（飞书独占新建的单成员群聊顺带归档），下一条消息按新路由建绑定。
+// profile、目标群聊或会话粒度变了才退役旧绑定（飞书独占新建讨论顺带归档），下一条消息按新路由建绑定。
 func (d *Daemon) reconcileLarkChatBindings(ctx context.Context, prevBot, nextBot lark.BotConfig, chatID string) {
 	prevEff, _ := prevBot.EffectiveForChat(chatID)
 	nextEff, _ := nextBot.EffectiveForChat(chatID)
@@ -792,7 +863,7 @@ func (d *Daemon) reconcileLarkChatBindings(ctx context.Context, prevBot, nextBot
 		}
 		if !rerouted {
 			if m, err := d.store.Member(b.MemberID); err == nil && m.Worker != "" {
-				d.perms.ClearTerminal(m.Worker)
+				d.perms.CancelTerminal(m.Worker)
 			}
 			if _, rerr := d.rebindLarkMember(ctx, b, nextResolved, nextRole); rerr == nil {
 				continue
@@ -800,33 +871,10 @@ func (d *Daemon) reconcileLarkChatBindings(ctx context.Context, prevBot, nextBot
 				log.Printf("lark bot %s chat %s: rebind in place failed, retiring binding: %v", nextBot.ID, chatID, rerr)
 			}
 		}
-		// 判断是否属于飞书独占新建的单成员讨论：
-		// 若原配置绑定了用户已有群聊（prevEff.DiscussionKey != ""）、或群聊内已有多个活跃成员、或仍有其他活跃飞书绑定，
-		// 解绑时绝不误归档用户共享群聊，也不销毁他人可能共用的 worker。
-		sharedDiscussion := prevEff.DiscussionKey != ""
-		if !sharedDiscussion {
-			if ms, merr := d.store.Members(b.DiscussionKey); merr == nil {
-				activeMembers := 0
-				for _, m := range ms {
-					if m.RemovedAt == nil {
-						activeMembers++
-					}
-				}
-				if activeMembers > 1 {
-					sharedDiscussion = true
-				}
-			}
-		}
-		if !sharedDiscussion {
-			for _, ob := range allBindings {
-				if ob.DiscussionKey == b.DiscussionKey && ob.ID != b.ID {
-					sharedDiscussion = true
-					break
-				}
-			}
-		}
+		disc, derr := d.store.Discussion(b.DiscussionKey)
+		sharedDiscussion := derr != nil || d.isSharedLarkDiscussion(prevEff, b, disc, allBindings)
 		if m, err := d.store.Member(b.MemberID); err == nil && m.Worker != "" {
-			d.perms.ClearTerminal(m.Worker)
+			d.perms.CancelTerminal(m.Worker)
 			if !hasRunning && !sharedDiscussion {
 				d.destroyTerminal(m.Worker, 2*time.Second)
 			}
@@ -920,6 +968,16 @@ func (h larkHost) BindingByDiscussion(discKey string) (store.LarkBinding, error)
 func (h larkHost) SyncTarget(discKey, execID string, followRoot bool) (store.LarkBinding, string, string, bool) {
 	bindings, err := h.d.store.LarkBindingsByDiscussion(discKey)
 	if err != nil || len(bindings) == 0 {
+		// 绑定刚因 /new 或解绑退役时，终态结果卡刷新兜底按已持久化 lark_cards 定位原会话收拢，杜绝僵尸卡
+		if !followRoot && execID != "" {
+			if c, cerr := h.d.store.LarkCard("exec", execID); cerr == nil && c.BotID != "" && c.ChatID != "" {
+				return store.LarkBinding{
+					BotID:         c.BotID,
+					ChatID:        c.ChatID,
+					DiscussionKey: cmpOr(c.DiscussionKey, discKey),
+				}, c.ReplyTo, c.ThreadID, true
+			}
+		}
 		return store.LarkBinding{}, "", "", false
 	}
 	var execs []store.Execution
@@ -1067,6 +1125,17 @@ func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, titleHi
 			if merr != nil {
 				return store.LarkBinding{}, merr
 			}
+			// 绑定已有群聊时，若路由/角色指定的工作区同属该群聊项目且与成员当前工作区不同，则同步到成员（跨项目保持群聊原工作区）
+			if effBot.WorkspaceID != "" && member.WorkspaceID != effBot.WorkspaceID {
+				if w, werr := h.d.store.Workspace(effBot.WorkspaceID); werr == nil && (disc.ProjectID == "" || w.ProjectID == disc.ProjectID) {
+					next := member
+					next.WorkspaceID = w.ID
+					next.WorkspaceLabel = h.d.workspaceLabel(w)
+					if updated, _, cerr := h.d.commitMemberConfig(member, next); cerr == nil {
+						member = updated
+					}
+				}
+			}
 			b := store.LarkBinding{
 				ID:             store.NewID("lb_"),
 				BotID:          bot.ID,
@@ -1078,6 +1147,7 @@ func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, titleHi
 				Agent:          member.Agent,
 				PermissionMode: effBot.PermissionMode,
 				Active:         true,
+				Exclusive:      false,
 			}
 			if err := h.d.store.SaveLarkBinding(b); err != nil {
 				return store.LarkBinding{}, err
@@ -1175,6 +1245,7 @@ func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, titleHi
 		Agent:          agentName,
 		PermissionMode: effBot.PermissionMode,
 		Active:         true,
+		Exclusive:      true,
 	}
 	if err := h.d.store.SaveLarkBinding(b); err != nil {
 		return store.LarkBinding{}, err
@@ -1260,82 +1331,75 @@ func (h larkHost) SwitchWorkspace(b store.LarkBinding, query string) (store.Lark
 	return b, nil
 }
 
-// ResetBinding 实现飞书 /new：先按标准停机顺序结束全部在途/排队轮次并通知卡片终态，再解绑释放 worker 销毁终端，
-// 最后写入分隔消息并将该讨论下所有活跃成员的 ContextSinceSeq 同步推进到最新游标。
-func (h larkHost) ResetBinding(botID, chatID string) error {
+// ResetBinding 实现飞书 /new（统一全平台「一群一事」，彻底取消群内话题分节）：
+// - 分支 A（飞书独占讨论）：单事务原子终止全部排队/在途轮次（含 starting）、解绑成员并归档讨论 → 取消挂起审批 → 同步收拢飞书进度卡与问答卡 → 退役绑定 → 销毁旧终端；下条消息自然开启全新讨论。
+// - 分支 B（绑定共享群聊）：不归档讨论、不停用绑定、不碰同群其他成员；仅停止当前接待成员的排队/在途轮次并释放其 worker 销毁终端（不标 paused），同步收拢对应卡片。
+func (h larkHost) ResetBinding(botID, chatID string) (bool, error) {
 	_, finish, err := h.d.beginWorkspaceOperation(context.Background())
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer finish()
 	b, err := h.d.store.ActiveLarkBinding(botID, chatID)
 	if err != nil {
-		return h.d.store.DeactivateLarkBinding(botID, chatID)
+		return false, h.d.store.DeactivateLarkBinding(botID, chatID)
 	}
 	disc, derr := h.d.store.Discussion(b.DiscussionKey)
 	if derr != nil || disc.Status == store.DiscussionArchived {
-		return h.d.store.DeactivateLarkBinding(botID, chatID)
+		return false, h.d.store.DeactivateLarkBinding(botID, chatID)
 	}
-	workersToDestroy := map[string]bool{}
-	// 1. 先取消全部排队轮次、优雅结束全部在途轮次（先落库再杀终端，防止异步 workerGone 把成员卡死在 paused）
-	execs, _ := h.d.store.Executions(disc.Key)
+	var effBot lark.BotConfig
+	if rawBot, ok := h.d.larkBotByID(botID); ok {
+		effBot, _ = rawBot.EffectiveForChat(chatID)
+	}
+	allBindings, _ := h.d.store.ListLarkBindings("")
+	shared := h.d.isSharedLarkDiscussion(effBot, b, disc, allBindings)
 	now := time.Now()
-	for _, x := range execs {
-		if store.ExecPending(x.State) {
-			_, _ = h.d.store.CancelExecution(x.ID)
-			h.d.larkOnExecFinished(disc.Key, x.ID, store.ExecStopped, "reset by /new")
-			continue
+
+	var (
+		stoppedExecs []store.Execution
+		workers      []string
+	)
+	if !shared {
+		stoppedExecs, workers, err = h.d.store.ArchiveAndDrainDiscussion(disc.Key, "reset by /new", now)
+		if err != nil {
+			return false, err
 		}
-		if store.ExecActive(x.State) {
-			h.d.freezeExecModel(x.ID, x.Agent, x.Worker)
-			h.d.finalizeTraceAsync(x.ID, x.Worker)
-			if x.TaskID != "" {
-				_, _ = h.d.store.EndTask(x.TaskID, store.TaskStopped, nil, store.ExecStopped, "reset by /new", false, now)
-				_ = h.d.store.UnbindTask(x.TaskID)
-			}
-			h.d.larkOnExecFinished(disc.Key, x.ID, store.ExecStopped, "reset by /new")
-			if x.Worker != "" {
-				workersToDestroy[x.Worker] = true
-			}
+	} else {
+		stoppedExecs, workers, err = h.d.store.DrainMemberForReset(b.MemberID, "reset by /new", now)
+		if err != nil {
+			return true, err
 		}
 	}
-	// 2. 释放该讨论全部活跃成员的 worker 绑定并销毁旧终端
-	ms, _ := h.d.store.Members(disc.Key)
-	for _, m := range ms {
-		if m.RemovedAt != nil {
-			continue
-		}
-		if m.Worker != "" {
-			workersToDestroy[m.Worker] = true
-		}
-		_, _ = h.d.store.ReleaseWorker(m.ID, true)
+
+	// 1. 冻结模型快照、收集 trace，并主动取消所有挂起审批（同步关闭飞书审批卡）
+	for _, x := range stoppedExecs {
+		h.d.freezeExecModel(x.ID, x.Agent, x.Worker)
+		h.d.finalizeTraceAsync(x.ID, x.Worker)
 	}
-	for wid := range workersToDestroy {
-		h.d.perms.ClearTerminal(wid)
+	for _, wid := range workers {
+		h.d.perms.CancelTerminal(wid)
+	}
+
+	// 2. 先同步收拢在途/排队飞书执行卡片与挂起问答卡，再退役绑定（杜绝异步竞态留下僵尸进度卡）
+	for _, x := range stoppedExecs {
+		h.d.larkOnExecFinishedSync(disc.Key, x.ID, store.ExecStopped, "reset by /new")
+	}
+	if !shared {
+		if gw := h.d.larkGateway(); gw != nil {
+			gw.CloseQuestionCardsForDiscussion(disc.Key)
+		}
+		if err := h.d.store.DeactivateLarkBinding(botID, chatID); err != nil {
+			return false, err
+		}
+	}
+
+	// 3. 销毁已解绑的旧终端进程
+	for _, wid := range workers {
 		h.d.destroyTerminal(wid, 2*time.Second)
 	}
-	// 3. 写入上下文重置分隔消息并推进全部活跃成员的 ContextSinceSeq，避免同群其他已入群角色残留旧上下文
-	sepMsg, _, _, perr := h.d.store.PostMessageMulti(store.PostInput{
-		Discussion: disc.Key,
-		Body:       "--- Context reset (/new) ---",
-		ClientID:   "lark-reset-" + store.NewID(""),
-		At:         time.Now(),
-	})
-	sinceSeq := disc.MsgSeq
-	if perr == nil && sepMsg.Seq > sinceSeq {
-		sinceSeq = sepMsg.Seq
-	}
-	for _, m := range ms {
-		if m.RemovedAt != nil {
-			continue
-		}
-		_ = h.d.store.SetMemberContextSinceSeq(m.ID, sinceSeq)
-	}
-	if b.MemberID != "" {
-		_ = h.d.store.SetMemberContextSinceSeq(b.MemberID, sinceSeq)
-	}
 	h.d.taskNotify()
-	return nil
+	return shared, nil
 }
 
 func (h larkHost) MemberModel(memberID string) (model, effort string, ok bool) {
@@ -1355,20 +1419,24 @@ func (d *Daemon) validateEffectiveLarkBot(bot lark.BotConfig) error {
 		return err
 	}
 	norm := lark.NormalizeBot(bot)
-	if cat, ok := d.cachedAgentModels(norm.Agent); ok {
-		if err := agent.ValidateModelWithCatalog(norm.Agent, agent.Model{Name: norm.Model, Effort: norm.Effort}, &cat); err != nil {
-			return err
+	if norm.RoleID == "" && norm.Agent != "" {
+		if cat, ok := d.cachedAgentModels(norm.Agent); ok {
+			if err := agent.ValidateModelWithCatalog(norm.Agent, agent.Model{Name: norm.Model, Effort: norm.Effort}, &cat); err != nil {
+				return err
+			}
 		}
 	}
 	for _, ch := range norm.Chats {
 		eff, _ := norm.EffectiveForChat(ch.ChatID)
-		if cat, ok := d.cachedAgentModels(eff.Agent); ok {
-			if err := agent.ValidateModelWithCatalog(eff.Agent, agent.Model{Name: eff.Model, Effort: eff.Effort}, &cat); err != nil {
-				label := ch.Name
-				if label == "" {
-					label = ch.ChatID
+		if eff.RoleID == "" && eff.Agent != "" {
+			if cat, ok := d.cachedAgentModels(eff.Agent); ok {
+				if err := agent.ValidateModelWithCatalog(eff.Agent, agent.Model{Name: eff.Model, Effort: eff.Effort}, &cat); err != nil {
+					label := ch.Name
+					if label == "" {
+						label = ch.ChatID
+					}
+					return fmt.Errorf("group %s: %w", label, err)
 				}
-				return fmt.Errorf("group %s: %w", label, err)
 			}
 		}
 	}

@@ -277,11 +277,11 @@ func (h *fakeHost) SwitchWorkspace(b store.LarkBinding, query string) (store.Lar
 	return b, nil
 }
 
-func (h *fakeHost) ResetBinding(botID, chatID string) error {
+func (h *fakeHost) ResetBinding(botID, chatID string) (bool, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.bindings, h.bkey(botID, chatID))
-	return nil
+	return false, nil
 }
 
 func (h *fakeHost) ResolveRole(sel string) (string, string, error) {

@@ -359,6 +359,7 @@ type app struct {
 	roles              rolesView             // 侧栏的「角色」页
 	groupChatsOpen     *bool                 // 工作区侧栏置顶「群聊」分组是否展开
 	discArchivedOpen   bool                  // 群聊分组内「已归档」子项是否展开
+	discFilter         int                   // 群聊侧栏来源筛选：0=全部 | 1=协作群 | 2=飞书
 	discWorkersOpen    map[string]*bool      // 各工作区底部「群聊后台终端」折叠状态
 	discWorkersAuto    map[string]bool       // 各工作区上一帧是否存在 waiting 群聊终端（边沿触发自动展开）
 	skillsTab          skillsPanelView       // 文件栏的「技能」页签
