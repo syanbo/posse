@@ -167,9 +167,19 @@ func (d *Daemon) startAgentLocked(w store.Workspace, dir, name string, model age
 	return d.startAgentWith(d.launchTerminalLocked, w, dir, name, model, prompt, cols, rows, true, env...)
 }
 
+// startAgentLockedWithRole 同 startAgentLocked，并记录终端归属的全局角色 ID。
+func (d *Daemon) startAgentLockedWithRole(w store.Workspace, dir, name string, model agent.Model, prompt string, cols, rows int, roleID string, env ...string) (*session, error) {
+	return d.startAgentWithRole(d.launchTerminalLocked, w, dir, name, model, prompt, cols, rows, true, roleID, env...)
+}
+
 // startAgentLockedValidated 同 startAgentLocked，供 taskStart 在已做过前置预检后复用，避免并发刷新留下 worktree。
 func (d *Daemon) startAgentLockedValidated(w store.Workspace, dir, name string, model agent.Model, prompt string, cols, rows int, env ...string) (*session, error) {
 	return d.startAgentWith(d.launchTerminalLocked, w, dir, name, model, prompt, cols, rows, false, env...)
+}
+
+// startAgentLockedValidatedWithRole 同 startAgentLockedValidated，并记录终端归属的全局角色 ID。
+func (d *Daemon) startAgentLockedValidatedWithRole(w store.Workspace, dir, name string, model agent.Model, prompt string, cols, rows int, roleID string, env ...string) (*session, error) {
+	return d.startAgentWithRole(d.launchTerminalLocked, w, dir, name, model, prompt, cols, rows, false, roleID, env...)
 }
 
 type launchFunc func(w store.Workspace, argv []string, agentName string, cols, rows int, revive store.Terminal, extraEnv ...string) (*session, error)

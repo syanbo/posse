@@ -447,7 +447,14 @@ func (a *app) roleEditorCapabilitiesTab(c *ui.Context, m locales.Messages, f *ro
 				})
 			})
 		} else {
-			roleChipListField(c, m, "role-wpath", m.RolesWritePathsLabel(), m.RolesWritePathsPlaceholder(), m.RolesWritePathsEmptyHint(), &f.writePaths, &f.newWritePath)
+			ui.Column(c).Gap(6).Children(func() {
+				roleChipListField(c, m, "role-wpath", m.RolesWritePathsLabel(), m.RolesWritePathsPlaceholder(), m.RolesWritePathsEmptyHint(), &f.writePaths, &f.newWritePath)
+				hintCol := p.faint
+				if f.agent == "codex" || f.agent == "grok" {
+					hintCol = p.honey
+				}
+				ui.Text(c, m.RolesWritePathsEngineHint()).FontSize(fsSmall).TextColor(hintCol).LineHeight(1.4)
+			})
 		}
 
 		// 3. 只读主机白名单 & 受信脚本（透出后端已有字段）

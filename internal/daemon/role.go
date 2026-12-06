@@ -55,7 +55,7 @@ func (d *Daemon) roleList(ctx context.Context, _ json.RawMessage) (any, error) {
 	return map[string]any{"roles": roles}, nil
 }
 
-func (d *Daemon) roleGet(_ context.Context, raw json.RawMessage) (any, error) {
+func (d *Daemon) roleGet(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
 		Role string `json:"role"`
 		ID   string `json:"id"`
@@ -71,10 +71,10 @@ func (d *Daemon) roleGet(_ context.Context, raw json.RawMessage) (any, error) {
 	)
 	switch {
 	case id != "":
-		r, err = d.store.Role(id)
+		r, err = d.store.RoleContext(ctx, id)
 		sel = id
 	case sel != "":
-		r, err = d.store.FindRole(sel)
+		r, err = d.store.FindRoleContext(ctx, sel)
 	default:
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "role is required")
 	}
@@ -85,6 +85,30 @@ func (d *Daemon) roleGet(_ context.Context, raw json.RawMessage) (any, error) {
 		return nil, rpc.Errorf(rpc.CodeInternal, "get role: %v", err)
 	}
 	return r, nil
+}
+
+// syncRolePolicies 将全量角色策略原子写入 $POSSE_HOME/role-policies.json，供 CLI Hook 零 RPC 读取。
+func (d *Daemon) syncRolePolicies() {
+	if d.store == nil || strings.TrimSpace(d.cfg.Home) == "" {
+		return
+	}
+	roles, err := d.store.Roles()
+	if err != nil {
+		log.Printf("sync role policies: %v", err)
+		return
+	}
+	policies := make(map[string]agent.RolePolicyEntry, len(roles))
+	for _, r := range roles {
+		policies[r.ID] = agent.RolePolicyEntry{
+			Permission:     r.Permission,
+			WritePaths:     r.WritePaths,
+			ReadOnlyHosts:  r.ReadOnlyHosts,
+			TrustedScripts: r.TrustedScripts,
+		}
+	}
+	if err := agent.SaveRolePolicies(d.cfg.Home, policies); err != nil {
+		log.Printf("save role policies: %v", err)
+	}
 }
 
 func (d *Daemon) normalizeRoleParams(p roleSaveParams) (store.Role, error) {
@@ -117,6 +141,9 @@ func (d *Daemon) normalizeRoleParams(p roleSaveParams) (store.Role, error) {
 	case store.RolePermReadOnly, store.RolePermAsk, store.RolePermSkip:
 	default:
 		return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "invalid permission %q", p.Permission)
+	}
+	if agentName != "" && perm == store.RolePermReadOnly && !agent.SupportsHardReadOnly(agentName) {
+		return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "%s does not support strict read-only mode", agentName)
 	}
 	if p.Color < 0 || p.Color >= store.RoleColorCount {
 		return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "invalid role color %d", p.Color)
@@ -301,6 +328,7 @@ func (d *Daemon) roleSave(ctx context.Context, raw json.RawMessage) (any, error)
 			return nil, merr
 		}
 	}
+	d.syncRolePolicies()
 	pending := 0
 	if role.ID != "" {
 		pending = d.propagateRole(ctx, saved)
@@ -422,6 +450,13 @@ func (d *Daemon) roleDelete(_ context.Context, raw json.RawMessage) (any, error)
 	if refs := d.larkRoleReferences(found.ID); len(refs) > 0 {
 		return nil, rpc.Errorf(rpc.CodeConflict, "role %q is still used by Feishu bots: %s", found.Name, strings.Join(refs, ", "))
 	}
+	if scheds, serr := d.store.SchedulesReferencingRole(found.ID); serr == nil && len(scheds) > 0 {
+		names := make([]string, 0, len(scheds))
+		for _, sc := range scheds {
+			names = append(names, cmp.Or(sc.Name, sc.ID))
+		}
+		return nil, rpc.Errorf(rpc.CodeConflict, "role %q is still used by schedules: %s", found.Name, strings.Join(names, ", "))
+	}
 	d.avatarMu.Lock()
 	err = d.store.DeleteRole(found.ID)
 	if err == nil && found.Avatar != "" {
@@ -432,6 +467,7 @@ func (d *Daemon) roleDelete(_ context.Context, raw json.RawMessage) (any, error)
 		return nil, rpc.Errorf(rpc.CodeInternal, "delete role: %v", err)
 	}
 	d.deleteRoleMemory(found.ID)
+	d.syncRolePolicies()
 	return map[string]any{"deleted": found.ID}, nil
 }
 
@@ -616,6 +652,9 @@ func (d *Daemon) rolePresets(_ context.Context, raw json.RawMessage) (any, error
 		}
 		existingNames[strings.ToLower(strings.TrimSpace(saved.Name))] = true
 		added = append(added, saved)
+	}
+	if len(added) > 0 {
+		d.syncRolePolicies()
 	}
 	roles, err := d.store.Roles()
 	if err != nil {

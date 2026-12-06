@@ -15,6 +15,7 @@ var antigravityValueFlags = []string{"--add-dir", "--agent", "--conversation", "
 const antigravityStrict = "strict"
 const antigravityStrictSettings = `{"toolPermission":"` + antigravityStrict + `"}`
 const antigravityApprovalTools = `^(run_command|write_to_file|replace_file_content|multi_replace_file_content|write_file|edit_file|call_mcp_tool)$`
+const antigravityFileWriteTools = `^(write_to_file|replace_file_content|multi_replace_file_content|write_file|edit_file)$`
 
 func (l Launcher) antigravityLaunchArgs(permOverride string, externalApproval bool) ([]string, error) {
 	settings := map[string]json.RawMessage{}
@@ -48,6 +49,16 @@ func (l Launcher) antigravityLaunchArgs(permOverride string, externalApproval bo
 		}
 		if larkDir != "" {
 			args = append(args, "--add-dir", Quote(larkDir))
+		}
+	} else {
+		// 非只读且非外部审批时，额外挂载写文件专属 PreToolUse 钩子以强制校验 Role.WritePaths；
+		// 保持原 effectivePerm（不加 --dangerously-skip-permissions），确保 ask 模式下放行后仍弹内置确认。
+		wgDir, err := l.writeAntigravityWriteGuardHooks()
+		if err != nil {
+			return nil, err
+		}
+		if wgDir != "" {
+			args = append(args, "--add-dir", Quote(wgDir))
 		}
 	}
 	l.addAntigravityStatusLine(settings)
@@ -130,6 +141,7 @@ func (l Launcher) manualAntigravityArgs(args []string) ([]string, error) {
 const antigravityHookDirName = ".posse-antigravity-hooks"
 const antigravityLarkHookDirName = ".posse-antigravity-lark-hooks"
 const antigravityReadOnlyHookDirName = ".posse-antigravity-readonly-hooks"
+const antigravityWriteGuardHookDirName = ".posse-antigravity-write-hooks"
 
 // AntigravityHookDir 是只放 Posse hook 的附加目录，agy 会与原工作区的 hooks 一起读取。
 func AntigravityHookDir(home string) string { return filepath.Join(home, antigravityHookDirName) }
@@ -144,13 +156,18 @@ func AntigravityReadOnlyHookDir(home string) string {
 	return filepath.Join(home, antigravityReadOnlyHookDirName)
 }
 
+// AntigravityWriteGuardHookDir 是写文件路径范围校验专用的附加目录，仅拦截文件写工具以执行 Role.WritePaths。
+func AntigravityWriteGuardHookDir(home string) string {
+	return filepath.Join(home, antigravityWriteGuardHookDirName)
+}
+
 // IsAntigravityHookDir 识别 agy 可能写进会话摘要的 Posse 内部目录，包括其他 Posse 实例的目录。
 func IsAntigravityHookDir(path string) bool {
 	if !filepath.IsAbs(path) {
 		return false
 	}
 	base := filepath.Base(path)
-	return base == antigravityHookDirName || base == antigravityLarkHookDirName || base == antigravityReadOnlyHookDirName
+	return base == antigravityHookDirName || base == antigravityLarkHookDirName || base == antigravityReadOnlyHookDirName || base == antigravityWriteGuardHookDirName
 }
 
 // EnsureAntigravityHooks 写出或刷新 Posse 专用的 Antigravity hooks 配置目录。
@@ -200,6 +217,32 @@ func (l Launcher) writeAntigravityLarkHooks() (string, error) {
 					"type":    "command",
 					"command": l.hookCommand("antigravity", "PreToolUse"),
 					"timeout": 200,
+				}},
+			}},
+		},
+	}, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	if err := writeIfChanged(filepath.Join(dir, ".agents", "hooks.json"), data); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+func (l Launcher) writeAntigravityWriteGuardHooks() (string, error) {
+	if l.Exe == "" || l.Home == "" {
+		return "", nil
+	}
+	dir := AntigravityWriteGuardHookDir(l.Home)
+	data, err := json.MarshalIndent(map[string]any{
+		"posse-write-guard": map[string]any{
+			"PreToolUse": []any{map[string]any{
+				"matcher": antigravityFileWriteTools,
+				"hooks": []any{map[string]any{
+					"type":    "command",
+					"command": l.hookCommand("antigravity", "PreToolUse"),
+					"timeout": 10,
 				}},
 			}},
 		},

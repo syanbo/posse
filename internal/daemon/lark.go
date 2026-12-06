@@ -81,6 +81,7 @@ func (d *Daemon) larkGateway() *lark.Gateway {
 func (d *Daemon) larkStart(ctx context.Context) {
 	client := d.larkClient()
 	cfg, _ := migrateLarkConfigToRoles(d.cfg.Home, d.store)
+	d.syncRolePolicies()
 	gw := lark.NewGateway(d.cfg.Home, client, larkHost{d: d})
 	d.lark.mu.Lock()
 	d.lark.gw = gw

@@ -39,6 +39,12 @@ func normalizeMemberPermission(perm string) string {
 
 // pickDefaultMemberAgent 为未绑定引擎的全局角色选择本机首个已启用且可加入讨论的 Agent。
 func (d *Daemon) pickDefaultMemberAgent() (string, error) {
+	return d.pickDefaultMemberAgentFor("")
+}
+
+// pickDefaultMemberAgentFor 按权限约束为未绑定引擎的全局角色挑选合适的 Agent；只读角色只挑支持硬只读的引擎。
+func (d *Daemon) pickDefaultMemberAgentFor(perm string) (string, error) {
+	needRO := perm == store.RolePermReadOnly
 	candidates := d.enabledAgents()
 	if len(candidates) == 0 {
 		for _, name := range agent.Known {
@@ -51,9 +57,15 @@ func (d *Daemon) pickDefaultMemberAgent() (string, error) {
 		if !agent.CanJoinDiscussion(name) {
 			continue
 		}
+		if needRO && !agent.SupportsHardReadOnly(name) {
+			continue
+		}
 		if d.checkMemberAgent(name) == nil {
 			return name, nil
 		}
+	}
+	if needRO {
+		return "", rpc.Errorf(rpc.CodeBadRequest, "no available agent with strict read-only support installed for this role")
 	}
 	return "", rpc.Errorf(rpc.CodeBadRequest, "no available agent installed for this role")
 }
@@ -131,13 +143,19 @@ func (d *Daemon) ensureRoleMember(_ context.Context, disc store.Discussion, role
 	// 使用确定性 clientID 由 AddMemberOnce 单事务防并发重复插入；附带已移除计数避免移除后再次拉入命中旧记录。
 	clientID := fmt.Sprintf("auto-role:%s:%d", role.ID, removedCount)
 	agentName := agent.NormalizeName(role.Agent)
+	perm := normalizeMemberPermission(role.Permission)
 	if agentName == "" {
-		agentName, err = d.pickDefaultMemberAgent()
+		agentName, err = d.pickDefaultMemberAgentFor(perm)
 		if err != nil {
 			return store.Member{}, err
 		}
-	} else if err := d.checkMemberAgent(agentName); err != nil {
-		return store.Member{}, err
+	} else {
+		if err := d.checkMemberAgent(agentName); err != nil {
+			return store.Member{}, err
+		}
+		if perm == store.RolePermReadOnly && !agent.SupportsHardReadOnly(agentName) {
+			return store.Member{}, rpc.Errorf(rpc.CodeBadRequest, "%s does not support strict read-only mode", agentName)
+		}
 	}
 	w, err := d.resolveRoleWorkspace(disc, role)
 	if err != nil {
@@ -147,7 +165,6 @@ func (d *Daemon) ensureRoleMember(_ context.Context, disc store.Discussion, role
 	if err != nil {
 		return store.Member{}, err
 	}
-	perm := normalizeMemberPermission(role.Permission)
 	desc := strings.TrimSpace(role.Description)
 	if disc.Mirror {
 		if d.guestIn(disc.Key) {

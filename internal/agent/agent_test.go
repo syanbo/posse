@@ -21,7 +21,7 @@ func TestQuoteRoundTrip(t *testing.T) {
 	}
 }
 
-// PreToolUse 只为认出向用户提问，按工具名过滤；SubagentStart 用不上，不订阅
+// PreToolUse 仅订阅向用户提问与文件写工具（供全局角色 WritePaths 硬拦截）；SubagentStart 用不上，不订阅
 func TestClaudeHookMatchers(t *testing.T) {
 	l := Launcher{Exe: "/bin/posse", Home: t.TempDir()}
 	if _, err := l.claudeSettings(); err != nil {
@@ -36,7 +36,7 @@ func TestClaudeHookMatchers(t *testing.T) {
 	if err := json.Unmarshal(b, &doc); err != nil {
 		t.Fatal(err)
 	}
-	if g := doc.Hooks["PreToolUse"]; len(g) != 1 || g[0].Matcher != "AskUserQuestion" {
+	if g := doc.Hooks["PreToolUse"]; len(g) != 1 || g[0].Matcher != "AskUserQuestion|Write|Edit|MultiEdit|NotebookEdit" {
 		t.Errorf("PreToolUse %+v", g)
 	}
 	if g := doc.Hooks["PostToolUse"]; len(g) != 1 || g[0].Matcher != "*" {

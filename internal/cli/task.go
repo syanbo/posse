@@ -24,16 +24,16 @@ type taskMessage struct {
 }
 
 type taskInfo struct {
-	ID, Title, Spec, Coordinator, WorkspaceID, Worker, Agent, Model, Effort, Group, Status, Summary, Report string
-	Fast                                                                                                    *bool
-	DiscussionID                                                                                            string
-	Workspace, WorkspaceKind, Branch, BaseRef                                                               string
-	CreatedAt                                                                                               time.Time
-	EndedAt                                                                                                 *time.Time
-	Terminal                                                                                                *terminalInfo
-	Questions                                                                                               int
-	Messages                                                                                                []taskMessage
-	Screen                                                                                                  []string
+	ID, Title, Spec, Coordinator, WorkspaceID, Worker, Agent, RoleID, RoleName, Permission, Model, Effort, Group, Status, Summary, Report string
+	Fast                                                                                                                                  *bool
+	DiscussionID                                                                                                                          string
+	Workspace, WorkspaceKind, Branch, BaseRef                                                                                             string
+	CreatedAt                                                                                                                             time.Time
+	EndedAt                                                                                                                               *time.Time
+	Terminal                                                                                                                              *terminalInfo
+	Questions                                                                                                                             int
+	Messages                                                                                                                              []taskMessage
+	Screen                                                                                                                                []string
 }
 
 type inboxItem struct {
@@ -46,6 +46,7 @@ func caller() string { return os.Getenv("POSSE_TERMINAL_ID") }
 
 func cmdTaskStart(e *env, args []string) error {
 	fs := flag.NewFlagSet("task start", flag.ContinueOnError)
+	roleName := fs.String("role", "", "")
 	agentName := fs.String("agent", "", "")
 	model := fs.String("model", "", "")
 	effort := fs.String("effort", "", "")
@@ -74,7 +75,7 @@ func cmdTaskStart(e *env, args []string) error {
 		text = strings.Join(pos, " ")
 	}
 	cwd, _ := os.Getwd()
-	params := map[string]any{"caller": caller(), "cwd": cwd, "agent": *agentName, "model": *model, "effort": *effort, "command": command, "title": *title,
+	params := map[string]any{"caller": caller(), "cwd": cwd, "role": *roleName, "agent": *agentName, "model": *model, "effort": *effort, "command": command, "title": *title,
 		"spec": text, "workspace": *ws, "worktree": *worktree, "base": *base, "repos": splitList(*repos)}
 	if fastOpt != nil {
 		params["fast"] = *fastOpt
@@ -206,6 +207,9 @@ func retryParams(old taskInfo, model, effort string, fast *bool, spec, specFile 
 	}
 	cwd, _ := os.Getwd()
 	params := map[string]any{"caller": caller(), "cwd": cwd, "agent": old.Agent, "model": model, "effort": effort, "title": title, "spec": text, "workspace": old.WorkspaceID}
+	if old.RoleID != "" {
+		params["roleId"] = old.RoleID
+	}
 	if fast != nil {
 		params["fast"] = *fast
 	}
@@ -287,6 +291,13 @@ func cmdTaskShow(e *env, args []string) error {
 			fmt.Fprint(e.out, " (closed)")
 		}
 		fmt.Fprintf(e.out, "\ntitle: %s\n", t.Title)
+		if t.RoleID != "" {
+			rLabel := t.RoleID
+			if t.RoleName != "" {
+				rLabel = t.RoleName + " (" + t.RoleID + ")"
+			}
+			fmt.Fprintf(e.out, "role: %s\n", rLabel)
+		}
 		prev := "" // 重新打开后还没再汇报：显示的是上一轮的
 		if t.Status == "running" {
 			prev = "previous "

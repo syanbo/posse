@@ -11,6 +11,7 @@ import (
 
 type scheduleInfo struct {
 	store.Schedule
+	RoleName      string             `json:"roleName,omitempty"`
 	ProjectName   string             `json:"projectName,omitempty"`
 	WorkspaceName string             `json:"workspaceName,omitempty"`
 	UnreadCount   int                `json:"unreadCount"`
@@ -75,8 +76,16 @@ func cmdScheduleShow(e *env, args []string) error {
 			fmt.Fprintf(e.out, "  executor: shell  workspace: %s (%s, keep %d)\n",
 				d.WorkspaceName, d.WorkspaceMode, d.KeepWorktrees)
 		} else {
-			fmt.Fprintf(e.out, "  agent: %s  permission: %s  workspace: %s (%s, keep %d)\n",
-				d.Agent, d.Permission, d.WorkspaceName, d.WorkspaceMode, d.KeepWorktrees)
+			rolePart := ""
+			if d.RoleID != "" {
+				roleLabel := d.RoleID
+				if d.RoleName != "" {
+					roleLabel = d.RoleName + " (" + d.RoleID + ")"
+				}
+				rolePart = "  role: " + roleLabel
+			}
+			fmt.Fprintf(e.out, "  agent: %s%s  permission: %s  workspace: %s (%s, keep %d)\n",
+				d.Agent, rolePart, d.Permission, d.WorkspaceName, d.WorkspaceMode, d.KeepWorktrees)
 		}
 		if d.PrecheckCmd != "" {
 			fmt.Fprintf(e.out, "  precheck: %s (timeout %ds)\n", d.PrecheckCmd, d.PrecheckSec)
@@ -108,6 +117,7 @@ func cmdScheduleCreate(e *env, args []string) error {
 	wsMode := fs.String("workspace-mode", store.ScheduleWSNewPerRun, "")
 	baseBranch := fs.String("base", "", "")
 	keepWT := fs.Int("keep-worktrees", 3, "")
+	role := fs.String("role", "", "")
 	ag := fs.String("agent", "", "")
 	model := fs.String("model", "", "")
 	effort := fs.String("effort", "", "")
@@ -134,7 +144,7 @@ func cmdScheduleCreate(e *env, args []string) error {
 	if *prompt == "" && len(pos) > 0 {
 		*prompt = strings.Join(pos, " ")
 	}
-	if strings.TrimSpace(*name) == "" || strings.TrimSpace(*cronExpr) == "" || strings.TrimSpace(*prompt) == "" || strings.TrimSpace(*ag) == "" {
+	if strings.TrimSpace(*name) == "" || strings.TrimSpace(*cronExpr) == "" || strings.TrimSpace(*prompt) == "" || (strings.TrimSpace(*ag) == "" && strings.TrimSpace(*role) == "") {
 		return need(nil, 1, "schedule create")
 	}
 	useMem := !*noMemory
@@ -153,6 +163,7 @@ func cmdScheduleCreate(e *env, args []string) error {
 		"workspaceMode":  *wsMode,
 		"baseBranch":     *baseBranch,
 		"keepWorktrees":  *keepWT,
+		"role":           *role,
 		"agent":          *ag,
 		"model":          *model,
 		"effort":         *effort,
@@ -171,6 +182,147 @@ func cmdScheduleCreate(e *env, args []string) error {
 			state = "enabled"
 		}
 		fmt.Fprintf(e.out, "created schedule %s (%s) [%s]\n", out.ID, out.Name, state)
+	})
+}
+
+func cmdScheduleUpdate(e *env, args []string) error {
+	fs := flag.NewFlagSet("schedule update", flag.ContinueOnError)
+	name := fs.String("name", "", "")
+	cronExpr := fs.String("cron", "", "")
+	tz := fs.String("tz", "", "")
+	workspace := fs.String("workspace", "", "")
+	wsMode := fs.String("workspace-mode", "", "")
+	baseBranch := fs.String("base", "", "")
+	keepWT := fs.Int("keep-worktrees", 0, "")
+	role := fs.String("role", "", "")
+	clearRole := fs.Bool("clear-role", false, "")
+	ag := fs.String("agent", "", "")
+	model := fs.String("model", "", "")
+	effort := fs.String("effort", "", "")
+	perm := fs.String("permission", "", "")
+	prompt := fs.String("prompt", "", "")
+	command := fs.String("command", "", "")
+	precheck := fs.String("precheck", "", "")
+	preSec := fs.Int("precheck-timeout", 0, "")
+	timeoutSec := fs.Int("timeout", 0, "")
+	grace := fs.Int("grace", 0, "")
+	overlap := fs.String("overlap", "", "")
+	useMemory := fs.Bool("memory", false, "")
+	noMemory := fs.Bool("no-memory", false, "")
+	useMobile := fs.Bool("mobile", false, "")
+	noMobile := fs.Bool("no-mobile", false, "")
+	larkBot := fs.String("lark-bot", "", "")
+	larkChat := fs.String("lark-chat", "", "")
+	enabled := fs.Bool("enabled", false, "")
+	disabled := fs.Bool("disabled", false, "")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "schedule update"); err != nil {
+		return err
+	}
+	visited := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+	if visited["role"] && *clearRole {
+		return fmt.Errorf("--role and --clear-role are exclusive")
+	}
+	if *enabled && *disabled {
+		return fmt.Errorf("--enabled and --disabled are exclusive")
+	}
+	if *useMemory && *noMemory {
+		return fmt.Errorf("--memory and --no-memory are exclusive")
+	}
+	if *useMobile && *noMobile {
+		return fmt.Errorf("--mobile and --no-mobile are exclusive")
+	}
+	params := map[string]any{"id": pos[0]}
+	if visited["name"] {
+		params["name"] = *name
+	}
+	if visited["cron"] {
+		params["expr"] = *cronExpr
+	}
+	if visited["tz"] {
+		params["timezone"] = *tz
+	}
+	if visited["workspace"] {
+		params["workspace"] = *workspace
+	}
+	if visited["workspace-mode"] {
+		params["workspaceMode"] = *wsMode
+	}
+	if visited["base"] {
+		params["baseBranch"] = *baseBranch
+	}
+	if visited["keep-worktrees"] {
+		params["keepWorktrees"] = *keepWT
+	}
+	if *clearRole {
+		params["roleId"] = ""
+	} else if visited["role"] {
+		params["role"] = *role
+	}
+	if visited["agent"] {
+		params["agent"] = *ag
+	}
+	if visited["model"] {
+		params["model"] = *model
+	}
+	if visited["effort"] {
+		params["effort"] = *effort
+	}
+	if visited["permission"] {
+		params["permission"] = *perm
+	}
+	if visited["prompt"] {
+		params["prompt"] = *prompt
+	} else if visited["command"] {
+		params["prompt"] = *command
+	}
+	if visited["precheck"] {
+		params["precheckCmd"] = *precheck
+	}
+	if visited["precheck-timeout"] {
+		params["precheckSec"] = *preSec
+	}
+	if visited["timeout"] {
+		params["timeoutSec"] = *timeoutSec
+	}
+	if visited["grace"] {
+		params["graceMinutes"] = *grace
+	}
+	if visited["overlap"] {
+		params["overlapPolicy"] = *overlap
+	}
+	if *useMemory {
+		params["useMemory"] = true
+	} else if *noMemory {
+		params["useMemory"] = false
+	}
+	if *useMobile {
+		params["notifyMobile"] = true
+	} else if *noMobile {
+		params["notifyMobile"] = false
+	}
+	if visited["lark-bot"] {
+		params["notifyLarkBot"] = *larkBot
+	}
+	if visited["lark-chat"] {
+		params["notifyLarkChat"] = *larkChat
+	}
+	if *enabled {
+		params["enabled"] = true
+	} else if *disabled {
+		params["enabled"] = false
+	}
+	var out scheduleInfo
+	return e.do("schedule.update", params, &out, func() {
+		state := "paused"
+		if out.Enabled {
+			state = "enabled"
+		}
+		fmt.Fprintf(e.out, "updated schedule %s (%s) [%s]\n", out.ID, out.Name, state)
 	})
 }
 

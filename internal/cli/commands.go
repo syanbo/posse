@@ -897,8 +897,9 @@ func cmdHook(e *env, args []string) error {
 	}
 	// Antigravity 的 PreToolUse 必须显式返回 decision 字段（空对象 {} 会被 agy 视作 deny）：
 	// 1. 只读角色（POSSE_READONLY=1）：仅放行安全只读调用，其余立刻硬拒绝（不挂起审批、绝不放行）；
-	// 2. 飞书审批模式（POSSE_LARK_APPROVAL=1）：安全只读直接 allow，写操作/非只读/MCP 挂起等飞书审批，超时 deny；
-	// 3. 普通终端：直接 allow。
+	// 2. 绑定角色的写路径白名单（WritePaths）：越界或无法校验策略时立刻硬拒绝；
+	// 3. 飞书审批模式（POSSE_LARK_APPROVAL=1）：安全只读直接 allow，写操作/非只读/MCP 挂起等飞书审批，超时 deny；
+	// 4. 普通终端：直接 allow。
 	if args[0] == "antigravity" && args[1] == "PreToolUse" {
 		if os.Getenv("POSSE_READONLY") == "1" {
 			if isSafeReadOnlyToolCall(socket, payload) {
@@ -906,6 +907,10 @@ func cmdHook(e *env, args []string) error {
 			} else {
 				hookReply = `{"decision":"deny","reason":"Blocked by Posse read-only role"}`
 			}
+			return nil
+		}
+		if ok, reason := checkRoleWritePaths(socket, "antigravity", payload); !ok {
+			hookReply = antigravityDenyDecision(reason)
 			return nil
 		}
 		if os.Getenv("POSSE_LARK_APPROVAL") != "1" || isSafeReadOnlyToolCall(socket, payload) {
@@ -928,14 +933,22 @@ func cmdHook(e *env, args []string) error {
 		hookReply = antigravityPermissionDecision(out.Behavior)
 		return nil
 	}
-	// Claude 只读角色在 PreToolUse 阶段硬拦截全部工具（matcher="*"），防止用户全局 permissions.allow 绕过 PermissionRequest。
-	if args[0] == "claude" && args[1] == "PreToolUse" && os.Getenv("POSSE_READONLY") == "1" {
-		if isSafeClaudeReadOnlyRequest(socket, payload) {
-			fmt.Fprintln(e.out, claudePreToolDecision("allow", ""))
-		} else {
-			fmt.Fprintln(e.out, claudePreToolDecision("deny", "Blocked by Posse read-only role"))
+	// Claude PreToolUse：
+	// 1. 只读角色（POSSE_READONLY=1）：硬拦截全部工具（matcher="*"），防止用户全局 permissions.allow 绕过 PermissionRequest；
+	// 2. 非只读但绑定了全局角色：校验文件写工具的 WritePaths 白名单，越界时硬拒绝；放行时绝不输出 allow，以免绕过 ask 审批。
+	if args[0] == "claude" && args[1] == "PreToolUse" {
+		if os.Getenv("POSSE_READONLY") == "1" {
+			if isSafeClaudeReadOnlyRequest(socket, payload) {
+				fmt.Fprintln(e.out, claudePreToolDecision("allow", ""))
+			} else {
+				fmt.Fprintln(e.out, claudePreToolDecision("deny", "Blocked by Posse read-only role"))
+			}
+			return nil
 		}
-		return nil
+		if ok, reason := checkRoleWritePaths(socket, "claude", payload); !ok {
+			fmt.Fprintln(e.out, claudePreToolDecision("deny", reason))
+			return nil
+		}
 	}
 	// Codex 只读角色双保险：除启动 -s read-only -a never 外，PermissionRequest 也直接硬拒绝。
 	if args[0] == "codex" && args[1] == "PermissionRequest" && os.Getenv("POSSE_READONLY") == "1" {
@@ -1088,8 +1101,90 @@ func currentLarkScratchRoots() agent.ScratchRoots {
 	return roots
 }
 
+func antigravityDenyDecision(reason string) string {
+	if strings.TrimSpace(reason) == "" {
+		reason = "Blocked by Posse role policy"
+	}
+	b, _ := json.Marshal(map[string]string{"decision": "deny", "reason": reason})
+	return string(b)
+}
+
+// loadRolePolicyForHook 读取指定角色的安全策略：
+// 优先读 $POSSE_HOME/role-policies.json（零 RPC、毫秒级、热交接期间不受断连影响且实时生效）；
+// 快照缺失、损坏或未命中时回退带退避重试的 role.get RPC；均失败时返回 ok=false（fail-closed）。
+func loadRolePolicyForHook(socket, roleID string) (agent.RolePolicyEntry, bool) {
+	roleID = strings.TrimSpace(roleID)
+	if roleID == "" {
+		return agent.RolePolicyEntry{}, false
+	}
+	if home := strings.TrimSpace(os.Getenv("POSSE_HOME")); home != "" {
+		if entry, ok, err := agent.LoadRolePolicy(home, roleID); err == nil && ok {
+			return entry, true
+		}
+	}
+	if socket == "" {
+		return agent.RolePolicyEntry{}, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	var role struct {
+		Permission     string   `json:"permission"`
+		WritePaths     []string `json:"writePaths"`
+		ReadOnlyHosts  []string `json:"readOnlyHosts"`
+		TrustedScripts []string `json:"trustedScripts"`
+	}
+	err := rpc.Call(ctx, socket, "role.get", map[string]string{"id": roleID}, &role)
+	for rpc.Retryable(err) && ctx.Err() == nil {
+		time.Sleep(150 * time.Millisecond)
+		err = rpc.Call(ctx, socket, "role.get", map[string]string{"id": roleID}, &role)
+	}
+	if err != nil {
+		return agent.RolePolicyEntry{}, false
+	}
+	return agent.RolePolicyEntry{
+		Permission:     role.Permission,
+		WritePaths:     role.WritePaths,
+		ReadOnlyHosts:  role.ReadOnlyHosts,
+		TrustedScripts: role.TrustedScripts,
+	}, true
+}
+
+// checkRoleWritePaths 校验 Claude / Antigravity 非只读角色的文件写工具是否落在 WritePaths 白名单内。
+// 无 POSSE_ROLE_ID 或非写文件工具直接放行；配置了 WritePaths 但目标越界、无法解析或策略不可读时 fail-closed 拒绝。
+func checkRoleWritePaths(socket, agentName string, payload []byte) (bool, string) {
+	roleID := strings.TrimSpace(os.Getenv("POSSE_ROLE_ID"))
+	if roleID == "" {
+		return true, ""
+	}
+	isWrite, targetPath, hookCwd := agent.ExtractWriteTarget(agentName, payload)
+	if !isWrite {
+		return true, ""
+	}
+	entry, ok := loadRolePolicyForHook(socket, roleID)
+	if !ok {
+		return false, "Blocked by Posse role policy: unable to verify role writePaths"
+	}
+	if entry.Permission == "readonly" {
+		return false, "Blocked by Posse read-only role"
+	}
+	if len(entry.WritePaths) == 0 {
+		return true, ""
+	}
+	wsRoot := strings.TrimSpace(os.Getenv("POSSE_WORKSPACE_PATH"))
+	roots := agent.DefaultScratchRoots()
+	matched, resolved := agent.MatchWritePaths(wsRoot, hookCwd, targetPath, entry.WritePaths, roots)
+	if matched {
+		return true, ""
+	}
+	shown := targetPath
+	if shown == "" {
+		shown = resolved
+	}
+	return false, fmt.Sprintf("Blocked by Posse role writePaths: %q is outside allowed paths (%s)", shown, strings.Join(entry.WritePaths, ", "))
+}
+
 // currentReadOnlyScratchRoots 解析当前生效的只读白名单：
-// 绑定了全局角色（POSSE_ROLE_ID）时仅读取该角色的白名单（v3 单一事实源，绝不叠加机器人级白名单）；
+// 绑定了全局角色（POSSE_ROLE_ID）时优先读本地策略快照（role-policies.json），未命中再回退 role.get RPC（v3 单一事实源，绝不叠加机器人级白名单）；
 // 仅对未绑定角色的旧版飞书兼容终端回退读取 lark-bots.json。失败时 fail-closed 置空切片。
 func currentReadOnlyScratchRoots(socket string) agent.ScratchRoots {
 	roleID := strings.TrimSpace(os.Getenv("POSSE_ROLE_ID"))
@@ -1097,18 +1192,9 @@ func currentReadOnlyScratchRoots(socket string) agent.ScratchRoots {
 		roots := agent.DefaultScratchRoots()
 		roots.ReadOnlyHosts = nil
 		roots.TrustedScripts = nil
-		if socket == "" {
-			return roots
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		var role struct {
-			ReadOnlyHosts  []string `json:"readOnlyHosts"`
-			TrustedScripts []string `json:"trustedScripts"`
-		}
-		if err := rpc.Call(ctx, socket, "role.get", map[string]string{"id": roleID}, &role); err == nil {
-			roots.ReadOnlyHosts = role.ReadOnlyHosts
-			roots.TrustedScripts = role.TrustedScripts
+		if entry, ok := loadRolePolicyForHook(socket, roleID); ok {
+			roots.ReadOnlyHosts = entry.ReadOnlyHosts
+			roots.TrustedScripts = entry.TrustedScripts
 		}
 		return roots
 	}

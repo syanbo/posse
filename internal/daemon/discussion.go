@@ -280,6 +280,10 @@ func (d *Daemon) startRound(m store.Member, x store.Execution) {
 		}
 	}
 	t.Spec = discWorkerPrompt(disc, m, t, cx, w, rolePtr)
+	if m.Permission == store.RolePermReadOnly && !agent.SupportsHardReadOnly(m.Agent) {
+		fail(fmt.Sprintf("%s does not support strict read-only mode", m.Agent))
+		return
+	}
 	// 拉起终端和登记任务在同一段交接读锁里：交接取终端快照时，要么还没拉起，要么任务已经登记好，
 	// 不会把一个没登记的终端交出去。读锁不可重入，里面用不加锁的拉起
 	d.handoff.startMu.RLock()

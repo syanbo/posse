@@ -1201,16 +1201,32 @@ func (d *Daemon) restoreLaunchOptions(t store.Terminal, w store.Workspace) (agen
 	}
 	m, err := d.store.MemberByWorker(t.ID)
 	if err != nil {
-		// 定时任务 worker 重启/恢复时同样继承其权限档位与只读环境变量
-		if sc, _, serr := d.store.ScheduleByWorker(t.ID); serr == nil {
+		// 1. 定时任务 worker 重启/恢复时保留 Worker、定时环境变量与角色/只读边界（角色缺失时 fail-closed 降级为 readonly）
+		if sc, run, serr := d.store.ScheduleByWorker(t.ID); serr == nil {
 			chosen := agent.NormalizeResumeModel(t.Agent, sc.Model, sc.Effort, sc.Fast)
+			perm := mapSchedulePermission(sc.Permission)
+			extraEnv := []string{"POSSE_SCHEDULE_ID=" + sc.ID}
+			if run.TaskID != "" {
+				extraEnv = append(extraEnv, "POSSE_TASK_ID="+run.TaskID)
+			}
+			if sc.RoleID != "" {
+				extraEnv = append(extraEnv, "POSSE_ROLE_ID="+sc.RoleID)
+				if role, rerr := d.store.Role(sc.RoleID); rerr == nil {
+					if chosen.IsZero() && (role.Agent == "" || t.Agent == agent.NormalizeName(role.Agent)) {
+						chosen = agent.NormalizeResumeModel(t.Agent, role.Model, role.Effort, sc.Fast)
+					}
+					perm = mapRolePermissionToAgent(role.Permission)
+				} else {
+					perm = agent.PermissionReadOnly
+				}
+			}
 			if chosen.IsZero() {
 				chosen = sessionModel
 			}
-			perm := mapSchedulePermission(sc.Permission)
-			var extraEnv []string
+			var notesDir string
 			if perm == agent.PermissionReadOnly {
 				extraEnv = append(extraEnv, "POSSE_READONLY=1")
+				notesDir = d.taskNotesDir(w, run.TaskID)
 			}
 			return agent.Model{
 				Name:       chosen.Name,
@@ -1218,8 +1234,38 @@ func (d *Daemon) restoreLaunchOptions(t store.Terminal, w store.Workspace) (agen
 				Fast:       chosen.Fast,
 				Worker:     true,
 				Permission: perm,
+				NotesDir:   notesDir,
 			}, extraEnv
 		}
+		// 2. 普通派发任务 worker 重启/恢复时保持 Worker=true 与任务权限快照，角色已删时绝不将原只读任务提权为 ask
+		if task, terr := d.store.TaskByWorker(t.ID); terr == nil && task.DiscussionID == "" {
+			chosen := sessionModel
+			chosen.Worker = true
+			extraEnv := []string{"POSSE_TASK_ID=" + task.ID}
+			roleID := cmp.Or(task.RoleID, t.RoleID)
+			if roleID != "" {
+				extraEnv = append(extraEnv, "POSSE_ROLE_ID="+roleID)
+				if role, rerr := d.store.Role(roleID); rerr == nil {
+					if chosen.IsZero() && (role.Agent == "" || t.Agent == agent.NormalizeName(role.Agent)) {
+						chosen.Name = role.Model
+						chosen.Effort = role.Effort
+					}
+					chosen.Permission = mapRolePermissionToAgent(role.Permission)
+				} else if task.Permission == store.RolePermReadOnly {
+					chosen.Permission = agent.PermissionReadOnly
+				} else {
+					chosen.Permission = agent.PermissionAsk
+				}
+			} else if task.Permission == store.RolePermReadOnly {
+				chosen.Permission = agent.PermissionReadOnly
+			}
+			if chosen.Permission == agent.PermissionReadOnly {
+				extraEnv = append(extraEnv, "POSSE_READONLY=1")
+				chosen.NotesDir = d.taskNotesDir(w, task.ID)
+			}
+			return chosen, extraEnv
+		}
+		// 3. 绑定全局角色的独立终端继承角色权限、环境变量（POSSE_ROLE_ID / POSSE_READONLY）与模型，角色已删时降级为需审批防止提权
 		if t.RoleID != "" {
 			chosen := sessionModel
 			extraEnv := []string{"POSSE_ROLE_ID=" + t.RoleID}

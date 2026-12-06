@@ -8962,6 +8962,14 @@
   "@tasksAssignTo": {
     "description": "Dispatch Task dialog: label before the agent checkboxes."
   },
+  "tasksRoleLabel": "Role",
+  "@tasksRoleLabel": {
+    "description": "Dispatch Task dialog: label for optional global role selector."
+  },
+  "tasksRoleNone": "Custom agents",
+  "@tasksRoleNone": {
+    "description": "Dispatch Task dialog: option to pick agents directly without binding a role."
+  },
   "tasksBranchNote": "With several agents selected, the branch name gets a suffix such as -claude.",
   "@tasksBranchNote": {
     "description": "Dispatch Task dialog: note under the branch field."
@@ -13132,9 +13140,13 @@
   "@rolesWritePathsReadOnlyHint": {
     "description": "Hint shown in place of write path controls when role permission is read-only."
   },
-  "rolesWritePathsEmptyHint": "Prompt guidance only — leave empty to allow editing any file. Use Read-only permission for hard enforcement.",
+  "rolesWritePathsEmptyHint": "Leave empty to allow editing any file in the workspace. Enforced via PreToolUse hooks for Claude and Antigravity.",
   "@rolesWritePathsEmptyHint": {
     "description": "Hint shown when no write path restrictions are configured."
+  },
+  "rolesWritePathsEngineHint": "Hard hook enforcement applies to Claude and Antigravity file write tools; Codex and Grok treat this list as prompt guidance only.",
+  "@rolesWritePathsEngineHint": {
+    "description": "Hint explaining which engines enforce WritePaths at the hook layer versus prompt-only guidance."
   },
   "rolesReadOnlyHostsLabel": "Read-Only Allowed Hosts",
   "@rolesReadOnlyHostsLabel": {
@@ -13820,6 +13832,18 @@
   "schedPermLabel": "Unattended Permission",
   "@schedPermLabel": {
     "description": "Accessibility label for unattended permission segmented control."
+  },
+  "schedRoleLabel": "Role",
+  "@schedRoleLabel": {
+    "description": "Schedule dialog: label for optional global role selector."
+  },
+  "schedRoleNone": "No role (manual)",
+  "@schedRoleNone": {
+    "description": "Schedule dialog: option to configure agent and permission manually instead of binding a role."
+  },
+  "schedRoleInheritedHint": "Engine, model, and permission follow this role automatically on every run.",
+  "@schedRoleInheritedHint": {
+    "description": "Schedule dialog: hint shown when a global role is bound to the schedule."
   },
   "schedPermReadOnly": "Read-Only",
   "@schedPermReadOnly": {

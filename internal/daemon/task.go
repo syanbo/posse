@@ -5,9 +5,13 @@ package daemon
 // 有 hook 的 agent 在工具做完或本轮结束时由 hook 交给它（takeNudge），否则等它空闲时往终端里输入（deliver）。
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -29,6 +33,7 @@ const (
 
 type taskInfo struct {
 	store.Task
+	RoleName      string                `json:"roleName,omitempty"`
 	Workspace     string                `json:"workspace"`
 	WorkspaceKind string                `json:"workspaceKind,omitempty"`
 	Branch        string                `json:"branch,omitempty"`
@@ -44,6 +49,11 @@ type taskInfo struct {
 // taskInfo 的 idx 为 nil 时逐条查询工作区和项目，列表接口传入批量查好的 idx。
 func (d *Daemon) taskInfo(t store.Task, questions map[string]int, idx *workspaceIndex) taskInfo {
 	info := taskInfo{Task: t, Questions: questions[t.ID]}
+	if t.RoleID != "" && d.store != nil {
+		if r, err := d.store.Role(t.RoleID); err == nil {
+			info.RoleName = r.Name
+		}
+	}
 	var w store.Workspace
 	found := false
 	if idx != nil {
@@ -117,6 +127,8 @@ type taskStartParams struct {
 	Worktree  string   `json:"worktree"` // 为 worker 新建这个名字的 git worktree
 	Base      string   `json:"base"`
 	Repos     []string `json:"repos"` // 多仓库目录上建 worktree 时放进去的仓库
+	Role      string   `json:"role,omitempty"`
+	RoleID    string   `json:"roleId,omitempty"`
 	Agent     string   `json:"agent"`
 	agent.Model
 	Command []string `json:"command"` // 不用 agent 时直接运行的命令
@@ -125,6 +137,17 @@ type taskStartParams struct {
 	Group   string   `json:"group"`
 	Cols    int      `json:"cols"`
 	Rows    int      `json:"rows"`
+}
+
+func mapRolePermissionToAgent(perm string) string {
+	switch strings.ToLower(strings.TrimSpace(perm)) {
+	case store.RolePermReadOnly:
+		return agent.PermissionReadOnly
+	case store.RolePermSkip:
+		return agent.PermissionSkip
+	default:
+		return agent.PermissionAsk
+	}
 }
 
 func (d *Daemon) taskStart(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -141,6 +164,49 @@ func (d *Daemon) taskStart(ctx context.Context, raw json.RawMessage) (any, error
 	p.Spec = strings.TrimSpace(p.Spec)
 	if p.Spec == "" {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "spec required")
+	}
+	roleSel := cmp.Or(strings.TrimSpace(p.RoleID), strings.TrimSpace(p.Role))
+	var rolePtr *store.Role
+	var taskPerm string
+	if roleSel != "" {
+		if len(p.Command) > 0 {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "role and command are exclusive")
+		}
+		r, rerr := d.store.FindRole(roleSel)
+		if errors.Is(rerr, store.ErrNotFound) {
+			return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", roleSel)
+		}
+		if rerr != nil {
+			return nil, rpc.Errorf(rpc.CodeInternal, "find role: %v", rerr)
+		}
+		rolePtr = &r
+		taskPerm = r.Permission
+		if taskPerm == "" {
+			taskPerm = store.RolePermAsk
+		}
+		roleAgent := agent.NormalizeName(r.Agent)
+		if p.Agent == "" {
+			if roleAgent != "" {
+				p.Agent = roleAgent
+			} else {
+				picked, perr := d.pickDefaultMemberAgentFor(taskPerm)
+				if perr != nil {
+					return nil, perr
+				}
+				p.Agent = picked
+			}
+		}
+		if taskPerm == store.RolePermReadOnly && !agent.SupportsHardReadOnly(p.Agent) {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "%s does not support strict read-only mode", p.Agent)
+		}
+		if roleAgent == "" || p.Agent == roleAgent {
+			if p.Model.Name == "" {
+				p.Model.Name = r.Model
+			}
+			if p.Model.Effort == "" {
+				p.Model.Effort = r.Effort
+			}
+		}
 	}
 	switch {
 	case p.Agent == "" && len(p.Command) == 0:
@@ -171,12 +237,26 @@ func (d *Daemon) taskStart(ctx context.Context, raw json.RawMessage) (any, error
 	if err != nil {
 		return nil, err
 	}
+	roleID := ""
+	roleMem := ""
+	if rolePtr != nil {
+		roleID = rolePtr.ID
+		roleMem = d.roleMemorySection(rolePtr.ID)
+	}
 	t := store.Task{ID: store.NewID("k_"), Title: p.Title, Spec: p.Spec, Coordinator: p.Caller, WorkspaceID: w.ID,
-		Agent: p.Agent, Model: p.Model.Name, Effort: p.Model.Effort, Fast: p.Model.Fast, Group: p.Group, Status: store.TaskRunning, CreatedAt: time.Now()}
+		Agent: p.Agent, RoleID: roleID, Permission: taskPerm, Model: p.Model.Name, Effort: p.Model.Effort, Fast: p.Model.Fast, Group: p.Group, Status: store.TaskRunning, CreatedAt: time.Now()}
 	if t.Title == "" {
 		t.Title = firstLine(p.Spec, 60)
 	}
 	env := []string{"POSSE_TASK_ID=" + t.ID}
+	var notesDir string
+	if rolePtr != nil {
+		env = append(env, "POSSE_ROLE_ID="+rolePtr.ID)
+		if taskPerm == store.RolePermReadOnly {
+			env = append(env, "POSSE_READONLY=1")
+			notesDir = d.taskNotesDir(w, t.ID)
+		}
+	}
 	// 聊天里派出的 worker 和派发方在同一个聊天文件夹里，相对路径指的是同一批文件
 	var dir string
 	if c := d.liveSession(p.Caller); c != nil && c.WorkspaceID == w.ID && d.isChatFolder(c.Dir) {
@@ -191,7 +271,11 @@ func (d *Daemon) taskStart(ctx context.Context, raw json.RawMessage) (any, error
 	default:
 		m := p.Model
 		m.Worker = true
-		s, err = d.startAgentLockedValidated(w, dir, p.Agent, m, workerPrompt(t, w), p.Cols, p.Rows, env...)
+		if rolePtr != nil {
+			m.Permission = mapRolePermissionToAgent(taskPerm)
+			m.NotesDir = notesDir
+		}
+		s, err = d.startAgentLockedValidatedWithRole(w, dir, p.Agent, m, workerPromptWithRole(t, w, rolePtr, roleMem), p.Cols, p.Rows, roleID, env...)
 	}
 	if err != nil {
 		d.handoff.startMu.RUnlock()
@@ -207,6 +291,20 @@ func (d *Daemon) taskStart(ctx context.Context, raw json.RawMessage) (any, error
 	}
 	d.taskNotify()
 	return d.taskInfo(t, nil, nil), nil
+}
+
+// taskNotesDir 为只读任务 worker 准备受控报告目录 $PROJECT/.posse/tasks/<taskId>，供 Codex Seatbelt 沙盒挂载可写规则。
+func (d *Daemon) taskNotesDir(w store.Workspace, taskID string) string {
+	if taskID == "" || d.store == nil {
+		return ""
+	}
+	proj, err := d.store.FindProject(w.ProjectID)
+	if err != nil || proj.Path == "" {
+		return ""
+	}
+	dir := filepath.Join(proj.Path, ".posse", "tasks", taskID)
+	_ = os.MkdirAll(dir, 0o700)
+	return dir
 }
 
 // taskWorkspace 决定 worker 在哪里工作：指定的工作区，否则派发方所在的工作区；
@@ -256,6 +354,10 @@ func (d *Daemon) taskDepth(terminalID string) int {
 
 // workerPrompt 是交给 worker 的完整提示：怎么和派发方通信，然后是任务本身。
 func workerPrompt(t store.Task, w store.Workspace) string {
+	return workerPromptWithRole(t, w, nil, "")
+}
+
+func workerPromptWithRole(t store.Task, w store.Workspace, role *store.Role, roleMemory string) string {
 	who := "another agent"
 	if t.Coordinator == "" {
 		who = "the user, who follows this task in the Posse window"
@@ -284,6 +386,32 @@ func workerPrompt(t store.Task, w store.Workspace) string {
 		fmt.Fprintf(&b, "\nYou work in your own git worktrees on branch %s, one per repository: %s. Commit your changes on this branch in each repository you change before reporting.\n", w.Branch, strings.Join(dirs, ", "))
 	} else if w.Kind == "worktree" {
 		fmt.Fprintf(&b, "\nYou work in your own git worktree on branch %s, created from %s. Commit your changes on this branch before reporting.\n", w.Branch, w.BaseRef)
+	}
+	if role != nil {
+		b.WriteString("\n=== ROLE ===\n")
+		fmt.Fprintf(&b, "Active Posse Role: %s", role.Name)
+		switch role.Permission {
+		case store.RolePermReadOnly:
+			b.WriteString(" (read-only: inspect and report only; do not modify repository files or run mutating commands; reports may be written under $POSSE_NOTES/tasks/" + t.ID + "/)")
+		case store.RolePermAsk:
+			b.WriteString(" (approval required for mutating actions)")
+		case store.RolePermSkip:
+			b.WriteString(" (auto-execute)")
+		}
+		b.WriteByte('\n')
+		if desc := strings.TrimSpace(role.Description); desc != "" {
+			b.WriteString("Role Instructions:\n")
+			b.WriteString(desc)
+			b.WriteByte('\n')
+		}
+		if capNote := roleCapabilityNote(*role); capNote != "" {
+			b.WriteString(capNote)
+			b.WriteByte('\n')
+		}
+		if strings.TrimSpace(roleMemory) != "" {
+			b.WriteString(strings.TrimSpace(roleMemory))
+			b.WriteByte('\n')
+		}
 	}
 	b.WriteString("\n=== TASK ===\n")
 	b.WriteString(t.Spec)

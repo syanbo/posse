@@ -440,12 +440,12 @@ func (l Launcher) claudeSettingsForOptions(fast *bool, readOnly bool) (string, e
 		}
 		g := group{Hooks: []handler{{Type: "command", Command: l.hookCommand("claude", ev), Timeout: timeout}}}
 		switch ev {
-		// PreToolUse 默认只用来认出向用户提问（等待用户）；只读角色需对全部工具执行硬拦截，故 matcher 设为 "*"。
+		// PreToolUse：只读角色用 "*" 全工具硬拦截；非只读角色覆盖 AskUserQuestion 与文件写工具（供 Role.WritePaths 校验，放行时静默不绕过审批）。
 		case "PreToolUse":
 			if readOnly {
 				g.Matcher = "*"
 			} else {
-				g.Matcher = claudeAskTool
+				g.Matcher = claudeAskTool + "|Write|Edit|MultiEdit|NotebookEdit"
 			}
 		case "PermissionRequest", "PostToolUse", "PostToolUseFailure":
 			g.Matcher = "*"

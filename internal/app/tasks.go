@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/agent"
+	"posse/internal/store"
 	"posse/locales"
 )
 
@@ -232,10 +233,13 @@ func (a *app) openDispatch() {
 		return
 	}
 	a.dispatching = true
-	a.dTitle, a.dSpec, a.dMode = "", "", 0
+	a.dTitle, a.dSpec, a.dMode, a.dRoleID = "", "", 0, ""
 	a.dBranch = "task-" + randomSuffix()
 	a.dLaunch = cloneAgentLaunch(a.state.AgentLaunch)
 	a.dLaunchAgent = ""
+	if owner := a.rolesOwner(); owner != nil && len(owner.roles.list) == 0 && !owner.roles.loading {
+		owner.loadRoles()
+	}
 	choices := a.agentChoices()
 	if !slices.ContainsFunc(choices, func(ag string) bool { return a.dAgents[ag] }) && len(choices) > 0 {
 		a.dAgents = map[string]bool{choices[0]: true}
@@ -269,9 +273,23 @@ func (a *app) projectOf(w *workspace) *project {
 	return nil
 }
 
-// dispatch 把同一个任务派给选中的每个 agent；各自建 worktree 时分支名加上 agent 后缀。
-func (r appRequest) dispatch(workspaceID, title, spec, branch string, agents []string, models map[string]agent.Model) {
+// dispatch 把同一个任务派给选中的每个 agent（或绑定全局角色）；各自建 worktree 时分支名加上 agent 后缀。
+func (r appRequest) dispatch(workspaceID, title, spec, branch, roleID string, agents []string, models map[string]agent.Model) {
 	a := r.app
+	if roleID != "" {
+		params := map[string]any{"workspace": workspaceID, "roleId": roleID, "title": title, "spec": spec}
+		if branch != "" {
+			params["worktree"] = branch
+		}
+		var t taskInfo
+		if r.call("task.start", params, &t, 2*time.Minute) == nil && t.ID != "" {
+			r.refresh()
+			r.update(func() { a.openTask(t.ID) })
+			return
+		}
+		r.refresh()
+		return
+	}
 	group := ""
 	if len(agents) > 1 {
 		group = "g_" + randomSuffix()
@@ -661,6 +679,11 @@ func (a *app) taskRow(c *ui.Context, task taskInfo) {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				// 图标代替 agent 名字，悬停提示是名字
 				agentTile(c, task.Agent, smallIcon())
+				if task.RoleName != "" {
+					ui.Box(c).Padding(1, 5).Radius(rSmall).Background(colors(t).wash).Shrink(0).Children(func() {
+						ui.Text(c, task.RoleName).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
+					})
+				}
 				ui.Text(c, a.workspaceRecordLabel(m, task.WorkspaceID, task.Workspace)).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(1).Shrink(1)
 			})
 			preview, color := taskStatusText(m, task), t.TextMuted
@@ -998,20 +1021,74 @@ func (a *app) dispatchDialog(c *ui.Context) {
 			})
 			fieldInput(c, &a.dTitle, m.TasksTitlePlaceholder()).AutoFocus()
 			fieldArea(c, &a.dSpec, m.TasksSpecPlaceholder(), 136)
-			ui.Row(c).Gap(16).Wrap().Children(func() {
-				ui.Text(c, m.TasksAssignTo()).FontSize(fsBody).TextColor(t.TextMuted)
-				if a.dAgents == nil {
-					a.dAgents = map[string]bool{}
+			owner := a.rolesOwner()
+			var availRoles []store.Role
+			if owner != nil {
+				availRoles = owner.roles.list
+			}
+			var selectedRole *store.Role
+			if a.dRoleID != "" {
+				for i := range availRoles {
+					if availRoles[i].ID == a.dRoleID {
+						selectedRole = &availRoles[i]
+						break
+					}
 				}
-				for _, name := range a.agentChoices() {
-					on := a.dAgents[name]
-					ui.Checkbox(c.Key("agent-"+name), &on, agentTitle(name))
-					a.dAgents[name] = on
+				if selectedRole == nil {
+					a.dRoleID = ""
 				}
-				if len(a.agentChoices()) == 0 {
-					ui.Text(c, m.TasksNoAgents()).FontSize(fsBody).TextColor(t.TextMuted)
-				}
-			})
+			}
+			if len(availRoles) > 0 {
+				ui.Column(c).Gap(6).Children(func() {
+					ui.Text(c, m.TasksRoleLabel()).FontSize(fsSmall).TextColor(t.TextMuted)
+					ui.Row(c).Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
+						p := colors(t)
+						noneActive := a.dRoleID == ""
+						noneBtn := ui.Row(c.Key("dispatch-role-none")).Padding(4, 10).Radius(rSmall).AlignItems(ui.Center).Background(p.fill).Focusable()
+						if noneActive {
+							noneBtn.Background(p.tint)
+						}
+						noneBtn.Children(func() {
+							ui.Text(c, m.TasksRoleNone()).FontSize(fsSmall).FontWeight(fwMedium).SingleLine()
+						})
+						if noneBtn.Clicked() {
+							a.dRoleID = ""
+						}
+						for _, rl := range availRoles {
+							rl := rl
+							active := a.dRoleID == rl.ID
+							chip := ui.Row(c.Key("dispatch-role-"+rl.ID)).Padding(4, 10).Gap(6).Radius(rSmall).AlignItems(ui.Center).Background(p.fill).Focusable()
+							if active {
+								chip.Background(p.tint)
+							}
+							chip.Children(func() {
+								ui.Text(c, rl.Name).FontSize(fsSmall).FontWeight(fwMedium).SingleLine()
+								rolePermBadge(c, m, rl.Permission)
+							})
+							if chip.Clicked() {
+								a.dRoleID = rl.ID
+								a.dLaunchAgent = ""
+							}
+						}
+					})
+				})
+			}
+			if selectedRole == nil {
+				ui.Row(c).Gap(16).Wrap().Children(func() {
+					ui.Text(c, m.TasksAssignTo()).FontSize(fsBody).TextColor(t.TextMuted)
+					if a.dAgents == nil {
+						a.dAgents = map[string]bool{}
+					}
+					for _, name := range a.agentChoices() {
+						on := a.dAgents[name]
+						ui.Checkbox(c.Key("agent-"+name), &on, agentTitle(name))
+						a.dAgents[name] = on
+					}
+					if len(a.agentChoices()) == 0 {
+						ui.Text(c, m.TasksNoAgents()).FontSize(fsBody).TextColor(t.TextMuted)
+					}
+				})
+			}
 			if isGit {
 				segmented(c, &a.dMode, m.TasksWorkDir(), m.TasksInWorkspace(), m.TasksNewWorktrees())
 				if a.dMode == 1 {
@@ -1022,13 +1099,15 @@ func (a *app) dispatchDialog(c *ui.Context) {
 				}
 			}
 			var agents []string
-			for _, name := range a.agentChoices() {
-				if a.dAgents[name] {
-					agents = append(agents, name)
+			if selectedRole == nil {
+				for _, name := range a.agentChoices() {
+					if a.dAgents[name] {
+						agents = append(agents, name)
+					}
 				}
 			}
 			// 为已勾选的可配置 agent 提供独立的临时模型/档位/快速覆写入口（不改全局日常记忆）
-			if a.modelsSupported() {
+			if selectedRole == nil && a.modelsSupported() {
 				var configurable []string
 				for _, ag := range agents {
 					if agentCanConfigureModel(ag) {
@@ -1066,14 +1145,14 @@ func (a *app) dispatchDialog(c *ui.Context) {
 					a.dLaunchAgent = ""
 				}
 			}
-			ready := a.request().canWrite() && w != nil && len(agents) > 0 && strings.TrimSpace(a.dSpec) != "" && (!isGit || a.dMode == 0 || strings.TrimSpace(a.dBranch) != "")
+			ready := a.request().canWrite() && w != nil && (selectedRole != nil || len(agents) > 0) && strings.TrimSpace(a.dSpec) != "" && (!isGit || a.dMode == 0 || strings.TrimSpace(a.dBranch) != "")
 			ui.Row(c).Gap(8).Justify(ui.End).Padding(8, 0, 0, 0).Children(func() {
 				if pressable(textButton(c, m.CommonCancel())).Clicked() {
 					a.dispatching = false
 					a.dLaunchAgent = ""
 				}
 				verb := m.TasksDispatch()
-				if len(agents) > 1 {
+				if selectedRole == nil && len(agents) > 1 {
 					verb = m.TasksDispatchTo(len(agents))
 				}
 				btn := accentButton(c, verb).Disabled(!ready)
@@ -1090,7 +1169,8 @@ func (a *app) dispatchDialog(c *ui.Context) {
 							models[ag] = a.resolvedPrefModel(ag, a.dLaunch[ag])
 						}
 					}
-					go a.request().dispatch(w.ID, strings.TrimSpace(a.dTitle), strings.TrimSpace(a.dSpec), branch, agents, models)
+					roleID := a.dRoleID
+					go a.request().dispatch(w.ID, strings.TrimSpace(a.dTitle), strings.TrimSpace(a.dSpec), branch, roleID, agents, models)
 				}
 			})
 		})

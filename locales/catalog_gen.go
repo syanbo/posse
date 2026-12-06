@@ -24847,6 +24847,36 @@ func (msgs Messages) TasksAssignTo() string {
 	return Catalog.Format(msgs.locale, "tasksAssignTo", nil)
 }
 
+// TasksRoleLabel says "Role"
+// in the language the app shows.
+//
+// Dispatch Task dialog: label for optional global role selector.
+func TasksRoleLabel() string { return In(i18n.Locale()).TasksRoleLabel() }
+
+// TasksRoleLabel says "Role"
+// in the language of msgs.
+//
+// Dispatch Task dialog: label for optional global role selector.
+func (msgs Messages) TasksRoleLabel() string {
+	return Catalog.Format(msgs.locale, "tasksRoleLabel", nil)
+}
+
+// TasksRoleNone says "Custom agents"
+// in the language the app shows.
+//
+// Dispatch Task dialog: option to pick agents directly without binding a
+// role.
+func TasksRoleNone() string { return In(i18n.Locale()).TasksRoleNone() }
+
+// TasksRoleNone says "Custom agents"
+// in the language of msgs.
+//
+// Dispatch Task dialog: option to pick agents directly without binding a
+// role.
+func (msgs Messages) TasksRoleNone() string {
+	return Catalog.Format(msgs.locale, "tasksRoleNone", nil)
+}
+
 // TasksBranchNote says "With several agents selected, the branch name gets a suffix such as -claude."
 // in the language the app shows.
 //
@@ -36905,18 +36935,34 @@ func (msgs Messages) RolesWritePathsReadOnlyHint() string {
 	return Catalog.Format(msgs.locale, "rolesWritePathsReadOnlyHint", nil)
 }
 
-// RolesWritePathsEmptyHint says "Prompt guidance only — leave empty to allow editing any file. Use Read-only permission for hard enforcement."
+// RolesWritePathsEmptyHint says "Leave empty to allow editing any file in the workspace. Enforced via PreToolUse hooks for Claude and Antigravity."
 // in the language the app shows.
 //
 // Hint shown when no write path restrictions are configured.
 func RolesWritePathsEmptyHint() string { return In(i18n.Locale()).RolesWritePathsEmptyHint() }
 
-// RolesWritePathsEmptyHint says "Prompt guidance only — leave empty to allow editing any file. Use Read-only permission for hard enforcement."
+// RolesWritePathsEmptyHint says "Leave empty to allow editing any file in the workspace. Enforced via PreToolUse hooks for Claude and Antigravity."
 // in the language of msgs.
 //
 // Hint shown when no write path restrictions are configured.
 func (msgs Messages) RolesWritePathsEmptyHint() string {
 	return Catalog.Format(msgs.locale, "rolesWritePathsEmptyHint", nil)
+}
+
+// RolesWritePathsEngineHint says "Hard hook enforcement applies to Claude and Antigravity file write tools; Codex and Grok treat this list as prompt gu…"
+// in the language the app shows.
+//
+// Hint explaining which engines enforce WritePaths at the hook layer versus
+// prompt-only guidance.
+func RolesWritePathsEngineHint() string { return In(i18n.Locale()).RolesWritePathsEngineHint() }
+
+// RolesWritePathsEngineHint says "Hard hook enforcement applies to Claude and Antigravity file write tools; Codex and Grok treat this list as prompt gu…"
+// in the language of msgs.
+//
+// Hint explaining which engines enforce WritePaths at the hook layer versus
+// prompt-only guidance.
+func (msgs Messages) RolesWritePathsEngineHint() string {
+	return Catalog.Format(msgs.locale, "rolesWritePathsEngineHint", nil)
 }
 
 // RolesReadOnlyHostsLabel says "Read-Only Allowed Hosts"
@@ -39071,6 +39117,50 @@ func SchedPermLabel() string { return In(i18n.Locale()).SchedPermLabel() }
 // Accessibility label for unattended permission segmented control.
 func (msgs Messages) SchedPermLabel() string {
 	return Catalog.Format(msgs.locale, "schedPermLabel", nil)
+}
+
+// SchedRoleLabel says "Role"
+// in the language the app shows.
+//
+// Schedule dialog: label for optional global role selector.
+func SchedRoleLabel() string { return In(i18n.Locale()).SchedRoleLabel() }
+
+// SchedRoleLabel says "Role"
+// in the language of msgs.
+//
+// Schedule dialog: label for optional global role selector.
+func (msgs Messages) SchedRoleLabel() string {
+	return Catalog.Format(msgs.locale, "schedRoleLabel", nil)
+}
+
+// SchedRoleNone says "No role (manual)"
+// in the language the app shows.
+//
+// Schedule dialog: option to configure agent and permission manually
+// instead of binding a role.
+func SchedRoleNone() string { return In(i18n.Locale()).SchedRoleNone() }
+
+// SchedRoleNone says "No role (manual)"
+// in the language of msgs.
+//
+// Schedule dialog: option to configure agent and permission manually
+// instead of binding a role.
+func (msgs Messages) SchedRoleNone() string {
+	return Catalog.Format(msgs.locale, "schedRoleNone", nil)
+}
+
+// SchedRoleInheritedHint says "Engine, model, and permission follow this role automatically on every run."
+// in the language the app shows.
+//
+// Schedule dialog: hint shown when a global role is bound to the schedule.
+func SchedRoleInheritedHint() string { return In(i18n.Locale()).SchedRoleInheritedHint() }
+
+// SchedRoleInheritedHint says "Engine, model, and permission follow this role automatically on every run."
+// in the language of msgs.
+//
+// Schedule dialog: hint shown when a global role is bound to the schedule.
+func (msgs Messages) SchedRoleInheritedHint() string {
+	return Catalog.Format(msgs.locale, "schedRoleInheritedHint", nil)
 }
 
 // SchedPermReadOnly says "Read-Only"

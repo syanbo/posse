@@ -699,6 +699,7 @@ func Run(ctx context.Context, cfg Config) error {
 	if err := d.launcher.EnsureAntigravityHooks(); err != nil {
 		log.Printf("ensure antigravity hooks: %v", err)
 	}
+	d.syncRolePolicies()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	d.runCtx = ctx

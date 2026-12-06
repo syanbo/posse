@@ -400,4 +400,160 @@ func TestHookReadOnlyGuards(t *testing.T) {
 			t.Fatalf("antigravity side-effect tool %s must deny, got %q", blocked, got)
 		}
 	}
+
+	// 4. 只读任务报告目录 $POSSE_NOTES/tasks/<POSSE_TASK_ID>/ 与定时任务 memory-write 放行
+	t.Setenv("POSSE_TASK_ID", "k_ro1")
+	t.Setenv("POSSE_SCHEDULE_ID", "sc_ro1")
+	taskRep := filepath.Join(notesDir, "tasks", "k_ro1", "report.md")
+	writeTaskRep, _ := json.Marshal(map[string]any{"tool_name": "Write", "tool_input": map[string]any{"file_path": taskRep}})
+	if got := runHook("claude", "PreToolUse", string(writeTaskRep)); !strings.Contains(got, `"permissionDecision":"allow"`) {
+		t.Fatalf("claude readonly Write to own task notes should allow, got %q", got)
+	}
+	otherRep := filepath.Join(notesDir, "tasks", "k_other", "report.md")
+	writeOtherRep, _ := json.Marshal(map[string]any{"tool_name": "Write", "tool_input": map[string]any{"file_path": otherRep}})
+	if got := runHook("claude", "PreToolUse", string(writeOtherRep)); !strings.Contains(got, `"permissionDecision":"deny"`) {
+		t.Fatalf("claude readonly Write to other task notes must deny, got %q", got)
+	}
+	if got := runHook("claude", "PreToolUse", `{"tool_name":"Bash","tool_input":{"command":"posse schedule memory-write --body ok"}}`); !strings.Contains(got, `"permissionDecision":"allow"`) {
+		t.Fatalf("claude readonly schedule memory-write should allow, got %q", got)
+	}
+}
+
+// TestHookWritePathsEnforcementAndLiveReload 验证 Phase 2.1 WritePaths 硬拦截核心契约：
+// 1. Claude 非只读（ask/skip）命中 WritePaths 时 stdout 必须为空（绝不输出 allow，避免绕过 ask 审批）；越界时硬输出 deny；
+// 2. Antigravity 非只读命中 WritePaths 输出 allow，越界或软链逃逸输出 deny；
+// 3. 动态更新 role-policies.json 后，已存活终端下一次工具调用立即生效；
+// 4. 策略文件损坏且无可用 socket 时 fail-closed 拒绝写操作。
+func TestHookWritePathsEnforcementAndLiveReload(t *testing.T) {
+	home := t.TempDir()
+	ws := t.TempDir()
+	outside := t.TempDir()
+	notes := filepath.Join(t.TempDir(), ".posse")
+	if err := os.MkdirAll(filepath.Join(ws, "docs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(ws, "internal"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linkEscape := filepath.Join(ws, "docs", "link_out")
+	if err := os.Symlink(outside, linkEscape); err != nil {
+		t.Fatal(err)
+	}
+	if err := agent.SaveRolePolicies(home, map[string]agent.RolePolicyEntry{
+		"role_docs": {
+			Permission: "ask",
+			WritePaths: []string{"docs/**"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("POSSE_HOME", home)
+	t.Setenv("POSSE_TERMINAL_ID", "t_wp")
+	t.Setenv("POSSE_ROLE_ID", "role_docs")
+	t.Setenv("POSSE_WORKSPACE_PATH", ws)
+	t.Setenv("POSSE_NOTES", notes)
+	t.Setenv("POSSE_TASK_ID", "k_wp1")
+	t.Setenv("POSSE_READONLY", "")
+	t.Setenv("POSSE_LARK_APPROVAL", "")
+	t.Setenv("POSSE_SOCKET", filepath.Join(home, "missing.sock"))
+
+	runHook := func(agentName, event string, payload any) string {
+		raw, _ := json.Marshal(payload)
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			_, _ = w.Write(raw)
+			_ = w.Close()
+		}()
+		orig := os.Stdin
+		os.Stdin = r
+		defer func() {
+			os.Stdin = orig
+			_ = r.Close()
+		}()
+		var out, errOut bytes.Buffer
+		if err := cmdHook(&env{out: &out, errOut: &errOut}, []string{agentName, event}); err != nil {
+			t.Fatalf("%s %s: %v", agentName, event, err)
+		}
+		return strings.TrimSpace(out.String())
+	}
+
+	// Claude 命中 WritePaths：必须无 stdout（不输出 permissionDecision: allow，保留 ask 审批链）
+	if got := runHook("claude", "PreToolUse", map[string]any{
+		"tool_name":  "Write",
+		"tool_input": map[string]any{"file_path": filepath.Join(ws, "docs", "a.md")},
+		"cwd":        ws,
+	}); got != "" {
+		t.Fatalf("claude allowed write must NOT emit allow decision, got %q", got)
+	}
+	// Claude 越界写：必须输出 deny
+	if got := runHook("claude", "PreToolUse", map[string]any{
+		"tool_name":  "Edit",
+		"tool_input": map[string]any{"file_path": filepath.Join(ws, "internal", "x.go")},
+		"cwd":        ws,
+	}); !strings.Contains(got, `"permissionDecision":"deny"`) {
+		t.Fatalf("claude out-of-scope Edit must deny, got %q", got)
+	}
+	// Claude 软链逃逸：必须输出 deny
+	if got := runHook("claude", "PreToolUse", map[string]any{
+		"tool_name":  "Write",
+		"tool_input": map[string]any{"file_path": filepath.Join(linkEscape, "pwn.txt")},
+		"cwd":        ws,
+	}); !strings.Contains(got, `"permissionDecision":"deny"`) {
+		t.Fatalf("claude symlink escape must deny, got %q", got)
+	}
+
+	// Antigravity 命中 WritePaths 输出 allow，越界输出 deny
+	if got := runHook("antigravity", "PreToolUse", map[string]any{
+		"cwd": ws,
+		"toolCall": map[string]any{
+			"name": "write_to_file",
+			"args": map[string]any{"TargetFile": filepath.Join(ws, "docs", "b.md")},
+		},
+	}); !strings.Contains(got, `"decision":"allow"`) {
+		t.Fatalf("antigravity allowed write should allow, got %q", got)
+	}
+	if got := runHook("antigravity", "PreToolUse", map[string]any{
+		"cwd": ws,
+		"toolCall": map[string]any{
+			"name": "replace_file_content",
+			"args": map[string]any{"TargetFile": filepath.Join(ws, "internal", "x.go")},
+		},
+	}); !strings.Contains(got, `"decision":"deny"`) {
+		t.Fatalf("antigravity out-of-scope write must deny, got %q", got)
+	}
+
+	// 动态修改 role-policies.json 放开 internal/** 后，同一存活终端立即放行
+	if err := agent.SaveRolePolicies(home, map[string]agent.RolePolicyEntry{
+		"role_docs": {
+			Permission: "skip",
+			WritePaths: []string{"docs/**", "internal/**"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := runHook("antigravity", "PreToolUse", map[string]any{
+		"cwd": ws,
+		"toolCall": map[string]any{
+			"name": "replace_file_content",
+			"args": map[string]any{"TargetFile": filepath.Join(ws, "internal", "x.go")},
+		},
+	}); !strings.Contains(got, `"decision":"allow"`) {
+		t.Fatalf("live policy reload should allow updated writePath, got %q", got)
+	}
+
+	// 策略文件损坏且无可用 socket 时 fail-closed 拒绝
+	if err := os.WriteFile(agent.RolePoliciesPath(home), []byte("not-json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := runHook("claude", "PreToolUse", map[string]any{
+		"tool_name":  "Write",
+		"tool_input": map[string]any{"file_path": filepath.Join(ws, "docs", "a.md")},
+		"cwd":        ws,
+	}); !strings.Contains(got, `"permissionDecision":"deny"`) {
+		t.Fatalf("corrupt policy file with unreachable socket must fail-closed deny, got %q", got)
+	}
 }

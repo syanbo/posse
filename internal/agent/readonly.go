@@ -16,18 +16,33 @@ type ScratchRoots struct {
 	TmpDir         string   // 默认 "/tmp"
 	NotesDir       string   // 默认 os.Getenv("POSSE_NOTES")
 	DiscussionsDir string   // 可选直接覆盖；为空时取 filepath.Join(NotesDir, "discussions")
+	TaskID         string   // 可选任务 ID（默认 os.Getenv("POSSE_TASK_ID")），用于放行 $POSSE_NOTES/tasks/<TaskID>/ 报告写入
 	ReadOnlyHosts  []string // 允许 curl /api/0/ 只读查询的域名白名单（默认空 = 不放行任何 curl）
 	TrustedScripts []string // 主人显式信任的脚本绝对路径或目录（目录以 / 结尾）
 }
 
-// DefaultScratchRoots 返回当前进程环境下的默认临时目录、讨论目录根及飞书 worker 注入的只读白名单策略。
+// DefaultScratchRoots 返回当前进程环境下的默认临时目录、讨论/任务笔记目录根及飞书 worker 注入的只读白名单策略。
 func DefaultScratchRoots() ScratchRoots {
 	return ScratchRoots{
 		TmpDir:         "/tmp",
 		NotesDir:       strings.TrimSpace(os.Getenv("POSSE_NOTES")),
+		TaskID:         strings.TrimSpace(os.Getenv("POSSE_TASK_ID")),
 		ReadOnlyHosts:  splitEnvList(os.Getenv("POSSE_LARK_READONLY_HOSTS"), ","),
 		TrustedScripts: splitEnvList(os.Getenv("POSSE_LARK_TRUSTED_SCRIPTS"), ":"),
 	}
+}
+
+func validScratchTaskID(id string) bool {
+	if id == "" || len(id) > 64 {
+		return false
+	}
+	for _, r := range id {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func splitEnvList(raw, sep string) []string {
@@ -889,6 +904,12 @@ func isSafePathInRoots(p string, allowNotesEnv, allowRoot, allowTmp bool, kind s
 			candidates = append(candidates, cleanDisc)
 		}
 	}
+	if notesValid && notes != "" && filepath.IsAbs(notes) && validScratchTaskID(strings.TrimSpace(roots.TaskID)) {
+		cleanTaskDir := filepath.Join(filepath.Clean(notes), "tasks", strings.TrimSpace(roots.TaskID))
+		if isRootNotSymlink(filepath.Dir(cleanTaskDir)) && isRootNotSymlink(cleanTaskDir) {
+			candidates = append(candidates, cleanTaskDir)
+		}
+	}
 
 	mustNotExist := kind == targetMustNotExist
 	for _, root := range candidates {
@@ -1189,6 +1210,9 @@ func isSafeReadOnlyPosse(args []string) bool {
 		"lark list", "lark profiles", "lark status",
 		"daemon status":
 		return true
+	case "schedule memory-write":
+		// 仅定时任务自身上下文允许回写其受控 memory.md
+		return strings.TrimSpace(os.Getenv("POSSE_SCHEDULE_ID")) != ""
 	}
 	return false
 }

@@ -19,6 +19,7 @@ import (
 
 type scheduleInfo struct {
 	store.Schedule
+	RoleName      string             `json:"roleName,omitempty"`
 	ProjectName   string             `json:"projectName,omitempty"`
 	WorkspaceName string             `json:"workspaceName,omitempty"`
 	UnreadCount   int                `json:"unreadCount"`
@@ -54,6 +55,7 @@ type schedulesView struct {
 	dialogGen     uint64
 	editID        string
 	origWorkspace string
+	origRoleID    string
 	origLarkBot   string
 	origLarkChat  string
 	larkLoaded    bool
@@ -61,6 +63,7 @@ type schedulesView struct {
 	fName         string
 	fExpr         string
 	fTimezone     string
+	fRoleID       string
 	fAgent        string
 	fWSMode       int // 0 new-per-run, 1 existing
 	fPerm         int // 0 readonly, 1 ask, 2 skip
@@ -189,11 +192,13 @@ func (a *app) openScheduleDialog(edit *scheduleInfo) {
 	if edit != nil {
 		s.editID = edit.ID
 		s.origWorkspace = edit.WorkspaceName
+		s.origRoleID = edit.RoleID
 		s.origLarkBot = edit.NotifyLarkBot
 		s.origLarkChat = edit.NotifyLarkChat
 		s.fName = edit.Name
 		s.fExpr = edit.Expr
 		s.fTimezone = edit.Timezone
+		s.fRoleID = edit.RoleID
 		s.fAgent = edit.Agent
 		s.fWorkspace = edit.WorkspaceName
 		if edit.WorkspaceMode == store.ScheduleWSExisting {
@@ -226,11 +231,13 @@ func (a *app) openScheduleDialog(edit *scheduleInfo) {
 	} else {
 		s.editID = ""
 		s.origWorkspace = ""
+		s.origRoleID = ""
 		s.origLarkBot = ""
 		s.origLarkChat = ""
 		s.fName = ""
 		s.fExpr = "0 9 * * 1-5"
 		s.fTimezone = ""
+		s.fRoleID = ""
 		choices := a.agentChoices()
 		if len(choices) > 0 {
 			s.fAgent = choices[0]
@@ -252,6 +259,9 @@ func (a *app) openScheduleDialog(edit *scheduleInfo) {
 		s.fUseMemory = true
 		s.fNotifyMobile = true
 		s.fLarkTarget = 0
+	}
+	if owner := a.rolesOwner(); owner != nil && len(owner.roles.list) == 0 && !owner.roles.loading {
+		owner.loadRoles()
 	}
 	r := a.request()
 	if r.client == nil {
@@ -316,12 +326,19 @@ func (a *app) submitScheduleDialog(runTest bool) {
 		"expr":          strings.TrimSpace(s.fExpr),
 		"timezone":      strings.TrimSpace(s.fTimezone),
 		"workspaceMode": wsMode,
-		"agent":         s.fAgent,
-		"permission":    perm,
 		"precheckCmd":   strings.TrimSpace(s.fPrecheck),
 		"prompt":        strings.TrimSpace(s.fPrompt),
 		"useMemory":     useMem,
 		"notifyMobile":  notifyMob,
+	}
+	if s.fRoleID != "" {
+		params["roleId"] = s.fRoleID
+	} else {
+		if editID != "" && s.origRoleID != "" {
+			params["roleId"] = ""
+		}
+		params["agent"] = s.fAgent
+		params["permission"] = perm
 	}
 	// 编辑 project 级计划时，未显式选择新工作区则不覆写原 projectId/workspaceId
 	if w != nil && (editID == "" || s.fWorkspace != s.origWorkspace) {
@@ -585,6 +602,11 @@ func (a *app) scheduleDetailView(c *ui.Context, sc scheduleInfo) {
 				ui.Row(c).Gap(12).Wrap().AlignItems(ui.Center).Children(func() {
 					scheduleAgentTile(c, sc.Agent, smallIcon())
 					ui.Text(c, scheduleAgentLabel(m, sc.Agent)).FontSize(fsBody).FontWeight(fwMedium)
+					if sc.RoleName != "" {
+						ui.Box(c).Padding(2, 6).Radius(rSmall).Background(colors(t).wash).Shrink(0).Children(func() {
+							ui.Text(c, sc.RoleName).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
+						})
+					}
 					ui.Text(c, sc.Expr).FontSize(fsCode).Font(monoFont).TextColor(t.TextMuted)
 					if sc.Timezone != "" {
 						ui.Text(c, sc.Timezone).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted)
@@ -797,27 +819,83 @@ func (a *app) scheduleDialog(c *ui.Context) {
 				fieldInput(c, &s.fTimezone, m.SchedFieldTimezone()).Basis(0).MinWidth(0).Grow(1)
 			})
 
-			baseChoices := a.agentChoices()
-			if len(baseChoices) == 0 {
-				baseChoices = agent.Known
+			owner := a.rolesOwner()
+			var availRoles []store.Role
+			if owner != nil {
+				availRoles = owner.roles.list
 			}
-			choices := make([]string, 0, len(baseChoices)+1)
-			choices = append(choices, baseChoices...)
-			choices = append(choices, store.ScheduleAgentShell)
-			agIdx := max(0, slices.Index(choices, s.fAgent))
-			agLabels := make([]string, len(choices))
-			for i, name := range choices {
-				agLabels[i] = scheduleAgentLabel(m, name)
-			}
-			if segmented(c, &agIdx, m.TasksAssignTo(), agLabels...) {
-				s.fAgent = choices[agIdx]
-				if s.fAgent != store.ScheduleAgentShell && s.fPerm == 0 && !agent.SupportsHardReadOnly(s.fAgent) {
-					s.fPerm = 1
+			var boundRole *store.Role
+			if s.fRoleID != "" {
+				for i := range availRoles {
+					if availRoles[i].ID == s.fRoleID {
+						boundRole = &availRoles[i]
+						break
+					}
 				}
 			}
-			isShell := s.fAgent == store.ScheduleAgentShell
+			if len(availRoles) > 0 {
+				ui.Column(c).Gap(6).Children(func() {
+					ui.Text(c, m.SchedRoleLabel()).FontSize(fsSmall).TextColor(t.TextMuted)
+					ui.Row(c).Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
+						p := colors(t)
+						noneBtn := ui.Row(c.Key("sched-role-none")).Padding(4, 10).Radius(rSmall).AlignItems(ui.Center).Background(p.fill).Focusable()
+						if s.fRoleID == "" {
+							noneBtn.Background(p.tint)
+						}
+						noneBtn.Children(func() {
+							ui.Text(c, m.SchedRoleNone()).FontSize(fsSmall).FontWeight(fwMedium).SingleLine()
+						})
+						if noneBtn.Clicked() {
+							s.fRoleID = ""
+						}
+						for _, rl := range availRoles {
+							rl := rl
+							chip := ui.Row(c.Key("sched-role-"+rl.ID)).Padding(4, 10).Gap(6).Radius(rSmall).AlignItems(ui.Center).Background(p.fill).Focusable()
+							if s.fRoleID == rl.ID {
+								chip.Background(p.tint)
+							}
+							chip.Children(func() {
+								ui.Text(c, rl.Name).FontSize(fsSmall).FontWeight(fwMedium).SingleLine()
+								rolePermBadge(c, m, rl.Permission)
+							})
+							if chip.Clicked() {
+								s.fRoleID = rl.ID
+								if rl.Agent != "" {
+									s.fAgent = rl.Agent
+								}
+							}
+						}
+					})
+					if boundRole != nil {
+						ui.Text(c, m.SchedRoleInheritedHint()).FontSize(fsSmall).TextColor(t.TextMuted)
+					}
+				})
+			}
+
+			isShell := s.fRoleID == "" && s.fAgent == store.ScheduleAgentShell
+			if s.fRoleID == "" {
+				baseChoices := a.agentChoices()
+				if len(baseChoices) == 0 {
+					baseChoices = agent.Known
+				}
+				choices := make([]string, 0, len(baseChoices)+1)
+				choices = append(choices, baseChoices...)
+				choices = append(choices, store.ScheduleAgentShell)
+				agIdx := max(0, slices.Index(choices, s.fAgent))
+				agLabels := make([]string, len(choices))
+				for i, name := range choices {
+					agLabels[i] = scheduleAgentLabel(m, name)
+				}
+				if segmented(c, &agIdx, m.TasksAssignTo(), agLabels...) {
+					s.fAgent = choices[agIdx]
+					if s.fAgent != store.ScheduleAgentShell && s.fPerm == 0 && !agent.SupportsHardReadOnly(s.fAgent) {
+						s.fPerm = 1
+					}
+				}
+				isShell = s.fAgent == store.ScheduleAgentShell
+			}
 			segmented(c, &s.fWSMode, m.TasksWorkDir(), m.SchedWSNewPerRun(), m.SchedWSExisting())
-			if !isShell {
+			if !isShell && s.fRoleID == "" {
 				if agent.SupportsHardReadOnly(s.fAgent) {
 					segmented(c, &s.fPerm, m.SchedPermLabel(), m.SchedPermReadOnly(), m.SchedPermAsk(), m.SchedPermSkip())
 				} else {

@@ -18,7 +18,9 @@ type Task struct {
 	WorkspaceID string `json:"workspaceId"`
 	Worker      string `json:"worker"`
 	Agent       string `json:"agent,omitempty"`
-	Model       string `json:"model,omitempty"` // 模型、思考深度与快速模式，为空是 agent 自己的默认设置
+	RoleID      string `json:"roleId,omitempty"`     // 可选：派发时绑定的全局角色 ID
+	Permission  string `json:"permission,omitempty"` // 启动时的权限快照（readonly | ask | skip），供角色删除后重启/恢复防提权
+	Model       string `json:"model,omitempty"`      // 模型、思考深度与快速模式，为空是 agent 自己的默认设置
 	Effort      string `json:"effort,omitempty"`
 	Fast        *bool  `json:"fast,omitempty"`
 	Group       string `json:"group,omitempty"` // 同一次派发给多个 agent 的任务共用
@@ -92,13 +94,13 @@ CREATE INDEX IF NOT EXISTS messages_task ON messages(task_id);
 CREATE INDEX IF NOT EXISTS messages_reply ON messages(reply_to);
 `
 
-const taskCols = `id,title,spec,coordinator,workspace_id,worker,agent,model,effort,fast,grp,status,summary,report,created_at,ended_at,discussion_id`
+const taskCols = `id,title,spec,coordinator,workspace_id,worker,agent,role_id,permission,model,effort,fast,grp,status,summary,report,created_at,ended_at,discussion_id`
 
 func scanTask(row interface{ Scan(...any) error }) (Task, error) {
 	var t Task
 	var created int64
 	var fast, ended sql.NullInt64
-	err := row.Scan(&t.ID, &t.Title, &t.Spec, &t.Coordinator, &t.WorkspaceID, &t.Worker, &t.Agent, &t.Model, &t.Effort, &fast, &t.Group,
+	err := row.Scan(&t.ID, &t.Title, &t.Spec, &t.Coordinator, &t.WorkspaceID, &t.Worker, &t.Agent, &t.RoleID, &t.Permission, &t.Model, &t.Effort, &fast, &t.Group,
 		&t.Status, &t.Summary, &t.Report, &created, &ended, &t.DiscussionID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, ErrNotFound
@@ -130,8 +132,8 @@ func addTask(db execer, t Task) error {
 			fast = 0
 		}
 	}
-	_, err := db.Exec(`INSERT INTO tasks(`+taskCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)`,
-		t.ID, t.Title, t.Spec, t.Coordinator, t.WorkspaceID, t.Worker, t.Agent, t.Model, t.Effort, fast, t.Group, t.Status, t.Summary, t.Report, ms(t.CreatedAt), t.DiscussionID)
+	_, err := db.Exec(`INSERT INTO tasks(`+taskCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)`,
+		t.ID, t.Title, t.Spec, t.Coordinator, t.WorkspaceID, t.Worker, t.Agent, t.RoleID, t.Permission, t.Model, t.Effort, fast, t.Group, t.Status, t.Summary, t.Report, ms(t.CreatedAt), t.DiscussionID)
 	return err
 }
 
@@ -141,6 +143,17 @@ func (s *Store) Task(id string) (Task, error) {
 
 func (s *Store) TaskContext(ctx context.Context, id string) (Task, error) {
 	return scanTask(s.reader().QueryRowContext(ctx, `SELECT `+taskCols+` FROM tasks WHERE id=?`, id))
+}
+
+// TaskByWorker 返回指定 worker 终端最近一条任务（运行中优先，否则按创建时间倒序）。
+func (s *Store) TaskByWorker(workerID string) (Task, error) {
+	if workerID == "" {
+		return Task{}, ErrNotFound
+	}
+	return scanTask(s.reader().QueryRow(
+		`SELECT `+taskCols+` FROM tasks WHERE worker=? ORDER BY CASE WHEN status='running' THEN 0 ELSE 1 END, created_at DESC, rowid DESC LIMIT 1`,
+		workerID,
+	))
 }
 
 // TaskFilter 为空的字段不参与过滤。
