@@ -1607,6 +1607,10 @@ func (d *Daemon) hookEvent(ctx context.Context, raw json.RawMessage) (any, error
 	d.usageHook(p.Agent, p.Event, p.Payload)
 	d.noteToolWrites(s, p.Agent, p.Event, p.Payload)
 	if !ok {
+		// Claude SessionStart(source="compact") 刻意不覆盖运行状态（ok=false），但绑定角色的终端仍需重新注入 SOUL/MEMORY。
+		if brief := d.sessionBrief(ctx, s, p); brief != "" {
+			return hookEventResult{AgentState: s.Agent(), Brief: brief}, nil
+		}
 		return map[string]bool{"ignored": true}, nil
 	}
 	rawBGWait := st.BackgroundWait

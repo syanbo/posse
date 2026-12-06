@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"posse/internal/agent"
+	"posse/internal/host"
 	"posse/internal/lark"
 	"posse/internal/rpc"
 	"posse/internal/store"
@@ -405,16 +407,40 @@ func TestGrokRoleTerminalInjectsSoulAndMemoryRulesAndClaudeCompactReinjects(t *t
 		t.Fatalf("grok role terminal command missing --rules SOUL/MEMORY injection: %q", cmd)
 	}
 
-	// 2. Claude 角色独立终端在 /compact 与 /clear 后仍重新注入 SOUL.md 与 MEMORY.md
-	claudeSession := &session{ID: "t_claude_role", WorkspaceID: w.ID, RoleID: r.ID, Command: []string{"zsh", "-lc", "claude"}}
+	// 2. Claude 角色独立终端在 /compact 与 /clear 后经真实 d.hookEvent 链路重新注入 SOUL.md 与 MEMORY.md，且 compact 不覆盖运行态
+	claudeAny, err := d.terminalCreate(context.Background(), roleStage1JSON(t, map[string]any{
+		"workspace": w.ID,
+		"roleId":    r.ID,
+		"agent":     "claude",
+	}))
+	if err != nil {
+		t.Fatalf("terminalCreate(claude role): %v", err)
+	}
+	claudeInfo := claudeAny.(terminalInfo)
+	claudeSess, err := d.session(claudeInfo.ID)
+	if err != nil || claudeSess == nil {
+		t.Fatalf("missing created claude session: err=%v", err)
+	}
+	claudeSess.SetAgent(host.AgentState{Status: agent.StatusWorking, SessionID: "sid-compact-test"})
 	for _, src := range []string{"compact", "clear"} {
-		brief := d.sessionBrief(context.Background(), claudeSession, hookEventParams{
-			Agent:   "claude",
-			Event:   "SessionStart",
-			Payload: json.RawMessage(`{"source":"` + src + `"}`),
-		})
-		if !strings.Contains(brief, "Always check nil pointers first.") || !strings.Contains(brief, "Prefer stdlib slices package") {
-			t.Fatalf("claude %s did not reinject role SOUL/MEMORY: %q", src, brief)
+		resAny, herr := d.hookEvent(context.Background(), roleStage1JSON(t, hookEventParams{
+			TerminalID: claudeInfo.ID,
+			Agent:      "claude",
+			Event:      "SessionStart",
+			Payload:    json.RawMessage(`{"session_id":"sid-compact-test","source":"` + src + `"}`),
+		}))
+		if herr != nil {
+			t.Fatalf("hookEvent(claude %s): %v", src, herr)
+		}
+		res, ok := resAny.(hookEventResult)
+		if !ok {
+			t.Fatalf("hookEvent(claude %s) returned %T (%+v), want hookEventResult", src, resAny, resAny)
+		}
+		if !strings.Contains(res.Brief, "Always check nil pointers first.") || !strings.Contains(res.Brief, "Prefer stdlib slices package") {
+			t.Fatalf("claude %s hookEvent did not reinject role SOUL/MEMORY: %q", src, res.Brief)
+		}
+		if src == "compact" && claudeSess.Agent().Status != agent.StatusWorking {
+			t.Fatalf("claude compact clobbered working status to %q", claudeSess.Agent().Status)
 		}
 	}
 }
