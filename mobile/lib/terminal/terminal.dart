@@ -33,6 +33,7 @@ import 'keyboard_lift.dart';
 import 'link_target.dart';
 import 'term_colors.dart';
 import 'terminal_draft_bar.dart';
+import 'terminal_scrollbar.dart';
 import '../chat/media.dart';
 import '../chat/tools.dart';
 import '../voice/voice_bar.dart';
@@ -94,7 +95,7 @@ class _TerminalScreenState extends State<TerminalScreen>
   /// 电脑布局和手机布局外面包的层级不同。没有固定的 key，换布局时会新建一个终端视图、
   /// 帧末再销毁旧的；旧视图销毁时把控制器解绑（滚动、焦点、输入法），新视图刚接上就被断开。
   final _viewKey = GlobalKey();
-  final _deskScroll = TerminalScrollController();
+  final _scroll = TerminalScrollController();
   var _panX = 0.0;
   var _panY = 0.0;
   var _pinch = 1.0;
@@ -421,7 +422,7 @@ class _TerminalScreenState extends State<TerminalScreen>
     widget.model.removeListener(_onModel);
     unawaited(_detach());
     _controller.dispose();
-    _deskScroll.dispose();
+    _scroll.dispose();
     _pose.dispose();
     _contentRows.dispose();
     _focus.dispose();
@@ -680,7 +681,6 @@ class _TerminalScreenState extends State<TerminalScreen>
     PosseColors c, {
     double? fontSize,
     ScrollPhysics? scrollPhysics,
-    TerminalScrollController? scrollController,
     EdgeInsets backgroundBleed = EdgeInsets.zero,
   }) => TerminalView(
     key: _viewKey,
@@ -696,7 +696,7 @@ class _TerminalScreenState extends State<TerminalScreen>
     padding: EdgeInsets.zero,
     backgroundBleed: backgroundBleed,
     scrollPhysics: scrollPhysics,
-    scrollController: scrollController,
+    scrollController: _scroll,
     linkSettings: LinkSettings(onActivate: _onLink),
     onHyperlinkLongPress: (uri) => unawaited(_copyLink(uri)),
     onCopy: () => unawaited(copyTerminalSelection(context, _controller)),
@@ -821,7 +821,6 @@ class _TerminalScreenState extends State<TerminalScreen>
                   c,
                   fontSize: font,
                   scrollPhysics: const NeverScrollableScrollPhysics(),
-                  scrollController: _deskScroll,
                 ),
               ),
             ),
@@ -966,8 +965,8 @@ class _TerminalScreenState extends State<TerminalScreen>
   }
 
   void _scrollDesk(double dy) {
-    if (dy == 0 || !_deskScroll.hasClients) return;
-    final pos = _deskScroll.position;
+    if (dy == 0 || !_scroll.hasClients) return;
+    final pos = _scroll.position;
     if (!pos.minScrollExtent.isFinite || !pos.maxScrollExtent.isFinite) {
       // 备用屏幕没有回滚范围。改像素后由终端换成滚轮或方向键。
       pos.jumpTo(pos.pixels - dy);
@@ -1471,6 +1470,17 @@ class _TerminalScreenState extends State<TerminalScreen>
                   listenable: _moving,
                   builder: (context, _) =>
                       _selectionChrome(width, height, covered),
+                ),
+              ),
+              Positioned(
+                top: 0,
+                right: side.right,
+                height: math.max(0.0, height - covered),
+                child: TerminalScrollbar(
+                  controller: _scroll,
+                  metricsListenable: _controller,
+                  color: _colors?.foreground ?? c.text,
+                  isDisabled: () => _controller.hasSelection,
                 ),
               ),
               if (_draftVisible)
