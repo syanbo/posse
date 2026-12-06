@@ -1,0 +1,853 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"posse/internal/agent"
+	"posse/internal/collaboration"
+	"posse/internal/lark"
+	"posse/internal/store"
+)
+
+// --- lark.Host 适配 ---
+
+type larkHost struct{ d *Daemon }
+
+func (h larkHost) EnabledAgents() []string {
+	allowed := h.d.enabledAgents()
+	if allowed == nil {
+		allowed = agent.WithoutDisabled(h.d.cfg.Home, agent.Known)
+	}
+	var out []string
+	for _, a := range allowed {
+		if agent.CanJoinDiscussion(a) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func (h larkHost) Workspaces() []lark.WorkspaceRef {
+	ps, _ := h.d.store.Projects()
+	pnames := map[string]string{}
+	for _, p := range ps {
+		pnames[p.ID] = p.Name
+	}
+	ws, _ := h.d.store.Workspaces("")
+	out := make([]lark.WorkspaceRef, 0, len(ws))
+	for _, w := range ws {
+		label := w.Name
+		if pn := pnames[w.ProjectID]; pn != "" {
+			label = pn + "/" + w.Name
+		}
+		out = append(out, lark.WorkspaceRef{ID: w.ID, Label: label, Path: w.Path})
+	}
+	return out
+}
+
+func (h larkHost) resolveWorkspace(query string) (store.Workspace, error) {
+	ws, err := h.d.store.Workspaces("")
+	if err != nil {
+		return store.Workspace{}, err
+	}
+	if query == "" {
+		if len(ws) == 0 {
+			return store.Workspace{}, errors.New("no workspaces registered in Posse")
+		}
+		return ws[0], nil
+	}
+	ps, _ := h.d.store.Projects()
+	pnames := map[string]string{}
+	for _, p := range ps {
+		pnames[p.ID] = p.Name
+	}
+	q := strings.ToLower(strings.TrimSpace(query))
+	for _, w := range ws {
+		if w.ID == query {
+			return w, nil
+		}
+		pn := pnames[w.ProjectID]
+		label := strings.ToLower(pn + "/" + w.Name)
+		if label == q || strings.ToLower(pn) == q || strings.ToLower(w.Name) == q {
+			return w, nil
+		}
+	}
+	return store.Workspace{}, fmt.Errorf("workspace %q not found", query)
+}
+
+func (h larkHost) ActiveBinding(botID, chatID string) (store.LarkBinding, error) {
+	return h.d.store.ActiveLarkBinding(botID, chatID)
+}
+
+func (h larkHost) BindingByDiscussion(discKey string) (store.LarkBinding, error) {
+	return h.d.store.LarkBindingByDiscussion(discKey)
+}
+
+// SyncTarget 决定一轮执行的结果或提问回写到哪个飞书会话，返回目标绑定、应引用回复的飞书消息与原话题 ID：
+// 飞书发起的轮次（自己有执行卡，或重试链上的原轮次、同一条飞书消息的其他目标有执行卡）回到发起它的那个会话；
+// 单聊绑定双向全同步，其余轮次也回写；群聊里桌面发起的轮次和成员之间互相 @ 的中间轮次不回写，
+// 只有提问（followRoot）按链根找回飞书发起的那一轮，好让主人在飞书里回答。
+func (h larkHost) SyncTarget(discKey, execID string, followRoot bool) (store.LarkBinding, string, string, bool) {
+	bindings, err := h.d.store.LarkBindingsByDiscussion(discKey)
+	if err != nil || len(bindings) == 0 {
+		// 绑定刚因 /new 或解绑退役时，终态结果卡刷新兜底按已持久化 lark_cards 定位原会话收拢，杜绝僵尸卡
+		if !followRoot && execID != "" {
+			if c, cerr := h.d.store.LarkCard("exec", execID); cerr == nil && c.BotID != "" && c.ChatID != "" {
+				return store.LarkBinding{
+					BotID:         c.BotID,
+					ChatID:        c.ChatID,
+					DiscussionKey: cmpOr(c.DiscussionKey, discKey),
+				}, c.ReplyTo, c.ThreadID, true
+			}
+		}
+		return store.LarkBinding{}, "", "", false
+	}
+	var execs []store.Execution
+	execsLoaded := false
+	queue := []string{execID}
+	seen := map[string]bool{}
+	for len(queue) > 0 && len(seen) < 32 {
+		id := queue[0]
+		queue = queue[1:]
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if c, cerr := h.d.store.LarkCard("exec", id); cerr == nil {
+			for _, b := range bindings {
+				if b.BotID == c.BotID && b.ChatID == c.ChatID {
+					return b, c.ReplyTo, c.ThreadID, true
+				}
+			}
+		}
+		x, xerr := h.d.store.Execution(id)
+		if xerr != nil {
+			continue
+		}
+		queue = append(queue, x.RetryOf)
+		if followRoot {
+			queue = append(queue, x.Root)
+		}
+		if x.Message != "" && x.Depth == 0 {
+			if !execsLoaded {
+				execs, _ = h.d.store.Executions(discKey)
+				execsLoaded = true
+			}
+			for _, o := range execs {
+				if o.Message == x.Message && o.ID != x.ID {
+					queue = append(queue, o.ID)
+				}
+			}
+		}
+	}
+	for _, b := range bindings {
+		if b.ChatType == "p2p" {
+			return b, "", "", true
+		}
+	}
+	return store.LarkBinding{}, "", "", false
+}
+
+func (h larkHost) BindingByTerminal(termID string) (store.LarkBinding, bool) {
+	if termID == "" {
+		return store.LarkBinding{}, false
+	}
+	ms, err := h.d.store.ActiveMembers()
+	if err != nil {
+		return store.LarkBinding{}, false
+	}
+	for _, m := range ms {
+		if m.Worker == termID {
+			b, err := h.d.store.LarkBindingByDiscussion(m.Discussion)
+			if err == nil && b.Active {
+				// 成员显式权限覆盖绑定权限，避免默认 skip 绑定吞掉同群 ask 成员的审批卡
+				switch m.Permission {
+				case store.RolePermAsk:
+					b.PermissionMode = lark.PermAsk
+				case store.RolePermSkip, store.RolePermReadOnly:
+					b.PermissionMode = lark.PermSkip
+				}
+				return b, true
+			}
+		}
+	}
+	return store.LarkBinding{}, false
+}
+
+func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, titleHint string) (store.LarkBinding, error) {
+	effBot, boundRole := h.d.resolveBotRole(bot)
+	fixedDiscKey := strings.TrimSpace(effBot.DiscussionKey)
+	if b, err := h.d.store.ActiveLarkBinding(bot.ID, chatID); err == nil {
+		if disc, err := h.d.store.Discussion(b.DiscussionKey); err == nil && disc.Status == store.DiscussionActive && !disc.Mirror {
+			// 若路由显式切换到了另一已有群聊，重新绑定
+			if fixedDiscKey == "" || fixedDiscKey == b.DiscussionKey {
+				// 核对已绑定成员与当前目标角色是否一致；不一致时在原群聊里切到新角色成员并刷新绑定。
+				if boundRole != nil {
+					curM, merr := h.d.store.Member(b.MemberID)
+					if merr != nil || curM.RemovedAt != nil || curM.RoleID != boundRole.ID {
+						if nb, rerr := h.d.rebindLarkMember(context.Background(), b, effBot, boundRole); rerr == nil {
+							b = nb
+						} else {
+							return store.LarkBinding{}, rerr
+						}
+					}
+				}
+				return b, nil
+			}
+		}
+		_ = h.d.store.DeactivateLarkBinding(bot.ID, chatID)
+	}
+
+	// 1. 若路由绑定显式指向某个已有未归档的本机 Posse 群聊（非 Mirror），直接复用该群聊，不创建孤岛讨论
+	if fixedDiscKey != "" {
+		if disc, err := h.d.store.Discussion(fixedDiscKey); err == nil && disc.Status == store.DiscussionActive && !disc.Mirror {
+			var member store.Member
+			var merr error
+			if boundRole != nil {
+				member, merr = h.d.ensureRoleMember(context.Background(), disc, *boundRole)
+			} else {
+				ms, _ := h.d.store.Members(disc.Key)
+				for _, m := range ms {
+					if m.RemovedAt == nil {
+						member = m
+						break
+					}
+				}
+				if member.ID == "" {
+					w, werr := h.resolveWorkspace(cmpOr(effBot.WorkspaceID, disc.WorkspaceID))
+					if werr != nil {
+						return store.LarkBinding{}, werr
+					}
+					id, ierr := h.d.identity()
+					if ierr != nil {
+						return store.LarkBinding{}, ierr
+					}
+					agentName := effBot.Agent
+					if !agent.CanJoinDiscussion(agentName) {
+						agentName = "antigravity"
+					}
+					mid, _, aerr := h.d.store.AddMemberOnce(store.Member{
+						ID:          store.NewID("mb_"),
+						Discussion:  disc.Key,
+						Name:        effBot.Name,
+						Agent:       agentName,
+						Model:       effBot.Model,
+						Effort:      effBot.Effort,
+						WorkspaceID: w.ID,
+						Role:        effBot.Role,
+						Owner:       id.ID,
+						CreatedAt:   time.Now(),
+					}, "")
+					if aerr != nil {
+						return store.LarkBinding{}, aerr
+					}
+					member, merr = h.d.store.Member(mid)
+				}
+			}
+			if merr != nil {
+				return store.LarkBinding{}, merr
+			}
+			// 绑定已有群聊时，若路由/角色指定的工作区同属该群聊项目且与成员当前工作区不同，则同步到成员（跨项目保持群聊原工作区）
+			if effBot.WorkspaceID != "" && member.WorkspaceID != effBot.WorkspaceID {
+				if w, werr := h.d.store.Workspace(effBot.WorkspaceID); werr == nil && (disc.ProjectID == "" || w.ProjectID == disc.ProjectID) {
+					next := member
+					next.WorkspaceID = w.ID
+					next.WorkspaceLabel = h.d.workspaceLabel(w)
+					if updated, _, cerr := h.d.commitMemberConfig(member, next); cerr == nil {
+						member = updated
+					}
+				}
+			}
+			b := store.LarkBinding{
+				ID:             store.NewID("lb_"),
+				BotID:          bot.ID,
+				ChatID:         chatID,
+				ChatType:       chatType,
+				DiscussionKey:  disc.Key,
+				MemberID:       member.ID,
+				WorkspaceID:    member.WorkspaceID,
+				Agent:          member.Agent,
+				PermissionMode: effBot.PermissionMode,
+				Active:         true,
+				Exclusive:      false,
+			}
+			if err := h.d.store.SaveLarkBinding(b); err != nil {
+				return store.LarkBinding{}, err
+			}
+			h.d.taskNotify()
+			return b, nil
+		}
+	}
+
+	// 2. 否则新建标准群聊（不再硬拼 [Feishu] 前缀，由 DiscussionSummary.Lark 结构化标识飞书来源）
+	w, err := h.resolveWorkspace(effBot.WorkspaceID)
+	if err != nil {
+		return store.LarkBinding{}, err
+	}
+	proj, _ := h.d.store.FindProject(w.ProjectID)
+	title := strings.TrimSpace(titleHint)
+	if title == "" {
+		if boundRole != nil && boundRole.Name != "" {
+			title = boundRole.Name
+		} else {
+			title = effBot.Name
+		}
+	}
+	if len([]rune(title)) > 80 {
+		title = string([]rune(title)[:79]) + "…"
+	}
+	id, err := h.d.identity()
+	if err != nil {
+		return store.LarkBinding{}, err
+	}
+	local := collaboration.NewDiscussionID()
+	disc := store.Discussion{
+		Key:         collaboration.RoomKey(id.ID, local),
+		LocalID:     local,
+		Title:       title,
+		Description: "Feishu chat " + chatID,
+		ProjectID:   proj.ID,
+		ProjectName: proj.Name,
+		ProjectPath: proj.Path,
+		WorkspaceID: w.ID,
+		Host:        id.ID,
+		CreatedAt:   time.Now(),
+	}
+	key, err := h.d.store.CreateDiscussion(disc, "")
+	if err != nil {
+		return store.LarkBinding{}, err
+	}
+	agentName := effBot.Agent
+	modelName := effBot.Model
+	effortLevel := effBot.Effort
+	if !agent.CanJoinDiscussion(agentName) {
+		agentName = "antigravity"
+		modelName = ""
+		effortLevel = ""
+	}
+	memberName := effBot.Name
+	memberRole := effBot.Role
+	var roleID, memberPerm string
+	if boundRole != nil {
+		roleID = boundRole.ID
+		memberPerm = boundRole.Permission
+		if boundRole.Name != "" {
+			memberName = boundRole.Name
+		}
+		if boundRole.Description != "" {
+			memberRole = boundRole.Description
+		}
+	}
+	m := store.Member{
+		ID:          store.NewID("mb_"),
+		Discussion:  key,
+		Name:        memberName,
+		Agent:       agentName,
+		Model:       modelName,
+		Effort:      effortLevel,
+		WorkspaceID: w.ID,
+		Role:        memberRole,
+		RoleID:      roleID,
+		Permission:  memberPerm,
+		Owner:       id.ID,
+		CreatedAt:   time.Now(),
+	}
+	mid, _, err := h.d.store.AddMemberOnce(m, "")
+	if err != nil {
+		return store.LarkBinding{}, err
+	}
+	b := store.LarkBinding{
+		ID:             store.NewID("lb_"),
+		BotID:          bot.ID,
+		ChatID:         chatID,
+		ChatType:       chatType,
+		DiscussionKey:  key,
+		MemberID:       mid,
+		WorkspaceID:    w.ID,
+		Agent:          agentName,
+		PermissionMode: effBot.PermissionMode,
+		Active:         true,
+		Exclusive:      true,
+	}
+	if err := h.d.store.SaveLarkBinding(b); err != nil {
+		return store.LarkBinding{}, err
+	}
+	h.d.taskNotify()
+	return b, nil
+}
+
+func (h larkHost) SwitchAgent(b store.LarkBinding, agentName, model string) (store.LarkBinding, error) {
+	agentName = strings.ToLower(strings.TrimSpace(agentName))
+	if agentName == "agy" {
+		agentName = "antigravity"
+	}
+	if !agent.CanJoinDiscussion(agentName) {
+		return b, fmt.Errorf("agent %q cannot join discussions", agentName)
+	}
+	if err := h.d.checkEnabled(agentName); err != nil {
+		return b, err
+	}
+	m, err := h.d.store.Member(b.MemberID)
+	if err != nil {
+		return b, err
+	}
+	if m.Agent != agentName {
+		m.Model = ""
+		m.Effort = ""
+	} else if model != "" && m.Model != model {
+		m.Effort = ""
+	}
+	m.Agent = agentName
+	if model != "" {
+		m.Model = model
+	}
+	_, finish, err := h.d.beginWorkspaceOperation(context.Background())
+	if err != nil {
+		return b, err
+	}
+	defer finish()
+	old, _, err := h.d.store.UpdateMemberApplyNow(m)
+	if err != nil {
+		return b, err
+	}
+	if old.Worker != "" {
+		h.d.perms.ClearTerminal(old.Worker)
+		h.d.destroyTerminal(old.Worker, 2*time.Second)
+	}
+	b.Agent = agentName
+	if err := h.d.store.SaveLarkBinding(b); err != nil {
+		return b, err
+	}
+	h.d.taskNotify()
+	return b, nil
+}
+
+func (h larkHost) SwitchWorkspace(b store.LarkBinding, query string) (store.LarkBinding, error) {
+	w, err := h.resolveWorkspace(query)
+	if err != nil {
+		return b, err
+	}
+	m, err := h.d.store.Member(b.MemberID)
+	if err != nil {
+		return b, err
+	}
+	_, finish, err := h.d.beginWorkspaceOperation(context.Background())
+	if err != nil {
+		return b, err
+	}
+	defer finish()
+	m.WorkspaceID = w.ID
+	old, _, err := h.d.store.UpdateMemberApplyNow(m)
+	if err != nil {
+		return b, err
+	}
+	if old.Worker != "" {
+		h.d.perms.ClearTerminal(old.Worker)
+		h.d.destroyTerminal(old.Worker, 2*time.Second)
+	}
+	b.WorkspaceID = w.ID
+	if err := h.d.store.SaveLarkBinding(b); err != nil {
+		return b, err
+	}
+	h.d.taskNotify()
+	return b, nil
+}
+
+// ResetBinding 实现飞书 /new（统一全平台「一群一事」，彻底取消群内话题分节）：
+// - 分支 A（飞书独占讨论）：单事务原子终止全部排队/在途轮次（含 starting）、解绑成员并归档讨论 → 取消挂起审批 → 同步收拢飞书进度卡与问答卡 → 退役绑定 → 销毁旧终端；下条消息自然开启全新讨论。
+// - 分支 B（绑定共享群聊）：不归档讨论、不停用绑定、不碰同群其他成员；仅停止当前接待成员的排队/在途轮次并释放其 worker 销毁终端（不标 paused），同步收拢对应卡片。
+func (h larkHost) ResetBinding(botID, chatID string) (bool, error) {
+	_, finish, err := h.d.beginWorkspaceOperation(context.Background())
+	if err != nil {
+		return false, err
+	}
+	defer finish()
+	b, err := h.d.store.ActiveLarkBinding(botID, chatID)
+	if err != nil {
+		return false, h.d.store.DeactivateLarkBinding(botID, chatID)
+	}
+	disc, derr := h.d.store.Discussion(b.DiscussionKey)
+	if derr != nil || disc.Status == store.DiscussionArchived {
+		return false, h.d.store.DeactivateLarkBinding(botID, chatID)
+	}
+	var effBot lark.BotConfig
+	if rawBot, ok := h.d.larkBotByID(botID); ok {
+		effBot, _ = rawBot.EffectiveForChat(chatID)
+	}
+	allBindings, _ := h.d.store.ListLarkBindings("")
+	shared := h.d.isSharedLarkDiscussion(effBot, b, disc, allBindings)
+	now := time.Now()
+
+	var (
+		stoppedExecs []store.Execution
+		workers      []string
+	)
+	if !shared {
+		stoppedExecs, workers, err = h.d.store.ArchiveAndDrainDiscussion(disc.Key, "reset by /new", now)
+		if err != nil {
+			return false, err
+		}
+	} else {
+		stoppedExecs, workers, err = h.d.store.DrainMemberForReset(b.MemberID, "reset by /new", now)
+		if err != nil {
+			return true, err
+		}
+	}
+
+	// 1. 冻结模型快照、收集 trace，并主动取消所有挂起审批（同步关闭飞书审批卡）
+	for _, x := range stoppedExecs {
+		h.d.freezeExecModel(x.ID, x.Agent, x.Worker)
+		h.d.finalizeTraceAsync(x.ID, x.Worker)
+	}
+	for _, wid := range workers {
+		h.d.perms.CancelTerminal(wid)
+	}
+
+	// 2. 先同步收拢在途/排队飞书执行卡片与挂起问答卡，再退役绑定（杜绝异步竞态留下僵尸进度卡）
+	for _, x := range stoppedExecs {
+		h.d.larkOnExecFinishedSync(disc.Key, x.ID, store.ExecStopped, "reset by /new")
+	}
+	if !shared {
+		if gw := h.d.larkGateway(); gw != nil {
+			gw.CloseQuestionCardsForDiscussion(disc.Key)
+		}
+		if err := h.d.store.DeactivateLarkBinding(botID, chatID); err != nil {
+			return false, err
+		}
+	}
+
+	// 3. 销毁已解绑的旧终端进程
+	for _, wid := range workers {
+		h.d.destroyTerminal(wid, 2*time.Second)
+	}
+	h.d.taskNotify()
+	return shared, nil
+}
+
+func (h larkHost) MemberModel(memberID string) (model, effort string, ok bool) {
+	if memberID == "" {
+		return "", "", false
+	}
+	if m, err := h.d.store.Member(memberID); err == nil {
+		return m.Model, m.Effort, true
+	}
+	return "", "", false
+}
+
+func (h larkHost) larkKnownMentionNames(discKey string) []string {
+	var names []string
+	if discKey != "" {
+		if ms, err := h.d.store.Members(discKey); err == nil {
+			for _, m := range ms {
+				if m.RemovedAt == nil && m.Name != "" {
+					names = append(names, m.Name)
+				}
+			}
+		}
+	}
+	if roles, err := h.d.store.Roles(); err == nil {
+		for _, r := range roles {
+			if r.Name != "" {
+				names = append(names, r.Name)
+			}
+			if r.ID != "" {
+				names = append(names, r.ID)
+			}
+		}
+	}
+	return names
+}
+
+// MatchesRoleOrMember 检查飞书免 @ 群纯文本开头是否显式 @ 了已知群成员或本机全局角色。
+func (h larkHost) MatchesRoleOrMember(bot lark.BotConfig, chatID, text string) bool {
+	discKey := ""
+	if b, err := h.d.store.ActiveLarkBinding(bot.ID, chatID); err == nil {
+		discKey = b.DiscussionKey
+	} else if bot.DiscussionKey != "" {
+		discKey = bot.DiscussionKey
+	}
+	known := h.larkKnownMentionNames(discKey)
+	mentionName, _ := extractLeadingRoleMention(text, known...)
+	if mentionName == "" {
+		return false
+	}
+	if discKey != "" {
+		if ms, err := h.d.store.Members(discKey); err == nil {
+			for _, m := range ms {
+				if m.RemovedAt == nil && strings.EqualFold(m.Name, mentionName) {
+					return true
+				}
+			}
+		}
+	}
+	_, err := h.d.store.FindRole(mentionName)
+	return err == nil
+}
+
+func (h larkHost) PostFromLark(b store.LarkBinding, body, metaHeader string, attachments []string, isOwner bool) ([]string, error) {
+	disc, err := h.d.store.Discussion(b.DiscussionKey)
+	if err != nil {
+		return nil, err
+	}
+	var attIn []discAttachIn
+	for _, p := range attachments {
+		attIn = append(attIn, discAttachIn{Path: p})
+	}
+	atts, cleanup, err := h.d.copyAttachments(disc, attIn)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range attachments {
+		_ = os.Remove(p)
+	}
+	// 正文开头连续的 @角色名 / @成员名（最多 store.MaxTargets 个）各排一轮，未命中时交给默认接待成员。
+	// 安全边界：非主人只能用默认接待成员和只读成员，也只能自动拉入只读全局角色。
+	var targets []string
+	postBody := body
+	known := h.larkKnownMentionNames(disc.Key)
+	for len(targets) < store.MaxTargets {
+		mentionName, stripped := extractLeadingRoleMention(postBody, known...)
+		if mentionName == "" {
+			break
+		}
+		// 只有 @ 没有正文时 extractLeadingRoleMention 原样返回全文，路由后不再往后找
+		last := strings.TrimSpace(stripped) == strings.TrimSpace(postBody)
+		var target store.Member
+		if m, ferr := h.d.findMember(disc, mentionName, ""); ferr == nil && m.ID != "" {
+			if !isOwner && m.ID != b.MemberID && m.Permission != store.RolePermReadOnly {
+				cleanup()
+				return nil, errors.New("only the Posse owner can @ non-readonly members other than the default one")
+			}
+			target = m
+		} else if role, rerr := h.d.store.FindRole(mentionName); rerr == nil {
+			if !isOwner && role.Permission != store.RolePermReadOnly {
+				cleanup()
+				return nil, errors.New("only the Posse owner can invite non-readonly global roles")
+			}
+			resolved, aerr := h.d.ensureRoleMember(context.Background(), disc, role)
+			if aerr != nil {
+				cleanup()
+				return nil, aerr
+			}
+			target = resolved
+		} else {
+			break
+		}
+		if !slices.Contains(targets, target.ID) {
+			targets = append(targets, target.ID)
+		}
+		postBody = stripped
+		if last {
+			break
+		}
+	}
+	if len(targets) == 0 {
+		targets = []string{b.MemberID}
+	}
+	fullBody := postBody
+	if metaHeader != "" {
+		if fullBody != "" {
+			fullBody = metaHeader + "\n\n" + fullBody
+		} else {
+			fullBody = metaHeader
+		}
+	}
+	_, xs, _, err := h.d.store.PostMessageMulti(store.PostInput{
+		Discussion:  disc.Key,
+		Body:        fullBody,
+		Target:      targets[0],
+		Targets:     targets,
+		ClientID:    "lark-" + store.NewID(""),
+		Attachments: atts,
+		At:          time.Now(),
+	})
+	if err != nil {
+		cleanup()
+		return nil, err
+	}
+	h.d.taskNotify()
+	h.d.discKick()
+	if len(xs) == 0 {
+		return nil, errors.New("failed to schedule execution")
+	}
+	ids := make([]string, 0, len(xs))
+	for _, x := range xs {
+		ids = append(ids, x.ID)
+	}
+	return ids, nil
+}
+
+// ResolveRole 按 ID 或名字查全局角色（供飞书 `/role` 切换本会话角色）。
+func (h larkHost) ResolveRole(sel string) (string, string, error) {
+	r, err := h.d.store.FindRole(strings.TrimPrefix(strings.TrimSpace(sel), "@"))
+	if err != nil {
+		return "", "", fmt.Errorf("role %q not found", sel)
+	}
+	return r.ID, r.Name, nil
+}
+
+// RoleNames 是全局角色名列表（按角色页顺序）。
+func (h larkHost) RoleNames() []string {
+	rs, err := h.d.store.Roles()
+	if err != nil {
+		return nil
+	}
+	out := make([]string, 0, len(rs))
+	for _, r := range rs {
+		out = append(out, r.Name)
+	}
+	return out
+}
+
+func (h larkHost) AnswerQuestion(questionID, body string) error {
+	_, err := h.d.answerDiscussion(questionID, body, "lark-"+store.NewID(""))
+	return err
+}
+
+func (h larkHost) StopExecution(execID string) error {
+	x, err := h.d.ownExecSel(execID)
+	if err != nil {
+		return err
+	}
+	if !store.ExecActive(x.State) {
+		return nil
+	}
+	_, finish, err := h.d.beginWorkspaceOperation(context.Background())
+	if err != nil {
+		return err
+	}
+	defer finish()
+	h.d.freezeExecModel(x.ID, x.Agent, x.Worker)
+	h.d.finalizeTraceAsync(x.ID, x.Worker)
+	h.d.store.EndTask(x.TaskID, store.TaskStopped, nil, store.ExecStopped, "stopped by the user", false, time.Now())
+	h.d.destroyTerminal(x.Worker, 2*time.Second)
+	h.d.taskNotify()
+	h.d.discKick()
+	h.d.larkOnExecFinished(x.Discussion, x.ID, store.ExecStopped, "stopped by the user")
+	return nil
+}
+
+func (h larkHost) RetryExecution(execID string) (string, error) {
+	x, err := h.d.ownExecSel(execID)
+	if err != nil {
+		return "", err
+	}
+	nx, err := h.d.store.RetryExecution(x.ID, store.NewID("x_")+store.NewID(""), time.Now())
+	if err != nil {
+		return "", err
+	}
+	h.d.taskNotify()
+	h.d.discKick()
+	return nx.ID, nil
+}
+
+func (h larkHost) DecidePermission(permID, behavior, source string) bool {
+	return h.d.perms.Decide(permID, behavior, source)
+}
+
+func (h larkHost) ExecutionSnapshot(execID string) (lark.ExecSnap, bool) {
+	x, err := h.d.store.Execution(execID)
+	if err != nil {
+		return lark.ExecSnap{}, false
+	}
+	snap := lark.ExecSnap{
+		ID:         x.ID,
+		Discussion: x.Discussion,
+		Agent:      x.Agent,
+		Workspace:  x.WorkspaceLabel,
+		State:      x.State,
+		StartedAt:  x.StartedAt,
+		EndedAt:    x.EndedAt,
+	}
+	cfgModel, cfgEffort := x.Model, x.Effort
+	if m, err := h.d.store.Member(x.Member); err == nil {
+		snap.MemberName = m.Name
+		if cfgModel == "" && cfgEffort == "" && (m.Agent == "" || m.Agent == x.Agent) {
+			cfgModel = m.Model
+			cfgEffort = m.Effort
+		}
+	}
+	snap.Model, snap.Effort = h.d.resolveLarkModel(x.ID, x.Agent, cfgModel, cfgEffort, x.Worker, store.ExecActive(x.State))
+	if counts := h.d.store.ExecTraceCounts([]string{x.ID}); counts[x.ID] > 0 {
+		snap.TraceCount = counts[x.ID]
+	}
+	if store.ExecActive(x.State) {
+		if pm := h.d.discProgressFor([]store.Execution{x}); len(pm) > 0 {
+			p := pm[x.ID]
+			snap.Tool = p.Tool
+			snap.ToolInput = p.ToolInput
+			snap.Phase = p.Phase
+			snap.Subagents = p.Subagents
+		}
+	}
+	return snap, true
+}
+
+func (h larkHost) ActiveExecutionFor(discKey string) (lark.ExecSnap, bool) {
+	xs, err := h.d.store.ActiveExecutions()
+	if err != nil {
+		return lark.ExecSnap{}, false
+	}
+	for _, x := range xs {
+		if x.Discussion == discKey {
+			return h.ExecutionSnapshot(x.ID)
+		}
+	}
+	return lark.ExecSnap{}, false
+}
+
+// ExecutionForTerminal 是这个 worker 终端正在执行的那一轮（供审批卡落到发起它的话题里）。
+func (h larkHost) ExecutionForTerminal(termID string) (lark.ExecSnap, bool) {
+	if termID == "" {
+		return lark.ExecSnap{}, false
+	}
+	xs, err := h.d.store.ActiveExecutions()
+	if err != nil {
+		return lark.ExecSnap{}, false
+	}
+	for _, x := range xs {
+		if x.Worker == termID {
+			return h.ExecutionSnapshot(x.ID)
+		}
+	}
+	return lark.ExecSnap{}, false
+}
+
+func (h larkHost) SaveCard(c store.LarkCard) error { return h.d.store.SaveLarkCard(c) }
+func (h larkHost) GetCard(kind, refID string) (store.LarkCard, error) {
+	return h.d.store.LarkCard(kind, refID)
+}
+func (h larkHost) CardByMessageID(cardMsgID string) (store.LarkCard, error) {
+	return h.d.store.LarkCardByMessageID(cardMsgID)
+}
+func (h larkHost) QuestionSnapshot(questionID string) (lark.QuestionSnap, bool) {
+	q, err := h.d.store.QuestionByTaskMessage(questionID)
+	if err != nil {
+		return lark.QuestionSnap{}, false
+	}
+	snap := lark.QuestionSnap{
+		Discussion: q.Discussion,
+		Execution:  q.Execution,
+		Agent:      q.AuthorAgent,
+		Body:       q.Body,
+		Choices:    q.Choices,
+		Multi:      q.Multi,
+	}
+	if a, err := h.d.store.Answer(questionID); err == nil {
+		snap.Answer = a.Body
+	}
+	return snap, true
+}
+func (h larkHost) MarkEvent(botID, eventKey string) (bool, error) {
+	return h.d.store.MarkLarkEvent(botID, eventKey, time.Now())
+}
+
+func (h larkHost) MutateChatOverride(botID, chatID string, mutate func(*lark.ChatOverride)) (lark.BotConfig, error) {
+	return h.d.mutateLarkChatOverride(botID, chatID, mutate)
+}

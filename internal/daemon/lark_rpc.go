@@ -1,0 +1,668 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"strings"
+	"time"
+
+	"posse/internal/agent"
+	"posse/internal/lark"
+	"posse/internal/rpc"
+	"posse/internal/store"
+)
+
+// --- RPC 接口 ---
+
+func (d *Daemon) larkProfiles(ctx context.Context, _ json.RawMessage) (any, error) {
+	c := d.larkClient()
+	list, err := c.Profiles(ctx)
+	if err != nil {
+		return nil, rpc.Errorf(rpc.CodeInternal, "lark-cli profiles: %v", err)
+	}
+	cfg, _ := lark.LoadConfig(d.cfg.Home)
+	owner := cfg.OwnerOpenID
+	if owner == "" {
+		profile := ""
+		if len(list) > 0 {
+			profile = list[0].Name
+		}
+		if id, e := c.OwnerOpenID(ctx, profile); e == nil && id != "" {
+			owner = id
+		}
+	}
+	return map[string]any{"profiles": list, "ownerOpenId": owner}, nil
+}
+
+func (d *Daemon) larkBotsList(_ context.Context, _ json.RawMessage) (any, error) {
+	cfg, err := lark.LoadConfig(d.cfg.Home)
+	if err != nil {
+		return nil, err
+	}
+	var statuses []lark.BotStatus
+	if gw := d.larkGateway(); gw != nil {
+		statuses = gw.Status()
+	}
+	return map[string]any{
+		"revision":    cfg.Revision,
+		"ownerOpenId": cfg.OwnerOpenID,
+		"bots":        cfg.Bots,
+		"statuses":    statuses,
+	}, nil
+}
+
+func (d *Daemon) larkStatus(_ context.Context, _ json.RawMessage) (any, error) {
+	cfg, _ := lark.LoadConfig(d.cfg.Home)
+	var statuses []lark.BotStatus
+	if gw := d.larkGateway(); gw != nil {
+		statuses = gw.Status()
+	}
+	return map[string]any{"revision": cfg.Revision, "ownerOpenId": cfg.OwnerOpenID, "statuses": statuses}, nil
+}
+
+func (d *Daemon) larkBotSave(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		OwnerOpenID   string         `json:"ownerOpenId,omitempty"`
+		Bot           lark.BotConfig `json:"bot"`
+		PreserveChats bool           `json:"preserveChats,omitempty"`
+		ExpectedRev   int64          `json:"expectedRev,omitempty"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	if err := lark.ValidateBotPolicy(p.Bot.ReadOnlyHosts, p.Bot.TrustedScripts); err != nil {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "%s", err.Error())
+	}
+	for _, ch := range p.Bot.Chats {
+		if err := lark.ValidateChatOverride(ch); err != nil {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "%s", err.Error())
+		}
+	}
+	bot := lark.NormalizeBot(p.Bot)
+	if bot.RoleID != "" {
+		if len(bot.ReadOnlyHosts) > 0 || len(bot.TrustedScripts) > 0 {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "read-only hosts and trusted scripts are managed on the bound global role")
+		}
+		if d.store != nil {
+			if _, rerr := d.store.FindRole(bot.RoleID); rerr != nil {
+				return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", bot.RoleID)
+			}
+		}
+	}
+	for _, ch := range bot.Chats {
+		if ch.RoleID != "" && d.store != nil {
+			if _, rerr := d.store.FindRole(ch.RoleID); rerr != nil {
+				return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", ch.RoleID)
+			}
+		}
+	}
+	if bot.Profile == "" {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "lark bot profile is required")
+	}
+	if bot.ID == "" {
+		bot.ID = store.NewID("lbot_")
+	}
+
+	d.lark.cfgMu.Lock()
+	defer d.lark.cfgMu.Unlock()
+	cfg, err := lark.LoadConfig(d.cfg.Home)
+	if err != nil {
+		return nil, err
+	}
+	if p.ExpectedRev > 0 && cfg.Revision != p.ExpectedRev {
+		return nil, rpc.Errorf(rpc.CodeConflict, "configuration was modified elsewhere; please refresh and try again")
+	}
+	if strings.TrimSpace(p.OwnerOpenID) != "" {
+		cfg.OwnerOpenID = strings.TrimSpace(p.OwnerOpenID)
+	}
+	var prevBot lark.BotConfig
+	hasPrev := false
+	for i := range cfg.Bots {
+		if cfg.Bots[i].ID == bot.ID {
+			prevBot = lark.CloneBot(cfg.Bots[i])
+			hasPrev = true
+			if p.PreserveChats {
+				bot.Chats = prevBot.Chats
+			}
+			cfg.Bots[i] = bot
+			break
+		}
+	}
+	if !hasPrev {
+		if err := d.validateEffectiveLarkBot(bot); err != nil {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "%s", err.Error())
+		}
+		cfg.Bots = append(cfg.Bots, bot)
+	} else {
+		if err := d.validateEffectiveLarkBot(bot); err != nil {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "%s", err.Error())
+		}
+		for i := range cfg.Bots {
+			if cfg.Bots[i].ID == bot.ID {
+				cfg.Bots[i] = bot
+				break
+			}
+		}
+	}
+	if hasPrev {
+		var finish func()
+		var err error
+		ctx, finish, err = d.beginWorkspaceOperation(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer finish()
+	}
+	if cfg.SchemaVersion < lark.CurrentSchemaVersion {
+		cfg.SchemaVersion = lark.CurrentSchemaVersion
+	}
+	cfg.Revision++
+	if err := lark.SaveConfig(d.cfg.Home, cfg); err != nil {
+		return nil, err
+	}
+	if hasPrev {
+		d.reconcileLarkBotChanges(ctx, prevBot, bot)
+	}
+	if gw := d.larkGateway(); gw != nil {
+		gw.Reload(cfg)
+	}
+	return bot, nil
+}
+
+func (d *Daemon) larkBotDelete(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ID string `json:"id"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	d.lark.cfgMu.Lock()
+	defer d.lark.cfgMu.Unlock()
+	cfg, err := lark.LoadConfig(d.cfg.Home)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]lark.BotConfig, 0, len(cfg.Bots))
+	found := false
+	for _, b := range cfg.Bots {
+		if b.ID == p.ID {
+			found = true
+			continue
+		}
+		out = append(out, b)
+	}
+	if !found {
+		return nil, rpc.Errorf(rpc.CodeNotFound, "lark bot %s not found", p.ID)
+	}
+	cfg.Bots = out
+	if cfg.SchemaVersion < lark.CurrentSchemaVersion {
+		cfg.SchemaVersion = lark.CurrentSchemaVersion
+	}
+	cfg.Revision++
+	if err := lark.SaveConfig(d.cfg.Home, cfg); err != nil {
+		return nil, err
+	}
+	if gw := d.larkGateway(); gw != nil {
+		gw.Reload(cfg)
+	}
+	return map[string]bool{"deleted": true}, nil
+}
+
+func (d *Daemon) larkBotToggle(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ID      string `json:"id"`
+		Enabled bool   `json:"enabled"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	d.lark.cfgMu.Lock()
+	defer d.lark.cfgMu.Unlock()
+	cfg, err := lark.LoadConfig(d.cfg.Home)
+	if err != nil {
+		return nil, err
+	}
+	var updated lark.BotConfig
+	found := false
+	for i := range cfg.Bots {
+		if cfg.Bots[i].ID == p.ID {
+			cfg.Bots[i].Enabled = p.Enabled
+			updated = cfg.Bots[i]
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil, rpc.Errorf(rpc.CodeNotFound, "lark bot %s not found", p.ID)
+	}
+	if cfg.SchemaVersion < lark.CurrentSchemaVersion {
+		cfg.SchemaVersion = lark.CurrentSchemaVersion
+	}
+	cfg.Revision++
+	if err := lark.SaveConfig(d.cfg.Home, cfg); err != nil {
+		return nil, err
+	}
+	if gw := d.larkGateway(); gw != nil {
+		gw.Reload(cfg)
+	}
+	return updated, nil
+}
+
+func (d *Daemon) larkBotChats(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		BotID string `json:"botId"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	bot, ok := d.larkBotByID(strings.TrimSpace(p.BotID))
+	if !ok {
+		return nil, rpc.Errorf(rpc.CodeNotFound, "lark bot %s not found", p.BotID)
+	}
+	type chatLister interface {
+		ListBotChats(ctx context.Context, profile string) (lark.ChatListResult, error)
+	}
+	lister, ok := d.larkClient().(chatLister)
+	if !ok {
+		return lark.ChatListResult{}, nil
+	}
+	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	res, err := lister.ListBotChats(cctx, bot.Profile)
+	if err != nil {
+		return nil, rpc.Errorf(rpc.CodeInternal, "lark bot chats: %v", err)
+	}
+	return res, nil
+}
+
+func (d *Daemon) larkBotChatSave(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		BotID       string            `json:"botId"`
+		Chat        lark.ChatOverride `json:"chat"`
+		CreateOnly  bool              `json:"createOnly,omitempty"`
+		ExpectedRev int64             `json:"expectedRev,omitempty"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	if err := lark.ValidateChatOverride(p.Chat); err != nil {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "%s", err.Error())
+	}
+	ov := lark.NormalizeChatOverride(p.Chat)
+	return d.mutateLarkChatOverrideOpts(strings.TrimSpace(p.BotID), ov.ChatID, p.CreateOnly, p.ExpectedRev, func(cur *lark.ChatOverride) {
+		*cur = ov
+	})
+}
+
+func (d *Daemon) larkBotChatDelete(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		BotID       string `json:"botId"`
+		ChatID      string `json:"chatId"`
+		ExpectedRev int64  `json:"expectedRev,omitempty"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	chatID := strings.TrimSpace(p.ChatID)
+	if chatID == "" {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "chat ID is required")
+	}
+	return d.deleteLarkChatOverride(strings.TrimSpace(p.BotID), chatID, p.ExpectedRev)
+}
+
+func (d *Daemon) mutateLarkChatOverride(botID, chatID string, mutate func(*lark.ChatOverride)) (lark.BotConfig, error) {
+	return d.mutateLarkChatOverrideOpts(botID, chatID, false, 0, mutate)
+}
+
+func (d *Daemon) mutateLarkChatOverrideOpts(botID, chatID string, createOnly bool, expectedRev int64, mutate func(*lark.ChatOverride)) (lark.BotConfig, error) {
+	chatID = strings.TrimSpace(chatID)
+	if chatID == "" {
+		return lark.BotConfig{}, rpc.Errorf(rpc.CodeBadRequest, "chat ID is required")
+	}
+	d.lark.cfgMu.Lock()
+	defer d.lark.cfgMu.Unlock()
+	cfg, err := lark.LoadConfig(d.cfg.Home)
+	if err != nil {
+		return lark.BotConfig{}, err
+	}
+	if expectedRev > 0 && cfg.Revision != expectedRev {
+		return lark.BotConfig{}, rpc.Errorf(rpc.CodeConflict, "configuration was modified elsewhere; please refresh and try again")
+	}
+	idx := -1
+	for i := range cfg.Bots {
+		if cfg.Bots[i].ID == botID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return lark.BotConfig{}, rpc.Errorf(rpc.CodeNotFound, "lark bot %s not found", botID)
+	}
+	prevBot := lark.CloneBot(cfg.Bots[idx])
+	nextBot := lark.CloneBot(cfg.Bots[idx])
+	cur, found := nextBot.ChatOverrideOf(chatID)
+	if found && createOnly {
+		return lark.BotConfig{}, rpc.Errorf(rpc.CodeConflict, "group persona for %s already exists", chatID)
+	}
+	if !found {
+		cur = lark.ChatOverride{ChatID: chatID}
+	}
+	mutate(&cur)
+	cur.ChatID = chatID
+	cur = lark.NormalizeChatOverride(cur)
+	if err := lark.ValidateChatOverride(cur); err != nil {
+		return lark.BotConfig{}, rpc.Errorf(rpc.CodeBadRequest, "%s", err.Error())
+	}
+	replaced := false
+	for i := range nextBot.Chats {
+		if nextBot.Chats[i].ChatID == chatID {
+			nextBot.Chats[i] = cur
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		nextBot.Chats = append(nextBot.Chats, cur)
+	}
+	nextBot = lark.NormalizeBot(nextBot)
+	if err := d.validateEffectiveLarkBot(nextBot); err != nil {
+		return lark.BotConfig{}, rpc.Errorf(rpc.CodeBadRequest, "%s", err.Error())
+	}
+	opCtx, finish, err := d.beginWorkspaceOperation(context.Background())
+	if err != nil {
+		return lark.BotConfig{}, err
+	}
+	defer finish()
+	cfg.Bots[idx] = nextBot
+	if cfg.SchemaVersion < lark.CurrentSchemaVersion {
+		cfg.SchemaVersion = lark.CurrentSchemaVersion
+	}
+	cfg.Revision++
+	if err := lark.SaveConfig(d.cfg.Home, cfg); err != nil {
+		return lark.BotConfig{}, err
+	}
+	d.reconcileLarkChatBindings(opCtx, prevBot, nextBot, chatID)
+	if gw := d.larkGateway(); gw != nil {
+		gw.Reload(cfg)
+	}
+	return nextBot, nil
+}
+
+func (d *Daemon) deleteLarkChatOverride(botID, chatID string, expectedRev int64) (lark.BotConfig, error) {
+	d.lark.cfgMu.Lock()
+	defer d.lark.cfgMu.Unlock()
+	cfg, err := lark.LoadConfig(d.cfg.Home)
+	if err != nil {
+		return lark.BotConfig{}, err
+	}
+	if expectedRev > 0 && cfg.Revision != expectedRev {
+		return lark.BotConfig{}, rpc.Errorf(rpc.CodeConflict, "configuration was modified elsewhere; please refresh and try again")
+	}
+	idx := -1
+	for i := range cfg.Bots {
+		if cfg.Bots[i].ID == botID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return lark.BotConfig{}, rpc.Errorf(rpc.CodeNotFound, "lark bot %s not found", botID)
+	}
+	prevBot := lark.CloneBot(cfg.Bots[idx])
+	nextBot := lark.CloneBot(cfg.Bots[idx])
+	out := make([]lark.ChatOverride, 0, len(nextBot.Chats))
+	for _, c := range nextBot.Chats {
+		if c.ChatID != chatID {
+			out = append(out, c)
+		}
+	}
+	nextBot.Chats = out
+	nextBot = lark.NormalizeBot(nextBot)
+	opCtx, finish, err := d.beginWorkspaceOperation(context.Background())
+	if err != nil {
+		return lark.BotConfig{}, err
+	}
+	defer finish()
+	cfg.Bots[idx] = nextBot
+	if cfg.SchemaVersion < lark.CurrentSchemaVersion {
+		cfg.SchemaVersion = lark.CurrentSchemaVersion
+	}
+	cfg.Revision++
+	if err := lark.SaveConfig(d.cfg.Home, cfg); err != nil {
+		return lark.BotConfig{}, err
+	}
+	d.reconcileLarkChatBindings(opCtx, prevBot, nextBot, chatID)
+	if gw := d.larkGateway(); gw != nil {
+		gw.Reload(cfg)
+	}
+	return nextBot, nil
+}
+
+// refreshLarkBindingsForMember 让指向该成员的活跃飞书绑定跟上成员最新的 Agent、工作区和权限。
+func (d *Daemon) refreshLarkBindingsForMember(m store.Member) {
+	bs, err := d.store.ListLarkBindings("")
+	if err != nil {
+		return
+	}
+	for _, b := range bs {
+		if !b.Active || b.MemberID != m.ID {
+			continue
+		}
+		b.Agent = m.Agent
+		b.WorkspaceID = m.WorkspaceID
+		if m.Permission == store.RolePermSkip {
+			b.PermissionMode = lark.PermSkip
+		} else if m.Permission != "" {
+			b.PermissionMode = lark.PermAsk
+		}
+		_ = d.store.SaveLarkBinding(b)
+	}
+}
+
+func larkRoutingChanged(a, b lark.BotConfig) bool {
+	return a.Profile != b.Profile || a.DiscussionKey != b.DiscussionKey
+}
+
+// rebindLarkMember 不换群聊，只让活跃绑定改由当前生效配置对应的成员接待：绑了角色就让该角色入群（已在群里则复用）；
+// 没绑角色的旧配置就地更新原接待成员。显式工作区和成员不一致时一并改到成员上。
+func (d *Daemon) rebindLarkMember(ctx context.Context, b store.LarkBinding, eff lark.BotConfig, role *store.Role) (store.LarkBinding, error) {
+	disc, err := d.store.Discussion(b.DiscussionKey)
+	if err != nil {
+		return b, err
+	}
+	if disc.Status != store.DiscussionActive || disc.Mirror {
+		return b, errors.New("bound group chat is not an active local group chat")
+	}
+	var m store.Member
+	if role != nil {
+		if m, err = d.ensureRoleMember(ctx, disc, *role); err != nil {
+			return b, err
+		}
+	} else {
+		cur, merr := d.store.Member(b.MemberID)
+		if merr != nil || cur.RemovedAt != nil {
+			return b, errors.New("bound member is gone")
+		}
+		next := cur
+		next.Agent, next.Model, next.Effort = eff.Agent, eff.Model, eff.Effort
+		if !agent.CanJoinDiscussion(next.Agent) {
+			next.Agent, next.Model, next.Effort = "antigravity", "", ""
+		}
+		next.Role = eff.Role
+		if m, _, err = d.commitMemberConfig(cur, next); err != nil {
+			return b, err
+		}
+	}
+	if eff.WorkspaceID != "" && m.WorkspaceID != eff.WorkspaceID {
+		if w, werr := d.store.Workspace(eff.WorkspaceID); werr == nil {
+			next := m
+			next.WorkspaceID = w.ID
+			next.WorkspaceLabel = d.workspaceLabel(w)
+			if m, _, err = d.commitMemberConfig(m, next); err != nil {
+				return b, err
+			}
+		}
+	}
+	b.MemberID = m.ID
+	b.Agent = m.Agent
+	b.WorkspaceID = m.WorkspaceID
+	b.PermissionMode = eff.PermissionMode
+	if err := d.store.SaveLarkBinding(b); err != nil {
+		return b, err
+	}
+	return b, nil
+}
+
+func larkEffectiveRuntimeChanged(a, b lark.BotConfig) bool {
+	return a.Profile != b.Profile ||
+		a.RoleID != b.RoleID ||
+		a.DiscussionKey != b.DiscussionKey ||
+		a.WorkspaceID != b.WorkspaceID ||
+		a.Agent != b.Agent ||
+		a.Model != b.Model ||
+		a.Effort != b.Effort ||
+		a.PermissionMode != b.PermissionMode ||
+		a.Role != b.Role
+}
+
+func (d *Daemon) reconcileLarkBotChanges(ctx context.Context, prevBot, nextBot lark.BotConfig) {
+	bindings, err := d.store.ListLarkBindings(nextBot.ID)
+	if err != nil || len(bindings) == 0 {
+		return
+	}
+	seen := map[string]bool{}
+	for _, b := range bindings {
+		if seen[b.ChatID] {
+			continue
+		}
+		seen[b.ChatID] = true
+		d.reconcileLarkChatBindings(ctx, prevBot, nextBot, b.ChatID)
+	}
+}
+
+// isSharedLarkDiscussion 精确判断某条飞书绑定所指的 Posse 讨论是否属于共享讨论：
+// 非飞书自动新建的专属讨论、配置显式绑定已有群聊、已开启局域网共享/含外部协作者、或存在其他活跃飞书绑定均视为共享讨论；
+// 飞书独占讨论内通过 @角色 拉入多个全局角色不改变其独占属性，/new 仍整群归档换新。
+func (d *Daemon) isSharedLarkDiscussion(eff lark.BotConfig, b store.LarkBinding, disc store.Discussion, allBindings []store.LarkBinding) bool {
+	if eff.DiscussionKey != "" || disc.Shared || disc.Mirror {
+		return true
+	}
+	// 存量库升级前已存在的活跃绑定按原始 Feishu 自动创建描述兼容识别为独占
+	exclusive := b.Exclusive || strings.HasPrefix(disc.Description, "Feishu chat ")
+	if !exclusive {
+		return true
+	}
+	if hasPeople, err := d.store.HasCollabPeople(disc.Key); err == nil && hasPeople {
+		return true
+	}
+	for _, ob := range allBindings {
+		if ob.DiscussionKey == b.DiscussionKey && ob.ID != b.ID {
+			return true
+		}
+	}
+	return false
+}
+
+// reconcileLarkChatBindings 在群分身或上级默认配置发生实质变更时，先取消该群旧讨论中尚未启动的排队轮次
+// （防止旧队列按旧成员的权限启动）并清理旧 worker 审批缓存。
+// 只换角色、Agent、模型、权限或工作区时留在原群聊里换接待成员，不归档也不另建群聊；
+// profile、目标群聊或会话粒度变了才退役旧绑定（飞书独占新建讨论顺带归档），下一条消息按新路由建绑定。
+func (d *Daemon) reconcileLarkChatBindings(ctx context.Context, prevBot, nextBot lark.BotConfig, chatID string) {
+	prevEff, _ := prevBot.EffectiveForChat(chatID)
+	nextEff, _ := nextBot.EffectiveForChat(chatID)
+	prevResolved, _ := d.resolveBotRole(prevEff)
+	nextResolved, nextRole := d.resolveBotRole(nextEff)
+	if !larkEffectiveRuntimeChanged(prevResolved, nextResolved) {
+		return
+	}
+	rerouted := larkRoutingChanged(prevResolved, nextResolved)
+	_, finish, err := d.beginWorkspaceOperation(ctx)
+	if err != nil {
+		return
+	}
+	defer finish()
+	bindings, err := d.store.ListLarkBindings(nextBot.ID)
+	if err != nil {
+		return
+	}
+	allBindings, _ := d.store.ListLarkBindings("")
+	for _, b := range bindings {
+		if b.ChatID != chatID {
+			continue
+		}
+		// 查该讨论的全部执行，确保连同尚未启动的 queued/blocked 排队轮次一并取消；
+		// 留在原群聊时只取消原接待成员的排队轮次，不碰同群其他成员。
+		execs, _ := d.store.Executions(b.DiscussionKey)
+		hasRunning := false
+		for _, x := range execs {
+			if !rerouted && x.Member != b.MemberID {
+				continue
+			}
+			if store.ExecPending(x.State) {
+				_, _ = d.store.CancelExecution(x.ID)
+				d.larkOnExecFinished(x.Discussion, x.ID, store.ExecStopped, "group configuration changed")
+				continue
+			}
+			if store.ExecActive(x.State) {
+				hasRunning = true
+			}
+		}
+		if !rerouted {
+			if m, err := d.store.Member(b.MemberID); err == nil && m.Worker != "" {
+				d.perms.CancelTerminal(m.Worker)
+			}
+			if _, rerr := d.rebindLarkMember(ctx, b, nextResolved, nextRole); rerr == nil {
+				continue
+			} else {
+				log.Printf("lark bot %s chat %s: rebind in place failed, retiring binding: %v", nextBot.ID, chatID, rerr)
+			}
+		}
+		disc, derr := d.store.Discussion(b.DiscussionKey)
+		sharedDiscussion := derr != nil || d.isSharedLarkDiscussion(prevEff, b, disc, allBindings)
+		if m, err := d.store.Member(b.MemberID); err == nil && m.Worker != "" {
+			d.perms.CancelTerminal(m.Worker)
+			if !hasRunning && !sharedDiscussion {
+				d.destroyTerminal(m.Worker, 2*time.Second)
+			}
+		}
+		if !hasRunning && !sharedDiscussion {
+			_ = d.store.SetArchived(b.DiscussionKey, true, time.Now())
+		}
+		_ = d.store.DeactivateLarkBinding(b.BotID, b.ChatID)
+	}
+	d.taskNotify()
+}
+
+// validateEffectiveLarkBot 校验机器人自身及每个群分身合并后的模型/思考深度，
+// 对已缓存的模型目录额外检查已知模型是否支持目标档位。
+func (d *Daemon) validateEffectiveLarkBot(bot lark.BotConfig) error {
+	if err := lark.ValidateEffectiveBot(bot); err != nil {
+		return err
+	}
+	norm := lark.NormalizeBot(bot)
+	if norm.RoleID == "" && norm.Agent != "" {
+		if cat, ok := d.cachedAgentModels(norm.Agent); ok {
+			if err := agent.ValidateModelWithCatalog(norm.Agent, agent.Model{Name: norm.Model, Effort: norm.Effort}, &cat); err != nil {
+				return err
+			}
+		}
+	}
+	for _, ch := range norm.Chats {
+		eff, _ := norm.EffectiveForChat(ch.ChatID)
+		if eff.RoleID == "" && eff.Agent != "" {
+			if cat, ok := d.cachedAgentModels(eff.Agent); ok {
+				if err := agent.ValidateModelWithCatalog(eff.Agent, agent.Model{Name: eff.Model, Effort: eff.Effort}, &cat); err != nil {
+					label := ch.Name
+					if label == "" {
+						label = ch.ChatID
+					}
+					return fmt.Errorf("group %s: %w", label, err)
+				}
+			}
+		}
+	}
+	return nil
+}
