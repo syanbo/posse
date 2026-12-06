@@ -1155,7 +1155,7 @@ func (a *app) rolesDetailRolePane(c *ui.Context, m locales.Messages) {
 			owner.rolesDocsCard(c, m, f)
 
 			// 5. 能力与安全边界卡片（Skills / WritePaths / ReadOnlyHosts / TrustedScripts）
-			ui.Column(c).Padding(12).Gap(12).Radius(rControl).Background(p.fill).Children(func() {
+			settingsGroupCard(c).Padding(12, 16).Gap(12).Children(func() {
 				ui.Text(c, m.RolesEditTabCaps()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
 				owner.roleEditorCapabilitiesTab(c, m, f)
 			})
@@ -1262,27 +1262,31 @@ func (a *app) confirmDeleteRoleInWindow(m locales.Messages, roleID, roleName str
 func (a *app) rolesAIGenerateCard(c *ui.Context, m locales.Messages, f *roleFormState) {
 	owner := a.rolesOwner()
 	t, p := c.Theme(), colors(c.Theme())
-	ui.Column(c.Key("rw-ai-card")).Padding(12).Gap(8).Radius(rControl).Background(p.tint).
-		BorderWidth(hairline).BorderColor(t.Accent).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			var in ui.Element
-			ui.Box(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-				in = fieldInput(c.Key("role-ai-prompt"), &f.aiPrompt, m.RolesAIGenPlaceholder()).Disabled(f.aiBusy)
-			})
-			btnText := m.RolesAIGenAction()
-			if f.aiBusy {
-				btnText = m.RolesAIGenRunning()
-			}
-			runGen := func() {
-				owner.generateRoleFromPrompt(m, string(c.Locale()))
-			}
-			if in.Submitted() && !f.aiBusy && strings.TrimSpace(f.aiPrompt) != "" {
+	ui.Column(c.Key("rw-ai-card")).Gap(6).Children(func() {
+		box := ui.Row(c).MinHeight(sz(36)).Padding(4, 4, 4, 12).Gap(8).Radius(rCard).
+			Background(p.card).AlignItems(ui.Center)
+		var in ui.Element
+		btnText := m.RolesAIGenAction()
+		if f.aiBusy {
+			btnText = m.RolesAIGenRunning()
+		}
+		canGen := !f.aiBusy && strings.TrimSpace(f.aiPrompt) != ""
+		runGen := func() {
+			owner.generateRoleFromPrompt(m, string(c.Locale()))
+		}
+		box.Children(func() {
+			ui.Icon(c, iconSkill).FontSize(smallIcon()).TextColor(p.faint).Shrink(0)
+			in = ui.TextInputBase(c.Key("role-ai-prompt"), &f.aiPrompt).
+				Placeholder(m.RolesAIGenPlaceholder()).Label(m.RolesAIGenPlaceholder()).
+				FontSize(fsBody).Grow(1).Shrink(1).MinWidth(0).Disabled(f.aiBusy)
+			if in.Submitted() && canGen {
 				runGen()
 			}
-			if pressable(accentButton(c.Key("role-ai-btn"), btnText)).Disabled(f.aiBusy || strings.TrimSpace(f.aiPrompt) == "").Clicked() {
+			if pressable(compactButton(c.Key("role-ai-btn"), btnText)).Disabled(!canGen).Clicked() {
 				runGen()
 			}
 		})
+		fieldBorder(box, in.Focused(), p.line, t.Focus)
 		if f.aiNotice != "" {
 			ui.Text(c, f.aiNotice).FontSize(fsSmall).TextColor(p.sage).Wrap()
 		}
@@ -1294,7 +1298,7 @@ func (a *app) rolesUsageCard(c *ui.Context, m locales.Messages) {
 	t, p := c.Theme(), colors(c.Theme())
 	rw := &owner.rolesWin
 	u := rw.usage
-	ui.Column(c.Key("rw-usage-card")).Padding(12).Gap(8).Radius(rControl).Background(p.fill).Children(func() {
+	settingsGroupCard(c.Key("rw-usage-card")).Padding(12, 16).Gap(8).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, m.RolesUsageTitle()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
 			ui.Spacer(c)
@@ -1310,7 +1314,7 @@ func (a *app) rolesUsageCard(c *ui.Context, m locales.Messages) {
 			for _, d := range u.Discussions {
 				d := d
 				chip := ui.Row(c.Key("ru-disc-"+d.Key)).Padding(4, 8).Gap(6).Radius(rSmall).AlignItems(ui.Center).
-					Background(t.Background).BorderWidth(hairline).BorderColor(p.line).Role(ui.RoleButton).Focusable()
+					Background(p.fill).BorderWidth(hairline).BorderColor(p.line).Role(ui.RoleButton).Focusable()
 				if chip.Hovered() {
 					chip.BorderColor(t.Accent)
 				}
@@ -1326,7 +1330,7 @@ func (a *app) rolesUsageCard(c *ui.Context, m locales.Messages) {
 			for _, sq := range u.Squads {
 				sq := sq
 				chip := ui.Row(c.Key("ru-sq-"+sq.ID)).Padding(4, 8).Gap(6).Radius(rSmall).AlignItems(ui.Center).
-					Background(t.Background).BorderWidth(hairline).BorderColor(p.line).Role(ui.RoleButton).Focusable()
+					Background(p.fill).BorderWidth(hairline).BorderColor(p.line).Role(ui.RoleButton).Focusable()
 				if chip.Hovered() {
 					chip.BorderColor(t.Accent)
 				}
@@ -1369,7 +1373,7 @@ func (a *app) rolesUsageCard(c *ui.Context, m locales.Messages) {
 			for _, tm := range u.Terminals {
 				tm := tm
 				chip := ui.Row(c.Key("ru-term-"+tm.ID)).Padding(4, 8).Gap(6).Radius(rSmall).AlignItems(ui.Center).
-					Background(t.Background).BorderWidth(hairline).BorderColor(p.line).Role(ui.RoleButton).Focusable()
+					Background(p.fill).BorderWidth(hairline).BorderColor(p.line).Role(ui.RoleButton).Focusable()
 				if chip.Hovered() {
 					chip.BorderColor(t.Accent)
 				}
@@ -1389,7 +1393,7 @@ func (a *app) rolesUsageCard(c *ui.Context, m locales.Messages) {
 func (a *app) rolesBasicIdentityCard(c *ui.Context, m locales.Messages, f *roleFormState) {
 	owner := a.rolesOwner()
 	t, p := c.Theme(), colors(c.Theme())
-	ui.Column(c.Key("rw-basic-card")).Padding(12).Gap(12).Radius(rControl).Background(p.fill).Children(func() {
+	settingsGroupCard(c.Key("rw-basic-card")).Padding(12, 16).Gap(12).Children(func() {
 		ui.Text(c, m.RolesEditTabBase()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
 		owner.roleEditorBasicFields(c, m, f)
 		if f.agent == "grok" {
@@ -1405,7 +1409,7 @@ func (a *app) rolesDocsCard(c *ui.Context, m locales.Messages, f *roleFormState)
 	p := colors(c.Theme())
 	rw := &owner.rolesWin
 
-	ui.Column(c.Key("rw-docs-card")).Padding(12).Gap(12).Radius(rControl).Background(p.fill).Children(func() {
+	settingsGroupCard(c.Key("rw-docs-card")).Padding(12, 16).Gap(12).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			segmented(c.Key("rw-doc-tabs"), &rw.docTab, m.RolesSoulTab(), m.RolesSoulTab(), m.RolesMemoryTab())
 			ui.Spacer(c)
@@ -1543,7 +1547,7 @@ func (a *app) rolesDetailSquadPane(c *ui.Context, m locales.Messages) {
 				})
 			}
 
-			ui.Column(c).Padding(12).Gap(12).Radius(rControl).Background(p.fill).Children(func() {
+			settingsGroupCard(c).Padding(12, 16).Gap(12).Children(func() {
 				ui.Column(c).Gap(4).Children(func() {
 					ui.Text(c, m.RolesSquadNameLabel()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
 					fieldInput(c.Key("sq-name"), &sf.name, m.RolesSquadNamePlaceholder())
@@ -1579,7 +1583,7 @@ func (a *app) rolesDetailSquadPane(c *ui.Context, m locales.Messages) {
 			})
 
 			// 成员选择与顺序
-			ui.Column(c).Padding(12).Gap(8).Radius(rControl).Background(p.fill).Children(func() {
+			settingsGroupCard(c).Padding(12, 16).Gap(8).Children(func() {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, m.RolesSquadRolesLabel()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
 					ui.Spacer(c)
@@ -1729,7 +1733,7 @@ func (a *app) rolesDetailRepoPane(c *ui.Context, m locales.Messages) {
 
 	ui.Scroll(c.Key("rw-repo-scroll")).Grow(1).Basis(0).MinHeight(0).Children(func() {
 		ui.Column(c).Padding(16).Gap(12).Children(func() {
-			ui.Column(c).Padding(12).Gap(8).Radius(rControl).Background(p.fill).Children(func() {
+			settingsGroupCard(c).Padding(12, 16).Gap(8).Children(func() {
 				if r.Agent != "" {
 					ui.Text(c, m.RolesAgentLabel()+": "+agentTitle(r.Agent)).FontSize(fsSmall).TextColor(t.TextMuted)
 				}
@@ -1739,7 +1743,7 @@ func (a *app) rolesDetailRepoPane(c *ui.Context, m locales.Messages) {
 				if len(r.WritePaths) > 0 {
 					ui.Row(c).Gap(6).Wrap().Children(func() {
 						for _, wp := range r.WritePaths {
-							ui.Box(c).Padding(2, 6).Radius(rSmall).Background(t.Background).Children(func() {
+							ui.Box(c).Padding(2, 6).Radius(rSmall).Background(p.fill).Children(func() {
 								ui.Text(c, wp).FontSize(fsSmall).Font(monoFont)
 							})
 						}
@@ -1747,7 +1751,7 @@ func (a *app) rolesDetailRepoPane(c *ui.Context, m locales.Messages) {
 				}
 			})
 			if dr.Soul != "" {
-				ui.Column(c).Padding(12).Gap(8).Radius(rControl).Background(p.fill).Children(func() {
+				settingsGroupCard(c).Padding(12, 16).Gap(8).Children(func() {
 					ui.Text(c, m.RolesSoulTab()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
 					ui.Text(c, dr.Soul).FontSize(fsSmall).LineHeight(1.5).Wrap().Selectable()
 				})

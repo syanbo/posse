@@ -735,5 +735,8 @@ func TestPreviewRoles(t *testing.T) {
 		a.roles.form.soulLoaded = true
 		a.roles.form.savedSnap = snapshotRoleForm(&a.roles.form)
 		savePNG(t, newRolesPreviewTesterSize(a, dark, rolesWindowWidth, rolesWindowHeight), "roles-window-"+suffix+".png")
+
+		a.startNewRoleDraftInWindow()
+		savePNG(t, newRolesPreviewTesterSize(a, dark, rolesWindowWidth, rolesWindowHeight), "roles-window-draft-"+suffix+".png")
 	}
 }
