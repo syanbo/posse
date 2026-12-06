@@ -3,6 +3,20 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.74
+
+- 升级角色管理为独立全局「角色与小队」窗口并统一全端轻量选角色控件：采用左列表右详情的 Master-Detail 直接编辑布局（与设置窗口统一的卡片风格及降噪 AI 生成条），支持 `$POSSE_HOME/roles/<id>/{SOUL.md, MEMORY.md}` 双文件档案、两段式 `SOUL.md` 模板、点击路径直达访达、`role.usage` 实时引用反查与硬引用删除阻断，以及「启动终端 ▾」「一键拉群 ▾」动作级工作区选择；飞书、派发任务、定时任务、群聊添加成员与接收人统一改用原地轻量选角色控件。
+- 完善角色执行边界与经验沉淀闭环：补齐角色 `WritePaths` 可写范围硬拦截并将全局角色贯通派发任务与定时调度；新增 `/posse-learn` 技能与基于 `LOCAL_PEERPID` 的只读会话记忆追加鉴权；补齐 Grok 独立角色终端 `--rules` 注入及 Claude `/compact`、`/clear` 后角色档案自动重注入。
+- 增强群聊协作与飞书接入：新增群聊空闲 Worker 自动回收、冷启暖机窗口与小队流水线自动接力；取消飞书群内话题截断并收口飞书 v3 角色与白名单边界。
+- 支持自定义 Agent 排序并补齐全端图标：默认将 Antigravity 排在首位，支持在「设置 → Agent」上下拖动调整显示与默认优先顺序（实时同步至桌面端新建会话、任务、定时、角色、历史筛选及手机端），并为桌面与手机端剩余 6 处 Agent 选择和筛选入口补齐品牌图标。
+
+### English
+
+- Upgraded Role management into a standalone global Roles & Squads window and unified lightweight role pickers across the app: features a Master-Detail inline editor matching Settings card styling with a quiet inline AI generator, dual-file `$POSSE_HOME/roles/<id>/{SOUL.md, MEMORY.md}` profiles, a two-section `SOUL.md` starter template, click-on-path Finder reveal, live `role.usage` backlinks with deletion blocking, and action-level workspace menus (`Start Terminal ▾`, `Launch Group Chat ▾`); replaced heavy role modals/chip walls in Feishu, Dispatch Task, Schedules, and Group Chats with lightweight in-place pickers.
+- Hardened role boundaries and lesson capture: enforced hard `WritePaths` write-scope checks and wired global roles through Tasks and Schedules; added `/posse-learn` with `LOCAL_PEERPID`-verified read-only self-append auth; added Grok `--rules` role profile injection for standalone terminals and automatic Claude role profile re-injection after `/compact` and `/clear`.
+- Enhanced Group Chat and Feishu workflows: added automatic idle worker reclamation, cold-start warmup windows, and automatic Squad pipeline handoffs; removed Feishu group topic truncation and tightened v3 role/allowlist boundaries.
+- Added customizable Agent ordering and completed Agent icons: put Antigravity first by default, added drag-to-reorder in Settings → Agent (persisted and synced live across desktop launchers, tasks, schedules, roles, history filters, and mobile), and added brand icons to the remaining 6 agent pickers and filters across desktop and mobile.
+
 ## 0.1.73
 
 - 消除常驻进程锁序死锁并拆分 SQLite 只读连接池，补充退出与异常诊断兜底，提升高并发会话、群聊与定时任务下的稳定性。
