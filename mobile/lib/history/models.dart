@@ -130,8 +130,22 @@ List<(String, List<HistorySession>)> groupHistory(
   return out;
 }
 
-/// 历史页的 agent 筛选，和桌面的分段一一对应；空串是全部。
-const historyAgents = ['', 'claude', 'codex', 'grok', 'antigravity'];
+/// 历史页的 agent 筛选默认顺序，和桌面端保持一致；空串是全部。
+const historyAgents = ['', 'antigravity', 'claude', 'codex', 'grok'];
+
+/// 按电脑端下发的 agent 排序重排历史筛选标签（空串「全部」固定排第一，其余未列出项补在末尾）。
+List<String> orderedHistoryAgents(List<String> preferred) {
+  final out = <String>[''];
+  for (final a in preferred) {
+    if (a.isNotEmpty && historyAgents.contains(a) && !out.contains(a)) {
+      out.add(a);
+    }
+  }
+  for (final a in historyAgents) {
+    if (!out.contains(a)) out.add(a);
+  }
+  return out;
+}
 
 /// 照桌面历史页按文件夹分组：会话归到目录所在的项目（项目和它的工作区、worktree 取最长匹配），
 /// 不在任何项目里的用目录名；组按其中最近的会话排先后，组内最近的在前（都看整棵树最近的时间）。

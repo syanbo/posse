@@ -153,4 +153,13 @@ void main() {
     expect(ago(en, const Duration(days: 1)), '1 day ago');
     expect(ago(en, const Duration(days: 3)), '3 days ago');
   });
+
+  test('orderedHistoryAgents defaults antigravity first and follows custom order', () {
+    expect(historyAgents, ['', 'antigravity', 'claude', 'codex', 'grok']);
+    expect(orderedHistoryAgents(const []), historyAgents);
+    expect(
+      orderedHistoryAgents(const ['codex', 'antigravity', 'unknown', 'codex']),
+      ['', 'codex', 'antigravity', 'claude', 'grok'],
+    );
+  });
 }

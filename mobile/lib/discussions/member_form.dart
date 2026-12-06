@@ -92,6 +92,7 @@ class _MemberPageState extends State<MemberPage> {
 
   /// 添加时名字跟着 Agent 变（Claude、Claude 2），用户改过就不再动。
   bool named = false;
+  bool _agentPicked = false;
   late int access = switch (discText(m, 'access')) {
     '' => 0,
     'all' => 1,
@@ -149,9 +150,25 @@ class _MemberPageState extends State<MemberPage> {
     return n == 1 ? agentTitle(a) : '${agentTitle(a)} $n';
   }
 
+  void _onModelChanged() {
+    if (!mounted) return;
+    setState(() {
+      if (adding && !_agentPicked && request == null && agents.isNotEmpty) {
+        if (agent != agents.first) {
+          agent = agents.first;
+          if (!named) {
+            name.text = defaultName(agent);
+          }
+        }
+      }
+    });
+  }
+
   @override
   void initState() {
     super.initState();
+    widget.api.model.addListener(_onModelChanged);
+    unawaited(widget.api.model.refreshAgents());
     // 编辑时手机上的工作区列表可能还没刷新到成员的那个：不能悄悄换成第一个，只在空的时候补
     if (workspace.isEmpty && rows.isNotEmpty) workspace = rows.first.id;
     if (agent.isEmpty && agents.isNotEmpty) agent = agents.first;
@@ -202,6 +219,7 @@ class _MemberPageState extends State<MemberPage> {
 
   @override
   void dispose() {
+    widget.api.model.removeListener(_onModelChanged);
     for (final c in [name, role, model, effort, worktree, base]) {
       c.dispose();
     }
@@ -475,6 +493,7 @@ class _MemberPageState extends State<MemberPage> {
                           labels: [for (final a in list) agentTitle(a)],
                           selected: max(0, list.indexOf(agent)),
                           onChanged: (i) => setState(() {
+                            _agentPicked = true;
                             agent = list[i];
                             if (adding && !named) {
                               name.text = defaultName(agent);
@@ -495,6 +514,7 @@ class _MemberPageState extends State<MemberPage> {
                         onChanged: locked
                             ? null
                             : (v) => setState(() {
+                                _agentPicked = true;
                                 agent = v ?? agent;
                                 if (adding && !named) {
                                   name.text = defaultName(agent);

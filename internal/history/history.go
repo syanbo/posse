@@ -18,7 +18,7 @@ import (
 var ErrNotFound = errors.New("session not found")
 
 // Agents 是支持索引的 agent，顺序即界面里的筛选顺序。
-var Agents = []string{"claude", "codex", "grok", "antigravity"}
+var Agents = []string{"antigravity", "claude", "codex", "grok"}
 
 const supportedAgentsSQL = "'claude','codex','grok','antigravity'"
 

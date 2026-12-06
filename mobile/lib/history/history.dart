@@ -46,20 +46,27 @@ class _HistoryScreenState extends State<HistoryScreen> {
   /// 每次查询加一，只认最后一次的结果。
   var _seq = 0;
 
-  /// 选中的 agent 筛选，下标对应 [historyAgents]。不记住，和桌面一样每次从全部开始。
-  var _agent = 0;
+  /// 选中的 agent 筛选（空串为全部），按名称记录避免电脑端重排顺序时跳选。
+  var _agent = '';
 
   /// 用户点过的分组展开状态，按组名记；没点过的只展开第一组。换筛选或分组方式时清空。
   final _open = <String, bool>{};
 
+  void _onModelChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
+    widget.model.addListener(_onModelChanged);
+    unawaited(widget.model.refreshAgents());
     unawaited(_load());
   }
 
   @override
   void dispose() {
+    widget.model.removeListener(_onModelChanged);
     _debounce?.cancel();
     _query.dispose();
     super.dispose();
@@ -77,7 +84,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
     }
     setState(() => _loading = true);
     final q = _query.text.trim();
-    final agent = historyAgents[_agent];
+    final agent = _agent;
     final cwd = widget.cwd;
     try {
       final result = q.isEmpty
@@ -131,7 +138,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
               (w.path, w.isChat ? context.l10n.homeDrafts : w.repo),
           ])
         : groupHistory(context.l10n, _sessions, now);
-    final agent = historyAgents[_agent];
+    final agent = _agent;
     if (widget.cwd != null) {
       return Column(
         children: [
@@ -217,15 +224,15 @@ class _HistoryScreenState extends State<HistoryScreen> {
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    for (var i = 0; i < historyAgents.length; i++)
+                    for (final ag in orderedHistoryAgents(widget.model.agents))
                       _AgentChip(
-                        agent: historyAgents[i],
-                        selected: i == _agent,
+                        agent: ag,
+                        selected: ag == _agent,
                         onTap: () {
-                          if (i == _agent) return;
+                          if (ag == _agent) return;
                           _debounce?.cancel();
                           setState(() {
-                            _agent = i;
+                            _agent = ag;
                             _open.clear();
                           });
                           unawaited(_load());

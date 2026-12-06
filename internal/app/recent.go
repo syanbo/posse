@@ -328,16 +328,20 @@ func topDirs(dirs []string) []string {
 func (a *app) recentAgentMenu(c *ui.Context, w *workspace) {
 	r := &a.recent
 	m := L(c)
-	labels := historyAgentLabels(m)
 	tip := m.HistoryFilterByAgent()
-	if r.agent > 0 && r.agent < len(labels) {
-		tip = labels[r.agent]
+	if r.agent > 0 && r.agent < len(historyAgents) {
+		tip = historyAgentLabel(m, historyAgents[r.agent])
 	}
 	b := toggleIconBox(c, "recent-agent", iconFilter, tip, r.agent > 0, compactBox(), fsBody, rRow)
 	menuButton(c, b, func(menu *popMenu) {
-		for i, label := range labels {
-			if menu.Item(label).Checked(r.agent == i).Chosen() && r.agent != i {
-				r.agent = i
+		ordered := append([]string{""}, a.historyAgentOrder()...)
+		for _, ag := range ordered {
+			idx := slices.Index(historyAgents, ag)
+			if idx < 0 {
+				continue
+			}
+			if menu.Item(historyAgentLabel(m, ag)).Checked(r.agent == idx).Chosen() && r.agent != idx {
+				r.agent = idx
 				r.poll.at, r.poll.busy = time.Time{}, false
 				a.pollRecent(c, w)
 				if strings.TrimSpace(r.query) != "" {

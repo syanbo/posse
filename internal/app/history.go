@@ -29,12 +29,25 @@ const historySearchLimit = 200
 // historyBoardID 是侧栏里"历史"一项的 ID。
 const historyBoardID = "history"
 
-// historyAgents 与界面上的筛选分段一一对应，0 是全部。
+// historyAgents 与界面上的筛选下标一一对应，0 是全部（固定下标避免拖动排序时错选当前筛选）。
 var historyAgents = append([]string{""}, history.Agents...)
 
-// historyAgentLabels 是筛选分段的文字，和 historyAgents 一一对应。
-func historyAgentLabels(m locales.Messages) []string {
-	return append([]string{m.CommonAll()}, agentTitles(history.Agents)...)
+// historyAgentOrder 返回按设置自定义顺序排好的历史页 agent 列表。
+func (a *app) historyAgentOrder() []string {
+	order := a.agentOrder
+	if len(order) == 0 {
+		if owner := a.windowOwner(); owner != nil {
+			order = owner.agentOrder
+		}
+	}
+	return agent.ApplyOrder(history.Agents, order)
+}
+
+func historyAgentLabel(m locales.Messages, ag string) string {
+	if ag == "" {
+		return m.CommonAll()
+	}
+	return agentTitle(ag)
 }
 
 type historyStatus struct {
@@ -1038,16 +1051,20 @@ func (a *app) historySidebar(c *ui.Context) {
 func (a *app) historyAgentMenu(c *ui.Context) {
 	h := &a.history
 	m := L(c)
-	labels := historyAgentLabels(m)
 	tip := m.HistoryFilterByAgent()
-	if h.agent > 0 && h.agent < len(labels) {
-		tip = labels[h.agent]
+	if h.agent > 0 && h.agent < len(historyAgents) {
+		tip = historyAgentLabel(m, historyAgents[h.agent])
 	}
 	b := toggleIconBox(c, "history-agent", iconFilter, tip, h.agent > 0, compactBox(), fsBody, rRow)
 	menuButton(c, b, func(menu *popMenu) {
-		for i, label := range labels {
-			if menu.Item(label).Checked(h.agent == i).Chosen() && h.agent != i {
-				h.agent = i
+		ordered := append([]string{""}, a.historyAgentOrder()...)
+		for _, ag := range ordered {
+			idx := slices.Index(historyAgents, ag)
+			if idx < 0 {
+				continue
+			}
+			if menu.Item(historyAgentLabel(m, ag)).Checked(h.agent == idx).Chosen() && h.agent != idx {
+				h.agent = idx
 				a.searchHistory(0)
 			}
 		}
@@ -1141,7 +1158,7 @@ func (a *app) historyTotals(c *ui.Context) {
 			return
 		}
 		ui.Row(c).Gap(12).Wrap().Children(func() {
-			for _, ag := range history.Agents {
+			for _, ag := range a.historyAgentOrder() {
 				n := byAgent[ag]
 				if n == 0 {
 					continue
