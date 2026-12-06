@@ -38,6 +38,7 @@ var previewMime = map[string]string{
 type fileParams struct {
 	Worktree     string `json:"worktree"`
 	RelativePath string `json:"relativePath"`
+	AbsolutePath string `json:"absolutePath"`
 	Query        string `json:"query"`
 	Limit        int    `json:"limit"`
 	Offset       int64  `json:"offset"`
@@ -70,12 +71,20 @@ func (c *conn) fileMethod(req request, p json.RawMessage) bool {
 	}
 	var a fileParams
 	json.Unmarshal(p, &a)
-	w, ok := workspaceOf(c.srv.host.State(), a.Worktree)
+	var root string
+	var ok bool
+	allowAbs := req.Method != "files.list" && req.Method != "files.searchPaths"
+	if allowAbs && a.AbsolutePath != "" {
+		ok = true
+	} else if w, found := workspaceOf(c.srv.host.State(), a.Worktree); found {
+		root = w.Path
+		ok = true
+	}
 	go func() {
 		var res any
 		err := errorf("not_found", "workspace %s not found", a.Worktree)
 		if ok {
-			res, err = run(w.Path, a)
+			res, err = run(root, a)
 		}
 		c.replyBulk(req.ID, res, err)
 	}()
@@ -102,8 +111,41 @@ func joinRel(root, rel string, allowRoot bool) (string, error) {
 	return filepath.Join(root, filepath.FromSlash(rel)), nil
 }
 
+// resolveFilePath 解析手机文件请求的目标路径：传 absolutePath 时按电脑绝对路径（支持 ~ 展开）读取，
+// 否则按工作区相对路径校验，保持原有 relativePath 接口契约不变。
+func resolveFilePath(root string, a fileParams, allowRoot bool) (string, error) {
+	if a.AbsolutePath != "" {
+		return cleanAbsPath(a.AbsolutePath)
+	}
+	return joinRel(root, a.RelativePath, allowRoot)
+}
+
+func cleanAbsPath(raw string) (string, error) {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return "", errorf("invalid_relative_path", "invalid_relative_path")
+	}
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			return "", errorf("invalid_relative_path", "invalid_relative_path")
+		}
+		if p == "~" {
+			p = home
+		} else {
+			p = filepath.Join(home, filepath.FromSlash(p[2:]))
+		}
+	} else {
+		p = filepath.FromSlash(p)
+	}
+	if !filepath.IsAbs(p) {
+		return "", errorf("invalid_relative_path", "invalid_relative_path")
+	}
+	return filepath.Clean(p), nil
+}
+
 func readDirReply(root string, a fileParams) (any, error) {
-	dir, err := joinRel(root, a.RelativePath, true)
+	dir, err := resolveFilePath(root, a, true)
 	if err != nil {
 		return nil, err
 	}
@@ -166,7 +208,7 @@ func searchReply(root string, a fileParams) (any, error) {
 }
 
 func readReply(root string, a fileParams) (any, error) {
-	name, err := joinRel(root, a.RelativePath, false)
+	name, err := resolveFilePath(root, a, false)
 	if err != nil {
 		return nil, err
 	}
@@ -201,7 +243,7 @@ func readReply(root string, a fileParams) (any, error) {
 
 // previewReply 是图片预览：图片和 PDF 以 base64 返回，其他文本原样返回，二进制只报 isBinary。
 func previewReply(root string, a fileParams) (any, error) {
-	name, err := joinRel(root, a.RelativePath, false)
+	name, err := resolveFilePath(root, a, false)
 	if err != nil {
 		return nil, err
 	}
@@ -234,7 +276,7 @@ func previewReply(root string, a fileParams) (any, error) {
 }
 
 func statReply(root string, a fileParams) (any, error) {
-	name, err := joinRel(root, a.RelativePath, true)
+	name, err := resolveFilePath(root, a, true)
 	if err != nil {
 		return nil, err
 	}
@@ -248,7 +290,7 @@ func statReply(root string, a fileParams) (any, error) {
 // rangeReply 按段读文件（Posse 扩展，手机放视频时分段下载到本地再播），base64。
 // size 是文件现在的大小，手机按它判断读完没有。
 func rangeReply(root string, a fileParams) (any, error) {
-	name, err := joinRel(root, a.RelativePath, false)
+	name, err := resolveFilePath(root, a, false)
 	if err != nil {
 		return nil, err
 	}

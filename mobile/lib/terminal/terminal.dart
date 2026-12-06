@@ -158,6 +158,16 @@ class _TerminalScreenState extends State<TerminalScreen>
     unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.hide'));
   }
 
+  /// 仅在键盘打开或终端/草稿框持有焦点时收起键盘，避免无关滚动重复触发平台调用。
+  void _dismissKeyboardOnScroll() {
+    if (MediaQuery.viewInsetsOf(context).bottom <= 0 &&
+        !_focus.hasFocus &&
+        !_draftFocus.hasFocus) {
+      return;
+    }
+    _dismissKeyboard();
+  }
+
   /// 点快捷键栏的键盘键走这里：键盘弹着就放下，收着就弹出来。
   void _toggleKeyboard() {
     if (MediaQuery.viewInsetsOf(context).bottom > 0) {
@@ -292,6 +302,19 @@ class _TerminalScreenState extends State<TerminalScreen>
       text: merged.text,
       selection: TextSelection.collapsed(offset: merged.cursor),
     );
+  }
+
+  /// 把终端选区文字填入底部草稿输入框：草稿栏收起时自动展开，并聚焦输入框方便继续编辑或发送。
+  void _insertSelectionToDraft(String text) {
+    if (!mounted || text.isEmpty) return;
+    if (!_draftVisible) {
+      setState(() => _draftOpen = true);
+    }
+    _insertRawIntoDraft(text);
+    _focus.unfocus();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _draftVisible) _draftFocus.requestFocus();
+    });
   }
 
   void _onVoiceKey() {
@@ -695,7 +718,8 @@ class _TerminalScreenState extends State<TerminalScreen>
     focusNode: _focus,
     padding: EdgeInsets.zero,
     backgroundBleed: backgroundBleed,
-    scrollPhysics: scrollPhysics,
+    // 不满一屏时也接受拖动，方便用户在短终端画面上滑动主动收起键盘
+    scrollPhysics: scrollPhysics ?? const AlwaysScrollableScrollPhysics(),
     scrollController: _scroll,
     linkSettings: LinkSettings(onActivate: _onLink),
     onHyperlinkLongPress: (uri) => unawaited(_copyLink(uri)),
@@ -918,6 +942,7 @@ class _TerminalScreenState extends State<TerminalScreen>
       _commitPinch(gridW, gridH, box);
       return;
     }
+    if (details.focalPointDelta.distance > 0) _dismissKeyboardOnScroll();
     final drag = deskDrag(
       panX: _panX,
       panY: _panY,
@@ -1422,7 +1447,13 @@ class _TerminalScreenState extends State<TerminalScreen>
                         child: child,
                       );
                     },
-                    child: _terminalArea(c),
+                    child: NotificationListener<ScrollStartNotification>(
+                      onNotification: (n) {
+                        if (n.dragDetails != null) _dismissKeyboardOnScroll();
+                        return false;
+                      },
+                      child: _terminalArea(c),
+                    ),
                   ),
                 ),
               ),
@@ -1563,6 +1594,7 @@ class _TerminalScreenState extends State<TerminalScreen>
       panX: _desk ? _panX : 0,
       panY: _desk ? _panY : 0,
       cropX: _cropGrok ? cell.cellWidth * _grokMargin : 0,
+      onInsert: _ended ? null : _insertSelectionToDraft,
     );
   }
 

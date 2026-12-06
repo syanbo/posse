@@ -2424,6 +2424,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get terminalCopySelection => 'Copy selection';
 
   @override
+  String get terminalInsertToInput => 'To input';
+
+  @override
   String get terminalExited => 'The terminal has exited';
 
   @override

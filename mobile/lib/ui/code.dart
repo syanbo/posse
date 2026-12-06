@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import 'theme.dart';
+import 'widgets.dart';
 
 /// 看源码和看 diff 共用的排版：等宽小字、长文行高，左边淡色行号，两页对得上。
 TextStyle codeStyle(PosseColors c) =>
@@ -119,7 +120,7 @@ class CodeNotice extends StatelessWidget {
   }
 }
 
-/// 看文件、看 diff 的顶栏标题：文件名，下面一行是所在目录。
+/// 看文件、看目录、看 diff 的顶栏标题：名称，下面一行是所在目录。
 class FilePathTitle extends StatelessWidget {
   const FilePathTitle(this.path, {super.key});
 
@@ -128,17 +129,26 @@ class FilePathTitle extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = PosseColors.of(context);
-    final slash = path.lastIndexOf('/');
+    if (path == '/' || path == '~') {
+      return Text(path, overflow: TextOverflow.ellipsis);
+    }
+    final clean = path.endsWith('/') && path.length > 1
+        ? path.substring(0, path.length - 1)
+        : path;
+    final slash = clean.lastIndexOf('/');
+    final name = slash < 0 ? clean : clean.substring(slash + 1);
+    final dir = slash < 0
+        ? null
+        : slash == 0
+        ? '/'
+        : tildePath(clean.substring(0, slash));
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          slash < 0 ? path : path.substring(slash + 1),
-          overflow: TextOverflow.ellipsis,
-        ),
-        if (slash > 0)
+        Text(name, overflow: TextOverflow.ellipsis),
+        if (dir != null)
           Text(
-            path.substring(0, slash),
+            dir,
             overflow: TextOverflow.ellipsis,
             // 顶栏标题样式是 600，副标题要显式改回常规字重
             style: mono(Fs.small, color: c.muted).copyWith(fontWeight: Fw.body),

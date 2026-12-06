@@ -9,7 +9,7 @@ import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'copy_chip.dart';
 
-/// 选区上的「复制 / 全选」和两端把手。
+/// 选区上的「填入输入框 / 复制 / 全选」和两端把手。
 ///
 /// 放在终端上面、自己不接空白处的点击，点空白仍由终端清掉选区。
 /// 按下把手时记下手指和这一端差几格，拖的时候按这个差值走，圆点不在字上也不会一按就跳。
@@ -29,6 +29,7 @@ class SelectionChrome extends StatefulWidget {
     required this.panX,
     required this.panY,
     required this.cropX,
+    this.onInsert,
   });
 
   final TerminalController controller;
@@ -44,6 +45,7 @@ class SelectionChrome extends StatefulWidget {
   final double panX;
   final double panY;
   final double cropX;
+  final ValueChanged<String>? onInsert;
 
   @override
   State<SelectionChrome> createState() => _SelectionChromeState();
@@ -213,6 +215,7 @@ class _SelectionChromeState extends State<SelectionChrome> {
   }
 
   Widget _copyButton(SelectionAnchor anchor, double viewHeight) {
+    final onInsert = widget.onInsert;
     final place = copyChipPlace(
       topRow: anchor.topRow,
       leftCol: anchor.leftCol,
@@ -228,7 +231,7 @@ class _SelectionChromeState extends State<SelectionChrome> {
       cropX: widget.cropX,
       viewWidth: widget.width,
       viewHeight: viewHeight,
-      chipWidth: 132,
+      chipWidth: onInsert != null ? 220 : 132,
       chipHeight: 34,
     );
     return Positioned(
@@ -237,6 +240,11 @@ class _SelectionChromeState extends State<SelectionChrome> {
       child: FractionalTranslation(
         translation: const Offset(-0.5, 0),
         child: _CopyChip(
+          onInsert: onInsert == null
+              ? null
+              : () => unawaited(
+                  insertTerminalSelection(context, widget.controller, onInsert),
+                ),
           onCopy: () =>
               unawaited(copyTerminalSelection(context, widget.controller)),
           onSelectAll: widget.controller.selectParagraph,
@@ -288,8 +296,13 @@ class _SelectionChromeState extends State<SelectionChrome> {
 }
 
 class _CopyChip extends StatelessWidget {
-  const _CopyChip({required this.onCopy, required this.onSelectAll});
+  const _CopyChip({
+    this.onInsert,
+    required this.onCopy,
+    required this.onSelectAll,
+  });
 
+  final VoidCallback? onInsert;
   final VoidCallback onCopy;
   final VoidCallback onSelectAll;
 
@@ -307,11 +320,29 @@ class _CopyChip extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (onInsert case final insert?) ...[
+            InkWell(
+              onTap: insert,
+              borderRadius: const BorderRadius.horizontal(
+                left: Radius.circular(Rd.button),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 8,
+                ),
+                child: Text(context.l10n.terminalInsertToInput, style: style),
+              ),
+            ),
+            Container(width: 1, height: 16, color: c.line),
+          ],
           InkWell(
             onTap: onCopy,
-            borderRadius: const BorderRadius.horizontal(
-              left: Radius.circular(Rd.button),
-            ),
+            borderRadius: onInsert == null
+                ? const BorderRadius.horizontal(
+                    left: Radius.circular(Rd.button),
+                  )
+                : BorderRadius.zero,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
               child: Text(context.l10n.commonCopy, style: style),
@@ -341,22 +372,47 @@ final _commandOption = RegExp(r'(?:^|[ \t])--?[A-Za-z][\w-]*(?:[ \t=]|$)');
 final _argumentStart = RegExp(r'^(?:--?[A-Za-z]|/|\.{1,2}/|~/)');
 final _explicitContinuation = RegExp(r'(?:\\|[:;]|\|\|?|&&)$');
 
-Future<void> copyTerminalSelection(
+Future<String?> _resolveTerminalSelection(
   BuildContext context,
-  TerminalController controller,
-) async {
+  TerminalController controller, {
+  String? actionLabel,
+}) async {
   // 终端的软换行已由选区格式化器合并，留下的换行可能来自 CLI 排版或原文。
   final original = trimPastedNewlines(controller.selectedText());
   final lines = original.split(_lineBreak);
   final text = lines.length > 1
       ? await showPosseDialog<String>(
           context: context,
-          builder: (_) => _SelectionCopyDialog(original, lines),
+          builder: (_) =>
+              _SelectionCopyDialog(original, lines, actionLabel: actionLabel),
         )
       : original;
-  if (text == null || !context.mounted) return;
+  if (text == null || !context.mounted) return null;
   controller.clearSelection();
-  if (text.isNotEmpty) await Clipboard.setData(ClipboardData(text: text));
+  return text;
+}
+
+Future<void> copyTerminalSelection(
+  BuildContext context,
+  TerminalController controller,
+) async {
+  final text = await _resolveTerminalSelection(context, controller);
+  if (text != null && text.isNotEmpty) {
+    await Clipboard.setData(ClipboardData(text: text));
+  }
+}
+
+Future<void> insertTerminalSelection(
+  BuildContext context,
+  TerminalController controller,
+  ValueChanged<String> onInsert,
+) async {
+  final text = await _resolveTerminalSelection(
+    context,
+    controller,
+    actionLabel: context.l10n.terminalInsertToInput,
+  );
+  if (text != null && text.isNotEmpty) onInsert(text);
 }
 
 enum _CopyMode { original, spaced, joined }
@@ -386,10 +442,11 @@ bool _looksLikeWrappedCommand(List<String> lines, List<String> fragments) {
 }
 
 class _SelectionCopyDialog extends StatefulWidget {
-  const _SelectionCopyDialog(this.original, this.lines);
+  const _SelectionCopyDialog(this.original, this.lines, {this.actionLabel});
 
   final String original;
   final List<String> lines;
+  final String? actionLabel;
 
   @override
   State<_SelectionCopyDialog> createState() => _SelectionCopyDialogState();
@@ -464,7 +521,7 @@ class _SelectionCopyDialogState extends State<_SelectionCopyDialog> {
         ),
         FilledButton(
           onPressed: () => Navigator.of(context).pop(preview),
-          child: Text(l.commonCopy),
+          child: Text(widget.actionLabel ?? l.commonCopy),
         ),
       ],
     );

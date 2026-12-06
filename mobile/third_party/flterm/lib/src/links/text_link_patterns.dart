@@ -37,6 +37,11 @@ abstract final class TextLinkPatterns {
   ].join();
   static const _posixBarePath =
       r'(?<![\w$~])[\w][\w\-.]*/[\w\-.~:/$?#@!&*+;=%]*\.[\w\-.~:/$?#@!&*+;=%]+';
+  // Posse: 匹配无点号的多段相对目录（至少三级路径如 `local/beadsnap-bg-candidates/backgrounds`，
+  // 或带尾部 `/` 的两级及以上目录如 `src/utils/`），要求含字母以避开 `2026/12/06` 等纯数字，
+  // 且排除单斜杠无尾斜杠文本以避开 `yes/no`、`text/plain` 等常见非路径短语。
+  static const _posixBareDirPath =
+      r'(?<![\w$~:/.-])(?=[\w\-./]*[A-Za-z])[\w][\w\-.]*(?:(?:/[\w\-.]+){2,}/?|(?:/[\w\-.]+)+/)';
   static final _windowsRootedPath = [
     r'(?:[A-Za-z]:[\\/]|\\\\[^\\/ ]+[\\/][^\\/ ]+[\\/]|\.{1,2}\\)',
     r'[\w\-.~:\\/$?#@!&*+;=%\\]+',
@@ -62,6 +67,8 @@ abstract final class TextLinkPatterns {
     r')',
     r'|',
     _posixBarePath,
+    r'|',
+    _posixBareDirPath,
     r'|',
     _windowsRootedPath,
     r'|',

@@ -154,6 +154,25 @@ class ComposerIconButton extends StatelessWidget {
   }
 }
 
+/// 在输入框光标处插入换行并把光标移到新行，用于长按右侧发送按钮换行。
+void insertComposerNewline(
+  TextEditingController controller, {
+  FocusNode? focusNode,
+  ValueChanged<String>? onChanged,
+}) {
+  final text = controller.text;
+  final sel = controller.selection;
+  final start = sel.isValid ? sel.start.clamp(0, text.length) : text.length;
+  final end = sel.isValid ? sel.end.clamp(0, text.length) : text.length;
+  final next = '${text.substring(0, start)}\n${text.substring(end)}';
+  controller.value = TextEditingValue(
+    text: next,
+    selection: TextSelection.collapsed(offset: start + 1),
+  );
+  focusNode?.requestFocus();
+  onChanged?.call(next);
+}
+
 /// 输入栏最右边的 34 圆形主按钮：发送、录音的完成。可点时实心强调色；忙时原地换成转圈且不可点，
 /// 连点两下第二下落在转圈上，不会碰到别的按钮。
 class ComposerSendButton extends StatelessWidget {
@@ -162,6 +181,7 @@ class ComposerSendButton extends StatelessWidget {
     required this.ready,
     required this.tooltip,
     required this.onPressed,
+    this.onLongPress,
     this.busy = false,
     this.icon = Reicons.arrowUp,
   });
@@ -170,6 +190,7 @@ class ComposerSendButton extends StatelessWidget {
   final bool busy;
   final String tooltip;
   final VoidCallback? onPressed;
+  final VoidCallback? onLongPress;
   final ReiconData icon;
 
   @override
@@ -177,6 +198,7 @@ class ComposerSendButton extends StatelessWidget {
     final c = PosseColors.of(context);
     final reduced = reduceMotionOf(context);
     final enabled = ready && !busy && onPressed != null;
+    final canLongPress = !busy && onLongPress != null;
     return AnimatedContainer(
       duration: reduced ? Duration.zero : const Duration(milliseconds: 150),
       width: composerRowHeight,
@@ -191,8 +213,16 @@ class ComposerSendButton extends StatelessWidget {
         child: InkWell(
           customBorder: const CircleBorder(),
           onTap: enabled ? onPressed : null,
+          onLongPress: canLongPress
+              ? () {
+                  unawaited(HapticFeedback.lightImpact());
+                  onLongPress!();
+                }
+              : null,
           child: Tooltip(
             message: tooltip,
+            // 支持长按换行时关闭 Tooltip 的默认长按触发，避免抢占 InkWell.onLongPress
+            triggerMode: canLongPress ? TooltipTriggerMode.manual : null,
             child: Center(
               child: AnimatedSwitcher(
                 duration: reduced

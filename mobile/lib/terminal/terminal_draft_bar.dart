@@ -209,10 +209,19 @@ class _TerminalDraftBarState extends State<TerminalDraftBar> {
                           focusNode: widget.focusNode,
                           minLines: 1,
                           maxLines: 6,
-                          keyboardType: TextInputType.multiline,
-                          textInputAction: TextInputAction.newline,
-                          // 空框时让出长按给按住说话，有文字时保留系统原生长按选字与移动光标
-                          enableInteractiveSelection: text.isNotEmpty,
+                          // 多行显示靠 maxLines 控制；keyboardType 用 text 配合 send，避免输入法强行把右下角覆写成换行
+                          keyboardType: TextInputType.text,
+                          textInputAction: TextInputAction.send,
+                          // 不可动态切换 enableInteractiveSelection：Flutter 在 didUpdateWidget 不会同步它到 iOS 原生层，
+                          // 空框获焦后锁死为 false 会导致键盘滑动移动光标失效；仅空框禁用放大镜以免干扰按住说话
+                          magnifierConfiguration: text.isEmpty
+                              ? TextMagnifierConfiguration.disabled
+                              : null,
+                          onEditingComplete: () =>
+                              widget.controller.clearComposing(),
+                          onSubmitted: (_) {
+                            if (canAct) widget.onSend();
+                          },
                           // 草稿是要进终端的命令：iOS 的智能引号、破折号和自动更正会把 " -- 换成排版字符，命令直接坏掉
                           autocorrect: false,
                           smartQuotesType: SmartQuotesType.disabled,
@@ -264,6 +273,10 @@ class _TerminalDraftBarState extends State<TerminalDraftBar> {
                         busy: widget.sending,
                         tooltip: l.terminalDraftSend,
                         onPressed: widget.onSend,
+                        onLongPress: () => insertComposerNewline(
+                          widget.controller,
+                          focusNode: widget.focusNode,
+                        ),
                       ),
                     ],
                   ],

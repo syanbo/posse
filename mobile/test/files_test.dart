@@ -18,6 +18,7 @@ void main() {
   _treeStatusTests();
   _searchTests();
   _mediaPagerTests();
+  _directoryAndAbsoluteTests();
   _svgTextTests();
   test('directories come first and paths join the parent', () {
     final rows = parseDir('lib', [
@@ -676,6 +677,123 @@ void _mediaPagerTests() {
     await tester.pumpAndSettle();
     expect(rpc.previews, ['a.png', 'b.jpg']);
     await tester.pumpWidget(const SizedBox());
+  });
+}
+
+class _DirAndAbsRpc extends _FilesRpc {
+  final calls = <(String, Map<String, Object?>)>[];
+
+  @override
+  Future<Map<String, Object?>> call(
+    String method,
+    Map<String, Object?> params, {
+    Duration? timeout,
+  }) async {
+    calls.add((method, Map<String, Object?>.from(params)));
+    final path =
+        (params['absolutePath'] as String?) ??
+        (params['relativePath'] as String?) ??
+        '';
+    switch (method) {
+      case 'files.read':
+        if (path == 'local/beadsnap-bg-candidates/backgrounds' ||
+            path == '/tmp/outside-dir') {
+          throw RpcException('not_a_file', 'not_a_file');
+        }
+        return {'content': 'content of $path', 'truncated': false};
+      case 'files.readDir':
+        if (path == 'local/beadsnap-bg-candidates/backgrounds') {
+          return {
+            'value': [
+              {'name': 'nested', 'isDirectory': true},
+              {'name': 'bg1.png', 'isDirectory': false},
+              {'name': 'bg2.png', 'isDirectory': false},
+            ],
+          };
+        }
+        if (path == 'local/beadsnap-bg-candidates/backgrounds/nested') {
+          return {
+            'value': [
+              {'name': 'readme.txt', 'isDirectory': false},
+            ],
+          };
+        }
+        return {'value': []};
+      case 'files.readPreview':
+        return {'isImage': true, 'content': base64Encode(_png)};
+      default:
+        return {};
+    }
+  }
+}
+
+void _directoryAndAbsoluteTests() {
+  test('parseDir handles root path without double slashes', () {
+    final rows = parseDir('/', [
+      {'name': 'tmp', 'isDirectory': true},
+      {'name': 'etc', 'isDirectory': true},
+    ]);
+    expect(rows.map((e) => e.path), ['/etc', '/tmp']);
+  });
+
+  testWidgets('FileViewer turns into directory browser on not_a_file and supports media siblings', (
+    tester,
+  ) async {
+    final rpc = _DirAndAbsRpc();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: FileViewer(
+          model: _Model(rpc),
+          worktree: 'w',
+          path: 'local/beadsnap-bg-candidates/backgrounds',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 不报「这不是文件」，直接列出目录子项且隐藏顶栏保存按钮
+    expect(find.text('这不是文件'), findsNothing);
+    expect(find.text('nested'), findsOneWidget);
+    expect(find.text('bg1.png'), findsOneWidget);
+    expect(find.text('bg2.png'), findsOneWidget);
+    expect(find.byType(IconButton), findsNothing);
+
+    // 点目录里的图片后可左右滑翻同目录其他图片
+    await tester.tap(find.text('bg1.png'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ZoomImage), findsOneWidget);
+    await tester.fling(find.byType(ZoomImage), const Offset(-400, 0), 1500);
+    await tester.pumpAndSettle();
+    expect(find.text('bg2.png'), findsOneWidget);
+
+    // 返回目录并钻入子目录
+    tester.state<NavigatorState>(find.byType(Navigator)).pop();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('nested'));
+    await tester.pumpAndSettle();
+    expect(find.byType(DirectoryViewer), findsOneWidget);
+    expect(find.text('readme.txt'), findsOneWidget);
+  });
+
+  testWidgets('FileViewer sends absolutePath for files outside workspace', (
+    tester,
+  ) async {
+    final rpc = _DirAndAbsRpc();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: FileViewer(
+          model: _Model(rpc),
+          worktree: 'w',
+          path: '/tmp/outside/report.txt',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('content of /tmp/outside/report.txt'), findsOneWidget);
+    final readCall = rpc.calls.firstWhere((c) => c.$1 == 'files.read');
+    expect(readCall.$2['absolutePath'], '/tmp/outside/report.txt');
+    expect(readCall.$2.containsKey('relativePath'), isFalse);
   });
 }
 

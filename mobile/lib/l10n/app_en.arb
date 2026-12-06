@@ -3232,6 +3232,10 @@
   "@terminalCopySelection": {
     "description": "Terminal copy preview title for selections with line breaks."
   },
+  "terminalInsertToInput": "To input",
+  "@terminalInsertToInput": {
+    "description": "Selection bar action that inserts selected terminal text into the draft input box."
+  },
   "terminalExited": "The terminal has exited",
   "@terminalExited": {
     "description": "Terminal: notice when the terminal process ended."

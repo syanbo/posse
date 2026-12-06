@@ -120,3 +120,67 @@ func TestPhoneFilesFollowSymlinks(t *testing.T) {
 		}
 	}
 }
+
+func TestPhoneFilesAbsolutePath(t *testing.T) {
+	wsDir := t.TempDir()
+	extDir := t.TempDir()
+	subDir := filepath.Join(extDir, "backgrounds")
+	os.MkdirAll(subDir, 0o755)
+	os.WriteFile(filepath.Join(extDir, "note.txt"), []byte("outside ok"), 0o644)
+	os.WriteFile(filepath.Join(subDir, "shot.png"), []byte("\x89PNG\x00"), 0o644)
+
+	srv, err := New(t.TempDir(), &fakeHost{terms: map[string]*term.Terminal{}, dir: wsDir}, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.port = 0
+	defer srv.Close()
+	info, err := srv.Pair(false, "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := dialPhone(t, srv, info)
+
+	// 不依赖 worktree 即可按绝对路径读文件、图片预览、目录和 stat
+	rd := result(t, p.next(p.call("files.read", map[string]any{"absolutePath": filepath.Join(extDir, "note.txt")})))
+	if rd["content"] != "outside ok" {
+		t.Fatalf("read absolute %v", rd)
+	}
+	img := result(t, p.next(p.call("files.readPreview", map[string]any{"absolutePath": filepath.Join(subDir, "shot.png")})))
+	if b, _ := base64.StdEncoding.DecodeString(img["content"].(string)); string(b) != "\x89PNG\x00" || img["mimeType"] != "image/png" {
+		t.Fatalf("preview absolute %v", img)
+	}
+	st := result(t, p.next(p.call("files.stat", map[string]any{"absolutePath": subDir})))
+	if st["isDirectory"] != true {
+		t.Fatalf("stat dir %v", st)
+	}
+	part := result(t, p.next(p.call("files.readRange", map[string]any{"absolutePath": filepath.Join(subDir, "shot.png"), "offset": 1, "limit": 3})))
+	if b, _ := base64.StdEncoding.DecodeString(part["content"].(string)); string(b) != "PNG" {
+		t.Fatalf("range absolute %v", part)
+	}
+	dirRes := p.next(p.call("files.readDir", map[string]any{"absolutePath": extDir}))
+	var names []string
+	for _, raw := range dirRes["result"].([]any) {
+		e := raw.(map[string]any)
+		n := e["name"].(string)
+		if e["isDirectory"] == true {
+			n += "/"
+		}
+		names = append(names, n)
+	}
+	if got := strings.Join(names, " "); got != "backgrounds/ note.txt" {
+		t.Fatalf("readDir absolute %q", got)
+	}
+	// 非绝对路径仍拒绝
+	if m := p.next(p.call("files.read", map[string]any{"absolutePath": "rel/file.txt"})); m["ok"] != false || m["error"].(map[string]any)["code"] != "invalid_relative_path" {
+		t.Fatalf("non-abs accepted: %v", m)
+	}
+	// ~ 展开测试
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	os.WriteFile(filepath.Join(home, "tilde.txt"), []byte("from home"), 0o644)
+	tildeRd := result(t, p.next(p.call("files.read", map[string]any{"absolutePath": "~/tilde.txt"})))
+	if tildeRd["content"] != "from home" {
+		t.Fatalf("tilde read %v", tildeRd)
+	}
+}

@@ -681,6 +681,7 @@
   "terminalCopyJoinWithSpace": "用空格连接",
   "terminalCopyKeepLineBreaks": "保留换行",
   "terminalCopySelection": "复制选区",
+  "terminalInsertToInput": "填入输入框",
   "terminalExited": "终端已经退出",
   "terminalKeyClear": "清空",
   "terminalNoAgent": "这个终端里没有在运行的 agent",

@@ -1117,20 +1117,25 @@ class _DiscussionRoomState extends State<DiscussionRoom>
                   Stack(
                     children: [
                       if (state.messages.isEmpty)
-                        state.loading
-                            ? const Center(child: HexSpinner(size: Ic.hero))
-                            : EmptyState(
-                                icon: Reicons.forum,
-                                text: activeMembers.isEmpty && writable
-                                    ? l.discNoMembers
-                                    : l.discNoMessages,
-                                action: activeMembers.isEmpty && writable
-                                    ? FilledButton(
-                                        onPressed: () => member(),
-                                        child: Text(l.discAddMember),
-                                      )
-                                    : null,
-                              )
+                        GestureDetector(
+                          behavior: HitTestBehavior.translucent,
+                          onVerticalDragStart: (_) =>
+                              FocusManager.instance.primaryFocus?.unfocus(),
+                          child: state.loading
+                              ? const Center(child: HexSpinner(size: Ic.hero))
+                              : EmptyState(
+                                  icon: Reicons.forum,
+                                  text: activeMembers.isEmpty && writable
+                                      ? l.discNoMembers
+                                      : l.discNoMessages,
+                                  action: activeMembers.isEmpty && writable
+                                      ? FilledButton(
+                                          onPressed: () => member(),
+                                          child: Text(l.discAddMember),
+                                        )
+                                      : null,
+                                ),
+                        )
                       else
                         // 消息高度在图片、Markdown 排好后才定下来，不滚动时也要重算是否在底部
                         NotificationListener<ScrollMetricsNotification>(
@@ -1142,6 +1147,9 @@ class _DiscussionRoomState extends State<DiscussionRoom>
                             controller: observer,
                             child: ListView.builder(
                               controller: scroll,
+                              keyboardDismissBehavior:
+                                  ScrollViewKeyboardDismissBehavior.onDrag,
+                              physics: const AlwaysScrollableScrollPhysics(),
                               padding: const EdgeInsets.symmetric(vertical: 8),
                               itemCount: count,
                               itemBuilder: (_, i) {

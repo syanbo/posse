@@ -18,6 +18,7 @@ import '../protocol/rpc.dart' show rpcBytes;
 import '../terminal/link_target.dart';
 import '../ui/loading.dart';
 import '../ui/theme.dart';
+import 'file_path.dart';
 import 'markdown_html.dart';
 import 'svg_text.dart';
 import '../ui/reicon.dart';
@@ -328,7 +329,7 @@ class _MarkdownDocState extends State<MarkdownDoc>
         ?.path;
     final LinkTarget? target;
     if (!uri.hasScheme && !uri.path.startsWith('/')) {
-      final rel = _relative(uri.path, widget.path);
+      final rel = _relative(uri.path, widget.path, root: root);
       target = rel == null ? NotInWorkspace(href) : OpenFile(rel);
     } else {
       target = resolveLink(
@@ -360,13 +361,13 @@ class _MarkdownDocState extends State<MarkdownDoc>
   }
 }
 
-/// 相对 md 文件 [doc] 的路径换成相对工作区根目录的；指到工作区外面时为 null。
-String? _relative(String raw, String doc) {
+/// 相对 md 文件 [doc] 的路径解析成工作区相对路径或本机绝对路径；无法解析时为 null。
+String? _relative(String raw, String doc, {String? root}) {
   raw = Uri.decodeComponent(raw);
   if (raw.isEmpty || raw.startsWith('/')) return null;
   final slash = doc.lastIndexOf('/');
   final dir = slash < 0 ? '' : doc.substring(0, slash + 1);
-  final target = resolveLink(filePath: '$dir$raw');
+  final target = resolveLink(filePath: '$dir$raw', root: root);
   return target is OpenFile ? target.path : null;
 }
 
@@ -397,6 +398,12 @@ MdImageSource? mdImageSource(
     return MdImageSource.url(src);
   }
   if (uri.hasScheme && uri.scheme != 'file') return null;
+  if (uri.scheme == 'file') {
+    final target = resolveLink(uri: uri);
+    return target is OpenFile
+        ? MdImageSource.file(worktree, target.path)
+        : null;
+  }
   final path = uri.path;
   if (path.startsWith('/')) {
     final target = resolveLink(
@@ -645,10 +652,10 @@ Future<Uint8List?> _loadImage(PosseAppModel model, MdImageSource src) {
     future = rpc == null
         ? Future<Uint8List?>.value()
         : rpc
-              .call('files.readPreview', {
-                'worktree': src.worktree,
-                'relativePath': src.path,
-              })
+              .call(
+                'files.readPreview',
+                fileRpcParams(src.worktree, src.path!),
+              )
               .then((res) {
                 final content = res['content'];
                 return res['isImage'] == true &&

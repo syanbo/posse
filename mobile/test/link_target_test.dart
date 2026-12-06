@@ -1,3 +1,5 @@
+// ignore: implementation_imports
+import 'package:flterm/src/links/text_link_patterns.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:posse_mobile/terminal/link_target.dart';
 
@@ -48,21 +50,49 @@ void main() {
     );
   });
 
-  test('工作区外、退出工作区、不知道工作区路径的都打不开', () {
+  test('工作区外和 ~ 路径保留绝对路径可直接预览，非法路径返回空或不支持', () {
+    expect(fileOf(resolveLink(filePath: '/tmp/shot.png', root: root)), '/tmp/shot.png');
     expect(
-      resolveLink(filePath: '/tmp/shot.png', root: root),
+      fileOf(resolveLink(filePath: '/Users/me/code/application/a', root: root)),
+      '/Users/me/code/application/a',
+    );
+    expect(fileOf(resolveLink(filePath: '/a/b', root: null)), '/a/b');
+    expect(fileOf(resolveLink(filePath: '~/notes.md', root: root)), '~/notes.md');
+    expect(fileOf(resolveLink(filePath: '~', root: root)), '~');
+    expect(fileOf(resolveLink(filePath: '~/a/../b', root: root)), '~/b');
+    expect(fileOf(resolveLink(filePath: root, root: root)), root);
+    expect(
+      fileOf(resolveLink(filePath: '../other/a.txt', root: root)),
+      '/Users/me/code/other/a.txt',
+    );
+    expect(resolveLink(filePath: '../secret', root: null), isNull);
+    expect(resolveLink(filePath: '~/../secret', root: root), isNull);
+    expect(
+      resolveLink(filePath: '~someone/notes.md', root: root),
       isA<NotInWorkspace>(),
     );
-    expect(
-      resolveLink(filePath: '/Users/me/code/application/a', root: root),
-      isA<NotInWorkspace>(),
-    );
-    expect(resolveLink(filePath: '/a/b', root: null), isA<NotInWorkspace>());
-    expect(
-      resolveLink(filePath: '~/notes.md', root: root),
-      isA<NotInWorkspace>(),
-    );
-    expect(resolveLink(filePath: '../secret', root: root), isNull);
-    expect(resolveLink(filePath: root, root: root), isNull);
+  });
+
+  test('flterm 识别无点号多段相对目录并避开非路径短语与日期', () {
+    List<String> matches(String line) => [
+      // ignore: invalid_use_of_internal_member
+      for (final m in TextLinkPatterns.link.allMatches(line)) m.group(0)!,
+    ];
+
+    expect(matches('local/beadsnap-bg-candidates/backgrounds'), [
+      'local/beadsnap-bg-candidates/backgrounds',
+    ]);
+    expect(matches('查看local/beadsnap-bg-candidates/backgrounds目录'), [
+      'local/beadsnap-bg-candidates/backgrounds',
+    ]);
+    expect(matches('dir: `src/utils/` and (internal/mobile/files)'), [
+      'src/utils/',
+      'internal/mobile/files',
+    ]);
+    expect(matches('file foo/bar/baz.txt:12:3 and https://example.com/a/b/c'), [
+      'foo/bar/baz.txt:12:3',
+      'https://example.com/a/b/c',
+    ]);
+    expect(matches('yes/no read/write text/plain 2026/12/06 1/2/3 --flag/a/b'), isEmpty);
   });
 }

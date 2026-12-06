@@ -998,6 +998,8 @@ class _ChatScreenState extends State<ChatScreen> {
                               child: ListView.builder(
                                 controller: _scroll,
                                 reverse: true,
+                                keyboardDismissBehavior:
+                                    ScrollViewKeyboardDismissBehavior.onDrag,
                                 physics: _listPhysics(context),
                                 padding: const EdgeInsets.fromLTRB(0, 8, 0, 24),
                                 // 下标 0 是视觉底部。还有更早的消息时，列表最上面多一行。
@@ -1138,9 +1140,15 @@ class _ChatScreenState extends State<ChatScreen> {
   ScrollPhysics _listPhysics(BuildContext context) {
     final platform = Theme.of(context).platform;
     if (platform == TargetPlatform.iOS || platform == TargetPlatform.macOS) {
-      return ChatObserverBouncingScrollPhysics(observer: _chatObserver);
+      return ChatObserverBouncingScrollPhysics(
+        observer: _chatObserver,
+        parent: const AlwaysScrollableScrollPhysics(),
+      );
     }
-    return ChatObserverClampingScrollPhysics(observer: _chatObserver);
+    return ChatObserverClampingScrollPhysics(
+      observer: _chatObserver,
+      parent: const AlwaysScrollableScrollPhysics(),
+    );
   }
 
   /// agent 在干活时对话最后一行转着星号，看得出它还在；停下、断线或会话结束就不画。

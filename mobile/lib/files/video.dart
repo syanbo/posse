@@ -12,6 +12,7 @@ import '../protocol/rpc.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import '../ui/reicon.dart';
+import 'file_path.dart';
 
 const videoExts = {'mp4', 'mov', 'm4v', 'webm'};
 
@@ -40,10 +41,7 @@ Future<File> fetchFile(
   required bool Function() cancelled,
   required void Function(int done, int total) onProgress,
 }) async {
-  final stat = await rpc.call('files.stat', {
-    'worktree': worktree,
-    'relativePath': path,
-  });
+  final stat = await rpc.call('files.stat', fileRpcParams(worktree, path));
   final size = (stat['size'] as num?)?.toInt() ?? 0;
   if (size > videoMax) {
     throw const VideoTooLarge();
@@ -52,12 +50,11 @@ Future<File> fetchFile(
     key: '$worktree\n$path\n$size\n${stat['mtime']}',
     ext: _extOf(path),
     size: size,
-    read: (offset, limit, timeout) => rpc.call('files.readRange', {
-      'worktree': worktree,
-      'relativePath': path,
-      'offset': offset,
-      'limit': limit,
-    }, timeout: timeout),
+    read: (offset, limit, timeout) => rpc.call(
+      'files.readRange',
+      fileRpcParams(worktree, path, {'offset': offset, 'limit': limit}),
+      timeout: timeout,
+    ),
     cancelled: cancelled,
     onProgress: onProgress,
   );

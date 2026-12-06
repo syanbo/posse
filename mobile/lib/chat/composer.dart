@@ -256,9 +256,18 @@ class ChatComposer extends StatelessWidget {
                             controller: controller,
                             minLines: 1,
                             maxLines: 6,
-                            textInputAction: TextInputAction.newline,
-                            enableInteractiveSelection:
-                                voiceCtrl == null || controller.text.isNotEmpty,
+                            keyboardType: TextInputType.text,
+                            textInputAction: TextInputAction.send,
+                            // 保持 enableInteractiveSelection 恒定，防止空框获焦后 iOS 键盘滑移光标失效
+                            magnifierConfiguration:
+                                voiceCtrl != null && controller.text.isEmpty
+                                ? TextMagnifierConfiguration.disabled
+                                : null,
+                            onEditingComplete: () =>
+                                controller.clearComposing(),
+                            onSubmitted: (_) {
+                              if (ready) onSubmit();
+                            },
                             onChanged: onChanged,
                             contentInsertionConfiguration:
                                 ContentInsertionConfiguration(
@@ -298,6 +307,10 @@ class ChatComposer extends StatelessWidget {
                           busy: sending,
                           tooltip: context.l10n.chatSend,
                           onPressed: onSubmit,
+                          onLongPress: () => insertComposerNewline(
+                            controller,
+                            onChanged: onChanged,
+                          ),
                         ),
                       ],
                     ],

@@ -143,4 +143,42 @@ void main() {
     // 全屏程序（grok、备用屏幕）铺满整屏，终端底边贴着快捷键栏
     expect(keyboardLift(contentBottom: 600, visible: 300, covered: 300), 300);
   });
+
+  testWidgets('终端点击无点号多段相对目录触发链接，非路径短语不误触', (tester) async {
+    final controller = TerminalController();
+    addTearDown(controller.dispose);
+    final opened = <String>[];
+    final theme = TerminalTheme.dark();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: TerminalView(
+            padding: EdgeInsets.zero,
+            controller: controller,
+            theme: theme,
+            linkSettings: LinkSettings(onActivate: (l) => opened.add(l.text)),
+          ),
+        ),
+      ),
+    );
+    controller.write(
+      utf8.encode(
+        'local/beadsnap-bg-candidates/backgrounds\r\nyes/no 2026/12/06',
+      ),
+    );
+    await tester.pump();
+    final metrics = measureCellMetrics(
+      fontSize: theme.fontSize,
+      fontFamily: theme.fontFamily,
+      fontFamilyFallback: theme.fontFamilyFallback,
+      devicePixelRatio: tester.view.devicePixelRatio,
+    );
+    await tester.tapAt(Offset(metrics.cellWidth * 2, metrics.cellHeight * 0.5));
+    await tester.pump();
+    expect(opened, ['local/beadsnap-bg-candidates/backgrounds']);
+
+    await tester.tapAt(Offset(metrics.cellWidth * 2, metrics.cellHeight * 1.5));
+    await tester.pump();
+    expect(opened, ['local/beadsnap-bg-candidates/backgrounds']);
+  });
 }

@@ -2301,6 +2301,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get terminalCopySelection => '复制选区';
 
   @override
+  String get terminalInsertToInput => '填入输入框';
+
+  @override
   String get terminalExited => '终端已经退出';
 
   @override

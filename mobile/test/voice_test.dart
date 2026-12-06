@@ -1775,4 +1775,93 @@ void main() {
       );
     });
   });
+
+  group('输入栏键盘发送、长按换行与光标滑移保护', () {
+    testWidgets('终端草稿栏空框与输入态保持 enableInteractiveSelection=true，键盘默认发送且长按发送按钮换行', (
+      tester,
+    ) async {
+      final platform = _FakeVoicePlatform();
+      final voice = VoiceController(
+        platform: platform,
+        secretStore: _MemorySecretStore(),
+        cloudAsr: _FakeCloudAsr(),
+        readConfig: () => const VoiceConfig(
+          engine: VoiceEngine.native,
+          baseUrl: '',
+          model: '',
+          language: '',
+          vocab: '',
+        ),
+        readContextTerms: () => const [],
+        onResult: (_) {},
+      );
+      final ctrl = TextEditingController();
+      final focus = FocusNode();
+      addTearDown(() {
+        voice.dispose();
+        platform.close();
+        ctrl.dispose();
+        focus.dispose();
+      });
+
+      var sent = 0;
+      await tester.pumpWidget(
+        _wrap(
+          Align(
+            alignment: Alignment.bottomCenter,
+            child: TerminalDraftBar(
+              controller: ctrl,
+              focusNode: focus,
+              voice: voice,
+              canSend: true,
+              sending: false,
+              onSend: () => sent++,
+              onPasteOnly: () {},
+              onHeightChanged: (_) {},
+              animate: false,
+            ),
+          ),
+        ),
+      );
+
+      final fieldFinder = find.byKey(const Key('terminal-draft-field'));
+      final emptyField = tester.widget<TextField>(fieldFinder);
+      expect(emptyField.enableInteractiveSelection, isTrue);
+      expect(emptyField.textInputAction, TextInputAction.send);
+
+      // 空框获焦后输入文字再触发键盘发送，调用 onSend 且不强制失焦
+      await tester.tap(fieldFinder);
+      await tester.pump();
+      await tester.enterText(fieldFinder, 'hello');
+      await tester.pump();
+      expect(
+        tester.widget<TextField>(fieldFinder).enableInteractiveSelection,
+        isTrue,
+      );
+      await tester.testTextInput.receiveAction(TextInputAction.send);
+      await tester.pump();
+      expect(sent, 1);
+      expect(focus.hasFocus, isTrue);
+
+      // 把光标移到中间，长按发送按钮在光标处换行且不误触发发送
+      ctrl.selection = const TextSelection.collapsed(offset: 2);
+      await tester.pump();
+      await tester.longPress(find.byKey(const Key('terminal-draft-send')));
+      await tester.pump();
+      expect(ctrl.text, 'he\nllo');
+      expect(ctrl.selection, const TextSelection.collapsed(offset: 3));
+      expect(sent, 1);
+    });
+
+    test('insertComposerNewline 替换选区或光标处插换行', () {
+      final ctrl = TextEditingController(text: 'abcd');
+      addTearDown(ctrl.dispose);
+      ctrl.selection = const TextSelection(baseOffset: 1, extentOffset: 3);
+      String? lastChanged;
+      insertComposerNewline(ctrl, onChanged: (v) => lastChanged = v);
+      expect(ctrl.text, 'a\nd');
+      expect(ctrl.selection, const TextSelection.collapsed(offset: 2));
+      expect(lastChanged, 'a\nd');
+    });
+  });
 }

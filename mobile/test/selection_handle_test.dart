@@ -49,6 +49,44 @@ void main() {
     expect(find.text('复制'), findsNothing);
   });
 
+  testWidgets('选区浮条首位显示填入输入框，点击填入并清掉选区', (tester) async {
+    final controller = TerminalController();
+    addTearDown(controller.dispose);
+    final inserted = <String>[];
+    await tester.pumpWidget(_board(controller, onInsert: inserted.add));
+    await tester.pump();
+    controller.write(utf8.encode('hello world\r\n'));
+    await tester.pump();
+
+    controller.selectRange(
+      start: const Position(row: 0, col: 0),
+      end: const Position(row: 0, col: 4),
+      pointTag: .viewport,
+    );
+    await tester.pump();
+
+    final insertFinder = find.text('填入输入框');
+    final copyFinder = find.text('复制');
+    final selectAllFinder = find.text('全选');
+    expect(insertFinder, findsOneWidget);
+    expect(copyFinder, findsOneWidget);
+    expect(selectAllFinder, findsOneWidget);
+    // 顺序：填入输入框 -> 复制 -> 全选
+    expect(
+      tester.getTopLeft(insertFinder).dx,
+      lessThan(tester.getTopLeft(copyFinder).dx),
+    );
+    expect(
+      tester.getTopLeft(copyFinder).dx,
+      lessThan(tester.getTopLeft(selectAllFinder).dx),
+    );
+
+    await tester.tap(insertFinder);
+    await tester.pump();
+    expect(inserted, ['hello']);
+    expect(controller.hasSelection, isFalse);
+  });
+
   testWidgets('长按选出一个词，全选再扩大', (tester) async {
     final controller = TerminalController();
     addTearDown(controller.dispose);
@@ -354,6 +392,7 @@ Widget _board(
   TerminalController controller, {
   double width = 420,
   double height = 280,
+  ValueChanged<String>? onInsert,
 }) {
   return MaterialApp(
     home: Scaffold(
@@ -400,6 +439,7 @@ Widget _board(
                       panX: 0,
                       panY: 0,
                       cropX: 0,
+                      onInsert: onInsert,
                     ),
                   ),
                 ],

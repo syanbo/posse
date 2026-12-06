@@ -10,14 +10,14 @@ class OpenUrl extends LinkTarget {
   final Uri uri;
 }
 
-/// 工作区里的文件，[path] 相对工作区根目录，交给文件页看。
+/// 文件或目录路径：工作区内为相对路径，工作区外为电脑绝对路径（含 `~`）。
 class OpenFile extends LinkTarget {
   const OpenFile(this.path);
 
   final String path;
 }
 
-/// 电脑上的文件但不在这个工作区里：手机读不到（文件接口只认工作区里的相对路径）。
+/// 无法解析到本地路径的链接（如未知的 `~user` 缩写）。
 class NotInWorkspace extends LinkTarget {
   const NotInWorkspace(this.path);
 
@@ -46,22 +46,32 @@ LinkTarget? resolveLink({
 }
 
 LinkTarget? _file(String path, String? root) {
+  if (path == '~') return const OpenFile('~');
+  if (path.startsWith('~/')) {
+    final sub = _normalize(path.substring(2));
+    if (sub == null) return null;
+    return OpenFile(sub.isEmpty ? '~' : '~/$sub');
+  }
   if (path.startsWith('~')) return NotInWorkspace(path);
   if (!path.startsWith('/')) {
     final rel = _normalize(path);
-    return rel == null ? null : OpenFile(rel);
+    if (rel != null) return rel.isEmpty ? null : OpenFile(rel);
+    if (root == null || root.isEmpty) return null;
+    final cleanRoot = root.endsWith('/') ? root : '$root/';
+    return _file('$cleanRoot$path', root);
   }
   final abs = _normalize(path.substring(1));
-  if (abs == null) return NotInWorkspace(path);
+  if (abs == null) return null;
   final base = root == null ? null : _normalize(root.replaceFirst('/', ''));
-  if (base == null || base.isEmpty) return NotInWorkspace(path);
-  for (final candidate in _aliases(base)) {
-    if (abs == candidate) return null;
-    if (abs.startsWith('$candidate/')) {
-      return OpenFile(abs.substring(candidate.length + 1));
+  if (base != null && base.isNotEmpty) {
+    for (final candidate in _aliases(base)) {
+      if (abs == candidate) return OpenFile('/$abs');
+      if (abs.startsWith('$candidate/')) {
+        return OpenFile(abs.substring(candidate.length + 1));
+      }
     }
   }
-  return NotInWorkspace(path);
+  return OpenFile(abs.isEmpty ? '/' : '/$abs');
 }
 
 /// macOS 上 /var、/tmp 是 /private 下的符号链接，终端报的目录常带着 /private。

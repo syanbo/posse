@@ -19,10 +19,13 @@ import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import '../workspace/models.dart';
 import '../workspace/workspace.dart';
+import 'file_path.dart';
 import 'markdown_doc.dart';
 import 'save.dart';
 import 'video.dart';
 import '../ui/reicon.dart';
+
+export 'file_path.dart';
 
 /// 目录里的一项。路径都相对工作区根目录，用 / 分隔。
 class FileEntry {
@@ -70,7 +73,11 @@ List<FileEntry> parseDir(String parent, Object? raw) {
     if (name is! String || name.isEmpty) continue;
     out.add(
       FileEntry(
-        path: parent.isEmpty ? name : '$parent/$name',
+        path: parent.isEmpty
+            ? name
+            : parent == '/'
+            ? '/$name'
+            : '$parent/$name',
         name: name,
         dir: item['isDirectory'] == true,
         link: item['isSymlink'] == true,
@@ -916,7 +923,8 @@ class _FilesPaneState extends State<FilesPane> {
   }
 }
 
-/// 只读看一个文件：文本带行号，Markdown 默认渲染（可切到源码），图片直接显示，视频下载后播放。
+/// 只读看一个文件；如果目标其实是目录（例如从终端或 Markdown 点进来的文件夹链接），
+/// 自动无缝切换为该目录的文件列表视图，避免报错「这不是文件」。
 class FileViewer extends StatefulWidget {
   const FileViewer({
     super.key,
@@ -942,6 +950,7 @@ class _FileViewerState extends State<FileViewer> {
   String? _text;
   var _binary = false;
   var _truncated = false;
+  var _isDirectory = false;
   String? _error;
   var _source = false;
 
@@ -971,6 +980,10 @@ class _FileViewerState extends State<FileViewer> {
       setState(() => _error = context.l10n.errorNotConnected);
       return;
     }
+    if (widget.path == '/' || widget.path == '~') {
+      setState(() => _isDirectory = true);
+      return;
+    }
     final ext = _ext(widget.path);
     // 图片和视频由翻页里的每一页自己取
     if (isMediaPath(widget.path)) return;
@@ -979,10 +992,10 @@ class _FileViewerState extends State<FileViewer> {
         setState(() => _binary = true);
         return;
       }
-      final res = await rpc.call('files.read', {
-        'worktree': widget.worktree,
-        'relativePath': widget.path,
-      });
+      final res = await rpc.call(
+        'files.read',
+        fileRpcParams(widget.worktree, widget.path),
+      );
       if (!mounted) return;
       await routeSettled(context);
       if (!mounted) return;
@@ -993,6 +1006,13 @@ class _FileViewerState extends State<FileViewer> {
         _text = content;
         _truncated = res['truncated'] == true;
       });
+    } on RpcException catch (error) {
+      if (!mounted) return;
+      if (error.code == 'not_a_file') {
+        setState(() => _isDirectory = true);
+        return;
+      }
+      setState(() => _error = friendlyError(error, context.l10n));
     } catch (error) {
       if (mounted) setState(() => _error = friendlyError(error, context.l10n));
     }
@@ -1006,7 +1026,7 @@ class _FileViewerState extends State<FileViewer> {
         titleSpacing: 0,
         title: FilePathTitle(_path),
         actions: [
-          if (_markdown && _text != null && !_binary)
+          if (!_isDirectory && _markdown && _text != null && !_binary)
             TextButton(
               style: TextButton.styleFrom(
                 backgroundColor: Colors.transparent,
@@ -1017,8 +1037,10 @@ class _FileViewerState extends State<FileViewer> {
                 _source ? context.l10n.filesPreview : context.l10n.filesSource,
               ),
             ),
-          _saveButton(),
-          const SizedBox(width: 4),
+          if (!_isDirectory) ...[
+            _saveButton(),
+            const SizedBox(width: 4),
+          ],
         ],
       ),
       body: SideSafe(child: _body(c)),
@@ -1048,6 +1070,13 @@ class _FileViewerState extends State<FileViewer> {
   }
 
   Widget _body(PosseColors c) {
+    if (_isDirectory) {
+      return _DirectoryBody(
+        model: widget.model,
+        worktree: widget.worktree,
+        path: widget.path,
+      );
+    }
     if (_error != null) {
       return EmptyState(
         icon: Reicons.error,
@@ -1082,6 +1111,11 @@ class _FileViewerState extends State<FileViewer> {
             onReady: (bytes) {
               if (mounted) setState(() => _images[path] = bytes);
             },
+            onDirectory: _pages.length == 1
+                ? () {
+                    if (mounted) setState(() => _isDirectory = true);
+                  }
+                : null,
           );
         },
       );
@@ -1130,7 +1164,194 @@ class _FileViewerState extends State<FileViewer> {
   }
 }
 
-/// 工作区里的一张图片：经 `files.readPreview` 取来，双指放大。
+/// 独立目录浏览页：以目标目录为根展示子项，可继续进入子目录、点开文件预览（同目录媒体支持左右翻看）或长按保存。
+class DirectoryViewer extends StatelessWidget {
+  const DirectoryViewer({
+    super.key,
+    required this.model,
+    required this.worktree,
+    required this.path,
+  });
+
+  final PosseAppModel model;
+  final String worktree;
+  final String path;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        titleSpacing: 0,
+        title: FilePathTitle(path),
+      ),
+      body: SideSafe(
+        child: _DirectoryBody(model: model, worktree: worktree, path: path),
+      ),
+    );
+  }
+}
+
+/// 列出指定目录的直接子项（支持工作区内相对路径与工作区外绝对路径）。
+class _DirectoryBody extends StatefulWidget {
+  const _DirectoryBody({
+    required this.model,
+    required this.worktree,
+    required this.path,
+  });
+
+  final PosseAppModel model;
+  final String worktree;
+  final String path;
+
+  @override
+  State<_DirectoryBody> createState() => _DirectoryBodyState();
+}
+
+class _DirectoryBodyState extends State<_DirectoryBody> {
+  List<FileEntry>? _entries;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final rpc = widget.model.rpc;
+    if (rpc == null) {
+      setState(() => _error = context.l10n.errorNotConnected);
+      return;
+    }
+    setState(() => _error = null);
+    try {
+      final res = await rpc.call(
+        'files.readDir',
+        fileRpcParams(widget.worktree, widget.path),
+      );
+      if (!mounted) return;
+      await routeSettled(context);
+      if (!mounted) return;
+      setState(() => _entries = parseDir(widget.path, res['value']));
+    } catch (error) {
+      if (mounted) setState(() => _error = friendlyError(error, context.l10n));
+    }
+  }
+
+  void _openEntry(FileEntry entry) {
+    final nav = Navigator.of(context);
+    if (entry.dir) {
+      nav.push(
+        MaterialPageRoute<void>(
+          builder: (_) => DirectoryViewer(
+            model: widget.model,
+            worktree: widget.worktree,
+            path: entry.path,
+          ),
+        ),
+      );
+      return;
+    }
+    final siblings = isMediaPath(entry.path)
+        ? [
+            for (final item in _entries ?? const <FileEntry>[])
+              if (!item.dir && isMediaPath(item.path)) item.path,
+          ]
+        : const <String>[];
+    nav.push(
+      MaterialPageRoute<void>(
+        builder: (_) => FileViewer(
+          model: widget.model,
+          worktree: widget.worktree,
+          path: entry.path,
+          siblings: siblings,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = PosseColors.of(context);
+    if (_error != null) {
+      return EmptyState(
+        icon: Reicons.error,
+        text: _error!,
+        error: true,
+        action: TextButton(
+          onPressed: _load,
+          child: Text(context.l10n.commonRetry),
+        ),
+      );
+    }
+    final entries = _entries;
+    if (entries == null) return const Center(child: PosseLoader());
+    if (entries.isEmpty) {
+      return EmptyState(
+        icon: Reicons.folderOpen,
+        text: context.l10n.filesEmptyFolder,
+      );
+    }
+    return ListView.builder(
+      padding: const EdgeInsets.only(bottom: 32),
+      itemCount: entries.length,
+      itemBuilder: (context, i) {
+        final e = entries[i];
+        return InkWell(
+          onTap: () => _openEntry(e),
+          onLongPress: e.dir
+              ? null
+              : () => showSaveSheet(
+                  context,
+                  to: saveTarget(e.path),
+                  onSave: (to) => _download(
+                    context,
+                    widget.model,
+                    widget.worktree,
+                    e.path,
+                    to: to,
+                  ),
+                ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: SizedBox(
+              height: 40,
+              child: Row(
+                children: [
+                  FileIconView(
+                    e.name,
+                    size: Ic.medium,
+                    dir: e.dir,
+                    link: e.link,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      e.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: Fs.body, color: c.text),
+                    ),
+                  ),
+                  if (e.dir) ...[
+                    const SizedBox(width: 8),
+                    ReiconView(
+                      Reicons.chevronRight,
+                      size: Ic.medium,
+                      color: c.faint,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// 一张图片：经 `files.readPreview` 取来，双指放大。
 class _ImageFile extends StatefulWidget {
   const _ImageFile({
     super.key,
@@ -1138,12 +1359,14 @@ class _ImageFile extends StatefulWidget {
     required this.worktree,
     required this.path,
     required this.onReady,
+    this.onDirectory,
   });
 
   final PhoneRpc rpc;
   final String worktree;
   final String path;
   final ValueChanged<Uint8List> onReady;
+  final VoidCallback? onDirectory;
 
   @override
   State<_ImageFile> createState() => _ImageFileState();
@@ -1162,10 +1385,10 @@ class _ImageFileState extends State<_ImageFile> {
 
   Future<void> _load() async {
     try {
-      final res = await widget.rpc.call('files.readPreview', {
-        'worktree': widget.worktree,
-        'relativePath': widget.path,
-      });
+      final res = await widget.rpc.call(
+        'files.readPreview',
+        fileRpcParams(widget.worktree, widget.path),
+      );
       final content = res['content'];
       if (!mounted) return;
       if (res['isImage'] == true &&
@@ -1176,6 +1399,13 @@ class _ImageFileState extends State<_ImageFile> {
       } else {
         setState(() => _binary = true);
       }
+    } on RpcException catch (error) {
+      if (!mounted) return;
+      if (error.code == 'not_a_file' && widget.onDirectory != null) {
+        widget.onDirectory!();
+        return;
+      }
+      setState(() => _error = friendlyError(error, context.l10n));
     } catch (error) {
       if (mounted) setState(() => _error = friendlyError(error, context.l10n));
     }

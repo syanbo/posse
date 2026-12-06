@@ -4184,6 +4184,12 @@ abstract class AppLocalizations {
   /// **'Copy selection'**
   String get terminalCopySelection;
 
+  /// Selection bar action that inserts selected terminal text into the draft input box.
+  ///
+  /// In en, this message translates to:
+  /// **'To input'**
+  String get terminalInsertToInput;
+
   /// Terminal: notice when the terminal process ended.
   ///
   /// In en, this message translates to:

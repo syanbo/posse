@@ -494,9 +494,17 @@ extension _ComposerViews on _DiscussionRoomState {
                                     enabled: !locked,
                                     minLines: 1,
                                     maxLines: 6,
-                                    textInputAction: TextInputAction.newline,
-                                    enableInteractiveSelection:
-                                        input.text.isNotEmpty,
+                                    keyboardType: TextInputType.text,
+                                    textInputAction: TextInputAction.send,
+                                    // 保持 enableInteractiveSelection 恒定，防止空框获焦后 iOS 键盘滑移光标失效
+                                    magnifierConfiguration: input.text.isEmpty
+                                        ? TextMagnifierConfiguration.disabled
+                                        : null,
+                                    onEditingComplete: () =>
+                                        input.clearComposing(),
+                                    onSubmitted: (_) {
+                                      if (ready) send();
+                                    },
                                     onChanged: (_) => update(() {}),
                                     onTap: () => update(() {}),
                                     style: TextStyle(
@@ -548,6 +556,13 @@ extension _ComposerViews on _DiscussionRoomState {
                                       : Reicons.arrowUp,
                                   tooltip: locked ? l.discRetry : l.discSend,
                                   onPressed: send,
+                                  onLongPress: locked
+                                      ? null
+                                      : () => insertComposerNewline(
+                                          input,
+                                          focusNode: focus,
+                                          onChanged: (_) => update(() {}),
+                                        ),
                                 ),
                               ],
                             ],
