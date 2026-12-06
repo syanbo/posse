@@ -107,11 +107,11 @@ func (d *Daemon) projectAdd(ctx context.Context, raw json.RawMessage) (any, erro
 }
 
 func (d *Daemon) projectList(ctx context.Context, _ json.RawMessage) (any, error) {
-	ps, err := d.store.Projects()
+	ps, err := d.store.ProjectsContext(ctx)
 	if err != nil {
 		return nil, err
 	}
-	counts, err := d.store.WorkspaceCounts()
+	counts, err := d.store.WorkspaceCountsContext(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -518,17 +518,20 @@ func (d *Daemon) workspaceList(ctx context.Context, raw json.RawMessage) (any, e
 		}
 		projectID = proj.ID
 	}
-	ws, err := d.store.Workspaces(projectID)
+	ws, err := d.store.WorkspacesContext(ctx, projectID)
 	if err != nil {
 		return nil, err
 	}
-	idx, err := d.loadWorkspaceIndex(false)
+	idx, err := d.loadWorkspaceIndexContext(ctx, false)
 	if err != nil {
 		return nil, err
 	}
 	sessions := d.sessionsByWorkspace()
-	lost := d.lostByWorkspace()
-	discTerms := d.discussionTerminals()
+	lost, err := d.lostByWorkspaceContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	discTerms := d.discussionTerminalsContext(ctx)
 	out := []workspaceInfo{}
 	for _, w := range ws {
 		out = append(out, d.buildWorkspaceInfo(ctx, w, p.Dirty, idx.label(w), sessions[w.ID], lost[w.ID], discTerms))

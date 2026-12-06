@@ -400,7 +400,7 @@ func (h mobileHost) ParkTerminal(id string) error {
 }
 
 func (h mobileHost) ResumeTerminal(id string) error {
-	_, err := h.d.resumeParkedTerminal(context.Background(), id, 0, 0)
+	_, err := h.d.resumeParkedTerminal(h.d.daemonCtx(), id, 0, 0)
 	return err
 }
 

@@ -547,7 +547,7 @@ func (d *Daemon) executeScheduleRun(runCtx context.Context, cancel context.Cance
 	d.handoff.startMu.RLock()
 	// 启动前复核 run 仍处于 prechecking（防止 cancel_prev 之后复活）
 	curRun, rerr := d.store.ScheduleRun(run.ID)
-	if rerr != nil || curRun.Status != store.ScheduleRunPrechecking || runCtx.Err() != nil {
+	if rerr != nil || curRun.Status != store.ScheduleRunPrechecking || runCtx.Err() != nil || d.exiting.Load() || d.stopping.Load() {
 		d.handoff.startMu.RUnlock()
 		if ownedWS {
 			go d.cleanupOwnedWorkspace(w.ID)
@@ -622,7 +622,7 @@ func (d *Daemon) executeScheduleShellRun(opCtx, runCtx context.Context, sc store
 	startNow := d.schedNow()
 	d.handoff.startMu.RLock()
 	curRun, rerr := d.store.ScheduleRun(run.ID)
-	if rerr != nil || curRun.Status != store.ScheduleRunPrechecking || runCtx.Err() != nil {
+	if rerr != nil || curRun.Status != store.ScheduleRunPrechecking || runCtx.Err() != nil || d.exiting.Load() || d.stopping.Load() {
 		d.handoff.startMu.RUnlock()
 		if ownedWS {
 			go d.cleanupOwnedWorkspace(w.ID)
@@ -1530,13 +1530,13 @@ func (d *Daemon) buildScheduleInfo(sc store.Schedule, unread map[string]int, idx
 	return info
 }
 
-func (d *Daemon) scheduleList(context.Context, json.RawMessage) (any, error) {
-	list, err := d.store.Schedules()
+func (d *Daemon) scheduleList(ctx context.Context, _ json.RawMessage) (any, error) {
+	list, err := d.store.SchedulesContext(ctx)
 	if err != nil {
 		return nil, rpc.Errorf(rpc.CodeInternal, "list schedules: %v", err)
 	}
-	unread, _ := d.store.UnreadScheduleCounts()
-	idx, _ := d.loadWorkspaceIndex(true)
+	unread, _ := d.store.UnreadScheduleCountsContext(ctx)
+	idx, _ := d.loadWorkspaceIndexContext(ctx, true)
 	out := make([]scheduleInfo, 0, len(list))
 	for _, sc := range list {
 		out = append(out, d.buildScheduleInfo(sc, unread, idx))

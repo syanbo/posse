@@ -151,11 +151,20 @@ func (d *Daemon) collabCleanLoop(ctx context.Context) {
 func (d *Daemon) collabEnsure() {
 	c := &d.collab
 	c.mu.Lock()
+	active := c.started && !c.paused && d.store != nil
+	c.mu.Unlock()
+	if !active {
+		return
+	}
+	// 在 c.mu 锁外查询数据库，防止慢查询占住 c.mu 阻塞退出与交接时的 collabStop/collabPause。
+	shared, _ := d.store.SharedRooms()
+	joined, _ := d.store.JoinedRooms()
+
+	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.started || c.paused || d.store == nil {
 		return
 	}
-	shared, _ := d.store.SharedRooms()
 	switch {
 	case len(shared) > 0 && c.srv == nil:
 		id, err := d.identity()
@@ -183,7 +192,6 @@ func (d *Daemon) collabEnsure() {
 	if c.rooms == nil {
 		c.rooms = map[string]*roomConn{}
 	}
-	joined, _ := d.store.JoinedRooms()
 	for _, j := range joined {
 		if j.State != store.RequestPending && j.State != store.JoinedActive && j.State != joinedLeaving {
 			continue

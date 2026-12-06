@@ -3,6 +3,7 @@
 package store
 
 import (
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
@@ -19,9 +20,17 @@ import (
 var ErrNotFound = errors.New("not found")
 
 type Store struct {
-	db *sql.DB
+	db     *sql.DB
+	readDB *sql.DB // WAL 独立只读连接池（query_only=1），隔离写事务阻塞与高频轮询查询
 	// self 是本机安装身份的指纹（局域网协作分本机和别人的 Agent）；首次建讨论、加入时才生成，所以会在运行中设上
 	self atomic.Pointer[string]
+}
+
+func (s *Store) reader() *sql.DB {
+	if s.readDB != nil {
+		return s.readDB
+	}
+	return s.db
 }
 
 // SetSelf 记下本机安装身份；没有身份（还没建过讨论）时为空。
@@ -223,7 +232,20 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
-	return &Store{db: db}, nil
+	readDB := db
+	if !isMemorySQLitePath(path) {
+		readDB, err = sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=query_only(1)&_pragma=cache_size(-2000)")
+		if err != nil {
+			db.Close()
+			return nil, err
+		}
+		readDB.SetMaxOpenConns(4)
+	}
+	return &Store{db: db, readDB: readDB}, nil
+}
+
+func isMemorySQLitePath(path string) bool {
+	return path == ":memory:" || strings.HasPrefix(path, ":memory:") || strings.Contains(path, "mode=memory")
 }
 
 // mergeCursorIntoGrok 把记录里的 cursor 改成 grok：Cursor CLI 已与 Grok CLI 合并，Posse 只认 grok。
@@ -240,7 +262,16 @@ func mergeCursorIntoGrok(db *sql.DB) error {
 	return nil
 }
 
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	var rerr error
+	if s.readDB != nil && s.readDB != s.db {
+		rerr = s.readDB.Close()
+	}
+	if err := s.db.Close(); err != nil {
+		return err
+	}
+	return rerr
+}
 
 // addColumn 给旧库补上后来加的列；CREATE TABLE IF NOT EXISTS 不会改已有的表。
 func addColumn(db *sql.DB, table, column, decl string) error {
@@ -309,7 +340,11 @@ func scanProject(row interface{ Scan(...any) error }) (Project, error) {
 const projectCols = `id,name,path,kind,setup_script,single_repo,sort_order,created_at`
 
 func (s *Store) Projects() ([]Project, error) {
-	rows, err := s.db.Query(`SELECT ` + projectCols + ` FROM projects ORDER BY CASE WHEN sort_order > 0 THEN 0 ELSE 1 END, sort_order, LOWER(name), name`)
+	return s.ProjectsContext(context.Background())
+}
+
+func (s *Store) ProjectsContext(ctx context.Context) ([]Project, error) {
+	rows, err := s.reader().QueryContext(ctx, `SELECT `+projectCols+` FROM projects ORDER BY CASE WHEN sort_order > 0 THEN 0 ELSE 1 END, sort_order, LOWER(name), name`)
 	if err != nil {
 		return nil, err
 	}
@@ -377,7 +412,11 @@ func (s *Store) ReorderProjects(ids []string) error {
 
 // FindProject 按 id、名称或路径查找。
 func (s *Store) FindProject(sel string) (Project, error) {
-	return scanProject(s.db.QueryRow(`SELECT `+projectCols+` FROM projects WHERE id=? OR name=? OR path=? LIMIT 1`, sel, sel, sel))
+	return s.FindProjectContext(context.Background(), sel)
+}
+
+func (s *Store) FindProjectContext(ctx context.Context, sel string) (Project, error) {
+	return scanProject(s.reader().QueryRowContext(ctx, `SELECT `+projectCols+` FROM projects WHERE id=? OR name=? OR path=? LIMIT 1`, sel, sel, sel))
 }
 
 // --- workspaces
@@ -431,13 +470,17 @@ func scanWorkspace(row interface{ Scan(...any) error }) (Workspace, error) {
 }
 
 func (s *Store) Workspaces(projectID string) ([]Workspace, error) {
+	return s.WorkspacesContext(context.Background(), projectID)
+}
+
+func (s *Store) WorkspacesContext(ctx context.Context, projectID string) ([]Workspace, error) {
 	q := `SELECT ` + workspaceCols + ` FROM workspaces`
 	var args []any
 	if projectID != "" {
 		q += ` WHERE project_id=?`
 		args = append(args, projectID)
 	}
-	rows, err := s.db.Query(q+` ORDER BY created_at`, args...)
+	rows, err := s.reader().QueryContext(ctx, q+` ORDER BY created_at`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -455,7 +498,11 @@ func (s *Store) Workspaces(projectID string) ([]Workspace, error) {
 
 // WorkspaceCounts 返回每个项目的工作区数量，没有工作区的项目不在其中。
 func (s *Store) WorkspaceCounts() (map[string]int, error) {
-	rows, err := s.db.Query(`SELECT project_id, COUNT(*) FROM workspaces GROUP BY project_id`)
+	return s.WorkspaceCountsContext(context.Background())
+}
+
+func (s *Store) WorkspaceCountsContext(ctx context.Context) (map[string]int, error) {
+	rows, err := s.reader().QueryContext(ctx, `SELECT project_id, COUNT(*) FROM workspaces GROUP BY project_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -473,12 +520,20 @@ func (s *Store) WorkspaceCounts() (map[string]int, error) {
 }
 
 func (s *Store) Workspace(id string) (Workspace, error) {
-	return scanWorkspace(s.db.QueryRow(`SELECT `+workspaceCols+` FROM workspaces WHERE id=?`, id))
+	return s.WorkspaceContext(context.Background(), id)
+}
+
+func (s *Store) WorkspaceContext(ctx context.Context, id string) (Workspace, error) {
+	return scanWorkspace(s.reader().QueryRowContext(ctx, `SELECT `+workspaceCols+` FROM workspaces WHERE id=?`, id))
 }
 
 // FindWorkspaces 按 id、名称或 "项目/名称" 查找，名称可能重名所以返回多个。
 func (s *Store) FindWorkspaces(sel string) ([]Workspace, error) {
-	rows, err := s.db.Query(`SELECT w.id,w.project_id,w.name,w.path,w.kind,w.branch,w.base_ref,w.repos,w.created_at
+	return s.FindWorkspacesContext(context.Background(), sel)
+}
+
+func (s *Store) FindWorkspacesContext(ctx context.Context, sel string) ([]Workspace, error) {
+	rows, err := s.reader().QueryContext(ctx, `SELECT w.id,w.project_id,w.name,w.path,w.kind,w.branch,w.base_ref,w.repos,w.created_at
 		FROM workspaces w JOIN projects p ON p.id=w.project_id
 		WHERE w.id=? OR w.name=? OR p.name||'/'||w.name=? ORDER BY w.created_at`, sel, sel, sel)
 	if err != nil {
@@ -666,14 +721,18 @@ func (s *Store) ParkLostTerminal(id string) (bool, error) {
 
 // ParkedTerminals 返回固定休眠（parked）的终端，按创建时间排序；workspaceID 为空时是全部。
 func (s *Store) ParkedTerminals(workspaceID string) ([]Terminal, error) {
+	return s.ParkedTerminalsContext(context.Background(), workspaceID)
+}
+
+func (s *Store) ParkedTerminalsContext(ctx context.Context, workspaceID string) ([]Terminal, error) {
 	if workspaceID == "" {
-		return s.restorableTerminals(`t.state='parked'`, "")
+		return s.restorableTerminalsContext(ctx, `t.state='parked'`, "")
 	}
-	return s.restorableTerminals(`t.state='parked'`, ` AND t.workspace_id=?`, workspaceID)
+	return s.restorableTerminalsContext(ctx, `t.state='parked'`, ` AND t.workspace_id=?`, workspaceID)
 }
 
 func (s *Store) ParkedTerminal(id string) (Terminal, error) {
-	ts, err := s.restorableTerminals(`t.state='parked'`, ` AND t.id=?`, id)
+	ts, err := s.restorableTerminalsContext(context.Background(), `t.state='parked'`, ` AND t.id=?`, id)
 	if err != nil {
 		return Terminal{}, err
 	}
@@ -685,14 +744,18 @@ func (s *Store) ParkedTerminal(id string) (Terminal, error) {
 
 // LostTerminals 是上一个常驻进程留下、等着恢复的终端（工作区还在的），按创建时间排序；workspaceID 为空时是全部。
 func (s *Store) LostTerminals(workspaceID string) ([]Terminal, error) {
+	return s.LostTerminalsContext(context.Background(), workspaceID)
+}
+
+func (s *Store) LostTerminalsContext(ctx context.Context, workspaceID string) ([]Terminal, error) {
 	if workspaceID == "" {
-		return s.restorableTerminals(`t.state='lost'`, "")
+		return s.restorableTerminalsContext(ctx, `t.state='lost'`, "")
 	}
-	return s.restorableTerminals(`t.state='lost'`, ` AND t.workspace_id=?`, workspaceID)
+	return s.restorableTerminalsContext(ctx, `t.state='lost'`, ` AND t.workspace_id=?`, workspaceID)
 }
 
 func (s *Store) LostTerminal(id string) (Terminal, error) {
-	ts, err := s.restorableTerminals(`t.state='lost'`, ` AND t.id=?`, id)
+	ts, err := s.restorableTerminalsContext(context.Background(), `t.state='lost'`, ` AND t.id=?`, id)
 	if err != nil {
 		return Terminal{}, err
 	}
@@ -705,7 +768,7 @@ func (s *Store) LostTerminal(id string) (Terminal, error) {
 // ActiveTerminalDirs 返回除 excludeID 外所有未彻底结束终端（running/lost/parked）的原始目录与恢复目录，
 // 供聊天子目录清理使用，避免状态切换或自然退出等待期误删其他会话仍在引用的目录。
 func (s *Store) ActiveTerminalDirs(excludeID string) ([]string, error) {
-	rows, err := s.db.Query(`SELECT dir, cwd FROM terminals WHERE id != ? AND state IN ('running','lost','parked')`, excludeID)
+	rows, err := s.reader().Query(`SELECT dir, cwd FROM terminals WHERE id != ? AND state IN ('running','lost','parked')`, excludeID)
 	if err != nil {
 		return nil, err
 	}
@@ -728,14 +791,18 @@ func (s *Store) ActiveTerminalDirs(excludeID string) ([]string, error) {
 
 // DormantTerminals 返回所有未运行但可恢复的终端（重启待恢复的 lost 与固定休眠的 parked），按创建时间排序。
 func (s *Store) DormantTerminals(workspaceID string) ([]Terminal, error) {
+	return s.DormantTerminalsContext(context.Background(), workspaceID)
+}
+
+func (s *Store) DormantTerminalsContext(ctx context.Context, workspaceID string) ([]Terminal, error) {
 	if workspaceID == "" {
-		return s.restorableTerminals(`t.state IN ('lost','parked')`, "")
+		return s.restorableTerminalsContext(ctx, `t.state IN ('lost','parked')`, "")
 	}
-	return s.restorableTerminals(`t.state IN ('lost','parked')`, ` AND t.workspace_id=?`, workspaceID)
+	return s.restorableTerminalsContext(ctx, `t.state IN ('lost','parked')`, ` AND t.workspace_id=?`, workspaceID)
 }
 
 func (s *Store) DormantTerminal(id string) (Terminal, error) {
-	ts, err := s.restorableTerminals(`t.state IN ('lost','parked')`, ` AND t.id=?`, id)
+	ts, err := s.restorableTerminalsContext(context.Background(), `t.state IN ('lost','parked')`, ` AND t.id=?`, id)
 	if err != nil {
 		return Terminal{}, err
 	}
@@ -745,8 +812,8 @@ func (s *Store) DormantTerminal(id string) (Terminal, error) {
 	return ts[0], nil
 }
 
-func (s *Store) restorableTerminals(stateCond, cond string, args ...any) ([]Terminal, error) {
-	rows, err := s.db.Query(`SELECT t.id,t.workspace_id,t.title,t.command,t.agent,t.role_id,t.session_id,t.model,t.effort,t.fast,t.cwd,t.dir,t.label,t.session_title,t.fallback_title,t.session_title_key,t.pinned,t.run_gen,t.state,t.created_at FROM terminals t
+func (s *Store) restorableTerminalsContext(ctx context.Context, stateCond, cond string, args ...any) ([]Terminal, error) {
+	rows, err := s.reader().QueryContext(ctx, `SELECT t.id,t.workspace_id,t.title,t.command,t.agent,t.role_id,t.session_id,t.model,t.effort,t.fast,t.cwd,t.dir,t.label,t.session_title,t.fallback_title,t.session_title_key,t.pinned,t.run_gen,t.state,t.created_at FROM terminals t
 		JOIN workspaces w ON w.id=t.workspace_id WHERE `+stateCond+cond+` ORDER BY t.created_at`, args...)
 	if err != nil {
 		return nil, err
@@ -787,7 +854,7 @@ func (s *Store) TerminalResume(id string) (Terminal, error) {
 	t := Terminal{ID: id}
 	var titleKey string
 	var fast sql.NullInt64
-	err := s.db.QueryRow(`SELECT title,agent,role_id,session_id,model,effort,fast,cwd,dir,label,session_title,fallback_title,session_title_key,pinned,run_gen,resume_token FROM terminals WHERE id=?`, id).Scan(&t.Title, &t.Agent, &t.RoleID, &t.SessionID, &t.Model, &t.Effort, &fast, &t.Cwd, &t.Dir, &t.Label, &t.SessionTitle, &t.FallbackTitle, &titleKey, &t.Pinned, &t.RunGen, &t.ResumeToken)
+	err := s.reader().QueryRow(`SELECT title,agent,role_id,session_id,model,effort,fast,cwd,dir,label,session_title,fallback_title,session_title_key,pinned,run_gen,resume_token FROM terminals WHERE id=?`, id).Scan(&t.Title, &t.Agent, &t.RoleID, &t.SessionID, &t.Model, &t.Effort, &fast, &t.Cwd, &t.Dir, &t.Label, &t.SessionTitle, &t.FallbackTitle, &titleKey, &t.Pinned, &t.RunGen, &t.ResumeToken)
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, ErrNotFound
 	}

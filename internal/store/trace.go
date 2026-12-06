@@ -61,7 +61,7 @@ func (s *Store) TraceCovering(path string) bool {
 	for i, c := range cands {
 		args[i] = c
 	}
-	s.db.QueryRow(q, args...).Scan(&n)
+	s.reader().QueryRow(q, args...).Scan(&n)
 	return n > 0
 }
 
@@ -85,7 +85,7 @@ func (s *Store) Traces(workspaceID, projectID string) ([]Trace, error) {
 		q += ` WHERE project_id=?`
 		args = append(args, projectID)
 	}
-	rows, err := s.db.Query(q+` ORDER BY at DESC`, args...)
+	rows, err := s.reader().Query(q+` ORDER BY at DESC`, args...)
 	if err != nil {
 		return nil, err
 	}

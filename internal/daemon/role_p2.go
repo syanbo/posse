@@ -247,8 +247,8 @@ type squadSaveParams struct {
 	RoleIDs     []string `json:"roleIds"`
 }
 
-func (d *Daemon) squadList(_ context.Context, _ json.RawMessage) (any, error) {
-	squads, err := d.store.Squads()
+func (d *Daemon) squadList(ctx context.Context, _ json.RawMessage) (any, error) {
+	squads, err := d.store.SquadsContext(ctx)
 	if err != nil {
 		return nil, rpc.Errorf(rpc.CodeInternal, "list squads: %v", err)
 	}

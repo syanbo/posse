@@ -7,6 +7,7 @@ package store
 // 连接只有一个，另走 s.db 会自己等自己。
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -536,6 +537,25 @@ func collect[T any](q querier, scan func(interface{ Scan(...any) error }) (T, er
 	return out, rows.Err()
 }
 
+func collectContext[T any](ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, scan func(interface{ Scan(...any) error }) (T, error), query string, args ...any) ([]T, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []T
+	for rows.Next() {
+		v, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
 // withTx 在一个事务里跑 fn，fn 返回错误就回滚。
 func (s *Store) withTx(fn func(tx *sql.Tx) error) error {
 	tx, err := s.db.Begin()
@@ -564,8 +584,12 @@ func bump(tx querier, key string) (int64, error) {
 
 // DiscussionSeq 是全局变更序号：界面看它没变就不重取列表。
 func (s *Store) DiscussionSeq() (int64, error) {
+	return s.DiscussionSeqContext(context.Background())
+}
+
+func (s *Store) DiscussionSeqContext(ctx context.Context) (int64, error) {
 	var v int64
-	err := s.db.QueryRow(`SELECT v FROM disc_meta WHERE k='seq'`).Scan(&v)
+	err := s.reader().QueryRowContext(ctx, `SELECT v FROM disc_meta WHERE k='seq'`).Scan(&v)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -580,7 +604,7 @@ func (s *Store) DiscussionByClientID(client string) (Discussion, error) {
 		return Discussion{}, ErrNotFound
 	}
 	var key string
-	err := s.db.QueryRow(`SELECT key FROM discussions WHERE client_id=?`, client).Scan(&key)
+	err := s.reader().QueryRow(`SELECT key FROM discussions WHERE client_id=?`, client).Scan(&key)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Discussion{}, ErrNotFound
 	}
@@ -632,16 +656,20 @@ func (s *Store) UpdateDiscussion(key, title, desc, workspaceID string) error {
 }
 
 func (s *Store) Discussion(key string) (Discussion, error) {
-	return scanDiscussion(s.db.QueryRow(`SELECT `+discCols+` FROM discussions WHERE key=?`, key))
+	return scanDiscussion(s.reader().QueryRow(`SELECT `+discCols+` FROM discussions WHERE key=?`, key))
 }
 
 // FindDiscussion 按 roomKey 或讨论 ID 找。
 func (s *Store) FindDiscussion(sel string) (Discussion, error) {
-	return scanDiscussion(s.db.QueryRow(`SELECT `+discCols+` FROM discussions WHERE key=? OR local_id=? LIMIT 1`, sel, sel))
+	return scanDiscussion(s.reader().QueryRow(`SELECT `+discCols+` FROM discussions WHERE key=? OR local_id=? LIMIT 1`, sel, sel))
 }
 
 func (s *Store) Discussions() ([]Discussion, error) {
-	return collect(s.db, scanDiscussion, `SELECT `+discCols+` FROM discussions ORDER BY created_at`)
+	return s.DiscussionsContext(context.Background())
+}
+
+func (s *Store) DiscussionsContext(ctx context.Context) ([]Discussion, error) {
+	return collectContext(ctx, s.reader(), scanDiscussion, `SELECT `+discCols+` FROM discussions ORDER BY created_at`)
 }
 
 func activeDiscussion(tx querier, key string) error {
@@ -688,29 +716,37 @@ type DiscussionSummary struct {
 }
 
 func (s *Store) DiscussionSummaries() ([]DiscussionSummary, error) {
-	ds, err := s.Discussions()
+	return s.DiscussionSummariesContext(context.Background())
+}
+
+func (s *Store) DiscussionSummariesContext(ctx context.Context) ([]DiscussionSummary, error) {
+	ds, err := s.DiscussionsContext(ctx)
 	if err != nil {
 		return nil, err
 	}
+	rdb := s.reader()
 	out := make([]DiscussionSummary, 0, len(ds))
 	for _, d := range ds {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		x := DiscussionSummary{Discussion: d}
-		if m, err := scanDiscMessage(s.db.QueryRow(`SELECT `+dmsgCols+` FROM disc_messages WHERE discussion=? ORDER BY seq DESC LIMIT 1`, d.Key)); err == nil {
+		if m, err := scanDiscMessage(rdb.QueryRowContext(ctx, `SELECT `+dmsgCols+` FROM disc_messages WHERE discussion=? ORDER BY seq DESC LIMIT 1`, d.Key)); err == nil {
 			// 人发的消息存着发送时的名字：预览和消息区一样按身份取人员表里最新的
 			if m.AuthorID != "" && m.AuthorMember == "" {
 				var name string
-				if s.db.QueryRow(`SELECT name FROM collab_people WHERE room=? AND fp=?`, d.Key, m.AuthorID).Scan(&name) == nil && name != "" {
+				if rdb.QueryRowContext(ctx, `SELECT name FROM collab_people WHERE room=? AND fp=?`, d.Key, m.AuthorID).Scan(&name) == nil && name != "" {
 					m.AuthorName = name
 				}
 			}
 			x.Last = &m
 		}
-		s.db.QueryRow(`SELECT COUNT(*) FROM disc_messages q WHERE q.discussion=? AND q.kind='question'
+		rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM disc_messages q WHERE q.discussion=? AND q.kind='question'
 			AND NOT EXISTS (SELECT 1 FROM disc_messages a WHERE a.discussion=q.discussion AND a.question=q.question AND a.kind='answer')
 			AND EXISTS (SELECT 1 FROM disc_executions x WHERE x.id=q.execution AND x.state='waiting' AND x.owner IN ('', ?))`, d.Key, s.Self()).Scan(&x.Questions)
-		s.db.QueryRow(`SELECT COUNT(*) FROM disc_executions WHERE discussion=? AND state IN `+inList(activeStates), d.Key).Scan(&x.Active)
-		s.db.QueryRow(`SELECT COUNT(*) FROM disc_executions WHERE discussion=? AND state IN `+inList(pendingStates), d.Key).Scan(&x.Pending)
-		rows, err := s.db.Query(`SELECT m.id, m.name, m.agent, m.role_id, COALESCE(r.color, 0), COALESCE(r.avatar, '')
+		rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM disc_executions WHERE discussion=? AND state IN `+inList(activeStates), d.Key).Scan(&x.Active)
+		rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM disc_executions WHERE discussion=? AND state IN `+inList(pendingStates), d.Key).Scan(&x.Pending)
+		rows, err := rdb.QueryContext(ctx, `SELECT m.id, m.name, m.agent, m.role_id, COALESCE(r.color, 0), COALESCE(r.avatar, '')
 			FROM disc_members m LEFT JOIN roles r ON r.id = m.role_id
 			WHERE m.discussion=? AND m.removed_at IS NULL
 			ORDER BY m.created_at ASC, m.rowid ASC`, d.Key)
@@ -732,15 +768,15 @@ func (s *Store) DiscussionSummaries() ([]DiscussionSummary, error) {
 		rows.Close()
 		x.Members = len(x.MemberList)
 		if self := s.Self(); self != "" {
-			s.db.QueryRow(`SELECT COALESCE(MAX(seq), 0) FROM disc_messages WHERE discussion=? AND mention=?`, d.Key, self).Scan(&x.MentionSeq)
+			rdb.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) FROM disc_messages WHERE discussion=? AND mention=?`, d.Key, self).Scan(&x.MentionSeq)
 		}
 		if d.Mirror {
-			s.db.QueryRow(`SELECT state FROM collab_joined WHERE room=?`, d.Key).Scan(&x.Joined)
+			rdb.QueryRowContext(ctx, `SELECT state FROM collab_joined WHERE room=?`, d.Key).Scan(&x.Joined)
 		} else if d.Shared {
-			s.db.QueryRow(`SELECT COUNT(*) FROM collab_requests WHERE room=? AND state='pending'`, d.Key).Scan(&x.Requests)
+			rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM collab_requests WHERE room=? AND state='pending'`, d.Key).Scan(&x.Requests)
 		}
 		var larkAct int
-		if s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM lark_bindings WHERE discussion_key=? AND active=1)`, d.Key).Scan(&larkAct) == nil {
+		if rdb.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM lark_bindings WHERE discussion_key=? AND active=1)`, d.Key).Scan(&larkAct) == nil {
 			x.Lark = larkAct != 0
 		}
 		out = append(out, x)
@@ -850,16 +886,16 @@ func addMember(tx *sql.Tx, m Member, client string) error {
 }
 
 func (s *Store) Member(id string) (Member, error) {
-	return scanMember(s.db.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE id=?`, id))
+	return scanMember(s.reader().QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE id=?`, id))
 }
 
 func (s *Store) Members(key string) ([]Member, error) {
-	return collect(s.db, scanMember, `SELECT `+memberCols+` FROM disc_members WHERE discussion=? ORDER BY created_at, rowid`, key)
+	return collect(s.reader(), scanMember, `SELECT `+memberCols+` FROM disc_members WHERE discussion=? ORDER BY created_at, rowid`, key)
 }
 
 // MemberByTask 是绑定着这个任务的成员。
 func (s *Store) MemberByTask(taskID string) (Member, error) {
-	return scanMember(s.db.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE task_id=? AND task_id!=''`, taskID))
+	return scanMember(s.reader().QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE task_id=? AND task_id!=''`, taskID))
 }
 
 // MemberByWorker 是当前绑定着这个 worker 终端的活跃成员。
@@ -867,13 +903,13 @@ func (s *Store) MemberByWorker(workerID string) (Member, error) {
 	if workerID == "" {
 		return Member{}, ErrNotFound
 	}
-	return scanMember(s.db.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE worker=? AND worker!='' AND removed_at IS NULL LIMIT 1`, workerID))
+	return scanMember(s.reader().QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE worker=? AND worker!='' AND removed_at IS NULL LIMIT 1`, workerID))
 }
 
 // ActiveMembers 是所有没移除的成员（调度器逐个看队列）。
 func (s *Store) ActiveMembers() ([]Member, error) {
 	// 别人电脑上的 Agent 由它的拥有者领取执行，这里不调度；加入的讨论里拥有者为空的是房主的，也不调度
-	return collect(s.db, scanMember, `SELECT `+memberCols+` FROM disc_members WHERE removed_at IS NULL
+	return collect(s.reader(), scanMember, `SELECT `+memberCols+` FROM disc_members WHERE removed_at IS NULL
 		AND (owner = ? OR owner = '' AND discussion NOT IN (SELECT key FROM discussions WHERE mirror=1)) ORDER BY created_at`, s.Self())
 }
 
@@ -1346,7 +1382,7 @@ func (s *Store) MessageByClientID(key, clientID string) (DiscMessage, *Execution
 
 // MessageByClientIDMulti 找这个客户端请求 ID 已经写下的消息和它的全部初始执行。
 func (s *Store) MessageByClientIDMulti(key, clientID string) (DiscMessage, []Execution, error) {
-	m, err := scanDiscMessage(s.db.QueryRow(`SELECT `+dmsgCols+` FROM disc_messages WHERE discussion=? AND client_id=?`, key, clientID))
+	m, err := scanDiscMessage(s.reader().QueryRow(`SELECT `+dmsgCols+` FROM disc_messages WHERE discussion=? AND client_id=?`, key, clientID))
 	if err != nil {
 		return m, nil, err
 	}
@@ -1359,11 +1395,11 @@ func (s *Store) MessageByClientIDMulti(key, clientID string) (DiscMessage, []Exe
 
 // ExecutionsForMessage 是某条消息的全部初始执行（按创建顺序）。
 func (s *Store) ExecutionsForMessage(msgID string) ([]Execution, error) {
-	return collect(s.db, scanExecution, `SELECT `+execCols+` FROM disc_executions WHERE message=? AND retry_of='' ORDER BY created_at, rowid`, msgID)
+	return collect(s.reader(), scanExecution, `SELECT `+execCols+` FROM disc_executions WHERE message=? AND retry_of='' ORDER BY created_at, rowid`, msgID)
 }
 
 func (s *Store) DiscMessage(id string) (DiscMessage, error) {
-	return scanDiscMessage(s.db.QueryRow(`SELECT `+dmsgCols+` FROM disc_messages WHERE id=?`, id))
+	return scanDiscMessage(s.reader().QueryRow(`SELECT `+dmsgCols+` FROM disc_messages WHERE id=?`, id))
 }
 
 // DiscMessages 按序号分页：before > 0 时取它之前的 limit 条，否则取最新的 limit 条；结果按序号升序。
@@ -1377,7 +1413,7 @@ func (s *Store) DiscMessages(key string, before int64, limit int) ([]DiscMessage
 		q += ` AND seq<?`
 		args = append(args, before)
 	}
-	out, err := collect(s.db, scanDiscMessage, q+` ORDER BY seq DESC LIMIT ?`, append(args, limit)...)
+	out, err := collect(s.reader(), scanDiscMessage, q+` ORDER BY seq DESC LIMIT ?`, append(args, limit)...)
 	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
 		out[i], out[j] = out[j], out[i]
 	}
@@ -1390,7 +1426,7 @@ func (s *Store) DiscMessagesAround(key string, seq int64, limit int) ([]DiscMess
 		limit = 50
 	}
 	lo := max(1, seq-int64(limit/2))
-	return collect(s.db, scanDiscMessage, `SELECT `+dmsgCols+` FROM disc_messages WHERE discussion=? AND seq>=? ORDER BY seq LIMIT ?`, key, lo, limit)
+	return collect(s.reader(), scanDiscMessage, `SELECT `+dmsgCols+` FROM disc_messages WHERE discussion=? AND seq>=? ORDER BY seq LIMIT ?`, key, lo, limit)
 }
 
 // DiscMessagesAfter 取序号大于 after 的一页（往后翻），按序号升序。
@@ -1398,31 +1434,31 @@ func (s *Store) DiscMessagesAfter(key string, after int64, limit int) ([]DiscMes
 	if limit <= 0 {
 		limit = 50
 	}
-	return collect(s.db, scanDiscMessage, `SELECT `+dmsgCols+` FROM disc_messages WHERE discussion=? AND seq>? ORDER BY seq LIMIT ?`, key, after, limit)
+	return collect(s.reader(), scanDiscMessage, `SELECT `+dmsgCols+` FROM disc_messages WHERE discussion=? AND seq>? ORDER BY seq LIMIT ?`, key, after, limit)
 }
 
 // DiscMessageRange 取序号在 [from, to] 的消息，最多 limit 条。
 func (s *Store) DiscMessageRange(key string, from, to int64, limit int) ([]DiscMessage, error) {
-	return collect(s.db, scanDiscMessage, `SELECT `+dmsgCols+` FROM disc_messages WHERE discussion=? AND seq>=? AND seq<=? ORDER BY seq LIMIT ?`, key, from, to, limit)
+	return collect(s.reader(), scanDiscMessage, `SELECT `+dmsgCols+` FROM disc_messages WHERE discussion=? AND seq>=? AND seq<=? ORDER BY seq LIMIT ?`, key, from, to, limit)
 }
 
 // DiscChanges 是版本 since 之后改过的消息、执行和成员：增量接口不能只按最新消息 ID，状态和关键标记也会变。
 func (s *Store) DiscChanges(key string, since int64) ([]DiscMessage, []Execution, []Member, error) {
-	msgs, err := collect(s.db, scanDiscMessage, `SELECT `+dmsgCols+` FROM disc_messages WHERE discussion=? AND rev>? ORDER BY seq`, key, since)
+	msgs, err := collect(s.reader(), scanDiscMessage, `SELECT `+dmsgCols+` FROM disc_messages WHERE discussion=? AND rev>? ORDER BY seq`, key, since)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	xs, err := collect(s.db, scanExecution, `SELECT `+execCols+` FROM disc_executions WHERE discussion=? AND rev>? ORDER BY created_at, rowid`, key, since)
+	xs, err := collect(s.reader(), scanExecution, `SELECT `+execCols+` FROM disc_executions WHERE discussion=? AND rev>? ORDER BY created_at, rowid`, key, since)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	members, err := collect(s.db, scanMember, `SELECT `+memberCols+` FROM disc_members WHERE discussion=? AND rev>? ORDER BY created_at, rowid`, key, since)
+	members, err := collect(s.reader(), scanMember, `SELECT `+memberCols+` FROM disc_members WHERE discussion=? AND rev>? ORDER BY created_at, rowid`, key, since)
 	return msgs, xs, members, err
 }
 
 // KeyMessages 是讨论里标成关键的消息。
 func (s *Store) KeyMessages(key string) ([]DiscMessage, error) {
-	return collect(s.db, scanDiscMessage, `SELECT `+dmsgCols+` FROM disc_messages WHERE discussion=? AND key_at IS NOT NULL ORDER BY seq`, key)
+	return collect(s.reader(), scanDiscMessage, `SELECT `+dmsgCols+` FROM disc_messages WHERE discussion=? AND key_at IS NOT NULL ORDER BY seq`, key)
 }
 
 // SetKeyMessage 是房主本机的用户标记或取消关键消息；归档后只读。
@@ -1483,14 +1519,14 @@ func (s *Store) SearchDiscussion(key, query string, limit int) ([]DiscMessage, e
 		return nil, nil
 	}
 	pat := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(query) + "%"
-	return collect(s.db, scanDiscMessage, `SELECT `+dmsgCols+` FROM disc_messages WHERE discussion=? AND (body LIKE ? ESCAPE '\' OR attachments LIKE ? ESCAPE '\' OR author_name LIKE ? ESCAPE '\')
+	return collect(s.reader(), scanDiscMessage, `SELECT `+dmsgCols+` FROM disc_messages WHERE discussion=? AND (body LIKE ? ESCAPE '\' OR attachments LIKE ? ESCAPE '\' OR author_name LIKE ? ESCAPE '\')
 		ORDER BY seq DESC LIMIT ?`, key, pat, pat, pat, limit)
 }
 
 // --- 执行
 
 func (s *Store) Execution(id string) (Execution, error) {
-	return scanExecution(s.db.QueryRow(`SELECT `+execCols+` FROM disc_executions WHERE id=?`, id))
+	return scanExecution(s.reader().QueryRow(`SELECT `+execCols+` FROM disc_executions WHERE id=?`, id))
 }
 
 // ExecutionsFor 是这些消息上的执行，加上讨论里还没结束的（进行中、排队、等确认、受阻）：
@@ -1504,12 +1540,12 @@ func (s *Store) ExecutionsFor(key string, msgIDs []string) ([]Execution, error) 
 			args = append(args, id)
 		}
 	}
-	return collect(s.db, scanExecution, q+`) ORDER BY created_at, rowid`, args...)
+	return collect(s.reader(), scanExecution, q+`) ORDER BY created_at, rowid`, args...)
 }
 
 // DiscWorkers 是讨论里出现过的 worker 终端：成员绑定的和执行记过的。
 func (s *Store) DiscWorkers(key string) ([]string, error) {
-	rows, err := s.db.Query(`SELECT worker FROM disc_members WHERE discussion=? AND worker!='' UNION SELECT worker FROM disc_executions WHERE discussion=? AND worker!=''`, key, key)
+	rows, err := s.reader().Query(`SELECT worker FROM disc_members WHERE discussion=? AND worker!='' UNION SELECT worker FROM disc_executions WHERE discussion=? AND worker!=''`, key, key)
 	if err != nil {
 		return nil, err
 	}
@@ -1527,23 +1563,23 @@ func (s *Store) DiscWorkers(key string) ([]string, error) {
 
 // Executions 是讨论里的全部执行。
 func (s *Store) Executions(key string) ([]Execution, error) {
-	return collect(s.db, scanExecution, `SELECT `+execCols+` FROM disc_executions WHERE discussion=? ORDER BY created_at, rowid`, key)
+	return collect(s.reader(), scanExecution, `SELECT `+execCols+` FROM disc_executions WHERE discussion=? ORDER BY created_at, rowid`, key)
 }
 
 // MemberQueue 是成员还没结束的执行（进行中的和排队的），按入队先后。
 func (s *Store) MemberQueue(memberID string) ([]Execution, error) {
-	return collect(s.db, scanExecution, `SELECT `+execCols+` FROM disc_executions WHERE member=? AND state IN `+
+	return collect(s.reader(), scanExecution, `SELECT `+execCols+` FROM disc_executions WHERE member=? AND state IN `+
 		inList(append(append([]string{}, activeStates...), pendingStates...))+` ORDER BY created_at, rowid`, memberID)
 }
 
 // ActiveExecutions 是所有正在进行的轮次（同目录并发检查、启动对账）。
 func (s *Store) ActiveExecutions() ([]Execution, error) {
-	return collect(s.db, scanExecution, `SELECT `+execCols+` FROM disc_executions WHERE state IN `+inList(activeStates)+` ORDER BY created_at`)
+	return collect(s.reader(), scanExecution, `SELECT `+execCols+` FROM disc_executions WHERE state IN `+inList(activeStates)+` ORDER BY created_at`)
 }
 
 // ActiveExecutionForTask 是这个任务正在进行的轮次。
 func (s *Store) ActiveExecutionForTask(taskID string) (Execution, error) {
-	return scanExecution(s.db.QueryRow(`SELECT `+execCols+` FROM disc_executions WHERE task_id=? AND state IN `+inList(activeStates)+` LIMIT 1`, taskID))
+	return scanExecution(s.reader().QueryRow(`SELECT `+execCols+` FROM disc_executions WHERE task_id=? AND state IN `+inList(activeStates)+` LIMIT 1`, taskID))
 }
 
 func setExec(tx querier, key, id, from string, sets string, args ...any) (bool, error) {
@@ -1727,13 +1763,15 @@ func (s *Store) RetryExecution(id, newID string, at time.Time) (Execution, error
 
 // ContextSource 是生成上下文快照要的讨论内容，由 store 在事务里取。
 type ContextSource struct {
-	Discussion  Discussion
-	ProjectPath string // 项目现在的目录（项目移除了就用快照）
-	Member      Member
-	Members     []Member
-	Roles       []Role // 本机全局角色快照（在事务内用 tx 一次性读取，避免 renderContext 回调内再查 s.db 死锁）
-	Request     DiscMessage
-	Quote       *DiscMessage
+	Discussion         Discussion
+	ProjectPath        string // 项目现在的目录（项目移除了就用快照）
+	Member             Member
+	Members            []Member
+	Roles              []Role          // 本机全局角色快照（在事务内用 tx 一次性读取，避免 renderContext 回调内再查 s.db 死锁）
+	RoleMemory         string          // 角色长期记忆片段（调用方在事务外预读传入，禁止在事务内读磁盘）
+	MissingAttachments map[string]bool // 事务外预检缺失的附件绝对路径集合
+	Request            DiscMessage
+	Quote              *DiscMessage
 	// More 是并进这一轮的后续请求（同一个人连着发的），MoreQuotes 是它们引用的消息
 	More       []DiscMessage
 	MoreQuotes []DiscMessage
@@ -1756,12 +1794,65 @@ type ContextEnd struct {
 
 // ClaimInput 是领取一轮：queued → starting（要新 worker）或 running（沿用已有 worker）。
 type ClaimInput struct {
-	Exec   string
-	TaskID string // 预分配的任务 ID（新 worker）或已绑定的任务
-	Reuse  bool   // 沿用成员已绑定的 worker：同一事务里重新打开任务、追加提醒
-	Note   Message
-	Render RenderContext
-	At     time.Time
+	Exec               string
+	TaskID             string // 预分配的任务 ID（新 worker）或已绑定的任务
+	Reuse              bool   // 沿用成员已绑定的 worker：同一事务里重新打开任务、追加提醒
+	Note               Message
+	RoleMemory         string
+	MissingAttachments map[string]bool
+	Render             RenderContext
+	At                 time.Time
+}
+
+// ClaimPrefetch 是 ClaimExecution 进事务前预取的最小元数据，供调用方在锁外完成角色记忆与附件存在性检查。
+type ClaimPrefetch struct {
+	RoleID          string
+	ProjectPath     string
+	AttachmentPaths []string
+}
+
+// ClaimPrefetch 读取轮次所属成员的角色 ID、项目当前目录与讨论消息中的附件相对路径。
+func (s *Store) ClaimPrefetch(execID string) (ClaimPrefetch, error) {
+	var out ClaimPrefetch
+	rdb := s.reader()
+	var discKey, memberID string
+	if err := rdb.QueryRow(`SELECT discussion, member FROM disc_executions WHERE id=?`, execID).Scan(&discKey, &memberID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return out, ErrNotFound
+		}
+		return out, err
+	}
+	_ = rdb.QueryRow(`SELECT role_id FROM disc_members WHERE id=?`, memberID).Scan(&out.RoleID)
+	var projectID string
+	if err := rdb.QueryRow(`SELECT project_id, project_path FROM discussions WHERE key=?`, discKey).Scan(&projectID, &out.ProjectPath); err == nil && projectID != "" {
+		var p string
+		if rdb.QueryRow(`SELECT path FROM projects WHERE id=?`, projectID).Scan(&p) == nil {
+			out.ProjectPath = p
+		}
+	}
+	rows, err := rdb.Query(`SELECT attachments FROM disc_messages WHERE discussion=? AND attachments!='' ORDER BY seq`, discKey)
+	if err != nil {
+		return out, nil
+	}
+	defer rows.Close()
+	seen := map[string]bool{}
+	for rows.Next() {
+		var raw string
+		if rows.Scan(&raw) != nil || raw == "" {
+			continue
+		}
+		var atts []Attachment
+		if json.Unmarshal([]byte(raw), &atts) != nil {
+			continue
+		}
+		for _, a := range atts {
+			if a.Path != "" && !seen[a.Path] {
+				seen[a.Path] = true
+				out.AttachmentPaths = append(out.AttachmentPaths, a.Path)
+			}
+		}
+	}
+	return out, nil
 }
 
 // ClaimExecution 条件领取：只有 state=queued、讨论没归档、成员没有别的进行中轮次、没暂停时才成功。
@@ -1825,6 +1916,10 @@ func (s *Store) ClaimExecution(in ClaimInput) (Execution, bool, error) {
 			return err
 		}
 		src.Member.Role = role
+		if src.Member.RoleID != "" {
+			src.RoleMemory = in.RoleMemory
+		}
+		src.MissingAttachments = in.MissingAttachments
 		text, ends := in.Render(src)
 		idx, _ := json.Marshal(ends)
 		ok, err := setExec(tx, x.Discussion, x.ID, "('queued')",
@@ -2107,11 +2202,11 @@ type ContextPage struct {
 // ReadContext 从 from 字节处读最多 limit 字节（落在 UTF-8 字符边界上）。
 func (s *Store) ReadContext(execID string, from, limit int) (ContextPage, Execution, error) {
 	var text string
-	x, err := scanExecution(s.db.QueryRow(`SELECT `+execCols+` FROM disc_executions WHERE id=?`, execID))
+	x, err := scanExecution(s.reader().QueryRow(`SELECT `+execCols+` FROM disc_executions WHERE id=?`, execID))
 	if err != nil {
 		return ContextPage{}, x, err
 	}
-	if err := s.db.QueryRow(`SELECT context FROM disc_executions WHERE id=?`, execID).Scan(&text); err != nil {
+	if err := s.reader().QueryRow(`SELECT context FROM disc_executions WHERE id=?`, execID).Scan(&text); err != nil {
 		return ContextPage{}, x, err
 	}
 	from = max(0, min(from, len(text)))
@@ -2381,7 +2476,7 @@ func (s *Store) AskExecution(in AskInput) (DiscMessage, error) {
 
 // QuestionByTaskMessage 是任务问题投影到讨论里的那条消息。
 func (s *Store) QuestionByTaskMessage(taskMsgID string) (DiscMessage, error) {
-	return scanDiscMessage(s.db.QueryRow(`SELECT `+dmsgCols+` FROM disc_messages WHERE question=? AND kind='question'`, taskMsgID))
+	return scanDiscMessage(s.reader().QueryRow(`SELECT `+dmsgCols+` FROM disc_messages WHERE question=? AND kind='question'`, taskMsgID))
 }
 
 // AnswerInput 是用户回答一个讨论问题（群里或任务页）。
@@ -2533,8 +2628,8 @@ type ReconcileResult struct {
 //   - running、waiting 而任务不在运行（重启时已记成 lost）：中断
 //   - restarted 为 true（普通重启，不是交接）时暂停还有排队请求的成员，等用户确认
 //
-// alive 判断 worker 终端是否还在这个进程里。
-func (s *Store) ReconcileExecutions(alive func(worker string) bool, restarted bool, at time.Time) (ReconcileResult, error) {
+// liveWorkers 是当前常驻进程内仍存活运行的 worker 终端 ID 快照（由调用方在事务外采集）。
+func (s *Store) ReconcileExecutions(liveWorkers map[string]bool, restarted bool, at time.Time) (ReconcileResult, error) {
 	var r ReconcileResult
 	self := s.Self()
 	err := s.withTx(func(tx *sql.Tx) error {
@@ -2547,7 +2642,7 @@ func (s *Store) ReconcileExecutions(alive func(worker string) bool, restarted bo
 			var status, worker string
 			terr := tx.QueryRow(`SELECT status, worker FROM tasks WHERE id=?`, x.TaskID).Scan(&status, &worker)
 			switch {
-			case x.State == ExecStarting && terr == nil && status == TaskRunning && alive(worker):
+			case x.State == ExecStarting && terr == nil && status == TaskRunning && liveWorkers[worker]:
 				if _, err := setExec(tx, x.Discussion, x.ID, "('starting')", "state='running', worker=?", worker); err != nil {
 					return err
 				}
@@ -2566,7 +2661,7 @@ func (s *Store) ReconcileExecutions(alive func(worker string) bool, restarted bo
 					tx.Exec(`UPDATE tasks SET status='lost', ended_at=? WHERE id=?`, ms(at), x.TaskID)
 				}
 				r.Failed++
-			case terr == nil && status == TaskRunning && alive(worker):
+			case terr == nil && status == TaskRunning && liveWorkers[worker]:
 			default:
 				if terr == nil && status == TaskRunning {
 					if _, err := tx.Exec(`UPDATE tasks SET status='lost', ended_at=? WHERE id=?`, ms(at), x.TaskID); err != nil {
@@ -2613,7 +2708,7 @@ func (s *Store) ArchivedAttachments(key string) ([]Attachment, error) {
 	if d.Status != DiscussionArchived {
 		return nil, fmt.Errorf("%w: only archived discussions", ErrConflict)
 	}
-	msgs, err := collect(s.db, scanDiscMessage, `SELECT `+dmsgCols+` FROM disc_messages WHERE discussion=? AND attachments!='' ORDER BY seq`, key)
+	msgs, err := collect(s.reader(), scanDiscMessage, `SELECT `+dmsgCols+` FROM disc_messages WHERE discussion=? AND attachments!='' ORDER BY seq`, key)
 	if err != nil {
 		return nil, err
 	}

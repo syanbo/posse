@@ -28,6 +28,7 @@ func RemoteFeatures(goos, edition string) []string {
 type RemoteInfo struct {
 	Protocol     int      `json:"protocol"`
 	InstanceID   string   `json:"instanceId"`
+	Pid          int      `json:"pid,omitempty"`
 	Platform     string   `json:"platform"`
 	Arch         string   `json:"arch"`
 	Home         string   `json:"home"`

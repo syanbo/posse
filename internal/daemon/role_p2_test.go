@@ -52,12 +52,13 @@ func TestRoleLongTermMemoryAndPromptInjection(t *testing.T) {
 		t.Fatalf("roleBrief missing long-term memory: %q", brief)
 	}
 
-	discText, _ := d.renderContext(store.ContextSource{
+	discText, _ := renderContext(store.ContextSource{
 		Discussion: store.Discussion{Key: "d_mem", Title: "Review"},
 		Member:     store.Member{ID: "m_1", Name: saved.Name, Agent: "claude", Role: "Review", RoleID: saved.ID},
 		Exec:       store.Execution{ID: "x_1"},
 		Members:    []store.Member{{ID: "m_1", Name: saved.Name, Agent: "claude", Role: "Review", RoleID: saved.ID}},
 		Roles:      []store.Role{saved},
+		RoleMemory: d.roleMemorySection(saved.ID),
 	})
 	if !strings.Contains(discText, "Role Long-Term Memory") || !strings.Contains(discText, "严禁修改 ~/.posse") {
 		t.Fatalf("renderContext missing long-term memory: %q", discText)

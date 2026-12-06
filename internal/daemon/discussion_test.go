@@ -735,6 +735,7 @@ func TestDiscussionWorkerCannotActAsUser(t *testing.T) {
 // P2-1：打开讨论只带读进来那一页消息涉及的执行和没结束的执行，不全量。
 func TestDiscussionShowPagesExecutions(t *testing.T) {
 	d, _, disc := newDiscDaemon(t)
+	d.disc.settle = discSettle
 	a := addMember(t, d, disc, "Alice", "claude")
 	var first store.Execution
 	for i := range 4 {

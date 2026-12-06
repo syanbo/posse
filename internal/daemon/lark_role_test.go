@@ -295,7 +295,7 @@ func TestStage3ReviewRegressions(t *testing.T) {
 		t.Fatalf("post running execution: %v", err)
 	}
 	execRunID := rxs[0].ID
-	if _, ok, err := d.store.ClaimExecution(store.ClaimInput{Exec: execRunID, TaskID: "k_ro_restore", Render: d.renderContext, At: time.Now()}); err != nil || !ok {
+	if _, ok, err := d.claimExecution(store.ClaimInput{Exec: execRunID, TaskID: "k_ro_restore", At: time.Now()}); err != nil || !ok {
 		t.Fatalf("claim running execution: ok=%v err=%v", ok, err)
 	}
 	if err := d.store.BindWorker(execRunID, store.Task{ID: "k_ro_restore", WorkspaceID: w.ID, Worker: "t_ro_worker", Agent: "codex", Status: store.TaskRunning, CreatedAt: time.Now()}); err != nil {
@@ -341,7 +341,7 @@ func TestStage3ReviewRegressions(t *testing.T) {
 		t.Fatalf("extractAtTokens unexpected: %v", toks)
 	}
 	var sb strings.Builder
-	d.appendMentionedCollaborators(&sb, store.ContextSource{
+	appendMentionedCollaborators(&sb, store.ContextSource{
 		Discussion: store.Discussion{Host: "host1"},
 		Member:     store.Member{Name: "Main", Owner: "peer2"},
 		Members: []store.Member{
@@ -355,7 +355,7 @@ func TestStage3ReviewRegressions(t *testing.T) {
 		t.Fatalf("appendMentionedCollaborators access filter failed: %q", sb.String())
 	}
 	sb.Reset()
-	d.appendMentionedCollaborators(&sb, store.ContextSource{
+	appendMentionedCollaborators(&sb, store.ContextSource{
 		Discussion: store.Discussion{Host: "host1"},
 		Member:     store.Member{Name: "Main"},
 		Roles:      []store.Role{roleA},

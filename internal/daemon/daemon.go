@@ -38,11 +38,19 @@ import (
 
 const Version = buildinfo.Version
 
+// DefaultShutdownTimeout 是收到退出信号后优雅清理的硬超时上限，防止清理卡死永久占住 possed.lock。
+const DefaultShutdownTimeout = 10 * time.Second
+
 type Config struct {
 	Home       string
 	Scrollback int
 	// HistoryRoots 非空时在进程内更新会话历史索引并从这里读会话文件，测试用
 	HistoryRoots *history.Roots
+	// ShutdownTimeout > 0 时在退出信号触发后启动硬超时看门狗，超时转储 goroutine 栈并调用 ShutdownForceExit（默认 os.Exit）。
+	ShutdownTimeout   time.Duration
+	ShutdownForceExit func(code int)
+	// ShutdownHook 仅供单测在关闭末尾注入阻塞，验证退出看门狗兜底。
+	ShutdownHook func()
 }
 
 func SocketPath(home string) string { return filepath.Join(home, "possed.sock") }
@@ -496,6 +504,10 @@ type Daemon struct {
 	// exiting 在常驻进程开始退出（收到信号、daemon.stop）时置上：这之后终端和 agent 的退出都不记，
 	// 留着等下次启动恢复
 	exiting         atomic.Bool
+	runCtx          context.Context
+	exitChMu        sync.Mutex
+	exitChOnce      sync.Once
+	exitCh          chan struct{}
 	restoreMu       sync.Mutex  // 恢复终端一个一个来，同一个终端不会拉起两次
 	noLost          atomic.Bool // 已经没有启动遗留的 lost 终端了（lostOnlyIn）
 	parkedMu        sync.Mutex
@@ -567,7 +579,40 @@ func userZdotdir(home string) string {
 	return z
 }
 
+func (d *Daemon) daemonCtx() context.Context {
+	if d.runCtx != nil {
+		return d.runCtx
+	}
+	return context.Background()
+}
+
+func (d *Daemon) exitDone() <-chan struct{} {
+	d.exitChMu.Lock()
+	if d.exitCh == nil {
+		d.exitCh = make(chan struct{})
+	}
+	ch := d.exitCh
+	d.exitChMu.Unlock()
+	if d.exiting.Load() {
+		d.exitChOnce.Do(func() { close(ch) })
+	}
+	return ch
+}
+
+func (d *Daemon) markExiting() {
+	d.exiting.Store(true)
+	d.exitChMu.Lock()
+	if d.exitCh == nil {
+		d.exitCh = make(chan struct{})
+	}
+	ch := d.exitCh
+	d.exitChMu.Unlock()
+	d.exitChOnce.Do(func() { close(ch) })
+}
+
 func Run(ctx context.Context, cfg Config) error {
+	runDone := make(chan struct{})
+	defer close(runDone)
 	// Go 堆的软上限；libghostty-vt 的内存不受此限制，靠回滚上限控制
 	debug.SetMemoryLimit(64 << 20)
 	if cfg.Scrollback == 0 {
@@ -576,6 +621,8 @@ func Run(ctx context.Context, cfg Config) error {
 	if err := os.MkdirAll(cfg.Home, 0o700); err != nil {
 		return err
 	}
+	stopUSR1 := watchGoroutineDumpSignal(cfg.Home)
+	defer stopUSR1()
 	// 升级交接：旧进程还活着、持着锁，先把终端接过来，回话之后旧进程才退出、放锁
 	in, err := receiveHandoff()
 	if err != nil {
@@ -654,7 +701,30 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	context.AfterFunc(ctx, func() { d.exiting.Store(true) })
+	d.runCtx = ctx
+	context.AfterFunc(ctx, d.markExiting)
+	if cfg.ShutdownTimeout > 0 {
+		context.AfterFunc(ctx, func() {
+			timer := time.NewTimer(cfg.ShutdownTimeout)
+			defer timer.Stop()
+			select {
+			case <-runDone:
+				return
+			case <-timer.C:
+			}
+			log.Printf("daemon shutdown timed out after %s; dumping goroutines and forcing exit", cfg.ShutdownTimeout)
+			DumpGoroutines(cfg.Home, "shutdown timeout "+cfg.ShutdownTimeout.String())
+			if !d.handoff.handedOff() {
+				os.Remove(sock)
+				os.Remove(filepath.Join(cfg.Home, "possed.pid"))
+			}
+			forceExit := cfg.ShutdownForceExit
+			if forceExit == nil {
+				forceExit = os.Exit
+			}
+			forceExit(1)
+		})
+	}
 	var keep []string
 	var ln *net.UnixListener
 	if in != nil {
@@ -830,6 +900,9 @@ func Run(ctx context.Context, cfg Config) error {
 	d.stopTailscale()
 	d.closeAll()
 	d.closeHistory()
+	if cfg.ShutdownHook != nil {
+		cfg.ShutdownHook()
+	}
 	return err
 }
 
@@ -890,16 +963,19 @@ func (d *Daemon) closeAll() {
 	d.media.close()
 	d.closeModels()
 	// Serve 出错返回时 ctx 还没取消，这里也要置上，关掉的终端留着恢复
-	d.exiting.Store(true)
-	// 等已经进入启动段的恢复登记完；后来到达的启动会看到 exiting 并退出。
+	d.markExiting()
+	// 等已经进入启动段的恢复登记完即放锁；后来到达的启动会看到 exiting 并退出，
+	// 避免持 startMu 调用 closeSessions → lockTerminal 与 restore/restart 的 lockTerminal → startMu 反转死锁。
 	d.handoff.startMu.Lock()
-	defer d.handoff.startMu.Unlock()
-	// 交接出去的终端由新进程接着跑
-	if d.handoff.handedOff() {
+	handedOff := d.handoff.handedOff()
+	if !handedOff {
+		// 常驻进程退出时关掉的 worker 不算意外退出，也不再提醒任何人
+		d.stopping.Store(true)
+	}
+	d.handoff.startMu.Unlock()
+	if handedOff {
 		return
 	}
-	// 常驻进程退出时关掉的 worker 不算意外退出，也不再提醒任何人
-	d.stopping.Store(true)
 	d.closeSessions(d.sessionsIn(""), 2*time.Second)
 }
 
@@ -1184,7 +1260,7 @@ func (d *Daemon) status(ctx context.Context, raw json.RawMessage) (any, error) {
 	r.DeskViewer, r.DeskMissing = d.deskStatus()
 	r.Agents = d.installedAgents()
 	var err error
-	r.Chat, err = d.chatLocation()
+	r.Chat, err = d.chatLocationContext(ctx)
 	return r, err
 }
 
@@ -1255,7 +1331,11 @@ type workspaceIndex struct {
 }
 
 func (d *Daemon) loadWorkspaceIndex(withWorkspaces bool) (*workspaceIndex, error) {
-	ps, err := d.store.Projects()
+	return d.loadWorkspaceIndexContext(context.Background(), withWorkspaces)
+}
+
+func (d *Daemon) loadWorkspaceIndexContext(ctx context.Context, withWorkspaces bool) (*workspaceIndex, error) {
+	ps, err := d.store.ProjectsContext(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1264,7 +1344,7 @@ func (d *Daemon) loadWorkspaceIndex(withWorkspaces bool) (*workspaceIndex, error
 		x.projects[p.ID] = p.Name
 	}
 	if withWorkspaces {
-		ws, err := d.store.Workspaces("")
+		ws, err := d.store.WorkspacesContext(ctx, "")
 		if err != nil {
 			return nil, err
 		}

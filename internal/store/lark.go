@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"time"
@@ -84,14 +85,14 @@ type LarkCard struct {
 const larkBindingCols = `id, bot_id, chat_id, chat_type, discussion_key, member_id, workspace_id, agent, permission_mode, active, created_at, updated_at`
 
 func (s *Store) ActiveLarkBinding(botID, chatID string) (LarkBinding, error) {
-	return scanLarkBinding(s.db.QueryRow(`
+	return scanLarkBinding(s.reader().QueryRow(`
 		SELECT `+larkBindingCols+`
 		FROM lark_bindings WHERE bot_id=? AND chat_id=? AND thread_key='' AND active=1`,
 		botID, chatID))
 }
 
 func (s *Store) LarkBindingByDiscussion(discKey string) (LarkBinding, error) {
-	return scanLarkBinding(s.db.QueryRow(`
+	return scanLarkBinding(s.reader().QueryRow(`
 		SELECT `+larkBindingCols+`
 		FROM lark_bindings WHERE discussion_key=? ORDER BY active DESC, updated_at DESC LIMIT 1`,
 		discKey))
@@ -110,7 +111,7 @@ func (s *Store) LarkBindingsByDiscussion(discKey string) ([]LarkBinding, error) 
 }
 
 func (s *Store) queryLarkBindings(where string, args ...any) ([]LarkBinding, error) {
-	rows, err := s.db.Query(`
+	rows, err := s.reader().Query(`
 		SELECT `+larkBindingCols+`
 		FROM lark_bindings `+where+` ORDER BY updated_at DESC`, args...)
 	if err != nil {
@@ -195,7 +196,7 @@ func (s *Store) SaveLarkCard(c LarkCard) error {
 func (s *Store) LarkCard(kind, refID string) (LarkCard, error) {
 	var c LarkCard
 	var updated int64
-	err := s.db.QueryRow(`SELECT kind, ref_id, bot_id, chat_id, reply_to, thread_id, card_msg_id, discussion_key, status, updated_at FROM lark_cards WHERE kind=? AND ref_id=?`,
+	err := s.reader().QueryRow(`SELECT kind, ref_id, bot_id, chat_id, reply_to, thread_id, card_msg_id, discussion_key, status, updated_at FROM lark_cards WHERE kind=? AND ref_id=?`,
 		kind, refID).Scan(&c.Kind, &c.RefID, &c.BotID, &c.ChatID, &c.ReplyTo, &c.ThreadID, &c.CardMsgID, &c.DiscussionKey, &c.Status, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return c, ErrNotFound
@@ -207,7 +208,7 @@ func (s *Store) LarkCard(kind, refID string) (LarkCard, error) {
 func (s *Store) LarkCardByMessageID(cardMsgID string) (LarkCard, error) {
 	var c LarkCard
 	var updated int64
-	err := s.db.QueryRow(`SELECT kind, ref_id, bot_id, chat_id, reply_to, thread_id, card_msg_id, discussion_key, status, updated_at FROM lark_cards WHERE card_msg_id=? ORDER BY updated_at DESC LIMIT 1`,
+	err := s.reader().QueryRow(`SELECT kind, ref_id, bot_id, chat_id, reply_to, thread_id, card_msg_id, discussion_key, status, updated_at FROM lark_cards WHERE card_msg_id=? ORDER BY updated_at DESC LIMIT 1`,
 		cardMsgID).Scan(&c.Kind, &c.RefID, &c.BotID, &c.ChatID, &c.ReplyTo, &c.ThreadID, &c.CardMsgID, &c.DiscussionKey, &c.Status, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return c, ErrNotFound
@@ -247,7 +248,11 @@ type DiscussionTerminalMeta struct {
 // DiscussionTerminals 返回所有由群聊（讨论）托管的 worker 终端元信息；
 // 活跃飞书绑定（active = 1）同时标记 LarkActive=true，已退役绑定自动清除活跃飞书标记。
 func (s *Store) DiscussionTerminals() (map[string]DiscussionTerminalMeta, error) {
-	rows, err := s.db.Query(`
+	return s.DiscussionTerminalsContext(context.Background())
+}
+
+func (s *Store) DiscussionTerminalsContext(ctx context.Context) (map[string]DiscussionTerminalMeta, error) {
+	rows, err := s.reader().QueryContext(ctx, `
 		SELECT m.worker, m.discussion, COALESCE(d.title, ''), COALESCE(m.name, ''),
 			EXISTS(SELECT 1 FROM lark_bindings b WHERE b.discussion_key = m.discussion AND b.active = 1)
 		FROM disc_members m
@@ -303,7 +308,7 @@ func (s *Store) DiscussionTerminal(termID string) (DiscussionTerminalMeta, bool)
 	}
 	var meta DiscussionTerminalMeta
 	var larkAct int
-	err := s.db.QueryRow(`
+	err := s.reader().QueryRow(`
 		SELECT m.discussion, COALESCE(d.title, ''), COALESCE(m.name, ''),
 			EXISTS(SELECT 1 FROM lark_bindings b WHERE b.discussion_key = m.discussion AND b.active = 1)
 		FROM disc_members m
@@ -326,7 +331,7 @@ func (s *Store) DiscussionTerminal(termID string) (DiscussionTerminalMeta, bool)
 
 // LarkTerminalIDs 返回所有当前活跃（active = 1）飞书绑定讨论拉起的终端 ID。
 func (s *Store) LarkTerminalIDs() (map[string]bool, error) {
-	rows, err := s.db.Query(`
+	rows, err := s.reader().Query(`
 		SELECT m.worker FROM disc_members m
 		JOIN lark_bindings b ON b.discussion_key = m.discussion AND b.active = 1
 		WHERE m.worker != ''
@@ -358,7 +363,7 @@ func (s *Store) IsLarkTerminal(termID string) bool {
 		return false
 	}
 	var one int
-	err := s.db.QueryRow(`
+	err := s.reader().QueryRow(`
 		SELECT 1 FROM disc_members m
 		JOIN lark_bindings b ON b.discussion_key = m.discussion AND b.active = 1
 		WHERE m.worker = ?

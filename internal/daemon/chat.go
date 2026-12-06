@@ -18,8 +18,12 @@ import (
 
 // chatLocation 只发现目标配置和已有登记，不因查看聊天而创建目录或项目。
 func (d *Daemon) chatLocation() (rpc.ChatLocation, error) {
+	return d.chatLocationContext(context.Background())
+}
+
+func (d *Daemon) chatLocationContext(ctx context.Context) (rpc.ChatLocation, error) {
 	location := rpc.ChatLocation{Path: agent.ChatDir(d.cfg.Home)}
-	ws, err := d.store.Workspaces("")
+	ws, err := d.store.WorkspacesContext(ctx, "")
 	if err != nil {
 		return location, err
 	}

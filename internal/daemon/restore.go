@@ -259,33 +259,49 @@ func lostFallback(t store.Terminal) string {
 // lostOnlyIn 只返回重启待恢复的终端（不含用户主动关闭的固定休眠项）。
 // lost 仅在常驻进程启动时生成、运行中只减不增，查到一次空之后用 noLost 缓存避免重复查库。
 func (d *Daemon) lostOnlyIn(workspaceID string) []store.Terminal {
+	ts, _ := d.lostOnlyInContext(context.Background(), workspaceID)
+	return ts
+}
+
+func (d *Daemon) lostOnlyInContext(ctx context.Context, workspaceID string) ([]store.Terminal, error) {
 	if d.noLost.Load() {
-		return nil
+		return nil, nil
 	}
-	ts, err := d.store.LostTerminals(workspaceID)
+	ts, err := d.store.LostTerminalsContext(ctx, workspaceID)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		log.Printf("lost terminals: %v", err)
-		return nil
+		return nil, nil
 	}
 	if len(ts) == 0 && workspaceID == "" {
 		d.noLost.Store(true)
 	}
-	return ts
+	return ts, nil
 }
 
 // parkedIn 返回已固定休眠的终端，用 parkedGen 防止空查询覆盖并发新写入的休眠记录。
 func (d *Daemon) parkedIn(workspaceID string) []store.Terminal {
+	ts, _ := d.parkedInContext(context.Background(), workspaceID)
+	return ts
+}
+
+func (d *Daemon) parkedInContext(ctx context.Context, workspaceID string) ([]store.Terminal, error) {
 	d.parkedMu.Lock()
 	if d.noParked {
 		d.parkedMu.Unlock()
-		return nil
+		return nil, nil
 	}
 	gen := d.parkedGen
 	d.parkedMu.Unlock()
-	ts, err := d.store.ParkedTerminals(workspaceID)
+	ts, err := d.store.ParkedTerminalsContext(ctx, workspaceID)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		log.Printf("parked terminals: %v", err)
-		return nil
+		return nil, nil
 	}
 	if len(ts) == 0 && workspaceID == "" {
 		d.parkedMu.Lock()
@@ -294,37 +310,53 @@ func (d *Daemon) parkedIn(workspaceID string) []store.Terminal {
 		}
 		d.parkedMu.Unlock()
 	}
-	return ts
+	return ts, nil
 }
 
 // lostIn 是工作区里还没恢复（lost）和已固定休眠（parked）的终端，workspaceID 为空时是全部。
 func (d *Daemon) lostIn(workspaceID string) []store.Terminal {
-	lost := d.lostOnlyIn(workspaceID)
-	parked := d.parkedIn(workspaceID)
+	ts, _ := d.lostInContext(context.Background(), workspaceID)
+	return ts
+}
+
+func (d *Daemon) lostInContext(ctx context.Context, workspaceID string) ([]store.Terminal, error) {
+	lost, err := d.lostOnlyInContext(ctx, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	parked, err := d.parkedInContext(ctx, workspaceID)
+	if err != nil {
+		return nil, err
+	}
 	if len(parked) == 0 {
-		return lost
+		return lost, nil
 	}
 	if len(lost) == 0 {
-		return parked
+		return parked, nil
 	}
 	out := make([]store.Terminal, 0, len(lost)+len(parked))
 	out = append(out, lost...)
 	out = append(out, parked...)
 	slices.SortStableFunc(out, func(a, b store.Terminal) int { return a.CreatedAt.Compare(b.CreatedAt) })
-	return out
+	return out, nil
 }
 
 // lostByWorkspace 按工作区分组还没恢复或已固定休眠的终端。
 func (d *Daemon) lostByWorkspace() map[string][]store.Terminal {
-	ts := d.lostIn("")
-	if len(ts) == 0 {
-		return nil
+	m, _ := d.lostByWorkspaceContext(context.Background())
+	return m
+}
+
+func (d *Daemon) lostByWorkspaceContext(ctx context.Context) (map[string][]store.Terminal, error) {
+	ts, err := d.lostInContext(ctx, "")
+	if err != nil || len(ts) == 0 {
+		return nil, err
 	}
 	out := map[string][]store.Terminal{}
 	for _, t := range ts {
 		out[t.WorkspaceID] = append(out[t.WorkspaceID], t)
 	}
-	return out
+	return out, nil
 }
 
 // terminalInfos 把托管着的和还没恢复/休眠的终端合成一个列表，按 ID 去重并按创建时间排序。
@@ -744,7 +776,7 @@ func readResumeReceipt(path string) (string, bool) {
 	return strings.TrimSpace(string(b)), true
 }
 
-func waitResumeReceipt(ctx context.Context, pending *pendingResume, exitPath string, exited <-chan struct{}, agentName string) error {
+func waitResumeReceipt(ctx context.Context, daemonExiting <-chan struct{}, pending *pendingResume, exitPath string, exited <-chan struct{}, agentName string) error {
 	waitCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	tick := time.NewTicker(10 * time.Millisecond)
@@ -754,6 +786,9 @@ func waitResumeReceipt(ctx context.Context, pending *pendingResume, exitPath str
 	}
 	execErr := func() error {
 		return rpc.Errorf(rpc.CodeBadRequest, "cannot resume pinned session")
+	}
+	shuttingDownErr := func() error {
+		return rpc.Errorf(rpc.CodeRestarting, "daemon is shutting down; retry")
 	}
 	var confirmedAt time.Time
 	var everConfirmed bool
@@ -777,6 +812,11 @@ func waitResumeReceipt(ctx context.Context, pending *pendingResume, exitPath str
 		return true, execErr()
 	}
 	for {
+		select {
+		case <-daemonExiting:
+			return shuttingDownErr()
+		default:
+		}
 		if done, err := checkExit(); done {
 			return err
 		}
@@ -799,6 +839,8 @@ func waitResumeReceipt(ctx context.Context, pending *pendingResume, exitPath str
 			}
 		}
 		select {
+		case <-daemonExiting:
+			return shuttingDownErr()
 		case <-pending.hookArrived:
 			return nil
 		case <-exited:

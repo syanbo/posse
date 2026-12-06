@@ -184,7 +184,6 @@ func (d *Daemon) taskStart(ctx context.Context, raw json.RawMessage) (any, error
 	}
 	// 首条提示发出前任务必须已登记。交接也要看见完整的 worker 和 pending 状态。
 	d.handoff.startMu.RLock()
-	defer d.handoff.startMu.RUnlock()
 	var s *session
 	switch p.Agent {
 	case "":
@@ -195,12 +194,16 @@ func (d *Daemon) taskStart(ctx context.Context, raw json.RawMessage) (any, error
 		s, err = d.startAgentLockedValidated(w, dir, p.Agent, m, workerPrompt(t, w), p.Cols, p.Rows, env...)
 	}
 	if err != nil {
+		d.handoff.startMu.RUnlock()
 		return nil, err
 	}
 	t.Worker = s.ID
-	if err := d.store.AddTask(t); err != nil {
+	addErr := d.store.AddTask(t)
+	d.handoff.startMu.RUnlock()
+	if addErr != nil {
+		// 先释放 startMu 读锁再关会话，保持 lockTerminal 始终在 startMu 外层。
 		d.closeSession(s, 2*time.Second)
-		return nil, err
+		return nil, addErr
 	}
 	d.taskNotify()
 	return d.taskInfo(t, nil, nil), nil
@@ -309,15 +312,15 @@ func (d *Daemon) taskList(ctx context.Context, raw json.RawMessage) (any, error)
 	if p.Caller != "" && !p.All {
 		f.Coordinator = &p.Caller
 	}
-	ts, err := d.store.Tasks(f)
+	ts, err := d.store.TasksContext(ctx, f)
 	if err != nil {
 		return nil, err
 	}
-	questions, err := d.store.OpenQuestions()
+	questions, err := d.store.OpenQuestionsContext(ctx)
 	if err != nil {
 		return nil, err
 	}
-	idx, err := d.loadWorkspaceIndex(true)
+	idx, err := d.loadWorkspaceIndexContext(ctx, true)
 	if err != nil {
 		return nil, err
 	}
@@ -325,7 +328,7 @@ func (d *Daemon) taskList(ctx context.Context, raw json.RawMessage) (any, error)
 	for i, t := range ts {
 		taskIDs[i] = t.ID
 	}
-	schedByTask, _ := d.store.ScheduleIDsByTasks(taskIDs)
+	schedByTask, _ := d.store.ScheduleIDsByTasksContext(ctx, taskIDs)
 	out := []taskInfo{}
 	for _, t := range ts {
 		ti := d.taskInfo(t, questions, idx)

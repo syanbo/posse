@@ -47,6 +47,7 @@ func TestRemoteInfo(t *testing.T) {
 	userHome, _ := os.UserHomeDir()
 	want := rpc.RemoteInfo{
 		Protocol: rpc.RemoteProtocol, InstanceID: d.instanceID,
+		Pid:      os.Getpid(),
 		Platform: runtime.GOOS, Arch: runtime.GOARCH, Home: home,
 		Version: Version, Build: Build, Edition: Edition,
 		UserHome:     userHome,
@@ -70,7 +71,7 @@ func TestRemoteInfo(t *testing.T) {
 	if err := rpc.Call(callCtx, ln.Addr().String(), "daemon.info", nil, &raw); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"protocol", "instanceId", "platform", "arch", "home", "version", "build", "capabilities"} {
+	for _, key := range []string{"protocol", "instanceId", "pid", "platform", "arch", "home", "version", "build", "capabilities"} {
 		if _, ok := raw[key]; !ok {
 			t.Errorf("missing JSON key %q", key)
 		}

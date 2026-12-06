@@ -207,7 +207,7 @@ func (d *Daemon) continueRound(m store.Member, x store.Execution) {
 		}
 	}()
 	note := store.Message{ID: store.NewID("m_"), TaskID: t.ID, Kind: "note", Body: roundNote(t.ID, x.ID), CreatedAt: time.Now()}
-	_, ok, err := d.store.ClaimExecution(store.ClaimInput{Exec: x.ID, TaskID: t.ID, Reuse: true, Note: note, Render: d.renderContext, At: time.Now()})
+	_, ok, err := d.claimExecution(store.ClaimInput{Exec: x.ID, TaskID: t.ID, Reuse: true, Note: note, At: time.Now()})
 	if err != nil {
 		log.Printf("discussion %s: claim %s: %v", x.Discussion, x.ID, err)
 		return
@@ -244,7 +244,7 @@ func (d *Daemon) startRound(m store.Member, x store.Execution) {
 		return
 	}
 	taskID := store.NewID("k_")
-	cx, ok, err := d.store.ClaimExecution(store.ClaimInput{Exec: x.ID, TaskID: taskID, Render: d.renderContext, At: time.Now()})
+	cx, ok, err := d.claimExecution(store.ClaimInput{Exec: x.ID, TaskID: taskID, At: time.Now()})
 	if err != nil {
 		log.Printf("discussion %s: claim %s: %v", x.Discussion, x.ID, err)
 		return
@@ -283,9 +283,9 @@ func (d *Daemon) startRound(m store.Member, x store.Execution) {
 	// 拉起终端和登记任务在同一段交接读锁里：交接取终端快照时，要么还没拉起，要么任务已经登记好，
 	// 不会把一个没登记的终端交出去。读锁不可重入，里面用不加锁的拉起
 	d.handoff.startMu.RLock()
-	if d.handoff.active() {
+	if d.handoff.active() || d.exiting.Load() || d.stopping.Load() {
 		d.handoff.startMu.RUnlock()
-		// 交接开始了：终端没拉起来，回到队列由接手的进程派发
+		// 交接或退出开始了：终端没拉起来，回到队列由下次派发处理
 		d.store.StartFailed(x.ID, "", true)
 		return
 	}
@@ -293,15 +293,19 @@ func (d *Daemon) startRound(m store.Member, x store.Execution) {
 	envVars := append([]string{"POSSE_TASK_ID=" + t.ID, "POSSE_DISCUSSION=" + disc.Key}, roleEnv...)
 	s, err := d.discLaunch(w, m.Agent, agent.Model{Name: m.Model, Effort: m.Effort, Permission: permOverride, ExternalApproval: externalApproval, NotesDir: notesDir}, t.Spec, envVars...)
 	var bindErr error
+	var orphan *session
 	if err == nil {
 		t.Worker = s.ID
 		if bindErr = d.store.BindWorker(x.ID, t); bindErr != nil {
-			// 读锁还拿着，交接没开始：刚拉起的终端还在这个进程里，关掉它，不留孤立的 worker
 			log.Printf("discussion %s: bind %s: %v", x.Discussion, x.ID, bindErr)
-			d.closeSession(s, 2*time.Second)
+			orphan = s
 		}
 	}
 	d.handoff.startMu.RUnlock()
+	if orphan != nil {
+		// 先释放 startMu 读锁再关会话，保持 lockTerminal 始终在 startMu 外层，不留孤立 worker。
+		d.closeSession(orphan, 2*time.Second)
+	}
 	switch {
 	case err != nil:
 		fail(errMessage(err))
@@ -422,9 +426,34 @@ func discWorkerPrompt(disc store.Discussion, m store.Member, t store.Task, x sto
 	return b.String()
 }
 
+// claimExecution 在进入数据库写事务前预读角色长期记忆并预检附件存在性，使事务内渲染保持纯内存计算。
+func (d *Daemon) claimExecution(in store.ClaimInput) (store.Execution, bool, error) {
+	if pre, err := d.store.ClaimPrefetch(in.Exec); err == nil {
+		if pre.RoleID != "" && in.RoleMemory == "" {
+			in.RoleMemory = d.roleMemorySection(pre.RoleID)
+		}
+		if len(pre.AttachmentPaths) > 0 && in.MissingAttachments == nil {
+			missing := make(map[string]bool)
+			for _, rel := range pre.AttachmentPaths {
+				full := filepath.Join(pre.ProjectPath, rel)
+				if _, serr := os.Stat(full); serr != nil {
+					missing[full] = true
+				}
+			}
+			if len(missing) > 0 {
+				in.MissingAttachments = missing
+			}
+		}
+	}
+	if in.Render == nil {
+		in.Render = renderContext
+	}
+	return d.store.ClaimExecution(in)
+}
+
 // renderContext 把快照写成给 agent 读的正文：先是当前请求和引用，再是关键消息，最后是还没接收过的讨论消息。
-// 每条带作者、序号和来源；附件按项目现在的目录给出绝对路径。
-func (d *Daemon) renderContext(src store.ContextSource) (string, []store.ContextEnd) {
+// 每条带作者、序号和来源；附件按项目现在的目录给出绝对路径。纯函数，不访问 Daemon、锁或磁盘。
+func renderContext(src store.ContextSource) (string, []store.ContextEnd) {
 	var b strings.Builder
 	var ends []store.ContextEnd
 	names := map[string]store.Member{}
@@ -440,7 +469,7 @@ func (d *Daemon) renderContext(src store.ContextSource) (string, []store.Context
 		fmt.Fprintf(&b, "Your role: %s\n", src.Member.Role)
 	}
 	if src.Member.RoleID != "" {
-		// renderContext 在 ClaimExecution 的单连接事务内回调，必须从 src.Roles 读取角色，禁止再查 d.store。
+		// renderContext 在 ClaimExecution 的单连接事务内回调，只消费纯内存快照，禁止访问 d.store 或磁盘。
 		for _, r := range src.Roles {
 			if r.ID != src.Member.RoleID {
 				continue
@@ -449,8 +478,8 @@ func (d *Daemon) renderContext(src store.ContextSource) (string, []store.Context
 				b.WriteString(capNote)
 				b.WriteByte('\n')
 			}
-			if mem := d.roleMemorySection(r.ID); mem != "" {
-				b.WriteString(mem)
+			if src.RoleMemory != "" {
+				b.WriteString(src.RoleMemory)
 				b.WriteByte('\n')
 			}
 			break
@@ -511,7 +540,7 @@ func (d *Daemon) renderContext(src store.ContextSource) (string, []store.Context
 		for _, a := range m.Attachments {
 			path := filepath.Join(src.ProjectPath, a.Path)
 			note := ""
-			if _, err := os.Stat(path); err != nil {
+			if src.MissingAttachments[path] {
 				note = " (missing)"
 			}
 			fmt.Fprintf(&b, "attachment: %s (%s, %d bytes)%s\n", path, a.Name, a.Size, note)
@@ -579,7 +608,7 @@ func (d *Daemon) renderContext(src store.ContextSource) (string, []store.Context
 			write(m)
 		}
 	}
-	d.appendMentionedCollaborators(&b, src)
+	appendMentionedCollaborators(&b, src)
 	b.WriteString("\n## End of context\n")
 	fmt.Fprintf(&b, "Report this request with: posse task done <task> --execution %s --body-file <file>\n", src.Exec.ID)
 	return b.String(), ends
@@ -589,10 +618,15 @@ func (d *Daemon) renderContext(src store.ContextSource) (string, []store.Context
 
 // reconcileDiscussions 在拿到锁之后对账（普通启动在 Run 里马上，交接过来的在拿到锁之后）。
 func (d *Daemon) reconcileDiscussions(restarted bool) {
-	r, err := d.store.ReconcileExecutions(func(worker string) bool {
-		s := d.liveSession(worker)
-		return s != nil && s.Running()
-	}, restarted, time.Now())
+	d.mu.Lock()
+	live := make(map[string]bool, len(d.terms))
+	for id, s := range d.terms {
+		if s != nil && s.Running() {
+			live[id] = true
+		}
+	}
+	d.mu.Unlock()
+	r, err := d.store.ReconcileExecutions(live, restarted, time.Now())
 	if err != nil {
 		log.Printf("discussion reconcile: %v", err)
 		return
@@ -758,7 +792,7 @@ func (d *Daemon) discList(ctx context.Context, raw json.RawMessage) (any, error)
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
-	seq, err := d.store.DiscussionSeq()
+	seq, err := d.store.DiscussionSeqContext(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -766,7 +800,7 @@ func (d *Daemon) discList(ctx context.Context, raw json.RawMessage) (any, error)
 	if p.Since > 0 && p.Since == seq {
 		return res, nil
 	}
-	items, err := d.store.DiscussionSummaries()
+	items, err := d.store.DiscussionSummariesContext(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1818,6 +1852,9 @@ func (d *Daemon) discCancel(ctx context.Context, raw json.RawMessage) (any, erro
 		return nil, discError(err)
 	}
 	if !ok {
+		if cur, cerr := d.store.Execution(x.ID); cerr == nil {
+			x = cur
+		}
 		return nil, rpc.Errorf(rpc.CodeConflict, "execution %s already started (%s); stop it instead", x.ID, x.State)
 	}
 	d.taskNotify()

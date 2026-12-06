@@ -47,8 +47,8 @@ type roleSaveParams struct {
 	Memory             *string  `json:"memory,omitempty"`
 }
 
-func (d *Daemon) roleList(_ context.Context, _ json.RawMessage) (any, error) {
-	roles, err := d.store.Roles()
+func (d *Daemon) roleList(ctx context.Context, _ json.RawMessage) (any, error) {
+	roles, err := d.store.RolesContext(ctx)
 	if err != nil {
 		return nil, rpc.Errorf(rpc.CodeInternal, "list roles: %v", err)
 	}

@@ -102,7 +102,7 @@ func (s *Store) ExecTrace(execID string) (ExecTrace, error) {
 	var raw string
 	var fin int
 	var updated int64
-	err := s.db.QueryRow(`SELECT exec_id,agent,session_id,transcript_path,start_offset,end_offset,summary_json,event_count,finalized,updated_at FROM disc_exec_trace WHERE exec_id=?`, execID).
+	err := s.reader().QueryRow(`SELECT exec_id,agent,session_id,transcript_path,start_offset,end_offset,summary_json,event_count,finalized,updated_at FROM disc_exec_trace WHERE exec_id=?`, execID).
 		Scan(&t.ExecID, &t.Agent, &t.SessionID, &t.TranscriptPath, &t.StartOffset, &t.EndOffset, &raw, &t.EventCount, &fin, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, ErrNotFound
@@ -133,7 +133,7 @@ func (s *Store) ExecTraceCounts(execIDs []string) map[string]int {
 		q += `,?`
 		args[i] = execIDs[i]
 	}
-	rows, err := s.db.Query(q+`)`, args...)
+	rows, err := s.reader().Query(q+`)`, args...)
 	if err != nil {
 		return out
 	}

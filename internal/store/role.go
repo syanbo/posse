@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -112,7 +113,11 @@ func scanRole(row interface{ Scan(...any) error }) (Role, error) {
 
 // Roles 按排序序号与创建时间列出全部全局角色。
 func (s *Store) Roles() ([]Role, error) {
-	rows, err := s.db.Query(`SELECT ` + roleCols + ` FROM roles ORDER BY CASE WHEN sort_order > 0 THEN 0 ELSE 1 END, sort_order, created_at, LOWER(name)`)
+	return s.RolesContext(context.Background())
+}
+
+func (s *Store) RolesContext(ctx context.Context) ([]Role, error) {
+	rows, err := s.reader().QueryContext(ctx, `SELECT `+roleCols+` FROM roles ORDER BY CASE WHEN sort_order > 0 THEN 0 ELSE 1 END, sort_order, created_at, LOWER(name)`)
 	if err != nil {
 		return nil, err
 	}
@@ -130,16 +135,24 @@ func (s *Store) Roles() ([]Role, error) {
 
 // Role 按 ID 查询单个角色。
 func (s *Store) Role(id string) (Role, error) {
-	return scanRole(s.db.QueryRow(`SELECT `+roleCols+` FROM roles WHERE id=?`, id))
+	return s.RoleContext(context.Background(), id)
+}
+
+func (s *Store) RoleContext(ctx context.Context, id string) (Role, error) {
+	return scanRole(s.reader().QueryRowContext(ctx, `SELECT `+roleCols+` FROM roles WHERE id=?`, id))
 }
 
 // FindRole 按 ID 优先、其次大小写不敏感的名称查找角色。
 func (s *Store) FindRole(sel string) (Role, error) {
+	return s.FindRoleContext(context.Background(), sel)
+}
+
+func (s *Store) FindRoleContext(ctx context.Context, sel string) (Role, error) {
 	sel = strings.TrimSpace(sel)
 	if sel == "" {
 		return Role{}, ErrNotFound
 	}
-	return scanRole(s.db.QueryRow(`SELECT `+roleCols+` FROM roles WHERE id=? OR LOWER(name)=LOWER(?) ORDER BY CASE WHEN id=? THEN 0 ELSE 1 END LIMIT 1`, sel, sel, sel))
+	return scanRole(s.reader().QueryRowContext(ctx, `SELECT `+roleCols+` FROM roles WHERE id=? OR LOWER(name)=LOWER(?) ORDER BY CASE WHEN id=? THEN 0 ELSE 1 END LIMIT 1`, sel, sel, sel))
 }
 
 // SaveRole 新建（ID 为空）或更新（ID 非空且须已存在）全局角色；同名冲突返回 ErrRoleNameTaken。
@@ -333,7 +346,7 @@ func (s *Store) ReorderRoles(ids []string) error {
 
 // RoleAvatarsInUse 返回所有全局角色正在引用的自定义头像摘要集合，供常驻进程清理孤儿头像文件。
 func (s *Store) RoleAvatarsInUse() (map[string]bool, error) {
-	rows, err := s.db.Query(`SELECT DISTINCT avatar FROM roles WHERE avatar!=''`)
+	rows, err := s.reader().Query(`SELECT DISTINCT avatar FROM roles WHERE avatar!=''`)
 	if err != nil {
 		return nil, err
 	}

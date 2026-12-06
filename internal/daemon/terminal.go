@@ -83,10 +83,14 @@ func (d *Daemon) larkTerminalIDs() map[string]bool {
 }
 
 func (d *Daemon) discussionTerminals() map[string]store.DiscussionTerminalMeta {
+	return d.discussionTerminalsContext(context.Background())
+}
+
+func (d *Daemon) discussionTerminalsContext(ctx context.Context) map[string]store.DiscussionTerminalMeta {
 	if d.store == nil {
 		return nil
 	}
-	m, err := d.store.DiscussionTerminals()
+	m, err := d.store.DiscussionTerminalsContext(ctx)
 	if err != nil {
 		return nil
 	}
@@ -491,7 +495,7 @@ func (d *Daemon) launchTerminalWithReceiptLocked(ctx context.Context, w store.Wo
 			t.Close(time.Second)
 			return nil, rpc.Errorf(rpc.CodeInternal, "cannot resume pinned session: %v", err)
 		}
-		if err := waitResumeReceipt(ctx, pending, receipt.exitPath, ptyExited, agentName); err != nil {
+		if err := waitResumeReceipt(ctx, d.exitDone(), pending, receipt.exitPath, ptyExited, agentName); err != nil {
 			t.Close(time.Second)
 			return nil, err
 		}
@@ -831,7 +835,11 @@ func (d *Daemon) terminalList(ctx context.Context, raw json.RawMessage) (any, er
 		}
 		wid = w.ID
 	}
-	return d.terminalInfos(d.sessionsIn(wid), d.lostOnlyIn(wid)), nil
+	lost, err := d.lostOnlyInContext(ctx, wid)
+	if err != nil {
+		return nil, err
+	}
+	return d.terminalInfosWithMeta(d.sessionsIn(wid), lost, d.discussionTerminalsContext(ctx)), nil
 }
 
 type terminalSel struct {

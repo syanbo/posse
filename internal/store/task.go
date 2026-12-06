@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"strings"
@@ -135,7 +136,11 @@ func addTask(db execer, t Task) error {
 }
 
 func (s *Store) Task(id string) (Task, error) {
-	return scanTask(s.db.QueryRow(`SELECT `+taskCols+` FROM tasks WHERE id=?`, id))
+	return s.TaskContext(context.Background(), id)
+}
+
+func (s *Store) TaskContext(ctx context.Context, id string) (Task, error) {
+	return scanTask(s.reader().QueryRowContext(ctx, `SELECT `+taskCols+` FROM tasks WHERE id=?`, id))
 }
 
 // TaskFilter 为空的字段不参与过滤。
@@ -146,6 +151,10 @@ type TaskFilter struct {
 }
 
 func (s *Store) Tasks(f TaskFilter) ([]Task, error) {
+	return s.TasksContext(context.Background(), f)
+}
+
+func (s *Store) TasksContext(ctx context.Context, f TaskFilter) ([]Task, error) {
 	var where []string
 	var args []any
 	if f.Coordinator != nil {
@@ -163,7 +172,7 @@ func (s *Store) Tasks(f TaskFilter) ([]Task, error) {
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
 	}
-	rows, err := s.db.Query(q+" ORDER BY created_at, rowid", args...)
+	rows, err := s.reader().QueryContext(ctx, q+" ORDER BY created_at, rowid", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -191,7 +200,7 @@ func (s *Store) WorkerTitles(workers []string) (map[string]string, error) {
 		for i, id := range batch {
 			args[i] = id
 		}
-		rows, err := s.db.Query(
+		rows, err := s.reader().Query(
 			`SELECT worker, title FROM tasks WHERE worker IN (?`+strings.Repeat(",?", len(batch)-1)+`) ORDER BY created_at, rowid`,
 			args...,
 		)
@@ -276,7 +285,7 @@ func scanMessage(row interface{ Scan(...any) error }) (Message, error) {
 }
 
 func (s *Store) queryMessages(q string, args ...any) ([]Message, error) {
-	rows, err := s.db.Query(q, args...)
+	rows, err := s.reader().Query(q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -301,7 +310,7 @@ func addMessage(db execer, m Message) error {
 }
 
 func (s *Store) Message(id string) (Message, error) {
-	return scanMessage(s.db.QueryRow(`SELECT `+messageCols+` FROM messages WHERE id=?`, id))
+	return scanMessage(s.reader().QueryRow(`SELECT `+messageCols+` FROM messages WHERE id=?`, id))
 }
 
 func (s *Store) Messages(taskID string) ([]Message, error) {
@@ -310,7 +319,7 @@ func (s *Store) Messages(taskID string) ([]Message, error) {
 
 // Answer 返回对某个问题的回复。
 func (s *Store) Answer(questionID string) (Message, error) {
-	return scanMessage(s.db.QueryRow(`SELECT `+messageCols+` FROM messages WHERE reply_to=? AND kind='answer' ORDER BY created_at LIMIT 1`, questionID))
+	return scanMessage(s.reader().QueryRow(`SELECT `+messageCols+` FROM messages WHERE reply_to=? AND kind='answer' ORDER BY created_at LIMIT 1`, questionID))
 }
 
 // Inbox 选出一个收件方的消息：派发方按 coordinator 匹配，worker 按任务 ID 匹配。
@@ -372,7 +381,11 @@ func (s *Store) UnmarkNudged(ids []string) error {
 
 // OpenQuestions 统计每个任务里还没回复的问题数。
 func (s *Store) OpenQuestions() (map[string]int, error) {
-	rows, err := s.db.Query(`SELECT task_id, COUNT(*) FROM messages q WHERE kind='question'
+	return s.OpenQuestionsContext(context.Background())
+}
+
+func (s *Store) OpenQuestionsContext(ctx context.Context) (map[string]int, error) {
+	rows, err := s.reader().QueryContext(ctx, `SELECT task_id, COUNT(*) FROM messages q WHERE kind='question'
 		AND NOT EXISTS (SELECT 1 FROM messages a WHERE a.reply_to=q.id AND a.kind='answer') GROUP BY task_id`)
 	if err != nil {
 		return nil, err

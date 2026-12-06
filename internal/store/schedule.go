@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"strings"
@@ -327,11 +328,19 @@ func (s *Store) DeleteSchedule(id string) error {
 }
 
 func (s *Store) Schedule(id string) (Schedule, error) {
-	return scanSchedule(s.db.QueryRow(`SELECT `+scheduleCols+` FROM schedules WHERE id=?`, id))
+	return s.ScheduleContext(context.Background(), id)
+}
+
+func (s *Store) ScheduleContext(ctx context.Context, id string) (Schedule, error) {
+	return scanSchedule(s.reader().QueryRowContext(ctx, `SELECT `+scheduleCols+` FROM schedules WHERE id=?`, id))
 }
 
 func (s *Store) Schedules() ([]Schedule, error) {
-	rows, err := s.db.Query(`SELECT ` + scheduleCols + ` FROM schedules ORDER BY enabled DESC, created_at DESC`)
+	return s.SchedulesContext(context.Background())
+}
+
+func (s *Store) SchedulesContext(ctx context.Context) ([]Schedule, error) {
+	rows, err := s.reader().QueryContext(ctx, `SELECT `+scheduleCols+` FROM schedules ORDER BY enabled DESC, created_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -426,16 +435,16 @@ func (s *Store) FinishScheduleRunCAS(id string, allowedFrom []string, r Schedule
 }
 
 func (s *Store) ScheduleRun(id string) (ScheduleRun, error) {
-	return scanScheduleRun(s.db.QueryRow(`SELECT `+scheduleRunCols+` FROM schedule_runs WHERE id=?`, id))
+	return scanScheduleRun(s.reader().QueryRow(`SELECT `+scheduleRunCols+` FROM schedule_runs WHERE id=?`, id))
 }
 
 func (s *Store) ScheduleRunByTask(taskID string) (ScheduleRun, error) {
-	return scanScheduleRun(s.db.QueryRow(`SELECT `+scheduleRunCols+` FROM schedule_runs WHERE task_id=? ORDER BY created_at DESC LIMIT 1`, taskID))
+	return scanScheduleRun(s.reader().QueryRow(`SELECT `+scheduleRunCols+` FROM schedule_runs WHERE task_id=? ORDER BY created_at DESC LIMIT 1`, taskID))
 }
 
 // ScheduleByWorker 按 worker 终端 ID 反查关联的定时任务与最近一次运行记录（供恢复/重启继承只读权限）。
 func (s *Store) ScheduleByWorker(workerID string) (Schedule, ScheduleRun, error) {
-	run, err := scanScheduleRun(s.db.QueryRow(`SELECT `+scheduleRunCols+` FROM schedule_runs WHERE task_id IN (SELECT id FROM tasks WHERE worker=?) ORDER BY created_at DESC LIMIT 1`, workerID))
+	run, err := scanScheduleRun(s.reader().QueryRow(`SELECT `+scheduleRunCols+` FROM schedule_runs WHERE task_id IN (SELECT id FROM tasks WHERE worker=?) ORDER BY created_at DESC LIMIT 1`, workerID))
 	if err != nil {
 		return Schedule{}, ScheduleRun{}, err
 	}
@@ -448,6 +457,10 @@ func (s *Store) ScheduleByWorker(workerID string) (Schedule, ScheduleRun, error)
 
 // ScheduleIDsByTasks 批量查一组 taskID 对应的 schedule_id（供任务列表标明归属与通知去重）。
 func (s *Store) ScheduleIDsByTasks(taskIDs []string) (map[string]string, error) {
+	return s.ScheduleIDsByTasksContext(context.Background(), taskIDs)
+}
+
+func (s *Store) ScheduleIDsByTasksContext(ctx context.Context, taskIDs []string) (map[string]string, error) {
 	out := map[string]string{}
 	if len(taskIDs) == 0 {
 		return out, nil
@@ -458,7 +471,7 @@ func (s *Store) ScheduleIDsByTasks(taskIDs []string) (map[string]string, error) 
 	for i, id := range taskIDs {
 		args[i] = id
 	}
-	rows, err := s.db.Query(`SELECT task_id, schedule_id FROM schedule_runs WHERE task_id IN (`+ph+`)`, args...)
+	rows, err := s.reader().QueryContext(ctx, `SELECT task_id, schedule_id FROM schedule_runs WHERE task_id IN (`+ph+`)`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -474,15 +487,19 @@ func (s *Store) ScheduleIDsByTasks(taskIDs []string) (map[string]string, error) 
 }
 
 func (s *Store) ScheduleRuns(scheduleID string, limit int) ([]ScheduleRun, error) {
+	return s.ScheduleRunsContext(context.Background(), scheduleID, limit)
+}
+
+func (s *Store) ScheduleRunsContext(ctx context.Context, scheduleID string, limit int) ([]ScheduleRun, error) {
 	if limit <= 0 {
 		limit = 50
 	}
 	var rows *sql.Rows
 	var err error
 	if scheduleID != "" {
-		rows, err = s.db.Query(`SELECT `+scheduleRunCols+` FROM schedule_runs WHERE schedule_id=? ORDER BY scheduled_at DESC, created_at DESC LIMIT ?`, scheduleID, limit)
+		rows, err = s.reader().QueryContext(ctx, `SELECT `+scheduleRunCols+` FROM schedule_runs WHERE schedule_id=? ORDER BY scheduled_at DESC, created_at DESC LIMIT ?`, scheduleID, limit)
 	} else {
-		rows, err = s.db.Query(`SELECT `+scheduleRunCols+` FROM schedule_runs ORDER BY scheduled_at DESC, created_at DESC LIMIT ?`, limit)
+		rows, err = s.reader().QueryContext(ctx, `SELECT `+scheduleRunCols+` FROM schedule_runs ORDER BY scheduled_at DESC, created_at DESC LIMIT ?`, limit)
 	}
 	if err != nil {
 		return nil, err
@@ -501,7 +518,7 @@ func (s *Store) ScheduleRuns(scheduleID string, limit int) ([]ScheduleRun, error
 
 // OwnedScheduleWorkspaces 按时间倒序返回某定时任务所有 owned_workspace=1 的工作区 ID（去重、不截断）。
 func (s *Store) OwnedScheduleWorkspaces(scheduleID string) ([]string, error) {
-	rows, err := s.db.Query(`SELECT workspace_id FROM schedule_runs WHERE schedule_id=? AND owned_workspace=1 AND workspace_id<>'' GROUP BY workspace_id ORDER BY MAX(created_at) DESC`, scheduleID)
+	rows, err := s.reader().Query(`SELECT workspace_id FROM schedule_runs WHERE schedule_id=? AND owned_workspace=1 AND workspace_id<>'' GROUP BY workspace_id ORDER BY MAX(created_at) DESC`, scheduleID)
 	if err != nil {
 		return nil, err
 	}
@@ -520,7 +537,7 @@ func (s *Store) OwnedScheduleWorkspaces(scheduleID string) ([]string, error) {
 // ScheduleWorkspaceBlocked 检查指定工作区在全量运行历史中是否仍有未读或活跃记录，有则禁止自动清理。
 func (s *Store) ScheduleWorkspaceBlocked(workspaceID string) (bool, error) {
 	var n int
-	err := s.db.QueryRow(`SELECT count(*) FROM schedule_runs WHERE workspace_id=? AND (unread=1 OR status IN ('queued','prechecking','running'))`, workspaceID).Scan(&n)
+	err := s.reader().QueryRow(`SELECT count(*) FROM schedule_runs WHERE workspace_id=? AND (unread=1 OR status IN ('queued','prechecking','running'))`, workspaceID).Scan(&n)
 	return n > 0, err
 }
 
@@ -528,9 +545,9 @@ func (s *Store) ActiveScheduleRuns(scheduleID string) ([]ScheduleRun, error) {
 	var rows *sql.Rows
 	var err error
 	if scheduleID != "" {
-		rows, err = s.db.Query(`SELECT `+scheduleRunCols+` FROM schedule_runs WHERE schedule_id=? AND status IN ('queued','prechecking','running') ORDER BY created_at ASC`, scheduleID)
+		rows, err = s.reader().Query(`SELECT `+scheduleRunCols+` FROM schedule_runs WHERE schedule_id=? AND status IN ('queued','prechecking','running') ORDER BY created_at ASC`, scheduleID)
 	} else {
-		rows, err = s.db.Query(`SELECT ` + scheduleRunCols + ` FROM schedule_runs WHERE status IN ('queued','prechecking','running') ORDER BY created_at ASC`)
+		rows, err = s.reader().Query(`SELECT ` + scheduleRunCols + ` FROM schedule_runs WHERE status IN ('queued','prechecking','running') ORDER BY created_at ASC`)
 	}
 	if err != nil {
 		return nil, err
@@ -560,7 +577,11 @@ func (s *Store) MarkScheduleAllRead(scheduleID string) error {
 }
 
 func (s *Store) UnreadScheduleCounts() (map[string]int, error) {
-	rows, err := s.db.Query(`SELECT schedule_id, count(*) FROM schedule_runs WHERE unread=1 GROUP BY schedule_id`)
+	return s.UnreadScheduleCountsContext(context.Background())
+}
+
+func (s *Store) UnreadScheduleCountsContext(ctx context.Context) (map[string]int, error) {
+	rows, err := s.reader().QueryContext(ctx, `SELECT schedule_id, count(*) FROM schedule_runs WHERE unread=1 GROUP BY schedule_id`)
 	if err != nil {
 		return nil, err
 	}

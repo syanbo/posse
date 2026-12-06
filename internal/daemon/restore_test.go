@@ -849,7 +849,7 @@ func TestRestorePreservesModelForNormalDiscussionAndHistory(t *testing.T) {
 			t.Fatalf("post message for %s: %v", memberID, err)
 		}
 		taskID := "k_" + memberID
-		if _, ok, err := d.store.ClaimExecution(store.ClaimInput{Exec: rxs[0].ID, TaskID: taskID, Render: d.renderContext, At: now}); err != nil || !ok {
+		if _, ok, err := d.claimExecution(store.ClaimInput{Exec: rxs[0].ID, TaskID: taskID, At: now}); err != nil || !ok {
 			t.Fatalf("claim execution for %s: ok=%v err=%v", memberID, ok, err)
 		}
 		if err := d.store.BindWorker(rxs[0].ID, store.Task{

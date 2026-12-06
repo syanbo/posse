@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -154,7 +155,11 @@ func cmdDaemonRun(e *env, args []string) error {
 		log.Printf("received %v, shutting down", sig)
 		cancel()
 	}()
-	err := daemon.Run(ctx, daemon.Config{Home: e.home, Scrollback: *scrollback << 20})
+	err := daemon.Run(ctx, daemon.Config{
+		Home:            e.home,
+		Scrollback:      *scrollback << 20,
+		ShutdownTimeout: daemon.DefaultShutdownTimeout,
+	})
 	log.Printf("daemon exited: %v", err)
 	return err
 }
@@ -177,6 +182,67 @@ func cmdDaemonStatus(e *env, args []string) error {
 	})
 }
 
+// callRunning 直接向当前已监听的 socket 发请求（不触发 ensureDaemon 自动拉起），供 stop / handoff 使用。
+func (e *env) callRunning(timeout time.Duration, method string, params, out any) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	return rpc.Call(ctx, e.socket, method, params, out)
+}
+
+func readDaemonPidFile(home string) int {
+	if home == "" {
+		return 0
+	}
+	b, err := os.ReadFile(filepath.Join(home, "possed.pid"))
+	if err != nil {
+		return 0
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || pid <= 0 {
+		return 0
+	}
+	return pid
+}
+
+// probeRunningDaemon 优先通过零数据库依赖的 daemon.info 获取目标常驻进程的 Pid 与 Home；
+// 兼容无 pid 字段或不支持 daemon.info 的旧版进程，以及数据库阻塞导致 daemon.status 超时的自救场景。
+func (e *env) probeRunningDaemon() (pid int, home string, err error) {
+	var info rpc.RemoteInfo
+	infoErr := e.callRunning(3*time.Second, "daemon.info", nil, &info)
+	if infoErr == nil {
+		home = cmp.Or(info.Home, e.home)
+		pid = info.Pid
+		if pid <= 0 {
+			pid = readDaemonPidFile(home)
+		}
+		return pid, home, nil
+	}
+	var re *rpc.Error
+	if errors.As(infoErr, &re) && re.Code == rpc.CodeUnknown {
+		var st struct {
+			Pid  int
+			Home string
+		}
+		if stErr := e.callRunning(3*time.Second, "daemon.status", nil, &st); stErr == nil {
+			home = cmp.Or(st.Home, e.home)
+			pid = st.Pid
+			if pid <= 0 {
+				pid = readDaemonPidFile(home)
+			}
+			return pid, home, nil
+		}
+	}
+	if pid = readDaemonPidFile(e.home); pid > 0 {
+		return pid, e.home, nil
+	}
+	return 0, e.home, infoErr
+}
+
 func cmdDaemonStop(e *env, args []string) error {
 	pos, err := parse(flag.NewFlagSet("daemon stop", flag.ContinueOnError), args)
 	if err != nil {
@@ -188,27 +254,36 @@ func cmdDaemonStop(e *env, args []string) error {
 	if !e.daemonUp() {
 		return e.emit(map[string]bool{"running": false}, func() { fmt.Fprintln(e.out, "daemon not running") })
 	}
-	var st struct {
-		Pid  int
-		Home string
+	pid, home, err := e.probeRunningDaemon()
+	if err != nil && !e.daemonUp() {
+		return e.emit(map[string]bool{"running": false}, func() { fmt.Fprintln(e.out, "daemon not running") })
 	}
-	if err := e.call("daemon.status", nil, &st); err != nil {
+	if err != nil {
 		return err
 	}
-	if st.Home != "" {
-		if err := daemon.CheckDailyHomeGuard("daemon stop", st.Home); err != nil {
+	if home != "" {
+		if err := daemon.CheckDailyHomeGuard("daemon stop", home); err != nil {
 			return err
 		}
 	}
-	if err := e.call("daemon.stop", nil, nil); err != nil {
+	if err := e.callRunning(5*time.Second, "daemon.stop", nil, nil); err != nil && e.daemonUp() {
 		return err
 	}
 	// 等进程真正退出：它在关闭终端期间 socket 已经消失
-	for i := 0; i < 150 && st.Pid > 0 && syscall.Kill(st.Pid, 0) == nil; i++ {
-		time.Sleep(100 * time.Millisecond)
-	}
-	if st.Pid > 0 && syscall.Kill(st.Pid, 0) == nil {
-		return fmt.Errorf("daemon (pid %d) did not exit within 15s", st.Pid)
+	if pid > 0 {
+		for i := 0; i < 150 && syscall.Kill(pid, 0) == nil; i++ {
+			time.Sleep(100 * time.Millisecond)
+		}
+		if syscall.Kill(pid, 0) == nil {
+			return fmt.Errorf("daemon (pid %d) did not exit within 15s", pid)
+		}
+	} else {
+		for i := 0; i < 150 && e.daemonUp(); i++ {
+			time.Sleep(100 * time.Millisecond)
+		}
+		if e.daemonUp() {
+			return errors.New("daemon did not exit within 15s")
+		}
 	}
 	return e.emit(map[string]bool{"stopped": true}, func() { fmt.Fprintln(e.out, "daemon stopped") })
 }
@@ -225,12 +300,12 @@ func cmdDaemonHandoff(e *env, args []string) error {
 	if !e.daemonUp() {
 		return e.emit(map[string]bool{"running": false}, func() { fmt.Fprintln(e.out, "daemon not running") })
 	}
-	var st struct{ Home string }
-	if err := e.call("daemon.status", nil, &st); err != nil {
+	_, home, err := e.probeRunningDaemon()
+	if err != nil {
 		return err
 	}
-	if st.Home != "" {
-		if err := daemon.CheckDailyHomeGuard("daemon handoff", st.Home); err != nil {
+	if home != "" {
+		if err := daemon.CheckDailyHomeGuard("daemon handoff", home); err != nil {
 			return err
 		}
 	}

@@ -305,7 +305,7 @@ func TestDiscussionRenderContextInjectsRoleCapabilities(t *testing.T) {
 	}
 	saved := res.(roleSaveResult).Role
 
-	text, _ := d.renderContext(store.ContextSource{
+	text, _ := renderContext(store.ContextSource{
 		Discussion: store.Discussion{Key: "d_1", Title: "Docs"},
 		Member:     store.Member{ID: "m_1", Name: "Docs Writer", Agent: "claude", Role: "Write docs", RoleID: saved.ID},
 		Exec:       store.Execution{ID: "x_1"},
@@ -351,8 +351,8 @@ func TestClaimExecutionRenderContextWithRoleNoDeadlock(t *testing.T) {
 	if err != nil || len(xs) != 1 {
 		t.Fatalf("PostMessageMulti: xs=%d err=%v", len(xs), err)
 	}
-	claimed, ok, err := d.store.ClaimExecution(store.ClaimInput{
-		Exec: xs[0].ID, TaskID: "k_role_claim_1", Render: d.renderContext, At: now,
+	claimed, ok, err := d.claimExecution(store.ClaimInput{
+		Exec: xs[0].ID, TaskID: "k_role_claim_1", At: now,
 	})
 	if err != nil || !ok {
 		t.Fatalf("ClaimExecution with role: ok=%v err=%v", ok, err)
@@ -383,8 +383,8 @@ func TestClaimExecutionRenderContextWithRoleNoDeadlock(t *testing.T) {
 	if err != nil || len(xs2) != 1 {
 		t.Fatalf("PostMessageMulti 2: xs=%d err=%v", len(xs2), err)
 	}
-	if _, ok, err := d.store.ClaimExecution(store.ClaimInput{
-		Exec: xs2[0].ID, TaskID: "k_role_claim_2", Render: d.renderContext, At: now.Add(2 * time.Second),
+	if _, ok, err := d.claimExecution(store.ClaimInput{
+		Exec: xs2[0].ID, TaskID: "k_role_claim_2", At: now.Add(2 * time.Second),
 	}); err != nil || !ok {
 		t.Fatalf("ClaimExecution after role deleted: ok=%v err=%v", ok, err)
 	}

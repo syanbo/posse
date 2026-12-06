@@ -26,7 +26,7 @@ func (s *Store) RememberAntigravityDir(id, cwd string) error {
 }
 
 func (s *Store) AntigravitySessionDirs(ctx context.Context) (map[string]string, error) {
-	rows, err := s.db.QueryContext(ctx, antigravityDirs)
+	rows, err := s.reader().QueryContext(ctx, antigravityDirs)
 	if err != nil {
 		return nil, err
 	}
@@ -45,7 +45,7 @@ func (s *Store) AntigravitySessionDirs(ctx context.Context) (map[string]string, 
 // AntigravitySessionDir 查单个会话已确认的目录，旧终端记录有歧义时返回空。
 func (s *Store) AntigravitySessionDir(ctx context.Context, id string) (string, error) {
 	var dir string
-	err := s.db.QueryRowContext(ctx, `SELECT cwd FROM (`+antigravityDirs+`) WHERE session_id=?`, id).Scan(&dir)
+	err := s.reader().QueryRowContext(ctx, `SELECT cwd FROM (`+antigravityDirs+`) WHERE session_id=?`, id).Scan(&dir)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}

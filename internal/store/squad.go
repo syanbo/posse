@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -78,7 +79,11 @@ func scanSquad(row interface{ Scan(...any) error }) (Squad, error) {
 
 // Squads 按排序序号与创建时间列出全部小队模板。
 func (s *Store) Squads() ([]Squad, error) {
-	rows, err := s.db.Query(`SELECT ` + squadCols + ` FROM role_squads ORDER BY CASE WHEN sort_order > 0 THEN 0 ELSE 1 END, sort_order, created_at, LOWER(name)`)
+	return s.SquadsContext(context.Background())
+}
+
+func (s *Store) SquadsContext(ctx context.Context) ([]Squad, error) {
+	rows, err := s.reader().QueryContext(ctx, `SELECT `+squadCols+` FROM role_squads ORDER BY CASE WHEN sort_order > 0 THEN 0 ELSE 1 END, sort_order, created_at, LOWER(name)`)
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +101,7 @@ func (s *Store) Squads() ([]Squad, error) {
 
 // Squad 按 ID 查询单个小队模板。
 func (s *Store) Squad(id string) (Squad, error) {
-	return scanSquad(s.db.QueryRow(`SELECT `+squadCols+` FROM role_squads WHERE id=?`, id))
+	return scanSquad(s.reader().QueryRow(`SELECT `+squadCols+` FROM role_squads WHERE id=?`, id))
 }
 
 // FindSquad 按 ID 优先、其次大小写不敏感的名称查找小队模板。
@@ -105,7 +110,7 @@ func (s *Store) FindSquad(sel string) (Squad, error) {
 	if sel == "" {
 		return Squad{}, ErrNotFound
 	}
-	return scanSquad(s.db.QueryRow(`SELECT `+squadCols+` FROM role_squads WHERE id=? OR LOWER(name)=LOWER(?) ORDER BY CASE WHEN id=? THEN 0 ELSE 1 END LIMIT 1`, sel, sel, sel))
+	return scanSquad(s.reader().QueryRow(`SELECT `+squadCols+` FROM role_squads WHERE id=? OR LOWER(name)=LOWER(?) ORDER BY CASE WHEN id=? THEN 0 ELSE 1 END LIMIT 1`, sel, sel, sel))
 }
 
 // SaveSquad 新建（ID 为空）或更新（ID 非空且须已存在）小队模板；同名冲突返回 ErrSquadNameTaken。

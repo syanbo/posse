@@ -80,7 +80,7 @@ func TestMemberPermissionWinsOverLarkBinding(t *testing.T) {
 	if err != nil || len(xs) == 0 {
 		t.Fatalf("post ask member: %v", err)
 	}
-	if _, ok, err := d.store.ClaimExecution(store.ClaimInput{Exec: xs[0].ID, TaskID: "k_ask_bt", Render: d.renderContext, At: time.Now()}); err != nil || !ok {
+	if _, ok, err := d.claimExecution(store.ClaimInput{Exec: xs[0].ID, TaskID: "k_ask_bt", At: time.Now()}); err != nil || !ok {
 		t.Fatalf("claim ask exec: ok=%v err=%v", ok, err)
 	}
 	if err := d.store.BindWorker(xs[0].ID, store.Task{

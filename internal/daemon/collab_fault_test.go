@@ -460,11 +460,9 @@ func TestCollabOfflineLeave(t *testing.T) {
 	waitFor(t, "result delivered, then left", func() bool {
 		hx, _ := h.store.Execution(x.ID)
 		pe, _ := h.store.Person(p.disc.Key, m.store.Self())
-		return hx.State == store.ExecDone && pe.State == store.PersonLeft
+		j, _ := m.store.Joined(p.disc.Key)
+		return hx.State == store.ExecDone && pe.State == store.PersonLeft && j.State == store.PersonLeft
 	})
-	if j, _ := m.store.Joined(p.disc.Key); j.State != store.PersonLeft {
-		t.Fatalf("member state %s", j.State)
-	}
 }
 
 // P3-3：交接（连接循环被取消）不暂停已领取、还没开始的轮次；恢复后也要先补齐增量才算连上。

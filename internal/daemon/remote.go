@@ -44,6 +44,7 @@ func (d *Daemon) remoteInfo(context.Context, json.RawMessage) (any, error) {
 	return rpc.RemoteInfo{
 		Protocol:     rpc.RemoteProtocol,
 		InstanceID:   d.instanceID,
+		Pid:          os.Getpid(),
 		Platform:     runtime.GOOS,
 		Arch:         runtime.GOARCH,
 		Home:         home,

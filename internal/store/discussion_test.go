@@ -482,8 +482,7 @@ func TestReconcile(t *testing.T) {
 	claim(t, s, xb.ID, "k_b") // starting，没绑上
 	_, xc := post(t, s, d, "c", m3.ID, "")
 	startRound(t, s, xc, "k_c", "t_c")
-	alive := func(w string) bool { return w == "t_c" }
-	r, err := s.ReconcileExecutions(alive, true, time.Now())
+	r, err := s.ReconcileExecutions(map[string]bool{"t_c": true}, true, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

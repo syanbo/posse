@@ -817,7 +817,11 @@ func (s *Store) SetProfileSent(room string, rev int64) error {
 
 // SharedRooms 是开着共享的讨论（房主一侧）。
 func (s *Store) SharedRooms() ([]Discussion, error) {
-	return collect(s.db, scanDiscussion, `SELECT `+discCols+` FROM discussions WHERE shared=1 AND mirror=0 ORDER BY created_at`)
+	return s.SharedRoomsContext(context.Background())
+}
+
+func (s *Store) SharedRoomsContext(ctx context.Context) ([]Discussion, error) {
+	return collectContext(ctx, s.reader(), scanDiscussion, `SELECT `+discCols+` FROM discussions WHERE shared=1 AND mirror=0 ORDER BY created_at`)
 }
 
 // PruneInvites 删掉 before 之前就过期、一直没被用过的邀请，返回删了几条。用过的被 collab_requests 引用，不动。
@@ -1755,11 +1759,15 @@ func (s *Store) CreateMirror(d Discussion, j Joined) error {
 }
 
 func (s *Store) Joined(room string) (Joined, error) {
-	return scanJoined(s.db.QueryRow(`SELECT `+joinedCols+` FROM collab_joined WHERE room=?`, room))
+	return scanJoined(s.reader().QueryRow(`SELECT `+joinedCols+` FROM collab_joined WHERE room=?`, room))
 }
 
 func (s *Store) JoinedRooms() ([]Joined, error) {
-	return collect(s.db, scanJoined, `SELECT `+joinedCols+` FROM collab_joined ORDER BY joined_at`)
+	return s.JoinedRoomsContext(context.Background())
+}
+
+func (s *Store) JoinedRoomsContext(ctx context.Context) ([]Joined, error) {
+	return collectContext(ctx, s.reader(), scanJoined, `SELECT `+joinedCols+` FROM collab_joined ORDER BY joined_at`)
 }
 
 // SetJoined 改加入状态（申请结果、代际、地址、最近的错误）。会推进讨论版本，让窗口看到变化。

@@ -450,7 +450,7 @@ func isMentionTokenChar(r rune) bool {
 
 // appendMentionedCollaborators 扫描当前请求正文中的句中自然 @，把提及到的其他群内成员或全局角色
 // 以结构化线索附到上下文末尾，提示接单角色按用户意图经 posse discussion mention 协同编排。
-func (d *Daemon) appendMentionedCollaborators(b *strings.Builder, src store.ContextSource) {
+func appendMentionedCollaborators(b *strings.Builder, src store.ContextSource) {
 	if src.Exec.Depth >= store.MaxChainDepth {
 		return
 	}
