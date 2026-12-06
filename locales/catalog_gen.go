@@ -36709,13 +36709,13 @@ func (msgs Messages) RolesChipRemove() string {
 	return Catalog.Format(msgs.locale, "rolesChipRemove", nil)
 }
 
-// RolesMemoryHint says "Saved in roles/<id>/MEMORY.md and injected into role terminals, group chats, tasks, and schedules. Use /posse-learn t…"
+// RolesMemoryHint says "Injected into role terminals, group chats, tasks, and schedules. Use /posse-learn to capture lessons cleanly."
 // in the language the app shows.
 //
 // Explanation of how role long-term memory is stored and injected.
 func RolesMemoryHint() string { return In(i18n.Locale()).RolesMemoryHint() }
 
-// RolesMemoryHint says "Saved in roles/<id>/MEMORY.md and injected into role terminals, group chats, tasks, and schedules. Use /posse-learn t…"
+// RolesMemoryHint says "Injected into role terminals, group chats, tasks, and schedules. Use /posse-learn to capture lessons cleanly."
 // in the language of msgs.
 //
 // Explanation of how role long-term memory is stored and injected.
@@ -37439,13 +37439,13 @@ func (msgs Messages) RolesMemoryTab() string {
 	return Catalog.Format(msgs.locale, "rolesMemoryTab", nil)
 }
 
-// RolesSoulHint says "Saved in roles/<id>/SOUL.md for persona, tone, and working principles. Hard safety boundaries stay in WritePaths below."
+// RolesSoulHint says "Defines persona, style, and working rules. Hard safety boundaries stay in WritePaths below."
 // in the language the app shows.
 //
 // Helper hint under the SOUL.md editor.
 func RolesSoulHint() string { return In(i18n.Locale()).RolesSoulHint() }
 
-// RolesSoulHint says "Saved in roles/<id>/SOUL.md for persona, tone, and working principles. Hard safety boundaries stay in WritePaths below."
+// RolesSoulHint says "Defines persona, style, and working rules. Hard safety boundaries stay in WritePaths below."
 // in the language of msgs.
 //
 // Helper hint under the SOUL.md editor.
@@ -37453,13 +37453,13 @@ func (msgs Messages) RolesSoulHint() string {
 	return Catalog.Format(msgs.locale, "rolesSoulHint", nil)
 }
 
-// RolesSoulPlaceholder says "# Soul: Role Name\n\n## Style & Principles\n- Lead with conclusions…"
+// RolesSoulPlaceholder says "# Role Name\n\n## Identity & Style\n- Persona and tone…\n\n## Working Rules\n- SOP, checklist, and verification standards…"
 // in the language the app shows.
 //
 // Placeholder text inside the SOUL.md editor.
 func RolesSoulPlaceholder() string { return In(i18n.Locale()).RolesSoulPlaceholder() }
 
-// RolesSoulPlaceholder says "# Soul: Role Name\n\n## Style & Principles\n- Lead with conclusions…"
+// RolesSoulPlaceholder says "# Role Name\n\n## Identity & Style\n- Persona and tone…\n\n## Working Rules\n- SOP, checklist, and verification standards…"
 // in the language of msgs.
 //
 // Placeholder text inside the SOUL.md editor.
@@ -37481,13 +37481,13 @@ func (msgs Messages) RolesSoulInsertTemplate() string {
 	return Catalog.Format(msgs.locale, "rolesSoulInsertTemplate", nil)
 }
 
-// RolesSoulTemplateBody says "# Soul: {name}\n\n## Communication Style\n- Lead with conclusions and cite exact file paths.\n- State unknowns plainly in…"
+// RolesSoulTemplateBody says "# {name}\n\n## Identity & Style\n- Role positioning and core perspective:\n- Tone: lead with conclusions, stay concise, c…"
 // in the language the app shows.
 //
 // Starter Markdown template inserted into SOUL.md.
 func RolesSoulTemplateBody(name string) string { return In(i18n.Locale()).RolesSoulTemplateBody(name) }
 
-// RolesSoulTemplateBody says "# Soul: {name}\n\n## Communication Style\n- Lead with conclusions and cite exact file paths.\n- State unknowns plainly in…"
+// RolesSoulTemplateBody says "# {name}\n\n## Identity & Style\n- Role positioning and core perspective:\n- Tone: lead with conclusions, stay concise, c…"
 // in the language of msgs.
 //
 // Starter Markdown template inserted into SOUL.md.

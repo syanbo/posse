@@ -708,6 +708,46 @@ func TestRolesP1AIGenerateAndRepoImport(t *testing.T) {
 	}
 }
 
+func TestRolesDocPathOpensFolderAndTwoSectionSoulTemplate(t *testing.T) {
+	zhTpl := locales.In("zh-Hans").RolesSoulTemplateBody("架构师")
+	if !strings.Contains(zhTpl, "## 身份与风格") || !strings.Contains(zhTpl, "## 工作规则") {
+		t.Fatalf("zh SOUL template missing 2-section headings: %q", zhTpl)
+	}
+	enTpl := locales.In("en").RolesSoulTemplateBody("Architect")
+	if !strings.Contains(enTpl, "## Identity & Style") || !strings.Contains(enTpl, "## Working Rules") {
+		t.Fatalf("en SOUL template missing 2-section headings: %q", enTpl)
+	}
+
+	a := previewApp(t)
+	a.home = t.TempDir()
+	a.roles.loaded = true
+	a.roles.list = samplePreviewRoles()
+	a.openRolesWindow()
+
+	var opened string
+	origOpen := openRoleDirPath
+	openRoleDirPath = func(path string) error {
+		opened = path
+		return nil
+	}
+	t.Cleanup(func() { openRoleDirPath = origOpen })
+
+	// 路径遍历 ID 必须被拒绝
+	a.openRoleDir("../escape")
+	if opened != "" {
+		t.Fatalf("expected traversal roleID to be rejected, opened %q", opened)
+	}
+
+	a.openRoleDir("role_arch")
+	wantDir := filepath.Join(a.home, "roles", "role_arch")
+	if opened != wantDir {
+		t.Fatalf("opened = %q, want %q", opened, wantDir)
+	}
+	if st, err := os.Stat(wantDir); err != nil || !st.IsDir() {
+		t.Fatalf("expected role dir to exist after openRoleDir: err=%v", err)
+	}
+}
+
 func TestPreviewRoles(t *testing.T) {
 	if os.Getenv("POSSE_PREVIEW_DIR") == "" {
 		t.Skip("set POSSE_PREVIEW_DIR to render previews")

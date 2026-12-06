@@ -13062,7 +13062,7 @@
   "@rolesChipRemove": {
     "description": "Tooltip/label for removing a chip from a role capability list."
   },
-  "rolesMemoryHint": "Saved in roles/<id>/MEMORY.md and injected into role terminals, group chats, tasks, and schedules. Use /posse-learn to capture lessons cleanly.",
+  "rolesMemoryHint": "Injected into role terminals, group chats, tasks, and schedules. Use /posse-learn to capture lessons cleanly.",
   "@rolesMemoryHint": {
     "description": "Explanation of how role long-term memory is stored and injected."
   },
@@ -13294,11 +13294,11 @@
   "@rolesMemoryTab": {
     "description": "Tab label for editing the role MEMORY.md long-term memory file."
   },
-  "rolesSoulHint": "Saved in roles/<id>/SOUL.md for persona, tone, and working principles. Hard safety boundaries stay in WritePaths below.",
+  "rolesSoulHint": "Defines persona, style, and working rules. Hard safety boundaries stay in WritePaths below.",
   "@rolesSoulHint": {
     "description": "Helper hint under the SOUL.md editor."
   },
-  "rolesSoulPlaceholder": "# Soul: Role Name\n\n## Style & Principles\n- Lead with conclusions…",
+  "rolesSoulPlaceholder": "# Role Name\n\n## Identity & Style\n- Persona and tone…\n\n## Working Rules\n- SOP, checklist, and verification standards…",
   "@rolesSoulPlaceholder": {
     "description": "Placeholder text inside the SOUL.md editor."
   },
@@ -13306,7 +13306,7 @@
   "@rolesSoulInsertTemplate": {
     "description": "Button to prefill SOUL.md with a clean starter template."
   },
-  "rolesSoulTemplateBody": "# Soul: {name}\n\n## Communication Style\n- Lead with conclusions and cite exact file paths.\n- State unknowns plainly instead of guessing.\n\n## Working Principles\n- Prefer minimal, targeted changes grounded in verified code.",
+  "rolesSoulTemplateBody": "# {name}\n\n## Identity & Style\n- Role positioning and core perspective:\n- Tone: lead with conclusions, stay concise, cite exact file paths.\n\n## Working Rules\n- Trace real call paths and impact scope before editing; prefer minimal targeted changes.\n- State unknowns plainly instead of guessing; verify with real tests before finishing.",
   "@rolesSoulTemplateBody": {
     "description": "Starter Markdown template inserted into SOUL.md.",
     "placeholders": {

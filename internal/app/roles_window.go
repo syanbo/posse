@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -1399,9 +1401,22 @@ func (a *app) rolesBasicIdentityCard(c *ui.Context, m locales.Messages, f *roleF
 	})
 }
 
+// openRoleDirPath 供点击角色档案路径时在系统文件管理器中打开目录（测试可替换）。
+var openRoleDirPath = mygo.Shell.OpenPath
+
+func (a *app) openRoleDir(roleID string) {
+	owner := a.rolesOwner()
+	if owner == nil || owner.home == "" || roleID == "" || strings.ContainsAny(roleID, `/\`) || roleID == "." || roleID == ".." {
+		return
+	}
+	dir := filepath.Join(owner.home, "roles", roleID)
+	_ = os.MkdirAll(dir, 0o700)
+	_ = openRoleDirPath(dir)
+}
+
 func (a *app) rolesDocsCard(c *ui.Context, m locales.Messages, f *roleFormState) {
 	owner := a.rolesOwner()
-	p := colors(c.Theme())
+	t, p := c.Theme(), colors(c.Theme())
 	rw := &owner.rolesWin
 
 	settingsGroupCard(c.Key("rw-docs-card")).Padding(12, 16).Gap(12).Children(func() {
@@ -1427,14 +1442,17 @@ func (a *app) rolesDocsCard(c *ui.Context, m locales.Messages, f *roleFormState)
 			}
 		})
 
+		fileName := "SOUL.md"
+		hint := m.RolesSoulHint()
 		if rw.docTab == 0 {
 			prev := f.soul
 			fieldArea(c.Key("rw-soul-body"), &f.soul, m.RolesSoulPlaceholder(), sz(168))
 			if f.soul != prev {
 				f.soulDirty = true
 			}
-			ui.Text(c, m.RolesSoulHint()).FontSize(fsSmall).TextColor(p.faint).LineHeight(1.45).Wrap()
 		} else {
+			fileName = "MEMORY.md"
+			hint = m.RolesMemoryHint()
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				var in ui.Element
 				ui.Box(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
@@ -1460,8 +1478,36 @@ func (a *app) rolesDocsCard(c *ui.Context, m locales.Messages, f *roleFormState)
 			if f.memory != prev {
 				f.memoryDirty = true
 			}
-			ui.Text(c, m.RolesMemoryHint()).FontSize(fsSmall).TextColor(p.faint).LineHeight(1.45).Wrap()
 		}
+
+		// 底部档案路径与说明：已保存角色点击路径直接在访达中打开 roles/<id>/ 文件夹
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+			pathLabel := "roles/<id>/" + fileName
+			canOpen := f.id != "" && owner.home != ""
+			if f.id != "" {
+				pathLabel = "roles/" + f.id + "/" + fileName
+			}
+			link := ui.Row(c.Key("rw-doc-path-"+fileName)).Padding(2, 6).Gap(4).Radius(rSmall).
+				AlignItems(ui.Center).Role(ui.RoleButton).Label(pathLabel).Disabled(!canOpen)
+			fg := p.faint
+			if canOpen {
+				link.Focusable().Cursor(ui.CursorPointer).Tooltip(m.CommonOpenInFinder())
+				if link.Hovered() {
+					link.Background(p.wash)
+					fg = t.Text
+				} else {
+					fg = t.TextMuted
+				}
+			}
+			link.Children(func() {
+				ui.Icon(c, iconFolder).FontSize(fsSmall).TextColor(fg).Shrink(0)
+				ui.Text(c, pathLabel).FontSize(fsSmall).Font(monoFont).TextColor(fg).SingleLine()
+			})
+			if canOpen && link.Clicked() {
+				owner.openRoleDir(f.id)
+			}
+			ui.Text(c, hint).FontSize(fsSmall).TextColor(p.faint).LineHeight(1.45).Wrap().Grow(1).Shrink(1).MinWidth(0)
+		})
 	})
 }
 
