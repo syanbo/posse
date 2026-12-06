@@ -144,6 +144,9 @@ func (s *Server) serveConn(parent context.Context, conn net.Conn) {
 	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
+	if pid := peerPIDFromConn(conn); pid > 0 {
+		ctx = WithPeerPID(ctx, pid)
+	}
 	// 客户端一次连接只发一个请求，之后再读到 EOF 就说明它已断开
 	go func() {
 		r.ReadByte()

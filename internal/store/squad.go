@@ -213,3 +213,43 @@ func (s *Store) DeleteSquad(id string) error {
 	}
 	return nil
 }
+
+// RoleSquadUsage 描述一个全局角色在某个小队模板中的引用情况。
+type RoleSquadUsage struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Mode   string `json:"mode"`
+	IsLead bool   `json:"isLead,omitempty"`
+}
+
+// SquadsReferencingRole 列出包含指定全局角色的所有小队模板。
+func (s *Store) SquadsReferencingRole(roleID string) ([]RoleSquadUsage, error) {
+	roleID = strings.TrimSpace(roleID)
+	if roleID == "" {
+		return nil, nil
+	}
+	squads, err := s.Squads()
+	if err != nil {
+		return nil, err
+	}
+	var out []RoleSquadUsage
+	for _, sq := range squads {
+		matched := false
+		for _, rid := range sq.RoleIDs {
+			if rid == roleID {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		out = append(out, RoleSquadUsage{
+			ID:     sq.ID,
+			Name:   sq.Name,
+			Mode:   sq.Mode,
+			IsLead: sq.LeadRoleID == roleID,
+		})
+	}
+	return out, nil
+}

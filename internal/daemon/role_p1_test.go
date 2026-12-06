@@ -51,7 +51,7 @@ func TestRoleSkillsWritePathsAndPromptInjection(t *testing.T) {
 	if !strings.Contains(brief, "Mounted Skills") || !strings.Contains(brief, "ui-design, go-test") || !strings.Contains(brief, "Allowed Write Paths: internal/app/**, locales/**") {
 		t.Fatalf("roleBrief missing capabilities: %q", brief)
 	}
-	discPrompt := discWorkerPrompt(store.Discussion{Key: "d1", Title: "UI"}, store.Member{ID: "m1", Name: "UI Builder", Role: saved.Description, RoleID: saved.ID}, store.Task{ID: "k1"}, store.Execution{ID: "x1"}, store.Workspace{Kind: "main"}, &loaded)
+	discPrompt := discWorkerPrompt(store.Discussion{Key: "d1", Title: "UI"}, store.Member{ID: "m1", Name: "UI Builder", Role: saved.Description, RoleID: saved.ID}, store.Task{ID: "k1"}, store.Execution{ID: "x1"}, store.Workspace{Kind: "main"}, &loaded, "")
 	if !strings.Contains(discPrompt, "Mounted Skills") || !strings.Contains(discPrompt, "Allowed Write Paths: internal/app/**, locales/**") {
 		t.Fatalf("discWorkerPrompt missing capabilities: %q", discPrompt)
 	}
@@ -155,8 +155,8 @@ Inspect logs without modifying files.
 	if sec.SourcePath != ".claude/agents/sec-auditor.md" || sec.Role.Name != "Security Auditor" || sec.Role.Agent != "claude" || sec.Role.Permission != store.RolePermReadOnly {
 		t.Fatalf("unexpected claude discovered role: %+v", sec)
 	}
-	if !slices.Equal(sec.Role.Skills, []string{"code-review", "go-test"}) || !strings.Contains(sec.Role.Description, "Always cite file paths") {
-		t.Fatalf("unexpected claude skills/desc: %+v", sec.Role)
+	if !slices.Equal(sec.Role.Skills, []string{"code-review", "go-test"}) || !strings.Contains(sec.Role.Description, "Audit concurrency") || !strings.Contains(sec.Soul, "Always cite file paths") {
+		t.Fatalf("unexpected claude skills/desc/soul: role=%+v soul=%q", sec.Role, sec.Soul)
 	}
 
 	cur := byKind["cursor"]

@@ -2011,6 +2011,7 @@ type ContextSource struct {
 	Member             Member
 	Members            []Member
 	Roles              []Role          // 本机全局角色快照（在事务内用 tx 一次性读取，避免 renderContext 回调内再查 s.db 死锁）
+	RoleSoul           string          // 角色静态人设与原则（SOUL.md，调用方在事务外预读传入，禁止在事务内读磁盘）
 	RoleMemory         string          // 角色长期记忆片段（调用方在事务外预读传入，禁止在事务内读磁盘）
 	MissingAttachments map[string]bool // 事务外预检缺失的附件绝对路径集合
 	Request            DiscMessage
@@ -2042,6 +2043,7 @@ type ClaimInput struct {
 	TaskID             string // 预分配的任务 ID（新 worker）或已绑定的任务
 	Reuse              bool   // 沿用成员已绑定的 worker：同一事务里重新打开任务、追加提醒
 	Note               Message
+	RoleSoul           string
 	RoleMemory         string
 	MissingAttachments map[string]bool
 	Render             RenderContext
@@ -2161,6 +2163,7 @@ func (s *Store) ClaimExecution(in ClaimInput) (Execution, bool, error) {
 		}
 		src.Member.Role = role
 		if src.Member.RoleID != "" {
+			src.RoleSoul = in.RoleSoul
 			src.RoleMemory = in.RoleMemory
 		}
 		src.MissingAttachments = in.MissingAttachments
@@ -3012,4 +3015,39 @@ func (s *Store) ArchivedAttachments(key string) ([]Attachment, error) {
 // AttachmentDir 是讨论附件在项目里的目录（相对项目目录）。
 func AttachmentDir(localID string) string {
 	return filepath.Join(".posse", "discussions", localID, "attachments")
+}
+
+// RoleDiscussionUsage 描述一个全局角色在某个讨论群中的引用情况。
+type RoleDiscussionUsage struct {
+	Key         string `json:"key"`
+	Title       string `json:"title"`
+	Status      string `json:"status"`
+	ProjectName string `json:"projectName,omitempty"`
+}
+
+// DiscussionsReferencingRole 列出包含指定全局角色活跃成员的所有讨论（活跃优先，其次按创建时间倒序）。
+func (s *Store) DiscussionsReferencingRole(roleID string) ([]RoleDiscussionUsage, error) {
+	roleID = strings.TrimSpace(roleID)
+	if roleID == "" {
+		return nil, nil
+	}
+	rows, err := s.reader().Query(`SELECT DISTINCT d.key, d.title, d.status, d.project_name, d.created_at
+		FROM disc_members m
+		JOIN discussions d ON d.key = m.discussion
+		WHERE m.role_id = ? AND m.removed_at IS NULL
+		ORDER BY CASE WHEN d.status = 'archived' THEN 1 ELSE 0 END, d.created_at DESC`, roleID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RoleDiscussionUsage
+	for rows.Next() {
+		var u RoleDiscussionUsage
+		var createdAt int64
+		if err := rows.Scan(&u.Key, &u.Title, &u.Status, &u.ProjectName, &createdAt); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
 }

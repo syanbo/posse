@@ -238,9 +238,11 @@ func (d *Daemon) taskStart(ctx context.Context, raw json.RawMessage) (any, error
 		return nil, err
 	}
 	roleID := ""
+	roleSoul := ""
 	roleMem := ""
 	if rolePtr != nil {
 		roleID = rolePtr.ID
+		roleSoul = d.roleSoulText(rolePtr.ID)
 		roleMem = d.roleMemorySection(rolePtr.ID)
 	}
 	t := store.Task{ID: store.NewID("k_"), Title: p.Title, Spec: p.Spec, Coordinator: p.Caller, WorkspaceID: w.ID,
@@ -275,7 +277,7 @@ func (d *Daemon) taskStart(ctx context.Context, raw json.RawMessage) (any, error
 			m.Permission = mapRolePermissionToAgent(taskPerm)
 			m.NotesDir = notesDir
 		}
-		s, err = d.startAgentLockedValidatedWithRole(w, dir, p.Agent, m, workerPromptWithRole(t, w, rolePtr, roleMem), p.Cols, p.Rows, roleID, env...)
+		s, err = d.startAgentLockedValidatedWithRole(w, dir, p.Agent, m, workerPromptWithRole(t, w, rolePtr, roleSoul, roleMem), p.Cols, p.Rows, roleID, env...)
 	}
 	if err != nil {
 		d.handoff.startMu.RUnlock()
@@ -354,10 +356,10 @@ func (d *Daemon) taskDepth(terminalID string) int {
 
 // workerPrompt 是交给 worker 的完整提示：怎么和派发方通信，然后是任务本身。
 func workerPrompt(t store.Task, w store.Workspace) string {
-	return workerPromptWithRole(t, w, nil, "")
+	return workerPromptWithRole(t, w, nil, "", "")
 }
 
-func workerPromptWithRole(t store.Task, w store.Workspace, role *store.Role, roleMemory string) string {
+func workerPromptWithRole(t store.Task, w store.Workspace, role *store.Role, roleSoul, roleMemory string) string {
 	who := "another agent"
 	if t.Coordinator == "" {
 		who = "the user, who follows this task in the Posse window"
@@ -399,11 +401,7 @@ func workerPromptWithRole(t store.Task, w store.Workspace, role *store.Role, rol
 			b.WriteString(" (auto-execute)")
 		}
 		b.WriteByte('\n')
-		if desc := strings.TrimSpace(role.Description); desc != "" {
-			b.WriteString("Role Instructions:\n")
-			b.WriteString(desc)
-			b.WriteByte('\n')
-		}
+		writeRoleIdentitySection(&b, role.Description, roleSoul, "")
 		if capNote := roleCapabilityNote(*role); capNote != "" {
 			b.WriteString(capNote)
 			b.WriteByte('\n')

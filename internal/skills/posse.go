@@ -20,6 +20,7 @@ import (
 const (
 	TasksSkill  = "posse-tasks"
 	RenameSkill = "posse-rename"
+	LearnSkill  = "posse-learn"
 
 	TasksDescription = "Dispatch work to other agents (claude, codex, grok, antigravity) in Posse terminals and coordinate them with `posse task`: start workers with a chosen model and reasoning effort, wait for results, answer their questions, retry failures, merge worktrees. Use when running inside Posse (POSSE_TERMINAL_ID is set) and the user asks to delegate, parallelize, hand off, supervise or fan out work to other agents."
 	tasksBody        = "Before running any `posse task` command, run `posse task guide` and follow it: it is the guide for this exact posse version.\n"
@@ -29,7 +30,7 @@ const (
 	posseMarker = "managed-by: posse"
 	// posseSkillsVersion 是自带技能内容的版本，跟着 posseMarker 写进 metadata。改了技能内容就加一
 	// （TestPosseSkillsVersion 守着），比装上的旧的 Posse 不去降级它。
-	posseSkillsVersion = 5
+	posseSkillsVersion = 6
 	versionKey         = "posse-skills-version"
 )
 
@@ -48,6 +49,20 @@ User arguments: $ARGUMENTS
 (If the line above still shows the literal ` + "`$ARGUMENTS`" + `, the arguments are whatever the user typed after invoking this skill, possibly nothing.)
 
 Run ` + "`posse session guide`" + ` and follow it: draft the title from the arguments and this session, then set it with ` + "`posse session title`" + `.
+`
+
+var learnSkill = `---
+name: posse-learn
+description: Capture reusable lessons from this session as a reviewable proposal for Posse role MEMORY.md, SOUL.md, or repository AGENTS.md. Use only when the user explicitly invokes posse-learn.
+disable-model-invocation: true
+argument-hint: "[optional focus or lesson]"
+allowed-tools: Bash(posse role learn-guide), Bash(posse role list), Bash(posse role show:*)
+` + posseMetadata + `---
+
+User arguments: $ARGUMENTS
+(If the line above still shows the literal ` + "`$ARGUMENTS`" + `, the arguments are whatever the user typed after invoking this skill, possibly nothing.)
+
+Run ` + "`posse role learn-guide`" + ` and follow it strictly: inspect existing role files, present a clear numbered proposal in the conversation language, and wait for explicit user approval before writing anything.
 `
 
 // TasksFrontmatter 是编排技能的头部，不带 Posse 的标记：`posse task guide --skill` 给用户自己放的技能用，
@@ -74,6 +89,7 @@ func PosseSkills() []PosseSkill {
 	return []PosseSkill{
 		{TasksSkill, withMarker(TasksFrontmatter()) + tasksBody},
 		{RenameSkill, renameSkill},
+		{LearnSkill, learnSkill},
 	}
 }
 

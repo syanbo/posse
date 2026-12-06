@@ -1,11 +1,14 @@
 package cli
 
 import (
+	"errors"
 	"flag"
 	"fmt"
+	"os"
 	"strings"
 
 	"posse/internal/agent"
+	"posse/internal/rpc"
 	"posse/internal/store"
 )
 
@@ -61,11 +64,62 @@ func cmdRoleShow(e *env, args []string) error {
 	if len(pos) > 1 {
 		return fmt.Errorf("usage: posse role show <role>")
 	}
-	var r store.Role
-	if err := e.call("role.get", map[string]string{"role": pos[0]}, &r); err != nil {
-		return err
+	type roleShowUsage struct {
+		RoleID      string                      `json:"roleId"`
+		Discussions []store.RoleDiscussionUsage `json:"discussions"`
+		Squads      []store.RoleSquadUsage      `json:"squads"`
+		Schedules   []struct {
+			ID      string `json:"id"`
+			Name    string `json:"name"`
+			Expr    string `json:"expr,omitempty"`
+			Enabled bool   `json:"enabled"`
+		} `json:"schedules"`
+		LarkBots []struct {
+			Label string `json:"label"`
+		} `json:"larkBots"`
+		Terminals []struct {
+			ID          string `json:"id"`
+			WorkspaceID string `json:"workspaceId"`
+			Title       string `json:"title,omitempty"`
+		} `json:"terminals"`
+		DeleteBlockedBy []string `json:"deleteBlockedBy,omitempty"`
 	}
-	return e.emit(r, func() {
+	var detail struct {
+		Role        store.Role    `json:"role"`
+		Soul        string        `json:"soul"`
+		SoulBytes   int           `json:"soulBytes"`
+		Memory      string        `json:"memory"`
+		MemoryBytes int           `json:"memoryBytes"`
+		Usage       roleShowUsage `json:"usage"`
+	}
+	if err := e.call("role.detail", map[string]string{"role": pos[0]}, &detail); err != nil {
+		var re *rpc.Error
+		if errors.As(err, &re) && re.Code == rpc.CodeUnknown {
+			if gerr := e.call("role.get", map[string]string{"role": pos[0]}, &detail.Role); gerr != nil {
+				return gerr
+			}
+		} else {
+			return err
+		}
+	}
+	r := detail.Role
+	type roleShowOut struct {
+		store.Role
+		Soul        string        `json:"soul,omitempty"`
+		SoulBytes   int           `json:"soulBytes,omitempty"`
+		Memory      string        `json:"memory,omitempty"`
+		MemoryBytes int           `json:"memoryBytes,omitempty"`
+		Usage       roleShowUsage `json:"usage"`
+	}
+	out := roleShowOut{
+		Role:        r,
+		Soul:        detail.Soul,
+		SoulBytes:   detail.SoulBytes,
+		Memory:      detail.Memory,
+		MemoryBytes: detail.MemoryBytes,
+		Usage:       detail.Usage,
+	}
+	return e.emit(out, func() {
 		fmt.Fprintf(e.out, "id:          %s\n", r.ID)
 		fmt.Fprintf(e.out, "name:        %s\n", r.Name)
 		fmt.Fprintf(e.out, "permission:  %s\n", r.Permission)
@@ -100,13 +154,59 @@ func cmdRoleShow(e *env, args []string) error {
 		if r.Description != "" {
 			fmt.Fprintf(e.out, "description: %s\n", r.Description)
 		}
+		if detail.SoulBytes > 0 {
+			fmt.Fprintf(e.out, "soul:        %d bytes\n", detail.SoulBytes)
+		}
+		if detail.MemoryBytes > 0 {
+			fmt.Fprintf(e.out, "memory:      %d bytes\n", detail.MemoryBytes)
+		}
+		if len(detail.Usage.Discussions) > 0 {
+			names := make([]string, 0, len(detail.Usage.Discussions))
+			for _, d := range detail.Usage.Discussions {
+				names = append(names, fmt.Sprintf("%s (%s)", d.Title, d.Status))
+			}
+			fmt.Fprintf(e.out, "discussions: %s\n", strings.Join(names, ", "))
+		}
+		if len(detail.Usage.Squads) > 0 {
+			names := make([]string, 0, len(detail.Usage.Squads))
+			for _, sq := range detail.Usage.Squads {
+				lbl := sq.Name
+				if sq.IsLead {
+					lbl += " [lead]"
+				}
+				names = append(names, lbl)
+			}
+			fmt.Fprintf(e.out, "squads:      %s\n", strings.Join(names, ", "))
+		}
+		if len(detail.Usage.Schedules) > 0 {
+			names := make([]string, 0, len(detail.Usage.Schedules))
+			for _, sc := range detail.Usage.Schedules {
+				names = append(names, sc.Name)
+			}
+			fmt.Fprintf(e.out, "schedules:   %s\n", strings.Join(names, ", "))
+		}
+		if len(detail.Usage.LarkBots) > 0 {
+			names := make([]string, 0, len(detail.Usage.LarkBots))
+			for _, b := range detail.Usage.LarkBots {
+				names = append(names, b.Label)
+			}
+			fmt.Fprintf(e.out, "feishu:      %s\n", strings.Join(names, ", "))
+		}
+		if len(detail.Usage.Terminals) > 0 {
+			names := make([]string, 0, len(detail.Usage.Terminals))
+			for _, tm := range detail.Usage.Terminals {
+				names = append(names, tm.ID)
+			}
+			fmt.Fprintf(e.out, "terminals:   %s\n", strings.Join(names, ", "))
+		}
 	})
 }
 
 func cmdRoleAdd(e *env, args []string) error {
 	fs := flag.NewFlagSet("role add", flag.ContinueOnError)
 	name := fs.String("name", "", "role display name")
-	desc := fs.String("desc", "", "role responsibilities")
+	desc := fs.String("desc", "", "role summary or responsibilities")
+	soul := fs.String("soul", "", "optional SOUL.md persona and instructions")
 	agentName := fs.String("agent", "", "agent name (claude|codex|antigravity|grok)")
 	model := fs.String("model", "", "default model")
 	effort := fs.String("effort", "", "default reasoning effort")
@@ -126,8 +226,7 @@ func cmdRoleAdd(e *env, args []string) error {
 	if len(pos) > 0 || strings.TrimSpace(*name) == "" {
 		return fmt.Errorf("usage: posse role add --name <name> [--desc D] [--agent A] [--model M] [--effort E] [--permission readonly|ask|skip] [--workspace W] [--color 0..5] [--avatar PATH] [--skill S]... [--write-path P]... [--read-only-host HOST]... [--trusted-script PATH]...")
 	}
-	var saved store.Role
-	if err := e.call("role.save", map[string]any{
+	params := map[string]any{
 		"name":               *name,
 		"description":        *desc,
 		"agent":              *agentName,
@@ -141,7 +240,13 @@ func cmdRoleAdd(e *env, args []string) error {
 		"writePaths":         []string(writePaths),
 		"readOnlyHosts":      []string(readOnlyHosts),
 		"trustedScripts":     []string(trustedScripts),
-	}, &saved); err != nil {
+		"caller":             os.Getenv("POSSE_TERMINAL_ID"),
+	}
+	if strings.TrimSpace(*soul) != "" {
+		params["soul"] = *soul
+	}
+	var saved store.Role
+	if err := e.call("role.save", params, &saved); err != nil {
 		return err
 	}
 	return e.emit(saved, func() {
@@ -152,7 +257,8 @@ func cmdRoleAdd(e *env, args []string) error {
 func cmdRoleEdit(e *env, args []string) error {
 	fs := flag.NewFlagSet("role edit", flag.ContinueOnError)
 	name := fs.String("name", "", "new role name")
-	desc := fs.String("desc", "", "new responsibilities")
+	desc := fs.String("desc", "", "new role summary or responsibilities")
+	soul := fs.String("soul", "", "replace SOUL.md persona instructions")
 	agentName := fs.String("agent", "", "agent name")
 	model := fs.String("model", "", "default model")
 	effort := fs.String("effort", "", "default reasoning effort")
@@ -255,6 +361,10 @@ func cmdRoleEdit(e *env, args []string) error {
 		"writePaths":         cur.WritePaths,
 		"readOnlyHosts":      cur.ReadOnlyHosts,
 		"trustedScripts":     cur.TrustedScripts,
+		"caller":             os.Getenv("POSSE_TERMINAL_ID"),
+	}
+	if set["soul"] {
+		params["soul"] = *soul
 	}
 	if *clearAvatar {
 		params["avatarRemove"] = true
@@ -285,7 +395,10 @@ func cmdRoleRm(e *env, args []string) error {
 	var out struct {
 		Deleted string `json:"deleted"`
 	}
-	if err := e.call("role.delete", map[string]string{"role": pos[0]}, &out); err != nil {
+	if err := e.call("role.delete", map[string]string{
+		"role":   pos[0],
+		"caller": os.Getenv("POSSE_TERMINAL_ID"),
+	}, &out); err != nil {
 		return err
 	}
 	return e.emit(out, func() {
@@ -334,7 +447,10 @@ func cmdRoleReorder(e *env, args []string) error {
 	var out struct {
 		Roles []store.Role `json:"roles"`
 	}
-	if err := e.call("role.reorder", map[string]any{"ids": ids}, &out); err != nil {
+	if err := e.call("role.reorder", map[string]any{
+		"ids":    ids,
+		"caller": os.Getenv("POSSE_TERMINAL_ID"),
+	}, &out); err != nil {
 		return err
 	}
 	return e.emit(out, func() {
@@ -346,6 +462,7 @@ func cmdRoleReorder(e *env, args []string) error {
 
 func cmdRoleMemory(e *env, args []string) error {
 	fs := flag.NewFlagSet("role memory", flag.ContinueOnError)
+	selfFlag := fs.Bool("self", false, "target the current terminal's bound role")
 	setText := fs.String("set", "", "replace role long-term memory content")
 	appendText := fs.String("append", "", "append a note to role long-term memory")
 	clearMem := fs.Bool("clear", false, "clear role long-term memory")
@@ -353,11 +470,16 @@ func cmdRoleMemory(e *env, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := need(pos, 1, "role memory"); err != nil {
-		return err
+	if *selfFlag && len(pos) > 0 {
+		return fmt.Errorf("cannot combine --self with explicit role")
 	}
-	if len(pos) > 1 {
-		return fmt.Errorf("usage: posse role memory <role> [--set TEXT | --append TEXT | --clear]")
+	if !*selfFlag {
+		if err := need(pos, 1, "role memory"); err != nil {
+			return err
+		}
+		if len(pos) > 1 {
+			return fmt.Errorf("usage: posse role memory (<role> | --self) [--set TEXT | --append TEXT | --clear]")
+		}
 	}
 	visited := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
@@ -376,37 +498,40 @@ func cmdRoleMemory(e *env, args []string) error {
 		Content string `json:"content"`
 		Bytes   int    `json:"bytes"`
 	}
+	baseParams := func() map[string]any {
+		m := map[string]any{"caller": os.Getenv("POSSE_TERMINAL_ID")}
+		if *selfFlag {
+			m["self"] = true
+		} else {
+			m["role"] = pos[0]
+		}
+		return m
+	}
 	var out memResp
 	switch {
 	case *clearMem:
-		if err := e.call("role.memory.set", map[string]any{"role": pos[0], "content": ""}, &out); err != nil {
+		p := baseParams()
+		p["mode"] = "set"
+		p["content"] = ""
+		if err := e.call("role.memory.set", p, &out); err != nil {
 			return err
 		}
 	case visited["set"]:
-		if err := e.call("role.memory.set", map[string]any{"role": pos[0], "content": *setText}, &out); err != nil {
+		p := baseParams()
+		p["mode"] = "set"
+		p["content"] = *setText
+		if err := e.call("role.memory.set", p, &out); err != nil {
 			return err
 		}
 	case visited["append"]:
-		var cur memResp
-		if err := e.call("role.memory.get", map[string]any{"role": pos[0]}, &cur); err != nil {
-			return err
-		}
-		note := strings.TrimSpace(*appendText)
-		next := cur.Content
-		if note != "" {
-			if next != "" {
-				next += "\n"
-			}
-			if !strings.HasPrefix(note, "- ") && !strings.HasPrefix(note, "* ") {
-				note = "- " + note
-			}
-			next += note
-		}
-		if err := e.call("role.memory.set", map[string]any{"id": cur.ID, "content": next}, &out); err != nil {
+		p := baseParams()
+		p["mode"] = "append"
+		p["content"] = *appendText
+		if err := e.call("role.memory.set", p, &out); err != nil {
 			return err
 		}
 	default:
-		if err := e.call("role.memory.get", map[string]any{"role": pos[0]}, &out); err != nil {
+		if err := e.call("role.memory.get", baseParams(), &out); err != nil {
 			return err
 		}
 	}
@@ -417,4 +542,126 @@ func cmdRoleMemory(e *env, args []string) error {
 		}
 		fmt.Fprintln(e.out, out.Content)
 	})
+}
+
+func cmdRoleSoul(e *env, args []string) error {
+	fs := flag.NewFlagSet("role soul", flag.ContinueOnError)
+	selfFlag := fs.Bool("self", false, "target the current terminal's bound role")
+	setText := fs.String("set", "", "replace role SOUL.md content")
+	clearSoul := fs.Bool("clear", false, "clear role SOUL.md")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if *selfFlag && len(pos) > 0 {
+		return fmt.Errorf("cannot combine --self with explicit role")
+	}
+	if !*selfFlag {
+		if err := need(pos, 1, "role soul"); err != nil {
+			return err
+		}
+		if len(pos) > 1 {
+			return fmt.Errorf("usage: posse role soul (<role> | --self) [--set TEXT | --clear]")
+		}
+	}
+	visited := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+	if visited["set"] && visited["clear"] {
+		return fmt.Errorf("use at most one of --set or --clear")
+	}
+	type soulResp struct {
+		ID      string `json:"id"`
+		Content string `json:"content"`
+		Bytes   int    `json:"bytes"`
+	}
+	p := map[string]any{"caller": os.Getenv("POSSE_TERMINAL_ID")}
+	if *selfFlag {
+		p["self"] = true
+	} else {
+		p["role"] = pos[0]
+	}
+	var out soulResp
+	switch {
+	case *clearSoul:
+		p["content"] = ""
+		if err := e.call("role.soul.set", p, &out); err != nil {
+			return err
+		}
+	case visited["set"]:
+		p["content"] = *setText
+		if err := e.call("role.soul.set", p, &out); err != nil {
+			return err
+		}
+	default:
+		if err := e.call("role.soul.get", p, &out); err != nil {
+			return err
+		}
+	}
+	return e.emit(out, func() {
+		if out.Content == "" {
+			fmt.Fprintln(e.out, "(empty)")
+			return
+		}
+		fmt.Fprintln(e.out, out.Content)
+	})
+}
+
+const roleLearnGuideText = `# Posse Learn: Capture Reusable Lessons
+
+Use this guide when the user explicitly invokes posse-learn to persist durable lessons from the current session.
+Present your proposed diff and questions to the user in the language used in the conversation.
+
+## 1. Discover the Lesson
+- If the user passed a focus argument, capture that lesson directly.
+- Otherwise, review recent turns for explicit user corrections, failed attempts vs. the eventual fix, and root causes.
+- If the session produced nothing durable or reusable, say so plainly and stop without proposing edits.
+
+## 2. Inspect Existing Context First
+- If POSSE_ROLE_ID is set (a role-bound terminal):
+  - Read current files before proposing changes:
+    posse role memory --self
+    posse role soul --self
+- If POSSE_ROLE_ID is empty (an unbound workspace terminal) or the lesson spans multiple roles:
+  - Run: posse role list
+  - Read each candidate role's memory/soul if needed:
+    posse role memory <role>
+    posse role soul <role>
+- If Posse daemon is unavailable, fall back to proposing edits for the repository's AGENTS.md only.
+
+## 3. Route Each Lesson to the Right Home
+- Role MEMORY.md (default for role-specific lessons): recurring conventions, pitfalls, debugging recipes, and commands for that role. Keep entries concise; prefer merging or updating existing bullets over duplicating them. If approaching the 4096-byte prompt injection budget, propose a deduplicated/trimmed replacement.
+- Role SOUL.md (low-frequency): changes to persona, tone, decision posture, or review principles. Never put hard permission/write-path limits only in SOUL.md; those belong in structured role settings.
+- Repository AGENTS.md: build, test, or workflow invariants that apply to every role working in this repository.
+
+## 4. Handle Multi-Role and Unbound Sessions
+- Multi-role lessons: split into one numbered proposal with separate target sections (for example: [1] Frontend -> MEMORY.md, [2] Backend -> MEMORY.md, [3] AGENTS.md) so the user can approve all or pick specific numbers.
+- Unbound sessions: put repo-wide rules in AGENTS.md; for role-specific lessons, name the candidate role in the proposal (or list candidate roles and ask the user to choose if ambiguous). Never guess silently.
+
+## 5. Mandatory Proposal Before Writing
+- NEVER modify role memory, SOUL.md, or AGENTS.md before the user explicitly approves your proposal.
+- Print a clear numbered proposal showing: target (role + file or AGENTS.md), exact lines to add/update/remove, and brief rationale.
+- Wait for explicit user confirmation.
+
+## 6. Apply After Approval (Respecting Read-Only Boundaries)
+- Editable sessions (ask / skip / unbound):
+  - Append a new note atomically: posse role memory (--self | <role>) --append "<concise bullet>"
+  - Replace/compact memory:        posse role memory (--self | <role>) --set "<full markdown>"
+  - Update SOUL.md:                posse role soul (--self | <role>) --set "<full markdown>"
+- Strict read-only sessions (POSSE_READONLY=1):
+  - ONLY self-append to MEMORY.md is permitted (<= 1024 bytes, interactive terminals only; Feishu and scheduled runs are rejected):
+    posse role memory --self --append "<concise bullet>"
+  - Read-only sessions CANNOT edit SOUL.md, replace/clear MEMORY.md, modify other roles, or edit repository AGENTS.md. For those targets, print the exact suggested diff or command for the user to apply.
+`
+
+func cmdRoleLearnGuide(e *env, args []string) error {
+	fs := flag.NewFlagSet("role learn-guide", flag.ContinueOnError)
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 0 {
+		return fmt.Errorf("usage: posse role learn-guide")
+	}
+	fmt.Fprint(e.out, roleLearnGuideText)
+	return nil
 }

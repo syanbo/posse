@@ -44,7 +44,9 @@ type roleSaveParams struct {
 	TrustedScripts     []string `json:"trustedScripts,omitempty"`
 	Skills             []string `json:"skills,omitempty"`
 	WritePaths         []string `json:"writePaths,omitempty"`
+	Soul               *string  `json:"soul,omitempty"`
 	Memory             *string  `json:"memory,omitempty"`
+	Caller             string   `json:"caller,omitempty"`
 }
 
 func (d *Daemon) roleList(ctx context.Context, _ json.RawMessage) (any, error) {
@@ -92,6 +94,8 @@ func (d *Daemon) syncRolePolicies() {
 	if d.store == nil || strings.TrimSpace(d.cfg.Home) == "" {
 		return
 	}
+	d.rolePolicyMu.Lock()
+	defer d.rolePolicyMu.Unlock()
 	roles, err := d.store.Roles()
 	if err != nil {
 		log.Printf("sync role policies: %v", err)
@@ -242,9 +246,15 @@ func (d *Daemon) roleSave(ctx context.Context, raw json.RawMessage) (any, error)
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
+	if err := d.rejectReadOnlyRoleMutation(ctx, p.Caller); err != nil {
+		return nil, err
+	}
 	role, err := d.normalizeRoleParams(p)
 	if err != nil {
 		return nil, err
+	}
+	if p.Soul != nil && len(normalizeRoleText(*p.Soul)) > maxRoleSoulBytes {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "role soul is too long")
 	}
 	if p.Memory != nil && len(normalizeRoleMemoryContent(*p.Memory)) > maxRoleMemoryBytes {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "role memory is too long")
@@ -323,9 +333,16 @@ func (d *Daemon) roleSave(ctx context.Context, raw json.RawMessage) (any, error)
 	if err != nil {
 		return nil, rpc.Errorf(rpc.CodeInternal, "save role: %v", err)
 	}
+	// SaveRole 一旦提交成功，无论后续双文件写入是否报 I/O 错，都必须同步策略快照并向既有成员传播配置。
+	var fileErr error
+	if p.Soul != nil {
+		if _, _, serr := d.writeRoleSoul(saved.ID, *p.Soul); serr != nil {
+			fileErr = serr
+		}
+	}
 	if p.Memory != nil {
-		if _, _, merr := d.writeRoleMemory(saved.ID, *p.Memory); merr != nil {
-			return nil, merr
+		if _, _, merr := d.writeRoleMemory(saved.ID, *p.Memory); merr != nil && fileErr == nil {
+			fileErr = merr
 		}
 	}
 	d.syncRolePolicies()
@@ -335,6 +352,9 @@ func (d *Daemon) roleSave(ctx context.Context, raw json.RawMessage) (any, error)
 		if hasPrev && (saved.Avatar != prevAvatar || saved.Color != prevColor) {
 			d.taskNotify()
 		}
+	}
+	if fileErr != nil {
+		return nil, fileErr
 	}
 	return roleSaveResult{Role: saved, PendingMembers: pending}, nil
 }
@@ -398,32 +418,66 @@ func (d *Daemon) propagateRole(ctx context.Context, role store.Role) int {
 	return pending
 }
 
-// larkRoleReferences 列出飞书配置里仍引用该角色的机器人和群分身（显示名）。
-func (d *Daemon) larkRoleReferences(roleID string) []string {
+// larkRoleUsages 在 d.lark.cfgMu 保护下列出飞书配置里引用指定角色的机器人与群分身，供 role.usage 与 roleDelete 统一复用。
+func (d *Daemon) larkRoleUsages(roleID string) []roleLarkUsage {
+	if roleID == "" || d.cfg.Home == "" {
+		return nil
+	}
+	d.lark.cfgMu.Lock()
 	cfg, err := lark.LoadConfig(d.cfg.Home)
+	d.lark.cfgMu.Unlock()
 	if err != nil {
 		return nil
 	}
-	var refs []string
+	var out []roleLarkUsage
 	for _, b := range cfg.Bots {
+		botName := cmp.Or(strings.TrimSpace(b.Name), strings.TrimSpace(b.Profile), b.ID)
 		if b.RoleID == roleID {
-			refs = append(refs, b.Name)
+			out = append(out, roleLarkUsage{
+				BotID:   b.ID,
+				BotName: botName,
+				Label:   botName,
+			})
 		}
 		for _, ch := range b.Chats {
 			if ch.RoleID == roleID {
-				refs = append(refs, b.Name+" / "+cmp.Or(ch.Name, ch.ChatID))
+				chatName := cmp.Or(strings.TrimSpace(ch.Name), ch.ChatID)
+				out = append(out, roleLarkUsage{
+					BotID:    b.ID,
+					BotName:  botName,
+					ChatID:   ch.ChatID,
+					ChatName: chatName,
+					Label:    botName + " / " + chatName,
+				})
 			}
 		}
+	}
+	return out
+}
+
+// larkRoleReferences 列出飞书配置里仍引用该角色的机器人和群分身（显示名）。
+func (d *Daemon) larkRoleReferences(roleID string) []string {
+	usages := d.larkRoleUsages(roleID)
+	if len(usages) == 0 {
+		return nil
+	}
+	refs := make([]string, 0, len(usages))
+	for _, u := range usages {
+		refs = append(refs, u.Label)
 	}
 	return refs
 }
 
-func (d *Daemon) roleDelete(_ context.Context, raw json.RawMessage) (any, error) {
+func (d *Daemon) roleDelete(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
-		Role string `json:"role"`
-		ID   string `json:"id"`
+		Role   string `json:"role"`
+		ID     string `json:"id"`
+		Caller string `json:"caller,omitempty"`
 	}
 	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	if err := d.rejectReadOnlyRoleMutation(ctx, p.Caller); err != nil {
 		return nil, err
 	}
 	id := strings.TrimSpace(p.ID)
@@ -466,16 +520,20 @@ func (d *Daemon) roleDelete(_ context.Context, raw json.RawMessage) (any, error)
 	if err != nil {
 		return nil, rpc.Errorf(rpc.CodeInternal, "delete role: %v", err)
 	}
-	d.deleteRoleMemory(found.ID)
+	d.deleteRoleFiles(found.ID)
 	d.syncRolePolicies()
 	return map[string]any{"deleted": found.ID}, nil
 }
 
-func (d *Daemon) roleReorder(_ context.Context, raw json.RawMessage) (any, error) {
+func (d *Daemon) roleReorder(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
-		IDs []string `json:"ids"`
+		IDs    []string `json:"ids"`
+		Caller string   `json:"caller,omitempty"`
 	}
 	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	if err := d.rejectReadOnlyRoleMutation(ctx, p.Caller); err != nil {
 		return nil, err
 	}
 	if err := d.store.ReorderRoles(p.IDs); err != nil {

@@ -1175,6 +1175,10 @@ func isSafeReadOnlyTokensInContext(tokens []shellToken, roots ScratchRoots, cwdI
 }
 
 func isSafeReadOnlyPosse(args []string) bool {
+	// 对 posse role 子命令使用未截断 `--` 的原始参数做严格匹配，防止 `-- OtherRole` 绕过位置参数检查。
+	if firstPosseSubcommand(args) == "role" {
+		return isSafeReadOnlyPosseRole(args)
+	}
 	// posse CLI 在 -- 之前任意位置的 -h/--help 都只打印帮助不执行写操作
 	var rest []string
 	for _, a := range args {
@@ -1215,6 +1219,78 @@ func isSafeReadOnlyPosse(args []string) bool {
 		return strings.TrimSpace(os.Getenv("POSSE_SCHEDULE_ID")) != ""
 	}
 	return false
+}
+
+func firstPosseSubcommand(args []string) string {
+	for _, a := range args {
+		if a == "--" {
+			return ""
+		}
+		if a == "--json" {
+			continue
+		}
+		return a
+	}
+	return ""
+}
+
+// isSafeReadOnlyPosseRole 严格校验只读会话中的 posse role 命令：
+// 1. 绝不放行任何 role soul 写入，也不放行 role memory 的 --set/--clear 或跨角色写；
+// 2. 写白名单仅允许精确匹配且不含 `--` 的 `posse role memory --self --append <非空文本>`。
+func isSafeReadOnlyPosseRole(args []string) bool {
+	tokens := make([]string, 0, len(args))
+	for _, a := range args {
+		if a == "--" {
+			// 拒绝 `--` 避免与 Go flag 解析器在位置参数边界上产生不对称
+			return false
+		}
+		if a == "-h" || a == "--help" {
+			return true
+		}
+		if a == "--json" {
+			continue
+		}
+		tokens = append(tokens, a)
+	}
+	if len(tokens) < 2 || tokens[0] != "role" {
+		return false
+	}
+	switch tokens[1] {
+	case "list", "learn-guide":
+		return len(tokens) == 2
+	case "show":
+		return len(tokens) == 3 && tokens[2] != "" && !strings.HasPrefix(tokens[2], "-")
+	case "soul":
+		if len(tokens) != 3 {
+			return false
+		}
+		return tokens[2] == "--self" || (tokens[2] != "" && !strings.HasPrefix(tokens[2], "-"))
+	case "memory":
+		switch len(tokens) {
+		case 3:
+			return tokens[2] == "--self" || (tokens[2] != "" && !strings.HasPrefix(tokens[2], "-"))
+		case 4:
+			if tokens[2] == "--self" && strings.HasPrefix(tokens[3], "--append=") {
+				return strings.TrimSpace(strings.TrimPrefix(tokens[3], "--append=")) != ""
+			}
+			if tokens[3] == "--self" && strings.HasPrefix(tokens[2], "--append=") {
+				return strings.TrimSpace(strings.TrimPrefix(tokens[2], "--append=")) != ""
+			}
+			return false
+		case 5:
+			if tokens[2] == "--self" && tokens[3] == "--append" {
+				return strings.TrimSpace(tokens[4]) != ""
+			}
+			if tokens[2] == "--append" && tokens[4] == "--self" {
+				return strings.TrimSpace(tokens[3]) != ""
+			}
+			return false
+		default:
+			return false
+		}
+	default:
+		return false
+	}
 }
 
 func isSafeReadOnlyFile(args []string) bool {

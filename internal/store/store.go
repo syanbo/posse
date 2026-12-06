@@ -224,7 +224,8 @@ func Open(path string) (*Store, error) {
 	// 回答的唯一约束改成讨论内唯一（加入者的问题 ID 来自别的电脑），新索引在 collabSchema 里；
 	// 初始执行的唯一约束改成 (message, member)，允许一条消息同时 @ 多位成员各排一轮。
 	if _, err := db.Exec(`DROP INDEX IF EXISTS disc_messages_answer; DROP INDEX IF EXISTS disc_executions_request;
-		CREATE UNIQUE INDEX IF NOT EXISTS disc_executions_request2 ON disc_executions(message, member) WHERE retry_of = '';` + collabSchema); err != nil {
+		CREATE UNIQUE INDEX IF NOT EXISTS disc_executions_request2 ON disc_executions(message, member) WHERE retry_of = '';
+		CREATE INDEX IF NOT EXISTS disc_members_role ON disc_members(role_id) WHERE role_id != '';` + collabSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}

@@ -459,6 +459,7 @@ func (d *Daemon) executeScheduleRun(runCtx context.Context, cancel context.Cance
 	// 并在创建任何工作区前校验 agent 配置与硬只读能力，避免无效配置残留 worktree。
 	effective := sc
 	var rolePtr *store.Role
+	var roleSoul string
 	var roleMem string
 	if sc.RoleID != "" {
 		r, rerr := d.store.Role(sc.RoleID)
@@ -467,6 +468,7 @@ func (d *Daemon) executeScheduleRun(runCtx context.Context, cancel context.Cance
 			return
 		}
 		rolePtr = &r
+		roleSoul = d.roleSoulText(r.ID)
 		roleMem = d.roleMemorySection(r.ID)
 		effective.Permission = cmp.Or(r.Permission, store.RolePermAsk)
 		if ag := agent.NormalizeName(r.Agent); ag != "" {
@@ -574,7 +576,7 @@ func (d *Daemon) executeScheduleRun(runCtx context.Context, cancel context.Cance
 		Status:      store.TaskRunning,
 		CreatedAt:   startNow,
 	}
-	prompt := scheduleWorkerPromptWithRole(effective, run, t, w, memPath, rolePtr, roleMem)
+	prompt := scheduleWorkerPromptWithRole(effective, run, t, w, memPath, rolePtr, roleSoul, roleMem)
 	env := scheduleLaunchEnv(effective, run, t, memPath)
 
 	d.handoff.startMu.RLock()
@@ -1337,10 +1339,10 @@ func (d *Daemon) readScheduleMemorySafe(scheduleID string) string {
 }
 
 func scheduleWorkerPrompt(sc store.Schedule, run store.ScheduleRun, t store.Task, w store.Workspace, memPath string) string {
-	return scheduleWorkerPromptWithRole(sc, run, t, w, memPath, nil, "")
+	return scheduleWorkerPromptWithRole(sc, run, t, w, memPath, nil, "", "")
 }
 
-func scheduleWorkerPromptWithRole(sc store.Schedule, run store.ScheduleRun, t store.Task, w store.Workspace, memPath string, role *store.Role, roleMemory string) string {
+func scheduleWorkerPromptWithRole(sc store.Schedule, run store.ScheduleRun, t store.Task, w store.Workspace, memPath string, role *store.Role, roleSoul, roleMemory string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "You are running a Posse scheduled task.\n")
 	fmt.Fprintf(&b, "Schedule: %s (%s)\nRun ID: %s (%s)\nTask ID: %s\n", sc.Name, sc.ID, run.ID, run.TriggerKind, t.ID)
@@ -1358,11 +1360,7 @@ func scheduleWorkerPromptWithRole(sc store.Schedule, run store.ScheduleRun, t st
 			b.WriteString(" (auto-execute)")
 		}
 		b.WriteByte('\n')
-		if desc := strings.TrimSpace(role.Description); desc != "" {
-			b.WriteString("Role Instructions:\n")
-			b.WriteString(desc)
-			b.WriteByte('\n')
-		}
+		writeRoleIdentitySection(&b, role.Description, roleSoul, "")
 		if capNote := roleCapabilityNote(*role); capNote != "" {
 			b.WriteString(capNote)
 			b.WriteByte('\n')

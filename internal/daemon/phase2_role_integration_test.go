@@ -92,7 +92,7 @@ func TestPhase2TaskStartWithRoleAndRestoreNoEscalation(t *testing.T) {
 	}
 
 	// 1. 校验 workerPromptWithRole 完整注入角色职责、Skills、记忆
-	prompt := workerPromptWithRole(store.Task{ID: "k_test1", Agent: "claude", Spec: "Review auth.go"}, ws, &roRole, d.roleMemorySection(roRole.ID))
+	prompt := workerPromptWithRole(store.Task{ID: "k_test1", Agent: "claude", Spec: "Review auth.go"}, ws, &roRole, d.roleSoulText(roRole.ID), d.roleMemorySection(roRole.ID))
 	for _, want := range []string{"Security Auditor", "Audit code strictly", "security-check", "Always check SQL injection", "Review auth.go"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("worker prompt missing %q:\n%s", want, prompt)

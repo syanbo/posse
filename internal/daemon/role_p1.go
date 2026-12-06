@@ -78,6 +78,7 @@ type DiscoveredRole struct {
 	SourceKind string     `json:"sourceKind"` // claude | cursor | posse
 	SourcePath string     `json:"sourcePath"` // 相对工作区根目录的路径（斜杠分隔）
 	Role       store.Role `json:"role"`
+	Soul       string     `json:"soul,omitempty"` // 仓库角色 Markdown 正文（导入时写入 SOUL.md）
 }
 
 type roleDiscoverParams struct {
@@ -173,11 +174,12 @@ func discoverRepoRoles(root string) []DiscoveredRole {
 				continue
 			}
 			relPath := filepath.ToSlash(filepath.Join(append(append([]string(nil), src.parts...), ent.Name())...))
-			role := parseRepoRoleFile(src.kind, ent.Name(), string(raw))
+			role, soul := parseRepoRoleFile(src.kind, ent.Name(), string(raw))
 			out = append(out, DiscoveredRole{
 				SourceKind: src.kind,
 				SourcePath: relPath,
 				Role:       role,
+				Soul:       soul,
 			})
 		}
 	}
@@ -221,7 +223,17 @@ func readBoundedRegularFile(path string, maxBytes int64) ([]byte, bool) {
 	return raw, true
 }
 
-func parseRepoRoleFile(kind, fileName, content string) store.Role {
+func firstRoleSummaryLine(body string) string {
+	for _, line := range strings.Split(normalizeRoleText(body), "\n") {
+		line = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), "#"))
+		if line != "" {
+			return trimUTF8Bytes(line, 240)
+		}
+	}
+	return ""
+}
+
+func parseRepoRoleFile(kind, fileName, content string) (store.Role, string) {
 	fields, lists, body := parseRoleFrontmatter(content)
 	stem := strings.TrimSuffix(fileName, filepath.Ext(fileName))
 	name := strings.TrimSpace(fields["name"])
@@ -231,11 +243,12 @@ func parseRepoRoleFile(kind, fileName, content string) store.Role {
 	name = trimRunes(name, maxRoleNameRunes)
 
 	desc := strings.TrimSpace(fields["description"])
-	body = strings.TrimSpace(body)
-	if desc != "" && body != "" && !strings.Contains(body, desc) {
-		desc = desc + "\n\n" + body
-	} else if desc == "" {
-		desc = body
+	soul := normalizeRoleText(body)
+	if len(soul) > maxRoleSoulBytes {
+		soul = trimUTF8Bytes(soul, maxRoleSoulBytes)
+	}
+	if desc == "" && soul != "" {
+		desc = firstRoleSummaryLine(soul)
 	}
 	if len(desc) > maxRoleDescBytes {
 		desc = trimUTF8Bytes(desc, maxRoleDescBytes)
@@ -280,6 +293,9 @@ func parseRepoRoleFile(kind, fileName, content string) store.Role {
 			}
 		}
 	}
+	if ag == "grok" && perm == store.RolePermReadOnly {
+		perm = store.RolePermAsk
+	}
 	var writePaths []string
 	if perm != store.RolePermReadOnly {
 		for _, wp := range cleanStringSlice(collectFrontmatterList(fields, lists, "writePaths", "write_paths")) {
@@ -303,7 +319,7 @@ func parseRepoRoleFile(kind, fileName, content string) store.Role {
 		Color:       hashRoleColor(name),
 		Skills:      skillsList,
 		WritePaths:  writePaths,
-	}
+	}, soul
 }
 
 func inferRepoRolePermission(fields map[string]string, lists map[string][]string) string {
@@ -484,12 +500,14 @@ type roleGenerateParams struct {
 
 type roleGenerateResult struct {
 	Role      store.Role `json:"role"`
+	Soul      string     `json:"soul,omitempty"`
 	Generator string     `json:"generator"`
 }
 
 type roleGenerateDraft struct {
 	Name        string   `json:"name"`
 	Description string   `json:"description"`
+	Soul        string   `json:"soul"`
 	Agent       string   `json:"agent"`
 	Permission  string   `json:"permission"`
 	Color       int      `json:"color"`
@@ -570,14 +588,14 @@ func (d *Daemon) roleGenerate(ctx context.Context, raw json.RawMessage) (any, er
 			lastParsed = true
 			continue
 		}
-		role := sanitizeGeneratedRole(draft, enabled, availSkills)
+		role, soul := sanitizeGeneratedRole(draft, enabled, availSkills)
 		if role.Name == "" {
 			log.Printf("role.generate via %s returned empty name", cand.agent)
 			lastErr = errors.New("empty name")
 			lastParsed = true
 			continue
 		}
-		return roleGenerateResult{Role: role, Generator: cand.agent}, nil
+		return roleGenerateResult{Role: role, Soul: soul, Generator: cand.agent}, nil
 	}
 	if lastParsed {
 		if lastErr != nil && lastErr.Error() == "empty name" {
@@ -660,10 +678,10 @@ func buildRoleGeneratePrompt(userPrompt string, enabled, availSkills []string, l
 	var b strings.Builder
 	b.WriteString("You generate a structured Posse AI coding agent role configuration.\n")
 	b.WriteString("Return ONLY a single raw JSON object (no markdown fences, no commentary) with these exact keys:\n")
-	b.WriteString(`{"name":"short role name (<=20 chars)","description":"clear responsibilities, workflow, and hard constraints (2-4 concise sentences)","agent":"one of enabled agents or empty string","permission":"readonly | ask | skip","color":0,"skills":[],"writePaths":[]}` + "\n")
+	b.WriteString(`{"name":"short role name (<=20 chars)","description":"one-line summary for list/picker display","soul":"concise Markdown persona, communication style, principles, and workflow (SOUL.md)","agent":"one of enabled agents or empty string","permission":"readonly | ask | skip","color":0,"skills":[],"writePaths":[]}` + "\n")
 	fmt.Fprintf(&b, "Rules:\n- %s\n", langHint)
 	fmt.Fprintf(&b, "- Enabled agents: %s\n", strings.Join(enabled, ", "))
-	b.WriteString("- Use permission=\"readonly\" for reviewers, architects, auditors, triage/ops helpers that should not edit files; use \"ask\" for implementers; rarely use \"skip\".\n")
+	b.WriteString("- Use permission=\"readonly\" for reviewers, architects, auditors, triage/ops helpers that should not edit files (never pair grok with readonly; use ask for grok); use \"ask\" for implementers; rarely use \"skip\".\n")
 	b.WriteString("- color is an integer 0..5.\n")
 	if len(availSkills) > 0 {
 		fmt.Fprintf(&b, "- Pick 0 to 4 strictly matching skill names from this installed list (do not invent names): %s\n", strings.Join(availSkills, ", "))
@@ -759,11 +777,15 @@ func parseRoleGenerateJSON(raw string) (roleGenerateDraft, error) {
 	return roleGenerateDraft{}, errors.New("no JSON object found in output")
 }
 
-func sanitizeGeneratedRole(d roleGenerateDraft, enabled, availSkills []string) store.Role {
+func sanitizeGeneratedRole(d roleGenerateDraft, enabled, availSkills []string) (store.Role, string) {
 	name := trimRunes(strings.TrimSpace(d.Name), maxRoleNameRunes)
 	desc := strings.TrimSpace(d.Description)
 	if len(desc) > maxRoleDescBytes {
 		desc = trimUTF8Bytes(desc, maxRoleDescBytes)
+	}
+	soul := normalizeRoleText(d.Soul)
+	if len(soul) > maxRoleSoulBytes {
+		soul = trimUTF8Bytes(soul, maxRoleSoulBytes)
 	}
 	ag := agent.NormalizeName(strings.TrimSpace(d.Agent))
 	if ag != "" && (!agent.CanJoinDiscussion(ag) || !slices.Contains(enabled, ag)) {
@@ -773,6 +795,9 @@ func sanitizeGeneratedRole(d roleGenerateDraft, enabled, availSkills []string) s
 	switch perm {
 	case store.RolePermReadOnly, store.RolePermAsk, store.RolePermSkip:
 	default:
+		perm = store.RolePermAsk
+	}
+	if ag == "grok" && perm == store.RolePermReadOnly {
 		perm = store.RolePermAsk
 	}
 	var skillsOut []string
@@ -806,5 +831,5 @@ func sanitizeGeneratedRole(d roleGenerateDraft, enabled, availSkills []string) s
 		Color:       store.NormalizeRoleColor(d.Color),
 		Skills:      skillsOut,
 		WritePaths:  writePaths,
-	}
+	}, soul
 }

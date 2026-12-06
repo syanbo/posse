@@ -45,6 +45,30 @@ func roleCapabilityNote(r store.Role) string {
 	return strings.TrimSpace(b.String())
 }
 
+// writeRoleIdentitySection 按「SOUL.md 优先、老角色平滑回退 Description、群聊抑制重复注入」规则写入角色身份段。
+// 纯函数，可供 renderContext 等事务内渲染安全调用。
+func writeRoleIdentitySection(b *strings.Builder, desc, soul, existingMemberRole string) {
+	desc = strings.TrimSpace(desc)
+	soul = strings.TrimSpace(soul)
+	existingMemberRole = strings.TrimSpace(existingMemberRole)
+	if soul != "" {
+		if existingMemberRole == "" && desc != "" && !strings.Contains(soul, desc) {
+			b.WriteString("Role Summary: ")
+			b.WriteString(desc)
+			b.WriteByte('\n')
+		}
+		b.WriteString("Role Soul & Instructions:\n")
+		b.WriteString(soul)
+		b.WriteByte('\n')
+		return
+	}
+	if desc != "" && desc != existingMemberRole {
+		b.WriteString("Role Instructions:\n")
+		b.WriteString(desc)
+		b.WriteByte('\n')
+	}
+}
+
 // roleBrief 生成以全局角色启动独立终端时注入给 Agent 的角色职责与权限边界说明。
 func (d *Daemon) roleBrief(roleID string) string {
 	if roleID == "" || d.store == nil {
@@ -64,19 +88,17 @@ func (d *Daemon) roleBrief(roleID string) string {
 	case store.RolePermSkip:
 		b.WriteString(" (auto-execute)")
 	}
-	if desc := strings.TrimSpace(r.Description); desc != "" {
-		b.WriteString("\nRole Instructions:\n")
-		b.WriteString(desc)
-	}
+	b.WriteByte('\n')
+	writeRoleIdentitySection(&b, r.Description, d.roleSoulText(r.ID), "")
 	if capNote := roleCapabilityNote(r); capNote != "" {
-		b.WriteString("\n")
 		b.WriteString(capNote)
+		b.WriteByte('\n')
 	}
 	if mem := d.roleMemorySection(r.ID); mem != "" {
-		b.WriteString("\n")
 		b.WriteString(mem)
+		b.WriteByte('\n')
 	}
-	return b.String()
+	return strings.TrimRight(b.String(), "\n")
 }
 
 func joinBriefs(parts ...string) string {

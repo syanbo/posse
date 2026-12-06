@@ -1,0 +1,183 @@
+package daemon
+
+import (
+	"context"
+	"slices"
+	"strings"
+
+	"posse/internal/rpc"
+	"posse/internal/store"
+)
+
+// roleCallerInfo 是从内核对端 PID 与终端关联关系解析出的不可伪造调用方身份。
+type roleCallerInfo struct {
+	TerminalID  string
+	RoleID      string
+	IsReadOnly  bool
+	IsLark      bool
+	IsSchedule  bool
+	FromPeerPID bool
+}
+
+// resolveRoleCaller 优先通过 Unix Socket 内核 peerPID 匹配所属运行中终端，再与调用方传入的 caller 交叉校验，
+// 防止子进程通过伪造 POSSE_ROLE_ID 或 env -u POSSE_TERMINAL_ID 绕过只读边界。
+func (d *Daemon) resolveRoleCaller(ctx context.Context, callerParam string) (roleCallerInfo, error) {
+	var peerSess *session
+	if peerPID, ok := rpc.PeerPID(ctx); ok && peerPID > 0 {
+		for _, s := range d.sessionsIn("") {
+			if s == nil || !s.Running() {
+				continue
+			}
+			if root := s.Pid(); root > 0 && isDescendantOrSamePID(root, peerPID) {
+				peerSess = s
+				break
+			}
+		}
+	}
+
+	callerID := strings.TrimSpace(callerParam)
+	if peerSess != nil {
+		if callerID != "" && callerID != peerSess.ID {
+			return roleCallerInfo{}, rpc.Errorf(rpc.CodeBadRequest, "caller terminal mismatch")
+		}
+		callerID = peerSess.ID
+	}
+	if callerID == "" {
+		return roleCallerInfo{}, nil
+	}
+
+	info := roleCallerInfo{
+		TerminalID:  callerID,
+		FromPeerPID: peerSess != nil,
+	}
+	sess := peerSess
+	if sess == nil {
+		sess = d.liveSession(callerID)
+	}
+	if sess != nil {
+		info.RoleID = strings.TrimSpace(sess.RoleID)
+		if sessionCommandReadOnly(sess.Command) {
+			info.IsReadOnly = true
+		}
+	}
+
+	if d.store != nil {
+		if d.store.IsLarkTerminal(callerID) {
+			info.IsLark = true
+		}
+		if sc, run, err := d.store.ScheduleByWorker(callerID); err == nil && run.Status == store.ScheduleRunRunning {
+			info.IsSchedule = true
+			if sc.RoleID != "" {
+				info.RoleID = sc.RoleID
+			}
+			if strings.EqualFold(sc.Permission, store.SchedulePermReadOnly) {
+				info.IsReadOnly = true
+			}
+		}
+		if m, err := d.store.MemberByWorker(callerID); err == nil {
+			if m.RoleID != "" {
+				info.RoleID = m.RoleID
+			}
+			if m.Permission == store.RolePermReadOnly {
+				info.IsReadOnly = true
+			}
+		}
+		if tasks, err := d.store.Tasks(store.TaskFilter{Worker: callerID}); err == nil && len(tasks) > 0 {
+			for i := len(tasks) - 1; i >= 0; i-- {
+				t := tasks[i]
+				if t.RoleID != "" && info.RoleID == "" {
+					info.RoleID = t.RoleID
+				}
+				if t.Permission == store.RolePermReadOnly {
+					info.IsReadOnly = true
+				}
+				if t.Status == store.TaskRunning {
+					if t.RoleID != "" {
+						info.RoleID = t.RoleID
+					}
+					break
+				}
+			}
+		}
+		if info.RoleID == "" {
+			if term, err := d.store.TerminalResume(callerID); err == nil && term.RoleID != "" {
+				info.RoleID = term.RoleID
+			}
+		}
+		if info.RoleID != "" {
+			if r, err := d.store.Role(info.RoleID); err == nil && r.Permission == store.RolePermReadOnly {
+				info.IsReadOnly = true
+			}
+		}
+	}
+	return info, nil
+}
+
+func sessionCommandReadOnly(cmd []string) bool {
+	if len(cmd) == 0 {
+		return false
+	}
+	for i := 0; i < len(cmd); i++ {
+		a := cmd[i]
+		if (a == "-s" || a == "--sandbox") && i+1 < len(cmd) && cmd[i+1] == "read-only" {
+			return true
+		}
+		if a == "--sandbox=read-only" || a == "-s=read-only" {
+			return true
+		}
+	}
+	return slices.Contains(cmd, "POSSE_READONLY=1")
+}
+
+// rejectReadOnlyRoleMutation 阻止只读会话（含绕过 PreToolUse 直连 possed.sock 的 Codex 只读沙箱）修改或删除全局角色/小队/SOUL。
+func (d *Daemon) rejectReadOnlyRoleMutation(ctx context.Context, callerParam string) error {
+	info, err := d.resolveRoleCaller(ctx, callerParam)
+	if err != nil {
+		return err
+	}
+	if info.IsReadOnly {
+		return rpc.Errorf(rpc.CodeConflict, "read-only session cannot modify roles or squads")
+	}
+	return nil
+}
+
+// resolveRoleForSelfOrParams 在 --self 模式下严格按调用终端反查权威 RoleID（绝不信任客户端环境变量），否则按常规 id/role 查找。
+func (d *Daemon) resolveRoleForSelfOrParams(ctx context.Context, id, sel string, selfFlag bool, callerParam string) (store.Role, roleCallerInfo, error) {
+	info, err := d.resolveRoleCaller(ctx, callerParam)
+	if err != nil {
+		return store.Role{}, roleCallerInfo{}, err
+	}
+	if selfFlag {
+		if strings.TrimSpace(id) != "" || strings.TrimSpace(sel) != "" {
+			return store.Role{}, info, rpc.Errorf(rpc.CodeBadRequest, "cannot combine --self with explicit role")
+		}
+		if info.RoleID == "" {
+			return store.Role{}, info, rpc.Errorf(rpc.CodeBadRequest, "current terminal is not bound to a role")
+		}
+		r, rerr := d.resolveRoleByParams(info.RoleID, "")
+		return r, info, rerr
+	}
+	r, rerr := d.resolveRoleByParams(id, sel)
+	return r, info, rerr
+}
+
+// authorizeRoleMemoryWrite 校验角色记忆写权限：只读会话仅允许非飞书/非定时的交互会话对自身角色执行受限长度的 --append。
+func (d *Daemon) authorizeRoleMemoryWrite(info roleCallerInfo, selfFlag bool, target store.Role, mode, content string) error {
+	if !info.IsReadOnly {
+		return nil
+	}
+	if info.IsLark || info.IsSchedule {
+		return rpc.Errorf(rpc.CodeConflict, "read-only background or channel session cannot write role memory")
+	}
+	if !selfFlag || info.RoleID == "" || target.ID != info.RoleID || mode != "append" {
+		return rpc.Errorf(rpc.CodeConflict, "read-only session can only append to its own role memory")
+	}
+	norm := normalizeRoleText(content)
+	if norm == "" {
+		return rpc.Errorf(rpc.CodeBadRequest, "append text is required")
+	}
+	if len(norm) > maxRoleReadOnlyAppendBytes {
+		return rpc.Errorf(rpc.CodeBadRequest, "append text is too long")
+	}
+	return nil
+}

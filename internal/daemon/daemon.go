@@ -497,7 +497,8 @@ type Daemon struct {
 	writes     writecoord.Coordinator
 
 	avatarMu      sync.Mutex                                                          // 头像落盘、改引用和回收不交错（profile.go）
-	roleMemoryMu  sync.Mutex                                                          // 仅保护角色长期记忆文件读写，与 avatarMu 分离避免同 d.store 锁序反转
+	roleFileMu    sync.Mutex                                                          // 叶锁：仅保护 roles/<id>/{SOUL,MEMORY}.md 与旧 role-memory/<id>.md 文件读写
+	rolePolicyMu  sync.Mutex                                                          // 叶锁：串行化 role-policies.json 快照读与原子替换，防旧快照覆盖
 	roleGenRunner func(ctx context.Context, agentName, prompt string) (string, error) // 仅供单测注入，避免联网调外部 CLI
 	chatMu        sync.Mutex                                                          // 同时到达的聊天创建只登记一次项目。
 
@@ -1188,6 +1189,10 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("role.generate", d.roleGenerate)
 	srv.Handle("role.memory.get", d.roleMemoryGet)
 	srv.Handle("role.memory.set", d.roleMemorySet)
+	srv.Handle("role.soul.get", d.roleSoulGet)
+	srv.Handle("role.soul.set", d.roleSoulSet)
+	srv.Handle("role.usage", d.roleUsage)
+	srv.Handle("role.detail", d.roleDetail)
 	srv.Handle("squad.list", d.squadList)
 	srv.Handle("squad.save", d.squadSave)
 	srv.Handle("squad.delete", d.squadDelete)

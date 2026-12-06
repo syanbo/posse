@@ -278,12 +278,14 @@ func (d *Daemon) startRound(m store.Member, x store.Execution) {
 	t := store.Task{ID: taskID, Title: agent.Truncate(disc.Title+" · "+m.Name, 60), Spec: "", WorkspaceID: w.ID, Agent: m.Agent, Model: m.Model, Effort: m.Effort,
 		Status: store.TaskRunning, DiscussionID: disc.Key, CreatedAt: time.Now()}
 	var rolePtr *store.Role
+	var roleSoul string
 	if m.RoleID != "" {
 		if r, rerr := d.store.Role(m.RoleID); rerr == nil {
 			rolePtr = &r
+			roleSoul = d.roleSoulText(r.ID)
 		}
 	}
-	t.Spec = discWorkerPrompt(disc, m, t, cx, w, rolePtr)
+	t.Spec = discWorkerPrompt(disc, m, t, cx, w, rolePtr, roleSoul)
 	if m.Permission == store.RolePermReadOnly && !agent.SupportsHardReadOnly(m.Agent) {
 		fail(fmt.Sprintf("%s does not support strict read-only mode", m.Agent))
 		return
@@ -396,13 +398,14 @@ func (d *Daemon) releaseHold(m store.Member, x store.Execution) {
 }
 
 // discWorkerPrompt 是专用 worker 的启动提示：只带身份、轮次和领取指令，请求正文统一经 discussion read 领取。
-func discWorkerPrompt(disc store.Discussion, m store.Member, t store.Task, x store.Execution, w store.Workspace, role *store.Role) string {
+func discWorkerPrompt(disc store.Discussion, m store.Member, t store.Task, x store.Execution, w store.Workspace, role *store.Role, roleSoul string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "You are %q, a member of the Posse discussion %q (%s). Task ID: %s.\n", m.Name, disc.Title, disc.Key, t.ID)
 	if m.Role != "" {
 		fmt.Fprintf(&b, "Your role in this discussion: %s\n", m.Role)
 	}
 	if role != nil {
+		writeRoleIdentitySection(&b, role.Description, roleSoul, m.Role)
 		if capNote := roleCapabilityNote(*role); capNote != "" {
 			b.WriteString(capNote)
 			b.WriteByte('\n')
@@ -434,11 +437,16 @@ func discWorkerPrompt(disc store.Discussion, m store.Member, t store.Task, x sto
 	return b.String()
 }
 
-// claimExecution 在进入数据库写事务前预读角色长期记忆并预检附件存在性，使事务内渲染保持纯内存计算。
+// claimExecution 在进入数据库写事务前预读角色 SOUL.md / 长期记忆并预检附件存在性，使事务内渲染保持纯内存计算。
 func (d *Daemon) claimExecution(in store.ClaimInput) (store.Execution, bool, error) {
 	if pre, err := d.store.ClaimPrefetch(in.Exec); err == nil {
-		if pre.RoleID != "" && in.RoleMemory == "" {
-			in.RoleMemory = d.roleMemorySection(pre.RoleID)
+		if pre.RoleID != "" {
+			if in.RoleSoul == "" {
+				in.RoleSoul = d.roleSoulText(pre.RoleID)
+			}
+			if in.RoleMemory == "" {
+				in.RoleMemory = d.roleMemorySection(pre.RoleID)
+			}
 		}
 		if len(pre.AttachmentPaths) > 0 && in.MissingAttachments == nil {
 			missing := make(map[string]bool)
@@ -482,6 +490,7 @@ func renderContext(src store.ContextSource) (string, []store.ContextEnd) {
 			if r.ID != src.Member.RoleID {
 				continue
 			}
+			writeRoleIdentitySection(&b, r.Description, src.RoleSoul, src.Member.Role)
 			if capNote := roleCapabilityNote(r); capNote != "" {
 				b.WriteString(capNote)
 				b.WriteByte('\n')

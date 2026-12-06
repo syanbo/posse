@@ -31,7 +31,7 @@ func TestRoleLongTermMemoryAndPromptInjection(t *testing.T) {
 	}
 	saved := res.(roleSaveResult).Role
 
-	memPath := filepath.Join(d.cfg.Home, "role-memory", saved.ID+".md")
+	memPath := filepath.Join(d.cfg.Home, "roles", saved.ID, "MEMORY.md")
 	if _, err := os.Stat(memPath); err != nil {
 		t.Fatalf("memory file missing at %s: %v", memPath, err)
 	}

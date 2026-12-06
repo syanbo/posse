@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,18 +20,24 @@ import (
 )
 
 const (
-	maxRoleMemoryBytes       = 16 << 10 // 角色长期记忆单文件上限 16 KiB
-	maxRoleMemoryInjectBytes = 4000     // 注入提示词的记忆上限，避免挤占上下文
-	maxSquadNameRunes        = 40
-	maxSquadDescBytes        = 1000
-	maxSquadRoles            = 8
+	maxRoleMemoryBytes         = 16 << 10 // 角色长期记忆单文件上限 16 KiB
+	maxRoleMemoryInjectBytes   = 4000     // 注入提示词的记忆上限，避免挤占上下文
+	maxRoleSoulBytes           = 16 << 10 // 角色 SOUL.md 单文件上限 16 KiB
+	maxRoleSoulInjectBytes     = 4000     // 注入提示词的 SOUL.md 上限
+	maxRoleReadOnlyAppendBytes = 1024     // 只读会话单次追加记忆上限，降低间接提示词注入面
+	maxSquadNameRunes          = 40
+	maxSquadDescBytes          = 1000
+	maxSquadRoles              = 8
 )
 
-// --- 角色长期记忆（$POSSE_HOME/role-memory/<id>.md）
+// --- 角色双文件档案（$POSSE_HOME/roles/<id>/{SOUL.md, MEMORY.md}，兼容读取旧 role-memory/<id>.md）
 
 type roleMemoryParams struct {
 	ID      string `json:"id,omitempty"`
 	Role    string `json:"role,omitempty"`
+	Self    bool   `json:"self,omitempty"`
+	Caller  string `json:"caller,omitempty"`
+	Mode    string `json:"mode,omitempty"` // "" | "set" | "append"
 	Content string `json:"content,omitempty"`
 }
 
@@ -54,67 +61,78 @@ func validRoleMemoryID(id string) bool {
 	return true
 }
 
+func (d *Daemon) roleDirPath(roleID string) (string, bool) {
+	if d.cfg.Home == "" || !validRoleMemoryID(roleID) {
+		return "", false
+	}
+	return filepath.Join(d.cfg.Home, "roles", roleID), true
+}
+
+func (d *Daemon) roleSoulPath(roleID string) (string, bool) {
+	dir, ok := d.roleDirPath(roleID)
+	if !ok {
+		return "", false
+	}
+	return filepath.Join(dir, "SOUL.md"), true
+}
+
 func (d *Daemon) roleMemoryPath(roleID string) (string, bool) {
+	dir, ok := d.roleDirPath(roleID)
+	if !ok {
+		return "", false
+	}
+	return filepath.Join(dir, "MEMORY.md"), true
+}
+
+func (d *Daemon) legacyRoleMemoryPath(roleID string) (string, bool) {
 	if d.cfg.Home == "" || !validRoleMemoryID(roleID) {
 		return "", false
 	}
 	return filepath.Join(d.cfg.Home, "role-memory", roleID+".md"), true
 }
 
-func normalizeRoleMemoryContent(raw string) string {
+func normalizeRoleText(raw string) string {
 	s := strings.ReplaceAll(raw, "\r\n", "\n")
 	s = strings.ReplaceAll(s, "\r", "\n")
 	return strings.TrimSpace(s)
 }
 
-func (d *Daemon) readRoleMemory(roleID string) (string, time.Time, error) {
-	path, ok := d.roleMemoryPath(roleID)
-	if !ok {
-		return "", time.Time{}, nil
-	}
-	d.roleMemoryMu.Lock()
-	defer d.roleMemoryMu.Unlock()
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return "", time.Time{}, nil
-	}
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return "", time.Time{}, nil
-	}
-	raw, ok := readBoundedRegularFile(path, maxRoleMemoryBytes)
-	if !ok {
-		return "", time.Time{}, nil
-	}
-	return normalizeRoleMemoryContent(string(raw)), info.ModTime(), nil
+func normalizeRoleMemoryContent(raw string) string {
+	return normalizeRoleText(raw)
 }
 
-func (d *Daemon) writeRoleMemory(roleID, raw string) (string, time.Time, error) {
-	content := normalizeRoleMemoryContent(raw)
-	if len(content) > maxRoleMemoryBytes {
-		return "", time.Time{}, rpc.Errorf(rpc.CodeBadRequest, "role memory is too long")
+func readBoundedRoleFile(path string, maxBytes int64) (string, time.Time, bool, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", time.Time{}, false, nil
 	}
-	path, ok := d.roleMemoryPath(roleID)
+	if err != nil {
+		return "", time.Time{}, false, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return "", time.Time{}, false, nil
+	}
+	raw, ok := readBoundedRegularFile(path, maxBytes)
 	if !ok {
-		return "", time.Time{}, rpc.Errorf(rpc.CodeBadRequest, "invalid role id")
+		return "", time.Time{}, false, nil
 	}
-	d.roleMemoryMu.Lock()
-	defer d.roleMemoryMu.Unlock()
+	return normalizeRoleText(string(raw)), info.ModTime(), true, nil
+}
+
+func writeAtomicRoleFile(path, tmpPattern, content string) (time.Time, error) {
 	if content == "" {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return "", time.Time{}, rpc.Errorf(rpc.CodeInternal, "save role memory: %v", err)
+			return time.Time{}, err
 		}
-		return "", time.Time{}, nil
+		return time.Time{}, nil
 	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", time.Time{}, rpc.Errorf(rpc.CodeInternal, "save role memory: %v", err)
+		return time.Time{}, err
 	}
-	tmp, err := os.CreateTemp(dir, ".mem-*")
+	tmp, err := os.CreateTemp(dir, tmpPattern)
 	if err != nil {
-		return "", time.Time{}, rpc.Errorf(rpc.CodeInternal, "save role memory: %v", err)
+		return time.Time{}, err
 	}
 	tmpPath := tmp.Name()
 	cleanup := true
@@ -125,37 +143,184 @@ func (d *Daemon) writeRoleMemory(roleID, raw string) (string, time.Time, error) 
 	}()
 	if _, err := tmp.WriteString(content + "\n"); err != nil {
 		_ = tmp.Close()
-		return "", time.Time{}, rpc.Errorf(rpc.CodeInternal, "save role memory: %v", err)
+		return time.Time{}, err
 	}
 	if err := tmp.Chmod(0o600); err != nil {
 		_ = tmp.Close()
-		return "", time.Time{}, rpc.Errorf(rpc.CodeInternal, "save role memory: %v", err)
+		return time.Time{}, err
 	}
 	if err := tmp.Close(); err != nil {
-		return "", time.Time{}, rpc.Errorf(rpc.CodeInternal, "save role memory: %v", err)
+		return time.Time{}, err
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
-		return "", time.Time{}, rpc.Errorf(rpc.CodeInternal, "save role memory: %v", err)
+		return time.Time{}, err
 	}
 	cleanup = false
 	var mod time.Time
 	if info, err := os.Stat(path); err == nil {
 		mod = info.ModTime()
 	}
+	return mod, nil
+}
+
+// readRoleMemoryLocked 在调用方已持有 d.roleFileMu 时读取角色记忆，优先新目录并平滑回退旧 role-memory/<id>.md。
+func (d *Daemon) readRoleMemoryLocked(roleID string) (string, time.Time, error) {
+	path, ok := d.roleMemoryPath(roleID)
+	if !ok {
+		return "", time.Time{}, nil
+	}
+	content, mod, exists, err := readBoundedRoleFile(path, maxRoleMemoryBytes)
+	if err != nil || exists {
+		return content, mod, err
+	}
+	legacy, ok := d.legacyRoleMemoryPath(roleID)
+	if !ok {
+		return "", time.Time{}, nil
+	}
+	content, mod, _, err = readBoundedRoleFile(legacy, maxRoleMemoryBytes)
+	return content, mod, err
+}
+
+func (d *Daemon) readRoleMemory(roleID string) (string, time.Time, error) {
+	if d.cfg.Home == "" || !validRoleMemoryID(roleID) {
+		return "", time.Time{}, nil
+	}
+	d.roleFileMu.Lock()
+	defer d.roleFileMu.Unlock()
+	return d.readRoleMemoryLocked(roleID)
+}
+
+func (d *Daemon) writeRoleMemoryLocked(roleID, content string) (string, time.Time, error) {
+	if len(content) > maxRoleMemoryBytes {
+		return "", time.Time{}, rpc.Errorf(rpc.CodeBadRequest, "role memory is too long")
+	}
+	path, ok := d.roleMemoryPath(roleID)
+	if !ok {
+		return "", time.Time{}, rpc.Errorf(rpc.CodeBadRequest, "invalid role id")
+	}
+	mod, err := writeAtomicRoleFile(path, ".mem-*", content)
+	if err != nil {
+		return "", time.Time{}, rpc.Errorf(rpc.CodeInternal, "save role memory: %v", err)
+	}
+	// 新路径写入或清空成功后，顺手清理遗留的旧 role-memory/<id>.md，完成无痛迁移
+	if legacy, ok := d.legacyRoleMemoryPath(roleID); ok {
+		_ = os.Remove(legacy)
+	}
 	return content, mod, nil
 }
 
-func (d *Daemon) deleteRoleMemory(roleID string) {
-	path, ok := d.roleMemoryPath(roleID)
-	if !ok {
-		return
+func (d *Daemon) writeRoleMemory(roleID, raw string) (string, time.Time, error) {
+	content := normalizeRoleText(raw)
+	if len(content) > maxRoleMemoryBytes {
+		return "", time.Time{}, rpc.Errorf(rpc.CodeBadRequest, "role memory is too long")
 	}
-	d.roleMemoryMu.Lock()
-	_ = os.Remove(path)
-	d.roleMemoryMu.Unlock()
+	if !validRoleMemoryID(roleID) || d.cfg.Home == "" {
+		return "", time.Time{}, rpc.Errorf(rpc.CodeBadRequest, "invalid role id")
+	}
+	d.roleFileMu.Lock()
+	defer d.roleFileMu.Unlock()
+	return d.writeRoleMemoryLocked(roleID, content)
 }
 
-// roleMemorySection 读取角色长期记忆并裁剪到安全提示长度，供独立角色终端与群聊上下文共用。
+// appendRoleMemory 在同一把 d.roleFileMu 内完成「含旧路径回退读取 → 列表归一与精确行去重 → 原子写新路径 → 删旧路径」。
+func (d *Daemon) appendRoleMemory(roleID, raw string) (string, time.Time, error) {
+	note := normalizeRoleText(raw)
+	if note == "" {
+		return "", time.Time{}, rpc.Errorf(rpc.CodeBadRequest, "append text is required")
+	}
+	if !validRoleMemoryID(roleID) || d.cfg.Home == "" {
+		return "", time.Time{}, rpc.Errorf(rpc.CodeBadRequest, "invalid role id")
+	}
+	d.roleFileMu.Lock()
+	defer d.roleFileMu.Unlock()
+	cur, mod, err := d.readRoleMemoryLocked(roleID)
+	if err != nil {
+		return "", time.Time{}, rpc.Errorf(rpc.CodeInternal, "read role memory: %v", err)
+	}
+	if !strings.HasPrefix(note, "- ") && !strings.HasPrefix(note, "* ") && !strings.HasPrefix(note, "#") {
+		note = "- " + note
+	}
+	// 精确条目去重：已存在完全相同的非空行时幂等返回，避免重复复盘撑爆配额
+	if cur != "" {
+		existing := map[string]bool{}
+		for _, line := range strings.Split(cur, "\n") {
+			if t := strings.TrimSpace(line); t != "" {
+				existing[t] = true
+			}
+		}
+		if existing[strings.TrimSpace(note)] {
+			return cur, mod, nil
+		}
+	}
+	next := note
+	if cur != "" {
+		next = cur + "\n" + note
+	}
+	return d.writeRoleMemoryLocked(roleID, next)
+}
+
+func (d *Daemon) readRoleSoul(roleID string) (string, time.Time, error) {
+	path, ok := d.roleSoulPath(roleID)
+	if !ok {
+		return "", time.Time{}, nil
+	}
+	d.roleFileMu.Lock()
+	defer d.roleFileMu.Unlock()
+	content, mod, _, err := readBoundedRoleFile(path, maxRoleSoulBytes)
+	return content, mod, err
+}
+
+func (d *Daemon) writeRoleSoul(roleID, raw string) (string, time.Time, error) {
+	content := normalizeRoleText(raw)
+	if len(content) > maxRoleSoulBytes {
+		return "", time.Time{}, rpc.Errorf(rpc.CodeBadRequest, "role soul is too long")
+	}
+	path, ok := d.roleSoulPath(roleID)
+	if !ok {
+		return "", time.Time{}, rpc.Errorf(rpc.CodeBadRequest, "invalid role id")
+	}
+	d.roleFileMu.Lock()
+	defer d.roleFileMu.Unlock()
+	mod, err := writeAtomicRoleFile(path, ".soul-*", content)
+	if err != nil {
+		return "", time.Time{}, rpc.Errorf(rpc.CodeInternal, "save role soul: %v", err)
+	}
+	return content, mod, nil
+}
+
+// deleteRoleFiles 删除角色对应的 roles/<id>/ 目录及可能残留的旧 role-memory/<id>.md。
+func (d *Daemon) deleteRoleFiles(roleID string) {
+	if !validRoleMemoryID(roleID) || d.cfg.Home == "" {
+		return
+	}
+	dir, ok := d.roleDirPath(roleID)
+	legacy, hasLegacy := d.legacyRoleMemoryPath(roleID)
+	d.roleFileMu.Lock()
+	if ok {
+		_ = os.RemoveAll(dir)
+	}
+	if hasLegacy {
+		_ = os.Remove(legacy)
+	}
+	d.roleFileMu.Unlock()
+}
+
+// roleSoulText 读取并裁剪角色 SOUL.md 到安全注入长度；出错或为空时返回空串。
+func (d *Daemon) roleSoulText(roleID string) string {
+	if roleID == "" {
+		return ""
+	}
+	content, _, err := d.readRoleSoul(roleID)
+	if err != nil || content == "" {
+		return ""
+	}
+	if len(content) > maxRoleSoulInjectBytes {
+		content = trimUTF8Bytes(content, maxRoleSoulInjectBytes)
+	}
+	return content
+}
+
+// roleMemorySection 读取角色长期记忆并裁剪到安全提示长度，供独立角色终端、群聊、任务与定时共用。
 func (d *Daemon) roleMemorySection(roleID string) string {
 	if roleID == "" {
 		return ""
@@ -195,12 +360,12 @@ func (d *Daemon) resolveRoleByParams(id, sel string) (store.Role, error) {
 	return r, nil
 }
 
-func (d *Daemon) roleMemoryGet(_ context.Context, raw json.RawMessage) (any, error) {
+func (d *Daemon) roleMemoryGet(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p roleMemoryParams
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
-	r, err := d.resolveRoleByParams(p.ID, p.Role)
+	r, _, err := d.resolveRoleForSelfOrParams(ctx, p.ID, p.Role, p.Self, p.Caller)
 	if err != nil {
 		return nil, err
 	}
@@ -216,16 +381,34 @@ func (d *Daemon) roleMemoryGet(_ context.Context, raw json.RawMessage) (any, err
 	}, nil
 }
 
-func (d *Daemon) roleMemorySet(_ context.Context, raw json.RawMessage) (any, error) {
+func (d *Daemon) roleMemorySet(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p roleMemoryParams
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
-	r, err := d.resolveRoleByParams(p.ID, p.Role)
+	mode := strings.ToLower(strings.TrimSpace(p.Mode))
+	if mode == "" {
+		mode = "set"
+	}
+	if mode != "set" && mode != "append" {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid memory write mode %q", p.Mode)
+	}
+	r, callerInfo, err := d.resolveRoleForSelfOrParams(ctx, p.ID, p.Role, p.Self, p.Caller)
 	if err != nil {
 		return nil, err
 	}
-	content, updatedAt, err := d.writeRoleMemory(r.ID, p.Content)
+	if err := d.authorizeRoleMemoryWrite(callerInfo, p.Self, r, mode, p.Content); err != nil {
+		return nil, err
+	}
+	var (
+		content   string
+		updatedAt time.Time
+	)
+	if mode == "append" {
+		content, updatedAt, err = d.appendRoleMemory(r.ID, p.Content)
+	} else {
+		content, updatedAt, err = d.writeRoleMemory(r.ID, p.Content)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -234,6 +417,195 @@ func (d *Daemon) roleMemorySet(_ context.Context, raw json.RawMessage) (any, err
 		Content:   content,
 		Bytes:     len(content),
 		UpdatedAt: updatedAt,
+	}, nil
+}
+
+func (d *Daemon) roleSoulGet(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p roleMemoryParams
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	r, _, err := d.resolveRoleForSelfOrParams(ctx, p.ID, p.Role, p.Self, p.Caller)
+	if err != nil {
+		return nil, err
+	}
+	content, updatedAt, err := d.readRoleSoul(r.ID)
+	if err != nil {
+		return nil, rpc.Errorf(rpc.CodeInternal, "read role soul: %v", err)
+	}
+	return roleMemoryResult{
+		ID:        r.ID,
+		Content:   content,
+		Bytes:     len(content),
+		UpdatedAt: updatedAt,
+	}, nil
+}
+
+func (d *Daemon) roleSoulSet(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p roleMemoryParams
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	if err := d.rejectReadOnlyRoleMutation(ctx, p.Caller); err != nil {
+		return nil, err
+	}
+	r, _, err := d.resolveRoleForSelfOrParams(ctx, p.ID, p.Role, p.Self, p.Caller)
+	if err != nil {
+		return nil, err
+	}
+	content, updatedAt, err := d.writeRoleSoul(r.ID, p.Content)
+	if err != nil {
+		return nil, err
+	}
+	return roleMemoryResult{
+		ID:        r.ID,
+		Content:   content,
+		Bytes:     len(content),
+		UpdatedAt: updatedAt,
+	}, nil
+}
+
+// --- 角色引用反查（role.usage）与详情聚合（role.detail）
+
+type roleScheduleUsage struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Expr    string `json:"expr,omitempty"`
+	Enabled bool   `json:"enabled"`
+}
+
+type roleLarkUsage struct {
+	BotID    string `json:"botId,omitempty"`
+	BotName  string `json:"botName"`
+	ChatID   string `json:"chatId,omitempty"`
+	ChatName string `json:"chatName,omitempty"`
+	Label    string `json:"label"`
+}
+
+type roleTerminalUsage struct {
+	ID          string `json:"id"`
+	WorkspaceID string `json:"workspaceId"`
+	Title       string `json:"title,omitempty"`
+}
+
+type roleUsageResult struct {
+	RoleID          string                      `json:"roleId"`
+	Discussions     []store.RoleDiscussionUsage `json:"discussions"`
+	Squads          []store.RoleSquadUsage      `json:"squads"`
+	Schedules       []roleScheduleUsage         `json:"schedules"`
+	LarkBots        []roleLarkUsage             `json:"larkBots"`
+	Terminals       []roleTerminalUsage         `json:"terminals"`
+	DeleteBlockedBy []string                    `json:"deleteBlockedBy,omitempty"`
+}
+
+type roleDetailResult struct {
+	Role            store.Role      `json:"role"`
+	Soul            string          `json:"soul"`
+	SoulBytes       int             `json:"soulBytes"`
+	SoulUpdatedAt   time.Time       `json:"soulUpdatedAt,omitempty"`
+	Memory          string          `json:"memory"`
+	MemoryBytes     int             `json:"memoryBytes"`
+	MemoryUpdatedAt time.Time       `json:"memoryUpdatedAt,omitempty"`
+	Usage           roleUsageResult `json:"usage"`
+}
+
+func (d *Daemon) collectRoleUsage(roleID string) (roleUsageResult, error) {
+	out := roleUsageResult{
+		RoleID:      roleID,
+		Discussions: []store.RoleDiscussionUsage{},
+		Squads:      []store.RoleSquadUsage{},
+		Schedules:   []roleScheduleUsage{},
+		LarkBots:    []roleLarkUsage{},
+		Terminals:   []roleTerminalUsage{},
+	}
+	if d.store != nil {
+		if discs, err := d.store.DiscussionsReferencingRole(roleID); err == nil && len(discs) > 0 {
+			out.Discussions = discs
+		}
+		if squads, err := d.store.SquadsReferencingRole(roleID); err == nil && len(squads) > 0 {
+			out.Squads = squads
+		}
+		if scheds, err := d.store.SchedulesReferencingRole(roleID); err == nil && len(scheds) > 0 {
+			out.Schedules = make([]roleScheduleUsage, 0, len(scheds))
+			for _, sc := range scheds {
+				name := cmp.Or(strings.TrimSpace(sc.Name), sc.ID)
+				out.Schedules = append(out.Schedules, roleScheduleUsage{
+					ID:      sc.ID,
+					Name:    name,
+					Expr:    sc.Expr,
+					Enabled: sc.Enabled,
+				})
+				out.DeleteBlockedBy = append(out.DeleteBlockedBy, "schedule:"+name)
+			}
+		}
+	}
+	if bots := d.larkRoleUsages(roleID); len(bots) > 0 {
+		out.LarkBots = bots
+		for _, b := range bots {
+			out.DeleteBlockedBy = append(out.DeleteBlockedBy, "lark:"+b.Label)
+		}
+	}
+	for _, s := range d.sessionsIn("") {
+		if s == nil || !s.Running() || s.RoleID != roleID {
+			continue
+		}
+		out.Terminals = append(out.Terminals, roleTerminalUsage{
+			ID:          s.ID,
+			WorkspaceID: s.WorkspaceID,
+			Title:       s.Title(),
+		})
+	}
+	return out, nil
+}
+
+func (d *Daemon) roleUsage(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ID   string `json:"id,omitempty"`
+		Role string `json:"role,omitempty"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	r, err := d.resolveRoleByParams(p.ID, p.Role)
+	if err != nil {
+		return nil, err
+	}
+	return d.collectRoleUsage(r.ID)
+}
+
+func (d *Daemon) roleDetail(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ID   string `json:"id,omitempty"`
+		Role string `json:"role,omitempty"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	r, err := d.resolveRoleByParams(p.ID, p.Role)
+	if err != nil {
+		return nil, err
+	}
+	soul, soulAt, err := d.readRoleSoul(r.ID)
+	if err != nil {
+		return nil, rpc.Errorf(rpc.CodeInternal, "read role soul: %v", err)
+	}
+	mem, memAt, err := d.readRoleMemory(r.ID)
+	if err != nil {
+		return nil, rpc.Errorf(rpc.CodeInternal, "read role memory: %v", err)
+	}
+	usage, err := d.collectRoleUsage(r.ID)
+	if err != nil {
+		return nil, err
+	}
+	return roleDetailResult{
+		Role:            r,
+		Soul:            soul,
+		SoulBytes:       len(soul),
+		SoulUpdatedAt:   soulAt,
+		Memory:          mem,
+		MemoryBytes:     len(mem),
+		MemoryUpdatedAt: memAt,
+		Usage:           usage,
 	}, nil
 }
 
@@ -247,6 +619,7 @@ type squadSaveParams struct {
 	RoleIDs     []string `json:"roleIds"`
 	LeadRoleID  string   `json:"leadRoleId,omitempty"`
 	AutoHandoff bool     `json:"autoHandoff,omitempty"`
+	Caller      string   `json:"caller,omitempty"`
 }
 
 func (d *Daemon) squadList(ctx context.Context, _ json.RawMessage) (any, error) {
@@ -324,9 +697,12 @@ func (d *Daemon) normalizeSquadParams(p squadSaveParams) (store.Squad, error) {
 	}, nil
 }
 
-func (d *Daemon) squadSave(_ context.Context, raw json.RawMessage) (any, error) {
+func (d *Daemon) squadSave(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p squadSaveParams
 	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	if err := d.rejectReadOnlyRoleMutation(ctx, p.Caller); err != nil {
 		return nil, err
 	}
 	sq, err := d.normalizeSquadParams(p)
@@ -346,12 +722,16 @@ func (d *Daemon) squadSave(_ context.Context, raw json.RawMessage) (any, error) 
 	return saved, nil
 }
 
-func (d *Daemon) squadDelete(_ context.Context, raw json.RawMessage) (any, error) {
+func (d *Daemon) squadDelete(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
-		Squad string `json:"squad"`
-		ID    string `json:"id"`
+		Squad  string `json:"squad"`
+		ID     string `json:"id"`
+		Caller string `json:"caller,omitempty"`
 	}
 	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	if err := d.rejectReadOnlyRoleMutation(ctx, p.Caller); err != nil {
 		return nil, err
 	}
 	id := strings.TrimSpace(p.ID)
