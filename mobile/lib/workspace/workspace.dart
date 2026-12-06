@@ -10,6 +10,7 @@ import '../usage/usage.dart';
 
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -495,6 +496,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     super.didUpdateWidget(old);
     if (_lastActiveId != model.activeId) {
       _lastActiveId = model.activeId;
+      if (_dragFoldProjects) {
+        _projectDragToken++;
+        _dragFoldProjects = false;
+      }
       if (_openSwipe.value != null) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _closeSwipe();
@@ -512,6 +517,112 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
 
   void _closeSwipe() {
     if (_openSwipe.value != null) _openSwipe.value = null;
+  }
+
+  /// 长按拖排项目期间临时收起所有展开的项目卡片，落手后平滑恢复原展开态，不改持久折叠设置。
+  var _dragFoldProjects = false;
+  var _projectDragToken = 0;
+
+  double? _boxTop(BuildContext ctx) {
+    if (!ctx.mounted) return null;
+    final box = ctx.findRenderObject();
+    if (box is! RenderBox || !box.hasSize || !box.attached) return null;
+    return box.localToGlobal(Offset.zero).dy;
+  }
+
+  /// 估算某项目收起后减少的可见子行数，用于同步预补偿滚动偏移防止上方大幅收起把当前项顶出视口。
+  int _expandedProjectRows(String name, List<WorktreeRow> rows) {
+    if (model.isCollapsed(name)) return 0;
+    if (rows.length == 1) {
+      return (model.tabs[rows.single.id] ?? const <SessionTab>[]).length;
+    }
+    var count = 0;
+    for (final row in rows) {
+      count += 1;
+      if (!model.isWorkspaceCollapsed(row.id)) {
+        count += (model.tabs[row.id] ?? const <SessionTab>[]).length;
+      }
+    }
+    return count;
+  }
+
+  int _expandedDraftRows(WorktreeRow? chatRow, bool showDrafts) {
+    if (!showDrafts || chatRow == null || model.isCollapsed(_draftsCollapseKey)) {
+      return 0;
+    }
+    return (model.tabs[chatRow.id] ?? const <SessionTab>[]).length;
+  }
+
+  int _prepareProjectDrag(
+    BuildContext headerContext,
+    int projectIndex, {
+    required bool showDrafts,
+    required WorktreeRow? chatRow,
+    required List<String> names,
+    required Map<String, List<WorktreeRow>> projects,
+    required VoidCallback onReady,
+  }) {
+    _closeSwipe();
+    unawaited(HapticFeedback.mediumImpact());
+    var totalExpanded = _expandedDraftRows(chatRow, showDrafts);
+    var aboveExpanded = totalExpanded;
+    for (var i = 0; i < names.length; i++) {
+      final rows = projects[names[i]];
+      if (rows == null) continue;
+      final n = _expandedProjectRows(names[i], rows);
+      totalExpanded += n;
+      if (i < projectIndex) aboveExpanded += n;
+    }
+    final token = ++_projectDragToken;
+    if (totalExpanded == 0) {
+      onReady();
+      return token;
+    }
+    final beforeTop = _boxTop(headerContext);
+    // 每行约 60pt + 1pt 分隔线，先同步预挪滚动偏移把被拖标题行留在视口内，帧后再精修。
+    const rowHeightEstimate = 61.0;
+    setState(() => _dragFoldProjects = true);
+    if (_scroll.hasClients && aboveExpanded > 0) {
+      final pos = _scroll.position;
+      final guess = (pos.pixels - aboveExpanded * rowHeightEstimate).clamp(
+        pos.minScrollExtent,
+        pos.maxScrollExtent,
+      );
+      if ((guess - pos.pixels).abs() > 0.5) {
+        _scroll.jumpTo(guess);
+      }
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_dragFoldProjects || token != _projectDragToken) return;
+      final afterTop = _boxTop(headerContext);
+      if (beforeTop != null && afterTop != null && _scroll.hasClients) {
+        final delta = afterTop - beforeTop;
+        final pos = _scroll.position;
+        final next = (pos.pixels + delta).clamp(
+          pos.minScrollExtent,
+          pos.maxScrollExtent,
+        );
+        if (delta.abs() > 2.0 && (next - pos.pixels).abs() > 1.0) {
+          _scroll.jumpTo(next);
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted || !_dragFoldProjects || token != _projectDragToken) {
+              return;
+            }
+            onReady();
+          });
+          return;
+        }
+      }
+      onReady();
+    });
+    return token;
+  }
+
+  void _releaseProjectDrag(int token) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || token != _projectDragToken || !_dragFoldProjects) return;
+      setState(() => _dragFoldProjects = false);
+    });
   }
 
   /// 直接开相机，扫到就连；取消就回首页。没权限、开不了相机、选了手动输入或连不上时
@@ -895,18 +1006,26 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                                   10,
                                   10,
                                 ),
-                                folded: model.isCollapsed(_draftsCollapseKey),
+                                folded:
+                                    _dragFoldProjects ||
+                                    model.isCollapsed(_draftsCollapseKey),
+                                foldInstant: _dragFoldProjects,
                                 children: _draftsSection(context, chatRow),
                               ),
                             ),
                           SliverReorderableList(
                             itemCount: names.length,
                             onReorderStart: (_) => _closeSwipe(),
-                            proxyDecorator: (child, _, animation) =>
-                                SectionDragLift(
+                            proxyDecorator: (child, _, animation) {
+                              final token = _projectDragToken;
+                              return _DragProxyObserver(
+                                onDispose: () => _releaseProjectDrag(token),
+                                child: SectionDragLift(
                                   animation: animation,
                                   child: child,
                                 ),
+                              );
+                            },
                             onReorderItem: (from, to) {
                               final order = List.of(names);
                               order.insert(to, order.removeAt(from));
@@ -917,12 +1036,19 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                               inset: _dividerInset,
                               // 左右和卡片之间一样宽
                               margin: const EdgeInsets.fromLTRB(10, 0, 10, 10),
-                              folded: model.isCollapsed(names[i]),
+                              folded:
+                                  _dragFoldProjects ||
+                                  model.isCollapsed(names[i]),
+                              foldInstant: _dragFoldProjects,
                               children: _project(
                                 context,
                                 names[i],
                                 projects[names[i]]!,
                                 i,
+                                showDrafts: showDrafts,
+                                chatRow: chatRow,
+                                names: names,
+                                projects: projects,
                               ),
                             ),
                           ),
@@ -976,7 +1102,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   List<Widget> _draftsSection(BuildContext context, WorktreeRow? row) {
     final c = PosseColors.of(context);
     final l = context.l10n;
-    final collapsed = model.isCollapsed(_draftsCollapseKey);
+    final collapsed = _dragFoldProjects || model.isCollapsed(_draftsCollapseKey);
     final sessionList = row == null ? null : _sessionsWidget(context, row, indent: 48);
     final addAction = _newSessionButton(
       context,
@@ -1014,21 +1140,41 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     BuildContext context,
     String name,
     List<WorktreeRow> rows,
-    int projectIndex,
-  ) {
+    int projectIndex, {
+    required bool showDrafts,
+    required WorktreeRow? chatRow,
+    required List<String> names,
+    required Map<String, List<WorktreeRow>> projects,
+  }) {
     final c = PosseColors.of(context);
     final l = context.l10n;
     final displayTitle = rows.any((r) => r.isChat) ? l.homeDrafts : name;
-    final collapsed = model.isCollapsed(name);
+    final collapsed = _dragFoldProjects || model.isCollapsed(name);
+    Widget wrapProjectDrag(Widget header) => Builder(
+      builder: (headerContext) => _ProjectDragStartListener(
+        index: projectIndex,
+        enabled: names.length > 1,
+        onPrepare: (onReady) => _prepareProjectDrag(
+          headerContext,
+          projectIndex,
+          showDrafts: showDrafts,
+          chatRow: chatRow,
+          names: names,
+          projects: projects,
+          onReady: onReady,
+        ),
+        onCancelPrepare: _releaseProjectDrag,
+        child: header,
+      ),
+    );
     // 只有主工作区：项目这一行就是工作区，会话直接挂在下面
     if (rows.length == 1) {
       final row = rows.single;
       final sessionList = _sessionsWidget(context, row, indent: 48);
       return [
         // 仅在项目标题行挂项目拖拽，避免与下方会话行的长按排序抢手势。
-        ReorderableDelayedDragStartListener(
-          index: projectIndex,
-          child: _ProjectHeader(
+        wrapProjectDrag(
+          _ProjectHeader(
             name: displayTitle,
             icon: _projectIcon(c, row),
             subtitle: model.settings.projectMetaHidden ? null : _where(c, row),
@@ -1057,9 +1203,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     }
     final main = rows.firstWhere((r) => r.isMain, orElse: () => rows.first);
     return [
-      ReorderableDelayedDragStartListener(
-        index: projectIndex,
-        child: _ProjectHeader(
+      wrapProjectDrag(
+        _ProjectHeader(
           name: displayTitle,
           icon: _projectIcon(
             c,
@@ -1160,42 +1305,40 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     );
     return Column(
       children: [
-        _Indented(
+        _ProjectHeader(
           indent: 34,
-          child: _ProjectHeader(
-            name: title,
-            // 照桌面侧栏：主工作区是房子，git worktree 是分支，同一目录上的文件夹工作区是文件夹
-            icon: ReiconView(
-              row.isMain
-                  ? Reicons.home
-                  : row.isWorktree
-                  ? Reicons.branch
-                  : Reicons.folder,
-              size: Ic.button,
-              color: c.accent,
-            ),
-            subtitle: branch.isEmpty
-                ? null
-                : Text(branch, style: mono(Fs.small, color: c.muted)),
-            count: row.live,
-            expandable: sessionList != null,
-            collapsed: collapsed,
-            state: _projectState([row]),
-            extraAction: _newSessionButton(
-              context,
-              key: ValueKey('new-session-${row.id}'),
-              tooltip: l.sessionNew,
-              onTap: () => showNewSession(context, model, worktree: row),
-            ),
-            onToggle: () {
-              _closeSwipe();
-              model.toggleWorkspace(row.id);
-            },
-            onOpen: () {
-              _closeSwipe();
-              _openWorkspace(context, row);
-            },
+          name: title,
+          // 照桌面侧栏：主工作区是房子，git worktree 是分支，同一目录上的文件夹工作区是文件夹
+          icon: ReiconView(
+            row.isMain
+                ? Reicons.home
+                : row.isWorktree
+                ? Reicons.branch
+                : Reicons.folder,
+            size: Ic.button,
+            color: c.accent,
           ),
+          subtitle: branch.isEmpty
+              ? null
+              : Text(branch, style: mono(Fs.small, color: c.muted)),
+          count: row.live,
+          expandable: sessionList != null,
+          collapsed: collapsed,
+          state: _projectState([row]),
+          extraAction: _newSessionButton(
+            context,
+            key: ValueKey('new-session-${row.id}'),
+            tooltip: l.sessionNew,
+            onTap: () => showNewSession(context, model, worktree: row),
+          ),
+          onToggle: () {
+            _closeSwipe();
+            model.toggleWorkspace(row.id);
+          },
+          onOpen: () {
+            _closeSwipe();
+            _openWorkspace(context, row);
+          },
         ),
         Fold(
           open: !collapsed,
@@ -1275,11 +1418,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       indent: rowIndent,
     );
     // 拖拽浮层直接渲染无侧滑、无分隔线的纯净会话行，既不带分隔线也不与列表项键冲突。
-    Widget buildProxyRow(SessionTab tab) {
-      Widget child = _sessionRow(context, tab);
-      if (rowIndent > 0) child = _Indented(indent: rowIndent, child: child);
-      return child;
-    }
+    Widget buildProxyRow(SessionTab tab) =>
+        _sessionRow(context, tab, indent: rowIndent);
 
     return _SessionReorderList(
       activeId: model.activeId ?? '',
@@ -1386,8 +1526,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     double indent = 0,
     String? where,
   }) {
-    Widget child = _sessionRow(context, tab, where: where);
-    if (indent > 0) child = _Indented(indent: indent, child: child);
+    final child = _sessionRow(context, tab, indent: indent, where: where);
     // 用包含电脑、工作区与终端 ID 的 Key 绑定行状态，避免列表刷新复用同位置组件导致按钮回调串台。
     return SwipeActionRow(
       key: ValueKey('swipe::${model.activeId ?? ''}::$actionKey'),
@@ -1400,7 +1539,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
 
   /// 一个会话占一行。普通终端和 agent 会话一样各占一行，标题是标签名（桌面改过名的用改的名字）。
   /// where 是「运行中」里写在状态前面的项目和工作区。
-  Widget _sessionRow(BuildContext context, SessionTab tab, {String? where}) {
+  Widget _sessionRow(
+    BuildContext context,
+    SessionTab tab, {
+    double indent = 0,
+    String? where,
+  }) {
     final c = PosseColors.of(context);
     final l = context.l10n;
     final String detail;
@@ -1412,6 +1556,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       detail = tab.posse == 'lost' ? l.sessionDetailLost : l.sessionTerminal;
     }
     return RowTile(
+      indent: indent,
+      highlight: false,
       leading: AgentTile(
         agent: tab.agent,
         size: _sessionTile,
@@ -1813,6 +1959,137 @@ class _DragProxyObserverState extends State<_DragProxyObserver> {
   Widget build(BuildContext context) => widget.child;
 }
 
+/// 项目卡片的长按拖拽启动器：长按命中后先通过 [onPrepare] 把展开项目收成单行、
+/// 等下一帧拿到紧凑高度再交给 [SliverReorderableList] 起拖，避免浮层和空档沿用展开前的超大高度。
+class _ProjectDragStartListener extends ReorderableDragStartListener {
+  const _ProjectDragStartListener({
+    required super.child,
+    required super.index,
+    required this.onPrepare,
+    required this.onCancelPrepare,
+    super.enabled,
+  });
+
+  final int Function(VoidCallback onReady) onPrepare;
+  final ValueChanged<int> onCancelPrepare;
+
+  @override
+  MultiDragGestureRecognizer createRecognizer() {
+    return _PreparedDelayedMultiDragRecognizer(
+      onPrepare: onPrepare,
+      onCancelPrepare: onCancelPrepare,
+      debugOwner: this,
+    );
+  }
+}
+
+class _PreparedDelayedMultiDragRecognizer extends MultiDragGestureRecognizer {
+  _PreparedDelayedMultiDragRecognizer({
+    required this.onPrepare,
+    required this.onCancelPrepare,
+    super.debugOwner,
+  });
+
+  final int Function(VoidCallback onReady) onPrepare;
+  final ValueChanged<int> onCancelPrepare;
+
+  @override
+  MultiDragPointerState createNewPointerState(PointerDownEvent event) {
+    return _PreparedDelayedPointerState(
+      event.position,
+      kLongPressTimeout,
+      event.kind,
+      gestureSettings,
+      onPrepare: onPrepare,
+      onCancelPrepare: onCancelPrepare,
+    );
+  }
+
+  @override
+  String get debugDescription => 'prepared delayed multidrag';
+}
+
+class _PreparedDelayedPointerState extends MultiDragPointerState {
+  _PreparedDelayedPointerState(
+    super.initialPosition,
+    Duration delay,
+    super.kind,
+    super.gestureSettings, {
+    required this.onPrepare,
+    required this.onCancelPrepare,
+  }) {
+    _timer = Timer(delay, _delayPassed);
+  }
+
+  final int Function(VoidCallback onReady) onPrepare;
+  final ValueChanged<int> onCancelPrepare;
+
+  Timer? _timer;
+  GestureMultiDragStartCallback? _starter;
+  int? _token;
+  var _preparing = false;
+  var _ready = false;
+  var _started = false;
+  var _disposed = false;
+
+  void _delayPassed() {
+    _timer = null;
+    if (_disposed) return;
+    _preparing = true;
+    resolve(GestureDisposition.accepted);
+    if (_disposed) return;
+    _token = onPrepare(_markReady);
+  }
+
+  void _markReady() {
+    if (_disposed || _started) return;
+    _preparing = false;
+    _ready = true;
+    final starter = _starter;
+    if (starter != null) {
+      _started = true;
+      _starter = null;
+      starter(initialPosition);
+    }
+  }
+
+  void _ensureTimerStopped() {
+    _timer?.cancel();
+    _timer = null;
+  }
+
+  @override
+  void accepted(GestureMultiDragStartCallback starter) {
+    if (_disposed || _started) return;
+    if (_ready) {
+      _started = true;
+      starter(initialPosition);
+    } else {
+      _starter = starter;
+    }
+  }
+
+  @override
+  void checkForResolutionAfterMove() {
+    if (_timer == null) return;
+    if (pendingDelta!.distance > computeHitSlop(kind, gestureSettings)) {
+      resolve(GestureDisposition.rejected);
+      _ensureTimerStopped();
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _ensureTimerStopped();
+    final token = _token;
+    if (_preparing && !_started && token != null) {
+      onCancelPrepare(token);
+    }
+    super.dispose();
+  }
+}
+
 /// 首页的项目行（也用作有多个工作区时的工作区行）：点这一行展开收起下面的工作区和会话，点右边的圆按钮进项目详情。
 /// 下面没有东西可展开时，点这一行也进详情。
 class _ProjectHeader extends StatelessWidget {
@@ -1824,6 +2101,7 @@ class _ProjectHeader extends StatelessWidget {
     required this.expandable,
     required this.collapsed,
     required this.state,
+    this.indent = 0,
     this.extraAction,
     required this.onToggle,
     required this.onOpen,
@@ -1838,6 +2116,7 @@ class _ProjectHeader extends StatelessWidget {
   final bool expandable;
   final bool collapsed;
   final AgentState state;
+  final double indent;
   final Widget? extraAction;
   final VoidCallback onToggle;
   final VoidCallback onOpen;
@@ -1847,11 +2126,12 @@ class _ProjectHeader extends StatelessWidget {
     final c = PosseColors.of(context);
     return InkWell(
       onTap: expandable ? onToggle : onOpen,
-      highlightColor: c.wash,
+      highlightColor: Colors.transparent,
+      splashColor: Colors.transparent,
       child: ConstrainedBox(
         constraints: const BoxConstraints(minHeight: 60),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
+          padding: EdgeInsets.fromLTRB(14 + indent, 10, 10, 10),
           child: Row(
             children: [
               icon,
@@ -1940,22 +2220,6 @@ class _ProjectHeader extends StatelessWidget {
           ),
         ),
       ),
-    );
-  }
-}
-
-/// 子项往右缩进一截，层级一眼看得出。
-class _Indented extends StatelessWidget {
-  const _Indented({required this.indent, required this.child});
-
-  final double indent;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: EdgeInsets.only(left: indent),
-      child: child,
     );
   }
 }

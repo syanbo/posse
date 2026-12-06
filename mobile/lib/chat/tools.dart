@@ -577,6 +577,8 @@ class _StepRow extends StatelessWidget {
     };
     return InkWell(
       onTap: () => _copy(context, e.url.isNotEmpty ? e.url : name),
+      highlightColor: e.url.isNotEmpty ? Colors.transparent : null,
+      splashColor: e.url.isNotEmpty ? Colors.transparent : null,
       onLongPress: e.url.isNotEmpty
           ? () => _showDetail(context, e.url, l.chatToolsCopyUrl, url: e.url)
           : e.command.isEmpty

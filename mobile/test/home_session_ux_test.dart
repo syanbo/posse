@@ -5,6 +5,7 @@ import 'package:posse_mobile/app_state.dart';
 import 'package:posse_mobile/l10n/l10n.dart';
 import 'package:posse_mobile/protocol/rpc.dart';
 import 'package:posse_mobile/ui/theme.dart';
+import 'package:posse_mobile/ui/widgets.dart';
 import 'package:posse_mobile/workspace/models.dart';
 import 'package:posse_mobile/workspace/workspace.dart';
 
@@ -571,6 +572,7 @@ void main() {
     final projectFrom = tester.getCenter(find.text('alpha'));
     final g2 = await tester.startGesture(projectFrom);
     await tester.pump(kLongPressTimeout + const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 20));
     await g2.moveTo(projectFrom + const Offset(0, 12));
     await tester.pump(const Duration(milliseconds: 200));
 
@@ -932,5 +934,213 @@ void main() {
     expect(find.byKey(const ValueKey('swipe-action-unpin')), findsNothing);
     expect(find.byKey(const ValueKey('swipe-action-pin')), findsNothing);
     expect(find.byKey(const ValueKey('swipe-action-close')), findsOneWidget);
+  });
+
+  testWidgets('首页项目/工作区/会话行与长按 RowTile 不显示按压灰底高亮，且缩进在 InkWell 内部', (
+    tester,
+  ) async {
+    final rpc = _FakeRpc();
+    final model = _TestModel(
+      fakeRpc: rpc,
+      store: MemoryPairingStore(),
+      settingsStore: MemorySettingsStore(),
+    );
+    model.worktrees = parseWorktrees([
+      {
+        'worktreeId': 'p1::w1',
+        'repo': 'posse',
+        'displayName': 'posse',
+        'path': '/Users/x/posse',
+        'isMainWorktree': true,
+      },
+    ]);
+    model.tabs = {
+      'p1::w1': const [
+        SessionTab(
+          worktreeId: 'p1::w1',
+          title: 'Posse Session',
+          terminalId: 't-1',
+          agent: 'antigravity',
+        ),
+      ],
+    };
+
+    await tester.pumpWidget(_wrap(model));
+    await tester.pumpAndSettle();
+
+    final sessionInkFinder = find.ancestor(
+      of: find.text('Posse Session'),
+      matching: find.byType(InkWell),
+    );
+    final sessionInk = tester.widget<InkWell>(sessionInkFinder.first);
+    expect(sessionInk.highlightColor, Colors.transparent);
+    expect(sessionInk.splashColor, Colors.transparent);
+
+    final headerInkFinder = find.ancestor(
+      of: find.text('posse'),
+      matching: find.byType(InkWell),
+    );
+    final headerInk = tester.widget<InkWell>(headerInkFinder.first);
+    expect(headerInk.highlightColor, Colors.transparent);
+    expect(headerInk.splashColor, Colors.transparent);
+
+    // 缩进在 InkWell 内部，会话行 InkWell 左边缘与项目标题行一致，不再截断成半宽矩形
+    expect(
+      tester.getTopLeft(sessionInkFinder.first).dx,
+      closeTo(tester.getTopLeft(headerInkFinder.first).dx, 0.01),
+    );
+
+    // 带 onLongPress 的 RowTile 默认透明高亮，普通点击 RowTile 保留 c.wash
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: posseTheme(Brightness.dark),
+        home: Scaffold(
+          body: Column(
+            children: [
+              RowTile(title: const Text('LongRow'), onLongPress: () {}),
+              RowTile(title: const Text('TapRow'), onTap: () {}),
+            ],
+          ),
+        ),
+      ),
+    );
+    final longInk = tester.widget<InkWell>(
+      find.ancestor(
+        of: find.text('LongRow'),
+        matching: find.byType(InkWell),
+      ),
+    );
+    final tapInk = tester.widget<InkWell>(
+      find.ancestor(
+        of: find.text('TapRow'),
+        matching: find.byType(InkWell),
+      ),
+    );
+    expect(longInk.highlightColor, Colors.transparent);
+    expect(longInk.splashColor, Colors.transparent);
+    expect(tapInk.highlightColor, PosseColors.darkColors.wash);
+  });
+
+  testWidgets('长按拖排项目时临时收起所有展开项目，落手后恢复原展开态且不改用户折叠设置', (
+    tester,
+  ) async {
+    final rpc = _FakeRpc();
+    final model = _TestModel(
+      fakeRpc: rpc,
+      store: MemoryPairingStore(),
+      settingsStore: MemorySettingsStore(),
+    );
+    model.worktrees = parseWorktrees([
+      {
+        'worktreeId': 'p1::w1',
+        'repo': 'alpha',
+        'displayName': 'alpha',
+        'path': '/Users/x/alpha',
+        'isMainWorktree': true,
+      },
+      {
+        'worktreeId': 'p2::w2',
+        'repo': 'beta',
+        'displayName': 'beta',
+        'path': '/Users/x/beta',
+        'isMainWorktree': true,
+      },
+      {
+        'worktreeId': 'p3::w3',
+        'repo': 'gamma',
+        'displayName': 'gamma',
+        'path': '/Users/x/gamma',
+        'isMainWorktree': true,
+      },
+    ]);
+    model.tabs = {
+      'p1::w1': const [
+        SessionTab(
+          worktreeId: 'p1::w1',
+          title: 'Alpha 1',
+          terminalId: 't-a1',
+          agent: 'claude',
+        ),
+        SessionTab(
+          worktreeId: 'p1::w1',
+          title: 'Alpha 2',
+          terminalId: 't-a2',
+          agent: 'codex',
+        ),
+      ],
+      'p2::w2': const [
+        SessionTab(
+          worktreeId: 'p2::w2',
+          title: 'Beta 1',
+          terminalId: 't-b1',
+          agent: 'claude',
+        ),
+        SessionTab(
+          worktreeId: 'p2::w2',
+          title: 'Beta 2',
+          terminalId: 't-b2',
+        ),
+      ],
+      'p3::w3': const [
+        SessionTab(
+          worktreeId: 'p3::w3',
+          title: 'Gamma 1',
+          terminalId: 't-g1',
+        ),
+      ],
+    };
+    // 用户原本把 gamma 收起着，alpha 和 beta 展开着
+    model.toggleProject('gamma');
+
+    await tester.pumpWidget(_wrap(model));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Alpha 1'), findsOneWidget);
+    expect(find.text('Beta 1'), findsOneWidget);
+    expect(find.text('Gamma 1'), findsNothing);
+    final expandedAlphaHeight = tester
+        .getSize(find.byKey(const ValueKey('alpha')))
+        .height;
+    expect(expandedAlphaHeight, greaterThan(150));
+
+    // 长按 alpha 标题行触发拖拽：所有展开项目应临时收起为单行紧凑高度
+    final from = tester.getCenter(find.text('alpha'));
+    final g = await tester.startGesture(from);
+    await tester.pump(kLongPressTimeout + const Duration(milliseconds: 50));
+    await tester.pump(const Duration(milliseconds: 32));
+
+    expect(find.text('Alpha 1'), findsNothing);
+    expect(find.text('Beta 1'), findsNothing);
+    expect(find.text('Gamma 1'), findsNothing);
+
+    // 向下拖过 beta（此时卡片都是单行紧凑高度，拖动到 beta 中心即可交换 alpha 与 beta）
+    final betaY = tester.getCenter(find.text('beta')).dy;
+    for (var i = 1; i <= 8; i++) {
+      await g.moveTo(Offset(from.dx, from.dy + (betaY - from.dy + 12) * i / 8));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await tester.pump(const Duration(milliseconds: 120));
+
+    // 拖拽浮层也是收起后的单行紧凑高度，不沿用展开前的超大高度
+    final lifted = find.byWidgetPredicate(
+      (w) =>
+          w is Material &&
+          w.elevation > 0 &&
+          w.borderRadius == BorderRadius.circular(Rd.card),
+    );
+    expect(lifted, findsOneWidget);
+    expect(tester.getSize(lifted).height, lessThan(100));
+
+    // 松手后顺序保存为 beta 在 alpha 前，原展开项目自动恢复展开，原收起的 gamma 保持收起
+    await g.up();
+    await tester.pumpAndSettle();
+
+    expect(model.current!.projectOrder, ['beta', 'alpha', 'gamma']);
+    expect(find.text('Alpha 1'), findsOneWidget);
+    expect(find.text('Beta 1'), findsOneWidget);
+    expect(find.text('Gamma 1'), findsNothing);
+    expect(model.isCollapsed('alpha'), isFalse);
+    expect(model.isCollapsed('beta'), isFalse);
+    expect(model.isCollapsed('gamma'), isTrue);
   });
 }

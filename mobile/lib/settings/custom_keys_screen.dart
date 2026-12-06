@@ -426,6 +426,7 @@ class _KeyEditorState extends State<_KeyEditor> {
           ),
           const SizedBox(height: 4),
           InkWell(
+            borderRadius: BorderRadius.circular(Rd.button),
             onTap: () => setState(() => _enter = !_enter),
             child: Padding(
               padding: const EdgeInsets.symmetric(vertical: 6),

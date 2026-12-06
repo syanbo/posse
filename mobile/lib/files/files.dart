@@ -853,6 +853,8 @@ class _FilesPaneState extends State<FilesPane> {
       opacity: e.ignored ? 0.7 : 1,
       child: InkWell(
         onTap: () => e.dir ? _toggle(e) : _openFile(e.path),
+        highlightColor: e.dir ? null : Colors.transparent,
+        splashColor: e.dir ? null : Colors.transparent,
         onLongPress: e.dir
             ? null
             : () => showSaveSheet(

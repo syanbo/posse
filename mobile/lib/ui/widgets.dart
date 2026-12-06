@@ -917,6 +917,7 @@ class Section extends StatelessWidget {
     this.inset = 16,
     this.margin = const EdgeInsets.fromLTRB(16, 0, 16, 20),
     this.folded,
+    this.foldInstant = false,
   });
 
   final String? title;
@@ -926,6 +927,9 @@ class Section extends StatelessWidget {
   /// 不为空时，children 只有第一行（标题行）常显，其余行收在可展开的一块里：
   /// true 收起、false 展开，切换时上下滑动。
   final bool? folded;
+
+  /// 为真时跳过折叠过渡动画，立刻切到目标高度（项目长按起拖前先瞬时收起，便于锁准单行高度）。
+  final bool foldInstant;
 
   /// 分隔线左边留出的宽度，对齐行里的文字而不是图标。
   final double inset;
@@ -947,6 +951,7 @@ class Section extends StatelessWidget {
               children.first,
               Fold(
                 open: !folded!,
+                instant: foldInstant,
                 child: Column(
                   children: _rows(c, children.sublist(1), first: false),
                 ),
@@ -1100,11 +1105,17 @@ List<Widget> _rowsImpl(
   ],
 ];
 
-/// 展开收起时上下滑动的一块，收起后不占高度。减少动态效果时直接切换。
+/// 展开收起时上下滑动的一块，收起后不占高度。减少动态效果或 [instant] 为真时直接切换。
 class Fold extends StatefulWidget {
-  const Fold({super.key, required this.open, required this.child});
+  const Fold({
+    super.key,
+    required this.open,
+    this.instant = false,
+    required this.child,
+  });
 
   final bool open;
+  final bool instant;
   final Widget child;
 
   @override
@@ -1127,7 +1138,7 @@ class _FoldState extends State<Fold> with SingleTickerProviderStateMixin {
   void didUpdateWidget(Fold old) {
     super.didUpdateWidget(old);
     if (old.open == widget.open) return;
-    if (reduceMotionOf(context)) {
+    if (widget.instant || reduceMotionOf(context)) {
       _ctrl.value = widget.open ? 1 : 0;
     } else if (widget.open) {
       _ctrl.forward();
@@ -1159,7 +1170,8 @@ class _FoldState extends State<Fold> with SingleTickerProviderStateMixin {
   );
 }
 
-/// 卡片里的一行：左边图标，中间标题和副标题，右边状态。按下是中性的淡底。
+/// 卡片里的一行：左边图标，中间标题和副标题，右边状态。
+/// 带长按或外层挂长按拖拽排序时默认关闭按下灰底，避免按住时整行糊出一块选中底色。
 class RowTile extends StatelessWidget {
   const RowTile({
     super.key,
@@ -1170,6 +1182,8 @@ class RowTile extends StatelessWidget {
     this.onTap,
     this.onLongPress,
     this.chevron = true,
+    this.indent = 0,
+    this.highlight,
   });
 
   final Widget? leading;
@@ -1179,18 +1193,24 @@ class RowTile extends StatelessWidget {
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
   final bool chevron;
+  final double indent;
+
+  /// 是否显示按下高亮；未指定时仅普通点击行启用，带 [onLongPress] 的行默认关闭。
+  final bool? highlight;
 
   @override
   Widget build(BuildContext context) {
     final c = PosseColors.of(context);
+    final showHighlight = highlight ?? onLongPress == null;
     return InkWell(
       onTap: onTap,
       onLongPress: onLongPress,
-      highlightColor: c.wash,
+      highlightColor: showHighlight ? c.wash : Colors.transparent,
+      splashColor: showHighlight ? null : Colors.transparent,
       child: ConstrainedBox(
         constraints: const BoxConstraints(minHeight: 60),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
+          padding: EdgeInsets.fromLTRB(14 + indent, 10, 10, 10),
           child: Row(
             children: [
               if (leading != null) ...[leading!, const SizedBox(width: 12)],
