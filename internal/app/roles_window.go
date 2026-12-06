@@ -80,7 +80,6 @@ type rolesWindowState struct {
 
 	detailSeq     uint64
 	detailLoading bool
-	detailRoleID  string
 	usage         roleUsageSnapshot
 
 	confirming           bool
@@ -404,7 +403,6 @@ func (a *app) startNewRoleDraftWithPrefill(prefill *store.Role, soul string) {
 	owner.rolesWin.selectedRoleID = roleDraftID
 	owner.rolesWin.docTab = 0
 	owner.rolesWin.usage = roleUsageSnapshot{}
-	owner.rolesWin.detailRoleID = ""
 	owner.rolesWin.detailLoading = false
 	owner.populateRoleForm(prefill)
 	if strings.TrimSpace(soul) != "" {
@@ -448,8 +446,6 @@ func (a *app) loadRoleDetail(roleID string, formSeq uint64) {
 	rw.detailSeq++
 	seq := rw.detailSeq
 	rw.detailLoading = true
-	rw.detailRoleID = roleID
-	owner.roles.form.memoryLoading = true
 	client := owner.c
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -470,7 +466,6 @@ func (a *app) loadRoleDetail(roleID string, formSeq uint64) {
 			if f.seq != formSeq || f.id != roleID {
 				return
 			}
-			f.memoryLoading = false
 			if err != nil {
 				owner.invalidateRolesWindow()
 				return

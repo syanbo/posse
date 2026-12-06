@@ -103,7 +103,6 @@ func (a *app) loadSquads() {
 				return
 			}
 			owner.roles.squadsLoading = false
-			owner.roles.squadsLoaded = true
 			if err == nil {
 				owner.roles.squads = out.Squads
 				if owner.rolesWindowOpen() {
@@ -244,7 +243,6 @@ func (a *app) importSquadPresets(m locales.Messages) {
 			owner.roles.squadsLoading = false
 			owner.roles.squadsReload = false
 			owner.roles.squads = out.Squads
-			owner.roles.squadsLoaded = true
 			if len(out.Added) > 0 {
 				owner.roles.notice = m.RolesSquadPresetsAdded(len(out.Added))
 			} else {

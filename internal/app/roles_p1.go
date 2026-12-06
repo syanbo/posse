@@ -9,7 +9,6 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"posse/internal/agent"
 	"posse/internal/errtext"
 	"posse/internal/skills"
 	"posse/internal/store"
@@ -420,48 +419,4 @@ func roleChipListField(c *ui.Context, m locales.Messages, key, label, placeholde
 			}
 		})
 	})
-}
-
-// roleAIGenerateBar 在新建角色基础页顶部提供「一句话 AI 生成」轻量输入栏。
-func (a *app) roleAIGenerateBar(c *ui.Context, m locales.Messages, f *roleFormState) {
-	owner := a.rolesOwner()
-	t, p := c.Theme(), colors(c.Theme())
-	owner.ensureRoleSkillOptions(owner.roleFormWorkspacePath(f.wsID))
-
-	ui.Column(c).Padding(12).Gap(6).Radius(rControl).Background(p.tint).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			var in ui.Element
-			ui.Box(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-				in = fieldInput(c.Key("role-ai-prompt"), &f.aiPrompt, m.RolesAIGenPlaceholder())
-			})
-			if in.Submitted() && strings.TrimSpace(f.aiPrompt) != "" && !f.aiBusy {
-				owner.generateRoleFromPrompt(m, c.Locale())
-			}
-			btnLabel := m.RolesAIGenAction()
-			if f.aiBusy {
-				btnLabel = m.RolesAIGenRunning()
-			}
-			canGen := strings.TrimSpace(f.aiPrompt) != "" && !f.aiBusy && !f.busy && owner.c != nil
-			if pressable(accentButton(c.Key("role-ai-run"), btnLabel)).Disabled(!canGen).Clicked() {
-				owner.generateRoleFromPrompt(m, c.Locale())
-			}
-		})
-		if f.aiNotice != "" {
-			ui.Text(c, f.aiNotice).FontSize(fsSmall).TextColor(t.TextMuted)
-		}
-	})
-}
-
-func roleFilterMatchesText(r store.Role, q string) bool {
-	return strings.Contains(strings.ToLower(r.Name), q) ||
-		strings.Contains(strings.ToLower(r.Description), q) ||
-		strings.Contains(strings.ToLower(r.Agent), q) ||
-		strings.Contains(strings.ToLower(agentTitle(r.Agent)), q) ||
-		strings.Contains(strings.ToLower(r.Model), q) ||
-		slices.ContainsFunc(r.Skills, func(s string) bool { return strings.Contains(strings.ToLower(s), q) })
-}
-
-// isAgentAvailableForRole 检查引擎名是否在当前角色编辑器的合法选项中。
-func isAgentAvailableForRole(ag string) bool {
-	return ag == "" || agent.CanJoinDiscussion(ag)
 }

@@ -58,7 +58,6 @@ type roleFormState struct {
 	memory         string
 	memoryQuick    string
 	memoryLoaded   bool
-	memoryLoading  bool
 	memoryDirty    bool
 	aiPrompt       string
 	aiBusy         bool
@@ -90,7 +89,6 @@ type rolesView struct {
 	skillsSeq     uint64
 	aiSeq         uint64
 	squads        []store.Squad
-	squadsLoaded  bool
 	squadsLoading bool
 	squadsReload  bool
 	squadsSeq     uint64
