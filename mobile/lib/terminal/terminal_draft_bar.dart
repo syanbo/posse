@@ -37,6 +37,21 @@ DraftKeyAction draftKeyAction({
   };
 }
 
+/// 快捷键栏「清空」键这一下该清哪里：草稿栏还是远端终端输入框。
+enum ClearKeyTarget { draft, terminal }
+
+/// 焦点明确在终端时清终端；否则只要草稿栏可见且有内容就清草稿（录音完不抢焦点也能一键清掉）；
+/// 草稿栏为空时仍清终端，常驻模式下连按两次即可先清草稿再清终端。
+ClearKeyTarget clearKeyTarget({
+  required bool terminalFocused,
+  required bool draftVisible,
+  required bool draftHasText,
+}) {
+  if (terminalFocused) return ClearKeyTarget.terminal;
+  if (draftVisible && draftHasText) return ClearKeyTarget.draft;
+  return ClearKeyTarget.terminal;
+}
+
 /// 单行草稿/语音栏的基准高度：外边距 6×2 + 胶囊边框 1×2 + 胶囊内边距 4×2 + 34 按钮行 = 56。
 /// 常驻模式下终端可视高度直接扣掉这部分，首帧就刚好停在语音条上方、不遮挡底部会话也不裁切顶部；
 /// 多行输入、实时预览或重试条多出的高度仍并入 covered 走 keyboardLift，不触发 PTY resize。

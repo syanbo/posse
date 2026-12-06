@@ -2285,14 +2285,24 @@ class _DeskPageState extends State<DeskPage>
     );
   }
 
+  bool get _systemKeyboardActive =>
+      _keyboardVisible || (_keyboardUp && !_hadSystemKeyboard);
+
   void _toggleKeyboard() {
-    if (_keyboardVisible || (_keyboard.hasFocus && !_hadSystemKeyboard)) {
+    if (_systemKeyboardActive) {
       _hadSystemKeyboard = false;
       _keyboard.unfocus();
+      FocusManager.instance.primaryFocus?.unfocus();
+      unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.hide'));
     } else {
+      final hadFocus = _keyboard.hasFocus;
       _keyboard.requestFocus();
       // 焦点仍在但系统键盘已被外部收起时，主动请系统重新拉起输入法。
-      unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.show'));
+      if (hadFocus) {
+        unawaited(
+          SystemChannels.textInput.invokeMethod<void>('TextInput.show'),
+        );
+      }
     }
   }
 
@@ -2340,8 +2350,7 @@ class _DeskPageState extends State<DeskPage>
         _keyboard.unfocus();
       });
     }
-    final systemKeyboardActive =
-        _keyboardVisible || (_keyboardUp && !_hadSystemKeyboard);
+    final systemKeyboardActive = _systemKeyboardActive;
     final isLaptop = posture.isLaptop && posture.topBounds != null;
     final topBounds = posture.topBounds;
     final bottomBounds = posture.bottomBounds;
@@ -2391,7 +2400,7 @@ class _DeskPageState extends State<DeskPage>
                   child: keys
                       ? DeskKeyBar(
                           mods: _mods,
-                          keyboardUp: _keyboardUp,
+                          keyboardUp: systemKeyboardActive,
                           dense: landscape,
                           onKeyboard: _toggleKeyboard,
                           onKey: _press,
@@ -2782,7 +2791,7 @@ class _DeskPageState extends State<DeskPage>
     compact: compact,
     expanded: _toolbarOpen,
     toggleAlignment: _toolbarToggleAlignment,
-    keyboardUp: _keyboardUp,
+    keyboardUp: _systemKeyboardActive,
     shortcuts: _chrome.shortcuts,
     onToggle: () => _toggleToolbar(landscape),
     onOrientation: _toolbarAction(_toggleOrientation),

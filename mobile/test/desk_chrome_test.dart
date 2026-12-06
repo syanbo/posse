@@ -338,6 +338,59 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  testWidgets('焦点已脱节但软键盘仍弹起时，点放下键盘仍显式发送 TextInput.hide', (tester) async {
+    addTearDown(tester.view.reset);
+    _surface(tester, const Size(800, 400), FakeViewPadding.zero);
+    _mockDeskChannels(tester);
+    final calls = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.textInput,
+      (call) async {
+        calls.add(call.method);
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.textInput,
+        null,
+      ),
+    );
+    final model = PosseAppModel(
+      store: MemoryPairingStore(),
+      settingsStore: MemorySettingsStore(),
+    );
+    addTearDown(model.dispose);
+    model.updateSettings((s) => s.deskGesturesSeen = true);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: posseTheme(Brightness.dark),
+        home: DeskPage(model: model),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await _expandToolbar(tester);
+    await tester.tap(find.byKey(const Key('desk-toolbar-shortcuts')));
+    await tester.pumpAndSettle();
+
+    // 模拟焦点已丢失但系统键盘仍停留在屏幕上（viewInsets.bottom > 0）
+    tester.view.viewInsets = const FakeViewPadding(bottom: 260);
+    await tester.pump();
+    calls.clear();
+
+    final hideBtn = find.descendant(
+      of: find.byType(DeskKeyBar),
+      matching: find.byReicon(Reicons.keyboardHide),
+    );
+    expect(hideBtn, findsOneWidget);
+    await tester.tap(hideBtn);
+    await tester.pump();
+
+    expect(calls, contains('TextInput.hide'));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('taps beside the toolbar still reach the picture', (
     tester,
   ) async {

@@ -144,16 +144,35 @@ class _TerminalScreenState extends State<TerminalScreen>
   bool get _draftPinned => widget.model.settings.terminalDraftOpenByDefault;
   bool get _draftVisible => _draftPinned || _draftOpen;
 
-  /// 点终端、点快捷键栏的键盘键都走这里：键盘弹着就放下，收着就弹出来。
+  /// 收起系统键盘：同时清焦点、同步 flterm 状态并直接发 TextInput.hide。
+  /// flterm 或草稿框在连接被平台关闭/切焦点竞态后，单靠 unfocus() 不会向平台发 hide，必须显式兜底。
+  void _dismissKeyboard() {
+    final termFocused = _focus.hasFocus;
+    _focus.unfocus();
+    _draftFocus.unfocus();
+    FocusManager.instance.primaryFocus?.unfocus();
+    // _focus 原本有焦点时，unfocus() 会在微任务里把 _keyboardState 切到 hidden 并关连接；
+    // 此时不能抢先调 hideKeyboard()，否则 hasFocus 仍为 true 会触发 ensureAttached 重开连接。
+    if (!termFocused) _controller.hideKeyboard();
+    unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.hide'));
+  }
+
+  /// 点快捷键栏的键盘键走这里：键盘弹着就放下，收着就弹出来。
   void _toggleKeyboard() {
     if (MediaQuery.viewInsetsOf(context).bottom > 0) {
-      _focus.unfocus();
-      _draftFocus.unfocus();
+      _dismissKeyboard();
       return;
     }
     if (_draftVisible) {
+      final hadFocus = _draftFocus.hasFocus;
       _draftFocus.requestFocus();
-      SystemChannels.textInput.invokeMethod<void>('TextInput.show');
+      // 新获焦交由 EditableText 自己 attach 并弹键盘，避免在 attach 前抢发裸 TextInput.show；
+      // 焦点本就在草稿框但键盘被系统收起时，requestFocus 不触发重连，才补发 TextInput.show。
+      if (hadFocus) {
+        unawaited(
+          SystemChannels.textInput.invokeMethod<void>('TextInput.show'),
+        );
+      }
       return;
     }
     _showKeyboard();
@@ -162,9 +181,16 @@ class _TerminalScreenState extends State<TerminalScreen>
   /// 点终端只弹键盘、不收：输入框就在终端里，键盘弹着时点一下多半是在挪光标、点选项。收起用快捷键栏的键盘键。
   void _showKeyboard() {
     if (MediaQuery.viewInsetsOf(context).bottom > 0) return;
+    if (_focus.hasFocus) {
+      // 焦点仍在终端但键盘被系统收起（或连接已被平台关闭）时，重建 flterm 输入连接并拉起输入法。
+      if (_controller.keyboardState == KeyboardState.showing) {
+        _controller.hideKeyboard();
+      }
+      _controller.showKeyboard();
+      unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.show'));
+      return;
+    }
     _focus.requestFocus();
-    // 已经有焦点但键盘被收起时，requestFocus 不会再弹，要让输入法重新出来
-    SystemChannels.textInput.invokeMethod<void>('TextInput.show');
   }
 
   @override
@@ -1069,8 +1095,7 @@ class _TerminalScreenState extends State<TerminalScreen>
     if (widget.model.rpc == null || _busy) return;
     // 选文件的面板和相册都不需要键盘，挡着反而看不见；并按发起时的目的地锁定去向。
     final toDraft = _draftVisible;
-    _focus.unfocus();
-    _draftFocus.unfocus();
+    _dismissKeyboard();
     setState(() => _busy = true);
     try {
       final ask = await askFileSource(context);
@@ -1175,9 +1200,23 @@ class _TerminalScreenState extends State<TerminalScreen>
     enter: enter,
   );
 
-  /// 快捷键栏的「清空」：agent 的输入框可能有好几行，分两次发 [clearLines]，最多清 40 行；
+  /// 快捷键栏的「清空」：按 [clearKeyTarget] 在草稿栏和远端终端输入框之间分流。
+  void _onClearKey() {
+    switch (clearKeyTarget(
+      terminalFocused: _focus.hasFocus,
+      draftVisible: _draftVisible,
+      draftHasText: _draftController.text.isNotEmpty,
+    )) {
+      case ClearKeyTarget.draft:
+        _draftController.clear();
+      case ClearKeyTarget.terminal:
+        unawaited(_clearTerminalInput());
+    }
+  }
+
+  /// 清空远端终端的输入框：agent 的输入框可能有好几行，分两次发 [clearLines]，最多清 40 行；
   /// shell 只删当前行，在空行上退格会响铃。
-  Future<void> _clearInput() async {
+  Future<void> _clearTerminalInput() async {
     final agent = _liveTab.agent;
     if (agent == null) return _send(const [0x05, 0x15]);
     // 一个键一个键地送，20 行就要 1 秒多，只送一次
@@ -1202,7 +1241,7 @@ class _TerminalScreenState extends State<TerminalScreen>
       return;
     }
     if (widget.model.rpc == null) return;
-    await _clearInput();
+    await _clearTerminalInput();
     // 和清空的按键挨得太近时，Claude Code 把它们当成同一次粘贴
     await Future<void>.delayed(const Duration(milliseconds: 300));
     if (mounted) await _send(utf8.encode('/exit'));
@@ -1465,7 +1504,7 @@ class _TerminalScreenState extends State<TerminalScreen>
                     model: widget.model,
                     onKey: _sendKey,
                     onExit: () => unawaited(_exitAgent()),
-                    onClear: () => unawaited(_clearInput()),
+                    onClear: _onClearKey,
                     onCustom: (key) => _sendKey(key.bytes, enter: key.enter),
                     onImage: widget.model.rpc == null || _busy
                         ? null

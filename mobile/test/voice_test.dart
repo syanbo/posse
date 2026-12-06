@@ -1259,6 +1259,53 @@ void main() {
       );
     });
 
+    test('清空键分流：终端聚焦清终端，否则草稿可见且非空清草稿，空或收起时清终端', () {
+      // 焦点明确在终端时，即使草稿栏常驻且有内容也清终端，不误删草稿
+      expect(
+        clearKeyTarget(
+          terminalFocused: true,
+          draftVisible: true,
+          draftHasText: true,
+        ),
+        ClearKeyTarget.terminal,
+      );
+      expect(
+        clearKeyTarget(
+          terminalFocused: true,
+          draftVisible: true,
+          draftHasText: false,
+        ),
+        ClearKeyTarget.terminal,
+      );
+      // 草稿栏可见且有内容（含语音转写完未聚焦态），优先清草稿
+      expect(
+        clearKeyTarget(
+          terminalFocused: false,
+          draftVisible: true,
+          draftHasText: true,
+        ),
+        ClearKeyTarget.draft,
+      );
+      // 草稿栏为空时（或连按第二次清完草稿后）回落清终端
+      expect(
+        clearKeyTarget(
+          terminalFocused: false,
+          draftVisible: true,
+          draftHasText: false,
+        ),
+        ClearKeyTarget.terminal,
+      );
+      // 草稿栏折叠收起时，即使留有未发草稿也不悄悄清掉，直接清终端
+      expect(
+        clearKeyTarget(
+          terminalFocused: false,
+          draftVisible: false,
+          draftHasText: true,
+        ),
+        ClearKeyTarget.terminal,
+      );
+    });
+
     testWidgets('连点两下完成：第二下落在转圈上，不会取消转写', (tester) async {
       final platform = _FakeVoicePlatform();
       final notices = <String>[];
