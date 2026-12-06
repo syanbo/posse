@@ -478,6 +478,7 @@ type Daemon struct {
 	writes     writecoord.Coordinator
 
 	avatarMu      sync.Mutex                                                          // 头像落盘、改引用和回收不交错（profile.go）
+	roleMemoryMu  sync.Mutex                                                          // 仅保护角色长期记忆文件读写，与 avatarMu 分离避免同 d.store 锁序反转
 	roleGenRunner func(ctx context.Context, agentName, prompt string) (string, error) // 仅供单测注入，避免联网调外部 CLI
 	chatMu        sync.Mutex                                                          // 同时到达的聊天创建只登记一次项目。
 

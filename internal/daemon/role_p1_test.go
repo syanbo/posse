@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"posse/internal/agent"
 	"posse/internal/store"
@@ -309,8 +310,82 @@ func TestDiscussionRenderContextInjectsRoleCapabilities(t *testing.T) {
 		Member:     store.Member{ID: "m_1", Name: "Docs Writer", Agent: "claude", Role: "Write docs", RoleID: saved.ID},
 		Exec:       store.Execution{ID: "x_1"},
 		Members:    []store.Member{{ID: "m_1", Name: "Docs Writer", Agent: "claude", Role: "Write docs", RoleID: saved.ID}},
+		Roles:      []store.Role{saved},
 	})
 	if !strings.Contains(text, "Mounted Skills") || !strings.Contains(text, "archify") || !strings.Contains(text, "Allowed Write Paths: docs/**") {
 		t.Fatalf("renderContext missing role capabilities: %q", text)
+	}
+}
+
+func TestClaimExecutionRenderContextWithRoleNoDeadlock(t *testing.T) {
+	d, w, disc := newDiscDaemon(t)
+	ctx := context.Background()
+
+	mem := "- 事务回调内禁止再查 d.store"
+	raw, _ := json.Marshal(roleSaveParams{
+		Name:       "Docs Writer",
+		Agent:      "claude",
+		Permission: store.RolePermAsk,
+		Skills:     []string{"archify"},
+		WritePaths: []string{"docs/**"},
+		Memory:     &mem,
+	})
+	res, err := d.roleSave(ctx, raw)
+	if err != nil {
+		t.Fatalf("roleSave: %v", err)
+	}
+	saved := res.(roleSaveResult).Role
+
+	now := time.Now()
+	member := store.Member{
+		ID: "mb_role_claim", Discussion: disc.Key, Name: saved.Name, Agent: "claude",
+		Role: "Write docs", RoleID: saved.ID, WorkspaceID: w.ID, WorkspaceLabel: "main",
+		Permission: store.RolePermAsk, CreatedAt: now,
+	}
+	if _, _, err := d.store.AddMemberOnce(member, ""); err != nil {
+		t.Fatalf("AddMemberOnce: %v", err)
+	}
+	_, xs, _, err := d.store.PostMessageMulti(store.PostInput{
+		Discussion: disc.Key, Body: "check docs", Target: member.ID, Targets: []string{member.ID}, ClientID: "c1", At: now,
+	})
+	if err != nil || len(xs) != 1 {
+		t.Fatalf("PostMessageMulti: xs=%d err=%v", len(xs), err)
+	}
+	claimed, ok, err := d.store.ClaimExecution(store.ClaimInput{
+		Exec: xs[0].ID, TaskID: "k_role_claim_1", Render: d.renderContext, At: now,
+	})
+	if err != nil || !ok {
+		t.Fatalf("ClaimExecution with role: ok=%v err=%v", ok, err)
+	}
+	page, _, err := d.store.ReadContext(claimed.ID, 0, 64<<10)
+	if err != nil {
+		t.Fatalf("ReadContext: %v", err)
+	}
+	if !strings.Contains(page.Text, "Mounted Skills") || !strings.Contains(page.Text, "Allowed Write Paths: docs/**") || !strings.Contains(page.Text, "事务回调内禁止再查 d.store") {
+		t.Fatalf("claimed context missing role capability or memory: %q", page.Text)
+	}
+
+	// 删除全局角色后再领取新轮次，同样不能在事务内回查 d.store 导致死锁。
+	if err := d.store.BindWorker(xs[0].ID, store.Task{
+		ID: "k_role_claim_1", WorkspaceID: w.ID, Worker: "t_role_claim_1", Agent: "claude", Status: store.TaskRunning, CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("BindWorker: %v", err)
+	}
+	if _, err := d.store.EndTask("k_role_claim_1", store.TaskDone, nil, store.ExecDone, "", false, now.Add(time.Second)); err != nil {
+		t.Fatalf("EndTask: %v", err)
+	}
+	if err := d.store.DeleteRole(saved.ID); err != nil {
+		t.Fatalf("DeleteRole: %v", err)
+	}
+	_, xs2, _, err := d.store.PostMessageMulti(store.PostInput{
+		Discussion: disc.Key, Body: "after delete", Target: member.ID, Targets: []string{member.ID}, ClientID: "c2", At: now.Add(2 * time.Second),
+	})
+	if err != nil || len(xs2) != 1 {
+		t.Fatalf("PostMessageMulti 2: xs=%d err=%v", len(xs2), err)
+	}
+	if _, ok, err := d.store.ClaimExecution(store.ClaimInput{
+		Exec: xs2[0].ID, TaskID: "k_role_claim_2", Render: d.renderContext, At: now.Add(2 * time.Second),
+	}); err != nil || !ok {
+		t.Fatalf("ClaimExecution after role deleted: ok=%v err=%v", ok, err)
 	}
 }

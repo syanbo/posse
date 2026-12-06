@@ -72,8 +72,8 @@ func (d *Daemon) readRoleMemory(roleID string) (string, time.Time, error) {
 	if !ok {
 		return "", time.Time{}, nil
 	}
-	d.avatarMu.Lock()
-	defer d.avatarMu.Unlock()
+	d.roleMemoryMu.Lock()
+	defer d.roleMemoryMu.Unlock()
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", time.Time{}, nil
@@ -100,8 +100,8 @@ func (d *Daemon) writeRoleMemory(roleID, raw string) (string, time.Time, error) 
 	if !ok {
 		return "", time.Time{}, rpc.Errorf(rpc.CodeBadRequest, "invalid role id")
 	}
-	d.avatarMu.Lock()
-	defer d.avatarMu.Unlock()
+	d.roleMemoryMu.Lock()
+	defer d.roleMemoryMu.Unlock()
 	if content == "" {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return "", time.Time{}, rpc.Errorf(rpc.CodeInternal, "save role memory: %v", err)
@@ -150,9 +150,9 @@ func (d *Daemon) deleteRoleMemory(roleID string) {
 	if !ok {
 		return
 	}
-	d.avatarMu.Lock()
+	d.roleMemoryMu.Lock()
 	_ = os.Remove(path)
-	d.avatarMu.Unlock()
+	d.roleMemoryMu.Unlock()
 }
 
 // roleMemorySection 读取角色长期记忆并裁剪到安全提示长度，供独立角色终端与群聊上下文共用。

@@ -439,8 +439,12 @@ func (d *Daemon) renderContext(src store.ContextSource) (string, []store.Context
 	if src.Member.Role != "" {
 		fmt.Fprintf(&b, "Your role: %s\n", src.Member.Role)
 	}
-	if src.Member.RoleID != "" && d.store != nil {
-		if r, err := d.store.Role(src.Member.RoleID); err == nil {
+	if src.Member.RoleID != "" {
+		// renderContext 在 ClaimExecution 的单连接事务内回调，必须从 src.Roles 读取角色，禁止再查 d.store。
+		for _, r := range src.Roles {
+			if r.ID != src.Member.RoleID {
+				continue
+			}
 			if capNote := roleCapabilityNote(r); capNote != "" {
 				b.WriteString(capNote)
 				b.WriteByte('\n')
@@ -449,6 +453,7 @@ func (d *Daemon) renderContext(src store.ContextSource) (string, []store.Context
 				b.WriteString(mem)
 				b.WriteByte('\n')
 			}
+			break
 		}
 	}
 	b.WriteString("Members:\n")
