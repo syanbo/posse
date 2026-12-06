@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.1.56
+
+- 手机终端新增可拖动右侧滚动条：有回滚历史时滑动显现、停在历史中保持轻度可见并支持按住滑块快拖定位，自动适配深浅主题、电脑布局与键盘/草稿栏避让，备用屏幕下自动隐藏；同时同步桌面主题的终端光标配色并加入对比度保护。
+- 终端快捷键栏「清空」键支持智能分流：草稿/语音栏可见且有内容时优先清空草稿（含语音转写完成未聚焦态），草稿为空或焦点在终端时清空远端终端；同时修复终端页与看桌面页偶现点「放下键盘」按钮失效的问题。
+- 优化首页及列表交互体验：长按拖拽排序项目卡片时自动临时收起所有展开项目、落手后平滑恢复原展开态；去掉长按时的灰底选中框并将缩进移入点击热区内，同时换用更修长的文件夹图标。
+
+### English
+
+- Added a draggable right-edge scrollbar to the mobile terminal: reveals on scroll, stays subtly visible while reading scrollback, supports fast scrubbing, adapts to light/dark themes, PC layout, and keyboard/draft-bar avoidance, and hides on the alternate screen; also synced terminal cursor colors from desktop themes with contrast protection.
+- Made the terminal key bar's Clear button smartly target the voice/draft bar when visible with text (including unfocused voice transcriptions) and fall back to clearing the remote terminal when empty or focused; fixed intermittent failures of the dismiss-keyboard button on Terminal and Remote Desktop screens.
+- Refined Home screen and list interactions: dragging a project card now temporarily collapses all expanded projects for compact reordering and restores their prior state on drop; removed harsh gray press highlights on long-press rows, moved row indents inside the tap area, and updated folder icons to a cleaner silhouette.
+
 ## 0.1.55
 
 - 配合桌面端 `0.1.68` 统一双端小尺寸加载动画为六边形流光样式，保持整体视觉与动效一致。
