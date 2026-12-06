@@ -38,6 +38,8 @@ type Squad struct {
 	Description string    `json:"description,omitempty"`
 	Mode        string    `json:"mode"` // free | pipeline | parallel
 	RoleIDs     []string  `json:"roleIds"`
+	LeadRoleID  string    `json:"leadRoleId,omitempty"`  // 可选：牵头角色 ID（须在 RoleIDs 中）
+	AutoHandoff bool      `json:"autoHandoff,omitempty"` // 可选：流水线模式下第 k 棒完成后自动交给第 k+1 棒
 	SortOrder   int       `json:"sortOrder,omitempty"`
 	CreatedAt   time.Time `json:"createdAt"`
 	UpdatedAt   time.Time `json:"updatedAt"`
@@ -48,14 +50,15 @@ var (
 	ErrSquadNameTaken = errors.New("squad name already exists")
 )
 
-const squadCols = `id,name,description,mode,role_ids,sort_order,created_at,updated_at`
+const squadCols = `id,name,description,mode,role_ids,lead_role_id,auto_handoff,sort_order,created_at,updated_at`
 
 func scanSquad(row interface{ Scan(...any) error }) (Squad, error) {
 	var sq Squad
 	var roleIDsJSON string
+	var autoHandoff int
 	var created, updated int64
 	err := row.Scan(
-		&sq.ID, &sq.Name, &sq.Description, &sq.Mode, &roleIDsJSON, &sq.SortOrder, &created, &updated,
+		&sq.ID, &sq.Name, &sq.Description, &sq.Mode, &roleIDsJSON, &sq.LeadRoleID, &autoHandoff, &sq.SortOrder, &created, &updated,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return sq, ErrNotFound
@@ -63,6 +66,7 @@ func scanSquad(row interface{ Scan(...any) error }) (Squad, error) {
 	if err != nil {
 		return sq, err
 	}
+	sq.AutoHandoff = autoHandoff != 0
 	if sq.Mode == "" {
 		sq.Mode = SquadModeFree
 	}
@@ -158,8 +162,8 @@ func (s *Store) SaveSquad(sq Squad) (Squad, error) {
 			_ = tx.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) FROM role_squads`).Scan(&maxOrder)
 			sq.SortOrder = maxOrder + 1
 		}
-		_, err = tx.Exec(`INSERT INTO role_squads(`+squadCols+`) VALUES(?,?,?,?,?,?,?,?)`,
-			sq.ID, sq.Name, sq.Description, sq.Mode, roleIDsJSON, sq.SortOrder, ms(sq.CreatedAt), ms(sq.UpdatedAt))
+		_, err = tx.Exec(`INSERT INTO role_squads(`+squadCols+`) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+			sq.ID, sq.Name, sq.Description, sq.Mode, roleIDsJSON, sq.LeadRoleID, boolInt(sq.AutoHandoff), sq.SortOrder, ms(sq.CreatedAt), ms(sq.UpdatedAt))
 		if err != nil {
 			if strings.Contains(err.Error(), "UNIQUE") {
 				return Squad{}, ErrSquadNameTaken
@@ -181,8 +185,8 @@ func (s *Store) SaveSquad(sq Squad) (Squad, error) {
 			sq.SortOrder = existingOrder
 		}
 		sq.UpdatedAt = now
-		_, err = tx.Exec(`UPDATE role_squads SET name=?, description=?, mode=?, role_ids=?, sort_order=?, updated_at=? WHERE id=?`,
-			sq.Name, sq.Description, sq.Mode, roleIDsJSON, sq.SortOrder, ms(sq.UpdatedAt), sq.ID)
+		_, err = tx.Exec(`UPDATE role_squads SET name=?, description=?, mode=?, role_ids=?, lead_role_id=?, auto_handoff=?, sort_order=?, updated_at=? WHERE id=?`,
+			sq.Name, sq.Description, sq.Mode, roleIDsJSON, sq.LeadRoleID, boolInt(sq.AutoHandoff), sq.SortOrder, ms(sq.UpdatedAt), sq.ID)
 		if err != nil {
 			if strings.Contains(err.Error(), "UNIQUE") {
 				return Squad{}, ErrSquadNameTaken

@@ -50,6 +50,10 @@ type discState struct {
 	idle atomic.Bool
 	// settle 是请求发出后等多久才派发：同一个人连着发的几条在这段时间里到齐，并成一轮（store.mergeFollowers）
 	settle time.Duration
+	// idleTTL / idleSweepInterval 供测试覆盖空闲 Worker 回收阈值与巡检间隔；为 0 时读取 agent.WorkerIdleTTL 与默认 30s。
+	idleTTL           time.Duration
+	idleTTLSet        bool
+	idleSweepInterval time.Duration
 	// launch 拉起成员的 worker；测试里换成普通命令。调用时已持有 handoff.startMu 的读锁，里面要用不加锁的拉起
 	launch func(w store.Workspace, name string, m agent.Model, prompt string, env ...string) (*session, error)
 	trace  discTraceState
@@ -600,6 +604,22 @@ func renderContext(src store.ContextSource) (string, []store.ContextEnd) {
 				src.Skipped, src.SkippedTo, d.Key)
 		}
 	}
+	var recent []store.DiscMessage
+	for _, m := range src.RecentContext {
+		if !seen[m.Seq] {
+			recent = append(recent, m)
+		}
+	}
+	if len(recent) > 0 {
+		// 冷启暖机窗口：仅供新启动的 worker 快速衔接摘要之后的近期上下文，不写入 ends，不影响 RecvSeq 单调性。
+		fmt.Fprintf(&b, "\n## Recent discussion context for cold-started worker (#%d–#%d, read-only background)\n", recent[0].Seq, recent[len(recent)-1].Seq)
+		for _, m := range recent {
+			savedEnds := len(ends)
+			write(m)
+			ends = ends[:savedEnds]
+			seen[m.Seq] = true
+		}
+	}
 	var rest []store.DiscMessage
 	for _, m := range src.Unreceived {
 		if !seen[m.Seq] {
@@ -640,24 +660,117 @@ func (d *Daemon) reconcileDiscussions(restarted bool) {
 	}
 }
 
-// discLoop 隔一会儿跑一遍派发：worker 空闲、用户确认都会踢一次，这里兜住没踢到的。
+// discLoop 隔一会儿跑一遍派发：worker 空闲、用户确认都会踢一次，这里兜住没踢到的；并定期回收超 TTL 的空闲讨论 Worker。
 func (d *Daemon) discLoop(ctx context.Context) {
 	tick := time.NewTicker(3 * time.Second)
 	defer tick.Stop()
 	var last time.Time
+	var lastSweep time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
+			sweepEvery := d.disc.idleSweepInterval
+			if sweepEvery <= 0 {
+				sweepEvery = 30 * time.Second
+			}
+			now := time.Now()
+			if now.Sub(lastSweep) >= sweepEvery {
+				lastSweep = now
+				d.reclaimIdleWorkers("", false)
+			}
 			// 没有讨论成员时 30 秒才看一次（发消息、加成员都会另外 kick）
 			if d.disc.idle.Load() && time.Since(last) < 30*time.Second {
 				continue
 			}
-			last = time.Now()
+			last = now
 			d.dispatchAll()
 		}
 	}
+}
+
+func (d *Daemon) workerIdleTTL() time.Duration {
+	if d.disc.idleTTLSet {
+		return d.disc.idleTTL
+	}
+	return agent.WorkerIdleTTL(d.cfg.Home)
+}
+
+// reclaimIdleWorkers 扫描所有仍绑定着 worker 终端的讨论成员（含已归档讨论），
+// 仅在全部安全守卫满足时原子解绑并释放 PTY 进程，降低多群常驻 phys_footprint。
+func (d *Daemon) reclaimIdleWorkers(onlyDiscussion string, forceZeroTTL bool) int {
+	if d.store == nil || !d.canDispatch() {
+		return 0
+	}
+	ttl := d.workerIdleTTL()
+	if !forceZeroTTL && ttl <= 0 {
+		return 0
+	}
+	members, err := d.store.MembersWithWorkers()
+	if err != nil || len(members) == 0 {
+		return 0
+	}
+	now := time.Now()
+	reclaimed := 0
+	for _, m := range members {
+		if !d.canDispatch() {
+			break
+		}
+		if onlyDiscussion != "" && m.Discussion != onlyDiscussion {
+			continue
+		}
+		wid := m.Worker
+		if wid == "" {
+			continue
+		}
+		s := d.liveSession(wid)
+		if s != nil {
+			if !s.discussionReady() || s.Agent().BackgroundWait || s.isPinned() {
+				continue
+			}
+			if s.ViewerCount() > 0 || s.AttachCount() > 0 {
+				continue
+			}
+			if d.perms.HasPending(wid) {
+				continue
+			}
+			if busy, berr := d.store.HasActiveCoordinatorTasks(wid); berr != nil || busy {
+				continue
+			}
+			if !forceZeroTTL {
+				lastAct := s.CreatedAt
+				if endedAt, eerr := d.store.LastExecEndedAt(m.ID); eerr == nil && endedAt.After(lastAct) {
+					lastAct = endedAt
+				}
+				if at := s.Agent().At; at.After(lastAct) {
+					lastAct = at
+				}
+				if inAt := s.LastInput(); inAt.After(lastAct) {
+					lastAct = inAt
+				}
+				if now.Sub(lastAct) < ttl {
+					continue
+				}
+			}
+		} else if !forceZeroTTL {
+			// 终端对象已不在内存（可能异常退出尚未被清理），先确认非活跃任务后再静默解绑
+			if busy, berr := d.store.HasActiveCoordinatorTasks(wid); berr != nil || busy {
+				continue
+			}
+		}
+		old, ok, rerr := d.store.ReclaimIdleMemberWorker(m.ID, wid)
+		if rerr != nil || !ok {
+			continue
+		}
+		d.perms.CancelTerminal(old.Worker)
+		d.closeDiscWorker(old.TaskID, old.Worker)
+		reclaimed++
+	}
+	if reclaimed > 0 {
+		d.taskNotify()
+	}
+	return reclaimed
 }
 
 // --- RPC
@@ -2158,6 +2271,9 @@ func (d *Daemon) discArchive(ctx context.Context, raw json.RawMessage) (any, err
 	if err := d.store.SetArchived(disc.Key, p.Archived, time.Now()); err != nil {
 		return nil, discError(err)
 	}
+	if p.Archived {
+		d.reclaimIdleWorkers(disc.Key, true)
+	}
 	d.taskNotify()
 	return d.store.Discussion(disc.Key)
 }
@@ -2590,10 +2706,61 @@ func (d *Daemon) discDone(t store.Task, p taskDoneParams) (any, error) {
 	outcome := store.ExecDone
 	if p.Failed {
 		outcome = store.ExecFailed
+	} else {
+		d.maybeAutoHandoffPipeline(t.DiscussionID, p.Execution)
 	}
 	d.larkOnExecFinished(t.DiscussionID, p.Execution, outcome, body)
 	t, _ = d.store.Task(t.ID)
 	return d.taskInfo(t, nil, nil), nil
+}
+
+// maybeAutoHandoffPipeline 在流水线小队讨论开启 AutoHandoff 且第 k 棒正常完成时，
+// 若本轮尚未产生任何下游轮次（如成员自己调用过 mention），自动将结果交给下一棒成员。
+func (d *Daemon) maybeAutoHandoffPipeline(discKey, execID string) {
+	if discKey == "" || execID == "" || d.store == nil {
+		return
+	}
+	disc, err := d.store.Discussion(discKey)
+	if err != nil || disc.Status != store.DiscussionActive || disc.Mirror {
+		return
+	}
+	if disc.SquadMode != store.SquadModePipeline || !disc.AutoHandoff || len(disc.PipelineOrder) < 2 {
+		return
+	}
+	x, err := d.store.Execution(execID)
+	if err != nil || x.State != store.ExecDone {
+		return
+	}
+	idx := slices.Index(disc.PipelineOrder, x.Member)
+	if idx < 0 || idx+1 >= len(disc.PipelineOrder) {
+		return
+	}
+	nextID := disc.PipelineOrder[idx+1]
+	nextMember, err := d.store.Member(nextID)
+	if err != nil || nextMember.RemovedAt != nil {
+		return
+	}
+	prevName := x.Member
+	if prevMember, merr := d.store.Member(x.Member); merr == nil && prevMember.Name != "" {
+		prevName = prevMember.Name
+	}
+	body := fmt.Sprintf("Pipeline step %d/%d completed by %s. Please continue with your step (%d/%d) based on the reply above.",
+		idx+1, len(disc.PipelineOrder), prevName, idx+2, len(disc.PipelineOrder))
+	_, _, _, perr := d.store.PostMessage(store.PostInput{
+		Discussion:      disc.Key,
+		ClientID:        "auto-handoff:" + x.ID,
+		Body:            body,
+		Target:          nextMember.ID,
+		From:            x.ID,
+		PipelineHandoff: true,
+		At:              time.Now(),
+	})
+	if perr != nil {
+		// 成员已自行 mention 过下游、或达到总轮次熔断上限时静默跳过，不报错干扰本轮汇报
+		return
+	}
+	d.taskNotify()
+	d.discKick()
 }
 
 // discAsk 记下讨论 worker 的问题（任务问题和讨论问题同一事务），返回问题消息。

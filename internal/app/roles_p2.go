@@ -17,14 +17,16 @@ import (
 const maxSquadRolesUI = 8
 
 type squadFormState struct {
-	busy    bool
-	seq     uint64
-	id      string
-	name    string
-	desc    string
-	modeIdx int // 0=自由协作 | 1=流水线 | 2=并行对比
-	roleIDs []string
-	err     string
+	busy        bool
+	seq         uint64
+	id          string
+	name        string
+	desc        string
+	modeIdx     int // 0=自由协作 | 1=流水线 | 2=并行对比
+	roleIDs     []string
+	leadRoleID  string
+	autoHandoff bool
+	err         string
 }
 
 func squadModeIndex(mode string) int {
@@ -209,12 +211,14 @@ func (a *app) openSquadEditor(sq *store.Squad) {
 		}
 	} else {
 		owner.roles.squadForm = squadFormState{
-			seq:     seq,
-			id:      sq.ID,
-			name:    sq.Name,
-			desc:    sq.Description,
-			modeIdx: squadModeIndex(sq.Mode),
-			roleIDs: slices.Clone(sq.RoleIDs),
+			seq:         seq,
+			id:          sq.ID,
+			name:        sq.Name,
+			desc:        sq.Description,
+			modeIdx:     squadModeIndex(sq.Mode),
+			roleIDs:     slices.Clone(sq.RoleIDs),
+			leadRoleID:  sq.LeadRoleID,
+			autoHandoff: sq.AutoHandoff,
 		}
 	}
 	owner.roles.modal.viewTab = 1
@@ -231,12 +235,15 @@ func (a *app) saveSquadForm() {
 	sf.err = ""
 	sf.seq++
 	seq := sf.seq
+	mode := squadModeFromIndex(sf.modeIdx)
 	params := map[string]any{
 		"id":          sf.id,
 		"name":        strings.TrimSpace(sf.name),
 		"description": strings.TrimSpace(sf.desc),
-		"mode":        squadModeFromIndex(sf.modeIdx),
+		"mode":        mode,
 		"roleIds":     slices.Clone(sf.roleIDs),
+		"leadRoleId":  sf.leadRoleID,
+		"autoHandoff": sf.autoHandoff && mode == store.SquadModePipeline,
 	}
 	client := owner.c
 	go func() {
@@ -340,7 +347,7 @@ func (a *app) importSquadPresets(m locales.Messages) {
 	}()
 }
 
-func (a *app) launchSquad(sq store.Squad, wsID string) {
+func (a *app) launchSquad(sq store.Squad, wsID string, isolateWorktrees bool) {
 	owner := a.rolesOwner()
 	if owner.roles.busy || owner.c == nil || wsID == "" {
 		return
@@ -354,8 +361,9 @@ func (a *app) launchSquad(sq store.Squad, wsID string) {
 			Discussion store.Discussion `json:"discussion"`
 		}
 		err := client.Call(ctx, "squad.launch", map[string]any{
-			"id":        sq.ID,
-			"workspace": wsID,
+			"id":               sq.ID,
+			"workspace":        wsID,
+			"isolateWorktrees": isolateWorktrees,
 		}, &out)
 		cancel()
 		owner.update(func() {
@@ -456,6 +464,16 @@ func (a *app) roleModalSquadsBody(c *ui.Context, m locales.Messages, rm *roleMod
 		return
 	}
 
+	if !a.remoteHost() && owner.request().canWrite() {
+		if targetWS := owner.roleLaunchTargetWorkspace(rm, store.Role{}); targetWS != nil {
+			if proj := owner.projectOf(targetWS); proj != nil && (proj.Kind == "git" || len(targetWS.Repos) > 0) {
+				ui.Row(c).AlignItems(ui.Center).Children(func() {
+					ui.Checkbox(c.Key("rm-sq-isolate-wt"), &rm.squadIsolateWT, m.RolesSquadIsolateWorktrees())
+				})
+			}
+		}
+	}
+
 	cols := 2
 	if modalW < sz(600) {
 		cols = 1
@@ -527,7 +545,7 @@ func (a *app) roleSquadCard(c *ui.Context, m locales.Messages, rm *roleModalStat
 					wsLabel := owner.workspaceLabel(m, *targetWS)
 					btn := pressable(compactButton(c.Key("rm-sq-run-"+sq.ID), m.RolesSquadLaunch())).Disabled(disabled).Tooltip(m.RolesSquadLaunchInWorkspace(wsLabel))
 					if btn.Clicked() {
-						owner.launchSquad(sq, targetWS.ID)
+						owner.launchSquad(sq, targetWS.ID, rm.squadIsolateWT)
 					}
 				}
 			}
@@ -602,6 +620,12 @@ func (a *app) roleModalSquadEditView(c *ui.Context, m locales.Messages, rm *role
 					hint = m.RolesSquadModeParallelHint()
 				}
 				ui.Text(c, hint).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.45)
+				if sf.modeIdx == 1 {
+					ui.Column(c).Gap(2).Padding(4, 0, 0, 0).Children(func() {
+						ui.Checkbox(c.Key("sq-auto-handoff"), &sf.autoHandoff, m.RolesSquadAutoHandoff())
+						ui.Text(c, m.RolesSquadAutoHandoffHint()).FontSize(fsSmall).TextColor(p.faint).LineHeight(1.4)
+					})
+				}
 			})
 
 			// 协作说明

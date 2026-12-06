@@ -952,6 +952,7 @@ var zh = [][2]string{
 	{"role %q is still used by schedules: %s", "角色 {1} 仍被定时任务使用：{2}"},
 	{"role and shell executor are exclusive", "角色和纯脚本执行器不能同时使用"},
 	{"no available agent with strict read-only support installed for this role", "当前没有已安装且支持严格只读模式的 Agent 可供该角色使用"},
+	{"lead role must be a member of the squad", "牵头角色必须是小队成员之一"},
 	{"member name %q is already used by another role in this group chat", "群聊里已有绑定了其他角色的同名成员 {1}"},
 	{"Architect", "架构师"},
 	{"Clarify requirements, evaluate tradeoffs, and produce actionable plans without modifying files.", "理清需求、拆解方案与边界风险，输出清晰可执行的实施计划，不直接改动文件。"},

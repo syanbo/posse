@@ -94,24 +94,25 @@ type roleModalResizeDrag struct {
 
 // roleModalState 承载全局统一的角色弹框：集浏览管理、单选/多选与弹框内二级新建编辑于一体。
 type roleModalState struct {
-	open         bool
-	host         roleModalHost
-	mode         roleModalMode
-	title        string
-	allowNone    bool
-	noneLabel    string
-	search       string
-	permFilter   int // 0=全部 | 1=只读 | 2=需审批 | 3=自动
-	sourceFilter int // 0=全部 | 1=本机 | 2=仓库
-	selected     []string
-	maxSelect    int // 0 表示不限
-	onConfirm    func(ids []string)
-	editing      bool // true 时在弹框内切到二级新建/编辑视图，避免弹窗套弹窗
-	viewTab      int  // 0=角色 | 1=小队（仅主窗口管理模式显示）
-	squadEditing bool // true 时在弹框内切到小队新建/编辑视图
-	focusSearch  bool
-	launchWSID   string // 管理模式顶栏手动切换的一键启动目标工作区，空表示跟随当前所在工作区
-	resize       roleModalResizeDrag
+	open           bool
+	host           roleModalHost
+	mode           roleModalMode
+	title          string
+	allowNone      bool
+	noneLabel      string
+	search         string
+	permFilter     int // 0=全部 | 1=只读 | 2=需审批 | 3=自动
+	sourceFilter   int // 0=全部 | 1=本机 | 2=仓库
+	selected       []string
+	maxSelect      int // 0 表示不限
+	onConfirm      func(ids []string)
+	editing        bool // true 时在弹框内切到二级新建/编辑视图，避免弹窗套弹窗
+	viewTab        int  // 0=角色 | 1=小队（仅主窗口管理模式显示）
+	squadEditing   bool // true 时在弹框内切到小队新建/编辑视图
+	squadIsolateWT bool // 小队一键拉群时为非只读成员创建独立 Git Worktree
+	focusSearch    bool
+	launchWSID     string // 管理模式顶栏手动切换的一键启动目标工作区，空表示跟随当前所在工作区
+	resize         roleModalResizeDrag
 }
 
 type rolesView struct {

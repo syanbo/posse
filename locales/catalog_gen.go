@@ -29741,6 +29741,42 @@ func (msgs Messages) DiscArchivedNote() string {
 	return Catalog.Format(msgs.locale, "discArchivedNote", nil)
 }
 
+// DiscPipelineHandoffStatus says "Pipeline step {step}/{total} done — next: @{name}"
+// in the language the app shows.
+//
+// Status text in the pipeline handoff bar showing the completed step and
+// the next member.
+func DiscPipelineHandoffStatus(step int, total int, name string) string {
+	return In(i18n.Locale()).DiscPipelineHandoffStatus(step, total, name)
+}
+
+// DiscPipelineHandoffStatus says "Pipeline step {step}/{total} done — next: @{name}"
+// in the language of msgs.
+//
+// Status text in the pipeline handoff bar showing the completed step and
+// the next member.
+func (msgs Messages) DiscPipelineHandoffStatus(step int, total int, name string) string {
+	return Catalog.Format(msgs.locale, "discPipelineHandoffStatus", map[string]any{"step": step, "total": total, "name": name})
+}
+
+// DiscPipelineHandoffAction says "Hand off to @{name}"
+// in the language the app shows.
+//
+// Button label in the pipeline handoff bar to send the next step to the
+// following member.
+func DiscPipelineHandoffAction(name string) string {
+	return In(i18n.Locale()).DiscPipelineHandoffAction(name)
+}
+
+// DiscPipelineHandoffAction says "Hand off to @{name}"
+// in the language of msgs.
+//
+// Button label in the pipeline handoff bar to send the next step to the
+// following member.
+func (msgs Messages) DiscPipelineHandoffAction(name string) string {
+	return Catalog.Format(msgs.locale, "discPipelineHandoffAction", map[string]any{"name": name})
+}
+
 // DiscAttach says "Attach"
 // in the language the app shows.
 //
@@ -37443,6 +37479,52 @@ func RolesSquadModePipelineHint() string { return In(i18n.Locale()).RolesSquadMo
 // Hint text explaining pipeline squad collaboration mode.
 func (msgs Messages) RolesSquadModePipelineHint() string {
 	return Catalog.Format(msgs.locale, "rolesSquadModePipelineHint", nil)
+}
+
+// RolesSquadAutoHandoff says "Auto hand off to next role"
+// in the language the app shows.
+//
+// Checkbox label for automatically handing off pipeline steps when a member
+// finishes.
+func RolesSquadAutoHandoff() string { return In(i18n.Locale()).RolesSquadAutoHandoff() }
+
+// RolesSquadAutoHandoff says "Auto hand off to next role"
+// in the language of msgs.
+//
+// Checkbox label for automatically handing off pipeline steps when a member
+// finishes.
+func (msgs Messages) RolesSquadAutoHandoff() string {
+	return Catalog.Format(msgs.locale, "rolesSquadAutoHandoff", nil)
+}
+
+// RolesSquadAutoHandoffHint says "When enabled, finishing step k automatically forwards to step k+1 unless the member already handed off manually."
+// in the language the app shows.
+//
+// Helper text under the auto handoff checkbox in the squad editor.
+func RolesSquadAutoHandoffHint() string { return In(i18n.Locale()).RolesSquadAutoHandoffHint() }
+
+// RolesSquadAutoHandoffHint says "When enabled, finishing step k automatically forwards to step k+1 unless the member already handed off manually."
+// in the language of msgs.
+//
+// Helper text under the auto handoff checkbox in the squad editor.
+func (msgs Messages) RolesSquadAutoHandoffHint() string {
+	return Catalog.Format(msgs.locale, "rolesSquadAutoHandoffHint", nil)
+}
+
+// RolesSquadIsolateWorktrees says "Create isolated Git worktree for each writable role"
+// in the language the app shows.
+//
+// Checkbox label in the squads view to create separate Git worktrees for
+// non-readonly members when launching a squad.
+func RolesSquadIsolateWorktrees() string { return In(i18n.Locale()).RolesSquadIsolateWorktrees() }
+
+// RolesSquadIsolateWorktrees says "Create isolated Git worktree for each writable role"
+// in the language of msgs.
+//
+// Checkbox label in the squads view to create separate Git worktrees for
+// non-readonly members when launching a squad.
+func (msgs Messages) RolesSquadIsolateWorktrees() string {
+	return Catalog.Format(msgs.locale, "rolesSquadIsolateWorktrees", nil)
 }
 
 // RolesSquadModeParallelHint says "Roles analyze independently in parallel so you can compare findings."

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 // agent 的权限档位，照 Orca 的 Agent Permissions：默认跳过审批，启动时带上各家自己的跳过参数。
@@ -53,6 +54,32 @@ type agentSettings struct {
 	RestoreAll bool `json:"restoreAll,omitempty"`
 	// ChatDir 是聊天磁贴的目录，空时用 ~/Posse；只由窗口写，见 chat.go
 	ChatDir string `json:"chatDir,omitempty"`
+	// WorkerIdleMinutes 是群聊空闲 Worker 自动回收阈值（分钟）；nil 表示默认 30 分钟，0 表示关闭自动回收。
+	WorkerIdleMinutes *int `json:"workerIdleMinutes,omitempty"`
+}
+
+// DefaultWorkerIdleTTL 是群聊空闲 Worker 的默认回收阈值（30 分钟）。
+const DefaultWorkerIdleTTL = 30 * time.Minute
+
+// WorkerIdleTTL 返回群聊空闲 Worker 的回收阈值；返回 0 表示关闭自动回收。
+func WorkerIdleTTL(home string) time.Duration {
+	if m := loadSettings(home).WorkerIdleMinutes; m != nil {
+		if *m <= 0 {
+			return 0
+		}
+		return time.Duration(*m) * time.Minute
+	}
+	return DefaultWorkerIdleTTL
+}
+
+// SetWorkerIdleMinutes 持久化群聊空闲 Worker 回收阈值（分钟，<=0 表示关闭）。
+func SetWorkerIdleMinutes(home string, minutes int) error {
+	if minutes < 0 {
+		minutes = 0
+	}
+	s := loadSettings(home)
+	s.WorkerIdleMinutes = &minutes
+	return saveSettings(home, s)
 }
 
 func loadSettings(home string) agentSettings {

@@ -55,6 +55,10 @@ type discSummary struct {
 	Requests                                                                                         int    // 房主：待批准的加入申请
 	Summary, SummaryBy                                                                               string // 成员写的讨论摘要和写它的成员
 	Lark                                                                                             bool   // 是否绑定了活跃的飞书渠道（结构化标识）
+	SquadMode                                                                                        string
+	PipelineOrder                                                                                    []string
+	LeadMemberID                                                                                     string
+	AutoHandoff                                                                                      bool
 }
 
 type discMember struct {
@@ -986,6 +990,7 @@ func (a *app) discDetailView(c *ui.Context, d *discDetail, visible bool) {
 			return
 		}
 		a.discPausedBanner(c, d)
+		a.discPipelineHandoffBar(c, d)
 		a.discComposer(c, d)
 	})
 }
@@ -1904,6 +1909,71 @@ func (a *app) discPausedBanner(c *ui.Context, d *discDetail) {
 			}
 		})
 	}
+}
+
+// discPipelineHandoffBar 在流水线小队讨论的第 k 棒完成后展示一键交棒给下一棒成员的快捷条（人类点击按 DiscUser 发起，Depth=0）。
+func (a *app) discPipelineHandoffBar(c *ui.Context, d *discDetail) {
+	if d.info.SquadMode != store.SquadModePipeline || len(d.info.PipelineOrder) < 2 || d.info.Mirror || !d.writable() {
+		return
+	}
+	// 有进行中或排队轮次时不展示，避免误触发并发交棒
+	var lastDone *discExec
+	for _, cur := range d.execs {
+		x := cur
+		switch x.State {
+		case store.ExecQueued, store.ExecHeld, store.ExecStarting, store.ExecRunning, store.ExecWaiting:
+			return
+		case store.ExecDone:
+			if lastDone == nil || x.Rev > lastDone.Rev {
+				lastDone = &x
+			}
+		}
+	}
+	if lastDone == nil {
+		return
+	}
+	idx := slices.Index(d.info.PipelineOrder, lastDone.Member)
+	if idx < 0 || idx+1 >= len(d.info.PipelineOrder) {
+		return
+	}
+	nextID := d.info.PipelineOrder[idx+1]
+	var nextMem *discMember
+	for i := range d.members {
+		if d.members[i].ID == nextID && d.members[i].RemovedAt == nil && d.canUse(d.members[i]) {
+			nextMem = &d.members[i]
+			break
+		}
+	}
+	if nextMem == nil {
+		return
+	}
+	prevName := lastDone.Member
+	for i := range d.members {
+		if d.members[i].ID == lastDone.Member {
+			prevName = d.members[i].Name
+			break
+		}
+	}
+	t, m := c.Theme(), L(c)
+	p := colors(t)
+	ui.Box(c).Padding(4, discContentInset, 0, discContentInset).Children(func() {
+		ui.Row(c.Key("disc-pipeline-handoff-"+lastDone.ID)).Padding(8, 12).Gap(8).Radius(rControl).Background(soft(t, p.sky)).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, iconArrowRight).FontSize(fsSmall).TextColor(p.sky).Shrink(0)
+			ui.Text(c, m.DiscPipelineHandoffStatus(idx+1, len(d.info.PipelineOrder), nextMem.Name)).
+				FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Text).Grow(1).Shrink(1).MinWidth(0)
+			targetID := nextMem.ID
+			body := fmt.Sprintf("Continue pipeline step %d/%d based on %s's reply above.", idx+2, len(d.info.PipelineOrder), prevName)
+			clientID := "ui-handoff:" + lastDone.ID + ":" + targetID
+			if pressable(compactButton(c.Key("disc-pipeline-handoff-btn"), m.DiscPipelineHandoffAction(nextMem.Name))).Clicked() {
+				go a.discussionRequest().discCall("discussion.post", map[string]any{
+					"discussion": d.key,
+					"target":     targetID,
+					"body":       body,
+					"clientId":   clientID,
+				})
+			}
+		})
+	})
 }
 
 // discComposer 是输入区：接收者、引用、附件、正文，⌘↩ 发送。回答问题时换成回答模式。

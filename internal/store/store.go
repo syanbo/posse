@@ -207,6 +207,14 @@ func Open(path string) (*Store, error) {
 		{"lark_bindings", "exclusive", "INTEGER NOT NULL DEFAULT 0"},
 		{"lark_cards", "thread_id", "TEXT NOT NULL DEFAULT ''"},
 		{"roles", "avatar", "TEXT NOT NULL DEFAULT ''"},
+		{"role_squads", "lead_role_id", "TEXT NOT NULL DEFAULT ''"},
+		{"role_squads", "auto_handoff", "INTEGER NOT NULL DEFAULT 0"},
+		{"discussions", "squad_mode", "TEXT NOT NULL DEFAULT ''"},
+		{"discussions", "pipeline_order", "TEXT NOT NULL DEFAULT ''"},
+		{"discussions", "lead_member_id", "TEXT NOT NULL DEFAULT ''"},
+		{"discussions", "auto_handoff", "INTEGER NOT NULL DEFAULT 0"},
+		{"disc_executions", "trigger_exec", "TEXT NOT NULL DEFAULT ''"},
+		{"disc_executions", "pipeline_step", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		if err := addColumn(db, c[0], c[1], c[2]); err != nil {
 			db.Close()

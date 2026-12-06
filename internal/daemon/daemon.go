@@ -59,16 +59,17 @@ func SocketPath(home string) string { return filepath.Join(home, "possed.sock") 
 type session struct {
 	host.Terminal
 	// 建好后不变的信息，从 Terminal.Info 抄一份，免得到处调方法
-	ID          string
-	WorkspaceID string
-	RoleID      string // 可选：以全局角色启动的独立终端归属角色 ID
-	Dir         string
-	origDir     string // 启动时的原始目录（用于聊天子目录归属，不随恢复后的前台目录改变）
-	Command     []string
-	CreatedAt   time.Time
-	runGen      int64       // 本次运行代次，用于避免旧实例退出/关闭覆盖已恢复的新实例
-	resumeToken string      // 本次休眠恢复尝试的唯一令牌，非休眠恢复启动时为空
-	restarting  atomic.Bool // 正在原地重启并关闭旧进程：抑制旧进程 onExitGen 的延迟退库与误报 workerGone
+	ID            string
+	WorkspaceID   string
+	RoleID        string // 可选：以全局角色启动的独立终端归属角色 ID
+	Dir           string
+	origDir       string // 启动时的原始目录（用于聊天子目录归属，不随恢复后的前台目录改变）
+	Command       []string
+	CreatedAt     time.Time
+	runGen        int64        // 本次运行代次，用于避免旧实例退出/关闭覆盖已恢复的新实例
+	resumeToken   string       // 本次休眠恢复尝试的唯一令牌，非休眠恢复启动时为空
+	restarting    atomic.Bool  // 正在原地重启并关闭旧进程：抑制旧进程 onExitGen 的延迟退库与误报 workerGone
+	attachClients atomic.Int32 // 当前通过 terminal.attach 附着观看的桌面/插件连接数（防空闲回收踢掉正在观看的面板）
 
 	nameMu                  sync.Mutex // 改名写库单独串行，不能让数据库等待占住 PTY 回调用的 mu
 	resumeMu                sync.Mutex // 恢复记录写库单独串行，避免并发覆盖或持 mu 等 SQLite
@@ -158,6 +159,16 @@ func (s *session) isPinned() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.pinned
+}
+
+func (s *session) ViewerCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.viewers
+}
+
+func (s *session) AttachCount() int32 {
+	return s.attachClients.Load()
 }
 
 func (s *session) savedAgent() string {

@@ -156,6 +156,18 @@ func (s *Store) TaskByWorker(workerID string) (Task, error) {
 	))
 }
 
+// HasActiveCoordinatorTasks 报告指定终端作为派发方是否仍有运行中的子任务（防空闲回收踢掉正在等子任务的 worker）。
+func (s *Store) HasActiveCoordinatorTasks(coordinator string) (bool, error) {
+	if coordinator == "" {
+		return false, nil
+	}
+	var n int
+	if err := s.reader().QueryRow(`SELECT COUNT(*) FROM tasks WHERE coordinator=? AND status='running'`, coordinator).Scan(&n); err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 // TaskFilter 为空的字段不参与过滤。
 type TaskFilter struct {
 	Coordinator *string

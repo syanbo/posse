@@ -249,6 +249,11 @@ type Discussion struct {
 	SummarySeq int64      `json:"summarySeq,omitempty"`
 	SummaryBy  string     `json:"summaryBy,omitempty"`
 	SummaryAt  *time.Time `json:"summaryAt,omitempty"`
+	// SquadMode / PipelineOrder / LeadMemberID / AutoHandoff 是小队建群时落盘的静态快照（建群后与模板解耦）。
+	SquadMode     string   `json:"squadMode,omitempty"`
+	PipelineOrder []string `json:"pipelineOrder,omitempty"`
+	LeadMemberID  string   `json:"leadMemberId,omitempty"`
+	AutoHandoff   bool     `json:"autoHandoff,omitempty"`
 }
 
 // MaxSummary 是讨论摘要的长度上限（UTF-8 字节）：每一轮的上下文都带着它。
@@ -256,6 +261,12 @@ const MaxSummary = 4000
 
 // SummarySkip：成员没接收过、被摘要覆盖的消息多于这个数时，上下文里用摘要代替它们。
 const SummarySkip = 20
+
+// 冷启暖机上下文（RecentContext）预算上限：最多 8 条、累计最多 8 KiB。
+const (
+	RecentContextMaxMsgs  = 8
+	RecentContextMaxBytes = 8 << 10
+)
 
 type Member struct {
 	ID             string     `json:"id"`
@@ -421,20 +432,25 @@ type Execution struct {
 	Owner          string     `json:"owner,omitempty"` // 执行设备（拥有者的安装身份），空是房主
 	Generation     int64      `json:"generation,omitempty"`
 	// Root 是这条链最初那一轮用户请求的执行（成员互相 @ 出来的轮次才有），Depth 是转了几层（用户的请求是 0）
-	Root  string `json:"root,omitempty"`
-	Depth int    `json:"depth,omitempty"`
+	Root         string `json:"root,omitempty"`
+	Depth        int    `json:"depth,omitempty"`
+	TriggerExec  string `json:"triggerExec,omitempty"`  // 直接触发本轮的上游执行 ID（用于 AutoHandoff 防重）
+	PipelineStep int    `json:"pipelineStep,omitempty"` // 流水线自动交棒的独立计步（不撞死 MaxChainDepth）
 }
 
 // --- 扫描
 
-const discCols = `key,host,local_id,title,description,project_id,project_name,project_path,workspace_id,status,rev,msg_seq,changed,created_at,archived_at,mirror,shared,summary,summary_seq,summary_by,summary_at`
+const discCols = `key,host,local_id,title,description,project_id,project_name,project_path,workspace_id,status,rev,msg_seq,changed,created_at,archived_at,mirror,shared,summary,summary_seq,summary_by,summary_at,squad_mode,pipeline_order,lead_member_id,auto_handoff`
 
 func scanDiscussion(row interface{ Scan(...any) error }) (Discussion, error) {
 	var d Discussion
 	var created, summaryAt int64
 	var archived sql.NullInt64
+	var pipelineJSON string
+	var autoHandoff int
 	err := row.Scan(&d.Key, &d.Host, &d.LocalID, &d.Title, &d.Description, &d.ProjectID, &d.ProjectName, &d.ProjectPath, &d.WorkspaceID,
-		&d.Status, &d.Rev, &d.MsgSeq, &d.Changed, &created, &archived, &d.Mirror, &d.Shared, &d.Summary, &d.SummarySeq, &d.SummaryBy, &summaryAt)
+		&d.Status, &d.Rev, &d.MsgSeq, &d.Changed, &created, &archived, &d.Mirror, &d.Shared, &d.Summary, &d.SummarySeq, &d.SummaryBy, &summaryAt,
+		&d.SquadMode, &pipelineJSON, &d.LeadMemberID, &autoHandoff)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, ErrNotFound
 	}
@@ -442,6 +458,10 @@ func scanDiscussion(row interface{ Scan(...any) error }) (Discussion, error) {
 		at := fromMS(summaryAt)
 		d.SummaryAt = &at
 	}
+	if pipelineJSON != "" {
+		_ = json.Unmarshal([]byte(pipelineJSON), &d.PipelineOrder)
+	}
+	d.AutoHandoff = autoHandoff != 0
 	d.CreatedAt = fromMS(created)
 	d.ArchivedAt = optTime(archived)
 	return d, err
@@ -489,14 +509,14 @@ func scanDiscMessage(row interface{ Scan(...any) error }) (DiscMessage, error) {
 	return m, err
 }
 
-const execCols = `id,discussion,member,message,retry_of,state,reason,task_id,worker,agent,model,effort,role,workspace_id,workspace_label,config_version,confirmed,length(CAST(context AS BLOB)),acked,reply,rev,created_at,started_at,ended_at,owner,generation,root,depth`
+const execCols = `id,discussion,member,message,retry_of,state,reason,task_id,worker,agent,model,effort,role,workspace_id,workspace_label,config_version,confirmed,length(CAST(context AS BLOB)),acked,reply,rev,created_at,started_at,ended_at,owner,generation,root,depth,trigger_exec,pipeline_step`
 
 func scanExecution(row interface{ Scan(...any) error }) (Execution, error) {
 	var x Execution
 	var created int64
 	var started, ended sql.NullInt64
 	err := row.Scan(&x.ID, &x.Discussion, &x.Member, &x.Message, &x.RetryOf, &x.State, &x.Reason, &x.TaskID, &x.Worker, &x.Agent, &x.Model, &x.Effort, &x.Role,
-		&x.WorkspaceID, &x.WorkspaceLabel, &x.ConfigVersion, &x.Confirmed, &x.ContextLen, &x.Acked, &x.Reply, &x.Rev, &created, &started, &ended, &x.Owner, &x.Generation, &x.Root, &x.Depth)
+		&x.WorkspaceID, &x.WorkspaceLabel, &x.ConfigVersion, &x.Confirmed, &x.ContextLen, &x.Acked, &x.Reply, &x.Rev, &created, &started, &ended, &x.Owner, &x.Generation, &x.Root, &x.Depth, &x.TriggerExec, &x.PipelineStep)
 	if errors.Is(err, sql.ErrNoRows) {
 		return x, ErrNotFound
 	}
@@ -1059,6 +1079,85 @@ func (s *Store) ReleaseWorker(id string, force bool) (Member, error) {
 	return old, err
 }
 
+// ReclaimIdleMemberWorker 在单事务内二次确认成员无进行中/排队轮次且 worker 与预期一致后，
+// 原子解绑空闲 worker（不限讨论是否已归档、不置 paused、不触发 ExecBlocked）。
+func (s *Store) ReclaimIdleMemberWorker(memberID, expectedWorker string) (Member, bool, error) {
+	var old Member
+	reclaimed := false
+	err := s.withTx(func(tx *sql.Tx) error {
+		var err error
+		if old, err = scanMember(tx.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE id=?`, memberID)); err != nil {
+			if errors.Is(err, ErrNotFound) {
+				return nil
+			}
+			return err
+		}
+		if old.RemovedAt != nil || old.Worker == "" || old.Worker != expectedWorker {
+			return nil
+		}
+		var busy int
+		states := append(append([]string{}, pendingStates...), activeStates...)
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM disc_executions WHERE member=? AND state IN `+inList(states), memberID).Scan(&busy); err != nil {
+			return err
+		}
+		if busy > 0 {
+			return nil
+		}
+		if old.TaskID != "" {
+			var taskStatus string
+			if err := tx.QueryRow(`SELECT status FROM tasks WHERE id=?`, old.TaskID).Scan(&taskStatus); err == nil && taskStatus == TaskRunning {
+				return nil
+			}
+		}
+		rev, err := bump(tx, old.Discussion)
+		if err != nil {
+			return err
+		}
+		res, err := tx.Exec(`UPDATE disc_members SET task_id='', worker='', worker_config=0, rev=? WHERE id=? AND worker=?`, rev, memberID, expectedWorker)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			reclaimed = true
+		}
+		return nil
+	})
+	return old, reclaimed, err
+}
+
+// MembersWithWorkers 返回全部仍绑定着 worker 终端的成员（含已归档讨论），供空闲回收巡检使用。
+func (s *Store) MembersWithWorkers() ([]Member, error) {
+	return collect(s.reader(), scanMember, `SELECT `+memberCols+` FROM disc_members WHERE removed_at IS NULL AND worker!='' ORDER BY created_at, rowid`)
+}
+
+// LastExecEndedAt 返回该成员最近一轮已结束执行的结束时间（无记录返回零值）。
+func (s *Store) LastExecEndedAt(memberID string) (time.Time, error) {
+	var ended sql.NullInt64
+	err := s.reader().QueryRow(`SELECT MAX(ended_at) FROM disc_executions WHERE member=? AND ended_at IS NOT NULL`, memberID).Scan(&ended)
+	if err != nil || !ended.Valid {
+		return time.Time{}, err
+	}
+	return fromMS(ended.Int64), nil
+}
+
+// SetDiscussionSquadMeta 将小队模板的协作模式、流水线顺序、牵头成员与自动交棒开关快照写入讨论（建群后与模板解耦）。
+func (s *Store) SetDiscussionSquadMeta(key, mode string, pipelineOrder []string, leadMemberID string, autoHandoff bool) error {
+	return s.withTx(func(tx *sql.Tx) error {
+		rev, err := bump(tx, key)
+		if err != nil {
+			return err
+		}
+		var pipeJSON string
+		if len(pipelineOrder) > 0 {
+			b, _ := json.Marshal(pipelineOrder)
+			pipeJSON = string(b)
+		}
+		_, err = tx.Exec(`UPDATE discussions SET squad_mode=?, pipeline_order=?, lead_member_id=?, auto_handoff=?, rev=? WHERE key=?`,
+			mode, pipeJSON, leadMemberID, boolInt(autoHandoff), rev, key)
+		return err
+	})
+}
+
 // SetMemberPaused 暂停或恢复成员的队列（reason 为空是恢复）。
 func (s *Store) SetMemberPaused(id, reason string) error {
 	return s.withTx(func(tx *sql.Tx) error {
@@ -1239,6 +1338,9 @@ type PostInput struct {
 	Uploads    []string // 成员上传好的附件 ID（房主一侧）
 	// From 不为空时这条是成员 @ 成员：From 是发起的那一轮执行，作者记成它的成员，只允许单个 Target
 	From string
+	// PipelineHandoff 为 true 表示流水线模式第 k 棒正常完成后由系统自动交棒给第 k+1 棒：
+	// 要求 From 处于 ExecDone、尚未产生任何 trigger_exec=From 的下游轮次，并按 PipelineOrder 独立计步（仍受 MaxChainRounds 总上限保护）。
+	PipelineHandoff bool
 }
 
 // NormalizeTargets 把 Target / Targets 合并成去重保序的成员 ID 列表，超过 MaxTargets 时报错。
@@ -1341,14 +1443,25 @@ func (s *Store) PostMessageMulti(in PostInput) (msg DiscMessage, execs []Executi
 				return fmt.Errorf("%w: quoted message", ErrNotFound)
 			}
 		}
-		// 成员 @ 成员：发起的那一轮要在进行中，在发言人名下；从它算出这条链转到第几层
+		// 成员 @ 成员 或 流水线自动交棒：核对上游轮次、防重与链深/总轮次熔断
 		var from Execution
 		var fromMember Member
 		if in.From != "" {
 			if from, err = scanExecution(tx.QueryRow(`SELECT `+execCols+` FROM disc_executions WHERE id=? AND discussion=?`, in.From, in.Discussion)); err != nil {
 				return err
 			}
-			if !ExecActive(from.State) {
+			if in.PipelineHandoff {
+				if from.State != ExecDone {
+					return fmt.Errorf("%w: execution is %s", ErrStaleRound, from.State)
+				}
+				var downstream int
+				if err := tx.QueryRow(`SELECT COUNT(*) FROM disc_executions WHERE trigger_exec=? AND retry_of=''`, from.ID).Scan(&downstream); err != nil {
+					return err
+				}
+				if downstream > 0 {
+					return fmt.Errorf("%w: downstream round already dispatched", ErrConflict)
+				}
+			} else if !ExecActive(from.State) {
 				return fmt.Errorf("%w: execution is %s", ErrStaleRound, from.State)
 			}
 			if fromMember, err = scanMember(tx.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE id=?`, from.Member)); err != nil {
@@ -1365,7 +1478,12 @@ func (s *Store) PostMessageMulti(in PostInput) (msg DiscMessage, execs []Executi
 			if err := tx.QueryRow(`SELECT COUNT(*) FROM disc_executions WHERE (root=? OR id=?) AND retry_of=''`, root, root).Scan(&rounds); err != nil {
 				return err
 			}
-			if from.Depth+1 > MaxChainDepth || rounds+1 > MaxChainRounds {
+			if in.PipelineHandoff {
+				maxSteps := max(len(d.PipelineOrder), MaxChainDepth)
+				if from.PipelineStep+1 > maxSteps || rounds+1 > MaxChainRounds {
+					return ErrChainLimit
+				}
+			} else if from.Depth+1 > MaxChainDepth || rounds+1 > MaxChainRounds {
 				return ErrChainLimit
 			}
 		}
@@ -1405,7 +1523,15 @@ func (s *Store) PostMessageMulti(in PostInput) (msg DiscMessage, execs []Executi
 					x.ID = in.ExecID
 				}
 				if from.ID != "" {
-					x.Root, x.Depth = cmpOr(from.Root, from.ID), from.Depth+1
+					x.Root = cmpOr(from.Root, from.ID)
+					x.TriggerExec = from.ID
+					if in.PipelineHandoff {
+						x.Depth = from.Depth
+						x.PipelineStep = from.PipelineStep + 1
+					} else {
+						x.Depth = from.Depth + 1
+						x.PipelineStep = from.PipelineStep
+					}
 				}
 				if x.ID == "" {
 					x.ID = NewID("x_") + NewID("")
@@ -1427,9 +1553,9 @@ func (s *Store) PostMessageMulti(in PostInput) (msg DiscMessage, execs []Executi
 }
 
 func insertExecution(tx querier, x Execution) error {
-	_, err := tx.Exec(`INSERT INTO disc_executions(id,discussion,member,message,retry_of,state,reason,agent,model,effort,role,workspace_id,workspace_label,config_version,rev,created_at,owner,generation,root,depth)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		x.ID, x.Discussion, x.Member, x.Message, x.RetryOf, x.State, x.Reason, x.Agent, x.Model, x.Effort, x.Role, x.WorkspaceID, x.WorkspaceLabel, x.ConfigVersion, x.Rev, ms(x.CreatedAt), x.Owner, x.Generation, x.Root, x.Depth)
+	_, err := tx.Exec(`INSERT INTO disc_executions(id,discussion,member,message,retry_of,state,reason,agent,model,effort,role,workspace_id,workspace_label,config_version,rev,created_at,owner,generation,root,depth,trigger_exec,pipeline_step)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		x.ID, x.Discussion, x.Member, x.Message, x.RetryOf, x.State, x.Reason, x.Agent, x.Model, x.Effort, x.Role, x.WorkspaceID, x.WorkspaceLabel, x.ConfigVersion, x.Rev, ms(x.CreatedAt), x.Owner, x.Generation, x.Root, x.Depth, x.TriggerExec, x.PipelineStep)
 	if isUnique(err) {
 		return fmt.Errorf("%w: execution for this message exists", ErrConflict)
 	}
@@ -1890,11 +2016,12 @@ type ContextSource struct {
 	Request            DiscMessage
 	Quote              *DiscMessage
 	// More 是并进这一轮的后续请求（同一个人连着发的），MoreQuotes 是它们引用的消息
-	More       []DiscMessage
-	MoreQuotes []DiscMessage
-	Key        []DiscMessage
-	Unreceived []DiscMessage // 成员还没接收过的、在请求之前的消息
-	Exec       Execution
+	More          []DiscMessage
+	MoreQuotes    []DiscMessage
+	Key           []DiscMessage
+	RecentContext []DiscMessage // 冷启新 worker 时的只读暖机背景（不计入 ContextEnd，不改 RecvSeq）
+	Unreceived    []DiscMessage // 成员还没接收过的、在请求之前的消息
+	Exec          Execution
 	// Skipped 不为 0 时，成员没接收过的消息里序号到 SkippedTo 为止的 Skipped 条由讨论摘要代替，不在 Unreceived 里
 	Skipped   int
 	SkippedTo int64
@@ -2028,7 +2155,7 @@ func (s *Store) ClaimExecution(in ClaimInput) (Execution, bool, error) {
 		if err := mergeFollowers(tx, x, in.At); err != nil {
 			return err
 		}
-		src, err := contextSource(tx, x, m)
+		src, err := contextSource(tx, x, m, in.Reuse)
 		if err != nil {
 			return err
 		}
@@ -2115,7 +2242,7 @@ func mergeFollowers(tx querier, x Execution, at time.Time) error {
 	return nil
 }
 
-func contextSource(tx querier, x Execution, m Member) (ContextSource, error) {
+func contextSource(tx querier, x Execution, m Member, reuse bool) (ContextSource, error) {
 	src := ContextSource{Member: m, Exec: x}
 	var err error
 	if src.Discussion, err = scanDiscussion(tx.QueryRow(`SELECT `+discCols+` FROM discussions WHERE key=?`, x.Discussion)); err != nil {
@@ -2156,6 +2283,46 @@ func contextSource(tx querier, x Execution, m Member) (ContextSource, error) {
 	if src.Key, err = collect(tx, scanDiscMessage, `SELECT `+dmsgCols+` FROM disc_messages WHERE discussion=? AND key_at IS NOT NULL AND seq<? ORDER BY seq`, x.Discussion, last); err != nil {
 		return src, err
 	}
+	// 冷启动新 worker 时，为「最近已读但晚于摘要」的近期对话提供只读暖机窗口（最多 8 条、累计 <= 8 KiB，去重 Key，不进 ContextEnd）
+	if !reuse {
+		hi := min(m.RecvSeq, last-1)
+		lo := src.Discussion.SummarySeq
+		if hi > lo {
+			keySeq := make(map[int64]bool, len(src.Key))
+			for _, km := range src.Key {
+				keySeq[km.Seq] = true
+			}
+			tail, rerr := collect(tx, scanDiscMessage, `SELECT `+dmsgCols+` FROM disc_messages WHERE discussion=? AND seq>? AND seq<=? ORDER BY seq DESC LIMIT 32`, x.Discussion, lo, hi)
+			if rerr != nil {
+				return src, rerr
+			}
+			const perMsgCap = 2 << 10
+			var picked []DiscMessage
+			used := 0
+			for _, rm := range tail {
+				if keySeq[rm.Seq] {
+					continue
+				}
+				body := rm.Body
+				if len(body) > perMsgCap {
+					body = truncateUTF8(body, perMsgCap) + "\n...(truncated; read full message by seq or id)"
+				}
+				if len(picked) > 0 && used+len(body) > RecentContextMaxBytes {
+					break
+				}
+				rm.Body = body
+				picked = append(picked, rm)
+				used += len(body)
+				if len(picked) >= RecentContextMaxMsgs {
+					break
+				}
+			}
+			for i, j := 0, len(picked)-1; i < j; i, j = i+1, j-1 {
+				picked[i], picked[j] = picked[j], picked[i]
+			}
+			src.RecentContext = picked
+		}
+	}
 	from := m.RecvSeq
 	if d := src.Discussion; d.Summary != "" && d.SummarySeq > from {
 		// 摘要覆盖的那一段落后太多：用摘要代替，成员要细节时按序号补读
@@ -2171,6 +2338,17 @@ func contextSource(tx querier, x Execution, m Member) (ContextSource, error) {
 	// 并进来的请求之间别人说的话照常给（摘要只代替第一条请求之前的）
 	src.Unreceived, err = collect(tx, scanDiscMessage, `SELECT `+dmsgCols+` FROM disc_messages WHERE discussion=? AND seq>? AND seq<? ORDER BY seq`, x.Discussion, from, last)
 	return src, err
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	b := s[:maxBytes]
+	for len(b) > 0 && !utf8.ValidString(b) {
+		b = b[:len(b)-1]
+	}
+	return b
 }
 
 // --- 摘要

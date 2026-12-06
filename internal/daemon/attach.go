@@ -111,7 +111,9 @@ func (d *Daemon) terminalAttach(ctx context.Context, raw json.RawMessage, conn n
 		}
 	}
 	c.mu.Unlock()
+	s.attachClients.Add(1)
 	defer func() {
+		s.attachClients.Add(-1)
 		c.mu.Lock()
 		if sess != nil {
 			delete(sess.writers, writer)

@@ -245,6 +245,8 @@ type squadSaveParams struct {
 	Description string   `json:"description,omitempty"`
 	Mode        string   `json:"mode,omitempty"` // free | pipeline | parallel
 	RoleIDs     []string `json:"roleIds"`
+	LeadRoleID  string   `json:"leadRoleId,omitempty"`
+	AutoHandoff bool     `json:"autoHandoff,omitempty"`
 }
 
 func (d *Daemon) squadList(ctx context.Context, _ json.RawMessage) (any, error) {
@@ -296,12 +298,29 @@ func (d *Daemon) normalizeSquadParams(p squadSaveParams) (store.Squad, error) {
 			resolved = append(resolved, r.ID)
 		}
 	}
+	leadRoleID := ""
+	if sel := strings.TrimSpace(p.LeadRoleID); sel != "" {
+		lr, err := d.store.FindRole(sel)
+		if errors.Is(err, store.ErrNotFound) {
+			return store.Squad{}, rpc.Errorf(rpc.CodeNotFound, "role %q not found", sel)
+		}
+		if err != nil {
+			return store.Squad{}, rpc.Errorf(rpc.CodeInternal, "get role: %v", err)
+		}
+		if !slices.Contains(resolved, lr.ID) {
+			return store.Squad{}, rpc.Errorf(rpc.CodeBadRequest, "lead role must be a member of the squad")
+		}
+		leadRoleID = lr.ID
+	}
+	autoHandoff := p.AutoHandoff && mode == store.SquadModePipeline
 	return store.Squad{
 		ID:          strings.TrimSpace(p.ID),
 		Name:        name,
 		Description: desc,
 		Mode:        mode,
 		RoleIDs:     resolved,
+		LeadRoleID:  leadRoleID,
+		AutoHandoff: autoHandoff,
 	}, nil
 }
 
@@ -547,10 +566,11 @@ func (d *Daemon) squadPresets(_ context.Context, raw json.RawMessage) (any, erro
 }
 
 type squadLaunchParams struct {
-	ID        string `json:"id,omitempty"`
-	Squad     string `json:"squad,omitempty"`
-	Workspace string `json:"workspace"`
-	Title     string `json:"title,omitempty"`
+	ID               string `json:"id,omitempty"`
+	Squad            string `json:"squad,omitempty"`
+	Workspace        string `json:"workspace"`
+	Title            string `json:"title,omitempty"`
+	IsolateWorktrees bool   `json:"isolateWorktrees,omitempty"`
 }
 
 type squadLaunchResult struct {
@@ -626,26 +646,72 @@ func (d *Daemon) squadLaunch(ctx context.Context, raw json.RawMessage) (any, err
 	}
 	disc := discAny.(store.Discussion)
 
+	canIsolate := false
+	if p.IsolateWorktrees {
+		if proj, perr := d.store.FindProject(ws.ProjectID); perr == nil && (proj.Kind == "git" || len(ws.Repos) > 0) {
+			canIsolate = true
+		}
+	}
+	suffix := store.NewID("")
+	if len(suffix) > 6 {
+		suffix = suffix[:6]
+	}
+
 	members := make([]store.Member, 0, len(roles))
-	for _, r := range roles {
-		mRaw, _ := json.Marshal(discMemberParams{
+	pipelineOrder := make([]string, 0, len(roles))
+	leadMemberID := ""
+	for i, r := range roles {
+		mp := discMemberParams{
 			Discussion: disc.Key,
 			RoleID:     r.ID,
-			Workspace:  ws.ID,
-		})
+		}
+		// 仅对非只读角色在 Git 项目中创建独立 worktree；只读角色受硬隔离保护可直接共享主工作区
+		if canIsolate && r.Permission != store.RolePermReadOnly {
+			mp.Worktree = squadMemberWorktreeName(r.Name, i, suffix)
+			if ws.Kind == "worktree" && ws.Branch != "" {
+				mp.Base = ws.Branch
+			}
+		} else {
+			mp.Workspace = ws.ID
+		}
+		mRaw, _ := json.Marshal(mp)
 		mAny, merr := d.discMemberAdd(ctx, mRaw)
+		if merr != nil && mp.Worktree != "" {
+			// worktree 创建失败时回退到原工作区，避免整队建群失败
+			log.Printf("squad %s launch: isolate worktree for role %s failed (%v); falling back to workspace %s", sq.ID, r.ID, merr, ws.ID)
+			mp.Worktree, mp.Base, mp.Workspace = "", "", ws.ID
+			mRaw, _ = json.Marshal(mp)
+			mAny, merr = d.discMemberAdd(ctx, mRaw)
+		}
 		if merr != nil {
 			log.Printf("squad %s launch: add role %s failed: %v", sq.ID, r.ID, merr)
 			continue
 		}
 		if mb, ok := mAny.(store.Member); ok {
 			members = append(members, mb)
+			pipelineOrder = append(pipelineOrder, mb.ID)
+			if sq.LeadRoleID != "" && r.ID == sq.LeadRoleID {
+				leadMemberID = mb.ID
+			}
 		}
 	}
 	if len(members) == 0 {
 		return nil, rpc.Errorf(rpc.CodeInternal, "launch squad: failed to add any role members")
 	}
+	if err := d.store.SetDiscussionSquadMeta(disc.Key, sq.Mode, pipelineOrder, leadMemberID, sq.AutoHandoff); err != nil {
+		log.Printf("squad %s launch: save squad meta: %v", sq.ID, err)
+	} else if updated, derr := d.store.Discussion(disc.Key); derr == nil {
+		disc = updated
+	}
 	return squadLaunchResult{Discussion: disc, Members: members}, nil
+}
+
+func squadMemberWorktreeName(roleName string, idx int, suffix string) string {
+	slug := scheduleSlug(roleName)
+	if slug == "job" {
+		slug = fmt.Sprintf("m%d", idx+1)
+	}
+	return fmt.Sprintf("sq-%s-%d-%s", slug, idx+1, suffix)
 }
 
 func buildSquadDiscussionDesc(sq store.Squad, roles []store.Role) string {
@@ -654,14 +720,21 @@ func buildSquadDiscussionDesc(sq store.Squad, roles []store.Role) string {
 		parts = append(parts, d)
 	}
 	names := make([]string, 0, len(roles))
+	leadName := ""
 	for _, r := range roles {
 		names = append(names, r.Name)
+		if sq.LeadRoleID != "" && r.ID == sq.LeadRoleID {
+			leadName = r.Name
+		}
 	}
 	switch sq.Mode {
 	case store.SquadModePipeline:
 		parts = append(parts, fmt.Sprintf("Squad mode: Pipeline (%s). Hand off work sequentially in this order.", strings.Join(names, " -> ")))
 	case store.SquadModeParallel:
 		parts = append(parts, fmt.Sprintf("Squad mode: Parallel cross-check (%s). Analyze independently and compare findings.", strings.Join(names, ", ")))
+	}
+	if leadName != "" {
+		parts = append(parts, fmt.Sprintf("Lead role: %s (coordinate members via posse discussion mention, heavy subtasks via posse task start --role, and milestones via posse discussion summarize).", leadName))
 	}
 	return strings.Join(parts, "\n")
 }
