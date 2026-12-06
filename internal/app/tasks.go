@@ -1021,57 +1021,49 @@ func (a *app) dispatchDialog(c *ui.Context) {
 			})
 			fieldInput(c, &a.dTitle, m.TasksTitlePlaceholder()).AutoFocus()
 			fieldArea(c, &a.dSpec, m.TasksSpecPlaceholder(), 136)
-			owner := a.rolesOwner()
-			var availRoles []store.Role
-			if owner != nil {
-				availRoles = owner.roles.list
-			}
 			var selectedRole *store.Role
-			if a.dRoleID != "" {
-				for i := range availRoles {
-					if availRoles[i].ID == a.dRoleID {
-						selectedRole = &availRoles[i]
-						break
+			if a == a.windowOwner() {
+				owner := a.rolesOwner()
+				var availRoles []store.Role
+				if owner != nil {
+					availRoles = owner.roles.list
+				}
+				if a.dRoleID != "" {
+					for i := range availRoles {
+						if availRoles[i].ID == a.dRoleID {
+							selectedRole = &availRoles[i]
+							break
+						}
+					}
+					if selectedRole == nil {
+						a.dRoleID = ""
 					}
 				}
-				if selectedRole == nil {
-					a.dRoleID = ""
-				}
-			}
-			if len(availRoles) > 0 {
-				ui.Column(c).Gap(6).Children(func() {
-					ui.Text(c, m.TasksRoleLabel()).FontSize(fsSmall).TextColor(t.TextMuted)
-					ui.Row(c).Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
-						p := colors(t)
-						noneActive := a.dRoleID == ""
-						noneBtn := ui.Row(c.Key("dispatch-role-none")).Padding(4, 10).Radius(rSmall).AlignItems(ui.Center).Background(p.fill).Focusable()
-						if noneActive {
-							noneBtn.Background(p.tint)
-						}
-						noneBtn.Children(func() {
-							ui.Text(c, m.TasksRoleNone()).FontSize(fsSmall).FontWeight(fwMedium).SingleLine()
+				if len(availRoles) > 0 {
+					ui.Column(c).Gap(6).Children(func() {
+						ui.Text(c, m.TasksRoleLabel()).FontSize(fsSmall).TextColor(t.TextMuted)
+						roleEscaped := a.roleSelectButton(c, roleSelectOpts{
+							key:       "dispatch-role-picker",
+							curRoleID: a.dRoleID,
+							allowNone: true,
+							noneLabel: m.TasksRoleNone(),
+							fullWidth: true,
+							bordered:  true,
+							showPerm:  true,
+							onSelect: func(roleID string) {
+								a.dRoleID = roleID
+								if roleID != "" {
+									a.dLaunchAgent = ""
+								}
+							},
 						})
-						if noneBtn.Clicked() {
-							a.dRoleID = ""
-						}
-						for _, rl := range availRoles {
-							rl := rl
-							active := a.dRoleID == rl.ID
-							chip := ui.Row(c.Key("dispatch-role-"+rl.ID)).Padding(4, 10).Gap(6).Radius(rSmall).AlignItems(ui.Center).Background(p.fill).Focusable()
-							if active {
-								chip.Background(p.tint)
-							}
-							chip.Children(func() {
-								ui.Text(c, rl.Name).FontSize(fsSmall).FontWeight(fwMedium).SingleLine()
-								rolePermBadge(c, m, rl.Permission)
-							})
-							if chip.Clicked() {
-								a.dRoleID = rl.ID
-								a.dLaunchAgent = ""
-							}
+						if roleEscaped {
+							a.dispatching = true
 						}
 					})
-				})
+				}
+			} else {
+				a.dRoleID = ""
 			}
 			if selectedRole == nil {
 				ui.Row(c).Gap(16).Wrap().Children(func() {

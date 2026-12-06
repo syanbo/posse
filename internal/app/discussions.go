@@ -2341,7 +2341,7 @@ func (a *app) openDiscRoleRecipientsModal(d *discDetail, members []discMember, m
 		}
 	}
 	maxRoles := max(discMaxTargets-len(customTargets), 1)
-	a.openRolesMultiModal(m.RolesModalPickRecipients(), initRoles, maxRoles, func(roleIDs []string) {
+	a.openRoleMultiPicker(m.RolesModalPickRecipients(), initRoles, maxRoles, func(roleIDs []string) {
 		next := slices.Clone(customTargets)
 		curMembers := activeMembers(d)
 		for _, rid := range roleIDs {
@@ -3336,7 +3336,6 @@ func (a *app) memberDialog(c *ui.Context) {
 	}
 	d := b.d
 	editing := d.member(f.id)
-	wasRoleModalOpen := a.rolesOwner().roles.modal.open
 	ui.Modal(c, &f.open, func() {
 		ui.Column(c).Width(480).Gap(12).Children(func() {
 			title := m.DiscAddMemberTitle()
@@ -3372,41 +3371,22 @@ func (a *app) memberDialog(c *ui.Context) {
 				}
 			}
 			ui.Column(c).Gap(12).Disabled(f.busy).Children(func() {
-				if editing == nil {
+				if editing == nil && a == a.windowOwner() {
 					a.ensureRolesLoaded()
-					curTpl := a.findGlobalRole(f.roleID)
-					tplLabel := m.RolesModalTemplateNone()
-					if curTpl != nil {
-						tplLabel = curTpl.Name
-					}
+					choicesCopy := slices.Clone(choices)
+					wsChoicesCopy := slices.Clone(wsChoices)
 					ui.Column(c).Gap(6).Children(func() {
 						ui.Text(c, m.GroupChatRoleFromLibrary()).FontSize(fsSmall).TextColor(t.TextMuted)
-						p := colors(t)
-						btn := ui.Row(c.Key("member-role-tpl-picker")).Height(sz(32)).Padding(0, 12).Gap(8).Radius(rControl).AlignItems(ui.Center).Role(ui.RoleButton).Label(tplLabel).Focusable()
-						bg := p.fill
-						if btn.Hovered() {
-							bg = p.fillHi
-						}
-						btn.Background(btn.AnimateColor("bg", bg, hover)).BorderWidth(hairline).BorderColor(p.line)
-						pressable(btn)
-						btn.Children(func() {
-							if curTpl != nil {
-								a.roleAvatar(c, *curTpl, smallIcon())
-							}
-							fg := t.Text
-							if curTpl == nil {
-								fg = t.TextMuted
-							}
-							ui.Text(c, tplLabel).FontSize(fsBody).TextColor(fg).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-							if curTpl != nil {
-								rolePermBadge(c, m, curTpl.Permission)
-							}
-							ui.Icon(c, iconDown).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
-						})
-						if btn.Clicked() {
-							choicesCopy := slices.Clone(choices)
-							wsChoicesCopy := slices.Clone(wsChoices)
-							a.openRolesSingleModal(roleModalHostMain, m.RolesModalPickTemplate(), true, m.RolesModalTemplateNone(), f.roleID, func(roleID string) {
+						roleEscaped := a.roleSelectButton(c, roleSelectOpts{
+							key:       "member-role-tpl-picker",
+							curRoleID: f.roleID,
+							allowNone: true,
+							noneLabel: m.RolesModalTemplateNone(),
+							fullWidth: true,
+							bordered:  true,
+							showPerm:  true,
+							disabled:  f.busy,
+							onSelect: func(roleID string) {
 								if roleID == "" {
 									f.roleID = ""
 									f.permission = ""
@@ -3438,7 +3418,10 @@ func (a *app) memberDialog(c *ui.Context) {
 										}
 									}
 								}
-							})
+							},
+						})
+						if roleEscaped {
+							f.open = true
 						}
 					})
 				}
@@ -3552,7 +3535,4 @@ func (a *app) memberDialog(c *ui.Context) {
 			})
 		})
 	})
-	if wasRoleModalOpen || a.rolesOwner().roles.modal.open {
-		f.open = true
-	}
 }

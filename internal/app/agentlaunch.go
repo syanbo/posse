@@ -382,7 +382,7 @@ func (a *app) addAgentMenuItems(c *ui.Context, m *popMenu, w workspace, paneIdx 
 				}
 				sm.Separator()
 				if sm.Item(lm.RolesManageMenu()).Icon(iconRole).Chosen() {
-					a.openRolesManageModal()
+					a.openRolesWindow()
 				}
 			}).Icon(iconRole).Disabled(!writable)
 		}

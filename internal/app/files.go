@@ -1666,8 +1666,13 @@ func (a *app) update(fn func()) {
 		owner := a.windowOwner()
 		a.win.Update(func() {
 			fn()
-			if owner != nil && owner.settings.win != nil {
-				owner.settings.win.Invalidate()
+			if owner != nil {
+				if owner.settings.win != nil {
+					owner.settings.win.Invalidate()
+				}
+				if owner.rolesWin.win != nil {
+					owner.rolesWin.win.Invalidate()
+				}
 			}
 		})
 		return

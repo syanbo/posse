@@ -94,6 +94,8 @@ type pluginHostState struct {
 	winTint           string
 	settingsVib       mygo.Vibrancy
 	settingsTint      string
+	rolesVib          mygo.Vibrancy
+	rolesTint         string
 	claudeSyncStatus  string
 	claudeSyncCurrent string
 	claudeSyncErr     string
@@ -500,6 +502,19 @@ func (a *app) syncWindowMaterial() {
 	} else {
 		ph.settingsVib = mygo.VibrancyNone
 		ph.settingsTint = ""
+	}
+	if owner.rolesWin.win != nil {
+		if ph.rolesVib != vib {
+			owner.rolesWin.win.SetVibrancy(vib)
+			ph.rolesVib = vib
+		}
+		if ph.rolesTint != tint {
+			_ = owner.rolesWin.win.SetVibrancyTint(tint)
+			ph.rolesTint = tint
+		}
+	} else {
+		ph.rolesVib = mygo.VibrancyNone
+		ph.rolesTint = ""
 	}
 }
 
@@ -1150,6 +1165,9 @@ func (a *app) runOnMain(fn func()) {
 			fn()
 			if owner.settings.win != nil {
 				owner.settings.win.Invalidate()
+			}
+			if owner.rolesWin.win != nil {
+				owner.rolesWin.win.Invalidate()
 			}
 		})
 		return

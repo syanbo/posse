@@ -384,12 +384,13 @@ func (a *app) submitScheduleDialog(runTest bool) {
 			return
 		}
 		r.refresh()
-		if saved.ID != "" {
-			r.update(func() {
+		r.update(func() {
+			a.refreshSelectedRoleUsage()
+			if saved.ID != "" {
 				a.taskTab = 1
 				a.selectSchedule(saved.ID)
-			})
-		}
+			}
+		})
 	}()
 }
 
@@ -442,6 +443,7 @@ func (a *app) askDeleteSchedule(m locales.Messages, sc scheduleInfo) {
 		go func() {
 			r.call("schedule.delete", map[string]any{"id": sc.ID}, nil, 10*time.Second)
 			r.refresh()
+			r.update(func() { a.refreshSelectedRoleUsage() })
 		}()
 	})
 }
@@ -819,57 +821,49 @@ func (a *app) scheduleDialog(c *ui.Context) {
 				fieldInput(c, &s.fTimezone, m.SchedFieldTimezone()).Basis(0).MinWidth(0).Grow(1)
 			})
 
-			owner := a.rolesOwner()
-			var availRoles []store.Role
-			if owner != nil {
-				availRoles = owner.roles.list
-			}
-			var boundRole *store.Role
-			if s.fRoleID != "" {
-				for i := range availRoles {
-					if availRoles[i].ID == s.fRoleID {
-						boundRole = &availRoles[i]
-						break
+			if a == a.windowOwner() {
+				owner := a.rolesOwner()
+				var availRoles []store.Role
+				if owner != nil {
+					availRoles = owner.roles.list
+				}
+				var boundRole *store.Role
+				if s.fRoleID != "" {
+					for i := range availRoles {
+						if availRoles[i].ID == s.fRoleID {
+							boundRole = &availRoles[i]
+							break
+						}
 					}
 				}
-			}
-			if len(availRoles) > 0 {
-				ui.Column(c).Gap(6).Children(func() {
-					ui.Text(c, m.SchedRoleLabel()).FontSize(fsSmall).TextColor(t.TextMuted)
-					ui.Row(c).Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
-						p := colors(t)
-						noneBtn := ui.Row(c.Key("sched-role-none")).Padding(4, 10).Radius(rSmall).AlignItems(ui.Center).Background(p.fill).Focusable()
-						if s.fRoleID == "" {
-							noneBtn.Background(p.tint)
-						}
-						noneBtn.Children(func() {
-							ui.Text(c, m.SchedRoleNone()).FontSize(fsSmall).FontWeight(fwMedium).SingleLine()
-						})
-						if noneBtn.Clicked() {
-							s.fRoleID = ""
-						}
-						for _, rl := range availRoles {
-							rl := rl
-							chip := ui.Row(c.Key("sched-role-"+rl.ID)).Padding(4, 10).Gap(6).Radius(rSmall).AlignItems(ui.Center).Background(p.fill).Focusable()
-							if s.fRoleID == rl.ID {
-								chip.Background(p.tint)
-							}
-							chip.Children(func() {
-								ui.Text(c, rl.Name).FontSize(fsSmall).FontWeight(fwMedium).SingleLine()
-								rolePermBadge(c, m, rl.Permission)
-							})
-							if chip.Clicked() {
-								s.fRoleID = rl.ID
-								if rl.Agent != "" {
+				if len(availRoles) > 0 {
+					ui.Column(c).Gap(6).Children(func() {
+						ui.Text(c, m.SchedRoleLabel()).FontSize(fsSmall).TextColor(t.TextMuted)
+						roleEscaped := a.roleSelectButton(c, roleSelectOpts{
+							key:       "sched-role-picker",
+							curRoleID: s.fRoleID,
+							allowNone: true,
+							noneLabel: m.SchedRoleNone(),
+							fullWidth: true,
+							bordered:  true,
+							showPerm:  true,
+							onSelect: func(roleID string) {
+								s.fRoleID = roleID
+								if rl := a.findGlobalRole(roleID); rl != nil && rl.Agent != "" {
 									s.fAgent = rl.Agent
 								}
-							}
+							},
+						})
+						if roleEscaped {
+							s.editing = true
+						}
+						if boundRole != nil {
+							ui.Text(c, m.SchedRoleInheritedHint()).FontSize(fsSmall).TextColor(t.TextMuted)
 						}
 					})
-					if boundRole != nil {
-						ui.Text(c, m.SchedRoleInheritedHint()).FontSize(fsSmall).TextColor(t.TextMuted)
-					}
-				})
+				}
+			} else {
+				s.fRoleID = ""
 			}
 
 			isShell := s.fRoleID == "" && s.fAgent == store.ScheduleAgentShell

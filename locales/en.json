@@ -12765,15 +12765,6 @@
   "@rolesTitle": {
     "description": "Navigation title and page heading for global agent roles."
   },
-  "rolesCount": "{count, plural, =0 {No roles} one {1 role} other {# roles}}",
-  "@rolesCount": {
-    "description": "Count of configured global roles in the roles page header.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
   "rolesNew": "New Role",
   "@rolesNew": {
     "description": "Primary button label to create a new global role."
@@ -12818,10 +12809,6 @@
   "@rolesPermSkipHint": {
     "description": "Helper hint explaining the skip role permission."
   },
-  "rolesEditTitle": "Edit Role",
-  "@rolesEditTitle": {
-    "description": "Modal title when editing an existing role."
-  },
   "rolesNewTitle": "New Role",
   "@rolesNewTitle": {
     "description": "Modal title when creating a new role."
@@ -12833,14 +12820,6 @@
   "rolesNamePlaceholder": "e.g. Architect, Reviewer, Backend",
   "@rolesNamePlaceholder": {
     "description": "Placeholder text for role name input."
-  },
-  "rolesDescLabel": "Responsibilities",
-  "@rolesDescLabel": {
-    "description": "Field label for role responsibilities description."
-  },
-  "rolesDescPlaceholder": "Describe what this role owns and its boundaries…",
-  "@rolesDescPlaceholder": {
-    "description": "Placeholder text for role responsibilities textarea."
   },
   "rolesAgentLabel": "Agent & Model",
   "@rolesAgentLabel": {
@@ -12857,18 +12836,6 @@
   "rolesWorkspaceNone": "Follow group chat workspace",
   "@rolesWorkspaceNone": {
     "description": "Option meaning the role has no fixed workspace and uses the group chat's workspace."
-  },
-  "rolesDuplicate": "Duplicate",
-  "@rolesDuplicate": {
-    "description": "Action button tooltip/label to duplicate a role."
-  },
-  "rolesCopySuffix": " Copy",
-  "@rolesCopySuffix": {
-    "description": "Suffix appended to a role name when duplicating it."
-  },
-  "rolesNoDesc": "No responsibilities set",
-  "@rolesNoDesc": {
-    "description": "Fallback text on a role card when no description is provided."
   },
   "rolesPresetArchitectName": "Architect",
   "@rolesPresetArchitectName": {
@@ -12919,10 +12886,6 @@
   "@rolesAgentClear": {
     "description": "Button label to clear the pinned agent of a role so it follows the caller default."
   },
-  "rolesAvatarLabel": "Avatar",
-  "@rolesAvatarLabel": {
-    "description": "Field label for the custom circular avatar in the role editor."
-  },
   "rolesAvatarChoose": "Choose Image…",
   "@rolesAvatarChoose": {
     "description": "Button label to pick an image file as the role avatar."
@@ -12947,33 +12910,9 @@
   "@rolesModalSearchPlaceholder": {
     "description": "Search input placeholder in the unified role modal."
   },
-  "rolesModalFilterAll": "All",
-  "@rolesModalFilterAll": {
-    "description": "Filter option showing roles of all permission modes in the role modal."
-  },
-  "rolesModalBack": "Back",
-  "@rolesModalBack": {
-    "description": "Button label to return from the inline role editor to the role list inside the unified role modal."
-  },
-  "rolesModalAutoSelectTag": "Selected after save",
-  "@rolesModalAutoSelectTag": {
-    "description": "Badge shown when creating a new role from a picker mode, indicating it will be selected automatically upon saving."
-  },
-  "rolesModalCreateAndSelect": "Create & Select",
-  "@rolesModalCreateAndSelect": {
-    "description": "Primary submit button label when creating a new role inside picker mode."
-  },
   "rolesModalPickRecipients": "Select Roles to Mention",
   "@rolesModalPickRecipients": {
     "description": "Title of the unified role modal when choosing recipients in a group chat."
-  },
-  "rolesModalPickTemplate": "Choose Role Template",
-  "@rolesModalPickTemplate": {
-    "description": "Title of the unified role modal when choosing a role template in the add-member dialog."
-  },
-  "rolesModalPickLarkRole": "Choose Bound Role",
-  "@rolesModalPickLarkRole": {
-    "description": "Title of the unified role modal when binding a role to a Feishu bot or chat override."
   },
   "rolesModalTemplateNone": "No template (custom)",
   "@rolesModalTemplateNone": {
@@ -12991,10 +12930,6 @@
         "type": "int"
       }
     }
-  },
-  "rolesModalSingleHint": "Click a role to select, or create a new one.",
-  "@rolesModalSingleHint": {
-    "description": "Footer helper text in single-select mode of the unified role modal."
   },
   "rolesModalNoMatches": "No matching roles. Create one right here.",
   "@rolesModalNoMatches": {
@@ -13025,62 +12960,6 @@
   "@rolesManageMenu": {
     "description": "Item at the bottom of the Start as Role submenu that opens the unified role modal."
   },
-  "rolesStartInWorkspace": "Start terminal in {workspace}",
-  "@rolesStartInWorkspace": {
-    "description": "Tooltip of the quick-launch play button on a role card. workspace is the target workspace label.",
-    "placeholders": {
-      "workspace": {
-        "type": "String"
-      }
-    }
-  },
-  "rolesLaunchTargetTip": "Target workspace for quick launch (click to switch)",
-  "@rolesLaunchTargetTip": {
-    "description": "Tooltip of the workspace indicator pill in the role modal header."
-  },
-  "rolesLiveLarkCount": "{count, plural, one {# Feishu bot} other {# Feishu bots}}",
-  "@rolesLiveLarkCount": {
-    "description": "Badge on a role card showing how many Feishu bots use this role.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "rolesLiveTermCount": "{count, plural, one {# terminal} other {# terminals}}",
-  "@rolesLiveTermCount": {
-    "description": "Badge on a role card showing how many running standalone terminals use this role.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "rolesLiveDiscCount": "{count, plural, one {# group chat} other {# group chats}}",
-  "@rolesLiveDiscCount": {
-    "description": "Badge on a role card showing how many active group chats include this role.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "rolesSourceAll": "All",
-  "@rolesSourceAll": {
-    "description": "Source filter tab showing both local and repository-discovered roles."
-  },
-  "rolesSourceLocal": "Local",
-  "@rolesSourceLocal": {
-    "description": "Source filter tab showing only local library roles."
-  },
-  "rolesSourceRepo": "Repo",
-  "@rolesSourceRepo": {
-    "description": "Source filter tab showing repository-discovered role files."
-  },
-  "rolesRepoBadge": "Git",
-  "@rolesRepoBadge": {
-    "description": "Compact badge on a repository-discovered role card."
-  },
   "rolesRepoImport": "Save to Library",
   "@rolesRepoImport": {
     "description": "Button on a repository-discovered role card to copy it into the local role library."
@@ -13093,19 +12972,6 @@
         "type": "String"
       }
     }
-  },
-  "rolesSkillsBadge": "{count, plural, one {# skill} other {# skills}}",
-  "@rolesSkillsBadge": {
-    "description": "Badge on a role card showing how many skills are mounted.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "rolesPathsScopedBadge": "Path scope",
-  "@rolesPathsScopedBadge": {
-    "description": "Badge on a role card indicating file write paths are restricted."
   },
   "rolesEditTabBase": "Basic",
   "@rolesEditTabBase": {
@@ -13196,15 +13062,7 @@
   "@rolesChipRemove": {
     "description": "Tooltip/label for removing a chip from a role capability list."
   },
-  "rolesEditTabMemory": "Memory",
-  "@rolesEditTabMemory": {
-    "description": "Third tab in the role editor for long-term role memory."
-  },
-  "rolesMemoryLabel": "Long-Term Memory",
-  "@rolesMemoryLabel": {
-    "description": "Field label for role long-term Markdown memory."
-  },
-  "rolesMemoryHint": "Saved in role-memory/<id>.md and injected automatically into standalone role terminals and group chat rounds.",
+  "rolesMemoryHint": "Saved in roles/<id>/MEMORY.md and injected into role terminals, group chats, tasks, and schedules. Use /posse-learn to capture lessons cleanly.",
   "@rolesMemoryHint": {
     "description": "Explanation of how role long-term memory is stored and injected."
   },
@@ -13224,15 +13082,6 @@
   "@rolesMemoryLoading": {
     "description": "Status text while loading existing role memory from daemon."
   },
-  "rolesMemoryBytes": "{count} B",
-  "@rolesMemoryBytes": {
-    "description": "Byte length counter for role long-term memory.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
   "rolesModalTabRoles": "Roles",
   "@rolesModalTabRoles": {
     "description": "Segmented tab in the role modal header to view individual roles."
@@ -13241,22 +13090,9 @@
   "@rolesModalTabSquads": {
     "description": "Segmented tab in the role modal header to view reusable squad templates."
   },
-  "rolesSquadCount": "{count, plural, one {1 squad} other {# squads}}",
-  "@rolesSquadCount": {
-    "description": "Badge showing the total number of saved squad templates.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
   "rolesSquadNew": "New Squad",
   "@rolesSquadNew": {
     "description": "Button and editor title for creating a new squad template."
-  },
-  "rolesSquadEditTitle": "Edit Squad",
-  "@rolesSquadEditTitle": {
-    "description": "Editor title when editing an existing squad template."
   },
   "rolesSquadImportPresets": "Import starter squads",
   "@rolesSquadImportPresets": {
@@ -13352,22 +13188,185 @@
       }
     }
   },
-  "rolesSquadRolesEmpty": "Create roles first before assembling a squad.",
-  "@rolesSquadRolesEmpty": {
-    "description": "Empty state hint inside the squad member picker when no roles exist."
+  "rolesWindowTitle": "Roles & Squads",
+  "@rolesWindowTitle": {
+    "description": "Title of the standalone global Roles & Squads window."
   },
-  "rolesSquadLaunch": "Launch Chat",
-  "@rolesSquadLaunch": {
-    "description": "Primary action button on a squad card to create a group chat with all squad roles."
+  "rolesTabRepo": "Repo Discovery",
+  "@rolesTabRepo": {
+    "description": "Segmented tab in the Roles window to browse repository-defined roles."
   },
-  "rolesSquadLaunchInWorkspace": "Launch group chat in {workspace}",
-  "@rolesSquadLaunchInWorkspace": {
-    "description": "Tooltip showing which workspace the squad group chat will launch in.",
+  "rolesRepoScanLabel": "Scan repo",
+  "@rolesRepoScanLabel": {
+    "description": "Label next to the workspace selector inside the Repo Discovery tab."
+  },
+  "rolesRepoEmpty": "No role definitions found in this workspace.",
+  "@rolesRepoEmpty": {
+    "description": "Empty state text when no repository role files exist in the selected workspace."
+  },
+  "rolesDraftBadge": "Unsaved Draft",
+  "@rolesDraftBadge": {
+    "description": "Badge shown on an unsaved new role or squad draft."
+  },
+  "rolesUnsavedBadge": "Unsaved",
+  "@rolesUnsavedBadge": {
+    "description": "Badge shown when the current role or squad form has unsaved edits."
+  },
+  "rolesDiscardTitle": "Discard unsaved changes?",
+  "@rolesDiscardTitle": {
+    "description": "Confirm dialog title when leaving a dirty role or squad form."
+  },
+  "rolesDiscardBody": "Your edits haven’t been saved yet. Discard them or save before leaving?",
+  "@rolesDiscardBody": {
+    "description": "Confirm dialog body when leaving a dirty role or squad form."
+  },
+  "rolesDiscardVerb": "Discard",
+  "@rolesDiscardVerb": {
+    "description": "Button to discard unsaved edits in the Roles window."
+  },
+  "rolesUsageTitle": "Used By",
+  "@rolesUsageTitle": {
+    "description": "Card title showing where the selected role is referenced."
+  },
+  "rolesUsageEmpty": "Not referenced by any group chat, squad, schedule, Feishu bot, or running terminal.",
+  "@rolesUsageEmpty": {
+    "description": "Text shown when a role has zero active references."
+  },
+  "rolesUsageDiscBadge": "Chat",
+  "@rolesUsageDiscBadge": {
+    "description": "Short type prefix for a group chat reference chip."
+  },
+  "rolesUsageSquadBadge": "Squad",
+  "@rolesUsageSquadBadge": {
+    "description": "Short type prefix for a squad reference chip."
+  },
+  "rolesUsageLeadBadge": "Lead",
+  "@rolesUsageLeadBadge": {
+    "description": "Tag indicating the role is the lead role of a squad."
+  },
+  "rolesUsageSchedBadge": "Schedule · unbind first",
+  "@rolesUsageSchedBadge": {
+    "description": "Prefix for a schedule reference that blocks deleting the role."
+  },
+  "rolesUsageLarkBadge": "Feishu · unbind first",
+  "@rolesUsageLarkBadge": {
+    "description": "Prefix for a Feishu bot or chat reference that blocks deleting the role."
+  },
+  "rolesUsageTermBadge": "Terminal",
+  "@rolesUsageTermBadge": {
+    "description": "Short type prefix for a running terminal reference chip."
+  },
+  "rolesDeleteBlockedTitle": "Can’t delete role “{name}”",
+  "@rolesDeleteBlockedTitle": {
+    "description": "Dialog title when a role is blocked from deletion by strong bindings.",
     "placeholders": {
-      "workspace": {
+      "name": {
         "type": "String"
       }
     }
+  },
+  "rolesDeleteBlockedBody": "Unbind or replace this role in {refs} before deleting.",
+  "@rolesDeleteBlockedBody": {
+    "description": "Dialog body listing the schedules or Feishu bots blocking role deletion.",
+    "placeholders": {
+      "refs": {
+        "type": "String"
+      }
+    }
+  },
+  "rolesDeleteImpactBody": "Removes roles/{id}/ (SOUL.md and MEMORY.md) and updates role-policies.json. {impact}",
+  "@rolesDeleteImpactBody": {
+    "description": "Delete confirmation body explaining file cleanup and discussion/squad impact.",
+    "placeholders": {
+      "id": {
+        "type": "String"
+      },
+      "impact": {
+        "type": "String"
+      }
+    }
+  },
+  "rolesSoulTab": "SOUL.md",
+  "@rolesSoulTab": {
+    "description": "Tab label for editing the role SOUL.md persona file."
+  },
+  "rolesMemoryTab": "MEMORY.md",
+  "@rolesMemoryTab": {
+    "description": "Tab label for editing the role MEMORY.md long-term memory file."
+  },
+  "rolesSoulHint": "Saved in roles/<id>/SOUL.md for persona, tone, and working principles. Hard safety boundaries stay in WritePaths below.",
+  "@rolesSoulHint": {
+    "description": "Helper hint under the SOUL.md editor."
+  },
+  "rolesSoulPlaceholder": "# Soul: Role Name\n\n## Style & Principles\n- Lead with conclusions…",
+  "@rolesSoulPlaceholder": {
+    "description": "Placeholder text inside the SOUL.md editor."
+  },
+  "rolesSoulInsertTemplate": "Insert Template",
+  "@rolesSoulInsertTemplate": {
+    "description": "Button to prefill SOUL.md with a clean starter template."
+  },
+  "rolesSoulTemplateBody": "# Soul: {name}\n\n## Communication Style\n- Lead with conclusions and cite exact file paths.\n- State unknowns plainly instead of guessing.\n\n## Working Principles\n- Prefer minimal, targeted changes grounded in verified code.",
+  "@rolesSoulTemplateBody": {
+    "description": "Starter Markdown template inserted into SOUL.md.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "rolesSummaryLabel": "One-Line Summary",
+  "@rolesSummaryLabel": {
+    "description": "Field label for the short single-line role summary displayed in lists and pickers."
+  },
+  "rolesSummaryPlaceholder": "Short summary shown in lists and pickers…",
+  "@rolesSummaryPlaceholder": {
+    "description": "Placeholder for the single-line role summary input."
+  },
+  "rolesLegacyMigratedNotice": "Multi-line responsibilities were prefilled into SOUL.md — click Save to finish migrating.",
+  "@rolesLegacyMigratedNotice": {
+    "description": "Notice shown when opening a legacy role whose multi-line description has not yet been moved to SOUL.md."
+  },
+  "rolesDocBudget": "{count} B / 4096 B inject budget",
+  "@rolesDocBudget": {
+    "description": "Byte counter relative to the 4096-byte prompt injection budget.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "rolesGrokTerminalHint": "Grok standalone terminals don’t auto-inject SOUL.md/MEMORY.md; group chats, tasks, and schedules inject normally.",
+  "@rolesGrokTerminalHint": {
+    "description": "Inline note shown when a role uses Grok to explain standalone terminal hook limitation."
+  },
+  "rolesStartTerminalBtn": "Start Terminal",
+  "@rolesStartTerminalBtn": {
+    "description": "Action button in the Roles window header to launch a terminal with the selected role."
+  },
+  "rolesSquadLaunchBtn": "Launch Group Chat",
+  "@rolesSquadLaunchBtn": {
+    "description": "Action button in the Squads detail header to launch a group chat in a chosen workspace."
+  },
+  "rolesCurrentWorkspaceTag": "Current",
+  "@rolesCurrentWorkspaceTag": {
+    "description": "Tag marking the main window’s active workspace inside action dropdown menus."
+  },
+  "rolesPickMultiPlaceholder": "Filter roles…",
+  "@rolesPickMultiPlaceholder": {
+    "description": "Placeholder for the search input inside the compact multi-select role popover."
+  },
+  "rolesGotIt": "Got It",
+  "@rolesGotIt": {
+    "description": "Single dismiss button on an informational blocked dialog."
+  },
+  "rolesNoWorkspaces": "No workspaces available",
+  "@rolesNoWorkspaces": {
+    "description": "Menu item shown when no workspaces exist to launch a role or squad."
+  },
+  "rolesSquadRolesEmpty": "Create roles first before assembling a squad.",
+  "@rolesSquadRolesEmpty": {
+    "description": "Empty state hint inside the squad member picker when no roles exist."
   },
   "rolesSquadDeleteConfirm": "Delete squad “{name}”?",
   "@rolesSquadDeleteConfirm": {

@@ -173,20 +173,31 @@ func menuButton(c *ui.Context, b ui.Element, build func(m *popMenu)) {
 
 // menuAt 把菜单锚定到指定元素并按 st.open 决定显示，不拦截该元素自己的点击。
 func menuAt(c *ui.Context, anchor ui.Element, st *menuState, build func(m *popMenu)) ui.Element {
+	panel, _ := menuAtEscaped(c, anchor, st, build)
+	return panel
+}
+
+// menuAtEscaped 与 menuAt 相同，但额外报告本帧菜单是否因按 Escape 关闭，便于外层 ui.Modal 阻止联动关闭。
+func menuAtEscaped(c *ui.Context, anchor ui.Element, st *menuState, build func(m *popMenu)) (ui.Element, bool) {
 	var panel ui.Element
+	escaped := false
 	if !st.open {
-		return panel
+		return panel, false
 	}
 	ui.Overlay(c, func() {
 		panel = ui.Box(c.Key("posse-menu-pop")).Role(ui.RolePopup).AttachTo(anchor, ui.AnchorBottomStart, ui.AnchorTopStart).Margin(4, 0, 0, 0).Cursor(ui.CursorDefault)
 		fresh := !st.focused
 		showMenu(c, panel, st, build)
-		if !fresh && panel.PressedOutside() || !st.panelEscaped && (panel.Shortcut(0, ui.KeyEscape) || panel.OverlayShortcut(0, ui.KeyEscape)) {
+		hitEsc := !st.panelEscaped && (panel.Shortcut(0, ui.KeyEscape) || panel.OverlayShortcut(0, ui.KeyEscape))
+		if (!fresh && panel.PressedOutside()) || hitEsc {
 			st.open = false
 			st.setPanel(0)
+			if hitEsc {
+				escaped = true
+			}
 		}
 	})
-	return panel
+	return panel, escaped
 }
 
 // menuAtRight 把菜单锚定到指定元素的右侧弹出（不遮挡左侧导航栏下方磁贴）。

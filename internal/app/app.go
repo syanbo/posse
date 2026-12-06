@@ -311,6 +311,7 @@ type app struct {
 	editorFamily string // 编辑器字体，空是默认
 	settingsTab  string // 设置页左边选中的分类，空是第一个
 	settings     settingsWindowState
+	rolesWin     rolesWindowState
 	profile      profileState
 	lark         larkUIState
 	avatars      map[string]avatarEntry // 头像图片，键是摘要
@@ -718,11 +719,13 @@ func Run(c *client.Client) error {
 		mygo.App.OnQuit(a.unregisterGlobalShortcuts)
 		mygo.App.OnQuit(a.closeAllPluginSurfaces)
 		mygo.App.OnQuit(a.closeSettingsWindow)
+		mygo.App.OnQuit(a.closeRolesWindowForce)
 		a.win.OnHide(a.closeDockedPluginSurface)
 		a.win.OnMinimize(a.closeDockedPluginSurface)
 		a.win.OnClosed(a.stopScreenSaver)
 		a.win.OnClosed(a.closeAllPluginSurfaces)
 		a.win.OnClosed(a.closeSettingsWindow)
+		a.win.OnClosed(a.closeRolesWindowForce)
 		a.win.OnRestore(a.win.Invalidate)
 		a.win.OnShow(a.win.Invalidate)
 		a.startLocale()
@@ -1486,7 +1489,7 @@ func (a *app) installMenu() {
 		}},
 		{Label: locales.MenuFile(), Submenu: []*mygo.MenuItem{
 			{Label: locales.MenuNewWeb(), Accelerator: a.accel("newWeb"), Click: func(_ *mygo.MenuItem, win *mygo.Window) {
-				if a.isWebPopupWindow(win) || a.isSettingsWindow(win) {
+				if a.isWebPopupWindow(win) || a.isAuxWindow(win) {
 					return
 				}
 				a.win.Update(func() {
@@ -1501,7 +1504,7 @@ func (a *app) installMenu() {
 			}},
 			mygo.Separator(),
 			{Label: locales.MenuCloseTab(), Accelerator: a.accel("closeTab"), Click: func(_ *mygo.MenuItem, win *mygo.Window) {
-				if a.isWebPopupWindow(win) || a.isSettingsWindow(win) {
+				if a.isWebPopupWindow(win) || a.isAuxWindow(win) {
 					win.Close()
 					return
 				}
@@ -1513,7 +1516,7 @@ func (a *app) installMenu() {
 		// 网页有焦点时键盘在 WebKit 手里，窗口的快捷键收不到；macOS 先把按键交给菜单，放这里网页里也认
 		{Label: locales.MenuView(), Submenu: []*mygo.MenuItem{
 			{Label: locales.MenuReloadPage(), Accelerator: a.deviceAwareWebAccel("webReload"), Click: func(_ *mygo.MenuItem, win *mygo.Window) {
-				if a.isSettingsWindow(win) {
+				if a.isAuxWindow(win) {
 					return
 				}
 				if a.isWebPopupWindow(win) && win.Page() != nil {
@@ -1523,7 +1526,7 @@ func (a *app) installMenu() {
 				a.win.Update(func() { a.displayed().menuWeb("reload") })
 			}},
 			{Label: locales.MenuForceReloadPage(), Accelerator: a.deviceAwareWebAccel("webHardReload"), Click: func(_ *mygo.MenuItem, win *mygo.Window) {
-				if a.isSettingsWindow(win) {
+				if a.isAuxWindow(win) {
 					return
 				}
 				if a.isWebPopupWindow(win) && win.Page() != nil {
@@ -1534,13 +1537,13 @@ func (a *app) installMenu() {
 			}},
 			mygo.Separator(),
 			{Label: locales.MenuWebFind(), Accelerator: a.webOnlyAccel("webFind"), Click: func(_ *mygo.MenuItem, win *mygo.Window) {
-				if a.isWebPopupWindow(win) || a.isSettingsWindow(win) {
+				if a.isWebPopupWindow(win) || a.isAuxWindow(win) {
 					return
 				}
 				a.win.Update(func() { a.displayed().menuWeb("find") })
 			}},
 			{Label: locales.MenuWebDevTools(), Accelerator: a.deviceAwareWebAccel("webDevTools"), Click: func(_ *mygo.MenuItem, win *mygo.Window) {
-				if a.isSettingsWindow(win) {
+				if a.isAuxWindow(win) {
 					return
 				}
 				if a.isWebPopupWindow(win) && win.Page() != nil {
@@ -1555,14 +1558,14 @@ func (a *app) installMenu() {
 				a.win.Update(func() { a.displayed().menuWeb("devtools") })
 			}},
 			{Label: locales.MenuWebInspect(), Accelerator: a.webOnlyAccel("webInspect"), Click: func(_ *mygo.MenuItem, win *mygo.Window) {
-				if a.isWebPopupWindow(win) || a.isSettingsWindow(win) {
+				if a.isWebPopupWindow(win) || a.isAuxWindow(win) {
 					return
 				}
 				a.win.Update(func() { a.displayed().menuWeb("inspect") })
 			}},
 			mygo.Separator(),
 			{Label: locales.MenuZoomIn(), Accelerator: a.webOnlyAccel("zoomIn"), Click: func(_ *mygo.MenuItem, win *mygo.Window) {
-				if a.isSettingsWindow(win) {
+				if a.isAuxWindow(win) {
 					return
 				}
 				if a.isWebPopupWindow(win) {
@@ -1575,7 +1578,7 @@ func (a *app) installMenu() {
 				})
 			}},
 			{Label: locales.MenuZoomOut(), Accelerator: a.webOnlyAccel("zoomOut"), Click: func(_ *mygo.MenuItem, win *mygo.Window) {
-				if a.isSettingsWindow(win) {
+				if a.isAuxWindow(win) {
 					return
 				}
 				if a.isWebPopupWindow(win) {
@@ -1588,7 +1591,7 @@ func (a *app) installMenu() {
 				})
 			}},
 			{Label: locales.MenuZoomReset(), Accelerator: a.webOnlyAccel("zoomReset"), Click: func(_ *mygo.MenuItem, win *mygo.Window) {
-				if a.isSettingsWindow(win) {
+				if a.isAuxWindow(win) {
 					return
 				}
 				if a.isWebPopupWindow(win) {
@@ -1632,7 +1635,7 @@ func (a *app) installMenu() {
 			}},
 			mygo.Separator(),
 			{Label: locales.MenuMobilePreview(), Accelerator: a.webOnlyAccel("webMobile"), Click: func(_ *mygo.MenuItem, win *mygo.Window) {
-				if a.isWebPopupWindow(win) || a.isSettingsWindow(win) {
+				if a.isWebPopupWindow(win) || a.isAuxWindow(win) {
 					return
 				}
 				a.win.Update(func() { a.displayed().menuWeb("mobile") })

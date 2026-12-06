@@ -661,6 +661,10 @@ func (a *app) startScreenSaver() {
 		owner.settings.hiddenBySS = true
 		owner.settings.win.Hide()
 	}
+	if owner.rolesWin.win != nil && owner.rolesWin.win.IsVisible() {
+		owner.rolesWin.hiddenBySS = true
+		owner.rolesWin.win.Hide()
+	}
 	if owner.win != nil {
 		owner.installMenu()
 	}
@@ -701,6 +705,10 @@ func (a *app) stopScreenSaver() {
 	if owner.settings.hiddenBySS && owner.settings.win != nil {
 		owner.settings.hiddenBySS = false
 		owner.settings.win.Show()
+	}
+	if owner.rolesWin.hiddenBySS && owner.rolesWin.win != nil {
+		owner.rolesWin.hiddenBySS = false
+		owner.rolesWin.win.Show()
 	}
 	if owner.win != nil {
 		owner.installMenu()

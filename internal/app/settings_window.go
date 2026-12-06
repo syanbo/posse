@@ -128,6 +128,9 @@ func (a *app) invalidateAllWindows() {
 	if owner.settings.win != nil {
 		owner.settings.win.Invalidate()
 	}
+	if owner.rolesWin.win != nil {
+		owner.rolesWin.win.Invalidate()
+	}
 	for _, slot := range owner.pluginDev.detached {
 		if slot != nil && slot.win != nil {
 			slot.win.Invalidate()
@@ -180,9 +183,6 @@ func (a *app) navigateSettings(route string) {
 func (a *app) syncSettingsRouteSideEffects(route string) {
 	owner := a.windowOwner()
 	s := &owner.settings
-	if owner.roles.modal.open && owner.roles.modal.host == roleModalHostSettings {
-		owner.closeRolesModal()
-	}
 	if route != settingsRouteKeys {
 		owner.keyRec = nil
 	}
@@ -702,7 +702,6 @@ func (a *app) settingsWindowView(c *ui.Context) {
 	owner.pluginSettingsDialogs(c)
 	owner.themePickerDialog(c, themePickerHostSettings)
 	owner.themeEditorDialog(c)
-	owner.roleModalDialog(c, roleModalHostSettings)
 	owner.settingsConfirmDialog(c)
 	owner.sysMenuView(c)
 }

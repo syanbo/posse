@@ -294,7 +294,7 @@ func (a *app) build(c *ui.Context) {
 	a.newDiscussionDialog(c)
 	a.editDiscussionDialog(c)
 	a.memberDialog(c)
-	a.roleModalDialog(c, roleModalHostMain)
+	a.roleMultiPickerDialog(c)
 	a.joinDialog(c)
 	a.inviteDialog(c)
 	a.quickDialog(c)

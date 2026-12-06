@@ -66,6 +66,10 @@ func (a *app) startLocale() {
 			a.settings.win.SetTitle(appL().SettingsTitle())
 			a.settings.win.Invalidate()
 		}
+		if a.rolesWin.win != nil {
+			a.rolesWin.win.SetTitle(appL().RolesWindowTitle())
+			a.rolesWin.win.Invalidate()
+		}
 	})
 }
 

@@ -152,6 +152,7 @@ func (a *app) saveLarkBot(bot lark.BotConfig) {
 			a.lark.err = ""
 			a.closeLarkBotEditor()
 			a.loadLark()
+			a.refreshSelectedRoleUsage()
 		})
 	}()
 }
@@ -213,6 +214,7 @@ func (a *app) saveLarkChat(botID string, ov lark.ChatOverride, createOnly bool) 
 			a.lark.err = ""
 			a.closeLarkChatEditor()
 			a.loadLark()
+			a.refreshSelectedRoleUsage()
 		})
 	}()
 }
@@ -242,6 +244,7 @@ func (a *app) deleteLarkChat(botID, chatID string) {
 				a.closeLarkChatEditor()
 			}
 			a.loadLark()
+			a.refreshSelectedRoleUsage()
 		})
 	}()
 }
@@ -423,6 +426,7 @@ func (a *app) toggleLarkBot(id string, on bool) {
 			}
 			a.lark.err = ""
 			a.loadLark()
+			a.refreshSelectedRoleUsage()
 		})
 	}()
 }
@@ -443,6 +447,7 @@ func (a *app) deleteLarkBot(id string) {
 			}
 			a.lark.err = ""
 			a.loadLark()
+			a.refreshSelectedRoleUsage()
 		})
 	}()
 }
@@ -1015,53 +1020,22 @@ func (a *app) findGlobalRole(id string) *store.Role {
 }
 
 func (a *app) larkRoleRow(c *ui.Context, key string, allowInherit bool, roleID *string) {
-	t, m := c.Theme(), L(c)
-	a.ensureRolesLoaded()
-	roles := a.availableGlobalRoles()
+	m := L(c)
 	firstLabel := m.LarkRoleUnbound()
 	if allowInherit {
 		firstLabel = m.LarkInherit()
 	}
-	var curRole *store.Role
-	selected := *roleID
-	for i := range roles {
-		if roles[i].ID == selected {
-			curRole = &roles[i]
-			break
-		}
-	}
-	if curRole == nil {
-		selected = ""
-	}
-	label := firstLabel
-	if curRole != nil {
-		label = curRole.Name
-	}
 	settingsRow(c, m.LarkBindRole(), func() {
-		btn := ui.Row(c.Key(key)).MinHeight(buttonBox()).Padding(4, 8).Gap(6).Radius(rControl).AlignItems(ui.Center).Role(ui.RoleButton).Label(label).Focusable()
-		bg := colors(t).fill
-		if btn.Hovered() {
-			bg = colors(t).fillHi
-		}
-		btn.Background(btn.AnimateColor("bg", bg, hover))
-		pressable(btn)
-		btn.Children(func() {
-			if curRole != nil {
-				a.roleAvatar(c, *curRole, smallIcon())
-			}
-			fg := t.Text
-			if curRole == nil {
-				fg = t.TextMuted
-			}
-			ui.Text(c, label).FontSize(fsBody).TextColor(fg).SingleLine().Shrink(1).MinWidth(0)
-			ui.Icon(c, iconDown).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
-		})
-		if btn.Clicked() {
-			a.openRolesSingleModal(roleModalHostSettings, m.RolesModalPickLarkRole(), true, firstLabel, selected, func(id string) {
+		a.roleSelectButton(c, roleSelectOpts{
+			key:       key,
+			curRoleID: *roleID,
+			allowNone: true,
+			noneLabel: firstLabel,
+			onSelect: func(id string) {
 				*roleID = id
 				a.windowOwner().invalidateSettingsWindow()
-			})
-		}
+			},
+		})
 	})
 }
 

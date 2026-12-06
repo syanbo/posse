@@ -45,8 +45,6 @@ type uiState struct {
 	LogPanelHeight       float32                    `json:"logPanelHeight,omitempty"`       // Git 日志浮层的高度，0 表示默认
 	BranchPopWidth       float32                    `json:"branchPopWidth,omitempty"`       // 分支弹窗的宽度，0 表示默认
 	PushListWidth        float32                    `json:"pushListWidth,omitempty"`        // 推送对话框里提交列表的宽度，0 表示默认
-	RoleModalWidth       float32                    `json:"roleModalWidth,omitempty"`       // 主窗口统一角色弹框的宽度，0 表示默认
-	RoleModalHeight      float32                    `json:"roleModalHeight,omitempty"`      // 主窗口统一角色弹框的高度，0 表示随内容自适应
 	GitInTabBar          bool                       `json:"gitInTabBar,omitempty"`          // 分支按钮和 Git 日志开关放在标签栏右端（原来的位置），默认在底部状态栏左端
 	CompareSplit         float32                    `json:"compareSplit,omitempty"`         // 分支比较上一栏占的比例，0 表示各一半
 	StashSplit           float32                    `json:"stashSplit,omitempty"`           // 储藏分页上方储藏列表占的比例，0 表示各一半
