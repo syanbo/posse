@@ -168,3 +168,37 @@ func TestClaudeStatusLineKeepsUsers(t *testing.T) {
 		t.Fatalf("broken settings: %q", got)
 	}
 }
+
+func TestGrokRoleBriefInjectsRulesOnlyWhenSet(t *testing.T) {
+	l := Launcher{Exe: "/bin/posse", Home: t.TempDir()}
+	SetPermissionMode(l.Home, PermissionAsk)
+
+	brief := "Active Posse Role: Security\nRole Soul & Instructions:\nNever leak secrets."
+	got, err := l.Launch("grok", Model{RoleBrief: brief}, "")
+	if err != nil {
+		t.Fatalf("grok Launch with RoleBrief: %v", err)
+	}
+	wantFlag := "--rules " + Quote(brief)
+	if !strings.Contains(got.Command, wantFlag) {
+		t.Fatalf("grok Launch missing --rules flag:\ngot:  %q\nwant: %q", got.Command, wantFlag)
+	}
+
+	resumed, err := l.ResumeWithModel("grok", "sid-1", "/tmp", Model{RoleBrief: brief})
+	if err != nil {
+		t.Fatalf("grok ResumeWithModel with RoleBrief: %v", err)
+	}
+	if !strings.Contains(resumed.Command, wantFlag) {
+		t.Fatalf("grok Resume missing --rules flag:\ngot:  %q\nwant: %q", resumed.Command, wantFlag)
+	}
+
+	// 非 Grok 引擎走 SessionStart hook，不经 --rules 注入
+	for _, ag := range []string{"claude", "codex", "antigravity"} {
+		other, err := l.Launch(ag, Model{RoleBrief: brief}, "")
+		if err != nil {
+			t.Fatalf("%s Launch: %v", ag, err)
+		}
+		if strings.Contains(other.Command, "--rules") {
+			t.Fatalf("%s should not emit --rules: %q", ag, other.Command)
+		}
+	}
+}

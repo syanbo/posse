@@ -2544,7 +2544,6 @@
   "rolesSummaryPlaceholder": "简短定位，用于列表与轻量选单展示…",
   "rolesLegacyMigratedNotice": "检测到旧版多行职责，已自动预填到 SOUL.md，点「保存」即可平滑迁移。",
   "rolesDocBudget": "{count} B / 4096 B 注入预算",
-  "rolesGrokTerminalHint": "提示：Grok 独立终端暂不支持自动注入 SOUL.md/MEMORY.md，在群聊、任务与定时任务中正常生效。",
   "rolesStartTerminalBtn": "启动终端",
   "rolesSquadLaunchBtn": "一键拉群",
   "rolesCurrentWorkspaceTag": "当前",

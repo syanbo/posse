@@ -28,6 +28,27 @@ func wantSessionBrief(agentName, event string, payload json.RawMessage, command 
 	return !commandResumes(command)
 }
 
+// wantRoleBrief 决定是否在该 hook 事件注入角色档案（SOUL.md / MEMORY.md / 技能 / 可写路径）。
+// Claude 在新开、/compact 与 /clear 后都重新注入，避免压缩或清空上下文后丢失角色人设与记忆；
+// Codex 仅在新会话 SessionStart 注入（恢复会话已包含原上下文）。
+func wantRoleBrief(agentName, event string, payload json.RawMessage, command []string) bool {
+	if event != "SessionStart" || (agentName != "claude" && agentName != "codex") {
+		return false
+	}
+	var src struct {
+		Source string `json:"source"`
+	}
+	json.Unmarshal(payload, &src)
+	switch src.Source {
+	case "", "startup":
+		return !commandResumes(command)
+	case "compact", "clear":
+		return agentName == "claude"
+	default:
+		return false
+	}
+}
+
 func commandResumes(cmd []string) bool {
 	text := strings.Join(cmd, " ")
 	return strings.Contains(text, "--resume") || strings.Contains(text, " resume '")
@@ -111,14 +132,17 @@ func joinBriefs(parts ...string) string {
 	return strings.Join(out, "\n\n")
 }
 
-// sessionBrief 从已有索引读这个终端所在目录的最近几条会话，并在角色终端启动时附上角色职责说明。不在这里刷新索引：hook 只有两秒。
+// sessionBrief 从已有索引读这个终端所在目录的最近几条会话，并在角色终端启动或压缩/清空后附上角色档案说明。不在这里刷新索引：hook 只有两秒。
 func (d *Daemon) sessionBrief(ctx context.Context, s *session, p hookEventParams) string {
-	if s == nil || !wantSessionBrief(p.Agent, p.Event, p.Payload, s.Command) {
+	if s == nil {
 		return ""
 	}
-	roleText := d.roleBrief(s.RoleID)
+	var roleText string
+	if s.RoleID != "" && wantRoleBrief(p.Agent, p.Event, p.Payload, s.Command) {
+		roleText = d.roleBrief(s.RoleID)
+	}
 	var dirText string
-	if s.Dir != "" {
+	if wantSessionBrief(p.Agent, p.Event, p.Payload, s.Command) && s.Dir != "" {
 		if idx, err := d.historyIndex(); err == nil {
 			if text, err := idx.Brief(ctx, s.Dir, agent.SessionOf(p.Payload)); err == nil {
 				dirText = text

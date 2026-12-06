@@ -53,6 +53,8 @@ type Model struct {
 	ExternalApproval bool
 	// NotesDir 是当前项目 .posse 目录路径，Codex 只读沙盒下通过 --add-dir 放行讨论报告写入。
 	NotesDir string `json:"-"`
+	// RoleBrief 是独立角色终端在无 SessionStart hook 引擎（Grok）下经 --rules 追加的角色灵魂、记忆与边界说明。
+	RoleBrief string `json:"-"`
 }
 
 // IsZero 报告是否未指定任何模型、思考深度或快速模式覆盖。
@@ -295,6 +297,9 @@ func (l Launcher) Launch(name string, m Model, prompt string) (Launch, error) {
 		// 状态靠 OSC 7501 和终端标题；会话 ID 预先指定（交互模式实测生效）
 		sessionID = newUUID()
 		parts = []string{"grok", "--session-id", sessionID}
+		if brief := strings.TrimSpace(m.RoleBrief); brief != "" {
+			parts = append(parts, "--rules", Quote(brief))
+		}
 		if prompt != "" {
 			parts = append(parts, "--verbatim")
 		}
@@ -360,6 +365,9 @@ func (l Launcher) ResumeWithModel(name, sessionID, dir string, m Model) (Launch,
 		parts = append(parts, "resume", Quote(sessionID))
 	case "grok":
 		parts = []string{"grok", "--resume", Quote(sessionID)}
+		if brief := strings.TrimSpace(m.RoleBrief); brief != "" {
+			parts = append(parts, "--rules", Quote(brief))
+		}
 		parts = append(parts, workerTrust(m)...)
 		parts = append(parts, margs...)
 	case "antigravity":

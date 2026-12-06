@@ -1392,15 +1392,10 @@ func (a *app) rolesUsageCard(c *ui.Context, m locales.Messages) {
 
 func (a *app) rolesBasicIdentityCard(c *ui.Context, m locales.Messages, f *roleFormState) {
 	owner := a.rolesOwner()
-	t, p := c.Theme(), colors(c.Theme())
+	t := c.Theme()
 	settingsGroupCard(c.Key("rw-basic-card")).Padding(12, 16).Gap(12).Children(func() {
 		ui.Text(c, m.RolesEditTabBase()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
 		owner.roleEditorBasicFields(c, m, f)
-		if f.agent == "grok" {
-			ui.Box(c).Padding(8, 12).Radius(rSmall).Background(soft(t, p.honey)).Children(func() {
-				ui.Text(c, m.RolesGrokTerminalHint()).FontSize(fsSmall).TextColor(p.honey).Wrap()
-			})
-		}
 	})
 }
 

@@ -810,6 +810,9 @@ func (d *Daemon) terminalCreate(ctx context.Context, raw json.RawMessage) (any, 
 		case store.RolePermSkip:
 			model.Permission = agent.PermissionSkip
 		}
+		if ag == "grok" {
+			model.RoleBrief = d.roleBrief(role.ID)
+		}
 		s, err = d.startUserAgentWithRole(w, ag, model, p.Prompt, p.Cols, p.Rows, role.ID, extraEnv...)
 	case p.Agent != "" && len(p.Command) > 0:
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "agent and command are exclusive")

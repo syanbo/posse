@@ -1283,6 +1283,9 @@ func (d *Daemon) restoreLaunchOptions(t store.Terminal, w store.Workspace) (agen
 				default:
 					chosen.Permission = agent.PermissionAsk
 				}
+				if t.Agent == "grok" {
+					chosen.RoleBrief = d.roleBrief(t.RoleID)
+				}
 			} else {
 				// 角色已被删除或无法读取时按更保守的需审批降级，防止原只读/需审批终端提权到自动跳过
 				chosen.Permission = agent.PermissionAsk

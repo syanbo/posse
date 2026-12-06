@@ -13336,10 +13336,6 @@
       }
     }
   },
-  "rolesGrokTerminalHint": "Grok standalone terminals don’t auto-inject SOUL.md/MEMORY.md; group chats, tasks, and schedules inject normally.",
-  "@rolesGrokTerminalHint": {
-    "description": "Inline note shown when a role uses Grok to explain standalone terminal hook limitation."
-  },
   "rolesStartTerminalBtn": "Start Terminal",
   "@rolesStartTerminalBtn": {
     "description": "Action button in the Roles window header to launch a terminal with the selected role."

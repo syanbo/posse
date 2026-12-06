@@ -372,6 +372,53 @@ func TestReadOnlyCallerPeerPIDEnforcement(t *testing.T) {
 	}
 }
 
+func TestGrokRoleTerminalInjectsSoulAndMemoryRulesAndClaudeCompactReinjects(t *testing.T) {
+	d, w := newTestDaemon(t)
+	savedAny, err := d.roleSave(context.Background(), roleStage1JSON(t, map[string]any{
+		"name":        "Grok Reviewer",
+		"description": "Fast code reviewer",
+		"agent":       "grok",
+		"permission":  store.RolePermAsk,
+		"soul":        "# Grok Reviewer\nAlways check nil pointers first.",
+		"memory":      "- Prefer stdlib slices package",
+	}))
+	if err != nil {
+		t.Fatalf("roleSave: %v", err)
+	}
+	r := savedAny.(roleSaveResult).Role
+
+	// 1. Grok 角色独立终端启动时应通过 --rules 注入 SOUL.md 与 MEMORY.md
+	infoAny, err := d.terminalCreate(context.Background(), roleStage1JSON(t, map[string]any{
+		"workspace": w.ID,
+		"roleId":    r.ID,
+	}))
+	if err != nil {
+		t.Fatalf("terminalCreate(grok role): %v", err)
+	}
+	info := infoAny.(terminalInfo)
+	s, err := d.session(info.ID)
+	if err != nil || s == nil {
+		t.Fatalf("missing created grok session: err=%v", err)
+	}
+	cmd := strings.Join(s.Command, " ")
+	if !strings.Contains(cmd, "--rules") || !strings.Contains(cmd, "Always check nil pointers first.") || !strings.Contains(cmd, "Prefer stdlib slices package") {
+		t.Fatalf("grok role terminal command missing --rules SOUL/MEMORY injection: %q", cmd)
+	}
+
+	// 2. Claude 角色独立终端在 /compact 与 /clear 后仍重新注入 SOUL.md 与 MEMORY.md
+	claudeSession := &session{ID: "t_claude_role", WorkspaceID: w.ID, RoleID: r.ID, Command: []string{"zsh", "-lc", "claude"}}
+	for _, src := range []string{"compact", "clear"} {
+		brief := d.sessionBrief(context.Background(), claudeSession, hookEventParams{
+			Agent:   "claude",
+			Event:   "SessionStart",
+			Payload: json.RawMessage(`{"source":"` + src + `"}`),
+		})
+		if !strings.Contains(brief, "Always check nil pointers first.") || !strings.Contains(brief, "Prefer stdlib slices package") {
+			t.Fatalf("claude %s did not reinject role SOUL/MEMORY: %q", src, brief)
+		}
+	}
+}
+
 func roleStage1JSON(t *testing.T, v any) []byte {
 	t.Helper()
 	b, err := json.Marshal(v)

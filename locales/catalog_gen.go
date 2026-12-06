@@ -37555,22 +37555,6 @@ func (msgs Messages) RolesDocBudget(count int) string {
 	return Catalog.Format(msgs.locale, "rolesDocBudget", map[string]any{"count": count})
 }
 
-// RolesGrokTerminalHint says "Grok standalone terminals don’t auto-inject SOUL.md/MEMORY.md; group chats, tasks, and schedules inject normally."
-// in the language the app shows.
-//
-// Inline note shown when a role uses Grok to explain standalone terminal
-// hook limitation.
-func RolesGrokTerminalHint() string { return In(i18n.Locale()).RolesGrokTerminalHint() }
-
-// RolesGrokTerminalHint says "Grok standalone terminals don’t auto-inject SOUL.md/MEMORY.md; group chats, tasks, and schedules inject normally."
-// in the language of msgs.
-//
-// Inline note shown when a role uses Grok to explain standalone terminal
-// hook limitation.
-func (msgs Messages) RolesGrokTerminalHint() string {
-	return Catalog.Format(msgs.locale, "rolesGrokTerminalHint", nil)
-}
-
 // RolesStartTerminalBtn says "Start Terminal"
 // in the language the app shows.
 //
