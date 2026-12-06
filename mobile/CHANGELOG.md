@@ -3,6 +3,20 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.1.57
+
+- 修复从空框获焦输入后键盘滑移光标失效的问题；终端草稿栏、聊天与讨论输入栏键盘右下角统一改为默认「发送」，长按右侧发送按钮可在光标处插入换行。
+- 终端、聊天与讨论会话页拖动滚动时主动收起键盘（支持短内容与空讨论页），后台新输出到达时不误收起；终端长按选字浮条首位新增「填入输入框」，一键回填草稿框并聚焦编辑。
+- 配合桌面端 `0.1.73` 支持直接预览工作区外绝对路径与 `~` 路径文件；点击文件夹链接（含无点号多段相对目录）直接进入轻量目录浏览页，支持钻入子目录与同目录图片左右翻看。
+- 新增 `.html` / `.htm` 文件默认 WebView 预览模式，支持完整样式与交互脚本，并可在顶栏一键切换「源码 / 预览」。
+
+### English
+
+- Fixed keyboard cursor trackpad sliding failing when typing from an empty focused composer; unified Terminal, Chat, and Discussion composers so the keyboard action defaults to Send and long-pressing the right Send button inserts a newline at the cursor.
+- Automatically dismiss the keyboard when dragging to scroll in Terminal, Chat, and Discussion screens (including short content and empty rooms) without dismissing on incoming output; added "To input" as the first action in the terminal selection bar to insert selected text straight into the draft composer.
+- Paired with Posse desktop `0.1.73` to preview files outside the current workspace (absolute and `~` paths); tapping folder links (including bare multi-segment relative directories) now opens a lightweight directory browser with nested drill-down and swipeable media galleries.
+- Added default WebView preview mode for `.html` / `.htm` files with full CSS/JS interactivity and a top-bar toggle between Preview and Source.
+
 ## 0.1.56
 
 - 手机终端新增可拖动右侧滚动条：有回滚历史时滑动显现、停在历史中保持轻度可见并支持按住滑块快拖定位，自动适配深浅主题、电脑布局与键盘/草稿栏避让，备用屏幕下自动隐藏；同时同步桌面主题的终端光标配色并加入对比度保护。
