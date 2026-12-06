@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.72
+
+- 将桌面端「手机」页迁入独立设置窗口，精简左侧模块导航栏，并在主窗口底部状态栏按需展示当前在线手机连接状态。
+- 按 APCA 对比度优化各主题主按钮字色，统一禁用态中性样式，提升浅色与深色主题下的按钮可读性。
+- 修复群聊领取角色任务时重入数据库导致的死锁问题。
+
+### English
+
+- Moved the desktop Mobile page into the standalone Settings window, streamlined the left module sidebar, and surfaced live mobile connection status in the main window status bar on demand.
+- Tuned primary button foreground contrast using APCA across themes and unified neutral disabled states for better legibility in both light and dark themes.
+- Fixed a database re-entrancy deadlock when claiming role tasks in group chats.
+
 ## 0.1.71
 
 - 修复 SSH 远端终端内全屏 TUI（如 Codex CLI）的复制快捷键失效问题：当终端自身无原生选区且程序启用 Kitty 键盘协议时自动转发复制键，多桌面并发可写端在主动键鼠交互后的短窗口内放行程序 OSC 52 写剪贴板；针对远端 macOS 主机新增单次 RPC 剪贴板版本号增量回读，将远端程序直接写入 `NSPasteboard` 的新文本同步回本机剪贴板（不泄露既有剪贴板内容，旧版远端服务端自动降级直传按键）。

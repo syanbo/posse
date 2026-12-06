@@ -1,7 +1,7 @@
 {
   "name": "Posse",
   "identifier": "com.dengbo.posse",
-  "version": "0.1.71",
+  "version": "0.1.72",
   "main": "./cmd/posse",
   "icon": "design/icon.png",
   "out": "build",
