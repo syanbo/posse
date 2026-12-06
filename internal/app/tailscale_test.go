@@ -283,10 +283,10 @@ func TestTailscaleResetConfirmAndLocalOnlyWarning(t *testing.T) {
 	}
 
 	a.resetTailscale(appL())
-	if !a.confirming || a.confirmDo == nil {
+	if !a.settings.confirming || a.settings.confirmDo == nil {
 		t.Fatal("resetTailscale did not open confirmation dialog")
 	}
-	go a.confirmDo()
+	a.settings.confirmDo()
 	waitUntil(t, a, func() bool {
 		ts := &a.mobile.tailscale
 		return resetCalls.Load() == 1 && !ts.busy && !ts.st.Enabled && ts.st.State == tslink.StateDisabled && ts.err != ""
@@ -759,7 +759,6 @@ func TestPreviewTailscale(t *testing.T) {
 		suffix := map[bool]string{true: "dark", false: "light"}[dark]
 		for _, tc := range cases {
 			a := previewApp(t)
-			a.selected = mobileBoardID
 			now := time.Now()
 			tc.ts.loadedAt = now
 			a.mobile = mobileView{
@@ -769,9 +768,10 @@ func TestPreviewTailscale(t *testing.T) {
 				tailscale: tc.ts,
 				relay:     relayView{loaded: true, loadedAt: now, st: relayStatus{State: "none"}},
 			}
-			tt := newPreviewTester(a, dark)
+			a.openSettingsRoute(settingsRouteMobile)
+			tt := newSettingsPreviewTesterSize(a, dark, settingsWindowWidth, settingsWindowHeight)
 			tt.Frame()
-			tt.Scroll(800, 500, 0, 260)
+			tt.Scroll(560, 420, 0, 260)
 			pass(tt, 300*time.Millisecond)
 			tt.Frame()
 			savePNG(t, tt, "mobile-tailscale-"+tc.name+"-"+suffix+".png")

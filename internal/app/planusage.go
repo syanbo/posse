@@ -162,9 +162,12 @@ func (a *app) statusBar(c *ui.Context, w *workspace) {
 		a.hostChip(c)
 		a.pluginDeviceChip(c, w)
 		if a.loaded && !offline {
+			a.mobileStatusChip(c)
 			// 终端数和内存放在一个按钮里：点开的浮窗按工作区列的就是这些终端占的内存
 			a.memoryButton(c)
 			a.awakeButton(c)
+		} else {
+			a.mobile.statusPopOpen = false
 		}
 	})
 }

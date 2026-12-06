@@ -369,7 +369,7 @@ type app struct {
 	skillNew           skillNewView          // 新建项目技能的对话框
 	posseSkills        posseSkillsView       // Posse 自带技能装了没有（posseskills.go）
 	images             imagesView            // 右侧图片面板
-	mobile             mobileView            // 侧栏「手机」页：配对码和已配对的手机
+	mobile             mobileView            // 设置窗口「手机」页与底栏在线浮窗状态
 	mem                memView               // 底栏的内存浮窗
 	planOpen           bool                  // 状态栏的套餐用量详情
 	emptyHeight        float32               // 空工作区页滚动区上一帧的高度

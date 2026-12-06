@@ -19,7 +19,7 @@ func TestHostNavigationModuleOwners(t *testing.T) {
 	b.workspaces = []workspace{{ID: "same-w", Path: "/remote/project"}, {ID: "chat-w", Kind: "main", Path: "/remote/chat"}}
 	a.state.LastWorkspace, b.state.LastWorkspace = "same-w", "same-w"
 	b.chatDir = "/remote/chat"
-	for _, id := range []string{skillsBoardID, mobileBoardID} {
+	for _, id := range []string{skillsBoardID} {
 		t.Run(id, func(t *testing.T) {
 			v.activate("remote")
 			b.selected = "same-w"
@@ -48,7 +48,12 @@ func TestHostNavigationModuleOwners(t *testing.T) {
 			}
 		})
 	}
+	v.activate("remote")
+	b.selected = "same-w"
 	b.openMobile()
+	if !a.settingsOpen() || a.settingsRoute() != settingsRouteMobile || v.active.Load() != b || v.target != b || b.selected != "same-w" {
+		t.Fatal("openMobile did not open standalone settings without disturbing remote workspace")
+	}
 	v.activate(localHostID)
 	a.openWorkspaces()
 	if v.target != a || v.active.Load() != a || a.selected != "same-w" {
@@ -95,7 +100,10 @@ func TestHostNavigationClicks(t *testing.T) {
 		ui.Row(c).Fill().Children(func() { v.active.Load().navigation(c) })
 	}, 900, 560)
 	settle(tt)
-	for _, label := range []string{"角色（本机）", "技能（本机）", "手机（本机）"} {
+	if _, ok := tt.Find("手机（本机）"); ok {
+		t.Fatal("mobile tile should not be rendered in global navigation")
+	}
+	for _, label := range []string{"角色（本机）", "技能（本机）"} {
 		if err := tt.Click(label); err != nil {
 			t.Fatal(err)
 		}
@@ -278,8 +286,8 @@ func TestHostNavigationNewMenu(t *testing.T) {
 					t.Fatal("dispatch form used local host")
 				}
 			case "连接手机…":
-				if v.active.Load() != a || a.selected != mobileBoardID || v.target != b {
-					t.Fatal("phone form changed workspace target")
+				if !a.settingsOpen() || a.settingsRoute() != settingsRouteMobile || v.target != b {
+					t.Fatal("phone form did not open settings mobile route or changed workspace target")
 				}
 			}
 		})

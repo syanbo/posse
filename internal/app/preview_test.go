@@ -642,7 +642,7 @@ func TestPreview(t *testing.T) {
 		suffix := map[bool]string{true: "dark", false: "light"}[dark]
 		a := previewApp(t)
 		setUnread(a, "t4")                                // 完成了还没看：已完成、铃铛
-		a.daemon.MobileOnline = []string{"iPhone 12 Pro"} // 侧栏「手机」行尾的绿点
+		a.daemon.MobileOnline = []string{"iPhone 12 Pro"} // 底栏的手机在线状态
 		savePNG(t, newPreviewTester(a, dark), "main-"+suffix+".png")
 
 		// 设置里图标调成"大"：按钮、侧栏和标签页的图标一起变大
@@ -779,16 +779,16 @@ func TestPreview(t *testing.T) {
 		a = previewApp(t)
 		a.state.ProjectMetaHidden, a.state.WorkspaceMetaHidden = true, true
 		savePNG(t, newPreviewTester(a, dark), "sidebar-no-meta-"+suffix+".png")
-		// 拖全局导航：「手机」拖到「任务」那格，它原来的格子收拢，后面的往后让
+		// 拖全局导航：「历史」拖到「任务」那格，它原来的格子收拢，后面的往后让
 		a = previewApp(t)
 		tt = newPreviewTester(a, dark)
-		if m, ok := tt.Find("手机"); ok {
+		if h, ok := tt.Find("历史"); ok {
 			k, _ := tt.Find("任务")
-			tt.Press(m.X+m.W/2, m.Y+m.H/2)
+			tt.Press(h.X+h.W/2, h.Y+h.H/2)
 			tt.Frame()
 			for i := 1; i <= 5; i++ {
 				f := float32(i) / 5
-				tt.Move(m.X+m.W/2+(k.X+k.W/2-m.X-m.W/2)*f, m.Y+m.H/2)
+				tt.Move(h.X+h.W/2+(k.X+k.W/2-h.X-h.W/2)*f, h.Y+h.H/2+(k.Y+k.H/2-h.Y-h.H/2)*f)
 				tt.Frame()
 			}
 			tt.Advance(100 * time.Millisecond)
@@ -1332,7 +1332,6 @@ func TestPreview(t *testing.T) {
 		a.state.MobileAddress = "https://orca.example.uk/v11v7w0"
 		a.state.MobileAddresses = []string{a.state.MobileAddress}
 		now := time.Now()
-		a.selected = mobileBoardID
 		a.mobile = mobileView{shown: true, loadedAt: now, url: url, endpoint: "wss://orca.example.uk/v11v7w0", qr: ui.NewBitmap(img),
 			othersOpen: true,
 			devices: []mobileDevice{
@@ -1341,9 +1340,10 @@ func TestPreview(t *testing.T) {
 				{ID: "d3", Name: "手机 10-17 20:40", PairedAt: now.Add(-60 * time.Hour), LastSeen: now.Add(-60 * time.Hour), Links: 1},
 				{ID: "d4", Name: "手机 10-17 21:50", PairedAt: now.Add(-59 * time.Hour), LastSeen: now.Add(-40 * time.Hour), Links: 1},
 			}}
-		// 有手机在看桌面、还没开辅助功能：手机页最上面的看桌面卡片
+		// 有手机在看桌面、还没开辅助功能：设置窗口手机页最上面的看桌面卡片
 		a.daemon.DeskViewer, a.daemon.DeskMissing = "iPhone 16 Pro", []string{"accessibility"}
-		savePNG(t, newPreviewTester(a, dark), "mobile-"+suffix+".png")
+		a.openSettingsRoute(settingsRouteMobile)
+		savePNG(t, newSettingsPreviewTesterSize(a, dark, settingsWindowWidth, settingsWindowHeight), "mobile-"+suffix+".png")
 		a.daemon.DeskViewer, a.daemon.DeskMissing = "", nil
 
 		// 独立设置窗口离屏预览（880×650）：通用、服务与更新、个人资料、外观与界面、终端与编辑器、Agent、快捷键、通知与防休眠

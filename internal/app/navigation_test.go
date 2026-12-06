@@ -259,33 +259,24 @@ func TestChatPinnedAtTopAndIncludedInRunning(t *testing.T) {
 	}
 }
 
-// 手机磁贴：绿点放右下角（与远端主机在线绿点一致），多台时台数放右上角（与任务计数一致），互不重叠。
-func TestMobileBadgeTopRightAndDotBottomRight(t *testing.T) {
+// 手机页已迁入独立设置窗口：全局导航栏不再有独立「手机」磁贴，有手机在线时状态改在底栏呈现。
+func TestMobileMovedFromNavigationToStatusBar(t *testing.T) {
 	a := previewApp(t)
 	a.daemon.MobileOnline = []string{"iPhone 12 Pro", "Pixel"}
 	tt := newPreviewTester(a, true)
 
-	tile, ok := tt.Find("手机")
+	if _, ok := tt.Find("手机"); ok {
+		t.Fatal("mobile tile should not exist in global navigation")
+	}
+	chip, ok := tt.Find("iPhone 12 Pro、Pixel 正连着")
 	if !ok {
-		t.Fatal("mobile tile missing")
+		t.Fatal("mobile status chip missing from status bar")
 	}
-	dot, ok := tt.Find("iPhone 12 Pro、Pixel 正连着")
-	if !ok {
-		t.Fatal("mobile online dot missing")
+	if !tt.HasText("2 台手机") {
+		t.Fatalf("expected multi-phone count in status bar chip, got %v", tt.Texts())
 	}
-	count, ok := tt.Find("2")
-	if !ok {
-		t.Fatal("mobile count badge missing")
-	}
-	midX, midY := tile.X+tile.W/2, tile.Y+tile.H/2
-	if count.X+count.W/2 <= midX || count.Y+count.H/2 >= midY {
-		t.Fatalf("count badge not in top-right quadrant: tile=%v count=%v", tile, count)
-	}
-	if dot.X+dot.W/2 <= midX || dot.Y+dot.H/2 <= midY {
-		t.Fatalf("online dot not in bottom-right quadrant: tile=%v dot=%v", tile, dot)
-	}
-	if count.Y+count.H > dot.Y {
-		t.Fatalf("count badge overlaps online dot: count=%v dot=%v", count, dot)
+	if chip.Y < 500 {
+		t.Fatalf("expected mobile status chip in bottom status bar, got %v", chip)
 	}
 }
 
@@ -320,7 +311,7 @@ func TestNavigationDragReorderAndGaplessDrop(t *testing.T) {
 		t.Fatal("history tile missing")
 	}
 	drag(task.X+task.W/2, task.Y+task.H/2, hist.X+hist.W/2, hist.Y+hist.H+2)
-	wantMain := []string{historyBoardID, taskBoardID, rolesBoardID, skillsBoardID, mobileBoardID}
+	wantMain := []string{historyBoardID, taskBoardID, rolesBoardID, skillsBoardID}
 	if !slices.Equal(a.state.NavigationOrder, wantMain) {
 		t.Fatalf("after gap drop NavigationOrder = %v, want %v", a.state.NavigationOrder, wantMain)
 	}
@@ -329,7 +320,7 @@ func TestNavigationDragReorderAndGaplessDrop(t *testing.T) {
 	task, _ = tt.Find("任务")
 	hist, _ = tt.Find("历史")
 	drag(task.X+task.W/2, task.Y+task.H/2, hist.X+hist.W/2, hist.Y-2)
-	wantMainUp := []string{taskBoardID, historyBoardID, rolesBoardID, skillsBoardID, mobileBoardID}
+	wantMainUp := []string{taskBoardID, historyBoardID, rolesBoardID, skillsBoardID}
 	if !slices.Equal(a.state.NavigationOrder, wantMainUp) {
 		t.Fatalf("after upward drop NavigationOrder = %v, want %v", a.state.NavigationOrder, wantMainUp)
 	}
@@ -350,20 +341,20 @@ func TestNavigationDragReorderAndGaplessDrop(t *testing.T) {
 		t.Fatalf("cross-group drop mutated NavigationOrder = %v, want %v", a.state.NavigationOrder, wantMainUp)
 	}
 
-	// 3. 次级分组内向下拖再向上拖：先换为 [roles, mobile, skills]，再拖回 [roles, skills, mobile]
-	skills, _ = tt.Find("技能")
-	mobile, ok := tt.Find("手机")
+	// 3. 次级分组内向下拖再向上拖：先换为 [skills, roles]，再拖回 [roles, skills]
+	roles, ok := tt.Find("角色")
 	if !ok {
-		t.Fatal("mobile tile missing")
+		t.Fatal("roles tile missing")
 	}
-	drag(skills.X+skills.W/2, skills.Y+skills.H/2, mobile.X+mobile.W/2, mobile.Y+mobile.H+2)
-	wantSecondary := []string{taskBoardID, historyBoardID, rolesBoardID, mobileBoardID, skillsBoardID}
+	skills, _ = tt.Find("技能")
+	drag(roles.X+roles.W/2, roles.Y+roles.H/2, skills.X+skills.W/2, skills.Y+skills.H+2)
+	wantSecondary := []string{taskBoardID, historyBoardID, skillsBoardID, rolesBoardID}
 	if !slices.Equal(a.state.NavigationOrder, wantSecondary) {
 		t.Fatalf("after secondary gap drop NavigationOrder = %v, want %v", a.state.NavigationOrder, wantSecondary)
 	}
+	roles, _ = tt.Find("角色")
 	skills, _ = tt.Find("技能")
-	mobile, _ = tt.Find("手机")
-	drag(skills.X+skills.W/2, skills.Y+skills.H/2, mobile.X+mobile.W/2, mobile.Y-2)
+	drag(roles.X+roles.W/2, roles.Y+roles.H/2, skills.X+skills.W/2, skills.Y-2)
 	if !slices.Equal(a.state.NavigationOrder, wantMainUp) {
 		t.Fatalf("after secondary upward drop NavigationOrder = %v, want %v", a.state.NavigationOrder, wantMainUp)
 	}

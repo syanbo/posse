@@ -6492,6 +6492,10 @@
   "@mobileListSeparator": {
     "description": "Separator between phone names in a list."
   },
+  "mobileManageAction": "Pair & Manage…",
+  "@mobileManageAction": {
+    "description": "Status bar mobile popover: button opening the Mobile settings page or remote host mobile tab."
+  },
   "mobileNewCode": "New Code",
   "@mobileNewCode": {
     "description": "Mobile page: button generating a new pairing code."
@@ -6512,9 +6516,18 @@
   "@mobileNoScreenRecording": {
     "description": "Mobile page, Remote Desktop card: the Screen Recording permission is missing."
   },
+  "mobileOnlineCount": "{count, plural, one {# Phone} other {# Phones}}",
+  "@mobileOnlineCount": {
+    "description": "Status bar mobile chip label when multiple phones are connected.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "mobileOnlineTip": "{names} connected",
   "@mobileOnlineTip": {
-    "description": "Tooltip of the green dot on the Mobile sidebar tile. names lists the connected phones joined with mobileListSeparator.",
+    "description": "Tooltip of the status bar mobile chip. names lists the connected phones joined with mobileListSeparator.",
     "placeholders": {
       "names": {
         "type": "String"
@@ -6614,9 +6627,18 @@
       }
     }
   },
+  "mobileStatusDeskViewing": "{name} viewing desktop",
+  "@mobileStatusDeskViewing": {
+    "description": "Status bar mobile chip label when a phone is viewing this Mac’s desktop.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
   "mobileTitle": "Mobile",
   "@mobileTitle": {
-    "description": "Sidebar tile and page title of the Mobile page (pairing phones with this Mac)."
+    "description": "Settings tab and page title of the Mobile page (pairing phones with this Mac)."
   },
   "mobileUse": "Use",
   "@mobileUse": {

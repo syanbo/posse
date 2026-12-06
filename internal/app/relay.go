@@ -106,15 +106,17 @@ func (a *app) removeRelay(m locales.Messages) {
 	if a.mobile.relay.st.Admin {
 		body = m.RelayRemoveBodyAdmin()
 	}
-	a.confirm(m.RelayRemoveConfirm(), body, m.CommonRemove(), func() {
-		var st relayStatus
-		if a.call("relay.clear", nil, &st, 10*time.Second) != nil {
-			return
-		}
-		a.update(func() {
-			r := &a.mobile.relay
-			r.st, r.loadedAt, r.invite, r.err = st, time.Now(), "", ""
-		})
+	a.settingsConfirm(m.RelayRemoveConfirm(), body, m.CommonRemove(), func() {
+		go func() {
+			var st relayStatus
+			if a.call("relay.clear", nil, &st, 10*time.Second) != nil {
+				return
+			}
+			a.update(func() {
+				r := &a.mobile.relay
+				r.st, r.loadedAt, r.invite, r.err = st, time.Now(), "", ""
+			})
+		}()
 	})
 }
 

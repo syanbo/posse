@@ -55,9 +55,8 @@ func (a *app) build(c *ui.Context) {
 		a.setWantedDisc("", 0)
 	}
 	a.setHistoryVisible(a.selected == historyBoardID)
-	a.setMobileVisible(a.selected == mobileBoardID)
 	a.setSkillsVisible(a.selected == skillsBoardID)
-	if a.selected == rolesBoardID {
+	if a.selected == rolesBoardID || a.selected == mobileBoardID {
 		a.closeBoard()
 	}
 	if a.loaded && a.selected != chatVirtualID && a.selected != previewBoardID && !isDiscKey(a.selected) && a.selected != a.state.Selected {
@@ -164,7 +163,7 @@ func (a *app) build(c *ui.Context) {
 	root := ui.Row(c).Fill().AlignItems(ui.Stretch)
 	// 收起、展开时侧栏外槽按弹簧进度连续缩宽，主区域实时跟随填满或让位；
 	// 动画进行中冻结可见终端的 PTY 尺寸，落定后一次性提交，避免反复按新列数重排。
-	// 有没有模块侧栏各用一路动画：在手机、设置这类没有侧栏的页面和工作区之间切换时换了一路，直接到位不滑动，
+	// 有没有模块侧栏各用一路动画：在没有侧栏的页面和工作区之间切换时换了一路，直接到位不滑动，
 	// 只有点开关收起、展开才滑。
 	open, slide := float32(1), "sidebar"
 	if !a.hasContextSidebar() {
@@ -203,7 +202,7 @@ func (a *app) build(c *ui.Context) {
 			// 分支按钮只在工作区的主界面显示，分支弹窗也只在那里画
 			var bw *workspace
 			isMainWorkspace := !board && a.selected != historyBoardID && !isDiscKey(a.selected) &&
-				a.selected != mobileBoardID && a.selected != rolesBoardID && a.selected != skillsBoardID && a.selected != previewBoardID
+				a.selected != rolesBoardID && a.selected != skillsBoardID && a.selected != previewBoardID
 			contentCol := ui.Column(c).Grow(1).MinHeight(0)
 			if !isMainWorkspace {
 				contentCol.Background(canvasBg)
@@ -216,8 +215,6 @@ func (a *app) build(c *ui.Context) {
 					a.historyBoard(c)
 				case isDiscKey(a.selected):
 					a.groupChatPage(c, discRoomKey(a.selected))
-				case a.selected == mobileBoardID:
-					a.mobileBoard(c)
 				case a.selected == skillsBoardID:
 					a.skillsBoard(c)
 				case a.selected == previewBoardID:
@@ -594,12 +591,12 @@ func (a *app) zoomActiveView(w *workspace, step float32) {
 	}
 }
 
-// isBoard 报告选中的是不是任务、历史、技能、手机或临时预览这几个不属于工作区的页面。
+// isBoard 报告选中的是不是任务、历史、技能或临时预览这几个不属于工作区的页面。
 func isBoard(id string) bool {
-	return id == taskBoardID || id == historyBoardID || id == skillsBoardID || id == mobileBoardID || id == previewBoardID
+	return id == taskBoardID || id == historyBoardID || id == skillsBoardID || id == previewBoardID
 }
 
-// closeBoard 关掉当前的任务、历史、手机、群聊或临时预览页，回到上次看的工作区，放掉页面读进来的内容；
+// closeBoard 关掉当前的任务、历史、群聊或临时预览页，回到上次看的工作区，放掉页面读进来的内容；
 // 再打开时重新读。
 func (a *app) closeBoard() {
 	switch a.selected {
@@ -607,8 +604,6 @@ func (a *app) closeBoard() {
 		a.releaseHistory()
 	case taskBoardID:
 		a.detail, a.taskSel, a.taskHome, a.taskScroll = nil, "", false, ""
-	case mobileBoardID:
-		a.mobile.devices = nil
 	case skillsBoardID:
 		a.releaseSkills()
 	}
@@ -1750,11 +1745,7 @@ func dropMark(c *ui.Context, e ui.Element, after, across bool) {
 
 // navTile 的接收方是模块所属主机，隐藏主机的选中项不能点亮当前导航。
 func (a *app) navTile(c *ui.Context, id string, icon *ui.SVG, label string, badge func()) ui.Element {
-	return a.navTileCorner(c, id, icon, label, badge, nil)
-}
-
-func (a *app) navTileCorner(c *ui.Context, id string, icon *ui.SVG, label string, badge, corner func()) ui.Element {
-	tile := navigationButtonCorner(c, id, icon, a.moduleLabel(c, id, label), a.displayed() == a && a.selected == id, badge, corner)
+	tile := navigationButton(c, id, icon, a.moduleLabel(c, id, label), a.displayed() == a && a.selected == id, badge)
 	if tile.Clicked() {
 		a.openBoard(id)
 	}

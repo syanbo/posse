@@ -18,17 +18,18 @@ import (
 	"posse/locales"
 )
 
-// mobileBoardID 是侧栏里「手机」一项的 ID。工作区 ID 都以 w_ 开头，不会冲突。
+// mobileBoardID 保留为历史 ui.json 清理与兼容 ID；手机页已迁入独立设置窗口（settingsRouteMobile）。
 const mobileBoardID = "mobile"
 
-// mobileView 是「手机」页：扫码配对，右边是地址和已配对的手机。
+// mobileView 是设置窗口里的「手机」页与底栏在线浮窗状态。
 type mobileView struct {
-	shown    bool
-	url      string
-	code     string
-	endpoint string
-	qr       *ui.Bitmap
-	devices  []mobileDevice
+	shown         bool
+	statusPopOpen bool
+	url           string
+	code          string
+	endpoint      string
+	qr            *ui.Bitmap
+	devices       []mobileDevice
 	// othersOpen 展开没报过身份的配对，不记进 ui.json
 	othersOpen         bool
 	loading            bool
@@ -59,7 +60,7 @@ type mobileDevice struct {
 }
 
 func (a *app) openMobile() {
-	a.openBoard(mobileBoardID)
+	a.openSettingsRoute(settingsRouteMobile)
 }
 
 // setMobileVisible 每次进入这一页都重新取配对码和设备列表，之前的码可能已经被手机用掉。
@@ -87,6 +88,9 @@ func (a *app) setMobileVisible(on bool) {
 // startMobile 在界面线程里发起一次取码。builtIn 表示 addr 来自内置 Tailscale 节点，
 // poll 是手机页的定时刷新：出错不显示，也不改选中的地址。
 func (a *app) startMobile(rotate bool, addr string, builtIn bool, poll bool) {
+	if a.c == nil {
+		return
+	}
 	m := &a.mobile
 	m.seq++
 	m.loading = true
@@ -99,7 +103,7 @@ func (a *app) startMobile(rotate bool, addr string, builtIn bool, poll bool) {
 // pollMobile 在手机页开着、没有正在取码时，每隔 mobilePoll 取一次。
 func (a *app) pollMobile(c *ui.Context) {
 	m := &a.mobile
-	if m.loading {
+	if m.loading || a.c == nil {
 		return
 	}
 	if wait := mobilePoll - time.Since(m.loadedAt); wait > 0 {
@@ -265,14 +269,14 @@ func qrImage(text string) (*image.RGBA, error) {
 }
 
 func (a *app) removeDevice(m locales.Messages, d mobileDevice) {
-	a.confirm(m.MobileRemoveConfirm(d.Name), m.MobileRemoveBody(), m.CommonRemove(), func() {
-		a.dropDevices([]mobileDevice{d})
+	a.settingsConfirm(m.MobileRemoveConfirm(d.Name), m.MobileRemoveBody(), m.CommonRemove(), func() {
+		go a.dropDevices([]mobileDevice{d})
 	})
 }
 
 func (a *app) removeDevices(m locales.Messages, ds []mobileDevice) {
-	a.confirm(m.MobileRemoveOthersConfirm(len(ds)), m.MobileRemoveOthersBody(), m.MobileRemoveAll(), func() {
-		a.dropDevices(ds)
+	a.settingsConfirm(m.MobileRemoveOthersConfirm(len(ds)), m.MobileRemoveOthersBody(), m.MobileRemoveAll(), func() {
+		go a.dropDevices(ds)
 	})
 }
 
@@ -285,63 +289,128 @@ func (a *app) dropDevices(ds []mobileDevice) {
 	}
 	var devices []mobileDevice
 	a.call("mobile.devices", nil, &devices, 10*time.Second)
-	a.win.Update(func() { a.mobile.devices = devices })
+	a.update(func() { a.mobile.devices = devices })
 }
 
-// mobileSidebarItem 是侧栏顶上的「手机」磁贴。
-func (a *app) mobileSidebarItem(c *ui.Context) ui.Element {
-	// 有手机连着时右下角画绿点，连着不止一台时右上角写台数，悬停写是哪几台
-	var badge, corner func()
-	var tip string
-	if on := a.daemon.MobileOnline; len(on) > 0 {
-		tip = L(c).MobileOnlineTip(strings.Join(on, L(c).MobileListSeparator()))
-		if len(on) > 1 {
-			badge = func() {
-				ui.Text(c, strconv.Itoa(len(on))).FontSize(fsSmall).FontFeatures("tnum").TextColor(c.Theme().TextMuted).Tooltip(tip)
+// mobileStatusChip 是底部状态栏里的手机按需状态入口：
+// 平时无手机在线且无人看桌面时隐藏不占位；有手机在线时以绿点 + 文字呈现（不重复画手机图标，
+// 避免与插件投屏设备图标混淆）；有人正在看桌面时升级为高亮提示。
+func (a *app) mobileStatusChip(c *ui.Context) {
+	online := a.daemon.MobileOnline
+	viewer := a.daemon.DeskViewer
+	if len(online) == 0 && viewer == "" {
+		a.mobile.statusPopOpen = false
+		return
+	}
+	t, p, m := c.Theme(), colors(c.Theme()), L(c)
+	dotColor := p.sage
+	textColor := t.TextMuted
+	var label, tip string
+	switch {
+	case viewer != "":
+		dotColor = t.Accent
+		textColor = t.Text
+		label = m.MobileStatusDeskViewing(viewer)
+		tip = m.MobileDeskViewing(viewer)
+	case len(online) == 1:
+		label = online[0]
+		tip = m.MobileOnlineTip(online[0])
+	default:
+		label = m.MobileOnlineCount(len(online))
+		tip = m.MobileOnlineTip(strings.Join(online, m.MobileListSeparator()))
+	}
+
+	b := ui.Row(c.Key("mobile-status-chip")).Height(sz(24)).Padding(0, chipPad).Gap(6).Radius(rRow).
+		AlignItems(ui.Center).Shrink(0).Role(ui.RoleButton).Label(tip).Tooltip(tip)
+	bg := ui.Transparent
+	if a.mobile.statusPopOpen || b.Hovered() {
+		bg = p.wash
+	}
+	b.Background(b.AnimateColor("bg", bg, hover)).Children(func() {
+		ui.Box(c).Size(7, 7).Radius(full(7)).Background(dotColor).Shrink(0)
+		txt := ui.Text(c, label).FontSize(fsSmall).TextColor(textColor).SingleLine().Ellipsis("…").MaxWidth(hostChipNameMax())
+		if viewer == "" && len(online) > 1 {
+			txt.FontFeatures("tnum")
+		}
+	})
+	if b.Clicked() {
+		a.mobile.statusPopOpen = !a.mobile.statusPopOpen
+	}
+	ui.Popover(c, b, &a.mobile.statusPopOpen, func() {
+		a.mobileStatusPopover(c)
+	})
+}
+
+func (a *app) mobileStatusPopover(c *ui.Context) {
+	t, p, m := c.Theme(), colors(c.Theme()), L(c)
+	online := a.daemon.MobileOnline
+	viewer := a.daemon.DeskViewer
+	ui.Column(c).Width(sz(260)).Gap(8).Padding(12).Children(func() {
+		titleText(c, m.MobileTitle(), fsTitle)
+		if viewer != "" {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Box(c).Size(7, 7).Radius(full(7)).Background(t.Accent).Shrink(0)
+				ui.Text(c, m.MobileDeskViewing(viewer)).FontSize(fsSmall).TextColor(t.Text).Grow(1).Shrink(1).Wrap()
+				canStop := !a.remoteHost() || a.request().canWrite()
+				if canStop {
+					if pressable(textButton(c.Key("mobile-pop-stop-desk"), m.MobileDeskStop())).Tooltip(m.MobileDeskStopTip()).Clicked() {
+						a.mobile.statusPopOpen = false
+						if a.remoteHost() {
+							r := a.request()
+							go r.call("desk.stop", nil, nil, 10*time.Second)
+						} else {
+							go a.call("desk.stop", nil, nil, 10*time.Second)
+						}
+					}
+				}
+			})
+			if len(online) > 0 {
+				hline(c)
 			}
 		}
-		corner = func() { mobileOnlineDot(c, tip) }
-	}
-	item := a.navTileCorner(c, mobileBoardID, iconPhone, L(c).MobileTitle(), badge, corner)
-	if tip != "" {
-		item.Description(tip)
-	}
-	if a.revealSel && a.selected == mobileBoardID {
-		item.ScrollIntoView()
-		a.revealSel = false
-	}
-	return item
-}
-
-// mobileOnlineDot 画在「手机」磁贴右下角，尺寸、配色和外圈切口与远端主机在线绿点一致。
-func mobileOnlineDot(c *ui.Context, tip string) {
-	p := colors(c.Theme())
-	outer := hostStatusDot()
-	inset := hostStatusDotInset()
-	ui.Box(c).Absolute().Bottom(inset).Right(inset).Size(outer, outer).Radius(full(outer)).
-		Background(p.sage).BorderWidth(hostStatusDotRing()).BorderColor(p.side).Label(tip).Tooltip(tip)
-}
-
-// mobileBoard 是主区域的手机页，顶栏和任务、历史一样。内容是居中的一栏：上面配对新手机
-// （二维码和地址），下面已配对的手机；窗口再宽也不拉开，免得名字和按钮隔着半个屏幕。
-func (a *app) mobileBoard(c *ui.Context) {
-	a.pollMobile(c)
-	a.band(c, func() {
-		titleText(c, a.moduleLabel(c, mobileBoardID, L(c).MobileTitle()), fsTitle)
-		ui.Spacer(c)
-		a.closeBoardButton(c)
-	})
-	ui.Scroll(c).Grow(1).Children(func() {
-		ui.Column(c).Padding(24).AlignItems(ui.Center).Children(func() {
-			ui.Column(c).Width(720).Gap(16).Children(func() {
-				a.mobileDeskCard(c)
-				a.mobilePairCard(c)
-				a.mobileTailscaleCard(c)
-				a.mobileRelayCard(c)
-				a.mobileDevices(c)
+		if len(online) > 0 {
+			ui.Column(c).Gap(6).Children(func() {
+				for i, name := range online {
+					ui.Row(c.Key("mobile-online-" + strconv.Itoa(i))).Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Box(c).Size(7, 7).Radius(full(7)).Background(p.sage).Shrink(0)
+						ui.Text(c, name).FontSize(fsBody).TextColor(t.Text).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+						ui.Text(c, m.MobileConnected()).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+					})
+				}
 			})
+		}
+		hline(c)
+		manage := ui.Row(c.Key("mobile-pop-manage")).Padding(6, 6).Gap(6).Radius(rControl).AlignItems(ui.Center).
+			Role(ui.RoleButton).Label(m.MobileManageAction())
+		if manage.Hovered() {
+			manage.Background(p.wash)
+		}
+		manage.Children(func() {
+			ui.Text(c, m.MobileManageAction()).FontSize(fsSmall).TextColor(t.Text).Grow(1)
+			ui.Icon(c, iconChevron).FontSize(fsSmall).TextColor(p.faint).Shrink(0)
 		})
+		if manage.Clicked() {
+			a.mobile.statusPopOpen = false
+			if a.remoteHost() {
+				if h, ok := a.findSavedHost(a.viewID); ok {
+					a.openHostDialogTab(h, hostTabMobile)
+					return
+				}
+			}
+			a.openMobile()
+		}
 	})
+}
+
+// settingsMobilePage 是独立设置窗口里的「手机」页，按设置页单栏卡片流排布：
+// 看桌面授权/状态、配对新手机、内置 Tailscale、外网中转、已配对的手机。
+func (a *app) settingsMobilePage(c *ui.Context) {
+	a.pollMobile(c)
+	a.mobileDeskCard(c)
+	a.mobilePairCard(c)
+	a.mobileTailscaleCard(c)
+	a.mobileRelayCard(c)
+	a.mobileDevices(c)
 }
 
 // deskPrivacy 是看桌面要的两项系统授权在系统设置里的页面。

@@ -121,7 +121,7 @@ func TestSidebarTree(t *testing.T) {
 	offlineClient(t, a)
 	a.sectionsOpen = map[string]*bool{}
 	tt := newPreviewTester(a, true)
-	// 窗口高一些：侧栏顶上任务、历史、技能、手机之后，展开的 ios-crash 才在窗口里点得到
+	// 窗口高一些：侧栏顶上任务、历史、技能之后，展开的 ios-crash 才在窗口里点得到
 	tt.SetSize(1200, 900)
 	tt.Frame()
 	for _, label := range []string{"重写 posse 界面", "feat-login", "ios-crash"} {
@@ -309,7 +309,6 @@ func TestCloseBoard(t *testing.T) {
 			a.history.setSessions([]history.Session{{ID: "s"}})
 		},
 		func() { a.tasks, a.sorted, a.selected = nil, nil, taskBoardID },
-		func() { a.mobile.shown, a.mobile.loadedAt, a.selected = true, time.Now(), mobileBoardID },
 	} {
 		open()
 		tt.Frame()
@@ -324,7 +323,7 @@ func TestCloseBoard(t *testing.T) {
 	if a.history.sessions != nil {
 		t.Fatal("history sessions kept after close")
 	}
-	a.mobile.shown, a.mobile.loadedAt, a.selected = true, time.Now(), mobileBoardID
+	a.tasks, a.sorted, a.selected = nil, nil, taskBoardID
 	tt.Frame()
 	tt.Key(ui.Cmd, ui.KeyW)
 	tt.Frame()

@@ -312,57 +312,59 @@ func (a *app) resetTailscale(m locales.Messages) {
 	if ts.busy || a.c == nil {
 		return
 	}
-	a.confirm(m.TailscaleResetConfirm(), m.TailscaleResetBody(), m.TailscaleReset(), func() {
-		type resetPermit struct {
-			ok       bool
-			draftSeq uint64
-			authKey  string
-		}
-		permitCh := make(chan resetPermit, 1)
-		a.update(func() {
-			ts := &a.mobile.tailscale
-			if ts.busy || a.c == nil {
-				permitCh <- resetPermit{}
-				return
+	a.settingsConfirm(m.TailscaleResetConfirm(), m.TailscaleResetBody(), m.TailscaleReset(), func() {
+		go func() {
+			type resetPermit struct {
+				ok       bool
+				draftSeq uint64
+				authKey  string
 			}
-			ts.busy = true
-			ts.err = ""
-			ts.opSeq++
-			permitCh <- resetPermit{ok: true, draftSeq: ts.draftSeq, authKey: ts.authKey}
-		})
-		permit := <-permitCh
-		if !permit.ok {
-			return
-		}
-		var res struct {
-			Status       tslink.Status `json:"status"`
-			LoggedOut    bool          `json:"loggedOut"`
-			LogoutError  string        `json:"logoutError"`
-			LocalCleared bool          `json:"localCleared"`
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		err := a.c.Call(ctx, "tailscale.reset", nil, &res)
-		a.update(func() {
-			ts := &a.mobile.tailscale
-			ts.busy = false
-			if err != nil {
-				var re *rpc.Error
-				if errors.As(err, &re) && re.Code == rpc.CodeUnknown {
-					a.markTailscaleOld()
+			permitCh := make(chan resetPermit, 1)
+			a.update(func() {
+				ts := &a.mobile.tailscale
+				if ts.busy || a.c == nil {
+					permitCh <- resetPermit{}
+					return
 				}
-				ts.err = tailscaleErrText(m, err)
+				ts.busy = true
+				ts.err = ""
+				ts.opSeq++
+				permitCh <- resetPermit{ok: true, draftSeq: ts.draftSeq, authKey: ts.authKey}
+			})
+			permit := <-permitCh
+			if !permit.ok {
 				return
 			}
-			unchanged := ts.draftSeq == permit.draftSeq
-			if unchanged || ts.authKey == permit.authKey {
-				ts.authKey = ""
+			var res struct {
+				Status       tslink.Status `json:"status"`
+				LoggedOut    bool          `json:"loggedOut"`
+				LogoutError  string        `json:"logoutError"`
+				LocalCleared bool          `json:"localCleared"`
 			}
-			a.applyTailscaleStatus(res.Status, unchanged)
-			if res.LogoutError != "" {
-				ts.err = m.TailscaleResetLocalOnly(errtext.Message(res.LogoutError))
-			}
-		})
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			err := a.c.Call(ctx, "tailscale.reset", nil, &res)
+			a.update(func() {
+				ts := &a.mobile.tailscale
+				ts.busy = false
+				if err != nil {
+					var re *rpc.Error
+					if errors.As(err, &re) && re.Code == rpc.CodeUnknown {
+						a.markTailscaleOld()
+					}
+					ts.err = tailscaleErrText(m, err)
+					return
+				}
+				unchanged := ts.draftSeq == permit.draftSeq
+				if unchanged || ts.authKey == permit.authKey {
+					ts.authKey = ""
+				}
+				a.applyTailscaleStatus(res.Status, unchanged)
+				if res.LogoutError != "" {
+					ts.err = m.TailscaleResetLocalOnly(errtext.Message(res.LogoutError))
+				}
+			})
+		}()
 	})
 }
 

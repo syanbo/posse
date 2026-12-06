@@ -21,7 +21,7 @@ func TestApplyKeepsSelection(t *testing.T) {
 	for sel, want := range map[string]string{
 		taskBoardID:    taskBoardID,
 		historyBoardID: historyBoardID,
-		mobileBoardID:  mobileBoardID,
+		mobileBoardID:  "w_1",
 		"w_1":          "w_1",
 		"w_gone":       "w_1",
 	} {

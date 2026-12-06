@@ -11,22 +11,22 @@ import (
 func TestNavigationMigration(t *testing.T) {
 	s := uiState{TopTiles: []string{historyBoardID, "w1", "discussions", taskBoardID, "gone", "w1", mobileBoardID}}
 	migrateNavigation(&s)
-	if !slices.Equal(s.NavigationOrder, []string{historyBoardID, taskBoardID, mobileBoardID}) || !slices.Equal(s.PinnedWorkspaces, []string{"w1", "gone"}) || s.TopTiles != nil {
+	if !slices.Equal(s.NavigationOrder, []string{historyBoardID, taskBoardID}) || !slices.Equal(s.PinnedWorkspaces, []string{"w1", "gone"}) || s.TopTiles != nil {
 		t.Fatalf("migration: %+v", s)
 	}
 	migrateNavigation(&s)
 	if !slices.Equal(s.PinnedWorkspaces, []string{"w1", "gone"}) {
 		t.Fatal("migration repeated")
 	}
-	// 旧版本留存在 NavigationOrder 和磁盘 ui.json Selected 里的 "discussions" / "chat" 应自动清理并回退 LastWorkspace
+	// 旧版本留存在 NavigationOrder 和磁盘 ui.json Selected 里的 "discussions" / "chat" / "mobile" 应自动清理并回退 LastWorkspace
 	home := t.TempDir()
-	raw := `{"navigationOrder":["discussions","tasks","history"],"selected":"discussions","lastWorkspace":"w1"}`
+	raw := `{"navigationOrder":["discussions","tasks","mobile","history"],"selected":"mobile","lastWorkspace":"w1"}`
 	if err := os.WriteFile(uiStatePath(home), []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	loaded := loadUIState(home)
 	if !slices.Equal(loaded.NavigationOrder, []string{taskBoardID, historyBoardID}) {
-		t.Fatalf("legacy discussions not pruned: %+v", loaded.NavigationOrder)
+		t.Fatalf("legacy discussions/mobile not pruned: %+v", loaded.NavigationOrder)
 	}
 	if loaded.Selected != "w1" {
 		t.Fatalf("legacy selected = %q, want w1", loaded.Selected)

@@ -26,14 +26,14 @@ func TestPreviewRelay(t *testing.T) {
 		suffix := map[bool]string{true: "dark", false: "light"}[dark]
 		for _, tc := range cases {
 			a := previewApp(t)
-			a.selected = mobileBoardID
 			// 每张图现取时间：隔久了手机页会去常驻进程重取配对码
 			now := time.Now()
 			tc.relay.loadedAt = now
 			a.mobile = mobileView{shown: true, loadedAt: now, endpoint: "wss://orca.example.uk/v11v7w0", relay: tc.relay}
-			tt := newPreviewTester(a, dark)
+			a.openSettingsRoute(settingsRouteMobile)
+			tt := newSettingsPreviewTesterSize(a, dark, settingsWindowWidth, settingsWindowHeight)
 			tt.Frame()
-			tt.Scroll(800, 500, 0, 400)
+			tt.Scroll(560, 420, 0, 400)
 			pass(tt, 300*time.Millisecond)
 			tt.Frame()
 			savePNG(t, tt, "mobile-relay-"+tc.name+"-"+suffix+".png")

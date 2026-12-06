@@ -23,7 +23,7 @@ const (
 )
 
 func isSecondaryTile(id string) bool {
-	return id == rolesBoardID || id == skillsBoardID || id == mobileBoardID
+	return id == rolesBoardID || id == skillsBoardID
 }
 
 func (a *app) navigationOrder() []string {
@@ -52,7 +52,7 @@ func (a *app) hasContextSidebar() bool {
 }
 
 func localModule(id string) bool {
-	return id == rolesBoardID || id == skillsBoardID || id == mobileBoardID
+	return id == rolesBoardID || id == skillsBoardID
 }
 
 func (a *app) moduleOwner(id string) *app {
@@ -177,7 +177,7 @@ func (a *app) navigationItems(c *ui.Context, local, target *app) {
 						if activeID == localHostID {
 							badge = local.workspacesBadge(c)
 						}
-						item := navigationTile(c, id, iconHost, "", m.SidebarWorkspaces(), st, badge, nil)
+						item := navigationTile(c, id, iconHost, "", m.SidebarWorkspaces(), st, badge)
 						if item.Clicked() {
 							a.selectLocalHost()
 							local.openWorkspaces()
@@ -221,8 +221,6 @@ func (a *app) navigationItems(c *ui.Context, local, target *app) {
 						item = local.rolesSidebarItem(c)
 					case skillsBoardID:
 						item = local.skillsSidebarItem(c)
-					case mobileBoardID:
-						item = local.mobileSidebarItem(c)
 					}
 				})
 				item.Drag(navigationDrag{id})
@@ -447,18 +445,14 @@ func navDropMark(c *ui.Context, slot ui.Element, after bool) {
 }
 
 func navigationButton(c *ui.Context, key string, glyph *ui.SVG, label string, selected bool, badge func()) ui.Element {
-	return navigationButtonCorner(c, key, glyph, label, selected, badge, nil)
-}
-
-func navigationButtonCorner(c *ui.Context, key string, glyph *ui.SVG, label string, selected bool, badge, corner func()) ui.Element {
 	st := tileNormal
 	if selected {
 		st = tileSelected
 	}
-	return navigationTile(c, key, glyph, "", label, st, badge, corner)
+	return navigationTile(c, key, glyph, "", label, st, badge)
 }
 
-func navigationTile(c *ui.Context, key string, glyph *ui.SVG, text, label string, st tileState, badge, corner func()) ui.Element {
+func navigationTile(c *ui.Context, key string, glyph *ui.SVG, text, label string, st tileState, badge func()) ui.Element {
 	t, p := c.Theme(), colors(c.Theme())
 	b := ui.Box(c.Key("navigation-"+key)).Size(navigationBox(), navigationBox()).Shrink(0).Radius(rControl).Center().Label(label).Role(ui.RoleButton).Focusable()
 	fg, bg := t.TextMuted, ui.Transparent
@@ -488,9 +482,6 @@ func navigationTile(c *ui.Context, key string, glyph *ui.SVG, text, label string
 		}
 		if badge != nil {
 			ui.Row(c).Absolute().Top(0).Right(0).AlignItems(ui.Center).Children(badge)
-		}
-		if corner != nil {
-			corner()
 		}
 	})
 	return b

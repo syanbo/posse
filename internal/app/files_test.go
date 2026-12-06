@@ -852,7 +852,7 @@ func TestRecentTrashButton(t *testing.T) {
 	}
 }
 
-// 侧栏「手机」：有手机连着时行尾有绿点，悬停写是哪几台；没连着时没有。
+// 底栏手机状态：有手机连着时显示绿点与设备名/台数，悬停写是哪几台；没连着时隐藏。
 func TestMobileOnlineMark(t *testing.T) {
 	a := previewApp(t)
 	tt := newPreviewTester(a, true)

@@ -192,7 +192,7 @@ func (v *hostViews) show(id string) bool {
 	old.setWantedTask("")
 	old.setWantedDisc("", 0)
 	old.setHistoryVisible(false)
-	old.setMobileVisible(false)
+	old.mobile.statusPopOpen = false
 	old.setSkillsVisible(false)
 	old.focused.Store(false)
 	old.viewing, old.seenFor = "", ""

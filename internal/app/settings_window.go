@@ -42,6 +42,7 @@ const (
 	settingsRouteLark       = "lark"
 	settingsRouteLarkBot    = "lark/bot"
 	settingsRouteLarkChat   = "lark/chat"
+	settingsRouteMobile     = "mobile"
 	settingsRouteNotify     = "notify"
 )
 
@@ -82,6 +83,7 @@ var settingsNavItems = []settingsNavItem{
 	{settingsRouteKeys, locales.Messages.SettingsTabKeys, iconKeyboard},
 	{settingsRoutePlugins, locales.Messages.SettingsTabPlugins, iconExtensions},
 	{settingsRouteLark, locales.Messages.SettingsTabLark, iconDiscussion},
+	{settingsRouteMobile, locales.Messages.MobileTitle, iconPhone},
 	{settingsRouteNotify, locales.Messages.SettingsTabNotify, iconBellOutline},
 }
 
@@ -183,6 +185,11 @@ func (a *app) syncSettingsRouteSideEffects(route string) {
 	}
 	if route != settingsRouteKeys {
 		owner.keyRec = nil
+	}
+	if route != settingsRouteMobile {
+		owner.setMobileVisible(false)
+	} else if owner.settingsOpen() && strings.TrimSpace(s.search) == "" {
+		owner.setMobileVisible(true)
 	}
 	switch route {
 	case settingsRouteLarkBot:
@@ -301,6 +308,9 @@ func (a *app) showSettingsWindow() {
 	s := &owner.settings
 	s.open = true
 	owner.refreshCLIInfo()
+	if owner.settingsRoute() == settingsRouteMobile && strings.TrimSpace(s.search) == "" {
+		owner.setMobileVisible(true)
+	}
 
 	if owner.win == nil {
 		// 无界面单测与离屏预览不创建系统窗口，只更新打开状态。
@@ -366,6 +376,7 @@ func (a *app) showSettingsWindow() {
 		owner.keyRec = nil
 		owner.lark.editing = false
 		owner.lark.chatEditing = false
+		owner.setMobileVisible(false)
 		if owner.themePick.open && owner.themePick.host == themePickerHostSettings {
 			owner.cancelThemePicker()
 		}
@@ -397,6 +408,7 @@ func (a *app) closeSettingsWindow() {
 	owner.keyRec = nil
 	owner.lark.editing = false
 	owner.lark.chatEditing = false
+	owner.setMobileVisible(false)
 	if owner.themePick.open && owner.themePick.host == themePickerHostSettings {
 		owner.cancelThemePicker()
 	}
@@ -518,6 +530,14 @@ func settingsSearchCatalog(m locales.Messages) []settingsSearchEntry {
 			kw(en.PluginsScriptsTitle(), zh.PluginsScriptsTitle(), "script shell")},
 		{settingsRouteLark, "lark", m.LarkTitle(), m.LarkNote(),
 			kw(en.SettingsTabLark(), zh.SettingsTabLark(), en.LarkTitle(), zh.LarkTitle(), "lark feishu bot")},
+		{settingsRouteMobile, "mobile-pair", m.MobilePairTitle(), m.MobilePairNote(),
+			kw(en.MobileTitle(), zh.MobileTitle(), en.MobilePairTitle(), zh.MobilePairTitle(), en.MobileAddressTitle(), zh.MobileAddressTitle(), "mobile phone qr pair")},
+		{settingsRouteMobile, "mobile-tailscale", m.TailscaleTitle(), m.TailscaleNote(),
+			kw(en.MobileTitle(), zh.MobileTitle(), en.TailscaleTitle(), zh.TailscaleTitle(), "tailscale vpn remote")},
+		{settingsRouteMobile, "mobile-relay", m.RelayTitle(), m.RelayNote(),
+			kw(en.MobileTitle(), zh.MobileTitle(), en.RelayTitle(), zh.RelayTitle(), "relay invite")},
+		{settingsRouteMobile, "mobile-devices", m.MobilePairedTitle(), m.MobileDeskTitle(),
+			kw(en.MobileTitle(), zh.MobileTitle(), en.MobilePairedTitle(), zh.MobilePairedTitle(), en.MobileDeskTitle(), zh.MobileDeskTitle(), "paired devices remote desktop")},
 		{settingsRouteNotify, "notify", m.SettingsNotifyTitle(), m.SettingsNotifyNote(),
 			kw(en.SettingsNotifyTitle(), zh.SettingsNotifyTitle(), en.SettingsNotifyBadge(), zh.SettingsNotifyBadge(), "dock")},
 		{settingsRouteNotify, "awake", m.SettingsAwakeTitle(), m.SettingsAwakeNote(),
@@ -551,6 +571,8 @@ func settingsRouteTitle(m locales.Messages, route string) string {
 		return m.LarkEditBot()
 	case settingsRouteLarkChat:
 		return m.LarkEditChat()
+	case settingsRouteMobile:
+		return m.MobileTitle()
 	case settingsRouteNotify:
 		return m.SettingsTabNotify()
 	default:
@@ -574,6 +596,7 @@ func (a *app) settingsWindowView(c *ui.Context) {
 	s := &owner.settings
 	route := owner.settingsRoute()
 	topTab := settingsTopTab(route)
+	owner.setMobileVisible(route == settingsRouteMobile && strings.TrimSpace(s.search) == "")
 
 	if owner.pressed(c, "editor.find") {
 		s.focusSearch = true
@@ -663,6 +686,8 @@ func (a *app) settingsWindowView(c *ui.Context) {
 							owner.larkBotSubpage(c)
 						case settingsRouteLarkChat:
 							owner.larkChatSubpage(c)
+						case settingsRouteMobile:
+							owner.settingsMobilePage(c)
 						case settingsRouteNotify:
 							owner.settingsNotifyPage(c)
 						default:

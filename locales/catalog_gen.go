@@ -17741,6 +17741,22 @@ func (msgs Messages) MobileListSeparator() string {
 	return Catalog.Format(msgs.locale, "mobileListSeparator", nil)
 }
 
+// MobileManageAction says "Pair & Manage…"
+// in the language the app shows.
+//
+// Status bar mobile popover: button opening the Mobile settings page or
+// remote host mobile tab.
+func MobileManageAction() string { return In(i18n.Locale()).MobileManageAction() }
+
+// MobileManageAction says "Pair & Manage…"
+// in the language of msgs.
+//
+// Status bar mobile popover: button opening the Mobile settings page or
+// remote host mobile tab.
+func (msgs Messages) MobileManageAction() string {
+	return Catalog.Format(msgs.locale, "mobileManageAction", nil)
+}
+
 // MobileNewCode says "New Code"
 // in the language the app shows.
 //
@@ -17815,18 +17831,32 @@ func (msgs Messages) MobileNoScreenRecording() string {
 	return Catalog.Format(msgs.locale, "mobileNoScreenRecording", nil)
 }
 
+// MobileOnlineCount says "{count, plural, one {# Phone} other {# Phones}}"
+// in the language the app shows.
+//
+// Status bar mobile chip label when multiple phones are connected.
+func MobileOnlineCount(count int) string { return In(i18n.Locale()).MobileOnlineCount(count) }
+
+// MobileOnlineCount says "{count, plural, one {# Phone} other {# Phones}}"
+// in the language of msgs.
+//
+// Status bar mobile chip label when multiple phones are connected.
+func (msgs Messages) MobileOnlineCount(count int) string {
+	return Catalog.Format(msgs.locale, "mobileOnlineCount", map[string]any{"count": count})
+}
+
 // MobileOnlineTip says "{names} connected"
 // in the language the app shows.
 //
-// Tooltip of the green dot on the Mobile sidebar tile. names lists the
-// connected phones joined with mobileListSeparator.
+// Tooltip of the status bar mobile chip. names lists the connected phones
+// joined with mobileListSeparator.
 func MobileOnlineTip(names string) string { return In(i18n.Locale()).MobileOnlineTip(names) }
 
 // MobileOnlineTip says "{names} connected"
 // in the language of msgs.
 //
-// Tooltip of the green dot on the Mobile sidebar tile. names lists the
-// connected phones joined with mobileListSeparator.
+// Tooltip of the status bar mobile chip. names lists the connected phones
+// joined with mobileListSeparator.
 func (msgs Messages) MobileOnlineTip(names string) string {
 	return Catalog.Format(msgs.locale, "mobileOnlineTip", map[string]any{"names": names})
 }
@@ -18053,17 +18083,35 @@ func (msgs Messages) MobileRemoveOthersConfirm(count int) string {
 	return Catalog.Format(msgs.locale, "mobileRemoveOthersConfirm", map[string]any{"count": count})
 }
 
+// MobileStatusDeskViewing says "{name} viewing desktop"
+// in the language the app shows.
+//
+// Status bar mobile chip label when a phone is viewing this Mac’s
+// desktop.
+func MobileStatusDeskViewing(name string) string {
+	return In(i18n.Locale()).MobileStatusDeskViewing(name)
+}
+
+// MobileStatusDeskViewing says "{name} viewing desktop"
+// in the language of msgs.
+//
+// Status bar mobile chip label when a phone is viewing this Mac’s
+// desktop.
+func (msgs Messages) MobileStatusDeskViewing(name string) string {
+	return Catalog.Format(msgs.locale, "mobileStatusDeskViewing", map[string]any{"name": name})
+}
+
 // MobileTitle says "Mobile"
 // in the language the app shows.
 //
-// Sidebar tile and page title of the Mobile page (pairing phones with this
+// Settings tab and page title of the Mobile page (pairing phones with this
 // Mac).
 func MobileTitle() string { return In(i18n.Locale()).MobileTitle() }
 
 // MobileTitle says "Mobile"
 // in the language of msgs.
 //
-// Sidebar tile and page title of the Mobile page (pairing phones with this
+// Settings tab and page title of the Mobile page (pairing phones with this
 // Mac).
 func (msgs Messages) MobileTitle() string {
 	return Catalog.Format(msgs.locale, "mobileTitle", nil)
