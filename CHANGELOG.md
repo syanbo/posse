@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.75
+
+- 升级套餐用量展示与防串号能力：浮窗与 CLI 展示各家当前登录账号邮箱，支持 Antigravity 切换 OAuth 账号时自动清空旧读数并刷新防串号；底部状态栏中 Codex 与 Claude 与 Antigravity 一致并排展示 5 小时与每周双窗口（避免短周期归零掩盖已满的周额度），并修复 Grok 免费套餐名重复显示为 `Free Free` 的问题。
+- 加速手机端文件浏览服务端查询：`files.tree` 改用轻量 Git 状态读取（跳过冗余索引哈希计算）、多仓库并发状态查询及目录与 Git 并行执行，并将文件清单缓存提升至服务端跨连接复用，配合手机端 `0.1.58` 显著降低进入文件页与展开目录的等待时间。
+- 修复终端与窗口稳定性问题：修复 App Nap 或系统休眠导致桌面控制权过期后永久只读的问题、修复切回窗口或关闭设备面板后终端丢失键盘焦点无法输入的问题、修复大段括号粘贴超时截断导致终端卡死的问题，并移除状态栏 Git 改动芯片末尾多余的省略号。
+
+### English
+
+- Enhanced Plan Usage display and account isolation: shows the active account email in the usage popover and CLI, clears stale Antigravity readings automatically on OAuth account switches to prevent cross-account leakage, displays both 5-hour and weekly windows side-by-side for Codex and Claude in the status bar (matching Antigravity so a reset 5-hour window never hides an exhausted weekly quota), and fixes duplicate `Free Free` labels for Grok free plans.
+- Sped up mobile file browsing on the daemon: switched `files.tree` to lightweight Git status reads (skipping unnecessary index hashing), parallelized multi-repo status queries with directory and file-list reads, and promoted the file-list cache to server scope across reconnects, pairing with mobile `0.1.58` for faster file tree loading.
+- Improved terminal and window reliability: prevented permanent read-only lockouts after App Nap or system sleep expires desktop control, fixed lost keyboard focus in terminals after switching back to the window or closing the device panel, fixed large bracketed pastes timing out and wedging terminal input, and removed the trailing ellipsis from the status bar Git changes chip.
+
 ## 0.1.74
 
 - 升级角色管理为独立全局「角色与小队」窗口并统一全端轻量选角色控件：采用左列表右详情的 Master-Detail 直接编辑布局（与设置窗口统一的卡片风格及降噪 AI 生成条），支持 `$POSSE_HOME/roles/<id>/{SOUL.md, MEMORY.md}` 双文件档案、两段式 `SOUL.md` 模板、点击路径直达访达、`role.usage` 实时引用反查与硬引用删除阻断，以及「启动终端 ▾」「一键拉群 ▾」动作级工作区选择；飞书、派发任务、定时任务、群聊添加成员与接收人统一改用原地轻量选角色控件。
