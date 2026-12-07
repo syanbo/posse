@@ -1,11 +1,16 @@
 package app
 
 import (
+	"context"
+	"encoding/json"
+	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"posse/internal/client"
 	"posse/internal/rpc"
 	"posse/internal/store"
 )
@@ -143,7 +148,7 @@ func TestSchedulesBoardAndReadOnlyGuard(t *testing.T) {
 	a.host = &hostSession{}
 	ttRO := newPreviewTester(a, false)
 	ttRO.Frame()
-	for _, forbidden := range []string{"立即试跑", "暂停", "编辑", "删除", "全部标为已读", "标为已读"} {
+	for _, forbidden := range []string{"立即试跑", "暂停", "编辑", "删除", "全部标为已读", "标为已读", "标为未读"} {
 		if _, ok := ttRO.Find(forbidden); ok {
 			t.Errorf("read-only viewer must hide write button %q", forbidden)
 		}
@@ -244,6 +249,142 @@ func TestScheduleDialogRender(t *testing.T) {
 	}
 	if !strings.Contains(a.sched.fExpr, "*") {
 		t.Errorf("expected default cron expr, got %q", a.sched.fExpr)
+	}
+}
+
+func TestScheduleOpenTaskAutoReadAndMarkUnreadToggle(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "posse-app-sched-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "s")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type markCall struct {
+		ID     string `json:"id"`
+		RunID  string `json:"runId"`
+		Unread *bool  `json:"unread"`
+	}
+	calls := make(chan markCall, 4)
+	srv := rpc.NewServer()
+	srv.Handle("schedule.markRead", func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p markCall
+		if err := rpc.Decode(raw, &p); err != nil {
+			return nil, err
+		}
+		calls <- p
+		return map[string]bool{"ok": true}, nil
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); srv.Serve(ctx, ln) }()
+	t.Cleanup(func() { cancel(); ln.Close(); <-done })
+
+	a := previewApp(t)
+	a.c = &client.Client{Socket: sock}
+	a.tasks = append(a.tasks, taskInfo{ID: "k_demo", Title: "[Schedule] 工作日早间单测巡检", Status: "done", Agent: "claude", WorkspaceID: "w1", Workspace: "posse / main"})
+	a.indexTasks()
+	list, detail := sampleSchedules()
+	a.selected = taskBoardID
+	a.taskTab = 1
+	a.sched.list = list
+	a.sched.sel = list[0].ID
+	a.sched.detail = detail
+
+	tt := newPreviewTester(a, false)
+	tt.Frame()
+
+	// 未读卡片显示「标为已读」，skipped_precheck 卡片不显示「标为未读」
+	if _, ok := tt.Find("标为已读"); !ok {
+		t.Fatalf("expected 标为已读 on unread run card")
+	}
+	if _, ok := tt.Find("标为未读"); ok {
+		t.Fatalf("skipped_precheck run must not show 标为未读")
+	}
+
+	// 1. 点击「打开任务」应自动标为已读、清零本地未读数并切换到对应任务
+	if err := tt.Click("打开任务"); err != nil {
+		t.Fatalf("click 打开任务: %v", err)
+	}
+	tt.Frame()
+	if a.taskTab != 0 || a.taskSel != "k_demo" {
+		t.Fatalf("expected switched to task k_demo, got tab=%d taskSel=%q", a.taskTab, a.taskSel)
+	}
+	if a.sched.list[0].UnreadCount != 0 || a.sched.detail.Runs[0].Unread {
+		t.Fatalf("expected local unread cleared immediately on Open Task: count=%d runUnread=%v",
+			a.sched.list[0].UnreadCount, a.sched.detail.Runs[0].Unread)
+	}
+	select {
+	case c := <-calls:
+		if c.RunID != "sr_1" || (c.Unread != nil && *c.Unread) {
+			t.Fatalf("unexpected schedule.markRead payload on Open Task: %+v", c)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting schedule.markRead RPC on Open Task")
+	}
+
+	// 2. 切回定时任务详情：已读的 needs_review 卡片应显示「标为未读」，点击后恢复未读并发送 unread=true
+	a.taskTab = 1
+	tt.Frame()
+	if _, ok := tt.Find("标为未读"); !ok {
+		t.Fatalf("expected 标为未读 on read needs_review run card")
+	}
+	if err := tt.Click("标为未读"); err != nil {
+		t.Fatalf("click 标为未读: %v", err)
+	}
+	tt.Frame()
+	if a.sched.list[0].UnreadCount != 1 || !a.sched.detail.Runs[0].Unread {
+		t.Fatalf("expected local unread restored immediately on Mark Unread: count=%d runUnread=%v",
+			a.sched.list[0].UnreadCount, a.sched.detail.Runs[0].Unread)
+	}
+	select {
+	case c := <-calls:
+		if c.RunID != "sr_1" || c.Unread == nil || !*c.Unread {
+			t.Fatalf("unexpected schedule.markRead payload on Mark Unread: %+v", c)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting schedule.markRead(unread=true) RPC")
+	}
+
+	// 3. Nit-2：detail 未加载时，applyScheduleUnreadLocal 仍应按 list.LastRun 同步更新 UnreadCount
+	last := detail.Runs[0]
+	last.Unread = true
+	a.sched.list[0].LastRun = &last
+	a.sched.list[0].UnreadCount = 1
+	a.sched.detail = nil
+	a.applyScheduleUnreadLocal(list[0].ID, last.ID, false)
+	if a.sched.list[0].UnreadCount != 0 || a.sched.list[0].LastRun.Unread {
+		t.Fatalf("expected fallback LastRun local unread update without detail: count=%d unread=%v",
+			a.sched.list[0].UnreadCount, a.sched.list[0].LastRun.Unread)
+	}
+
+	// 4. P2-1：桌面端聚焦关联了未读定时任务的 worker 终端，即使终端本身 cur.Unread=false 也应发送 terminal.seen
+	seenCh := make(chan string, 2)
+	srv.Handle("terminal.seen", func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			Terminal string `json:"terminal"`
+		}
+		if err := rpc.Decode(raw, &p); err != nil {
+			return nil, err
+		}
+		seenCh <- p.Terminal
+		return map[string]any{}, nil
+	})
+	a.sched.list[0].UnreadCount = 1
+	a.tasks = append(a.tasks, taskInfo{ID: "k_sched_seen", Worker: "t_sched_worker", ScheduleID: list[0].ID, Status: "failed"})
+	a.indexTasks()
+	a.focused.Store(true)
+	a.markRead(&terminalInfo{ID: "t_sched_worker", Running: false, Unread: false})
+	select {
+	case gotTerm := <-seenCh:
+		if gotTerm != "t_sched_worker" {
+			t.Fatalf("expected terminal.seen for t_sched_worker, got %q", gotTerm)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting terminal.seen for non-cur.Unread schedule worker")
 	}
 }
 

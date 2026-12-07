@@ -39103,6 +39103,20 @@ func (msgs Messages) SchedMarkRead() string {
 	return Catalog.Format(msgs.locale, "schedMarkRead", nil)
 }
 
+// SchedMarkUnread says "Mark Unread"
+// in the language the app shows.
+//
+// Button on a read run card to mark it unread again for later follow-up.
+func SchedMarkUnread() string { return In(i18n.Locale()).SchedMarkUnread() }
+
+// SchedMarkUnread says "Mark Unread"
+// in the language of msgs.
+//
+// Button on a read run card to mark it unread again for later follow-up.
+func (msgs Messages) SchedMarkUnread() string {
+	return Catalog.Format(msgs.locale, "schedMarkUnread", nil)
+}
+
 // SchedOpenTask says "Open Task"
 // in the language the app shows.
 //

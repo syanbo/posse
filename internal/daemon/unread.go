@@ -51,6 +51,12 @@ func (s *session) markRead() {
 	s.mu.Unlock()
 }
 
+func (s *session) hasViewers() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.viewers > 0
+}
+
 // view 记下手机开始看这个会话，返回的函数在不看时调用一次。开始和结束都算看过：看着时完成的也不提醒。
 func (s *session) view() func() {
 	s.mu.Lock()
@@ -79,5 +85,6 @@ func (d *Daemon) terminalSeen(ctx context.Context, raw json.RawMessage) (any, er
 	if s := d.liveSession(p.Terminal); s != nil {
 		s.markRead()
 	}
+	d.markScheduleRunReadByWorker(p.Terminal)
 	return map[string]any{}, nil
 }

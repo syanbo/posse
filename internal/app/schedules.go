@@ -418,20 +418,98 @@ func (a *app) runScheduleNow(sc scheduleInfo) {
 }
 
 func (a *app) markScheduleRead(scheduleID, runID string) {
+	a.setScheduleRunUnread(scheduleID, runID, false)
+}
+
+func (a *app) setScheduleRunUnread(scheduleID, runID string, unread bool) {
 	if !a.request().canWrite() {
 		return
 	}
+	if unread && runID == "" {
+		return
+	}
+	// 乐观更新本地已加载的未读计数与运行卡片状态，交互后红点立即反馈，随后经 refresh 与常驻进程对齐
+	a.applyScheduleUnreadLocal(scheduleID, runID, unread)
 	r := a.request()
 	go func() {
 		params := map[string]any{}
 		if runID != "" {
 			params["runId"] = runID
+			if unread {
+				params["unread"] = true
+			}
 		} else {
 			params["id"] = scheduleID
 		}
 		r.call("schedule.markRead", params, nil, 10*time.Second)
 		r.refresh()
 	}()
+}
+
+func (a *app) applyScheduleUnreadLocal(scheduleID, runID string, unread bool) {
+	if runID == "" {
+		for i := range a.sched.list {
+			if a.sched.list[i].ID == scheduleID {
+				a.sched.list[i].UnreadCount = 0
+				if a.sched.list[i].LastRun != nil {
+					a.sched.list[i].LastRun.Unread = false
+				}
+				break
+			}
+		}
+		if a.sched.detail != nil && a.sched.detail.ID == scheduleID {
+			a.sched.detail.UnreadCount = 0
+			if a.sched.detail.LastRun != nil {
+				a.sched.detail.LastRun.Unread = false
+			}
+			for i := range a.sched.detail.Runs {
+				a.sched.detail.Runs[i].Unread = false
+			}
+		}
+		return
+	}
+	delta := 0
+	if a.sched.detail != nil && a.sched.detail.ID == scheduleID {
+		for i := range a.sched.detail.Runs {
+			if a.sched.detail.Runs[i].ID != runID {
+				continue
+			}
+			if a.sched.detail.Runs[i].Unread != unread {
+				a.sched.detail.Runs[i].Unread = unread
+				if unread {
+					delta = 1
+				} else {
+					delta = -1
+				}
+			}
+			break
+		}
+		if delta != 0 {
+			a.sched.detail.UnreadCount = max(0, a.sched.detail.UnreadCount+delta)
+		}
+		if a.sched.detail.LastRun != nil && a.sched.detail.LastRun.ID == runID {
+			a.sched.detail.LastRun.Unread = unread
+		}
+	}
+	for i := range a.sched.list {
+		if a.sched.list[i].ID != scheduleID {
+			continue
+		}
+		if delta == 0 && a.sched.list[i].LastRun != nil && a.sched.list[i].LastRun.ID == runID && a.sched.list[i].LastRun.Unread != unread {
+			if unread {
+				delta = 1
+			} else {
+				delta = -1
+			}
+		}
+		if delta != 0 {
+			a.sched.list[i].UnreadCount = max(0, a.sched.list[i].UnreadCount+delta)
+		}
+		if a.sched.list[i].LastRun != nil && a.sched.list[i].LastRun.ID == runID {
+			a.sched.list[i].LastRun.Unread = unread
+		}
+		break
+	}
 }
 
 func (a *app) askDeleteSchedule(m locales.Messages, sc scheduleInfo) {
@@ -684,11 +762,19 @@ func (a *app) scheduleDetailView(c *ui.Context, sc scheduleInfo) {
 	})
 }
 
+func scheduleRunCanMarkUnread(run store.ScheduleRun) bool {
+	return store.ScheduleRunCanMarkUnread(run.Status)
+}
+
 func (a *app) scheduleRunCard(c *ui.Context, sc scheduleInfo, run store.ScheduleRun) {
 	t, m := c.Theme(), L(c)
 	lbl, col := scheduleRunStatus(m, t, run.Status)
 	ui.Column(c.Key(run.ID)).Background(colors(t).code).Radius(rControl).Padding(12).Gap(6).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+			if run.Unread {
+				dot := sz(6)
+				ui.Box(c).Size(dot, dot).Radius(full(dot)).Background(colors(t).honey).Shrink(0)
+			}
 			ui.Text(c, lbl).FontSize(fsSmall).FontWeight(fwBold).TextColor(col)
 			ui.Text(c, m.SchedRunAt(run.ScheduledAt.Local())).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted)
 			ui.Text(c, run.TriggerKind).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted)
@@ -699,13 +785,22 @@ func (a *app) scheduleRunCard(c *ui.Context, sc scheduleInfo, run store.Schedule
 			ui.Spacer(c)
 			if run.TaskID != "" {
 				if pressable(textButton(c, m.SchedOpenTask())).Clicked() {
+					if run.Unread && a.request().canWrite() {
+						a.setScheduleRunUnread(sc.ID, run.ID, false)
+					}
 					a.taskTab = 0
 					a.openTask(run.TaskID)
 				}
 			}
-			if run.Unread && a.request().canWrite() {
-				if pressable(textButton(c, m.SchedMarkRead())).Clicked() {
-					a.markScheduleRead(sc.ID, run.ID)
+			if a.request().canWrite() {
+				if run.Unread {
+					if pressable(textButton(c, m.SchedMarkRead())).Clicked() {
+						a.setScheduleRunUnread(sc.ID, run.ID, false)
+					}
+				} else if scheduleRunCanMarkUnread(run) {
+					if pressable(textButton(c, m.SchedMarkUnread())).Clicked() {
+						a.setScheduleRunUnread(sc.ID, run.ID, true)
+					}
 				}
 			}
 		})

@@ -104,6 +104,16 @@ func ScheduleRunInFlight(status string) bool {
 	return status == ScheduleRunPrechecking || status == ScheduleRunRunning
 }
 
+// ScheduleRunCanMarkUnread 报告一次执行是否处于可审阅终态（允许重新标为未读）。
+func ScheduleRunCanMarkUnread(status string) bool {
+	switch status {
+	case ScheduleRunNeedsReview, ScheduleRunFailed, ScheduleRunTimedOut, ScheduleRunLost:
+		return true
+	default:
+		return false
+	}
+}
+
 const scheduleSchema = `
 CREATE TABLE IF NOT EXISTS schedules (
 	id TEXT PRIMARY KEY,
@@ -160,6 +170,7 @@ CREATE INDEX IF NOT EXISTS schedule_runs_sched ON schedule_runs(schedule_id, sch
 CREATE INDEX IF NOT EXISTS schedule_runs_task ON schedule_runs(task_id);
 CREATE INDEX IF NOT EXISTS schedule_runs_ws ON schedule_runs(workspace_id);
 CREATE INDEX IF NOT EXISTS schedule_runs_status ON schedule_runs(status);
+CREATE INDEX IF NOT EXISTS schedule_runs_unread_task ON schedule_runs(task_id) WHERE unread=1;
 `
 
 const scheduleCols = `id,name,enabled,expr,timezone,grace_minutes,overlap_policy,precheck_cmd,precheck_sec,project_id,workspace_id,workspace_mode,base_branch,keep_worktrees,agent,role_id,model,effort,fast,permission,prompt,timeout_sec,use_memory,notify_desktop,notify_mobile,notify_lark_bot,notify_lark_chat,next_run_at,last_run_at,created_at,updated_at`
@@ -556,10 +567,16 @@ func (s *Store) OwnedScheduleWorkspaces(scheduleID string) ([]string, error) {
 	return out, rows.Err()
 }
 
-// ScheduleWorkspaceBlocked 检查指定工作区在全量运行历史中是否仍有未读或活跃记录，有则禁止自动清理。
+// ScheduleWorkspaceBlocked 检查指定工作区是否仍有活跃的定时运行、进行中的任务，或固定/休眠终端，有则禁止自动清理。
+// 未读提醒与 worktree 回收保护解耦：工作区内容是否保留由活跃状态、固定会话和 Git 改动决定，而非未读标记。
 func (s *Store) ScheduleWorkspaceBlocked(workspaceID string) (bool, error) {
 	var n int
-	err := s.reader().QueryRow(`SELECT count(*) FROM schedule_runs WHERE workspace_id=? AND (unread=1 OR status IN ('queued','prechecking','running'))`, workspaceID).Scan(&n)
+	err := s.reader().QueryRow(`
+		SELECT
+			(SELECT count(*) FROM schedule_runs WHERE workspace_id=? AND status IN ('queued','prechecking','running'))
+			+ (SELECT count(*) FROM tasks WHERE workspace_id=? AND status=?)
+			+ (SELECT count(*) FROM terminals WHERE workspace_id=? AND (pinned=1 OR state='parked'))
+	`, workspaceID, workspaceID, TaskRunning, workspaceID).Scan(&n)
 	return n > 0, err
 }
 
@@ -587,15 +604,139 @@ func (s *Store) ActiveScheduleRuns(scheduleID string) ([]ScheduleRun, error) {
 }
 
 func (s *Store) MarkScheduleRunRead(runID string) (string, error) {
-	var sid string
-	_ = s.db.QueryRow(`SELECT schedule_id FROM schedule_runs WHERE id=?`, runID).Scan(&sid)
-	_, err := s.db.Exec(`UPDATE schedule_runs SET unread=0 WHERE id=?`, runID)
+	sid, _, err := s.SetScheduleRunUnread(runID, false)
 	return sid, err
 }
 
+// SetScheduleRunUnread 设置单条定时运行的未读状态，返回所属 scheduleID 与是否实际发生变更。
+func (s *Store) SetScheduleRunUnread(runID string, unread bool) (string, bool, error) {
+	if runID == "" {
+		return "", false, nil
+	}
+	var sid string
+	var cur int
+	err := s.reader().QueryRow(`SELECT schedule_id, unread FROM schedule_runs WHERE id=?`, runID).Scan(&sid, &cur)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	want := boolInt(unread)
+	if cur == want {
+		return sid, false, nil
+	}
+	res, err := s.db.Exec(`UPDATE schedule_runs SET unread=? WHERE id=? AND unread<>?`, want, runID, want)
+	if err != nil {
+		return "", false, err
+	}
+	n, _ := res.RowsAffected()
+	return sid, n > 0, nil
+}
+
 func (s *Store) MarkScheduleAllRead(scheduleID string) error {
-	_, err := s.db.Exec(`UPDATE schedule_runs SET unread=0 WHERE schedule_id=?`, scheduleID)
+	_, err := s.MarkScheduleAllReadChanged(scheduleID)
 	return err
+}
+
+// MarkScheduleAllReadChanged 把指定定时任务的全部未读运行标为已读，并返回是否实际清除了未读。
+func (s *Store) MarkScheduleAllReadChanged(scheduleID string) (bool, error) {
+	res, err := s.db.Exec(`UPDATE schedule_runs SET unread=0 WHERE schedule_id=? AND unread=1`, scheduleID)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// MarkScheduleRunsReadByTask 把指定 task 关联的未读定时运行标为已读；无未读记录时仅走只读索引探测。
+func (s *Store) MarkScheduleRunsReadByTask(taskID string) (string, bool, error) {
+	if taskID == "" {
+		return "", false, nil
+	}
+	var sid string
+	err := s.reader().QueryRow(`SELECT schedule_id FROM schedule_runs WHERE task_id=? AND unread=1 ORDER BY created_at DESC LIMIT 1`, taskID).Scan(&sid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	res, err := s.db.Exec(`UPDATE schedule_runs SET unread=0 WHERE task_id=? AND unread=1`, taskID)
+	if err != nil {
+		return "", false, err
+	}
+	n, _ := res.RowsAffected()
+	return sid, n > 0, nil
+}
+
+// MarkScheduleRunsReadByWorker 把绑定到指定 worker 终端的未读定时运行标为已读；无未读记录时仅走只读索引探测。
+func (s *Store) MarkScheduleRunsReadByWorker(workerID string) (string, bool, error) {
+	if workerID == "" {
+		return "", false, nil
+	}
+	var sid string
+	err := s.reader().QueryRow(`
+		SELECT sr.schedule_id
+		FROM schedule_runs sr
+		JOIN tasks t ON t.id = sr.task_id
+		WHERE sr.unread = 1 AND t.worker = ?
+		ORDER BY sr.created_at DESC
+		LIMIT 1
+	`, workerID).Scan(&sid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	res, err := s.db.Exec(`
+		UPDATE schedule_runs
+		SET unread = 0
+		WHERE unread = 1 AND task_id IN (SELECT id FROM tasks WHERE worker = ?)
+	`, workerID)
+	if err != nil {
+		return "", false, err
+	}
+	n, _ := res.RowsAffected()
+	return sid, n > 0, nil
+}
+
+// MarkOwnedScheduleRunsReadByWorkspace 把绑定到指定专属 worktree（owned_workspace=1）的未读定时运行标为已读。
+func (s *Store) MarkOwnedScheduleRunsReadByWorkspace(workspaceID string) (string, bool, error) {
+	if workspaceID == "" {
+		return "", false, nil
+	}
+	var sid string
+	err := s.reader().QueryRow(`SELECT schedule_id FROM schedule_runs WHERE workspace_id=? AND owned_workspace=1 AND unread=1 ORDER BY created_at DESC LIMIT 1`, workspaceID).Scan(&sid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	res, err := s.db.Exec(`UPDATE schedule_runs SET unread=0 WHERE workspace_id=? AND owned_workspace=1 AND unread=1`, workspaceID)
+	if err != nil {
+		return "", false, err
+	}
+	n, _ := res.RowsAffected()
+	return sid, n > 0, nil
+}
+
+// ArchiveSupersededScheduleRuns 在同一定时任务产出新的未读结果时，自动归档更早的过期未读记录，
+// 避免高频周期任务反复堆积未读红点；仅归档创建时间不晚于当前运行的旧记录。
+func (s *Store) ArchiveSupersededScheduleRuns(scheduleID, keepRunID string, createdAt time.Time) (int64, error) {
+	if scheduleID == "" || keepRunID == "" {
+		return 0, nil
+	}
+	res, err := s.db.Exec(
+		`UPDATE schedule_runs SET unread=0 WHERE schedule_id=? AND id<>? AND unread=1 AND created_at<=?`,
+		scheduleID, keepRunID, ms(createdAt),
+	)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 func (s *Store) UnreadScheduleCounts() (map[string]int, error) {

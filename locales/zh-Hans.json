@@ -2647,6 +2647,7 @@
   "schedDeleteBody": "会移除定时规则、运行记录与 memory.md；已生成的 git worktree 不会被删除。",
   "schedMarkAllRead": "全部标为已读",
   "schedMarkRead": "标为已读",
+  "schedMarkUnread": "标为未读",
   "schedOpenTask": "打开任务",
   "schedNextRun": "下次：{at, date, ::MMMd} {at, date, ::jm}",
   "schedRunAt": "{at, date, ::MMMd} {at, date, ::jm}",

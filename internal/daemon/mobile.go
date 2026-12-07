@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"posse/internal/agent"
@@ -310,13 +311,41 @@ func mobileTerminalTitle(v sessionView, workerTitle string) string {
 	return v.ptyTitle
 }
 
-// Terminal 只给托管着的终端：手机的会话流每 500ms 按会话 ID 找一次终端，经 d.session 会把还没恢复的拉起来。
-func (h mobileHost) Terminal(id string) host.Terminal {
-	s := h.d.liveSession(id)
+// mobileTerminal 包装宿主的终端句柄，使手机端真实键入/发消息时自动同步清除关联定时运行的未读红点。
+type mobileTerminal struct {
+	host.Terminal
+	d *Daemon
+	s *session
+}
+
+func (m mobileTerminal) Send(data []byte) error {
+	before := m.Terminal.LastInput()
+	err := m.Terminal.Send(data)
+	if err == nil && !m.Terminal.LastInput().Equal(before) && !isTerminalQueryReply(data) {
+		m.d.noteScheduleWorkerInput(m.s, false)
+	}
+	return err
+}
+
+func (m mobileTerminal) SendContext(ctx context.Context, data []byte) error {
+	before := m.Terminal.LastInput()
+	err := m.Terminal.SendContext(ctx, data)
+	if err == nil && !m.Terminal.LastInput().Equal(before) && !isTerminalQueryReply(data) {
+		m.d.noteScheduleWorkerInput(m.s, false)
+	}
+	return err
+}
+
+func (h mobileHost) wrapTerminal(s *session) host.Terminal {
 	if s == nil {
 		return nil
 	}
-	return s.Terminal
+	return mobileTerminal{Terminal: s.Terminal, d: h.d, s: s}
+}
+
+// Terminal 只给托管着的终端：手机的会话流每 500ms 按会话 ID 找一次终端，经 d.session 会把还没恢复的拉起来。
+func (h mobileHost) Terminal(id string) host.Terminal {
+	return h.wrapTerminal(h.d.liveSession(id))
 }
 
 func (h mobileHost) TerminalSessionID(id string) string {
@@ -345,7 +374,7 @@ func (h mobileHost) SessionTerminal(agentName, sessionID string) host.Terminal {
 	for _, w := range ws {
 		for _, s := range byWS[w.ID] {
 			if s.Running() && s.Agent().SessionID == sessionID && (agentName == "" || s.agentName() == agentName) {
-				return s.Terminal
+				return h.wrapTerminal(s)
 			}
 		}
 	}
@@ -358,12 +387,20 @@ func (h mobileHost) Restore(id string) host.Terminal {
 		log.Printf("mobile: restore %s: %v", id, err)
 		return nil
 	}
-	return s.Terminal
+	return h.wrapTerminal(s)
 }
 
 func (h mobileHost) View(id string) func() {
 	if s := h.d.liveSession(id); s != nil {
-		return s.view()
+		h.d.markScheduleRunReadByWorker(id)
+		stop := s.view()
+		var once sync.Once
+		return func() {
+			once.Do(func() {
+				stop()
+				h.d.markScheduleRunReadByWorker(id)
+			})
+		}
 	}
 	return func() {}
 }

@@ -25,7 +25,15 @@ func (a *app) markRead(cur *terminalInfo) {
 	if a.viewing != prev {
 		a.updateBadge()
 	}
-	if a.viewing == "" || !cur.Unread {
+	needSchedSeen := false
+	if a.viewing != "" && a.request().canWrite() {
+		if task := a.taskByWorker(cur.ID); task != nil && task.ScheduleID != "" {
+			if sc := a.scheduleByID(task.ScheduleID); sc != nil && sc.UnreadCount > 0 {
+				needSchedSeen = true
+			}
+		}
+	}
+	if a.viewing == "" || (!cur.Unread && !needSchedSeen) {
 		a.seenFor = ""
 		return
 	}
@@ -40,6 +48,10 @@ func (a *app) markRead(cur *terminalInfo) {
 		defer cancel()
 		if err := r.invoke(ctx, "terminal.seen", map[string]any{"terminal": id}, nil); err != nil {
 			log.Printf("terminal.seen %s: %v", id, err)
+			return
+		}
+		if needSchedSeen {
+			r.refresh()
 		}
 	}()
 }

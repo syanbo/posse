@@ -862,6 +862,7 @@ func (d *Daemon) taskReply(ctx context.Context, raw json.RawMessage) (any, error
 	if err := d.addMessage(t, "answer", p.Body, q.ID); err != nil {
 		return nil, err
 	}
+	d.markScheduleRunReadByTask(t.ID)
 	return map[string]string{"task": t.ID, "question": q.ID}, nil
 }
 
@@ -912,6 +913,7 @@ func (d *Daemon) taskSend(ctx context.Context, raw json.RawMessage) (any, error)
 		// 检查之后、重新打开之前 agent 退出了：那时任务不在运行中，workerGone 没管它
 		d.workerGone(t.Worker, "worker agent exited before reporting")
 	}
+	d.markScheduleRunReadByTask(t.ID)
 	return res, nil
 }
 
@@ -986,6 +988,8 @@ func (d *Daemon) taskClose(ctx context.Context, raw json.RawMessage) (any, error
 	d.taskNotify()
 	t, _ = d.store.Task(t.ID)
 	d.onScheduleTaskEnded(t.ID, store.TaskStopped, "stopped by user", "", false)
+	d.markScheduleRunReadByTask(t.ID)
+	d.maybePruneScheduleWorktreesByTask(t.ID)
 	return d.taskInfo(t, nil, nil), nil
 }
 
@@ -1217,7 +1221,11 @@ func (d *Daemon) workspaceMerge(ctx context.Context, raw json.RawMessage) (any, 
 	}
 	proj = state.project
 	if len(w.Repos) > 0 {
-		return mergeRepos(ctx, w)
+		res, err := mergeRepos(ctx, w)
+		if err == nil {
+			d.markOwnedScheduleRunReadByWorkspace(w.ID)
+		}
+		return res, err
 	}
 	c, err := gitx.DiffSummary(ctx, w.Path, w.BaseRef)
 	if err != nil {
@@ -1243,5 +1251,6 @@ func (d *Daemon) workspaceMerge(ctx context.Context, raw json.RawMessage) (any, 
 	if err := gitx.Merge(ctx, proj.Path, w.Branch); err != nil {
 		return nil, rpc.Errorf(rpc.CodeConflict, "merge failed and was rolled back: %v", err)
 	}
+	d.markOwnedScheduleRunReadByWorkspace(w.ID)
 	return map[string]string{"merged": w.Branch, "into": w.BaseRef}, nil
 }

@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"posse/internal/agent"
+	"posse/internal/gitx"
 	"posse/internal/rpc"
 	"posse/internal/store"
 	"posse/internal/term"
@@ -478,5 +481,528 @@ func TestRunShellCommandShebang(t *testing.T) {
 		if code != 0 || err != nil || out != want {
 			t.Fatalf("expected python3 shebang %q, got code=%d out=%q err=%v", want, code, out, err)
 		}
+	}
+}
+
+func TestScheduleAutoMarkReadOnTaskAndTerminalInteraction(t *testing.T) {
+	cur := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+	d, w, _, _ := newSchedDaemon(t, &cur)
+
+	sc := call(t, d.scheduleCreate, map[string]any{
+		"name":          "Auto read check",
+		"expr":          "0 9 * * *",
+		"workspace":     w.ID,
+		"workspaceMode": store.ScheduleWSExisting,
+		"agent":         "claude",
+		"permission":    store.SchedulePermReadOnly,
+		"prompt":        "Audit",
+	}).(scheduleInfo)
+
+	// 1. 跑一次并汇报需审核 -> unread=true
+	call(t, d.scheduleRun, map[string]any{"id": sc.ID, "test": true})
+	runs := waitScheduleRuns(t, d, sc.ID, func(rs []store.ScheduleRun) bool {
+		return len(rs) == 1 && rs[0].Status == store.ScheduleRunRunning && rs[0].TaskID != ""
+	})
+	runID := runs[0].ID
+	taskID := runs[0].TaskID
+	task, err := d.store.Task(taskID)
+	if err != nil {
+		t.Fatalf("get task: %v", err)
+	}
+	call(t, d.taskDone, map[string]any{"task": taskID, "caller": task.Worker, "summary": "Found issue #1"})
+	got, _ := d.store.ScheduleRun(runID)
+	if got.Status != store.ScheduleRunNeedsReview || !got.Unread {
+		t.Fatalf("expected needs_review + unread, got %+v", got)
+	}
+
+	// 2. 通过 task.send 追问 -> 自动标为已读并通知刷新
+	changedCh := d.taskChanged()
+	call(t, d.taskSend, map[string]any{"task": taskID, "body": "Please double check"})
+	select {
+	case <-changedCh:
+	case <-time.After(time.Second):
+		t.Fatalf("expected taskChanged notification after task.send")
+	}
+	got, _ = d.store.ScheduleRun(runID)
+	if got.Unread {
+		t.Fatalf("expected unread cleared after task.send")
+	}
+
+	// 3. 重新标为未读（验证单条标为未读、参数与状态校验）
+	if _, err := callErr(d.scheduleMarkRead, map[string]any{"id": sc.ID, "unread": true}); err == nil {
+		t.Fatalf("expected schedule.markRead with unread=true without runId to be rejected")
+	}
+	if _, err := callErr(d.scheduleMarkRead, map[string]any{"runId": "sr_missing", "unread": true}); err == nil {
+		t.Fatalf("expected schedule.markRead with unread=true on missing runId to fail")
+	}
+	call(t, d.scheduleMarkRead, map[string]any{"runId": runID, "unread": true})
+	got, _ = d.store.ScheduleRun(runID)
+	if !got.Unread {
+		t.Fatalf("expected run marked unread via schedule.markRead(unread=true)")
+	}
+
+	// 4. 在该任务提问并用 task.reply 回复 -> 自动标为已读
+	q := store.Message{ID: store.NewID("m_"), TaskID: taskID, Kind: "question", Body: "Proceed?", CreatedAt: cur}
+	if err := d.store.AddMessage(q); err != nil {
+		t.Fatalf("add question: %v", err)
+	}
+	call(t, d.taskReply, map[string]any{"message": q.ID, "body": "Yes"})
+	got, _ = d.store.ScheduleRun(runID)
+	if got.Unread {
+		t.Fatalf("expected unread cleared after task.reply")
+	}
+
+	// 5. 直接向 worker 终端交互：查询应答/鼠标/焦点不清除未读，真实键入自动清除未读
+	call(t, d.scheduleMarkRead, map[string]any{"runId": runID, "unread": true})
+	dir, err := os.MkdirTemp("/tmp", "posse-sched-attach-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "s")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := rpc.NewServer()
+	srv.HandleStream("terminal.attach", d.terminalAttach)
+	srvCtx, cancelSrv := context.WithCancel(context.Background())
+	srvDone := make(chan struct{})
+	go func() { defer close(srvDone); srv.Serve(srvCtx, ln) }()
+	t.Cleanup(func() { cancelSrv(); ln.Close(); <-srvDone })
+
+	var attachRes terminalAttachResult
+	conn, reader, err := rpc.Open(context.Background(), sock, "terminal.attach", terminalAttachParams{
+		Terminal: task.Worker,
+		Cols:     80,
+		Rows:     24,
+	}, &attachRes)
+	if err != nil {
+		t.Fatalf("attach worker terminal: %v", err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	if _, _, err := rpc.ReadFrame(reader); err != nil {
+		t.Fatalf("read snapshot frame: %v", err)
+	}
+
+	// 焦点报告、鼠标滚轮、DA1/深浅色(997)/XTGETTCAP/DECRQSS/像素尺寸查询应答及拼帧均不应误清未读
+	for _, noise := range [][]byte{
+		[]byte("\x1b[I"),
+		[]byte("\x1b[<64;10;10M"),
+		[]byte("\x1b[?62;22c"),
+		[]byte("\x1b[?997;1n"),
+		[]byte("\x1b[?997;2n"),
+		[]byte("\x1bP1+r544e=787465726d\x1b\\"),
+		[]byte("\x1bP1$r2 q\x1b\\"),
+		[]byte("\x1b[6;16;8t"),
+		[]byte("\x1b[I\x1b[?62;22c"),
+	} {
+		if err := rpc.WriteFrame(conn, rpc.FrameInput, noise); err != nil {
+			t.Fatalf("write noise frame: %v", err)
+		}
+	}
+	time.Sleep(80 * time.Millisecond)
+	if got, _ = d.store.ScheduleRun(runID); !got.Unread {
+		t.Fatalf("non-typing/query-reply frames must not clear schedule run unread")
+	}
+
+	// 真实键入必须自动清除未读
+	if err := rpc.WriteFrame(conn, rpc.FrameInput, []byte("check\n")); err != nil {
+		t.Fatalf("write interactive frame: %v", err)
+	}
+	waitFor(t, "attach input clears schedule unread", func() bool {
+		r, err := d.store.ScheduleRun(runID)
+		return err == nil && !r.Unread
+	})
+
+	// 6. terminal.send / 手机端 sendInput / 手机端 View / terminal.seen 均自动清除未读
+	call(t, d.scheduleMarkRead, map[string]any{"runId": runID, "unread": true})
+	call(t, d.terminalSend, map[string]any{"terminal": task.Worker, "text": "status", "enter": true})
+	if got, _ = d.store.ScheduleRun(runID); got.Unread {
+		t.Fatalf("expected terminal.send to clear schedule unread")
+	}
+
+	mh := mobileHost{d: d}
+	call(t, d.scheduleMarkRead, map[string]any{"runId": runID, "unread": true})
+	if err := mh.Terminal(task.Worker).Send([]byte("mobile-hi\n")); err != nil {
+		t.Fatalf("mobile send: %v", err)
+	}
+	if got, _ = d.store.ScheduleRun(runID); got.Unread {
+		t.Fatalf("expected mobile terminal send to clear schedule unread")
+	}
+
+	call(t, d.scheduleMarkRead, map[string]any{"runId": runID, "unread": true})
+	unview := mh.View(task.Worker)
+	unview()
+	if got, _ = d.store.ScheduleRun(runID); got.Unread {
+		t.Fatalf("expected mobile View to clear schedule unread")
+	}
+
+	call(t, d.scheduleMarkRead, map[string]any{"runId": runID, "unread": true})
+	call(t, d.terminalSeen, map[string]any{"terminal": task.Worker})
+	if got, _ = d.store.ScheduleRun(runID); got.Unread {
+		t.Fatalf("expected terminal.seen to clear schedule unread")
+	}
+
+	// 7. 对已结束但仍未读的任务调用 task.close -> 自动标为已读
+	call(t, d.taskDone, map[string]any{"task": taskID, "caller": task.Worker, "summary": "Follow-up done"})
+	call(t, d.scheduleMarkRead, map[string]any{"runId": runID, "unread": true})
+	call(t, d.taskClose, map[string]any{"task": taskID})
+	if got, _ = d.store.ScheduleRun(runID); got.Unread {
+		t.Fatalf("expected task.close on ended task to clear schedule unread")
+	}
+
+	// 8. 对仍在运行中的定时任务调用 task.close -> 视为用户主动停止，不标未读
+	cur = cur.Add(time.Minute)
+	call(t, d.scheduleRun, map[string]any{"id": sc.ID, "test": true})
+	runs = waitScheduleRuns(t, d, sc.ID, func(rs []store.ScheduleRun) bool {
+		return len(rs) >= 2 && rs[0].Status == store.ScheduleRunRunning && rs[0].TaskID != ""
+	})
+	run2ID, task2ID := runs[0].ID, runs[0].TaskID
+	// 正在运行中的 run 不可通过 schedule.markRead(unread=true) 强标未读
+	if _, err := callErr(d.scheduleMarkRead, map[string]any{"runId": run2ID, "unread": true}); err == nil {
+		t.Fatalf("expected marking running schedule run unread to be rejected")
+	}
+	call(t, d.taskClose, map[string]any{"task": task2ID})
+	got2, _ := d.store.ScheduleRun(run2ID)
+	if got2.Status != store.ScheduleRunFailed || got2.Unread {
+		t.Fatalf("expected user-closed running schedule task to end read, got %+v", got2)
+	}
+
+	// 9. P1-1：存在更早未读 runID 时，经 terminal.close 直接关闭运行中的定时任务终端 ->
+	// 新运行必须按用户停止（unread=false）结算，绝不触发 workerGone 误归档更早未读 runID
+	call(t, d.scheduleMarkRead, map[string]any{"runId": runID, "unread": true})
+	cur = cur.Add(time.Minute)
+	call(t, d.scheduleRun, map[string]any{"id": sc.ID, "test": true})
+	runs = waitScheduleRuns(t, d, sc.ID, func(rs []store.ScheduleRun) bool {
+		return len(rs) >= 3 && rs[0].Status == store.ScheduleRunRunning && rs[0].TaskID != ""
+	})
+	run3ID, task3ID := runs[0].ID, runs[0].TaskID
+	task3, err := d.store.Task(task3ID)
+	if err != nil {
+		t.Fatalf("get task3: %v", err)
+	}
+	call(t, d.terminalClose, map[string]any{"terminal": task3.Worker})
+	got3, _ := d.store.ScheduleRun(run3ID)
+	if got3.Status != store.ScheduleRunFailed || got3.Unread {
+		t.Fatalf("expected terminal.close on running schedule worker to end read, got %+v", got3)
+	}
+	got1AfterClose, _ := d.store.ScheduleRun(runID)
+	if !got1AfterClose.Unread {
+		t.Fatalf("terminal.close on running worker must not archive earlier unread run %s", runID)
+	}
+
+	// 10. P2-1：手机端在运行期间进入页面「边看边完成」，结束与退出观看均不应残留未读
+	cur = cur.Add(time.Minute)
+	call(t, d.scheduleRun, map[string]any{"id": sc.ID, "test": true})
+	runs = waitScheduleRuns(t, d, sc.ID, func(rs []store.ScheduleRun) bool {
+		return len(rs) >= 4 && rs[0].Status == store.ScheduleRunRunning && rs[0].TaskID != ""
+	})
+	run4ID, task4ID := runs[0].ID, runs[0].TaskID
+	task4, err := d.store.Task(task4ID)
+	if err != nil {
+		t.Fatalf("get task4: %v", err)
+	}
+	stopViewing := mh.View(task4.Worker)
+	call(t, d.taskDone, map[string]any{"task": task4ID, "caller": task4.Worker, "summary": "Watched live"})
+	got4, _ := d.store.ScheduleRun(run4ID)
+	if got4.Status != store.ScheduleRunNeedsReview || got4.Unread {
+		t.Fatalf("expected run finished while mobile viewing to be read immediately, got %+v", got4)
+	}
+	stopViewing()
+	if got4After, _ := d.store.ScheduleRun(run4ID); got4After.Unread {
+		t.Fatalf("expected run to remain read after leaving mobile view")
+	}
+}
+
+func TestScheduleArchiveSupersededUnread(t *testing.T) {
+	cur := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+	d, w, _, _ := newSchedDaemon(t, &cur)
+
+	sc := call(t, d.scheduleCreate, map[string]any{
+		"name":          "Hourly sweep",
+		"expr":          "0 * * * *",
+		"workspace":     w.ID,
+		"workspaceMode": store.ScheduleWSExisting,
+		"agent":         "claude",
+		"permission":    store.SchedulePermReadOnly,
+		"prompt":        "Check CI",
+	}).(scheduleInfo)
+
+	launchAndFinish := func(at time.Time, summary string, silent, failed bool) store.ScheduleRun {
+		t.Helper()
+		cur = at
+		r := call(t, d.scheduleRun, map[string]any{"id": sc.ID, "test": true}).(store.ScheduleRun)
+		waitScheduleRuns(t, d, sc.ID, func(rs []store.ScheduleRun) bool {
+			for _, item := range rs {
+				if item.ID == r.ID && item.Status == store.ScheduleRunRunning && item.TaskID != "" {
+					return true
+				}
+			}
+			return false
+		})
+		runningRun, _ := d.store.ScheduleRun(r.ID)
+		task, err := d.store.Task(runningRun.TaskID)
+		if err != nil {
+			t.Fatalf("get task for %s: %v", r.ID, err)
+		}
+		call(t, d.taskDone, map[string]any{
+			"task":    task.ID,
+			"caller":  task.Worker,
+			"summary": summary,
+			"silent":  silent,
+			"failed":  failed,
+		})
+		doneRun, _ := d.store.ScheduleRun(r.ID)
+		return doneRun
+	}
+
+	// 第 1 次产生待审结果 -> 未读数 = 1
+	r1 := launchAndFinish(cur, "Issue A", false, false)
+	if !r1.Unread {
+		t.Fatalf("expected r1 unread, got %+v", r1)
+	}
+
+	// 第 2 次静默完成 -> 不能吞掉第 1 次尚未查看的未读提醒
+	r2 := launchAndFinish(cur.Add(time.Hour), "NO_REPORT", true, false)
+	if r2.Status != store.ScheduleRunSilentOK || r2.Unread {
+		t.Fatalf("expected r2 silent_ok read, got %+v", r2)
+	}
+	r1AfterSilent, _ := d.store.ScheduleRun(r1.ID)
+	if !r1AfterSilent.Unread {
+		t.Fatalf("silent_ok must not clear earlier unread finding r1")
+	}
+
+	// 第 3 次产生新的待审结果 -> 自动归档更早的 r1，未读数保持 1，避免高频堆积红点
+	r3 := launchAndFinish(cur.Add(time.Hour), "Issue B", false, false)
+	if !r3.Unread {
+		t.Fatalf("expected r3 unread, got %+v", r3)
+	}
+	r1AfterNew, _ := d.store.ScheduleRun(r1.ID)
+	if r1AfterNew.Unread {
+		t.Fatalf("expected older unread run r1 auto-archived when newer unread run r3 landed")
+	}
+
+	// 第 4 次失败 -> 自动归档 r3，未读数仍为 1
+	r4 := launchAndFinish(cur.Add(time.Hour), "CI down", false, true)
+	if r4.Status != store.ScheduleRunFailed || !r4.Unread {
+		t.Fatalf("expected r4 failed unread, got %+v", r4)
+	}
+	r3AfterFail, _ := d.store.ScheduleRun(r3.ID)
+	if r3AfterFail.Unread {
+		t.Fatalf("expected r3 auto-archived when newer failed run r4 landed")
+	}
+	counts, err := d.store.UnreadScheduleCounts()
+	if err != nil || counts[sc.ID] != 1 {
+		t.Fatalf("expected total unread count = 1, got %v err=%v", counts, err)
+	}
+}
+
+func TestSchedulePruneWorktreesDecoupledFromUnread(t *testing.T) {
+	cur := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+	d, _, _, _ := newSchedDaemon(t, &cur)
+
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Posse Test",
+			"GIT_AUTHOR_EMAIL=test@posse.local",
+			"GIT_COMMITTER_NAME=Posse Test",
+			"GIT_COMMITTER_EMAIL=test@posse.local",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v in %s: %v\n%s", args, dir, err, out)
+		}
+	}
+
+	repoDir := filepath.Join(t.TempDir(), "repo")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(repoDir, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("init\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(repoDir, "add", "README.md")
+	runGit(repoDir, "commit", "-m", "initial")
+
+	proj := store.Project{ID: store.NewID("p_"), Name: "gitproj", Path: repoDir, Kind: "git", CreatedAt: cur}
+	if err := d.store.AddProject(proj); err != nil {
+		t.Fatalf("add project: %v", err)
+	}
+	mainW := store.Workspace{ID: store.NewID("w_"), ProjectID: proj.ID, Name: "main", Path: repoDir, Kind: "main", Branch: "main", CreatedAt: cur}
+	if err := d.store.AddWorkspace(mainW); err != nil {
+		t.Fatalf("add main workspace: %v", err)
+	}
+
+	scInfo := call(t, d.scheduleCreate, map[string]any{
+		"name":          "Worktree prune safety",
+		"expr":          "0 9 * * *",
+		"workspace":     mainW.ID,
+		"workspaceMode": store.ScheduleWSNewPerRun,
+		"keepWorktrees": 1,
+		"agent":         "claude",
+		"permission":    store.SchedulePermReadOnly,
+		"prompt":        "Audit",
+	}).(scheduleInfo)
+
+	makeOwnedWT := func(name string, createdAt time.Time) store.Workspace {
+		t.Helper()
+		wt, _, err := d.createWorkspace(context.Background(), proj, workspaceCreateParams{
+			Name: name,
+			Mode: "worktree",
+			Base: "main",
+		})
+		if err != nil {
+			t.Fatalf("create worktree %s: %v", name, err)
+		}
+		ended := createdAt.Add(time.Minute)
+		_, err = d.store.AddScheduleRun(store.ScheduleRun{
+			ID:             store.NewID("sr_"),
+			ScheduleID:     scInfo.ID,
+			TriggerKind:    store.ScheduleTriggerManual,
+			ScheduledAt:    createdAt,
+			StartedAt:      &createdAt,
+			EndedAt:        &ended,
+			Status:         store.ScheduleRunNeedsReview,
+			WorkspaceID:    wt.ID,
+			OwnedWorkspace: true,
+			Unread:         false, // 全部已读：验证保护不依赖 unread
+			CreatedAt:      createdAt,
+		})
+		if err != nil {
+			t.Fatalf("seed run for %s: %v", name, err)
+		}
+		return wt
+	}
+
+	// 从旧到新创建 7 个专属 worktree（keepWorktrees=1，仅最新 wtKeep 在保留额度内）
+	wtClean := makeOwnedWT("sched-clean", cur.Add(1*time.Minute))
+	wtDirty := makeOwnedWT("sched-dirty", cur.Add(2*time.Minute))
+	wtUnmerged := makeOwnedWT("sched-unmerged", cur.Add(3*time.Minute))
+	wtLiveTerm := makeOwnedWT("sched-liveterm", cur.Add(4*time.Minute))
+	wtRunningTask := makeOwnedWT("sched-runtask", cur.Add(5*time.Minute))
+	wtParked := makeOwnedWT("sched-parked", cur.Add(5*time.Minute+30*time.Second))
+	wtKeep := makeOwnedWT("sched-keep", cur.Add(6*time.Minute))
+
+	// wtDirty：未提交改动
+	if err := os.WriteFile(filepath.Join(wtDirty.Path, "draft.txt"), []byte("wip\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// wtUnmerged：已提交但尚未合入 main 的提交
+	if err := os.WriteFile(filepath.Join(wtUnmerged.Path, "fix.txt"), []byte("committed fix\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(wtUnmerged.Path, "add", "fix.txt")
+	runGit(wtUnmerged.Path, "commit", "-m", "scheduled fix")
+
+	// wtLiveTerm：仍有活跃终端
+	liveSess, err := d.startTerminal(wtLiveTerm, []string{"/bin/cat"}, "", 80, 24)
+	if err != nil {
+		t.Fatalf("start terminal in wtLiveTerm: %v", err)
+	}
+	t.Cleanup(func() { d.closeSession(liveSess, time.Second) })
+
+	// wtRunningTask：无活跃终端，但存在进行中的 task（例如被追问重新打开）
+	if err := d.store.AddTask(store.Task{
+		ID:          store.NewID("k_"),
+		Title:       "follow-up",
+		Spec:        "continue",
+		WorkspaceID: wtRunningTask.ID,
+		Worker:      "t_gone",
+		Agent:       "claude",
+		Status:      store.TaskRunning,
+		CreatedAt:   cur.Add(5 * time.Minute),
+	}); err != nil {
+		t.Fatalf("add running task: %v", err)
+	}
+
+	// wtParked：无活跃终端且 Git 干净，但存在固定休眠（parked/pinned）会话 -> 必须受保护
+	if err := d.store.AddTerminal(store.Terminal{
+		ID:          store.NewID("t_"),
+		WorkspaceID: wtParked.ID,
+		Agent:       "claude",
+		State:       "parked",
+		Pinned:      true,
+		CreatedAt:   cur.Add(5*time.Minute + 30*time.Second),
+	}); err != nil {
+		t.Fatalf("add parked terminal: %v", err)
+	}
+
+	sc, _ := d.store.Schedule(scInfo.ID)
+	d.pruneScheduleWorktrees(sc)
+
+	// wtClean 无保护条件且超限 -> 必须被正常回收
+	if _, err := d.store.Workspace(wtClean.ID); err == nil {
+		t.Fatalf("expected clean excess worktree %s to be pruned", wtClean.Name)
+	}
+	if _, err := os.Stat(wtClean.Path); !os.IsNotExist(err) {
+		t.Fatalf("expected clean worktree dir removed, stat err=%v", err)
+	}
+
+	// 其余 6 个即使全部已读，都必须受到保护不被误删（且目录完好）
+	for _, kept := range []store.Workspace{wtDirty, wtUnmerged, wtLiveTerm, wtRunningTask, wtParked, wtKeep} {
+		if _, err := d.store.Workspace(kept.ID); err != nil {
+			t.Fatalf("protected worktree %s was unexpectedly pruned: %v", kept.Name, err)
+		}
+		if _, err := os.Stat(kept.Path); err != nil {
+			t.Fatalf("protected worktree %s directory missing: %v", kept.Name, err)
+		}
+	}
+
+	// 把 wtUnmerged 合入 main，但先将主仓切到合入前的落后分支：此时 git branch -d 会失败，
+	// 回收保护必须暂缓清理，绝不能先删目录后删分支失败留下残缺记录
+	runGit(repoDir, "branch", "older-head")
+	if err := gitx.Merge(context.Background(), repoDir, wtUnmerged.Branch); err != nil {
+		t.Fatalf("merge wtUnmerged: %v", err)
+	}
+	runGit(repoDir, "checkout", "older-head")
+	d.pruneScheduleWorktrees(sc)
+	if _, err := d.store.Workspace(wtUnmerged.ID); err != nil {
+		t.Fatalf("expected wtUnmerged preserved while main repo HEAD is behind: %v", err)
+	}
+	if _, err := os.Stat(wtUnmerged.Path); err != nil {
+		t.Fatalf("expected wtUnmerged directory intact while main repo HEAD is behind: %v", err)
+	}
+
+	// 主仓切回包含已合并提交的 main 后，再执行回收 -> 此时可安全完整回收
+	runGit(repoDir, "checkout", "main")
+	d.pruneScheduleWorktrees(sc)
+	if _, err := d.store.Workspace(wtUnmerged.ID); err == nil {
+		t.Fatalf("expected merged excess worktree %s to be pruned", wtUnmerged.Name)
+	}
+	if _, err := os.Stat(wtUnmerged.Path); !os.IsNotExist(err) {
+		t.Fatalf("expected merged worktree dir removed, stat err=%v", err)
+	}
+
+	// 确认 wtDirty 仍未被删
+	if _, err := d.store.Workspace(wtDirty.ID); err != nil {
+		t.Fatalf("dirty worktree should remain protected after second prune: %v", err)
+	}
+
+	// 额外确认 workspace.merge 成功时也会把专属 worktree 的未读运行标为已读
+	wtMergeRead := makeOwnedWT("sched-merge-read", cur.Add(7*time.Minute))
+	runsMerge, _ := d.store.ScheduleRuns(scInfo.ID, 30)
+	var mergeRunID string
+	for _, r := range runsMerge {
+		if r.WorkspaceID == wtMergeRead.ID {
+			mergeRunID = r.ID
+			break
+		}
+	}
+	call(t, d.scheduleMarkRead, map[string]any{"runId": mergeRunID, "unread": true})
+	if err := os.WriteFile(filepath.Join(wtMergeRead.Path, "merged.txt"), []byte("ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(wtMergeRead.Path, "add", "merged.txt")
+	runGit(wtMergeRead.Path, "commit", "-m", "merge me")
+	rawMerge, _ := json.Marshal(workspaceSel{Workspace: wtMergeRead.ID})
+	if _, err := d.workspaceMerge(context.Background(), rawMerge); err != nil {
+		t.Fatalf("workspaceMerge: %v", err)
+	}
+	if gotMerge, _ := d.store.ScheduleRun(mergeRunID); gotMerge.Unread {
+		t.Fatalf("expected workspace.merge to mark owned schedule run read")
 	}
 }

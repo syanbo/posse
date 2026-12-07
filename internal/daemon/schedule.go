@@ -44,12 +44,13 @@ const (
 
 // schedState 是定时任务调度器在内存里的协调态；定义和运行记录全部持久化在 SQLite。
 type schedState struct {
-	mu       sync.Mutex
-	kickMu   sync.Mutex
-	runMu    sync.Mutex
-	inFlight map[string]context.CancelFunc // runID → 取消正在跑的 precheck / setup
-	waitLock atomic.Bool                   // 交接过来的新进程尚未拿到 possed.lock 时阻止触发，防两代双发
-	kick     chan struct{}
+	mu        sync.Mutex
+	kickMu    sync.Mutex
+	runMu     sync.Mutex
+	inFlight  map[string]context.CancelFunc // runID → 取消正在跑的 precheck / setup
+	waitLock  atomic.Bool                   // 交接过来的新进程尚未拿到 possed.lock 时阻止触发，防两代双发
+	unreadGen atomic.Uint64                 // 定时任务产生新未读或手动标回未读时递增，供终端输入热路径 O(1) 跳过重复查库
+	kick      chan struct{}
 	// 测试注入钩子
 	now    func() time.Time
 	launch func(w store.Workspace, sc store.Schedule, run store.ScheduleRun, prompt string, env ...string) (*session, error)
@@ -180,11 +181,19 @@ func (d *Daemon) checkScheduleTimeouts(now time.Time) {
 // timeoutScheduleRun 先 CAS 赢得终态再强停终端与发通知，彻底避免 workerGone 抢先结算导致双通知。
 func (d *Daemon) timeoutScheduleRun(sc store.Schedule, run store.ScheduleRun, now time.Time, limit time.Duration) {
 	summary := fmt.Sprintf("Timed out after %s and stopped automatically.", limit)
+	unread := true
+	if run.TaskID != "" {
+		if t, err := d.store.Task(run.TaskID); err == nil && t.Worker != "" {
+			if s := d.liveSession(t.Worker); s != nil && s.hasViewers() {
+				unread = false
+			}
+		}
+	}
 	won, err := d.store.FinishScheduleRunCAS(run.ID, []string{store.ScheduleRunPrechecking, store.ScheduleRunRunning}, store.ScheduleRun{
 		EndedAt: &now,
 		Status:  store.ScheduleRunTimedOut,
 		Summary: summary,
-		Unread:  true,
+		Unread:  unread,
 	})
 	if err != nil || !won {
 		return
@@ -201,9 +210,15 @@ func (d *Daemon) timeoutScheduleRun(sc store.Schedule, run store.ScheduleRun, no
 	run.Status = store.ScheduleRunTimedOut
 	run.EndedAt = &now
 	run.Summary = summary
-	run.Unread = true
+	run.Unread = unread
+	if unread {
+		d.bumpScheduleUnreadGen()
+		d.archiveSupersededScheduleRuns(sc.ID, run)
+	}
 	d.taskNotify()
-	d.notifyScheduleRun(sc, run)
+	if unread {
+		d.notifyScheduleRun(sc, run)
+	}
 	d.schedKick()
 }
 
@@ -755,6 +770,10 @@ func (d *Daemon) executeScheduleShellRun(opCtx, runCtx context.Context, sc store
 	run.Summary = summary
 	run.Report = report
 	run.Unread = unread
+	if unread {
+		d.bumpScheduleUnreadGen()
+		d.archiveSupersededScheduleRuns(sc.ID, run)
+	}
 	d.taskNotify()
 	if nextStatus == store.ScheduleRunNeedsReview || nextStatus == store.ScheduleRunFailed || nextStatus == store.ScheduleRunTimedOut {
 		d.notifyScheduleRun(sc, run)
@@ -917,6 +936,8 @@ func (d *Daemon) failScheduleRun(sc store.Schedule, run store.ScheduleRun, reaso
 	run.EndedAt = &now
 	run.Summary = reason
 	run.Unread = true
+	d.bumpScheduleUnreadGen()
+	d.archiveSupersededScheduleRuns(sc.ID, run)
 	d.taskNotify()
 	d.notifyScheduleRun(sc, run)
 	d.schedKick()
@@ -956,9 +977,22 @@ func (d *Daemon) onScheduleTaskEnded(taskID, taskStatus, summary, report string,
 			nextStatus = store.ScheduleRunNeedsReview
 			unread = true
 		}
+	case store.TaskStopped:
+		// 用户主动关闭运行中的任务，视为已处理，不再标未读或重复推送失败提醒
+		nextStatus = store.ScheduleRunFailed
+		unread = false
 	default:
 		nextStatus = store.ScheduleRunFailed
 		unread = true
+	}
+
+	// 若手机端正停留在对应 worker 的终端/对话页观看本轮完成，直接按已读结算，避免边看边完成残留未读红点
+	if unread && run.TaskID != "" {
+		if t, terr := d.store.Task(run.TaskID); terr == nil && t.Worker != "" {
+			if s := d.liveSession(t.Worker); s != nil && s.hasViewers() {
+				unread = false
+			}
+		}
 	}
 
 	won, err := d.store.FinishScheduleRunCAS(run.ID, []string{store.ScheduleRunPrechecking, store.ScheduleRunRunning}, store.ScheduleRun{
@@ -980,9 +1014,13 @@ func (d *Daemon) onScheduleTaskEnded(taskID, taskStatus, summary, report string,
 	run.Summary = sum
 	run.Report = report
 	run.Unread = unread
+	if unread {
+		d.bumpScheduleUnreadGen()
+		d.archiveSupersededScheduleRuns(sc.ID, run)
+	}
 	d.taskNotify()
 
-	if nextStatus == store.ScheduleRunNeedsReview || nextStatus == store.ScheduleRunFailed {
+	if unread && (nextStatus == store.ScheduleRunNeedsReview || nextStatus == store.ScheduleRunFailed) {
 		d.notifyScheduleRun(sc, run)
 	}
 	// 静默完成后自动释放调度专属 worker 终端，避免终端与临时 worktree 长期滞留无法回收
@@ -1105,7 +1143,8 @@ func (d *Daemon) cleanupOwnedWorkspace(wsID string) {
 }
 
 // pruneScheduleWorktrees 只清理 owned_workspace=1（由调度器专属新建）且超出 KeepWorktrees 上限的旧 worktree；
-// 全表核对无未读、无活跃 run、无活跃终端且无未提交改动才删除，绝不误删用户原有 worktree 或分支。
+// 保护依据完全与工作区和任务真实状态绑定（活跃运行/任务、活跃终端、未提交改动、未合并提交），
+// 与未读提醒状态解耦，确保自动已读后不会误删尚未处理完的临时 worktree。
 func (d *Daemon) pruneScheduleWorktrees(sc store.Schedule) {
 	if d.store == nil || sc.WorkspaceMode != store.ScheduleWSNewPerRun {
 		return
@@ -1132,10 +1171,202 @@ func (d *Daemon) pruneScheduleWorktrees(sc store.Schedule) {
 		if d.runningIn(wsID) > 0 {
 			continue
 		}
-		// 非强制移除：若有未提交改动 workspaceRm 返回 conflict 自动跳过保护
+		checkCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		protected := d.scheduleWorktreeHasUnpreservedChanges(checkCtx, w)
+		cancel()
+		if protected {
+			continue
+		}
+		// 非强制移除：双重兜底，若并发产生未提交改动或分支未合并，workspaceRm 返回 conflict 自动跳过
 		raw, _ := json.Marshal(workspaceRmParams{Workspace: wsID, DeleteBranch: true})
 		_, _ = d.workspaceRm(context.Background(), raw)
 	}
+}
+
+// scheduleWorktreeHasUnpreservedChanges 检查专属 worktree 是否存在未提交改动、未合并提交或无法核实的异常状态（fail-closed）。
+// 同时核对分支已合入源仓库当前 HEAD，避免主仓检出在落后分支时 workspaceRm 先删目录、后 git branch -d 失败留下残缺记录。
+func (d *Daemon) scheduleWorktreeHasUnpreservedChanges(ctx context.Context, w store.Workspace) bool {
+	if w.Kind != "worktree" {
+		return true
+	}
+	if len(w.Repos) > 0 {
+		for _, r := range w.Repos {
+			dir := repoDir(w.Path, r.Path)
+			if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+				if w.Branch != "" && r.Base != "" && (d.branchHasUnmergedCommits(ctx, r.Source, w.Branch, r.Base) || d.branchHasUnmergedCommits(ctx, r.Source, w.Branch, "HEAD")) {
+					return true
+				}
+				continue
+			}
+			if out, err := repoDirty(ctx, w, r); err != nil || strings.TrimSpace(out) != "" {
+				return true
+			}
+			if r.Base == "" {
+				return true
+			}
+			if n, err := gitx.UnmergedCommits(ctx, dir, r.Base, "HEAD"); err != nil || n > 0 {
+				return true
+			}
+			if w.Branch != "" && (d.branchHasUnmergedCommits(ctx, r.Source, w.Branch, r.Base) || d.branchHasUnmergedCommits(ctx, r.Source, w.Branch, "HEAD")) {
+				return true
+			}
+		}
+		return false
+	}
+
+	proj, err := d.store.FindProject(w.ProjectID)
+	if err != nil {
+		return true
+	}
+	base := strings.TrimSpace(w.BaseRef)
+	if base == "" {
+		if cur, cerr := gitx.CurrentBranch(ctx, proj.Path); cerr == nil {
+			base = strings.TrimSpace(cur)
+		}
+	}
+	if _, err := os.Stat(w.Path); errors.Is(err, os.ErrNotExist) {
+		if w.Branch != "" && base != "" && (d.branchHasUnmergedCommits(ctx, proj.Path, w.Branch, base) || d.branchHasUnmergedCommits(ctx, proj.Path, w.Branch, "HEAD")) {
+			return true
+		}
+		return false
+	}
+	if out, derr := gitx.Dirty(ctx, w.Path); derr != nil || strings.TrimSpace(out) != "" {
+		return true
+	}
+	if base == "" {
+		return true
+	}
+	if n, derr := gitx.UnmergedCommits(ctx, w.Path, base, "HEAD"); derr != nil || n > 0 {
+		return true
+	}
+	if w.Branch != "" && (d.branchHasUnmergedCommits(ctx, proj.Path, w.Branch, base) || d.branchHasUnmergedCommits(ctx, proj.Path, w.Branch, "HEAD")) {
+		return true
+	}
+	return false
+}
+
+func (d *Daemon) branchHasUnmergedCommits(ctx context.Context, repoPath, branch, base string) bool {
+	if !gitx.BranchExists(ctx, repoPath, branch) {
+		return false
+	}
+	n, err := gitx.UnmergedCommits(ctx, repoPath, base, branch)
+	return err != nil || n > 0
+}
+
+func (d *Daemon) bumpScheduleUnreadGen() {
+	d.sched.unreadGen.Add(1)
+}
+
+// noteScheduleWorkerInput 在终端收到真实交互输入时按未读代次去重触发自动已读，避免按键热路径重复查 SQLite。
+func (d *Daemon) noteScheduleWorkerInput(s *session, async bool) {
+	if d.store == nil || s == nil {
+		return
+	}
+	gen := d.sched.unreadGen.Load() + 1
+	if s.schedReadGen.Swap(gen) == gen {
+		return
+	}
+	if async {
+		go d.markScheduleRunReadByWorker(s.ID)
+		return
+	}
+	d.markScheduleRunReadByWorker(s.ID)
+}
+
+// stopRunningScheduleTasksForWorker 在用户经 terminal.close 直接关闭运行中的定时任务 worker 终端前，
+// 先按用户主动停止（TaskStopped）结算关联任务与定时运行，避免随后 s.Close 回调 workerGone 误发告警并误归档历史未读。
+func (d *Daemon) stopRunningScheduleTasksForWorker(workerID string) {
+	if d.store == nil || workerID == "" {
+		return
+	}
+	ts, err := d.store.Tasks(store.TaskFilter{Worker: workerID, Running: true})
+	if err != nil {
+		return
+	}
+	now := time.Now()
+	for _, t := range ts {
+		if t.DiscussionID != "" {
+			continue
+		}
+		run, rerr := d.store.ScheduleRunByTask(t.ID)
+		if rerr != nil || !store.ScheduleRunActive(run.Status) {
+			continue
+		}
+		if ok, ferr := d.store.FinishTask(t.ID, store.TaskStopped, "stopped by user", "", now); ferr == nil && ok {
+			d.taskNotify()
+			d.onScheduleTaskEnded(t.ID, store.TaskStopped, "stopped by user", "", false)
+		}
+	}
+}
+
+func (d *Daemon) archiveSupersededScheduleRuns(scheduleID string, run store.ScheduleRun) {
+	if d.store == nil || scheduleID == "" || run.ID == "" {
+		return
+	}
+	_, _ = d.store.ArchiveSupersededScheduleRuns(scheduleID, run.ID, run.CreatedAt)
+}
+
+func (d *Daemon) maybePruneScheduleWorktrees(schedID string) {
+	if d.store == nil || schedID == "" {
+		return
+	}
+	if sc, err := d.store.Schedule(schedID); err == nil && sc.WorkspaceMode == store.ScheduleWSNewPerRun {
+		go d.pruneScheduleWorktrees(sc)
+	}
+}
+
+func (d *Daemon) maybePruneScheduleWorktreesByTask(taskID string) {
+	if d.store == nil || taskID == "" {
+		return
+	}
+	if run, err := d.store.ScheduleRunByTask(taskID); err == nil {
+		d.maybePruneScheduleWorktrees(run.ScheduleID)
+	}
+}
+
+func (d *Daemon) maybePruneScheduleWorktreesByWorker(workerID string) {
+	if d.store == nil || workerID == "" {
+		return
+	}
+	if sc, _, err := d.store.ScheduleByWorker(workerID); err == nil && sc.WorkspaceMode == store.ScheduleWSNewPerRun {
+		go d.pruneScheduleWorktrees(sc)
+	}
+}
+
+func (d *Daemon) markScheduleRunReadByTask(taskID string) {
+	if d.store == nil || taskID == "" {
+		return
+	}
+	schedID, changed, err := d.store.MarkScheduleRunsReadByTask(taskID)
+	if err != nil || !changed {
+		return
+	}
+	d.taskNotify()
+	d.maybePruneScheduleWorktrees(schedID)
+}
+
+func (d *Daemon) markScheduleRunReadByWorker(workerID string) {
+	if d.store == nil || workerID == "" {
+		return
+	}
+	schedID, changed, err := d.store.MarkScheduleRunsReadByWorker(workerID)
+	if err != nil || !changed {
+		return
+	}
+	d.taskNotify()
+	d.maybePruneScheduleWorktrees(schedID)
+}
+
+func (d *Daemon) markOwnedScheduleRunReadByWorkspace(workspaceID string) {
+	if d.store == nil || workspaceID == "" {
+		return
+	}
+	schedID, changed, err := d.store.MarkOwnedScheduleRunsReadByWorkspace(workspaceID)
+	if err != nil || !changed {
+		return
+	}
+	d.taskNotify()
+	d.maybePruneScheduleWorktrees(schedID)
 }
 
 func (d *Daemon) notifyScheduleRun(sc store.Schedule, run store.ScheduleRun) {
@@ -1555,10 +1786,11 @@ type scheduleUpdateParams struct {
 }
 
 type scheduleIDParams struct {
-	ID    string `json:"id"`
-	Limit int    `json:"limit,omitempty"`
-	Test  bool   `json:"test,omitempty"`
-	RunID string `json:"runId,omitempty"`
+	ID     string `json:"id"`
+	Limit  int    `json:"limit,omitempty"`
+	Test   bool   `json:"test,omitempty"`
+	RunID  string `json:"runId,omitempty"`
+	Unread *bool  `json:"unread,omitempty"`
 }
 
 type scheduleMemoryWriteParams struct {
@@ -2087,26 +2319,49 @@ func (d *Daemon) scheduleMarkRead(_ context.Context, raw json.RawMessage) (any, 
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
+	wantUnread := p.Unread != nil && *p.Unread
 	var schedID string
+	var changed bool
 	if rid := strings.TrimSpace(p.RunID); rid != "" {
+		if wantUnread {
+			run, rerr := d.store.ScheduleRun(rid)
+			if errors.Is(rerr, store.ErrNotFound) {
+				return nil, rpc.Errorf(rpc.CodeNotFound, "schedule run not found")
+			}
+			if rerr != nil {
+				return nil, rpc.Errorf(rpc.CodeInternal, "load schedule run: %v", rerr)
+			}
+			if !store.ScheduleRunCanMarkUnread(run.Status) {
+				return nil, rpc.Errorf(rpc.CodeConflict, "schedule run in status %s cannot be marked unread", run.Status)
+			}
+		}
 		var err error
-		schedID, err = d.store.MarkScheduleRunRead(rid)
+		schedID, changed, err = d.store.SetScheduleRunUnread(rid, wantUnread)
 		if err != nil {
 			return nil, rpc.Errorf(rpc.CodeInternal, "mark run read: %v", err)
 		}
 	} else if id := strings.TrimSpace(p.ID); id != "" {
+		if wantUnread {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "runId required to mark unread")
+		}
 		schedID = id
-		if err := d.store.MarkScheduleAllRead(id); err != nil {
+		var err error
+		changed, err = d.store.MarkScheduleAllReadChanged(id)
+		if err != nil {
 			return nil, rpc.Errorf(rpc.CodeInternal, "mark schedule read: %v", err)
 		}
 	} else {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "id or runId required")
 	}
-	// 标为已读后，原本受保护的旧专属 worktree 可立即进入自动清理评估
-	if schedID != "" {
-		if sc, err := d.store.Schedule(schedID); err == nil && sc.WorkspaceMode == store.ScheduleWSNewPerRun {
-			go d.pruneScheduleWorktrees(sc)
+	if changed {
+		if wantUnread {
+			d.bumpScheduleUnreadGen()
 		}
+		d.taskNotify()
+	}
+	// 标为已读后顺带评估一次旧专属 worktree 清理（实际是否回收仍由活跃状态与 Git 改动保护决定）
+	if !wantUnread {
+		d.maybePruneScheduleWorktrees(schedID)
 	}
 	return map[string]bool{"ok": true}, nil
 }

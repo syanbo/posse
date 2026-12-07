@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"regexp"
 	"strconv"
 	"time"
 
@@ -198,8 +199,14 @@ func (d *Daemon) terminalAttach(ctx context.Context, raw json.RawMessage, conn n
 				if !d.desktopInput(p.Desktop, epoch, nil) {
 					return
 				}
+				before := s.LastInput()
 				if err := s.SendContext(inputCtx, f.payload); err != nil {
 					return
+				}
+				// 仅真实交互输入才自动清除定时任务未读（过滤鼠标、焦点报告与终端查询应答及拼帧），
+				// 并通过未读代次与异步核对避免按键热路径同步阻塞在 SQLite 连接池上。
+				if !s.LastInput().Equal(before) && !isTerminalQueryReply(f.payload) {
+					d.noteScheduleWorkerInput(s, true)
 				}
 			case rpc.FrameResize:
 				accepted := d.desktopInput(p.Desktop, epoch, func() {
@@ -267,4 +274,27 @@ func (d *Daemon) terminalAttach(ctx context.Context, raw json.RawMessage, conn n
 			return nil
 		}
 	}
+}
+
+var terminalControlOrQueryTokenRe = regexp.MustCompile(`^(?:\x1b\[(?:<\d+;\d+;\d+[Mm]|[IO]|[\?>][\d;]*c|\??\d+;\d+R|\?(?:997;[12]|0)n|0n|\??\d+;\d+\$y|\?\d+u|[468];\d+;\d+t)|\x1b\](?:4;\d+|10|11|12);[^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP(?:>\||[01][\+\$]r)[^\x1b]*\x1b\\)`)
+
+// isTerminalQueryReply 报告整段终端输入是否仅由终端查询应答（DA/CPR/DSR/深浅色 997/DECRPM/XTGETTCAP/DECRQSS/OSC 颜色等）
+// 或同帧混入的鼠标、焦点控制报告组成，不含任何真实用户键入。
+func isTerminalQueryReply(data []byte) bool {
+	if len(data) == 0 {
+		return false
+	}
+	for len(data) > 0 {
+		if m := terminalControlOrQueryTokenRe.Find(data); m != nil {
+			data = data[len(m):]
+			continue
+		}
+		// X10 鼠标报告：ESC [ M 后跟 3 个 >= 0x20 的原始字节（可能含非 UTF-8 字节）
+		if len(data) >= 6 && data[0] == 0x1b && data[1] == '[' && data[2] == 'M' && data[3] >= 0x20 && data[4] >= 0x20 && data[5] >= 0x20 {
+			data = data[6:]
+			continue
+		}
+		return false
+	}
+	return true
 }

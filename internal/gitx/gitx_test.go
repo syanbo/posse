@@ -83,3 +83,39 @@ func TestDiffSummaryMatchesSeparateCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestUnmergedCommits(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	gitIn(t, dir, "init", "-q", "-b", "main")
+	gitIn(t, dir, "config", "user.email", "t@example.com")
+	gitIn(t, dir, "config", "user.name", "t")
+	write(t, filepath.Join(dir, "a.txt"), "a\n")
+	gitIn(t, dir, "add", ".")
+	gitIn(t, dir, "commit", "-q", "-m", "base")
+
+	gitIn(t, dir, "checkout", "-q", "-b", "feat")
+	if n, err := UnmergedCommits(ctx, dir, "main", "HEAD"); err != nil || n != 0 {
+		t.Fatalf("no commits yet: got (%d, %v), want (0, nil)", n, err)
+	}
+	write(t, filepath.Join(dir, "b.txt"), "b\n")
+	gitIn(t, dir, "add", "b.txt")
+	gitIn(t, dir, "commit", "-q", "-m", "feat 1")
+	if n, err := UnmergedCommits(ctx, dir, "main", "HEAD"); err != nil || n != 1 {
+		t.Fatalf("1 unmerged commit: got (%d, %v), want (1, nil)", n, err)
+	}
+
+	// 合入 main 后，未合入提交数归零
+	gitIn(t, dir, "checkout", "-q", "main")
+	gitIn(t, dir, "merge", "--no-ff", "--no-edit", "feat")
+	if n, err := UnmergedCommits(ctx, dir, "main", "feat"); err != nil || n != 0 {
+		t.Fatalf("after merge: got (%d, %v), want (0, nil)", n, err)
+	}
+
+	// 非法引用与选项注入前缀必须拒绝
+	for _, tc := range [][2]string{{"", "HEAD"}, {"-main", "HEAD"}, {"main", "--all"}, {"nonexistent", "HEAD"}} {
+		if _, err := UnmergedCommits(ctx, dir, tc[0], tc[1]); err == nil {
+			t.Fatalf("expected error for base=%q target=%q", tc[0], tc[1])
+		}
+	}
+}

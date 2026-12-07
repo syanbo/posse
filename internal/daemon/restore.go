@@ -425,6 +425,12 @@ func (d *Daemon) closeTerminalLockedOp(id string, grace time.Duration, forcePin 
 	unlock := d.lockTerminal(id)
 	defer unlock()
 	if s := d.liveSession(id); s != nil {
+		// 非休眠关闭运行中的定时任务 worker 终端时，先按用户主动停止结算任务，
+		// 避免 s.Close 同步触发 workerGone 误发失败告警并误归档更早未读。
+		willPark := !d.exiting.Load() && (forcePin || s.isPinned()) && (s.agentName() != "" || s.savedAgent() != "")
+		if !d.exiting.Load() && !willPark {
+			d.stopRunningScheduleTasksForWorker(s.ID)
+		}
 		parked, err = d.closeSessionLocked(s, grace, forcePin, false)
 		if err != nil {
 			return nil, false, false, err

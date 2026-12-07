@@ -13811,6 +13811,10 @@
   "@schedMarkRead": {
     "description": "Button on a single run card to clear its unread badge."
   },
+  "schedMarkUnread": "Mark Unread",
+  "@schedMarkUnread": {
+    "description": "Button on a read run card to mark it unread again for later follow-up."
+  },
   "schedOpenTask": "Open Task",
   "@schedOpenTask": {
     "description": "Button on a run card to jump to the underlying task and worker terminal."

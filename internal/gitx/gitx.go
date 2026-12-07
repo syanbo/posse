@@ -226,3 +226,27 @@ func CheckedOutAt(ctx context.Context, repo, branch string) string {
 func DirtyAll(ctx context.Context, dir string) (string, error) {
 	return run(ctx, dir, "status", "--porcelain", "-uall")
 }
+
+// UnmergedCommits 返回 target（为空时为 HEAD）相对 base 尚未合入的提交数；无法核实时返回错误。
+func UnmergedCommits(ctx context.Context, dir, base, target string) (int, error) {
+	base = strings.TrimSpace(base)
+	if base == "" {
+		return 0, fmt.Errorf("base ref required")
+	}
+	target = strings.TrimSpace(target)
+	if target == "" {
+		target = "HEAD"
+	}
+	if strings.HasPrefix(base, "-") || strings.HasPrefix(target, "-") {
+		return 0, fmt.Errorf("invalid ref")
+	}
+	out, err := run(ctx, dir, "rev-list", "--count", base+".."+target, "--")
+	if err != nil {
+		return 0, err
+	}
+	var n int
+	if _, err := fmt.Sscan(out, &n); err != nil {
+		return 0, err
+	}
+	return n, nil
+}

@@ -982,6 +982,9 @@ func (d *Daemon) terminalSend(ctx context.Context, raw json.RawMessage) (any, er
 			return nil, err
 		}
 	}
+	if p.Text != "" || p.Enter || len(keys) > 0 {
+		d.markScheduleRunReadByWorker(s.ID)
+	}
 	return map[string]any{"terminal": s.ID, "sent": true}, nil
 }
 
@@ -1425,6 +1428,9 @@ func (d *Daemon) closeTerminalRPC(ctx context.Context, id string, grace time.Dur
 	}
 	if parked {
 		res["parked"] = true
+	} else {
+		d.markScheduleRunReadByWorker(id)
+		d.maybePruneScheduleWorktreesByWorker(id)
 	}
 	return res, nil
 }
