@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.1.58
+
+- 优化文件浏览与预览加载速度：新增按电脑隔离的文件树、目录与文本内容轻量内存缓存（带容量上限与内存压力自动释放），再次进入工作区「文件」页或已读文件时首帧直出并在后台静默刷新，展开目录不再被后台轮询阻塞；配合桌面端 `0.1.75` 进一步提速目录树加载。
+- 升级套餐用量展示：详情页展示各家当前登录账号邮箱，首页用量卡片中 Codex 与 Claude 与 Antigravity 一致并排展示 5 小时与每周双窗口，避免短周期归零时掩盖已满的周额度。
+- 同步桌面端自定义 Agent 排序与补齐各处筛选/选择入口的品牌图标；修复安卓系统软键盘在终端会话中删除键失效的问题。
+
+### English
+
+- Sped up file browsing and previews: added a bounded, per-computer in-memory cache (auto-cleared on memory pressure) for file trees, directories, and text files so reopening Files or recent files renders immediately on the first frame while refreshing quietly in the background, and expanding folders is no longer blocked by background polling; pairs with Posse desktop `0.1.75` for faster `files.tree` responses.
+- Enhanced Plan Usage: displays the active account email in usage details and shows both 5-hour and weekly windows side-by-side for Codex and Claude on the Home usage card (matching Antigravity) so a reset 5-hour window never hides an exhausted weekly quota.
+- Synced custom Agent ordering from desktop and added missing Agent brand icons across pickers and filters; fixed Android soft-keyboard Backspace not working in terminal sessions.
+
 ## 0.1.57
 
 - 修复从空框获焦输入后键盘滑移光标失效的问题；终端草稿栏、聊天与讨论输入栏键盘右下角统一改为默认「发送」，长按右侧发送按钮可在光标处插入换行。
