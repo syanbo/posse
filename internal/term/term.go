@@ -108,9 +108,10 @@ type Terminal struct {
 	pid int // 接过来的终端没有 cmd，pid 来自交接记录
 	pty *os.File
 	// replies 把内核对终端查询的应答交给写入协程：应答产生于持锁的 Write 期间，不能在那里阻塞
-	replies   chan []byte
-	inputOnce sync.Once
-	inputGate chan struct{}
+	replies       chan []byte
+	inputOnce     sync.Once
+	inputGate     chan struct{}
+	pasteCloseRem []byte // 上一次括号粘贴中途取消后尚未写出的 ESC[201~ 剩余字节，受 inputGate 保护
 
 	lastOutput atomic.Int64
 	lastInput  atomic.Int64
@@ -1306,6 +1307,9 @@ func (t *Terminal) setPTYSize(cols, rows int) {
 func (t *Terminal) Send(data []byte) error { return t.SendContext(context.Background(), data) }
 
 func (t *Terminal) SendContext(ctx context.Context, data []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	// 鼠标移动/滚轮与窗口焦点报告不是用户键入，不刷新 lastInput，免得看终端或晃鼠标一直推迟任务提醒（nudgeQuiet）
 	if !isNonTypingInput(data) {
 		t.lastInput.Store(time.Now().UnixNano())
@@ -1354,6 +1358,11 @@ func (t *Terminal) writeInput(ctx context.Context, data []byte) error {
 	return t.writeInputWhen(ctx, data, nil)
 }
 
+const (
+	bracketedPasteStart = "\x1b[200~"
+	bracketedPasteEnd   = "\x1b[201~"
+)
+
 func (t *Terminal) writeInputWhen(ctx context.Context, data []byte, ready func() bool) error {
 	t.inputOnce.Do(func() { t.inputGate = make(chan struct{}, 1) })
 	select {
@@ -1372,46 +1381,112 @@ func (t *Terminal) writeInputWhen(ctx context.Context, data []byte, ready func()
 	if err != nil {
 		return err
 	}
+	// 上一次括号粘贴若在中途被取消、只写进了 ESC[200~ 而丢了 ESC[201~，
+	// 下次写入前先补发结束标记，避免 TUI 永久停在粘贴态吞掉后续按键。
+	if len(t.pasteCloseRem) > 0 {
+		wrote, werr := writePTYAll(ctx, raw, t.pasteCloseRem)
+		t.pasteCloseRem = t.pasteCloseRem[wrote:]
+		if len(t.pasteCloseRem) == 0 {
+			t.pasteCloseRem = nil
+		}
+		if werr != nil {
+			return werr
+		}
+	}
+	isBracketed := len(data) >= len(bracketedPasteStart)+len(bracketedPasteEnd) &&
+		bytes.HasPrefix(data, []byte(bracketedPasteStart)) &&
+		bytes.HasSuffix(data, []byte(bracketedPasteEnd))
+	wrote, werr := writePTYAll(ctx, raw, data)
+	if werr != nil && isBracketed && wrote >= len(bracketedPasteStart) && wrote < len(data) && t.Running() {
+		rem := data[wrote:]
+		if len(rem) < len(bracketedPasteEnd) {
+			t.pasteCloseRem = append([]byte(nil), rem...)
+		} else {
+			t.pasteCloseRem = []byte(bracketedPasteEnd)
+		}
+	}
+	return werr
+}
+
+func writePTYAll(ctx context.Context, raw syscall.RawConn, data []byte) (int, error) {
 	var tick *time.Ticker
 	defer func() {
 		if tick != nil {
 			tick.Stop()
 		}
 	}()
+	wrote := 0
+	spun := 0
 	for len(data) > 0 {
 		if err := ctx.Err(); err != nil {
-			return err
+			return wrote, err
 		}
 		var n int
 		var werr error
 		if err := raw.Control(func(fd uintptr) { n, werr = unix.Write(int(fd), data) }); err != nil {
-			return err
+			return wrote, err
 		}
 		if n > 0 {
+			wrote += n
 			data = data[n:]
+			spun = 0
 		}
 		if werr == unix.EINTR {
 			continue
 		}
 		if werr != nil && werr != unix.EAGAIN {
-			return werr
+			return wrote, werr
 		}
 		if len(data) == 0 {
-			return nil
+			return wrote, nil
 		}
 		if werr != unix.EAGAIN && n > 0 {
 			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return wrote, err
+		}
+		// 队列满时用短超时 poll 等 PTY 可写：程序一读走就立即唤醒，避免每 1KB 固定睡 5ms；
+		// 每轮最多等 5ms，既响应 ctx 取消也不长期占用 raw.Control 挡住 PTY 关闭。
+		if spun < 2 {
+			waitMs := 5
+			if dl, ok := ctx.Deadline(); ok {
+				rem := time.Until(dl)
+				if rem <= 0 {
+					return wrote, context.DeadlineExceeded
+				}
+				if ms := int((rem + time.Millisecond - 1) / time.Millisecond); ms < waitMs {
+					waitMs = max(ms, 1)
+				}
+			}
+			var pn int
+			var perr error
+			if err := raw.Control(func(fd uintptr) {
+				pfds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLOUT}}
+				pn, perr = unix.Poll(pfds, waitMs)
+			}); err != nil {
+				return wrote, err
+			}
+			if perr == nil && pn > 0 {
+				spun++
+				continue
+			}
+			if perr == nil || perr == unix.EINTR {
+				spun = 0
+				continue
+			}
 		}
 		if tick == nil {
 			tick = time.NewTicker(5 * time.Millisecond)
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return wrote, ctx.Err()
 		case <-tick.C:
+			spun = 0
 		}
 	}
-	return nil
+	return wrote, nil
 }
 
 // mouseQueued 是 PTY 输入队列里没读的字节超过多少时不再写滚轮、移动的报告：程序已经跟不上了。

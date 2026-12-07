@@ -317,7 +317,9 @@ func (d *Daemon) desktopInput(id *rpc.DesktopIdentity, legacyEpoch uint64, fn fu
 	if !valid {
 		return false
 	}
-	fn()
+	if fn != nil {
+		fn()
+	}
 	return true
 }
 

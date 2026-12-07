@@ -95,9 +95,11 @@ func (d *Daemon) terminalAttach(ctx context.Context, raw json.RawMessage, conn n
 		snap, sub, cols, rows = s.WatchSize()
 		owner = s.SizeOwner()
 	}
+	inputCtx, cancelInput := context.WithCancel(ctx)
+	defer cancelInput()
 	var writer *desktopWriter
 	if controlled {
-		writer = &desktopWriter{close: func() { sub.Close(); conn.Close() }}
+		writer = &desktopWriter{close: func() { cancelInput(); sub.Close(); conn.Close() }}
 		if sess != nil {
 			if sess.writers == nil {
 				sess.writers = map[*desktopWriter]struct{}{}
@@ -142,9 +144,27 @@ func (d *Daemon) terminalAttach(ctx context.Context, raw json.RawMessage, conn n
 		return nil
 	}
 
+	type attachFrame struct {
+		typ     byte
+		payload []byte
+	}
+	// 读帧与写 PTY 拆开，且不在持有桌面控制锁时写 PTY：
+	// 粘贴大段内容或程序短暂忙于处理输入时不再因 250ms 超时截断括号粘贴（丢失 ESC[201~），
+	// 也不阻塞其他桌面端接管；连接断开后给在途帧短暂收尾窗口，避免对不读输入的 PTY 长期占住写入门禁。
+	frames := make(chan attachFrame, 8)
 	inputDone := make(chan struct{})
 	go func() {
-		defer close(inputDone)
+		defer func() {
+			close(frames)
+			timer := time.NewTimer(250 * time.Millisecond)
+			defer timer.Stop()
+			select {
+			case <-inputDone:
+			case <-inputCtx.Done():
+			case <-timer.C:
+				cancelInput()
+			}
+		}()
 		for {
 			typ, payload, err := rpc.ReadFrame(r)
 			if err != nil {
@@ -153,25 +173,47 @@ func (d *Daemon) terminalAttach(ctx context.Context, raw json.RawMessage, conn n
 			if !controlled {
 				continue
 			}
-			var inputErr error
-			writeCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
-			accepted := d.desktopInput(p.Desktop, epoch, func() {
-				switch typ {
-				case rpc.FrameInput:
-					inputErr = s.SendContext(writeCtx, payload)
-				case rpc.FrameResize:
-					if cols, rows, ok := rpc.ParseResize(payload); ok && cols >= 2 && rows >= 2 {
+			select {
+			case frames <- attachFrame{typ: typ, payload: payload}:
+			case <-inputCtx.Done():
+				return
+			}
+		}
+	}()
+	go func() {
+		defer close(inputDone)
+		for {
+			var f attachFrame
+			var ok bool
+			select {
+			case f, ok = <-frames:
+				if !ok {
+					return
+				}
+			case <-inputCtx.Done():
+				return
+			}
+			switch f.typ {
+			case rpc.FrameInput:
+				if !d.desktopInput(p.Desktop, epoch, nil) {
+					return
+				}
+				if err := s.SendContext(inputCtx, f.payload); err != nil {
+					return
+				}
+			case rpc.FrameResize:
+				accepted := d.desktopInput(p.Desktop, epoch, func() {
+					if cols, rows, ok := rpc.ParseResize(f.payload); ok && cols >= 2 && rows >= 2 {
 						if deskKey != "" {
 							s.ResizeDesktop(deskKey, cols, rows)
 						} else {
 							s.Resize(cols, rows)
 						}
 					}
+				})
+				if !accepted {
+					return
 				}
-			})
-			cancel()
-			if !accepted || inputErr != nil {
-				return
 			}
 		}
 	}()
