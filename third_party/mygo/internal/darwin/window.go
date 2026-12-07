@@ -465,10 +465,11 @@ func (w *window) fillWindow(content NSRect, radius int) {
 	}
 
 	w.createContent(content)
+	send(w.win, "setContentView:", uintptr(w.view))
+	// Posse：必须在 setContentView: 把 surface 挂入窗口层级后再设为 firstResponder，否则 AppKit 会拒绝并留在 NSWindow。
 	if w.surface != nil {
 		send(w.win, "makeFirstResponder:", uintptr(w.surface.view))
 	}
-	send(w.win, "setContentView:", uintptr(w.view))
 	// Before the material: the glass clears the color roundContent moves.
 	w.roundContent(radius)
 	if o.Vibrancy != "" {

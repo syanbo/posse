@@ -601,7 +601,8 @@ func (a *app) closePluginSurface(sess *pluginSurfaceSession) {
 	owner := a.windowOwner()
 	st := &owner.pluginDev
 	st.mu.Lock()
-	if st.docked == sess {
+	wasDocked := st.docked == sess
+	if wasDocked {
 		st.docked = nil
 	}
 	var detachedSlot *pluginDetachedWindow
@@ -623,8 +624,29 @@ func (a *app) closePluginSurface(sess *pluginSurfaceSession) {
 		detachedSlot.closing = true
 		detachedSlot.win.Close()
 	}
+	if wasDocked {
+		owner.restoreMainTermFocus()
+	}
 	if owner.win != nil {
 		owner.win.Invalidate()
+	}
+}
+
+// restoreMainTermFocus 在停靠设备面板关闭或拆出后，若主窗口当前焦点格正停留在终端上，交回终端键盘焦点。
+func (a *app) restoreMainTermFocus() {
+	if a.screenSaverActive() {
+		return
+	}
+	d := a.displayed()
+	if d == nil || d.renaming != "" {
+		return
+	}
+	w := d.workspace(d.selected)
+	if w == nil || d.filesActive(w) || d.parkedPreviewFocused(w) {
+		return
+	}
+	if d.pane >= 0 && d.pane < len(d.panes) && d.panes[d.pane] != nil {
+		d.focusTerm = true
 	}
 }
 
@@ -670,6 +692,7 @@ func (a *app) detachPluginSurface(s *pluginSurfaceSession) {
 	st.detached = append(st.detached, slot)
 	st.mu.Unlock()
 	s.detachedWin = slot
+	owner.restoreMainTermFocus()
 
 	if owner.win != nil {
 		win := mygo.NewWindow(mygo.WindowOptions{

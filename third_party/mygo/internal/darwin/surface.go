@@ -856,7 +856,20 @@ func (s *surface) SetTextInput(t platform.TextInputState) {
 // the first responder changes.
 func (w *window) surfaceKeyChanged(key bool) {
 	s := w.surface
-	if s == nil || send(w.win, "firstResponder") != s.view {
+	if s == nil || w.win == 0 || s.view == 0 {
+		return
+	}
+	first := send(w.win, "firstResponder")
+	if key && w.shouldRestoreSurfaceResponder(first) {
+		// Posse：firstResponder 落在窗口自身或隐藏视图（非可见 WebView 持焦）时，重获键焦点交回 surface。
+		s.blurred = platform.TextInputState{}
+		if sendBool(w.win, "makeFirstResponder:", uintptr(s.view)) {
+			// makeFirstResponder: 成功时 becomeFirstResponder 已派发 SurfaceFocus，避免重复发送。
+			return
+		}
+		first = send(w.win, "firstResponder")
+	}
+	if first != s.view {
 		return
 	}
 	if key {
@@ -869,6 +882,21 @@ func (w *window) surfaceKeyChanged(key bool) {
 	if prev.Active && !s.input.Active {
 		s.blurred = prev
 	}
+}
+
+// shouldRestoreSurfaceResponder 报告窗口重获键焦点时，当前 firstResponder 是否属于失焦残留（空、窗口自身、已脱离窗口或被隐藏的视图），
+// 不抢走当前可见嵌入式 WebView 持有的键盘焦点。Posse。
+func (w *window) shouldRestoreSurfaceResponder(first id) bool {
+	if first == 0 || first == w.win {
+		return true
+	}
+	if w.surface != nil && first == w.surface.view {
+		return false
+	}
+	if !sendBool(first, "isKindOfClass:", uintptr(class("NSView"))) {
+		return false
+	}
+	return send(first, "window") != w.win || sendBool(first, "isHiddenOrHasHiddenAncestor")
 }
 
 func (s *surface) send(ev platform.SurfaceEvent) bool {

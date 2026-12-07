@@ -619,7 +619,9 @@ func (rt *engine) pointerDown(x, y float32, button int, mods Modifiers, clicks i
 		s := rt.states[id]
 		return s != nil && s.flags&flagKeepFocus != 0
 	})
-	if button == 0 && !keep {
+	// Posse：点击纯标题栏拖拽区（DragWindow）激活或拖动窗口时，不清空当前键盘焦点（对齐原生标题栏行为）。
+	dragWin := focus == nil && target != nil && target.flags&flagDragWindow != 0 && target.flags&(interactive&^flagDragWindow) == 0
+	if button == 0 && !keep && !dragWin {
 		newFocus := uint64(0)
 		if focus != nil {
 			newFocus = focus.id

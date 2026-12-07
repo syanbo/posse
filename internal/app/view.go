@@ -2618,7 +2618,9 @@ func (a *app) termPane(c *ui.Context, i int, cur *terminalInfo) {
 		}
 		if a.focusTerm && i == a.pane {
 			a.focusTerm = false
-			tv.Focus()
+			if a.renaming == "" {
+				tv.Focus()
+			}
 		}
 		// 右键菜单由终端插件交来位置，Posse 自己画（termMenu）
 		if a.termCtxID == v.id {
@@ -2981,7 +2983,7 @@ func (a *app) tab(c *ui.Context, w *workspace, term terminalInfo, i int, active,
 		if i == a.parkedPreviewCol(w) {
 			a.clearParkedPreview()
 		}
-		a.selectKey(w, term.ID, a.splitShown())
+		a.selectKey(w, term.ID, true)
 	}
 	// 双击改名，和 iTerm、Ghostty 一样
 	if row.DoubleClicked() && !renaming {

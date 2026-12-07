@@ -371,8 +371,11 @@ func (w *window) top() *window {
 // responder of its window.
 func (w *window) hasKeyboard() bool {
 	r := send(w.win, "firstResponder")
-	return r != 0 && sendBool(r, "isKindOfClass:", uintptr(class("NSView"))) &&
-		sendBool(r, "isDescendantOf:", uintptr(w.web))
+	if r == 0 || !sendBool(r, "isKindOfClass:", uintptr(class("NSView"))) {
+		return false
+	}
+	// Posse：同时覆盖包在 clip/pane 内的响应者，避免隐藏 clip 时 firstResponder 掉回 NSWindow。
+	return w.web != 0 && sendBool(r, "isDescendantOf:", uintptr(w.web)) || w.clip != 0 && sendBool(r, "isDescendantOf:", uintptr(w.clip))
 }
 
 // pressed tells the content of the window that a button went down on the
