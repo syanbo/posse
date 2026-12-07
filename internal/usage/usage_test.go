@@ -275,6 +275,12 @@ func TestGrokCloudPlan(t *testing.T) {
 	if got := cursorPlan([]byte(`{"planInfo":{"planName":"Pro"}}`)); got != "Pro" {
 		t.Fatalf("plan = %q", got)
 	}
+	if got := cursorPlan([]byte(`{"planInfo":{"planName":"Free","price":"Free"}}`)); got != "Free" {
+		t.Fatalf("duplicate free plan = %q", got)
+	}
+	if got := cursorPlan([]byte(`{"planInfo":{"planName":"Free","price":"free"}}`)); got != "Free" {
+		t.Fatalf("case-insensitive duplicate free plan = %q", got)
+	}
 }
 
 // Claude 的套餐名取 oauthAccount：类型加限额倍数；statusLine 的读数不带套餐名，合并时沿用缓存里的。

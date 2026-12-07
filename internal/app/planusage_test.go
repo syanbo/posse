@@ -400,3 +400,57 @@ func TestPlanUsageDisplaysAccountAndRefreshingPlaceholder(t *testing.T) {
 		t.Fatalf("refreshing antigravity panel missing account or status: %v", panel.Texts())
 	}
 }
+
+func TestCodexAndClaudeHeadWindows(t *testing.T) {
+	now := time.Now()
+	future := now.Add(2 * time.Hour).UnixMilli()
+	// Codex 有 5h + 周窗口时，底栏并排展示短期和长期窗口，避免 5h 0% 掩盖周 100%。
+	codex := usage.Usage{
+		Agent:     "codex",
+		UpdatedAt: now.UnixMilli(),
+		Windows: []usage.Window{
+			{Minutes: 300, Percent: 0, ResetsAt: future},
+			{Minutes: 10080, Percent: 100, ResetsAt: future},
+		},
+	}
+	hs := headWindows(codex)
+	if len(hs) != 2 || hs[0].Minutes != 300 || hs[0].Percent != 0 || hs[1].Minutes != 10080 || hs[1].Percent != 100 {
+		t.Fatalf("codex heads = %+v", hs)
+	}
+	// Claude 取总额度的 5h + 周，排除 Fable 等命名分池。
+	claude := usage.Usage{
+		Agent:     "claude",
+		UpdatedAt: now.UnixMilli(),
+		Windows: []usage.Window{
+			{Minutes: 10080, Percent: 82},
+			{Minutes: 300, Percent: 15},
+			{Name: "Fable", Minutes: 10080, Percent: 95},
+		},
+	}
+	hs = headWindows(claude)
+	if len(hs) != 2 || hs[0].Minutes != 300 || hs[0].Percent != 15 || hs[1].Minutes != 10080 || hs[1].Percent != 82 {
+		t.Fatalf("claude heads = %+v", hs)
+	}
+	// Claude 未返回 5h 窗口时仍补 5h 0% 在前，与周额度并排展示。
+	claudeWeekOnly := usage.Usage{
+		Agent:   "claude",
+		Windows: []usage.Window{{Minutes: 10080, Percent: 60}},
+	}
+	hs = headWindows(claudeWeekOnly)
+	if len(hs) != 2 || hs[0].Minutes != 300 || hs[0].Percent != 0 || hs[1].Minutes != 10080 || hs[1].Percent != 60 {
+		t.Fatalf("claude week-only heads = %+v", hs)
+	}
+	// 状态栏渲染核对：Codex 展示 5h 0% 和 周 100%，Claude 展示 5h 15% 和 周 82%，不泄露 Fable 95%。
+	a := previewApp(t)
+	a.daemon.Usage = &planStatus{Usages: []usage.Usage{codex, claude}}
+	tt := newTester(func(c *ui.Context) { a.planButton(c, a.daemon.Usage) }, 600, 80)
+	tt.Frame()
+	for _, want := range []string{"5h", "0%", "周", "100%", "15%", "82%"} {
+		if _, ok := tt.Find(want); !ok {
+			t.Fatalf("status bar missing %q: %v", want, tt.Texts())
+		}
+	}
+	if _, ok := tt.Find("95%"); ok {
+		t.Fatal("status bar leaked Claude named pool percentage")
+	}
+}

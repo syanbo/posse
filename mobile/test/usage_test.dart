@@ -783,4 +783,63 @@ void main() {
     expect(find.text('bob@company.com'), findsOneWidget);
     expect(find.text(zh.usageReading), findsOneWidget);
   });
+
+  testWidgets(
+    'Codex and Claude show both 5h and weekly total windows in UsageCardView',
+    (tester) async {
+      final now = DateTime.now();
+      final future = now.add(const Duration(hours: 2)).millisecondsSinceEpoch;
+      final codex = AgentUsage.fromJson({
+        'agent': 'codex',
+        'updatedAt': now.millisecondsSinceEpoch,
+        'windows': [
+          {'minutes': 300, 'percent': 0, 'resetsAt': future},
+          {'minutes': 10080, 'percent': 100, 'resetsAt': future},
+        ],
+      });
+      final claude = AgentUsage.fromJson({
+        'agent': 'claude',
+        'updatedAt': now.millisecondsSinceEpoch,
+        'windows': [
+          {'minutes': 10080, 'percent': 82},
+          {'minutes': 300, 'percent': 15},
+          {'name': 'Fable', 'minutes': 10080, 'percent': 95},
+        ],
+      });
+      final claudeWeekOnly = AgentUsage.fromJson({
+        'agent': 'claude',
+        'updatedAt': now.millisecondsSinceEpoch,
+        'windows': [
+          {'minutes': 10080, 'percent': 60},
+        ],
+      });
+
+      expect(codex.headWindows.map((w) => (w.minutes, w.percent)).toList(), [
+        (300, 0.0),
+        (10080, 100.0),
+      ]);
+      expect(claude.headWindows.map((w) => (w.minutes, w.percent)).toList(), [
+        (300, 15.0),
+        (10080, 82.0),
+      ]);
+      expect(
+        claudeWeekOnly.headWindows.map((w) => (w.minutes, w.percent)).toList(),
+        [(300, 0.0), (10080, 60.0)],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.light),
+          home: Scaffold(body: UsageCardView(usages: [codex, claude])),
+        ),
+      );
+      expect(find.text('5h'), findsNWidgets(2));
+      expect(find.text('周'), findsNWidgets(2));
+      expect(find.text('0%'), findsOneWidget);
+      expect(find.text('100%'), findsOneWidget);
+      expect(find.text('15%'), findsOneWidget);
+      expect(find.text('82%'), findsOneWidget);
+      expect(find.text('95%'), findsNothing);
+    },
+  );
 }

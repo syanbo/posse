@@ -186,40 +186,60 @@ class AgentUsage {
   }
 
   /// 首页卡片代表这一家的窗口列表，和桌面端 headWindows 一致：
-  /// Antigravity 只取主力模型池，按「短期（天/5h）在前、长期（周/月）在后」并排展示最多两个窗口，不展示三方额外池；
-  /// 其余 agent 维持单窗。
+  /// Antigravity 取主力模型池，Codex / Claude 取总额度（不含命名分池），
+  /// 均按「短期（天/5h）在前、长期（周/月）在后」并排展示最多两个窗口；其余 agent 维持单窗。
   List<UsageWindow> get headWindows {
-    if (agent != 'antigravity') {
-      if (windows.isEmpty && aiCredits != null) return const [];
-      return [headWindow];
+    if (agent == 'antigravity') {
+      final primary = _antigravityPrimaryWindows(shownWindows);
+      if (primary.isEmpty) return const [];
+      final out = _shortLongWindows(primary);
+      return out.isEmpty ? [primary.first] : out;
     }
-    final primary = _antigravityPrimaryWindows(shownWindows);
-    if (primary.isEmpty) return const [];
-    UsageWindow? shortW;
-    UsageWindow? longW;
-    for (final w in primary) {
-      switch (WindowKind.of(w.minutes)) {
-        case WindowKind.day:
-          if (shortW == null ||
-              WindowKind.of(shortW.minutes) != WindowKind.day) {
-            shortW = w;
-          }
-        case WindowKind.fiveHours:
-          shortW ??= w;
-        case WindowKind.week:
-          if (longW == null ||
-              WindowKind.of(longW.minutes) != WindowKind.week) {
-            longW = w;
-          }
-        case WindowKind.month:
-          longW ??= w;
-        case WindowKind.period:
-        case WindowKind.other:
+    if (agent == 'codex' || agent == 'claude') {
+      final total = [
+        for (final w in shownWindows)
+          if (w.name.isEmpty) w,
+      ];
+      final out = _shortLongWindows(total);
+      if (agent == 'claude') {
+        final hasShort =
+            out.isNotEmpty &&
+            (WindowKind.of(out.first.minutes) == WindowKind.fiveHours ||
+                WindowKind.of(out.first.minutes) == WindowKind.day);
+        if (!hasShort) {
+          out.insert(0, const UsageWindow(percent: 0, minutes: 300));
+        }
       }
+      return out.isEmpty ? [headWindow] : out;
     }
-    final out = <UsageWindow>[?shortW, ?longW];
-    return out.isEmpty ? [primary.first] : out;
+    if (windows.isEmpty && aiCredits != null) return const [];
+    return [headWindow];
   }
+}
+
+List<UsageWindow> _shortLongWindows(List<UsageWindow> ws) {
+  UsageWindow? shortW;
+  UsageWindow? longW;
+  for (final w in ws) {
+    switch (WindowKind.of(w.minutes)) {
+      case WindowKind.day:
+        if (shortW == null ||
+            WindowKind.of(shortW.minutes) != WindowKind.day) {
+          shortW = w;
+        }
+      case WindowKind.fiveHours:
+        shortW ??= w;
+      case WindowKind.week:
+        if (longW == null || WindowKind.of(longW.minutes) != WindowKind.week) {
+          longW = w;
+        }
+      case WindowKind.month:
+        longW ??= w;
+      case WindowKind.period:
+      case WindowKind.other:
+    }
+  }
+  return [?shortW, ?longW];
 }
 
 bool _isAntigravityExtraWindow(UsageWindow w) {

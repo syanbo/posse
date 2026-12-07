@@ -99,7 +99,7 @@ func cursorPlan(raw []byte) string {
 	}
 	name := strings.TrimSpace(p.PlanInfo.PlanName)
 	price := strings.TrimSpace(p.PlanInfo.Price)
-	if name == "" || price == "" {
+	if name == "" || price == "" || strings.EqualFold(name, price) {
 		return name
 	}
 	return name + " " + price

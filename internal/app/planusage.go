@@ -307,22 +307,11 @@ func headWindow(u usage.Usage) usage.Window {
 	return head
 }
 
-// headWindows 是状态栏里代表这一家的窗口列表：Antigravity 只取主力模型池，按「短期（天/5h）在前、长期（周/月）在后」
-// 并排展示最多两个窗口，不展示三方额外池；其余 agent 维持单窗。
-func headWindows(u usage.Usage) []usage.Window {
-	if u.Agent != "antigravity" {
-		if len(u.Windows) == 0 && u.AICredits != nil {
-			return nil
-		}
-		return []usage.Window{headWindow(u)}
-	}
-	primary := antigravityPrimaryWindows(planWindows(u))
-	if len(primary) == 0 {
-		return nil
-	}
+// shortLongWindows 从同一组窗口里按「短期（天/5h）在前、长期（周/月）在后」挑出最多两个窗口。
+func shortLongWindows(ws []usage.Window) []usage.Window {
 	var shortW, longW *usage.Window
-	for i := range primary {
-		w := &primary[i]
+	for i := range ws {
+		w := &ws[i]
 		switch windowKindOf(w.Minutes) {
 		case windowDay:
 			// 天和 5h 同属短期槽，若同时存在优先展示天
@@ -350,10 +339,49 @@ func headWindows(u usage.Usage) []usage.Window {
 	if longW != nil {
 		out = append(out, *longW)
 	}
-	if len(out) == 0 {
-		out = append(out, primary[0])
-	}
 	return out
+}
+
+// headWindows 是状态栏里代表这一家的窗口列表：
+//   - Antigravity 只取主力模型池，按「短期（天/5h）在前、长期（周/月）在后」并排展示最多两个窗口，不展示三方额外池；
+//   - Codex、Claude 取总额度（不含命名分池），同样按「短期在前、长期在后」并排展示，避免 5h 为 0% 时掩盖已满的周额度；
+//   - 其余 agent（如 Grok）维持单窗。
+func headWindows(u usage.Usage) []usage.Window {
+	switch u.Agent {
+	case "antigravity":
+		primary := antigravityPrimaryWindows(planWindows(u))
+		if len(primary) == 0 {
+			return nil
+		}
+		if out := shortLongWindows(primary); len(out) > 0 {
+			return out
+		}
+		return []usage.Window{primary[0]}
+	case "codex", "claude":
+		var total []usage.Window
+		for _, w := range planWindows(u) {
+			if w.Name == "" {
+				total = append(total, w)
+			}
+		}
+		out := shortLongWindows(total)
+		if u.Agent == "claude" {
+			hasShort := len(out) > 0 && (windowKindOf(out[0].Minutes) == window5h || windowKindOf(out[0].Minutes) == windowDay)
+			if !hasShort {
+				// Claude 的套餐都有 5 小时窗口，读数里未返回时仍补上 5h 0%，与周额度并排展示。
+				out = append([]usage.Window{{Minutes: 300}}, out...)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+		return []usage.Window{headWindow(u)}
+	default:
+		if len(u.Windows) == 0 && u.AICredits != nil {
+			return nil
+		}
+		return []usage.Window{headWindow(u)}
+	}
 }
 
 // antigravityPrimaryWindows 从 Antigravity 的多个模型组里挑出主力组（Gemini Models），排除三方额外池（3p-* / Claude & GPT）。
