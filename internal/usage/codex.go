@@ -99,6 +99,9 @@ func CodexLatest(home string) (Usage, bool) {
 			best = u
 		}
 	}
+	if best.UpdatedAt > 0 {
+		best.Account = CodexAccount(home)
+	}
 	return best, best.UpdatedAt > 0
 }
 

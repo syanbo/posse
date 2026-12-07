@@ -361,3 +361,42 @@ func TestPlanUsageDragReorderAndPersist(t *testing.T) {
 		t.Fatalf("subset moveUsage dropped hidden agents: %v", subsetMoved)
 	}
 }
+
+func TestPlanUsageDisplaysAccountAndRefreshingPlaceholder(t *testing.T) {
+	a := previewApp(t)
+	now := time.Now()
+	a.daemon.Usage = &planStatus{Usages: []usage.Usage{
+		{Agent: "antigravity", Plan: "Google AI Ultra", Account: "alice.work@gmail.com", UpdatedAt: now.UnixMilli(), Windows: []usage.Window{
+			{Name: "Gemini Models", Minutes: 10080, Percent: 12},
+		}},
+		{Agent: "codex", Plan: "Plus", Account: "codex@example.com", UpdatedAt: now.UnixMilli(), Windows: []usage.Window{
+			{Minutes: 300, Percent: 10},
+		}},
+		{Agent: "claude", Plan: "Max 5x", Account: "claude@example.com", UpdatedAt: now.UnixMilli(), Windows: []usage.Window{
+			{Minutes: 300, Percent: 20},
+		}},
+	}}
+	tt := newTester(func(c *ui.Context) { a.planPanel(c, a.daemon.Usage.Usages) }, 900, 560)
+	tt.Frame()
+	for _, want := range []string{"alice.work@gmail.com", "codex@example.com", "claude@example.com"} {
+		if !tt.HasText(want) {
+			t.Fatalf("usage panel missing account %q: %v", want, tt.Texts())
+		}
+	}
+
+	// Antigravity 刚切号正在刷新新额度时，状态栏和浮窗都应保留条目并展示新账号与刷新状态。
+	a.daemon.Usage = &planStatus{
+		AntigravityReading: true,
+		Usages:             []usage.Usage{{Agent: "antigravity", Account: "bob@company.com"}},
+	}
+	bar := newTester(func(c *ui.Context) { a.planButton(c, a.daemon.Usage) }, 600, 80)
+	bar.Frame()
+	if !bar.HasText("—") {
+		t.Fatalf("status bar dropped refreshing antigravity chip: %v", bar.Texts())
+	}
+	panel := newTester(func(c *ui.Context) { a.planPanel(c, a.daemon.Usage.Usages) }, 900, 560)
+	panel.Frame()
+	if !panel.HasText("bob@company.com") || !panel.HasText("正在查询") {
+		t.Fatalf("refreshing antigravity panel missing account or status: %v", panel.Texts())
+	}
+}

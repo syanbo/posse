@@ -33,8 +33,15 @@ func cmdUsage(e *env, args []string) error {
 		now := time.Now()
 		for _, u := range st.Usages {
 			head := u.Agent
+			var meta []string
 			if u.Plan != "" {
-				head += " (" + u.Plan + ")"
+				meta = append(meta, u.Plan)
+			}
+			if u.Account != "" {
+				meta = append(meta, u.Account)
+			}
+			if len(meta) > 0 {
+				head += " (" + strings.Join(meta, ", ") + ")"
 			}
 			fmt.Fprintf(e.out, "%s, as of %s ago\n", head, now.Sub(time.UnixMilli(u.UpdatedAt)).Round(time.Minute))
 			for _, w := range u.Windows {

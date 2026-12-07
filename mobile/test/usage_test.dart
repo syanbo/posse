@@ -51,6 +51,7 @@ void main() {
     final u = AgentUsage.fromJson({
       'agent': 'antigravity',
       'plan': 'Google AI Ultra',
+      'account': 'alice@gmail.com',
       'aiCredits': {'remaining': 0, 'at': 1792389117408},
       'updatedAt': 1792389117408,
     });
@@ -61,6 +62,7 @@ void main() {
       ),
     );
     expect(find.text('Google AI Ultra'), findsOneWidget);
+    expect(find.text('alice@gmail.com'), findsOneWidget);
     expect(find.text('AI 积分余额 0'), findsOneWidget);
     expect(find.text('积分明细'), findsOneWidget);
     expect(
@@ -752,4 +754,33 @@ void main() {
       expect(find.text('已用 41%'), findsOneWidget);
     },
   );
+
+  testWidgets('Antigravity switching account stays visible while refreshing', (
+    tester,
+  ) async {
+    final status = UsageStatus.fromJson({
+      'antigravityReading': true,
+      'usages': [
+        {'agent': 'antigravity', 'account': 'bob@company.com', 'windows': []},
+      ],
+    });
+    expect(status.antigravityReading, isTrue);
+    expect(status.usages.single.account, 'bob@company.com');
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: posseTheme(Brightness.light),
+        home: Scaffold(
+          body: UsageCardView(
+            usages: status.usages,
+            antigravityReading: status.antigravityReading,
+          ),
+        ),
+      ),
+    );
+    expect(find.byType(UsageCardView), findsOneWidget);
+    await tester.tap(find.byType(UsageCardView));
+    await tester.pumpAndSettle();
+    expect(find.text('bob@company.com'), findsOneWidget);
+    expect(find.text(zh.usageReading), findsOneWidget);
+  });
 }

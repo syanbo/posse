@@ -98,6 +98,7 @@ func ClaudeCache(path string) (Usage, bool) {
 			} `json:"utilization"`
 		} `json:"cachedUsageUtilization"`
 		Account *struct {
+			Email    string  `json:"emailAddress"`
 			OrgType  string  `json:"organizationType"`
 			OrgTier  string  `json:"organizationRateLimitTier"`
 			UserTier *string `json:"userRateLimitTier"`
@@ -125,6 +126,7 @@ func ClaudeCache(path string) (Usage, bool) {
 			tier = *a.UserTier
 		}
 		u.Plan = claudePlan(a.OrgType, tier)
+		u.Account = strings.TrimSpace(a.Email)
 	}
 	add := func(w *window, minutes int, name string) {
 		if w == nil || w.Utilization == nil {
@@ -187,4 +189,28 @@ func claudePlan(orgType, tier string) string {
 		name += " " + m[1]
 	}
 	return name
+}
+
+// ClaudeAccountInfo 从 ~/.claude.json 的 oauthAccount 读取当前账号邮箱和套餐名；未用 OAuth 登录时均为空。
+func ClaudeAccountInfo(path string) (account, plan string) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", ""
+	}
+	var cfg struct {
+		Account *struct {
+			Email    string  `json:"emailAddress"`
+			OrgType  string  `json:"organizationType"`
+			OrgTier  string  `json:"organizationRateLimitTier"`
+			UserTier *string `json:"userRateLimitTier"`
+		} `json:"oauthAccount"`
+	}
+	if json.Unmarshal(b, &cfg) != nil || cfg.Account == nil {
+		return "", ""
+	}
+	tier := cfg.Account.OrgTier
+	if cfg.Account.UserTier != nil && *cfg.Account.UserTier != "" {
+		tier = *cfg.Account.UserTier
+	}
+	return strings.TrimSpace(cfg.Account.Email), claudePlan(cfg.Account.OrgType, tier)
 }

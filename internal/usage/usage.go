@@ -63,6 +63,7 @@ type AICredits struct {
 type Usage struct {
 	Agent     string     `json:"agent"`
 	Plan      string     `json:"plan,omitempty"`
+	Account   string     `json:"account,omitempty"`
 	Windows   []Window   `json:"windows"`
 	Spend     *Spend     `json:"spend,omitempty"`    // 套餐内的金额（Grok 的 cursor.com 套餐）
 	OnDemand  *Spend     `json:"onDemand,omitempty"` // 超出套餐后按量付费的部分
@@ -85,8 +86,18 @@ const (
 	CoverResets                      // 重置卡
 )
 
-// merge 把新读数并进旧的：总额度取较新的一份，分池和各项各取较新的。
+func accountChanged(a, b string) bool {
+	return a != "" && b != "" && !strings.EqualFold(a, b)
+}
+
+// merge 把新读数并进旧的：总额度取较新的一份，分池和各项各取较新的；账号变化时不沿用旧账号的读数。
 func merge(old, in Usage) Usage {
+	if accountChanged(old.Account, in.Account) {
+		if in.UpdatedAt < old.UpdatedAt {
+			return old
+		}
+		old = Usage{}
+	}
 	main, other := in, old
 	if in.UpdatedAt < old.UpdatedAt {
 		main, other = old, in
@@ -98,12 +109,18 @@ func merge(old, in Usage) Usage {
 		if main.Plan == "" {
 			main.Plan = cmp.Or(in.Plan, old.Plan)
 		}
+		if main.Account == "" {
+			main.Account = cmp.Or(in.Account, old.Account)
+		}
 		return main
 	}
-	out := Usage{Agent: main.Agent, Plan: main.Plan, Spend: main.Spend, UpdatedAt: main.UpdatedAt}
-	// 有的来源不带套餐名（Claude 的 statusLine），较新的读数没有时沿用旧的
+	out := Usage{Agent: main.Agent, Plan: main.Plan, Account: main.Account, Spend: main.Spend, UpdatedAt: main.UpdatedAt}
+	// 有的来源不带套餐名或账号（Claude 的 statusLine），较新的读数没有时沿用旧的
 	if out.Plan == "" {
 		out.Plan = cmp.Or(in.Plan, old.Plan)
+	}
+	if out.Account == "" {
+		out.Account = cmp.Or(in.Account, old.Account)
 	}
 	for _, w := range main.Windows {
 		if w.Name == "" {

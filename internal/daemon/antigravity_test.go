@@ -122,6 +122,7 @@ func TestSyncAntigravity(t *testing.T) {
 			"context_window":  map[string]any{"context_window_size": 1_048_576, "used_percentage": 19.7, "current_usage": current},
 			"model":           map[string]any{"id": "gemini-4-neon-high", "display_name": "Gemini 4 Neon"},
 			"plan_tier":       "Google AI Ultra",
+			"email":           "alice@gmail.com",
 			"quota":           map[string]any{"gemini-weekly": map[string]any{"remaining_fraction": 0.75, "reset_time": reset.Format(time.RFC3339)}},
 		}})
 	}
@@ -141,8 +142,23 @@ func TestSyncAntigravity(t *testing.T) {
 	if c, ok := history.ReadReportedContext(d.cfg.Home, "antigravity", sid, path); !ok || c.Used != 3000 || c.Percent() != 20 || c.Window != 1048576 {
 		t.Fatalf("status line context: %+v, %v", c, ok)
 	}
-	if u := d.usage.store.List(now)[0]; u.Plan != "Google AI Ultra" || u.Windows[0].Percent != 25 || u.Windows[0].Name != "Gemini" {
-		t.Fatalf("status line quota/plan: %+v", u)
+	if u := d.usage.store.List(now)[0]; u.Account != "alice@gmail.com" || u.Plan != "Google AI Ultra" || u.Windows[0].Percent != 25 || u.Windows[0].Name != "Gemini" {
+		t.Fatalf("status line quota/plan/account: %+v", u)
+	}
+	// 本地 OAuth 凭据切换到另一账号后，旧终端进程继续上报旧账号的 statusline 不得覆盖当前账号的档位与额度。
+	authPath := usage.AntigravityAuthPath(home)
+	if err := os.WriteFile(authPath, []byte(`{"id_token_email":"bob@company.com"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.usage.store.SyncAntigravityAccount("bob@company.com")
+	call(t, d.antigravityStatusline, map[string]any{"terminal": s.ID, "at": now.Add(time.Millisecond), "payload": map[string]any{
+		"product": "antigravity", "conversation_id": sid, "conversation_title": "From status line",
+		"plan_tier": "Google AI Ultra",
+		"email":     "alice@gmail.com",
+		"quota":     map[string]any{"gemini-weekly": map[string]any{"remaining_fraction": 0.1, "reset_time": reset.Format(time.RFC3339)}},
+	}})
+	if u := d.usage.store.List(now)[0]; u.Account != "bob@company.com" || u.Plan != "" || len(u.Windows) != 0 {
+		t.Fatalf("stale account statusline overwrote switched account: %+v", u)
 	}
 	d.usage.store.SetOff(true)
 	report(now.Add(2*time.Millisecond), sid, "From status line", nil)

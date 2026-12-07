@@ -434,3 +434,31 @@ func TestCodexHomeOverride(t *testing.T) {
 		t.Fatalf("home = %q", got)
 	}
 }
+
+func TestCodexAccountFromJWT(t *testing.T) {
+	jwt := func(payload string) string {
+		return "header." + base64.RawURLEncoding.EncodeToString([]byte(payload)) + ".signature"
+	}
+	idToken := jwt(`{"email":"codex@example.com","https://api.openai.com/auth":{"chatgpt_account_id":"acc-1"}}`)
+	home := codexTestHome(t, fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":"tok","account_id":"acc-1","id_token":%q}}`, idToken))
+	if got := CodexAccount(home); got != "codex@example.com" {
+		t.Fatalf("CodexAccount = %q, want codex@example.com", got)
+	}
+	// 非 file 存储模式不读可能失效的磁盘 auth.json
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(`cli_auth_credentials_store = "keyring"`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := CodexAccount(home); got != "" {
+		t.Fatalf("keyring mode returned %q", got)
+	}
+	// FetchCodex 返回的 Usage 自动带上账号邮箱
+	home2 := codexTestHome(t, fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":"tok","account_id":"acc-1","id_token":%q}}`, idToken))
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"plan_type":"plus","rate_limit":{"primary_window":{"used_percent":12,"limit_window_seconds":18000}}}`)
+	}))
+	defer s.Close()
+	u, err := fetchCodex(context.Background(), s.Client(), home2, time.Unix(1000, 0), s.URL)
+	if err != nil || u.Account != "codex@example.com" {
+		t.Fatalf("fetchCodex account = %q, err = %v", u.Account, err)
+	}
+}

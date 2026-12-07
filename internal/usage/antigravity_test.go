@@ -159,3 +159,92 @@ func TestAntigravityPlanSurvivesQuotaRefresh(t *testing.T) {
 		t.Fatalf("plan = %q, want Google AI Pro", got.Plan)
 	}
 }
+
+func TestAntigravityAccountAndSwitch(t *testing.T) {
+	home := t.TempDir()
+	if got := AntigravityAccount(home); got != "" {
+		t.Fatalf("missing auth file = %q", got)
+	}
+	authPath := AntigravityAuthPath(home)
+	if err := os.MkdirAll(filepath.Dir(authPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(authPath, []byte(`{"id_token_email":"  alice@gmail.com  "}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := AntigravityAccount(home); got != "alice@gmail.com" {
+		t.Fatalf("account = %q, want alice@gmail.com", got)
+	}
+
+	store := Open(t.TempDir())
+	now := time.Now()
+	store.Update(Usage{
+		Agent:     "antigravity",
+		Plan:      "Google AI Ultra",
+		Windows:   []Window{{QuotaID: "gemini-weekly", Name: "Gemini Models", Percent: 18, Minutes: 10080}},
+		UpdatedAt: now.UnixMilli(),
+	})
+	store.UpdateAntigravityCredits(&AICredits{Remaining: 500, At: now.UnixMilli()})
+
+	// 首次补齐账号保留现有套餐、窗口和积分。
+	if store.SyncAntigravityAccount("alice@gmail.com") {
+		t.Fatal("initial account fill reported switch")
+	}
+	got := store.List(now)[0]
+	if got.Account != "alice@gmail.com" || got.Plan != "Google AI Ultra" || len(got.Windows) != 1 || got.AICredits == nil || got.AICredits.Remaining != 500 {
+		t.Fatalf("after initial fill = %+v", got)
+	}
+
+	// 大小写不敏感视为同一账号。
+	if store.SyncAntigravityAccount("ALICE@gmail.com") {
+		t.Fatal("case-only difference reported switch")
+	}
+
+	// 切换账号后清空旧账号的套餐、窗口与积分，避免新账号名配旧额度。
+	if !store.SyncAntigravityAccount("bob@company.com") {
+		t.Fatal("account switch not detected")
+	}
+	got = store.List(now)[0]
+	if got.Account != "bob@company.com" || got.Plan != "" || len(got.Windows) != 0 || got.AICredits != nil || got.UpdatedAt != 0 {
+		t.Fatalf("after switch = %+v", got)
+	}
+
+	// 旧账号晚到的积分写回被丢弃。
+	store.UpdateAntigravityCreditsFor("alice@gmail.com", &AICredits{Remaining: 999, At: now.Add(time.Second).UnixMilli()})
+	if got := store.List(now)[0]; got.AICredits != nil || got.Account != "bob@company.com" {
+		t.Fatalf("stale credits polluted new account: %+v", got)
+	}
+
+	// 新账号写入读数后，merge 遇到不同账号不沿用旧账号数据，更旧读数也不能覆盖新账号。
+	store.Update(Usage{
+		Agent:     "antigravity",
+		Account:   "bob@company.com",
+		Plan:      "Google AI Pro",
+		Windows:   []Window{{QuotaID: "gemini-weekly", Name: "Gemini Models", Percent: 4, Minutes: 10080}},
+		UpdatedAt: now.Add(2 * time.Second).UnixMilli(),
+	})
+	store.UpdateAntigravityCreditsFor("bob@company.com", &AICredits{Remaining: 120, At: now.Add(2 * time.Second).UnixMilli()})
+	// 更旧的账号 A 读数不得覆盖账号 B
+	if store.Update(Usage{
+		Agent:     "antigravity",
+		Account:   "alice@gmail.com",
+		Plan:      "Google AI Ultra",
+		Windows:   []Window{{QuotaID: "gemini-weekly", Name: "Gemini Models", Percent: 90, Minutes: 10080}},
+		UpdatedAt: now.UnixMilli(),
+	}) {
+		t.Fatal("older reading from previous account overwrote current account")
+	}
+	// 更新的账号 C 读数不继承账号 B 的 Plan 和 AICredits
+	if !store.Update(Usage{
+		Agent:     "antigravity",
+		Account:   "carol@gmail.com",
+		Windows:   []Window{{QuotaID: "gemini-weekly", Name: "Gemini Models", Percent: 1, Minutes: 10080}},
+		UpdatedAt: now.Add(5 * time.Second).UnixMilli(),
+	}) {
+		t.Fatal("newer reading from new account was rejected")
+	}
+	got = store.List(now)[0]
+	if got.Account != "carol@gmail.com" || got.Plan != "" || got.AICredits != nil || got.Windows[0].Percent != 1 {
+		t.Fatalf("after merge switch = %+v", got)
+	}
+}

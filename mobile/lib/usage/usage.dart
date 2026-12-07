@@ -78,6 +78,7 @@ class AgentUsage {
     required this.windows,
     required this.updatedAt,
     this.plan = '',
+    this.account = '',
     this.spend,
     this.onDemand,
     this.shares = const [],
@@ -91,6 +92,7 @@ class AgentUsage {
 
   final String agent;
   final String plan;
+  final String account;
   final List<UsageWindow> windows;
   final DateTime updatedAt;
 
@@ -119,6 +121,7 @@ class AgentUsage {
     return AgentUsage(
       agent: j['agent'] as String? ?? '',
       plan: planName(j['plan'] as String? ?? ''),
+      account: (j['account'] as String? ?? '').trim(),
       windows: [
         for (final w in (j['windows'] as List?) ?? const [])
           UsageWindow.fromJson((w as Map).cast<String, Object?>()),
@@ -377,6 +380,7 @@ class UsageStatus {
     this.codexError = '',
     this.codexReading = false,
     this.codexOff = false,
+    this.antigravityReading = false,
   });
 
   factory UsageStatus.fromJson(Map<String, Object?> res) => UsageStatus(
@@ -384,12 +388,14 @@ class UsageStatus {
     codexError: res['codexError'] as String? ?? '',
     codexReading: res['codexReading'] == true,
     codexOff: res['codexOff'] == true,
+    antigravityReading: res['antigravityReading'] == true,
   );
 
   final List<AgentUsage> usages;
   final String codexError;
   final bool codexReading;
   final bool codexOff;
+  final bool antigravityReading;
 }
 
 String _usageError(Object error, AppLocalizations l) {
@@ -419,10 +425,18 @@ String _usageError(Object error, AppLocalizations l) {
 List<AgentUsage> _visibleUsages(
   List<AgentUsage> usages,
   String codexError,
-  bool codexReading,
-) {
+  bool codexReading, {
+  bool antigravityReading = false,
+}) {
   final shown = usages
-      .where((u) => u.windows.isNotEmpty || u.aiCredits != null)
+      .where(
+        (u) =>
+            u.windows.isNotEmpty ||
+            u.aiCredits != null ||
+            (u.agent == 'antigravity' &&
+                antigravityReading &&
+                u.account.isNotEmpty),
+      )
       .toList();
   if ((codexError.isNotEmpty || codexReading) &&
       !shown.any((u) => u.agent == 'codex')) {
@@ -651,6 +665,7 @@ class _UsageCardState extends State<UsageCard> {
     codexError: _status.codexError,
     codexReading: _status.codexReading,
     codexOff: _status.codexOff,
+    antigravityReading: _status.antigravityReading,
     onRefresh: _refresh,
     onCodexRefresh: () => _refresh(codexOnly: true),
   );
@@ -669,6 +684,7 @@ class UsageCardView extends StatelessWidget {
     this.codexError = '',
     this.codexReading = false,
     this.codexOff = false,
+    this.antigravityReading = false,
     this.onRefresh,
     this.onCodexRefresh,
   });
@@ -679,10 +695,16 @@ class UsageCardView extends StatelessWidget {
   final String codexError;
   final bool codexReading;
   final bool codexOff;
+  final bool antigravityReading;
 
   @override
   Widget build(BuildContext context) {
-    final shown = _visibleUsages(usages, codexError, codexReading);
+    final shown = _visibleUsages(
+      usages,
+      codexError,
+      codexReading,
+      antigravityReading: antigravityReading,
+    );
     if (shown.isEmpty) return const SizedBox.shrink();
     final c = PosseColors.of(context);
     return ValueListenableBuilder(
@@ -718,6 +740,7 @@ class UsageCardView extends StatelessWidget {
               codexError: codexError,
               codexReading: codexReading,
               codexOff: codexOff,
+              antigravityReading: antigravityReading,
               onRefresh: onRefresh,
               onCodexRefresh: onCodexRefresh,
             ),
@@ -924,6 +947,7 @@ class UsageSheet extends StatefulWidget {
     this.codexError = '',
     this.codexReading = false,
     this.codexOff = false,
+    this.antigravityReading = false,
     this.onRefresh,
     this.onCodexRefresh,
   });
@@ -936,6 +960,7 @@ class UsageSheet extends StatefulWidget {
   final String codexError;
   final bool codexReading;
   final bool codexOff;
+  final bool antigravityReading;
 
   @override
   State<UsageSheet> createState() => _UsageSheetState();
@@ -947,6 +972,7 @@ class _UsageSheetState extends State<UsageSheet> {
     codexError: widget.codexError,
     codexReading: widget.codexReading,
     codexOff: widget.codexOff,
+    antigravityReading: widget.antigravityReading,
   );
   Timer? _timer;
   String _codexRefreshError = '';
@@ -1023,6 +1049,7 @@ class _UsageSheetState extends State<UsageSheet> {
       _status.usages,
       codexError,
       _status.codexReading,
+      antigravityReading: _status.antigravityReading,
     );
     // 两列宽度按当前语言最长的文字量，至少是中文排好的宽度，英文的 Remaining 不折行
     final segmentedWidth = math.max<double>(
@@ -1143,9 +1170,11 @@ class _UsageSheetState extends State<UsageSheet> {
                   const Spacer(),
                 // 查询状态占用原来的时间位置，自动补查前后不增减一行。
                 Text(
-                  u.agent == 'codex' &&
-                          !_status.codexOff &&
-                          (_status.codexReading || _refreshing)
+                  (u.agent == 'codex' &&
+                              !_status.codexOff &&
+                              (_status.codexReading || _refreshing)) ||
+                          (u.agent == 'antigravity' &&
+                              _status.antigravityReading)
                       ? l.usageReading
                       : u.updatedAt.millisecondsSinceEpoch == 0
                       ? ''
@@ -1156,6 +1185,15 @@ class _UsageSheetState extends State<UsageSheet> {
                 ),
               ],
             ),
+            if (u.account.isNotEmpty) ...[
+              const SizedBox(height: 2),
+              Text(
+                u.account,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: Fs.small, color: c.muted),
+              ),
+            ],
             if (u.agent == 'codex' && _status.codexOff) ...[
               const SizedBox(height: 8),
               Text(

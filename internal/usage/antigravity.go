@@ -4,13 +4,50 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
 	"time"
 )
+
+// AntigravityAuthPath 是 agy 的本地 OAuth 凭据路径。
+func AntigravityAuthPath(home string) string {
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	if home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+}
+
+// AntigravityAccount 读取 agy 本地 OAuth 凭据里记录的账号邮箱；无文件或解析失败时返回空。
+func AntigravityAccount(home string) string {
+	path := AntigravityAuthPath(home)
+	if path == "" {
+		return ""
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, 1<<20))
+	if err != nil {
+		return ""
+	}
+	var auth struct {
+		Email string `json:"id_token_email"`
+	}
+	if json.Unmarshal(b, &auth) != nil {
+		return ""
+	}
+	return strings.TrimSpace(auth.Email)
+}
 
 // FetchAntigravity 用 agy 自己的账号和配额查询。临时目录避免加载当前项目的配置。
 func FetchAntigravity(ctx context.Context, executable string, env []string, now time.Time) (Usage, error) {
@@ -76,6 +113,12 @@ func FetchAntigravityCredits(ctx context.Context, executable string, env []strin
 
 // UpdateAntigravityCredits 只更新余额，额度池可在其间独立刷新。
 func (s *Store) UpdateAntigravityCredits(credits *AICredits) {
+	s.UpdateAntigravityCreditsFor("", credits)
+}
+
+// UpdateAntigravityCreditsFor 按账号核对后更新 AI 积分余额，避免并发切号时把旧账号余额写给新账号。
+func (s *Store) UpdateAntigravityCreditsFor(account string, credits *AICredits) {
+	account = strings.TrimSpace(account)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.f.Off {
@@ -86,22 +129,63 @@ func (s *Store) UpdateAntigravityCredits(credits *AICredits) {
 		if credits == nil {
 			return
 		}
-		s.f.Usages = append(s.f.Usages, Usage{Agent: "antigravity", UpdatedAt: credits.At})
-		i = len(s.f.Usages) - 1
+		s.f.Usages = append(s.f.Usages, Usage{Agent: "antigravity", Account: account, UpdatedAt: credits.At})
+		slices.SortFunc(s.f.Usages, func(a, b Usage) int { return slices.Index(order, a.Agent) - slices.Index(order, b.Agent) })
+		i = slices.IndexFunc(s.f.Usages, func(u Usage) bool { return u.Agent == "antigravity" })
 	}
 	u := &s.f.Usages[i]
+	if accountChanged(u.Account, account) {
+		return
+	}
+	if u.Account == "" && account != "" {
+		u.Account = account
+	}
 	if u.AICredits == nil && credits == nil {
 		return
 	}
 	u.AICredits = credits
 	if len(u.Windows) == 0 {
-		if credits == nil && u.Plan == "" {
+		if credits == nil && u.Plan == "" && u.Account == "" {
 			s.f.Usages = slices.Delete(s.f.Usages, i, i+1)
 		} else if credits != nil {
 			u.UpdatedAt = credits.At
 		}
 	}
 	s.saveLocked()
+}
+
+// SyncAntigravityAccount 同步当前活跃的 Antigravity 账号。
+// 首次补齐时保留现有读数；账号切换时清空旧账号的套餐、窗口与积分并返回 true，供调用方立即重拉新账号额度。
+func (s *Store) SyncAntigravityAccount(account string) bool {
+	account = strings.TrimSpace(account)
+	if account == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.f.Off {
+		return false
+	}
+	i := slices.IndexFunc(s.f.Usages, func(u Usage) bool { return u.Agent == "antigravity" })
+	if i < 0 {
+		return false
+	}
+	u := &s.f.Usages[i]
+	if u.Account == "" {
+		u.Account = account
+		s.saveLocked()
+		return false
+	}
+	if strings.EqualFold(u.Account, account) {
+		if u.Account != account {
+			u.Account = account
+			s.saveLocked()
+		}
+		return false
+	}
+	*u = Usage{Agent: "antigravity", Account: account}
+	s.saveLocked()
+	return true
 }
 
 type antigravityBucket struct {
@@ -119,6 +203,7 @@ func parseAntigravityUsage(raw []byte, now time.Time) (Usage, error) {
 			Name string `json:"name"`
 			Data struct {
 				PlanTier string `json:"plan_tier"`
+				Email    string `json:"email"`
 				Groups   []struct {
 					Name    string              `json:"name"`
 					Buckets []antigravityBucket `json:"buckets"`
@@ -132,7 +217,12 @@ func parseAntigravityUsage(raw []byte, now time.Time) (Usage, error) {
 	if data.Status != "SUCCESS" || data.Turns == nil || *data.Turns != 0 || data.Command.Name != "usage" {
 		return Usage{}, fmt.Errorf("agy did not return a quota reading")
 	}
-	u := Usage{Agent: "antigravity", Plan: strings.TrimSpace(data.Command.Data.PlanTier), UpdatedAt: now.UnixMilli()}
+	u := Usage{
+		Agent:     "antigravity",
+		Plan:      strings.TrimSpace(data.Command.Data.PlanTier),
+		Account:   strings.TrimSpace(data.Command.Data.Email),
+		UpdatedAt: now.UnixMilli(),
+	}
 	for _, group := range data.Command.Data.Groups {
 		counts := make(map[int]int)
 		for _, b := range group.Buckets {

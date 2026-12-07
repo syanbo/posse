@@ -291,15 +291,23 @@ func TestClaudePlan(t *testing.T) {
 		}
 	}
 	path := filepath.Join(t.TempDir(), ".claude.json")
-	os.WriteFile(path, []byte(`{"oauthAccount":{"organizationType":"claude_max","organizationRateLimitTier":"default_claude_max_5x","userRateLimitTier":null},
+	os.WriteFile(path, []byte(`{"oauthAccount":{"emailAddress":"dev@example.com","organizationType":"claude_max","organizationRateLimitTier":"default_claude_max_5x","userRateLimitTier":null},
 		"cachedUsageUtilization":{"fetchedAtMs":1000,"utilization":{"five_hour":{"utilization":5,"resets_at":"2026-10-19T14:40:00Z"}}}}`), 0o600)
 	cache, ok := ClaudeCache(path)
-	if !ok || cache.Plan != "Max 5x" {
-		t.Fatalf("cache plan %q %v", cache.Plan, ok)
+	if !ok || cache.Plan != "Max 5x" || cache.Account != "dev@example.com" {
+		t.Fatalf("cache plan/account %q %q %v", cache.Plan, cache.Account, ok)
+	}
+	if acc, plan := ClaudeAccountInfo(path); acc != "dev@example.com" || plan != "Max 5x" {
+		t.Fatalf("ClaudeAccountInfo = %q %q", acc, plan)
 	}
 	line, _ := ClaudeStatusLine([]byte(`{"rate_limits":{"five_hour":{"used_percentage":9,"resets_at":1792402032}}}`), time.UnixMilli(2000))
-	if got := merge(cache, line); got.Plan != "Max 5x" || got.Windows[0].Percent != 9 {
+	if got := merge(cache, line); got.Plan != "Max 5x" || got.Account != "dev@example.com" || got.Windows[0].Percent != 9 {
 		t.Fatalf("merged %+v", got)
+	}
+	// 切号后不沿用旧账号的套餐和分池
+	other := Usage{Agent: "claude", Account: "other@example.com", UpdatedAt: 3000, Windows: []Window{{Percent: 1, Minutes: 300}}}
+	if got := merge(cache, other); got.Account != "other@example.com" || got.Plan != "" || len(got.Windows) != 1 || got.Windows[0].Percent != 1 {
+		t.Fatalf("merged switched claude = %+v", got)
 	}
 }
 

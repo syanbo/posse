@@ -220,3 +220,85 @@ func TestUsageOrderFromUIState(t *testing.T) {
 		t.Fatalf("usage order = %v, want %v", got, want)
 	}
 }
+
+// Antigravity 本地 OAuth 凭据切换账号后，快照检测会立即清空旧账号数据并自动触发一次强制刷新，拉回新账号额度。
+func TestAntigravityAccountSwitchTriggersRefresh(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	authPath := usage.AntigravityAuthPath(home)
+	if err := os.MkdirAll(filepath.Dir(authPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeAuth := func(email string) {
+		t.Helper()
+		if err := os.WriteFile(authPath, []byte(`{"id_token_email":"`+email+`"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// 推动 mtime 避免部分文件系统秒级精度导致同秒覆写未感知
+		future := time.Now().Add(2 * time.Second)
+		_ = os.Chtimes(authPath, future, future)
+	}
+	writeAuth("alice@gmail.com")
+
+	binDir := filepath.Join(home, "fakebin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fakeAgy := filepath.Join(binDir, "agy")
+	script := `#!/bin/sh
+if [ "$4" = /usage ]; then
+  cat <<'JSON'
+{"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"plan_tier":"Google AI Pro","groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.75}]}]}}}
+JSON
+  exit 0
+fi
+if [ "$4" = /credits ]; then
+  cat <<'JSON'
+{"status":"SUCCESS","num_turns":0,"command":{"name":"credits","data":{"remaining_credits":77}}}
+JSON
+  exit 0
+fi
+exit 2
+`
+	if err := os.WriteFile(fakeAgy, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	d := &Daemon{cfg: Config{Home: home, HistoryRoots: &history.Roots{Home: home}}}
+	d.agents.path = binDir
+	d.usage.store = usage.Open(home)
+	d.usage.store.SetGrokCloudOff(true)
+	d.usage.store.SetCodexOff(true)
+	// 预设旧账号读数与刚刷过的时间戳（在 5 分钟节流期内），验证切号会跳过节流自动重拉。
+	now := time.Now()
+	d.usage.antigravityAt = now
+	d.usage.store.Update(usage.Usage{
+		Agent:     "antigravity",
+		Account:   "alice@gmail.com",
+		Plan:      "Google AI Ultra",
+		Windows:   []usage.Window{{QuotaID: "gemini-weekly", Name: "Gemini Models", Percent: 80, Minutes: 10080}},
+		UpdatedAt: now.UnixMilli(),
+	})
+	d.usage.store.UpdateAntigravityCreditsFor("alice@gmail.com", &usage.AICredits{Remaining: 999, At: now.UnixMilli()})
+
+	// 切换到新账号
+	writeAuth("bob@company.com")
+	st := d.usageSnapshot(true)
+	if len(st.Usages) != 1 || st.Usages[0].Account != "bob@company.com" || len(st.Usages[0].Windows) != 0 || st.Usages[0].AICredits != nil {
+		t.Fatalf("snapshot right after switch leaked old account data: %+v", st.Usages)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		list := d.usage.store.List(time.Now())
+		if len(list) == 1 && list[0].Account == "bob@company.com" && len(list[0].Windows) == 1 && list[0].AICredits != nil {
+			u := list[0]
+			if u.Plan != "Google AI Pro" || u.Windows[0].Percent != 25 || u.AICredits.Remaining != 77 {
+				t.Fatalf("refreshed usage mismatch: %+v", u)
+			}
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for switched account refresh; store=%+v", d.usage.store.List(time.Now()))
+}

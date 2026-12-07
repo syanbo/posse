@@ -87,7 +87,7 @@ func fetchCodexEndpoints(ctx context.Context, client *http.Client, home string, 
 	if err != nil {
 		return Usage{}, err
 	}
-	u := Usage{Agent: "codex", Plan: titleWord(data.Plan), UpdatedAt: now.UnixMilli()}
+	u := Usage{Agent: "codex", Plan: titleWord(data.Plan), Account: CodexAccount(home), UpdatedAt: now.UnixMilli()}
 	for _, w := range []*window{data.RateLimit.Primary, data.RateLimit.Secondary} {
 		if w == nil || w.Used == nil {
 			continue
@@ -378,8 +378,44 @@ func refreshCodexCredential(ctx context.Context, client *http.Client, home, stal
 	return codexCredential(home, now)
 }
 
+// CodexAccount 读取 file 存储模式下当前 ChatGPT 登录的账号邮箱；非 file 模式或未登录时返回空。
+func CodexAccount(home string) string {
+	var config struct {
+		Store string `toml:"cli_auth_credentials_store"`
+	}
+	if _, e := toml.DecodeFile(filepath.Join(home, "config.toml"), &config); e != nil && !errors.Is(e, os.ErrNotExist) {
+		return ""
+	}
+	if config.Store != "" && config.Store != "file" {
+		return ""
+	}
+	b, e := os.ReadFile(filepath.Join(home, "auth.json"))
+	if e != nil {
+		return ""
+	}
+	var auth struct {
+		Mode   string `json:"auth_mode"`
+		Key    string `json:"OPENAI_API_KEY"`
+		Tokens struct {
+			Access string `json:"access_token"`
+			ID     string `json:"id_token"`
+		} `json:"tokens"`
+	}
+	if json.Unmarshal(b, &auth) != nil {
+		return ""
+	}
+	if auth.Mode != "" && auth.Mode != "chatgpt" || auth.Mode == "" && auth.Key != "" {
+		return ""
+	}
+	if email := strings.TrimSpace(codexClaims(auth.Tokens.ID).Email); email != "" {
+		return email
+	}
+	return strings.TrimSpace(codexClaims(auth.Tokens.Access).Email)
+}
+
 type codexTokenClaims struct {
-	Expiry int64 `json:"exp"`
+	Expiry int64  `json:"exp"`
+	Email  string `json:"email"`
 	Auth   struct {
 		Account string `json:"chatgpt_account_id"`
 	} `json:"https://api.openai.com/auth"`

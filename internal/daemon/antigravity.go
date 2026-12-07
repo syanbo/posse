@@ -67,6 +67,7 @@ type antigravityStatus struct {
 		} `json:"current_usage"`
 	} `json:"context_window"`
 	PlanTier   string                                  `json:"plan_tier"`
+	Email      string                                  `json:"email"`
 	Quota      map[string]usage.AntigravityStatusQuota `json:"quota"`
 	AgentState string                                  `json:"agent_state"`
 	TaskCount  int                                     `json:"task_count"`
@@ -109,11 +110,27 @@ func (d *Daemon) antigravityStatusline(ctx context.Context, raw json.RawMessage)
 		return nil, nil
 	}
 	if d.usageAgentOn("antigravity") {
-		if len(p.Payload.Quota) > 0 {
-			d.usage.store.UpdateAntigravityStatusQuota(p.Payload.Quota, p.At)
-		}
-		if plan := strings.TrimSpace(p.Payload.PlanTier); plan != "" {
-			d.usage.store.UpdateAntigravityStatusPlan(plan, p.At)
+		email := strings.TrimSpace(p.Payload.Email)
+		active := d.antigravityAuthAccount()
+		// 本地凭据已指向另一账号时，忽略换号前旧 agy 终端上报的额度与档位，防止回写污染新账号。
+		if active == "" || email == "" || strings.EqualFold(active, email) {
+			account := cmp.Or(active, email)
+			switched := account != "" && d.usage.store.SyncAntigravityAccount(account)
+			if switched {
+				go d.antigravityAsk(context.Background(), true)
+			}
+			// 刚检测到凭据切号但状态栏未携带 email 时，无法确认该终端属于新账号，跳过本次额度与档位覆盖。
+			if !switched || email != "" {
+				if len(p.Payload.Quota) > 0 {
+					d.usage.store.UpdateAntigravityStatusQuota(p.Payload.Quota, p.At)
+				}
+				if plan := strings.TrimSpace(p.Payload.PlanTier); plan != "" {
+					d.usage.store.UpdateAntigravityStatusPlan(plan, p.At)
+				}
+				if account != "" {
+					d.usage.store.SyncAntigravityAccount(account)
+				}
+			}
 		}
 	}
 	if id == "" {

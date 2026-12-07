@@ -45,29 +45,37 @@ type usageState struct {
 	grok  *usage.GrokLog
 	http  *http.Client
 
-	mu                 sync.Mutex
-	grokAt             time.Time
-	codexAt            map[string]time.Time // 按会话文件
-	claudeMod          time.Time            // 上次读 Claude 缓存时文件的修改时间
-	claudeAt           time.Time            // statusLine 上报时上次看缓存的时间
-	grokCloudAt        time.Time
-	grokCloudBusy      bool
-	codexAskAt         time.Time
-	codexPending       chan struct{}
-	codexError         string
-	antigravityAt      time.Time
-	antigravityPending chan struct{}
-	disabled           []string // 上次给界面读数时关掉的 agent，用来认出重新打开的
+	mu                     sync.Mutex
+	grokAt                 time.Time
+	codexAt                map[string]time.Time // 按会话文件
+	claudeMod              time.Time            // 上次读 Claude 缓存时文件的修改时间
+	claudeAt               time.Time            // statusLine 上报时上次看缓存的时间
+	claudeAccount          string
+	claudePlan             string
+	grokCloudAt            time.Time
+	grokCloudBusy          bool
+	codexAskAt             time.Time
+	codexPending           chan struct{}
+	codexError             string
+	antigravityAt          time.Time
+	antigravityPending     chan struct{}
+	antigravityAuthPath    string
+	antigravityAuthMod     time.Time
+	antigravityAuthSize    int64
+	antigravityAuthValid   bool
+	antigravityAuthAccount string
+	disabled               []string // 上次给界面读数时关掉的 agent，用来认出重新打开的
 }
 
 // usageStatus 随 daemon.status 给界面。
 type usageStatus struct {
-	Usages       []usage.Usage `json:"usages"`
-	Off          bool          `json:"off"`
-	GrokCloudOff bool          `json:"cursorOff"` // 键名沿用合并前的 cursorOff
-	CodexOff     bool          `json:"codexOff"`
-	CodexError   string        `json:"codexError,omitempty"`
-	CodexReading bool          `json:"codexReading,omitempty"`
+	Usages             []usage.Usage `json:"usages"`
+	Off                bool          `json:"off"`
+	GrokCloudOff       bool          `json:"cursorOff"` // 键名沿用合并前的 cursorOff
+	CodexOff           bool          `json:"codexOff"`
+	CodexError         string        `json:"codexError,omitempty"`
+	CodexReading       bool          `json:"codexReading,omitempty"`
+	AntigravityReading bool          `json:"antigravityReading,omitempty"`
 }
 
 func (d *Daemon) openUsage() {
@@ -85,11 +93,62 @@ func (d *Daemon) usageStart() {
 	}
 	d.claudeCacheUsage()
 	d.codexLatest()
+	d.syncAntigravityAccount(false)
 	go d.codexAsk(context.Background(), false)
 	go d.antigravityAsk(context.Background(), false)
 	d.grokUsage(true)
 	// Grok 2.x 本地没有用量，不查就要等到下次用 Grok 才有
 	d.grokCloudUsage(false)
+}
+
+// antigravityAuthAccount 读取 agy 本地 OAuth 凭据里的当前账号邮箱，按文件修改时间与大小缓存以减少重复读盘。
+func (d *Daemon) antigravityAuthAccount() string {
+	home := d.agentDataHome()
+	path := usage.AntigravityAuthPath(home)
+	if path == "" {
+		return ""
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		d.usage.mu.Lock()
+		d.usage.antigravityAuthPath = ""
+		d.usage.antigravityAuthValid = false
+		d.usage.antigravityAuthAccount = ""
+		d.usage.mu.Unlock()
+		return ""
+	}
+	d.usage.mu.Lock()
+	if d.usage.antigravityAuthValid && d.usage.antigravityAuthPath == path &&
+		d.usage.antigravityAuthMod.Equal(fi.ModTime()) && d.usage.antigravityAuthSize == fi.Size() {
+		account := d.usage.antigravityAuthAccount
+		d.usage.mu.Unlock()
+		return account
+	}
+	d.usage.mu.Unlock()
+	account := usage.AntigravityAccount(home)
+	d.usage.mu.Lock()
+	d.usage.antigravityAuthPath = path
+	d.usage.antigravityAuthMod = fi.ModTime()
+	d.usage.antigravityAuthSize = fi.Size()
+	d.usage.antigravityAuthValid = true
+	d.usage.antigravityAuthAccount = account
+	d.usage.mu.Unlock()
+	return account
+}
+
+// syncAntigravityAccount 同步 agy 本地凭据中的账号；若检测到切号且允许刷新，立即触发一次强制查询。
+func (d *Daemon) syncAntigravityAccount(triggerRefresh bool) string {
+	if !d.usageAgentOn("antigravity") {
+		return ""
+	}
+	account := d.antigravityAuthAccount()
+	if account == "" {
+		return ""
+	}
+	if d.usage.store.SyncAntigravityAccount(account) && triggerRefresh {
+		go d.antigravityAsk(context.Background(), true)
+	}
+	return account
 }
 
 func (d *Daemon) antigravityAsk(ctx context.Context, force bool) {
@@ -117,30 +176,47 @@ func (d *Daemon) antigravityAsk(ctx context.Context, force bool) {
 		done = make(chan struct{})
 		s.antigravityAt, s.antigravityPending = time.Now(), done
 		go func() {
+			account := usage.AntigravityAccount(d.agentDataHome())
+			sameAccount := func() bool {
+				if account == "" {
+					return true
+				}
+				cur := usage.AntigravityAccount(d.agentDataHome())
+				return cur == "" || strings.EqualFold(cur, account)
+			}
 			queryCtx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 			env := term.Environ(nil)
 			u, err := usage.FetchAntigravity(queryCtx, executable, env, time.Now())
 			cancel()
 			if err != nil {
 				log.Printf("antigravity usage: %v", err)
-			} else if d.usageAgentOn("antigravity") {
+			} else if d.usageAgentOn("antigravity") && sameAccount() {
+				if u.Account == "" {
+					u.Account = account
+				}
 				u.UpdatedAt = time.Now().UnixMilli()
 				s.store.Update(u)
 			}
-			if d.usageAgentOn("antigravity") {
+			if d.usageAgentOn("antigravity") && sameAccount() {
 				creditsCtx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 				credits, err := usage.FetchAntigravityCredits(creditsCtx, executable, env, time.Now())
 				cancel()
 				if err != nil {
 					log.Printf("antigravity credits: %v", err)
-				} else if d.usageAgentOn("antigravity") {
-					s.store.UpdateAntigravityCredits(credits)
+				} else if d.usageAgentOn("antigravity") && sameAccount() {
+					s.store.UpdateAntigravityCreditsFor(account, credits)
 				}
 			}
+			resync := !sameAccount()
 			s.mu.Lock()
 			s.antigravityPending = nil
 			close(done)
 			s.mu.Unlock()
+			// 查询过程中如果用户再次切号，立即为新账号补查一次，避免停留在空白占位。
+			if resync && d.usageAgentOn("antigravity") {
+				d.syncAntigravityAccount(false)
+				go d.antigravityAsk(context.Background(), true)
+			}
 		}()
 	}
 	s.mu.Unlock()
@@ -183,16 +259,21 @@ func (d *Daemon) usageSnapshot(refresh bool) *usageStatus {
 			go d.usageStart()
 		}
 	}
+	d.syncAntigravityAccount(refresh)
 	d.usage.mu.Lock()
 	codexError, codexReading := d.usage.codexError, d.usage.codexPending != nil
+	antigravityReading := d.usage.antigravityPending != nil
 	d.usage.mu.Unlock()
 	installed := d.installedAgents()
 	if slices.Contains(off, "codex") || d.usage.store.CodexOff() || (installed != nil && !slices.Contains(installed, "codex")) {
 		codexError, codexReading = "", false
 	}
+	if slices.Contains(off, "antigravity") || (installed != nil && !slices.Contains(installed, "antigravity")) {
+		antigravityReading = false
+	}
 	list := slices.DeleteFunc(d.usage.store.List(time.Now()), func(u usage.Usage) bool { return slices.Contains(off, u.Agent) })
 	sortUsagesByOrder(list, loadUIUsageOrder(d.cfg.Home))
-	return &usageStatus{Usages: list, GrokCloudOff: d.usage.store.GrokCloudOff(), CodexOff: d.usage.store.CodexOff(), CodexError: codexError, CodexReading: codexReading}
+	return &usageStatus{Usages: list, GrokCloudOff: d.usage.store.GrokCloudOff(), CodexOff: d.usage.store.CodexOff(), CodexError: codexError, CodexReading: codexReading, AntigravityReading: antigravityReading}
 }
 
 // loadUIUsageOrder 只读加载本机 ui.json 里桌面端拖动保存的 usageOrder，供手机端与 CLI 同步套餐展示顺序。
@@ -263,6 +344,7 @@ func (d *Daemon) usageHook(agentName, event string, payload json.RawMessage) {
 				// token_count 和 hook 几乎同时写，稍等一下再读
 				time.Sleep(500 * time.Millisecond)
 				if u, ok := usage.CodexRollout(p.TranscriptPath); ok {
+					u.Account = usage.CodexAccount(usage.CodexHome())
 					d.usage.store.Update(u)
 				}
 			}()
@@ -288,8 +370,39 @@ func (d *Daemon) claudeCacheUsage() {
 		return
 	}
 	if u, ok := usage.ClaudeCache(path); ok {
+		d.usage.mu.Lock()
+		d.usage.claudeAccount, d.usage.claudePlan = u.Account, u.Plan
+		d.usage.mu.Unlock()
 		d.usage.store.Update(u)
+	} else {
+		account, plan := usage.ClaudeAccountInfo(path)
+		d.usage.mu.Lock()
+		d.usage.claudeAccount, d.usage.claudePlan = account, plan
+		d.usage.mu.Unlock()
 	}
+}
+
+func (d *Daemon) claudeAccountInfo() (account, plan string) {
+	path := usage.ClaudeConfigPath()
+	fi, err := os.Stat(path)
+	if err != nil {
+		return "", ""
+	}
+	d.usage.mu.Lock()
+	if fi.ModTime().Equal(d.usage.claudeMod) {
+		account, plan = d.usage.claudeAccount, d.usage.claudePlan
+		d.usage.mu.Unlock()
+		return account, plan
+	}
+	d.usage.mu.Unlock()
+	account, plan = usage.ClaudeAccountInfo(path)
+	d.usage.mu.Lock()
+	// 仅在不覆盖尚未读取的 cachedUsageUtilization 变更检测时缓存账号信息
+	if fi.ModTime().Equal(d.usage.claudeMod) {
+		d.usage.claudeAccount, d.usage.claudePlan = account, plan
+	}
+	d.usage.mu.Unlock()
+	return account, plan
 }
 
 // grokUsage 在 grok 终端标题变化时读日志新增的部分。
@@ -478,6 +591,15 @@ func (d *Daemon) usageReport(ctx context.Context, raw json.RawMessage) (any, err
 	u, ok := usage.ClaudeStatusLine(p.Payload, time.Now())
 	if !ok {
 		return map[string]bool{"updated": false}, nil
+	}
+	if u.Account == "" || u.Plan == "" {
+		account, plan := d.claudeAccountInfo()
+		if u.Account == "" {
+			u.Account = account
+		}
+		if u.Plan == "" {
+			u.Plan = plan
+		}
 	}
 	d.usage.mu.Lock()
 	due := time.Since(d.usage.claudeAt) >= claudeCacheEvery

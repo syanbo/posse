@@ -7,10 +7,12 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"posse/internal/rpc"
+	plan "posse/internal/usage"
 )
 
 func TestStatuslineReportsContextWithoutUserStatusline(t *testing.T) {
@@ -69,5 +71,39 @@ func TestStatuslineReportsContextWithoutUserStatusline(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("context without rate_limits was not reported")
+	}
+}
+
+func TestCmdUsagePrintsAccount(t *testing.T) {
+	dir, err := os.MkdirTemp("", "usage-cli")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	sock := filepath.Join(dir, "s.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	srv := rpc.NewServer()
+	srv.Handle("usage.get", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{
+			"usages": []plan.Usage{
+				{Agent: "antigravity", Plan: "Google AI Ultra", Account: "alice@gmail.com", UpdatedAt: time.Now().UnixMilli(), Windows: []plan.Window{{Minutes: 300, Percent: 12}}},
+				{Agent: "codex", Account: "codex@example.com", UpdatedAt: time.Now().UnixMilli(), Windows: []plan.Window{{Minutes: 300, Percent: 5}}},
+			},
+		}, nil
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go srv.Serve(ctx, ln)
+	var out, errOut bytes.Buffer
+	if err := cmdUsage(&env{socket: sock, out: &out, errOut: &errOut}, nil); err != nil {
+		t.Fatal(err)
+	}
+	text := out.String()
+	if !strings.Contains(text, "antigravity (Google AI Ultra, alice@gmail.com)") || !strings.Contains(text, "codex (codex@example.com)") {
+		t.Fatalf("unexpected usage output:\n%s", text)
 	}
 }

@@ -19,12 +19,13 @@ import (
 // planStatus 是常驻进程记下的各家套餐用量（internal/daemon/usage.go），随 daemon.status 来；
 // 旧常驻进程没有这个字段时为空。
 type planStatus struct {
-	Usages       []usage.Usage `json:"usages"`
-	Off          bool          `json:"off"` // 设置里整个关掉了：状态栏不显示，常驻进程也不读
-	CursorOff    bool          `json:"cursorOff"`
-	CodexOff     bool          `json:"codexOff"`
-	CodexError   string        `json:"codexError,omitempty"`
-	CodexReading bool          `json:"codexReading,omitempty"`
+	Usages             []usage.Usage `json:"usages"`
+	Off                bool          `json:"off"` // 设置里整个关掉了：状态栏不显示，常驻进程也不读
+	CursorOff          bool          `json:"cursorOff"`
+	CodexOff           bool          `json:"codexOff"`
+	CodexError         string        `json:"codexError,omitempty"`
+	CodexReading       bool          `json:"codexReading,omitempty"`
+	AntigravityReading bool          `json:"antigravityReading,omitempty"`
 }
 
 // 用量到这里用红色：快要被限流了。
@@ -182,7 +183,7 @@ func (a *app) planButton(c *ui.Context, st *planStatus) {
 	}
 	var shown []usage.Usage
 	for _, u := range st.Usages {
-		if len(u.Windows) > 0 || u.AICredits != nil {
+		if len(u.Windows) > 0 || u.AICredits != nil || (u.Agent == "antigravity" && st.AntigravityReading && u.Account != "") {
 			shown = append(shown, u)
 		}
 	}
@@ -606,19 +607,25 @@ func (a *app) planPanel(c *ui.Context, us []usage.Usage) {
 					}
 					sec := ui.Column(c.Key(u.Agent)).Padding(topPad, 0, bottomPad, 0).Gap(8)
 					sec.Children(func() {
-						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-							agentTile(c, u.Agent, smallIcon())
-							ui.Text(c, agentTitle(u.Agent)).FontSize(fsBody).FontWeight(fwMedium).Shrink(0)
-							if u.Plan != "" {
-								ui.Text(c, strings.Replace(u.Plan, "/mo", L(c).UsagePerMonth(), 1)).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(1)
-							}
-							ui.Spacer(c)
-							// 刷新状态占用读数时间的位置，避免临时加行使底部浮层上下跳动。
-							if u.Agent == "codex" && a.daemon.Usage != nil && a.daemon.Usage.CodexReading {
-								ui.Text(c, L(c).UsageRefreshing()).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
-							} else if u.UpdatedAt > 0 {
-								ui.Text(c, planReadingAge(L(c), u, now)).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0).
-									Tooltip(L(c).UsageReadAt(L(c).AppDateTime(time.UnixMilli(u.UpdatedAt).Local())))
+						ui.Column(c).Gap(2).Children(func() {
+							ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+								agentTile(c, u.Agent, smallIcon())
+								ui.Text(c, agentTitle(u.Agent)).FontSize(fsBody).FontWeight(fwMedium).Shrink(0)
+								if u.Plan != "" {
+									ui.Text(c, strings.Replace(u.Plan, "/mo", L(c).UsagePerMonth(), 1)).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(1)
+								}
+								ui.Spacer(c)
+								// 刷新状态占用读数时间的位置，避免临时加行使底部浮层上下跳动。
+								if (u.Agent == "codex" && a.daemon.Usage != nil && a.daemon.Usage.CodexReading) ||
+									(u.Agent == "antigravity" && a.daemon.Usage != nil && a.daemon.Usage.AntigravityReading) {
+									ui.Text(c, L(c).UsageRefreshing()).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+								} else if u.UpdatedAt > 0 {
+									ui.Text(c, planReadingAge(L(c), u, now)).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0).
+										Tooltip(L(c).UsageReadAt(L(c).AppDateTime(time.UnixMilli(u.UpdatedAt).Local())))
+								}
+							})
+							if u.Account != "" {
+								ui.Text(c, u.Account).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Tooltip(u.Account)
 							}
 						})
 						if u.Agent == "codex" {
