@@ -511,9 +511,6 @@ func (a *app) changesButton(c *ui.Context, w *workspace) {
 			if s.deleted > 0 {
 				stat("-"+strconv.Itoa(s.deleted), t.TextMuted)
 			}
-			if v.repos.partial {
-				stat("…", t.TextMuted)
-			}
 		})
 	})
 	if b.Clicked() {

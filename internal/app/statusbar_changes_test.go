@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -158,13 +159,16 @@ func TestStatusBarChangesMultiRepoAndTooltip(t *testing.T) {
 		}
 	}
 
-	// 芯片按分类渲染紧凑计数，partial 扫描时末尾追加 "…"。
+	// 芯片按分类渲染紧凑计数；partial 扫描提示仅保留在悬停提示中，不在芯片末尾追加 "…"。
 	tt := newTester(a.build, 1200, 760)
 	tt.Frame()
-	for _, want := range []string{"!1", "+1", "~10", "…"} {
+	for _, want := range []string{"!1", "+1", "~10"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected multi-repo partial badge text %q, got %v", want, tt.Texts())
 		}
+	}
+	if slices.Contains(tt.Texts(), "…") {
+		t.Fatalf("multi-repo partial badge should not render ellipsis, got %v", tt.Texts())
 	}
 }
 
