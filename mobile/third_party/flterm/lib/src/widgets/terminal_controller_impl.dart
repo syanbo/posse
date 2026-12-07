@@ -367,7 +367,8 @@ class TerminalControllerImpl extends TerminalController
       if (_extendSelection(event.logicalKey)) return .handled;
     }
 
-    final key = keyFromPhysical(event.physicalKey);
+    // Posse: Android 软键盘发的 KeyEvent scanCode 为 0，physicalKey 落在扩展平面查不到，回退按 logicalKey 识别。
+    final key = resolveTerminalKey(event.physicalKey, event.logicalKey);
     final KeyAction? action = switch (event) {
       KeyDownEvent() => .press,
       KeyUpEvent() => .release,

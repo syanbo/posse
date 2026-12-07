@@ -13,3 +13,4 @@
 - **Grok 边缘色延伸**：Grok 满格涂 `#141414` 且不查背景色，须将行首尾色延伸到边距避免画框感。
 - **`CSI 3J` 清屏防闪**：Cursor/Ink 重绘不带模式 2026 同步更新，按输入流计数 `CSI 3J` 短暂挂起帧（上限 1s、切备用屏立即刷），不可用 scrollback 长度变小判断（环形淘汰也会变小）。
 - **小字号 ASCII 水平拉伸**：手机小字号下 `----|` 子像素宽度比 ceil 到物理像素的格宽短 >10%，须拉伸对齐。
+- **Android 软键盘 `scanCode == 0` 回退 `logicalKey`**：华为安全键盘（`com.huawei.secime`）等 Android 软键盘按退格/功能键发 `sendKeyEvent(KEYCODE_DEL)` 且 `scanCode == 0`，Flutter 将 `physicalKey` 落到 Android 扩展平面导致 `keyFromPhysical` 查表失败；`handleKeyEvent` 须在未命中时回退 `keyFromLogical`，且非组合态哨兵被删空或光标移到 0 时立即复位哨兵。

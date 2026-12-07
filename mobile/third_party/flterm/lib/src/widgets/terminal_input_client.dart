@@ -198,6 +198,12 @@ final class TerminalInputClient with DeltaTextInputClient {
       _processDelta(delta, fromCompositionInBatch: fromCompositionInBatch);
       fromCompositionInBatch = fromCompositionInBatch || _hadVisiblePreeditText;
     }
+    // Posse: 整批 delta 结束后若不在组合态且哨兵被删空或光标偏离（如删除完组合串、光标移到 0），
+    // 统一复位哨兵，避免后续 deleteSurroundingText 无字符可删，同时不破坏同批后续 delta 的 apply。
+    // 只校验文本与选区偏移，避免因 affinity/collapsed composing 差异与平台来回 ping-pong。
+    if (!hasActiveComposition && !_hadVisiblePreeditText && !_isSentinelAligned) {
+      _resetBuffer();
+    }
     if (expireSuppressionAfterBatch &&
         _committedCompositionEdit == .suppressNextDeletionDelta) {
       _clearCommittedCompositionEdit();
@@ -370,9 +376,17 @@ final class TerminalInputClient with DeltaTextInputClient {
     }
   }
 
+  bool get _isSentinelAligned =>
+      _value.text == _sentinel.text &&
+      _value.selection.baseOffset == _sentinel.selection.baseOffset &&
+      _value.selection.extentOffset == _sentinel.selection.extentOffset;
+
   void _resetBuffer() {
     _value = _sentinel;
-    _connection?.setEditingState(_value);
+    final connection = _connection;
+    if (connection != null && connection.attached) {
+      connection.setEditingState(_value);
+    }
   }
 
   void _resetInputState() {

@@ -1,4 +1,5 @@
-import 'package:flutter/services.dart' show PhysicalKeyboardKey;
+import 'package:flutter/services.dart'
+    show LogicalKeyboardKey, PhysicalKeyboardKey;
 import 'package:libghostty/libghostty.dart' show Key;
 
 final Map<int, Key> _codepointToKey = {
@@ -183,6 +184,85 @@ final Map<PhysicalKeyboardKey, Key> _keyMap = {
   PhysicalKeyboardKey.audioVolumeUp: Key.audioVolumeUp,
 };
 
+// Posse: Android 软键盘（含华为安全键盘、小艺输入法等）发出的 KeyEvent 没有硬件 scanCode（为 0），
+// Flutter 会把 physicalKey 映射到 Android 扩展平面导致 _keyMap 查表失败；回退按 logicalKey 映射。
+// 刻意不包含音量键等系统键，避免在 Kitty 键盘协议下误拦截手机系统按键。
+final Map<LogicalKeyboardKey, Key> _logicalKeyMap = {
+  LogicalKeyboardKey.altLeft: Key.altLeft,
+  LogicalKeyboardKey.altRight: Key.altRight,
+  LogicalKeyboardKey.controlLeft: Key.controlLeft,
+  LogicalKeyboardKey.controlRight: Key.controlRight,
+  LogicalKeyboardKey.metaLeft: Key.metaLeft,
+  LogicalKeyboardKey.metaRight: Key.metaRight,
+  LogicalKeyboardKey.shiftLeft: Key.shiftLeft,
+  LogicalKeyboardKey.shiftRight: Key.shiftRight,
+  LogicalKeyboardKey.capsLock: Key.capsLock,
+  LogicalKeyboardKey.numLock: Key.numLock,
+
+  LogicalKeyboardKey.backspace: Key.backspace,
+  LogicalKeyboardKey.enter: Key.enter,
+  LogicalKeyboardKey.space: Key.space,
+  LogicalKeyboardKey.tab: Key.tab,
+
+  LogicalKeyboardKey.arrowDown: Key.arrowDown,
+  LogicalKeyboardKey.arrowLeft: Key.arrowLeft,
+  LogicalKeyboardKey.arrowRight: Key.arrowRight,
+  LogicalKeyboardKey.arrowUp: Key.arrowUp,
+  LogicalKeyboardKey.delete: Key.delete,
+  LogicalKeyboardKey.end: Key.end,
+  LogicalKeyboardKey.home: Key.home,
+  LogicalKeyboardKey.insert: Key.insert,
+  LogicalKeyboardKey.pageDown: Key.pageDown,
+  LogicalKeyboardKey.pageUp: Key.pageUp,
+
+  LogicalKeyboardKey.escape: Key.escape,
+  LogicalKeyboardKey.f1: Key.f1,
+  LogicalKeyboardKey.f2: Key.f2,
+  LogicalKeyboardKey.f3: Key.f3,
+  LogicalKeyboardKey.f4: Key.f4,
+  LogicalKeyboardKey.f5: Key.f5,
+  LogicalKeyboardKey.f6: Key.f6,
+  LogicalKeyboardKey.f7: Key.f7,
+  LogicalKeyboardKey.f8: Key.f8,
+  LogicalKeyboardKey.f9: Key.f9,
+  LogicalKeyboardKey.f10: Key.f10,
+  LogicalKeyboardKey.f11: Key.f11,
+  LogicalKeyboardKey.f12: Key.f12,
+  LogicalKeyboardKey.f13: Key.f13,
+  LogicalKeyboardKey.f14: Key.f14,
+  LogicalKeyboardKey.f15: Key.f15,
+  LogicalKeyboardKey.f16: Key.f16,
+  LogicalKeyboardKey.f17: Key.f17,
+  LogicalKeyboardKey.f18: Key.f18,
+  LogicalKeyboardKey.f19: Key.f19,
+  LogicalKeyboardKey.f20: Key.f20,
+  LogicalKeyboardKey.f21: Key.f21,
+  LogicalKeyboardKey.f22: Key.f22,
+  LogicalKeyboardKey.f23: Key.f23,
+  LogicalKeyboardKey.f24: Key.f24,
+
+  LogicalKeyboardKey.numpad0: Key.numpad0,
+  LogicalKeyboardKey.numpad1: Key.numpad1,
+  LogicalKeyboardKey.numpad2: Key.numpad2,
+  LogicalKeyboardKey.numpad3: Key.numpad3,
+  LogicalKeyboardKey.numpad4: Key.numpad4,
+  LogicalKeyboardKey.numpad5: Key.numpad5,
+  LogicalKeyboardKey.numpad6: Key.numpad6,
+  LogicalKeyboardKey.numpad7: Key.numpad7,
+  LogicalKeyboardKey.numpad8: Key.numpad8,
+  LogicalKeyboardKey.numpad9: Key.numpad9,
+  LogicalKeyboardKey.numpadAdd: Key.numpadAdd,
+  LogicalKeyboardKey.numpadDecimal: Key.numpadDecimal,
+  LogicalKeyboardKey.numpadDivide: Key.numpadDivide,
+  LogicalKeyboardKey.numpadEnter: Key.numpadEnter,
+  LogicalKeyboardKey.numpadEqual: Key.numpadEqual,
+  LogicalKeyboardKey.numpadMultiply: Key.numpadMultiply,
+  LogicalKeyboardKey.numpadSubtract: Key.numpadSubtract,
+  LogicalKeyboardKey.numpadComma: Key.numpadComma,
+  LogicalKeyboardKey.numpadParenLeft: Key.numpadParenLeft,
+  LogicalKeyboardKey.numpadParenRight: Key.numpadParenRight,
+};
+
 final Map<Key, int> _keyToCodepoint = {
   Key.backquote: 0x60,
   Key.backslash: 0x5c,
@@ -212,6 +292,27 @@ Key? keyFromCodepoint(int codepoint) => _codepointToKey[codepoint];
 /// Returns [Key.unidentified] for unmapped physical keys.
 Key keyFromPhysical(PhysicalKeyboardKey physical) {
   return _keyMap[physical] ?? .unidentified;
+}
+
+final Map<int, Key> _unshiftedCodepointToKey = {
+  for (final entry in _keyToCodepoint.entries) entry.value: entry.key,
+};
+
+/// Posse: 当物理键未命中（如 Android 软键盘 scanCode 为 0）时，按逻辑键映射到 libghostty [Key]。
+/// 仅回退功能/控制键与未加 Shift 的基础 ASCII 键，避免把 Shift 符号错标成无修饰底键。
+Key keyFromLogical(LogicalKeyboardKey logical) {
+  final mapped = _logicalKeyMap[logical];
+  if (mapped != null) return mapped;
+  return _unshiftedCodepointToKey[logical.keyId] ?? .unidentified;
+}
+
+/// Posse: 优先按物理键识别终端按键，未命中时回退按逻辑键识别。
+Key resolveTerminalKey(
+  PhysicalKeyboardKey physical,
+  LogicalKeyboardKey logical,
+) {
+  final key = keyFromPhysical(physical);
+  return key != .unidentified ? key : keyFromLogical(logical);
 }
 
 /// Returns the lowercase ASCII codepoint for [key], or 0 for non-character
