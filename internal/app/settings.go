@@ -255,9 +255,7 @@ func (a *app) screenSaverSection(c *ui.Context) {
 			owner.startScreenSaver()
 		}
 	}, func() {
-		ui.Column(c).Padding(12, cardPad).Gap(12).Children(func() {
-			owner.screenSaverControls(c)
-		})
+		owner.screenSaverControls(c)
 	})
 }
 

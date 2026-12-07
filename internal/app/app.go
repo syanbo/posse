@@ -158,6 +158,7 @@ type daemonStatus struct {
 	HistoryGen   uint64            `json:"historyGen"`   // 会话索引做完的次数，旧常驻进程没有时为 0
 	MobileOnline []string          `json:"mobileOnline"` // 现在连着的手机，旧常驻进程没有这个字段
 	DeskViewer   string            `json:"deskViewer"`   // 正在看桌面的手机
+	DeskSeq      uint64            `json:"deskSeq"`      // 远程桌面状态单调序号
 	DeskMissing  []string          `json:"deskMissing"`  // 看桌面缺的授权：screen、accessibility
 	Agents       []string          `json:"agents"`       // 目标主机装了的 agent，旧常驻进程没有、或还没检测完时为 nil
 	Chat         *rpc.ChatLocation `json:"chat,omitempty"`
@@ -1013,7 +1014,7 @@ func (a *app) refreshRequest(q appRequest) {
 	if err != nil {
 		r = pollResult{err: errtext.Text(err)}
 		if statusOK {
-			r.daemonInfo = daemonStatus{Version: st.Version, Build: st.Build, Edition: st.Edition, Pid: st.Pid, Home: st.Home, Terminals: st.Terminals, StartedAt: st.StartedAt, DeskViewer: st.DeskViewer}
+			r.daemonInfo = daemonStatus{Version: st.Version, Build: st.Build, Edition: st.Edition, Pid: st.Pid, Home: st.Home, Terminals: st.Terminals, StartedAt: st.StartedAt, DeskViewer: st.DeskViewer, DeskSeq: st.DeskSeq}
 			if !q.client.Remote {
 				a.autoUpgrade(r.daemonInfo)
 			}
@@ -1036,7 +1037,7 @@ func (a *app) refreshRequest(q appRequest) {
 		}
 		r.running, r.daemonKB, r.selfKB, r.termKB, r.awake = st.Running, st.FootprintKB, self, a.lastTerm, st.Awake
 		r.usage = st.Usage
-		r.daemonInfo = daemonStatus{Version: st.Version, Build: st.Build, Edition: st.Edition, Pid: st.Pid, Home: st.Home, Terminals: st.Terminals, StartedAt: st.StartedAt, MobileOnline: st.MobileOnline, DeskViewer: st.DeskViewer, DeskMissing: st.DeskMissing, Agents: st.Agents, Chat: st.Chat}
+		r.daemonInfo = daemonStatus{Version: st.Version, Build: st.Build, Edition: st.Edition, Pid: st.Pid, Home: st.Home, Terminals: st.Terminals, StartedAt: st.StartedAt, MobileOnline: st.MobileOnline, DeskViewer: st.DeskViewer, DeskSeq: st.DeskSeq, DeskMissing: st.DeskMissing, Agents: st.Agents, Chat: st.Chat}
 		r.daemonMB, r.selfMB, r.totalMB = mb(st.FootprintKB), mb(self), mb(st.FootprintKB+self+a.lastTerm)
 		if !q.client.Remote {
 			a.autoUpgrade(r.daemonInfo)
@@ -1073,9 +1074,9 @@ func (a *app) refreshRequest(q appRequest) {
 			if !a.remoteHost() && a == a.windowOwner() {
 				if r.daemonInfo.Pid != 0 {
 					a.onLocalDaemonPid(r.daemonInfo.Pid)
-					a.syncScreenSaverDeskViewer(r.daemonInfo.DeskViewer)
+					a.syncScreenSaverDeskViewerFromPoll(r.daemonInfo.DeskViewer, r.daemonInfo.DeskSeq)
 				} else {
-					a.syncScreenSaverDeskViewer("")
+					a.onScreenSaverDaemonLost()
 				}
 			}
 			return
@@ -1108,7 +1109,7 @@ func (a *app) refreshRequest(q appRequest) {
 			a.invalidatePluginDeviceWindows()
 			if a == a.windowOwner() {
 				a.onLocalDaemonPid(info.Pid)
-				a.syncScreenSaverDeskViewer(info.DeskViewer)
+				a.syncScreenSaverDeskViewerFromPoll(info.DeskViewer, info.DeskSeq)
 			}
 		}
 	})

@@ -265,15 +265,15 @@ func deskSpawnArgs(base []string, display uint32) []string {
 	return args
 }
 
-// deskSpawnFirst 拉起子进程并读到第一帧配置。失败时子进程已经停掉。
-func deskSpawnFirst(args []string) (deskProc, []byte, byte, error) {
+// deskSpawnFirst 拉起子进程并读到第一帧配置（含首帧锁屏态）。失败时子进程已经停掉。
+func deskSpawnFirst(args []string) (deskProc, []byte, byte, bool, error) {
 	proc, err := deskSpawn(args)
 	if err != nil {
-		return nil, nil, 0, err
+		return nil, nil, 0, false, err
 	}
-	head, status, err := deskFirstFrames(proc.Frames())
+	head, status, locked, err := deskFirstFrames(proc.Frames())
 	if err != nil || status == desk.StatusNoScreen {
 		stopDeskProc(proc)
 	}
-	return proc, head, status, err
+	return proc, head, status, locked, err
 }

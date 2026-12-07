@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -35,11 +36,13 @@ const (
 	screenSaverUnlockShortcut = "shortcut"
 	screenSaverUnlockPassword = "password"
 
-	screenSaverDefaultIdleMinutes = 5
-	screenSaverDebounce           = 300 * time.Millisecond
-	screenSaverWakeHint           = 4 * time.Second
-	screenSaverWakePassword       = 20 * time.Second
-	screenSaverLocalProbeTimeout  = 2 * time.Second
+	screenSaverDefaultIdleMinutes        = 5
+	screenSaverDebounce                  = 300 * time.Millisecond
+	screenSaverWakeHint                  = 4 * time.Second
+	screenSaverWakePassword              = 20 * time.Second
+	screenSaverLocalProbeTimeout         = 2 * time.Second
+	screenSaverRemoteUnlockArmTimeout    = 8 * time.Second
+	screenSaverRemoteUnlockConfirmWindow = 2 * time.Second
 	// 点阵时钟秒切换采用 Dots Engine 的 flow 过渡（约 280ms 缓入缓出），过渡结束后停帧不空转。
 	dotClockMorphDuration = 280 * time.Millisecond
 	dotClockMorphFrame    = time.Second / 60
@@ -85,8 +88,16 @@ type shieldWindow interface {
 type localDaemonSnapshot struct {
 	Pid        int
 	DeskViewer string
+	DeskSeq    uint64
 	AwakeMode  string
 	HasAwake   bool
+}
+
+type deskLocalEvent struct {
+	Event  string `json:"event"`
+	Viewer string `json:"viewer"`
+	Locked bool   `json:"locked"`
+	Seq    uint64 `json:"seq,omitempty"`
 }
 
 // screenSaverState 保存本机全屏隐私屏保的运行时状态，只由 windowOwner 持有。
@@ -117,15 +128,21 @@ type screenSaverState struct {
 	deskProbeBusy atomic.Bool
 
 	// deskViewer、passthrough 与 localUnlocking 管理「手机看桌面时电脑保持黑屏、手机端穿透操作」的联动态。
-	deskViewer     string
-	passthrough    bool
-	localUnlocking bool
-	lastDaemonPid  int
-	excludeMu      sync.Mutex
-	excludeWins    []uint32
-	excludeVer     uint64
-	excludeAcked   uint64
-	excludeSending bool
+	deskViewer              string
+	deskLocked              bool
+	deskSubConnected        bool   // desk.subscribe 实时长连接存活中，轮询不得用旧快照覆盖 s.deskViewer
+	deskSeq                 uint64 // 已消费的最新远程桌面状态序号，过滤乱序旧快照
+	passthrough             bool
+	localUnlocking          bool
+	remoteUnlockArmed       bool      // 手机发密码解锁系统锁屏前已预垫黑窗，等待解锁确认
+	remoteUnlockArmDeadline time.Time // 预垫超时（密码输错未解锁时自动收起）
+	remoteUnlockSession     bool      // 本次活动屏保由手机远程解锁系统锁屏触发
+	lastDaemonPid           int
+	excludeMu               sync.Mutex
+	excludeWins             []uint32
+	excludeVer              uint64
+	excludeAcked            uint64
+	excludeSending          bool
 
 	// 点阵时钟按秒缓存，并记录上一秒亮度快照用于秒变化时的平滑过渡。
 	dotCacheText  string
@@ -172,6 +189,8 @@ type screenSaverState struct {
 	syncExcludeFn         func(ids []uint32) error
 	notifySuppressedFn    func(bool)
 	drawWhenOccludedFn    func(bool)
+	lockSystemFn          func() bool
+	systemLockedInitFn    func() bool
 }
 
 func (a *app) ssNow() time.Time {
@@ -278,10 +297,24 @@ func (a *app) ssSetDrawWhenOccluded(on bool) {
 	}
 }
 
+func (a *app) ssLockSystemScreen() bool {
+	if a.screenSaver.lockSystemFn != nil {
+		return a.screenSaver.lockSystemFn()
+	}
+	return lockSystemScreen()
+}
+
+func (a *app) ssSystemScreenLocked() bool {
+	if a.screenSaver.systemLockedInitFn != nil {
+		return a.screenSaver.systemLockedInitFn()
+	}
+	return isSystemScreenLocked()
+}
+
 func (a *app) syncScreenSaverTickFlag() {
 	owner := a.windowOwner()
 	s := &owner.screenSaver
-	need := s.active && (owner.ssShowingRemote() || s.localUnlocking)
+	need := s.active && (owner.ssShowingRemote() || s.localUnlocking || s.remoteUnlockArmed)
 	s.tickActive.Store(need)
 }
 
@@ -367,6 +400,14 @@ func (a *app) screenSaverUnlockMode() string {
 	return screenSaverUnlockShortcut
 }
 
+func (a *app) screenSaverRemoteUnlock() bool {
+	return !a.state.ScreenSaverRemoteUnlockOff
+}
+
+func (a *app) screenSaverRelockOnDisconnect() bool {
+	return a.screenSaverRemoteUnlock() && a.state.ScreenSaverRelockOnDisconnect
+}
+
 // hashScreenSaverPassword 用随机盐 + Argon2id 计算本地解锁密码摘要。
 func hashScreenSaverPassword(password string) (saltB64, hashB64 string, err error) {
 	salt := make([]byte, screenSaverSaltLen)
@@ -396,9 +437,11 @@ func (a *app) startScreenSaverWatch(ctx context.Context) {
 	if !owner.ssIsDarwin() {
 		return
 	}
+	owner.screenSaver.systemLocked = owner.ssSystemScreenLocked()
 	owner.resetScreenSaverIdle()
 	owner.syncScreenSaverAutoFlag()
 	owner.syncGlobalShortcuts()
+	owner.startDeskSubscription(ctx)
 
 	mygo.Screen.OnDisplaysChanged(func() {
 		owner.ssPostMain(owner.onScreenSaverDisplaysChanged)
@@ -445,8 +488,153 @@ func (a *app) onSystemLockScreen(locked bool) {
 	if locked {
 		owner.stopScreenSaver()
 	} else {
+		owner.screenSaver.deskLocked = false
 		owner.resetScreenSaverIdle()
+		owner.confirmRemoteUnlockScreenSaver()
 	}
+}
+
+func (a *app) confirmRemoteUnlockScreenSaver() {
+	owner := a.windowOwner()
+	s := &owner.screenSaver
+	if !s.active || !s.remoteUnlockArmed {
+		return
+	}
+	s.remoteUnlockArmed = false
+	s.remoteUnlockArmDeadline = time.Time{}
+	owner.syncScreenSaverTickFlag()
+}
+
+// startDeskSubscription 建立到本机常驻进程的 desk.subscribe 长连接，实时接收锁屏与远程密码解锁事件。
+func (a *app) startDeskSubscription(ctx context.Context) {
+	owner := a.windowOwner()
+	if owner.c == nil || owner.c.Remote {
+		return
+	}
+	go func() {
+		backoff := 500 * time.Millisecond
+		for ctx.Err() == nil {
+			var ack struct {
+				Subscribed bool `json:"subscribed"`
+			}
+			conn, r, err := owner.c.Open(ctx, "desk.subscribe", nil, &ack)
+			if err != nil {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(backoff):
+					backoff = min(backoff*2, 5*time.Second)
+					continue
+				}
+			}
+			backoff = 500 * time.Millisecond
+			owner.readDeskEvents(ctx, conn, r)
+			_ = conn.Close()
+			if ctx.Err() == nil {
+				owner.ssPostMain(owner.onScreenSaverDaemonLost)
+			}
+		}
+	}()
+}
+
+func (a *app) readDeskEvents(ctx context.Context, conn interface{ Close() error }, r *bufio.Reader) {
+	owner := a.windowOwner()
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-done:
+		}
+	}()
+	for {
+		line, err := r.ReadBytes('\n')
+		if err != nil {
+			return
+		}
+		var ev deskLocalEvent
+		if json.Unmarshal(line, &ev) != nil {
+			continue
+		}
+		owner.ssPostMain(func() { owner.onDeskLocalEvent(ev) })
+	}
+}
+
+func (a *app) onDeskLocalEvent(ev deskLocalEvent) {
+	owner := a.windowOwner()
+	s := &owner.screenSaver
+	s.deskSubConnected = true
+	if ev.Seq != 0 && ev.Seq < s.deskSeq {
+		return
+	}
+	if ev.Seq > s.deskSeq {
+		s.deskSeq = ev.Seq
+	}
+	switch ev.Event {
+	case "snapshot":
+		s.deskLocked = ev.Locked
+		owner.syncScreenSaverDeskViewer(ev.Viewer)
+		// 冷启动或断线重连后立即对齐真实遮罩窗口集合（含空集），清除 daemon 中可能残留的旧进程窗口 ID。
+		owner.forceSyncScreenSaverExcludedWindows()
+	case "viewer":
+		s.deskLocked = ev.Locked
+		owner.syncScreenSaverDeskViewer(ev.Viewer)
+	case "locked":
+		s.deskLocked = true
+		if ev.Viewer != "" {
+			owner.syncScreenSaverDeskViewer(ev.Viewer)
+		}
+	case "unlocked":
+		s.deskLocked = false
+		owner.confirmRemoteUnlockScreenSaver()
+		if ev.Viewer != "" {
+			owner.syncScreenSaverDeskViewer(ev.Viewer)
+		}
+	case "unlock_attempt":
+		owner.onDeskUnlockAttempt(ev.Viewer, ev.Locked)
+	case "password_typed":
+		// 密码已按回车：绝不新建遮罩也不倒置 s.deskLocked，仅在仍在预垫等待期时将超时收紧为短确认窗口。
+		if s.active && s.remoteUnlockArmed {
+			deadline := owner.ssNow().Add(screenSaverRemoteUnlockConfirmWindow)
+			if s.remoteUnlockArmDeadline.IsZero() || deadline.Before(s.remoteUnlockArmDeadline) {
+				s.remoteUnlockArmDeadline = deadline
+			}
+		}
+	}
+}
+
+// onDeskUnlockAttempt 在手机向系统锁屏提交密码时提前在 loginwindow 下方预垫穿透态黑窗并同步排除列表，
+// 保证系统解锁那一帧直接露出隐私屏保、桌面零闪现；若密码错误未解锁则在超时后自动收起。
+func (a *app) onDeskUnlockAttempt(viewer string, deskLocked bool) {
+	owner := a.windowOwner()
+	s := &owner.screenSaver
+	if !owner.ssIsDarwin() || !owner.screenSaverRemoteUnlock() || owner.ssHasModal() {
+		return
+	}
+	if deskLocked {
+		s.deskLocked = true
+	}
+	if viewer != "" {
+		s.deskViewer = viewer
+	}
+	if s.active {
+		if s.remoteUnlockArmed {
+			s.remoteUnlockArmDeadline = owner.ssNow().Add(screenSaverRemoteUnlockArmTimeout)
+		}
+		return
+	}
+	if !s.systemLocked && !s.deskLocked {
+		return
+	}
+	if s.deskViewer == "" {
+		if owner.daemon.DeskViewer != "" {
+			s.deskViewer = owner.daemon.DeskViewer
+		} else {
+			s.deskViewer = "remote"
+		}
+	}
+	owner.startScreenSaverInternal(true)
 }
 
 func (a *app) onSystemSuspend(suspended bool) {
@@ -578,6 +766,10 @@ func (a *app) handleScreenSaverHotkey() {
 
 // startScreenSaver 幂等开启全屏隐私屏保；若已开启则将焦点拉回交互浮窗。
 func (a *app) startScreenSaver() {
+	a.startScreenSaverInternal(false)
+}
+
+func (a *app) startScreenSaverInternal(remoteUnlock bool) {
 	owner := a.windowOwner()
 	if !owner.ssIsDarwin() {
 		return
@@ -595,6 +787,12 @@ func (a *app) startScreenSaver() {
 		owner.closeThemeEditor()
 	}
 	if owner.screenSaver.active {
+		if remoteUnlock {
+			if owner.screenSaver.remoteUnlockArmed {
+				owner.screenSaver.remoteUnlockArmDeadline = owner.ssNow().Add(screenSaverRemoteUnlockArmTimeout)
+			}
+			return
+		}
 		if owner.screenSaver.passthrough {
 			owner.screenSaver.localUnlocking = true
 			owner.syncScreenSaverTickFlag()
@@ -610,13 +808,20 @@ func (a *app) startScreenSaver() {
 		return
 	}
 	s := &owner.screenSaver
-	if !owner.ssShowingRemote() {
+	if !remoteUnlock && !s.deskSubConnected && !owner.ssShowingRemote() {
 		s.deskViewer = owner.daemon.DeskViewer
 	}
-	passthrough := s.deskViewer != ""
+	passthrough := remoteUnlock || s.deskViewer != ""
 	s.active = true
 	s.passthrough = passthrough
 	s.localUnlocking = false
+	s.remoteUnlockArmed = remoteUnlock
+	s.remoteUnlockSession = remoteUnlock
+	if remoteUnlock {
+		s.remoteUnlockArmDeadline = owner.ssNow().Add(screenSaverRemoteUnlockArmTimeout)
+	} else {
+		s.remoteUnlockArmDeadline = time.Time{}
+	}
 	s.style = owner.screenSaverStyle()
 	s.unlock = owner.screenSaverUnlockMode()
 	// 冻结当前会话的密码凭据快照，防止穿透期间被误清空或替换导致本地锁死。
@@ -682,6 +887,9 @@ func (a *app) stopScreenSaver() {
 	s.active = false
 	s.passthrough = false
 	s.localUnlocking = false
+	s.remoteUnlockArmed = false
+	s.remoteUnlockArmDeadline = time.Time{}
+	s.remoteUnlockSession = false
 	s.salt, s.hash = "", ""
 	s.input = ""
 	s.inputErr = ""
@@ -1009,11 +1217,15 @@ func screenSaverPanelBounds(display mygo.Rectangle, drift mygo.Point) mygo.Recta
 	return mygo.Rectangle{X: x, Y: y, Width: w, Height: h}
 }
 
-// onScreenSaverTick 由后台 1 秒定时器切回主线程调用：检查空闲自动触发、本地密码解锁超时，以及远端视图本机看桌面状态。
+// onScreenSaverTick 由后台 1 秒定时器切回主线程调用：检查空闲自动触发、远程解锁预垫超时、本地密码解锁超时，以及远端视图本机看桌面状态。
 func (a *app) onScreenSaverTick() {
 	owner := a.windowOwner()
 	s := &owner.screenSaver
 	owner.checkScreenSaverIdle()
+	if s.active && s.remoteUnlockArmed && !owner.ssNow().Before(s.remoteUnlockArmDeadline) {
+		owner.stopScreenSaver()
+		return
+	}
 	if s.active && s.passthrough && s.localUnlocking && !owner.ssNow().Before(s.wakeUntil) {
 		s.localUnlocking = false
 		s.input = ""
@@ -1029,8 +1241,25 @@ func (a *app) onScreenSaverTick() {
 	}
 }
 
+// syncScreenSaverDeskViewerFromPoll 处理低频轮询快照：若实时订阅存活则忽略轮询，否则按序号丢弃乱序旧快照。
+func (a *app) syncScreenSaverDeskViewerFromPoll(viewer string, seq uint64) {
+	owner := a.windowOwner()
+	s := &owner.screenSaver
+	if s.deskSubConnected {
+		return
+	}
+	if seq != 0 && seq < s.deskSeq {
+		return
+	}
+	if seq > s.deskSeq {
+		s.deskSeq = seq
+	}
+	owner.syncScreenSaverDeskViewer(viewer)
+}
+
 // syncScreenSaverDeskViewer 在本机看桌面观看者变化时联动切换隐私屏保穿透态：
-// 手机看桌面时电脑端保持黑屏遮挡，遮罩窗放开鼠标穿透且交还菜单栏/Dock 给采集端。
+// 手机看桌面时电脑端保持黑屏遮挡，遮罩窗放开鼠标穿透且交还菜单栏/Dock 给采集端；
+// 手机断开时按远程解锁联动策略收起未确认预垫、保持隐私屏保或先触发系统重锁再交由锁屏回调收起（Fail-Closed）。
 func (a *app) syncScreenSaverDeskViewer(viewer string) {
 	owner := a.windowOwner()
 	s := &owner.screenSaver
@@ -1042,10 +1271,45 @@ func (a *app) syncScreenSaverDeskViewer(viewer string) {
 		return
 	}
 	want := viewer != ""
+	if !want {
+		if s.remoteUnlockArmed {
+			owner.stopScreenSaver()
+			return
+		}
+		if s.remoteUnlockSession && owner.screenSaverRelockOnDisconnect() {
+			// 先保留黑屏遮罩并立即请求锁回 macOS：成功时等待 onSystemLockScreen(true) 零闪现收起遮罩，
+			// 失败时继续落入下方非穿透拦截态（Fail-Closed），避免暴露真实桌面。
+			_ = owner.ssLockSystemScreen()
+		}
+	}
 	if s.passthrough == want {
 		return
 	}
 	s.passthrough = want
+	s.localUnlocking = false
+	owner.syncScreenSaverTickFlag()
+	owner.applyScreenSaverPassthrough()
+}
+
+// onScreenSaverDaemonLost 在本机常驻进程暂时失联或订阅断开时复位实时态并安全退出穿透态恢复拦截，不触发系统重锁。
+func (a *app) onScreenSaverDaemonLost() {
+	owner := a.windowOwner()
+	s := &owner.screenSaver
+	s.deskSubConnected = false
+	s.deskSeq = 0
+	s.deskViewer = ""
+	s.deskLocked = false
+	if !s.active {
+		return
+	}
+	if s.remoteUnlockArmed {
+		owner.stopScreenSaver()
+		return
+	}
+	if !s.passthrough {
+		return
+	}
+	s.passthrough = false
 	s.localUnlocking = false
 	owner.syncScreenSaverTickFlag()
 	owner.applyScreenSaverPassthrough()
@@ -1124,6 +1388,8 @@ func (a *app) onLocalDaemonPid(pid int) {
 	prev := s.lastDaemonPid
 	s.lastDaemonPid = pid
 	if prev != 0 {
+		s.deskSubConnected = false
+		s.deskSeq = 0
 		owner.forceSyncScreenSaverExcludedWindows()
 	}
 }
@@ -1259,13 +1525,13 @@ func (a *app) probeLocalScreenSaverDeskViewer() {
 		owner.ssPostMain(func() {
 			if !ok {
 				// 探测不到本机常驻进程时安全退出穿透态，恢复实体屏遮罩拦截。
-				owner.syncScreenSaverDeskViewer("")
+				owner.onScreenSaverDaemonLost()
 				return
 			}
 			if snap.Pid != 0 {
 				owner.onLocalDaemonPid(snap.Pid)
 			}
-			owner.syncScreenSaverDeskViewer(snap.DeskViewer)
+			owner.syncScreenSaverDeskViewerFromPoll(snap.DeskViewer, snap.DeskSeq)
 		})
 	}()
 }
@@ -1274,7 +1540,7 @@ func (a *app) probeLocalScreenSaverDeskViewer() {
 func (a *app) checkScreenSaverIdle() {
 	owner := a.windowOwner()
 	s := &owner.screenSaver
-	if !owner.ssIsDarwin() || s.active || s.systemLocked || s.systemSuspended || owner.isRecordingKey() || owner.ssHasModal() {
+	if !owner.ssIsDarwin() || s.active || s.systemLocked || s.deskLocked || s.systemSuspended || owner.isRecordingKey() || owner.ssHasModal() {
 		return
 	}
 	auto := owner.screenSaverAuto()
@@ -1301,7 +1567,7 @@ func (a *app) checkScreenSaverIdle() {
 		owner.verifyLocalAndStartScreenSaver(auto)
 		return
 	}
-	if owner.daemon.DeskViewer != "" {
+	if s.deskViewer != "" || (!s.deskSubConnected && owner.daemon.DeskViewer != "") {
 		return
 	}
 	if auto == screenSaverAutoDisplay && owner.localAwakeMode() != "display" {
@@ -1322,7 +1588,7 @@ func (a *app) verifyLocalAndStartScreenSaver(auto string) {
 		defer cancel()
 		snap, ok := owner.probeLocalDaemonStatus(ctx)
 		owner.ssPostMain(func() {
-			if !owner.ssIsDarwin() || s.active || s.systemLocked || s.systemSuspended || owner.isRecordingKey() || owner.ssHasModal() {
+			if !owner.ssIsDarwin() || s.active || s.systemLocked || s.deskLocked || s.systemSuspended || owner.isRecordingKey() || owner.ssHasModal() {
 				return
 			}
 			if owner.screenSaverAuto() != auto {
@@ -1335,7 +1601,7 @@ func (a *app) verifyLocalAndStartScreenSaver(auto string) {
 				return
 			}
 			if ok {
-				if snap.DeskViewer != "" {
+				if s.deskViewer != "" || snap.DeskViewer != "" {
 					return
 				}
 				if auto == screenSaverAutoDisplay {
@@ -1372,12 +1638,13 @@ func (a *app) probeLocalDaemonStatus(ctx context.Context) (localDaemonSnapshot, 
 	var st struct {
 		Pid        int          `json:"pid"`
 		DeskViewer string       `json:"deskViewer"`
+		DeskSeq    uint64       `json:"deskSeq"`
 		Awake      *awakeStatus `json:"awake"`
 	}
 	if err := owner.c.Call(ctx, "daemon.status", nil, &st); err != nil {
 		return localDaemonSnapshot{}, false
 	}
-	snap := localDaemonSnapshot{Pid: st.Pid, DeskViewer: st.DeskViewer}
+	snap := localDaemonSnapshot{Pid: st.Pid, DeskViewer: st.DeskViewer, DeskSeq: st.DeskSeq}
 	if st.Awake != nil {
 		snap.AwakeMode = st.Awake.Mode
 		snap.HasAwake = true
@@ -1976,15 +2243,75 @@ func (a *app) buildScreenSaverPanel(c *ui.Context) {
 	})
 }
 
-// screenSaverControls 渲染隐私屏保核心配置行，供设置窗口「通知与防休眠」分组与测试共用。
+func screenSaverAutoNote(m locales.Messages, mode string) string {
+	switch mode {
+	case screenSaverAutoDisplay:
+		return m.ScreenSaverAutoDisplayNote()
+	case screenSaverAutoAlways:
+		return m.ScreenSaverAutoAlwaysNote()
+	default:
+		return m.ScreenSaverAutoOffNote()
+	}
+}
+
+// screenSaverControls 渲染隐私屏保分组配置行（远程控制联动 / 空闲自动开启与画面 / 本机操作），供设置窗口与测试共用。
 func (a *app) screenSaverControls(c *ui.Context) {
 	owner := a.windowOwner()
 	t := c.Theme()
 	m := L(c)
 	s := &owner.screenSaver
 
-	// 屏保画面：纯黑 / 极简时钟
-	settingsRow(c, m.ScreenSaverStyle(), func() {
+	// 第一组：远程控制联动
+	remoteShield := owner.screenSaverRemoteUnlock()
+	settingsFormRow(c, m.ScreenSaverRemoteUnlock(), m.ScreenSaverRemoteUnlockNote(), func() {
+		if ui.Switch(c.Key("ss-remote-unlock"), &remoteShield).Label(m.ScreenSaverRemoteUnlock()).Changed() {
+			owner.state.ScreenSaverRemoteUnlockOff = !remoteShield
+			owner.saveState()
+		}
+	})
+	if remoteShield {
+		settingsDivider(c)
+		relock := owner.state.ScreenSaverRelockOnDisconnect
+		settingsFormRow(c, m.ScreenSaverRelockOnDisconnect(), m.ScreenSaverRelockOnDisconnectNote(), func() {
+			if ui.Switch(c.Key("ss-relock-disconnect"), &relock).Label(m.ScreenSaverRelockOnDisconnect()).Changed() {
+				owner.state.ScreenSaverRelockOnDisconnect = relock
+				owner.saveState()
+			}
+		})
+	}
+
+	// 第二组：空闲自动开启与画面
+	settingsDivider(c)
+	autoModes := []string{screenSaverAutoOff, screenSaverAutoDisplay, screenSaverAutoAlways}
+	curAuto := owner.screenSaverAuto()
+	settingsFormRow(c, m.ScreenSaverAuto(), screenSaverAutoNote(m, curAuto), func() {
+		sel := max(slices.Index(autoModes, curAuto), 0)
+		if segmented(c.Key("ss-auto"), &sel, m.ScreenSaverAuto(), m.ScreenSaverAutoOff(), m.ScreenSaverAutoDisplay(), m.ScreenSaverAutoAlways()) {
+			owner.state.ScreenSaverAuto = autoModes[sel]
+			owner.syncScreenSaverAutoFlag()
+			owner.resetScreenSaverIdle()
+			owner.saveState()
+		}
+	})
+
+	if curAuto != screenSaverAutoOff {
+		settingsDivider(c)
+		settingsFormRow(c, m.ScreenSaverIdle(), "", func() {
+			sel := max(slices.Index(screenSaverIdleOptions, owner.screenSaverIdleMinutes()), 0)
+			labels := make([]string, len(screenSaverIdleOptions))
+			for i, mins := range screenSaverIdleOptions {
+				labels[i] = m.ScreenSaverIdleMinutes(mins)
+			}
+			if segmented(c.Key("ss-idle"), &sel, m.ScreenSaverIdle(), labels...) {
+				owner.state.ScreenSaverIdleMinutes = screenSaverIdleOptions[sel]
+				owner.resetScreenSaverIdle()
+				owner.saveState()
+			}
+		})
+	}
+
+	settingsDivider(c)
+	settingsFormRow(c, m.ScreenSaverStyle(), "", func() {
 		sel := 0
 		if owner.screenSaverStyle() == screenSaverStyleClock {
 			sel = 1
@@ -1999,36 +2326,9 @@ func (a *app) screenSaverControls(c *ui.Context) {
 		}
 	})
 
-	// 自动开启：关闭 / 仅亮屏时 / 始终
-	autoModes := []string{screenSaverAutoOff, screenSaverAutoDisplay, screenSaverAutoAlways}
-	settingsRow(c, m.ScreenSaverAuto(), func() {
-		sel := max(slices.Index(autoModes, owner.screenSaverAuto()), 0)
-		if segmented(c.Key("ss-auto"), &sel, m.ScreenSaverAuto(), m.ScreenSaverAutoOff(), m.ScreenSaverAutoDisplay(), m.ScreenSaverAutoAlways()) {
-			owner.state.ScreenSaverAuto = autoModes[sel]
-			owner.syncScreenSaverAutoFlag()
-			owner.resetScreenSaverIdle()
-			owner.saveState()
-		}
-	})
-
-	// 空闲时间：自动开启非关闭时显示
-	if owner.screenSaverAuto() != screenSaverAutoOff {
-		settingsRow(c, m.ScreenSaverIdle(), func() {
-			sel := max(slices.Index(screenSaverIdleOptions, owner.screenSaverIdleMinutes()), 0)
-			labels := make([]string, len(screenSaverIdleOptions))
-			for i, mins := range screenSaverIdleOptions {
-				labels[i] = m.ScreenSaverIdleMinutes(mins)
-			}
-			if segmented(c.Key("ss-idle"), &sel, m.ScreenSaverIdle(), labels...) {
-				owner.state.ScreenSaverIdleMinutes = screenSaverIdleOptions[sel]
-				owner.resetScreenSaverIdle()
-				owner.saveState()
-			}
-		})
-	}
-
-	// 解锁方式：快捷键 / 密码
-	settingsRow(c, m.ScreenSaverUnlock(), func() {
+	// 第三组：本机操作（明确仅用于电脑前解除遮罩，与系统密码及手机穿透解耦）
+	settingsDivider(c)
+	settingsFormRow(c, m.ScreenSaverUnlock(), m.ScreenSaverUnlockNote(), func() {
 		sel := 0
 		if owner.screenSaverUnlockMode() == screenSaverUnlockPassword || s.pwdSwitching {
 			sel = 1
@@ -2051,30 +2351,8 @@ func (a *app) screenSaverControls(c *ui.Context) {
 		}
 	})
 
-	// 全局快捷键提示与跳转按钮
-	ui.Row(c.Key("ss-keys-row")).Gap(8).AlignItems(ui.Center).Children(func() {
-		keys := owner.keyText("screenSaver")
-		var note string
-		noteColor := t.TextMuted
-		switch {
-		case keys == "":
-			note = m.ScreenSaverShortcutUnset()
-		case s.hotkeyConflict:
-			note = m.ScreenSaverShortcutConflict(s.conflictKeys)
-			noteColor = t.Danger
-		default:
-			note = m.ScreenSaverShortcutHint(keys)
-		}
-		ui.Text(c, note).FontSize(fsSmall).TextColor(noteColor).Grow(1).Shrink(1).LineHeight(1.4)
-		if pressable(textButton(c.Key("ss-edit-key"), m.ScreenSaverShortcutEdit())).Clicked() {
-			owner.keyQuery = m.KeysScreenSaverLabel()
-			owner.navigateSettings(settingsRouteKeys)
-		}
-	})
-
-	// 密码管理区
 	if owner.screenSaverUnlockMode() == screenSaverUnlockPassword && !s.pwdEditing {
-		ui.Row(c.Key("ss-pwd-actions")).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Row(c.Key("ss-pwd-actions")).Padding(0, cardPad, 12, cardPad).Gap(8).AlignItems(ui.Center).Children(func() {
 			if pressable(textButton(c.Key("ss-pwd-change"), m.ScreenSaverPasswordChange())).Clicked() {
 				s.pwdEditing = true
 				s.pwdSwitching = false
@@ -2090,8 +2368,36 @@ func (a *app) screenSaverControls(c *ui.Context) {
 		})
 	}
 	if s.pwdEditing {
-		owner.screenSaverPasswordForm(c)
+		ui.Column(c).Padding(0, cardPad, 12, cardPad).Children(func() {
+			owner.screenSaverPasswordForm(c)
+		})
 	}
+
+	settingsDivider(c)
+	keys := owner.keyText("screenSaver")
+	var note string
+	noteColor := t.TextMuted
+	switch {
+	case keys == "":
+		note = m.ScreenSaverShortcutUnset()
+	case s.hotkeyConflict:
+		note = m.ScreenSaverShortcutConflict(s.conflictKeys)
+		noteColor = t.Danger
+	case owner.screenSaverUnlockMode() == screenSaverUnlockPassword:
+		note = m.ScreenSaverShortcutPasswordHint(keys)
+	default:
+		note = m.ScreenSaverShortcutHint(keys)
+	}
+	ui.Row(c.Key("ss-keys-row")).MinHeight(settingsRowMinHeight()).Padding(8, cardPad).Gap(12).AlignItems(ui.Center).Children(func() {
+		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+			ui.Text(c, m.ScreenSaverShortcutLabel()).FontSize(fsBody).Wrap()
+			ui.Text(c, note).FontSize(fsSmall).TextColor(noteColor).LineHeight(1.45).Wrap()
+		})
+		if pressable(textButton(c.Key("ss-edit-key"), m.ScreenSaverShortcutEdit())).Clicked() {
+			owner.keyQuery = m.KeysScreenSaverLabel()
+			owner.navigateSettings(settingsRouteKeys)
+		}
+	})
 }
 
 func (a *app) screenSaverPasswordForm(c *ui.Context) {

@@ -13524,7 +13524,7 @@
   "@screenSaverTitle": {
     "description": "Settings › Keep Awake: section title for the full-screen privacy screen saver."
   },
-  "screenSaverNote": "Covers all displays while tasks keep running. Lightweight privacy shield, not a replacement for macOS Lock Screen; auto-start stops after closing the Posse window.",
+  "screenSaverNote": "Covers all displays while tasks keep running. Lightweight privacy shield, not a replacement for macOS Lock Screen; auto-start and remote-unlock shielding stop after closing the Posse window.",
   "@screenSaverNote": {
     "description": "Settings › Keep Awake: helper note explaining privacy screen saver scope and limits."
   },
@@ -13535,6 +13535,22 @@
   "screenSaverStartNow": "Start Now",
   "@screenSaverStartNow": {
     "description": "Settings button to immediately start the privacy screen saver."
+  },
+  "screenSaverRemoteUnlock": "Shield After Phone Unlock",
+  "@screenSaverRemoteUnlock": {
+    "description": "Settings toggle label for automatically covering the Mac displays when unlocked from the phone."
+  },
+  "screenSaverRemoteUnlockNote": "When your phone unlocks a locked Mac with your macOS password, keep the Mac covered while the phone views through it. Stays shielded after disconnect by default.",
+  "@screenSaverRemoteUnlockNote": {
+    "description": "Settings helper text explaining automatic privacy shielding after remote password unlock."
+  },
+  "screenSaverRelockOnDisconnect": "Re-Lock Mac on Disconnect",
+  "@screenSaverRelockOnDisconnect": {
+    "description": "Settings toggle label for automatically locking macOS again when the phone disconnects."
+  },
+  "screenSaverRelockOnDisconnectNote": "Lock macOS again when the phone stops viewing a remotely unlocked session, unless already unlocked at this Mac.",
+  "@screenSaverRelockOnDisconnectNote": {
+    "description": "Settings helper text explaining optional macOS re-lock when the phone disconnects."
   },
   "screenSaverStyle": "Display",
   "@screenSaverStyle": {
@@ -13548,7 +13564,7 @@
   "@screenSaverStyleClock": {
     "description": "Screen saver style option: black screen with a dim drifting clock."
   },
-  "screenSaverAuto": "Auto Start",
+  "screenSaverAuto": "Idle Auto-Start",
   "@screenSaverAuto": {
     "description": "Settings label for automatic idle activation of the screen saver."
   },
@@ -13564,6 +13580,18 @@
   "@screenSaverAutoAlways": {
     "description": "Screen saver auto-start option: whenever idle while Posse window is open."
   },
+  "screenSaverAutoOffNote": "Only start manually, or automatically when unlocked from your phone.",
+  "@screenSaverAutoOffNote": {
+    "description": "Settings helper text when idle auto-start for the privacy screen saver is off."
+  },
+  "screenSaverAutoDisplayNote": "Auto-shield when idle while Keep Awake is set to Keep Display On.",
+  "@screenSaverAutoDisplayNote": {
+    "description": "Settings helper text when idle auto-start is limited to Keep Display On mode."
+  },
+  "screenSaverAutoAlwaysNote": "Auto-shield after the idle timeout while Posse is open (skipped while locked or viewed from phone).",
+  "@screenSaverAutoAlwaysNote": {
+    "description": "Settings helper text when idle auto-start is always enabled."
+  },
   "screenSaverIdle": "After Idle",
   "@screenSaverIdle": {
     "description": "Settings label for idle duration before auto-starting the screen saver."
@@ -13577,28 +13605,45 @@
       }
     }
   },
-  "screenSaverUnlock": "Unlock With",
+  "screenSaverUnlock": "Local Unlock",
   "@screenSaverUnlock": {
-    "description": "Settings label for choosing how to unlock the privacy screen saver."
+    "description": "Settings label for choosing how to unlock the privacy screen saver at this Mac."
+  },
+  "screenSaverUnlockNote": "Only unlocks the shield at this Mac, separate from your macOS login password. Phone remote desktop always passes through.",
+  "@screenSaverUnlockNote": {
+    "description": "Settings helper text clarifying that screen saver unlock applies only locally at the Mac and not to phone remote desktop."
   },
   "screenSaverUnlockShortcut": "Shortcut",
   "@screenSaverUnlockShortcut": {
     "description": "Screen saver unlock mode option: keyboard shortcut."
   },
-  "screenSaverUnlockPassword": "Password",
+  "screenSaverUnlockPassword": "Separate Password",
   "@screenSaverUnlockPassword": {
-    "description": "Screen saver unlock mode option: local password."
+    "description": "Screen saver unlock mode option: local password separate from macOS login password."
   },
-  "screenSaverShortcutHint": "Global shortcut: {keys}",
+  "screenSaverShortcutLabel": "Global Shortcut",
+  "@screenSaverShortcutLabel": {
+    "description": "Settings row label for the global shortcut that toggles or wakes the privacy screen saver."
+  },
+  "screenSaverShortcutHint": "Current: {keys} (toggle shield on or off)",
   "@screenSaverShortcutHint": {
-    "description": "Settings helper text displaying the current global shortcut for the screen saver.",
+    "description": "Settings helper text displaying the current global shortcut in shortcut unlock mode.",
     "placeholders": {
       "keys": {
         "type": "String"
       }
     }
   },
-  "screenSaverShortcutUnset": "No global shortcut set (press Esc to unlock).",
+  "screenSaverShortcutPasswordHint": "Current: {keys} (start shield or focus the local password prompt)",
+  "@screenSaverShortcutPasswordHint": {
+    "description": "Settings helper text displaying the current global shortcut in local password unlock mode.",
+    "placeholders": {
+      "keys": {
+        "type": "String"
+      }
+    }
+  },
+  "screenSaverShortcutUnset": "No global shortcut set (press Esc to unlock locally in Shortcut mode).",
   "@screenSaverShortcutUnset": {
     "description": "Settings helper text shown when the user cleared the screen saver shortcut."
   },

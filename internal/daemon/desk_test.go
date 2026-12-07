@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -422,4 +423,163 @@ func TestDeskExcludeWindows(t *testing.T) {
 	if _, err := d.deskSetExcludeWindows(context.Background(), rawTooMany); err == nil {
 		t.Fatal("expected > MaxExcludeWindows to be rejected")
 	}
+}
+
+// desk.subscribe 仅限本机调用，并在手机发起系统密码解锁时先推 unlock_attempt、等 CtrlExcludeWindows 落管道后再下发 CtrlInput。
+func TestDeskSubscribeAndRemoteUnlockOrder(t *testing.T) {
+	d := &Daemon{}
+	remoteCtx := context.WithValue(context.Background(), desktopCallContext{}, desktopRequestContext{})
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+	if err := d.deskSubscribe(remoteCtx, nil, c1, bufio.NewReader(c1)); err == nil {
+		t.Fatal("expected remote desk.subscribe to be rejected")
+	}
+
+	var ctl *teeControl
+	withDeskSpawn(t, func(args []string) (deskProc, error) {
+		p := newFakeDeskProc(t, []desk.Frame{
+			{Kind: desk.KindStatus, Payload: []byte{desk.StatusLocked}},
+			configFrame(),
+		}, true)
+		ctl = &teeControl{WriteCloser: p.cw}
+		return teeDeskProc{p, ctl}, nil
+	})
+
+	srvConn, cliConn := net.Pipe()
+	defer srvConn.Close()
+	defer cliConn.Close()
+	subCtx, subCancel := context.WithCancel(context.Background())
+	defer subCancel()
+	go func() {
+		_ = d.deskSubscribe(subCtx, nil, srvConn, bufio.NewReader(srvConn))
+	}()
+
+	r := bufio.NewReader(cliConn)
+	// 先读 RPC 订阅确认行，再读初始快照
+	ackLine, err := r.ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("read ack: %v", err)
+	}
+	if !strings.Contains(string(ackLine), `"subscribed":true`) {
+		t.Fatalf("unexpected subscribe ack: %s", ackLine)
+	}
+	snapLine, err := r.ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("read snapshot: %v", err)
+	}
+	var snap deskLocalEvent
+	if err := json.Unmarshal(snapLine, &snap); err != nil || snap.Event != "snapshot" || snap.Viewer != "" {
+		t.Fatalf("unexpected snapshot: %s (%v)", snapLine, err)
+	}
+
+	watchCtx, watchCancel := context.WithCancel(context.Background())
+	defer watchCancel()
+	if _, err := d.deskStart(watchCtx, deskRequest(), func(mobile.DeskEvent) {}); err != nil {
+		t.Fatal(err)
+	}
+
+	readEvent := func(want string) deskLocalEvent {
+		t.Helper()
+		_ = cliConn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		for {
+			line, err := r.ReadBytes('\n')
+			if err != nil {
+				t.Fatalf("wait event %q: %v", want, err)
+			}
+			var ev deskLocalEvent
+			if err := json.Unmarshal(line, &ev); err != nil {
+				t.Fatalf("unmarshal event: %v", err)
+			}
+			if ev.Event == want {
+				return ev
+			}
+		}
+	}
+
+	// 首个 viewer 事件即准确携带 head 中的锁屏态（Locked: true）与递增 Seq
+	viewerEv := readEvent("viewer")
+	if !viewerEv.Locked || viewerEv.Viewer != "iPhone" || viewerEv.Seq == 0 {
+		t.Fatalf("initial viewer event = %+v, want locked=true viewer=iPhone seq>0", viewerEv)
+	}
+
+	// 模拟本机 GUI 在收到 unlock_attempt 后立即上报遮罩窗口 ID
+	gotAttempt := make(chan deskLocalEvent, 1)
+	go func() {
+		ev := readEvent("unlock_attempt")
+		gotAttempt <- ev
+		_, _ = d.deskSetExcludeWindows(context.Background(), json.RawMessage(`{"windows":[801,802]}`))
+	}()
+
+	// 通过带钩子的前向器注入一条密码事件，验证控制管道中 CtrlExcludeWindows 严格早于 CtrlInput
+	plain, err := desk.EncodeInput([]desk.Event{{Kind: desk.EventPassword, Seq: 1, Text: "secret"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.desk.mu.Lock()
+	ctrlWriter := d.desk.control
+	d.desk.mu.Unlock()
+	fwd := desk.NewInputForwarderWithHook(ctrlWriter, d.deskOnInputEvents)
+	fwd(plain)
+
+	select {
+	case ev := <-gotAttempt:
+		if !ev.Locked || ev.Viewer != "iPhone" || ev.Seq <= viewerEv.Seq {
+			t.Fatalf("unlock_attempt = %+v, want locked=true viewer=iPhone seq>%d", ev, viewerEv.Seq)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for unlock_attempt")
+	}
+
+	ctl.mu.Lock()
+	cr := strings.NewReader(string(ctl.log))
+	ctl.mu.Unlock()
+	var kinds []byte
+	for cr.Len() > 0 {
+		m, err := desk.ReadControl(cr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.Kind == desk.CtrlExcludeWindows || m.Kind == desk.CtrlInput {
+			kinds = append(kinds, m.Kind)
+		}
+	}
+	if len(kinds) < 2 || kinds[0] != desk.CtrlExcludeWindows || kinds[1] != desk.CtrlInput {
+		t.Fatalf("control pipe order = %v, want CtrlExcludeWindows(%d) before CtrlInput(%d)", kinds, desk.CtrlExcludeWindows, desk.CtrlInput)
+	}
+
+	watchCancel()
+	endEv := readEvent("viewer")
+	if endEv.Viewer != "" || endEv.Locked || endEv.Seq <= viewerEv.Seq {
+		t.Fatalf("end viewer event = %+v, want empty viewer & unlocked & monotonic seq", endEv)
+	}
+
+	// 最后一个订阅者断开时应自动清空残留的 excludeWindows，防止 Posse.app 崩溃后阻塞下次预垫
+	subCancel()
+	_ = cliConn.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for len(d.deskExcludeWindows()) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("expected excludeWindows cleared after last subscriber closed, still %v", d.deskExcludeWindows())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// GUI 未回传 excludeWindows 时，deskOnInputEvents 在超时后正常放行不死锁
+	oldWait := deskRemoteUnlockWait
+	deskRemoteUnlockWait = 30 * time.Millisecond
+	t.Cleanup(func() { deskRemoteUnlockWait = oldWait })
+	sub2 := &deskSubscriber{ch: make(chan deskLocalEvent, 4)}
+	d.desk.mu.Lock()
+	d.desk.subs[sub2] = struct{}{}
+	d.desk.locked = true
+	d.desk.mu.Unlock()
+	start := time.Now()
+	d.deskOnInputEvents([]desk.Event{{Kind: desk.EventPassword, Seq: 2, Text: "x"}})
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("deskOnInputEvents waited too long without exclude ack: %v", elapsed)
+	}
+	d.desk.mu.Lock()
+	delete(d.desk.subs, sub2)
+	d.desk.mu.Unlock()
 }

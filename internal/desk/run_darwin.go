@@ -1847,6 +1847,9 @@ func (e *engine) onUnlocked() {
 		}
 		if id != 0 {
 			e.writeDisplays()
+		} else if !e.locked.Load() && !e.stopping.Load() && len(e.excludedWindowIDs()) > 0 {
+			// 锁屏期间 SCShareableContent 可能尚未列出预垫遮罩窗；系统解锁后整屏模式主动补刷排除过滤器。
+			e.scheduleFilterRefresh()
 		}
 	}()
 }

@@ -518,6 +518,11 @@ func insertEvent(s []Event, i int, ev Event) []Event {
 // 明文解不开时确认号不动，管道也不写。
 // control 要和 Serve 用同一个 LockWriter 包过的写端。
 func NewInputForwarder(control io.Writer) func(plain []byte) uint64 {
+	return NewInputForwarderWithHook(control, nil)
+}
+
+// NewInputForwarderWithHook 与 NewInputForwarder 相同，但可在事件写入子进程控制管道前同步观察已就绪事件。
+func NewInputForwarderWithHook(control io.Writer, onEvents func([]Event)) func(plain []byte) uint64 {
 	var (
 		mu    sync.Mutex
 		order InputOrder
@@ -531,9 +536,14 @@ func NewInputForwarder(control io.Writer) func(plain []byte) uint64 {
 			return uint64(order.Ack())
 		}
 		ready, ack := order.Push(events, time.Now())
-		if len(ready) > 0 && control != nil {
-			if err := WriteControl(control, Control{Kind: CtrlInput, Events: ready}); err != nil {
-				log.Printf("desk: input forward: %v", err)
+		if len(ready) > 0 {
+			if onEvents != nil {
+				onEvents(ready)
+			}
+			if control != nil {
+				if err := WriteControl(control, Control{Kind: CtrlInput, Events: ready}); err != nil {
+					log.Printf("desk: input forward: %v", err)
+				}
 			}
 		}
 		return uint64(ack)

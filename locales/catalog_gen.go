@@ -38209,6 +38209,72 @@ func (msgs Messages) ScreenSaverStartNow() string {
 	return Catalog.Format(msgs.locale, "screenSaverStartNow", nil)
 }
 
+// ScreenSaverRemoteUnlock says "Shield After Phone Unlock"
+// in the language the app shows.
+//
+// Settings toggle label for automatically covering the Mac displays when
+// unlocked from the phone.
+func ScreenSaverRemoteUnlock() string { return In(i18n.Locale()).ScreenSaverRemoteUnlock() }
+
+// ScreenSaverRemoteUnlock says "Shield After Phone Unlock"
+// in the language of msgs.
+//
+// Settings toggle label for automatically covering the Mac displays when
+// unlocked from the phone.
+func (msgs Messages) ScreenSaverRemoteUnlock() string {
+	return Catalog.Format(msgs.locale, "screenSaverRemoteUnlock", nil)
+}
+
+// ScreenSaverRemoteUnlockNote says "When your phone unlocks a locked Mac with your macOS password, keep the Mac covered while the phone views through it.…"
+// in the language the app shows.
+//
+// Settings helper text explaining automatic privacy shielding after remote
+// password unlock.
+func ScreenSaverRemoteUnlockNote() string { return In(i18n.Locale()).ScreenSaverRemoteUnlockNote() }
+
+// ScreenSaverRemoteUnlockNote says "When your phone unlocks a locked Mac with your macOS password, keep the Mac covered while the phone views through it.…"
+// in the language of msgs.
+//
+// Settings helper text explaining automatic privacy shielding after remote
+// password unlock.
+func (msgs Messages) ScreenSaverRemoteUnlockNote() string {
+	return Catalog.Format(msgs.locale, "screenSaverRemoteUnlockNote", nil)
+}
+
+// ScreenSaverRelockOnDisconnect says "Re-Lock Mac on Disconnect"
+// in the language the app shows.
+//
+// Settings toggle label for automatically locking macOS again when the
+// phone disconnects.
+func ScreenSaverRelockOnDisconnect() string { return In(i18n.Locale()).ScreenSaverRelockOnDisconnect() }
+
+// ScreenSaverRelockOnDisconnect says "Re-Lock Mac on Disconnect"
+// in the language of msgs.
+//
+// Settings toggle label for automatically locking macOS again when the
+// phone disconnects.
+func (msgs Messages) ScreenSaverRelockOnDisconnect() string {
+	return Catalog.Format(msgs.locale, "screenSaverRelockOnDisconnect", nil)
+}
+
+// ScreenSaverRelockOnDisconnectNote says "Lock macOS again when the phone stops viewing a remotely unlocked session, unless already unlocked at this Mac."
+// in the language the app shows.
+//
+// Settings helper text explaining optional macOS re-lock when the phone
+// disconnects.
+func ScreenSaverRelockOnDisconnectNote() string {
+	return In(i18n.Locale()).ScreenSaverRelockOnDisconnectNote()
+}
+
+// ScreenSaverRelockOnDisconnectNote says "Lock macOS again when the phone stops viewing a remotely unlocked session, unless already unlocked at this Mac."
+// in the language of msgs.
+//
+// Settings helper text explaining optional macOS re-lock when the phone
+// disconnects.
+func (msgs Messages) ScreenSaverRelockOnDisconnectNote() string {
+	return Catalog.Format(msgs.locale, "screenSaverRelockOnDisconnectNote", nil)
+}
+
 // ScreenSaverStyle says "Display"
 // in the language the app shows.
 //
@@ -38251,13 +38317,13 @@ func (msgs Messages) ScreenSaverStyleClock() string {
 	return Catalog.Format(msgs.locale, "screenSaverStyleClock", nil)
 }
 
-// ScreenSaverAuto says "Auto Start"
+// ScreenSaverAuto says "Idle Auto-Start"
 // in the language the app shows.
 //
 // Settings label for automatic idle activation of the screen saver.
 func ScreenSaverAuto() string { return In(i18n.Locale()).ScreenSaverAuto() }
 
-// ScreenSaverAuto says "Auto Start"
+// ScreenSaverAuto says "Idle Auto-Start"
 // in the language of msgs.
 //
 // Settings label for automatic idle activation of the screen saver.
@@ -38307,6 +38373,52 @@ func (msgs Messages) ScreenSaverAutoAlways() string {
 	return Catalog.Format(msgs.locale, "screenSaverAutoAlways", nil)
 }
 
+// ScreenSaverAutoOffNote says "Only start manually, or automatically when unlocked from your phone."
+// in the language the app shows.
+//
+// Settings helper text when idle auto-start for the privacy screen saver is
+// off.
+func ScreenSaverAutoOffNote() string { return In(i18n.Locale()).ScreenSaverAutoOffNote() }
+
+// ScreenSaverAutoOffNote says "Only start manually, or automatically when unlocked from your phone."
+// in the language of msgs.
+//
+// Settings helper text when idle auto-start for the privacy screen saver is
+// off.
+func (msgs Messages) ScreenSaverAutoOffNote() string {
+	return Catalog.Format(msgs.locale, "screenSaverAutoOffNote", nil)
+}
+
+// ScreenSaverAutoDisplayNote says "Auto-shield when idle while Keep Awake is set to Keep Display On."
+// in the language the app shows.
+//
+// Settings helper text when idle auto-start is limited to Keep Display On
+// mode.
+func ScreenSaverAutoDisplayNote() string { return In(i18n.Locale()).ScreenSaverAutoDisplayNote() }
+
+// ScreenSaverAutoDisplayNote says "Auto-shield when idle while Keep Awake is set to Keep Display On."
+// in the language of msgs.
+//
+// Settings helper text when idle auto-start is limited to Keep Display On
+// mode.
+func (msgs Messages) ScreenSaverAutoDisplayNote() string {
+	return Catalog.Format(msgs.locale, "screenSaverAutoDisplayNote", nil)
+}
+
+// ScreenSaverAutoAlwaysNote says "Auto-shield after the idle timeout while Posse is open (skipped while locked or viewed from phone)."
+// in the language the app shows.
+//
+// Settings helper text when idle auto-start is always enabled.
+func ScreenSaverAutoAlwaysNote() string { return In(i18n.Locale()).ScreenSaverAutoAlwaysNote() }
+
+// ScreenSaverAutoAlwaysNote says "Auto-shield after the idle timeout while Posse is open (skipped while locked or viewed from phone)."
+// in the language of msgs.
+//
+// Settings helper text when idle auto-start is always enabled.
+func (msgs Messages) ScreenSaverAutoAlwaysNote() string {
+	return Catalog.Format(msgs.locale, "screenSaverAutoAlwaysNote", nil)
+}
+
 // ScreenSaverIdle says "After Idle"
 // in the language the app shows.
 //
@@ -38335,18 +38447,36 @@ func (msgs Messages) ScreenSaverIdleMinutes(count int) string {
 	return Catalog.Format(msgs.locale, "screenSaverIdleMinutes", map[string]any{"count": count})
 }
 
-// ScreenSaverUnlock says "Unlock With"
+// ScreenSaverUnlock says "Local Unlock"
 // in the language the app shows.
 //
-// Settings label for choosing how to unlock the privacy screen saver.
+// Settings label for choosing how to unlock the privacy screen saver at
+// this Mac.
 func ScreenSaverUnlock() string { return In(i18n.Locale()).ScreenSaverUnlock() }
 
-// ScreenSaverUnlock says "Unlock With"
+// ScreenSaverUnlock says "Local Unlock"
 // in the language of msgs.
 //
-// Settings label for choosing how to unlock the privacy screen saver.
+// Settings label for choosing how to unlock the privacy screen saver at
+// this Mac.
 func (msgs Messages) ScreenSaverUnlock() string {
 	return Catalog.Format(msgs.locale, "screenSaverUnlock", nil)
+}
+
+// ScreenSaverUnlockNote says "Only unlocks the shield at this Mac, separate from your macOS login password. Phone remote desktop always passes thro…"
+// in the language the app shows.
+//
+// Settings helper text clarifying that screen saver unlock applies only
+// locally at the Mac and not to phone remote desktop.
+func ScreenSaverUnlockNote() string { return In(i18n.Locale()).ScreenSaverUnlockNote() }
+
+// ScreenSaverUnlockNote says "Only unlocks the shield at this Mac, separate from your macOS login password. Phone remote desktop always passes thro…"
+// in the language of msgs.
+//
+// Settings helper text clarifying that screen saver unlock applies only
+// locally at the Mac and not to phone remote desktop.
+func (msgs Messages) ScreenSaverUnlockNote() string {
+	return Catalog.Format(msgs.locale, "screenSaverUnlockNote", nil)
 }
 
 // ScreenSaverUnlockShortcut says "Shortcut"
@@ -38363,46 +38493,82 @@ func (msgs Messages) ScreenSaverUnlockShortcut() string {
 	return Catalog.Format(msgs.locale, "screenSaverUnlockShortcut", nil)
 }
 
-// ScreenSaverUnlockPassword says "Password"
+// ScreenSaverUnlockPassword says "Separate Password"
 // in the language the app shows.
 //
-// Screen saver unlock mode option: local password.
+// Screen saver unlock mode option: local password separate from macOS login
+// password.
 func ScreenSaverUnlockPassword() string { return In(i18n.Locale()).ScreenSaverUnlockPassword() }
 
-// ScreenSaverUnlockPassword says "Password"
+// ScreenSaverUnlockPassword says "Separate Password"
 // in the language of msgs.
 //
-// Screen saver unlock mode option: local password.
+// Screen saver unlock mode option: local password separate from macOS login
+// password.
 func (msgs Messages) ScreenSaverUnlockPassword() string {
 	return Catalog.Format(msgs.locale, "screenSaverUnlockPassword", nil)
 }
 
-// ScreenSaverShortcutHint says "Global shortcut: {keys}"
+// ScreenSaverShortcutLabel says "Global Shortcut"
 // in the language the app shows.
 //
-// Settings helper text displaying the current global shortcut for the
-// screen saver.
+// Settings row label for the global shortcut that toggles or wakes the
+// privacy screen saver.
+func ScreenSaverShortcutLabel() string { return In(i18n.Locale()).ScreenSaverShortcutLabel() }
+
+// ScreenSaverShortcutLabel says "Global Shortcut"
+// in the language of msgs.
+//
+// Settings row label for the global shortcut that toggles or wakes the
+// privacy screen saver.
+func (msgs Messages) ScreenSaverShortcutLabel() string {
+	return Catalog.Format(msgs.locale, "screenSaverShortcutLabel", nil)
+}
+
+// ScreenSaverShortcutHint says "Current: {keys} (toggle shield on or off)"
+// in the language the app shows.
+//
+// Settings helper text displaying the current global shortcut in shortcut
+// unlock mode.
 func ScreenSaverShortcutHint(keys string) string {
 	return In(i18n.Locale()).ScreenSaverShortcutHint(keys)
 }
 
-// ScreenSaverShortcutHint says "Global shortcut: {keys}"
+// ScreenSaverShortcutHint says "Current: {keys} (toggle shield on or off)"
 // in the language of msgs.
 //
-// Settings helper text displaying the current global shortcut for the
-// screen saver.
+// Settings helper text displaying the current global shortcut in shortcut
+// unlock mode.
 func (msgs Messages) ScreenSaverShortcutHint(keys string) string {
 	return Catalog.Format(msgs.locale, "screenSaverShortcutHint", map[string]any{"keys": keys})
 }
 
-// ScreenSaverShortcutUnset says "No global shortcut set (press Esc to unlock)."
+// ScreenSaverShortcutPasswordHint says "Current: {keys} (start shield or focus the local password prompt)"
+// in the language the app shows.
+//
+// Settings helper text displaying the current global shortcut in local
+// password unlock mode.
+func ScreenSaverShortcutPasswordHint(keys string) string {
+	return In(i18n.Locale()).ScreenSaverShortcutPasswordHint(keys)
+}
+
+// ScreenSaverShortcutPasswordHint says "Current: {keys} (start shield or focus the local password prompt)"
+// in the language of msgs.
+//
+// Settings helper text displaying the current global shortcut in local
+// password unlock mode.
+func (msgs Messages) ScreenSaverShortcutPasswordHint(keys string) string {
+	return Catalog.Format(msgs.locale, "screenSaverShortcutPasswordHint", map[string]any{"keys": keys})
+}
+
+// ScreenSaverShortcutUnset says "No global shortcut set (press Esc to unlock locally in Shortcut mode)."
 // in the language the app shows.
 //
 // Settings helper text shown when the user cleared the screen saver
 // shortcut.
 func ScreenSaverShortcutUnset() string { return In(i18n.Locale()).ScreenSaverShortcutUnset() }
 
-// ScreenSaverShortcutUnset says "No global shortcut set (press Esc to unlock)."
+// ScreenSaverShortcutUnset says "No global shortcut set (press Esc to unlock locally in Shortcut mode)."
 // in the language of msgs.
 //
 // Settings helper text shown when the user cleared the screen saver

@@ -136,17 +136,18 @@ func (s *Server) serveConn(parent context.Context, conn net.Conn) {
 		writeResponse(conn, nil, Errorf(CodeBadRequest, "invalid request: %v", err))
 		return
 	}
+	streamCtx := parent
+	if pid := peerPIDFromConn(conn); pid > 0 {
+		streamCtx = WithPeerPID(streamCtx, pid)
+	}
 	if sh, ok := s.streams[req.Method]; ok {
-		if err := sh(parent, req.Params, conn, r); err != nil {
+		if err := sh(streamCtx, req.Params, conn, r); err != nil {
 			writeResponse(conn, nil, err)
 		}
 		return
 	}
-	ctx, cancel := context.WithCancel(parent)
+	ctx, cancel := context.WithCancel(streamCtx)
 	defer cancel()
-	if pid := peerPIDFromConn(conn); pid > 0 {
-		ctx = WithPeerPID(ctx, pid)
-	}
 	// 客户端一次连接只发一个请求，之后再读到 EOF 就说明它已断开
 	go func() {
 		r.ReadByte()

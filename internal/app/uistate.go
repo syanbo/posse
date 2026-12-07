@@ -134,12 +134,14 @@ type uiState struct {
 	AgentLaunch map[string]agentLaunchPref `json:"agentLaunch,omitempty"`
 	ChatLaunch  chatLaunchPref             `json:"chatLaunch,omitzero"`
 	// 全屏软件屏保配置（仅本机 macOS 生效，不随 copyWindowPreferences 同步到远端主机视图）。
-	ScreenSaverStyle        string `json:"screenSaverStyle,omitempty"`        // "" / "black"（纯黑）、"clock"（极简时钟）
-	ScreenSaverAuto         string `json:"screenSaverAuto,omitempty"`         // "" / "off"（关闭）、"display"（仅亮屏时）、"always"（始终）
-	ScreenSaverIdleMinutes  int    `json:"screenSaverIdleMinutes,omitempty"`  // 自动开启前的空闲分钟数，0 为默认 5 分钟
-	ScreenSaverUnlock       string `json:"screenSaverUnlock,omitempty"`       // "" / "shortcut"（快捷键）、"password"（密码）
-	ScreenSaverPasswordSalt string `json:"screenSaverPasswordSalt,omitempty"` // 16 字节随机盐的 base64
-	ScreenSaverPasswordHash string `json:"screenSaverPasswordHash,omitempty"` // Argon2id 哈希的 base64
+	ScreenSaverStyle              string `json:"screenSaverStyle,omitempty"`              // "" / "black"（纯黑）、"clock"（极简时钟）
+	ScreenSaverAuto               string `json:"screenSaverAuto,omitempty"`               // "" / "off"（关闭）、"display"（仅亮屏时）、"always"（始终）
+	ScreenSaverIdleMinutes        int    `json:"screenSaverIdleMinutes,omitempty"`        // 自动开启前的空闲分钟数，0 为默认 5 分钟
+	ScreenSaverUnlock             string `json:"screenSaverUnlock,omitempty"`             // "" / "shortcut"（快捷键）、"password"（密码）
+	ScreenSaverPasswordSalt       string `json:"screenSaverPasswordSalt,omitempty"`       // 16 字节随机盐的 base64
+	ScreenSaverPasswordHash       string `json:"screenSaverPasswordHash,omitempty"`       // Argon2id 哈希的 base64
+	ScreenSaverRemoteUnlockOff    bool   `json:"screenSaverRemoteUnlockOff,omitempty"`    // 默认 false（开启）：手机输系统密码解锁 Mac 后自动保持黑屏遮罩
+	ScreenSaverRelockOnDisconnect bool   `json:"screenSaverRelockOnDisconnect,omitempty"` // 默认 false（关闭）：远程解锁会话断开后保持隐私屏保；开启时自动锁回系统锁屏
 }
 
 type chatLaunchPref struct {

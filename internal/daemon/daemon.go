@@ -1002,6 +1002,7 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("server.autostart.set", d.serverAutostartSet)
 	srv.Handle("desk.stop", d.deskStop)
 	srv.Handle("desk.excludeWindows", d.deskSetExcludeWindows)
+	srv.HandleStream("desk.subscribe", d.deskSubscribe)
 	srv.Handle("daemon.handoff", func(ctx context.Context, raw json.RawMessage) (any, error) {
 		return d.daemonHandoff(ctx, raw, stop)
 	})
@@ -1225,6 +1226,8 @@ type statusResult struct {
 	MobileOnline []string `json:"mobileOnline,omitempty"`
 	// DeskViewer 是正在看桌面的手机，界面在手机页写出来并给「停止」（desk.stop）
 	DeskViewer string `json:"deskViewer,omitempty"`
+	// DeskSeq 是远程桌面状态单调序号，供本机 GUI 丢弃晚于 desk.subscribe 实时流的旧轮询快照。
+	DeskSeq uint64 `json:"deskSeq,omitempty"`
 	// DeskMissing 是看桌面缺的系统授权：screen、accessibility。看过一次才知道
 	DeskMissing []string `json:"deskMissing,omitempty"`
 	// Agents 是本机装了的 agent，界面和手机只列这些；还没检测完时为 null
@@ -1274,7 +1277,7 @@ func (d *Daemon) status(ctx context.Context, raw json.RawMessage) (any, error) {
 			}
 		}
 	}
-	r.DeskViewer, r.DeskMissing = d.deskStatus()
+	r.DeskViewer, r.DeskMissing, r.DeskSeq = d.deskStatusWithSeq()
 	r.Agents = d.installedAgents()
 	var err error
 	r.Chat, err = d.chatLocationContext(ctx)

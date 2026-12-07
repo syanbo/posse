@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -31,6 +32,9 @@ import (
 // deskStartTimeout 内子进程要交出第一帧的配置，或者说明为什么不行（没授权）。
 const deskStartTimeout = 5 * time.Second
 
+// deskRemoteUnlockWait 在手机发锁屏密码前等待本机 GUI 预垫遮罩并回传 excludeWindows 的最长耗时。
+var deskRemoteUnlockWait = 120 * time.Millisecond
+
 // deskProc 是采集子进程。测试里换成假的。
 type deskProc interface {
 	Frames() io.ReadCloser
@@ -54,16 +58,32 @@ var deskSpawn = func(args []string) (deskProc, error) {
 	return realDeskProc{p}, nil
 }
 
+type deskLocalEvent struct {
+	Event  string `json:"event"`
+	Viewer string `json:"viewer"`
+	Locked bool   `json:"locked"`
+	Seq    uint64 `json:"seq,omitempty"`
+}
+
+type deskSubscriber struct {
+	ch chan deskLocalEvent
+}
+
 type deskState struct {
 	mu      sync.Mutex
 	viewer  string // 正在看的手机名字，空是没人在看
+	locked  bool   // 采集子进程最近报告的 macOS 锁屏状态
+	seq     uint64 // viewer/locked 变更及广播单调序号，供本机 GUI 过滤旧轮询快照
 	stopped bool   // 是桌面手机页点了停止
 	cancel  context.CancelFunc
 	control io.Writer // 正在观看时的加锁控制管道，用于热更新排除窗口
 	// excludeWindows 是本机隐私屏保等需在整屏采集时排除的 CGWindowID，跨重启保留至窗口清除。
-	excludeWindows []uint32
-	excludeSeq     uint64
-	excludeWriteMu sync.Mutex // 串行按序向 control 下发最新排除列表，防并发倒序
+	excludeWindows    []uint32
+	excludeSeq        uint64
+	excludeAppliedSeq uint64        // 最近一次已写入 control 管道（或空闲落盘）的 excludeSeq
+	excludeNotify     chan struct{} // 每次非空 excludeWindows 落管道后关闭重建，唤醒等待预垫遮罩的锁屏解锁
+	excludeWriteMu    sync.Mutex    // 串行按序向 control 下发最新排除列表，防并发倒序
+	subs              map[*deskSubscriber]struct{}
 	// 最近一次知道的缺失授权：screen（屏幕录制）、accessibility（辅助功能）。只有看过一次才知道。
 	missing []string
 }
@@ -123,13 +143,13 @@ func (d *Daemon) deskLaunch(ctx context.Context, req mobile.DeskRequest, codec s
 	resolution.Store(desk.PinnedResolution(int64(req.Resolution)))
 	var lastSpawnMu sync.Mutex
 	var lastSpawnExclude []uint32
-	spawn := func(display uint32) (deskProc, []byte, byte, error) {
+	spawn := func(display uint32) (deskProc, []byte, byte, bool, error) {
 		exWins := d.deskExcludeWindows()
 		spawnArgs := append(deskSpawnArgs(args, display), "--resolution", strconv.Itoa(int(resolution.Load())))
 		for _, id := range exWins {
 			spawnArgs = append(spawnArgs, "--exclude-window", strconv.FormatUint(uint64(id), 10))
 		}
-		proc, head, status, err := deskSpawnFirst(spawnArgs)
+		proc, head, status, locked, err := deskSpawnFirst(spawnArgs)
 		if err == nil {
 			lastSpawnMu.Lock()
 			lastSpawnExclude = exWins
@@ -138,9 +158,9 @@ func (d *Daemon) deskLaunch(ctx context.Context, req mobile.DeskRequest, codec s
 		if status != 0 {
 			d.deskNoteStatus(status)
 		}
-		return proc, head, status, err
+		return proc, head, status, locked, err
 	}
-	proc, head, status, err := spawn(req.Display)
+	proc, head, status, initLocked, err := spawn(req.Display)
 	switch {
 	case status == desk.StatusNoScreen:
 		return mobile.DeskReady{}, mobile.DeskError("permission_screen", "Posse is not allowed to record the screen yet")
@@ -180,7 +200,13 @@ func (d *Daemon) deskLaunch(ctx context.Context, req mobile.DeskRequest, codec s
 	runCtx, cancel := context.WithCancel(ctx)
 	d.desk.mu.Lock()
 	d.desk.cancel = cancel
+	d.desk.locked = initLocked
+	d.desk.seq++
+	viewer := d.desk.viewer
+	locked := d.desk.locked
+	seq := d.desk.seq
 	d.desk.mu.Unlock()
+	d.deskBroadcast(deskLocalEvent{Event: "viewer", Viewer: viewer, Locked: locked, Seq: seq})
 	d.deskAwake(true)
 	port := conn.Port()
 	relay, relayToken := conn.Relay()
@@ -188,7 +214,10 @@ func (d *Daemon) deskLaunch(ctx context.Context, req mobile.DeskRequest, codec s
 
 	done := make(chan error, 1)
 	frames, out := io.Pipe()
-	helper := newDeskHelper(spawn, proc, req.Display, out)
+	helper := newDeskHelper(func(display uint32) (deskProc, []byte, byte, error) {
+		p, h, st, _, e := spawn(display)
+		return p, h, st, e
+	}, proc, req.Display, out)
 	control := desk.LockWriter(helper)
 	// 子进程意外重启后在切换到新管道前立即重放当前最新的排除窗口集合，避免重启空档采到黑屏。
 	helper.onRestart = func(w io.Writer) error {
@@ -225,7 +254,7 @@ func (d *Daemon) deskLaunch(ctx context.Context, req mobile.DeskRequest, codec s
 			Conn: conn, ToMobile: toMobile, ToMac: toMac, IsRelay: conn.IsRelay,
 			FPS: req.FPS, FPSChanges: fpsChanges,
 			Resolution: req.Resolution, ResolutionChanges: resolutionChanges,
-			OnInput: desk.NewInputForwarder(control),
+			OnInput: desk.NewInputForwarderWithHook(control, d.deskOnInputEvents),
 			OnDisplays: func(ds desk.Displays) {
 				notify(mobile.DeskEvent{Type: "displays", Current: ds.Current, Displays: ds.List, Window: ds.Window, Gone: ds.Gone})
 			},
@@ -240,10 +269,13 @@ func (d *Daemon) deskLaunch(ctx context.Context, req mobile.DeskRequest, codec s
 				switch code {
 				case desk.StatusLocked:
 					// 锁屏时照常采集，手机在锁屏界面上输密码解锁
+					d.deskSetLocked(true)
 					notify(mobile.DeskEvent{Type: "state", State: "locked"})
 				case desk.StatusUnlocked:
+					d.deskSetLocked(false)
 					notify(mobile.DeskEvent{Type: "state", State: "unlocked"})
 				case desk.StatusPasswordTyped:
+					d.deskBroadcastCurrent("password_typed")
 					notify(mobile.DeskEvent{Type: "state", State: "password_typed"})
 				case desk.StatusNoAccessibility:
 					notify(mobile.DeskEvent{Type: "state", State: "no_accessibility"})
@@ -273,8 +305,11 @@ func (d *Daemon) deskLaunch(ctx context.Context, req mobile.DeskRequest, codec s
 		d.deskAwake(false)
 		d.desk.mu.Lock()
 		byUser := d.desk.stopped
-		d.desk.viewer, d.desk.cancel, d.desk.control, d.desk.stopped = "", nil, nil, false
+		d.desk.viewer, d.desk.locked, d.desk.cancel, d.desk.control, d.desk.stopped = "", false, nil, nil, false
+		d.desk.seq++
+		endSeq := d.desk.seq
 		d.desk.mu.Unlock()
+		d.deskBroadcast(deskLocalEvent{Event: "viewer", Viewer: "", Locked: false, Seq: endSeq})
 		reason := deskEndReason(serveErr, byUser, ctx.Err() != nil)
 		log.Printf("desk: %s stopped: %s (%v)", req.Device, reason, serveErr)
 		notify(mobile.DeskEvent{Type: "end", Reason: reason})
@@ -378,44 +413,53 @@ func deskCodec(codecs []string) (string, error) {
 	return "", mobile.DeskError("unsupported_codec", "this computer supports none of the codecs the phone reported")
 }
 
-// deskFirstFrames 读到子进程的第一帧配置为止，返回读过的帧（原样交给 Serve 接着处理）。
+// deskFirstFrames 读到子进程的第一帧配置为止，返回读过的帧（原样交给 Serve 接着处理）及首帧里的初始锁屏态。
 // 配置之前出现的没授权作为 status 返回；锁屏、缺辅助功能不挡开始，留在 head 里由 Serve 照常处理。
-func deskFirstFrames(r io.Reader) (head []byte, status byte, err error) {
+func deskFirstFrames(r io.Reader) (head []byte, status byte, locked bool, err error) {
 	type result struct {
 		head   []byte
 		status byte
+		locked bool
 		err    error
 	}
 	ch := make(chan result, 1)
 	go func() {
 		var buf bytes.Buffer
 		var st byte
+		var isLocked bool
 		for {
 			f, err := desk.ReadFrame(r)
 			if err != nil {
 				if errors.Is(err, io.EOF) {
 					err = errors.New("capture exited before the first frame")
 				}
-				ch <- result{buf.Bytes(), st, err}
+				ch <- result{buf.Bytes(), st, isLocked, err}
 				return
 			}
 			desk.WriteFrame(&buf, f)
 			switch f.Kind {
 			case desk.KindStatus:
-				if len(f.Payload) > 0 && f.Payload[0] == desk.StatusNoScreen {
-					st = f.Payload[0]
+				if len(f.Payload) > 0 {
+					switch f.Payload[0] {
+					case desk.StatusNoScreen:
+						st = f.Payload[0]
+					case desk.StatusLocked:
+						isLocked = true
+					case desk.StatusUnlocked:
+						isLocked = false
+					}
 				}
 			case desk.KindConfig:
-				ch <- result{buf.Bytes(), st, nil}
+				ch <- result{buf.Bytes(), st, isLocked, nil}
 				return
 			}
 		}
 	}()
 	select {
 	case r := <-ch:
-		return r.head, r.status, r.err
+		return r.head, r.status, r.locked, r.err
 	case <-time.After(deskStartTimeout):
-		return nil, 0, errors.New("capture did not start in time")
+		return nil, 0, false, errors.New("capture did not start in time")
 	}
 }
 
@@ -469,12 +513,17 @@ func (d *Daemon) deskAwake(on bool) {
 // deskStatus 给 daemon.status：谁在看，缺哪几项授权。仅在采集真正就绪后才对外报告 viewer，
 // 避免申请录屏权限或启动失败空档被误判为正在看桌面。
 func (d *Daemon) deskStatus() (viewer string, missing []string) {
+	v, m, _ := d.deskStatusWithSeq()
+	return v, m
+}
+
+func (d *Daemon) deskStatusWithSeq() (viewer string, missing []string, seq uint64) {
 	d.desk.mu.Lock()
 	defer d.desk.mu.Unlock()
 	if d.desk.cancel == nil {
-		return "", slices.Clone(d.desk.missing)
+		return "", slices.Clone(d.desk.missing), d.desk.seq
 	}
-	return d.desk.viewer, slices.Clone(d.desk.missing)
+	return d.desk.viewer, slices.Clone(d.desk.missing), d.desk.seq
 }
 
 // deskStop 是桌面手机页的「停止」。
@@ -503,7 +552,7 @@ func (d *Daemon) deskExcludeWindows() []uint32 {
 func (d *Daemon) deskUpdateExcludeWindows(ids []uint32) {
 	norm := desk.NormalizeWindowIDs(ids)
 	d.desk.mu.Lock()
-	if slices.Equal(d.desk.excludeWindows, norm) {
+	if slices.Equal(d.desk.excludeWindows, norm) && d.desk.excludeAppliedSeq == d.desk.excludeSeq {
 		d.desk.mu.Unlock()
 		return
 	}
@@ -516,16 +565,47 @@ func (d *Daemon) deskUpdateExcludeWindows(ids []uint32) {
 	d.desk.mu.Lock()
 	ctrl := d.desk.control
 	latest := slices.Clone(d.desk.excludeWindows)
+	latestSeq := d.desk.excludeSeq
 	d.desk.mu.Unlock()
 	if ctrl != nil {
 		_ = desk.WriteControl(ctrl, desk.Control{Kind: desk.CtrlExcludeWindows, Windows: latest})
 	}
+	// 等 CtrlExcludeWindows 真正写进控制管道后再推进 excludeAppliedSeq 并唤醒解锁等待，
+	// 确保并发 deskOnInputEvents 不会在分段加锁窗口里抢先写入 CtrlInput。
+	d.desk.mu.Lock()
+	if d.desk.excludeAppliedSeq < latestSeq {
+		d.desk.excludeAppliedSeq = latestSeq
+	}
+	if len(d.desk.excludeWindows) > 0 && d.desk.excludeAppliedSeq == d.desk.excludeSeq && d.desk.excludeNotify != nil {
+		close(d.desk.excludeNotify)
+		d.desk.excludeNotify = nil
+	}
+	d.desk.mu.Unlock()
+}
+
+// deskAllowLocalGUI 检查本机 GUI 专属 RPC（desk.excludeWindows / desk.subscribe）：
+// 拒绝远端桌面转发、无头服务端，以及托管终端子进程越权直连 socket。
+func (d *Daemon) deskAllowLocalGUI(ctx context.Context, method string) error {
+	if isDesktopRequest(ctx) || Edition == "headless" {
+		return rpc.Errorf(rpc.CodePermissionDenied, "%s is local-only", method)
+	}
+	if peerPID, ok := rpc.PeerPID(ctx); ok && peerPID > 0 {
+		for _, s := range d.sessionsIn("") {
+			if s == nil || !s.Running() {
+				continue
+			}
+			if root := s.Pid(); root > 0 && isDescendantOrSamePID(root, peerPID) {
+				return rpc.Errorf(rpc.CodePermissionDenied, "%s is not available from terminal sessions", method)
+			}
+		}
+	}
+	return nil
 }
 
 // deskSetExcludeWindows 接收本机窗口上报的屏保遮罩窗口 ID 列表（拒绝经 desktop.call 转发的远端调用）。
 func (d *Daemon) deskSetExcludeWindows(ctx context.Context, raw json.RawMessage) (any, error) {
-	if isDesktopRequest(ctx) {
-		return nil, rpc.Errorf(rpc.CodePermissionDenied, "desk.excludeWindows is local-only")
+	if err := d.deskAllowLocalGUI(ctx, "desk.excludeWindows"); err != nil {
+		return nil, err
 	}
 	var p struct {
 		Windows []uint32 `json:"windows"`
@@ -539,6 +619,183 @@ func (d *Daemon) deskSetExcludeWindows(ctx context.Context, raw json.RawMessage)
 	}
 	d.deskUpdateExcludeWindows(norm)
 	return map[string]bool{"ok": true}, nil
+}
+
+func (d *Daemon) deskSetLocked(locked bool) {
+	d.desk.mu.Lock()
+	d.desk.locked = locked
+	d.desk.seq++
+	viewer := ""
+	if d.desk.cancel != nil {
+		viewer = d.desk.viewer
+	}
+	seq := d.desk.seq
+	d.desk.mu.Unlock()
+	ev := "unlocked"
+	if locked {
+		ev = "locked"
+	}
+	d.deskBroadcast(deskLocalEvent{Event: ev, Viewer: viewer, Locked: locked, Seq: seq})
+}
+
+func (d *Daemon) deskBroadcastCurrent(event string) {
+	d.desk.mu.Lock()
+	d.desk.seq++
+	viewer := ""
+	if d.desk.cancel != nil {
+		viewer = d.desk.viewer
+	}
+	locked := d.desk.locked
+	seq := d.desk.seq
+	d.desk.mu.Unlock()
+	d.deskBroadcast(deskLocalEvent{Event: event, Viewer: viewer, Locked: locked, Seq: seq})
+}
+
+func (d *Daemon) deskBroadcast(ev deskLocalEvent) {
+	d.desk.mu.Lock()
+	subs := make([]*deskSubscriber, 0, len(d.desk.subs))
+	for s := range d.desk.subs {
+		subs = append(subs, s)
+	}
+	d.desk.mu.Unlock()
+	for _, s := range subs {
+		select {
+		case s.ch <- ev:
+		default:
+			// 队列满时丢弃最旧事件，保证最新状态不丢失。
+			select {
+			case <-s.ch:
+			default:
+			}
+			select {
+			case s.ch <- ev:
+			default:
+			}
+		}
+	}
+}
+
+// deskOnInputEvents 在输入事件写入采集子进程前检查手机是否正在发起系统锁屏解锁，
+// 提前通知本机 GUI 在 loginwindow 下方预垫隐私屏保遮罩并等待 excludeWindows 就绪，实现解锁零闪现。
+func (d *Daemon) deskOnInputEvents(events []desk.Event) {
+	d.desk.mu.Lock()
+	locked := d.desk.locked
+	viewer := ""
+	if d.desk.cancel != nil {
+		viewer = d.desk.viewer
+	}
+	hasSub := len(d.desk.subs) > 0
+	hasExclude := len(d.desk.excludeWindows) > 0 && d.desk.excludeAppliedSeq == d.desk.excludeSeq
+	var waitCh chan struct{}
+	attempt := false
+	for _, ev := range events {
+		if ev.Kind == desk.EventPassword || (locked && ev.Kind == desk.EventText) {
+			attempt = true
+			break
+		}
+	}
+	var seq uint64
+	if attempt {
+		d.desk.seq++
+		seq = d.desk.seq
+		if hasSub && !hasExclude && deskRemoteUnlockWait > 0 {
+			if d.desk.excludeNotify == nil {
+				d.desk.excludeNotify = make(chan struct{})
+			}
+			waitCh = d.desk.excludeNotify
+		}
+	}
+	d.desk.mu.Unlock()
+
+	if !attempt {
+		return
+	}
+	d.deskBroadcast(deskLocalEvent{Event: "unlock_attempt", Viewer: viewer, Locked: locked, Seq: seq})
+	if waitCh == nil {
+		return
+	}
+	timer := time.NewTimer(deskRemoteUnlockWait)
+	defer timer.Stop()
+	select {
+	case <-waitCh:
+	case <-timer.C:
+	}
+}
+
+const deskSubscribeWriteTimeout = 10 * time.Second
+
+// deskSubscribe 向本机 GUI 实时推送远程桌面观看者、锁屏与远程密码解锁事件（拒绝远端与终端子进程调用）。
+func (d *Daemon) deskSubscribe(ctx context.Context, _ json.RawMessage, conn net.Conn, _ *bufio.Reader) error {
+	if err := d.deskAllowLocalGUI(ctx, "desk.subscribe"); err != nil {
+		return err
+	}
+	rpc.WriteResult(conn, map[string]bool{"subscribed": true})
+
+	sub := &deskSubscriber{ch: make(chan deskLocalEvent, 16)}
+	d.desk.mu.Lock()
+	if d.desk.subs == nil {
+		d.desk.subs = map[*deskSubscriber]struct{}{}
+	}
+	d.desk.subs[sub] = struct{}{}
+	viewer := ""
+	if d.desk.cancel != nil {
+		viewer = d.desk.viewer
+	}
+	snap := deskLocalEvent{Event: "snapshot", Viewer: viewer, Locked: d.desk.locked, Seq: d.desk.seq}
+	d.desk.mu.Unlock()
+	defer func() {
+		d.desk.mu.Lock()
+		delete(d.desk.subs, sub)
+		noSubs := len(d.desk.subs) == 0
+		hasExclude := len(d.desk.excludeWindows) > 0
+		d.desk.mu.Unlock()
+		// 最后一个本机 GUI 订阅者断开时异步清空可能残留的屏保窗口 ID，防止 Posse.app 崩溃或 ⌘Q 后阻塞下次预垫。
+		if noSubs && hasExclude {
+			go d.deskUpdateExcludeWindows(nil)
+		}
+	}()
+
+	writeEvent := func(ev deskLocalEvent) error {
+		_ = conn.SetWriteDeadline(time.Now().Add(deskSubscribeWriteTimeout))
+		return json.NewEncoder(conn).Encode(ev)
+	}
+	if err := writeEvent(snap); err != nil {
+		return nil
+	}
+
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-done:
+		}
+	}()
+
+	peerClosed := make(chan struct{})
+	go func() {
+		defer close(peerClosed)
+		buf := make([]byte, 16)
+		for {
+			if _, err := conn.Read(buf); err != nil {
+				return
+			}
+		}
+	}()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-peerClosed:
+			return nil
+		case ev := <-sub.ch:
+			if err := writeEvent(ev); err != nil {
+				return nil
+			}
+		}
+	}
 }
 
 // deskRelay 读 $POSSE_HOME/desk.json 里的中转设置（地址和登记用的密钥）。没有就是不用中转：

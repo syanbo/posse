@@ -536,19 +536,24 @@ func TestScreenSaverSettingsUI(t *testing.T) {
 	}, settingsWindowWidth, settingsWindowHeight)
 	tt.Frame()
 
-	if !tt.HasText("隐私屏保") {
-		t.Fatalf("expected screen saver section in settings, got %v", tt.Texts())
+	if !tt.HasText("隐私屏保") || !tt.HasText("手机解锁后保持遮屏") || !tt.HasText("断开后锁回系统锁屏") {
+		t.Fatalf("expected reorganized screen saver section in settings, got %v", tt.Texts())
+	}
+	if !a.screenSaverRemoteUnlock() || a.screenSaverRelockOnDisconnect() {
+		t.Fatalf("unexpected remote unlock defaults: shield=%v relock=%v", a.screenSaverRemoteUnlock(), a.screenSaverRelockOnDisconnect())
 	}
 
-	// 切到密码模式时未设密码：展开设密表单，但不直接落盘为 password 模式
-	if err := tt.Click("密码"); err != nil {
+	// 滚到「本机解锁方式」区域，切到独立密码模式时未设密码：展开设密表单，但不直接落盘为 password 模式
+	tt.Scroll(560, 400, 0, 320)
+	tt.Frame()
+	if err := tt.Click("独立密码"); err != nil {
 		t.Fatalf("click password unlock: %v", err)
 	}
 	tt.Frame()
 	if !a.screenSaver.pwdEditing || a.state.ScreenSaverUnlock == screenSaverUnlockPassword {
 		t.Fatalf("expected inline password form without switching unlock mode yet")
 	}
-	tt.Scroll(560, 400, 0, 240)
+	tt.Scroll(560, 400, 0, 260)
 	tt.Frame()
 
 	// 两次密码不一致报错
@@ -655,14 +660,14 @@ func TestPreviewScreenSaver(t *testing.T) {
 	tt1.Frame()
 	saveTestPNG(t, filepath.Join(dir, "screensaver-panel-morph.png"), tt1)
 
-	// 2. 设置页防休眠与隐私屏保卡片
+	// 2. 设置页隐私屏保卡片
 	a.stopScreenSaver()
 	tt2 := newTester(func(c *ui.Context) {
 		c.SetTheme(posseTheme(true))
 		ui.Column(c).Grow(1).Background(c.Theme().Background).Padding(20).Children(func() {
-			a.awakeSettings(c)
+			a.screenSaverSection(c)
 		})
-	}, 640, 560)
+	}, 640, 680)
 	tt2.Frame()
 	saveTestPNG(t, filepath.Join(dir, "screensaver-settings.png"), tt2)
 }
@@ -897,5 +902,213 @@ func TestDotClockSecondMorph(t *testing.T) {
 	tt.Frame()
 	if !a.screenSaver.dotMorphStart.IsZero() {
 		t.Fatalf("ReduceMotion must skip dot clock morph animation")
+	}
+}
+
+func TestScreenSaverRemoteUnlockShield(t *testing.T) {
+	now := time.Date(2026, 12, 7, 21, 0, 0, 0, time.Local)
+	a := newTestScreenSaverApp(t, &now)
+
+	var presCalls []bool
+	var synced [][]uint32
+	var lockCalls int
+	lockOK := true
+	a.screenSaver.presentationFn = func(on bool) { presCalls = append(presCalls, on) }
+	a.screenSaver.syncExcludeFn = func(ids []uint32) error {
+		synced = append(synced, ids)
+		return nil
+	}
+	a.screenSaver.lockSystemFn = func() bool {
+		lockCalls++
+		return lockOK
+	}
+
+	// 1. 默认行为：系统锁屏 -> 手机发密码预垫黑窗 -> 系统解锁确认 -> 手机断开后保留隐私屏保且不锁系统
+	a.onSystemLockScreen(true)
+	a.onDeskLocalEvent(deskLocalEvent{Event: "unlock_attempt", Viewer: "iPhone 16 Pro", Locked: true, Seq: 10})
+	if !a.screenSaverActive() || !a.screenSaver.passthrough || !a.screenSaver.remoteUnlockArmed || !a.screenSaver.remoteUnlockSession {
+		t.Fatalf("expected pre-armed passthrough shield on remote unlock attempt")
+	}
+	if !a.screenSaver.tickActive.Load() {
+		t.Fatalf("tickActive should be enabled while remoteUnlockArmed")
+	}
+	if len(presCalls) != 0 {
+		t.Fatalf("pre-armed passthrough should not enable presentation, got %v", presCalls)
+	}
+	if len(synced) == 0 || !slices.Equal(synced[len(synced)-1], []uint32{1001, 1002}) {
+		t.Fatalf("expected shield windows synced immediately, got %v", synced)
+	}
+
+	// P1-1 回归：旧轮询在预垫期间携带空 viewer 到达时不得误拆预垫黑窗
+	a.syncScreenSaverDeskViewerFromPoll("", 9)
+	if !a.screenSaverActive() || !a.screenSaver.remoteUnlockArmed {
+		t.Fatalf("stale poll must not tear down pre-armed shield")
+	}
+
+	a.onSystemLockScreen(false)
+	if !a.screenSaverActive() || !a.screenSaver.passthrough || a.screenSaver.remoteUnlockArmed || !a.screenSaver.remoteUnlockSession {
+		t.Fatalf("expected confirmed passthrough shield after macOS unlock")
+	}
+
+	// P2-1 回归：系统已解锁后晚到的 password_typed 不得倒置 s.deskLocked 或重开预垫
+	a.onDeskLocalEvent(deskLocalEvent{Event: "password_typed", Viewer: "iPhone 16 Pro", Locked: true, Seq: 11})
+	if a.screenSaver.deskLocked || a.screenSaver.remoteUnlockArmed {
+		t.Fatalf("late password_typed must not flip deskLocked or re-arm shield")
+	}
+
+	// P1-1 回归：手机仍在观看时旧轮询空 viewer 不得误断开
+	a.syncScreenSaverDeskViewerFromPoll("", 9)
+	if !a.screenSaverActive() || !a.screenSaver.passthrough || lockCalls != 0 {
+		t.Fatalf("stale poll during active viewing must be ignored")
+	}
+
+	a.onDeskLocalEvent(deskLocalEvent{Event: "viewer", Viewer: "", Locked: false, Seq: 12})
+	if !a.screenSaverActive() || a.screenSaver.passthrough || lockCalls != 0 {
+		t.Fatalf("disconnect with default settings should keep privacy shield without relocking macOS (active=%v passthrough=%v lockCalls=%d)",
+			a.screenSaverActive(), a.screenSaver.passthrough, lockCalls)
+	}
+	if len(presCalls) == 0 || !presCalls[len(presCalls)-1] {
+		t.Fatalf("disconnect should restore shield presentation, got %v", presCalls)
+	}
+	a.stopScreenSaver()
+
+	// P1-5 回归：手机刚断开但 owner.daemon.DeskViewer 仍滞后非空时，本机手动开启屏保必须为非穿透态
+	a.daemon.DeskViewer = "iPhone 16 Pro"
+	a.startScreenSaver()
+	if !a.screenSaverActive() || a.screenSaver.passthrough {
+		t.Fatalf("manual start after realtime disconnect must not inherit stale daemon.DeskViewer")
+	}
+	a.stopScreenSaver()
+	a.daemon.DeskViewer = ""
+
+	// 2. 开启「断开后锁回系统锁屏」：先调用 SACLockScreenImmediate 同时保持遮罩拦截防闪现，待系统锁屏回调收起
+	a.state.ScreenSaverRelockOnDisconnect = true
+	a.onSystemLockScreen(true)
+	a.onDeskLocalEvent(deskLocalEvent{Event: "unlock_attempt", Viewer: "iPhone 16 Pro", Locked: true, Seq: 20})
+	a.onSystemLockScreen(false)
+	// P1-1 回归：观看中旧轮询携带空 viewer 绝不误调 SACLockScreenImmediate
+	a.syncScreenSaverDeskViewerFromPoll("", 15)
+	if lockCalls != 0 || !a.screenSaver.passthrough {
+		t.Fatalf("stale poll must not trigger relock during active session, lockCalls=%d", lockCalls)
+	}
+	a.onDeskLocalEvent(deskLocalEvent{Event: "viewer", Viewer: "", Locked: false, Seq: 21})
+	if lockCalls != 1 || !a.screenSaverActive() || a.screenSaver.passthrough {
+		t.Fatalf("relock should keep non-passthrough shield until onSystemLockScreen(true), active=%v passthrough=%v lockCalls=%d",
+			a.screenSaverActive(), a.screenSaver.passthrough, lockCalls)
+	}
+	a.onSystemLockScreen(true)
+	if a.screenSaverActive() {
+		t.Fatalf("onSystemLockScreen(true) should close shield cleanly after relock")
+	}
+
+	// P1-4 回归：SACLockScreenImmediate 失败时 Fail-Closed 保持非穿透隐私屏保遮挡
+	lockOK = false
+	a.onDeskLocalEvent(deskLocalEvent{Event: "unlock_attempt", Viewer: "iPhone 16 Pro", Locked: true, Seq: 30})
+	a.onSystemLockScreen(false)
+	a.onDeskLocalEvent(deskLocalEvent{Event: "viewer", Viewer: "", Locked: false, Seq: 31})
+	if lockCalls != 2 || !a.screenSaverActive() || a.screenSaver.passthrough {
+		t.Fatalf("failed relock must Fail-Closed and keep non-passthrough shield, active=%v passthrough=%v lockCalls=%d",
+			a.screenSaverActive(), a.screenSaver.passthrough, lockCalls)
+	}
+	a.stopScreenSaver()
+	lockOK = true
+
+	// 3. 若本机已提前解除隐私屏保，手机断开时不应再锁回系统
+	a.onSystemLockScreen(true)
+	a.onDeskLocalEvent(deskLocalEvent{Event: "unlock_attempt", Viewer: "iPhone 16 Pro", Locked: true, Seq: 40})
+	a.onSystemLockScreen(false)
+	a.stopScreenSaver()
+	a.onDeskLocalEvent(deskLocalEvent{Event: "viewer", Viewer: "", Locked: false, Seq: 41})
+	if lockCalls != 2 {
+		t.Fatalf("local unlock before disconnect must cancel system relock, lockCalls=%d", lockCalls)
+	}
+
+	// 4. 密码输错未解锁：password_typed 把确认窗口收紧至 2 秒；重试 unlock_attempt 会续期；超时自动收起
+	a.onSystemLockScreen(true)
+	a.onDeskLocalEvent(deskLocalEvent{Event: "unlock_attempt", Viewer: "iPhone 16 Pro", Locked: true, Seq: 50})
+	a.onDeskLocalEvent(deskLocalEvent{Event: "password_typed", Viewer: "iPhone 16 Pro", Locked: true, Seq: 51})
+	now = now.Add(screenSaverRemoteUnlockConfirmWindow + 100*time.Millisecond)
+	a.onScreenSaverTick()
+	if a.screenSaverActive() || lockCalls != 2 {
+		t.Fatalf("tightened password_typed window should expire quickly on wrong password, active=%v lockCalls=%d", a.screenSaverActive(), lockCalls)
+	}
+
+	a.onDeskLocalEvent(deskLocalEvent{Event: "unlock_attempt", Viewer: "iPhone 16 Pro", Locked: true, Seq: 52})
+	now = now.Add(screenSaverRemoteUnlockArmTimeout - time.Second)
+	a.onDeskLocalEvent(deskLocalEvent{Event: "unlock_attempt", Viewer: "iPhone 16 Pro", Locked: true, Seq: 53})
+	now = now.Add(2 * time.Second)
+	a.onScreenSaverTick()
+	if !a.screenSaverActive() || !a.screenSaver.remoteUnlockArmed {
+		t.Fatalf("retry attempt should extend pre-arm deadline")
+	}
+	now = now.Add(screenSaverRemoteUnlockArmTimeout)
+	a.onScreenSaverTick()
+	if a.screenSaverActive() || lockCalls != 2 {
+		t.Fatalf("expired pre-arm should stop cleanly without relock, active=%v lockCalls=%d", a.screenSaverActive(), lockCalls)
+	}
+
+	// 5. 预垫期间手机在解锁前断开：自动收起遮罩且不触发系统重锁
+	a.onDeskLocalEvent(deskLocalEvent{Event: "unlock_attempt", Viewer: "iPhone 16 Pro", Locked: true, Seq: 60})
+	a.onDeskLocalEvent(deskLocalEvent{Event: "viewer", Viewer: "", Locked: false, Seq: 61})
+	if a.screenSaverActive() || lockCalls != 2 {
+		t.Fatalf("disconnect before unlock should disarm cleanly, active=%v lockCalls=%d", a.screenSaverActive(), lockCalls)
+	}
+
+	// 6. 本机 Touch ID 亲自解锁（无手机密码事件）：不自动盖黑屏，断开也不锁系统
+	a.onDeskLocalEvent(deskLocalEvent{Event: "viewer", Viewer: "iPhone 16 Pro", Locked: true, Seq: 70})
+	a.onSystemLockScreen(false)
+	if a.screenSaverActive() {
+		t.Fatalf("local Touch ID unlock must not trigger remote-unlock shield")
+	}
+	a.onDeskLocalEvent(deskLocalEvent{Event: "viewer", Viewer: "", Locked: false, Seq: 71})
+	if lockCalls != 2 {
+		t.Fatalf("disconnect after local unlock must not relock macOS, lockCalls=%d", lockCalls)
+	}
+
+	// 7. 临时常驻进程失联：复位 deskSubConnected/deskSeq、退出穿透恢复拦截但不误锁系统；重连 snapshot 重报空排除列表
+	a.onSystemLockScreen(true)
+	a.onDeskLocalEvent(deskLocalEvent{Event: "unlock_attempt", Viewer: "iPhone 16 Pro", Locked: true, Seq: 80})
+	a.onSystemLockScreen(false)
+	a.onScreenSaverDaemonLost()
+	if !a.screenSaverActive() || a.screenSaver.passthrough || a.screenSaver.deskSubConnected || lockCalls != 2 {
+		t.Fatalf("daemon loss should reset subscription and keep non-passthrough shield without relocking macOS")
+	}
+	a.stopScreenSaver()
+	prevSyncs := len(synced)
+	a.onDeskLocalEvent(deskLocalEvent{Event: "snapshot", Viewer: "", Locked: false, Seq: 1})
+	if len(synced) <= prevSyncs || len(synced[len(synced)-1]) != 0 {
+		t.Fatalf("snapshot reconnect should force-sync empty excluded windows, got %v", synced[prevSyncs:])
+	}
+
+	// 8. 正在查看远端主机时本机锁屏被手机远程解锁，同样自动预垫并在解锁后保持遮罩
+	a.screenSaver.showingRemoteFn = func() bool { return true }
+	a.onSystemLockScreen(true)
+	a.onDeskLocalEvent(deskLocalEvent{Event: "unlock_attempt", Viewer: "iPhone 16 Pro", Locked: true, Seq: 2})
+	a.onSystemLockScreen(false)
+	if !a.screenSaverActive() || !a.screenSaver.passthrough || a.screenSaver.remoteUnlockArmed {
+		t.Fatalf("remote unlock should shield local displays even while viewing a remote host")
+	}
+	a.stopScreenSaver()
+	a.screenSaver.showingRemoteFn = nil
+
+	// 9. P1-5 回归：实时订阅已知手机正在看桌面，即使 daemon.DeskViewer 滞后为空，空闲也不得误启屏保
+	a.state.ScreenSaverAuto = screenSaverAutoAlways
+	a.state.ScreenSaverIdleMinutes = 3
+	a.screenSaver.idleFn = func() time.Duration { return 5 * time.Minute }
+	a.screenSaver.resetAt = now.Add(-5 * time.Minute)
+	a.daemon.DeskViewer = ""
+	a.onDeskLocalEvent(deskLocalEvent{Event: "viewer", Viewer: "iPhone 16 Pro", Locked: false, Seq: 3})
+	a.checkScreenSaverIdle()
+	if a.screenSaverActive() {
+		t.Fatalf("idle auto-start must skip when realtime s.deskViewer is non-empty")
+	}
+	a.onDeskLocalEvent(deskLocalEvent{Event: "viewer", Viewer: "", Locked: false, Seq: 4})
+
+	// 10. 关闭「手机解锁后保持遮屏」：锁屏下收到远程密码事件不触发遮罩
+	a.state.ScreenSaverRemoteUnlockOff = true
+	a.onSystemLockScreen(true)
+	a.onDeskLocalEvent(deskLocalEvent{Event: "unlock_attempt", Viewer: "iPhone 16 Pro", Locked: true, Seq: 5})
+	if a.screenSaverActive() {
+		t.Fatalf("disabled remote-unlock shielding must not activate shield")
 	}
 }
