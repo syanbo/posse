@@ -430,3 +430,102 @@ func TestFileTreeReplyBudget(t *testing.T) {
 		t.Fatalf("pages=%d seen=%d", pages, len(seen))
 	}
 }
+
+func TestFileTreeMultiRepoConcurrentStatus(t *testing.T) {
+	ws := t.TempDir()
+	const repoCount = 6
+	dirs := []string{""}
+	for i := range repoCount {
+		name := fmt.Sprintf("repo-%d", i)
+		root := filepath.Join(ws, name)
+		treeWrite(t, root, "tracked.txt", "before\n")
+		treeGit(t, root, "init", "-q", "-b", "main")
+		treeGit(t, root, "add", "tracked.txt")
+		treeGit(t, root, "commit", "-qm", "init")
+		if i%2 == 0 {
+			treeWrite(t, root, "tracked.txt", "after\n")
+		} else {
+			treeWrite(t, root, "untracked.txt", "new\n")
+		}
+		dirs = append(dirs, name)
+	}
+	repos := gitx.Discover(t.Context(), ws, true).Repos
+	if len(repos) != repoCount {
+		t.Fatalf("discovered %d repos, want %d", len(repos), repoCount)
+	}
+	got, err := readFileTree(t.Context(), ws, repos, dirs, "en")
+	if err != nil || got.GitError != "" {
+		t.Fatalf("readFileTree: %+v, %v", got, err)
+	}
+	for i := range repoCount {
+		name := fmt.Sprintf("repo-%d", i)
+		if i%2 == 0 {
+			if e := treeFind(t, got.Directories, "", name); e.GitStatus != "M" {
+				t.Fatalf("%s dir status = %q, want M", name, e.GitStatus)
+			}
+			if e := treeFind(t, got.Directories, name, "tracked.txt"); e.GitStatus != "M" {
+				t.Fatalf("%s/tracked.txt status = %q, want M", name, e.GitStatus)
+			}
+		} else {
+			if e := treeFind(t, got.Directories, "", name); e.GitStatus != "M" {
+				t.Fatalf("%s dir status = %q, want M", name, e.GitStatus)
+			}
+			if e := treeFind(t, got.Directories, name, "untracked.txt"); e.GitStatus != "?" {
+				t.Fatalf("%s/untracked.txt status = %q, want ?", name, e.GitStatus)
+			}
+		}
+	}
+}
+
+func TestFileTreeServerListCacheSurvivesReconnect(t *testing.T) {
+	root := t.TempDir()
+	treeGit(t, root, "init", "-q", "-b", "main")
+	treeWrite(t, root, "first.txt", "one\n")
+	treeGit(t, root, "add", "first.txt")
+	treeGit(t, root, "commit", "-qm", "init")
+
+	srv, err := New(t.TempDir(), &fakeHost{terms: map[string]*term.Terminal{}, dir: root}, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.port = 0
+	defer srv.Close()
+	info, err := srv.Pair(false, "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	p1 := dialPhone(t, srv, info)
+	result(t, p1.next(p1.call("runtime.clientCapabilities.update", map[string]any{"client": "posse-flutter", "version": 1, "capabilities": []string{"posse.git.v1"}, "locale": "en"})))
+	result(t, p1.next(p1.call("files.tree", map[string]any{"worktree": "id:p1::w1", "directories": []string{""}})))
+	srv.treeList.mu.Lock()
+	firstList := srv.treeList.list
+	srv.treeList.mu.Unlock()
+	if firstList == nil {
+		t.Fatal("server treeList cache was not populated")
+	}
+	_ = p1.ws.CloseNow()
+
+	// 重连后新建连接应命中服务端的 treeList 缓存，且仍能读取最新 git 状态变更。
+	treeWrite(t, root, "first.txt", "modified\n")
+	p2 := dialPhone(t, srv, info)
+	result(t, p2.next(p2.call("runtime.clientCapabilities.update", map[string]any{"client": "posse-flutter", "version": 1, "capabilities": []string{"posse.git.v1"}, "locale": "en"})))
+	r := result(t, p2.next(p2.call("files.tree", map[string]any{"worktree": "id:p1::w1", "directories": []string{""}})))
+	srv.treeList.mu.Lock()
+	secondList := srv.treeList.list
+	srv.treeList.mu.Unlock()
+	if secondList != firstList {
+		t.Fatal("reconnect did not reuse server treeList cache")
+	}
+	entries := r["directories"].(map[string]any)[""].(map[string]any)["entries"].([]any)
+	foundModified := false
+	for _, row := range entries {
+		e := row.(map[string]any)
+		if e["name"] == "first.txt" && e["gitStatus"] == "M" {
+			foundModified = true
+		}
+	}
+	if !foundModified {
+		t.Fatalf("expected fresh git status after reconnect: %v", entries)
+	}
+}

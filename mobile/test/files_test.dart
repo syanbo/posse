@@ -16,6 +16,7 @@ import 'package:posse_mobile/ui/widgets.dart';
 
 void main() {
   _treeStatusTests();
+  _cacheTests();
   _searchTests();
   _mediaPagerTests();
   _directoryAndAbsoluteTests();
@@ -833,4 +834,276 @@ void _svgTextTests() {
     );
     expect(identical(fixSvgText(plain), plain), isTrue);
   });
+}
+
+class _TextCacheRpc extends _FilesRpc {
+  String textContent = 'v1';
+  Completer<Map<String, Object?>>? pendingRead;
+  RpcException? readError;
+  var readCount = 0;
+
+  @override
+  Future<Map<String, Object?>> call(
+    String method,
+    Map<String, Object?> params, {
+    Duration? timeout,
+  }) async {
+    if (method == 'files.read') {
+      readCount++;
+      if (pendingRead case final pending?) {
+        pendingRead = null;
+        return pending.future;
+      }
+      if (readError case final err?) throw err;
+      return {'content': textContent, 'truncated': false};
+    }
+    return super.call(method, params, timeout: timeout);
+  }
+}
+
+void _cacheTests() {
+  test('FileCache enforces LRU limits and clears by computer', () {
+    final cache = FileCache();
+    List<FileEntry> entries(String prefix, int count) => [
+      for (var i = 0; i < count; i++)
+        FileEntry(path: '$prefix/$i', name: '$i', dir: false),
+    ];
+
+    // 超出工作区个数上限时淘汰最久未用的条目，命中可续命。
+    for (var i = 0; i < FileCache.maxTreeWorktrees + 2; i++) {
+      cache.putTree('c1', 'w$i', {'': entries('w$i', 2)}, const {});
+      if (i == 0) cache.getTree('c1', 'w0');
+    }
+    expect(cache.treeCount, FileCache.maxTreeWorktrees);
+    expect(cache.getTree('c1', 'w0'), isNull);
+    expect(cache.getTree('c1', 'w2'), isNotNull);
+
+    // 文本字节预算淘汰与单文件上限校验。
+    final halfLimit = 'a' * (FileCache.maxSingleTextBytes ~/ 2);
+    cache.putText(
+      'c1',
+      'w',
+      '1.txt',
+      FileTextSnapshot(content: halfLimit, truncated: false, binary: false),
+    );
+    cache.putText(
+      'c1',
+      'w',
+      '2.txt',
+      FileTextSnapshot(content: halfLimit, truncated: false, binary: false),
+    );
+    cache.putText(
+      'c1',
+      'w',
+      '3.txt',
+      FileTextSnapshot(content: halfLimit, truncated: false, binary: false),
+    );
+    cache.putText(
+      'c1',
+      'w',
+      '4.txt',
+      FileTextSnapshot(content: halfLimit, truncated: false, binary: false),
+    );
+    expect(cache.textBytes, lessThanOrEqualTo(FileCache.maxTextBytes));
+    expect(cache.getText('c1', 'w', '1.txt'), isNull);
+    expect(cache.getText('c1', 'w', '4.txt'), isNotNull);
+
+    // 超过单文件上限的文本不入缓存。
+    cache.putText(
+      'c1',
+      'w',
+      'huge.txt',
+      FileTextSnapshot(
+        content: 'x' * (FileCache.maxSingleTextBytes ~/ 2 + 1),
+        truncated: false,
+        binary: false,
+      ),
+    );
+    expect(cache.getText('c1', 'w', 'huge.txt'), isNull);
+
+    // clearComputer 只清指定电脑，不影响另一台电脑。
+    cache.putTree('c2', 'w', {'': entries('c2', 1)}, const {});
+    cache.putDir('c1', 'w', 'sub', entries('sub', 1));
+    cache.putDir('c2', 'w', 'sub', entries('sub', 1));
+    cache.putText(
+      'c2',
+      'w',
+      'keep.txt',
+      const FileTextSnapshot(content: 'ok', truncated: false, binary: false),
+    );
+    cache.clearComputer('c1');
+    expect(cache.getTree('c1', 'w2'), isNull);
+    expect(cache.getDir('c1', 'w', 'sub'), isNull);
+    expect(cache.getText('c1', 'w', '4.txt'), isNull);
+    expect(cache.getTree('c2', 'w'), isNotNull);
+    expect(cache.getDir('c2', 'w', 'sub'), isNotNull);
+    expect(cache.getText('c2', 'w', 'keep.txt'), isNotNull);
+
+    cache.clear();
+    expect(cache.treeCount, 0);
+    expect(cache.treeEntryCount, 0);
+    expect(cache.dirCount, 0);
+    expect(cache.dirEntryCount, 0);
+    expect(cache.textCount, 0);
+    expect(cache.textBytes, 0);
+  });
+
+  testWidgets(
+    'FilesPane restores cached tree and expanded folders immediately and refreshes quietly',
+    (tester) async {
+      final rpc = _FilesRpc()..marks['notes.md'] = '?';
+      final model = _Model(rpc);
+      addTearDown(model.dispose);
+
+      // 首次进入并展开 src。
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: FilesPane(model: model, worktree: 'w')),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('src'));
+      await tester.pumpAndSettle();
+      expect(find.text('main.go'), findsOneWidget);
+
+      // 销毁页面模拟返回，再重新进入同一工作区（新请求先挂起）。
+      await tester.pumpWidget(const SizedBox());
+      final pending = Completer<Map<String, Object?>>();
+      rpc
+        ..pendingTree = pending
+        ..extraFile = true;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: FilesPane(model: model, worktree: 'w')),
+        ),
+      );
+      // 首帧即命中缓存：直接展示文件树和展开的 src，不出现整页加载圈。
+      expect(find.byType(PosseLoader), findsNothing);
+      expect(find.text('notes.md'), findsOneWidget);
+      expect(find.text('main.go'), findsOneWidget);
+
+      // 首帧后后台静默刷新发出，到达后无感合入新文件。
+      await tester.pump();
+      pending.complete({
+        'directories': {
+          '': {
+            'entries': [
+              {'name': 'notes.md', 'isDirectory': false},
+              {'name': 'new.txt', 'isDirectory': false},
+              {'name': 'src', 'isDirectory': true},
+            ],
+          },
+          'src': {
+            'entries': [
+              {'name': 'main.go', 'isDirectory': false},
+            ],
+          },
+        },
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('new.txt'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'expanding an uncached folder is not blocked by an in-flight background poll',
+    (tester) async {
+      final rpc = _FilesRpc();
+      final model = _Model(rpc);
+      addTearDown(model.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: FilesPane(model: model, worktree: 'w')),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 触发 3 秒静默轮询并挂起它。
+      final pollPending = Completer<Map<String, Object?>>();
+      rpc.pendingTree = pollPending;
+      await tester.pump(const Duration(seconds: 3));
+      expect(rpc.treeReads.last, ['']);
+
+      // 在轮询尚未返回时展开 src：应立即发请求并显示 main.go，不被轮询阻塞。
+      await tester.tap(find.text('src'));
+      await tester.pump();
+      await tester.pump();
+      expect(rpc.treeReads.last, ['src']);
+      expect(find.text('main.go'), findsOneWidget);
+
+      pollPending.complete({
+        'directories': {
+          '': {
+            'entries': [
+              {'name': 'notes.md', 'isDirectory': false},
+              {'name': 'src', 'isDirectory': true},
+            ],
+          },
+        },
+      });
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'FileViewer shows cached text immediately, updates quietly, and handles errors safely',
+    (tester) async {
+      final rpc = _TextCacheRpc()..textContent = 'first version';
+      final model = _Model(rpc);
+      addTearDown(model.dispose);
+
+      // 首次打开并写入文本缓存。
+      await tester.pumpWidget(
+        MaterialApp(
+          home: FileViewer(model: model, worktree: 'w', path: 'readme.txt'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('first version'), findsOneWidget);
+
+      // 退出并再次打开，挂起静默刷新：首帧立即可见旧内容，无转圈。
+      await tester.pumpWidget(const SizedBox());
+      final pending = Completer<Map<String, Object?>>();
+      rpc.pendingRead = pending;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: FileViewer(model: model, worktree: 'w', path: 'readme.txt'),
+        ),
+      );
+      expect(find.byType(PosseLoader), findsNothing);
+      expect(find.text('first version'), findsOneWidget);
+
+      // 静默刷新返回新版本后自动更新。
+      pending.complete({'content': 'second version', 'truncated': false});
+      await tester.pumpAndSettle();
+      expect(find.text('second version'), findsOneWidget);
+
+      // 再次打开但后台校验超时：保留已展示的缓存内容，不刷成错误页。
+      await tester.pumpWidget(const SizedBox());
+      rpc.readError = RpcException('timeout', 'timed out');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: FileViewer(model: model, worktree: 'w', path: 'readme.txt'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('second version'), findsOneWidget);
+
+      // 后台返回 not_found 时清缓存并显示错误。
+      await tester.pumpWidget(const SizedBox());
+      rpc.readError = RpcException('not_found', 'missing file');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: FileViewer(model: model, worktree: 'w', path: 'readme.txt'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('missing file'), findsOneWidget);
+      expect(model.fileCache.getText('', 'w', 'readme.txt'), isNull);
+    },
+  );
 }

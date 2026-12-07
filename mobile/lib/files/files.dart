@@ -19,6 +19,7 @@ import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import '../workspace/models.dart';
 import '../workspace/workspace.dart';
+import 'file_cache.dart';
 import 'file_path.dart';
 import 'html_preview.dart';
 import 'markdown_doc.dart';
@@ -26,43 +27,8 @@ import 'save.dart';
 import 'video.dart';
 import '../ui/reicon.dart';
 
+export 'file_cache.dart';
 export 'file_path.dart';
-
-/// 目录里的一项。路径都相对工作区根目录，用 / 分隔。
-class FileEntry {
-  const FileEntry({
-    required this.path,
-    required this.name,
-    required this.dir,
-    this.link = false,
-    this.gitStatus = '',
-    this.ignored = false,
-  });
-
-  final String path;
-  final String name;
-  final bool dir;
-
-  /// 符号链接（指向目录的照样能展开）。旧电脑不给 isSymlink 时当普通文件。
-  final bool link;
-
-  /// 电脑端与桌面文件树共用的状态标记，文件夹的汇总也由电脑计算。
-  final String gitStatus;
-  final bool ignored;
-
-  @override
-  bool operator ==(Object other) =>
-      other is FileEntry &&
-      path == other.path &&
-      name == other.name &&
-      dir == other.dir &&
-      link == other.link &&
-      gitStatus == other.gitStatus &&
-      ignored == other.ignored;
-
-  @override
-  int get hashCode => Object.hash(path, name, dir, link, gitStatus, ignored);
-}
 
 /// files.readDir 的结果：目录在前，各按名字排。
 List<FileEntry> parseDir(String parent, Object? raw) {
@@ -225,9 +191,11 @@ class _FilesPaneState extends State<FilesPane> {
   PhoneRpc? _rpc;
   String? _computer;
   bool _treeSupported = true;
-  bool _reading = false;
+  bool _polling = false;
   int _generation = 0;
-  final _queued = <String>{};
+  int _requestSeq = 0;
+  final _inFlightDirs = <String>{};
+  final _dirAppliedSeq = <String, int>{};
 
   final _searchQuery = TextEditingController();
   Timer? _searchDebounce;
@@ -238,17 +206,53 @@ class _FilesPaneState extends State<FilesPane> {
   var _searchDone = false;
   String? _searchError;
 
+  String get _computerKey => _computer ?? '';
+
+  void _restoreFromCache() {
+    _children.clear();
+    _open.clear();
+    _failed.clear();
+    _error = null;
+    _gitError = null;
+    final snap = widget.model.fileCache.getTree(_computerKey, widget.worktree);
+    if (snap == null) return;
+    for (final entry in snap.children.entries) {
+      _children[entry.key] = List.of(entry.value);
+    }
+    _open.addAll(snap.open);
+  }
+
+  void _saveToCache() {
+    if (_children.isEmpty) return;
+    widget.model.fileCache.putTree(
+      _computerKey,
+      widget.worktree,
+      _children,
+      _open,
+    );
+  }
+
   @override
   void initState() {
     super.initState();
     _rpc = widget.model.rpc;
     _computer = widget.model.activeId;
     widget.model.addListener(_onModel);
+    _restoreFromCache();
     if (widget.active) {
-      _loading.add('');
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && widget.active) _load('');
-      });
+      if (_children.isEmpty) {
+        _loading.add('');
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && widget.active) _load('');
+        });
+      } else {
+        // 命中缓存时首帧直接展示上次目录树，随后后台静默刷新可见目录。
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && widget.active) {
+            _loadDirs(_visibleDirs(), quiet: true);
+          }
+        });
+      }
     }
     _poll = Timer.periodic(const Duration(seconds: 3), (_) => _tick());
   }
@@ -290,18 +294,15 @@ class _FilesPaneState extends State<FilesPane> {
     _rpc = widget.model.rpc;
     _computer = widget.model.activeId;
     _treeSupported = true;
-    _reading = false;
-    _queued.clear();
+    _polling = false;
+    _inFlightDirs.clear();
+    _dirAppliedSeq.clear();
     _searchDebounce?.cancel();
     _searchSeq++;
     setState(() {
       _loading.clear();
       if (clear) {
-        _children.clear();
-        _open.clear();
-        _failed.clear();
-        _error = null;
-        _gitError = null;
+        _restoreFromCache();
         _searchQuery.clear();
         _searchResults = const [];
         _searchResultQuery = '';
@@ -326,12 +327,17 @@ class _FilesPaneState extends State<FilesPane> {
     if (!mounted ||
         !widget.active ||
         appAway ||
-        _reading ||
+        _polling ||
         widget.model.rpc == null) {
       return;
     }
     if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
-    _loadDirs(_visibleDirs(), quiet: _children.isNotEmpty);
+    if (_children.isEmpty) {
+      if (_inFlightDirs.contains('')) return;
+      _load('');
+      return;
+    }
+    _loadDirs(_visibleDirs(), quiet: true);
   }
 
   Future<void> _load(String dir) => _loadDirs([dir]);
@@ -398,18 +404,27 @@ class _FilesPaneState extends State<FilesPane> {
   }
 
   Future<void> _loadDirs(List<String> dirs, {bool quiet = false}) async {
-    if (_reading) {
-      if (!quiet) _queued.addAll(dirs);
-      return;
-    }
+    final targetDirs = quiet
+        ? dirs
+        : [
+            for (final d in dirs)
+              if (!_inFlightDirs.contains(d)) d,
+          ];
+    if (targetDirs.isEmpty) return;
+    if (quiet && _polling) return;
+
     final rpc = widget.model.rpc;
     if (rpc == null) {
       if (_children.isEmpty) {
-        setState(() => _error = context.l10n.errorNotConnected);
+        setState(() {
+          _loading.removeAll(targetDirs);
+          _error = context.l10n.errorNotConnected;
+        });
       }
       return;
     }
     final generation = _generation;
+    final seq = ++_requestSeq;
     final worktree = widget.worktree;
     bool current() =>
         mounted &&
@@ -421,18 +436,22 @@ class _FilesPaneState extends State<FilesPane> {
         widget.active &&
         !appAway &&
         (ModalRoute.of(context)?.isCurrent ?? true);
-    _reading = true;
-    if (!quiet) setState(() => _loading.addAll(dirs));
+    if (quiet) {
+      _polling = true;
+    } else {
+      _inFlightDirs.addAll(targetDirs);
+      setState(() => _loading.addAll(targetDirs));
+    }
     try {
       // 请求只包含当前展开可见的目录，分批遵守电脑端的上限。
       final snapshots = <String, Object?>{};
-      for (var i = 0; i < dirs.length; i += 256) {
+      for (var i = 0; i < targetDirs.length; i += 256) {
         if (!canRead()) return;
         snapshots.addAll(
           await _readDirs(
             rpc,
             worktree,
-            dirs.sublist(i, math.min(i + 256, dirs.length)),
+            targetDirs.sublist(i, math.min(i + 256, targetDirs.length)),
             canRead,
           ),
         );
@@ -450,9 +469,13 @@ class _FilesPaneState extends State<FilesPane> {
       }
       var changed = _gitError != gitError;
       _gitError = gitError;
-      for (final dir in dirs) {
+      var updatedTree = false;
+      for (final dir in targetDirs) {
+        // 丢弃比已生效结果更早发起的旧回复，防止并发展开与后台轮询互相覆写。
+        if (seq < (_dirAppliedSeq[dir] ?? 0)) continue;
         final snapshot = snapshots[dir];
         if (snapshot is! Map) continue;
+        _dirAppliedSeq[dir] = seq;
         final error = snapshot['error'];
         if (error is String && error.isNotEmpty) {
           if (dir.isEmpty) {
@@ -485,6 +508,7 @@ class _FilesPaneState extends State<FilesPane> {
         if (!listEquals(_children[dir], entries)) {
           _children[dir] = entries;
           changed = true;
+          updatedTree = true;
         }
         if (_failed.remove(dir) != null) changed = true;
         if (dir.isEmpty && _error != null) {
@@ -492,6 +516,7 @@ class _FilesPaneState extends State<FilesPane> {
           changed = true;
         }
       }
+      if (updatedTree) _saveToCache();
       if (changed) setState(() {});
     } catch (error) {
       if (!mounted || !current()) return;
@@ -499,7 +524,8 @@ class _FilesPaneState extends State<FilesPane> {
       if (!quiet) {
         final text = friendlyError(error, context.l10n);
         setState(() {
-          for (final dir in dirs) {
+          for (final dir in targetDirs) {
+            if (seq < (_dirAppliedSeq[dir] ?? 0)) continue;
             if (dir.isEmpty) {
               _error = text;
             } else {
@@ -510,20 +536,34 @@ class _FilesPaneState extends State<FilesPane> {
       }
     } finally {
       if (current()) {
-        _reading = false;
-        if (!quiet) setState(() => _loading.removeAll(dirs));
-        final queued = _queued.toList();
-        _queued.clear();
-        if (queued.isNotEmpty && widget.active) _loadDirs(queued);
+        if (quiet) {
+          _polling = false;
+        } else {
+          _inFlightDirs.removeAll(targetDirs);
+          setState(() => _loading.removeAll(targetDirs));
+        }
       }
     }
   }
 
   void _toggle(FileEntry e) {
+    final opened = !_open.contains(e.path);
     setState(() {
-      if (!_open.remove(e.path)) _open.add(e.path);
+      if (opened) {
+        _open.add(e.path);
+      } else {
+        _open.remove(e.path);
+      }
     });
-    if (_open.contains(e.path)) _load(e.path);
+    _saveToCache();
+    if (!opened) return;
+    if (_children.containsKey(e.path)) {
+      if (!_polling) {
+        unawaited(_loadDirs([e.path], quiet: true));
+      }
+    } else {
+      unawaited(_load(e.path));
+    }
   }
 
   void _openFile(String path) {
@@ -950,6 +990,7 @@ class FileViewer extends StatefulWidget {
 class _FileViewerState extends State<FileViewer> {
   String? _text;
   String? _fullHtml;
+  var _loadingFullHtml = false;
   var _binary = false;
   var _truncated = false;
   var _isDirectory = false;
@@ -972,16 +1013,40 @@ class _FileViewerState extends State<FileViewer> {
   bool get _html => {'html', 'htm'}.contains(_ext(widget.path));
   bool get _previewable => _markdown || _html;
 
+  String get _computerKey => widget.model.activeId ?? '';
+
   @override
   void initState() {
     super.initState();
-    _load();
+    final isRootDir = widget.path == '/' || widget.path == '~';
+    final ext = _ext(widget.path);
+    if (!isRootDir && !isMediaPath(widget.path) && !_binaryExts.contains(ext)) {
+      final cached = widget.model.fileCache.getText(
+        _computerKey,
+        widget.worktree,
+        widget.path,
+      );
+      if (cached != null) {
+        _text = cached.content;
+        _truncated = cached.truncated;
+        _binary = cached.binary;
+        final rpc = widget.model.rpc;
+        if (_html && _truncated && !_binary && rpc != null) {
+          unawaited(_loadFullHtml(rpc));
+        }
+        unawaited(_load(quiet: true));
+        return;
+      }
+    }
+    unawaited(_load());
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool quiet = false}) async {
     final rpc = widget.model.rpc;
     if (rpc == null) {
-      setState(() => _error = context.l10n.errorNotConnected);
+      if (!quiet || _text == null) {
+        setState(() => _error = context.l10n.errorNotConnected);
+      }
       return;
     }
     if (widget.path == '/' || widget.path == '~') {
@@ -1001,34 +1066,75 @@ class _FileViewerState extends State<FileViewer> {
         fileRpcParams(widget.worktree, widget.path),
       );
       if (!mounted) return;
-      await routeSettled(context);
+      if (!quiet) await routeSettled(context);
       if (!mounted) return;
       final content = res['content'] as String? ?? '';
       final truncated = res['truncated'] == true;
       final binary = content.contains('\u0000');
-      setState(() {
-        // 读到 NUL 字节当二进制，不硬画乱码
-        _binary = binary;
-        _text = content;
-        _truncated = truncated;
-      });
+      widget.model.fileCache.putText(
+        _computerKey,
+        widget.worktree,
+        widget.path,
+        FileTextSnapshot(
+          content: content,
+          truncated: truncated,
+          binary: binary,
+        ),
+      );
+      final changed =
+          _binary != binary ||
+          _text != content ||
+          _truncated != truncated ||
+          _error != null;
+      if (changed) {
+        setState(() {
+          // 读到 NUL 字节当二进制，不硬画乱码
+          _binary = binary;
+          _text = content;
+          _truncated = truncated;
+          _error = null;
+          if (_html && !truncated) _fullHtml = null;
+        });
+      }
       // 超过 512 KB 的 HTML 报告按完整内容拉取再预览，避免截断导致脚本和页面残缺
-      if (_html && truncated && !binary) {
+      if (_html &&
+          truncated &&
+          !binary &&
+          (changed || (_fullHtml == null && !_loadingFullHtml))) {
         unawaited(_loadFullHtml(rpc));
       }
     } on RpcException catch (error) {
       if (!mounted) return;
       if (error.code == 'not_a_file') {
+        widget.model.fileCache.removeText(
+          _computerKey,
+          widget.worktree,
+          widget.path,
+        );
         setState(() => _isDirectory = true);
         return;
       }
-      setState(() => _error = friendlyError(error, context.l10n));
+      if (error.code == 'not_found') {
+        widget.model.fileCache.removeText(
+          _computerKey,
+          widget.worktree,
+          widget.path,
+        );
+        setState(() => _error = friendlyError(error, context.l10n));
+        return;
+      }
+      if (!quiet || _text == null) {
+        setState(() => _error = friendlyError(error, context.l10n));
+      }
     } catch (error) {
-      if (mounted) setState(() => _error = friendlyError(error, context.l10n));
+      if (mounted && (!quiet || _text == null)) {
+        setState(() => _error = friendlyError(error, context.l10n));
+      }
     }
   }
 
   Future<void> _loadFullHtml(PhoneRpc rpc) async {
+    _loadingFullHtml = true;
     try {
       final file = await fetchFile(
         rpc,
@@ -1043,6 +1149,8 @@ class _FileViewerState extends State<FileViewer> {
       setState(() => _fullHtml = full);
     } catch (_) {
       // 完整拉取失败时保留已有的截断文本与提示条
+    } finally {
+      _loadingFullHtml = false;
     }
   }
 
@@ -1254,30 +1362,72 @@ class _DirectoryBodyState extends State<_DirectoryBody> {
   List<FileEntry>? _entries;
   String? _error;
 
+  String get _computerKey => widget.model.activeId ?? '';
+
   @override
   void initState() {
     super.initState();
-    _load();
+    final cached = widget.model.fileCache.getDir(
+      _computerKey,
+      widget.worktree,
+      widget.path,
+    );
+    if (cached != null) {
+      _entries = List.of(cached);
+      unawaited(_load(quiet: true));
+    } else {
+      unawaited(_load());
+    }
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool quiet = false}) async {
     final rpc = widget.model.rpc;
     if (rpc == null) {
-      setState(() => _error = context.l10n.errorNotConnected);
+      if (!quiet || _entries == null) {
+        setState(() => _error = context.l10n.errorNotConnected);
+      }
       return;
     }
-    setState(() => _error = null);
+    if (!quiet) setState(() => _error = null);
     try {
       final res = await rpc.call(
         'files.readDir',
         fileRpcParams(widget.worktree, widget.path),
       );
       if (!mounted) return;
-      await routeSettled(context);
+      if (!quiet) await routeSettled(context);
       if (!mounted) return;
-      setState(() => _entries = parseDir(widget.path, res['value']));
+      final entries = parseDir(widget.path, res['value']);
+      widget.model.fileCache.putDir(
+        _computerKey,
+        widget.worktree,
+        widget.path,
+        entries,
+      );
+      if (!listEquals(_entries, entries) || _error != null) {
+        setState(() {
+          _entries = entries;
+          _error = null;
+        });
+      }
+    } on RpcException catch (error) {
+      if (!mounted) return;
+      if (error.code == 'not_found') {
+        widget.model.fileCache.removeDir(
+          _computerKey,
+          widget.worktree,
+          widget.path,
+        );
+        setState(() => _error = friendlyError(error, context.l10n));
+        return;
+      }
+      if (!quiet || _entries == null) {
+        setState(() => _error = friendlyError(error, context.l10n));
+      }
     } catch (error) {
-      if (mounted) setState(() => _error = friendlyError(error, context.l10n));
+      if (mounted && (!quiet || _entries == null)) {
+        setState(() => _error = friendlyError(error, context.l10n));
+      }
     }
   }
 

@@ -77,6 +77,11 @@ class _PosseAppState extends State<PosseApp> with WidgetsBindingObserver {
   }
 
   @override
+  void didHaveMemoryPressure() {
+    widget.model.fileCache.clear();
+  }
+
+  @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     widget.model.removeListener(_rebuild);

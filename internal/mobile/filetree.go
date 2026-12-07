@@ -60,14 +60,37 @@ func (c *conn) fileTree(id string, p json.RawMessage) error {
 	}
 	ctx, cancel := context.WithTimeout(c.ctx, 20*time.Second)
 	defer cancel()
-	// 目录浏览不依赖 Git，先取内容；后续 Git 查询超时仍能交回这批目录。
+	if c.hasCapability("posse.git.v1") && len(a.Directories) > 0 {
+		// 目录读取与 Git 状态查询互不依赖，并发执行缩短首屏等待。
+		type dirResult struct {
+			reply *treeReply
+			err   error
+		}
+		dirCh := make(chan dirResult, 1)
+		go func() {
+			r, err := readTreeDirectories(ctx, w.Path, a.Directories, c.language())
+			dirCh <- dirResult{reply: r, err: err}
+		}()
+		repos := c.srv.repos.get(ctx, w.Path, !projectSingleRepo(st, w.ProjectID))
+		marks, list, gitErr := fileTreeState(ctx, w.Path, repos, &c.srv.treeList)
+		dr := <-dirCh
+		if dr.err != nil {
+			return dr.err
+		}
+		r := dr.reply
+		applyFileTreeState(r, w.Path, marks, list, gitErr, c.language())
+		if err := c.ctx.Err(); err != nil {
+			return err
+		}
+		r, err := limitTreeReply(id, r, a.Directories, treeReplyMax, c.language())
+		if err != nil {
+			return err
+		}
+		return c.reply(id, r)
+	}
 	r, err := readTreeDirectories(ctx, w.Path, a.Directories, c.language())
 	if err != nil {
 		return err
-	}
-	if c.hasCapability("posse.git.v1") && len(a.Directories) > 0 {
-		repos := c.srv.repos.get(ctx, w.Path, !projectSingleRepo(st, w.ProjectID))
-		decorateFileTree(ctx, r, w.Path, repos, c.language(), &c.treeList)
 	}
 	if err := c.ctx.Err(); err != nil {
 		return err
@@ -121,6 +144,10 @@ func readTreeDirectories(ctx context.Context, root string, directories []string,
 
 func decorateFileTree(ctx context.Context, out *treeReply, root string, repos []gitx.Repo, lang errtext.Lang, cache *treeListCache) {
 	marks, list, err := fileTreeState(ctx, root, repos, cache)
+	applyFileTreeState(out, root, marks, list, err, lang)
+}
+
+func applyFileTreeState(out *treeReply, root string, marks map[string]byte, list *files.List, err error, lang errtext.Lang) {
 	if err != nil {
 		out.GitError = errtext.MessageIn(lang, fmt.Sprintf("Git status unavailable: %s", errtext.TextIn(lang, err)))
 		return
@@ -149,23 +176,8 @@ func fileTreeState(ctx context.Context, root string, repos []gitx.Repo, cache *t
 	if len(repos) == 0 {
 		return marks, nil, nil
 	}
-	realRoot, _ := filepath.EvalSymlinks(root)
-	shownPath := func(p string) string {
-		if realRoot != "" && realRoot != root && (p == realRoot || strings.HasPrefix(p, realRoot+string(filepath.Separator))) {
-			return root + p[len(realRoot):]
-		}
-		return p
-	}
-	var roots []string
-	for i, r := range repos {
-		st, err := gitx.ReadStatus(ctx, r.Root)
-		if err != nil {
-			return nil, nil, err
-		}
-		st.Entries = slices.DeleteFunc(st.Entries, func(e gitx.Entry) bool {
-			return e.Untracked && nestedRepo(repos, i, filepath.Join(r.Root, filepath.FromSlash(strings.TrimSuffix(e.Path, "/"))))
-		})
-		gitx.MergeRepoTreeMarks(marks, root, r, gitx.RepoTreeMarks(r, st.Entries, shownPath))
+	roots := make([]string, 0, len(repos))
+	for _, r := range repos {
 		for _, listRoot := range append([]string{r.Root}, r.Aliases...) {
 			// 工作区是仓库子目录的软链时，用工作区路径列清单。
 			if subdirOf(listRoot, root) != "" {
@@ -174,11 +186,78 @@ func fileTreeState(ctx context.Context, root string, repos []gitx.Repo, cache *t
 			roots = append(roots, listRoot)
 		}
 	}
-	list, err := cache.get(ctx, root, roots)
-	return marks, list, err
+	gctx, gcancel := context.WithCancel(ctx)
+	defer gcancel()
+
+	// 文件清单与各仓库状态并行查询，且用 ReadStatusLight 跳过文件树不需要的 IndexID 计算。
+	var list *files.List
+	var listErr error
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		list, listErr = cache.get(gctx, root, roots)
+		if listErr != nil {
+			gcancel()
+		}
+	})
+
+	statuses := make([]*gitx.Status, len(repos))
+	statusErrs := make([]error, len(repos))
+	if len(repos) == 1 {
+		statuses[0], statusErrs[0] = gitx.ReadStatusLight(gctx, repos[0].Root)
+		if statusErrs[0] != nil {
+			gcancel()
+		}
+	} else {
+		sem := make(chan struct{}, 4)
+		for i, r := range repos {
+			wg.Go(func() {
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				st, err := gitx.ReadStatusLight(gctx, r.Root)
+				statuses[i], statusErrs[i] = st, err
+				if err != nil {
+					gcancel()
+				}
+			})
+		}
+	}
+	wg.Wait()
+
+	var firstErr error
+	pickErr := func(err error) {
+		if err == nil {
+			return
+		}
+		if firstErr == nil || (errors.Is(firstErr, context.Canceled) && !errors.Is(err, context.Canceled)) {
+			firstErr = err
+		}
+	}
+	for _, err := range statusErrs {
+		pickErr(err)
+	}
+	pickErr(listErr)
+	if firstErr != nil {
+		return nil, nil, firstErr
+	}
+
+	realRoot, _ := filepath.EvalSymlinks(root)
+	shownPath := func(p string) string {
+		if realRoot != "" && realRoot != root && (p == realRoot || strings.HasPrefix(p, realRoot+string(filepath.Separator))) {
+			return root + p[len(realRoot):]
+		}
+		return p
+	}
+	for i, r := range repos {
+		st := statuses[i]
+		st.Entries = slices.DeleteFunc(st.Entries, func(e gitx.Entry) bool {
+			return e.Untracked && nestedRepo(repos, i, filepath.Join(r.Root, filepath.FromSlash(strings.TrimSuffix(e.Path, "/"))))
+		})
+		gitx.MergeRepoTreeMarks(marks, root, r, gitx.RepoTreeMarks(r, st.Entries, shownPath))
+	}
+	return marks, list, nil
 }
 
-// 每连接只保留当前工作区的一份清单，生命周期和桌面相同；并发请求合并一次读取，失败不缓存。
+// 服务端保留最近访问工作区的一份清单，生命周期和桌面相同，重连可复用；并发请求合并一次读取，失败不缓存。
 type treeListCache struct {
 	mu      sync.Mutex
 	root    string

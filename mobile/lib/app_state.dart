@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 import 'package:posse_quic/posse_quic.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'files/file_cache.dart';
 import 'host/remote_pair.dart';
 import 'l10n/l10n.dart';
 import 'protocol/e2ee.dart';
@@ -995,6 +996,9 @@ class PosseAppModel extends ChangeNotifier {
   final QuicPuncher? punch;
   final TailscaleController tailscale;
   final Stream<String>? networkSignatures;
+
+  /// 文件树与文本文件的轻量内存缓存（按电脑隔离，带容量上限与内存警告清理）。
+  final FileCache fileCache = FileCache();
 
   PosseLink? _connectingLink;
   bool _tsReadyDuringConnect = false;
@@ -1995,6 +1999,7 @@ class PosseAppModel extends ChangeNotifier {
   /// 忘掉一台电脑。忘掉的是正在连的那台时，接着连剩下的第一台，一台都没有就回到配对页。
   Future<void> removeComputer(String id) async {
     saved.computers.removeWhere((c) => c.id == id);
+    fileCache.clearComputer(id);
     final wasActive = activeId == id || saved.active == id;
     if (wasActive) saved.active = null;
     _storeSeq++;
@@ -2702,6 +2707,7 @@ class PosseAppModel extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    fileCache.clear();
     _resetModelCatalogs(null);
     _connectGen++;
     _poll?.cancel();
