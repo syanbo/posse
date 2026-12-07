@@ -27,6 +27,8 @@ type hostSession struct {
 	retryBusyGen      uint64
 	blockedInstance   string
 	yieldedInstance   string
+	recoveredInstance string
+	recoveredEpoch    uint64
 	returnLease       hostLease
 	returnRequested   bool
 	pendingRelease    hostLease
@@ -97,6 +99,8 @@ func (h *hostSession) detach() hostLease {
 	}
 	h.returnRequested = false
 	h.retryBusyGen = 0
+	h.recoveredInstance = ""
+	h.recoveredEpoch = 0
 	h.generation++
 	h.base = nil
 	h.current.Client = nil
@@ -136,6 +140,8 @@ func (h *hostSession) connectAtMode(ctx context.Context, base *client.Client, ex
 	}
 	h.returnLease = hostLease{}
 	h.retryBusyGen = 0
+	h.recoveredInstance = ""
+	h.recoveredEpoch = 0
 	if copy.Remote && autoTakeRemote {
 		// 显式连接或重连远端只保留主动释放的阻断，不被此前断线或心跳超时留下的阻断永久卡在查看态。
 		h.blockedInstance = h.yieldedInstance
@@ -153,11 +159,15 @@ func (h *hostSession) connectAtMode(ctx context.Context, base *client.Client, ex
 	if err := hostControlCall(ctx, &copy, "desktop.status", nil, &state); err != nil {
 		return err
 	}
-	return h.observe(ctx, generation, &copy, state, returning, autoTakeRemote)
+	return h.observeMode(ctx, generation, &copy, state, returning, autoTakeRemote, !copy.Remote, false)
 }
 
 // 只有成功读到状态才消耗该实例的自动接管机会；已有 owner 也消耗，防止稍后抢回。
 func (h *hostSession) observe(ctx context.Context, generation uint64, base *client.Client, state rpc.DesktopState, returning, autoTakeRemote bool) error {
+	return h.observeMode(ctx, generation, base, state, returning, autoTakeRemote, false, false)
+}
+
+func (h *hostSession) observeMode(ctx context.Context, generation uint64, base *client.Client, state rpc.DesktopState, returning, autoTakeRemote, localConnect, recoverConcurrent bool) error {
 	if !h.publish(generation, base, state, false) {
 		return context.Canceled
 	}
@@ -175,9 +185,9 @@ func (h *hostSession) observe(ctx context.Context, generation uint64, base *clie
 	}
 	if state.InstanceID != "" && state.InstanceID != h.blockedInstance {
 		if base.Remote {
-			automatic = autoTakeRemote || busyRetry
+			automatic = autoTakeRemote || busyRetry || (recoverConcurrent && state.Concurrent)
 		} else {
-			automatic = state.InstanceID != h.automaticInstance || busyRetry || returning
+			automatic = state.InstanceID != h.automaticInstance || busyRetry || returning || (state.Concurrent && (localConnect || recoverConcurrent))
 		}
 	}
 	if automatic {
@@ -186,7 +196,7 @@ func (h *hostSession) observe(ctx context.Context, generation uint64, base *clie
 	}
 	h.mu.Unlock()
 	if automatic && (state.Concurrent || state.Owner == "" || state.Owner == h.controllerID) {
-		err := h.takeLocked(ctx, generation, base, state, true)
+		err := h.takeLocked(ctx, generation, base, state, true, recoverConcurrent && state.Concurrent)
 		var re *rpc.Error
 		if errors.As(err, &re) {
 			switch re.Code {
@@ -219,7 +229,8 @@ func (h *hostSession) observe(ctx context.Context, generation uint64, base *clie
 					}
 					h.mu.Unlock()
 					if !blocked && (fresh.Concurrent || fresh.Owner == "" || fresh.Owner == h.controllerID) {
-						rerr := h.takeLocked(ctx, generation, base, fresh, true)
+						markRecovered := recoverConcurrent && fresh.Concurrent && fresh.InstanceID == state.InstanceID
+						rerr := h.takeLocked(ctx, generation, base, fresh, true, markRecovered)
 						var re2 *rpc.Error
 						if errors.As(rerr, &re2) {
 							if re2.Code == rpc.CodeBusy {
@@ -273,6 +284,8 @@ func (h *hostSession) yield(expected hostSnapshot) hostLease {
 	h.returnLease, h.returnRequested = hostLease{}, false
 	h.automaticInstance = h.current.Desktop.InstanceID
 	h.retryBusyGen = 0
+	h.recoveredInstance = ""
+	h.recoveredEpoch = 0
 	h.blockedInstance = h.current.Desktop.InstanceID
 	h.yieldedInstance = h.current.Desktop.InstanceID
 	h.generation++
@@ -325,10 +338,10 @@ func (h *hostSession) take(ctx context.Context, expected hostSnapshot) error {
 	}
 	base := h.base
 	h.mu.Unlock()
-	return h.takeLocked(ctx, expected.Generation, base, expected.Desktop, false)
+	return h.takeLocked(ctx, expected.Generation, base, expected.Desktop, false, false)
 }
 
-func (h *hostSession) takeLocked(ctx context.Context, generation uint64, base *client.Client, expected rpc.DesktopState, automatic bool) error {
+func (h *hostSession) takeLocked(ctx context.Context, generation uint64, base *client.Client, expected rpc.DesktopState, automatic, markRecovered bool) error {
 	request := rpc.DesktopRequest{InstanceID: expected.InstanceID, ClientID: h.controllerID, Label: h.label, Epoch: expected.Epoch, Automatic: automatic, Concurrent: expected.Concurrent}
 	var state rpc.DesktopState
 	if err := hostControlCall(ctx, base, "desktop.take", request, &state); err != nil {
@@ -339,6 +352,8 @@ func (h *hostSession) takeLocked(ctx context.Context, generation uint64, base *c
 			if h.current.Desktop.InstanceID == expected.InstanceID {
 				h.blockedInstance = expected.InstanceID
 				h.retryBusyGen = 0
+				h.recoveredInstance = ""
+				h.recoveredEpoch = 0
 			}
 			h.mu.Unlock()
 			h.publish(generation, base, expected, false)
@@ -360,6 +375,13 @@ func (h *hostSession) takeLocked(ctx context.Context, generation uint64, base *c
 			h.blockedInstance = ""
 			h.yieldedInstance = ""
 			h.retryBusyGen = 0
+			if markRecovered {
+				h.recoveredInstance = state.InstanceID
+				h.recoveredEpoch = state.Epoch
+			} else {
+				h.recoveredInstance = ""
+				h.recoveredEpoch = 0
+			}
 		}
 		h.mu.Unlock()
 	}
@@ -372,6 +394,32 @@ func (h *hostSession) blockAutomaticReturn(generation uint64, base *client.Clien
 	if h.generation == generation && h.base == base {
 		h.blockedInstance = instance
 		h.retryBusyGen = 0
+		h.recoveredInstance = ""
+		h.recoveredEpoch = 0
+	}
+}
+
+func (h *hostSession) canRecoverConcurrent(generation uint64, base *client.Client, before rpc.DesktopState) bool {
+	if !before.Concurrent || before.InstanceID == "" {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.generation != generation || h.base != base {
+		return false
+	}
+	if before.InstanceID == h.yieldedInstance || before.InstanceID == h.blockedInstance {
+		return false
+	}
+	return before.Epoch == 0 || before.InstanceID != h.recoveredInstance || before.Epoch != h.recoveredEpoch
+}
+
+func (h *hostSession) clearRecoveredEpoch(generation uint64, base *client.Client) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.generation == generation && h.base == base {
+		h.recoveredInstance = ""
+		h.recoveredEpoch = 0
 	}
 }
 
@@ -394,7 +442,8 @@ func (h *hostSession) reconcileTake(base *client.Client, expected rpc.DesktopSta
 }
 
 // refresh 由当前可见主机的轮询调用。控制端保活，查看端只查状态；
-// 丢失控制后只降为查看，即使服务端显示 owner 是自己也不自动恢复写资格。
+// 旧版独占服务端丢失控制后降为查看不自动恢复；多桌面并发服务端（各自独立租约，互不抢占）
+// 在因 App Nap、系统休眠或瞬时卡顿导致租约过期时自动换代重取，同时仍使旧代次的在途请求失效。
 func (h *hostSession) refresh(ctx context.Context) error {
 	h.opMu.Lock()
 	defer h.opMu.Unlock()
@@ -405,16 +454,24 @@ func (h *hostSession) refresh(ctx context.Context) error {
 		return context.Canceled
 	}
 	var state rpc.DesktopState
+	recoverConcurrent := false
 	if before.Controlled {
 		err := hostControlCall(ctx, base, "desktop.heartbeat", before.Client.Desktop, &state)
 		if err == nil {
-			if !h.publish(before.Generation, base, state, state.Owner == h.controllerID && state.InstanceID == before.Desktop.InstanceID && state.Epoch == before.Desktop.Epoch) {
+			ok := state.Owner == h.controllerID && state.InstanceID == before.Desktop.InstanceID && state.Epoch == before.Desktop.Epoch
+			if ok {
+				h.clearRecoveredEpoch(before.Generation, base)
+			}
+			if !h.publish(before.Generation, base, state, ok) {
 				return context.Canceled
 			}
 			return nil
 		}
-		// 心跳失败立即撤掉本地写资格；后续查询成功也不会恢复它。
-		h.blockAutomaticReturn(before.Generation, base, before.Desktop.InstanceID)
+		// 心跳失败先立即撤掉旧身份的写资格；并发会话若非连续两次无成功间隔地失败，则允许经新代次自动恢复。
+		recoverConcurrent = h.canRecoverConcurrent(before.Generation, base, before.Desktop)
+		if !recoverConcurrent {
+			h.blockAutomaticReturn(before.Generation, base, before.Desktop.InstanceID)
+		}
 		h.publish(before.Generation, base, before.Desktop, false)
 	}
 	if err := hostControlCall(ctx, base, "desktop.status", nil, &state); err != nil {
@@ -426,5 +483,9 @@ func (h *hostSession) refresh(ctx context.Context) error {
 		h.mu.Unlock()
 		return err
 	}
-	return h.observe(ctx, before.Generation, base, state, false, false)
+	if before.Controlled && !state.Concurrent {
+		h.blockAutomaticReturn(before.Generation, base, before.Desktop.InstanceID)
+		recoverConcurrent = false
+	}
+	return h.observeMode(ctx, before.Generation, base, state, false, false, false, recoverConcurrent)
 }

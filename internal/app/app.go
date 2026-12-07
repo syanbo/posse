@@ -692,6 +692,7 @@ func Run(c *client.Client) error {
 		a.handleOSOpenURL(raw)
 	})
 	mygo.App.OnDidBecomeActive(func() {
+		a.wakePoll()
 		if a.win != nil {
 			a.win.Update(func() { a.refreshCLIInfo() })
 		}
@@ -722,6 +723,12 @@ func Run(c *client.Client) error {
 			a.syncClaudeThemeAsync(false)
 		}
 		a.watchClose()
+		// 避免窗口隐藏、最小化或被其他全屏应用遮挡时触发 macOS App Nap 拖慢轮询心跳导致 15 秒租约过期；
+		// KeepRunning 使用 NSActivityUserInitiatedAllowingIdleSystemSleep，不阻止系统空闲休眠。
+		stopKeepRunning := mygo.Power.KeepRunning("Keep Posse desktop session heartbeat active")
+		mygo.App.OnQuit(stopKeepRunning)
+		mygo.Power.OnResume(func() { a.wakePoll() })
+		mygo.Power.OnUnlockScreen(func() { a.wakePoll() })
 		mygo.App.OnQuit(a.stopScreenSaver)
 		mygo.App.OnQuit(a.unregisterGlobalShortcuts)
 		mygo.App.OnQuit(a.closeAllPluginSurfaces)

@@ -728,12 +728,24 @@ func TestHostSessionRemoteReconnectAutoTakesAfterHeartbeatLoss(t *testing.T) {
 				t.Fatalf("initial remote connect did not take control: %+v", h.snapshot())
 			}
 
-			// 模拟 SSH 断线前的心跳失败：refresh 写入 blockedInstance 并降为查看态。
+			// 模拟 SSH 断线前的心跳失败：
+			// 旧版独占服务端单次失败即降为查看并写入阻断；并发服务端首轮允许换代自愈一次，
+			// 若在未成功保活前连续再次失败则降为查看并写入阻断，避免死循环。
+			beforeFail := h.snapshot()
 			f.mu.Lock()
 			f.heartbeatFail = true
 			f.mu.Unlock()
 			if err := h.refresh(ctx); err != nil {
 				t.Fatalf("refresh on heartbeat failure: %v", err)
+			}
+			if concurrent {
+				recovered := h.snapshot()
+				if !recovered.Controlled || h.matches(beforeFail) || recovered.Desktop.Epoch <= beforeFail.Desktop.Epoch {
+					t.Fatalf("concurrent heartbeat loss did not rotate epoch and recover: before=%+v after=%+v", beforeFail, recovered)
+				}
+				if err := h.refresh(ctx); err != nil {
+					t.Fatalf("second consecutive refresh on heartbeat failure: %v", err)
+				}
 			}
 			if h.snapshot().Controlled {
 				t.Fatal("heartbeat failure did not demote to viewer")
@@ -788,6 +800,187 @@ func TestHostSessionRemoteReconnectAutoTakesAfterHeartbeatLoss(t *testing.T) {
 				t.Fatalf("remote reconnect bypassed explicit yield: %+v", h.snapshot())
 			}
 		})
+	}
+}
+
+func TestHostSessionConcurrentHeartbeatExpiryAutoRecovers(t *testing.T) {
+	for _, remote := range []bool{false, true} {
+		name := "local"
+		if remote {
+			name = "remote"
+		}
+		t.Run(name, func(t *testing.T) {
+			f, c := newHostControlFixture(t)
+			c.Remote = remote
+			f.mu.Lock()
+			f.state.Concurrent = true
+			f.mu.Unlock()
+			ctx := context.Background()
+			hostID := localHostID
+			if remote {
+				hostID = "remote"
+			}
+			h := newHostSession(hostID, "window")
+			if remote {
+				if err := h.connectRemoteAt(ctx, c, h.snapshot().Generation); err != nil {
+					t.Fatalf("initial connectRemoteAt: %v", err)
+				}
+			} else {
+				if err := h.connect(ctx, c); err != nil {
+					t.Fatalf("initial connect: %v", err)
+				}
+			}
+			first := h.snapshot()
+			if !first.Connected || !first.Controlled {
+				t.Fatalf("initial snap = %+v", first)
+			}
+
+			// 1. 模拟 App Nap / 休眠导致 15 秒租约在服务端过期（Owner 被清空，但实例不变）：
+			// refresh 应立刻淘汰旧 Client/Epoch 并以新代次自动恢复控制权。
+			f.mu.Lock()
+			f.state.Owner = ""
+			f.state.Epoch++
+			f.mu.Unlock()
+			if err := h.refresh(ctx); err != nil {
+				t.Fatalf("refresh after lease expiry: %v", err)
+			}
+			second := h.snapshot()
+			if !second.Connected || !second.Controlled || h.matches(first) || second.Client == first.Client || second.Desktop.Epoch <= first.Desktop.Epoch {
+				t.Fatalf("did not recover with fresh identity: first=%+v second=%+v", first, second)
+			}
+
+			// 2. 恢复后成功保活一次，后续再次发生休眠租约过期仍应继续自动恢复。
+			if err := h.refresh(ctx); err != nil {
+				t.Fatalf("healthy heartbeat after recovery: %v", err)
+			}
+			if h.snapshot().Client != second.Client {
+				t.Fatal("healthy heartbeat unnecessarily replaced client")
+			}
+			f.mu.Lock()
+			f.state.Owner = ""
+			f.state.Epoch++
+			f.mu.Unlock()
+			if err := h.refresh(ctx); err != nil {
+				t.Fatalf("second lease expiry refresh: %v", err)
+			}
+			third := h.snapshot()
+			if !third.Controlled || h.matches(second) || third.Desktop.Epoch <= second.Desktop.Epoch {
+				t.Fatalf("second lease expiry did not auto-recover: second=%+v third=%+v", second, third)
+			}
+
+			// 3. 若恢复时服务端正处于热交接（CodeBusy），先保持查看态，交接结束后下次刷新自动补完恢复。
+			if err := h.refresh(ctx); err != nil {
+				t.Fatalf("healthy heartbeat before busy recovery: %v", err)
+			}
+			f.mu.Lock()
+			f.state.Owner = ""
+			f.state.Epoch++
+			f.takeError = rpc.Errorf(rpc.CodeBusy, "handoff in progress")
+			f.mu.Unlock()
+			if err := h.refresh(ctx); err != nil {
+				t.Fatalf("refresh during busy recovery: %v", err)
+			}
+			if !h.snapshot().Connected || h.snapshot().Controlled {
+				t.Fatalf("busy recovery should temporarily stay viewer: %+v", h.snapshot())
+			}
+			f.mu.Lock()
+			f.takeError = nil
+			f.mu.Unlock()
+			if err := h.refresh(ctx); err != nil {
+				t.Fatalf("refresh after busy recovery cleared: %v", err)
+			}
+			if !h.snapshot().Controlled {
+				t.Fatalf("busy recovery did not finish on next refresh: %+v", h.snapshot())
+			}
+
+			// 4. 服务端持续拒绝心跳且中间从未保活成功：最多自动重取一次即降为查看，防止死循环。
+			if err := h.refresh(ctx); err != nil {
+				t.Fatalf("healthy heartbeat before permanent fail: %v", err)
+			}
+			f.mu.Lock()
+			takesBefore := f.takes
+			f.heartbeatFail = true
+			f.mu.Unlock()
+			if err := h.refresh(ctx); err != nil {
+				t.Fatalf("first permanent heartbeat fail: %v", err)
+			}
+			if !h.snapshot().Controlled {
+				t.Fatal("first concurrent heartbeat failure should attempt one recovery")
+			}
+			if err := h.refresh(ctx); err != nil {
+				t.Fatalf("second consecutive heartbeat fail: %v", err)
+			}
+			if h.snapshot().Controlled {
+				t.Fatal("consecutive heartbeat failures must stop retrying and demote to viewer")
+			}
+			if err := h.refresh(ctx); err != nil {
+				t.Fatalf("third refresh while blocked: %v", err)
+			}
+			f.mu.Lock()
+			takesAfter := f.takes
+			f.heartbeatFail = false
+			f.mu.Unlock()
+			if takesAfter != takesBefore+1 {
+				t.Fatalf("consecutive heartbeat failures retried %d times, want 1", takesAfter-takesBefore)
+			}
+
+			// 5. 手动接管后主动 yield，仍应保持查看态，不得自动抢回。
+			if err := h.take(ctx, h.snapshot()); err != nil {
+				t.Fatalf("manual retake: %v", err)
+			}
+			lease := h.yield(h.snapshot())
+			if err := lease.release(ctx); err != nil {
+				t.Fatalf("yield release: %v", err)
+			}
+			if err := h.refresh(ctx); err != nil {
+				t.Fatalf("refresh after yield: %v", err)
+			}
+			if h.snapshot().Controlled {
+				t.Fatal("concurrent session bypassed explicit yield")
+			}
+		})
+	}
+}
+
+func TestHostSessionLocalConcurrentReconnectAfterOutageAutoTakes(t *testing.T) {
+	f, c := newHostControlFixture(t)
+	f.mu.Lock()
+	f.state.Concurrent = true
+	f.mu.Unlock()
+	ctx := context.Background()
+	h := newHostSession(localHostID, "window")
+	if err := h.connect(ctx, c); err != nil {
+		t.Fatalf("initial local connect: %v", err)
+	}
+	first := h.snapshot()
+	if !first.Controlled {
+		t.Fatalf("initial local connect not controlled: %+v", first)
+	}
+
+	// 模拟本机常驻进程瞬时不可达（心跳与 status 均失败），随后同一实例恢复可连。
+	f.mu.Lock()
+	f.heartbeatFail = true
+	f.statusError = rpc.Errorf(rpc.CodeBusy, "temporarily unavailable")
+	f.mu.Unlock()
+	if err := h.refresh(ctx); err == nil {
+		t.Fatal("expected error when both heartbeat and status fail")
+	}
+	if h.snapshot().Connected || h.snapshot().Controlled {
+		t.Fatalf("expected offline snapshot after outage: %+v", h.snapshot())
+	}
+
+	f.mu.Lock()
+	f.heartbeatFail = false
+	f.statusError = nil
+	f.state.Owner = ""
+	f.state.Epoch++
+	f.mu.Unlock()
+	if err := h.connect(ctx, c); err != nil {
+		t.Fatalf("local reconnect: %v", err)
+	}
+	after := h.snapshot()
+	if !after.Connected || !after.Controlled || h.matches(first) {
+		t.Fatalf("local concurrent reconnect stayed read-only: before=%+v after=%+v", first, after)
 	}
 }
 
