@@ -53,6 +53,14 @@ func (a *app) termKey(v *termView, id string, mods ui.Modifiers, key ui.Key) boo
 	if a.splitKey(v, mods, key) {
 		return true
 	}
+	if a.keyIs("termCopySingleLine", mods, key) {
+		if sel := t.Selection(); sel != "" {
+			writeTextClipboard(joinSelectionSingleLine(sel))
+			v.copySeq.Add(1)
+			return true
+		}
+		return false
+	}
 	if a.keyIs("termClear", mods, key) {
 		a.clearTerminal(appL(), v, id)
 		return true

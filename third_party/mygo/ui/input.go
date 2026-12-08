@@ -1218,7 +1218,8 @@ func (rt *engine) keyDownPhysical(mods Modifiers, key, physical Key, code KeyCod
 	}
 	rt.modTapCancel()
 	rt.keyHandled = false
-	if rt.inspectKey(mods, key) {
+	pickInspect := rt.inspectPickKey(mods, key) // Posse: ⇧⌘C 允许聚焦控件（如终端单行复制）优先消费
+	if !pickInspect && rt.inspectKey(mods, key) {
 		rt.keyHandled = true
 		return true
 	}
@@ -1235,6 +1236,10 @@ func (rt *engine) keyDownPhysical(mods Modifiers, key, physical Key, code KeyCod
 		// method brings after them as InputText: kept to type, as a text
 		// input keeps them. It drops the text of one it acted on itself.
 		rt.keyHandled = !(typesText(k) && h.editor == nil && h.takesText)
+		return true
+	}
+	if pickInspect && rt.inspectKey(mods, key) { // Posse: 聚焦控件未消费时回退打开检查器拾取
+		rt.keyHandled = true
 		return true
 	}
 	if s := rt.states[rt.focused]; s != nil && s.editor != nil && s.editor.onTextKey != nil && s.flags&flagEditable != 0 &&
@@ -1870,6 +1875,7 @@ const (
 	forceFocusVisible
 	forceFocusWithin
 )
+
 // Hovered reports whether the pointer is over the element. While the
 // pointer presses an element, the elements it was over as the press began,
 // as those around the element pressed, stay hovered as long as it is over

@@ -5671,6 +5671,14 @@
   "@keysTermClearLabel": {
     "description": "Keyboard Shortcuts settings: label for TermClearLabel."
   },
+  "keysTermCopySingleLineLabel": "Copy Selection as Single Line",
+  "@keysTermCopySingleLineLabel": {
+    "description": "Keyboard Shortcuts settings: label for TermCopySingleLineLabel."
+  },
+  "keysTermCopySingleLineNote": "Joins wrapped lines in the terminal selection into one line.",
+  "@keysTermCopySingleLineNote": {
+    "description": "Keyboard Shortcuts settings: explanation for TermCopySingleLineNote."
+  },
   "keysTermFindLabel": "Find in Terminal",
   "@keysTermFindLabel": {
     "description": "Keyboard Shortcuts settings: label for TermFindLabel."
@@ -9357,6 +9365,10 @@
   "termCopySessionId": "Copy Session ID",
   "@termCopySessionId": {
     "description": "Terminal and tab context menu item: copies the agent session ID."
+  },
+  "termCopySingleLine": "Copy as Single Line",
+  "@termCopySingleLine": {
+    "description": "Terminal context menu item: joins the selected lines into a single line and copies them."
   },
   "termDesktopSized": "{label} is sizing this terminal (you can still type here)",
   "@termDesktopSized": {

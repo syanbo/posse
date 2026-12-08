@@ -2622,9 +2622,13 @@ func (a *app) termPane(c *ui.Context, i int, cur *terminalInfo) {
 				tv.Focus()
 			}
 		}
-		// 右键菜单由终端插件交来位置，Posse 自己画（termMenu）
+		// 右键菜单由终端插件交来位置，Posse 自己画（termMenu）；同帧固定一次只读/选区快照防双遍构建错位
 		if a.termCtxID == v.id {
-			contextMenuAt(c, &a.termCtx, func(m *popMenu) { a.termMenu(L(c), m, v, v.id) })
+			readOnly, sel := false, ""
+			if a.termCtx.open && v.term != nil {
+				readOnly, sel = v.term.ReadOnly(), v.term.Selection()
+			}
+			contextMenuAt(c, &a.termCtx, func(m *popMenu) { a.termMenuSnapshot(L(c), m, v, v.id, readOnly, sel) })
 		}
 		a.startingHint(c, v, cur)
 		a.sessionButtons(c, cur, a.cols[i].right)

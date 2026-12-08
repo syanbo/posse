@@ -127,6 +127,7 @@ var posseKeys = []keyAction{
 	{id: "historySearch", group: keyGroupHistory, groupLabel: locales.Messages.KeysGroupHistory, label: locales.Messages.KeysHistorySearchLabel, scope: scopeHistory, def: []keyCombo{k(ui.Cmd, ui.KeyF)}},
 
 	{id: "termFind", group: keyGroupTerminal, groupLabel: locales.Messages.KeysGroupTerminal, label: locales.Messages.KeysTermFindLabel, scope: scopeTerminal, def: []keyCombo{k(ui.Cmd, ui.KeyF)}, note: locales.Messages.KeysTermFindNote},
+	{id: "termCopySingleLine", group: keyGroupTerminal, groupLabel: locales.Messages.KeysGroupTerminal, label: locales.Messages.KeysTermCopySingleLineLabel, scope: scopeTerminal, def: []keyCombo{k(ui.Cmd|ui.Shift, ui.KeyC)}, note: locales.Messages.KeysTermCopySingleLineNote},
 	{id: "termClear", group: keyGroupTerminal, groupLabel: locales.Messages.KeysGroupTerminal, label: locales.Messages.KeysTermClearLabel, scope: scopeTerminal, def: []keyCombo{k(ui.Cmd, ui.KeyK)}},
 	{id: "termTop", group: keyGroupTerminal, groupLabel: locales.Messages.KeysGroupTerminal, label: locales.Messages.KeysTermTopLabel, scope: scopeTerminal, def: []keyCombo{k(ui.Cmd, ui.KeyUp)}},
 	{id: "termBottom", group: keyGroupTerminal, groupLabel: locales.Messages.KeysGroupTerminal, label: locales.Messages.KeysTermBottomLabel, scope: scopeTerminal, def: []keyCombo{k(ui.Cmd, ui.KeyDown)}},

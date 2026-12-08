@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -21,10 +22,24 @@ func (a *app) termMenu(lm locales.Messages, m *popMenu, v *termView, id string) 
 	if v.term == nil {
 		return
 	}
-	readOnly := v.term.ReadOnly()
-	sel := v.term.Selection()
+	a.termMenuSnapshot(lm, m, v, id, v.term.ReadOnly(), v.term.Selection())
+}
+
+// termMenuSnapshot 使用单帧固定的 readOnly/sel 快照构建右键菜单，
+// 保证 popMenu 同一帧双遍构建（收集项与执行点击）项数和编号严格一致，不被并发输出打乱。
+func (a *app) termMenuSnapshot(lm locales.Messages, m *popMenu, v *termView, id string, readOnly bool, sel string) {
+	if v.term == nil {
+		return
+	}
 	if m.Item(lm.CommonCopy()).Icon(iconCopy).Shortcut(ui.Cmd, ui.KeyC).Disabled(sel == "").Chosen() {
-		writeClipboard(sel)
+		writeTextClipboard(sel)
+		v.copySeq.Add(1)
+	}
+	if strings.Contains(sel, "\n") {
+		if m.Item(lm.TermCopySingleLine()).Icon(iconCopy).Keys(a.keyText("termCopySingleLine")).Chosen() {
+			writeTextClipboard(joinSelectionSingleLine(sel))
+			v.copySeq.Add(1)
+		}
 	}
 	if m.Item(lm.CommonPaste()).Icon(iconPaste).Shortcut(ui.Cmd, ui.KeyV).Disabled(readOnly).Chosen() {
 		v.term.PasteClipboard()
@@ -74,6 +89,124 @@ func writeClipboard(s string) { mygo.Clipboard.Write(transfer.TextData(s)) }
 
 // writeTextClipboard 允许单测拦截剪贴板写入，避免改写本机系统剪贴板。
 var writeTextClipboard = writeClipboard
+
+// joinSelectionSingleLine 将终端跨行选区合并为单行：
+// 每行去掉首尾空白；连续无空格的折断 URL 或路径无缝拼接，其余去掉行尾续行反斜杠后以单个空格拼接。
+func joinSelectionSingleLine(sel string) string {
+	rawLines := strings.Split(strings.ReplaceAll(sel, "\r\n", "\n"), "\n")
+	parts := make([]string, 0, len(rawLines))
+	for _, line := range rawLines {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			parts = append(parts, trimmed)
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	if len(parts) == 1 {
+		return parts[0]
+	}
+	contiguous := true
+	for _, p := range parts {
+		if strings.ContainsAny(p, " \t") {
+			contiguous = false
+			break
+		}
+	}
+	if contiguous {
+		joined := strings.Join(parts, "")
+		if looksLikeBrokenWebURL(parts, joined) || looksLikeBrokenPath(parts) {
+			return joined
+		}
+	}
+	var b strings.Builder
+	for i, p := range parts {
+		if i > 0 {
+			b.WriteByte(' ')
+		}
+		if i < len(parts)-1 {
+			p = trimShellContinuation(p)
+		}
+		b.WriteString(p)
+	}
+	return b.String()
+}
+
+func isSingleLineWebURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
+// looksLikeBrokenWebURL 判断无空格多行分段是否为被折断的同一条 HTTP/HTTPS URL：
+// 拒绝多条独立 URL、命令行操作符续行，以及非 URL 分隔符后的参数旗标续行。
+func looksLikeBrokenWebURL(parts []string, joined string) bool {
+	if !strings.HasPrefix(parts[0], "http://") && !strings.HasPrefix(parts[0], "https://") {
+		return false
+	}
+	if !isSingleLineWebURL(joined) {
+		return false
+	}
+	for i := 1; i < len(parts); i++ {
+		p := parts[i]
+		if strings.Contains(p, "://") {
+			return false
+		}
+		if strings.HasPrefix(p, "&&") || strings.HasPrefix(p, "||") || strings.HasPrefix(p, "|") || strings.HasPrefix(p, ";") {
+			return false
+		}
+		if strings.HasPrefix(p, "-") {
+			prev := parts[i-1]
+			last := prev[len(prev)-1]
+			if last != '/' && last != '?' && last != '&' && last != '=' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// looksLikeBrokenPath 判断无空格多行分段是否为被折断的同一条文件路径：
+// 首段须在末尾 '/' 之外另含 '/'（或以 ./、../、~/ 开头），避免误把目录列表或双绝对路径粘连。
+func looksLikeBrokenPath(parts []string) bool {
+	first := parts[0]
+	if !strings.HasSuffix(first, "/") || strings.HasPrefix(first, "-") {
+		return false
+	}
+	hasParentSlash := strings.Contains(first[:len(first)-1], "/")
+	if !hasParentSlash && !strings.HasPrefix(first, "./") && !strings.HasPrefix(first, "../") && !strings.HasPrefix(first, "~/") {
+		return false
+	}
+	for i := 1; i < len(parts); i++ {
+		p := parts[i]
+		if strings.HasPrefix(p, "-") || strings.HasPrefix(p, "/") || strings.HasPrefix(p, "~") || strings.Contains(p, "://") {
+			return false
+		}
+		if i < len(parts)-1 && !strings.HasSuffix(p, "/") {
+			return false
+		}
+	}
+	return true
+}
+
+// trimShellContinuation 去掉 shell 行尾显式续行反斜杠（空白后跟奇数个反斜杠时裁掉末尾 1 个）。
+func trimShellContinuation(p string) string {
+	nSlash := 0
+	for nSlash < len(p) && p[len(p)-1-nSlash] == '\\' {
+		nSlash++
+	}
+	if nSlash%2 != 1 || nSlash == len(p) {
+		return p
+	}
+	before := p[len(p)-1-nSlash]
+	if before != ' ' && before != '\t' {
+		return p
+	}
+	trimmed := p[:len(p)-1]
+	if nSlash == 1 {
+		trimmed = strings.TrimRight(trimmed, " \t")
+	}
+	return trimmed
+}
 
 // pathDrag 是拖到终端上贴入路径的东西：文件栏里的文件或目录（path），或图片面板里的一张图（image，
 // 工具调用里的截图要放下时先写成临时文件，所以带整项）。只用这一种类型：mygo 的一个元素只认一种拖放类型，

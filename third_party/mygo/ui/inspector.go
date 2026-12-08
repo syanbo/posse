@@ -258,6 +258,16 @@ func (rt *engine) toggleInspector() {
 	rt.requestFrame()
 }
 
+// inspectPickKey 报告该按键是否为检查器的元素拾取键（macOS 为 ⇧⌘C，其他平台为 Ctrl+Shift+C），
+// 仅在检查器启用时返回 true；用于让聚焦控件（如终端单行复制）优先消费该键。Posse。
+func (rt *engine) inspectPickKey(mods Modifiers, key Key) bool {
+	if !rt.insp.enabled {
+		return false
+	}
+	mac := platform.MacKeys
+	return key == KeyC && (mac && mods == Super|Shift || !mac && mods == Ctrl|Shift)
+}
+
 // inspectKey toggles the inspector for its keys, picks for Shift+Cmd+C,
 // and stops picking for Escape.
 func (rt *engine) inspectKey(mods Modifiers, key Key) bool {

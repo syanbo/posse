@@ -15345,6 +15345,34 @@ func (msgs Messages) KeysTermClearLabel() string {
 	return Catalog.Format(msgs.locale, "keysTermClearLabel", nil)
 }
 
+// KeysTermCopySingleLineLabel says "Copy Selection as Single Line"
+// in the language the app shows.
+//
+// Keyboard Shortcuts settings: label for TermCopySingleLineLabel.
+func KeysTermCopySingleLineLabel() string { return In(i18n.Locale()).KeysTermCopySingleLineLabel() }
+
+// KeysTermCopySingleLineLabel says "Copy Selection as Single Line"
+// in the language of msgs.
+//
+// Keyboard Shortcuts settings: label for TermCopySingleLineLabel.
+func (msgs Messages) KeysTermCopySingleLineLabel() string {
+	return Catalog.Format(msgs.locale, "keysTermCopySingleLineLabel", nil)
+}
+
+// KeysTermCopySingleLineNote says "Joins wrapped lines in the terminal selection into one line."
+// in the language the app shows.
+//
+// Keyboard Shortcuts settings: explanation for TermCopySingleLineNote.
+func KeysTermCopySingleLineNote() string { return In(i18n.Locale()).KeysTermCopySingleLineNote() }
+
+// KeysTermCopySingleLineNote says "Joins wrapped lines in the terminal selection into one line."
+// in the language of msgs.
+//
+// Keyboard Shortcuts settings: explanation for TermCopySingleLineNote.
+func (msgs Messages) KeysTermCopySingleLineNote() string {
+	return Catalog.Format(msgs.locale, "keysTermCopySingleLineNote", nil)
+}
+
 // KeysTermFindLabel says "Find in Terminal"
 // in the language the app shows.
 //
@@ -25983,6 +26011,22 @@ func TermCopySessionId() string { return In(i18n.Locale()).TermCopySessionId() }
 // Terminal and tab context menu item: copies the agent session ID.
 func (msgs Messages) TermCopySessionId() string {
 	return Catalog.Format(msgs.locale, "termCopySessionId", nil)
+}
+
+// TermCopySingleLine says "Copy as Single Line"
+// in the language the app shows.
+//
+// Terminal context menu item: joins the selected lines into a single line
+// and copies them.
+func TermCopySingleLine() string { return In(i18n.Locale()).TermCopySingleLine() }
+
+// TermCopySingleLine says "Copy as Single Line"
+// in the language of msgs.
+//
+// Terminal context menu item: joins the selected lines into a single line
+// and copies them.
+func (msgs Messages) TermCopySingleLine() string {
+	return Catalog.Format(msgs.locale, "termCopySingleLine", nil)
 }
 
 // TermDesktopSized says "{label} is sizing this terminal (you can still type here)"

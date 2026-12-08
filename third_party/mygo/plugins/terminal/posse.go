@@ -175,7 +175,7 @@ func (t *Terminal) Selection() string {
 	if t.term == nil {
 		return ""
 	}
-	text, ok := t.term.SelectionText()
+	text, ok := t.selectionText()
 	if !ok {
 		return ""
 	}

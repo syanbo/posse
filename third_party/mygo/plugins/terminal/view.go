@@ -289,6 +289,11 @@ type view struct {
 	searched SearchStatus
 	matches  []matchSpan
 	matchBuf []vt.Selection
+
+	// Posse: 视觉选区收紧缓存，选区边距或行软换行状态变化时重算受影响行的缓存。
+	selVisual  selectionVisual
+	selWraps   []bool
+	selWrapBuf []bool
 }
 
 type pendingKey struct {
@@ -599,7 +604,7 @@ func (v *view) menu(m *ui.Menu) {
 	t.mu.Lock()
 	text, selected, alt := "", false, false
 	if t.term != nil {
-		text, selected = t.term.SelectionText()
+		text, selected = t.selectionText() // Posse
 		alt = t.term.AltScreen()
 	}
 	t.mu.Unlock()
@@ -1057,7 +1062,7 @@ func (v *view) copy(clear bool) bool {
 	t.mu.Lock()
 	text, ok := "", false
 	if t.term != nil {
-		if text, ok = t.term.SelectionText(); ok && text != "" && clear {
+		if text, ok = t.selectionText(); ok && text != "" && clear { // Posse
 			t.term.SetSelection(nil)
 		}
 	}
@@ -1138,7 +1143,7 @@ func (v *view) selectAll() {
 		if s, ok := t.term.SelectAll(); ok {
 			t.term.SetSelection(&s)
 			if t.opts.CopyOnSelect == CopyOnSelectClipboard {
-				text, _ = t.term.SelectionText()
+				text, _ = t.selectionText() // Posse
 			}
 		}
 	}
@@ -1299,7 +1304,7 @@ func (v *view) pointerEvent(ev ui.InputEvent) bool {
 			v.gesture.Release(t.term, nil)
 		}
 		if t.opts.CopyOnSelect == CopyOnSelectClipboard {
-			if text, ok := t.term.SelectionText(); ok {
+			if text, ok := t.selectionText(); ok { // Posse
 				v.copying = text
 			}
 		}

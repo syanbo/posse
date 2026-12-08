@@ -182,7 +182,10 @@ func (v *view) paint(p *ui.Painter, r ui.Rect) {
 	contrast := t.opts.MinimumContrast
 	tc, tr := t.term.Size()
 	v.matches, v.matchBuf = t.viewportMatches(v.matches, v.matchBuf, tc, tr)
+	var selVis selectionVisual
+	var selWraps []bool
 	if !held {
+		selVis, selWraps = v.captureSelectionVisual(tr) // Posse: 与 RenderState 同帧采集选区收紧参数
 		v.readImages(t.term)
 	}
 	t.mu.Unlock()
@@ -198,7 +201,13 @@ func (v *view) paint(p *ui.Painter, r ui.Rect) {
 	if colors != v.colors || contrast != v.contrast || len(prev) != rows {
 		prev = nil
 	}
-	all := prev == nil || rs.Dirty() == vt.Full
+	selChanged := false
+	if !held { // Posse: Mode 2026 冻结帧期间复用与当前 RenderState 同源的选区参数
+		selChanged = selVis != v.selVisual || !slices.Equal(selWraps, v.selWraps)
+		v.selVisual = selVis
+		v.selWraps = append(v.selWraps[:0], selWraps...)
+	}
+	all := prev == nil || rs.Dirty() == vt.Full || selChanged
 	v.colors, v.contrast, v.cursor = colors, contrast, rs.Cursor()
 	v.updateRows(rs, prev, all, cols, rows)
 	rs.Clean()
@@ -238,13 +247,13 @@ func (v *view) updateRows(rs *vt.RenderState, prev []rowCache, all bool, cols, r
 			continue
 		}
 		cells := rs.RowCells()
-		v.key = v.rowKey(v.key[:0], rs, cells, cols)
+		v.key = v.rowKey(v.key[:0], rs, cells, cols, y)
 		h := maphash.Bytes(rowSeed, v.key)
 		if j := v.sameRow(prev, y, h, v.key); j >= 0 {
 			take(line, j)
 			continue
 		}
-		v.buildRow(line, rs, cells, cols)
+		v.buildRow(line, rs, cells, cols, y)
 		line.key, line.hash = append(line.key[:0], v.key...), h
 	}
 	for ; y < rows; y++ {
@@ -280,14 +289,14 @@ func (v *view) sameRow(prev []rowCache, y int, h uint64, key []byte) int {
 // own: each style is written in full where it first appears, and the
 // cells after it refer to it by its place among the row's styles. The
 // empty cells that end the row are only counted.
-func (v *view) rowKey(k []byte, rs *vt.RenderState, cells []vt.Cell, cols int) []byte {
+func (v *view) rowKey(k []byte, rs *vt.RenderState, cells []vt.Cell, cols, y int) []byte {
 	u32 := binary.LittleEndian.AppendUint32
 	cells = cells[:min(len(cells), cols)]
 	n := len(cells)
 	for len(cells) > 0 && cells[len(cells)-1] == (vt.Cell{}) {
 		cells = cells[:len(cells)-1]
 	}
-	a, b, sel := rs.RowSelection()
+	a, b, sel := v.rowSelection(rs, cells, cols, y) // Posse
 	k = slices.Grow(k, 17+11*len(cells))
 	k = u32(k, uint32(cols))
 	k = u32(k, uint32(n))
@@ -456,10 +465,10 @@ type rowStyle struct {
 
 // buildRow makes the cache of the render state's current row, whose
 // cells RowCells returned.
-func (v *view) buildRow(line *rowCache, rs *vt.RenderState, cells []vt.Cell, cols int) {
+func (v *view) buildRow(line *rowCache, rs *vt.RenderState, cells []vt.Cell, cols, y int) {
 	line.clear()
 	line.ok, line.filled = true, true
-	line.selA, line.selB, line.sel = rs.RowSelection()
+	line.selA, line.selB, line.sel = v.rowSelection(rs, cells, cols, y) // Posse
 	def := resolved{fg: color(v.colors.Foreground), bg: color(v.colors.Background)}
 	def.shapeFg = def.fg
 	run := &v.rowBuf
