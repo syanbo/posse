@@ -3,6 +3,16 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.1.59
+
+- 修复华为等安卓手机在终端直接输入时强制拉起安全键盘（锁死英文、无法切换中文且触发防截屏）的问题，并完善输入法组合态前缀补全提交及点击快捷键栏（`Tab`、`Enter`、`Ctrl+C`、清空等）时对未确认预编辑的按序收尾。
+- 配合桌面端 `0.1.76`，在会话顶栏与主机详情页新增宿主机（电脑）实时电量与外接电源状态显示，未插电低电量时自动变色提醒，窄屏与放大字号下按整项自适应防溢出。
+
+### English
+
+- Fixed Android terminals (including Huawei devices) triggering the system secure keyboard—which locked input to English only and blocked screenshots—and improved IME composition commits on prefix completions as well as flushing or discarding uncommitted preedit text when tapping shortcut bar keys (`Tab`, `Enter`, `Ctrl+C`, Clear).
+- Paired with Posse desktop `0.1.76` to display live host computer battery percentage and external power status in the session header and Host Details, with low-battery highlights when unplugged and overflow-safe layout on narrow screens and large text scales.
+
 ## 0.1.58
 
 - 优化文件浏览与预览加载速度：新增按电脑隔离的文件树、目录与文本内容轻量内存缓存（带容量上限与内存压力自动释放），再次进入工作区「文件」页或已读文件时首帧直出并在后台静默刷新，展开目录不再被后台轮询阻塞；配合桌面端 `0.1.75` 进一步提速目录树加载。
