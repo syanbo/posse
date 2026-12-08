@@ -1643,6 +1643,25 @@ func compactTintButton(c *ui.Context, label string) ui.Element {
 	return b
 }
 
+// compactDangerButton 是放在卡片里的紧凑危险按钮（用于权限审批「拒绝」等动作，红字配淡红底）。
+func compactDangerButton(c *ui.Context, label string) ui.Element {
+	t := c.Theme()
+	b := ui.ButtonBase(c).Height(sz(24)).Padding(0, 8).Radius(rRow).Label(label).Shrink(0)
+	bg := soft(t, t.Danger)
+	if b.Hovered() {
+		if t.Dark {
+			bg = t.Danger.Alpha(0.28)
+		} else {
+			bg = t.Danger.Alpha(0.18)
+		}
+	}
+	b.Background(b.AnimateColor("bg", bg, hover))
+	b.Children(func() {
+		ui.Text(c, label).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Danger).Margin(0, 0, 2*cjkLift, 0).SingleLine()
+	})
+	return b
+}
+
 // compactIconButton 是带前置小图标的紧凑按钮（与 compactButton 同高同圆角，用于 "+ 新建" 等顶栏动作）。
 func compactIconButton(c *ui.Context, ic *ui.SVG, label string) ui.Element {
 	t := c.Theme()

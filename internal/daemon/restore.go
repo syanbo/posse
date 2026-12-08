@@ -400,6 +400,8 @@ func (d *Daemon) destroyTerminal(id string, grace time.Duration) bool {
 	if id == "" {
 		return false
 	}
+	// 销毁终端前先唤醒并清理该终端挂起的工具权限审批与会话同类放行缓存，避免残留审批卡或等待 2s 宽限期断连。
+	d.perms.CancelTerminal(id)
 	unlock := d.lockTerminal(id)
 	defer unlock()
 	if s := d.liveSession(id); s != nil {
@@ -429,6 +431,7 @@ func (d *Daemon) closeTerminalLockedOp(id string, grace time.Duration, forcePin 
 		// 避免 s.Close 同步触发 workerGone 误发失败告警并误归档更早未读。
 		willPark := !d.exiting.Load() && (forcePin || s.isPinned()) && (s.agentName() != "" || s.savedAgent() != "")
 		if !d.exiting.Load() && !willPark {
+			d.perms.CancelTerminal(s.ID)
 			d.stopRunningScheduleTasksForWorker(s.ID)
 		}
 		parked, err = d.closeSessionLocked(s, grace, forcePin, false)

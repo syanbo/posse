@@ -557,3 +557,97 @@ func TestHookWritePathsEnforcementAndLiveReload(t *testing.T) {
 		t.Fatalf("corrupt policy file with unreachable socket must fail-closed deny, got %q", got)
 	}
 }
+
+// TestHookExternalApprovalEnv 验证本地群聊外部审批环境变量（POSSE_EXTERNAL_APPROVAL=1，无 POSSE_LARK_APPROVAL）
+// 真实触发 Antigravity PreToolUse 与 Claude PermissionRequest 的 hook.permission.hold，并在异常/空响应时按 fail-closed 拒绝。
+func TestHookExternalApprovalEnv(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "hkext")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	sock := filepath.Join(dir, "s.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	var holdCount int
+	nextBehavior := "allow"
+	nextErr := error(nil)
+	srv := rpc.NewServer()
+	srv.Handle("hook.permission.hold", func(ctx context.Context, raw json.RawMessage) (any, error) {
+		holdCount++
+		if nextErr != nil {
+			return nil, nextErr
+		}
+		return map[string]any{"behavior": nextBehavior}, nil
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go srv.Serve(ctx, ln)
+
+	t.Setenv("POSSE_SOCKET", sock)
+	t.Setenv("POSSE_TERMINAL_ID", "t_disc_ext")
+	t.Setenv("POSSE_LARK_APPROVAL", "")
+	t.Setenv("POSSE_EXTERNAL_APPROVAL", "1")
+	t.Setenv("POSSE_READONLY", "")
+	t.Setenv("POSSE_ROLE_ID", "")
+
+	runHook := func(agentName, event string, payload any) string {
+		t.Helper()
+		raw, _ := json.Marshal(payload)
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			_, _ = w.Write(raw)
+			_ = w.Close()
+		}()
+		orig := os.Stdin
+		os.Stdin = r
+		defer func() {
+			os.Stdin = orig
+			_ = r.Close()
+		}()
+		var out, errOut bytes.Buffer
+		if err := cmdHook(&env{out: &out, errOut: &errOut}, []string{agentName, event}); err != nil {
+			t.Fatalf("cmdHook(%s, %s): %v", agentName, event, err)
+		}
+		return strings.TrimSpace(out.String())
+	}
+
+	// 1. Antigravity PreToolUse 非只读命令必须走 hook.permission.hold（绝不静默 allow）
+	nextBehavior = "deny"
+	got := runHook("antigravity", "PreToolUse", map[string]any{
+		"toolCall": map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": "git push origin main"}},
+	})
+	if holdCount != 1 || !strings.Contains(got, `"decision":"deny"`) {
+		t.Fatalf("agy external approval deny failed: holdCount=%d out=%q", holdCount, got)
+	}
+	nextBehavior = "allow"
+	got = runHook("antigravity", "PreToolUse", map[string]any{
+		"toolCall": map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": "git push origin main"}},
+	})
+	if holdCount != 2 || !strings.Contains(got, `"decision":"allow"`) {
+		t.Fatalf("agy external approval allow failed: holdCount=%d out=%q", holdCount, got)
+	}
+
+	// 2. Claude PermissionRequest 走 hook.permission.hold；RPC 失败时在外部审批模式下 fail-closed 返回 deny
+	nextBehavior = "allow"
+	got = runHook("claude", "PermissionRequest", map[string]any{
+		"tool_name": "Bash", "tool_input": map[string]any{"command": "git push origin main"},
+	})
+	if holdCount != 3 || !strings.Contains(got, `"behavior":"allow"`) {
+		t.Fatalf("claude external approval allow failed: holdCount=%d out=%q", holdCount, got)
+	}
+	nextErr = rpc.Errorf(rpc.CodeTimeout, "timed out")
+	got = runHook("claude", "PermissionRequest", map[string]any{
+		"tool_name": "Bash", "tool_input": map[string]any{"command": "git push origin main"},
+	})
+	if holdCount != 4 || !strings.Contains(got, `"behavior":"deny"`) {
+		t.Fatalf("claude external approval error must fail-closed deny: holdCount=%d out=%q", holdCount, got)
+	}
+}

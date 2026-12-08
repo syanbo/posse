@@ -328,10 +328,11 @@ func (d *Daemon) memberLaunchOptions(disc store.Discussion, m store.Member, w st
 	switch m.Permission {
 	case store.RolePermAsk:
 		permOverride = agent.PermissionAsk
+		externalApproval = true
 		if boundEnv != nil {
-			externalApproval = true
 			extraEnv = append(extraEnv, boundEnv...)
 		}
+		extraEnv = append(extraEnv, "POSSE_EXTERNAL_APPROVAL=1")
 	case store.RolePermSkip:
 		permOverride = agent.PermissionSkip
 	case store.RolePermReadOnly:
@@ -342,6 +343,13 @@ func (d *Daemon) memberLaunchOptions(disc store.Discussion, m store.Member, w st
 	default:
 		permOverride, externalApproval = larkPerm, larkExternal
 		extraEnv = append(extraEnv, larkEnv...)
+		// 本地群聊未显式选权限且全局模式为 ask 时，同步开启外部审批，避免隐藏后台 PTY 弹原生确认框卡死。
+		if !externalApproval && permOverride == "" && agent.PermissionMode(d.cfg.Home) == agent.PermissionAsk {
+			externalApproval = true
+		}
+		if externalApproval {
+			extraEnv = append(extraEnv, "POSSE_EXTERNAL_APPROVAL=1")
+		}
 	}
 	if m.RoleID != "" {
 		extraEnv = append(extraEnv, "POSSE_ROLE_ID="+m.RoleID)

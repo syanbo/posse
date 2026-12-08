@@ -1778,7 +1778,11 @@ func (s *Store) ExecutionsFor(key string, msgIDs []string) ([]Execution, error) 
 	q := `SELECT ` + execCols + ` FROM disc_executions WHERE discussion=? AND (state IN ` + inList(append(append([]string{}, activeStates...), pendingStates...))
 	args := []any{key}
 	if len(msgIDs) > 0 {
-		q += ` OR message IN (?` + strings.Repeat(",?", len(msgIDs)-1) + `)`
+		holders := "(?" + strings.Repeat(",?", len(msgIDs)-1) + ")"
+		q += ` OR message IN ` + holders + ` OR reply IN ` + holders
+		for _, id := range msgIDs {
+			args = append(args, id)
+		}
 		for _, id := range msgIDs {
 			args = append(args, id)
 		}

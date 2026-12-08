@@ -72,6 +72,27 @@ func TestClaudePermissionTimeout(t *testing.T) {
 	if doc.Hooks["Stop"][0].Hooks[0].Timeout != 5 {
 		t.Fatalf("Stop timeout %+v", doc.Hooks["Stop"])
 	}
+	// 外部审批（群聊 / 飞书）必须写独立配置并把 PermissionRequest 超时拉长到 200 秒，盖过常驻进程 3 分钟挂起窗口。
+	if _, err := l.Launch("claude", Model{ExternalApproval: true}, ""); err != nil {
+		t.Fatal(err)
+	}
+	bExt, err := os.ReadFile(filepath.Join(l.Home, "claude-hooks-approval.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var docExt struct {
+		Hooks map[string][]struct {
+			Hooks []struct {
+				Timeout int `json:"timeout"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(bExt, &docExt); err != nil {
+		t.Fatal(err)
+	}
+	if docExt.Hooks["PermissionRequest"][0].Hooks[0].Timeout != 200 {
+		t.Fatalf("external approval PermissionRequest timeout %+v, want 200", docExt.Hooks["PermissionRequest"])
+	}
 }
 
 func TestLaunchUnknown(t *testing.T) {

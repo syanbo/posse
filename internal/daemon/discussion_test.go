@@ -1546,3 +1546,220 @@ func TestDiscussionWorkerIdleWithoutReportAndGuards(t *testing.T) {
 		}
 	}
 }
+
+// 本地群聊执行流内嵌工具权限审批（allow / allow_session / deny / 超时 fail-closed / 作用域校验）与排队卡「中止前序并执行」。
+func TestDiscussionInlinePermissionAndInterruptPrev(t *testing.T) {
+	d, w, disc := newDiscDaemon(t)
+	d.perms.SetDiscussionWatcher(d.isDiscussionWorkerTerminal, d.taskNotify)
+	d.perms.timeout = 10 * time.Second
+	m1 := addMember(t, d, disc, "Claude", "claude")
+
+	// 0. 验证本地未绑飞书群聊的 memberLaunchOptions：RolePermAsk 与全局 ask 均注入 POSSE_EXTERNAL_APPROVAL=1 且不串入 POSSE_LARK_APPROVAL
+	askMem := m1
+	askMem.Permission = store.RolePermAsk
+	perm, ext, _, env := d.memberLaunchOptions(disc, askMem, w)
+	if perm != agent.PermissionAsk || !ext || !slices.Contains(env, "POSSE_EXTERNAL_APPROVAL=1") || slices.Contains(env, "POSSE_LARK_APPROVAL=1") {
+		t.Fatalf("local RolePermAsk launch opts = (perm=%q ext=%v env=%v)", perm, ext, env)
+	}
+	if err := agent.SetPermissionMode(d.cfg.Home, agent.PermissionAsk); err != nil {
+		t.Fatal(err)
+	}
+	_, extDefault, _, envDefault := d.memberLaunchOptions(disc, m1, w)
+	if !extDefault || !slices.Contains(envDefault, "POSSE_EXTERNAL_APPROVAL=1") {
+		t.Fatalf("local default+global-ask launch opts = (ext=%v env=%v)", extDefault, envDefault)
+	}
+	_ = agent.SetPermissionMode(d.cfg.Home, agent.PermissionSkip)
+
+	// 1. 第一轮跑起来后，挂起一条工具权限请求，discussion.show 应带出 Permissions
+	r1 := postTo(t, d, disc, "check repo", m1.ID, "")
+	x1 := waitExec(t, d, r1.Execution.ID, store.ExecRunning)
+
+	holdRes := make(chan string, 1)
+	go func() {
+		holdRes <- d.perms.Hold(context.Background(), x1.Worker, "claude",
+			json.RawMessage(`{"tool_name":"Bash","tool_input":{"command":"git push origin main"}}`), nil, nil)
+	}()
+
+	var permID string
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		v := call(t, d.discShow, map[string]any{"discussion": disc.Key}).(discView)
+		if len(v.Permissions) == 1 {
+			p := v.Permissions[0]
+			if p.ExecID != x1.ID || p.Worker != x1.Worker || p.Member != m1.ID || p.Tool != "Bash" || p.Summary != "git push origin main" || p.RuleLabel == "" {
+				t.Fatalf("unexpected perm info: %+v", p)
+			}
+			permID = p.ID
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if permID == "" {
+		t.Fatal("discussion.show did not expose pending permission")
+	}
+
+	// 2. 通过 discussion.permission.decide 选择本会话允许同类 -> 放行并缓存规则，再次同类调用直接返回 allow
+	decRes := call(t, d.discPermissionDecide, map[string]any{"permId": permID, "behavior": "allow_session"}).(map[string]any)
+	if decRes["decided"] != true {
+		t.Fatalf("decided = %v, want true", decRes["decided"])
+	}
+	select {
+	case got := <-holdRes:
+		if got != "allow" {
+			t.Fatalf("Hold returned %q, want allow", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Hold did not unblock after allow_session")
+	}
+	if v := call(t, d.discShow, map[string]any{"discussion": disc.Key}).(discView); len(v.Permissions) != 0 {
+		t.Fatalf("permissions still pending after decide: %+v", v.Permissions)
+	}
+	if got := d.perms.Hold(context.Background(), x1.Worker, "claude",
+		json.RawMessage(`{"tool_name":"Bash","tool_input":{"command":"git push origin main"}}`), nil, nil); got != "allow" {
+		t.Fatalf("cached session rule returned %q, want allow", got)
+	}
+
+	// 3. 另一类命令被拒绝（deny），非法参数报错；非群聊终端的 permId 不允许被 discussion.permission.decide 越权裁决
+	rawBad, _ := json.Marshal(map[string]any{"permId": "perm_x", "behavior": "invalid"})
+	if _, err := d.discPermissionDecide(context.Background(), rawBad); err == nil {
+		t.Fatal("expected error for invalid permission behavior")
+	}
+	d.perms.mu.Lock()
+	if d.perms.waits == nil {
+		d.perms.waits = map[string]*permWaiter{}
+	}
+	d.perms.waits["perm_other_term"] = &permWaiter{req: PermRequest{ID: "perm_other_term", TerminalID: "t_non_disc"}, ch: make(chan permOutcome, 1)}
+	d.perms.mu.Unlock()
+	otherRes := call(t, d.discPermissionDecide, map[string]any{"permId": "perm_other_term", "behavior": "allow"}).(map[string]any)
+	if otherRes["decided"] != false {
+		t.Fatalf("non-discussion permission decided = %v, want false", otherRes["decided"])
+	}
+	d.perms.mu.Lock()
+	delete(d.perms.waits, "perm_other_term")
+	d.perms.mu.Unlock()
+
+	denyRes := make(chan string, 1)
+	go func() {
+		denyRes <- d.perms.Hold(context.Background(), x1.Worker, "claude",
+			json.RawMessage(`{"tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/posse-test"}}`), nil, nil)
+	}()
+	var denyPermID string
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		v := call(t, d.discShow, map[string]any{"discussion": disc.Key}).(discView)
+		if len(v.Permissions) == 1 {
+			denyPermID = v.Permissions[0].ID
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if denyPermID == "" {
+		t.Fatal("second pending permission not visible in discussion.show")
+	}
+	call(t, d.discPermissionDecide, map[string]any{"permId": denyPermID, "behavior": "deny"})
+	select {
+	case got := <-denyRes:
+		if got != "deny" {
+			t.Fatalf("Hold returned %q, want deny", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Hold did not unblock after deny")
+	}
+
+	// 3b. 超时未决应 fail-closed 返回 deny（不回退隐藏后台 PTY 交互框）
+	d.perms.timeout = 80 * time.Millisecond
+	if got := d.perms.Hold(context.Background(), x1.Worker, "claude",
+		json.RawMessage(`{"tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/posse-timeout"}}`), nil, nil); got != "deny" {
+		t.Fatalf("Hold timeout returned %q, want deny", got)
+	}
+	d.perms.timeout = 10 * time.Second
+
+	// 4. 同成员发两条排队请求 x2、x3：排在后面的 x3 不能越过 x2 调 interrupt_prev；排在队首的 x2 调 interrupt_prev 应取消权限、停掉 x1 并立即启动 x2
+	r2 := postTo(t, d, disc, "urgent override", m1.ID, "")
+	x2, err := d.store.Execution(r2.Execution.ID)
+	if err != nil || x2.State != store.ExecQueued {
+		t.Fatalf("x2 = %+v (err=%v), want queued", x2, err)
+	}
+	r3 := postTo(t, d, disc, "later queued", m1.ID, "")
+	x3, err := d.store.Execution(r3.Execution.ID)
+	if err != nil || x3.State != store.ExecQueued {
+		t.Fatalf("x3 = %+v (err=%v), want queued", x3, err)
+	}
+	rawOutOfOrder, _ := json.Marshal(map[string]any{"execution": x3.ID, "prevExec": x1.ID})
+	if _, err := d.discInterruptPrev(context.Background(), rawOutOfOrder); err == nil {
+		t.Fatal("expected conflict calling interrupt_prev for non-head queued execution x3")
+	}
+
+	cancelRes := make(chan string, 1)
+	go func() {
+		cancelRes <- d.perms.Hold(context.Background(), x1.Worker, "claude",
+			json.RawMessage(`{"tool_name":"Bash","tool_input":{"command":"curl https://example.com"}}`), nil, nil)
+	}()
+	deadline = time.Now().Add(3 * time.Second)
+	for !d.perms.HasPending(x1.Worker) && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	call(t, d.discInterruptPrev, map[string]any{"execution": x2.ID, "prevExec": x1.ID})
+	select {
+	case got := <-cancelRes:
+		if got != "deny" {
+			t.Fatalf("cancelled Hold returned %q, want deny", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("pending permission did not unblock when previous execution was interrupted")
+	}
+	waitExec(t, d, x1.ID, store.ExecStopped)
+	x2Run := waitExec(t, d, x2.ID, store.ExecRunning)
+
+	// 已进入运行态的执行再调 interrupt_prev 应报冲突
+	rawNotQueued, _ := json.Marshal(map[string]any{"execution": x2.ID})
+	if _, err := d.discInterruptPrev(context.Background(), rawNotQueued); err == nil {
+		t.Fatal("expected error calling interrupt_prev on running execution")
+	}
+
+	// 5. 验证 destroyTerminal 统一取消挂起权限（覆盖 closeDiscWorker / taskStop / 飞书停止等全部销毁路径）
+	destroyRes := make(chan string, 1)
+	go func() {
+		destroyRes <- d.perms.Hold(context.Background(), x2Run.Worker, "claude",
+			json.RawMessage(`{"tool_name":"Bash","tool_input":{"command":"curl https://example.org"}}`), nil, nil)
+	}()
+	deadline = time.Now().Add(3 * time.Second)
+	for !d.perms.HasPending(x2Run.Worker) && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	d.destroyTerminal(x2Run.Worker, time.Second)
+	select {
+	case got := <-destroyRes:
+		if got != "deny" {
+			t.Fatalf("destroyTerminal Hold returned %q, want deny", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("destroyTerminal did not cancel pending permission")
+	}
+	waitExec(t, d, x2Run.ID, store.ExecInterrupted)
+
+	// 6. store.ExecutionsFor 仅传 reply 消息 ID 时也应带回已完成的执行记录（支撑请求消息滑出分页窗口时回复尾注不丢失）
+	call(t, d.discMemberRestart, map[string]any{"member": m1.ID})
+	r4 := postTo(t, d, disc, "reply footer lookup", m1.ID, "")
+	x4 := waitExec(t, d, r4.Execution.ID, store.ExecRunning)
+	readAll(t, d, x4)
+	call(t, d.taskDone, map[string]any{"task": x4.TaskID, "caller": x4.Worker, "execution": x4.ID, "body": "all done"})
+	x4Done := waitExec(t, d, x4.ID, store.ExecDone)
+	if x4Done.Reply == "" {
+		t.Fatalf("x4Done missing reply id: %+v", x4Done)
+	}
+	foundByReply, err := d.store.ExecutionsFor(disc.Key, []string{x4Done.Reply})
+	if err != nil {
+		t.Fatal(err)
+	}
+	matched := false
+	for _, ex := range foundByReply {
+		if ex.ID == x4Done.ID {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		t.Fatalf("ExecutionsFor(reply=%s) did not return %s: %+v", x4Done.Reply, x4Done.ID, foundByReply)
+	}
+}

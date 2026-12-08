@@ -1160,3 +1160,165 @@ func TestDiscussionExecProgressAndTraceToggle(t *testing.T) {
 		t.Fatalf("trace panel did not render events: %v", tt.Texts())
 	}
 }
+
+// 飞书卡片 2.0 轻融合：内嵌权限审批卡、排队卡「中止前序并执行」、单选自适应纵向排布与已回答回显、回复轻灰尾注与独立过程展开。
+func TestDiscussionCardV2Fusion(t *testing.T) {
+	if discShouldStackChoices([]string{"继续", "跳过"}) {
+		t.Fatal("2 short choices should stay horizontal")
+	}
+	if !discShouldStackChoices([]string{"A", "B", "C", "D"}) {
+		t.Fatal("4 choices should stack vertically")
+	}
+	if !discShouldStackChoices([]string{"先拆分接口层再统一迁移历史数据", "跳过"}) {
+		t.Fatal("long choice should stack vertically")
+	}
+	if got := discExecModelLabel(discExec{Agent: "claude", Model: "claude-opus-4-6", Effort: "high"}); got != "claude-opus-4-6 (high)" {
+		t.Fatalf("discExecModelLabel = %q, want claude-opus-4-6 (high)", got)
+	}
+	if got := discExecModelLabel(discExec{Agent: "claude", Model: "claude-opus-4-6 (high)", Effort: "high"}); got != "claude-opus-4-6 (high)" {
+		t.Fatalf("discExecModelLabel duplicated effort: %q", got)
+	}
+
+	var permCalls []map[string]any
+	var mu sync.Mutex
+	a, tt, f := discTester(t, map[string]rpc.Handler{
+		"discussion.permission.decide": func(ctx context.Context, raw json.RawMessage) (any, error) {
+			var p map[string]any
+			json.Unmarshal(raw, &p)
+			mu.Lock()
+			permCalls = append(permCalls, p)
+			mu.Unlock()
+			return map[string]any{"decided": true}, nil
+		},
+		"discussion.interrupt_prev": func(ctx context.Context, raw json.RawMessage) (any, error) {
+			return map[string]any{"state": "queued"}, nil
+		},
+		"discussion.execution.trace": func(ctx context.Context, raw json.RawMessage) (any, error) {
+			return map[string]any{
+				"execId":     "x1",
+				"eventCount": 2,
+				"finalized":  true,
+				"summary": map[string]any{
+					"tools": 2,
+					"events": []map[string]any{
+						{"kind": "tool", "name": "Read", "detail": "internal/app/disctrace.go"},
+					},
+				},
+			}, nil
+		},
+	})
+
+	// 1. 回复轻灰尾注（模型/耗时/独立过程展开）
+	t0 := time.Now().Add(-12 * time.Second)
+	t1 := t0.Add(12 * time.Second)
+	x1 := a.disc.d.execs["x1"]
+	x1.State, x1.Agent, x1.Model, x1.Effort = "done", "claude", "claude-opus-4-6", "high"
+	x1.StartedAt, x1.EndedAt, x1.TraceCount = &t0, &t1, 2
+	a.disc.d.execs["x1"] = x1
+
+	// 2. 运行中执行卡内嵌工具权限审批卡 + 同成员排队卡「中止前序并执行」
+	now := time.Now().Add(-5 * time.Second)
+	x2 := a.disc.d.execs["x2"]
+	x2.State, x2.Agent, x2.Model, x2.Effort, x2.StartedAt, x2.EndedAt = "running", "claude", "claude-opus-4-6", "high", &now, nil
+	a.disc.d.execs["x2"] = x2
+	a.disc.d.perms = []discPerm{{
+		ID: "perm_1", ExecID: "x2", Worker: x2.Worker, Member: x2.Member, Agent: "claude",
+		Tool: "Bash", Summary: "git push origin main", RuleLabel: "Bash: git push", CreatedAt: now,
+	}}
+	// 追加两条发给同成员的排队请求（仅队首显示「中止前序并执行」），以及已回答（保留 -O2 前缀）/待回答两个问题
+	a.disc.d.msgs = append(a.disc.d.msgs,
+		discMessage{ID: "m_q_ans", Seq: 50, Kind: "question", AuthorMember: "mb1", AuthorName: "Claude", Execution: "x1", Question: "q_ans", Body: "走哪条方案？", Choices: []string{"-O2 走方案 B", "方案 A"}, CreatedAt: now},
+		discMessage{ID: "m_a_ans", Seq: 51, Kind: "answer", AuthorName: "你", Question: "q_ans", Body: "-O2 走方案 B", CreatedAt: now},
+		discMessage{ID: "m_q_stack", Seq: 52, Kind: "question", AuthorMember: "mb2", AuthorName: "Codex", Execution: "x2", Question: "q_stack", Body: "选哪一项？", Choices: []string{"选项一", "选项二", "选项三", "选项四"}, CreatedAt: now},
+		discMessage{ID: "m_queued", Seq: 53, Kind: "user", Target: x2.Member, TargetName: "Codex", Body: "加急任务", CreatedAt: now},
+		discMessage{ID: "m_queued_2", Seq: 54, Kind: "user", Target: x2.Member, TargetName: "Codex", Body: "后续排队任务", CreatedAt: now.Add(time.Second)},
+	)
+	a.disc.d.execs["x_q_wait"] = discExec{ID: "x_q_wait", Message: "m_queued", Member: x2.Member, Agent: x2.Agent, State: "queued", CreatedAt: now}
+	a.disc.d.execs["x_q_later"] = discExec{ID: "x_q_later", Message: "m_queued_2", Member: x2.Member, Agent: x2.Agent, State: "queued", CreatedAt: now.Add(time.Second)}
+	// 使 m_q_stack 所在执行为 waiting，验证纵向单选按钮
+	x2w := a.disc.d.execs["x2"]
+	x2w.State = "waiting"
+	a.disc.d.execs["x2"] = x2w
+	a.disc.d.list.ScrollToEnd()
+	for range 4 {
+		tt.Frame()
+	}
+
+	// 验证内嵌权限卡、仅队首排队卡展示「中止前序并执行」以及保留前缀符号的已回答回显
+	for _, want := range []string{"需要审批", "git push origin main", "本会话允许同类", "拒绝", "中止前序并执行", "已回答：-O2 走方案 B", "选项四"} {
+		if !tt.HasText(want) {
+			t.Fatalf("missing %q in texts: %v", want, tt.Texts())
+		}
+	}
+	if n := countText(tt, "中止前序并执行"); n != 2 { // 单个 ButtonBase 同时含 label 与子 Text，故 1 个按钮对应 2 条文本节点
+		t.Fatalf("expected only head queued card to render interrupt-prev button, got count=%d", n)
+	}
+
+	// 点击「本会话允许同类」
+	if err := tt.Click("本会话允许同类"); err != nil {
+		t.Fatalf("click allow_session: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(permCalls)
+		mu.Unlock()
+		if n > 0 && !a.disc.permBusy["perm_1"] {
+			break
+		}
+		tt.Frame()
+		time.Sleep(15 * time.Millisecond)
+	}
+	mu.Lock()
+	if len(permCalls) != 1 || permCalls[0]["permId"] != "perm_1" || permCalls[0]["behavior"] != "allow_session" {
+		t.Fatalf("unexpected perm decide call: %+v", permCalls)
+	}
+	mu.Unlock()
+
+	// 点击「中止前序并执行」
+	if err := tt.Click("中止前序并执行"); err != nil {
+		t.Fatalf("click interrupt prev: %v", err)
+	}
+	p := waitCall(t, tt, f, "discussion.interrupt_prev")
+	if p["execution"] != "x_q_wait" || p["prevExec"] != "x2" {
+		t.Fatalf("unexpected interrupt_prev params: %+v", p)
+	}
+
+	// 移除请求消息 m2 后触发 trim，验证 x1 通过 Reply ID 保留且回复尾注「过程 (2)」点击真正展开 reply-x1 而非 x1
+	var kept []discMessage
+	var replyID string
+	for _, msg := range a.disc.d.msgs {
+		if msg.ID == x1.Message {
+			continue
+		}
+		if msg.Kind == "reply" && msg.Execution == "x1" {
+			replyID = msg.ID
+		}
+		kept = append(kept, msg)
+	}
+	x1r := a.disc.d.execs["x1"]
+	x1r.Reply = replyID
+	a.disc.d.execs["x1"] = x1r
+	a.disc.d.msgs = kept
+	a.disc.d.trim(false)
+	a.disc.d.list.ScrollTo(0, 0)
+	for range 4 {
+		tt.Frame()
+	}
+	if !tt.HasText("claude-opus-4-6 (high)") || !tt.HasText("过程 (2)") {
+		t.Fatalf("reply footer missing model or trace toggle after request trimmed: %v", tt.Texts())
+	}
+	if err := tt.Click("过程 (2)"); err != nil {
+		t.Fatalf("click reply trace toggle: %v", err)
+	}
+	waitCall(t, tt, f, "discussion.execution.trace")
+	for range 4 {
+		tt.Frame()
+	}
+	if !a.disc.traceOpen["reply-x1"] || a.disc.traceOpen["x1"] {
+		t.Fatalf("expected independent reply-x1 trace open, got traceOpen=%+v", a.disc.traceOpen)
+	}
+	if !tt.HasText("internal/app/disctrace.go") {
+		t.Fatalf("reply inline trace did not expand: %v", tt.Texts())
+	}
+}

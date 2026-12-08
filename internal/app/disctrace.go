@@ -2,9 +2,12 @@ package app
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"posse/internal/lark"
 )
 
 // discMaxTargets 是一条消息最多同时 @ 的成员数，和 store.MaxTargets 一致。
@@ -118,8 +121,13 @@ func canShowTrace(x discExec, mine bool, cached *discExecTrace) bool {
 	return cached != nil && cached.EventCount > 0
 }
 
-// discTraceToggle 画可折叠的「过程 / 过程 (N)」切换按钮。
+// discTraceToggle 画可折叠的「过程 / 过程 (N)」切换按钮（请求行使用默认 key）。
 func (a *app) discTraceToggle(c *ui.Context, x discExec, open bool) {
+	a.discTraceToggleAt(c, x, x.ID, open)
+}
+
+// discTraceToggleAt 允许请求行与回复尾注各自独立记录展开态，避免展开回复处过程时同时撑开上方请求行。
+func (a *app) discTraceToggleAt(c *ui.Context, x discExec, openKey string, open bool) {
 	t, m := c.Theme(), L(c)
 	b := &a.disc
 	count := x.TraceCount
@@ -134,7 +142,7 @@ func (a *app) discTraceToggle(c *ui.Context, x discExec, open bool) {
 	if open {
 		arrow = iconDown
 	}
-	btn := ui.Row(c.Key("trace-btn-"+x.ID)).Gap(2).Padding(2, 6).Radius(rSmall).AlignItems(ui.Center).Shrink(0).Role(ui.RoleButton)
+	btn := ui.Row(c.Key("trace-btn-"+openKey)).Gap(2).Padding(2, 6).Radius(rSmall).AlignItems(ui.Center).Shrink(0).Role(ui.RoleButton)
 	bg := ui.Transparent
 	if btn.Hovered() {
 		bg = colors(t).wash
@@ -154,9 +162,9 @@ func (a *app) discTraceToggle(c *ui.Context, x discExec, open bool) {
 			b.traceOpen = map[string]bool{}
 		}
 		if open {
-			delete(b.traceOpen, x.ID)
+			delete(b.traceOpen, openKey)
 		} else {
-			b.traceOpen[x.ID] = true
+			b.traceOpen[openKey] = true
 			a.loadDiscTrace(x.ID, true)
 		}
 	}
@@ -293,4 +301,153 @@ func (a *app) clearDiscQuote() {
 		b.targets = nil
 	}
 	b.autoTarget = ""
+}
+
+// discShouldStackChoices 复刻飞书卡片 2.0 单选选项的自适应排布策略：
+// 选项超过 3 个、任一项较长或总宽度偏大时改为纵向全宽列表，避免横向乱折行。
+func discShouldStackChoices(choices []string) bool {
+	if len(choices) > 3 {
+		return true
+	}
+	total := 0
+	for _, ch := range choices {
+		w := 0
+		for _, r := range ch {
+			if r <= 0x7f {
+				w++
+			} else {
+				w += 2
+			}
+		}
+		if w > 16 {
+			return true
+		}
+		total += w
+	}
+	return total > 30
+}
+
+// discExecModelLabel 按飞书卡片 2.0 规则格式化模型与思考档位（不重复拼接末尾档位括号）。
+func discExecModelLabel(x discExec) string {
+	if strings.TrimSpace(x.Model) == "" && strings.TrimSpace(x.Effort) == "" {
+		return ""
+	}
+	return lark.FormatModelLabel(x.Agent, x.Model, x.Effort)
+}
+
+// discPermCard 在执行卡内嵌展示待裁决的工具权限审批（复刻飞书审批卡的允许 / 本会话允许同类 / 拒绝闭环）。
+func (a *app) discPermCard(c *ui.Context, perm discPerm) {
+	a = a.windowOwner()
+	t, m := c.Theme(), L(c)
+	p := colors(t)
+	b := &a.disc
+	busy := b.permBusy[perm.ID]
+	ui.Row(c.Key("perm-" + perm.ID)).Gap(8).Padding(8).Radius(rControl).Background(soft(t, p.honey)).AlignItems(ui.Stretch).Children(func() {
+		ui.Box(c).Width(3).AlignSelf(ui.Stretch).Radius(full(3)).Background(p.honey).Shrink(0)
+		ui.Column(c).Gap(6).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+				ui.Icon(c, iconHexAlert).FontSize(fsSmall).TextColor(p.honey).Shrink(0)
+				ui.Text(c, m.DiscPermRequired()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(p.honey).Shrink(0)
+				if perm.Tool != "" {
+					ui.Text(c, perm.Tool).FontSize(fsSmall).Font(monoFont).FontWeight(fwMedium).TextColor(t.Text).
+						Padding(2, 6).Radius(rSmall).Background(p.card).SingleLine().Shrink(0)
+				}
+			})
+			if strings.TrimSpace(perm.Summary) != "" {
+				ui.Box(c).Padding(6, 8).Radius(rSmall).Background(p.code).Children(func() {
+					ui.Text(c, strings.TrimSpace(perm.Summary)).FontSize(fsSmall).Font(monoFont).TextColor(t.Text).LineHeight(1.4).MaxLines(6).Selectable()
+				})
+			}
+			ui.Row(c).Gap(6).Wrap().Children(func() {
+				decide := func(behavior string) {
+					if b.permBusy == nil {
+						b.permBusy = map[string]bool{}
+					}
+					b.permBusy[perm.ID] = true
+					q := a.discussionRequest()
+					go func() {
+						_ = q.call("discussion.permission.decide", map[string]any{"permId": perm.ID, "behavior": behavior}, nil, 10*time.Second)
+						// 用 a.update 而非 q.update，避免期间触发 jumpLatest 推进 discGen 导致 permBusy 永久残留。
+						a.update(func() { delete(a.disc.permBusy, perm.ID) })
+						q.refresh()
+					}()
+				}
+				if pressable(compactAccentButton(c.Key("perm-allow-"+perm.ID), m.DiscPermAllow()).Disabled(busy)).Clicked() && !busy {
+					decide("allow")
+				}
+				if perm.RuleLabel != "" {
+					btn := compactButton(c.Key("perm-session-"+perm.ID), m.DiscPermAllowSession()).Disabled(busy).Tooltip(perm.RuleLabel)
+					if pressable(btn).Clicked() && !busy {
+						decide("allow_session")
+					}
+				}
+				if pressable(compactDangerButton(c.Key("perm-deny-"+perm.ID), m.DiscPermDeny()).Disabled(busy)).Clicked() && !busy {
+					decide("deny")
+				}
+			})
+		})
+	})
+}
+
+// discReplyFooter 在回复正文下方以克制轻灰尾注展示模型、工作区、耗时与可原地展开的过程时间线。
+func (a *app) discReplyFooter(c *ui.Context, d *discDetail, msg discMessage) {
+	if msg.Execution == "" {
+		return
+	}
+	x, ok := d.execs[msg.Execution]
+	if !ok {
+		return
+	}
+	t, m := c.Theme(), L(c)
+	p := colors(t)
+	b := &a.disc
+	mine := d.mine(x.Owner)
+	var cached *discExecTrace
+	if tr, has := b.traceData[x.ID]; has {
+		cached = &tr
+	}
+	traceable := canShowTrace(x, mine, cached)
+	openKey := "reply-" + x.ID
+	traceOpen := traceable && b.traceOpen[openKey]
+	modelLabel := discExecModelLabel(x)
+	wsLabel := ""
+	if mine && x.WorkspaceLabel != "" {
+		wsLabel = a.workspaceRecordLabel(m, x.WorkspaceID, x.WorkspaceLabel)
+	}
+	dur := execDurationText(c, x)
+	if modelLabel == "" && wsLabel == "" && dur == "" && !traceable {
+		return
+	}
+	ui.Column(c.Key("reply-meta-" + msg.ID)).Gap(4).MinWidth(0).Children(func() {
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+			wrote := false
+			sep := func() {
+				if wrote {
+					ui.Text(c, "·").FontSize(fsSmall).TextColor(p.faint).Shrink(0)
+				}
+				wrote = true
+			}
+			if modelLabel != "" {
+				sep()
+				ui.Text(c, modelLabel).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).SingleLine().Shrink(0)
+			}
+			if wsLabel != "" {
+				sep()
+				ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+					ui.Icon(c, iconBranch).FontSize(fsSmall).TextColor(p.faint).Shrink(0)
+					ui.Text(c, wsLabel).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).MaxLines(1).Shrink(1).MinWidth(0)
+				})
+			}
+			if dur != "" {
+				sep()
+				ui.Text(c, dur).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).Shrink(0)
+			}
+			if traceable {
+				a.discTraceToggleAt(c, x, openKey, traceOpen)
+			}
+		})
+		if traceOpen {
+			a.discTracePanel(c, x)
+		}
+	})
 }

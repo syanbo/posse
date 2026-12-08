@@ -814,6 +814,7 @@ func Run(ctx context.Context, cfg Config) error {
 		launcher: agent.Launcher{Exe: hookExe, Home: cfg.Home}, runtime: spawn.RuntimeDirFor(exe, cfg.Home, Edition),
 		awake: newAwake(cfg.Home), userZdotdir: userZdotdir(cfg.Home), host: host.Local{}}
 	d.perms.SetRootsResolver(d.larkReadOnlyRoots)
+	d.perms.SetDiscussionWatcher(d.isDiscussionWorkerTerminal, d.taskNotify)
 
 	if err := d.launcher.EnsureAntigravityHooks(); err != nil {
 		log.Printf("ensure antigravity hooks: %v", err)
@@ -1257,6 +1258,8 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("discussion.search", d.discSearch)
 	srv.Handle("discussion.cancel", d.discCancel)
 	srv.Handle("discussion.stop", d.discStop)
+	srv.Handle("discussion.interrupt_prev", d.discInterruptPrev)
+	srv.Handle("discussion.permission.decide", d.discPermissionDecide)
 	srv.Handle("discussion.retry", d.discRetry)
 	srv.Handle("discussion.confirm", d.discConfirm)
 	srv.Handle("discussion.isolate", d.discIsolate)

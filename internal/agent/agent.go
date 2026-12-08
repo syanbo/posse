@@ -282,7 +282,7 @@ func (l Launcher) Launch(name string, m Model, prompt string) (Launch, error) {
 	var sessionID string
 	switch name {
 	case "claude":
-		settings, err := l.claudeSettingsForOptions(m.Fast, m.Permission == PermissionReadOnly)
+		settings, err := l.claudeSettingsForOptions(m.Fast, m.Permission == PermissionReadOnly, m.ExternalApproval)
 		if err != nil {
 			return Launch{}, err
 		}
@@ -348,7 +348,7 @@ func (l Launcher) ResumeWithModel(name, sessionID, dir string, m Model) (Launch,
 	var parts []string
 	switch name {
 	case "claude":
-		settings, err := l.claudeSettingsForOptions(m.Fast, m.Permission == PermissionReadOnly)
+		settings, err := l.claudeSettingsForOptions(m.Fast, m.Permission == PermissionReadOnly, m.ExternalApproval)
 		if err != nil {
 			return Launch{}, err
 		}
@@ -424,12 +424,13 @@ func (l Launcher) claudeSettings() (string, error) {
 // claudeSettingsFor 按可选 fastMode 写出对应的合并 settings 文件，仍只传单个 --settings，
 // 避免覆盖 hooks 或修改用户 ~/.claude/settings.json；未显式指定 fast 时不写 fastMode，避免锁死会话内 /fast。
 func (l Launcher) claudeSettingsFor(fast *bool) (string, error) {
-	return l.claudeSettingsForOptions(fast, false)
+	return l.claudeSettingsForOptions(fast, false, false)
 }
 
 // claudeSettingsForOptions 在只读模式下将 PreToolUse matcher 放宽到 "*" 并写入独立文件，
-// 防止用户 ~/.claude/settings.json 中的 permissions.allow 绕过 PermissionRequest。
-func (l Launcher) claudeSettingsForOptions(fast *bool, readOnly bool) (string, error) {
+// 防止用户 ~/.claude/settings.json 中的 permissions.allow 绕过 PermissionRequest；
+// 在外部审批模式下将 PermissionRequest 超时拉长到 200 秒，盖过常驻进程 3 分钟的群聊/飞书审批窗口。
+func (l Launcher) claudeSettingsForOptions(fast *bool, readOnly, externalApproval bool) (string, error) {
 	type handler struct {
 		Type    string `json:"type"`
 		Command string `json:"command"`
@@ -441,10 +442,13 @@ func (l Launcher) claudeSettingsForOptions(fast *bool, readOnly bool) (string, e
 	}
 	hooks := map[string][]group{}
 	for _, ev := range claudeEvents {
-		// PermissionRequest 要能挂起等手机决定，超时必须盖过常驻进程的 30 秒等待。
+		// PermissionRequest 要能挂起等外部决定：普通终端盖过手机 30 秒，群聊/飞书外部审批盖过 180 秒窗口。
 		timeout := 5
 		if ev == "PermissionRequest" {
 			timeout = 40
+			if externalApproval {
+				timeout = 200
+			}
 		}
 		g := group{Hooks: []handler{{Type: "command", Command: l.hookCommand("claude", ev), Timeout: timeout}}}
 		switch ev {
@@ -483,6 +487,9 @@ func (l Launcher) claudeSettingsForOptions(fast *bool, readOnly bool) (string, e
 	}
 	if readOnly {
 		name += "-readonly"
+	}
+	if externalApproval {
+		name += "-approval"
 	}
 	name += ".json"
 	b, err := json.MarshalIndent(doc, "", "  ")

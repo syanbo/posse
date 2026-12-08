@@ -115,18 +115,31 @@ type discList struct {
 	Self  string // 本机安装身份：别人 @ 了你时发通知
 }
 
+type discPerm struct {
+	ID        string    `json:"id"`
+	ExecID    string    `json:"execId"`
+	Worker    string    `json:"worker"`
+	Member    string    `json:"member"`
+	Agent     string    `json:"agent"`
+	Tool      string    `json:"tool"`
+	Summary   string    `json:"summary"`
+	RuleLabel string    `json:"ruleLabel,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
 type discView struct {
-	Discussion discSummary
-	Members    []discMember
-	Messages   []discMessage
-	Executions []discExec
-	Key        []discMessage
-	More       bool
-	MoreAfter  bool
-	Delta      bool
-	Live       map[string]string       // worker 终端 ID → agent 状态，"gone" 是终端不在了
-	Progress   map[string]discProgress // 活跃执行的实时进度（仅本机拥有）
-	Collab     *discCollab             // 局域网协作的状态：分享的、加入的讨论才有，每次都带
+	Discussion  discSummary
+	Members     []discMember
+	Messages    []discMessage
+	Executions  []discExec
+	Key         []discMessage
+	More        bool
+	MoreAfter   bool
+	Delta       bool
+	Live        map[string]string       // worker 终端 ID → agent 状态，"gone" 是终端不在了
+	Progress    map[string]discProgress // 活跃执行的实时进度（仅本机拥有）
+	Permissions []discPerm              // 活跃 worker 上挂起等待审批的工具权限请求（仅本机拥有）
+	Collab      *discCollab             // 局域网协作的状态：分享的、加入的讨论才有，每次都带
 }
 
 // discPoll 是一次轮询拿到的讨论数据：列表（序号没变时 Items 为空）和打开的讨论（全量或增量）。
@@ -160,6 +173,7 @@ type discDetail struct {
 	md        map[string][]mdBlock    // 消息 ID → 解析好的 Markdown（正文不会改，解析一次），跟着窗口回收
 	live      map[string]string       // worker 终端的实时状态，每次轮询都换
 	progress  map[string]discProgress // 本机活跃执行的实时进度，每次轮询都换
+	perms     []discPerm              // 本机活跃 worker 上挂起等待裁决的权限请求，每次轮询都换
 	collab    *discCollab             // 局域网协作的状态：分享的、加入的讨论才有，每次都带
 	scroll    ui.ScrollState          // 每个群聊独立的滚动状态，防止分屏双群聊共用 Handle 或切焦点跳顶
 	list      ui.ListState            // 消息区虚拟列表状态（按群聊独立保持，仅构建可见区消息）
@@ -171,14 +185,14 @@ type discDetail struct {
 	summarySrc string
 
 	// 派生查询索引缓存（仅界面线程读写），避免每帧在渲染消息时 O(N) 扫描 msgs/execs 与同步 os.Stat
-	indexGen    int64
-	msgSig      [4]any
-	msgIdx      map[string]int
-	answeredQ   map[string]bool
-	execSig     [3]int64
-	execByMsg   map[string][]string
-	retriedExec map[string]bool
-	statCache   map[string]discStatEntry
+	indexGen     int64
+	msgSig       [4]any
+	msgIdx       map[string]int
+	answeredBody map[string]string
+	execSig      [3]int64
+	execByMsg    map[string][]string
+	retriedExec  map[string]bool
+	statCache    map[string]discStatEntry
 }
 
 // alive 报告执行卡上的 worker 终端现在还在不在：按实时状态，没有时用执行记录带来的。
@@ -213,7 +227,7 @@ func (d *discDetail) trim(keepNewest bool) {
 		case "queued", "held", "blocked", "starting", "running", "waiting":
 			continue
 		}
-		if !shown[x.Message] {
+		if !shown[x.Message] && !shown[x.Reply] {
 			delete(d.execs, id)
 		}
 	}
@@ -242,15 +256,15 @@ func (d *discDetail) ensureMsgIndex() {
 	} else {
 		clear(d.msgIdx)
 	}
-	if d.answeredQ == nil {
-		d.answeredQ = make(map[string]bool)
+	if d.answeredBody == nil {
+		d.answeredBody = make(map[string]string)
 	} else {
-		clear(d.answeredQ)
+		clear(d.answeredBody)
 	}
 	for i, m := range d.msgs {
 		d.msgIdx[m.ID] = i
 		if m.Kind == "answer" && m.Question != "" {
-			d.answeredQ[m.Question] = true
+			d.answeredBody[m.Question] = m.Body
 		}
 	}
 }
@@ -369,6 +383,61 @@ func (d *discDetail) attachmentMissing(abs string) bool {
 	return err != nil
 }
 
+func (d *discDetail) permsForExec(execID string) []discPerm {
+	if execID == "" || len(d.perms) == 0 {
+		return nil
+	}
+	var out []discPerm
+	for _, perm := range d.perms {
+		if perm.ExecID == execID {
+			out = append(out, perm)
+		}
+	}
+	return out
+}
+
+func (d *discDetail) activeExecForMember(memberID, excludeExecID string) *discExec {
+	for _, x := range d.execs {
+		if x.Member == memberID && x.ID != excludeExecID && (x.State == "starting" || x.State == "running" || x.State == "waiting") {
+			xc := x
+			return &xc
+		}
+	}
+	return nil
+}
+
+// isFirstPendingForMember 报告 execID 是否是该成员待执行队列里的最前一条（排除同成员更早的 queued/held/blocked）。
+func (d *discDetail) isFirstPendingForMember(memberID, execID string) bool {
+	cur, ok := d.execs[execID]
+	if !ok {
+		return false
+	}
+	for _, x := range d.execs {
+		if x.Member != memberID || x.ID == execID {
+			continue
+		}
+		if x.State != "queued" && x.State != "held" && x.State != "blocked" {
+			continue
+		}
+		if d.info.Mirror && (d.collab == nil || d.collab.Accepts[x.ID] != "accepted") {
+			continue
+		}
+		if x.CreatedAt.Before(cur.CreatedAt) || (x.CreatedAt.Equal(cur.CreatedAt) && x.ID < cur.ID) {
+			return false
+		}
+	}
+	return true
+}
+
+func (d *discDetail) answerBody(questionID string) (string, bool) {
+	if questionID == "" {
+		return "", false
+	}
+	d.ensureMsgIndex()
+	body, ok := d.answeredBody[questionID]
+	return body, ok
+}
+
 // merge 把增量并进来：消息按 ID 替换或按序号插入，执行、成员按 ID 替换，关键消息跟着消息的标记增减。
 func (d *discDetail) merge(v discView) {
 	d.info = v.Discussion
@@ -407,7 +476,7 @@ func (d *discDetail) merge(v discView) {
 
 func newDiscDetail(v discView) *discDetail {
 	d := &discDetail{key: v.Discussion.Key, info: v.Discussion, msgs: v.Messages, members: v.Members, keyMsgs: v.Key, more: v.More,
-		moreAfter: v.MoreAfter, rev: v.Discussion.Rev, execs: map[string]discExec{}, md: map[string][]mdBlock{}, live: v.Live, progress: v.Progress, collab: v.Collab,
+		moreAfter: v.MoreAfter, rev: v.Discussion.Rev, execs: map[string]discExec{}, md: map[string][]mdBlock{}, live: v.Live, progress: v.Progress, perms: v.Permissions, collab: v.Collab,
 		follow: true}
 	for _, x := range v.Executions {
 		d.execs[x.ID] = x
@@ -473,6 +542,7 @@ type discBoard struct {
 	traceData map[string]discExecTrace
 	traceBusy map[string]bool
 	traceAt   map[string]time.Time
+	permBusy  map[string]bool
 }
 
 type memberForm struct {
@@ -639,6 +709,7 @@ func (a *app) applyDiscussions(p *discPoll) {
 		if b.d != nil && b.d.key == p.key && v.Live != nil {
 			b.d.live = v.Live
 			b.d.progress = v.Progress
+			b.d.perms = v.Permissions
 			b.d.collab = v.Collab
 		}
 		if b.d != nil {
@@ -1358,66 +1429,112 @@ func (a *app) discMessageRow(c *ui.Context, d *discDetail, msg discMessage) {
 				a.discMessageTags(c, d, msg, colors(t).tint)
 			})
 			a.discMessageBody(c, d, msg, false)
-			if msg.Kind == "question" && !archived && d.execs[msg.Execution].State == "waiting" && !answered(d, msg) && d.mine(d.execs[msg.Execution].Owner) {
-				if msg.Multi && len(msg.Choices) > 0 {
-					// 多选题自带可选附言框，清掉可能残留的底部回答态，避免双入口冲突
-					if b.answerQ == msg.Question {
-						b.answerQ = ""
+			if msg.Kind == "reply" {
+				a.discReplyFooter(c, d, msg)
+			}
+			if msg.Kind == "question" {
+				if ans, ok := d.answerBody(msg.Question); ok {
+					// 已回答的问题原地轻态回显，保留原回答首字符（如 -O2 / #123 / *ptr），不剥除 Markdown 前缀符号。
+					ansText := firstNonEmptyLine(ans)
+					if ansText != "" {
+						ui.Row(c.Key("answered-"+msg.ID)).Gap(8).Padding(6, 12).Radius(rRow).Background(colors(t).wash).AlignItems(ui.Stretch).Children(func() {
+							ui.Box(c).Width(2).AlignSelf(ui.Stretch).Radius(full(2)).Background(colors(t).sage).Shrink(0)
+							ui.Text(c, m.DiscAnsweredInline(ansText)).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(2).LineHeight(1.4).Grow(1).Shrink(1).MinWidth(0)
+						})
 					}
-					draft := b.multiDraft(msg.Question, len(msg.Choices))
-					changed := false
-					ui.Column(c).Padding(12).Gap(8).Radius(rCard).Background(colors(t).wash).Children(func() {
-						ui.Column(c).Gap(6).Children(func() {
-							for i, choice := range msg.Choices {
-								on := draft.selected[i]
-								if ui.Checkbox(c.Key(fmt.Sprint("mchoice-", msg.ID, "-", i)), &on, choice).Disabled(b.sending).Changed() {
-									draft.selected[i] = on
-									changed = true
-								}
+				} else if !archived && d.execs[msg.Execution].State == "waiting" && d.mine(d.execs[msg.Execution].Owner) {
+					if msg.Multi && len(msg.Choices) > 0 {
+						// 多选题自带可选附言框，清掉可能残留的底部回答态，避免双入口冲突
+						if b.answerQ == msg.Question {
+							b.answerQ = ""
+						}
+						draft := b.multiDraft(msg.Question, len(msg.Choices))
+						changed := false
+						ui.Row(c).Gap(8).Padding(12).Radius(rCard).Background(colors(t).wash).AlignItems(ui.Stretch).Children(func() {
+							ui.Box(c).Width(3).AlignSelf(ui.Stretch).Radius(full(3)).Background(colors(t).honey).Shrink(0)
+							ui.Column(c).Gap(8).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+								ui.Column(c).Gap(6).Children(func() {
+									for i, choice := range msg.Choices {
+										on := draft.selected[i]
+										if ui.Checkbox(c.Key(fmt.Sprint("mchoice-", msg.ID, "-", i)), &on, choice).Disabled(b.sending).Changed() {
+											draft.selected[i] = on
+											changed = true
+										}
+									}
+								})
+								prevNote := draft.note
+								ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+									fieldInput(c.Key("mnote-"+msg.ID), &draft.note, m.DiscMultiNotePlaceholder()).Grow(1)
+									if draft.note != prevNote {
+										changed = true
+									}
+									ans := store.FormatMultiAnswer(msg.Choices, draft.selected, draft.note)
+									ready := ans != "" && !b.sending
+									if pressable(accentButton(c.Key("msubmit-"+msg.ID), m.DiscSubmitAnswer()).Disabled(!ready)).Clicked() && ready {
+										b.setMultiDraft(msg.Question, draft)
+										a.sendDiscAnswer(msg.Question, ans, false)
+									}
+								})
+							})
+						})
+						if changed {
+							b.setMultiDraft(msg.Question, draft)
+						}
+					} else {
+						// 复刻飞书卡片 2.0 单选自适应：超过 3 项或较长时纵向全宽排布，短选项横向折行；末尾「回答…」保持次级态
+						stacked := len(msg.Choices) > 0 && discShouldStackChoices(msg.Choices)
+						renderCustom := func() {
+							custom := ui.ButtonBase(c.Key("answer-"+msg.ID)).Height(sz(24)).Padding(0, 8, 0, 6).Gap(4).Radius(rRow).AlignItems(ui.Center).Label(m.DiscAnswerEllipsis())
+							bg := ui.Transparent
+							if custom.Hovered() {
+								bg = colors(t).fill
+							}
+							custom.Background(custom.AnimateColor("bg", bg, hover))
+							pressable(custom)
+							custom.Children(func() {
+								ui.Icon(c, iconPencil).FontSize(fsSmall).TextColor(t.Accent).Shrink(0)
+								ui.Text(c, m.DiscAnswerEllipsis()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent).Margin(0, 0, 2*cjkLift, 0).SingleLine()
+							})
+							if custom.Clicked() {
+								b.answerQ, b.quote = msg.Question, ""
+								b.clearRecipients()
+							}
+						}
+						ui.Row(c).Gap(8).Padding(8, 12).Radius(rCard).Background(colors(t).wash).AlignItems(ui.Stretch).Children(func() {
+							ui.Box(c).Width(3).AlignSelf(ui.Stretch).Radius(full(3)).Background(colors(t).honey).Shrink(0)
+							if stacked {
+								ui.Column(c).Gap(6).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+									for i, choice := range msg.Choices {
+										btn := ui.ButtonBase(c.Key(fmt.Sprint("choice-", msg.ID, "-", i))).MinHeight(sz(28)).Padding(4, 12).Radius(rRow).AlignItems(ui.Center).Label(choice)
+										bg := colors(t).fill
+										if btn.Hovered() {
+											bg = colors(t).fillHi
+										}
+										btn.Background(btn.AnimateColor("bg", bg, hover))
+										pressable(btn)
+										btn.Children(func() {
+											ui.Text(c, choice).FontSize(fsSmall).FontWeight(fwMedium).LineHeight(1.4).Grow(1).Shrink(1).MinWidth(0)
+										})
+										if btn.Clicked() && !b.sending {
+											b.sending = true
+											a.sendDiscAnswer(msg.Question, choice, false)
+										}
+									}
+									ui.Row(c).AlignItems(ui.Center).Children(renderCustom)
+								})
+							} else {
+								ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+									for i, choice := range msg.Choices {
+										if pressable(compactButton(c.Key(fmt.Sprint("choice-", msg.ID, "-", i)), choice)).Clicked() && !b.sending {
+											b.sending = true
+											a.sendDiscAnswer(msg.Question, choice, false)
+										}
+									}
+									renderCustom()
+								})
 							}
 						})
-						prevNote := draft.note
-						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-							fieldInput(c.Key("mnote-"+msg.ID), &draft.note, m.DiscMultiNotePlaceholder()).Grow(1)
-							if draft.note != prevNote {
-								changed = true
-							}
-							ans := store.FormatMultiAnswer(msg.Choices, draft.selected, draft.note)
-							ready := ans != "" && !b.sending
-							if pressable(accentButton(c.Key("msubmit-"+msg.ID), m.DiscSubmitAnswer()).Disabled(!ready)).Clicked() && ready {
-								b.setMultiDraft(msg.Question, draft)
-								a.sendDiscAnswer(msg.Question, ans, false)
-							}
-						})
-					})
-					if changed {
-						b.setMultiDraft(msg.Question, draft)
 					}
-				} else {
-					// 选项是一键回答，放不下就换行；最后的「回答…」带图标与次级态，和预设选项拉开层次
-					ui.Row(c).Padding(8, 12).Gap(8).Radius(rCard).Background(colors(t).wash).Wrap().AlignItems(ui.Center).Children(func() {
-						for i, choice := range msg.Choices {
-							if pressable(compactButton(c.Key(fmt.Sprint("choice-", msg.ID, "-", i)), choice)).Clicked() && !b.sending {
-								b.sending = true
-								a.sendDiscAnswer(msg.Question, choice, false)
-							}
-						}
-						custom := ui.ButtonBase(c.Key("answer-"+msg.ID)).Height(sz(24)).Padding(0, 8, 0, 6).Gap(4).Radius(rRow).AlignItems(ui.Center).Label(m.DiscAnswerEllipsis())
-						bg := ui.Transparent
-						if custom.Hovered() {
-							bg = colors(t).fill
-						}
-						custom.Background(custom.AnimateColor("bg", bg, hover))
-						pressable(custom)
-						custom.Children(func() {
-							ui.Icon(c, iconPencil).FontSize(fsSmall).TextColor(t.Accent).Shrink(0)
-							ui.Text(c, m.DiscAnswerEllipsis()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent).Margin(0, 0, 2*cjkLift, 0).SingleLine()
-						})
-						if custom.Clicked() {
-							b.answerQ, b.quote = msg.Question, ""
-							b.clearRecipients()
-						}
-					})
 				}
 			}
 			// 请求下面跟它的执行状态：用户发的，和成员 @ 成员的
@@ -1610,11 +1727,8 @@ func (a *app) discMessageBody(c *ui.Context, d *discDetail, msg discMessage, inB
 }
 
 func answered(d *discDetail, q discMessage) bool {
-	if q.Question == "" {
-		return false
-	}
-	d.ensureMsgIndex()
-	return d.answeredQ[q.Question]
+	_, ok := d.answerBody(q.Question)
+	return ok
 }
 
 // quoteBlock 是消息里引用的原文：作者和第一行，点了跳过去。nested 表示嵌在气泡/输入卡内，改用反色底与同心小圆角。
@@ -1656,6 +1770,18 @@ func (a *app) quoteBlock(c *ui.Context, d *discDetail, id string, nested bool) {
 	if box.Clicked() {
 		a.discJump(d, id, 0)
 	}
+}
+
+// firstNonEmptyLine 返回首个非空行的去首尾空白文本，保留原字面符号（供已回答回显）。
+func firstNonEmptyLine(s string) string {
+	for s != "" {
+		line, rest, _ := strings.Cut(s, "\n")
+		s = rest
+		if line = strings.TrimSpace(line); line != "" {
+			return line
+		}
+	}
+	return ""
 }
 
 // firstLineText 是正文第一行有字的内容，去掉 Markdown 的标题、列表和引用记号。
@@ -1842,118 +1968,152 @@ func (a *app) execCard(c *ui.Context, d *discDetail, x discExec, showMember bool
 	traceable := canShowTrace(x, mine, cached)
 	traceOpen := traceable && b.traceOpen[x.ID]
 	dur := execDurationText(c, x)
-	cardBg := colors(t).wash
-	if x.State == "held" || x.State == "blocked" {
-		cardBg = soft(t, colors(t).honey)
+	p := colors(t)
+	var pendingPerms []discPerm
+	if mine && d.writable() && (x.State == "starting" || x.State == "running" || x.State == "waiting") {
+		pendingPerms = d.permsForExec(x.ID)
 	}
-	box := ui.Column(c.Key("exec-"+x.ID)).Gap(8).Padding(8, 12).Radius(rCard).Background(cardBg)
+	cardBg := p.wash
+	railColor := p.line
+	switch {
+	case len(pendingPerms) > 0 || x.State == "waiting" || x.State == "held" || x.State == "blocked" || lost:
+		railColor = p.honey
+		if x.State == "held" || x.State == "blocked" {
+			cardBg = soft(t, p.honey)
+		}
+	case x.State == "starting" || x.State == "running":
+		railColor = p.sky
+	case x.State == "failed" || x.State == "interrupted" || x.State == "revoked":
+		railColor = t.Danger
+	}
+	modelLabel := discExecModelLabel(x)
+	box := ui.Row(c.Key("exec-"+x.ID)).Gap(8).Padding(8, 12).Radius(rCard).Background(cardBg).AlignItems(ui.Stretch)
 	box.Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-			if showMember {
-				roleID := ""
-				if member != nil {
-					roleID = member.RoleID
+		ui.Box(c).Width(3).AlignSelf(ui.Stretch).Radius(full(3)).Background(railColor).Shrink(0)
+		ui.Column(c).Gap(8).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+				if showMember {
+					roleID := ""
+					if member != nil {
+						roleID = member.RoleID
+					}
+					a.memberRoleAvatar(c, roleID, x.Agent, fsSmall)
+					ui.Text(c, name).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Text).Shrink(0)
 				}
-				a.memberRoleAvatar(c, roleID, x.Agent, fsSmall)
-				ui.Text(c, name).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Text).Shrink(0)
-			}
-			switch glyph {
-			case "ended":
-				ui.Icon(c, iconHexOutline).FontSize(fsSmall).TextColor(t.TextMuted)
-			case "failed":
-				ui.Icon(c, iconHexOutline).FontSize(fsSmall).TextColor(t.Danger)
-			default:
-				statusGlyph(c, glyph, fsSmall)
-			}
-			color := t.TextMuted
-			switch x.State {
-			case "waiting", "held", "blocked":
-				color = colors(t).honey
-			case "failed", "interrupted":
-				color = t.Danger
-			}
-			ui.Text(c, text).FontSize(fsSmall).FontWeight(fwMedium).TextColor(color).Shrink(0)
-			if dur != "" {
-				ui.Text(c, dur).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).Shrink(0)
-			}
-			if mine && x.WorkspaceLabel != "" {
-				ui.Icon(c, iconBranch).FontSize(fsSmall).TextColor(t.TextMuted)
-				ui.Text(c, a.workspaceRecordLabel(m, x.WorkspaceID, x.WorkspaceLabel)).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).MaxLines(1).Shrink(1)
-			}
-			if x.RetryOf != "" {
-				ui.Text(c, m.DiscRetried()).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
-			}
-			if traceable {
-				a.discTraceToggle(c, x, traceOpen)
-			}
-		})
-		if mine && (x.State == "starting" || x.State == "running" || x.State == "waiting") {
-			if p, ok := d.progress[x.ID]; ok {
-				a.discProgressLine(c, p)
-			}
-		}
-		if traceOpen {
-			a.discTracePanel(c, x)
-		}
-		if x.Reason != "" && x.State != "done" {
-			ui.Text(c, execReason(m, x)).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.45).Selectable()
-		}
-		// 别人电脑上的执行：拥有者没连着时照实写，不判成完成或失败
-		if lost {
-			ui.Text(c, m.CollabExecLost()).FontSize(fsSmall).TextColor(colors(t).honey).LineHeight(1.45)
-		}
-		if !d.writable() || !mine {
-			return
-		}
-		if d.info.Mirror && accept == "" && (x.State == "claimed" || x.State == "starting" || x.State == "running" || x.State == "waiting") {
-			// 房主那边记着已领取，本机账本里却没有：核实副作用后放弃这一轮、重新发起
-			ui.Row(c).Gap(6).Children(func() {
-				if pressable(compactButton(c, m.CollabAbandonRetry())).Clicked() {
-					q := a.discussionRequest()
-					a.confirm(m.CollabAbandonTitle(), m.CollabAbandonBody(), m.CommonRetry(), func() {
-						q.discCall("discussion.retry", map[string]any{"execution": x.ID, "abandon": true})
-					})
+				switch glyph {
+				case "ended":
+					ui.Icon(c, iconHexOutline).FontSize(fsSmall).TextColor(t.TextMuted)
+				case "failed":
+					ui.Icon(c, iconHexOutline).FontSize(fsSmall).TextColor(t.Danger)
+				default:
+					statusGlyph(c, glyph, fsSmall)
+				}
+				color := t.TextMuted
+				switch x.State {
+				case "starting", "running":
+					color = p.sky
+				case "waiting", "held", "blocked":
+					color = p.honey
+				case "failed", "interrupted", "revoked":
+					color = t.Danger
+				}
+				ui.Text(c, text).FontSize(fsSmall).FontWeight(fwMedium).TextColor(color).Shrink(0)
+				if dur != "" {
+					ui.Text(c, dur).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).Shrink(0)
+				}
+				if modelLabel != "" {
+					ui.Text(c, modelLabel).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).
+						Padding(2, 6).Radius(rSmall).Background(p.fill).SingleLine().Shrink(0)
+				}
+				if mine && x.WorkspaceLabel != "" {
+					ui.Icon(c, iconBranch).FontSize(fsSmall).TextColor(t.TextMuted)
+					ui.Text(c, a.workspaceRecordLabel(m, x.WorkspaceID, x.WorkspaceLabel)).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).MaxLines(1).Shrink(1)
+				}
+				if x.RetryOf != "" {
+					ui.Text(c, m.DiscRetried()).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+				}
+				if traceable {
+					a.discTraceToggle(c, x, traceOpen)
 				}
 			})
-			return
-		}
-		ui.Row(c).Gap(6).Wrap().Children(func() {
-			if d.alive(x) && pressable(compactButton(c, m.DiscOpenTerminal())).Clicked() {
-				a.openDiscWorkerTerminal(x.WorkspaceID, x.Worker)
-			}
-			if x.TaskID != "" && a.task(x.TaskID) != nil && pressable(compactButton(c, m.DiscViewTask())).Clicked() {
-				a.openTask(x.TaskID)
-			}
-			switch x.State {
-			case "queued", "blocked":
-				if x.State == "blocked" && pressable(compactAccentButton(c, m.DiscRestartContinue())).Clicked() {
-					go a.discussionRequest().discCall("discussion.member.restart", map[string]any{"member": x.Member})
-				}
-				if pressable(compactButton(c, m.CommonCancel())).Clicked() {
-					go a.discussionRequest().discCall("discussion.cancel", map[string]any{"execution": x.ID})
-				}
-			case "held":
-				if pressable(compactAccentButton(c, m.DiscContinueAnyway())).Clicked() {
-					go a.discussionRequest().discCall("discussion.confirm", map[string]any{"execution": x.ID})
-				}
-				if pressable(compactButton(c, m.DiscIsolate())).Clicked() {
-					go a.discussionRequest().discCall("discussion.isolate", map[string]any{"execution": x.ID})
-				}
-				if pressable(compactButton(c, m.CommonCancel())).Clicked() {
-					go a.discussionRequest().discCall("discussion.cancel", map[string]any{"execution": x.ID})
-				}
-			case "running", "waiting":
-				if pressable(compactButton(c, m.DiscStop())).Clicked() {
-					q := a.discussionRequest()
-					a.confirm(m.DiscStopConfirm(name), m.DiscStopBody(), m.DiscStop(), func() {
-						q.discCall("discussion.stop", map[string]any{"execution": x.ID})
-					})
-				}
-			case "failed", "interrupted", "stopped", "cancelled":
-				if member != nil && member.RemovedAt == nil && !retried(d, x) && pressable(compactButton(c, m.CommonRetry())).Clicked() {
-					go a.discussionRequest().discCall("discussion.retry", map[string]any{"execution": x.ID})
+			if mine && (x.State == "starting" || x.State == "running" || x.State == "waiting") {
+				if pr, ok := d.progress[x.ID]; ok {
+					a.discProgressLine(c, pr)
 				}
 			}
+			for _, perm := range pendingPerms {
+				a.discPermCard(c, perm)
+			}
+			if traceOpen {
+				a.discTracePanel(c, x)
+			}
+			if x.Reason != "" && x.State != "done" {
+				ui.Text(c, execReason(m, x)).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.45).Selectable()
+			}
+			// 别人电脑上的执行：拥有者没连着时照实写，不判成完成或失败
+			if lost {
+				ui.Text(c, m.CollabExecLost()).FontSize(fsSmall).TextColor(p.honey).LineHeight(1.45)
+			}
+			if !d.writable() || !mine {
+				return
+			}
+			if d.info.Mirror && accept == "" && (x.State == "claimed" || x.State == "starting" || x.State == "running" || x.State == "waiting") {
+				// 房主那边记着已领取，本机账本里却没有：核实副作用后放弃这一轮、重新发起
+				ui.Row(c).Gap(6).Children(func() {
+					if pressable(compactButton(c, m.CollabAbandonRetry())).Clicked() {
+						q := a.discussionRequest()
+						a.confirm(m.CollabAbandonTitle(), m.CollabAbandonBody(), m.CommonRetry(), func() {
+							q.discCall("discussion.retry", map[string]any{"execution": x.ID, "abandon": true})
+						})
+					}
+				})
+				return
+			}
+			ui.Row(c).Gap(6).Wrap().Children(func() {
+				if d.alive(x) && pressable(compactButton(c, m.DiscOpenTerminal())).Clicked() {
+					a.openDiscWorkerTerminal(x.WorkspaceID, x.Worker)
+				}
+				if x.TaskID != "" && a.task(x.TaskID) != nil && pressable(compactButton(c, m.DiscViewTask())).Clicked() {
+					a.openTask(x.TaskID)
+				}
+				switch x.State {
+				case "queued", "blocked":
+					if x.State == "queued" && (!d.info.Mirror || accept == "accepted") && d.isFirstPendingForMember(x.Member, x.ID) {
+						if prev := d.activeExecForMember(x.Member, x.ID); prev != nil && prev.State != "starting" {
+							if pressable(compactAccentButton(c.Key("interrupt-prev-"+x.ID), m.DiscInterruptPrev())).Clicked() {
+								go a.discussionRequest().discCall("discussion.interrupt_prev", map[string]any{"execution": x.ID, "prevExec": prev.ID})
+							}
+						}
+					}
+					if x.State == "blocked" && pressable(compactAccentButton(c, m.DiscRestartContinue())).Clicked() {
+						go a.discussionRequest().discCall("discussion.member.restart", map[string]any{"member": x.Member})
+					}
+					if pressable(compactButton(c, m.CommonCancel())).Clicked() {
+						go a.discussionRequest().discCall("discussion.cancel", map[string]any{"execution": x.ID})
+					}
+				case "held":
+					if pressable(compactAccentButton(c, m.DiscContinueAnyway())).Clicked() {
+						go a.discussionRequest().discCall("discussion.confirm", map[string]any{"execution": x.ID})
+					}
+					if pressable(compactButton(c, m.DiscIsolate())).Clicked() {
+						go a.discussionRequest().discCall("discussion.isolate", map[string]any{"execution": x.ID})
+					}
+					if pressable(compactButton(c, m.CommonCancel())).Clicked() {
+						go a.discussionRequest().discCall("discussion.cancel", map[string]any{"execution": x.ID})
+					}
+				case "running", "waiting":
+					if pressable(compactButton(c, m.DiscStop())).Clicked() {
+						q := a.discussionRequest()
+						a.confirm(m.DiscStopConfirm(name), m.DiscStopBody(), m.DiscStop(), func() {
+							q.discCall("discussion.stop", map[string]any{"execution": x.ID})
+						})
+					}
+				case "failed", "interrupted", "stopped", "cancelled":
+					if member != nil && member.RemovedAt == nil && !retried(d, x) && pressable(compactButton(c, m.CommonRetry())).Clicked() {
+						go a.discussionRequest().discCall("discussion.retry", map[string]any{"execution": x.ID})
+					}
+				}
+			})
 		})
 	})
 }
@@ -2740,6 +2900,7 @@ func (a *app) loadPage(key, mode string, params map[string]any, jump string) {
 			if v.Live != nil {
 				d.live = v.Live
 				d.progress = v.Progress
+				d.perms = v.Permissions
 			}
 			d.follow = false
 			d.list.HoldPlace()

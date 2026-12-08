@@ -33091,6 +33091,98 @@ func (msgs Messages) DiscSubagents(count int) string {
 	return Catalog.Format(msgs.locale, "discSubagents", map[string]any{"count": count})
 }
 
+// DiscInterruptPrev says "Interrupt previous & run"
+// in the language the app shows.
+//
+// Discussion queued execution card: button to stop the active previous
+// round for the same member and start this queued round immediately.
+func DiscInterruptPrev() string { return In(i18n.Locale()).DiscInterruptPrev() }
+
+// DiscInterruptPrev says "Interrupt previous & run"
+// in the language of msgs.
+//
+// Discussion queued execution card: button to stop the active previous
+// round for the same member and start this queued round immediately.
+func (msgs Messages) DiscInterruptPrev() string {
+	return Catalog.Format(msgs.locale, "discInterruptPrev", nil)
+}
+
+// DiscPermRequired says "Permission required"
+// in the language the app shows.
+//
+// Discussion execution card: header label for an inline tool permission
+// approval request.
+func DiscPermRequired() string { return In(i18n.Locale()).DiscPermRequired() }
+
+// DiscPermRequired says "Permission required"
+// in the language of msgs.
+//
+// Discussion execution card: header label for an inline tool permission
+// approval request.
+func (msgs Messages) DiscPermRequired() string {
+	return Catalog.Format(msgs.locale, "discPermRequired", nil)
+}
+
+// DiscPermAllow says "Allow"
+// in the language the app shows.
+//
+// Discussion inline permission card: approve this tool call once.
+func DiscPermAllow() string { return In(i18n.Locale()).DiscPermAllow() }
+
+// DiscPermAllow says "Allow"
+// in the language of msgs.
+//
+// Discussion inline permission card: approve this tool call once.
+func (msgs Messages) DiscPermAllow() string {
+	return Catalog.Format(msgs.locale, "discPermAllow", nil)
+}
+
+// DiscPermAllowSession says "Allow similar (session)"
+// in the language the app shows.
+//
+// Discussion inline permission card: approve this and similar tool calls
+// for the rest of this worker session.
+func DiscPermAllowSession() string { return In(i18n.Locale()).DiscPermAllowSession() }
+
+// DiscPermAllowSession says "Allow similar (session)"
+// in the language of msgs.
+//
+// Discussion inline permission card: approve this and similar tool calls
+// for the rest of this worker session.
+func (msgs Messages) DiscPermAllowSession() string {
+	return Catalog.Format(msgs.locale, "discPermAllowSession", nil)
+}
+
+// DiscPermDeny says "Deny"
+// in the language the app shows.
+//
+// Discussion inline permission card: deny this tool call.
+func DiscPermDeny() string { return In(i18n.Locale()).DiscPermDeny() }
+
+// DiscPermDeny says "Deny"
+// in the language of msgs.
+//
+// Discussion inline permission card: deny this tool call.
+func (msgs Messages) DiscPermDeny() string {
+	return Catalog.Format(msgs.locale, "discPermDeny", nil)
+}
+
+// DiscAnsweredInline says "Answered: {answer}"
+// in the language the app shows.
+//
+// Discussion question message: compact inline summary showing the user’s
+// submitted answer below a resolved question.
+func DiscAnsweredInline(answer string) string { return In(i18n.Locale()).DiscAnsweredInline(answer) }
+
+// DiscAnsweredInline says "Answered: {answer}"
+// in the language of msgs.
+//
+// Discussion question message: compact inline summary showing the user’s
+// submitted answer below a resolved question.
+func (msgs Messages) DiscAnsweredInline(answer string) string {
+	return Catalog.Format(msgs.locale, "discAnsweredInline", map[string]any{"answer": answer})
+}
+
 // SettingsTabLark says "Feishu Bots"
 // in the language the app shows.
 //

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -41,14 +42,16 @@ type permOutcome struct {
 	source   string
 }
 
-// permissionHub 在常驻进程内统一协调手机与飞书的权限审批：任意一端先决定即放行，并通知其余端刷新卡片。
+// permissionHub 在常驻进程内统一协调手机、桌面群聊与飞书的权限审批：任意一端先决定即放行，并通知其余端刷新卡片。
 type permissionHub struct {
 	mu           sync.Mutex
 	waits        map[string]*permWaiter
 	sessionRules map[string]map[string]bool // terminalID -> 已在本会话放行的同类规则键集合
 	watcher      PermWatcher
+	discWorker   func(terminalID string) bool
+	onChange     func()
 	rootsFor     func(terminalID string) agent.ScratchRoots // 按终端读取对应飞书机器人的只读白名单配置
-	timeout      time.Duration                              // 飞书审批挂起时长，默认 3 分钟（测试可覆写）
+	timeout      time.Duration                              // 审批挂起时长，默认 3 分钟（测试可覆写）
 }
 
 func (h *permissionHub) ClearTerminal(terminalID string) {
@@ -113,6 +116,43 @@ func (h *permissionHub) isSessionAllowed(terminalID string, keys []string) bool 
 		}
 	}
 	return true
+}
+
+// TerminalFor 返回挂起审批请求所属的终端 ID（不存在时返回空串）。
+func (h *permissionHub) TerminalFor(reqID string) string {
+	if reqID == "" {
+		return ""
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if w := h.waits[reqID]; w != nil {
+		return w.req.TerminalID
+	}
+	return ""
+}
+
+// PendingFor 返回指定终端集合上当前挂起等待裁决的权限请求（按创建时间升序）。
+func (h *permissionHub) PendingFor(terminals map[string]bool) []PermRequest {
+	if len(terminals) == 0 {
+		return nil
+	}
+	h.mu.Lock()
+	var out []PermRequest
+	for _, w := range h.waits {
+		if w != nil && terminals[w.req.TerminalID] {
+			out = append(out, w.req)
+		}
+	}
+	h.mu.Unlock()
+	slices.SortFunc(out, func(a, b PermRequest) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	return out
+}
+
+func (h *permissionHub) SetDiscussionWatcher(isDisc func(terminalID string) bool, onChange func()) {
+	h.mu.Lock()
+	h.discWorker = isDisc
+	h.onChange = onChange
+	h.mu.Unlock()
 }
 
 func (h *permissionHub) SetWatcher(w PermWatcher) {
@@ -219,10 +259,13 @@ func (h *permissionHub) Hold(
 
 	h.mu.Lock()
 	watcher := h.watcher
+	isDisc := h.discWorker
+	onChange := h.onChange
 	h.mu.Unlock()
 
 	watchedByLark := watcher != nil && watcher.WatchPermission(req)
-	if !watchedByLark {
+	watchedByDisc := !watchedByLark && isDisc != nil && isDisc(terminalID)
+	if !watchedByLark && !watchedByDisc {
 		if mobileHold != nil {
 			return mobileHold(ctx)
 		}
@@ -241,10 +284,16 @@ func (h *permissionHub) Hold(
 	}
 	h.waits[req.ID] = &permWaiter{req: req, ch: ch}
 	h.mu.Unlock()
+	if onChange != nil {
+		onChange()
+	}
 	defer func() {
 		h.mu.Lock()
 		delete(h.waits, req.ID)
 		h.mu.Unlock()
+		if onChange != nil {
+			onChange()
+		}
 	}()
 
 	holdCtx, cancel := context.WithTimeout(ctx, h.larkTimeout())
@@ -271,6 +320,9 @@ func (h *permissionHub) Hold(
 		case <-holdCtx.Done():
 			if ctx.Err() != nil {
 				out.source = "cancelled"
+			} else {
+				// 群聊 / 飞书外部审批 3 分钟超时未决时按 fail-closed 返回 deny，避免后台不可见 PTY 回退交互确认框挂死。
+				out.behavior = "deny"
 			}
 			goto done
 		case <-tick.C:
@@ -281,7 +333,7 @@ func (h *permissionHub) Hold(
 		}
 	}
 done:
-	if watcher != nil {
+	if watchedByLark {
 		watcher.PermissionResolved(req.ID, out.behavior, out.source)
 	}
 	return out.behavior

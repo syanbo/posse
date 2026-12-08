@@ -913,7 +913,7 @@ func cmdHook(e *env, args []string) error {
 			hookReply = antigravityDenyDecision(reason)
 			return nil
 		}
-		if os.Getenv("POSSE_LARK_APPROVAL") != "1" || isSafeReadOnlyToolCall(socket, payload) {
+		if !externalApprovalEnabled() || isSafeReadOnlyToolCall(socket, payload) {
 			hookReply = `{"decision":"allow"}`
 			return nil
 		}
@@ -966,7 +966,8 @@ func cmdHook(e *env, args []string) error {
 			return nil
 		}
 		wait := 35 * time.Second
-		if os.Getenv("POSSE_LARK_APPROVAL") == "1" {
+		extApproval := externalApprovalEnabled()
+		if extApproval {
 			wait = 190 * time.Second
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), wait)
@@ -989,6 +990,10 @@ func cmdHook(e *env, args []string) error {
 		var re *rpc.Error
 		if !errors.As(err, &re) || re.Code != rpc.CodeUnknown {
 			fmt.Fprintln(e.errOut, "posse hook:", err)
+			// 后台群聊 / 飞书外部审批若因超时或断连失败，按 fail-closed 返回 deny，防止隐藏 PTY 退回交互 TUI 挂死。
+			if extApproval {
+				fmt.Fprintln(e.out, permissionDecision("deny"))
+			}
 			return nil
 		}
 	}
@@ -1030,6 +1035,11 @@ func cmdHook(e *env, args []string) error {
 		}
 	}
 	return nil
+}
+
+// externalApprovalEnabled 报告当前 worker 是否运行在群聊或飞书外部审批模式。
+func externalApprovalEnabled() bool {
+	return os.Getenv("POSSE_LARK_APPROVAL") == "1" || os.Getenv("POSSE_EXTERNAL_APPROVAL") == "1"
 }
 
 // claudePreToolDecision 是交回给 Claude Code PreToolUse 的硬拦截决定。

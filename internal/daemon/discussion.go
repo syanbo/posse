@@ -1116,8 +1116,22 @@ type discView struct {
 	Live map[string]string `json:"live"`
 	// Progress 是当前讨论里本机拥有的活跃执行的实时进度（执行 ID → 状态行/当前工具），同样每次都带、不推版本
 	Progress map[string]discProgress `json:"progress,omitempty"`
+	// Permissions 是当前讨论活跃 worker 上挂起等待裁决的工具权限请求，同样每次都带、不推版本
+	Permissions []discPermInfo `json:"permissions,omitempty"`
 	// Collab 是局域网协作的状态（共享的或加入的讨论才有），同样每次都带
 	Collab *discCollabInfo `json:"collab,omitempty"`
+}
+
+type discPermInfo struct {
+	ID        string    `json:"id"`
+	ExecID    string    `json:"execId"`
+	Worker    string    `json:"worker"`
+	Member    string    `json:"member"`
+	Agent     string    `json:"agent"`
+	Tool      string    `json:"tool"`
+	Summary   string    `json:"summary"`
+	RuleLabel string    `json:"ruleLabel,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
 }
 
 // discMemberInfo 是成员加上 worker 终端现在的状态。
@@ -1241,15 +1255,55 @@ func (d *Daemon) discShow(ctx context.Context, raw json.RawMessage) (any, error)
 	v.Live = d.discLive(disc.Key)
 	if active, err := d.store.ActiveExecutions(); err == nil {
 		var inDisc []store.Execution
+		workerExec := map[string]store.Execution{}
+		workerSet := map[string]bool{}
 		for _, ax := range active {
 			if ax.Discussion == disc.Key {
 				inDisc = append(inDisc, ax)
+				if d.mine(ax.Owner) && ax.Worker != "" {
+					workerExec[ax.Worker] = ax
+					workerSet[ax.Worker] = true
+				}
 			}
 		}
 		v.Progress = d.discProgressFor(inDisc)
+		if reqs := d.perms.PendingFor(workerSet); len(reqs) > 0 {
+			v.Permissions = make([]discPermInfo, 0, len(reqs))
+			for _, req := range reqs {
+				ax := workerExec[req.TerminalID]
+				v.Permissions = append(v.Permissions, discPermInfo{
+					ID:        req.ID,
+					ExecID:    ax.ID,
+					Worker:    req.TerminalID,
+					Member:    ax.Member,
+					Agent:     req.Agent,
+					Tool:      req.Tool,
+					Summary:   req.Summary,
+					RuleLabel: req.RuleLabel,
+					CreatedAt: req.CreatedAt,
+				})
+			}
+		}
 	}
 	v.Collab = d.collabInfo(disc)
 	return v, nil
+}
+
+// isDiscussionWorkerTerminal 报告终端当前是否作为活跃讨论 worker 运行，供本地群聊在详情流里直接承接权限审批卡。
+func (d *Daemon) isDiscussionWorkerTerminal(terminalID string) bool {
+	if terminalID == "" || d.store == nil {
+		return false
+	}
+	ts, err := d.store.Tasks(store.TaskFilter{Worker: terminalID, Running: true})
+	if err != nil {
+		return false
+	}
+	for _, t := range ts {
+		if t.DiscussionID != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // discLive 是讨论里各个 worker 终端现在的状态：成员当前绑定的，和执行记过的。
@@ -2169,11 +2223,121 @@ func (d *Daemon) discStop(ctx context.Context, raw json.RawMessage) (any, error)
 	d.freezeExecModel(x.ID, x.Agent, x.Worker)
 	d.finalizeTraceAsync(x.ID, x.Worker)
 	d.store.EndTask(x.TaskID, store.TaskStopped, nil, store.ExecStopped, "stopped by the user", false, time.Now())
+	d.perms.CancelTerminal(x.Worker)
 	d.destroyTerminal(x.Worker, 2*time.Second)
 	d.taskNotify()
 	d.discKick()
 	d.larkOnExecFinished(x.Discussion, x.ID, store.ExecStopped, "stopped by the user")
 	return d.store.Execution(x.ID)
+}
+
+type discInterruptPrevParams struct {
+	Execution string `json:"execution"`
+	PrevExec  string `json:"prevExec,omitempty"`
+}
+
+// discInterruptPrev 中止同一成员当前正在进行的前序轮次，立即放行排队中的本轮执行。
+func (d *Daemon) discInterruptPrev(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p discInterruptPrevParams
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	if err := d.userOnly(raw); err != nil {
+		return nil, err
+	}
+	x, err := d.ownExecSel(p.Execution)
+	if err != nil {
+		return nil, err
+	}
+	if x.State != store.ExecQueued {
+		return nil, rpc.Errorf(rpc.CodeConflict, "execution %s is %s, not queued", x.ID, x.State)
+	}
+	disc, derr := d.discussion(x.Discussion)
+	if derr != nil {
+		return nil, derr
+	}
+	if disc.Mirror && d.store.AcceptState(x.ID) != store.AcceptAccepted {
+		return nil, rpc.Errorf(rpc.CodeConflict, "execution %s is not accepted on this device yet", x.ID)
+	}
+	q, err := d.store.MemberQueue(x.Member)
+	if err != nil {
+		return nil, discError(err)
+	}
+	if disc.Mirror {
+		acc := d.store.AcceptStates(disc.Key)
+		keep := q[:0]
+		for _, item := range q {
+			if store.ExecActive(item.State) || acc[item.ID] == store.AcceptAccepted {
+				keep = append(keep, item)
+			}
+		}
+		q = keep
+	}
+	var prev *store.Execution
+	var firstPendingID string
+	for i := range q {
+		if store.ExecActive(q[i].State) {
+			if prev == nil && q[i].ID != x.ID && (p.PrevExec == "" || q[i].ID == p.PrevExec) {
+				prev = &q[i]
+			}
+			continue
+		}
+		if firstPendingID == "" {
+			firstPendingID = q[i].ID
+		}
+	}
+	if firstPendingID != "" && firstPendingID != x.ID {
+		return nil, rpc.Errorf(rpc.CodeConflict, "another request is ahead of execution %s in the queue", x.ID)
+	}
+	if prev == nil {
+		d.discKick()
+		return d.store.Execution(x.ID)
+	}
+	if prev.State == store.ExecStarting {
+		return nil, rpc.Errorf(rpc.CodeConflict, "execution %s is still starting; try again in a moment", prev.ID)
+	}
+	_, finish, err := d.beginWorkspaceOperation(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer finish()
+	d.freezeExecModel(prev.ID, prev.Agent, prev.Worker)
+	d.finalizeTraceAsync(prev.ID, prev.Worker)
+	d.store.EndTask(prev.TaskID, store.TaskStopped, nil, store.ExecStopped, "stopped by the user", false, time.Now())
+	d.perms.CancelTerminal(prev.Worker)
+	d.destroyTerminal(prev.Worker, 2*time.Second)
+	d.taskNotify()
+	d.discKick()
+	d.larkOnExecFinished(prev.Discussion, prev.ID, store.ExecStopped, "stopped by the user")
+	return d.store.Execution(x.ID)
+}
+
+type discPermDecideParams struct {
+	PermID   string `json:"permId"`
+	Behavior string `json:"behavior"` // allow | allow_session | deny
+}
+
+// discPermissionDecide 从桌面端群聊详情裁决某条挂起的工具权限审批（allow | allow_session | deny）。
+func (d *Daemon) discPermissionDecide(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p discPermDecideParams
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	if err := d.userOnly(raw); err != nil {
+		return nil, err
+	}
+	if p.PermID == "" || (p.Behavior != "allow" && p.Behavior != "allow_session" && p.Behavior != "deny") {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid permission decision")
+	}
+	tid := d.perms.TerminalFor(p.PermID)
+	if tid == "" || !d.isDiscussionWorkerTerminal(tid) {
+		return map[string]any{"decided": false}, nil
+	}
+	ok := d.perms.Decide(p.PermID, p.Behavior, "desktop")
+	if ok {
+		d.taskNotify()
+	}
+	return map[string]any{"decided": ok}, nil
 }
 
 // discRetry 为失败、中断、停止、取消的请求另排一轮；不自动重试。

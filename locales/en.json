@@ -12009,6 +12009,35 @@
       }
     }
   },
+  "discInterruptPrev": "Interrupt previous & run",
+  "@discInterruptPrev": {
+    "description": "Discussion queued execution card: button to stop the active previous round for the same member and start this queued round immediately."
+  },
+  "discPermRequired": "Permission required",
+  "@discPermRequired": {
+    "description": "Discussion execution card: header label for an inline tool permission approval request."
+  },
+  "discPermAllow": "Allow",
+  "@discPermAllow": {
+    "description": "Discussion inline permission card: approve this tool call once."
+  },
+  "discPermAllowSession": "Allow similar (session)",
+  "@discPermAllowSession": {
+    "description": "Discussion inline permission card: approve this and similar tool calls for the rest of this worker session."
+  },
+  "discPermDeny": "Deny",
+  "@discPermDeny": {
+    "description": "Discussion inline permission card: deny this tool call."
+  },
+  "discAnsweredInline": "Answered: {answer}",
+  "@discAnsweredInline": {
+    "description": "Discussion question message: compact inline summary showing the user’s submitted answer below a resolved question.",
+    "placeholders": {
+      "answer": {
+        "type": "String"
+      }
+    }
+  },
   "settingsTabLark": "Feishu Bots",
   "@settingsTabLark": {
     "description": "Settings sidebar tab for configuring Feishu / Lark bots."
