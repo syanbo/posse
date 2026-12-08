@@ -700,14 +700,15 @@ func TestPlaceHoverPreview(t *testing.T) {
 		{"long screenshot", 300, 100, 1000, 20000, true},
 		{"phone near top", 500, 30, 1179, 2556, true},
 	} {
-		r := placeHoverPreview(bw, bh, tc.x, tc.y, tc.iw, tc.ih, 0)
+		l := placeHoverPreview(bw, bh, tc.x, tc.y, tc.iw, tc.ih, 0)
+		r := l.rect
 		if r.X < 8 || r.Y < 8 || r.X+r.W > bw-8 || r.Y+r.H > bh-8 {
 			t.Errorf("%s: %+v outside area", tc.name, r)
 		}
 		if tc.x >= r.X && tc.x <= r.X+r.W && tc.y >= r.Y && tc.y <= r.Y+r.H {
 			t.Errorf("%s: %+v covers pointer", tc.name, r)
 		}
-		iw, ih := r.W-2*hoverPreviewPad, r.H-2*hoverPreviewPad
+		iw, ih := l.imgW, r.H-2*hoverPreviewPad
 		if d := iw/ih - tc.iw/tc.ih; d > 0.01 || d < -0.01 {
 			t.Errorf("%s: aspect %v, want %v", tc.name, iw/ih, tc.iw/tc.ih)
 		}
@@ -716,30 +717,44 @@ func TestPlaceHoverPreview(t *testing.T) {
 		}
 	}
 	// 竖图用满终端的高度
-	if r := placeHoverPreview(bw, bh, 300, 400, 1179, 2556, 0); r.H < bh-20 {
-		t.Errorf("phone preview only %v high", r.H)
+	if l := placeHoverPreview(bw, bh, 300, 400, 1179, 2556, 0); l.rect.H < bh-20 {
+		t.Errorf("phone preview only %v high", l.rect.H)
 	}
 	// 宽随终端变：大终端里横图比原来的 360 宽，最多 800
-	if r := placeHoverPreview(2000, 1000, 500, 550, 2624, 2024, 0); r.W < 700 || r.W > hoverPreviewMaxWidth {
-		t.Errorf("wide preview in a big terminal is %v wide", r.W)
+	if l := placeHoverPreview(2000, 1000, 500, 550, 2624, 2024, 0); l.rect.W < 700 || l.rect.W > hoverPreviewMaxWidth {
+		t.Errorf("wide preview in a big terminal is %v wide", l.rect.W)
 	}
-	if r := placeHoverPreview(600, 800, 100, 100, 1600, 900, 0); r.W > hoverPreviewMinWidth {
-		t.Errorf("preview in a narrow terminal is %v wide", r.W)
+	if l := placeHoverPreview(600, 800, 100, 100, 1600, 900, 0); l.rect.W > hoverPreviewMinWidth {
+		t.Errorf("preview in a narrow terminal is %v wide", l.rect.W)
 	}
-	// 小图不放大到糊
-	if r := placeHoverPreview(2000, 1000, 500, 300, 200, 200, 0); r.W > hoverPreviewMinWidth {
-		t.Errorf("small image blown up to %v", r.W)
+	// 按 2 倍图（@2x）折算上限：750×200 预览图片宽度不超过 375pt，小图 200×200 不超过 100pt
+	if l := placeHoverPreview(2000, 1000, 500, 300, 750, 200, hoverPreviewMeta); l.imgW < 374.5 || l.imgW > 375.5 {
+		t.Errorf("750x200 image preview imgW = %v, want 375", l.imgW)
+	}
+	if l := placeHoverPreview(2000, 1000, 500, 300, 200, 200, 0); l.imgW < 99.5 || l.imgW > 100.5 || l.rect.W > 100+2*hoverPreviewPad+0.5 {
+		t.Errorf("200x200 small image blown up: %+v", l)
+	}
+	// 超小图带底栏元信息时：图片本身严格保持原图宽度一半不放大，外框保留最小可读宽度且不盖住指针
+	tiny := placeHoverPreview(2000, 1000, 500, 300, 120, 120, hoverPreviewMeta)
+	if tiny.imgW < 59.5 || tiny.imgW > 60.5 {
+		t.Fatalf("120x120 image preview imgW = %v, want 60", tiny.imgW)
+	}
+	if wantW := float32(imagePreviewMetaW + 2*hoverPreviewPad); tiny.rect.W < wantW-0.5 || tiny.rect.W > wantW+0.5 {
+		t.Fatalf("120x120 captioned card width = %v, want %v", tiny.rect.W, wantW)
+	}
+	if x, y := float32(500), float32(300); x >= tiny.rect.X && x <= tiny.rect.X+tiny.rect.W && y >= tiny.rect.Y && y <= tiny.rect.Y+tiny.rect.H {
+		t.Fatalf("120x120 captioned preview covers pointer: %+v", tiny.rect)
 	}
 	// 尺寸行加在图下面，图的比例不变，也不盖住指针
 	base := placeHoverPreview(bw, bh, 300, 100, 1600, 900, 0)
 	with := placeHoverPreview(bw, bh, 300, 100, 1600, 900, hoverPreviewMeta)
-	if with.H < base.H+hoverPreviewMeta-1 || with.X < 8 || with.Y < 8 || with.X+with.W > bw-8 || with.Y+with.H > bh-8 {
-		t.Fatalf("captioned preview %+v, plain %+v", with, base)
+	if with.rect.H < base.rect.H+hoverPreviewMeta-1 || with.rect.X < 8 || with.rect.Y < 8 || with.rect.X+with.rect.W > bw-8 || with.rect.Y+with.rect.H > bh-8 {
+		t.Fatalf("captioned preview %+v, plain %+v", with.rect, base.rect)
 	}
-	if x, y := float32(300), float32(100); x >= with.X && x <= with.X+with.W && y >= with.Y && y <= with.Y+with.H {
-		t.Fatalf("captioned preview covers pointer: %+v", with)
+	if x, y := float32(300), float32(100); x >= with.rect.X && x <= with.rect.X+with.rect.W && y >= with.rect.Y && y <= with.rect.Y+with.rect.H {
+		t.Fatalf("captioned preview covers pointer: %+v", with.rect)
 	}
-	iw, ih := with.W-2*hoverPreviewPad, with.H-2*hoverPreviewPad-hoverPreviewMeta
+	iw, ih := with.imgW, with.rect.H-2*hoverPreviewPad-hoverPreviewMeta
 	if d := iw/ih - 1600.0/900; d > 0.02 || d < -0.02 {
 		t.Fatalf("caption changed the picture aspect: %v", iw/ih)
 	}

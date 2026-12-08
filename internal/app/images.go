@@ -53,14 +53,13 @@ type imageItem struct {
 }
 
 const (
-	imagesRefresh      = 3 * time.Second
-	thumbWidth         = 512     // 2 倍屏下正好是面板宽度
-	bigWidth           = 1920    // 悬停放大的解码宽度，2 倍屏下 960pt 仍清晰
-	bigMaxPixels       = 4 << 20 // 悬停静图解码像素上限（约 16 MiB RGBA），避免超长竖图内存暴涨
-	imagePreviewMaxW   = 960     // 右侧图片面板悬停预览的最大宽度，让宽图与高图在宽窗下比例均衡
-	imagePreviewMinCap = 360     // 小图悬停放大时的宽度上限下界
-	imagePreviewMetaW  = 200     // 超窄长图悬停时，底栏元信息的最小可读宽度
-	thumbMaxH          = 240     // 缩略图最高显示多少
+	imagesRefresh     = 3 * time.Second
+	thumbWidth        = 512     // 2 倍屏下正好是面板宽度
+	bigWidth          = 1920    // 悬停放大的解码宽度，2 倍屏下 960pt 仍清晰
+	bigMaxPixels      = 4 << 20 // 悬停静图解码像素上限（约 16 MiB RGBA），避免超长竖图内存暴涨
+	imagePreviewMaxW  = 960     // 右侧图片面板悬停预览的最大宽度，让宽图与高图在宽窗下比例均衡
+	imagePreviewMetaW = 200     // 超窄长图与小图悬停时，底栏元信息的最小可读宽度
+	thumbMaxH         = 240     // 缩略图最高显示多少
 	// maxMadeImages 是面板里最多列几张 agent 生成的图片：用手机、浏览器的会话动辄几百张截图，缩略图都留着太占内存
 	maxMadeImages = 40
 	// thumbFlushEvery 是做缩略图时多久交给界面一批：一张约 20～50 ms，每张都重建界面太频繁
@@ -570,8 +569,8 @@ func imagePreviewWidth(imgW, imgH, origW int, bodyW, bodyH, metaH float32) float
 	if refW <= 0 {
 		refW = w
 	}
-	// 小图不强行拉大到超过原图宽度（但至少允许到 imagePreviewMinCap 便于看清）
-	maxW = min(maxW, max(float32(imagePreviewMinCap), refW))
+	// 图片按 2 倍图（@2x）折算自然逻辑宽度，不强行放大超过原图宽度的一半（如 750px 最多 375pt）
+	maxW = min(maxW, refW/2)
 	if bodyH > 0 {
 		// 上下各留 8，卡片上下内边距各 8，再扣掉底部尺寸元信息行高度
 		maxH := max(bodyH-32-metaH, 80)

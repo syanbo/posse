@@ -754,15 +754,22 @@ func (a *app) hoverPreviewView(c *ui.Context, area ui.Element, termID string) {
 	b := area.Bounds()
 	iw, ih := bm.Size()
 	info := a.hoverInfo[a.hoverImage]
+	origW, origH := float32(iw), float32(ih)
+	if info.w > 0 && info.h > 0 {
+		origW, origH = float32(info.w), float32(info.h)
+	}
 	extra := float32(0)
 	if info.w > 0 {
 		extra = hoverPreviewMeta
 	}
-	r := placeHoverPreview(b.W, b.H, x, y, float32(iw), float32(ih), extra)
-	imgW := r.W - 2*hoverPreviewPad
-	floating(c, ui.Box(c).Absolute().Left(r.X).Top(r.Y).Padding(hoverPreviewPad)).Children(func() {
-		ui.Column(c).Gap(4).Width(imgW).Children(func() {
-			ui.Image(c, bm).Width(imgW).Radius(rRow)
+	layout := placeHoverPreview(b.W, b.H, x, y, origW, origH, extra)
+	if layout.imgW <= 0 {
+		return
+	}
+	cardW := layout.rect.W - 2*hoverPreviewPad
+	floating(c, ui.Box(c).Absolute().Left(layout.rect.X).Top(layout.rect.Y).Padding(hoverPreviewPad)).Children(func() {
+		ui.Column(c).Gap(4).Width(cardW).AlignItems(ui.Center).Children(func() {
+			ui.Image(c, bm).Width(layout.imgW).Radius(rRow)
 			if info.w > 0 {
 				ui.Text(c, imageMetaText(info)).FontSize(fsSmall).TextColor(c.Theme().TextMuted).SingleLine()
 			}
@@ -793,42 +800,70 @@ func imageFileInfo(path string) imageInfo {
 
 const hoverPreviewPad = 6
 
-// placeHoverPreview 算悬停预览外框的位置和大小（相对终端区域 bw×bh，指针在 x,y，图片 iw×ih）。
+type hoverPreviewLayout struct {
+	rect ui.Rect
+	imgW float32
+}
+
+// placeHoverPreview 算悬停预览外框的位置和大小（相对终端区域 bw×bh，指针在 x,y，图片原图 iw×ih）。
 // 指针下方、上方、右边、左边四处各按剩下的空间等比缩放，取图最大的一处；一样大时按这个顺序，横图照旧在上下。
 // 竖图放在左右能用满终端的高度。预览不能盖住指针：盖住了指针就不在链接上，预览会来回闪。
-// 最宽是终端宽的一半（360 到 800）；小图最多放大到原来的 360 宽，不再往上放大（按 2 倍屏算原图有多大）。
-func placeHoverPreview(bw, bh, x, y, iw, ih, extra float32) ui.Rect {
+// 最宽是终端宽的一半（360 到 800），且按 2 倍图（@2x）不超过原图宽度的一半（小图不放大）。
+// 有底部尺寸行（extra > 0）时，外框保留最小可读宽度，图片本身仍按 imgW 居中不拉伸。
+func placeHoverPreview(bw, bh, x, y, iw, ih, extra float32) hoverPreviewLayout {
 	const edge, below, above, side = 8, 20, 14, 12
 	pad := float32(2 * hoverPreviewPad)
 	maxW := min(max(bw/2, hoverPreviewMinWidth), hoverPreviewMaxWidth) - pad
-	maxW = min(maxW, max(hoverPreviewMinWidth-pad, iw/2))
+	maxW = min(maxW, iw/2)
+	cardWidth := func(imgW, limitW float32) float32 {
+		if extra <= 0 {
+			return imgW
+		}
+		return max(imgW, min(limitW, imagePreviewMetaW))
+	}
 	if bw <= 0 || bh <= 0 {
 		// 还没排版出尺寸：照旧放在指针右下
 		w, h := fitSize(iw, ih, maxW, maxW*4)
-		return ui.Rect{X: x + side, Y: y + below, W: w + pad, H: h + pad + extra}
+		cw := w
+		if extra > 0 {
+			cw = max(w, imagePreviewMetaW)
+		}
+		return hoverPreviewLayout{
+			rect: ui.Rect{X: x + side, Y: y + below, W: cw + pad, H: h + pad + extra},
+			imgW: w,
+		}
 	}
 	clamp := func(v, size, limit float32) float32 { return max(edge, min(v, limit-size-edge)) }
 	fullW, fullH := bw-2*edge-pad, bh-2*edge-pad
-	var best ui.Rect
+	var best hoverPreviewLayout
 	var bestArea float32
-	try := func(availW, availH float32, at func(w, h float32) (float32, float32)) {
-		w, h := fitSize(iw, ih, availW, availH-extra)
+	try := func(dirAvailW, availH float32, at func(w, h float32) (float32, float32)) {
+		w, h := fitSize(iw, ih, min(maxW, dirAvailW), availH-extra)
 		if w <= 0 || h <= 0 || w*h <= bestArea {
 			return
 		}
 		bestArea = w * h
-		w, h = w+pad, h+pad+extra
-		px, py := at(w, h)
-		best = ui.Rect{X: px, Y: py, W: w, H: h}
+		boxW := cardWidth(w, dirAvailW) + pad
+		boxH := h + pad + extra
+		px, py := at(boxW, boxH)
+		best = hoverPreviewLayout{
+			rect: ui.Rect{X: px, Y: py, W: boxW, H: boxH},
+			imgW: w,
+		}
 	}
-	try(min(maxW, fullW), bh-(y+below)-edge-pad, func(w, h float32) (float32, float32) { return clamp(x+side, w, bw), y + below })
-	try(min(maxW, fullW), y-above-edge-pad, func(w, h float32) (float32, float32) { return clamp(x+side, w, bw), y - above - h })
-	try(min(maxW, bw-(x+side)-edge-pad), fullH, func(w, h float32) (float32, float32) { return x + side, clamp(y-h/2, h, bh) })
-	try(min(maxW, x-side-edge-pad), fullH, func(w, h float32) (float32, float32) { return x - side - w, clamp(y-h/2, h, bh) })
+	try(fullW, bh-(y+below)-edge-pad, func(w, h float32) (float32, float32) { return clamp(x+side, w, bw), y + below })
+	try(fullW, y-above-edge-pad, func(w, h float32) (float32, float32) { return clamp(x+side, w, bw), y - above - h })
+	try(bw-(x+side)-edge-pad, fullH, func(w, h float32) (float32, float32) { return x + side, clamp(y-h/2, h, bh) })
+	try(x-side-edge-pad, fullH, func(w, h float32) (float32, float32) { return x - side - w, clamp(y-h/2, h, bh) })
 	if bestArea == 0 {
 		// 终端小到哪边都放不下：贴着左上角，至少看得见
-		w, h := fitSize(iw, ih, max(fullW, 40), max(fullH-extra, 40))
-		return ui.Rect{X: edge, Y: edge, W: w + pad, H: h + pad + extra}
+		limW := max(fullW, 40)
+		w, h := fitSize(iw, ih, min(limW, iw/2), max(fullH-extra, 40))
+		cw := cardWidth(w, limW)
+		return hoverPreviewLayout{
+			rect: ui.Rect{X: edge, Y: edge, W: cw + pad, H: h + pad + extra},
+			imgW: w,
+		}
 	}
 	return best
 }
