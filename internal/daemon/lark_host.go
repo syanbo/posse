@@ -759,6 +759,7 @@ func (h larkHost) ExecutionSnapshot(execID string) (lark.ExecSnap, bool) {
 	snap := lark.ExecSnap{
 		ID:         x.ID,
 		Discussion: x.Discussion,
+		MemberID:   x.Member,
 		Agent:      x.Agent,
 		Workspace:  x.WorkspaceLabel,
 		State:      x.State,
@@ -825,6 +826,96 @@ func (h larkHost) GetCard(kind, refID string) (store.LarkCard, error) {
 }
 func (h larkHost) CardByMessageID(cardMsgID string) (store.LarkCard, error) {
 	return h.d.store.LarkCardByMessageID(cardMsgID)
+}
+func (h larkHost) ExecutionReply(execID string) (string, bool) {
+	if execID == "" {
+		return "", false
+	}
+	x, err := h.d.store.Execution(execID)
+	if err != nil || x.Reply == "" || strings.HasPrefix(x.Reply, "sha256:") {
+		return "", false
+	}
+	msg, err := h.d.store.DiscMessage(x.Reply)
+	if err != nil {
+		return "", false
+	}
+	return msg.Body, true
+}
+func (h larkHost) ClaimResultAction(execID, acted string) (bool, store.LarkCard, error) {
+	return h.d.store.ClaimLarkResultAction(execID, acted)
+}
+func (h larkHost) ResetResultAction(execID, acted string) error {
+	return h.d.store.ResetLarkResultAction(execID, acted)
+}
+
+// PostResultAction 由结果卡快捷操作按钮发起新一轮跟进：定向路由回原结果卡所属成员并引用原回复，
+// 并保持与 PostFromLark 一致的非主人权限边界（非默认写权限成员仅主人可触发）。
+func (h larkHost) PostResultAction(b store.LarkBinding, sourceExecID, body, metaHeader string, isOwner bool) ([]string, error) {
+	disc, err := h.d.store.Discussion(b.DiscussionKey)
+	if err != nil {
+		return nil, err
+	}
+	if disc.Status != store.DiscussionActive {
+		return nil, store.ErrArchived
+	}
+	targetID := b.MemberID
+	var quoteID string
+	if sourceExecID != "" {
+		x, xerr := h.d.store.Execution(sourceExecID)
+		if xerr != nil || x.Discussion != disc.Key {
+			return nil, store.ErrNotFound
+		}
+		if x.Reply != "" && !strings.HasPrefix(x.Reply, "sha256:") {
+			quoteID = x.Reply
+		}
+		if x.Member != "" {
+			m, merr := h.d.store.Member(x.Member)
+			if merr != nil || m.Discussion != disc.Key || m.RemovedAt != nil {
+				return nil, store.ErrMemberGone
+			}
+			if !isOwner && m.ID != b.MemberID && m.Permission != store.RolePermReadOnly {
+				return nil, errors.New("only the Posse owner can trigger non-readonly members other than the default one")
+			}
+			targetID = m.ID
+		}
+	}
+	if targetID == "" {
+		return nil, errors.New("no target member for result action")
+	}
+	fullBody := body
+	if metaHeader != "" {
+		if fullBody != "" {
+			fullBody = metaHeader + "\n\n" + fullBody
+		} else {
+			fullBody = metaHeader
+		}
+	}
+	clientID := "lark-" + store.NewID("")
+	if sourceExecID != "" {
+		clientID = "lark-action-" + sourceExecID
+	}
+	_, xs, _, err := h.d.store.PostMessageMulti(store.PostInput{
+		Discussion: disc.Key,
+		Body:       fullBody,
+		Quote:      quoteID,
+		Target:     targetID,
+		Targets:    []string{targetID},
+		ClientID:   clientID,
+		At:         time.Now(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	h.d.taskNotify()
+	h.d.discKick()
+	if len(xs) == 0 {
+		return nil, errors.New("failed to schedule execution")
+	}
+	ids := make([]string, 0, len(xs))
+	for _, x := range xs {
+		ids = append(ids, x.ID)
+	}
+	return ids, nil
 }
 func (h larkHost) QuestionSnapshot(questionID string) (lark.QuestionSnap, bool) {
 	q, err := h.d.store.QuestionByTaskMessage(questionID)

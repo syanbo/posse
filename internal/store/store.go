@@ -206,6 +206,8 @@ func Open(path string) (*Store, error) {
 		{"messages", "client_id", "TEXT NOT NULL DEFAULT ''"},
 		{"lark_bindings", "exclusive", "INTEGER NOT NULL DEFAULT 0"},
 		{"lark_cards", "thread_id", "TEXT NOT NULL DEFAULT ''"},
+		{"lark_cards", "actions", "TEXT NOT NULL DEFAULT ''"},
+		{"lark_cards", "acted_action", "TEXT NOT NULL DEFAULT ''"},
 		{"roles", "avatar", "TEXT NOT NULL DEFAULT ''"},
 		{"role_squads", "lead_role_id", "TEXT NOT NULL DEFAULT ''"},
 		{"role_squads", "auto_handoff", "INTEGER NOT NULL DEFAULT 0"},

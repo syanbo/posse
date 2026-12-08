@@ -110,7 +110,7 @@ func init() {
 		{"schedule memory-write", "Worker: update this scheduled task's cross-run memory.md", "(--body TEXT | --body-file FILE|- | TEXT)", cmdScheduleMemoryWrite},
 		{"task ask", "Worker: ask the coordinator and wait for the answer", "<task> [--execution X] [--choice OPTION]... [--multi] <question> [--resume MSG]", cmdTaskAsk},
 		{"task check", "Worker: read new messages from the coordinator", "<task> [--execution X]", cmdTaskCheck},
-		{"task done", "Worker: report the outcome (again after each follow-up); discussion workers pass --execution and the full reply", "<task> --summary S [--report FILE] [--failed] [--silent] [--execution X (--body-file F|- | --body B)]", cmdTaskDone},
+		{"task done", "Worker: report the outcome (again after each follow-up); discussion workers pass --execution and the full reply", "<task> --summary S [--report FILE] [--failed] [--silent] [--execution X (--body-file F|- | --body B) [--action A]...]", cmdTaskDone},
 		{"discussion list", "List discussions", "", cmdDiscussionList},
 		{"role list", "List global agent roles", "", cmdRoleList},
 		{"role show", "Show a role's configuration", "<role>", cmdRoleShow},

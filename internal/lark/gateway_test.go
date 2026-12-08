@@ -173,27 +173,31 @@ func (f *fakeClient) ListRecentThreadMessages(_ context.Context, _, _ string, _ 
 }
 
 type fakeHost struct {
-	mu           sync.Mutex
-	bindings     map[string]store.LarkBinding
-	cards        map[string]store.LarkCard
-	events       map[string]bool
-	posted       []string
-	postedAtts   [][]string
-	answered     map[string]string
-	stopped      []string
-	decided      map[string]string
-	switched     string
-	switchedWS   string
-	execSnaps    map[string]ExecSnap
-	termBinding  map[string]store.LarkBinding
-	nextExecID   string
-	nextExecStat string
-	questions    map[string]QuestionSnap
-	matchesRole  func(BotConfig, string, string) bool
-	lastBody     string
-	lastMeta     string
-	lastOwner    bool
-	termExec     map[string]string
+	mu                 sync.Mutex
+	bindings           map[string]store.LarkBinding
+	cards              map[string]store.LarkCard
+	events             map[string]bool
+	posted             []string
+	postedAtts         [][]string
+	answered           map[string]string
+	stopped            []string
+	decided            map[string]string
+	switched           string
+	switchedWS         string
+	execSnaps          map[string]ExecSnap
+	termBinding        map[string]store.LarkBinding
+	nextExecID         string
+	nextExecStat       string
+	questions          map[string]QuestionSnap
+	matchesRole        func(BotConfig, string, string) bool
+	lastBody           string
+	lastMeta           string
+	lastOwner          bool
+	lastActionSourceID string
+	replies            map[string]string
+	postActionErr      error
+	postActionHook     func(binding store.LarkBinding, sourceExecID, body string, isOwner bool) ([]string, error)
+	termExec           map[string]string
 }
 
 func newFakeHost() *fakeHost {
@@ -337,6 +341,74 @@ func (h *fakeHost) PostFromLark(b store.LarkBinding, body, metaHeader string, at
 	}
 	h.execSnaps[id] = ExecSnap{ID: id, Discussion: b.DiscussionKey, Agent: b.Agent, Workspace: "Works/main", State: st, StartedAt: &now}
 	return []string{id}, nil
+}
+
+func (h *fakeHost) PostResultAction(b store.LarkBinding, sourceExecID, body, metaHeader string, isOwner bool) ([]string, error) {
+	h.mu.Lock()
+	hook := h.postActionHook
+	h.mu.Unlock()
+	if hook != nil {
+		if ids, err := hook(b, sourceExecID, body, isOwner); err != nil || len(ids) > 0 {
+			return ids, err
+		}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.postActionErr != nil {
+		return nil, h.postActionErr
+	}
+	h.posted = append(h.posted, metaHeader+"\n"+body)
+	h.lastBody = body
+	h.lastMeta = metaHeader
+	h.lastOwner = isOwner
+	h.lastActionSourceID = sourceExecID
+	now := time.Now()
+	id := "x_next"
+	if h.nextExecID != "" {
+		id = h.nextExecID
+	}
+	st := "running"
+	if h.nextExecStat != "" {
+		st = h.nextExecStat
+	}
+	h.execSnaps[id] = ExecSnap{ID: id, Discussion: b.DiscussionKey, Agent: b.Agent, Workspace: "Works/main", State: st, StartedAt: &now}
+	return []string{id}, nil
+}
+
+func (h *fakeHost) ExecutionReply(execID string) (string, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.replies == nil {
+		return "", false
+	}
+	body, ok := h.replies[execID]
+	return body, ok
+}
+
+func (h *fakeHost) ClaimResultAction(execID, acted string) (bool, store.LarkCard, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	c, ok := h.cards["result:"+execID]
+	if !ok {
+		return false, store.LarkCard{}, store.ErrNotFound
+	}
+	if c.ActedAction != "" {
+		return false, c, nil
+	}
+	c.ActedAction = acted
+	h.cards["result:"+execID] = c
+	return true, c, nil
+}
+
+func (h *fakeHost) ResetResultAction(execID, acted string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	c, ok := h.cards["result:"+execID]
+	if ok && c.ActedAction == acted {
+		c.ActedAction = ""
+		h.cards["result:"+execID] = c
+	}
+	return nil
 }
 
 func (h *fakeHost) MatchesRoleOrMember(bot BotConfig, chatID, text string) bool {
@@ -2217,5 +2289,321 @@ func TestGatewayPermissionAndQuestionFollowWorkerLocation(t *testing.T) {
 	gw.OnQuestion(b.DiscussionKey, "x_2", "q_b", "antigravity", "话题内提问", []string{"是", "否"}, false)
 	if last := fc.sent[len(fc.sent)-1]; !last.inThread || last.target != "om_b" {
 		t.Fatalf("question card for thread round should reply in topic of om_b, got %+v", last)
+	}
+}
+
+func TestBuildResultCardActionsAndStates(t *testing.T) {
+	// 1. 普通完成无 actions 不渲染按钮
+	plain, _ := BuildResultCard("b1", "Bot", "agy", "Works/main", "x_1", "done", "12s", 2, "结论完成", nil, "")
+	if strings.Contains(plain, `"tag":"button"`) {
+		t.Fatalf("plain done card should not contain buttons: %s", plain)
+	}
+
+	// 2. 短文案操作按钮横排，首按钮 primary_filled，其余 default，idx 为字符串
+	shortCard, _ := BuildResultCard("b1", "Bot", "agy", "Works/main", "x_1", "done", "9m 44s", 0, "请回复确认", []string{"确认回填", "暂不回填"}, "")
+	if !strings.Contains(shortCard, `"tag":"column_set"`) || !strings.Contains(shortCard, `"action":"result_action"`) ||
+		!strings.Contains(shortCard, `"idx":"0"`) || !strings.Contains(shortCard, `"idx":"1"`) ||
+		!strings.Contains(shortCard, `"type":"primary_filled"`) {
+		t.Fatalf("unexpected short action card: %s", shortCard)
+	}
+
+	// 3. 长文案按钮自动纵向全宽排布
+	longCard, _ := BuildResultCard("b1", "Bot", "agy", "Works/main", "x_1", "done", "2m", 0, "请确认", []string{"确认将原因定位与解决方式回填到多维表格", "仅回填原因定位"}, "")
+	if strings.Contains(longCard, `"tag":"column_set"`) || !strings.Contains(longCard, `"width":"fill"`) {
+		t.Fatalf("expected stacked full-width buttons for long action labels: %s", longCard)
+	}
+
+	// 4. 已触发态移除按钮并展示已触发文案
+	actedCard, _ := BuildResultCard("b1", "Bot", "agy", "Works/main", "x_1", "done", "9m 44s", 0, "请回复确认", []string{"确认回填"}, "确认回填")
+	if strings.Contains(actedCard, `"tag":"button"`) || !strings.Contains(actedCard, "确认回填") {
+		t.Fatalf("acted card should remove buttons and display triggered action: %s", actedCard)
+	}
+
+	// 5. 归档态移除按钮并展示归档提示
+	archCard, _ := BuildResultCard("b1", "Bot", "agy", "Works/main", "x_1", "done", "9m 44s", 0, "请回复确认", []string{"确认回填"}, archivedActionSentinel)
+	if strings.Contains(archCard, `"tag":"button"`) || strings.Contains(archCard, archivedActionSentinel) {
+		t.Fatalf("archived card should remove buttons and hide internal sentinel: %s", archCard)
+	}
+
+	// 6. 失败态仍只渲染 Retry，不渲染快捷后续按钮
+	failCard, _ := BuildResultCard("b1", "Bot", "agy", "Works/main", "x_1", "failed", "5s", 0, "出错", []string{"确认回填"}, "")
+	if !strings.Contains(failCard, `"action":"exec_retry"`) || strings.Contains(failCard, `"action":"result_action"`) {
+		t.Fatalf("failed card should only show retry button: %s", failCard)
+	}
+}
+
+func TestGatewayResultActionFlowWhitelistIdempotentAndRestart(t *testing.T) {
+	fc := &fakeClient{}
+	fh := newFakeHost()
+	gw := NewGateway(t.TempDir(), fc, fh)
+	bot := BotConfig{
+		ID: "b1", Name: "报障助手", Profile: "bot-a", Enabled: true,
+		Agent: "antigravity", WorkspaceID: "w_1",
+		TriggerPolicy: TriggerAllowlist,
+		AllowedUsers:  []string{"ou_member"},
+	}
+	gw.Reload(Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
+
+	// 群话题内发起提问
+	fh.nextExecID = "x_1"
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_q1", ChatID: "oc_grp1", ChatType: "group", RootID: "om_root1", ThreadID: "omt_1",
+		SenderID: "ou_member", Content: "@报障助手 分析 20261208-2406", Mentions: []MessageMention{{Name: "报障助手"}},
+	})
+	fh.mu.Lock()
+	fh.replies = map[string]string{"x_1": "4. 回填报障表用，请回复确认。"}
+	fh.mu.Unlock()
+
+	gw.OnExecFinished("self/d_oc_grp1", "x_1", "done", "4. 回填报障表用，请回复确认。", "确认回填", "暂不回填")
+	resCard, err := fh.GetCard("result", "x_1")
+	if err != nil {
+		t.Fatalf("expected persisted result card: %v", err)
+	}
+	if len(resCard.Actions) != 2 || resCard.Actions[0] != "确认回填" {
+		t.Fatalf("unexpected saved actions: %+v", resCard.Actions)
+	}
+
+	// 1. 非白名单用户点击应被忽略，不消耗按钮、不触发执行
+	postedBefore := len(fh.posted)
+	gw.HandleCardAction(context.Background(), bot, CardActionEvent{
+		EventID: "ev_denied", ChatID: "oc_grp1", MessageID: resCard.CardMsgID, OperatorID: "ou_stranger",
+		ActionValue: `{"action":"result_action","botId":"b1","execId":"x_1","idx":"0"}`,
+	})
+	if len(fh.posted) != postedBefore {
+		t.Fatalf("non-whitelisted user must not trigger result action")
+	}
+	if c, _ := fh.GetCard("result", "x_1"); c.ActedAction != "" {
+		t.Fatalf("non-whitelisted click must not consume actedAction, got %q", c.ActedAction)
+	}
+
+	// 2. 模拟 Daemon 重启（新建 Gateway，内存 resultBodies 为空），白名单用户点击「确认回填」仍正常工作
+	gw2 := NewGateway(t.TempDir(), fc, fh)
+	gw2.Reload(Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
+	fh.mu.Lock()
+	fh.nextExecID = "x_2"
+	fh.mu.Unlock()
+	patchedBefore := len(fc.patched)
+	sentBefore := len(fc.sent)
+
+	gw2.HandleCardAction(context.Background(), bot, CardActionEvent{
+		EventID: "ev_ok", ChatID: "oc_grp1", MessageID: resCard.CardMsgID, OperatorID: "ou_member",
+		ActionValue: `{"action":"result_action","botId":"b1","execId":"x_1","idx":"0"}`,
+	})
+	if len(fh.posted) != postedBefore+1 {
+		t.Fatalf("expected PostResultAction to post 1 follow-up, posted=%d", len(fh.posted))
+	}
+	if fh.lastBody != "确认回填" || fh.lastActionSourceID != "x_1" {
+		t.Fatalf("unexpected follow-up payload: body=%q source=%q", fh.lastBody, fh.lastActionSourceID)
+	}
+	if !strings.Contains(fh.lastMeta, "parent_id="+resCard.CardMsgID) {
+		t.Fatalf("expected parent_id of result card in metaHeader, got %q", fh.lastMeta)
+	}
+	// 原结果卡应原地 Patch 收拢按钮且保留正文
+	if len(fc.patched) != patchedBefore+1 {
+		t.Fatalf("expected original result card patched once, got %d", len(fc.patched)-patchedBefore)
+	}
+	patchedCard := fc.patched[len(fc.patched)-1]
+	if patchedCard.target != resCard.CardMsgID || strings.Contains(patchedCard.cardJSON, `"tag":"button"`) ||
+		!strings.Contains(patchedCard.cardJSON, "4. 回填报障表用，请回复确认。") || !strings.Contains(patchedCard.cardJSON, "确认回填") {
+		t.Fatalf("unexpected patched closed result card: %+v", patchedCard)
+	}
+	// 新轮次进度卡应发在原话题内并引用原结果卡
+	if len(fc.sent) != sentBefore+1 {
+		t.Fatalf("expected 1 new progress card sent, got %d", len(fc.sent)-sentBefore)
+	}
+	newProg := fc.sent[len(fc.sent)-1]
+	if !newProg.inThread || newProg.target != resCard.CardMsgID {
+		t.Fatalf("expected follow-up progress card in thread replying to result card, got %+v", newProg)
+	}
+
+	// 3. 再次点击（不同 EventID，模拟双击或他人点另一个按钮）不得重复触发
+	gw2.HandleCardAction(context.Background(), bot, CardActionEvent{
+		EventID: "ev_dup", ChatID: "oc_grp1", MessageID: resCard.CardMsgID, OperatorID: "ou_owner",
+		ActionValue: `{"action":"result_action","botId":"b1","execId":"x_1","idx":"1"}`,
+	})
+	if len(fh.posted) != postedBefore+1 {
+		t.Fatalf("second click must not trigger duplicate execution, posted=%d", len(fh.posted))
+	}
+}
+
+func TestGatewayResultActionArchivedAndRollback(t *testing.T) {
+	fc := &fakeClient{}
+	fh := newFakeHost()
+	gw := NewGateway(t.TempDir(), fc, fh)
+	bot := BotConfig{
+		ID: "b1", Name: "助手", Profile: "bot-a", Enabled: true,
+		Agent: "antigravity", WorkspaceID: "w_1",
+		TriggerPolicy: TriggerAllowlist,
+		AllowedUsers:  []string{"ou_member"},
+	}
+	gw.Reload(Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
+
+	// 1. 非归档错误（如非主人点击非默认写权限成员的结果卡）应回滚占领，允许主人随后成功触发
+	fh.nextExecID = "x_perm"
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_p1", ChatID: "oc_p", ChatType: "p2p", SenderID: "ou_owner", Content: "check",
+	})
+	fh.mu.Lock()
+	fh.replies = map[string]string{"x_perm": "方案就绪，是否执行？"}
+	fh.mu.Unlock()
+	gw.OnExecFinished("self/d_oc_p", "x_perm", "done", "方案就绪，是否执行？", "确认执行")
+
+	fh.mu.Lock()
+	fh.postActionErr = errors.New("only the Posse owner can trigger non-readonly members other than the default one")
+	fh.mu.Unlock()
+	resCard, _ := fh.GetCard("result", "x_perm")
+	gw.HandleCardAction(context.Background(), bot, CardActionEvent{
+		EventID: "ev_non_owner", ChatID: "oc_p", MessageID: resCard.CardMsgID, OperatorID: "ou_member",
+		ActionValue: `{"action":"result_action","botId":"b1","execId":"x_perm","idx":"0"}`,
+	})
+	if c, _ := fh.GetCard("result", "x_perm"); c.ActedAction != "" {
+		t.Fatalf("non-archive error should roll back claim, got actedAction=%q", c.ActedAction)
+	}
+	// 主人再点应成功
+	fh.mu.Lock()
+	fh.postActionErr = nil
+	fh.nextExecID = "x_perm_2"
+	fh.mu.Unlock()
+	gw.HandleCardAction(context.Background(), bot, CardActionEvent{
+		EventID: "ev_owner_ok", ChatID: "oc_p", MessageID: resCard.CardMsgID, OperatorID: "ou_owner",
+		ActionValue: `{"action":"result_action","botId":"b1","execId":"x_perm","idx":"0"}`,
+	})
+	if c, _ := fh.GetCard("result", "x_perm"); c.ActedAction != "确认执行" {
+		t.Fatalf("owner click after rollback should succeed, got actedAction=%q", c.ActedAction)
+	}
+
+	// 2. /new 归档后点击旧结果卡按钮：不启动新执行、收拢按钮并回复归档提示
+	fh.nextExecID = "x_arch"
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_a1", ChatID: "oc_arch", ChatType: "p2p", SenderID: "ou_owner", Content: "check",
+	})
+	fh.mu.Lock()
+	fh.replies["x_arch"] = "是否回填？"
+	fh.mu.Unlock()
+	gw.OnExecFinished("self/d_oc_arch", "x_arch", "done", "是否回填？", "确认回填")
+	archCard, _ := fh.GetCard("result", "x_arch")
+	// 模拟 /new 清除活跃绑定
+	fh.mu.Lock()
+	delete(fh.bindings, fh.bkey("b1", "oc_arch"))
+	fh.mu.Unlock()
+	postedBefore := len(fh.posted)
+	sentBefore := len(fc.sent)
+	patchedBefore := len(fc.patched)
+	gw.HandleCardAction(context.Background(), bot, CardActionEvent{
+		EventID: "ev_arch", ChatID: "oc_arch", MessageID: archCard.CardMsgID, OperatorID: "ou_owner",
+		ActionValue: `{"action":"result_action","botId":"b1","execId":"x_arch","idx":"0"}`,
+	})
+	if len(fh.posted) != postedBefore {
+		t.Fatalf("archived card click must not post new execution")
+	}
+	if len(fc.patched) != patchedBefore+1 || strings.Contains(fc.patched[len(fc.patched)-1].cardJSON, `"tag":"button"`) {
+		t.Fatalf("archived card click should patch away buttons")
+	}
+	if len(fc.sent) != sentBefore+1 || !strings.Contains(fc.sent[len(fc.sent)-1].cardJSON, "/new") {
+		t.Fatalf("archived card click should reply archived notice")
+	}
+}
+
+func TestGatewayResultActionForwardedCardAndConcurrentRollback(t *testing.T) {
+	fc := &fakeClient{}
+	fh := newFakeHost()
+	gw := NewGateway(t.TempDir(), fc, fh)
+	bot := BotConfig{
+		ID: "b1", Name: "群助手", Profile: "bot-a", Enabled: true,
+		Agent: "antigravity", WorkspaceID: "w_1",
+		TriggerPolicy: TriggerGroup,
+		AllowedChats:  []string{"oc_grp_a"},
+	}
+	gw.Reload(Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
+
+	fh.nextExecID = "x_fwd"
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_orig_q", ChatID: "oc_grp_a", ChatType: "group",
+		SenderID: "ou_owner", Content: "@群助手 分析问题", Mentions: []MessageMention{{Name: "群助手"}},
+	})
+	longBody := strings.Repeat("详细排查内容\n", 1500) // > 18 KB，验证截断卡路径
+	fh.mu.Lock()
+	fh.replies = map[string]string{"x_fwd": longBody}
+	fh.mu.Unlock()
+	// 强制原进度卡 Patch 失败，走降级新结果卡路径 + 超长正文补发 .md 文件
+	fc.patchErr = errors.New("patch timeout")
+	gw.OnExecFinished("self/d_oc_grp_a", "x_fwd", "done", longBody, "确认回填")
+	fc.patchErr = nil
+
+	resCard, err := fh.GetCard("result", "x_fwd")
+	if err != nil {
+		t.Fatalf("expected fallback result card saved: %v", err)
+	}
+	filesAfterFinish := len(fc.files)
+	if filesAfterFinish != 1 {
+		t.Fatalf("expected 1 markdown attachment for truncated result, got %d", filesAfterFinish)
+	}
+
+	// 1. 转发到其他群/单聊点击（ev.ChatID 或 ev.MessageID 或 botId 不一致）：必须拒绝，不消耗按钮
+	postedBefore := len(fh.posted)
+	gw.HandleCardAction(context.Background(), bot, CardActionEvent{
+		EventID: "ev_fwd_chat", ChatID: "oc_other", MessageID: resCard.CardMsgID, OperatorID: "ou_outsider",
+		ActionValue: `{"action":"result_action","botId":"b1","execId":"x_fwd","idx":"0"}`,
+	})
+	gw.HandleCardAction(context.Background(), bot, CardActionEvent{
+		EventID: "ev_fwd_msg", ChatID: "oc_grp_a", MessageID: "om_forwarded_copy", OperatorID: "ou_outsider",
+		ActionValue: `{"action":"result_action","botId":"b1","execId":"x_fwd","idx":"0"}`,
+	})
+	gw.HandleCardAction(context.Background(), bot, CardActionEvent{
+		EventID: "ev_bad_bot", ChatID: "oc_grp_a", MessageID: resCard.CardMsgID, OperatorID: "ou_owner",
+		ActionValue: `{"action":"result_action","botId":"b_other","execId":"x_fwd","idx":"0"}`,
+	})
+	if len(fh.posted) != postedBefore {
+		t.Fatalf("forwarded/mismatched card clicks must not trigger follow-up")
+	}
+	if c, _ := fh.GetCard("result", "x_fwd"); c.ActedAction != "" {
+		t.Fatalf("forwarded click must not consume card, got %q", c.ActedAction)
+	}
+
+	// 2. 并发竞态回归：非主人点击在 PostResultAction 中阻塞即将被拒绝回滚期间，主人并发点击同一按钮：
+	//    单卡锁必须串行化二者，主人不会看到未回滚的中间态误删按钮，且主人的点击最终成功触发 1 轮，且不重复发 .md 文件。
+	inHook := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	fh.mu.Lock()
+	fh.nextExecID = "x_fwd_next"
+	fh.postActionHook = func(_ store.LarkBinding, _ string, _ string, isOwner bool) ([]string, error) {
+		if !isOwner {
+			close(inHook)
+			<-releaseFirst
+			return nil, errors.New("only the Posse owner can trigger non-readonly members other than the default one")
+		}
+		return nil, nil
+	}
+	fh.mu.Unlock()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		gw.HandleCardAction(context.Background(), bot, CardActionEvent{
+			EventID: "ev_race_member", ChatID: "oc_grp_a", MessageID: resCard.CardMsgID, OperatorID: "ou_member",
+			ActionValue: `{"action":"result_action","botId":"b1","execId":"x_fwd","idx":"0"}`,
+		})
+	}()
+	<-inHook
+	go func() {
+		defer wg.Done()
+		gw.HandleCardAction(context.Background(), bot, CardActionEvent{
+			EventID: "ev_race_owner", ChatID: "oc_grp_a", MessageID: resCard.CardMsgID, OperatorID: "ou_owner",
+			ActionValue: `{"action":"result_action","botId":"b1","execId":"x_fwd","idx":"0"}`,
+		})
+	}()
+	time.Sleep(30 * time.Millisecond)
+	close(releaseFirst)
+	wg.Wait()
+
+	if len(fh.posted) != postedBefore+1 || !fh.lastOwner {
+		t.Fatalf("expected owner concurrent click to succeed after non-owner rollback, posted=%d lastOwner=%v", len(fh.posted)-postedBefore, fh.lastOwner)
+	}
+	if len(fc.files) != filesAfterFinish {
+		t.Fatalf("patching truncated card on click must not re-send markdown file, files=%d", len(fc.files))
+	}
+	if c, _ := fh.GetCard("result", "x_fwd"); c.ActedAction != "确认回填" {
+		t.Fatalf("expected final actedAction=确认回填, got %q", c.ActedAction)
 	}
 }

@@ -701,3 +701,142 @@ func TestPhase1ResetBindingSharedVsExclusiveAndPendingPerms(t *testing.T) {
 		t.Fatalf("expected SyncTarget fallback via lark_cards after deactivation, got ok=%v tb=%+v replyTo=%q", ok, tb, replyTo)
 	}
 }
+
+// TestLarkHostPostResultActionRoutingQuoteAndPermissions 验证结果卡快捷操作在真实 Daemon/Store 下：
+// 1. discDone 校验 --action 数量/长度并放行合法 actions；
+// 2. ExecutionReply 可跨重启读回原回复正文；
+// 3. PostResultAction 定向路由回原结果卡所属成员且 Quote 指向原回复消息；
+// 4. 非主人不能借按钮触发非默认写权限成员（默认成员与只读成员允许，主人允许），归档讨论返回 ErrArchived。
+func TestLarkHostPostResultActionRoutingQuoteAndPermissions(t *testing.T) {
+	d, w1, _ := newDiscDaemon(t)
+	h := larkHost{d: d}
+
+	bot := lark.BotConfig{
+		ID: "bot_act", Name: "群助手", Profile: "bot-act", Enabled: true,
+		Agent: "claude", WorkspaceID: w1.ID,
+	}
+	b, err := h.EnsureDiscussion(bot, "oc_act", "group", "报障群")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 添加两个额外成员：写权限成员 Backend 与只读成员 Reader
+	backendID, _, err := d.store.AddMemberOnce(store.Member{
+		ID: store.NewID("mb_"), Discussion: b.DiscussionKey, Name: "Backend",
+		Agent: "claude", WorkspaceID: w1.ID, Permission: store.RolePermAsk, CreatedAt: time.Now(),
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	readerID, _, err := d.store.AddMemberOnce(store.Member{
+		ID: store.NewID("mb_"), Discussion: b.DiscussionKey, Name: "Reader",
+		Agent: "claude", WorkspaceID: w1.ID, Permission: store.RolePermReadOnly, CreatedAt: time.Now(),
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	finishRound := func(memberID, replyBody string, actions []string) (string, string) {
+		t.Helper()
+		_, xs, _, err := d.store.PostMessageMulti(store.PostInput{
+			Discussion: b.DiscussionKey, Body: "分析问题", Target: memberID, Targets: []string{memberID},
+			ClientID: "c-" + store.NewID(""), At: time.Now(),
+		})
+		if err != nil || len(xs) != 1 {
+			t.Fatalf("post round: %v", err)
+		}
+		taskID := store.NewID("k_")
+		x, ok, err := d.claimExecution(store.ClaimInput{Exec: xs[0].ID, TaskID: taskID, At: time.Now()})
+		if err != nil || !ok {
+			t.Fatalf("claim: ok=%v err=%v", ok, err)
+		}
+		workerID := "t_w_" + taskID
+		if err := d.store.BindWorker(x.ID, store.Task{
+			ID: taskID, Title: "round", Agent: "claude", WorkspaceID: w1.ID,
+			Worker: workerID, Status: store.TaskRunning, DiscussionID: b.DiscussionKey, CreatedAt: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.store.AckContext(x.ID, 0, x.ContextLen); err != nil {
+			t.Fatal(err)
+		}
+		tk, err := d.store.Task(taskID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// 超过上限应被 discDone 拒绝（且不结束轮次）
+		if _, err := d.discDone(tk, taskDoneParams{
+			Task: taskID, Caller: tk.Worker, Execution: x.ID, Body: replyBody,
+			Actions: []string{"1", "2", "3", "4"},
+		}); err == nil {
+			t.Fatal("expected discDone to reject >3 actions")
+		}
+		if _, err := d.discDone(tk, taskDoneParams{
+			Task: taskID, Caller: tk.Worker, Execution: x.ID, Body: replyBody, Actions: actions,
+		}); err != nil {
+			t.Fatalf("discDone valid actions failed: %v", err)
+		}
+		doneX, err := d.store.Execution(x.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return doneX.ID, doneX.Reply
+	}
+
+	// 1. 非默认写权限成员 Backend 产出的结果卡：非主人被拒，主人成功且精准路由回 Backend 并引用原回复
+	beExecID, beReplyID := finishRound(backendID, "请确认是否回填表格", []string{"确认回填"})
+	if gotBody, ok := h.ExecutionReply(beExecID); !ok || gotBody != "请确认是否回填表格" {
+		t.Fatalf("ExecutionReply = (%q, %v), want reply body", gotBody, ok)
+	}
+	if _, err := h.PostResultAction(b, beExecID, "确认回填", "[Feishu chat_id=oc_act]", false); err == nil {
+		t.Fatal("non-owner must not trigger non-default write member via result action")
+	}
+	ids, err := h.PostResultAction(b, beExecID, "确认回填", "[Feishu chat_id=oc_act parent_id=om_res_1]", true)
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("owner PostResultAction failed: ids=%v err=%v", ids, err)
+	}
+	nx, err := d.store.Execution(ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nx.Member != backendID {
+		t.Fatalf("follow-up execution routed to %q, want original member %q", nx.Member, backendID)
+	}
+	nmsg, err := d.store.DiscMessage(nx.Message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nmsg.Quote != beReplyID {
+		t.Fatalf("follow-up message quote = %q, want original reply %q", nmsg.Quote, beReplyID)
+	}
+
+	// 2. 只读成员 Reader 产出的结果卡：白名单非主人也可点击，路由回 Reader
+	rdExecID, rdReplyID := finishRound(readerID, "是否补充排查日志？", []string{"继续查日志"})
+	rdNextIDs, err := h.PostResultAction(b, rdExecID, "继续查日志", "[Feishu chat_id=oc_act]", false)
+	if err != nil || len(rdNextIDs) != 1 {
+		t.Fatalf("non-owner PostResultAction on readonly member failed: ids=%v err=%v", rdNextIDs, err)
+	}
+	rdNx, _ := d.store.Execution(rdNextIDs[0])
+	rdMsg, _ := d.store.DiscMessage(rdNx.Message)
+	if rdNx.Member != readerID || rdMsg.Quote != rdReplyID {
+		t.Fatalf("readonly follow-up = (member=%q quote=%q), want (%q, %q)", rdNx.Member, rdMsg.Quote, readerID, rdReplyID)
+	}
+
+	// 3. 原成员被移除后点击其结果卡按钮：返回 ErrMemberGone，不得静默回退到默认接待成员
+	if _, _, err := d.store.DrainMemberForReset(backendID, "test", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.store.RemoveMember(backendID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.PostResultAction(b, beExecID, "确认回填", "[Feishu chat_id=oc_act]", false); !errors.Is(err, store.ErrMemberGone) {
+		t.Fatalf("expected ErrMemberGone when source member removed, got %v", err)
+	}
+
+	// 4. 归档讨论后点击结果卡按钮返回 store.ErrArchived
+	if _, _, err := d.store.ArchiveAndDrainDiscussion(b.DiscussionKey, "reset by /new", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.PostResultAction(b, beExecID, "确认回填", "[Feishu chat_id=oc_act]", true); err == nil || !strings.Contains(strings.ToLower(err.Error()), "archived") {
+		t.Fatalf("expected archived error, got %v", err)
+	}
+}

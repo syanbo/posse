@@ -552,8 +552,9 @@ type taskDoneParams struct {
 	Failed  bool   `json:"failed"`
 	Silent  bool   `json:"silent"`
 	// 讨论任务必带：这一轮的 execution ID 和完整回复正文
-	Execution string `json:"execution"`
-	Body      string `json:"body"`
+	Execution string   `json:"execution"`
+	Body      string   `json:"body"`
+	Actions   []string `json:"actions,omitempty"`
 }
 
 func (d *Daemon) taskDone(ctx context.Context, raw json.RawMessage) (any, error) {

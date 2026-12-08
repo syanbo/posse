@@ -20,6 +20,7 @@ import (
 type ExecSnap struct {
 	ID         string
 	Discussion string
+	MemberID   string
 	MemberName string
 	Agent      string
 	Model      string
@@ -68,16 +69,20 @@ type Host interface {
 	SwitchWorkspace(binding store.LarkBinding, query string) (store.LarkBinding, error)
 	ResetBinding(botID, chatID string) (shared bool, err error)
 	PostFromLark(binding store.LarkBinding, body, metaHeader string, attachments []string, isOwner bool) (execIDs []string, err error)
+	PostResultAction(binding store.LarkBinding, sourceExecID, body, metaHeader string, isOwner bool) (execIDs []string, err error)
 	MatchesRoleOrMember(bot BotConfig, chatID, text string) bool
 	AnswerQuestion(questionID, body string) error
 	StopExecution(execID string) error
 	RetryExecution(execID string) (newExecID string, err error)
 	DecidePermission(permID, behavior, source string) bool
 	ExecutionSnapshot(execID string) (ExecSnap, bool)
+	ExecutionReply(execID string) (string, bool)
 	ActiveExecutionFor(discKey string) (ExecSnap, bool)
 	SaveCard(c store.LarkCard) error
 	GetCard(kind, refID string) (store.LarkCard, error)
 	CardByMessageID(cardMsgID string) (store.LarkCard, error)
+	ClaimResultAction(execID, acted string) (bool, store.LarkCard, error)
+	ResetResultAction(execID, acted string) error
 	QuestionSnapshot(questionID string) (QuestionSnap, bool)
 	MarkEvent(botID, eventKey string) (bool, error)
 }
@@ -237,18 +242,25 @@ type Gateway struct {
 	debounceMax        time.Duration    // 单次防抖最大等待上限
 	identityRetryDelay time.Duration    // 机器人身份暂时不可用时不确定 @ 消息的重判间隔；默认 3s
 
-	mu           sync.Mutex
-	parentCtx    context.Context
-	cfg          Config
-	runners      map[string]*botRunner
-	activeCards  map[string]*activeCard       // execID -> 正在轮询更新的进度卡
-	promptBriefs map[string]string            // execID -> 原提问简短摘要，供重试后继续带出引用简介
-	activePerms  map[string]*activePerm       // permID -> 正在等待审批的权限卡
-	qCards       map[string]questionMem       // questionID -> 提问卡片上下文
-	patchingQ    map[string]bool              // questionID -> 正在执行 PatchCard，防并发双重刷新；结束后释放
-	staged       map[stagedKey]*stagedBatch   // 单聊纯附件暂存，等待后续指令一并提交
-	debounced    map[stagedKey]*debounceBatch // 连续短文本入站防抖缓存
-	loopCancel   context.CancelFunc
+	mu                sync.Mutex
+	parentCtx         context.Context
+	cfg               Config
+	runners           map[string]*botRunner
+	activeCards       map[string]*activeCard       // execID -> 正在轮询更新的进度卡
+	promptBriefs      map[string]string            // execID -> 原提问简短摘要，供重试后继续带出引用简介
+	resultBodies      map[string]string            // execID -> 带快捷按钮的结果卡正文缓存，作为 ExecutionReply 的兜底
+	resultActionLocks map[string]*resultActionLock // execID -> 串行化单张结果卡的按钮点击、回滚与 PatchCard
+	activePerms       map[string]*activePerm       // permID -> 正在等待审批的权限卡
+	qCards            map[string]questionMem       // questionID -> 提问卡片上下文
+	patchingQ         map[string]bool              // questionID -> 正在执行 PatchCard，防并发双重刷新；结束后释放
+	staged            map[stagedKey]*stagedBatch   // 单聊纯附件暂存，等待后续指令一并提交
+	debounced         map[stagedKey]*debounceBatch // 连续短文本入站防抖缓存
+	loopCancel        context.CancelFunc
+}
+
+type resultActionLock struct {
+	mu   sync.Mutex
+	refs int
 }
 
 type questionMem struct {
@@ -266,17 +278,19 @@ type questionMem struct {
 
 func NewGateway(home string, client Client, host Host) *Gateway {
 	return &Gateway{
-		client:      client,
-		host:        host,
-		home:        home,
-		debounceMax: maxInboundDebounce,
-		runners:     map[string]*botRunner{},
-		activeCards: map[string]*activeCard{},
-		activePerms: map[string]*activePerm{},
-		qCards:      map[string]questionMem{},
-		patchingQ:   map[string]bool{},
-		staged:      map[stagedKey]*stagedBatch{},
-		debounced:   map[stagedKey]*debounceBatch{},
+		client:            client,
+		host:              host,
+		home:              home,
+		debounceMax:       maxInboundDebounce,
+		runners:           map[string]*botRunner{},
+		activeCards:       map[string]*activeCard{},
+		resultBodies:      map[string]string{},
+		resultActionLocks: map[string]*resultActionLock{},
+		activePerms:       map[string]*activePerm{},
+		qCards:            map[string]questionMem{},
+		patchingQ:         map[string]bool{},
+		staged:            map[stagedKey]*stagedBatch{},
+		debounced:         map[stagedKey]*debounceBatch{},
 	}
 }
 
@@ -1584,6 +1598,9 @@ func (g *Gateway) HandleCardAction(ctx context.Context, bot BotConfig, ev CardAc
 			}
 		}
 
+	case "result_action":
+		g.handleResultAction(ctx, bot, ev, val, owner, isOwner)
+
 	case "answer_choice", "answer_form":
 		qid := val["questionId"]
 		ans := strings.TrimSpace(val["choice"])
@@ -1697,6 +1714,229 @@ func (g *Gateway) HandleCardAction(ctx context.Context, bot BotConfig, ev CardAc
 	}
 }
 
+const maxCachedResultBodies = 256
+
+func (g *Gateway) cacheResultBody(execID, body string) {
+	if execID == "" || body == "" {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.resultBodies == nil {
+		g.resultBodies = map[string]string{}
+	}
+	if len(g.resultBodies) >= maxCachedResultBodies {
+		clear(g.resultBodies)
+	}
+	g.resultBodies[execID] = body
+}
+
+func (g *Gateway) lockResultAction(execID string) func() {
+	g.mu.Lock()
+	if g.resultActionLocks == nil {
+		g.resultActionLocks = map[string]*resultActionLock{}
+	}
+	lk := g.resultActionLocks[execID]
+	if lk == nil {
+		lk = &resultActionLock{}
+		g.resultActionLocks[execID] = lk
+	}
+	lk.refs++
+	g.mu.Unlock()
+	lk.mu.Lock()
+	return func() {
+		lk.mu.Unlock()
+		g.mu.Lock()
+		lk.refs--
+		if lk.refs == 0 && g.resultActionLocks[execID] == lk {
+			delete(g.resultActionLocks, execID)
+		}
+		g.mu.Unlock()
+	}
+}
+
+// handleResultAction 处理结果卡底部快捷后续按钮点击：按该会话触发白名单鉴权、单卡串行 + 原子占领防并发竞态，
+// 收拢原结果卡按钮并定向发起新一轮跟进执行。
+func (g *Gateway) handleResultAction(ctx context.Context, bot BotConfig, ev CardActionEvent, val map[string]string, owner string, isOwner bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	execID := strings.TrimSpace(val["execId"])
+	idx, err := strconv.Atoi(strings.TrimSpace(val["idx"]))
+	if execID == "" || err != nil || idx < 0 {
+		return
+	}
+	if valBotID := strings.TrimSpace(val["botId"]); valBotID != "" && valBotID != bot.ID {
+		return
+	}
+	unlock := g.lockResultAction(execID)
+	defer unlock()
+
+	card, err := g.host.GetCard("result", execID)
+	if err != nil || len(card.Actions) == 0 || idx >= len(card.Actions) {
+		return
+	}
+	if card.BotID != "" && card.BotID != bot.ID {
+		return
+	}
+	// 防转发卡片跨会话触发：回调携带的会话与消息坐标非空时必须与原结果卡一致
+	if ev.ChatID != "" && card.ChatID != "" && ev.ChatID != card.ChatID {
+		return
+	}
+	if ev.MessageID != "" && card.CardMsgID != "" && ev.MessageID != card.CardMsgID {
+		return
+	}
+	chatID := card.ChatID
+	if chatID == "" {
+		chatID = ev.ChatID
+	}
+	if latestBot, ok := g.botByID(bot.ID); ok {
+		if !latestBot.Enabled || latestBot.Profile != bot.Profile {
+			return
+		}
+		bot = latestBot
+	} else if len(g.Config().Bots) > 0 {
+		return
+	}
+	effBot, _ := bot.EffectiveForChat(chatID)
+	if !effBot.AllowsTrigger(ev.OperatorID, owner, chatID) {
+		return
+	}
+	actionLabel := card.Actions[idx]
+	cardMsgID := card.CardMsgID
+	if cardMsgID == "" {
+		cardMsgID = ev.MessageID
+	}
+	if card.ActedAction != "" {
+		g.patchResultCardClosed(ctx, effBot, card, cardMsgID, card.ActedAction)
+		return
+	}
+	binding, berr := g.host.ActiveBinding(bot.ID, chatID)
+	if berr != nil || (card.DiscussionKey != "" && binding.DiscussionKey != card.DiscussionKey) {
+		claimed, latest, _ := g.host.ClaimResultAction(execID, archivedActionSentinel)
+		acted := archivedActionSentinel
+		if claimed {
+			card.ActedAction = archivedActionSentinel
+			card.Status = "archived"
+			_ = g.host.SaveCard(card)
+		} else if latest.ActedAction != "" {
+			acted = latest.ActedAction
+		}
+		g.patchResultCardClosed(ctx, effBot, card, cardMsgID, acted)
+		if claimed && cardMsgID != "" {
+			g.replyNotice(ctx, effBot, cardMsgID, card.ThreadID != "", effBot.Name, "grey", tr("This conversation was archived by /new; send a new message instead."))
+		}
+		return
+	}
+	claimed, latest, cerr := g.host.ClaimResultAction(execID, actionLabel)
+	if cerr != nil {
+		return
+	}
+	if !claimed {
+		if latest.ActedAction != "" {
+			g.patchResultCardClosed(ctx, effBot, latest, cardMsgID, latest.ActedAction)
+		}
+		return
+	}
+	inThread := binding.ChatType == "group" && card.ThreadID != ""
+	topic := ""
+	rootID := ""
+	if inThread {
+		topic = card.ThreadID
+		rootID = card.ReplyTo
+		if rootID == "" {
+			rootID = cardMsgID
+		}
+	}
+	var metaParts []string
+	metaParts = append(metaParts, "chat_id="+chatID)
+	if binding.ChatType != "" {
+		metaParts = append(metaParts, "chat_type="+binding.ChatType)
+	}
+	if cardMsgID != "" {
+		metaParts = append(metaParts, "parent_id="+cardMsgID)
+	}
+	if rootID != "" {
+		metaParts = append(metaParts, "root_id="+rootID)
+	}
+	metaHeader := "[Feishu " + strings.Join(metaParts, " ") + "]"
+	execIDs, perr := g.host.PostResultAction(binding, execID, actionLabel, metaHeader, isOwner)
+	if perr != nil {
+		if errors.Is(perr, store.ErrArchived) || strings.Contains(strings.ToLower(perr.Error()), "archived") {
+			card.ActedAction = archivedActionSentinel
+			card.Status = "archived"
+			_ = g.host.SaveCard(card)
+			g.patchResultCardClosed(ctx, effBot, card, cardMsgID, archivedActionSentinel)
+			if cardMsgID != "" {
+				g.replyNotice(ctx, effBot, cardMsgID, inThread, effBot.Name, "grey", tr("This conversation was archived by /new; send a new message instead."))
+			}
+			return
+		}
+		_ = g.host.ResetResultAction(execID, actionLabel)
+		return
+	}
+	g.patchResultCardClosed(ctx, effBot, card, cardMsgID, actionLabel)
+	brief := summarizePromptBrief(actionLabel, 28)
+	replyTarget := cardMsgID
+	if replyTarget == "" {
+		replyTarget = card.ReplyTo
+	}
+	for _, newExecID := range execIDs {
+		g.startExecCard(ctx, effBot, binding, execCardTarget{
+			execID: newExecID, chatID: chatID, topic: topic, rootID: rootID,
+			replyTo: replyTarget, inThread: inThread, brief: brief,
+		})
+	}
+}
+
+// patchResultCardClosed 原地更新结果卡，移除快捷操作按钮并保留原正文、耗时与已触发/已归档状态。
+func (g *Gateway) patchResultCardClosed(ctx context.Context, effBot BotConfig, card store.LarkCard, cardMsgID, actedAction string) {
+	if cardMsgID == "" || card.RefID == "" {
+		return
+	}
+	body, ok := g.host.ExecutionReply(card.RefID)
+	if !ok {
+		g.mu.Lock()
+		body, ok = g.resultBodies[card.RefID]
+		g.mu.Unlock()
+	}
+	if !ok {
+		return
+	}
+	snap, _ := g.host.ExecutionSnapshot(card.RefID)
+	elapsed := ""
+	if snap.StartedAt != nil && snap.EndedAt != nil {
+		elapsed = FormatDuration(snap.EndedAt.Sub(*snap.StartedAt))
+	}
+	wsLabel := snap.Workspace
+	agentName := snap.Agent
+	if binding, err := g.host.BindingByDiscussion(card.DiscussionKey); err == nil {
+		if wsLabel == "" {
+			wsLabel = g.workspaceLabel(binding.WorkspaceID)
+		}
+		if agentName == "" {
+			agentName = binding.Agent
+		}
+	}
+	model, effort := snap.Model, snap.Effort
+	if model == "" && (agentName == "" || effBot.Agent == "" || agentName == effBot.Agent) {
+		model = effBot.Model
+		if effort == "" {
+			effort = effBot.Effort
+		}
+	}
+	agentLabel := FormatModelLabel(agentName, model, effort)
+	cardName := execCardTitle(effBot.Name, snap)
+	cardJSON, _ := BuildResultCard(effBot.ID, cardName, agentLabel, wsLabel, card.RefID, "done", elapsed, snap.TraceCount, body, nil, actedAction)
+	pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := g.client.PatchCard(pctx, effBot.Profile, cardMsgID, cardJSON); err == nil {
+		g.mu.Lock()
+		delete(g.resultBodies, card.RefID)
+		g.mu.Unlock()
+	}
+}
+
 // --- 出站通知（由 Daemon 在讨论/权限状态变化时触发）---
 
 func (g *Gateway) progressLoop(ctx context.Context) {
@@ -1804,7 +2044,7 @@ func isActiveExecState(st string) bool {
 }
 
 // OnExecFinished 在讨论执行结束时刷新对应飞书卡片（或发送新卡片以实现桌面/手机→飞书反向同步）。
-func (g *Gateway) OnExecFinished(discKey, execID, outcome, body string) {
+func (g *Gateway) OnExecFinished(discKey, execID, outcome, body string, actions ...string) {
 	binding, syncReplyTo, syncThreadID, ok := g.host.SyncTarget(discKey, execID, false)
 	if !ok {
 		return
@@ -1812,6 +2052,12 @@ func (g *Gateway) OnExecFinished(discKey, execID, outcome, body string) {
 	bot, ok := g.botByID(binding.BotID)
 	if !ok || !bot.Enabled {
 		return
+	}
+	var normActions []string
+	if outcome == "done" && len(actions) > 0 {
+		if normalized, err := store.NormalizeResultActions(actions); err == nil {
+			normActions = normalized
+		}
 	}
 	effBot, _ := bot.EffectiveForChat(binding.ChatID)
 	snap, _ := g.host.ExecutionSnapshot(execID)
@@ -1839,7 +2085,10 @@ func (g *Gateway) OnExecFinished(discKey, execID, outcome, body string) {
 	agentLabel := FormatModelLabel(agentName, model, effort)
 	cardName := execCardTitle(effBot.Name, snap)
 
-	cardJSON, truncated := BuildResultCard(effBot.ID, cardName, agentLabel, wsLabel, execID, outcome, elapsed, snap.TraceCount, body)
+	cardJSON, truncated := BuildResultCard(effBot.ID, cardName, agentLabel, wsLabel, execID, outcome, elapsed, snap.TraceCount, body, normActions, "")
+	if len(normActions) > 0 {
+		g.cacheResultBody(execID, body)
+	}
 
 	g.mu.Lock()
 	ac := g.activeCards[execID]
@@ -1916,7 +2165,7 @@ func (g *Gateway) OnExecFinished(discKey, execID, outcome, body string) {
 		if err := patchProgress(cardJSON, 10*time.Second); err == nil {
 			if err := g.host.SaveCard(store.LarkCard{
 				Kind: "result", RefID: execID, BotID: bot.ID, ChatID: binding.ChatID,
-				ReplyTo: replyTo, ThreadID: topic, CardMsgID: progressMsgID, DiscussionKey: discKey, Status: outcome,
+				ReplyTo: replyTo, ThreadID: topic, CardMsgID: progressMsgID, DiscussionKey: discKey, Status: outcome, Actions: normActions,
 			}); err != nil {
 				log.Printf("lark bot %s: save in-place result card: %v", bot.Name, err)
 			}
@@ -1993,7 +2242,7 @@ func (g *Gateway) OnExecFinished(discKey, execID, outcome, body string) {
 		g.markChatInterleaved(binding.ChatID, sentTopic, sentRoot, execID)
 		if err := g.host.SaveCard(store.LarkCard{
 			Kind: "result", RefID: execID, BotID: bot.ID, ChatID: binding.ChatID,
-			ReplyTo: replyTo, ThreadID: sentTopic, CardMsgID: resultMsgID, DiscussionKey: discKey, Status: outcome,
+			ReplyTo: replyTo, ThreadID: sentTopic, CardMsgID: resultMsgID, DiscussionKey: discKey, Status: outcome, Actions: normActions,
 		}); err != nil {
 			log.Printf("lark bot %s: save result card: %v", bot.Name, err)
 		}

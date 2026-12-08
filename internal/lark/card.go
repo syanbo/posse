@@ -3,6 +3,7 @@ package lark
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -10,7 +11,10 @@ import (
 	"posse/internal/store"
 )
 
-const maxCardMarkdownBytes = 18000 // 给 Card 2.0 外壳和按钮留足余量，保证整卡远小于飞书 30 KB 限制
+const (
+	maxCardMarkdownBytes   = 18000 // 给 Card 2.0 外壳和按钮留足余量，保证整卡远小于飞书 30 KB 限制
+	archivedActionSentinel = "__posse_archived__"
+)
 
 func tr(en string) string {
 	return errtext.MessageIn(errtext.SystemLang(), en)
@@ -256,7 +260,8 @@ func BuildProgressClosedCard(botName, agentName, wsLabel, outcome, elapsed strin
 }
 
 // BuildResultCard 生成执行结束后的最终结果卡片；若正文超长返回 truncated=true 供调用方补发完整 .md 文件。
-func BuildResultCard(botID, botName, agentName, wsLabel, execID, outcome, elapsed string, traceCount int, body string) (card string, truncated bool) {
+// 成功完结且提供 actions 时，在底部渲染一次性快捷后续按钮；点击触发或归档后传入 actedAction 收拢按钮并展示状态。
+func BuildResultCard(botID, botName, agentName, wsLabel, execID, outcome, elapsed string, traceCount int, body string, actions []string, actedAction string) (card string, truncated bool) {
 	template := "green"
 	label := tr("Done")
 	switch outcome {
@@ -292,6 +297,46 @@ func BuildResultCard(botID, botName, agentName, wsLabel, execID, outcome, elapse
 			"botId":  botID,
 			"execId": execID,
 		})))
+	} else if outcome == "done" {
+		switch {
+		case actedAction == archivedActionSentinel:
+			elems = append(elems, mdElement("<font color='grey'>"+tr("This conversation was archived by /new; send a new message instead.")+"</font>"))
+		case actedAction != "":
+			safeAct := strings.ReplaceAll(oneLine(actedAction, store.MaxResultActionLen), "`", "'")
+			elems = append(elems, mdElement(fmt.Sprintf("**%s**: `%s`", tr("Triggered"), safeAct)))
+		case len(actions) > 0:
+			if shouldStackChoices(actions) {
+				for i, act := range actions {
+					typ := "default"
+					if i == 0 {
+						typ = "primary_filled"
+					}
+					btn := cbButton(oneLine(act, store.MaxResultActionLen), typ, map[string]any{
+						"action": "result_action",
+						"botId":  botID,
+						"execId": execID,
+						"idx":    strconv.Itoa(i),
+					})
+					btn["width"] = "fill"
+					elems = append(elems, btn)
+				}
+			} else {
+				btns := make([]map[string]any, 0, len(actions))
+				for i, act := range actions {
+					typ := "default"
+					if i == 0 {
+						typ = "primary_filled"
+					}
+					btns = append(btns, cbButton(oneLine(act, store.MaxResultActionLen), typ, map[string]any{
+						"action": "result_action",
+						"botId":  botID,
+						"execId": execID,
+						"idx":    strconv.Itoa(i),
+					}))
+				}
+				elems = append(elems, buttonRow(btns...))
+			}
+		}
 	}
 	return card20(cardTitle(botName, agentName, wsLabel, label), template, elems), truncated
 }

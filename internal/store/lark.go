@@ -3,9 +3,42 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
+
+// MaxResultActions、MaxResultActionLen 是飞书结果卡最多附带的快捷操作按钮数及单个按钮文案长度上限。
+const (
+	MaxResultActions   = 3
+	MaxResultActionLen = 60
+)
+
+// NormalizeResultActions 规范化并校验结果卡快捷操作按钮文案：去空白、去重，超过数量或长度上限时报错。
+func NormalizeResultActions(in []string) ([]string, error) {
+	var out []string
+	for _, a := range in {
+		a = strings.Join(strings.Fields(a), " ")
+		if a == "" || slices.Contains(out, a) {
+			continue
+		}
+		if strings.HasPrefix(a, "__posse_") {
+			return nil, fmt.Errorf("action label %q uses a reserved prefix", a)
+		}
+		if utf8.RuneCountInString(a) > MaxResultActionLen {
+			return nil, fmt.Errorf("an action label is longer than %d characters; keep action buttons short", MaxResultActionLen)
+		}
+		out = append(out, a)
+	}
+	if len(out) > MaxResultActions {
+		return nil, fmt.Errorf("at most %d actions per reply", MaxResultActions)
+	}
+	return out, nil
+}
 
 // larkSchema 是本机私有的飞书机器人绑定、卡片关联与事件去重表（不进入局域网讨论同步）。
 // 已取消「按话题隔离」：thread_key 列只为兼容旧库保留，打开库时自动停用旧的话题绑定（聊天记录保留在原群聊里）。
@@ -39,6 +72,8 @@ CREATE TABLE IF NOT EXISTS lark_cards (
 	card_msg_id TEXT NOT NULL,
 	discussion_key TEXT NOT NULL DEFAULT '',
 	status TEXT NOT NULL DEFAULT '',
+	actions TEXT NOT NULL DEFAULT '',
+	acted_action TEXT NOT NULL DEFAULT '',
 	updated_at INTEGER NOT NULL,
 	PRIMARY KEY (kind, ref_id)
 );
@@ -71,7 +106,7 @@ type LarkBinding struct {
 
 // LarkCard 记录某次执行/提问/审批在飞书里对应的卡片消息 ID，用于节流更新与回调反查。
 type LarkCard struct {
-	Kind          string    `json:"kind"` // exec | question | perm
+	Kind          string    `json:"kind"` // exec | result | question | perm
 	RefID         string    `json:"refId"`
 	BotID         string    `json:"botId"`
 	ChatID        string    `json:"chatId"`
@@ -80,6 +115,8 @@ type LarkCard struct {
 	CardMsgID     string    `json:"cardMsgId"`
 	DiscussionKey string    `json:"discussionKey,omitempty"`
 	Status        string    `json:"status,omitempty"`
+	Actions       []string  `json:"actions,omitempty"`
+	ActedAction   string    `json:"actedAction,omitempty"`
 	UpdatedAt     time.Time `json:"updatedAt"`
 }
 
@@ -183,45 +220,82 @@ func scanLarkBinding(row interface{ Scan(...any) error }) (LarkBinding, error) {
 	return b, err
 }
 
+const larkCardCols = `kind, ref_id, bot_id, chat_id, reply_to, thread_id, card_msg_id, discussion_key, status, actions, acted_action, updated_at`
+
+func scanLarkCard(row interface{ Scan(...any) error }) (LarkCard, error) {
+	var c LarkCard
+	var actionsRaw string
+	var updated int64
+	err := row.Scan(&c.Kind, &c.RefID, &c.BotID, &c.ChatID, &c.ReplyTo, &c.ThreadID, &c.CardMsgID, &c.DiscussionKey, &c.Status, &actionsRaw, &c.ActedAction, &updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return c, ErrNotFound
+	}
+	if err != nil {
+		return c, err
+	}
+	if actionsRaw != "" {
+		_ = json.Unmarshal([]byte(actionsRaw), &c.Actions)
+	}
+	c.UpdatedAt = fromMS(updated)
+	return c, nil
+}
+
 func (s *Store) SaveLarkCard(c LarkCard) error {
 	if c.UpdatedAt.IsZero() {
 		c.UpdatedAt = time.Now()
 	}
+	var actionsRaw string
+	if len(c.Actions) > 0 {
+		if b, err := json.Marshal(c.Actions); err == nil {
+			actionsRaw = string(b)
+		}
+	}
 	_, err := s.db.Exec(`
-		INSERT INTO lark_cards(kind, ref_id, bot_id, chat_id, reply_to, thread_id, card_msg_id, discussion_key, status, updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?)
+		INSERT INTO lark_cards(kind, ref_id, bot_id, chat_id, reply_to, thread_id, card_msg_id, discussion_key, status, actions, acted_action, updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(kind, ref_id) DO UPDATE SET
 			reply_to=excluded.reply_to,
 			thread_id=excluded.thread_id,
 			card_msg_id=excluded.card_msg_id,
 			status=excluded.status,
+			actions=excluded.actions,
+			acted_action=excluded.acted_action,
 			updated_at=excluded.updated_at`,
-		c.Kind, c.RefID, c.BotID, c.ChatID, c.ReplyTo, c.ThreadID, c.CardMsgID, c.DiscussionKey, c.Status, ms(c.UpdatedAt))
+		c.Kind, c.RefID, c.BotID, c.ChatID, c.ReplyTo, c.ThreadID, c.CardMsgID, c.DiscussionKey, c.Status, actionsRaw, c.ActedAction, ms(c.UpdatedAt))
 	return err
 }
 
 func (s *Store) LarkCard(kind, refID string) (LarkCard, error) {
-	var c LarkCard
-	var updated int64
-	err := s.reader().QueryRow(`SELECT kind, ref_id, bot_id, chat_id, reply_to, thread_id, card_msg_id, discussion_key, status, updated_at FROM lark_cards WHERE kind=? AND ref_id=?`,
-		kind, refID).Scan(&c.Kind, &c.RefID, &c.BotID, &c.ChatID, &c.ReplyTo, &c.ThreadID, &c.CardMsgID, &c.DiscussionKey, &c.Status, &updated)
-	if errors.Is(err, sql.ErrNoRows) {
-		return c, ErrNotFound
-	}
-	c.UpdatedAt = fromMS(updated)
-	return c, err
+	return scanLarkCard(s.reader().QueryRow(`SELECT `+larkCardCols+` FROM lark_cards WHERE kind=? AND ref_id=?`, kind, refID))
 }
 
 func (s *Store) LarkCardByMessageID(cardMsgID string) (LarkCard, error) {
-	var c LarkCard
-	var updated int64
-	err := s.reader().QueryRow(`SELECT kind, ref_id, bot_id, chat_id, reply_to, thread_id, card_msg_id, discussion_key, status, updated_at FROM lark_cards WHERE card_msg_id=? ORDER BY updated_at DESC LIMIT 1`,
-		cardMsgID).Scan(&c.Kind, &c.RefID, &c.BotID, &c.ChatID, &c.ReplyTo, &c.ThreadID, &c.CardMsgID, &c.DiscussionKey, &c.Status, &updated)
-	if errors.Is(err, sql.ErrNoRows) {
-		return c, ErrNotFound
+	return scanLarkCard(s.reader().QueryRow(`SELECT `+larkCardCols+` FROM lark_cards WHERE card_msg_id=? ORDER BY updated_at DESC LIMIT 1`, cardMsgID))
+}
+
+// ClaimLarkResultAction 原子占领结果卡的一次性快捷操作按钮：仅当 acted_action 为空时写入并返回 true，防止并发双击或多人重复触发。
+func (s *Store) ClaimLarkResultAction(execID, actedAction string) (bool, LarkCard, error) {
+	if execID == "" || actedAction == "" {
+		return false, LarkCard{}, nil
 	}
-	c.UpdatedAt = fromMS(updated)
-	return c, err
+	res, err := s.db.Exec(`UPDATE lark_cards SET acted_action=?, updated_at=? WHERE kind='result' AND ref_id=? AND acted_action=''`,
+		actedAction, ms(time.Now()), execID)
+	if err != nil {
+		return false, LarkCard{}, err
+	}
+	n, _ := res.RowsAffected()
+	card, cerr := s.LarkCard("result", execID)
+	return n > 0, card, cerr
+}
+
+// ResetLarkResultAction 在触发跟进执行意外失败（非归档）时回滚已占领的 acted_action，使原按钮可重试。
+func (s *Store) ResetLarkResultAction(execID, actedAction string) error {
+	if execID == "" || actedAction == "" {
+		return nil
+	}
+	_, err := s.db.Exec(`UPDATE lark_cards SET acted_action='', updated_at=? WHERE kind='result' AND ref_id=? AND acted_action=?`,
+		ms(time.Now()), execID, actedAction)
+	return err
 }
 
 // MarkLarkEvent 记录事件去重键：首次返回 true，已处理过返回 false。顺手清理 7 天前的旧去重记录。

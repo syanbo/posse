@@ -1,7 +1,9 @@
 package store
 
 import (
+	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -171,5 +173,118 @@ func TestLarkCardThreadIDRoundTrip(t *testing.T) {
 	}
 	if byMsg.ThreadID != "omt_1" {
 		t.Fatalf("LarkCardByMessageID threadId = %q, want omt_1", byMsg.ThreadID)
+	}
+}
+
+func TestLarkResultActionsNormalizeAndClaim(t *testing.T) {
+	// 1. 规范化：去空白、去重、数量与长度校验
+	got, err := NormalizeResultActions([]string{"  确认回填 ", "", "暂不回填", "确认回填"})
+	if err != nil || len(got) != 2 || got[0] != "确认回填" || got[1] != "暂不回填" {
+		t.Fatalf("NormalizeResultActions = (%v, %v)", got, err)
+	}
+	if _, err := NormalizeResultActions([]string{"A", "B", "C", "D"}); err == nil {
+		t.Fatal("expected error for more than MaxResultActions")
+	}
+	if _, err := NormalizeResultActions([]string{strings.Repeat("x", MaxResultActionLen+1)}); err == nil {
+		t.Fatal("expected error for overlong action label")
+	}
+	if _, err := NormalizeResultActions([]string{"__posse_archived__"}); err == nil {
+		t.Fatal("expected error for reserved __posse_ prefix")
+	}
+
+	// 2. 持久化、原子占领防重与回滚
+	s, err := Open(filepath.Join(t.TempDir(), "posse.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	card := LarkCard{
+		Kind:          "result",
+		RefID:         "x_act",
+		BotID:         "bot1",
+		ChatID:        "oc_1",
+		CardMsgID:     "om_res_1",
+		DiscussionKey: "fp/d1",
+		Status:        "done",
+		Actions:       []string{"确认回填", "暂不回填"},
+	}
+	if err := s.SaveLarkCard(card); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := s.LarkCard("result", "x_act")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.Actions) != 2 || loaded.Actions[0] != "确认回填" || loaded.ActedAction != "" {
+		t.Fatalf("unexpected loaded card: %+v", loaded)
+	}
+
+	claimed, cur, err := s.ClaimLarkResultAction("x_act", "确认回填")
+	if err != nil || !claimed || cur.ActedAction != "确认回填" {
+		t.Fatalf("first claim = (%v, %+v, %v), want true", claimed, cur, err)
+	}
+	claimed2, cur2, err := s.ClaimLarkResultAction("x_act", "暂不回填")
+	if err != nil || claimed2 || cur2.ActedAction != "确认回填" {
+		t.Fatalf("second claim = (%v, %+v, %v), want false keeping first action", claimed2, cur2, err)
+	}
+
+	// 回滚仅在匹配原 acted_action 时生效
+	if err := s.ResetLarkResultAction("x_act", "错误值"); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := s.LarkCard("result", "x_act"); c.ActedAction != "确认回填" {
+		t.Fatalf("mismatch reset should not clear acted_action, got %q", c.ActedAction)
+	}
+	if err := s.ResetLarkResultAction("x_act", "确认回填"); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := s.LarkCard("result", "x_act"); c.ActedAction != "" {
+		t.Fatalf("expected reset to clear acted_action, got %q", c.ActedAction)
+	}
+	claimed3, _, err := s.ClaimLarkResultAction("x_act", "暂不回填")
+	if err != nil || !claimed3 {
+		t.Fatalf("re-claim after reset failed: claimed=%v err=%v", claimed3, err)
+	}
+}
+
+// TestLarkCardsLegacyMigrationWithoutActions 验证旧版 lark_cards 表无 actions/acted_action 列时 Open 自动补列并兼容读旧行。
+func TestLarkCardsLegacyMigrationWithoutActions(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "legacy.db")
+	raw, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = raw.Exec(`CREATE TABLE lark_cards (
+		kind TEXT NOT NULL,
+		ref_id TEXT NOT NULL,
+		bot_id TEXT NOT NULL,
+		chat_id TEXT NOT NULL,
+		reply_to TEXT NOT NULL DEFAULT '',
+		card_msg_id TEXT NOT NULL,
+		discussion_key TEXT NOT NULL DEFAULT '',
+		status TEXT NOT NULL DEFAULT '',
+		updated_at INTEGER NOT NULL,
+		PRIMARY KEY (kind, ref_id)
+	);
+	INSERT INTO lark_cards(kind, ref_id, bot_id, chat_id, reply_to, card_msg_id, discussion_key, status, updated_at)
+	VALUES('result','x_old','bot1','oc_1','om_0','om_old','fp/d1','done',1);`)
+	raw.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open legacy db failed: %v", err)
+	}
+	defer s.Close()
+
+	old, err := s.LarkCard("result", "x_old")
+	if err != nil {
+		t.Fatalf("LarkCard old row: %v", err)
+	}
+	if old.CardMsgID != "om_old" || len(old.Actions) != 0 || old.ActedAction != "" {
+		t.Fatalf("unexpected migrated legacy row: %+v", old)
 	}
 }
