@@ -116,6 +116,21 @@ class AppLocalizationsEn extends AppLocalizations {
   String get chatLatencyUnresponsive => 'No Response';
 
   @override
+  String chatBatteryLabel(int percent) {
+    return 'Computer battery $percent%';
+  }
+
+  @override
+  String chatBatteryChargingLabel(int percent) {
+    return 'Computer battery $percent%, charging';
+  }
+
+  @override
+  String chatBatteryPluggedLabel(int percent) {
+    return 'Computer battery $percent%, plugged in';
+  }
+
+  @override
   String get chatLatencyUnresponsiveLabel => 'The Mac isn’t responding';
 
   @override
@@ -1585,6 +1600,18 @@ class AppLocalizationsEn extends AppLocalizations {
   String hostResProcGroup(String name, int count) {
     return '$name ×$count';
   }
+
+  @override
+  String get hostFieldBattery => 'Power';
+
+  @override
+  String get hostBatteryCharging => 'Charging';
+
+  @override
+  String get hostBatteryPlugged => 'Plugged in';
+
+  @override
+  String get hostBatteryOnBattery => 'On battery';
 
   @override
   String get hostUptimeSeconds => '<1m';

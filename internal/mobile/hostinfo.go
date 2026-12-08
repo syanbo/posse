@@ -38,6 +38,7 @@ type HostInfo struct {
 	Terminals        int                  `json:"terminals"`
 	RunningTerminals int                  `json:"runningTerminals"`
 	DaemonMemoryKB   int64                `json:"daemonMemoryKB"`
+	Battery          *HostBattery         `json:"battery,omitempty"`
 	Autostart        *rpc.AutostartStatus `json:"autostart,omitempty"`
 	AutostartError   string               `json:"autostartError,omitempty"`
 }

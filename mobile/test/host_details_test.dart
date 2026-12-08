@@ -610,7 +610,10 @@ void main() {
     (tester) async {
       final rpc = _HostFakeRpc((method, params) async {
         if (method == 'posse.host.info') {
-          return _hostInfoPayload(enabled: true);
+          return {
+            ..._hostInfoPayload(enabled: true),
+            'battery': {'percent': 100, 'plugged': true, 'charging': false},
+          };
         }
         if (method == 'posse.host.memory') {
           return {

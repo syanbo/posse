@@ -138,6 +138,33 @@
   "@chatLatencyUnresponsive": {
     "description": "Status line: short text next to the empty signal icon when pings time out."
   },
+  "chatBatteryLabel": "Computer battery {percent}%",
+  "@chatBatteryLabel": {
+    "description": "Accessibility label for the host computer battery indicator when running on battery.",
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "chatBatteryChargingLabel": "Computer battery {percent}%, charging",
+  "@chatBatteryChargingLabel": {
+    "description": "Accessibility label for the host computer battery indicator while charging.",
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "chatBatteryPluggedLabel": "Computer battery {percent}%, plugged in",
+  "@chatBatteryPluggedLabel": {
+    "description": "Accessibility label for the host computer battery indicator when plugged into AC power and not actively charging.",
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
   "chatLatencyUnresponsiveLabel": "The Mac isn’t responding",
   "@chatLatencyUnresponsiveLabel": {
     "description": "Accessibility label of the latency reading when pings time out."
@@ -2145,6 +2172,22 @@
         "type": "int"
       }
     }
+  },
+  "hostFieldBattery": "Power",
+  "@hostFieldBattery": {
+    "description": "Host details: label of the computer battery and power status row."
+  },
+  "hostBatteryCharging": "Charging",
+  "@hostBatteryCharging": {
+    "description": "Host details: power status when the computer battery is actively charging."
+  },
+  "hostBatteryPlugged": "Plugged in",
+  "@hostBatteryPlugged": {
+    "description": "Host details: power status when the computer is plugged into AC power and not actively charging."
+  },
+  "hostBatteryOnBattery": "On battery",
+  "@hostBatteryOnBattery": {
+    "description": "Host details: power status when the computer is running on battery without AC power."
   },
   "hostUptimeSeconds": "<1m",
   "@hostUptimeSeconds": {

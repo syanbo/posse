@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"posse/internal/agent"
+	"posse/internal/battery"
 	"posse/internal/desk"
 	"posse/internal/gitx"
 	"posse/internal/host"
@@ -27,6 +28,20 @@ import (
 
 // mobileHost 把常驻进程的项目、工作区和终端交给手机服务。
 type mobileHost struct{ d *Daemon }
+
+var daemonHostBattery = battery.NewReader()
+
+func (h mobileHost) HostBattery() *mobile.HostBattery {
+	st := daemonHostBattery.Current()
+	if st == nil {
+		return nil
+	}
+	return &mobile.HostBattery{
+		Percent:  st.Percent,
+		Plugged:  st.Plugged,
+		Charging: st.Charging,
+	}
+}
 
 func (h mobileHost) HostMeta() mobile.HostMeta {
 	return buildMobileHostMeta(runtime.GOOS, runtime.GOARCH, Edition, h.d.runtime != "", Version, Commit)
@@ -58,6 +73,7 @@ func (h mobileHost) HostInfo(ctx context.Context) (mobile.HostInfo, error) {
 		Terminals:        total,
 		RunningTerminals: running,
 		DaemonMemoryKB:   int64(procmem.Footprint(os.Getpid()) >> 10),
+		Battery:          h.HostBattery(),
 	}
 	if !started.IsZero() {
 		info.StartedAt = started.UnixMilli()

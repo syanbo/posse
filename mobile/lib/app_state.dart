@@ -710,6 +710,42 @@ class HostStatusInfo {
   bool get isServer => platform == 'linux' || edition == 'headless';
 }
 
+/// 宿主机电池电量与外接电源状态：经 status.get / worktree.ps / posse.host.info 下发，无电池主机为空。
+class HostBatteryInfo {
+  const HostBatteryInfo({
+    required this.percent,
+    required this.plugged,
+    this.charging = false,
+  });
+
+  final int percent;
+  final bool plugged;
+  final bool charging;
+
+  bool get low => !plugged && percent <= 20;
+
+  static HostBatteryInfo? tryParse(Object? raw) {
+    if (raw is! Map) return null;
+    final pct = raw['percent'];
+    if (pct is! num) return null;
+    return HostBatteryInfo(
+      percent: pct.round().clamp(0, 100),
+      plugged: raw['plugged'] == true,
+      charging: raw['charging'] == true,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is HostBatteryInfo &&
+      other.percent == percent &&
+      other.plugged == plugged &&
+      other.charging == charging;
+
+  @override
+  int get hashCode => Object.hash(percent, plugged, charging);
+}
+
 class SavedComputer {
   SavedComputer({
     required this.id,
@@ -1124,6 +1160,14 @@ class PosseAppModel extends ChangeNotifier {
   /// 最近一次连接或刷新的报错（原样的异常），显示时经 [friendlyError] 按界面语言写。
   Object? error;
   HostStatusInfo? hostStatus;
+  HostBatteryInfo? hostBattery;
+
+  /// 由主机详情页等实时接口同步宿主机电量，数值变化时通知顶栏刷新。
+  void syncHostBattery(HostBatteryInfo? next) {
+    if (hostBattery == next) return;
+    hostBattery = next;
+    notifyListeners();
+  }
   List<RemoteHostSummary> remoteHosts = const [];
   var remoteHostsLoading = false;
   Object? remoteHostsError;
@@ -1442,6 +1486,7 @@ class PosseAppModel extends ChangeNotifier {
         if (now == null) {
           // 断线期间按项目的先后排，连上后拉到新的状态再按状态排；同时清理实时主机能力回退已保存信息
           hostStatus = null;
+          hostBattery = null;
           if (seen != null) {
             runOrder = null;
             tabsStale = true;
@@ -1454,6 +1499,10 @@ class PosseAppModel extends ChangeNotifier {
           // 不等下一轮轮询。重试失败留下的报错也不再作数，不然首页会先闪一下红色的「连不上电脑」
           error = null;
           hostStatus = null;
+          // 同链路 WS→QUIC 热升级时保留已有电量避免顶栏闪隐，由紧随其后的 status.get / worktree.ps 刷新。
+          if (seen == null) {
+            hostBattery = null;
+          }
           unawaited(_fetchName(created, now, id, gen));
           unawaited(refreshWorktrees());
           unawaited(registerPush());
@@ -1575,6 +1624,7 @@ class PosseAppModel extends ChangeNotifier {
       offer = parsed;
       // 无论是否同公钥（同主机不同地址也算切换），一律清理旧实时能力，先回退目标已保存数据
       hostStatus = null;
+      hostBattery = null;
       if (switched) {
         agents = const [];
         worktrees = const [];
@@ -1926,6 +1976,7 @@ class PosseAppModel extends ChangeNotifier {
         serverCapabilities: serverCaps,
       );
       hostStatus = info;
+      hostBattery = HostBatteryInfo.tryParse(status['hostBattery']);
       if (info.remoteSupported) {
         unawaited(refreshRemoteHosts());
       } else if (remoteHosts.isNotEmpty || remoteHostsError != null) {
@@ -2044,6 +2095,7 @@ class PosseAppModel extends ChangeNotifier {
     tabs = const {};
     runOrder = null;
     hostStatus = null;
+    hostBattery = null;
     _resetModelCatalogs(null);
     remoteHosts = const [];
     remoteHostsLoading = false;
@@ -2509,6 +2561,7 @@ class PosseAppModel extends ChangeNotifier {
       ]);
       if (!identical(current, rpc) || seq < _worktreeApplied) return;
       _worktreeApplied = seq;
+      hostBattery = HostBatteryInfo.tryParse(result['hostBattery']);
       worktrees = rows;
       tabs = {for (var i = 0; i < live.length; i++) live[i].id: lists[i]};
       _pruneSessionOrder(

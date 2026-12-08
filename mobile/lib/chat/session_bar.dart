@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 
 import '../app_state.dart';
 import '../l10n/l10n.dart';
 import '../ui/loading.dart';
 import '../workspace/models.dart';
+import 'battery_label.dart';
 import 'context_meter.dart';
 import 'latency_label.dart';
 import 'transcript.dart';
@@ -129,7 +131,7 @@ extension on SessionTitle {
     final style = statusLineStyle(
       state == AgentState.waiting ? c.honey : c.muted,
     );
-    // 一行字的高度：后面几项放进只有一行高的 Wrap，折到第二行的被裁掉
+    // 单行高度：状态文字优先放全，尾部各指标按顺序排入，放不下的整项隐藏（不触发 RenderFlex 溢出，也不裁半截图标）。
     final painter = TextPainter(
       text: TextSpan(text: stateText, style: style),
       textDirection: Directionality.of(context),
@@ -149,7 +151,8 @@ extension on SessionTitle {
           ],
           ConstrainedBox(
             constraints: BoxConstraints(
-              maxWidth: constraints.maxWidth - (glyph ? Ic.glyph + 4 : 0),
+              maxWidth: (constraints.maxWidth - (glyph ? Ic.glyph + 4 : 0))
+                  .clamp(0.0, double.infinity),
             ),
             child: Text(
               stateText,
@@ -159,12 +162,10 @@ extension on SessionTitle {
             ),
           ),
           if (model != null && !ended)
-            Flexible(
+            Expanded(
               child: SizedBox(
                 height: line < Ic.small ? Ic.small : line,
-                child: Wrap(
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  clipBehavior: Clip.hardEdge,
+                child: _SingleLineFitRow(
                   children: [
                     ContextMeter(tab: tab, model: model),
                     LatencyLabel(
@@ -172,6 +173,7 @@ extension on SessionTitle {
                       unresponsive: model.unresponsive,
                       gap: 12,
                     ),
+                    HostBatteryLabel(battery: model.hostBattery, gap: 10),
                     if (nonDirectRouteLabel(
                           l,
                           model.connectedUrl,
@@ -206,5 +208,120 @@ extension on SessionTitle {
         ),
       ],
     );
+  }
+}
+
+/// 单行整项裁剪行：按子项固有宽度从左到右排布，首项起一旦放不下整项便停止绘制并隐藏后续项，
+/// 避免紧约束下子项内部 Row 触发 RenderFlex 溢出或露出半截图标。
+class _SingleLineFitRow extends MultiChildRenderObjectWidget {
+  const _SingleLineFitRow({required super.children});
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderSingleLineFitRow();
+}
+
+class _FitRowParentData extends ContainerBoxParentData<RenderBox> {
+  var visible = false;
+}
+
+class _RenderSingleLineFitRow extends RenderBox
+    with
+        ContainerRenderObjectMixin<RenderBox, _FitRowParentData>,
+        RenderBoxContainerDefaultsMixin<RenderBox, _FitRowParentData> {
+  @override
+  void setupParentData(RenderBox child) {
+    if (child.parentData is! _FitRowParentData) {
+      child.parentData = _FitRowParentData();
+    }
+  }
+
+  @override
+  void performLayout() {
+    final maxW = constraints.maxWidth;
+    final maxH = constraints.maxHeight;
+    final childConstraints = BoxConstraints(
+      minWidth: 0,
+      maxWidth: double.infinity,
+      minHeight: 0,
+      maxHeight: maxH,
+    );
+    var x = 0.0;
+    var overflowed = false;
+    var usedH = 0.0;
+
+    var child = firstChild;
+    while (child != null) {
+      final pd = child.parentData! as _FitRowParentData;
+      child.layout(childConstraints, parentUsesSize: true);
+      final w = child.size.width;
+      final h = child.size.height;
+      if (w <= 0) {
+        pd.visible = false;
+        pd.offset = Offset.zero;
+      } else if (!overflowed && x + w <= maxW + 0.01) {
+        pd.visible = true;
+        pd.offset = Offset(x, 0);
+        x += w;
+        if (h > usedH) usedH = h;
+      } else {
+        overflowed = true;
+        pd.visible = false;
+        pd.offset = Offset.zero;
+      }
+      child = pd.nextSibling;
+    }
+
+    final height = constraints.hasBoundedHeight ? maxH : usedH;
+    child = firstChild;
+    while (child != null) {
+      final pd = child.parentData! as _FitRowParentData;
+      if (pd.visible) {
+        pd.offset = Offset(pd.offset.dx, (height - child.size.height) / 2);
+      }
+      child = pd.nextSibling;
+    }
+    size = constraints.constrain(Size(x, height));
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    var child = firstChild;
+    while (child != null) {
+      final pd = child.parentData! as _FitRowParentData;
+      if (pd.visible) {
+        context.paintChild(child, pd.offset + offset);
+      }
+      child = pd.nextSibling;
+    }
+  }
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
+    var child = lastChild;
+    while (child != null) {
+      final pd = child.parentData! as _FitRowParentData;
+      if (pd.visible) {
+        final hit = result.addWithPaintOffset(
+          offset: pd.offset,
+          position: position,
+          hitTest: (res, transformed) =>
+              child!.hitTest(res, position: transformed),
+        );
+        if (hit) return true;
+      }
+      child = pd.previousSibling;
+    }
+    return false;
+  }
+
+  @override
+  void visitChildrenForSemantics(RenderObjectVisitor visitor) {
+    var child = firstChild;
+    while (child != null) {
+      final pd = child.parentData! as _FitRowParentData;
+      if (pd.visible) visitor(child);
+      child = pd.nextSibling;
+    }
   }
 }

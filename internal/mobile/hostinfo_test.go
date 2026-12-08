@@ -12,6 +12,7 @@ type infoFakeHost struct {
 	*fakeHost
 	info         HostInfo
 	infoErr      error
+	battery      *HostBattery
 	mem          rpc.DaemonMemoryResult
 	memErr       error
 	lastExpanded []string
@@ -23,6 +24,10 @@ type infoFakeHost struct {
 
 func (h *infoFakeHost) HostInfo(ctx context.Context) (HostInfo, error) {
 	return h.info, h.infoErr
+}
+
+func (h *infoFakeHost) HostBattery() *HostBattery {
+	return h.battery
 }
 
 func (h *infoFakeHost) HostMemory(ctx context.Context, expanded []string) (rpc.DaemonMemoryResult, error) {
@@ -51,6 +56,7 @@ func TestMobileHostInfoMemoryAndAutostartRPC(t *testing.T) {
 			Terminals:        3,
 			RunningTerminals: 2,
 			DaemonMemoryKB:   32768,
+			Battery:          &HostBattery{Percent: 42, Plugged: false},
 			Autostart: &rpc.AutostartStatus{
 				Supported: true, Kind: "systemd", Managed: true, Writable: true,
 				Installed: true, Enabled: true, Active: true, Linger: "no",
@@ -96,6 +102,28 @@ func TestMobileHostInfoMemoryAndAutostartRPC(t *testing.T) {
 	res := callExpectOK(pNoCap, "posse.host.info", map[string]any{})
 	if res["platform"] != "linux" || res["edition"] != "headless" || res["managed"] != true {
 		t.Fatalf("unexpected posse.host.info: %+v", res)
+	}
+	bat, ok := res["battery"].(map[string]any)
+	if !ok || bat["percent"].(float64) != 42 || bat["plugged"] != false {
+		t.Fatalf("unexpected posse.host.info battery: %+v", res["battery"])
+	}
+
+	// status.get 与 worktree.ps 同样附带宿主机电量（无电池时省略）。
+	host.battery = &HostBattery{Percent: 73, Plugged: true, Charging: true}
+	stRes := callExpectOK(pNoCap, "status.get", map[string]any{})
+	stBat, ok := stRes["hostBattery"].(map[string]any)
+	if !ok || stBat["percent"].(float64) != 73 || stBat["plugged"] != true || stBat["charging"] != true {
+		t.Fatalf("unexpected status.get hostBattery: %+v", stRes["hostBattery"])
+	}
+	wtRes := callExpectOK(pNoCap, "worktree.ps", map[string]any{})
+	wtBat, ok := wtRes["hostBattery"].(map[string]any)
+	if !ok || wtBat["percent"].(float64) != 73 || wtBat["plugged"] != true || wtBat["charging"] != true {
+		t.Fatalf("unexpected worktree.ps hostBattery: %+v", wtRes["hostBattery"])
+	}
+	host.battery = nil
+	stNoBat := callExpectOK(pNoCap, "status.get", map[string]any{})
+	if _, exists := stNoBat["hostBattery"]; exists {
+		t.Fatalf("expected no hostBattery when nil, got %+v", stNoBat["hostBattery"])
 	}
 
 	memRes := callExpectOK(pNoCap, "posse.host.memory", map[string]any{"expanded": []string{"t1"}})

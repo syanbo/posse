@@ -113,6 +113,21 @@ class AppLocalizationsZh extends AppLocalizations {
   String get chatLatencyUnresponsive => '无响应';
 
   @override
+  String chatBatteryLabel(int percent) {
+    return '电脑电量 $percent%';
+  }
+
+  @override
+  String chatBatteryChargingLabel(int percent) {
+    return '电脑电量 $percent%，充电中';
+  }
+
+  @override
+  String chatBatteryPluggedLabel(int percent) {
+    return '电脑电量 $percent%，已接电源';
+  }
+
+  @override
   String get chatLatencyUnresponsiveLabel => '电脑没有响应';
 
   @override
@@ -1508,6 +1523,18 @@ class AppLocalizationsZh extends AppLocalizations {
   String hostResProcGroup(String name, int count) {
     return '$name ×$count';
   }
+
+  @override
+  String get hostFieldBattery => '电源';
+
+  @override
+  String get hostBatteryCharging => '充电中';
+
+  @override
+  String get hostBatteryPlugged => '已接电源';
+
+  @override
+  String get hostBatteryOnBattery => '使用电池';
 
   @override
   String get hostUptimeSeconds => '不足 1 分钟';

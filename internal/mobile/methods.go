@@ -78,6 +78,18 @@ type HostMetaProvider interface {
 	HostMeta() HostMeta
 }
 
+// HostBattery 描述宿主机电池电量与外接电源状态；无电池主机不返回。
+type HostBattery struct {
+	Percent  int  `json:"percent"`
+	Plugged  bool `json:"plugged"`
+	Charging bool `json:"charging,omitempty"`
+}
+
+// HostBatteryProvider 是可选接口，供常驻进程向手机暴露宿主机实时电量与供电状态。
+type HostBatteryProvider interface {
+	HostBattery() *HostBattery
+}
+
 // ChatProvider 是可选接口，供常驻进程向手机暴露草稿工作区的按需创建能力。
 type ChatProvider interface {
 	EnsureChat(ctx context.Context, name string) (string, error)
@@ -498,6 +510,11 @@ func (s *Server) status() map[string]any {
 			out["hostCapabilities"] = hc
 		}
 	}
+	if p, ok := s.host.(HostBatteryProvider); ok {
+		if bat := p.HostBattery(); bat != nil {
+			out["hostBattery"] = bat
+		}
+	}
 	if hasRemote {
 		if existing, ok := out["hostCapabilities"].([]string); ok {
 			found := false
@@ -662,7 +679,13 @@ func (c *conn) dispatch(req request) error {
 			}
 			rows = append(rows, row)
 		}
-		return c.reply(req.ID, map[string]any{"worktrees": rows, "totalCount": len(rows), "truncated": false})
+		resp := map[string]any{"worktrees": rows, "totalCount": len(rows), "truncated": false}
+		if p, ok := s.host.(HostBatteryProvider); ok {
+			if bat := p.HostBattery(); bat != nil {
+				resp["hostBattery"] = bat
+			}
+		}
+		return c.reply(req.ID, resp)
 	case "ui.get":
 		return c.reply(req.ID, map[string]any{"ui": map[string]any{
 			"groupBy": "repo", "sortBy": "recent", "hideSleepingWorkspaces": false, "hideDefaultBranchWorkspace": false,

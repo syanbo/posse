@@ -254,6 +254,24 @@ abstract class AppLocalizations {
   /// **'No Response'**
   String get chatLatencyUnresponsive;
 
+  /// Accessibility label for the host computer battery indicator when running on battery.
+  ///
+  /// In en, this message translates to:
+  /// **'Computer battery {percent}%'**
+  String chatBatteryLabel(int percent);
+
+  /// Accessibility label for the host computer battery indicator while charging.
+  ///
+  /// In en, this message translates to:
+  /// **'Computer battery {percent}%, charging'**
+  String chatBatteryChargingLabel(int percent);
+
+  /// Accessibility label for the host computer battery indicator when plugged into AC power and not actively charging.
+  ///
+  /// In en, this message translates to:
+  /// **'Computer battery {percent}%, plugged in'**
+  String chatBatteryPluggedLabel(int percent);
+
   /// Accessibility label of the latency reading when pings time out.
   ///
   /// In en, this message translates to:
@@ -2755,6 +2773,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{name} ×{count}'**
   String hostResProcGroup(String name, int count);
+
+  /// Host details: label of the computer battery and power status row.
+  ///
+  /// In en, this message translates to:
+  /// **'Power'**
+  String get hostFieldBattery;
+
+  /// Host details: power status when the computer battery is actively charging.
+  ///
+  /// In en, this message translates to:
+  /// **'Charging'**
+  String get hostBatteryCharging;
+
+  /// Host details: power status when the computer is plugged into AC power and not actively charging.
+  ///
+  /// In en, this message translates to:
+  /// **'Plugged in'**
+  String get hostBatteryPlugged;
+
+  /// Host details: power status when the computer is running on battery without AC power.
+  ///
+  /// In en, this message translates to:
+  /// **'On battery'**
+  String get hostBatteryOnBattery;
 
   /// Host details: uptime under one minute.
   ///

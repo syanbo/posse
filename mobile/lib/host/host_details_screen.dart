@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../app_state.dart';
+import '../chat/battery_label.dart';
 import '../chat/latency_label.dart';
 import '../chat/transcript.dart' show chatWho;
 import '../l10n/l10n.dart';
@@ -36,6 +37,7 @@ class HostDetailsData {
     required this.terminals,
     required this.runningTerminals,
     required this.daemonMemoryKB,
+    this.battery,
   });
 
   final String version;
@@ -51,6 +53,7 @@ class HostDetailsData {
   final int terminals;
   final int runningTerminals;
   final int daemonMemoryKB;
+  final HostBatteryInfo? battery;
 
   static HostDetailsData fromJson(Map<String, Object?> raw) {
     return HostDetailsData(
@@ -67,6 +70,7 @@ class HostDetailsData {
       terminals: (raw['terminals'] as num?)?.toInt() ?? 0,
       runningTerminals: (raw['runningTerminals'] as num?)?.toInt() ?? 0,
       daemonMemoryKB: (raw['daemonMemoryKB'] as num?)?.toInt() ?? 0,
+      battery: HostBatteryInfo.tryParse(raw['battery']),
     );
   }
 }
@@ -391,6 +395,7 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
         return;
       }
       final parsed = HostDetailsData.fromJson(raw);
+      widget.model.syncHostBattery(parsed.battery);
       setState(() {
         _info = parsed;
         _infoUnsupported = false;
@@ -826,6 +831,59 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
     }
     if (platformLabel.isNotEmpty) {
       rows.add(_kvRow(c, l.hostFieldPlatform, platformLabel));
+    }
+    final battery = info != null ? info.battery : widget.model.hostBattery;
+    if (battery != null) {
+      rows.add(
+        MergeSemantics(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    l.hostFieldBattery,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: Fs.body, color: c.muted),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  flex: 2,
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: Wrap(
+                      alignment: WrapAlignment.end,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 6,
+                      runSpacing: 2,
+                      children: [
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerRight,
+                          child: HostBatteryLabel(battery: battery, gap: 0),
+                        ),
+                        ExcludeSemantics(
+                          child: Text(
+                            batteryStateText(l, battery),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: Fs.body,
+                              color: battery.low ? c.danger : c.text,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
     }
     if (info != null && info.pid > 0) {
       final uptime = info.startedAtMs > 0
