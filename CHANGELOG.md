@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.76
+
+- 新增宿主机电量与外接电源状态采集（支持 macOS `pmset` 与 Linux `/sys/class/power_supply`，含 USB-C PD 供电识别与非阻塞缓存），随手机端协议接口下发，配合手机端 `0.1.59` 在会话顶栏与主机详情页实时显示电脑剩余电量与供电状态。
+- 升级群聊详情与飞书联动体验：群聊详情融合飞书卡片 2.0 语义并支持内嵌权限审批，修复悬停抖动、消息流卡顿与终端中断未收口问题；飞书结果卡片新增一次性快捷后续操作按钮。
+- 优化息屏遮罩、定时任务与图片预览：手机解锁系统锁屏后保持黑屏遮罩并重构设置分组；定时任务改为消费即已读并与工作区清理保护解耦；图片面板与终端悬停预览按 2 倍图限制显示尺寸。
+
+### English
+
+- Added host computer battery and external power monitoring (supporting macOS `pmset` and Linux `/sys/class/power_supply` including USB-C PD supplies, with non-blocking TTL caching) exposed over the mobile RPC protocol, pairing with mobile `0.1.59` to display live computer battery and power status in the session header and Host Details.
+- Enhanced Group Chat and Feishu integration: brought Feishu Card 2.0 semantics and inline permission approvals into Group Chat details, fixed hover jitter, stream jank, and unclosed terminal interrupts, and added one-shot quick follow-up action buttons to Feishu result cards.
+- Refined screensaver, schedules, and image previews: keep the black privacy veil active after unlocking the Mac from mobile and reorganized settings groups, decoupled schedule read-on-consume from workspace cleanup protection, and capped image panel and terminal hover previews at 2x scale.
+
 ## 0.1.75
 
 - 升级套餐用量展示与防串号能力：浮窗与 CLI 展示各家当前登录账号邮箱，支持 Antigravity 切换 OAuth 账号时自动清空旧读数并刷新防串号；底部状态栏中 Codex 与 Claude 与 Antigravity 一致并排展示 5 小时与每周双窗口（避免短周期归零掩盖已满的周额度），并修复 Grok 免费套餐名重复显示为 `Free Free` 的问题。
