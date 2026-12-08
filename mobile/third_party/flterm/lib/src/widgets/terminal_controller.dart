@@ -310,6 +310,12 @@ abstract class TerminalController extends ChangeNotifier
   /// Shows the soft keyboard and re-enables it if disabled.
   void showKeyboard();
 
+  /// Posse：取出当前未提交的 IME 预编辑文本并复位平台编辑态（无组合态时返回空串）。
+  String takeComposition();
+
+  /// Posse：丢弃当前未提交的 IME 预编辑文本并复位平台编辑态。
+  void discardComposition();
+
   /// Toggles a virtual modifier on or off.
   void toggleMod(Mods mod);
 

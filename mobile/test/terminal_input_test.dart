@@ -238,4 +238,166 @@ void main() {
       client.detach();
     },
   );
+
+  testWidgets(
+    'TerminalInputClient enables suggestions to avoid Android visiblePassword secure keyboard',
+    (tester) async {
+      Map<String, dynamic>? setClientConfig;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.textInput,
+        (call) async {
+          if (call.method == 'TextInput.setClient') {
+            final args = call.arguments as List<dynamic>;
+            setClientConfig = Map<String, dynamic>.from(args[1] as Map);
+          }
+          return null;
+        },
+      );
+      addTearDown(() {
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.textInput,
+          null,
+        );
+      });
+
+      final client = TerminalInputClient()..viewId = 0;
+      client.attach();
+      expect(setClientConfig, isNotNull);
+      expect(setClientConfig!['enableSuggestions'], isTrue);
+      expect(setClientConfig!['obscureText'], isFalse);
+      final inputType = Map<String, dynamic>.from(
+        setClientConfig!['inputType'] as Map,
+      );
+      expect(inputType['name'], isNot('TextInputType.visiblePassword'));
+      client.detach();
+    },
+  );
+
+  test(
+    'TerminalInputClient commits full prefix when exiting composition via prefix-extending insertion or partial replacement',
+    () {
+      final client = TerminalInputClient();
+      final committed = <String>[];
+      final preedits = <String>[];
+      client
+        ..onTextCommitted = committed.add
+        ..onPreeditChanged = preedits.add;
+
+      // 场景 1：输入 'gi' 进入组合态，点击候选 'github' 时 Flutter 发增量 Insertion('thub') 并退出组合。
+      client.updateEditingValueWithDeltas([
+        const TextEditingDeltaInsertion(
+          oldText: ' ',
+          textInserted: 'gi',
+          insertionOffset: 1,
+          selection: TextSelection.collapsed(offset: 3),
+          composing: TextRange(start: 1, end: 3),
+        ),
+      ]);
+      expect(preedits, ['gi']);
+      expect(committed, isEmpty);
+
+      client.updateEditingValueWithDeltas([
+        const TextEditingDeltaInsertion(
+          oldText: ' gi',
+          textInserted: 'thub',
+          insertionOffset: 3,
+          selection: TextSelection.collapsed(offset: 7),
+          composing: TextRange.empty,
+        ),
+      ]);
+      expect(committed, ['github']);
+      expect(preedits, ['gi', '']);
+      expect(client.currentTextEditingValue.text, ' ');
+
+      // 场景 2：输入 'hello' 进入组合态，按空格提交时 Flutter 发 Insertion(' ') 并退出组合。
+      committed.clear();
+      preedits.clear();
+      client.updateEditingValueWithDeltas([
+        const TextEditingDeltaInsertion(
+          oldText: ' ',
+          textInserted: 'hello',
+          insertionOffset: 1,
+          selection: TextSelection.collapsed(offset: 6),
+          composing: TextRange(start: 1, end: 6),
+        ),
+      ]);
+      client.updateEditingValueWithDeltas([
+        const TextEditingDeltaInsertion(
+          oldText: ' hello',
+          textInserted: ' ',
+          insertionOffset: 6,
+          selection: TextSelection.collapsed(offset: 7),
+          composing: TextRange.empty,
+        ),
+      ]);
+      expect(committed, ['hello ']);
+      expect(preedits, ['hello', '']);
+
+      // 场景 3：局部替换退出组合态（'preabc' 中仅替换 'abc' 为 'xyz'）须完整提交 'prexyz'。
+      committed.clear();
+      preedits.clear();
+      client.updateEditingValueWithDeltas([
+        const TextEditingDeltaInsertion(
+          oldText: ' ',
+          textInserted: 'preabc',
+          insertionOffset: 1,
+          selection: TextSelection.collapsed(offset: 7),
+          composing: TextRange(start: 1, end: 7),
+        ),
+      ]);
+      client.updateEditingValueWithDeltas([
+        const TextEditingDeltaReplacement(
+          oldText: ' preabc',
+          replacementText: 'xyz',
+          replacedRange: TextRange(start: 4, end: 7),
+          selection: TextSelection.collapsed(offset: 7),
+          composing: TextRange.empty,
+        ),
+      ]);
+      expect(committed, ['prexyz']);
+      expect(preedits, ['preabc', '']);
+    },
+  );
+
+  test(
+    'TerminalInputClient takeComposition and discardComposition clear preedit and restore sentinel',
+    () {
+      final client = TerminalInputClient();
+      final preedits = <String>[];
+      client.onPreeditChanged = preedits.add;
+
+      expect(client.takeComposition(), '');
+
+      client.updateEditingValueWithDeltas([
+        const TextEditingDeltaInsertion(
+          oldText: ' ',
+          textInserted: 'Do',
+          insertionOffset: 1,
+          selection: TextSelection.collapsed(offset: 3),
+          composing: TextRange(start: 1, end: 3),
+        ),
+      ]);
+      expect(preedits, ['Do']);
+      expect(client.takeComposition(), 'Do');
+      expect(preedits, ['Do', '']);
+      expect(client.hasActiveComposition, isFalse);
+      expect(client.currentTextEditingValue.text, ' ');
+
+      preedits.clear();
+      client.updateEditingValueWithDeltas([
+        const TextEditingDeltaInsertion(
+          oldText: ' ',
+          textInserted: 'rm',
+          insertionOffset: 1,
+          selection: TextSelection.collapsed(offset: 3),
+          composing: TextRange(start: 1, end: 3),
+        ),
+      ]);
+      client.discardComposition();
+      expect(preedits, ['rm', '']);
+      expect(client.hasActiveComposition, isFalse);
+      expect(client.currentTextEditingValue.text, ' ');
+      expect(client.takeComposition(), '');
+    },
+  );
 }

@@ -1217,12 +1217,22 @@ class _TerminalScreenState extends State<TerminalScreen>
   }
 
   /// 专用键和自定义键按程序当前的光标键模式编码，见 [cursorKeysApp]。
-  Future<void> _sendKey(List<int> bytes, {bool enter = false}) => _send(
-    _controller.modeGet(const TerminalMode.cursorKeys())
+  /// Android 开启输入法联想后，未确认的英文单词可能停留在本地组合态：
+  /// Ctrl+C 丢弃未提交预编辑，其余功能键（Tab/Enter/方向键等）先取出预编辑拼在前面按序发出。
+  Future<void> _sendKey(List<int> bytes, {bool enter = false}) {
+    final encoded = _controller.modeGet(const TerminalMode.cursorKeys())
         ? cursorKeysApp(bytes)
-        : bytes,
-    enter: enter,
-  );
+        : bytes;
+    if (bytes.length == 1 && bytes[0] == 0x03) {
+      _controller.discardComposition();
+      return _send(encoded, enter: enter);
+    }
+    final pending = _controller.takeComposition();
+    if (pending.isEmpty) {
+      return _send(encoded, enter: enter);
+    }
+    return _send([...utf8.encode(pending), ...encoded], enter: enter);
+  }
 
   /// 快捷键栏的「清空」：按 [clearKeyTarget] 在草稿栏和远端终端输入框之间分流。
   void _onClearKey() {
@@ -1241,6 +1251,7 @@ class _TerminalScreenState extends State<TerminalScreen>
   /// 清空远端终端的输入框：agent 的输入框可能有好几行，分两次发 [clearLines]，最多清 40 行；
   /// shell 只删当前行，在空行上退格会响铃。
   Future<void> _clearTerminalInput() async {
+    _controller.discardComposition();
     final agent = _liveTab.agent;
     if (agent == null) return _send(const [0x05, 0x15]);
     // 一个键一个键地送，20 行就要 1 秒多，只送一次

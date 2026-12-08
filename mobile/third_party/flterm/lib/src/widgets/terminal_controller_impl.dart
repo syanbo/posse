@@ -568,6 +568,12 @@ class TerminalControllerImpl extends TerminalController
   void hideKeyboard() => _updateKeyboardState(.hidden);
 
   @override
+  String takeComposition() => _textInput.takeComposition();
+
+  @override
+  void discardComposition() => _textInput.discardComposition();
+
+  @override
   bool modeGet(TerminalMode mode) => terminal.modeGet(mode);
 
   @override

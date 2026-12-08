@@ -93,7 +93,11 @@ final class TerminalInputClient with DeltaTextInputClient {
       smartDashesType: .disabled,
       smartQuotesType: .disabled,
       enableDeltaModel: true,
-      enableSuggestions: false,
+      // Posse：不可设为 false：Flutter Android 引擎（TextInputPlugin）见 enableSuggestions == false
+      // 会加上 TYPE_TEXT_VARIATION_VISIBLE_PASSWORD，导致华为等系统将终端识别为密码框，
+      // 强制拉起安全键盘（com.huawei.secime）锁死英文并触发防截屏。
+      // iOS 仍保留 autocorrect: false 以避免英文终端命令被系统自动更正破坏（中文长输入走底部草稿栏）。
+      enableSuggestions: true,
       enableInlinePrediction: false,
       enableInteractiveSelection: false,
       enableIMEPersonalizedLearning: false,
@@ -122,6 +126,27 @@ final class TerminalInputClient with DeltaTextInputClient {
   }
 
   void detach() => _closeConnection();
+
+  /// Posse：取出当前未提交的组合态文本、清空预编辑并复位平台哨兵，供快捷键栏（如 Tab/Enter）
+  /// 先提交再发功能键，避免未提交预编辑被绕过导致乱序或残影。
+  String takeComposition() {
+    if (!hasActiveComposition && !_hadVisiblePreeditText) return '';
+    final text = _value.terminalCommittedText;
+    _clearCommittedCompositionEdit();
+    _hadVisiblePreeditText = false;
+    _onPreeditChanged?.call('');
+    _resetBuffer();
+    return text;
+  }
+
+  /// Posse：丢弃当前未提交的组合态文本并复位平台哨兵，供 Ctrl+C / 清空 / Exit 等中断操作调用。
+  void discardComposition() {
+    if (!hasActiveComposition && !_hadVisiblePreeditText) return;
+    _clearCommittedCompositionEdit();
+    _hadVisiblePreeditText = false;
+    _onPreeditChanged?.call('');
+    _resetBuffer();
+  }
 
   @override
   void didChangeInputControl(TextInputControl? _, TextInputControl? _) {}
@@ -313,15 +338,20 @@ final class TerminalInputClient with DeltaTextInputClient {
     final hasActiveComposition = _value.hasTerminalComposingRange;
     final hasVisiblePreeditText = preeditText.isNotEmpty;
     var committedFromDelta = false;
-    final String? committedText = switch (delta) {
-      TextEditingDeltaInsertion(:final textInserted)
-          when !hasActiveComposition =>
-        textInserted,
-      TextEditingDeltaReplacement(:final replacementText)
-          when !hasActiveComposition =>
-        replacementText,
-      _ => null,
-    };
+    final String? committedText = _hadVisiblePreeditText
+        // Posse：从可见组合态退出时，Flutter 对同前缀补全（如 'gi' -> 'github' 或 'hello' -> 'hello '）
+        // 或局部替换会发增量 Insertion/Replacement；必须由下方 _commitEndedCompositionFromValue()
+        // 提交应用 delta 后的完整 _value.terminalCommittedText，避免吞掉组合前缀。
+        ? null
+        : switch (delta) {
+            TextEditingDeltaInsertion(:final textInserted)
+                when !hasActiveComposition =>
+              textInserted,
+            TextEditingDeltaReplacement(:final replacementText)
+                when !hasActiveComposition =>
+              replacementText,
+            _ => null,
+          };
 
     if (committedText != null) {
       _commitInputText(committedText, fromComposition: fromCompositionInBatch);
