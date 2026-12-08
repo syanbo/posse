@@ -138,6 +138,13 @@ type discPoll struct {
 	gen   int64 // 发出时的意图代号（discGen）
 }
 
+type discStatEntry struct {
+	missing bool
+	at      time.Time
+}
+
+const discStatTTL = 5 * time.Second
+
 // discDetail 是打开的讨论在窗口里的样子：只有读进来的那几页消息。
 type discDetail struct {
 	key     string
@@ -153,13 +160,25 @@ type discDetail struct {
 	md        map[string][]mdBlock    // 消息 ID → 解析好的 Markdown（正文不会改，解析一次），跟着窗口回收
 	live      map[string]string       // worker 终端的实时状态，每次轮询都换
 	progress  map[string]discProgress // 本机活跃执行的实时进度，每次轮询都换
-	collab    *discCollab             // 局域网协作的状态，每次轮询都换
+	collab    *discCollab             // 局域网协作的状态：分享的、加入的讨论才有，每次都带
 	scroll    ui.ScrollState          // 每个群聊独立的滚动状态，防止分屏双群聊共用 Handle 或切焦点跳顶
+	list      ui.ListState            // 消息区虚拟列表状态（按群聊独立保持，仅构建可见区消息）
+	listReady bool                    // 是否已完成首帧 FollowEnd 初始化
 	follow    bool                    // 停在底部：新消息来了跟着滚（按群聊独立保持）
 	seen      int64                   // 该群聊看过的最新序号（按群聊独立计算未读气泡）
 	// summaryMD 是解析好的摘要，summarySrc 是它对应的原文（摘要换了才重新解析）
 	summaryMD  []mdBlock
 	summarySrc string
+
+	// 派生查询索引缓存（仅界面线程读写），避免每帧在渲染消息时 O(N) 扫描 msgs/execs 与同步 os.Stat
+	indexGen    int64
+	msgSig      [4]any
+	msgIdx      map[string]int
+	answeredQ   map[string]bool
+	execSig     [3]int64
+	execByMsg   map[string][]string
+	retriedExec map[string]bool
+	statCache   map[string]discStatEntry
 }
 
 // alive 报告执行卡上的 worker 终端现在还在不在：按实时状态，没有时用执行记录带来的。
@@ -198,13 +217,90 @@ func (d *discDetail) trim(keepNewest bool) {
 			delete(d.execs, id)
 		}
 	}
+	if len(d.statCache) > 256 {
+		clear(d.statCache)
+	}
+	d.invalidateIndex()
+}
+
+func (d *discDetail) invalidateIndex() {
+	d.indexGen++
+}
+
+func (d *discDetail) ensureMsgIndex() {
+	var firstID, lastID string
+	if n := len(d.msgs); n > 0 {
+		firstID, lastID = d.msgs[0].ID, d.msgs[n-1].ID
+	}
+	sig := [4]any{len(d.msgs), firstID, lastID, d.indexGen}
+	if d.msgIdx != nil && d.msgSig == sig {
+		return
+	}
+	d.msgSig = sig
+	if d.msgIdx == nil {
+		d.msgIdx = make(map[string]int, len(d.msgs))
+	} else {
+		clear(d.msgIdx)
+	}
+	if d.answeredQ == nil {
+		d.answeredQ = make(map[string]bool)
+	} else {
+		clear(d.answeredQ)
+	}
+	for i, m := range d.msgs {
+		d.msgIdx[m.ID] = i
+		if m.Kind == "answer" && m.Question != "" {
+			d.answeredQ[m.Question] = true
+		}
+	}
+}
+
+func (d *discDetail) ensureExecIndex() {
+	sig := [3]int64{int64(len(d.execs)), d.rev, d.indexGen}
+	if d.execByMsg != nil && d.execSig == sig {
+		return
+	}
+	d.execSig = sig
+	if d.execByMsg == nil {
+		d.execByMsg = make(map[string][]string, len(d.execs))
+	} else {
+		clear(d.execByMsg)
+	}
+	if d.retriedExec == nil {
+		d.retriedExec = make(map[string]bool)
+	} else {
+		clear(d.retriedExec)
+	}
+	for id, x := range d.execs {
+		if x.Message != "" {
+			d.execByMsg[x.Message] = append(d.execByMsg[x.Message], id)
+		}
+		if x.RetryOf != "" {
+			d.retriedExec[x.RetryOf] = true
+		}
+	}
+}
+
+func (d *discDetail) msgIndex(id string) int {
+	if id == "" {
+		return -1
+	}
+	d.ensureMsgIndex()
+	if i, ok := d.msgIdx[id]; ok && i >= 0 && i < len(d.msgs) && d.msgs[i].ID == id {
+		return i
+	}
+	// 兼容外部（如单测）原地修改 d.msgs 某项 ID 的情况：触发一次重建后再查
+	d.indexGen++
+	d.ensureMsgIndex()
+	if i, ok := d.msgIdx[id]; ok && i >= 0 && i < len(d.msgs) && d.msgs[i].ID == id {
+		return i
+	}
+	return -1
 }
 
 func (d *discDetail) msg(id string) *discMessage {
-	for i := range d.msgs {
-		if d.msgs[i].ID == id {
-			return &d.msgs[i]
-		}
+	if i := d.msgIndex(id); i >= 0 {
+		return &d.msgs[i]
 	}
 	return nil
 }
@@ -220,9 +316,18 @@ func (d *discDetail) member(id string) *discMember {
 
 // execsFor 是这条消息上每个目标成员最近的一轮执行（重试过的取最后一轮），按目标先后顺序排好。
 func (d *discDetail) execsFor(msgID string, targets []discTargetRef) []discExec {
-	latest := map[string]discExec{}
-	for _, x := range d.execs {
-		if x.Message != msgID {
+	if len(d.execs) == 0 {
+		return nil
+	}
+	d.ensureExecIndex()
+	ids := d.execByMsg[msgID]
+	if len(ids) == 0 {
+		return nil
+	}
+	latest := make(map[string]discExec, len(ids))
+	for _, id := range ids {
+		x, ok := d.execs[id]
+		if !ok || x.Message != msgID {
 			continue
 		}
 		if cur, ok := latest[x.Member]; !ok || x.CreatedAt.After(cur.CreatedAt) {
@@ -233,7 +338,7 @@ func (d *discDetail) execsFor(msgID string, targets []discTargetRef) []discExec 
 		return nil
 	}
 	out := make([]discExec, 0, len(latest))
-	seen := map[string]bool{}
+	seen := make(map[string]bool, len(latest))
 	for _, t := range targets {
 		if x, ok := latest[t.ID]; ok {
 			out = append(out, x)
@@ -248,6 +353,20 @@ func (d *discDetail) execsFor(msgID string, targets []discTargetRef) []discExec 
 	}
 	slices.SortFunc(extra, func(a, b discExec) int { return a.CreatedAt.Compare(b.CreatedAt) })
 	return append(out, extra...)
+}
+
+// attachmentMissing 报告附件路径在磁盘上是否缺失，短时缓存结果避免每帧重绘同步执行 os.Stat。
+func (d *discDetail) attachmentMissing(abs string) bool {
+	now := time.Now()
+	if e, ok := d.statCache[abs]; ok && now.Sub(e.at) < discStatTTL {
+		return e.missing
+	}
+	_, err := os.Stat(abs)
+	if d.statCache == nil {
+		d.statCache = make(map[string]discStatEntry)
+	}
+	d.statCache[abs] = discStatEntry{missing: err != nil, at: now}
+	return err != nil
 }
 
 // merge 把增量并进来：消息按 ID 替换或按序号插入，执行、成员按 ID 替换，关键消息跟着消息的标记增减。
@@ -301,6 +420,7 @@ func newDiscDetail(v discView) *discDetail {
 func (b *discBoard) stickBottom() {
 	if b.d != nil {
 		b.d.follow, b.d.scroll.Y = true, math.MaxFloat32
+		b.d.list.ScrollToEnd()
 	}
 }
 
@@ -1013,6 +1133,7 @@ func (a *app) wsLabel(id string) string {
 }
 
 // discMessages 画消息列表：停在底部时跟着新消息走；往上翻着时不动，底部给一个新消息提示。
+// 使用 ui.List 虚拟列表只构建视口内（及相邻预取）的消息，避免长对话每次重绘全量搭建与排版。
 func (a *app) discMessages(c *ui.Context, d *discDetail, visible bool) {
 	t, m := c.Theme(), L(c)
 	b := &a.disc
@@ -1023,14 +1144,25 @@ func (a *app) discMessages(c *ui.Context, d *discDetail, visible bool) {
 	if len(d.msgs) > 0 {
 		last = d.msgs[len(d.msgs)-1].Seq
 	}
-	// 跟随只看是不是正好在底：跟随时布局把 MaxFloat32 夹成正好 MaxY，离开一点就是用户滚了
-	// （慢慢滚的触控板一帧只动一两像素，滚轮刚起步的一帧也不到 4 像素，借底部容差会被拉回去）
-	atEnd := s.MaxY <= 0 || s.Y >= s.MaxY
-	if !atEnd {
-		d.follow = false
-	}
-	if d.follow && (!isCurrent || b.reveal == "") {
-		s.Y = math.MaxFloat32
+	// 跟随只看是不是正好在底：ui.List 在离开底部时自动停止 FollowEnd，滚回底部时自动恢复；
+	// 首帧按 d.follow 初始化 FollowEnd，避免显式定位到顶部/指定偏移时被拉到底部；
+	// 显式 stickBottom 帧（s.Y == math.MaxFloat32）不因上一帧尚未落底的 AtEnd() 瞬态清掉 d.follow。
+	atEnd := s.MaxY <= 0 || s.Y >= s.MaxY-0.5
+	if d.listReady {
+		if s.Y == math.MaxFloat32 && !d.moreAfter {
+			d.follow = true
+		} else if !atEnd || !d.list.AtEnd() {
+			d.follow = false
+		} else if !d.moreAfter {
+			d.follow = true
+		}
+		d.list.FollowEnd = !d.moreAfter
+	} else {
+		d.list.FollowEnd = d.follow && !d.moreAfter
+		if !atEnd {
+			d.follow = false
+			d.list.FollowEnd = false
+		}
 	}
 	if visible && atBottom && last > 0 && !d.moreAfter {
 		d.seen = max(d.seen, last)
@@ -1038,18 +1170,51 @@ func (a *app) discMessages(c *ui.Context, d *discDetail, visible bool) {
 			a.markDiscRead(d.key, d.info.MsgSeq)
 		}
 	}
-	d.follow = atEnd && !d.moreAfter
 	box := ui.Box(c).Grow(1).MinHeight(0)
 	if isCurrent {
 		b.view = box.Bounds()
 	}
 	a.discThumbs.wanted = 0
+	const inset = discContentInset - discMessagePadX
+	msgOffset := 0
+	if d.more {
+		msgOffset = 1
+	}
+	rowCount := msgOffset + len(d.msgs)
+	if d.moreAfter {
+		rowCount++
+	}
+	if isCurrent && b.reveal != "" {
+		if idx := d.msgIndex(b.reveal); idx >= 0 {
+			rowIdx := msgOffset + idx
+			if b.flash == b.reveal {
+				d.list.ScrollTo(rowIdx, ui.Center)
+			} else {
+				d.list.ScrollIntoView(rowIdx)
+			}
+			b.reveal, b.revealed = "", b.reveal
+		}
+	}
 	box.Children(func() {
-		ui.Scroll(c).Fill().TrackScroll(s).Children(func() {
-			// 消息行本身有内边距，两层加起来让头像与输入区的两端对齐。
-			const inset = discContentInset - discMessagePadX
-			ui.Column(c).Padding(12, inset, 16, inset).Gap(16).Children(func() {
-				if d.more {
+		if rowCount == 0 {
+			ui.Scroll(c).Fill().TrackScroll(s).Children(func() {
+				ui.Column(c).Padding(12, inset, 16, inset).Gap(16).Children(func() {
+					ui.Text(c, m.DiscNoMessagesHint()).Padding(0, discMessagePadX).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.5)
+				})
+			})
+		} else {
+			d.list.Key = func(i int) any {
+				if d.more && i == 0 {
+					return "older"
+				}
+				mi := i - msgOffset
+				if mi >= 0 && mi < len(d.msgs) {
+					return d.msgs[mi].ID
+				}
+				return "newer"
+			}
+			ui.List(c, &d.list, rowCount, func(i int) {
+				if d.more && i == 0 {
 					ui.Row(c.Key("older")).Justify(ui.Center).Children(func() {
 						label := m.DiscLoadOlder()
 						if b.older {
@@ -1059,26 +1224,25 @@ func (a *app) discMessages(c *ui.Context, d *discDetail, visible bool) {
 							a.loadOlder(d.key)
 						}
 					})
+					return
 				}
-				if len(d.msgs) == 0 {
-					ui.Text(c, m.DiscNoMessagesHint()).Padding(0, discMessagePadX).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.5)
+				mi := i - msgOffset
+				if mi >= 0 && mi < len(d.msgs) {
+					a.discMessageRow(c, d, d.msgs[mi])
+					return
 				}
-				for _, msg := range d.msgs {
-					a.discMessageRow(c, d, msg)
-				}
-				if d.moreAfter {
-					ui.Row(c.Key("newer")).Justify(ui.Center).Children(func() {
-						label := m.DiscLoadNewer()
-						if b.older {
-							label = m.CommonLoading()
-						}
-						if pressable(textButton(c, label)).Clicked() && !b.older {
-							a.loadNewer(d.key)
-						}
-					})
-				}
-			})
-		})
+				ui.Row(c.Key("newer")).Justify(ui.Center).Children(func() {
+					label := m.DiscLoadNewer()
+					if b.older {
+						label = m.CommonLoading()
+					}
+					if pressable(textButton(c, label)).Clicked() && !b.older {
+						a.loadNewer(d.key)
+					}
+				})
+			}).Fill().TrackScroll(s).Padding(12, inset, 16, inset).Gap(16)
+			d.listReady = true
+		}
 		if d.moreAfter {
 			// 看着更早的一段：新消息没接上来，给回到最新的入口
 			ui.Row(c).Absolute().Bottom(12).Left(0).Right(0).Justify(ui.Center).Children(func() {
@@ -1117,8 +1281,10 @@ func (a *app) discMessages(c *ui.Context, d *discDetail, visible bool) {
 				})
 				elevFloat(c, pill)
 				if pill.Clicked() {
-					d.follow = true
-					s.ScrollTo(0, math.MaxFloat32, ui.Smooth)
+					// 虚拟列表底部可能存在未测高的长消息，直接通过 list.ScrollToEnd 按末尾行锚点精确落底并恢复跟随。
+					d.follow, s.Y = true, math.MaxFloat32
+					d.list.FollowEnd = true
+					d.list.ScrollToEnd()
 				}
 			})
 		}
@@ -1149,10 +1315,6 @@ func (a *app) discMessageRow(c *ui.Context, d *discDetail, msg discMessage) {
 	// 自己发的话（发言、请求、回答）靠右、强调色淡底，和别人、Agent 的消息分开
 	own := !other && (msg.Kind == "user" || msg.Kind == "answer")
 	row := ui.Row(c.Key(msg.ID)).Gap(12).AlignItems(ui.Start).Padding(6, discMessagePadX).Radius(rControl)
-	if b.reveal == msg.ID {
-		row.ScrollIntoView()
-		b.reveal, b.revealed = "", msg.ID
-	}
 	// 消息不铺底色（悬停只露出按钮，@ 你的靠「@你」标签），只有跳过去时高亮一下
 	if b.flash == msg.ID {
 		row.Background(colors(t).mark)
@@ -1160,7 +1322,17 @@ func (a *app) discMessageRow(c *ui.Context, d *discDetail, msg discMessage) {
 	hovered := row.Hovered() && !archived
 	row.Children(func() {
 		if own {
-			a.discOwnMessage(c, d, msg, hovered)
+			bubbleCol := a.discOwnMessage(c, d, msg)
+			if hovered {
+				// 绝对定位脱离流式布局，避免窄窗或宽气泡悬停时挤压正文重新折行导致剧烈抖动。
+				actionsW := 2*compactBox() + 2 + 4 + 2*hairline
+				left := float32(discMessagePadX)
+				rowRect, colRect := row.LayoutBounds(), bubbleCol.LayoutBounds()
+				if rowRect.W > 0 && colRect.W > 0 {
+					left = max(left, colRect.X-rowRect.X-actionsW-8)
+				}
+				a.discMessageActions(c, d, msg).Absolute().Top(4).Left(left)
+			}
 			return
 		}
 		// 头像：绑定全局角色的成员显示角色圆形头像，其余成员显示 agent 图标，人是他的头像（没有画首字）；名字按身份取最新的
@@ -1180,14 +1352,10 @@ func (a *app) discMessageRow(c *ui.Context, d *discDetail, msg discMessage) {
 			a.personAvatar(c, avatar, author, tileMedium())
 		}
 		ui.Column(c).Grow(1).Shrink(1).Basis(0).MinWidth(0).Gap(6).Children(func() {
-			// 行高按悬停按钮定好：按钮出现、消失时不跳
+			// 行高固定为 compactBox()；悬停操作条采用绝对定位浮在右上角，出现与消失零高度变化。
 			ui.Row(c).Gap(8).AlignItems(ui.Center).MinHeight(compactBox()).Children(func() {
 				ui.Text(c, author).FontSize(fsBody).FontWeight(fwMedium).Shrink(0)
 				a.discMessageTags(c, d, msg, colors(t).tint)
-				ui.Spacer(c)
-				if hovered {
-					a.discMessageActions(c, d, msg)
-				}
 			})
 			a.discMessageBody(c, d, msg, false)
 			if msg.Kind == "question" && !archived && d.execs[msg.Execution].State == "waiting" && !answered(d, msg) && d.mine(d.execs[msg.Execution].Owner) {
@@ -1263,6 +1431,10 @@ func (a *app) discMessageRow(c *ui.Context, d *discDetail, msg discMessage) {
 				}
 			}
 		})
+		if hovered {
+			// 绝对定位浮在行右上角（与首行中心垂直对齐），彻底避免操作条 Padding 撑高行高触发吸底抖动。
+			a.discMessageActions(c, d, msg).Absolute().Top(4).Right(discMessagePadX)
+		}
 	})
 	contextMenu(c, row, func(pm *popMenu) {
 		if !archived && pm.Item(m.DiscQuote()).Icon(iconQuote).Chosen() {
@@ -1285,15 +1457,14 @@ func (a *app) discMessageRow(c *ui.Context, d *discDetail, msg discMessage) {
 }
 
 // discOwnMessage 是自己发的一条：靠右、最宽八成，用轻淡圆角气泡承载正文与引用，和成员回复自然分层；
-// 标签和时间排在气泡上方，悬停操作条浮在左侧空白，出现与消失时不挤动内容。
-func (a *app) discOwnMessage(c *ui.Context, d *discDetail, msg discMessage, hovered bool) {
+// 标签和时间排在气泡上方，返回气泡列供外层定位悬停操作条，出现与消失时不挤动内容。
+func (a *app) discOwnMessage(c *ui.Context, d *discDetail, msg discMessage) ui.Element {
 	t, m := c.Theme(), L(c)
+	var bubbleCol ui.Element
 	ui.Column(c).Grow(1).Shrink(1).Basis(0).MinWidth(0).Gap(6).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Start).Justify(ui.End).Children(func() {
-			if hovered {
-				a.discMessageActions(c, d, msg)
-			}
-			ui.Column(c).Gap(4).AlignItems(ui.End).MaxWidthPercent(80).Shrink(1).MinWidth(0).Children(func() {
+			bubbleCol = ui.Column(c.Key("own-col-" + msg.ID)).Gap(4).AlignItems(ui.End).MaxWidthPercent(80).Shrink(1).MinWidth(0)
+			bubbleCol.Children(func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Justify(ui.End).MinHeight(compactBox()).Children(func() {
 					a.discMessageTags(c, d, msg, colors(t).tint)
 				})
@@ -1315,6 +1486,7 @@ func (a *app) discOwnMessage(c *ui.Context, d *discDetail, msg discMessage, hove
 			}
 		}
 	})
+	return bubbleCol
 }
 
 // discMessageTags 是名字后面的一串小标：问题、失败、回答的说明，@ 的成员和人，关键标记，时间。
@@ -1357,10 +1529,13 @@ func (a *app) discMessageTags(c *ui.Context, d *discDetail, msg discMessage, chi
 }
 
 // discMessageActions 是悬停时的引用、标关键两个按钮（不悬停时不生成：看不见又点不动的按钮不留在辅助功能里），
-// 同样的操作在右键菜单里也有。
-func (a *app) discMessageActions(c *ui.Context, d *discDetail, msg discMessage) {
+// 同样的操作在右键菜单里也有。外层以不透明底加细边悬浮呈现，避免与长标签重叠时透字。
+func (a *app) discMessageActions(c *ui.Context, d *discDetail, msg discMessage) ui.Element {
 	t, m := c.Theme(), L(c)
-	ui.Row(c).Gap(2).Padding(2).Radius(rRow).Background(colors(t).fill).Shrink(0).Children(func() {
+	p := colors(t)
+	bar := ui.Row(c.Key("actions-" + msg.ID)).Gap(2).Padding(2).Radius(rRow).
+		Background(p.fill.Over(p.card)).BorderWidth(hairline).BorderColor(p.line).Shrink(0)
+	bar.Children(func() {
 		if pressable(iconButtonSized(c.Key("quote-"+msg.ID), iconQuote, m.DiscQuote(), compactBox(), smallIcon())).Clicked() {
 			a.quoteDiscMessage(d, msg)
 		}
@@ -1373,10 +1548,10 @@ func (a *app) discMessageActions(c *ui.Context, d *discDetail, msg discMessage) 
 		bg := ui.Transparent
 		fg := t.TextMuted
 		if msg.KeyAt != nil {
-			fg = colors(t).honey
+			fg = p.honey
 		}
 		if starBtn.Hovered() {
-			bg = colors(t).fillHi
+			bg = p.fillHi
 			if msg.KeyAt == nil {
 				fg = t.Text
 			}
@@ -1390,6 +1565,7 @@ func (a *app) discMessageActions(c *ui.Context, d *discDetail, msg discMessage) 
 			go a.discussionRequest().discCall("discussion.key", map[string]any{"message": msg.ID, "on": msg.KeyAt == nil})
 		}
 	})
+	return bar
 }
 
 // discMessageBody 是一条消息的内容：引用、正文（回复按 Markdown）、报告文件、附件。
@@ -1434,12 +1610,11 @@ func (a *app) discMessageBody(c *ui.Context, d *discDetail, msg discMessage, inB
 }
 
 func answered(d *discDetail, q discMessage) bool {
-	for _, m := range d.msgs {
-		if m.Kind == "answer" && m.Question == q.Question {
-			return true
-		}
+	if q.Question == "" {
+		return false
 	}
-	return false
+	d.ensureMsgIndex()
+	return d.answeredQ[q.Question]
 }
 
 // quoteBlock 是消息里引用的原文：作者和第一行，点了跳过去。nested 表示嵌在气泡/输入卡内，改用反色底与同心小圆角。
@@ -1485,7 +1660,9 @@ func (a *app) quoteBlock(c *ui.Context, d *discDetail, id string, nested bool) {
 
 // firstLineText 是正文第一行有字的内容，去掉 Markdown 的标题、列表和引用记号。
 func firstLineText(s string) string {
-	for _, line := range strings.Split(s, "\n") {
+	for s != "" {
+		line, rest, _ := strings.Cut(s, "\n")
+		s = rest
 		line = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), "#>-*` "))
 		if line != "" {
 			return line
@@ -1512,8 +1689,7 @@ func (a *app) attachmentChips(c *ui.Context, d *discDetail, msg discMessage) {
 	var pics, files []shown
 	for _, att := range msg.Attachments {
 		abs := filepath.Join(root, att.Path)
-		_, err := os.Stat(abs)
-		it := shown{att: att, abs: abs, missing: err != nil}
+		it := shown{att: att, abs: abs, missing: d.attachmentMissing(abs)}
 		if !it.missing && isImagePath(att.Name) && !a.discThumbs.failed(abs) {
 			pics = append(pics, it)
 			continue
@@ -1846,12 +2022,8 @@ func (a *app) execLine(c *ui.Context, d *discDetail, x discExec, name, text, gly
 
 // retried 是这一轮已经重试过（有更新的一轮）。
 func retried(d *discDetail, x discExec) bool {
-	for _, o := range d.execs {
-		if o.RetryOf == x.ID {
-			return true
-		}
-	}
-	return false
+	d.ensureExecIndex()
+	return d.retriedExec[x.ID]
 }
 
 // discPausedBanner：成员的队列暂停了（worker 中断、启动失败、常驻进程重启）且还有排队的请求时，给「重新启动并继续」。
@@ -2570,6 +2742,7 @@ func (a *app) loadPage(key, mode string, params map[string]any, jump string) {
 				d.progress = v.Progress
 			}
 			d.follow = false
+			d.list.HoldPlace()
 			switch mode {
 			case "older":
 				var add []discMessage
@@ -2598,6 +2771,7 @@ func (a *app) loadPage(key, mode string, params map[string]any, jump string) {
 				d.trim(true)
 			case "around":
 				d.msgs, d.more, d.moreAfter = v.Messages, v.More, v.MoreAfter
+				d.list, d.listReady = ui.ListState{}, false
 				d.trim(true)
 			}
 			if jump != "" {
@@ -2644,6 +2818,7 @@ func (a *app) jumpLatest() {
 func (a *app) discJump(d *discDetail, id string, seq int64) {
 	b := &a.disc
 	d.follow = false
+	d.list.HoldPlace()
 	if d.msg(id) != nil {
 		b.reveal, b.flash, b.flashAt = id, id, time.Now()
 		return
@@ -2762,6 +2937,11 @@ func (q discussionRequest) askCleanAttachments(m locales.Messages, key string) {
 			if failed != nil {
 				q.update(func() { a.err = m.TrashMoveError(errtext.Text(failed)) })
 			}
+			q.update(func() {
+				if det := a.discDetailFor(key); det != nil {
+					clear(det.statCache)
+				}
+			})
 			q.refresh()
 		})
 	})

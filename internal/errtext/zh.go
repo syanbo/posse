@@ -492,6 +492,8 @@ var zh = [][2]string{
 	// 讨论（执行卡上的原因和操作的报错）
 	{"worker terminal exited (code %d) before reporting", "worker 终端在汇报前退出了（退出码 {1}）"},
 	{"worker agent exited before reporting", "worker 里的 agent 在汇报前退出了"},
+	{"interrupted in terminal", "已在终端中中断"},
+	{"worker stopped without reporting", "worker 未汇报就停止了"},
 	{"worker start was interrupted", "启动 worker 时被打断了"},
 	{"worker is no longer running", "worker 已经不在运行"},
 	{"worker task is gone", "worker 的任务已经不在了"},

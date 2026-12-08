@@ -738,8 +738,14 @@ func TestDiscussionJumpFar(t *testing.T) {
 	if d.msg("old5") == nil || a.disc.revealed != "old5" || !d.moreAfter || len(d.msgs) > discWindow {
 		t.Fatalf("far jump: loaded %v revealed %q moreAfter %v len %d", d.msg("old5") != nil, a.disc.revealed, d.moreAfter, len(d.msgs))
 	}
-	if !tt.HasText("跳到最新") || !tt.HasText("加载更新的消息") {
+	if !tt.HasText("跳到最新") {
 		t.Fatal("no way back to the latest messages")
+	}
+	// 虚拟列表只渲染视口附近的行；滚到当前页尾部后能看到「加载更新的消息」入口
+	d.list.ScrollToEnd()
+	tt.Frame()
+	if !tt.HasText("加载更新的消息") {
+		t.Fatal("no load-newer entry at the end of an earlier window")
 	}
 	// 看着远处时来的新消息不接上来
 	d.merge(discView{Discussion: d.info, Messages: []discMessage{{ID: "new", Seq: 5000, Kind: "user", Body: "new"}}})

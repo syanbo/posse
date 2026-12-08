@@ -969,6 +969,7 @@ func (d *Daemon) terminalSend(ctx context.Context, raw json.RawMessage) (any, er
 		if err := s.Send([]byte(p.Text)); err != nil {
 			return nil, err
 		}
+		d.noteTerminalUserInput(s, []byte(p.Text))
 	}
 	if p.Enter {
 		if p.Text != "" {
@@ -981,6 +982,7 @@ func (d *Daemon) terminalSend(ctx context.Context, raw json.RawMessage) (any, er
 		if err := s.Send([]byte(k)); err != nil {
 			return nil, err
 		}
+		d.noteTerminalUserInput(s, []byte(k))
 	}
 	if p.Text != "" || p.Enter || len(keys) > 0 {
 		d.markScheduleRunReadByWorker(s.ID)
@@ -1721,6 +1723,11 @@ func (d *Daemon) hookEvent(ctx context.Context, raw json.RawMessage) (any, error
 	res.AgentState = next
 	if p.Agent == "codex" && (p.Event == "Stop" || p.Event == "Interrupt") {
 		d.discKick()
+		if stoppedAt, ok := s.codexTurnStopped(); ok {
+			time.AfterFunc(discIdleInterruptGrace, func() {
+				d.checkDiscWorkerIdle(s, gen, stoppedAt)
+			})
+		}
 	}
 	// 会话 ID 和 agent 退出都从 hook 来；标题、进程检查发现的变化由 agentLoop 记（不在 PTY 读协程里写库）
 	d.saveResume(s, false)
@@ -1850,6 +1857,9 @@ func keepWorking(st, cur host.AgentState) host.AgentState {
 
 // afterAgent 是非退出状态记下之后的后续：未读、推送、防休眠、投递提醒。
 func (d *Daemon) afterAgent(s *session, prev host.AgentState, st host.AgentState) {
+	if st.Status == agent.StatusWorking || st.Status == agent.StatusWaiting {
+		s.noteBusy(st.At)
+	}
 	s.noteStatus(prev.Status, st.Status)
 	d.schedulePush(s, prev.Status, st.Status)
 	d.refreshAwake()
@@ -1857,12 +1867,20 @@ func (d *Daemon) afterAgent(s *session, prev host.AgentState, st host.AgentState
 		go d.deliver(s.ID)
 	}
 	if st.Status == agent.StatusIdle {
+		idleAt := s.noteIdle(st.At)
 		if prev.Status == agent.StatusWorking && s.agentName() == "antigravity" {
 			go d.antigravityAsk(context.Background(), false)
 		}
 		go d.deliver(s.ID)
 		// 讨论 worker 汇报后停到输入框，下一轮这时才能派
 		d.discKick()
+		if (prev.Status == agent.StatusWorking || prev.Status == agent.StatusWaiting) &&
+			!st.BackgroundWait && len(st.Subagents) == 0 {
+			_, gen := s.agentIdentity()
+			time.AfterFunc(discIdleInterruptGrace, func() {
+				d.checkDiscWorkerIdle(s, gen, idleAt)
+			})
+		}
 	}
 }
 

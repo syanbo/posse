@@ -145,9 +145,113 @@ type session struct {
 
 	discussionTurn discussionTurn
 
-	hookSeq uint64    // 收到的 hook 事件计数：本轮结束时交了提醒，靠它看 agent 之后有没有接着做
-	turnAt  time.Time // 这一轮开始工作的时间，痕迹账本凭它判断文件是不是这一轮新建的
-	pushAt  time.Time // 上次给手机推送这个终端的时间（push.go）
+	hookSeq          uint64    // 收到的 hook 事件计数：本轮结束时交了提醒，靠它看 agent 之后有没有接着做
+	turnAt           time.Time // 这一轮开始工作的时间，痕迹账本凭它判断文件是不是这一轮新建的
+	lastBusyAt       time.Time // 最近一次进入 working/waiting 的时间，供讨论 worker 退回空闲时核对是否已在本轮开始工作
+	lastIdleAt       time.Time // 最近一次进入 idle 的时间（不依赖外部调用方是否填充 AgentState.At）
+	lastInterruptAt  time.Time // 最近一次在终端内键入 Esc / Ctrl+C 的时间，用于区分主动中断与未汇报停下
+	lastUserTypingAt time.Time // 最近一次真实键盘打字输入的时间（排除鼠标、焦点、终端查询应答）
+	lastRoundAt      time.Time // 最近一次向该 worker 派发讨论轮次的内存单调时间，避免与 SQLite 毫秒截断竞态
+	pushAt           time.Time // 上次给手机推送这个终端的时间（push.go）
+}
+
+func (s *session) noteBusy(at time.Time) {
+	if at.IsZero() {
+		at = time.Now()
+	}
+	s.mu.Lock()
+	if at.After(s.lastBusyAt) {
+		s.lastBusyAt = at
+	}
+	s.mu.Unlock()
+}
+
+func (s *session) lastBusy() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastBusyAt
+}
+
+func (s *session) noteIdleLocked(at time.Time) time.Time {
+	if at.IsZero() {
+		at = time.Now()
+	}
+	// 同一纳秒级测试连续切换时确保 idle 时间严格晚于本次 busy，便于先后判定。
+	if !s.lastBusyAt.IsZero() && !at.After(s.lastBusyAt) {
+		at = s.lastBusyAt.Add(time.Nanosecond)
+	}
+	s.lastIdleAt = at
+	return at
+}
+
+func (s *session) noteIdle(at time.Time) time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.noteIdleLocked(at)
+}
+
+func (s *session) lastIdle() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastIdleAt
+}
+
+func (s *session) noteInterrupt(at time.Time) {
+	if at.IsZero() {
+		at = time.Now()
+	}
+	s.mu.Lock()
+	s.lastInterruptAt = at
+	s.mu.Unlock()
+}
+
+func (s *session) lastInterrupt() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastInterruptAt
+}
+
+func (s *session) noteUserTyping(at time.Time) {
+	if at.IsZero() {
+		at = time.Now()
+	}
+	s.mu.Lock()
+	s.lastUserTypingAt = at
+	s.mu.Unlock()
+}
+
+func (s *session) lastUserTyping() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastUserTypingAt
+}
+
+func (s *session) noteRoundStart(at time.Time) {
+	if at.IsZero() {
+		at = time.Now()
+	}
+	s.mu.Lock()
+	if at.After(s.lastRoundAt) {
+		s.lastRoundAt = at
+	}
+	s.mu.Unlock()
+}
+
+func (s *session) lastRoundStart() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastRoundAt
+}
+
+func (s *session) antigravityBusy() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.agent == "antigravity" && (s.agyBackgroundBusy || s.agyRunningSubagents > 0)
+}
+
+func (s *session) resetDiscTrackingLocked() {
+	s.lastBusyAt, s.lastIdleAt = time.Time{}, time.Time{}
+	s.lastInterruptAt, s.lastUserTypingAt, s.lastRoundAt = time.Time{}, time.Time{}, time.Time{}
 }
 
 func (s *session) userName() string {
@@ -210,6 +314,7 @@ func (s *session) markHooked(name, sessionID string) uint64 {
 		s.claudeParkedBGWait, s.claudeParkedBGWaitSID = false, ""
 		s.claudeSessionBGWait, s.claudeSessionBGWaitSID = false, ""
 		s.discussionTurn = discussionTurn{}
+		s.resetDiscTrackingLocked()
 		// 切到新 agent 实例时清空上个实例残留的退出态、会话 ID 与标题（session.mu → Terminal.mu）。
 		s.ResetAgent(host.AgentState{SessionID: sessionID, At: time.Now()})
 	} else if sessionID != "" {
@@ -478,6 +583,7 @@ func (s *session) detectAgent() (name string, hooked, changed bool, sid string, 
 		s.claudeParkedBGWait, s.claudeParkedBGWaitSID = false, ""
 		s.claudeSessionBGWait, s.claudeSessionBGWaitSID = false, ""
 		s.discussionTurn = discussionTurn{}
+		s.resetDiscTrackingLocked()
 		sid = agent.SessionFromArgs(found, args)
 		// 切换 agent 与重置终端状态放进同一临界区，避免旧退出在两者之间覆盖新实例状态。
 		s.ResetAgent(host.AgentState{Status: agent.StatusIdle, Event: "process", SessionID: sid, At: time.Now()})

@@ -201,6 +201,8 @@ func (d *Daemon) updateAntigravityStatuslineState(s *session, gen uint64, pg int
 	var clearDelay time.Duration
 	var clearToken uint64
 	var clearStateAt time.Time
+	var clearedIdleAt time.Time
+	var clearedBGWait bool
 
 	s.mu.Lock()
 	if s.agent != "antigravity" || s.agentGen != gen || !s.Running() {
@@ -285,8 +287,13 @@ func (d *Daemon) updateAntigravityStatuslineState(s *session, gen uint64, pg int
 				}
 				idle := cur
 				idle.BackgroundWait = false
+				idle.At = at
 				return idle, true
 			})
+			if changed {
+				clearedIdleAt = s.noteIdleLocked(at)
+				clearedBGWait = true
+			}
 		} else {
 			s.agyStatuslineClearToken++
 			clearToken = s.agyStatuslineClearToken
@@ -299,6 +306,11 @@ func (d *Daemon) updateAntigravityStatuslineState(s *session, gen uint64, pg int
 	if notifyAfter {
 		d.afterAgent(s, prev, next)
 	}
+	if clearedBGWait {
+		time.AfterFunc(discIdleInterruptGrace, func() {
+			d.checkDiscWorkerIdle(s, gen, clearedIdleAt)
+		})
+	}
 	if scheduleClear {
 		time.AfterFunc(clearDelay, func() {
 			d.checkAntigravityBackgroundWaitClear(s, gen, clearToken, pg, sid, clearStateAt)
@@ -310,28 +322,37 @@ func (d *Daemon) checkAntigravityBackgroundWaitClear(s *session, gen, token uint
 	if s == nil || d.stopping.Load() || d.handoff.active() || !s.Running() {
 		return
 	}
+	var clearedIdleAt time.Time
+	cleared := false
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.agent != "antigravity" || s.agentGen != gen || s.agyStatuslineClearToken != token {
-		return
-	}
-	if !s.agyStatuslineSeen || s.agyStatuslinePG != pg || s.agyStatuslineSID != sid ||
-		s.agyTaskCount != 0 || s.agyRunningSubagents != 0 {
-		return
-	}
-	cur := s.Agent()
-	if cur.Status != agent.StatusIdle || !cur.BackgroundWait || !cur.At.Equal(stateAt) {
-		return
-	}
-	s.agyStoppedBG = false
-	s.UpdateAgent(func(cur host.AgentState) (host.AgentState, bool) {
-		if cur.Status != agent.StatusIdle || !cur.BackgroundWait || !cur.At.Equal(stateAt) {
-			return cur, false
+	if s.agent == "antigravity" && s.agentGen == gen && s.agyStatuslineClearToken == token &&
+		s.agyStatuslineSeen && s.agyStatuslinePG == pg && s.agyStatuslineSID == sid &&
+		s.agyTaskCount == 0 && s.agyRunningSubagents == 0 {
+		cur := s.Agent()
+		if cur.Status == agent.StatusIdle && cur.BackgroundWait && cur.At.Equal(stateAt) {
+			now := time.Now()
+			s.agyStoppedBG = false
+			_, _, changed := s.UpdateAgent(func(cur host.AgentState) (host.AgentState, bool) {
+				if cur.Status != agent.StatusIdle || !cur.BackgroundWait || !cur.At.Equal(stateAt) {
+					return cur, false
+				}
+				idle := cur
+				idle.BackgroundWait = false
+				idle.At = now
+				return idle, true
+			})
+			if changed {
+				clearedIdleAt = s.noteIdleLocked(now)
+				cleared = true
+			}
 		}
-		idle := cur
-		idle.BackgroundWait = false
-		return idle, true
-	})
+	}
+	s.mu.Unlock()
+	if cleared {
+		time.AfterFunc(discIdleInterruptGrace, func() {
+			d.checkDiscWorkerIdle(s, gen, clearedIdleAt)
+		})
+	}
 }
 
 // antigravityHook 处理交接、写入与 Stop（回合结束确认及未读任务提醒续跑），其余状态继续以 OSC 和前台进程为准。
@@ -520,7 +541,8 @@ func (d *Daemon) antigravityStopHook(s *session, pg int, sid, reason string, ful
 	}
 
 	var prev, next host.AgentState
-	var changed, notifyAfter bool
+	var changed, notifyAfter, clearedBGWait bool
+	var clearedIdleAt time.Time
 	s.mu.Lock()
 	if s.agent == "antigravity" && s.agentGen == gen {
 		s.agyStoppedAt = time.Now()
@@ -583,7 +605,8 @@ func (d *Daemon) antigravityStopHook(s *session, pg int, sid, reason string, ful
 				notifyAfter = true
 			}
 		case explicitIdle && cur.Status == agent.StatusIdle && cur.BackgroundWait:
-			// 之前已处于后台等待，本次收到 fullyIdle=true：立即清掉后台等待标记。
+			// 之前已处于后台等待，本次收到 fullyIdle=true：立即清掉后台等待标记并刷新空闲起点。
+			now := time.Now()
 			prev, next, changed = s.UpdateAgent(func(cur host.AgentState) (host.AgentState, bool) {
 				if cur.Status != agent.StatusIdle || !cur.BackgroundWait {
 					return cur, false
@@ -591,13 +614,23 @@ func (d *Daemon) antigravityStopHook(s *session, pg int, sid, reason string, ful
 				idle := cur
 				idle.SessionID = cmp.Or(cur.SessionID, sid)
 				idle.BackgroundWait = false
+				idle.At = now
 				return idle, true
 			})
+			if changed {
+				clearedIdleAt = s.noteIdleLocked(now)
+				clearedBGWait = true
+			}
 		}
 	}
 	s.mu.Unlock()
 	if notifyAfter {
 		d.afterAgent(s, prev, next)
+	}
+	if clearedBGWait {
+		time.AfterFunc(discIdleInterruptGrace, func() {
+			d.checkDiscWorkerIdle(s, gen, clearedIdleAt)
+		})
 	}
 	return hookEventResult{}
 }

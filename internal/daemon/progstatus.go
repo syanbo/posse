@@ -80,14 +80,21 @@ func (d *Daemon) onProgramStatus(id string, ps host.ProgramStatus) {
 			s.claudePendingBGWait, s.claudePendingBGWaitSID = false, ""
 			s.claudeParkedBGWait, s.claudeParkedBGWaitSID = false, ""
 			if s.Agent().BackgroundWait {
-				s.UpdateAgent(func(cur host.AgentState) (host.AgentState, bool) {
+				now := time.Now()
+				_, nextBG, changed := s.UpdateAgent(func(cur host.AgentState) (host.AgentState, bool) {
 					if !cur.BackgroundWait {
 						return cur, false
 					}
 					st := cur
 					st.BackgroundWait = false
+					if st.Status == agent.StatusIdle {
+						st.At = now
+					}
 					return st, true
 				})
+				if changed && nextBG.Status == agent.StatusIdle {
+					s.noteIdleLocked(now)
+				}
 			}
 		}
 		s.mu.Unlock()

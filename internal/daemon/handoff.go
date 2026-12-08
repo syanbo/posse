@@ -89,6 +89,10 @@ type handoffTerm struct {
 	ClaudeParkedBGWaitSID  string    `json:"claudeParkedBGWaitSID,omitempty"`
 	ClaudeSessionBGWait    bool      `json:"claudeSessionBGWait,omitempty"`
 	ClaudeSessionBGWaitSID string    `json:"claudeSessionBGWaitSID,omitempty"`
+	LastBusyAt             time.Time `json:"lastBusyAt,omitempty"`
+	LastIdleAt             time.Time `json:"lastIdleAt,omitempty"`
+	LastInterruptAt        time.Time `json:"lastInterruptAt,omitempty"`
+	LastRoundAt            time.Time `json:"lastRoundAt,omitempty"`
 }
 
 // handoffBatch 之后依次跟着监听描述符和每个没结束的终端的 PTY 描述符。
@@ -445,6 +449,7 @@ func pauseForHandoff(s *session) (handoffTerm, *os.File, error) {
 		ClaudePendingBGWait: s.claudePendingBGWait, ClaudePendingBGWaitSID: s.claudePendingBGWaitSID,
 		ClaudeParkedBGWait: s.claudeParkedBGWait, ClaudeParkedBGWaitSID: s.claudeParkedBGWaitSID,
 		ClaudeSessionBGWait: s.claudeSessionBGWait, ClaudeSessionBGWaitSID: s.claudeSessionBGWaitSID,
+		LastBusyAt: s.lastBusyAt, LastIdleAt: s.lastIdleAt, LastInterruptAt: s.lastInterruptAt, LastRoundAt: s.lastRoundAt,
 	}
 	s.mu.Unlock()
 	return ht, f, nil
@@ -628,6 +633,13 @@ func (d *Daemon) adopt(in *incoming) error {
 		if roleID == "" && rerr == nil {
 			roleID = r.RoleID
 		}
+		lastBusyAt, lastIdleAt := ht.LastBusyAt, ht.LastIdleAt
+		if lastBusyAt.IsZero() && (t.Agent().Status == agent.StatusWorking || t.Agent().Status == agent.StatusWaiting) {
+			lastBusyAt = t.Agent().At
+		}
+		if lastIdleAt.IsZero() && t.Agent().Status == agent.StatusIdle {
+			lastIdleAt = t.Agent().At
+		}
 		s := &session{Terminal: t, ID: info.ID, WorkspaceID: info.WorkspaceID, RoleID: roleID, Dir: info.Dir, origDir: origDir, Command: info.Command, CreatedAt: info.CreatedAt, runGen: runGen, resumeToken: resumeToken,
 			agent: ht.Agent, agentGen: agentGen, model: model, effort: effort, fast: fast, hooked: ht.Hooked, agentPg: ht.HookedPg, fg: ht.Fg, pinned: pinned, unread: ht.Unread, runtime: ht.Runtime, discussionTurn: ht.DiscussionTurn,
 			agyDelivery: agyDelivery, agyDeliveryToken: agyDeliveryToken, agyPreInvocationSeen: ht.AgyPreInvocationSeen,
@@ -635,6 +647,7 @@ func (d *Daemon) adopt(in *incoming) error {
 			claudePendingBGWait: ht.ClaudePendingBGWait, claudePendingBGWaitSID: ht.ClaudePendingBGWaitSID,
 			claudeParkedBGWait: ht.ClaudeParkedBGWait, claudeParkedBGWaitSID: ht.ClaudeParkedBGWaitSID,
 			claudeSessionBGWait: ht.ClaudeSessionBGWait, claudeSessionBGWaitSID: ht.ClaudeSessionBGWaitSID,
+			lastBusyAt: lastBusyAt, lastIdleAt: lastIdleAt, lastInterruptAt: ht.LastInterruptAt, lastRoundAt: ht.LastRoundAt,
 			osc: osc, oscStatus: oscStatus, oscMsg: oscMsg, oscAt: oscAt, oscTurn: oscTurn,
 			grokName: grokName, agentTitle: agentTitle, exitedAgent: exitedAgent, exitedSessionTitle: ht.ExitedSessionTitle, exitedTitle: ht.ExitedTitle}
 		// 标签名和恢复信息不在交接记录里：两边共用一个数据库

@@ -1339,3 +1339,210 @@ func TestDiscCreateWorktree(t *testing.T) {
 		t.Fatalf("non-git worktree create error = %v, want not a git repository", err)
 	}
 }
+
+// 用户在群聊后台终端按 Esc 中断 agent 回到空闲提示符后，进行中的轮次自动结算为 interrupted，
+// 且保留活终端绑定，点重试时直接复用原 worker。
+func TestDiscussionWorkerEscInterruptsAndReusesWorker(t *testing.T) {
+	oldGrace := discIdleInterruptGrace
+	discIdleInterruptGrace = 40 * time.Millisecond
+	t.Cleanup(func() { discIdleInterruptGrace = oldGrace })
+
+	d, _, disc := newDiscDaemon(t)
+	a := addMember(t, d, disc, "答疑助手", "antigravity")
+	r1 := postTo(t, d, disc, "生成飞书文档", a.ID, "")
+	x1 := waitExec(t, d, r1.Execution.ID, store.ExecRunning)
+	s := d.liveSession(x1.Worker)
+	if s == nil {
+		t.Fatal("worker session missing")
+	}
+
+	// 模拟用户在终端里按 Esc，随后 Antigravity 经 OSC 报 idle
+	d.noteTerminalUserInput(s, []byte{0x1b})
+	d.setAgent(s, term.AgentState{Status: agent.StatusIdle, Event: eventOSCStopped, At: time.Now()})
+
+	got := waitExec(t, d, x1.ID, store.ExecInterrupted)
+	if got.Reason != "interrupted in terminal" {
+		t.Fatalf("reason = %q, want interrupted in terminal", got.Reason)
+	}
+	task, err := d.store.Task(x1.TaskID)
+	if err != nil || task.Status != store.TaskStopped {
+		t.Fatalf("task status = %q err=%v, want stopped", task.Status, err)
+	}
+	mem, err := d.store.Member(a.ID)
+	if err != nil || mem.Paused != "" || mem.Worker != x1.Worker || mem.TaskID != x1.TaskID {
+		t.Fatalf("member binding should stay alive for reuse: %+v err=%v", mem, err)
+	}
+
+	// 点击重试应直接复用原活着的 worker 终端
+	retried := call(t, d.discRetry, map[string]any{"execution": x1.ID}).(store.Execution)
+	x2 := waitExec(t, d, retried.ID, store.ExecRunning)
+	if x2.Worker != x1.Worker || x2.TaskID != x1.TaskID {
+		t.Fatalf("retry did not reuse live worker: x2=(%s,%s) x1=(%s,%s)", x2.Worker, x2.TaskID, x1.Worker, x1.TaskID)
+	}
+}
+
+// worker 未汇报直接停回空闲会结算为 interrupted；后台等待、瞬态恢复、提问等待、刚启动 SessionStart 均不误判。
+func TestDiscussionWorkerIdleWithoutReportAndGuards(t *testing.T) {
+	oldGrace := discIdleInterruptGrace
+	discIdleInterruptGrace = 50 * time.Millisecond
+	t.Cleanup(func() { discIdleInterruptGrace = oldGrace })
+
+	d, _, disc := newDiscDaemon(t)
+	a := addMember(t, d, disc, "Alice", "claude")
+	r1 := postTo(t, d, disc, "first", a.ID, "")
+	x1 := waitExec(t, d, r1.Execution.ID, store.ExecRunning)
+	s := d.liveSession(x1.Worker)
+
+	// 1. BackgroundWait 为 true 时不误判
+	d.setAgent(s, term.AgentState{Status: agent.StatusIdle, Event: "Stop", BackgroundWait: true, At: time.Now()})
+	time.Sleep(120 * time.Millisecond)
+	if cur, _ := d.store.Execution(x1.ID); cur.State != store.ExecRunning {
+		t.Fatalf("background wait wrongly interrupted: %s", cur.State)
+	}
+
+	// 2. 退回 idle 后立刻又恢复 working 不误判
+	d.setAgent(s, term.AgentState{Status: agent.StatusWorking, At: time.Now()})
+	d.setAgent(s, term.AgentState{Status: agent.StatusIdle, Event: eventOSCStopped, At: time.Now()})
+	time.Sleep(10 * time.Millisecond)
+	d.setAgent(s, term.AgentState{Status: agent.StatusWorking, At: time.Now()})
+	time.Sleep(120 * time.Millisecond)
+	if cur, _ := d.store.Execution(x1.ID); cur.State != store.ExecRunning {
+		t.Fatalf("resumed working wrongly interrupted: %s", cur.State)
+	}
+
+	// 3. 提问等回答（ExecWaiting）时不误判
+	readAll(t, d, x1)
+	askErr := make(chan error, 1)
+	go func() {
+		_, err := callErr(d.taskAsk, map[string]any{"task": x1.TaskID, "caller": x1.Worker, "execution": x1.ID, "question": "continue?", "timeoutMs": 5000})
+		askErr <- err
+	}()
+	waitExec(t, d, x1.ID, store.ExecWaiting)
+	d.setAgent(s, term.AgentState{Status: agent.StatusIdle, Event: eventOSCStopped, At: time.Now()})
+	time.Sleep(120 * time.Millisecond)
+	if cur, _ := d.store.Execution(x1.ID); cur.State != store.ExecWaiting {
+		t.Fatalf("waiting execution wrongly changed: %s", cur.State)
+	}
+	// 回答问题回到 running
+	msgs, _ := d.store.DiscMessages(disc.Key, 0, 50)
+	var qid string
+	for _, m := range msgs {
+		if m.Kind == store.DiscQuestion {
+			qid = m.Question
+		}
+	}
+	call(t, d.discAnswer, map[string]any{"question": qid, "body": "yes"})
+	if err := <-askErr; err != nil {
+		t.Fatalf("taskAsk: %v", err)
+	}
+	waitExec(t, d, x1.ID, store.ExecRunning)
+
+	// 4. 正常进入 working 后未调 posse task done 直接回到 idle -> interrupted（原因 worker stopped without reporting）
+	d.setAgent(s, term.AgentState{Status: agent.StatusWorking, At: time.Now()})
+	d.setAgent(s, term.AgentState{Status: agent.StatusIdle, Event: "Stop", At: time.Now()})
+	got := waitExec(t, d, x1.ID, store.ExecInterrupted)
+	if got.Reason != "worker stopped without reporting" {
+		t.Fatalf("reason = %q, want worker stopped without reporting", got.Reason)
+	}
+
+	// 5. 新启动的 worker 仅收到 SessionStart(idle) / 初始 osc-stop / 初始 title 空闲、尚未进入 working 时，巡检兜底不能误判中断
+	for _, tc := range []struct {
+		name, agentName, event string
+	}{
+		{"Bob", "claude", "SessionStart"},
+		{"AgyCold", "antigravity", eventOSCStopped},
+		{"GrokCold", "grok", "title"},
+	} {
+		mb := addMember(t, d, disc, tc.name, tc.agentName)
+		ev := tc.event
+		d.disc.launch = func(w store.Workspace, name string, m agent.Model, prompt string, env ...string) (*session, error) {
+			sb, err := d.startTerminal(w, []string{"/bin/cat"}, name, 80, 20)
+			if err == nil {
+				d.setAgent(sb, term.AgentState{Status: agent.StatusIdle, Event: ev, At: time.Now()})
+			}
+			return sb, err
+		}
+		rx := postTo(t, d, disc, "cold start "+tc.name, mb.ID, "")
+		xx := waitExec(t, d, rx.Execution.ID, store.ExecRunning)
+		time.Sleep(120 * time.Millisecond)
+		d.sweepIdleRunningExecutions()
+		if cur, _ := d.store.Execution(xx.ID); cur.State != store.ExecRunning {
+			t.Fatalf("%s cold-start %s idle wrongly interrupted: %s (%s)", tc.name, ev, cur.State, cur.Reason)
+		}
+		call(t, d.discStop, map[string]any{"execution": xx.ID})
+	}
+
+	// 6. Antigravity 存在后台繁忙/运行中子 agent 时不误判
+	agyMem := addMember(t, d, disc, "AgyBG", "antigravity")
+	d.disc.launch = func(w store.Workspace, name string, m agent.Model, prompt string, env ...string) (*session, error) {
+		sb, err := d.startTerminal(w, []string{"/bin/cat"}, name, 80, 20)
+		if err == nil {
+			d.setAgent(sb, term.AgentState{Status: agent.StatusWorking, At: time.Now()})
+		}
+		return sb, err
+	}
+	ra := postTo(t, d, disc, "bg task", agyMem.ID, "")
+	xa := waitExec(t, d, ra.Execution.ID, store.ExecRunning)
+	sa := d.liveSession(xa.Worker)
+	sa.mu.Lock()
+	sa.agyRunningSubagents = 1
+	sa.mu.Unlock()
+	d.setAgent(sa, term.AgentState{Status: agent.StatusIdle, Event: eventOSCStopped, At: time.Now()})
+	time.Sleep(120 * time.Millisecond)
+	d.sweepIdleRunningExecutions()
+	if cur, _ := d.store.Execution(xa.ID); cur.State != store.ExecRunning {
+		t.Fatalf("antigravity running subagent wrongly interrupted: %s", cur.State)
+	}
+	sa.mu.Lock()
+	sa.agyRunningSubagents = 0
+	sa.mu.Unlock()
+	call(t, d.discStop, map[string]any{"execution": xa.ID})
+
+	// 7. Codex 仅经 OSC 退回空闲（未发 Stop/Interrupt hook）结算后必须复位 discussionTurn，重试不死锁
+	codexMem := addMember(t, d, disc, "CodexOSC", "codex")
+	rc := postTo(t, d, disc, "codex task", codexMem.ID, "")
+	xc1 := waitExec(t, d, rc.Execution.ID, store.ExecRunning)
+	sc := d.liveSession(xc1.Worker)
+	sc.discussionHook("codex", "UserPromptSubmit", json.RawMessage(`{"turn_id":"turn-osc-1"}`), false)
+	d.setAgent(sc, term.AgentState{Status: agent.StatusIdle, Event: eventOSCStopped, At: time.Now()})
+	waitExec(t, d, xc1.ID, store.ExecInterrupted)
+	if !sc.discussionReady() {
+		t.Fatal("codex discussionReady still false after OSC-triggered interrupt")
+	}
+	rcRetry := call(t, d.discRetry, map[string]any{"execution": xc1.ID}).(store.Execution)
+	xc2 := waitExec(t, d, rcRetry.ID, store.ExecRunning)
+	if xc2.Worker != xc1.Worker {
+		t.Fatalf("codex retry did not reuse worker: %s vs %s", xc2.Worker, xc1.Worker)
+	}
+
+	// 8. 同轮先按 Esc 纠偏、随后恢复 working 又未汇报停下，不应误报为 interrupted in terminal
+	d.noteTerminalUserInput(sc, []byte{0x1b})
+	d.setAgent(sc, term.AgentState{Status: agent.StatusWorking, At: time.Now()})
+	d.setAgent(sc, term.AgentState{Status: agent.StatusIdle, Event: "Stop", At: time.Now()})
+	gotC2 := waitExec(t, d, xc2.ID, store.ExecInterrupted)
+	if gotC2.Reason != "worker stopped without reporting" {
+		t.Fatalf("reason after resumed working = %q, want worker stopped without reporting", gotC2.Reason)
+	}
+
+	// 9. 输入分类器：聚焦拼包、连按 Esc、Kitty press/repeat/release、modifyOtherKeys
+	for _, tc := range []struct {
+		in                 string
+		wantIntr, wantType bool
+	}{
+		{"\x1b", true, false},
+		{"\x1b\x1b", true, false},
+		{"\x1b[I\x1b", true, false},
+		{"\x03", true, false},
+		{"\x1b[27;1:1u", true, false},
+		{"\x1b[27;1:2u", true, false},
+		{"\x1b[99;5:1u", true, false},
+		{"\x1b[27;5;99~", true, false},
+		{"\x1b[27;1:3u", false, false}, // Kitty 松键释放不算打字
+		{"hello", false, true},
+	} {
+		intr, typ := classifyTerminalUserInput([]byte(tc.in))
+		if intr != tc.wantIntr || typ != tc.wantType {
+			t.Fatalf("classifyTerminalUserInput(%q) = (%v,%v), want (%v,%v)", tc.in, intr, typ, tc.wantIntr, tc.wantType)
+		}
+	}
+}

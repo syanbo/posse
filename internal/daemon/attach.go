@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"posse/internal/agent"
 	"posse/internal/host"
 	"posse/internal/rpc"
 )
@@ -206,6 +207,7 @@ func (d *Daemon) terminalAttach(ctx context.Context, raw json.RawMessage, conn n
 				// 仅真实交互输入才自动清除定时任务未读（过滤鼠标、焦点报告与终端查询应答及拼帧），
 				// 并通过未读代次与异步核对避免按键热路径同步阻塞在 SQLite 连接池上。
 				if !s.LastInput().Equal(before) && !isTerminalQueryReply(f.payload) {
+					d.noteTerminalUserInput(s, f.payload)
 					d.noteScheduleWorkerInput(s, true)
 				}
 			case rpc.FrameResize:
@@ -297,4 +299,61 @@ func isTerminalQueryReply(data []byte) bool {
 		return false
 	}
 	return true
+}
+
+var (
+	// Kitty 键盘协议与 modifyOtherKeys 的中断按键序列（支持同帧连按与事件类型 :1 press / :2 repeat）。
+	interruptKeyTokenRe = regexp.MustCompile(`^(?:\x1b\[(?:27(?:;1(?::[12])?)?|99;5(?::[12])?)u|\x1b\[27;(?:1;27|5;99)~|\x1b|\x03)`)
+	// Kitty 键盘协议松键释放序列（:3u）：不能算作用户打字续写。
+	kittyKeyReleaseTokenRe = regexp.MustCompile(`^\x1b\[[0-9;:]*:3u`)
+)
+
+// classifyTerminalUserInput 剥离同帧混入的焦点/鼠标/查询控制序列与 Kitty 松键释放事件后，
+// 将真实按键分为 interrupt（仅由 Esc/Ctrl+C 组成）、typing（包含其他输入）或 none（无可计入按键）。
+func classifyTerminalUserInput(data []byte) (interrupt, typing bool) {
+	for len(data) > 0 {
+		if m := terminalControlOrQueryTokenRe.Find(data); m != nil {
+			data = data[len(m):]
+			continue
+		}
+		if len(data) >= 6 && data[0] == 0x1b && data[1] == '[' && data[2] == 'M' && data[3] >= 0x20 && data[4] >= 0x20 && data[5] >= 0x20 {
+			data = data[6:]
+			continue
+		}
+		if m := kittyKeyReleaseTokenRe.Find(data); m != nil {
+			data = data[len(m):]
+			continue
+		}
+		if m := interruptKeyTokenRe.Find(data); m != nil {
+			interrupt = true
+			data = data[len(m):]
+			continue
+		}
+		return false, true
+	}
+	return interrupt, false
+}
+
+// noteTerminalUserInput 记录用户在终端里的真实按键，区分 Esc/Ctrl+C 中断与普通续写输入；
+// 若终端原本就处于 idle 状态且收到中断键，主动预约一次宽限复核，避免因状态未变化漏检。
+func (d *Daemon) noteTerminalUserInput(s *session, payload []byte) {
+	if s == nil {
+		return
+	}
+	intr, typing := classifyTerminalUserInput(payload)
+	if !intr && !typing {
+		return
+	}
+	now := time.Now()
+	if intr {
+		s.noteInterrupt(now)
+		if d != nil && s.Agent().Status == agent.StatusIdle {
+			_, gen := s.agentIdentity()
+			time.AfterFunc(discIdleInterruptGrace, func() {
+				d.checkDiscWorkerIdle(s, gen, time.Time{})
+			})
+		}
+		return
+	}
+	s.noteUserTyping(now)
 }

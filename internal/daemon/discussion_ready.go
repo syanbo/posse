@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"time"
 
 	"posse/internal/agent"
 )
@@ -9,10 +10,11 @@ import (
 // Codex 的 OSC working 包含后台命令；讨论复用终端要看当前回答是否结束（上一轮已汇报由任务状态保证）。
 // Claimed 阻止迟到的同轮 Stop 再次放行，Delivery 只为已领取的下一轮开放投递。
 type discussionTurn struct {
-	ID       string `json:"id,omitempty"`
-	Stopped  bool   `json:"stopped,omitempty"`
-	Claimed  string `json:"claimed,omitempty"`
-	Delivery bool   `json:"delivery,omitempty"`
+	ID        string    `json:"id,omitempty"`
+	Stopped   bool      `json:"stopped,omitempty"`
+	StoppedAt time.Time `json:"stoppedAt,omitzero"`
+	Claimed   string    `json:"claimed,omitempty"`
+	Delivery  bool      `json:"delivery,omitempty"`
 }
 
 func (s *session) discussionHook(name, event string, raw json.RawMessage, continued bool) {
@@ -35,13 +37,36 @@ func (s *session) discussionHook(name, event string, raw json.RawMessage, contin
 	case "Stop":
 		if p.TurnID != "" && p.TurnID == s.discussionTurn.ID {
 			s.discussionTurn.Stopped = !continued
+			if !continued {
+				s.discussionTurn.StoppedAt = time.Now()
+			} else {
+				s.discussionTurn.StoppedAt = time.Time{}
+			}
 		}
 	case "Interrupt":
 		// Esc 中断不发 Stop；中断的总是当前这一轮
 		if p.TurnID == "" || p.TurnID == s.discussionTurn.ID {
 			s.discussionTurn.Stopped = true
+			s.discussionTurn.StoppedAt = time.Now()
 		}
 	}
+}
+
+func (s *session) resetDiscussionTurn() {
+	s.mu.Lock()
+	s.discussionTurn = discussionTurn{}
+	s.mu.Unlock()
+}
+
+// codexTurnStopped 报告 Codex 是否已收到本轮 Stop/Interrupt（即便后台 shell 命令令 OSC 维持 working）。
+func (s *session) codexTurnStopped() (time.Time, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t := s.discussionTurn
+	if s.agent != "codex" || t.ID == "" || !t.Stopped || t.Delivery {
+		return time.Time{}, false
+	}
+	return t.StoppedAt, true
 }
 
 func (s *session) discussionReady() bool {

@@ -146,6 +146,10 @@ func (a *app) discTraceToggle(c *ui.Context, x discExec, open bool) {
 		ui.Icon(c, arrow).FontSize(fsSmall).TextColor(t.Accent).Shrink(0)
 	})
 	if btn.Clicked() {
+		if b.d != nil {
+			// 展开或收起过程面板时保持当前位置不动，避免吸底把被点的行顶离鼠标。
+			b.d.list.HoldPlace()
+		}
 		if b.traceOpen == nil {
 			b.traceOpen = map[string]bool{}
 		}

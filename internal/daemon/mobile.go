@@ -322,6 +322,7 @@ func (m mobileTerminal) Send(data []byte) error {
 	before := m.Terminal.LastInput()
 	err := m.Terminal.Send(data)
 	if err == nil && !m.Terminal.LastInput().Equal(before) && !isTerminalQueryReply(data) {
+		m.d.noteTerminalUserInput(m.s, data)
 		m.d.noteScheduleWorkerInput(m.s, false)
 	}
 	return err
@@ -331,6 +332,7 @@ func (m mobileTerminal) SendContext(ctx context.Context, data []byte) error {
 	before := m.Terminal.LastInput()
 	err := m.Terminal.SendContext(ctx, data)
 	if err == nil && !m.Terminal.LastInput().Equal(before) && !isTerminalQueryReply(data) {
+		m.d.noteTerminalUserInput(m.s, data)
 		m.d.noteScheduleWorkerInput(m.s, false)
 	}
 	return err

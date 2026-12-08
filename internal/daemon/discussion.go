@@ -40,6 +40,9 @@ const (
 	discSettle = 1200 * time.Millisecond
 )
 
+// discIdleInterruptGrace 是讨论 worker 从工作中/等待退回空闲后，确认未汇报即停下的静默宽限窗口；测试可覆盖改短。
+var discIdleInterruptGrace = 2 * time.Second
+
 // discState 是讨论调度在内存里的部分：只负责唤醒，状态都在 SQLite。
 type discState struct {
 	mu sync.Mutex // 一次只跑一遍派发
@@ -179,7 +182,7 @@ func (d *Daemon) continueRound(m store.Member, x store.Execution) {
 	switch t.Status {
 	case store.TaskRunning:
 		return // 还在做上一轮（或别的原因），等它结束
-	case store.TaskDone, store.TaskFailed:
+	case store.TaskDone, store.TaskFailed, store.TaskStopped:
 	default:
 		d.blockRound(m, x, "worker is no longer running")
 		return
@@ -210,8 +213,9 @@ func (d *Daemon) continueRound(m store.Member, x store.Execution) {
 			finish(false)
 		}
 	}()
-	note := store.Message{ID: store.NewID("m_"), TaskID: t.ID, Kind: "note", Body: roundNote(t.ID, x.ID), CreatedAt: time.Now()}
-	_, ok, err := d.claimExecution(store.ClaimInput{Exec: x.ID, TaskID: t.ID, Reuse: true, Note: note, At: time.Now()})
+	claimAt := time.Now()
+	note := store.Message{ID: store.NewID("m_"), TaskID: t.ID, Kind: "note", Body: roundNote(t.ID, x.ID), CreatedAt: claimAt}
+	_, ok, err := d.claimExecution(store.ClaimInput{Exec: x.ID, TaskID: t.ID, Reuse: true, Note: note, At: claimAt})
 	if err != nil {
 		log.Printf("discussion %s: claim %s: %v", x.Discussion, x.ID, err)
 		return
@@ -221,6 +225,7 @@ func (d *Daemon) continueRound(m store.Member, x store.Execution) {
 	}
 	claimed = true
 	finish(true)
+	s.noteRoundStart(claimAt)
 	d.recordTraceStart(x.ID, t.Worker, true)
 	d.taskNotify()
 	go d.deliver(t.Worker)
@@ -248,7 +253,8 @@ func (d *Daemon) startRound(m store.Member, x store.Execution) {
 		return
 	}
 	taskID := store.NewID("k_")
-	cx, ok, err := d.claimExecution(store.ClaimInput{Exec: x.ID, TaskID: taskID, At: time.Now()})
+	claimAt := time.Now()
+	cx, ok, err := d.claimExecution(store.ClaimInput{Exec: x.ID, TaskID: taskID, At: claimAt})
 	if err != nil {
 		log.Printf("discussion %s: claim %s: %v", x.Discussion, x.ID, err)
 		return
@@ -322,6 +328,7 @@ func (d *Daemon) startRound(m store.Member, x store.Execution) {
 	case bindErr != nil && !errors.Is(bindErr, store.ErrStaleRound):
 		fail(errMessage(bindErr))
 	case bindErr == nil:
+		s.noteRoundStart(claimAt)
 		d.recordTraceStart(x.ID, s.ID, false)
 		d.taskNotify()
 	}
@@ -694,8 +701,155 @@ func (d *Daemon) discLoop(ctx context.Context) {
 				continue
 			}
 			last = now
+			d.sweepIdleRunningExecutions()
 			d.dispatchAll()
 		}
+	}
+}
+
+// checkDiscWorkerIdle 在讨论 worker 从工作/等待退回空闲并度过短暂静默后复核：
+// 若终端仍空闲且无后台任务、子 agent、待审批或正在继续打字，但其绑定的讨论轮次仍处于 running
+// （例如用户在终端里按 Esc 中断，或 agent 未调用 posse task done 就停回输入框），
+// 则将该轮次结算为 interrupted、任务置为 stopped 并保留活终端绑定以便直接重试或继续对话。
+func (d *Daemon) checkDiscWorkerIdle(s *session, gen uint64, idleAt time.Time) {
+	if s == nil || d.store == nil || !s.Running() || !d.canDispatch() {
+		return
+	}
+	_, curGen := s.agentIdentity()
+	if gen != 0 && curGen != gen {
+		return
+	}
+	if s.antigravityBusy() {
+		return
+	}
+	cur := s.Agent()
+	codexStoppedAt, codexStopped := s.codexTurnStopped()
+	if cur.Status != agent.StatusIdle {
+		// Codex 有后台命令时 OSC 维持 working，但 discussionTurn.Stopped 已明确标出本轮结束。
+		if !codexStopped {
+			return
+		}
+	}
+	if cur.BackgroundWait || len(cur.Subagents) > 0 {
+		return
+	}
+	curIdle := s.lastIdle()
+	if curIdle.IsZero() {
+		curIdle = cur.At
+	}
+	if cur.Status != agent.StatusIdle && codexStopped {
+		curIdle = codexStoppedAt
+	}
+	if !idleAt.IsZero() && !curIdle.IsZero() && !curIdle.Equal(idleAt) {
+		return
+	}
+	if d.perms.HasPending(s.ID) {
+		return
+	}
+	// 用户按 Esc 后若正在终端里继续敲字（非鼠标/焦点/中断键/Kitty 松键），顺延复核等待用户提交或停止输入。
+	if typed := s.lastUserTyping(); !curIdle.IsZero() && typed.After(curIdle) {
+		if wait := discIdleInterruptGrace - time.Since(typed); wait > 0 {
+			time.AfterFunc(wait, func() {
+				d.checkDiscWorkerIdle(s, curGen, curIdle)
+			})
+			return
+		}
+	}
+	ts, err := d.store.Tasks(store.TaskFilter{Worker: s.ID, Running: true})
+	if err != nil || len(ts) == 0 {
+		return
+	}
+	busyAt := s.lastBusy()
+	intrAt := s.lastInterrupt()
+	roundAt := s.lastRoundStart()
+	for _, t := range ts {
+		if t.DiscussionID == "" {
+			continue
+		}
+		x, err := d.store.ActiveExecutionForTask(t.ID)
+		if err != nil || x.State != store.ExecRunning || x.StartedAt == nil {
+			continue
+		}
+		// 统一本轮起点：优先使用内存纳秒级派发时间，规避 SQLite 毫秒向下截断令上一轮收尾事件误判为晚于本轮起点。
+		started := *x.StartedAt
+		roundStart := started.Add(time.Millisecond)
+		if !roundAt.IsZero() && !roundAt.Before(started) {
+			roundStart = roundAt
+		}
+		// 仅当本轮内显式按过 Esc/Ctrl+C 且之后未再恢复工作，或本轮实际进入过 working/waiting 后退回空闲，
+		// 或收到原生回合结束 Hook（Stop/StopFailure/Interrupt/ApprovePlanIdle，绝不把冷启动初始 osc-stop/title 当回合结束）时才判定中断。
+		intrActive := !intrAt.IsZero() && !intrAt.Before(roundStart) && (busyAt.IsZero() || !busyAt.After(intrAt))
+		interruptedInRound := intrActive && time.Since(intrAt) >= discIdleInterruptGrace
+		busyThenIdle := !busyAt.IsZero() && !busyAt.Before(roundStart) && !curIdle.IsZero() && curIdle.After(busyAt) && time.Since(curIdle) >= discIdleInterruptGrace
+		endedEvent := cur.Event == "Stop" || cur.Event == "StopFailure" || cur.Event == "Interrupt" ||
+			cur.Event == eventAntigravityApprovePlanIdle || codexStopped
+		endedAfterStart := endedEvent && !curIdle.IsZero() && curIdle.After(roundStart) && time.Since(curIdle) >= discIdleInterruptGrace
+		if !busyThenIdle && !interruptedInRound && !endedAfterStart {
+			// 若定时器比单调时钟早到微秒级，补排一次剩余宽限时间避免丢复核。
+			var rem time.Duration
+			if intrActive {
+				rem = max(rem, discIdleInterruptGrace-time.Since(intrAt))
+			}
+			if !curIdle.IsZero() && ((!busyAt.IsZero() && !busyAt.Before(roundStart) && curIdle.After(busyAt)) || (endedEvent && curIdle.After(roundStart))) {
+				rem = max(rem, discIdleInterruptGrace-time.Since(curIdle))
+			}
+			if rem > 0 && rem <= discIdleInterruptGrace {
+				time.AfterFunc(rem+time.Millisecond, func() {
+					d.checkDiscWorkerIdle(s, curGen, curIdle)
+				})
+			}
+			continue
+		}
+		// 尚未观察到本轮进入工作、也无显式中断键，且本轮提醒尚未送进终端（例如仍在 nudgeQuiet 5s 退避期内）时，不误判为未汇报停下。
+		if !busyThenIdle && !intrActive {
+			if pending, ierr := d.store.Inbox(store.Inbox{TaskID: t.ID, Unread: true, Unnudged: true}); ierr == nil && len(pending) > 0 {
+				continue
+			}
+		}
+		reason := "worker stopped without reporting"
+		if intrActive {
+			reason = "interrupted in terminal"
+		}
+		updated, ok, ierr := d.store.InterruptRunningExecution(t.ID, x.ID, reason, time.Now())
+		if ierr != nil || !ok {
+			continue
+		}
+		// 确认结算成功后再重置 Codex 回合状态、冻结模型与固化过程账本，防止并发 task ask 被提前固化，也避免 Codex 队列永久死锁。
+		s.resetDiscussionTurn()
+		d.freezeExecModel(updated.ID, updated.Agent, updated.Worker)
+		d.finalizeTraceAsync(updated.ID, updated.Worker)
+		d.taskNotify()
+		d.discKick()
+		d.larkOnExecFinished(updated.Discussion, updated.ID, store.ExecInterrupted, reason)
+	}
+}
+
+// sweepIdleRunningExecutions 作为 discLoop 兜底：回收热重启交接后或漏边沿事件留下的「终端已空闲但轮次仍 running」僵尸轮次。
+func (d *Daemon) sweepIdleRunningExecutions() {
+	if d.store == nil || !d.canDispatch() {
+		return
+	}
+	active, err := d.store.ActiveExecutions()
+	if err != nil || len(active) == 0 {
+		return
+	}
+	for _, x := range active {
+		if x.State != store.ExecRunning || x.Worker == "" || x.StartedAt == nil {
+			continue
+		}
+		s := d.liveSession(x.Worker)
+		if s == nil || !s.Running() || s.antigravityBusy() {
+			continue
+		}
+		cur := s.Agent()
+		if cur.BackgroundWait || len(cur.Subagents) > 0 {
+			continue
+		}
+		_, codexStopped := s.codexTurnStopped()
+		if cur.Status != agent.StatusIdle && !codexStopped {
+			continue
+		}
+		d.checkDiscWorkerIdle(s, 0, time.Time{})
 	}
 }
 

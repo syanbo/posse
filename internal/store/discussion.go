@@ -2141,8 +2141,8 @@ func (s *Store) ClaimExecution(in ClaimInput) (Execution, bool, error) {
 					prev.Agent, prev.Model, prev.Effort, prev.Role, prev.WorkspaceID, prev.WorkspaceLabel, prev.ConfigVersion
 				role = prev.Role
 			}
-			// 上一轮 done 之后才能接着用：任务回到运行中，提醒和轮次在同一事务里
-			res, err := tx.Exec(`UPDATE tasks SET status='running', ended_at=NULL WHERE id=? AND status IN ('done','failed')`, in.TaskID)
+			// 上一轮完成、失败或终端内中断后（worker 仍存活绑定）才能接着用：任务回到运行中，提醒和轮次在同一事务里
+			res, err := tx.Exec(`UPDATE tasks SET status='running', ended_at=NULL WHERE id=? AND status IN ('done','failed','stopped')`, in.TaskID)
 			if err != nil {
 				return err
 			}
@@ -2840,6 +2840,40 @@ func (s *Store) AnswerQuestion(in AnswerInput) (DiscMessage, error) {
 }
 
 // --- 终结
+
+// InterruptRunningExecution 在 worker 终端仍存活但本轮在终端内被中断/未汇报即回到空闲时，
+// 仅把处于 running 的这一轮结算为 interrupted 并将任务置为 stopped，保留成员对活 worker 的绑定，
+// 供用户点「重试」或继续 @ 时直接复用原终端上下文。
+func (s *Store) InterruptRunningExecution(taskID, execID, reason string, at time.Time) (Execution, bool, error) {
+	if taskID == "" || execID == "" {
+		return Execution{}, false, nil
+	}
+	var out Execution
+	changed := false
+	err := s.withTx(func(tx *sql.Tx) error {
+		x, err := scanExecution(tx.QueryRow(`SELECT `+execCols+` FROM disc_executions WHERE id=? AND task_id=?`, execID, taskID))
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if x.State != ExecRunning {
+			return nil
+		}
+		ok, err := setExec(tx, x.Discussion, x.ID, "('running')", "state=?, reason=?, ended_at=?", ExecInterrupted, reason, ms(at))
+		if err != nil || !ok {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE tasks SET status=?, summary='', report='', ended_at=? WHERE id=? AND status='running'`, TaskStopped, ms(at), taskID); err != nil {
+			return err
+		}
+		changed = true
+		out, err = scanExecution(tx.QueryRow(`SELECT `+execCols+` FROM disc_executions WHERE id=?`, x.ID))
+		return err
+	})
+	return out, changed, err
+}
 
 // EndTask 结束一个还在运行的任务（worker 退出、用户关闭、常驻进程重启后找不到 worker）：
 // 同一事务里改任务状态、写任务消息（exit 等，msg 为 nil 不写），并把这个任务上进行中的轮次标成 execState。
