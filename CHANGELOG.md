@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.77
+
+- 升级「机器人（Bots）」体验并收口飞书应用：将飞书应用配置从设置迁入独立「机器人」管理窗，主侧栏聚焦机器人 1:1 直聊与飞书同事群会话并换用全新机器人图标；1:1 直聊与单机器人飞书会话支持免 `@` 直接发送与 `/new 换新` 重置上下文（保留 `SOUL.md` 与 `MEMORY.md`），自动将旧版角色数据平滑无损迁移至 `bots/` 与 `bot-policies.json` 并修复冷启加载重试问题，配合手机端 `0.1.60` 同步支持机器人直聊。
+- 优化终端选区与复制体验：跨行复制自动去除公共前导缩进，按实际内容宽度收紧视觉高亮，并新增合并单行复制支持。
+- 修复用量与远程控制细节并精简设置页：修复 Antigravity 切号串号与用量查询超时，远程桌面穿透态放行独立辅助窗口与完整应用菜单，并精简设置页文案与冗余说明行。
+
+### English
+
+- Upgraded Bots and consolidated Feishu Apps: moved Feishu app management out of Settings into the standalone Bots window, focused the main sidebar on 1:1 Bot direct chats and Feishu group sessions with a new robot icon, enabled direct messaging without `@` and `/new` session resets (preserving `SOUL.md` and `MEMORY.md`), seamlessly migrated legacy role data to `bots/` and `bot-policies.json` with cold-start retry recovery, and paired with mobile `0.1.60` for 1:1 Bot chats.
+- Improved terminal text selection and copying: automatically trims shared leading indentation on multi-line copy, tightens selection highlights to actual text bounds, and adds single-line joined copy support.
+- Fixed usage and remote-control edge cases while streamlining Settings: prevented Antigravity cross-account leakage and usage query timeouts, allowed standalone utility windows and full app menus during remote desktop passthrough, and trimmed redundant descriptions across Settings.
+
 ## 0.1.76
 
 - 新增宿主机电量与外接电源状态采集（支持 macOS `pmset` 与 Linux `/sys/class/power_supply`，含 USB-C PD 供电识别与非阻塞缓存），随手机端协议接口下发，配合手机端 `0.1.59` 在会话顶栏与主机详情页实时显示电脑剩余电量与供电状态。
