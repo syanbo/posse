@@ -1472,12 +1472,12 @@ func (a *app) rolesDocsCard(c *ui.Context, m locales.Messages, f *roleFormState)
 			}
 		}
 
-		// 底部档案路径与说明：已保存角色点击路径直接在访达中打开 roles/<id>/ 文件夹
+		// 底部档案路径与说明：已保存机器人点击路径直接在访达中打开 bots/<id>/ 文件夹
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-			pathLabel := "roles/<id>/" + fileName
+			pathLabel := "bots/<id>/" + fileName
 			canOpen := f.id != "" && owner.home != ""
 			if f.id != "" {
-				pathLabel = "roles/" + f.id + "/" + fileName
+				pathLabel = "bots/" + f.id + "/" + fileName
 			}
 			link := ui.Row(c.Key("rw-doc-path-"+fileName)).Padding(2, 6).Gap(4).Radius(rSmall).
 				AlignItems(ui.Center).Role(ui.RoleButton).Label(pathLabel).Disabled(!canOpen)

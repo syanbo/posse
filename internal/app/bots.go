@@ -69,6 +69,7 @@ type roleFormState struct {
 type rolesView struct {
 	loading       bool
 	loaded        bool
+	retryAfter    time.Time
 	reloadPending bool
 	loadSeq       uint64
 	busy          bool
@@ -111,12 +112,28 @@ func (a *app) availableGlobalRoles() []store.Bot {
 	return owner.roles.list
 }
 
-// ensureRolesLoaded 在本机客户端已就绪且尚未加载全局角色库时触发一次加载，确保群聊/飞书等入口及时拿到角色头像。
+// ensureRolesLoaded 在本机客户端已就绪且尚未加载全局机器人库时触发一次加载；首次失败后按退避间隔自动重试。
 func (a *app) ensureRolesLoaded() {
 	owner := a.rolesOwner()
-	if owner != nil && owner.loaded && !owner.roles.loaded && !owner.roles.loading {
-		owner.loadRoles()
+	if owner == nil || !owner.loaded || owner.roles.loaded || owner.roles.loading {
+		return
 	}
+	if !owner.roles.retryAfter.IsZero() && time.Now().Before(owner.roles.retryAfter) {
+		return
+	}
+	owner.loadRoles()
+}
+
+// rolesRetryWait 返回机器人列表首次加载失败后距下次自动重试的剩余时长；无需等待时返回 0。
+func (a *app) rolesRetryWait() time.Duration {
+	owner := a.rolesOwner()
+	if owner == nil || owner.roles.loaded || owner.roles.loading || owner.roles.retryAfter.IsZero() {
+		return 0
+	}
+	if d := time.Until(owner.roles.retryAfter); d > 0 {
+		return d
+	}
+	return 0
 }
 
 func (a *app) loadRoles() {
@@ -130,12 +147,14 @@ func (a *app) loadRoles() {
 	}
 	owner.roles.loading = true
 	owner.roles.reloadPending = false
+	owner.roles.retryAfter = time.Time{}
 	owner.roles.loadSeq++
 	seq := owner.roles.loadSeq
 	client := owner.c
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		var out struct {
+			Bots  []store.Bot `json:"bots"`
 			Roles []store.Bot `json:"roles"`
 		}
 		err := client.Call(ctx, "bot.list", nil, &out)
@@ -145,12 +164,21 @@ func (a *app) loadRoles() {
 				return
 			}
 			owner.roles.loading = false
-			owner.roles.loaded = true
 			if err != nil {
 				owner.roles.err = errtext.Text(err)
+				// 首次加载失败不锁死 loaded=true，避免启动期 daemon 切换时侧栏永久停留在空态
+				if !owner.roles.loaded {
+					owner.roles.retryAfter = time.Now().Add(2 * time.Second)
+				}
 			} else {
+				owner.roles.loaded = true
+				owner.roles.retryAfter = time.Time{}
 				owner.roles.err = ""
-				owner.roles.list = out.Roles
+				list := out.Bots
+				if list == nil {
+					list = out.Roles
+				}
+				owner.roles.list = list
 				if owner.rolesWindowOpen() {
 					owner.ensureRolesSelection()
 				}

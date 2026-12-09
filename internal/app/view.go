@@ -126,6 +126,9 @@ func (a *app) build(c *ui.Context) {
 	a.shortcuts(c, w, cur)
 	if a.loaded && !a.remoteHost() {
 		a.ensureRolesLoaded()
+		if wait := a.rolesRetryWait(); wait > 0 {
+			c.After(wait)
+		}
 	}
 	// 看不见的文件内容放掉文件清单，再显示时重列；快速打开要用清单
 	for id, v := range a.files {

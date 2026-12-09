@@ -13275,7 +13275,7 @@
       }
     }
   },
-  "botsDeleteImpactBody": "Removes roles/{id}/ (SOUL.md and MEMORY.md) and updates role-policies.json. {impact}",
+  "botsDeleteImpactBody": "Removes bots/{id}/ (SOUL.md and MEMORY.md) and updates bot-policies.json. {impact}",
   "@botsDeleteImpactBody": {
     "description": "Delete confirmation body explaining file cleanup and discussion/squad impact.",
     "placeholders": {

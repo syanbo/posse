@@ -25,6 +25,7 @@ import (
 type larkUIState struct {
 	loaded        bool
 	loading       bool
+	retryAfter    time.Time
 	saving        bool
 	loadedAt      time.Time
 	revision      int64
@@ -84,11 +85,34 @@ type larkUIState struct {
 	chatList            []lark.ChatInfo
 }
 
+// ensureLarkLoaded 在尚未成功加载飞书应用配置时触发一次加载；首次失败后按退避间隔自动重试。
+func (a *app) ensureLarkLoaded() {
+	if !a.loaded || a.lark.loaded || a.lark.loading || a.c == nil {
+		return
+	}
+	if !a.lark.retryAfter.IsZero() && time.Now().Before(a.lark.retryAfter) {
+		return
+	}
+	a.loadLark()
+}
+
+// larkRetryWait 返回飞书配置首次加载失败后距下次自动重试的剩余时长；无需等待时返回 0。
+func (a *app) larkRetryWait() time.Duration {
+	if a.lark.loaded || a.lark.loading || a.lark.retryAfter.IsZero() {
+		return 0
+	}
+	if d := time.Until(a.lark.retryAfter); d > 0 {
+		return d
+	}
+	return 0
+}
+
 func (a *app) loadLark() {
 	if a.lark.loading || a.c == nil {
 		return
 	}
 	a.lark.loading = true
+	a.lark.retryAfter = time.Time{}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		var listOut struct {
@@ -106,12 +130,16 @@ func (a *app) loadLark() {
 		cancel()
 		a.update(func() {
 			a.lark.loading = false
-			a.lark.loaded = true
 			a.lark.loadedAt = time.Now()
 			if err != nil {
 				a.lark.err = errtext.Text(err)
+				if !a.lark.loaded {
+					a.lark.retryAfter = time.Now().Add(2 * time.Second)
+				}
 				return
 			}
+			a.lark.loaded = true
+			a.lark.retryAfter = time.Time{}
 			a.lark.err = ""
 			a.lark.revision = listOut.Revision
 			a.lark.owner = listOut.OwnerOpenID

@@ -62,7 +62,11 @@ func MigrateLegacy(home string) {
 	}
 	legacy := LegacyDir(home)
 	entries, err := os.ReadDir(legacy)
-	if err != nil || len(entries) == 0 {
+	if err != nil {
+		return
+	}
+	if len(entries) == 0 {
+		_ = os.Remove(legacy)
 		return
 	}
 	dstDir := Dir(home)

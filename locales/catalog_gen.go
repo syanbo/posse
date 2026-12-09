@@ -37377,7 +37377,7 @@ func (msgs Messages) BotsDeleteBlockedBody(refs string) string {
 	return Catalog.Format(msgs.locale, "botsDeleteBlockedBody", map[string]any{"refs": refs})
 }
 
-// BotsDeleteImpactBody says "Removes roles/{id}/ (SOUL.md and MEMORY.md) and updates role-policies.json. {impact}"
+// BotsDeleteImpactBody says "Removes bots/{id}/ (SOUL.md and MEMORY.md) and updates bot-policies.json. {impact}"
 // in the language the app shows.
 //
 // Delete confirmation body explaining file cleanup and discussion/squad
@@ -37386,7 +37386,7 @@ func BotsDeleteImpactBody(id string, impact string) string {
 	return In(i18n.Locale()).BotsDeleteImpactBody(id, impact)
 }
 
-// BotsDeleteImpactBody says "Removes roles/{id}/ (SOUL.md and MEMORY.md) and updates role-policies.json. {impact}"
+// BotsDeleteImpactBody says "Removes bots/{id}/ (SOUL.md and MEMORY.md) and updates bot-policies.json. {impact}"
 // in the language of msgs.
 //
 // Delete confirmation body explaining file cleanup and discussion/squad

@@ -179,8 +179,12 @@ func (a *app) groupChatsSidebar(c *ui.Context) bool {
 	collapsible(c, shown, func() {
 		if a.loaded {
 			a.ensureRolesLoaded()
-			if !a.lark.loaded && !a.lark.loading && a.c != nil {
-				a.loadLark()
+			if wait := a.rolesRetryWait(); wait > 0 {
+				c.After(wait)
+			}
+			a.ensureLarkLoaded()
+			if wait := a.larkRetryWait(); wait > 0 {
+				c.After(wait)
 			}
 		}
 		roles := a.availableGlobalRoles()

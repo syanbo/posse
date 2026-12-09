@@ -76,14 +76,22 @@ func (d *Daemon) legacyRoleDirPath(botID string) (string, bool) {
 	return filepath.Join(d.cfg.Home, "roles", botID), true
 }
 
-// migrateLegacyBotFiles 启动时将旧版 $POSSE_HOME/roles/<id>/ 平滑迁移至 $POSSE_HOME/bots/<id>/。
+// migrateLegacyBotFiles 启动时将旧版 $POSSE_HOME/roles/<id>/ 平滑迁移至 $POSSE_HOME/bots/<id>/，并清理空旧目录。
 func (d *Daemon) migrateLegacyBotFiles() {
 	if strings.TrimSpace(d.cfg.Home) == "" {
 		return
 	}
+	legacyMem := filepath.Join(d.cfg.Home, "role-memory")
+	if memEntries, err := os.ReadDir(legacyMem); err == nil && len(memEntries) == 0 {
+		_ = os.Remove(legacyMem)
+	}
 	legacyRoot := filepath.Join(d.cfg.Home, "roles")
 	entries, err := os.ReadDir(legacyRoot)
-	if err != nil || len(entries) == 0 {
+	if err != nil {
+		return
+	}
+	if len(entries) == 0 {
+		_ = os.Remove(legacyRoot)
 		return
 	}
 	newRoot := filepath.Join(d.cfg.Home, "bots")

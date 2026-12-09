@@ -2532,7 +2532,7 @@
   "botsUsageTermBadge": "终端",
   "botsDeleteBlockedTitle": "暂时无法删除机器人「{name}」",
   "botsDeleteBlockedBody": "该机器人仍被 {refs} 强引用，请先在上方「飞书派驻」或定时任务解绑后再删除。",
-  "botsDeleteImpactBody": "将同步清理 roles/{id}/（含 SOUL.md 与 MEMORY.md）并更新 role-policies.json。{impact}",
+  "botsDeleteImpactBody": "将同步清理 bots/{id}/（含 SOUL.md 与 MEMORY.md）并更新 bot-policies.json。{impact}",
   "botsSoulTab": "SOUL.md · 我是谁",
   "botsMemoryTab": "MEMORY.md · 长期记忆",
   "botsSoulHint": "定义身份风格与工作规则；安全红线继续由下方 WritePaths 硬拦截保障。",

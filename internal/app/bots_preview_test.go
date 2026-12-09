@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -748,6 +750,90 @@ func TestRolesDocPathOpensFolderAndTwoSectionSoulTemplate(t *testing.T) {
 	}
 	if st, err := os.Stat(wantDir); err != nil || !st.IsDir() {
 		t.Fatalf("expected role dir to exist after openRoleDir: err=%v", err)
+	}
+}
+
+func TestRolesInitialLoadRetriesAfterFailure(t *testing.T) {
+	var botCalls atomic.Int32
+	var larkCalls atomic.Int32
+	srv := rpc.NewServer()
+	srv.Handle("bot.list", func(_ context.Context, _ json.RawMessage) (any, error) {
+		if botCalls.Add(1) == 1 {
+			return nil, errors.New("daemon restarting")
+		}
+		return map[string]any{"bots": samplePreviewRoles()}, nil
+	})
+	srv.Handle("lark.bots.list", func(_ context.Context, _ json.RawMessage) (any, error) {
+		if larkCalls.Add(1) == 1 {
+			return nil, errors.New("daemon restarting")
+		}
+		return map[string]any{
+			"revision": int64(1),
+			"bots":     []lark.BotConfig{{ID: "lb1", Name: "研发助手", Enabled: true}},
+		}, nil
+	})
+	srv.Handle("lark.profiles", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{}, nil
+	})
+	sock := startAppTestRPC(t, srv)
+
+	a := previewApp(t)
+	a.loaded = true
+	a.c = &client.Client{Socket: sock}
+
+	waitDone := func(check func() bool, desc string) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			a.runPending()
+			if check() {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", desc)
+	}
+
+	// 首次加载失败：loaded 必须保持 false 且进入退避窗口
+	a.ensureRolesLoaded()
+	a.ensureLarkLoaded()
+	waitDone(func() bool { return !a.roles.loading && !a.lark.loading && a.roles.err != "" && a.lark.err != "" }, "initial failure callbacks")
+
+	if a.roles.loaded {
+		t.Fatal("roles.loaded must remain false after failed initial load")
+	}
+	if a.lark.loaded {
+		t.Fatal("lark.loaded must remain false after failed initial load")
+	}
+	if a.rolesRetryWait() <= 0 {
+		t.Fatal("expected positive rolesRetryWait after failed initial load")
+	}
+	if a.larkRetryWait() <= 0 {
+		t.Fatal("expected positive larkRetryWait after failed initial load")
+	}
+
+	// 退避窗口内再次调用不应立即重发 RPC
+	a.ensureRolesLoaded()
+	a.ensureLarkLoaded()
+	if botCalls.Load() != 1 || larkCalls.Load() != 1 {
+		t.Fatalf("unexpected immediate retry during backoff: botCalls=%d larkCalls=%d", botCalls.Load(), larkCalls.Load())
+	}
+
+	// 退避到期后自动重试应恢复完整数据
+	a.roles.retryAfter = time.Now().Add(-time.Millisecond)
+	a.lark.retryAfter = time.Now().Add(-time.Millisecond)
+	a.ensureRolesLoaded()
+	a.ensureLarkLoaded()
+	waitDone(func() bool { return a.roles.loaded && a.lark.loaded }, "retry recovery")
+
+	if len(a.roles.list) == 0 {
+		t.Fatal("expected roles.list populated after retry")
+	}
+	if len(a.lark.bots) != 1 || a.lark.bots[0].ID != "lb1" {
+		t.Fatalf("expected lark.bots populated after retry, got %+v", a.lark.bots)
+	}
+	if a.roles.err != "" || a.lark.err != "" {
+		t.Fatalf("expected errors cleared after retry, got roles=%q lark=%q", a.roles.err, a.lark.err)
 	}
 }
 
