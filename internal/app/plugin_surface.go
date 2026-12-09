@@ -72,11 +72,12 @@ type pluginDeviceState struct {
 }
 
 type pluginDetachedWindow struct {
-	win     *mygo.Window
-	shown   bool
-	focused bool
-	closing bool
-	sess    *pluginSurfaceSession
+	win        *mygo.Window
+	shown      bool
+	focused    bool
+	closing    bool
+	hiddenBySS bool
+	sess       *pluginSurfaceSession
 }
 
 type pluginCapturePreview struct {
@@ -406,9 +407,12 @@ func (a *app) openPluginSurface(dev plugin.DeviceInfo) {
 	}
 	if existing := owner.findPluginSurfaceByDevice(dev.PluginID, dev.ID); existing != nil {
 		if existing.detachedWin != nil && existing.detachedWin.win != nil {
-			if !owner.screenSaverActive() {
+			if !owner.screenSaverBlocking() {
+				existing.detachedWin.hiddenBySS = false
 				existing.detachedWin.win.Show()
 				existing.detachedWin.win.Focus()
+			} else if !existing.detachedWin.win.IsVisible() || existing.detachedWin.win.IsMinimized() {
+				existing.detachedWin.hiddenBySS = true
 			}
 		} else if owner.win != nil {
 			owner.win.Invalidate()
@@ -634,7 +638,7 @@ func (a *app) closePluginSurface(sess *pluginSurfaceSession) {
 
 // restoreMainTermFocus 在停靠设备面板关闭或拆出后，若主窗口当前焦点格正停留在终端上，交回终端键盘焦点。
 func (a *app) restoreMainTermFocus() {
-	if a.screenSaverActive() {
+	if a.screenSaverBlocking() {
 		return
 	}
 	d := a.displayed()
@@ -730,13 +734,18 @@ func (a *app) detachPluginSurface(s *pluginSurfaceSession) {
 		win.OnClosed(func() {
 			slot.closing = true
 			slot.shown = false
+			slot.hiddenBySS = false
 			if slot.sess != nil {
 				owner.closePluginSurface(slot.sess)
 			}
 		})
-		if !owner.screenSaverActive() {
+		if !owner.screenSaverBlocking() {
+			slot.hiddenBySS = false
 			win.Show()
 			win.Focus()
+		} else {
+			slot.shown = false
+			slot.hiddenBySS = true
 		}
 	}
 	if owner.win != nil {
@@ -765,7 +774,7 @@ func (a *app) dockPluginSurface(s *pluginSurfaceSession) {
 		}
 		if owner.win != nil {
 			owner.win.Invalidate()
-			if !owner.screenSaverActive() {
+			if !owner.screenSaverBlocking() {
 				owner.win.Show()
 				owner.win.Focus()
 			}
@@ -784,7 +793,7 @@ func (a *app) dockPluginSurface(s *pluginSurfaceSession) {
 	}
 	if owner.win != nil {
 		owner.win.Invalidate()
-		if !owner.screenSaverActive() {
+		if !owner.screenSaverBlocking() {
 			owner.win.Show()
 			owner.win.Focus()
 		}

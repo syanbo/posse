@@ -1112,3 +1112,179 @@ func TestScreenSaverRemoteUnlockShield(t *testing.T) {
 		t.Fatalf("disabled remote-unlock shielding must not activate shield")
 	}
 }
+
+func TestScreenSaverPassthroughAuxWindowsAndMenu(t *testing.T) {
+	now := time.Date(2026, 12, 9, 8, 30, 0, 0, time.Local)
+	a := newTestScreenSaverApp(t, &now)
+	a.mainUpdate = func(fn func()) { fn() }
+
+	var hideCalls int
+	var restoreCalls []bool
+	var menuBlocking []bool
+	a.screenSaver.hideAuxFn = func() { hideCalls++ }
+	a.screenSaver.restoreAuxFn = func(inactive bool) { restoreCalls = append(restoreCalls, inactive) }
+	a.screenSaver.syncMenuFn = func(blocking bool) { menuBlocking = append(menuBlocking, blocking) }
+
+	// 1. 非穿透开启屏保：隐藏辅助窗口、切换拦截菜单、外部打开被拒绝
+	a.startScreenSaver()
+	if !a.screenSaverBlocking() {
+		t.Fatalf("expected screenSaverBlocking=true in non-passthrough mode")
+	}
+	if hideCalls != 1 {
+		t.Fatalf("hideCalls = %d, want 1", hideCalls)
+	}
+	if !slices.Equal(menuBlocking, []bool{true}) {
+		t.Fatalf("menuBlocking = %v, want [true]", menuBlocking)
+	}
+	if _, err := a.openExternalItems(context.Background(), nil, openSourceCLI, false); err == nil || !strings.Contains(err.Error(), "screen saver is active") {
+		t.Fatalf("expected openExternalItems blocked in non-passthrough, got %v", err)
+	}
+
+	// 2. 手机连上进入穿透态：不抢焦点恢复辅助窗口、恢复完整菜单、放行外部打开与终端焦点恢复
+	a.syncScreenSaverDeskViewer("iPhone Duo")
+	if a.screenSaverBlocking() {
+		t.Fatalf("expected screenSaverBlocking=false in passthrough mode")
+	}
+	if !slices.Equal(restoreCalls, []bool{true}) {
+		t.Fatalf("restoreCalls = %v, want [true]", restoreCalls)
+	}
+	if !slices.Equal(menuBlocking, []bool{true, false}) {
+		t.Fatalf("menuBlocking = %v, want [true false]", menuBlocking)
+	}
+	if _, err := a.openExternalItems(context.Background(), nil, openSourceCLI, false); err != nil {
+		t.Fatalf("expected openExternalItems allowed in passthrough, got %v", err)
+	}
+
+	// 3. 穿透期间本地按热键唤起密码框：菜单切回拦截态，但不隐藏远端正在看的辅助窗口
+	salt, hash, err := hashScreenSaverPassword("pass123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.screenSaver.unlock = screenSaverUnlockPassword
+	a.screenSaver.salt = salt
+	a.screenSaver.hash = hash
+	now = now.Add(time.Second)
+	a.handleScreenSaverHotkey()
+	if !a.screenSaverBlocking() {
+		t.Fatalf("expected screenSaverBlocking=true during localUnlocking")
+	}
+	if hideCalls != 1 {
+		t.Fatalf("localUnlocking must not hide aux windows while phone is watching, hideCalls=%d", hideCalls)
+	}
+	if !slices.Equal(menuBlocking, []bool{true, false, true}) {
+		t.Fatalf("menuBlocking = %v, want [true false true]", menuBlocking)
+	}
+
+	// 4. 本地密码框超时回落穿透态：恢复完整菜单并静默放回期间可能挂起的辅助窗口
+	now = now.Add(screenSaverWakePassword + time.Second)
+	a.onScreenSaverTick()
+	if a.screenSaverBlocking() {
+		t.Fatalf("expected screenSaverBlocking=false after localUnlocking expires")
+	}
+	if !slices.Equal(restoreCalls, []bool{true, true}) {
+		t.Fatalf("restoreCalls = %v, want [true true]", restoreCalls)
+	}
+	if !slices.Equal(menuBlocking, []bool{true, false, true, false}) {
+		t.Fatalf("menuBlocking = %v, want [true false true false]", menuBlocking)
+	}
+
+	// 5. 手机断开退出穿透态：重新隐藏辅助窗口并切回拦截菜单
+	a.syncScreenSaverDeskViewer("")
+	if !a.screenSaverBlocking() {
+		t.Fatalf("expected screenSaverBlocking=true after phone disconnects")
+	}
+	if hideCalls != 2 {
+		t.Fatalf("hideCalls = %d, want 2", hideCalls)
+	}
+	if !slices.Equal(menuBlocking, []bool{true, false, true, false, true}) {
+		t.Fatalf("menuBlocking = %v, want [true false true false true]", menuBlocking)
+	}
+
+	// 6. 退出屏保：正常恢复辅助窗口与完整菜单
+	a.stopScreenSaver()
+	if a.screenSaverBlocking() {
+		t.Fatalf("expected screenSaverBlocking=false after stop")
+	}
+	if !slices.Equal(restoreCalls, []bool{true, true, false}) {
+		t.Fatalf("restoreCalls = %v, want [true true false]", restoreCalls)
+	}
+	if !slices.Equal(menuBlocking, []bool{true, false, true, false, true, false}) {
+		t.Fatalf("menuBlocking = %v, want [true false true false true false]", menuBlocking)
+	}
+
+	// 7. 手机已在看桌面时开启屏保（直接进入穿透态）：不隐藏已有辅助窗口，菜单保持完整
+	a.daemon.DeskViewer = "iPhone Duo"
+	hideBefore := hideCalls
+	a.startScreenSaver()
+	if a.screenSaverBlocking() {
+		t.Fatalf("starting saver while phone watching must not block aux windows or menu")
+	}
+	if hideCalls != hideBefore {
+		t.Fatalf("starting saver in passthrough must not hide aux windows, hideCalls=%d want %d", hideCalls, hideBefore)
+	}
+	if menuBlocking[len(menuBlocking)-1] {
+		t.Fatalf("starting saver in passthrough must keep full menu, got %v", menuBlocking)
+	}
+
+	// 8. P1 回归：穿透期间由 buildScreenSaverPanel 帧渲染抢先命中超时，必须同样恢复菜单与挂起辅助窗口
+	a.screenSaver.unlock = screenSaverUnlockPassword
+	a.screenSaver.salt = salt
+	a.screenSaver.hash = hash
+	now = now.Add(time.Second)
+	a.handleScreenSaverHotkey()
+	if !a.screenSaverBlocking() || !menuBlocking[len(menuBlocking)-1] {
+		t.Fatalf("expected localUnlocking blocking menu before panel timeout")
+	}
+	panelTT := newTester(a.buildScreenSaverPanel, 480, 240)
+	panelTT.Frame()
+	restoreBefore := len(restoreCalls)
+	menuBefore := len(menuBlocking)
+	now = now.Add(screenSaverWakePassword + time.Second)
+	panelTT.Frame()
+	if a.screenSaver.localUnlocking || a.screenSaverBlocking() {
+		t.Fatalf("buildScreenSaverPanel timeout should return to passthrough")
+	}
+	if len(restoreCalls) != restoreBefore+1 || !restoreCalls[len(restoreCalls)-1] {
+		t.Fatalf("buildScreenSaverPanel timeout should restore aux windows inactive, got %v", restoreCalls[restoreBefore:])
+	}
+	if len(menuBlocking) != menuBefore+1 || menuBlocking[len(menuBlocking)-1] {
+		t.Fatalf("buildScreenSaverPanel timeout should restore full menu, got %v", menuBlocking[menuBefore:])
+	}
+	// 随后 1s tick 到来应为幂等空操作，不重复回调
+	a.onScreenSaverTick()
+	if len(restoreCalls) != restoreBefore+1 || len(menuBlocking) != menuBefore+1 {
+		t.Fatalf("subsequent tick after panel timeout must be idempotent")
+	}
+
+	// 9. P2 回归：主窗口在穿透屏保期间切到远端主机视图时同步开启 tickActive
+	if a.screenSaver.tickActive.Load() {
+		t.Fatalf("expected tickActive=false on local view with ScreenSaverAuto=off")
+	}
+	views := newHostViews(a)
+	remoteApp := &app{activeTerm: map[string]string{}, sectionsOpen: map[string]*bool{}, lastStatus: map[string]string{}, lastTask: map[string]string{}, diffs: map[string]*worktreeDiff{}}
+	views.add("remote-1", remoteApp)
+	views.target = remoteApp
+	views.show("remote-1")
+	if !a.screenSaver.tickActive.Load() {
+		t.Fatalf("switching to remote host view during active saver must enable tickActive")
+	}
+	views.target = a
+	views.show(localHostID)
+	if a.screenSaver.tickActive.Load() {
+		t.Fatalf("switching back to local host view should disable tickActive")
+	}
+
+	// 10. 常驻进程失联 Fail-Closed：立刻隐藏辅助窗口并切回拦截菜单
+	hideBefore = hideCalls
+	menuBefore = len(menuBlocking)
+	a.onScreenSaverDaemonLost()
+	if !a.screenSaverBlocking() {
+		t.Fatalf("daemon loss must fail closed into blocking mode")
+	}
+	if hideCalls != hideBefore+1 {
+		t.Fatalf("daemon loss should hide aux windows, hideCalls=%d want %d", hideCalls, hideBefore+1)
+	}
+	if len(menuBlocking) != menuBefore+1 || !menuBlocking[len(menuBlocking)-1] {
+		t.Fatalf("daemon loss should restore blocking menu, got %v", menuBlocking[menuBefore:])
+	}
+}

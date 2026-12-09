@@ -189,6 +189,9 @@ type screenSaverState struct {
 	syncExcludeFn         func(ids []uint32) error
 	notifySuppressedFn    func(bool)
 	drawWhenOccludedFn    func(bool)
+	hideAuxFn             func()
+	restoreAuxFn          func(inactive bool)
+	syncMenuFn            func(blocking bool)
 	lockSystemFn          func() bool
 	systemLockedInitFn    func() bool
 }
@@ -292,8 +295,8 @@ func (a *app) ssSetDrawWhenOccluded(on bool) {
 		return
 	}
 	ui.DrawWhenOccluded = want
-	if on && a.win != nil {
-		a.win.Invalidate()
+	if on {
+		a.windowOwner().invalidateAllWindows()
 	}
 }
 
@@ -342,6 +345,72 @@ func (a *app) screenSaverActive() bool {
 		return owner.screenSaver.active
 	}
 	return a.screenSaver.active
+}
+
+// screenSaverBlocking 报告隐私屏保当前是否处于本地拦截态（非穿透，或穿透期间本地按热键正在输密码解锁）。
+// 远程桌面穿透操作期间返回 false，允许正常显示与操作设置、角色、设备独立窗口及菜单快捷键。
+func (a *app) screenSaverBlocking() bool {
+	return a.screenSaverActive() && !a.screenSaverPassthrough()
+}
+
+func (a *app) ssSyncMenu() {
+	owner := a.windowOwner()
+	if owner.screenSaver.syncMenuFn != nil {
+		owner.screenSaver.syncMenuFn(owner.screenSaverBlocking())
+		return
+	}
+	owner.refreshMenu()
+}
+
+func (a *app) hideAuxWindowsForScreenSaver() {
+	owner := a.windowOwner()
+	if owner.screenSaver.hideAuxFn != nil {
+		owner.screenSaver.hideAuxFn()
+		return
+	}
+	if owner.settings.win != nil && owner.settings.win.IsVisible() && !owner.settings.win.IsMinimized() {
+		owner.settings.hiddenBySS = true
+		owner.settings.win.Hide()
+	}
+	if owner.rolesWin.win != nil && owner.rolesWin.win.IsVisible() && !owner.rolesWin.win.IsMinimized() {
+		owner.rolesWin.hiddenBySS = true
+		owner.rolesWin.win.Hide()
+	}
+	for _, slot := range slices.Clone(owner.pluginDev.detached) {
+		if slot != nil && !slot.closing && slot.win != nil && slot.win.IsVisible() && !slot.win.IsMinimized() {
+			slot.hiddenBySS = true
+			slot.win.Hide()
+		}
+	}
+}
+
+func (a *app) restoreAuxWindowsForScreenSaver(inactive bool) {
+	owner := a.windowOwner()
+	if owner.screenSaver.restoreAuxFn != nil {
+		owner.screenSaver.restoreAuxFn(inactive)
+		return
+	}
+	show := func(w *mygo.Window) {
+		if inactive {
+			w.ShowInactive()
+		} else {
+			w.Show()
+		}
+	}
+	if owner.settings.hiddenBySS && owner.settings.win != nil {
+		owner.settings.hiddenBySS = false
+		show(owner.settings.win)
+	}
+	if owner.rolesWin.hiddenBySS && owner.rolesWin.win != nil {
+		owner.rolesWin.hiddenBySS = false
+		show(owner.rolesWin.win)
+	}
+	for _, slot := range slices.Clone(owner.pluginDev.detached) {
+		if slot != nil && !slot.closing && slot.hiddenBySS && slot.win != nil {
+			slot.hiddenBySS = false
+			show(slot.win)
+		}
+	}
 }
 
 func (a *app) screenSaverStyle() string {
@@ -760,6 +829,7 @@ func (a *app) handleScreenSaverHotkey() {
 		owner.applyScreenSaverShieldMouse()
 		owner.applyScreenSaverPanelMode()
 		owner.syncScreenSaverExcludedWindows()
+		owner.ssSyncMenu()
 	}
 	owner.wakeScreenSaver(true)
 }
@@ -799,6 +869,7 @@ func (a *app) startScreenSaverInternal(remoteUnlock bool) {
 			owner.applyScreenSaverShieldMouse()
 			owner.applyScreenSaverPanelMode()
 			owner.syncScreenSaverExcludedWindows()
+			owner.ssSyncMenu()
 		}
 		owner.wakeScreenSaver(true)
 		return
@@ -861,18 +932,9 @@ func (a *app) startScreenSaverInternal(remoteUnlock bool) {
 		owner.ssSetDrawWhenOccluded(true)
 	} else {
 		owner.ssSetPresentation(true)
+		owner.hideAuxWindowsForScreenSaver()
 	}
-	if owner.settings.win != nil && owner.settings.win.IsVisible() {
-		owner.settings.hiddenBySS = true
-		owner.settings.win.Hide()
-	}
-	if owner.rolesWin.win != nil && owner.rolesWin.win.IsVisible() {
-		owner.rolesWin.hiddenBySS = true
-		owner.rolesWin.win.Hide()
-	}
-	if owner.win != nil {
-		owner.installMenu()
-	}
+	owner.ssSyncMenu()
 	owner.openScreenSaverWindows(displays)
 	owner.syncScreenSaverExcludedWindows()
 }
@@ -910,16 +972,9 @@ func (a *app) stopScreenSaver() {
 	owner.ssSetPresentation(false)
 	owner.ssSetNotifySuppressed(false)
 	owner.resetScreenSaverIdle()
-	if owner.settings.hiddenBySS && owner.settings.win != nil {
-		owner.settings.hiddenBySS = false
-		owner.settings.win.Show()
-	}
-	if owner.rolesWin.hiddenBySS && owner.rolesWin.win != nil {
-		owner.rolesWin.hiddenBySS = false
-		owner.rolesWin.win.Show()
-	}
+	owner.restoreAuxWindowsForScreenSaver(false)
+	owner.ssSyncMenu()
 	if owner.win != nil {
-		owner.installMenu()
 		owner.win.Invalidate()
 	}
 }
@@ -1217,6 +1272,26 @@ func screenSaverPanelBounds(display mygo.Rectangle, drift mygo.Point) mygo.Recta
 	return mygo.Rectangle{X: x, Y: y, Width: w, Height: h}
 }
 
+// expireScreenSaverLocalUnlock 在穿透期间的本地解锁倒计时结束后幂等回落到穿透态，
+// 统一恢复遮罩穿透、浮窗模式、排除列表、期间挂起的辅助窗口以及完整应用菜单。
+func (a *app) expireScreenSaverLocalUnlock() {
+	owner := a.windowOwner()
+	s := &owner.screenSaver
+	if !s.active || !s.passthrough || !s.localUnlocking || owner.ssNow().Before(s.wakeUntil) {
+		return
+	}
+	s.localUnlocking = false
+	s.input = ""
+	s.inputErr = ""
+	s.focusInput = false
+	owner.syncScreenSaverTickFlag()
+	owner.applyScreenSaverShieldMouse()
+	owner.applyScreenSaverPanelMode()
+	owner.syncScreenSaverExcludedWindows()
+	owner.restoreAuxWindowsForScreenSaver(true)
+	owner.ssSyncMenu()
+}
+
 // onScreenSaverTick 由后台 1 秒定时器切回主线程调用：检查空闲自动触发、远程解锁预垫超时、本地密码解锁超时，以及远端视图本机看桌面状态。
 func (a *app) onScreenSaverTick() {
 	owner := a.windowOwner()
@@ -1226,16 +1301,7 @@ func (a *app) onScreenSaverTick() {
 		owner.stopScreenSaver()
 		return
 	}
-	if s.active && s.passthrough && s.localUnlocking && !owner.ssNow().Before(s.wakeUntil) {
-		s.localUnlocking = false
-		s.input = ""
-		s.inputErr = ""
-		s.focusInput = false
-		owner.syncScreenSaverTickFlag()
-		owner.applyScreenSaverShieldMouse()
-		owner.applyScreenSaverPanelMode()
-		owner.syncScreenSaverExcludedWindows()
-	}
+	owner.expireScreenSaverLocalUnlock()
 	if s.active && owner.ssShowingRemote() {
 		owner.probeLocalScreenSaverDeskViewer()
 	}
@@ -1339,10 +1405,13 @@ func (a *app) applyScreenSaverPassthrough() {
 		owner.ssSetCursorHidden(false)
 		owner.ssSetPresentation(false)
 		owner.ssSetDrawWhenOccluded(true)
+		owner.restoreAuxWindowsForScreenSaver(true)
 	} else {
 		owner.ssSetDrawWhenOccluded(false)
 		owner.ssSetPresentation(true)
+		owner.hideAuxWindowsForScreenSaver()
 	}
+	owner.ssSyncMenu()
 	owner.applyScreenSaverPanelMode()
 	owner.syncScreenSaverExcludedWindows()
 }
@@ -2073,15 +2142,7 @@ func (a *app) buildScreenSaverPanel(c *ui.Context) {
 		}
 		if s.passthrough {
 			if s.localUnlocking {
-				s.localUnlocking = false
-				owner.ssPostMain(func() {
-					if s.active && s.passthrough && !s.localUnlocking {
-						owner.syncScreenSaverTickFlag()
-						owner.applyScreenSaverShieldMouse()
-						owner.applyScreenSaverPanelMode()
-						owner.syncScreenSaverExcludedWindows()
-					}
-				})
+				owner.ssPostMain(owner.expireScreenSaverLocalUnlock)
 			}
 		} else {
 			owner.ssSetCursorHidden(true)

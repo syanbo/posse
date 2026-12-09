@@ -1467,8 +1467,9 @@ func (a *app) openTerminal(workspaceID, terminalID string) {
 // installMenu 换掉 mygo 的默认菜单：macOS 先把按键交给菜单，默认的"关闭窗口"占着 ⌘W，界面收不到，
 // 关最后一个标签就把窗口连同 app 关了；View 菜单还占着 ⌘R、⌘=、⌘-、⌘0（字号）。⌘W 改成关闭当前标签。
 func (a *app) installMenu() {
-	if a.screenSaverActive() {
-		// 屏保开启期间替换应用菜单，移除 ⌘H / ⌘W / ⇧⌘W / ⌘, / ⌘Q 等绕过或误关快捷键。
+	if a.screenSaverBlocking() {
+		// 屏保本地拦截期间替换应用菜单，移除 ⌘H / ⌘W / ⇧⌘W / ⌘, / ⌘Q 等绕过或误关快捷键；
+		// 手机远程桌面穿透操作期间保留完整菜单，允许正常打开设置与使用快捷键。
 		mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
 			{Role: mygo.RoleAppMenu, Submenu: []*mygo.MenuItem{
 				{Label: locales.MenuStartScreenSaver(), Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -1630,7 +1631,7 @@ func (a *app) installMenu() {
 					}
 					a.win.Update(func() {
 						owner := a.windowOwner()
-						if host == themePickerHostMain && owner.win != nil && !owner.screenSaverActive() {
+						if host == themePickerHostMain && owner.win != nil && !owner.screenSaverBlocking() {
 							owner.win.Show()
 							owner.win.Focus()
 						}

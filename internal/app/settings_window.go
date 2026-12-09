@@ -317,14 +317,18 @@ func (a *app) showSettingsWindow() {
 		return
 	}
 	if s.win != nil {
-		if !owner.screenSaverActive() {
+		if !owner.screenSaverBlocking() {
+			s.hiddenBySS = false
 			if s.win.IsVisible() {
 				if !s.focused {
 					s.win.Focus()
 				}
 			} else {
 				s.win.Show()
+				s.win.Focus()
 			}
+		} else if !s.win.IsVisible() || s.win.IsMinimized() {
+			s.hiddenBySS = true
 		}
 		s.win.Invalidate()
 		owner.win.Invalidate()
@@ -387,9 +391,12 @@ func (a *app) showSettingsWindow() {
 			owner.win.Invalidate()
 		}
 	})
-	if !owner.screenSaverActive() {
+	if !owner.screenSaverBlocking() {
+		s.hiddenBySS = false
 		win.Show()
 		win.Focus()
+	} else {
+		s.hiddenBySS = true
 	}
 	owner.win.Invalidate()
 }

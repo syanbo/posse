@@ -205,6 +205,7 @@ func (v *hostViews) show(id string) bool {
 	next.pollForce.Store(true)
 	next.focused.Store(v.focused())
 	v.active.Store(next)
+	v.local.syncScreenSaverTickFlag()
 	if next != v.local && v.local.hosts != nil {
 		v.local.hosts.resume(next.viewID)
 	}

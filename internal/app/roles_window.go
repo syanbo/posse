@@ -131,7 +131,7 @@ func (a *app) invalidateRolesWindow() {
 
 func (a *app) focusMainWindow() {
 	owner := a.windowOwner()
-	if owner == nil || owner.win == nil || owner.screenSaverActive() {
+	if owner == nil || owner.win == nil || owner.screenSaverBlocking() {
 		return
 	}
 	owner.win.Show()
@@ -191,14 +191,18 @@ func (a *app) openRolesWindow() {
 		return
 	}
 	if rw.win != nil {
-		if !owner.screenSaverActive() {
+		if !owner.screenSaverBlocking() {
+			rw.hiddenBySS = false
 			if rw.win.IsVisible() {
 				if !rw.focused {
 					rw.win.Focus()
 				}
 			} else {
 				rw.win.Show()
+				rw.win.Focus()
 			}
+		} else if !rw.win.IsVisible() || rw.win.IsMinimized() {
+			rw.hiddenBySS = true
 		}
 		rw.win.Invalidate()
 		owner.win.Invalidate()
@@ -254,9 +258,12 @@ func (a *app) openRolesWindow() {
 			owner.win.Invalidate()
 		}
 	})
-	if !owner.screenSaverActive() {
+	if !owner.screenSaverBlocking() {
+		rw.hiddenBySS = false
 		win.Show()
 		win.Focus()
+	} else {
+		rw.hiddenBySS = true
 	}
 	owner.win.Invalidate()
 }

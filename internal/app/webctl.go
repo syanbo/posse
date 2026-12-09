@@ -79,7 +79,7 @@ func (a *app) ctlServer() *rpc.Server {
 // ctlFocus 把窗口叫到前面：同一 home 再开窗口时，新进程调它后退出。
 func (a *app) ctlFocus(ctx context.Context, _ json.RawMessage) (any, error) {
 	return nil, a.onMain(ctx, func() {
-		if a.screenSaverActive() {
+		if a.screenSaverBlocking() {
 			return
 		}
 		a.win.Show()

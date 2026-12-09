@@ -491,7 +491,7 @@ func (a *app) openExternalItems(ctx context.Context, items []cliinstall.OpenItem
 	var blocked bool
 	var needSwitchLocal bool
 	if err := local.onMain(ctx, func() {
-		if local.screenSaverActive() {
+		if local.screenSaverBlocking() {
 			blocked = true
 			return
 		}
@@ -527,7 +527,7 @@ func (a *app) openExternalItems(ctx context.Context, items []cliinstall.OpenItem
 
 	if focus {
 		_ = local.onMain(ctx, func() {
-			if local.screenSaverActive() || local.win == nil {
+			if local.screenSaverBlocking() || local.win == nil {
 				return
 			}
 			local.win.Show()
