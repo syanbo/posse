@@ -872,7 +872,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                             builder: (_) => DiscussionsScreen(model: model),
                           ),
                         ),
-                        icon: const ReiconView(Reicons.forum),
+                        icon: const ReiconView(Reicons.bot),
                       ),
                       IconButton(
                         tooltip: l.homeHistoryTip,

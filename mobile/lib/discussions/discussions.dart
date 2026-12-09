@@ -518,7 +518,7 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
                           if (botMode ? botEntries.isEmpty : legacyRows.isEmpty)
                             SliverToBoxAdapter(
                               child: EmptyState(
-                                icon: Reicons.forum,
+                                icon: Reicons.bot,
                                 text: l.discEmpty,
                               ),
                             )

@@ -158,7 +158,7 @@ func (a *app) groupChatsSidebar(c *ui.Context) bool {
 		toggle := ui.Row(c.Key("groupchats-toggle")).Grow(1).Shrink(1).Gap(8).AlignItems(ui.Center).MinWidth(0).
 			Role(ui.RoleButton).Focusable()
 		toggle.Children(func() {
-			ui.Icon(c, iconDiscussion).FontSize(iconSize).TextColor(t.Accent).Shrink(0)
+			ui.Icon(c, iconRole).FontSize(iconSize).TextColor(t.Accent).Shrink(0)
 			ui.Text(c, m.GroupChatTitle()).FontSize(fsBody).SingleLine().Shrink(1).MinWidth(0)
 		})
 		if toggle.Clicked() {
@@ -608,7 +608,7 @@ func (a *app) discWorkersGroup(c *ui.Context, w workspace, workers []terminalInf
 			})
 		})
 		ui.Row(c).Padding(0, navPad).Gap(8).Grow(1).Shrink(1).Basis(0).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconDiscussion).FontSize(smallIcon()).TextColor(t.TextMuted).Shrink(0)
+			ui.Icon(c, iconRole).FontSize(smallIcon()).TextColor(t.TextMuted).Shrink(0)
 			ui.Text(c, m.GroupChatWorkers(len(workers))).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 			if !expanded && status != "" {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
@@ -652,7 +652,7 @@ func (a *app) discTerminalBar(c *ui.Context, _ *workspace, term terminalInfo) {
 	}
 	ui.Row(c.Key("disc-hosted-bar-"+term.ID)).Height(sz(36)).Shrink(0).Padding(0, 12, 0, 16).Gap(8).AlignItems(ui.Center).
 		Background(p.band).BorderWidth(0, 0, hairline, 0).BorderColor(p.line).Children(func() {
-		ui.Icon(c, iconDiscussion).FontSize(fsBody).TextColor(t.Accent).Shrink(0)
+		ui.Icon(c, iconRole).FontSize(fsBody).TextColor(t.Accent).Shrink(0)
 		ui.Text(c, msg).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(1).MinWidth(0)
 		ui.Spacer(c)
 		// 讨论资源归属本机，远端 worker 终端只展示托管信息，不提供跨主机回跳按钮。
