@@ -254,8 +254,8 @@ type Discussion struct {
 	PipelineOrder []string `json:"pipelineOrder,omitempty"`
 	LeadMemberID  string   `json:"leadMemberId,omitempty"`
 	AutoHandoff   bool     `json:"autoHandoff,omitempty"`
-	// BotRoleID 非空表示这是该全局机器人的 1:1 专属直聊（含已同步的飞书单聊）。
-	BotRoleID string `json:"botRoleId,omitempty"`
+	// BotID 非空表示这是该全局机器人的 1:1 专属直聊（含已同步的飞书单聊）。
+	BotID string `json:"botId,omitempty"`
 	// Lark 与 LarkChatType 仅在读取视图/摘要时由活跃 lark_bindings 填充，不独立落盘 discussions 表。
 	Lark         bool   `json:"lark,omitempty"`
 	LarkChatType string `json:"larkChatType,omitempty"`
@@ -298,8 +298,8 @@ type Member struct {
 	// Access 是除了拥有者还有谁能 @ 它、让它执行：空是只有拥有者，AccessAll 是讨论里所有人，
 	// 否则是逗号分隔、排好序的指纹。只有拥有者能改；拥有者的电脑按本机确认过的这份核对，不信房主那份
 	Access string `json:"access,omitempty"`
-	// RoleID、Permission 是本机扩展字段：不进局域网协议同步，兼容旧版房主与加入者。
-	RoleID     string `json:"roleId,omitempty"`
+	// BotID、Permission 是本机扩展字段：不进局域网协议同步，兼容旧版房主与加入者。
+	BotID      string `json:"botId,omitempty"`
 	Permission string `json:"permission,omitempty"` // "" 继承 | "ask" | "skip" | "readonly"
 }
 
@@ -445,7 +445,7 @@ type Execution struct {
 
 // --- 扫描
 
-const discCols = `key,host,local_id,title,description,project_id,project_name,project_path,workspace_id,status,rev,msg_seq,changed,created_at,archived_at,mirror,shared,summary,summary_seq,summary_by,summary_at,squad_mode,pipeline_order,lead_member_id,auto_handoff,bot_role_id`
+const discCols = `key,host,local_id,title,description,project_id,project_name,project_path,workspace_id,status,rev,msg_seq,changed,created_at,archived_at,mirror,shared,summary,summary_seq,summary_by,summary_at,squad_mode,pipeline_order,lead_member_id,auto_handoff,bot_id`
 
 func scanDiscussion(row interface{ Scan(...any) error }) (Discussion, error) {
 	var d Discussion
@@ -455,7 +455,7 @@ func scanDiscussion(row interface{ Scan(...any) error }) (Discussion, error) {
 	var autoHandoff int
 	err := row.Scan(&d.Key, &d.Host, &d.LocalID, &d.Title, &d.Description, &d.ProjectID, &d.ProjectName, &d.ProjectPath, &d.WorkspaceID,
 		&d.Status, &d.Rev, &d.MsgSeq, &d.Changed, &created, &archived, &d.Mirror, &d.Shared, &d.Summary, &d.SummarySeq, &d.SummaryBy, &summaryAt,
-		&d.SquadMode, &pipelineJSON, &d.LeadMemberID, &autoHandoff, &d.BotRoleID)
+		&d.SquadMode, &pipelineJSON, &d.LeadMemberID, &autoHandoff, &d.BotID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, ErrNotFound
 	}
@@ -472,14 +472,14 @@ func scanDiscussion(row interface{ Scan(...any) error }) (Discussion, error) {
 	return d, err
 }
 
-const memberCols = `id,discussion,name,role,agent,model,effort,workspace_id,workspace_label,config_version,task_id,worker,worker_config,paused,recv_seq,removed_at,rev,created_at,owner,generation,access,role_id,permission`
+const memberCols = `id,discussion,name,role,agent,model,effort,workspace_id,workspace_label,config_version,task_id,worker,worker_config,paused,recv_seq,removed_at,rev,created_at,owner,generation,access,bot_id,permission`
 
 func scanMember(row interface{ Scan(...any) error }) (Member, error) {
 	var m Member
 	var created int64
 	var removed sql.NullInt64
 	err := row.Scan(&m.ID, &m.Discussion, &m.Name, &m.Role, &m.Agent, &m.Model, &m.Effort, &m.WorkspaceID, &m.WorkspaceLabel, &m.ConfigVersion,
-		&m.TaskID, &m.Worker, &m.WorkerConfig, &m.Paused, &m.RecvSeq, &removed, &m.Rev, &created, &m.Owner, &m.Generation, &m.Access, &m.RoleID, &m.Permission)
+		&m.TaskID, &m.Worker, &m.WorkerConfig, &m.Paused, &m.RecvSeq, &removed, &m.Rev, &created, &m.Owner, &m.Generation, &m.Access, &m.BotID, &m.Permission)
 	if errors.Is(err, sql.ErrNoRows) {
 		return m, ErrNotFound
 	}
@@ -653,8 +653,8 @@ func (s *Store) CreateDiscussion(d Discussion, client string) (string, error) {
 			}
 		}
 		// 事务内兜底唯一性：同一全局机器人同时只允许存在一条活跃 1:1 专属直聊，防并发双建。
-		if d.BotRoleID != "" {
-			err := tx.QueryRow(`SELECT key FROM discussions WHERE bot_role_id=? AND status=? AND mirror=0 ORDER BY changed DESC, created_at DESC LIMIT 1`, d.BotRoleID, DiscussionActive).Scan(&key)
+		if d.BotID != "" {
+			err := tx.QueryRow(`SELECT key FROM discussions WHERE bot_id=? AND status=? AND mirror=0 ORDER BY changed DESC, created_at DESC LIMIT 1`, d.BotID, DiscussionActive).Scan(&key)
 			if err == nil {
 				return nil
 			}
@@ -662,8 +662,8 @@ func (s *Store) CreateDiscussion(d Discussion, client string) (string, error) {
 				return err
 			}
 		}
-		if _, err := tx.Exec(`INSERT INTO discussions(key,host,local_id,title,description,project_id,project_name,project_path,workspace_id,status,created_at,client_id,bot_role_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			d.Key, d.Host, d.LocalID, d.Title, d.Description, d.ProjectID, d.ProjectName, d.ProjectPath, d.WorkspaceID, DiscussionActive, ms(d.CreatedAt), client, d.BotRoleID); err != nil {
+		if _, err := tx.Exec(`INSERT INTO discussions(key,host,local_id,title,description,project_id,project_name,project_path,workspace_id,status,created_at,client_id,bot_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			d.Key, d.Host, d.LocalID, d.Title, d.Description, d.ProjectID, d.ProjectName, d.ProjectPath, d.WorkspaceID, DiscussionActive, ms(d.CreatedAt), client, d.BotID); err != nil {
 			if isUnique(err) {
 				return fmt.Errorf("%w: discussion id collision", ErrConflict)
 			}
@@ -690,21 +690,21 @@ func (s *Store) UpdateDiscussion(key, title, desc, workspaceID string) error {
 }
 
 // ActiveBotChat 返回指定全局机器人当前活跃的本机 1:1 专属直聊（最近变更优先）。
-func (s *Store) ActiveBotChat(roleID string) (Discussion, error) {
-	roleID = strings.TrimSpace(roleID)
-	if roleID == "" {
+func (s *Store) ActiveBotChat(botID string) (Discussion, error) {
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
 		return Discussion{}, ErrNotFound
 	}
-	return scanDiscussion(s.reader().QueryRow(`SELECT `+discCols+` FROM discussions WHERE bot_role_id=? AND status=? AND mirror=0 ORDER BY changed DESC, created_at DESC LIMIT 1`, roleID, DiscussionActive))
+	return scanDiscussion(s.reader().QueryRow(`SELECT `+discCols+` FROM discussions WHERE bot_id=? AND status=? AND mirror=0 ORDER BY changed DESC, created_at DESC LIMIT 1`, botID, DiscussionActive))
 }
 
-// SetDiscussionBotRole 将已有活跃讨论标记为指定机器人的 1:1 专属直聊（供飞书单聊与桌面直聊合并）。
-func (s *Store) SetDiscussionBotRole(key, roleID string) error {
+// SetDiscussionBot 将已有活跃讨论标记为指定机器人的 1:1 专属直聊（供飞书单聊与桌面直聊合并）。
+func (s *Store) SetDiscussionBot(key, botID string) error {
 	return s.withTx(func(tx *sql.Tx) error {
 		if err := activeDiscussion(tx, key); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE discussions SET bot_role_id=? WHERE key=?`, strings.TrimSpace(roleID), key); err != nil {
+		if _, err := tx.Exec(`UPDATE discussions SET bot_id=? WHERE key=?`, strings.TrimSpace(botID), key); err != nil {
 			return err
 		}
 		_, err := bump(tx, key)
@@ -749,7 +749,7 @@ type MemberBrief struct {
 	ID     string `json:"id"`
 	Name   string `json:"name"`
 	Agent  string `json:"agent,omitempty"`
-	RoleID string `json:"roleId,omitempty"`
+	BotID  string `json:"botId,omitempty"`
 	Color  int    `json:"color,omitempty"`
 	Avatar string `json:"avatar,omitempty"`
 }
@@ -804,8 +804,8 @@ func (s *Store) DiscussionSummariesContext(ctx context.Context) ([]DiscussionSum
 			AND EXISTS (SELECT 1 FROM disc_executions x WHERE x.id=q.execution AND x.state='waiting' AND x.owner IN ('', ?))`, d.Key, s.Self()).Scan(&x.Questions)
 		rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM disc_executions WHERE discussion=? AND state IN `+inList(activeStates), d.Key).Scan(&x.Active)
 		rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM disc_executions WHERE discussion=? AND state IN `+inList(pendingStates), d.Key).Scan(&x.Pending)
-		rows, err := rdb.QueryContext(ctx, `SELECT m.id, m.name, m.agent, m.role_id, COALESCE(r.color, 0), COALESCE(r.avatar, '')
-			FROM disc_members m LEFT JOIN roles r ON r.id = m.role_id
+		rows, err := rdb.QueryContext(ctx, `SELECT m.id, m.name, m.agent, m.bot_id, COALESCE(b.color, 0), COALESCE(b.avatar, '')
+			FROM disc_members m LEFT JOIN bots b ON b.id = m.bot_id
 			WHERE m.discussion=? AND m.removed_at IS NULL
 			ORDER BY m.created_at ASC, m.rowid ASC`, d.Key)
 		if err != nil {
@@ -813,7 +813,7 @@ func (s *Store) DiscussionSummariesContext(ctx context.Context) ([]DiscussionSum
 		}
 		for rows.Next() {
 			var mb MemberBrief
-			if err := rows.Scan(&mb.ID, &mb.Name, &mb.Agent, &mb.RoleID, &mb.Color, &mb.Avatar); err != nil {
+			if err := rows.Scan(&mb.ID, &mb.Name, &mb.Agent, &mb.BotID, &mb.Color, &mb.Avatar); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -941,8 +941,8 @@ func addMember(tx *sql.Tx, m Member, client string) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(`INSERT INTO disc_members(id,discussion,name,role,agent,model,effort,workspace_id,workspace_label,config_version,rev,created_at,owner,generation,client_id,access,role_id,permission) VALUES(?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?)`,
-		m.ID, m.Discussion, m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, rev, ms(m.CreatedAt), m.Owner, m.Generation, client, m.Access, m.RoleID, m.Permission)
+	_, err = tx.Exec(`INSERT INTO disc_members(id,discussion,name,role,agent,model,effort,workspace_id,workspace_label,config_version,rev,created_at,owner,generation,client_id,access,bot_id,permission) VALUES(?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?)`,
+		m.ID, m.Discussion, m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, rev, ms(m.CreatedAt), m.Owner, m.Generation, client, m.Access, m.BotID, m.Permission)
 	return err
 }
 
@@ -997,8 +997,8 @@ func (s *Store) UpdateMember(m Member) (Member, error) {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE disc_members SET name=?, role=?, agent=?, model=?, effort=?, workspace_id=?, workspace_label=?, config_version=?, access=?, role_id=?, permission=?, rev=? WHERE id=?`,
-			m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, version, m.Access, m.RoleID, m.Permission, rev, m.ID); err != nil {
+		if _, err := tx.Exec(`UPDATE disc_members SET name=?, role=?, agent=?, model=?, effort=?, workspace_id=?, workspace_label=?, config_version=?, access=?, bot_id=?, permission=?, rev=? WHERE id=?`,
+			m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, version, m.Access, m.BotID, m.Permission, rev, m.ID); err != nil {
 			return err
 		}
 		out, err = scanMember(tx.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE id=?`, m.ID))
@@ -1068,9 +1068,9 @@ func (s *Store) UpdateMemberApplyNow(m Member) (old, out Member, err error) {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE disc_members SET name=?, role=?, agent=?, model=?, effort=?, workspace_id=?, workspace_label=?, config_version=?, access=?, role_id=?, permission=?,
+		if _, err := tx.Exec(`UPDATE disc_members SET name=?, role=?, agent=?, model=?, effort=?, workspace_id=?, workspace_label=?, config_version=?, access=?, bot_id=?, permission=?,
 			task_id='', worker='', worker_config=0, paused='', rev=? WHERE id=?`,
-			m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, version, m.Access, m.RoleID, m.Permission, rev, m.ID); err != nil {
+			m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, version, m.Access, m.BotID, m.Permission, rev, m.ID); err != nil {
 			return err
 		}
 		out, err = scanMember(tx.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE id=?`, m.ID))
@@ -2056,9 +2056,9 @@ type ContextSource struct {
 	ProjectPath        string // 项目现在的目录（项目移除了就用快照）
 	Member             Member
 	Members            []Member
-	Roles              []Role          // 本机全局角色快照（在事务内用 tx 一次性读取，避免 renderContext 回调内再查 s.db 死锁）
-	RoleSoul           string          // 角色静态人设与原则（SOUL.md，调用方在事务外预读传入，禁止在事务内读磁盘）
-	RoleMemory         string          // 角色长期记忆片段（调用方在事务外预读传入，禁止在事务内读磁盘）
+	Bots               []Bot           // 本机全局机器人快照（在事务内用 tx 一次性读取，避免 renderContext 回调内再查 s.db 死锁）
+	BotSoul            string          // 机器人静态人设与原则（SOUL.md，调用方在事务外预读传入，禁止在事务内读磁盘）
+	BotMemory          string          // 机器人长期记忆片段（调用方在事务外预读传入，禁止在事务内读磁盘）
 	MissingAttachments map[string]bool // 事务外预检缺失的附件绝对路径集合
 	Request            DiscMessage
 	Quote              *DiscMessage
@@ -2089,21 +2089,21 @@ type ClaimInput struct {
 	TaskID             string // 预分配的任务 ID（新 worker）或已绑定的任务
 	Reuse              bool   // 沿用成员已绑定的 worker：同一事务里重新打开任务、追加提醒
 	Note               Message
-	RoleSoul           string
-	RoleMemory         string
+	BotSoul            string
+	BotMemory          string
 	MissingAttachments map[string]bool
 	Render             RenderContext
 	At                 time.Time
 }
 
-// ClaimPrefetch 是 ClaimExecution 进事务前预取的最小元数据，供调用方在锁外完成角色记忆与附件存在性检查。
+// ClaimPrefetch 是 ClaimExecution 进事务前预取的最小元数据，供调用方在锁外完成机器人记忆与附件存在性检查。
 type ClaimPrefetch struct {
-	RoleID          string
+	BotID           string
 	ProjectPath     string
 	AttachmentPaths []string
 }
 
-// ClaimPrefetch 读取轮次所属成员的角色 ID、项目当前目录与讨论消息中的附件相对路径。
+// ClaimPrefetch 读取轮次所属成员的机器人 ID、项目当前目录与讨论消息中的附件相对路径。
 func (s *Store) ClaimPrefetch(execID string) (ClaimPrefetch, error) {
 	var out ClaimPrefetch
 	rdb := s.reader()
@@ -2114,7 +2114,7 @@ func (s *Store) ClaimPrefetch(execID string) (ClaimPrefetch, error) {
 		}
 		return out, err
 	}
-	_ = rdb.QueryRow(`SELECT role_id FROM disc_members WHERE id=?`, memberID).Scan(&out.RoleID)
+	_ = rdb.QueryRow(`SELECT bot_id FROM disc_members WHERE id=?`, memberID).Scan(&out.BotID)
 	var projectID string
 	if err := rdb.QueryRow(`SELECT project_id, project_path FROM discussions WHERE key=?`, discKey).Scan(&projectID, &out.ProjectPath); err == nil && projectID != "" {
 		var p string
@@ -2208,9 +2208,9 @@ func (s *Store) ClaimExecution(in ClaimInput) (Execution, bool, error) {
 			return err
 		}
 		src.Member.Role = role
-		if src.Member.RoleID != "" {
-			src.RoleSoul = in.RoleSoul
-			src.RoleMemory = in.RoleMemory
+		if src.Member.BotID != "" {
+			src.BotSoul = in.BotSoul
+			src.BotMemory = in.BotMemory
 		}
 		src.MissingAttachments = in.MissingAttachments
 		text, ends := in.Render(src)
@@ -2305,7 +2305,7 @@ func contextSource(tx querier, x Execution, m Member, reuse bool) (ContextSource
 	if src.Members, err = collect(tx, scanMember, `SELECT `+memberCols+` FROM disc_members WHERE discussion=? AND removed_at IS NULL ORDER BY created_at, rowid`, x.Discussion); err != nil {
 		return src, err
 	}
-	if src.Roles, err = collect(tx, scanRole, `SELECT `+roleCols+` FROM roles ORDER BY CASE WHEN sort_order > 0 THEN 0 ELSE 1 END, sort_order, created_at, LOWER(name)`); err != nil {
+	if src.Bots, err = collect(tx, scanBot, `SELECT `+botCols+` FROM bots ORDER BY CASE WHEN sort_order > 0 THEN 0 ELSE 1 END, sort_order, created_at, LOWER(name)`); err != nil {
 		return src, err
 	}
 	if src.Request, err = scanDiscMessage(tx.QueryRow(`SELECT `+dmsgCols+` FROM disc_messages WHERE id=?`, x.Message)); err != nil {
@@ -3097,32 +3097,32 @@ func AttachmentDir(localID string) string {
 	return filepath.Join(".posse", "discussions", localID, "attachments")
 }
 
-// RoleDiscussionUsage 描述一个全局角色在某个讨论群中的引用情况。
-type RoleDiscussionUsage struct {
+// BotDiscussionUsage 描述一个全局机器人在某个讨论中的引用情况。
+type BotDiscussionUsage struct {
 	Key         string `json:"key"`
 	Title       string `json:"title"`
 	Status      string `json:"status"`
 	ProjectName string `json:"projectName,omitempty"`
 }
 
-// DiscussionsReferencingRole 列出包含指定全局角色活跃成员的所有讨论（活跃优先，其次按创建时间倒序）。
-func (s *Store) DiscussionsReferencingRole(roleID string) ([]RoleDiscussionUsage, error) {
-	roleID = strings.TrimSpace(roleID)
-	if roleID == "" {
+// DiscussionsReferencingBot 列出包含指定全局机器人活跃成员的所有讨论（活跃优先，其次按创建时间倒序）。
+func (s *Store) DiscussionsReferencingBot(botID string) ([]BotDiscussionUsage, error) {
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
 		return nil, nil
 	}
 	rows, err := s.reader().Query(`SELECT DISTINCT d.key, d.title, d.status, d.project_name, d.created_at
 		FROM disc_members m
 		JOIN discussions d ON d.key = m.discussion
-		WHERE m.role_id = ? AND m.removed_at IS NULL
-		ORDER BY CASE WHEN d.status = 'archived' THEN 1 ELSE 0 END, d.created_at DESC`, roleID)
+		WHERE m.bot_id = ? AND m.removed_at IS NULL
+		ORDER BY CASE WHEN d.status = 'archived' THEN 1 ELSE 0 END, d.created_at DESC`, botID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []RoleDiscussionUsage
+	var out []BotDiscussionUsage
 	for rows.Next() {
-		var u RoleDiscussionUsage
+		var u BotDiscussionUsage
 		var createdAt int64
 		if err := rows.Scan(&u.Key, &u.Title, &u.Status, &u.ProjectName, &createdAt); err != nil {
 			return nil, err

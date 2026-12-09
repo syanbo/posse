@@ -23,7 +23,7 @@ func TestRoleSkillsWritePathsAndPromptInjection(t *testing.T) {
 		Name:           "UI Builder",
 		Description:    "Build desktop UI cleanly.",
 		Agent:          "claude",
-		Permission:     store.RolePermAsk,
+		Permission:     store.BotPermAsk,
 		Color:          1,
 		Skills:         []string{"ui-design", "go-test", "ui-design"},
 		WritePaths:     []string{"internal/app/**", "locales/**"},
@@ -34,14 +34,14 @@ func TestRoleSkillsWritePathsAndPromptInjection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("roleSave: %v", err)
 	}
-	saved := res.(roleSaveResult).Role
+	saved := res.(roleSaveResult).Bot
 	if !slices.Equal(saved.Skills, []string{"ui-design", "go-test"}) {
 		t.Fatalf("saved.Skills = %v, want [ui-design go-test]", saved.Skills)
 	}
 	if !slices.Equal(saved.WritePaths, []string{"internal/app/**", "locales/**"}) {
 		t.Fatalf("saved.WritePaths = %v", saved.WritePaths)
 	}
-	loaded, err := d.store.Role(saved.ID)
+	loaded, err := d.store.Bot(saved.ID)
 	if err != nil || !slices.Equal(loaded.Skills, saved.Skills) || !slices.Equal(loaded.WritePaths, saved.WritePaths) {
 		t.Fatalf("loaded role = %+v, err=%v", loaded, err)
 	}
@@ -51,7 +51,7 @@ func TestRoleSkillsWritePathsAndPromptInjection(t *testing.T) {
 	if !strings.Contains(brief, "Mounted Skills") || !strings.Contains(brief, "ui-design, go-test") || !strings.Contains(brief, "Allowed Write Paths: internal/app/**, locales/**") {
 		t.Fatalf("roleBrief missing capabilities: %q", brief)
 	}
-	discPrompt := discWorkerPrompt(store.Discussion{Key: "d1", Title: "UI"}, store.Member{ID: "m1", Name: "UI Builder", Role: saved.Description, RoleID: saved.ID}, store.Task{ID: "k1"}, store.Execution{ID: "x1"}, store.Workspace{Kind: "main"}, &loaded, "")
+	discPrompt := discWorkerPrompt(store.Discussion{Key: "d1", Title: "UI"}, store.Member{ID: "m1", Name: "UI Builder", Role: saved.Description, BotID: saved.ID}, store.Task{ID: "k1"}, store.Execution{ID: "x1"}, store.Workspace{Kind: "main"}, &loaded, "")
 	if !strings.Contains(discPrompt, "Mounted Skills") || !strings.Contains(discPrompt, "Allowed Write Paths: internal/app/**, locales/**") {
 		t.Fatalf("discWorkerPrompt missing capabilities: %q", discPrompt)
 	}
@@ -60,7 +60,7 @@ func TestRoleSkillsWritePathsAndPromptInjection(t *testing.T) {
 	for _, bad := range []string{"internal/\napp/**", "/etc/passwd", "../secret/**", "~/notes"} {
 		badRaw, _ := json.Marshal(roleSaveParams{
 			Name:       "Bad Path",
-			Permission: store.RolePermAsk,
+			Permission: store.BotPermAsk,
 			WritePaths: []string{bad},
 		})
 		if _, err := d.roleSave(ctx, badRaw); err == nil || !strings.Contains(err.Error(), "invalid role write path") {
@@ -69,15 +69,15 @@ func TestRoleSkillsWritePathsAndPromptInjection(t *testing.T) {
 	}
 	roRaw, _ := json.Marshal(roleSaveParams{
 		Name:       "ReadOnly Clean",
-		Permission: store.RolePermReadOnly,
+		Permission: store.BotPermReadOnly,
 		WritePaths: []string{"internal/**"},
 	})
 	roRes, err := d.roleSave(ctx, roRaw)
 	if err != nil {
 		t.Fatalf("roleSave readonly: %v", err)
 	}
-	if len(roRes.(roleSaveResult).Role.WritePaths) != 0 {
-		t.Fatalf("readonly role should clear writePaths, got %v", roRes.(roleSaveResult).Role.WritePaths)
+	if len(roRes.(roleSaveResult).Bot.WritePaths) != 0 {
+		t.Fatalf("readonly role should clear writePaths, got %v", roRes.(roleSaveResult).Bot.WritePaths)
 	}
 }
 
@@ -152,7 +152,7 @@ Inspect logs without modifying files.
 		byKind[dr.SourceKind] = dr
 	}
 	sec := byKind["claude"]
-	if sec.SourcePath != ".claude/agents/sec-auditor.md" || sec.Role.Name != "Security Auditor" || sec.Role.Agent != "claude" || sec.Role.Permission != store.RolePermReadOnly {
+	if sec.SourcePath != ".claude/agents/sec-auditor.md" || sec.Role.Name != "Security Auditor" || sec.Role.Agent != "claude" || sec.Role.Permission != store.BotPermReadOnly {
 		t.Fatalf("unexpected claude discovered role: %+v", sec)
 	}
 	if !slices.Equal(sec.Role.Skills, []string{"code-review", "go-test"}) || !strings.Contains(sec.Role.Description, "Audit concurrency") || !strings.Contains(sec.Soul, "Always cite file paths") {
@@ -160,13 +160,13 @@ Inspect logs without modifying files.
 	}
 
 	cur := byKind["cursor"]
-	if cur.Role.Permission != store.RolePermAsk || !slices.Equal(cur.Role.WritePaths, []string{"internal/app/**", "locales/**"}) {
+	if cur.Role.Permission != store.BotPermAsk || !slices.Equal(cur.Role.WritePaths, []string{"internal/app/**", "locales/**"}) {
 		t.Fatalf("unexpected cursor discovered role: %+v", cur)
 	}
 
 	// 仓库文件不受信任：skip 必须降级为 ask，readOnlyHosts 与 trustedScripts 不得自动导入
 	pos := byKind["posse"]
-	if pos.Role.Agent != "antigravity" || pos.Role.Permission != store.RolePermAsk || len(pos.Role.ReadOnlyHosts) != 0 || len(pos.Role.TrustedScripts) != 0 {
+	if pos.Role.Agent != "antigravity" || pos.Role.Permission != store.BotPermAsk || len(pos.Role.ReadOnlyHosts) != 0 || len(pos.Role.TrustedScripts) != 0 {
 		t.Fatalf("unexpected posse discovered role (must downgrade skip & drop allowlists): %+v", pos)
 	}
 }
@@ -206,7 +206,7 @@ func TestRoleGenerateWithRunner(t *testing.T) {
 		t.Fatalf("roleGenerate: %v", err)
 	}
 	got := res.(roleGenerateResult)
-	if got.Role.Name != "并发审查官" || got.Role.Permission != store.RolePermReadOnly || got.Role.Color != 3 {
+	if got.Role.Name != "并发审查官" || got.Role.Permission != store.BotPermReadOnly || got.Role.Color != 3 {
 		t.Fatalf("unexpected generated role: %+v", got)
 	}
 	// 未安装的技能必须被过滤，只读角色的 writePaths 必须被清空
@@ -250,16 +250,16 @@ func TestRestoreLaunchOptionsPreservesRolePermission(t *testing.T) {
 	roRaw, _ := json.Marshal(roleSaveParams{
 		Name:       "Auditor",
 		Agent:      "claude",
-		Permission: store.RolePermReadOnly,
+		Permission: store.BotPermReadOnly,
 		Color:      0,
 	})
 	roRes, err := d.roleSave(ctx, roRaw)
 	if err != nil {
 		t.Fatalf("roleSave: %v", err)
 	}
-	ro := roRes.(roleSaveResult).Role
+	ro := roRes.(roleSaveResult).Bot
 
-	m, env := d.restoreLaunchOptions(store.Terminal{ID: "t_ro", Agent: "claude", RoleID: ro.ID}, w)
+	m, env := d.restoreLaunchOptions(store.Terminal{ID: "t_ro", Agent: "claude", BotID: ro.ID}, w)
 	if m.Permission != agent.PermissionReadOnly || !slices.Contains(env, "POSSE_READONLY=1") || !slices.Contains(env, "POSSE_ROLE_ID="+ro.ID) {
 		t.Fatalf("readonly role restore = model:%+v env:%v", m, env)
 	}
@@ -268,21 +268,21 @@ func TestRestoreLaunchOptionsPreservesRolePermission(t *testing.T) {
 	askRaw, _ := json.Marshal(roleSaveParams{
 		Name:       "Builder",
 		Agent:      "claude",
-		Permission: store.RolePermAsk,
+		Permission: store.BotPermAsk,
 		Color:      1,
 	})
 	askRes, err := d.roleSave(ctx, askRaw)
 	if err != nil {
 		t.Fatalf("roleSave ask: %v", err)
 	}
-	ask := askRes.(roleSaveResult).Role
-	mAsk, envAsk := d.restoreLaunchOptions(store.Terminal{ID: "t_ask", Agent: "claude", RoleID: ask.ID}, w)
+	ask := askRes.(roleSaveResult).Bot
+	mAsk, envAsk := d.restoreLaunchOptions(store.Terminal{ID: "t_ask", Agent: "claude", BotID: ask.ID}, w)
 	if mAsk.Permission != agent.PermissionAsk || slices.Contains(envAsk, "POSSE_READONLY=1") || !slices.Contains(envAsk, "POSSE_ROLE_ID="+ask.ID) {
 		t.Fatalf("ask role restore = model:%+v env:%v", mAsk, envAsk)
 	}
 
 	// 3. 角色被删除后恢复必须 fail-closed 为 PermissionAsk，不得提权到 PermissionSkip
-	mDel, _ := d.restoreLaunchOptions(store.Terminal{ID: "t_del", Agent: "claude", RoleID: "role_deleted"}, w)
+	mDel, _ := d.restoreLaunchOptions(store.Terminal{ID: "t_del", Agent: "claude", BotID: "role_deleted"}, w)
 	if mDel.Permission != agent.PermissionAsk {
 		t.Fatalf("deleted role restore permission = %v, want PermissionAsk", mDel.Permission)
 	}
@@ -295,7 +295,7 @@ func TestDiscussionRenderContextInjectsRoleCapabilities(t *testing.T) {
 	raw, _ := json.Marshal(roleSaveParams{
 		Name:       "Docs Writer",
 		Agent:      "claude",
-		Permission: store.RolePermAsk,
+		Permission: store.BotPermAsk,
 		Skills:     []string{"archify"},
 		WritePaths: []string{"docs/**"},
 	})
@@ -303,14 +303,14 @@ func TestDiscussionRenderContextInjectsRoleCapabilities(t *testing.T) {
 	if err != nil {
 		t.Fatalf("roleSave: %v", err)
 	}
-	saved := res.(roleSaveResult).Role
+	saved := res.(roleSaveResult).Bot
 
 	text, _ := renderContext(store.ContextSource{
 		Discussion: store.Discussion{Key: "d_1", Title: "Docs"},
-		Member:     store.Member{ID: "m_1", Name: "Docs Writer", Agent: "claude", Role: "Write docs", RoleID: saved.ID},
+		Member:     store.Member{ID: "m_1", Name: "Docs Writer", Agent: "claude", Role: "Write docs", BotID: saved.ID},
 		Exec:       store.Execution{ID: "x_1"},
-		Members:    []store.Member{{ID: "m_1", Name: "Docs Writer", Agent: "claude", Role: "Write docs", RoleID: saved.ID}},
-		Roles:      []store.Role{saved},
+		Members:    []store.Member{{ID: "m_1", Name: "Docs Writer", Agent: "claude", Role: "Write docs", BotID: saved.ID}},
+		Bots:       []store.Bot{saved},
 	})
 	if !strings.Contains(text, "Mounted Skills") || !strings.Contains(text, "archify") || !strings.Contains(text, "Allowed Write Paths: docs/**") {
 		t.Fatalf("renderContext missing role capabilities: %q", text)
@@ -325,7 +325,7 @@ func TestClaimExecutionRenderContextWithRoleNoDeadlock(t *testing.T) {
 	raw, _ := json.Marshal(roleSaveParams{
 		Name:       "Docs Writer",
 		Agent:      "claude",
-		Permission: store.RolePermAsk,
+		Permission: store.BotPermAsk,
 		Skills:     []string{"archify"},
 		WritePaths: []string{"docs/**"},
 		Memory:     &mem,
@@ -334,13 +334,13 @@ func TestClaimExecutionRenderContextWithRoleNoDeadlock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("roleSave: %v", err)
 	}
-	saved := res.(roleSaveResult).Role
+	saved := res.(roleSaveResult).Bot
 
 	now := time.Now()
 	member := store.Member{
 		ID: "mb_role_claim", Discussion: disc.Key, Name: saved.Name, Agent: "claude",
-		Role: "Write docs", RoleID: saved.ID, WorkspaceID: w.ID, WorkspaceLabel: "main",
-		Permission: store.RolePermAsk, CreatedAt: now,
+		Role: "Write docs", BotID: saved.ID, WorkspaceID: w.ID, WorkspaceLabel: "main",
+		Permission: store.BotPermAsk, CreatedAt: now,
 	}
 	if _, _, err := d.store.AddMemberOnce(member, ""); err != nil {
 		t.Fatalf("AddMemberOnce: %v", err)
@@ -374,7 +374,7 @@ func TestClaimExecutionRenderContextWithRoleNoDeadlock(t *testing.T) {
 	if _, err := d.store.EndTask("k_role_claim_1", store.TaskDone, nil, store.ExecDone, "", false, now.Add(time.Second)); err != nil {
 		t.Fatalf("EndTask: %v", err)
 	}
-	if err := d.store.DeleteRole(saved.ID); err != nil {
+	if err := d.store.DeleteBot(saved.ID); err != nil {
 		t.Fatalf("DeleteRole: %v", err)
 	}
 	_, xs2, _, err := d.store.PostMessageMulti(store.PostInput{

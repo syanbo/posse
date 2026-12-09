@@ -51,37 +51,37 @@ type larkUIState struct {
 	botOrigEffort  string
 
 	// 群分身编辑状态
-	chatEditing          bool
-	chatEditOriginTab    int
-	chatEditOriginRoleID string
-	chatEditGen          uint64
-	chatWSPickSeq        uint64
-	chatWSPicking        bool
-	chatWSErr            string
-	chatEditIsNew        bool
-	chatBotID            string
-	chatDraft            lark.ChatOverride
-	chatModelMode        int // 0=继承默认 | 1=使用 Agent 默认 | 2=指定模型
-	chatModelText        string
-	chatEffortMode       int // 0=继承默认 | 1=使用 Agent 默认 | 2=指定档位
-	chatEffortText       string
-	chatModelDirty       bool
-	chatEffortDirty      bool
-	chatSplitSuffix      bool // 仅展示拆分了旧 agy 带档位后缀的模型 ID；修改档位时同步落盘基础 ID
-	chatOrigModel        *string
-	chatOrigEffort       *string
-	chatNameAuto         bool // 当前显示名是否由选群自动填入，切换选中群时自动同步
-	chatRoleMode         int  // 0=继承默认 | 1=自定义 | 2=无角色
-	chatRoleText         string
-	chatSearch           string
-	chatShowManual       bool
-	chatListBotID        string
-	chatListReqID        uint64
-	chatListLoading      bool
-	chatListLoaded       bool
-	chatListErr          string
-	chatListHasMore      bool
-	chatList             []lark.ChatInfo
+	chatEditing         bool
+	chatEditOriginTab   int
+	chatEditOriginBotID string
+	chatEditGen         uint64
+	chatWSPickSeq       uint64
+	chatWSPicking       bool
+	chatWSErr           string
+	chatEditIsNew       bool
+	chatBotID           string
+	chatDraft           lark.ChatOverride
+	chatModelMode       int // 0=继承默认 | 1=使用 Agent 默认 | 2=指定模型
+	chatModelText       string
+	chatEffortMode      int // 0=继承默认 | 1=使用 Agent 默认 | 2=指定档位
+	chatEffortText      string
+	chatModelDirty      bool
+	chatEffortDirty     bool
+	chatSplitSuffix     bool // 仅展示拆分了旧 agy 带档位后缀的模型 ID；修改档位时同步落盘基础 ID
+	chatOrigModel       *string
+	chatOrigEffort      *string
+	chatNameAuto        bool // 当前显示名是否由选群自动填入，切换选中群时自动同步
+	chatRoleMode        int  // 0=继承默认 | 1=自定义 | 2=无角色
+	chatRoleText        string
+	chatSearch          string
+	chatShowManual      bool
+	chatListBotID       string
+	chatListReqID       uint64
+	chatListLoading     bool
+	chatListLoaded      bool
+	chatListErr         string
+	chatListHasMore     bool
+	chatList            []lark.ChatInfo
 }
 
 func (a *app) loadLark() {
@@ -330,7 +330,7 @@ func (a *app) closeLarkChatEditor() {
 	l := &a.lark
 	l.chatEditing = false
 	l.chatEditOriginTab = 0
-	l.chatEditOriginRoleID = ""
+	l.chatEditOriginBotID = ""
 	l.chatEditGen++
 	l.chatWSPickSeq++
 	l.chatWSPicking = false
@@ -347,7 +347,7 @@ func (a *app) openLarkChatEditor(botID string, ov lark.ChatOverride, isNew bool)
 	l.chatWSErr = ""
 	l.chatEditing = true
 	l.chatEditOriginTab = a.rolesWin.tab
-	l.chatEditOriginRoleID = a.rolesWin.selectedRoleID
+	l.chatEditOriginBotID = a.rolesWin.selectedBotID
 	l.chatEditIsNew = isNew
 	l.chatBotID = botID
 	l.chatDraft = lark.NormalizeChatOverride(ov)
@@ -521,8 +521,8 @@ func (a *app) larkBotEditor(c *ui.Context) {
 		a.larkWorkspaceRow(c, "lark-f-ws", false, &d.WorkspaceID, a.lark.botWSPicking, a.lark.botWSErr, func() {
 			a.pickLarkWorkspaceFolder(m, larkPickBot)
 		})
-		a.larkRoleRow(c, "lark-f-roleid", false, &d.RoleID)
-		if d.RoleID != "" {
+		a.larkRoleRow(c, "lark-f-roleid", false, &d.TargetBotID)
+		if d.TargetBotID != "" {
 			ui.Text(c, m.LarkRoleManagedHint()).FontSize(fsSmall).TextColor(c.Theme().TextMuted)
 		} else {
 			var agents []string
@@ -571,7 +571,7 @@ func (a *app) larkBotEditor(c *ui.Context) {
 			}
 		})
 		if d.TriggerPolicy != "" && d.TriggerPolicy != lark.TriggerSelf {
-			if br := a.findGlobalRole(d.RoleID); br != nil && len(br.TrustedScripts) > 0 {
+			if br := a.findGlobalRole(d.TargetBotID); br != nil && len(br.TrustedScripts) > 0 {
 				ui.Text(c, m.LarkPublicTrustedScriptWarn()).FontSize(fsSmall).TextColor(colors(c.Theme()).honey)
 			}
 		}
@@ -592,7 +592,7 @@ func (a *app) larkBotEditor(c *ui.Context) {
 			}
 		})
 		t := c.Theme()
-		if d.RoleID == "" {
+		if d.TargetBotID == "" {
 			ui.Column(c).Gap(6).Children(func() {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, m.LarkFieldRole()).FontSize(fsBody).Shrink(0)
@@ -750,7 +750,7 @@ func (a *app) larkChatEditor(c *ui.Context) {
 		})
 
 		// 3. 绑定接待机器人（继承默认机器人或选定全局机器人）
-		a.larkRoleRow(c, "lark-cf-roleid", true, &d.RoleID)
+		a.larkRoleRow(c, "lark-cf-roleid", true, &d.TargetBotID)
 
 		// 4. 工作区（首项继承默认，按索引映射 ID 避免同名工作区覆盖）
 		a.larkWorkspaceRow(c, "lark-cf-ws", true, &d.WorkspaceID, l.chatWSPicking, l.chatWSErr, func() {
@@ -797,12 +797,12 @@ func (a *app) larkChatEditor(c *ui.Context) {
 		if effTrig == "" {
 			effTrig = parentBot.TriggerPolicy
 		}
-		effRoleID := d.RoleID
-		if effRoleID == "" {
-			effRoleID = parentBot.RoleID
+		effBotID := d.TargetBotID
+		if effBotID == "" {
+			effBotID = parentBot.TargetBotID
 		}
 		if effTrig != "" && effTrig != lark.TriggerSelf {
-			if cr := a.findGlobalRole(effRoleID); cr != nil && len(cr.TrustedScripts) > 0 {
+			if cr := a.findGlobalRole(effBotID); cr != nil && len(cr.TrustedScripts) > 0 {
 				ui.Text(c, m.LarkPublicTrustedScriptWarn()).FontSize(fsSmall).TextColor(colors(c.Theme()).honey)
 			}
 		}
@@ -829,7 +829,7 @@ func (a *app) larkChatEditor(c *ui.Context) {
 	})
 }
 
-func (a *app) findGlobalRole(id string) *store.Role {
+func (a *app) findGlobalRole(id string) *store.Bot {
 	if id == "" {
 		return nil
 	}
@@ -851,7 +851,7 @@ func (a *app) larkRoleRow(c *ui.Context, key string, allowInherit bool, roleID *
 	settingsRow(c, m.LarkBindRole(), func() {
 		a.roleSelectButton(c, roleSelectOpts{
 			key:       key,
-			curRoleID: *roleID,
+			curBotID:  *roleID,
 			allowNone: true,
 			noneLabel: firstLabel,
 			onSelect: func(id string) {

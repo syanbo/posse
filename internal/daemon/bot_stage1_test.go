@@ -26,7 +26,7 @@ func TestRoleDualFilesMigrationAndAtomicAppend(t *testing.T) {
 		Name:        "Soul Reviewer",
 		Description: "One-line summary",
 		Agent:       "claude",
-		Permission:  store.RolePermReadOnly,
+		Permission:  store.BotPermReadOnly,
 		Color:       2,
 		Soul:        &soulText,
 	})
@@ -34,7 +34,7 @@ func TestRoleDualFilesMigrationAndAtomicAppend(t *testing.T) {
 	if err != nil {
 		t.Fatalf("roleSave with soul: %v", err)
 	}
-	saved := res.(roleSaveResult).Role
+	saved := res.(roleSaveResult).Bot
 
 	// 写入遗留路径 role-memory/<id>.md，验证首次读取与 append 平滑迁移不丢历史记忆
 	legacyPath := filepath.Join(d.cfg.Home, "role-memory", saved.ID+".md")
@@ -69,7 +69,7 @@ func TestRoleDualFilesMigrationAndAtomicAppend(t *testing.T) {
 	if _, err := os.Stat(legacyPath); !os.IsNotExist(err) {
 		t.Fatalf("legacy memory file should be cleaned after migration, stat err=%v", err)
 	}
-	newMemPath := filepath.Join(d.cfg.Home, "roles", saved.ID, "MEMORY.md")
+	newMemPath := filepath.Join(d.cfg.Home, "bots", saved.ID, "MEMORY.md")
 	if _, err := os.Stat(newMemPath); err != nil {
 		t.Fatalf("new memory file missing: %v", err)
 	}
@@ -111,12 +111,29 @@ func TestRoleDualFilesMigrationAndAtomicAppend(t *testing.T) {
 		}
 	}
 
-	// 删除角色一并清理 roles/<id>/
+	// 验证启动期 migrateLegacyBotFiles 可把旧版 roles/<id>/SOUL.md 平滑迁移到 bots/<id>/SOUL.md
+	legacyID := "role_legacy_soul"
+	legacyRoleDir := filepath.Join(d.cfg.Home, "roles", legacyID)
+	if err := os.MkdirAll(legacyRoleDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyRoleDir, "SOUL.md"), []byte("Legacy soul line\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.migrateLegacyBotFiles()
+	if gotSoul, _, serr := d.readRoleSoul(legacyID); serr != nil || gotSoul != "Legacy soul line" {
+		t.Fatalf("migrated soul = %q err=%v", gotSoul, serr)
+	}
+	if _, err := os.Stat(filepath.Join(d.cfg.Home, "bots", legacyID, "SOUL.md")); err != nil {
+		t.Fatalf("expected SOUL.md in bots dir after migration: %v", err)
+	}
+
+	// 删除机器人一并清理 bots/<id>/ 与旧 roles/<id>/
 	if _, err := d.roleDelete(ctx, roleStage1JSON(t, map[string]string{"id": saved.ID})); err != nil {
 		t.Fatalf("roleDelete: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(d.cfg.Home, "roles", saved.ID)); !os.IsNotExist(err) {
-		t.Fatalf("role dir should be deleted, stat err=%v", err)
+	if _, err := os.Stat(filepath.Join(d.cfg.Home, "bots", saved.ID)); !os.IsNotExist(err) {
+		t.Fatalf("bot dir should be deleted, stat err=%v", err)
 	}
 }
 
@@ -130,13 +147,13 @@ func TestRoleSoulInjectionAndLegacyDeduplication(t *testing.T) {
 		Name:        "Arch Soul",
 		Description: "Short summary",
 		Agent:       "claude",
-		Permission:  store.RolePermReadOnly,
+		Permission:  store.BotPermReadOnly,
 		Soul:        &soul,
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	rNew := res.(roleSaveResult).Role
+	rNew := res.(roleSaveResult).Bot
 
 	brief := d.roleBrief(rNew.ID)
 	if !strings.Contains(brief, "Role Summary: Short summary") || !strings.Contains(brief, "Role Soul & Instructions:\n# Soul: Architect") {
@@ -144,11 +161,11 @@ func TestRoleSoulInjectionAndLegacyDeduplication(t *testing.T) {
 	}
 	discText, _ := renderContext(store.ContextSource{
 		Discussion: store.Discussion{Key: "d1", Title: "Design"},
-		Member:     store.Member{ID: "m1", Name: rNew.Name, Agent: "claude", Role: rNew.Description, RoleID: rNew.ID},
+		Member:     store.Member{ID: "m1", Name: rNew.Name, Agent: "claude", Role: rNew.Description, BotID: rNew.ID},
 		Exec:       store.Execution{ID: "x1"},
-		Members:    []store.Member{{ID: "m1", Name: rNew.Name, Agent: "claude", Role: rNew.Description, RoleID: rNew.ID}},
-		Roles:      []store.Role{rNew},
-		RoleSoul:   d.roleSoulText(rNew.ID),
+		Members:    []store.Member{{ID: "m1", Name: rNew.Name, Agent: "claude", Role: rNew.Description, BotID: rNew.ID}},
+		Bots:       []store.Bot{rNew},
+		BotSoul:    d.roleSoulText(rNew.ID),
 	})
 	if !strings.Contains(discText, "Role Soul & Instructions:\n# Soul: Architect") {
 		t.Fatalf("renderContext missing SOUL.md: %q", discText)
@@ -164,20 +181,20 @@ func TestRoleSoulInjectionAndLegacyDeduplication(t *testing.T) {
 		Name:        "Legacy Role",
 		Description: legacyDesc,
 		Agent:       "claude",
-		Permission:  store.RolePermAsk,
+		Permission:  store.BotPermAsk,
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	rOld := resOld.(roleSaveResult).Role
+	rOld := resOld.(roleSaveResult).Bot
 
 	oldDisc, _ := renderContext(store.ContextSource{
 		Discussion: store.Discussion{Key: "d2", Title: "Legacy"},
-		Member:     store.Member{ID: "m2", Name: rOld.Name, Agent: "claude", Role: legacyDesc, RoleID: rOld.ID},
+		Member:     store.Member{ID: "m2", Name: rOld.Name, Agent: "claude", Role: legacyDesc, BotID: rOld.ID},
 		Exec:       store.Execution{ID: "x2"},
-		Members:    []store.Member{{ID: "m2", Name: rOld.Name, Agent: "claude", Role: legacyDesc, RoleID: rOld.ID}},
-		Roles:      []store.Role{rOld},
-		RoleSoul:   d.roleSoulText(rOld.ID),
+		Members:    []store.Member{{ID: "m2", Name: rOld.Name, Agent: "claude", Role: legacyDesc, BotID: rOld.ID}},
+		Bots:       []store.Bot{rOld},
+		BotSoul:    d.roleSoulText(rOld.ID),
 	})
 	if strings.Contains(oldDisc, "Role Instructions:") {
 		t.Fatalf("legacy role should not double-inject Role Instructions when m.Role == Description: %q", oldDisc)
@@ -201,7 +218,7 @@ func TestRoleUsageDetailAndGenerateGrokDowngrade(t *testing.T) {
 		t.Fatalf("roleGenerate: %v", err)
 	}
 	gen := genAny.(roleGenerateResult)
-	if gen.Role.Agent != "grok" || gen.Role.Permission != store.RolePermAsk {
+	if gen.Role.Agent != "grok" || gen.Role.Permission != store.BotPermAsk {
 		t.Fatalf("expected grok+readonly downgraded to ask, got %+v", gen.Role)
 	}
 	if !strings.Contains(gen.Soul, "# Soul: Grok Guard") {
@@ -214,20 +231,20 @@ func TestRoleUsageDetailAndGenerateGrokDowngrade(t *testing.T) {
 	savedRes, err := d.roleSave(ctx, roleStage1JSON(t, roleSaveParams{
 		Name:       "Tracked Role",
 		Agent:      "claude",
-		Permission: store.RolePermAsk,
+		Permission: store.BotPermAsk,
 		Soul:       &soul,
 		Memory:     &mem,
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := savedRes.(roleSaveResult).Role
+	r := savedRes.(roleSaveResult).Bot
 
 	if _, err := d.squadSave(ctx, roleStage1JSON(t, squadSaveParams{
-		Name:       "Tracked Squad",
-		Mode:       store.SquadModePipeline,
-		RoleIDs:    []string{r.ID},
-		LeadRoleID: r.ID,
+		Name:      "Tracked Squad",
+		Mode:      store.SquadModePipeline,
+		BotIDs:    []string{r.ID},
+		LeadBotID: r.ID,
 	})); err != nil {
 		t.Fatal(err)
 	}
@@ -241,19 +258,19 @@ func TestRoleUsageDetailAndGenerateGrokDowngrade(t *testing.T) {
 	}
 	if _, _, err := d.store.AddMemberOnce(store.Member{
 		ID: store.NewID("dmb_"), Discussion: disc.Key, Name: r.Name,
-		Agent: "claude", RoleID: r.ID, WorkspaceID: w.ID, CreatedAt: time.Now(),
+		Agent: "claude", BotID: r.ID, WorkspaceID: w.ID, CreatedAt: time.Now(),
 	}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.store.AddSchedule(store.Schedule{
 		ID: store.NewID("sc_"), Name: "Daily Role Check", Enabled: true,
 		Expr: "0 9 * * *", Timezone: "UTC", ProjectID: w.ProjectID, WorkspaceID: w.ID,
-		Agent: "claude", RoleID: r.ID, Permission: store.SchedulePermAsk, Prompt: "check",
+		Agent: "claude", BotID: r.ID, Permission: store.SchedulePermAsk, Prompt: "check",
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := lark.SaveConfig(d.cfg.Home, lark.Config{
-		Bots: []lark.BotConfig{{ID: "bot_1", Name: "OpsBot", RoleID: r.ID}},
+		Bots: []lark.BotConfig{{ID: "bot_1", Name: "OpsBot", TargetBotID: r.ID}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -279,26 +296,26 @@ func TestReadOnlyCallerPeerPIDEnforcement(t *testing.T) {
 	roRes, err := d.roleSave(ctx, roleStage1JSON(t, roleSaveParams{
 		Name:       "RO Auditor",
 		Agent:      "claude",
-		Permission: store.RolePermReadOnly,
+		Permission: store.BotPermReadOnly,
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	roRole := roRes.(roleSaveResult).Role
+	roRole := roRes.(roleSaveResult).Bot
 
 	otherRes, err := d.roleSave(ctx, roleStage1JSON(t, roleSaveParams{
 		Name:       "Other Role",
 		Agent:      "claude",
-		Permission: store.RolePermAsk,
+		Permission: store.BotPermAsk,
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	otherRole := otherRes.(roleSaveResult).Role
+	otherRole := otherRes.(roleSaveResult).Bot
 
 	// 模拟一个只读角色运行中终端
 	d.handoff.startMu.RLock()
-	s, err := d.launchTerminalLocked(w, []string{"/bin/cat"}, "claude", 100, 20, store.Terminal{RoleID: roRole.ID})
+	s, err := d.launchTerminalLocked(w, []string{"/bin/cat"}, "claude", 100, 20, store.Terminal{BotID: roRole.ID})
 	d.handoff.startMu.RUnlock()
 	if err != nil {
 		t.Fatalf("launch stub terminal: %v", err)
@@ -307,7 +324,7 @@ func TestReadOnlyCallerPeerPIDEnforcement(t *testing.T) {
 	peerCtx := rpc.WithPeerPID(ctx, s.Pid())
 
 	// 1. 即使不传 caller（模拟 env -u POSSE_TERMINAL_ID / Codex Seatbelt），peerPID 仍识别为只读会话并拦截所有写管理 RPC
-	if _, err := d.roleSave(peerCtx, roleStage1JSON(t, roleSaveParams{ID: roRole.ID, Name: roRole.Name, Agent: "claude", Permission: store.RolePermSkip})); err == nil {
+	if _, err := d.roleSave(peerCtx, roleStage1JSON(t, roleSaveParams{ID: roRole.ID, Name: roRole.Name, Agent: "claude", Permission: store.BotPermSkip})); err == nil {
 		t.Fatal("readonly peer must not escalate role permission via role.save")
 	}
 	if _, err := d.roleDelete(peerCtx, roleStage1JSON(t, map[string]string{"id": otherRole.ID})); err == nil {
@@ -354,7 +371,7 @@ func TestReadOnlyCallerPeerPIDEnforcement(t *testing.T) {
 	}
 	if err := d.store.AddTask(store.Task{
 		ID: store.NewID("k_"), Title: "Lark task", Spec: "hi", WorkspaceID: w.ID,
-		Worker: s.ID, Agent: "claude", RoleID: roRole.ID, Permission: store.RolePermReadOnly,
+		Worker: s.ID, Agent: "claude", BotID: roRole.ID, Permission: store.BotPermReadOnly,
 		Status: store.TaskRunning, DiscussionID: larkDisc.Key, CreatedAt: time.Now(),
 	}); err != nil {
 		t.Fatal(err)
@@ -381,14 +398,14 @@ func TestGrokRoleTerminalInjectsSoulAndMemoryRulesAndClaudeCompactReinjects(t *t
 		"name":        "Grok Reviewer",
 		"description": "Fast code reviewer",
 		"agent":       "grok",
-		"permission":  store.RolePermAsk,
+		"permission":  store.BotPermAsk,
 		"soul":        "# Grok Reviewer\nAlways check nil pointers first.",
 		"memory":      "- Prefer stdlib slices package",
 	}))
 	if err != nil {
 		t.Fatalf("roleSave: %v", err)
 	}
-	r := savedAny.(roleSaveResult).Role
+	r := savedAny.(roleSaveResult).Bot
 
 	// 1. Grok 角色独立终端启动时应通过 --rules 注入 SOUL.md 与 MEMORY.md
 	infoAny, err := d.terminalCreate(context.Background(), roleStage1JSON(t, map[string]any{

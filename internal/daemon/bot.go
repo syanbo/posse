@@ -12,9 +12,9 @@ import (
 	"unicode/utf8"
 
 	"posse/internal/agent"
+	"posse/internal/botavatar"
 	"posse/internal/errtext"
 	"posse/internal/lark"
-	"posse/internal/roleavatar"
 	"posse/internal/rpc"
 	"posse/internal/store"
 )
@@ -50,15 +50,16 @@ type roleSaveParams struct {
 }
 
 func (d *Daemon) roleList(ctx context.Context, _ json.RawMessage) (any, error) {
-	roles, err := d.store.RolesContext(ctx)
+	roles, err := d.store.BotsContext(ctx)
 	if err != nil {
-		return nil, rpc.Errorf(rpc.CodeInternal, "list roles: %v", err)
+		return nil, rpc.Errorf(rpc.CodeInternal, "list bots: %v", err)
 	}
-	return map[string]any{"roles": roles}, nil
+	return map[string]any{"bots": roles, "roles": roles}, nil
 }
 
 func (d *Daemon) roleGet(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
+		Bot  string `json:"bot"`
 		Role string `json:"role"`
 		ID   string `json:"id"`
 	}
@@ -66,17 +67,17 @@ func (d *Daemon) roleGet(ctx context.Context, raw json.RawMessage) (any, error) 
 		return nil, err
 	}
 	id := strings.TrimSpace(p.ID)
-	sel := strings.TrimSpace(p.Role)
+	sel := cmp.Or(strings.TrimSpace(p.Bot), strings.TrimSpace(p.Role))
 	var (
-		r   store.Role
+		r   store.Bot
 		err error
 	)
 	switch {
 	case id != "":
-		r, err = d.store.RoleContext(ctx, id)
+		r, err = d.store.BotContext(ctx, id)
 		sel = id
 	case sel != "":
-		r, err = d.store.FindRoleContext(ctx, sel)
+		r, err = d.store.FindBotContext(ctx, sel)
 	default:
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "role is required")
 	}
@@ -96,68 +97,68 @@ func (d *Daemon) syncRolePolicies() {
 	}
 	d.rolePolicyMu.Lock()
 	defer d.rolePolicyMu.Unlock()
-	roles, err := d.store.Roles()
+	roles, err := d.store.Bots()
 	if err != nil {
 		log.Printf("sync role policies: %v", err)
 		return
 	}
-	policies := make(map[string]agent.RolePolicyEntry, len(roles))
+	policies := make(map[string]agent.BotPolicyEntry, len(roles))
 	for _, r := range roles {
-		policies[r.ID] = agent.RolePolicyEntry{
+		policies[r.ID] = agent.BotPolicyEntry{
 			Permission:     r.Permission,
 			WritePaths:     r.WritePaths,
 			ReadOnlyHosts:  r.ReadOnlyHosts,
 			TrustedScripts: r.TrustedScripts,
 		}
 	}
-	if err := agent.SaveRolePolicies(d.cfg.Home, policies); err != nil {
+	if err := agent.SaveBotPolicies(d.cfg.Home, policies); err != nil {
 		log.Printf("save role policies: %v", err)
 	}
 }
 
-func (d *Daemon) normalizeRoleParams(p roleSaveParams) (store.Role, error) {
+func (d *Daemon) normalizeRoleParams(p roleSaveParams) (store.Bot, error) {
 	name := strings.TrimSpace(p.Name)
 	if name == "" {
-		return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "role name is required")
+		return store.Bot{}, rpc.Errorf(rpc.CodeBadRequest, "role name is required")
 	}
 	if utf8.RuneCountInString(name) > maxRoleNameRunes {
-		return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "role name is too long")
+		return store.Bot{}, rpc.Errorf(rpc.CodeBadRequest, "role name is too long")
 	}
 	desc := strings.TrimSpace(p.Description)
 	if len(desc) > maxRoleDescBytes {
-		return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "role description is too long")
+		return store.Bot{}, rpc.Errorf(rpc.CodeBadRequest, "role description is too long")
 	}
 	agentName := strings.ToLower(strings.TrimSpace(p.Agent))
 	if agentName != "" {
 		agentName = agent.NormalizeName(agentName)
 		if !slices.Contains(agent.Known, agentName) {
-			return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "unknown agent %q (known: %s)", p.Agent, strings.Join(agent.Known, ", "))
+			return store.Bot{}, rpc.Errorf(rpc.CodeBadRequest, "unknown agent %q (known: %s)", p.Agent, strings.Join(agent.Known, ", "))
 		}
 		if !agent.CanJoinDiscussion(agentName) {
-			return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "agent %q cannot be used for roles", agentName)
+			return store.Bot{}, rpc.Errorf(rpc.CodeBadRequest, "agent %q cannot be used for roles", agentName)
 		}
 	}
 	perm := strings.ToLower(strings.TrimSpace(p.Permission))
 	if perm == "" {
-		perm = store.RolePermAsk
+		perm = store.BotPermAsk
 	}
 	switch perm {
-	case store.RolePermReadOnly, store.RolePermAsk, store.RolePermSkip:
+	case store.BotPermReadOnly, store.BotPermAsk, store.BotPermSkip:
 	default:
-		return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "invalid permission %q", p.Permission)
+		return store.Bot{}, rpc.Errorf(rpc.CodeBadRequest, "invalid permission %q", p.Permission)
 	}
-	if agentName != "" && perm == store.RolePermReadOnly && !agent.SupportsHardReadOnly(agentName) {
-		return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "%s does not support strict read-only mode", agentName)
+	if agentName != "" && perm == store.BotPermReadOnly && !agent.SupportsHardReadOnly(agentName) {
+		return store.Bot{}, rpc.Errorf(rpc.CodeBadRequest, "%s does not support strict read-only mode", agentName)
 	}
-	if p.Color < 0 || p.Color >= store.RoleColorCount {
-		return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "invalid role color %d", p.Color)
+	if p.Color < 0 || p.Color >= store.BotColorCount {
+		return store.Bot{}, rpc.Errorf(rpc.CodeBadRequest, "invalid role color %d", p.Color)
 	}
 
 	wsID := strings.TrimSpace(p.DefaultWorkspaceID)
 	if wsID != "" {
 		w, err := d.workspace(wsID)
 		if err != nil {
-			return store.Role{}, err
+			return store.Bot{}, err
 		}
 		wsID = w.ID
 	}
@@ -165,26 +166,26 @@ func (d *Daemon) normalizeRoleParams(p roleSaveParams) (store.Role, error) {
 	hosts := cleanStringSlice(p.ReadOnlyHosts)
 	scripts := cleanStringSlice(p.TrustedScripts)
 	if err := lark.ValidateBotPolicy(hosts, scripts); err != nil {
-		return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
+		return store.Bot{}, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
 	}
 	skillsList := cleanStringSlice(p.Skills)
 	if len(skillsList) > maxRoleSkills {
-		return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "role has too many skills")
+		return store.Bot{}, rpc.Errorf(rpc.CodeBadRequest, "role has too many skills")
 	}
 	for _, sk := range skillsList {
 		if !validRoleSkill(sk) {
-			return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "invalid role skill %q", sk)
+			return store.Bot{}, rpc.Errorf(rpc.CodeBadRequest, "invalid role skill %q", sk)
 		}
 	}
 	var writePaths []string
-	if perm != store.RolePermReadOnly {
+	if perm != store.BotPermReadOnly {
 		writePaths = cleanStringSlice(p.WritePaths)
 		if len(writePaths) > maxRoleWritePaths {
-			return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "role has too many write paths")
+			return store.Bot{}, rpc.Errorf(rpc.CodeBadRequest, "role has too many write paths")
 		}
 		for _, wp := range writePaths {
 			if !validRoleWritePath(wp) {
-				return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "invalid role write path %q", wp)
+				return store.Bot{}, rpc.Errorf(rpc.CodeBadRequest, "invalid role write path %q", wp)
 			}
 		}
 	}
@@ -195,10 +196,10 @@ func (d *Daemon) normalizeRoleParams(p roleSaveParams) (store.Role, error) {
 		model, effort = "", ""
 	}
 	if len(model) > maxRoleModelBytes {
-		return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "role model is too long")
+		return store.Bot{}, rpc.Errorf(rpc.CodeBadRequest, "role model is too long")
 	}
 	if len(effort) > maxRoleEffortBytes {
-		return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "role effort is too long")
+		return store.Bot{}, rpc.Errorf(rpc.CodeBadRequest, "role effort is too long")
 	}
 	if agentName != "" {
 		var catPtr *agent.ModelList
@@ -206,11 +207,11 @@ func (d *Daemon) normalizeRoleParams(p roleSaveParams) (store.Role, error) {
 			catPtr = &cat
 		}
 		if err := agent.ValidateModelWithCatalog(agentName, agent.Model{Name: model, Effort: effort}, catPtr); err != nil {
-			return store.Role{}, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
+			return store.Bot{}, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
 		}
 	}
 
-	return store.Role{
+	return store.Bot{
 		ID:                 strings.TrimSpace(p.ID),
 		Name:               name,
 		Description:        desc,
@@ -267,15 +268,15 @@ func (d *Daemon) roleSave(ctx context.Context, raw json.RawMessage) (any, error)
 		if len(src) == 0 && strings.TrimSpace(p.AvatarPath) != "" {
 			path := strings.TrimSpace(p.AvatarPath)
 			st, err := os.Stat(path)
-			if err != nil || !st.Mode().IsRegular() || st.Size() > roleavatar.MaxSource {
-				return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", roleavatar.ErrBadAvatar)
+			if err != nil || !st.Mode().IsRegular() || st.Size() > botavatar.MaxSource {
+				return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", botavatar.ErrBadAvatar)
 			}
 			if src, err = os.ReadFile(path); err != nil {
 				return nil, rpc.Errorf(rpc.CodeBadRequest, "read image: %v", err)
 			}
 		}
 		if len(src) > 0 {
-			if newImg, err = roleavatar.Normalize(src); err != nil {
+			if newImg, err = botavatar.Normalize(src); err != nil {
 				return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
 			}
 		}
@@ -285,7 +286,7 @@ func (d *Daemon) roleSave(ctx context.Context, raw json.RawMessage) (any, error)
 	var prevAvatar string
 	hasPrev := false
 	if role.ID != "" {
-		if cur, cerr := d.store.Role(role.ID); cerr == nil {
+		if cur, cerr := d.store.Bot(role.ID); cerr == nil {
 			prevAvatar = cur.Avatar
 			hasPrev = true
 		}
@@ -294,7 +295,7 @@ func (d *Daemon) roleSave(ctx context.Context, raw json.RawMessage) (any, error)
 	case p.AvatarRemove:
 		role.Avatar = ""
 	case len(newImg) > 0:
-		sha, err := roleavatar.Save(d.cfg.Home, newImg)
+		sha, err := botavatar.Save(d.cfg.Home, newImg)
 		if err != nil {
 			d.avatarMu.Unlock()
 			return nil, rpc.Errorf(rpc.CodeInternal, "save role avatar: %v", err)
@@ -302,11 +303,11 @@ func (d *Daemon) roleSave(ctx context.Context, raw json.RawMessage) (any, error)
 		role.Avatar = sha
 	case strings.TrimSpace(p.Avatar) != "":
 		sha := strings.TrimSpace(p.Avatar)
-		if !roleavatar.ValidSHA(sha) {
+		if !botavatar.ValidSHA(sha) {
 			d.avatarMu.Unlock()
 			return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid role avatar")
 		}
-		if roleavatar.Has(d.cfg.Home, sha) {
+		if botavatar.Has(d.cfg.Home, sha) {
 			role.Avatar = sha
 		} else {
 			role.Avatar = ""
@@ -316,13 +317,13 @@ func (d *Daemon) roleSave(ctx context.Context, raw json.RawMessage) (any, error)
 		role.Avatar = prevAvatar
 	}
 
-	saved, err := d.store.SaveRole(role)
+	saved, err := d.store.SaveBot(role)
 	if err == nil && (saved.Avatar != prevAvatar || len(newImg) > 0 || p.AvatarRemove) {
 		d.pruneRoleAvatarsLocked()
 	}
 	d.avatarMu.Unlock()
 
-	if errors.Is(err, store.ErrRoleNameTaken) {
+	if errors.Is(err, store.ErrBotNameTaken) {
 		return nil, rpc.Errorf(rpc.CodeConflict, "role %q already exists", role.Name)
 	}
 	if errors.Is(err, store.ErrNotFound) {
@@ -352,7 +353,7 @@ func (d *Daemon) roleSave(ctx context.Context, raw json.RawMessage) (any, error)
 	if fileErr != nil {
 		return nil, fileErr
 	}
-	return roleSaveResult{Role: saved, PendingMembers: pending}, nil
+	return roleSaveResult{Bot: saved, PendingMembers: pending}, nil
 }
 
 // pruneRoleAvatarsLocked 清理不再被任何角色引用的头像文件；调用方须持有 d.avatarMu。
@@ -360,24 +361,24 @@ func (d *Daemon) pruneRoleAvatarsLocked() {
 	if d.store == nil || d.cfg.Home == "" {
 		return
 	}
-	keep, err := d.store.RoleAvatarsInUse()
+	keep, err := d.store.BotAvatarsInUse()
 	if err != nil {
 		return
 	}
-	if err := roleavatar.Prune(d.cfg.Home, keep); err != nil {
+	if err := botavatar.Prune(d.cfg.Home, keep); err != nil {
 		log.Printf("prune role avatars: %v", err)
 	}
 }
 
 // roleSaveResult 在角色字段之外报告还在执行、要等下一个新 worker 才用上新配置的成员数。
 type roleSaveResult struct {
-	store.Role
+	store.Bot
 	PendingMembers int `json:"pendingMembers,omitempty"`
 }
 
 // propagateRole 把改过的角色同步到本机群聊里绑定它的成员（加入的群聊由房主记公开配置，不在这里改），
 // 并刷新指向这些成员的飞书绑定；返回要等当前一轮结束、下个新 worker 才生效的成员数。
-func (d *Daemon) propagateRole(ctx context.Context, role store.Role) int {
+func (d *Daemon) propagateRole(ctx context.Context, role store.Bot) int {
 	ms, err := d.store.ActiveMembers()
 	if err != nil {
 		return 0
@@ -390,7 +391,7 @@ func (d *Daemon) propagateRole(ctx context.Context, role store.Role) int {
 	pending := 0
 	changed := false
 	for _, m := range ms {
-		if m.RoleID != role.ID {
+		if m.BotID != role.ID {
 			continue
 		}
 		disc, derr := d.store.Discussion(m.Discussion)
@@ -402,7 +403,7 @@ func (d *Daemon) propagateRole(ctx context.Context, role store.Role) int {
 			log.Printf("role %s: update member %s: %v", role.ID, m.ID, aerr)
 			continue
 		}
-		if disc.BotRoleID == role.ID {
+		if disc.BotID == role.ID {
 			wsID := disc.WorkspaceID
 			if role.DefaultWorkspaceID != "" && role.DefaultWorkspaceID != out.WorkspaceID {
 				if w, werr := d.store.Workspace(role.DefaultWorkspaceID); werr == nil {
@@ -448,7 +449,7 @@ func (d *Daemon) larkRoleUsages(roleID string) []roleLarkUsage {
 	var out []roleLarkUsage
 	for _, b := range cfg.Bots {
 		botName := cmp.Or(strings.TrimSpace(b.Name), strings.TrimSpace(b.Profile), b.ID)
-		if b.RoleID == roleID {
+		if b.TargetBotID == roleID {
 			out = append(out, roleLarkUsage{
 				BotID:   b.ID,
 				BotName: botName,
@@ -456,7 +457,7 @@ func (d *Daemon) larkRoleUsages(roleID string) []roleLarkUsage {
 			})
 		}
 		for _, ch := range b.Chats {
-			if ch.RoleID == roleID {
+			if ch.TargetBotID == roleID {
 				chatName := cmp.Or(strings.TrimSpace(ch.Name), ch.ChatID)
 				out = append(out, roleLarkUsage{
 					BotID:    b.ID,
@@ -486,6 +487,7 @@ func (d *Daemon) larkRoleReferences(roleID string) []string {
 
 func (d *Daemon) roleDelete(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
+		Bot    string `json:"bot"`
 		Role   string `json:"role"`
 		ID     string `json:"id"`
 		Caller string `json:"caller,omitempty"`
@@ -497,17 +499,17 @@ func (d *Daemon) roleDelete(ctx context.Context, raw json.RawMessage) (any, erro
 		return nil, err
 	}
 	id := strings.TrimSpace(p.ID)
-	sel := strings.TrimSpace(p.Role)
+	sel := cmp.Or(strings.TrimSpace(p.Bot), strings.TrimSpace(p.Role))
 	var (
-		found store.Role
+		found store.Bot
 		err   error
 	)
 	switch {
 	case id != "":
-		found, err = d.store.Role(id)
+		found, err = d.store.Bot(id)
 		sel = id
 	case sel != "":
-		found, err = d.store.FindRole(sel)
+		found, err = d.store.FindBot(sel)
 	default:
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "role is required")
 	}
@@ -520,7 +522,7 @@ func (d *Daemon) roleDelete(ctx context.Context, raw json.RawMessage) (any, erro
 	if refs := d.larkRoleReferences(found.ID); len(refs) > 0 {
 		return nil, rpc.Errorf(rpc.CodeConflict, "role %q is still used by Feishu bots: %s", found.Name, strings.Join(refs, ", "))
 	}
-	if scheds, serr := d.store.SchedulesReferencingRole(found.ID); serr == nil && len(scheds) > 0 {
+	if scheds, serr := d.store.SchedulesReferencingBot(found.ID); serr == nil && len(scheds) > 0 {
 		names := make([]string, 0, len(scheds))
 		for _, sc := range scheds {
 			names = append(names, cmp.Or(sc.Name, sc.ID))
@@ -537,7 +539,7 @@ func (d *Daemon) roleDelete(ctx context.Context, raw json.RawMessage) (any, erro
 	}
 	d.botChatMu.Unlock()
 	d.avatarMu.Lock()
-	err = d.store.DeleteRole(found.ID)
+	err = d.store.DeleteBot(found.ID)
 	if err == nil && found.Avatar != "" {
 		d.pruneRoleAvatarsLocked()
 	}
@@ -562,15 +564,15 @@ func (d *Daemon) roleReorder(ctx context.Context, raw json.RawMessage) (any, err
 	if err := d.rejectReadOnlyRoleMutation(ctx, p.Caller); err != nil {
 		return nil, err
 	}
-	if err := d.store.ReorderRoles(p.IDs); err != nil {
+	if err := d.store.ReorderBots(p.IDs); err != nil {
 		return nil, rpc.Errorf(rpc.CodeInternal, "reorder roles: %v", err)
 	}
 	d.taskNotify()
-	roles, err := d.store.Roles()
+	roles, err := d.store.Bots()
 	if err != nil {
-		return nil, rpc.Errorf(rpc.CodeInternal, "list roles: %v", err)
+		return nil, rpc.Errorf(rpc.CodeInternal, "list bots: %v", err)
 	}
-	return map[string]any{"roles": roles}, nil
+	return map[string]any{"bots": roles, "roles": roles}, nil
 }
 
 // pickPresetAgent 按优先顺序挑一个已启用（且已安装）并支持群聊的 Agent；都未启用时退回首选项。
@@ -608,28 +610,28 @@ var starterRolePresets = []rolePresetSeed{
 		nameEN: "Architect",
 		descEN: "Clarify requirements, evaluate tradeoffs, and produce actionable plans without modifying files.",
 		prefer: []string{"claude", "antigravity", "codex"},
-		perm:   store.RolePermReadOnly,
+		perm:   store.BotPermReadOnly,
 		color:  0,
 	},
 	{
 		nameEN: "Frontend",
 		descEN: "Implement UI layouts, interactions, and styling following the repository design conventions.",
 		prefer: []string{"claude", "antigravity", "grok"},
-		perm:   store.RolePermAsk,
+		perm:   store.BotPermAsk,
 		color:  1,
 	},
 	{
 		nameEN: "Backend",
 		descEN: "Design data models, RPC/API contracts, concurrency safety, and targeted unit tests.",
 		prefer: []string{"codex", "claude", "antigravity"},
-		perm:   store.RolePermAsk,
+		perm:   store.BotPermAsk,
 		color:  2,
 	},
 	{
 		nameEN: "Reviewer",
 		descEN: "Audit code changes for regressions, edge cases, security risks, and test coverage without editing files.",
 		prefer: []string{"codex", "claude", "antigravity"},
-		perm:   store.RolePermReadOnly,
+		perm:   store.BotPermReadOnly,
 		color:  3,
 	},
 }
@@ -666,6 +668,7 @@ func (d *Daemon) defaultRolePresets() []roleSaveParams {
 
 func (d *Daemon) rolePresets(_ context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
+		Bots  []roleSaveParams `json:"bots,omitempty"`
 		Roles []roleSaveParams `json:"roles,omitempty"`
 	}
 	if len(raw) > 0 {
@@ -673,7 +676,10 @@ func (d *Daemon) rolePresets(_ context.Context, raw json.RawMessage) (any, error
 			return nil, err
 		}
 	}
-	templates := p.Roles
+	templates := p.Bots
+	if len(templates) == 0 {
+		templates = p.Roles
+	}
 	if len(templates) == 0 {
 		templates = d.defaultRolePresets()
 	} else {
@@ -695,7 +701,7 @@ func (d *Daemon) rolePresets(_ context.Context, raw json.RawMessage) (any, error
 	}
 
 	// 先全量校验，避免中途出错造成半截写入
-	normalized := make([]store.Role, 0, len(templates))
+	normalized := make([]store.Bot, 0, len(templates))
 	for _, tpl := range templates {
 		role, err := d.normalizeRoleParams(tpl)
 		if err != nil {
@@ -705,7 +711,7 @@ func (d *Daemon) rolePresets(_ context.Context, raw json.RawMessage) (any, error
 		normalized = append(normalized, role)
 	}
 
-	existing, err := d.store.Roles()
+	existing, err := d.store.Bots()
 	if err != nil {
 		return nil, rpc.Errorf(rpc.CodeInternal, "list roles: %v", err)
 	}
@@ -714,7 +720,7 @@ func (d *Daemon) rolePresets(_ context.Context, raw json.RawMessage) (any, error
 		existingNames[strings.ToLower(strings.TrimSpace(r.Name))] = true
 	}
 
-	added := make([]store.Role, 0, len(normalized))
+	added := make([]store.Bot, 0, len(normalized))
 	for _, role := range normalized {
 		dup := existingNames[strings.ToLower(strings.TrimSpace(role.Name))]
 		if !dup {
@@ -728,8 +734,8 @@ func (d *Daemon) rolePresets(_ context.Context, raw json.RawMessage) (any, error
 		if dup {
 			continue
 		}
-		saved, err := d.store.SaveRole(role)
-		if errors.Is(err, store.ErrRoleNameTaken) {
+		saved, err := d.store.SaveBot(role)
+		if errors.Is(err, store.ErrBotNameTaken) {
 			continue
 		}
 		if err != nil {
@@ -741,9 +747,9 @@ func (d *Daemon) rolePresets(_ context.Context, raw json.RawMessage) (any, error
 	if len(added) > 0 {
 		d.syncRolePolicies()
 	}
-	roles, err := d.store.Roles()
+	roles, err := d.store.Bots()
 	if err != nil {
 		return nil, rpc.Errorf(rpc.CodeInternal, "list roles: %v", err)
 	}
-	return map[string]any{"added": added, "roles": roles}, nil
+	return map[string]any{"added": added, "bots": roles, "roles": roles}, nil
 }

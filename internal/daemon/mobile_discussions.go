@@ -114,6 +114,7 @@ func (h mobileHost) Discussions(ctx context.Context, device, method string, raw 
 		"discussion.person.remove": d.collabRemovePerson, "discussion.join": d.collabJoin, "discussion.leave": d.collabLeave,
 		"discussion.profile.get": d.profileGet, "discussion.profile.set": d.profileSet, "discussion.profile.avatar": d.profileAvatar,
 		"discussion.summary.clear": d.discSummaryClear, "discussion.execution.trace": d.discExecTrace,
+		"bot.chat.list": d.roleChatList, "bot.chat.open": d.roleChatOpen, "bot.chat.reset": d.roleChatReset,
 		"role.chat.list": d.roleChatList, "role.chat.open": d.roleChatOpen, "role.chat.reset": d.roleChatReset,
 	}
 	fn := handlers[method]
@@ -140,7 +141,7 @@ func (h mobileHost) Discussions(ctx context.Context, device, method string, raw 
 			}
 		}
 	}
-	if method == "role.chat.list" {
+	if method == "bot.chat.list" || method == "role.chat.list" {
 		m := res.(map[string]any)
 		if items, ok := m["items"].([]roleChatItem); ok {
 			for i := range items {

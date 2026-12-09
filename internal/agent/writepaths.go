@@ -7,41 +7,47 @@ import (
 	"strings"
 )
 
-// RolePolicyEntry 是写入 $POSSE_HOME/role-policies.json 的单角色安全策略快照，
+// BotPolicyEntry 是写入 $POSSE_HOME/bot-policies.json 的单机器人安全策略快照，
 // 供 CLI Hook 零 RPC 毫秒级读取，避免热交接断连误杀与存活终端策略滞后。
-type RolePolicyEntry struct {
+type BotPolicyEntry struct {
 	Permission     string   `json:"permission,omitempty"`
 	WritePaths     []string `json:"writePaths,omitempty"`
 	ReadOnlyHosts  []string `json:"readOnlyHosts,omitempty"`
 	TrustedScripts []string `json:"trustedScripts,omitempty"`
 }
 
-type rolePolicyFile struct {
-	Version int                        `json:"version"`
-	Roles   map[string]RolePolicyEntry `json:"roles"`
+type botPolicyFile struct {
+	Version int                       `json:"version"`
+	Bots    map[string]BotPolicyEntry `json:"bots,omitempty"`
+	Roles   map[string]BotPolicyEntry `json:"roles,omitempty"` // 兼容读取旧版 role-policies.json
 }
 
-// RolePoliciesPath 返回角色策略快照文件路径（$POSSE_HOME/role-policies.json）。
-func RolePoliciesPath(home string) string {
+// BotPoliciesPath 返回机器人策略快照文件路径（$POSSE_HOME/bot-policies.json）。
+func BotPoliciesPath(home string) string {
+	return filepath.Join(home, "bot-policies.json")
+}
+
+// LegacyRolePoliciesPath 返回旧版策略快照文件路径（$POSSE_HOME/role-policies.json）。
+func LegacyRolePoliciesPath(home string) string {
 	return filepath.Join(home, "role-policies.json")
 }
 
-// SaveRolePolicies 原子写出全部全局角色的安全策略快照（临时文件 + 0600 + 重命名）。
-func SaveRolePolicies(home string, roles map[string]RolePolicyEntry) error {
+// SaveBotPolicies 原子写出全部全局机器人的安全策略快照（临时文件 + 0600 + 重命名），并清理旧版 role-policies.json。
+func SaveBotPolicies(home string, bots map[string]BotPolicyEntry) error {
 	if strings.TrimSpace(home) == "" {
 		return nil
 	}
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		return err
 	}
-	if roles == nil {
-		roles = map[string]RolePolicyEntry{}
+	if bots == nil {
+		bots = map[string]BotPolicyEntry{}
 	}
-	raw, err := json.MarshalIndent(rolePolicyFile{Version: 1, Roles: roles}, "", "  ")
+	raw, err := json.MarshalIndent(botPolicyFile{Version: 1, Bots: bots}, "", "  ")
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(home, ".role-policies-*.tmp")
+	f, err := os.CreateTemp(home, ".bot-policies-*.tmp")
 	if err != nil {
 		return err
 	}
@@ -63,32 +69,40 @@ func SaveRolePolicies(home string, roles map[string]RolePolicyEntry) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, RolePoliciesPath(home)); err != nil {
+	if err := os.Rename(tmp, BotPoliciesPath(home)); err != nil {
 		return err
 	}
 	cleanup = false
+	_ = os.Remove(LegacyRolePoliciesPath(home))
 	return nil
 }
 
-// LoadRolePolicy 从本地策略快照读取指定角色策略；文件不存在返回 (zero, false, nil)。
-func LoadRolePolicy(home, roleID string) (RolePolicyEntry, bool, error) {
+// LoadBotPolicy 从本地策略快照读取指定机器人策略（优先 bot-policies.json，回退旧 role-policies.json）；
+// 文件不存在返回 (zero, false, nil)。
+func LoadBotPolicy(home, botID string) (BotPolicyEntry, bool, error) {
 	home = strings.TrimSpace(home)
-	roleID = strings.TrimSpace(roleID)
-	if home == "" || roleID == "" {
-		return RolePolicyEntry{}, false, nil
+	botID = strings.TrimSpace(botID)
+	if home == "" || botID == "" {
+		return BotPolicyEntry{}, false, nil
 	}
-	raw, err := os.ReadFile(RolePoliciesPath(home))
+	raw, err := os.ReadFile(BotPoliciesPath(home))
 	if os.IsNotExist(err) {
-		return RolePolicyEntry{}, false, nil
+		raw, err = os.ReadFile(LegacyRolePoliciesPath(home))
+		if os.IsNotExist(err) {
+			return BotPolicyEntry{}, false, nil
+		}
 	}
 	if err != nil {
-		return RolePolicyEntry{}, false, err
+		return BotPolicyEntry{}, false, err
 	}
-	var doc rolePolicyFile
+	var doc botPolicyFile
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		return RolePolicyEntry{}, false, err
+		return BotPolicyEntry{}, false, err
 	}
-	entry, ok := doc.Roles[roleID]
+	if entry, ok := doc.Bots[botID]; ok {
+		return entry, true, nil
+	}
+	entry, ok := doc.Roles[botID]
 	return entry, ok, nil
 }
 

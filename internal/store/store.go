@@ -81,7 +81,7 @@ type Terminal struct {
 	Title         string     `json:"title,omitempty"` // 用户给标签起的名字，空是默认（会话标题或终端标题）
 	Command       []string   `json:"command"`
 	Agent         string     `json:"agent,omitempty"`
-	RoleID        string     `json:"roleId,omitempty"`        // 可选：以全局角色启动的独立终端归属角色 ID
+	BotID         string     `json:"botId,omitempty"`         // 可选：以全局机器人启动的独立终端归属机器人 ID
 	SessionID     string     `json:"sessionId,omitempty"`     // agent 的会话，重启后按它续接
 	Model         string     `json:"model,omitempty"`         // 当前或最后一次会话使用的模型，重启/恢复时沿用
 	Effort        string     `json:"effort,omitempty"`        // 当前或最后一次会话使用的思考深度
@@ -144,9 +144,13 @@ func Open(path string) (*Store, error) {
 	}
 	// 单写者足够，也避免 SQLITE_BUSY
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema + taskSchema + traceSchema + discussionSchema + discTraceSchema + antigravitySchema + larkSchema + roleSchema + squadSchema + scheduleSchema); err != nil {
+	if _, err := db.Exec(schema + taskSchema + traceSchema + discussionSchema + discTraceSchema + antigravitySchema + larkSchema + botSchema + squadSchema + scheduleSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
+	}
+	if err := migrateRolesToBots(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate roles->bots: %w", err)
 	}
 	if err := addColumn(db, "workspaces", "repos", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		db.Close()
@@ -164,7 +168,7 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
-	for _, c := range [][2]string{{"tasks", "model"}, {"tasks", "effort"}, {"tasks", "discussion_id"}, {"tasks", "role_id"}, {"tasks", "permission"}, {"schedules", "role_id"}, {"terminals", "role_id"}, {"terminals", "session_id"}, {"terminals", "model"}, {"terminals", "effort"}, {"terminals", "cwd"}, {"terminals", "dir"}, {"terminals", "label"}, {"terminals", "session_title"}, {"terminals", "fallback_title"}, {"terminals", "session_title_key"}, {"terminals", "resume_token"}, {"messages", "outcome"}, {"roles", "skills"}, {"roles", "write_paths"}} {
+	for _, c := range [][2]string{{"tasks", "model"}, {"tasks", "effort"}, {"tasks", "discussion_id"}, {"tasks", "bot_id"}, {"tasks", "permission"}, {"schedules", "bot_id"}, {"terminals", "bot_id"}, {"terminals", "session_id"}, {"terminals", "model"}, {"terminals", "effort"}, {"terminals", "cwd"}, {"terminals", "dir"}, {"terminals", "label"}, {"terminals", "session_title"}, {"terminals", "fallback_title"}, {"terminals", "session_title_key"}, {"terminals", "resume_token"}, {"messages", "outcome"}, {"bots", "skills"}, {"bots", "write_paths"}} {
 		if err := addColumn(db, c[0], c[1], "TEXT NOT NULL DEFAULT ''"); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("migrate: %w", err)
@@ -200,7 +204,7 @@ func Open(path string) (*Store, error) {
 		{"discussions", "client_id", "TEXT NOT NULL DEFAULT ''"},
 		{"disc_messages", "targets", "TEXT NOT NULL DEFAULT ''"},
 		{"disc_messages", "multi", "INTEGER NOT NULL DEFAULT 0"},
-		{"disc_members", "role_id", "TEXT NOT NULL DEFAULT ''"},
+		{"disc_members", "bot_id", "TEXT NOT NULL DEFAULT ''"},
 		{"disc_members", "permission", "TEXT NOT NULL DEFAULT ''"},
 		{"disc_members", "context_since_seq", "INTEGER NOT NULL DEFAULT 0"},
 		{"messages", "client_id", "TEXT NOT NULL DEFAULT ''"},
@@ -209,14 +213,14 @@ func Open(path string) (*Store, error) {
 		{"lark_cards", "thread_id", "TEXT NOT NULL DEFAULT ''"},
 		{"lark_cards", "actions", "TEXT NOT NULL DEFAULT ''"},
 		{"lark_cards", "acted_action", "TEXT NOT NULL DEFAULT ''"},
-		{"roles", "avatar", "TEXT NOT NULL DEFAULT ''"},
-		{"role_squads", "lead_role_id", "TEXT NOT NULL DEFAULT ''"},
+		{"bots", "avatar", "TEXT NOT NULL DEFAULT ''"},
+		{"role_squads", "lead_bot_id", "TEXT NOT NULL DEFAULT ''"},
 		{"role_squads", "auto_handoff", "INTEGER NOT NULL DEFAULT 0"},
 		{"discussions", "squad_mode", "TEXT NOT NULL DEFAULT ''"},
 		{"discussions", "pipeline_order", "TEXT NOT NULL DEFAULT ''"},
 		{"discussions", "lead_member_id", "TEXT NOT NULL DEFAULT ''"},
 		{"discussions", "auto_handoff", "INTEGER NOT NULL DEFAULT 0"},
-		{"discussions", "bot_role_id", "TEXT NOT NULL DEFAULT ''"},
+		{"discussions", "bot_id", "TEXT NOT NULL DEFAULT ''"},
 		{"disc_executions", "trigger_exec", "TEXT NOT NULL DEFAULT ''"},
 		{"disc_executions", "pipeline_step", "INTEGER NOT NULL DEFAULT 0"},
 	} {
@@ -229,8 +233,8 @@ func Open(path string) (*Store, error) {
 	// 初始执行的唯一约束改成 (message, member)，允许一条消息同时 @ 多位成员各排一轮。
 	if _, err := db.Exec(`DROP INDEX IF EXISTS disc_messages_answer; DROP INDEX IF EXISTS disc_executions_request;
 		CREATE UNIQUE INDEX IF NOT EXISTS disc_executions_request2 ON disc_executions(message, member) WHERE retry_of = '';
-		CREATE INDEX IF NOT EXISTS disc_members_role ON disc_members(role_id) WHERE role_id != '';
-		CREATE INDEX IF NOT EXISTS discussions_bot_role ON discussions(bot_role_id) WHERE bot_role_id != '';` + collabSchema); err != nil {
+		CREATE INDEX IF NOT EXISTS disc_members_bot ON disc_members(bot_id) WHERE bot_id != '';
+		CREATE INDEX IF NOT EXISTS discussions_bot ON discussions(bot_id) WHERE bot_id != '';` + collabSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
@@ -268,7 +272,7 @@ func isMemorySQLitePath(path string) bool {
 func mergeCursorIntoGrok(db *sql.DB) error {
 	for _, c := range [][2]string{
 		{"terminals", "agent"}, {"tasks", "agent"}, {"disc_members", "agent"}, {"disc_messages", "author_agent"},
-		{"disc_executions", "agent"}, {"disc_exec_trace", "agent"}, {"roles", "agent"}, {"lark_bindings", "agent"}, {"traces", "agent"}, {"schedules", "agent"},
+		{"disc_executions", "agent"}, {"disc_exec_trace", "agent"}, {"bots", "agent"}, {"lark_bindings", "agent"}, {"traces", "agent"}, {"schedules", "agent"},
 	} {
 		if _, err := db.Exec(`UPDATE ` + c[0] + ` SET ` + c[1] + `='grok' WHERE ` + c[1] + `='cursor'`); err != nil {
 			return err
@@ -332,7 +336,7 @@ func (s *Store) DeleteProject(id string) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`UPDATE roles SET default_workspace_id='' WHERE default_workspace_id IN (SELECT id FROM workspaces WHERE project_id=?)`, id); err != nil {
+	if _, err := tx.Exec(`UPDATE bots SET default_workspace_id='' WHERE default_workspace_id IN (SELECT id FROM workspaces WHERE project_id=?)`, id); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM projects WHERE id=?`, id); err != nil {
@@ -458,7 +462,7 @@ func (s *Store) DeleteWorkspace(id string) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`UPDATE roles SET default_workspace_id='' WHERE default_workspace_id=?`, id); err != nil {
+	if _, err := tx.Exec(`UPDATE bots SET default_workspace_id='' WHERE default_workspace_id=?`, id); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM workspaces WHERE id=?`, id); err != nil {
@@ -596,8 +600,8 @@ func (s *Store) AddTerminal(t Terminal) error {
 	if runGen <= 0 {
 		runGen = 1
 	}
-	_, err := s.db.Exec(`INSERT INTO terminals(id,workspace_id,title,command,agent,role_id,session_id,model,effort,fast,cwd,dir,pinned,run_gen,state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		t.ID, t.WorkspaceID, t.Title, string(cmd), t.Agent, t.RoleID, t.SessionID, t.Model, t.Effort, fastToSQL(t.Fast), t.Cwd, dir, t.Pinned, runGen, t.State, ms(t.CreatedAt))
+	_, err := s.db.Exec(`INSERT INTO terminals(id,workspace_id,title,command,agent,bot_id,session_id,model,effort,fast,cwd,dir,pinned,run_gen,state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		t.ID, t.WorkspaceID, t.Title, string(cmd), t.Agent, t.BotID, t.SessionID, t.Model, t.Effort, fastToSQL(t.Fast), t.Cwd, dir, t.Pinned, runGen, t.State, ms(t.CreatedAt))
 	return err
 }
 
@@ -828,7 +832,7 @@ func (s *Store) DormantTerminal(id string) (Terminal, error) {
 }
 
 func (s *Store) restorableTerminalsContext(ctx context.Context, stateCond, cond string, args ...any) ([]Terminal, error) {
-	rows, err := s.reader().QueryContext(ctx, `SELECT t.id,t.workspace_id,t.title,t.command,t.agent,t.role_id,t.session_id,t.model,t.effort,t.fast,t.cwd,t.dir,t.label,t.session_title,t.fallback_title,t.session_title_key,t.pinned,t.run_gen,t.state,t.created_at FROM terminals t
+	rows, err := s.reader().QueryContext(ctx, `SELECT t.id,t.workspace_id,t.title,t.command,t.agent,t.bot_id,t.session_id,t.model,t.effort,t.fast,t.cwd,t.dir,t.label,t.session_title,t.fallback_title,t.session_title_key,t.pinned,t.run_gen,t.state,t.created_at FROM terminals t
 		JOIN workspaces w ON w.id=t.workspace_id WHERE `+stateCond+cond+` ORDER BY t.created_at`, args...)
 	if err != nil {
 		return nil, err
@@ -840,7 +844,7 @@ func (s *Store) restorableTerminalsContext(ctx context.Context, stateCond, cond 
 		var cmd, titleKey string
 		var fast sql.NullInt64
 		var at int64
-		if err := rows.Scan(&t.ID, &t.WorkspaceID, &t.Title, &cmd, &t.Agent, &t.RoleID, &t.SessionID, &t.Model, &t.Effort, &fast, &t.Cwd, &t.Dir, &t.Label, &t.SessionTitle, &t.FallbackTitle, &titleKey, &t.Pinned, &t.RunGen, &t.State, &at); err != nil {
+		if err := rows.Scan(&t.ID, &t.WorkspaceID, &t.Title, &cmd, &t.Agent, &t.BotID, &t.SessionID, &t.Model, &t.Effort, &fast, &t.Cwd, &t.Dir, &t.Label, &t.SessionTitle, &t.FallbackTitle, &titleKey, &t.Pinned, &t.RunGen, &t.State, &at); err != nil {
 			return nil, err
 		}
 		t.Fast = fastFromSQL(fast)
@@ -869,7 +873,7 @@ func (s *Store) TerminalResume(id string) (Terminal, error) {
 	t := Terminal{ID: id}
 	var titleKey string
 	var fast sql.NullInt64
-	err := s.reader().QueryRow(`SELECT title,agent,role_id,session_id,model,effort,fast,cwd,dir,label,session_title,fallback_title,session_title_key,pinned,run_gen,resume_token FROM terminals WHERE id=?`, id).Scan(&t.Title, &t.Agent, &t.RoleID, &t.SessionID, &t.Model, &t.Effort, &fast, &t.Cwd, &t.Dir, &t.Label, &t.SessionTitle, &t.FallbackTitle, &titleKey, &t.Pinned, &t.RunGen, &t.ResumeToken)
+	err := s.reader().QueryRow(`SELECT title,agent,bot_id,session_id,model,effort,fast,cwd,dir,label,session_title,fallback_title,session_title_key,pinned,run_gen,resume_token FROM terminals WHERE id=?`, id).Scan(&t.Title, &t.Agent, &t.BotID, &t.SessionID, &t.Model, &t.Effort, &fast, &t.Cwd, &t.Dir, &t.Label, &t.SessionTitle, &t.FallbackTitle, &titleKey, &t.Pinned, &t.RunGen, &t.ResumeToken)
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, ErrNotFound
 	}

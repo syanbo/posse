@@ -398,7 +398,7 @@ func (d *Daemon) antigravityHook(ctx context.Context, s *session, p hookEventPar
 		if brief, err := d.indexedAntigravityBrief(ctx, dir, payload.Session); err == nil {
 			dirBrief = brief
 		}
-		if combined := joinBriefs(d.roleBrief(s.RoleID), dirBrief); combined != "" {
+		if combined := joinBriefs(d.roleBrief(s.BotID), dirBrief); combined != "" {
 			return hookEventResult{Brief: combined}
 		}
 	}

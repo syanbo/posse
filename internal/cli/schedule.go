@@ -77,10 +77,10 @@ func cmdScheduleShow(e *env, args []string) error {
 				d.WorkspaceName, d.WorkspaceMode, d.KeepWorktrees)
 		} else {
 			rolePart := ""
-			if d.RoleID != "" {
-				roleLabel := d.RoleID
+			if d.BotID != "" {
+				roleLabel := d.BotID
 				if d.RoleName != "" {
-					roleLabel = d.RoleName + " (" + d.RoleID + ")"
+					roleLabel = d.RoleName + " (" + d.BotID + ")"
 				}
 				rolePart = "  role: " + roleLabel
 			}
@@ -259,7 +259,7 @@ func cmdScheduleUpdate(e *env, args []string) error {
 		params["keepWorktrees"] = *keepWT
 	}
 	if *clearRole {
-		params["roleId"] = ""
+		params["botId"] = ""
 	} else if visited["role"] {
 		params["role"] = *role
 	}

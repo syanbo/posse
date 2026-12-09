@@ -323,8 +323,8 @@ func TestGroupChatAtGlobalRolesAndLarkBadge(t *testing.T) {
 	previewDiscussion(a)
 	a.disc.list[0].Lark = true
 	a.roles.loaded = true
-	a.roles.list = []store.Role{
-		{ID: "r_sec", Name: "安全审计", Description: "只读安全检查", Agent: "codex", Permission: store.RolePermReadOnly, Color: 2},
+	a.roles.list = []store.Bot{
+		{ID: "r_sec", Name: "安全审计", Description: "只读安全检查", Agent: "codex", Permission: store.BotPermReadOnly, Color: 2},
 		{ID: "r_dup", Name: "Claude 方案", Description: "与群内成员同名，应去重", Agent: "claude"},
 	}
 
@@ -899,7 +899,7 @@ func TestGroupChatCollapsedCountMatchesDraftStyle(t *testing.T) {
 	a.setGroupChatsOpen(false)
 	lastMsg := &discMessage{Kind: "assistant", Body: "已完成"}
 	a.disc.list = []discSummary{
-		{Key: "fp/u1", Title: "机器人一", Status: "active", BotRoleID: "r1", MsgSeq: 3, Members: 1, Last: lastMsg},
+		{Key: "fp/u1", Title: "机器人一", Status: "active", BotID: "r1", MsgSeq: 3, Members: 1, Last: lastMsg},
 		{Key: "fp/u2", Title: "飞书会话二", Status: "active", Lark: true, MsgSeq: 5, Members: 1, Last: lastMsg},
 		{Key: "fp/u3", Title: "飞书会话三", Status: "active", Lark: true, MsgSeq: 2, Members: 1, Last: lastMsg},
 		{Key: "fp/old", Title: "旧多人群聊（不计入）", Status: "active", MsgSeq: 9, Members: 3, Last: lastMsg},

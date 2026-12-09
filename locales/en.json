@@ -12770,116 +12770,116 @@
   "@pluginsNewScriptBody": {
     "description": "Accessibility label for script editor text area."
   },
-  "rolesTitle": "Bots",
-  "@rolesTitle": {
+  "botsTitle": "Bots",
+  "@botsTitle": {
     "description": "Navigation title and page heading for global bots."
   },
-  "rolesNew": "New Bot",
-  "@rolesNew": {
+  "botsNew": "New Bot",
+  "@botsNew": {
     "description": "Primary button label to create a new global bot."
   },
-  "rolesImportPresets": "Import Starter Bots",
-  "@rolesImportPresets": {
+  "botsImportPresets": "Import Starter Bots",
+  "@botsImportPresets": {
     "description": "Button label to add recommended starter bots."
   },
-  "rolesEmptyTitle": "No bots yet",
-  "@rolesEmptyTitle": {
+  "botsEmptyTitle": "No bots yet",
+  "@botsEmptyTitle": {
     "description": "Empty state heading on the bots page."
   },
-  "rolesEmptyNote": "Configure a bot once with its soul, memory, model, and boundaries, then chat 1:1, launch workspace terminals, or deploy it to Feishu.",
-  "@rolesEmptyNote": {
+  "botsEmptyNote": "Configure a bot once with its soul, memory, model, and boundaries, then chat 1:1, launch workspace terminals, or deploy it to Feishu.",
+  "@botsEmptyNote": {
     "description": "Empty state description on the bots page."
   },
-  "rolesPermReadOnly": "Read-only",
-  "@rolesPermReadOnly": {
+  "botsPermReadOnly": "Read-only",
+  "@botsPermReadOnly": {
     "description": "Permission badge and segmented option for a read-only role."
   },
-  "rolesPermAsk": "Confirm",
-  "@rolesPermAsk": {
+  "botsPermAsk": "Confirm",
+  "@botsPermAsk": {
     "description": "Permission badge and segmented option for a role that asks before writes."
   },
-  "rolesPermSkip": "Auto",
-  "@rolesPermSkip": {
+  "botsPermSkip": "Auto",
+  "@botsPermSkip": {
     "description": "Permission badge and segmented option for a role that skips tool confirmation."
   },
-  "rolesPermLabel": "Permissions",
-  "@rolesPermLabel": {
+  "botsPermLabel": "Permissions",
+  "@botsPermLabel": {
     "description": "Field label for role permission level."
   },
-  "rolesPermReadOnlyHint": "Only read-only inspection is allowed; never modifies files and runs concurrently without write conflicts.",
-  "@rolesPermReadOnlyHint": {
+  "botsPermReadOnlyHint": "Only read-only inspection is allowed; never modifies files and runs concurrently without write conflicts.",
+  "@botsPermReadOnlyHint": {
     "description": "Helper hint explaining the read-only role permission."
   },
-  "rolesPermAskHint": "Confirms file edits and risky commands before execution.",
-  "@rolesPermAskHint": {
+  "botsPermAskHint": "Confirms file edits and risky commands before execution.",
+  "@botsPermAskHint": {
     "description": "Helper hint explaining the ask role permission."
   },
-  "rolesPermSkipHint": "Runs commands and edits files without asking for approval.",
-  "@rolesPermSkipHint": {
+  "botsPermSkipHint": "Runs commands and edits files without asking for approval.",
+  "@botsPermSkipHint": {
     "description": "Helper hint explaining the skip role permission."
   },
-  "rolesNewTitle": "New Role",
-  "@rolesNewTitle": {
+  "botsNewTitle": "New Role",
+  "@botsNewTitle": {
     "description": "Modal title when creating a new role."
   },
-  "rolesNameLabel": "Role Name",
-  "@rolesNameLabel": {
+  "botsNameLabel": "Role Name",
+  "@botsNameLabel": {
     "description": "Field label for role name."
   },
-  "rolesNamePlaceholder": "e.g. Architect, Reviewer, Backend",
-  "@rolesNamePlaceholder": {
+  "botsNamePlaceholder": "e.g. Architect, Reviewer, Backend",
+  "@botsNamePlaceholder": {
     "description": "Placeholder text for role name input."
   },
-  "rolesAgentLabel": "Agent & Model",
-  "@rolesAgentLabel": {
+  "botsAgentLabel": "Agent & Model",
+  "@botsAgentLabel": {
     "description": "Field label for selecting a role's agent and model."
   },
-  "rolesColorLabel": "Badge Color",
-  "@rolesColorLabel": {
+  "botsColorLabel": "Badge Color",
+  "@botsColorLabel": {
     "description": "Field label for selecting a role's badge color."
   },
-  "rolesWorkspaceLabel": "Default Workspace (Optional)",
-  "@rolesWorkspaceLabel": {
+  "botsWorkspaceLabel": "Default Workspace (Optional)",
+  "@botsWorkspaceLabel": {
     "description": "Field label for optional default workspace of a role."
   },
-  "rolesWorkspaceNone": "Auto-select workspace",
-  "@rolesWorkspaceNone": {
+  "botsWorkspaceNone": "Auto-select workspace",
+  "@botsWorkspaceNone": {
     "description": "Option meaning the role has no fixed workspace and uses the group chat's workspace."
   },
-  "rolesPresetArchitectName": "Architect",
-  "@rolesPresetArchitectName": {
+  "botsPresetArchitectName": "Architect",
+  "@botsPresetArchitectName": {
     "description": "Starter preset role name for Architect."
   },
-  "rolesPresetArchitectDesc": "Clarify requirements, evaluate tradeoffs, and produce actionable plans without modifying files.",
-  "@rolesPresetArchitectDesc": {
+  "botsPresetArchitectDesc": "Clarify requirements, evaluate tradeoffs, and produce actionable plans without modifying files.",
+  "@botsPresetArchitectDesc": {
     "description": "Starter preset role description for Architect."
   },
-  "rolesPresetFrontendName": "Frontend",
-  "@rolesPresetFrontendName": {
+  "botsPresetFrontendName": "Frontend",
+  "@botsPresetFrontendName": {
     "description": "Starter preset role name for Frontend."
   },
-  "rolesPresetFrontendDesc": "Implement UI layouts, interactions, and styling following the repository design conventions.",
-  "@rolesPresetFrontendDesc": {
+  "botsPresetFrontendDesc": "Implement UI layouts, interactions, and styling following the repository design conventions.",
+  "@botsPresetFrontendDesc": {
     "description": "Starter preset role description for Frontend."
   },
-  "rolesPresetBackendName": "Backend",
-  "@rolesPresetBackendName": {
+  "botsPresetBackendName": "Backend",
+  "@botsPresetBackendName": {
     "description": "Starter preset role name for Backend."
   },
-  "rolesPresetBackendDesc": "Design data models, RPC/API contracts, concurrency safety, and targeted unit tests.",
-  "@rolesPresetBackendDesc": {
+  "botsPresetBackendDesc": "Design data models, RPC/API contracts, concurrency safety, and targeted unit tests.",
+  "@botsPresetBackendDesc": {
     "description": "Starter preset role description for Backend."
   },
-  "rolesPresetReviewerName": "Reviewer",
-  "@rolesPresetReviewerName": {
+  "botsPresetReviewerName": "Reviewer",
+  "@botsPresetReviewerName": {
     "description": "Starter preset role name for Reviewer."
   },
-  "rolesPresetReviewerDesc": "Audit code changes for regressions, edge cases, security risks, and test coverage without editing files.",
-  "@rolesPresetReviewerDesc": {
+  "botsPresetReviewerDesc": "Audit code changes for regressions, edge cases, security risks, and test coverage without editing files.",
+  "@botsPresetReviewerDesc": {
     "description": "Starter preset role description for Reviewer."
   },
-  "rolesDeleteConfirm": "Delete role “{name}”?",
-  "@rolesDeleteConfirm": {
+  "botsDeleteConfirm": "Delete role “{name}”?",
+  "@botsDeleteConfirm": {
     "description": "Confirmation dialog title when deleting a global role.",
     "placeholders": {
       "name": {
@@ -12887,52 +12887,52 @@
       }
     }
   },
-  "rolesDeleteConfirmBody": "This permanently removes the role from your global library. Existing discussions keep their history.",
-  "@rolesDeleteConfirmBody": {
+  "botsDeleteConfirmBody": "This permanently removes the role from your global library. Existing discussions keep their history.",
+  "@botsDeleteConfirmBody": {
     "description": "Confirmation dialog body when deleting a global role."
   },
-  "rolesAgentClear": "Unset",
-  "@rolesAgentClear": {
+  "botsAgentClear": "Unset",
+  "@botsAgentClear": {
     "description": "Button label to clear the pinned agent of a role so it follows the caller default."
   },
-  "rolesAvatarChoose": "Choose Image…",
-  "@rolesAvatarChoose": {
+  "botsAvatarChoose": "Choose Image…",
+  "@botsAvatarChoose": {
     "description": "Button label to pick an image file as the role avatar."
   },
-  "rolesAvatarRemove": "Remove Avatar",
-  "@rolesAvatarRemove": {
+  "botsAvatarRemove": "Remove Avatar",
+  "@botsAvatarRemove": {
     "description": "Button label to remove the custom avatar of a role and fall back to the badge initial."
   },
-  "rolesAvatarPickTitle": "Choose a Role Avatar",
-  "@rolesAvatarPickTitle": {
+  "botsAvatarPickTitle": "Choose a Role Avatar",
+  "@botsAvatarPickTitle": {
     "description": "File chooser dialog title when picking a custom role avatar."
   },
-  "rolesAvatarHint": "PNG, JPEG, GIF, WebP, or SVG. Transparent backgrounds are kept and cropped to a circle.",
-  "@rolesAvatarHint": {
+  "botsAvatarHint": "PNG, JPEG, GIF, WebP, or SVG. Transparent backgrounds are kept and cropped to a circle.",
+  "@botsAvatarHint": {
     "description": "Helper hint below the role avatar buttons."
   },
-  "rolesAvatarImageError": "Couldn’t use this image. Choose a PNG, JPEG, GIF, WebP, or SVG under 20 MB.",
-  "@rolesAvatarImageError": {
+  "botsAvatarImageError": "Couldn’t use this image. Choose a PNG, JPEG, GIF, WebP, or SVG under 20 MB.",
+  "@botsAvatarImageError": {
     "description": "Error text shown in the role editor when the selected avatar image cannot be decoded or is too large."
   },
-  "rolesModalSearchPlaceholder": "Search by name, responsibilities, or agent…",
-  "@rolesModalSearchPlaceholder": {
+  "botsModalSearchPlaceholder": "Search by name, responsibilities, or agent…",
+  "@botsModalSearchPlaceholder": {
     "description": "Search input placeholder in the unified role modal."
   },
-  "rolesModalPickRecipients": "Select Roles to Mention",
-  "@rolesModalPickRecipients": {
+  "botsModalPickRecipients": "Select Roles to Mention",
+  "@botsModalPickRecipients": {
     "description": "Title of the unified role modal when choosing recipients in a group chat."
   },
-  "rolesModalTemplateNone": "No template (custom)",
-  "@rolesModalTemplateNone": {
+  "botsModalTemplateNone": "No template (custom)",
+  "@botsModalTemplateNone": {
     "description": "Option to clear role template selection when adding a group chat member."
   },
-  "rolesModalBrowseOrNew": "Browse All / New Role…",
-  "@rolesModalBrowseOrNew": {
+  "botsModalBrowseOrNew": "Browse All / New Role…",
+  "@botsModalBrowseOrNew": {
     "description": "Menu and @-popup footer action that opens the unified role modal to browse or create roles."
   },
-  "rolesModalSelectedCount": "{count, plural, =0 {No role selected (everyone)} one {1 role selected} other {# roles selected}}",
-  "@rolesModalSelectedCount": {
+  "botsModalSelectedCount": "{count, plural, =0 {No role selected (everyone)} one {1 role selected} other {# roles selected}}",
+  "@botsModalSelectedCount": {
     "description": "Footer selection summary in multi-select mode of the unified role modal.",
     "placeholders": {
       "count": {
@@ -12940,16 +12940,16 @@
       }
     }
   },
-  "rolesModalNoMatches": "No matching roles. Create one right here.",
-  "@rolesModalNoMatches": {
+  "botsModalNoMatches": "No matching roles. Create one right here.",
+  "@botsModalNoMatches": {
     "description": "Empty search result text inside the unified role modal."
   },
-  "rolesModalConfirm": "Confirm",
-  "@rolesModalConfirm": {
+  "botsModalConfirm": "Confirm",
+  "@botsModalConfirm": {
     "description": "Primary confirm button label in multi-select mode of the unified role modal."
   },
-  "rolesPresetsAdded": "{count, plural, one {Imported 1 starter role} other {Imported # starter roles}}",
-  "@rolesPresetsAdded": {
+  "botsPresetsAdded": "{count, plural, one {Imported 1 starter role} other {Imported # starter roles}}",
+  "@botsPresetsAdded": {
     "description": "Feedback text shown after importing missing starter preset roles.",
     "placeholders": {
       "count": {
@@ -12957,24 +12957,24 @@
       }
     }
   },
-  "rolesPresetsAllExist": "All starter roles are already in your library.",
-  "@rolesPresetsAllExist": {
+  "botsPresetsAllExist": "All starter roles are already in your library.",
+  "@botsPresetsAllExist": {
     "description": "Feedback text shown when importing starter roles finds all presets already exist."
   },
-  "rolesLaunchMenu": "Bots",
-  "@rolesLaunchMenu": {
+  "botsLaunchMenu": "Bots",
+  "@botsLaunchMenu": {
     "description": "Submenu in the new terminal and workspace menus to launch a standalone terminal using a global bot."
   },
-  "rolesManageMenu": "Manage Bots…",
-  "@rolesManageMenu": {
+  "botsManageMenu": "Manage Bots…",
+  "@botsManageMenu": {
     "description": "Item at the bottom of the Bots submenu that opens the standalone Bots window."
   },
-  "rolesRepoImport": "Save to Library",
-  "@rolesRepoImport": {
+  "botsRepoImport": "Save to Library",
+  "@botsRepoImport": {
     "description": "Button on a repository-discovered role card to copy it into the local role library."
   },
-  "rolesRepoImported": "Saved “{name}” to your role library",
-  "@rolesRepoImported": {
+  "botsRepoImported": "Saved “{name}” to your role library",
+  "@botsRepoImported": {
     "description": "Notice shown after importing a repository-discovered role into the local library.",
     "placeholders": {
       "name": {
@@ -12982,44 +12982,44 @@
       }
     }
   },
-  "rolesEditTabBase": "Basic",
-  "@rolesEditTabBase": {
+  "botsEditTabBase": "Basic",
+  "@botsEditTabBase": {
     "description": "First tab in the role editor for identity, model, permission, and description."
   },
-  "rolesEditTabCaps": "Capabilities",
-  "@rolesEditTabCaps": {
+  "botsEditTabCaps": "Capabilities",
+  "@botsEditTabCaps": {
     "description": "Second tab in the role editor for skills, write paths, hosts, and scripts."
   },
-  "rolesAIGenPlaceholder": "Describe the role you want (e.g. Go concurrency reviewer)…",
-  "@rolesAIGenPlaceholder": {
+  "botsAIGenPlaceholder": "Describe the role you want (e.g. Go concurrency reviewer)…",
+  "@botsAIGenPlaceholder": {
     "description": "Placeholder for the one-sentence AI role generator input."
   },
-  "rolesAIGenAction": "AI Fill",
-  "@rolesAIGenAction": {
+  "botsAIGenAction": "AI Fill",
+  "@botsAIGenAction": {
     "description": "Button that asks an installed CLI agent to draft role fields from a sentence."
   },
-  "rolesAIGenRunning": "Generating…",
-  "@rolesAIGenRunning": {
+  "botsAIGenRunning": "Generating…",
+  "@botsAIGenRunning": {
     "description": "Button label while AI role generation is running."
   },
-  "rolesAIGenDone": "Draft filled — review and save.",
-  "@rolesAIGenDone": {
+  "botsAIGenDone": "Draft filled — review and save.",
+  "@botsAIGenDone": {
     "description": "Confirmation text shown after AI role generation fills the form."
   },
-  "rolesSkillsLabel": "Mounted Skills",
-  "@rolesSkillsLabel": {
+  "botsSkillsLabel": "Mounted Skills",
+  "@botsSkillsLabel": {
     "description": "Field label for selecting installed skills to mount on a role."
   },
-  "rolesSkillsSearchPlaceholder": "Filter installed skills…",
-  "@rolesSkillsSearchPlaceholder": {
+  "botsSkillsSearchPlaceholder": "Filter installed skills…",
+  "@botsSkillsSearchPlaceholder": {
     "description": "Placeholder for filtering installed skills inside the role editor."
   },
-  "rolesSkillsEmpty": "No installed skills found on this Mac.",
-  "@rolesSkillsEmpty": {
+  "botsSkillsEmpty": "No installed skills found on this Mac.",
+  "@botsSkillsEmpty": {
     "description": "Empty state text when no installed skills are available to mount."
   },
-  "rolesSkillsSelectedCount": "{count, plural, =0 {None mounted} one {# mounted} other {# mounted}}",
-  "@rolesSkillsSelectedCount": {
+  "botsSkillsSelectedCount": "{count, plural, =0 {None mounted} one {# mounted} other {# mounted}}",
+  "@botsSkillsSelectedCount": {
     "description": "Summary count of skills mounted on the role.",
     "placeholders": {
       "count": {
@@ -13027,84 +13027,84 @@
       }
     }
   },
-  "rolesWritePathsLabel": "Allowed Write Paths",
-  "@rolesWritePathsLabel": {
+  "botsWritePathsLabel": "Allowed Write Paths",
+  "@botsWritePathsLabel": {
     "description": "Field label for configuring allowed file write path globs for a role."
   },
-  "rolesWritePathsPlaceholder": "e.g. internal/app/** or docs/**",
-  "@rolesWritePathsPlaceholder": {
+  "botsWritePathsPlaceholder": "e.g. internal/app/** or docs/**",
+  "@botsWritePathsPlaceholder": {
     "description": "Placeholder for adding an allowed write path pattern."
   },
-  "rolesWritePathsReadOnlyHint": "Read-only roles cannot modify any files.",
-  "@rolesWritePathsReadOnlyHint": {
+  "botsWritePathsReadOnlyHint": "Read-only roles cannot modify any files.",
+  "@botsWritePathsReadOnlyHint": {
     "description": "Hint shown in place of write path controls when role permission is read-only."
   },
-  "rolesWritePathsEmptyHint": "Leave empty to allow editing any file in the workspace. Enforced via PreToolUse hooks for Claude and Antigravity.",
-  "@rolesWritePathsEmptyHint": {
+  "botsWritePathsEmptyHint": "Leave empty to allow editing any file in the workspace. Enforced via PreToolUse hooks for Claude and Antigravity.",
+  "@botsWritePathsEmptyHint": {
     "description": "Hint shown when no write path restrictions are configured."
   },
-  "rolesWritePathsEngineHint": "Hard hook enforcement applies to Claude and Antigravity file write tools; Codex and Grok treat this list as prompt guidance only.",
-  "@rolesWritePathsEngineHint": {
+  "botsWritePathsEngineHint": "Hard hook enforcement applies to Claude and Antigravity file write tools; Codex and Grok treat this list as prompt guidance only.",
+  "@botsWritePathsEngineHint": {
     "description": "Hint explaining which engines enforce WritePaths at the hook layer versus prompt-only guidance."
   },
-  "rolesReadOnlyHostsLabel": "Read-Only Allowed Hosts",
-  "@rolesReadOnlyHostsLabel": {
+  "botsReadOnlyHostsLabel": "Read-Only Allowed Hosts",
+  "@botsReadOnlyHostsLabel": {
     "description": "Field label for read-only HTTP hosts allowed for this role."
   },
-  "rolesReadOnlyHostsPlaceholder": "e.g. sentry.example.com",
-  "@rolesReadOnlyHostsPlaceholder": {
+  "botsReadOnlyHostsPlaceholder": "e.g. sentry.example.com",
+  "@botsReadOnlyHostsPlaceholder": {
     "description": "Placeholder for adding an allowed read-only host."
   },
-  "rolesTrustedScriptsLabel": "Trusted Scripts",
-  "@rolesTrustedScriptsLabel": {
+  "botsTrustedScriptsLabel": "Trusted Scripts",
+  "@botsTrustedScriptsLabel": {
     "description": "Field label for trusted read-only script paths allowed for this role."
   },
-  "rolesTrustedScriptsPlaceholder": "e.g. /usr/local/bin/diag.sh",
-  "@rolesTrustedScriptsPlaceholder": {
+  "botsTrustedScriptsPlaceholder": "e.g. /usr/local/bin/diag.sh",
+  "@botsTrustedScriptsPlaceholder": {
     "description": "Placeholder for adding a trusted script path."
   },
-  "rolesChipAdd": "Add",
-  "@rolesChipAdd": {
+  "botsChipAdd": "Add",
+  "@botsChipAdd": {
     "description": "Button to append an item to a role capability list (write paths, hosts, scripts)."
   },
-  "rolesChipRemove": "Remove",
-  "@rolesChipRemove": {
+  "botsChipRemove": "Remove",
+  "@botsChipRemove": {
     "description": "Tooltip/label for removing a chip from a role capability list."
   },
-  "rolesMemoryHint": "Injected into bot chats, terminals, tasks, and schedules. Use /posse-learn to capture lessons cleanly.",
-  "@rolesMemoryHint": {
+  "botsMemoryHint": "Injected into bot chats, terminals, tasks, and schedules. Use /posse-learn to capture lessons cleanly.",
+  "@botsMemoryHint": {
     "description": "Explanation of how role long-term memory is stored and injected."
   },
-  "rolesMemoryPlaceholder": "Record project conventions, pitfalls, review checklists, or preferences for this role…",
-  "@rolesMemoryPlaceholder": {
+  "botsMemoryPlaceholder": "Record project conventions, pitfalls, review checklists, or preferences for this role…",
+  "@botsMemoryPlaceholder": {
     "description": "Placeholder text inside the role long-term memory text area."
   },
-  "rolesMemoryQuickPlaceholder": "Quickly append one note (Enter to add)…",
-  "@rolesMemoryQuickPlaceholder": {
+  "botsMemoryQuickPlaceholder": "Quickly append one note (Enter to add)…",
+  "@botsMemoryQuickPlaceholder": {
     "description": "Placeholder for the single-line quick note input in the role memory tab."
   },
-  "rolesMemoryClear": "Clear",
-  "@rolesMemoryClear": {
+  "botsMemoryClear": "Clear",
+  "@botsMemoryClear": {
     "description": "Button to clear the role's long-term memory text."
   },
-  "rolesMemoryLoading": "Loading memory…",
-  "@rolesMemoryLoading": {
+  "botsMemoryLoading": "Loading memory…",
+  "@botsMemoryLoading": {
     "description": "Status text while loading existing role memory from daemon."
   },
-  "rolesModalTabRoles": "Bots",
-  "@rolesModalTabRoles": {
+  "botsModalTabRoles": "Bots",
+  "@botsModalTabRoles": {
     "description": "Segmented tab in the Bots window header to view individual bots."
   },
-  "rolesSquadNew": "New Squad",
-  "@rolesSquadNew": {
+  "botsSquadNew": "New Squad",
+  "@botsSquadNew": {
     "description": "Button and editor title for creating a new squad template."
   },
-  "rolesSquadImportPresets": "Import starter squads",
-  "@rolesSquadImportPresets": {
+  "botsSquadImportPresets": "Import starter squads",
+  "@botsSquadImportPresets": {
     "description": "Button to seed recommended starter squad templates."
   },
-  "rolesSquadPresetsAdded": "{count, plural, one {Added 1 starter squad} other {Added # starter squads}}",
-  "@rolesSquadPresetsAdded": {
+  "botsSquadPresetsAdded": "{count, plural, one {Added 1 starter squad} other {Added # starter squads}}",
+  "@botsSquadPresetsAdded": {
     "description": "Toast notice shown after importing starter squads.",
     "placeholders": {
       "count": {
@@ -13112,80 +13112,80 @@
       }
     }
   },
-  "rolesSquadPresetsAllExist": "Starter squads are already in your library.",
-  "@rolesSquadPresetsAllExist": {
+  "botsSquadPresetsAllExist": "Starter squads are already in your library.",
+  "@botsSquadPresetsAllExist": {
     "description": "Toast notice when all starter squads already exist."
   },
-  "rolesSquadEmptyTitle": "No squads yet",
-  "@rolesSquadEmptyTitle": {
+  "botsSquadEmptyTitle": "No squads yet",
+  "@botsSquadEmptyTitle": {
     "description": "Empty state heading on the Squads tab."
   },
-  "rolesSquadEmptyNote": "Bundle roles into reusable squads to launch a pre-assembled group chat in one click.",
-  "@rolesSquadEmptyNote": {
+  "botsSquadEmptyNote": "Bundle roles into reusable squads to launch a pre-assembled group chat in one click.",
+  "@botsSquadEmptyNote": {
     "description": "Empty state body text on the Squads tab."
   },
-  "rolesSquadNameLabel": "Squad Name",
-  "@rolesSquadNameLabel": {
+  "botsSquadNameLabel": "Squad Name",
+  "@botsSquadNameLabel": {
     "description": "Field label for squad name."
   },
-  "rolesSquadNamePlaceholder": "e.g. Delivery Pipeline, Cross-Review Squad",
-  "@rolesSquadNamePlaceholder": {
+  "botsSquadNamePlaceholder": "e.g. Delivery Pipeline, Cross-Review Squad",
+  "@botsSquadNamePlaceholder": {
     "description": "Placeholder text for squad name."
   },
-  "rolesSquadDescLabel": "Description",
-  "@rolesSquadDescLabel": {
+  "botsSquadDescLabel": "Description",
+  "@botsSquadDescLabel": {
     "description": "Field label for squad collaboration description."
   },
-  "rolesSquadDescPlaceholder": "Describe when to use this squad and how roles should collaborate…",
-  "@rolesSquadDescPlaceholder": {
+  "botsSquadDescPlaceholder": "Describe when to use this squad and how roles should collaborate…",
+  "@botsSquadDescPlaceholder": {
     "description": "Placeholder text for squad description."
   },
-  "rolesSquadModeLabel": "Collaboration Mode",
-  "@rolesSquadModeLabel": {
+  "botsSquadModeLabel": "Collaboration Mode",
+  "@botsSquadModeLabel": {
     "description": "Field label for squad collaboration mode."
   },
-  "rolesSquadModeFree": "Free",
-  "@rolesSquadModeFree": {
+  "botsSquadModeFree": "Free",
+  "@botsSquadModeFree": {
     "description": "Free-form squad collaboration mode."
   },
-  "rolesSquadModePipeline": "Pipeline",
-  "@rolesSquadModePipeline": {
+  "botsSquadModePipeline": "Pipeline",
+  "@botsSquadModePipeline": {
     "description": "Sequential handoff squad collaboration mode."
   },
-  "rolesSquadModeParallel": "Parallel",
-  "@rolesSquadModeParallel": {
+  "botsSquadModeParallel": "Parallel",
+  "@botsSquadModeParallel": {
     "description": "Parallel cross-check squad collaboration mode."
   },
-  "rolesSquadModeFreeHint": "Members join the same group chat and respond whenever mentioned.",
-  "@rolesSquadModeFreeHint": {
+  "botsSquadModeFreeHint": "Members join the same group chat and respond whenever mentioned.",
+  "@botsSquadModeFreeHint": {
     "description": "Hint text explaining free squad collaboration mode."
   },
-  "rolesSquadModePipelineHint": "Roles hand off sequentially in the selected order (1 → 2 → 3).",
-  "@rolesSquadModePipelineHint": {
+  "botsSquadModePipelineHint": "Roles hand off sequentially in the selected order (1 → 2 → 3).",
+  "@botsSquadModePipelineHint": {
     "description": "Hint text explaining pipeline squad collaboration mode."
   },
-  "rolesSquadAutoHandoff": "Auto hand off to next role",
-  "@rolesSquadAutoHandoff": {
+  "botsSquadAutoHandoff": "Auto hand off to next role",
+  "@botsSquadAutoHandoff": {
     "description": "Checkbox label for automatically handing off pipeline steps when a member finishes."
   },
-  "rolesSquadAutoHandoffHint": "When enabled, finishing step k automatically forwards to step k+1 unless the member already handed off manually.",
-  "@rolesSquadAutoHandoffHint": {
+  "botsSquadAutoHandoffHint": "When enabled, finishing step k automatically forwards to step k+1 unless the member already handed off manually.",
+  "@botsSquadAutoHandoffHint": {
     "description": "Helper text under the auto handoff checkbox in the squad editor."
   },
-  "rolesSquadIsolateWorktrees": "Create isolated Git worktree for each writable role",
-  "@rolesSquadIsolateWorktrees": {
+  "botsSquadIsolateWorktrees": "Create isolated Git worktree for each writable role",
+  "@botsSquadIsolateWorktrees": {
     "description": "Checkbox label in the squads view to create separate Git worktrees for non-readonly members when launching a squad."
   },
-  "rolesSquadModeParallelHint": "Roles analyze independently in parallel so you can compare findings.",
-  "@rolesSquadModeParallelHint": {
+  "botsSquadModeParallelHint": "Roles analyze independently in parallel so you can compare findings.",
+  "@botsSquadModeParallelHint": {
     "description": "Hint text explaining parallel squad collaboration mode."
   },
-  "rolesSquadRolesLabel": "Squad Members",
-  "@rolesSquadRolesLabel": {
+  "botsSquadRolesLabel": "Squad Members",
+  "@botsSquadRolesLabel": {
     "description": "Field label for picking roles belonging to a squad."
   },
-  "rolesSquadRolesSelected": "{count, plural, =0 {None selected} one {1 selected} other {# selected}}",
-  "@rolesSquadRolesSelected": {
+  "botsSquadRolesSelected": "{count, plural, =0 {None selected} one {1 selected} other {# selected}}",
+  "@botsSquadRolesSelected": {
     "description": "Counter showing how many roles are picked for a squad.",
     "placeholders": {
       "count": {
@@ -13193,72 +13193,72 @@
       }
     }
   },
-  "rolesWindowTitle": "Bots",
-  "@rolesWindowTitle": {
+  "botsWindowTitle": "Bots",
+  "@botsWindowTitle": {
     "description": "Title of the standalone global Bots window."
   },
-  "rolesTabRepo": "Repo Discovery",
-  "@rolesTabRepo": {
+  "botsTabRepo": "Repo Discovery",
+  "@botsTabRepo": {
     "description": "Segmented tab in the Roles window to browse repository-defined roles."
   },
-  "rolesRepoScanLabel": "Scan repo",
-  "@rolesRepoScanLabel": {
+  "botsRepoScanLabel": "Scan repo",
+  "@botsRepoScanLabel": {
     "description": "Label next to the workspace selector inside the Repo Discovery tab."
   },
-  "rolesRepoEmpty": "No role definitions found in this workspace.",
-  "@rolesRepoEmpty": {
+  "botsRepoEmpty": "No role definitions found in this workspace.",
+  "@botsRepoEmpty": {
     "description": "Empty state text when no repository role files exist in the selected workspace."
   },
-  "rolesDraftBadge": "Unsaved Draft",
-  "@rolesDraftBadge": {
+  "botsDraftBadge": "Unsaved Draft",
+  "@botsDraftBadge": {
     "description": "Badge shown on an unsaved new role or squad draft."
   },
-  "rolesUnsavedBadge": "Unsaved",
-  "@rolesUnsavedBadge": {
+  "botsUnsavedBadge": "Unsaved",
+  "@botsUnsavedBadge": {
     "description": "Badge shown when the current role or squad form has unsaved edits."
   },
-  "rolesDiscardTitle": "Discard unsaved changes?",
-  "@rolesDiscardTitle": {
+  "botsDiscardTitle": "Discard unsaved changes?",
+  "@botsDiscardTitle": {
     "description": "Confirm dialog title when leaving a dirty role or squad form."
   },
-  "rolesDiscardBody": "Your edits haven’t been saved yet. Discard them or save before leaving?",
-  "@rolesDiscardBody": {
+  "botsDiscardBody": "Your edits haven’t been saved yet. Discard them or save before leaving?",
+  "@botsDiscardBody": {
     "description": "Confirm dialog body when leaving a dirty role or squad form."
   },
-  "rolesDiscardVerb": "Discard",
-  "@rolesDiscardVerb": {
+  "botsDiscardVerb": "Discard",
+  "@botsDiscardVerb": {
     "description": "Button to discard unsaved edits in the Roles window."
   },
-  "rolesUsageTitle": "Used By",
-  "@rolesUsageTitle": {
+  "botsUsageTitle": "Used By",
+  "@botsUsageTitle": {
     "description": "Card title showing where the selected role is referenced."
   },
-  "rolesUsageEmpty": "Not referenced by any chat, schedule, Feishu app, or running terminal.",
-  "@rolesUsageEmpty": {
+  "botsUsageEmpty": "Not referenced by any chat, schedule, Feishu app, or running terminal.",
+  "@botsUsageEmpty": {
     "description": "Text shown when a role has zero active references."
   },
-  "rolesUsageDiscBadge": "Chat",
-  "@rolesUsageDiscBadge": {
+  "botsUsageDiscBadge": "Chat",
+  "@botsUsageDiscBadge": {
     "description": "Short type prefix for a group chat reference chip."
   },
-  "rolesUsageSquadBadge": "Squad",
-  "@rolesUsageSquadBadge": {
+  "botsUsageSquadBadge": "Squad",
+  "@botsUsageSquadBadge": {
     "description": "Short type prefix for a squad reference chip."
   },
-  "rolesUsageSchedBadge": "Schedule · unbind first",
-  "@rolesUsageSchedBadge": {
+  "botsUsageSchedBadge": "Schedule · unbind first",
+  "@botsUsageSchedBadge": {
     "description": "Prefix for a schedule reference that blocks deleting the role."
   },
-  "rolesUsageLarkBadge": "Feishu · unbind first",
-  "@rolesUsageLarkBadge": {
+  "botsUsageLarkBadge": "Feishu · unbind first",
+  "@botsUsageLarkBadge": {
     "description": "Prefix for a Feishu bot or chat reference that blocks deleting the role."
   },
-  "rolesUsageTermBadge": "Terminal",
-  "@rolesUsageTermBadge": {
+  "botsUsageTermBadge": "Terminal",
+  "@botsUsageTermBadge": {
     "description": "Short type prefix for a running terminal reference chip."
   },
-  "rolesDeleteBlockedTitle": "Can’t delete role “{name}”",
-  "@rolesDeleteBlockedTitle": {
+  "botsDeleteBlockedTitle": "Can’t delete role “{name}”",
+  "@botsDeleteBlockedTitle": {
     "description": "Dialog title when a role is blocked from deletion by strong bindings.",
     "placeholders": {
       "name": {
@@ -13266,8 +13266,8 @@
       }
     }
   },
-  "rolesDeleteBlockedBody": "Unbind or replace this role in {refs} before deleting.",
-  "@rolesDeleteBlockedBody": {
+  "botsDeleteBlockedBody": "Unbind or replace this role in {refs} before deleting.",
+  "@botsDeleteBlockedBody": {
     "description": "Dialog body listing the schedules or Feishu bots blocking role deletion.",
     "placeholders": {
       "refs": {
@@ -13275,8 +13275,8 @@
       }
     }
   },
-  "rolesDeleteImpactBody": "Removes roles/{id}/ (SOUL.md and MEMORY.md) and updates role-policies.json. {impact}",
-  "@rolesDeleteImpactBody": {
+  "botsDeleteImpactBody": "Removes roles/{id}/ (SOUL.md and MEMORY.md) and updates role-policies.json. {impact}",
+  "@botsDeleteImpactBody": {
     "description": "Delete confirmation body explaining file cleanup and discussion/squad impact.",
     "placeholders": {
       "id": {
@@ -13287,28 +13287,28 @@
       }
     }
   },
-  "rolesSoulTab": "SOUL.md",
-  "@rolesSoulTab": {
+  "botsSoulTab": "SOUL.md",
+  "@botsSoulTab": {
     "description": "Tab label for editing the role SOUL.md persona file."
   },
-  "rolesMemoryTab": "MEMORY.md",
-  "@rolesMemoryTab": {
+  "botsMemoryTab": "MEMORY.md",
+  "@botsMemoryTab": {
     "description": "Tab label for editing the role MEMORY.md long-term memory file."
   },
-  "rolesSoulHint": "Defines persona, style, and working rules. Hard safety boundaries stay in WritePaths below.",
-  "@rolesSoulHint": {
+  "botsSoulHint": "Defines persona, style, and working rules. Hard safety boundaries stay in WritePaths below.",
+  "@botsSoulHint": {
     "description": "Helper hint under the SOUL.md editor."
   },
-  "rolesSoulPlaceholder": "# Bot Name\n\n## Identity & Style\n- Persona and tone…\n\n## Working Rules\n- SOP, checklist, and verification standards…",
-  "@rolesSoulPlaceholder": {
+  "botsSoulPlaceholder": "# Bot Name\n\n## Identity & Style\n- Persona and tone…\n\n## Working Rules\n- SOP, checklist, and verification standards…",
+  "@botsSoulPlaceholder": {
     "description": "Placeholder text inside the SOUL.md editor."
   },
-  "rolesSoulInsertTemplate": "Insert Template",
-  "@rolesSoulInsertTemplate": {
+  "botsSoulInsertTemplate": "Insert Template",
+  "@botsSoulInsertTemplate": {
     "description": "Button to prefill SOUL.md with a clean starter template."
   },
-  "rolesSoulTemplateBody": "# {name}\n\n## Identity & Style\n- Role positioning and core perspective:\n- Tone: lead with conclusions, stay concise, cite exact file paths.\n\n## Working Rules\n- Trace real call paths and impact scope before editing; prefer minimal targeted changes.\n- State unknowns plainly instead of guessing; verify with real tests before finishing.",
-  "@rolesSoulTemplateBody": {
+  "botsSoulTemplateBody": "# {name}\n\n## Identity & Style\n- Role positioning and core perspective:\n- Tone: lead with conclusions, stay concise, cite exact file paths.\n\n## Working Rules\n- Trace real call paths and impact scope before editing; prefer minimal targeted changes.\n- State unknowns plainly instead of guessing; verify with real tests before finishing.",
+  "@botsSoulTemplateBody": {
     "description": "Starter Markdown template inserted into SOUL.md.",
     "placeholders": {
       "name": {
@@ -13316,20 +13316,20 @@
       }
     }
   },
-  "rolesSummaryLabel": "One-Line Summary",
-  "@rolesSummaryLabel": {
+  "botsSummaryLabel": "One-Line Summary",
+  "@botsSummaryLabel": {
     "description": "Field label for the short single-line role summary displayed in lists and pickers."
   },
-  "rolesSummaryPlaceholder": "Short summary shown in lists and pickers…",
-  "@rolesSummaryPlaceholder": {
+  "botsSummaryPlaceholder": "Short summary shown in lists and pickers…",
+  "@botsSummaryPlaceholder": {
     "description": "Placeholder for the single-line role summary input."
   },
-  "rolesLegacyMigratedNotice": "Multi-line responsibilities were prefilled into SOUL.md — click Save to finish migrating.",
-  "@rolesLegacyMigratedNotice": {
+  "botsLegacyMigratedNotice": "Multi-line responsibilities were prefilled into SOUL.md — click Save to finish migrating.",
+  "@botsLegacyMigratedNotice": {
     "description": "Notice shown when opening a legacy role whose multi-line description has not yet been moved to SOUL.md."
   },
-  "rolesDocBudget": "{count} B / 4096 B inject budget",
-  "@rolesDocBudget": {
+  "botsDocBudget": "{count} B / 4096 B inject budget",
+  "@botsDocBudget": {
     "description": "Byte counter relative to the 4096-byte prompt injection budget.",
     "placeholders": {
       "count": {
@@ -13337,36 +13337,36 @@
       }
     }
   },
-  "rolesStartTerminalBtn": "Start Terminal",
-  "@rolesStartTerminalBtn": {
+  "botsStartTerminalBtn": "Start Terminal",
+  "@botsStartTerminalBtn": {
     "description": "Action button in the Roles window header to launch a terminal with the selected role."
   },
-  "rolesSquadLaunchBtn": "Launch Group Chat",
-  "@rolesSquadLaunchBtn": {
+  "botsSquadLaunchBtn": "Launch Group Chat",
+  "@botsSquadLaunchBtn": {
     "description": "Action button in the Squads detail header to launch a group chat in a chosen workspace."
   },
-  "rolesCurrentWorkspaceTag": "Current",
-  "@rolesCurrentWorkspaceTag": {
+  "botsCurrentWorkspaceTag": "Current",
+  "@botsCurrentWorkspaceTag": {
     "description": "Tag marking the main window’s active workspace inside action dropdown menus."
   },
-  "rolesPickMultiPlaceholder": "Filter roles…",
-  "@rolesPickMultiPlaceholder": {
+  "botsPickMultiPlaceholder": "Filter roles…",
+  "@botsPickMultiPlaceholder": {
     "description": "Placeholder for the search input inside the compact multi-select role popover."
   },
-  "rolesGotIt": "Got It",
-  "@rolesGotIt": {
+  "botsGotIt": "Got It",
+  "@botsGotIt": {
     "description": "Single dismiss button on an informational blocked dialog."
   },
-  "rolesNoWorkspaces": "No workspaces available",
-  "@rolesNoWorkspaces": {
+  "botsNoWorkspaces": "No workspaces available",
+  "@botsNoWorkspaces": {
     "description": "Menu item shown when no workspaces exist to launch a role or squad."
   },
-  "rolesSquadRolesEmpty": "Create roles first before assembling a squad.",
-  "@rolesSquadRolesEmpty": {
+  "botsSquadRolesEmpty": "Create roles first before assembling a squad.",
+  "@botsSquadRolesEmpty": {
     "description": "Empty state hint inside the squad member picker when no roles exist."
   },
-  "rolesSquadDeleteConfirm": "Delete squad “{name}”?",
-  "@rolesSquadDeleteConfirm": {
+  "botsSquadDeleteConfirm": "Delete squad “{name}”?",
+  "@botsSquadDeleteConfirm": {
     "description": "Confirmation dialog title when deleting a squad template.",
     "placeholders": {
       "name": {
@@ -13374,24 +13374,24 @@
       }
     }
   },
-  "rolesSquadDeleteConfirmBody": "Existing group chats launched from this squad will not be affected.",
-  "@rolesSquadDeleteConfirmBody": {
+  "botsSquadDeleteConfirmBody": "Existing group chats launched from this squad will not be affected.",
+  "@botsSquadDeleteConfirmBody": {
     "description": "Confirmation dialog body when deleting a squad template."
   },
-  "rolesSquadPresetPipelineName": "Delivery Pipeline",
-  "@rolesSquadPresetPipelineName": {
+  "botsSquadPresetPipelineName": "Delivery Pipeline",
+  "@botsSquadPresetPipelineName": {
     "description": "Starter squad template name for sequential delivery pipeline."
   },
-  "rolesSquadPresetPipelineDesc": "Break down requirements, implement changes, and audit before landing.",
-  "@rolesSquadPresetPipelineDesc": {
+  "botsSquadPresetPipelineDesc": "Break down requirements, implement changes, and audit before landing.",
+  "@botsSquadPresetPipelineDesc": {
     "description": "Starter squad template description for sequential delivery pipeline."
   },
-  "rolesSquadPresetReviewName": "Cross-Review Squad",
-  "@rolesSquadPresetReviewName": {
+  "botsSquadPresetReviewName": "Cross-Review Squad",
+  "@botsSquadPresetReviewName": {
     "description": "Starter squad template name for parallel cross-review."
   },
-  "rolesSquadPresetReviewDesc": "Two roles independently review designs or diffs and cross-check blind spots.",
-  "@rolesSquadPresetReviewDesc": {
+  "botsSquadPresetReviewDesc": "Two roles independently review designs or diffs and cross-check blind spots.",
+  "@botsSquadPresetReviewDesc": {
     "description": "Starter squad template description for parallel cross-review."
   },
   "groupChatTitle": "Bots",

@@ -439,7 +439,7 @@ func TestHookWritePathsEnforcementAndLiveReload(t *testing.T) {
 	if err := os.Symlink(outside, linkEscape); err != nil {
 		t.Fatal(err)
 	}
-	if err := agent.SaveRolePolicies(home, map[string]agent.RolePolicyEntry{
+	if err := agent.SaveBotPolicies(home, map[string]agent.BotPolicyEntry{
 		"role_docs": {
 			Permission: "ask",
 			WritePaths: []string{"docs/**"},
@@ -527,7 +527,7 @@ func TestHookWritePathsEnforcementAndLiveReload(t *testing.T) {
 	}
 
 	// 动态修改 role-policies.json 放开 internal/** 后，同一存活终端立即放行
-	if err := agent.SaveRolePolicies(home, map[string]agent.RolePolicyEntry{
+	if err := agent.SaveBotPolicies(home, map[string]agent.BotPolicyEntry{
 		"role_docs": {
 			Permission: "skip",
 			WritePaths: []string{"docs/**", "internal/**"},
@@ -546,7 +546,7 @@ func TestHookWritePathsEnforcementAndLiveReload(t *testing.T) {
 	}
 
 	// 策略文件损坏且无可用 socket 时 fail-closed 拒绝
-	if err := os.WriteFile(agent.RolePoliciesPath(home), []byte("not-json"), 0o600); err != nil {
+	if err := os.WriteFile(agent.BotPoliciesPath(home), []byte("not-json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if got := runHook("claude", "PreToolUse", map[string]any{

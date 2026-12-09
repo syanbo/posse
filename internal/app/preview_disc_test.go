@@ -27,8 +27,8 @@ func previewDiscussion(a *app) {
 	a.disc.list = []discSummary{
 		{Key: key, Title: "重做登录流程", ProjectID: "p5", ProjectName: "Skill", Status: "active", MsgSeq: 9, CreatedAt: at(90), Questions: 1, Active: 1, Members: 2,
 			MemberList: []discMemberBrief{
-				{ID: "mb1", Name: "Claude 方案", Agent: "claude", RoleID: "r_arch", Color: 0},
-				{ID: "mb2", Name: "Codex 审查", Agent: "codex", RoleID: "r_review", Color: 2},
+				{ID: "mb1", Name: "Claude 方案", Agent: "claude", BotID: "r_arch", Color: 0},
+				{ID: "mb2", Name: "Codex 审查", Agent: "codex", BotID: "r_review", Color: 2},
 			},
 			Last: &discMessage{Kind: "question", AuthorName: "Codex 审查", Body: "要不要保留旧的短信登录入口？", CreatedAt: ago}},
 		{Key: "fp/d_2", Title: "IM 重连路径梳理", ProjectID: "p1", ProjectName: "Apps", Status: "active", MsgSeq: 14, CreatedAt: at(300), Members: 5,
@@ -36,7 +36,7 @@ func previewDiscussion(a *app) {
 				{ID: "m2a", Name: "Claude", Agent: "claude"},
 				{ID: "m2b", Name: "Antigravity", Agent: "antigravity"},
 				{ID: "m2c", Name: "Grok", Agent: "grok"},
-				{ID: "m2d", Name: "架构师", RoleID: "r_arch", Color: 3},
+				{ID: "m2d", Name: "架构师", BotID: "r_arch", Color: 3},
 				{ID: "m2e", Name: "Codex", Agent: "codex"},
 			},
 			Last: &discMessage{Kind: "reply", AuthorName: "Claude", Body: "四条路径里飞行模式恢复后会重复建连，日志位置见报告。", CreatedAt: at(40)}},

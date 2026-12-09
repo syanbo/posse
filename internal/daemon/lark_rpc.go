@@ -82,20 +82,20 @@ func (d *Daemon) larkBotSave(ctx context.Context, raw json.RawMessage) (any, err
 		}
 	}
 	bot := lark.NormalizeBot(p.Bot)
-	if bot.RoleID != "" {
+	if bot.TargetBotID != "" {
 		if len(bot.ReadOnlyHosts) > 0 || len(bot.TrustedScripts) > 0 {
 			return nil, rpc.Errorf(rpc.CodeBadRequest, "read-only hosts and trusted scripts are managed on the bound global role")
 		}
 		if d.store != nil {
-			if _, rerr := d.store.FindRole(bot.RoleID); rerr != nil {
-				return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", bot.RoleID)
+			if _, rerr := d.store.FindBot(bot.TargetBotID); rerr != nil {
+				return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", bot.TargetBotID)
 			}
 		}
 	}
 	for _, ch := range bot.Chats {
-		if ch.RoleID != "" && d.store != nil {
-			if _, rerr := d.store.FindRole(ch.RoleID); rerr != nil {
-				return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", ch.RoleID)
+		if ch.TargetBotID != "" && d.store != nil {
+			if _, rerr := d.store.FindBot(ch.TargetBotID); rerr != nil {
+				return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", ch.TargetBotID)
 			}
 		}
 	}
@@ -453,7 +453,7 @@ func (d *Daemon) refreshLarkBindingsForMember(m store.Member) {
 		}
 		b.Agent = m.Agent
 		b.WorkspaceID = m.WorkspaceID
-		if m.Permission == store.RolePermSkip {
+		if m.Permission == store.BotPermSkip {
 			b.PermissionMode = lark.PermSkip
 		} else if m.Permission != "" {
 			b.PermissionMode = lark.PermAsk
@@ -468,7 +468,7 @@ func larkRoutingChanged(a, b lark.BotConfig) bool {
 
 // rebindLarkMember 不换群聊，只让活跃绑定改由当前生效配置对应的成员接待：绑了角色就让该角色入群（已在群里则复用）；
 // 没绑角色的旧配置就地更新原接待成员。显式工作区和成员不一致时一并改到成员上。
-func (d *Daemon) rebindLarkMember(ctx context.Context, b store.LarkBinding, eff lark.BotConfig, role *store.Role) (store.LarkBinding, error) {
+func (d *Daemon) rebindLarkMember(ctx context.Context, b store.LarkBinding, eff lark.BotConfig, role *store.Bot) (store.LarkBinding, error) {
 	disc, err := d.store.Discussion(b.DiscussionKey)
 	if err != nil {
 		return b, err
@@ -518,7 +518,7 @@ func (d *Daemon) rebindLarkMember(ctx context.Context, b store.LarkBinding, eff 
 
 func larkEffectiveRuntimeChanged(a, b lark.BotConfig) bool {
 	return a.Profile != b.Profile ||
-		a.RoleID != b.RoleID ||
+		a.TargetBotID != b.TargetBotID ||
 		a.DiscussionKey != b.DiscussionKey ||
 		a.WorkspaceID != b.WorkspaceID ||
 		a.Agent != b.Agent ||
@@ -643,7 +643,7 @@ func (d *Daemon) validateEffectiveLarkBot(bot lark.BotConfig) error {
 		return err
 	}
 	norm := lark.NormalizeBot(bot)
-	if norm.RoleID == "" && norm.Agent != "" {
+	if norm.TargetBotID == "" && norm.Agent != "" {
 		if cat, ok := d.cachedAgentModels(norm.Agent); ok {
 			if err := agent.ValidateModelWithCatalog(norm.Agent, agent.Model{Name: norm.Model, Effort: norm.Effort}, &cat); err != nil {
 				return err
@@ -652,7 +652,7 @@ func (d *Daemon) validateEffectiveLarkBot(bot lark.BotConfig) error {
 	}
 	for _, ch := range norm.Chats {
 		eff, _ := norm.EffectiveForChat(ch.ChatID)
-		if eff.RoleID == "" && eff.Agent != "" {
+		if eff.TargetBotID == "" && eff.Agent != "" {
 			if cat, ok := d.cachedAgentModels(eff.Agent); ok {
 				if err := agent.ValidateModelWithCatalog(eff.Agent, agent.Model{Name: eff.Model, Effort: eff.Effort}, &cat); err != nil {
 					label := ch.Name

@@ -70,7 +70,7 @@ type Host interface {
 	ResetBinding(botID, chatID string) (shared bool, err error)
 	PostFromLark(binding store.LarkBinding, body, metaHeader string, attachments []string, isOwner bool) (execIDs []string, err error)
 	PostResultAction(binding store.LarkBinding, sourceExecID, body, metaHeader string, isOwner bool) (execIDs []string, err error)
-	MatchesRoleOrMember(bot BotConfig, chatID, text string) bool
+	MatchesBotOrMember(bot BotConfig, chatID, text string) bool
 	AnswerQuestion(questionID, body string) error
 	StopExecution(execID string) error
 	RetryExecution(execID string) (newExecID string, err error)
@@ -129,10 +129,10 @@ type chatOverrideUpdater interface {
 	MutateChatOverride(botID, chatID string, mutate func(*ChatOverride)) (BotConfig, error)
 }
 
-// roleDirectory 由 Daemon 实现，供 `/role` 按名字或 ID 查全局角色。
-type roleDirectory interface {
-	ResolveRole(sel string) (id, name string, err error)
-	RoleNames() []string
+// botDirectory 由 Daemon 实现，供 `/bot`（含 `/role` 别名）按名字或 ID 查全局机器人。
+type botDirectory interface {
+	ResolveBot(sel string) (id, name string, err error)
+	BotNames() []string
 }
 
 // terminalExecFinder 由 Daemon 实现，按 worker 终端找它正在执行的那一轮。
@@ -575,7 +575,7 @@ func (g *Gateway) handleMessage(ctx context.Context, bot BotConfig, ev MessageEv
 		}
 		if noMention && !matched && isMentioningOthersOnly(bot, ident, ev) {
 			// 免 @ 群里用户直接用纯文本 @角色名 / @群成员 路由时（非飞书通讯录 mention），放行给后续路由处理。
-			if len(ev.Mentions) == 0 && g.host.MatchesRoleOrMember(effBot, ev.ChatID, ev.Content) {
+			if len(ev.Mentions) == 0 && g.host.MatchesBotOrMember(effBot, ev.ChatID, ev.Content) {
 				// 放行
 			} else {
 				if uncertain && allowIdentityRetry {
@@ -1174,7 +1174,7 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 			"`/status` — " + tr("Show current binding and active round"),
 			"`/stop` — " + tr("Stop the active round"),
 			"`/mention on|off` — " + tr("Require @mention or allow direct messages in this group"),
-			"`/role [name|inherit]` — " + tr("Switch this chat to a global role, or back to the bot's default role"),
+			"`/bot [name|inherit]` — " + tr("Switch this chat to a global bot, or back to the app default"),
 		}, "\n")
 		g.replyNotice(ctx, bot, msgID, inThread, bot.Name+" — "+tr("Commands"), "blue", help)
 		return true
@@ -1183,8 +1183,8 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 		if !isOwner {
 			return true
 		}
-		if bot.RoleID != "" {
-			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "blue", tr("This chat is managed by a global role; use `/role <name>` to switch roles."))
+		if bot.TargetBotID != "" {
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "blue", tr("This chat is managed by a global bot; use `/bot <name>` to switch bots."))
 			return true
 		}
 		binding, err := g.host.EnsureDiscussion(bot, ev.ChatID, ev.ChatType, bot.Name, isOwner)
@@ -1310,44 +1310,44 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 		}
 		return true
 
-	case "/role":
+	case "/bot", "/role":
 		if !isOwner {
 			return true
 		}
 		updater, ok := g.host.(chatOverrideUpdater)
-		roles, rok := g.host.(roleDirectory)
-		if !ok || !rok {
+		bots, bok := g.host.(botDirectory)
+		if !ok || !bok {
 			g.replyNotice(ctx, bot, msgID, inThread, tr("Error"), "red", tr("Group overrides are not supported."))
 			return true
 		}
 		if rest == "" {
-			names := roles.RoleNames()
-			list := tr("No global roles yet; create one in Posse first.")
+			names := bots.BotNames()
+			list := tr("No global bots yet; create one in Posse first.")
 			if len(names) > 0 {
 				list = "`" + strings.Join(names, "`, `") + "`"
 			}
-			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("Usage: `/role <role name>` or `/role inherit`")+"\n\n"+list)
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "grey", tr("Usage: `/bot <bot name>` or `/bot inherit`")+"\n\n"+list)
 			return true
 		}
-		roleID, roleName := "", ""
+		botID, botName := "", ""
 		if !strings.EqualFold(rest, "inherit") {
-			id, name, err := roles.ResolveRole(rest)
+			id, name, err := bots.ResolveBot(rest)
 			if err != nil {
 				g.replyNotice(ctx, bot, msgID, inThread, tr("Error"), "red", err.Error())
 				return true
 			}
-			roleID, roleName = id, name
+			botID, botName = id, name
 		}
 		if _, err := updater.MutateChatOverride(rawBot.ID, ev.ChatID, func(c *ChatOverride) {
-			c.RoleID = roleID
+			c.TargetBotID = botID
 		}); err != nil {
 			g.replyNotice(ctx, bot, msgID, inThread, tr("Error"), "red", err.Error())
 			return true
 		}
-		if roleID == "" {
-			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "green", tr("This chat now uses the bot's default role; takes effect on next message."))
+		if botID == "" {
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "green", tr("This chat now uses the app's default bot; takes effect on next message."))
 		} else {
-			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "green", fmt.Sprintf("%s: `%s`", tr("Switched role to"), roleName))
+			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "green", fmt.Sprintf("%s: `%s`", tr("Switched bot to"), botName))
 		}
 		return true
 
@@ -1357,11 +1357,11 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 			mentionMode = tr("Direct (no @)")
 		}
 		roleState := tr("Inherited")
-		if bot.RoleID != "" {
-			roleState = bot.RoleID
-			if roles, ok := g.host.(roleDirectory); ok {
-				if _, rname, rerr := roles.ResolveRole(bot.RoleID); rerr == nil && rname != "" {
-					roleState = rname
+		if bot.TargetBotID != "" {
+			roleState = bot.TargetBotID
+			if bots, ok := g.host.(botDirectory); ok {
+				if _, bname, berr := bots.ResolveBot(bot.TargetBotID); berr == nil && bname != "" {
+					roleState = bname
 				}
 			}
 		} else if ov, ok := rawBot.ChatOverrideOf(ev.ChatID); ok && ov.Role != nil {

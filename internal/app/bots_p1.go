@@ -16,10 +16,10 @@ import (
 )
 
 type roleDiscovered struct {
-	SourceKind string     `json:"sourceKind"`
-	SourcePath string     `json:"sourcePath"`
-	Role       store.Role `json:"role"`
-	Soul       string     `json:"soul,omitempty"`
+	SourceKind string    `json:"sourceKind"`
+	SourcePath string    `json:"sourcePath"`
+	Role       store.Bot `json:"role"`
+	Soul       string    `json:"soul,omitempty"`
 }
 
 type roleSkillOption struct {
@@ -59,7 +59,7 @@ func (a *app) loadRepoRoles(wsID string, force bool) {
 		var out struct {
 			Roles []roleDiscovered `json:"roles"`
 		}
-		err := client.Call(ctx, "role.discover", map[string]any{"workspace": wsID}, &out)
+		err := client.Call(ctx, "bot.discover", map[string]any{"workspace": wsID}, &out)
 		cancel()
 		owner.update(func() {
 			if owner.roles.repoSeq != seq {
@@ -147,18 +147,18 @@ func (a *app) generateRoleFromPrompt(m locales.Messages, locale string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 95*time.Second)
 		var out struct {
-			Role      store.Role `json:"role"`
-			Soul      string     `json:"soul"`
-			Generator string     `json:"generator"`
+			Role      store.Bot `json:"role"`
+			Soul      string    `json:"soul"`
+			Generator string    `json:"generator"`
 		}
-		err := client.Call(ctx, "role.generate", map[string]any{
+		err := client.Call(ctx, "bot.generate", map[string]any{
 			"prompt":          prompt,
 			"availableSkills": avail,
 			"locale":          lang,
 		}, &out)
 		cancel()
 		owner.update(func() {
-			if owner.roles.aiSeq != aiSeq || owner.roles.form.seq != formSeq || !owner.rolesWindowOpen() || owner.rolesWin.selectedRoleID != roleDraftID {
+			if owner.roles.aiSeq != aiSeq || owner.roles.form.seq != formSeq || !owner.rolesWindowOpen() || owner.rolesWin.selectedBotID != roleDraftID {
 				return
 			}
 			owner.roles.form.aiBusy = false
@@ -186,10 +186,10 @@ func (a *app) generateRoleFromPrompt(m locales.Messages, locale string) {
 				owner.ensureAgentModels(r.Agent, false)
 			}
 			owner.roles.form.permIdx = rolePermIndex(r.Permission)
-			owner.roles.form.color = store.NormalizeRoleColor(r.Color)
+			owner.roles.form.color = store.NormalizeBotColor(r.Color)
 			owner.roles.form.skills = slices.Clone(r.Skills)
 			owner.roles.form.writePaths = slices.Clone(r.WritePaths)
-			owner.roles.form.aiNotice = m.RolesAIGenDone()
+			owner.roles.form.aiNotice = m.BotsAIGenDone()
 			owner.invalidateRolesWindow()
 		})
 	}()
@@ -211,7 +211,7 @@ func (a *app) importRepoRole(m locales.Messages, dr roleDiscovered) {
 		"model":          r.Model,
 		"effort":         r.Effort,
 		"permission":     r.Permission,
-		"color":          store.NormalizeRoleColor(r.Color),
+		"color":          store.NormalizeBotColor(r.Color),
 		"skills":         slices.Clone(r.Skills),
 		"writePaths":     slices.Clone(r.WritePaths),
 		"readOnlyHosts":  slices.Clone(r.ReadOnlyHosts),
@@ -223,8 +223,8 @@ func (a *app) importRepoRole(m locales.Messages, dr roleDiscovered) {
 	client := owner.c
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		var saved store.Role
-		err := client.Call(ctx, "role.save", params, &saved)
+		var saved store.Bot
+		err := client.Call(ctx, "bot.save", params, &saved)
 		cancel()
 		owner.update(func() {
 			owner.roles.busy = false
@@ -241,10 +241,10 @@ func (a *app) importRepoRole(m locales.Messages, dr roleDiscovered) {
 				owner.invalidateAllWindows()
 				return
 			}
-			if saved.ID != "" && !slices.ContainsFunc(owner.roles.list, func(x store.Role) bool { return x.ID == saved.ID }) {
+			if saved.ID != "" && !slices.ContainsFunc(owner.roles.list, func(x store.Bot) bool { return x.ID == saved.ID }) {
 				owner.roles.list = append(owner.roles.list, saved)
 			}
-			owner.roles.notice = m.RolesRepoImported(saved.Name)
+			owner.roles.notice = m.BotsRepoImported(saved.Name)
 			owner.roles.noticeUntil = time.Now().Add(4 * time.Second)
 			if owner.rolesWindowOpen() && saved.ID != "" {
 				owner.rolesWin.tab = 0
@@ -281,9 +281,9 @@ func (a *app) roleEditorCapabilitiesTab(c *ui.Context, m locales.Messages, f *ro
 		// 1. 挂载本机技能
 		ui.Column(c).Gap(6).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, m.RolesSkillsLabel()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
+				ui.Text(c, m.BotsSkillsLabel()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
 				ui.Spacer(c)
-				ui.Text(c, m.RolesSkillsSelectedCount(len(f.skills))).FontSize(fsSmall).TextColor(p.faint).FontFeatures("tnum")
+				ui.Text(c, m.BotsSkillsSelectedCount(len(f.skills))).FontSize(fsSmall).TextColor(p.faint).FontFeatures("tnum")
 			})
 
 			// 合并已安装技能与当前角色已保存但本机暂未扫到的技能，避免编辑时静默丢失
@@ -301,7 +301,7 @@ func (a *app) roleEditorCapabilitiesTab(c *ui.Context, m locales.Messages, f *ro
 			}
 
 			if len(opts) > 6 || f.skillSearch != "" {
-				fieldInput(c.Key("role-skill-search"), &f.skillSearch, m.RolesSkillsSearchPlaceholder())
+				fieldInput(c.Key("role-skill-search"), &f.skillSearch, m.BotsSkillsSearchPlaceholder())
 			}
 
 			q := strings.ToLower(strings.TrimSpace(f.skillSearch))
@@ -315,7 +315,7 @@ func (a *app) roleEditorCapabilitiesTab(c *ui.Context, m locales.Messages, f *ro
 
 			if len(filtered) == 0 {
 				ui.Box(c).Padding(8, 12).Radius(rControl).Background(p.fill).Children(func() {
-					ui.Text(c, m.RolesSkillsEmpty()).FontSize(fsSmall).TextColor(p.faint)
+					ui.Text(c, m.BotsSkillsEmpty()).FontSize(fsSmall).TextColor(p.faint)
 				})
 			} else {
 				ui.Grid(c.Key("role-skills-grid")).Columns(2).Gap(8).AlignItems(ui.Stretch).Children(func() {
@@ -355,25 +355,25 @@ func (a *app) roleEditorCapabilitiesTab(c *ui.Context, m locales.Messages, f *ro
 		// 2. 文件可写范围（仅非只读模式生效）
 		if f.permIdx == 0 {
 			ui.Column(c).Gap(4).Children(func() {
-				ui.Text(c, m.RolesWritePathsLabel()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
+				ui.Text(c, m.BotsWritePathsLabel()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
 				ui.Box(c).Padding(8, 12).Radius(rControl).Background(p.fill).Children(func() {
-					ui.Text(c, m.RolesWritePathsReadOnlyHint()).FontSize(fsSmall).TextColor(p.faint)
+					ui.Text(c, m.BotsWritePathsReadOnlyHint()).FontSize(fsSmall).TextColor(p.faint)
 				})
 			})
 		} else {
 			ui.Column(c).Gap(6).Children(func() {
-				roleChipListField(c, m, "role-wpath", m.RolesWritePathsLabel(), m.RolesWritePathsPlaceholder(), m.RolesWritePathsEmptyHint(), &f.writePaths, &f.newWritePath)
+				roleChipListField(c, m, "role-wpath", m.BotsWritePathsLabel(), m.BotsWritePathsPlaceholder(), m.BotsWritePathsEmptyHint(), &f.writePaths, &f.newWritePath)
 				hintCol := p.faint
 				if f.agent == "codex" || f.agent == "grok" {
 					hintCol = p.honey
 				}
-				ui.Text(c, m.RolesWritePathsEngineHint()).FontSize(fsSmall).TextColor(hintCol).LineHeight(1.4)
+				ui.Text(c, m.BotsWritePathsEngineHint()).FontSize(fsSmall).TextColor(hintCol).LineHeight(1.4)
 			})
 		}
 
 		// 3. 只读主机白名单 & 受信脚本（透出后端已有字段）
-		roleChipListField(c, m, "role-host", m.RolesReadOnlyHostsLabel(), m.RolesReadOnlyHostsPlaceholder(), "", &f.readOnlyHosts, &f.newHost)
-		roleChipListField(c, m, "role-script", m.RolesTrustedScriptsLabel(), m.RolesTrustedScriptsPlaceholder(), "", &f.trustedScripts, &f.newScript)
+		roleChipListField(c, m, "role-host", m.BotsReadOnlyHostsLabel(), m.BotsReadOnlyHostsPlaceholder(), "", &f.readOnlyHosts, &f.newHost)
+		roleChipListField(c, m, "role-script", m.BotsTrustedScriptsLabel(), m.BotsTrustedScriptsPlaceholder(), "", &f.trustedScripts, &f.newScript)
 	})
 }
 
@@ -387,7 +387,7 @@ func roleChipListField(c *ui.Context, m locales.Messages, key, label, placeholde
 					idx := i
 					ui.Row(c.Key(key+"-chip-"+item)).Padding(2, 4, 2, 8).Gap(4).Radius(rSmall).Background(p.fill).AlignItems(ui.Center).Shrink(1).MinWidth(0).Tooltip(item).Children(func() {
 						ui.Text(c, item).FontSize(fsSmall).Font(monoFont).SingleLine().Shrink(1).MinWidth(0)
-						if iconButtonSized(c.Key(key+"-rm-"+item), iconClose, m.RolesChipRemove(), miniBox(), fsSmall).Shrink(0).Clicked() {
+						if iconButtonSized(c.Key(key+"-rm-"+item), iconClose, m.BotsChipRemove(), miniBox(), fsSmall).Shrink(0).Clicked() {
 							*items = slices.Delete(*items, idx, idx+1)
 						}
 					})
@@ -414,7 +414,7 @@ func roleChipListField(c *ui.Context, m locales.Messages, key, label, placeholde
 			if in.Submitted() {
 				add()
 			}
-			if pressable(textButton(c.Key(key+"-add"), m.RolesChipAdd())).Disabled(strings.TrimSpace(*draft) == "").Clicked() {
+			if pressable(textButton(c.Key(key+"-add"), m.BotsChipAdd())).Disabled(strings.TrimSpace(*draft) == "").Clicked() {
 				add()
 			}
 		})

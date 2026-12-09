@@ -28,7 +28,7 @@ func TestReadPoolUnblockedDuringWriteTx(t *testing.T) {
 	if err := s.AddTerminal(Terminal{ID: "t_lost", WorkspaceID: ws.ID, Command: []string{"sh"}, State: "lost", CreatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.SaveRole(Role{Name: "Reviewer", Agent: "claude", Permission: RolePermReadOnly}); err != nil {
+	if _, err := s.SaveBot(Bot{Name: "Reviewer", Agent: "claude", Permission: BotPermReadOnly}); err != nil {
 		t.Fatal(err)
 	}
 	disc := Discussion{Key: "host/d_1", Host: "host", LocalID: "d_1", Title: "Arch", ProjectID: proj.ID, WorkspaceID: ws.ID, CreatedAt: now}
@@ -37,7 +37,7 @@ func TestReadPoolUnblockedDuringWriteTx(t *testing.T) {
 	}
 	if err := s.AddSchedule(Schedule{
 		ID: "sc_1", Name: "Daily", ProjectID: proj.ID, WorkspaceID: ws.ID, WorkspaceMode: "existing",
-		Expr: "0 9 * * *", Agent: "claude", Prompt: "check", Permission: RolePermReadOnly, TimeoutSec: 60, CreatedAt: now, UpdatedAt: now,
+		Expr: "0 9 * * *", Agent: "claude", Prompt: "check", Permission: BotPermReadOnly, TimeoutSec: 60, CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -75,8 +75,8 @@ func TestReadPoolUnblockedDuringWriteTx(t *testing.T) {
 	if dorm, err := s.DormantTerminalsContext(qctx, ""); err != nil || len(dorm) != 1 {
 		t.Fatalf("DormantTerminalsContext while write tx open: len=%d err=%v", len(dorm), err)
 	}
-	if roles, err := s.RolesContext(qctx); err != nil || len(roles) != 1 {
-		t.Fatalf("RolesContext while write tx open: len=%d err=%v", len(roles), err)
+	if bots, err := s.BotsContext(qctx); err != nil || len(bots) != 1 {
+		t.Fatalf("BotsContext while write tx open: len=%d err=%v", len(bots), err)
 	}
 	if sums, err := s.DiscussionSummariesContext(qctx); err != nil || len(sums) != 1 {
 		t.Fatalf("DiscussionSummariesContext while write tx open: len=%d err=%v", len(sums), err)

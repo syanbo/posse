@@ -1427,7 +1427,7 @@ func (a *app) navSession(c *ui.Context, w workspace, term terminalInfo, selected
 			ringBg = colors(c.Theme()).tint.Over(ringBg)
 		}
 		tileEl := a.sessionTerminalTile(c, term, iconAgent, smallIcon(), term.Pinned, term.Parked, term.Lark, ringBg)
-		if term.RoleID == "" || a.findGlobalRole(term.RoleID) == nil {
+		if term.BotID == "" || a.findGlobalRole(term.BotID) == nil {
 			tileEl.Tooltip(iconTip)
 		}
 	}
@@ -3152,7 +3152,7 @@ func displayAgent(t terminalInfo) string {
 
 // hasSessionTile 报告终端标签和内存浮窗是否使用带品牌色块/角标的图标，而不是裸终端符号。
 func hasSessionTile(t terminalInfo) bool {
-	return displayAgent(t) != "" || t.RoleID != "" || t.Pinned || t.Lark
+	return displayAgent(t) != "" || t.BotID != "" || t.Pinned || t.Lark
 }
 
 func sessionID(t terminalInfo) string {

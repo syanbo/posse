@@ -55,12 +55,12 @@ func commandResumes(cmd []string) bool {
 }
 
 // roleCapabilityNote 生成角色挂载技能与文件可写路径约束的统一提示，供独立角色终端与群聊成员共用。
-func roleCapabilityNote(r store.Role) string {
+func roleCapabilityNote(r store.Bot) string {
 	var b strings.Builder
 	if len(r.Skills) > 0 {
 		fmt.Fprintf(&b, "Mounted Skills (load and follow their SKILL.md when relevant): %s\n", strings.Join(r.Skills, ", "))
 	}
-	if r.Permission != store.RolePermReadOnly && len(r.WritePaths) > 0 {
+	if r.Permission != store.BotPermReadOnly && len(r.WritePaths) > 0 {
 		fmt.Fprintf(&b, "Allowed Write Paths: %s. Do not modify files outside these paths without explicit user confirmation.\n", strings.Join(r.WritePaths, ", "))
 	}
 	return strings.TrimSpace(b.String())
@@ -95,18 +95,18 @@ func (d *Daemon) roleBrief(roleID string) string {
 	if roleID == "" || d.store == nil {
 		return ""
 	}
-	r, err := d.store.Role(roleID)
+	r, err := d.store.Bot(roleID)
 	if err != nil {
 		return ""
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Active Posse Role: %s", r.Name)
 	switch r.Permission {
-	case store.RolePermReadOnly:
+	case store.BotPermReadOnly:
 		b.WriteString(" (read-only: inspect and advise only; do not modify files or run mutating commands)")
-	case store.RolePermAsk:
+	case store.BotPermAsk:
 		b.WriteString(" (approval required for mutating actions)")
-	case store.RolePermSkip:
+	case store.BotPermSkip:
 		b.WriteString(" (auto-execute)")
 	}
 	b.WriteByte('\n')
@@ -138,8 +138,8 @@ func (d *Daemon) sessionBrief(ctx context.Context, s *session, p hookEventParams
 		return ""
 	}
 	var roleText string
-	if s.RoleID != "" && wantRoleBrief(p.Agent, p.Event, p.Payload, s.Command) {
-		roleText = d.roleBrief(s.RoleID)
+	if s.BotID != "" && wantRoleBrief(p.Agent, p.Event, p.Payload, s.Command) {
+		roleText = d.roleBrief(s.BotID)
 	}
 	var dirText string
 	if wantSessionBrief(p.Agent, p.Event, p.Payload, s.Command) && s.Dir != "" {

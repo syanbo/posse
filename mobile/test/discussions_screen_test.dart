@@ -1001,14 +1001,14 @@ void main() {
     String? openedRoleId;
     String? resetRoom;
     rpc.handler = (method, params) async {
-      if (method == 'role.chat.list') {
+      if (method == 'bot.chat.list') {
         return {
           'seq': 1,
           'self': 'self',
           'items': [
             {
-              'role': {
-                'id': 'role_dev',
+              'bot': {
+                'id': 'bot_dev',
                 'name': '研发搭档',
                 'description': '日常编码助手',
               },
@@ -1033,18 +1033,18 @@ void main() {
           'unassignedLark': [],
         };
       }
-      if (method == 'role.chat.open') {
+      if (method == 'bot.chat.open') {
         openedRoleId = params['id'] as String?;
         return {
           'discussion': {
             'key': 'self/d_dm',
             'title': '研发搭档',
             'status': 'active',
-            'botRoleId': 'role_dev',
+            'botId': 'bot_dev',
           },
         };
       }
-      if (method == 'role.chat.reset') {
+      if (method == 'bot.chat.reset') {
         resetRoom = params['discussion'] as String?;
         return {
           'archived': resetRoom,
@@ -1052,7 +1052,7 @@ void main() {
             'key': 'self/d_dm_2',
             'title': '研发搭档',
             'status': 'active',
-            'botRoleId': 'role_dev',
+            'botId': 'bot_dev',
           },
         };
       }
@@ -1063,7 +1063,7 @@ void main() {
             'key': key,
             'title': '研发搭档',
             'status': 'active',
-            'botRoleId': 'role_dev',
+            'botId': 'bot_dev',
             'rev': 1,
             'msgSeq': 0,
           },
@@ -1072,7 +1072,7 @@ void main() {
               'id': 'mb_1',
               'name': '研发搭档',
               'agent': 'claude',
-              'roleId': 'role_dev',
+              'botId': 'bot_dev',
             },
           ],
           'messages': [],
@@ -1101,7 +1101,7 @@ void main() {
 
     await t.tap(find.text('研发搭档'));
     await t.pumpAndSettle();
-    expect(openedRoleId, 'role_dev');
+    expect(openedRoleId, 'bot_dev');
     expect(find.text('/new 换新'), findsOneWidget);
 
     await t.tap(find.text('/new 换新'));

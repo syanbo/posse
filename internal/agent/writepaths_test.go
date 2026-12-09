@@ -6,38 +6,48 @@ import (
 	"testing"
 )
 
-func TestRolePoliciesSaveLoadAtomic(t *testing.T) {
+func TestBotPoliciesSaveLoadAtomic(t *testing.T) {
 	home := t.TempDir()
 	// 文件不存在时返回 ok=false, err=nil
-	if _, ok, err := LoadRolePolicy(home, "role_1"); err != nil || ok {
+	if _, ok, err := LoadBotPolicy(home, "bot_1"); err != nil || ok {
 		t.Fatalf("missing file: ok=%v err=%v", ok, err)
 	}
-	want := map[string]RolePolicyEntry{
-		"role_fe": {
+	// 兼容读取旧版 role-policies.json
+	if err := os.WriteFile(LegacyRolePoliciesPath(home), []byte(`{"version":1,"roles":{"role_old":{"permission":"readonly"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if old, ok, err := LoadBotPolicy(home, "role_old"); err != nil || !ok || old.Permission != "readonly" {
+		t.Fatalf("legacy fallback: got=%+v ok=%v err=%v", old, ok, err)
+	}
+	want := map[string]BotPolicyEntry{
+		"bot_fe": {
 			Permission:     "ask",
 			WritePaths:     []string{"internal/app/**", "locales/**"},
 			ReadOnlyHosts:  []string{"api.example.com"},
 			TrustedScripts: []string{"/usr/local/bin/diag.sh"},
 		},
 	}
-	if err := SaveRolePolicies(home, want); err != nil {
-		t.Fatalf("SaveRolePolicies: %v", err)
+	if err := SaveBotPolicies(home, want); err != nil {
+		t.Fatalf("SaveBotPolicies: %v", err)
 	}
-	got, ok, err := LoadRolePolicy(home, "role_fe")
+	if _, err := os.Stat(LegacyRolePoliciesPath(home)); !os.IsNotExist(err) {
+		t.Fatalf("expected legacy role-policies.json to be removed after save")
+	}
+	got, ok, err := LoadBotPolicy(home, "bot_fe")
 	if err != nil || !ok {
-		t.Fatalf("LoadRolePolicy: ok=%v err=%v", ok, err)
+		t.Fatalf("LoadBotPolicy: ok=%v err=%v", ok, err)
 	}
 	if got.Permission != "ask" || len(got.WritePaths) != 2 || got.WritePaths[0] != "internal/app/**" {
 		t.Fatalf("unexpected policy: %+v", got)
 	}
-	if _, ok, err := LoadRolePolicy(home, "role_missing"); err != nil || ok {
-		t.Fatalf("missing role: ok=%v err=%v", ok, err)
+	if _, ok, err := LoadBotPolicy(home, "bot_missing"); err != nil || ok {
+		t.Fatalf("missing bot: ok=%v err=%v", ok, err)
 	}
 	// 损坏文件应返回错误（触发调用方 fail-closed）
-	if err := os.WriteFile(RolePoliciesPath(home), []byte("{corrupt"), 0o600); err != nil {
+	if err := os.WriteFile(BotPoliciesPath(home), []byte("{corrupt"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, err := LoadRolePolicy(home, "role_fe"); err == nil || ok {
+	if _, ok, err := LoadBotPolicy(home, "bot_fe"); err == nil || ok {
 		t.Fatalf("corrupt file should fail: ok=%v err=%v", ok, err)
 	}
 }

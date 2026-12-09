@@ -127,7 +127,7 @@ func (a *app) groupChatsSidebar(c *ui.Context) bool {
 		// 与草稿行的「+ / 折叠箭头」同尺寸（miniBox + fsSmall）同间距（Gap 4），让两行加号像素对齐
 		ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
 			plus = ui.Box(c.Key("groupchat-plus")).Size(miniBox(), miniBox()).Radius(rSmall).Center().Shrink(0).
-				Label(m.RolesNew()).Tooltip(m.RolesNew()).Role(ui.RoleButton).Focusable()
+				Label(m.BotsNew()).Tooltip(m.BotsNew()).Role(ui.RoleButton).Focusable()
 			plusBg, plusFg := ui.Transparent, t.TextMuted
 			if plus.Hovered() {
 				plusBg, plusFg = p.wash, t.Text
@@ -198,7 +198,7 @@ func (a *app) groupChatsSidebar(c *ui.Context) bool {
 			if s.Status == "archived" || s.Mirror || !s.Lark || usedDisc[s.Key] {
 				continue
 			}
-			matchedRoleID := ""
+			matchedBotID := ""
 			// 优先从飞书应用 Chats 配置按 chatId 反查所属机器人
 			for _, b := range a.lark.bots {
 				if b.ID != s.LarkBotID {
@@ -206,27 +206,27 @@ func (a *app) groupChatsSidebar(c *ui.Context) bool {
 				}
 				for _, ch := range b.Chats {
 					if ch.ChatID == s.LarkChatID {
-						matchedRoleID = ch.RoleID
-						if matchedRoleID == "" {
-							matchedRoleID = b.RoleID
+						matchedBotID = ch.TargetBotID
+						if matchedBotID == "" {
+							matchedBotID = b.TargetBotID
 						}
 						break
 					}
 				}
-				if matchedRoleID != "" {
+				if matchedBotID != "" {
 					break
 				}
 			}
-			if matchedRoleID == "" {
+			if matchedBotID == "" {
 				for _, mb := range s.MemberList {
-					if mb.RoleID != "" {
-						matchedRoleID = mb.RoleID
+					if mb.BotID != "" {
+						matchedBotID = mb.BotID
 						break
 					}
 				}
 			}
-			if matchedRoleID != "" && a.findGlobalRole(matchedRoleID) != nil {
-				roleGroups[matchedRoleID] = append(roleGroups[matchedRoleID], s)
+			if matchedBotID != "" && a.findGlobalRole(matchedBotID) != nil {
+				roleGroups[matchedBotID] = append(roleGroups[matchedBotID], s)
 				usedDisc[s.Key] = true
 			}
 		}
@@ -243,7 +243,7 @@ func (a *app) groupChatsSidebar(c *ui.Context) bool {
 				ui.Row(c).Height(sz(28)).Padding(0, navPad, 0, navIndent+navPad).AlignItems(ui.Center).Gap(8).Children(func() {
 					ui.Text(c, m.GroupChatEmpty()).FontSize(fsSmall).TextColor(p.faint).SingleLine()
 					ui.Spacer(c)
-					if pressable(textButton(c.Key("bots-empty-add"), m.RolesNew())).Clicked() {
+					if pressable(textButton(c.Key("bots-empty-add"), m.BotsNew())).Clicked() {
 						a.openRolesWindowNewBot()
 					}
 				})
@@ -270,7 +270,7 @@ func (a *app) groupChatsSidebar(c *ui.Context) bool {
 	return true
 }
 
-func (a *app) botSidebarRow(c *ui.Context, m locales.Messages, r store.Role, dm *discSummary, selected bool) {
+func (a *app) botSidebarRow(c *ui.Context, m locales.Messages, r store.Bot, dm *discSummary, selected bool) {
 	t, p := c.Theme(), colors(c.Theme())
 	c.After(30 * time.Second)
 	unread := 0
@@ -338,7 +338,7 @@ func (a *app) botSidebarRow(c *ui.Context, m locales.Messages, r store.Role, dm 
 			a.resetBotDirectChat(r.ID, dm.Key)
 		}
 		pm.Separator()
-		if pm.Item(m.RolesManageMenu()).Icon(iconRole).Chosen() {
+		if pm.Item(m.BotsManageMenu()).Icon(iconRole).Chosen() {
 			a.openRolesWindowToRole(r.ID)
 		}
 	})

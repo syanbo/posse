@@ -22,7 +22,7 @@ func TestPhase2RolePolicySnapshotAndGrokReadOnlyRejected(t *testing.T) {
 	badRaw, _ := json.Marshal(roleSaveParams{
 		Name:       "Bad Grok RO",
 		Agent:      "grok",
-		Permission: store.RolePermReadOnly,
+		Permission: store.BotPermReadOnly,
 	})
 	if _, err := d.roleSave(context.Background(), badRaw); err == nil {
 		t.Fatal("grok + readonly role should be rejected")
@@ -32,7 +32,7 @@ func TestPhase2RolePolicySnapshotAndGrokReadOnlyRejected(t *testing.T) {
 	saveRaw, _ := json.Marshal(roleSaveParams{
 		Name:           "Docs Writer",
 		Agent:          "claude",
-		Permission:     store.RolePermAsk,
+		Permission:     store.BotPermAsk,
 		WritePaths:     []string{"docs/**"},
 		ReadOnlyHosts:  []string{"api.example.com"},
 		TrustedScripts: []string{"/usr/local/bin/diag.sh"},
@@ -41,13 +41,13 @@ func TestPhase2RolePolicySnapshotAndGrokReadOnlyRejected(t *testing.T) {
 	if err != nil {
 		t.Fatalf("roleSave: %v", err)
 	}
-	saved := res.(roleSaveResult).Role
+	saved := res.(roleSaveResult).Bot
 
-	entry, ok, err := agent.LoadRolePolicy(d.cfg.Home, saved.ID)
+	entry, ok, err := agent.LoadBotPolicy(d.cfg.Home, saved.ID)
 	if err != nil || !ok {
 		t.Fatalf("LoadRolePolicy after save: ok=%v err=%v", ok, err)
 	}
-	if !slices.Equal(entry.WritePaths, []string{"docs/**"}) || entry.Permission != store.RolePermAsk {
+	if !slices.Equal(entry.WritePaths, []string{"docs/**"}) || entry.Permission != store.BotPermAsk {
 		t.Fatalf("unexpected policy entry: %+v", entry)
 	}
 
@@ -55,7 +55,7 @@ func TestPhase2RolePolicySnapshotAndGrokReadOnlyRejected(t *testing.T) {
 	if _, err := d.roleDelete(context.Background(), delRaw); err != nil {
 		t.Fatalf("roleDelete: %v", err)
 	}
-	if _, ok, err := agent.LoadRolePolicy(d.cfg.Home, saved.ID); err != nil || ok {
+	if _, ok, err := agent.LoadBotPolicy(d.cfg.Home, saved.ID); err != nil || ok {
 		t.Fatalf("deleted role should be removed from role-policies.json: ok=%v err=%v", ok, err)
 	}
 }
@@ -75,13 +75,13 @@ func TestPhase2TaskStartWithRoleAndRestoreNoEscalation(t *testing.T) {
 	}
 
 	// 保存只读角色与长期记忆
-	roRole, err := d.store.SaveRole(store.Role{
+	roRole, err := d.store.SaveBot(store.Bot{
 		Name:        "Security Auditor",
 		Description: "Audit code strictly without editing repository files.",
 		Agent:       "claude",
 		Model:       "opus",
 		Effort:      "high",
-		Permission:  store.RolePermReadOnly,
+		Permission:  store.BotPermReadOnly,
 		Skills:      []string{"security-check"},
 	})
 	if err != nil {
@@ -111,7 +111,7 @@ func TestPhase2TaskStartWithRoleAndRestoreNoEscalation(t *testing.T) {
 	}
 
 	// 3. 验证 restoreLaunchOptions：保留 Worker=true 与任务权限快照，角色被删除后原 readonly 任务绝不提权为 ask
-	termRO := store.Terminal{ID: "t_ro_worker", WorkspaceID: ws.ID, Agent: "codex", RoleID: roRole.ID, State: "lost", CreatedAt: time.Now()}
+	termRO := store.Terminal{ID: "t_ro_worker", WorkspaceID: ws.ID, Agent: "codex", BotID: roRole.ID, State: "lost", CreatedAt: time.Now()}
 	if err := d.store.AddTerminal(termRO); err != nil {
 		t.Fatal(err)
 	}
@@ -122,8 +122,8 @@ func TestPhase2TaskStartWithRoleAndRestoreNoEscalation(t *testing.T) {
 		WorkspaceID: ws.ID,
 		Worker:      termRO.ID,
 		Agent:       "codex",
-		RoleID:      roRole.ID,
-		Permission:  store.RolePermReadOnly,
+		BotID:       roRole.ID,
+		Permission:  store.BotPermReadOnly,
 		Status:      store.TaskRunning,
 		CreatedAt:   time.Now(),
 	}
@@ -141,7 +141,7 @@ func TestPhase2TaskStartWithRoleAndRestoreNoEscalation(t *testing.T) {
 	}
 
 	// 删除角色后：原 readonly 任务必须维持 PermissionReadOnly + POSSE_READONLY=1，绝不提权到 ask
-	if err := d.store.DeleteRole(roRole.ID); err != nil {
+	if err := d.store.DeleteBot(roRole.ID); err != nil {
 		t.Fatal(err)
 	}
 	m2, env2 := d.restoreLaunchOptions(termRO, ws)
@@ -153,21 +153,21 @@ func TestPhase2TaskStartWithRoleAndRestoreNoEscalation(t *testing.T) {
 	}
 
 	// 原 skip 任务在角色被删除后降级为 ask（不继续自动跳过）
-	skipRole, err := d.store.SaveRole(store.Role{Name: "Auto Fixer", Agent: "claude", Permission: store.RolePermSkip})
+	skipRole, err := d.store.SaveBot(store.Bot{Name: "Auto Fixer", Agent: "claude", Permission: store.BotPermSkip})
 	if err != nil {
 		t.Fatal(err)
 	}
-	termSkip := store.Terminal{ID: "t_skip_worker", WorkspaceID: ws.ID, Agent: "claude", RoleID: skipRole.ID, State: "lost", CreatedAt: time.Now()}
+	termSkip := store.Terminal{ID: "t_skip_worker", WorkspaceID: ws.ID, Agent: "claude", BotID: skipRole.ID, State: "lost", CreatedAt: time.Now()}
 	if err := d.store.AddTerminal(termSkip); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.store.AddTask(store.Task{
 		ID: "k_skip_restore", Title: "Fix", Spec: "Fix", WorkspaceID: ws.ID, Worker: termSkip.ID,
-		Agent: "claude", RoleID: skipRole.ID, Permission: store.RolePermSkip, Status: store.TaskRunning, CreatedAt: time.Now(),
+		Agent: "claude", BotID: skipRole.ID, Permission: store.BotPermSkip, Status: store.TaskRunning, CreatedAt: time.Now(),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.store.DeleteRole(skipRole.ID); err != nil {
+	if err := d.store.DeleteBot(skipRole.ID); err != nil {
 		t.Fatal(err)
 	}
 	m3, _ := d.restoreLaunchOptions(termSkip, ws)
@@ -190,12 +190,12 @@ func TestPhase2ScheduleRoleBindingDynamicModelAndDeleteGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	role, err := d.store.SaveRole(store.Role{
+	role, err := d.store.SaveBot(store.Bot{
 		Name:        "Nightly Inspector",
 		Description: "Inspect error logs and report regressions.",
 		Agent:       "claude",
 		Model:       "sonnet",
-		Permission:  store.RolePermReadOnly,
+		Permission:  store.BotPermReadOnly,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -227,7 +227,7 @@ func TestPhase2ScheduleRoleBindingDynamicModelAndDeleteGuard(t *testing.T) {
 		t.Fatalf("scheduleCreate: %v", err)
 	}
 	created := createdAny.(scheduleInfo)
-	if created.RoleID != role.ID || created.Agent != "claude" || created.Permission != store.RolePermReadOnly || created.Model != "sonnet" {
+	if created.BotID != role.ID || created.Agent != "claude" || created.Permission != store.BotPermReadOnly || created.Model != "sonnet" {
 		t.Fatalf("unexpected created schedule: %+v", created)
 	}
 
@@ -241,7 +241,7 @@ func TestPhase2ScheduleRoleBindingDynamicModelAndDeleteGuard(t *testing.T) {
 
 	// 4. 修改角色模型后，下次定时任务执行自动使用新模型且带上 POSSE_ROLE_ID 与 POSSE_READONLY=1
 	role.Model = "opus"
-	if _, err := d.store.SaveRole(role); err != nil {
+	if _, err := d.store.SaveBot(role); err != nil {
 		t.Fatal(err)
 	}
 	launched := make(chan struct {
@@ -289,7 +289,7 @@ func TestPhase2ScheduleRoleBindingDynamicModelAndDeleteGuard(t *testing.T) {
 	}
 
 	// 5. 若底层角色缺失，运行时必须 fail-closed 失败而非裸跑
-	if err := d.store.DeleteRole(role.ID); err != nil {
+	if err := d.store.DeleteBot(role.ID); err != nil {
 		t.Fatal(err)
 	}
 	run2 := store.ScheduleRun{

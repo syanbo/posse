@@ -35,7 +35,7 @@ type terminalInfo struct {
 	Command         []string         `json:"command"`
 	Dir             string           `json:"dir"`
 	Agent           string           `json:"agent,omitempty"`
-	RoleID          string           `json:"roleId,omitempty"`      // 以全局角色启动的独立终端归属角色 ID
+	BotID           string           `json:"botId,omitempty"`       // 以全局机器人启动的独立终端归属机器人 ID
 	ExitedAgent     string           `json:"exitedAgent,omitempty"` // 退出回 shell 后保留的上次 agent 名，供界面继续显示原图标
 	SessionID       string           `json:"sessionId,omitempty"`   // 休眠或未恢复时保留的会话 ID（复制会话 ID / 引用用）
 	AgentState      *host.AgentState `json:"agentState,omitempty"`
@@ -115,7 +115,7 @@ func (d *Daemon) terminalInfoWithMeta(s *session, meta store.DiscussionTerminalM
 	owner := s.SizeOwner()
 	info := terminalInfo{
 		ID: s.ID, WorkspaceID: s.WorkspaceID, Title: v.ptyTitle, Name: v.name, Command: s.Command, Dir: s.Dir,
-		Agent: v.agent, RoleID: s.RoleID, Running: s.Running(), Pid: s.Pid(), Cols: cols, Rows: rows,
+		Agent: v.agent, BotID: s.BotID, Running: s.Running(), Pid: s.Pid(), Cols: cols, Rows: rows,
 		CreatedAt: s.CreatedAt, LastOutputAt: s.LastOutput(), IdleMs: time.Since(s.LastOutput()).Milliseconds(),
 		WaitingTasks: d.waitingTasks(s.ID), PhoneSized: s.SizeHeld(),
 		SizeOwnerKind: owner.Kind, SizeOwnerID: owner.Key, SizeOwnerLabel: owner.Label,
@@ -220,7 +220,7 @@ func (d *Daemon) startAgentWithRole(launch launchFunc, w store.Workspace, dir, n
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
 	}
 	norm := agent.NormalizeResumeModel(name, model.Name, model.Effort, model.Fast)
-	s, err := launch(w, l.Argv, name, cols, rows, store.Terminal{Cwd: dir, RoleID: roleID, Model: norm.Name, Effort: norm.Effort, Fast: norm.Fast}, env...)
+	s, err := launch(w, l.Argv, name, cols, rows, store.Terminal{Cwd: dir, BotID: roleID, Model: norm.Name, Effort: norm.Effort, Fast: norm.Fast}, env...)
 	if err != nil {
 		return nil, err
 	}
@@ -319,8 +319,13 @@ func (d *Daemon) launchTerminalWithReceiptLocked(ctx context.Context, w store.Wo
 	if agentName != "" {
 		env = append(env, "POSSE_AGENT="+agentName)
 	}
-	if revive.RoleID != "" && !slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, "POSSE_ROLE_ID=") }) {
-		env = append(env, "POSSE_ROLE_ID="+revive.RoleID)
+	if revive.BotID != "" {
+		if !slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, "POSSE_BOT_ID=") }) {
+			env = append(env, "POSSE_BOT_ID="+revive.BotID)
+		}
+		if !slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, "POSSE_ROLE_ID=") }) {
+			env = append(env, "POSSE_ROLE_ID="+revive.BotID)
+		}
 	}
 	env = append(env, d.notesEnv(w)...)
 	env = append(env, gitTraceEnv(d.cfg.Home)...)
@@ -478,7 +483,7 @@ func (d *Daemon) launchTerminalWithReceiptLocked(ctx context.Context, w store.Wo
 		norm := agent.NormalizeResumeModel(agentName, revive.Model, revive.Effort, revive.Fast)
 		initModel, initEffort, initFast = norm.Name, norm.Effort, norm.Fast
 	}
-	s := &session{Terminal: t, ID: info.ID, WorkspaceID: info.WorkspaceID, RoleID: revive.RoleID, Dir: info.Dir, origDir: origDir, Command: cmd, CreatedAt: info.CreatedAt, runGen: runGen, resumeToken: resumeToken,
+	s := &session{Terminal: t, ID: info.ID, WorkspaceID: info.WorkspaceID, BotID: revive.BotID, Dir: info.Dir, origDir: origDir, Command: cmd, CreatedAt: info.CreatedAt, runGen: runGen, resumeToken: resumeToken,
 		agent: agentName, agentGen: agentGen, model: initModel, effort: initEffort, fast: cloneBoolPtr(initFast), hooked: agentName != "", name: revive.Title, pinned: revive.Pinned,
 		grokName: grokName, agentTitle: agentTitle, exitedSessionTitle: exitedSessionTitle, exitedTitle: exitedTitle,
 		runtime: d.runtime}
@@ -547,7 +552,7 @@ func (d *Daemon) launchTerminalWithReceiptLocked(ctx context.Context, w store.Wo
 			return nil, rpc.Errorf(rpc.CodeConflict, "terminal state changed; refresh and try again")
 		}
 	} else {
-		err = d.store.AddTerminal(store.Terminal{ID: id, WorkspaceID: w.ID, Command: storeArgv, Agent: agentName, RoleID: revive.RoleID, Model: initModel, Effort: initEffort, Fast: initFast, Cwd: dir, Dir: origDir, RunGen: runGen, State: "running", CreatedAt: info.CreatedAt})
+		err = d.store.AddTerminal(store.Terminal{ID: id, WorkspaceID: w.ID, Command: storeArgv, Agent: agentName, BotID: revive.BotID, Model: initModel, Effort: initEffort, Fast: initFast, Cwd: dir, Dir: origDir, RunGen: runGen, State: "running", CreatedAt: info.CreatedAt})
 	}
 	if err != nil {
 		log.Printf("terminal %s: record: %v", id, err)
@@ -743,7 +748,8 @@ type terminalCreateParams struct {
 	RequireChat bool     `json:"requireChat,omitempty"`
 	Command     []string `json:"command"`
 	Agent       string   `json:"agent"`
-	RoleID      string   `json:"roleId,omitempty"`
+	BotID       string   `json:"botId,omitempty"`
+	LegacyRID   string   `json:"roleId,omitempty"`
 	agent.Model
 	Prompt string `json:"prompt"`
 	Cols   int    `json:"cols"`
@@ -756,7 +762,7 @@ func (d *Daemon) terminalCreate(ctx context.Context, raw json.RawMessage) (any, 
 		return nil, err
 	}
 	p.Agent = agent.NormalizeName(p.Agent)
-	p.RoleID = strings.TrimSpace(p.RoleID)
+	p.BotID = cmp.Or(strings.TrimSpace(p.BotID), strings.TrimSpace(p.LegacyRID))
 	w, err := d.workspace(p.Workspace)
 	if err != nil {
 		return nil, err
@@ -766,12 +772,12 @@ func (d *Daemon) terminalCreate(ctx context.Context, raw json.RawMessage) (any, 
 	}
 	var s *session
 	switch {
-	case p.RoleID != "" && len(p.Command) > 0:
+	case p.BotID != "" && len(p.Command) > 0:
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "role and command are exclusive")
-	case p.RoleID != "":
-		role, rerr := d.store.FindRole(p.RoleID)
+	case p.BotID != "":
+		role, rerr := d.store.FindBot(p.BotID)
 		if errors.Is(rerr, store.ErrNotFound) {
-			return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", p.RoleID)
+			return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", p.BotID)
 		}
 		if rerr != nil {
 			return nil, rpc.Errorf(rpc.CodeInternal, "load role: %v", rerr)
@@ -800,14 +806,14 @@ func (d *Daemon) terminalCreate(ctx context.Context, raw json.RawMessage) (any, 
 			model.Name = role.Model
 			model.Effort = role.Effort
 		}
-		extraEnv := []string{"POSSE_ROLE_ID=" + role.ID}
+		extraEnv := []string{"POSSE_BOT_ID=" + role.ID, "POSSE_ROLE_ID=" + role.ID}
 		switch role.Permission {
-		case store.RolePermReadOnly:
+		case store.BotPermReadOnly:
 			model.Permission = agent.PermissionReadOnly
 			extraEnv = append(extraEnv, "POSSE_READONLY=1")
-		case store.RolePermAsk:
+		case store.BotPermAsk:
 			model.Permission = agent.PermissionAsk
-		case store.RolePermSkip:
+		case store.BotPermSkip:
 			model.Permission = agent.PermissionSkip
 		}
 		if ag == "grok" {

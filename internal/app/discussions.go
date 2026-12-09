@@ -36,7 +36,7 @@ type discMemberBrief struct {
 	ID     string `json:"id"`
 	Name   string `json:"name"`
 	Agent  string `json:"agent,omitempty"`
-	RoleID string `json:"roleId,omitempty"`
+	BotID  string `json:"botId,omitempty"`
 	Color  int    `json:"color,omitempty"`
 	Avatar string `json:"avatar,omitempty"`
 }
@@ -56,7 +56,7 @@ type discSummary struct {
 	Summary, SummaryBy                                                                               string // 成员写的讨论摘要和写它的成员
 	Lark                                                                                             bool   // 是否绑定了活跃的飞书渠道（结构化标识）
 	LarkBotID, LarkChatID, LarkChatType                                                              string
-	BotRoleID                                                                                        string // 非空表示该会话是指定机器人的 1:1 专属直聊
+	BotID                                                                                            string // 非空表示该会话是指定机器人的 1:1 专属直聊
 	SquadMode                                                                                        string
 	PipelineOrder                                                                                    []string
 	LeadMemberID                                                                                     string
@@ -70,7 +70,7 @@ type discMember struct {
 	Terminal                                                                                                    *terminalInfo
 	Owner                                                                                                       string // 拥有者的安装身份（局域网协作），空是房主自己的
 	Access                                                                                                      string // 还有谁能 @ 它：空是只有拥有者，all 是所有人，否则是逗号分隔的指纹
-	RoleID                                                                                                      string // 关联的全局角色 ID（若有）
+	BotID                                                                                                       string // 关联的全局角色 ID（若有）
 	Permission                                                                                                  string // 成员权限档位（"" | ask | skip | readonly）
 }
 
@@ -1086,23 +1086,23 @@ func (a *app) discHeaderActions(c *ui.Context, d *discDetail) {
 	m := L(c)
 	b := &a.disc
 	host, archived := d.hostRole(), d.info.Status == "archived"
-	resetRoleID := d.info.BotRoleID
-	manageRoleID := d.info.BotRoleID
-	if manageRoleID == "" {
-		if ms := activeMembers(d); len(ms) == 1 && ms[0].RoleID != "" {
-			manageRoleID = ms[0].RoleID
+	resetBotID := d.info.BotID
+	manageBotID := d.info.BotID
+	if manageBotID == "" {
+		if ms := activeMembers(d); len(ms) == 1 && ms[0].BotID != "" {
+			manageBotID = ms[0].BotID
 		}
 	}
-	if host && !archived && (d.info.BotRoleID != "" || d.info.Lark) {
+	if host && !archived && (d.info.BotID != "" || d.info.Lark) {
 		if pressable(textButton(c.Key("disc-reset-chat"), m.BotsNewChat())).Clicked() {
-			a.resetBotDirectChat(resetRoleID, d.key)
+			a.resetBotDirectChat(resetBotID, d.key)
 		}
 	}
 	// 「更多」在左、右侧详情栏开关靠最右（与文件栏开关及 macOS Inspector 习惯一致）
 	more := pressable(iconButton(c.Key("disc-more"), iconMore, m.DiscMore()))
 	menuButton(c, more, func(pm *popMenu) {
-		if manageRoleID != "" && pm.Item(m.RolesManageMenu()).Icon(iconRole).Chosen() {
-			a.openRolesWindowToRole(manageRoleID)
+		if manageBotID != "" && pm.Item(m.BotsManageMenu()).Icon(iconRole).Chosen() {
+			a.openRolesWindowToRole(manageBotID)
 		}
 		if host && !archived && pm.Item(m.DiscEditEllipsis()).Icon(iconPencil).Chosen() {
 			b.edit = discEditForm{open: true, title: d.info.Title, desc: d.info.Description, ws: a.wsLabel(d.info.WorkspaceID)}
@@ -1415,7 +1415,7 @@ func (a *app) discMessageRow(c *ui.Context, d *discDetail, msg discMessage) {
 			a.ensureRolesLoaded()
 			roleID := ""
 			if mem := d.member(msg.AuthorMember); mem != nil {
-				roleID = mem.RoleID
+				roleID = mem.BotID
 			}
 			a.memberRoleAvatar(c, roleID, msg.AuthorAgent, tileMedium())
 		default:
@@ -1997,7 +1997,7 @@ func (a *app) execCard(c *ui.Context, d *discDetail, x discExec, showMember bool
 				if showMember {
 					roleID := ""
 					if member != nil {
-						roleID = member.RoleID
+						roleID = member.BotID
 					}
 					a.memberRoleAvatar(c, roleID, x.Agent, fsSmall)
 					ui.Text(c, name).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Text).Shrink(0)
@@ -2136,7 +2136,7 @@ func (a *app) execLine(c *ui.Context, d *discDetail, x discExec, name, text, gly
 			if showMember {
 				roleID := ""
 				if mem := d.member(x.Member); mem != nil {
-					roleID = mem.RoleID
+					roleID = mem.BotID
 				}
 				a.memberRoleAvatar(c, roleID, x.Agent, fsSmall)
 				ui.Text(c, name).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted).Shrink(0)
@@ -2323,7 +2323,7 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 	// 打开群聊输入框时若尚未加载全局角色库，静默拉取一次供 @ 候选与接收者菜单使用
 	a.ensureRolesLoaded()
 	globalRoles := a.availableGlobalRoles()
-	roleByID := func(id string) *store.Role {
+	roleByID := func(id string) *store.Bot {
 		for i := range globalRoles {
 			if globalRoles[i].ID == id {
 				return &globalRoles[i]
@@ -2493,7 +2493,7 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 					for _, tid := range b.targets {
 						if mem := d.member(tid); mem != nil {
 							ui.Row(c.Key("target-chip-"+tid)).Gap(4).MinHeight(compactBox()).Padding(2, 4, 2, 8).Shrink(1).MinWidth(0).Radius(rRow).Background(colors(t).tint).AlignItems(ui.Center).Children(func() {
-								a.memberRoleAvatar(c, mem.RoleID, mem.Agent, fsSmall)
+								a.memberRoleAvatar(c, mem.BotID, mem.Agent, fsSmall)
 								ui.Text(c, "@"+mem.Name).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent).SingleLine().Shrink(1).MinWidth(0).Tooltip(mem.Name)
 								if pressable(iconButtonSized(c.Key("rm-target-"+tid), iconClose, m.CommonRemove(), miniBox(), fsSmall)).Clicked() {
 									b.removeTarget(tid)
@@ -2555,18 +2555,18 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 							if !d.mine(mc.Owner) {
 								label = m.CollabOthersAgent(mc.Name, d.ownerName(mc.Owner))
 							}
-							it := pm.Item(label).Checked(b.hasTarget(mc.ID)).Lead(func() { a.memberRoleAvatar(c, mc.RoleID, mc.Agent, smallIcon()) }).Disabled(!d.canUse(mc))
+							it := pm.Item(label).Checked(b.hasTarget(mc.ID)).Lead(func() { a.memberRoleAvatar(c, mc.BotID, mc.Agent, smallIcon()) }).Disabled(!d.canUse(mc))
 							if it.Chosen() {
 								b.toggleTarget(mc.ID, discMaxTargets)
 							}
 						}
 						// 尚未入群的全局角色：仅在普通多人群聊中允许按需拉入；1:1 机器人直聊与飞书会话不提供拉人入口
-						botOrLark := d.info.BotRoleID != "" || d.info.Lark
+						botOrLark := d.info.BotID != "" || d.info.Lark
 						if d.writable() && !botOrLark {
-							var unjoined []store.Role
+							var unjoined []store.Bot
 							for _, r := range globalRoles {
 								already := slices.ContainsFunc(members, func(mem discMember) bool {
-									return (mem.RoleID != "" && mem.RoleID == r.ID) || strings.EqualFold(mem.Name, r.Name)
+									return (mem.BotID != "" && mem.BotID == r.ID) || strings.EqualFold(mem.Name, r.Name)
 								})
 								if !already {
 									unjoined = append(unjoined, r)
@@ -2585,7 +2585,7 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 								}
 							}
 							pm.Separator()
-							if pm.Item(m.RolesModalBrowseOrNew()).Icon(iconRole).Chosen() {
+							if pm.Item(m.BotsModalBrowseOrNew()).Icon(iconRole).Chosen() {
 								a.openDiscRoleRecipientsModal(d, members, m)
 							}
 						}
@@ -2664,9 +2664,9 @@ func (a *app) openDiscRoleRecipientsModal(d *discDetail, members []discMember, m
 	var customTargets []string
 	for _, tid := range b.targets {
 		if mem := d.member(tid); mem != nil {
-			if mem.RoleID != "" {
-				if !slices.Contains(initRoles, mem.RoleID) {
-					initRoles = append(initRoles, mem.RoleID)
+			if mem.BotID != "" {
+				if !slices.Contains(initRoles, mem.BotID) {
+					initRoles = append(initRoles, mem.BotID)
 				}
 				continue
 			}
@@ -2678,7 +2678,7 @@ func (a *app) openDiscRoleRecipientsModal(d *discDetail, members []discMember, m
 		}
 	}
 	maxRoles := max(discMaxTargets-len(customTargets), 1)
-	a.openRoleMultiPicker(m.RolesModalPickRecipients(), initRoles, maxRoles, func(roleIDs []string) {
+	a.openRoleMultiPicker(m.BotsModalPickRecipients(), initRoles, maxRoles, func(roleIDs []string) {
 		next := slices.Clone(customTargets)
 		curMembers := activeMembers(d)
 		for _, rid := range roleIDs {
@@ -2688,7 +2688,7 @@ func (a *app) openDiscRoleRecipientsModal(d *discDetail, members []discMember, m
 				if !d.canUse(mem) {
 					continue
 				}
-				if (mem.RoleID != "" && mem.RoleID == rid) || (r != nil && strings.EqualFold(mem.Name, r.Name)) {
+				if (mem.BotID != "" && mem.BotID == rid) || (r != nil && strings.EqualFold(mem.Name, r.Name)) {
 					targetID = mem.ID
 					break
 				}
@@ -2709,7 +2709,7 @@ func (a *app) discComposerInactive(c *ui.Context, d *discDetail) {
 	dr := a.disc.drafts[d.key]
 	a.ensureRolesLoaded()
 	globalRoles := a.availableGlobalRoles()
-	roleByID := func(id string) *store.Role {
+	roleByID := func(id string) *store.Bot {
 		for i := range globalRoles {
 			if globalRoles[i].ID == id {
 				return &globalRoles[i]
@@ -2735,7 +2735,7 @@ func (a *app) discComposerInactive(c *ui.Context, d *discDetail) {
 					for _, tid := range dr.targets {
 						if mem := d.member(tid); mem != nil {
 							ui.Row(c.Key("inactive-target-"+tid)).Gap(4).MinHeight(compactBox()).Padding(2, 8).Radius(rRow).Background(colors(t).tint).AlignItems(ui.Center).Children(func() {
-								a.memberRoleAvatar(c, mem.RoleID, mem.Agent, fsSmall)
+								a.memberRoleAvatar(c, mem.BotID, mem.Agent, fsSmall)
 								ui.Text(c, "@"+mem.Name).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent).SingleLine()
 							})
 						} else if r := roleByID(tid); r != nil {
@@ -3162,7 +3162,7 @@ func (a *app) discPanel(c *ui.Context, d *discDetail, compact bool) {
 				})
 			}
 			hline(c)
-			botOrLark := d.info.BotRoleID != "" || d.info.Lark
+			botOrLark := d.info.BotID != "" || d.info.Lark
 			ui.Column(c).Gap(6).Children(func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 					cardTitle(c, m.DiscMembers())
@@ -3264,7 +3264,7 @@ func (a *app) memberRow(c *ui.Context, d *discDetail, mem discMember) {
 		if mem.Paused != "" && pm.Item(m.DiscRestartContinue()).Icon(iconRefresh).Chosen() {
 			go a.discussionRequest().discCall("discussion.member.restart", map[string]any{"member": mem.ID})
 		}
-		if d.info.BotRoleID == "" && !d.info.Lark {
+		if d.info.BotID == "" && !d.info.Lark {
 			pm.Separator()
 			if pm.Item(m.DiscRemoveMemberEllipsis()).Icon(iconTrash).Danger().Chosen() {
 				q := a.discussionRequest()
@@ -3277,7 +3277,7 @@ func (a *app) memberRow(c *ui.Context, d *discDetail, mem discMember) {
 	row.Children(func() {
 		// 与首行 MinHeight(miniBox()) 光学居中对齐
 		a.ensureRolesLoaded()
-		icon := a.memberRoleAvatar(c, mem.RoleID, mem.Agent, iconSize)
+		icon := a.memberRoleAvatar(c, mem.BotID, mem.Agent, iconSize)
 		icon.Margin(2, 0, 0, 0)
 		ui.Column(c).Gap(4).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).MinHeight(miniBox()).Children(func() {
@@ -3617,7 +3617,7 @@ func (a *app) openMemberForm(d *discDetail, id string) {
 	f := memberForm{open: true, id: id, ws: a.wsLabel(cmp.Or(d.info.WorkspaceID, a.projectMain(d.info.ProjectID))), client: fmt.Sprintf("c_%x", time.Now().UnixNano())}
 	choices := a.discussionAgentChoices()
 	if mem := d.member(id); mem != nil {
-		f.name, f.role, f.roleID, f.permission, f.model, f.effort, f.ws = mem.Name, mem.Role, mem.RoleID, mem.Permission, mem.Model, mem.Effort, mem.WorkspaceLabel
+		f.name, f.role, f.roleID, f.permission, f.model, f.effort, f.ws = mem.Name, mem.Role, mem.BotID, mem.Permission, mem.Model, mem.Effort, mem.WorkspaceLabel
 		f.agent = mem.Agent
 		switch mem.Access {
 		case "":
@@ -3728,9 +3728,9 @@ func (a *app) memberDialog(c *ui.Context) {
 						ui.Text(c, m.GroupChatRoleFromLibrary()).FontSize(fsSmall).TextColor(t.TextMuted)
 						roleEscaped := a.roleSelectButton(c, roleSelectOpts{
 							key:       "member-role-tpl-picker",
-							curRoleID: f.roleID,
+							curBotID:  f.roleID,
 							allowNone: true,
-							noneLabel: m.RolesModalTemplateNone(),
+							noneLabel: m.BotsModalTemplateNone(),
 							fullWidth: true,
 							bordered:  true,
 							showPerm:  true,
@@ -3858,7 +3858,7 @@ func (a *app) memberDialog(c *ui.Context) {
 					params := map[string]any{"discussion": d.key, "name": strings.TrimSpace(f.name), "role": strings.TrimSpace(f.role),
 						"agent": f.agent, "model": modelName, "effort": effortName}
 					if f.roleID != "" {
-						params["roleId"] = f.roleID
+						params["botId"] = f.roleID
 					}
 					if f.permission != "" {
 						params["permission"] = f.permission

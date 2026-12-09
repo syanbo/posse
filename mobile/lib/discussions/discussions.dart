@@ -76,11 +76,11 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
     }
     busy = true;
     try {
-      // 优先使用新版 role.chat.list（返回全部机器人 1:1 直聊 + 归属飞书同事群，彻底过滤旧多人群聊）；
+      // 优先使用新版 bot.chat.list（返回全部机器人 1:1 直聊 + 归属飞书同事群，彻底过滤旧多人群聊）；
       // 若对端是旧桌面版不支持该方法，则优雅降级到 discussion.list。
       if (!archived && !botListUnsupported) {
         try {
-          final res = await api.callRpc('role.chat.list', {});
+          final res = await api.callRpc('bot.chat.list', {});
           if (res.containsKey('items')) {
             final bots = discList(res['items']);
             final orphans = discList(res['unassignedLark']);
@@ -162,12 +162,14 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
       await open(dm);
       return;
     }
-    final role = discMap(item['role']);
-    final id = discText(role, 'id');
+    final bot = discMap(item['bot']).isNotEmpty
+        ? discMap(item['bot'])
+        : discMap(item['role']);
+    final id = discText(bot, 'id');
     if (id.isEmpty) return;
     openingBot = true;
     try {
-      final res = await api.callRpc('role.chat.open', {'id': id});
+      final res = await api.callRpc('bot.chat.open', {'id': id});
       final disc = discMap(res['discussion']);
       if (!mounted || discText(disc, 'key').isEmpty) return;
       await open(disc);
@@ -302,7 +304,9 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
   Widget botRow(DiscJson item) {
     final c = PosseColors.of(context);
     final l = context.l10n;
-    final role = discMap(item['role']);
+    final role = discMap(item['bot']).isNotEmpty
+        ? discMap(item['bot'])
+        : discMap(item['role']);
     final dm = discMap(item['directChat']);
     final hasDm = dm.isNotEmpty && discText(dm, 'key').isNotEmpty;
     final last = hasDm ? discMap(dm['last']) : <String, Object?>{};

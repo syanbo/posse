@@ -55,7 +55,7 @@ type schedulesView struct {
 	dialogGen     uint64
 	editID        string
 	origWorkspace string
-	origRoleID    string
+	origBotID     string
 	origLarkBot   string
 	origLarkChat  string
 	larkLoaded    bool
@@ -63,7 +63,7 @@ type schedulesView struct {
 	fName         string
 	fExpr         string
 	fTimezone     string
-	fRoleID       string
+	fBotID        string
 	fAgent        string
 	fWSMode       int // 0 new-per-run, 1 existing
 	fPerm         int // 0 readonly, 1 ask, 2 skip
@@ -192,13 +192,13 @@ func (a *app) openScheduleDialog(edit *scheduleInfo) {
 	if edit != nil {
 		s.editID = edit.ID
 		s.origWorkspace = edit.WorkspaceName
-		s.origRoleID = edit.RoleID
+		s.origBotID = edit.BotID
 		s.origLarkBot = edit.NotifyLarkBot
 		s.origLarkChat = edit.NotifyLarkChat
 		s.fName = edit.Name
 		s.fExpr = edit.Expr
 		s.fTimezone = edit.Timezone
-		s.fRoleID = edit.RoleID
+		s.fBotID = edit.BotID
 		s.fAgent = edit.Agent
 		s.fWorkspace = edit.WorkspaceName
 		if edit.WorkspaceMode == store.ScheduleWSExisting {
@@ -231,13 +231,13 @@ func (a *app) openScheduleDialog(edit *scheduleInfo) {
 	} else {
 		s.editID = ""
 		s.origWorkspace = ""
-		s.origRoleID = ""
+		s.origBotID = ""
 		s.origLarkBot = ""
 		s.origLarkChat = ""
 		s.fName = ""
 		s.fExpr = "0 9 * * 1-5"
 		s.fTimezone = ""
-		s.fRoleID = ""
+		s.fBotID = ""
 		choices := a.agentChoices()
 		if len(choices) > 0 {
 			s.fAgent = choices[0]
@@ -331,11 +331,11 @@ func (a *app) submitScheduleDialog(runTest bool) {
 		"useMemory":     useMem,
 		"notifyMobile":  notifyMob,
 	}
-	if s.fRoleID != "" {
-		params["roleId"] = s.fRoleID
+	if s.fBotID != "" {
+		params["botId"] = s.fBotID
 	} else {
-		if editID != "" && s.origRoleID != "" {
-			params["roleId"] = ""
+		if editID != "" && s.origBotID != "" {
+			params["botId"] = ""
 		}
 		params["agent"] = s.fAgent
 		params["permission"] = perm
@@ -918,14 +918,14 @@ func (a *app) scheduleDialog(c *ui.Context) {
 
 			if a == a.windowOwner() {
 				owner := a.rolesOwner()
-				var availRoles []store.Role
+				var availRoles []store.Bot
 				if owner != nil {
 					availRoles = owner.roles.list
 				}
-				var boundRole *store.Role
-				if s.fRoleID != "" {
+				var boundRole *store.Bot
+				if s.fBotID != "" {
 					for i := range availRoles {
-						if availRoles[i].ID == s.fRoleID {
+						if availRoles[i].ID == s.fBotID {
 							boundRole = &availRoles[i]
 							break
 						}
@@ -936,14 +936,14 @@ func (a *app) scheduleDialog(c *ui.Context) {
 						ui.Text(c, m.SchedRoleLabel()).FontSize(fsSmall).TextColor(t.TextMuted)
 						roleEscaped := a.roleSelectButton(c, roleSelectOpts{
 							key:       "sched-role-picker",
-							curRoleID: s.fRoleID,
+							curBotID:  s.fBotID,
 							allowNone: true,
 							noneLabel: m.SchedRoleNone(),
 							fullWidth: true,
 							bordered:  true,
 							showPerm:  true,
 							onSelect: func(roleID string) {
-								s.fRoleID = roleID
+								s.fBotID = roleID
 								if rl := a.findGlobalRole(roleID); rl != nil && rl.Agent != "" {
 									s.fAgent = rl.Agent
 								}
@@ -958,11 +958,11 @@ func (a *app) scheduleDialog(c *ui.Context) {
 					})
 				}
 			} else {
-				s.fRoleID = ""
+				s.fBotID = ""
 			}
 
-			isShell := s.fRoleID == "" && s.fAgent == store.ScheduleAgentShell
-			if s.fRoleID == "" {
+			isShell := s.fBotID == "" && s.fAgent == store.ScheduleAgentShell
+			if s.fBotID == "" {
 				baseChoices := a.agentChoices()
 				if len(baseChoices) == 0 {
 					baseChoices = agent.Known
@@ -991,7 +991,7 @@ func (a *app) scheduleDialog(c *ui.Context) {
 				isShell = s.fAgent == store.ScheduleAgentShell
 			}
 			segmented(c, &s.fWSMode, m.TasksWorkDir(), m.SchedWSNewPerRun(), m.SchedWSExisting())
-			if !isShell && s.fRoleID == "" {
+			if !isShell && s.fBotID == "" {
 				if agent.SupportsHardReadOnly(s.fAgent) {
 					segmented(c, &s.fPerm, m.SchedPermLabel(), m.SchedPermReadOnly(), m.SchedPermAsk(), m.SchedPermSkip())
 				} else {

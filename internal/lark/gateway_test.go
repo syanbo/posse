@@ -288,14 +288,14 @@ func (h *fakeHost) ResetBinding(botID, chatID string) (bool, error) {
 	return false, nil
 }
 
-func (h *fakeHost) ResolveRole(sel string) (string, string, error) {
+func (h *fakeHost) ResolveBot(sel string) (string, string, error) {
 	if strings.EqualFold(sel, "QA") {
 		return "role_qa", "QA", nil
 	}
-	return "", "", errors.New("role not found")
+	return "", "", errors.New("bot not found")
 }
 
-func (h *fakeHost) RoleNames() []string { return []string{"QA"} }
+func (h *fakeHost) BotNames() []string { return []string{"QA"} }
 
 func (h *fakeHost) ExecutionForTerminal(termID string) (ExecSnap, bool) {
 	h.mu.Lock()
@@ -411,7 +411,7 @@ func (h *fakeHost) ResetResultAction(execID, acted string) error {
 	return nil
 }
 
-func (h *fakeHost) MatchesRoleOrMember(bot BotConfig, chatID, text string) bool {
+func (h *fakeHost) MatchesBotOrMember(bot BotConfig, chatID, text string) bool {
 	if h.matchesRole != nil {
 		return h.matchesRole(bot, chatID, text)
 	}
@@ -1641,14 +1641,14 @@ func TestGatewayChatOverridesAndSecurity(t *testing.T) {
 		MessageID: "om_owner_role_bad", ChatID: "oc_open_grp", ChatType: "group", SenderID: "ou_owner",
 		MessageType: "text", Content: "/role nobody",
 	})
-	if len(fh.mutated) != 2 || !fh.mutated[0].NoMention || fh.mutated[1].RoleID != "role_qa" {
+	if len(fh.mutated) != 2 || !fh.mutated[0].NoMention || fh.mutated[1].TargetBotID != "role_qa" {
 		t.Fatalf("expected owner /mention off and /role qa mutations, got %+v", fh.mutated)
 	}
 	gw.HandleMessage(context.Background(), bot, MessageEvent{
 		MessageID: "om_owner_role_inherit", ChatID: "oc_open_grp", ChatType: "group", SenderID: "ou_owner",
 		MessageType: "text", Content: "/role inherit",
 	})
-	if len(fh.mutated) != 3 || fh.mutated[2].RoleID != "" {
+	if len(fh.mutated) != 3 || fh.mutated[2].TargetBotID != "" {
 		t.Fatalf("expected /role inherit to clear chat role, got %+v", fh.mutated)
 	}
 

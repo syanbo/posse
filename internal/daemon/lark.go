@@ -74,16 +74,16 @@ func (d *Daemon) larkStart(ctx context.Context) {
 	gw.Start(ctx, cfg)
 }
 
-// resolveBotRole 按 bot.RoleID 从全局角色库加载最新配置：绑定了角色时 Agent、模型、思考深度、职责和权限只认角色，
+// resolveBotRole 按 bot.TargetBotID 从全局角色库加载最新配置：绑定了角色时 Agent、模型、思考深度、职责和权限只认角色，
 // 机器人上的旧字段不再参与；工作区属于路由，群分身/机器人显式指定的优先，没指定才用角色默认工作区。
 // 角色只读白名单不并进机器人，只随该角色成员自己的 worker 生效。
-func (d *Daemon) resolveBotRole(bot lark.BotConfig) (lark.BotConfig, *store.Role) {
-	if d.store == nil || strings.TrimSpace(bot.RoleID) == "" {
+func (d *Daemon) resolveBotRole(bot lark.BotConfig) (lark.BotConfig, *store.Bot) {
+	if d.store == nil || strings.TrimSpace(bot.TargetBotID) == "" {
 		return bot, nil
 	}
-	role, err := d.store.FindRole(bot.RoleID)
+	role, err := d.store.FindBot(bot.TargetBotID)
 	if err != nil {
-		log.Printf("lark bot %s: role %s not found, falling back to bot defaults", bot.ID, bot.RoleID)
+		log.Printf("lark bot %s: role %s not found, falling back to bot defaults", bot.ID, bot.TargetBotID)
 		return bot, nil
 	}
 	bot.Agent = agent.NormalizeName(role.Agent)
@@ -100,7 +100,7 @@ func (d *Daemon) resolveBotRole(bot lark.BotConfig) (lark.BotConfig, *store.Role
 	if bot.WorkspaceID == "" {
 		bot.WorkspaceID = role.DefaultWorkspaceID
 	}
-	if role.Permission == store.RolePermSkip {
+	if role.Permission == store.BotPermSkip {
 		bot.PermissionMode = lark.PermSkip
 	} else {
 		bot.PermissionMode = lark.PermAsk
@@ -147,9 +147,9 @@ func (d *Daemon) larkReadOnlyRoots(terminalID string) agent.ScratchRoots {
 	if meta, ok := d.store.DiscussionTerminal(terminalID); ok && meta.DiscussionID != "" {
 		if ms, err := d.store.Members(meta.DiscussionID); err == nil {
 			for _, m := range ms {
-				if m.Worker == terminalID && m.RoleID != "" {
+				if m.Worker == terminalID && m.BotID != "" {
 					roleBound = true
-					if role, rerr := d.store.FindRole(m.RoleID); rerr == nil {
+					if role, rerr := d.store.FindBot(m.BotID); rerr == nil {
 						roots.ReadOnlyHosts = append(roots.ReadOnlyHosts, role.ReadOnlyHosts...)
 						roots.TrustedScripts = append(roots.TrustedScripts, role.TrustedScripts...)
 					}

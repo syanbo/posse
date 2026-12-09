@@ -1122,18 +1122,18 @@ func antigravityDenyDecision(reason string) string {
 // loadRolePolicyForHook 读取指定角色的安全策略：
 // 优先读 $POSSE_HOME/role-policies.json（零 RPC、毫秒级、热交接期间不受断连影响且实时生效）；
 // 快照缺失、损坏或未命中时回退带退避重试的 role.get RPC；均失败时返回 ok=false（fail-closed）。
-func loadRolePolicyForHook(socket, roleID string) (agent.RolePolicyEntry, bool) {
+func loadRolePolicyForHook(socket, roleID string) (agent.BotPolicyEntry, bool) {
 	roleID = strings.TrimSpace(roleID)
 	if roleID == "" {
-		return agent.RolePolicyEntry{}, false
+		return agent.BotPolicyEntry{}, false
 	}
 	if home := strings.TrimSpace(os.Getenv("POSSE_HOME")); home != "" {
-		if entry, ok, err := agent.LoadRolePolicy(home, roleID); err == nil && ok {
+		if entry, ok, err := agent.LoadBotPolicy(home, roleID); err == nil && ok {
 			return entry, true
 		}
 	}
 	if socket == "" {
-		return agent.RolePolicyEntry{}, false
+		return agent.BotPolicyEntry{}, false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -1143,15 +1143,15 @@ func loadRolePolicyForHook(socket, roleID string) (agent.RolePolicyEntry, bool) 
 		ReadOnlyHosts  []string `json:"readOnlyHosts"`
 		TrustedScripts []string `json:"trustedScripts"`
 	}
-	err := rpc.Call(ctx, socket, "role.get", map[string]string{"id": roleID}, &role)
+	err := rpc.Call(ctx, socket, "bot.get", map[string]string{"id": roleID}, &role)
 	for rpc.Retryable(err) && ctx.Err() == nil {
 		time.Sleep(150 * time.Millisecond)
-		err = rpc.Call(ctx, socket, "role.get", map[string]string{"id": roleID}, &role)
+		err = rpc.Call(ctx, socket, "bot.get", map[string]string{"id": roleID}, &role)
 	}
 	if err != nil {
-		return agent.RolePolicyEntry{}, false
+		return agent.BotPolicyEntry{}, false
 	}
-	return agent.RolePolicyEntry{
+	return agent.BotPolicyEntry{
 		Permission:     role.Permission,
 		WritePaths:     role.WritePaths,
 		ReadOnlyHosts:  role.ReadOnlyHosts,
@@ -1159,10 +1159,13 @@ func loadRolePolicyForHook(socket, roleID string) (agent.RolePolicyEntry, bool) 
 	}, true
 }
 
-// checkRoleWritePaths 校验 Claude / Antigravity 非只读角色的文件写工具是否落在 WritePaths 白名单内。
-// 无 POSSE_ROLE_ID 或非写文件工具直接放行；配置了 WritePaths 但目标越界、无法解析或策略不可读时 fail-closed 拒绝。
+// checkRoleWritePaths 校验 Claude / Antigravity 非只读机器人的文件写工具是否落在 WritePaths 白名单内。
+// 无 POSSE_BOT_ID / POSSE_ROLE_ID 或非写文件工具直接放行；配置了 WritePaths 但目标越界、无法解析或策略不可读时 fail-closed 拒绝。
 func checkRoleWritePaths(socket, agentName string, payload []byte) (bool, string) {
-	roleID := strings.TrimSpace(os.Getenv("POSSE_ROLE_ID"))
+	roleID := strings.TrimSpace(os.Getenv("POSSE_BOT_ID"))
+	if roleID == "" {
+		roleID = strings.TrimSpace(os.Getenv("POSSE_ROLE_ID"))
+	}
 	if roleID == "" {
 		return true, ""
 	}
@@ -1197,7 +1200,10 @@ func checkRoleWritePaths(socket, agentName string, payload []byte) (bool, string
 // 绑定了全局角色（POSSE_ROLE_ID）时优先读本地策略快照（role-policies.json），未命中再回退 role.get RPC（v3 单一事实源，绝不叠加机器人级白名单）；
 // 仅对未绑定角色的旧版飞书兼容终端回退读取 lark-bots.json。失败时 fail-closed 置空切片。
 func currentReadOnlyScratchRoots(socket string) agent.ScratchRoots {
-	roleID := strings.TrimSpace(os.Getenv("POSSE_ROLE_ID"))
+	roleID := strings.TrimSpace(os.Getenv("POSSE_BOT_ID"))
+	if roleID == "" {
+		roleID = strings.TrimSpace(os.Getenv("POSSE_ROLE_ID"))
+	}
 	if roleID != "" {
 		roots := agent.DefaultScratchRoots()
 		roots.ReadOnlyHosts = nil

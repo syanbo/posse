@@ -321,7 +321,7 @@ func TestClaimExecutionPrefetchConcurrentCAS(t *testing.T) {
 	raw, _ := json.Marshal(roleSaveParams{
 		Name:       "Reviewer",
 		Agent:      "claude",
-		Permission: store.RolePermReadOnly,
+		Permission: store.BotPermReadOnly,
 		Skills:     []string{"go-test"},
 		Memory:     &mem,
 	})
@@ -329,13 +329,13 @@ func TestClaimExecutionPrefetchConcurrentCAS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("roleSave: %v", err)
 	}
-	saved := res.(roleSaveResult).Role
+	saved := res.(roleSaveResult).Bot
 
 	now := time.Now()
 	member := store.Member{
 		ID: "mb_cas", Discussion: disc.Key, Name: saved.Name, Agent: "claude",
-		Role: "Review", RoleID: saved.ID, WorkspaceID: w.ID, WorkspaceLabel: "main",
-		Permission: store.RolePermReadOnly, CreatedAt: now,
+		Role: "Review", BotID: saved.ID, WorkspaceID: w.ID, WorkspaceLabel: "main",
+		Permission: store.BotPermReadOnly, CreatedAt: now,
 	}
 	if _, _, err := d.store.AddMemberOnce(member, ""); err != nil {
 		t.Fatalf("AddMemberOnce: %v", err)

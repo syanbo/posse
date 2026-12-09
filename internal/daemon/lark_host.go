@@ -168,9 +168,9 @@ func (h larkHost) BindingByTerminal(termID string) (store.LarkBinding, bool) {
 			if err == nil && b.Active {
 				// 成员显式权限覆盖绑定权限，避免默认 skip 绑定吞掉同群 ask 成员的审批卡
 				switch m.Permission {
-				case store.RolePermAsk:
+				case store.BotPermAsk:
 					b.PermissionMode = lark.PermAsk
-				case store.RolePermSkip, store.RolePermReadOnly:
+				case store.BotPermSkip, store.BotPermReadOnly:
 					b.PermissionMode = lark.PermSkip
 				}
 				return b, true
@@ -200,7 +200,7 @@ func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, titleHi
 				// 核对已绑定成员与当前目标角色是否一致；不一致时在原群聊里切到新角色成员并刷新绑定。
 				if boundRole != nil {
 					curM, merr := h.d.store.Member(b.MemberID)
-					if merr != nil || curM.RemovedAt != nil || curM.RoleID != boundRole.ID {
+					if merr != nil || curM.RemovedAt != nil || curM.BotID != boundRole.ID {
 						if nb, rerr := h.d.rebindLarkMember(context.Background(), b, effBot, boundRole); rerr == nil {
 							b = nb
 						} else {
@@ -341,7 +341,7 @@ func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, titleHi
 		WorkspaceID: w.ID,
 		Host:        id.ID,
 		CreatedAt:   time.Now(),
-		BotRoleID:   botRoleID,
+		BotID:       botRoleID,
 	}
 	key, err := h.d.store.CreateDiscussion(disc, "")
 	if err != nil {
@@ -377,7 +377,7 @@ func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, titleHi
 		Effort:      effortLevel,
 		WorkspaceID: w.ID,
 		Role:        memberRole,
-		RoleID:      roleID,
+		BotID:       roleID,
 		Permission:  memberPerm,
 		Owner:       id.ID,
 		CreatedAt:   time.Now(),
@@ -576,7 +576,7 @@ func (h larkHost) larkKnownMentionNames(discKey string) []string {
 			}
 		}
 	}
-	if roles, err := h.d.store.Roles(); err == nil {
+	if roles, err := h.d.store.Bots(); err == nil {
 		for _, r := range roles {
 			if r.Name != "" {
 				names = append(names, r.Name)
@@ -589,8 +589,8 @@ func (h larkHost) larkKnownMentionNames(discKey string) []string {
 	return names
 }
 
-// MatchesRoleOrMember 检查飞书免 @ 群纯文本开头是否显式 @ 了已知群成员或本机全局角色。
-func (h larkHost) MatchesRoleOrMember(bot lark.BotConfig, chatID, text string) bool {
+// MatchesBotOrMember 检查飞书免 @ 群纯文本开头是否显式 @ 了已知群成员或本机全局角色。
+func (h larkHost) MatchesBotOrMember(bot lark.BotConfig, chatID, text string) bool {
 	discKey := ""
 	if b, err := h.d.store.ActiveLarkBinding(bot.ID, chatID); err == nil {
 		discKey = b.DiscussionKey
@@ -611,7 +611,7 @@ func (h larkHost) MatchesRoleOrMember(bot lark.BotConfig, chatID, text string) b
 			}
 		}
 	}
-	_, err := h.d.store.FindRole(mentionName)
+	_, err := h.d.store.FindBot(mentionName)
 	return err == nil
 }
 
@@ -645,13 +645,13 @@ func (h larkHost) PostFromLark(b store.LarkBinding, body, metaHeader string, att
 		last := strings.TrimSpace(stripped) == strings.TrimSpace(postBody)
 		var target store.Member
 		if m, ferr := h.d.findMember(disc, mentionName, ""); ferr == nil && m.ID != "" {
-			if !isOwner && m.ID != b.MemberID && m.Permission != store.RolePermReadOnly {
+			if !isOwner && m.ID != b.MemberID && m.Permission != store.BotPermReadOnly {
 				cleanup()
 				return nil, errors.New("only the Posse owner can @ non-readonly members other than the default one")
 			}
 			target = m
-		} else if role, rerr := h.d.store.FindRole(mentionName); rerr == nil {
-			if !isOwner && role.Permission != store.RolePermReadOnly {
+		} else if role, rerr := h.d.store.FindBot(mentionName); rerr == nil {
+			if !isOwner && role.Permission != store.BotPermReadOnly {
 				cleanup()
 				return nil, errors.New("only the Posse owner can invite non-readonly global roles")
 			}
@@ -709,8 +709,8 @@ func (h larkHost) PostFromLark(b store.LarkBinding, body, metaHeader string, att
 }
 
 // ResolveRole 按 ID 或名字查全局角色（供飞书 `/role` 切换本会话角色）。
-func (h larkHost) ResolveRole(sel string) (string, string, error) {
-	r, err := h.d.store.FindRole(strings.TrimPrefix(strings.TrimSpace(sel), "@"))
+func (h larkHost) ResolveBot(sel string) (string, string, error) {
+	r, err := h.d.store.FindBot(strings.TrimPrefix(strings.TrimSpace(sel), "@"))
 	if err != nil {
 		return "", "", fmt.Errorf("role %q not found", sel)
 	}
@@ -718,8 +718,8 @@ func (h larkHost) ResolveRole(sel string) (string, string, error) {
 }
 
 // RoleNames 是全局角色名列表（按角色页顺序）。
-func (h larkHost) RoleNames() []string {
-	rs, err := h.d.store.Roles()
+func (h larkHost) BotNames() []string {
+	rs, err := h.d.store.Bots()
 	if err != nil {
 		return nil
 	}
@@ -898,7 +898,7 @@ func (h larkHost) PostResultAction(b store.LarkBinding, sourceExecID, body, meta
 			if merr != nil || m.Discussion != disc.Key || m.RemovedAt != nil {
 				return nil, store.ErrMemberGone
 			}
-			if !isOwner && m.ID != b.MemberID && m.Permission != store.RolePermReadOnly {
+			if !isOwner && m.ID != b.MemberID && m.Permission != store.BotPermReadOnly {
 				return nil, errors.New("only the Posse owner can trigger non-readonly members other than the default one")
 			}
 			targetID = m.ID

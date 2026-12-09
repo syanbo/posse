@@ -75,10 +75,10 @@ func validRoleWritePath(s string) bool {
 
 // DiscoveredRole 表示从项目仓库里扫描到的项目级角色定义（.claude/agents、.cursor/agents、.posse/roles）。
 type DiscoveredRole struct {
-	SourceKind string     `json:"sourceKind"` // claude | cursor | posse
-	SourcePath string     `json:"sourcePath"` // 相对工作区根目录的路径（斜杠分隔）
-	Role       store.Role `json:"role"`
-	Soul       string     `json:"soul,omitempty"` // 仓库角色 Markdown 正文（导入时写入 SOUL.md）
+	SourceKind string    `json:"sourceKind"` // claude | cursor | posse
+	SourcePath string    `json:"sourcePath"` // 相对工作区根目录的路径（斜杠分隔）
+	Role       store.Bot `json:"role"`
+	Soul       string    `json:"soul,omitempty"` // 仓库角色 Markdown 正文（导入时写入 SOUL.md）
 }
 
 type roleDiscoverParams struct {
@@ -88,6 +88,7 @@ type roleDiscoverParams struct {
 
 type roleDiscoverResult struct {
 	Dir   string           `json:"dir"`
+	Bots  []DiscoveredRole `json:"bots"`
 	Roles []DiscoveredRole `json:"roles"`
 }
 
@@ -122,16 +123,16 @@ func (d *Daemon) roleDiscover(_ context.Context, raw json.RawMessage) (any, erro
 		}
 	}
 	if dir == "" {
-		return roleDiscoverResult{Roles: []DiscoveredRole{}}, nil
+		return roleDiscoverResult{Bots: []DiscoveredRole{}, Roles: []DiscoveredRole{}}, nil
 	}
 	roles := discoverRepoRoles(dir)
 	if roles == nil {
 		roles = []DiscoveredRole{}
 	}
-	return roleDiscoverResult{Dir: dir, Roles: roles}, nil
+	return roleDiscoverResult{Dir: dir, Bots: roles, Roles: roles}, nil
 }
 
-// discoverRepoRoles 扫描目录内的 .posse/roles、.claude/agents、.cursor/agents Markdown 角色定义。
+// discoverRepoRoles 扫描目录内的 .posse/bots、.posse/roles、.claude/agents、.cursor/agents Markdown 机器人定义。
 // 严格拒绝符号链接目录与文件，防止恶意仓库借软链读取工作区外文件。
 func discoverRepoRoles(root string) []DiscoveredRole {
 	rootReal, err := filepath.EvalSymlinks(root)
@@ -143,6 +144,7 @@ func discoverRepoRoles(root string) []DiscoveredRole {
 		kind  string
 		parts []string
 	}{
+		{"posse", []string{".posse", "bots"}},
 		{"posse", []string{".posse", "roles"}},
 		{"claude", []string{".claude", "agents"}},
 		{"cursor", []string{".cursor", "agents"}},
@@ -233,7 +235,7 @@ func firstRoleSummaryLine(body string) string {
 	return ""
 }
 
-func parseRepoRoleFile(kind, fileName, content string) (store.Role, string) {
+func parseRepoRoleFile(kind, fileName, content string) (store.Bot, string) {
 	fields, lists, body := parseRoleFrontmatter(content)
 	stem := strings.TrimSuffix(fileName, filepath.Ext(fileName))
 	name := strings.TrimSpace(fields["name"])
@@ -276,10 +278,10 @@ func parseRepoRoleFile(kind, fileName, content string) (store.Role, string) {
 
 	perm := strings.ToLower(strings.TrimSpace(fields["permission"]))
 	switch perm {
-	case store.RolePermReadOnly, store.RolePermAsk:
-	case store.RolePermSkip:
+	case store.BotPermReadOnly, store.BotPermAsk:
+	case store.BotPermSkip:
 		// 仓库中的未受信任角色定义不得自动授予 skip 权限，导入时降级为需审批
-		perm = store.RolePermAsk
+		perm = store.BotPermAsk
 	default:
 		perm = inferRepoRolePermission(fields, lists)
 	}
@@ -293,11 +295,11 @@ func parseRepoRoleFile(kind, fileName, content string) (store.Role, string) {
 			}
 		}
 	}
-	if ag == "grok" && perm == store.RolePermReadOnly {
-		perm = store.RolePermAsk
+	if ag == "grok" && perm == store.BotPermReadOnly {
+		perm = store.BotPermAsk
 	}
 	var writePaths []string
-	if perm != store.RolePermReadOnly {
+	if perm != store.BotPermReadOnly {
 		for _, wp := range cleanStringSlice(collectFrontmatterList(fields, lists, "writePaths", "write_paths")) {
 			if validRoleWritePath(wp) {
 				writePaths = append(writePaths, wp)
@@ -309,7 +311,7 @@ func parseRepoRoleFile(kind, fileName, content string) (store.Role, string) {
 	}
 
 	// 仓库文件不受信任：不自动导入 readOnlyHosts 与 trustedScripts 白名单，需用户转存后按需手动配置
-	return store.Role{
+	return store.Bot{
 		Name:        name,
 		Description: desc,
 		Agent:       ag,
@@ -327,7 +329,7 @@ func inferRepoRolePermission(fields map[string]string, lists map[string][]string
 	for _, t := range disallowed {
 		switch strings.ToLower(strings.TrimSpace(t)) {
 		case "edit", "write", "multiedit", "notebookedit":
-			return store.RolePermReadOnly
+			return store.BotPermReadOnly
 		}
 	}
 	tools := collectFrontmatterList(fields, lists, "tools")
@@ -341,10 +343,10 @@ func inferRepoRolePermission(fields map[string]string, lists map[string][]string
 			}
 		}
 		if allReadOnly {
-			return store.RolePermReadOnly
+			return store.BotPermReadOnly
 		}
 	}
-	return store.RolePermAsk
+	return store.BotPermAsk
 }
 
 func collectFrontmatterList(fields map[string]string, lists map[string][]string, keys ...string) []string {
@@ -468,7 +470,7 @@ func unquoteYAML(v string) string {
 func hashRoleColor(name string) int {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(strings.ToLower(strings.TrimSpace(name))))
-	return store.NormalizeRoleColor(int(h.Sum32()))
+	return store.NormalizeBotColor(int(h.Sum32()))
 }
 
 func trimRunes(s string, maxRunes int) string {
@@ -499,9 +501,9 @@ type roleGenerateParams struct {
 }
 
 type roleGenerateResult struct {
-	Role      store.Role `json:"role"`
-	Soul      string     `json:"soul,omitempty"`
-	Generator string     `json:"generator"`
+	Role      store.Bot `json:"role"`
+	Soul      string    `json:"soul,omitempty"`
+	Generator string    `json:"generator"`
 }
 
 type roleGenerateDraft struct {
@@ -777,7 +779,7 @@ func parseRoleGenerateJSON(raw string) (roleGenerateDraft, error) {
 	return roleGenerateDraft{}, errors.New("no JSON object found in output")
 }
 
-func sanitizeGeneratedRole(d roleGenerateDraft, enabled, availSkills []string) (store.Role, string) {
+func sanitizeGeneratedRole(d roleGenerateDraft, enabled, availSkills []string) (store.Bot, string) {
 	name := trimRunes(strings.TrimSpace(d.Name), maxRoleNameRunes)
 	desc := strings.TrimSpace(d.Description)
 	if len(desc) > maxRoleDescBytes {
@@ -793,12 +795,12 @@ func sanitizeGeneratedRole(d roleGenerateDraft, enabled, availSkills []string) (
 	}
 	perm := strings.ToLower(strings.TrimSpace(d.Permission))
 	switch perm {
-	case store.RolePermReadOnly, store.RolePermAsk, store.RolePermSkip:
+	case store.BotPermReadOnly, store.BotPermAsk, store.BotPermSkip:
 	default:
-		perm = store.RolePermAsk
+		perm = store.BotPermAsk
 	}
-	if ag == "grok" && perm == store.RolePermReadOnly {
-		perm = store.RolePermAsk
+	if ag == "grok" && perm == store.BotPermReadOnly {
+		perm = store.BotPermAsk
 	}
 	var skillsOut []string
 	if len(availSkills) > 0 {
@@ -813,7 +815,7 @@ func sanitizeGeneratedRole(d roleGenerateDraft, enabled, availSkills []string) (
 		}
 	}
 	var writePaths []string
-	if perm != store.RolePermReadOnly {
+	if perm != store.BotPermReadOnly {
 		for _, p := range cleanStringSlice(d.WritePaths) {
 			if validRoleWritePath(p) {
 				writePaths = append(writePaths, p)
@@ -823,12 +825,12 @@ func sanitizeGeneratedRole(d roleGenerateDraft, enabled, availSkills []string) (
 			writePaths = writePaths[:maxRoleWritePaths]
 		}
 	}
-	return store.Role{
+	return store.Bot{
 		Name:        name,
 		Description: desc,
 		Agent:       ag,
 		Permission:  perm,
-		Color:       store.NormalizeRoleColor(d.Color),
+		Color:       store.NormalizeBotColor(d.Color),
 		Skills:      skillsOut,
 		WritePaths:  writePaths,
 	}, soul

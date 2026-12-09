@@ -18,7 +18,7 @@ type Task struct {
 	WorkspaceID string `json:"workspaceId"`
 	Worker      string `json:"worker"`
 	Agent       string `json:"agent,omitempty"`
-	RoleID      string `json:"roleId,omitempty"`     // 可选：派发时绑定的全局角色 ID
+	BotID       string `json:"botId,omitempty"`      // 可选：派发时绑定的全局机器人 ID
 	Permission  string `json:"permission,omitempty"` // 启动时的权限快照（readonly | ask | skip），供角色删除后重启/恢复防提权
 	Model       string `json:"model,omitempty"`      // 模型、思考深度与快速模式，为空是 agent 自己的默认设置
 	Effort      string `json:"effort,omitempty"`
@@ -94,13 +94,13 @@ CREATE INDEX IF NOT EXISTS messages_task ON messages(task_id);
 CREATE INDEX IF NOT EXISTS messages_reply ON messages(reply_to);
 `
 
-const taskCols = `id,title,spec,coordinator,workspace_id,worker,agent,role_id,permission,model,effort,fast,grp,status,summary,report,created_at,ended_at,discussion_id`
+const taskCols = `id,title,spec,coordinator,workspace_id,worker,agent,bot_id,permission,model,effort,fast,grp,status,summary,report,created_at,ended_at,discussion_id`
 
 func scanTask(row interface{ Scan(...any) error }) (Task, error) {
 	var t Task
 	var created int64
 	var fast, ended sql.NullInt64
-	err := row.Scan(&t.ID, &t.Title, &t.Spec, &t.Coordinator, &t.WorkspaceID, &t.Worker, &t.Agent, &t.RoleID, &t.Permission, &t.Model, &t.Effort, &fast, &t.Group,
+	err := row.Scan(&t.ID, &t.Title, &t.Spec, &t.Coordinator, &t.WorkspaceID, &t.Worker, &t.Agent, &t.BotID, &t.Permission, &t.Model, &t.Effort, &fast, &t.Group,
 		&t.Status, &t.Summary, &t.Report, &created, &ended, &t.DiscussionID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, ErrNotFound
@@ -133,7 +133,7 @@ func addTask(db execer, t Task) error {
 		}
 	}
 	_, err := db.Exec(`INSERT INTO tasks(`+taskCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)`,
-		t.ID, t.Title, t.Spec, t.Coordinator, t.WorkspaceID, t.Worker, t.Agent, t.RoleID, t.Permission, t.Model, t.Effort, fast, t.Group, t.Status, t.Summary, t.Report, ms(t.CreatedAt), t.DiscussionID)
+		t.ID, t.Title, t.Spec, t.Coordinator, t.WorkspaceID, t.Worker, t.Agent, t.BotID, t.Permission, t.Model, t.Effort, fast, t.Group, t.Status, t.Summary, t.Report, ms(t.CreatedAt), t.DiscussionID)
 	return err
 }
 

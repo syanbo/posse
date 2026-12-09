@@ -21,7 +21,7 @@ type squadFormState struct {
 	desc        string
 	modeIdx     int // 0=自由协作 | 1=流水线 | 2=并行对比
 	roleIDs     []string
-	leadRoleID  string
+	leadBotID   string
 	autoHandoff bool
 	savedSnap   string
 	err         string
@@ -52,11 +52,11 @@ func squadModeFromIndex(idx int) string {
 func squadModeLabel(m locales.Messages, mode string) string {
 	switch mode {
 	case store.SquadModePipeline:
-		return m.RolesSquadModePipeline()
+		return m.BotsSquadModePipeline()
 	case store.SquadModeParallel:
-		return m.RolesSquadModeParallel()
+		return m.BotsSquadModeParallel()
 	default:
-		return m.RolesSquadModeFree()
+		return m.BotsSquadModeFree()
 	}
 }
 
@@ -135,7 +135,7 @@ func (a *app) saveSquadForm() {
 		"description": strings.TrimSpace(sf.desc),
 		"mode":        mode,
 		"roleIds":     slices.Clone(sf.roleIDs),
-		"leadRoleId":  sf.leadRoleID,
+		"leadRoleId":  sf.leadBotID,
 		"autoHandoff": sf.autoHandoff && mode == store.SquadModePipeline,
 	}
 	client := owner.c
@@ -212,13 +212,13 @@ func (a *app) importSquadPresets(m locales.Messages) {
 	owner.roles.busy = true
 	presets := []map[string]any{
 		{
-			"name":        m.RolesSquadPresetPipelineName(),
-			"description": m.RolesSquadPresetPipelineDesc(),
+			"name":        m.BotsSquadPresetPipelineName(),
+			"description": m.BotsSquadPresetPipelineDesc(),
 			"mode":        store.SquadModePipeline,
 		},
 		{
-			"name":        m.RolesSquadPresetReviewName(),
-			"description": m.RolesSquadPresetReviewDesc(),
+			"name":        m.BotsSquadPresetReviewName(),
+			"description": m.BotsSquadPresetReviewDesc(),
 			"mode":        store.SquadModeParallel,
 		},
 	}
@@ -244,9 +244,9 @@ func (a *app) importSquadPresets(m locales.Messages) {
 			owner.roles.squadsReload = false
 			owner.roles.squads = out.Squads
 			if len(out.Added) > 0 {
-				owner.roles.notice = m.RolesSquadPresetsAdded(len(out.Added))
+				owner.roles.notice = m.BotsSquadPresetsAdded(len(out.Added))
 			} else {
-				owner.roles.notice = m.RolesSquadPresetsAllExist()
+				owner.roles.notice = m.BotsSquadPresetsAllExist()
 			}
 			owner.roles.noticeUntil = time.Now().Add(4 * time.Second)
 			owner.ensureRolesSelection()

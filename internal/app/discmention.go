@@ -15,7 +15,7 @@ import (
 // atCandidate 是在输入框里打 @ 时弹出的一项：群内可用 Agent、全局角色（发送即按需入群）、别人的 Agent 或群里的人。
 type atCandidate struct {
 	member *discMember // 群内 Agent；用不了的别人的 Agent 选中时提醒拥有者，名字留在正文里
-	role   *store.Role // 尚未入群的全局角色：选中后放进接收者（句首）或留在正文自然编排（句中）
+	role   *store.Bot  // 尚未入群的全局角色：选中后放进接收者（句首）或留在正文自然编排（句中）
 	person *discPerson
 	can    bool // 能 @ 这个 Agent 让它执行：自己的，或拥有者放开给自己的
 }
@@ -57,7 +57,7 @@ func atCandidates(d *discDetail, members []discMember, query string) []atCandida
 }
 
 // atCandidatesWithRoles 按 query 同时检索「群内成员 + 尚未入群的全局角色 + 群内人员」。
-func atCandidatesWithRoles(d *discDetail, members []discMember, roles []store.Role, query string) []atCandidate {
+func atCandidatesWithRoles(d *discDetail, members []discMember, roles []store.Bot, query string) []atCandidate {
 	q := strings.ToLower(query)
 	match := func(name string) bool { return q == "" || strings.Contains(strings.ToLower(name), q) }
 	var mine, global, others, people []atCandidate
@@ -65,8 +65,8 @@ func atCandidatesWithRoles(d *discDetail, members []discMember, roles []store.Ro
 	inGroupName := map[string]bool{}
 	for i := range members {
 		mem := &members[i]
-		if mem.RoleID != "" {
-			inGroupRole[mem.RoleID] = true
+		if mem.BotID != "" {
+			inGroupRole[mem.BotID] = true
 		}
 		inGroupName[strings.ToLower(mem.Name)] = true
 		if !match(mem.Name) {
@@ -188,7 +188,7 @@ func (a *app) atPopup(c *ui.Context, d *discDetail, box ui.Element, cands []atCa
 			row.Children(func() {
 				switch {
 				case x.member != nil:
-					a.memberRoleAvatar(c, x.member.RoleID, x.member.Agent, smallIcon())
+					a.memberRoleAvatar(c, x.member.BotID, x.member.Agent, smallIcon())
 				case x.role != nil:
 					a.roleAvatar(c, *x.role, smallIcon())
 				default:
@@ -210,7 +210,7 @@ func (a *app) atPopup(c *ui.Context, d *discDetail, box ui.Element, cands []atCa
 		}
 		if d.writable() {
 			hline(c).Margin(2, 4)
-			more := ui.Row(c.Key("at-open-role-modal")).Gap(8).Padding(6, 8).Radius(rRow).AlignItems(ui.Center).Role(ui.RoleButton).Label(m.RolesModalBrowseOrNew())
+			more := ui.Row(c.Key("at-open-role-modal")).Gap(8).Padding(6, 8).Radius(rRow).AlignItems(ui.Center).Role(ui.RoleButton).Label(m.BotsModalBrowseOrNew())
 			moreBg := ui.Transparent
 			if more.Hovered() {
 				moreBg = colors(t).wash
@@ -220,7 +220,7 @@ func (a *app) atPopup(c *ui.Context, d *discDetail, box ui.Element, cands []atCa
 				ui.Box(c).Size(smallIcon(), smallIcon()).Center().Shrink(0).Children(func() {
 					ui.Icon(c, iconRole).FontSize(fsSmall).TextColor(t.Accent)
 				})
-				ui.Text(c, m.RolesModalBrowseOrNew()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent).MaxLines(1).Shrink(1)
+				ui.Text(c, m.BotsModalBrowseOrNew()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent).MaxLines(1).Shrink(1)
 			})
 			if more.Clicked() {
 				r := []rune(b.text)

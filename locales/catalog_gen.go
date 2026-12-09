@@ -35721,2022 +35721,2014 @@ func (msgs Messages) PluginsNewScriptBody() string {
 	return Catalog.Format(msgs.locale, "pluginsNewScriptBody", nil)
 }
 
-// RolesTitle says "Bots"
+// BotsTitle says "Bots"
 // in the language the app shows.
 //
 // Navigation title and page heading for global bots.
-func RolesTitle() string { return In(i18n.Locale()).RolesTitle() }
+func BotsTitle() string { return In(i18n.Locale()).BotsTitle() }
 
-// RolesTitle says "Bots"
+// BotsTitle says "Bots"
 // in the language of msgs.
 //
 // Navigation title and page heading for global bots.
-func (msgs Messages) RolesTitle() string {
-	return Catalog.Format(msgs.locale, "rolesTitle", nil)
+func (msgs Messages) BotsTitle() string {
+	return Catalog.Format(msgs.locale, "botsTitle", nil)
 }
 
-// RolesNew says "New Bot"
+// BotsNew says "New Bot"
 // in the language the app shows.
 //
 // Primary button label to create a new global bot.
-func RolesNew() string { return In(i18n.Locale()).RolesNew() }
+func BotsNew() string { return In(i18n.Locale()).BotsNew() }
 
-// RolesNew says "New Bot"
+// BotsNew says "New Bot"
 // in the language of msgs.
 //
 // Primary button label to create a new global bot.
-func (msgs Messages) RolesNew() string {
-	return Catalog.Format(msgs.locale, "rolesNew", nil)
+func (msgs Messages) BotsNew() string {
+	return Catalog.Format(msgs.locale, "botsNew", nil)
 }
 
-// RolesImportPresets says "Import Starter Bots"
+// BotsImportPresets says "Import Starter Bots"
 // in the language the app shows.
 //
 // Button label to add recommended starter bots.
-func RolesImportPresets() string { return In(i18n.Locale()).RolesImportPresets() }
+func BotsImportPresets() string { return In(i18n.Locale()).BotsImportPresets() }
 
-// RolesImportPresets says "Import Starter Bots"
+// BotsImportPresets says "Import Starter Bots"
 // in the language of msgs.
 //
 // Button label to add recommended starter bots.
-func (msgs Messages) RolesImportPresets() string {
-	return Catalog.Format(msgs.locale, "rolesImportPresets", nil)
+func (msgs Messages) BotsImportPresets() string {
+	return Catalog.Format(msgs.locale, "botsImportPresets", nil)
 }
 
-// RolesEmptyTitle says "No bots yet"
+// BotsEmptyTitle says "No bots yet"
 // in the language the app shows.
 //
 // Empty state heading on the bots page.
-func RolesEmptyTitle() string { return In(i18n.Locale()).RolesEmptyTitle() }
+func BotsEmptyTitle() string { return In(i18n.Locale()).BotsEmptyTitle() }
 
-// RolesEmptyTitle says "No bots yet"
+// BotsEmptyTitle says "No bots yet"
 // in the language of msgs.
 //
 // Empty state heading on the bots page.
-func (msgs Messages) RolesEmptyTitle() string {
-	return Catalog.Format(msgs.locale, "rolesEmptyTitle", nil)
+func (msgs Messages) BotsEmptyTitle() string {
+	return Catalog.Format(msgs.locale, "botsEmptyTitle", nil)
 }
 
-// RolesEmptyNote says "Configure a bot once with its soul, memory, model, and boundaries, then chat 1:1, launch workspace terminals, or depl…"
+// BotsEmptyNote says "Configure a bot once with its soul, memory, model, and boundaries, then chat 1:1, launch workspace terminals, or depl…"
 // in the language the app shows.
 //
 // Empty state description on the bots page.
-func RolesEmptyNote() string { return In(i18n.Locale()).RolesEmptyNote() }
+func BotsEmptyNote() string { return In(i18n.Locale()).BotsEmptyNote() }
 
-// RolesEmptyNote says "Configure a bot once with its soul, memory, model, and boundaries, then chat 1:1, launch workspace terminals, or depl…"
+// BotsEmptyNote says "Configure a bot once with its soul, memory, model, and boundaries, then chat 1:1, launch workspace terminals, or depl…"
 // in the language of msgs.
 //
 // Empty state description on the bots page.
-func (msgs Messages) RolesEmptyNote() string {
-	return Catalog.Format(msgs.locale, "rolesEmptyNote", nil)
+func (msgs Messages) BotsEmptyNote() string {
+	return Catalog.Format(msgs.locale, "botsEmptyNote", nil)
 }
 
-// RolesPermReadOnly says "Read-only"
+// BotsPermReadOnly says "Read-only"
 // in the language the app shows.
 //
 // Permission badge and segmented option for a read-only role.
-func RolesPermReadOnly() string { return In(i18n.Locale()).RolesPermReadOnly() }
+func BotsPermReadOnly() string { return In(i18n.Locale()).BotsPermReadOnly() }
 
-// RolesPermReadOnly says "Read-only"
+// BotsPermReadOnly says "Read-only"
 // in the language of msgs.
 //
 // Permission badge and segmented option for a read-only role.
-func (msgs Messages) RolesPermReadOnly() string {
-	return Catalog.Format(msgs.locale, "rolesPermReadOnly", nil)
+func (msgs Messages) BotsPermReadOnly() string {
+	return Catalog.Format(msgs.locale, "botsPermReadOnly", nil)
 }
 
-// RolesPermAsk says "Confirm"
+// BotsPermAsk says "Confirm"
 // in the language the app shows.
 //
 // Permission badge and segmented option for a role that asks before writes.
-func RolesPermAsk() string { return In(i18n.Locale()).RolesPermAsk() }
+func BotsPermAsk() string { return In(i18n.Locale()).BotsPermAsk() }
 
-// RolesPermAsk says "Confirm"
+// BotsPermAsk says "Confirm"
 // in the language of msgs.
 //
 // Permission badge and segmented option for a role that asks before writes.
-func (msgs Messages) RolesPermAsk() string {
-	return Catalog.Format(msgs.locale, "rolesPermAsk", nil)
+func (msgs Messages) BotsPermAsk() string {
+	return Catalog.Format(msgs.locale, "botsPermAsk", nil)
 }
 
-// RolesPermSkip says "Auto"
+// BotsPermSkip says "Auto"
 // in the language the app shows.
 //
 // Permission badge and segmented option for a role that skips tool
 // confirmation.
-func RolesPermSkip() string { return In(i18n.Locale()).RolesPermSkip() }
+func BotsPermSkip() string { return In(i18n.Locale()).BotsPermSkip() }
 
-// RolesPermSkip says "Auto"
+// BotsPermSkip says "Auto"
 // in the language of msgs.
 //
 // Permission badge and segmented option for a role that skips tool
 // confirmation.
-func (msgs Messages) RolesPermSkip() string {
-	return Catalog.Format(msgs.locale, "rolesPermSkip", nil)
+func (msgs Messages) BotsPermSkip() string {
+	return Catalog.Format(msgs.locale, "botsPermSkip", nil)
 }
 
-// RolesPermLabel says "Permissions"
+// BotsPermLabel says "Permissions"
 // in the language the app shows.
 //
 // Field label for role permission level.
-func RolesPermLabel() string { return In(i18n.Locale()).RolesPermLabel() }
+func BotsPermLabel() string { return In(i18n.Locale()).BotsPermLabel() }
 
-// RolesPermLabel says "Permissions"
+// BotsPermLabel says "Permissions"
 // in the language of msgs.
 //
 // Field label for role permission level.
-func (msgs Messages) RolesPermLabel() string {
-	return Catalog.Format(msgs.locale, "rolesPermLabel", nil)
+func (msgs Messages) BotsPermLabel() string {
+	return Catalog.Format(msgs.locale, "botsPermLabel", nil)
 }
 
-// RolesPermReadOnlyHint says "Only read-only inspection is allowed; never modifies files and runs concurrently without write conflicts."
+// BotsPermReadOnlyHint says "Only read-only inspection is allowed; never modifies files and runs concurrently without write conflicts."
 // in the language the app shows.
 //
 // Helper hint explaining the read-only role permission.
-func RolesPermReadOnlyHint() string { return In(i18n.Locale()).RolesPermReadOnlyHint() }
+func BotsPermReadOnlyHint() string { return In(i18n.Locale()).BotsPermReadOnlyHint() }
 
-// RolesPermReadOnlyHint says "Only read-only inspection is allowed; never modifies files and runs concurrently without write conflicts."
+// BotsPermReadOnlyHint says "Only read-only inspection is allowed; never modifies files and runs concurrently without write conflicts."
 // in the language of msgs.
 //
 // Helper hint explaining the read-only role permission.
-func (msgs Messages) RolesPermReadOnlyHint() string {
-	return Catalog.Format(msgs.locale, "rolesPermReadOnlyHint", nil)
+func (msgs Messages) BotsPermReadOnlyHint() string {
+	return Catalog.Format(msgs.locale, "botsPermReadOnlyHint", nil)
 }
 
-// RolesPermAskHint says "Confirms file edits and risky commands before execution."
+// BotsPermAskHint says "Confirms file edits and risky commands before execution."
 // in the language the app shows.
 //
 // Helper hint explaining the ask role permission.
-func RolesPermAskHint() string { return In(i18n.Locale()).RolesPermAskHint() }
+func BotsPermAskHint() string { return In(i18n.Locale()).BotsPermAskHint() }
 
-// RolesPermAskHint says "Confirms file edits and risky commands before execution."
+// BotsPermAskHint says "Confirms file edits and risky commands before execution."
 // in the language of msgs.
 //
 // Helper hint explaining the ask role permission.
-func (msgs Messages) RolesPermAskHint() string {
-	return Catalog.Format(msgs.locale, "rolesPermAskHint", nil)
+func (msgs Messages) BotsPermAskHint() string {
+	return Catalog.Format(msgs.locale, "botsPermAskHint", nil)
 }
 
-// RolesPermSkipHint says "Runs commands and edits files without asking for approval."
+// BotsPermSkipHint says "Runs commands and edits files without asking for approval."
 // in the language the app shows.
 //
 // Helper hint explaining the skip role permission.
-func RolesPermSkipHint() string { return In(i18n.Locale()).RolesPermSkipHint() }
+func BotsPermSkipHint() string { return In(i18n.Locale()).BotsPermSkipHint() }
 
-// RolesPermSkipHint says "Runs commands and edits files without asking for approval."
+// BotsPermSkipHint says "Runs commands and edits files without asking for approval."
 // in the language of msgs.
 //
 // Helper hint explaining the skip role permission.
-func (msgs Messages) RolesPermSkipHint() string {
-	return Catalog.Format(msgs.locale, "rolesPermSkipHint", nil)
+func (msgs Messages) BotsPermSkipHint() string {
+	return Catalog.Format(msgs.locale, "botsPermSkipHint", nil)
 }
 
-// RolesNewTitle says "New Role"
+// BotsNewTitle says "New Role"
 // in the language the app shows.
 //
 // Modal title when creating a new role.
-func RolesNewTitle() string { return In(i18n.Locale()).RolesNewTitle() }
+func BotsNewTitle() string { return In(i18n.Locale()).BotsNewTitle() }
 
-// RolesNewTitle says "New Role"
+// BotsNewTitle says "New Role"
 // in the language of msgs.
 //
 // Modal title when creating a new role.
-func (msgs Messages) RolesNewTitle() string {
-	return Catalog.Format(msgs.locale, "rolesNewTitle", nil)
+func (msgs Messages) BotsNewTitle() string {
+	return Catalog.Format(msgs.locale, "botsNewTitle", nil)
 }
 
-// RolesNameLabel says "Role Name"
+// BotsNameLabel says "Role Name"
 // in the language the app shows.
 //
 // Field label for role name.
-func RolesNameLabel() string { return In(i18n.Locale()).RolesNameLabel() }
+func BotsNameLabel() string { return In(i18n.Locale()).BotsNameLabel() }
 
-// RolesNameLabel says "Role Name"
+// BotsNameLabel says "Role Name"
 // in the language of msgs.
 //
 // Field label for role name.
-func (msgs Messages) RolesNameLabel() string {
-	return Catalog.Format(msgs.locale, "rolesNameLabel", nil)
+func (msgs Messages) BotsNameLabel() string {
+	return Catalog.Format(msgs.locale, "botsNameLabel", nil)
 }
 
-// RolesNamePlaceholder says "e.g. Architect, Reviewer, Backend"
+// BotsNamePlaceholder says "e.g. Architect, Reviewer, Backend"
 // in the language the app shows.
 //
 // Placeholder text for role name input.
-func RolesNamePlaceholder() string { return In(i18n.Locale()).RolesNamePlaceholder() }
+func BotsNamePlaceholder() string { return In(i18n.Locale()).BotsNamePlaceholder() }
 
-// RolesNamePlaceholder says "e.g. Architect, Reviewer, Backend"
+// BotsNamePlaceholder says "e.g. Architect, Reviewer, Backend"
 // in the language of msgs.
 //
 // Placeholder text for role name input.
-func (msgs Messages) RolesNamePlaceholder() string {
-	return Catalog.Format(msgs.locale, "rolesNamePlaceholder", nil)
+func (msgs Messages) BotsNamePlaceholder() string {
+	return Catalog.Format(msgs.locale, "botsNamePlaceholder", nil)
 }
 
-// RolesAgentLabel says "Agent & Model"
+// BotsAgentLabel says "Agent & Model"
 // in the language the app shows.
 //
 // Field label for selecting a role's agent and model.
-func RolesAgentLabel() string { return In(i18n.Locale()).RolesAgentLabel() }
+func BotsAgentLabel() string { return In(i18n.Locale()).BotsAgentLabel() }
 
-// RolesAgentLabel says "Agent & Model"
+// BotsAgentLabel says "Agent & Model"
 // in the language of msgs.
 //
 // Field label for selecting a role's agent and model.
-func (msgs Messages) RolesAgentLabel() string {
-	return Catalog.Format(msgs.locale, "rolesAgentLabel", nil)
+func (msgs Messages) BotsAgentLabel() string {
+	return Catalog.Format(msgs.locale, "botsAgentLabel", nil)
 }
 
-// RolesColorLabel says "Badge Color"
+// BotsColorLabel says "Badge Color"
 // in the language the app shows.
 //
 // Field label for selecting a role's badge color.
-func RolesColorLabel() string { return In(i18n.Locale()).RolesColorLabel() }
+func BotsColorLabel() string { return In(i18n.Locale()).BotsColorLabel() }
 
-// RolesColorLabel says "Badge Color"
+// BotsColorLabel says "Badge Color"
 // in the language of msgs.
 //
 // Field label for selecting a role's badge color.
-func (msgs Messages) RolesColorLabel() string {
-	return Catalog.Format(msgs.locale, "rolesColorLabel", nil)
+func (msgs Messages) BotsColorLabel() string {
+	return Catalog.Format(msgs.locale, "botsColorLabel", nil)
 }
 
-// RolesWorkspaceLabel says "Default Workspace (Optional)"
+// BotsWorkspaceLabel says "Default Workspace (Optional)"
 // in the language the app shows.
 //
 // Field label for optional default workspace of a role.
-func RolesWorkspaceLabel() string { return In(i18n.Locale()).RolesWorkspaceLabel() }
+func BotsWorkspaceLabel() string { return In(i18n.Locale()).BotsWorkspaceLabel() }
 
-// RolesWorkspaceLabel says "Default Workspace (Optional)"
+// BotsWorkspaceLabel says "Default Workspace (Optional)"
 // in the language of msgs.
 //
 // Field label for optional default workspace of a role.
-func (msgs Messages) RolesWorkspaceLabel() string {
-	return Catalog.Format(msgs.locale, "rolesWorkspaceLabel", nil)
+func (msgs Messages) BotsWorkspaceLabel() string {
+	return Catalog.Format(msgs.locale, "botsWorkspaceLabel", nil)
 }
 
-// RolesWorkspaceNone says "Auto-select workspace"
+// BotsWorkspaceNone says "Auto-select workspace"
 // in the language the app shows.
 //
 // Option meaning the role has no fixed workspace and uses the group chat's
 // workspace.
-func RolesWorkspaceNone() string { return In(i18n.Locale()).RolesWorkspaceNone() }
+func BotsWorkspaceNone() string { return In(i18n.Locale()).BotsWorkspaceNone() }
 
-// RolesWorkspaceNone says "Auto-select workspace"
+// BotsWorkspaceNone says "Auto-select workspace"
 // in the language of msgs.
 //
 // Option meaning the role has no fixed workspace and uses the group chat's
 // workspace.
-func (msgs Messages) RolesWorkspaceNone() string {
-	return Catalog.Format(msgs.locale, "rolesWorkspaceNone", nil)
+func (msgs Messages) BotsWorkspaceNone() string {
+	return Catalog.Format(msgs.locale, "botsWorkspaceNone", nil)
 }
 
-// RolesPresetArchitectName says "Architect"
+// BotsPresetArchitectName says "Architect"
 // in the language the app shows.
 //
 // Starter preset role name for Architect.
-func RolesPresetArchitectName() string { return In(i18n.Locale()).RolesPresetArchitectName() }
+func BotsPresetArchitectName() string { return In(i18n.Locale()).BotsPresetArchitectName() }
 
-// RolesPresetArchitectName says "Architect"
+// BotsPresetArchitectName says "Architect"
 // in the language of msgs.
 //
 // Starter preset role name for Architect.
-func (msgs Messages) RolesPresetArchitectName() string {
-	return Catalog.Format(msgs.locale, "rolesPresetArchitectName", nil)
+func (msgs Messages) BotsPresetArchitectName() string {
+	return Catalog.Format(msgs.locale, "botsPresetArchitectName", nil)
 }
 
-// RolesPresetArchitectDesc says "Clarify requirements, evaluate tradeoffs, and produce actionable plans without modifying files."
+// BotsPresetArchitectDesc says "Clarify requirements, evaluate tradeoffs, and produce actionable plans without modifying files."
 // in the language the app shows.
 //
 // Starter preset role description for Architect.
-func RolesPresetArchitectDesc() string { return In(i18n.Locale()).RolesPresetArchitectDesc() }
+func BotsPresetArchitectDesc() string { return In(i18n.Locale()).BotsPresetArchitectDesc() }
 
-// RolesPresetArchitectDesc says "Clarify requirements, evaluate tradeoffs, and produce actionable plans without modifying files."
+// BotsPresetArchitectDesc says "Clarify requirements, evaluate tradeoffs, and produce actionable plans without modifying files."
 // in the language of msgs.
 //
 // Starter preset role description for Architect.
-func (msgs Messages) RolesPresetArchitectDesc() string {
-	return Catalog.Format(msgs.locale, "rolesPresetArchitectDesc", nil)
+func (msgs Messages) BotsPresetArchitectDesc() string {
+	return Catalog.Format(msgs.locale, "botsPresetArchitectDesc", nil)
 }
 
-// RolesPresetFrontendName says "Frontend"
+// BotsPresetFrontendName says "Frontend"
 // in the language the app shows.
 //
 // Starter preset role name for Frontend.
-func RolesPresetFrontendName() string { return In(i18n.Locale()).RolesPresetFrontendName() }
+func BotsPresetFrontendName() string { return In(i18n.Locale()).BotsPresetFrontendName() }
 
-// RolesPresetFrontendName says "Frontend"
+// BotsPresetFrontendName says "Frontend"
 // in the language of msgs.
 //
 // Starter preset role name for Frontend.
-func (msgs Messages) RolesPresetFrontendName() string {
-	return Catalog.Format(msgs.locale, "rolesPresetFrontendName", nil)
+func (msgs Messages) BotsPresetFrontendName() string {
+	return Catalog.Format(msgs.locale, "botsPresetFrontendName", nil)
 }
 
-// RolesPresetFrontendDesc says "Implement UI layouts, interactions, and styling following the repository design conventions."
+// BotsPresetFrontendDesc says "Implement UI layouts, interactions, and styling following the repository design conventions."
 // in the language the app shows.
 //
 // Starter preset role description for Frontend.
-func RolesPresetFrontendDesc() string { return In(i18n.Locale()).RolesPresetFrontendDesc() }
+func BotsPresetFrontendDesc() string { return In(i18n.Locale()).BotsPresetFrontendDesc() }
 
-// RolesPresetFrontendDesc says "Implement UI layouts, interactions, and styling following the repository design conventions."
+// BotsPresetFrontendDesc says "Implement UI layouts, interactions, and styling following the repository design conventions."
 // in the language of msgs.
 //
 // Starter preset role description for Frontend.
-func (msgs Messages) RolesPresetFrontendDesc() string {
-	return Catalog.Format(msgs.locale, "rolesPresetFrontendDesc", nil)
+func (msgs Messages) BotsPresetFrontendDesc() string {
+	return Catalog.Format(msgs.locale, "botsPresetFrontendDesc", nil)
 }
 
-// RolesPresetBackendName says "Backend"
+// BotsPresetBackendName says "Backend"
 // in the language the app shows.
 //
 // Starter preset role name for Backend.
-func RolesPresetBackendName() string { return In(i18n.Locale()).RolesPresetBackendName() }
+func BotsPresetBackendName() string { return In(i18n.Locale()).BotsPresetBackendName() }
 
-// RolesPresetBackendName says "Backend"
+// BotsPresetBackendName says "Backend"
 // in the language of msgs.
 //
 // Starter preset role name for Backend.
-func (msgs Messages) RolesPresetBackendName() string {
-	return Catalog.Format(msgs.locale, "rolesPresetBackendName", nil)
+func (msgs Messages) BotsPresetBackendName() string {
+	return Catalog.Format(msgs.locale, "botsPresetBackendName", nil)
 }
 
-// RolesPresetBackendDesc says "Design data models, RPC/API contracts, concurrency safety, and targeted unit tests."
+// BotsPresetBackendDesc says "Design data models, RPC/API contracts, concurrency safety, and targeted unit tests."
 // in the language the app shows.
 //
 // Starter preset role description for Backend.
-func RolesPresetBackendDesc() string { return In(i18n.Locale()).RolesPresetBackendDesc() }
+func BotsPresetBackendDesc() string { return In(i18n.Locale()).BotsPresetBackendDesc() }
 
-// RolesPresetBackendDesc says "Design data models, RPC/API contracts, concurrency safety, and targeted unit tests."
+// BotsPresetBackendDesc says "Design data models, RPC/API contracts, concurrency safety, and targeted unit tests."
 // in the language of msgs.
 //
 // Starter preset role description for Backend.
-func (msgs Messages) RolesPresetBackendDesc() string {
-	return Catalog.Format(msgs.locale, "rolesPresetBackendDesc", nil)
+func (msgs Messages) BotsPresetBackendDesc() string {
+	return Catalog.Format(msgs.locale, "botsPresetBackendDesc", nil)
 }
 
-// RolesPresetReviewerName says "Reviewer"
+// BotsPresetReviewerName says "Reviewer"
 // in the language the app shows.
 //
 // Starter preset role name for Reviewer.
-func RolesPresetReviewerName() string { return In(i18n.Locale()).RolesPresetReviewerName() }
+func BotsPresetReviewerName() string { return In(i18n.Locale()).BotsPresetReviewerName() }
 
-// RolesPresetReviewerName says "Reviewer"
+// BotsPresetReviewerName says "Reviewer"
 // in the language of msgs.
 //
 // Starter preset role name for Reviewer.
-func (msgs Messages) RolesPresetReviewerName() string {
-	return Catalog.Format(msgs.locale, "rolesPresetReviewerName", nil)
+func (msgs Messages) BotsPresetReviewerName() string {
+	return Catalog.Format(msgs.locale, "botsPresetReviewerName", nil)
 }
 
-// RolesPresetReviewerDesc says "Audit code changes for regressions, edge cases, security risks, and test coverage without editing files."
+// BotsPresetReviewerDesc says "Audit code changes for regressions, edge cases, security risks, and test coverage without editing files."
 // in the language the app shows.
 //
 // Starter preset role description for Reviewer.
-func RolesPresetReviewerDesc() string { return In(i18n.Locale()).RolesPresetReviewerDesc() }
+func BotsPresetReviewerDesc() string { return In(i18n.Locale()).BotsPresetReviewerDesc() }
 
-// RolesPresetReviewerDesc says "Audit code changes for regressions, edge cases, security risks, and test coverage without editing files."
+// BotsPresetReviewerDesc says "Audit code changes for regressions, edge cases, security risks, and test coverage without editing files."
 // in the language of msgs.
 //
 // Starter preset role description for Reviewer.
-func (msgs Messages) RolesPresetReviewerDesc() string {
-	return Catalog.Format(msgs.locale, "rolesPresetReviewerDesc", nil)
+func (msgs Messages) BotsPresetReviewerDesc() string {
+	return Catalog.Format(msgs.locale, "botsPresetReviewerDesc", nil)
 }
 
-// RolesDeleteConfirm says "Delete role “{name}”?"
+// BotsDeleteConfirm says "Delete role “{name}”?"
 // in the language the app shows.
 //
 // Confirmation dialog title when deleting a global role.
-func RolesDeleteConfirm(name string) string { return In(i18n.Locale()).RolesDeleteConfirm(name) }
+func BotsDeleteConfirm(name string) string { return In(i18n.Locale()).BotsDeleteConfirm(name) }
 
-// RolesDeleteConfirm says "Delete role “{name}”?"
+// BotsDeleteConfirm says "Delete role “{name}”?"
 // in the language of msgs.
 //
 // Confirmation dialog title when deleting a global role.
-func (msgs Messages) RolesDeleteConfirm(name string) string {
-	return Catalog.Format(msgs.locale, "rolesDeleteConfirm", map[string]any{"name": name})
+func (msgs Messages) BotsDeleteConfirm(name string) string {
+	return Catalog.Format(msgs.locale, "botsDeleteConfirm", map[string]any{"name": name})
 }
 
-// RolesDeleteConfirmBody says "This permanently removes the role from your global library. Existing discussions keep their history."
+// BotsDeleteConfirmBody says "This permanently removes the role from your global library. Existing discussions keep their history."
 // in the language the app shows.
 //
 // Confirmation dialog body when deleting a global role.
-func RolesDeleteConfirmBody() string { return In(i18n.Locale()).RolesDeleteConfirmBody() }
+func BotsDeleteConfirmBody() string { return In(i18n.Locale()).BotsDeleteConfirmBody() }
 
-// RolesDeleteConfirmBody says "This permanently removes the role from your global library. Existing discussions keep their history."
+// BotsDeleteConfirmBody says "This permanently removes the role from your global library. Existing discussions keep their history."
 // in the language of msgs.
 //
 // Confirmation dialog body when deleting a global role.
-func (msgs Messages) RolesDeleteConfirmBody() string {
-	return Catalog.Format(msgs.locale, "rolesDeleteConfirmBody", nil)
+func (msgs Messages) BotsDeleteConfirmBody() string {
+	return Catalog.Format(msgs.locale, "botsDeleteConfirmBody", nil)
 }
 
-// RolesAgentClear says "Unset"
+// BotsAgentClear says "Unset"
 // in the language the app shows.
 //
 // Button label to clear the pinned agent of a role so it follows the caller
 // default.
-func RolesAgentClear() string { return In(i18n.Locale()).RolesAgentClear() }
+func BotsAgentClear() string { return In(i18n.Locale()).BotsAgentClear() }
 
-// RolesAgentClear says "Unset"
+// BotsAgentClear says "Unset"
 // in the language of msgs.
 //
 // Button label to clear the pinned agent of a role so it follows the caller
 // default.
-func (msgs Messages) RolesAgentClear() string {
-	return Catalog.Format(msgs.locale, "rolesAgentClear", nil)
+func (msgs Messages) BotsAgentClear() string {
+	return Catalog.Format(msgs.locale, "botsAgentClear", nil)
 }
 
-// RolesAvatarChoose says "Choose Image…"
+// BotsAvatarChoose says "Choose Image…"
 // in the language the app shows.
 //
 // Button label to pick an image file as the role avatar.
-func RolesAvatarChoose() string { return In(i18n.Locale()).RolesAvatarChoose() }
+func BotsAvatarChoose() string { return In(i18n.Locale()).BotsAvatarChoose() }
 
-// RolesAvatarChoose says "Choose Image…"
+// BotsAvatarChoose says "Choose Image…"
 // in the language of msgs.
 //
 // Button label to pick an image file as the role avatar.
-func (msgs Messages) RolesAvatarChoose() string {
-	return Catalog.Format(msgs.locale, "rolesAvatarChoose", nil)
+func (msgs Messages) BotsAvatarChoose() string {
+	return Catalog.Format(msgs.locale, "botsAvatarChoose", nil)
 }
 
-// RolesAvatarRemove says "Remove Avatar"
+// BotsAvatarRemove says "Remove Avatar"
 // in the language the app shows.
 //
 // Button label to remove the custom avatar of a role and fall back to the
 // badge initial.
-func RolesAvatarRemove() string { return In(i18n.Locale()).RolesAvatarRemove() }
+func BotsAvatarRemove() string { return In(i18n.Locale()).BotsAvatarRemove() }
 
-// RolesAvatarRemove says "Remove Avatar"
+// BotsAvatarRemove says "Remove Avatar"
 // in the language of msgs.
 //
 // Button label to remove the custom avatar of a role and fall back to the
 // badge initial.
-func (msgs Messages) RolesAvatarRemove() string {
-	return Catalog.Format(msgs.locale, "rolesAvatarRemove", nil)
+func (msgs Messages) BotsAvatarRemove() string {
+	return Catalog.Format(msgs.locale, "botsAvatarRemove", nil)
 }
 
-// RolesAvatarPickTitle says "Choose a Role Avatar"
+// BotsAvatarPickTitle says "Choose a Role Avatar"
 // in the language the app shows.
 //
 // File chooser dialog title when picking a custom role avatar.
-func RolesAvatarPickTitle() string { return In(i18n.Locale()).RolesAvatarPickTitle() }
+func BotsAvatarPickTitle() string { return In(i18n.Locale()).BotsAvatarPickTitle() }
 
-// RolesAvatarPickTitle says "Choose a Role Avatar"
+// BotsAvatarPickTitle says "Choose a Role Avatar"
 // in the language of msgs.
 //
 // File chooser dialog title when picking a custom role avatar.
-func (msgs Messages) RolesAvatarPickTitle() string {
-	return Catalog.Format(msgs.locale, "rolesAvatarPickTitle", nil)
+func (msgs Messages) BotsAvatarPickTitle() string {
+	return Catalog.Format(msgs.locale, "botsAvatarPickTitle", nil)
 }
 
-// RolesAvatarHint says "PNG, JPEG, GIF, WebP, or SVG. Transparent backgrounds are kept and cropped to a circle."
+// BotsAvatarHint says "PNG, JPEG, GIF, WebP, or SVG. Transparent backgrounds are kept and cropped to a circle."
 // in the language the app shows.
 //
 // Helper hint below the role avatar buttons.
-func RolesAvatarHint() string { return In(i18n.Locale()).RolesAvatarHint() }
+func BotsAvatarHint() string { return In(i18n.Locale()).BotsAvatarHint() }
 
-// RolesAvatarHint says "PNG, JPEG, GIF, WebP, or SVG. Transparent backgrounds are kept and cropped to a circle."
+// BotsAvatarHint says "PNG, JPEG, GIF, WebP, or SVG. Transparent backgrounds are kept and cropped to a circle."
 // in the language of msgs.
 //
 // Helper hint below the role avatar buttons.
-func (msgs Messages) RolesAvatarHint() string {
-	return Catalog.Format(msgs.locale, "rolesAvatarHint", nil)
+func (msgs Messages) BotsAvatarHint() string {
+	return Catalog.Format(msgs.locale, "botsAvatarHint", nil)
 }
 
-// RolesAvatarImageError says "Couldn’t use this image. Choose a PNG, JPEG, GIF, WebP, or SVG under 20 MB."
+// BotsAvatarImageError says "Couldn’t use this image. Choose a PNG, JPEG, GIF, WebP, or SVG under 20 MB."
 // in the language the app shows.
 //
 // Error text shown in the role editor when the selected avatar image cannot
 // be decoded or is too large.
-func RolesAvatarImageError() string { return In(i18n.Locale()).RolesAvatarImageError() }
+func BotsAvatarImageError() string { return In(i18n.Locale()).BotsAvatarImageError() }
 
-// RolesAvatarImageError says "Couldn’t use this image. Choose a PNG, JPEG, GIF, WebP, or SVG under 20 MB."
+// BotsAvatarImageError says "Couldn’t use this image. Choose a PNG, JPEG, GIF, WebP, or SVG under 20 MB."
 // in the language of msgs.
 //
 // Error text shown in the role editor when the selected avatar image cannot
 // be decoded or is too large.
-func (msgs Messages) RolesAvatarImageError() string {
-	return Catalog.Format(msgs.locale, "rolesAvatarImageError", nil)
+func (msgs Messages) BotsAvatarImageError() string {
+	return Catalog.Format(msgs.locale, "botsAvatarImageError", nil)
 }
 
-// RolesModalSearchPlaceholder says "Search by name, responsibilities, or agent…"
+// BotsModalSearchPlaceholder says "Search by name, responsibilities, or agent…"
 // in the language the app shows.
 //
 // Search input placeholder in the unified role modal.
-func RolesModalSearchPlaceholder() string { return In(i18n.Locale()).RolesModalSearchPlaceholder() }
+func BotsModalSearchPlaceholder() string { return In(i18n.Locale()).BotsModalSearchPlaceholder() }
 
-// RolesModalSearchPlaceholder says "Search by name, responsibilities, or agent…"
+// BotsModalSearchPlaceholder says "Search by name, responsibilities, or agent…"
 // in the language of msgs.
 //
 // Search input placeholder in the unified role modal.
-func (msgs Messages) RolesModalSearchPlaceholder() string {
-	return Catalog.Format(msgs.locale, "rolesModalSearchPlaceholder", nil)
+func (msgs Messages) BotsModalSearchPlaceholder() string {
+	return Catalog.Format(msgs.locale, "botsModalSearchPlaceholder", nil)
 }
 
-// RolesModalPickRecipients says "Select Roles to Mention"
+// BotsModalPickRecipients says "Select Roles to Mention"
 // in the language the app shows.
 //
 // Title of the unified role modal when choosing recipients in a group chat.
-func RolesModalPickRecipients() string { return In(i18n.Locale()).RolesModalPickRecipients() }
+func BotsModalPickRecipients() string { return In(i18n.Locale()).BotsModalPickRecipients() }
 
-// RolesModalPickRecipients says "Select Roles to Mention"
+// BotsModalPickRecipients says "Select Roles to Mention"
 // in the language of msgs.
 //
 // Title of the unified role modal when choosing recipients in a group chat.
-func (msgs Messages) RolesModalPickRecipients() string {
-	return Catalog.Format(msgs.locale, "rolesModalPickRecipients", nil)
+func (msgs Messages) BotsModalPickRecipients() string {
+	return Catalog.Format(msgs.locale, "botsModalPickRecipients", nil)
 }
 
-// RolesModalTemplateNone says "No template (custom)"
+// BotsModalTemplateNone says "No template (custom)"
 // in the language the app shows.
 //
 // Option to clear role template selection when adding a group chat member.
-func RolesModalTemplateNone() string { return In(i18n.Locale()).RolesModalTemplateNone() }
+func BotsModalTemplateNone() string { return In(i18n.Locale()).BotsModalTemplateNone() }
 
-// RolesModalTemplateNone says "No template (custom)"
+// BotsModalTemplateNone says "No template (custom)"
 // in the language of msgs.
 //
 // Option to clear role template selection when adding a group chat member.
-func (msgs Messages) RolesModalTemplateNone() string {
-	return Catalog.Format(msgs.locale, "rolesModalTemplateNone", nil)
+func (msgs Messages) BotsModalTemplateNone() string {
+	return Catalog.Format(msgs.locale, "botsModalTemplateNone", nil)
 }
 
-// RolesModalBrowseOrNew says "Browse All / New Role…"
+// BotsModalBrowseOrNew says "Browse All / New Role…"
 // in the language the app shows.
 //
 // Menu and @-popup footer action that opens the unified role modal to
 // browse or create roles.
-func RolesModalBrowseOrNew() string { return In(i18n.Locale()).RolesModalBrowseOrNew() }
+func BotsModalBrowseOrNew() string { return In(i18n.Locale()).BotsModalBrowseOrNew() }
 
-// RolesModalBrowseOrNew says "Browse All / New Role…"
+// BotsModalBrowseOrNew says "Browse All / New Role…"
 // in the language of msgs.
 //
 // Menu and @-popup footer action that opens the unified role modal to
 // browse or create roles.
-func (msgs Messages) RolesModalBrowseOrNew() string {
-	return Catalog.Format(msgs.locale, "rolesModalBrowseOrNew", nil)
+func (msgs Messages) BotsModalBrowseOrNew() string {
+	return Catalog.Format(msgs.locale, "botsModalBrowseOrNew", nil)
 }
 
-// RolesModalSelectedCount says "{count, plural, =0 {No role selected (everyone)} one {1 role selected} other {# roles selected}}"
+// BotsModalSelectedCount says "{count, plural, =0 {No role selected (everyone)} one {1 role selected} other {# roles selected}}"
 // in the language the app shows.
 //
 // Footer selection summary in multi-select mode of the unified role modal.
-func RolesModalSelectedCount(count int) string {
-	return In(i18n.Locale()).RolesModalSelectedCount(count)
-}
+func BotsModalSelectedCount(count int) string { return In(i18n.Locale()).BotsModalSelectedCount(count) }
 
-// RolesModalSelectedCount says "{count, plural, =0 {No role selected (everyone)} one {1 role selected} other {# roles selected}}"
+// BotsModalSelectedCount says "{count, plural, =0 {No role selected (everyone)} one {1 role selected} other {# roles selected}}"
 // in the language of msgs.
 //
 // Footer selection summary in multi-select mode of the unified role modal.
-func (msgs Messages) RolesModalSelectedCount(count int) string {
-	return Catalog.Format(msgs.locale, "rolesModalSelectedCount", map[string]any{"count": count})
+func (msgs Messages) BotsModalSelectedCount(count int) string {
+	return Catalog.Format(msgs.locale, "botsModalSelectedCount", map[string]any{"count": count})
 }
 
-// RolesModalNoMatches says "No matching roles. Create one right here."
+// BotsModalNoMatches says "No matching roles. Create one right here."
 // in the language the app shows.
 //
 // Empty search result text inside the unified role modal.
-func RolesModalNoMatches() string { return In(i18n.Locale()).RolesModalNoMatches() }
+func BotsModalNoMatches() string { return In(i18n.Locale()).BotsModalNoMatches() }
 
-// RolesModalNoMatches says "No matching roles. Create one right here."
+// BotsModalNoMatches says "No matching roles. Create one right here."
 // in the language of msgs.
 //
 // Empty search result text inside the unified role modal.
-func (msgs Messages) RolesModalNoMatches() string {
-	return Catalog.Format(msgs.locale, "rolesModalNoMatches", nil)
+func (msgs Messages) BotsModalNoMatches() string {
+	return Catalog.Format(msgs.locale, "botsModalNoMatches", nil)
 }
 
-// RolesModalConfirm says "Confirm"
+// BotsModalConfirm says "Confirm"
 // in the language the app shows.
 //
 // Primary confirm button label in multi-select mode of the unified role
 // modal.
-func RolesModalConfirm() string { return In(i18n.Locale()).RolesModalConfirm() }
+func BotsModalConfirm() string { return In(i18n.Locale()).BotsModalConfirm() }
 
-// RolesModalConfirm says "Confirm"
+// BotsModalConfirm says "Confirm"
 // in the language of msgs.
 //
 // Primary confirm button label in multi-select mode of the unified role
 // modal.
-func (msgs Messages) RolesModalConfirm() string {
-	return Catalog.Format(msgs.locale, "rolesModalConfirm", nil)
+func (msgs Messages) BotsModalConfirm() string {
+	return Catalog.Format(msgs.locale, "botsModalConfirm", nil)
 }
 
-// RolesPresetsAdded says "{count, plural, one {Imported 1 starter role} other {Imported # starter roles}}"
+// BotsPresetsAdded says "{count, plural, one {Imported 1 starter role} other {Imported # starter roles}}"
 // in the language the app shows.
 //
 // Feedback text shown after importing missing starter preset roles.
-func RolesPresetsAdded(count int) string { return In(i18n.Locale()).RolesPresetsAdded(count) }
+func BotsPresetsAdded(count int) string { return In(i18n.Locale()).BotsPresetsAdded(count) }
 
-// RolesPresetsAdded says "{count, plural, one {Imported 1 starter role} other {Imported # starter roles}}"
+// BotsPresetsAdded says "{count, plural, one {Imported 1 starter role} other {Imported # starter roles}}"
 // in the language of msgs.
 //
 // Feedback text shown after importing missing starter preset roles.
-func (msgs Messages) RolesPresetsAdded(count int) string {
-	return Catalog.Format(msgs.locale, "rolesPresetsAdded", map[string]any{"count": count})
+func (msgs Messages) BotsPresetsAdded(count int) string {
+	return Catalog.Format(msgs.locale, "botsPresetsAdded", map[string]any{"count": count})
 }
 
-// RolesPresetsAllExist says "All starter roles are already in your library."
+// BotsPresetsAllExist says "All starter roles are already in your library."
 // in the language the app shows.
 //
 // Feedback text shown when importing starter roles finds all presets
 // already exist.
-func RolesPresetsAllExist() string { return In(i18n.Locale()).RolesPresetsAllExist() }
+func BotsPresetsAllExist() string { return In(i18n.Locale()).BotsPresetsAllExist() }
 
-// RolesPresetsAllExist says "All starter roles are already in your library."
+// BotsPresetsAllExist says "All starter roles are already in your library."
 // in the language of msgs.
 //
 // Feedback text shown when importing starter roles finds all presets
 // already exist.
-func (msgs Messages) RolesPresetsAllExist() string {
-	return Catalog.Format(msgs.locale, "rolesPresetsAllExist", nil)
+func (msgs Messages) BotsPresetsAllExist() string {
+	return Catalog.Format(msgs.locale, "botsPresetsAllExist", nil)
 }
 
-// RolesLaunchMenu says "Bots"
+// BotsLaunchMenu says "Bots"
 // in the language the app shows.
 //
 // Submenu in the new terminal and workspace menus to launch a standalone
 // terminal using a global bot.
-func RolesLaunchMenu() string { return In(i18n.Locale()).RolesLaunchMenu() }
+func BotsLaunchMenu() string { return In(i18n.Locale()).BotsLaunchMenu() }
 
-// RolesLaunchMenu says "Bots"
+// BotsLaunchMenu says "Bots"
 // in the language of msgs.
 //
 // Submenu in the new terminal and workspace menus to launch a standalone
 // terminal using a global bot.
-func (msgs Messages) RolesLaunchMenu() string {
-	return Catalog.Format(msgs.locale, "rolesLaunchMenu", nil)
+func (msgs Messages) BotsLaunchMenu() string {
+	return Catalog.Format(msgs.locale, "botsLaunchMenu", nil)
 }
 
-// RolesManageMenu says "Manage Bots…"
+// BotsManageMenu says "Manage Bots…"
 // in the language the app shows.
 //
 // Item at the bottom of the Bots submenu that opens the standalone Bots
 // window.
-func RolesManageMenu() string { return In(i18n.Locale()).RolesManageMenu() }
+func BotsManageMenu() string { return In(i18n.Locale()).BotsManageMenu() }
 
-// RolesManageMenu says "Manage Bots…"
+// BotsManageMenu says "Manage Bots…"
 // in the language of msgs.
 //
 // Item at the bottom of the Bots submenu that opens the standalone Bots
 // window.
-func (msgs Messages) RolesManageMenu() string {
-	return Catalog.Format(msgs.locale, "rolesManageMenu", nil)
+func (msgs Messages) BotsManageMenu() string {
+	return Catalog.Format(msgs.locale, "botsManageMenu", nil)
 }
 
-// RolesRepoImport says "Save to Library"
+// BotsRepoImport says "Save to Library"
 // in the language the app shows.
 //
 // Button on a repository-discovered role card to copy it into the local
 // role library.
-func RolesRepoImport() string { return In(i18n.Locale()).RolesRepoImport() }
+func BotsRepoImport() string { return In(i18n.Locale()).BotsRepoImport() }
 
-// RolesRepoImport says "Save to Library"
+// BotsRepoImport says "Save to Library"
 // in the language of msgs.
 //
 // Button on a repository-discovered role card to copy it into the local
 // role library.
-func (msgs Messages) RolesRepoImport() string {
-	return Catalog.Format(msgs.locale, "rolesRepoImport", nil)
+func (msgs Messages) BotsRepoImport() string {
+	return Catalog.Format(msgs.locale, "botsRepoImport", nil)
 }
 
-// RolesRepoImported says "Saved “{name}” to your role library"
+// BotsRepoImported says "Saved “{name}” to your role library"
 // in the language the app shows.
 //
 // Notice shown after importing a repository-discovered role into the local
 // library.
-func RolesRepoImported(name string) string { return In(i18n.Locale()).RolesRepoImported(name) }
+func BotsRepoImported(name string) string { return In(i18n.Locale()).BotsRepoImported(name) }
 
-// RolesRepoImported says "Saved “{name}” to your role library"
+// BotsRepoImported says "Saved “{name}” to your role library"
 // in the language of msgs.
 //
 // Notice shown after importing a repository-discovered role into the local
 // library.
-func (msgs Messages) RolesRepoImported(name string) string {
-	return Catalog.Format(msgs.locale, "rolesRepoImported", map[string]any{"name": name})
+func (msgs Messages) BotsRepoImported(name string) string {
+	return Catalog.Format(msgs.locale, "botsRepoImported", map[string]any{"name": name})
 }
 
-// RolesEditTabBase says "Basic"
+// BotsEditTabBase says "Basic"
 // in the language the app shows.
 //
 // First tab in the role editor for identity, model, permission, and
 // description.
-func RolesEditTabBase() string { return In(i18n.Locale()).RolesEditTabBase() }
+func BotsEditTabBase() string { return In(i18n.Locale()).BotsEditTabBase() }
 
-// RolesEditTabBase says "Basic"
+// BotsEditTabBase says "Basic"
 // in the language of msgs.
 //
 // First tab in the role editor for identity, model, permission, and
 // description.
-func (msgs Messages) RolesEditTabBase() string {
-	return Catalog.Format(msgs.locale, "rolesEditTabBase", nil)
+func (msgs Messages) BotsEditTabBase() string {
+	return Catalog.Format(msgs.locale, "botsEditTabBase", nil)
 }
 
-// RolesEditTabCaps says "Capabilities"
+// BotsEditTabCaps says "Capabilities"
 // in the language the app shows.
 //
 // Second tab in the role editor for skills, write paths, hosts, and
 // scripts.
-func RolesEditTabCaps() string { return In(i18n.Locale()).RolesEditTabCaps() }
+func BotsEditTabCaps() string { return In(i18n.Locale()).BotsEditTabCaps() }
 
-// RolesEditTabCaps says "Capabilities"
+// BotsEditTabCaps says "Capabilities"
 // in the language of msgs.
 //
 // Second tab in the role editor for skills, write paths, hosts, and
 // scripts.
-func (msgs Messages) RolesEditTabCaps() string {
-	return Catalog.Format(msgs.locale, "rolesEditTabCaps", nil)
+func (msgs Messages) BotsEditTabCaps() string {
+	return Catalog.Format(msgs.locale, "botsEditTabCaps", nil)
 }
 
-// RolesAIGenPlaceholder says "Describe the role you want (e.g. Go concurrency reviewer)…"
+// BotsAIGenPlaceholder says "Describe the role you want (e.g. Go concurrency reviewer)…"
 // in the language the app shows.
 //
 // Placeholder for the one-sentence AI role generator input.
-func RolesAIGenPlaceholder() string { return In(i18n.Locale()).RolesAIGenPlaceholder() }
+func BotsAIGenPlaceholder() string { return In(i18n.Locale()).BotsAIGenPlaceholder() }
 
-// RolesAIGenPlaceholder says "Describe the role you want (e.g. Go concurrency reviewer)…"
+// BotsAIGenPlaceholder says "Describe the role you want (e.g. Go concurrency reviewer)…"
 // in the language of msgs.
 //
 // Placeholder for the one-sentence AI role generator input.
-func (msgs Messages) RolesAIGenPlaceholder() string {
-	return Catalog.Format(msgs.locale, "rolesAIGenPlaceholder", nil)
+func (msgs Messages) BotsAIGenPlaceholder() string {
+	return Catalog.Format(msgs.locale, "botsAIGenPlaceholder", nil)
 }
 
-// RolesAIGenAction says "AI Fill"
+// BotsAIGenAction says "AI Fill"
 // in the language the app shows.
 //
 // Button that asks an installed CLI agent to draft role fields from a
 // sentence.
-func RolesAIGenAction() string { return In(i18n.Locale()).RolesAIGenAction() }
+func BotsAIGenAction() string { return In(i18n.Locale()).BotsAIGenAction() }
 
-// RolesAIGenAction says "AI Fill"
+// BotsAIGenAction says "AI Fill"
 // in the language of msgs.
 //
 // Button that asks an installed CLI agent to draft role fields from a
 // sentence.
-func (msgs Messages) RolesAIGenAction() string {
-	return Catalog.Format(msgs.locale, "rolesAIGenAction", nil)
+func (msgs Messages) BotsAIGenAction() string {
+	return Catalog.Format(msgs.locale, "botsAIGenAction", nil)
 }
 
-// RolesAIGenRunning says "Generating…"
+// BotsAIGenRunning says "Generating…"
 // in the language the app shows.
 //
 // Button label while AI role generation is running.
-func RolesAIGenRunning() string { return In(i18n.Locale()).RolesAIGenRunning() }
+func BotsAIGenRunning() string { return In(i18n.Locale()).BotsAIGenRunning() }
 
-// RolesAIGenRunning says "Generating…"
+// BotsAIGenRunning says "Generating…"
 // in the language of msgs.
 //
 // Button label while AI role generation is running.
-func (msgs Messages) RolesAIGenRunning() string {
-	return Catalog.Format(msgs.locale, "rolesAIGenRunning", nil)
+func (msgs Messages) BotsAIGenRunning() string {
+	return Catalog.Format(msgs.locale, "botsAIGenRunning", nil)
 }
 
-// RolesAIGenDone says "Draft filled — review and save."
+// BotsAIGenDone says "Draft filled — review and save."
 // in the language the app shows.
 //
 // Confirmation text shown after AI role generation fills the form.
-func RolesAIGenDone() string { return In(i18n.Locale()).RolesAIGenDone() }
+func BotsAIGenDone() string { return In(i18n.Locale()).BotsAIGenDone() }
 
-// RolesAIGenDone says "Draft filled — review and save."
+// BotsAIGenDone says "Draft filled — review and save."
 // in the language of msgs.
 //
 // Confirmation text shown after AI role generation fills the form.
-func (msgs Messages) RolesAIGenDone() string {
-	return Catalog.Format(msgs.locale, "rolesAIGenDone", nil)
+func (msgs Messages) BotsAIGenDone() string {
+	return Catalog.Format(msgs.locale, "botsAIGenDone", nil)
 }
 
-// RolesSkillsLabel says "Mounted Skills"
+// BotsSkillsLabel says "Mounted Skills"
 // in the language the app shows.
 //
 // Field label for selecting installed skills to mount on a role.
-func RolesSkillsLabel() string { return In(i18n.Locale()).RolesSkillsLabel() }
+func BotsSkillsLabel() string { return In(i18n.Locale()).BotsSkillsLabel() }
 
-// RolesSkillsLabel says "Mounted Skills"
+// BotsSkillsLabel says "Mounted Skills"
 // in the language of msgs.
 //
 // Field label for selecting installed skills to mount on a role.
-func (msgs Messages) RolesSkillsLabel() string {
-	return Catalog.Format(msgs.locale, "rolesSkillsLabel", nil)
+func (msgs Messages) BotsSkillsLabel() string {
+	return Catalog.Format(msgs.locale, "botsSkillsLabel", nil)
 }
 
-// RolesSkillsSearchPlaceholder says "Filter installed skills…"
+// BotsSkillsSearchPlaceholder says "Filter installed skills…"
 // in the language the app shows.
 //
 // Placeholder for filtering installed skills inside the role editor.
-func RolesSkillsSearchPlaceholder() string { return In(i18n.Locale()).RolesSkillsSearchPlaceholder() }
+func BotsSkillsSearchPlaceholder() string { return In(i18n.Locale()).BotsSkillsSearchPlaceholder() }
 
-// RolesSkillsSearchPlaceholder says "Filter installed skills…"
+// BotsSkillsSearchPlaceholder says "Filter installed skills…"
 // in the language of msgs.
 //
 // Placeholder for filtering installed skills inside the role editor.
-func (msgs Messages) RolesSkillsSearchPlaceholder() string {
-	return Catalog.Format(msgs.locale, "rolesSkillsSearchPlaceholder", nil)
+func (msgs Messages) BotsSkillsSearchPlaceholder() string {
+	return Catalog.Format(msgs.locale, "botsSkillsSearchPlaceholder", nil)
 }
 
-// RolesSkillsEmpty says "No installed skills found on this Mac."
+// BotsSkillsEmpty says "No installed skills found on this Mac."
 // in the language the app shows.
 //
 // Empty state text when no installed skills are available to mount.
-func RolesSkillsEmpty() string { return In(i18n.Locale()).RolesSkillsEmpty() }
+func BotsSkillsEmpty() string { return In(i18n.Locale()).BotsSkillsEmpty() }
 
-// RolesSkillsEmpty says "No installed skills found on this Mac."
+// BotsSkillsEmpty says "No installed skills found on this Mac."
 // in the language of msgs.
 //
 // Empty state text when no installed skills are available to mount.
-func (msgs Messages) RolesSkillsEmpty() string {
-	return Catalog.Format(msgs.locale, "rolesSkillsEmpty", nil)
+func (msgs Messages) BotsSkillsEmpty() string {
+	return Catalog.Format(msgs.locale, "botsSkillsEmpty", nil)
 }
 
-// RolesSkillsSelectedCount says "{count, plural, =0 {None mounted} one {# mounted} other {# mounted}}"
+// BotsSkillsSelectedCount says "{count, plural, =0 {None mounted} one {# mounted} other {# mounted}}"
 // in the language the app shows.
 //
 // Summary count of skills mounted on the role.
-func RolesSkillsSelectedCount(count int) string {
-	return In(i18n.Locale()).RolesSkillsSelectedCount(count)
+func BotsSkillsSelectedCount(count int) string {
+	return In(i18n.Locale()).BotsSkillsSelectedCount(count)
 }
 
-// RolesSkillsSelectedCount says "{count, plural, =0 {None mounted} one {# mounted} other {# mounted}}"
+// BotsSkillsSelectedCount says "{count, plural, =0 {None mounted} one {# mounted} other {# mounted}}"
 // in the language of msgs.
 //
 // Summary count of skills mounted on the role.
-func (msgs Messages) RolesSkillsSelectedCount(count int) string {
-	return Catalog.Format(msgs.locale, "rolesSkillsSelectedCount", map[string]any{"count": count})
+func (msgs Messages) BotsSkillsSelectedCount(count int) string {
+	return Catalog.Format(msgs.locale, "botsSkillsSelectedCount", map[string]any{"count": count})
 }
 
-// RolesWritePathsLabel says "Allowed Write Paths"
+// BotsWritePathsLabel says "Allowed Write Paths"
 // in the language the app shows.
 //
 // Field label for configuring allowed file write path globs for a role.
-func RolesWritePathsLabel() string { return In(i18n.Locale()).RolesWritePathsLabel() }
+func BotsWritePathsLabel() string { return In(i18n.Locale()).BotsWritePathsLabel() }
 
-// RolesWritePathsLabel says "Allowed Write Paths"
+// BotsWritePathsLabel says "Allowed Write Paths"
 // in the language of msgs.
 //
 // Field label for configuring allowed file write path globs for a role.
-func (msgs Messages) RolesWritePathsLabel() string {
-	return Catalog.Format(msgs.locale, "rolesWritePathsLabel", nil)
+func (msgs Messages) BotsWritePathsLabel() string {
+	return Catalog.Format(msgs.locale, "botsWritePathsLabel", nil)
 }
 
-// RolesWritePathsPlaceholder says "e.g. internal/app/** or docs/**"
+// BotsWritePathsPlaceholder says "e.g. internal/app/** or docs/**"
 // in the language the app shows.
 //
 // Placeholder for adding an allowed write path pattern.
-func RolesWritePathsPlaceholder() string { return In(i18n.Locale()).RolesWritePathsPlaceholder() }
+func BotsWritePathsPlaceholder() string { return In(i18n.Locale()).BotsWritePathsPlaceholder() }
 
-// RolesWritePathsPlaceholder says "e.g. internal/app/** or docs/**"
+// BotsWritePathsPlaceholder says "e.g. internal/app/** or docs/**"
 // in the language of msgs.
 //
 // Placeholder for adding an allowed write path pattern.
-func (msgs Messages) RolesWritePathsPlaceholder() string {
-	return Catalog.Format(msgs.locale, "rolesWritePathsPlaceholder", nil)
+func (msgs Messages) BotsWritePathsPlaceholder() string {
+	return Catalog.Format(msgs.locale, "botsWritePathsPlaceholder", nil)
 }
 
-// RolesWritePathsReadOnlyHint says "Read-only roles cannot modify any files."
+// BotsWritePathsReadOnlyHint says "Read-only roles cannot modify any files."
 // in the language the app shows.
 //
 // Hint shown in place of write path controls when role permission is
 // read-only.
-func RolesWritePathsReadOnlyHint() string { return In(i18n.Locale()).RolesWritePathsReadOnlyHint() }
+func BotsWritePathsReadOnlyHint() string { return In(i18n.Locale()).BotsWritePathsReadOnlyHint() }
 
-// RolesWritePathsReadOnlyHint says "Read-only roles cannot modify any files."
+// BotsWritePathsReadOnlyHint says "Read-only roles cannot modify any files."
 // in the language of msgs.
 //
 // Hint shown in place of write path controls when role permission is
 // read-only.
-func (msgs Messages) RolesWritePathsReadOnlyHint() string {
-	return Catalog.Format(msgs.locale, "rolesWritePathsReadOnlyHint", nil)
+func (msgs Messages) BotsWritePathsReadOnlyHint() string {
+	return Catalog.Format(msgs.locale, "botsWritePathsReadOnlyHint", nil)
 }
 
-// RolesWritePathsEmptyHint says "Leave empty to allow editing any file in the workspace. Enforced via PreToolUse hooks for Claude and Antigravity."
+// BotsWritePathsEmptyHint says "Leave empty to allow editing any file in the workspace. Enforced via PreToolUse hooks for Claude and Antigravity."
 // in the language the app shows.
 //
 // Hint shown when no write path restrictions are configured.
-func RolesWritePathsEmptyHint() string { return In(i18n.Locale()).RolesWritePathsEmptyHint() }
+func BotsWritePathsEmptyHint() string { return In(i18n.Locale()).BotsWritePathsEmptyHint() }
 
-// RolesWritePathsEmptyHint says "Leave empty to allow editing any file in the workspace. Enforced via PreToolUse hooks for Claude and Antigravity."
+// BotsWritePathsEmptyHint says "Leave empty to allow editing any file in the workspace. Enforced via PreToolUse hooks for Claude and Antigravity."
 // in the language of msgs.
 //
 // Hint shown when no write path restrictions are configured.
-func (msgs Messages) RolesWritePathsEmptyHint() string {
-	return Catalog.Format(msgs.locale, "rolesWritePathsEmptyHint", nil)
+func (msgs Messages) BotsWritePathsEmptyHint() string {
+	return Catalog.Format(msgs.locale, "botsWritePathsEmptyHint", nil)
 }
 
-// RolesWritePathsEngineHint says "Hard hook enforcement applies to Claude and Antigravity file write tools; Codex and Grok treat this list as prompt gu…"
+// BotsWritePathsEngineHint says "Hard hook enforcement applies to Claude and Antigravity file write tools; Codex and Grok treat this list as prompt gu…"
 // in the language the app shows.
 //
 // Hint explaining which engines enforce WritePaths at the hook layer versus
 // prompt-only guidance.
-func RolesWritePathsEngineHint() string { return In(i18n.Locale()).RolesWritePathsEngineHint() }
+func BotsWritePathsEngineHint() string { return In(i18n.Locale()).BotsWritePathsEngineHint() }
 
-// RolesWritePathsEngineHint says "Hard hook enforcement applies to Claude and Antigravity file write tools; Codex and Grok treat this list as prompt gu…"
+// BotsWritePathsEngineHint says "Hard hook enforcement applies to Claude and Antigravity file write tools; Codex and Grok treat this list as prompt gu…"
 // in the language of msgs.
 //
 // Hint explaining which engines enforce WritePaths at the hook layer versus
 // prompt-only guidance.
-func (msgs Messages) RolesWritePathsEngineHint() string {
-	return Catalog.Format(msgs.locale, "rolesWritePathsEngineHint", nil)
+func (msgs Messages) BotsWritePathsEngineHint() string {
+	return Catalog.Format(msgs.locale, "botsWritePathsEngineHint", nil)
 }
 
-// RolesReadOnlyHostsLabel says "Read-Only Allowed Hosts"
+// BotsReadOnlyHostsLabel says "Read-Only Allowed Hosts"
 // in the language the app shows.
 //
 // Field label for read-only HTTP hosts allowed for this role.
-func RolesReadOnlyHostsLabel() string { return In(i18n.Locale()).RolesReadOnlyHostsLabel() }
+func BotsReadOnlyHostsLabel() string { return In(i18n.Locale()).BotsReadOnlyHostsLabel() }
 
-// RolesReadOnlyHostsLabel says "Read-Only Allowed Hosts"
+// BotsReadOnlyHostsLabel says "Read-Only Allowed Hosts"
 // in the language of msgs.
 //
 // Field label for read-only HTTP hosts allowed for this role.
-func (msgs Messages) RolesReadOnlyHostsLabel() string {
-	return Catalog.Format(msgs.locale, "rolesReadOnlyHostsLabel", nil)
+func (msgs Messages) BotsReadOnlyHostsLabel() string {
+	return Catalog.Format(msgs.locale, "botsReadOnlyHostsLabel", nil)
 }
 
-// RolesReadOnlyHostsPlaceholder says "e.g. sentry.example.com"
+// BotsReadOnlyHostsPlaceholder says "e.g. sentry.example.com"
 // in the language the app shows.
 //
 // Placeholder for adding an allowed read-only host.
-func RolesReadOnlyHostsPlaceholder() string { return In(i18n.Locale()).RolesReadOnlyHostsPlaceholder() }
+func BotsReadOnlyHostsPlaceholder() string { return In(i18n.Locale()).BotsReadOnlyHostsPlaceholder() }
 
-// RolesReadOnlyHostsPlaceholder says "e.g. sentry.example.com"
+// BotsReadOnlyHostsPlaceholder says "e.g. sentry.example.com"
 // in the language of msgs.
 //
 // Placeholder for adding an allowed read-only host.
-func (msgs Messages) RolesReadOnlyHostsPlaceholder() string {
-	return Catalog.Format(msgs.locale, "rolesReadOnlyHostsPlaceholder", nil)
+func (msgs Messages) BotsReadOnlyHostsPlaceholder() string {
+	return Catalog.Format(msgs.locale, "botsReadOnlyHostsPlaceholder", nil)
 }
 
-// RolesTrustedScriptsLabel says "Trusted Scripts"
+// BotsTrustedScriptsLabel says "Trusted Scripts"
 // in the language the app shows.
 //
 // Field label for trusted read-only script paths allowed for this role.
-func RolesTrustedScriptsLabel() string { return In(i18n.Locale()).RolesTrustedScriptsLabel() }
+func BotsTrustedScriptsLabel() string { return In(i18n.Locale()).BotsTrustedScriptsLabel() }
 
-// RolesTrustedScriptsLabel says "Trusted Scripts"
+// BotsTrustedScriptsLabel says "Trusted Scripts"
 // in the language of msgs.
 //
 // Field label for trusted read-only script paths allowed for this role.
-func (msgs Messages) RolesTrustedScriptsLabel() string {
-	return Catalog.Format(msgs.locale, "rolesTrustedScriptsLabel", nil)
+func (msgs Messages) BotsTrustedScriptsLabel() string {
+	return Catalog.Format(msgs.locale, "botsTrustedScriptsLabel", nil)
 }
 
-// RolesTrustedScriptsPlaceholder says "e.g. /usr/local/bin/diag.sh"
+// BotsTrustedScriptsPlaceholder says "e.g. /usr/local/bin/diag.sh"
 // in the language the app shows.
 //
 // Placeholder for adding a trusted script path.
-func RolesTrustedScriptsPlaceholder() string {
-	return In(i18n.Locale()).RolesTrustedScriptsPlaceholder()
-}
+func BotsTrustedScriptsPlaceholder() string { return In(i18n.Locale()).BotsTrustedScriptsPlaceholder() }
 
-// RolesTrustedScriptsPlaceholder says "e.g. /usr/local/bin/diag.sh"
+// BotsTrustedScriptsPlaceholder says "e.g. /usr/local/bin/diag.sh"
 // in the language of msgs.
 //
 // Placeholder for adding a trusted script path.
-func (msgs Messages) RolesTrustedScriptsPlaceholder() string {
-	return Catalog.Format(msgs.locale, "rolesTrustedScriptsPlaceholder", nil)
+func (msgs Messages) BotsTrustedScriptsPlaceholder() string {
+	return Catalog.Format(msgs.locale, "botsTrustedScriptsPlaceholder", nil)
 }
 
-// RolesChipAdd says "Add"
+// BotsChipAdd says "Add"
 // in the language the app shows.
 //
 // Button to append an item to a role capability list (write paths, hosts,
 // scripts).
-func RolesChipAdd() string { return In(i18n.Locale()).RolesChipAdd() }
+func BotsChipAdd() string { return In(i18n.Locale()).BotsChipAdd() }
 
-// RolesChipAdd says "Add"
+// BotsChipAdd says "Add"
 // in the language of msgs.
 //
 // Button to append an item to a role capability list (write paths, hosts,
 // scripts).
-func (msgs Messages) RolesChipAdd() string {
-	return Catalog.Format(msgs.locale, "rolesChipAdd", nil)
+func (msgs Messages) BotsChipAdd() string {
+	return Catalog.Format(msgs.locale, "botsChipAdd", nil)
 }
 
-// RolesChipRemove says "Remove"
+// BotsChipRemove says "Remove"
 // in the language the app shows.
 //
 // Tooltip/label for removing a chip from a role capability list.
-func RolesChipRemove() string { return In(i18n.Locale()).RolesChipRemove() }
+func BotsChipRemove() string { return In(i18n.Locale()).BotsChipRemove() }
 
-// RolesChipRemove says "Remove"
+// BotsChipRemove says "Remove"
 // in the language of msgs.
 //
 // Tooltip/label for removing a chip from a role capability list.
-func (msgs Messages) RolesChipRemove() string {
-	return Catalog.Format(msgs.locale, "rolesChipRemove", nil)
+func (msgs Messages) BotsChipRemove() string {
+	return Catalog.Format(msgs.locale, "botsChipRemove", nil)
 }
 
-// RolesMemoryHint says "Injected into bot chats, terminals, tasks, and schedules. Use /posse-learn to capture lessons cleanly."
+// BotsMemoryHint says "Injected into bot chats, terminals, tasks, and schedules. Use /posse-learn to capture lessons cleanly."
 // in the language the app shows.
 //
 // Explanation of how role long-term memory is stored and injected.
-func RolesMemoryHint() string { return In(i18n.Locale()).RolesMemoryHint() }
+func BotsMemoryHint() string { return In(i18n.Locale()).BotsMemoryHint() }
 
-// RolesMemoryHint says "Injected into bot chats, terminals, tasks, and schedules. Use /posse-learn to capture lessons cleanly."
+// BotsMemoryHint says "Injected into bot chats, terminals, tasks, and schedules. Use /posse-learn to capture lessons cleanly."
 // in the language of msgs.
 //
 // Explanation of how role long-term memory is stored and injected.
-func (msgs Messages) RolesMemoryHint() string {
-	return Catalog.Format(msgs.locale, "rolesMemoryHint", nil)
+func (msgs Messages) BotsMemoryHint() string {
+	return Catalog.Format(msgs.locale, "botsMemoryHint", nil)
 }
 
-// RolesMemoryPlaceholder says "Record project conventions, pitfalls, review checklists, or preferences for this role…"
+// BotsMemoryPlaceholder says "Record project conventions, pitfalls, review checklists, or preferences for this role…"
 // in the language the app shows.
 //
 // Placeholder text inside the role long-term memory text area.
-func RolesMemoryPlaceholder() string { return In(i18n.Locale()).RolesMemoryPlaceholder() }
+func BotsMemoryPlaceholder() string { return In(i18n.Locale()).BotsMemoryPlaceholder() }
 
-// RolesMemoryPlaceholder says "Record project conventions, pitfalls, review checklists, or preferences for this role…"
+// BotsMemoryPlaceholder says "Record project conventions, pitfalls, review checklists, or preferences for this role…"
 // in the language of msgs.
 //
 // Placeholder text inside the role long-term memory text area.
-func (msgs Messages) RolesMemoryPlaceholder() string {
-	return Catalog.Format(msgs.locale, "rolesMemoryPlaceholder", nil)
+func (msgs Messages) BotsMemoryPlaceholder() string {
+	return Catalog.Format(msgs.locale, "botsMemoryPlaceholder", nil)
 }
 
-// RolesMemoryQuickPlaceholder says "Quickly append one note (Enter to add)…"
+// BotsMemoryQuickPlaceholder says "Quickly append one note (Enter to add)…"
 // in the language the app shows.
 //
 // Placeholder for the single-line quick note input in the role memory tab.
-func RolesMemoryQuickPlaceholder() string { return In(i18n.Locale()).RolesMemoryQuickPlaceholder() }
+func BotsMemoryQuickPlaceholder() string { return In(i18n.Locale()).BotsMemoryQuickPlaceholder() }
 
-// RolesMemoryQuickPlaceholder says "Quickly append one note (Enter to add)…"
+// BotsMemoryQuickPlaceholder says "Quickly append one note (Enter to add)…"
 // in the language of msgs.
 //
 // Placeholder for the single-line quick note input in the role memory tab.
-func (msgs Messages) RolesMemoryQuickPlaceholder() string {
-	return Catalog.Format(msgs.locale, "rolesMemoryQuickPlaceholder", nil)
+func (msgs Messages) BotsMemoryQuickPlaceholder() string {
+	return Catalog.Format(msgs.locale, "botsMemoryQuickPlaceholder", nil)
 }
 
-// RolesMemoryClear says "Clear"
+// BotsMemoryClear says "Clear"
 // in the language the app shows.
 //
 // Button to clear the role's long-term memory text.
-func RolesMemoryClear() string { return In(i18n.Locale()).RolesMemoryClear() }
+func BotsMemoryClear() string { return In(i18n.Locale()).BotsMemoryClear() }
 
-// RolesMemoryClear says "Clear"
+// BotsMemoryClear says "Clear"
 // in the language of msgs.
 //
 // Button to clear the role's long-term memory text.
-func (msgs Messages) RolesMemoryClear() string {
-	return Catalog.Format(msgs.locale, "rolesMemoryClear", nil)
+func (msgs Messages) BotsMemoryClear() string {
+	return Catalog.Format(msgs.locale, "botsMemoryClear", nil)
 }
 
-// RolesMemoryLoading says "Loading memory…"
+// BotsMemoryLoading says "Loading memory…"
 // in the language the app shows.
 //
 // Status text while loading existing role memory from daemon.
-func RolesMemoryLoading() string { return In(i18n.Locale()).RolesMemoryLoading() }
+func BotsMemoryLoading() string { return In(i18n.Locale()).BotsMemoryLoading() }
 
-// RolesMemoryLoading says "Loading memory…"
+// BotsMemoryLoading says "Loading memory…"
 // in the language of msgs.
 //
 // Status text while loading existing role memory from daemon.
-func (msgs Messages) RolesMemoryLoading() string {
-	return Catalog.Format(msgs.locale, "rolesMemoryLoading", nil)
+func (msgs Messages) BotsMemoryLoading() string {
+	return Catalog.Format(msgs.locale, "botsMemoryLoading", nil)
 }
 
-// RolesModalTabRoles says "Bots"
+// BotsModalTabRoles says "Bots"
 // in the language the app shows.
 //
 // Segmented tab in the Bots window header to view individual bots.
-func RolesModalTabRoles() string { return In(i18n.Locale()).RolesModalTabRoles() }
+func BotsModalTabRoles() string { return In(i18n.Locale()).BotsModalTabRoles() }
 
-// RolesModalTabRoles says "Bots"
+// BotsModalTabRoles says "Bots"
 // in the language of msgs.
 //
 // Segmented tab in the Bots window header to view individual bots.
-func (msgs Messages) RolesModalTabRoles() string {
-	return Catalog.Format(msgs.locale, "rolesModalTabRoles", nil)
+func (msgs Messages) BotsModalTabRoles() string {
+	return Catalog.Format(msgs.locale, "botsModalTabRoles", nil)
 }
 
-// RolesSquadNew says "New Squad"
+// BotsSquadNew says "New Squad"
 // in the language the app shows.
 //
 // Button and editor title for creating a new squad template.
-func RolesSquadNew() string { return In(i18n.Locale()).RolesSquadNew() }
+func BotsSquadNew() string { return In(i18n.Locale()).BotsSquadNew() }
 
-// RolesSquadNew says "New Squad"
+// BotsSquadNew says "New Squad"
 // in the language of msgs.
 //
 // Button and editor title for creating a new squad template.
-func (msgs Messages) RolesSquadNew() string {
-	return Catalog.Format(msgs.locale, "rolesSquadNew", nil)
+func (msgs Messages) BotsSquadNew() string {
+	return Catalog.Format(msgs.locale, "botsSquadNew", nil)
 }
 
-// RolesSquadImportPresets says "Import starter squads"
+// BotsSquadImportPresets says "Import starter squads"
 // in the language the app shows.
 //
 // Button to seed recommended starter squad templates.
-func RolesSquadImportPresets() string { return In(i18n.Locale()).RolesSquadImportPresets() }
+func BotsSquadImportPresets() string { return In(i18n.Locale()).BotsSquadImportPresets() }
 
-// RolesSquadImportPresets says "Import starter squads"
+// BotsSquadImportPresets says "Import starter squads"
 // in the language of msgs.
 //
 // Button to seed recommended starter squad templates.
-func (msgs Messages) RolesSquadImportPresets() string {
-	return Catalog.Format(msgs.locale, "rolesSquadImportPresets", nil)
+func (msgs Messages) BotsSquadImportPresets() string {
+	return Catalog.Format(msgs.locale, "botsSquadImportPresets", nil)
 }
 
-// RolesSquadPresetsAdded says "{count, plural, one {Added 1 starter squad} other {Added # starter squads}}"
+// BotsSquadPresetsAdded says "{count, plural, one {Added 1 starter squad} other {Added # starter squads}}"
 // in the language the app shows.
 //
 // Toast notice shown after importing starter squads.
-func RolesSquadPresetsAdded(count int) string { return In(i18n.Locale()).RolesSquadPresetsAdded(count) }
+func BotsSquadPresetsAdded(count int) string { return In(i18n.Locale()).BotsSquadPresetsAdded(count) }
 
-// RolesSquadPresetsAdded says "{count, plural, one {Added 1 starter squad} other {Added # starter squads}}"
+// BotsSquadPresetsAdded says "{count, plural, one {Added 1 starter squad} other {Added # starter squads}}"
 // in the language of msgs.
 //
 // Toast notice shown after importing starter squads.
-func (msgs Messages) RolesSquadPresetsAdded(count int) string {
-	return Catalog.Format(msgs.locale, "rolesSquadPresetsAdded", map[string]any{"count": count})
+func (msgs Messages) BotsSquadPresetsAdded(count int) string {
+	return Catalog.Format(msgs.locale, "botsSquadPresetsAdded", map[string]any{"count": count})
 }
 
-// RolesSquadPresetsAllExist says "Starter squads are already in your library."
+// BotsSquadPresetsAllExist says "Starter squads are already in your library."
 // in the language the app shows.
 //
 // Toast notice when all starter squads already exist.
-func RolesSquadPresetsAllExist() string { return In(i18n.Locale()).RolesSquadPresetsAllExist() }
+func BotsSquadPresetsAllExist() string { return In(i18n.Locale()).BotsSquadPresetsAllExist() }
 
-// RolesSquadPresetsAllExist says "Starter squads are already in your library."
+// BotsSquadPresetsAllExist says "Starter squads are already in your library."
 // in the language of msgs.
 //
 // Toast notice when all starter squads already exist.
-func (msgs Messages) RolesSquadPresetsAllExist() string {
-	return Catalog.Format(msgs.locale, "rolesSquadPresetsAllExist", nil)
+func (msgs Messages) BotsSquadPresetsAllExist() string {
+	return Catalog.Format(msgs.locale, "botsSquadPresetsAllExist", nil)
 }
 
-// RolesSquadEmptyTitle says "No squads yet"
+// BotsSquadEmptyTitle says "No squads yet"
 // in the language the app shows.
 //
 // Empty state heading on the Squads tab.
-func RolesSquadEmptyTitle() string { return In(i18n.Locale()).RolesSquadEmptyTitle() }
+func BotsSquadEmptyTitle() string { return In(i18n.Locale()).BotsSquadEmptyTitle() }
 
-// RolesSquadEmptyTitle says "No squads yet"
+// BotsSquadEmptyTitle says "No squads yet"
 // in the language of msgs.
 //
 // Empty state heading on the Squads tab.
-func (msgs Messages) RolesSquadEmptyTitle() string {
-	return Catalog.Format(msgs.locale, "rolesSquadEmptyTitle", nil)
+func (msgs Messages) BotsSquadEmptyTitle() string {
+	return Catalog.Format(msgs.locale, "botsSquadEmptyTitle", nil)
 }
 
-// RolesSquadEmptyNote says "Bundle roles into reusable squads to launch a pre-assembled group chat in one click."
+// BotsSquadEmptyNote says "Bundle roles into reusable squads to launch a pre-assembled group chat in one click."
 // in the language the app shows.
 //
 // Empty state body text on the Squads tab.
-func RolesSquadEmptyNote() string { return In(i18n.Locale()).RolesSquadEmptyNote() }
+func BotsSquadEmptyNote() string { return In(i18n.Locale()).BotsSquadEmptyNote() }
 
-// RolesSquadEmptyNote says "Bundle roles into reusable squads to launch a pre-assembled group chat in one click."
+// BotsSquadEmptyNote says "Bundle roles into reusable squads to launch a pre-assembled group chat in one click."
 // in the language of msgs.
 //
 // Empty state body text on the Squads tab.
-func (msgs Messages) RolesSquadEmptyNote() string {
-	return Catalog.Format(msgs.locale, "rolesSquadEmptyNote", nil)
+func (msgs Messages) BotsSquadEmptyNote() string {
+	return Catalog.Format(msgs.locale, "botsSquadEmptyNote", nil)
 }
 
-// RolesSquadNameLabel says "Squad Name"
+// BotsSquadNameLabel says "Squad Name"
 // in the language the app shows.
 //
 // Field label for squad name.
-func RolesSquadNameLabel() string { return In(i18n.Locale()).RolesSquadNameLabel() }
+func BotsSquadNameLabel() string { return In(i18n.Locale()).BotsSquadNameLabel() }
 
-// RolesSquadNameLabel says "Squad Name"
+// BotsSquadNameLabel says "Squad Name"
 // in the language of msgs.
 //
 // Field label for squad name.
-func (msgs Messages) RolesSquadNameLabel() string {
-	return Catalog.Format(msgs.locale, "rolesSquadNameLabel", nil)
+func (msgs Messages) BotsSquadNameLabel() string {
+	return Catalog.Format(msgs.locale, "botsSquadNameLabel", nil)
 }
 
-// RolesSquadNamePlaceholder says "e.g. Delivery Pipeline, Cross-Review Squad"
+// BotsSquadNamePlaceholder says "e.g. Delivery Pipeline, Cross-Review Squad"
 // in the language the app shows.
 //
 // Placeholder text for squad name.
-func RolesSquadNamePlaceholder() string { return In(i18n.Locale()).RolesSquadNamePlaceholder() }
+func BotsSquadNamePlaceholder() string { return In(i18n.Locale()).BotsSquadNamePlaceholder() }
 
-// RolesSquadNamePlaceholder says "e.g. Delivery Pipeline, Cross-Review Squad"
+// BotsSquadNamePlaceholder says "e.g. Delivery Pipeline, Cross-Review Squad"
 // in the language of msgs.
 //
 // Placeholder text for squad name.
-func (msgs Messages) RolesSquadNamePlaceholder() string {
-	return Catalog.Format(msgs.locale, "rolesSquadNamePlaceholder", nil)
+func (msgs Messages) BotsSquadNamePlaceholder() string {
+	return Catalog.Format(msgs.locale, "botsSquadNamePlaceholder", nil)
 }
 
-// RolesSquadDescLabel says "Description"
+// BotsSquadDescLabel says "Description"
 // in the language the app shows.
 //
 // Field label for squad collaboration description.
-func RolesSquadDescLabel() string { return In(i18n.Locale()).RolesSquadDescLabel() }
+func BotsSquadDescLabel() string { return In(i18n.Locale()).BotsSquadDescLabel() }
 
-// RolesSquadDescLabel says "Description"
+// BotsSquadDescLabel says "Description"
 // in the language of msgs.
 //
 // Field label for squad collaboration description.
-func (msgs Messages) RolesSquadDescLabel() string {
-	return Catalog.Format(msgs.locale, "rolesSquadDescLabel", nil)
+func (msgs Messages) BotsSquadDescLabel() string {
+	return Catalog.Format(msgs.locale, "botsSquadDescLabel", nil)
 }
 
-// RolesSquadDescPlaceholder says "Describe when to use this squad and how roles should collaborate…"
+// BotsSquadDescPlaceholder says "Describe when to use this squad and how roles should collaborate…"
 // in the language the app shows.
 //
 // Placeholder text for squad description.
-func RolesSquadDescPlaceholder() string { return In(i18n.Locale()).RolesSquadDescPlaceholder() }
+func BotsSquadDescPlaceholder() string { return In(i18n.Locale()).BotsSquadDescPlaceholder() }
 
-// RolesSquadDescPlaceholder says "Describe when to use this squad and how roles should collaborate…"
+// BotsSquadDescPlaceholder says "Describe when to use this squad and how roles should collaborate…"
 // in the language of msgs.
 //
 // Placeholder text for squad description.
-func (msgs Messages) RolesSquadDescPlaceholder() string {
-	return Catalog.Format(msgs.locale, "rolesSquadDescPlaceholder", nil)
+func (msgs Messages) BotsSquadDescPlaceholder() string {
+	return Catalog.Format(msgs.locale, "botsSquadDescPlaceholder", nil)
 }
 
-// RolesSquadModeLabel says "Collaboration Mode"
+// BotsSquadModeLabel says "Collaboration Mode"
 // in the language the app shows.
 //
 // Field label for squad collaboration mode.
-func RolesSquadModeLabel() string { return In(i18n.Locale()).RolesSquadModeLabel() }
+func BotsSquadModeLabel() string { return In(i18n.Locale()).BotsSquadModeLabel() }
 
-// RolesSquadModeLabel says "Collaboration Mode"
+// BotsSquadModeLabel says "Collaboration Mode"
 // in the language of msgs.
 //
 // Field label for squad collaboration mode.
-func (msgs Messages) RolesSquadModeLabel() string {
-	return Catalog.Format(msgs.locale, "rolesSquadModeLabel", nil)
+func (msgs Messages) BotsSquadModeLabel() string {
+	return Catalog.Format(msgs.locale, "botsSquadModeLabel", nil)
 }
 
-// RolesSquadModeFree says "Free"
+// BotsSquadModeFree says "Free"
 // in the language the app shows.
 //
 // Free-form squad collaboration mode.
-func RolesSquadModeFree() string { return In(i18n.Locale()).RolesSquadModeFree() }
+func BotsSquadModeFree() string { return In(i18n.Locale()).BotsSquadModeFree() }
 
-// RolesSquadModeFree says "Free"
+// BotsSquadModeFree says "Free"
 // in the language of msgs.
 //
 // Free-form squad collaboration mode.
-func (msgs Messages) RolesSquadModeFree() string {
-	return Catalog.Format(msgs.locale, "rolesSquadModeFree", nil)
+func (msgs Messages) BotsSquadModeFree() string {
+	return Catalog.Format(msgs.locale, "botsSquadModeFree", nil)
 }
 
-// RolesSquadModePipeline says "Pipeline"
+// BotsSquadModePipeline says "Pipeline"
 // in the language the app shows.
 //
 // Sequential handoff squad collaboration mode.
-func RolesSquadModePipeline() string { return In(i18n.Locale()).RolesSquadModePipeline() }
+func BotsSquadModePipeline() string { return In(i18n.Locale()).BotsSquadModePipeline() }
 
-// RolesSquadModePipeline says "Pipeline"
+// BotsSquadModePipeline says "Pipeline"
 // in the language of msgs.
 //
 // Sequential handoff squad collaboration mode.
-func (msgs Messages) RolesSquadModePipeline() string {
-	return Catalog.Format(msgs.locale, "rolesSquadModePipeline", nil)
+func (msgs Messages) BotsSquadModePipeline() string {
+	return Catalog.Format(msgs.locale, "botsSquadModePipeline", nil)
 }
 
-// RolesSquadModeParallel says "Parallel"
+// BotsSquadModeParallel says "Parallel"
 // in the language the app shows.
 //
 // Parallel cross-check squad collaboration mode.
-func RolesSquadModeParallel() string { return In(i18n.Locale()).RolesSquadModeParallel() }
+func BotsSquadModeParallel() string { return In(i18n.Locale()).BotsSquadModeParallel() }
 
-// RolesSquadModeParallel says "Parallel"
+// BotsSquadModeParallel says "Parallel"
 // in the language of msgs.
 //
 // Parallel cross-check squad collaboration mode.
-func (msgs Messages) RolesSquadModeParallel() string {
-	return Catalog.Format(msgs.locale, "rolesSquadModeParallel", nil)
+func (msgs Messages) BotsSquadModeParallel() string {
+	return Catalog.Format(msgs.locale, "botsSquadModeParallel", nil)
 }
 
-// RolesSquadModeFreeHint says "Members join the same group chat and respond whenever mentioned."
+// BotsSquadModeFreeHint says "Members join the same group chat and respond whenever mentioned."
 // in the language the app shows.
 //
 // Hint text explaining free squad collaboration mode.
-func RolesSquadModeFreeHint() string { return In(i18n.Locale()).RolesSquadModeFreeHint() }
+func BotsSquadModeFreeHint() string { return In(i18n.Locale()).BotsSquadModeFreeHint() }
 
-// RolesSquadModeFreeHint says "Members join the same group chat and respond whenever mentioned."
+// BotsSquadModeFreeHint says "Members join the same group chat and respond whenever mentioned."
 // in the language of msgs.
 //
 // Hint text explaining free squad collaboration mode.
-func (msgs Messages) RolesSquadModeFreeHint() string {
-	return Catalog.Format(msgs.locale, "rolesSquadModeFreeHint", nil)
+func (msgs Messages) BotsSquadModeFreeHint() string {
+	return Catalog.Format(msgs.locale, "botsSquadModeFreeHint", nil)
 }
 
-// RolesSquadModePipelineHint says "Roles hand off sequentially in the selected order (1 → 2 → 3)."
+// BotsSquadModePipelineHint says "Roles hand off sequentially in the selected order (1 → 2 → 3)."
 // in the language the app shows.
 //
 // Hint text explaining pipeline squad collaboration mode.
-func RolesSquadModePipelineHint() string { return In(i18n.Locale()).RolesSquadModePipelineHint() }
+func BotsSquadModePipelineHint() string { return In(i18n.Locale()).BotsSquadModePipelineHint() }
 
-// RolesSquadModePipelineHint says "Roles hand off sequentially in the selected order (1 → 2 → 3)."
+// BotsSquadModePipelineHint says "Roles hand off sequentially in the selected order (1 → 2 → 3)."
 // in the language of msgs.
 //
 // Hint text explaining pipeline squad collaboration mode.
-func (msgs Messages) RolesSquadModePipelineHint() string {
-	return Catalog.Format(msgs.locale, "rolesSquadModePipelineHint", nil)
+func (msgs Messages) BotsSquadModePipelineHint() string {
+	return Catalog.Format(msgs.locale, "botsSquadModePipelineHint", nil)
 }
 
-// RolesSquadAutoHandoff says "Auto hand off to next role"
+// BotsSquadAutoHandoff says "Auto hand off to next role"
 // in the language the app shows.
 //
 // Checkbox label for automatically handing off pipeline steps when a member
 // finishes.
-func RolesSquadAutoHandoff() string { return In(i18n.Locale()).RolesSquadAutoHandoff() }
+func BotsSquadAutoHandoff() string { return In(i18n.Locale()).BotsSquadAutoHandoff() }
 
-// RolesSquadAutoHandoff says "Auto hand off to next role"
+// BotsSquadAutoHandoff says "Auto hand off to next role"
 // in the language of msgs.
 //
 // Checkbox label for automatically handing off pipeline steps when a member
 // finishes.
-func (msgs Messages) RolesSquadAutoHandoff() string {
-	return Catalog.Format(msgs.locale, "rolesSquadAutoHandoff", nil)
+func (msgs Messages) BotsSquadAutoHandoff() string {
+	return Catalog.Format(msgs.locale, "botsSquadAutoHandoff", nil)
 }
 
-// RolesSquadAutoHandoffHint says "When enabled, finishing step k automatically forwards to step k+1 unless the member already handed off manually."
+// BotsSquadAutoHandoffHint says "When enabled, finishing step k automatically forwards to step k+1 unless the member already handed off manually."
 // in the language the app shows.
 //
 // Helper text under the auto handoff checkbox in the squad editor.
-func RolesSquadAutoHandoffHint() string { return In(i18n.Locale()).RolesSquadAutoHandoffHint() }
+func BotsSquadAutoHandoffHint() string { return In(i18n.Locale()).BotsSquadAutoHandoffHint() }
 
-// RolesSquadAutoHandoffHint says "When enabled, finishing step k automatically forwards to step k+1 unless the member already handed off manually."
+// BotsSquadAutoHandoffHint says "When enabled, finishing step k automatically forwards to step k+1 unless the member already handed off manually."
 // in the language of msgs.
 //
 // Helper text under the auto handoff checkbox in the squad editor.
-func (msgs Messages) RolesSquadAutoHandoffHint() string {
-	return Catalog.Format(msgs.locale, "rolesSquadAutoHandoffHint", nil)
+func (msgs Messages) BotsSquadAutoHandoffHint() string {
+	return Catalog.Format(msgs.locale, "botsSquadAutoHandoffHint", nil)
 }
 
-// RolesSquadIsolateWorktrees says "Create isolated Git worktree for each writable role"
+// BotsSquadIsolateWorktrees says "Create isolated Git worktree for each writable role"
 // in the language the app shows.
 //
 // Checkbox label in the squads view to create separate Git worktrees for
 // non-readonly members when launching a squad.
-func RolesSquadIsolateWorktrees() string { return In(i18n.Locale()).RolesSquadIsolateWorktrees() }
+func BotsSquadIsolateWorktrees() string { return In(i18n.Locale()).BotsSquadIsolateWorktrees() }
 
-// RolesSquadIsolateWorktrees says "Create isolated Git worktree for each writable role"
+// BotsSquadIsolateWorktrees says "Create isolated Git worktree for each writable role"
 // in the language of msgs.
 //
 // Checkbox label in the squads view to create separate Git worktrees for
 // non-readonly members when launching a squad.
-func (msgs Messages) RolesSquadIsolateWorktrees() string {
-	return Catalog.Format(msgs.locale, "rolesSquadIsolateWorktrees", nil)
+func (msgs Messages) BotsSquadIsolateWorktrees() string {
+	return Catalog.Format(msgs.locale, "botsSquadIsolateWorktrees", nil)
 }
 
-// RolesSquadModeParallelHint says "Roles analyze independently in parallel so you can compare findings."
+// BotsSquadModeParallelHint says "Roles analyze independently in parallel so you can compare findings."
 // in the language the app shows.
 //
 // Hint text explaining parallel squad collaboration mode.
-func RolesSquadModeParallelHint() string { return In(i18n.Locale()).RolesSquadModeParallelHint() }
+func BotsSquadModeParallelHint() string { return In(i18n.Locale()).BotsSquadModeParallelHint() }
 
-// RolesSquadModeParallelHint says "Roles analyze independently in parallel so you can compare findings."
+// BotsSquadModeParallelHint says "Roles analyze independently in parallel so you can compare findings."
 // in the language of msgs.
 //
 // Hint text explaining parallel squad collaboration mode.
-func (msgs Messages) RolesSquadModeParallelHint() string {
-	return Catalog.Format(msgs.locale, "rolesSquadModeParallelHint", nil)
+func (msgs Messages) BotsSquadModeParallelHint() string {
+	return Catalog.Format(msgs.locale, "botsSquadModeParallelHint", nil)
 }
 
-// RolesSquadRolesLabel says "Squad Members"
+// BotsSquadRolesLabel says "Squad Members"
 // in the language the app shows.
 //
 // Field label for picking roles belonging to a squad.
-func RolesSquadRolesLabel() string { return In(i18n.Locale()).RolesSquadRolesLabel() }
+func BotsSquadRolesLabel() string { return In(i18n.Locale()).BotsSquadRolesLabel() }
 
-// RolesSquadRolesLabel says "Squad Members"
+// BotsSquadRolesLabel says "Squad Members"
 // in the language of msgs.
 //
 // Field label for picking roles belonging to a squad.
-func (msgs Messages) RolesSquadRolesLabel() string {
-	return Catalog.Format(msgs.locale, "rolesSquadRolesLabel", nil)
+func (msgs Messages) BotsSquadRolesLabel() string {
+	return Catalog.Format(msgs.locale, "botsSquadRolesLabel", nil)
 }
 
-// RolesSquadRolesSelected says "{count, plural, =0 {None selected} one {1 selected} other {# selected}}"
+// BotsSquadRolesSelected says "{count, plural, =0 {None selected} one {1 selected} other {# selected}}"
 // in the language the app shows.
 //
 // Counter showing how many roles are picked for a squad.
-func RolesSquadRolesSelected(count int) string {
-	return In(i18n.Locale()).RolesSquadRolesSelected(count)
-}
+func BotsSquadRolesSelected(count int) string { return In(i18n.Locale()).BotsSquadRolesSelected(count) }
 
-// RolesSquadRolesSelected says "{count, plural, =0 {None selected} one {1 selected} other {# selected}}"
+// BotsSquadRolesSelected says "{count, plural, =0 {None selected} one {1 selected} other {# selected}}"
 // in the language of msgs.
 //
 // Counter showing how many roles are picked for a squad.
-func (msgs Messages) RolesSquadRolesSelected(count int) string {
-	return Catalog.Format(msgs.locale, "rolesSquadRolesSelected", map[string]any{"count": count})
+func (msgs Messages) BotsSquadRolesSelected(count int) string {
+	return Catalog.Format(msgs.locale, "botsSquadRolesSelected", map[string]any{"count": count})
 }
 
-// RolesWindowTitle says "Bots"
+// BotsWindowTitle says "Bots"
 // in the language the app shows.
 //
 // Title of the standalone global Bots window.
-func RolesWindowTitle() string { return In(i18n.Locale()).RolesWindowTitle() }
+func BotsWindowTitle() string { return In(i18n.Locale()).BotsWindowTitle() }
 
-// RolesWindowTitle says "Bots"
+// BotsWindowTitle says "Bots"
 // in the language of msgs.
 //
 // Title of the standalone global Bots window.
-func (msgs Messages) RolesWindowTitle() string {
-	return Catalog.Format(msgs.locale, "rolesWindowTitle", nil)
+func (msgs Messages) BotsWindowTitle() string {
+	return Catalog.Format(msgs.locale, "botsWindowTitle", nil)
 }
 
-// RolesTabRepo says "Repo Discovery"
+// BotsTabRepo says "Repo Discovery"
 // in the language the app shows.
 //
 // Segmented tab in the Roles window to browse repository-defined roles.
-func RolesTabRepo() string { return In(i18n.Locale()).RolesTabRepo() }
+func BotsTabRepo() string { return In(i18n.Locale()).BotsTabRepo() }
 
-// RolesTabRepo says "Repo Discovery"
+// BotsTabRepo says "Repo Discovery"
 // in the language of msgs.
 //
 // Segmented tab in the Roles window to browse repository-defined roles.
-func (msgs Messages) RolesTabRepo() string {
-	return Catalog.Format(msgs.locale, "rolesTabRepo", nil)
+func (msgs Messages) BotsTabRepo() string {
+	return Catalog.Format(msgs.locale, "botsTabRepo", nil)
 }
 
-// RolesRepoScanLabel says "Scan repo"
+// BotsRepoScanLabel says "Scan repo"
 // in the language the app shows.
 //
 // Label next to the workspace selector inside the Repo Discovery tab.
-func RolesRepoScanLabel() string { return In(i18n.Locale()).RolesRepoScanLabel() }
+func BotsRepoScanLabel() string { return In(i18n.Locale()).BotsRepoScanLabel() }
 
-// RolesRepoScanLabel says "Scan repo"
+// BotsRepoScanLabel says "Scan repo"
 // in the language of msgs.
 //
 // Label next to the workspace selector inside the Repo Discovery tab.
-func (msgs Messages) RolesRepoScanLabel() string {
-	return Catalog.Format(msgs.locale, "rolesRepoScanLabel", nil)
+func (msgs Messages) BotsRepoScanLabel() string {
+	return Catalog.Format(msgs.locale, "botsRepoScanLabel", nil)
 }
 
-// RolesRepoEmpty says "No role definitions found in this workspace."
+// BotsRepoEmpty says "No role definitions found in this workspace."
 // in the language the app shows.
 //
 // Empty state text when no repository role files exist in the selected
 // workspace.
-func RolesRepoEmpty() string { return In(i18n.Locale()).RolesRepoEmpty() }
+func BotsRepoEmpty() string { return In(i18n.Locale()).BotsRepoEmpty() }
 
-// RolesRepoEmpty says "No role definitions found in this workspace."
+// BotsRepoEmpty says "No role definitions found in this workspace."
 // in the language of msgs.
 //
 // Empty state text when no repository role files exist in the selected
 // workspace.
-func (msgs Messages) RolesRepoEmpty() string {
-	return Catalog.Format(msgs.locale, "rolesRepoEmpty", nil)
+func (msgs Messages) BotsRepoEmpty() string {
+	return Catalog.Format(msgs.locale, "botsRepoEmpty", nil)
 }
 
-// RolesDraftBadge says "Unsaved Draft"
+// BotsDraftBadge says "Unsaved Draft"
 // in the language the app shows.
 //
 // Badge shown on an unsaved new role or squad draft.
-func RolesDraftBadge() string { return In(i18n.Locale()).RolesDraftBadge() }
+func BotsDraftBadge() string { return In(i18n.Locale()).BotsDraftBadge() }
 
-// RolesDraftBadge says "Unsaved Draft"
+// BotsDraftBadge says "Unsaved Draft"
 // in the language of msgs.
 //
 // Badge shown on an unsaved new role or squad draft.
-func (msgs Messages) RolesDraftBadge() string {
-	return Catalog.Format(msgs.locale, "rolesDraftBadge", nil)
+func (msgs Messages) BotsDraftBadge() string {
+	return Catalog.Format(msgs.locale, "botsDraftBadge", nil)
 }
 
-// RolesUnsavedBadge says "Unsaved"
+// BotsUnsavedBadge says "Unsaved"
 // in the language the app shows.
 //
 // Badge shown when the current role or squad form has unsaved edits.
-func RolesUnsavedBadge() string { return In(i18n.Locale()).RolesUnsavedBadge() }
+func BotsUnsavedBadge() string { return In(i18n.Locale()).BotsUnsavedBadge() }
 
-// RolesUnsavedBadge says "Unsaved"
+// BotsUnsavedBadge says "Unsaved"
 // in the language of msgs.
 //
 // Badge shown when the current role or squad form has unsaved edits.
-func (msgs Messages) RolesUnsavedBadge() string {
-	return Catalog.Format(msgs.locale, "rolesUnsavedBadge", nil)
+func (msgs Messages) BotsUnsavedBadge() string {
+	return Catalog.Format(msgs.locale, "botsUnsavedBadge", nil)
 }
 
-// RolesDiscardTitle says "Discard unsaved changes?"
+// BotsDiscardTitle says "Discard unsaved changes?"
 // in the language the app shows.
 //
 // Confirm dialog title when leaving a dirty role or squad form.
-func RolesDiscardTitle() string { return In(i18n.Locale()).RolesDiscardTitle() }
+func BotsDiscardTitle() string { return In(i18n.Locale()).BotsDiscardTitle() }
 
-// RolesDiscardTitle says "Discard unsaved changes?"
+// BotsDiscardTitle says "Discard unsaved changes?"
 // in the language of msgs.
 //
 // Confirm dialog title when leaving a dirty role or squad form.
-func (msgs Messages) RolesDiscardTitle() string {
-	return Catalog.Format(msgs.locale, "rolesDiscardTitle", nil)
+func (msgs Messages) BotsDiscardTitle() string {
+	return Catalog.Format(msgs.locale, "botsDiscardTitle", nil)
 }
 
-// RolesDiscardBody says "Your edits haven’t been saved yet. Discard them or save before leaving?"
+// BotsDiscardBody says "Your edits haven’t been saved yet. Discard them or save before leaving?"
 // in the language the app shows.
 //
 // Confirm dialog body when leaving a dirty role or squad form.
-func RolesDiscardBody() string { return In(i18n.Locale()).RolesDiscardBody() }
+func BotsDiscardBody() string { return In(i18n.Locale()).BotsDiscardBody() }
 
-// RolesDiscardBody says "Your edits haven’t been saved yet. Discard them or save before leaving?"
+// BotsDiscardBody says "Your edits haven’t been saved yet. Discard them or save before leaving?"
 // in the language of msgs.
 //
 // Confirm dialog body when leaving a dirty role or squad form.
-func (msgs Messages) RolesDiscardBody() string {
-	return Catalog.Format(msgs.locale, "rolesDiscardBody", nil)
+func (msgs Messages) BotsDiscardBody() string {
+	return Catalog.Format(msgs.locale, "botsDiscardBody", nil)
 }
 
-// RolesDiscardVerb says "Discard"
+// BotsDiscardVerb says "Discard"
 // in the language the app shows.
 //
 // Button to discard unsaved edits in the Roles window.
-func RolesDiscardVerb() string { return In(i18n.Locale()).RolesDiscardVerb() }
+func BotsDiscardVerb() string { return In(i18n.Locale()).BotsDiscardVerb() }
 
-// RolesDiscardVerb says "Discard"
+// BotsDiscardVerb says "Discard"
 // in the language of msgs.
 //
 // Button to discard unsaved edits in the Roles window.
-func (msgs Messages) RolesDiscardVerb() string {
-	return Catalog.Format(msgs.locale, "rolesDiscardVerb", nil)
+func (msgs Messages) BotsDiscardVerb() string {
+	return Catalog.Format(msgs.locale, "botsDiscardVerb", nil)
 }
 
-// RolesUsageTitle says "Used By"
+// BotsUsageTitle says "Used By"
 // in the language the app shows.
 //
 // Card title showing where the selected role is referenced.
-func RolesUsageTitle() string { return In(i18n.Locale()).RolesUsageTitle() }
+func BotsUsageTitle() string { return In(i18n.Locale()).BotsUsageTitle() }
 
-// RolesUsageTitle says "Used By"
+// BotsUsageTitle says "Used By"
 // in the language of msgs.
 //
 // Card title showing where the selected role is referenced.
-func (msgs Messages) RolesUsageTitle() string {
-	return Catalog.Format(msgs.locale, "rolesUsageTitle", nil)
+func (msgs Messages) BotsUsageTitle() string {
+	return Catalog.Format(msgs.locale, "botsUsageTitle", nil)
 }
 
-// RolesUsageEmpty says "Not referenced by any chat, schedule, Feishu app, or running terminal."
+// BotsUsageEmpty says "Not referenced by any chat, schedule, Feishu app, or running terminal."
 // in the language the app shows.
 //
 // Text shown when a role has zero active references.
-func RolesUsageEmpty() string { return In(i18n.Locale()).RolesUsageEmpty() }
+func BotsUsageEmpty() string { return In(i18n.Locale()).BotsUsageEmpty() }
 
-// RolesUsageEmpty says "Not referenced by any chat, schedule, Feishu app, or running terminal."
+// BotsUsageEmpty says "Not referenced by any chat, schedule, Feishu app, or running terminal."
 // in the language of msgs.
 //
 // Text shown when a role has zero active references.
-func (msgs Messages) RolesUsageEmpty() string {
-	return Catalog.Format(msgs.locale, "rolesUsageEmpty", nil)
+func (msgs Messages) BotsUsageEmpty() string {
+	return Catalog.Format(msgs.locale, "botsUsageEmpty", nil)
 }
 
-// RolesUsageDiscBadge says "Chat"
+// BotsUsageDiscBadge says "Chat"
 // in the language the app shows.
 //
 // Short type prefix for a group chat reference chip.
-func RolesUsageDiscBadge() string { return In(i18n.Locale()).RolesUsageDiscBadge() }
+func BotsUsageDiscBadge() string { return In(i18n.Locale()).BotsUsageDiscBadge() }
 
-// RolesUsageDiscBadge says "Chat"
+// BotsUsageDiscBadge says "Chat"
 // in the language of msgs.
 //
 // Short type prefix for a group chat reference chip.
-func (msgs Messages) RolesUsageDiscBadge() string {
-	return Catalog.Format(msgs.locale, "rolesUsageDiscBadge", nil)
+func (msgs Messages) BotsUsageDiscBadge() string {
+	return Catalog.Format(msgs.locale, "botsUsageDiscBadge", nil)
 }
 
-// RolesUsageSquadBadge says "Squad"
+// BotsUsageSquadBadge says "Squad"
 // in the language the app shows.
 //
 // Short type prefix for a squad reference chip.
-func RolesUsageSquadBadge() string { return In(i18n.Locale()).RolesUsageSquadBadge() }
+func BotsUsageSquadBadge() string { return In(i18n.Locale()).BotsUsageSquadBadge() }
 
-// RolesUsageSquadBadge says "Squad"
+// BotsUsageSquadBadge says "Squad"
 // in the language of msgs.
 //
 // Short type prefix for a squad reference chip.
-func (msgs Messages) RolesUsageSquadBadge() string {
-	return Catalog.Format(msgs.locale, "rolesUsageSquadBadge", nil)
+func (msgs Messages) BotsUsageSquadBadge() string {
+	return Catalog.Format(msgs.locale, "botsUsageSquadBadge", nil)
 }
 
-// RolesUsageSchedBadge says "Schedule · unbind first"
+// BotsUsageSchedBadge says "Schedule · unbind first"
 // in the language the app shows.
 //
 // Prefix for a schedule reference that blocks deleting the role.
-func RolesUsageSchedBadge() string { return In(i18n.Locale()).RolesUsageSchedBadge() }
+func BotsUsageSchedBadge() string { return In(i18n.Locale()).BotsUsageSchedBadge() }
 
-// RolesUsageSchedBadge says "Schedule · unbind first"
+// BotsUsageSchedBadge says "Schedule · unbind first"
 // in the language of msgs.
 //
 // Prefix for a schedule reference that blocks deleting the role.
-func (msgs Messages) RolesUsageSchedBadge() string {
-	return Catalog.Format(msgs.locale, "rolesUsageSchedBadge", nil)
+func (msgs Messages) BotsUsageSchedBadge() string {
+	return Catalog.Format(msgs.locale, "botsUsageSchedBadge", nil)
 }
 
-// RolesUsageLarkBadge says "Feishu · unbind first"
+// BotsUsageLarkBadge says "Feishu · unbind first"
 // in the language the app shows.
 //
 // Prefix for a Feishu bot or chat reference that blocks deleting the role.
-func RolesUsageLarkBadge() string { return In(i18n.Locale()).RolesUsageLarkBadge() }
+func BotsUsageLarkBadge() string { return In(i18n.Locale()).BotsUsageLarkBadge() }
 
-// RolesUsageLarkBadge says "Feishu · unbind first"
+// BotsUsageLarkBadge says "Feishu · unbind first"
 // in the language of msgs.
 //
 // Prefix for a Feishu bot or chat reference that blocks deleting the role.
-func (msgs Messages) RolesUsageLarkBadge() string {
-	return Catalog.Format(msgs.locale, "rolesUsageLarkBadge", nil)
+func (msgs Messages) BotsUsageLarkBadge() string {
+	return Catalog.Format(msgs.locale, "botsUsageLarkBadge", nil)
 }
 
-// RolesUsageTermBadge says "Terminal"
+// BotsUsageTermBadge says "Terminal"
 // in the language the app shows.
 //
 // Short type prefix for a running terminal reference chip.
-func RolesUsageTermBadge() string { return In(i18n.Locale()).RolesUsageTermBadge() }
+func BotsUsageTermBadge() string { return In(i18n.Locale()).BotsUsageTermBadge() }
 
-// RolesUsageTermBadge says "Terminal"
+// BotsUsageTermBadge says "Terminal"
 // in the language of msgs.
 //
 // Short type prefix for a running terminal reference chip.
-func (msgs Messages) RolesUsageTermBadge() string {
-	return Catalog.Format(msgs.locale, "rolesUsageTermBadge", nil)
+func (msgs Messages) BotsUsageTermBadge() string {
+	return Catalog.Format(msgs.locale, "botsUsageTermBadge", nil)
 }
 
-// RolesDeleteBlockedTitle says "Can’t delete role “{name}”"
+// BotsDeleteBlockedTitle says "Can’t delete role “{name}”"
 // in the language the app shows.
 //
 // Dialog title when a role is blocked from deletion by strong bindings.
-func RolesDeleteBlockedTitle(name string) string {
-	return In(i18n.Locale()).RolesDeleteBlockedTitle(name)
+func BotsDeleteBlockedTitle(name string) string {
+	return In(i18n.Locale()).BotsDeleteBlockedTitle(name)
 }
 
-// RolesDeleteBlockedTitle says "Can’t delete role “{name}”"
+// BotsDeleteBlockedTitle says "Can’t delete role “{name}”"
 // in the language of msgs.
 //
 // Dialog title when a role is blocked from deletion by strong bindings.
-func (msgs Messages) RolesDeleteBlockedTitle(name string) string {
-	return Catalog.Format(msgs.locale, "rolesDeleteBlockedTitle", map[string]any{"name": name})
+func (msgs Messages) BotsDeleteBlockedTitle(name string) string {
+	return Catalog.Format(msgs.locale, "botsDeleteBlockedTitle", map[string]any{"name": name})
 }
 
-// RolesDeleteBlockedBody says "Unbind or replace this role in {refs} before deleting."
+// BotsDeleteBlockedBody says "Unbind or replace this role in {refs} before deleting."
 // in the language the app shows.
 //
 // Dialog body listing the schedules or Feishu bots blocking role deletion.
-func RolesDeleteBlockedBody(refs string) string {
-	return In(i18n.Locale()).RolesDeleteBlockedBody(refs)
-}
+func BotsDeleteBlockedBody(refs string) string { return In(i18n.Locale()).BotsDeleteBlockedBody(refs) }
 
-// RolesDeleteBlockedBody says "Unbind or replace this role in {refs} before deleting."
+// BotsDeleteBlockedBody says "Unbind or replace this role in {refs} before deleting."
 // in the language of msgs.
 //
 // Dialog body listing the schedules or Feishu bots blocking role deletion.
-func (msgs Messages) RolesDeleteBlockedBody(refs string) string {
-	return Catalog.Format(msgs.locale, "rolesDeleteBlockedBody", map[string]any{"refs": refs})
+func (msgs Messages) BotsDeleteBlockedBody(refs string) string {
+	return Catalog.Format(msgs.locale, "botsDeleteBlockedBody", map[string]any{"refs": refs})
 }
 
-// RolesDeleteImpactBody says "Removes roles/{id}/ (SOUL.md and MEMORY.md) and updates role-policies.json. {impact}"
+// BotsDeleteImpactBody says "Removes roles/{id}/ (SOUL.md and MEMORY.md) and updates role-policies.json. {impact}"
 // in the language the app shows.
 //
 // Delete confirmation body explaining file cleanup and discussion/squad
 // impact.
-func RolesDeleteImpactBody(id string, impact string) string {
-	return In(i18n.Locale()).RolesDeleteImpactBody(id, impact)
+func BotsDeleteImpactBody(id string, impact string) string {
+	return In(i18n.Locale()).BotsDeleteImpactBody(id, impact)
 }
 
-// RolesDeleteImpactBody says "Removes roles/{id}/ (SOUL.md and MEMORY.md) and updates role-policies.json. {impact}"
+// BotsDeleteImpactBody says "Removes roles/{id}/ (SOUL.md and MEMORY.md) and updates role-policies.json. {impact}"
 // in the language of msgs.
 //
 // Delete confirmation body explaining file cleanup and discussion/squad
 // impact.
-func (msgs Messages) RolesDeleteImpactBody(id string, impact string) string {
-	return Catalog.Format(msgs.locale, "rolesDeleteImpactBody", map[string]any{"id": id, "impact": impact})
+func (msgs Messages) BotsDeleteImpactBody(id string, impact string) string {
+	return Catalog.Format(msgs.locale, "botsDeleteImpactBody", map[string]any{"id": id, "impact": impact})
 }
 
-// RolesSoulTab says "SOUL.md"
+// BotsSoulTab says "SOUL.md"
 // in the language the app shows.
 //
 // Tab label for editing the role SOUL.md persona file.
-func RolesSoulTab() string { return In(i18n.Locale()).RolesSoulTab() }
+func BotsSoulTab() string { return In(i18n.Locale()).BotsSoulTab() }
 
-// RolesSoulTab says "SOUL.md"
+// BotsSoulTab says "SOUL.md"
 // in the language of msgs.
 //
 // Tab label for editing the role SOUL.md persona file.
-func (msgs Messages) RolesSoulTab() string {
-	return Catalog.Format(msgs.locale, "rolesSoulTab", nil)
+func (msgs Messages) BotsSoulTab() string {
+	return Catalog.Format(msgs.locale, "botsSoulTab", nil)
 }
 
-// RolesMemoryTab says "MEMORY.md"
+// BotsMemoryTab says "MEMORY.md"
 // in the language the app shows.
 //
 // Tab label for editing the role MEMORY.md long-term memory file.
-func RolesMemoryTab() string { return In(i18n.Locale()).RolesMemoryTab() }
+func BotsMemoryTab() string { return In(i18n.Locale()).BotsMemoryTab() }
 
-// RolesMemoryTab says "MEMORY.md"
+// BotsMemoryTab says "MEMORY.md"
 // in the language of msgs.
 //
 // Tab label for editing the role MEMORY.md long-term memory file.
-func (msgs Messages) RolesMemoryTab() string {
-	return Catalog.Format(msgs.locale, "rolesMemoryTab", nil)
+func (msgs Messages) BotsMemoryTab() string {
+	return Catalog.Format(msgs.locale, "botsMemoryTab", nil)
 }
 
-// RolesSoulHint says "Defines persona, style, and working rules. Hard safety boundaries stay in WritePaths below."
+// BotsSoulHint says "Defines persona, style, and working rules. Hard safety boundaries stay in WritePaths below."
 // in the language the app shows.
 //
 // Helper hint under the SOUL.md editor.
-func RolesSoulHint() string { return In(i18n.Locale()).RolesSoulHint() }
+func BotsSoulHint() string { return In(i18n.Locale()).BotsSoulHint() }
 
-// RolesSoulHint says "Defines persona, style, and working rules. Hard safety boundaries stay in WritePaths below."
+// BotsSoulHint says "Defines persona, style, and working rules. Hard safety boundaries stay in WritePaths below."
 // in the language of msgs.
 //
 // Helper hint under the SOUL.md editor.
-func (msgs Messages) RolesSoulHint() string {
-	return Catalog.Format(msgs.locale, "rolesSoulHint", nil)
+func (msgs Messages) BotsSoulHint() string {
+	return Catalog.Format(msgs.locale, "botsSoulHint", nil)
 }
 
-// RolesSoulPlaceholder says "# Bot Name\n\n## Identity & Style\n- Persona and tone…\n\n## Working Rules\n- SOP, checklist, and verification standards…"
+// BotsSoulPlaceholder says "# Bot Name\n\n## Identity & Style\n- Persona and tone…\n\n## Working Rules\n- SOP, checklist, and verification standards…"
 // in the language the app shows.
 //
 // Placeholder text inside the SOUL.md editor.
-func RolesSoulPlaceholder() string { return In(i18n.Locale()).RolesSoulPlaceholder() }
+func BotsSoulPlaceholder() string { return In(i18n.Locale()).BotsSoulPlaceholder() }
 
-// RolesSoulPlaceholder says "# Bot Name\n\n## Identity & Style\n- Persona and tone…\n\n## Working Rules\n- SOP, checklist, and verification standards…"
+// BotsSoulPlaceholder says "# Bot Name\n\n## Identity & Style\n- Persona and tone…\n\n## Working Rules\n- SOP, checklist, and verification standards…"
 // in the language of msgs.
 //
 // Placeholder text inside the SOUL.md editor.
-func (msgs Messages) RolesSoulPlaceholder() string {
-	return Catalog.Format(msgs.locale, "rolesSoulPlaceholder", nil)
+func (msgs Messages) BotsSoulPlaceholder() string {
+	return Catalog.Format(msgs.locale, "botsSoulPlaceholder", nil)
 }
 
-// RolesSoulInsertTemplate says "Insert Template"
+// BotsSoulInsertTemplate says "Insert Template"
 // in the language the app shows.
 //
 // Button to prefill SOUL.md with a clean starter template.
-func RolesSoulInsertTemplate() string { return In(i18n.Locale()).RolesSoulInsertTemplate() }
+func BotsSoulInsertTemplate() string { return In(i18n.Locale()).BotsSoulInsertTemplate() }
 
-// RolesSoulInsertTemplate says "Insert Template"
+// BotsSoulInsertTemplate says "Insert Template"
 // in the language of msgs.
 //
 // Button to prefill SOUL.md with a clean starter template.
-func (msgs Messages) RolesSoulInsertTemplate() string {
-	return Catalog.Format(msgs.locale, "rolesSoulInsertTemplate", nil)
+func (msgs Messages) BotsSoulInsertTemplate() string {
+	return Catalog.Format(msgs.locale, "botsSoulInsertTemplate", nil)
 }
 
-// RolesSoulTemplateBody says "# {name}\n\n## Identity & Style\n- Role positioning and core perspective:\n- Tone: lead with conclusions, stay concise, c…"
+// BotsSoulTemplateBody says "# {name}\n\n## Identity & Style\n- Role positioning and core perspective:\n- Tone: lead with conclusions, stay concise, c…"
 // in the language the app shows.
 //
 // Starter Markdown template inserted into SOUL.md.
-func RolesSoulTemplateBody(name string) string { return In(i18n.Locale()).RolesSoulTemplateBody(name) }
+func BotsSoulTemplateBody(name string) string { return In(i18n.Locale()).BotsSoulTemplateBody(name) }
 
-// RolesSoulTemplateBody says "# {name}\n\n## Identity & Style\n- Role positioning and core perspective:\n- Tone: lead with conclusions, stay concise, c…"
+// BotsSoulTemplateBody says "# {name}\n\n## Identity & Style\n- Role positioning and core perspective:\n- Tone: lead with conclusions, stay concise, c…"
 // in the language of msgs.
 //
 // Starter Markdown template inserted into SOUL.md.
-func (msgs Messages) RolesSoulTemplateBody(name string) string {
-	return Catalog.Format(msgs.locale, "rolesSoulTemplateBody", map[string]any{"name": name})
+func (msgs Messages) BotsSoulTemplateBody(name string) string {
+	return Catalog.Format(msgs.locale, "botsSoulTemplateBody", map[string]any{"name": name})
 }
 
-// RolesSummaryLabel says "One-Line Summary"
+// BotsSummaryLabel says "One-Line Summary"
 // in the language the app shows.
 //
 // Field label for the short single-line role summary displayed in lists and
 // pickers.
-func RolesSummaryLabel() string { return In(i18n.Locale()).RolesSummaryLabel() }
+func BotsSummaryLabel() string { return In(i18n.Locale()).BotsSummaryLabel() }
 
-// RolesSummaryLabel says "One-Line Summary"
+// BotsSummaryLabel says "One-Line Summary"
 // in the language of msgs.
 //
 // Field label for the short single-line role summary displayed in lists and
 // pickers.
-func (msgs Messages) RolesSummaryLabel() string {
-	return Catalog.Format(msgs.locale, "rolesSummaryLabel", nil)
+func (msgs Messages) BotsSummaryLabel() string {
+	return Catalog.Format(msgs.locale, "botsSummaryLabel", nil)
 }
 
-// RolesSummaryPlaceholder says "Short summary shown in lists and pickers…"
+// BotsSummaryPlaceholder says "Short summary shown in lists and pickers…"
 // in the language the app shows.
 //
 // Placeholder for the single-line role summary input.
-func RolesSummaryPlaceholder() string { return In(i18n.Locale()).RolesSummaryPlaceholder() }
+func BotsSummaryPlaceholder() string { return In(i18n.Locale()).BotsSummaryPlaceholder() }
 
-// RolesSummaryPlaceholder says "Short summary shown in lists and pickers…"
+// BotsSummaryPlaceholder says "Short summary shown in lists and pickers…"
 // in the language of msgs.
 //
 // Placeholder for the single-line role summary input.
-func (msgs Messages) RolesSummaryPlaceholder() string {
-	return Catalog.Format(msgs.locale, "rolesSummaryPlaceholder", nil)
+func (msgs Messages) BotsSummaryPlaceholder() string {
+	return Catalog.Format(msgs.locale, "botsSummaryPlaceholder", nil)
 }
 
-// RolesLegacyMigratedNotice says "Multi-line responsibilities were prefilled into SOUL.md — click Save to finish migrating."
+// BotsLegacyMigratedNotice says "Multi-line responsibilities were prefilled into SOUL.md — click Save to finish migrating."
 // in the language the app shows.
 //
 // Notice shown when opening a legacy role whose multi-line description has
 // not yet been moved to SOUL.md.
-func RolesLegacyMigratedNotice() string { return In(i18n.Locale()).RolesLegacyMigratedNotice() }
+func BotsLegacyMigratedNotice() string { return In(i18n.Locale()).BotsLegacyMigratedNotice() }
 
-// RolesLegacyMigratedNotice says "Multi-line responsibilities were prefilled into SOUL.md — click Save to finish migrating."
+// BotsLegacyMigratedNotice says "Multi-line responsibilities were prefilled into SOUL.md — click Save to finish migrating."
 // in the language of msgs.
 //
 // Notice shown when opening a legacy role whose multi-line description has
 // not yet been moved to SOUL.md.
-func (msgs Messages) RolesLegacyMigratedNotice() string {
-	return Catalog.Format(msgs.locale, "rolesLegacyMigratedNotice", nil)
+func (msgs Messages) BotsLegacyMigratedNotice() string {
+	return Catalog.Format(msgs.locale, "botsLegacyMigratedNotice", nil)
 }
 
-// RolesDocBudget says "{count} B / 4096 B inject budget"
+// BotsDocBudget says "{count} B / 4096 B inject budget"
 // in the language the app shows.
 //
 // Byte counter relative to the 4096-byte prompt injection budget.
-func RolesDocBudget(count int) string { return In(i18n.Locale()).RolesDocBudget(count) }
+func BotsDocBudget(count int) string { return In(i18n.Locale()).BotsDocBudget(count) }
 
-// RolesDocBudget says "{count} B / 4096 B inject budget"
+// BotsDocBudget says "{count} B / 4096 B inject budget"
 // in the language of msgs.
 //
 // Byte counter relative to the 4096-byte prompt injection budget.
-func (msgs Messages) RolesDocBudget(count int) string {
-	return Catalog.Format(msgs.locale, "rolesDocBudget", map[string]any{"count": count})
+func (msgs Messages) BotsDocBudget(count int) string {
+	return Catalog.Format(msgs.locale, "botsDocBudget", map[string]any{"count": count})
 }
 
-// RolesStartTerminalBtn says "Start Terminal"
+// BotsStartTerminalBtn says "Start Terminal"
 // in the language the app shows.
 //
 // Action button in the Roles window header to launch a terminal with the
 // selected role.
-func RolesStartTerminalBtn() string { return In(i18n.Locale()).RolesStartTerminalBtn() }
+func BotsStartTerminalBtn() string { return In(i18n.Locale()).BotsStartTerminalBtn() }
 
-// RolesStartTerminalBtn says "Start Terminal"
+// BotsStartTerminalBtn says "Start Terminal"
 // in the language of msgs.
 //
 // Action button in the Roles window header to launch a terminal with the
 // selected role.
-func (msgs Messages) RolesStartTerminalBtn() string {
-	return Catalog.Format(msgs.locale, "rolesStartTerminalBtn", nil)
+func (msgs Messages) BotsStartTerminalBtn() string {
+	return Catalog.Format(msgs.locale, "botsStartTerminalBtn", nil)
 }
 
-// RolesSquadLaunchBtn says "Launch Group Chat"
+// BotsSquadLaunchBtn says "Launch Group Chat"
 // in the language the app shows.
 //
 // Action button in the Squads detail header to launch a group chat in a
 // chosen workspace.
-func RolesSquadLaunchBtn() string { return In(i18n.Locale()).RolesSquadLaunchBtn() }
+func BotsSquadLaunchBtn() string { return In(i18n.Locale()).BotsSquadLaunchBtn() }
 
-// RolesSquadLaunchBtn says "Launch Group Chat"
+// BotsSquadLaunchBtn says "Launch Group Chat"
 // in the language of msgs.
 //
 // Action button in the Squads detail header to launch a group chat in a
 // chosen workspace.
-func (msgs Messages) RolesSquadLaunchBtn() string {
-	return Catalog.Format(msgs.locale, "rolesSquadLaunchBtn", nil)
+func (msgs Messages) BotsSquadLaunchBtn() string {
+	return Catalog.Format(msgs.locale, "botsSquadLaunchBtn", nil)
 }
 
-// RolesCurrentWorkspaceTag says "Current"
+// BotsCurrentWorkspaceTag says "Current"
 // in the language the app shows.
 //
 // Tag marking the main window’s active workspace inside action dropdown
 // menus.
-func RolesCurrentWorkspaceTag() string { return In(i18n.Locale()).RolesCurrentWorkspaceTag() }
+func BotsCurrentWorkspaceTag() string { return In(i18n.Locale()).BotsCurrentWorkspaceTag() }
 
-// RolesCurrentWorkspaceTag says "Current"
+// BotsCurrentWorkspaceTag says "Current"
 // in the language of msgs.
 //
 // Tag marking the main window’s active workspace inside action dropdown
 // menus.
-func (msgs Messages) RolesCurrentWorkspaceTag() string {
-	return Catalog.Format(msgs.locale, "rolesCurrentWorkspaceTag", nil)
+func (msgs Messages) BotsCurrentWorkspaceTag() string {
+	return Catalog.Format(msgs.locale, "botsCurrentWorkspaceTag", nil)
 }
 
-// RolesPickMultiPlaceholder says "Filter roles…"
+// BotsPickMultiPlaceholder says "Filter roles…"
 // in the language the app shows.
 //
 // Placeholder for the search input inside the compact multi-select role
 // popover.
-func RolesPickMultiPlaceholder() string { return In(i18n.Locale()).RolesPickMultiPlaceholder() }
+func BotsPickMultiPlaceholder() string { return In(i18n.Locale()).BotsPickMultiPlaceholder() }
 
-// RolesPickMultiPlaceholder says "Filter roles…"
+// BotsPickMultiPlaceholder says "Filter roles…"
 // in the language of msgs.
 //
 // Placeholder for the search input inside the compact multi-select role
 // popover.
-func (msgs Messages) RolesPickMultiPlaceholder() string {
-	return Catalog.Format(msgs.locale, "rolesPickMultiPlaceholder", nil)
+func (msgs Messages) BotsPickMultiPlaceholder() string {
+	return Catalog.Format(msgs.locale, "botsPickMultiPlaceholder", nil)
 }
 
-// RolesGotIt says "Got It"
+// BotsGotIt says "Got It"
 // in the language the app shows.
 //
 // Single dismiss button on an informational blocked dialog.
-func RolesGotIt() string { return In(i18n.Locale()).RolesGotIt() }
+func BotsGotIt() string { return In(i18n.Locale()).BotsGotIt() }
 
-// RolesGotIt says "Got It"
+// BotsGotIt says "Got It"
 // in the language of msgs.
 //
 // Single dismiss button on an informational blocked dialog.
-func (msgs Messages) RolesGotIt() string {
-	return Catalog.Format(msgs.locale, "rolesGotIt", nil)
+func (msgs Messages) BotsGotIt() string {
+	return Catalog.Format(msgs.locale, "botsGotIt", nil)
 }
 
-// RolesNoWorkspaces says "No workspaces available"
+// BotsNoWorkspaces says "No workspaces available"
 // in the language the app shows.
 //
 // Menu item shown when no workspaces exist to launch a role or squad.
-func RolesNoWorkspaces() string { return In(i18n.Locale()).RolesNoWorkspaces() }
+func BotsNoWorkspaces() string { return In(i18n.Locale()).BotsNoWorkspaces() }
 
-// RolesNoWorkspaces says "No workspaces available"
+// BotsNoWorkspaces says "No workspaces available"
 // in the language of msgs.
 //
 // Menu item shown when no workspaces exist to launch a role or squad.
-func (msgs Messages) RolesNoWorkspaces() string {
-	return Catalog.Format(msgs.locale, "rolesNoWorkspaces", nil)
+func (msgs Messages) BotsNoWorkspaces() string {
+	return Catalog.Format(msgs.locale, "botsNoWorkspaces", nil)
 }
 
-// RolesSquadRolesEmpty says "Create roles first before assembling a squad."
+// BotsSquadRolesEmpty says "Create roles first before assembling a squad."
 // in the language the app shows.
 //
 // Empty state hint inside the squad member picker when no roles exist.
-func RolesSquadRolesEmpty() string { return In(i18n.Locale()).RolesSquadRolesEmpty() }
+func BotsSquadRolesEmpty() string { return In(i18n.Locale()).BotsSquadRolesEmpty() }
 
-// RolesSquadRolesEmpty says "Create roles first before assembling a squad."
+// BotsSquadRolesEmpty says "Create roles first before assembling a squad."
 // in the language of msgs.
 //
 // Empty state hint inside the squad member picker when no roles exist.
-func (msgs Messages) RolesSquadRolesEmpty() string {
-	return Catalog.Format(msgs.locale, "rolesSquadRolesEmpty", nil)
+func (msgs Messages) BotsSquadRolesEmpty() string {
+	return Catalog.Format(msgs.locale, "botsSquadRolesEmpty", nil)
 }
 
-// RolesSquadDeleteConfirm says "Delete squad “{name}”?"
+// BotsSquadDeleteConfirm says "Delete squad “{name}”?"
 // in the language the app shows.
 //
 // Confirmation dialog title when deleting a squad template.
-func RolesSquadDeleteConfirm(name string) string {
-	return In(i18n.Locale()).RolesSquadDeleteConfirm(name)
+func BotsSquadDeleteConfirm(name string) string {
+	return In(i18n.Locale()).BotsSquadDeleteConfirm(name)
 }
 
-// RolesSquadDeleteConfirm says "Delete squad “{name}”?"
+// BotsSquadDeleteConfirm says "Delete squad “{name}”?"
 // in the language of msgs.
 //
 // Confirmation dialog title when deleting a squad template.
-func (msgs Messages) RolesSquadDeleteConfirm(name string) string {
-	return Catalog.Format(msgs.locale, "rolesSquadDeleteConfirm", map[string]any{"name": name})
+func (msgs Messages) BotsSquadDeleteConfirm(name string) string {
+	return Catalog.Format(msgs.locale, "botsSquadDeleteConfirm", map[string]any{"name": name})
 }
 
-// RolesSquadDeleteConfirmBody says "Existing group chats launched from this squad will not be affected."
+// BotsSquadDeleteConfirmBody says "Existing group chats launched from this squad will not be affected."
 // in the language the app shows.
 //
 // Confirmation dialog body when deleting a squad template.
-func RolesSquadDeleteConfirmBody() string { return In(i18n.Locale()).RolesSquadDeleteConfirmBody() }
+func BotsSquadDeleteConfirmBody() string { return In(i18n.Locale()).BotsSquadDeleteConfirmBody() }
 
-// RolesSquadDeleteConfirmBody says "Existing group chats launched from this squad will not be affected."
+// BotsSquadDeleteConfirmBody says "Existing group chats launched from this squad will not be affected."
 // in the language of msgs.
 //
 // Confirmation dialog body when deleting a squad template.
-func (msgs Messages) RolesSquadDeleteConfirmBody() string {
-	return Catalog.Format(msgs.locale, "rolesSquadDeleteConfirmBody", nil)
+func (msgs Messages) BotsSquadDeleteConfirmBody() string {
+	return Catalog.Format(msgs.locale, "botsSquadDeleteConfirmBody", nil)
 }
 
-// RolesSquadPresetPipelineName says "Delivery Pipeline"
+// BotsSquadPresetPipelineName says "Delivery Pipeline"
 // in the language the app shows.
 //
 // Starter squad template name for sequential delivery pipeline.
-func RolesSquadPresetPipelineName() string { return In(i18n.Locale()).RolesSquadPresetPipelineName() }
+func BotsSquadPresetPipelineName() string { return In(i18n.Locale()).BotsSquadPresetPipelineName() }
 
-// RolesSquadPresetPipelineName says "Delivery Pipeline"
+// BotsSquadPresetPipelineName says "Delivery Pipeline"
 // in the language of msgs.
 //
 // Starter squad template name for sequential delivery pipeline.
-func (msgs Messages) RolesSquadPresetPipelineName() string {
-	return Catalog.Format(msgs.locale, "rolesSquadPresetPipelineName", nil)
+func (msgs Messages) BotsSquadPresetPipelineName() string {
+	return Catalog.Format(msgs.locale, "botsSquadPresetPipelineName", nil)
 }
 
-// RolesSquadPresetPipelineDesc says "Break down requirements, implement changes, and audit before landing."
+// BotsSquadPresetPipelineDesc says "Break down requirements, implement changes, and audit before landing."
 // in the language the app shows.
 //
 // Starter squad template description for sequential delivery pipeline.
-func RolesSquadPresetPipelineDesc() string { return In(i18n.Locale()).RolesSquadPresetPipelineDesc() }
+func BotsSquadPresetPipelineDesc() string { return In(i18n.Locale()).BotsSquadPresetPipelineDesc() }
 
-// RolesSquadPresetPipelineDesc says "Break down requirements, implement changes, and audit before landing."
+// BotsSquadPresetPipelineDesc says "Break down requirements, implement changes, and audit before landing."
 // in the language of msgs.
 //
 // Starter squad template description for sequential delivery pipeline.
-func (msgs Messages) RolesSquadPresetPipelineDesc() string {
-	return Catalog.Format(msgs.locale, "rolesSquadPresetPipelineDesc", nil)
+func (msgs Messages) BotsSquadPresetPipelineDesc() string {
+	return Catalog.Format(msgs.locale, "botsSquadPresetPipelineDesc", nil)
 }
 
-// RolesSquadPresetReviewName says "Cross-Review Squad"
+// BotsSquadPresetReviewName says "Cross-Review Squad"
 // in the language the app shows.
 //
 // Starter squad template name for parallel cross-review.
-func RolesSquadPresetReviewName() string { return In(i18n.Locale()).RolesSquadPresetReviewName() }
+func BotsSquadPresetReviewName() string { return In(i18n.Locale()).BotsSquadPresetReviewName() }
 
-// RolesSquadPresetReviewName says "Cross-Review Squad"
+// BotsSquadPresetReviewName says "Cross-Review Squad"
 // in the language of msgs.
 //
 // Starter squad template name for parallel cross-review.
-func (msgs Messages) RolesSquadPresetReviewName() string {
-	return Catalog.Format(msgs.locale, "rolesSquadPresetReviewName", nil)
+func (msgs Messages) BotsSquadPresetReviewName() string {
+	return Catalog.Format(msgs.locale, "botsSquadPresetReviewName", nil)
 }
 
-// RolesSquadPresetReviewDesc says "Two roles independently review designs or diffs and cross-check blind spots."
+// BotsSquadPresetReviewDesc says "Two roles independently review designs or diffs and cross-check blind spots."
 // in the language the app shows.
 //
 // Starter squad template description for parallel cross-review.
-func RolesSquadPresetReviewDesc() string { return In(i18n.Locale()).RolesSquadPresetReviewDesc() }
+func BotsSquadPresetReviewDesc() string { return In(i18n.Locale()).BotsSquadPresetReviewDesc() }
 
-// RolesSquadPresetReviewDesc says "Two roles independently review designs or diffs and cross-check blind spots."
+// BotsSquadPresetReviewDesc says "Two roles independently review designs or diffs and cross-check blind spots."
 // in the language of msgs.
 //
 // Starter squad template description for parallel cross-review.
-func (msgs Messages) RolesSquadPresetReviewDesc() string {
-	return Catalog.Format(msgs.locale, "rolesSquadPresetReviewDesc", nil)
+func (msgs Messages) BotsSquadPresetReviewDesc() string {
+	return Catalog.Format(msgs.locale, "botsSquadPresetReviewDesc", nil)
 }
 
 // GroupChatTitle says "Bots"

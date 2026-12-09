@@ -365,7 +365,7 @@ func (a *app) addAgentMenuItems(c *ui.Context, m *popMenu, w workspace, paneIdx 
 			if len(agents) > 0 {
 				m.Separator()
 			}
-			m.Submenu(lm.RolesLaunchMenu(), func(sm *popMenu) {
+			m.Submenu(lm.BotsLaunchMenu(), func(sm *popMenu) {
 				for _, r := range roles {
 					r := r
 					it := sm.Item(r.Name).Lead(func() {
@@ -381,7 +381,7 @@ func (a *app) addAgentMenuItems(c *ui.Context, m *popMenu, w workspace, paneIdx 
 					}
 				}
 				sm.Separator()
-				if sm.Item(lm.RolesManageMenu()).Icon(iconRole).Chosen() {
+				if sm.Item(lm.BotsManageMenu()).Icon(iconRole).Chosen() {
 					a.openRolesWindow()
 				}
 			}).Icon(iconRole).Disabled(!writable)

@@ -32,18 +32,18 @@ func TestRoleCLICommands(t *testing.T) {
 		ln.Close()
 	})
 
-	roles := map[string]store.Role{}
+	roles := map[string]store.Bot{}
 	memories := map[string]string{}
 	souls := map[string]string{}
 	srv := rpc.NewServer()
-	srv.Handle("role.list", func(_ context.Context, _ json.RawMessage) (any, error) {
-		list := make([]store.Role, 0, len(roles))
+	srv.Handle("bot.list", func(_ context.Context, _ json.RawMessage) (any, error) {
+		list := make([]store.Bot, 0, len(roles))
 		for _, r := range roles {
 			list = append(list, r)
 		}
-		return map[string]any{"roles": list}, nil
+		return map[string]any{"bots": list}, nil
 	})
-	srv.Handle("role.get", func(_ context.Context, raw json.RawMessage) (any, error) {
+	srv.Handle("bot.get", func(_ context.Context, raw json.RawMessage) (any, error) {
 		var p struct{ Role string }
 		_ = json.Unmarshal(raw, &p)
 		for _, r := range roles {
@@ -53,16 +53,16 @@ func TestRoleCLICommands(t *testing.T) {
 		}
 		return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", p.Role)
 	})
-	srv.Handle("role.save", func(_ context.Context, raw json.RawMessage) (any, error) {
+	srv.Handle("bot.save", func(_ context.Context, raw json.RawMessage) (any, error) {
 		var p struct {
-			store.Role
+			store.Bot
 			AvatarPath   string `json:"avatarPath"`
 			AvatarRemove bool   `json:"avatarRemove"`
 		}
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, err
 		}
-		r := p.Role
+		r := p.Bot
 		if r.ID == "" {
 			r.ID = "role_ops1"
 		}
@@ -75,7 +75,7 @@ func TestRoleCLICommands(t *testing.T) {
 		roles[r.ID] = r
 		return r, nil
 	})
-	srv.Handle("role.delete", func(_ context.Context, raw json.RawMessage) (any, error) {
+	srv.Handle("bot.delete", func(_ context.Context, raw json.RawMessage) (any, error) {
 		var p struct{ Role string }
 		_ = json.Unmarshal(raw, &p)
 		for id, r := range roles {
@@ -86,10 +86,10 @@ func TestRoleCLICommands(t *testing.T) {
 		}
 		return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", p.Role)
 	})
-	srv.Handle("role.presets", func(_ context.Context, _ json.RawMessage) (any, error) {
-		return map[string]any{"added": []store.Role{}, "roles": []store.Role{}}, nil
+	srv.Handle("bot.presets", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"added": []store.Bot{}, "bots": []store.Bot{}}, nil
 	})
-	srv.Handle("role.memory.get", func(_ context.Context, raw json.RawMessage) (any, error) {
+	srv.Handle("bot.memory.get", func(_ context.Context, raw json.RawMessage) (any, error) {
 		var p struct {
 			ID     string `json:"id"`
 			Role   string `json:"role"`
@@ -111,7 +111,7 @@ func TestRoleCLICommands(t *testing.T) {
 		}
 		return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", p.Role)
 	})
-	srv.Handle("role.memory.set", func(_ context.Context, raw json.RawMessage) (any, error) {
+	srv.Handle("bot.memory.set", func(_ context.Context, raw json.RawMessage) (any, error) {
 		var p struct {
 			ID      string `json:"id"`
 			Role    string `json:"role"`
@@ -149,7 +149,7 @@ func TestRoleCLICommands(t *testing.T) {
 		memories[targetID] = c
 		return map[string]any{"id": targetID, "content": c, "bytes": len(c)}, nil
 	})
-	srv.Handle("role.soul.get", func(_ context.Context, raw json.RawMessage) (any, error) {
+	srv.Handle("bot.soul.get", func(_ context.Context, raw json.RawMessage) (any, error) {
 		var p struct {
 			Role string `json:"role"`
 		}
@@ -162,7 +162,7 @@ func TestRoleCLICommands(t *testing.T) {
 		}
 		return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", p.Role)
 	})
-	srv.Handle("role.soul.set", func(_ context.Context, raw json.RawMessage) (any, error) {
+	srv.Handle("bot.soul.set", func(_ context.Context, raw json.RawMessage) (any, error) {
 		var p struct {
 			Role    string `json:"role"`
 			Content string `json:"content"`
@@ -177,7 +177,7 @@ func TestRoleCLICommands(t *testing.T) {
 		}
 		return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", p.Role)
 	})
-	srv.Handle("role.detail", func(_ context.Context, raw json.RawMessage) (any, error) {
+	srv.Handle("bot.detail", func(_ context.Context, raw json.RawMessage) (any, error) {
 		var p struct{ Role string }
 		_ = json.Unmarshal(raw, &p)
 		for id, r := range roles {
@@ -189,8 +189,8 @@ func TestRoleCLICommands(t *testing.T) {
 					"memory":      memories[id],
 					"memoryBytes": len(memories[id]),
 					"usage": map[string]any{
-						"roleId": id,
-						"squads": []store.RoleSquadUsage{{ID: "sq_1", Name: "Core Squad", Mode: "pipeline", IsLead: true}},
+						"botId":  id,
+						"squads": []store.BotSquadUsage{{ID: "sq_1", Name: "Core Squad", Mode: "pipeline", IsLead: true}},
 					},
 				}, nil
 			}
@@ -232,8 +232,8 @@ func TestRoleCLICommands(t *testing.T) {
 		t.Fatalf("role add failed (%d): out=%s err=%s", code, out, errOut)
 	}
 	var addResp struct {
-		OK     bool       `json:"ok"`
-		Result store.Role `json:"result"`
+		OK     bool      `json:"ok"`
+		Result store.Bot `json:"result"`
 	}
 	if err := json.Unmarshal([]byte(out), &addResp); err != nil || !addResp.OK || addResp.Result.ID == "" || addResp.Result.Avatar != "sha_ops.png" {
 		t.Fatalf("unexpected add response: %s (%v)", out, err)
@@ -250,8 +250,8 @@ func TestRoleCLICommands(t *testing.T) {
 		t.Fatalf("role edit failed (%d): out=%s err=%s", code, out, errOut)
 	}
 	var editResp struct {
-		OK     bool       `json:"ok"`
-		Result store.Role `json:"result"`
+		OK     bool      `json:"ok"`
+		Result store.Bot `json:"result"`
 	}
 	if err := json.Unmarshal([]byte(out), &editResp); err != nil || !editResp.OK {
 		t.Fatalf("unexpected edit response: %s (%v)", out, err)
@@ -332,19 +332,19 @@ func TestBotCLICommandsAndChat(t *testing.T) {
 	})
 
 	srv := rpc.NewServer()
-	srv.Handle("role.list", func(_ context.Context, _ json.RawMessage) (any, error) {
-		return map[string]any{"roles": []store.Role{{ID: "role_1", Name: "Dev", Agent: "claude", Permission: "ask"}}}, nil
+	srv.Handle("bot.list", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"bots": []store.Bot{{ID: "role_1", Name: "Dev", Agent: "claude", Permission: "ask"}}}, nil
 	})
-	srv.Handle("role.chat.list", func(_ context.Context, _ json.RawMessage) (any, error) {
+	srv.Handle("bot.chat.list", func(_ context.Context, _ json.RawMessage) (any, error) {
 		return map[string]any{
 			"items": []map[string]any{{
-				"role":          store.Role{ID: "role_1", Name: "Dev"},
+				"role":          store.Bot{ID: "role_1", Name: "Dev"},
 				"directChat":    store.DiscussionSummary{Discussion: store.Discussion{Key: "self/d_1", Title: "Dev"}},
 				"larkDmAppName": "Main App",
 			}},
 		}, nil
 	})
-	srv.Handle("role.chat.open", func(_ context.Context, raw json.RawMessage) (any, error) {
+	srv.Handle("bot.chat.open", func(_ context.Context, raw json.RawMessage) (any, error) {
 		var p struct {
 			Role string `json:"role"`
 		}
@@ -355,7 +355,7 @@ func TestBotCLICommandsAndChat(t *testing.T) {
 			"created":    false,
 		}, nil
 	})
-	srv.Handle("role.chat.reset", func(_ context.Context, _ json.RawMessage) (any, error) {
+	srv.Handle("bot.chat.reset", func(_ context.Context, _ json.RawMessage) (any, error) {
 		return map[string]any{
 			"archived":   "self/d_1",
 			"discussion": store.Discussion{Key: "self/d_2", Title: "Dev"},

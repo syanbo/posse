@@ -1061,10 +1061,12 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       if (!ok || !mounted) return;
     }
     resetting = true;
-    final roleId = discText(state.discussion, 'botRoleId');
+    final botId = discText(state.discussion, 'botId').isNotEmpty
+        ? discText(state.discussion, 'botId')
+        : discText(state.discussion, 'botRoleId');
     try {
-      final res = await widget.api.callRpc('role.chat.reset', {
-        if (roleId.isNotEmpty) 'id': roleId,
+      final res = await widget.api.callRpc('bot.chat.reset', {
+        if (botId.isNotEmpty) 'id': botId,
         'discussion': widget.room,
       });
       final nextDisc = discMap(res['discussion']);
@@ -1136,7 +1138,8 @@ class _DiscussionRoomState extends State<DiscussionRoom>
             title: Text(title.isEmpty ? l.discTitle : title),
             actions: [
               if (writable &&
-                  (discText(state.discussion, 'botRoleId').isNotEmpty ||
+                  (discText(state.discussion, 'botId').isNotEmpty ||
+                      discText(state.discussion, 'botRoleId').isNotEmpty ||
                       state.discussion['lark'] == true))
                 TextButton(
                   style: TextButton.styleFrom(

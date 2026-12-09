@@ -21,17 +21,17 @@ import (
 
 // memberHardReadOnly 报告成员是否受真实只读硬隔离保护（仅对工具/沙盒层具备硬拦截的 agent 豁免同目录写锁）。
 func memberHardReadOnly(m store.Member) bool {
-	return m.Permission == store.RolePermReadOnly && agent.SupportsHardReadOnly(m.Agent)
+	return m.Permission == store.BotPermReadOnly && agent.SupportsHardReadOnly(m.Agent)
 }
 
 func normalizeMemberPermission(perm string) string {
 	switch strings.ToLower(strings.TrimSpace(perm)) {
-	case store.RolePermReadOnly:
-		return store.RolePermReadOnly
-	case store.RolePermAsk:
-		return store.RolePermAsk
-	case store.RolePermSkip:
-		return store.RolePermSkip
+	case store.BotPermReadOnly:
+		return store.BotPermReadOnly
+	case store.BotPermAsk:
+		return store.BotPermAsk
+	case store.BotPermSkip:
+		return store.BotPermSkip
 	default:
 		return ""
 	}
@@ -44,7 +44,7 @@ func (d *Daemon) pickDefaultMemberAgent() (string, error) {
 
 // pickDefaultMemberAgentFor 按权限约束为未绑定引擎的全局角色挑选合适的 Agent；只读角色只挑支持硬只读的引擎。
 func (d *Daemon) pickDefaultMemberAgentFor(perm string) (string, error) {
-	needRO := perm == store.RolePermReadOnly
+	needRO := perm == store.BotPermReadOnly
 	candidates := d.enabledAgents()
 	if len(candidates) == 0 {
 		for _, name := range agent.Known {
@@ -73,7 +73,7 @@ func (d *Daemon) pickDefaultMemberAgentFor(perm string) (string, error) {
 // resolveRoleWorkspace 为按需入群的全局角色挑选合适的执行工作区：
 // 本机群聊优先角色默认工作区（需属于群聊项目），其次群聊默认工作区或项目主工作区；
 // Mirror 群聊优先角色默认工作区，其次本机首个可用工作区。
-func (d *Daemon) resolveRoleWorkspace(disc store.Discussion, role store.Role) (store.Workspace, error) {
+func (d *Daemon) resolveRoleWorkspace(disc store.Discussion, role store.Bot) (store.Workspace, error) {
 	if role.DefaultWorkspaceID != "" {
 		if w, err := d.store.Workspace(role.DefaultWorkspaceID); err == nil {
 			if disc.Mirror || disc.ProjectID == "" || w.ProjectID == disc.ProjectID {
@@ -99,10 +99,10 @@ func (d *Daemon) resolveRoleWorkspace(disc store.Discussion, role store.Role) (s
 	return store.Workspace{}, rpc.Errorf(rpc.CodeBadRequest, "no workspace available for role %q", role.Name)
 }
 
-// ensureRoleMember 确保全局角色已作为活跃成员加入指定群聊：同 RoleID 的活跃成员直接复用；
+// ensureRoleMember 确保全局角色已作为活跃成员加入指定群聊：同 BotID 的活跃成员直接复用；
 // 同名但没绑角色的旧成员认领为该角色（按角色配置更新）；同名却绑了别的角色时报冲突，不冒名复用。
 // 本机群聊直接写入本地库；Mirror 群聊采用两阶段编排——先向房主注册成员，再保存本机 OwnConfig。
-func (d *Daemon) ensureRoleMember(_ context.Context, disc store.Discussion, role store.Role) (store.Member, error) {
+func (d *Daemon) ensureRoleMember(_ context.Context, disc store.Discussion, role store.Bot) (store.Member, error) {
 	if disc.Status != store.DiscussionActive {
 		return store.Member{}, discError(store.ErrArchived)
 	}
@@ -114,12 +114,12 @@ func (d *Daemon) ensureRoleMember(_ context.Context, disc store.Discussion, role
 	var sameName *store.Member
 	for i, m := range ms {
 		if m.RemovedAt != nil {
-			if (m.RoleID != "" && m.RoleID == role.ID) || strings.EqualFold(m.Name, role.Name) {
+			if (m.BotID != "" && m.BotID == role.ID) || strings.EqualFold(m.Name, role.Name) {
 				removedCount++
 			}
 			continue
 		}
-		if m.RoleID != "" && m.RoleID == role.ID {
+		if m.BotID != "" && m.BotID == role.ID {
 			return m, nil
 		}
 		if strings.EqualFold(m.Name, role.Name) && sameName == nil {
@@ -127,7 +127,7 @@ func (d *Daemon) ensureRoleMember(_ context.Context, disc store.Discussion, role
 		}
 	}
 	if sameName != nil {
-		if sameName.RoleID != "" {
+		if sameName.BotID != "" {
 			return store.Member{}, rpc.Errorf(rpc.CodeConflict, "member name %q is already used by another role in this group chat", sameName.Name)
 		}
 		if disc.Mirror {
@@ -153,7 +153,7 @@ func (d *Daemon) ensureRoleMember(_ context.Context, disc store.Discussion, role
 		if err := d.checkMemberAgent(agentName); err != nil {
 			return store.Member{}, err
 		}
-		if perm == store.RolePermReadOnly && !agent.SupportsHardReadOnly(agentName) {
+		if perm == store.BotPermReadOnly && !agent.SupportsHardReadOnly(agentName) {
 			return store.Member{}, rpc.Errorf(rpc.CodeBadRequest, "%s does not support strict read-only mode", agentName)
 		}
 	}
@@ -201,7 +201,7 @@ func (d *Daemon) ensureRoleMember(_ context.Context, disc store.Discussion, role
 			Effort:         role.Effort,
 			WorkspaceID:    w.ID,
 			WorkspaceLabel: d.workspaceLabel(w),
-			RoleID:         role.ID,
+			BotID:          role.ID,
 			Permission:     perm,
 		}
 		if err := d.store.SetOwnConfig(own); err != nil {
@@ -222,7 +222,7 @@ func (d *Daemon) ensureRoleMember(_ context.Context, disc store.Discussion, role
 		WorkspaceLabel: d.workspaceLabel(w),
 		CreatedAt:      time.Now(),
 		Owner:          self.ID,
-		RoleID:         role.ID,
+		BotID:          role.ID,
 		Permission:     perm,
 	}
 	memberID, _, err := d.store.AddMemberOnce(m, clientID)
@@ -235,9 +235,9 @@ func (d *Daemon) ensureRoleMember(_ context.Context, disc store.Discussion, role
 
 // applyRoleToMember 把角色最新配置写到本机成员上（名字在群内不冲突时跟随角色改名），生效时机见 commitMemberConfig。
 // 调用方负责持有工作区操作锁。
-func (d *Daemon) applyRoleToMember(m store.Member, role store.Role) (out store.Member, pending bool, err error) {
+func (d *Daemon) applyRoleToMember(m store.Member, role store.Bot) (out store.Member, pending bool, err error) {
 	next := m
-	next.RoleID = role.ID
+	next.BotID = role.ID
 	next.Role = strings.TrimSpace(role.Description)
 	next.Permission = normalizeMemberPermission(role.Permission)
 	if a := agent.NormalizeName(role.Agent); a != "" {
@@ -259,7 +259,7 @@ func (d *Daemon) applyRoleToMember(m store.Member, role store.Role) (out store.M
 			next.Name = role.Name
 		}
 	}
-	if next.Name == m.Name && next.RoleID == m.RoleID && next.Role == m.Role && next.Permission == m.Permission &&
+	if next.Name == m.Name && next.BotID == m.BotID && next.Role == m.Role && next.Permission == m.Permission &&
 		next.Agent == m.Agent && next.Model == m.Model && next.Effort == m.Effort {
 		return m, false, nil
 	}
@@ -302,7 +302,7 @@ func (d *Daemon) resolveMemberOrRole(ctx context.Context, disc store.Discussion,
 	if clean == "" {
 		return store.Member{}, err
 	}
-	role, rerr := d.store.FindRole(clean)
+	role, rerr := d.store.FindBot(clean)
 	if rerr != nil {
 		return store.Member{}, err
 	}
@@ -326,16 +326,16 @@ func (d *Daemon) memberLaunchOptions(disc store.Discussion, m store.Member, w st
 		boundEnv = d.larkApprovalEnv(b)
 	}
 	switch m.Permission {
-	case store.RolePermAsk:
+	case store.BotPermAsk:
 		permOverride = agent.PermissionAsk
 		externalApproval = true
 		if boundEnv != nil {
 			extraEnv = append(extraEnv, boundEnv...)
 		}
 		extraEnv = append(extraEnv, "POSSE_EXTERNAL_APPROVAL=1")
-	case store.RolePermSkip:
+	case store.BotPermSkip:
 		permOverride = agent.PermissionSkip
-	case store.RolePermReadOnly:
+	case store.BotPermReadOnly:
 		// 只读角色优先级最高：绝不因飞书 skip 或全局 skip 放开写权限；飞书环境仍带上供 hook 读机器人白名单
 		permOverride = agent.PermissionReadOnly
 		extraEnv = append(extraEnv, boundEnv...)
@@ -351,8 +351,8 @@ func (d *Daemon) memberLaunchOptions(disc store.Discussion, m store.Member, w st
 			extraEnv = append(extraEnv, "POSSE_EXTERNAL_APPROVAL=1")
 		}
 	}
-	if m.RoleID != "" {
-		extraEnv = append(extraEnv, "POSSE_ROLE_ID="+m.RoleID)
+	if m.BotID != "" {
+		extraEnv = append(extraEnv, "POSSE_BOT_ID="+m.BotID, "POSSE_ROLE_ID="+m.BotID)
 	}
 	// 优先取本机工作区所属项目路径（避免 Mirror 群聊误用房主机器路径），仅放行 .posse/discussions 子目录。
 	var projPath string
@@ -363,7 +363,7 @@ func (d *Daemon) memberLaunchOptions(disc store.Discussion, m store.Member, w st
 	}
 	if projPath != "" {
 		notesDir = filepath.Join(projPath, ".posse", "discussions")
-		if m.Permission == store.RolePermReadOnly {
+		if m.Permission == store.BotPermReadOnly {
 			// 提前创建目录，确保 Codex Seatbelt 沙盒能够正确挂载该目录的可写规则。
 			_ = os.MkdirAll(notesDir, 0o700)
 		}
@@ -488,7 +488,7 @@ func appendMentionedCollaborators(b *strings.Builder, src store.ContextSource) {
 			knownNames = append(knownNames, m.Name)
 		}
 	}
-	globalRoles := src.Roles
+	globalRoles := src.Bots
 	for _, r := range globalRoles {
 		if r.Name != "" {
 			knownNames = append(knownNames, r.Name)

@@ -12,7 +12,7 @@ import (
 // roleSelectOpts 配置全应用统一的单选轻量角色按钮（飞书绑定、群成员模板、任务派发、定时任务共用）。
 type roleSelectOpts struct {
 	key       string
-	curRoleID string
+	curBotID  string
 	allowNone bool
 	noneLabel string
 	fullWidth bool
@@ -30,8 +30,8 @@ func (a *app) roleSelectButton(c *ui.Context, opts roleSelectOpts) bool {
 	owner.ensureRolesLoaded()
 	roles := owner.availableGlobalRoles()
 
-	var curRole *store.Role
-	selected := opts.curRoleID
+	var curRole *store.Bot
+	selected := opts.curBotID
 	for i := range roles {
 		if roles[i].ID == selected {
 			curRole = &roles[i]
@@ -43,7 +43,7 @@ func (a *app) roleSelectButton(c *ui.Context, opts roleSelectOpts) bool {
 	}
 	label := opts.noneLabel
 	if label == "" {
-		label = m.RolesModalTemplateNone()
+		label = m.BotsModalTemplateNone()
 	}
 	if curRole != nil {
 		label = curRole.Name
@@ -114,7 +114,7 @@ func (a *app) roleSelectButton(c *ui.Context, opts roleSelectOpts) bool {
 			}
 		}
 		pm.Separator()
-		if pm.Item(m.RolesManageMenu()).Icon(iconRole).Chosen() {
+		if pm.Item(m.BotsManageMenu()).Icon(iconRole).Chosen() {
 			owner.openRolesWindow()
 		}
 	})
@@ -161,7 +161,7 @@ func (a *app) roleMultiPickerDialog(c *ui.Context) {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				title := mp.title
 				if title == "" {
-					title = m.RolesModalPickRecipients()
+					title = m.BotsModalPickRecipients()
 				}
 				titleText(c, title, fsTitle)
 				ui.Spacer(c)
@@ -170,14 +170,14 @@ func (a *app) roleMultiPickerDialog(c *ui.Context) {
 				}
 			})
 
-			in := fieldInput(c.Key("rmp-search"), &mp.search, m.RolesPickMultiPlaceholder())
+			in := fieldInput(c.Key("rmp-search"), &mp.search, m.BotsPickMultiPlaceholder())
 			if mp.focusSearch {
 				in.AutoFocus()
 				mp.focusSearch = false
 			}
 
 			q := strings.ToLower(strings.TrimSpace(mp.search))
-			filtered := make([]store.Role, 0, len(roles))
+			filtered := make([]store.Bot, 0, len(roles))
 			for _, r := range roles {
 				if q != "" &&
 					!strings.Contains(strings.ToLower(r.Name), q) &&
@@ -191,7 +191,7 @@ func (a *app) roleMultiPickerDialog(c *ui.Context) {
 			ui.Scroll(c.Key("rmp-list")).MaxHeight(sz(280)).Children(func() {
 				ui.Column(c).Gap(4).Children(func() {
 					if len(filtered) == 0 {
-						ui.Text(c, m.RolesModalNoMatches()).FontSize(fsSmall).TextColor(t.TextMuted).Padding(12, 8)
+						ui.Text(c, m.BotsModalNoMatches()).FontSize(fsSmall).TextColor(t.TextMuted).Padding(12, 8)
 						return
 					}
 					for _, r := range filtered {
@@ -238,13 +238,13 @@ func (a *app) roleMultiPickerDialog(c *ui.Context) {
 			})
 
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(4, 0, 0, 0).Children(func() {
-				if pressable(textButton(c.Key("rmp-manage"), m.RolesManageMenu())).Clicked() {
+				if pressable(textButton(c.Key("rmp-manage"), m.BotsManageMenu())).Clicked() {
 					open = false
 					owner.openRolesWindow()
 				}
 				ui.Spacer(c)
-				ui.Text(c, m.RolesModalSelectedCount(len(mp.selected))).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
-				if pressable(accentButton(c.Key("rmp-ok"), m.RolesModalConfirm())).Clicked() {
+				ui.Text(c, m.BotsModalSelectedCount(len(mp.selected))).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
+				if pressable(accentButton(c.Key("rmp-ok"), m.BotsModalConfirm())).Clicked() {
 					cb := mp.onConfirm
 					picked := slices.Clone(mp.selected)
 					open = false

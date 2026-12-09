@@ -25,7 +25,7 @@ type Schedule struct {
 	BaseBranch     string     `json:"baseBranch,omitempty"`    // new-per-run 基准分支
 	KeepWorktrees  int        `json:"keepWorktrees"`           // new-per-run 自动保留最近 N 份临时 worktree，默认 3
 	Agent          string     `json:"agent"`                   // claude | codex | grok | antigravity | shell
-	RoleID         string     `json:"roleId,omitempty"`        // 可选：绑定的全局角色 ID（与 shell 互斥）
+	BotID          string     `json:"botId,omitempty"`         // 可选：绑定的全局机器人 ID（与 shell 互斥）
 	Model          string     `json:"model,omitempty"`         // 可选模型覆写
 	Effort         string     `json:"effort,omitempty"`        // 可选思考深度
 	Fast           *bool      `json:"fast,omitempty"`          // 可选快速模式
@@ -173,7 +173,7 @@ CREATE INDEX IF NOT EXISTS schedule_runs_status ON schedule_runs(status);
 CREATE INDEX IF NOT EXISTS schedule_runs_unread_task ON schedule_runs(task_id) WHERE unread=1;
 `
 
-const scheduleCols = `id,name,enabled,expr,timezone,grace_minutes,overlap_policy,precheck_cmd,precheck_sec,project_id,workspace_id,workspace_mode,base_branch,keep_worktrees,agent,role_id,model,effort,fast,permission,prompt,timeout_sec,use_memory,notify_desktop,notify_mobile,notify_lark_bot,notify_lark_chat,next_run_at,last_run_at,created_at,updated_at`
+const scheduleCols = `id,name,enabled,expr,timezone,grace_minutes,overlap_policy,precheck_cmd,precheck_sec,project_id,workspace_id,workspace_mode,base_branch,keep_worktrees,agent,bot_id,model,effort,fast,permission,prompt,timeout_sec,use_memory,notify_desktop,notify_mobile,notify_lark_bot,notify_lark_chat,next_run_at,last_run_at,created_at,updated_at`
 
 const scheduleRunCols = `id,schedule_id,trigger_kind,scheduled_at,started_at,ended_at,status,task_id,workspace_id,owned_workspace,precheck_exit,precheck_out,summary,report,unread,created_at`
 
@@ -185,7 +185,7 @@ func scanSchedule(row interface{ Scan(...any) error }) (Schedule, error) {
 	err := row.Scan(
 		&s.ID, &s.Name, &enabled, &s.Expr, &s.Timezone, &s.GraceMinutes, &s.OverlapPolicy,
 		&s.PrecheckCmd, &s.PrecheckSec, &s.ProjectID, &s.WorkspaceID, &s.WorkspaceMode, &s.BaseBranch, &s.KeepWorktrees,
-		&s.Agent, &s.RoleID, &s.Model, &s.Effort, &fast, &s.Permission, &s.Prompt, &s.TimeoutSec,
+		&s.Agent, &s.BotID, &s.Model, &s.Effort, &fast, &s.Permission, &s.Prompt, &s.TimeoutSec,
 		&useMem, &nDesk, &nMob, &s.NotifyLarkBot, &s.NotifyLarkChat, &nextRun, &lastRun, &created, &updated,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -278,7 +278,7 @@ func (s *Store) AddSchedule(sc Schedule) error {
 	_, err := s.db.Exec(`INSERT INTO schedules(`+scheduleCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		sc.ID, sc.Name, boolInt(sc.Enabled), sc.Expr, sc.Timezone, sc.GraceMinutes, sc.OverlapPolicy,
 		sc.PrecheckCmd, sc.PrecheckSec, sc.ProjectID, sc.WorkspaceID, sc.WorkspaceMode, sc.BaseBranch, sc.KeepWorktrees,
-		sc.Agent, sc.RoleID, sc.Model, sc.Effort, nullableBool(sc.Fast), sc.Permission, sc.Prompt, sc.TimeoutSec,
+		sc.Agent, sc.BotID, sc.Model, sc.Effort, nullableBool(sc.Fast), sc.Permission, sc.Prompt, sc.TimeoutSec,
 		boolInt(sc.UseMemory), boolInt(sc.NotifyDesktop), boolInt(sc.NotifyMobile), sc.NotifyLarkBot, sc.NotifyLarkChat,
 		nullableMS(sc.NextRunAt), nullableMS(sc.LastRunAt), ms(sc.CreatedAt), ms(sc.UpdatedAt),
 	)
@@ -289,13 +289,13 @@ func (s *Store) UpdateSchedule(sc Schedule) error {
 	res, err := s.db.Exec(`UPDATE schedules SET
 		name=?, enabled=?, expr=?, timezone=?, grace_minutes=?, overlap_policy=?,
 		precheck_cmd=?, precheck_sec=?, project_id=?, workspace_id=?, workspace_mode=?, base_branch=?, keep_worktrees=?,
-		agent=?, role_id=?, model=?, effort=?, fast=?, permission=?, prompt=?, timeout_sec=?,
+		agent=?, bot_id=?, model=?, effort=?, fast=?, permission=?, prompt=?, timeout_sec=?,
 		use_memory=?, notify_desktop=?, notify_mobile=?, notify_lark_bot=?, notify_lark_chat=?,
 		next_run_at=?, last_run_at=?, updated_at=?
 		WHERE id=?`,
 		sc.Name, boolInt(sc.Enabled), sc.Expr, sc.Timezone, sc.GraceMinutes, sc.OverlapPolicy,
 		sc.PrecheckCmd, sc.PrecheckSec, sc.ProjectID, sc.WorkspaceID, sc.WorkspaceMode, sc.BaseBranch, sc.KeepWorktrees,
-		sc.Agent, sc.RoleID, sc.Model, sc.Effort, nullableBool(sc.Fast), sc.Permission, sc.Prompt, sc.TimeoutSec,
+		sc.Agent, sc.BotID, sc.Model, sc.Effort, nullableBool(sc.Fast), sc.Permission, sc.Prompt, sc.TimeoutSec,
 		boolInt(sc.UseMemory), boolInt(sc.NotifyDesktop), boolInt(sc.NotifyMobile), sc.NotifyLarkBot, sc.NotifyLarkChat,
 		nullableMS(sc.NextRunAt), nullableMS(sc.LastRunAt), ms(sc.UpdatedAt), sc.ID,
 	)
@@ -308,12 +308,12 @@ func (s *Store) UpdateSchedule(sc Schedule) error {
 	return nil
 }
 
-// SchedulesReferencingRole 返回所有绑定了指定全局角色的定时任务（供删除角色前冲突检查）。
-func (s *Store) SchedulesReferencingRole(roleID string) ([]Schedule, error) {
-	if roleID == "" {
+// SchedulesReferencingBot 返回所有绑定了指定全局机器人的定时任务（供删除机器人前冲突检查）。
+func (s *Store) SchedulesReferencingBot(botID string) ([]Schedule, error) {
+	if botID == "" {
 		return nil, nil
 	}
-	rows, err := s.reader().Query(`SELECT `+scheduleCols+` FROM schedules WHERE role_id=? ORDER BY created_at ASC`, roleID)
+	rows, err := s.reader().Query(`SELECT `+scheduleCols+` FROM schedules WHERE bot_id=? ORDER BY created_at ASC`, botID)
 	if err != nil {
 		return nil, err
 	}

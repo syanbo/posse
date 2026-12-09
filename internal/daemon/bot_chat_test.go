@@ -14,21 +14,21 @@ func TestRoleChatOpenListResetAndLarkSync(t *testing.T) {
 	ctx := context.Background()
 
 	// 创建两个全局机器人：一个用于主 1:1 直聊 + 飞书单聊，一个用于只读值班同事群分身
-	devRole, err := d.store.SaveRole(store.Role{
+	devRole, err := d.store.SaveBot(store.Bot{
 		Name:               "Dev Partner",
 		Description:        "Primary coding bot",
 		Agent:              "claude",
-		Permission:         store.RolePermAsk,
+		Permission:         store.BotPermAsk,
 		DefaultWorkspaceID: w.ID,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	oncallRole, err := d.store.SaveRole(store.Role{
+	oncallRole, err := d.store.SaveBot(store.Bot{
 		Name:               "OnCall Reader",
 		Description:        "Read-only incident triage",
 		Agent:              "claude",
-		Permission:         store.RolePermReadOnly,
+		Permission:         store.BotPermReadOnly,
 		DefaultWorkspaceID: w.ID,
 	})
 	if err != nil {
@@ -50,13 +50,13 @@ func TestRoleChatOpenListResetAndLarkSync(t *testing.T) {
 			Name:          "Main Lark App",
 			Profile:       "default",
 			Enabled:       true,
-			RoleID:        devRole.ID,
+			TargetBotID:   devRole.ID,
 			WorkspaceID:   w.ID,
 			TriggerPolicy: lark.TriggerSelf,
 			Chats: []lark.ChatOverride{{
 				ChatID:        "oc_oncall",
 				Name:          "Payment OnCall Group",
-				RoleID:        oncallRole.ID,
+				TargetBotID:   oncallRole.ID,
 				WorkspaceID:   w.ID,
 				TriggerPolicy: lark.TriggerGroup,
 			}},
@@ -74,7 +74,7 @@ func TestRoleChatOpenListResetAndLarkSync(t *testing.T) {
 	}
 	res1 := res1Any.(map[string]any)
 	disc1 := res1["discussion"].(store.Discussion)
-	if disc1.BotRoleID != devRole.ID || !res1["created"].(bool) {
+	if disc1.BotID != devRole.ID || !res1["created"].(bool) {
 		t.Fatalf("unexpected first open: disc=%+v created=%v", disc1, res1["created"])
 	}
 	res2Any, err := d.roleChatOpen(ctx, openRaw)
@@ -106,7 +106,7 @@ func TestRoleChatOpenListResetAndLarkSync(t *testing.T) {
 		t.Fatalf("group chat must not share 1:1 discussion")
 	}
 	grpDisc, err := d.store.Discussion(grpBinding.DiscussionKey)
-	if err != nil || grpDisc.BotRoleID != "" {
+	if err != nil || grpDisc.BotID != "" {
 		t.Fatalf("group chat should not be marked as 1:1 bot chat: %+v err=%v", grpDisc, err)
 	}
 
@@ -122,10 +122,10 @@ func TestRoleChatOpenListResetAndLarkSync(t *testing.T) {
 	}
 	var gotDev, gotOncall roleChatItem
 	for _, it := range items {
-		if it.Role.ID == devRole.ID {
+		if it.Bot.ID == devRole.ID {
 			gotDev = it
 		}
-		if it.Role.ID == oncallRole.ID {
+		if it.Bot.ID == oncallRole.ID {
 			gotOncall = it
 		}
 		if it.DirectChat != nil && it.DirectChat.Key == legacyGroupDisc.Key {
@@ -178,11 +178,11 @@ func TestRoleChatSecurityIsolationAndMobileGateway(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	devRole, err := d.store.SaveRole(store.Role{
+	devRole, err := d.store.SaveBot(store.Bot{
 		Name:               "Owner Bot",
 		Description:        "Private assistant",
 		Agent:              "claude",
-		Permission:         store.RolePermAsk,
+		Permission:         store.BotPermAsk,
 		DefaultWorkspaceID: w.ID,
 	})
 	if err != nil {
@@ -196,13 +196,13 @@ func TestRoleChatSecurityIsolationAndMobileGateway(t *testing.T) {
 			Name:          "Iso App",
 			Profile:       "default",
 			Enabled:       true,
-			RoleID:        devRole.ID,
+			TargetBotID:   devRole.ID,
 			WorkspaceID:   w.ID,
 			TriggerPolicy: lark.TriggerSelf,
 			Chats: []lark.ChatOverride{{
 				ChatID:        "oc_colleague_grp",
 				Name:          "Colleague Group",
-				RoleID:        devRole.ID,
+				TargetBotID:   devRole.ID,
 				WorkspaceID:   w.ID,
 				TriggerPolicy: lark.TriggerGroup,
 			}},
@@ -233,8 +233,8 @@ func TestRoleChatSecurityIsolationAndMobileGateway(t *testing.T) {
 		t.Fatalf("non-owner p2p binding must have IsOwner=false")
 	}
 	colDisc, _ := d.store.Discussion(colleagueDM.DiscussionKey)
-	if colDisc.BotRoleID != "" {
-		t.Fatalf("non-owner p2p discussion must not set BotRoleID, got %q", colDisc.BotRoleID)
+	if colDisc.BotID != "" {
+		t.Fatalf("non-owner p2p discussion must not set BotRoleID, got %q", colDisc.BotID)
 	}
 	if _, _, _, ok := host.SyncTarget(colleagueDM.DiscussionKey, "x_desktop_reply", false); ok {
 		t.Fatalf("SyncTarget must not push desktop reply to non-owner p2p binding")
@@ -263,7 +263,7 @@ func TestRoleChatSecurityIsolationAndMobileGateway(t *testing.T) {
 
 	// 2. 更新机器人的默认工作区后执行 /new，新直聊应立即切到新默认工作区且旧直聊的所有绑定均停用
 	devRole.DefaultWorkspaceID = w2.ID
-	if _, err := d.store.SaveRole(devRole); err != nil {
+	if _, err := d.store.SaveBot(devRole); err != nil {
 		t.Fatal(err)
 	}
 	resetRaw, _ := json.Marshal(map[string]string{"id": devRole.ID, "discussion": ownerDisc.Key})
@@ -317,14 +317,14 @@ func TestRoleChatSecurityIsolationAndMobileGateway(t *testing.T) {
 		t.Fatalf("expected role.chat.reset to reject arbitrary non-bot discussion")
 	}
 	// 构造一个只读角色 worker 终端，验证其 caller 被 role.chat.open 与 role.chat.reset 拒绝
-	roRole, err := d.store.SaveRole(store.Role{Name: "RO Guard", Agent: "claude", Permission: store.RolePermReadOnly})
+	roRole, err := d.store.SaveBot(store.Bot{Name: "RO Guard", Agent: "claude", Permission: store.BotPermReadOnly})
 	if err != nil {
 		t.Fatal(err)
 	}
 	roTermID := "t_ro_guard"
 	if err := d.store.AddTask(store.Task{
 		ID: "k_ro_guard", Worker: roTermID, WorkspaceID: w.ID,
-		RoleID: roRole.ID, Permission: store.RolePermReadOnly, Status: store.TaskRunning,
+		BotID: roRole.ID, Permission: store.BotPermReadOnly, Status: store.TaskRunning,
 	}); err != nil {
 		t.Fatal(err)
 	}

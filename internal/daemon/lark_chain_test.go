@@ -13,9 +13,9 @@ import (
 	"posse/internal/store"
 )
 
-func saveTestRole(t *testing.T, d *Daemon, name, perm string, ws store.Workspace) store.Role {
+func saveTestRole(t *testing.T, d *Daemon, name, perm string, ws store.Workspace) store.Bot {
 	t.Helper()
-	r, err := d.store.SaveRole(store.Role{Name: name, Agent: "codex", Permission: perm, DefaultWorkspaceID: ws.ID})
+	r, err := d.store.SaveBot(store.Bot{Name: name, Agent: "codex", Permission: perm, DefaultWorkspaceID: ws.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,10 +32,10 @@ func saveTestLarkConfig(t *testing.T, d *Daemon, bots ...lark.BotConfig) {
 // 飞书绑定的默认角色是「自动通过」时，被 @ 进群的「需审批」角色仍然走审批（审批卡发到飞书），只读角色仍是只读。
 func TestMemberPermissionWinsOverLarkBinding(t *testing.T) {
 	d, w, _ := newDiscDaemon(t)
-	skipRole := saveTestRole(t, d, "Auto", store.RolePermSkip, w)
-	askRole := saveTestRole(t, d, "Careful", store.RolePermAsk, w)
-	roRole := saveTestRole(t, d, "Reader", store.RolePermReadOnly, w)
-	bot := lark.BotConfig{ID: "bot_p", Name: "P", Profile: "p", Enabled: true, RoleID: skipRole.ID, WorkspaceID: w.ID}
+	skipRole := saveTestRole(t, d, "Auto", store.BotPermSkip, w)
+	askRole := saveTestRole(t, d, "Careful", store.BotPermAsk, w)
+	roRole := saveTestRole(t, d, "Reader", store.BotPermReadOnly, w)
+	bot := lark.BotConfig{ID: "bot_p", Name: "P", Profile: "p", Enabled: true, TargetBotID: skipRole.ID, WorkspaceID: w.ID}
 	saveTestLarkConfig(t, d, bot)
 	h := larkHost{d: d}
 	b, err := h.EnsureDiscussion(bot, "oc_perm", "group", "Perm", true)
@@ -47,7 +47,7 @@ func TestMemberPermissionWinsOverLarkBinding(t *testing.T) {
 	}
 	disc, _ := d.store.Discussion(b.DiscussionKey)
 	cases := []struct {
-		role     store.Role
+		role     store.Bot
 		perm     string
 		external bool
 		env      string
@@ -103,10 +103,10 @@ func TestMemberPermissionWinsOverLarkBinding(t *testing.T) {
 // 群聊里只有飞书发起的轮次（含同一条飞书消息的其他目标）回写飞书，桌面发起的轮次不回写；单聊全同步。
 func TestLarkSyncTargetOnlyFeishuRounds(t *testing.T) {
 	d, w, _ := newDiscDaemon(t)
-	defRole := saveTestRole(t, d, "Lead", store.RolePermAsk, w)
-	saveTestRole(t, d, "QA", store.RolePermReadOnly, w)
-	saveTestRole(t, d, "Dev", store.RolePermAsk, w)
-	bot := lark.BotConfig{ID: "bot_s", Name: "S", Profile: "s", Enabled: true, RoleID: defRole.ID, WorkspaceID: w.ID}
+	defRole := saveTestRole(t, d, "Lead", store.BotPermAsk, w)
+	saveTestRole(t, d, "QA", store.BotPermReadOnly, w)
+	saveTestRole(t, d, "Dev", store.BotPermAsk, w)
+	bot := lark.BotConfig{ID: "bot_s", Name: "S", Profile: "s", Enabled: true, TargetBotID: defRole.ID, WorkspaceID: w.ID}
 	saveTestLarkConfig(t, d, bot)
 	h := larkHost{d: d}
 	b, err := h.EnsureDiscussion(bot, "oc_sync", "group", "Sync", true)
@@ -160,10 +160,10 @@ func TestLarkSyncTargetOnlyFeishuRounds(t *testing.T) {
 // 非主人只能 @ 默认接待成员和只读成员。
 func TestLarkNonOwnerCannotMentionWriteMembers(t *testing.T) {
 	d, w, _ := newDiscDaemon(t)
-	defRole := saveTestRole(t, d, "Front", store.RolePermReadOnly, w)
-	backend := saveTestRole(t, d, "Backend", store.RolePermSkip, w)
-	reader := saveTestRole(t, d, "Reader", store.RolePermReadOnly, w)
-	bot := lark.BotConfig{ID: "bot_n", Name: "N", Profile: "n", Enabled: true, RoleID: defRole.ID, WorkspaceID: w.ID, TriggerPolicy: lark.TriggerGroup}
+	defRole := saveTestRole(t, d, "Front", store.BotPermReadOnly, w)
+	backend := saveTestRole(t, d, "Backend", store.BotPermSkip, w)
+	reader := saveTestRole(t, d, "Reader", store.BotPermReadOnly, w)
+	bot := lark.BotConfig{ID: "bot_n", Name: "N", Profile: "n", Enabled: true, TargetBotID: defRole.ID, WorkspaceID: w.ID, TriggerPolicy: lark.TriggerGroup}
 	saveTestLarkConfig(t, d, bot)
 	h := larkHost{d: d}
 	b, err := h.EnsureDiscussion(bot, "oc_open", "group", "Open", true)
@@ -171,7 +171,7 @@ func TestLarkNonOwnerCannotMentionWriteMembers(t *testing.T) {
 		t.Fatal(err)
 	}
 	disc, _ := d.store.Discussion(b.DiscussionKey)
-	for _, r := range []store.Role{backend, reader} {
+	for _, r := range []store.Bot{backend, reader} {
 		if _, err := d.ensureRoleMember(context.Background(), disc, r); err != nil {
 			t.Fatal(err)
 		}
@@ -190,25 +190,25 @@ func TestLarkNonOwnerCannotMentionWriteMembers(t *testing.T) {
 // 改角色会同步到已入群成员；仍被飞书引用的角色不能删除；同名旧成员被认领为角色。
 func TestRoleSavePropagatesAndDeleteGuard(t *testing.T) {
 	d, w, disc := newDiscDaemon(t)
-	role := saveTestRole(t, d, "Ops", store.RolePermSkip, w)
+	role := saveTestRole(t, d, "Ops", store.BotPermSkip, w)
 	legacy := addMember(t, d, disc, "Ops", "codex")
 	m, err := d.ensureRoleMember(context.Background(), disc, role)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.ID != legacy.ID || m.RoleID != role.ID || m.Permission != store.RolePermSkip {
+	if m.ID != legacy.ID || m.BotID != role.ID || m.Permission != store.BotPermSkip {
 		t.Fatalf("legacy same-name member not adopted: %+v", m)
 	}
-	raw, _ := json.Marshal(map[string]any{"id": role.ID, "name": "Ops", "agent": "codex", "permission": store.RolePermReadOnly, "description": "watch only"})
+	raw, _ := json.Marshal(map[string]any{"id": role.ID, "name": "Ops", "agent": "codex", "permission": store.BotPermReadOnly, "description": "watch only"})
 	if _, err := d.roleSave(context.Background(), raw); err != nil {
 		t.Fatal(err)
 	}
 	m2, _ := d.store.Member(m.ID)
-	if m2.Permission != store.RolePermReadOnly || m2.Role != "watch only" {
+	if m2.Permission != store.BotPermReadOnly || m2.Role != "watch only" {
 		t.Fatalf("role edit not propagated: %+v", m2)
 	}
 
-	saveTestLarkConfig(t, d, lark.BotConfig{ID: "bot_r", Name: "R", Profile: "r", Enabled: true, RoleID: role.ID})
+	saveTestLarkConfig(t, d, lark.BotConfig{ID: "bot_r", Name: "R", Profile: "r", Enabled: true, TargetBotID: role.ID})
 	del, _ := json.Marshal(map[string]any{"id": role.ID})
 	if _, err := d.roleDelete(context.Background(), del); err == nil || !strings.Contains(err.Error(), "still used") {
 		t.Fatalf("expected delete guard, got %v", err)
@@ -222,16 +222,16 @@ func TestRoleSavePropagatesAndDeleteGuard(t *testing.T) {
 // 群分身换角色时留在原群聊里换接待成员，不归档也不另建群聊。
 func TestLarkReconcileRebindsInPlace(t *testing.T) {
 	d, w, _ := newDiscDaemon(t)
-	roleA := saveTestRole(t, d, "Alpha", store.RolePermAsk, w)
-	roleB := saveTestRole(t, d, "Beta", store.RolePermReadOnly, w)
-	bot := lark.BotConfig{ID: "bot_i", Name: "I", Profile: "i", Enabled: true, RoleID: roleA.ID, WorkspaceID: w.ID}
+	roleA := saveTestRole(t, d, "Alpha", store.BotPermAsk, w)
+	roleB := saveTestRole(t, d, "Beta", store.BotPermReadOnly, w)
+	bot := lark.BotConfig{ID: "bot_i", Name: "I", Profile: "i", Enabled: true, TargetBotID: roleA.ID, WorkspaceID: w.ID}
 	saveTestLarkConfig(t, d, bot)
 	h := larkHost{d: d}
 	b, err := h.EnsureDiscussion(bot, "oc_inplace", "group", "Inplace", true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.mutateLarkChatOverride(bot.ID, "oc_inplace", func(c *lark.ChatOverride) { c.RoleID = roleB.ID }); err != nil {
+	if _, err := d.mutateLarkChatOverride(bot.ID, "oc_inplace", func(c *lark.ChatOverride) { c.TargetBotID = roleB.ID }); err != nil {
 		t.Fatal(err)
 	}
 	nb, err := d.store.ActiveLarkBinding(bot.ID, "oc_inplace")
@@ -242,7 +242,7 @@ func TestLarkReconcileRebindsInPlace(t *testing.T) {
 		t.Fatalf("group chat changed: %s -> %s", b.DiscussionKey, nb.DiscussionKey)
 	}
 	nm, _ := d.store.Member(nb.MemberID)
-	if nm.RoleID != roleB.ID {
+	if nm.BotID != roleB.ID {
 		t.Fatalf("binding member not switched to Beta: %+v", nm)
 	}
 	disc, _ := d.store.Discussion(b.DiscussionKey)

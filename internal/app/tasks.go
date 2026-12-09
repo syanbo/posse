@@ -233,7 +233,7 @@ func (a *app) openDispatch() {
 		return
 	}
 	a.dispatching = true
-	a.dTitle, a.dSpec, a.dMode, a.dRoleID = "", "", 0, ""
+	a.dTitle, a.dSpec, a.dMode, a.dBotID = "", "", 0, ""
 	a.dBranch = "task-" + randomSuffix()
 	a.dLaunch = cloneAgentLaunch(a.state.AgentLaunch)
 	a.dLaunchAgent = ""
@@ -277,7 +277,7 @@ func (a *app) projectOf(w *workspace) *project {
 func (r appRequest) dispatch(workspaceID, title, spec, branch, roleID string, agents []string, models map[string]agent.Model) {
 	a := r.app
 	if roleID != "" {
-		params := map[string]any{"workspace": workspaceID, "roleId": roleID, "title": title, "spec": spec}
+		params := map[string]any{"workspace": workspaceID, "botId": roleID, "title": title, "spec": spec}
 		if branch != "" {
 			params["worktree"] = branch
 		}
@@ -1021,22 +1021,22 @@ func (a *app) dispatchDialog(c *ui.Context) {
 			})
 			fieldInput(c, &a.dTitle, m.TasksTitlePlaceholder()).AutoFocus()
 			fieldArea(c, &a.dSpec, m.TasksSpecPlaceholder(), 136)
-			var selectedRole *store.Role
+			var selectedRole *store.Bot
 			if a == a.windowOwner() {
 				owner := a.rolesOwner()
-				var availRoles []store.Role
+				var availRoles []store.Bot
 				if owner != nil {
 					availRoles = owner.roles.list
 				}
-				if a.dRoleID != "" {
+				if a.dBotID != "" {
 					for i := range availRoles {
-						if availRoles[i].ID == a.dRoleID {
+						if availRoles[i].ID == a.dBotID {
 							selectedRole = &availRoles[i]
 							break
 						}
 					}
 					if selectedRole == nil {
-						a.dRoleID = ""
+						a.dBotID = ""
 					}
 				}
 				if len(availRoles) > 0 {
@@ -1044,14 +1044,14 @@ func (a *app) dispatchDialog(c *ui.Context) {
 						ui.Text(c, m.TasksRoleLabel()).FontSize(fsSmall).TextColor(t.TextMuted)
 						roleEscaped := a.roleSelectButton(c, roleSelectOpts{
 							key:       "dispatch-role-picker",
-							curRoleID: a.dRoleID,
+							curBotID:  a.dBotID,
 							allowNone: true,
 							noneLabel: m.TasksRoleNone(),
 							fullWidth: true,
 							bordered:  true,
 							showPerm:  true,
 							onSelect: func(roleID string) {
-								a.dRoleID = roleID
+								a.dBotID = roleID
 								if roleID != "" {
 									a.dLaunchAgent = ""
 								}
@@ -1063,7 +1063,7 @@ func (a *app) dispatchDialog(c *ui.Context) {
 					})
 				}
 			} else {
-				a.dRoleID = ""
+				a.dBotID = ""
 			}
 			if selectedRole == nil {
 				p := colors(t)
@@ -1181,7 +1181,7 @@ func (a *app) dispatchDialog(c *ui.Context) {
 							models[ag] = a.resolvedPrefModel(ag, a.dLaunch[ag])
 						}
 					}
-					roleID := a.dRoleID
+					roleID := a.dBotID
 					go a.request().dispatch(w.ID, strings.TrimSpace(a.dTitle), strings.TrimSpace(a.dSpec), branch, roleID, agents, models)
 				}
 			})

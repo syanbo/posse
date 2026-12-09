@@ -17,16 +17,16 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/agent"
+	"posse/internal/botavatar"
 	"posse/internal/client"
 	"posse/internal/lark"
-	"posse/internal/roleavatar"
 	"posse/internal/rpc"
 	"posse/internal/store"
 	"posse/locales"
 )
 
-func samplePreviewRoles() []store.Role {
-	return []store.Role{
+func samplePreviewRoles() []store.Bot {
+	return []store.Bot{
 		{
 			ID:          "role_arch",
 			Name:        "架构师",
@@ -34,7 +34,7 @@ func samplePreviewRoles() []store.Role {
 			Agent:       "claude",
 			Model:       "claude-opus-5-5",
 			Effort:      "high",
-			Permission:  store.RolePermReadOnly,
+			Permission:  store.BotPermReadOnly,
 			Color:       0,
 		},
 		{
@@ -44,7 +44,7 @@ func samplePreviewRoles() []store.Role {
 			Agent:       "claude",
 			Model:       "claude-opus-5-5",
 			Effort:      "medium",
-			Permission:  store.RolePermAsk,
+			Permission:  store.BotPermAsk,
 			Color:       1,
 		},
 		{
@@ -54,7 +54,7 @@ func samplePreviewRoles() []store.Role {
 			Agent:       "codex",
 			Model:       "gpt-6.2-sol",
 			Effort:      "high",
-			Permission:  store.RolePermAsk,
+			Permission:  store.BotPermAsk,
 			Color:       2,
 		},
 		{
@@ -64,7 +64,7 @@ func samplePreviewRoles() []store.Role {
 			Agent:       "codex",
 			Model:       "gpt-6.2-sol",
 			Effort:      "high",
-			Permission:  store.RolePermReadOnly,
+			Permission:  store.BotPermReadOnly,
 			Color:       3,
 		},
 		{
@@ -74,7 +74,7 @@ func samplePreviewRoles() []store.Role {
 			Agent:              "antigravity",
 			Model:              "gemini-4-neon",
 			Effort:             "medium",
-			Permission:         store.RolePermReadOnly,
+			Permission:         store.BotPermReadOnly,
 			Color:              5,
 			DefaultWorkspaceID: "w1",
 		},
@@ -85,7 +85,7 @@ func samplePreviewRoles() []store.Role {
 			Agent:       "antigravity",
 			Model:       "gemini-4-neon",
 			Effort:      "medium",
-			Permission:  store.RolePermSkip,
+			Permission:  store.BotPermSkip,
 			Color:       4,
 		},
 	}
@@ -113,11 +113,11 @@ func installPreviewRoleAvatar(t *testing.T, a *app, bg, fg color.NRGBA) string {
 			}
 		}
 	}
-	data, err := roleavatar.NormalizeImage(img)
+	data, err := botavatar.NormalizeImage(img)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sha, err := roleavatar.Save(a.home, data)
+	sha, err := botavatar.Save(a.home, data)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,8 +145,8 @@ func TestRolesWindowMasterDetailAndTabs(t *testing.T) {
 			Name:        "代码审查小队",
 			Description: "架构师先给方案，审查官复核风险。",
 			Mode:        store.SquadModePipeline,
-			RoleIDs:     []string{"role_arch", "role_rev"},
-			LeadRoleID:  "role_arch",
+			BotIDs:      []string{"role_arch", "role_rev"},
+			LeadBotID:   "role_arch",
 		},
 	}
 	a.roles.repoLoaded = true
@@ -155,11 +155,11 @@ func TestRolesWindowMasterDetailAndTabs(t *testing.T) {
 		{
 			SourceKind: "claude",
 			SourcePath: ".claude/agents/reviewer.md",
-			Role: store.Role{
+			Role: store.Bot{
 				Name:        "Repo Reviewer",
 				Description: "仓库内置审查助手",
 				Agent:       "claude",
-				Permission:  store.RolePermReadOnly,
+				Permission:  store.BotPermReadOnly,
 			},
 			Soul: "# Repo Reviewer\nReview pull requests strictly.",
 		},
@@ -177,8 +177,8 @@ func TestRolesWindowMasterDetailAndTabs(t *testing.T) {
 	if !tt.HasText("架构师") || !tt.HasText("审查官") || !tt.HasText("SOUL.md") || !tt.HasText("MEMORY.md") {
 		t.Fatal("roles window did not render master-detail list and SOUL/MEMORY tabs")
 	}
-	if a.rolesWin.selectedRoleID != "role_arch" {
-		t.Fatalf("default selected role = %q, want role_arch", a.rolesWin.selectedRoleID)
+	if a.rolesWin.selectedBotID != "role_arch" {
+		t.Fatalf("default selected role = %q, want role_arch", a.rolesWin.selectedBotID)
 	}
 
 	// 切换选中角色
@@ -186,8 +186,8 @@ func TestRolesWindowMasterDetailAndTabs(t *testing.T) {
 		t.Fatalf("click role_rev: %v", err)
 	}
 	tt.Frame()
-	if a.rolesWin.selectedRoleID != "role_rev" || a.roles.form.name != "审查官" {
-		t.Fatalf("after clicking role_rev: selected=%q form.name=%q", a.rolesWin.selectedRoleID, a.roles.form.name)
+	if a.rolesWin.selectedBotID != "role_rev" || a.roles.form.name != "审查官" {
+		t.Fatalf("after clicking role_rev: selected=%q form.name=%q", a.rolesWin.selectedBotID, a.roles.form.name)
 	}
 
 	// 点击顶栏唯一主按钮「新建机器人」直接进入草稿编辑态
@@ -195,13 +195,13 @@ func TestRolesWindowMasterDetailAndTabs(t *testing.T) {
 		t.Fatalf("click new bot: %v", err)
 	}
 	tt.Frame()
-	if a.rolesWin.selectedRoleID != roleDraftID || !tt.HasText("草稿") {
-		t.Fatalf("expected new bot draft state, got selected=%q", a.rolesWin.selectedRoleID)
+	if a.rolesWin.selectedBotID != roleDraftID || !tt.HasText("草稿") {
+		t.Fatalf("expected new bot draft state, got selected=%q", a.rolesWin.selectedBotID)
 	}
 
 	// 切换到「飞书应用」与「仓库发现」Tab
 	a.lark.loaded = true
-	a.lark.bots = []lark.BotConfig{{ID: "lbot_1", Name: "主飞书应用", Profile: "default", Enabled: true, RoleID: "role_arch"}}
+	a.lark.bots = []lark.BotConfig{{ID: "lbot_1", Name: "主飞书应用", Profile: "default", Enabled: true, TargetBotID: "role_arch"}}
 	a.rolesWin.tab = 1
 	a.ensureRolesSelection()
 	tt.Frame()
@@ -219,18 +219,18 @@ func TestRolesWindowMasterDetailAndTabs(t *testing.T) {
 
 func TestRolesWindowDirtyGuardAndLegacySoulMigration(t *testing.T) {
 	srv := rpc.NewServer()
-	srv.Handle("role.detail", func(_ context.Context, raw json.RawMessage) (any, error) {
+	srv.Handle("bot.detail", func(_ context.Context, raw json.RawMessage) (any, error) {
 		var p struct {
 			ID string `json:"id"`
 		}
 		_ = json.Unmarshal(raw, &p)
 		return map[string]any{
-			"role":   store.Role{ID: p.ID, Name: "旧版架构师", Description: "第一行简介\n\n## 工作准则\n1. 先看调用链"},
+			"role":   store.Bot{ID: p.ID, Name: "旧版架构师", Description: "第一行简介\n\n## 工作准则\n1. 先看调用链"},
 			"soul":   "",
 			"memory": "- 项目使用 Go 1.27",
 			"usage": map[string]any{
-				"roleId": p.ID,
-				"discussions": []store.RoleDiscussionUsage{
+				"botId": p.ID,
+				"discussions": []store.BotDiscussionUsage{
 					{Key: "d1", Title: "支付链路讨论", Status: "active"},
 				},
 				"deleteBlockedBy": []string{"飞书机器人：告警机器人"},
@@ -242,20 +242,20 @@ func TestRolesWindowDirtyGuardAndLegacySoulMigration(t *testing.T) {
 	a := previewApp(t)
 	a.c = &client.Client{Socket: sock}
 	a.roles.loaded = true
-	a.roles.list = []store.Role{
+	a.roles.list = []store.Bot{
 		{
 			ID:          "role_legacy",
 			Name:        "旧版架构师",
 			Description: "第一行简介\n\n## 工作准则\n1. 先看调用链",
 			Agent:       "claude",
-			Permission:  store.RolePermReadOnly,
+			Permission:  store.BotPermReadOnly,
 		},
 		{
 			ID:          "role_other",
 			Name:        "前端",
 			Description: "负责页面交互",
 			Agent:       "claude",
-			Permission:  store.RolePermAsk,
+			Permission:  store.BotPermAsk,
 		},
 	}
 
@@ -314,19 +314,19 @@ func TestRolesEditorPreservesAllowlistsAndSavesSoulAndGrokModel(t *testing.T) {
 	var mu sync.Mutex
 	var savedParams map[string]any
 	srv := rpc.NewServer()
-	srv.Handle("role.save", func(_ context.Context, raw json.RawMessage) (any, error) {
+	srv.Handle("bot.save", func(_ context.Context, raw json.RawMessage) (any, error) {
 		var m map[string]any
 		_ = json.Unmarshal(raw, &m)
 		mu.Lock()
 		savedParams = m
 		mu.Unlock()
-		return store.Role{ID: "role_ops", Name: "Ops"}, nil
+		return store.Bot{ID: "role_ops", Name: "Ops"}, nil
 	})
-	srv.Handle("role.list", func(_ context.Context, _ json.RawMessage) (any, error) {
-		return map[string]any{"roles": []store.Role{}}, nil
+	srv.Handle("bot.list", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"roles": []store.Bot{}}, nil
 	})
-	srv.Handle("role.detail", func(_ context.Context, _ json.RawMessage) (any, error) {
-		return map[string]any{"role": store.Role{ID: "role_ops", Name: "Ops"}, "usage": roleUsageSnapshot{RoleID: "role_ops"}}, nil
+	srv.Handle("bot.detail", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"role": store.Bot{ID: "role_ops", Name: "Ops"}, "usage": roleUsageSnapshot{BotID: "role_ops"}}, nil
 	})
 	sock := startAppTestRPC(t, srv)
 	waitSaved := func() map[string]any {
@@ -372,11 +372,11 @@ func TestRolesEditorPreservesAllowlistsAndSavesSoulAndGrokModel(t *testing.T) {
 	}
 
 	// 1. 编辑含只读白名单的空 Agent 角色：空 Agent 必须保留，白名单不能被静默清空，SOUL/MEMORY 一并随 role.save 提交
-	existing := store.Role{
+	existing := store.Bot{
 		ID:             "role_ops",
 		Name:           "Ops",
 		Description:    "只读排查",
-		Permission:     store.RolePermReadOnly,
+		Permission:     store.BotPermReadOnly,
 		ReadOnlyHosts:  []string{"api.example.com"},
 		TrustedScripts: []string{"scripts/diag.sh"},
 	}
@@ -430,8 +430,8 @@ func TestRolesEditorPreservesAllowlistsAndSavesSoulAndGrokModel(t *testing.T) {
 	if got["agent"] != "grok" || got["model"] != "gpt-5.4" || got["effort"] != "high" {
 		t.Fatalf("grok saved payload = %#v, want agent=grok model=gpt-5.4 effort=high", got)
 	}
-	if got["permission"] != store.RolePermAsk {
-		t.Fatalf("grok permission = %v, want %q", got["permission"], store.RolePermAsk)
+	if got["permission"] != store.BotPermAsk {
+		t.Fatalf("grok permission = %v, want %q", got["permission"], store.BotPermAsk)
 	}
 }
 
@@ -439,19 +439,19 @@ func TestRolesEditorAvatarSaveRemoveAndSVG(t *testing.T) {
 	var mu sync.Mutex
 	var savedParams map[string]any
 	srv := rpc.NewServer()
-	srv.Handle("role.save", func(_ context.Context, raw json.RawMessage) (any, error) {
+	srv.Handle("bot.save", func(_ context.Context, raw json.RawMessage) (any, error) {
 		var m map[string]any
 		_ = json.Unmarshal(raw, &m)
 		mu.Lock()
 		savedParams = m
 		mu.Unlock()
-		return store.Role{ID: "role_arch", Name: "架构师", Avatar: "abc"}, nil
+		return store.Bot{ID: "role_arch", Name: "架构师", Avatar: "abc"}, nil
 	})
-	srv.Handle("role.list", func(_ context.Context, _ json.RawMessage) (any, error) {
-		return map[string]any{"roles": []store.Role{}}, nil
+	srv.Handle("bot.list", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"roles": []store.Bot{}}, nil
 	})
-	srv.Handle("role.detail", func(_ context.Context, _ json.RawMessage) (any, error) {
-		return map[string]any{"role": store.Role{ID: "role_arch", Name: "架构师"}, "usage": roleUsageSnapshot{RoleID: "role_arch"}}, nil
+	srv.Handle("bot.detail", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"role": store.Bot{ID: "role_arch", Name: "架构师"}, "usage": roleUsageSnapshot{BotID: "role_arch"}}, nil
 	})
 	sock := startAppTestRPC(t, srv)
 
@@ -466,13 +466,13 @@ func TestRolesEditorAvatarSaveRemoveAndSVG(t *testing.T) {
 			img.Set(x, y, color.NRGBA{R: 0x3b, G: 0x82, B: 0xf6, A: 0xff})
 		}
 	}
-	norm, err := roleavatar.NormalizeImage(img)
+	norm, err := botavatar.NormalizeImage(img)
 	if err != nil || len(norm) == 0 {
 		t.Fatalf("NormalizeImage: %v", err)
 	}
-	sha, err := roleavatar.Save(a.home, norm)
+	sha, err := botavatar.Save(a.home, norm)
 	if err != nil || sha == "" {
-		t.Fatalf("roleavatar.Save: %v", err)
+		t.Fatalf("botavatar.Save: %v", err)
 	}
 
 	existing := samplePreviewRoles()[0]
@@ -553,15 +553,15 @@ func TestLightweightRolePickersAcrossCallSites(t *testing.T) {
 		t.Fatalf("click lark roleSelectButton: %v", err)
 	}
 	ttLark.Frame()
-	if !ttLark.HasText("架构师") || !ttLark.HasText(locales.In("zh-Hans").RolesManageMenu()) {
+	if !ttLark.HasText("架构师") || !ttLark.HasText(locales.In("zh-Hans").BotsManageMenu()) {
 		t.Fatal("lark roleSelectButton did not open lightweight popover menu")
 	}
 	if err := ttLark.Click("架构师"); err != nil {
 		t.Fatalf("choose role in lark menu: %v", err)
 	}
 	ttLark.Frame()
-	if a.lark.draft.RoleID != "role_arch" {
-		t.Fatalf("lark draft RoleID = %q, want role_arch", a.lark.draft.RoleID)
+	if a.lark.draft.TargetBotID != "role_arch" {
+		t.Fatalf("lark draft BotID = %q, want role_arch", a.lark.draft.TargetBotID)
 	}
 
 	// 2. 派发任务弹框中的轻量角色选择：打开菜单后选角色，且菜单开启时 Escape 不误关外层派发弹框
@@ -579,8 +579,8 @@ func TestLightweightRolePickersAcrossCallSites(t *testing.T) {
 		t.Fatalf("select role in dispatch popover: %v", err)
 	}
 	ttMain.Frame()
-	if a.dRoleID != "role_rev" || !a.dispatching {
-		t.Fatalf("after selecting dispatch role: dRoleID=%q dispatching=%v", a.dRoleID, a.dispatching)
+	if a.dBotID != "role_rev" || !a.dispatching {
+		t.Fatalf("after selecting dispatch role: dBotID=%q dispatching=%v", a.dBotID, a.dispatching)
 	}
 
 	// 3. 定时任务弹框中的轻量角色选择
@@ -596,8 +596,8 @@ func TestLightweightRolePickersAcrossCallSites(t *testing.T) {
 		t.Fatalf("select role in schedule popover: %v", err)
 	}
 	ttMain.Frame()
-	if a.sched.fRoleID != "role_fe" || a.sched.fAgent != "claude" {
-		t.Fatalf("after selecting schedule role: fRoleID=%q fAgent=%q", a.sched.fRoleID, a.sched.fAgent)
+	if a.sched.fBotID != "role_fe" || a.sched.fAgent != "claude" {
+		t.Fatalf("after selecting schedule role: fBotID=%q fAgent=%q", a.sched.fBotID, a.sched.fAgent)
 	}
 
 	// 4. 群聊接收人紧凑多选 popover（roleMultiPickerDialog）
@@ -614,7 +614,7 @@ func TestLightweightRolePickersAcrossCallSites(t *testing.T) {
 		t.Fatalf("toggle role_rev in multi picker: %v", err)
 	}
 	ttMain.Frame()
-	if err := ttMain.Click(locales.In("zh-Hans").RolesModalConfirm()); err != nil {
+	if err := ttMain.Click(locales.In("zh-Hans").BotsModalConfirm()); err != nil {
 		t.Fatalf("confirm multi picker: %v", err)
 	}
 	ttMain.Frame()
@@ -625,43 +625,43 @@ func TestLightweightRolePickersAcrossCallSites(t *testing.T) {
 
 func TestRolesP1AIGenerateAndRepoImport(t *testing.T) {
 	srv := rpc.NewServer()
-	srv.Handle("role.generate", func(_ context.Context, _ json.RawMessage) (any, error) {
+	srv.Handle("bot.generate", func(_ context.Context, _ json.RawMessage) (any, error) {
 		return map[string]any{
-			"role": store.Role{
+			"role": store.Bot{
 				Name:        "安全审查官",
 				Description: "负责代码与权限边界审查",
 				Agent:       "claude",
-				Permission:  store.RolePermReadOnly,
+				Permission:  store.BotPermReadOnly,
 				Color:       3,
 				Skills:      []string{"security-audit"},
 			},
 			"soul": "# 安全审查官\n重点核查越权、注入与敏感凭证泄露。",
 		}, nil
 	})
-	srv.Handle("role.save", func(_ context.Context, raw json.RawMessage) (any, error) {
+	srv.Handle("bot.save", func(_ context.Context, raw json.RawMessage) (any, error) {
 		var p map[string]any
 		_ = json.Unmarshal(raw, &p)
 		if p["soul"] != "# Repo Reviewer\nStrict." {
 			t.Errorf("importRepoRole did not forward soul, got %v", p["soul"])
 		}
-		return store.Role{
+		return store.Bot{
 			ID:          "role_imported",
 			Name:        "Repo Reviewer",
 			Description: "仓库内置审查助手",
 			Agent:       "claude",
-			Permission:  store.RolePermReadOnly,
+			Permission:  store.BotPermReadOnly,
 		}, nil
 	})
-	srv.Handle("role.list", func(_ context.Context, _ json.RawMessage) (any, error) {
+	srv.Handle("bot.list", func(_ context.Context, _ json.RawMessage) (any, error) {
 		return map[string]any{
-			"roles": []store.Role{{ID: "role_imported", Name: "Repo Reviewer", Permission: store.RolePermReadOnly}},
+			"roles": []store.Bot{{ID: "role_imported", Name: "Repo Reviewer", Permission: store.BotPermReadOnly}},
 		}, nil
 	})
-	srv.Handle("role.detail", func(_ context.Context, _ json.RawMessage) (any, error) {
+	srv.Handle("bot.detail", func(_ context.Context, _ json.RawMessage) (any, error) {
 		return map[string]any{
-			"role":  store.Role{ID: "role_imported", Name: "Repo Reviewer"},
+			"role":  store.Bot{ID: "role_imported", Name: "Repo Reviewer"},
 			"soul":  "# Repo Reviewer\nStrict.",
-			"usage": roleUsageSnapshot{RoleID: "role_imported"},
+			"usage": roleUsageSnapshot{BotID: "role_imported"},
 		}, nil
 	})
 	sock := startAppTestRPC(t, srv)
@@ -690,11 +690,11 @@ func TestRolesP1AIGenerateAndRepoImport(t *testing.T) {
 	a.importRepoRole(locales.In("zh-Hans"), roleDiscovered{
 		SourceKind: "claude",
 		SourcePath: ".claude/agents/reviewer.md",
-		Role: store.Role{
+		Role: store.Bot{
 			Name:        "Repo Reviewer",
 			Description: "仓库内置审查助手",
 			Agent:       "claude",
-			Permission:  store.RolePermReadOnly,
+			Permission:  store.BotPermReadOnly,
 		},
 		Soul: "# Repo Reviewer\nStrict.",
 	})
@@ -706,17 +706,17 @@ func TestRolesP1AIGenerateAndRepoImport(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if a.rolesWin.tab != 0 || a.rolesWin.selectedRoleID != "role_imported" {
-		t.Fatalf("after importRepoRole: tab=%d selected=%q", a.rolesWin.tab, a.rolesWin.selectedRoleID)
+	if a.rolesWin.tab != 0 || a.rolesWin.selectedBotID != "role_imported" {
+		t.Fatalf("after importRepoRole: tab=%d selected=%q", a.rolesWin.tab, a.rolesWin.selectedBotID)
 	}
 }
 
 func TestRolesDocPathOpensFolderAndTwoSectionSoulTemplate(t *testing.T) {
-	zhTpl := locales.In("zh-Hans").RolesSoulTemplateBody("架构师")
+	zhTpl := locales.In("zh-Hans").BotsSoulTemplateBody("架构师")
 	if !strings.Contains(zhTpl, "## 身份与风格") || !strings.Contains(zhTpl, "## 工作规则") {
 		t.Fatalf("zh SOUL template missing 2-section headings: %q", zhTpl)
 	}
-	enTpl := locales.In("en").RolesSoulTemplateBody("Architect")
+	enTpl := locales.In("en").BotsSoulTemplateBody("Architect")
 	if !strings.Contains(enTpl, "## Identity & Style") || !strings.Contains(enTpl, "## Working Rules") {
 		t.Fatalf("en SOUL template missing 2-section headings: %q", enTpl)
 	}
@@ -742,7 +742,7 @@ func TestRolesDocPathOpensFolderAndTwoSectionSoulTemplate(t *testing.T) {
 	}
 
 	a.openRoleDir("role_arch")
-	wantDir := filepath.Join(a.home, "roles", "role_arch")
+	wantDir := filepath.Join(a.home, "bots", "role_arch")
 	if opened != wantDir {
 		t.Fatalf("opened = %q, want %q", opened, wantDir)
 	}
@@ -765,11 +765,11 @@ func TestPreviewRoles(t *testing.T) {
 		a.roles.loaded = true
 		a.roles.list = samplePreviewRoles()
 		a.rolesWin.usage = roleUsageSnapshot{
-			RoleID: "role_arch",
-			Discussions: []store.RoleDiscussionUsage{
+			BotID: "role_arch",
+			Discussions: []store.BotDiscussionUsage{
 				{Key: "d1", Title: "支付链路重构", Status: "active"},
 			},
-			Squads: []store.RoleSquadUsage{
+			Squads: []store.BotSquadUsage{
 				{ID: "sq1", Name: "代码审查小队", Mode: store.SquadModePipeline},
 			},
 		}

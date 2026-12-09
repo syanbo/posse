@@ -12,8 +12,8 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"posse/internal/botavatar"
 	"posse/internal/errtext"
-	"posse/internal/roleavatar"
 	"posse/internal/store"
 	"posse/locales"
 )
@@ -72,7 +72,7 @@ type rolesView struct {
 	reloadPending bool
 	loadSeq       uint64
 	busy          bool
-	list          []store.Role
+	list          []store.Bot
 	err           string
 	notice        string
 	noticeUntil   time.Time
@@ -103,7 +103,7 @@ func (a *app) rolesOwner() *app {
 }
 
 // availableGlobalRoles 返回本机已加载的全局角色列表快照（供群聊 @ 检索、添加成员、任务/定时与飞书绑定复用）。
-func (a *app) availableGlobalRoles() []store.Role {
+func (a *app) availableGlobalRoles() []store.Bot {
 	owner := a.rolesOwner()
 	if owner == nil {
 		return nil
@@ -136,9 +136,9 @@ func (a *app) loadRoles() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		var out struct {
-			Roles []store.Role `json:"roles"`
+			Roles []store.Bot `json:"roles"`
 		}
-		err := client.Call(ctx, "role.list", nil, &out)
+		err := client.Call(ctx, "bot.list", nil, &out)
 		cancel()
 		owner.update(func() {
 			if owner.roles.loadSeq != seq {
@@ -168,7 +168,7 @@ func (a *app) rolesSidebarItem(c *ui.Context) ui.Element {
 	owner := a.rolesOwner()
 	m := L(c)
 	active := owner.rolesWindowOpen()
-	item := navigationButton(c, rolesBoardID, iconRole, a.moduleLabel(c, rolesBoardID, m.RolesTitle()), active, nil)
+	item := navigationButton(c, rolesBoardID, iconRole, a.moduleLabel(c, rolesBoardID, m.BotsTitle()), active, nil)
 	if item.Clicked() {
 		owner.toggleRolesWindow()
 	}
@@ -177,9 +177,9 @@ func (a *app) rolesSidebarItem(c *ui.Context) ui.Element {
 
 func rolePermIndex(perm string) int {
 	switch perm {
-	case store.RolePermReadOnly:
+	case store.BotPermReadOnly:
 		return 0
-	case store.RolePermSkip:
+	case store.BotPermSkip:
 		return 2
 	default:
 		return 1
@@ -189,11 +189,11 @@ func rolePermIndex(perm string) int {
 func rolePermFromIndex(idx int) string {
 	switch idx {
 	case 0:
-		return store.RolePermReadOnly
+		return store.BotPermReadOnly
 	case 2:
-		return store.RolePermSkip
+		return store.BotPermSkip
 	default:
-		return store.RolePermAsk
+		return store.BotPermAsk
 	}
 }
 
@@ -238,8 +238,8 @@ func (a *app) saveRoleForm() {
 	}
 
 	perm := rolePermFromIndex(f.permIdx)
-	if f.agent == "grok" && perm == store.RolePermReadOnly {
-		perm = store.RolePermAsk
+	if f.agent == "grok" && perm == store.BotPermReadOnly {
+		perm = store.BotPermAsk
 	}
 
 	params := map[string]any{
@@ -250,7 +250,7 @@ func (a *app) saveRoleForm() {
 		"model":              modelName,
 		"effort":             effortName,
 		"permission":         perm,
-		"color":              store.NormalizeRoleColor(f.color),
+		"color":              store.NormalizeBotColor(f.color),
 		"defaultWorkspaceId": f.wsID,
 		"readOnlyHosts":      slices.Clone(f.readOnlyHosts),
 		"trustedScripts":     slices.Clone(f.trustedScripts),
@@ -274,8 +274,8 @@ func (a *app) saveRoleForm() {
 	client := owner.c
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		var saved store.Role
-		err := client.Call(ctx, "role.save", params, &saved)
+		var saved store.Bot
+		err := client.Call(ctx, "bot.save", params, &saved)
 		cancel()
 		owner.update(func() {
 			if owner.roles.form.seq != seq {
@@ -303,12 +303,12 @@ func (a *app) saveRoleForm() {
 			owner.roles.form.savedSnap = snapshotRoleForm(&owner.roles.form)
 
 			if saved.ID != "" {
-				if idx := slices.IndexFunc(owner.roles.list, func(x store.Role) bool { return x.ID == saved.ID }); idx >= 0 {
+				if idx := slices.IndexFunc(owner.roles.list, func(x store.Bot) bool { return x.ID == saved.ID }); idx >= 0 {
 					owner.roles.list[idx] = saved
 				} else {
 					owner.roles.list = append(owner.roles.list, saved)
 				}
-				owner.rolesWin.selectedRoleID = saved.ID
+				owner.rolesWin.selectedBotID = saved.ID
 				owner.loadRoleDetail(saved.ID, owner.roles.form.seq)
 			}
 
@@ -325,8 +325,8 @@ func (a *app) pickRoleAvatar(m locales.Messages, seq uint64) {
 	parent := owner.rolesDialogParent()
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 		Parent:      parent,
-		Title:       m.RolesAvatarPickTitle(),
-		ButtonLabel: m.RolesAvatarChoose(),
+		Title:       m.BotsAvatarPickTitle(),
+		ButtonLabel: m.BotsAvatarChoose(),
 		Filters: []mygo.FileFilter{{
 			Name:       m.SettingsProfileImages(),
 			Extensions: []string{"png", "jpg", "jpeg", "gif", "webp", "svg"},
@@ -350,7 +350,7 @@ func (a *app) pickRoleAvatar(m locales.Messages, seq uint64) {
 		}
 		switch {
 		case err != nil:
-			f.err = m.RolesAvatarImageError()
+			f.err = m.BotsAvatarImageError()
 		case preview != nil:
 			f.avatarData = pngData
 			f.avatarPreview = preview
@@ -363,8 +363,8 @@ func (a *app) pickRoleAvatar(m locales.Messages, seq uint64) {
 
 func normalizeRoleAvatarFile(path string) ([]byte, error) {
 	st, err := os.Stat(path)
-	if err != nil || !st.Mode().IsRegular() || st.Size() > roleavatar.MaxSource {
-		return nil, roleavatar.ErrBadAvatar
+	if err != nil || !st.Mode().IsRegular() || st.Size() > botavatar.MaxSource {
+		return nil, botavatar.ErrBadAvatar
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -373,11 +373,11 @@ func normalizeRoleAvatarFile(path string) ([]byte, error) {
 	if strings.EqualFold(filepath.Ext(path), ".svg") {
 		svg, err := ui.ParseSVG(raw)
 		if err != nil {
-			return nil, roleavatar.ErrBadAvatar
+			return nil, botavatar.ErrBadAvatar
 		}
-		return roleavatar.NormalizeImage(rasterSVG(svg, roleavatar.Side))
+		return botavatar.NormalizeImage(rasterSVG(svg, botavatar.Side))
 	}
-	return roleavatar.Normalize(raw)
+	return botavatar.Normalize(raw)
 }
 
 func (a *app) deleteRole(id string) {
@@ -389,7 +389,7 @@ func (a *app) deleteRole(id string) {
 	client := owner.c
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		err := client.Call(ctx, "role.delete", map[string]string{"id": id}, nil)
+		err := client.Call(ctx, "bot.delete", map[string]string{"id": id}, nil)
 		cancel()
 		owner.update(func() {
 			owner.roles.busy = false
@@ -399,10 +399,10 @@ func (a *app) deleteRole(id string) {
 				return
 			}
 			owner.roles.err = ""
-			owner.roles.list = slices.DeleteFunc(owner.roles.list, func(x store.Role) bool { return x.ID == id })
+			owner.roles.list = slices.DeleteFunc(owner.roles.list, func(x store.Bot) bool { return x.ID == id })
 			owner.roles.multiPicker.selected = slices.DeleteFunc(owner.roles.multiPicker.selected, func(x string) bool { return x == id })
-			if owner.rolesWin.selectedRoleID == id {
-				owner.rolesWin.selectedRoleID = ""
+			if owner.rolesWin.selectedBotID == id {
+				owner.rolesWin.selectedBotID = ""
 				owner.roles.form.savedSnap = ""
 				owner.ensureRolesSelection()
 			}
@@ -420,27 +420,27 @@ func (a *app) importRolePresets(m locales.Messages) {
 	owner.roles.busy = true
 	presets := []map[string]any{
 		{
-			"name":        m.RolesPresetArchitectName(),
-			"description": m.RolesPresetArchitectDesc(),
-			"permission":  store.RolePermReadOnly,
+			"name":        m.BotsPresetArchitectName(),
+			"description": m.BotsPresetArchitectDesc(),
+			"permission":  store.BotPermReadOnly,
 			"color":       0,
 		},
 		{
-			"name":        m.RolesPresetFrontendName(),
-			"description": m.RolesPresetFrontendDesc(),
-			"permission":  store.RolePermAsk,
+			"name":        m.BotsPresetFrontendName(),
+			"description": m.BotsPresetFrontendDesc(),
+			"permission":  store.BotPermAsk,
 			"color":       1,
 		},
 		{
-			"name":        m.RolesPresetBackendName(),
-			"description": m.RolesPresetBackendDesc(),
-			"permission":  store.RolePermAsk,
+			"name":        m.BotsPresetBackendName(),
+			"description": m.BotsPresetBackendDesc(),
+			"permission":  store.BotPermAsk,
 			"color":       2,
 		},
 		{
-			"name":        m.RolesPresetReviewerName(),
-			"description": m.RolesPresetReviewerDesc(),
-			"permission":  store.RolePermReadOnly,
+			"name":        m.BotsPresetReviewerName(),
+			"description": m.BotsPresetReviewerDesc(),
+			"permission":  store.BotPermReadOnly,
 			"color":       3,
 		},
 	}
@@ -448,10 +448,10 @@ func (a *app) importRolePresets(m locales.Messages) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		var out struct {
-			Added []store.Role `json:"added"`
-			Roles []store.Role `json:"roles"`
+			Added []store.Bot `json:"added"`
+			Roles []store.Bot `json:"roles"`
 		}
-		err := client.Call(ctx, "role.presets", map[string]any{"roles": presets}, &out)
+		err := client.Call(ctx, "bot.presets", map[string]any{"roles": presets}, &out)
 		cancel()
 		owner.update(func() {
 			owner.roles.busy = false
@@ -467,9 +467,9 @@ func (a *app) importRolePresets(m locales.Messages) {
 			owner.roles.list = out.Roles
 			owner.roles.loaded = true
 			if len(out.Added) > 0 {
-				owner.roles.notice = m.RolesPresetsAdded(len(out.Added))
+				owner.roles.notice = m.BotsPresetsAdded(len(out.Added))
 			} else {
-				owner.roles.notice = m.RolesPresetsAllExist()
+				owner.roles.notice = m.BotsPresetsAllExist()
 			}
 			owner.roles.noticeUntil = time.Now().Add(4 * time.Second)
 			owner.ensureRolesSelection()
@@ -504,7 +504,7 @@ func (a *app) roleAvatarImage(sha string) ui.ImageSource {
 		return e.img
 	}
 	e = avatarEntry{checked: time.Now()}
-	if data, err := roleavatar.Read(owner.home, sha); err == nil {
+	if data, err := botavatar.Read(owner.home, sha); err == nil {
 		if bm, err := ui.DecodeBitmap(data); err == nil {
 			e.img = bm
 		}
@@ -516,7 +516,7 @@ func (a *app) roleAvatarImage(sha string) ui.ImageSource {
 // roleAvatarView 绘制统一风格的圆形角色头像：有自定义图片时保留透明底并铺在色标淡底圆内，否则绘制圆形色标首字。
 func (a *app) roleAvatarView(c *ui.Context, preview ui.ImageSource, sha, name string, colorIdx int, size float32, bgOver *ui.Color) ui.Element {
 	t := c.Theme()
-	accent := dataColor(t, store.NormalizeRoleColor(colorIdx))
+	accent := dataColor(t, store.NormalizeBotColor(colorIdx))
 	bg := soft(t, accent)
 	if bgOver != nil {
 		bg = bg.Over(*bgOver)
@@ -547,7 +547,7 @@ func (a *app) roleAvatarView(c *ui.Context, preview ui.ImageSource, sha, name st
 	})
 }
 
-func (a *app) roleAvatar(c *ui.Context, r store.Role, size float32) ui.Element {
+func (a *app) roleAvatar(c *ui.Context, r store.Bot, size float32) ui.Element {
 	return a.roleAvatarView(c, nil, r.Avatar, r.Name, r.Color, size, nil)
 }
 
@@ -562,12 +562,12 @@ func (a *app) memberRoleAvatar(c *ui.Context, roleID, fallbackAgent string, size
 
 func rolePermBadge(c *ui.Context, m locales.Messages, perm string) {
 	t, p := c.Theme(), colors(c.Theme())
-	label, bg, fg := m.RolesPermAsk(), soft(t, p.honey), p.honey
+	label, bg, fg := m.BotsPermAsk(), soft(t, p.honey), p.honey
 	switch perm {
-	case store.RolePermReadOnly:
-		label, bg, fg = m.RolesPermReadOnly(), soft(t, p.sky), p.sky
-	case store.RolePermSkip:
-		label, bg, fg = m.RolesPermSkip(), p.fill, t.TextMuted
+	case store.BotPermReadOnly:
+		label, bg, fg = m.BotsPermReadOnly(), soft(t, p.sky), p.sky
+	case store.BotPermSkip:
+		label, bg, fg = m.BotsPermSkip(), p.fill, t.TextMuted
 	}
 	ui.Box(c).Padding(2, 6).Radius(rSmall).Background(bg).Shrink(0).Children(func() {
 		ui.Text(c, label).FontSize(fsSmall).FontWeight(fwMedium).TextColor(fg).SingleLine()
@@ -594,14 +594,14 @@ func (a *app) rolesEmptyState(c *ui.Context, m locales.Messages) {
 	ui.Column(c).Padding(24, 16).Gap(12).AlignItems(ui.Center).Children(func() {
 		tile(c, iconRole, tileLarge(), colors(t).tint, t.Accent)
 		ui.Column(c).Gap(6).AlignItems(ui.Center).MaxWidth(sz(380)).Children(func() {
-			titleText(c, m.RolesEmptyTitle(), fsTitle)
-			ui.Text(c, m.RolesEmptyNote()).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.5).TextAlign(ui.Center).Wrap()
+			titleText(c, m.BotsEmptyTitle(), fsTitle)
+			ui.Text(c, m.BotsEmptyNote()).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.5).TextAlign(ui.Center).Wrap()
 		})
 		ui.Row(c).Gap(8).Children(func() {
-			if pressable(accentButton(c.Key("roles-empty-presets"), m.RolesImportPresets())).Disabled(owner.roles.busy || owner.roles.form.busy).Clicked() {
+			if pressable(accentButton(c.Key("roles-empty-presets"), m.BotsImportPresets())).Disabled(owner.roles.busy || owner.roles.form.busy).Clicked() {
 				owner.importRolePresets(m)
 			}
-			if pressable(textButton(c.Key("roles-empty-new"), m.RolesNew())).Disabled(owner.roles.form.busy).Clicked() {
+			if pressable(textButton(c.Key("roles-empty-new"), m.BotsNew())).Disabled(owner.roles.form.busy).Clicked() {
 				owner.startNewRoleDraftInWindow()
 			}
 		})
@@ -628,7 +628,7 @@ func roleSelectDot(c *ui.Context, selected bool) {
 	ui.Box(c).Size(szDot, szDot).Radius(full(szDot)).Background(ui.Transparent).BorderWidth(hairline).BorderColor(p.line).Shrink(0)
 }
 
-func roleMenuTail(c *ui.Context, m locales.Messages, r store.Role) {
+func roleMenuTail(c *ui.Context, m locales.Messages, r store.Bot) {
 	t := c.Theme()
 	ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
 		if r.Agent != "" {

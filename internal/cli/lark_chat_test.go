@@ -42,15 +42,15 @@ func TestCmdLarkRoleAndChatBindings(t *testing.T) {
 	five := 5
 	oldModel := "gpt-x"
 	storedBot := lark.BotConfig{
-		ID: "lbot_1", Name: "Ops", Profile: "p_1", Enabled: true, RoleID: "role_old",
+		ID: "lbot_1", Name: "Ops", Profile: "p_1", Enabled: true, TargetBotID: "role_old",
 		Chats: []lark.ChatOverride{{ChatID: "oc_keep", Name: "Keep", Agent: "codex", Model: &oldModel, GroupContextCount: &five}},
 	}
 	var rev int64 = 7
 	var lastSaveParams, lastChatParams map[string]json.RawMessage
-	roles := []store.Role{{ID: "role_ops", Name: "Ops Helper"}, {ID: "role_old", Name: "Old"}}
+	roles := []store.Bot{{ID: "role_ops", Name: "Ops Helper"}, {ID: "role_old", Name: "Old"}}
 
 	srv := rpc.NewServer()
-	srv.Handle("role.get", func(_ context.Context, raw json.RawMessage) (any, error) {
+	srv.Handle("bot.get", func(_ context.Context, raw json.RawMessage) (any, error) {
 		var p struct{ Role string }
 		_ = json.Unmarshal(raw, &p)
 		for _, r := range roles {
@@ -60,8 +60,8 @@ func TestCmdLarkRoleAndChatBindings(t *testing.T) {
 		}
 		return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", p.Role)
 	})
-	srv.Handle("role.list", func(_ context.Context, _ json.RawMessage) (any, error) {
-		return map[string]any{"roles": roles}, nil
+	srv.Handle("bot.list", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"bots": roles}, nil
 	})
 	srv.Handle("lark.bots.list", func(_ context.Context, _ json.RawMessage) (any, error) {
 		return map[string]any{"revision": rev, "bots": []lark.BotConfig{storedBot}}, nil
@@ -136,7 +136,7 @@ func TestCmdLarkRoleAndChatBindings(t *testing.T) {
 	if err := cmdLarkEdit(newEnv(false), []string{"Ops", "--role-id", "ops helper", "--discussion", "mb_1"}); err != nil {
 		t.Fatalf("edit role-id: %v", err)
 	}
-	if storedBot.RoleID != "role_ops" || storedBot.DiscussionKey != "mb_1" || len(storedBot.Chats) != 1 {
+	if storedBot.TargetBotID != "role_ops" || storedBot.DiscussionKey != "mb_1" || len(storedBot.Chats) != 1 {
 		t.Fatalf("edit role-id result: %+v", storedBot)
 	}
 	if string(lastSaveParams["preserveChats"]) != "true" || string(lastSaveParams["expectedRev"]) != "7" {
@@ -146,7 +146,7 @@ func TestCmdLarkRoleAndChatBindings(t *testing.T) {
 	if err := cmdLarkEdit(newEnv(false), []string{"lbot_1", "--role-id", "", "--name", "Ops2"}); err != nil {
 		t.Fatalf("edit clear role: %v", err)
 	}
-	if storedBot.RoleID != "" || storedBot.DiscussionKey != "mb_1" || storedBot.Name != "Ops2" {
+	if storedBot.TargetBotID != "" || storedBot.DiscussionKey != "mb_1" || storedBot.Name != "Ops2" {
 		t.Fatalf("edit clear result: %+v", storedBot)
 	}
 	// 未知角色报错且不保存
@@ -166,7 +166,7 @@ func TestCmdLarkRoleAndChatBindings(t *testing.T) {
 		t.Fatalf("chat set: %v", err)
 	}
 	keep, _ := storedBot.ChatOverrideOf("oc_keep")
-	if keep.RoleID != "role_ops" || !keep.NoMention || keep.Name != "Keep" || keep.Agent != "" ||
+	if keep.TargetBotID != "role_ops" || !keep.NoMention || keep.Name != "Keep" || keep.Agent != "" ||
 		keep.Model != nil || keep.GroupContextCount == nil || *keep.GroupContextCount != 5 {
 		t.Fatalf("chat set merged badly: %+v", keep)
 	}

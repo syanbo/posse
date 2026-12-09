@@ -23,9 +23,9 @@ func TestPreviewLarkSettings(t *testing.T) {
 		a.openRolesWindowToLark("lbot_works")
 		a.roles.loaded = true
 		triageAvatar := installPreviewRoleAvatar(t, a, color.NRGBA{R: 62, G: 142, B: 208, A: 255}, color.NRGBA{R: 240, G: 248, B: 255, A: 255})
-		a.roles.list = []store.Role{
-			{ID: "r_triage", Name: "Works 排查官", Description: "只读定位线上报障与日志，给出结论与回复话术。", Agent: "antigravity", Model: "gemini-4-neon", Effort: "medium", Permission: store.RolePermReadOnly, Color: 0, Avatar: triageAvatar},
-			{ID: "r_review", Name: "代码审查官", Description: "专注 Posse 仓库开发与代码审查。", Agent: "codex", Model: "gpt-6.2-sol", Effort: "high", Permission: store.RolePermReadOnly, Color: 3},
+		a.roles.list = []store.Bot{
+			{ID: "r_triage", Name: "Works 排查官", Description: "只读定位线上报障与日志，给出结论与回复话术。", Agent: "antigravity", Model: "gemini-4-neon", Effort: "medium", Permission: store.BotPermReadOnly, Color: 0, Avatar: triageAvatar},
+			{ID: "r_review", Name: "代码审查官", Description: "专注 Posse 仓库开发与代码审查。", Agent: "codex", Model: "gpt-6.2-sol", Effort: "high", Permission: store.BotPermReadOnly, Color: 3},
 		}
 		a.disc.list = []discSummary{
 			{Key: "fp/d_posse", Title: "Posse 架构迭代", Status: "active", Lark: true},
@@ -39,11 +39,11 @@ func TestPreviewLarkSettings(t *testing.T) {
 			bots: []lark.BotConfig{
 				{
 					ID: "lbot_works", Name: "Works 排查助手", Profile: "cli_a945f8f32b38dcd4",
-					Enabled: true, RoleID: "r_triage", WorkspaceID: "w7", Agent: "antigravity",
+					Enabled: true, TargetBotID: "r_triage", WorkspaceID: "w7", Agent: "antigravity",
 					PermissionMode: lark.PermAsk, TriggerPolicy: lark.TriggerSelf,
 					GroupContextCount: 20,
 					Chats: []lark.ChatOverride{
-						{ChatID: "oc_posse_dev_1234", Name: "Posse 开发助手", RoleID: "r_review", DiscussionKey: "fp/d_posse", WorkspaceID: "w1", NoMention: true},
+						{ChatID: "oc_posse_dev_1234", Name: "Posse 开发助手", TargetBotID: "r_review", DiscussionKey: "fp/d_posse", WorkspaceID: "w1", NoMention: true},
 						{ChatID: "oc_daily_5678", Name: "日报机器人", NoMention: true},
 					},
 				},
@@ -62,7 +62,7 @@ func TestPreviewLarkSettings(t *testing.T) {
 				{ChatID: "oc_reverse_9999", Name: "外挂逆向分析"},
 			},
 			chatDraft: lark.ChatOverride{
-				ChatID: "oc_reverse_9999", Name: "外挂逆向分析", RoleID: "r_triage", DiscussionKey: "fp/d_posse", WorkspaceID: "w7", NoMention: true,
+				ChatID: "oc_reverse_9999", Name: "外挂逆向分析", TargetBotID: "r_triage", DiscussionKey: "fp/d_posse", WorkspaceID: "w7", NoMention: true,
 			},
 		}
 		a.modelCatalogs = map[string]agent.ModelList{

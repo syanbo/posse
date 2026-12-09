@@ -1451,7 +1451,7 @@ func (a *app) memberAvatarStack(c *ui.Context, members []discMemberBrief, total 
 			for i := range shown {
 				mb := members[i]
 				// 绑定全局角色或无引擎时画圆形角色头像与圆形外圈抠边；普通成员保留 Agent 色块
-				useRole := mb.RoleID != "" || mb.Agent == ""
+				useRole := mb.BotID != "" || mb.Agent == ""
 				outerRadius := outer * 0.3
 				if useRole {
 					outerRadius = full(outer)
@@ -1499,9 +1499,9 @@ func sessionAgentTile(c *ui.Context, agent string, size float32, pinned, parked,
 
 // sessionTerminalTile 为终端渲染行首/标签图标：绑定全局角色时显示圆形角色头像，否则回退为引擎色块，统一叠加固定/休眠/飞书角标。
 func (a *app) sessionTerminalTile(c *ui.Context, term terminalInfo, iconAgent string, size float32, pinned, parked, lark bool, ringBg ui.Color) ui.Element {
-	if term.RoleID != "" {
+	if term.BotID != "" {
 		a.ensureRolesLoaded()
-		if role := a.findGlobalRole(term.RoleID); role != nil {
+		if role := a.findGlobalRole(term.BotID); role != nil {
 			tip := role.Name
 			if iconAgent != "" {
 				tip = role.Name + " · " + agentTitle(iconAgent)

@@ -69,18 +69,18 @@ func TestLarkV1MigrationAndRoleRouting(t *testing.T) {
 		t.Fatalf("v1 backup missing: %v", err)
 	}
 	bot := migrated.Bots[0]
-	if bot.RoleID == "" || bot.Chats[0].RoleID == "" {
+	if bot.TargetBotID == "" || bot.Chats[0].TargetBotID == "" {
 		t.Fatalf("expected migrated RoleID on bot and chat override: %+v", bot)
 	}
 	if bot.Chats[0].Agent != "" || bot.Chats[0].Model != nil || bot.Chats[0].Role != nil {
 		t.Fatalf("legacy ChatOverride fields not cleared after migration: %+v", bot.Chats[0])
 	}
 	// 再次调用应幂等，不重复创建角色
-	rolesBefore, _ := d.store.Roles()
+	rolesBefore, _ := d.store.Bots()
 	if _, err := migrateLarkConfigToRoles(d.cfg.Home, d.store); err != nil {
 		t.Fatal(err)
 	}
-	rolesAfter, _ := d.store.Roles()
+	rolesAfter, _ := d.store.Bots()
 	if len(rolesAfter) != len(rolesBefore) {
 		t.Fatalf("migration not idempotent: roles %d -> %d", len(rolesBefore), len(rolesAfter))
 	}
@@ -124,11 +124,11 @@ func TestLarkV1MigrationAndRoleRouting(t *testing.T) {
 	}
 
 	// 4. 飞书消息 @角色名 精准路由（未入群的全局角色自动入群）
-	qaRole, err := d.store.SaveRole(store.Role{
+	qaRole, err := d.store.SaveBot(store.Bot{
 		Name:               "QA",
 		Description:        "Verify test cases",
 		Agent:              "codex",
-		Permission:         store.RolePermReadOnly,
+		Permission:         store.BotPermReadOnly,
 		DefaultWorkspaceID: w.ID,
 	})
 	if err != nil {
@@ -146,7 +146,7 @@ func TestLarkV1MigrationAndRoleRouting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if xm.RoleID != qaRole.ID || xm.Name != "QA" {
+	if xm.BotID != qaRole.ID || xm.Name != "QA" {
 		t.Fatalf("expected @QA mention to route to QA role, got member %+v", xm)
 	}
 
@@ -201,7 +201,7 @@ func TestStage3ReviewRegressions(t *testing.T) {
 	if _, err := migrateLarkConfigToRoles(d.cfg.Home, d.store); err != nil {
 		t.Fatal(err)
 	}
-	allRoles, _ := d.store.Roles()
+	allRoles, _ := d.store.Bots()
 	for _, r := range allRoles {
 		if utf8.RuneCountInString(r.Name) > maxRoleNameRunes {
 			t.Fatalf("migrated role name exceeds %d runes: %q (%d)", maxRoleNameRunes, r.Name, utf8.RuneCountInString(r.Name))
@@ -212,21 +212,21 @@ func TestStage3ReviewRegressions(t *testing.T) {
 	}
 
 	// 2. 创建角色 A（只读）、角色 B（高权限 skip）、含空格角色
-	roleA, err := d.store.SaveRole(store.Role{Name: "架构师", Description: "只读架构评审", Agent: "codex", Permission: store.RolePermReadOnly, DefaultWorkspaceID: w.ID})
+	roleA, err := d.store.SaveBot(store.Bot{Name: "架构师", Description: "只读架构评审", Agent: "codex", Permission: store.BotPermReadOnly, DefaultWorkspaceID: w.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
-	roleB, err := d.store.SaveRole(store.Role{Name: "Backend", Description: "读写开发", Agent: "claude", Permission: store.RolePermSkip, DefaultWorkspaceID: w.ID})
+	roleB, err := d.store.SaveBot(store.Bot{Name: "Backend", Description: "读写开发", Agent: "claude", Permission: store.BotPermSkip, DefaultWorkspaceID: w.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
-	roleSpaced, err := d.store.SaveRole(store.Role{Name: "Claude 方案", Description: "方案设计", Agent: "claude", Permission: store.RolePermReadOnly, DefaultWorkspaceID: w.ID})
+	roleSpaced, err := d.store.SaveBot(store.Bot{Name: "Claude 方案", Description: "方案设计", Agent: "claude", Permission: store.BotPermReadOnly, DefaultWorkspaceID: w.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	// 3. P0-3: 绑定已有共享群聊 -> 切换 RoleID -> 共享群聊不被归档、queued 轮次被取消、新消息切到新角色
-	botA := lark.BotConfig{ID: "bot_r", Name: "Router", Profile: "p", Enabled: true, RoleID: roleA.ID, DiscussionKey: sharedDisc.Key, WorkspaceID: w.ID}
+	botA := lark.BotConfig{ID: "bot_r", Name: "Router", Profile: "p", Enabled: true, TargetBotID: roleA.ID, DiscussionKey: sharedDisc.Key, WorkspaceID: w.ID}
 	b1, err := h.EnsureDiscussion(botA, "oc_shared", "group", "Shared", true)
 	if err != nil {
 		t.Fatal(err)
@@ -245,7 +245,7 @@ func TestStage3ReviewRegressions(t *testing.T) {
 	}
 	qxID := qxs[0].ID
 	botB := botA
-	botB.RoleID = roleB.ID
+	botB.TargetBotID = roleB.ID
 	d.reconcileLarkChatBindings(context.Background(), botA, botB, "oc_shared")
 	// 共享群聊绝不能被归档
 	if gotDisc, err := d.store.Discussion(sharedDisc.Key); err != nil || gotDisc.Status != store.DiscussionActive {
@@ -261,12 +261,12 @@ func TestStage3ReviewRegressions(t *testing.T) {
 		t.Fatal(err)
 	}
 	m2, err := d.store.Member(b2.MemberID)
-	if err != nil || m2.RoleID != roleB.ID {
+	if err != nil || m2.BotID != roleB.ID {
 		t.Fatalf("expected member switched to roleB (%s), got %+v err=%v", roleB.ID, m2, err)
 	}
 
 	// 4. P1-2: 非主人全群触发，拒绝自动召唤非只读全局角色，允许只读全局角色
-	botOnlyA := lark.BotConfig{ID: "bot_pub", Name: "Pub", Profile: "p", Enabled: true, RoleID: roleA.ID, WorkspaceID: w.ID, TriggerPolicy: lark.TriggerGroup}
+	botOnlyA := lark.BotConfig{ID: "bot_pub", Name: "Pub", Profile: "p", Enabled: true, TargetBotID: roleA.ID, WorkspaceID: w.ID, TriggerPolicy: lark.TriggerGroup}
 	bPub, err := h.EnsureDiscussion(botOnlyA, "oc_pub", "group", "Public Room", true)
 	if err != nil {
 		t.Fatal(err)
@@ -277,11 +277,11 @@ func TestStage3ReviewRegressions(t *testing.T) {
 	if _, err := h.PostFromLark(bPub, "@Claude 方案 帮我看看架构", "", nil, false); err != nil {
 		t.Fatalf("expected non-owner @Claude 方案 (readonly role) to succeed, got %v", err)
 	}
-	if !h.MatchesRoleOrMember(botOnlyA, "oc_pub", "@Claude 方案 帮我看看") {
-		t.Fatal("MatchesRoleOrMember failed for spaced role name")
+	if !h.MatchesBotOrMember(botOnlyA, "oc_pub", "@Claude 方案 帮我看看") {
+		t.Fatal("MatchesBotOrMember failed for spaced role name")
 	}
-	if !h.MatchesRoleOrMember(botOnlyA, "oc_pub", "@架构师看下日志") {
-		t.Fatal("MatchesRoleOrMember failed for CJK no-space role name")
+	if !h.MatchesBotOrMember(botOnlyA, "oc_pub", "@架构师看下日志") {
+		t.Fatal("MatchesBotOrMember failed for CJK no-space role name")
 	}
 
 	// 5. P0-4 & P0-1.4: 先构造一条真实 running 在途轮次与一条 queued 排队轮次，验证 restoreLaunchOptions 继承只读约束，
@@ -353,7 +353,7 @@ func TestStage3ReviewRegressions(t *testing.T) {
 		Members: []store.Member{
 			{Name: "SecretAgent", Owner: "host1", Access: ""},
 		},
-		Roles:   []store.Role{roleA, roleSpaced},
+		Bots:    []store.Bot{roleA, roleSpaced},
 		Request: store.DiscMessage{Body: "请让@SecretAgent和@架构师一起看"},
 		Exec:    store.Execution{ID: "x_1", Depth: 1},
 	})
@@ -364,7 +364,7 @@ func TestStage3ReviewRegressions(t *testing.T) {
 	appendMentionedCollaborators(&sb, store.ContextSource{
 		Discussion: store.Discussion{Host: "host1"},
 		Member:     store.Member{Name: "Main"},
-		Roles:      []store.Role{roleA},
+		Bots:       []store.Bot{roleA},
 		Request:    store.DiscMessage{Body: "请让@架构师看下"},
 		Exec:       store.Execution{ID: "x_max", Depth: store.MaxChainDepth},
 	})
@@ -375,16 +375,16 @@ func TestStage3ReviewRegressions(t *testing.T) {
 	// 8. P1-4: UpdateMember 允许显式清空 RoleID / Permission；并发 ensureRoleMember 不插重名双成员
 	cleared, err := d.store.UpdateMember(store.Member{
 		ID: m2.ID, Name: m2.Name, Role: m2.Role, Agent: m2.Agent, WorkspaceID: m2.WorkspaceID,
-		WorkspaceLabel: m2.WorkspaceLabel, RoleID: "", Permission: "",
+		WorkspaceLabel: m2.WorkspaceLabel, BotID: "", Permission: "",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cleared.RoleID != "" || cleared.Permission != "" {
+	if cleared.BotID != "" || cleared.Permission != "" {
 		t.Fatalf("UpdateMember did not clear RoleID/Permission: %+v", cleared)
 	}
 
-	roleConc, err := d.store.SaveRole(store.Role{Name: "ConcReviewer", Description: "并发去重", Agent: "codex", Permission: store.RolePermReadOnly, DefaultWorkspaceID: w.ID})
+	roleConc, err := d.store.SaveBot(store.Bot{Name: "ConcReviewer", Description: "并发去重", Agent: "codex", Permission: store.BotPermReadOnly, DefaultWorkspaceID: w.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -417,21 +417,21 @@ func TestStage3ReviewRegressions(t *testing.T) {
 //  3. v2 迁移保留 lark-bots.v2.bak.json，且重复迁移幂等。
 func TestPhase1LarkV3MigrationWhitelistIsolation(t *testing.T) {
 	d, w, _ := newDiscDaemon(t)
-	sharedRole, err := d.store.SaveRole(store.Role{
+	sharedRole, err := d.store.SaveBot(store.Bot{
 		Name:               "SharedBackend",
 		Description:        "Backend engineer",
 		Agent:              "claude",
-		Permission:         store.RolePermAsk,
+		Permission:         store.BotPermAsk,
 		DefaultWorkspaceID: w.ID,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	exclusiveRole, err := d.store.SaveRole(store.Role{
+	exclusiveRole, err := d.store.SaveBot(store.Bot{
 		Name:               "SoloOps",
 		Description:        "Solo ops",
 		Agent:              "claude",
-		Permission:         store.RolePermAsk,
+		Permission:         store.BotPermAsk,
 		DefaultWorkspaceID: w.ID,
 	})
 	if err != nil {
@@ -450,7 +450,7 @@ func TestPhase1LarkV3MigrationWhitelistIsolation(t *testing.T) {
 				Name:           "PrivateOps",
 				Profile:        "priv",
 				Enabled:        true,
-				RoleID:         sharedRole.ID,
+				TargetBotID:    sharedRole.ID,
 				TriggerPolicy:  lark.TriggerSelf,
 				ReadOnlyHosts:  []string{"internal.corp.local"},
 				TrustedScripts: []string{scriptPath},
@@ -460,7 +460,7 @@ func TestPhase1LarkV3MigrationWhitelistIsolation(t *testing.T) {
 				Name:          "PublicQA",
 				Profile:       "pub",
 				Enabled:       true,
-				RoleID:        sharedRole.ID,
+				TargetBotID:   sharedRole.ID,
 				TriggerPolicy: lark.TriggerGroup,
 			},
 			{
@@ -468,7 +468,7 @@ func TestPhase1LarkV3MigrationWhitelistIsolation(t *testing.T) {
 				Name:           "SoloBot",
 				Profile:        "solo",
 				Enabled:        true,
-				RoleID:         exclusiveRole.ID,
+				TargetBotID:    exclusiveRole.ID,
 				TriggerPolicy:  lark.TriggerSelf,
 				ReadOnlyHosts:  []string{"metrics.corp.local"},
 				TrustedScripts: []string{scriptPath},
@@ -491,14 +491,14 @@ func TestPhase1LarkV3MigrationWhitelistIsolation(t *testing.T) {
 	}
 
 	privBot, pubBot, soloBot := migrated.Bots[0], migrated.Bots[1], migrated.Bots[2]
-	if privBot.RoleID == sharedRole.ID {
-		t.Fatalf("expected private bot sharing role with public bot to clone a dedicated role, still=%s", privBot.RoleID)
+	if privBot.TargetBotID == sharedRole.ID {
+		t.Fatalf("expected private bot sharing role with public bot to clone a dedicated role, still=%s", privBot.TargetBotID)
 	}
-	if pubBot.RoleID != sharedRole.ID {
-		t.Fatalf("expected public bot to stay on original shared role %s, got %s", sharedRole.ID, pubBot.RoleID)
+	if pubBot.TargetBotID != sharedRole.ID {
+		t.Fatalf("expected public bot to stay on original shared role %s, got %s", sharedRole.ID, pubBot.TargetBotID)
 	}
-	if soloBot.RoleID != exclusiveRole.ID {
-		t.Fatalf("expected exclusive role to merge in place %s, got %s", exclusiveRole.ID, soloBot.RoleID)
+	if soloBot.TargetBotID != exclusiveRole.ID {
+		t.Fatalf("expected exclusive role to merge in place %s, got %s", exclusiveRole.ID, soloBot.TargetBotID)
 	}
 	for _, b := range migrated.Bots {
 		if len(b.ReadOnlyHosts) != 0 || len(b.TrustedScripts) != 0 || b.Agent != "" || b.PermissionMode != "" {
@@ -506,21 +506,21 @@ func TestPhase1LarkV3MigrationWhitelistIsolation(t *testing.T) {
 		}
 	}
 
-	origSharedAfter, err := d.store.Role(sharedRole.ID)
+	origSharedAfter, err := d.store.Bot(sharedRole.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(origSharedAfter.ReadOnlyHosts) != 0 || len(origSharedAfter.TrustedScripts) != 0 {
 		t.Fatalf("shared role polluted with private whitelist: %+v", origSharedAfter)
 	}
-	clonedPrivRole, err := d.store.Role(privBot.RoleID)
+	clonedPrivRole, err := d.store.Bot(privBot.TargetBotID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Contains(clonedPrivRole.ReadOnlyHosts, "internal.corp.local") || !slices.Contains(clonedPrivRole.TrustedScripts, scriptPath) {
 		t.Fatalf("cloned private role missing whitelist: %+v", clonedPrivRole)
 	}
-	mergedSolo, err := d.store.Role(exclusiveRole.ID)
+	mergedSolo, err := d.store.Bot(exclusiveRole.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -529,11 +529,11 @@ func TestPhase1LarkV3MigrationWhitelistIsolation(t *testing.T) {
 	}
 
 	// 二次调用严格幂等
-	rolesBefore, _ := d.store.Roles()
+	rolesBefore, _ := d.store.Bots()
 	if _, err := migrateLarkConfigToRoles(d.cfg.Home, d.store); err != nil {
 		t.Fatal(err)
 	}
-	rolesAfter, _ := d.store.Roles()
+	rolesAfter, _ := d.store.Bots()
 	if len(rolesAfter) != len(rolesBefore) {
 		t.Fatalf("expected idempotent v3 migration, roles grew from %d to %d", len(rolesBefore), len(rolesAfter))
 	}
@@ -558,11 +558,11 @@ func TestPhase1ResetBindingSharedVsExclusiveAndPendingPerms(t *testing.T) {
 	d, w, sharedDisc := newDiscDaemon(t)
 	h := larkHost{d: d}
 
-	rMain, err := d.store.SaveRole(store.Role{Name: "MainBot", Agent: "claude", Permission: store.RolePermAsk, DefaultWorkspaceID: w.ID})
+	rMain, err := d.store.SaveBot(store.Bot{Name: "MainBot", Agent: "claude", Permission: store.BotPermAsk, DefaultWorkspaceID: w.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rPeer, err := d.store.SaveRole(store.Role{Name: "PeerDev", Agent: "codex", Permission: store.RolePermAsk, DefaultWorkspaceID: w.ID})
+	rPeer, err := d.store.SaveBot(store.Bot{Name: "PeerDev", Agent: "codex", Permission: store.BotPermAsk, DefaultWorkspaceID: w.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -572,11 +572,11 @@ func TestPhase1ResetBindingSharedVsExclusiveAndPendingPerms(t *testing.T) {
 	}
 
 	bot := lark.BotConfig{
-		ID:      "bot_p1",
-		Name:    "P1Bot",
-		Profile: "p1",
-		Enabled: true,
-		RoleID:  rMain.ID,
+		ID:          "bot_p1",
+		Name:        "P1Bot",
+		Profile:     "p1",
+		Enabled:     true,
+		TargetBotID: rMain.ID,
 		Chats: []lark.ChatOverride{{
 			ChatID:        "oc_shared",
 			DiscussionKey: sharedDisc.Key,
@@ -722,14 +722,14 @@ func TestLarkHostPostResultActionRoutingQuoteAndPermissions(t *testing.T) {
 	// 添加两个额外成员：写权限成员 Backend 与只读成员 Reader
 	backendID, _, err := d.store.AddMemberOnce(store.Member{
 		ID: store.NewID("mb_"), Discussion: b.DiscussionKey, Name: "Backend",
-		Agent: "claude", WorkspaceID: w1.ID, Permission: store.RolePermAsk, CreatedAt: time.Now(),
+		Agent: "claude", WorkspaceID: w1.ID, Permission: store.BotPermAsk, CreatedAt: time.Now(),
 	}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	readerID, _, err := d.store.AddMemberOnce(store.Member{
 		ID: store.NewID("mb_"), Discussion: b.DiscussionKey, Name: "Reader",
-		Agent: "claude", WorkspaceID: w1.ID, Permission: store.RolePermReadOnly, CreatedAt: time.Now(),
+		Agent: "claude", WorkspaceID: w1.ID, Permission: store.BotPermReadOnly, CreatedAt: time.Now(),
 	}, "")
 	if err != nil {
 		t.Fatal(err)

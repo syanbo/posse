@@ -41,7 +41,7 @@ type ChatOverride struct {
 	ChatID            string  `json:"chatId"`
 	Name              string  `json:"name,omitempty"`              // 路由绑定显示名（空=继承 bot.Name）
 	DiscussionKey     string  `json:"discussionKey,omitempty"`     // 绑定到已有 Posse 群聊（空=首次消息自动创建标准群聊）
-	RoleID            string  `json:"roleId,omitempty"`            // 绑定的全局角色 ID（空=继承 bot.RoleID）
+	TargetBotID       string  `json:"targetBotId,omitempty"`       // 绑定的全局机器人 ID（空=继承 app.TargetBotID；反序列化兼容旧 roleId）
 	WorkspaceID       string  `json:"workspaceId,omitempty"`       // 覆写默认工作区（空=继承）
 	Agent             string  `json:"agent,omitempty"`             // 兼容旧版：覆写默认 Agent（空=继承）
 	Model             *string `json:"model,omitempty"`             // 兼容旧版：nil=继承 | ""=显式默认 | 非空=覆写
@@ -51,6 +51,23 @@ type ChatOverride struct {
 	TriggerPolicy     string  `json:"triggerPolicy,omitempty"`     // ""=继承 | "self" | "allowlist" | "group"
 	GroupContextCount *int    `json:"groupContextCount,omitempty"` // nil=继承 | 0~50=覆写
 	NoMention         bool    `json:"noMention,omitempty"`         // true=该群免 @ 直接触发（需应用开通全群消息权限）
+}
+
+// UnmarshalJSON 兼容旧版 lark-bots.json 中群路由的 roleId 字段，平滑迁移到 TargetBotID。
+func (c *ChatOverride) UnmarshalJSON(data []byte) error {
+	type alias ChatOverride
+	var aux struct {
+		alias
+		LegacyRoleID string `json:"roleId,omitempty"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*c = ChatOverride(aux.alias)
+	if c.TargetBotID == "" && aux.LegacyRoleID != "" {
+		c.TargetBotID = aux.LegacyRoleID
+	}
+	return nil
 }
 
 // ChatInfo 描述机器人已加入的一个飞书群，用于设置页一键选择群分身。
@@ -72,7 +89,7 @@ type BotConfig struct {
 	Name              string         `json:"name"`
 	Profile           string         `json:"profile"`
 	Enabled           bool           `json:"enabled"`
-	RoleID            string         `json:"roleId,omitempty"`        // v2：默认接待的全局角色 ID
+	TargetBotID       string         `json:"targetBotId,omitempty"`   // 默认接待的全局机器人 ID（反序列化兼容旧 roleId）
 	DiscussionKey     string         `json:"discussionKey,omitempty"` // 合并路由绑定后的目标 Posse 群聊 key
 	WorkspaceID       string         `json:"workspaceId,omitempty"`
 	Agent             string         `json:"agent,omitempty"`
@@ -87,6 +104,23 @@ type BotConfig struct {
 	ReadOnlyHosts     []string       `json:"readOnlyHosts,omitempty"`  // 允许 curl /api/0/ 只读查询的域名白名单（默认空 = 不放行任何 curl）
 	TrustedScripts    []string       `json:"trustedScripts,omitempty"` // 主人显式信任的脚本绝对路径或目录（目录以 / 结尾）
 	Chats             []ChatOverride `json:"chats,omitempty"`          // 按群覆写配置（单机器人分身）
+}
+
+// UnmarshalJSON 兼容旧版 lark-bots.json 中应用层的 roleId 字段，平滑迁移到 TargetBotID。
+func (b *BotConfig) UnmarshalJSON(data []byte) error {
+	type alias BotConfig
+	var aux struct {
+		alias
+		LegacyRoleID string `json:"roleId,omitempty"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*b = BotConfig(aux.alias)
+	if b.TargetBotID == "" && aux.LegacyRoleID != "" {
+		b.TargetBotID = aux.LegacyRoleID
+	}
+	return nil
 }
 
 // ProfileInfo 来自 `lark-cli profile list` 的已配置飞书应用概览。
@@ -175,7 +209,7 @@ func NormalizeBot(b BotConfig) BotConfig {
 	b.ID = strings.TrimSpace(b.ID)
 	b.Name = strings.TrimSpace(b.Name)
 	b.Profile = strings.TrimSpace(b.Profile)
-	b.RoleID = strings.TrimSpace(b.RoleID)
+	b.TargetBotID = strings.TrimSpace(b.TargetBotID)
 	b.DiscussionKey = strings.TrimSpace(b.DiscussionKey)
 	b.WorkspaceID = strings.TrimSpace(b.WorkspaceID)
 	b.Agent = agent.NormalizeName(b.Agent)
@@ -184,7 +218,7 @@ func NormalizeBot(b BotConfig) BotConfig {
 	if b.Name == "" {
 		b.Name = b.Profile
 	}
-	if b.RoleID != "" {
+	if b.TargetBotID != "" {
 		// v3：已绑定全局角色时执行能力由 Role 决定，不再强制回填旧版默认 Agent/PermissionMode
 		b.Agent = ""
 		b.Model = ""
@@ -226,7 +260,7 @@ func NormalizeChatOverride(c ChatOverride) ChatOverride {
 	c.ChatID = strings.TrimSpace(c.ChatID)
 	c.Name = strings.TrimSpace(c.Name)
 	c.DiscussionKey = strings.TrimSpace(c.DiscussionKey)
-	c.RoleID = strings.TrimSpace(c.RoleID)
+	c.TargetBotID = strings.TrimSpace(c.TargetBotID)
 	c.WorkspaceID = strings.TrimSpace(c.WorkspaceID)
 	c.Agent = agent.NormalizeName(c.Agent)
 	if c.Model != nil {
@@ -260,7 +294,7 @@ func NormalizeChatOverride(c ChatOverride) ChatOverride {
 		}
 		c.GroupContextCount = &n
 	}
-	if c.RoleID != "" {
+	if c.TargetBotID != "" {
 		// 绑了全局角色后 Agent、模型、思考深度、职责和权限只认角色，旧版覆写字段不再保存
 		c.Agent = ""
 		c.Model = nil
@@ -315,7 +349,7 @@ func ValidateChatOverride(c ChatOverride) error {
 // ValidateEffectiveBot 校验机器人自身及所有群分身在合并后的生效模型/思考深度是否合法。
 func ValidateEffectiveBot(b BotConfig) error {
 	norm := NormalizeBot(b)
-	if norm.RoleID == "" && norm.Agent != "" {
+	if norm.TargetBotID == "" && norm.Agent != "" {
 		if err := agent.ValidateModel(norm.Agent, agent.Model{Name: norm.Model, Effort: norm.Effort}); err != nil {
 			return err
 		}
@@ -325,7 +359,7 @@ func ValidateEffectiveBot(b BotConfig) error {
 			return err
 		}
 		eff, _ := norm.EffectiveForChat(ch.ChatID)
-		if eff.RoleID == "" && eff.Agent != "" {
+		if eff.TargetBotID == "" && eff.Agent != "" {
 			if err := agent.ValidateModel(eff.Agent, agent.Model{Name: eff.Model, Effort: eff.Effort}); err != nil {
 				return err
 			}
@@ -362,8 +396,8 @@ func (b BotConfig) EffectiveForChat(chatID string) (eff BotConfig, noMention boo
 	if ov.DiscussionKey != "" {
 		eff.DiscussionKey = ov.DiscussionKey
 	}
-	if ov.RoleID != "" {
-		eff.RoleID = ov.RoleID
+	if ov.TargetBotID != "" {
+		eff.TargetBotID = ov.TargetBotID
 	}
 	if ov.WorkspaceID != "" {
 		eff.WorkspaceID = ov.WorkspaceID

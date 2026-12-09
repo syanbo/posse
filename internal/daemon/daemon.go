@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"posse/internal/agent"
+	"posse/internal/botavatar"
 	"posse/internal/buildinfo"
 	"posse/internal/history"
 	"posse/internal/host"
@@ -61,7 +62,7 @@ type session struct {
 	// 建好后不变的信息，从 Terminal.Info 抄一份，免得到处调方法
 	ID            string
 	WorkspaceID   string
-	RoleID        string // 可选：以全局角色启动的独立终端归属角色 ID
+	BotID         string // 可选：以全局角色启动的独立终端归属角色 ID
 	Dir           string
 	origDir       string // 启动时的原始目录（用于聊天子目录归属，不随恢复后的前台目录改变）
 	Command       []string
@@ -820,6 +821,8 @@ func Run(ctx context.Context, cfg Config) error {
 	if err := d.launcher.EnsureAntigravityHooks(); err != nil {
 		log.Printf("ensure antigravity hooks: %v", err)
 	}
+	botavatar.MigrateLegacy(cfg.Home)
+	d.migrateLegacyBotFiles()
 	d.syncRolePolicies()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -1291,6 +1294,24 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("lark.bots.chat.save", d.larkBotChatSave)
 	srv.Handle("lark.bots.chat.delete", d.larkBotChatDelete)
 	srv.Handle("lark.status", d.larkStatus)
+	// 全局机器人规范接口（bot.*）及向后兼容旧别名（role.*）
+	srv.Handle("bot.list", d.roleList)
+	srv.Handle("bot.get", d.roleGet)
+	srv.Handle("bot.save", d.roleSave)
+	srv.Handle("bot.delete", d.roleDelete)
+	srv.Handle("bot.reorder", d.roleReorder)
+	srv.Handle("bot.presets", d.rolePresets)
+	srv.Handle("bot.discover", d.roleDiscover)
+	srv.Handle("bot.generate", d.roleGenerate)
+	srv.Handle("bot.memory.get", d.roleMemoryGet)
+	srv.Handle("bot.memory.set", d.roleMemorySet)
+	srv.Handle("bot.soul.get", d.roleSoulGet)
+	srv.Handle("bot.soul.set", d.roleSoulSet)
+	srv.Handle("bot.usage", d.roleUsage)
+	srv.Handle("bot.detail", d.roleDetail)
+	srv.Handle("bot.chat.list", d.roleChatList)
+	srv.Handle("bot.chat.open", d.roleChatOpen)
+	srv.Handle("bot.chat.reset", d.roleChatReset)
 	srv.Handle("role.list", d.roleList)
 	srv.Handle("role.get", d.roleGet)
 	srv.Handle("role.save", d.roleSave)

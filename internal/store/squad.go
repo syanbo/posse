@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS role_squads (
 	name TEXT NOT NULL,
 	description TEXT NOT NULL DEFAULT '',
 	mode TEXT NOT NULL DEFAULT 'free',
-	role_ids TEXT NOT NULL DEFAULT '',
+	bot_ids TEXT NOT NULL DEFAULT '',
 	sort_order INTEGER NOT NULL DEFAULT 0,
 	created_at INTEGER NOT NULL,
 	updated_at INTEGER NOT NULL
@@ -37,8 +37,8 @@ type Squad struct {
 	Name        string    `json:"name"`
 	Description string    `json:"description,omitempty"`
 	Mode        string    `json:"mode"` // free | pipeline | parallel
-	RoleIDs     []string  `json:"roleIds"`
-	LeadRoleID  string    `json:"leadRoleId,omitempty"`  // 可选：牵头角色 ID（须在 RoleIDs 中）
+	BotIDs      []string  `json:"botIds"`
+	LeadBotID   string    `json:"leadBotId,omitempty"`   // 可选：牵头机器人 ID（须在 BotIDs 中）
 	AutoHandoff bool      `json:"autoHandoff,omitempty"` // 可选：流水线模式下第 k 棒完成后自动交给第 k+1 棒
 	SortOrder   int       `json:"sortOrder,omitempty"`
 	CreatedAt   time.Time `json:"createdAt"`
@@ -50,15 +50,15 @@ var (
 	ErrSquadNameTaken = errors.New("squad name already exists")
 )
 
-const squadCols = `id,name,description,mode,role_ids,lead_role_id,auto_handoff,sort_order,created_at,updated_at`
+const squadCols = `id,name,description,mode,bot_ids,lead_bot_id,auto_handoff,sort_order,created_at,updated_at`
 
 func scanSquad(row interface{ Scan(...any) error }) (Squad, error) {
 	var sq Squad
-	var roleIDsJSON string
+	var botIDsJSON string
 	var autoHandoff int
 	var created, updated int64
 	err := row.Scan(
-		&sq.ID, &sq.Name, &sq.Description, &sq.Mode, &roleIDsJSON, &sq.LeadRoleID, &autoHandoff, &sq.SortOrder, &created, &updated,
+		&sq.ID, &sq.Name, &sq.Description, &sq.Mode, &botIDsJSON, &sq.LeadBotID, &autoHandoff, &sq.SortOrder, &created, &updated,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return sq, ErrNotFound
@@ -70,11 +70,11 @@ func scanSquad(row interface{ Scan(...any) error }) (Squad, error) {
 	if sq.Mode == "" {
 		sq.Mode = SquadModeFree
 	}
-	if roleIDsJSON != "" {
-		_ = json.Unmarshal([]byte(roleIDsJSON), &sq.RoleIDs)
+	if botIDsJSON != "" {
+		_ = json.Unmarshal([]byte(botIDsJSON), &sq.BotIDs)
 	}
-	if sq.RoleIDs == nil {
-		sq.RoleIDs = []string{}
+	if sq.BotIDs == nil {
+		sq.BotIDs = []string{}
 	}
 	sq.CreatedAt = fromMS(created)
 	sq.UpdatedAt = fromMS(updated)
@@ -126,14 +126,14 @@ func (s *Store) SaveSquad(sq Squad) (Squad, error) {
 	if sq.Mode == "" {
 		sq.Mode = SquadModeFree
 	}
-	if sq.RoleIDs == nil {
-		sq.RoleIDs = []string{}
+	if sq.BotIDs == nil {
+		sq.BotIDs = []string{}
 	}
 	now := time.Now()
-	var roleIDsJSON string
-	if len(sq.RoleIDs) > 0 {
-		b, _ := json.Marshal(sq.RoleIDs)
-		roleIDsJSON = string(b)
+	var botIDsJSON string
+	if len(sq.BotIDs) > 0 {
+		b, _ := json.Marshal(sq.BotIDs)
+		botIDsJSON = string(b)
 	}
 
 	tx, err := s.db.Begin()
@@ -163,7 +163,7 @@ func (s *Store) SaveSquad(sq Squad) (Squad, error) {
 			sq.SortOrder = maxOrder + 1
 		}
 		_, err = tx.Exec(`INSERT INTO role_squads(`+squadCols+`) VALUES(?,?,?,?,?,?,?,?,?,?)`,
-			sq.ID, sq.Name, sq.Description, sq.Mode, roleIDsJSON, sq.LeadRoleID, boolInt(sq.AutoHandoff), sq.SortOrder, ms(sq.CreatedAt), ms(sq.UpdatedAt))
+			sq.ID, sq.Name, sq.Description, sq.Mode, botIDsJSON, sq.LeadBotID, boolInt(sq.AutoHandoff), sq.SortOrder, ms(sq.CreatedAt), ms(sq.UpdatedAt))
 		if err != nil {
 			if strings.Contains(err.Error(), "UNIQUE") {
 				return Squad{}, ErrSquadNameTaken
@@ -185,8 +185,8 @@ func (s *Store) SaveSquad(sq Squad) (Squad, error) {
 			sq.SortOrder = existingOrder
 		}
 		sq.UpdatedAt = now
-		_, err = tx.Exec(`UPDATE role_squads SET name=?, description=?, mode=?, role_ids=?, lead_role_id=?, auto_handoff=?, sort_order=?, updated_at=? WHERE id=?`,
-			sq.Name, sq.Description, sq.Mode, roleIDsJSON, sq.LeadRoleID, boolInt(sq.AutoHandoff), sq.SortOrder, ms(sq.UpdatedAt), sq.ID)
+		_, err = tx.Exec(`UPDATE role_squads SET name=?, description=?, mode=?, bot_ids=?, lead_bot_id=?, auto_handoff=?, sort_order=?, updated_at=? WHERE id=?`,
+			sq.Name, sq.Description, sq.Mode, botIDsJSON, sq.LeadBotID, boolInt(sq.AutoHandoff), sq.SortOrder, ms(sq.UpdatedAt), sq.ID)
 		if err != nil {
 			if strings.Contains(err.Error(), "UNIQUE") {
 				return Squad{}, ErrSquadNameTaken
@@ -214,29 +214,29 @@ func (s *Store) DeleteSquad(id string) error {
 	return nil
 }
 
-// RoleSquadUsage 描述一个全局角色在某个小队模板中的引用情况。
-type RoleSquadUsage struct {
+// BotSquadUsage 描述一个全局机器人在某个小队模板中的引用情况。
+type BotSquadUsage struct {
 	ID     string `json:"id"`
 	Name   string `json:"name"`
 	Mode   string `json:"mode"`
 	IsLead bool   `json:"isLead,omitempty"`
 }
 
-// SquadsReferencingRole 列出包含指定全局角色的所有小队模板。
-func (s *Store) SquadsReferencingRole(roleID string) ([]RoleSquadUsage, error) {
-	roleID = strings.TrimSpace(roleID)
-	if roleID == "" {
+// SquadsReferencingBot 列出包含指定全局机器人的所有小队模板。
+func (s *Store) SquadsReferencingBot(botID string) ([]BotSquadUsage, error) {
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
 		return nil, nil
 	}
 	squads, err := s.Squads()
 	if err != nil {
 		return nil, err
 	}
-	var out []RoleSquadUsage
+	var out []BotSquadUsage
 	for _, sq := range squads {
 		matched := false
-		for _, rid := range sq.RoleIDs {
-			if rid == roleID {
+		for _, bid := range sq.BotIDs {
+			if bid == botID {
 				matched = true
 				break
 			}
@@ -244,11 +244,11 @@ func (s *Store) SquadsReferencingRole(roleID string) ([]RoleSquadUsage, error) {
 		if !matched {
 			continue
 		}
-		out = append(out, RoleSquadUsage{
+		out = append(out, BotSquadUsage{
 			ID:     sq.ID,
 			Name:   sq.Name,
 			Mode:   sq.Mode,
-			IsLead: sq.LeadRoleID == roleID,
+			IsLead: sq.LeadBotID == botID,
 		})
 	}
 	return out, nil

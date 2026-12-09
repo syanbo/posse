@@ -70,12 +70,12 @@ func migrateLarkConfigToRoles(home string, s *store.Store) (lark.Config, error) 
 		if base == "" {
 			base = "Feishu Bot"
 		}
-		if _, err := s.FindRole(base); err != nil {
+		if _, err := s.FindBot(base); err != nil {
 			return base
 		}
 		for i := 2; i < 100; i++ {
 			cand := fmt.Sprintf("%s %d", base, i)
-			if _, err := s.FindRole(cand); err != nil {
+			if _, err := s.FindBot(cand); err != nil {
 				return cand
 			}
 		}
@@ -100,28 +100,28 @@ func migrateLarkConfigToRoles(home string, s *store.Store) (lark.Config, error) 
 	// Step 1：先为尚未绑定 RoleID 的 Bot 和有旧覆写字段的 ChatOverride 生成全局角色（此阶段暂不合并机器人白名单，留给 Step 2 按引用拓扑安全处理）
 	for i := range cfg.Bots {
 		bot := &cfg.Bots[i]
-		if bot.RoleID == "" {
-			perm := store.RolePermAsk
+		if bot.TargetBotID == "" {
+			perm := store.BotPermAsk
 			if bot.PermissionMode == lark.PermSkip {
-				perm = store.RolePermSkip
+				perm = store.BotPermSkip
 			}
 			ag := agent.NormalizeName(bot.Agent)
 			if ag == "" {
 				ag = "antigravity"
 			}
 			roleName := pickUniqueRoleName(bot.Name)
-			saved, serr := s.SaveRole(store.Role{
+			saved, serr := s.SaveBot(store.Bot{
 				Name:               roleName,
 				Description:        truncateBytes(bot.Role, maxRoleDescBytes),
 				Agent:              ag,
 				Model:              strings.TrimSpace(bot.Model),
 				Effort:             strings.TrimSpace(bot.Effort),
 				Permission:         perm,
-				Color:              i % store.RoleColorCount,
+				Color:              i % store.BotColorCount,
 				DefaultWorkspaceID: bot.WorkspaceID,
 			})
 			if serr == nil {
-				bot.RoleID = saved.ID
+				bot.TargetBotID = saved.ID
 			} else {
 				log.Printf("lark migrate bot %s role: %v", bot.ID, serr)
 			}
@@ -130,34 +130,34 @@ func migrateLarkConfigToRoles(home string, s *store.Store) (lark.Config, error) 
 		for j := range bot.Chats {
 			ch := &bot.Chats[j]
 			hasExplicit := ch.Agent != "" || ch.Model != nil || ch.Effort != nil || ch.Role != nil || ch.PermissionMode != ""
-			if ch.RoleID == "" && hasExplicit {
+			if ch.TargetBotID == "" && hasExplicit {
 				eff, _ := bot.EffectiveForChat(ch.ChatID)
-				perm := store.RolePermAsk
+				perm := store.BotPermAsk
 				if eff.PermissionMode == lark.PermSkip {
-					perm = store.RolePermSkip
+					perm = store.BotPermSkip
 				}
 				baseName := strings.TrimSpace(ch.Name)
 				if baseName == "" {
 					baseName = bot.Name + " · " + ch.ChatID
 				}
 				roleName := pickUniqueRoleName(baseName)
-				saved, serr := s.SaveRole(store.Role{
+				saved, serr := s.SaveBot(store.Bot{
 					Name:               roleName,
 					Description:        truncateBytes(eff.Role, maxRoleDescBytes),
 					Agent:              agent.NormalizeName(eff.Agent),
 					Model:              strings.TrimSpace(eff.Model),
 					Effort:             strings.TrimSpace(eff.Effort),
 					Permission:         perm,
-					Color:              (i + j + 1) % store.RoleColorCount,
+					Color:              (i + j + 1) % store.BotColorCount,
 					DefaultWorkspaceID: eff.WorkspaceID,
 				})
 				if serr == nil {
-					ch.RoleID = saved.ID
+					ch.TargetBotID = saved.ID
 				} else {
 					log.Printf("lark migrate chat %s role: %v", ch.ChatID, serr)
 				}
 			}
-			if ch.RoleID != "" {
+			if ch.TargetBotID != "" {
 				ch.Agent = ""
 				ch.Model = nil
 				ch.Effort = nil
@@ -186,8 +186,8 @@ func migrateLarkConfigToRoles(home string, s *store.Store) (lark.Config, error) 
 		return info
 	}
 	for i, b := range cfg.Bots {
-		if b.RoleID != "" {
-			info := ensureRef(b.RoleID)
+		if b.TargetBotID != "" {
+			info := ensureRef(b.TargetBotID)
 			info.botIndices[i] = true
 			if b.TriggerPolicy == lark.TriggerSelf || b.TriggerPolicy == "" {
 				info.hasSelf = true
@@ -196,9 +196,9 @@ func migrateLarkConfigToRoles(home string, s *store.Store) (lark.Config, error) 
 			}
 		}
 		for _, ch := range b.Chats {
-			rid := ch.RoleID
+			rid := ch.TargetBotID
 			if rid == "" {
-				rid = b.RoleID
+				rid = b.TargetBotID
 			}
 			if rid == "" {
 				continue
@@ -218,7 +218,7 @@ func migrateLarkConfigToRoles(home string, s *store.Store) (lark.Config, error) 
 	}
 	if squads, serr := s.Squads(); serr == nil {
 		for _, sq := range squads {
-			for _, rid := range sq.RoleIDs {
+			for _, rid := range sq.BotIDs {
 				if rid != "" {
 					ensureRef(rid).usedBySquad = true
 				}
@@ -227,12 +227,12 @@ func migrateLarkConfigToRoles(home string, s *store.Store) (lark.Config, error) 
 	}
 	if members, merr := s.ActiveMembers(); merr == nil {
 		for _, m := range members {
-			if m.RoleID == "" {
+			if m.BotID == "" {
 				continue
 			}
 			// 若该成员所属讨论已被开启局域网共享，也视为外部共享引用，禁止原地注入私聊白名单
 			if d, derr := s.Discussion(m.Discussion); derr == nil && (d.Shared || d.Mirror) {
-				ensureRef(m.RoleID).usedByMember = true
+				ensureRef(m.BotID).usedByMember = true
 			}
 		}
 	}
@@ -258,7 +258,7 @@ func migrateLarkConfigToRoles(home string, s *store.Store) (lark.Config, error) 
 		if roleID == "" || (len(hosts) == 0 && len(scripts) == 0) {
 			return roleID
 		}
-		role, rerr := s.Role(roleID)
+		role, rerr := s.Bot(roleID)
 		if rerr != nil {
 			return roleID
 		}
@@ -267,7 +267,7 @@ func migrateLarkConfigToRoles(home string, s *store.Store) (lark.Config, error) 
 		if isExclusiveToBot(roleID, botIdx) {
 			role.ReadOnlyHosts = nextHosts
 			role.TrustedScripts = nextScripts
-			if saved, serr := s.SaveRole(role); serr == nil {
+			if saved, serr := s.SaveBot(role); serr == nil {
 				return saved.ID
 			} else {
 				log.Printf("lark migrate merge whitelist into role %s: %v", roleID, serr)
@@ -281,7 +281,7 @@ func migrateLarkConfigToRoles(home string, s *store.Store) (lark.Config, error) 
 		clone.Name = pickUniqueRoleName(role.Name + " (" + botLabel + ")")
 		clone.ReadOnlyHosts = nextHosts
 		clone.TrustedScripts = nextScripts
-		if saved, serr := s.SaveRole(clone); serr == nil {
+		if saved, serr := s.SaveBot(clone); serr == nil {
 			return saved.ID
 		} else {
 			log.Printf("lark migrate clone role %s for bot %s: %v", roleID, botLabel, serr)
@@ -300,37 +300,37 @@ func migrateLarkConfigToRoles(home string, s *store.Store) (lark.Config, error) 
 		if len(hosts) > 0 || len(scripts) > 0 {
 			// 记录同一 Bot 内已克隆过的 (origRoleID -> clonedRoleID)，避免 Bot 下多个同策略群重复克隆
 			clonedForBot := map[string]string{}
-			origBotRole := bot.RoleID
+			origBotRole := bot.TargetBotID
 			if origBotRole != "" {
 				nextID := applyWhitelist(i, origBotRole, botLabel, hosts, scripts)
-				bot.RoleID = nextID
+				bot.TargetBotID = nextID
 				if nextID != origBotRole {
 					clonedForBot[origBotRole] = nextID
 				}
 			}
 			for j := range bot.Chats {
 				ch := &bot.Chats[j]
-				if ch.RoleID == "" {
+				if ch.TargetBotID == "" {
 					continue
 				}
-				if mapped, ok := clonedForBot[ch.RoleID]; ok {
-					ch.RoleID = mapped
+				if mapped, ok := clonedForBot[ch.TargetBotID]; ok {
+					ch.TargetBotID = mapped
 					continue
 				}
 				chatLabel := botLabel
 				if strings.TrimSpace(ch.Name) != "" {
 					chatLabel = botLabel + "·" + strings.TrimSpace(ch.Name)
 				}
-				origChatRole := ch.RoleID
+				origChatRole := ch.TargetBotID
 				nextID := applyWhitelist(i, origChatRole, chatLabel, hosts, scripts)
-				ch.RoleID = nextID
+				ch.TargetBotID = nextID
 				if nextID != origChatRole {
 					clonedForBot[origChatRole] = nextID
 				}
 			}
 		}
 		// Step 3：收口清空 v1/v2 冗余能力字段与机器人级白名单
-		if bot.RoleID != "" {
+		if bot.TargetBotID != "" {
 			bot.Agent = ""
 			bot.Model = ""
 			bot.Effort = ""

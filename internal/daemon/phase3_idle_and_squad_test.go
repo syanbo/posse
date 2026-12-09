@@ -228,16 +228,16 @@ func TestPhase3SquadWorktreeIsolationAndPipelineAutoHandoff(t *testing.T) {
 	}
 
 	// 准备 5 个角色（含只读与可写），测试 5 人流水线超越 MaxChainDepth=3
-	roleSpecs := []store.Role{
-		{Name: "Step1Arch", Agent: "claude", Permission: store.RolePermReadOnly},
-		{Name: "Step2API", Agent: "codex", Permission: store.RolePermAsk},
-		{Name: "Step3UI", Agent: "claude", Permission: store.RolePermAsk},
-		{Name: "Step4Test", Agent: "codex", Permission: store.RolePermAsk},
-		{Name: "Step5Audit", Agent: "claude", Permission: store.RolePermReadOnly},
+	roleSpecs := []store.Bot{
+		{Name: "Step1Arch", Agent: "claude", Permission: store.BotPermReadOnly},
+		{Name: "Step2API", Agent: "codex", Permission: store.BotPermAsk},
+		{Name: "Step3UI", Agent: "claude", Permission: store.BotPermAsk},
+		{Name: "Step4Test", Agent: "codex", Permission: store.BotPermAsk},
+		{Name: "Step5Audit", Agent: "claude", Permission: store.BotPermReadOnly},
 	}
 	roleIDs := make([]string, 0, len(roleSpecs))
 	for _, rs := range roleSpecs {
-		saved, err := d.store.SaveRole(rs)
+		saved, err := d.store.SaveBot(rs)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -248,8 +248,8 @@ func TestPhase3SquadWorktreeIsolationAndPipelineAutoHandoff(t *testing.T) {
 	sqRaw, _ := json.Marshal(squadSaveParams{
 		Name:        "5-Step Delivery",
 		Mode:        store.SquadModePipeline,
-		RoleIDs:     roleIDs,
-		LeadRoleID:  roleIDs[0],
+		BotIDs:      roleIDs,
+		LeadBotID:   roleIDs[0],
 		AutoHandoff: true,
 	})
 	sqAny, err := d.squadSave(context.Background(), sqRaw)

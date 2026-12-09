@@ -20,41 +20,41 @@ func TestDiscussionOnDemandRoleJoinAndNaturalMentions(t *testing.T) {
 	d, w, disc := newDiscDaemon(t)
 
 	// 创建三个全局角色：硬只读 Codex 审查官、Grok 调研员（ask）、普通架构师
-	reviewer, err := d.store.SaveRole(store.Role{
+	reviewer, err := d.store.SaveBot(store.Bot{
 		Name:               "Reviewer",
 		Description:        "Review code changes strictly in read-only mode",
 		Agent:              "codex",
-		Permission:         store.RolePermReadOnly,
+		Permission:         store.BotPermReadOnly,
 		DefaultWorkspaceID: w.ID,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	grokAsk, err := d.store.SaveRole(store.Role{
+	grokAsk, err := d.store.SaveBot(store.Bot{
 		Name:               "GrokHelper",
 		Description:        "Grok helper role",
 		Agent:              "grok",
-		Permission:         store.RolePermAsk,
+		Permission:         store.BotPermAsk,
 		DefaultWorkspaceID: w.ID,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	grokRO, err := d.store.SaveRole(store.Role{
+	grokRO, err := d.store.SaveBot(store.Bot{
 		Name:               "LegacyGrokRO",
 		Description:        "Legacy Grok read-only role without hard sandbox",
 		Agent:              "grok",
-		Permission:         store.RolePermReadOnly,
+		Permission:         store.BotPermReadOnly,
 		DefaultWorkspaceID: w.ID,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	architect, err := d.store.SaveRole(store.Role{
+	architect, err := d.store.SaveBot(store.Bot{
 		Name:        "Architect",
 		Description: "Design architecture and write plans",
 		Agent:       "claude",
-		Permission:  store.RolePermSkip,
+		Permission:  store.BotPermSkip,
 	})
 	if err != nil {
 		t.Fatal(err)

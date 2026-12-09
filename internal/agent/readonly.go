@@ -1177,7 +1177,7 @@ func isSafeReadOnlyTokensInContext(tokens []shellToken, roots ScratchRoots, cwdI
 func isSafeReadOnlyPosse(args []string) bool {
 	// 对 posse role / bot 子命令使用未截断 `--` 的原始参数做严格匹配，防止 `-- OtherRole` 绕过位置参数检查。
 	if sub := firstPosseSubcommand(args); sub == "role" || sub == "bot" {
-		return isSafeReadOnlyPosseRole(args)
+		return isSafeReadOnlyPosseBot(args)
 	}
 	// posse CLI 在 -- 之前任意位置的 -h/--help 都只打印帮助不执行写操作
 	var rest []string
@@ -1234,10 +1234,10 @@ func firstPosseSubcommand(args []string) string {
 	return ""
 }
 
-// isSafeReadOnlyPosseRole 严格校验只读会话中的 posse role 命令：
+// isSafeReadOnlyPosseBot 严格校验只读会话中的 posse bot/role 命令：
 // 1. 绝不放行任何 role soul 写入，也不放行 role memory 的 --set/--clear 或跨角色写；
 // 2. 写白名单仅允许精确匹配且不含 `--` 的 `posse role memory --self --append <非空文本>`。
-func isSafeReadOnlyPosseRole(args []string) bool {
+func isSafeReadOnlyPosseBot(args []string) bool {
 	tokens := make([]string, 0, len(args))
 	for _, a := range args {
 		if a == "--" {

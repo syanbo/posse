@@ -391,7 +391,7 @@ func (d *Daemon) lostInfo(t store.Terminal) terminalInfo {
 
 func (d *Daemon) lostInfoWithMeta(t store.Terminal, meta store.DiscussionTerminalMeta) terminalInfo {
 	return terminalInfo{ID: t.ID, WorkspaceID: t.WorkspaceID, Title: lostFallback(t), SessionTitle: t.SessionTitle, Name: t.Title, Command: t.Command, Dir: t.Cwd,
-		Agent: t.Agent, RoleID: t.RoleID, SessionID: t.SessionID, CreatedAt: t.CreatedAt, Lost: t.State == "lost", Pinned: t.Pinned, Parked: t.State == "parked", RunGen: t.RunGen,
+		Agent: t.Agent, BotID: t.BotID, SessionID: t.SessionID, CreatedAt: t.CreatedAt, Lost: t.State == "lost", Pinned: t.Pinned, Parked: t.State == "parked", RunGen: t.RunGen,
 		Lark: meta.LarkActive, DiscussionID: meta.DiscussionID, DiscussionTitle: meta.DiscussionTitle, MemberName: meta.MemberName}
 }
 
@@ -1003,7 +1003,7 @@ func (d *Daemon) restartTerminal(ctx context.Context, id string, cols, rows int,
 			Dir:           cmp.Or(s.origDir, s.Dir),
 			Cwd:           rec.cwd,
 			Agent:         rec.agent,
-			RoleID:        s.RoleID,
+			BotID:         s.BotID,
 			SessionID:     rec.sid,
 			Model:         rec.model,
 			Effort:        rec.effort,
@@ -1218,9 +1218,9 @@ func (d *Daemon) restoreLaunchOptions(t store.Terminal, w store.Workspace) (agen
 			if run.TaskID != "" {
 				extraEnv = append(extraEnv, "POSSE_TASK_ID="+run.TaskID)
 			}
-			if sc.RoleID != "" {
-				extraEnv = append(extraEnv, "POSSE_ROLE_ID="+sc.RoleID)
-				if role, rerr := d.store.Role(sc.RoleID); rerr == nil {
+			if sc.BotID != "" {
+				extraEnv = append(extraEnv, "POSSE_BOT_ID="+sc.BotID, "POSSE_ROLE_ID="+sc.BotID)
+				if role, rerr := d.store.Bot(sc.BotID); rerr == nil {
 					if chosen.IsZero() && (role.Agent == "" || t.Agent == agent.NormalizeName(role.Agent)) {
 						chosen = agent.NormalizeResumeModel(t.Agent, role.Model, role.Effort, sc.Fast)
 					}
@@ -1251,21 +1251,21 @@ func (d *Daemon) restoreLaunchOptions(t store.Terminal, w store.Workspace) (agen
 			chosen := sessionModel
 			chosen.Worker = true
 			extraEnv := []string{"POSSE_TASK_ID=" + task.ID}
-			roleID := cmp.Or(task.RoleID, t.RoleID)
+			roleID := cmp.Or(task.BotID, t.BotID)
 			if roleID != "" {
-				extraEnv = append(extraEnv, "POSSE_ROLE_ID="+roleID)
-				if role, rerr := d.store.Role(roleID); rerr == nil {
+				extraEnv = append(extraEnv, "POSSE_BOT_ID="+roleID, "POSSE_ROLE_ID="+roleID)
+				if role, rerr := d.store.Bot(roleID); rerr == nil {
 					if chosen.IsZero() && (role.Agent == "" || t.Agent == agent.NormalizeName(role.Agent)) {
 						chosen.Name = role.Model
 						chosen.Effort = role.Effort
 					}
 					chosen.Permission = mapRolePermissionToAgent(role.Permission)
-				} else if task.Permission == store.RolePermReadOnly {
+				} else if task.Permission == store.BotPermReadOnly {
 					chosen.Permission = agent.PermissionReadOnly
 				} else {
 					chosen.Permission = agent.PermissionAsk
 				}
-			} else if task.Permission == store.RolePermReadOnly {
+			} else if task.Permission == store.BotPermReadOnly {
 				chosen.Permission = agent.PermissionReadOnly
 			}
 			if chosen.Permission == agent.PermissionReadOnly {
@@ -1275,25 +1275,25 @@ func (d *Daemon) restoreLaunchOptions(t store.Terminal, w store.Workspace) (agen
 			return chosen, extraEnv
 		}
 		// 3. 绑定全局角色的独立终端继承角色权限、环境变量（POSSE_ROLE_ID / POSSE_READONLY）与模型，角色已删时降级为需审批防止提权
-		if t.RoleID != "" {
+		if t.BotID != "" {
 			chosen := sessionModel
-			extraEnv := []string{"POSSE_ROLE_ID=" + t.RoleID}
-			if role, rerr := d.store.Role(t.RoleID); rerr == nil {
+			extraEnv := []string{"POSSE_BOT_ID=" + t.BotID, "POSSE_ROLE_ID=" + t.BotID}
+			if role, rerr := d.store.Bot(t.BotID); rerr == nil {
 				if chosen.IsZero() && (role.Agent == "" || t.Agent == agent.NormalizeName(role.Agent)) {
 					chosen.Name = role.Model
 					chosen.Effort = role.Effort
 				}
 				switch role.Permission {
-				case store.RolePermReadOnly:
+				case store.BotPermReadOnly:
 					chosen.Permission = agent.PermissionReadOnly
 					extraEnv = append(extraEnv, "POSSE_READONLY=1")
-				case store.RolePermSkip:
+				case store.BotPermSkip:
 					chosen.Permission = agent.PermissionSkip
 				default:
 					chosen.Permission = agent.PermissionAsk
 				}
 				if t.Agent == "grok" {
-					chosen.RoleBrief = d.roleBrief(t.RoleID)
+					chosen.RoleBrief = d.roleBrief(t.BotID)
 				}
 			} else {
 				// 角色已被删除或无法读取时按更保守的需审批降级，防止原只读/需审批终端提权到自动跳过

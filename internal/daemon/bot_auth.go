@@ -12,7 +12,7 @@ import (
 // roleCallerInfo 是从内核对端 PID 与终端关联关系解析出的不可伪造调用方身份。
 type roleCallerInfo struct {
 	TerminalID  string
-	RoleID      string
+	BotID       string
 	IsReadOnly  bool
 	IsLark      bool
 	IsSchedule  bool
@@ -55,7 +55,7 @@ func (d *Daemon) resolveRoleCaller(ctx context.Context, callerParam string) (rol
 		sess = d.liveSession(callerID)
 	}
 	if sess != nil {
-		info.RoleID = strings.TrimSpace(sess.RoleID)
+		info.BotID = strings.TrimSpace(sess.BotID)
 		if sessionCommandReadOnly(sess.Command) {
 			info.IsReadOnly = true
 		}
@@ -67,45 +67,45 @@ func (d *Daemon) resolveRoleCaller(ctx context.Context, callerParam string) (rol
 		}
 		if sc, run, err := d.store.ScheduleByWorker(callerID); err == nil && run.Status == store.ScheduleRunRunning {
 			info.IsSchedule = true
-			if sc.RoleID != "" {
-				info.RoleID = sc.RoleID
+			if sc.BotID != "" {
+				info.BotID = sc.BotID
 			}
 			if strings.EqualFold(sc.Permission, store.SchedulePermReadOnly) {
 				info.IsReadOnly = true
 			}
 		}
 		if m, err := d.store.MemberByWorker(callerID); err == nil {
-			if m.RoleID != "" {
-				info.RoleID = m.RoleID
+			if m.BotID != "" {
+				info.BotID = m.BotID
 			}
-			if m.Permission == store.RolePermReadOnly {
+			if m.Permission == store.BotPermReadOnly {
 				info.IsReadOnly = true
 			}
 		}
 		if tasks, err := d.store.Tasks(store.TaskFilter{Worker: callerID}); err == nil && len(tasks) > 0 {
 			for i := len(tasks) - 1; i >= 0; i-- {
 				t := tasks[i]
-				if t.RoleID != "" && info.RoleID == "" {
-					info.RoleID = t.RoleID
+				if t.BotID != "" && info.BotID == "" {
+					info.BotID = t.BotID
 				}
-				if t.Permission == store.RolePermReadOnly {
+				if t.Permission == store.BotPermReadOnly {
 					info.IsReadOnly = true
 				}
 				if t.Status == store.TaskRunning {
-					if t.RoleID != "" {
-						info.RoleID = t.RoleID
+					if t.BotID != "" {
+						info.BotID = t.BotID
 					}
 					break
 				}
 			}
 		}
-		if info.RoleID == "" {
-			if term, err := d.store.TerminalResume(callerID); err == nil && term.RoleID != "" {
-				info.RoleID = term.RoleID
+		if info.BotID == "" {
+			if term, err := d.store.TerminalResume(callerID); err == nil && term.BotID != "" {
+				info.BotID = term.BotID
 			}
 		}
-		if info.RoleID != "" {
-			if r, err := d.store.Role(info.RoleID); err == nil && r.Permission == store.RolePermReadOnly {
+		if info.BotID != "" {
+			if r, err := d.store.Bot(info.BotID); err == nil && r.Permission == store.BotPermReadOnly {
 				info.IsReadOnly = true
 			}
 		}
@@ -141,20 +141,20 @@ func (d *Daemon) rejectReadOnlyRoleMutation(ctx context.Context, callerParam str
 	return nil
 }
 
-// resolveRoleForSelfOrParams 在 --self 模式下严格按调用终端反查权威 RoleID（绝不信任客户端环境变量），否则按常规 id/role 查找。
-func (d *Daemon) resolveRoleForSelfOrParams(ctx context.Context, id, sel string, selfFlag bool, callerParam string) (store.Role, roleCallerInfo, error) {
+// resolveRoleForSelfOrParams 在 --self 模式下严格按调用终端反查权威 BotID（绝不信任客户端环境变量），否则按常规 id/role 查找。
+func (d *Daemon) resolveRoleForSelfOrParams(ctx context.Context, id, sel string, selfFlag bool, callerParam string) (store.Bot, roleCallerInfo, error) {
 	info, err := d.resolveRoleCaller(ctx, callerParam)
 	if err != nil {
-		return store.Role{}, roleCallerInfo{}, err
+		return store.Bot{}, roleCallerInfo{}, err
 	}
 	if selfFlag {
 		if strings.TrimSpace(id) != "" || strings.TrimSpace(sel) != "" {
-			return store.Role{}, info, rpc.Errorf(rpc.CodeBadRequest, "cannot combine --self with explicit role")
+			return store.Bot{}, info, rpc.Errorf(rpc.CodeBadRequest, "cannot combine --self with explicit role")
 		}
-		if info.RoleID == "" {
-			return store.Role{}, info, rpc.Errorf(rpc.CodeBadRequest, "current terminal is not bound to a role")
+		if info.BotID == "" {
+			return store.Bot{}, info, rpc.Errorf(rpc.CodeBadRequest, "current terminal is not bound to a role")
 		}
-		r, rerr := d.resolveRoleByParams(info.RoleID, "")
+		r, rerr := d.resolveRoleByParams(info.BotID, "")
 		return r, info, rerr
 	}
 	r, rerr := d.resolveRoleByParams(id, sel)
@@ -162,14 +162,14 @@ func (d *Daemon) resolveRoleForSelfOrParams(ctx context.Context, id, sel string,
 }
 
 // authorizeRoleMemoryWrite 校验角色记忆写权限：只读会话仅允许非飞书/非定时的交互会话对自身角色执行受限长度的 --append。
-func (d *Daemon) authorizeRoleMemoryWrite(info roleCallerInfo, selfFlag bool, target store.Role, mode, content string) error {
+func (d *Daemon) authorizeRoleMemoryWrite(info roleCallerInfo, selfFlag bool, target store.Bot, mode, content string) error {
 	if !info.IsReadOnly {
 		return nil
 	}
 	if info.IsLark || info.IsSchedule {
 		return rpc.Errorf(rpc.CodeConflict, "read-only background or channel session cannot write role memory")
 	}
-	if !selfFlag || info.RoleID == "" || target.ID != info.RoleID || mode != "append" {
+	if !selfFlag || info.BotID == "" || target.ID != info.BotID || mode != "append" {
 		return rpc.Errorf(rpc.CodeConflict, "read-only session can only append to its own role memory")
 	}
 	norm := normalizeRoleText(content)

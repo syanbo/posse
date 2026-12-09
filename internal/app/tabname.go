@@ -39,8 +39,8 @@ func (a *app) defaultTaskTitle(term terminalInfo) string {
 // 优先级与手机一致：手动名 > 会话标题 > 任务标题 > 终端标题 / agent 名 / 默认「终端」。
 func (a *app) terminalDisplay(m locales.Messages, term terminalInfo) (string, string) {
 	name, detail := fullLabel(m, term)
-	if term.RoleID != "" && term.Name == "" {
-		if role := a.findGlobalRole(term.RoleID); role != nil {
+	if term.BotID != "" && term.Name == "" {
+		if role := a.findGlobalRole(term.BotID); role != nil {
 			name = role.Name
 		}
 	}

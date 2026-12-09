@@ -55,7 +55,7 @@ type agentState struct {
 
 type terminalInfo struct {
 	ID, WorkspaceID, Title, Agent string
-	RoleID                        string // 以全局角色启动的独立终端归属角色 ID
+	BotID                         string // 以全局角色启动的独立终端归属角色 ID
 	ExitedAgent                   string // 退出回 shell 后保留的上次 agent 名，已固定会话继续显示原图标
 	SessionID                     string // 休眠或未恢复时保留的会话 ID
 	SessionTitle                  string // 退出或未恢复时保留的显式会话标题，优先级高于任务标题
@@ -114,15 +114,15 @@ type workspace struct {
 }
 
 type taskInfo struct {
-	ID, Title, Spec, Coordinator, WorkspaceID, Worker, Agent, RoleID, RoleName, Permission, Status, Summary, Report string
-	DiscussionID                                                                                                    string // 讨论成员的专用 worker：在讨论里追加，不在任务页
-	ScheduleID                                                                                                      string // 定时任务专属 worker：由定时收件箱统一通知
-	Workspace, WorkspaceKind, Branch, BaseRef                                                                       string
-	Repos                                                                                                           []wsRepo
-	CreatedAt                                                                                                       time.Time
-	EndedAt                                                                                                         *time.Time
-	Terminal                                                                                                        *terminalInfo
-	Questions                                                                                                       int
+	ID, Title, Spec, Coordinator, WorkspaceID, Worker, Agent, BotID, RoleName, Permission, Status, Summary, Report string
+	DiscussionID                                                                                                   string // 讨论成员的专用 worker：在讨论里追加，不在任务页
+	ScheduleID                                                                                                     string // 定时任务专属 worker：由定时收件箱统一通知
+	Workspace, WorkspaceKind, Branch, BaseRef                                                                      string
+	Repos                                                                                                          []wsRepo
+	CreatedAt                                                                                                      time.Time
+	EndedAt                                                                                                        *time.Time
+	Terminal                                                                                                       *terminalInfo
+	Questions                                                                                                      int
 }
 
 type taskMessage struct {
@@ -522,7 +522,7 @@ type app struct {
 	dWorkspace   string // 工作区显示名
 	dTitle       string
 	dSpec        string
-	dRoleID      string                     // 可选：绑定的全局角色 ID（空为自选引擎）
+	dBotID       string                     // 可选：绑定的全局角色 ID（空为自选引擎）
 	dAgents      map[string]bool            // 勾选了的 agent
 	dLaunch      map[string]agentLaunchPref // 派发弹窗按 agent 暂存的本次模型/档位/快速覆写（不回写全局记忆）
 	dLaunchAgent string                     // 派发弹窗当前打开配置浮层的 agent
@@ -2219,7 +2219,7 @@ func (a *app) startRoleTerminal(workspaceID, roleID string) {
 	if !r.canWrite() {
 		return
 	}
-	params := map[string]any{"workspace": workspaceID, "roleId": roleID}
+	params := map[string]any{"workspace": workspaceID, "botId": roleID}
 	if w := a.workspace(workspaceID); w != nil && a.isChat(w.ID) {
 		params["requireChat"] = true
 	}

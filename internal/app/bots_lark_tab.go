@@ -73,7 +73,7 @@ func (a *app) openBotDirectChat(roleID string) {
 		if s.Status == "archived" || s.Mirror {
 			continue
 		}
-		if s.BotRoleID == roleID {
+		if s.BotID == roleID {
 			owner.openDiscTab(s.Key)
 			owner.focusMainWindow()
 			return
@@ -90,7 +90,7 @@ func (a *app) openBotDirectChat(roleID string) {
 				Key string `json:"key"`
 			} `json:"discussion"`
 		}
-		err := owner.c.Call(ctx, "role.chat.open", map[string]string{"id": roleID}, &out)
+		err := owner.c.Call(ctx, "bot.chat.open", map[string]string{"id": roleID}, &out)
 		cancel()
 		owner.update(func() {
 			if owner.rolesWin.botChatOpening == roleID {
@@ -153,7 +153,7 @@ func (a *app) resetBotDirectChat(roleID, discKey string) {
 					Key string `json:"key"`
 				} `json:"discussion"`
 			}
-			err := owner.c.Call(ctx, "role.chat.reset", map[string]string{
+			err := owner.c.Call(ctx, "bot.chat.reset", map[string]string{
 				"id":         roleID,
 				"discussion": discKey,
 			}, &out)
@@ -189,7 +189,7 @@ func (a *app) resetBotDirectChat(roleID, discKey string) {
 // unbindRoleFromLarkDM 解除指定飞书应用默认单聊对该机器人的绑定。
 func (a *app) unbindRoleFromLarkDM(bot lark.BotConfig) {
 	next := lark.CloneBot(bot)
-	next.RoleID = ""
+	next.TargetBotID = ""
 	a.saveLarkBot(next)
 }
 
@@ -212,13 +212,13 @@ func (a *app) roleLarkDeployCard(c *ui.Context, m locales.Messages, roleID, role
 	var dms []dmRef
 	var grps []grpRef
 	for _, b := range l.bots {
-		if b.RoleID == roleID {
+		if b.TargetBotID == roleID {
 			dms = append(dms, dmRef{bot: b})
 		}
 		for _, ch := range b.Chats {
-			effRole := ch.RoleID
+			effRole := ch.TargetBotID
 			if effRole == "" {
-				effRole = b.RoleID
+				effRole = b.TargetBotID
 			}
 			if effRole == roleID {
 				grps = append(grps, grpRef{bot: b, ov: ch})
@@ -226,7 +226,7 @@ func (a *app) roleLarkDeployCard(c *ui.Context, m locales.Messages, roleID, role
 		}
 	}
 
-	inlineEditingThisRole := l.chatEditing && l.chatEditOriginTab == 0 && l.chatEditOriginRoleID == roleID && owner.rolesWin.tab == 0
+	inlineEditingThisRole := l.chatEditing && l.chatEditOriginTab == 0 && l.chatEditOriginBotID == roleID && owner.rolesWin.tab == 0
 
 	settingsGroupCard(c.Key("rw-lark-deploy-card")).Padding(12, 16).Gap(12).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -248,7 +248,7 @@ func (a *app) roleLarkDeployCard(c *ui.Context, m locales.Messages, roleID, role
 						defWS = r.DefaultWorkspaceID
 					}
 					owner.openLarkChatEditor(targetApp.ID, lark.ChatOverride{
-						RoleID:        roleID,
+						TargetBotID:   roleID,
 						WorkspaceID:   defWS,
 						TriggerPolicy: lark.TriggerGroup,
 					}, true)
@@ -367,7 +367,7 @@ func (a *app) rolesMasterLarkList(c *ui.Context, m locales.Messages) {
 				ui.Text(c, cmp.Or(l.draft.Profile, "lark-cli")).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).SingleLine()
 			})
 			ui.Box(c).Padding(2, 6).Radius(rSmall).Background(soft(t, p.honey)).Shrink(0).Children(func() {
-				ui.Text(c, m.RolesDraftBadge()).FontSize(fsSmall).TextColor(p.honey).SingleLine()
+				ui.Text(c, m.BotsDraftBadge()).FontSize(fsSmall).TextColor(p.honey).SingleLine()
 			})
 		})
 	}
@@ -527,7 +527,7 @@ func (a *app) rolesDetailLarkPane(c *ui.Context, m locales.Messages) {
 						ui.Text(c, l.owner).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).Shrink(1)
 					})
 				}
-				boundRole := owner.findGlobalRole(bot.RoleID)
+				boundRole := owner.findGlobalRole(bot.TargetBotID)
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, m.LarkBindRole()).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
 					ui.Spacer(c)
@@ -570,7 +570,7 @@ func (a *app) rolesDetailLarkPane(c *ui.Context, m locales.Messages) {
 				for _, ch := range bot.Chats {
 					ov := ch
 					eff, noMention := bot.EffectiveForChat(ov.ChatID)
-					chatRole := owner.findGlobalRole(eff.RoleID)
+					chatRole := owner.findGlobalRole(eff.TargetBotID)
 					title := cmp.Or(ov.Name, ov.ChatID)
 					ui.Row(c.Key("rw-lark-ov-"+bot.ID+"-"+ov.ChatID)).Padding(8, 12).Gap(8).Radius(rControl).Background(p.fill).AlignItems(ui.Center).Children(func() {
 						if chatRole != nil {
@@ -622,18 +622,18 @@ func isBotSidebarSummary(s discSummary) bool {
 	if s.Mirror {
 		return false
 	}
-	return s.BotRoleID != "" || s.Lark
+	return s.BotID != "" || s.Lark
 }
 
 // matchRoleDirectSummary 找出归属指定机器人的活跃 1:1 直聊摘要（含已绑定该机器人的飞书单聊）。
-func (a *app) matchRoleDirectSummary(r store.Role) *discSummary {
+func (a *app) matchRoleDirectSummary(r store.Bot) *discSummary {
 	var best *discSummary
 	for i := range a.disc.list {
 		s := &a.disc.list[i]
 		if s.Status == "archived" || s.Mirror {
 			continue
 		}
-		if s.BotRoleID == r.ID {
+		if s.BotID == r.ID {
 			if best == nil || s.Changed > best.Changed {
 				best = s
 			}
@@ -643,7 +643,7 @@ func (a *app) matchRoleDirectSummary(r store.Role) *discSummary {
 		return best
 	}
 	for _, b := range a.lark.bots {
-		if b.RoleID != r.ID {
+		if b.TargetBotID != r.ID {
 			continue
 		}
 		for i := range a.disc.list {
@@ -659,7 +659,7 @@ func (a *app) matchRoleDirectSummary(r store.Role) *discSummary {
 // roleHasLarkDM 报告该机器人是否已绑定任意飞书应用的默认单聊接待。
 func (a *app) roleHasLarkDM(roleID string) bool {
 	for _, b := range a.lark.bots {
-		if b.RoleID == roleID {
+		if b.TargetBotID == roleID {
 			return true
 		}
 	}

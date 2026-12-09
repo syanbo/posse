@@ -1,4 +1,4 @@
-package roleavatar
+package botavatar
 
 import (
 	"bytes"
@@ -9,6 +9,8 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -83,7 +85,7 @@ func TestNormalizeScalesDownAndSupportsJPEGAndGIF(t *testing.T) {
 	}
 }
 
-func TestSaveReadAndPrune(t *testing.T) {
+func TestSaveReadPruneAndLegacyMigration(t *testing.T) {
 	home := t.TempDir()
 	img := image.NewNRGBA(image.Rect(0, 0, 16, 16))
 	img.SetNRGBA(0, 0, color.NRGBA{R: 10, G: 20, B: 30, A: 255})
@@ -119,5 +121,21 @@ func TestSaveReadAndPrune(t *testing.T) {
 	}
 	if !Has(home, shaA) || Has(home, shaB) {
 		t.Fatalf("after prune: hasA=%v hasB=%v", Has(home, shaA), Has(home, shaB))
+	}
+
+	// 验证旧版 role-avatars 目录自动回退读取与平滑迁移
+	legacyHome := t.TempDir()
+	if err := os.MkdirAll(LegacyDir(legacyHome), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(LegacyDir(legacyHome), shaA+".png"), aBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !Has(legacyHome, shaA) {
+		t.Fatal("expected Has to fall back to legacy role-avatars")
+	}
+	MigrateLegacy(legacyHome)
+	if _, err := os.Stat(Path(legacyHome, shaA)); err != nil {
+		t.Fatalf("expected migrated file in bot-avatars: %v", err)
 	}
 }

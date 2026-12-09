@@ -24,16 +24,16 @@ type taskMessage struct {
 }
 
 type taskInfo struct {
-	ID, Title, Spec, Coordinator, WorkspaceID, Worker, Agent, RoleID, RoleName, Permission, Model, Effort, Group, Status, Summary, Report string
-	Fast                                                                                                                                  *bool
-	DiscussionID                                                                                                                          string
-	Workspace, WorkspaceKind, Branch, BaseRef                                                                                             string
-	CreatedAt                                                                                                                             time.Time
-	EndedAt                                                                                                                               *time.Time
-	Terminal                                                                                                                              *terminalInfo
-	Questions                                                                                                                             int
-	Messages                                                                                                                              []taskMessage
-	Screen                                                                                                                                []string
+	ID, Title, Spec, Coordinator, WorkspaceID, Worker, Agent, BotID, RoleName, Permission, Model, Effort, Group, Status, Summary, Report string
+	Fast                                                                                                                                 *bool
+	DiscussionID                                                                                                                         string
+	Workspace, WorkspaceKind, Branch, BaseRef                                                                                            string
+	CreatedAt                                                                                                                            time.Time
+	EndedAt                                                                                                                              *time.Time
+	Terminal                                                                                                                             *terminalInfo
+	Questions                                                                                                                            int
+	Messages                                                                                                                             []taskMessage
+	Screen                                                                                                                               []string
 }
 
 type inboxItem struct {
@@ -207,8 +207,8 @@ func retryParams(old taskInfo, model, effort string, fast *bool, spec, specFile 
 	}
 	cwd, _ := os.Getwd()
 	params := map[string]any{"caller": caller(), "cwd": cwd, "agent": old.Agent, "model": model, "effort": effort, "title": title, "spec": text, "workspace": old.WorkspaceID}
-	if old.RoleID != "" {
-		params["roleId"] = old.RoleID
+	if old.BotID != "" {
+		params["botId"] = old.BotID
 	}
 	if fast != nil {
 		params["fast"] = *fast
@@ -291,10 +291,10 @@ func cmdTaskShow(e *env, args []string) error {
 			fmt.Fprint(e.out, " (closed)")
 		}
 		fmt.Fprintf(e.out, "\ntitle: %s\n", t.Title)
-		if t.RoleID != "" {
-			rLabel := t.RoleID
+		if t.BotID != "" {
+			rLabel := t.BotID
 			if t.RoleName != "" {
-				rLabel = t.RoleName + " (" + t.RoleID + ")"
+				rLabel = t.RoleName + " (" + t.BotID + ")"
 			}
 			fmt.Fprintf(e.out, "role: %s\n", rLabel)
 		}

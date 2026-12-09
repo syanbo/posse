@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"strconv"
@@ -79,8 +80,8 @@ func cmdLarkList(e *env, args []string) error {
 				}
 			}
 			line := fmt.Sprintf("%-14s  %-16s  profile=%-20s", b.ID, b.Name, b.Profile)
-			if b.RoleID != "" {
-				line += fmt.Sprintf("  role=%-16s", b.RoleID)
+			if b.TargetBotID != "" {
+				line += fmt.Sprintf("  role=%-16s", b.TargetBotID)
 			} else {
 				line += fmt.Sprintf("  agent=%-11s  perm=%-4s", b.Agent, b.PermissionMode)
 			}
@@ -165,7 +166,7 @@ func cmdLarkAdd(e *env, args []string) error {
 		Effort:            *effort,
 		PermissionMode:    *perm,
 		Role:              legacyRole,
-		RoleID:            resolvedRole,
+		TargetBotID:       resolvedRole,
 		DiscussionKey:     strings.TrimSpace(*discussion),
 		TriggerPolicy:     *trigger,
 		GroupContextCount: *groupCtx,
@@ -184,7 +185,7 @@ func cmdLarkAdd(e *env, args []string) error {
 		for _, b := range listed.Bots {
 			if b.ID == existingID {
 				if !visited["role-id"] {
-					bot.RoleID = b.RoleID
+					bot.TargetBotID = b.TargetBotID
 				}
 				if !visited["discussion"] {
 					bot.DiscussionKey = b.DiscussionKey
@@ -273,7 +274,7 @@ func cmdLarkEdit(e *env, args []string) error {
 		return fmt.Errorf("lark edit: bot %q not found", target)
 	}
 	if visited["role-id"] {
-		bot.RoleID = resolvedRole
+		bot.TargetBotID = resolvedRole
 	}
 	if visited["discussion"] {
 		bot.DiscussionKey = strings.TrimSpace(*discussion)
@@ -359,8 +360,8 @@ func saveLarkBot(e *env, owner string, bot lark.BotConfig, rev int64) error {
 	return e.emit(saved, func() {
 		line := fmt.Sprintf("saved bot %s (%s, profile=%s, agent=%s, enabled=%v",
 			saved.ID, saved.Name, saved.Profile, saved.Agent, saved.Enabled)
-		if saved.RoleID != "" {
-			line += ", role=" + saved.RoleID
+		if saved.TargetBotID != "" {
+			line += ", role=" + saved.TargetBotID
 		}
 		if saved.DiscussionKey != "" {
 			line += ", discussion=" + saved.DiscussionKey
@@ -406,8 +407,8 @@ func resolveLarkRoleID(e *env, sel string) (string, error) {
 	if sel == "" {
 		return "", nil
 	}
-	var r store.Role
-	if err := e.call("role.get", map[string]string{"role": sel}, &r); err != nil {
+	var r store.Bot
+	if err := e.call("bot.get", map[string]string{"role": sel}, &r); err != nil {
 		return "", err
 	}
 	if r.ID == "" {
@@ -462,6 +463,20 @@ type larkChatRow struct {
 	RoleName string `json:"roleName,omitempty"`
 }
 
+func (r *larkChatRow) UnmarshalJSON(data []byte) error {
+	if err := json.Unmarshal(data, &r.ChatOverride); err != nil {
+		return err
+	}
+	var extra struct {
+		RoleName string `json:"roleName,omitempty"`
+	}
+	if err := json.Unmarshal(data, &extra); err != nil {
+		return err
+	}
+	r.RoleName = extra.RoleName
+	return nil
+}
+
 func cmdLarkChatList(e *env, args []string) error {
 	fs := flag.NewFlagSet("lark chat list", flag.ContinueOnError)
 	joined := fs.Bool("joined", false, "list chats the bot has joined on Feishu instead of configured bindings")
@@ -502,10 +517,10 @@ func cmdLarkChatList(e *env, args []string) error {
 			}
 		})
 	}
-	names := larkRoleNames(e, bot.Chats)
+	names := larkBotNames(e, bot.Chats)
 	rows := make([]larkChatRow, 0, len(bot.Chats))
 	for _, c := range bot.Chats {
-		rows = append(rows, larkChatRow{ChatOverride: c, RoleName: names[c.RoleID]})
+		rows = append(rows, larkChatRow{ChatOverride: c, RoleName: names[c.TargetBotID]})
 	}
 	out := struct {
 		BotID    string        `json:"botId"`
@@ -532,10 +547,10 @@ func formatLarkChatRow(r larkChatRow) string {
 	}
 	role := "-"
 	switch {
-	case r.RoleName != "" && r.RoleID != "":
-		role = r.RoleName + "(" + r.RoleID + ")"
-	case r.RoleID != "":
-		role = r.RoleID
+	case r.RoleName != "" && r.TargetBotID != "":
+		role = r.RoleName + "(" + r.TargetBotID + ")"
+	case r.TargetBotID != "":
+		role = r.TargetBotID
 	}
 	ctx := "-"
 	if r.GroupContextCount != nil {
@@ -546,11 +561,11 @@ func formatLarkChatRow(r larkChatRow) string {
 }
 
 // larkRoleNames 尽力把绑定里的角色 ID 换成显示名；查不到时只显示 ID。
-func larkRoleNames(e *env, chats []lark.ChatOverride) map[string]string {
+func larkBotNames(e *env, chats []lark.ChatOverride) map[string]string {
 	names := map[string]string{}
 	hasRole := false
 	for _, c := range chats {
-		if c.RoleID != "" {
+		if c.TargetBotID != "" {
 			hasRole = true
 			break
 		}
@@ -559,12 +574,12 @@ func larkRoleNames(e *env, chats []lark.ChatOverride) map[string]string {
 		return names
 	}
 	var out struct {
-		Roles []store.Role `json:"roles"`
+		Bots []store.Bot `json:"bots"`
 	}
-	if err := e.call("role.list", nil, &out); err != nil {
+	if err := e.call("bot.list", nil, &out); err != nil {
 		return names
 	}
-	for _, r := range out.Roles {
+	for _, r := range out.Bots {
 		names[r.ID] = r.Name
 	}
 	return names
@@ -635,7 +650,7 @@ func cmdLarkChatSet(e *env, args []string) error {
 		ov.Name = strings.TrimSpace(*name)
 	}
 	if roleUpdated {
-		ov.RoleID = resolvedRole
+		ov.TargetBotID = resolvedRole
 	}
 	if visited["discussion"] {
 		ov.DiscussionKey = strings.TrimSpace(*discussion)
@@ -668,8 +683,8 @@ func cmdLarkChatSet(e *env, args []string) error {
 		cur = ov
 	}
 	row := larkChatRow{ChatOverride: cur}
-	if cur.RoleID != "" {
-		row.RoleName = larkRoleNames(e, []lark.ChatOverride{cur})[cur.RoleID]
+	if cur.TargetBotID != "" {
+		row.RoleName = larkBotNames(e, []lark.ChatOverride{cur})[cur.TargetBotID]
 	}
 	return e.emit(row, func() {
 		fmt.Fprintf(e.out, "saved chat binding for %s:\n%s\n", saved.ID, formatLarkChatRow(row))

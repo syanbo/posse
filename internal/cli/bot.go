@@ -22,17 +22,17 @@ func cmdRoleList(e *env, args []string) error {
 		return fmt.Errorf("usage: posse role list")
 	}
 	var out struct {
-		Roles []store.Role `json:"roles"`
+		Bots []store.Bot `json:"bots"`
 	}
-	if err := e.call("role.list", nil, &out); err != nil {
+	if err := e.call("bot.list", nil, &out); err != nil {
 		return err
 	}
 	return e.emit(out, func() {
-		if len(out.Roles) == 0 {
+		if len(out.Bots) == 0 {
 			fmt.Fprintln(e.out, "(no roles configured; run `posse role init-presets` or `posse role add --name <name>`)")
 			return
 		}
-		for _, r := range out.Roles {
+		for _, r := range out.Bots {
 			agentStr := r.Agent
 			if agentStr == "" {
 				agentStr = "-"
@@ -65,9 +65,9 @@ func cmdRoleShow(e *env, args []string) error {
 		return fmt.Errorf("usage: posse role show <role>")
 	}
 	type roleShowUsage struct {
-		RoleID      string                      `json:"roleId"`
-		Discussions []store.RoleDiscussionUsage `json:"discussions"`
-		Squads      []store.RoleSquadUsage      `json:"squads"`
+		BotID       string                     `json:"botId"`
+		Discussions []store.BotDiscussionUsage `json:"discussions"`
+		Squads      []store.BotSquadUsage      `json:"squads"`
 		Schedules   []struct {
 			ID      string `json:"id"`
 			Name    string `json:"name"`
@@ -85,17 +85,17 @@ func cmdRoleShow(e *env, args []string) error {
 		DeleteBlockedBy []string `json:"deleteBlockedBy,omitempty"`
 	}
 	var detail struct {
-		Role        store.Role    `json:"role"`
+		Role        store.Bot     `json:"role"`
 		Soul        string        `json:"soul"`
 		SoulBytes   int           `json:"soulBytes"`
 		Memory      string        `json:"memory"`
 		MemoryBytes int           `json:"memoryBytes"`
 		Usage       roleShowUsage `json:"usage"`
 	}
-	if err := e.call("role.detail", map[string]string{"role": pos[0]}, &detail); err != nil {
+	if err := e.call("bot.detail", map[string]string{"role": pos[0]}, &detail); err != nil {
 		var re *rpc.Error
 		if errors.As(err, &re) && re.Code == rpc.CodeUnknown {
-			if gerr := e.call("role.get", map[string]string{"role": pos[0]}, &detail.Role); gerr != nil {
+			if gerr := e.call("bot.get", map[string]string{"role": pos[0]}, &detail.Role); gerr != nil {
 				return gerr
 			}
 		} else {
@@ -104,7 +104,7 @@ func cmdRoleShow(e *env, args []string) error {
 	}
 	r := detail.Role
 	type roleShowOut struct {
-		store.Role
+		store.Bot
 		Soul        string        `json:"soul,omitempty"`
 		SoulBytes   int           `json:"soulBytes,omitempty"`
 		Memory      string        `json:"memory,omitempty"`
@@ -112,7 +112,7 @@ func cmdRoleShow(e *env, args []string) error {
 		Usage       roleShowUsage `json:"usage"`
 	}
 	out := roleShowOut{
-		Role:        r,
+		Bot:         r,
 		Soul:        detail.Soul,
 		SoulBytes:   detail.SoulBytes,
 		Memory:      detail.Memory,
@@ -210,7 +210,7 @@ func cmdRoleAdd(e *env, args []string) error {
 	agentName := fs.String("agent", "", "agent name (claude|codex|antigravity|grok)")
 	model := fs.String("model", "", "default model")
 	effort := fs.String("effort", "", "default reasoning effort")
-	perm := fs.String("permission", store.RolePermAsk, "permission mode (readonly|ask|skip)")
+	perm := fs.String("permission", store.BotPermAsk, "permission mode (readonly|ask|skip)")
 	ws := fs.String("workspace", "", "optional default workspace ID or name")
 	color := fs.Int("color", 0, "palette color index (0..5)")
 	avatar := fs.String("avatar", "", "optional custom avatar image path")
@@ -245,8 +245,8 @@ func cmdRoleAdd(e *env, args []string) error {
 	if strings.TrimSpace(*soul) != "" {
 		params["soul"] = *soul
 	}
-	var saved store.Role
-	if err := e.call("role.save", params, &saved); err != nil {
+	var saved store.Bot
+	if err := e.call("bot.save", params, &saved); err != nil {
 		return err
 	}
 	return e.emit(saved, func() {
@@ -289,8 +289,8 @@ func cmdRoleEdit(e *env, args []string) error {
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 
-	var cur store.Role
-	if err := e.call("role.get", map[string]string{"role": pos[0]}, &cur); err != nil {
+	var cur store.Bot
+	if err := e.call("bot.get", map[string]string{"role": pos[0]}, &cur); err != nil {
 		return err
 	}
 	if set["name"] {
@@ -371,8 +371,8 @@ func cmdRoleEdit(e *env, args []string) error {
 	} else if set["avatar"] {
 		params["avatarPath"] = *avatar
 	}
-	var saved store.Role
-	if err := e.call("role.save", params, &saved); err != nil {
+	var saved store.Bot
+	if err := e.call("bot.save", params, &saved); err != nil {
 		return err
 	}
 	return e.emit(saved, func() {
@@ -395,7 +395,7 @@ func cmdRoleRm(e *env, args []string) error {
 	var out struct {
 		Deleted string `json:"deleted"`
 	}
-	if err := e.call("role.delete", map[string]string{
+	if err := e.call("bot.delete", map[string]string{
 		"role":   pos[0],
 		"caller": os.Getenv("POSSE_TERMINAL_ID"),
 	}, &out); err != nil {
@@ -416,14 +416,14 @@ func cmdRoleInitPresets(e *env, args []string) error {
 		return fmt.Errorf("usage: posse role init-presets")
 	}
 	var out struct {
-		Added []store.Role `json:"added"`
-		Roles []store.Role `json:"roles"`
+		Added []store.Bot `json:"added"`
+		Bots  []store.Bot `json:"bots"`
 	}
-	if err := e.call("role.presets", nil, &out); err != nil {
+	if err := e.call("bot.presets", nil, &out); err != nil {
 		return err
 	}
 	return e.emit(out, func() {
-		fmt.Fprintf(e.out, "added %d preset role(s), %d total\n", len(out.Added), len(out.Roles))
+		fmt.Fprintf(e.out, "added %d preset role(s), %d total\n", len(out.Added), len(out.Bots))
 	})
 }
 
@@ -438,23 +438,23 @@ func cmdRoleReorder(e *env, args []string) error {
 	}
 	ids := make([]string, 0, len(pos))
 	for _, sel := range pos {
-		var r store.Role
-		if err := e.call("role.get", map[string]string{"role": sel}, &r); err != nil {
+		var r store.Bot
+		if err := e.call("bot.get", map[string]string{"role": sel}, &r); err != nil {
 			return err
 		}
 		ids = append(ids, r.ID)
 	}
 	var out struct {
-		Roles []store.Role `json:"roles"`
+		Bots []store.Bot `json:"bots"`
 	}
-	if err := e.call("role.reorder", map[string]any{
+	if err := e.call("bot.reorder", map[string]any{
 		"ids":    ids,
 		"caller": os.Getenv("POSSE_TERMINAL_ID"),
 	}, &out); err != nil {
 		return err
 	}
 	return e.emit(out, func() {
-		for i, r := range out.Roles {
+		for i, r := range out.Bots {
 			fmt.Fprintf(e.out, "%d. %s (%s)\n", i+1, r.Name, r.ID)
 		}
 	})
@@ -513,25 +513,25 @@ func cmdRoleMemory(e *env, args []string) error {
 		p := baseParams()
 		p["mode"] = "set"
 		p["content"] = ""
-		if err := e.call("role.memory.set", p, &out); err != nil {
+		if err := e.call("bot.memory.set", p, &out); err != nil {
 			return err
 		}
 	case visited["set"]:
 		p := baseParams()
 		p["mode"] = "set"
 		p["content"] = *setText
-		if err := e.call("role.memory.set", p, &out); err != nil {
+		if err := e.call("bot.memory.set", p, &out); err != nil {
 			return err
 		}
 	case visited["append"]:
 		p := baseParams()
 		p["mode"] = "append"
 		p["content"] = *appendText
-		if err := e.call("role.memory.set", p, &out); err != nil {
+		if err := e.call("bot.memory.set", p, &out); err != nil {
 			return err
 		}
 	default:
-		if err := e.call("role.memory.get", baseParams(), &out); err != nil {
+		if err := e.call("bot.memory.get", baseParams(), &out); err != nil {
 			return err
 		}
 	}
@@ -584,16 +584,16 @@ func cmdRoleSoul(e *env, args []string) error {
 	switch {
 	case *clearSoul:
 		p["content"] = ""
-		if err := e.call("role.soul.set", p, &out); err != nil {
+		if err := e.call("bot.soul.set", p, &out); err != nil {
 			return err
 		}
 	case visited["set"]:
 		p["content"] = *setText
-		if err := e.call("role.soul.set", p, &out); err != nil {
+		if err := e.call("bot.soul.set", p, &out); err != nil {
 			return err
 		}
 	default:
-		if err := e.call("role.soul.get", p, &out); err != nil {
+		if err := e.call("bot.soul.get", p, &out); err != nil {
 			return err
 		}
 	}
@@ -617,11 +617,11 @@ Present your proposed diff and questions to the user in the language used in the
 - If the session produced nothing durable or reusable, say so plainly and stop without proposing edits.
 
 ## 2. Inspect Existing Context First
-- If POSSE_ROLE_ID is set (a role-bound terminal):
+- If POSSE_BOT_ID is set (a role-bound terminal):
   - Read current files before proposing changes:
     posse role memory --self
     posse role soul --self
-- If POSSE_ROLE_ID is empty (an unbound workspace terminal) or the lesson spans multiple roles:
+- If POSSE_BOT_ID is empty (an unbound workspace terminal) or the lesson spans multiple roles:
   - Run: posse role list
   - Read each candidate role's memory/soul if needed:
     posse role memory <role>
@@ -679,7 +679,7 @@ func cmdBotChat(e *env, args []string) error {
 	if len(pos) == 0 {
 		var out struct {
 			Items []struct {
-				Role          store.Role               `json:"role"`
+				Bot           store.Bot                `json:"bot"`
 				DirectChat    *store.DiscussionSummary `json:"directChat,omitempty"`
 				LarkDMAppName string                   `json:"larkDmAppName,omitempty"`
 				LarkGroups    []struct {
@@ -690,7 +690,7 @@ func cmdBotChat(e *env, args []string) error {
 				} `json:"larkGroups,omitempty"`
 			} `json:"items"`
 		}
-		if err := e.call("role.chat.list", nil, &out); err != nil {
+		if err := e.call("bot.chat.list", nil, &out); err != nil {
 			return err
 		}
 		return e.emit(out, func() {
@@ -703,7 +703,7 @@ func cmdBotChat(e *env, args []string) error {
 				if it.DirectChat != nil {
 					dmKey = it.DirectChat.Key
 				}
-				line := fmt.Sprintf("%-14s  %-16s  chat=%s", it.Role.ID, it.Role.Name, dmKey)
+				line := fmt.Sprintf("%-14s  %-16s  chat=%s", it.Bot.ID, it.Bot.Name, dmKey)
 				if it.LarkDMAppName != "" {
 					line += "  lark_dm=" + it.LarkDMAppName
 				}
@@ -719,7 +719,7 @@ func cmdBotChat(e *env, args []string) error {
 		Member     store.Member     `json:"member"`
 		Created    bool             `json:"created"`
 	}
-	if err := e.call("role.chat.open", map[string]string{
+	if err := e.call("bot.chat.open", map[string]string{
 		"role":        pos[0],
 		"workspaceId": strings.TrimSpace(*ws),
 		"caller":      os.Getenv("POSSE_TERMINAL_ID"),
@@ -748,7 +748,7 @@ func cmdBotChatReset(e *env, args []string) error {
 		Discussion store.Discussion `json:"discussion"`
 		Member     store.Member     `json:"member"`
 	}
-	if err := e.call("role.chat.reset", map[string]string{
+	if err := e.call("bot.chat.reset", map[string]string{
 		"role":   pos[0],
 		"caller": os.Getenv("POSSE_TERMINAL_ID"),
 	}, &out); err != nil {

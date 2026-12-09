@@ -681,12 +681,12 @@ func TestPostMessageMultiAndExecTrace(t *testing.T) {
 
 func TestDiscussionSummaryMemberList(t *testing.T) {
 	s := openTestStore(t)
-	role, err := s.SaveRole(Role{Name: "安全审计", Agent: "codex", Color: 3, Permission: RolePermReadOnly})
+	bot, err := s.SaveBot(Bot{Name: "安全审计", Agent: "codex", Color: 3, Permission: BotPermReadOnly})
 	if err != nil {
 		t.Fatal(err)
 	}
 	d, a := newDiscussion(t, s)
-	b := Member{ID: NewID("dmb_"), Discussion: d.Key, Name: role.Name, Agent: role.Agent, RoleID: role.ID, WorkspaceID: "w1", CreatedAt: time.Now().Add(time.Second)}
+	b := Member{ID: NewID("dmb_"), Discussion: d.Key, Name: bot.Name, Agent: bot.Agent, BotID: bot.ID, WorkspaceID: "w1", CreatedAt: time.Now().Add(time.Second)}
 	if err := s.AddMember(b); err != nil {
 		t.Fatal(err)
 	}
@@ -708,8 +708,8 @@ func TestDiscussionSummaryMemberList(t *testing.T) {
 	if got.MemberList[0].ID != a.ID || got.MemberList[0].Agent != a.Agent {
 		t.Fatalf("member[0] = %+v", got.MemberList[0])
 	}
-	if got.MemberList[1].ID != b.ID || got.MemberList[1].RoleID != role.ID || got.MemberList[1].Color != 3 {
-		t.Fatalf("member[1] = %+v, want roleId=%s color=3", got.MemberList[1], role.ID)
+	if got.MemberList[1].ID != b.ID || got.MemberList[1].BotID != bot.ID || got.MemberList[1].Color != 3 {
+		t.Fatalf("member[1] = %+v, want botId=%s color=3", got.MemberList[1], bot.ID)
 	}
 
 	// 同毫秒插入的两个成员应与 Members() 详情查询保持相同的 rowid 顺序
@@ -748,8 +748,8 @@ func TestDiscussionSummaryMemberList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	role.Color = 5
-	if _, err := s.SaveRole(role); err != nil {
+	bot.Color = 5
+	if _, err := s.SaveBot(bot); err != nil {
 		t.Fatal(err)
 	}
 	seqAfter, err := s.DiscussionSeq()

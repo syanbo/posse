@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"posse/internal/agent"
+	"posse/internal/botavatar"
 	"posse/internal/errtext"
-	"posse/internal/roleavatar"
 	"posse/internal/store"
 )
 
@@ -29,7 +29,7 @@ func TestRoleRPCs(t *testing.T) {
 		t.Fatalf("roleList: %v", err)
 	}
 	listMap := rawList.(map[string]any)
-	if got := listMap["roles"].([]store.Role); len(got) != 0 {
+	if got := listMap["roles"].([]store.Bot); len(got) != 0 {
 		t.Fatalf("initial roles = %d, want 0", len(got))
 	}
 
@@ -39,45 +39,45 @@ func TestRoleRPCs(t *testing.T) {
 		t.Fatalf("rolePresets: %v", err)
 	}
 	m1 := res1.(map[string]any)
-	if added := m1["added"].([]store.Role); len(added) != 4 {
+	if added := m1["added"].([]store.Bot); len(added) != 4 {
 		t.Fatalf("added presets = %d, want 4", len(added))
 	}
 	res2, err := d.rolePresets(ctx, nil)
 	if err != nil {
 		t.Fatalf("second rolePresets: %v", err)
 	}
-	added2 := res2.(map[string]any)["added"].([]store.Role)
+	added2 := res2.(map[string]any)["added"].([]store.Bot)
 	if added2 == nil || len(added2) != 0 {
 		t.Fatalf("second presets added = %#v, want non-nil empty slice", added2)
 	}
 	// 跨语言预设去重：无论先按系统语言还是先按英文/中文导入，再按另一语言导入都不会重复插入 8 个
 	crossPresets, _ := json.Marshal(map[string]any{
 		"roles": []roleSaveParams{
-			{Name: errtext.MessageIn(errtext.ZH, "Architect"), Permission: store.RolePermReadOnly, Color: 0},
-			{Name: "Architect", Permission: store.RolePermReadOnly, Color: 0},
-			{Name: errtext.MessageIn(errtext.ZH, "Reviewer"), Permission: store.RolePermReadOnly, Color: 3},
-			{Name: "Reviewer", Permission: store.RolePermReadOnly, Color: 3},
+			{Name: errtext.MessageIn(errtext.ZH, "Architect"), Permission: store.BotPermReadOnly, Color: 0},
+			{Name: "Architect", Permission: store.BotPermReadOnly, Color: 0},
+			{Name: errtext.MessageIn(errtext.ZH, "Reviewer"), Permission: store.BotPermReadOnly, Color: 3},
+			{Name: "Reviewer", Permission: store.BotPermReadOnly, Color: 3},
 		},
 	})
 	resCross, err := d.rolePresets(ctx, crossPresets)
 	if err != nil {
 		t.Fatalf("cross-locale rolePresets: %v", err)
 	}
-	if addedCross := resCross.(map[string]any)["added"].([]store.Role); len(addedCross) != 0 {
+	if addedCross := resCross.(map[string]any)["added"].([]store.Bot); len(addedCross) != 0 {
 		t.Fatalf("cross-locale presets duplicated: added %+v", addedCross)
 	}
 
 	// 预设校验失败不应半截写入
 	badPreset, _ := json.Marshal(map[string]any{
 		"roles": []roleSaveParams{
-			{Name: "GoodTmp", Permission: store.RolePermAsk, Color: 0},
+			{Name: "GoodTmp", Permission: store.BotPermAsk, Color: 0},
 			{Name: "BadTmp", Permission: "invalid", Color: 0},
 		},
 	})
 	if _, err := d.rolePresets(ctx, badPreset); err == nil {
 		t.Fatal("expected error for invalid preset batch")
 	}
-	if _, err := d.store.FindRole("GoodTmp"); err == nil {
+	if _, err := d.store.FindBot("GoodTmp"); err == nil {
 		t.Fatal("failed preset batch wrote partial role")
 	}
 
@@ -88,26 +88,26 @@ func TestRoleRPCs(t *testing.T) {
 		Agent:       "antigravity",
 		Model:       "gemini-4-neon",
 		Effort:      "high",
-		Permission:  store.RolePermReadOnly,
+		Permission:  store.BotPermReadOnly,
 		Color:       5,
 	})
 	savedAny, err := d.roleSave(ctx, saveBytes)
 	if err != nil {
 		t.Fatalf("roleSave: %v", err)
 	}
-	saved := savedAny.(roleSaveResult).Role
-	if saved.ID == "" || saved.Permission != store.RolePermReadOnly {
+	saved := savedAny.(roleSaveResult).Bot
+	if saved.ID == "" || saved.Permission != store.BotPermReadOnly {
 		t.Fatalf("unexpected saved role: %+v", saved)
 	}
 
 	// 校验边界：重名、非法权限、越界/负数色标、超 4000 字节描述、不存在 ID 更新
 	for name, p := range map[string]roleSaveParams{
-		"dup":        {Name: "ops helper", Permission: store.RolePermAsk},
+		"dup":        {Name: "ops helper", Permission: store.BotPermAsk},
 		"bad-perm":   {Name: "BadPerm", Permission: "root"},
-		"neg-color":  {Name: "NegColor", Permission: store.RolePermAsk, Color: -1},
-		"big-color":  {Name: "BigColor", Permission: store.RolePermAsk, Color: 6},
-		"long-desc":  {Name: "LongDesc", Description: strings.Repeat("中", 1400), Permission: store.RolePermAsk},
-		"missing-id": {ID: "role_nope", Name: "MissingID", Permission: store.RolePermAsk},
+		"neg-color":  {Name: "NegColor", Permission: store.BotPermAsk, Color: -1},
+		"big-color":  {Name: "BigColor", Permission: store.BotPermAsk, Color: 6},
+		"long-desc":  {Name: "LongDesc", Description: strings.Repeat("中", 1400), Permission: store.BotPermAsk},
+		"missing-id": {ID: "role_nope", Name: "MissingID", Permission: store.BotPermAsk},
 	} {
 		b, _ := json.Marshal(p)
 		if _, err := d.roleSave(ctx, b); err == nil {
@@ -118,7 +118,7 @@ func TestRoleRPCs(t *testing.T) {
 	// 按名字查询
 	getBytes, _ := json.Marshal(map[string]string{"role": "OPS HELPER"})
 	gotAny, err := d.roleGet(ctx, getBytes)
-	if err != nil || gotAny.(store.Role).ID != saved.ID {
+	if err != nil || gotAny.(store.Bot).ID != saved.ID {
 		t.Fatalf("roleGet = %+v, err=%v", gotAny, err)
 	}
 
@@ -158,7 +158,7 @@ func TestRoleAvatarSavePreserveReplaceAndPrune(t *testing.T) {
 	}
 	b, _ := json.Marshal(roleSaveParams{
 		Name:       "Designer",
-		Permission: store.RolePermAsk,
+		Permission: store.BotPermAsk,
 		Color:      1,
 		AvatarPath: img1Path,
 	})
@@ -166,12 +166,12 @@ func TestRoleAvatarSavePreserveReplaceAndPrune(t *testing.T) {
 	if err != nil {
 		t.Fatalf("save with avatarPath: %v", err)
 	}
-	r1 := res.(roleSaveResult).Role
-	if !roleavatar.ValidSHA(r1.Avatar) || !roleavatar.Has(d.cfg.Home, r1.Avatar) {
+	r1 := res.(roleSaveResult).Bot
+	if !botavatar.ValidSHA(r1.Avatar) || !botavatar.Has(d.cfg.Home, r1.Avatar) {
 		t.Fatalf("saved avatar invalid or missing: %q", r1.Avatar)
 	}
 	// 确认保留透明像素
-	rawSaved, err := roleavatar.Read(d.cfg.Home, r1.Avatar)
+	rawSaved, err := botavatar.Read(d.cfg.Home, r1.Avatar)
 	if err != nil {
 		t.Fatalf("read saved avatar: %v", err)
 	}
@@ -188,7 +188,7 @@ func TestRoleAvatarSavePreserveReplaceAndPrune(t *testing.T) {
 	if _, err := d.store.CreateDiscussion(disc, ""); err != nil {
 		t.Fatal(err)
 	}
-	mem := store.Member{ID: store.NewID("dmb_"), Discussion: disc.Key, Name: r1.Name, Agent: "claude", RoleID: r1.ID, WorkspaceID: "w1", CreatedAt: time.Now()}
+	mem := store.Member{ID: store.NewID("dmb_"), Discussion: disc.Key, Name: r1.Name, Agent: "claude", BotID: r1.ID, WorkspaceID: "w1", CreatedAt: time.Now()}
 	if _, _, err := d.store.AddMemberOnce(mem, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -205,21 +205,21 @@ func TestRoleAvatarSavePreserveReplaceAndPrune(t *testing.T) {
 	b, _ = json.Marshal(roleSaveParams{
 		ID:         r1.ID,
 		Name:       "Lead Designer",
-		Permission: store.RolePermAsk,
+		Permission: store.BotPermAsk,
 		Color:      1,
 	})
 	res, err = d.roleSave(ctx, b)
 	if err != nil {
 		t.Fatalf("save preserving avatar: %v", err)
 	}
-	if got := res.(roleSaveResult).Role.Avatar; got != r1.Avatar {
+	if got := res.(roleSaveResult).Bot.Avatar; got != r1.Avatar {
 		t.Fatalf("avatar lost on name-only edit: got %q want %q", got, r1.Avatar)
 	}
 
 	// 3. 复用同一份头像建第二个角色，然后更换第一个角色头像（通过 avatarData）
 	b, _ = json.Marshal(roleSaveParams{
 		Name:       "Designer Copy",
-		Permission: store.RolePermAsk,
+		Permission: store.BotPermAsk,
 		Color:      2,
 		Avatar:     r1.Avatar,
 	})
@@ -227,7 +227,7 @@ func TestRoleAvatarSavePreserveReplaceAndPrune(t *testing.T) {
 	if err != nil {
 		t.Fatalf("save copy with shared avatar: %v", err)
 	}
-	rCopy := resCopy.(roleSaveResult).Role
+	rCopy := resCopy.(roleSaveResult).Bot
 	if rCopy.Avatar != r1.Avatar {
 		t.Fatalf("copy avatar = %q, want %q", rCopy.Avatar, r1.Avatar)
 	}
@@ -236,7 +236,7 @@ func TestRoleAvatarSavePreserveReplaceAndPrune(t *testing.T) {
 	b, _ = json.Marshal(roleSaveParams{
 		ID:         r1.ID,
 		Name:       "Lead Designer",
-		Permission: store.RolePermAsk,
+		Permission: store.BotPermAsk,
 		Color:      1,
 		AvatarData: img2,
 	})
@@ -244,13 +244,13 @@ func TestRoleAvatarSavePreserveReplaceAndPrune(t *testing.T) {
 	if err != nil {
 		t.Fatalf("replace avatar via data: %v", err)
 	}
-	r2 := res.(roleSaveResult).Role
+	r2 := res.(roleSaveResult).Bot
 	if r2.Avatar == "" || r2.Avatar == r1.Avatar {
 		t.Fatalf("expected new avatar sha, got %q", r2.Avatar)
 	}
 	// 旧图仍被 rCopy 引用，不能误删
-	if !roleavatar.Has(d.cfg.Home, r1.Avatar) || !roleavatar.Has(d.cfg.Home, r2.Avatar) {
-		t.Fatalf("shared avatar pruned prematurely: old=%v new=%v", roleavatar.Has(d.cfg.Home, r1.Avatar), roleavatar.Has(d.cfg.Home, r2.Avatar))
+	if !botavatar.Has(d.cfg.Home, r1.Avatar) || !botavatar.Has(d.cfg.Home, r2.Avatar) {
+		t.Fatalf("shared avatar pruned prematurely: old=%v new=%v", botavatar.Has(d.cfg.Home, r1.Avatar), botavatar.Has(d.cfg.Home, r2.Avatar))
 	}
 	if seqAfter, err := d.store.DiscussionSeq(); err != nil || seqAfter <= seqBefore {
 		t.Fatalf("expected disc_meta.seq to advance on role avatar change (before=%d after=%d err=%v)", seqBefore, seqAfter, err)
@@ -260,7 +260,7 @@ func TestRoleAvatarSavePreserveReplaceAndPrune(t *testing.T) {
 	b, _ = json.Marshal(roleSaveParams{
 		ID:           r1.ID,
 		Name:         "Lead Designer",
-		Permission:   store.RolePermAsk,
+		Permission:   store.BotPermAsk,
 		Color:        1,
 		AvatarRemove: true,
 	})
@@ -268,10 +268,10 @@ func TestRoleAvatarSavePreserveReplaceAndPrune(t *testing.T) {
 	if err != nil {
 		t.Fatalf("remove avatar: %v", err)
 	}
-	if res.(roleSaveResult).Role.Avatar != "" {
+	if res.(roleSaveResult).Bot.Avatar != "" {
 		t.Fatalf("expected empty avatar after remove")
 	}
-	if roleavatar.Has(d.cfg.Home, r2.Avatar) {
+	if botavatar.Has(d.cfg.Home, r2.Avatar) {
 		t.Fatalf("orphan avatar %s was not pruned", r2.Avatar)
 	}
 
@@ -280,7 +280,7 @@ func TestRoleAvatarSavePreserveReplaceAndPrune(t *testing.T) {
 	if _, err := d.roleDelete(ctx, delBytes); err != nil {
 		t.Fatalf("delete copy: %v", err)
 	}
-	if roleavatar.Has(d.cfg.Home, r1.Avatar) {
+	if botavatar.Has(d.cfg.Home, r1.Avatar) {
 		t.Fatalf("deleted role avatar %s was not pruned", r1.Avatar)
 	}
 }
@@ -298,13 +298,13 @@ func TestTerminalCreateWithRoleAndBrief(t *testing.T) {
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	role, err := d.store.SaveRole(store.Role{
+	role, err := d.store.SaveBot(store.Bot{
 		Name:        "Security Auditor",
 		Description: "Audit concurrency and boundary risks without editing files.",
 		Agent:       "claude",
 		Model:       "claude-opus-5-5",
 		Effort:      "high",
-		Permission:  store.RolePermReadOnly,
+		Permission:  store.BotPermReadOnly,
 		Color:       3,
 	})
 	if err != nil {
@@ -323,14 +323,14 @@ func TestTerminalCreateWithRoleAndBrief(t *testing.T) {
 		t.Fatalf("expected not found error, got %v", err)
 	}
 
-	// 3. 以全局角色启动独立终端：保留 RoleID、写入只读隔离参数与数据库记录，并在 SessionStart 返回角色说明
+	// 3. 以全局角色启动独立终端：保留 BotID、写入只读隔离参数与数据库记录，并在 SessionStart 返回角色说明
 	rawOK, _ := json.Marshal(map[string]any{"workspace": w.ID, "roleId": role.ID})
 	res, err := d.terminalCreate(ctx, rawOK)
 	if err != nil {
 		t.Fatalf("terminalCreate(roleId): %v", err)
 	}
 	info := res.(terminalInfo)
-	if info.RoleID != role.ID || info.Agent != "claude" {
+	if info.BotID != role.ID || info.Agent != "claude" {
 		t.Fatalf("terminalInfo = %+v, want roleId=%s agent=claude", info, role.ID)
 	}
 	cmdStr := strings.Join(info.Command, " ")
@@ -338,7 +338,7 @@ func TestTerminalCreateWithRoleAndBrief(t *testing.T) {
 		t.Fatalf("role launch command missing model/effort/readonly flags: %q", cmdStr)
 	}
 	stored, err := d.store.TerminalResume(info.ID)
-	if err != nil || stored.RoleID != role.ID {
+	if err != nil || stored.BotID != role.ID {
 		t.Fatalf("stored TerminalResume = %+v, %v; want roleId=%s", stored, err, role.ID)
 	}
 

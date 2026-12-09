@@ -21,7 +21,7 @@ func TestRoleLongTermMemoryAndPromptInjection(t *testing.T) {
 	raw, _ := json.Marshal(roleSaveParams{
 		Name:       "UI Reviewer",
 		Agent:      "claude",
-		Permission: store.RolePermReadOnly,
+		Permission: store.BotPermReadOnly,
 		Color:      3,
 		Memory:     &initMem,
 	})
@@ -29,9 +29,9 @@ func TestRoleLongTermMemoryAndPromptInjection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("roleSave with memory: %v", err)
 	}
-	saved := res.(roleSaveResult).Role
+	saved := res.(roleSaveResult).Bot
 
-	memPath := filepath.Join(d.cfg.Home, "roles", saved.ID, "MEMORY.md")
+	memPath := filepath.Join(d.cfg.Home, "bots", saved.ID, "MEMORY.md")
 	if _, err := os.Stat(memPath); err != nil {
 		t.Fatalf("memory file missing at %s: %v", memPath, err)
 	}
@@ -54,11 +54,11 @@ func TestRoleLongTermMemoryAndPromptInjection(t *testing.T) {
 
 	discText, _ := renderContext(store.ContextSource{
 		Discussion: store.Discussion{Key: "d_mem", Title: "Review"},
-		Member:     store.Member{ID: "m_1", Name: saved.Name, Agent: "claude", Role: "Review", RoleID: saved.ID},
+		Member:     store.Member{ID: "m_1", Name: saved.Name, Agent: "claude", Role: "Review", BotID: saved.ID},
 		Exec:       store.Execution{ID: "x_1"},
-		Members:    []store.Member{{ID: "m_1", Name: saved.Name, Agent: "claude", Role: "Review", RoleID: saved.ID}},
-		Roles:      []store.Role{saved},
-		RoleMemory: d.roleMemorySection(saved.ID),
+		Members:    []store.Member{{ID: "m_1", Name: saved.Name, Agent: "claude", Role: "Review", BotID: saved.ID}},
+		Bots:       []store.Bot{saved},
+		BotMemory:  d.roleMemorySection(saved.ID),
 	})
 	if !strings.Contains(discText, "Role Long-Term Memory") || !strings.Contains(discText, "严禁修改 ~/.posse") {
 		t.Fatalf("renderContext missing long-term memory: %q", discText)
@@ -85,7 +85,7 @@ func TestRoleLongTermMemoryAndPromptInjection(t *testing.T) {
 	// 4. 删除角色时同步清理记忆文件；超长记忆被拒绝
 	_, _, err = d.writeRoleMemory(saved.ID, "- to be deleted")
 	if err != nil {
-		t.Fatalf("writeRoleMemory: %v", err)
+		t.Fatalf("writeBotMemory: %v", err)
 	}
 	tooLongRaw, _ := json.Marshal(roleMemoryParams{ID: saved.ID, Content: strings.Repeat("a", maxRoleMemoryBytes+10)})
 	if _, err := d.roleMemorySet(ctx, tooLongRaw); err == nil || !strings.Contains(err.Error(), "role memory is too long") {
@@ -128,19 +128,19 @@ func TestSquadPresetsCRUDAndLaunch(t *testing.T) {
 	}
 
 	// 2. 新建自定义小队并测试同名冲突
-	roles, _ := d.store.Roles()
+	roles, _ := d.store.Bots()
 	saveRaw, _ := json.Marshal(squadSaveParams{
 		Name:        "Core Trio",
 		Description: "Plan, code, review.",
 		Mode:        store.SquadModePipeline,
-		RoleIDs:     []string{roles[0].ID, roles[1].ID, roles[3].ID},
+		BotIDs:      []string{roles[0].ID, roles[1].ID, roles[3].ID},
 	})
 	savedAny, err := d.squadSave(ctx, saveRaw)
 	if err != nil {
 		t.Fatalf("squadSave: %v", err)
 	}
 	sq := savedAny.(store.Squad)
-	if sq.ID == "" || sq.Mode != store.SquadModePipeline || len(sq.RoleIDs) != 3 {
+	if sq.ID == "" || sq.Mode != store.SquadModePipeline || len(sq.BotIDs) != 3 {
 		t.Fatalf("unexpected saved squad: %+v", sq)
 	}
 	if _, err := d.squadSave(ctx, saveRaw); err == nil || !strings.Contains(err.Error(), "already exists") {
@@ -163,9 +163,9 @@ func TestSquadPresetsCRUDAndLaunch(t *testing.T) {
 	if len(launched.Members) != 3 {
 		t.Fatalf("launched members = %d, want 3: %+v", len(launched.Members), launched.Members)
 	}
-	gotRoleIDs := []string{launched.Members[0].RoleID, launched.Members[1].RoleID, launched.Members[2].RoleID}
-	if !slices.Equal(gotRoleIDs, sq.RoleIDs) {
-		t.Fatalf("launched member roleIDs = %v, want %v", gotRoleIDs, sq.RoleIDs)
+	gotBotIDs := []string{launched.Members[0].BotID, launched.Members[1].BotID, launched.Members[2].BotID}
+	if !slices.Equal(gotBotIDs, sq.BotIDs) {
+		t.Fatalf("launched member roleIDs = %v, want %v", gotBotIDs, sq.BotIDs)
 	}
 
 	// 4. 删除小队
