@@ -176,8 +176,12 @@ List<int> clearLines([int lines = 20]) => [
 /// 要一个键一个键地送（电脑那边隔 20ms 写一个，见 `terminal.send` 的 `rawKeys`）。别的 agent 一次发完。
 bool sendsKeysOneByOne(String? agent) => agent == 'grok';
 
-/// 退出 agent 的键帽。按下后不直接发这个键的字节，清空输入框再写上 /exit、不回车（终端页的 `_exitAgent`）。
+/// 退出 agent 的旧键帽代号：保留用于把旧设置里的 Exit 原地迁移到 [quickCommandsKey]。
 const exitAgentLabel = 'Exit';
+
+/// 快捷命令面板键的代号与键帽文字（仅在运行 agent 的终端显示，普通 shell 隐藏）。
+const quickCommandsKey = 'commands';
+const quickCommandsLabel = '/';
 
 /// 软键盘上方的专用键。方向键是 VT 的 A/B/C/D，不带回车。
 const termKeys = <TermKey>[
@@ -193,7 +197,6 @@ const termKeys = <TermKey>[
   TermKey('^C', [0x03]),
   // 清空输入框，实际发的见 [clearLines]。不用 ^C：agent 干活时它是打断
   TermKey(clearInputKey, [0x05, 0x15]),
-  TermKey(exitAgentLabel, [0x04]),
   TermKey('↑', [0x1b, 0x5b, 0x41]),
   TermKey('↓', [0x1b, 0x5b, 0x42]),
   TermKey('←', [0x1b, 0x5b, 0x44]),

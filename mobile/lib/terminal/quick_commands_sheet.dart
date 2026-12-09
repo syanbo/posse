@@ -1,0 +1,763 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import '../app_state.dart';
+import '../l10n/l10n.dart';
+import '../protocol/rpc.dart';
+import '../ui/reicon.dart';
+import '../ui/theme.dart';
+
+/// 快捷命令面板里的单条命令或技能。
+class QuickCommandItem {
+  const QuickCommandItem({
+    required this.name,
+    required this.insert,
+    this.args = '',
+    this.desc = '',
+    this.warn = false,
+    this.builtin = false,
+  });
+
+  final String name;
+  final String args;
+  final String desc;
+
+  /// 点选后填入草稿栏光标处的文字（带参数提示的命令与技能末尾带空格，无参命令原样）。
+  final String insert;
+  final bool warn;
+  final bool builtin;
+
+  static QuickCommandItem? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final name = raw['name'];
+    if (name is! String || name.isEmpty) return null;
+    final args = raw['args'] as String? ?? '';
+    final insert = raw['insert'] as String?;
+    return QuickCommandItem(
+      name: name,
+      args: args,
+      desc: raw['desc'] as String? ?? '',
+      insert: (insert != null && insert.isNotEmpty)
+          ? insert
+          : (args.isNotEmpty ? '$name ' : name),
+      warn: raw['warn'] == true,
+      builtin: raw['builtin'] == true,
+    );
+  }
+}
+
+/// 单个 agent 的平铺命令与技能列表。
+class QuickCommandsData {
+  const QuickCommandsData({
+    required this.agent,
+    this.commands = const [],
+    this.skills = const [],
+  });
+
+  final String agent;
+  final List<QuickCommandItem> commands;
+  final List<QuickCommandItem> skills;
+
+  static QuickCommandsData? fromJson(Object? raw, {required String agent}) {
+    if (raw is! Map) return null;
+    List<QuickCommandItem> parseList(Object? value) {
+      final seen = <String>{};
+      return [
+        if (value is List)
+          for (final entry in value)
+            if (QuickCommandItem.fromJson(entry) case final item?)
+              if (seen.add(item.name)) item,
+      ];
+    }
+
+    return QuickCommandsData(
+      agent: raw['agent'] as String? ?? agent,
+      commands: parseList(raw['commands']),
+      skills: parseList(raw['skills']),
+    );
+  }
+}
+
+/// 各家 agent 命令默认置顶顺序，高频命令排在最前，其余保持服务端顺序。
+const defaultQuickCommandPriority = <String, List<String>>{
+  'claude': [
+    '/exit',
+    '/compact',
+    '/clear',
+    '/model',
+    '/effort',
+    '/plan',
+    '/resume',
+    '/diff',
+  ],
+  'codex': [
+    '/quit',
+    '/compact',
+    '/new',
+    '/model',
+    '/plan',
+    '/resume',
+    '/diff',
+    '/review',
+  ],
+  'grok': [
+    '/quit',
+    '/compact',
+    '/new',
+    '/model',
+    '/effort',
+    '/plan',
+    '/resume',
+    '/tasks',
+  ],
+  'antigravity': [
+    '/exit',
+    '/clear',
+    '/model',
+    '/effort',
+    '/resume',
+    '/context',
+    '/usage',
+    '/skills',
+  ],
+};
+
+String quickCommandOrderKey(String agent, {required bool skills}) =>
+    '$agent:${skills ? 'skill' : 'command'}';
+
+/// 按默认高频置顶和用户自定义排序重排列表：自定义顺序里已经不存在的条目跳过，新增条目接在末尾。
+List<QuickCommandItem> orderQuickCommands(
+  List<QuickCommandItem> items, {
+  required String agent,
+  required bool skills,
+  List<String>? savedOrder,
+}) {
+  if (items.isEmpty) return const [];
+  var ordered = List<QuickCommandItem>.of(items);
+  if (!skills) {
+    final prio = defaultQuickCommandPriority[agent];
+    if (prio != null && prio.isNotEmpty) {
+      final rank = <String, int>{
+        for (var i = 0; i < prio.length; i++) prio[i]: i,
+      };
+      ordered = [
+        for (final name in prio)
+          for (final it in items)
+            if (it.name == name) it,
+        for (final it in items)
+          if (!rank.containsKey(it.name)) it,
+      ];
+    }
+  }
+  if (savedOrder == null || savedOrder.isEmpty) return ordered;
+  final byName = <String, QuickCommandItem>{
+    for (final it in ordered) it.name: it,
+  };
+  final out = <QuickCommandItem>[];
+  for (final name in savedOrder) {
+    final hit = byName.remove(name);
+    if (hit != null) out.add(hit);
+  }
+  out.addAll(byName.values);
+  return out;
+}
+
+/// 连接旧版宿主机（不支持 terminal.cheatsheet）或拉取尚未返回时的兜底常用命令列表。
+QuickCommandsData fallbackQuickCommands(String agent, AppLocalizations l) {
+  QuickCommandItem cmd(
+    String name,
+    String desc, {
+    bool withSpace = false,
+    bool warn = false,
+  }) => QuickCommandItem(
+    name: name,
+    desc: desc,
+    insert: withSpace ? '$name ' : name,
+    warn: warn,
+  );
+
+  final commands = switch (agent) {
+    'claude' => [
+      cmd('/exit', l.quickCmdExitDesc),
+      cmd('/compact', l.quickCmdCompactDesc, withSpace: true),
+      cmd('/clear', l.quickCmdClearDesc, withSpace: true, warn: true),
+      cmd('/model', l.quickCmdModelDesc, withSpace: true),
+      cmd('/effort', l.quickCmdEffortDesc, withSpace: true),
+      cmd('/plan', l.quickCmdPlanDesc, withSpace: true),
+      cmd('/resume', l.quickCmdResumeDesc, withSpace: true),
+      cmd('/diff', l.quickCmdDiffDesc),
+    ],
+    'codex' => [
+      cmd('/quit', l.quickCmdExitDesc),
+      cmd('/compact', l.quickCmdCompactDesc),
+      cmd('/new', l.quickCmdNewDesc, warn: true),
+      cmd('/model', l.quickCmdModelDesc, withSpace: true),
+      cmd('/plan', l.quickCmdPlanDesc, withSpace: true),
+      cmd('/resume', l.quickCmdResumeDesc, withSpace: true),
+      cmd('/diff', l.quickCmdDiffDesc),
+      cmd('/review', l.quickCmdReviewDesc, withSpace: true),
+    ],
+    'grok' => [
+      cmd('/quit', l.quickCmdExitDesc),
+      cmd('/compact', l.quickCmdCompactDesc),
+      cmd('/new', l.quickCmdNewDesc, warn: true),
+      cmd('/model', l.quickCmdModelDesc, withSpace: true),
+      cmd('/effort', l.quickCmdEffortDesc, withSpace: true),
+      cmd('/plan', l.quickCmdPlanDesc, withSpace: true),
+      cmd('/resume', l.quickCmdResumeDesc, withSpace: true),
+      cmd('/tasks', l.quickCmdTasksDesc),
+    ],
+    'antigravity' => [
+      cmd('/exit', l.quickCmdExitDesc),
+      cmd('/clear', l.quickCmdClearDesc, warn: true),
+      cmd('/model', l.quickCmdModelDesc),
+      cmd('/effort', l.quickCmdEffortDesc, withSpace: true),
+      cmd('/resume', l.quickCmdResumeDesc),
+      cmd('/context', l.quickCmdContextDesc),
+      cmd('/usage', l.quickCmdUsageDesc),
+      cmd('/skills', l.quickCmdSkillsDesc),
+    ],
+    _ => const <QuickCommandItem>[],
+  };
+  return QuickCommandsData(agent: agent, commands: commands);
+}
+
+typedef QuickCommandsLoader = Future<QuickCommandsData?> Function();
+
+Future<QuickCommandsData?> fetchQuickCommands(
+  PhoneRpc rpc, {
+  required String terminalId,
+  required String agent,
+}) async {
+  try {
+    final res = await rpc.call('terminal.cheatsheet', {
+      'terminal': terminalId,
+      'agent': agent,
+    });
+    return QuickCommandsData.fromJson(res, agent: agent);
+  } catch (_) {
+    return null;
+  }
+}
+
+/// 终端快捷命令底部抽屉：无标题与搜索框，拖动手柄下方直接是「命令 / 技能」平铺列表，
+/// 短按返回待插入草稿栏的文字，长按支持自定义排序并按 agent 持久化。
+Future<String?> showQuickCommandsSheet(
+  BuildContext context, {
+  required PosseAppModel model,
+  required String terminalId,
+  required String agent,
+  QuickCommandsData? initialData,
+  QuickCommandsLoader? load,
+}) {
+  final l = context.l10n;
+  final seed = initialData ?? fallbackQuickCommands(agent, l);
+  final loader =
+      load ??
+      () {
+        final rpc = model.rpc;
+        if (rpc == null) return Future<QuickCommandsData?>.value(null);
+        return fetchQuickCommands(rpc, terminalId: terminalId, agent: agent);
+      };
+  return showModalBottomSheet<String>(
+    context: context,
+    showDragHandle: true,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (sheet) => SizedBox(
+      height: MediaQuery.sizeOf(sheet).height * 0.68,
+      child: _QuickCommandsSheet(
+        model: model,
+        agent: agent,
+        initialData: seed,
+        load: loader,
+      ),
+    ),
+  );
+}
+
+class _QuickCommandsSheet extends StatefulWidget {
+  const _QuickCommandsSheet({
+    required this.model,
+    required this.agent,
+    required this.initialData,
+    required this.load,
+  });
+
+  final PosseAppModel model;
+  final String agent;
+  final QuickCommandsData initialData;
+  final QuickCommandsLoader load;
+
+  @override
+  State<_QuickCommandsSheet> createState() => _QuickCommandsSheetState();
+}
+
+class _QuickCommandsSheetState extends State<_QuickCommandsSheet> {
+  late QuickCommandsData _data = widget.initialData;
+  QuickCommandsData? _pendingFresh;
+  var _skillsTab = false;
+  var _dragging = false;
+  var _dragToken = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_refresh());
+  }
+
+  Future<void> _refresh() async {
+    final fresh = await widget.load();
+    if (!mounted || fresh == null) return;
+    if (fresh.commands.isEmpty && fresh.skills.isEmpty) return;
+    // 拖拽排序与落位动画期间先暂存回包，避免重建触发 Overlay GlobalKey 冲突或索引错位。
+    if (_dragging) {
+      _pendingFresh = fresh;
+      return;
+    }
+    setState(() => _data = fresh);
+  }
+
+  /// 在拖拽浮层真正从 Overlay 退场后解冻状态并应用暂存回包。
+  void _releaseDrag(int token) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || token != _dragToken) return;
+      _dragging = false;
+      final pending = _pendingFresh;
+      _pendingFresh = null;
+      if (pending != null) {
+        setState(() => _data = pending);
+      }
+    });
+  }
+
+  String get _orderKey =>
+      quickCommandOrderKey(widget.agent, skills: _skillsTab);
+
+  void _saveOrder(List<QuickCommandItem> next) {
+    final key = _orderKey;
+    final names = [for (final it in next) it.name];
+    widget.model.updateSettings((s) {
+      s.quickCommandOrder = Map<String, List<String>>.of(s.quickCommandOrder)
+        ..[key] = names;
+    });
+  }
+
+  void _resetOrder() {
+    final key = _orderKey;
+    widget.model.updateSettings((s) {
+      final next = Map<String, List<String>>.of(s.quickCommandOrder)
+        ..remove(key);
+      s.quickCommandOrder = next;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: widget.model,
+      builder: (context, _) {
+        final c = PosseColors.of(context);
+        final l = context.l10n;
+        final saved = widget.model.settings.quickCommandOrder;
+        final cmdItems = orderQuickCommands(
+          _data.commands,
+          agent: widget.agent,
+          skills: false,
+          savedOrder: saved[quickCommandOrderKey(widget.agent, skills: false)],
+        );
+        final skillItems = orderQuickCommands(
+          _data.skills,
+          agent: widget.agent,
+          skills: true,
+          savedOrder: saved[quickCommandOrderKey(widget.agent, skills: true)],
+        );
+        final shown = _skillsTab ? skillItems : cmdItems;
+        final hasCustom = (saved[_orderKey]?.isNotEmpty ?? false);
+        final bottomInset = MediaQuery.paddingOf(context).bottom;
+
+        return Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+              child: _TabSwitcher(
+                skillsTab: _skillsTab,
+                commandsLabel: l.quickCommandsTabCommands,
+                skillsLabel: l.quickCommandsTabSkills,
+                commandsCount: cmdItems.length,
+                skillsCount: skillItems.length,
+                onChanged: (skills) {
+                  if (_dragging || skills == _skillsTab) return;
+                  setState(() => _skillsTab = skills);
+                },
+              ),
+            ),
+            Divider(height: 1, thickness: 1, color: c.line),
+            Expanded(
+              child: shown.isEmpty
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Text(
+                          _skillsTab
+                              ? l.quickCommandsEmptySkills
+                              : l.quickCommandsEmptyCommands,
+                          style: TextStyle(
+                            fontSize: Fs.body,
+                            color: c.muted,
+                          ),
+                        ),
+                      ),
+                    )
+                  : ReorderableListView.builder(
+                      key: ValueKey(_skillsTab),
+                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+                      buildDefaultDragHandles: false,
+                      itemCount: shown.length,
+                      onReorderStart: (_) {
+                        _dragToken++;
+                        _dragging = true;
+                      },
+                      proxyDecorator: (child, _, _) {
+                        final token = _dragToken;
+                        return _DragProxyLife(
+                          onDispose: () => _releaseDrag(token),
+                          child: Material(
+                            color: c.raised,
+                            shadowColor: PosseColors.lift,
+                            elevation: 6,
+                            borderRadius: BorderRadius.circular(Rd.input),
+                            child: child,
+                          ),
+                        );
+                      },
+                      onReorderItem: (from, to) {
+                        if (from == to ||
+                            from < 0 ||
+                            from >= shown.length ||
+                            to < 0 ||
+                            to >= shown.length) {
+                          return;
+                        }
+                        final next = List<QuickCommandItem>.of(shown);
+                        next.insert(to, next.removeAt(from));
+                        _saveOrder(next);
+                      },
+                      itemBuilder: (context, i) {
+                        final item = shown[i];
+                        return ReorderableDelayedDragStartListener(
+                          key: ValueKey('${_skillsTab ? 's' : 'c'}:${item.name}'),
+                          index: i,
+                          child: _QuickCommandRow(
+                            item: item,
+                            index: i,
+                            first: i == 0,
+                            last: i == shown.length - 1,
+                            showSkillBadge: _skillsTab,
+                            onTap: () => Navigator.of(context).pop(item.insert),
+                          ),
+                        );
+                      },
+                    ),
+            ),
+            Container(
+              decoration: BoxDecoration(
+                color: c.band,
+                border: Border(top: BorderSide(color: c.line)),
+              ),
+              padding: EdgeInsets.fromLTRB(14, 8, 14, bottomInset + 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      l.quickCommandsDragHint,
+                      style: TextStyle(fontSize: Fs.small, color: c.faint),
+                    ),
+                  ),
+                  if (hasCustom)
+                    Semantics(
+                      button: true,
+                      child: GestureDetector(
+                        key: const Key('quick-commands-reset-order'),
+                        behavior: HitTestBehavior.opaque,
+                        onTap: _resetOrder,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          child: Text(
+                            l.quickCommandsResetOrder,
+                            style: TextStyle(
+                              fontSize: Fs.small,
+                              fontWeight: Fw.medium,
+                              color: c.accent,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _DragProxyLife extends StatefulWidget {
+  const _DragProxyLife({required this.onDispose, required this.child});
+
+  final VoidCallback onDispose;
+  final Widget child;
+
+  @override
+  State<_DragProxyLife> createState() => _DragProxyLifeState();
+}
+
+class _DragProxyLifeState extends State<_DragProxyLife> {
+  @override
+  void dispose() {
+    widget.onDispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
+class _TabSwitcher extends StatelessWidget {
+  const _TabSwitcher({
+    required this.skillsTab,
+    required this.commandsLabel,
+    required this.skillsLabel,
+    required this.commandsCount,
+    required this.skillsCount,
+    required this.onChanged,
+  });
+
+  final bool skillsTab;
+  final String commandsLabel;
+  final String skillsLabel;
+  final int commandsCount;
+  final int skillsCount;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = PosseColors.of(context);
+    Widget tab({
+      required Key key,
+      required String label,
+      required int count,
+      required bool active,
+      required VoidCallback onTap,
+    }) {
+      return Expanded(
+        child: Semantics(
+          button: true,
+          selected: active,
+          child: GestureDetector(
+            key: key,
+            behavior: HitTestBehavior.opaque,
+            onTap: onTap,
+            child: Container(
+              padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 10),
+              decoration: BoxDecoration(
+                color: active ? c.card : Colors.transparent,
+                borderRadius: BorderRadius.circular(Rd.button),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: Fs.body,
+                      fontWeight: Fw.medium,
+                      color: active ? c.accent : c.muted,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    '$count',
+                    style: TextStyle(
+                      fontSize: Fs.small,
+                      color: active ? c.accent : c.faint,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: c.fill,
+        borderRadius: BorderRadius.circular(Rd.input),
+      ),
+      child: Row(
+        children: [
+          tab(
+            key: const Key('quick-commands-tab-commands'),
+            label: commandsLabel,
+            count: commandsCount,
+            active: !skillsTab,
+            onTap: () => onChanged(false),
+          ),
+          const SizedBox(width: 2),
+          tab(
+            key: const Key('quick-commands-tab-skills'),
+            label: skillsLabel,
+            count: skillsCount,
+            active: skillsTab,
+            onTap: () => onChanged(true),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _QuickCommandRow extends StatelessWidget {
+  const _QuickCommandRow({
+    required this.item,
+    required this.index,
+    required this.first,
+    required this.last,
+    required this.showSkillBadge,
+    required this.onTap,
+  });
+
+  final QuickCommandItem item;
+  final int index;
+  final bool first;
+  final bool last;
+  final bool showSkillBadge;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = PosseColors.of(context);
+    final l = context.l10n;
+    final radius = BorderRadius.vertical(
+      top: first ? const Radius.circular(Rd.card) : Radius.zero,
+      bottom: last ? const Radius.circular(Rd.card) : Radius.zero,
+    );
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: c.card,
+        borderRadius: radius,
+        border: Border(
+          top: first ? BorderSide(color: c.line) : BorderSide.none,
+          left: BorderSide(color: c.line),
+          right: BorderSide(color: c.line),
+          bottom: BorderSide(color: c.line),
+        ),
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: radius,
+        child: InkWell(
+          borderRadius: radius,
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              item.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: mono(
+                                Fs.body,
+                                color: item.warn ? c.danger : c.text,
+                              ).copyWith(fontWeight: Fw.medium),
+                            ),
+                          ),
+                          if (item.args.isNotEmpty) ...[
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                item.args,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: mono(Fs.small, color: c.faint),
+                              ),
+                            ),
+                          ],
+                          if (showSkillBadge) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: c.fill,
+                                borderRadius: BorderRadius.circular(Rd.small),
+                              ),
+                              child: Text(
+                                item.builtin
+                                    ? l.quickCommandsSkillBuiltin
+                                    : l.quickCommandsSkillWorkspace,
+                                style: TextStyle(
+                                  fontSize: Fs.tiny,
+                                  color: c.muted,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      if (item.desc.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          item.desc,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: Fs.small,
+                            height: Lh.body,
+                            color: c.muted,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                ReorderableDragStartListener(
+                  index: index,
+                  child: Padding(
+                    padding: const EdgeInsets.all(6),
+                    child: ReiconView(
+                      Reicons.dragHandle,
+                      size: Ic.small,
+                      color: c.faint,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

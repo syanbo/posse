@@ -16,6 +16,7 @@ import (
 
 	"posse/internal/agent"
 	"posse/internal/battery"
+	"posse/internal/cheatsheet"
 	"posse/internal/desk"
 	"posse/internal/gitx"
 	"posse/internal/host"
@@ -123,6 +124,10 @@ func (h mobileHost) EnsureChat(ctx context.Context, name string) (string, error)
 		return "", err
 	}
 	return loc.WorkspaceID, nil
+}
+
+func (h mobileHost) TerminalCheatsheet(ctx context.Context, terminalID, agentName string) (cheatsheet.TerminalInfo, error) {
+	return h.d.terminalCheatsheetInfo(ctx, terminalID, agentName)
 }
 
 func buildMobileHostMeta(goos, goarch, edition string, managed bool, version, commit string) mobile.HostMeta {

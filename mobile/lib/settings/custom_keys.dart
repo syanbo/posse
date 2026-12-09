@@ -141,26 +141,30 @@ const barKeysVersion = 2;
 // 旧版存盘的中文名字，写成转义：它们是数据，不是界面文字。'\u7acb\u5373\u53d1\u9001' 是「立即发送」
 const renamedBuiltins = {'\u7acb\u5373\u53d1\u9001': sendNowLabel};
 
-/// 改了代号的内置键：旧名字 → 新名字，留在用户排好的位置上。「清空」原来拿键帽文字当代号。
+/// 改了代号的内置键：旧名字 → 新名字，留在用户排好的位置上。
+/// 「退出」和 Exit 收编进快捷命令面板；「清空」原来拿键帽文字当代号。
 // '\u9000\u51fa' 是「退出」，'\u6e05\u7a7a' 是「清空」，同样是旧版存盘的数据
 const relabeledBuiltins = {
-  '\u9000\u51fa': exitAgentLabel,
+  '\u9000\u51fa': quickCommandsKey,
+  exitAgentLabel: quickCommandsKey,
   '\u6e05\u7a7a': clearInputKey,
 };
 
-/// 内置键的名字，也是默认顺序：图片、粘贴、草稿/语音，然后是终端键。
+/// 内置键的名字，也是默认顺序：图片、粘贴、草稿/语音、快捷命令，然后是终端键。
 final builtinBarKeys = [
   'image',
   'paste',
   'voice',
+  quickCommandsKey,
   for (final key in termKeys) key.id,
 ];
 
-/// 默认顺序：图片、粘贴、草稿/语音、自己加的键、终端键。旧版只存了自己加的键，读进来也排成这样。
+/// 默认顺序：图片、粘贴、草稿/语音、快捷命令、自己加的键、终端键。旧版只存了自己加的键，读进来也排成这样。
 List<BarKey> defaultBarKeys([List<CustomKey> custom = const []]) => [
   const BarKey.builtin('image'),
   const BarKey.builtin('paste'),
   const BarKey.builtin('voice'),
+  const BarKey.builtin(quickCommandsKey),
   for (final key in custom) BarKey.custom(key),
   for (final key in termKeys) BarKey.builtin(key.id),
 ];

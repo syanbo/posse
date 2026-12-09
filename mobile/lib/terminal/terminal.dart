@@ -31,6 +31,7 @@ import 'selection_chrome.dart';
 import 'frames.dart';
 import 'keyboard_lift.dart';
 import 'link_target.dart';
+import 'quick_commands_sheet.dart';
 import 'term_colors.dart';
 import 'terminal_draft_bar.dart';
 import 'terminal_scrollbar.dart';
@@ -1267,19 +1268,54 @@ class _TerminalScreenState extends State<TerminalScreen>
     await _send(clearLines());
   }
 
-  /// 快捷键栏的「Exit」：清空输入框，写上 /exit，不回车，由用户自己发送（agent 正在干活时不会被误退）。
-  /// Claude Code、Codex、Grok、Antigravity 都认这条命令；不发 Ctrl+D：agent 退出后多出来的一次会落到 shell 上，
-  /// 把整个终端也关掉。
-  Future<void> _exitAgent() async {
-    if (_liveTab.agent == null) {
-      _flash(context.l10n.terminalNoAgent);
+  QuickCommandsData? _cachedQuickCommands;
+  String? _cachedQuickCommandsLocale;
+  var _openingQuickCommands = false;
+
+  /// 打开当前 agent 的快捷命令面板，选中后不清空不回车直接填入底部草稿输入框。
+  Future<void> _openQuickCommands() async {
+    final agent = _liveTab.agent;
+    if (_openingQuickCommands ||
+        agent == null ||
+        agent.isEmpty ||
+        _ended) {
       return;
     }
-    if (widget.model.rpc == null) return;
-    await _clearTerminalInput();
-    // 和清空的按键挨得太近时，Claude Code 把它们当成同一次粘贴
-    await Future<void>.delayed(const Duration(milliseconds: 300));
-    if (mounted) await _send(utf8.encode('/exit'));
+    _openingQuickCommands = true;
+    try {
+      _dismissKeyboard();
+      final locale = posseLocale();
+      final cached =
+          _cachedQuickCommands?.agent == agent &&
+              _cachedQuickCommandsLocale == locale
+          ? _cachedQuickCommands
+          : null;
+      final inserted = await showQuickCommandsSheet(
+        context,
+        model: widget.model,
+        terminalId: widget.tab.terminalId,
+        agent: agent,
+        initialData: cached,
+        load: () async {
+          final rpc = widget.model.rpc;
+          if (rpc == null) return null;
+          final fresh = await fetchQuickCommands(
+            rpc,
+            terminalId: widget.tab.terminalId,
+            agent: agent,
+          );
+          if (fresh != null) {
+            _cachedQuickCommands = fresh;
+            _cachedQuickCommandsLocale = locale;
+          }
+          return fresh;
+        },
+      );
+      if (!mounted || _ended || inserted == null || inserted.isEmpty) return;
+      _insertSelectionToDraft(inserted);
+    } finally {
+      _openingQuickCommands = false;
+    }
   }
 
   /// [keys] 不为空时代替 [bytes]，见 [sendTerminal]。
@@ -1555,7 +1591,9 @@ class _TerminalScreenState extends State<TerminalScreen>
                   builder: (context, _) => TerminalKeyBar(
                     model: widget.model,
                     onKey: _sendKey,
-                    onExit: () => unawaited(_exitAgent()),
+                    onQuickCommands: () => unawaited(_openQuickCommands()),
+                    showQuickCommands:
+                        (_liveTab.agent?.isNotEmpty ?? false) && !_ended,
                     onClear: _onClearKey,
                     onCustom: (key) => _sendKey(key.bytes, enter: key.enter),
                     onImage: widget.model.rpc == null || _busy
@@ -1691,7 +1729,8 @@ class TerminalKeyBar extends StatelessWidget {
     required this.onPaste,
     required this.keyboardUp,
     required this.onKeyboard,
-    required this.onExit,
+    this.onQuickCommands,
+    this.showQuickCommands = false,
     required this.onClear,
     this.onVoice,
     this.draftOpen = false,
@@ -1701,7 +1740,8 @@ class TerminalKeyBar extends StatelessWidget {
   });
 
   final Future<void> Function(List<int> bytes) onKey;
-  final VoidCallback onExit;
+  final VoidCallback? onQuickCommands;
+  final bool showQuickCommands;
   final VoidCallback onClear;
 
   final PosseAppModel model;
@@ -1709,13 +1749,15 @@ class TerminalKeyBar extends StatelessWidget {
   /// 键盘开关后面的键，按设置里排的顺序。
   List<BarKey> get keys => model.settings.barKeys;
 
-  /// 常驻语音/草稿栏开启时隐藏工具栏里的「草稿 / 语音」键，避免重复占位置；底层 barKeys 顺序原样保留。
-  List<BarKey> get _visibleKeys => model.settings.terminalDraftOpenByDefault
-      ? [
-          for (final k in keys)
-            if (k.builtin != 'voice') k,
-        ]
-      : keys;
+  /// 常驻语音/草稿栏开启时隐藏工具栏里的「草稿 / 语音」键；普通 shell 终端隐藏快捷命令面板键；
+  /// 底层 barKeys 顺序原样保留。
+  List<BarKey> get _visibleKeys => [
+    for (final k in keys)
+      if (!(model.settings.terminalDraftOpenByDefault &&
+              k.builtin == 'voice') &&
+          !(!showQuickCommands && k.builtin == quickCommandsKey))
+        k,
+  ];
   final void Function(CustomKey key) onCustom;
   final VoidCallback? onImage;
   final VoidCallback? onPaste;
@@ -1798,14 +1840,39 @@ class TerminalKeyBar extends StatelessWidget {
         onTap: () => onKey(term.bytes),
       );
     }
-    if (term != null && term.id == exitAgentLabel) {
-      return _textKey(c, term.label(context.l10n), onExit);
-    }
     if (term != null && term.id == clearInputKey) {
       return _textKey(c, term.label(context.l10n), onClear);
     }
     if (term != null) {
       return _textKey(c, term.label(context.l10n), () => onKey(term.bytes));
+    }
+    if (key.builtin == quickCommandsKey) {
+      return Semantics(
+        button: true,
+        label: context.l10n.quickCommandsOpenLabel,
+        child: Material(
+          color: c.fill,
+          borderRadius: BorderRadius.circular(Rd.button),
+          child: InkWell(
+            key: const Key('terminal-key-commands'),
+            borderRadius: BorderRadius.circular(Rd.button),
+            onTap: onQuickCommands,
+            child: Container(
+              constraints: const BoxConstraints(minWidth: 40),
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              alignment: Alignment.center,
+              child: Text(
+                quickCommandsLabel,
+                maxLines: 1,
+                style: mono(
+                  Fs.body,
+                  color: c.text,
+                ).copyWith(fontWeight: Fw.bold),
+              ),
+            ),
+          ),
+        ),
+      );
     }
     if (key.builtin == 'voice') {
       final lit = draftOpen || voiceActive;

@@ -3714,4 +3714,76 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get homeNewDraft => 'New Draft';
+
+  @override
+  String get keysQuickCommands => 'Quick commands (agent sessions)';
+
+  @override
+  String get quickCommandsOpenLabel => 'Quick commands';
+
+  @override
+  String get quickCommandsTabCommands => 'Commands';
+
+  @override
+  String get quickCommandsTabSkills => 'Skills';
+
+  @override
+  String get quickCommandsEmptyCommands => 'No commands available';
+
+  @override
+  String get quickCommandsEmptySkills => 'No skills available';
+
+  @override
+  String get quickCommandsSkillBuiltin => 'Built-in';
+
+  @override
+  String get quickCommandsSkillWorkspace => 'Workspace';
+
+  @override
+  String get quickCommandsDragHint => 'Long-press to reorder';
+
+  @override
+  String get quickCommandsResetOrder => 'Reset';
+
+  @override
+  String get quickCmdExitDesc => 'Exit the agent and return to the shell';
+
+  @override
+  String get quickCmdCompactDesc => 'Compact the conversation to free context';
+
+  @override
+  String get quickCmdClearDesc => 'Clear context and start a new session';
+
+  @override
+  String get quickCmdNewDesc => 'End this conversation and start a new one';
+
+  @override
+  String get quickCmdModelDesc => 'Switch models';
+
+  @override
+  String get quickCmdEffortDesc => 'Adjust reasoning effort';
+
+  @override
+  String get quickCmdPlanDesc => 'Enter plan mode';
+
+  @override
+  String get quickCmdResumeDesc => 'Resume a previous session';
+
+  @override
+  String get quickCmdDiffDesc => 'View current changes';
+
+  @override
+  String get quickCmdContextDesc => 'View context usage';
+
+  @override
+  String get quickCmdUsageDesc => 'View usage and quota';
+
+  @override
+  String get quickCmdSkillsDesc => 'View available skills';
+
+  @override
+  String get quickCmdReviewDesc => 'Review current changes';
+
+  @override
+  String get quickCmdTasksDesc => 'View background tasks';
 }

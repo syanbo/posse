@@ -38,7 +38,8 @@ void main() {
                 model: current,
                 onKey: (bytes) async => sent.add(bytes),
                 onCustom: (key) => sent.add(key.bytes),
-                onExit: () => actions.add('exit'),
+                onQuickCommands: () => actions.add('commands'),
+                showQuickCommands: true,
                 onClear: () => actions.add('clear'),
                 onImage: () => actions.add('image'),
                 onPaste: () => actions.add('paste'),
@@ -209,9 +210,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('编辑快捷键'), findsNothing);
 
-    // 把 Esc 拖到最上面（前面依次是 image、paste、voice）
+    // 把 Esc 拖到最上面（前面依次是 image、paste、voice、commands）
     final handles = find.byReicon(Reicons.dragHandle);
-    final esc = tester.getCenter(handles.at(3));
+    final esc = tester.getCenter(handles.at(4));
     final top = tester.getCenter(handles.at(0));
     final drag = await tester.startGesture(esc);
     await tester.pump(const Duration(milliseconds: 100));

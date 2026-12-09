@@ -4959,5 +4959,101 @@
   "homeNewDraft": "New Draft",
   "@homeNewDraft": {
     "description": "Tooltip for starting a new session in the pinned Drafts workspace."
+  },
+  "keysQuickCommands": "Quick commands (agent sessions)",
+  "@keysQuickCommands": {
+    "description": "Description of the quick commands key in terminal shortcut key settings."
+  },
+  "quickCommandsOpenLabel": "Quick commands",
+  "@quickCommandsOpenLabel": {
+    "description": "Accessibility label for the slash key button that opens the quick commands sheet."
+  },
+  "quickCommandsTabCommands": "Commands",
+  "@quickCommandsTabCommands": {
+    "description": "Segmented tab label for built-in slash commands in the quick commands sheet."
+  },
+  "quickCommandsTabSkills": "Skills",
+  "@quickCommandsTabSkills": {
+    "description": "Segmented tab label for skills in the quick commands sheet."
+  },
+  "quickCommandsEmptyCommands": "No commands available",
+  "@quickCommandsEmptyCommands": {
+    "description": "Empty state shown when no commands are available in the quick commands sheet."
+  },
+  "quickCommandsEmptySkills": "No skills available",
+  "@quickCommandsEmptySkills": {
+    "description": "Empty state shown when no skills are available in the quick commands sheet."
+  },
+  "quickCommandsSkillBuiltin": "Built-in",
+  "@quickCommandsSkillBuiltin": {
+    "description": "Badge label for a skill bundled with the agent."
+  },
+  "quickCommandsSkillWorkspace": "Workspace",
+  "@quickCommandsSkillWorkspace": {
+    "description": "Badge label for a skill discovered in the workspace or user directory."
+  },
+  "quickCommandsDragHint": "Long-press to reorder",
+  "@quickCommandsDragHint": {
+    "description": "Footer hint explaining that items can be reordered by long-pressing."
+  },
+  "quickCommandsResetOrder": "Reset",
+  "@quickCommandsResetOrder": {
+    "description": "Button label to reset custom command or skill ordering back to defaults."
+  },
+  "quickCmdExitDesc": "Exit the agent and return to the shell",
+  "@quickCmdExitDesc": {
+    "description": "Fallback description for /exit or /quit."
+  },
+  "quickCmdCompactDesc": "Compact the conversation to free context",
+  "@quickCmdCompactDesc": {
+    "description": "Fallback description for /compact."
+  },
+  "quickCmdClearDesc": "Clear context and start a new session",
+  "@quickCmdClearDesc": {
+    "description": "Fallback description for /clear."
+  },
+  "quickCmdNewDesc": "End this conversation and start a new one",
+  "@quickCmdNewDesc": {
+    "description": "Fallback description for /new."
+  },
+  "quickCmdModelDesc": "Switch models",
+  "@quickCmdModelDesc": {
+    "description": "Fallback description for /model."
+  },
+  "quickCmdEffortDesc": "Adjust reasoning effort",
+  "@quickCmdEffortDesc": {
+    "description": "Fallback description for /effort."
+  },
+  "quickCmdPlanDesc": "Enter plan mode",
+  "@quickCmdPlanDesc": {
+    "description": "Fallback description for /plan."
+  },
+  "quickCmdResumeDesc": "Resume a previous session",
+  "@quickCmdResumeDesc": {
+    "description": "Fallback description for /resume."
+  },
+  "quickCmdDiffDesc": "View current changes",
+  "@quickCmdDiffDesc": {
+    "description": "Fallback description for /diff."
+  },
+  "quickCmdContextDesc": "View context usage",
+  "@quickCmdContextDesc": {
+    "description": "Fallback description for /context."
+  },
+  "quickCmdUsageDesc": "View usage and quota",
+  "@quickCmdUsageDesc": {
+    "description": "Fallback description for /usage."
+  },
+  "quickCmdSkillsDesc": "View available skills",
+  "@quickCmdSkillsDesc": {
+    "description": "Fallback description for /skills."
+  },
+  "quickCmdReviewDesc": "Review current changes",
+  "@quickCmdReviewDesc": {
+    "description": "Fallback description for /review."
+  },
+  "quickCmdTasksDesc": "View background tasks",
+  "@quickCmdTasksDesc": {
+    "description": "Fallback description for /tasks."
   }
 }

@@ -6325,6 +6325,150 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'New Draft'**
   String get homeNewDraft;
+
+  /// Description of the quick commands key in terminal shortcut key settings.
+  ///
+  /// In en, this message translates to:
+  /// **'Quick commands (agent sessions)'**
+  String get keysQuickCommands;
+
+  /// Accessibility label for the slash key button that opens the quick commands sheet.
+  ///
+  /// In en, this message translates to:
+  /// **'Quick commands'**
+  String get quickCommandsOpenLabel;
+
+  /// Segmented tab label for built-in slash commands in the quick commands sheet.
+  ///
+  /// In en, this message translates to:
+  /// **'Commands'**
+  String get quickCommandsTabCommands;
+
+  /// Segmented tab label for skills in the quick commands sheet.
+  ///
+  /// In en, this message translates to:
+  /// **'Skills'**
+  String get quickCommandsTabSkills;
+
+  /// Empty state shown when no commands are available in the quick commands sheet.
+  ///
+  /// In en, this message translates to:
+  /// **'No commands available'**
+  String get quickCommandsEmptyCommands;
+
+  /// Empty state shown when no skills are available in the quick commands sheet.
+  ///
+  /// In en, this message translates to:
+  /// **'No skills available'**
+  String get quickCommandsEmptySkills;
+
+  /// Badge label for a skill bundled with the agent.
+  ///
+  /// In en, this message translates to:
+  /// **'Built-in'**
+  String get quickCommandsSkillBuiltin;
+
+  /// Badge label for a skill discovered in the workspace or user directory.
+  ///
+  /// In en, this message translates to:
+  /// **'Workspace'**
+  String get quickCommandsSkillWorkspace;
+
+  /// Footer hint explaining that items can be reordered by long-pressing.
+  ///
+  /// In en, this message translates to:
+  /// **'Long-press to reorder'**
+  String get quickCommandsDragHint;
+
+  /// Button label to reset custom command or skill ordering back to defaults.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset'**
+  String get quickCommandsResetOrder;
+
+  /// Fallback description for /exit or /quit.
+  ///
+  /// In en, this message translates to:
+  /// **'Exit the agent and return to the shell'**
+  String get quickCmdExitDesc;
+
+  /// Fallback description for /compact.
+  ///
+  /// In en, this message translates to:
+  /// **'Compact the conversation to free context'**
+  String get quickCmdCompactDesc;
+
+  /// Fallback description for /clear.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear context and start a new session'**
+  String get quickCmdClearDesc;
+
+  /// Fallback description for /new.
+  ///
+  /// In en, this message translates to:
+  /// **'End this conversation and start a new one'**
+  String get quickCmdNewDesc;
+
+  /// Fallback description for /model.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch models'**
+  String get quickCmdModelDesc;
+
+  /// Fallback description for /effort.
+  ///
+  /// In en, this message translates to:
+  /// **'Adjust reasoning effort'**
+  String get quickCmdEffortDesc;
+
+  /// Fallback description for /plan.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter plan mode'**
+  String get quickCmdPlanDesc;
+
+  /// Fallback description for /resume.
+  ///
+  /// In en, this message translates to:
+  /// **'Resume a previous session'**
+  String get quickCmdResumeDesc;
+
+  /// Fallback description for /diff.
+  ///
+  /// In en, this message translates to:
+  /// **'View current changes'**
+  String get quickCmdDiffDesc;
+
+  /// Fallback description for /context.
+  ///
+  /// In en, this message translates to:
+  /// **'View context usage'**
+  String get quickCmdContextDesc;
+
+  /// Fallback description for /usage.
+  ///
+  /// In en, this message translates to:
+  /// **'View usage and quota'**
+  String get quickCmdUsageDesc;
+
+  /// Fallback description for /skills.
+  ///
+  /// In en, this message translates to:
+  /// **'View available skills'**
+  String get quickCmdSkillsDesc;
+
+  /// Fallback description for /review.
+  ///
+  /// In en, this message translates to:
+  /// **'Review current changes'**
+  String get quickCmdReviewDesc;
+
+  /// Fallback description for /tasks.
+  ///
+  /// In en, this message translates to:
+  /// **'View background tasks'**
+  String get quickCmdTasksDesc;
 }
 
 class _AppLocalizationsDelegate

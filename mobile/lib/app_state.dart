@@ -243,7 +243,9 @@ class AppSettings {
     Map<String, int>? deskResolution,
     Map<String, AgentLaunchPref>? agentLaunchPrefs,
     List<BarKey>? barKeys,
+    Map<String, List<String>>? quickCommandOrder,
   }) : barKeys = barKeys ?? defaultBarKeys(),
+       quickCommandOrder = quickCommandOrder ?? {},
        deskDisplays = deskDisplays ?? {},
        deskFps = deskFps ?? {},
        deskResolution = deskResolution ?? {},
@@ -356,6 +358,9 @@ class AppSettings {
   /// 终端快捷键栏上的键和顺序（键盘开关除外，它固定在最左边），内置的和自己加的混排。
   List<BarKey> barKeys;
 
+  /// 终端快捷命令面板的自定义排序：键为 `<agent>:command` 或 `<agent>:skill`，值为条目的调用名顺序。
+  Map<String, List<String>> quickCommandOrder;
+
   List<CustomKey> get customKeys => [for (final key in barKeys) ?key.custom];
 
   Map<String, Object?> toJson() => {
@@ -418,6 +423,7 @@ class AppSettings {
     'terminalDraftPinned': terminalDraftOpenByDefault,
     'barKeys': [for (final k in barKeys) k.toJson()],
     'barKeysVersion': barKeysVersion,
+    if (quickCommandOrder.isNotEmpty) 'quickCommandOrder': quickCommandOrder,
   };
 
   static AppSettings decode(String? data) {
@@ -634,6 +640,10 @@ class AppSettings {
         out.barKeys = defaultBarKeys([
           for (final k in custom) ?CustomKey.fromJson(k),
         ]);
+      }
+      final cmdOrder = _parseSessionOrder(map['quickCommandOrder']);
+      if (cmdOrder != null) {
+        out.quickCommandOrder = cmdOrder;
       }
     } catch (_) {}
     return out;

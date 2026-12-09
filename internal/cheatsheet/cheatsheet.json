@@ -84,6 +84,11 @@
             "argsEn": "[condition|clear]",
             "desc": "设定完成条件，达成前不收工",
             "descEn": "Set a completion condition and keep working until it’s met"
+          },
+          {
+            "name": "/exit",
+            "desc": "退出 Claude Code，回到 shell",
+            "descEn": "Exit Claude Code and return to the shell"
           }
         ]
       },

@@ -479,6 +479,7 @@ func (s *Server) status() map[string]any {
 	if _, ok := s.host.(ChatProvider); ok {
 		caps = append(caps, "posse.chat.v1")
 	}
+	caps = append(caps, "posse.cheatsheet.v1")
 	out := map[string]any{
 		"runtimeId": s.epoch, "protocolVersion": 3, "minCompatibleMobileVersion": 2,
 		"runtimeProtocolVersion": 3, "minCompatibleRuntimeClientVersion": 2,
@@ -964,6 +965,9 @@ func (c *conn) dispatch(req request) error {
 		return nil
 	}
 	if c.toolsMethod(req, p) {
+		return nil
+	}
+	if c.cheatsheetMethod(req, p) {
 		return nil
 	}
 	if c.fileMethod(req, p) {

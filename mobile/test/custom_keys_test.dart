@@ -71,7 +71,6 @@ void main() {
       '⌥M',
       '^C',
       clearInputKey,
-      exitAgentLabel,
       '↑',
       '↓',
       '←',
@@ -80,6 +79,7 @@ void main() {
       'image',
       'paste',
       'voice',
+      quickCommandsKey,
       '搜索',
     ]);
     expect(back.customKeys.map((k) => k.bytes), [
@@ -98,8 +98,8 @@ void main() {
       }),
     );
     expect(
-      [for (final k in back.barKeys) k.builtin ?? k.custom!.shown].take(5),
-      ['image', 'paste', 'voice', '/compact', 'Esc'],
+      [for (final k in back.barKeys) k.builtin ?? k.custom!.shown].take(6),
+      ['image', 'paste', 'voice', quickCommandsKey, '/compact', 'Esc'],
     );
     expect([
       for (final k in AppSettings.decode(null).barKeys) k.builtin,
@@ -130,6 +130,7 @@ void main() {
       'image',
       'paste',
       'voice',
+      quickCommandsKey,
       'Esc',
       'Tab',
       'Enter',
@@ -138,7 +139,6 @@ void main() {
       '⌥M',
       '^C',
       clearInputKey,
-      exitAgentLabel,
       '↑',
       '↓',
       '←',
@@ -182,15 +182,17 @@ void main() {
     expect(AppSettings().toJson()['barKeysVersion'], barKeysVersion);
   });
 
-  // 「退出」改叫 Exit：旧设置里存的「退出」留在用户排好的位置上
-  test('exit key saved under its old label keeps its place', () {
-    final keys = [
-      for (final name in ['退出', 'Esc', 'image'])
-        ?BarKey.fromJson({'builtin': name}),
-    ];
-    final names = [for (final k in normalizeBarKeys(keys)) k.builtin];
-    expect(names.first, exitAgentLabel);
-    expect(names.where((n) => n == exitAgentLabel).length, 1);
+  // 「退出」与 Exit 收编进快捷命令面板：旧设置里存的留在用户排好的位置上
+  test('exit key saved under old labels migrates in place to quick commands', () {
+    for (final old in ['退出', exitAgentLabel]) {
+      final keys = [
+        for (final name in [old, 'Esc', 'image'])
+          ?BarKey.fromJson({'builtin': name}),
+      ];
+      final names = [for (final k in normalizeBarKeys(keys)) k.builtin];
+      expect(names.first, quickCommandsKey);
+      expect(names.where((n) => n == quickCommandsKey).length, 1);
+    }
   });
 
   // 「清空」原来拿键帽文字当代号存盘：旧设置里存的留在原来的位置上，键帽照样写「清空」

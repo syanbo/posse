@@ -3525,4 +3525,76 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get homeNewDraft => '新草稿';
+
+  @override
+  String get keysQuickCommands => '快捷命令面板（仅 agent 会话）';
+
+  @override
+  String get quickCommandsOpenLabel => '快捷命令';
+
+  @override
+  String get quickCommandsTabCommands => '命令';
+
+  @override
+  String get quickCommandsTabSkills => '技能';
+
+  @override
+  String get quickCommandsEmptyCommands => '暂无可用命令';
+
+  @override
+  String get quickCommandsEmptySkills => '暂无可用技能';
+
+  @override
+  String get quickCommandsSkillBuiltin => '内置';
+
+  @override
+  String get quickCommandsSkillWorkspace => '工作区';
+
+  @override
+  String get quickCommandsDragHint => '长按拖动排序';
+
+  @override
+  String get quickCommandsResetOrder => '恢复默认';
+
+  @override
+  String get quickCmdExitDesc => '退出当前 agent，回到 shell';
+
+  @override
+  String get quickCmdCompactDesc => '压缩对话，腾出上下文';
+
+  @override
+  String get quickCmdClearDesc => '清空上下文，开始新会话';
+
+  @override
+  String get quickCmdNewDesc => '结束当前对话，开始新对话';
+
+  @override
+  String get quickCmdModelDesc => '切换模型';
+
+  @override
+  String get quickCmdEffortDesc => '调整推理力度';
+
+  @override
+  String get quickCmdPlanDesc => '进入计划模式';
+
+  @override
+  String get quickCmdResumeDesc => '继续之前的会话';
+
+  @override
+  String get quickCmdDiffDesc => '查看当前改动';
+
+  @override
+  String get quickCmdContextDesc => '查看上下文占用';
+
+  @override
+  String get quickCmdUsageDesc => '查看用量与额度';
+
+  @override
+  String get quickCmdSkillsDesc => '查看可用技能';
+
+  @override
+  String get quickCmdReviewDesc => '审查当前改动';
+
+  @override
+  String get quickCmdTasksDesc => '查看后台任务';
 }
