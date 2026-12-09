@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.1.60
+
+- 配合桌面端 `0.1.77` 上线「机器人（Bots）」1:1 直聊：原讨论列表升级为机器人直聊与飞书同事群视图并换用全新机器人图标，1:1 直聊与单机器人飞书会话支持免 `@` 直接发送与顶栏 `/new 换新` 重置上下文。
+- 终端页按当前 Agent 新增快捷输入命令面板，并同步跨行选区去缩进复制、视觉高亮收紧与断行拼接优化。
+- 精简设置页文案并移除多余说明行，修复窄屏会话顶栏宿主机电量显示。
+
+### English
+
+- Paired with Posse desktop `0.1.77` for 1:1 Bot direct chats: upgraded the list view to Bot direct chats and Feishu group sessions with a new robot icon, supporting direct messaging without `@` and `/new` context resets in the room header.
+- Added an Agent-aware quick command palette to the terminal screen, and synced multi-line selection dedent copy, tightened selection highlights, and wrapped-line joining.
+- Streamlined Settings copy by removing redundant descriptions and fixed host battery display in narrow session headers.
+
 ## 0.1.59
 
 - 修复华为等安卓手机在终端直接输入时强制拉起安全键盘（锁死英文、无法切换中文且触发防截屏）的问题，并完善输入法组合态前缀补全提交及点击快捷键栏（`Tab`、`Enter`、`Ctrl+C`、清空等）时对未确认预编辑的按序收尾。
