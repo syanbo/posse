@@ -384,3 +384,84 @@ func TestRoleChatSecurityIsolationAndMobileGateway(t *testing.T) {
 		t.Fatalf("expected active 1:1 bot chat archived when role is deleted, got %s", afterDel.Status)
 	}
 }
+
+func TestBotDirectChatPostAutoRoutesWithoutMention(t *testing.T) {
+	d, w, legacyGroupDisc := newDiscDaemon(t)
+	ctx := context.Background()
+
+	bot, err := d.store.SaveBot(store.Bot{
+		Name:               "Architect",
+		Description:        "Design architecture",
+		Agent:              "claude",
+		Permission:         store.BotPermReadOnly,
+		DefaultWorkspaceID: w.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 1:1 机器人直聊不带 target 直接发消息 -> 自动路由到该机器人并生成 Execution
+	openRaw, _ := json.Marshal(map[string]string{"bot": bot.ID, "workspaceId": w.ID})
+	openRes, err := d.roleChatOpen(ctx, openRaw)
+	if err != nil {
+		t.Fatalf("roleChatOpen: %v", err)
+	}
+	resMap := openRes.(map[string]any)
+	disc := resMap["discussion"].(store.Discussion)
+	mem := resMap["member"].(store.Member)
+
+	postRaw, _ := json.Marshal(map[string]any{
+		"discussion": disc.Key,
+		"body":       "hi without mention",
+	})
+	postAny, err := d.discPost(ctx, postRaw)
+	if err != nil {
+		t.Fatalf("discPost direct bot chat: %v", err)
+	}
+	postRes := postAny.(discPostResult)
+	if postRes.Message.Target != mem.ID {
+		t.Fatalf("expected auto-routed target %q, got %q", mem.ID, postRes.Message.Target)
+	}
+	if postRes.Execution == nil || postRes.Execution.Member != mem.ID {
+		t.Fatalf("expected execution created for member %q, got %+v", mem.ID, postRes.Execution)
+	}
+
+	// 2. 单机器人飞书会话（BotID 为空但 Lark=true 且仅 1 个活跃成员）不带 target 发消息 -> 自动路由
+	larkBot := lark.BotConfig{
+		ID:          "lbot_auto",
+		Name:        "飞书助手",
+		Enabled:     true,
+		WorkspaceID: w.ID,
+		TargetBotID: bot.ID,
+	}
+	grpBinding, err := (larkHost{d: d}).EnsureDiscussion(larkBot, "oc_group_auto", "group", "飞书同事群", true)
+	if err != nil {
+		t.Fatalf("EnsureDiscussion group: %v", err)
+	}
+	larkPostRaw, _ := json.Marshal(map[string]any{
+		"discussion": grpBinding.DiscussionKey,
+		"body":       "ping from desktop in lark session",
+	})
+	larkPostAny, err := d.discPost(ctx, larkPostRaw)
+	if err != nil {
+		t.Fatalf("discPost lark chat: %v", err)
+	}
+	larkPostRes := larkPostAny.(discPostResult)
+	if larkPostRes.Execution == nil || larkPostRes.Execution.Member != grpBinding.MemberID {
+		t.Fatalf("expected lark single-bot execution for %q, got %+v", grpBinding.MemberID, larkPostRes.Execution)
+	}
+
+	// 3. 普通群聊（BotID 为空且非飞书）不带 target 发消息 -> 保持原样不自动派发
+	groupPostRaw, _ := json.Marshal(map[string]any{
+		"discussion": legacyGroupDisc.Key,
+		"body":       "plain group chat note",
+	})
+	groupPostAny, err := d.discPost(ctx, groupPostRaw)
+	if err != nil {
+		t.Fatalf("discPost group chat: %v", err)
+	}
+	groupPostRes := groupPostAny.(discPostResult)
+	if groupPostRes.Execution != nil || groupPostRes.Message.Target != "" {
+		t.Fatalf("expected regular group chat without @ not to dispatch, got target=%q exec=%+v", groupPostRes.Message.Target, groupPostRes.Execution)
+	}
+}

@@ -33,6 +33,24 @@ extension _ComposerViews on _DiscussionRoomState {
   List<DiscJson> get activeMembers =>
       state.members.where((m) => m['removedAt'] == null).toList();
 
+  /// 1:1 机器人直聊或单机器人飞书会话中默认直达的机器人成员；普通群聊返回 null。
+  DiscJson? get singleDirectBot {
+    final botId = discText(state.discussion, 'botId').isNotEmpty
+        ? discText(state.discussion, 'botId')
+        : discText(state.discussion, 'botRoleId');
+    final isLark = state.discussion['lark'] == true;
+    if (botId.isEmpty && !isLark) return null;
+    if (botId.isNotEmpty) {
+      for (final m in activeMembers) {
+        final mb = discText(m, 'botId').isNotEmpty
+            ? discText(m, 'botId')
+            : discText(m, 'roleId');
+        if (mb == botId) return m;
+      }
+    }
+    return activeMembers.length == 1 ? activeMembers.first : null;
+  }
+
   List<DiscJson> get activePeople =>
       discList(state.collab['people'])
           .where((p) => p['state'] == 'active')
@@ -377,6 +395,7 @@ extension _ComposerViews on _DiscussionRoomState {
         for (final a in attachments)
           chip(discText(a, 'name'), locked ? null : () => removeAttachment(a)),
     ];
+    final directBot = singleDirectBot;
     final hint = answering.isNotEmpty
         ? l.discAnswerHint
         : targetRows.length == 1
@@ -386,6 +405,8 @@ extension _ComposerViews on _DiscussionRoomState {
             discText(targetRows.first, 'name'),
             targetRows.length - 1,
           )
+        : directBot != null
+        ? l.discMessageHintTo(discText(directBot, 'name'))
         : l.discMessageHint;
     if (!locked && deferredVoiceDraft.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -532,8 +553,12 @@ extension _ComposerViews on _DiscussionRoomState {
                               ),
                               if (busyVoice)
                                 VoiceInlineTrailing(controller: voice),
-                              // 手机键盘打 @ 要切一次键盘：这里一下插进去，弹出候选
-                              if (!busyVoice && answering.isEmpty && !locked)
+                              // 手机键盘打 @ 要切一次键盘：这里一下插进去，弹出候选；1:1 机器人直聊免 @，隐藏该按钮
+                              if (!busyVoice &&
+                                  answering.isEmpty &&
+                                  !locked &&
+                                  !(directBot != null &&
+                                      activePeople.length <= 1))
                                 ComposerIconButton(
                                   icon: Reicons.atSign,
                                   tooltip: l.discAtButton,

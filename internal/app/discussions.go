@@ -1625,12 +1625,16 @@ func (a *app) discMessageTags(c *ui.Context, d *discDetail, msg discMessage, chi
 	case msg.Kind == "answer":
 		ui.Text(c, m.DiscAnswerLabel()).FontSize(fsSmall).TextColor(t.TextMuted)
 	}
-	for _, tgt := range msg.targetList() {
-		if tgt.Name == "" {
-			continue
+	targets := msg.targetList()
+	hideDirectTarget := d.info.BotID != "" && msg.Kind == "user" && len(targets) == 1
+	if !hideDirectTarget {
+		for _, tgt := range targets {
+			if tgt.Name == "" {
+				continue
+			}
+			ui.Text(c, "@"+tgt.Name).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent).
+				Padding(2, 6).Radius(rSmall).Background(chip).Shrink(0)
 		}
-		ui.Text(c, "@"+tgt.Name).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent).
-			Padding(2, 6).Radius(rSmall).Background(chip).Shrink(0)
 	}
 	if msg.MentionName != "" {
 		if d.collab != nil && msg.Mention == d.collab.Self {
@@ -2420,6 +2424,7 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 				}
 				return ""
 			}
+			directBot := singleDirectBotMember(d, members)
 			placeholder := m.DiscPlaceholder()
 			if question != nil {
 				placeholder = m.DiscAnswerPlaceholder()
@@ -2431,6 +2436,8 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 				if nm := targetName(b.targets[0]); nm != "" {
 					placeholder = m.DiscPlaceholderToMany(nm, len(b.targets)-1)
 				}
+			} else if directBot != nil {
+				placeholder = m.DiscPlaceholderTo(directBot.Name)
 			}
 			in = ui.TextAreaBase(c.Key("disc-input"), &b.text).Placeholder(placeholder).Label(placeholder).Height(sz(56)).FontSize(fsBody)
 			if b.focusInput == d.key {
@@ -2511,107 +2518,110 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 							})
 						}
 					}
-					var btn ui.Element
-					if len(b.targets) == 0 {
-						label := m.DiscEveryone()
-						if p := d.person(b.mention); p != nil {
-							label = m.CollabMentionLabel(p.Name)
-						}
-						// 图标侧右内边距比左内边距少 2px，保持光学居中
-						btn = ui.Row(c.Key("target")).Gap(4).MinHeight(compactBox()).Padding(2, 6, 2, 8).Shrink(1).MinWidth(0).Radius(rRow).AlignItems(ui.Center).Role(ui.RoleButton)
-						btnBg := colors(t).card
-						if btn.Hovered() {
-							btnBg = colors(t).fillHi
-						}
-						btn.Background(btn.AnimateColor("bg", btnBg, hover))
-						pressable(btn)
-						btn.Children(func() {
-							ui.Text(c, label).FontSize(fsSmall).FontWeight(fwMedium).SingleLine().Shrink(1).MinWidth(0)
-							ui.Icon(c, iconDown).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
-						})
-					} else {
-						btn = ui.Box(c.Key("target")).Size(compactBox(), compactBox()).Radius(rRow).Center().Shrink(0).Role(ui.RoleButton).Label(m.DiscAddTarget()).Tooltip(m.DiscAddTarget())
-						btnBg := colors(t).card
-						if btn.Hovered() {
-							btnBg = colors(t).fillHi
-						}
-						btn.Background(btn.AnimateColor("bg", btnBg, hover))
-						pressable(btn)
-						btn.Children(func() {
-							ui.Icon(c, iconPlus).FontSize(smallIcon()).TextColor(t.TextMuted)
-						})
-					}
-					menuButton(c, btn, func(pm *popMenu) {
-						if pm.Item(m.DiscEveryoneHint()).Checked(len(b.targets) == 0 && b.mention == "").Chosen() {
-							b.clearRecipients()
-						}
-						if len(members) > 0 {
-							pm.Separator()
-						}
-						// 能 @ 自己的 Agent 和拥有者放开给自己的；别的列出来但点不了，要请它的拥有者安排
-						for _, mem := range members {
-							mc := mem
-							label := "@" + mc.Name
-							if !d.mine(mc.Owner) {
-								label = m.CollabOthersAgent(mc.Name, d.ownerName(mc.Owner))
+					// 1:1 机器人直聊与单机器人飞书会话默认直达该机器人，隐藏多余的「所有人」切换菜单
+					if !(directBot != nil && d.collab == nil && len(b.targets) == 0 && b.mention == "") {
+						var btn ui.Element
+						if len(b.targets) == 0 {
+							label := m.DiscEveryone()
+							if p := d.person(b.mention); p != nil {
+								label = m.CollabMentionLabel(p.Name)
 							}
-							it := pm.Item(label).Checked(b.hasTarget(mc.ID)).Lead(func() { a.memberRoleAvatar(c, mc.BotID, mc.Agent, smallIcon()) }).Disabled(!d.canUse(mc))
-							if it.Chosen() {
-								b.toggleTarget(mc.ID, discMaxTargets)
+							// 图标侧右内边距比左内边距少 2px，保持光学居中
+							btn = ui.Row(c.Key("target")).Gap(4).MinHeight(compactBox()).Padding(2, 6, 2, 8).Shrink(1).MinWidth(0).Radius(rRow).AlignItems(ui.Center).Role(ui.RoleButton)
+							btnBg := colors(t).card
+							if btn.Hovered() {
+								btnBg = colors(t).fillHi
 							}
+							btn.Background(btn.AnimateColor("bg", btnBg, hover))
+							pressable(btn)
+							btn.Children(func() {
+								ui.Text(c, label).FontSize(fsSmall).FontWeight(fwMedium).SingleLine().Shrink(1).MinWidth(0)
+								ui.Icon(c, iconDown).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+							})
+						} else {
+							btn = ui.Box(c.Key("target")).Size(compactBox(), compactBox()).Radius(rRow).Center().Shrink(0).Role(ui.RoleButton).Label(m.DiscAddTarget()).Tooltip(m.DiscAddTarget())
+							btnBg := colors(t).card
+							if btn.Hovered() {
+								btnBg = colors(t).fillHi
+							}
+							btn.Background(btn.AnimateColor("bg", btnBg, hover))
+							pressable(btn)
+							btn.Children(func() {
+								ui.Icon(c, iconPlus).FontSize(smallIcon()).TextColor(t.TextMuted)
+							})
 						}
-						// 尚未入群的全局角色：仅在普通多人群聊中允许按需拉入；1:1 机器人直聊与飞书会话不提供拉人入口
-						botOrLark := d.info.BotID != "" || d.info.Lark
-						if d.writable() && !botOrLark {
-							var unjoined []store.Bot
-							for _, r := range globalRoles {
-								already := slices.ContainsFunc(members, func(mem discMember) bool {
-									return (mem.BotID != "" && mem.BotID == r.ID) || strings.EqualFold(mem.Name, r.Name)
-								})
-								if !already {
-									unjoined = append(unjoined, r)
+						menuButton(c, btn, func(pm *popMenu) {
+							if pm.Item(m.DiscEveryoneHint()).Checked(len(b.targets) == 0 && b.mention == "").Chosen() {
+								b.clearRecipients()
+							}
+							if len(members) > 0 {
+								pm.Separator()
+							}
+							// 能 @ 自己的 Agent 和拥有者放开给自己的；别的列出来但点不了，要请它的拥有者安排
+							for _, mem := range members {
+								mc := mem
+								label := "@" + mc.Name
+								if !d.mine(mc.Owner) {
+									label = m.CollabOthersAgent(mc.Name, d.ownerName(mc.Owner))
+								}
+								it := pm.Item(label).Checked(b.hasTarget(mc.ID)).Lead(func() { a.memberRoleAvatar(c, mc.BotID, mc.Agent, smallIcon()) }).Disabled(!d.canUse(mc))
+								if it.Chosen() {
+									b.toggleTarget(mc.ID, discMaxTargets)
 								}
 							}
-							if len(unjoined) > 0 {
-								pm.Separator()
-								for _, r := range unjoined {
-									rc := r
-									it := pm.Item("@" + rc.Name).Checked(b.hasTarget(rc.ID)).Lead(func() {
-										a.roleAvatar(c, rc, smallIcon())
+							// 尚未入群的全局角色：仅在普通多人群聊中允许按需拉入；1:1 机器人直聊与飞书会话不提供拉人入口
+							botOrLark := d.info.BotID != "" || d.info.Lark
+							if d.writable() && !botOrLark {
+								var unjoined []store.Bot
+								for _, r := range globalRoles {
+									already := slices.ContainsFunc(members, func(mem discMember) bool {
+										return (mem.BotID != "" && mem.BotID == r.ID) || strings.EqualFold(mem.Name, r.Name)
 									})
-									if it.Chosen() {
-										b.toggleTarget(rc.ID, discMaxTargets)
+									if !already {
+										unjoined = append(unjoined, r)
+									}
+								}
+								if len(unjoined) > 0 {
+									pm.Separator()
+									for _, r := range unjoined {
+										rc := r
+										it := pm.Item("@" + rc.Name).Checked(b.hasTarget(rc.ID)).Lead(func() {
+											a.roleAvatar(c, rc, smallIcon())
+										})
+										if it.Chosen() {
+											b.toggleTarget(rc.ID, discMaxTargets)
+										}
+									}
+								}
+								pm.Separator()
+								if pm.Item(m.BotsModalBrowseOrNew()).Icon(iconRole).Chosen() {
+									a.openDiscRoleRecipientsModal(d, members, m)
+								}
+							}
+							if d.collab != nil {
+								var people []discPerson
+								for _, p := range d.collab.People {
+									if p.State == "active" && p.FP != d.collab.Self {
+										people = append(people, p)
+									}
+								}
+								if len(people) > 0 {
+									pm.Separator()
+								}
+								for _, p := range people {
+									if pm.Item(m.CollabMentionPerson(p.Name)).Icon(iconAt).Checked(b.mention == p.FP).Chosen() {
+										b.setMention(p.FP)
 									}
 								}
 							}
-							pm.Separator()
-							if pm.Item(m.BotsModalBrowseOrNew()).Icon(iconRole).Chosen() {
-								a.openDiscRoleRecipientsModal(d, members, m)
-							}
-						}
-						if d.collab != nil {
-							var people []discPerson
-							for _, p := range d.collab.People {
-								if p.State == "active" && p.FP != d.collab.Self {
-									people = append(people, p)
-								}
-							}
-							if len(people) > 0 {
+							if !botOrLark {
 								pm.Separator()
-							}
-							for _, p := range people {
-								if pm.Item(m.CollabMentionPerson(p.Name)).Icon(iconAt).Checked(b.mention == p.FP).Chosen() {
-									b.setMention(p.FP)
+								if pm.Item(m.DiscAddMemberEllipsis()).Icon(iconPlus).Chosen() {
+									a.openMemberForm(d, "")
 								}
 							}
-						}
-						if !botOrLark {
-							pm.Separator()
-							if pm.Item(m.DiscAddMemberEllipsis()).Icon(iconPlus).Chosen() {
-								a.openMemberForm(d, "")
-							}
-						}
-					})
+						})
+					}
 				})
 				verb := m.DiscSend()
 				if question != nil {
@@ -2717,6 +2727,7 @@ func (a *app) discComposerInactive(c *ui.Context, d *discDetail) {
 		}
 		return nil
 	}
+	directBot := singleDirectBotMember(d, activeMembers(d))
 	box := ui.Column(c.Key("disc-composer-inactive-"+d.key)).Padding(8, discContentInset, discContentInset, discContentInset).Role(ui.RoleButton)
 	box.Children(func() {
 		card := ui.Column(c).Padding(8, 12).Gap(8)
@@ -2724,7 +2735,11 @@ func (a *app) discComposerInactive(c *ui.Context, d *discDetail) {
 			preview := dr.text
 			fg := t.Text
 			if strings.TrimSpace(preview) == "" {
-				preview = m.DiscPlaceholder()
+				if directBot != nil {
+					preview = m.DiscPlaceholderTo(directBot.Name)
+				} else {
+					preview = m.DiscPlaceholder()
+				}
 				fg = t.TextMuted
 			}
 			ui.Box(c).Height(sz(56)).Children(func() {
@@ -2745,7 +2760,7 @@ func (a *app) discComposerInactive(c *ui.Context, d *discDetail) {
 							})
 						}
 					}
-					if len(dr.targets) == 0 {
+					if len(dr.targets) == 0 && !(directBot != nil && d.collab == nil && dr.mention == "") {
 						label := m.DiscEveryone()
 						if p := d.person(dr.mention); p != nil {
 							label = m.CollabMentionLabel(p.Name)
@@ -2763,6 +2778,24 @@ func (a *app) discComposerInactive(c *ui.Context, d *discDetail) {
 	if box.Clicked() {
 		a.openDiscTab(d.key)
 	}
+}
+
+// singleDirectBotMember 返回 1:1 机器人直聊或单机器人飞书会话中默认直达的活跃机器人成员；普通多人群聊返回 nil。
+func singleDirectBotMember(d *discDetail, members []discMember) *discMember {
+	if d == nil || (d.info.BotID == "" && !d.info.Lark) {
+		return nil
+	}
+	if d.info.BotID != "" {
+		for i := range members {
+			if members[i].BotID == d.info.BotID {
+				return &members[i]
+			}
+		}
+	}
+	if len(members) == 1 {
+		return &members[0]
+	}
+	return nil
 }
 
 func (a *app) sendDiscMessage(key string, params map[string]any) {

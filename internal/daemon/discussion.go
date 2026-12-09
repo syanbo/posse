@@ -1985,6 +1985,14 @@ func (d *Daemon) discPost(ctx context.Context, raw json.RawMessage) (any, error)
 			targetIDs = append(targetIDs, m.ID)
 		}
 	}
+	if len(targetIDs) == 0 && p.Mention == "" && !disc.Mirror {
+		// 1:1 机器人直聊与单机器人飞书会话无需显式 @，直接路由给会话内唯一机器人
+		if tid, err := d.defaultDirectBotTarget(ctx, disc); err != nil {
+			return nil, err
+		} else if tid != "" {
+			targetIDs = []string{tid}
+		}
+	}
 	if len(targetIDs) > store.MaxTargets {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "at most %d agents per message", store.MaxTargets)
 	}
@@ -2025,6 +2033,49 @@ func (d *Daemon) discPost(ctx context.Context, raw json.RawMessage) (any, error)
 		d.discKick()
 	}
 	return makePostResult(m, xs, dup), nil
+}
+
+// defaultDirectBotTarget 为 1:1 机器人直聊或单机器人飞书会话解析默认接收成员 ID，
+// 让用户在直聊中直接发送消息即可触发回复，无需每次手动 @。普通多人群聊返回空串。
+func (d *Daemon) defaultDirectBotTarget(ctx context.Context, disc store.Discussion) (string, error) {
+	isLark := disc.Lark
+	if !isLark && disc.BotID == "" {
+		if bindings, berr := d.store.LarkBindingsByDiscussion(disc.Key); berr == nil && len(bindings) > 0 {
+			isLark = true
+		}
+	}
+	if disc.BotID == "" && !isLark {
+		return "", nil
+	}
+	members, err := d.store.Members(disc.Key)
+	if err != nil {
+		return "", err
+	}
+	var active []store.Member
+	for _, m := range members {
+		if m.RemovedAt == nil {
+			active = append(active, m)
+		}
+	}
+	if disc.BotID != "" {
+		for _, m := range active {
+			if m.BotID == disc.BotID {
+				return m.ID, nil
+			}
+		}
+		// 若直聊成员尚未创建或被移除，自动从机器人库补齐成员
+		if role, rerr := d.store.FindBot(disc.BotID); rerr == nil {
+			m, aerr := d.ensureRoleMember(ctx, disc, role)
+			if aerr != nil {
+				return "", aerr
+			}
+			return m.ID, nil
+		}
+	}
+	if len(active) == 1 {
+		return active[0].ID, nil
+	}
+	return "", nil
 }
 
 // copyAttachments 把用户添加的文件复制成快照：项目的 .posse/discussions/<讨论>/attachments/<附件>/<文件名>，
