@@ -166,24 +166,28 @@ extension on SessionTitle {
               child: SizedBox(
                 height: line < Ic.small ? Ic.small : line,
                 child: _SingleLineFitRow(
+                  preferredGap: 8,
+                  minGap: 4,
                   children: [
-                    ContextMeter(tab: tab, model: model),
+                    ContextMeter(tab: tab, model: model, gap: 0),
                     LatencyLabel(
                       latency: model.latency,
                       unresponsive: model.unresponsive,
-                      gap: 12,
+                      gap: 0,
+                      size: Ic.inline,
                     ),
-                    HostBatteryLabel(battery: model.hostBattery, gap: 10),
+                    HostBatteryLabel(
+                      battery: model.hostBattery,
+                      gap: 0,
+                      size: Ic.inline,
+                    ),
                     if (nonDirectRouteLabel(
                           l,
                           model.connectedUrl,
                           peerRoute: model.tailscalePeerRoute,
                         )
                         case final route?)
-                      Padding(
-                        padding: const EdgeInsets.only(left: 4),
-                        child: Text('· $route', style: statusLineStyle(c.muted)),
-                      ),
+                      Text('· $route', style: statusLineStyle(c.muted)),
                   ],
                 ),
               ),
@@ -211,14 +215,32 @@ extension on SessionTitle {
   }
 }
 
-/// 单行整项裁剪行：按子项固有宽度从左到右排布，首项起一旦放不下整项便停止绘制并隐藏后续项，
-/// 避免紧约束下子项内部 Row 触发 RenderFlex 溢出或露出半截图标。
+/// 单行整项裁剪行：按子项固有宽度从左到右排布并统一分配项前间距；
+/// 窄屏下当收敛间距至 [minGap] 能多放下整项指标（如 360dp 屏幕上的电脑电量）时自动平滑收紧，
+/// 仍放不下的项整项隐藏，避免紧约束下触发 RenderFlex 溢出或露出半截图标。
 class _SingleLineFitRow extends MultiChildRenderObjectWidget {
-  const _SingleLineFitRow({required super.children});
+  const _SingleLineFitRow({
+    required super.children,
+    this.preferredGap = 8,
+    this.minGap = 4,
+  }) : assert(preferredGap >= minGap && minGap >= 0);
+
+  final double preferredGap;
+  final double minGap;
 
   @override
   RenderObject createRenderObject(BuildContext context) =>
-      _RenderSingleLineFitRow();
+      _RenderSingleLineFitRow(preferredGap, minGap);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderSingleLineFitRow renderObject,
+  ) {
+    renderObject
+      ..preferredGap = preferredGap
+      ..minGap = minGap;
+  }
 }
 
 class _FitRowParentData extends ContainerBoxParentData<RenderBox> {
@@ -229,11 +251,43 @@ class _RenderSingleLineFitRow extends RenderBox
     with
         ContainerRenderObjectMixin<RenderBox, _FitRowParentData>,
         RenderBoxContainerDefaultsMixin<RenderBox, _FitRowParentData> {
+  _RenderSingleLineFitRow(this._preferredGap, this._minGap);
+
+  double _preferredGap;
+  double _minGap;
+
+  set preferredGap(double value) {
+    if (_preferredGap == value) return;
+    _preferredGap = value;
+    markNeedsLayout();
+  }
+
+  set minGap(double value) {
+    if (_minGap == value) return;
+    _minGap = value;
+    markNeedsLayout();
+  }
+
   @override
   void setupParentData(RenderBox child) {
     if (child.parentData is! _FitRowParentData) {
       child.parentData = _FitRowParentData();
     }
+  }
+
+  int _fitCount(List<RenderBox> items, double maxW, double gap) {
+    var x = 0.0;
+    var count = 0;
+    for (final item in items) {
+      final next = x + gap + item.size.width;
+      if (next <= maxW + 0.01) {
+        x = next;
+        count++;
+      } else {
+        break;
+      }
+    }
+    return count;
   }
 
   @override
@@ -246,40 +300,49 @@ class _RenderSingleLineFitRow extends RenderBox
       minHeight: 0,
       maxHeight: maxH,
     );
-    var x = 0.0;
-    var overflowed = false;
-    var usedH = 0.0;
-
+    final items = <RenderBox>[];
     var child = firstChild;
     while (child != null) {
       final pd = child.parentData! as _FitRowParentData;
       child.layout(childConstraints, parentUsesSize: true);
-      final w = child.size.width;
-      final h = child.size.height;
-      if (w <= 0) {
-        pd.visible = false;
-        pd.offset = Offset.zero;
-      } else if (!overflowed && x + w <= maxW + 0.01) {
-        pd.visible = true;
-        pd.offset = Offset(x, 0);
-        x += w;
-        if (h > usedH) usedH = h;
-      } else {
-        overflowed = true;
-        pd.visible = false;
-        pd.offset = Offset.zero;
+      pd.visible = false;
+      pd.offset = Offset.zero;
+      if (child.size.width > 0) {
+        items.add(child);
       }
       child = pd.nextSibling;
     }
 
-    final height = constraints.hasBoundedHeight ? maxH : usedH;
-    child = firstChild;
-    while (child != null) {
-      final pd = child.parentData! as _FitRowParentData;
-      if (pd.visible) {
-        pd.offset = Offset(pd.offset.dx, (height - child.size.height) / 2);
+    final nPref = _fitCount(items, maxW, _preferredGap);
+    final nMin = _fitCount(items, maxW, _minGap);
+    final count = nMin > nPref ? nMin : nPref;
+
+    var gap = _preferredGap;
+    if (count > 0 && nMin > nPref) {
+      var sumW = 0.0;
+      for (var i = 0; i < count; i++) {
+        sumW += items[i].size.width;
       }
-      child = pd.nextSibling;
+      gap = ((maxW - sumW) / count).clamp(_minGap, _preferredGap);
+    }
+
+    var x = 0.0;
+    var usedH = 0.0;
+    for (var i = 0; i < count; i++) {
+      final item = items[i];
+      final pd = item.parentData! as _FitRowParentData;
+      pd.visible = true;
+      x += gap;
+      pd.offset = Offset(x, 0);
+      x += item.size.width;
+      if (item.size.height > usedH) usedH = item.size.height;
+    }
+
+    final height = constraints.hasBoundedHeight ? maxH : usedH;
+    for (var i = 0; i < count; i++) {
+      final item = items[i];
+      final pd = item.parentData! as _FitRowParentData;
+      pd.offset = Offset(pd.offset.dx, (height - item.size.height) / 2);
     }
     size = constraints.constrain(Size(x, height));
   }

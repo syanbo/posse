@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -301,4 +302,206 @@ exit 2
 		time.Sleep(25 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for switched account refresh; store=%+v", d.usage.store.List(time.Now()))
+}
+
+// 切号工具只切了系统钥匙串/桌面登录态、未更新 antigravity-oauth-token 里的 id_token_email 时，
+// 应以 agy 实际运行日志认证出的邮箱为准，且后续快照与冷重启不得被旧文件覆写回去。
+func TestAntigravityLogAccountOverridesStaleAuthFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	authPath := usage.AntigravityAuthPath(home)
+	if err := os.MkdirAll(filepath.Dir(authPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(authPath, []byte(`{"id_token_email":"stale@gmail.com"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-time.Hour)
+	_ = os.Chtimes(authPath, past, past)
+
+	binDir := filepath.Join(home, "fakebin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fakeAgy := filepath.Join(binDir, "agy")
+	script := `#!/bin/sh
+cmd="$4"
+log=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--log-file" ]; then
+    log="$2"
+    shift 2
+    continue
+  fi
+  shift
+done
+if [ -n "$log" ]; then
+  echo "I1209 15:25:40.894269 1 server_oauth.go:251] applyAuthResult: email=live@gmail.com, authMethod=consumer, quotaProject=" >"$log"
+fi
+if [ "$cmd" = /usage ]; then
+  cat <<'JSON'
+{"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.85}]}]}}}
+JSON
+  exit 0
+fi
+if [ "$cmd" = /credits ]; then
+  cat <<'JSON'
+{"status":"SUCCESS","num_turns":0,"command":{"name":"credits","data":{"remaining_credits":12}}}
+JSON
+  exit 0
+fi
+exit 2
+`
+	if err := os.WriteFile(fakeAgy, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	d := &Daemon{cfg: Config{Home: home, HistoryRoots: &history.Roots{Home: home}}}
+	d.agents.path = binDir
+	d.usage.store = usage.Open(home)
+	d.usage.store.SetGrokCloudOff(true)
+	d.usage.store.SetCodexOff(true)
+	oldAt := time.Now().Add(-time.Minute).UnixMilli()
+	d.usage.store.Update(usage.Usage{
+		Agent:     "antigravity",
+		Account:   "stale@gmail.com",
+		Plan:      "Google AI Ultra",
+		Windows:   []usage.Window{{QuotaID: "gemini-5h", Name: "Gemini Models", Percent: 50, Minutes: 300}},
+		UpdatedAt: oldAt,
+	})
+
+	d.antigravityAsk(context.Background(), true)
+	list := d.usage.store.List(time.Now())
+	if len(list) != 1 || list[0].Account != "live@gmail.com" || list[0].Plan != "" || len(list[0].Windows) != 1 || list[0].AICredits == nil || list[0].AICredits.Remaining != 12 {
+		t.Fatalf("after live refresh = %+v", list)
+	}
+
+	// 后续快照刷新时，旧文件未变更，不得把 live@gmail.com 覆盖回 stale@gmail.com。
+	st := d.usageSnapshot(true)
+	if len(st.Usages) != 1 || st.Usages[0].Account != "live@gmail.com" || len(st.Usages[0].Windows) != 1 {
+		t.Fatalf("snapshot reverted live account to stale file: %+v", st.Usages)
+	}
+
+	// 模拟常驻进程重启（冷启动），旧文件 mtime 早于最近读数，也不得清空 live@gmail.com。
+	d2 := &Daemon{cfg: Config{Home: home, HistoryRoots: &history.Roots{Home: home}}}
+	d2.agents.path = binDir
+	d2.usage.store = usage.Open(home)
+	d2.usage.store.SetGrokCloudOff(true)
+	d2.usage.store.SetCodexOff(true)
+	st2 := d2.usageSnapshot(false)
+	if len(st2.Usages) != 1 || st2.Usages[0].Account != "live@gmail.com" || len(st2.Usages[0].Windows) != 1 {
+		t.Fatalf("cold restart reverted live account to stale file: %+v", st2.Usages)
+	}
+
+	// 一旦本地 OAuth 文件真的被更新为另一个新账号，应立即感知切号。
+	if err := os.WriteFile(authPath, []byte(`{"id_token_email":"third@gmail.com"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(authPath, future, future)
+	st3 := d2.usageSnapshot(false)
+	if len(st3.Usages) != 1 || st3.Usages[0].Account != "third@gmail.com" || len(st3.Usages[0].Windows) != 0 {
+		t.Fatalf("updated auth file did not trigger switch: %+v", st3.Usages)
+	}
+
+	// 场景补充 1：切回旧文件原账号 stale@gmail.com（mtime 推进）时，必须清除 live 缓存并识别为切号。
+	d.antigravityAsk(context.Background(), true) // d.live 仍为 live@gmail.com
+	if err := os.WriteFile(authPath, []byte(`{"id_token_email":"stale@gmail.com"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	future2 := time.Now().Add(4 * time.Second)
+	_ = os.Chtimes(authPath, future2, future2)
+	if got := d.activeAntigravityAccount(); got != "stale@gmail.com" {
+		t.Fatalf("rewriting auth file back to original email = %q, want stale@gmail.com", got)
+	}
+
+	// 场景补充 2：先删除凭据文件再重建为另一个账号，必须清除 live 缓存并感知新文件。
+	d.antigravityAsk(context.Background(), true)
+	_ = os.Remove(authPath)
+	_ = d.activeAntigravityAccount()
+	if err := os.WriteFile(authPath, []byte(`{"id_token_email":"recreated@gmail.com"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	future3 := time.Now().Add(6 * time.Second)
+	_ = os.Chtimes(authPath, future3, future3)
+	if got := d.activeAntigravityAccount(); got != "recreated@gmail.com" {
+		t.Fatalf("recreated auth file = %q, want recreated@gmail.com", got)
+	}
+}
+
+// /usage 失败（如无百分比配额桶）而 /credits 返回无积分钱包时，不得因旧文件账号与钥匙串账号不同触发无限重查。
+func TestAntigravityUsageFailWithKeychainCreditsDoesNotLoop(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	authPath := usage.AntigravityAuthPath(home)
+	if err := os.MkdirAll(filepath.Dir(authPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(authPath, []byte(`{"id_token_email":"stale@gmail.com"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-time.Hour)
+	_ = os.Chtimes(authPath, past, past)
+
+	countFile := filepath.Join(home, "calls.log")
+	binDir := filepath.Join(home, "fakebin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fakeAgy := filepath.Join(binDir, "agy")
+	script := `#!/bin/sh
+cmd="$4"
+echo "$cmd" >> "` + countFile + `"
+log=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--log-file" ]; then
+    log="$2"
+    shift 2
+    continue
+  fi
+  shift
+done
+if [ -n "$log" ]; then
+  echo "I1209 15:25:40.894269 1 server_oauth.go:251] applyAuthResult: email=live@gmail.com, authMethod=consumer, quotaProject=" >"$log"
+fi
+if [ "$cmd" = /usage ]; then
+  echo '{"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[]}}}'
+  exit 0
+fi
+if [ "$cmd" = /credits ]; then
+  echo '{"status":"ERROR","num_turns":0,"error":"/credits failed: retrieving credits: no credits info found"}'
+  exit 1
+fi
+exit 2
+`
+	if err := os.WriteFile(fakeAgy, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	d := &Daemon{cfg: Config{Home: home, HistoryRoots: &history.Roots{Home: home}}}
+	d.agents.path = binDir
+	d.usage.store = usage.Open(home)
+	d.usage.store.SetGrokCloudOff(true)
+	d.usage.store.SetCodexOff(true)
+	d.usage.store.Update(usage.Usage{
+		Agent:     "antigravity",
+		Account:   "stale@gmail.com",
+		Windows:   []usage.Window{{QuotaID: "gemini-5h", Name: "Gemini Models", Percent: 10, Minutes: 300}},
+		UpdatedAt: time.Now().Add(-time.Minute).UnixMilli(),
+	})
+
+	d.antigravityAsk(context.Background(), true)
+	time.Sleep(150 * time.Millisecond)
+
+	b, err := os.ReadFile(countFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected exactly 2 calls (/usage + /credits), got %d: %v", len(lines), lines)
+	}
+	if got := d.activeAntigravityAccount(); got != "live@gmail.com" {
+		t.Fatalf("active account = %q, want live@gmail.com", got)
+	}
 }

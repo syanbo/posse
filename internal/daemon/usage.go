@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -40,31 +41,47 @@ const (
 	antigravityEvery = 5 * time.Minute
 )
 
+type antigravityAuthSnap struct {
+	exists  bool
+	path    string
+	mod     time.Time
+	size    int64
+	account string
+}
+
+func sameAntigravityAuthSnap(a, b antigravityAuthSnap) bool {
+	return a.exists == b.exists &&
+		a.path == b.path &&
+		a.mod.Equal(b.mod) &&
+		a.size == b.size &&
+		strings.EqualFold(a.account, b.account)
+}
+
 type usageState struct {
 	store *usage.Store // 测试里为空
 	grok  *usage.GrokLog
 	http  *http.Client
 
-	mu                     sync.Mutex
-	grokAt                 time.Time
-	codexAt                map[string]time.Time // 按会话文件
-	claudeMod              time.Time            // 上次读 Claude 缓存时文件的修改时间
-	claudeAt               time.Time            // statusLine 上报时上次看缓存的时间
-	claudeAccount          string
-	claudePlan             string
-	grokCloudAt            time.Time
-	grokCloudBusy          bool
-	codexAskAt             time.Time
-	codexPending           chan struct{}
-	codexError             string
-	antigravityAt          time.Time
-	antigravityPending     chan struct{}
-	antigravityAuthPath    string
-	antigravityAuthMod     time.Time
-	antigravityAuthSize    int64
-	antigravityAuthValid   bool
-	antigravityAuthAccount string
-	disabled               []string // 上次给界面读数时关掉的 agent，用来认出重新打开的
+	mu                      sync.Mutex
+	grokAt                  time.Time
+	codexAt                 map[string]time.Time // 按会话文件
+	claudeMod               time.Time            // 上次读 Claude 缓存时文件的修改时间
+	claudeAt                time.Time            // statusLine 上报时上次看缓存的时间
+	claudeAccount           string
+	claudePlan              string
+	grokCloudAt             time.Time
+	grokCloudBusy           bool
+	codexAskAt              time.Time
+	codexPending            chan struct{}
+	codexError              string
+	antigravityAt           time.Time
+	antigravityPending      chan struct{}
+	antigravityAuthCached   bool
+	antigravityAuthSnap     antigravityAuthSnap
+	antigravityLiveAccount  string              // agy 实际认证生效的邮箱（优先于未更新的本地旧凭据文件）
+	antigravityLiveAt       time.Time           // 确认运行态账号的时间戳
+	antigravityLiveFileSnap antigravityAuthSnap // 确认运行态账号时本地凭据文件的快照
+	disabled                []string            // 上次给界面读数时关掉的 agent，用来认出重新打开的
 }
 
 // usageStatus 随 daemon.status 给界面。
@@ -101,47 +118,101 @@ func (d *Daemon) usageStart() {
 	d.grokCloudUsage(false)
 }
 
-// antigravityAuthAccount 读取 agy 本地 OAuth 凭据里的当前账号邮箱，按文件修改时间与大小缓存以减少重复读盘。
-func (d *Daemon) antigravityAuthAccount() string {
+// readAntigravityAuthSnap 读取 agy 本地 OAuth 凭据快照，按路径、修改时间与大小缓存以减少重复读盘。
+// 返回值幂等，不依赖一次性 changed 标志，避免并发调用消费掉文件变更信号。
+func (d *Daemon) readAntigravityAuthSnap() antigravityAuthSnap {
 	home := d.agentDataHome()
 	path := usage.AntigravityAuthPath(home)
 	if path == "" {
-		return ""
+		return antigravityAuthSnap{}
 	}
 	fi, err := os.Stat(path)
 	if err != nil {
+		snap := antigravityAuthSnap{path: path}
 		d.usage.mu.Lock()
-		d.usage.antigravityAuthPath = ""
-		d.usage.antigravityAuthValid = false
-		d.usage.antigravityAuthAccount = ""
+		d.usage.antigravityAuthCached = true
+		d.usage.antigravityAuthSnap = snap
 		d.usage.mu.Unlock()
-		return ""
+		return snap
 	}
 	d.usage.mu.Lock()
-	if d.usage.antigravityAuthValid && d.usage.antigravityAuthPath == path &&
-		d.usage.antigravityAuthMod.Equal(fi.ModTime()) && d.usage.antigravityAuthSize == fi.Size() {
-		account := d.usage.antigravityAuthAccount
+	if d.usage.antigravityAuthCached && d.usage.antigravityAuthSnap.exists &&
+		d.usage.antigravityAuthSnap.path == path &&
+		d.usage.antigravityAuthSnap.mod.Equal(fi.ModTime()) &&
+		d.usage.antigravityAuthSnap.size == fi.Size() {
+		snap := d.usage.antigravityAuthSnap
 		d.usage.mu.Unlock()
-		return account
+		return snap
 	}
 	d.usage.mu.Unlock()
+
 	account := usage.AntigravityAccount(home)
+	snap := antigravityAuthSnap{
+		exists:  true,
+		path:    path,
+		mod:     fi.ModTime(),
+		size:    fi.Size(),
+		account: account,
+	}
 	d.usage.mu.Lock()
-	d.usage.antigravityAuthPath = path
-	d.usage.antigravityAuthMod = fi.ModTime()
-	d.usage.antigravityAuthSize = fi.Size()
-	d.usage.antigravityAuthValid = true
-	d.usage.antigravityAuthAccount = account
+	d.usage.antigravityAuthCached = true
+	d.usage.antigravityAuthSnap = snap
 	d.usage.mu.Unlock()
-	return account
+	return snap
 }
 
-// syncAntigravityAccount 同步 agy 本地凭据中的账号；若检测到切号且允许刷新，立即触发一次强制查询。
+// recordAntigravityLiveAccount 记录 agy 实际查询日志确认的当前生效账号及其基准文件快照。
+func (d *Daemon) recordAntigravityLiveAccount(account string, at time.Time, fileSnap antigravityAuthSnap) {
+	account = strings.TrimSpace(account)
+	if account == "" {
+		return
+	}
+	d.usage.mu.Lock()
+	d.usage.antigravityLiveAccount = account
+	d.usage.antigravityLiveAt = at
+	d.usage.antigravityLiveFileSnap = fileSnap
+	d.usage.mu.Unlock()
+}
+
+// activeAntigravityAccount 返回当前应生效的 Antigravity 账号：
+// 若本地 OAuth 凭据文件在确认运行态账号之后被新建或改写（包括切回旧文件原账号、先删后建），
+// 立即以最新文件为准并清空过期运行态缓存；否则优先采用 agy 实际认证确认的运行态账号，
+// 冷启动阶段也避免用修改时间早于最近读数的陈旧凭据文件覆盖 usage.json 中已确认的真实账号。
+func (d *Daemon) activeAntigravityAccount() string {
+	snap := d.readAntigravityAuthSnap()
+	d.usage.mu.Lock()
+	live := d.usage.antigravityLiveAccount
+	liveAt := d.usage.antigravityLiveAt
+	liveFileSnap := d.usage.antigravityLiveFileSnap
+	if live != "" && snap.exists && snap.account != "" {
+		fileUpdatedSinceLive := !sameAntigravityAuthSnap(snap, liveFileSnap) || snap.mod.After(liveAt)
+		if fileUpdatedSinceLive {
+			d.usage.antigravityLiveAccount = ""
+			d.usage.antigravityLiveAt = time.Time{}
+			d.usage.antigravityLiveFileSnap = antigravityAuthSnap{}
+			d.usage.mu.Unlock()
+			return snap.account
+		}
+	}
+	d.usage.mu.Unlock()
+	if live != "" {
+		return live
+	}
+	if snap.exists && snap.account != "" && d.usage.store != nil {
+		if storedAccount, updatedAt := d.usage.store.AccountMeta("antigravity"); storedAccount != "" &&
+			!strings.EqualFold(storedAccount, snap.account) && updatedAt > 0 && snap.mod.UnixMilli() <= updatedAt {
+			return storedAccount
+		}
+	}
+	return snap.account
+}
+
+// syncAntigravityAccount 同步 Antigravity 当前活跃账号；若检测到切号且允许刷新，立即触发一次强制查询。
 func (d *Daemon) syncAntigravityAccount(triggerRefresh bool) string {
 	if !d.usageAgentOn("antigravity") {
 		return ""
 	}
-	account := d.antigravityAuthAccount()
+	account := d.activeAntigravityAccount()
 	if account == "" {
 		return ""
 	}
@@ -152,6 +223,10 @@ func (d *Daemon) syncAntigravityAccount(triggerRefresh bool) string {
 }
 
 func (d *Daemon) antigravityAsk(ctx context.Context, force bool) {
+	d.antigravityAskInner(ctx, force, true)
+}
+
+func (d *Daemon) antigravityAskInner(ctx context.Context, force, allowResync bool) {
 	if !d.usageAgentOn("antigravity") || ctx.Err() != nil {
 		return
 	}
@@ -176,46 +251,68 @@ func (d *Daemon) antigravityAsk(ctx context.Context, force bool) {
 		done = make(chan struct{})
 		s.antigravityAt, s.antigravityPending = time.Now(), done
 		go func() {
-			account := usage.AntigravityAccount(d.agentDataHome())
-			sameAccount := func() bool {
-				if account == "" {
-					return true
-				}
-				cur := usage.AntigravityAccount(d.agentDataHome())
-				return cur == "" || strings.EqualFold(cur, account)
+			startSnap := d.readAntigravityAuthSnap()
+			baseAccount := d.activeAntigravityAccount()
+			fileSwitched := func() bool {
+				cur := d.readAntigravityAuthSnap()
+				return !sameAntigravityAuthSnap(cur, startSnap) && cur.exists && cur.account != ""
 			}
-			queryCtx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			// 放宽至 30s 与 codex/grok 一致，避免网络波动时 12s 刚到就被 SIGKILL。
+			queryCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			env := term.Environ(nil)
-			u, err := usage.FetchAntigravity(queryCtx, executable, env, time.Now())
+			u, usageLogAccount, err := usage.FetchAntigravityAccount(queryCtx, executable, env, time.Now())
 			cancel()
+			resolvedAccount := baseAccount
+			if !fileSwitched() && usageLogAccount != "" {
+				resolvedAccount = usageLogAccount
+				d.recordAntigravityLiveAccount(usageLogAccount, time.Now(), startSnap)
+			}
 			if err != nil {
 				log.Printf("antigravity usage: %v", err)
-			} else if d.usageAgentOn("antigravity") && sameAccount() {
-				if u.Account == "" {
-					u.Account = account
+				if d.usageAgentOn("antigravity") && !fileSwitched() && usageLogAccount != "" {
+					s.store.SyncAntigravityAccount(usageLogAccount)
+				}
+			} else if d.usageAgentOn("antigravity") && !fileSwitched() {
+				u.Account = cmp.Or(u.Account, resolvedAccount)
+				if u.Account != "" {
+					resolvedAccount = u.Account
 				}
 				u.UpdatedAt = time.Now().UnixMilli()
 				s.store.Update(u)
 			}
-			if d.usageAgentOn("antigravity") && sameAccount() {
-				creditsCtx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-				credits, err := usage.FetchAntigravityCredits(creditsCtx, executable, env, time.Now())
+			creditsSwitched := false
+			if d.usageAgentOn("antigravity") && !fileSwitched() {
+				creditsCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				credits, credAccount, err := usage.FetchAntigravityCreditsAccount(creditsCtx, executable, env, time.Now())
 				cancel()
 				if err != nil {
 					log.Printf("antigravity credits: %v", err)
-				} else if d.usageAgentOn("antigravity") && sameAccount() {
-					s.store.UpdateAntigravityCreditsFor(account, credits)
+				} else if d.usageAgentOn("antigravity") && !fileSwitched() {
+					// 仅当同轮 /usage 与 /credits 均从日志明确识别出不同账号时，才判定中途发生钥匙串切号。
+					if usageLogAccount != "" && credAccount != "" && !strings.EqualFold(usageLogAccount, credAccount) {
+						d.recordAntigravityLiveAccount(credAccount, time.Now(), startSnap)
+						creditsSwitched = true
+					} else {
+						targetAccount := cmp.Or(credAccount, resolvedAccount)
+						if credAccount != "" {
+							d.recordAntigravityLiveAccount(credAccount, time.Now(), startSnap)
+							if usageLogAccount == "" {
+								s.store.SyncAntigravityAccount(credAccount)
+							}
+						}
+						s.store.UpdateAntigravityCreditsFor(targetAccount, credits)
+					}
 				}
 			}
-			resync := !sameAccount()
+			resync := allowResync && (fileSwitched() || creditsSwitched)
 			s.mu.Lock()
 			s.antigravityPending = nil
 			close(done)
 			s.mu.Unlock()
-			// 查询过程中如果用户再次切号，立即为新账号补查一次，避免停留在空白占位。
+			// 查询过程中如果用户再次切号，最多立即补查一次，避免停留在空白占位或出现自激循环。
 			if resync && d.usageAgentOn("antigravity") {
 				d.syncAntigravityAccount(false)
-				go d.antigravityAsk(context.Background(), true)
+				go d.antigravityAskInner(context.Background(), true, false)
 			}
 		}()
 	}

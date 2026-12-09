@@ -43,6 +43,7 @@ class ContextMeter extends StatefulWidget {
     required this.model,
     this.read,
     this.send,
+    this.gap = statusLineGap,
   });
 
   final SessionTab tab;
@@ -53,6 +54,9 @@ class ContextMeter extends StatefulWidget {
 
   /// 测试里替换写终端。
   final ContextSender? send;
+
+  /// 前面空出的宽度；由外层自适应行统一排间距时传 0。
+  final double gap;
 
   @override
   State<ContextMeter> createState() => _ContextMeterState();
@@ -199,7 +203,7 @@ class _ContextMeterState extends State<ContextMeter> {
     if (percent == null) {
       if (tokens == null) return const SizedBox.shrink();
       return Padding(
-        padding: const EdgeInsets.only(left: statusLineGap),
+        padding: EdgeInsets.only(left: widget.gap),
         child: GestureDetector(
           key: const Key('context-meter'),
           behavior: HitTestBehavior.opaque,
@@ -230,7 +234,7 @@ class _ContextMeterState extends State<ContextMeter> {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const SizedBox(width: 12),
+            if (widget.gap > 0) SizedBox(width: widget.gap),
             SizedBox.square(
               dimension: Ic.glyph,
               child: Center(
@@ -246,7 +250,7 @@ class _ContextMeterState extends State<ContextMeter> {
                 ),
               ),
             ),
-            const SizedBox(width: 4),
+            const SizedBox(width: 2),
             Text('$percent%', style: statusLineStyle(color)),
           ],
         ),

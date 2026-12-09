@@ -1,6 +1,8 @@
 package usage
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -51,34 +54,194 @@ func AntigravityAccount(home string) string {
 
 // FetchAntigravity 用 agy 自己的账号和配额查询。临时目录避免加载当前项目的配置。
 func FetchAntigravity(ctx context.Context, executable string, env []string, now time.Time) (Usage, error) {
-	out, err := runAntigravityQuery(ctx, executable, env, "/usage")
-	if err != nil {
-		return Usage{}, err
-	}
-	return parseAntigravityUsage(out, now)
+	u, _, err := FetchAntigravityAccount(ctx, executable, env, now)
+	return u, err
 }
 
-func runAntigravityQuery(ctx context.Context, executable string, env []string, query string) ([]byte, error) {
+// FetchAntigravityAccount 查询 /usage，并在失败时也返回 agy 日志中已确认的当前认证账号，避免后续流程误判切号。
+func FetchAntigravityAccount(ctx context.Context, executable string, env []string, now time.Time) (Usage, string, error) {
+	out, logAccount, err := runAntigravityQuery(ctx, executable, env, "/usage")
+	if err != nil {
+		return Usage{}, logAccount, err
+	}
+	u, err := parseAntigravityUsage(out, now)
+	if err != nil {
+		return Usage{}, logAccount, err
+	}
+	u.Account = cmp.Or(u.Account, logAccount)
+	return u, cmp.Or(u.Account, logAccount), nil
+}
+
+func runAntigravityQuery(ctx context.Context, executable string, env []string, query string) ([]byte, string, error) {
 	dir, err := os.MkdirTemp("", "posse-agy-usage-")
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer os.RemoveAll(dir)
-	cmd := exec.CommandContext(ctx, executable, "--settings", `{"disableSlashCommands":false}`, "-p", query, "--output-format", "json", "--print-timeout", "10s")
+	logPath := filepath.Join(dir, "agy.log")
+	// 保持前 8 个参数顺序不变，--log-file 放末尾以拿到本次实际认证生效的账号与失败诊断。
+	cmd := exec.CommandContext(ctx, executable,
+		"--settings", `{"disableSlashCommands":false}`,
+		"-p", query,
+		"--output-format", "json",
+		"--print-timeout", "25s",
+		"--log-file", logPath,
+	)
 	cmd.Dir, cmd.Env = dir, env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = time.Second
-	out, err := cmd.Output()
-	if err != nil {
-		return out, fmt.Errorf("agy %s: %w", query, err)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	runErr := cmd.Run()
+	logBytes := readFileLimited(logPath, 2<<20)
+	account := parseAntigravityLogAccount(logBytes)
+	out := stdout.Bytes()
+	if runErr != nil {
+		if detail := antigravityQueryErrorDetail(out, stderr.Bytes(), logBytes); detail != "" {
+			return out, account, fmt.Errorf("agy %s: %w (%s)", query, runErr, detail)
+		}
+		return out, account, fmt.Errorf("agy %s: %w", query, runErr)
 	}
-	return out, nil
+	return out, account, nil
+}
+
+func readFileLimited(path string, limit int64) []byte {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || fi.Size() <= limit {
+		b, _ := io.ReadAll(io.LimitReader(f, limit))
+		return b
+	}
+	// 超大日志时取头段（含启动认证邮箱）与尾段（含最终退出报错），避免漏掉末尾错误行。
+	headLen := limit / 4
+	tailLen := limit - headLen
+	head, _ := io.ReadAll(io.LimitReader(f, headLen))
+	if _, err := f.Seek(fi.Size()-tailLen, io.SeekStart); err != nil {
+		return head
+	}
+	tail, _ := io.ReadAll(io.LimitReader(f, tailLen))
+	out := make([]byte, 0, len(head)+1+len(tail))
+	out = append(out, head...)
+	out = append(out, '\n')
+	out = append(out, tail...)
+	return out
+}
+
+// parseAntigravityLogAccount 从 agy 运行日志里提取本次实际认证生效的账号邮箱。
+// agy 走 ChainedAuth（macOS 上优先系统钥匙串），只读 antigravity-oauth-token 会与切号工具脱节。
+func parseAntigravityLogAccount(logBytes []byte) string {
+	var email string
+	for _, raw := range strings.Split(string(logBytes), "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		if _, after, ok := strings.Cut(line, "applyAuthResult: email="); ok {
+			cand, _, _ := strings.Cut(after, ",")
+			if cand = cleanAntigravityEmail(cand); cand != "" {
+				email = cand
+			}
+			continue
+		}
+		if _, after, ok := strings.Cut(line, "OAuth: authenticated successfully as "); ok {
+			if cand := cleanAntigravityEmail(after); cand != "" {
+				email = cand
+			}
+		}
+	}
+	return email
+}
+
+func cleanAntigravityEmail(s string) string {
+	fields := strings.Fields(s)
+	if len(fields) == 0 {
+		return ""
+	}
+	cand := strings.Trim(fields[0], ",;\"'")
+	if !strings.Contains(cand, "@") {
+		return ""
+	}
+	return cand
+}
+
+func antigravityQueryErrorDetail(stdout, stderr, logBytes []byte) string {
+	var payload struct {
+		Error string `json:"error"`
+	}
+	if len(stdout) > 0 && json.Unmarshal(stdout, &payload) == nil {
+		if s := compactErrorLine(payload.Error); s != "" {
+			return s
+		}
+	}
+	if s := lastNonEmptyErrorLine(stderr); s != "" {
+		return s
+	}
+	for _, raw := range slices.Backward(strings.Split(string(logBytes), "\n")) {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		// glog 错误行以 E<MMDD> 开头，跳过未认证前启动阶段的常规噪声，取最后一条真实报错。
+		if strings.HasPrefix(line, "E") && len(line) > 1 && line[1] >= '0' && line[1] <= '9' {
+			if _, msg, ok := strings.Cut(line, "] "); ok {
+				if s := compactErrorLine(msg); s != "" {
+					return s
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func lastNonEmptyErrorLine(b []byte) string {
+	for _, raw := range slices.Backward(strings.Split(string(b), "\n")) {
+		if s := compactErrorLine(raw); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+var (
+	reBearerToken = regexp.MustCompile(`(?i)\bBearer\s+\S+`)
+	reGoogleToken = regexp.MustCompile(`\b(?:ya29\.[A-Za-z0-9._-]+|1//[A-Za-z0-9._-]+)`)
+	reQuerySecret = regexp.MustCompile(`(?i)\b(access_token|refresh_token|client_secret|id_token)=[^&\s"']+`)
+)
+
+func redactSensitiveError(s string) string {
+	s = reBearerToken.ReplaceAllString(s, "Bearer [REDACTED]")
+	s = reGoogleToken.ReplaceAllString(s, "[REDACTED]")
+	s = reQuerySecret.ReplaceAllString(s, "$1=[REDACTED]")
+	return s
+}
+
+func compactErrorLine(s string) string {
+	s = strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
+	if s == "" {
+		return ""
+	}
+	s = redactSensitiveError(s)
+	runes := []rune(s)
+	if len(runes) > 200 {
+		return string(runes[:200]) + "..."
+	}
+	return s
 }
 
 // FetchAntigravityCredits 读取原生 /credits。nil 且无错误表示 agy 明确没有可用的积分数据。
 func FetchAntigravityCredits(ctx context.Context, executable string, env []string, now time.Time) (*AICredits, error) {
-	out, queryErr := runAntigravityQuery(ctx, executable, env, "/credits")
+	credits, _, err := FetchAntigravityCreditsAccount(ctx, executable, env, now)
+	return credits, err
+}
+
+// FetchAntigravityCreditsAccount 读取原生 /credits 并返回本次查询实际认证的账号邮箱。
+func FetchAntigravityCreditsAccount(ctx context.Context, executable string, env []string, now time.Time) (*AICredits, string, error) {
+	out, logAccount, queryErr := runAntigravityQuery(ctx, executable, env, "/credits")
 	var data struct {
 		Status  string `json:"status"`
 		Turns   *int   `json:"num_turns"`
@@ -92,23 +255,23 @@ func FetchAntigravityCredits(ctx context.Context, executable string, env []strin
 	}
 	if err := json.Unmarshal(out, &data); err != nil {
 		if queryErr != nil {
-			return nil, queryErr
+			return nil, logAccount, queryErr
 		}
-		return nil, fmt.Errorf("agy /credits did not return JSON: %w", err)
+		return nil, logAccount, fmt.Errorf("agy /credits did not return JSON: %w", err)
 	}
 	if data.Status == "ERROR" && data.Turns != nil && *data.Turns == 0 &&
 		data.Error == "/credits failed: retrieving credits: no credits info found" {
-		return nil, nil
+		return nil, logAccount, nil
 	}
 	if queryErr != nil {
-		return nil, queryErr
+		return nil, logAccount, queryErr
 	}
 	remaining := data.Command.Data.Remaining
 	if data.Status != "SUCCESS" || data.Turns == nil || *data.Turns != 0 ||
 		data.Command.Name != "credits" || remaining == nil || *remaining < 0 {
-		return nil, fmt.Errorf("agy did not return an AI credit balance")
+		return nil, logAccount, fmt.Errorf("agy did not return an AI credit balance")
 	}
-	return &AICredits{Remaining: *remaining, At: now.UnixMilli()}, nil
+	return &AICredits{Remaining: *remaining, At: now.UnixMilli()}, logAccount, nil
 }
 
 // UpdateAntigravityCredits 只更新余额，额度池可在其间独立刷新。

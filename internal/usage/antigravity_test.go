@@ -248,3 +248,142 @@ func TestAntigravityAccountAndSwitch(t *testing.T) {
 		t.Fatalf("after merge switch = %+v", got)
 	}
 }
+
+func TestAntigravityLogAccountAndErrorDetail(t *testing.T) {
+	t.Run("extracts live account from agy log file", func(t *testing.T) {
+		exe := filepath.Join(t.TempDir(), "agy")
+		script := `#!/bin/sh
+log=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--log-file" ]; then
+    log="$2"
+    shift 2
+    continue
+  fi
+  shift
+done
+if [ -n "$log" ]; then
+  cat <<'LOG' >"$log"
+I1209 15:25:40.894220 1 auth.go:180] ChainedAuth: authenticated via keyring (effective: keyring)
+I1209 15:25:40.894269 1 server_oauth.go:251] applyAuthResult: email=keychain.user@gmail.com, authMethod=consumer, quotaProject=
+I1209 15:25:40.894290 1 server_oauth.go:258] OAuth: authenticated successfully as keychain.user@gmail.com
+LOG
+fi
+cat <<'JSON'
+{"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.85}]}]}}}
+JSON
+`
+		if err := os.WriteFile(exe, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		u, err := FetchAntigravity(t.Context(), exe, nil, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if u.Account != "keychain.user@gmail.com" {
+			t.Fatalf("account = %q, want keychain.user@gmail.com", u.Account)
+		}
+	})
+
+	t.Run("includes stderr and log diagnostics on exit failure", func(t *testing.T) {
+		exe := filepath.Join(t.TempDir(), "agy")
+		script := `#!/bin/sh
+echo "authentication expired: please re-login" >&2
+exit 1
+`
+		if err := os.WriteFile(exe, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		_, err := FetchAntigravity(t.Context(), exe, nil, time.Now())
+		if err == nil {
+			t.Fatal("expected error")
+		}
+		if got := err.Error(); got == "" || !containsAll(got, "exit status 1", "authentication expired: please re-login") {
+			t.Fatalf("err = %q, want stderr detail included", got)
+		}
+	})
+
+	t.Run("falls back to glog error line when stderr empty", func(t *testing.T) {
+		exe := filepath.Join(t.TempDir(), "agy")
+		script := `#!/bin/sh
+log=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--log-file" ]; then
+    log="$2"
+    shift 2
+    continue
+  fi
+  shift
+done
+if [ -n "$log" ]; then
+  echo "E1209 15:25:40.123456 1 errorreport.go:282] dial tcp: i/o timeout" >"$log"
+fi
+exit 1
+`
+		if err := os.WriteFile(exe, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err := FetchAntigravityCreditsAccount(t.Context(), exe, nil, time.Now())
+		if err == nil {
+			t.Fatal("expected error")
+		}
+		if got := err.Error(); !containsAll(got, "exit status 1", "dial tcp: i/o timeout") {
+			t.Fatalf("err = %q, want glog error detail included", got)
+		}
+	})
+
+	t.Run("redacts tokens and preserves log account when /usage fails", func(t *testing.T) {
+		exe := filepath.Join(t.TempDir(), "agy")
+		script := `#!/bin/sh
+log=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--log-file" ]; then
+    log="$2"
+    shift 2
+    continue
+  fi
+  shift
+done
+if [ -n "$log" ]; then
+  echo "I1209 15:25:40.894269 1 server_oauth.go:251] applyAuthResult: email=free.user@gmail.com, authMethod=consumer, quotaProject=" >"$log"
+fi
+echo "Authorization: Bearer secret_jwt_val ya29.a0AfB_secret refresh_token=1//0g_secret_tok&foo=bar" >&2
+exit 1
+`
+		if err := os.WriteFile(exe, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		_, acct, err := FetchAntigravityAccount(t.Context(), exe, nil, time.Now())
+		if err == nil {
+			t.Fatal("expected error")
+		}
+		if acct != "free.user@gmail.com" {
+			t.Fatalf("log account = %q, want free.user@gmail.com", acct)
+		}
+		got := err.Error()
+		for _, leaked := range []string{"secret_jwt_val", "ya29.a0AfB_secret", "1//0g_secret_tok"} {
+			if containsAll(got, leaked) {
+				t.Fatalf("sensitive token leaked in error: %q", got)
+			}
+		}
+		if !containsAll(got, "Bearer [REDACTED]", "refresh_token=[REDACTED]") {
+			t.Fatalf("redacted markers missing in %q", got)
+		}
+	})
+}
+
+func containsAll(s string, subs ...string) bool {
+	for _, sub := range subs {
+		found := false
+		for i := 0; i+len(sub) <= len(s); i++ {
+			if s[i:i+len(sub)] == sub {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}

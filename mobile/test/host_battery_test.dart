@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:posse_mobile/app_state.dart';
 import 'package:posse_mobile/chat/battery_label.dart';
@@ -39,12 +42,17 @@ class _FakeRpc implements PhoneRpc {
 }
 
 class _ConnectedModel extends PosseAppModel {
-  _ConnectedModel(this.fake) : super(store: MemoryPairingStore());
+  _ConnectedModel(this.fake, {this.fakeLatency})
+    : super(store: MemoryPairingStore());
 
   final PhoneRpc fake;
+  final Duration? fakeLatency;
 
   @override
   PhoneRpc? get rpc => fake;
+
+  @override
+  Duration? get latency => fakeLatency;
 }
 
 void main() {
@@ -212,6 +220,134 @@ void main() {
     await cleared.refreshWorktrees();
     expect(cleared.hostBattery, isNull);
   });
+
+  testWidgets(
+    'SessionTitle shows host battery alongside context and latency on 360dp phone AppBar',
+    (tester) async {
+      // 加载随包 Geist 字体以贴近真机数字/英文排版宽度（Flutter 测试默认 Ahem 把 ASCII 算成全角方块）。
+      final fontBytes = File('assets/fonts/Geist-Regular.ttf').readAsBytesSync();
+      final loader = FontLoader('Geist')
+        ..addFont(Future.value(ByteData.sublistView(fontBytes)));
+      await loader.load();
+
+      tester.view.physicalSize = const Size(360 * 3, 800 * 3);
+      tester.view.devicePixelRatio = 3;
+      addTearDown(tester.view.reset);
+
+      const doneTab = SessionTab(
+        worktreeId: 'r::w',
+        title: 'App全量测试',
+        terminalId: 't1',
+        agent: 'antigravity',
+        sessionId: 's1',
+        state: 'done',
+      );
+      final connected = _ConnectedModel(
+        _FakeRpc((method, _) async {
+          if (method == 'session.context') {
+            return {'known': true, 'percent': 9, 'used': 9000};
+          }
+          return {};
+        }),
+        fakeLatency: const Duration(milliseconds: 72),
+      )..hostBattery = const HostBatteryInfo(percent: 100, plugged: true);
+
+      for (final scale in [1.0, 1.15]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            locale: const Locale('zh'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: posseTheme(Brightness.dark),
+            home: MediaQuery(
+              data: MediaQueryData(
+                size: const Size(360, 800),
+                textScaler: TextScaler.linear(scale),
+              ),
+              child: Scaffold(
+                appBar: AppBar(
+                  titleSpacing: 0,
+                  leading: const BackButton(),
+                  title: SessionTitle(tab: doneTab, model: connected),
+                  actions: [
+                    IconButton(
+                      onPressed: () {},
+                      icon: const Icon(Icons.folder),
+                    ),
+                    IconButton(
+                      onPressed: () {},
+                      icon: const Icon(Icons.more_horiz),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        // _RenderSingleLineFitRow.visitChildrenForSemantics 仅暴露真正可见绘制的子项。
+        expect(find.bySemanticsLabel(RegExp('上下文已用 9%')), findsOneWidget);
+        expect(find.bySemanticsLabel(RegExp('72 毫秒')), findsOneWidget);
+        expect(
+          find.bySemanticsLabel(RegExp('电脑电量 100%')),
+          findsOneWidget,
+          reason: '360dp phone at textScale=$scale should show host battery',
+        );
+      }
+
+      // 带 StatusHex 图标的 working 状态 + 两位数上下文 42% 在 360dp 屏幕也应完整显示电脑电量。
+      const workingTab = SessionTab(
+        worktreeId: 'r::w',
+        title: 'App全量测试',
+        terminalId: 't1',
+        agent: 'antigravity',
+        sessionId: 's2',
+        state: 'working',
+      );
+      final workingModel = _ConnectedModel(
+        _FakeRpc((method, _) async {
+          if (method == 'session.context') {
+            return {'known': true, 'percent': 42, 'used': 42000};
+          }
+          return {};
+        }),
+        fakeLatency: const Duration(milliseconds: 72),
+      )..hostBattery = const HostBatteryInfo(percent: 100, plugged: true);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          theme: posseTheme(Brightness.dark),
+          home: MediaQuery(
+            data: const MediaQueryData(size: Size(360, 800)),
+            child: Scaffold(
+              appBar: AppBar(
+                titleSpacing: 0,
+                leading: const BackButton(),
+                title: SessionTitle(tab: workingTab, model: workingModel),
+                actions: [
+                  IconButton(onPressed: () {}, icon: const Icon(Icons.folder)),
+                  IconButton(
+                    onPressed: () {},
+                    icon: const Icon(Icons.more_horiz),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(tester.takeException(), isNull);
+      expect(find.bySemanticsLabel(RegExp('上下文已用 42%')), findsOneWidget);
+      expect(find.bySemanticsLabel(RegExp('72 毫秒')), findsOneWidget);
+      expect(find.bySemanticsLabel(RegExp('电脑电量 100%')), findsOneWidget);
+    },
+  );
 
   testWidgets(
     'SessionTitle hides battery cleanly without RenderFlex overflow on narrow screen with long tool name',

@@ -111,7 +111,7 @@ func (d *Daemon) antigravityStatusline(ctx context.Context, raw json.RawMessage)
 	}
 	if d.usageAgentOn("antigravity") {
 		email := strings.TrimSpace(p.Payload.Email)
-		active := d.antigravityAuthAccount()
+		active := d.activeAntigravityAccount()
 		// 本地凭据已指向另一账号时，忽略换号前旧 agy 终端上报的额度与档位，防止回写污染新账号。
 		if active == "" || email == "" || strings.EqualFold(active, email) {
 			account := cmp.Or(active, email)

@@ -315,14 +315,20 @@ func (s *Store) Update(u Usage) bool {
 
 // UpdatedAt 是这一家已有读数的时间，没有是 0。
 func (s *Store) UpdatedAt(agent string) int64 {
+	_, at := s.AccountMeta(agent)
+	return at
+}
+
+// AccountMeta 返回这一家已记录的账号邮箱与最近读数时间（毫秒）。
+func (s *Store) AccountMeta(agent string) (string, int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, u := range s.f.Usages {
 		if u.Agent == agent {
-			return u.UpdatedAt
+			return u.Account, u.UpdatedAt
 		}
 	}
-	return 0
+	return "", 0
 }
 
 // List 返回各家的读数。Codex 已过重置时间的窗口标成未知，不能据旧值断言新窗口未使用；
