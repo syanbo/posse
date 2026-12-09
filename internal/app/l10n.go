@@ -117,7 +117,7 @@ func (a *app) languageSettings(c *ui.Context) {
 			sel = i + 1
 		}
 	}
-	settingsCard(c, m.SettingsLanguageTitle(), m.SettingsLanguageNote(), func() {
+	settingsCard(c, m.SettingsLanguageTitle(), "", func() {
 		if segmented(c, &sel, m.SettingsLanguageTitle(), labels...) {
 			tag := ""
 			if sel > 0 {

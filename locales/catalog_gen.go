@@ -5125,22 +5125,6 @@ func (msgs Messages) ChatDefaultModel() string {
 	return Catalog.Format(msgs.locale, "chatDefaultModel", nil)
 }
 
-// ChatGrokNote says "Grok asks for confirmation in each untrusted folder. Press y on the first screen of a new draft session."
-// in the language the app shows.
-//
-// Drafts sidebar row, settings card, or folder action: explanation for
-// GrokNote.
-func ChatGrokNote() string { return In(i18n.Locale()).ChatGrokNote() }
-
-// ChatGrokNote says "Grok asks for confirmation in each untrusted folder. Press y on the first screen of a new draft session."
-// in the language of msgs.
-//
-// Drafts sidebar row, settings card, or folder action: explanation for
-// GrokNote.
-func (msgs Messages) ChatGrokNote() string {
-	return Catalog.Format(msgs.locale, "chatGrokNote", nil)
-}
-
 // ChatOpenFolder says "Open Folder in Finder"
 // in the language the app shows.
 //
@@ -5189,14 +5173,14 @@ func (msgs Messages) ChatSaveDefaultAndStart() string {
 	return Catalog.Format(msgs.locale, "chatSaveDefaultAndStart", nil)
 }
 
-// ChatSettingsNote says "Drafts at the top of the project list opens this folder and adds it as a project on first use. Each agent session get…"
+// ChatSettingsNote says "Default folder for Draft sessions. Empty session folders are removed on close."
 // in the language the app shows.
 //
 // Drafts sidebar row, settings card, or folder action: explanation for
 // SettingsNote.
 func ChatSettingsNote() string { return In(i18n.Locale()).ChatSettingsNote() }
 
-// ChatSettingsNote says "Drafts at the top of the project list opens this folder and adds it as a project on first use. Each agent session get…"
+// ChatSettingsNote says "Default folder for Draft sessions. Empty session folders are removed on close."
 // in the language of msgs.
 //
 // Drafts sidebar row, settings card, or folder action: explanation for
@@ -14477,13 +14461,13 @@ func (msgs Messages) KeysNone() string {
 	return Catalog.Format(msgs.locale, "keysNone", nil)
 }
 
-// KeysNote says "Click a shortcut to replace it. Esc cancels; ⌫ deletes it. Use + at the end of a row to add another shortcut. Menu …"
+// KeysNote says "Click a shortcut to record, ⌫ to clear, Esc to cancel. Conflicts are unbound automatically."
 // in the language the app shows.
 //
 // Keyboard Shortcuts settings: explanation for Note.
 func KeysNote() string { return In(i18n.Locale()).KeysNote() }
 
-// KeysNote says "Click a shortcut to replace it. Esc cancels; ⌫ deletes it. Use + at the end of a row to add another shortcut. Menu …"
+// KeysNote says "Click a shortcut to record, ⌫ to clear, Esc to cancel. Conflicts are unbound automatically."
 // in the language of msgs.
 //
 // Keyboard Shortcuts settings: explanation for Note.
@@ -17543,13 +17527,13 @@ func (msgs Messages) MobileAddressLAN(ip string) string {
 	return Catalog.Format(msgs.locale, "mobileAddressLAN", map[string]any{"ip": ip})
 }
 
-// MobileAddressNote says "The phone must be able to reach it: the same Wi-Fi, Tailscale, or a tunnel to this Mac. If you choose a specific addr…"
+// MobileAddressNote says "When set, phones connect only to this address."
 // in the language the app shows.
 //
 // Mobile page: explanation under the address picker.
 func MobileAddressNote() string { return In(i18n.Locale()).MobileAddressNote() }
 
-// MobileAddressNote says "The phone must be able to reach it: the same Wi-Fi, Tailscale, or a tunnel to this Mac. If you choose a specific addr…"
+// MobileAddressNote says "When set, phones connect only to this address."
 // in the language of msgs.
 //
 // Mobile page: explanation under the address picker.
@@ -17933,13 +17917,13 @@ func (msgs Messages) MobileOthers(count int) string {
 	return Catalog.Format(msgs.locale, "mobileOthers", map[string]any{"count": count})
 }
 
-// MobileOthersNote says "Connected from an older app; codes a phone stopped using after rescanning are here too. After updating Posse Mobile, …"
+// MobileOthersNote says "Legacy or replaced pairing codes."
 // in the language the app shows.
 //
 // Mobile page: explanation under Other Pairings.
 func MobileOthersNote() string { return In(i18n.Locale()).MobileOthersNote() }
 
-// MobileOthersNote says "Connected from an older app; codes a phone stopped using after rescanning are here too. After updating Posse Mobile, …"
+// MobileOthersNote says "Legacy or replaced pairing codes."
 // in the language of msgs.
 //
 // Mobile page: explanation under Other Pairings.
@@ -17947,13 +17931,13 @@ func (msgs Messages) MobileOthersNote() string {
 	return Catalog.Format(msgs.locale, "mobileOthersNote", nil)
 }
 
-// MobileOthersNoteOnline says "{count, plural, one {# of them is} other {# of them are}} connected. Connected from an older app; codes a phone stopp…"
+// MobileOthersNoteOnline says "{count, plural, one {# of them is} other {# of them are}} connected. Legacy or replaced pairing codes."
 // in the language the app shows.
 //
 // Mobile page: explanation under Other Pairings when some are connected.
 func MobileOthersNoteOnline(count int) string { return In(i18n.Locale()).MobileOthersNoteOnline(count) }
 
-// MobileOthersNoteOnline says "{count, plural, one {# of them is} other {# of them are}} connected. Connected from an older app; codes a phone stopp…"
+// MobileOthersNoteOnline says "{count, plural, one {# of them is} other {# of them are}} connected. Legacy or replaced pairing codes."
 // in the language of msgs.
 //
 // Mobile page: explanation under Other Pairings when some are connected.
@@ -17961,13 +17945,13 @@ func (msgs Messages) MobileOthersNoteOnline(count int) string {
 	return Catalog.Format(msgs.locale, "mobileOthersNoteOnline", map[string]any{"count": count})
 }
 
-// MobilePairNote says "Scan the code on the left with Posse Mobile. If you can’t scan it, copy the pairing code and paste it on the app…"
+// MobilePairNote says "Scan with Posse Mobile, or copy and paste the pairing code."
 // in the language the app shows.
 //
 // Mobile page: instructions in the pairing card.
 func MobilePairNote() string { return In(i18n.Locale()).MobilePairNote() }
 
-// MobilePairNote says "Scan the code on the left with Posse Mobile. If you can’t scan it, copy the pairing code and paste it on the app…"
+// MobilePairNote says "Scan with Posse Mobile, or copy and paste the pairing code."
 // in the language of msgs.
 //
 // Mobile page: instructions in the pairing card.
@@ -18655,13 +18639,13 @@ func (msgs Messages) RelayInviteNamePlaceholder() string {
 	return Catalog.Format(msgs.locale, "relayInviteNamePlaceholder", nil)
 }
 
-// RelayInviteNote says "They paste the invite code on the Mobile page of Posse on their own Mac. Names can use only lowercase letters, digits…"
+// RelayInviteNote says "Lowercase letters, digits, dots, and hyphens only."
 // in the language the app shows.
 //
 // Mobile page, Relay card: explanation under the invite row.
 func RelayInviteNote() string { return In(i18n.Locale()).RelayInviteNote() }
 
-// RelayInviteNote says "They paste the invite code on the Mobile page of Posse on their own Mac. Names can use only lowercase letters, digits…"
+// RelayInviteNote says "Lowercase letters, digits, dots, and hyphens only."
 // in the language of msgs.
 //
 // Mobile page, Relay card: explanation under the invite row.
@@ -18683,13 +18667,13 @@ func (msgs Messages) RelayInviteTitle() string {
 	return Catalog.Format(msgs.locale, "relayInviteTitle", nil)
 }
 
-// RelayNote says "When the phone isn’t on the same Wi-Fi, it connects back to this Mac through a relay. Paste the relay invite code y…"
+// RelayNote says "Connect across networks via relay. Paste an invite code to enable."
 // in the language the app shows.
 //
 // Mobile page, Relay card: explanation when no relay is set.
 func RelayNote() string { return In(i18n.Locale()).RelayNote() }
 
-// RelayNote says "When the phone isn’t on the same Wi-Fi, it connects back to this Mac through a relay. Paste the relay invite code y…"
+// RelayNote says "Connect across networks via relay. Paste an invite code to enable."
 // in the language of msgs.
 //
 // Mobile page, Relay card: explanation when no relay is set.
@@ -19151,13 +19135,13 @@ func (msgs Messages) SettingsAboutWindow() string {
 	return Catalog.Format(msgs.locale, "settingsAboutWindow", nil)
 }
 
-// SettingsAgentsNote says "Drag rows to set the display and default priority order (the first enabled agent is selected by default). Disabled ag…"
+// SettingsAgentsNote says "Drag to set default priority. Disabled agents are hidden from new sessions without affecting running ones."
 // in the language the app shows.
 //
 // Note of the Agents card.
 func SettingsAgentsNote() string { return In(i18n.Locale()).SettingsAgentsNote() }
 
-// SettingsAgentsNote says "Drag rows to set the display and default priority order (the first enabled agent is selected by default). Disabled ag…"
+// SettingsAgentsNote says "Drag to set default priority. Disabled agents are hidden from new sessions without affecting running ones."
 // in the language of msgs.
 //
 // Note of the Agents card.
@@ -19177,20 +19161,6 @@ func SettingsAgentsTitle() string { return In(i18n.Locale()).SettingsAgentsTitle
 // Title of the card of agent switches.
 func (msgs Messages) SettingsAgentsTitle() string {
 	return Catalog.Format(msgs.locale, "settingsAgentsTitle", nil)
-}
-
-// SettingsAwakeNote says "While Posse runs, the Mac doesn’t sleep but the display still turns off; the coffee cup in the status bar toggles t…"
-// in the language the app shows.
-//
-// Note of the Prevent Sleep card; quotes the third segment's label.
-func SettingsAwakeNote() string { return In(i18n.Locale()).SettingsAwakeNote() }
-
-// SettingsAwakeNote says "While Posse runs, the Mac doesn’t sleep but the display still turns off; the coffee cup in the status bar toggles t…"
-// in the language of msgs.
-//
-// Note of the Prevent Sleep card; quotes the third segment's label.
-func (msgs Messages) SettingsAwakeNote() string {
-	return Catalog.Format(msgs.locale, "settingsAwakeNote", nil)
 }
 
 // SettingsAwakeTitle says "Prevent Sleep"
@@ -19237,13 +19207,13 @@ func (msgs Messages) SettingsCloseConfirm() string {
 	return Catalog.Format(msgs.locale, "settingsCloseConfirm", nil)
 }
 
-// SettingsCloseNote says "When on, closing a session or terminal that still has a program running (⌘W, the tab, the sidebar or a context menu…"
+// SettingsCloseNote says "Ask before closing running terminals or sessions."
 // in the language the app shows.
 //
 // Note of the Closing Terminals card.
 func SettingsCloseNote() string { return In(i18n.Locale()).SettingsCloseNote() }
 
-// SettingsCloseNote says "When on, closing a session or terminal that still has a program running (⌘W, the tab, the sidebar or a context menu…"
+// SettingsCloseNote says "Ask before closing running terminals or sessions."
 // in the language of msgs.
 //
 // Note of the Closing Terminals card.
@@ -19397,13 +19367,13 @@ func (msgs Messages) SettingsEditorFont() string {
 	return Catalog.Format(msgs.locale, "settingsEditorFont", nil)
 }
 
-// SettingsEditorNote says "Code in files, diffs, blame and the Git log uses this font; while a file tab is in front, ⌘= ⌘- ⌘0 change the e…"
+// SettingsEditorNote says "Applies to code files, diffs, and Markdown preview."
 // in the language the app shows.
 //
 // Note of the Editor card.
 func SettingsEditorNote() string { return In(i18n.Locale()).SettingsEditorNote() }
 
-// SettingsEditorNote says "Code in files, diffs, blame and the Git log uses this font; while a file tab is in front, ⌘= ⌘- ⌘0 change the e…"
+// SettingsEditorNote says "Applies to code files, diffs, and Markdown preview."
 // in the language of msgs.
 //
 // Note of the Editor card.
@@ -19643,20 +19613,6 @@ func (msgs Messages) SettingsInterfaceFontSmoothing() string {
 	return Catalog.Format(msgs.locale, "settingsInterfaceFontSmoothing", nil)
 }
 
-// SettingsInterfaceNote says "The font size is that of body text: notes are 2 points smaller, card titles 2 larger and page titles 4 larger, and li…"
-// in the language the app shows.
-//
-// Note of the Interface card.
-func SettingsInterfaceNote() string { return In(i18n.Locale()).SettingsInterfaceNote() }
-
-// SettingsInterfaceNote says "The font size is that of body text: notes are 2 points smaller, card titles 2 larger and page titles 4 larger, and li…"
-// in the language of msgs.
-//
-// Note of the Interface card.
-func (msgs Messages) SettingsInterfaceNote() string {
-	return Catalog.Format(msgs.locale, "settingsInterfaceNote", nil)
-}
-
 // SettingsInterfaceTitle says "Interface"
 // in the language the app shows.
 //
@@ -19669,20 +19625,6 @@ func SettingsInterfaceTitle() string { return In(i18n.Locale()).SettingsInterfac
 // Title of the Interface card.
 func (msgs Messages) SettingsInterfaceTitle() string {
 	return Catalog.Format(msgs.locale, "settingsInterfaceTitle", nil)
-}
-
-// SettingsLanguageNote says "The language of the interface. Following the system uses the first of your macOS preferred languages that Posse has, …"
-// in the language the app shows.
-//
-// Note of the Language card.
-func SettingsLanguageNote() string { return In(i18n.Locale()).SettingsLanguageNote() }
-
-// SettingsLanguageNote says "The language of the interface. Following the system uses the first of your macOS preferred languages that Posse has, …"
-// in the language of msgs.
-//
-// Note of the Language card.
-func (msgs Messages) SettingsLanguageNote() string {
-	return Catalog.Format(msgs.locale, "settingsLanguageNote", nil)
 }
 
 // SettingsLanguageSystem says "System"
@@ -19741,18 +19683,18 @@ func (msgs Messages) SettingsLinkClickOpens() string {
 	return Catalog.Format(msgs.locale, "settingsLinkClickOpens", nil)
 }
 
-// SettingsLinkNote says "By default, clicking a link shows a card and ⌘-clicking opens it: URLs open in a web tab, files open in a file tab …"
+// SettingsLinkClickNote says "When off, ⌘-click opens links and click shows a card."
 // in the language the app shows.
 //
-// Note of the Terminal Links card; quotes its two switches.
-func SettingsLinkNote() string { return In(i18n.Locale()).SettingsLinkNote() }
+// Subtitle of the Click to open switch.
+func SettingsLinkClickNote() string { return In(i18n.Locale()).SettingsLinkClickNote() }
 
-// SettingsLinkNote says "By default, clicking a link shows a card and ⌘-clicking opens it: URLs open in a web tab, files open in a file tab …"
+// SettingsLinkClickNote says "When off, ⌘-click opens links and click shows a card."
 // in the language of msgs.
 //
-// Note of the Terminal Links card; quotes its two switches.
-func (msgs Messages) SettingsLinkNote() string {
-	return Catalog.Format(msgs.locale, "settingsLinkNote", nil)
+// Subtitle of the Click to open switch.
+func (msgs Messages) SettingsLinkClickNote() string {
+	return Catalog.Format(msgs.locale, "settingsLinkClickNote", nil)
 }
 
 // SettingsLinkSwapSystem says "Swap ⌘-click and ⇧⌘-click"
@@ -19767,6 +19709,20 @@ func SettingsLinkSwapSystem() string { return In(i18n.Locale()).SettingsLinkSwap
 // Switch of the Terminal Links card.
 func (msgs Messages) SettingsLinkSwapSystem() string {
 	return Catalog.Format(msgs.locale, "settingsLinkSwapSystem", nil)
+}
+
+// SettingsLinkSwapNote says "Swap opening links in Posse vs. opening with the system."
+// in the language the app shows.
+//
+// Subtitle of the Swap ⌘-click and ⇧⌘-click switch.
+func SettingsLinkSwapNote() string { return In(i18n.Locale()).SettingsLinkSwapNote() }
+
+// SettingsLinkSwapNote says "Swap opening links in Posse vs. opening with the system."
+// in the language of msgs.
+//
+// Subtitle of the Swap ⌘-click and ⇧⌘-click switch.
+func (msgs Messages) SettingsLinkSwapNote() string {
+	return Catalog.Format(msgs.locale, "settingsLinkSwapNote", nil)
 }
 
 // SettingsLinkTitle says "Terminal Links"
@@ -19797,13 +19753,13 @@ func (msgs Messages) SettingsNotifyBadge() string {
 	return Catalog.Format(msgs.locale, "settingsNotifyBadge", nil)
 }
 
-// SettingsNotifyNote says "Posse sends a system notification when an agent needs you or finished while you weren’t looking, and when a task ha…"
+// SettingsNotifyNote says "Alert for background sessions waiting or finished while the window is open."
 // in the language the app shows.
 //
 // Note of the Notifications card.
 func SettingsNotifyNote() string { return In(i18n.Locale()).SettingsNotifyNote() }
 
-// SettingsNotifyNote says "Posse sends a system notification when an agent needs you or finished while you weren’t looking, and when a task ha…"
+// SettingsNotifyNote says "Alert for background sessions waiting or finished while the window is open."
 // in the language of msgs.
 //
 // Note of the Notifications card.
@@ -19881,13 +19837,13 @@ func (msgs Messages) SettingsPermissionAsk() string {
 	return Catalog.Format(msgs.locale, "settingsPermissionAsk", nil)
 }
 
-// SettingsPermissionAskTip says "Follows each agent’s own settings and stops to ask before reading or writing files and running commands; Claude’s…"
+// SettingsPermissionAskTip says "Ask before editing files or running commands."
 // in the language the app shows.
 //
 // Explains the Ask Each Time mode.
 func SettingsPermissionAskTip() string { return In(i18n.Locale()).SettingsPermissionAskTip() }
 
-// SettingsPermissionAskTip says "Follows each agent’s own settings and stops to ask before reading or writing files and running commands; Claude’s…"
+// SettingsPermissionAskTip says "Ask before editing files or running commands."
 // in the language of msgs.
 //
 // Explains the Ask Each Time mode.
@@ -19895,13 +19851,13 @@ func (msgs Messages) SettingsPermissionAskTip() string {
 	return Catalog.Format(msgs.locale, "settingsPermissionAskTip", nil)
 }
 
-// SettingsPermissionNote says "The permissions of agents started in Posse, including claude, codex, grok and agy typed by hand in a terminal. Change…"
+// SettingsPermissionNote says "Applies to newly started agents only."
 // in the language the app shows.
 //
 // Note of the Agent Permissions card.
 func SettingsPermissionNote() string { return In(i18n.Locale()).SettingsPermissionNote() }
 
-// SettingsPermissionNote says "The permissions of agents started in Posse, including claude, codex, grok and agy typed by hand in a terminal. Change…"
+// SettingsPermissionNote says "Applies to newly started agents only."
 // in the language of msgs.
 //
 // Note of the Agent Permissions card.
@@ -19923,13 +19879,13 @@ func (msgs Messages) SettingsPermissionSkip() string {
 	return Catalog.Format(msgs.locale, "settingsPermissionSkip", nil)
 }
 
-// SettingsPermissionSkipTip says "Starts each agent with its flag for skipping confirmations: Claude --dangerously-skip-permissions, Codex --dangerousl…"
+// SettingsPermissionSkipTip says "Auto-approve all actions without sandbox. Use only in trusted repos."
 // in the language the app shows.
 //
 // Explains the Skip Approvals mode.
 func SettingsPermissionSkipTip() string { return In(i18n.Locale()).SettingsPermissionSkipTip() }
 
-// SettingsPermissionSkipTip says "Starts each agent with its flag for skipping confirmations: Claude --dangerously-skip-permissions, Codex --dangerousl…"
+// SettingsPermissionSkipTip says "Auto-approve all actions without sandbox. Use only in trusted repos."
 // in the language of msgs.
 //
 // Explains the Skip Approvals mode.
@@ -20039,13 +19995,13 @@ func (msgs Messages) SettingsRestoreAll() string {
 	return Catalog.Format(msgs.locale, "settingsRestoreAll", nil)
 }
 
-// SettingsRestoreNote says "After the Mac or the daemon restarts, the last terminals are still listed in the sidebar, the tab bar and the phone…"
+// SettingsRestoreNote says "When off, terminals restore on demand after restart. Turning on increases startup memory."
 // in the language the app shows.
 //
 // Note of the Restore Terminals card.
 func SettingsRestoreNote() string { return In(i18n.Locale()).SettingsRestoreNote() }
 
-// SettingsRestoreNote says "After the Mac or the daemon restarts, the last terminals are still listed in the sidebar, the tab bar and the phone…"
+// SettingsRestoreNote says "When off, terminals restore on demand after restart. Turning on increases startup memory."
 // in the language of msgs.
 //
 // Note of the Restore Terminals card.
@@ -20065,20 +20021,6 @@ func SettingsRestoreTitle() string { return In(i18n.Locale()).SettingsRestoreTit
 // Title of the Restore Terminals card.
 func (msgs Messages) SettingsRestoreTitle() string {
 	return Catalog.Format(msgs.locale, "settingsRestoreTitle", nil)
-}
-
-// SettingsSelectNote says "When on, selecting text in a terminal with the mouse copies it to the clipboard as you release, and so does Select Al…"
-// in the language the app shows.
-//
-// Note of the Terminal Selection card.
-func SettingsSelectNote() string { return In(i18n.Locale()).SettingsSelectNote() }
-
-// SettingsSelectNote says "When on, selecting text in a terminal with the mouse copies it to the clipboard as you release, and so does Select Al…"
-// in the language of msgs.
-//
-// Note of the Terminal Selection card.
-func (msgs Messages) SettingsSelectNote() string {
-	return Catalog.Format(msgs.locale, "settingsSelectNote", nil)
 }
 
 // SettingsSelectTitle says "Terminal Selection"
@@ -20167,20 +20109,6 @@ func (msgs Messages) SettingsThemeTitle() string {
 	return Catalog.Format(msgs.locale, "settingsThemeTitle", nil)
 }
 
-// SettingsThemeNote says "Light or dark for the window and its terminals; following the system switches along with macOS. Phones show a termina…"
-// in the language the app shows.
-//
-// Note of the Theme card.
-func SettingsThemeNote() string { return In(i18n.Locale()).SettingsThemeNote() }
-
-// SettingsThemeNote says "Light or dark for the window and its terminals; following the system switches along with macOS. Phones show a termina…"
-// in the language of msgs.
-//
-// Note of the Theme card.
-func (msgs Messages) SettingsThemeNote() string {
-	return Catalog.Format(msgs.locale, "settingsThemeNote", nil)
-}
-
 // SettingsThemeSystem says "System"
 // in the language the app shows.
 //
@@ -20249,20 +20177,6 @@ func SettingsTerminalFont() string { return In(i18n.Locale()).SettingsTerminalFo
 // Label of the terminal's font picker.
 func (msgs Messages) SettingsTerminalFont() string {
 	return Catalog.Format(msgs.locale, "settingsTerminalFont", nil)
-}
-
-// SettingsTerminalNote says "In a terminal, ⌘= zooms in, ⌘- zooms out and ⌘0 resets. Font smoothing is how native macOS apps draw text, whic…"
-// in the language the app shows.
-//
-// Note of the Terminal card.
-func SettingsTerminalNote() string { return In(i18n.Locale()).SettingsTerminalNote() }
-
-// SettingsTerminalNote says "In a terminal, ⌘= zooms in, ⌘- zooms out and ⌘0 resets. Font smoothing is how native macOS apps draw text, whic…"
-// in the language of msgs.
-//
-// Note of the Terminal card.
-func (msgs Messages) SettingsTerminalNote() string {
-	return Catalog.Format(msgs.locale, "settingsTerminalNote", nil)
 }
 
 // SettingsTerminalTitle says "Terminal"
@@ -24333,14 +24247,14 @@ func (msgs Messages) TailscaleAuthKey() string {
 	return Catalog.Format(msgs.locale, "tailscaleAuthKey", nil)
 }
 
-// TailscaleAuthKeyNote says "Used once to sign in and never written to disk. Saving with an auth key turns on Built-in Tailscale if it is off."
+// TailscaleAuthKeyNote says "One-time login only; never saved to disk."
 // in the language the app shows.
 //
 // Mobile page, Built-in Tailscale card: helper note under the auth key
 // field.
 func TailscaleAuthKeyNote() string { return In(i18n.Locale()).TailscaleAuthKeyNote() }
 
-// TailscaleAuthKeyNote says "Used once to sign in and never written to disk. Saving with an auth key turns on Built-in Tailscale if it is off."
+// TailscaleAuthKeyNote says "One-time login only; never saved to disk."
 // in the language of msgs.
 //
 // Mobile page, Built-in Tailscale card: helper note under the auth key
@@ -24431,14 +24345,14 @@ func (msgs Messages) TailscaleDisableBind() string {
 	return Catalog.Format(msgs.locale, "tailscaleDisableBind", nil)
 }
 
-// TailscaleDisableBindNote says "Turn on if this network needs a proxy to reach Tailscale or DERP servers."
+// TailscaleDisableBindNote says "Enable when Tailscale traffic must go through a proxy."
 // in the language the app shows.
 //
 // Mobile page, Built-in Tailscale card: helper note under the proxy routing
 // switch.
 func TailscaleDisableBindNote() string { return In(i18n.Locale()).TailscaleDisableBindNote() }
 
-// TailscaleDisableBindNote says "Turn on if this network needs a proxy to reach Tailscale or DERP servers."
+// TailscaleDisableBindNote says "Enable when Tailscale traffic must go through a proxy."
 // in the language of msgs.
 //
 // Mobile page, Built-in Tailscale card: helper note under the proxy routing
@@ -24575,14 +24489,14 @@ func (msgs Messages) TailscaleNeedsLoginNote() string {
 	return Catalog.Format(msgs.locale, "tailscaleNeedsLoginNote", nil)
 }
 
-// TailscaleNote says "Run an isolated Tailscale node inside Posse so your phone can connect directly from anywhere without installing the T…"
+// TailscaleNote says "Connect remotely without installing the Tailscale app."
 // in the language the app shows.
 //
 // Mobile page, Built-in Tailscale card: explanation shown when built-in
 // Tailscale is turned off.
 func TailscaleNote() string { return In(i18n.Locale()).TailscaleNote() }
 
-// TailscaleNote says "Run an isolated Tailscale node inside Posse so your phone can connect directly from anywhere without installing the T…"
+// TailscaleNote says "Connect remotely without installing the Tailscale app."
 // in the language of msgs.
 //
 // Mobile page, Built-in Tailscale card: explanation shown when built-in
@@ -27643,13 +27557,13 @@ func (msgs Messages) UsageResetInMinutes(count int) string {
 	return Catalog.Format(msgs.locale, "usageResetInMinutes", map[string]any{"count": count})
 }
 
-// UsageSettingsNote says "When off, usage is hidden on desktop and phone, and the daemon stops reading and querying it. Disabled agents are als…"
+// UsageSettingsNote says "When off, hides usage and stops polling. Updates from local logs or signed-in accounts."
 // in the language the app shows.
 //
 // Plan Usage settings or status popover: explanation for SettingsNote.
 func UsageSettingsNote() string { return In(i18n.Locale()).UsageSettingsNote() }
 
-// UsageSettingsNote says "When off, usage is hidden on desktop and phone, and the daemon stops reading and querying it. Disabled agents are als…"
+// UsageSettingsNote says "When off, hides usage and stops polling. Updates from local logs or signed-in accounts."
 // in the language of msgs.
 //
 // Plan Usage settings or status popover: explanation for SettingsNote.
@@ -32609,13 +32523,13 @@ func (msgs Messages) SettingsProfileTitle() string {
 	return Catalog.Format(msgs.locale, "settingsProfileTitle", nil)
 }
 
-// SettingsProfileNote says "Used in every discussion and on paired phones. Agents keep their own names and icons."
+// SettingsProfileNote says "Used across all discussions and paired phones."
 // in the language the app shows.
 //
 // Note under the profile card title.
 func SettingsProfileNote() string { return In(i18n.Locale()).SettingsProfileNote() }
 
-// SettingsProfileNote says "Used in every discussion and on paired phones. Agents keep their own names and icons."
+// SettingsProfileNote says "Used across all discussions and paired phones."
 // in the language of msgs.
 //
 // Note under the profile card title.
@@ -33255,13 +33169,13 @@ func (msgs Messages) LarkTitle() string {
 	return Catalog.Format(msgs.locale, "larkTitle", nil)
 }
 
-// LarkNote says "Connect local lark-cli bot profiles to Posse discussions. Messages in Feishu sync with desktop and mobile Posse, with…"
+// LarkNote says "Connect local lark-cli bots to Posse discussions."
 // in the language the app shows.
 //
 // Settings card note explaining how Feishu bots work.
 func LarkNote() string { return In(i18n.Locale()).LarkNote() }
 
-// LarkNote says "Connect local lark-cli bot profiles to Posse discussions. Messages in Feishu sync with desktop and mobile Posse, with…"
+// LarkNote says "Connect local lark-cli bots to Posse discussions."
 // in the language of msgs.
 //
 // Settings card note explaining how Feishu bots work.
@@ -33775,13 +33689,13 @@ func (msgs Messages) LarkChatsTitle() string {
 	return Catalog.Format(msgs.locale, "larkChatsTitle", nil)
 }
 
-// LarkChatsHint says "Bind separate Feishu groups to different workspaces, agents, and roles using this bot."
+// LarkChatsHint says "Override workspace, agent, or role per group"
 // in the language the app shows.
 //
 // Short explanation of per-group overrides under a Feishu bot.
 func LarkChatsHint() string { return In(i18n.Locale()).LarkChatsHint() }
 
-// LarkChatsHint says "Bind separate Feishu groups to different workspaces, agents, and roles using this bot."
+// LarkChatsHint says "Override workspace, agent, or role per group"
 // in the language of msgs.
 //
 // Short explanation of per-group overrides under a Feishu bot.
@@ -34001,13 +33915,13 @@ func (msgs Messages) LarkChatNoMention() string {
 	return Catalog.Format(msgs.locale, "larkChatNoMention", nil)
 }
 
-// LarkChatNoMentionHint says "Respond to messages and stage files without @mention (still ignores messages @mentioning others; requires group all-m…"
+// LarkChatNoMentionHint says "Trigger without @mentioning the bot (requires group all-messages permission)."
 // in the language the app shows.
 //
 // Helper text under the Direct Mode switch.
 func LarkChatNoMentionHint() string { return In(i18n.Locale()).LarkChatNoMentionHint() }
 
-// LarkChatNoMentionHint says "Respond to messages and stage files without @mention (still ignores messages @mentioning others; requires group all-m…"
+// LarkChatNoMentionHint says "Trigger without @mentioning the bot (requires group all-messages permission)."
 // in the language of msgs.
 //
 // Helper text under the Direct Mode switch.
@@ -34015,13 +33929,13 @@ func (msgs Messages) LarkChatNoMentionHint() string {
 	return Catalog.Format(msgs.locale, "larkChatNoMentionHint", nil)
 }
 
-// LarkChatEffectHint says "Changes to workspace, agent, role, or approval mode take effect on the next message in a fresh session."
+// LarkChatEffectHint says "Changes take effect on the next message."
 // in the language the app shows.
 //
 // Note explaining when group persona changes take effect.
 func LarkChatEffectHint() string { return In(i18n.Locale()).LarkChatEffectHint() }
 
-// LarkChatEffectHint says "Changes to workspace, agent, role, or approval mode take effect on the next message in a fresh session."
+// LarkChatEffectHint says "Changes take effect on the next message."
 // in the language of msgs.
 //
 // Note explaining when group persona changes take effect.
@@ -34443,13 +34357,13 @@ func (msgs Messages) PluginsInstalledTitle() string {
 	return Catalog.Format(msgs.locale, "pluginsInstalledTitle", nil)
 }
 
-// PluginsInstalledNote says "Plugins live in $POSSE_HOME/plugins. Inactive plugins use zero memory."
+// PluginsInstalledNote says "Stored in $POSSE_HOME/plugins. Disabled plugins use no memory."
 // in the language the app shows.
 //
 // Card description for plugins.
 func PluginsInstalledNote() string { return In(i18n.Locale()).PluginsInstalledNote() }
 
-// PluginsInstalledNote says "Plugins live in $POSSE_HOME/plugins. Inactive plugins use zero memory."
+// PluginsInstalledNote says "Stored in $POSSE_HOME/plugins. Disabled plugins use no memory."
 // in the language of msgs.
 //
 // Card description for plugins.
@@ -34499,13 +34413,13 @@ func (msgs Messages) PluginsScriptsTitle() string {
 	return Catalog.Format(msgs.locale, "pluginsScriptsTitle", nil)
 }
 
-// PluginsScriptsNote says "Executable scripts placed in $POSSE_HOME/scripts run directly without a manifest."
+// PluginsScriptsNote says "Executable scripts in $POSSE_HOME/scripts."
 // in the language the app shows.
 //
 // Card description for single-file user scripts.
 func PluginsScriptsNote() string { return In(i18n.Locale()).PluginsScriptsNote() }
 
-// PluginsScriptsNote says "Executable scripts placed in $POSSE_HOME/scripts run directly without a manifest."
+// PluginsScriptsNote says "Executable scripts in $POSSE_HOME/scripts."
 // in the language of msgs.
 //
 // Card description for single-file user scripts.
@@ -38299,14 +38213,14 @@ func (msgs Messages) ScreenSaverTitle() string {
 	return Catalog.Format(msgs.locale, "screenSaverTitle", nil)
 }
 
-// ScreenSaverNote says "Covers all displays while tasks keep running. Lightweight privacy shield, not a replacement for macOS Lock Screen; au…"
+// ScreenSaverNote says "Full-screen cover for privacy while tasks run. Does not replace system lock; requires Posse window open."
 // in the language the app shows.
 //
 // Settings › Keep Awake: helper note explaining privacy screen saver
 // scope and limits.
 func ScreenSaverNote() string { return In(i18n.Locale()).ScreenSaverNote() }
 
-// ScreenSaverNote says "Covers all displays while tasks keep running. Lightweight privacy shield, not a replacement for macOS Lock Screen; au…"
+// ScreenSaverNote says "Full-screen cover for privacy while tasks run. Does not replace system lock; requires Posse window open."
 // in the language of msgs.
 //
 // Settings › Keep Awake: helper note explaining privacy screen saver
@@ -38361,14 +38275,14 @@ func (msgs Messages) ScreenSaverRemoteUnlock() string {
 	return Catalog.Format(msgs.locale, "screenSaverRemoteUnlock", nil)
 }
 
-// ScreenSaverRemoteUnlockNote says "When your phone unlocks a locked Mac with your macOS password, keep the Mac covered while the phone views through it.…"
+// ScreenSaverRemoteUnlockNote says "Covers the Mac screen after remote unlock while the phone stays in control."
 // in the language the app shows.
 //
 // Settings helper text explaining automatic privacy shielding after remote
 // password unlock.
 func ScreenSaverRemoteUnlockNote() string { return In(i18n.Locale()).ScreenSaverRemoteUnlockNote() }
 
-// ScreenSaverRemoteUnlockNote says "When your phone unlocks a locked Mac with your macOS password, keep the Mac covered while the phone views through it.…"
+// ScreenSaverRemoteUnlockNote says "Covers the Mac screen after remote unlock while the phone stays in control."
 // in the language of msgs.
 //
 // Settings helper text explaining automatic privacy shielding after remote
@@ -38393,7 +38307,7 @@ func (msgs Messages) ScreenSaverRelockOnDisconnect() string {
 	return Catalog.Format(msgs.locale, "screenSaverRelockOnDisconnect", nil)
 }
 
-// ScreenSaverRelockOnDisconnectNote says "Lock macOS again when the phone stops viewing a remotely unlocked session, unless already unlocked at this Mac."
+// ScreenSaverRelockOnDisconnectNote says "Lock macOS when the phone disconnects."
 // in the language the app shows.
 //
 // Settings helper text explaining optional macOS re-lock when the phone
@@ -38402,7 +38316,7 @@ func ScreenSaverRelockOnDisconnectNote() string {
 	return In(i18n.Locale()).ScreenSaverRelockOnDisconnectNote()
 }
 
-// ScreenSaverRelockOnDisconnectNote says "Lock macOS again when the phone stops viewing a remotely unlocked session, unless already unlocked at this Mac."
+// ScreenSaverRelockOnDisconnectNote says "Lock macOS when the phone disconnects."
 // in the language of msgs.
 //
 // Settings helper text explaining optional macOS re-lock when the phone
@@ -38509,14 +38423,14 @@ func (msgs Messages) ScreenSaverAutoAlways() string {
 	return Catalog.Format(msgs.locale, "screenSaverAutoAlways", nil)
 }
 
-// ScreenSaverAutoOffNote says "Only start manually, or automatically when unlocked from your phone."
+// ScreenSaverAutoOffNote says "Manual or remote unlock only."
 // in the language the app shows.
 //
 // Settings helper text when idle auto-start for the privacy screen saver is
 // off.
 func ScreenSaverAutoOffNote() string { return In(i18n.Locale()).ScreenSaverAutoOffNote() }
 
-// ScreenSaverAutoOffNote says "Only start manually, or automatically when unlocked from your phone."
+// ScreenSaverAutoOffNote says "Manual or remote unlock only."
 // in the language of msgs.
 //
 // Settings helper text when idle auto-start for the privacy screen saver is
@@ -38525,14 +38439,14 @@ func (msgs Messages) ScreenSaverAutoOffNote() string {
 	return Catalog.Format(msgs.locale, "screenSaverAutoOffNote", nil)
 }
 
-// ScreenSaverAutoDisplayNote says "Auto-shield when idle while Keep Awake is set to Keep Display On."
+// ScreenSaverAutoDisplayNote says "Triggers on idle when Keep Awake keeps display on."
 // in the language the app shows.
 //
 // Settings helper text when idle auto-start is limited to Keep Display On
 // mode.
 func ScreenSaverAutoDisplayNote() string { return In(i18n.Locale()).ScreenSaverAutoDisplayNote() }
 
-// ScreenSaverAutoDisplayNote says "Auto-shield when idle while Keep Awake is set to Keep Display On."
+// ScreenSaverAutoDisplayNote says "Triggers on idle when Keep Awake keeps display on."
 // in the language of msgs.
 //
 // Settings helper text when idle auto-start is limited to Keep Display On
@@ -38541,13 +38455,13 @@ func (msgs Messages) ScreenSaverAutoDisplayNote() string {
 	return Catalog.Format(msgs.locale, "screenSaverAutoDisplayNote", nil)
 }
 
-// ScreenSaverAutoAlwaysNote says "Auto-shield after the idle timeout while Posse is open (skipped while locked or viewed from phone)."
+// ScreenSaverAutoAlwaysNote says "Covers the screen after the idle timeout."
 // in the language the app shows.
 //
 // Settings helper text when idle auto-start is always enabled.
 func ScreenSaverAutoAlwaysNote() string { return In(i18n.Locale()).ScreenSaverAutoAlwaysNote() }
 
-// ScreenSaverAutoAlwaysNote says "Auto-shield after the idle timeout while Posse is open (skipped while locked or viewed from phone)."
+// ScreenSaverAutoAlwaysNote says "Covers the screen after the idle timeout."
 // in the language of msgs.
 //
 // Settings helper text when idle auto-start is always enabled.
@@ -38599,14 +38513,14 @@ func (msgs Messages) ScreenSaverUnlock() string {
 	return Catalog.Format(msgs.locale, "screenSaverUnlock", nil)
 }
 
-// ScreenSaverUnlockNote says "Only unlocks the shield at this Mac, separate from your macOS login password. Phone remote desktop always passes thro…"
+// ScreenSaverUnlockNote says "For unlocking at the Mac only; phones always bypass it."
 // in the language the app shows.
 //
 // Settings helper text clarifying that screen saver unlock applies only
 // locally at the Mac and not to phone remote desktop.
 func ScreenSaverUnlockNote() string { return In(i18n.Locale()).ScreenSaverUnlockNote() }
 
-// ScreenSaverUnlockNote says "Only unlocks the shield at this Mac, separate from your macOS login password. Phone remote desktop always passes thro…"
+// ScreenSaverUnlockNote says "For unlocking at the Mac only; phones always bypass it."
 // in the language of msgs.
 //
 // Settings helper text clarifying that screen saver unlock applies only
@@ -40017,20 +39931,6 @@ func (msgs Messages) SettingsCLITitle() string {
 	return Catalog.Format(msgs.locale, "settingsCLITitle", nil)
 }
 
-// SettingsCLINote says "Open folders as projects or preview files from any terminal, Finder, or macOS Shortcuts."
-// in the language the app shows.
-//
-// Settings card description for the Posse CLI command.
-func SettingsCLINote() string { return In(i18n.Locale()).SettingsCLINote() }
-
-// SettingsCLINote says "Open folders as projects or preview files from any terminal, Finder, or macOS Shortcuts."
-// in the language of msgs.
-//
-// Settings card description for the Posse CLI command.
-func (msgs Messages) SettingsCLINote() string {
-	return Catalog.Format(msgs.locale, "settingsCLINote", nil)
-}
-
 // SettingsCLIInstalled says "Installed at {path}"
 // in the language the app shows.
 //
@@ -40149,13 +40049,13 @@ func (msgs Messages) SettingsCLIUninstall() string {
 	return Catalog.Format(msgs.locale, "settingsCLIUninstall", nil)
 }
 
-// SettingsCLIUsage says "Run \"{command} .\" to open a folder, \"{command} <file>\" to preview a file, or use macOS Shortcuts with Open Files in P…"
+// SettingsCLIUsage says "Run \"{command} .\" to open a project, or \"{command} <file>\" to preview a file."
 // in the language the app shows.
 //
 // Usage tip inside the Command Line settings card.
 func SettingsCLIUsage(command string) string { return In(i18n.Locale()).SettingsCLIUsage(command) }
 
-// SettingsCLIUsage says "Run \"{command} .\" to open a folder, \"{command} <file>\" to preview a file, or use macOS Shortcuts with Open Files in P…"
+// SettingsCLIUsage says "Run \"{command} .\" to open a project, or \"{command} <file>\" to preview a file."
 // in the language of msgs.
 //
 // Usage tip inside the Command Line settings card.
@@ -40631,20 +40531,6 @@ func (msgs Messages) SettingsThemeSplitLabel() string {
 	return Catalog.Format(msgs.locale, "settingsThemeSplitLabel", nil)
 }
 
-// SettingsThemeSplitNote says "Choose independent palettes for light and dark appearances instead of matching a theme family."
-// in the language the app shows.
-//
-// Helper text under the separate light/dark theme toggle.
-func SettingsThemeSplitNote() string { return In(i18n.Locale()).SettingsThemeSplitNote() }
-
-// SettingsThemeSplitNote says "Choose independent palettes for light and dark appearances instead of matching a theme family."
-// in the language of msgs.
-//
-// Helper text under the separate light/dark theme toggle.
-func (msgs Messages) SettingsThemeSplitNote() string {
-	return Catalog.Format(msgs.locale, "settingsThemeSplitNote", nil)
-}
-
 // SettingsThemeQuickPreview says "Quick Preview"
 // in the language the app shows.
 //
@@ -41057,20 +40943,6 @@ func (msgs Messages) SettingsThemeAccentLabel() string {
 	return Catalog.Format(msgs.locale, "settingsThemeAccentLabel", nil)
 }
 
-// SettingsThemeAccentNote says "Override the active theme accent for primary buttons, focus rings, and terminal cursor."
-// in the language the app shows.
-//
-// Helper text under the accent color override row.
-func SettingsThemeAccentNote() string { return In(i18n.Locale()).SettingsThemeAccentNote() }
-
-// SettingsThemeAccentNote says "Override the active theme accent for primary buttons, focus rings, and terminal cursor."
-// in the language of msgs.
-//
-// Helper text under the accent color override row.
-func (msgs Messages) SettingsThemeAccentNote() string {
-	return Catalog.Format(msgs.locale, "settingsThemeAccentNote", nil)
-}
-
 // SettingsThemeAccentAuto says "Theme"
 // in the language the app shows.
 //
@@ -41187,13 +41059,13 @@ func (msgs Messages) SettingsThemeMaterialLabel() string {
 	return Catalog.Format(msgs.locale, "settingsThemeMaterialLabel", nil)
 }
 
-// SettingsThemeMaterialNote says "Apply translucent glass behind the sidebar and chrome while keeping terminal and editor crisp."
+// SettingsThemeMaterialNote says "Applies to the sidebar and window frame only; content stays opaque."
 // in the language the app shows.
 //
 // Helper text under the window material selector.
 func SettingsThemeMaterialNote() string { return In(i18n.Locale()).SettingsThemeMaterialNote() }
 
-// SettingsThemeMaterialNote says "Apply translucent glass behind the sidebar and chrome while keeping terminal and editor crisp."
+// SettingsThemeMaterialNote says "Applies to the sidebar and window frame only; content stays opaque."
 // in the language of msgs.
 //
 // Helper text under the window material selector.
@@ -41259,13 +41131,13 @@ func (msgs Messages) SettingsThemeSyncClaudeLabel() string {
 	return Catalog.Format(msgs.locale, "settingsThemeSyncClaudeLabel", nil)
 }
 
-// SettingsThemeSyncClaudeNote says "Keep ~/.claude/settings.json aligned with Posse (dark-ansi / light-ansi) and restore on disable."
+// SettingsThemeSyncClaudeNote says "Syncs light/dark theme to ~/.claude/settings.json and restores when off."
 // in the language the app shows.
 //
 // Helper text under the Claude Code theme sync toggle.
 func SettingsThemeSyncClaudeNote() string { return In(i18n.Locale()).SettingsThemeSyncClaudeNote() }
 
-// SettingsThemeSyncClaudeNote says "Keep ~/.claude/settings.json aligned with Posse (dark-ansi / light-ansi) and restore on disable."
+// SettingsThemeSyncClaudeNote says "Syncs light/dark theme to ~/.claude/settings.json and restores when off."
 // in the language of msgs.
 //
 // Helper text under the Claude Code theme sync toggle.
@@ -41381,20 +41253,6 @@ func SettingsInactivePaneDimLabel() string { return In(i18n.Locale()).SettingsIn
 // Toggle label for softly dimming unfocused panes in split layouts.
 func (msgs Messages) SettingsInactivePaneDimLabel() string {
 	return Catalog.Format(msgs.locale, "settingsInactivePaneDimLabel", nil)
-}
-
-// SettingsInactivePaneDimNote says "Softly dim unfocused panes when splitting a workspace."
-// in the language the app shows.
-//
-// Helper text under the inactive split pane dimming toggle.
-func SettingsInactivePaneDimNote() string { return In(i18n.Locale()).SettingsInactivePaneDimNote() }
-
-// SettingsInactivePaneDimNote says "Softly dim unfocused panes when splitting a workspace."
-// in the language of msgs.
-//
-// Helper text under the inactive split pane dimming toggle.
-func (msgs Messages) SettingsInactivePaneDimNote() string {
-	return Catalog.Format(msgs.locale, "settingsInactivePaneDimNote", nil)
 }
 
 // SettingsThemeNew says "New"

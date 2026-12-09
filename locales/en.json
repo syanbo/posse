@@ -2022,10 +2022,6 @@
   "@chatDefaultModel": {
     "description": "Drafts sidebar row context-menu action and the title of its default model picker."
   },
-  "chatGrokNote": "Grok asks for confirmation in each untrusted folder. Press y on the first screen of a new draft session.",
-  "@chatGrokNote": {
-    "description": "Drafts sidebar row, settings card, or folder action: explanation for GrokNote."
-  },
   "chatOpenFolder": "Open Folder in Finder",
   "@chatOpenFolder": {
     "description": "Drafts sidebar row, settings card, or folder action: label for OpenFolder."
@@ -2043,7 +2039,7 @@
   "@chatSaveDefaultAndStart": {
     "description": "Button that saves the default draft model and starts a new draft session with it."
   },
-  "chatSettingsNote": "Drafts at the top of the project list opens this folder and adds it as a project on first use. Each agent session gets a subfolder named by time; empty folders are deleted when the session closes. Choose Convert to Project from a session’s context menu to add its folder as a separate project. Changing this folder keeps the previous project in the list.",
+  "chatSettingsNote": "Default folder for Draft sessions. Empty session folders are removed on close.",
   "@chatSettingsNote": {
     "description": "Drafts sidebar row, settings card, or folder action: explanation for SettingsNote."
   },
@@ -5426,7 +5422,7 @@
   "@keysNone": {
     "description": "Keyboard Shortcuts settings: label for None."
   },
-  "keysNote": "Click a shortcut to replace it. Esc cancels; ⌫ deletes it. Use + at the end of a row to add another shortcut. Menu bar shortcuts such as ⌘Q and ⌘H cannot be recorded. Two actions in the same context cannot share a shortcut; recording one already in use removes it from the other action.",
+  "keysNote": "Click a shortcut to record, ⌫ to clear, Esc to cancel. Conflicts are unbound automatically.",
   "@keysNote": {
     "description": "Keyboard Shortcuts settings: explanation for Note."
   },
@@ -6421,7 +6417,7 @@
       }
     }
   },
-  "mobileAddressNote": "The phone must be able to reach it: the same Wi-Fi, Tailscale, or a tunnel to this Mac. If you choose a specific address, the phone connects only to that one.",
+  "mobileAddressNote": "When set, phones connect only to this address.",
   "@mobileAddressNote": {
     "description": "Mobile page: explanation under the address picker."
   },
@@ -6559,11 +6555,11 @@
       }
     }
   },
-  "mobileOthersNote": "Connected from an older app; codes a phone stopped using after rescanning are here too. After updating Posse Mobile, the ones still in use move to their phones.",
+  "mobileOthersNote": "Legacy or replaced pairing codes.",
   "@mobileOthersNote": {
     "description": "Mobile page: explanation under Other Pairings."
   },
-  "mobileOthersNoteOnline": "{count, plural, one {# of them is} other {# of them are}} connected. Connected from an older app; codes a phone stopped using after rescanning are here too. After updating Posse Mobile, the ones still in use move to their phones.",
+  "mobileOthersNoteOnline": "{count, plural, one {# of them is} other {# of them are}} connected. Legacy or replaced pairing codes.",
   "@mobileOthersNoteOnline": {
     "description": "Mobile page: explanation under Other Pairings when some are connected.",
     "placeholders": {
@@ -6572,7 +6568,7 @@
       }
     }
   },
-  "mobilePairNote": "Scan the code on the left with Posse Mobile. If you can’t scan it, copy the pairing code and paste it on the app’s pairing page.",
+  "mobilePairNote": "Scan with Posse Mobile, or copy and paste the pairing code.",
   "@mobilePairNote": {
     "description": "Mobile page: instructions in the pairing card."
   },
@@ -6819,7 +6815,7 @@
   "@relayInviteNamePlaceholder": {
     "description": "Mobile page, Relay card: placeholder of the invitee name field."
   },
-  "relayInviteNote": "They paste the invite code on the Mobile page of Posse on their own Mac. Names can use only lowercase letters, digits, dots and hyphens; use it to revoke someone on the server.",
+  "relayInviteNote": "Lowercase letters, digits, dots, and hyphens only.",
   "@relayInviteNote": {
     "description": "Mobile page, Relay card: explanation under the invite row."
   },
@@ -6827,7 +6823,7 @@
   "@relayInviteTitle": {
     "description": "Mobile page, Relay card: label above the invite row (admin only)."
   },
-  "relayNote": "When the phone isn’t on the same Wi-Fi, it connects back to this Mac through a relay. Paste the relay invite code you received.",
+  "relayNote": "Connect across networks via relay. Paste an invite code to enable.",
   "@relayNote": {
     "description": "Mobile page, Relay card: explanation when no relay is set."
   },
@@ -6975,17 +6971,13 @@
   "@settingsAboutWindow": {
     "description": "About card: label of the window's version row."
   },
-  "settingsAgentsNote": "Drag rows to set the display and default priority order (the first enabled agent is selected by default). Disabled agents are left out of new sessions, task dispatch, new workspaces and the phone, and the daemon won’t start them; ones already running keep going, and typing their command in a terminal still works. Only agents installed on this Mac are listed.",
+  "settingsAgentsNote": "Drag to set default priority. Disabled agents are hidden from new sessions without affecting running ones.",
   "@settingsAgentsNote": {
     "description": "Note of the Agents card."
   },
   "settingsAgentsTitle": "Agents",
   "@settingsAgentsTitle": {
     "description": "Title of the card of agent switches."
-  },
-  "settingsAwakeNote": "While Posse runs, the Mac doesn’t sleep but the display still turns off; the coffee cup in the status bar toggles this too. “Keep Display On” keeps the display awake as well: when the display turns off, the screen locks with it.",
-  "@settingsAwakeNote": {
-    "description": "Note of the Prevent Sleep card; quotes the third segment's label."
   },
   "settingsAwakeTitle": "Prevent Sleep",
   "@settingsAwakeTitle": {
@@ -6999,7 +6991,7 @@
   "@settingsCloseConfirm": {
     "description": "Switch in the Closing Terminals card; on means a confirmation dialog appears before closing a running terminal."
   },
-  "settingsCloseNote": "When on, closing a session or terminal that still has a program running (⌘W, the tab, the sidebar or a context menu, or closing several at once) asks first; when off, it closes right away and ends the program.",
+  "settingsCloseNote": "Ask before closing running terminals or sessions.",
   "@settingsCloseNote": {
     "description": "Note of the Closing Terminals card."
   },
@@ -7056,7 +7048,7 @@
   "@settingsEditorFont": {
     "description": "Label of the editor's font picker."
   },
-  "settingsEditorNote": "Code in files, diffs, blame and the Git log uses this font; while a file tab is in front, ⌘= ⌘- ⌘0 change the editor’s size. Markdown previews and History conversations use the same size for body text. The bold weight applies to Markdown headings and bold text.",
+  "settingsEditorNote": "Applies to code files, diffs, and Markdown preview.",
   "@settingsEditorNote": {
     "description": "Note of the Editor card."
   },
@@ -7124,17 +7116,9 @@
   "@settingsInterfaceFontSmoothing": {
     "description": "Accessible label of the interface's font smoothing control."
   },
-  "settingsInterfaceNote": "The font size is that of body text: notes are 2 points smaller, card titles 2 larger and page titles 4 larger, and line heights follow. The bold weight applies to titles; list titles and buttons use the weight halfway between body and bold.",
-  "@settingsInterfaceNote": {
-    "description": "Note of the Interface card."
-  },
   "settingsInterfaceTitle": "Interface",
   "@settingsInterfaceTitle": {
     "description": "Title of the Interface card."
-  },
-  "settingsLanguageNote": "The language of the interface. Following the system uses the first of your macOS preferred languages that Posse has, and English when it has none of them.",
-  "@settingsLanguageNote": {
-    "description": "Note of the Language card."
   },
   "settingsLanguageSystem": "System",
   "@settingsLanguageSystem": {
@@ -7152,13 +7136,17 @@
   "@settingsLinkClickOpens": {
     "description": "Switch of the Terminal Links card."
   },
-  "settingsLinkNote": "By default, clicking a link shows a card and ⌘-clicking opens it: URLs open in a web tab, files open in a file tab at the line, folders are revealed in the files panel. ⇧⌘-click hands it to the system: URLs go to the default browser, files to their default app, folders open in Finder. “Click to open” swaps click and ⌘-click; “Swap” trades opening in Posse with handing to the system, so ⌘-click (or click, with Click to open on) goes to the system and ⇧⌘-click opens in Posse.",
-  "@settingsLinkNote": {
-    "description": "Note of the Terminal Links card; quotes its two switches."
+  "settingsLinkClickNote": "When off, ⌘-click opens links and click shows a card.",
+  "@settingsLinkClickNote": {
+    "description": "Subtitle of the Click to open switch."
   },
   "settingsLinkSwapSystem": "Swap ⌘-click and ⇧⌘-click",
   "@settingsLinkSwapSystem": {
     "description": "Switch of the Terminal Links card."
+  },
+  "settingsLinkSwapNote": "Swap opening links in Posse vs. opening with the system.",
+  "@settingsLinkSwapNote": {
+    "description": "Subtitle of the Swap ⌘-click and ⇧⌘-click switch."
   },
   "settingsLinkTitle": "Terminal Links",
   "@settingsLinkTitle": {
@@ -7168,7 +7156,7 @@
   "@settingsNotifyBadge": {
     "description": "Switch of the Notifications card."
   },
-  "settingsNotifyNote": "Posse sends a system notification when an agent needs you or finished while you weren’t looking, and when a task has a question, finishes or fails; clicking it jumps to that session or task. Notifications need the window open, and the session you’re looking at doesn’t notify. The Dock badge counts sessions that need you or finished unseen.",
+  "settingsNotifyNote": "Alert for background sessions waiting or finished while the window is open.",
   "@settingsNotifyNote": {
     "description": "Note of the Notifications card."
   },
@@ -7192,11 +7180,11 @@
   "@settingsPermissionAsk": {
     "description": "Segment of the Agent Permissions card."
   },
-  "settingsPermissionAskTip": "Follows each agent’s own settings and stops to ask before reading or writing files and running commands; Claude’s prompts are also pushed to the paired phone.",
+  "settingsPermissionAskTip": "Ask before editing files or running commands.",
   "@settingsPermissionAskTip": {
     "description": "Explains the Ask Each Time mode."
   },
-  "settingsPermissionNote": "The permissions of agents started in Posse, including claude, codex, grok and agy typed by hand in a terminal. Changes apply to agents started afterwards; running ones keep theirs.",
+  "settingsPermissionNote": "Applies to newly started agents only.",
   "@settingsPermissionNote": {
     "description": "Note of the Agent Permissions card."
   },
@@ -7204,7 +7192,7 @@
   "@settingsPermissionSkip": {
     "description": "Segment of the Agent Permissions card."
   },
-  "settingsPermissionSkipTip": "Starts each agent with its flag for skipping confirmations: Claude --dangerously-skip-permissions, Codex --dangerously-bypass-approvals-and-sandbox (which also turns off the sandbox), Grok --permission-mode bypassPermissions, Antigravity --dangerously-skip-permissions.",
+  "settingsPermissionSkipTip": "Auto-approve all actions without sandbox. Use only in trusted repos.",
   "@settingsPermissionSkipTip": {
     "description": "Explains the Skip Approvals mode."
   },
@@ -7241,17 +7229,13 @@
   "@settingsRestoreAll": {
     "description": "Switch of the Restore Terminals card."
   },
-  "settingsRestoreNote": "After the Mac or the daemon restarts, the last terminals are still listed in the sidebar, the tab bar and the phone’s home, marked “Not restored”, and start when you switch to them: agents resume their sessions and plain terminals reopen in their folders, without the earlier output. Turn on the switch below to restore them all as soon as the daemon starts (restoring many agents at once takes more memory and plan usage).",
+  "settingsRestoreNote": "When off, terminals restore on demand after restart. Turning on increases startup memory.",
   "@settingsRestoreNote": {
     "description": "Note of the Restore Terminals card."
   },
   "settingsRestoreTitle": "Restore Terminals",
   "@settingsRestoreTitle": {
     "description": "Title of the Restore Terminals card."
-  },
-  "settingsSelectNote": "When on, selecting text in a terminal with the mouse copies it to the clipboard as you release, and so does Select All; when off, copy with ⌘C or the context menu as usual.",
-  "@settingsSelectNote": {
-    "description": "Note of the Terminal Selection card."
   },
   "settingsSelectTitle": "Terminal Selection",
   "@settingsSelectTitle": {
@@ -7277,10 +7261,6 @@
   "@settingsThemeTitle": {
     "description": "Title of the Theme card (light, dark or following the system), and the label of its segmented control."
   },
-  "settingsThemeNote": "Light or dark for the window and its terminals; following the system switches along with macOS. Phones show a terminal in its colors too. Programs that read the background only when they start, such as Codex, keep their colors until they are restarted.",
-  "@settingsThemeNote": {
-    "description": "Note of the Theme card."
-  },
   "settingsThemeSystem": "System",
   "@settingsThemeSystem": {
     "description": "Segment of the Theme card: follow the system's light or dark appearance."
@@ -7300,10 +7280,6 @@
   "settingsTerminalFont": "Terminal font",
   "@settingsTerminalFont": {
     "description": "Label of the terminal's font picker."
-  },
-  "settingsTerminalNote": "In a terminal, ⌘= zooms in, ⌘- zooms out and ⌘0 resets. Font smoothing is how native macOS apps draw text, which makes light text on a dark background look a step bolder; off, it is as thin as Ghostty’s default.",
-  "@settingsTerminalNote": {
-    "description": "Note of the Terminal card."
   },
   "settingsTerminalTitle": "Terminal",
   "@settingsTerminalTitle": {
@@ -8824,7 +8800,7 @@
   "@tailscaleAuthKey": {
     "description": "Mobile page, Built-in Tailscale card: label for the one-time pre-authentication key field."
   },
-  "tailscaleAuthKeyNote": "Used once to sign in and never written to disk. Saving with an auth key turns on Built-in Tailscale if it is off.",
+  "tailscaleAuthKeyNote": "One-time login only; never saved to disk.",
   "@tailscaleAuthKeyNote": {
     "description": "Mobile page, Built-in Tailscale card: helper note under the auth key field."
   },
@@ -8848,7 +8824,7 @@
   "@tailscaleDisableBind": {
     "description": "Mobile page, Built-in Tailscale card: switch label to disable binding sockets directly to physical interfaces."
   },
-  "tailscaleDisableBindNote": "Turn on if this network needs a proxy to reach Tailscale or DERP servers.",
+  "tailscaleDisableBindNote": "Enable when Tailscale traffic must go through a proxy.",
   "@tailscaleDisableBindNote": {
     "description": "Mobile page, Built-in Tailscale card: helper note under the proxy routing switch."
   },
@@ -8884,7 +8860,7 @@
   "@tailscaleNeedsLoginNote": {
     "description": "Mobile page, Built-in Tailscale card: note for the Sign In Required state."
   },
-  "tailscaleNote": "Run an isolated Tailscale node inside Posse so your phone can connect directly from anywhere without installing the Tailscale app.",
+  "tailscaleNote": "Connect remotely without installing the Tailscale app.",
   "@tailscaleNote": {
     "description": "Mobile page, Built-in Tailscale card: explanation shown when built-in Tailscale is turned off."
   },
@@ -10036,7 +10012,7 @@
       }
     }
   },
-  "usageSettingsNote": "When off, usage is hidden on desktop and phone, and the daemon stops reading and querying it. Disabled agents are also excluded. Claude reads local records. Codex uses its sign-in to query ChatGPT at startup, after use, and when usage details open, at least one minute apart; its local session readings also update usage. Grok reads local logs and, when signed in with cursor.com, queries usage at startup and after use, at least five minutes apart.",
+  "usageSettingsNote": "When off, hides usage and stops polling. Updates from local logs or signed-in accounts.",
   "@usageSettingsNote": {
     "description": "Plan Usage settings or status popover: explanation for SettingsNote."
   },
@@ -11810,7 +11786,7 @@
   "@settingsProfileTitle": {
     "description": "Title of the profile card in Settings."
   },
-  "settingsProfileNote": "Used in every discussion and on paired phones. Agents keep their own names and icons.",
+  "settingsProfileNote": "Used across all discussions and paired phones.",
   "@settingsProfileNote": {
     "description": "Note under the profile card title."
   },
@@ -12058,7 +12034,7 @@
   "@larkTitle": {
     "description": "Settings card title for Feishu multi-bot gateway."
   },
-  "larkNote": "Connect local lark-cli bot profiles to Posse discussions. Messages in Feishu sync with desktop and mobile Posse, with interactive cards for progress, approvals, questions, and stop.",
+  "larkNote": "Connect local lark-cli bots to Posse discussions.",
   "@larkNote": {
     "description": "Settings card note explaining how Feishu bots work."
   },
@@ -12207,7 +12183,7 @@
   "@larkChatsTitle": {
     "description": "Section title for per-group overrides under a Feishu bot."
   },
-  "larkChatsHint": "Bind separate Feishu groups to different workspaces, agents, and roles using this bot.",
+  "larkChatsHint": "Override workspace, agent, or role per group",
   "@larkChatsHint": {
     "description": "Short explanation of per-group overrides under a Feishu bot."
   },
@@ -12271,11 +12247,11 @@
   "@larkChatNoMention": {
     "description": "Switch label for allowing unmentioned messages in a group."
   },
-  "larkChatNoMentionHint": "Respond to messages and stage files without @mention (still ignores messages @mentioning others; requires group all-messages scope).",
+  "larkChatNoMentionHint": "Trigger without @mentioning the bot (requires group all-messages permission).",
   "@larkChatNoMentionHint": {
     "description": "Helper text under the Direct Mode switch."
   },
-  "larkChatEffectHint": "Changes to workspace, agent, role, or approval mode take effect on the next message in a fresh session.",
+  "larkChatEffectHint": "Changes take effect on the next message.",
   "@larkChatEffectHint": {
     "description": "Note explaining when group persona changes take effect."
   },
@@ -12395,7 +12371,7 @@
   "@pluginsInstalledTitle": {
     "description": "Card title for plugins in Settings > Plugins."
   },
-  "pluginsInstalledNote": "Plugins live in $POSSE_HOME/plugins. Inactive plugins use zero memory.",
+  "pluginsInstalledNote": "Stored in $POSSE_HOME/plugins. Disabled plugins use no memory.",
   "@pluginsInstalledNote": {
     "description": "Card description for plugins."
   },
@@ -12411,7 +12387,7 @@
   "@pluginsScriptsTitle": {
     "description": "Card title for single-file executable scripts in Settings > Plugins."
   },
-  "pluginsScriptsNote": "Executable scripts placed in $POSSE_HOME/scripts run directly without a manifest.",
+  "pluginsScriptsNote": "Executable scripts in $POSSE_HOME/scripts.",
   "@pluginsScriptsNote": {
     "description": "Card description for single-file user scripts."
   },
@@ -13565,7 +13541,7 @@
   "@screenSaverTitle": {
     "description": "Settings › Keep Awake: section title for the full-screen privacy screen saver."
   },
-  "screenSaverNote": "Covers all displays while tasks keep running. Lightweight privacy shield, not a replacement for macOS Lock Screen; auto-start and remote-unlock shielding stop after closing the Posse window.",
+  "screenSaverNote": "Full-screen cover for privacy while tasks run. Does not replace system lock; requires Posse window open.",
   "@screenSaverNote": {
     "description": "Settings › Keep Awake: helper note explaining privacy screen saver scope and limits."
   },
@@ -13581,7 +13557,7 @@
   "@screenSaverRemoteUnlock": {
     "description": "Settings toggle label for automatically covering the Mac displays when unlocked from the phone."
   },
-  "screenSaverRemoteUnlockNote": "When your phone unlocks a locked Mac with your macOS password, keep the Mac covered while the phone views through it. Stays shielded after disconnect by default.",
+  "screenSaverRemoteUnlockNote": "Covers the Mac screen after remote unlock while the phone stays in control.",
   "@screenSaverRemoteUnlockNote": {
     "description": "Settings helper text explaining automatic privacy shielding after remote password unlock."
   },
@@ -13589,7 +13565,7 @@
   "@screenSaverRelockOnDisconnect": {
     "description": "Settings toggle label for automatically locking macOS again when the phone disconnects."
   },
-  "screenSaverRelockOnDisconnectNote": "Lock macOS again when the phone stops viewing a remotely unlocked session, unless already unlocked at this Mac.",
+  "screenSaverRelockOnDisconnectNote": "Lock macOS when the phone disconnects.",
   "@screenSaverRelockOnDisconnectNote": {
     "description": "Settings helper text explaining optional macOS re-lock when the phone disconnects."
   },
@@ -13621,15 +13597,15 @@
   "@screenSaverAutoAlways": {
     "description": "Screen saver auto-start option: whenever idle while Posse window is open."
   },
-  "screenSaverAutoOffNote": "Only start manually, or automatically when unlocked from your phone.",
+  "screenSaverAutoOffNote": "Manual or remote unlock only.",
   "@screenSaverAutoOffNote": {
     "description": "Settings helper text when idle auto-start for the privacy screen saver is off."
   },
-  "screenSaverAutoDisplayNote": "Auto-shield when idle while Keep Awake is set to Keep Display On.",
+  "screenSaverAutoDisplayNote": "Triggers on idle when Keep Awake keeps display on.",
   "@screenSaverAutoDisplayNote": {
     "description": "Settings helper text when idle auto-start is limited to Keep Display On mode."
   },
-  "screenSaverAutoAlwaysNote": "Auto-shield after the idle timeout while Posse is open (skipped while locked or viewed from phone).",
+  "screenSaverAutoAlwaysNote": "Covers the screen after the idle timeout.",
   "@screenSaverAutoAlwaysNote": {
     "description": "Settings helper text when idle auto-start is always enabled."
   },
@@ -13650,7 +13626,7 @@
   "@screenSaverUnlock": {
     "description": "Settings label for choosing how to unlock the privacy screen saver at this Mac."
   },
-  "screenSaverUnlockNote": "Only unlocks the shield at this Mac, separate from your macOS login password. Phone remote desktop always passes through.",
+  "screenSaverUnlockNote": "For unlocking at the Mac only; phones always bypass it.",
   "@screenSaverUnlockNote": {
     "description": "Settings helper text clarifying that screen saver unlock applies only locally at the Mac and not to phone remote desktop."
   },
@@ -14123,10 +14099,6 @@
   "@settingsCLITitle": {
     "description": "Settings card title for installing the Posse CLI command."
   },
-  "settingsCLINote": "Open folders as projects or preview files from any terminal, Finder, or macOS Shortcuts.",
-  "@settingsCLINote": {
-    "description": "Settings card description for the Posse CLI command."
-  },
   "settingsCLIInstalled": "Installed at {path}",
   "@settingsCLIInstalled": {
     "description": "Status line when the Posse CLI symlink is installed and up to date.",
@@ -14189,7 +14161,7 @@
   "@settingsCLIUninstall": {
     "description": "Button label to remove the Posse CLI symlink."
   },
-  "settingsCLIUsage": "Run \"{command} .\" to open a folder, \"{command} <file>\" to preview a file, or use macOS Shortcuts with Open Files in Posse.",
+  "settingsCLIUsage": "Run \"{command} .\" to open a project, or \"{command} <file>\" to preview a file.",
   "@settingsCLIUsage": {
     "description": "Usage tip inside the Command Line settings card.",
     "placeholders": {
@@ -14342,10 +14314,6 @@
   "@settingsThemeSplitLabel": {
     "description": "Toggle label in Settings › Appearance to pick light and dark themes independently."
   },
-  "settingsThemeSplitNote": "Choose independent palettes for light and dark appearances instead of matching a theme family.",
-  "@settingsThemeSplitNote": {
-    "description": "Helper text under the separate light/dark theme toggle."
-  },
   "settingsThemeQuickPreview": "Quick Preview",
   "@settingsThemeQuickPreview": {
     "description": "Inline button in Settings › Appearance to open the live theme preview picker."
@@ -14458,10 +14426,6 @@
   "@settingsThemeAccentLabel": {
     "description": "Row label in Settings › Appearance for overriding the active theme's accent color."
   },
-  "settingsThemeAccentNote": "Override the active theme accent for primary buttons, focus rings, and terminal cursor.",
-  "@settingsThemeAccentNote": {
-    "description": "Helper text under the accent color override row."
-  },
   "settingsThemeAccentAuto": "Theme",
   "@settingsThemeAccentAuto": {
     "description": "Chip label resetting the accent color override back to the active theme default."
@@ -14494,7 +14458,7 @@
   "@settingsThemeMaterialLabel": {
     "description": "Row label in Settings › Appearance for choosing the window backdrop material."
   },
-  "settingsThemeMaterialNote": "Apply translucent glass behind the sidebar and chrome while keeping terminal and editor crisp.",
+  "settingsThemeMaterialNote": "Applies to the sidebar and window frame only; content stays opaque.",
   "@settingsThemeMaterialNote": {
     "description": "Helper text under the window material selector."
   },
@@ -14514,7 +14478,7 @@
   "@settingsThemeSyncClaudeLabel": {
     "description": "Toggle label for syncing Posse's light/dark theme with Claude Code CLI settings."
   },
-  "settingsThemeSyncClaudeNote": "Keep ~/.claude/settings.json aligned with Posse (dark-ansi / light-ansi) and restore on disable.",
+  "settingsThemeSyncClaudeNote": "Syncs light/dark theme to ~/.claude/settings.json and restores when off.",
   "@settingsThemeSyncClaudeNote": {
     "description": "Helper text under the Claude Code theme sync toggle."
   },
@@ -14555,10 +14519,6 @@
   "settingsInactivePaneDimLabel": "Dim inactive split panes",
   "@settingsInactivePaneDimLabel": {
     "description": "Toggle label for softly dimming unfocused panes in split layouts."
-  },
-  "settingsInactivePaneDimNote": "Softly dim unfocused panes when splitting a workspace.",
-  "@settingsInactivePaneDimNote": {
-    "description": "Helper text under the inactive split pane dimming toggle."
   },
   "settingsThemeNew": "New",
   "@settingsThemeNew": {

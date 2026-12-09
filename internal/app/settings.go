@@ -66,7 +66,7 @@ func (a *app) languageGrouped(c *ui.Context) {
 			sel = i + 1
 		}
 	}
-	settingsSection(c, m.SettingsLanguageTitle(), m.SettingsLanguageNote(), nil, func() {
+	settingsSection(c, m.SettingsLanguageTitle(), "", nil, func() {
 		settingsFormRow(c, m.SettingsLanguageTitle(), "", func() {
 			if segmented(c.Key("lang-seg"), &sel, m.SettingsLanguageTitle(), labels...) {
 				tag := ""
@@ -81,11 +81,7 @@ func (a *app) languageGrouped(c *ui.Context) {
 
 func (a *app) chatDirGrouped(c *ui.Context) {
 	m := L(c)
-	foot := m.ChatSettingsNote()
-	if grok := m.ChatGrokNote(); grok != "" {
-		foot += "\n" + grok
-	}
-	settingsSection(c, m.ChatTitle(), foot, nil, func() {
+	settingsSection(c, m.ChatTitle(), m.ChatSettingsNote(), nil, func() {
 		settingsFormRow(c, shortPath(a.chatPath()), "", func() {
 			if a.chatPath() != agent.DefaultChatDir() && pressable(textButton(c.Key("chat-reset"), m.CommonResetToDefault())).Clicked() {
 				a.setChatDir("")
@@ -126,7 +122,6 @@ func (a *app) cliGrouped(c *ui.Context) {
 		ui.Row(c).MinHeight(settingsRowMinHeight()).Padding(8, cardPad).Gap(12).AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
 				ui.Text(c, status).FontSize(fsBody).TextColor(statusColor).Wrap()
-				ui.Text(c, m.SettingsCLINote()).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.45).Wrap()
 			})
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 				if info.State == cliinstall.StateInstalled || info.State == cliinstall.StateOutdated {
@@ -202,16 +197,16 @@ func (a *app) settingsTerminalPage(c *ui.Context) {
 
 func (a *app) terminalInteractionGrouped(c *ui.Context) {
 	m := L(c)
-	settingsSection(c, m.SettingsTerminalInteractionTitle(), m.SettingsLinkNote(), nil, func() {
+	settingsSection(c, m.SettingsTerminalInteractionTitle(), "", nil, func() {
 		copyOn := a.state.TermCopyOnSelect
-		settingsFormRow(c, m.SettingsCopyOnSelect(), m.SettingsSelectNote(), func() {
+		settingsFormRow(c, m.SettingsCopyOnSelect(), "", func() {
 			if ui.Switch(c.Key("termCopyOnSelect"), &copyOn).Label(m.SettingsCopyOnSelect()).Changed() {
 				a.setCopyOnSelect(copyOn)
 			}
 		})
 		settingsDivider(c)
 		clickOpen := a.state.LinkClickOpens
-		settingsFormRow(c, m.SettingsLinkClickOpens(), "", func() {
+		settingsFormRow(c, m.SettingsLinkClickOpens(), m.SettingsLinkClickNote(), func() {
 			if ui.Switch(c.Key("linkClickOpens"), &clickOpen).Label(m.SettingsLinkClickOpens()).Changed() {
 				a.state.LinkClickOpens = clickOpen
 				a.saveState()
@@ -219,7 +214,7 @@ func (a *app) terminalInteractionGrouped(c *ui.Context) {
 		})
 		settingsDivider(c)
 		swap := a.state.LinkSwapSystem
-		settingsFormRow(c, m.SettingsLinkSwapSystem(), "", func() {
+		settingsFormRow(c, m.SettingsLinkSwapSystem(), m.SettingsLinkSwapNote(), func() {
 			if ui.Switch(c.Key("linkSwapSystem"), &swap).Label(m.SettingsLinkSwapSystem()).Changed() {
 				a.state.LinkSwapSystem = swap
 				a.saveState()
@@ -265,7 +260,7 @@ func (a *app) awakeSettings(c *ui.Context) {
 	st := a.daemon.Awake
 	t, m := c.Theme(), L(c)
 
-	settingsSection(c, m.SettingsAwakeTitle(), m.SettingsAwakeNote(), nil, func() {
+	settingsSection(c, m.SettingsAwakeTitle(), "", nil, func() {
 		if st == nil {
 			ui.Column(c).Padding(12, cardPad).Children(func() {
 				ui.Text(c, m.SettingsUpdateDaemonFirst()).FontSize(fsBody).TextColor(t.TextMuted)
@@ -486,7 +481,7 @@ func (a *app) themeSettings(c *ui.Context) {
 		})
 	}
 
-	settingsSection(c, m.SettingsThemeTitle(), m.SettingsThemeNote(), rightAction, func() {
+	settingsSection(c, m.SettingsThemeTitle(), "", rightAction, func() {
 		// 三联视觉缩略图：跟随系统 / 浅色 / 深色
 		ui.Row(c.Key("theme-thumbs")).Padding(16, cardPad).Gap(12).Children(func() {
 			for i, md := range modes {
@@ -800,7 +795,7 @@ func (a *app) pluginThemeSwatches(c *ui.Context) {
 
 	// 强调色微调行：跟随主题 + 6 颗精选强调色圆点
 	settingsDivider(c)
-	settingsFormRow(c, m.SettingsThemeAccentLabel(), m.SettingsThemeAccentNote(), func() {
+	settingsFormRow(c, m.SettingsThemeAccentLabel(), "", func() {
 		ui.Row(c.Key("theme-accent-bar")).Gap(6).AlignItems(ui.Center).Children(func() {
 			autoSel := strings.TrimSpace(owner.state.ThemeAccent) == ""
 			autoBtn := ui.ButtonBase(c.Key("accent-auto")).Height(sz(24)).Padding(0, 8).Radius(full(sz(24))).
@@ -842,7 +837,7 @@ func (a *app) pluginThemeSwatches(c *ui.Context) {
 	})
 
 	settingsDivider(c)
-	settingsFormRow(c, m.SettingsThemeSplitLabel(), m.SettingsThemeSplitNote(), func() {
+	settingsFormRow(c, m.SettingsThemeSplitLabel(), "", func() {
 		split := owner.state.ThemeSplit
 		if ui.Switch(c.Key("theme-split"), &split).Label(m.SettingsThemeSplitLabel()).Changed() {
 			owner.alignThemeSplit(split, t.Dark)
@@ -897,7 +892,7 @@ func (a *app) interfaceSettings(c *ui.Context) {
 		setUIType(a.state.UIFontSize, a.state.UIWeight, a.state.UIBoldWeight)
 		a.saveState()
 	}
-	settingsSection(c, m.SettingsInterfaceTitle(), m.SettingsInterfaceNote(), nil, func() {
+	settingsSection(c, m.SettingsInterfaceTitle(), "", nil, func() {
 		ui.Row(c.Key("ui-typo-strip")).AlignItems(ui.Stretch).Children(func() {
 			settingsCompactStepper(c, "ui-size", m.SettingsFontSize(), fmt.Sprintf("%g", fsBody),
 				a.state.UIFontSize == 0,
@@ -972,7 +967,7 @@ func (a *app) windowLayoutSettings(c *ui.Context) {
 		})
 		settingsDivider(c)
 		dimInactive := owner.state.InactivePaneDim
-		settingsFormRow(c, m.SettingsInactivePaneDimLabel(), m.SettingsInactivePaneDimNote(), func() {
+		settingsFormRow(c, m.SettingsInactivePaneDimLabel(), "", func() {
 			if ui.Switch(c.Key("inactive-pane-dim"), &dimInactive).Label(m.SettingsInactivePaneDimLabel()).Changed() {
 				owner.setInactivePaneDim(dimInactive)
 			}
@@ -1020,7 +1015,7 @@ func (a *app) windowLayoutSettings(c *ui.Context) {
 
 func (a *app) termFontSettings(c *ui.Context) {
 	m := L(c)
-	settingsSection(c, m.SettingsTerminalTitle(), m.SettingsTerminalNote(), nil, func() {
+	settingsSection(c, m.SettingsTerminalTitle(), "", nil, func() {
 		settingsFormRow(c, m.SettingsFont(), "", func() {
 			a.fontPicker(c, &a.termPick, a.termFamily, m.SettingsTerminalFont(), termFontFamily, m.FontsDefault(defaultTermFontName), a.setTermFamily)
 		})

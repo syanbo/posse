@@ -1683,8 +1683,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get keysBar => 'Key Bar';
 
   @override
-  String get keysBarNote =>
-      'The keyboard toggle on the far left stays put; the rest go left to right in the order listed here. Tap a key you added to edit or delete it.';
+  String get keysBarNote => 'Drag to reorder; tap custom keys to edit.';
 
   @override
   String get keysBuiltin => 'Built-in';
@@ -1750,8 +1749,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get keysNew => 'New Shortcut';
 
   @override
-  String get keysNewNote =>
-      'Frequently used text, a Ctrl combination, or a special key like PgUp';
+  String get keysNewNote => 'Text snippet, shortcut, or special key';
 
   @override
   String get keysPaste => 'Paste Clipboard';
@@ -1760,8 +1758,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get keysResetOrder => 'Restore Default Order';
 
   @override
-  String get keysResetOrderNote =>
-      'Keys you added are kept and placed after Send File and Paste';
+  String get keysResetOrderNote => 'Restore default order; keeps custom keys';
 
   @override
   String get keysRight => 'Arrow key: right';
@@ -2071,11 +2068,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsDeskDirectNote =>
-      'Tap where you want to click, long-press then move to drag, and drag one finger to pan a zoomed-in view.';
-
-  @override
-  String get settingsDeskNote =>
-      'Tap the Mac’s name on the home screen and choose Remote Desktop to see the Mac’s screen and control it with your fingers.';
+      'Tap directly to click, long-press to drag, 1-finger pans when zoomed.';
 
   @override
   String get settingsDeskPasswords => 'Saved Mac Passwords';
@@ -2102,14 +2095,13 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsDeskScrollNaturalNote =>
-      'Content moves in the same direction as your fingers, matching touchscreens and Mac trackpads.';
+      'Content moves with your fingers.';
 
   @override
   String get settingsDeskScrollReverse => 'Reverse';
 
   @override
-  String get settingsDeskScrollReverseNote =>
-      'Content moves opposite to your fingers; swiping down scrolls down the page.';
+  String get settingsDeskScrollReverseNote => 'Swipe down to scroll down.';
 
   @override
   String get settingsDeskScrollTitle => 'Two-Finger Scroll Direction';
@@ -2119,14 +2111,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsDeskTrackpadNote =>
-      'Use the phone screen as a trackpad: slide one finger to move the pointer; taps and right-clicks land on the pointer; slide three fingers to drag.';
+      '1-finger moves pointer, tap to click, 3-finger drags.';
 
   @override
   String get settingsExpandTools => 'Expand Tool Calls by Default';
-
-  @override
-  String get settingsFontNote =>
-      'On the phone, the terminal is laid out for the phone’s screen. Smaller text fits more on a line.';
 
   @override
   String get settingsFontSample => 'the agent is running Claude Code';
@@ -2152,8 +2140,7 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get settingsKeysNote =>
-      'Reorder the key bar above the keyboard and add your own keys';
+  String get settingsKeysNote => 'Reorder or add custom keys';
 
   @override
   String get settingsLanguageSystem => 'System';
@@ -2169,7 +2156,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsOpenChatNote =>
-      'You can switch to the terminal at the top right of the chat. Agents without a saved session and shells always open in the terminal.';
+      'Switch views anytime in the top right; shells always open in terminal.';
 
   @override
   String get settingsOpenFirst => 'Open Sessions In';
@@ -2179,7 +2166,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsOpenTerminalNote =>
-      'You can switch to the chat at the top right of the terminal. Chat and terminal are two views of the same session; switching replaces one with the other.';
+      'Switch back to chat anytime in the top right.';
 
   @override
   String settingsPairedCount(int count) {
@@ -2208,7 +2195,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsPushNoRelay =>
-      'This Mac has no relay set up, so it can’t send notifications. Add one under Phone › Relay in Posse on the Mac.';
+      'Configure Relay in Posse › Mobile on your computer first.';
 
   @override
   String get settingsPushOff => 'No notifications.';
@@ -2219,14 +2206,14 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsPushOn =>
-      'The Mac notifies this phone while Posse is in the background and nobody is using the Mac.';
+      'Pushes when the app is in background and your Mac is idle.';
 
   @override
   String get settingsPushBadge => 'App Icon Badge';
 
   @override
   String get settingsPushOldRelay =>
-      'The relay hasn’t confirmed badge-only support. Update the relay or reconnect to try again. Enabled notifications are unaffected.';
+      'Relay doesn’t support badge-only updates yet. Update or reconnect.';
 
   @override
   String get settingsPushSystemSettings => 'Open System Settings';
@@ -2242,11 +2229,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsBackgroundKeepOff =>
-      'After you switch away, the connection stays for about 30 seconds; come back within that time and nothing reconnects.';
+      'Disconnects about 30s after leaving the app.';
 
   @override
   String get settingsBackgroundKeepOn =>
-      'Plays silent audio mixed with other apps so iOS doesn’t suspend Posse. Terminals keep streaming in the background, which uses more battery; iOS can still close the app when memory is low.';
+      'Keeps terminals connected in background. Uses more battery.';
 
   @override
   String get settingsPushUnknown => 'Takes effect once connected to a Mac.';
@@ -2296,7 +2283,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get tailscaleAuthKeyNote =>
-      'Used once to sign in and never written to disk. Saving with an auth key turns on Built-in Tailscale if it is off.';
+      'One-time login only; never saved to disk.';
 
   @override
   String get tailscaleAuthKeyPlaceholder => 'tskey-auth-…';
@@ -2321,7 +2308,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get tailscaleDisableBindNote =>
-      'Turn on if this network needs a proxy to reach Tailscale or DERP servers.';
+      'Enable when Tailscale traffic must go through a proxy.';
 
   @override
   String get tailscaleEnable => 'Enable Built-in Tailscale';
@@ -2375,7 +2362,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get tailscaleNote =>
-      'Runs a standalone Tailscale node inside Posse without taking the system VPN slot, so it works alongside proxy apps like Surge, Shadowrocket, or Clash.';
+      'Built-in node that doesn’t take the system VPN slot.';
 
   @override
   String get tailscaleOff => 'Off';
@@ -2410,7 +2397,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get tailscaleRunningNote =>
-      'Posse automatically uses this built-in node when connecting to your Mac’s Tailscale address.';
+      'Used automatically for Tailscale computer addresses.';
 
   @override
   String get tailscaleSaved => 'Settings saved';
@@ -3136,12 +3123,12 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String profileNote(String computer) {
-    return 'This changes the profile of the connected computer, $computer. It’s used in all of its discussions; agents keep their own names and icons.';
+    return 'Used in all discussions on $computer.';
   }
 
   @override
   String profileRowNote(String computer) {
-    return 'Used in all discussions on $computer';
+    return 'Profile on $computer';
   }
 
   @override
@@ -3438,11 +3425,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get voiceNativeNote =>
-      'Uses the system speech recognizer (iOS prefers on-device recognition and falls back to Apple speech services if offline assets aren’t ready; Android requires on-device speech support). Switch to a cloud engine if mixed Chinese/English coding terms need higher accuracy.';
+      'Uses on-device speech recognition. Switch to a cloud engine for better code accuracy.';
 
   @override
   String get voiceCloudNote =>
-      'Recorded audio is uploaded directly from your phone to the configured provider and deleted locally once transcribed. API keys are stored in the device keychain/keystore and excluded from backups.';
+      'Transcribes directly via provider. Audio is deleted after; API key stays in keychain.';
 
   @override
   String get voiceCredentialsSection => 'API Configuration';
@@ -3495,14 +3482,14 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get voiceVocabNote =>
-      'Comma-separated terms sent as recognition hints alongside the current project, branch, and agent name.';
+      'Comma-separated; combined with project and branch names.';
 
   @override
   String get settingsTerminalDraftDefault => 'Persistent Voice & Draft Bar';
 
   @override
   String get settingsTerminalDraftDefaultNote =>
-      'Keep the editable voice and multi-line draft bar above the terminal key bar and hide the toolbar voice button. Turn off to toggle it from the key bar.';
+      'Keep the multiline draft and voice bar pinned above terminal keys.';
 
   @override
   String get terminalKeyVoice => 'Draft / Voice';
@@ -3538,7 +3525,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get voiceAllowInsecureHttpNote =>
-      'Sends your API key and recorded audio without TLS encryption. Only enable for trusted local network servers.';
+      'Sends audio and API key unencrypted. Trusted LAN only.';
 
   @override
   String get voiceKeyStateSaved => 'Key saved';

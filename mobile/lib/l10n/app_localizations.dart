@@ -2909,7 +2909,7 @@ abstract class AppLocalizations {
   /// Key bar settings: note under the list.
   ///
   /// In en, this message translates to:
-  /// **'The keyboard toggle on the far left stays put; the rest go left to right in the order listed here. Tap a key you added to edit or delete it.'**
+  /// **'Drag to reorder; tap custom keys to edit.'**
   String get keysBarNote;
 
   /// Key bar settings: subtitle of a built-in key.
@@ -3035,7 +3035,7 @@ abstract class AppLocalizations {
   /// Key bar settings: subtitle of New Shortcut.
   ///
   /// In en, this message translates to:
-  /// **'Frequently used text, a Ctrl combination, or a special key like PgUp'**
+  /// **'Text snippet, shortcut, or special key'**
   String get keysNewNote;
 
   /// Key bar settings: built-in Paste key.
@@ -3053,7 +3053,7 @@ abstract class AppLocalizations {
   /// Key bar settings: subtitle of Restore Default Order.
   ///
   /// In en, this message translates to:
-  /// **'Keys you added are kept and placed after Send File and Paste'**
+  /// **'Restore default order; keeps custom keys'**
   String get keysResetOrderNote;
 
   /// Key bar settings: built-in arrow key.
@@ -3599,14 +3599,8 @@ abstract class AppLocalizations {
   /// Settings › Remote Desktop: note for Direct Touch.
   ///
   /// In en, this message translates to:
-  /// **'Tap where you want to click, long-press then move to drag, and drag one finger to pan a zoomed-in view.'**
+  /// **'Tap directly to click, long-press to drag, 1-finger pans when zoomed.'**
   String get settingsDeskDirectNote;
-
-  /// Settings › Remote Desktop: note under the switch.
-  ///
-  /// In en, this message translates to:
-  /// **'Tap the Mac’s name on the home screen and choose Remote Desktop to see the Mac’s screen and control it with your fingers.'**
-  String get settingsDeskNote;
 
   /// Settings › Remote Desktop: Mac login passwords saved for unlocking.
   ///
@@ -3641,7 +3635,7 @@ abstract class AppLocalizations {
   /// Settings › Remote Desktop: note for Natural scroll direction.
   ///
   /// In en, this message translates to:
-  /// **'Content moves in the same direction as your fingers, matching touchscreens and Mac trackpads.'**
+  /// **'Content moves with your fingers.'**
   String get settingsDeskScrollNaturalNote;
 
   /// Settings › Remote Desktop: scroll direction opposite to finger movement.
@@ -3653,7 +3647,7 @@ abstract class AppLocalizations {
   /// Settings › Remote Desktop: note for Reverse scroll direction.
   ///
   /// In en, this message translates to:
-  /// **'Content moves opposite to your fingers; swiping down scrolls down the page.'**
+  /// **'Swipe down to scroll down.'**
   String get settingsDeskScrollReverseNote;
 
   /// Settings › Remote Desktop: label for the two-finger scroll direction setting.
@@ -3671,7 +3665,7 @@ abstract class AppLocalizations {
   /// Settings › Remote Desktop: note for Trackpad.
   ///
   /// In en, this message translates to:
-  /// **'Use the phone screen as a trackpad: slide one finger to move the pointer; taps and right-clicks land on the pointer; slide three fingers to drag.'**
+  /// **'1-finger moves pointer, tap to click, 3-finger drags.'**
   String get settingsDeskTrackpadNote;
 
   /// Settings › Chat: switch.
@@ -3679,12 +3673,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Expand Tool Calls by Default'**
   String get settingsExpandTools;
-
-  /// Settings › Terminal: note under the font size.
-  ///
-  /// In en, this message translates to:
-  /// **'On the phone, the terminal is laid out for the phone’s screen. Smaller text fits more on a line.'**
-  String get settingsFontNote;
 
   /// Settings › Terminal: sample text drawn at the chosen font size.
   ///
@@ -3719,7 +3707,7 @@ abstract class AppLocalizations {
   /// Settings › Terminal › Shortcuts: subtitle when there are no custom keys.
   ///
   /// In en, this message translates to:
-  /// **'Reorder the key bar above the keyboard and add your own keys'**
+  /// **'Reorder or add custom keys'**
   String get settingsKeysNote;
 
   /// Settings › Language: option that follows the phone's language.
@@ -3749,7 +3737,7 @@ abstract class AppLocalizations {
   /// Settings › Open Sessions In: note when Chat is chosen.
   ///
   /// In en, this message translates to:
-  /// **'You can switch to the terminal at the top right of the chat. Agents without a saved session and shells always open in the terminal.'**
+  /// **'Switch views anytime in the top right; shells always open in terminal.'**
   String get settingsOpenChatNote;
 
   /// Settings: section title choosing whether a session opens in chat or terminal.
@@ -3767,7 +3755,7 @@ abstract class AppLocalizations {
   /// Settings › Open Sessions In: note when Terminal is chosen.
   ///
   /// In en, this message translates to:
-  /// **'You can switch to the chat at the top right of the terminal. Chat and terminal are two views of the same session; switching replaces one with the other.'**
+  /// **'Switch back to chat anytime in the top right.'**
   String get settingsOpenTerminalNote;
 
   /// Settings › Mac: subtitle counting paired Macs.
@@ -3803,7 +3791,7 @@ abstract class AppLocalizations {
   /// Settings › Notifications: note when the connected Mac has no relay.
   ///
   /// In en, this message translates to:
-  /// **'This Mac has no relay set up, so it can’t send notifications. Add one under Phone › Relay in Posse on the Mac.'**
+  /// **'Configure Relay in Posse › Mobile on your computer first.'**
   String get settingsPushNoRelay;
 
   /// Settings › Notifications: note when both switches are off.
@@ -3821,7 +3809,7 @@ abstract class AppLocalizations {
   /// Settings › Notifications: note when push is working.
   ///
   /// In en, this message translates to:
-  /// **'The Mac notifies this phone while Posse is in the background and nobody is using the Mac.'**
+  /// **'Pushes when the app is in background and your Mac is idle.'**
   String get settingsPushOn;
 
   /// Settings › Notifications: independent app icon badge switch.
@@ -3833,7 +3821,7 @@ abstract class AppLocalizations {
   /// Settings › Notifications: relay does not support badge-only pushes.
   ///
   /// In en, this message translates to:
-  /// **'The relay hasn’t confirmed badge-only support. Update the relay or reconnect to try again. Enabled notifications are unaffected.'**
+  /// **'Relay doesn’t support badge-only updates yet. Update or reconnect.'**
   String get settingsPushOldRelay;
 
   /// Settings › Notifications: open the iOS notification settings.
@@ -3863,13 +3851,13 @@ abstract class AppLocalizations {
   /// Settings › Background: note when the switch is off.
   ///
   /// In en, this message translates to:
-  /// **'After you switch away, the connection stays for about 30 seconds; come back within that time and nothing reconnects.'**
+  /// **'Disconnects about 30s after leaving the app.'**
   String get settingsBackgroundKeepOff;
 
   /// Settings › Background: note when the switch is on.
   ///
   /// In en, this message translates to:
-  /// **'Plays silent audio mixed with other apps so iOS doesn’t suspend Posse. Terminals keep streaming in the background, which uses more battery; iOS can still close the app when memory is low.'**
+  /// **'Keeps terminals connected in background. Uses more battery.'**
   String get settingsBackgroundKeepOn;
 
   /// Settings › Notifications: note before the phone has connected to a Mac.
@@ -3959,7 +3947,7 @@ abstract class AppLocalizations {
   /// Settings › Built-in Tailscale: helper note under the auth key field.
   ///
   /// In en, this message translates to:
-  /// **'Used once to sign in and never written to disk. Saving with an auth key turns on Built-in Tailscale if it is off.'**
+  /// **'One-time login only; never saved to disk.'**
   String get tailscaleAuthKeyNote;
 
   /// Settings › Built-in Tailscale: placeholder for the one-time auth key field.
@@ -4001,7 +3989,7 @@ abstract class AppLocalizations {
   /// Settings › Built-in Tailscale: helper note under the proxy routing switch.
   ///
   /// In en, this message translates to:
-  /// **'Turn on if this network needs a proxy to reach Tailscale or DERP servers.'**
+  /// **'Enable when Tailscale traffic must go through a proxy.'**
   String get tailscaleDisableBindNote;
 
   /// Settings › Built-in Tailscale: main switch label.
@@ -4091,7 +4079,7 @@ abstract class AppLocalizations {
   /// Settings › Built-in Tailscale: explanation shown when built-in Tailscale is off.
   ///
   /// In en, this message translates to:
-  /// **'Runs a standalone Tailscale node inside Posse without taking the system VPN slot, so it works alongside proxy apps like Surge, Shadowrocket, or Clash.'**
+  /// **'Built-in node that doesn’t take the system VPN slot.'**
   String get tailscaleNote;
 
   /// Settings › Built-in Tailscale: status label when disabled.
@@ -4151,7 +4139,7 @@ abstract class AppLocalizations {
   /// Settings › Built-in Tailscale: helper note when connected.
   ///
   /// In en, this message translates to:
-  /// **'Posse automatically uses this built-in node when connecting to your Mac’s Tailscale address.'**
+  /// **'Used automatically for Tailscale computer addresses.'**
   String get tailscaleRunningNote;
 
   /// Settings › Built-in Tailscale: brief notice after saving advanced settings.
@@ -5309,13 +5297,13 @@ abstract class AppLocalizations {
   /// Profile screen: note that the profile belongs to the currently connected computer.
   ///
   /// In en, this message translates to:
-  /// **'This changes the profile of the connected computer, {computer}. It’s used in all of its discussions; agents keep their own names and icons.'**
+  /// **'Used in all discussions on {computer}.'**
   String profileNote(String computer);
 
   /// Settings: subtitle of the profile row.
   ///
   /// In en, this message translates to:
-  /// **'Used in all discussions on {computer}'**
+  /// **'Profile on {computer}'**
   String profileRowNote(String computer);
 
   /// Profile screen: label of the name field.
@@ -5819,13 +5807,13 @@ abstract class AppLocalizations {
   /// Privacy and usage note for system on-device voice recognition.
   ///
   /// In en, this message translates to:
-  /// **'Uses the system speech recognizer (iOS prefers on-device recognition and falls back to Apple speech services if offline assets aren’t ready; Android requires on-device speech support). Switch to a cloud engine if mixed Chinese/English coding terms need higher accuracy.'**
+  /// **'Uses on-device speech recognition. Switch to a cloud engine for better code accuracy.'**
   String get voiceNativeNote;
 
   /// Privacy and storage note for cloud BYOK voice recognition.
   ///
   /// In en, this message translates to:
-  /// **'Recorded audio is uploaded directly from your phone to the configured provider and deleted locally once transcribed. API keys are stored in the device keychain/keystore and excluded from backups.'**
+  /// **'Transcribes directly via provider. Audio is deleted after; API key stays in keychain.'**
   String get voiceCloudNote;
 
   /// Voice settings: section title for cloud API key, URL, and model.
@@ -5927,7 +5915,7 @@ abstract class AppLocalizations {
   /// Explanation below the custom vocabulary text field.
   ///
   /// In en, this message translates to:
-  /// **'Comma-separated terms sent as recognition hints alongside the current project, branch, and agent name.'**
+  /// **'Comma-separated; combined with project and branch names.'**
   String get voiceVocabNote;
 
   /// Terminal settings toggle: keep the editable voice and staged draft input bar pinned above the key bar by default.
@@ -5939,7 +5927,7 @@ abstract class AppLocalizations {
   /// Note explaining the default terminal staged draft bar toggle.
   ///
   /// In en, this message translates to:
-  /// **'Keep the editable voice and multi-line draft bar above the terminal key bar and hide the toolbar voice button. Turn off to toggle it from the key bar.'**
+  /// **'Keep the multiline draft and voice bar pinned above terminal keys.'**
   String get settingsTerminalDraftDefaultNote;
 
   /// Label in key bar settings for the built-in staged draft and voice input button.
@@ -6005,7 +5993,7 @@ abstract class AppLocalizations {
   /// Warning note below the insecure HTTP toggle in voice settings.
   ///
   /// In en, this message translates to:
-  /// **'Sends your API key and recorded audio without TLS encryption. Only enable for trusted local network servers.'**
+  /// **'Sends audio and API key unencrypted. Trusted LAN only.'**
   String get voiceAllowInsecureHttpNote;
 
   /// Status next to the API key field and under a cloud engine in the engine list when its API key is stored in the keychain.

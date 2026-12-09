@@ -1604,7 +1604,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get keysBar => '快捷键栏';
 
   @override
-  String get keysBarNote => '最左边的键盘开关固定不动，其余按这里从上到下的顺序从左往右排。自己加的键点开可以修改或删除。';
+  String get keysBarNote => '拖动右侧把手排序，点击自定义键可编辑。';
 
   @override
   String get keysBuiltin => '内置';
@@ -1669,7 +1669,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get keysNew => '新建快捷键';
 
   @override
-  String get keysNewNote => '一段常用的文字、Ctrl 组合键或 PgUp 这类特殊键';
+  String get keysNewNote => '常用文字、组合键或特殊键';
 
   @override
   String get keysPaste => '粘贴剪贴板';
@@ -1678,7 +1678,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get keysResetOrder => '恢复默认顺序';
 
   @override
-  String get keysResetOrderNote => '自己加的键保留，排回图片、粘贴后面';
+  String get keysResetOrderNote => '恢复内置排列，保留自定义键';
 
   @override
   String get keysRight => '方向键：右';
@@ -1975,10 +1975,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsDeskDirect => '直接点按';
 
   @override
-  String get settingsDeskDirectNote => '点画面上哪里就按哪里，长按后拖动，单指拖动平移放大后的画面。';
-
-  @override
-  String get settingsDeskNote => '点首页的电脑名，菜单里的「看桌面」能看 Mac 的屏幕，用手指操作它。';
+  String get settingsDeskDirectNote => '直接点按目标，长按拖动，放大后单指平移。';
 
   @override
   String get settingsDeskPasswords => '记住的 Mac 密码';
@@ -2003,13 +2000,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsDeskScrollNatural => '自然';
 
   @override
-  String get settingsDeskScrollNaturalNote => '内容跟随手指方向移动，和手机触屏、Mac 触控板默认习惯一致。';
+  String get settingsDeskScrollNaturalNote => '内容跟随手指方向移动。';
 
   @override
   String get settingsDeskScrollReverse => '反向';
 
   @override
-  String get settingsDeskScrollReverseNote => '内容与手指方向相反，双指下滑时页面向下滚动。';
+  String get settingsDeskScrollReverseNote => '双指下滑时页面向下滚动。';
 
   @override
   String get settingsDeskScrollTitle => '双指滚动方向';
@@ -2018,14 +2015,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsDeskTrackpad => '触控板';
 
   @override
-  String get settingsDeskTrackpadNote =>
-      '把手机屏幕当触控板：单指滑动移动指针，点按、右键都落在指针上，三指滑动拖动。';
+  String get settingsDeskTrackpadNote => '单指移动指针、轻点单击、三指拖动。';
 
   @override
   String get settingsExpandTools => '工具调用默认展开';
-
-  @override
-  String get settingsFontNote => '手机看终端时终端按手机屏幕排版，字越小一行放得越多。';
 
   @override
   String get settingsFontSample => 'agent 正在运行 Claude Code';
@@ -2050,7 +2043,7 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get settingsKeysNote => '调整键盘上方快捷键栏的顺序，加自己的键';
+  String get settingsKeysNote => '调整排序或添加自定义键';
 
   @override
   String get settingsLanguageSystem => '跟随系统';
@@ -2065,8 +2058,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsOpenChat => '对话';
 
   @override
-  String get settingsOpenChatNote =>
-      '对话页右上角可以切到终端。没有会话存档的 agent 和 shell 总是开终端。';
+  String get settingsOpenChatNote => '可在会话右上角随时切换；普通终端始终打开终端。';
 
   @override
   String get settingsOpenFirst => '点开会话时先看';
@@ -2075,8 +2067,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsOpenTerminal => '终端';
 
   @override
-  String get settingsOpenTerminalNote =>
-      '终端页右上角可以切到对话。对话和终端是同一个会话的两种看法，切换时互相替换。';
+  String get settingsOpenTerminalNote => '可在会话右上角随时切回对话视图。';
 
   @override
   String settingsPairedCount(int count) {
@@ -2101,7 +2092,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsPushFailed => '没能开启通知，重新连上电脑后会再试。';
 
   @override
-  String get settingsPushNoRelay => '这台电脑没配外网中转，发不出通知。在电脑 Posse 的手机页「外网中转」里配好。';
+  String get settingsPushNoRelay => '需在电脑端「手机 › 外网中转」配置后才能推送。';
 
   @override
   String get settingsPushOff => '不推送通知。';
@@ -2110,13 +2101,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsPushOldComputer => '更新这台电脑上的 Posse，才能独立控制通知和角标。';
 
   @override
-  String get settingsPushOn => 'Posse 在后台、Mac 没人用时，电脑会推送到这台手机。';
+  String get settingsPushOn => 'App 在后台且 Mac 空闲时推送。';
 
   @override
   String get settingsPushBadge => '角标';
 
   @override
-  String get settingsPushOldRelay => '中转尚未确认支持只更新角标，请更新中转或重连后再试。已开启的通知不受此限制。';
+  String get settingsPushOldRelay => '当前中转不支持仅更新角标，请更新中转或重连。';
 
   @override
   String get settingsPushSystemSettings => '打开系统设置';
@@ -2131,11 +2122,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsBackgroundKeep => '后台保持连接';
 
   @override
-  String get settingsBackgroundKeepOff => '切到别的 App 后连接还会留约 30 秒，这期间回来不用重连。';
+  String get settingsBackgroundKeepOff => '切到后台后约 30 秒自动断开。';
 
   @override
-  String get settingsBackgroundKeepOn =>
-      '播放和其他 App 混音的静音音频，系统不会挂起 Posse，终端在后台一直收着输出，更费电；系统内存紧张时仍可能关掉 App。';
+  String get settingsBackgroundKeepOn => '切到后台后保持终端在线，会增加耗电。';
 
   @override
   String get settingsPushUnknown => '连上电脑后生效。';
@@ -2184,7 +2174,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get tailscaleAuthKey => '认证密钥（可选）';
 
   @override
-  String get tailscaleAuthKeyNote => '仅用于一次性登录，不会写入磁盘；若节点当前关闭，填写后保存会一并开启。';
+  String get tailscaleAuthKeyNote => '仅用于一次性登录，不写入磁盘。';
 
   @override
   String get tailscaleAuthKeyPlaceholder => 'tskey-auth-…';
@@ -2207,8 +2197,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get tailscaleDisableBind => '跟随系统代理或 VPN 路由';
 
   @override
-  String get tailscaleDisableBindNote =>
-      '当前网络需要经过代理才能访问 Tailscale 或 DERP 服务器时打开。';
+  String get tailscaleDisableBindNote => '需经代理访问 Tailscale 时开启。';
 
   @override
   String get tailscaleEnable => '开启内置 Tailscale';
@@ -2253,8 +2242,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get tailscaleNeedsLoginNote => '在浏览器中登录你的 Tailscale 账号以加入网络。';
 
   @override
-  String get tailscaleNote =>
-      '在 Posse 内置独立的 Tailscale 节点，不占用系统 VPN 槽位，可与 Surge、Shadowrocket、Clash 等代理工具同时使用。';
+  String get tailscaleNote => '独立内置节点，不占用系统 VPN，可与代理工具共存。';
 
   @override
   String get tailscaleOff => '未开启';
@@ -2287,7 +2275,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get tailscaleRunning => '已连接';
 
   @override
-  String get tailscaleRunningNote => '连接电脑的 Tailscale 地址时，Posse 会自动通过这个内置节点通信。';
+  String get tailscaleRunningNote => '连接电脑的 Tailscale 地址时自动生效。';
 
   @override
   String get tailscaleSaved => '设置已保存';
@@ -2974,12 +2962,12 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String profileNote(String computer) {
-    return '改的是当前连接的电脑（$computer）的个人资料，它的所有讨论都用这一份；Agent 的名字和图标不受影响。';
+    return '用于 $computer 上的所有讨论。';
   }
 
   @override
   String profileRowNote(String computer) {
-    return '$computer 上的所有讨论都用这一份';
+    return '$computer 的讨论资料';
   }
 
   @override
@@ -3257,12 +3245,10 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get voiceNativeNote =>
-      '使用系统内置语音识别（iOS 优先本机离线识别，离线语音包未就绪时自动回退 Apple 系统语音服务；Android 需设备支持系统离线识别）。如需更高的中英混杂代码术语准确率，可切换云端引擎。';
+  String get voiceNativeNote => '使用系统内置识别；如需更高代码术语准确率，可切换云端引擎。';
 
   @override
-  String get voiceCloudNote =>
-      '录音文件由手机直连所选服务商转写，成功后立即删除本地临时音频。API Key 保存在系统钥匙串/Keystore，不参与备份。';
+  String get voiceCloudNote => '直连所选服务商转写，音频用完即删，Key 存于系统钥匙串。';
 
   @override
   String get voiceCredentialsSection => '接口配置';
@@ -3313,14 +3299,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get voiceVocabHint => 'Posse, worktree, rebase, Tailscale, QUIC…';
 
   @override
-  String get voiceVocabNote => '用逗号分隔，转写时会与当前项目名、分支名、Agent 名一起作为识别提示。';
+  String get voiceVocabNote => '逗号分隔，转写时连同项目和分支名一起提示。';
 
   @override
   String get settingsTerminalDraftDefault => '常驻语音与草稿输入栏';
 
   @override
-  String get settingsTerminalDraftDefaultNote =>
-      '在终端快捷键栏上方常驻可编辑的语音与多行草稿栏，并隐藏工具栏中的语音按钮。关闭后可从工具栏随时展开或收起。';
+  String get settingsTerminalDraftDefaultNote => '在终端快捷键栏上方常驻多行与语音输入栏。';
 
   @override
   String get terminalKeyVoice => '草稿 / 语音';
@@ -3353,8 +3338,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get voiceAllowInsecureHttp => '允许明文 HTTP（仅局域网）';
 
   @override
-  String get voiceAllowInsecureHttpNote =>
-      '开启后 API Key 与录音将不经 TLS 加密传输，仅建议用于可信局域网自建服务。';
+  String get voiceAllowInsecureHttpNote => '不经 TLS 加密传输，仅用于可信局域网服务。';
 
   @override
   String get voiceKeyStateSaved => '已配置 Key';

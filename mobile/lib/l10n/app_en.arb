@@ -2287,7 +2287,7 @@
   "@keysBar": {
     "description": "Key bar settings: section title of the ordered list."
   },
-  "keysBarNote": "The keyboard toggle on the far left stays put; the rest go left to right in the order listed here. Tap a key you added to edit or delete it.",
+  "keysBarNote": "Drag to reorder; tap custom keys to edit.",
   "@keysBarNote": {
     "description": "Key bar settings: note under the list."
   },
@@ -2376,7 +2376,7 @@
   "@keysNew": {
     "description": "Key bar settings: add button, tooltip, and the editor title for a new key."
   },
-  "keysNewNote": "Frequently used text, a Ctrl combination, or a special key like PgUp",
+  "keysNewNote": "Text snippet, shortcut, or special key",
   "@keysNewNote": {
     "description": "Key bar settings: subtitle of New Shortcut."
   },
@@ -2388,7 +2388,7 @@
   "@keysResetOrder": {
     "description": "Key bar settings: row that restores the default order."
   },
-  "keysResetOrderNote": "Keys you added are kept and placed after Send File and Paste",
+  "keysResetOrderNote": "Restore default order; keeps custom keys",
   "@keysResetOrderNote": {
     "description": "Key bar settings: subtitle of Restore Default Order."
   },
@@ -2815,13 +2815,9 @@
   "@settingsDeskDirect": {
     "description": "Settings › Remote Desktop: control mode where taps land where you touch."
   },
-  "settingsDeskDirectNote": "Tap where you want to click, long-press then move to drag, and drag one finger to pan a zoomed-in view.",
+  "settingsDeskDirectNote": "Tap directly to click, long-press to drag, 1-finger pans when zoomed.",
   "@settingsDeskDirectNote": {
     "description": "Settings › Remote Desktop: note for Direct Touch."
-  },
-  "settingsDeskNote": "Tap the Mac’s name on the home screen and choose Remote Desktop to see the Mac’s screen and control it with your fingers.",
-  "@settingsDeskNote": {
-    "description": "Settings › Remote Desktop: note under the switch."
   },
   "settingsDeskPasswords": "Saved Mac Passwords",
   "@settingsDeskPasswords": {
@@ -2848,7 +2844,7 @@
   "@settingsDeskScrollNatural": {
     "description": "Settings › Remote Desktop: scroll direction where content moves with your fingers."
   },
-  "settingsDeskScrollNaturalNote": "Content moves in the same direction as your fingers, matching touchscreens and Mac trackpads.",
+  "settingsDeskScrollNaturalNote": "Content moves with your fingers.",
   "@settingsDeskScrollNaturalNote": {
     "description": "Settings › Remote Desktop: note for Natural scroll direction."
   },
@@ -2856,7 +2852,7 @@
   "@settingsDeskScrollReverse": {
     "description": "Settings › Remote Desktop: scroll direction opposite to finger movement."
   },
-  "settingsDeskScrollReverseNote": "Content moves opposite to your fingers; swiping down scrolls down the page.",
+  "settingsDeskScrollReverseNote": "Swipe down to scroll down.",
   "@settingsDeskScrollReverseNote": {
     "description": "Settings › Remote Desktop: note for Reverse scroll direction."
   },
@@ -2868,17 +2864,13 @@
   "@settingsDeskTrackpad": {
     "description": "Settings › Remote Desktop: control mode where the screen acts as a trackpad."
   },
-  "settingsDeskTrackpadNote": "Use the phone screen as a trackpad: slide one finger to move the pointer; taps and right-clicks land on the pointer; slide three fingers to drag.",
+  "settingsDeskTrackpadNote": "1-finger moves pointer, tap to click, 3-finger drags.",
   "@settingsDeskTrackpadNote": {
     "description": "Settings › Remote Desktop: note for Trackpad."
   },
   "settingsExpandTools": "Expand Tool Calls by Default",
   "@settingsExpandTools": {
     "description": "Settings › Chat: switch."
-  },
-  "settingsFontNote": "On the phone, the terminal is laid out for the phone’s screen. Smaller text fits more on a line.",
-  "@settingsFontNote": {
-    "description": "Settings › Terminal: note under the font size."
   },
   "settingsFontSample": "the agent is running Claude Code",
   "@settingsFontSample": {
@@ -2905,7 +2897,7 @@
       }
     }
   },
-  "settingsKeysNote": "Reorder the key bar above the keyboard and add your own keys",
+  "settingsKeysNote": "Reorder or add custom keys",
   "@settingsKeysNote": {
     "description": "Settings › Terminal › Shortcuts: subtitle when there are no custom keys."
   },
@@ -2925,7 +2917,7 @@
   "@settingsOpenChat": {
     "description": "Settings › Open Sessions In: chat view."
   },
-  "settingsOpenChatNote": "You can switch to the terminal at the top right of the chat. Agents without a saved session and shells always open in the terminal.",
+  "settingsOpenChatNote": "Switch views anytime in the top right; shells always open in terminal.",
   "@settingsOpenChatNote": {
     "description": "Settings › Open Sessions In: note when Chat is chosen."
   },
@@ -2937,7 +2929,7 @@
   "@settingsOpenTerminal": {
     "description": "Settings › Open Sessions In: terminal view."
   },
-  "settingsOpenTerminalNote": "You can switch to the chat at the top right of the terminal. Chat and terminal are two views of the same session; switching replaces one with the other.",
+  "settingsOpenTerminalNote": "Switch back to chat anytime in the top right.",
   "@settingsOpenTerminalNote": {
     "description": "Settings › Open Sessions In: note when Terminal is chosen."
   },
@@ -2966,7 +2958,7 @@
   "@settingsPushFailed": {
     "description": "Settings › Notifications: note when registering for push failed."
   },
-  "settingsPushNoRelay": "This Mac has no relay set up, so it can’t send notifications. Add one under Phone › Relay in Posse on the Mac.",
+  "settingsPushNoRelay": "Configure Relay in Posse › Mobile on your computer first.",
   "@settingsPushNoRelay": {
     "description": "Settings › Notifications: note when the connected Mac has no relay."
   },
@@ -2978,13 +2970,13 @@
   "@settingsPushOldComputer": {
     "description": "Settings › Notifications: note when the Mac doesn't support push."
   },
-  "settingsPushOn": "The Mac notifies this phone while Posse is in the background and nobody is using the Mac.",
+  "settingsPushOn": "Pushes when the app is in background and your Mac is idle.",
   "@settingsPushOn": {
     "description": "Settings › Notifications: note when push is working."
   },
   "settingsPushBadge": "App Icon Badge",
   "@settingsPushBadge": {"description": "Settings \u203a Notifications: independent app icon badge switch."},
-  "settingsPushOldRelay": "The relay hasn’t confirmed badge-only support. Update the relay or reconnect to try again. Enabled notifications are unaffected.",
+  "settingsPushOldRelay": "Relay doesn’t support badge-only updates yet. Update or reconnect.",
   "@settingsPushOldRelay": {"description": "Settings \u203a Notifications: relay does not support badge-only pushes."},
   "settingsPushSystemSettings": "Open System Settings",
   "@settingsPushSystemSettings": {"description": "Settings \u203a Notifications: open the iOS notification settings."},
@@ -3000,11 +2992,11 @@
   "@settingsBackgroundKeep": {
     "description": "Settings › Background: switch that keeps the connection alive indefinitely while the app is in the background."
   },
-  "settingsBackgroundKeepOff": "After you switch away, the connection stays for about 30 seconds; come back within that time and nothing reconnects.",
+  "settingsBackgroundKeepOff": "Disconnects about 30s after leaving the app.",
   "@settingsBackgroundKeepOff": {
     "description": "Settings › Background: note when the switch is off."
   },
-  "settingsBackgroundKeepOn": "Plays silent audio mixed with other apps so iOS doesn’t suspend Posse. Terminals keep streaming in the background, which uses more battery; iOS can still close the app when memory is low.",
+  "settingsBackgroundKeepOn": "Keeps terminals connected in background. Uses more battery.",
   "@settingsBackgroundKeepOn": {
     "description": "Settings › Background: note when the switch is on."
   },
@@ -3080,7 +3072,7 @@
   "@tailscaleAuthKey": {
     "description": "Settings › Built-in Tailscale: label for the one-time pre-authentication key field."
   },
-  "tailscaleAuthKeyNote": "Used once to sign in and never written to disk. Saving with an auth key turns on Built-in Tailscale if it is off.",
+  "tailscaleAuthKeyNote": "One-time login only; never saved to disk.",
   "@tailscaleAuthKeyNote": {
     "description": "Settings › Built-in Tailscale: helper note under the auth key field."
   },
@@ -3113,7 +3105,7 @@
   "@tailscaleDisableBind": {
     "description": "Settings › Built-in Tailscale: switch label to disable binding sockets directly to physical interfaces."
   },
-  "tailscaleDisableBindNote": "Turn on if this network needs a proxy to reach Tailscale or DERP servers.",
+  "tailscaleDisableBindNote": "Enable when Tailscale traffic must go through a proxy.",
   "@tailscaleDisableBindNote": {
     "description": "Settings › Built-in Tailscale: helper note under the proxy routing switch."
   },
@@ -3173,7 +3165,7 @@
   "@tailscaleNeedsLoginNote": {
     "description": "Settings › Built-in Tailscale: helper note when browser authentication is needed."
   },
-  "tailscaleNote": "Runs a standalone Tailscale node inside Posse without taking the system VPN slot, so it works alongside proxy apps like Surge, Shadowrocket, or Clash.",
+  "tailscaleNote": "Built-in node that doesn’t take the system VPN slot.",
   "@tailscaleNote": {
     "description": "Settings › Built-in Tailscale: explanation shown when built-in Tailscale is off."
   },
@@ -3218,7 +3210,7 @@
   "@tailscaleRunning": {
     "description": "Settings › Built-in Tailscale: status label when the node is connected."
   },
-  "tailscaleRunningNote": "Posse automatically uses this built-in node when connecting to your Mac’s Tailscale address.",
+  "tailscaleRunningNote": "Used automatically for Tailscale computer addresses.",
   "@tailscaleRunningNote": {
     "description": "Settings › Built-in Tailscale: helper note when connected."
   },
@@ -4193,7 +4185,7 @@
   "@profileTitle": {
     "description": "Profile screen title and the settings section title: the user's name and avatar."
   },
-  "profileNote": "This changes the profile of the connected computer, {computer}. It’s used in all of its discussions; agents keep their own names and icons.",
+  "profileNote": "Used in all discussions on {computer}.",
   "@profileNote": {
     "description": "Profile screen: note that the profile belongs to the currently connected computer.",
     "placeholders": {
@@ -4202,7 +4194,7 @@
       }
     }
   },
-  "profileRowNote": "Used in all discussions on {computer}",
+  "profileRowNote": "Profile on {computer}",
   "@profileRowNote": {
     "description": "Settings: subtitle of the profile row.",
     "placeholders": {
@@ -4595,11 +4587,11 @@
       }
     }
   },
-  "voiceNativeNote": "Uses the system speech recognizer (iOS prefers on-device recognition and falls back to Apple speech services if offline assets aren’t ready; Android requires on-device speech support). Switch to a cloud engine if mixed Chinese/English coding terms need higher accuracy.",
+  "voiceNativeNote": "Uses on-device speech recognition. Switch to a cloud engine for better code accuracy.",
   "@voiceNativeNote": {
     "description": "Privacy and usage note for system on-device voice recognition."
   },
-  "voiceCloudNote": "Recorded audio is uploaded directly from your phone to the configured provider and deleted locally once transcribed. API keys are stored in the device keychain/keystore and excluded from backups.",
+  "voiceCloudNote": "Transcribes directly via provider. Audio is deleted after; API key stays in keychain.",
   "@voiceCloudNote": {
     "description": "Privacy and storage note for cloud BYOK voice recognition."
   },
@@ -4667,7 +4659,7 @@
   "@voiceVocabHint": {
     "description": "Placeholder for the custom coding vocabulary hints text field."
   },
-  "voiceVocabNote": "Comma-separated terms sent as recognition hints alongside the current project, branch, and agent name.",
+  "voiceVocabNote": "Comma-separated; combined with project and branch names.",
   "@voiceVocabNote": {
     "description": "Explanation below the custom vocabulary text field."
   },
@@ -4675,7 +4667,7 @@
   "@settingsTerminalDraftDefault": {
     "description": "Terminal settings toggle: keep the editable voice and staged draft input bar pinned above the key bar by default."
   },
-  "settingsTerminalDraftDefaultNote": "Keep the editable voice and multi-line draft bar above the terminal key bar and hide the toolbar voice button. Turn off to toggle it from the key bar.",
+  "settingsTerminalDraftDefaultNote": "Keep the multiline draft and voice bar pinned above terminal keys.",
   "@settingsTerminalDraftDefaultNote": {
     "description": "Note explaining the default terminal staged draft bar toggle."
   },
@@ -4719,7 +4711,7 @@
   "@voiceAllowInsecureHttp": {
     "description": "Voice settings toggle allowing plain http:// endpoints for self-hosted local network servers."
   },
-  "voiceAllowInsecureHttpNote": "Sends your API key and recorded audio without TLS encryption. Only enable for trusted local network servers.",
+  "voiceAllowInsecureHttpNote": "Sends audio and API key unencrypted. Trusted LAN only.",
   "@voiceAllowInsecureHttpNote": {
     "description": "Warning note below the insecure HTTP toggle in voice settings."
   },

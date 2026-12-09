@@ -604,7 +604,6 @@ func (a *app) chatFolderMenu(l locales.Messages, m *popMenu, term terminalInfo) 
 func (a *app) chatSettings(c *ui.Context) {
 	l := L(c)
 	settingsCard(c, l.ChatTitle(), l.ChatSettingsNote(), func() {
-		t := c.Theme()
 		settingsRow(c, shortPath(a.chatPath()), func() {
 			if a.chatPath() != agent.DefaultChatDir() && textButton(c, l.CommonResetToDefault()).Clicked() {
 				a.setChatDir("")
@@ -613,7 +612,6 @@ func (a *app) chatSettings(c *ui.Context) {
 				go a.pickChatDir(L(c))
 			}
 		})
-		ui.Text(c, l.ChatGrokNote()).FontSize(fsSmall).TextColor(t.TextMuted)
 	})
 }
 

@@ -180,7 +180,6 @@ class SettingsScreen extends StatelessWidget {
                           ],
                         ),
                       ),
-                      _Note(l.settingsFontNote),
                       RowTile(
                         title: Text(l.settingsKeys),
                         subtitle: Text(
@@ -361,7 +360,6 @@ class SettingsScreen extends StatelessWidget {
                           onChanged: (v) =>
                               model.updateSettings((s) => s.deskWatch = v),
                         ),
-                        _Note(l.settingsDeskNote),
                         if (s.deskWatch) ...[
                           Padding(
                             padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),

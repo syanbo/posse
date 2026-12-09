@@ -108,7 +108,7 @@ func (a *app) cliSettings(c *ui.Context) {
 	t := c.Theme()
 	m := L(c)
 	linkText := shortPath(info.LinkPath)
-	settingsCard(c, m.SettingsCLITitle(), m.SettingsCLINote(), func() {
+	settingsCard(c, m.SettingsCLITitle(), "", func() {
 		var status string
 		statusColor := t.TextMuted
 		switch info.State {
