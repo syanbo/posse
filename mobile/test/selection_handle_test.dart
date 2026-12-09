@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:flterm/flterm.dart' hide Key;
 // ignore: implementation_imports
+import 'package:flterm/src/foundation/posse_selection.dart';
+// ignore: implementation_imports
 import 'package:flterm/src/rendering.dart' show measureCellMetrics;
 // ignore: implementation_imports
 import 'package:flterm/src/widgets/terminal_controller_impl.dart';
@@ -293,10 +295,11 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('保留换行'));
     await tester.pumpAndSettle();
-    expect(_inCopyDialog(wrapped), findsOneWidget);
+    const trimmed = 'https://example.com/lo\n  ng?x=1&y=2';
+    expect(_inCopyDialog(trimmed), findsOneWidget);
     await tester.tap(_inCopyDialog('复制'));
     await tester.pumpAndSettle();
-    expect(copied, [wrapped]);
+    expect(copied, [trimmed]);
   });
 
   testWidgets('普通复制默认保留多行代码和命令续行符', (tester) async {
@@ -367,6 +370,267 @@ void main() {
     await tester.pump();
     expect(find.byType(AlertDialog), findsNothing);
     expect(copied, ['only this line']);
+  });
+
+  testWidgets('多行缩进折行命令剥离公共左边距与行尾空白', (tester) async {
+    final controller = TerminalControllerImpl(scheduleCompressionIdle: (_) {});
+    addTearDown(controller.dispose);
+    final copied = _recordClipboard(tester);
+    const out =
+        '      ssh -t host "echo a"   \r\n'
+        '      >> /etc/hosts | grep -iE  \r\n'
+        '      "HTTP/|REMOTE"';
+    await tester.pumpWidget(_board(controller, width: 640));
+    await tester.pump();
+    controller.write(utf8.encode(out));
+
+    // 从第 1 行 ssh（col 6）拖选到第 3 行末尾，且验证倒拖结果一致。
+    controller.selectRange(
+      start: const Position(row: 0, col: 6),
+      end: const Position(row: 2, col: 19),
+      pointTag: .viewport,
+    );
+    const expected =
+        'ssh -t host "echo a"\n>> /etc/hosts | grep -iE\n"HTTP/|REMOTE"';
+    expect(controller.selectedText(), expected);
+
+    // 倒拖（右下到左上）结果一致。
+    controller.selectRange(
+      start: const Position(row: 2, col: 19),
+      end: const Position(row: 0, col: 6),
+      pointTag: .viewport,
+    );
+    expect(controller.selectedText(), expected);
+
+    // 起手稍微偏左落入缩进空白（col 2）也能干净剥离，且首行浮条左右边界均收紧到有效文字范围。
+    controller.selectRange(
+      start: const Position(row: 0, col: 2),
+      end: const Position(row: 2, col: 19),
+      pointTag: .viewport,
+    );
+    expect(controller.selectedText(), expected);
+    expect(controller.selectionAnchor!.leftCol, 6);
+    expect(controller.selectionAnchor!.rightCol, 25);
+    await tester.pump();
+
+    // 弹窗默认推荐“用空格拼接”为单行命令，切换到“保留换行”仍无左右多余空格。
+    const joined =
+        'ssh -t host "echo a" >> /etc/hosts | grep -iE "HTTP/|REMOTE"';
+    await tester.tap(find.text('复制'));
+    await tester.pumpAndSettle();
+    expect(_inCopyDialog(joined), findsOneWidget);
+    await tester.tap(find.text('保留换行'));
+    await tester.pumpAndSettle();
+    expect(_inCopyDialog(expected), findsOneWidget);
+    await tester.tap(_inCopyDialog('复制'));
+    await tester.pumpAndSettle();
+    expect(copied, [expected]);
+
+    // 从首行文字右侧空白起拖跨行时，首行锚点收紧为单格而非拖到整行末尾。
+    controller.selectRange(
+      start: const Position(row: 0, col: 28),
+      end: const Position(row: 1, col: 15),
+      pointTag: .viewport,
+    );
+    expect(controller.selectionAnchor!.leftCol, 28);
+    expect(controller.selectionAnchor!.rightCol, 28);
+  });
+
+  testWidgets('代码块保留内部相对缩进，单行与矩形选区不误剥空格', (tester) async {
+    final controller = TerminalControllerImpl(scheduleCompressionIdle: (_) {});
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(_board(controller, width: 640));
+    await tester.pump();
+    controller.write(
+      utf8.encode(
+        '    func f() {\r\n      return 1\r\n    }\r\nfoo bar\r\n    baz',
+      ),
+    );
+
+    // 整块选择：剥离公共 4 格左边距，保留内部 2 格相对缩进。
+    controller.selectRange(
+      start: const Position(row: 0, col: 4),
+      end: const Position(row: 2, col: 4),
+      pointTag: .viewport,
+    );
+    expect(controller.selectedText(), 'func f() {\n  return 1\n}');
+
+    // 从内层行（col 6）拖到外层括号行（col 4）：补回首行 2 格相对缩进。
+    controller.selectRange(
+      start: const Position(row: 1, col: 6),
+      end: const Position(row: 2, col: 4),
+      pointTag: .viewport,
+    );
+    expect(controller.selectedText(), '  return 1\n}');
+
+    // 首行起点前有正文（foo ）时不剥离后续行缩进。
+    controller.selectRange(
+      start: const Position(row: 3, col: 4),
+      end: const Position(row: 4, col: 6),
+      pointTag: .viewport,
+    );
+    expect(controller.selectedText(), 'bar\n    baz');
+
+    // 单行选区保留显式前导空格。
+    controller.selectRange(
+      start: const Position(row: 0, col: 2),
+      end: const Position(row: 0, col: 7),
+      pointTag: .viewport,
+    );
+    expect(controller.selectedText(), '  func');
+
+    // 矩形选区不做自动去缩进。
+    controller.selectRange(
+      start: const Position(row: 0, col: 2),
+      end: const Position(row: 1, col: 7),
+      pointTag: .viewport,
+      rectangle: true,
+    );
+    expect(controller.selectedText(), '  func\n    re');
+  });
+
+  testWidgets('多条独立 URL 与 URL 后接参数不会默认无缝拼接', (tester) async {
+    final controller = TerminalControllerImpl(scheduleCompressionIdle: (_) {});
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(_board(controller, width: 640));
+    await tester.pump();
+    controller.write(
+      utf8.encode('https://example.com/a\r\nhttps://example.com/b'),
+    );
+    controller.selectRange(
+      start: const Position(row: 0, col: 0),
+      end: const Position(row: 1, col: 20),
+      pointTag: .viewport,
+    );
+    await tester.pump();
+    await tester.tap(find.text('复制'));
+    await tester.pumpAndSettle();
+    expect(find.text('不加空格拼接'), findsNothing);
+    expect(
+      _inCopyDialog('https://example.com/a\nhttps://example.com/b'),
+      findsOneWidget,
+    );
+    await tester.tap(_inCopyDialog('取消'));
+    await tester.pumpAndSettle();
+
+    controller.write(
+      utf8.encode('\x1b[2J\x1b[Hhttps://example.com/api\r\n--max-time=5'),
+    );
+    controller.selectRange(
+      start: const Position(row: 0, col: 0),
+      end: const Position(row: 1, col: 11),
+      pointTag: .viewport,
+    );
+    await tester.pump();
+    await tester.tap(find.text('复制'));
+    await tester.pumpAndSettle();
+    expect(find.text('不加空格拼接'), findsNothing);
+  });
+
+  test('trimVisualRowSelection 收紧左右空白并保护软换行与空行', () {
+    const cols = 30;
+    const vis = PosseSelectionVisual(
+      rectangle: false,
+      multiLine: true,
+      margin: 6,
+      startRow: 10,
+      endRow: 12,
+      topRow: 10,
+    );
+
+    // 首行右侧收紧到最后一个非空格。
+    expect(
+      trimVisualRowSelection(
+        startCol: 6,
+        endCol: cols - 1,
+        cols: cols,
+        viewportRow: 0,
+        rowWrapped: false,
+        prevWrapped: false,
+        lastNonBlankCol: 13,
+        prefixBlankBeforeMargin: true,
+        visual: vis,
+      ),
+      (startCol: 6, endCol: 13),
+    );
+
+    // 中间行左右同时收紧。
+    expect(
+      trimVisualRowSelection(
+        startCol: 0,
+        endCol: cols - 1,
+        cols: cols,
+        viewportRow: 1,
+        rowWrapped: false,
+        prevWrapped: false,
+        lastNonBlankCol: 18,
+        prefixBlankBeforeMargin: true,
+        visual: vis,
+      ),
+      (startCol: 6, endCol: 18),
+    );
+
+    // 末行尚在左缩进空白内时暂不高亮。
+    expect(
+      trimVisualRowSelection(
+        startCol: 0,
+        endCol: 3,
+        cols: cols,
+        viewportRow: 2,
+        rowWrapped: false,
+        prevWrapped: false,
+        lastNonBlankCol: -1,
+        prefixBlankBeforeMargin: true,
+        visual: vis,
+      ),
+      isNull,
+    );
+
+    // 中间纯空行收紧为单格提示。
+    expect(
+      trimVisualRowSelection(
+        startCol: 0,
+        endCol: cols - 1,
+        cols: cols,
+        viewportRow: 1,
+        rowWrapped: false,
+        prevWrapped: false,
+        lastNonBlankCol: -1,
+        prefixBlankBeforeMargin: true,
+        visual: vis,
+      ),
+      (startCol: 6, endCol: 6),
+    );
+
+    // 软换行全空格行保留原右边界；软换行续行保留原左边界。
+    expect(
+      trimVisualRowSelection(
+        startCol: 6,
+        endCol: cols - 1,
+        cols: cols,
+        viewportRow: 0,
+        rowWrapped: true,
+        prevWrapped: false,
+        lastNonBlankCol: -1,
+        prefixBlankBeforeMargin: true,
+        visual: vis,
+      ),
+      (startCol: 6, endCol: cols - 1),
+    );
+    expect(
+      trimVisualRowSelection(
+        startCol: 0,
+        endCol: cols - 1,
+        cols: cols,
+        viewportRow: 1,
+        rowWrapped: false,
+        prevWrapped: true,
+        lastNonBlankCol: 9,
+        prefixBlankBeforeMargin: true,
+        visual: vis,
+      ),
+      (startCol: 0, endCol: 9),
+    );
   });
 }
 

@@ -5,6 +5,7 @@ import 'dart:ui';
 import 'package:libghostty/libghostty.dart';
 
 import '../foundation/dynamic_color.dart';
+import '../foundation/posse_selection.dart'; // Posse
 import '../foundation/terminal_theme.dart';
 import '../links/link_snapshot.dart';
 import 'atlas/atlas.dart';
@@ -233,6 +234,7 @@ class TerminalFrameBuilder {
 
   late final _TerminalRowBuilder _rowBuilder;
   late final _CursorFrameBuilder _cursorBuilder;
+  PosseSelectionVisual? _selectionVisual; // Posse: 视觉选区收紧缓存
 
   TerminalFrameBuilder(this._atlas, this._sprites, this._state)
     : _content = CellContentResolver(_atlas),
@@ -299,6 +301,16 @@ class TerminalFrameBuilder {
       );
 
       _state.viewportOffset = scrollbar.offset;
+      // Posse: 与 RenderState 同帧采集视觉选区收紧参数；边距或起止行变动时触发重算选中行。
+      final nextSelectionVisual = resolveSelectionVisual(
+        terminal,
+        topRow: scrollbar.offset,
+      );
+      if (nextSelectionVisual != _selectionVisual) {
+        _selectionVisual = nextSelectionVisual;
+        _rowBuilder.selectionVisual = nextSelectionVisual;
+        dirty = .full;
+      }
       // RenderState updates colors even when its dirty result is clean.
       // Since sprite buffers cache resolved ARGB values, color changes need
       // the same full rebuild as other global terminal-state changes.
@@ -1208,6 +1220,9 @@ final class _TerminalRowBuilder {
   _PreeditRange? _preeditRange;
   LinkSnapshot linkSnapshot = .empty;
   var _hasLinks = false;
+  PosseSelectionVisual? selectionVisual; // Posse: 当前帧选区收紧参数
+  RowSelectionRange? _rowSelection; // Posse: 当前重建行收紧后的选区范围
+  var _useTrimmedSelection = false; // Posse
   final edges = RowEdgeColors();
 
   _TerminalRowBuilder({
@@ -1233,6 +1248,26 @@ final class _TerminalRowBuilder {
     _sprites.beginRow(rowIndex);
     _row.reset(rowIndex, _frame);
     edges.clearRow(rowIndex);
+    // Posse: 非矩形选区所在行按有效文字边界收紧视觉高亮。
+    final vis = selectionVisual;
+    if (vis != null && !vis.rectangle) {
+      _useTrimmedSelection = true;
+      final rawSel = rows.selection;
+      if (rawSel == null) {
+        _rowSelection = null;
+      } else {
+        _rowSelection = _resolveTrimmedRowSelection(
+          rowIndex,
+          rows,
+          cells,
+          rawSel,
+          vis,
+        );
+      }
+    } else {
+      _useTrimmedSelection = false;
+      _rowSelection = null;
+    }
     cells.reset(rows);
 
     while (cells.next() && _row.col < _frame.cols) {
@@ -1242,6 +1277,54 @@ final class _TerminalRowBuilder {
     _foreground.flush(_row);
     _finishBackgroundRun(_row);
     _sprites.endRow();
+  }
+
+  // Posse: 预扫描当前选中行，找出最后非空白列及前缀是否全空白以裁剪选区高亮。
+  RowSelectionRange? _resolveTrimmedRowSelection(
+    int rowIndex,
+    RowIterator rows,
+    CellIterator cells,
+    RowSelectionRange rawSel,
+    PosseSelectionVisual vis,
+  ) {
+    final cols = _frame.cols;
+    var lastNonBlankCol = -1;
+    var prefixBlankBeforeMargin = true;
+    cells.reset(rows);
+    while (cells.next()) {
+      final col = cells.col;
+      if (col >= cols || col > rawSel.endCol) break;
+      if (col < rawSel.startCol) continue;
+      final wide = cells.wide;
+      if (wide == CellWidth.spacerTail || wide == CellWidth.spacerHead) {
+        continue;
+      }
+      final nonBlank =
+          cells.graphemeLength > 1 ||
+          (cells.graphemeLength == 1 &&
+              cells.codepoint != 0 &&
+              cells.codepoint != 0x20 &&
+              cells.codepoint != 0x09);
+      if (nonBlank) {
+        if (col < vis.margin) prefixBlankBeforeMargin = false;
+        final end =
+            wide == CellWidth.wide && col + 1 <= rawSel.endCol && col + 1 < cols
+            ? col + 1
+            : col;
+        lastNonBlankCol = end;
+      }
+    }
+    return trimVisualRowSelection(
+      startCol: rawSel.startCol,
+      endCol: rawSel.endCol,
+      cols: cols,
+      viewportRow: rowIndex,
+      rowWrapped: rows.wrap,
+      prevWrapped: rows.wrapContinuation,
+      lastNonBlankCol: lastNonBlankCol,
+      prefixBlankBeforeMargin: prefixBlankBeforeMargin,
+      visual: vis,
+    );
   }
 
   ({int? previous, int? current}) updatePreedit(
@@ -1362,9 +1445,6 @@ final class _TerminalRowBuilder {
       row.rowBottom,
       argb,
     );
-    // Posse: 记下贴着左右两边的底色
-    if (row.bgRunStart == 0) edges.setLeft(row.row, argb);
-    if (endCol >= _frame.cols) edges.setRight(row.row, argb);
   }
 
   void _skipPreeditCell(CellIterator cell, _PreeditRange range, int span) {
@@ -1410,7 +1490,12 @@ final class _TerminalRowBuilder {
       return;
     }
 
-    final selected = cell.isSelected;
+    // Posse: 普通选区按收紧后的行范围决定单元格高亮，避免左右空白涂色。
+    final selected = _useTrimmedSelection
+        ? (_rowSelection != null &&
+              row.col >= _rowSelection!.startCol &&
+              row.col <= _rowSelection!.endCol)
+        : cell.isSelected;
     final HyperlinkStyle? linkStyle;
     if (!_hasLinks) {
       linkStyle = null;
@@ -1437,8 +1522,18 @@ final class _TerminalRowBuilder {
       );
     }
     _syncBackgroundRun(row);
-    // Posse: 有字或程序铺了底色的行算有内容
-    if (cell.hasText || row.bgRunExplicit) edges.setInk(row.row);
+    // Posse: 外边距与有内容行只看程序自身底色，不把选区高亮色延伸到边距 bleed。
+    if (row.baseBackgroundExplicit) {
+      final baseArgb = _frame.resolveBgArgb(
+        row.baseBackground,
+        inverse: row.backgroundInverse,
+      );
+      if (row.col == 0) edges.setLeft(row.row, baseArgb);
+      if (row.col + span >= _frame.cols) edges.setRight(row.row, baseArgb);
+      edges.setInk(row.row);
+    } else if (cell.hasText) {
+      edges.setInk(row.row);
+    }
 
     if (!row.hidden) {
       final x = row.spriteX;

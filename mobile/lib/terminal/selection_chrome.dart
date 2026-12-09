@@ -369,7 +369,9 @@ final _lineBreak = RegExp(r'\r\n?|\n');
 final _whitespace = RegExp(r'\s');
 final _programWithArgument = RegExp(r'^[\w./~+-]+[ \t]+[\w./~+-]');
 final _commandOption = RegExp(r'(?:^|[ \t])--?[A-Za-z][\w-]*(?:[ \t=]|$)');
-final _argumentStart = RegExp(r'^(?:--?[A-Za-z]|/|\.{1,2}/|~/)');
+final _argumentStart = RegExp(
+  r'''^(?:--?[A-Za-z]|/|\.{1,2}/|~/|\|\|?|&&|[12]?>>?|<|["'])''',
+);
 final _explicitContinuation = RegExp(r'(?:\\|[:;]|\|\|?|&&)$');
 
 Future<String?> _resolveTerminalSelection(
@@ -424,6 +426,68 @@ bool _isWebLink(String value) {
       uri.host.isNotEmpty;
 }
 
+bool _looksLikeWrappedWebLink(List<String> fragments) {
+  if (fragments.length < 2) return false;
+  final first = fragments.first;
+  if (!first.startsWith('http://') && !first.startsWith('https://')) {
+    return false;
+  }
+  if (!_isWebLink(fragments.join())) return false;
+  for (var i = 1; i < fragments.length; i++) {
+    final p = fragments[i];
+    if (p.contains('://')) return false;
+    if (p.startsWith('&&') ||
+        p.startsWith('||') ||
+        p.startsWith('|') ||
+        p.startsWith(';')) {
+      return false;
+    }
+    if (p.startsWith('-')) {
+      final prev = fragments[i - 1];
+      final last = prev.codeUnitAt(prev.length - 1);
+      if (last != 0x2F && last != 0x3F && last != 0x26 && last != 0x3D) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+String _trimShellContinuation(String fragment) {
+  var nSlash = 0;
+  while (nSlash < fragment.length &&
+      fragment.codeUnitAt(fragment.length - 1 - nSlash) == 0x5C) {
+    nSlash++;
+  }
+  if (nSlash.isEven || nSlash == fragment.length) return fragment;
+  final before = fragment.codeUnitAt(fragment.length - 1 - nSlash);
+  if (before != 0x20 && before != 0x09) return fragment;
+  final trimmed = fragment.substring(0, fragment.length - 1);
+  if (nSlash == 1) {
+    var end = trimmed.length;
+    while (end > 0) {
+      final u = trimmed.codeUnitAt(end - 1);
+      if (u != 0x20 && u != 0x09) break;
+      end--;
+    }
+    return trimmed.substring(0, end);
+  }
+  return trimmed;
+}
+
+String _joinFragmentsWithSpace(List<String> fragments) {
+  if (fragments.length <= 1) return fragments.join(' ');
+  final buf = StringBuffer();
+  for (var i = 0; i < fragments.length; i++) {
+    if (i > 0) buf.write(' ');
+    final part = i < fragments.length - 1
+        ? _trimShellContinuation(fragments[i])
+        : fragments[i];
+    buf.write(part);
+  }
+  return buf.toString();
+}
+
 // 选中建议仅改变预览，终端画面本身无法区分程序折行和手写的换行。
 bool _looksLikeWrappedCommand(List<String> lines, List<String> fragments) {
   if (lines.length != fragments.length ||
@@ -460,11 +524,23 @@ class _SelectionCopyDialogState extends State<_SelectionCopyDialog> {
   late final _contiguousToken =
       _fragments.length == widget.lines.length &&
       !_fragments.any(_whitespace.hasMatch);
-  late final _wrappedLink = _contiguousToken && _isWebLink(_fragments.join());
-  // 无分隔符只适合选中的同一个词；命令的参数边界需要保留。
+  late final _wrappedLink =
+      _contiguousToken && _looksLikeWrappedWebLink(_fragments);
+  // 无分隔符只适合选中的同一个词；命令的参数边界与多条独立链接需要保留空格。
   late final _canJoinDirectly =
       _contiguousToken &&
-      (_wrappedLink || !_fragments.any(_commandOption.hasMatch));
+      (_wrappedLink ||
+          (!_fragments.any(_commandOption.hasMatch) &&
+              !_fragments
+                  .skip(1)
+                  .any(
+                    (p) =>
+                        p.contains('://') ||
+                        p.startsWith('&&') ||
+                        p.startsWith('||') ||
+                        p.startsWith('|') ||
+                        p.startsWith(';'),
+                  )));
   late var _mode = _wrappedLink
       ? _CopyMode.joined
       : _looksLikeWrappedCommand(widget.lines, _fragments)
@@ -476,7 +552,7 @@ class _SelectionCopyDialogState extends State<_SelectionCopyDialog> {
     final l = context.l10n;
     final preview = switch (_mode) {
       .original => widget.original,
-      .spaced => _fragments.join(' '),
+      .spaced => _joinFragmentsWithSpace(_fragments),
       .joined => _fragments.join(),
     };
     return AlertDialog(

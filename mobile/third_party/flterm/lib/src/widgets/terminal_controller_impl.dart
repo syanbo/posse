@@ -9,6 +9,7 @@ import 'package:libghostty/libghostty.dart' as vt;
 import 'package:libghostty/libghostty.dart' hide KeyEvent;
 import 'package:meta/meta.dart';
 
+import '../foundation/posse_selection.dart'; // Posse
 import '../foundation/scrollback_clears.dart';
 import '../foundation.dart';
 import '../rendering/kitty_png_decoder.dart';
@@ -149,9 +150,64 @@ class TerminalControllerImpl extends TerminalController
   SelectionAnchor? get selectionAnchor {
     final selection = terminal.selection;
     if (selection == null) return null;
+    _ensureGridSize();
     final a = selection.start.positionIn(.viewport);
     final b = selection.end.positionIn(.viewport);
     if (a == null && b == null) return null;
+    final aScreen = selection.start.positionIn(.screen);
+    final bScreen = selection.end.positionIn(.screen);
+    if (aScreen != null && bScreen != null) {
+      final aFirst =
+          aScreen.row < bScreen.row ||
+          (aScreen.row == bScreen.row && aScreen.col <= bScreen.col);
+      final topRef = aFirst ? selection.start : selection.end;
+      final topScreen = aFirst ? aScreen : bScreen;
+      final bottomScreen = aFirst ? bScreen : aScreen;
+      final topVP = aFirst ? a : b;
+      final bottomVP = aFirst ? b : a;
+      final last = _lastCols > 0 ? _lastCols - 1 : (topVP ?? bottomVP!).col;
+      final multiLine = topScreen.row < bottomScreen.row;
+      if (topVP != null) {
+        if (selection.rectangle || !multiLine) {
+          final otherCol = bottomVP?.col ?? topVP.col;
+          final left = topVP.col <= otherCol ? topVP.col : otherCol;
+          final right = topVP.col <= otherCol ? otherCol : topVP.col;
+          return SelectionAnchor(
+            topRow: topVP.row,
+            leftCol: left,
+            rightCol: right,
+          );
+        }
+        // Posse: 跨行选区首行同步收紧左右边界（跳过公共左边距与行尾空白），让浮条居中在有效文字上方。
+        var left = topVP.col;
+        int right;
+        if (!topRef.rowWrap) {
+          final textEnd = _rowBlank(topScreen.row)
+              ? -1
+              : _lastTextCol(topScreen.row);
+          final margin = resolveSelectionVisual(terminal)?.margin ?? 0;
+          if (margin > left &&
+              textEnd >= margin &&
+              screenPrefixBlank(terminal, topScreen.row, margin)) {
+            left = margin;
+          }
+          right = textEnd >= left ? textEnd : left;
+        } else {
+          right = last;
+        }
+        return SelectionAnchor(
+          topRow: topVP.row,
+          leftCol: left,
+          rightCol: right,
+        );
+      }
+      // 文档上端已滚出视口上方、仅下端在视口内时，锚定在可见下端所在行。
+      return SelectionAnchor(
+        topRow: bottomVP!.row,
+        leftCol: bottomVP.col,
+        rightCol: bottomVP.col,
+      );
+    }
     final p = a ?? b!;
     final q = b ?? a!;
     final topIsP = p.row <= q.row;
@@ -164,7 +220,6 @@ class TerminalControllerImpl extends TerminalController
       left = top.col <= other.col ? top.col : other.col;
       right = top.col <= other.col ? other.col : top.col;
     } else {
-      // 选区往下铺时，第一行从起点铺到行尾。
       left = top.col;
       right = last;
     }
@@ -653,14 +708,8 @@ class TerminalControllerImpl extends TerminalController
 
   @override
   String selectedText({FormatterFormat format = .plain}) {
-    final selection = terminal.selection;
-    if (selection == null) return '';
-    final formatted = terminal.formatSelection(
-      format: format,
-      unwrap: !selection.rectangle,
-      selection: selection,
-    );
-    return formatted ?? '';
+    // Posse: 启用 trim 并在普通多行纯文本选区中剥离公共 TUI 左边距。
+    return formatTrimmedSelection(terminal, format: format);
   }
 
   @override
