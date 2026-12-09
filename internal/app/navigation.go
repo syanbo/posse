@@ -508,6 +508,9 @@ func (a *app) newMenu(c *ui.Context, m *popMenu) {
 			target.openDispatch()
 		})
 	}
+	if m.Item(l.SidebarNewBot()).Chosen() {
+		a.openRolesWindowNewBot()
+	}
 	m.Separator()
 	if m.Item(l.HostAddItem()).Chosen() {
 		a.openHostDialog(remote.Host{})

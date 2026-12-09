@@ -114,53 +114,39 @@ func TestSettingsWindowToggleBehavior(t *testing.T) {
 	}
 }
 
-func TestSettingsLarkSubpageBackForwardAndCancel(t *testing.T) {
+func TestSettingsHasNoLarkAndBotsWindowHostsLarkApps(t *testing.T) {
 	a := previewApp(t)
 	a.home = ""
 	a.lark.loaded = true
-	a.openSettingsRoute(settingsRouteLark)
-	tt := newTester(a.settingsWindowView, settingsWindowWidth, settingsWindowHeight)
-	tt.Frame()
-
-	// 1. 点击「添加机器人」进入子页
-	if err := tt.Click("添加机器人"); err != nil {
-		t.Fatalf("click add bot: %v", err)
+	a.openSettingsRoute(settingsRouteGeneral)
+	ttSettings := newTester(a.settingsWindowView, settingsWindowWidth, settingsWindowHeight)
+	ttSettings.Frame()
+	if ttSettings.HasText("飞书") {
+		t.Fatal("settings window should no longer expose Feishu navigation")
 	}
-	tt.Frame()
-	if a.settingsRoute() != settingsRouteLarkBot || !a.lark.editing || !tt.HasText("绑定角色") {
-		t.Fatalf("after add bot: route=%q editing=%v", a.settingsRoute(), a.lark.editing)
-	}
-
-	// 2. 返回到飞书主页
-	a.settingsBack()
-	tt.Frame()
-	if a.settingsRoute() != settingsRouteLark || a.lark.editing || !tt.HasText("添加机器人") {
-		t.Fatalf("after back: route=%q editing=%v", a.settingsRoute(), a.lark.editing)
+	a.settings.search = "飞书"
+	ttSettings.Frame()
+	if ttSettings.HasText("飞书应用") || ttSettings.HasText("飞书机器人") {
+		t.Fatal("settings search should not include Feishu entries")
 	}
 
-	// 3. 再前进回到添加机器人子页：必须恢复表单态，不能出现顶栏面包屑配列表正文分裂
-	a.settingsForward()
-	tt.Frame()
-	if a.settingsRoute() != settingsRouteLarkBot || !a.lark.editing || !tt.HasText("绑定角色") || tt.HasText("还没有配置飞书机器人") {
-		t.Fatalf("after forward: route=%q editing=%v", a.settingsRoute(), a.lark.editing)
+	// 在 Bots 窗口「飞书应用」Tab 添加应用并取消
+	a.openRolesWindowToLark("")
+	ttBots := newRolesPreviewTesterSize(a, false, rolesWindowWidth, rolesWindowHeight)
+	ttBots.Frame()
+	if err := ttBots.Click("添加应用"); err != nil {
+		t.Fatalf("click add app: %v", err)
 	}
-
-	// 4. 再返回仍可正常回到列表页
-	a.settingsBack()
-	tt.Frame()
-	if a.settingsRoute() != settingsRouteLark || a.lark.editing || !tt.HasText("添加机器人") {
-		t.Fatalf("after second back: route=%q editing=%v", a.settingsRoute(), a.lark.editing)
+	ttBots.Frame()
+	if !a.lark.editing || !ttBots.HasText("接待机器人") {
+		t.Fatalf("after add app: editing=%v", a.lark.editing)
 	}
-
-	// 5. 前进后点取消：退出子页并清掉临时前进记录
-	a.settingsForward()
-	tt.Frame()
-	if err := tt.Click("取消"); err != nil {
+	if err := ttBots.Click("取消"); err != nil {
 		t.Fatalf("click cancel: %v", err)
 	}
-	tt.Frame()
-	if a.settingsRoute() != settingsRouteLark || a.lark.editing || a.settingsCanForward() {
-		t.Fatalf("after cancel: route=%q editing=%v canForward=%v", a.settingsRoute(), a.lark.editing, a.settingsCanForward())
+	ttBots.Frame()
+	if a.lark.editing {
+		t.Fatal("expected editing closed after cancel")
 	}
 }
 

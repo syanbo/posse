@@ -219,7 +219,7 @@ func (h *fakeHost) Workspaces() []WorkspaceRef {
 	return []WorkspaceRef{{ID: "w_works", Label: "Works/main", Path: "/Works"}, {ID: "w_posse", Label: "posse/main", Path: "/posse"}}
 }
 
-func (h *fakeHost) EnsureDiscussion(bot BotConfig, chatID, chatType, _ string) (store.LarkBinding, error) {
+func (h *fakeHost) EnsureDiscussion(bot BotConfig, chatID, chatType, _ string, isOwner bool) (store.LarkBinding, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	k := h.bkey(bot.ID, chatID)
@@ -229,7 +229,7 @@ func (h *fakeHost) EnsureDiscussion(bot BotConfig, chatID, chatType, _ string) (
 	b := store.LarkBinding{
 		ID: "lb_1", BotID: bot.ID, ChatID: chatID, ChatType: chatType,
 		DiscussionKey: "self/d_" + chatID, MemberID: "mb_1", WorkspaceID: bot.WorkspaceID,
-		Agent: bot.Agent, PermissionMode: bot.PermissionMode, Active: true,
+		Agent: bot.Agent, PermissionMode: bot.PermissionMode, Active: true, IsOwner: isOwner,
 	}
 	h.bindings[k] = b
 	return b, nil
@@ -557,7 +557,7 @@ func TestGatewayMessageSecurityCommandsAndReverseSync(t *testing.T) {
 	}
 
 	// 单聊（p2p）双向全同步：桌面发的消息会同步到飞书单聊
-	_, _ = fh.EnsureDiscussion(bot, "oc_p2p", "p2p", "dm")
+	_, _ = fh.EnsureDiscussion(bot, "oc_p2p", "p2p", "dm", true)
 	gw.OnDesktopUserMessage("self/d_oc_p2p", "desktop prompt in p2p")
 	if len(fc.sent) != beforeSend+1 {
 		t.Fatalf("p2p chat SHOULD mirror desktop user prompt")
@@ -1490,7 +1490,7 @@ func TestGatewayQueuedInterruptPrevious(t *testing.T) {
 	gw.Reload(Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
 
 	// 先建立已有讨论与正在运行的前序轮次 x_prev
-	_, _ = fh.EnsureDiscussion(bot, "oc_p2p_q", "p2p", "dm")
+	_, _ = fh.EnsureDiscussion(bot, "oc_p2p_q", "p2p", "dm", true)
 	now := time.Now()
 	fh.mu.Lock()
 	fh.execSnaps["x_prev"] = ExecSnap{ID: "x_prev", Discussion: "self/d_oc_p2p_q", Agent: "antigravity", Workspace: "Works/main", State: "running", StartedAt: &now}
@@ -2043,7 +2043,7 @@ func TestQuestionCardLayoutAndMultiForm(t *testing.T) {
 	gw := NewGateway(t.TempDir(), fc, fh)
 	bot := NormalizeBot(BotConfig{ID: "b1", Name: "Bot", Profile: "p1", Agent: "antigravity", Enabled: true, TriggerPolicy: TriggerSelf})
 	gw.cfg = Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}}
-	_, _ = fh.EnsureDiscussion(bot, "oc_grp1", "group", "grp")
+	_, _ = fh.EnsureDiscussion(bot, "oc_grp1", "group", "grp", true)
 
 	gw.OnQuestion("self/d_oc_grp1", "x_1", "q_m1", "antigravity", "Assign who?", longChoices, true)
 	qCard, err := fh.GetCard("question", "q_m1")

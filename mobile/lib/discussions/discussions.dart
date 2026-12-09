@@ -4,11 +4,11 @@ import 'package:flutter/material.dart';
 
 import '../app_state.dart';
 import '../l10n/l10n.dart';
+import '../protocol/rpc.dart';
 import '../ui/loading.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'api.dart';
-import 'forms.dart';
 import 'models.dart';
 import 'room.dart';
 import '../ui/reicon.dart';
@@ -32,6 +32,11 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
   late final api = DiscussionApi(widget.model);
   Timer? timer;
   List<DiscJson> items = [];
+  List<DiscJson> botItems = [];
+  List<DiscJson> orphanLark = [];
+  bool botMode = false;
+  bool botListUnsupported = false;
+  bool openingBot = false;
   final reads = <String, int>{};
   String self = '';
   int seq = 0;
@@ -71,6 +76,54 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
     }
     busy = true;
     try {
+      // 优先使用新版 role.chat.list（返回全部机器人 1:1 直聊 + 归属飞书同事群，彻底过滤旧多人群聊）；
+      // 若对端是旧桌面版不支持该方法，则优雅降级到 discussion.list。
+      if (!archived && !botListUnsupported) {
+        try {
+          final res = await api.callRpc('role.chat.list', {});
+          if (res.containsKey('items')) {
+            final bots = discList(res['items']);
+            final orphans = discList(res['unassignedLark']);
+            final readNext = <String, int>{};
+            Future<void> readKey(DiscJson? d) async {
+              if (d == null || d.isEmpty) return;
+              final key = discText(d, 'key');
+              if (key.isEmpty) return;
+              final saved = await DiscussionStorage(
+                api.computer ?? '',
+                key,
+              ).read();
+              readNext[key] = discInt(saved, 'read');
+            }
+
+            for (final it in bots) {
+              await readKey(discMap(it['directChat']));
+              for (final g in discList(it['larkGroups'])) {
+                await readKey(discMap(g['discussion']));
+              }
+            }
+            for (final o in orphans) {
+              await readKey(o);
+            }
+            if (!mounted) return;
+            setState(() {
+              botMode = true;
+              botItems = bots;
+              orphanLark = orphans;
+              seq = discInt(res, 'seq');
+              self = discText(res, 'self');
+              reads.addAll(readNext);
+              error = null;
+              loaded = true;
+            });
+            return;
+          }
+        } on RpcException catch (e) {
+          if (!e.missingMethod) rethrow;
+          botListUnsupported = true;
+        }
+      }
+
       final result = await api.call('list', {'since': seq});
       final next = result.containsKey('items')
           ? discList(result['items'])
@@ -83,6 +136,7 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
       }
       if (!mounted) return;
       setState(() {
+        botMode = false;
         items = next;
         seq = discInt(result, 'seq');
         self = discText(result, 'self');
@@ -101,78 +155,27 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
     }
   }
 
-  Future<void> create() async {
-    final l = context.l10n;
-    final result = await discussionForm(
-      context,
-      api,
-      l.discNew,
-      'create',
-      {},
-      {'title': l.discName, 'description': l.discDescription},
-      workspace: true,
-      confirm: l.discCreate,
-    );
-    if (!mounted || result == null) return;
-    seq = 0;
-    await load();
-    if (!mounted) return;
-    await open(result);
-  }
-
-  Future<void> join() async {
-    final l = context.l10n;
-    if (await discussionForm(context, api, l.discJoin, 'join', {}, {
-          'invite': l.discInviteCode,
-        }, confirm: l.discJoinConfirm) !=
-        null) {
-      seq = 0;
-      await load();
+  Future<void> openBotDirect(DiscJson item) async {
+    if (openingBot) return;
+    final dm = discMap(item['directChat']);
+    if (dm.isNotEmpty && discText(dm, 'key').isNotEmpty) {
+      await open(dm);
+      return;
     }
-  }
-
-  /// 右上角的加号：新建，或用邀请加入别人分享的讨论。
-  Future<void> add() async {
-    final l = context.l10n;
-    final c = PosseColors.of(context);
-    final join = await showModalBottomSheet<bool>(
-      context: context,
-      showDragHandle: true,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (sheet) => SingleChildScrollView(
-        padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(sheet).bottom),
-        child: Section(
-          children: [
-            RowTile(
-              leading: ReiconView(Reicons.addComment, color: c.muted),
-              title: Text(l.discNew),
-              chevron: false,
-              onTap: () => Navigator.pop(sheet, false),
-            ),
-            RowTile(
-              leading: ReiconView(Reicons.groupAdd, color: c.muted),
-              title: Text(l.discJoin),
-              chevron: false,
-              onTap: () => Navigator.pop(sheet, true),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (!mounted || join == null) return;
-    await (join ? this.join() : create());
-  }
-
-  Future<void> openArchived() async {
-    await Navigator.push<void>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => DiscussionsScreen(model: widget.model, archived: true),
-      ),
-    );
-    seq = 0;
-    await load();
+    final role = discMap(item['role']);
+    final id = discText(role, 'id');
+    if (id.isEmpty) return;
+    openingBot = true;
+    try {
+      final res = await api.callRpc('role.chat.open', {'id': id});
+      final disc = discMap(res['discussion']);
+      if (!mounted || discText(disc, 'key').isEmpty) return;
+      await open(disc);
+    } catch (e) {
+      if (mounted) setState(() => error = e);
+    } finally {
+      openingBot = false;
+    }
   }
 
   Future<void> open(DiscJson item) async {
@@ -296,27 +299,197 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
     );
   }
 
+  Widget botRow(DiscJson item) {
+    final c = PosseColors.of(context);
+    final l = context.l10n;
+    final role = discMap(item['role']);
+    final dm = discMap(item['directChat']);
+    final hasDm = dm.isNotEmpty && discText(dm, 'key').isNotEmpty;
+    final last = hasDm ? discMap(dm['last']) : <String, Object?>{};
+    final read = hasDm ? (reads[discText(dm, 'key')] ?? 0) : 0;
+    final unread = hasDm && discInt(dm, 'msgSeq') > read;
+    final questions = hasDm && discInt(dm, 'questions') > 0;
+    final larkDmName = discText(item, 'larkDmAppName');
+    final body = discText(last, 'body').replaceAll('\n', ' ');
+    final desc = discText(role, 'description');
+    final preview = questions
+        ? l.discWaiting
+        : body.isNotEmpty
+        ? body
+        : desc.isNotEmpty
+        ? desc
+        : l.botStartChat;
+
+    return InkWell(
+      onTap: () => openBotDirect(item),
+      highlightColor: c.wash,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 14, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          discText(role, 'name'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: Fs.body,
+                            fontWeight: unread ? Fw.bold : Fw.medium,
+                            color: c.text,
+                          ),
+                        ),
+                      ),
+                      if (larkDmName.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(left: 6),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: c.soft(c.sage),
+                              borderRadius: BorderRadius.circular(Rd.small),
+                            ),
+                            child: Text(
+                              l.botLarkDm,
+                              style: TextStyle(
+                                fontSize: Fs.small,
+                                color: c.sage,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                if (hasDm) ...[
+                  const SizedBox(width: 8),
+                  Text(
+                    stamp(last),
+                    style: TextStyle(fontSize: Fs.small, color: c.faint),
+                  ),
+                ],
+              ],
+            ),
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    preview,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: Fs.small,
+                      height: Lh.body,
+                      color: questions ? c.honey : c.muted,
+                    ),
+                  ),
+                ),
+                if (unread)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 8),
+                    child: Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: c.accent,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget botGroupRow(DiscJson grp) {
+    final c = PosseColors.of(context);
+    final l = context.l10n;
+    final disc = discMap(grp['discussion']);
+    final key = discText(disc, 'key');
+    final read = reads[key] ?? 0;
+    final unread = discInt(disc, 'msgSeq') > read;
+    final name = discText(grp, 'chatName');
+    return InkWell(
+      onTap: () => open(disc),
+      highlightColor: c.wash,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(32, 8, 14, 8),
+        child: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: c.soft(c.accent),
+                borderRadius: BorderRadius.circular(Rd.small),
+              ),
+              child: Text(
+                l.botLarkGroup,
+                style: TextStyle(fontSize: Fs.small, color: c.accent),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: Fs.small,
+                  fontWeight: unread ? Fw.bold : Fw.medium,
+                  color: c.muted,
+                ),
+              ),
+            ),
+            if (unread)
+              Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(
+                  color: c.accent,
+                  shape: BoxShape.circle,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
-    final rows = items
+    final legacyRows = items
         .where((x) => (x['status'] == 'archived') == archived)
         .toList();
-    final shelved = archived
-        ? 0
-        : items.where((x) => x['status'] == 'archived').length;
+    final botEntries = <Widget>[];
+    if (botMode) {
+      for (final item in botItems) {
+        botEntries.add(botRow(item));
+        for (final g in discList(item['larkGroups'])) {
+          final d = discMap(g['discussion']);
+          if (d.isNotEmpty && discText(d, 'key').isNotEmpty) {
+            botEntries.add(botGroupRow(g));
+          }
+        }
+      }
+      for (final o in orphanLark) {
+        botEntries.add(row(o));
+      }
+    }
     return Scaffold(
-      appBar: AppBar(
-        title: Text(archived ? l.discArchived : l.discTitle),
-        actions: [
-          if (!archived)
-            IconButton(
-              tooltip: l.discNew,
-              onPressed: add,
-              icon: const ReiconView(Reicons.add),
-            ),
-        ],
-      ),
+      appBar: AppBar(title: Text(archived ? l.discArchived : l.discTitle)),
       body: SideSafe(
         child: Column(
           children: [
@@ -338,46 +511,22 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
                         physics: const AlwaysScrollableScrollPhysics(),
                         slivers: [
                           const SliverToBoxAdapter(child: SizedBox(height: 8)),
-                          if (rows.isEmpty)
+                          if (botMode ? botEntries.isEmpty : legacyRows.isEmpty)
                             SliverToBoxAdapter(
                               child: EmptyState(
                                 icon: Reicons.forum,
                                 text: l.discEmpty,
-                                action: archived
-                                    ? null
-                                    : FilledButton(
-                                        onPressed: create,
-                                        child: Text(l.discNew),
-                                      ),
                               ),
+                            )
+                          else if (botMode)
+                            SliverSection(
+                              itemCount: botEntries.length,
+                              itemBuilder: (_, i) => botEntries[i],
                             )
                           else
                             SliverSection(
-                              itemCount: rows.length,
-                              itemBuilder: (_, i) => row(rows[i]),
-                            ),
-                          if (shelved > 0)
-                            SliverToBoxAdapter(
-                              child: Section(
-                                children: [
-                                  RowTile(
-                                    leading: ReiconView(
-                                      Reicons.archive,
-                                      size: Ic.medium,
-                                      color: PosseColors.of(context).muted,
-                                    ),
-                                    title: Text(l.discArchived),
-                                    trailing: Text(
-                                      '$shelved',
-                                      style: TextStyle(
-                                        fontSize: Fs.small,
-                                        color: PosseColors.of(context).faint,
-                                      ),
-                                    ),
-                                    onTap: openArchived,
-                                  ),
-                                ],
-                              ),
+                              itemCount: legacyRows.length,
+                              itemBuilder: (_, i) => row(legacyRows[i]),
                             ),
                         ],
                       ),

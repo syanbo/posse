@@ -660,8 +660,101 @@ func cmdRoleLearnGuide(e *env, args []string) error {
 		return err
 	}
 	if len(pos) > 0 {
-		return fmt.Errorf("usage: posse role learn-guide")
+		return fmt.Errorf("usage: posse bot learn-guide")
 	}
 	fmt.Fprint(e.out, roleLearnGuideText)
 	return nil
+}
+
+func cmdBotChat(e *env, args []string) error {
+	fs := flag.NewFlagSet("bot chat", flag.ContinueOnError)
+	ws := fs.String("workspace", "", "")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 1 {
+		return fmt.Errorf("usage: posse bot chat [<bot>] [--workspace W]")
+	}
+	if len(pos) == 0 {
+		var out struct {
+			Items []struct {
+				Role          store.Role               `json:"role"`
+				DirectChat    *store.DiscussionSummary `json:"directChat,omitempty"`
+				LarkDMAppName string                   `json:"larkDmAppName,omitempty"`
+				LarkGroups    []struct {
+					BotName    string                   `json:"botName"`
+					ChatID     string                   `json:"chatId"`
+					ChatName   string                   `json:"chatName"`
+					Discussion *store.DiscussionSummary `json:"discussion,omitempty"`
+				} `json:"larkGroups,omitempty"`
+			} `json:"items"`
+		}
+		if err := e.call("role.chat.list", nil, &out); err != nil {
+			return err
+		}
+		return e.emit(out, func() {
+			if len(out.Items) == 0 {
+				fmt.Fprintln(e.out, "(no bots configured; run `posse bot add --name <name>`)")
+				return
+			}
+			for _, it := range out.Items {
+				dmKey := "-"
+				if it.DirectChat != nil {
+					dmKey = it.DirectChat.Key
+				}
+				line := fmt.Sprintf("%-14s  %-16s  chat=%s", it.Role.ID, it.Role.Name, dmKey)
+				if it.LarkDMAppName != "" {
+					line += "  lark_dm=" + it.LarkDMAppName
+				}
+				if len(it.LarkGroups) > 0 {
+					line += fmt.Sprintf("  lark_groups=%d", len(it.LarkGroups))
+				}
+				fmt.Fprintln(e.out, line)
+			}
+		})
+	}
+	var out struct {
+		Discussion store.Discussion `json:"discussion"`
+		Member     store.Member     `json:"member"`
+		Created    bool             `json:"created"`
+	}
+	if err := e.call("role.chat.open", map[string]string{
+		"role":        pos[0],
+		"workspaceId": strings.TrimSpace(*ws),
+		"caller":      os.Getenv("POSSE_TERMINAL_ID"),
+	}, &out); err != nil {
+		return err
+	}
+	return e.emit(out, func() {
+		fmt.Fprintf(e.out, "%s  %s  member=%s\n", out.Discussion.Key, out.Discussion.Title, out.Member.ID)
+	})
+}
+
+func cmdBotChatReset(e *env, args []string) error {
+	fs := flag.NewFlagSet("bot chat reset", flag.ContinueOnError)
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, "bot chat reset"); err != nil {
+		return err
+	}
+	if len(pos) > 1 {
+		return fmt.Errorf("usage: posse bot chat reset <bot>")
+	}
+	var out struct {
+		Archived   string           `json:"archived,omitempty"`
+		Discussion store.Discussion `json:"discussion"`
+		Member     store.Member     `json:"member"`
+	}
+	if err := e.call("role.chat.reset", map[string]string{
+		"role":   pos[0],
+		"caller": os.Getenv("POSSE_TERMINAL_ID"),
+	}, &out); err != nil {
+		return err
+	}
+	return e.emit(out, func() {
+		fmt.Fprintf(e.out, "reset %s -> %s\n", out.Archived, out.Discussion.Key)
+	})
 }

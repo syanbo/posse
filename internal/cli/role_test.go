@@ -313,3 +313,80 @@ func TestRoleCLICommands(t *testing.T) {
 		t.Fatalf("role rm failed (%d): out=%s err=%s", code, out, errOut)
 	}
 }
+
+func TestBotCLICommandsAndChat(t *testing.T) {
+	home, err := os.MkdirTemp("/tmp", "pb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(home) })
+	sock := filepath.Join(home, "possed.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancel()
+		ln.Close()
+	})
+
+	srv := rpc.NewServer()
+	srv.Handle("role.list", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"roles": []store.Role{{ID: "role_1", Name: "Dev", Agent: "claude", Permission: "ask"}}}, nil
+	})
+	srv.Handle("role.chat.list", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{
+			"items": []map[string]any{{
+				"role":          store.Role{ID: "role_1", Name: "Dev"},
+				"directChat":    store.DiscussionSummary{Discussion: store.Discussion{Key: "self/d_1", Title: "Dev"}},
+				"larkDmAppName": "Main App",
+			}},
+		}, nil
+	})
+	srv.Handle("role.chat.open", func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			Role string `json:"role"`
+		}
+		_ = rpc.Decode(raw, &p)
+		return map[string]any{
+			"discussion": store.Discussion{Key: "self/d_1", Title: p.Role},
+			"member":     store.Member{ID: "mb_1"},
+			"created":    false,
+		}, nil
+	})
+	srv.Handle("role.chat.reset", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{
+			"archived":   "self/d_1",
+			"discussion": store.Discussion{Key: "self/d_2", Title: "Dev"},
+			"member":     store.Member{ID: "mb_2"},
+		}, nil
+	})
+	go srv.Serve(ctx, ln)
+
+	run := func(args ...string) (string, string, int) {
+		var out, errOut bytes.Buffer
+		e := &env{home: home, socket: sock, out: &out, errOut: &errOut}
+		cmd, cargs := lookup(args)
+		if cmd == nil {
+			t.Fatalf("command not found: %v", args)
+		}
+		if err := cmd.run(e, cargs); err != nil {
+			return out.String(), err.Error(), 1
+		}
+		return out.String(), errOut.String(), 0
+	}
+
+	if out, errOut, code := run("bot", "list"); code != 0 || !strings.Contains(out, "Dev") {
+		t.Fatalf("bot list failed (%d): out=%s err=%s", code, out, errOut)
+	}
+	if out, errOut, code := run("bot", "chat"); code != 0 || !strings.Contains(out, "self/d_1") || !strings.Contains(out, "lark_dm=Main App") {
+		t.Fatalf("bot chat list failed (%d): out=%s err=%s", code, out, errOut)
+	}
+	if out, errOut, code := run("bot", "chat", "Dev"); code != 0 || !strings.Contains(out, "self/d_1") {
+		t.Fatalf("bot chat open failed (%d): out=%s err=%s", code, out, errOut)
+	}
+	if out, errOut, code := run("bot", "chat", "reset", "Dev"); code != 0 || !strings.Contains(out, "self/d_1 -> self/d_2") {
+		t.Fatalf("bot chat reset failed (%d): out=%s err=%s", code, out, errOut)
+	}
+}

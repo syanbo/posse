@@ -157,25 +157,9 @@ extension _DetailsViews on _DiscussionRoomState {
                 ),
               Section(
                 title: l.discMembers,
-                trailing: writable
-                    ? GestureDetector(
-                        onTap: () => member(),
-                        child: ReiconView(
-                          Reicons.add,
-                          size: Ic.medium,
-                          color: c.accent,
-                        ),
-                      )
-                    : null,
                 inset: 16 + Ic.large + 12,
                 children: [
                   for (final m in members) memberRow(m, onTap: memberTap(m)),
-                  if (members.isEmpty && writable)
-                    RowTile(
-                      leading: ReiconView(Reicons.personAdd, color: c.accent),
-                      title: Text(l.discAddMember),
-                      onTap: () => member(),
-                    ),
                 ],
               ),
               if (people.isNotEmpty)
@@ -297,29 +281,6 @@ extension _DetailsViews on _DiscussionRoomState {
                     ),
                   if (host) ...[
                     RowTile(
-                      title: Text(l.discShare),
-                      chevron: false,
-                      trailing: PosseSwitch(
-                        value: disc['shared'] == true,
-                        onChanged: (v) => action(
-                          'share',
-                          {'discussion': widget.room, 'on': v},
-                          title: v ? l.discShare : l.discUnshare,
-                          // 确认按钮是等宽的两个之一，长的「停止局域网分享」放不下
-                          confirm: v
-                              ? l.discShareConfirm
-                              : l.discUnshareConfirm,
-                        ),
-                      ),
-                    ),
-                    if (disc['shared'] == true) ...[
-                      RowTile(title: Text(l.discInvite), onTap: invite),
-                      RowTile(
-                        title: Text(l.discInviteGuest),
-                        onTap: () => invite(guest: true),
-                      ),
-                    ],
-                    RowTile(
                       title: Text(
                         disc['status'] == 'archived'
                             ? l.discRestore
@@ -393,36 +354,6 @@ extension _DetailsViews on _DiscussionRoomState {
       'clientId': discRequestId(),
     });
     if (sheet.mounted) Navigator.pop(sheet);
-  }
-
-  Future<void> invite({bool guest = false}) async {
-    final l = context.l10n;
-    try {
-      final result = await widget.api.call('invite', {
-        'discussion': widget.room,
-        'guest': guest,
-      });
-      if (!mounted) return;
-      final code = discText(result, 'invite');
-      await showPosseDialog<void>(
-        context: context,
-        builder: (dialog) => AlertDialog(
-          title: Text(guest ? l.discInviteGuest : l.discInvite),
-          content: SelectableText(code),
-          actions: [
-            TextButton(
-              onPressed: () {
-                Clipboard.setData(ClipboardData(text: code));
-                Navigator.pop(dialog);
-              },
-              child: Text(l.discCopy),
-            ),
-          ],
-        ),
-      );
-    } catch (e) {
-      if (mounted) update(() => error = e);
-    }
   }
 
   /// 点成员：自己的进编辑页（打开终端、重启、移除也在那里）；不能改时（归档、断线）有终端就直接打开。

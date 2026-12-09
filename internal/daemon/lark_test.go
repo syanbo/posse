@@ -539,7 +539,7 @@ func TestLarkTerminalFlagInLists(t *testing.T) {
 		WorkspaceID:    w.ID,
 		Agent:          "antigravity",
 		PermissionMode: lark.PermAsk,
-	}, "oc_flag_group", "group", "Dev Group")
+	}, "oc_flag_group", "group", "Dev Group", true)
 	if err != nil {
 		t.Fatalf("EnsureDiscussion: %v", err)
 	}

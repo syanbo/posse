@@ -38,7 +38,7 @@ func TestMemberPermissionWinsOverLarkBinding(t *testing.T) {
 	bot := lark.BotConfig{ID: "bot_p", Name: "P", Profile: "p", Enabled: true, RoleID: skipRole.ID, WorkspaceID: w.ID}
 	saveTestLarkConfig(t, d, bot)
 	h := larkHost{d: d}
-	b, err := h.EnsureDiscussion(bot, "oc_perm", "group", "Perm")
+	b, err := h.EnsureDiscussion(bot, "oc_perm", "group", "Perm", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestLarkSyncTargetOnlyFeishuRounds(t *testing.T) {
 	bot := lark.BotConfig{ID: "bot_s", Name: "S", Profile: "s", Enabled: true, RoleID: defRole.ID, WorkspaceID: w.ID}
 	saveTestLarkConfig(t, d, bot)
 	h := larkHost{d: d}
-	b, err := h.EnsureDiscussion(bot, "oc_sync", "group", "Sync")
+	b, err := h.EnsureDiscussion(bot, "oc_sync", "group", "Sync", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func TestLarkSyncTargetOnlyFeishuRounds(t *testing.T) {
 		t.Fatal("desktop round in a group chat must not be synced to Feishu")
 	}
 
-	pb, err := h.EnsureDiscussion(bot, "oc_dm", "p2p", "DM")
+	pb, err := h.EnsureDiscussion(bot, "oc_dm", "p2p", "DM", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +166,7 @@ func TestLarkNonOwnerCannotMentionWriteMembers(t *testing.T) {
 	bot := lark.BotConfig{ID: "bot_n", Name: "N", Profile: "n", Enabled: true, RoleID: defRole.ID, WorkspaceID: w.ID, TriggerPolicy: lark.TriggerGroup}
 	saveTestLarkConfig(t, d, bot)
 	h := larkHost{d: d}
-	b, err := h.EnsureDiscussion(bot, "oc_open", "group", "Open")
+	b, err := h.EnsureDiscussion(bot, "oc_open", "group", "Open", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +227,7 @@ func TestLarkReconcileRebindsInPlace(t *testing.T) {
 	bot := lark.BotConfig{ID: "bot_i", Name: "I", Profile: "i", Enabled: true, RoleID: roleA.ID, WorkspaceID: w.ID}
 	saveTestLarkConfig(t, d, bot)
 	h := larkHost{d: d}
-	b, err := h.EnsureDiscussion(bot, "oc_inplace", "group", "Inplace")
+	b, err := h.EnsureDiscussion(bot, "oc_inplace", "group", "Inplace", true)
 	if err != nil {
 		t.Fatal(err)
 	}

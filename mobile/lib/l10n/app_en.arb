@@ -3770,21 +3770,41 @@
   "@workspaceTabHistory": {
     "description": "Workspace page: segment for session history."
   },
-  "discTitle": "Discussions",
+  "discTitle": "Bots",
   "@discTitle": {
-    "description": "Mobile discussions: Discussions"
+    "description": "Mobile bots list title and toolbar button tooltip."
   },
-  "discNew": "New discussion",
+  "discNew": "New chat",
   "@discNew": {
-    "description": "Mobile discussions: New discussion"
+    "description": "Mobile bots: New chat"
   },
   "discJoin": "Join discussion",
   "@discJoin": {
     "description": "Mobile discussions: Join discussion"
   },
-  "discEmpty": "No discussions yet",
+  "discEmpty": "No bots yet. Create one on your Mac.",
   "@discEmpty": {
-    "description": "Mobile discussions: No discussions yet"
+    "description": "Mobile bots: empty state text"
+  },
+  "botNewChat": "/new",
+  "@botNewChat": {
+    "description": "Mobile bots: archive the current 1:1 bot chat and start fresh."
+  },
+  "botNewChatActiveConfirm": "A reply is still in progress. Starting a new chat will stop this round and archive the current history while keeping SOUL and memory. Continue?",
+  "@botNewChatActiveConfirm": {
+    "description": "Confirmation message when starting a new bot chat while a round is still active."
+  },
+  "botLarkDm": "Feishu DM",
+  "@botLarkDm": {
+    "description": "Mobile bots: badge indicating Feishu DM sync."
+  },
+  "botLarkGroup": "Feishu Group",
+  "@botLarkGroup": {
+    "description": "Mobile bots: badge indicating a Feishu group route."
+  },
+  "botStartChat": "Tap to start 1:1 chat",
+  "@botStartChat": {
+    "description": "Mobile bots: subtitle for a bot without an active 1:1 chat yet."
   },
   "discArchived": "Archived",
   "@discArchived": {

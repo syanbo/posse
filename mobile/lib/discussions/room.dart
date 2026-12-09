@@ -101,6 +101,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
 
   /// 详情页开着：房间页不是最上面的页面，轮询照常（加入申请、成员要跟着变）
   var detailsOpen = false;
+  var resetting = false;
 
   /// 这台电脑的名字和头像（profile.get）；旧电脑没有这个接口时为空。
   DiscJson ownProfile = {};
@@ -1038,6 +1039,57 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     );
   }
 
+  Future<void> resetBotChat() async {
+    if (resetting) return;
+    final hasActive = state.executions.any(
+      (x) => const {
+        'queued',
+        'starting',
+        'running',
+        'waiting',
+        'blocked',
+      }.contains(x['state']),
+    );
+    if (hasActive) {
+      final l = context.l10n;
+      final ok = await showPosseConfirm(
+        context,
+        title: l.botNewChat,
+        body: l.botNewChatActiveConfirm,
+        confirm: l.botNewChat,
+      );
+      if (!ok || !mounted) return;
+    }
+    resetting = true;
+    final roleId = discText(state.discussion, 'botRoleId');
+    try {
+      final res = await widget.api.callRpc('role.chat.reset', {
+        if (roleId.isNotEmpty) 'id': roleId,
+        'discussion': widget.room,
+      });
+      final nextDisc = discMap(res['discussion']);
+      final nextKey = discText(nextDisc, 'key');
+      if (!mounted) return;
+      if (nextKey.isNotEmpty) {
+        await Navigator.of(context).pushReplacement<void, void>(
+          MaterialPageRoute(
+            builder: (_) => DiscussionRoom(
+              api: widget.api,
+              room: nextKey,
+              self: widget.self,
+            ),
+          ),
+        );
+      } else {
+        Navigator.of(context).pop();
+      }
+    } catch (e) {
+      if (mounted) setState(() => error = e);
+    } finally {
+      resetting = false;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
@@ -1083,6 +1135,17 @@ class _DiscussionRoomState extends State<DiscussionRoom>
         : AppBar(
             title: Text(title.isEmpty ? l.discTitle : title),
             actions: [
+              if (writable &&
+                  (discText(state.discussion, 'botRoleId').isNotEmpty ||
+                      state.discussion['lark'] == true))
+                TextButton(
+                  style: TextButton.styleFrom(
+                    backgroundColor: Colors.transparent,
+                    foregroundColor: c.accent,
+                  ),
+                  onPressed: resetBotChat,
+                  child: Text(l.botNewChat),
+                ),
               IconButton(
                 tooltip: l.discSearch,
                 onPressed: () => setState(() => searching = true),

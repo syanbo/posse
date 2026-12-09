@@ -3,7 +3,6 @@ package app
 import (
 	"cmp"
 	_ "embed"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -12,7 +11,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/daemon"
-	"posse/internal/lark"
 	"posse/locales"
 )
 
@@ -39,9 +37,6 @@ const (
 	settingsRouteAgent      = "agent"
 	settingsRouteKeys       = "keys"
 	settingsRoutePlugins    = "plugins"
-	settingsRouteLark       = "lark"
-	settingsRouteLarkBot    = "lark/bot"
-	settingsRouteLarkChat   = "lark/chat"
 	settingsRouteMobile     = "mobile"
 	settingsRouteNotify     = "notify"
 )
@@ -82,7 +77,6 @@ var settingsNavItems = []settingsNavItem{
 	{settingsRouteTerminal, locales.Messages.SettingsTabTerminal, iconTerminal},
 	{settingsRouteKeys, locales.Messages.SettingsTabKeys, iconKeyboard},
 	{settingsRoutePlugins, locales.Messages.SettingsTabPlugins, iconExtensions},
-	{settingsRouteLark, locales.Messages.SettingsTabLark, iconDiscussion},
 	{settingsRouteMobile, locales.Messages.MobileTitle, iconPhone},
 	{settingsRouteNotify, locales.Messages.SettingsTabNotify, iconBellOutline},
 }
@@ -191,54 +185,7 @@ func (a *app) syncSettingsRouteSideEffects(route string) {
 	} else if owner.settingsOpen() && strings.TrimSpace(s.search) == "" {
 		owner.setMobileVisible(true)
 	}
-	switch route {
-	case settingsRouteLarkBot:
-		owner.lark.editing = true
-		owner.lark.chatEditing = false
-	case settingsRouteLarkChat:
-		owner.lark.editing = false
-		botExists := owner.lark.chatBotID != "" && slices.ContainsFunc(owner.lark.bots, func(b lark.BotConfig) bool { return b.ID == owner.lark.chatBotID })
-		if botExists {
-			owner.lark.chatEditing = true
-		} else {
-			owner.lark.chatEditing = false
-			// 关联机器人已不存在时，纠正失效的子页历史项回到飞书主页，避免顶栏面包屑与列表页分裂
-			s.route = settingsRouteLark
-			if s.histIdx >= 0 && s.histIdx < len(s.history) {
-				s.history[s.histIdx] = settingsRouteLark
-			}
-			route = settingsRouteLark
-		}
-	default:
-		owner.lark.editing = false
-		owner.lark.chatEditing = false
-	}
 	owner.settingsTab = settingsTopTab(route)
-}
-
-// leaveSettingsSubpage 在取消或保存子页表单后退出当前子页回到父页，并移除该条临时子页历史，
-// 防止点击「返回 / 前进」再次掉进已取消或已提交的空表单。
-func (a *app) leaveSettingsSubpage(subRoute, parentRoute string) {
-	owner := a.windowOwner()
-	s := &owner.settings
-	if s.route != subRoute {
-		return
-	}
-	if s.histIdx >= 0 && s.histIdx < len(s.history) {
-		s.history = slices.Delete(s.history, s.histIdx, len(s.history))
-		s.histIdx--
-	}
-	if s.histIdx < 0 || s.histIdx >= len(s.history) {
-		s.history = []string{parentRoute}
-		s.histIdx = 0
-	} else if s.history[s.histIdx] != parentRoute {
-		s.history = append(s.history, parentRoute)
-		s.histIdx = len(s.history) - 1
-	}
-	s.route = s.history[s.histIdx]
-	s.search = ""
-	owner.syncSettingsRouteSideEffects(s.route)
-	owner.invalidateAllWindows()
 }
 
 func (a *app) settingsCanBack() bool {
@@ -535,8 +482,6 @@ func settingsSearchCatalog(m locales.Messages) []settingsSearchEntry {
 			kw(en.SettingsTabPlugins(), zh.SettingsTabPlugins(), en.PluginsInstalledTitle(), zh.PluginsInstalledTitle(), "android ios")},
 		{settingsRoutePlugins, "scripts", m.PluginsScriptsTitle(), m.PluginsScriptsNote(),
 			kw(en.PluginsScriptsTitle(), zh.PluginsScriptsTitle(), "script shell")},
-		{settingsRouteLark, "lark", m.LarkTitle(), m.LarkNote(),
-			kw(en.SettingsTabLark(), zh.SettingsTabLark(), en.LarkTitle(), zh.LarkTitle(), "lark feishu bot")},
 		{settingsRouteMobile, "mobile-pair", m.MobilePairTitle(), m.MobilePairNote(),
 			kw(en.MobileTitle(), zh.MobileTitle(), en.MobilePairTitle(), zh.MobilePairTitle(), en.MobileAddressTitle(), zh.MobileAddressTitle(), "mobile phone qr pair")},
 		{settingsRouteMobile, "mobile-tailscale", m.TailscaleTitle(), m.TailscaleNote(),
@@ -572,12 +517,6 @@ func settingsRouteTitle(m locales.Messages, route string) string {
 		return m.SettingsTabKeys()
 	case settingsRoutePlugins:
 		return m.SettingsTabPlugins()
-	case settingsRouteLark:
-		return m.SettingsTabLark()
-	case settingsRouteLarkBot:
-		return m.LarkEditBot()
-	case settingsRouteLarkChat:
-		return m.LarkEditChat()
 	case settingsRouteMobile:
 		return m.MobileTitle()
 	case settingsRouteNotify:
@@ -687,12 +626,6 @@ func (a *app) settingsWindowView(c *ui.Context) {
 							owner.keySettings(c)
 						case settingsRoutePlugins:
 							owner.pluginSettings(c)
-						case settingsRouteLark:
-							owner.larkSettings(c)
-						case settingsRouteLarkBot:
-							owner.larkBotSubpage(c)
-						case settingsRouteLarkChat:
-							owner.larkChatSubpage(c)
 						case settingsRouteMobile:
 							owner.settingsMobilePage(c)
 						case settingsRouteNotify:
@@ -833,11 +766,6 @@ func (a *app) settingsDetailHeader(c *ui.Context, route string) {
 				}
 				ui.Icon(c, iconChevron).FontSize(fsSmall).TextColor(p.faint).Shrink(0)
 				subTitle := settingsRouteTitle(m, route)
-				if route == settingsRouteLarkBot && strings.TrimSpace(a.lark.draft.Name) != "" {
-					subTitle = a.lark.draft.Name
-				} else if route == settingsRouteLarkChat && strings.TrimSpace(a.lark.chatDraft.Name) != "" {
-					subTitle = a.lark.chatDraft.Name
-				}
 				titleText(c, subTitle, fsTitle).MaxLines(1)
 				return
 			}
@@ -866,35 +794,7 @@ func (a *app) settingsDetailHeader(c *ui.Context, route string) {
 			if pressable(accentButton(c.Key("hdr-plug-add"), m.PluginsAddBtn())).Clicked() {
 				a.plugins.addDlg = &pluginAddDialog{}
 			}
-		case settingsRouteLark:
-			if iconButton(c.Key("hdr-lark-refresh"), iconRefresh, m.LarkRefresh()).Tooltip(m.LarkRefresh()).Clicked() {
-				a.loadLark()
-			}
-			if pressable(accentButton(c.Key("hdr-lark-add"), m.LarkAddBot())).Clicked() {
-				a.startNewLarkBot()
-			}
 		}
-	})
-}
-
-func (a *app) startNewLarkBot() {
-	l := &a.lark
-	defProfile := ""
-	if len(l.profiles) > 0 {
-		defProfile = l.profiles[0].Name
-	}
-	defWS := ""
-	if len(a.workspaces) > 0 {
-		defWS = a.workspaces[0].ID
-	}
-	a.openLarkBotEditor(lark.BotConfig{
-		Profile:        defProfile,
-		Name:           defProfile,
-		WorkspaceID:    defWS,
-		Agent:          "antigravity",
-		PermissionMode: lark.PermAsk,
-		TriggerPolicy:  lark.TriggerSelf,
-		Enabled:        true,
 	})
 }
 

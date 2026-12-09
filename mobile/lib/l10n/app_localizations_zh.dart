@@ -2655,16 +2655,32 @@ class AppLocalizationsZh extends AppLocalizations {
   String get workspaceTabHistory => '历史';
 
   @override
-  String get discTitle => '讨论';
+  String get discTitle => '机器人';
 
   @override
-  String get discNew => '新建讨论';
+  String get discNew => '新建对话';
 
   @override
   String get discJoin => '加入讨论';
 
   @override
-  String get discEmpty => '还没有讨论';
+  String get discEmpty => '还没有机器人，请在电脑端创建';
+
+  @override
+  String get botNewChat => '/new 换新';
+
+  @override
+  String get botNewChatActiveConfirm =>
+      '当前还有进行中的回复。现在换新会话会中止本轮并归档当前记录（保留 SOUL 与长期记忆），确定继续吗？';
+
+  @override
+  String get botLarkDm => '飞书单聊';
+
+  @override
+  String get botLarkGroup => '飞书群';
+
+  @override
+  String get botStartChat => '点击开始 1:1 对话';
 
   @override
   String get discArchived => '已归档';

@@ -4694,16 +4694,16 @@ abstract class AppLocalizations {
   /// **'History'**
   String get workspaceTabHistory;
 
-  /// Mobile discussions: Discussions
+  /// Mobile bots list title and toolbar button tooltip.
   ///
   /// In en, this message translates to:
-  /// **'Discussions'**
+  /// **'Bots'**
   String get discTitle;
 
-  /// Mobile discussions: New discussion
+  /// Mobile bots: New chat
   ///
   /// In en, this message translates to:
-  /// **'New discussion'**
+  /// **'New chat'**
   String get discNew;
 
   /// Mobile discussions: Join discussion
@@ -4712,11 +4712,41 @@ abstract class AppLocalizations {
   /// **'Join discussion'**
   String get discJoin;
 
-  /// Mobile discussions: No discussions yet
+  /// Mobile bots: empty state text
   ///
   /// In en, this message translates to:
-  /// **'No discussions yet'**
+  /// **'No bots yet. Create one on your Mac.'**
   String get discEmpty;
+
+  /// Mobile bots: archive the current 1:1 bot chat and start fresh.
+  ///
+  /// In en, this message translates to:
+  /// **'/new'**
+  String get botNewChat;
+
+  /// Confirmation message when starting a new bot chat while a round is still active.
+  ///
+  /// In en, this message translates to:
+  /// **'A reply is still in progress. Starting a new chat will stop this round and archive the current history while keeping SOUL and memory. Continue?'**
+  String get botNewChatActiveConfirm;
+
+  /// Mobile bots: badge indicating Feishu DM sync.
+  ///
+  /// In en, this message translates to:
+  /// **'Feishu DM'**
+  String get botLarkDm;
+
+  /// Mobile bots: badge indicating a Feishu group route.
+  ///
+  /// In en, this message translates to:
+  /// **'Feishu Group'**
+  String get botLarkGroup;
+
+  /// Mobile bots: subtitle for a bot without an active 1:1 chat yet.
+  ///
+  /// In en, this message translates to:
+  /// **'Tap to start 1:1 chat'**
+  String get botStartChat;
 
   /// Mobile discussions: Archived
   ///

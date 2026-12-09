@@ -300,7 +300,7 @@ func TestLarkModelValidationReconcileAndSwitchAgent(t *testing.T) {
 		Model:       "opus",
 		Effort:      "high",
 		WorkspaceID: w.ID,
-	}, "oc_switch", "group", "Demo")
+	}, "oc_switch", "group", "Demo", true)
 	if err != nil {
 		t.Fatalf("EnsureDiscussion: %v", err)
 	}
@@ -389,7 +389,7 @@ func TestLarkModelValidationReconcileAndSwitchAgent(t *testing.T) {
 		Model:       "gemini-4-neon",
 		Effort:      "xhigh",
 		WorkspaceID: w.ID,
-	}, "oc_same_ag", "group", "SameAg")
+	}, "oc_same_ag", "group", "SameAg", true)
 	if err != nil {
 		t.Fatalf("EnsureDiscussion same agent: %v", err)
 	}

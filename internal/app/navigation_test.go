@@ -16,22 +16,22 @@ func TestNavigationModulesAndNotices(t *testing.T) {
 	previewDiscussion(a)
 	a.disc.panel = false
 	tt := newPreviewTester(a, true)
-	if _, ok := tt.Find("feat-login"); ok {
-		t.Fatal("project tree shown in discussions")
+	if _, ok := tt.Find("feat-login"); !ok {
+		t.Fatal("workspace tree missing in unified sidebar")
 	}
-	if _, ok := tt.Find("讨论列表"); !ok {
-		t.Fatal("discussion sidebar missing")
+	if _, ok := tt.Find("机器人"); !ok {
+		t.Fatal("bots section missing in sidebar")
 	}
 	a.err = "navigation test error"
 	tt.Key(ui.Cmd, ui.KeyB)
 	settle(tt)
-	for _, label := range []string{"工作台", "角色", "navigation test error"} {
+	for _, label := range []string{"工作台", "机器人", "navigation test error"} {
 		if _, ok := tt.Find(label); !ok {
 			t.Fatalf("%q missing with sidebar closed", label)
 		}
 	}
-	if _, ok := tt.Find("讨论列表"); ok {
-		t.Fatal("list still shown")
+	if _, ok := tt.Find("feat-login"); ok {
+		t.Fatal("sidebar still shown")
 	}
 	if err := tt.Click("技能"); err != nil {
 		t.Fatal(err)
@@ -342,9 +342,9 @@ func TestNavigationDragReorderAndGaplessDrop(t *testing.T) {
 	}
 
 	// 3. 次级分组内向下拖再向上拖：先换为 [skills, roles]，再拖回 [roles, skills]
-	roles, ok := tt.Find("角色")
+	roles, ok := tt.Find("机器人")
 	if !ok {
-		t.Fatal("roles tile missing")
+		t.Fatal("bots tile missing")
 	}
 	skills, _ = tt.Find("技能")
 	drag(roles.X+roles.W/2, roles.Y+roles.H/2, skills.X+skills.W/2, skills.Y+skills.H+2)
@@ -352,7 +352,7 @@ func TestNavigationDragReorderAndGaplessDrop(t *testing.T) {
 	if !slices.Equal(a.state.NavigationOrder, wantSecondary) {
 		t.Fatalf("after secondary gap drop NavigationOrder = %v, want %v", a.state.NavigationOrder, wantSecondary)
 	}
-	roles, _ = tt.Find("角色")
+	roles, _ = tt.Find("机器人")
 	skills, _ = tt.Find("技能")
 	drag(roles.X+roles.W/2, roles.Y+roles.H/2, skills.X+skills.W/2, skills.Y-2)
 	if !slices.Equal(a.state.NavigationOrder, wantMainUp) {

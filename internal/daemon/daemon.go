@@ -608,6 +608,7 @@ type Daemon struct {
 	rolePolicyMu  sync.Mutex                                                          // 叶锁：串行化 role-policies.json 快照读与原子替换，防旧快照覆盖
 	roleGenRunner func(ctx context.Context, agentName, prompt string) (string, error) // 仅供单测注入，避免联网调外部 CLI
 	chatMu        sync.Mutex                                                          // 同时到达的聊天创建只登记一次项目。
+	botChatMu     sync.Mutex                                                          // 串行化机器人 1:1 直聊的创建、飞书单聊复用与 /new 重置
 
 	mu      sync.Mutex
 	terms   map[string]*session
@@ -1304,6 +1305,9 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("role.soul.set", d.roleSoulSet)
 	srv.Handle("role.usage", d.roleUsage)
 	srv.Handle("role.detail", d.roleDetail)
+	srv.Handle("role.chat.list", d.roleChatList)
+	srv.Handle("role.chat.open", d.roleChatOpen)
+	srv.Handle("role.chat.reset", d.roleChatReset)
 	srv.Handle("squad.list", d.squadList)
 	srv.Handle("squad.save", d.squadSave)
 	srv.Handle("squad.delete", d.squadDelete)

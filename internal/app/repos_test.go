@@ -399,6 +399,8 @@ func TestNewWorkspaceRepos(t *testing.T) {
 			conn.Close()
 		}
 	}()
+	a.roles.loaded = true
+	a.lark.loaded = true
 	a.c = &client.Client{Socket: sock}
 	tt := newTester(a.build, 1200, 760)
 	v := a.openFilesPanel(w, sideChanges)

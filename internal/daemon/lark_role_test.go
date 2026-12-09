@@ -89,7 +89,7 @@ func TestLarkV1MigrationAndRoleRouting(t *testing.T) {
 	h := larkHost{d: d}
 	boundExistingBot := bot
 	boundExistingBot.DiscussionKey = existingDisc.Key
-	bExist, err := h.EnsureDiscussion(boundExistingBot, "oc_existing", "group", "Existing Group")
+	bExist, err := h.EnsureDiscussion(boundExistingBot, "oc_existing", "group", "Existing Group", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestLarkV1MigrationAndRoleRouting(t *testing.T) {
 	}
 
 	// 3. EnsureDiscussion 新建标准群聊：不带 [Feishu] 硬编码前缀，DiscussionSummary.Lark == true
-	bNew, err := h.EnsureDiscussion(bot, "oc_fresh", "group", "Release War Room")
+	bNew, err := h.EnsureDiscussion(bot, "oc_fresh", "group", "Release War Room", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestLarkV1MigrationAndRoleRouting(t *testing.T) {
 	if _, err := d.store.ActiveLarkBinding(bot.ID, "oc_fresh"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("expected old exclusive binding deactivated after /new, got err=%v", err)
 	}
-	bFreshNext, err := h.EnsureDiscussion(bot, "oc_fresh", "group", "Fresh")
+	bFreshNext, err := h.EnsureDiscussion(bot, "oc_fresh", "group", "Fresh", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +227,7 @@ func TestStage3ReviewRegressions(t *testing.T) {
 
 	// 3. P0-3: 绑定已有共享群聊 -> 切换 RoleID -> 共享群聊不被归档、queued 轮次被取消、新消息切到新角色
 	botA := lark.BotConfig{ID: "bot_r", Name: "Router", Profile: "p", Enabled: true, RoleID: roleA.ID, DiscussionKey: sharedDisc.Key, WorkspaceID: w.ID}
-	b1, err := h.EnsureDiscussion(botA, "oc_shared", "group", "Shared")
+	b1, err := h.EnsureDiscussion(botA, "oc_shared", "group", "Shared", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +256,7 @@ func TestStage3ReviewRegressions(t *testing.T) {
 		t.Fatalf("queued execution not cancelled on reconcile: state=%q err=%v", qx.State, err)
 	}
 	// 下一次 EnsureDiscussion 切到 roleB 成员
-	b2, err := h.EnsureDiscussion(botB, "oc_shared", "group", "Shared")
+	b2, err := h.EnsureDiscussion(botB, "oc_shared", "group", "Shared", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +267,7 @@ func TestStage3ReviewRegressions(t *testing.T) {
 
 	// 4. P1-2: 非主人全群触发，拒绝自动召唤非只读全局角色，允许只读全局角色
 	botOnlyA := lark.BotConfig{ID: "bot_pub", Name: "Pub", Profile: "p", Enabled: true, RoleID: roleA.ID, WorkspaceID: w.ID, TriggerPolicy: lark.TriggerGroup}
-	bPub, err := h.EnsureDiscussion(botOnlyA, "oc_pub", "group", "Public Room")
+	bPub, err := h.EnsureDiscussion(botOnlyA, "oc_pub", "group", "Public Room", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -588,7 +588,7 @@ func TestPhase1ResetBindingSharedVsExclusiveAndPendingPerms(t *testing.T) {
 
 	// 1. 共享群聊分支 B：同群 peerMember 有排队轮次时，/new 只停接待成员，不归档共享群也不取消 peerMember 的轮次
 	effShared, _ := bot.EffectiveForChat("oc_shared")
-	bShared, err := h.EnsureDiscussion(effShared, "oc_shared", "group", "Shared")
+	bShared, err := h.EnsureDiscussion(effShared, "oc_shared", "group", "Shared", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -636,7 +636,7 @@ func TestPhase1ResetBindingSharedVsExclusiveAndPendingPerms(t *testing.T) {
 	}
 
 	// 2. 独占群聊分支 A：存在无 TaskID 的 starting 轮次 + 挂起权限审批 + lark_cards 兜底
-	bExcl, err := h.EnsureDiscussion(bot, "oc_p2p", "p2p", "DM")
+	bExcl, err := h.EnsureDiscussion(bot, "oc_p2p", "p2p", "DM", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -715,7 +715,7 @@ func TestLarkHostPostResultActionRoutingQuoteAndPermissions(t *testing.T) {
 		ID: "bot_act", Name: "群助手", Profile: "bot-act", Enabled: true,
 		Agent: "claude", WorkspaceID: w1.ID,
 	}
-	b, err := h.EnsureDiscussion(bot, "oc_act", "group", "报障群")
+	b, err := h.EnsureDiscussion(bot, "oc_act", "group", "报障群", true)
 	if err != nil {
 		t.Fatal(err)
 	}

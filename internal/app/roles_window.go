@@ -71,7 +71,7 @@ type rolesWindowState struct {
 	blurAt     time.Time
 	hiddenBySS bool
 
-	tab              int // 0=角色 | 1=小队 | 2=仓库发现
+	tab              int // 0=机器人 | 1=飞书应用 | 2=仓库发现
 	search           string
 	focusSearch      bool
 	selectedRoleID   string // "" | roleDraftID | 角色 ID
@@ -80,9 +80,11 @@ type rolesWindowState struct {
 	squadIsolateWT   bool
 	docTab           int // 0=SOUL.md | 1=MEMORY.md
 
-	detailSeq     uint64
-	detailLoading bool
-	usage         roleUsageSnapshot
+	detailSeq        uint64
+	detailLoading    bool
+	usage            roleUsageSnapshot
+	botChatOpening   string
+	botChatResetting string
 
 	confirming           bool
 	confirmTitle         string
@@ -580,6 +582,9 @@ func (a *app) rolesFormHasUnsaved() bool {
 	if owner == nil {
 		return false
 	}
+	if owner.lark.editing || owner.lark.chatEditing {
+		return true
+	}
 	rw := &owner.rolesWin
 	if rw.tab == 0 {
 		if rw.selectedRoleID == roleDraftID {
@@ -588,15 +593,6 @@ func (a *app) rolesFormHasUnsaved() bool {
 		}
 		if rw.selectedRoleID != "" && owner.roles.form.id == rw.selectedRoleID {
 			return owner.roles.form.savedSnap != "" && snapshotRoleForm(&owner.roles.form) != owner.roles.form.savedSnap
-		}
-	}
-	if rw.tab == 1 {
-		if rw.selectedSquadID == roleDraftID {
-			sf := &owner.roles.squadForm
-			return strings.TrimSpace(sf.name) != "" || len(sf.roleIDs) > 0
-		}
-		if rw.selectedSquadID != "" && owner.roles.squadForm.id == rw.selectedSquadID {
-			return owner.roles.squadForm.savedSnap != "" && snapshotSquadForm(&owner.roles.squadForm) != owner.roles.squadForm.savedSnap
 		}
 	}
 	return false
@@ -615,13 +611,24 @@ func (a *app) guardRolesWindowLeave(proceed func()) {
 	}
 	m := appL()
 	rw := &owner.rolesWin
+	larkEditing := owner.lark.editing || owner.lark.chatEditing
 	rw.confirming = true
 	rw.confirmTitle = m.RolesDiscardTitle()
 	rw.confirmBody = m.RolesDiscardBody()
 	rw.confirmVerb = m.RolesDiscardVerb()
 	rw.confirmDanger = true
 	rw.confirmBlocked = false
-	rw.confirmSecondaryVerb = m.CommonSave()
+	if larkEditing {
+		rw.confirmSecondaryVerb = ""
+		rw.confirmSecondaryDo = nil
+	} else {
+		rw.confirmSecondaryVerb = m.CommonSave()
+		rw.confirmSecondaryDo = func() {
+			if rw.tab == 0 {
+				owner.saveRoleForm()
+			}
+		}
+	}
 	rw.confirmDo = func() {
 		if rw.selectedRoleID == roleDraftID {
 			rw.selectedRoleID = ""
@@ -631,15 +638,10 @@ func (a *app) guardRolesWindowLeave(proceed func()) {
 		}
 		owner.roles.form.savedSnap = ""
 		owner.roles.squadForm.savedSnap = ""
+		owner.closeLarkBotEditor()
+		owner.closeLarkChatEditor()
 		if proceed != nil {
 			proceed()
-		}
-	}
-	rw.confirmSecondaryDo = func() {
-		if rw.tab == 0 {
-			owner.saveRoleForm()
-		} else if rw.tab == 1 {
-			owner.saveSquadForm()
 		}
 	}
 	owner.invalidateRolesWindow()
@@ -745,7 +747,7 @@ func (a *app) rolesWindowView(c *ui.Context) {
 			ui.Box(c).Width(sz(72)).Height(sz(48)).Shrink(0).DragWindow()
 			tabLabels := []string{
 				fmt.Sprintf("%s (%d)", m.RolesModalTabRoles(), len(owner.roles.list)),
-				fmt.Sprintf("%s (%d)", m.RolesModalTabSquads(), len(owner.roles.squads)),
+				fmt.Sprintf("%s (%d)", m.BotsTabLarkApps(), len(owner.lark.bots)),
 				fmt.Sprintf("%s (%d)", m.RolesTabRepo(), len(owner.roles.repoRoles)),
 			}
 			tabIdx := rw.tab
@@ -754,7 +756,9 @@ func (a *app) rolesWindowView(c *ui.Context) {
 				nextTab := tabIdx
 				owner.guardRolesWindowLeave(func() {
 					rw.tab = nextTab
-					if nextTab == 2 {
+					if nextTab == 1 {
+						owner.loadLark()
+					} else if nextTab == 2 {
 						if wsID := owner.defaultRepoScanWorkspaceID(); wsID != "" {
 							owner.loadRepoRoles(wsID, false)
 						}
@@ -779,10 +783,11 @@ func (a *app) rolesWindowView(c *ui.Context) {
 					})
 				}
 			case 1:
-				if pressable(accentButton(c.Key("rw-add-squad"), m.RolesSquadNew())).Disabled(owner.roles.squadForm.busy).Clicked() {
-					owner.guardRolesWindowLeave(func() {
-						owner.startNewSquadDraftInWindow()
-					})
+				if iconButton(c.Key("rw-lark-refresh"), iconRefresh, m.LarkRefresh()).Tooltip(m.LarkRefresh()).Clicked() {
+					owner.loadLark()
+				}
+				if pressable(accentButton(c.Key("rw-add-lark"), m.LarkAddBot())).Clicked() {
+					owner.startNewLarkBot()
 				}
 			}
 		})
@@ -799,7 +804,11 @@ func (a *app) rolesWindowView(c *ui.Context) {
 					owner.rolesRepoScanBar(c, m)
 				}
 
-				in := fieldInput(c.Key("rw-search"), &rw.search, m.RolesModalSearchPlaceholder())
+				searchPH := m.RolesModalSearchPlaceholder()
+				if rw.tab == 1 {
+					searchPH = m.BotsLarkSearchPlaceholder()
+				}
+				in := fieldInput(c.Key("rw-search"), &rw.search, searchPH)
 				if rw.focusSearch {
 					in.AutoFocus()
 					rw.focusSearch = false
@@ -811,7 +820,7 @@ func (a *app) rolesWindowView(c *ui.Context) {
 						case 0:
 							owner.rolesMasterRoleList(c, m)
 						case 1:
-							owner.rolesMasterSquadList(c, m)
+							owner.rolesMasterLarkList(c, m)
 						case 2:
 							owner.rolesMasterRepoList(c, m)
 						}
@@ -822,10 +831,6 @@ func (a *app) rolesWindowView(c *ui.Context) {
 				if rw.tab == 0 {
 					if pressable(textButton(c.Key("rw-presets-role"), m.RolesImportPresets())).Disabled(owner.roles.busy || owner.roles.form.busy).Clicked() {
 						owner.importRolePresets(m)
-					}
-				} else if rw.tab == 1 {
-					if pressable(textButton(c.Key("rw-presets-squad"), m.RolesSquadImportPresets())).Disabled(owner.roles.busy || owner.roles.squadForm.busy).Clicked() {
-						owner.importSquadPresets(m)
 					}
 				}
 			})
@@ -843,7 +848,7 @@ func (a *app) rolesWindowView(c *ui.Context) {
 				case 0:
 					owner.rolesDetailRolePane(c, m)
 				case 1:
-					owner.rolesDetailSquadPane(c, m)
+					owner.rolesDetailLarkPane(c, m)
 				case 2:
 					owner.rolesDetailRepoPane(c, m)
 				}
@@ -1119,6 +1124,9 @@ func (a *app) rolesDetailRolePane(c *ui.Context, m locales.Messages) {
 				owner.saveRoleForm()
 			}
 		} else {
+			if pressable(textButton(c.Key("rw-open-dm"), m.BotsOpenDirectChat())).Clicked() {
+				owner.openBotDirectChat(f.id)
+			}
 			// 动作级工作区下拉：「启动终端 ▾」
 			owner.roleStartTerminalMenuButton(c, m, f.id)
 			if dirty || f.legacyMigrated {
@@ -1152,8 +1160,9 @@ func (a *app) rolesDetailRolePane(c *ui.Context, m locales.Messages) {
 				owner.rolesAIGenerateCard(c, m, f)
 			}
 
-			// 2. 既有角色顶部：「正在使用（role.usage）」反查卡片
+			// 2. 既有机器人顶部：「飞书派驻」原地管理卡片 + 「正在使用（role.usage）」反查卡片
 			if !isDraft && f.id != "" {
+				owner.roleLarkDeployCard(c, m, f.id, strings.TrimSpace(f.name), f.memory)
 				owner.rolesUsageCard(c, m)
 			}
 
@@ -1336,30 +1345,6 @@ func (a *app) rolesUsageCard(c *ui.Context, m locales.Messages) {
 					owner.focusMainWindow()
 				}
 			}
-			for _, sq := range u.Squads {
-				sq := sq
-				chip := ui.Row(c.Key("ru-sq-"+sq.ID)).Padding(4, 8).Gap(6).Radius(rSmall).AlignItems(ui.Center).
-					Background(p.fill).BorderWidth(hairline).BorderColor(p.line).Role(ui.RoleButton).Focusable()
-				if chip.Hovered() {
-					chip.BorderColor(t.Accent)
-				}
-				chip.Children(func() {
-					ui.Text(c, m.RolesUsageSquadBadge()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted).SingleLine()
-					ui.Text(c, sq.Name).FontSize(fsSmall).SingleLine()
-					if sq.IsLead {
-						ui.Box(c).Padding(2, 6).Radius(rSmall).Background(p.tint).Children(func() {
-							ui.Text(c, m.RolesUsageLeadBadge()).FontSize(fsSmall).TextColor(t.Accent).SingleLine()
-						})
-					}
-				})
-				if chip.Clicked() {
-					targetID := sq.ID
-					owner.guardRolesWindowLeave(func() {
-						rw.tab = 1
-						owner.selectSquadInWindow(targetID)
-					})
-				}
-			}
 			for _, sc := range u.Schedules {
 				ui.Row(c.Key("ru-sc-"+sc.ID)).Padding(4, 8).Gap(6).Radius(rSmall).AlignItems(ui.Center).
 					Background(soft(t, t.Danger)).Children(func() {
@@ -1376,7 +1361,7 @@ func (a *app) rolesUsageCard(c *ui.Context, m locales.Messages) {
 					ui.Text(c, b.Label).FontSize(fsSmall).TextColor(t.Danger).SingleLine()
 				})
 				if chip.Clicked() {
-					owner.openSettingsRoute(settingsRouteLark)
+					owner.openRolesWindowToLark(b.BotID)
 				}
 			}
 			for _, tm := range u.Terminals {

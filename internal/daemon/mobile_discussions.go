@@ -31,7 +31,11 @@ func (h mobileHost) Discussions(ctx context.Context, device, method string, raw 
 	delete(p, "caller")
 	delete(p, "addrs")
 	delete(p, "path") // 手机给的是图片字节，不能让它读这台电脑上的文件
-	if v, ok := p["workspace"]; ok {
+	for _, wsKey := range []string{"workspace", "workspaceId"} {
+		v, ok := p[wsKey]
+		if !ok {
+			continue
+		}
 		var sel string
 		if json.Unmarshal(v, &sel) != nil {
 			return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid discussion workspace")
@@ -42,7 +46,7 @@ func (h mobileHost) Discussions(ctx context.Context, device, method string, raw 
 			if !ok || err != nil || w.ProjectID != proj {
 				return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid discussion workspace")
 			}
-			p["workspace"], _ = json.Marshal(w.ID)
+			p[wsKey], _ = json.Marshal(w.ID)
 		}
 	}
 	marshal := func() json.RawMessage { b, _ := json.Marshal(p); return b }
@@ -110,6 +114,7 @@ func (h mobileHost) Discussions(ctx context.Context, device, method string, raw 
 		"discussion.person.remove": d.collabRemovePerson, "discussion.join": d.collabJoin, "discussion.leave": d.collabLeave,
 		"discussion.profile.get": d.profileGet, "discussion.profile.set": d.profileSet, "discussion.profile.avatar": d.profileAvatar,
 		"discussion.summary.clear": d.discSummaryClear, "discussion.execution.trace": d.discExecTrace,
+		"role.chat.list": d.roleChatList, "role.chat.open": d.roleChatOpen, "role.chat.reset": d.roleChatReset,
 	}
 	fn := handlers[method]
 	if fn == nil {
@@ -119,14 +124,35 @@ func (h mobileHost) Discussions(ctx context.Context, device, method string, raw 
 	if err != nil {
 		return nil, err
 	}
+	trimSummaryLast := func(s *store.DiscussionSummary) {
+		if s == nil || s.Last == nil {
+			return
+		}
+		rs := []rune(s.Last.Body)
+		s.Last.Body = string(rs[:min(200, len(rs))])
+		s.Last.Attachments = nil
+	}
 	if method == "discussion.list" {
 		m := res.(map[string]any)
 		if items, ok := m["items"].([]store.DiscussionSummary); ok {
 			for i := range items {
-				if last := items[i].Last; last != nil {
-					last.Body = string([]rune(last.Body)[:min(200, len([]rune(last.Body)))])
-					last.Attachments = nil
+				trimSummaryLast(&items[i])
+			}
+		}
+	}
+	if method == "role.chat.list" {
+		m := res.(map[string]any)
+		if items, ok := m["items"].([]roleChatItem); ok {
+			for i := range items {
+				trimSummaryLast(items[i].DirectChat)
+				for j := range items[i].LarkGroups {
+					trimSummaryLast(items[i].LarkGroups[j].Discussion)
 				}
+			}
+		}
+		if unassigned, ok := m["unassignedLark"].([]store.DiscussionSummary); ok {
+			for i := range unassigned {
+				trimSummaryLast(&unassigned[i])
 			}
 		}
 	}

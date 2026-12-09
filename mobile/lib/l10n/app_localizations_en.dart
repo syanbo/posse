@@ -2810,16 +2810,32 @@ class AppLocalizationsEn extends AppLocalizations {
   String get workspaceTabHistory => 'History';
 
   @override
-  String get discTitle => 'Discussions';
+  String get discTitle => 'Bots';
 
   @override
-  String get discNew => 'New discussion';
+  String get discNew => 'New chat';
 
   @override
   String get discJoin => 'Join discussion';
 
   @override
-  String get discEmpty => 'No discussions yet';
+  String get discEmpty => 'No bots yet. Create one on your Mac.';
+
+  @override
+  String get botNewChat => '/new';
+
+  @override
+  String get botNewChatActiveConfirm =>
+      'A reply is still in progress. Starting a new chat will stop this round and archive the current history while keeping SOUL and memory. Continue?';
+
+  @override
+  String get botLarkDm => 'Feishu DM';
+
+  @override
+  String get botLarkGroup => 'Feishu Group';
+
+  @override
+  String get botStartChat => 'Tap to start 1:1 chat';
 
   @override
   String get discArchived => 'Archived';

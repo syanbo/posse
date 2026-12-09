@@ -147,7 +147,7 @@ func (h larkHost) SyncTarget(discKey, execID string, followRoot bool) (store.Lar
 		}
 	}
 	for _, b := range bindings {
-		if b.ChatType == "p2p" {
+		if b.ChatType == "p2p" && b.IsOwner {
 			return b, "", "", true
 		}
 	}
@@ -180,13 +180,23 @@ func (h larkHost) BindingByTerminal(termID string) (store.LarkBinding, bool) {
 	return store.LarkBinding{}, false
 }
 
-func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, titleHint string) (store.LarkBinding, error) {
+func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, titleHint string, isOwner bool) (store.LarkBinding, error) {
 	effBot, boundRole := h.d.resolveBotRole(bot)
 	fixedDiscKey := strings.TrimSpace(effBot.DiscussionKey)
+	ownerDM := chatType == "p2p" && isOwner && boundRole != nil
+	if ownerDM {
+		h.d.botChatMu.Lock()
+		defer h.d.botChatMu.Unlock()
+	}
 	if b, err := h.d.store.ActiveLarkBinding(bot.ID, chatID); err == nil {
 		if disc, err := h.d.store.Discussion(b.DiscussionKey); err == nil && disc.Status == store.DiscussionActive && !disc.Mirror {
 			// 若路由显式切换到了另一已有群聊，重新绑定
 			if fixedDiscKey == "" || fixedDiscKey == b.DiscussionKey {
+				// 升级旧库升级前留下的 p2p 绑定归属标记，确保主人的单聊仍可双向同步
+				if chatType == "p2p" && b.IsOwner != isOwner {
+					b.IsOwner = isOwner
+					_ = h.d.store.SaveLarkBinding(b)
+				}
 				// 核对已绑定成员与当前目标角色是否一致；不一致时在原群聊里切到新角色成员并刷新绑定。
 				if boundRole != nil {
 					curM, merr := h.d.store.Member(b.MemberID)
@@ -204,7 +214,15 @@ func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, titleHi
 		_ = h.d.store.DeactivateLarkBinding(bot.ID, chatID)
 	}
 
-	// 1. 若路由绑定显式指向某个已有未归档的本机 Posse 群聊（非 Mirror），直接复用该群聊，不创建孤岛讨论
+	// 1. 若路由绑定显式指向某个已有未归档的本机 Posse 群聊（非 Mirror），直接复用该群聊，不创建孤岛讨论；
+	//    仅当主人自己的飞书单聊（p2p 且 isOwner）且绑定了全局机器人时，复用该机器人本机已开的 1:1 专属直聊。
+	reusedBotChat := false
+	if fixedDiscKey == "" && ownerDM {
+		if existing, err := h.d.store.ActiveBotChat(boundRole.ID); err == nil {
+			fixedDiscKey = existing.Key
+			reusedBotChat = true
+		}
+	}
 	if fixedDiscKey != "" {
 		if disc, err := h.d.store.Discussion(fixedDiscKey); err == nil && disc.Status == store.DiscussionActive && !disc.Mirror {
 			var member store.Member
@@ -275,7 +293,8 @@ func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, titleHi
 				Agent:          member.Agent,
 				PermissionMode: effBot.PermissionMode,
 				Active:         true,
-				Exclusive:      false,
+				Exclusive:      reusedBotChat,
+				IsOwner:        isOwner,
 			}
 			if err := h.d.store.SaveLarkBinding(b); err != nil {
 				return store.LarkBinding{}, err
@@ -307,6 +326,10 @@ func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, titleHi
 		return store.LarkBinding{}, err
 	}
 	local := collaboration.NewDiscussionID()
+	botRoleID := ""
+	if ownerDM {
+		botRoleID = boundRole.ID
+	}
 	disc := store.Discussion{
 		Key:         collaboration.RoomKey(id.ID, local),
 		LocalID:     local,
@@ -318,6 +341,7 @@ func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, titleHi
 		WorkspaceID: w.ID,
 		Host:        id.ID,
 		CreatedAt:   time.Now(),
+		BotRoleID:   botRoleID,
 	}
 	key, err := h.d.store.CreateDiscussion(disc, "")
 	if err != nil {
@@ -374,6 +398,7 @@ func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, titleHi
 		PermissionMode: effBot.PermissionMode,
 		Active:         true,
 		Exclusive:      true,
+		IsOwner:        isOwner,
 	}
 	if err := h.d.store.SaveLarkBinding(b); err != nil {
 		return store.LarkBinding{}, err

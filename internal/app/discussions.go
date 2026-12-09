@@ -55,6 +55,8 @@ type discSummary struct {
 	Requests                                                                                         int    // 房主：待批准的加入申请
 	Summary, SummaryBy                                                                               string // 成员写的讨论摘要和写它的成员
 	Lark                                                                                             bool   // 是否绑定了活跃的飞书渠道（结构化标识）
+	LarkBotID, LarkChatID, LarkChatType                                                              string
+	BotRoleID                                                                                        string // 非空表示该会话是指定机器人的 1:1 专属直聊
 	SquadMode                                                                                        string
 	PipelineOrder                                                                                    []string
 	LeadMemberID                                                                                     string
@@ -881,7 +883,7 @@ func (a *app) selectDiscussion(key string) {
 // discCounts 是侧栏磁贴的标记：等你回答的问题数和未读的讨论数。
 func (a *app) discCounts() (questions, unread int) {
 	for _, s := range a.disc.list {
-		if s.Status == "archived" {
+		if s.Status == "archived" || !isBotSidebarSummary(s) {
 			continue
 		}
 		questions += s.Questions + s.Requests
@@ -1084,26 +1086,26 @@ func (a *app) discHeaderActions(c *ui.Context, d *discDetail) {
 	m := L(c)
 	b := &a.disc
 	host, archived := d.hostRole(), d.info.Status == "archived"
+	resetRoleID := d.info.BotRoleID
+	manageRoleID := d.info.BotRoleID
+	if manageRoleID == "" {
+		if ms := activeMembers(d); len(ms) == 1 && ms[0].RoleID != "" {
+			manageRoleID = ms[0].RoleID
+		}
+	}
+	if host && !archived && (d.info.BotRoleID != "" || d.info.Lark) {
+		if pressable(textButton(c.Key("disc-reset-chat"), m.BotsNewChat())).Clicked() {
+			a.resetBotDirectChat(resetRoleID, d.key)
+		}
+	}
 	// 「更多」在左、右侧详情栏开关靠最右（与文件栏开关及 macOS Inspector 习惯一致）
 	more := pressable(iconButton(c.Key("disc-more"), iconMore, m.DiscMore()))
 	menuButton(c, more, func(pm *popMenu) {
+		if manageRoleID != "" && pm.Item(m.RolesManageMenu()).Icon(iconRole).Chosen() {
+			a.openRolesWindowToRole(manageRoleID)
+		}
 		if host && !archived && pm.Item(m.DiscEditEllipsis()).Icon(iconPencil).Chosen() {
 			b.edit = discEditForm{open: true, title: d.info.Title, desc: d.info.Description, ws: a.wsLabel(d.info.WorkspaceID)}
-		}
-		if d.writable() && pm.Item(m.DiscAddMemberEllipsis()).Icon(iconPlus).Chosen() {
-			a.openMemberForm(d, "")
-		}
-		if host && !archived {
-			shared := d.collab != nil && d.collab.Shared
-			if !shared && pm.Item(m.CollabShareEllipsis()).Icon(iconShare).Chosen() {
-				a.askShare(m, d)
-			}
-			if shared && pm.Item(m.CollabInviteEllipsis()).Icon(iconLink).Chosen() {
-				go a.discussionRequest().createInvite(d.key, false)
-			}
-			if shared && pm.Item(m.CollabInviteGuestEllipsis()).Icon(iconEye).Chosen() {
-				go a.discussionRequest().createInvite(d.key, true)
-			}
 		}
 		if d.writable() {
 			// 摘要由成员写：挑一个自己能用的 Agent 发一条请求，它存好摘要再回复
@@ -2558,8 +2560,9 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 								b.toggleTarget(mc.ID, discMaxTargets)
 							}
 						}
-						// 尚未入群的全局角色：选中后随消息发送自动按需入群
-						if d.writable() {
+						// 尚未入群的全局角色：仅在普通多人群聊中允许按需拉入；1:1 机器人直聊与飞书会话不提供拉人入口
+						botOrLark := d.info.BotRoleID != "" || d.info.Lark
+						if d.writable() && !botOrLark {
 							var unjoined []store.Role
 							for _, r := range globalRoles {
 								already := slices.ContainsFunc(members, func(mem discMember) bool {
@@ -2602,9 +2605,11 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 								}
 							}
 						}
-						pm.Separator()
-						if pm.Item(m.DiscAddMemberEllipsis()).Icon(iconPlus).Chosen() {
-							a.openMemberForm(d, "")
+						if !botOrLark {
+							pm.Separator()
+							if pm.Item(m.DiscAddMemberEllipsis()).Icon(iconPlus).Chosen() {
+								a.openMemberForm(d, "")
+							}
 						}
 					})
 				})
@@ -3157,6 +3162,7 @@ func (a *app) discPanel(c *ui.Context, d *discDetail, compact bool) {
 				})
 			}
 			hline(c)
+			botOrLark := d.info.BotRoleID != "" || d.info.Lark
 			ui.Column(c).Gap(6).Children(func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 					cardTitle(c, m.DiscMembers())
@@ -3164,7 +3170,7 @@ func (a *app) discPanel(c *ui.Context, d *discDetail, compact bool) {
 						ui.Text(c, fmt.Sprint(len(members))).FontSize(fsSmall).FontFeatures("tnum").TextColor(colors(t).faint)
 					}
 					ui.Spacer(c)
-					if !archived && pressable(iconButtonSized(c.Key("add-member"), iconPlus, m.DiscAddMemberEllipsis(), compactBox(), smallIcon())).Clicked() {
+					if !archived && !botOrLark && pressable(iconButtonSized(c.Key("add-member"), iconPlus, m.DiscAddMemberEllipsis(), compactBox(), smallIcon())).Clicked() {
 						a.openMemberForm(d, "")
 					}
 				})
@@ -3175,7 +3181,7 @@ func (a *app) discPanel(c *ui.Context, d *discDetail, compact bool) {
 					a.memberRow(c, d, mem)
 				}
 			})
-			if d.hostRole() || d.collab != nil {
+			if (!botOrLark && d.hostRole()) || d.collab != nil {
 				hline(c)
 				a.collabSection(c, d)
 			}
@@ -3258,12 +3264,14 @@ func (a *app) memberRow(c *ui.Context, d *discDetail, mem discMember) {
 		if mem.Paused != "" && pm.Item(m.DiscRestartContinue()).Icon(iconRefresh).Chosen() {
 			go a.discussionRequest().discCall("discussion.member.restart", map[string]any{"member": mem.ID})
 		}
-		pm.Separator()
-		if pm.Item(m.DiscRemoveMemberEllipsis()).Icon(iconTrash).Danger().Chosen() {
-			q := a.discussionRequest()
-			a.confirm(m.DiscRemoveMemberConfirm(mem.Name), m.DiscRemoveMemberBody(), m.CommonRemove(), func() {
-				q.discCall("discussion.member.remove", map[string]any{"member": mem.ID})
-			})
+		if d.info.BotRoleID == "" && !d.info.Lark {
+			pm.Separator()
+			if pm.Item(m.DiscRemoveMemberEllipsis()).Icon(iconTrash).Danger().Chosen() {
+				q := a.discussionRequest()
+				a.confirm(m.DiscRemoveMemberConfirm(mem.Name), m.DiscRemoveMemberBody(), m.CommonRemove(), func() {
+					q.discCall("discussion.member.remove", map[string]any{"member": mem.ID})
+				})
+			}
 		}
 	}
 	row.Children(func() {

@@ -27,28 +27,29 @@ func TestGroupChatSidebarPlacementAndTabLifecycle(t *testing.T) {
 	a := previewApp(t)
 	offlineClient(t, a)
 	previewDiscussion(a)
+	a.disc.list[0].Lark = true
 	a.chatDir = "/Users/x/Chat"
 	a.selected = a.workspaces[0].ID
 	a.disc.panel = false
 
 	tt := newPreviewTester(a, true)
 
-	// 全局导航栏已用「角色」替代原「讨论」
+	// 全局导航栏已用「机器人」替代原「讨论」
 	if _, ok := tt.Find("讨论"); ok {
 		t.Fatal("legacy discussions tile still shown in global navigation")
 	}
-	if _, ok := tt.Find("角色"); !ok {
-		t.Fatal("roles tile missing in global navigation")
+	if _, ok := tt.Find("机器人"); !ok {
+		t.Fatal("bots tile missing in global navigation")
 	}
 
-	// 工作区侧栏中：草稿 < 群聊 < 项目（Apps）
+	// 工作区侧栏中：草稿 < 机器人 < 项目（Apps）
 	draftRect, ok := tt.Find("草稿")
 	if !ok {
 		t.Fatal("drafts row missing")
 	}
-	gcRect, ok := tt.Find("群聊")
+	gcRect, ok := tt.Find("机器人")
 	if !ok {
-		t.Fatal("group chats section missing")
+		t.Fatal("bots section missing")
 	}
 	appsRect, ok := tt.Find("Apps")
 	if !ok {
@@ -169,8 +170,8 @@ func TestGroupChatWorkersFoldAndWaitingReveal(t *testing.T) {
 	if !tt.HasText("常规开发会话") || !tt.HasText("固定群聊终端") {
 		t.Fatal("regular or pinned session missing")
 	}
-	if !tt.HasText("群聊后台终端 (1)") {
-		t.Fatal("collapsed group chat workers header missing")
+	if !tt.HasText("机器人后台终端 (1)") {
+		t.Fatal("collapsed bot workers header missing")
 	}
 	if tt.HasText("群聊后台执行") {
 		t.Fatal("non-waiting group chat worker should be collapsed by default")
@@ -188,7 +189,7 @@ func TestGroupChatWorkersFoldAndWaitingReveal(t *testing.T) {
 		t.Fatal("waiting group chat worker did not auto-expand")
 	}
 	// 自动展开后用户仍应可以手动点击折叠收起，不再变成点不动的假开关
-	if err := tt.Click("群聊后台终端 (1)"); err != nil {
+	if err := tt.Click("机器人后台终端 (1)"); err != nil {
 		t.Fatal(err)
 	}
 	settle(tt)
@@ -202,10 +203,10 @@ func TestGroupChatWorkersFoldAndWaitingReveal(t *testing.T) {
 		ui.Column(c).Fill().Children(func() { a.discTerminalBar(c, &a.workspaces[0], term) })
 	}, 800, 120)
 	settle(barTester)
-	if !barTester.HasText("由群聊「重做登录流程」（Codex 审查）托管") {
+	if !barTester.HasText("由机器人「重做登录流程」（Codex 审查）托管") {
 		t.Fatal("hosted terminal bar text missing")
 	}
-	if err := barTester.Click("打开群聊"); err != nil {
+	if err := barTester.Click("打开对话"); err != nil {
 		t.Fatal(err)
 	}
 	settle(barTester)
@@ -300,15 +301,16 @@ func TestGroupChatLeaveToWorkspaceAndRunningSidebar(t *testing.T) {
 	if a.activeDiscKey() != "" || a.selected != "w5" {
 		t.Fatalf("focusWorkspaceSurface did not leave group chat: selected=%q activeDisc=%q", a.selected, a.activeDiscKey())
 	}
-	// 重新打开群聊 Tab，并验证「运行中」过滤下侧栏依然展示「群聊」
+	// 重新打开会话 Tab，并验证「运行中」过滤下侧栏依然展示「机器人」与飞书会话
+	a.disc.list[0].Lark = true
 	a.openDiscTab("fp/d_1")
 	a.state.SidebarGroup = sidebarByStatus
 	tt := newTester(func(c *ui.Context) {
 		ui.Column(c).Fill().Children(func() { a.sidebar(c) })
 	}, 320, 900)
 	settle(tt)
-	if !tt.HasText("群聊") || !tt.HasText("重做登录流程") {
-		t.Fatal("group chats section missing in running sidebar filter mode")
+	if !tt.HasText("机器人") || !tt.HasText("重做登录流程") {
+		t.Fatal("bots section missing in running sidebar filter mode")
 	}
 }
 
@@ -376,30 +378,23 @@ func TestGroupChatAtGlobalRolesAndLarkBadge(t *testing.T) {
 	if larkRect.W != smallIcon() || larkRect.H != smallIcon() {
 		t.Fatalf("Feishu badge should render as smallIcon square: got %gx%g, want %gx%g", larkRect.W, larkRect.H, smallIcon(), smallIcon())
 	}
-	headRect, ok := tt.Find("群聊")
+	headRect, ok := tt.Find("机器人")
 	if !ok {
-		t.Fatal("group chats header missing")
+		t.Fatal("bots header missing")
 	}
 	cardRect, ok := tt.Find(a.disc.list[0].Title)
 	if !ok {
-		t.Fatal("group chat card missing")
+		t.Fatal("feishu chat card missing")
 	}
 	if got, want := cardRect.X, headRect.X+navIndent; got != want {
-		t.Fatalf("group chat card X = %g, want %g (head=%g + navIndent=%d)", got, want, headRect.X, navIndent)
+		t.Fatalf("bot card X = %g, want %g (head=%g + navIndent=%d)", got, want, headRect.X, navIndent)
 	}
 	if got, want := cardRect.X+cardRect.W, headRect.X+headRect.W; got != want {
-		t.Fatalf("group chat card right edge = %g, want %g", got, want)
+		t.Fatalf("bot card right edge = %g, want %g", got, want)
 	}
-	archRect, ok := tt.Find("已归档 (1)")
+	workersRect, ok := tt.Find("机器人后台终端 (1)")
 	if !ok {
-		t.Fatal("archived group chats toggle missing")
-	}
-	if got, want := archRect.X, headRect.X+navIndent+navPad; got != want {
-		t.Fatalf("archived label X = %g, want %g (aligned with group chat card text)", got, want)
-	}
-	workersRect, ok := tt.Find("群聊后台终端 (1)")
-	if !ok {
-		t.Fatal("group chat background workers row missing")
+		t.Fatal("bot background workers row missing")
 	}
 	if got, want := workersRect.X, headRect.X+navIndent+navPad+smallIcon()+8; got != want {
 		t.Fatalf("group chat workers label X = %g, want %g (aligned with session titles)", got, want)
@@ -427,12 +422,12 @@ func TestDiscWorkersCollapsedStatusBadge(t *testing.T) {
 		ui.Column(c).Fill().Children(func() { a.sidebar(c) })
 	}, 320, 600)
 	settle(tt)
-	if !tt.HasText("群聊后台终端 (1)") || !tt.HasText("已完成") {
+	if !tt.HasText("机器人后台终端 (1)") || !tt.HasText("已完成") {
 		t.Fatalf("collapsed workers row should surface unread done badge: %v", tt.Texts())
 	}
 
 	// 展开后折叠行尾不再重复，改由子行显示；手动收起带 waiting 的后台终端仍保留「待处理」标识
-	if err := tt.Click("群聊后台终端 (1)"); err != nil {
+	if err := tt.Click("机器人后台终端 (1)"); err != nil {
 		t.Fatalf("expand workers group: %v", err)
 	}
 	settle(tt)
@@ -904,9 +899,10 @@ func TestGroupChatCollapsedCountMatchesDraftStyle(t *testing.T) {
 	a.setGroupChatsOpen(false)
 	lastMsg := &discMessage{Kind: "assistant", Body: "已完成"}
 	a.disc.list = []discSummary{
-		{Key: "fp/u1", Title: "群聊一", Status: "active", MsgSeq: 3, Members: 2, Last: lastMsg},
-		{Key: "fp/u2", Title: "群聊二", Status: "active", MsgSeq: 5, Members: 2, Last: lastMsg},
-		{Key: "fp/u3", Title: "群聊三", Status: "active", MsgSeq: 2, Members: 2, Last: lastMsg},
+		{Key: "fp/u1", Title: "机器人一", Status: "active", BotRoleID: "r1", MsgSeq: 3, Members: 1, Last: lastMsg},
+		{Key: "fp/u2", Title: "飞书会话二", Status: "active", Lark: true, MsgSeq: 5, Members: 1, Last: lastMsg},
+		{Key: "fp/u3", Title: "飞书会话三", Status: "active", Lark: true, MsgSeq: 2, Members: 1, Last: lastMsg},
+		{Key: "fp/old", Title: "旧多人群聊（不计入）", Status: "active", MsgSeq: 9, Members: 3, Last: lastMsg},
 	}
 	a.state.DiscRead = map[string]int64{}
 
@@ -916,8 +912,8 @@ func TestGroupChatCollapsedCountMatchesDraftStyle(t *testing.T) {
 	if _, ok := tt.Find("草稿"); !ok {
 		t.Fatal("draft row missing in workspace sidebar")
 	}
-	if _, ok := tt.Find("群聊"); !ok {
-		t.Fatal("group chat row missing in workspace sidebar")
+	if _, ok := tt.Find("机器人"); !ok {
+		t.Fatal("bots row missing in workspace sidebar")
 	}
 	draftCount, ok := tt.Find("2")
 	if !ok {

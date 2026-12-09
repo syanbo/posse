@@ -283,12 +283,10 @@ func (d *Daemon) roleSave(ctx context.Context, raw json.RawMessage) (any, error)
 
 	d.avatarMu.Lock()
 	var prevAvatar string
-	var prevColor int
 	hasPrev := false
 	if role.ID != "" {
 		if cur, cerr := d.store.Role(role.ID); cerr == nil {
 			prevAvatar = cur.Avatar
-			prevColor = cur.Color
 			hasPrev = true
 		}
 	}
@@ -349,10 +347,8 @@ func (d *Daemon) roleSave(ctx context.Context, raw json.RawMessage) (any, error)
 	pending := 0
 	if role.ID != "" {
 		pending = d.propagateRole(ctx, saved)
-		if hasPrev && (saved.Avatar != prevAvatar || saved.Color != prevColor) {
-			d.taskNotify()
-		}
 	}
+	d.taskNotify()
 	if fileErr != nil {
 		return nil, fileErr
 	}
@@ -405,6 +401,26 @@ func (d *Daemon) propagateRole(ctx context.Context, role store.Role) int {
 		if aerr != nil {
 			log.Printf("role %s: update member %s: %v", role.ID, m.ID, aerr)
 			continue
+		}
+		if disc.BotRoleID == role.ID {
+			wsID := disc.WorkspaceID
+			if role.DefaultWorkspaceID != "" && role.DefaultWorkspaceID != out.WorkspaceID {
+				if w, werr := d.store.Workspace(role.DefaultWorkspaceID); werr == nil {
+					wsID = w.ID
+					next := out
+					next.WorkspaceID = w.ID
+					next.WorkspaceLabel = d.workspaceLabel(w)
+					if updated, wwait, cerr := d.commitMemberConfig(out, next); cerr == nil {
+						out = updated
+						if wwait {
+							wait = true
+						}
+					}
+				}
+			}
+			if disc.Title != role.Name || disc.Description != role.Description || disc.WorkspaceID != wsID {
+				_ = d.store.UpdateDiscussion(disc.Key, role.Name, role.Description, wsID)
+			}
 		}
 		if wait {
 			pending++
@@ -511,6 +527,15 @@ func (d *Daemon) roleDelete(ctx context.Context, raw json.RawMessage) (any, erro
 		}
 		return nil, rpc.Errorf(rpc.CodeConflict, "role %q is still used by schedules: %s", found.Name, strings.Join(names, ", "))
 	}
+	// 删除机器人前先归档并清理其活跃 1:1 直聊及后台 worker，避免遗留僵尸直聊或孤儿终端
+	d.botChatMu.Lock()
+	if dm, derr := d.store.ActiveBotChat(found.ID); derr == nil {
+		if aerr := d.archiveBotChatLocked(ctx, dm.Key, "bot deleted"); aerr != nil {
+			d.botChatMu.Unlock()
+			return nil, rpc.Errorf(rpc.CodeInternal, "archive bot chat: %v", aerr)
+		}
+	}
+	d.botChatMu.Unlock()
 	d.avatarMu.Lock()
 	err = d.store.DeleteRole(found.ID)
 	if err == nil && found.Avatar != "" {
@@ -522,6 +547,7 @@ func (d *Daemon) roleDelete(ctx context.Context, raw json.RawMessage) (any, erro
 	}
 	d.deleteRoleFiles(found.ID)
 	d.syncRolePolicies()
+	d.taskNotify()
 	return map[string]any{"deleted": found.ID}, nil
 }
 
@@ -539,6 +565,7 @@ func (d *Daemon) roleReorder(ctx context.Context, raw json.RawMessage) (any, err
 	if err := d.store.ReorderRoles(p.IDs); err != nil {
 		return nil, rpc.Errorf(rpc.CodeInternal, "reorder roles: %v", err)
 	}
+	d.taskNotify()
 	roles, err := d.store.Roles()
 	if err != nil {
 		return nil, rpc.Errorf(rpc.CodeInternal, "list roles: %v", err)

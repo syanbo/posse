@@ -190,21 +190,23 @@ func TestRolesWindowMasterDetailAndTabs(t *testing.T) {
 		t.Fatalf("after clicking role_rev: selected=%q form.name=%q", a.rolesWin.selectedRoleID, a.roles.form.name)
 	}
 
-	// 点击顶栏唯一主按钮「新建角色」直接进入草稿编辑态
-	if err := tt.Click("新建角色"); err != nil {
-		t.Fatalf("click new role: %v", err)
+	// 点击顶栏唯一主按钮「新建机器人」直接进入草稿编辑态
+	if err := tt.Click("新建机器人"); err != nil {
+		t.Fatalf("click new bot: %v", err)
 	}
 	tt.Frame()
 	if a.rolesWin.selectedRoleID != roleDraftID || !tt.HasText("草稿") {
-		t.Fatalf("expected new role draft state, got selected=%q", a.rolesWin.selectedRoleID)
+		t.Fatalf("expected new bot draft state, got selected=%q", a.rolesWin.selectedRoleID)
 	}
 
-	// 切换到「小队」与「仓库发现」Tab
+	// 切换到「飞书应用」与「仓库发现」Tab
+	a.lark.loaded = true
+	a.lark.bots = []lark.BotConfig{{ID: "lbot_1", Name: "主飞书应用", Profile: "default", Enabled: true, RoleID: "role_arch"}}
 	a.rolesWin.tab = 1
 	a.ensureRolesSelection()
 	tt.Frame()
-	if !tt.HasText("代码审查小队") || !tt.HasText("一键拉群") {
-		t.Fatal("squad tab did not render squad master-detail and launch menu")
+	if !tt.HasText("主飞书应用") || !tt.HasText("群分身") {
+		t.Fatal("lark apps tab did not render master-detail and group routes")
 	}
 
 	a.rolesWin.tab = 2
@@ -540,13 +542,14 @@ func TestLightweightRolePickersAcrossCallSites(t *testing.T) {
 	a.roles.loaded = true
 	a.roles.list = samplePreviewRoles()
 
-	// 1. 飞书机器人绑定角色：原地弹出轻量 popMenu，点击即选即关
-	a.lark.bots = []lark.BotConfig{{ID: "b1", Name: "值班机器人"}}
+	// 1. 飞书应用绑定接待机器人：在 Bots 窗口飞书应用 Tab 原地弹出轻量 popMenu，点击即选即关
+	a.lark.loaded = true
+	a.lark.bots = []lark.BotConfig{{ID: "b1", Name: "值班应用"}}
+	a.openRolesWindowToLark("b1")
 	a.lark.editing = true
-	a.lark.draft = lark.BotConfig{ID: "b1", Name: "值班机器人"}
-	a.openSettingsRoute(settingsRouteLarkBot)
-	ttLark := newSettingsPreviewTesterSize(a, false, settingsWindowWidth, settingsWindowHeight)
-	if err := ttLark.Click("未绑定角色（自定义）"); err != nil {
+	a.lark.draft = lark.BotConfig{ID: "b1", Name: "值班应用"}
+	ttLark := newRolesPreviewTesterSize(a, false, rolesWindowWidth, rolesWindowHeight)
+	if err := ttLark.Click("未绑定机器人（自定义）"); err != nil {
 		t.Fatalf("click lark roleSelectButton: %v", err)
 	}
 	ttLark.Frame()

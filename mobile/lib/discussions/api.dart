@@ -17,16 +17,19 @@ class DiscussionApi {
   bool get connected =>
       computer != null && computer == model.activeId && model.rpc != null;
 
-  Future<DiscJson> call(String method, DiscJson params) async {
+  Future<DiscJson> call(String method, DiscJson params) =>
+      callRpc('discussion.$method', params, timeout: Duration(minutes: method == 'post' ? 11 : 2));
+
+  Future<DiscJson> callRpc(
+    String method,
+    DiscJson params, {
+    Duration timeout = const Duration(minutes: 2),
+  }) async {
     final rpc = model.rpc;
     if (!connected || rpc == null) {
       throw RpcException('closed', 'connection closed');
     }
-    final result = await rpc.call(
-      'discussion.$method',
-      params,
-      timeout: Duration(minutes: method == 'post' ? 11 : 2),
-    );
+    final result = await rpc.call(method, params, timeout: timeout);
     if (computer != model.activeId) {
       throw RpcException('closed', 'connection closed');
     }

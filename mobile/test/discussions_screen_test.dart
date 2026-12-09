@@ -993,4 +993,123 @@ void main() {
       model.dispose();
     },
   );
+
+  testWidgets('bots list renders 1:1 bots, feishu groups, and /new reset', (
+    t,
+  ) async {
+    final rpc = DiscRpc();
+    String? openedRoleId;
+    String? resetRoom;
+    rpc.handler = (method, params) async {
+      if (method == 'role.chat.list') {
+        return {
+          'seq': 1,
+          'self': 'self',
+          'items': [
+            {
+              'role': {
+                'id': 'role_dev',
+                'name': '研发搭档',
+                'description': '日常编码助手',
+              },
+              'larkDmAppName': 'Posse 主助手',
+              'larkGroups': [
+                {
+                  'botId': 'lbot_1',
+                  'botName': 'Posse 主助手',
+                  'chatId': 'oc_pay',
+                  'chatName': '支付值班群',
+                  'discussion': {
+                    'key': 'self/d_grp',
+                    'title': '支付值班群',
+                    'status': 'active',
+                    'msgSeq': 2,
+                    'lark': true,
+                  },
+                },
+              ],
+            },
+          ],
+          'unassignedLark': [],
+        };
+      }
+      if (method == 'role.chat.open') {
+        openedRoleId = params['id'] as String?;
+        return {
+          'discussion': {
+            'key': 'self/d_dm',
+            'title': '研发搭档',
+            'status': 'active',
+            'botRoleId': 'role_dev',
+          },
+        };
+      }
+      if (method == 'role.chat.reset') {
+        resetRoom = params['discussion'] as String?;
+        return {
+          'archived': resetRoom,
+          'discussion': {
+            'key': 'self/d_dm_2',
+            'title': '研发搭档',
+            'status': 'active',
+            'botRoleId': 'role_dev',
+          },
+        };
+      }
+      if (method == 'discussion.show') {
+        final key = params['discussion'] as String;
+        return {
+          'discussion': {
+            'key': key,
+            'title': '研发搭档',
+            'status': 'active',
+            'botRoleId': 'role_dev',
+            'rev': 1,
+            'msgSeq': 0,
+          },
+          'members': [
+            {
+              'id': 'mb_1',
+              'name': '研发搭档',
+              'agent': 'claude',
+              'roleId': 'role_dev',
+            },
+          ],
+          'messages': [],
+          'executions': [],
+          'more': false,
+          'moreAfter': false,
+        };
+      }
+      return {};
+    };
+    final model = DiscModel(rpc);
+    await t.pumpWidget(
+      MaterialApp(
+        theme: posseTheme(Brightness.dark),
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: DiscussionsScreen(model: model),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.text('机器人'), findsOneWidget);
+    expect(find.text('研发搭档'), findsOneWidget);
+    expect(find.text('飞书单聊'), findsOneWidget);
+    expect(find.text('支付值班群'), findsOneWidget);
+
+    await t.tap(find.text('研发搭档'));
+    await t.pumpAndSettle();
+    expect(openedRoleId, 'role_dev');
+    expect(find.text('/new 换新'), findsOneWidget);
+
+    await t.tap(find.text('/new 换新'));
+    await t.pumpAndSettle();
+    expect(resetRoom, 'self/d_dm');
+
+    await t.pumpWidget(const SizedBox());
+    await t.pumpAndSettle();
+    model.dispose();
+  });
 }

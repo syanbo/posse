@@ -254,6 +254,11 @@ type Discussion struct {
 	PipelineOrder []string `json:"pipelineOrder,omitempty"`
 	LeadMemberID  string   `json:"leadMemberId,omitempty"`
 	AutoHandoff   bool     `json:"autoHandoff,omitempty"`
+	// BotRoleID 非空表示这是该全局机器人的 1:1 专属直聊（含已同步的飞书单聊）。
+	BotRoleID string `json:"botRoleId,omitempty"`
+	// Lark 与 LarkChatType 仅在读取视图/摘要时由活跃 lark_bindings 填充，不独立落盘 discussions 表。
+	Lark         bool   `json:"lark,omitempty"`
+	LarkChatType string `json:"larkChatType,omitempty"`
 }
 
 // MaxSummary 是讨论摘要的长度上限（UTF-8 字节）：每一轮的上下文都带着它。
@@ -440,7 +445,7 @@ type Execution struct {
 
 // --- 扫描
 
-const discCols = `key,host,local_id,title,description,project_id,project_name,project_path,workspace_id,status,rev,msg_seq,changed,created_at,archived_at,mirror,shared,summary,summary_seq,summary_by,summary_at,squad_mode,pipeline_order,lead_member_id,auto_handoff`
+const discCols = `key,host,local_id,title,description,project_id,project_name,project_path,workspace_id,status,rev,msg_seq,changed,created_at,archived_at,mirror,shared,summary,summary_seq,summary_by,summary_at,squad_mode,pipeline_order,lead_member_id,auto_handoff,bot_role_id`
 
 func scanDiscussion(row interface{ Scan(...any) error }) (Discussion, error) {
 	var d Discussion
@@ -450,7 +455,7 @@ func scanDiscussion(row interface{ Scan(...any) error }) (Discussion, error) {
 	var autoHandoff int
 	err := row.Scan(&d.Key, &d.Host, &d.LocalID, &d.Title, &d.Description, &d.ProjectID, &d.ProjectName, &d.ProjectPath, &d.WorkspaceID,
 		&d.Status, &d.Rev, &d.MsgSeq, &d.Changed, &created, &archived, &d.Mirror, &d.Shared, &d.Summary, &d.SummarySeq, &d.SummaryBy, &summaryAt,
-		&d.SquadMode, &pipelineJSON, &d.LeadMemberID, &autoHandoff)
+		&d.SquadMode, &pipelineJSON, &d.LeadMemberID, &autoHandoff, &d.BotRoleID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, ErrNotFound
 	}
@@ -647,8 +652,18 @@ func (s *Store) CreateDiscussion(d Discussion, client string) (string, error) {
 				return err
 			}
 		}
-		if _, err := tx.Exec(`INSERT INTO discussions(key,host,local_id,title,description,project_id,project_name,project_path,workspace_id,status,created_at,client_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-			d.Key, d.Host, d.LocalID, d.Title, d.Description, d.ProjectID, d.ProjectName, d.ProjectPath, d.WorkspaceID, DiscussionActive, ms(d.CreatedAt), client); err != nil {
+		// 事务内兜底唯一性：同一全局机器人同时只允许存在一条活跃 1:1 专属直聊，防并发双建。
+		if d.BotRoleID != "" {
+			err := tx.QueryRow(`SELECT key FROM discussions WHERE bot_role_id=? AND status=? AND mirror=0 ORDER BY changed DESC, created_at DESC LIMIT 1`, d.BotRoleID, DiscussionActive).Scan(&key)
+			if err == nil {
+				return nil
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
+		if _, err := tx.Exec(`INSERT INTO discussions(key,host,local_id,title,description,project_id,project_name,project_path,workspace_id,status,created_at,client_id,bot_role_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			d.Key, d.Host, d.LocalID, d.Title, d.Description, d.ProjectID, d.ProjectName, d.ProjectPath, d.WorkspaceID, DiscussionActive, ms(d.CreatedAt), client, d.BotRoleID); err != nil {
 			if isUnique(err) {
 				return fmt.Errorf("%w: discussion id collision", ErrConflict)
 			}
@@ -667,6 +682,29 @@ func (s *Store) UpdateDiscussion(key, title, desc, workspaceID string) error {
 			return err
 		}
 		if _, err := tx.Exec(`UPDATE discussions SET title=?, description=?, workspace_id=? WHERE key=?`, title, desc, workspaceID, key); err != nil {
+			return err
+		}
+		_, err := bump(tx, key)
+		return err
+	})
+}
+
+// ActiveBotChat 返回指定全局机器人当前活跃的本机 1:1 专属直聊（最近变更优先）。
+func (s *Store) ActiveBotChat(roleID string) (Discussion, error) {
+	roleID = strings.TrimSpace(roleID)
+	if roleID == "" {
+		return Discussion{}, ErrNotFound
+	}
+	return scanDiscussion(s.reader().QueryRow(`SELECT `+discCols+` FROM discussions WHERE bot_role_id=? AND status=? AND mirror=0 ORDER BY changed DESC, created_at DESC LIMIT 1`, roleID, DiscussionActive))
+}
+
+// SetDiscussionBotRole 将已有活跃讨论标记为指定机器人的 1:1 专属直聊（供飞书单聊与桌面直聊合并）。
+func (s *Store) SetDiscussionBotRole(key, roleID string) error {
+	return s.withTx(func(tx *sql.Tx) error {
+		if err := activeDiscussion(tx, key); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE discussions SET bot_role_id=? WHERE key=?`, strings.TrimSpace(roleID), key); err != nil {
 			return err
 		}
 		_, err := bump(tx, key)
@@ -730,8 +768,9 @@ type DiscussionSummary struct {
 	Requests int    `json:"requests,omitempty"`
 	// MentionSeq 是最近一条 @ 本机这个人的消息的序号：窗口据此在列表里标「有人 @ 你」、发通知，不只看最后一条
 	MentionSeq int64 `json:"mentionSeq,omitempty"`
-	// Lark 表示该群聊当前存在活跃的飞书渠道绑定（结构化标识，取代标题硬拼 [Feishu] 前缀）。
-	Lark bool `json:"lark,omitempty"`
+	// 活跃飞书渠道元数据（Lark / LarkChatType 嵌入自 Discussion，此处补充 botId / chatId）
+	LarkBotID  string `json:"larkBotId,omitempty"`
+	LarkChatID string `json:"larkChatId,omitempty"`
 }
 
 func (s *Store) DiscussionSummaries() ([]DiscussionSummary, error) {
@@ -794,9 +833,12 @@ func (s *Store) DiscussionSummariesContext(ctx context.Context) ([]DiscussionSum
 		} else if d.Shared {
 			rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM collab_requests WHERE room=? AND state='pending'`, d.Key).Scan(&x.Requests)
 		}
-		var larkAct int
-		if rdb.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM lark_bindings WHERE discussion_key=? AND active=1)`, d.Key).Scan(&larkAct) == nil {
-			x.Lark = larkAct != 0
+		var lbBotID, lbChatID, lbChatType string
+		if rdb.QueryRowContext(ctx, `SELECT bot_id, chat_id, chat_type FROM lark_bindings WHERE discussion_key=? AND active=1 ORDER BY updated_at DESC LIMIT 1`, d.Key).Scan(&lbBotID, &lbChatID, &lbChatType) == nil {
+			x.Lark = true
+			x.LarkBotID = lbBotID
+			x.LarkChatID = lbChatID
+			x.LarkChatType = lbChatType
 		}
 		out = append(out, x)
 	}

@@ -103,25 +103,30 @@ func TestHostNavigationClicks(t *testing.T) {
 	if _, ok := tt.Find("手机（本机）"); ok {
 		t.Fatal("mobile tile should not be rendered in global navigation")
 	}
-	for _, label := range []string{"角色（本机）", "技能（本机）"} {
-		if err := tt.Click(label); err != nil {
-			t.Fatal(err)
-		}
-		settle(tt)
-		if v.active.Load() != a || v.target != b {
-			t.Fatal("local navigation selected remote context")
-		}
-		// 点击左侧导航栏里的远端主机磁贴切回远端工作区（首次未连时发起连接，已连时直接切回不重拨）
-		if err := tt.Click("Office Mac"); err != nil {
-			t.Fatal(err)
-		}
-		settle(tt)
-		if b.connecting {
-			awaitHostUpdate(t, b)
-		}
-		if v.active.Load() != b || b.selected != "remote-w" {
-			t.Fatal("remote host tile did not restore remote workspace")
-		}
+	if err := tt.Click("机器人（本机）"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if !a.rolesWindowOpen() || v.active.Load() != b || v.target != b {
+		t.Fatal("local bots window should open without stealing remote context")
+	}
+	if err := tt.Click("技能（本机）"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if v.active.Load() != a || v.target != b {
+		t.Fatal("local navigation selected remote context")
+	}
+	// 点击左侧导航栏里的远端主机磁贴切回远端工作区（首次未连时发起连接，已连时直接切回不重拨）
+	if err := tt.Click("Office Mac"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if b.connecting {
+		awaitHostUpdate(t, b)
+	}
+	if v.active.Load() != b || b.selected != "remote-w" {
+		t.Fatal("remote host tile did not restore remote workspace")
 	}
 	// 点击本机工作台磁贴固定切回本机工作区
 	if err := tt.Click("工作台"); err != nil {

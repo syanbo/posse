@@ -16,6 +16,13 @@ func TestReadOnlyPosseRoleCommands(t *testing.T) {
 		`posse role memory --self --append="check lock ordering"`,
 		`posse role memory --append "check lock ordering" --self`,
 		`posse role memory --append="check lock ordering" --self`,
+		`posse bot list`,
+		`posse --json bot list`,
+		`posse bot show Frontend`,
+		`posse bot learn-guide`,
+		`posse bot memory --self`,
+		`posse bot memory --self --append "check lock ordering"`,
+		`posse bot soul --self`,
 	}
 	for _, cmd := range allowed {
 		if !IsSafeReadOnlyCommandLineWithRoots(cmd, ScratchRoots{}) {
@@ -40,6 +47,10 @@ func TestReadOnlyPosseRoleCommands(t *testing.T) {
 		`posse role rm Frontend`,
 		`posse role add --name Evil --permission skip`,
 		`posse role show -- OtherRole`,
+		`posse bot add --name Evil --permission skip`,
+		`posse bot rm Frontend`,
+		`posse bot chat Frontend`,
+		`posse bot chat reset Frontend`,
 	}
 	for _, cmd := range blocked {
 		if IsSafeReadOnlyCommandLineWithRoots(cmd, ScratchRoots{}) {

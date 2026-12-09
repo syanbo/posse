@@ -59,7 +59,7 @@ type QuestionSnap struct {
 type Host interface {
 	EnabledAgents() []string
 	Workspaces() []WorkspaceRef
-	EnsureDiscussion(bot BotConfig, chatID, chatType, titleHint string) (store.LarkBinding, error)
+	EnsureDiscussion(bot BotConfig, chatID, chatType, titleHint string, isOwner bool) (store.LarkBinding, error)
 	ActiveBinding(botID, chatID string) (store.LarkBinding, error)
 	BindingByDiscussion(discKey string) (store.LarkBinding, error)
 	// SyncTarget 决定一轮执行的结果/提问回写到哪个飞书会话（不该回写时 ok=false），replyTo 是应引用回复的飞书消息，threadID 是原消息所在话题 ID（主聊天流为空）。
@@ -696,7 +696,9 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ev Message
 	if titleHint == "" {
 		titleHint = bot.Name
 	}
-	binding, err := g.host.EnsureDiscussion(bot, ev.ChatID, ev.ChatType, titleHint)
+	owner := g.Config().OwnerOpenID
+	isOwner := owner != "" && ev.SenderID == owner
+	binding, err := g.host.EnsureDiscussion(bot, ev.ChatID, ev.ChatType, titleHint, isOwner)
 	if err != nil {
 		if stagedBatch != nil {
 			g.closeStagedCard(ctx, stagedBatch, "cancelled")
@@ -723,9 +725,6 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ev Message
 	if len(contextBlocks) > 0 {
 		metaHeader = metaHeader + "\n\n" + strings.Join(contextBlocks, "\n\n")
 	}
-	owner := g.Config().OwnerOpenID
-	isOwner := owner != "" && ev.SenderID == owner
-
 	execIDs, err := g.host.PostFromLark(binding, body, metaHeader, atts, isOwner)
 	if err != nil {
 		if stagedBatch != nil {
@@ -1188,7 +1187,7 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 			g.replyNotice(ctx, bot, msgID, inThread, bot.Name, "blue", tr("This chat is managed by a global role; use `/role <name>` to switch roles."))
 			return true
 		}
-		binding, err := g.host.EnsureDiscussion(bot, ev.ChatID, ev.ChatType, bot.Name)
+		binding, err := g.host.EnsureDiscussion(bot, ev.ChatID, ev.ChatType, bot.Name, isOwner)
 		if err != nil {
 			g.replyNotice(ctx, bot, msgID, inThread, tr("Error"), "red", err.Error())
 			return true
@@ -1215,7 +1214,7 @@ func (g *Gateway) handleCommand(ctx context.Context, rawBot, bot BotConfig, noMe
 		if !isOwner {
 			return true
 		}
-		binding, err := g.host.EnsureDiscussion(bot, ev.ChatID, ev.ChatType, bot.Name)
+		binding, err := g.host.EnsureDiscussion(bot, ev.ChatID, ev.ChatType, bot.Name, isOwner)
 		if err != nil {
 			g.replyNotice(ctx, bot, msgID, inThread, tr("Error"), "red", err.Error())
 			return true
@@ -3238,7 +3237,9 @@ func (g *Gateway) submitStagedBatch(ctx context.Context, bot BotConfig, b *stage
 	if titleHint == "" {
 		titleHint = bot.Name
 	}
-	binding, err := g.host.EnsureDiscussion(bot, b.chatID, b.chatType, titleHint)
+	owner := g.Config().OwnerOpenID
+	isOwner := owner != "" && b.senderID == owner
+	binding, err := g.host.EnsureDiscussion(bot, b.chatID, b.chatType, titleHint, isOwner)
 	if err != nil {
 		if cardID != "" {
 			_ = g.client.PatchCard(ctx, bot.Profile, cardID, BuildNoticeCard(tr("Error"), "red", err.Error()))
@@ -3258,8 +3259,6 @@ func (g *Gateway) submitStagedBatch(ctx context.Context, bot BotConfig, b *stage
 	}
 	metaHeader := "[Feishu " + strings.Join(metaParts, " ") + "]"
 
-	owner := g.Config().OwnerOpenID
-	isOwner := owner != "" && b.senderID == owner
 	execIDs, err := g.host.PostFromLark(binding, "", metaHeader, atts, isOwner)
 	if err != nil {
 		if cardID != "" {

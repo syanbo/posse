@@ -11369,10 +11369,6 @@
   "@collabInviteEllipsis": {
     "description": "Create an invitation for a shared discussion."
   },
-  "collabInviteGuestEllipsis": "Invite a Viewer…",
-  "@collabInviteGuestEllipsis": {
-    "description": "Discussion more menu (host): creates an invitation whose holder can read the discussion but not post or bring agents."
-  },
   "collabInviteGuestNote": "Whoever joins with this invitation can read messages and download attachments, but can’t post, mark messages or bring agents.",
   "@collabInviteGuestNote": {
     "description": "Invitation dialog: extra line shown when the invitation is for a read-only viewer."
@@ -12026,49 +12022,45 @@
       }
     }
   },
-  "settingsTabLark": "Feishu Bots",
-  "@settingsTabLark": {
-    "description": "Settings sidebar tab for configuring Feishu / Lark bots."
-  },
-  "larkTitle": "Feishu Bots",
+  "larkTitle": "Feishu Apps",
   "@larkTitle": {
-    "description": "Settings card title for Feishu multi-bot gateway."
+    "description": "Card title for Feishu multi-app gateway."
   },
-  "larkNote": "Connect local lark-cli bots to Posse discussions.",
+  "larkNote": "Connect local lark-cli apps to Posse bots (one app can route multiple group chats to different bots).",
   "@larkNote": {
-    "description": "Settings card note explaining how Feishu bots work."
+    "description": "Card note explaining how Feishu apps work."
   },
   "larkOwnerLabel": "Owner Open ID",
   "@larkOwnerLabel": {
     "description": "Label for the Feishu owner open_id used to authorize approvals and stop buttons."
   },
-  "larkAddBot": "Add Bot",
+  "larkAddBot": "Add App",
   "@larkAddBot": {
-    "description": "Button to add a new Feishu bot configuration."
+    "description": "Button to add a new Feishu app configuration."
   },
   "larkRefresh": "Refresh",
   "@larkRefresh": {
-    "description": "Button to reload Feishu bot statuses and lark-cli profiles."
+    "description": "Button to reload Feishu app statuses and lark-cli profiles."
   },
-  "larkEmpty": "No Feishu bots configured yet. Add one using a local lark-cli profile.",
+  "larkEmpty": "No Feishu apps configured yet. Add one using a local lark-cli profile.",
   "@larkEmpty": {
-    "description": "Empty state text in Settings -> Feishu Bots."
+    "description": "Empty state text in Feishu Apps."
   },
   "larkStateReady": "Connected",
   "@larkStateReady": {
-    "description": "Feishu bot status when both message and card streams are connected."
+    "description": "Feishu app status when both message and card streams are connected."
   },
   "larkStateConnecting": "Connecting…",
   "@larkStateConnecting": {
-    "description": "Feishu bot status while connecting lark-cli event streams."
+    "description": "Feishu app status while connecting lark-cli event streams."
   },
   "larkStateOff": "Disabled",
   "@larkStateOff": {
-    "description": "Feishu bot status when disabled."
+    "description": "Feishu app status when disabled."
   },
-  "larkEditBot": "Edit Bot",
+  "larkEditBot": "Edit",
   "@larkEditBot": {
-    "description": "Form title and button for editing a Feishu bot."
+    "description": "Form title and button for editing a Feishu app."
   },
   "larkDeleteBot": "Remove",
   "@larkDeleteBot": {
@@ -12219,7 +12211,7 @@
   "@larkChatLoading": {
     "description": "Loading message while fetching groups the bot has joined."
   },
-  "larkChatNoneJoined": "No joined groups found. Add this bot to a Feishu group and refresh, or enter a Chat ID manually.",
+  "larkChatNoneJoined": "No joined groups found. Add this Feishu app to a group and refresh, or enter a Chat ID manually.",
   "@larkChatNoneJoined": {
     "description": "Empty state when the bot has not joined any Feishu groups."
   },
@@ -12235,7 +12227,7 @@
   "@larkChatIDLabel": {
     "description": "Label for the Feishu group Chat ID field."
   },
-  "larkChatNamePlaceholder": "Leave blank to inherit bot name",
+  "larkChatNamePlaceholder": "Leave blank to inherit app name",
   "@larkChatNamePlaceholder": {
     "description": "Placeholder for optional group persona display name."
   },
@@ -12778,25 +12770,25 @@
   "@pluginsNewScriptBody": {
     "description": "Accessibility label for script editor text area."
   },
-  "rolesTitle": "Roles",
+  "rolesTitle": "Bots",
   "@rolesTitle": {
-    "description": "Navigation title and page heading for global agent roles."
+    "description": "Navigation title and page heading for global bots."
   },
-  "rolesNew": "New Role",
+  "rolesNew": "New Bot",
   "@rolesNew": {
-    "description": "Primary button label to create a new global role."
+    "description": "Primary button label to create a new global bot."
   },
-  "rolesImportPresets": "Import Starter Roles",
+  "rolesImportPresets": "Import Starter Bots",
   "@rolesImportPresets": {
-    "description": "Button label to add recommended starter roles."
+    "description": "Button label to add recommended starter bots."
   },
-  "rolesEmptyTitle": "No roles yet",
+  "rolesEmptyTitle": "No bots yet",
   "@rolesEmptyTitle": {
-    "description": "Empty state heading on the roles page."
+    "description": "Empty state heading on the bots page."
   },
-  "rolesEmptyNote": "Define reusable agent roles once with their responsibilities, model, and permissions, then @-mention them in group chats or bind them to Feishu.",
+  "rolesEmptyNote": "Configure a bot once with its soul, memory, model, and boundaries, then chat 1:1, launch workspace terminals, or deploy it to Feishu.",
   "@rolesEmptyNote": {
-    "description": "Empty state description on the roles page."
+    "description": "Empty state description on the bots page."
   },
   "rolesPermReadOnly": "Read-only",
   "@rolesPermReadOnly": {
@@ -12850,7 +12842,7 @@
   "@rolesWorkspaceLabel": {
     "description": "Field label for optional default workspace of a role."
   },
-  "rolesWorkspaceNone": "Follow group chat workspace",
+  "rolesWorkspaceNone": "Auto-select workspace",
   "@rolesWorkspaceNone": {
     "description": "Option meaning the role has no fixed workspace and uses the group chat's workspace."
   },
@@ -12969,13 +12961,13 @@
   "@rolesPresetsAllExist": {
     "description": "Feedback text shown when importing starter roles finds all presets already exist."
   },
-  "rolesLaunchMenu": "Start as Role",
+  "rolesLaunchMenu": "Bots",
   "@rolesLaunchMenu": {
-    "description": "Submenu in the new terminal and workspace menus to launch a standalone terminal using a global role."
+    "description": "Submenu in the new terminal and workspace menus to launch a standalone terminal using a global bot."
   },
-  "rolesManageMenu": "Manage Roles…",
+  "rolesManageMenu": "Manage Bots…",
   "@rolesManageMenu": {
-    "description": "Item at the bottom of the Start as Role submenu that opens the unified role modal."
+    "description": "Item at the bottom of the Bots submenu that opens the standalone Bots window."
   },
   "rolesRepoImport": "Save to Library",
   "@rolesRepoImport": {
@@ -13079,7 +13071,7 @@
   "@rolesChipRemove": {
     "description": "Tooltip/label for removing a chip from a role capability list."
   },
-  "rolesMemoryHint": "Injected into role terminals, group chats, tasks, and schedules. Use /posse-learn to capture lessons cleanly.",
+  "rolesMemoryHint": "Injected into bot chats, terminals, tasks, and schedules. Use /posse-learn to capture lessons cleanly.",
   "@rolesMemoryHint": {
     "description": "Explanation of how role long-term memory is stored and injected."
   },
@@ -13099,13 +13091,9 @@
   "@rolesMemoryLoading": {
     "description": "Status text while loading existing role memory from daemon."
   },
-  "rolesModalTabRoles": "Roles",
+  "rolesModalTabRoles": "Bots",
   "@rolesModalTabRoles": {
-    "description": "Segmented tab in the role modal header to view individual roles."
-  },
-  "rolesModalTabSquads": "Squads",
-  "@rolesModalTabSquads": {
-    "description": "Segmented tab in the role modal header to view reusable squad templates."
+    "description": "Segmented tab in the Bots window header to view individual bots."
   },
   "rolesSquadNew": "New Squad",
   "@rolesSquadNew": {
@@ -13205,9 +13193,9 @@
       }
     }
   },
-  "rolesWindowTitle": "Roles & Squads",
+  "rolesWindowTitle": "Bots",
   "@rolesWindowTitle": {
-    "description": "Title of the standalone global Roles & Squads window."
+    "description": "Title of the standalone global Bots window."
   },
   "rolesTabRepo": "Repo Discovery",
   "@rolesTabRepo": {
@@ -13245,7 +13233,7 @@
   "@rolesUsageTitle": {
     "description": "Card title showing where the selected role is referenced."
   },
-  "rolesUsageEmpty": "Not referenced by any group chat, squad, schedule, Feishu bot, or running terminal.",
+  "rolesUsageEmpty": "Not referenced by any chat, schedule, Feishu app, or running terminal.",
   "@rolesUsageEmpty": {
     "description": "Text shown when a role has zero active references."
   },
@@ -13256,10 +13244,6 @@
   "rolesUsageSquadBadge": "Squad",
   "@rolesUsageSquadBadge": {
     "description": "Short type prefix for a squad reference chip."
-  },
-  "rolesUsageLeadBadge": "Lead",
-  "@rolesUsageLeadBadge": {
-    "description": "Tag indicating the role is the lead role of a squad."
   },
   "rolesUsageSchedBadge": "Schedule · unbind first",
   "@rolesUsageSchedBadge": {
@@ -13315,7 +13299,7 @@
   "@rolesSoulHint": {
     "description": "Helper hint under the SOUL.md editor."
   },
-  "rolesSoulPlaceholder": "# Role Name\n\n## Identity & Style\n- Persona and tone…\n\n## Working Rules\n- SOP, checklist, and verification standards…",
+  "rolesSoulPlaceholder": "# Bot Name\n\n## Identity & Style\n- Persona and tone…\n\n## Working Rules\n- SOP, checklist, and verification standards…",
   "@rolesSoulPlaceholder": {
     "description": "Placeholder text inside the SOUL.md editor."
   },
@@ -13410,29 +13394,21 @@
   "@rolesSquadPresetReviewDesc": {
     "description": "Starter squad template description for parallel cross-review."
   },
-  "groupChatTitle": "Group Chats",
+  "groupChatTitle": "Bots",
   "@groupChatTitle": {
-    "description": "Pinned workspace sidebar section heading for group chats."
+    "description": "Pinned workspace sidebar section heading for bots and Feishu chats."
   },
-  "groupChatNew": "New Group Chat…",
-  "@groupChatNew": {
-    "description": "Menu item to create a new group chat."
-  },
-  "groupChatJoin": "Join Group Chat…",
-  "@groupChatJoin": {
-    "description": "Menu item to join a LAN group chat."
-  },
-  "groupChatEmpty": "No group chats yet",
+  "groupChatEmpty": "No bots yet",
   "@groupChatEmpty": {
-    "description": "Placeholder text inside an empty expanded group chats section."
+    "description": "Placeholder text inside an empty expanded bots section."
   },
-  "groupChatShow": "Show group chats",
+  "groupChatShow": "Show bots",
   "@groupChatShow": {
-    "description": "Accessibility label and tooltip to expand the group chats sidebar section."
+    "description": "Accessibility label and tooltip to expand the bots sidebar section."
   },
-  "groupChatHide": "Hide group chats",
+  "groupChatHide": "Hide bots",
   "@groupChatHide": {
-    "description": "Accessibility label and tooltip to collapse the group chats sidebar section."
+    "description": "Accessibility label and tooltip to collapse the bots sidebar section."
   },
   "groupChatWorkers": "{count, plural, one {1 group chat worker} other {# group chat workers}}",
   "@groupChatWorkers": {
@@ -13468,15 +13444,6 @@
   "@groupChatOpen": {
     "description": "Action button on a managed worker terminal banner to jump back to its group chat tab."
   },
-  "groupChatArchivedCount": "{count, plural, one {Archived (1)} other {Archived (#)}}",
-  "@groupChatArchivedCount": {
-    "description": "Collapsible toggle showing the count of archived group chats.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
   "groupChatRoleBadge": "Role",
   "@groupChatRoleBadge": {
     "description": "Short tag shown next to a global role in the group chat @ picker or recipient menu."
@@ -13485,27 +13452,59 @@
   "@groupChatLarkBadge": {
     "description": "Short tag shown on a group chat row when bound to an active Feishu channel."
   },
-  "groupChatFilterAll": "All",
-  "@groupChatFilterAll": {
-    "description": "Sidebar group chats filter option showing all active group chats."
-  },
-  "groupChatFilterLocal": "Local",
-  "@groupChatFilterLocal": {
-    "description": "Sidebar group chats filter option showing only non-Feishu group chats."
-  },
-  "groupChatFilterLark": "Feishu Chats",
-  "@groupChatFilterLark": {
-    "description": "Sidebar group chats filter option showing only Feishu-bound group chats."
-  },
   "groupChatRoleFromLibrary": "Fill from Role",
   "@groupChatRoleFromLibrary": {
     "description": "Label of the optional selector in the Add Member dialog that prefills fields from a saved global role."
   },
-  "larkBindRole": "Bound Role",
+  "larkBindRole": "Default Bot",
   "@larkBindRole": {
-    "description": "Settings › Feishu: label for choosing a global role bound to a Feishu bot or group route."
+    "description": "Label for choosing a global bot bound to a Feishu app or group route."
   },
-  "larkRoleManagedHint": "Engine, model, permission and instructions are managed by this global role.",
+  "botsTabLarkApps": "Feishu Apps",
+  "@botsTabLarkApps": {
+    "description": "Segmented tab in the Bots window for Feishu apps and group routing."
+  },
+  "botsNewChat": "/new",
+  "@botsNewChat": {
+    "description": "Action button to archive the current 1:1 bot chat and start a fresh context."
+  },
+  "botsOpenDirectChat": "Direct Chat",
+  "@botsOpenDirectChat": {
+    "description": "Button to open the 1:1 direct chat with a bot."
+  },
+  "botsLarkDeployTitle": "Feishu Deployments",
+  "@botsLarkDeployTitle": {
+    "description": "Section heading in bot details showing connected Feishu DM and group chats."
+  },
+  "botsLarkDeployAdd": "+ Deploy to Group",
+  "@botsLarkDeployAdd": {
+    "description": "Button to bind the current bot to a Feishu group chat."
+  },
+  "botsLarkDeployEmpty": "Not connected to any Feishu DM or group chat yet.",
+  "@botsLarkDeployEmpty": {
+    "description": "Empty state text when a bot has no Feishu deployments."
+  },
+  "botsLarkDmBadge": "Feishu DM",
+  "@botsLarkDmBadge": {
+    "description": "Badge for a Feishu direct-message binding."
+  },
+  "botsLarkGroupBadge": "Feishu Group",
+  "@botsLarkGroupBadge": {
+    "description": "Badge for a Feishu group chat override."
+  },
+  "botsUnbind": "Unbind",
+  "@botsUnbind": {
+    "description": "Button to detach a Feishu DM or group route from a bot."
+  },
+  "botsLarkPublicMemoryWarn": "This bot has long-term MEMORY.md and is triggered by group/allowlist chats. Group replies can read that memory; consider a dedicated read-only bot for public groups.",
+  "@botsLarkPublicMemoryWarn": {
+    "description": "Warning shown when deploying a bot with MEMORY.md to a non-self Feishu group."
+  },
+  "sidebarNewBot": "New Bot…",
+  "@sidebarNewBot": {
+    "description": "Menu item in the global + menu to create a new bot."
+  },
+  "larkRoleManagedHint": "Engine, model, permission and instructions are managed by this bot.",
   "@larkRoleManagedHint": {
     "description": "Settings › Feishu: helper text shown when a bot is bound to a global role."
   },
@@ -13513,17 +13512,9 @@
   "@larkRoleUnbound": {
     "description": "Settings › Feishu: option meaning the bot is not bound to a global role and uses inline fields."
   },
-  "larkPublicTrustedScriptWarn": "Warning: this role has trusted scripts configured. Non-owner group members can trigger them without approval under this trigger policy.",
+  "larkPublicTrustedScriptWarn": "Warning: this bot has trusted scripts configured. Non-owner group members can trigger them without approval under this trigger policy.",
   "@larkPublicTrustedScriptWarn": {
     "description": "Settings › Feishu: security warning shown when a non-self trigger policy is bound to a role that has trusted scripts."
-  },
-  "larkBindGroupChat": "Target Group Chat",
-  "@larkBindGroupChat": {
-    "description": "Settings › Feishu: label for binding a Feishu group route to an existing Posse group chat."
-  },
-  "larkBindGroupChatAuto": "Auto-create group chat",
-  "@larkBindGroupChatAuto": {
-    "description": "Settings › Feishu: option meaning a standard group chat is created automatically on first message."
   },
   "keysScreenSaverLabel": "Privacy Screen Saver",
   "@keysScreenSaverLabel": {
@@ -13930,7 +13921,7 @@
   "@schedPermLabel": {
     "description": "Accessibility label for unattended permission segmented control."
   },
-  "schedRoleLabel": "Role",
+  "schedRoleLabel": "Bot",
   "@schedRoleLabel": {
     "description": "Schedule dialog: label for optional global role selector."
   },
@@ -14285,10 +14276,6 @@
   "settingsThemePresets": "Color Presets",
   "@settingsThemePresets": {
     "description": "Subheading inside the Theme card for built-in and plugin color themes."
-  },
-  "settingsLarkBotsSection": "Bots & Group Routes",
-  "@settingsLarkBotsSection": {
-    "description": "Section heading in Settings › Feishu Bots listing configured bots."
   },
   "keysSwitchThemeLabel": "Switch Color Theme",
   "@keysSwitchThemeLabel": {
@@ -14681,5 +14668,13 @@
         "type": "String"
       }
     }
+  },
+  "botsNewChatActiveConfirm": "A reply is still in progress. Starting a new chat will stop this round and archive the current history while keeping SOUL and memory. Continue?",
+  "@botsNewChatActiveConfirm": {
+    "description": "Confirmation message when starting a new bot chat while a round is still active."
+  },
+  "botsLarkSearchPlaceholder": "Search by app name or profile…",
+  "@botsLarkSearchPlaceholder": {
+    "description": "Search input placeholder in the Feishu Apps tab of the Bots window."
   }
 }

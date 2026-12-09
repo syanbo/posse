@@ -31419,22 +31419,6 @@ func (msgs Messages) CollabInviteEllipsis() string {
 	return Catalog.Format(msgs.locale, "collabInviteEllipsis", nil)
 }
 
-// CollabInviteGuestEllipsis says "Invite a Viewer…"
-// in the language the app shows.
-//
-// Discussion more menu (host): creates an invitation whose holder can read
-// the discussion but not post or bring agents.
-func CollabInviteGuestEllipsis() string { return In(i18n.Locale()).CollabInviteGuestEllipsis() }
-
-// CollabInviteGuestEllipsis says "Invite a Viewer…"
-// in the language of msgs.
-//
-// Discussion more menu (host): creates an invitation whose holder can read
-// the discussion but not post or bring agents.
-func (msgs Messages) CollabInviteGuestEllipsis() string {
-	return Catalog.Format(msgs.locale, "collabInviteGuestEllipsis", nil)
-}
-
 // CollabInviteGuestNote says "Whoever joins with this invitation can read messages and download attachments, but can’t post, mark messages or bri…"
 // in the language the app shows.
 //
@@ -33141,44 +33125,30 @@ func (msgs Messages) DiscAnsweredInline(answer string) string {
 	return Catalog.Format(msgs.locale, "discAnsweredInline", map[string]any{"answer": answer})
 }
 
-// SettingsTabLark says "Feishu Bots"
+// LarkTitle says "Feishu Apps"
 // in the language the app shows.
 //
-// Settings sidebar tab for configuring Feishu / Lark bots.
-func SettingsTabLark() string { return In(i18n.Locale()).SettingsTabLark() }
-
-// SettingsTabLark says "Feishu Bots"
-// in the language of msgs.
-//
-// Settings sidebar tab for configuring Feishu / Lark bots.
-func (msgs Messages) SettingsTabLark() string {
-	return Catalog.Format(msgs.locale, "settingsTabLark", nil)
-}
-
-// LarkTitle says "Feishu Bots"
-// in the language the app shows.
-//
-// Settings card title for Feishu multi-bot gateway.
+// Card title for Feishu multi-app gateway.
 func LarkTitle() string { return In(i18n.Locale()).LarkTitle() }
 
-// LarkTitle says "Feishu Bots"
+// LarkTitle says "Feishu Apps"
 // in the language of msgs.
 //
-// Settings card title for Feishu multi-bot gateway.
+// Card title for Feishu multi-app gateway.
 func (msgs Messages) LarkTitle() string {
 	return Catalog.Format(msgs.locale, "larkTitle", nil)
 }
 
-// LarkNote says "Connect local lark-cli bots to Posse discussions."
+// LarkNote says "Connect local lark-cli apps to Posse bots (one app can route multiple group chats to different bots)."
 // in the language the app shows.
 //
-// Settings card note explaining how Feishu bots work.
+// Card note explaining how Feishu apps work.
 func LarkNote() string { return In(i18n.Locale()).LarkNote() }
 
-// LarkNote says "Connect local lark-cli bots to Posse discussions."
+// LarkNote says "Connect local lark-cli apps to Posse bots (one app can route multiple group chats to different bots)."
 // in the language of msgs.
 //
-// Settings card note explaining how Feishu bots work.
+// Card note explaining how Feishu apps work.
 func (msgs Messages) LarkNote() string {
 	return Catalog.Format(msgs.locale, "larkNote", nil)
 }
@@ -33199,16 +33169,16 @@ func (msgs Messages) LarkOwnerLabel() string {
 	return Catalog.Format(msgs.locale, "larkOwnerLabel", nil)
 }
 
-// LarkAddBot says "Add Bot"
+// LarkAddBot says "Add App"
 // in the language the app shows.
 //
-// Button to add a new Feishu bot configuration.
+// Button to add a new Feishu app configuration.
 func LarkAddBot() string { return In(i18n.Locale()).LarkAddBot() }
 
-// LarkAddBot says "Add Bot"
+// LarkAddBot says "Add App"
 // in the language of msgs.
 //
-// Button to add a new Feishu bot configuration.
+// Button to add a new Feishu app configuration.
 func (msgs Messages) LarkAddBot() string {
 	return Catalog.Format(msgs.locale, "larkAddBot", nil)
 }
@@ -33216,27 +33186,27 @@ func (msgs Messages) LarkAddBot() string {
 // LarkRefresh says "Refresh"
 // in the language the app shows.
 //
-// Button to reload Feishu bot statuses and lark-cli profiles.
+// Button to reload Feishu app statuses and lark-cli profiles.
 func LarkRefresh() string { return In(i18n.Locale()).LarkRefresh() }
 
 // LarkRefresh says "Refresh"
 // in the language of msgs.
 //
-// Button to reload Feishu bot statuses and lark-cli profiles.
+// Button to reload Feishu app statuses and lark-cli profiles.
 func (msgs Messages) LarkRefresh() string {
 	return Catalog.Format(msgs.locale, "larkRefresh", nil)
 }
 
-// LarkEmpty says "No Feishu bots configured yet. Add one using a local lark-cli profile."
+// LarkEmpty says "No Feishu apps configured yet. Add one using a local lark-cli profile."
 // in the language the app shows.
 //
-// Empty state text in Settings -> Feishu Bots.
+// Empty state text in Feishu Apps.
 func LarkEmpty() string { return In(i18n.Locale()).LarkEmpty() }
 
-// LarkEmpty says "No Feishu bots configured yet. Add one using a local lark-cli profile."
+// LarkEmpty says "No Feishu apps configured yet. Add one using a local lark-cli profile."
 // in the language of msgs.
 //
-// Empty state text in Settings -> Feishu Bots.
+// Empty state text in Feishu Apps.
 func (msgs Messages) LarkEmpty() string {
 	return Catalog.Format(msgs.locale, "larkEmpty", nil)
 }
@@ -33244,13 +33214,13 @@ func (msgs Messages) LarkEmpty() string {
 // LarkStateReady says "Connected"
 // in the language the app shows.
 //
-// Feishu bot status when both message and card streams are connected.
+// Feishu app status when both message and card streams are connected.
 func LarkStateReady() string { return In(i18n.Locale()).LarkStateReady() }
 
 // LarkStateReady says "Connected"
 // in the language of msgs.
 //
-// Feishu bot status when both message and card streams are connected.
+// Feishu app status when both message and card streams are connected.
 func (msgs Messages) LarkStateReady() string {
 	return Catalog.Format(msgs.locale, "larkStateReady", nil)
 }
@@ -33258,13 +33228,13 @@ func (msgs Messages) LarkStateReady() string {
 // LarkStateConnecting says "Connecting…"
 // in the language the app shows.
 //
-// Feishu bot status while connecting lark-cli event streams.
+// Feishu app status while connecting lark-cli event streams.
 func LarkStateConnecting() string { return In(i18n.Locale()).LarkStateConnecting() }
 
 // LarkStateConnecting says "Connecting…"
 // in the language of msgs.
 //
-// Feishu bot status while connecting lark-cli event streams.
+// Feishu app status while connecting lark-cli event streams.
 func (msgs Messages) LarkStateConnecting() string {
 	return Catalog.Format(msgs.locale, "larkStateConnecting", nil)
 }
@@ -33272,27 +33242,27 @@ func (msgs Messages) LarkStateConnecting() string {
 // LarkStateOff says "Disabled"
 // in the language the app shows.
 //
-// Feishu bot status when disabled.
+// Feishu app status when disabled.
 func LarkStateOff() string { return In(i18n.Locale()).LarkStateOff() }
 
 // LarkStateOff says "Disabled"
 // in the language of msgs.
 //
-// Feishu bot status when disabled.
+// Feishu app status when disabled.
 func (msgs Messages) LarkStateOff() string {
 	return Catalog.Format(msgs.locale, "larkStateOff", nil)
 }
 
-// LarkEditBot says "Edit Bot"
+// LarkEditBot says "Edit"
 // in the language the app shows.
 //
-// Form title and button for editing a Feishu bot.
+// Form title and button for editing a Feishu app.
 func LarkEditBot() string { return In(i18n.Locale()).LarkEditBot() }
 
-// LarkEditBot says "Edit Bot"
+// LarkEditBot says "Edit"
 // in the language of msgs.
 //
-// Form title and button for editing a Feishu bot.
+// Form title and button for editing a Feishu app.
 func (msgs Messages) LarkEditBot() string {
 	return Catalog.Format(msgs.locale, "larkEditBot", nil)
 }
@@ -33817,13 +33787,13 @@ func (msgs Messages) LarkChatLoading() string {
 	return Catalog.Format(msgs.locale, "larkChatLoading", nil)
 }
 
-// LarkChatNoneJoined says "No joined groups found. Add this bot to a Feishu group and refresh, or enter a Chat ID manually."
+// LarkChatNoneJoined says "No joined groups found. Add this Feishu app to a group and refresh, or enter a Chat ID manually."
 // in the language the app shows.
 //
 // Empty state when the bot has not joined any Feishu groups.
 func LarkChatNoneJoined() string { return In(i18n.Locale()).LarkChatNoneJoined() }
 
-// LarkChatNoneJoined says "No joined groups found. Add this bot to a Feishu group and refresh, or enter a Chat ID manually."
+// LarkChatNoneJoined says "No joined groups found. Add this Feishu app to a group and refresh, or enter a Chat ID manually."
 // in the language of msgs.
 //
 // Empty state when the bot has not joined any Feishu groups.
@@ -33873,13 +33843,13 @@ func (msgs Messages) LarkChatIDLabel() string {
 	return Catalog.Format(msgs.locale, "larkChatIDLabel", nil)
 }
 
-// LarkChatNamePlaceholder says "Leave blank to inherit bot name"
+// LarkChatNamePlaceholder says "Leave blank to inherit app name"
 // in the language the app shows.
 //
 // Placeholder for optional group persona display name.
 func LarkChatNamePlaceholder() string { return In(i18n.Locale()).LarkChatNamePlaceholder() }
 
-// LarkChatNamePlaceholder says "Leave blank to inherit bot name"
+// LarkChatNamePlaceholder says "Leave blank to inherit app name"
 // in the language of msgs.
 //
 // Placeholder for optional group persona display name.
@@ -35751,72 +35721,72 @@ func (msgs Messages) PluginsNewScriptBody() string {
 	return Catalog.Format(msgs.locale, "pluginsNewScriptBody", nil)
 }
 
-// RolesTitle says "Roles"
+// RolesTitle says "Bots"
 // in the language the app shows.
 //
-// Navigation title and page heading for global agent roles.
+// Navigation title and page heading for global bots.
 func RolesTitle() string { return In(i18n.Locale()).RolesTitle() }
 
-// RolesTitle says "Roles"
+// RolesTitle says "Bots"
 // in the language of msgs.
 //
-// Navigation title and page heading for global agent roles.
+// Navigation title and page heading for global bots.
 func (msgs Messages) RolesTitle() string {
 	return Catalog.Format(msgs.locale, "rolesTitle", nil)
 }
 
-// RolesNew says "New Role"
+// RolesNew says "New Bot"
 // in the language the app shows.
 //
-// Primary button label to create a new global role.
+// Primary button label to create a new global bot.
 func RolesNew() string { return In(i18n.Locale()).RolesNew() }
 
-// RolesNew says "New Role"
+// RolesNew says "New Bot"
 // in the language of msgs.
 //
-// Primary button label to create a new global role.
+// Primary button label to create a new global bot.
 func (msgs Messages) RolesNew() string {
 	return Catalog.Format(msgs.locale, "rolesNew", nil)
 }
 
-// RolesImportPresets says "Import Starter Roles"
+// RolesImportPresets says "Import Starter Bots"
 // in the language the app shows.
 //
-// Button label to add recommended starter roles.
+// Button label to add recommended starter bots.
 func RolesImportPresets() string { return In(i18n.Locale()).RolesImportPresets() }
 
-// RolesImportPresets says "Import Starter Roles"
+// RolesImportPresets says "Import Starter Bots"
 // in the language of msgs.
 //
-// Button label to add recommended starter roles.
+// Button label to add recommended starter bots.
 func (msgs Messages) RolesImportPresets() string {
 	return Catalog.Format(msgs.locale, "rolesImportPresets", nil)
 }
 
-// RolesEmptyTitle says "No roles yet"
+// RolesEmptyTitle says "No bots yet"
 // in the language the app shows.
 //
-// Empty state heading on the roles page.
+// Empty state heading on the bots page.
 func RolesEmptyTitle() string { return In(i18n.Locale()).RolesEmptyTitle() }
 
-// RolesEmptyTitle says "No roles yet"
+// RolesEmptyTitle says "No bots yet"
 // in the language of msgs.
 //
-// Empty state heading on the roles page.
+// Empty state heading on the bots page.
 func (msgs Messages) RolesEmptyTitle() string {
 	return Catalog.Format(msgs.locale, "rolesEmptyTitle", nil)
 }
 
-// RolesEmptyNote says "Define reusable agent roles once with their responsibilities, model, and permissions, then @-mention them in group ch…"
+// RolesEmptyNote says "Configure a bot once with its soul, memory, model, and boundaries, then chat 1:1, launch workspace terminals, or depl…"
 // in the language the app shows.
 //
-// Empty state description on the roles page.
+// Empty state description on the bots page.
 func RolesEmptyNote() string { return In(i18n.Locale()).RolesEmptyNote() }
 
-// RolesEmptyNote says "Define reusable agent roles once with their responsibilities, model, and permissions, then @-mention them in group ch…"
+// RolesEmptyNote says "Configure a bot once with its soul, memory, model, and boundaries, then chat 1:1, launch workspace terminals, or depl…"
 // in the language of msgs.
 //
-// Empty state description on the roles page.
+// Empty state description on the bots page.
 func (msgs Messages) RolesEmptyNote() string {
 	return Catalog.Format(msgs.locale, "rolesEmptyNote", nil)
 }
@@ -36005,14 +35975,14 @@ func (msgs Messages) RolesWorkspaceLabel() string {
 	return Catalog.Format(msgs.locale, "rolesWorkspaceLabel", nil)
 }
 
-// RolesWorkspaceNone says "Follow group chat workspace"
+// RolesWorkspaceNone says "Auto-select workspace"
 // in the language the app shows.
 //
 // Option meaning the role has no fixed workspace and uses the group chat's
 // workspace.
 func RolesWorkspaceNone() string { return In(i18n.Locale()).RolesWorkspaceNone() }
 
-// RolesWorkspaceNone says "Follow group chat workspace"
+// RolesWorkspaceNone says "Auto-select workspace"
 // in the language of msgs.
 //
 // Option meaning the role has no fixed workspace and uses the group chat's
@@ -36385,34 +36355,34 @@ func (msgs Messages) RolesPresetsAllExist() string {
 	return Catalog.Format(msgs.locale, "rolesPresetsAllExist", nil)
 }
 
-// RolesLaunchMenu says "Start as Role"
+// RolesLaunchMenu says "Bots"
 // in the language the app shows.
 //
 // Submenu in the new terminal and workspace menus to launch a standalone
-// terminal using a global role.
+// terminal using a global bot.
 func RolesLaunchMenu() string { return In(i18n.Locale()).RolesLaunchMenu() }
 
-// RolesLaunchMenu says "Start as Role"
+// RolesLaunchMenu says "Bots"
 // in the language of msgs.
 //
 // Submenu in the new terminal and workspace menus to launch a standalone
-// terminal using a global role.
+// terminal using a global bot.
 func (msgs Messages) RolesLaunchMenu() string {
 	return Catalog.Format(msgs.locale, "rolesLaunchMenu", nil)
 }
 
-// RolesManageMenu says "Manage Roles…"
+// RolesManageMenu says "Manage Bots…"
 // in the language the app shows.
 //
-// Item at the bottom of the Start as Role submenu that opens the unified
-// role modal.
+// Item at the bottom of the Bots submenu that opens the standalone Bots
+// window.
 func RolesManageMenu() string { return In(i18n.Locale()).RolesManageMenu() }
 
-// RolesManageMenu says "Manage Roles…"
+// RolesManageMenu says "Manage Bots…"
 // in the language of msgs.
 //
-// Item at the bottom of the Start as Role submenu that opens the unified
-// role modal.
+// Item at the bottom of the Bots submenu that opens the standalone Bots
+// window.
 func (msgs Messages) RolesManageMenu() string {
 	return Catalog.Format(msgs.locale, "rolesManageMenu", nil)
 }
@@ -36759,13 +36729,13 @@ func (msgs Messages) RolesChipRemove() string {
 	return Catalog.Format(msgs.locale, "rolesChipRemove", nil)
 }
 
-// RolesMemoryHint says "Injected into role terminals, group chats, tasks, and schedules. Use /posse-learn to capture lessons cleanly."
+// RolesMemoryHint says "Injected into bot chats, terminals, tasks, and schedules. Use /posse-learn to capture lessons cleanly."
 // in the language the app shows.
 //
 // Explanation of how role long-term memory is stored and injected.
 func RolesMemoryHint() string { return In(i18n.Locale()).RolesMemoryHint() }
 
-// RolesMemoryHint says "Injected into role terminals, group chats, tasks, and schedules. Use /posse-learn to capture lessons cleanly."
+// RolesMemoryHint says "Injected into bot chats, terminals, tasks, and schedules. Use /posse-learn to capture lessons cleanly."
 // in the language of msgs.
 //
 // Explanation of how role long-term memory is stored and injected.
@@ -36829,32 +36799,18 @@ func (msgs Messages) RolesMemoryLoading() string {
 	return Catalog.Format(msgs.locale, "rolesMemoryLoading", nil)
 }
 
-// RolesModalTabRoles says "Roles"
+// RolesModalTabRoles says "Bots"
 // in the language the app shows.
 //
-// Segmented tab in the role modal header to view individual roles.
+// Segmented tab in the Bots window header to view individual bots.
 func RolesModalTabRoles() string { return In(i18n.Locale()).RolesModalTabRoles() }
 
-// RolesModalTabRoles says "Roles"
+// RolesModalTabRoles says "Bots"
 // in the language of msgs.
 //
-// Segmented tab in the role modal header to view individual roles.
+// Segmented tab in the Bots window header to view individual bots.
 func (msgs Messages) RolesModalTabRoles() string {
 	return Catalog.Format(msgs.locale, "rolesModalTabRoles", nil)
-}
-
-// RolesModalTabSquads says "Squads"
-// in the language the app shows.
-//
-// Segmented tab in the role modal header to view reusable squad templates.
-func RolesModalTabSquads() string { return In(i18n.Locale()).RolesModalTabSquads() }
-
-// RolesModalTabSquads says "Squads"
-// in the language of msgs.
-//
-// Segmented tab in the role modal header to view reusable squad templates.
-func (msgs Messages) RolesModalTabSquads() string {
-	return Catalog.Format(msgs.locale, "rolesModalTabSquads", nil)
 }
 
 // RolesSquadNew says "New Squad"
@@ -37171,16 +37127,16 @@ func (msgs Messages) RolesSquadRolesSelected(count int) string {
 	return Catalog.Format(msgs.locale, "rolesSquadRolesSelected", map[string]any{"count": count})
 }
 
-// RolesWindowTitle says "Roles & Squads"
+// RolesWindowTitle says "Bots"
 // in the language the app shows.
 //
-// Title of the standalone global Roles & Squads window.
+// Title of the standalone global Bots window.
 func RolesWindowTitle() string { return In(i18n.Locale()).RolesWindowTitle() }
 
-// RolesWindowTitle says "Roles & Squads"
+// RolesWindowTitle says "Bots"
 // in the language of msgs.
 //
-// Title of the standalone global Roles & Squads window.
+// Title of the standalone global Bots window.
 func (msgs Messages) RolesWindowTitle() string {
 	return Catalog.Format(msgs.locale, "rolesWindowTitle", nil)
 }
@@ -37313,13 +37269,13 @@ func (msgs Messages) RolesUsageTitle() string {
 	return Catalog.Format(msgs.locale, "rolesUsageTitle", nil)
 }
 
-// RolesUsageEmpty says "Not referenced by any group chat, squad, schedule, Feishu bot, or running terminal."
+// RolesUsageEmpty says "Not referenced by any chat, schedule, Feishu app, or running terminal."
 // in the language the app shows.
 //
 // Text shown when a role has zero active references.
 func RolesUsageEmpty() string { return In(i18n.Locale()).RolesUsageEmpty() }
 
-// RolesUsageEmpty says "Not referenced by any group chat, squad, schedule, Feishu bot, or running terminal."
+// RolesUsageEmpty says "Not referenced by any chat, schedule, Feishu app, or running terminal."
 // in the language of msgs.
 //
 // Text shown when a role has zero active references.
@@ -37353,20 +37309,6 @@ func RolesUsageSquadBadge() string { return In(i18n.Locale()).RolesUsageSquadBad
 // Short type prefix for a squad reference chip.
 func (msgs Messages) RolesUsageSquadBadge() string {
 	return Catalog.Format(msgs.locale, "rolesUsageSquadBadge", nil)
-}
-
-// RolesUsageLeadBadge says "Lead"
-// in the language the app shows.
-//
-// Tag indicating the role is the lead role of a squad.
-func RolesUsageLeadBadge() string { return In(i18n.Locale()).RolesUsageLeadBadge() }
-
-// RolesUsageLeadBadge says "Lead"
-// in the language of msgs.
-//
-// Tag indicating the role is the lead role of a squad.
-func (msgs Messages) RolesUsageLeadBadge() string {
-	return Catalog.Format(msgs.locale, "rolesUsageLeadBadge", nil)
 }
 
 // RolesUsageSchedBadge says "Schedule · unbind first"
@@ -37503,13 +37445,13 @@ func (msgs Messages) RolesSoulHint() string {
 	return Catalog.Format(msgs.locale, "rolesSoulHint", nil)
 }
 
-// RolesSoulPlaceholder says "# Role Name\n\n## Identity & Style\n- Persona and tone…\n\n## Working Rules\n- SOP, checklist, and verification standards…"
+// RolesSoulPlaceholder says "# Bot Name\n\n## Identity & Style\n- Persona and tone…\n\n## Working Rules\n- SOP, checklist, and verification standards…"
 // in the language the app shows.
 //
 // Placeholder text inside the SOUL.md editor.
 func RolesSoulPlaceholder() string { return In(i18n.Locale()).RolesSoulPlaceholder() }
 
-// RolesSoulPlaceholder says "# Role Name\n\n## Identity & Style\n- Persona and tone…\n\n## Working Rules\n- SOP, checklist, and verification standards…"
+// RolesSoulPlaceholder says "# Bot Name\n\n## Identity & Style\n- Persona and tone…\n\n## Working Rules\n- SOP, checklist, and verification standards…"
 // in the language of msgs.
 //
 // Placeholder text inside the SOUL.md editor.
@@ -37797,90 +37739,58 @@ func (msgs Messages) RolesSquadPresetReviewDesc() string {
 	return Catalog.Format(msgs.locale, "rolesSquadPresetReviewDesc", nil)
 }
 
-// GroupChatTitle says "Group Chats"
+// GroupChatTitle says "Bots"
 // in the language the app shows.
 //
-// Pinned workspace sidebar section heading for group chats.
+// Pinned workspace sidebar section heading for bots and Feishu chats.
 func GroupChatTitle() string { return In(i18n.Locale()).GroupChatTitle() }
 
-// GroupChatTitle says "Group Chats"
+// GroupChatTitle says "Bots"
 // in the language of msgs.
 //
-// Pinned workspace sidebar section heading for group chats.
+// Pinned workspace sidebar section heading for bots and Feishu chats.
 func (msgs Messages) GroupChatTitle() string {
 	return Catalog.Format(msgs.locale, "groupChatTitle", nil)
 }
 
-// GroupChatNew says "New Group Chat…"
+// GroupChatEmpty says "No bots yet"
 // in the language the app shows.
 //
-// Menu item to create a new group chat.
-func GroupChatNew() string { return In(i18n.Locale()).GroupChatNew() }
-
-// GroupChatNew says "New Group Chat…"
-// in the language of msgs.
-//
-// Menu item to create a new group chat.
-func (msgs Messages) GroupChatNew() string {
-	return Catalog.Format(msgs.locale, "groupChatNew", nil)
-}
-
-// GroupChatJoin says "Join Group Chat…"
-// in the language the app shows.
-//
-// Menu item to join a LAN group chat.
-func GroupChatJoin() string { return In(i18n.Locale()).GroupChatJoin() }
-
-// GroupChatJoin says "Join Group Chat…"
-// in the language of msgs.
-//
-// Menu item to join a LAN group chat.
-func (msgs Messages) GroupChatJoin() string {
-	return Catalog.Format(msgs.locale, "groupChatJoin", nil)
-}
-
-// GroupChatEmpty says "No group chats yet"
-// in the language the app shows.
-//
-// Placeholder text inside an empty expanded group chats section.
+// Placeholder text inside an empty expanded bots section.
 func GroupChatEmpty() string { return In(i18n.Locale()).GroupChatEmpty() }
 
-// GroupChatEmpty says "No group chats yet"
+// GroupChatEmpty says "No bots yet"
 // in the language of msgs.
 //
-// Placeholder text inside an empty expanded group chats section.
+// Placeholder text inside an empty expanded bots section.
 func (msgs Messages) GroupChatEmpty() string {
 	return Catalog.Format(msgs.locale, "groupChatEmpty", nil)
 }
 
-// GroupChatShow says "Show group chats"
+// GroupChatShow says "Show bots"
 // in the language the app shows.
 //
-// Accessibility label and tooltip to expand the group chats sidebar
-// section.
+// Accessibility label and tooltip to expand the bots sidebar section.
 func GroupChatShow() string { return In(i18n.Locale()).GroupChatShow() }
 
-// GroupChatShow says "Show group chats"
+// GroupChatShow says "Show bots"
 // in the language of msgs.
 //
-// Accessibility label and tooltip to expand the group chats sidebar
-// section.
+// Accessibility label and tooltip to expand the bots sidebar section.
 func (msgs Messages) GroupChatShow() string {
 	return Catalog.Format(msgs.locale, "groupChatShow", nil)
 }
 
-// GroupChatHide says "Hide group chats"
+// GroupChatHide says "Hide bots"
 // in the language the app shows.
 //
-// Accessibility label and tooltip to collapse the group chats sidebar
-// section.
+// Accessibility label and tooltip to collapse the bots sidebar section.
 func GroupChatHide() string { return In(i18n.Locale()).GroupChatHide() }
 
-// GroupChatHide says "Hide group chats"
+// GroupChatHide says "Hide bots"
 // in the language of msgs.
 //
-// Accessibility label and tooltip to collapse the group chats sidebar
-// section.
+// Accessibility label and tooltip to collapse the bots sidebar section.
 func (msgs Messages) GroupChatHide() string {
 	return Catalog.Format(msgs.locale, "groupChatHide", nil)
 }
@@ -37951,20 +37861,6 @@ func (msgs Messages) GroupChatOpen() string {
 	return Catalog.Format(msgs.locale, "groupChatOpen", nil)
 }
 
-// GroupChatArchivedCount says "{count, plural, one {Archived (1)} other {Archived (#)}}"
-// in the language the app shows.
-//
-// Collapsible toggle showing the count of archived group chats.
-func GroupChatArchivedCount(count int) string { return In(i18n.Locale()).GroupChatArchivedCount(count) }
-
-// GroupChatArchivedCount says "{count, plural, one {Archived (1)} other {Archived (#)}}"
-// in the language of msgs.
-//
-// Collapsible toggle showing the count of archived group chats.
-func (msgs Messages) GroupChatArchivedCount(count int) string {
-	return Catalog.Format(msgs.locale, "groupChatArchivedCount", map[string]any{"count": count})
-}
-
 // GroupChatRoleBadge says "Role"
 // in the language the app shows.
 //
@@ -37997,48 +37893,6 @@ func (msgs Messages) GroupChatLarkBadge() string {
 	return Catalog.Format(msgs.locale, "groupChatLarkBadge", nil)
 }
 
-// GroupChatFilterAll says "All"
-// in the language the app shows.
-//
-// Sidebar group chats filter option showing all active group chats.
-func GroupChatFilterAll() string { return In(i18n.Locale()).GroupChatFilterAll() }
-
-// GroupChatFilterAll says "All"
-// in the language of msgs.
-//
-// Sidebar group chats filter option showing all active group chats.
-func (msgs Messages) GroupChatFilterAll() string {
-	return Catalog.Format(msgs.locale, "groupChatFilterAll", nil)
-}
-
-// GroupChatFilterLocal says "Local"
-// in the language the app shows.
-//
-// Sidebar group chats filter option showing only non-Feishu group chats.
-func GroupChatFilterLocal() string { return In(i18n.Locale()).GroupChatFilterLocal() }
-
-// GroupChatFilterLocal says "Local"
-// in the language of msgs.
-//
-// Sidebar group chats filter option showing only non-Feishu group chats.
-func (msgs Messages) GroupChatFilterLocal() string {
-	return Catalog.Format(msgs.locale, "groupChatFilterLocal", nil)
-}
-
-// GroupChatFilterLark says "Feishu Chats"
-// in the language the app shows.
-//
-// Sidebar group chats filter option showing only Feishu-bound group chats.
-func GroupChatFilterLark() string { return In(i18n.Locale()).GroupChatFilterLark() }
-
-// GroupChatFilterLark says "Feishu Chats"
-// in the language of msgs.
-//
-// Sidebar group chats filter option showing only Feishu-bound group chats.
-func (msgs Messages) GroupChatFilterLark() string {
-	return Catalog.Format(msgs.locale, "groupChatFilterLark", nil)
-}
-
 // GroupChatRoleFromLibrary says "Fill from Role"
 // in the language the app shows.
 //
@@ -38055,30 +37909,188 @@ func (msgs Messages) GroupChatRoleFromLibrary() string {
 	return Catalog.Format(msgs.locale, "groupChatRoleFromLibrary", nil)
 }
 
-// LarkBindRole says "Bound Role"
+// LarkBindRole says "Default Bot"
 // in the language the app shows.
 //
-// Settings › Feishu: label for choosing a global role bound to a Feishu
-// bot or group route.
+// Label for choosing a global bot bound to a Feishu app or group route.
 func LarkBindRole() string { return In(i18n.Locale()).LarkBindRole() }
 
-// LarkBindRole says "Bound Role"
+// LarkBindRole says "Default Bot"
 // in the language of msgs.
 //
-// Settings › Feishu: label for choosing a global role bound to a Feishu
-// bot or group route.
+// Label for choosing a global bot bound to a Feishu app or group route.
 func (msgs Messages) LarkBindRole() string {
 	return Catalog.Format(msgs.locale, "larkBindRole", nil)
 }
 
-// LarkRoleManagedHint says "Engine, model, permission and instructions are managed by this global role."
+// BotsTabLarkApps says "Feishu Apps"
+// in the language the app shows.
+//
+// Segmented tab in the Bots window for Feishu apps and group routing.
+func BotsTabLarkApps() string { return In(i18n.Locale()).BotsTabLarkApps() }
+
+// BotsTabLarkApps says "Feishu Apps"
+// in the language of msgs.
+//
+// Segmented tab in the Bots window for Feishu apps and group routing.
+func (msgs Messages) BotsTabLarkApps() string {
+	return Catalog.Format(msgs.locale, "botsTabLarkApps", nil)
+}
+
+// BotsNewChat says "/new"
+// in the language the app shows.
+//
+// Action button to archive the current 1:1 bot chat and start a fresh
+// context.
+func BotsNewChat() string { return In(i18n.Locale()).BotsNewChat() }
+
+// BotsNewChat says "/new"
+// in the language of msgs.
+//
+// Action button to archive the current 1:1 bot chat and start a fresh
+// context.
+func (msgs Messages) BotsNewChat() string {
+	return Catalog.Format(msgs.locale, "botsNewChat", nil)
+}
+
+// BotsOpenDirectChat says "Direct Chat"
+// in the language the app shows.
+//
+// Button to open the 1:1 direct chat with a bot.
+func BotsOpenDirectChat() string { return In(i18n.Locale()).BotsOpenDirectChat() }
+
+// BotsOpenDirectChat says "Direct Chat"
+// in the language of msgs.
+//
+// Button to open the 1:1 direct chat with a bot.
+func (msgs Messages) BotsOpenDirectChat() string {
+	return Catalog.Format(msgs.locale, "botsOpenDirectChat", nil)
+}
+
+// BotsLarkDeployTitle says "Feishu Deployments"
+// in the language the app shows.
+//
+// Section heading in bot details showing connected Feishu DM and group
+// chats.
+func BotsLarkDeployTitle() string { return In(i18n.Locale()).BotsLarkDeployTitle() }
+
+// BotsLarkDeployTitle says "Feishu Deployments"
+// in the language of msgs.
+//
+// Section heading in bot details showing connected Feishu DM and group
+// chats.
+func (msgs Messages) BotsLarkDeployTitle() string {
+	return Catalog.Format(msgs.locale, "botsLarkDeployTitle", nil)
+}
+
+// BotsLarkDeployAdd says "+ Deploy to Group"
+// in the language the app shows.
+//
+// Button to bind the current bot to a Feishu group chat.
+func BotsLarkDeployAdd() string { return In(i18n.Locale()).BotsLarkDeployAdd() }
+
+// BotsLarkDeployAdd says "+ Deploy to Group"
+// in the language of msgs.
+//
+// Button to bind the current bot to a Feishu group chat.
+func (msgs Messages) BotsLarkDeployAdd() string {
+	return Catalog.Format(msgs.locale, "botsLarkDeployAdd", nil)
+}
+
+// BotsLarkDeployEmpty says "Not connected to any Feishu DM or group chat yet."
+// in the language the app shows.
+//
+// Empty state text when a bot has no Feishu deployments.
+func BotsLarkDeployEmpty() string { return In(i18n.Locale()).BotsLarkDeployEmpty() }
+
+// BotsLarkDeployEmpty says "Not connected to any Feishu DM or group chat yet."
+// in the language of msgs.
+//
+// Empty state text when a bot has no Feishu deployments.
+func (msgs Messages) BotsLarkDeployEmpty() string {
+	return Catalog.Format(msgs.locale, "botsLarkDeployEmpty", nil)
+}
+
+// BotsLarkDmBadge says "Feishu DM"
+// in the language the app shows.
+//
+// Badge for a Feishu direct-message binding.
+func BotsLarkDmBadge() string { return In(i18n.Locale()).BotsLarkDmBadge() }
+
+// BotsLarkDmBadge says "Feishu DM"
+// in the language of msgs.
+//
+// Badge for a Feishu direct-message binding.
+func (msgs Messages) BotsLarkDmBadge() string {
+	return Catalog.Format(msgs.locale, "botsLarkDmBadge", nil)
+}
+
+// BotsLarkGroupBadge says "Feishu Group"
+// in the language the app shows.
+//
+// Badge for a Feishu group chat override.
+func BotsLarkGroupBadge() string { return In(i18n.Locale()).BotsLarkGroupBadge() }
+
+// BotsLarkGroupBadge says "Feishu Group"
+// in the language of msgs.
+//
+// Badge for a Feishu group chat override.
+func (msgs Messages) BotsLarkGroupBadge() string {
+	return Catalog.Format(msgs.locale, "botsLarkGroupBadge", nil)
+}
+
+// BotsUnbind says "Unbind"
+// in the language the app shows.
+//
+// Button to detach a Feishu DM or group route from a bot.
+func BotsUnbind() string { return In(i18n.Locale()).BotsUnbind() }
+
+// BotsUnbind says "Unbind"
+// in the language of msgs.
+//
+// Button to detach a Feishu DM or group route from a bot.
+func (msgs Messages) BotsUnbind() string {
+	return Catalog.Format(msgs.locale, "botsUnbind", nil)
+}
+
+// BotsLarkPublicMemoryWarn says "This bot has long-term MEMORY.md and is triggered by group/allowlist chats. Group replies can read that memory; consi…"
+// in the language the app shows.
+//
+// Warning shown when deploying a bot with MEMORY.md to a non-self Feishu
+// group.
+func BotsLarkPublicMemoryWarn() string { return In(i18n.Locale()).BotsLarkPublicMemoryWarn() }
+
+// BotsLarkPublicMemoryWarn says "This bot has long-term MEMORY.md and is triggered by group/allowlist chats. Group replies can read that memory; consi…"
+// in the language of msgs.
+//
+// Warning shown when deploying a bot with MEMORY.md to a non-self Feishu
+// group.
+func (msgs Messages) BotsLarkPublicMemoryWarn() string {
+	return Catalog.Format(msgs.locale, "botsLarkPublicMemoryWarn", nil)
+}
+
+// SidebarNewBot says "New Bot…"
+// in the language the app shows.
+//
+// Menu item in the global + menu to create a new bot.
+func SidebarNewBot() string { return In(i18n.Locale()).SidebarNewBot() }
+
+// SidebarNewBot says "New Bot…"
+// in the language of msgs.
+//
+// Menu item in the global + menu to create a new bot.
+func (msgs Messages) SidebarNewBot() string {
+	return Catalog.Format(msgs.locale, "sidebarNewBot", nil)
+}
+
+// LarkRoleManagedHint says "Engine, model, permission and instructions are managed by this bot."
 // in the language the app shows.
 //
 // Settings › Feishu: helper text shown when a bot is bound to a global
 // role.
 func LarkRoleManagedHint() string { return In(i18n.Locale()).LarkRoleManagedHint() }
 
-// LarkRoleManagedHint says "Engine, model, permission and instructions are managed by this global role."
+// LarkRoleManagedHint says "Engine, model, permission and instructions are managed by this bot."
 // in the language of msgs.
 //
 // Settings › Feishu: helper text shown when a bot is bound to a global
@@ -38103,52 +38115,20 @@ func (msgs Messages) LarkRoleUnbound() string {
 	return Catalog.Format(msgs.locale, "larkRoleUnbound", nil)
 }
 
-// LarkPublicTrustedScriptWarn says "Warning: this role has trusted scripts configured. Non-owner group members can trigger them without approval under th…"
+// LarkPublicTrustedScriptWarn says "Warning: this bot has trusted scripts configured. Non-owner group members can trigger them without approval under thi…"
 // in the language the app shows.
 //
 // Settings › Feishu: security warning shown when a non-self trigger
 // policy is bound to a role that has trusted scripts.
 func LarkPublicTrustedScriptWarn() string { return In(i18n.Locale()).LarkPublicTrustedScriptWarn() }
 
-// LarkPublicTrustedScriptWarn says "Warning: this role has trusted scripts configured. Non-owner group members can trigger them without approval under th…"
+// LarkPublicTrustedScriptWarn says "Warning: this bot has trusted scripts configured. Non-owner group members can trigger them without approval under thi…"
 // in the language of msgs.
 //
 // Settings › Feishu: security warning shown when a non-self trigger
 // policy is bound to a role that has trusted scripts.
 func (msgs Messages) LarkPublicTrustedScriptWarn() string {
 	return Catalog.Format(msgs.locale, "larkPublicTrustedScriptWarn", nil)
-}
-
-// LarkBindGroupChat says "Target Group Chat"
-// in the language the app shows.
-//
-// Settings › Feishu: label for binding a Feishu group route to an
-// existing Posse group chat.
-func LarkBindGroupChat() string { return In(i18n.Locale()).LarkBindGroupChat() }
-
-// LarkBindGroupChat says "Target Group Chat"
-// in the language of msgs.
-//
-// Settings › Feishu: label for binding a Feishu group route to an
-// existing Posse group chat.
-func (msgs Messages) LarkBindGroupChat() string {
-	return Catalog.Format(msgs.locale, "larkBindGroupChat", nil)
-}
-
-// LarkBindGroupChatAuto says "Auto-create group chat"
-// in the language the app shows.
-//
-// Settings › Feishu: option meaning a standard group chat is created
-// automatically on first message.
-func LarkBindGroupChatAuto() string { return In(i18n.Locale()).LarkBindGroupChatAuto() }
-
-// LarkBindGroupChatAuto says "Auto-create group chat"
-// in the language of msgs.
-//
-// Settings › Feishu: option meaning a standard group chat is created
-// automatically on first message.
-func (msgs Messages) LarkBindGroupChatAuto() string {
-	return Catalog.Format(msgs.locale, "larkBindGroupChatAuto", nil)
 }
 
 // KeysScreenSaverLabel says "Privacy Screen Saver"
@@ -39475,13 +39455,13 @@ func (msgs Messages) SchedPermLabel() string {
 	return Catalog.Format(msgs.locale, "schedPermLabel", nil)
 }
 
-// SchedRoleLabel says "Role"
+// SchedRoleLabel says "Bot"
 // in the language the app shows.
 //
 // Schedule dialog: label for optional global role selector.
 func SchedRoleLabel() string { return In(i18n.Locale()).SchedRoleLabel() }
 
-// SchedRoleLabel says "Role"
+// SchedRoleLabel says "Bot"
 // in the language of msgs.
 //
 // Schedule dialog: label for optional global role selector.
@@ -40427,20 +40407,6 @@ func SettingsThemePresets() string { return In(i18n.Locale()).SettingsThemePrese
 // Subheading inside the Theme card for built-in and plugin color themes.
 func (msgs Messages) SettingsThemePresets() string {
 	return Catalog.Format(msgs.locale, "settingsThemePresets", nil)
-}
-
-// SettingsLarkBotsSection says "Bots & Group Routes"
-// in the language the app shows.
-//
-// Section heading in Settings › Feishu Bots listing configured bots.
-func SettingsLarkBotsSection() string { return In(i18n.Locale()).SettingsLarkBotsSection() }
-
-// SettingsLarkBotsSection says "Bots & Group Routes"
-// in the language of msgs.
-//
-// Section heading in Settings › Feishu Bots listing configured bots.
-func (msgs Messages) SettingsLarkBotsSection() string {
-	return Catalog.Format(msgs.locale, "settingsLarkBotsSection", nil)
 }
 
 // KeysSwitchThemeLabel says "Switch Color Theme"
@@ -41811,4 +41777,34 @@ func ThemeEditorCopyName(name string) string { return In(i18n.Locale()).ThemeEdi
 // editor.
 func (msgs Messages) ThemeEditorCopyName(name string) string {
 	return Catalog.Format(msgs.locale, "themeEditorCopyName", map[string]any{"name": name})
+}
+
+// BotsNewChatActiveConfirm says "A reply is still in progress. Starting a new chat will stop this round and archive the current history while keeping …"
+// in the language the app shows.
+//
+// Confirmation message when starting a new bot chat while a round is still
+// active.
+func BotsNewChatActiveConfirm() string { return In(i18n.Locale()).BotsNewChatActiveConfirm() }
+
+// BotsNewChatActiveConfirm says "A reply is still in progress. Starting a new chat will stop this round and archive the current history while keeping …"
+// in the language of msgs.
+//
+// Confirmation message when starting a new bot chat while a round is still
+// active.
+func (msgs Messages) BotsNewChatActiveConfirm() string {
+	return Catalog.Format(msgs.locale, "botsNewChatActiveConfirm", nil)
+}
+
+// BotsLarkSearchPlaceholder says "Search by app name or profile…"
+// in the language the app shows.
+//
+// Search input placeholder in the Feishu Apps tab of the Bots window.
+func BotsLarkSearchPlaceholder() string { return In(i18n.Locale()).BotsLarkSearchPlaceholder() }
+
+// BotsLarkSearchPlaceholder says "Search by app name or profile…"
+// in the language of msgs.
+//
+// Search input placeholder in the Feishu Apps tab of the Bots window.
+func (msgs Messages) BotsLarkSearchPlaceholder() string {
+	return Catalog.Format(msgs.locale, "botsLarkSearchPlaceholder", nil)
 }

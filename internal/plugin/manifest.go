@@ -55,6 +55,7 @@ var ReservedCLICommands = map[string]bool{
 	"terminal":   true,
 	"task":       true,
 	"schedule":   true,
+	"bot":        true,
 	"role":       true,
 	"discussion": true,
 	"collab":     true,

@@ -205,6 +205,7 @@ func Open(path string) (*Store, error) {
 		{"disc_members", "context_since_seq", "INTEGER NOT NULL DEFAULT 0"},
 		{"messages", "client_id", "TEXT NOT NULL DEFAULT ''"},
 		{"lark_bindings", "exclusive", "INTEGER NOT NULL DEFAULT 0"},
+		{"lark_bindings", "is_owner", "INTEGER NOT NULL DEFAULT 0"},
 		{"lark_cards", "thread_id", "TEXT NOT NULL DEFAULT ''"},
 		{"lark_cards", "actions", "TEXT NOT NULL DEFAULT ''"},
 		{"lark_cards", "acted_action", "TEXT NOT NULL DEFAULT ''"},
@@ -215,6 +216,7 @@ func Open(path string) (*Store, error) {
 		{"discussions", "pipeline_order", "TEXT NOT NULL DEFAULT ''"},
 		{"discussions", "lead_member_id", "TEXT NOT NULL DEFAULT ''"},
 		{"discussions", "auto_handoff", "INTEGER NOT NULL DEFAULT 0"},
+		{"discussions", "bot_role_id", "TEXT NOT NULL DEFAULT ''"},
 		{"disc_executions", "trigger_exec", "TEXT NOT NULL DEFAULT ''"},
 		{"disc_executions", "pipeline_step", "INTEGER NOT NULL DEFAULT 0"},
 	} {
@@ -227,7 +229,8 @@ func Open(path string) (*Store, error) {
 	// 初始执行的唯一约束改成 (message, member)，允许一条消息同时 @ 多位成员各排一轮。
 	if _, err := db.Exec(`DROP INDEX IF EXISTS disc_messages_answer; DROP INDEX IF EXISTS disc_executions_request;
 		CREATE UNIQUE INDEX IF NOT EXISTS disc_executions_request2 ON disc_executions(message, member) WHERE retry_of = '';
-		CREATE INDEX IF NOT EXISTS disc_members_role ON disc_members(role_id) WHERE role_id != '';` + collabSchema); err != nil {
+		CREATE INDEX IF NOT EXISTS disc_members_role ON disc_members(role_id) WHERE role_id != '';
+		CREATE INDEX IF NOT EXISTS discussions_bot_role ON discussions(bot_role_id) WHERE bot_role_id != '';` + collabSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}

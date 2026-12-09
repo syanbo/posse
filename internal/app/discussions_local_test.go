@@ -81,7 +81,7 @@ func TestDiscussionLocalPollWhileRemoteDisplayed(t *testing.T) {
 	_, a, b, local, remote := localDiscussionFixture(t, map[string]rpc.Handler{
 		"discussion.list": func(context.Context, json.RawMessage) (any, error) {
 			cancel()
-			return discList{Seq: 8, Self: "local", Items: []discSummary{{Key: "room", MsgSeq: 7, Last: &discMessage{Kind: "reply", Seq: 7}}}}, nil
+			return discList{Seq: 8, Self: "local", Items: []discSummary{{Key: "room", Lark: true, MsgSeq: 7, Last: &discMessage{Kind: "reply", Seq: 7}}}}, nil
 		},
 	})
 	a.state.DiscRead = map[string]int64{"room": 3}

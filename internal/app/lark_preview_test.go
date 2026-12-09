@@ -20,7 +20,7 @@ func TestPreviewLarkSettings(t *testing.T) {
 			suffix = "dark"
 		}
 		a := previewApp(t)
-		a.openSettingsRoute(settingsRouteLark)
+		a.openRolesWindowToLark("lbot_works")
 		a.roles.loaded = true
 		triageAvatar := installPreviewRoleAvatar(t, a, color.NRGBA{R: 62, G: 142, B: 208, A: 255}, color.NRGBA{R: 240, G: 248, B: 255, A: 255})
 		a.roles.list = []store.Role{
@@ -76,7 +76,8 @@ func TestPreviewLarkSettings(t *testing.T) {
 				Efforts: []string{"low", "medium", "high", "xhigh", "max"},
 			},
 		}
-		savePNG(t, newSettingsPreviewTesterSize(a, dark, settingsWindowWidth, 980), "settings-lark-"+suffix+".png")
+		a.lark.selectedBotID = "lbot_works"
+		savePNG(t, newRolesPreviewTesterSize(a, dark, rolesWindowWidth, 820), "settings-lark-"+suffix+".png")
 	}
 }
 

@@ -23,16 +23,17 @@ import (
 )
 
 type larkUIState struct {
-	loaded   bool
-	loading  bool
-	saving   bool
-	loadedAt time.Time
-	revision int64
-	owner    string
-	bots     []lark.BotConfig
-	statuses map[string]lark.BotStatus
-	profiles []lark.ProfileInfo
-	err      string
+	loaded        bool
+	loading       bool
+	saving        bool
+	loadedAt      time.Time
+	revision      int64
+	owner         string
+	bots          []lark.BotConfig
+	statuses      map[string]lark.BotStatus
+	profiles      []lark.ProfileInfo
+	err           string
+	selectedBotID string
 
 	editing        bool
 	botEditGen     uint64
@@ -50,35 +51,37 @@ type larkUIState struct {
 	botOrigEffort  string
 
 	// 群分身编辑状态
-	chatEditing     bool
-	chatEditGen     uint64
-	chatWSPickSeq   uint64
-	chatWSPicking   bool
-	chatWSErr       string
-	chatEditIsNew   bool
-	chatBotID       string
-	chatDraft       lark.ChatOverride
-	chatModelMode   int // 0=继承默认 | 1=使用 Agent 默认 | 2=指定模型
-	chatModelText   string
-	chatEffortMode  int // 0=继承默认 | 1=使用 Agent 默认 | 2=指定档位
-	chatEffortText  string
-	chatModelDirty  bool
-	chatEffortDirty bool
-	chatSplitSuffix bool // 仅展示拆分了旧 agy 带档位后缀的模型 ID；修改档位时同步落盘基础 ID
-	chatOrigModel   *string
-	chatOrigEffort  *string
-	chatNameAuto    bool // 当前显示名是否由选群自动填入，切换选中群时自动同步
-	chatRoleMode    int  // 0=继承默认 | 1=自定义 | 2=无角色
-	chatRoleText    string
-	chatSearch      string
-	chatShowManual  bool
-	chatListBotID   string
-	chatListReqID   uint64
-	chatListLoading bool
-	chatListLoaded  bool
-	chatListErr     string
-	chatListHasMore bool
-	chatList        []lark.ChatInfo
+	chatEditing          bool
+	chatEditOriginTab    int
+	chatEditOriginRoleID string
+	chatEditGen          uint64
+	chatWSPickSeq        uint64
+	chatWSPicking        bool
+	chatWSErr            string
+	chatEditIsNew        bool
+	chatBotID            string
+	chatDraft            lark.ChatOverride
+	chatModelMode        int // 0=继承默认 | 1=使用 Agent 默认 | 2=指定模型
+	chatModelText        string
+	chatEffortMode       int // 0=继承默认 | 1=使用 Agent 默认 | 2=指定档位
+	chatEffortText       string
+	chatModelDirty       bool
+	chatEffortDirty      bool
+	chatSplitSuffix      bool // 仅展示拆分了旧 agy 带档位后缀的模型 ID；修改档位时同步落盘基础 ID
+	chatOrigModel        *string
+	chatOrigEffort       *string
+	chatNameAuto         bool // 当前显示名是否由选群自动填入，切换选中群时自动同步
+	chatRoleMode         int  // 0=继承默认 | 1=自定义 | 2=无角色
+	chatRoleText         string
+	chatSearch           string
+	chatShowManual       bool
+	chatListBotID        string
+	chatListReqID        uint64
+	chatListLoading      bool
+	chatListLoaded       bool
+	chatListErr          string
+	chatListHasMore      bool
+	chatList             []lark.ChatInfo
 }
 
 func (a *app) loadLark() {
@@ -151,8 +154,12 @@ func (a *app) saveLarkBot(bot lark.BotConfig) {
 			}
 			a.lark.err = ""
 			a.closeLarkBotEditor()
+			if saved.ID != "" {
+				a.lark.selectedBotID = saved.ID
+			}
 			a.loadLark()
 			a.refreshSelectedRoleUsage()
+			a.invalidateRolesWindow()
 		})
 	}()
 }
@@ -285,36 +292,50 @@ func (a *app) openLarkBotEditor(bot lark.BotConfig) {
 	}
 	l.editing = true
 	a.ensureAgentModels(l.draft.Agent, false)
-	if a.settingsOpen() {
-		a.navigateSettings(settingsRouteLarkBot)
-		l.editing = true
+	a.invalidateRolesWindow()
+}
+
+func (a *app) startNewLarkBot() {
+	l := &a.lark
+	defProfile := ""
+	if len(l.profiles) > 0 {
+		defProfile = l.profiles[0].Name
 	}
+	defWS := ""
+	if len(a.workspaces) > 0 {
+		defWS = a.workspaces[0].ID
+	}
+	a.openLarkBotEditor(lark.BotConfig{
+		Profile:        defProfile,
+		Name:           defProfile,
+		WorkspaceID:    defWS,
+		Agent:          "antigravity",
+		PermissionMode: lark.PermAsk,
+		TriggerPolicy:  lark.TriggerSelf,
+		Enabled:        true,
+	})
 }
 
 func (a *app) closeLarkBotEditor() {
 	l := &a.lark
-	wasEditing := l.editing
 	l.editing = false
 	l.botEditGen++
 	l.botWSPickSeq++
 	l.botWSPicking = false
 	l.botWSErr = ""
-	if wasEditing && a.settingsRoute() == settingsRouteLarkBot {
-		a.leaveSettingsSubpage(settingsRouteLarkBot, settingsRouteLark)
-	}
+	a.invalidateRolesWindow()
 }
 
 func (a *app) closeLarkChatEditor() {
 	l := &a.lark
-	wasEditing := l.chatEditing
 	l.chatEditing = false
+	l.chatEditOriginTab = 0
+	l.chatEditOriginRoleID = ""
 	l.chatEditGen++
 	l.chatWSPickSeq++
 	l.chatWSPicking = false
 	l.chatWSErr = ""
-	if wasEditing && a.settingsRoute() == settingsRouteLarkChat {
-		a.leaveSettingsSubpage(settingsRouteLarkChat, settingsRouteLark)
-	}
+	a.invalidateRolesWindow()
 }
 
 func (a *app) openLarkChatEditor(botID string, ov lark.ChatOverride, isNew bool) {
@@ -325,6 +346,8 @@ func (a *app) openLarkChatEditor(botID string, ov lark.ChatOverride, isNew bool)
 	l.chatWSPicking = false
 	l.chatWSErr = ""
 	l.chatEditing = true
+	l.chatEditOriginTab = a.rolesWin.tab
+	l.chatEditOriginRoleID = a.rolesWin.selectedRoleID
 	l.chatEditIsNew = isNew
 	l.chatBotID = botID
 	l.chatDraft = lark.NormalizeChatOverride(ov)
@@ -404,10 +427,7 @@ func (a *app) openLarkChatEditor(botID string, ov lark.ChatOverride, isNew bool)
 		a.loadLarkBotChats(botID)
 	}
 	a.ensureAgentModels(effAgent, false)
-	if a.settingsOpen() {
-		a.navigateSettings(settingsRouteLarkChat)
-		l.chatEditing = true
-	}
+	a.invalidateRolesWindow()
 }
 
 func (a *app) toggleLarkBot(id string, on bool) {
@@ -450,202 +470,6 @@ func (a *app) deleteLarkBot(id string) {
 			a.refreshSelectedRoleUsage()
 		})
 	}()
-}
-
-func (a *app) larkSettings(c *ui.Context) {
-	t, m := c.Theme(), L(c)
-	l := &a.lark
-	if !l.loaded || time.Since(l.loadedAt) > 10*time.Second {
-		a.loadLark()
-	}
-	if owner := a.rolesOwner(); owner != nil && owner.loaded && !owner.roles.loaded && !owner.roles.loading {
-		a.loadRoles()
-	}
-
-	settingsCard(c, m.SettingsLarkBotsSection(), m.LarkNote(), func() {
-		if l.owner != "" {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, m.LarkOwnerLabel()).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
-				ui.Spacer(c)
-				ui.Text(c, l.owner).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).Shrink(1)
-			})
-		}
-
-		if l.err != "" {
-			ui.Text(c, l.err).FontSize(fsSmall).TextColor(t.Danger)
-		}
-
-		if len(l.bots) == 0 && !l.editing {
-			ui.Text(c, m.LarkEmpty()).FontSize(fsSmall).TextColor(t.TextMuted)
-			return
-		}
-
-		for _, b := range l.bots {
-			bot := b
-			st := l.statuses[bot.ID]
-			ui.Column(c.Key("lark-bot:" + bot.ID)).Padding(12).Gap(6).Background(colors(t).fill).Radius(t.Radius).Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					agentIcon(c, bot.Agent, smallIcon())
-					ui.Text(c, bot.Name).FontSize(fsBody).FontWeight(fwMedium).Shrink(1)
-					stateLabel, stateColor := m.LarkStateOff(), t.TextMuted
-					if bot.Enabled {
-						if st.MsgReady && st.CardReady {
-							stateLabel, stateColor = m.LarkStateReady(), colors(t).sage
-						} else {
-							stateLabel, stateColor = m.LarkStateConnecting(), colors(t).honey
-						}
-					}
-					ui.Text(c, stateLabel).FontSize(fsSmall).TextColor(stateColor).Shrink(0)
-					ui.Spacer(c)
-					on := bot.Enabled
-					if ui.Switch(c.Key("lark-en:"+bot.ID), &on).Label(bot.Name).Changed() {
-						a.toggleLarkBot(bot.ID, on)
-					}
-					if pressable(textButton(c.Key("lark-ed:"+bot.ID), m.LarkEditBot())).Clicked() {
-						a.openLarkBotEditor(bot)
-					}
-					if pressable(textButton(c.Key("lark-rm:"+bot.ID), m.LarkDeleteBot())).Clicked() {
-						a.deleteLarkBot(bot.ID)
-					}
-				})
-				wsLabel := a.larkWorkspaceLabel(m, bot.WorkspaceID)
-				boundRole := a.findGlobalRole(bot.RoleID)
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-					ui.Text(c, bot.Profile).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).SingleLine()
-					if boundRole != nil {
-						ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-							a.roleAvatar(c, *boundRole, smallIcon())
-							ui.Text(c, boundRole.Name).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent).SingleLine()
-						})
-					}
-					if wsLabel != "" {
-						ui.Text(c, wsLabel).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
-					}
-					agName := bot.Agent
-					agModel, agEffort := bot.Model, bot.Effort
-					if boundRole != nil && boundRole.Agent != "" {
-						agName, agModel, agEffort = boundRole.Agent, boundRole.Model, boundRole.Effort
-					}
-					if agName != "" {
-						ui.Text(c, agentTitle(agName)).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
-					}
-					if ml := larkModelSummary(m, agModel, agEffort); ml != "" {
-						ui.Text(c, ml).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).SingleLine()
-					}
-					if bot.GroupContextCount > 0 {
-						ui.Text(c, m.LarkGroupContextCount(bot.GroupContextCount)).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
-					}
-				})
-				desc := strings.TrimSpace(bot.Role)
-				if boundRole != nil && strings.TrimSpace(boundRole.Description) != "" {
-					desc = strings.TrimSpace(boundRole.Description)
-				}
-				if desc != "" {
-					ui.Text(c, desc).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(2)
-				}
-				if st.LastError != "" {
-					ui.Text(c, st.LastError).FontSize(fsSmall).TextColor(t.Danger)
-				}
-
-				// 群分身小节：按飞书群独立覆写工作区、Agent、角色与免 @ 触发
-				ui.Column(c.Key("lark-chats-sec:" + bot.ID)).Padding(8).Gap(6).Background(colors(t).card).Radius(rRow).Children(func() {
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, m.LarkChatsTitle()).FontSize(fsSmall).FontWeight(fwMedium).Shrink(0)
-						ui.Text(c, m.LarkChatsHint()).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(1)
-						ui.Spacer(c)
-						if pressable(textButton(c.Key("lark-add-chat:"+bot.ID), m.LarkAddChat())).Clicked() {
-							a.openLarkChatEditor(bot.ID, lark.ChatOverride{}, true)
-						}
-					})
-					if len(bot.Chats) == 0 {
-						ui.Text(c, m.LarkChatsEmpty()).FontSize(fsSmall).TextColor(t.TextMuted)
-					}
-					for _, ch := range bot.Chats {
-						ov := ch
-						eff, noMention := bot.EffectiveForChat(ov.ChatID)
-						chatRole := a.findGlobalRole(eff.RoleID)
-						title := ov.Name
-						if title == "" {
-							title = ov.ChatID
-						}
-						chatAgent := eff.Agent
-						if chatRole != nil && chatRole.Agent != "" {
-							chatAgent = chatRole.Agent
-						}
-						ui.Row(c.Key("lark-chat:" + bot.ID + ":" + ov.ChatID)).Padding(8).Gap(8).AlignItems(ui.Center).Background(colors(t).fill).Radius(rRow).Children(func() {
-							if chatRole != nil {
-								a.roleAvatar(c, *chatRole, iconSize)
-							} else if chatAgent != "" {
-								agentIcon(c, chatAgent, smallIcon())
-							}
-							ui.Column(c).Gap(2).Shrink(1).Children(func() {
-								ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-									ui.Text(c, title).FontSize(fsBody).FontWeight(fwMedium).Shrink(1)
-									if noMention {
-										ui.Text(c, m.LarkChatNoMentionBadge()).FontSize(fsSmall).TextColor(colors(t).sage).Shrink(0)
-									}
-									if ov.Name != "" {
-										ui.Text(c, shortChatID(ov.ChatID)).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).Shrink(0)
-									}
-								})
-								ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-									if chatRole != nil {
-										ui.Text(c, chatRole.Name).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent)
-									}
-									if eff.DiscussionKey != "" {
-										if ds := a.discussion(eff.DiscussionKey); ds != nil {
-											ui.Text(c, ds.Title).FontSize(fsSmall).TextColor(t.TextMuted)
-										}
-									}
-									if wl := a.larkWorkspaceLabel(m, eff.WorkspaceID); wl != "" {
-										ui.Text(c, wl).FontSize(fsSmall).TextColor(t.TextMuted)
-									}
-									if chatAgent != "" {
-										ui.Text(c, agentTitle(chatAgent)).FontSize(fsSmall).TextColor(t.TextMuted)
-									}
-									if chatRole == nil {
-										if ml := larkModelSummary(m, eff.Model, eff.Effort); ml != "" {
-											ui.Text(c, ml).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).Shrink(1)
-										}
-									}
-								})
-							})
-							ui.Spacer(c)
-							if pressable(textButton(c.Key("lark-ed-chat:"+bot.ID+":"+ov.ChatID), m.LarkEditBot())).Clicked() {
-								a.openLarkChatEditor(bot.ID, ov, false)
-							}
-							if pressable(textButton(c.Key("lark-rm-chat:"+bot.ID+":"+ov.ChatID), m.LarkDeleteBot())).Clicked() {
-								a.deleteLarkChat(bot.ID, ov.ChatID)
-							}
-						})
-					}
-				})
-			})
-		}
-	})
-
-	if l.editing {
-		a.larkBotEditor(c)
-	}
-	if l.chatEditing {
-		a.larkChatEditor(c)
-	}
-}
-
-func (a *app) larkBotSubpage(c *ui.Context) {
-	if !a.lark.editing {
-		a.larkSettings(c)
-		return
-	}
-	a.larkBotEditor(c)
-}
-
-func (a *app) larkChatSubpage(c *ui.Context) {
-	if !a.lark.chatEditing {
-		a.larkSettings(c)
-		return
-	}
-	a.larkChatEditor(c)
 }
 
 func (a *app) larkWorkspaceLabel(m locales.Messages, id string) string {
@@ -925,9 +749,8 @@ func (a *app) larkChatEditor(c *ui.Context) {
 			}
 		})
 
-		// 3. 绑定角色（继承默认角色或选定全局角色）与目标群聊（自动新建或绑定已有群聊）
+		// 3. 绑定接待机器人（继承默认机器人或选定全局机器人）
 		a.larkRoleRow(c, "lark-cf-roleid", true, &d.RoleID)
-		a.larkDiscussionRow(c, "lark-cf-disc", &d.DiscussionKey)
 
 		// 4. 工作区（首项继承默认，按索引映射 ID 避免同名工作区覆盖）
 		a.larkWorkspaceRow(c, "lark-cf-ws", true, &d.WorkspaceID, l.chatWSPicking, l.chatWSErr, func() {
@@ -1033,29 +856,9 @@ func (a *app) larkRoleRow(c *ui.Context, key string, allowInherit bool, roleID *
 			noneLabel: firstLabel,
 			onSelect: func(id string) {
 				*roleID = id
-				a.windowOwner().invalidateSettingsWindow()
+				a.invalidateRolesWindow()
 			},
 		})
-	})
-}
-
-func (a *app) larkDiscussionRow(c *ui.Context, key string, discKey *string) {
-	m := L(c)
-	choices := []workspaceChoice{{title: m.LarkBindGroupChatAuto(), value: ""}}
-	for _, s := range a.disc.list {
-		if s.Status == "archived" || s.Mirror {
-			continue
-		}
-		choices = append(choices, workspaceChoice{title: s.Title, value: s.Key})
-	}
-	selected := *discKey
-	if !slices.ContainsFunc(choices, func(item workspaceChoice) bool { return item.value == selected }) {
-		selected = ""
-	}
-	settingsRow(c, m.LarkBindGroupChat(), func() {
-		if chooseWorkspaceTitle(c.Key(key), &selected, choices) {
-			*discKey = selected
-		}
 	})
 }
 
@@ -1065,18 +868,6 @@ func cloneOptStr(p *string) *string {
 	}
 	v := *p
 	return &v
-}
-
-func larkModelSummary(m locales.Messages, model, effort string) string {
-	model = strings.TrimSpace(model)
-	effort = strings.TrimSpace(effort)
-	if model == "" && effort == "" {
-		return ""
-	}
-	if model == "" {
-		return m.LarkModelAgentDefault() + " (" + effort + ")"
-	}
-	return lark.FormatModelLabel("", model, effort)
 }
 
 // larkAgentModelRow 将「默认 Agent」与「模型 / 思考深度」合并为单项统一选择器（复用 agentModelPicker）；
@@ -1355,7 +1146,7 @@ func (a *app) pickLarkWorkspaceFolder(m locales.Messages, target larkPickTarget)
 	var dialogErr error
 	a.inDialog(func() []string {
 		paths, err := openDialog(mygo.OpenDialogOptions{
-			Parent:      a.settingsDialogParent(),
+			Parent:      a.rolesDialogParent(),
 			Title:       m.LarkChooseFolderTitle(),
 			ButtonLabel: m.ChatChooseButton(),
 			Directory:   true,

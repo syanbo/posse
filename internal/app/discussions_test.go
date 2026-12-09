@@ -138,6 +138,7 @@ func TestDiscussionTitleBar(t *testing.T) {
 	}
 	title := "[Feishu] 登录流程排查 · https://example.com/record/" + strings.Repeat("0123456789abcdef", 8)
 	a.disc.list[0].Title, a.disc.d.info.Title = title, title
+	a.disc.list[0].Lark = true
 	tt.Frame()
 	checkBar := func(width int) {
 		t.Helper()
@@ -1014,6 +1015,8 @@ func TestDiscussionAtOthersAgent(t *testing.T) {
 // 开着右栏时在列表上点另一个讨论：同一帧里当前讨论已清掉，右栏不能拿空的详情去画（曾在这里崩溃）。
 func TestDiscussionSwitchWithPanelOpen(t *testing.T) {
 	a, tt, _ := discTester(t)
+	a.disc.list[0].Lark, a.disc.list[1].Lark = true, true
+	tt.Frame()
 	a.disc.searchSeq, a.disc.searchQ = 4, "same query"
 	click(t, tt, "显示详情")
 	tt.Advance(70 * time.Millisecond)

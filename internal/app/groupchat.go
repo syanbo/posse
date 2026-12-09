@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/agent"
+	"posse/internal/store"
 	"posse/locales"
 )
 
@@ -126,7 +127,7 @@ func (a *app) groupChatsSidebar(c *ui.Context) bool {
 		// 与草稿行的「+ / 折叠箭头」同尺寸（miniBox + fsSmall）同间距（Gap 4），让两行加号像素对齐
 		ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
 			plus = ui.Box(c.Key("groupchat-plus")).Size(miniBox(), miniBox()).Radius(rSmall).Center().Shrink(0).
-				Label(m.GroupChatNew()).Tooltip(m.GroupChatNew()).Role(ui.RoleButton).Focusable()
+				Label(m.RolesNew()).Tooltip(m.RolesNew()).Role(ui.RoleButton).Focusable()
 			plusBg, plusFg := ui.Transparent, t.TextMuted
 			if plus.Hovered() {
 				plusBg, plusFg = p.wash, t.Text
@@ -136,16 +137,10 @@ func (a *app) groupChatsSidebar(c *ui.Context) bool {
 			plus.Children(func() {
 				ui.Icon(c, iconPlus).FontSize(fsSmall).TextColor(plusFg)
 			})
-			menuButton(c, plus, func(pm *popMenu) {
-				if pm.Item(m.GroupChatNew()).Icon(iconDiscussion).Disabled(len(a.projects) == 0).Chosen() {
-					plusClicked = true
-					a.openNewDiscussion()
-				}
-				if pm.Item(m.GroupChatJoin()).Icon(iconPeople).Chosen() {
-					plusClicked = true
-					a.openJoin()
-				}
-			})
+			if plus.Clicked() {
+				plusClicked = true
+				a.openRolesWindowNewBot()
+			}
 			before := *open
 			navDisclosure(c, open, m.GroupChatShow(), m.GroupChatHide())
 			if *open != before {
@@ -155,8 +150,23 @@ func (a *app) groupChatsSidebar(c *ui.Context) bool {
 		})
 	}
 
-	icon := func() { ui.Icon(c, iconDiscussion).FontSize(iconSize).TextColor(t.Accent).Shrink(0) }
-	head := a.navRowAt(c, "groupchats-head", false, icon, m.GroupChatTitle(), "", "", trailing)
+	// 头部行用 RoleGroup 容器，避免外层 RoleButton 吞掉子按钮，确保右侧「+ 新建机器人」与折叠箭头在无障碍树中独立可定位
+	head := ui.Row(c.Key("groupchats-head")).Height(sz(32)).Padding(0, navPad).Gap(8).Radius(rControl).Shrink(0).AlignItems(ui.Center).
+		Label(m.GroupChatTitle()).Role(ui.RoleGroup)
+	selectedBg(c, head, false)
+	head.Children(func() {
+		toggle := ui.Row(c.Key("groupchats-toggle")).Grow(1).Shrink(1).Gap(8).AlignItems(ui.Center).MinWidth(0).
+			Role(ui.RoleButton).Focusable()
+		toggle.Children(func() {
+			ui.Icon(c, iconDiscussion).FontSize(iconSize).TextColor(t.Accent).Shrink(0)
+			ui.Text(c, m.GroupChatTitle()).FontSize(fsBody).SingleLine().Shrink(1).MinWidth(0)
+		})
+		if toggle.Clicked() {
+			discToggled = true
+			a.setGroupChatsOpen(!*open)
+		}
+		trailing()
+	})
 	if head.Clicked() && !plusClicked && !discToggled && !plus.Hovered() {
 		a.setGroupChatsOpen(!*open)
 	}
@@ -167,107 +177,196 @@ func (a *app) groupChatsSidebar(c *ui.Context) bool {
 	}
 	shown := head.AnimateTo("groupchats-open", target, ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut})
 	collapsible(c, shown, func() {
-		var hasLocal, hasLark bool
-		for _, s := range a.disc.list {
-			if s.Status == "archived" {
-				continue
-			}
-			if s.Lark {
-				hasLark = true
-			} else {
-				hasLocal = true
+		if a.loaded {
+			a.ensureRolesLoaded()
+			if !a.lark.loaded && !a.lark.loading && a.c != nil {
+				a.loadLark()
 			}
 		}
-		showFilter := hasLocal && hasLark
-		if !showFilter && a.discFilter != 0 {
-			a.discFilter = 0
-		}
-		var activeList, archivedList []discSummary
-		for _, s := range a.disc.list {
-			if s.Status == "archived" {
-				archivedList = append(archivedList, s)
-				continue
-			}
-			if a.discFilter == 1 && s.Lark {
-				continue
-			}
-			if a.discFilter == 2 && !s.Lark {
-				continue
-			}
-			activeList = append(activeList, s)
-		}
+		roles := a.availableGlobalRoles()
 		curKey := a.activeDiscKey()
-		// 群聊卡片与分界线共用 navIndent 缩进对齐到侧栏子级；
-		// 「已归档」行参考「群聊后台终端」用 statusSlot 放折叠箭头，让「已归档 (N)」文字与卡片正文左对齐。
-		ui.Column(c).Gap(2).Padding(2, 0, 2, 0).Children(func() {
-			if showFilter {
-				ui.Row(c).Gap(4).Padding(2, navPad, 4, navIndent+navPad).AlignItems(ui.Center).Children(func() {
-					segmented(c.Key("groupchats-filter"), &a.discFilter, m.GroupChatTitle(),
-						m.GroupChatFilterAll(), m.GroupChatFilterLocal(), m.GroupChatFilterLark())
-				})
+
+		// 收集活跃飞书同事群会话，按所属机器人归类；彻底过滤旧多人群聊
+		usedDisc := map[string]bool{}
+		roleGroups := map[string][]discSummary{}
+		for _, r := range roles {
+			if dm := a.matchRoleDirectSummary(r); dm != nil {
+				usedDisc[dm.Key] = true
 			}
-			if len(activeList) == 0 && len(archivedList) == 0 {
-				ui.Row(c).Height(sz(28)).Padding(0, navPad, 0, navIndent+navPad).AlignItems(ui.Center).Children(func() {
+		}
+		for _, s := range a.disc.list {
+			if s.Status == "archived" || s.Mirror || !s.Lark || usedDisc[s.Key] {
+				continue
+			}
+			matchedRoleID := ""
+			// 优先从飞书应用 Chats 配置按 chatId 反查所属机器人
+			for _, b := range a.lark.bots {
+				if b.ID != s.LarkBotID {
+					continue
+				}
+				for _, ch := range b.Chats {
+					if ch.ChatID == s.LarkChatID {
+						matchedRoleID = ch.RoleID
+						if matchedRoleID == "" {
+							matchedRoleID = b.RoleID
+						}
+						break
+					}
+				}
+				if matchedRoleID != "" {
+					break
+				}
+			}
+			if matchedRoleID == "" {
+				for _, mb := range s.MemberList {
+					if mb.RoleID != "" {
+						matchedRoleID = mb.RoleID
+						break
+					}
+				}
+			}
+			if matchedRoleID != "" && a.findGlobalRole(matchedRoleID) != nil {
+				roleGroups[matchedRoleID] = append(roleGroups[matchedRoleID], s)
+				usedDisc[s.Key] = true
+			}
+		}
+		var orphanLark []discSummary
+		for _, s := range a.disc.list {
+			if s.Status == "archived" || s.Mirror || !s.Lark || usedDisc[s.Key] {
+				continue
+			}
+			orphanLark = append(orphanLark, s)
+		}
+
+		ui.Column(c).Gap(2).Padding(2, 0, 2, 0).Children(func() {
+			if len(roles) == 0 && len(orphanLark) == 0 {
+				ui.Row(c).Height(sz(28)).Padding(0, navPad, 0, navIndent+navPad).AlignItems(ui.Center).Gap(8).Children(func() {
 					ui.Text(c, m.GroupChatEmpty()).FontSize(fsSmall).TextColor(p.faint).SingleLine()
+					ui.Spacer(c)
+					if pressable(textButton(c.Key("bots-empty-add"), m.RolesNew())).Clicked() {
+						a.openRolesWindowNewBot()
+					}
 				})
 				return
 			}
-			if len(activeList) > 0 {
-				ui.Column(c).Gap(2).Padding(0, 0, 0, navIndent).Children(func() {
-					for i, s := range activeList {
-						if i > 0 {
-							line := hline(c).Margin(0, navPad)
-							// 紧挨选中项的分界线隐藏并保留等高占位，避免切换选中时列表抖动
-							if curKey == activeList[i-1].Key || curKey == s.Key {
-								line.Background(ui.Transparent)
-							}
-						}
-						a.groupChatSidebarRow(c, m, s, curKey == s.Key)
+			ui.Column(c).Gap(2).Padding(0, 0, 0, navIndent).Children(func() {
+				for i, r := range roles {
+					if i > 0 {
+						hline(c).Margin(0, navPad)
 					}
-				})
+					dm := a.matchRoleDirectSummary(r)
+					a.botSidebarRow(c, m, r, dm, dm != nil && curKey == dm.Key)
+					for _, gs := range roleGroups[r.ID] {
+						a.botLarkSubRow(c, m, gs, curKey == gs.Key)
+					}
+				}
+				for _, os := range orphanLark {
+					hline(c).Margin(0, navPad)
+					a.groupChatSidebarRow(c, m, os, curKey == os.Key)
+				}
+			})
+		})
+	})
+	return true
+}
+
+func (a *app) botSidebarRow(c *ui.Context, m locales.Messages, r store.Role, dm *discSummary, selected bool) {
+	t, p := c.Theme(), colors(c.Theme())
+	c.After(30 * time.Second)
+	unread := 0
+	if dm != nil {
+		unread = a.discUnread(*dm)
+	}
+	row := ui.Column(c.Key("bot-sb-"+r.ID)).Padding(8, navPad).Gap(4).Radius(rControl).
+		AlignItems(ui.Stretch).Role(ui.RoleButton).Label(r.Name).Focusable()
+	bg, _ := sidebarCardColor(c, row, selected)
+	row.Background(bg)
+	row.Children(func() {
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			a.roleAvatar(c, r, iconSize)
+			ui.Text(c, r.Name).FontSize(fsBody).FontWeight(fwMedium).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+			if unread > 0 {
+				unreadBadge(c, unread).Tooltip(m.DiscUnreadTip(unread))
 			}
-			if len(archivedList) > 0 {
-				archRow := ui.Row(c.Key("groupchats-archived-toggle")).Height(sz(28)).Radius(rRow).
-					AlignItems(ui.Center).Role(ui.RoleButton).Focusable()
-				archBg := ui.Transparent
-				if archRow.Hovered() {
-					archBg = p.wash
+			if dm != nil {
+				at := dm.CreatedAt
+				if dm.Last != nil {
+					at = dm.Last.CreatedAt
 				}
-				archRow.Background(archRow.AnimateColor("bg", archBg, hover))
-				archRow.Children(func() {
-					chevron := iconChevron
-					if a.discArchivedOpen {
-						chevron = iconDown
-					}
-					statusSlot(c, func() {
-						ui.Box(c).Size(smallIcon(), smallIcon()).Center().Shrink(0).Children(func() {
-							ui.Icon(c, chevron).FontSize(fsSmall).TextColor(t.TextMuted)
-						})
-					})
-					ui.Row(c).Padding(0, navPad).Grow(1).Shrink(1).Basis(0).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, m.GroupChatArchivedCount(len(archivedList))).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine()
-					})
-				})
-				if archRow.Clicked() {
-					a.discArchivedOpen = !a.discArchivedOpen
+				if !at.IsZero() {
+					ui.Text(c, elapsed(m, at)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine().Shrink(0)
 				}
-				if a.discArchivedOpen {
-					ui.Column(c).Gap(2).Padding(0, 0, 0, navIndent).Children(func() {
-						for i, s := range archivedList {
-							if i > 0 {
-								line := hline(c).Margin(0, navPad)
-								if curKey == archivedList[i-1].Key || curKey == s.Key {
-									line.Background(ui.Transparent)
-								}
-							}
-							a.groupChatSidebarRow(c, m, s, curKey == s.Key)
-						}
-					})
+			}
+		})
+		sub, subColor := strings.TrimSpace(r.Description), t.TextMuted
+		if dm != nil {
+			switch {
+			case dm.Questions > 0:
+				sub, subColor = m.DiscQuestionsWaiting(dm.Questions), p.honey
+			case dm.Last != nil:
+				sub = discPreview(m, *dm.Last, a.disc.self)
+			}
+		}
+		if sub == "" {
+			sub = m.DiscNoMessages()
+		}
+		ui.Text(c, sub).FontSize(fsSmall).TextColor(subColor).SingleLine().MinWidth(0)
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(2, 0, 0, 0).Children(func() {
+			rolePermBadge(c, m, r.Permission)
+			if (dm != nil && dm.Lark) || a.roleHasLarkDM(r.ID) {
+				larkIcon(c, smallIcon(), m.BotsLarkDmBadge())
+			}
+			ui.Spacer(c)
+			if dm != nil {
+				switch {
+				case dm.Questions > 0:
+					statusGlyph(c, agent.StatusWaiting, fsSmall)
+				case dm.Active > 0:
+					statusGlyph(c, agent.StatusWorking, fsSmall)
 				}
 			}
 		})
 	})
-	return true
+	if row.Clicked() {
+		a.openBotDirectChat(r.ID)
+	}
+	contextMenu(c, row, func(pm *popMenu) {
+		if pm.Item(m.BotsOpenDirectChat()).Icon(iconDiscussion).Chosen() {
+			a.openBotDirectChat(r.ID)
+		}
+		if dm != nil && pm.Item(m.BotsNewChat()).Icon(iconRefresh).Chosen() {
+			a.resetBotDirectChat(r.ID, dm.Key)
+		}
+		pm.Separator()
+		if pm.Item(m.RolesManageMenu()).Icon(iconRole).Chosen() {
+			a.openRolesWindowToRole(r.ID)
+		}
+	})
+}
+
+func (a *app) botLarkSubRow(c *ui.Context, m locales.Messages, s discSummary, selected bool) {
+	t := c.Theme()
+	unread := a.discUnread(s)
+	row := ui.Row(c.Key("bot-lark-sub-"+s.Key)).Padding(4, navPad, 4, navIndent).Gap(6).Radius(rSmall).
+		AlignItems(ui.Center).Role(ui.RoleButton).Label(s.Title).Focusable()
+	bg, _ := sidebarCardColor(c, row, selected)
+	row.Background(bg)
+	row.Children(func() {
+		larkIcon(c, smallIcon(), m.BotsLarkGroupBadge())
+		ui.Text(c, s.Title).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+		if unread > 0 {
+			unreadBadge(c, unread).Tooltip(m.DiscUnreadTip(unread))
+		}
+		switch {
+		case s.Questions > 0:
+			statusGlyph(c, agent.StatusWaiting, fsSmall)
+		case s.Active > 0:
+			statusGlyph(c, agent.StatusWorking, fsSmall)
+		}
+	})
+	if row.Clicked() {
+		a.openDiscTab(s.Key)
+	}
 }
 
 func (a *app) groupChatSidebarRow(c *ui.Context, m locales.Messages, s discSummary, selected bool) {

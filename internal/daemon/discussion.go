@@ -1156,6 +1156,10 @@ func (d *Daemon) discShow(ctx context.Context, raw json.RawMessage) (any, error)
 	if err != nil {
 		return nil, err
 	}
+	if bindings, berr := d.store.LarkBindingsByDiscussion(disc.Key); berr == nil && len(bindings) > 0 {
+		disc.Lark = true
+		disc.LarkChatType = bindings[0].ChatType
+	}
 	if p.Message != "" {
 		m, err := d.store.DiscMessage(p.Message)
 		if err != nil || m.Discussion != disc.Key {
