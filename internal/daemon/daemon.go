@@ -1291,6 +1291,7 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("lark.bots.delete", d.larkBotDelete)
 	srv.Handle("lark.bots.toggle", d.larkBotToggle)
 	srv.Handle("lark.bots.chats", d.larkBotChats)
+	srv.Handle("lark.bots.chat.senders", d.larkBotChatSenders)
 	srv.Handle("lark.bots.chat.save", d.larkBotChatSave)
 	srv.Handle("lark.bots.chat.delete", d.larkBotChatDelete)
 	srv.Handle("lark.status", d.larkStatus)

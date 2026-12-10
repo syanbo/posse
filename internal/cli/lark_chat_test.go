@@ -191,6 +191,28 @@ func TestCmdLarkRoleAndChatBindings(t *testing.T) {
 	if string(lastChatParams["botId"]) != `"lbot_1"` || len(lastChatParams["expectedRev"]) == 0 {
 		t.Fatalf("chat save params: %v", lastChatParams)
 	}
+	// 三态免 @ + 免 @ 白名单 + 群级触发白名单设置与清空
+	if err := cmdLarkChatSet(newEnv(false), []string{
+		"lbot_1", "oc_new",
+		"--no-mention", "allowlist",
+		"--no-mention-user", "cli_bitable",
+		"--no-mention-user", "ou_vip",
+		"--allow-user", "ou_a",
+	}); err != nil {
+		t.Fatalf("chat set allowlists: %v", err)
+	}
+	nw, _ = storedBot.ChatOverrideOf("oc_new")
+	if nw.EffectiveNoMentionPolicy() != lark.NoMentionAllowlist || len(nw.NoMentionAllowlist) != 2 ||
+		len(nw.AllowedUsers) != 1 || nw.AllowedUsers[0] != "ou_a" {
+		t.Fatalf("chat set allowlists unexpected: %+v", nw)
+	}
+	if err := cmdLarkChatSet(newEnv(false), []string{"lbot_1", "oc_new", "--clear-allow-users", "--clear-no-mention-users", "--no-mention", "off"}); err != nil {
+		t.Fatalf("chat clear allowlists: %v", err)
+	}
+	nw, _ = storedBot.ChatOverrideOf("oc_new")
+	if nw.EffectiveNoMentionPolicy() != lark.NoMentionOff || len(nw.NoMentionAllowlist) != 0 || len(nw.AllowedUsers) != 0 {
+		t.Fatalf("chat clear allowlists unexpected: %+v", nw)
+	}
 	// 参数校验
 	for _, bad := range [][]string{
 		{"lbot_1", "oc_x", "--trigger", "all"},

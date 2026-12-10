@@ -12147,6 +12147,10 @@
       }
     }
   },
+  "larkChatGroupContextNoMentionHint": "Full no-@ groups skip fetching recent context by default. Pick a count explicitly to include missed messages.",
+  "@larkChatGroupContextNoMentionHint": {
+    "description": "Helper hint shown under Group Recent Context in a group persona editor when No-@ is set to all and context count inherits default."
+  },
   "larkFieldRole": "Role & Instructions",
   "@larkFieldRole": {
     "description": "Form label for the bot's role prompt."
@@ -12195,6 +12199,10 @@
   "@larkChatNoMentionBadge": {
     "description": "Compact badge indicating a group responds without @mention."
   },
+  "larkChatNoMentionAllowlistBadge": "Allowlist No-@",
+  "@larkChatNoMentionAllowlistBadge": {
+    "description": "Compact badge indicating only allowlisted users or bots can trigger without @mention."
+  },
   "larkChatPickLabel": "Joined Feishu Groups",
   "@larkChatPickLabel": {
     "description": "Label above the list of Feishu groups the bot has joined."
@@ -12237,11 +12245,59 @@
   },
   "larkChatNoMention": "Direct Mode (No @ Required)",
   "@larkChatNoMention": {
-    "description": "Switch label for allowing unmentioned messages in a group."
+    "description": "Label for allowing unmentioned messages in a group."
+  },
+  "larkChatNoMentionAll": "Anyone Allowed",
+  "@larkChatNoMentionAll": {
+    "description": "Option allowing anyone who passes trigger policy to trigger without @mention."
+  },
+  "larkChatNoMentionAllowlist": "Allowlist Only",
+  "@larkChatNoMentionAllowlist": {
+    "description": "Option allowing only owner and allowlisted users/bots to trigger without @mention."
   },
   "larkChatNoMentionHint": "Let the bot decide whether to reply without @mentioning it (requires group all-messages permission; include-bot group permission is also needed for messages from other bots).",
   "@larkChatNoMentionHint": {
-    "description": "Helper text under the Direct Mode switch."
+    "description": "Helper text under the Direct Mode setting."
+  },
+  "larkChatNoMentionAllowlistHint": "Only you and the listed users/bots can trigger without @mention; other allowed members can still @mention the bot.",
+  "@larkChatNoMentionAllowlistHint": {
+    "description": "Helper hint shown when no-mention mode is set to allowlist only."
+  },
+  "larkChatNoMentionSelfWarn": "Trigger policy is currently Owner Only. Switch it to Allowlist or Anyone in Group so listed members/bots can trigger.",
+  "@larkChatNoMentionSelfWarn": {
+    "description": "Warning shown when no-mention allowlist is configured while effective trigger policy is still Owner Only."
+  },
+  "larkAllowlistPlaceholder": "Enter user open_id (ou_…) or bot app_id (cli_…), comma-separated…",
+  "@larkAllowlistPlaceholder": {
+    "description": "Placeholder for the allowlist ID input field."
+  },
+  "larkAllowlistAdd": "Add",
+  "@larkAllowlistAdd": {
+    "description": "Button to add entered user or bot IDs to an allowlist."
+  },
+  "larkAllowlistOwnerHint": "You are always allowed. Paste ou_… / cli_… IDs or pick from group members and bots.",
+  "@larkAllowlistOwnerHint": {
+    "description": "Helper hint for a trigger or no-mention allowlist editor."
+  },
+  "larkAllowlistInheritHint": "Leave empty to inherit the Feishu app’s allowlist, or add IDs to override for this group.",
+  "@larkAllowlistInheritHint": {
+    "description": "Helper hint for per-group trigger allowlist inheritance."
+  },
+  "larkAllowlistLoadSenders": "Load Members",
+  "@larkAllowlistLoadSenders": {
+    "description": "Button to load group members and bots from the selected Feishu group."
+  },
+  "larkAllowlistLoadingSenders": "Loading group members and bots…",
+  "@larkAllowlistLoadingSenders": {
+    "description": "Loading text while fetching group members and bots."
+  },
+  "larkAllowlistNoSenders": "No other members or bots found in this group. You can still enter IDs manually.",
+  "@larkAllowlistNoSenders": {
+    "description": "Empty state when recent group messages contain no other senders."
+  },
+  "larkAllowlistBotTag": "Bot",
+  "@larkAllowlistBotTag": {
+    "description": "Short tag marking a bot sender in the allowlist picker."
   },
   "larkChatEffectHint": "Changes take effect on the next message.",
   "@larkChatEffectHint": {

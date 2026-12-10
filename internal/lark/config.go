@@ -20,6 +20,10 @@ const (
 	TriggerAllowlist = "allowlist" // 本机主人 + allowedUsers 名单可触发
 	TriggerGroup     = "group"     // 群内任意成员可触发（仅建议只读角色）
 
+	NoMentionOff       = "off"       // 需显式 @ 触发
+	NoMentionAll       = "all"       // 所有有触发权限的成员/机器人均可免 @ 触发
+	NoMentionAllowlist = "allowlist" // 仅本机主人 + 免 @ 白名单内的成员/机器人可免 @ 触发（其他有触发权限者仍可 @ 触发）
+
 	PermAsk  = "ask"  // 敏感工具走飞书/手机审批卡片（超时退回终端）
 	PermSkip = "skip" // 跳过工具审批
 
@@ -38,19 +42,52 @@ type Config struct {
 // v2 推荐仅配置 ChatID + Name + DiscussionKey（已有或新建群聊）+ RoleID（全局角色）+ TriggerPolicy / NoMention / GroupContextCount；
 // 其余旧版三态覆写字段仅用于读取迁移与兼容。
 type ChatOverride struct {
-	ChatID            string  `json:"chatId"`
-	Name              string  `json:"name,omitempty"`              // 路由绑定显示名（空=继承 bot.Name）
-	DiscussionKey     string  `json:"discussionKey,omitempty"`     // 绑定到已有 Posse 群聊（空=首次消息自动创建标准群聊）
-	TargetBotID       string  `json:"targetBotId,omitempty"`       // 绑定的全局机器人 ID（空=继承 app.TargetBotID；反序列化兼容旧 roleId）
-	WorkspaceID       string  `json:"workspaceId,omitempty"`       // 覆写默认工作区（空=继承）
-	Agent             string  `json:"agent,omitempty"`             // 兼容旧版：覆写默认 Agent（空=继承）
-	Model             *string `json:"model,omitempty"`             // 兼容旧版：nil=继承 | ""=显式默认 | 非空=覆写
-	Effort            *string `json:"effort,omitempty"`            // 兼容旧版：nil=继承 | ""=显式默认 | 非空=覆写
-	PermissionMode    string  `json:"permissionMode,omitempty"`    // 兼容旧版：""=继承 | "ask" | "skip"
-	Role              *string `json:"role,omitempty"`              // 兼容旧版：nil=继承 | ""=显式无角色 | 非空=覆写
-	TriggerPolicy     string  `json:"triggerPolicy,omitempty"`     // ""=继承 | "self" | "allowlist" | "group"
-	GroupContextCount *int    `json:"groupContextCount,omitempty"` // nil=继承 | 0~50=覆写
-	NoMention         bool    `json:"noMention,omitempty"`         // true=该群免 @ 直接触发（需应用开通全群消息权限）
+	ChatID             string   `json:"chatId"`
+	Name               string   `json:"name,omitempty"`               // 路由绑定显示名（空=继承 bot.Name）
+	DiscussionKey      string   `json:"discussionKey,omitempty"`      // 绑定到已有 Posse 群聊（空=首次消息自动创建标准群聊）
+	TargetBotID        string   `json:"targetBotId,omitempty"`        // 绑定的全局机器人 ID（空=继承 app.TargetBotID；反序列化兼容旧 roleId）
+	WorkspaceID        string   `json:"workspaceId,omitempty"`        // 覆写默认工作区（空=继承）
+	Agent              string   `json:"agent,omitempty"`              // 兼容旧版：覆写默认 Agent（空=继承）
+	Model              *string  `json:"model,omitempty"`              // 兼容旧版：nil=继承 | ""=显式默认 | 非空=覆写
+	Effort             *string  `json:"effort,omitempty"`             // 兼容旧版：nil=继承 | ""=显式默认 | 非空=覆写
+	PermissionMode     string   `json:"permissionMode,omitempty"`     // 兼容旧版：""=继承 | "ask" | "skip"
+	Role               *string  `json:"role,omitempty"`               // 兼容旧版：nil=继承 | ""=显式无角色 | 非空=覆写
+	TriggerPolicy      string   `json:"triggerPolicy,omitempty"`      // ""=继承 | "self" | "allowlist" | "group"
+	AllowedUsers       []string `json:"allowedUsers,omitempty"`       // 按群覆写的触发白名单（空=继承应用级 allowedUsers）
+	GroupContextCount  *int     `json:"groupContextCount,omitempty"`  // nil=继承 | 0~50=覆写
+	NoMention          bool     `json:"noMention,omitempty"`          // true=该群启用免 @（兼容旧版，与 NoMentionPolicy 保持同步）
+	NoMentionPolicy    string   `json:"noMentionPolicy,omitempty"`    // ""=兼容旧 NoMention | "off" | "all" | "allowlist"
+	NoMentionAllowlist []string `json:"noMentionAllowlist,omitempty"` // 免 @ 白名单（用户 open_id / 机器人 cli_xxx / ou_xxx）
+}
+
+// EffectiveNoMentionPolicy 返回规范化后的免 @ 策略（off | all | allowlist）。
+func (c ChatOverride) EffectiveNoMentionPolicy() string {
+	switch strings.ToLower(strings.TrimSpace(c.NoMentionPolicy)) {
+	case NoMentionAllowlist:
+		return NoMentionAllowlist
+	case NoMentionAll:
+		return NoMentionAll
+	case NoMentionOff:
+		return NoMentionOff
+	default:
+		if c.NoMention {
+			return NoMentionAll
+		}
+		return NoMentionOff
+	}
+}
+
+// ChatSender 描述飞书群中的成员或外部机器人，供白名单一键点选。
+type ChatSender struct {
+	ID         string `json:"id"`
+	AltID      string `json:"altId,omitempty"` // 机器人的另一标识（如 member_id / open_bot_id），用于去重与展示反查
+	Name       string `json:"name"`
+	SenderType string `json:"senderType,omitempty"` // user | app | bot
+}
+
+// ChatSendersResult 是拉取群近期消息发送者列表的返回结果。
+type ChatSendersResult struct {
+	Senders []ChatSender `json:"senders"`
 }
 
 // UnmarshalJSON 兼容旧版 lark-bots.json 中群路由的 roleId 字段，平滑迁移到 TargetBotID。
@@ -85,25 +122,27 @@ type ChatListResult struct {
 
 // BotConfig 对应一个飞书自建应用（一个 lark-cli profile）及其默认工作区、Agent 与权限策略。
 type BotConfig struct {
-	ID                string         `json:"id"`
-	Name              string         `json:"name"`
-	Profile           string         `json:"profile"`
-	Enabled           bool           `json:"enabled"`
-	TargetBotID       string         `json:"targetBotId,omitempty"`   // 默认接待的全局机器人 ID（反序列化兼容旧 roleId）
-	DiscussionKey     string         `json:"discussionKey,omitempty"` // 合并路由绑定后的目标 Posse 群聊 key
-	WorkspaceID       string         `json:"workspaceId,omitempty"`
-	Agent             string         `json:"agent,omitempty"`
-	Model             string         `json:"model,omitempty"`
-	Effort            string         `json:"effort,omitempty"`
-	PermissionMode    string         `json:"permissionMode,omitempty"` // ask | skip
-	Role              string         `json:"role,omitempty"`
-	TriggerPolicy     string         `json:"triggerPolicy,omitempty"`     // self | allowlist | group
-	GroupContextCount int            `json:"groupContextCount,omitempty"` // 群聊 @ 触发时自动附带的最近 N 条群消息（0=关闭，最多 50）
-	AllowedUsers      []string       `json:"allowedUsers,omitempty"`
-	AllowedChats      []string       `json:"allowedChats,omitempty"`
-	ReadOnlyHosts     []string       `json:"readOnlyHosts,omitempty"`  // 允许 curl /api/0/ 只读查询的域名白名单（默认空 = 不放行任何 curl）
-	TrustedScripts    []string       `json:"trustedScripts,omitempty"` // 主人显式信任的脚本绝对路径或目录（目录以 / 结尾）
-	Chats             []ChatOverride `json:"chats,omitempty"`          // 按群覆写配置（单机器人分身）
+	ID                 string         `json:"id"`
+	Name               string         `json:"name"`
+	Profile            string         `json:"profile"`
+	Enabled            bool           `json:"enabled"`
+	TargetBotID        string         `json:"targetBotId,omitempty"`   // 默认接待的全局机器人 ID（反序列化兼容旧 roleId）
+	DiscussionKey      string         `json:"discussionKey,omitempty"` // 合并路由绑定后的目标 Posse 群聊 key
+	WorkspaceID        string         `json:"workspaceId,omitempty"`
+	Agent              string         `json:"agent,omitempty"`
+	Model              string         `json:"model,omitempty"`
+	Effort             string         `json:"effort,omitempty"`
+	PermissionMode     string         `json:"permissionMode,omitempty"` // ask | skip
+	Role               string         `json:"role,omitempty"`
+	TriggerPolicy      string         `json:"triggerPolicy,omitempty"`     // self | allowlist | group
+	GroupContextCount  int            `json:"groupContextCount,omitempty"` // 群聊 @ 触发时自动附带的最近 N 条群消息（0=关闭，最多 50）
+	AllowedUsers       []string       `json:"allowedUsers,omitempty"`
+	AllowedChats       []string       `json:"allowedChats,omitempty"`
+	ReadOnlyHosts      []string       `json:"readOnlyHosts,omitempty"`  // 允许 curl /api/0/ 只读查询的域名白名单（默认空 = 不放行任何 curl）
+	TrustedScripts     []string       `json:"trustedScripts,omitempty"` // 主人显式信任的脚本绝对路径或目录（目录以 / 结尾）
+	Chats              []ChatOverride `json:"chats,omitempty"`          // 按群覆写配置（单机器人分身）
+	NoMentionPolicy    string         `json:"-"`                        // 运行期 EffectiveForChat 合并后的免 @ 策略（off | all | allowlist）
+	NoMentionAllowlist []string       `json:"-"`                        // 运行期 EffectiveForChat 合并后的免 @ 白名单
 }
 
 // UnmarshalJSON 兼容旧版 lark-bots.json 中应用层的 roleId 字段，平滑迁移到 TargetBotID。
@@ -281,6 +320,25 @@ func NormalizeChatOverride(c ChatOverride) ChatOverride {
 	default:
 		c.TriggerPolicy = ""
 	}
+	c.AllowedUsers = cleanIDs(c.AllowedUsers)
+	switch strings.ToLower(strings.TrimSpace(c.NoMentionPolicy)) {
+	case NoMentionAllowlist:
+		c.NoMention = true
+		c.NoMentionPolicy = NoMentionAllowlist
+	case NoMentionAll:
+		c.NoMention = true
+		c.NoMentionPolicy = NoMentionAll
+	case NoMentionOff:
+		c.NoMention = false
+		c.NoMentionPolicy = ""
+	default:
+		if c.NoMention {
+			c.NoMentionPolicy = NoMentionAll
+		} else {
+			c.NoMentionPolicy = ""
+		}
+	}
+	c.NoMentionAllowlist = cleanIDs(c.NoMentionAllowlist)
 	if c.Role != nil {
 		v := strings.TrimSpace(*c.Role)
 		c.Role = &v
@@ -382,10 +440,12 @@ func (b BotConfig) ChatOverrideOf(chatID string) (ChatOverride, bool) {
 	return ChatOverride{}, false
 }
 
-// EffectiveForChat 将该群的覆写字段合并到机器人配置，并返回是否免 @（noMention）。
-// 注意：ReadOnlyHosts / TrustedScripts / AllowedChats / AllowedUsers 保持机器人级硬边界。
+// EffectiveForChat 将该群的覆写字段合并到机器人配置，并返回是否启用了免 @（含全部免 @ 与仅白名单免 @）。
+// 注意：ReadOnlyHosts / TrustedScripts / AllowedChats 保持机器人级硬边界；AllowedUsers 支持按群覆写（留空则继承应用级）。
 func (b BotConfig) EffectiveForChat(chatID string) (eff BotConfig, noMention bool) {
 	eff = NormalizeBot(b)
+	eff.NoMentionPolicy = NoMentionOff
+	eff.NoMentionAllowlist = nil
 	ov, ok := eff.ChatOverrideOf(chatID)
 	if !ok {
 		return eff, false
@@ -425,10 +485,22 @@ func (b BotConfig) EffectiveForChat(chatID string) (eff BotConfig, noMention boo
 	if ov.TriggerPolicy != "" {
 		eff.TriggerPolicy = ov.TriggerPolicy
 	}
+	if len(ov.AllowedUsers) > 0 {
+		eff.AllowedUsers = append([]string(nil), ov.AllowedUsers...)
+	}
+	nmPolicy := ov.EffectiveNoMentionPolicy()
+	eff.NoMentionPolicy = nmPolicy
+	if len(ov.NoMentionAllowlist) > 0 {
+		eff.NoMentionAllowlist = append([]string(nil), ov.NoMentionAllowlist...)
+	}
 	if ov.GroupContextCount != nil {
 		eff.GroupContextCount = *ov.GroupContextCount
+	} else if nmPolicy == NoMentionAll {
+		// 全群免 @ 模式下每条消息都会进入会话，未显式覆写时自动跳过拉取群聊近期上下文，避免重复注入；
+		// 仅白名单免 @ 模式下非白名单消息不会进会话，保留继承配置以便增量补齐上下文。
+		eff.GroupContextCount = 0
 	}
-	return eff, ov.NoMention
+	return eff, nmPolicy != NoMentionOff
 }
 
 func cleanHosts(in []string) []string {
@@ -648,21 +720,25 @@ func evalPathWithMissingSuffix(clean string) (string, bool) {
 	}
 }
 
+// AllowsChat 判断该机器人是否允许在指定群/会话生效（AllowedChats 为空表示不限群）。
+func (b BotConfig) AllowsChat(chatID string) bool {
+	if len(b.AllowedChats) == 0 || chatID == "" {
+		return true
+	}
+	for _, c := range b.AllowedChats {
+		if c == chatID {
+			return true
+		}
+	}
+	return false
+}
+
 func (b BotConfig) AllowsTrigger(senderOpenID, ownerOpenID, chatID string) bool {
 	if senderOpenID == "" {
 		return false
 	}
-	if len(b.AllowedChats) > 0 && chatID != "" {
-		ok := false
-		for _, c := range b.AllowedChats {
-			if c == chatID {
-				ok = true
-				break
-			}
-		}
-		if !ok {
-			return false
-		}
+	if !b.AllowsChat(chatID) {
+		return false
 	}
 	if ownerOpenID != "" && senderOpenID == ownerOpenID {
 		return true
@@ -686,28 +762,68 @@ func (b BotConfig) AllowsTrigger(senderOpenID, ownerOpenID, chatID string) bool 
 // AllowsBotTrigger 判断免 @ 群中是否允许来自其他机器人/应用的消息触发自主判断。
 // 仅在全群开放（group）或白名单显式包含该发送者 ID 时放行；私人模式（self）始终拒绝。
 func (b BotConfig) AllowsBotTrigger(senderID, chatID string) bool {
-	if len(b.AllowedChats) > 0 && chatID != "" {
-		ok := false
-		for _, c := range b.AllowedChats {
-			if c == chatID {
-				ok = true
-				break
-			}
-		}
-		if !ok {
-			return false
-		}
+	return b.AllowsAnyBotTrigger(chatID, senderID)
+}
+
+// AllowsAnyBotTrigger 判断任一候选发送者 ID（如事件 open_id 与 GetMessage 返回的 app_id）是否满足机器人触发权限。
+func (b BotConfig) AllowsAnyBotTrigger(chatID string, senderIDs ...string) bool {
+	if !b.AllowsChat(chatID) {
+		return false
 	}
 	switch b.TriggerPolicy {
 	case TriggerGroup:
 		return true
 	case TriggerAllowlist:
-		if senderID == "" {
-			return false
+		for _, sid := range senderIDs {
+			sid = strings.TrimSpace(sid)
+			if sid == "" {
+				continue
+			}
+			for _, u := range b.AllowedUsers {
+				if u == sid {
+					return true
+				}
+			}
 		}
-		for _, u := range b.AllowedUsers {
-			if u == senderID {
+		return false
+	default:
+		return false
+	}
+}
+
+// EffectiveNoMentionPolicy 返回合并后的免 @ 策略（off | all | allowlist）。
+func (b BotConfig) EffectiveNoMentionPolicy() string {
+	switch b.NoMentionPolicy {
+	case NoMentionAll, NoMentionAllowlist:
+		return b.NoMentionPolicy
+	default:
+		return NoMentionOff
+	}
+}
+
+// AllowsNoMention 判断指定发送者是否可以在该群免 @ 触发（仍受 AllowsTrigger / AllowsBotTrigger 约束）。
+func (b BotConfig) AllowsNoMention(senderID, ownerOpenID string, isBot bool) bool {
+	return b.AllowsAnyNoMention(ownerOpenID, isBot, senderID)
+}
+
+// AllowsAnyNoMention 判断任一候选发送者 ID 是否满足免 @ 策略（支持机器人同时比对 open_id 与 app_id）。
+func (b BotConfig) AllowsAnyNoMention(ownerOpenID string, isBot bool, senderIDs ...string) bool {
+	switch b.EffectiveNoMentionPolicy() {
+	case NoMentionAll:
+		return true
+	case NoMentionAllowlist:
+		for _, sid := range senderIDs {
+			sid = strings.TrimSpace(sid)
+			if sid == "" {
+				continue
+			}
+			if !isBot && ownerOpenID != "" && sid == ownerOpenID {
 				return true
+			}
+			for _, u := range b.NoMentionAllowlist {
+				if u == sid {
+					return true
+				}
 			}
 		}
 		return false

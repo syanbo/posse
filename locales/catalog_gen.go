@@ -33559,6 +33559,24 @@ func (msgs Messages) LarkGroupContextCount(count int) string {
 	return Catalog.Format(msgs.locale, "larkGroupContextCount", map[string]any{"count": count})
 }
 
+// LarkChatGroupContextNoMentionHint says "Full no-@ groups skip fetching recent context by default. Pick a count explicitly to include missed messages."
+// in the language the app shows.
+//
+// Helper hint shown under Group Recent Context in a group persona editor
+// when No-@ is set to all and context count inherits default.
+func LarkChatGroupContextNoMentionHint() string {
+	return In(i18n.Locale()).LarkChatGroupContextNoMentionHint()
+}
+
+// LarkChatGroupContextNoMentionHint says "Full no-@ groups skip fetching recent context by default. Pick a count explicitly to include missed messages."
+// in the language of msgs.
+//
+// Helper hint shown under Group Recent Context in a group persona editor
+// when No-@ is set to all and context count inherits default.
+func (msgs Messages) LarkChatGroupContextNoMentionHint() string {
+	return Catalog.Format(msgs.locale, "larkChatGroupContextNoMentionHint", nil)
+}
+
 // LarkFieldRole says "Role & Instructions"
 // in the language the app shows.
 //
@@ -33729,6 +33747,24 @@ func (msgs Messages) LarkChatNoMentionBadge() string {
 	return Catalog.Format(msgs.locale, "larkChatNoMentionBadge", nil)
 }
 
+// LarkChatNoMentionAllowlistBadge says "Allowlist No-@"
+// in the language the app shows.
+//
+// Compact badge indicating only allowlisted users or bots can trigger
+// without @mention.
+func LarkChatNoMentionAllowlistBadge() string {
+	return In(i18n.Locale()).LarkChatNoMentionAllowlistBadge()
+}
+
+// LarkChatNoMentionAllowlistBadge says "Allowlist No-@"
+// in the language of msgs.
+//
+// Compact badge indicating only allowlisted users or bots can trigger
+// without @mention.
+func (msgs Messages) LarkChatNoMentionAllowlistBadge() string {
+	return Catalog.Format(msgs.locale, "larkChatNoMentionAllowlistBadge", nil)
+}
+
 // LarkChatPickLabel says "Joined Feishu Groups"
 // in the language the app shows.
 //
@@ -33874,29 +33910,205 @@ func (msgs Messages) LarkInherit() string {
 // LarkChatNoMention says "Direct Mode (No @ Required)"
 // in the language the app shows.
 //
-// Switch label for allowing unmentioned messages in a group.
+// Label for allowing unmentioned messages in a group.
 func LarkChatNoMention() string { return In(i18n.Locale()).LarkChatNoMention() }
 
 // LarkChatNoMention says "Direct Mode (No @ Required)"
 // in the language of msgs.
 //
-// Switch label for allowing unmentioned messages in a group.
+// Label for allowing unmentioned messages in a group.
 func (msgs Messages) LarkChatNoMention() string {
 	return Catalog.Format(msgs.locale, "larkChatNoMention", nil)
+}
+
+// LarkChatNoMentionAll says "Anyone Allowed"
+// in the language the app shows.
+//
+// Option allowing anyone who passes trigger policy to trigger without
+// @mention.
+func LarkChatNoMentionAll() string { return In(i18n.Locale()).LarkChatNoMentionAll() }
+
+// LarkChatNoMentionAll says "Anyone Allowed"
+// in the language of msgs.
+//
+// Option allowing anyone who passes trigger policy to trigger without
+// @mention.
+func (msgs Messages) LarkChatNoMentionAll() string {
+	return Catalog.Format(msgs.locale, "larkChatNoMentionAll", nil)
+}
+
+// LarkChatNoMentionAllowlist says "Allowlist Only"
+// in the language the app shows.
+//
+// Option allowing only owner and allowlisted users/bots to trigger without
+// @mention.
+func LarkChatNoMentionAllowlist() string { return In(i18n.Locale()).LarkChatNoMentionAllowlist() }
+
+// LarkChatNoMentionAllowlist says "Allowlist Only"
+// in the language of msgs.
+//
+// Option allowing only owner and allowlisted users/bots to trigger without
+// @mention.
+func (msgs Messages) LarkChatNoMentionAllowlist() string {
+	return Catalog.Format(msgs.locale, "larkChatNoMentionAllowlist", nil)
 }
 
 // LarkChatNoMentionHint says "Let the bot decide whether to reply without @mentioning it (requires group all-messages permission; include-bot group…"
 // in the language the app shows.
 //
-// Helper text under the Direct Mode switch.
+// Helper text under the Direct Mode setting.
 func LarkChatNoMentionHint() string { return In(i18n.Locale()).LarkChatNoMentionHint() }
 
 // LarkChatNoMentionHint says "Let the bot decide whether to reply without @mentioning it (requires group all-messages permission; include-bot group…"
 // in the language of msgs.
 //
-// Helper text under the Direct Mode switch.
+// Helper text under the Direct Mode setting.
 func (msgs Messages) LarkChatNoMentionHint() string {
 	return Catalog.Format(msgs.locale, "larkChatNoMentionHint", nil)
+}
+
+// LarkChatNoMentionAllowlistHint says "Only you and the listed users/bots can trigger without @mention; other allowed members can still @mention the bot."
+// in the language the app shows.
+//
+// Helper hint shown when no-mention mode is set to allowlist only.
+func LarkChatNoMentionAllowlistHint() string {
+	return In(i18n.Locale()).LarkChatNoMentionAllowlistHint()
+}
+
+// LarkChatNoMentionAllowlistHint says "Only you and the listed users/bots can trigger without @mention; other allowed members can still @mention the bot."
+// in the language of msgs.
+//
+// Helper hint shown when no-mention mode is set to allowlist only.
+func (msgs Messages) LarkChatNoMentionAllowlistHint() string {
+	return Catalog.Format(msgs.locale, "larkChatNoMentionAllowlistHint", nil)
+}
+
+// LarkChatNoMentionSelfWarn says "Trigger policy is currently Owner Only. Switch it to Allowlist or Anyone in Group so listed members/bots can trigger."
+// in the language the app shows.
+//
+// Warning shown when no-mention allowlist is configured while effective
+// trigger policy is still Owner Only.
+func LarkChatNoMentionSelfWarn() string { return In(i18n.Locale()).LarkChatNoMentionSelfWarn() }
+
+// LarkChatNoMentionSelfWarn says "Trigger policy is currently Owner Only. Switch it to Allowlist or Anyone in Group so listed members/bots can trigger."
+// in the language of msgs.
+//
+// Warning shown when no-mention allowlist is configured while effective
+// trigger policy is still Owner Only.
+func (msgs Messages) LarkChatNoMentionSelfWarn() string {
+	return Catalog.Format(msgs.locale, "larkChatNoMentionSelfWarn", nil)
+}
+
+// LarkAllowlistPlaceholder says "Enter user open_id (ou_…) or bot app_id (cli_…), comma-separated…"
+// in the language the app shows.
+//
+// Placeholder for the allowlist ID input field.
+func LarkAllowlistPlaceholder() string { return In(i18n.Locale()).LarkAllowlistPlaceholder() }
+
+// LarkAllowlistPlaceholder says "Enter user open_id (ou_…) or bot app_id (cli_…), comma-separated…"
+// in the language of msgs.
+//
+// Placeholder for the allowlist ID input field.
+func (msgs Messages) LarkAllowlistPlaceholder() string {
+	return Catalog.Format(msgs.locale, "larkAllowlistPlaceholder", nil)
+}
+
+// LarkAllowlistAdd says "Add"
+// in the language the app shows.
+//
+// Button to add entered user or bot IDs to an allowlist.
+func LarkAllowlistAdd() string { return In(i18n.Locale()).LarkAllowlistAdd() }
+
+// LarkAllowlistAdd says "Add"
+// in the language of msgs.
+//
+// Button to add entered user or bot IDs to an allowlist.
+func (msgs Messages) LarkAllowlistAdd() string {
+	return Catalog.Format(msgs.locale, "larkAllowlistAdd", nil)
+}
+
+// LarkAllowlistOwnerHint says "You are always allowed. Paste ou_… / cli_… IDs or pick from group members and bots."
+// in the language the app shows.
+//
+// Helper hint for a trigger or no-mention allowlist editor.
+func LarkAllowlistOwnerHint() string { return In(i18n.Locale()).LarkAllowlistOwnerHint() }
+
+// LarkAllowlistOwnerHint says "You are always allowed. Paste ou_… / cli_… IDs or pick from group members and bots."
+// in the language of msgs.
+//
+// Helper hint for a trigger or no-mention allowlist editor.
+func (msgs Messages) LarkAllowlistOwnerHint() string {
+	return Catalog.Format(msgs.locale, "larkAllowlistOwnerHint", nil)
+}
+
+// LarkAllowlistInheritHint says "Leave empty to inherit the Feishu app’s allowlist, or add IDs to override for this group."
+// in the language the app shows.
+//
+// Helper hint for per-group trigger allowlist inheritance.
+func LarkAllowlistInheritHint() string { return In(i18n.Locale()).LarkAllowlistInheritHint() }
+
+// LarkAllowlistInheritHint says "Leave empty to inherit the Feishu app’s allowlist, or add IDs to override for this group."
+// in the language of msgs.
+//
+// Helper hint for per-group trigger allowlist inheritance.
+func (msgs Messages) LarkAllowlistInheritHint() string {
+	return Catalog.Format(msgs.locale, "larkAllowlistInheritHint", nil)
+}
+
+// LarkAllowlistLoadSenders says "Load Members"
+// in the language the app shows.
+//
+// Button to load group members and bots from the selected Feishu group.
+func LarkAllowlistLoadSenders() string { return In(i18n.Locale()).LarkAllowlistLoadSenders() }
+
+// LarkAllowlistLoadSenders says "Load Members"
+// in the language of msgs.
+//
+// Button to load group members and bots from the selected Feishu group.
+func (msgs Messages) LarkAllowlistLoadSenders() string {
+	return Catalog.Format(msgs.locale, "larkAllowlistLoadSenders", nil)
+}
+
+// LarkAllowlistLoadingSenders says "Loading group members and bots…"
+// in the language the app shows.
+//
+// Loading text while fetching group members and bots.
+func LarkAllowlistLoadingSenders() string { return In(i18n.Locale()).LarkAllowlistLoadingSenders() }
+
+// LarkAllowlistLoadingSenders says "Loading group members and bots…"
+// in the language of msgs.
+//
+// Loading text while fetching group members and bots.
+func (msgs Messages) LarkAllowlistLoadingSenders() string {
+	return Catalog.Format(msgs.locale, "larkAllowlistLoadingSenders", nil)
+}
+
+// LarkAllowlistNoSenders says "No other members or bots found in this group. You can still enter IDs manually."
+// in the language the app shows.
+//
+// Empty state when recent group messages contain no other senders.
+func LarkAllowlistNoSenders() string { return In(i18n.Locale()).LarkAllowlistNoSenders() }
+
+// LarkAllowlistNoSenders says "No other members or bots found in this group. You can still enter IDs manually."
+// in the language of msgs.
+//
+// Empty state when recent group messages contain no other senders.
+func (msgs Messages) LarkAllowlistNoSenders() string {
+	return Catalog.Format(msgs.locale, "larkAllowlistNoSenders", nil)
+}
+
+// LarkAllowlistBotTag says "Bot"
+// in the language the app shows.
+//
+// Short tag marking a bot sender in the allowlist picker.
+func LarkAllowlistBotTag() string { return In(i18n.Locale()).LarkAllowlistBotTag() }
+
+// LarkAllowlistBotTag says "Bot"
+// in the language of msgs.
+//
+// Short tag marking a bot sender in the allowlist picker.
+func (msgs Messages) LarkAllowlistBotTag() string {
+	return Catalog.Format(msgs.locale, "larkAllowlistBotTag", nil)
 }
 
 // LarkChatEffectHint says "Changes take effect on the next message."

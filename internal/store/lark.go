@@ -99,8 +99,9 @@ type LarkBinding struct {
 	Agent          string    `json:"agent,omitempty"`
 	PermissionMode string    `json:"permissionMode,omitempty"` // ask | skip
 	Active         bool      `json:"active"`
-	Exclusive      bool      `json:"exclusive,omitempty"` // true 表示由飞书自动新建的专属讨论，/new 可直接归档换新
-	IsOwner        bool      `json:"isOwner,omitempty"`   // true 表示本机主人发起的绑定（仅主人 p2p 允许与桌面 1:1 双向同步）
+	Exclusive      bool      `json:"exclusive,omitempty"`    // true 表示由飞书自动新建的专属讨论，/new 可直接归档换新
+	IsOwner        bool      `json:"isOwner,omitempty"`      // true 表示本机主人发起的绑定（仅主人 p2p 允许与桌面 1:1 双向同步）
+	LastCtxMsgID   string    `json:"lastCtxMsgId,omitempty"` // 该绑定最近一次已入库 Posse 讨论的飞书群消息 ID（用于群聊上下文增量拉取）
 	CreatedAt      time.Time `json:"createdAt"`
 	UpdatedAt      time.Time `json:"updatedAt"`
 }
@@ -121,7 +122,7 @@ type LarkCard struct {
 	UpdatedAt     time.Time `json:"updatedAt"`
 }
 
-const larkBindingCols = `id, bot_id, chat_id, chat_type, discussion_key, member_id, workspace_id, agent, permission_mode, active, exclusive, is_owner, created_at, updated_at`
+const larkBindingCols = `id, bot_id, chat_id, chat_type, discussion_key, member_id, workspace_id, agent, permission_mode, active, exclusive, is_owner, last_ctx_msg_id, created_at, updated_at`
 
 func (s *Store) ActiveLarkBinding(botID, chatID string) (LarkBinding, error) {
 	return scanLarkBinding(s.reader().QueryRow(`
@@ -190,8 +191,8 @@ func (s *Store) SaveLarkBinding(b LarkBinding) error {
 		isOwner = 1
 	}
 	_, err := s.db.Exec(`
-		INSERT INTO lark_bindings(id, bot_id, chat_id, chat_type, thread_key, discussion_key, member_id, workspace_id, agent, permission_mode, active, exclusive, is_owner, created_at, updated_at)
-		VALUES(?,?,?,?,'',?,?,?,?,?,?,?,?,?,?)
+		INSERT INTO lark_bindings(id, bot_id, chat_id, chat_type, thread_key, discussion_key, member_id, workspace_id, agent, permission_mode, active, exclusive, is_owner, last_ctx_msg_id, created_at, updated_at)
+		VALUES(?,?,?,?,'',?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET
 			member_id=excluded.member_id,
 			workspace_id=excluded.workspace_id,
@@ -200,8 +201,19 @@ func (s *Store) SaveLarkBinding(b LarkBinding) error {
 			active=excluded.active,
 			exclusive=excluded.exclusive,
 			is_owner=excluded.is_owner,
+			last_ctx_msg_id=CASE WHEN excluded.last_ctx_msg_id!='' THEN excluded.last_ctx_msg_id ELSE lark_bindings.last_ctx_msg_id END,
 			updated_at=excluded.updated_at`,
-		b.ID, b.BotID, b.ChatID, b.ChatType, b.DiscussionKey, b.MemberID, b.WorkspaceID, b.Agent, b.PermissionMode, act, excl, isOwner, ms(b.CreatedAt), ms(b.UpdatedAt))
+		b.ID, b.BotID, b.ChatID, b.ChatType, b.DiscussionKey, b.MemberID, b.WorkspaceID, b.Agent, b.PermissionMode, act, excl, isOwner, b.LastCtxMsgID, ms(b.CreatedAt), ms(b.UpdatedAt))
+	return err
+}
+
+// UpdateLarkBindingLastCtxMsgID 推进飞书绑定的群聊上下文水位，不覆盖其他绑定字段。
+func (s *Store) UpdateLarkBindingLastCtxMsgID(id, msgID string) error {
+	if id == "" || msgID == "" {
+		return nil
+	}
+	_, err := s.db.Exec(`UPDATE lark_bindings SET last_ctx_msg_id=?, updated_at=? WHERE id=?`,
+		msgID, ms(time.Now()), id)
 	return err
 }
 
@@ -222,7 +234,7 @@ func scanLarkBinding(row interface{ Scan(...any) error }) (LarkBinding, error) {
 	var b LarkBinding
 	var act, excl, isOwner int
 	var created, updated int64
-	err := row.Scan(&b.ID, &b.BotID, &b.ChatID, &b.ChatType, &b.DiscussionKey, &b.MemberID, &b.WorkspaceID, &b.Agent, &b.PermissionMode, &act, &excl, &isOwner, &created, &updated)
+	err := row.Scan(&b.ID, &b.BotID, &b.ChatID, &b.ChatType, &b.DiscussionKey, &b.MemberID, &b.WorkspaceID, &b.Agent, &b.PermissionMode, &act, &excl, &isOwner, &b.LastCtxMsgID, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return b, ErrNotFound
 	}

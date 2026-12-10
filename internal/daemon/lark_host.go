@@ -964,6 +964,10 @@ func (h larkHost) MarkEvent(botID, eventKey string) (bool, error) {
 	return h.d.store.MarkLarkEvent(botID, eventKey, time.Now())
 }
 
+func (h larkHost) MarkBindingContext(bindingID, msgID string) error {
+	return h.d.store.UpdateLarkBindingLastCtxMsgID(bindingID, msgID)
+}
+
 func (h larkHost) MutateChatOverride(botID, chatID string, mutate func(*lark.ChatOverride)) (lark.BotConfig, error) {
 	return h.d.mutateLarkChatOverride(botID, chatID, mutate)
 }

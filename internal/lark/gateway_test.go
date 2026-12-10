@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -195,9 +196,11 @@ type fakeHost struct {
 	lastOwner          bool
 	lastActionSourceID string
 	replies            map[string]string
+	postErr            error
 	postActionErr      error
 	postActionHook     func(binding store.LarkBinding, sourceExecID, body string, isOwner bool) ([]string, error)
 	termExec           map[string]string
+	nextBindingSeq     int
 }
 
 func newFakeHost() *fakeHost {
@@ -226,8 +229,9 @@ func (h *fakeHost) EnsureDiscussion(bot BotConfig, chatID, chatType, _ string, i
 	if b, ok := h.bindings[k]; ok && b.Active {
 		return b, nil
 	}
+	h.nextBindingSeq++
 	b := store.LarkBinding{
-		ID: "lb_1", BotID: bot.ID, ChatID: chatID, ChatType: chatType,
+		ID: fmt.Sprintf("lb_%d", h.nextBindingSeq), BotID: bot.ID, ChatID: chatID, ChatType: chatType,
 		DiscussionKey: "self/d_" + chatID, MemberID: "mb_1", WorkspaceID: bot.WorkspaceID,
 		Agent: bot.Agent, PermissionMode: bot.PermissionMode, Active: true, IsOwner: isOwner,
 	}
@@ -325,6 +329,9 @@ func (h *fakeHost) SyncTarget(discKey, execID string, _ bool) (store.LarkBinding
 func (h *fakeHost) PostFromLark(b store.LarkBinding, body, metaHeader string, atts []string, isOwner bool) ([]string, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.postErr != nil {
+		return nil, h.postErr
+	}
 	h.posted = append(h.posted, metaHeader+"\n"+body)
 	h.lastBody = body
 	h.lastMeta = metaHeader
@@ -511,6 +518,19 @@ func (h *fakeHost) MarkEvent(botID, eventKey string) (bool, error) {
 	}
 	h.events[k] = true
 	return true, nil
+}
+
+func (h *fakeHost) MarkBindingContext(bindingID, msgID string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for k, b := range h.bindings {
+		if b.ID == bindingID {
+			b.LastCtxMsgID = msgID
+			h.bindings[k] = b
+			return nil
+		}
+	}
+	return nil
 }
 
 func TestGatewayMessageSecurityCommandsAndReverseSync(t *testing.T) {
@@ -711,6 +731,401 @@ func TestGatewayParentExpansionAndGroupContext(t *testing.T) {
 	}
 	if strings.Count(got, "Android 710 login crash stacktrace") != 1 {
 		t.Fatalf("parent message should not be duplicated in recent group context: %s", got)
+	}
+}
+
+func TestGatewayGroupContextIncrementalAndNoMentionSkip(t *testing.T) {
+	// 1. 免 @ 群未显式覆写 GroupContextCount 时自动跳过拉取；显式覆写时正常生效
+	ctxTen := 10
+	bot := NormalizeBot(BotConfig{
+		ID:                "lbot_inc",
+		Name:              "Works Triage",
+		Profile:           "bot-a",
+		Enabled:           true,
+		WorkspaceID:       "w_works",
+		Agent:             "antigravity",
+		TriggerPolicy:     TriggerGroup,
+		GroupContextCount: 20,
+		Chats: []ChatOverride{
+			{ChatID: "oc_nm_inherit", NoMention: true},
+			{ChatID: "oc_nm_explicit", NoMention: true, GroupContextCount: &ctxTen},
+		},
+	})
+	if eff, nm := bot.EffectiveForChat("oc_nm_inherit"); !nm || eff.GroupContextCount != 0 {
+		t.Fatalf("no-mention inherit should skip group context, got nm=%v count=%d", nm, eff.GroupContextCount)
+	}
+	if eff, nm := bot.EffectiveForChat("oc_nm_explicit"); !nm || eff.GroupContextCount != 10 {
+		t.Fatalf("no-mention explicit override should keep count=10, got nm=%v count=%d", nm, eff.GroupContextCount)
+	}
+
+	fc := &fakeIdentityClient{
+		ident: BotIdentity{BotOpenID: "ou_self_bot", BotAppID: "cli_self_bot", BotAppName: "Works Triage"},
+		fakeClient: fakeClient{
+			recentMsgs: []FetchedMessage{
+				{MessageID: "om_nm_1", CreateTime: "10:01", Content: "ping"},
+				{MessageID: "om_nm_0", CreateTime: "10:00", Content: "earlier noise"},
+			},
+		},
+	}
+	fh := newFakeHost()
+	gw := NewGateway(t.TempDir(), fc, fh)
+	gw.Reload(Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
+	gw.runners[bot.ID] = &botRunner{cfg: bot}
+
+	// 免 @ 继承默认：不调用 ListRecentMessages，也不注入 earlier noise
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_nm_1", ChatID: "oc_nm_inherit", ChatType: "group",
+		SenderID: "ou_owner", Content: "ping",
+	})
+	if fc.recentCalls != 0 {
+		t.Fatalf("expected 0 recent list calls for no-mention inherited group, got %d", fc.recentCalls)
+	}
+	if strings.Contains(fh.lastMeta, "earlier noise") {
+		t.Fatalf("unexpected recent context in no-mention inherited group: %s", fh.lastMeta)
+	}
+
+	// 2. 需 @ 普通群：连续多轮只拉上次进 Posse 之后未入库的增量消息
+	m1 := FetchedMessage{MessageID: "om_1", CreateTime: "10:00", Content: "user hit 502"}
+	m1.Sender.Name = "Bob"
+	m2 := FetchedMessage{MessageID: "om_2", CreateTime: "10:01", Content: "also happens on iOS"}
+	m2.Sender.Name = "Carol"
+	mTrig1 := FetchedMessage{MessageID: "om_t1", CreateTime: "10:02", Content: "@Works Triage check"}
+	mTrig1.Sender.Name = "Owner"
+
+	fc.recentMsgs = []FetchedMessage{mTrig1, m2, m1}
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_t1", ChatID: "oc_norm", ChatType: "group",
+		SenderID: "ou_owner", Content: "@Works Triage check", Mentions: []MessageMention{{Name: "Works Triage"}},
+	})
+	if !strings.Contains(fh.lastMeta, "user hit 502") || !strings.Contains(fh.lastMeta, "also happens on iOS") {
+		t.Fatalf("round 1 should include m1 and m2, got:\n%s", fh.lastMeta)
+	}
+
+	// 第 2 轮：中间有本网关发出的卡片、本机器人文本回复，以及 2 条同事新消息
+	_ = fh.SaveCard(store.LarkCard{Kind: "result", RefID: "x_r1", BotID: bot.ID, ChatID: "oc_norm", CardMsgID: "om_bot_card"})
+	mBotCard := FetchedMessage{MessageID: "om_bot_card", MsgType: "interactive", CreateTime: "10:03", Content: `{"title":"Works Triage"}`}
+	mBotSelf := FetchedMessage{MessageID: "om_bot_self", CreateTime: "10:03", Content: "bot echo text"}
+	mBotSelf.Sender.ID = "ou_self_bot"
+	m3 := FetchedMessage{MessageID: "om_3", CreateTime: "10:04", Content: "trace id is tr_999"}
+	m3.Sender.Name = "Dave"
+	mTrig2 := FetchedMessage{MessageID: "om_t2", CreateTime: "10:05", Content: "@Works Triage follow up"}
+	mTrig2.Sender.Name = "Owner"
+
+	fc.recentMsgs = []FetchedMessage{mTrig2, m3, mBotSelf, mBotCard, mTrig1, m2, m1}
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_t2", ChatID: "oc_norm", ChatType: "group",
+		SenderID: "ou_owner", Content: "@Works Triage follow up", Mentions: []MessageMention{{Name: "Works Triage"}},
+	})
+	if !strings.Contains(fh.lastMeta, "trace id is tr_999") {
+		t.Fatalf("round 2 should include new message m3, got:\n%s", fh.lastMeta)
+	}
+	for _, forbidden := range []string{"user hit 502", "also happens on iOS", "bot echo text", "[Card] Works Triage"} {
+		if strings.Contains(fh.lastMeta, forbidden) {
+			t.Fatalf("round 2 should not repeat %q, got:\n%s", forbidden, fh.lastMeta)
+		}
+	}
+
+	// 第 3 轮：中间只有本机器人回复，没有任何新群消息 -> 不附带 Recent group messages
+	mBotReply2 := FetchedMessage{MessageID: "om_bot_r2", CreateTime: "10:06", Content: "done"}
+	mBotReply2.Sender.ID = "ou_self_bot"
+	mTrig3 := FetchedMessage{MessageID: "om_t3", CreateTime: "10:07", Content: "@Works Triage thanks"}
+	fc.recentMsgs = []FetchedMessage{mTrig3, mBotReply2, mTrig2, m3, mTrig1, m2, m1}
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_t3", ChatID: "oc_norm", ChatType: "group",
+		SenderID: "ou_owner", Content: "@Works Triage thanks", Mentions: []MessageMention{{Name: "Works Triage"}},
+	})
+	if strings.Contains(fh.lastMeta, "[Recent group messages") {
+		t.Fatalf("round 3 with no new group messages should omit recent context block, got:\n%s", fh.lastMeta)
+	}
+
+	// 第 4 轮：上轮水位 om_t3 被撤回（Deleted=true），其后有新消息 m4 -> 依然在 om_t3 处准确截断
+	mTrig3Deleted := mTrig3
+	mTrig3Deleted.Deleted = true
+	m4 := FetchedMessage{MessageID: "om_4", CreateTime: "10:08", Content: "new alert after recall"}
+	m4.Sender.Name = "Eve"
+	mTrig4 := FetchedMessage{MessageID: "om_t4", CreateTime: "10:09", Content: "@Works Triage check"}
+	fc.recentMsgs = []FetchedMessage{mTrig4, m4, mTrig3Deleted, mTrig2, m3, m1}
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_t4", ChatID: "oc_norm", ChatType: "group",
+		SenderID: "ou_owner", Content: "@Works Triage check", Mentions: []MessageMention{{Name: "Works Triage"}},
+	})
+	if !strings.Contains(fh.lastMeta, "new alert after recall") {
+		t.Fatalf("round 4 should include m4, got:\n%s", fh.lastMeta)
+	}
+	if strings.Contains(fh.lastMeta, "trace id is tr_999") || strings.Contains(fh.lastMeta, "user hit 502") {
+		t.Fatalf("round 4 should stop at deleted watermark om_t3, got:\n%s", fh.lastMeta)
+	}
+
+	// 5. PostFromLark 失败时不推进水位，下一轮重试仍能补齐未入库消息
+	m5 := FetchedMessage{MessageID: "om_5", CreateTime: "10:10", Content: "unsent context before error"}
+	m5.Sender.Name = "Frank"
+	mTrig5Fail := FetchedMessage{MessageID: "om_t5_fail", CreateTime: "10:11", Content: "@Works Triage fail"}
+	fc.recentMsgs = []FetchedMessage{mTrig5Fail, m5, mTrig4, m4}
+	fh.postErr = errors.New("temporary post failure")
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_t5_fail", ChatID: "oc_norm", ChatType: "group",
+		SenderID: "ou_owner", Content: "@Works Triage fail", Mentions: []MessageMention{{Name: "Works Triage"}},
+	})
+	fh.postErr = nil
+	mTrig5OK := FetchedMessage{MessageID: "om_t5_ok", CreateTime: "10:12", Content: "@Works Triage retry"}
+	fc.recentMsgs = []FetchedMessage{mTrig5OK, mTrig5Fail, m5, mTrig4, m4}
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_t5_ok", ChatID: "oc_norm", ChatType: "group",
+		SenderID: "ou_owner", Content: "@Works Triage retry", Mentions: []MessageMention{{Name: "Works Triage"}},
+	})
+	if !strings.Contains(fh.lastMeta, "unsent context before error") {
+		t.Fatalf("retry after failed PostFromLark should still include m5, got:\n%s", fh.lastMeta)
+	}
+	if strings.Contains(fh.lastMeta, "new alert after recall") {
+		t.Fatalf("retry should still stop at om_t4 watermark, got:\n%s", fh.lastMeta)
+	}
+
+	// 6. 模拟重启：全新 Gateway 实例（空内存 ctxIngested），通过持久化 LastCtxMsgID 依然只拉增量
+	gwRestart := NewGateway(t.TempDir(), fc, fh)
+	gwRestart.Reload(Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
+	m6 := FetchedMessage{MessageID: "om_6", CreateTime: "10:13", Content: "after restart msg"}
+	m6.Sender.Name = "Grace"
+	mTrig6 := FetchedMessage{MessageID: "om_t6", CreateTime: "10:14", Content: "@Works Triage after restart"}
+	fc.recentMsgs = []FetchedMessage{mTrig6, m6, mTrig5OK, m5, mTrig4}
+	gwRestart.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_t6", ChatID: "oc_norm", ChatType: "group",
+		SenderID: "ou_owner", Content: "@Works Triage after restart", Mentions: []MessageMention{{Name: "Works Triage"}},
+	})
+	if !strings.Contains(fh.lastMeta, "after restart msg") {
+		t.Fatalf("post-restart round should include m6, got:\n%s", fh.lastMeta)
+	}
+	if strings.Contains(fh.lastMeta, "unsent context before error") {
+		t.Fatalf("post-restart round should stop at persisted LastCtxMsgID om_t5_ok, got:\n%s", fh.lastMeta)
+	}
+
+	// 7. /new 重置绑定后开启新讨论，水位清零，首轮正常拉取近期群消息
+	gwRestart.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_cmd_new", ChatID: "oc_norm", ChatType: "group",
+		SenderID: "ou_owner", Content: "@Works Triage /new", Mentions: []MessageMention{{Name: "Works Triage"}},
+	})
+	mTrig7 := FetchedMessage{MessageID: "om_t7", CreateTime: "10:15", Content: "@Works Triage fresh start"}
+	fc.recentMsgs = []FetchedMessage{mTrig7, m6, m5}
+	gwRestart.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_t7", ChatID: "oc_norm", ChatType: "group",
+		SenderID: "ou_owner", Content: "@Works Triage fresh start", Mentions: []MessageMention{{Name: "Works Triage"}},
+	})
+	if !strings.Contains(fh.lastMeta, "after restart msg") || !strings.Contains(fh.lastMeta, "unsent context before error") {
+		t.Fatalf("first round after /new should fetch full recent context, got:\n%s", fh.lastMeta)
+	}
+
+	// 8. 防抖合并同发送者多条消息时，同批次合并的前置消息不会被重复带入近期上下文，且水位推进到最新消息
+	gwDeb := NewGateway(t.TempDir(), fc, fh)
+	gwDeb.debounceWindow = 15 * time.Millisecond
+	gwDeb.Reload(Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
+	gwDeb.runners[bot.ID] = &botRunner{cfg: bot}
+	mBeforeDeb := FetchedMessage{MessageID: "om_deb_prev", CreateTime: "10:20", Content: "context before debounce"}
+	mBeforeDeb.Sender.Name = "Henry"
+	mDeb1 := FetchedMessage{MessageID: "om_deb_1", CreateTime: "10:21", Content: "@Works Triage line one"}
+	mDeb1.Sender.Name = "Owner"
+	mDeb2 := FetchedMessage{MessageID: "om_deb_2", CreateTime: "10:21", Content: "@Works Triage line two"}
+	mDeb2.Sender.Name = "Owner"
+	fc.recentMsgs = []FetchedMessage{mDeb2, mDeb1, mBeforeDeb}
+	gwDeb.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_deb_1", ChatID: "oc_deb", ChatType: "group",
+		SenderID: "ou_owner", Content: "@Works Triage line one", Mentions: []MessageMention{{Name: "Works Triage"}},
+	})
+	gwDeb.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_deb_2", ChatID: "oc_deb", ChatType: "group",
+		SenderID: "ou_owner", Content: "@Works Triage line two", Mentions: []MessageMention{{Name: "Works Triage"}},
+	})
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		fh.mu.Lock()
+		gotBody := fh.lastBody
+		gotMeta := fh.lastMeta
+		fh.mu.Unlock()
+		if gotBody == "line one\nline two" {
+			if !strings.Contains(gotMeta, "context before debounce") {
+				t.Fatalf("debounced batch should include earlier group context, got:\n%s", gotMeta)
+			}
+			if strings.Contains(gotMeta, "line one") || strings.Contains(gotMeta, "line two") {
+				t.Fatalf("debounced batch should not duplicate merged messages in recent context, got:\n%s", gotMeta)
+			}
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for debounced group context dispatch; lastBody=%q", fh.lastBody)
+}
+
+func TestGatewayNoMentionAllowlistAndPerChatAllowedUsers(t *testing.T) {
+	bot := NormalizeBot(BotConfig{
+		ID:                "lbot_nm_allow",
+		Name:              "Keke",
+		Profile:           "cli_keke",
+		Enabled:           true,
+		WorkspaceID:       "w_works",
+		Agent:             "antigravity",
+		TriggerPolicy:     TriggerAllowlist,
+		AllowedUsers:      []string{"ou_app_only"},
+		GroupContextCount: 10,
+		Chats: []ChatOverride{
+			{
+				// 方案 A/C 核心场景：全群可 @，但只有主人 + ou_vip + cli_bitable 可免 @
+				ChatID:             "oc_triage",
+				Name:               "报障排查",
+				TriggerPolicy:      TriggerGroup,
+				NoMentionPolicy:    NoMentionAllowlist,
+				NoMentionAllowlist: []string{"ou_vip", "cli_bitable"},
+			},
+			{
+				// 按群独立覆写触发白名单 + 全员免 @
+				ChatID:          "oc_strict",
+				Name:            "严控群",
+				TriggerPolicy:   TriggerAllowlist,
+				AllowedUsers:    []string{"ou_grp_only", "cli_alert_bot"},
+				NoMentionPolicy: NoMentionAll,
+			},
+		},
+	})
+
+	// 仅白名单免 @ 时，不自动把 GroupContextCount 清零（因为非白名单消息不进会话）
+	if eff, nm := bot.EffectiveForChat("oc_triage"); !nm || eff.EffectiveNoMentionPolicy() != NoMentionAllowlist || eff.GroupContextCount != 10 {
+		t.Fatalf("oc_triage effective = (nm=%v policy=%q ctx=%d), want (true, allowlist, 10)", nm, eff.EffectiveNoMentionPolicy(), eff.GroupContextCount)
+	}
+	if eff, nm := bot.EffectiveForChat("oc_strict"); !nm || eff.EffectiveNoMentionPolicy() != NoMentionAll || eff.GroupContextCount != 0 {
+		t.Fatalf("oc_strict effective = (nm=%v policy=%q ctx=%d), want (true, all, 0)", nm, eff.EffectiveNoMentionPolicy(), eff.GroupContextCount)
+	}
+
+	fc := &fakeIdentityClient{
+		ident: BotIdentity{BotOpenID: "ou_keke_bot", BotAppID: "cli_keke", BotAppName: "Keke"},
+		fakeClient: fakeClient{
+			fetchedMsgs: map[string]FetchedMessage{
+				"om_bot_ok": {
+					MessageID: "om_bot_ok",
+					MsgType:   "interactive",
+					Content:   "<card title=\"报障通知\">崩溃详情</card>",
+					Sender:    FetchedSender{ID: "cli_bitable", OpenBotID: "ou_bitable_bot", Name: "多维表格助手", SenderType: "app"},
+				},
+				"om_bot_other": {
+					MessageID: "om_bot_other",
+					MsgType:   "interactive",
+					Content:   "<card title=\"考勤提醒\">记得打卡</card>",
+					Sender:    FetchedSender{ID: "cli_attendance", Name: "考勤助手", SenderType: "app"},
+				},
+				"om_strict_bot": {
+					MessageID: "om_strict_bot",
+					MsgType:   "interactive",
+					Content:   "<card title=\"P0告警\">延迟飙升</card>",
+					Sender:    FetchedSender{ID: "cli_alert_bot", Name: "告警机器人", SenderType: "app"},
+				},
+			},
+		},
+	}
+	fh := newFakeHost()
+	gw := NewGateway(t.TempDir(), fc, fh)
+	gw.Reload(Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
+	gw.runners[bot.ID] = &botRunner{cfg: bot, ident: fc.ident}
+
+	// 1. oc_triage：非白名单同事未 @ 闲聊 -> 忽略
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_chat_1", ChatID: "oc_triage", ChatType: "group",
+		SenderID: "ou_colleague", Content: "中午吃啥",
+	})
+	if len(fh.posted) != 0 {
+		t.Fatalf("non-allowlisted colleague without @ should be ignored, posted=%d", len(fh.posted))
+	}
+
+	// 2. oc_triage：非白名单同事显式 @Keke -> 正常放行
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_chat_2", ChatID: "oc_triage", ChatType: "group",
+		SenderID: "ou_colleague", Content: "@Keke 帮我看下日志",
+		Mentions: []MessageMention{{ID: "ou_keke_bot", Name: "Keke"}},
+	})
+	if len(fh.posted) != 1 || fh.lastBody != "帮我看下日志" {
+		t.Fatalf("non-allowlisted colleague with @ should trigger, posted=%d lastBody=%q", len(fh.posted), fh.lastBody)
+	}
+
+	// 3. oc_triage：免 @ 白名单同事 ou_vip 未 @ -> 放行进入静默自主判断
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_chat_3", ChatID: "oc_triage", ChatType: "group",
+		SenderID: "ou_vip", Content: "线上登录接口报错 500",
+	})
+	if len(fh.posted) != 2 || !strings.Contains(fh.lastMeta, "[Auto-triage]") {
+		t.Fatalf("allowlisted user without @ should enter silent triage, posted=%d meta=%q", len(fh.posted), fh.lastMeta)
+	}
+
+	// 4. oc_triage：外部机器人事件只带 ou_bitable_bot（或空），经 GetMessage 拿到 cli_bitable 命中白名单 -> 放行且仅调 1 次 GetMessage
+	beforeGet := fc.getMsgCalls
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_bot_ok", ChatID: "oc_triage", ChatType: "group",
+		SenderID: "ou_bitable_bot", SenderType: "bot", MessageType: "interactive",
+		Content: `{"header":{"title":{"content":"报障通知"}}}`,
+	})
+	if len(fh.posted) != 3 || !strings.Contains(fh.lastBody, "崩溃详情") {
+		t.Fatalf("allowlisted bot matched via GetMessage app_id should trigger, posted=%d body=%q", len(fh.posted), fh.lastBody)
+	}
+	if fc.getMsgCalls-beforeGet != 1 {
+		t.Fatalf("expected prefetched GetMessage reused without duplicate call, got %d calls", fc.getMsgCalls-beforeGet)
+	}
+
+	// 5. oc_triage：未在免 @ 白名单内的其他外部机器人 -> 拦截
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_bot_other", ChatID: "oc_triage", ChatType: "group",
+		SenderID: "", SenderType: "app", MessageType: "interactive",
+		Content: `{"header":{"title":{"content":"考勤提醒"}}}`,
+	})
+	if len(fh.posted) != 3 {
+		t.Fatalf("non-allowlisted external bot should be ignored, posted=%d", len(fh.posted))
+	}
+
+	// 6. oc_strict：群级 AllowedUsers 覆写应用级 AllowedUsers
+	//    ou_app_only 在群级覆写后被拒；ou_grp_only 放行；缺少 ev.SenderID 的 cli_alert_bot 经 GetMessage 放行
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_strict_deny", ChatID: "oc_strict", ChatType: "group",
+		SenderID: "ou_app_only", Content: "@Keke hello",
+		Mentions: []MessageMention{{ID: "ou_keke_bot", Name: "Keke"}},
+	})
+	if len(fh.posted) != 3 {
+		t.Fatalf("app-level user should be denied when group overrides AllowedUsers, posted=%d", len(fh.posted))
+	}
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_strict_ok", ChatID: "oc_strict", ChatType: "group",
+		SenderID: "ou_grp_only", Content: "查下状态",
+	})
+	if len(fh.posted) != 4 {
+		t.Fatalf("group-level allowlisted user should trigger, posted=%d", len(fh.posted))
+	}
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_strict_bot", ChatID: "oc_strict", ChatType: "group",
+		SenderID: "", SenderType: "app", MessageType: "interactive",
+		Content: `{"header":{"title":{"content":"P0告警"}}}`,
+	})
+	if len(fh.posted) != 5 || !strings.Contains(fh.lastBody, "延迟飙升") {
+		t.Fatalf("group-level allowlisted bot with empty event sender_id should trigger via GetMessage, posted=%d body=%q", len(fh.posted), fh.lastBody)
+	}
+}
+
+func TestParseChatMembersIncludesBotsAndUsers(t *testing.T) {
+	raw := []byte(`{
+		"ok": true,
+		"data": {
+			"bots": [
+				{"app_id": "cli_keke", "member_id": "ou_keke", "name": "Keke"},
+				{"app_id": "cli_bitable", "member_id": "ou_bitable", "name": "多维表格助手"}
+			],
+			"users": [
+				{"member_id": "ou_alice", "name": "钟颖"}
+			]
+		}
+	}`)
+	got, err := parseChatMembers(raw)
+	if err != nil {
+		t.Fatalf("parseChatMembers: %v", err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("len(got) = %d, want 3: %+v", len(got), got)
+	}
+	if got[1].ID != "cli_bitable" || got[1].AltID != "ou_bitable" || got[1].Name != "多维表格助手" || got[1].SenderType != "app" {
+		t.Fatalf("unexpected bot member: %+v", got[1])
+	}
+	if got[2].ID != "ou_alice" || got[2].Name != "钟颖" || got[2].SenderType != "user" {
+		t.Fatalf("unexpected user member: %+v", got[2])
 	}
 }
 
@@ -2175,6 +2590,7 @@ func TestQuestionCardLayoutAndMultiForm(t *testing.T) {
 // 2. 开启 GroupContextCount 时，上下文拼入 metaHeader 而非 body 前缀，PostFromLark 收到纯净 "@QA check logs"。
 func TestGatewayRoleMentionAndContext(t *testing.T) {
 	home := t.TempDir()
+	ctxThree := 3
 	bot := BotConfig{
 		ID:                "bot_1",
 		Name:              "PosseBot",
@@ -2186,8 +2602,9 @@ func TestGatewayRoleMentionAndContext(t *testing.T) {
 		TriggerPolicy:     TriggerGroup,
 		GroupContextCount: 3,
 		Chats: []ChatOverride{{
-			ChatID:    "oc_grp_ro",
-			NoMention: true,
+			ChatID:            "oc_grp_ro",
+			NoMention:         true,
+			GroupContextCount: &ctxThree,
 		}},
 	}
 	prevMsg := FetchedMessage{MessageID: "om_prev", MsgType: "text", Content: "earlier discussion"}
@@ -2651,21 +3068,13 @@ func TestGatewayNoMentionGroupBotCardAndSilentTriage(t *testing.T) {
 				MessageID: "om_alert_1",
 				MsgType:   "interactive",
 				Content:   "<card title=\"【捞月狗】游戏内没有显示聊天\">\n报障人：@钟颖(ou_zhong)\n平台名称：捞月狗\n</card>",
-				Sender: struct {
-					ID         string `json:"id"`
-					Name       string `json:"name"`
-					SenderType string `json:"sender_type"`
-				}{ID: "cli_bitable", Name: "多维表格助手", SenderType: "app"},
+				Sender:    FetchedSender{ID: "cli_bitable", Name: "多维表格助手", SenderType: "app"},
 			},
 			"om_self_hidden": {
 				MessageID: "om_self_hidden",
 				MsgType:   "interactive",
 				Content:   "<card title=\"Keke\">self echo</card>",
-				Sender: struct {
-					ID         string `json:"id"`
-					Name       string `json:"name"`
-					SenderType string `json:"sender_type"`
-				}{ID: "cli_keke", Name: "Keke", SenderType: "app"},
+				Sender:    FetchedSender{ID: "cli_keke", Name: "Keke", SenderType: "app"},
 			},
 		},
 	}

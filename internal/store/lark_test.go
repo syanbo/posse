@@ -306,3 +306,75 @@ func TestLarkCardsLegacyMigrationWithoutActions(t *testing.T) {
 		t.Fatalf("unexpected migrated legacy row: %+v", old)
 	}
 }
+
+func TestLarkBindingLastCtxMsgIDPersistence(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "ctx.db")
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveLarkBinding(LarkBinding{
+		ID:            "lb_ctx_1",
+		BotID:         "bot1",
+		ChatID:        "oc_grp",
+		ChatType:      "group",
+		DiscussionKey: "fp/d_ctx_1",
+		Active:        true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateLarkBindingLastCtxMsgID("lb_ctx_1", "om_100"); err != nil {
+		t.Fatal(err)
+	}
+	// 后续 SaveLarkBinding 若未携带 LastCtxMsgID，不应把已持久化的水位清零
+	if err := s.SaveLarkBinding(LarkBinding{
+		ID:            "lb_ctx_1",
+		BotID:         "bot1",
+		ChatID:        "oc_grp",
+		ChatType:      "group",
+		DiscussionKey: "fp/d_ctx_1",
+		WorkspaceID:   "w2",
+		Active:        true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s2, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+
+	got, err := s2.ActiveLarkBinding("bot1", "oc_grp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LastCtxMsgID != "om_100" || got.WorkspaceID != "w2" {
+		t.Fatalf("reopened binding = %+v, want LastCtxMsgID=om_100 WorkspaceID=w2", got)
+	}
+
+	// 模拟 /new：退役旧绑定并创建新绑定后，新绑定水位应为空
+	if err := s2.DeactivateLarkBinding("bot1", "oc_grp"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.SaveLarkBinding(LarkBinding{
+		ID:            "lb_ctx_2",
+		BotID:         "bot1",
+		ChatID:        "oc_grp",
+		ChatType:      "group",
+		DiscussionKey: "fp/d_ctx_2",
+		Active:        true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := s2.ActiveLarkBinding("bot1", "oc_grp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fresh.ID != "lb_ctx_2" || fresh.LastCtxMsgID != "" {
+		t.Fatalf("new binding after /new = %+v, want empty LastCtxMsgID", fresh)
+	}
+}

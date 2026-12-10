@@ -556,8 +556,16 @@ func formatLarkChatRow(r larkChatRow) string {
 	if r.GroupContextCount != nil {
 		ctx = strconv.Itoa(*r.GroupContextCount)
 	}
-	return fmt.Sprintf("%-24s  %-16s  role=%s  discussion=%s  trigger=%s  noMention=%v  ctx=%s",
-		r.ChatID, inherit(r.Name), role, inherit(r.DiscussionKey), inherit(r.TriggerPolicy), r.NoMention, ctx)
+	nm := r.EffectiveNoMentionPolicy()
+	if nm == lark.NoMentionAllowlist {
+		nm = fmt.Sprintf("allowlist(%d)", len(r.NoMentionAllowlist))
+	}
+	line := fmt.Sprintf("%-24s  %-16s  role=%s  discussion=%s  trigger=%s  noMention=%s  ctx=%s",
+		r.ChatID, inherit(r.Name), role, inherit(r.DiscussionKey), inherit(r.TriggerPolicy), nm, ctx)
+	if len(r.AllowedUsers) > 0 {
+		line += fmt.Sprintf("  allowUsers=%d", len(r.AllowedUsers))
+	}
+	return line
 }
 
 // larkRoleNames 尽力把绑定里的角色 ID 换成显示名；查不到时只显示 ID。
@@ -594,7 +602,12 @@ func cmdLarkChatSet(e *env, args []string) error {
 	ws := fs.String("workspace", "", "Posse workspace ID or name (empty inherits)")
 	trigger := fs.String("trigger", "", "who can trigger (self|allowlist|group, empty inherits)")
 	groupCtx := fs.String("group-context", "", "auto-include latest N group messages (0-50, empty inherits)")
-	noMention := fs.String("no-mention", "", "trigger without @mention (true|false)")
+	noMention := fs.String("no-mention", "", "trigger without @mention (off|all|allowlist|true|false)")
+	var allowUsers, noMentionUsers multiFlag
+	fs.Var(&allowUsers, "allow-user", "per-group trigger allowlist user/bot ID (repeatable)")
+	clearAllowUsers := fs.Bool("clear-allow-users", false, "clear per-group trigger allowlist (inherit app allowlist)")
+	fs.Var(&noMentionUsers, "no-mention-user", "no-@ allowlist user/bot ID (repeatable)")
+	clearNoMentionUsers := fs.Bool("clear-no-mention-users", false, "clear no-@ allowlist")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -619,9 +632,20 @@ func cmdLarkChatSet(e *env, args []string) error {
 		ctxCount = &n
 	}
 	var mention bool
+	var mentionPolicy string
 	if visited["no-mention"] {
-		if mention, err = strconv.ParseBool(strings.TrimSpace(*noMention)); err != nil {
-			return fmt.Errorf("lark chat set: --no-mention must be true or false, got %q", *noMention)
+		switch strings.ToLower(strings.TrimSpace(*noMention)) {
+		case "off", "false", "0":
+			mention = false
+			mentionPolicy = lark.NoMentionOff
+		case "all", "true", "1":
+			mention = true
+			mentionPolicy = lark.NoMentionAll
+		case lark.NoMentionAllowlist:
+			mention = true
+			mentionPolicy = lark.NoMentionAllowlist
+		default:
+			return fmt.Errorf("lark chat set: --no-mention must be off|all|allowlist|true|false, got %q", *noMention)
 		}
 	}
 	var resolvedRole string
@@ -666,6 +690,17 @@ func cmdLarkChatSet(e *env, args []string) error {
 	}
 	if visited["no-mention"] {
 		ov.NoMention = mention
+		ov.NoMentionPolicy = mentionPolicy
+	}
+	if *clearAllowUsers {
+		ov.AllowedUsers = nil
+	} else if visited["allow-user"] {
+		ov.AllowedUsers = []string(allowUsers)
+	}
+	if *clearNoMentionUsers {
+		ov.NoMentionAllowlist = nil
+	} else if visited["no-mention-user"] {
+		ov.NoMentionAllowlist = []string(noMentionUsers)
 	}
 	if err := lark.ValidateChatOverride(ov); err != nil {
 		return fmt.Errorf("lark chat set: %w", err)

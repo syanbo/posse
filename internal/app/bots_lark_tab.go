@@ -291,7 +291,11 @@ func (a *app) roleLarkDeployCard(c *ui.Context, m locales.Messages, roleID, role
 					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, title).FontSize(fsBody).FontWeight(fwMedium).SingleLine().Shrink(1)
 						if noMention {
-							ui.Text(c, m.LarkChatNoMentionBadge()).FontSize(fsSmall).TextColor(p.sage).Shrink(0)
+							badge := m.LarkChatNoMentionBadge()
+							if eff.EffectiveNoMentionPolicy() == lark.NoMentionAllowlist {
+								badge = m.LarkChatNoMentionAllowlistBadge()
+							}
+							ui.Text(c, badge).FontSize(fsSmall).TextColor(p.sage).Shrink(0)
 						}
 					})
 					meta := cmp.Or(bot.Name, bot.Profile)
@@ -318,10 +322,8 @@ func (a *app) roleLarkDeployCard(c *ui.Context, m locales.Messages, roleID, role
 						bot := b
 						selected := l.chatBotID == bot.ID
 						if selected {
-							ui.Box(c.Key("rw-dep-app-"+bot.ID)).Padding(4, 8).Radius(rControl).Background(p.tint).Children(func() {
-								ui.Text(c, cmp.Or(bot.Name, bot.Profile)).FontSize(fsSmall).TextColor(t.Accent).SingleLine()
-							})
-						} else if pressable(textButton(c.Key("rw-dep-app-"+bot.ID), cmp.Or(bot.Name, bot.Profile))).Clicked() {
+							pressable(compactTintButton(c.Key("rw-dep-app-"+bot.ID), cmp.Or(bot.Name, bot.Profile)))
+						} else if pressable(compactButton(c.Key("rw-dep-app-"+bot.ID), cmp.Or(bot.Name, bot.Profile))).Clicked() {
 							l.chatBotID = bot.ID
 							l.chatListLoaded = false
 							owner.loadLarkBotChats(bot.ID)
@@ -580,7 +582,11 @@ func (a *app) rolesDetailLarkPane(c *ui.Context, m locales.Messages) {
 							ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 								ui.Text(c, title).FontSize(fsBody).FontWeight(fwMedium).SingleLine().Shrink(1)
 								if noMention {
-									ui.Text(c, m.LarkChatNoMentionBadge()).FontSize(fsSmall).TextColor(p.sage).Shrink(0)
+									badge := m.LarkChatNoMentionBadge()
+									if eff.EffectiveNoMentionPolicy() == lark.NoMentionAllowlist {
+										badge = m.LarkChatNoMentionAllowlistBadge()
+									}
+									ui.Text(c, badge).FontSize(fsSmall).TextColor(p.sage).Shrink(0)
 								}
 								if ov.Name != "" {
 									ui.Text(c, shortChatID(ov.ChatID)).FontSize(fsSmall).Font(monoFont).TextColor(p.faint).Shrink(0)

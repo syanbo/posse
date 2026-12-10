@@ -51,18 +51,35 @@ func TestPreviewLarkSettings(t *testing.T) {
 			statuses: map[string]lark.BotStatus{
 				"lbot_works": {ID: "lbot_works", Running: true, MsgReady: true, CardReady: true},
 			},
-			chatEditing:    true,
-			chatEditIsNew:  true,
-			chatBotID:      "lbot_works",
-			chatListBotID:  "lbot_works",
-			chatListLoaded: true,
+			chatEditing:       true,
+			chatEditOriginTab: 1,
+			chatEditIsNew:     true,
+			chatBotID:         "lbot_works",
+			chatListBotID:     "lbot_works",
+			chatListLoaded:    true,
 			chatList: []lark.ChatInfo{
 				{ChatID: "oc_posse_dev_1234", Name: "Posse 开发助手"},
 				{ChatID: "oc_daily_5678", Name: "日报机器人"},
 				{ChatID: "oc_reverse_9999", Name: "外挂逆向分析"},
 			},
 			chatDraft: lark.ChatOverride{
-				ChatID: "oc_reverse_9999", Name: "外挂逆向分析", TargetBotID: "r_triage", DiscussionKey: "fp/d_posse", WorkspaceID: "w7", NoMention: true,
+				ChatID:             "oc_reverse_9999",
+				Name:               "外挂逆向分析",
+				TargetBotID:        "r_triage",
+				DiscussionKey:      "fp/d_posse",
+				WorkspaceID:        "w7",
+				TriggerPolicy:      lark.TriggerGroup,
+				NoMention:          true,
+				NoMentionPolicy:    lark.NoMentionAllowlist,
+				NoMentionAllowlist: []string{"cli_bitable_001"},
+			},
+			chatSendersBotID:  "lbot_works",
+			chatSendersChatID: "oc_reverse_9999",
+			chatSendersLoaded: true,
+			chatSenders: []lark.ChatSender{
+				{ID: "cli_bitable_001", Name: "多维表格助手", SenderType: "app"},
+				{ID: "ou_alice_001", Name: "钟颖", SenderType: "user"},
+				{ID: "ou_bob_002", Name: "张三", SenderType: "user"},
 			},
 		}
 		a.modelCatalogs = map[string]agent.ModelList{
@@ -77,7 +94,111 @@ func TestPreviewLarkSettings(t *testing.T) {
 			},
 		}
 		a.lark.selectedBotID = "lbot_works"
-		savePNG(t, newRolesPreviewTesterSize(a, dark, rolesWindowWidth, 820), "settings-lark-"+suffix+".png")
+		savePNG(t, newRolesPreviewTesterSize(a, dark, rolesWindowWidth, 1080), "settings-lark-"+suffix+".png")
+	}
+}
+
+func TestLarkChatEditorGroupContext(t *testing.T) {
+	a := previewApp(t)
+	a.openRolesWindowToLark("lbot_works")
+	a.roles.loaded = true
+	a.lark = larkUIState{
+		loaded:        true,
+		selectedBotID: "lbot_works",
+		bots: []lark.BotConfig{{
+			ID:                "lbot_works",
+			Name:              "Works 排查助手",
+			Profile:           "cli_a945f8f32b38dcd4",
+			Enabled:           true,
+			WorkspaceID:       "w1",
+			TriggerPolicy:     lark.TriggerSelf,
+			GroupContextCount: 30,
+		}},
+		chatEditing:       true,
+		chatEditOriginTab: 1,
+		chatBotID:         "lbot_works",
+		chatDraft: lark.ChatOverride{
+			ChatID:    "oc_triage_1",
+			Name:      "报障排查",
+			NoMention: true,
+		},
+	}
+
+	tt := newRolesPreviewTesterSize(a, true, rolesWindowWidth, 1080)
+	if !tt.HasText("群聊近期上下文") || !tt.HasText("全群免 @ 默认自动跳过拉取群聊近期上下文") {
+		t.Fatal("expected group context control and no-mention skip hint in group persona editor")
+	}
+
+	if err := tt.Click("近 10 条"); err != nil {
+		t.Fatalf("click 10 msgs: %v", err)
+	}
+	tt.Frame()
+	if a.lark.chatDraft.GroupContextCount == nil || *a.lark.chatDraft.GroupContextCount != 10 {
+		t.Fatalf("after clicking 10 msgs, GroupContextCount = %v, want 10", a.lark.chatDraft.GroupContextCount)
+	}
+	if tt.HasText("全群免 @ 默认自动跳过拉取群聊近期上下文") {
+		t.Fatal("no-mention skip hint should hide once count is explicitly overridden")
+	}
+
+	// 点「近 10 条」左侧相邻的「关闭」段，验证群聊近期上下文显式覆写为 0
+	if rect10, ok := tt.Find("近 10 条"); !ok {
+		t.Fatal("cannot find 10 msgs segment")
+	} else {
+		tt.ClickAt(rect10.X-24, rect10.Y+rect10.H/2)
+	}
+	tt.Frame()
+	if a.lark.chatDraft.GroupContextCount == nil || *a.lark.chatDraft.GroupContextCount != 0 {
+		t.Fatalf("after clicking group-context off, GroupContextCount = %v, want 0", a.lark.chatDraft.GroupContextCount)
+	}
+
+	if err := tt.Click("近 30 条"); err != nil {
+		t.Fatalf("click 30 msgs: %v", err)
+	}
+	tt.Frame()
+	if a.lark.chatDraft.GroupContextCount == nil || *a.lark.chatDraft.GroupContextCount != 30 {
+		t.Fatalf("after clicking 30 msgs, GroupContextCount = %v, want 30", a.lark.chatDraft.GroupContextCount)
+	}
+
+	// 切换免 @ 为「关闭」，验证三态免 @ 可正常关闭
+	if err := tt.Click("关闭"); err != nil {
+		t.Fatalf("click no-mention off: %v", err)
+	}
+	tt.Frame()
+	if a.lark.chatDraft.EffectiveNoMentionPolicy() != lark.NoMentionOff {
+		t.Fatalf("after clicking no-mention off, policy = %q, want off", a.lark.chatDraft.EffectiveNoMentionPolicy())
+	}
+
+	// 切换免 @ 为「仅指定白名单」并一键勾选外部机器人与群成员
+	a.lark.chatSendersBotID = "lbot_works"
+	a.lark.chatSendersChatID = "oc_triage_1"
+	a.lark.chatSendersLoaded = true
+	a.lark.chatSenders = []lark.ChatSender{
+		{ID: "cli_bitable", Name: "多维表格助手", SenderType: "app"},
+		{ID: "ou_alice", Name: "钟颖", SenderType: "user"},
+	}
+	if err := tt.Click("仅指定白名单"); err != nil {
+		t.Fatalf("click no-mention allowlist: %v", err)
+	}
+	tt.Frame()
+	if a.lark.chatDraft.NoMentionPolicy != lark.NoMentionAllowlist {
+		t.Fatalf("NoMentionPolicy = %q, want allowlist", a.lark.chatDraft.NoMentionPolicy)
+	}
+	if !tt.HasText("多维表格助手 · 机器人") || !tt.HasText("当前触发权限为「仅自己」") {
+		t.Fatal("expected bot sender chip and self-trigger warning when no-mention allowlist is selected under TriggerSelf")
+	}
+	if err := tt.Click("多维表格助手 · 机器人"); err != nil {
+		t.Fatalf("click bot sender chip: %v", err)
+	}
+	tt.Frame()
+	if len(a.lark.chatDraft.NoMentionAllowlist) != 1 || a.lark.chatDraft.NoMentionAllowlist[0] != "cli_bitable" {
+		t.Fatalf("NoMentionAllowlist = %v, want [cli_bitable]", a.lark.chatDraft.NoMentionAllowlist)
+	}
+	if err := tt.Click("全群可用"); err != nil {
+		t.Fatalf("click group trigger: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("当前触发权限为「仅自己」") {
+		t.Fatal("self-trigger warning should hide once trigger policy is TriggerGroup")
 	}
 }
 

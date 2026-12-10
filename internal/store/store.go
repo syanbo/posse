@@ -210,6 +210,7 @@ func Open(path string) (*Store, error) {
 		{"messages", "client_id", "TEXT NOT NULL DEFAULT ''"},
 		{"lark_bindings", "exclusive", "INTEGER NOT NULL DEFAULT 0"},
 		{"lark_bindings", "is_owner", "INTEGER NOT NULL DEFAULT 0"},
+		{"lark_bindings", "last_ctx_msg_id", "TEXT NOT NULL DEFAULT ''"},
 		{"lark_cards", "thread_id", "TEXT NOT NULL DEFAULT ''"},
 		{"lark_cards", "actions", "TEXT NOT NULL DEFAULT ''"},
 		{"lark_cards", "acted_action", "TEXT NOT NULL DEFAULT ''"},

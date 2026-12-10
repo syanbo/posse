@@ -64,19 +64,23 @@ type botIdentityProvider interface {
 	BotIdentity(ctx context.Context, profile string) (BotIdentity, error)
 }
 
+// FetchedSender 描述飞书消息发送者。
+type FetchedSender struct {
+	ID         string `json:"id"`
+	OpenBotID  string `json:"open_bot_id"`
+	Name       string `json:"name"`
+	SenderType string `json:"sender_type"`
+}
+
 // FetchedMessage 对应 `lark-cli im +messages-mget` / `+chat-messages-list` 返回的单条消息。
 type FetchedMessage struct {
-	MessageID  string `json:"message_id"`
-	MsgType    string `json:"msg_type"`
-	CreateTime string `json:"create_time"`
-	Content    string `json:"content"`
-	Deleted    bool   `json:"deleted"`
-	Sender     struct {
-		ID         string `json:"id"`
-		Name       string `json:"name"`
-		SenderType string `json:"sender_type"`
-	} `json:"sender"`
-	Resources []struct {
+	MessageID  string        `json:"message_id"`
+	MsgType    string        `json:"msg_type"`
+	CreateTime string        `json:"create_time"`
+	Content    string        `json:"content"`
+	Deleted    bool          `json:"deleted"`
+	Sender     FetchedSender `json:"sender"`
+	Resources  []struct {
 		Key       string `json:"key"`
 		Type      string `json:"type"`
 		LocalPath string `json:"local_path"`
@@ -872,4 +876,92 @@ func parseBotChats(out []byte) (ChatListResult, error) {
 		})
 	}
 	return ChatListResult{Chats: chats, HasMore: env.Data.HasMore}, nil
+}
+
+// ListChatMembers 拉取指定飞书群的全部成员与机器人（自动翻页，最多 5 页）。
+func (c *CLIClient) ListChatMembers(ctx context.Context, profile, chatID string) ([]ChatSender, error) {
+	if strings.TrimSpace(chatID) == "" {
+		return nil, nil
+	}
+	out, err := c.run(ctx, profile, "", nil,
+		"im", "+chat-members-list", "--as", "bot",
+		"--chat-id", strings.TrimSpace(chatID),
+		"--page-all", "--page-limit", "5", "--page-delay", "0",
+		"--format", "json")
+	if err != nil {
+		return nil, err
+	}
+	return parseChatMembers(out)
+}
+
+func parseChatMembers(out []byte) ([]ChatSender, error) {
+	var env struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Bots []struct {
+				AppID    string `json:"app_id"`
+				MemberID string `json:"member_id"`
+				Name     string `json:"name"`
+			} `json:"bots"`
+			Users []struct {
+				MemberID string `json:"member_id"`
+				Name     string `json:"name"`
+			} `json:"users"`
+		} `json:"data"`
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(out), &env); err != nil {
+		return nil, fmt.Errorf("parse lark chat members response: %w", err)
+	}
+	if !env.OK {
+		if env.Error.Message != "" {
+			return nil, errors.New(env.Error.Message)
+		}
+		return nil, errors.New("lark chat members API returned ok=false")
+	}
+	outList := make([]ChatSender, 0, len(env.Data.Bots)+len(env.Data.Users))
+	seen := map[string]bool{}
+	for _, b := range env.Data.Bots {
+		appID := strings.TrimSpace(b.AppID)
+		memberID := strings.TrimSpace(b.MemberID)
+		id := appID
+		alt := memberID
+		if id == "" {
+			id = memberID
+			alt = ""
+		}
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		name := strings.TrimSpace(b.Name)
+		if name == "" {
+			name = id
+		}
+		outList = append(outList, ChatSender{
+			ID:         id,
+			AltID:      alt,
+			Name:       name,
+			SenderType: "app",
+		})
+	}
+	for _, u := range env.Data.Users {
+		id := strings.TrimSpace(u.MemberID)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		name := strings.TrimSpace(u.Name)
+		if name == "" {
+			name = id
+		}
+		outList = append(outList, ChatSender{
+			ID:         id,
+			Name:       name,
+			SenderType: "user",
+		})
+	}
+	return outList, nil
 }

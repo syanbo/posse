@@ -278,6 +278,121 @@ func (d *Daemon) larkBotChats(ctx context.Context, raw json.RawMessage) (any, er
 	return res, nil
 }
 
+// larkBotChatSenders 拉取该群的全部成员与外部机器人（优先调用 +chat-members-list，失败时回退到近期消息发送者），便于白名单一键勾选。
+func (d *Daemon) larkBotChatSenders(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		BotID  string `json:"botId"`
+		ChatID string `json:"chatId"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	chatID := strings.TrimSpace(p.ChatID)
+	if chatID == "" {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "chat ID is required")
+	}
+	bot, ok := d.larkBotByID(strings.TrimSpace(p.BotID))
+	if !ok {
+		return nil, rpc.Errorf(rpc.CodeNotFound, "lark bot %s not found", p.BotID)
+	}
+	// 尽量排除本机器人自身 ID，避免误把本机器人加入白名单
+	var selfOpenID, selfAppID string
+	type identProvider interface {
+		BotIdentity(ctx context.Context, profile string) (lark.BotIdentity, error)
+	}
+	if ip, ok := d.larkClient().(identProvider); ok {
+		ictx, icancel := context.WithTimeout(ctx, 5*time.Second)
+		if id, ierr := ip.BotIdentity(ictx, bot.Profile); ierr == nil {
+			selfOpenID = strings.TrimSpace(id.BotOpenID)
+			selfAppID = strings.TrimSpace(id.BotAppID)
+		}
+		icancel()
+	}
+	isSelf := func(ids ...string) bool {
+		for _, id := range ids {
+			id = strings.TrimSpace(id)
+			if id == "" {
+				continue
+			}
+			if (selfOpenID != "" && id == selfOpenID) || (selfAppID != "" && id == selfAppID) {
+				return true
+			}
+		}
+		return false
+	}
+
+	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	// 1. 优先拉取群内全部成员与机器人（涵盖未在最近 50 条发过言的外部机器人与同事）
+	type memberLister interface {
+		ListChatMembers(ctx context.Context, profile, chatID string) ([]lark.ChatSender, error)
+	}
+	if ml, ok := d.larkClient().(memberLister); ok {
+		if members, err := ml.ListChatMembers(cctx, bot.Profile, chatID); err == nil {
+			filtered := make([]lark.ChatSender, 0, len(members))
+			for _, m := range members {
+				if isSelf(m.ID, m.AltID) {
+					continue
+				}
+				filtered = append(filtered, m)
+			}
+			return lark.ChatSendersResult{Senders: filtered}, nil
+		}
+	}
+
+	// 2. 无群成员接口权限时回退到近期消息发送者列表
+	type recentLister interface {
+		ListRecentMessages(ctx context.Context, profile, chatID string, limit int) ([]lark.FetchedMessage, error)
+	}
+	lister, ok := d.larkClient().(recentLister)
+	if !ok {
+		return lark.ChatSendersResult{}, nil
+	}
+	msgs, err := lister.ListRecentMessages(cctx, bot.Profile, chatID, 50)
+	if err != nil {
+		return nil, rpc.Errorf(rpc.CodeInternal, "lark chat senders: %v", err)
+	}
+	var bots, users []lark.ChatSender
+	idxByID := map[string]int{}
+	isBotByID := map[string]bool{}
+	for _, m := range msgs {
+		sid := strings.TrimSpace(m.Sender.ID)
+		if sid == "" || isSelf(sid, m.Sender.OpenBotID) {
+			continue
+		}
+		st := strings.ToLower(strings.TrimSpace(m.Sender.SenderType))
+		name := strings.TrimSpace(m.Sender.Name)
+		if name == "" {
+			name = sid
+		}
+		isBot := st == "app" || st == "bot" || strings.HasPrefix(sid, "cli_")
+		if pos, exists := idxByID[sid]; exists {
+			if isBotByID[sid] {
+				if bots[pos].Name == sid && name != sid {
+					bots[pos].Name = name
+				}
+			} else if users[pos].Name == sid && name != sid {
+				users[pos].Name = name
+			}
+			continue
+		}
+		item := lark.ChatSender{ID: sid, AltID: strings.TrimSpace(m.Sender.OpenBotID), Name: name, SenderType: st}
+		if isBot {
+			idxByID[sid] = len(bots)
+			isBotByID[sid] = true
+			bots = append(bots, item)
+		} else {
+			idxByID[sid] = len(users)
+			users = append(users, item)
+		}
+	}
+	senders := make([]lark.ChatSender, 0, len(bots)+len(users))
+	senders = append(senders, bots...)
+	senders = append(senders, users...)
+	return lark.ChatSendersResult{Senders: senders}, nil
+}
+
 func (d *Daemon) larkBotChatSave(_ context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
 		BotID       string            `json:"botId"`
