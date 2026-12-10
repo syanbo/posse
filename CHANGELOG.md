@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.79
+
+- 升级机器人为多条并行会话树与原生流式对话模式：每个机器人支持创建多条独立并行会话并按会话指定或跨项目切换工作区；1:1 机器人会话与单机器人飞书会话改由原生交互式 PTY 直接驱动，支持实时流式草稿展示、回合自动定稿以及空闲 PTY 回收后 `--resume` 无感懒恢复，同时完整保留原有只读与路径权限沙盒及审批流。
+- 升级机器人会话工作台体验：在会话内支持项目级「对话 / 终端 / 文件 / Diff」多标签与一键左右分屏对照，复用共享右侧栏（「会话 / 文件 / 历史 / 技能」四页签），并将操作收口至右键与「更多」菜单，移除项目侧栏重复的后台终端分组与消息悬停浮条。
+- 增强飞书群分身并收口桌面端定时任务：飞书群分身支持增量近期上下文拉取、白名单免 `@` 触发与进度卡流式草稿展示；移除桌面端派发任务页与弹窗，将任务模块聚焦收口为定时任务。
+
+### English
+
+- Upgraded Bots to parallel chat trees with native streaming conversations: each bot now supports multiple parallel sessions with per-chat cross-project workspace selection; 1:1 bot chats and single-bot Feishu sessions run directly on interactive PTYs with live streaming drafts, automatic turn completion from native transcripts, and lazy `--resume` recovery after idle PTY reclamation while keeping all read-only/write-path sandboxes and approval flows intact.
+- Upgraded the Bot Chat workspace: added in-chat project-style tabs (Chat, Terminal, File, and Diff) with side-by-side split view, reused the shared right sidebar (Chat / Files / History / Skills), folded duplicate top-bar and hover actions into menus, and removed redundant background worker groups from the project sidebar.
+- Enhanced Feishu group bots and streamlined Schedules: added incremental recent-context fetching, allowlist no-@ triggers, and live progress-card drafts for Feishu group bots; removed the desktop dispatch task page and modal to focus the module cleanly on Schedules.
+
 ## 0.1.78
 
 - 升级飞书免 `@` 群聊自主判断能力：多人免 `@` 群支持接收其他机器人发送的消息与互动卡片（如多维表格报障卡片），自动拉取渲染后的完整卡片正文并保留 `@` 信息，同时通过多重身份与自发卡片校验防自循环、禁止外部机器人触发斜杠命令。
