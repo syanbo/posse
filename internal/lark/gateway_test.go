@@ -478,6 +478,9 @@ func (h *fakeHost) GetCard(kind, refID string) (store.LarkCard, error) {
 	return c, nil
 }
 func (h *fakeHost) CardByMessageID(cardMsgID string) (store.LarkCard, error) {
+	if cardMsgID == "" {
+		return store.LarkCard{}, store.ErrNotFound
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, c := range h.cards {
@@ -2605,5 +2608,362 @@ func TestGatewayResultActionForwardedCardAndConcurrentRollback(t *testing.T) {
 	}
 	if c, _ := fh.GetCard("result", "x_fwd"); c.ActedAction != "确认回填" {
 		t.Fatalf("expected final actedAction=确认回填, got %q", c.ActedAction)
+	}
+}
+
+func TestGatewayNoMentionGroupBotCardAndSilentTriage(t *testing.T) {
+	bot := NormalizeBot(BotConfig{
+		ID:            "lbot_keke",
+		Name:          "Keke",
+		Profile:       "cli_keke",
+		Enabled:       true,
+		WorkspaceID:   "w_works",
+		Agent:         "antigravity",
+		TriggerPolicy: TriggerSelf,
+		Chats: []ChatOverride{
+			{
+				ChatID:        "oc_triage",
+				Name:          "报障排查",
+				WorkspaceID:   "w_works",
+				TriggerPolicy: TriggerGroup,
+				NoMention:     true,
+			},
+			{
+				ChatID:        "oc_private",
+				Name:          "私有工作群",
+				WorkspaceID:   "w_works",
+				TriggerPolicy: TriggerSelf,
+				NoMention:     true,
+			},
+			{
+				ChatID:        "oc_at_only",
+				Name:          "需艾特群",
+				WorkspaceID:   "w_works",
+				TriggerPolicy: TriggerGroup,
+				NoMention:     false,
+			},
+		},
+	})
+
+	fc := &fakeClient{
+		fetchedMsgs: map[string]FetchedMessage{
+			"om_alert_1": {
+				MessageID: "om_alert_1",
+				MsgType:   "interactive",
+				Content:   "<card title=\"【捞月狗】游戏内没有显示聊天\">\n报障人：@钟颖(ou_zhong)\n平台名称：捞月狗\n</card>",
+				Sender: struct {
+					ID         string `json:"id"`
+					Name       string `json:"name"`
+					SenderType string `json:"sender_type"`
+				}{ID: "cli_bitable", Name: "多维表格助手", SenderType: "app"},
+			},
+			"om_self_hidden": {
+				MessageID: "om_self_hidden",
+				MsgType:   "interactive",
+				Content:   "<card title=\"Keke\">self echo</card>",
+				Sender: struct {
+					ID         string `json:"id"`
+					Name       string `json:"name"`
+					SenderType string `json:"sender_type"`
+				}{ID: "cli_keke", Name: "Keke", SenderType: "app"},
+			},
+		},
+	}
+	fh := newFakeHost()
+	gw := NewGateway(t.TempDir(), fc, fh)
+	gw.Reload(Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
+	gw.mu.Lock()
+	gw.runners[bot.ID] = &botRunner{
+		cfg:   bot,
+		ident: BotIdentity{BotOpenID: "ou_keke_bot", BotAppID: "cli_keke", BotAppName: "Keke"},
+	}
+	gw.mu.Unlock()
+
+	// 1. 多维表格助手发的报障卡片（含 @报障人，未 @Keke）：
+	//    放行进入静默自主判断，不预先发进度卡；拉取渲染后的卡片文本并保留 @钟颖；
+	//    仅调 posse discussion read 时不发进度卡，出现实质工具调用后自动补发进度卡，结束后原地更新为结果卡。
+	fh.nextExecID = "x_alert_1"
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID:   "om_alert_1",
+		ChatID:      "oc_triage",
+		ChatType:    "group",
+		SenderID:    "ou_bitable_bot",
+		SenderType:  "bot",
+		MessageType: "interactive",
+		Content:     `{"header":{"title":{"content":"【捞月狗】游戏内没有显示聊天"}}}`,
+		Mentions:    []MessageMention{{Key: "@_user_1", ID: "ou_zhong", Name: "钟颖"}},
+	})
+	if len(fh.posted) != 1 {
+		t.Fatalf("expected external bot card in noMention group to post, got %d", len(fh.posted))
+	}
+	if !strings.Contains(fh.posted[0], "报障人：@钟颖") || !strings.Contains(fh.posted[0], "sender_type=bot") ||
+		!strings.Contains(fh.posted[0], "sender=多维表格助手") || !strings.Contains(fh.posted[0], "[Auto-triage]") {
+		t.Fatalf("unexpected posted prompt for bot card: %s", fh.posted[0])
+	}
+	if len(fc.sent) != 0 {
+		t.Fatalf("silent triage must not pre-send progress card, sent=%+v", fc.sent)
+	}
+	if c, err := fh.GetCard("exec", "x_alert_1"); err != nil || c.Status != "deferred" || c.CardMsgID != "" {
+		t.Fatalf("expected deferred exec card record, got %+v err=%v", c, err)
+	}
+
+	const discKey = "self/d_oc_triage"
+
+	// 仅在执行 posse discussion read 控制命令时，不得升格发进度卡
+	fh.execSnaps["x_alert_1"] = ExecSnap{
+		ID: "x_alert_1", Discussion: discKey, Agent: "antigravity", State: "running",
+		Tool: "run_command", ToolInput: "posse discussion read --execution x_alert_1",
+	}
+	gw.tickProgress(context.Background())
+	if len(fc.sent) != 0 {
+		t.Fatalf("posse control tool must not trigger deferred progress card, sent=%+v", fc.sent)
+	}
+
+	// 出现实质工作工具调用 -> 自动升格补发进度卡（引用原报障卡片）
+	fh.execSnaps["x_alert_1"] = ExecSnap{
+		ID: "x_alert_1", Discussion: discKey, Agent: "antigravity", State: "running",
+		Tool: "run_command", ToolInput: "rg ChatRoom4Tennis android/",
+	}
+	gw.tickProgress(context.Background())
+	if len(fc.sent) != 1 || fc.sent[0].target != "om_alert_1" {
+		t.Fatalf("substantive tool should promote deferred card replying to om_alert_1, sent=%+v", fc.sent)
+	}
+	promotedCard, err := fh.GetCard("exec", "x_alert_1")
+	if err != nil || promotedCard.Status != "active_triage" || promotedCard.CardMsgID == "" {
+		t.Fatalf("expected promoted active_triage card, got %+v err=%v", promotedCard, err)
+	}
+	promotedCardID := promotedCard.CardMsgID
+
+	// 执行完成后原地 PatchCard 更新为排查报告
+	gw.OnExecFinished(discKey, "x_alert_1", "done", "### 报障排查报告\n已定位根因。")
+	if len(fc.patched) == 0 || fc.patched[len(fc.patched)-1].target != promotedCardID ||
+		!strings.Contains(fc.patched[len(fc.patched)-1].cardJSON, "已定位根因") {
+		t.Fatalf("expected in-place result patch on promoted card %s, patched=%+v", promotedCardID, fc.patched)
+	}
+
+	// 2. 同事在多人免 @ 群里 @ 另一位同事闲聊 -> 进入静默自主判断，保留 @同事 文本；返回 NO_REPLY -> 全程 0 卡片
+	sentBefore := len(fc.sent)
+	patchedBefore := len(fc.patched)
+	fh.nextExecID = "x_chat_skip"
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID:   "om_colleague_chat",
+		ChatID:      "oc_triage",
+		ChatType:    "group",
+		SenderID:    "ou_alice",
+		SenderType:  "user",
+		MessageType: "text",
+		Content:     "@Bob 这个你看下",
+		Mentions:    []MessageMention{{Key: "@_user_1", ID: "ou_bob", Name: "Bob"}},
+	})
+	if len(fh.posted) != 2 || !strings.Contains(fh.posted[1], "@Bob 这个你看下") {
+		t.Fatalf("expected colleague @other message preserved for auto-triage, posted=%v", fh.posted)
+	}
+	if len(fc.sent) != sentBefore {
+		t.Fatalf("auto-triage colleague message must not pre-send card")
+	}
+	gw.OnExecFinished(discKey, "x_chat_skip", "done", "NO_REPLY: 同事间直接沟通，无需介入")
+	if len(fc.sent) != sentBefore || len(fc.patched) != patchedBefore {
+		t.Fatalf("NO_REPLY on deferred triage must stay completely silent, sent=%d patched=%d", len(fc.sent)-sentBefore, len(fc.patched)-patchedBefore)
+	}
+	if c, err := fh.GetCard("exec", "x_chat_skip"); err != nil || c.Status != "skipped" {
+		t.Fatalf("expected skipped card status, got %+v err=%v", c, err)
+	}
+
+	// 3. 静默轮次未发卡时直接给出简短正文回复 -> OnExecFinished 直接发出结果卡
+	fh.nextExecID = "x_direct_reply"
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID:   "om_short_q",
+		ChatID:      "oc_triage",
+		ChatType:    "group",
+		SenderID:    "ou_alice",
+		SenderType:  "user",
+		MessageType: "text",
+		Content:     "昨天那个桌球公屏 bug 是哪个类来着",
+	})
+	gw.OnExecFinished(discKey, "x_direct_reply", "done", "在 `ChatRoom4TennisFragment.java`。")
+	if len(fc.sent) != sentBefore+1 || fc.sent[len(fc.sent)-1].target != "om_short_q" ||
+		!strings.Contains(fc.sent[len(fc.sent)-1].cardJSON, "ChatRoom4TennisFragment.java") {
+		t.Fatalf("expected direct result card for non-NO_REPLY answer, sent=%+v", fc.sent[sentBefore:])
+	}
+
+	// 4. 静默轮次未发卡时发生异常中断 -> 静默收尾，不向群里发打扰红卡
+	sentBefore = len(fc.sent)
+	fh.nextExecID = "x_silent_fail"
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID:   "om_idle_msg",
+		ChatID:      "oc_triage",
+		ChatType:    "group",
+		SenderID:    "ou_alice",
+		SenderType:  "user",
+		MessageType: "text",
+		Content:     "收到",
+	})
+	gw.OnExecFinished(discKey, "x_silent_fail", "interrupted", "worker stopped without reporting")
+	if len(fc.sent) != sentBefore {
+		t.Fatalf("unpromoted silent triage failure must not post red card to group, sent=%+v", fc.sent[sentBefore:])
+	}
+
+	// 5. 已升格发过进度卡的静默轮次，最终仍返回 NO_REPLY -> 原地收拢灰卡（移除停止按钮），不留僵尸卡
+	fh.nextExecID = "x_promoted_skip"
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID:   "om_check_then_skip",
+		ChatID:      "oc_triage",
+		ChatType:    "group",
+		SenderID:    "ou_alice",
+		SenderType:  "user",
+		MessageType: "text",
+		Content:     "这个好像已经有人修了",
+	})
+	fh.execSnaps["x_promoted_skip"] = ExecSnap{
+		ID: "x_promoted_skip", Discussion: discKey, Agent: "antigravity", State: "running",
+		Tool: "read_file", ToolInput: "README.md",
+	}
+	gw.tickProgress(context.Background())
+	promotedSkipCard, err := fh.GetCard("exec", "x_promoted_skip")
+	if err != nil || promotedSkipCard.CardMsgID == "" {
+		t.Fatalf("expected promoted card for x_promoted_skip, got %+v err=%v", promotedSkipCard, err)
+	}
+	promotedSkipID := promotedSkipCard.CardMsgID
+	patchedBefore = len(fc.patched)
+	gw.OnExecFinished(discKey, "x_promoted_skip", "done", "NO_REPLY")
+	if len(fc.patched) != patchedBefore+1 || fc.patched[len(fc.patched)-1].target != promotedSkipID {
+		t.Fatalf("promoted card ending with NO_REPLY must be closed in place, patched=%+v", fc.patched[patchedBefore:])
+	}
+	if !strings.Contains(fc.patched[len(fc.patched)-1].cardJSON, tr("No reply needed.")) {
+		t.Fatalf("promoted card closed as skipped should explain no reply needed, got %s", fc.patched[len(fc.patched)-1].cardJSON)
+	}
+
+	// 6. 重启恢复场景（内存无 activeCards，仅 store 中保留 deferred 记录）返回 NO_REPLY 仍保持静默
+	sentBefore = len(fc.sent)
+	_ = fh.SaveCard(store.LarkCard{
+		Kind: "exec", RefID: "x_after_restart", BotID: bot.ID, ChatID: "oc_triage",
+		ReplyTo: "om_restart_src", CardMsgID: "", DiscussionKey: discKey, Status: "deferred",
+	})
+	gw.OnExecFinished(discKey, "x_after_restart", "done", "`NO_REPLY`")
+	if len(fc.sent) != sentBefore {
+		t.Fatalf("restarted deferred triage with NO_REPLY must remain silent, sent=%+v", fc.sent[sentBefore:])
+	}
+
+	// 7. 多人免 @ 群中显式 @Keke 时仍立刻发进度卡（不走 deferred）
+	sentBefore = len(fc.sent)
+	fh.nextExecID = "x_explicit_at"
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID:   "om_explicit_at",
+		ChatID:      "oc_triage",
+		ChatType:    "group",
+		SenderID:    "ou_owner",
+		SenderType:  "user",
+		MessageType: "text",
+		Content:     "@Keke 立即排查",
+		Mentions:    []MessageMention{{Key: "@_user_1", ID: "ou_keke_bot", Name: "Keke"}},
+	})
+	if len(fc.sent) != sentBefore+1 || fc.sent[len(fc.sent)-1].target != "om_explicit_at" {
+		t.Fatalf("explicit @bot in noMention group must immediately send progress card, sent=%+v", fc.sent[sentBefore:])
+	}
+
+	// 8. 防自循环与权限安全边界：
+	postedBefore := len(fh.posted)
+	sentBefore = len(fc.sent)
+	// 8a. 自己发的消息（匹配 BotOpenID / BotAppID）必须拦截
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_self_oid", ChatID: "oc_triage", ChatType: "group",
+		SenderID: "ou_keke_bot", SenderType: "bot", MessageType: "text", Content: "self msg",
+	})
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_self_aid", ChatID: "oc_triage", ChatType: "group",
+		SenderID: "cli_keke", SenderType: "app", MessageType: "text", Content: "self app msg",
+	})
+	// 8b. 已登记在 lark_cards 中的自发卡片消息必须拦截
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: promotedCardID, ChatID: "oc_triage", ChatType: "group",
+		SenderID: "ou_unknown_bot", SenderType: "bot", MessageType: "interactive", Content: `{"title":"echo"}`,
+	})
+	// 8c. 空 sender_id 但 GetMessage 查出是本机器人自身 ID 必须拦截
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_self_hidden", ChatID: "oc_triage", ChatType: "group",
+		SenderID: "", SenderType: "app", MessageType: "interactive", Content: `{"title":"self"}`,
+	})
+	// 8d. 私有免 @ 群（TriggerSelf）与非免 @ 群（noMention=false）拦截外部机器人
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_bot_priv", ChatID: "oc_private", ChatType: "group",
+		SenderID: "ou_bitable_bot", SenderType: "bot", MessageType: "text", Content: "bot in private",
+	})
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_bot_at_only", ChatID: "oc_at_only", ChatType: "group",
+		SenderID: "ou_bitable_bot", SenderType: "bot", MessageType: "text", Content: "@Keke ping",
+		Mentions: []MessageMention{{Key: "@_user_1", ID: "ou_keke_bot", Name: "Keke"}},
+	})
+	if len(fh.posted) != postedBefore {
+		t.Fatalf("blocked self/unauthorized bot messages must not post, got %d new posts: %v", len(fh.posted)-postedBefore, fh.posted[postedBefore:])
+	}
+	// 8e. 外部机器人发送 /status 命令不得触发斜杠命令回卡，发送纯图片不得弹附件暂存卡
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_bot_cmd", ChatID: "oc_triage", ChatType: "group",
+		SenderID: "ou_bitable_bot", SenderType: "bot", MessageType: "text", Content: "/status",
+	})
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_bot_img", ChatID: "oc_triage", ChatType: "group",
+		SenderID: "ou_bitable_bot", SenderType: "bot", MessageType: "image",
+		RawContent: json.RawMessage(`{"image_key":"img_bot_1"}`),
+	})
+	if len(fc.sent) != sentBefore {
+		t.Fatalf("bot messages must not trigger slash command cards or attachment staging cards, sent=%+v", fc.sent[sentBefore:])
+	}
+
+	// 8f. 机器人身份完全未知时安全拒绝外部机器人消息（防重启初期自循环）
+	postedBefore = len(fh.posted)
+	gw.mu.Lock()
+	gw.runners[bot.ID] = &botRunner{cfg: bot, ident: BotIdentity{}, identTriedAt: time.Now()}
+	gw.mu.Unlock()
+	gw.HandleMessage(context.Background(), bot, MessageEvent{
+		MessageID: "om_bot_no_ident", ChatID: "oc_triage", ChatType: "group",
+		SenderID: "ou_bitable_bot", SenderType: "bot", MessageType: "text", Content: "should wait until identity known",
+	})
+	if len(fh.posted) != postedBefore {
+		t.Fatalf("external bot message must be dropped when own identity is unknown")
+	}
+}
+
+func TestExtractInteractiveCardTextAndHelpers(t *testing.T) {
+	raw := `{
+		"header": {"title": {"tag": "plain_text", "content": "【朵朵兔】主播无法开麦"}},
+		"elements": [
+			[{"tag": "text", "text": "报障人："}, {"tag": "at", "user_name": "陈琪琪", "user_id": "ou_1"}],
+			{"tag": "markdown", "content": "平台名称：朵朵兔\n版本：330"},
+			{"tag": "action", "actions": [{"tag": "button", "text": {"tag": "plain_text", "content": "查看详情"}, "url": "https://example.com/rec/1"}]}
+		]
+	}`
+	got := extractInteractiveCardText(raw)
+	for _, want := range []string{"【朵朵兔】主播无法开麦", "报障人：@陈琪琪", "平台名称：朵朵兔", "[查看详情](https://example.com/rec/1)"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("extractInteractiveCardText missing %q in:\n%s", want, got)
+		}
+	}
+
+	for _, s := range []string{"NO_REPLY", " no_reply ", "`NO_REPLY`", "NO_REPLY.", "NO_REPLY: casual chat", "NO_REPLY：同事闲聊"} {
+		if !isNoReplyBody(s) {
+			t.Fatalf("isNoReplyBody(%q) = false, want true", s)
+		}
+	}
+	for _, s := range []string{"", "已支持 NO_REPLY 机制", "正常排查结果"} {
+		if isNoReplyBody(s) {
+			t.Fatalf("isNoReplyBody(%q) = true, want false", s)
+		}
+	}
+
+	if hasSubstantiveProgress(ExecSnap{Tool: "run_command", ToolInput: "posse discussion read --execution x_1"}) {
+		t.Fatalf("posse discussion read must not count as substantive progress")
+	}
+	if hasSubstantiveProgress(ExecSnap{Tool: "Bash", ToolInput: "posse task done k_1 --execution x_1 --body NO_REPLY"}) {
+		t.Fatalf("posse task done must not count as substantive progress")
+	}
+	if !hasSubstantiveProgress(ExecSnap{Tool: "run_command", ToolInput: "lark-cli base +record-get"}) {
+		t.Fatalf("lark-cli command must count as substantive progress")
+	}
+	if !hasSubstantiveProgress(ExecSnap{Tool: "read_file", ToolInput: "foo.go"}) {
+		t.Fatalf("read_file must count as substantive progress")
+	}
+	if !hasSubstantiveProgress(ExecSnap{Subagents: 1}) {
+		t.Fatalf("active subagents must count as substantive progress")
 	}
 }

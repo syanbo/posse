@@ -868,6 +868,8 @@ var zh = [][2]string{
 	{"Stopped", "已停止"},
 	{"Merged", "已合并"},
 	{"Merged into the previous round.", "已并入上一轮一并处理。"},
+	{"Skipped", "已跳过"},
+	{"No reply needed.", "无需回复。"},
 	{"Queued", "已排队"},
 	{"Output truncated; full report attached as Markdown file.", "正文过长已截断，完整结果见附带的 Markdown 文件。"},
 	{"tool calls", "次工具调用"},

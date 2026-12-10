@@ -33885,13 +33885,13 @@ func (msgs Messages) LarkChatNoMention() string {
 	return Catalog.Format(msgs.locale, "larkChatNoMention", nil)
 }
 
-// LarkChatNoMentionHint says "Trigger without @mentioning the bot (requires group all-messages permission)."
+// LarkChatNoMentionHint says "Let the bot decide whether to reply without @mentioning it (requires group all-messages permission; include-bot group…"
 // in the language the app shows.
 //
 // Helper text under the Direct Mode switch.
 func LarkChatNoMentionHint() string { return In(i18n.Locale()).LarkChatNoMentionHint() }
 
-// LarkChatNoMentionHint says "Trigger without @mentioning the bot (requires group all-messages permission)."
+// LarkChatNoMentionHint says "Let the bot decide whether to reply without @mentioning it (requires group all-messages permission; include-bot group…"
 // in the language of msgs.
 //
 // Helper text under the Direct Mode switch.

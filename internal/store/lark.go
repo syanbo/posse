@@ -284,6 +284,9 @@ func (s *Store) LarkCard(kind, refID string) (LarkCard, error) {
 }
 
 func (s *Store) LarkCardByMessageID(cardMsgID string) (LarkCard, error) {
+	if cardMsgID == "" {
+		return LarkCard{}, ErrNotFound
+	}
 	return scanLarkCard(s.reader().QueryRow(`SELECT `+larkCardCols+` FROM lark_cards WHERE card_msg_id=? ORDER BY updated_at DESC LIMIT 1`, cardMsgID))
 }
 

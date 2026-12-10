@@ -2288,7 +2288,7 @@
   "larkChatNamePlaceholder": "留空则继承飞书应用名称",
   "larkInherit": "继承默认",
   "larkChatNoMention": "免 @ 直接触发",
-  "larkChatNoMentionHint": "群内无需 @ 即可触发（需开通飞书「获取群组中所有消息」权限）。",
+  "larkChatNoMentionHint": "群内无需 @ 即可由机器人自行判断是否回复（需开通飞书「获取群组中所有消息」权限；若需响应其他机器人消息，还需开通含机器人消息权限）。",
   "larkChatEffectHint": "修改配置后从下一条消息起生效。",
   "launchSearchModels": "搜索 {agent} 模型或输入 ID…",
   "launchUseCustomModel": "使用自定义模型「{model}」",

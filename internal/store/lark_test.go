@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -173,6 +174,23 @@ func TestLarkCardThreadIDRoundTrip(t *testing.T) {
 	}
 	if byMsg.ThreadID != "omt_1" {
 		t.Fatalf("LarkCardByMessageID threadId = %q, want omt_1", byMsg.ThreadID)
+	}
+	// 空 card_msg_id（例如免 @ 群延迟未发卡记录）不得被 LarkCardByMessageID("") 误查命中
+	deferred := LarkCard{
+		Kind:          "exec",
+		RefID:         "x_deferred",
+		BotID:         "bot1",
+		ChatID:        "oc_1",
+		ReplyTo:       "om_src_2",
+		CardMsgID:     "",
+		DiscussionKey: "fp/d1",
+		Status:        "deferred",
+	}
+	if err := s.SaveLarkCard(deferred); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.LarkCardByMessageID(""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("LarkCardByMessageID(\"\") err = %v, want ErrNotFound", err)
 	}
 }
 

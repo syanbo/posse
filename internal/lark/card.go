@@ -243,6 +243,9 @@ func BuildProgressClosedCard(botName, agentName, wsLabel, outcome, elapsed strin
 	case "merged":
 		label = tr("Merged")
 		note = tr("Merged into the previous round.")
+	case "skipped":
+		label = tr("Skipped")
+		note = tr("No reply needed.")
 	}
 	parts := []string{label}
 	if elapsed != "" {

@@ -682,3 +682,36 @@ func (b BotConfig) AllowsTrigger(senderOpenID, ownerOpenID, chatID string) bool 
 		return false
 	}
 }
+
+// AllowsBotTrigger 判断免 @ 群中是否允许来自其他机器人/应用的消息触发自主判断。
+// 仅在全群开放（group）或白名单显式包含该发送者 ID 时放行；私人模式（self）始终拒绝。
+func (b BotConfig) AllowsBotTrigger(senderID, chatID string) bool {
+	if len(b.AllowedChats) > 0 && chatID != "" {
+		ok := false
+		for _, c := range b.AllowedChats {
+			if c == chatID {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	switch b.TriggerPolicy {
+	case TriggerGroup:
+		return true
+	case TriggerAllowlist:
+		if senderID == "" {
+			return false
+		}
+		for _, u := range b.AllowedUsers {
+			if u == senderID {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
+	}
+}

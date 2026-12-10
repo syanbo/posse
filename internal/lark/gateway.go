@@ -100,22 +100,26 @@ type PermNotice struct {
 }
 
 type activeCard struct {
-	botID       string
-	profile     string
-	botName     string
-	execID      string
-	chatID      string
-	topic       string
-	rootID      string
-	replyTo     string
-	inThread    bool
-	cardMsgID   string
-	promptBrief string
-	lastJSON    string
-	interleaved bool
-	doneSeenAt  time.Time
+	botID        string
+	profile      string
+	botName      string
+	execID       string
+	chatID       string
+	topic        string
+	rootID       string
+	replyTo      string
+	inThread     bool
+	cardMsgID    string
+	promptBrief  string
+	lastJSON     string
+	interleaved  bool
+	doneSeenAt   time.Time
+	deferred     bool // 免 @ 群自主判断轮次：尚未发出飞书进度卡，出现实质工作进展时再补发
+	silentTriage bool // true 表示本轮允许 Agent 返回 NO_REPLY 静默跳过，且未发卡时非正常终态不弹红卡
+	binding      store.LarkBinding
+	botCfg       BotConfig
 
-	// patchMu 串行化同一张飞书卡片的进度刷新与最终结果/收拢补丁，防止在途进度覆盖最终结果。
+	// patchMu 串行化同一张飞书卡片的进度刷新、延迟发卡与最终结果/收拢补丁，防止在途进度覆盖最终结果或并发双重发卡。
 	patchMu sync.Mutex
 	closed  bool
 }
@@ -185,14 +189,16 @@ type stagedKey struct {
 }
 
 type debounceBatch struct {
-	bot      BotConfig
-	ev       MessageEvent
-	topic    string
-	inThread bool
-	bodies   []string
-	firstAt  time.Time
-	seq      uint64
-	timer    *time.Timer
+	bot          BotConfig
+	ev           MessageEvent
+	topic        string
+	inThread     bool
+	bodies       []string
+	firstAt      time.Time
+	seq          uint64
+	timer        *time.Timer
+	silentTriage bool
+	botSender    bool
 }
 
 type stagedAttachment struct {
@@ -517,6 +523,18 @@ func (g *Gateway) HandleMessage(ctx context.Context, bot BotConfig, ev MessageEv
 	g.handleMessage(ctx, bot, ev, true)
 }
 
+func isBotSender(ev MessageEvent) bool {
+	return ev.SenderType == "app" || ev.SenderType == "bot"
+}
+
+func isSelfSenderID(ident BotIdentity, senderID string) bool {
+	sid := strings.TrimSpace(senderID)
+	if sid == "" {
+		return false
+	}
+	return (ident.BotOpenID != "" && sid == ident.BotOpenID) || (ident.BotAppID != "" && sid == ident.BotAppID)
+}
+
 func (g *Gateway) handleMessage(ctx context.Context, bot BotConfig, ev MessageEvent, allowIdentityRetry bool) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -526,8 +544,15 @@ func (g *Gateway) handleMessage(ctx context.Context, bot BotConfig, ev MessageEv
 	}
 	bot = NormalizeBot(bot)
 	msgID := ev.MsgID()
-	if msgID == "" || ev.ChatID == "" || ev.SenderType == "app" || ev.SenderType == "bot" {
+	if msgID == "" || ev.ChatID == "" {
 		return
+	}
+	botSender := isBotSender(ev)
+	// 防自循环第 1 道：本网关发出的卡片消息（已登记在 lark_cards）直接忽略，也不记为群聊插队。
+	if botSender {
+		if _, err := g.host.CardByMessageID(msgID); err == nil {
+			return
+		}
 	}
 	latest, hadConfig := g.botByID(bot.ID)
 	if hadConfig {
@@ -539,15 +564,22 @@ func (g *Gateway) handleMessage(ctx context.Context, bot BotConfig, ev MessageEv
 	if ev.ParentID == "" && ev.ReplyTo != "" {
 		ev.ParentID = ev.ReplyTo
 	}
-	// 同会话/话题在执行期间收到任何新消息（含未 @ 机器人的群聊发言），都视为已有插队消息
-	g.markChatInterleaved(ev.ChatID, ev.ThreadID, ev.RootID, "")
+	// 同会话/话题在执行期间收到任何外部用户新消息（含未 @ 机器人或无权触发的群聊发言），都视为已有插队消息；
+	// 机器人消息延后至确认非本机器人自身后再记插队，避免自循环回声误判。
+	if !botSender {
+		g.markChatInterleaved(ev.ChatID, ev.ThreadID, ev.RootID, "")
+	}
 	owner := g.Config().OwnerOpenID
 	effBot, noMention := bot.EffectiveForChat(ev.ChatID)
-	if !effBot.AllowsTrigger(ev.SenderID, owner, ev.ChatID) {
+	// 非免 @ 群与单聊保持严格过滤其他机器人消息；仅在多人免 @ 群放行外部机器人消息交由 Agent 自主判断。
+	if botSender {
+		if ev.ChatType != "group" || !noMention || !effBot.AllowsBotTrigger(ev.SenderID, ev.ChatID) {
+			return
+		}
+	} else if !effBot.AllowsTrigger(ev.SenderID, owner, ev.ChatID) {
 		return
 	}
-	// 群聊 @ 判定始终按机器人真实身份（不以分身别名匹配，避免与同名同事冲突）；
-	// 开启免 @ 的群仍忽略显式 @ 其他同事的发言，防止群内有第三人时误抢话。
+	// 群聊 @ 判定与防自循环始终按机器人真实身份（不以分身别名匹配，避免与同名同事冲突）。
 	ident := g.botIdentity(ctx, bot.ID, bot.Profile)
 	if ctx.Err() != nil {
 		return
@@ -560,24 +592,42 @@ func (g *Gateway) handleMessage(ctx context.Context, bot BotConfig, ev MessageEv
 		}
 		bot = latest
 		effBot, noMention = bot.EffectiveForChat(ev.ChatID)
-		if !effBot.AllowsTrigger(ev.SenderID, owner, ev.ChatID) {
+		if botSender {
+			if ev.ChatType != "group" || !noMention || !effBot.AllowsBotTrigger(ev.SenderID, ev.ChatID) {
+				return
+			}
+		} else if !effBot.AllowsTrigger(ev.SenderID, owner, ev.ChatID) {
 			return
 		}
 	}
+	// 防自循环第 2 道：外部机器人消息必须先确认本机真实身份已知，且发送者不是本机器人自身。
+	if botSender {
+		if ident.BotOpenID == "" && ident.BotAppID == "" {
+			return
+		}
+		if isSelfSenderID(ident, ev.SenderID) {
+			return
+		}
+		g.markChatInterleaved(ev.ChatID, ev.ThreadID, ev.RootID, "")
+	}
 	topic := topicOf(ev)
+	matched := false
+	matchedTextRole := false
 	if ev.ChatType == "group" {
-		matched, uncertain := evaluateGroupMention(bot, ident, ev)
+		var uncertain bool
+		matched, uncertain = evaluateGroupMention(bot, ident, ev)
 		if !noMention && !matched {
 			if uncertain && allowIdentityRetry {
 				g.scheduleIdentityRetry(ctx, bot, ev)
 			}
 			return
 		}
-		if noMention && !matched && isMentioningOthersOnly(bot, ident, ev) {
-			// 免 @ 群里用户直接用纯文本 @角色名 / @群成员 路由时（非飞书通讯录 mention），放行给后续路由处理。
-			if len(ev.Mentions) == 0 && g.host.MatchesBotOrMember(effBot, ev.ChatID, ev.Content) {
-				// 放行
-			} else {
+		if noMention && !matched {
+			if len(ev.Mentions) == 0 && !botSender && g.host.MatchesBotOrMember(effBot, ev.ChatID, ev.Content) {
+				matchedTextRole = true
+			} else if effBot.TriggerPolicy == TriggerSelf && isMentioningOthersOnly(bot, ident, ev) {
+				// 单人免 @ 群仍忽略显式 @ 其他同事的发言，防止群内有第三人时误抢话；
+				// 多人免 @ 群（TriggerGroup / TriggerAllowlist）不再硬拦，交给 Agent 自主判断是否回复。
 				if uncertain && allowIdentityRetry {
 					g.scheduleIdentityRetry(ctx, bot, ev)
 				}
@@ -589,29 +639,36 @@ func (g *Gateway) handleMessage(ctx context.Context, bot BotConfig, ev MessageEv
 		return
 	}
 
+	// 多人免 @ 群中未显式 @ 本机器人（且非纯文本 @角色名 路由）的消息进入静默自主判断模式：
+	// 不预先发进度卡，由 Agent 自主决定直接回复 NO_REPLY 静默跳过还是开始干活/回复。
+	silentTriage := ev.ChatType == "group" && noMention && effBot.TriggerPolicy != TriggerSelf && !matched && !matchedTextRole
+
 	// 默认直接引用回复在主聊天流；仅用户自己在飞书话题内发言时才回复在原话题里
 	inThread := topic != ""
-	body := stripLeadingMentions(ev.Content, ev.Mentions, bot.Name, ident.BotAppName)
-	isOwner := owner != "" && ev.SenderID == owner
+	body := ev.Content
+	if ev.MessageType != "interactive" {
+		body = stripBotMentions(ev.Content, ev.Mentions, bot, ident)
+	}
+	isOwner := !botSender && owner != "" && ev.SenderID == owner
 
-	// 快捷命令：/agent、/ws、/new、/status、/stop、/mention、/role、/help
-	if strings.HasPrefix(body, "/") {
+	// 快捷命令仅限人类用户触发：/agent、/ws、/new、/status、/stop、/mention、/bot、/help
+	if !botSender && strings.HasPrefix(body, "/") {
 		if g.handleCommand(ctx, bot, effBot, noMention, ev, topic, inThread, body, isOwner) {
 			return
 		}
 	}
 
-	// 单聊或免 @ 群收到纯文件/图片消息时，不立即触发无指令执行，先暂存等待补充指令或点击「立即发送」
-	if (ev.ChatType != "group" || noMention) && ev.ParentID == "" {
+	// 单聊或免 @ 群收到人类用户发的纯文件/图片消息时，不立即触发无指令执行，先暂存等待补充指令或点击「立即发送」
+	if !botSender && (ev.ChatType != "group" || noMention) && ev.ParentID == "" {
 		if meta, ok := parseAttachmentMeta(ev); ok {
 			g.stageAttachment(ctx, effBot, ev, topic, inThread, meta)
 			return
 		}
 	}
 
-	// 连续短文本入站防抖：将静默窗内同一发送者的多条纯文本合并为一次 Agent 回合
-	if g.getDebounceWindow() > 0 && isDebounceableTextEvent(ev, body) {
-		g.enqueueTextDebounce(effBot, ev, topic, inThread, body)
+	// 连续短文本入站防抖：将静默窗内同一人类发送者的多条纯文本合并为一次 Agent 回合（外部机器人消息直接派发，避免无 sender_id 时跨机器人合并）
+	if !botSender && g.getDebounceWindow() > 0 && isDebounceableTextEvent(ev, body) {
+		g.enqueueTextDebounce(effBot, ev, topic, inThread, body, silentTriage, botSender)
 		return
 	}
 
@@ -632,13 +689,57 @@ func (g *Gateway) handleMessage(ctx context.Context, bot BotConfig, ev MessageEv
 		if ev.ParentID == "" && prev.ev.ParentID != "" {
 			ev.ParentID = prev.ev.ParentID
 		}
+		if !prev.silentTriage {
+			silentTriage = false
+		}
 	}
 
-	g.dispatchMessage(ctx, effBot, ev, topic, inThread, body)
+	g.dispatchMessage(ctx, effBot, ident, ev, topic, inThread, body, silentTriage, botSender)
 }
 
-func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ev MessageEvent, topic string, inThread bool, body string) {
+func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ident BotIdentity, ev MessageEvent, topic string, inThread bool, body string, silentTriage, botSender bool) {
 	msgID := ev.MsgID()
+
+	// 卡片消息（im.message.receive_v1 下 content 为原始 JSON）或缺少 sender_id 的机器人消息：
+	// 优先用 GetMessage 拉取可读渲染文本与真实发送者信息，并做防自循环第 3 道校验。
+	senderName := ""
+	if ev.MessageType == "interactive" || (botSender && ev.SenderID == "") {
+		if fetcher, ok := g.client.(messageContextFetcher); ok {
+			fctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			fetched, ferr := fetcher.GetMessage(fctx, bot.Profile, msgID, "")
+			cancel()
+			if ferr == nil {
+				if fetched.Deleted {
+					return
+				}
+				if botSender && isSelfSenderID(ident, fetched.Sender.ID) {
+					return
+				}
+				senderName = strings.TrimSpace(fetched.Sender.Name)
+				if senderName == "" {
+					senderName = strings.TrimSpace(fetched.Sender.ID)
+				}
+				if ev.MessageType == "interactive" {
+					if fc := strings.TrimSpace(fetched.Content); fc != "" {
+						if strings.HasPrefix(fc, "{") {
+							if parsed := extractInteractiveCardText(fc); parsed != "" {
+								body = parsed
+							} else {
+								body = fc
+							}
+						} else {
+							body = fc
+						}
+					}
+				}
+			}
+		}
+		if ev.MessageType == "interactive" && strings.HasPrefix(strings.TrimSpace(body), "{") {
+			if parsed := extractInteractiveCardText(body); parsed != "" {
+				body = parsed
+			}
+		}
+	}
 
 	// 下载消息携带的图片/文件附件（若有），并合并此前暂存的同会话附件
 	var cleanupDirs []string
@@ -651,11 +752,14 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ev Message
 	if attDir != "" {
 		cleanupDirs = append(cleanupDirs, attDir)
 	}
-	stagedBatch := g.takeStaged(ctx, stagedKey{
-		botID:    bot.ID,
-		chatID:   ev.ChatID,
-		senderID: ev.SenderID,
-	})
+	var stagedBatch *stagedBatch
+	if !botSender {
+		stagedBatch = g.takeStaged(ctx, stagedKey{
+			botID:    bot.ID,
+			chatID:   ev.ChatID,
+			senderID: ev.SenderID,
+		})
+	}
 	parentCoveredByStaged := false
 	if stagedBatch != nil {
 		stagedAtts, stagedDir, downloadedMsgIDs := g.downloadAttachmentsList(ctx, bot, stagedBatch.items)
@@ -697,13 +801,15 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ev Message
 		titleHint = bot.Name
 	}
 	owner := g.Config().OwnerOpenID
-	isOwner := owner != "" && ev.SenderID == owner
+	isOwner := !botSender && owner != "" && ev.SenderID == owner
 	binding, err := g.host.EnsureDiscussion(bot, ev.ChatID, ev.ChatType, titleHint, isOwner)
 	if err != nil {
 		if stagedBatch != nil {
 			g.closeStagedCard(ctx, stagedBatch, "cancelled")
 		}
-		g.replyNotice(ctx, bot, msgID, inThread, tr("Error"), "red", err.Error())
+		if !silentTriage {
+			g.replyNotice(ctx, bot, msgID, inThread, tr("Error"), "red", err.Error())
+		}
 		return
 	}
 
@@ -720,7 +826,19 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ev Message
 		metaParts = append(metaParts, "root_id="+ev.RootID)
 	}
 	metaParts = append(metaParts, "message_id="+msgID)
+	if ev.MessageType != "" && ev.MessageType != "text" {
+		metaParts = append(metaParts, "message_type="+ev.MessageType)
+	}
+	if botSender {
+		metaParts = append(metaParts, "sender_type=bot")
+	}
+	if senderName != "" {
+		metaParts = append(metaParts, "sender="+senderName)
+	}
 	metaHeader := "[Feishu " + strings.Join(metaParts, " ") + "]"
+	if silentTriage {
+		metaHeader += "\n[Auto-triage] This group message did not directly @mention you. Decide based on your role whether you should respond or act on it. If no reply is needed (for example, colleagues chatting with each other, messages directed at someone else, or notices outside your scope), finish immediately with `--body \"NO_REPLY\"` so Posse stays silent in Feishu."
+	}
 	// 将群上下文与引用父消息并入 metaHeader，保持 body 为纯净用户正文，避免前置 "[" 遮挡开头的 @角色名 路由。
 	if len(contextBlocks) > 0 {
 		metaHeader = metaHeader + "\n\n" + strings.Join(contextBlocks, "\n\n")
@@ -730,7 +848,9 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ev Message
 		if stagedBatch != nil {
 			g.closeStagedCard(ctx, stagedBatch, "cancelled")
 		}
-		g.replyNotice(ctx, bot, msgID, inThread, tr("Error"), "red", err.Error())
+		if !silentTriage {
+			g.replyNotice(ctx, bot, msgID, inThread, tr("Error"), "red", err.Error())
+		}
 		return
 	}
 	if stagedBatch != nil {
@@ -738,10 +858,15 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ev Message
 	}
 	brief := summarizePromptBrief(body, 28)
 	for _, execID := range execIDs {
-		g.startExecCard(ctx, bot, binding, execCardTarget{
+		target := execCardTarget{
 			execID: execID, chatID: ev.ChatID, topic: topic, rootID: ev.RootID,
 			replyTo: msgID, inThread: inThread, brief: brief,
-		})
+		}
+		if silentTriage {
+			g.registerDeferredExecCard(bot, binding, target)
+		} else {
+			g.startExecCard(ctx, bot, binding, target)
+		}
 	}
 }
 
@@ -755,6 +880,63 @@ type execCardTarget struct {
 	inThread    bool
 	brief       string
 	reuseCardID string
+}
+
+// registerDeferredExecCard 为免 @ 群自主判断轮次登记未发卡记录：
+// 不预先在飞书发进度卡，保留 SyncTarget 关联；一旦 tickProgress 观测到实质工作进展再补发进度卡。
+func (g *Gateway) registerDeferredExecCard(bot BotConfig, binding store.LarkBinding, t execCardTarget) {
+	cardName := bot.Name
+	if snap, ok := g.host.ExecutionSnapshot(t.execID); ok {
+		cardName = execCardTitle(bot.Name, snap)
+	}
+	rootID := t.rootID
+	cardTopic := t.topic
+	if t.inThread {
+		if rootID == "" {
+			rootID = t.replyTo
+		}
+	} else {
+		cardTopic = ""
+		rootID = ""
+	}
+	_ = g.host.SaveCard(store.LarkCard{
+		Kind:          "exec",
+		RefID:         t.execID,
+		BotID:         bot.ID,
+		ChatID:        t.chatID,
+		ReplyTo:       t.replyTo,
+		ThreadID:      cardTopic,
+		CardMsgID:     "",
+		DiscussionKey: binding.DiscussionKey,
+		Status:        "deferred",
+	})
+	g.mu.Lock()
+	if t.brief != "" {
+		if g.promptBriefs == nil {
+			g.promptBriefs = map[string]string{}
+		}
+		if len(g.promptBriefs) >= 256 {
+			g.promptBriefs = map[string]string{}
+		}
+		g.promptBriefs[t.execID] = t.brief
+	}
+	g.activeCards[t.execID] = &activeCard{
+		botID:        bot.ID,
+		profile:      bot.Profile,
+		botName:      cardName,
+		execID:       t.execID,
+		chatID:       t.chatID,
+		topic:        cardTopic,
+		rootID:       rootID,
+		replyTo:      t.replyTo,
+		inThread:     t.inThread,
+		promptBrief:  t.brief,
+		deferred:     true,
+		silentTriage: true,
+		binding:      binding,
+		botCfg:       bot,
+	}
+	g.mu.Unlock()
 }
 
 // startExecCard 为飞书发起的一轮执行发进度卡并登记，后续进度刷新与结果回写都靠这条记录找回发起的会话。
@@ -1022,37 +1204,7 @@ func evaluateGroupMention(bot BotConfig, ident BotIdentity, ev MessageEvent) (ma
 func isMentioningBot(bot BotConfig, ident BotIdentity, ev MessageEvent) bool {
 	if len(ev.Mentions) > 0 {
 		for _, m := range ev.Mentions {
-			ids := make([]string, 0, 2)
-			if id := strings.TrimSpace(m.ID); id != "" {
-				ids = append(ids, id)
-			}
-			if oid := strings.TrimSpace(m.OpenID); oid != "" && (len(ids) == 0 || oid != ids[0]) {
-				ids = append(ids, oid)
-			}
-			if len(ids) > 0 {
-				// 任一结构化 ID 命中本机器人即直接触发；否则仅当该条 mention 所属命名空间的本机 ID 未知时才允许按名回退，
-				// 防止同消息里混入其他命名空间（如同时 @ 同名 cli_other 和无关 ou_colleague）破坏已知 ID 的否决权。
-				allNamespacesKnown := true
-				for _, mid := range ids {
-					if (ident.BotOpenID != "" && mid == ident.BotOpenID) || (ident.BotAppID != "" && mid == ident.BotAppID) {
-						return true
-					}
-					if strings.HasPrefix(mid, "cli_") {
-						if ident.BotAppID == "" {
-							allNamespacesKnown = false
-						}
-					} else if ident.BotOpenID == "" {
-						allNamespacesKnown = false
-					}
-				}
-				if allNamespacesKnown {
-					continue
-				}
-			}
-			if ident.BotAppName != "" && strings.EqualFold(strings.TrimSpace(m.Name), ident.BotAppName) {
-				return true
-			}
-			if bot.Name != "" && strings.EqualFold(strings.TrimSpace(m.Name), bot.Name) {
+			if isBotMention(bot, ident, m) {
 				return true
 			}
 		}
@@ -1135,9 +1287,48 @@ func hasAnyTextMention(content string) bool {
 	return false
 }
 
-func stripLeadingMentions(content string, mentions []MessageMention, extraNames ...string) string {
+func isBotMention(bot BotConfig, ident BotIdentity, m MessageMention) bool {
+	ids := make([]string, 0, 2)
+	if id := strings.TrimSpace(m.ID); id != "" {
+		ids = append(ids, id)
+	}
+	if oid := strings.TrimSpace(m.OpenID); oid != "" && (len(ids) == 0 || oid != ids[0]) {
+		ids = append(ids, oid)
+	}
+	if len(ids) > 0 {
+		allNamespacesKnown := true
+		for _, mid := range ids {
+			if (ident.BotOpenID != "" && mid == ident.BotOpenID) || (ident.BotAppID != "" && mid == ident.BotAppID) {
+				return true
+			}
+			if strings.HasPrefix(mid, "cli_") {
+				if ident.BotAppID == "" {
+					allNamespacesKnown = false
+				}
+			} else if ident.BotOpenID == "" {
+				allNamespacesKnown = false
+			}
+		}
+		if allNamespacesKnown {
+			return false
+		}
+	}
+	if ident.BotAppName != "" && strings.EqualFold(strings.TrimSpace(m.Name), ident.BotAppName) {
+		return true
+	}
+	if bot.Name != "" && strings.EqualFold(strings.TrimSpace(m.Name), bot.Name) {
+		return true
+	}
+	return false
+}
+
+// stripBotMentions 仅剥离指向本机器人自身的 @mention，保留报障人或其他同事的 @ 信息及后续的 @角色名 路由。
+func stripBotMentions(content string, mentions []MessageMention, bot BotConfig, ident BotIdentity) string {
 	s := strings.TrimSpace(content)
 	for _, m := range mentions {
+		if !isBotMention(bot, ident, m) {
+			continue
+		}
 		if m.Key != "" {
 			s = strings.ReplaceAll(s, m.Key, " ")
 		}
@@ -1146,13 +1337,12 @@ func stripLeadingMentions(content string, mentions []MessageMention, extraNames 
 			s = strings.ReplaceAll(s, "\uff20"+m.Name, " ")
 		}
 	}
-	for _, name := range extraNames {
+	for _, name := range []string{bot.Name, ident.BotAppName} {
 		if name != "" {
 			s = strings.ReplaceAll(s, "@"+name, " ")
 			s = strings.ReplaceAll(s, "\uff20"+name, " ")
 		}
 	}
-	// 仅剥离本机器人自身 mention，保留紧随其后的 @角色名 / @群成员 供 PostFromLark 精准路由。
 	return strings.TrimSpace(s)
 }
 
@@ -1969,22 +2159,40 @@ func (g *Gateway) tickProgress(ctx context.Context) {
 				cardJSON := BuildProgressClosedCard(c.botName, agentLabel, snap.Workspace, store.ExecMerged, "", 0)
 				c.patchMu.Lock()
 				if !c.closed {
-					pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-					err := g.client.PatchCard(pctx, c.profile, c.cardMsgID, cardJSON)
-					cancel()
-					if err == nil {
+					if c.cardMsgID == "" {
+						// 未发过进度卡的延迟静默轮次被合并：直接静默收尾，不向群内补发合并卡
 						c.closed = true
-						c.lastJSON = cardJSON
+						c.deferred = false
 						_ = g.host.SaveCard(store.LarkCard{
 							Kind:          "exec",
 							RefID:         c.execID,
 							BotID:         c.botID,
 							ChatID:        c.chatID,
 							ReplyTo:       c.replyTo,
-							CardMsgID:     c.cardMsgID,
+							ThreadID:      c.topic,
+							CardMsgID:     "",
 							DiscussionKey: snap.Discussion,
 							Status:        store.ExecMerged,
 						})
+					} else {
+						pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+						err := g.client.PatchCard(pctx, c.profile, c.cardMsgID, cardJSON)
+						cancel()
+						if err == nil {
+							c.closed = true
+							c.lastJSON = cardJSON
+							_ = g.host.SaveCard(store.LarkCard{
+								Kind:          "exec",
+								RefID:         c.execID,
+								BotID:         c.botID,
+								ChatID:        c.chatID,
+								ReplyTo:       c.replyTo,
+								ThreadID:      c.topic,
+								CardMsgID:     c.cardMsgID,
+								DiscussionKey: snap.Discussion,
+								Status:        store.ExecMerged,
+							})
+						}
 					}
 				}
 				closed := c.closed
@@ -2017,10 +2225,71 @@ func (g *Gateway) tickProgress(ctx context.Context) {
 		if snap.State == "queued" {
 			prevExecID = g.queuedBehindExecID(snap.Discussion, c.execID)
 		}
+		wsLabel := snap.Workspace
+		if wsLabel == "" {
+			wsLabel = g.workspaceLabel(c.binding.WorkspaceID)
+		}
 		agentLabel := FormatModelLabel(snap.Agent, snap.Model, snap.Effort)
-		cardJSON := BuildProgressCard(c.botID, c.botName, agentLabel, snap.Workspace, c.execID, snap.State, elapsed, snap.Tool, snap.ToolInput, snap.Phase, snap.Subagents, prevExecID)
+		if c.botCfg.ID != "" && snap.Agent == "" {
+			agentLabel = g.execAgentLabel(c.execID, c.binding.Agent, c.botCfg.Model, c.botCfg.Effort)
+		}
+		cardJSON := BuildProgressCard(c.botID, c.botName, agentLabel, wsLabel, c.execID, snap.State, elapsed, snap.Tool, snap.ToolInput, snap.Phase, snap.Subagents, prevExecID)
 		c.patchMu.Lock()
-		if c.closed || cardJSON == c.lastJSON {
+		if c.closed {
+			c.patchMu.Unlock()
+			continue
+		}
+		if c.deferred && c.cardMsgID == "" {
+			// 免 @ 群自主判断轮次：仅当观测到实质工作进展（非 posse discussion read/task done）时再补发进度卡，避免闲聊刷屏
+			if !hasSubstantiveProgress(snap) {
+				c.patchMu.Unlock()
+				continue
+			}
+			pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			sentInThread := c.inThread
+			sentID, serr := g.client.ReplyCard(pctx, c.profile, c.replyTo, sentInThread, cardJSON)
+			if serr != nil || sentID == "" {
+				sentID, serr = g.client.SendCard(pctx, c.profile, c.chatID, cardJSON)
+				if serr == nil && sentID != "" {
+					sentInThread = false
+				}
+			}
+			cancel()
+			if serr != nil || sentID == "" {
+				c.patchMu.Unlock()
+				continue
+			}
+			c.cardMsgID = sentID
+			c.deferred = false
+			c.lastJSON = cardJSON
+			c.inThread = sentInThread
+			if !sentInThread {
+				c.topic = ""
+				c.rootID = ""
+			}
+			discKey := snap.Discussion
+			if discKey == "" {
+				discKey = c.binding.DiscussionKey
+			}
+			_ = g.host.SaveCard(store.LarkCard{
+				Kind:          "exec",
+				RefID:         c.execID,
+				BotID:         c.botID,
+				ChatID:        c.chatID,
+				ReplyTo:       c.replyTo,
+				ThreadID:      c.topic,
+				CardMsgID:     sentID,
+				DiscussionKey: discKey,
+				Status:        "active_triage",
+			})
+			c.patchMu.Unlock()
+			g.mu.Lock()
+			c.interleaved = false
+			g.markChatInterleavedLocked(c.chatID, c.topic, c.rootID, c.execID)
+			g.mu.Unlock()
+			continue
+		}
+		if cardJSON == c.lastJSON {
 			c.patchMu.Unlock()
 			continue
 		}
@@ -2103,17 +2372,24 @@ func (g *Gateway) OnExecFinished(discKey, execID, outcome, body string, actions 
 
 	var progressMsgID, replyTo, topic, rootID string
 	inThread := false
+	isTriage := false
 	if ac != nil {
+		// 在单卡锁下先原子认领终态并等待任何在途延迟发卡或进度补丁完成，彻底消除并发发卡竞态。
+		ac.patchMu.Lock()
+		ac.closed = true
 		progressMsgID = ac.cardMsgID
 		replyTo = ac.replyTo
 		inThread = ac.inThread
 		topic = ac.topic
 		rootID = ac.rootID
+		isTriage = ac.silentTriage
+		ac.patchMu.Unlock()
 	} else if stored, err := g.host.GetCard("exec", execID); err == nil {
 		progressMsgID = stored.CardMsgID
 		replyTo = stored.ReplyTo
 		topic = stored.ThreadID
 		inThread = binding.ChatType == "group" && topic != ""
+		isTriage = stored.Status == "deferred" || stored.Status == "active_triage"
 	} else if binding.ChatType == "group" && syncThreadID != "" {
 		topic = syncThreadID
 		inThread = true
@@ -2127,16 +2403,41 @@ func (g *Gateway) OnExecFinished(discKey, execID, outcome, body string, actions 
 		rootID = ""
 	}
 
-	// patchProgress 在单卡锁下先关闭后续进度轮询并等待在途进度补丁结束，再执行最终 PatchCard。
+	// patchProgress 在单卡锁下执行最终 PatchCard（前面已置 ac.closed = true，不再有新的并发进度补丁）。
 	patchProgress := func(payload string, timeout time.Duration) error {
 		if ac != nil {
 			ac.patchMu.Lock()
-			ac.closed = true
 			defer ac.patchMu.Unlock()
 		}
 		pctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		return g.client.PatchCard(pctx, bot.Profile, progressMsgID, payload)
+	}
+
+	// 免 @ 群自主判断轮次：
+	// 1. Agent 判定无需回复（NO_REPLY）时，未发过进度卡则全程静默，已发过进度卡则原地收拢为灰卡（移除停止按钮）；
+	// 2. 从未发过进度卡且异常结束（failed/interrupted/stopped/merged 等），安静收尾不往群里弹打扰红卡。
+	if isTriage {
+		if outcome == "done" && isNoReplyBody(body) {
+			if progressMsgID != "" {
+				closedCard := BuildProgressClosedCard(cardName, agentLabel, wsLabel, "skipped", elapsed, snap.TraceCount)
+				if err := patchProgress(closedCard, 10*time.Second); err != nil {
+					log.Printf("lark bot %s: patch silent-triage closed card: %v", bot.Name, err)
+				}
+			}
+			_ = g.host.SaveCard(store.LarkCard{
+				Kind: "exec", RefID: execID, BotID: bot.ID, ChatID: binding.ChatID,
+				ReplyTo: replyTo, ThreadID: topic, CardMsgID: progressMsgID, DiscussionKey: discKey, Status: "skipped",
+			})
+			return
+		}
+		if progressMsgID == "" && outcome != "done" {
+			_ = g.host.SaveCard(store.LarkCard{
+				Kind: "exec", RefID: execID, BotID: bot.ID, ChatID: binding.ChatID,
+				ReplyTo: replyTo, ThreadID: topic, CardMsgID: "", DiscussionKey: discKey, Status: outcome,
+			})
+			return
+		}
 	}
 
 	// 手动停止且没有正文结论时，原地把进度卡改成「已停止」后安静返回；若补丁失败则继续走下方降级发新卡，不留僵尸停止按钮。
@@ -2866,7 +3167,7 @@ func isDebounceableTextEvent(ev MessageEvent, body string) bool {
 	return ev.MessageType == "" || ev.MessageType == "text"
 }
 
-func (g *Gateway) enqueueTextDebounce(bot BotConfig, ev MessageEvent, topic string, inThread bool, body string) {
+func (g *Gateway) enqueueTextDebounce(bot BotConfig, ev MessageEvent, topic string, inThread bool, body string, silentTriage, botSender bool) {
 	key := stagedKey{
 		botID:    bot.ID,
 		chatID:   ev.ChatID,
@@ -2883,12 +3184,14 @@ func (g *Gateway) enqueueTextDebounce(bot BotConfig, ev MessageEvent, topic stri
 	b := g.debounced[key]
 	if b == nil {
 		b = &debounceBatch{
-			bot:      bot,
-			ev:       ev,
-			topic:    topic,
-			inThread: inThread,
-			bodies:   []string{body},
-			firstAt:  now,
+			bot:          bot,
+			ev:           ev,
+			topic:        topic,
+			inThread:     inThread,
+			bodies:       []string{body},
+			firstAt:      now,
+			silentTriage: silentTriage,
+			botSender:    botSender,
 		}
 		g.debounced[key] = b
 	} else {
@@ -2904,6 +3207,8 @@ func (g *Gateway) enqueueTextDebounce(bot BotConfig, ev MessageEvent, topic stri
 		b.topic = topic
 		b.inThread = inThread
 		b.bodies = append(b.bodies, body)
+		b.silentTriage = b.silentTriage && silentTriage
+		b.botSender = b.botSender || botSender
 	}
 	b.seq++
 	seq := b.seq
@@ -2934,6 +3239,8 @@ func (g *Gateway) flushDebounced(key stagedKey, target *debounceBatch, seq uint6
 	topic := target.topic
 	inThread := target.inThread
 	body := strings.Join(target.bodies, "\n")
+	silentTriage := target.silentTriage
+	botSender := target.botSender
 	g.mu.Unlock()
 
 	if ctx == nil {
@@ -2949,22 +3256,31 @@ func (g *Gateway) flushDebounced(key stagedKey, target *debounceBatch, seq uint6
 	}
 	effBot, noMention := latest.EffectiveForChat(ev.ChatID)
 	owner := g.Config().OwnerOpenID
-	if !effBot.AllowsTrigger(ev.SenderID, owner, ev.ChatID) {
+	if botSender {
+		if ev.ChatType != "group" || !noMention || !effBot.AllowsBotTrigger(ev.SenderID, ev.ChatID) {
+			return
+		}
+	} else if !effBot.AllowsTrigger(ev.SenderID, owner, ev.ChatID) {
 		return
 	}
-	if ev.ChatType == "group" {
-		if !noMention {
-			ident := g.botIdentity(ctx, latest.ID, latest.Profile)
-			if ctx.Err() != nil {
+	var ident BotIdentity
+	if ev.ChatType == "group" && (!noMention || botSender) {
+		ident = g.botIdentity(ctx, latest.ID, latest.Profile)
+		if ctx.Err() != nil {
+			return
+		}
+		// 身份刷新可能等待外部 CLI，返回后再次复查最新配置、owner 与群策略，防止等待期间被禁用/换 profile/收紧白名单
+		latest, ok = g.botByID(bot.ID)
+		if !ok || !latest.Enabled || latest.Profile != bot.Profile {
+			return
+		}
+		effBot, noMention = latest.EffectiveForChat(ev.ChatID)
+		owner = g.Config().OwnerOpenID
+		if botSender {
+			if !noMention || !effBot.AllowsBotTrigger(ev.SenderID, ev.ChatID) || (ident.BotOpenID == "" && ident.BotAppID == "") || isSelfSenderID(ident, ev.SenderID) {
 				return
 			}
-			// 身份刷新可能等待外部 CLI，返回后再次复查最新配置、owner 与群策略，防止等待期间被禁用/换 profile/收紧白名单
-			latest, ok = g.botByID(bot.ID)
-			if !ok || !latest.Enabled || latest.Profile != bot.Profile {
-				return
-			}
-			effBot, noMention = latest.EffectiveForChat(ev.ChatID)
-			owner = g.Config().OwnerOpenID
+		} else {
 			if !effBot.AllowsTrigger(ev.SenderID, owner, ev.ChatID) {
 				return
 			}
@@ -2973,8 +3289,11 @@ func (g *Gateway) flushDebounced(key stagedKey, target *debounceBatch, seq uint6
 			}
 		}
 	}
+	if effBot.TriggerPolicy == TriggerSelf {
+		silentTriage = false
+	}
 	bot = effBot
-	g.dispatchMessage(ctx, bot, ev, topic, inThread, body)
+	g.dispatchMessage(ctx, bot, ident, ev, topic, inThread, body, silentTriage, botSender)
 }
 
 func (g *Gateway) takeDebounced(key stagedKey) *debounceBatch {
@@ -3497,4 +3816,212 @@ func summarizeInteractiveJSON(raw string) string {
 		return ""
 	}
 	return "[Card] " + title
+}
+
+// isNoReplyBody 识别免 @ 群自主判断轮次中 Agent 返回的静默标记（NO_REPLY / NO_REPLY: 原因）。
+func isNoReplyBody(body string) bool {
+	s := strings.TrimSpace(body)
+	if s == "" {
+		return false
+	}
+	s = strings.Trim(s, "`\"'“”‘’")
+	s = strings.TrimSpace(s)
+	u := strings.ToUpper(s)
+	if u == "NO_REPLY" || u == "NO_REPLY." || u == "NO_REPLY。" {
+		return true
+	}
+	for _, sep := range []string{":", "：", " ", "\t", "\n", "\r", "-", "—"} {
+		if strings.HasPrefix(u, "NO_REPLY"+sep) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasSubstantiveProgress 判断免 @ 群自主判断轮次是否已经开始实质干活（而不只是在读取讨论消息或准备回报 NO_REPLY）。
+func hasSubstantiveProgress(snap ExecSnap) bool {
+	if snap.Subagents > 0 {
+		return true
+	}
+	tool := strings.TrimSpace(snap.Tool)
+	if tool == "" {
+		return false
+	}
+	return !isPosseControlTool(tool, snap.ToolInput)
+}
+
+// isPosseControlTool 判断一次工具调用是否仅属于 Posse 讨论控制命令（读取本轮消息或汇报完成）。
+func isPosseControlTool(tool, input string) bool {
+	lowTool := strings.ToLower(strings.TrimSpace(tool))
+	switch lowTool {
+	case "bash", "shell", "run_command", "run_shell_command", "execute_command", "terminal", "exec_command":
+	default:
+		return false
+	}
+	cmd := strings.TrimSpace(input)
+	if cmd == "" || strings.ContainsAny(cmd, "&|;\n") {
+		return false
+	}
+	fields := strings.Fields(cmd)
+	if len(fields) < 3 {
+		return false
+	}
+	if strings.ToLower(filepath.Base(fields[0])) != "posse" {
+		return false
+	}
+	sub1 := strings.ToLower(fields[1])
+	sub2 := strings.ToLower(fields[2])
+	return (sub1 == "discussion" && (sub2 == "read" || sub2 == "pending" || sub2 == "show")) ||
+		(sub1 == "task" && (sub2 == "done" || sub2 == "check"))
+}
+
+// extractInteractiveCardText 在无法通过 GetMessage 拉取渲染文本时，兜底从飞书 Card 1.0/2.0 JSON 提取标题、正文与链接。
+func extractInteractiveCardText(raw string) string {
+	var root map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(raw)), &root); err != nil || root == nil {
+		return ""
+	}
+	title := ""
+	if hdr, ok := root["header"].(map[string]any); ok {
+		if t, ok := hdr["title"].(map[string]any); ok {
+			title, _ = t["content"].(string)
+		}
+	}
+	if title == "" {
+		title, _ = root["title"].(string)
+	}
+	title = strings.TrimSpace(title)
+
+	var lines []string
+	var walk func(v any, depth int)
+	walk = func(v any, depth int) {
+		if depth > 16 || v == nil {
+			return
+		}
+		switch node := v.(type) {
+		case []any:
+			var inline []string
+			allInline := true
+			for _, item := range node {
+				if m, ok := item.(map[string]any); ok {
+					tag, _ := m["tag"].(string)
+					switch tag {
+					case "text":
+						if txt, _ := m["text"].(string); txt != "" {
+							inline = append(inline, txt)
+							continue
+						}
+					case "a":
+						txt, _ := m["text"].(string)
+						href, _ := m["href"].(string)
+						if txt != "" && href != "" {
+							inline = append(inline, fmt.Sprintf("[%s](%s)", txt, href))
+						} else if txt != "" {
+							inline = append(inline, txt)
+						} else if href != "" {
+							inline = append(inline, href)
+						}
+						continue
+					case "at":
+						name, _ := m["user_name"].(string)
+						if name == "" {
+							name, _ = m["user_id"].(string)
+						}
+						if name != "" {
+							inline = append(inline, "@"+name)
+						}
+						continue
+					}
+				}
+				allInline = false
+				break
+			}
+			if allInline && len(inline) > 0 {
+				if joined := strings.TrimSpace(strings.Join(inline, "")); joined != "" {
+					lines = append(lines, joined)
+				}
+				return
+			}
+			for _, item := range node {
+				walk(item, depth+1)
+			}
+		case map[string]any:
+			tag, _ := node["tag"].(string)
+			switch tag {
+			case "markdown", "lark_md", "plain_text":
+				if c, _ := node["content"].(string); strings.TrimSpace(c) != "" {
+					lines = append(lines, strings.TrimSpace(c))
+				}
+				return
+			case "text":
+				if txt, _ := node["text"].(string); strings.TrimSpace(txt) != "" {
+					lines = append(lines, strings.TrimSpace(txt))
+				}
+				return
+			case "button":
+				label := ""
+				if tm, ok := node["text"].(map[string]any); ok {
+					label, _ = tm["content"].(string)
+				}
+				url, _ := node["url"].(string)
+				if url == "" {
+					if mu, ok := node["multi_url"].(map[string]any); ok {
+						url, _ = mu["url"].(string)
+					}
+				}
+				label = strings.TrimSpace(label)
+				url = strings.TrimSpace(url)
+				if label != "" && url != "" {
+					lines = append(lines, fmt.Sprintf("[%s](%s)", label, url))
+				} else if label != "" {
+					lines = append(lines, label)
+				}
+				return
+			case "a":
+				txt, _ := node["text"].(string)
+				href, _ := node["href"].(string)
+				if txt != "" && href != "" {
+					lines = append(lines, fmt.Sprintf("[%s](%s)", strings.TrimSpace(txt), strings.TrimSpace(href)))
+				} else if strings.TrimSpace(txt) != "" {
+					lines = append(lines, strings.TrimSpace(txt))
+				}
+				return
+			case "at":
+				name, _ := node["user_name"].(string)
+				if name == "" {
+					name, _ = node["user_id"].(string)
+				}
+				if strings.TrimSpace(name) != "" {
+					lines = append(lines, "@"+strings.TrimSpace(name))
+				}
+				return
+			}
+			if tm, ok := node["text"].(map[string]any); ok {
+				walk(tm, depth+1)
+			}
+			for _, key := range []string{"body", "elements", "fields", "actions", "columns"} {
+				if child, exists := node[key]; exists {
+					walk(child, depth+1)
+				}
+			}
+		}
+	}
+
+	if bodyNode, ok := root["body"]; ok {
+		walk(bodyNode, 0)
+	}
+	if els, ok := root["elements"]; ok {
+		walk(els, 0)
+	}
+	bodyText := strings.TrimSpace(strings.Join(lines, "\n"))
+	if title == "" && bodyText == "" {
+		return ""
+	}
+	if title != "" && bodyText != "" {
+		return fmt.Sprintf("<card title=%q>\n%s\n</card>", title, bodyText)
+	}
+	if title != "" {
+		return fmt.Sprintf("<card title=%q></card>", title)
+	}
+	return bodyText
 }

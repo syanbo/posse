@@ -12239,7 +12239,7 @@
   "@larkChatNoMention": {
     "description": "Switch label for allowing unmentioned messages in a group."
   },
-  "larkChatNoMentionHint": "Trigger without @mentioning the bot (requires group all-messages permission).",
+  "larkChatNoMentionHint": "Let the bot decide whether to reply without @mentioning it (requires group all-messages permission; include-bot group permission is also needed for messages from other bots).",
   "@larkChatNoMentionHint": {
     "description": "Helper text under the Direct Mode switch."
   },
