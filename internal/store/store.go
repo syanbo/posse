@@ -222,8 +222,14 @@ func Open(path string) (*Store, error) {
 		{"discussions", "lead_member_id", "TEXT NOT NULL DEFAULT ''"},
 		{"discussions", "auto_handoff", "INTEGER NOT NULL DEFAULT 0"},
 		{"discussions", "bot_id", "TEXT NOT NULL DEFAULT ''"},
+		{"discussions", "workspace_pinned", "INTEGER NOT NULL DEFAULT 0"},
+		{"discussions", "parent_key", "TEXT NOT NULL DEFAULT ''"},
 		{"disc_executions", "trigger_exec", "TEXT NOT NULL DEFAULT ''"},
 		{"disc_executions", "pipeline_step", "INTEGER NOT NULL DEFAULT 0"},
+		{"disc_members", "native_agent", "TEXT NOT NULL DEFAULT ''"},
+		{"disc_members", "native_session_id", "TEXT NOT NULL DEFAULT ''"},
+		{"disc_members", "native_transcript_path", "TEXT NOT NULL DEFAULT ''"},
+		{"disc_members", "native_cwd", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := addColumn(db, c[0], c[1], c[2]); err != nil {
 			db.Close()

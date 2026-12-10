@@ -59,9 +59,9 @@ func assistantText(text string) []history.ChatMessage {
 
 func (rec draftRecording) drafter() *drafter {
 	d := newDrafter(rec.Agent)
-	d.note(assistantText(rec.Before))
+	d.Note(assistantText(rec.Before))
 	if rec.Prompt != "" {
-		d.note([]history.ChatMessage{{Role: "user", Blocks: []history.ChatBlock{{Type: "text", Text: rec.Prompt}}}})
+		d.Note([]history.ChatMessage{{Role: "user", Blocks: []history.ChatBlock{{Type: "text", Text: rec.Prompt}}}})
 	}
 	return d
 }
@@ -98,10 +98,10 @@ func TestDraftReplay(t *testing.T) {
 					if last != "" && (!strings.HasPrefix(want, got) || !complete) {
 						t.Errorf("%.2fs: last draft before transcript differs\n draft: %s\n final: %s", fr.T, got, want)
 					}
-					d.note(assistantText(rec.Messages[next].Text))
+					d.Note(assistantText(rec.Messages[next].Text))
 					next++
 				}
-				text, changed := d.next(fr.Lines, rec.Cols, fr.Working == nil || *fr.Working)
+				text, changed := d.Next(fr.Lines, rec.Cols, fr.Working == nil || *fr.Working)
 				if !changed {
 					continue
 				}
@@ -129,7 +129,7 @@ func TestDraftReplay(t *testing.T) {
 			if shown == 0 {
 				t.Error("no draft shown")
 			}
-			if text, _ := d.next(rec.Frames[len(rec.Frames)-1].Lines, rec.Cols, false); text != "" {
+			if text, _ := d.Next(rec.Frames[len(rec.Frames)-1].Lines, rec.Cols, false); text != "" {
 				t.Errorf("draft after agent stopped: %q", text)
 			}
 		})
@@ -354,7 +354,7 @@ func TestAntigravityDraftRequiresReplyBoundary(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			d := draftRecording{Agent: "antigravity", Prompt: "First line wraps here\n\nlast paragraph"}.drafter()
 			screen := append(tc.screen, "⣷  Analyzing the prompt...", "└ Tip: /help", "────", "> Unsent input", "────", "esc to cancel")
-			if text, changed := d.next(screen, 80, true); text != tc.want || changed != (tc.want != "") {
+			if text, changed := d.Next(screen, 80, true); text != tc.want || changed != (tc.want != "") {
 				t.Fatalf("draft = %q, changed = %v, want %q", text, changed, tc.want)
 			}
 		})
@@ -371,14 +371,14 @@ func TestDraftFrameAppend(t *testing.T) {
 			next, phone, appends, full, sent := 0, "", 0, 0, 0
 			for _, fr := range rec.Frames {
 				for next < len(rec.Messages) && rec.Messages[next].T <= fr.T {
-					d.note(assistantText(rec.Messages[next].Text))
+					d.Note(assistantText(rec.Messages[next].Text))
 					next++
 				}
-				text, changed := d.next(fr.Lines, rec.Cols, fr.Working == nil || *fr.Working)
+				text, changed := d.Next(fr.Lines, rec.Cols, fr.Working == nil || *fr.Working)
 				if !changed {
 					continue
 				}
-				f := d.frame(text)
+				f := d.Frame(text)
 				if s, ok := f["append"].(string); ok {
 					appends++
 					sent += len(s)

@@ -56,7 +56,9 @@ type discSummary struct {
 	Summary, SummaryBy                                                                               string // 成员写的讨论摘要和写它的成员
 	Lark                                                                                             bool   // 是否绑定了活跃的飞书渠道（结构化标识）
 	LarkBotID, LarkChatID, LarkChatType                                                              string
-	BotID                                                                                            string // 非空表示该会话是指定机器人的 1:1 专属直聊
+	BotID                                                                                            string // 非空表示该会话是指定机器人的并行 1:1 会话
+	WorkspacePinned                                                                                  bool   // 该会话的工作项目是否由用户显式指定
+	ParentKey                                                                                        string // 父会话 key（预留多层会话树）
 	SquadMode                                                                                        string
 	PipelineOrder                                                                                    []string
 	LeadMemberID                                                                                     string
@@ -545,6 +547,12 @@ type discBoard struct {
 	traceBusy map[string]bool
 	traceAt   map[string]time.Time
 	permBusy  map[string]bool
+
+	// 会话内 Tab 栏（终端 / 文件 / Diff）、内嵌终端连接与右侧复用侧边栏当前页签
+	tabStates   map[string]*discTabState
+	termViews   map[string]*termView
+	rightTab    string // ""=会话 | "files"=文件 | "history"=历史 | "skills"=技能
+	focusTermID string
 }
 
 type memberForm struct {
@@ -938,12 +946,37 @@ func (a *app) discContentBody(c *ui.Context, roomKey string) {
 		slotW := panelSlotWidth(width, shown)
 		hasPanel := panelOpen || slotW > 0
 		covered := compact && hasPanel
+		discWS := a.discWorkspaceObj(d)
+		st := a.discTabsFor(d.key)
+		a.pruneDiscSubTabs(d.key, st)
+		subTab, hasSub := a.activeDiscSubTab(st)
 		if !covered || shown < 1 || !panelOpen {
-			thread := ui.Column(c.Key("disc-thread")).Grow(1).Shrink(1).Basis(0).MinWidth(0).IgnoreInput(covered)
+			mainArea := ui.Row(c.Key("disc-main-area")).Grow(1).Shrink(1).Basis(0).MinWidth(0).AlignItems(ui.Stretch).IgnoreInput(covered)
 			if hasPanel && !compact {
-				thread.Margin(0, slotW, 0, 0)
+				mainArea.Margin(0, slotW, 0, 0)
 			}
-			thread.Children(func() { a.discDetailView(c, d, !covered) })
+			mainArea.Children(func() {
+				switch {
+				case hasSub && st.split:
+					// 分屏对照模式：左半对话 + 右半终端或文件/Diff
+					ui.Column(c.Key("disc-thread")).Grow(1).Shrink(1).Basis(0).MinWidth(0).Children(func() {
+						a.discDetailView(c, d, !covered)
+					})
+					vline(c)
+					ui.Column(c.Key("disc-sub-pane")).Grow(1).Shrink(1).Basis(0).MinWidth(0).Children(func() {
+						a.discSubTabBody(c, d, subTab)
+					})
+				case hasSub && st.active != "":
+					// 单栏全宽显示当前激活的终端或文件/Diff 标签
+					ui.Column(c.Key("disc-sub-pane")).Grow(1).Shrink(1).Basis(0).MinWidth(0).Children(func() {
+						a.discSubTabBody(c, d, subTab)
+					})
+				default:
+					ui.Column(c.Key("disc-thread")).Grow(1).Shrink(1).Basis(0).MinWidth(0).Children(func() {
+						a.discDetailView(c, d, !covered)
+					})
+				}
+			})
 		}
 		if !hasPanel {
 			return
@@ -962,7 +995,7 @@ func (a *app) discContentBody(c *ui.Context, roomKey string) {
 			if shown < 1 {
 				inner.Opacity(shown)
 			}
-			inner.Children(func() { a.discPanel(c, d, compact) })
+			inner.Children(func() { a.discRightSidebar(c, d, discWS, compact) })
 		})
 		if resizable {
 			a.rightPanelGrip(c.Key("disc-panel-grip"), drag, width, maxWidth, &a.state.DiscPanelWidth)
@@ -1067,10 +1100,14 @@ func (a *app) discHeaderInfo(c *ui.Context, d *discDetail) {
 		}
 		details.Children(func() {
 			if d.hostRole() {
+				wsLabel := projectName
+				if d.info.BotID != "" {
+					wsLabel = cmp.Or(a.botChatWorkspaceDisplay(m, d.info), projectName)
+				}
 				ui.Row(c).MinWidth(0).Shrink(1).Gap(4).AlignItems(ui.Center).ClipX().Children(func() {
 					ui.Icon(c, iconFolder).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
-					ui.Text(c, projectName).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).
-						LineHeight(1).MaxLines(1).MinWidth(0).Shrink(1).Tooltip(cmp.Or(d.info.ProjectPath, projectName))
+					ui.Text(c, wsLabel).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).
+						LineHeight(1).MaxLines(1).MinWidth(0).Shrink(1).Tooltip(cmp.Or(d.info.ProjectPath, wsLabel))
 				})
 			}
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
@@ -1093,7 +1130,7 @@ func (a *app) discHeaderActions(c *ui.Context, d *discDetail) {
 			manageBotID = ms[0].BotID
 		}
 	}
-	if host && !archived && (d.info.BotID != "" || d.info.Lark) {
+	if host && !archived && d.info.BotID == "" && d.info.Lark {
 		if pressable(textButton(c.Key("disc-reset-chat"), m.BotsNewChat())).Clicked() {
 			a.resetBotDirectChat(resetBotID, d.key)
 		}
@@ -1103,6 +1140,29 @@ func (a *app) discHeaderActions(c *ui.Context, d *discDetail) {
 	menuButton(c, more, func(pm *popMenu) {
 		if manageBotID != "" && pm.Item(m.BotsManageMenu()).Icon(iconRole).Chosen() {
 			a.openRolesWindowToRole(manageBotID)
+		}
+		if host && !archived && d.info.BotID != "" {
+			defWS := ""
+			if r := a.findGlobalRole(d.info.BotID); r != nil {
+				defWS = r.DefaultWorkspaceID
+			}
+			if len(a.workspaces) > 0 {
+				pm.Submenu(m.BotsNewParallelChat(), func(sub *popMenu) {
+					a.populateBotWorkspaceMenu(sub, m, "", defWS, true, func(wsID string) {
+						a.createBotChat(d.info.BotID, wsID)
+					})
+				}).Icon(iconPlus)
+				pm.Submenu(m.BotsSwitchWorkspace(), func(sub *popMenu) {
+					a.populateBotWorkspaceMenu(sub, m, d.info.WorkspaceID, defWS, false, func(wsID string) {
+						a.switchBotChatWorkspace(d.key, wsID)
+					})
+				}).Icon(iconFolder)
+			} else if pm.Item(m.BotsNewParallelChat()).Icon(iconPlus).Chosen() {
+				a.createBotChat(d.info.BotID, "")
+			}
+			if pm.Item(m.BotsResetThisChat()).Icon(iconRefresh).Chosen() {
+				a.resetBotDirectChat(resetBotID, d.key)
+			}
 		}
 		if host && !archived && pm.Item(m.DiscEditEllipsis()).Icon(iconPencil).Chosen() {
 			b.edit = discEditForm{open: true, title: d.info.Title, desc: d.info.Description, ws: a.wsLabel(d.info.WorkspaceID)}
@@ -1388,24 +1448,13 @@ func (a *app) discMessageRow(c *ui.Context, d *discDetail, msg discMessage) {
 	// 自己发的话（发言、请求、回答）靠右、强调色淡底，和别人、Agent 的消息分开
 	own := !other && (msg.Kind == "user" || msg.Kind == "answer")
 	row := ui.Row(c.Key(msg.ID)).Gap(12).AlignItems(ui.Start).Padding(6, discMessagePadX).Radius(rControl)
-	// 消息不铺底色（悬停只露出按钮，@ 你的靠「@你」标签），只有跳过去时高亮一下
+	// 消息不铺底色（操作统一收在右键菜单，@ 你的靠「@你」标签），只有跳过去时高亮一下
 	if b.flash == msg.ID {
 		row.Background(colors(t).mark)
 	}
-	hovered := row.Hovered() && !archived
 	row.Children(func() {
 		if own {
-			bubbleCol := a.discOwnMessage(c, d, msg)
-			if hovered {
-				// 绝对定位脱离流式布局，避免窄窗或宽气泡悬停时挤压正文重新折行导致剧烈抖动。
-				actionsW := 2*compactBox() + 2 + 4 + 2*hairline
-				left := float32(discMessagePadX)
-				rowRect, colRect := row.LayoutBounds(), bubbleCol.LayoutBounds()
-				if rowRect.W > 0 && colRect.W > 0 {
-					left = max(left, colRect.X-rowRect.X-actionsW-8)
-				}
-				a.discMessageActions(c, d, msg).Absolute().Top(4).Left(left)
-			}
+			a.discOwnMessage(c, d, msg)
 			return
 		}
 		// 头像：绑定全局角色的成员显示角色圆形头像，其余成员显示 agent 图标，人是他的头像（没有画首字）；名字按身份取最新的
@@ -1550,10 +1599,6 @@ func (a *app) discMessageRow(c *ui.Context, d *discDetail, msg discMessage) {
 				}
 			}
 		})
-		if hovered {
-			// 绝对定位浮在行右上角（与首行中心垂直对齐），彻底避免操作条 Padding 撑高行高触发吸底抖动。
-			a.discMessageActions(c, d, msg).Absolute().Top(4).Right(discMessagePadX)
-		}
 	})
 	contextMenu(c, row, func(pm *popMenu) {
 		if !archived && pm.Item(m.DiscQuote()).Icon(iconQuote).Chosen() {
@@ -1575,15 +1620,12 @@ func (a *app) discMessageRow(c *ui.Context, d *discDetail, msg discMessage) {
 	})
 }
 
-// discOwnMessage 是自己发的一条：靠右、最宽八成，用轻淡圆角气泡承载正文与引用，和成员回复自然分层；
-// 标签和时间排在气泡上方，返回气泡列供外层定位悬停操作条，出现与消失时不挤动内容。
-func (a *app) discOwnMessage(c *ui.Context, d *discDetail, msg discMessage) ui.Element {
+// discOwnMessage 是自己发的一条：靠右、最宽八成，用轻淡圆角气泡承载正文与引用，和成员回复自然分层。
+func (a *app) discOwnMessage(c *ui.Context, d *discDetail, msg discMessage) {
 	t, m := c.Theme(), L(c)
-	var bubbleCol ui.Element
 	ui.Column(c).Grow(1).Shrink(1).Basis(0).MinWidth(0).Gap(6).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Start).Justify(ui.End).Children(func() {
-			bubbleCol = ui.Column(c.Key("own-col-" + msg.ID)).Gap(4).AlignItems(ui.End).MaxWidthPercent(80).Shrink(1).MinWidth(0)
-			bubbleCol.Children(func() {
+			ui.Column(c.Key("own-col-" + msg.ID)).Gap(4).AlignItems(ui.End).MaxWidthPercent(80).Shrink(1).MinWidth(0).Children(func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Justify(ui.End).MinHeight(compactBox()).Children(func() {
 					a.discMessageTags(c, d, msg, colors(t).tint)
 				})
@@ -1605,7 +1647,6 @@ func (a *app) discOwnMessage(c *ui.Context, d *discDetail, msg discMessage) ui.E
 			}
 		}
 	})
-	return bubbleCol
 }
 
 // discMessageTags 是名字后面的一串小标：问题、失败、回答的说明，@ 的成员和人，关键标记，时间。
@@ -1649,46 +1690,6 @@ func (a *app) discMessageTags(c *ui.Context, d *discDetail, msg discMessage, chi
 		ui.Icon(c, iconStar).FontSize(fsSmall).TextColor(colors(t).honey).Tooltip(m.DiscKeyMessage())
 	}
 	ui.Text(c, m.AppTime(msg.CreatedAt.Local())).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).Shrink(0)
-}
-
-// discMessageActions 是悬停时的引用、标关键两个按钮（不悬停时不生成：看不见又点不动的按钮不留在辅助功能里），
-// 同样的操作在右键菜单里也有。外层以不透明底加细边悬浮呈现，避免与长标签重叠时透字。
-func (a *app) discMessageActions(c *ui.Context, d *discDetail, msg discMessage) ui.Element {
-	t, m := c.Theme(), L(c)
-	p := colors(t)
-	bar := ui.Row(c.Key("actions-" + msg.ID)).Gap(2).Padding(2).Radius(rRow).
-		Background(p.fill.Over(p.card)).BorderWidth(hairline).BorderColor(p.line).Shrink(0)
-	bar.Children(func() {
-		if pressable(iconButtonSized(c.Key("quote-"+msg.ID), iconQuote, m.DiscQuote(), compactBox(), smallIcon())).Clicked() {
-			a.quoteDiscMessage(d, msg)
-		}
-		tip := m.DiscMarkKey()
-		if msg.KeyAt != nil {
-			tip = m.DiscUnmarkKey()
-		}
-		starBtn := ui.Box(c.Key("key-"+msg.ID)).Size(compactBox(), compactBox()).Radius(rSmall).Center().Shrink(0).
-			Role(ui.RoleButton).Label(tip).Tooltip(tip)
-		bg := ui.Transparent
-		fg := t.TextMuted
-		if msg.KeyAt != nil {
-			fg = p.honey
-		}
-		if starBtn.Hovered() {
-			bg = p.fillHi
-			if msg.KeyAt == nil {
-				fg = t.Text
-			}
-		}
-		starBtn.Background(starBtn.AnimateColor("bg", bg, hover))
-		pressable(starBtn)
-		starBtn.Children(func() {
-			ui.Icon(c, iconStar).FontSize(smallIcon()).TextColor(fg)
-		})
-		if starBtn.Clicked() {
-			go a.discussionRequest().discCall("discussion.key", map[string]any{"message": msg.ID, "on": msg.KeyAt == nil})
-		}
-	})
-	return bar
 }
 
 // discMessageBody 是一条消息的内容：引用、正文（回复按 Markdown）、报告文件、附件。
@@ -2045,6 +2046,9 @@ func (a *app) execCard(c *ui.Context, d *discDetail, x discExec, showMember bool
 			if mine && (x.State == "starting" || x.State == "running" || x.State == "waiting") {
 				if pr, ok := d.progress[x.ID]; ok {
 					a.discProgressLine(c, pr)
+					if strings.TrimSpace(pr.Draft) != "" {
+						a.discLiveDraftBlock(c, x.ID, pr.Draft)
+					}
 				}
 			}
 			for _, perm := range pendingPerms {
@@ -3620,7 +3624,11 @@ func (a *app) editDiscussionDialog(c *ui.Context) {
 			fieldArea(c, &f.desc, m.DiscDescPlaceholder(), 72)
 			ui.Column(c).Gap(6).Children(func() {
 				ui.Text(c, m.DiscDefaultWorkspace()).FontSize(fsSmall).TextColor(t.TextMuted)
-				chooseWorkspaceTitle(c, &f.ws, a.workspaceChoices(m, a.byProject[d.info.ProjectID]))
+				wsList := a.byProject[d.info.ProjectID]
+				if d.info.BotID != "" && len(a.workspaces) > 0 {
+					wsList = a.workspaces
+				}
+				chooseWorkspaceTitle(c, &f.ws, a.workspaceChoices(m, wsList))
 			})
 			ready := strings.TrimSpace(f.title) != ""
 			ui.Row(c).Gap(8).Justify(ui.End).Padding(8, 0, 0, 0).Children(func() {

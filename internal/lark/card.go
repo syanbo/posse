@@ -189,6 +189,11 @@ func cardTitle(botName, agentName, wsLabel, state string) string {
 
 // BuildProgressCard 生成执行中的实时进度卡片（带耗时、当前工具/状态行与停止按钮；排队等待前序轮次时附加「中止前序并执行」按钮）。
 func BuildProgressCard(botID, botName, agentName, wsLabel, execID, stateLabel, elapsed, tool, toolInput, phase string, subagents int, interruptPrevID string) string {
+	return BuildProgressCardWithDraft(botID, botName, agentName, wsLabel, execID, stateLabel, elapsed, tool, toolInput, phase, "", subagents, interruptPrevID)
+}
+
+// BuildProgressCardWithDraft 在进度卡中附带原生会话的实时流式草稿片段（自动过滤 NO_REPLY 静默标记）。
+func BuildProgressCardWithDraft(botID, botName, agentName, wsLabel, execID, stateLabel, elapsed, tool, toolInput, phase, draft string, subagents int, interruptPrevID string) string {
 	var lines []string
 	meta := stateLabel
 	if elapsed != "" {
@@ -207,6 +212,13 @@ func BuildProgressCard(botID, botName, agentName, wsLabel, execID, stateLabel, e
 		lines = append(lines, phase)
 	default:
 		lines = append(lines, tr("Working in Posse…"))
+	}
+	if d := strings.TrimSpace(draft); d != "" && !isNoReplyBody(d) {
+		const maxRunes = 600
+		if r := []rune(d); len(r) > maxRunes {
+			d = "…" + string(r[len(r)-maxRunes:])
+		}
+		lines = append(lines, "---", d)
 	}
 	var btns []map[string]any
 	if interruptPrevID != "" {

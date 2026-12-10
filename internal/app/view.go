@@ -479,6 +479,9 @@ func (a *app) shortcuts(c *ui.Context, w *workspace, cur *terminalInfo) {
 			c.AnimationFrame()
 		}
 	}
+	if isDiscKey(a.selected) && a.pressed(c, "filesPanel") {
+		a.setDiscPanel(!a.disc.panel)
+	}
 	if a.pressed(c, "closeTab") {
 		a.closeTab(L(c))
 		c.AnimationFrame()
@@ -1921,7 +1924,7 @@ func mb(kb int64) string {
 // terminalSummary 返回运行中的终端数和其中 agent 最要紧的状态。
 func (a *app) terminalSummary(ts []terminalInfo) (running int, status string) {
 	for _, t := range ts {
-		if !t.Running {
+		if !t.Running || (t.DiscussionID != "" && !t.Pinned) {
 			continue
 		}
 		running++

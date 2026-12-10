@@ -362,7 +362,7 @@ func (s *Store) Inbox(in Inbox) ([]Message, error) {
 		q += `t.coordinator=? AND m.kind IN ('question','done','exit')`
 		args = append(args, *in.Coordinator)
 	} else {
-		q += `t.id=? AND m.kind IN ('answer','note')`
+		q += `t.id=? AND m.kind IN ('answer','note','native_prompt')`
 		args = append(args, in.TaskID)
 	}
 	if in.Unread {

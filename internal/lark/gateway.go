@@ -32,6 +32,7 @@ type ExecSnap struct {
 	Tool       string
 	ToolInput  string
 	Phase      string
+	Draft      string
 	Subagents  int
 	TraceCount int
 }
@@ -898,7 +899,7 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ident BotI
 	}
 	metaHeader := "[Feishu " + strings.Join(metaParts, " ") + "]"
 	if silentTriage {
-		metaHeader += "\n[Auto-triage] This group message did not directly @mention you. Decide based on your role whether you should respond or act on it. If no reply is needed (for example, colleagues chatting with each other, messages directed at someone else, or notices outside your scope), finish immediately with `--body \"NO_REPLY\"` so Posse stays silent in Feishu."
+		metaHeader += "\n[Auto-triage] This group message did not directly @mention you. Decide based on your role whether you should respond or act on it. If no reply is needed (for example, colleagues chatting with each other, messages directed at someone else, or notices outside your scope), respond ONLY with `NO_REPLY` (or if reporting via `posse task done`, pass `--body \"NO_REPLY\"`) so Posse stays silent in Feishu."
 	}
 	// 将群上下文与引用父消息并入 metaHeader，保持 body 为纯净用户正文，避免前置 "[" 遮挡开头的 @角色名 路由。
 	if len(contextBlocks) > 0 {
@@ -2302,7 +2303,7 @@ func (g *Gateway) tickProgress(ctx context.Context) {
 		if c.botCfg.ID != "" && snap.Agent == "" {
 			agentLabel = g.execAgentLabel(c.execID, c.binding.Agent, c.botCfg.Model, c.botCfg.Effort)
 		}
-		cardJSON := BuildProgressCard(c.botID, c.botName, agentLabel, wsLabel, c.execID, snap.State, elapsed, snap.Tool, snap.ToolInput, snap.Phase, snap.Subagents, prevExecID)
+		cardJSON := BuildProgressCardWithDraft(c.botID, c.botName, agentLabel, wsLabel, c.execID, snap.State, elapsed, snap.Tool, snap.ToolInput, snap.Phase, snap.Draft, snap.Subagents, prevExecID)
 		c.patchMu.Lock()
 		if c.closed {
 			c.patchMu.Unlock()

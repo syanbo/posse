@@ -23,6 +23,7 @@ type discProgress struct {
 	ToolInput string `json:"toolInput,omitempty"`
 	Subagents int    `json:"subagents,omitempty"`
 	Events    int    `json:"events,omitempty"`
+	Draft     string `json:"draft,omitempty"`
 }
 
 type discExecTraceEvent struct {
@@ -104,6 +105,25 @@ func (a *app) discProgressLine(c *ui.Context, p discProgress) {
 			ui.Text(c, m.DiscSubagents(p.Subagents)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.Accent).
 				Padding(2, 6).Radius(rSmall).Background(colors(t).tint).Shrink(0)
 		}
+	})
+}
+
+// discLiveDraftBlock 在进行中的原生机器人执行卡内展示实时流式回复草稿，
+// 回合定稿后由正式 Markdown 回复消息无缝接替。
+func (a *app) discLiveDraftBlock(c *ui.Context, execID, draft string) {
+	text := strings.TrimSpace(draft)
+	if text == "" {
+		return
+	}
+	const maxDraftRunes = 4000
+	if r := []rune(text); len(r) > maxDraftRunes {
+		text = "…\n" + string(r[len(r)-maxDraftRunes:])
+	}
+	t := c.Theme()
+	p := colors(t)
+	ui.Column(c.Key("draft-"+execID)).Padding(8, 12).Radius(rSmall).
+		Background(p.card).BorderWidth(hairline).BorderColor(p.line).MinWidth(0).Children(func() {
+		ui.Text(c, text).FontSize(fsBody).TextColor(t.Text).LineHeight(1.5).Selectable()
 	})
 }
 

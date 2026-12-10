@@ -3375,4 +3375,14 @@ func TestExtractInteractiveCardTextAndHelpers(t *testing.T) {
 	if !hasSubstantiveProgress(ExecSnap{Subagents: 1}) {
 		t.Fatalf("active subagents must count as substantive progress")
 	}
+
+	// 进度卡携带实时流式草稿时展示正文片段，但过滤 NO_REPLY 静默标记
+	withDraft := BuildProgressCardWithDraft("b1", "Architect", "Claude", "posse/main", "x_1", "running", "4s", "", "", "Thinking…", "正在分析调用链，核心在 discussion_native.go。", 0, "")
+	if !strings.Contains(withDraft, "正在分析调用链，核心在 discussion_native.go。") {
+		t.Fatalf("expected live draft in progress card, got %s", withDraft)
+	}
+	noReplyDraft := BuildProgressCardWithDraft("b1", "Architect", "Claude", "posse/main", "x_1", "running", "2s", "", "", "Thinking…", "NO_REPLY: 闲聊", 0, "")
+	if strings.Contains(noReplyDraft, "NO_REPLY") {
+		t.Fatalf("progress card must filter NO_REPLY draft, got %s", noReplyDraft)
+	}
 }

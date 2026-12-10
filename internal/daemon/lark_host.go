@@ -810,6 +810,7 @@ func (h larkHost) ExecutionSnapshot(execID string) (lark.ExecSnap, bool) {
 			snap.ToolInput = p.ToolInput
 			snap.Phase = p.Phase
 			snap.Subagents = p.Subagents
+			snap.Draft = p.Draft
 		}
 	}
 	return snap, true

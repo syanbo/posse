@@ -1,4 +1,4 @@
-package mobile
+package nativechat
 
 import (
 	"strings"
@@ -34,13 +34,11 @@ func antigravityReplyBlock(screen []string, prompt string, continuing bool) ([]s
 		start = head + next
 	case head >= 0 && (antigravityThoughtHeader(screen[head]) ||
 		strings.HasPrefix(screen[head], "● ") && strings.HasSuffix(screen[head], collapsedTool)):
-		// 思考摘要和收起的工具可能有续行，正文从它们之后第一个空行开始。
 		for start < end && screen[start] != "" {
 			start++
 		}
 	case head < 0 && continuing,
 		head >= 0 && strings.HasPrefix(screen[head], "● ") && strings.HasSuffix(screen[head], expandedTool):
-		// 展开工具的最后一行也带收起提示，块头滚走后仍能找到正文的起点。
 		tool := anchored
 		for i := start; i < end; i++ {
 			line := screen[i]
@@ -58,7 +56,6 @@ func antigravityReplyBlock(screen []string, prompt string, continuing bool) ([]s
 			return nil, false, false
 		}
 	default:
-		// 第一次看到的只有缩进行时，无法确认是回复、提示词还是工具输出的续行。
 		return nil, false, false
 	}
 	for start < end && screen[start] == "" {
@@ -74,7 +71,6 @@ func antigravityThoughtHeader(line string) bool {
 	return strings.HasPrefix(line, "○ Thought for ") || strings.HasPrefix(line, "▸ Thought for ")
 }
 
-// 输入框夹在两条横线之间。上面用户消息的 > 和横线只成对出现一次。
 func antigravityInputTop(screen []string) int {
 	bottom := -1
 	for i := len(screen) - 1; i >= 0; i-- {
@@ -119,23 +115,28 @@ func antigravityAfterPrompt(rows []string, prompt string) (int, bool) {
 		if i == 0 {
 			line = strings.TrimPrefix(line, "> ")
 		}
-		var ok bool
-		prompt, ok = strings.CutPrefix(prompt, antigravityPromptNorm(line))
+		rem, ok := strings.CutPrefix(prompt, antigravityPromptNorm(line))
 		if !ok {
 			return 0, false
 		}
-		if prompt == "" {
+		if rem == "" {
 			return i + 1, true
 		}
+		prompt = rem
 	}
 	return 0, false
 }
 
-// TUI 表格的各列独立折行，逐行取到的词序可能和 Markdown 不同。
+// AntigravityDraftNorm 归一化 Antigravity 屏幕与日志正文。
+// TUI 表格的各列独立折行，逐行取到的词序可能和 Markdown 不同：
 // 正文有其他文字时用这些文字去重，只有表格时仍比较全文。
+func AntigravityDraftNorm(text string, screen bool) string {
+	return antigravityDraftNorm(text, screen)
+}
+
 func antigravityDraftNorm(text string, screen bool) string {
 	if !strings.ContainsAny(text, "|│") {
-		return draftNorm(text)
+		return DraftNorm(text)
 	}
 	var prose strings.Builder
 	for line := range strings.Lines(text) {
@@ -145,8 +146,8 @@ func antigravityDraftNorm(text string, screen bool) string {
 		}
 		prose.WriteString(line)
 	}
-	if s := draftNorm(prose.String()); s != "" {
+	if s := DraftNorm(prose.String()); s != "" {
 		return s
 	}
-	return draftNorm(text)
+	return DraftNorm(text)
 }

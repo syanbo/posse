@@ -11,6 +11,7 @@ import (
 
 	"posse/internal/agent"
 	"posse/internal/history"
+	"posse/internal/nativechat"
 	"posse/internal/rpc"
 	"posse/internal/store"
 )
@@ -22,6 +23,7 @@ type discProgress struct {
 	ToolInput string `json:"toolInput,omitempty"` // 工具一行摘要
 	Subagents int    `json:"subagents,omitempty"` // 后台子 agent 数量
 	Events    int    `json:"events,omitempty"`    // 本轮已记录的过程事件数
+	Draft     string `json:"draft,omitempty"`     // 原生会话模式本轮实时流式草稿
 }
 
 type discStatusCache struct {
@@ -37,9 +39,10 @@ type discTraceLiveCache struct {
 }
 
 type discTraceState struct {
-	mu      sync.Mutex
-	status  map[string]discStatusCache    // workerID → 屏幕状态行缓存
-	liveRes map[string]discTraceLiveCache // execID → 进行中实时扫描缓存（1 秒）
+	mu       sync.Mutex
+	status   map[string]discStatusCache     // workerID → 屏幕状态行缓存
+	liveRes  map[string]discTraceLiveCache  // execID → 进行中实时扫描缓存（1 秒）
+	drafters map[string]*nativechat.Drafter // execID → 原生会话屏幕草稿提取器
 }
 
 const (
@@ -68,7 +71,8 @@ func (d *Daemon) discProgressFor(xs []store.Execution) map[string]discProgress {
 		p.ToolInput = trimOneLine(a.ToolInput, 80)
 		p.Subagents = len(a.Subagents)
 		p.Phase = d.cachedStatusLine(s)
-		if p.Tool == "" && p.Phase == "" && p.Subagents == 0 {
+		p.Draft = d.nativeDraftFor(x, s, a)
+		if p.Tool == "" && p.Phase == "" && p.Subagents == 0 && p.Draft == "" {
 			continue
 		}
 		if out == nil {
@@ -127,20 +131,31 @@ func (d *Daemon) ensureTracePath(execID, agentName, sessionID, reported string) 
 
 // recordTraceStart 在一轮开始时记下会话文件与当前字节偏移：复用 worker 时精确定位本轮起点，新 worker 从 0 开始。
 func (d *Daemon) recordTraceStart(execID, worker string, reuse bool) {
+	d.recordTraceStartWithFallback(execID, worker, reuse, "", "", "")
+}
+
+func (d *Daemon) recordTraceStartWithFallback(execID, worker string, reuse bool, fallbackAgent, fallbackSID, fallbackPath string) {
 	if d.store == nil || execID == "" {
 		return
 	}
-	var agentName, sessionID, path string
-	var offset int64
+	agentName, sessionID, reported := fallbackAgent, fallbackSID, fallbackPath
 	if s := d.liveSession(worker); s != nil {
 		a := s.Agent()
-		agentName = s.agentName()
-		sessionID = a.SessionID
-		path = history.TranscriptPath(agentName, sessionID, a.TranscriptPath)
-		if reuse && path != "" {
-			if st, err := os.Stat(path); err == nil {
-				offset = st.Size()
-			}
+		if n := s.agentName(); n != "" {
+			agentName = n
+		}
+		if a.SessionID != "" {
+			sessionID = a.SessionID
+		}
+		if a.TranscriptPath != "" {
+			reported = a.TranscriptPath
+		}
+	}
+	path := history.TranscriptPath(agentName, sessionID, reported)
+	var offset int64
+	if reuse && path != "" {
+		if st, err := os.Stat(path); err == nil {
+			offset = st.Size()
 		}
 	}
 	d.store.SaveExecTraceAnchor(execID, agentName, sessionID, path, offset, time.Now())
@@ -148,6 +163,7 @@ func (d *Daemon) recordTraceStart(execID, worker string, reuse bool) {
 
 // finalizeTraceAsync 在一轮结束（完成、失败、停止、中断）后异步扫描本轮偏移区间并固化精简摘要。
 func (d *Daemon) finalizeTraceAsync(execID, worker string) {
+	d.dropNativeDrafter(execID)
 	if d.store == nil || execID == "" {
 		return
 	}

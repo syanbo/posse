@@ -40964,3 +40964,173 @@ func BotsLarkSearchPlaceholder() string { return In(i18n.Locale()).BotsLarkSearc
 func (msgs Messages) BotsLarkSearchPlaceholder() string {
 	return Catalog.Format(msgs.locale, "botsLarkSearchPlaceholder", nil)
 }
+
+// BotsNewParallelChat says "New chat"
+// in the language the app shows.
+//
+// Action label to create a new parallel chat session under a bot.
+func BotsNewParallelChat() string { return In(i18n.Locale()).BotsNewParallelChat() }
+
+// BotsNewParallelChat says "New chat"
+// in the language of msgs.
+//
+// Action label to create a new parallel chat session under a bot.
+func (msgs Messages) BotsNewParallelChat() string {
+	return Catalog.Format(msgs.locale, "botsNewParallelChat", nil)
+}
+
+// BotsNewParallelChatInWS says "New chat in workspace"
+// in the language the app shows.
+//
+// Submenu label to create a new parallel bot chat bound to a chosen
+// workspace.
+func BotsNewParallelChatInWS() string { return In(i18n.Locale()).BotsNewParallelChatInWS() }
+
+// BotsNewParallelChatInWS says "New chat in workspace"
+// in the language of msgs.
+//
+// Submenu label to create a new parallel bot chat bound to a chosen
+// workspace.
+func (msgs Messages) BotsNewParallelChatInWS() string {
+	return Catalog.Format(msgs.locale, "botsNewParallelChatInWS", nil)
+}
+
+// BotsSwitchWorkspace says "Switch workspace"
+// in the language the app shows.
+//
+// Action label to switch the bound project/workspace of a bot chat.
+func BotsSwitchWorkspace() string { return In(i18n.Locale()).BotsSwitchWorkspace() }
+
+// BotsSwitchWorkspace says "Switch workspace"
+// in the language of msgs.
+//
+// Action label to switch the bound project/workspace of a bot chat.
+func (msgs Messages) BotsSwitchWorkspace() string {
+	return Catalog.Format(msgs.locale, "botsSwitchWorkspace", nil)
+}
+
+// BotsDefaultWorkspaceOption says "Default ({name})"
+// in the language the app shows.
+//
+// Menu item choosing the bot's default workspace when creating a new
+// parallel chat.
+func BotsDefaultWorkspaceOption(name string) string {
+	return In(i18n.Locale()).BotsDefaultWorkspaceOption(name)
+}
+
+// BotsDefaultWorkspaceOption says "Default ({name})"
+// in the language of msgs.
+//
+// Menu item choosing the bot's default workspace when creating a new
+// parallel chat.
+func (msgs Messages) BotsDefaultWorkspaceOption(name string) string {
+	return Catalog.Format(msgs.locale, "botsDefaultWorkspaceOption", map[string]any{"name": name})
+}
+
+// BotsWorkspaceAutoOption says "Auto workspace"
+// in the language the app shows.
+//
+// Menu item letting Posse pick a default workspace automatically for a new
+// bot chat.
+func BotsWorkspaceAutoOption() string { return In(i18n.Locale()).BotsWorkspaceAutoOption() }
+
+// BotsWorkspaceAutoOption says "Auto workspace"
+// in the language of msgs.
+//
+// Menu item letting Posse pick a default workspace automatically for a new
+// bot chat.
+func (msgs Messages) BotsWorkspaceAutoOption() string {
+	return Catalog.Format(msgs.locale, "botsWorkspaceAutoOption", nil)
+}
+
+// BotsResetThisChat says "Reset this chat"
+// in the language the app shows.
+//
+// Menu item archiving the current bot chat and recreating a clean one in
+// the same workspace.
+func BotsResetThisChat() string { return In(i18n.Locale()).BotsResetThisChat() }
+
+// BotsResetThisChat says "Reset this chat"
+// in the language of msgs.
+//
+// Menu item archiving the current bot chat and recreating a clean one in
+// the same workspace.
+func (msgs Messages) BotsResetThisChat() string {
+	return Catalog.Format(msgs.locale, "botsResetThisChat", nil)
+}
+
+// BotsWorkspaceSwitchedPending says "Workspace updated; takes effect on next turn"
+// in the language the app shows.
+//
+// Notice shown when switching a bot chat workspace while a turn is still
+// running.
+func BotsWorkspaceSwitchedPending() string { return In(i18n.Locale()).BotsWorkspaceSwitchedPending() }
+
+// BotsWorkspaceSwitchedPending says "Workspace updated; takes effect on next turn"
+// in the language of msgs.
+//
+// Notice shown when switching a bot chat workspace while a turn is still
+// running.
+func (msgs Messages) BotsWorkspaceSwitchedPending() string {
+	return Catalog.Format(msgs.locale, "botsWorkspaceSwitchedPending", nil)
+}
+
+// DiscPanelInfoTab says "Chat"
+// in the language the app shows.
+//
+// Icon tab tooltip for the chat details view inside the shared right
+// sidebar.
+func DiscPanelInfoTab() string { return In(i18n.Locale()).DiscPanelInfoTab() }
+
+// DiscPanelInfoTab says "Chat"
+// in the language of msgs.
+//
+// Icon tab tooltip for the chat details view inside the shared right
+// sidebar.
+func (msgs Messages) DiscPanelInfoTab() string {
+	return Catalog.Format(msgs.locale, "discPanelInfoTab", nil)
+}
+
+// DiscTabChat says "Chat"
+// in the language the app shows.
+//
+// Main conversation tab label inside a bot chat workspace.
+func DiscTabChat() string { return In(i18n.Locale()).DiscTabChat() }
+
+// DiscTabChat says "Chat"
+// in the language of msgs.
+//
+// Main conversation tab label inside a bot chat workspace.
+func (msgs Messages) DiscTabChat() string {
+	return Catalog.Format(msgs.locale, "discTabChat", nil)
+}
+
+// DiscSplitToggle says "Split view"
+// in the language the app shows.
+//
+// Tooltip for splitting the conversation side-by-side with the open
+// terminal or file tab.
+func DiscSplitToggle() string { return In(i18n.Locale()).DiscSplitToggle() }
+
+// DiscSplitToggle says "Split view"
+// in the language of msgs.
+//
+// Tooltip for splitting the conversation side-by-side with the open
+// terminal or file tab.
+func (msgs Messages) DiscSplitToggle() string {
+	return Catalog.Format(msgs.locale, "discSplitToggle", nil)
+}
+
+// DiscSplitClose says "Single view"
+// in the language the app shows.
+//
+// Tooltip for returning from split view back to single-pane tab view.
+func DiscSplitClose() string { return In(i18n.Locale()).DiscSplitClose() }
+
+// DiscSplitClose says "Single view"
+// in the language of msgs.
+//
+// Tooltip for returning from split view back to single-pane tab view.
+func (msgs Messages) DiscSplitClose() string {
+	return Catalog.Format(msgs.locale, "discSplitClose", nil)
+}

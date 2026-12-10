@@ -105,8 +105,8 @@ func (c *conn) chatStream(ctx contextDone, key string, gen uint64, reqID string,
 	status, statusAt := "", time.Time{}
 	draft := newDrafter(a.Agent)
 	sendDraft := func(screen []string, cols int, working bool) bool {
-		if text, changed := draft.next(screen, cols, working); changed {
-			return c.stream(reqID, draft.frame(text)) == nil
+		if text, changed := draft.Next(screen, cols, working); changed {
+			return c.stream(reqID, draft.Frame(text)) == nil
 		}
 		return true
 	}
@@ -175,7 +175,7 @@ func (c *conn) chatStream(ctx contextDone, key string, gen uint64, reqID string,
 		timer.Reset(wait)
 	}
 	// 先发一帧，再进入轮询。文件还没出现时只有声明了 transcriptPending 才带 pending。
-	ok, wait := c.chatTick(reqID, &a, &path, &pos, &inode, &cursor, &announced, &ready, &delay, draft.note)
+	ok, wait := c.chatTick(reqID, &a, &path, &pos, &inode, &cursor, &announced, &ready, &delay, draft.Note)
 	if !ok {
 		return
 	}
@@ -196,7 +196,7 @@ func (c *conn) chatStream(ctx contextDone, key string, gen uint64, reqID string,
 			}
 			continue
 		}
-		ok, wait = c.chatTick(reqID, &a, &path, &pos, &inode, &cursor, &announced, &ready, &delay, draft.note)
+		ok, wait = c.chatTick(reqID, &a, &path, &pos, &inode, &cursor, &announced, &ready, &delay, draft.Note)
 		if !ok {
 			return
 		}

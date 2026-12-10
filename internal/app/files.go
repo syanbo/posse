@@ -864,6 +864,7 @@ func (a *app) openDocFrom(w *workspace, path string, line int, span [2]int, prev
 		newKey := docKey(d)
 		// 分栏里原地换：被换掉的是这格唯一的标签时，先删旧的会把这格收掉、新的跑到别格
 		a.renameColumnKey(w.ID, oldKey, newKey)
+		a.renameDiscSubTabKey(w.ID, oldKey, newKey)
 		v.docs[i] = d
 		a.rewireTabReturn(w, oldKey, newKey)
 		if prev == oldKey {
@@ -898,6 +899,7 @@ func (a *app) openDocFrom(w *workspace, path string, line int, span [2]int, prev
 	if v.root != "" && v.tree != nil && strings.HasPrefix(path, v.root+string(filepath.Separator)) {
 		a.loadDirs(v, v.tree.Reveal(path))
 	}
+	a.attachDocToActiveDisc(w, docKey(d))
 	a.saveFilesState(v)
 }
 

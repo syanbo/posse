@@ -1,0 +1,380 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"posse/internal/agent"
+	"posse/internal/host"
+	"posse/internal/store"
+)
+
+func TestNativeBotSessionEndToEndAndLazyResume(t *testing.T) {
+	oldGrace := discIdleInterruptGrace
+	oldWaits := nativeReplyRetryWaits
+	discIdleInterruptGrace = 20 * time.Millisecond
+	nativeReplyRetryWaits = []time.Duration{5 * time.Millisecond}
+	defer func() {
+		discIdleInterruptGrace = oldGrace
+		nativeReplyRetryWaits = oldWaits
+	}()
+
+	d, w1 := newTestDaemon(t)
+	d.disc.settle = 0
+
+	// 第二个工作区（验证跨项目切换后清空 NativeSessionID）
+	dir2 := t.TempDir()
+	p2 := store.Project{ID: "p_native_2", Name: "proj2", Path: dir2, Kind: "dir", CreatedAt: time.Now()}
+	if err := d.store.AddProject(p2); err != nil {
+		t.Fatalf("AddProject: %v", err)
+	}
+	w2 := store.Workspace{ID: "w_native_2", ProjectID: p2.ID, Name: "main", Path: dir2, Kind: "main", CreatedAt: time.Now()}
+	if err := d.store.AddWorkspace(w2); err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+
+	// 新建全局机器人并打开 1:1 并行会话
+	bot, err := d.store.SaveBot(store.Bot{
+		Name:               "Architect",
+		Description:        "System architect",
+		Agent:              "claude",
+		DefaultWorkspaceID: w1.ID,
+	})
+	if err != nil {
+		t.Fatalf("SaveBot: %v", err)
+	}
+	openRaw, err := d.roleChatOpen(context.Background(), mustJSON(map[string]any{"id": bot.ID}))
+	if err != nil {
+		t.Fatalf("roleChatOpen: %v", err)
+	}
+	disc := openRaw.(map[string]any)["discussion"].(store.Discussion)
+	member := openRaw.(map[string]any)["member"].(store.Member)
+
+	transcript := filepath.Join(t.TempDir(), "native-sid-1.jsonl")
+	const sessionID = "native-sid-1"
+
+	var mu sync.Mutex
+	var launchPrompts []string
+	var resumedSIDs []string
+
+	d.disc.launch = func(w store.Workspace, name string, m agent.Model, prompt string, env ...string) (*session, error) {
+		mu.Lock()
+		launchPrompts = append(launchPrompts, prompt)
+		mu.Unlock()
+		s, err := d.launchTerminalLocked(w, []string{"/bin/sh"}, name, 80, 24, store.Terminal{Cwd: w.Path, BotID: bot.ID}, env...)
+		if err != nil {
+			return nil, err
+		}
+		s.SetAgent(host.AgentState{
+			Status:         agent.StatusWorking,
+			SessionID:      sessionID,
+			TranscriptPath: transcript,
+			At:             time.Now(),
+		})
+		return s, nil
+	}
+	d.disc.resume = func(w store.Workspace, name, sid string, m agent.Model, env ...string) (*session, error) {
+		mu.Lock()
+		resumedSIDs = append(resumedSIDs, sid)
+		mu.Unlock()
+		s, err := d.launchTerminalLocked(w, []string{"/bin/sh"}, name, 80, 24, store.Terminal{Cwd: w.Path, BotID: bot.ID}, env...)
+		if err != nil {
+			return nil, err
+		}
+		s.SetAgent(host.AgentState{
+			Status:         agent.StatusStarting,
+			SessionID:      sid,
+			TranscriptPath: transcript,
+			At:             time.Now(),
+		})
+		return s, nil
+	}
+
+	appendTranscript := func(line string) {
+		t.Helper()
+		f, err := os.OpenFile(transcript, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if _, err := f.WriteString(line + "\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// --- 第 1 轮：冷启动，无 posse task done 指令 + 实时草稿 + 正常停下自动定稿 ---
+	if _, err := d.discPost(context.Background(), mustJSON(map[string]any{
+		"discussion": disc.Key,
+		"body":       "帮我梳理一下认证模块",
+	})); err != nil {
+		t.Fatalf("discPost round 1: %v", err)
+	}
+	d.dispatchAll()
+
+	mu.Lock()
+	if len(launchPrompts) != 1 {
+		mu.Unlock()
+		t.Fatalf("expected 1 cold launch, got %d", len(launchPrompts))
+	}
+	firstPrompt := launchPrompts[0]
+	mu.Unlock()
+	if strings.Contains(firstPrompt, "posse task done") || strings.Contains(firstPrompt, "posse discussion read") {
+		t.Fatalf("native cold prompt must not inject posse task instructions, got:\n%s", firstPrompt)
+	}
+	if !strings.Contains(firstPrompt, "帮我梳理一下认证模块") {
+		t.Fatalf("native cold prompt missing user body:\n%s", firstPrompt)
+	}
+
+	m1, err := d.store.Member(member.ID)
+	if err != nil || m1.Worker == "" {
+		t.Fatalf("expected member worker bound, got m=%+v err=%v", m1, err)
+	}
+	if m1.NativeSessionID != sessionID {
+		t.Fatalf("expected NativeSessionID=%q persisted, got %q", sessionID, m1.NativeSessionID)
+	}
+	s1 := d.liveSession(m1.Worker)
+	if s1 == nil {
+		t.Fatalf("expected live session %s", m1.Worker)
+	}
+	// 写入第一轮日志正文，并确认活跃期间 discProgressFor 能带出实时 Draft
+	appendTranscript(`{"type":"user","uuid":"u1","timestamp":"2026-10-29T00:00:00Z","message":{"role":"user","content":"帮我梳理一下认证模块"}}`)
+	appendTranscript(`{"type":"assistant","uuid":"a1","timestamp":"2026-10-29T00:00:01Z","message":{"role":"assistant","content":[{"type":"text","text":"认证模块分为 Token 签发与 Hook 校验两层。"}]}}`)
+
+	xsActive, _ := d.store.ActiveExecutions()
+	prog := d.discProgressFor(xsActive)
+	if len(xsActive) != 1 || !strings.Contains(prog[xsActive[0].ID].Draft, "认证模块分为 Token 签发与 Hook 校验两层") {
+		t.Fatalf("expected live draft in discProgressFor, xs=%+v prog=%+v", xsActive, prog)
+	}
+
+	// 模拟 CLI 本轮工作后回到空闲并度过静默宽限期，触发 Stop 复核
+	s1.noteBusy(time.Now())
+	time.Sleep(5 * time.Millisecond)
+	idleAt := time.Now()
+	s1.SetAgent(host.AgentState{Status: agent.StatusIdle, Event: "Stop", SessionID: sessionID, TranscriptPath: transcript, At: idleAt})
+	s1.noteIdle(idleAt)
+	time.Sleep(discIdleInterruptGrace + 10*time.Millisecond)
+	d.checkDiscWorkerIdle(s1, 0, idleAt)
+
+	msgs1, err := d.store.DiscMessages(disc.Key, 0, 20)
+	if err != nil {
+		t.Fatalf("DiscMessages round 1: %v", err)
+	}
+	var gotReply1 string
+	for _, msg := range msgs1 {
+		if msg.Kind == store.DiscReply {
+			gotReply1 = msg.Body
+		}
+	}
+	if gotReply1 != "认证模块分为 Token 签发与 Hook 校验两层。" {
+		t.Fatalf("round 1 reply = %q", gotReply1)
+	}
+
+	// --- 第 2 轮：热 PTY 续轮（continueRound）直接投递干净用户文本，不走 hook，只提取第 2 轮增量回复 ---
+	if _, err := d.discPost(context.Background(), mustJSON(map[string]any{
+		"discussion": disc.Key,
+		"body":       "继续展开 Hook 校验",
+	})); err != nil {
+		t.Fatalf("discPost round 2: %v", err)
+	}
+	d.dispatchAll()
+
+	// 核对 continueRound 生成了干净的 MsgKindNativePrompt（不含 posse task check 模板），
+	// 且 hook takeNudge 会跳过 native_prompt、deliver takeNudgeFor 直接返回原始用户文本。
+	inbox2, err := d.store.Inbox(store.Inbox{TaskID: m1.TaskID})
+	if err != nil {
+		t.Fatalf("Inbox round 2: %v", err)
+	}
+	var nativeMsg store.Message
+	for _, im := range inbox2 {
+		if im.Kind == store.MsgKindNativePrompt {
+			nativeMsg = im
+		}
+	}
+	if nativeMsg.ID == "" || nativeMsg.Body != "继续展开 Hook 校验" {
+		t.Fatalf("expected clean native_prompt in task inbox, got %+v", inbox2)
+	}
+	// 等 continueRound 异步触发的 deliver 跑完后，重置 nudged 标记以确定性验证 hook 路径跳过、deliver 路径返回原生提示
+	time.Sleep(50 * time.Millisecond)
+	d.store.UnmarkNudged([]string{nativeMsg.ID})
+	if viaHook, _ := d.takeNudge(s1.ID); viaHook != "" {
+		t.Fatalf("hook takeNudge must skip native_prompt, got %q", viaHook)
+	}
+	rawPrompt, _, isNative := d.takeNudgeFor(s1.ID, false, false)
+	if !isNative || rawPrompt != "继续展开 Hook 校验" {
+		t.Fatalf("deliver takeNudgeFor = (%q, isNative=%v), want raw user prompt", rawPrompt, isNative)
+	}
+
+	appendTranscript(`{"type":"user","uuid":"u2","timestamp":"2026-10-29T00:01:00Z","message":{"role":"user","content":"继续展开 Hook 校验"}}`)
+	appendTranscript(`{"type":"assistant","uuid":"a2","timestamp":"2026-10-29T00:01:01Z","message":{"role":"assistant","content":[{"type":"text","text":"Hook 校验由 PreToolUse 拦截器执行。"}]}}`)
+
+	s1.noteBusy(time.Now())
+	time.Sleep(5 * time.Millisecond)
+	idleAt2 := time.Now()
+	s1.SetAgent(host.AgentState{Status: agent.StatusIdle, Event: "Stop", SessionID: sessionID, TranscriptPath: transcript, At: idleAt2})
+	s1.noteIdle(idleAt2)
+	time.Sleep(discIdleInterruptGrace + 10*time.Millisecond)
+	d.checkDiscWorkerIdle(s1, 0, idleAt2)
+
+	msgs2, _ := d.store.DiscMessages(disc.Key, 0, 20)
+	var replies []string
+	for _, msg := range msgs2 {
+		if msg.Kind == store.DiscReply {
+			replies = append(replies, msg.Body)
+		}
+	}
+	if len(replies) != 2 || replies[1] != "Hook 校验由 PreToolUse 拦截器执行。" {
+		t.Fatalf("round 2 replies = %+v", replies)
+	}
+
+	// --- 第 3 轮：空闲回收 PTY 后发新消息，自动 --resume 同一 NativeSessionID ---
+	if n := d.reclaimIdleWorkers(disc.Key, true); n != 1 {
+		t.Fatalf("reclaimIdleWorkers = %d, want 1", n)
+	}
+	mAfterReclaim, err := d.store.Member(member.ID)
+	if err != nil || mAfterReclaim.Worker != "" || mAfterReclaim.NativeSessionID != sessionID {
+		t.Fatalf("after reclaim expected empty worker + preserved NativeSessionID, got %+v", mAfterReclaim)
+	}
+
+	if _, err := d.discPost(context.Background(), mustJSON(map[string]any{
+		"discussion": disc.Key,
+		"body":       "再补一条测试建议",
+	})); err != nil {
+		t.Fatalf("discPost round 3: %v", err)
+	}
+	d.dispatchAll()
+
+	mu.Lock()
+	gotResumed := append([]string(nil), resumedSIDs...)
+	mu.Unlock()
+	if len(gotResumed) != 1 || gotResumed[0] != sessionID {
+		t.Fatalf("expected lazy --resume with %q, got %+v", sessionID, gotResumed)
+	}
+	m3, _ := d.store.Member(member.ID)
+	s3 := d.liveSession(m3.Worker)
+	if s3 == nil {
+		t.Fatalf("expected resumed live session")
+	}
+	inbox3, _ := d.store.Inbox(store.Inbox{TaskID: m3.TaskID})
+	foundResumedPrompt := false
+	for _, im := range inbox3 {
+		if im.Kind == store.MsgKindNativePrompt && im.Body == "再补一条测试建议" {
+			foundResumedPrompt = true
+			d.store.MarkNudged([]string{im.ID}, time.Now())
+		}
+	}
+	if !foundResumedPrompt {
+		t.Fatalf("expected resumed native_prompt in task inbox, got %+v", inbox3)
+	}
+	appendTranscript(`{"type":"user","uuid":"u3","timestamp":"2026-10-29T00:02:00Z","message":{"role":"user","content":"再补一条测试建议"}}`)
+	appendTranscript(`{"type":"assistant","uuid":"a3","timestamp":"2026-10-29T00:02:01Z","message":{"role":"assistant","content":[{"type":"text","text":"建议覆盖冷启、热续与 --resume 三条路径。"}]}}`)
+
+	s3.noteBusy(time.Now())
+	time.Sleep(5 * time.Millisecond)
+	idleAt3 := time.Now()
+	s3.SetAgent(host.AgentState{Status: agent.StatusIdle, Event: "Stop", SessionID: sessionID, TranscriptPath: transcript, At: idleAt3})
+	s3.noteIdle(idleAt3)
+	time.Sleep(discIdleInterruptGrace + 10*time.Millisecond)
+	d.checkDiscWorkerIdle(s3, 0, idleAt3)
+
+	msgs3, _ := d.store.DiscMessages(disc.Key, 0, 20)
+	var lastReply string
+	for _, msg := range msgs3 {
+		if msg.Kind == store.DiscReply {
+			lastReply = msg.Body
+		}
+	}
+	if lastReply != "建议覆盖冷启、热续与 --resume 三条路径。" {
+		t.Fatalf("round 3 reply = %q", lastReply)
+	}
+
+	// --- 第 4 步：跨项目切换工作区后清空 NativeSessionID，不把旧目录会话带入新目录 ---
+	if _, err := d.roleChatWorkspace(context.Background(), mustJSON(map[string]any{
+		"discussion":  disc.Key,
+		"workspaceId": w2.ID,
+	})); err != nil {
+		t.Fatalf("roleChatWorkspace: %v", err)
+	}
+	mSwitched, err := d.store.Member(member.ID)
+	if err != nil {
+		t.Fatalf("Member after workspace switch: %v", err)
+	}
+	if mSwitched.NativeSessionID != "" || mSwitched.WorkspaceID != w2.ID {
+		t.Fatalf("expected NativeSessionID cleared on workspace switch, got %+v", mSwitched)
+	}
+}
+
+func TestNativeBotInterruptDoesNotAutoComplete(t *testing.T) {
+	oldGrace := discIdleInterruptGrace
+	discIdleInterruptGrace = 20 * time.Millisecond
+	defer func() { discIdleInterruptGrace = oldGrace }()
+
+	d, w1 := newTestDaemon(t)
+	d.disc.settle = 0
+
+	bot, err := d.store.SaveBot(store.Bot{
+		Name: "Reviewer", Agent: "claude", DefaultWorkspaceID: w1.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	openRaw, err := d.roleChatOpen(context.Background(), mustJSON(map[string]any{"id": bot.ID}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	disc := openRaw.(map[string]any)["discussion"].(store.Discussion)
+	member := openRaw.(map[string]any)["member"].(store.Member)
+
+	transcript := filepath.Join(t.TempDir(), "intr-sid.jsonl")
+	_ = os.WriteFile(transcript, []byte(`{"type":"assistant","uuid":"a1","timestamp":"2026-10-29T00:00:01Z","message":{"role":"assistant","content":[{"type":"text","text":"半截回复"}]}}`+"\n"), 0o600)
+
+	d.disc.launch = func(w store.Workspace, name string, m agent.Model, prompt string, env ...string) (*session, error) {
+		s, err := d.launchTerminalLocked(w, []string{"/bin/sh"}, name, 80, 24, store.Terminal{Cwd: w.Path}, env...)
+		if err != nil {
+			return nil, err
+		}
+		s.SetAgent(host.AgentState{Status: agent.StatusWorking, SessionID: "intr-sid", TranscriptPath: transcript, At: time.Now()})
+		return s, nil
+	}
+
+	if _, err := d.discPost(context.Background(), mustJSON(map[string]any{
+		"discussion": disc.Key,
+		"body":       "审查一下 diff",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	d.dispatchAll()
+
+	m, _ := d.store.Member(member.ID)
+	s := d.liveSession(m.Worker)
+	// 模拟用户按 Esc 显式中断并度过静默宽限期
+	time.Sleep(5 * time.Millisecond)
+	intrAt := time.Now()
+	s.noteInterrupt(intrAt)
+	s.SetAgent(host.AgentState{Status: agent.StatusIdle, Event: "Interrupt", SessionID: "intr-sid", TranscriptPath: transcript, At: intrAt})
+	s.noteIdle(intrAt)
+	time.Sleep(discIdleInterruptGrace + 10*time.Millisecond)
+	d.checkDiscWorkerIdle(s, 0, intrAt)
+
+	// 应记为 interrupted，不得误发成完成回复
+	msgs, _ := d.store.DiscMessages(disc.Key, 0, 20)
+	for _, msg := range msgs {
+		if msg.Kind == store.DiscReply {
+			t.Fatalf("interrupted native round must not auto-post DiscReply, got %q", msg.Body)
+		}
+	}
+	rawShow, err := d.discShow(context.Background(), mustJSON(map[string]any{"discussion": disc.Key}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := rawShow.(discView)
+	if len(view.Executions) != 1 || view.Executions[0].State != store.ExecInterrupted {
+		b, _ := json.Marshal(view.Executions)
+		t.Fatalf("expected ExecInterrupted, got %s", string(b))
+	}
+}

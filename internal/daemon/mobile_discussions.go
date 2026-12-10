@@ -114,8 +114,8 @@ func (h mobileHost) Discussions(ctx context.Context, device, method string, raw 
 		"discussion.person.remove": d.collabRemovePerson, "discussion.join": d.collabJoin, "discussion.leave": d.collabLeave,
 		"discussion.profile.get": d.profileGet, "discussion.profile.set": d.profileSet, "discussion.profile.avatar": d.profileAvatar,
 		"discussion.summary.clear": d.discSummaryClear, "discussion.execution.trace": d.discExecTrace,
-		"bot.chat.list": d.roleChatList, "bot.chat.open": d.roleChatOpen, "bot.chat.reset": d.roleChatReset,
-		"role.chat.list": d.roleChatList, "role.chat.open": d.roleChatOpen, "role.chat.reset": d.roleChatReset,
+		"bot.chat.list": d.roleChatList, "bot.chat.open": d.roleChatOpen, "bot.chat.create": d.roleChatCreate, "bot.chat.workspace": d.roleChatWorkspace, "bot.chat.reset": d.roleChatReset,
+		"role.chat.list": d.roleChatList, "role.chat.open": d.roleChatOpen, "role.chat.create": d.roleChatCreate, "role.chat.workspace": d.roleChatWorkspace, "role.chat.reset": d.roleChatReset,
 	}
 	fn := handlers[method]
 	if fn == nil {
@@ -146,6 +146,9 @@ func (h mobileHost) Discussions(ctx context.Context, device, method string, raw 
 		if items, ok := m["items"].([]roleChatItem); ok {
 			for i := range items {
 				trimSummaryLast(items[i].DirectChat)
+				for j := range items[i].Chats {
+					trimSummaryLast(&items[i].Chats[j])
+				}
 				for j := range items[i].LarkGroups {
 					trimSummaryLast(items[i].LarkGroups[j].Discussion)
 				}

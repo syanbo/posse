@@ -59,6 +59,8 @@ type discState struct {
 	idleSweepInterval time.Duration
 	// launch 拉起成员的 worker；测试里换成普通命令。调用时已持有 handoff.startMu 的读锁，里面要用不加锁的拉起
 	launch func(w store.Workspace, name string, m agent.Model, prompt string, env ...string) (*session, error)
+	// resume 为原生机器人会话懒恢复上次会话；测试可注入替身。调用时已持有 handoff.startMu 的读锁。
+	resume func(w store.Workspace, name, sessionID string, m agent.Model, env ...string) (*session, error)
 	trace  discTraceState
 }
 
@@ -70,6 +72,16 @@ func (d *Daemon) discLaunch(w store.Workspace, name string, m agent.Model, promp
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "%s is not installed on this Mac", name)
 	}
 	m.Worker = true
+	var botID string
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, "POSSE_BOT_ID="); ok && v != "" {
+			botID = v
+			break
+		}
+	}
+	if botID != "" {
+		return d.startAgentLockedWithRole(w, "", name, m, prompt, 0, 0, botID, env...)
+	}
 	return d.startAgentLocked(w, "", name, m, prompt, 0, 0, env...)
 }
 
@@ -173,8 +185,28 @@ func (d *Daemon) dispatchMember(m store.Member) {
 
 // continueRound 在成员已有的 worker 上开下一轮：上一轮汇报后还要等回答结束。
 func (d *Daemon) continueRound(m store.Member, x store.Execution) {
+	disc, discErr := d.store.Discussion(m.Discussion)
+	native := discErr == nil && d.isNativeBotSession(disc, m)
+	relaunchDeadNative := func() bool {
+		if !native {
+			return false
+		}
+		if ok, rerr := d.store.ReleaseDeadNativeWorker(m.ID, m.TaskID); rerr == nil && ok {
+			if fresh, ferr := d.store.Member(m.ID); ferr == nil {
+				m = fresh
+			} else {
+				m.TaskID, m.Worker = "", ""
+			}
+			d.startRound(m, x)
+			return true
+		}
+		return false
+	}
 	t, err := d.store.Task(m.TaskID)
 	if err != nil {
+		if relaunchDeadNative() {
+			return
+		}
 		// 绑定的任务不在了（不应发生：绑定的任务不清理）：当作 worker 不在
 		d.blockRound(m, x, "worker task is gone")
 		return
@@ -184,10 +216,16 @@ func (d *Daemon) continueRound(m store.Member, x store.Execution) {
 		return // 还在做上一轮（或别的原因），等它结束
 	case store.TaskDone, store.TaskFailed, store.TaskStopped:
 	default:
+		if relaunchDeadNative() {
+			return
+		}
 		d.blockRound(m, x, "worker is no longer running")
 		return
 	}
 	if !d.workerAlive(t) {
+		if relaunchDeadNative() {
+			return
+		}
 		d.blockRound(m, x, "worker is no longer running")
 		return
 	}
@@ -214,8 +252,21 @@ func (d *Daemon) continueRound(m store.Member, x store.Execution) {
 		}
 	}()
 	claimAt := time.Now()
-	note := store.Message{ID: store.NewID("m_"), TaskID: t.ID, Kind: "note", Body: roundNote(t.ID, x.ID), CreatedAt: claimAt}
-	_, ok, err := d.claimExecution(store.ClaimInput{Exec: x.ID, TaskID: t.ID, Reuse: true, Note: note, At: claimAt})
+	claimIn := store.ClaimInput{
+		Exec:   x.ID,
+		TaskID: t.ID,
+		Reuse:  true,
+		At:     claimAt,
+	}
+	if native {
+		claimIn.Note = store.Message{ID: store.NewID("m_"), TaskID: t.ID, Kind: store.MsgKindNativePrompt, CreatedAt: claimAt}
+		claimIn.Render = func(src store.ContextSource) (string, []store.ContextEnd) {
+			return nativeUserMessageText(src), nil
+		}
+	} else {
+		claimIn.Note = store.Message{ID: store.NewID("m_"), TaskID: t.ID, Kind: "note", Body: roundNote(t.ID, x.ID), CreatedAt: claimAt}
+	}
+	_, ok, err := d.claimExecution(claimIn)
 	if err != nil {
 		log.Printf("discussion %s: claim %s: %v", x.Discussion, x.ID, err)
 		return
@@ -226,7 +277,7 @@ func (d *Daemon) continueRound(m store.Member, x store.Execution) {
 	claimed = true
 	finish(true)
 	s.noteRoundStart(claimAt)
-	d.recordTraceStart(x.ID, t.Worker, true)
+	d.recordTraceStartWithFallback(x.ID, t.Worker, true, m.Agent, m.NativeSessionID, m.NativeTranscriptPath)
 	d.taskNotify()
 	go d.deliver(t.Worker)
 }
@@ -254,7 +305,17 @@ func (d *Daemon) startRound(m store.Member, x store.Execution) {
 	}
 	taskID := store.NewID("k_")
 	claimAt := time.Now()
-	cx, ok, err := d.claimExecution(store.ClaimInput{Exec: x.ID, TaskID: taskID, At: claimAt})
+	discPre, discPreErr := d.store.Discussion(x.Discussion)
+	native := discPreErr == nil && d.isNativeBotSession(discPre, m)
+	var capturedSrc store.ContextSource
+	claimIn := store.ClaimInput{Exec: x.ID, TaskID: taskID, At: claimAt}
+	if native {
+		claimIn.Render = func(src store.ContextSource) (string, []store.ContextEnd) {
+			capturedSrc = src
+			return nativeUserMessageText(src), nil
+		}
+	}
+	cx, ok, err := d.claimExecution(claimIn)
 	if err != nil {
 		log.Printf("discussion %s: claim %s: %v", x.Discussion, x.ID, err)
 		return
@@ -284,14 +345,22 @@ func (d *Daemon) startRound(m store.Member, x store.Execution) {
 	t := store.Task{ID: taskID, Title: agent.Truncate(disc.Title+" · "+m.Name, 60), Spec: "", WorkspaceID: w.ID, Agent: m.Agent, Model: m.Model, Effort: m.Effort,
 		Status: store.TaskRunning, DiscussionID: disc.Key, CreatedAt: time.Now()}
 	var rolePtr *store.Bot
-	var roleSoul string
+	var roleSoul, roleMemory string
 	if m.BotID != "" {
 		if r, rerr := d.store.Bot(m.BotID); rerr == nil {
 			rolePtr = &r
 			roleSoul = d.roleSoulText(r.ID)
+			roleMemory = d.roleMemorySection(r.ID)
 		}
 	}
-	t.Spec = discWorkerPrompt(disc, m, t, cx, w, rolePtr, roleSoul)
+	resumedNative := false
+	nativePrompt := ""
+	if native {
+		nativePrompt = nativeUserMessageText(capturedSrc)
+		t.Spec = nativeBotStartPrompt(disc, m, capturedSrc, w, rolePtr, roleSoul, roleMemory)
+	} else {
+		t.Spec = discWorkerPrompt(disc, m, t, cx, w, rolePtr, roleSoul)
+	}
 	if m.Permission == store.BotPermReadOnly && !agent.SupportsHardReadOnly(m.Agent) {
 		fail(fmt.Sprintf("%s does not support strict read-only mode", m.Agent))
 		return
@@ -307,7 +376,19 @@ func (d *Daemon) startRound(m store.Member, x store.Execution) {
 	}
 	permOverride, externalApproval, notesDir, roleEnv := d.memberLaunchOptions(disc, m, w)
 	envVars := append([]string{"POSSE_TASK_ID=" + t.ID, "POSSE_DISCUSSION=" + disc.Key}, roleEnv...)
-	s, err := d.discLaunch(w, m.Agent, agent.Model{Name: m.Model, Effort: m.Effort, Permission: permOverride, ExternalApproval: externalApproval, NotesDir: notesDir}, t.Spec, envVars...)
+	launchModel := agent.Model{Name: m.Model, Effort: m.Effort, Permission: permOverride, ExternalApproval: externalApproval, NotesDir: notesDir}
+	var s *session
+	if native && canResumeNativeSession(m, w) {
+		s, err = d.discResume(w, m.Agent, m.NativeSessionID, launchModel, m.BotID, envVars...)
+		if err == nil {
+			resumedNative = true
+		} else {
+			log.Printf("discussion %s: resume native session %s failed, falling back to cold start: %v", disc.Key, m.NativeSessionID, err)
+		}
+	}
+	if !resumedNative {
+		s, err = d.discLaunch(w, m.Agent, launchModel, t.Spec, envVars...)
+	}
 	var bindErr error
 	var orphan *session
 	if err == nil {
@@ -329,7 +410,24 @@ func (d *Daemon) startRound(m store.Member, x store.Execution) {
 		fail(errMessage(bindErr))
 	case bindErr == nil:
 		s.noteRoundStart(claimAt)
-		d.recordTraceStart(x.ID, s.ID, false)
+		if resumedNative {
+			d.recordTraceStartWithFallback(x.ID, s.ID, true, m.Agent, m.NativeSessionID, m.NativeTranscriptPath)
+			if nativePrompt != "" {
+				_ = d.store.AddMessage(store.Message{
+					ID:        store.NewID("m_"),
+					TaskID:    t.ID,
+					Kind:      store.MsgKindNativePrompt,
+					Body:      nativePrompt,
+					CreatedAt: claimAt,
+				})
+				go d.deliver(s.ID)
+			}
+		} else {
+			d.recordTraceStart(x.ID, s.ID, false)
+		}
+		if native {
+			d.syncMemberNativeSessionFor(m, s)
+		}
 		d.taskNotify()
 	}
 }
@@ -806,6 +904,16 @@ func (d *Daemon) checkDiscWorkerIdle(s *session, gen uint64, idleAt time.Time) {
 				continue
 			}
 		}
+		// 原生机器人会话正常结束（非用户按 Esc/Ctrl+C 主动中断）：从原生会话日志提取本轮回复并自动定稿。
+		if !intrActive {
+			if disc, derr := d.store.Discussion(t.DiscussionID); derr == nil {
+				if m, merr := d.store.Member(x.Member); merr == nil && d.isNativeBotSession(disc, m) {
+					if d.completeNativeBotRound(s, disc, m, t, x) {
+						continue
+					}
+				}
+			}
+		}
 		reason := "worker stopped without reporting"
 		if intrActive {
 			reason = "interrupted in terminal"
@@ -843,6 +951,11 @@ func (d *Daemon) sweepIdleRunningExecutions() {
 		}
 		cur := s.Agent()
 		if cur.BackgroundWait || len(cur.Subagents) > 0 {
+			continue
+		}
+		// 懒恢复 --resume 或续轮时若有尚未注入的原生用户提示，趁巡检兜底补投（含 Codex/Antigravity 无 SessionStart Hook 的场景）。
+		if pending, perr := d.store.Inbox(store.Inbox{TaskID: x.TaskID, Unread: true, Unnudged: true}); perr == nil && len(pending) > 0 {
+			go d.deliver(s.ID)
 			continue
 		}
 		_, codexStopped := s.codexTurnStopped()
@@ -921,6 +1034,10 @@ func (d *Daemon) reclaimIdleWorkers(onlyDiscussion string, forceZeroTTL bool) in
 			if busy, berr := d.store.HasActiveCoordinatorTasks(wid); berr != nil || busy {
 				continue
 			}
+		}
+		if s != nil {
+			// 回收空闲 PTY 前先落盘最新原生 SessionID/TranscriptPath，保障下次发消息无感 --resume。
+			d.syncMemberNativeSessionFor(m, s)
 		}
 		old, ok, rerr := d.store.ReclaimIdleMemberWorker(m.ID, wid)
 		if rerr != nil || !ok {
@@ -1358,11 +1475,42 @@ func (d *Daemon) discUpdate(ctx context.Context, raw json.RawMessage) (any, erro
 	}
 	wsID := disc.WorkspaceID
 	if p.Workspace != "" {
-		w, err := d.discWorkspace(disc, p.Workspace)
-		if err != nil {
-			return nil, err
+		if disc.BotID != "" {
+			w, err := d.workspace(p.Workspace)
+			if err != nil {
+				return nil, err
+			}
+			proj, _ := d.store.FindProject(w.ProjectID)
+			_, finish, werr := d.beginWorkspaceOperation(ctx)
+			if werr != nil {
+				return nil, werr
+			}
+			defer finish()
+			if err := d.store.UpdateDiscussionWorkspace(disc.Key, proj.ID, proj.Name, proj.Path, w.ID, true); err != nil {
+				return nil, discError(err)
+			}
+			if ms, merr := d.store.Members(disc.Key); merr == nil {
+				for _, m := range ms {
+					if m.RemovedAt != nil || m.BotID != disc.BotID {
+						continue
+					}
+					next := m
+					next.WorkspaceID = w.ID
+					next.WorkspaceLabel = d.workspaceLabel(w)
+					if out, _, cerr := d.commitMemberConfig(m, next); cerr == nil {
+						d.refreshLarkBindingsForMember(out)
+					}
+					break
+				}
+			}
+			wsID = w.ID
+		} else {
+			w, err := d.discWorkspace(disc, p.Workspace)
+			if err != nil {
+				return nil, err
+			}
+			wsID = w.ID
 		}
-		wsID = w.ID
 	}
 	if err := d.store.UpdateDiscussion(disc.Key, p.Title, strings.TrimSpace(p.Description), wsID); err != nil {
 		return nil, discError(err)
@@ -2025,6 +2173,9 @@ func (d *Daemon) discPost(ctx context.Context, raw json.RawMessage) (any, error)
 	if err != nil {
 		return nil, discError(err)
 	}
+	if !dup && disc.BotID != "" && disc.MsgSeq == 0 && p.Body != "" {
+		d.maybeAutoTitleBotChat(disc, p.Body)
+	}
 	d.taskNotify()
 	if !dup {
 		d.larkOnDesktopUserMessage(disc.Key, p.Body)
@@ -2033,6 +2184,45 @@ func (d *Daemon) discPost(ctx context.Context, raw json.RawMessage) (any, error)
 		d.discKick()
 	}
 	return makePostResult(m, xs, dup), nil
+}
+
+// maybeAutoTitleBotChat 在机器人并行会话发出首条用户消息且标题仍为默认机器人名时，
+// 自动用首行正文生成简短标题，方便侧栏多条并行会话一眼区分。
+func (d *Daemon) maybeAutoTitleBotChat(disc store.Discussion, body string) {
+	role, err := d.store.Bot(disc.BotID)
+	if err != nil {
+		return
+	}
+	cur := strings.TrimSpace(disc.Title)
+	if cur != "" && cur != strings.TrimSpace(role.Name) {
+		return
+	}
+	auto := autoBotChatTitle(body)
+	if auto == "" || auto == cur {
+		return
+	}
+	_ = d.store.UpdateDiscussion(disc.Key, auto, disc.Description, disc.WorkspaceID)
+}
+
+func autoBotChatTitle(body string) string {
+	const maxRunes = 36
+	var line string
+	for _, raw := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
+		s := strings.TrimSpace(raw)
+		if s != "" {
+			line = s
+			break
+		}
+	}
+	if line == "" {
+		return ""
+	}
+	line = strings.Join(strings.Fields(line), " ")
+	rs := []rune(line)
+	if len(rs) > maxRunes {
+		return strings.TrimSpace(string(rs[:maxRunes])) + "…"
+	}
+	return line
 }
 
 // defaultDirectBotTarget 为 1:1 机器人直聊或单机器人飞书会话解析默认接收成员 ID，

@@ -254,8 +254,12 @@ type Discussion struct {
 	PipelineOrder []string `json:"pipelineOrder,omitempty"`
 	LeadMemberID  string   `json:"leadMemberId,omitempty"`
 	AutoHandoff   bool     `json:"autoHandoff,omitempty"`
-	// BotID 非空表示这是该全局机器人的 1:1 专属直聊（含已同步的飞书单聊）。
+	// BotID 非空表示这是该全局机器人的 1:1 专属直聊（含已同步的飞书单聊）；同一机器人可拥有多条并行会话。
 	BotID string `json:"botId,omitempty"`
+	// WorkspacePinned 为 true 表示该会话的工作项目由用户显式指定，不随机器人默认工作区改动而覆盖。
+	WorkspacePinned bool `json:"workspacePinned,omitempty"`
+	// ParentKey 非空表示该会话派生自另一条会话（用于并行会话树分组）。
+	ParentKey string `json:"parentKey,omitempty"`
 	// Lark 与 LarkChatType 仅在读取视图/摘要时由活跃 lark_bindings 填充，不独立落盘 discussions 表。
 	Lark         bool   `json:"lark,omitempty"`
 	LarkChatType string `json:"larkChatType,omitempty"`
@@ -301,7 +305,16 @@ type Member struct {
 	// BotID、Permission 是本机扩展字段：不进局域网协议同步，兼容旧版房主与加入者。
 	BotID      string `json:"botId,omitempty"`
 	Permission string `json:"permission,omitempty"` // "" 继承 | "ask" | "skip" | "readonly"
+	// Native* 记录该成员最近一次原生交互会话（Claude/Codex/Antigravity/Grok）的续接锚点；
+	// 空闲 PTY 回收或重启后通过 --resume 懒恢复同一原生会话，不进局域网协议同步。
+	NativeAgent          string `json:"nativeAgent,omitempty"`
+	NativeSessionID      string `json:"nativeSessionId,omitempty"`
+	NativeTranscriptPath string `json:"nativeTranscriptPath,omitempty"`
+	NativeCWD            string `json:"nativeCwd,omitempty"`
 }
+
+// MsgKindNativePrompt 表示原生机器人会话直接注入 PTY 的本轮用户提示（deliver 不包装 posse task check）。
+const MsgKindNativePrompt = "native_prompt"
 
 // AccessAll 是 Member.Access 的「讨论里所有人」。
 const AccessAll = "all"
@@ -445,17 +458,17 @@ type Execution struct {
 
 // --- 扫描
 
-const discCols = `key,host,local_id,title,description,project_id,project_name,project_path,workspace_id,status,rev,msg_seq,changed,created_at,archived_at,mirror,shared,summary,summary_seq,summary_by,summary_at,squad_mode,pipeline_order,lead_member_id,auto_handoff,bot_id`
+const discCols = `key,host,local_id,title,description,project_id,project_name,project_path,workspace_id,status,rev,msg_seq,changed,created_at,archived_at,mirror,shared,summary,summary_seq,summary_by,summary_at,squad_mode,pipeline_order,lead_member_id,auto_handoff,bot_id,workspace_pinned,parent_key`
 
 func scanDiscussion(row interface{ Scan(...any) error }) (Discussion, error) {
 	var d Discussion
 	var created, summaryAt int64
 	var archived sql.NullInt64
 	var pipelineJSON string
-	var autoHandoff int
+	var autoHandoff, workspacePinned int
 	err := row.Scan(&d.Key, &d.Host, &d.LocalID, &d.Title, &d.Description, &d.ProjectID, &d.ProjectName, &d.ProjectPath, &d.WorkspaceID,
 		&d.Status, &d.Rev, &d.MsgSeq, &d.Changed, &created, &archived, &d.Mirror, &d.Shared, &d.Summary, &d.SummarySeq, &d.SummaryBy, &summaryAt,
-		&d.SquadMode, &pipelineJSON, &d.LeadMemberID, &autoHandoff, &d.BotID)
+		&d.SquadMode, &pipelineJSON, &d.LeadMemberID, &autoHandoff, &d.BotID, &workspacePinned, &d.ParentKey)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, ErrNotFound
 	}
@@ -467,19 +480,21 @@ func scanDiscussion(row interface{ Scan(...any) error }) (Discussion, error) {
 		_ = json.Unmarshal([]byte(pipelineJSON), &d.PipelineOrder)
 	}
 	d.AutoHandoff = autoHandoff != 0
+	d.WorkspacePinned = workspacePinned != 0
 	d.CreatedAt = fromMS(created)
 	d.ArchivedAt = optTime(archived)
 	return d, err
 }
 
-const memberCols = `id,discussion,name,role,agent,model,effort,workspace_id,workspace_label,config_version,task_id,worker,worker_config,paused,recv_seq,removed_at,rev,created_at,owner,generation,access,bot_id,permission`
+const memberCols = `id,discussion,name,role,agent,model,effort,workspace_id,workspace_label,config_version,task_id,worker,worker_config,paused,recv_seq,removed_at,rev,created_at,owner,generation,access,bot_id,permission,native_agent,native_session_id,native_transcript_path,native_cwd`
 
 func scanMember(row interface{ Scan(...any) error }) (Member, error) {
 	var m Member
 	var created int64
 	var removed sql.NullInt64
 	err := row.Scan(&m.ID, &m.Discussion, &m.Name, &m.Role, &m.Agent, &m.Model, &m.Effort, &m.WorkspaceID, &m.WorkspaceLabel, &m.ConfigVersion,
-		&m.TaskID, &m.Worker, &m.WorkerConfig, &m.Paused, &m.RecvSeq, &removed, &m.Rev, &created, &m.Owner, &m.Generation, &m.Access, &m.BotID, &m.Permission)
+		&m.TaskID, &m.Worker, &m.WorkerConfig, &m.Paused, &m.RecvSeq, &removed, &m.Rev, &created, &m.Owner, &m.Generation, &m.Access, &m.BotID, &m.Permission,
+		&m.NativeAgent, &m.NativeSessionID, &m.NativeTranscriptPath, &m.NativeCWD)
 	if errors.Is(err, sql.ErrNoRows) {
 		return m, ErrNotFound
 	}
@@ -652,18 +667,12 @@ func (s *Store) CreateDiscussion(d Discussion, client string) (string, error) {
 				return err
 			}
 		}
-		// 事务内兜底唯一性：同一全局机器人同时只允许存在一条活跃 1:1 专属直聊，防并发双建。
-		if d.BotID != "" {
-			err := tx.QueryRow(`SELECT key FROM discussions WHERE bot_id=? AND status=? AND mirror=0 ORDER BY changed DESC, created_at DESC LIMIT 1`, d.BotID, DiscussionActive).Scan(&key)
-			if err == nil {
-				return nil
-			}
-			if !errors.Is(err, sql.ErrNoRows) {
-				return err
-			}
+		var wsPinned int
+		if d.WorkspacePinned {
+			wsPinned = 1
 		}
-		if _, err := tx.Exec(`INSERT INTO discussions(key,host,local_id,title,description,project_id,project_name,project_path,workspace_id,status,created_at,client_id,bot_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			d.Key, d.Host, d.LocalID, d.Title, d.Description, d.ProjectID, d.ProjectName, d.ProjectPath, d.WorkspaceID, DiscussionActive, ms(d.CreatedAt), client, d.BotID); err != nil {
+		if _, err := tx.Exec(`INSERT INTO discussions(key,host,local_id,title,description,project_id,project_name,project_path,workspace_id,status,created_at,client_id,bot_id,workspace_pinned,parent_key) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			d.Key, d.Host, d.LocalID, d.Title, d.Description, d.ProjectID, d.ProjectName, d.ProjectPath, d.WorkspaceID, DiscussionActive, ms(d.CreatedAt), client, d.BotID, wsPinned, d.ParentKey); err != nil {
 			if isUnique(err) {
 				return fmt.Errorf("%w: discussion id collision", ErrConflict)
 			}
@@ -689,13 +698,54 @@ func (s *Store) UpdateDiscussion(key, title, desc, workspaceID string) error {
 	})
 }
 
-// ActiveBotChat 返回指定全局机器人当前活跃的本机 1:1 专属直聊（最近变更优先）。
+// UpdateDiscussionWorkspace 跨项目切换活跃讨论的工作项目与工作区，并记录是否由用户手动指定。
+func (s *Store) UpdateDiscussionWorkspace(key, projectID, projectName, projectPath, workspaceID string, pinned bool) error {
+	return s.withTx(func(tx *sql.Tx) error {
+		if err := activeDiscussion(tx, key); err != nil {
+			return err
+		}
+		wsPinned := 0
+		if pinned {
+			wsPinned = 1
+		}
+		if _, err := tx.Exec(`UPDATE discussions SET project_id=?, project_name=?, project_path=?, workspace_id=?, workspace_pinned=? WHERE key=?`,
+			projectID, projectName, projectPath, workspaceID, wsPinned, key); err != nil {
+			return err
+		}
+		_, err := bump(tx, key)
+		return err
+	})
+}
+
+// ActiveBotChat 返回指定全局机器人最近活跃的一条本机 1:1 专属直聊。
 func (s *Store) ActiveBotChat(botID string) (Discussion, error) {
 	botID = strings.TrimSpace(botID)
 	if botID == "" {
 		return Discussion{}, ErrNotFound
 	}
 	return scanDiscussion(s.reader().QueryRow(`SELECT `+discCols+` FROM discussions WHERE bot_id=? AND status=? AND mirror=0 ORDER BY changed DESC, created_at DESC LIMIT 1`, botID, DiscussionActive))
+}
+
+// ActiveBotChats 返回指定全局机器人名下全部活跃的本机并行 1:1 会话（按最近变更倒序）。
+func (s *Store) ActiveBotChats(botID string) ([]Discussion, error) {
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return nil, nil
+	}
+	rows, err := s.reader().Query(`SELECT `+discCols+` FROM discussions WHERE bot_id=? AND status=? AND mirror=0 ORDER BY changed DESC, created_at DESC`, botID, DiscussionActive)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]Discussion, 0)
+	for rows.Next() {
+		d, err := scanDiscussion(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
 }
 
 // SetDiscussionBot 将已有活跃讨论标记为指定机器人的 1:1 专属直聊（供飞书单聊与桌面直聊合并）。
@@ -997,8 +1047,15 @@ func (s *Store) UpdateMember(m Member) (Member, error) {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE disc_members SET name=?, role=?, agent=?, model=?, effort=?, workspace_id=?, workspace_label=?, config_version=?, access=?, bot_id=?, permission=?, rev=? WHERE id=?`,
-			m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, version, m.Access, m.BotID, m.Permission, rev, m.ID); err != nil {
+		if _, err := tx.Exec(`UPDATE disc_members SET name=?, role=?, agent=?, model=?, effort=?, workspace_id=?, workspace_label=?, config_version=?, access=?, bot_id=?, permission=?,
+			native_agent=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_agent END,
+			native_session_id=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_session_id END,
+			native_transcript_path=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_transcript_path END,
+			native_cwd=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_cwd END,
+			rev=? WHERE id=?`,
+			m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, version, m.Access, m.BotID, m.Permission,
+			m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID,
+			rev, m.ID); err != nil {
 			return err
 		}
 		out, err = scanMember(tx.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE id=?`, m.ID))
@@ -1069,8 +1126,14 @@ func (s *Store) UpdateMemberApplyNow(m Member) (old, out Member, err error) {
 			return err
 		}
 		if _, err := tx.Exec(`UPDATE disc_members SET name=?, role=?, agent=?, model=?, effort=?, workspace_id=?, workspace_label=?, config_version=?, access=?, bot_id=?, permission=?,
+			native_agent=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_agent END,
+			native_session_id=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_session_id END,
+			native_transcript_path=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_transcript_path END,
+			native_cwd=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_cwd END,
 			task_id='', worker='', worker_config=0, paused='', rev=? WHERE id=?`,
-			m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, version, m.Access, m.BotID, m.Permission, rev, m.ID); err != nil {
+			m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, version, m.Access, m.BotID, m.Permission,
+			m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID,
+			rev, m.ID); err != nil {
 			return err
 		}
 		out, err = scanMember(tx.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE id=?`, m.ID))
@@ -1165,6 +1228,47 @@ func (s *Store) ReclaimIdleMemberWorker(memberID, expectedWorker string) (Member
 		return nil
 	})
 	return old, reclaimed, err
+}
+
+// UpdateMemberNativeSession 持久化成员最近一次原生会话锚点（用于空闲 PTY 回收/重启后 --resume 懒恢复）。
+// 该字段仅本机调度使用，不推进讨论 rev。
+func (s *Store) UpdateMemberNativeSession(memberID, agentName, sessionID, transcriptPath, cwd string) error {
+	if memberID == "" || sessionID == "" {
+		return nil
+	}
+	_, err := s.db.Exec(`UPDATE disc_members
+		SET native_agent=?, native_session_id=?,
+		    native_transcript_path=CASE WHEN ? != '' THEN ? ELSE native_transcript_path END,
+		    native_cwd=CASE WHEN ? != '' THEN ? ELSE native_cwd END
+		WHERE id=? AND removed_at IS NULL
+		  AND (native_agent!=? OR native_session_id!=? OR (? != '' AND native_transcript_path!=?) OR (? != '' AND native_cwd!=?))`,
+		agentName, sessionID, transcriptPath, transcriptPath, cwd, cwd,
+		memberID, agentName, sessionID, transcriptPath, transcriptPath, cwd, cwd)
+	return err
+}
+
+// ReleaseDeadNativeWorker 在原生机器人会话的旧 PTY 已退出但队列仍有待发消息时，
+// 仅清空失活的 task_id/worker 绑定并保留 native_* 锚点与 queued 轮次，让下一拍 startRound 自动 --resume。
+func (s *Store) ReleaseDeadNativeWorker(memberID, expectedTaskID string) (bool, error) {
+	released := false
+	err := s.withTx(func(tx *sql.Tx) error {
+		var active int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM disc_executions WHERE member=? AND state IN `+inList(activeStates), memberID).Scan(&active); err != nil {
+			return err
+		}
+		if active > 0 {
+			return nil
+		}
+		res, err := tx.Exec(`UPDATE disc_members SET task_id='', worker='', worker_config=0 WHERE id=? AND task_id=? AND removed_at IS NULL`, memberID, expectedTaskID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			released = true
+		}
+		return nil
+	})
+	return released, err
 }
 
 // MembersWithWorkers 返回全部仍绑定着 worker 终端的成员（含已归档讨论），供空闲回收巡检使用。
@@ -2195,9 +2299,6 @@ func (s *Store) ClaimExecution(in ClaimInput) (Execution, bool, error) {
 			if k, _ := res.RowsAffected(); k == 0 {
 				return nil
 			}
-			if err := addMessage(tx, in.Note); err != nil {
-				return err
-			}
 		}
 		// 到这里这一轮确定能领：把紧跟着的同一个人的请求并进来，再冻结上下文。后面改不动这一行时整个回滚，并进来的不算
 		if err := mergeFollowers(tx, x, in.At); err != nil {
@@ -2214,6 +2315,15 @@ func (s *Store) ClaimExecution(in ClaimInput) (Execution, bool, error) {
 		}
 		src.MissingAttachments = in.MissingAttachments
 		text, ends := in.Render(src)
+		if in.Reuse {
+			note := in.Note
+			if note.Kind == MsgKindNativePrompt && note.Body == "" {
+				note.Body = text
+			}
+			if err := addMessage(tx, note); err != nil {
+				return err
+			}
+		}
 		idx, _ := json.Marshal(ends)
 		ok, err := setExec(tx, x.Discussion, x.ID, "('queued')",
 			"state=?, task_id=?, worker=?, agent=?, model=?, effort=?, role=?, workspace_id=?, workspace_label=?, config_version=?, context=?, context_index=?, context_from=?, context_upto=?, acked=0, started_at=?",
@@ -2665,6 +2775,8 @@ type FinishInput struct {
 	Report  string
 	TaskMsg Message // 任务的 done 消息
 	At      time.Time
+	// SkipAck 为 true 时跳过 posse discussion read 确认校验并同步推进 recv_seq（供原生机器人会话定稿使用）。
+	SkipAck bool
 }
 
 // FinishExecution 在同一事务里：核对轮次（任务、worker、running）、确认上下文已读完、结束任务、写任务 done 消息、
@@ -2701,8 +2813,13 @@ func (s *Store) FinishExecution(in FinishInput) (DiscMessage, error) {
 		if err != nil {
 			return err
 		}
-		if x.Acked < x.ContextLen {
+		if !in.SkipAck && x.Acked < x.ContextLen {
 			return fmt.Errorf("%w: read %d of %d bytes", ErrNotAcked, x.Acked, x.ContextLen)
+		}
+		if in.SkipAck {
+			if _, err := tx.Exec(`UPDATE disc_members SET recv_seq = MAX(recv_seq, (SELECT context_upto FROM disc_executions WHERE id=?)) WHERE id=?`, x.ID, x.Member); err != nil {
+				return err
+			}
 		}
 		status := TaskDone
 		if in.Failed {

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -68,7 +69,14 @@ func (a *app) openBotDirectChat(roleID string) {
 	if owner == nil || owner.c == nil || strings.TrimSpace(roleID) == "" {
 		return
 	}
-	// 先在已加载讨论列表中命中活跃 1:1 直聊，秒开零等待
+	// 先在已加载讨论列表中命中最近活跃的 1:1 直聊，秒开零等待
+	if r := owner.findGlobalRole(roleID); r != nil {
+		if chats := owner.matchRoleDirectSummaries(*r); len(chats) > 0 {
+			owner.openDiscTab(chats[0].Key)
+			owner.focusMainWindow()
+			return
+		}
+	}
 	for _, s := range owner.disc.list {
 		if s.Status == "archived" || s.Mirror {
 			continue
@@ -112,6 +120,185 @@ func (a *app) openBotDirectChat(roleID string) {
 			}
 		})
 	}()
+}
+
+// createBotChat 为指定机器人新建一条并行 1:1 会话，可显式指定工作项目/工作区（留空则使用机器人默认工作区）。
+func (a *app) createBotChat(roleID, workspaceID string) {
+	owner := a.rolesOwner()
+	if owner == nil || owner.c == nil || strings.TrimSpace(roleID) == "" {
+		return
+	}
+	reqKey := roleID + "\x00" + strings.TrimSpace(workspaceID)
+	if owner.rolesWin.botChatOpening == reqKey {
+		return
+	}
+	owner.rolesWin.botChatOpening = reqKey
+	params := map[string]string{"id": roleID}
+	if ws := strings.TrimSpace(workspaceID); ws != "" {
+		params["workspaceId"] = ws
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		var out struct {
+			Discussion struct {
+				Key string `json:"key"`
+			} `json:"discussion"`
+		}
+		err := owner.c.Call(ctx, "bot.chat.create", params, &out)
+		cancel()
+		owner.update(func() {
+			if owner.rolesWin.botChatOpening == reqKey {
+				owner.rolesWin.botChatOpening = ""
+			}
+			if err != nil {
+				msg := errtext.Text(err)
+				owner.err = msg
+				owner.roles.err = msg
+				return
+			}
+			owner.err = ""
+			owner.roles.err = ""
+			if out.Discussion.Key != "" {
+				*owner.botTreeOpenPtr(roleID) = true
+				owner.discSeq.Store(0)
+				owner.wakePoll()
+				owner.openDiscTab(out.Discussion.Key)
+				owner.focusMainWindow()
+			}
+		})
+	}()
+}
+
+// switchBotChatWorkspace 为指定机器人并行会话跨项目切换工作项目/工作区。
+func (a *app) switchBotChatWorkspace(discKey, workspaceID string) {
+	owner := a.rolesOwner()
+	if owner == nil || owner.c == nil || strings.TrimSpace(discKey) == "" || strings.TrimSpace(workspaceID) == "" {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		var out struct {
+			Pending bool `json:"pending"`
+		}
+		err := owner.c.Call(ctx, "bot.chat.workspace", map[string]string{
+			"discussion":  discKey,
+			"workspaceId": workspaceID,
+		}, &out)
+		cancel()
+		owner.update(func() {
+			if err != nil {
+				owner.err = errtext.Text(err)
+				return
+			}
+			owner.err = ""
+			if out.Pending {
+				owner.roles.notice = appL().BotsWorkspaceSwitchedPending()
+				owner.roles.noticeUntil = time.Now().Add(4 * time.Second)
+			}
+			owner.discSeq.Store(0)
+			if owner.disc.d != nil && owner.disc.d.key == discKey {
+				owner.setWantedDisc(discKey, 0)
+			}
+			owner.wakePoll()
+		})
+	}()
+}
+
+func (a *app) botTreeOpenPtr(roleID string) *bool {
+	if a.botTreeOpen == nil {
+		a.botTreeOpen = map[string]*bool{}
+	}
+	open := a.botTreeOpen[roleID]
+	if open == nil {
+		v := true
+		open = &v
+		a.botTreeOpen[roleID] = open
+	}
+	return open
+}
+
+// botWorkspaceOptionLabel 返回工作项目菜单里单个工作区的展示名称（单工作区项目只写项目名，多工作区写「项目 · 分支」）。
+func (a *app) botWorkspaceOptionLabel(m locales.Messages, w workspace) string {
+	if a.isChat(w.ID) || a.isChatProject(w.ProjectID) {
+		return m.ChatTitle()
+	}
+	projName := cmp.Or(strings.TrimSpace(w.Project), w.Label)
+	if list := a.byProject[w.ProjectID]; len(list) > 1 {
+		wsName := cmp.Or(strings.TrimSpace(w.Name), strings.TrimSpace(w.Branch))
+		if wsName != "" && !strings.EqualFold(wsName, projName) {
+			return projName + " · " + wsName
+		}
+	}
+	return projName
+}
+
+// botChatWorkspaceDisplay 返回并行会话在侧栏与顶栏展示的工作项目紧凑标签。
+func (a *app) botChatWorkspaceDisplay(m locales.Messages, s discSummary) string {
+	if s.WorkspaceID != "" {
+		if w := a.workspace(s.WorkspaceID); w != nil {
+			return a.botWorkspaceOptionLabel(m, *w)
+		}
+	}
+	if s.ProjectID != "" {
+		return a.projectTitle(m, project{ID: s.ProjectID, Name: s.ProjectName})
+	}
+	return strings.TrimSpace(s.ProjectName)
+}
+
+// populateBotWorkspaceMenu 构建统一的工作项目/工作区选择菜单，供新建并行会话与切换工作项目共用。
+func (a *app) populateBotWorkspaceMenu(pm *popMenu, m locales.Messages, currentWSID, defaultWSID string, allowDefault bool, onPick func(wsID string)) {
+	if allowDefault {
+		defLabel := m.BotsWorkspaceAutoOption()
+		if defaultWSID != "" {
+			if w := a.workspace(defaultWSID); w != nil {
+				defLabel = m.BotsDefaultWorkspaceOption(a.botWorkspaceOptionLabel(m, *w))
+			}
+		}
+		if pm.Item(defLabel).Icon(iconRole).Chosen() {
+			onPick("")
+		}
+		if len(a.workspaces) > 0 {
+			pm.Separator()
+		}
+	}
+	var scratchWS []workspace
+	addedProject := false
+	for _, p := range a.projects {
+		wsList := a.byProject[p.ID]
+		if len(wsList) == 0 {
+			continue
+		}
+		if a.isChatProject(p.ID) {
+			scratchWS = append(scratchWS, wsList...)
+			continue
+		}
+		for _, w := range wsList {
+			label := a.botWorkspaceOptionLabel(m, w)
+			it := pm.Item(label).Icon(iconFolder)
+			if currentWSID != "" {
+				it.Checked(w.ID == currentWSID)
+			}
+			if it.Chosen() {
+				onPick(w.ID)
+			}
+			addedProject = true
+		}
+	}
+	if len(scratchWS) > 0 {
+		if addedProject {
+			pm.Separator()
+		}
+		for _, w := range scratchWS {
+			label := a.botWorkspaceOptionLabel(m, w)
+			it := pm.Item(label).Icon(iconScratch)
+			if currentWSID != "" {
+				it.Checked(w.ID == currentWSID)
+			}
+			if it.Chosen() {
+				onPick(w.ID)
+			}
+		}
+	}
 }
 
 // resetBotDirectChat 执行 /new：归档当前 1:1 机器人会话（保留 SOUL/MEMORY），并无缝切入全新会话。
@@ -631,35 +818,47 @@ func isBotSidebarSummary(s discSummary) bool {
 	return s.BotID != "" || s.Lark
 }
 
-// matchRoleDirectSummary 找出归属指定机器人的活跃 1:1 直聊摘要（含已绑定该机器人的飞书单聊）。
-func (a *app) matchRoleDirectSummary(r store.Bot) *discSummary {
-	var best *discSummary
-	for i := range a.disc.list {
-		s := &a.disc.list[i]
+// matchRoleDirectSummaries 返回归属指定机器人的全部活跃并行 1:1 直聊（含关联飞书单聊），按最近活跃倒序去重。
+func (a *app) matchRoleDirectSummaries(r store.Bot) []discSummary {
+	var out []discSummary
+	seen := map[string]bool{}
+	for _, s := range a.disc.list {
 		if s.Status == "archived" || s.Mirror {
 			continue
 		}
 		if s.BotID == r.ID {
-			if best == nil || s.Changed > best.Changed {
-				best = s
-			}
+			out = append(out, s)
+			seen[s.Key] = true
 		}
-	}
-	if best != nil {
-		return best
 	}
 	for _, b := range a.lark.bots {
 		if b.TargetBotID != r.ID {
 			continue
 		}
-		for i := range a.disc.list {
-			s := &a.disc.list[i]
-			if s.Status != "archived" && !s.Mirror && s.Lark && s.LarkBotID == b.ID && s.LarkChatType == "p2p" {
-				return s
+		for _, s := range a.disc.list {
+			if s.Status != "archived" && !s.Mirror && s.Lark && s.LarkBotID == b.ID && s.LarkChatType == "p2p" && !seen[s.Key] {
+				out = append(out, s)
+				seen[s.Key] = true
 			}
 		}
 	}
-	return nil
+	slices.SortFunc(out, func(x, y discSummary) int {
+		if x.Changed != y.Changed {
+			return cmp.Compare(y.Changed, x.Changed)
+		}
+		return cmp.Compare(y.CreatedAt.UnixNano(), x.CreatedAt.UnixNano())
+	})
+	return out
+}
+
+// matchRoleDirectSummary 找出归属指定机器人最近活跃的一条 1:1 直聊摘要（含已绑定该机器人的飞书单聊）。
+func (a *app) matchRoleDirectSummary(r store.Bot) *discSummary {
+	list := a.matchRoleDirectSummaries(r)
+	if len(list) == 0 {
+		return nil
+	}
+	cp := list[0]
+	return &cp
 }
 
 // roleHasLarkDM 报告该机器人是否已绑定任意飞书应用的默认单聊接待。

@@ -14365,5 +14365,54 @@
   "botsLarkSearchPlaceholder": "Search by app name or profile…",
   "@botsLarkSearchPlaceholder": {
     "description": "Search input placeholder in the Feishu Apps tab of the Bots window."
+  },
+  "botsNewParallelChat": "New chat",
+  "@botsNewParallelChat": {
+    "description": "Action label to create a new parallel chat session under a bot."
+  },
+  "botsNewParallelChatInWS": "New chat in workspace",
+  "@botsNewParallelChatInWS": {
+    "description": "Submenu label to create a new parallel bot chat bound to a chosen workspace."
+  },
+  "botsSwitchWorkspace": "Switch workspace",
+  "@botsSwitchWorkspace": {
+    "description": "Action label to switch the bound project/workspace of a bot chat."
+  },
+  "botsDefaultWorkspaceOption": "Default ({name})",
+  "@botsDefaultWorkspaceOption": {
+    "description": "Menu item choosing the bot's default workspace when creating a new parallel chat.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "botsWorkspaceAutoOption": "Auto workspace",
+  "@botsWorkspaceAutoOption": {
+    "description": "Menu item letting Posse pick a default workspace automatically for a new bot chat."
+  },
+  "botsResetThisChat": "Reset this chat",
+  "@botsResetThisChat": {
+    "description": "Menu item archiving the current bot chat and recreating a clean one in the same workspace."
+  },
+  "botsWorkspaceSwitchedPending": "Workspace updated; takes effect on next turn",
+  "@botsWorkspaceSwitchedPending": {
+    "description": "Notice shown when switching a bot chat workspace while a turn is still running."
+  },
+  "discPanelInfoTab": "Chat",
+  "@discPanelInfoTab": {
+    "description": "Icon tab tooltip for the chat details view inside the shared right sidebar."
+  },
+  "discTabChat": "Chat",
+  "@discTabChat": {
+    "description": "Main conversation tab label inside a bot chat workspace."
+  },
+  "discSplitToggle": "Split view",
+  "@discSplitToggle": {
+    "description": "Tooltip for splitting the conversation side-by-side with the open terminal or file tab."
+  },
+  "discSplitClose": "Single view",
+  "@discSplitClose": {
+    "description": "Tooltip for returning from split view back to single-pane tab view."
   }
 }

@@ -1,0 +1,418 @@
+package daemon
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"log"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"posse/internal/agent"
+	"posse/internal/history"
+	"posse/internal/host"
+	"posse/internal/nativechat"
+	"posse/internal/rpc"
+	"posse/internal/store"
+)
+
+// nativeReplyRetryWaits 控制原生回合结束后等待 CLI 刷盘会话日志的重试间隔；单测可覆盖改短。
+var nativeReplyRetryWaits = []time.Duration{
+	150 * time.Millisecond,
+	300 * time.Millisecond,
+	500 * time.Millisecond,
+}
+
+// isNativeBotSession 判断该讨论成员是否走原生交互会话驱动（不注入 posse task done / discussion read 指令，
+// 而是直接把用户消息注入正常 PTY，由原生会话日志 + 屏幕实时草稿 + 空闲回收/--resume 懒恢复驱动）。
+// 多人群聊与镜像讨论继续保留 posse task 协议。
+func (d *Daemon) isNativeBotSession(disc store.Discussion, m store.Member) bool {
+	if disc.Mirror || m.RemovedAt != nil {
+		return false
+	}
+	if !slices.Contains(agent.Known, agent.NormalizeName(m.Agent)) {
+		return false
+	}
+	if disc.BotID != "" {
+		return true
+	}
+	// 单机器人飞书会话（非小队、仅 1 名活跃机器人成员）同样走原生会话驱动，支持静默 NO_REPLY 与流式草稿。
+	if m.BotID == "" || disc.SquadMode != "" || d.store == nil {
+		return false
+	}
+	if bindings, err := d.store.LarkBindingsByDiscussion(disc.Key); err != nil || len(bindings) == 0 {
+		return false
+	}
+	ms, err := d.store.Members(disc.Key)
+	if err != nil {
+		return false
+	}
+	active := 0
+	for _, item := range ms {
+		if item.RemovedAt == nil {
+			active++
+		}
+	}
+	return active == 1
+}
+
+// nativeUserMessageText 把本轮用户消息（含引用、合并的连续追问与附件路径）拼成干净的自然语言输入。
+func nativeUserMessageText(src store.ContextSource) string {
+	var b strings.Builder
+	quotes := src.MoreQuotes
+	if src.Quote != nil {
+		quotes = append([]store.DiscMessage{*src.Quote}, quotes...)
+	}
+	seenQuote := map[int64]bool{}
+	for _, q := range quotes {
+		if seenQuote[q.Seq] || strings.TrimSpace(q.Body) == "" {
+			continue
+		}
+		seenQuote[q.Seq] = true
+		b.WriteString("> ")
+		b.WriteString(strings.ReplaceAll(strings.TrimSpace(q.Body), "\n", "\n> "))
+		b.WriteString("\n\n")
+	}
+	msgs := append([]store.DiscMessage{src.Request}, src.More...)
+	for i, msg := range msgs {
+		if i > 0 {
+			b.WriteString("\n\n")
+		}
+		b.WriteString(strings.TrimSpace(msg.Body))
+		for _, a := range msg.Attachments {
+			p := filepath.Join(src.ProjectPath, a.Path)
+			note := ""
+			if src.MissingAttachments[p] {
+				note = " (missing)"
+			}
+			fmt.Fprintf(&b, "\n[Attachment: %s (%s)%s]", p, a.Name, note)
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// nativeBotStartPrompt 构造原生机器人冷启动首轮提示：包含角色身份、SOUL/MEMORY、权限/worktree 说明与用户首条消息，
+// 不注入任何 posse task done / posse discussion read 工具指令。
+func nativeBotStartPrompt(disc store.Discussion, m store.Member, src store.ContextSource, w store.Workspace, role *store.Bot, roleSoul, roleMemory string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "You are %q.", m.Name)
+	if m.Role != "" {
+		fmt.Fprintf(&b, " Role: %s", m.Role)
+	}
+	b.WriteByte('\n')
+	if role != nil {
+		writeRoleIdentitySection(&b, role.Description, roleSoul, m.Role)
+		if capNote := roleCapabilityNote(*role); capNote != "" {
+			b.WriteString(capNote)
+			b.WriteByte('\n')
+		}
+	}
+	if roleMemory != "" {
+		b.WriteString(roleMemory)
+		b.WriteByte('\n')
+	}
+	if m.Permission == store.BotPermReadOnly {
+		b.WriteString("STRICT READ-ONLY MODE: You must not modify, create, or delete repository files or run mutating commands. Inspect, review, and research only; you may write report files under $POSSE_NOTES/discussions/" + m.ID + "/.\n")
+	}
+	if w.Kind == "worktree" {
+		fmt.Fprintf(&b, "You work in git worktree branch %s (created from %s). Commit your changes on this branch for review.\n", w.Branch, w.BaseRef)
+	}
+	b.WriteString("Reply directly to the user in your normal response.\n")
+
+	// 冷启动（例如切换项目后首次对话，或 --resume 不可用回退冷启动）时补带近期对话背景，避免丢上下文。
+	if disc.Summary != "" {
+		fmt.Fprintf(&b, "\n## Earlier conversation summary\n%s\n", strings.TrimSpace(disc.Summary))
+	}
+	if len(src.RecentContext) > 0 {
+		b.WriteString("\n## Recent conversation context\n")
+		for _, rm := range src.RecentContext {
+			who := "User"
+			if rm.Kind == store.DiscReply {
+				who = cmp.Or(rm.AuthorName, m.Name)
+			}
+			fmt.Fprintf(&b, "- %s: %s\n", who, strings.TrimSpace(rm.Body))
+		}
+	}
+	if userText := nativeUserMessageText(src); userText != "" {
+		b.WriteString("\n")
+		b.WriteString(userText)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// pasteNativeText 在目标终端开启括号粘贴模式时将多行用户输入包进 ESC[200~ ... ESC[201~，
+// 防止 TUI 把文本中的换行符当成提前提交。
+func pasteNativeText(text string, bracketed bool) []byte {
+	if !bracketed || !strings.ContainsAny(text, "\r\n") {
+		return []byte(text)
+	}
+	text = strings.ReplaceAll(text, "\x1b[201~", "")
+	return []byte("\x1b[200~" + text + "\x1b[201~")
+}
+
+// discResume 为原生机器人会话通过 CLI 原生 --resume 懒恢复上次会话；调用方已持有 handoff.startMu 读锁。
+func (d *Daemon) discResume(w store.Workspace, name, sessionID string, m agent.Model, botID string, env ...string) (*session, error) {
+	if d.disc.resume != nil {
+		return d.disc.resume(w, name, sessionID, m, env...)
+	}
+	name = agent.NormalizeName(name)
+	if slices.Contains(agent.Known, name) && !d.agentInstalled(name) {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "%s is not installed on this Mac", name)
+	}
+	if err := d.checkEnabled(name); err != nil {
+		return nil, err
+	}
+	m.Worker = true
+	l, err := d.launcher.ResumeWithModel(name, sessionID, w.Path, m)
+	if err != nil {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
+	}
+	norm := agent.NormalizeResumeModel(name, m.Name, m.Effort, m.Fast)
+	s, err := d.launchTerminalLocked(w, l.Argv, name, 0, 0, store.Terminal{
+		Cwd: w.Path, BotID: botID, Model: norm.Name, Effort: norm.Effort, Fast: norm.Fast,
+	}, env...)
+	if err != nil {
+		return nil, err
+	}
+	st := host.AgentState{Status: agent.StatusStarting, SessionID: sessionID, At: time.Now()}
+	if name == "codex" || name == "antigravity" {
+		st.Status = ""
+	}
+	s.SetAgent(st)
+	d.saveResume(s, false)
+	return s, nil
+}
+
+// canResumeNativeSession 判断该原生机器人成员是否满足安全 --resume 条件（同 agent、同目录、有已落盘会话 ID）。
+func canResumeNativeSession(m store.Member, w store.Workspace) bool {
+	if m.NativeSessionID == "" {
+		return false
+	}
+	if agent.NormalizeName(m.NativeAgent) != agent.NormalizeName(m.Agent) {
+		return false
+	}
+	if m.NativeCWD != "" && !samePath(m.NativeCWD, w.Path) {
+		return false
+	}
+	return true
+}
+
+// syncMemberNativeSession 根据终端当前观测到的原生 SessionID/TranscriptPath 持久化到对应成员。
+func (d *Daemon) syncMemberNativeSession(s *session) {
+	if d.store == nil || s == nil {
+		return
+	}
+	m, err := d.store.MemberByWorker(s.ID)
+	if err != nil {
+		return
+	}
+	d.syncMemberNativeSessionFor(m, s)
+}
+
+func (d *Daemon) syncMemberNativeSessionFor(m store.Member, s *session) {
+	if d.store == nil || s == nil {
+		return
+	}
+	agentName := agent.NormalizeName(cmp.Or(s.agentName(), m.Agent))
+	if !slices.Contains(agent.Known, agentName) {
+		return
+	}
+	a := s.Agent()
+	if agentName == "antigravity" && a.SessionID == "" {
+		d.syncAntigravity(s)
+		a = s.Agent()
+	}
+	sid := strings.TrimSpace(a.SessionID)
+	if sid == "" {
+		return
+	}
+	path := history.TranscriptPath(agentName, sid, a.TranscriptPath)
+	cwd := cmp.Or(s.origDir, s.Dir)
+	_ = d.store.UpdateMemberNativeSession(m.ID, agentName, sid, path, cwd)
+}
+
+// readNativeRoundReply 在原生回合结束后从本轮会话日志增量提取最终回复；
+// 若日志尚在落盘则短暂重试，仍为空时回退到本轮采集到的屏幕草稿。
+func (d *Daemon) readNativeRoundReply(s *session, m store.Member, x store.Execution) string {
+	readOnce := func() string {
+		var startOffset int64
+		var traceAgent, traceSID, tracePath string
+		if t, err := d.store.ExecTrace(x.ID); err == nil {
+			startOffset = t.StartOffset
+			traceAgent, traceSID, tracePath = t.Agent, t.SessionID, t.TranscriptPath
+		}
+		a := s.Agent()
+		agentName := agent.NormalizeName(cmp.Or(s.agentName(), traceAgent, m.NativeAgent, m.Agent))
+		sid := cmp.Or(a.SessionID, traceSID, m.NativeSessionID)
+		reported := cmp.Or(a.TranscriptPath, tracePath, m.NativeTranscriptPath)
+		if agentName == "antigravity" && sid == "" {
+			d.syncAntigravity(s)
+			a = s.Agent()
+			sid = cmp.Or(a.SessionID, sid)
+			reported = cmp.Or(a.TranscriptPath, reported)
+		}
+		reply, _, watch := nativechat.ReadRoundReply(agentName, sid, reported, startOffset)
+		if watch != "" && sid != "" {
+			_ = d.store.UpdateMemberNativeSession(m.ID, agentName, sid, watch, cmp.Or(s.origDir, s.Dir))
+		}
+		return strings.TrimSpace(reply)
+	}
+	if reply := readOnce(); reply != "" {
+		return reply
+	}
+	for _, wait := range nativeReplyRetryWaits {
+		time.Sleep(wait)
+		if !s.Running() || s.Agent().Status == agent.StatusWorking {
+			return ""
+		}
+		if reply := readOnce(); reply != "" {
+			return reply
+		}
+	}
+	// 兜底：若该引擎当前回合日志延迟写盘，但屏幕草稿已完整提取到回复，则采用最后一份草稿正文。
+	return strings.TrimSpace(d.peekNativeDraft(x.ID))
+}
+
+// completeNativeBotRound 在原生机器人回合正常结束时提取本轮回复、写入讨论消息并推送飞书终态卡片。
+// 返回 true 表示本轮已结算（无需按中断处理）；返回 false 表示未提取到有效回复或发生并发竞态。
+func (d *Daemon) completeNativeBotRound(s *session, disc store.Discussion, m store.Member, t store.Task, x store.Execution) bool {
+	d.syncMemberNativeSessionFor(m, s)
+	reply := d.readNativeRoundReply(s, m, x)
+	if reply == "" {
+		return false
+	}
+	now := time.Now()
+	summary := trimOneLine(reply, 120)
+	doneMsg := store.Message{
+		ID:        store.NewID("m_"),
+		TaskID:    t.ID,
+		Kind:      "done",
+		Body:      reply,
+		Outcome:   store.TaskDone,
+		CreatedAt: now,
+	}
+	_, err := d.store.FinishExecution(store.FinishInput{
+		RoundCheck: store.RoundCheck{TaskID: t.ID, Exec: x.ID, Worker: s.ID},
+		Body:       reply,
+		Summary:    summary,
+		TaskMsg:    doneMsg,
+		At:         now,
+		SkipAck:    true,
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrAlreadyReported) || errors.Is(err, store.ErrStaleRound) {
+			d.dropNativeDrafter(x.ID)
+			return true
+		}
+		log.Printf("discussion %s: finish native round %s: %v", disc.Key, x.ID, err)
+		return false
+	}
+	s.resetDiscussionTurn()
+	d.dropNativeDrafter(x.ID)
+	d.freezeExecModel(x.ID, x.Agent, s.ID)
+	d.finalizeTraceAsync(x.ID, s.ID)
+	d.taskNotify()
+	d.discKick()
+	d.larkOnExecFinished(disc.Key, x.ID, store.ExecDone, reply)
+	return true
+}
+
+// nativeDraftFor 计算原生机器人活跃轮次的实时流式草稿（已落盘本轮正文 + 终端屏幕未落盘草稿）。
+func (d *Daemon) nativeDraftFor(x store.Execution, s *session, a host.AgentState) string {
+	if d.store == nil || s == nil {
+		return ""
+	}
+	disc, derr := d.store.Discussion(x.Discussion)
+	if derr != nil {
+		return ""
+	}
+	m, merr := d.store.Member(x.Member)
+	if merr != nil || !d.isNativeBotSession(disc, m) {
+		return ""
+	}
+	var startOffset int64
+	var traceAgent, traceSID, tracePath string
+	if t, err := d.store.ExecTrace(x.ID); err == nil {
+		startOffset = t.StartOffset
+		traceAgent, traceSID, tracePath = t.Agent, t.SessionID, t.TranscriptPath
+	}
+	agentName := agent.NormalizeName(cmp.Or(s.agentName(), traceAgent, m.NativeAgent, m.Agent))
+	sid := cmp.Or(a.SessionID, traceSID, m.NativeSessionID)
+	reported := cmp.Or(a.TranscriptPath, tracePath, m.NativeTranscriptPath)
+
+	flushed, msgs, _ := nativechat.ReadRoundReply(agentName, sid, reported, startOffset)
+
+	dr := d.getOrCreateNativeDrafter(x.ID, agentName)
+	var liveScreen string
+	if dr != nil {
+		if len(msgs) > 0 {
+			dr.Note(msgs)
+		}
+		// Antigravity 在读屏前核对当前会话 ID，避免切换会话瞬间混入其他对话文字。
+		var screen []string
+		working := a.Status == agent.StatusWorking || a.Status == agent.StatusWaiting
+		if agentName != "antigravity" {
+			screen = s.Screen()
+		} else if working && (sid == "" || s.Agent().SessionID == sid) {
+			screen = s.Screen()
+		}
+		cols, _ := s.Size()
+		if len(screen) > 0 {
+			liveScreen, _ = dr.Next(screen, cols, working)
+		} else {
+			liveScreen = dr.Current()
+		}
+	}
+
+	flushed = strings.TrimSpace(flushed)
+	liveScreen = strings.TrimSpace(liveScreen)
+	switch {
+	case flushed == "":
+		return liveScreen
+	case liveScreen == "":
+		return flushed
+	default:
+		fn := nativechat.DraftNorm(flushed)
+		ln := nativechat.DraftNorm(liveScreen)
+		if ln != "" && strings.Contains(fn, ln) {
+			return flushed
+		}
+		return flushed + "\n\n" + liveScreen
+	}
+}
+
+func (d *Daemon) getOrCreateNativeDrafter(execID, agentName string) *nativechat.Drafter {
+	d.disc.trace.mu.Lock()
+	defer d.disc.trace.mu.Unlock()
+	if d.disc.trace.drafters == nil {
+		d.disc.trace.drafters = map[string]*nativechat.Drafter{}
+	}
+	if dr, ok := d.disc.trace.drafters[execID]; ok {
+		return dr
+	}
+	dr := nativechat.NewDrafter(agentName)
+	if dr != nil {
+		d.disc.trace.drafters[execID] = dr
+	}
+	return dr
+}
+
+func (d *Daemon) peekNativeDraft(execID string) string {
+	d.disc.trace.mu.Lock()
+	defer d.disc.trace.mu.Unlock()
+	if dr := d.disc.trace.drafters[execID]; dr != nil {
+		return dr.Current()
+	}
+	return ""
+}
+
+func (d *Daemon) dropNativeDrafter(execID string) {
+	if execID == "" {
+		return
+	}
+	d.disc.trace.mu.Lock()
+	delete(d.disc.trace.drafters, execID)
+	d.disc.trace.mu.Unlock()
+}

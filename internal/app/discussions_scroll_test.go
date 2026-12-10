@@ -209,8 +209,8 @@ func TestDiscussionScrollLoadOlderKeepsAnchor(t *testing.T) {
 	}
 }
 
-// 悬停在他人回复和自己发的长气泡消息上时，悬浮操作条绝对定位，不能撑高行高或挤窄气泡，
-// 吸底状态下消息位置与滚动偏移零变化，指针移到操作条按钮上不闪退。
+// 悬停在他人回复和自己发的长气泡消息上时，不再弹出悬浮操作条（引用与标关键统一收进右键菜单），
+// 吸底状态下消息位置与滚动偏移零变化。
 func TestDiscussionHoverActionsNoLayoutJitter(t *testing.T) {
 	a, tt, _ := discTester(t)
 	d := a.disc.d
@@ -259,7 +259,7 @@ func TestDiscussionHoverActionsNoLayoutJitter(t *testing.T) {
 	}
 	scrollYBefore, maxYBefore := s.Y, s.MaxY
 
-	// 1. 悬停在他人/Agent 消息（包含底边附近），重复出帧验证零跳动
+	// 1. 悬停在他人/Agent 消息（包含底边附近），不弹悬浮条且布局零跳动
 	for _, pt := range [][2]float32{
 		{replyBefore.X + 20, replyBefore.Y + replyBefore.H/2},
 		{replyBefore.X + 20, replyBefore.Y + replyBefore.H - 1},
@@ -268,8 +268,8 @@ func TestDiscussionHoverActionsNoLayoutJitter(t *testing.T) {
 		for range 4 {
 			tt.Frame()
 		}
-		if !tt.HasText("引用") {
-			t.Fatalf("hover actions missing for agent reply at %v; reply=%+v own=%+v texts=%v", pt, replyBefore, ownBefore, tt.Texts())
+		if tt.HasText("引用") {
+			t.Fatalf("unexpected floating hover actions for agent reply at %v", pt)
 		}
 		replyAfter, _ := tt.Find("agent reply body anchor")
 		ownAfter, _ := tt.Find(longOwn)
@@ -278,41 +278,20 @@ func TestDiscussionHoverActionsNoLayoutJitter(t *testing.T) {
 				replyBefore, replyAfter, ownBefore, ownAfter, scrollYBefore, maxYBefore, s.Y, s.MaxY)
 		}
 	}
-	// 指针移到悬浮操作条的「引用」按钮上，按钮不能闪退
-	quoteRect, ok := tt.Find("引用")
-	if !ok {
-		t.Fatal("quote button missing")
-	}
-	tt.Move(quoteRect.X+quoteRect.W/2, quoteRect.Y+quoteRect.H/2)
-	for range 4 {
-		tt.Frame()
-	}
-	if !tt.HasText("引用") {
-		t.Fatal("hover actions disappeared when moving pointer onto quote button")
-	}
 
-	// 2. 悬停在自己发的超长气泡消息上，气泡宽度/高度与滚动位置必须零变化
+	// 2. 悬停在自己发的超长气泡消息上，不弹悬浮条且气泡宽度/高度与滚动位置零变化
 	tt.Move(ownBefore.X+ownBefore.W/2, ownBefore.Y+ownBefore.H/2)
 	for range 4 {
 		tt.Frame()
 	}
-	quoteRect, ok = tt.Find("引用")
-	if !ok {
-		t.Fatal("hover actions missing for own message")
+	if tt.HasText("引用") {
+		t.Fatal("unexpected floating hover actions for own message")
 	}
 	ownAfter, _ := tt.Find(longOwn)
 	replyAfter, _ := tt.Find("agent reply body anchor")
 	if ownAfter != ownBefore || replyAfter != replyBefore || s.Y != scrollYBefore || s.MaxY != maxYBefore {
 		t.Fatalf("layout shifted on own long message hover: own %+v->%+v reply %+v->%+v scroll (%v,%v)->(%v,%v)",
 			ownBefore, ownAfter, replyBefore, replyAfter, scrollYBefore, maxYBefore, s.Y, s.MaxY)
-	}
-	// 移入自己消息的操作条并点击引用，验证交互正常
-	if err := tt.Click("引用"); err != nil {
-		t.Fatalf("click quote on own message: %v", err)
-	}
-	tt.Frame()
-	if a.disc.quote != "own_long" {
-		t.Fatalf("quote = %q, want own_long", a.disc.quote)
 	}
 }
 

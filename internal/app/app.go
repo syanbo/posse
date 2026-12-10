@@ -314,6 +314,7 @@ type app struct {
 	discFilter         int                   // 群聊侧栏来源筛选：0=全部 | 1=协作群 | 2=飞书
 	discWorkersOpen    map[string]*bool      // 各工作区底部「群聊后台终端」折叠状态
 	discWorkersAuto    map[string]bool       // 各工作区上一帧是否存在 waiting 群聊终端（边沿触发自动展开）
+	botTreeOpen        map[string]*bool      // 侧栏各机器人并行会话树的展开状态（默认展开）
 	skillsTab          skillsPanelView       // 文件栏的「技能」页签
 	skillChange        skillChangeView       // 开关技能的确认框
 	skillInstall       skillInstallView      // 安装技能的对话框
@@ -1581,7 +1582,16 @@ func (a *app) closeTab(m locales.Messages) {
 		}
 		return
 	}
-	if isBoard(a.selected) || isDiscKey(a.selected) {
+	if isDiscKey(a.selected) {
+		roomKey := discRoomKey(a.selected)
+		if st := a.disc.tabStates[roomKey]; st != nil && st.active != "" {
+			a.closeDiscSubTab(roomKey, st.active)
+			return
+		}
+		a.closeBoard()
+		return
+	}
+	if isBoard(a.selected) {
 		a.closeBoard()
 		return
 	}

@@ -465,3 +465,132 @@ func TestBotDirectChatPostAutoRoutesWithoutMention(t *testing.T) {
 		t.Fatalf("expected regular group chat without @ not to dispatch, got target=%q exec=%+v", groupPostRes.Message.Target, groupPostRes.Execution)
 	}
 }
+
+func TestRoleChatParallelTreeAndWorkspaceIsolation(t *testing.T) {
+	d, w1, _ := newDiscDaemon(t)
+	ctx := context.Background()
+
+	// 再注册第二个独立项目及其工作区，验证同一机器人可跨项目并行多会话并独立切换工作项目
+	p2Dir := t.TempDir()
+	p2 := store.Project{ID: "p_other", Name: "payments", Path: p2Dir}
+	if err := d.store.AddProject(p2); err != nil {
+		t.Fatal(err)
+	}
+	w2 := store.Workspace{ID: "w_other", ProjectID: p2.ID, Name: "main", Path: p2Dir}
+	if err := d.store.AddWorkspace(w2); err != nil {
+		t.Fatal(err)
+	}
+
+	bot, err := d.store.SaveBot(store.Bot{
+		Name:               "全栈搭档",
+		Description:        "Parallel multi-chat bot",
+		Agent:              "claude",
+		Permission:         store.BotPermAsk,
+		DefaultWorkspaceID: w1.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 同一机器人连续创建两条并行会话：第一条走默认工作区 w1，第二条显式指定另一个项目工作区 w2
+	create1Raw, _ := json.Marshal(map[string]string{"id": bot.ID})
+	c1Any, err := d.roleChatCreate(ctx, create1Raw)
+	if err != nil {
+		t.Fatalf("roleChatCreate #1: %v", err)
+	}
+	d1 := c1Any.(map[string]any)["discussion"].(store.Discussion)
+	if d1.WorkspaceID != w1.ID || d1.WorkspacePinned {
+		t.Fatalf("chat #1 expected default ws %s (pinned=false), got ws=%s pinned=%v", w1.ID, d1.WorkspaceID, d1.WorkspacePinned)
+	}
+
+	create2Raw, _ := json.Marshal(map[string]string{"id": bot.ID, "workspaceId": w2.ID})
+	c2Any, err := d.roleChatCreate(ctx, create2Raw)
+	if err != nil {
+		t.Fatalf("roleChatCreate #2: %v", err)
+	}
+	d2 := c2Any.(map[string]any)["discussion"].(store.Discussion)
+	if d2.Key == d1.Key {
+		t.Fatalf("expected second parallel chat to have distinct key, got duplicate %s", d2.Key)
+	}
+	if d2.WorkspaceID != w2.ID || d2.ProjectID != p2.ID || !d2.WorkspacePinned {
+		t.Fatalf("chat #2 expected pinned ws=%s proj=%s, got %+v", w2.ID, p2.ID, d2)
+	}
+
+	// 2. bot.chat.list 应返回两条并行会话（chats 长度 = 2）
+	listAny, err := d.roleChatList(ctx, nil)
+	if err != nil {
+		t.Fatalf("roleChatList: %v", err)
+	}
+	items := listAny.(map[string]any)["items"].([]roleChatItem)
+	if len(items) != 1 || len(items[0].Chats) != 2 {
+		t.Fatalf("expected 1 bot with 2 parallel chats, got %+v", items)
+	}
+
+	// 3. 首条用户消息发出后自动命名并行会话，不影响另一条并行会话
+	postRaw, _ := json.Marshal(map[string]any{
+		"discussion": d2.Key,
+		"body":       "排查支付回调幂等超时问题\n顺便看看重试队列",
+	})
+	if _, err := d.discPost(ctx, postRaw); err != nil {
+		t.Fatalf("discPost chat #2: %v", err)
+	}
+	d2After, err := d.store.Discussion(d2.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d2After.Title != "排查支付回调幂等超时问题" {
+		t.Fatalf("expected auto title from first line, got %q", d2After.Title)
+	}
+
+	// 4. 在会话 #1 内跨项目切换工作区到 w2（bot.chat.workspace）
+	swRaw, _ := json.Marshal(map[string]string{"discussion": d1.Key, "workspaceId": w2.ID})
+	swAny, err := d.roleChatWorkspace(ctx, swRaw)
+	if err != nil {
+		t.Fatalf("roleChatWorkspace: %v", err)
+	}
+	swMap := swAny.(map[string]any)
+	d1Switched := swMap["discussion"].(store.Discussion)
+	m1Switched := swMap["member"].(store.Member)
+	if d1Switched.WorkspaceID != w2.ID || d1Switched.ProjectID != p2.ID || !d1Switched.WorkspacePinned {
+		t.Fatalf("expected switched discussion ws=%s proj=%s pinned=true, got %+v", w2.ID, p2.ID, d1Switched)
+	}
+	if m1Switched.WorkspaceID != w2.ID {
+		t.Fatalf("expected member workspace updated to %s, got %s", w2.ID, m1Switched.WorkspaceID)
+	}
+
+	// 5. 变更机器人默认工作区并触发 propagateRole：已固定工作项目的并行会话与自动生成的标题均不得被覆盖
+	bot.DefaultWorkspaceID = w1.ID
+	bot.Name = "全栈搭档V2"
+	savedBot, err := d.store.SaveBot(bot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.propagateRole(ctx, savedBot)
+	d2AfterProp, _ := d.store.Discussion(d2.Key)
+	if d2AfterProp.WorkspaceID != w2.ID || d2AfterProp.Title != "排查支付回调幂等超时问题" {
+		t.Fatalf("propagateRole must preserve pinned workspace and chat title, got ws=%s title=%q", d2AfterProp.WorkspaceID, d2AfterProp.Title)
+	}
+
+	// 6. 重置带 WorkspacePinned 的并行会话：归档旧会话并在同一指定工作区重建干净会话，另一条并行会话不受影响
+	resetRaw, _ := json.Marshal(map[string]string{"id": bot.ID, "discussion": d2.Key})
+	resetAny, err := d.roleChatReset(ctx, resetRaw)
+	if err != nil {
+		t.Fatalf("roleChatReset pinned chat: %v", err)
+	}
+	d2Next := resetAny.(map[string]any)["discussion"].(store.Discussion)
+	if d2Next.WorkspaceID != w2.ID || !d2Next.WorkspacePinned {
+		t.Fatalf("expected reset of pinned chat to keep ws=%s pinned=true, got %+v", w2.ID, d2Next)
+	}
+	if d1Still, _ := d.store.Discussion(d1.Key); d1Still.Status != store.DiscussionActive {
+		t.Fatalf("expected sibling parallel chat %s to remain active, got %s", d1.Key, d1Still.Status)
+	}
+
+	// 7. 删除机器人时应一次性归档其名下全部活跃并行会话
+	delRaw, _ := json.Marshal(map[string]string{"id": bot.ID})
+	if _, err := d.roleDelete(ctx, delRaw); err != nil {
+		t.Fatalf("roleDelete: %v", err)
+	}
+	if left, _ := d.store.ActiveBotChats(bot.ID); len(left) != 0 {
+		t.Fatalf("expected all parallel bot chats archived on delete, got %d left", len(left))
+	}
+}

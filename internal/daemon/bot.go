@@ -405,7 +405,7 @@ func (d *Daemon) propagateRole(ctx context.Context, role store.Bot) int {
 		}
 		if disc.BotID == role.ID {
 			wsID := disc.WorkspaceID
-			if role.DefaultWorkspaceID != "" && role.DefaultWorkspaceID != out.WorkspaceID {
+			if !disc.WorkspacePinned && role.DefaultWorkspaceID != "" && role.DefaultWorkspaceID != out.WorkspaceID {
 				if w, werr := d.store.Workspace(role.DefaultWorkspaceID); werr == nil {
 					wsID = w.ID
 					next := out
@@ -417,10 +417,17 @@ func (d *Daemon) propagateRole(ctx context.Context, role store.Bot) int {
 							wait = true
 						}
 					}
+					proj, _ := d.store.FindProject(w.ProjectID)
+					_ = d.store.UpdateDiscussionWorkspace(disc.Key, proj.ID, proj.Name, proj.Path, w.ID, false)
 				}
 			}
-			if disc.Title != role.Name || disc.Description != role.Description || disc.WorkspaceID != wsID {
-				_ = d.store.UpdateDiscussion(disc.Key, role.Name, role.Description, wsID)
+			// 仅补充空标题或同步描述，不覆盖多条并行会话各自独立起好的标题与手动固定的工作项目。
+			nextTitle := disc.Title
+			if strings.TrimSpace(nextTitle) == "" {
+				nextTitle = role.Name
+			}
+			if disc.Title != nextTitle || disc.Description != role.Description || (!disc.WorkspacePinned && disc.WorkspaceID != wsID) {
+				_ = d.store.UpdateDiscussion(disc.Key, nextTitle, role.Description, wsID)
 			}
 		}
 		if wait {
@@ -529,12 +536,14 @@ func (d *Daemon) roleDelete(ctx context.Context, raw json.RawMessage) (any, erro
 		}
 		return nil, rpc.Errorf(rpc.CodeConflict, "role %q is still used by schedules: %s", found.Name, strings.Join(names, ", "))
 	}
-	// 删除机器人前先归档并清理其活跃 1:1 直聊及后台 worker，避免遗留僵尸直聊或孤儿终端
+	// 删除机器人前先归档并清理其名下全部活跃并行 1:1 直聊及后台 worker，避免遗留僵尸直聊或孤儿终端
 	d.botChatMu.Lock()
-	if dm, derr := d.store.ActiveBotChat(found.ID); derr == nil {
-		if aerr := d.archiveBotChatLocked(ctx, dm.Key, "bot deleted"); aerr != nil {
-			d.botChatMu.Unlock()
-			return nil, rpc.Errorf(rpc.CodeInternal, "archive bot chat: %v", aerr)
+	if dms, derr := d.store.ActiveBotChats(found.ID); derr == nil {
+		for _, dm := range dms {
+			if aerr := d.archiveBotChatLocked(ctx, dm.Key, "bot deleted"); aerr != nil {
+				d.botChatMu.Unlock()
+				return nil, rpc.Errorf(rpc.CodeInternal, "archive bot chat: %v", aerr)
+			}
 		}
 	}
 	d.botChatMu.Unlock()

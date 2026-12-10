@@ -2772,5 +2772,16 @@
   "themeEditorSaveApply": "保存并应用",
   "themeEditorCopyName": "{name} 副本",
   "botsNewChatActiveConfirm": "当前还有进行中的回复。现在换新会话会中止本轮并归档当前记录（保留 SOUL 与长期记忆），确定继续吗？",
-  "botsLarkSearchPlaceholder": "按应用名或 profile 搜索…"
+  "botsLarkSearchPlaceholder": "按应用名或 profile 搜索…",
+  "botsNewParallelChat": "新建并行会话",
+  "botsNewParallelChatInWS": "指定工作项目新建",
+  "botsSwitchWorkspace": "切换工作项目",
+  "botsDefaultWorkspaceOption": "默认（{name}）",
+  "botsWorkspaceAutoOption": "自动选择工作项目",
+  "botsResetThisChat": "重置当前会话",
+  "botsWorkspaceSwitchedPending": "已切换工作项目，当前轮次结束后生效",
+  "discPanelInfoTab": "会话",
+  "discTabChat": "对话",
+  "discSplitToggle": "分屏对照",
+  "discSplitClose": "取消分屏"
 }

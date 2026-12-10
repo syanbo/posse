@@ -470,6 +470,7 @@ func (a *app) openDiffMode(w *workspace, s diffSpec, siblings []diffSpec, first,
 				if prev != oldKey {
 					a.rememberTabReturn(w, oldKey, prev)
 				}
+				a.attachDocToActiveDisc(w, oldKey)
 			}
 			return
 		}
@@ -479,6 +480,7 @@ func (a *app) openDiffMode(w *workspace, s diffSpec, siblings []diffSpec, first,
 		newKey := docKey(d)
 		if oldKey != newKey {
 			a.renameColumnKey(w.ID, oldKey, newKey)
+			a.renameDiscSubTabKey(w.ID, oldKey, newKey)
 			a.rewireTabReturn(w, oldKey, newKey)
 		}
 		if !background {
@@ -490,6 +492,7 @@ func (a *app) openDiffMode(w *workspace, s diffSpec, siblings []diffSpec, first,
 			if prev != oldKey {
 				a.rememberTabReturn(w, newKey, prev)
 			}
+			a.attachDocToActiveDisc(w, newKey)
 		}
 		a.loadDiff(v, d)
 		return
@@ -510,6 +513,9 @@ func (a *app) openDiffMode(w *workspace, s diffSpec, siblings []diffSpec, first,
 		v.cur = prevCur
 	}
 	d.started = true
+	if !background {
+		a.attachDocToActiveDisc(w, docKey(d))
+	}
 	a.loadDiff(v, d)
 }
 

@@ -77,18 +77,31 @@ func (a *app) openDiscTab(roomKey string) {
 	if !*owner.groupChatsOpenPtr() {
 		owner.setGroupChatsOpen(true)
 	}
-	if s := owner.discussion(roomKey); s != nil && s.Status == "archived" {
-		owner.discArchivedOpen = true
+	if s := owner.discussion(roomKey); s != nil {
+		if s.Status == "archived" {
+			owner.discArchivedOpen = true
+		}
+		if s.BotID != "" {
+			*owner.botTreeOpenPtr(s.BotID) = true
+		} else if s.Lark {
+			for _, mb := range s.MemberList {
+				if mb.BotID != "" {
+					*owner.botTreeOpenPtr(mb.BotID) = true
+					break
+				}
+			}
+		}
 	}
 	owner.selectDiscussion(roomKey)
 	owner.disc.focusInput = roomKey
 }
 
-// closeDiscTabsForRoom 在退出共享讨论等场景下关闭当前群聊视图并释放其详情缓存。
+// closeDiscTabsForRoom 在退出共享讨论等场景下关闭当前群聊视图并释放其详情缓存与内嵌终端连接。
 func (a *app) closeDiscTabsForRoom(roomKey string) {
 	if roomKey == "" {
 		return
 	}
+	a.closeDiscTabsState(roomKey)
 	if a.selected == discTabKey(roomKey) {
 		a.closeBoard()
 	}
@@ -97,9 +110,14 @@ func (a *app) closeDiscTabsForRoom(roomKey string) {
 	}
 }
 
-// openDiscWorkerTerminal 从群聊点「打开终端」时直接切到对应后台 worker 终端；
-// 终端顶部保留托管回跳条，可一键返回群聊，不再把群聊与项目终端混在同一套标签栏里分屏。
+// openDiscWorkerTerminal 从群聊/机器人会话点「打开终端」时：
+// 若当前正在会话页内，直接在该会话的顶部 Tab 栏中打开并切入对应终端 Tab（不跳离当前会话）；
+// 否则退回工作区打开终端，保持跨入口兼容。
 func (a *app) openDiscWorkerTerminal(workspaceID, terminalID string) {
+	if roomKey := a.activeDiscKey(); roomKey != "" {
+		a.openDiscTabTerm(roomKey, workspaceID, terminalID)
+		return
+	}
 	a.openTerminal(workspaceID, terminalID)
 }
 
@@ -190,11 +208,14 @@ func (a *app) groupChatsSidebar(c *ui.Context) bool {
 		roles := a.availableGlobalRoles()
 		curKey := a.activeDiscKey()
 
-		// 收集活跃飞书同事群会话，按所属机器人归类；彻底过滤旧多人群聊
+		// 收集每个机器人名下的全部并行 1:1 会话与活跃飞书同事群会话，彻底过滤旧多人群聊
 		usedDisc := map[string]bool{}
+		roleChats := make(map[string][]discSummary, len(roles))
 		roleGroups := map[string][]discSummary{}
 		for _, r := range roles {
-			if dm := a.matchRoleDirectSummary(r); dm != nil {
+			chats := a.matchRoleDirectSummaries(r)
+			roleChats[r.ID] = chats
+			for _, dm := range chats {
 				usedDisc[dm.Key] = true
 			}
 		}
@@ -256,16 +277,14 @@ func (a *app) groupChatsSidebar(c *ui.Context) bool {
 			ui.Column(c).Gap(2).Padding(0, 0, 0, navIndent).Children(func() {
 				for i, r := range roles {
 					if i > 0 {
-						hline(c).Margin(0, navPad)
+						hline(c).Margin(2, navPad)
 					}
-					dm := a.matchRoleDirectSummary(r)
-					a.botSidebarRow(c, m, r, dm, dm != nil && curKey == dm.Key)
-					for _, gs := range roleGroups[r.ID] {
-						a.botLarkSubRow(c, m, gs, curKey == gs.Key)
-					}
+					chats := roleChats[r.ID]
+					groups := roleGroups[r.ID]
+					a.botTreeSection(c, m, r, chats, groups, curKey)
 				}
 				for _, os := range orphanLark {
-					hline(c).Margin(0, navPad)
+					hline(c).Margin(2, navPad)
 					a.groupChatSidebarRow(c, m, os, curKey == os.Key)
 				}
 			})
@@ -274,84 +293,235 @@ func (a *app) groupChatsSidebar(c *ui.Context) bool {
 	return true
 }
 
-func (a *app) botSidebarRow(c *ui.Context, m locales.Messages, r store.Bot, dm *discSummary, selected bool) {
+// botTreeSection 渲染单个机器人的并行会话树：顶部为机器人分组头（含「+」选工作项目新建并行会话），
+// 展开后依次列出名下全部并行 1:1 会话与飞书同事群分身。
+func (a *app) botTreeSection(c *ui.Context, m locales.Messages, r store.Bot, chats, groups []discSummary, curKey string) {
 	t, p := c.Theme(), colors(c.Theme())
-	c.After(30 * time.Second)
-	unread := 0
-	if dm != nil {
-		unread = a.discUnread(*dm)
+	open := a.botTreeOpenPtr(r.ID)
+	hasChildren := len(chats) > 0 || len(groups) > 0
+
+	// 汇总该机器人名下全部会话的未读、提问与运行状态（折叠时在分组头展示）
+	totalUnread, totalQuestions, totalActive := 0, 0, 0
+	for _, s := range chats {
+		totalUnread += a.discUnread(s)
+		totalQuestions += s.Questions
+		totalActive += s.Active
 	}
-	row := ui.Column(c.Key("bot-sb-"+r.ID)).Padding(8, navPad).Gap(4).Radius(rControl).
-		AlignItems(ui.Stretch).Role(ui.RoleButton).Label(r.Name).Focusable()
-	bg, _ := sidebarCardColor(c, row, selected)
-	row.Background(bg)
-	row.Children(func() {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			a.roleAvatar(c, r, iconSize)
+	for _, s := range groups {
+		totalUnread += a.discUnread(s)
+		totalQuestions += s.Questions
+		totalActive += s.Active
+	}
+
+	var plus ui.Element
+	plusClicked := false
+	// 分组头使用 RoleGroup 容器，避免外层吞掉右侧「+」新建按钮的点击与无障碍语义
+	head := ui.Row(c.Key("bot-sb-"+r.ID)).Height(sz(32)).Padding(0, navPad).Gap(6).Radius(rControl).
+		AlignItems(ui.Center).Label(r.Name).Role(ui.RoleGroup)
+	headBg := ui.Transparent
+	if head.Hovered() {
+		headBg = p.wash
+	}
+	head.Background(head.AnimateColor("bg", headBg, hover))
+	head.Children(func() {
+		toggle := ui.Row(c.Key("bot-sb-toggle-" + r.ID)).Grow(1).Shrink(1).Basis(0).MinWidth(0).Gap(6).
+			AlignItems(ui.Center).Role(ui.RoleButton).Label(r.Name).Focusable()
+		toggle.Children(func() {
+			if hasChildren {
+				chev := iconChevron
+				if *open {
+					chev = iconDown
+				}
+				ui.Icon(c, chev).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+			}
+			a.roleAvatar(c, r, smallIcon())
 			ui.Text(c, r.Name).FontSize(fsBody).FontWeight(fwMedium).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-			if unread > 0 {
-				unreadBadge(c, unread).Tooltip(m.DiscUnreadTip(unread))
-			}
-			if dm != nil {
-				at := dm.CreatedAt
-				if dm.Last != nil {
-					at = dm.Last.CreatedAt
-				}
-				if !at.IsZero() {
-					ui.Text(c, elapsed(m, at)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine().Shrink(0)
-				}
-			}
-		})
-		sub, subColor := strings.TrimSpace(r.Description), t.TextMuted
-		if dm != nil {
-			switch {
-			case dm.Questions > 0:
-				sub, subColor = m.DiscQuestionsWaiting(dm.Questions), p.honey
-			case dm.Last != nil:
-				sub = discPreview(m, *dm.Last, a.disc.self)
-			}
-		}
-		if sub == "" {
-			sub = m.DiscNoMessages()
-		}
-		ui.Text(c, sub).FontSize(fsSmall).TextColor(subColor).SingleLine().MinWidth(0)
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(2, 0, 0, 0).Children(func() {
 			rolePermBadge(c, m, r.Permission)
-			if (dm != nil && dm.Lark) || a.roleHasLarkDM(r.ID) {
+			if a.roleHasLarkDM(r.ID) {
 				larkIcon(c, smallIcon(), m.BotsLarkDmBadge())
 			}
-			ui.Spacer(c)
-			if dm != nil {
-				switch {
-				case dm.Questions > 0:
-					statusGlyph(c, agent.StatusWaiting, fsSmall)
-				case dm.Active > 0:
-					statusGlyph(c, agent.StatusWorking, fsSmall)
-				}
-			}
 		})
-	})
-	if row.Clicked() {
-		a.openBotDirectChat(r.ID)
-	}
-	contextMenu(c, row, func(pm *popMenu) {
-		if pm.Item(m.BotsOpenDirectChat()).Icon(iconDiscussion).Chosen() {
-			a.openBotDirectChat(r.ID)
+		if toggle.Clicked() {
+			if hasChildren {
+				*open = !*open
+			} else {
+				a.createBotChat(r.ID, "")
+			}
 		}
-		if dm != nil && pm.Item(m.BotsNewChat()).Icon(iconRefresh).Chosen() {
-			a.resetBotDirectChat(r.ID, dm.Key)
+
+		// 折叠态或存在待处理项时在右侧显示聚合状态
+		if !*open {
+			if totalQuestions > 0 {
+				statusGlyph(c, agent.StatusWaiting, fsSmall)
+			} else if totalActive > 0 {
+				statusGlyph(c, agent.StatusWorking, fsSmall)
+			}
+			if totalUnread > 0 {
+				unreadBadge(c, totalUnread).Tooltip(m.DiscUnreadTip(totalUnread))
+			}
+		}
+
+		// 右侧「+」按钮：点击弹出工作项目菜单新建并行会话（无项目时直接按默认新建）
+		plus = ui.Box(c.Key("bot-sb-new-"+r.ID)).Size(miniBox(), miniBox()).Radius(rSmall).Center().Shrink(0).
+			Label(m.BotsNewParallelChat()).Tooltip(m.BotsNewParallelChat()).Role(ui.RoleButton).Focusable()
+		plusBg, plusFg := ui.Transparent, t.TextMuted
+		if plus.Hovered() {
+			plusBg, plusFg = p.wash, t.Text
+		}
+		plus.Background(plus.AnimateColor("bg", plusBg, hover))
+		pressable(plus)
+		plus.Children(func() {
+			ui.Icon(c, iconPlus).FontSize(fsSmall).TextColor(plusFg)
+		})
+		if len(a.workspaces) > 0 {
+			if plus.Clicked() {
+				plusClicked = true
+			}
+			menuButton(c, plus, func(pm *popMenu) {
+				a.populateBotWorkspaceMenu(pm, m, "", r.DefaultWorkspaceID, true, func(wsID string) {
+					a.createBotChat(r.ID, wsID)
+				})
+			})
+		} else if plus.Clicked() {
+			plusClicked = true
+			a.createBotChat(r.ID, "")
+		}
+	})
+	if head.Clicked() && !plusClicked && !plus.Hovered() {
+		if hasChildren {
+			*open = !*open
+		} else {
+			a.createBotChat(r.ID, "")
+		}
+	}
+	contextMenu(c, head, func(pm *popMenu) {
+		if pm.Item(m.BotsNewParallelChat()).Icon(iconPlus).Chosen() {
+			a.createBotChat(r.ID, "")
+		}
+		if len(a.workspaces) > 0 {
+			pm.Submenu(m.BotsNewParallelChatInWS(), func(sub *popMenu) {
+				a.populateBotWorkspaceMenu(sub, m, "", r.DefaultWorkspaceID, false, func(wsID string) {
+					a.createBotChat(r.ID, wsID)
+				})
+			}).Icon(iconFolder)
 		}
 		pm.Separator()
 		if pm.Item(m.BotsManageMenu()).Icon(iconRole).Chosen() {
 			a.openRolesWindowToRole(r.ID)
 		}
 	})
+
+	if !hasChildren {
+		return
+	}
+	target := float32(0)
+	if *open {
+		target = 1
+	}
+	shown := head.AnimateTo("bot-tree-"+r.ID, target, ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut})
+	collapsible(c, shown, func() {
+		ui.Column(c).Gap(2).Padding(2, 0, 2, navIndent).Children(func() {
+			for _, s := range chats {
+				a.botChatSubRow(c, m, r, s, curKey == s.Key)
+			}
+			for _, gs := range groups {
+				a.botLarkSubRow(c, m, gs, curKey == gs.Key)
+			}
+		})
+	})
+}
+
+// botChatSubRow 渲染机器人子树下的单条并行 1:1 会话：展示标题、工作项目标签、最新预览与状态灯。
+func (a *app) botChatSubRow(c *ui.Context, m locales.Messages, r store.Bot, s discSummary, selected bool) {
+	t, p := c.Theme(), colors(c.Theme())
+	c.After(30 * time.Second)
+	unread := a.discUnread(s)
+	wsLabel := a.botChatWorkspaceDisplay(m, s)
+
+	row := ui.Column(c.Key("bot-chat-"+s.Key)).Padding(6, navPad).Gap(4).Radius(rSmall).
+		AlignItems(ui.Stretch).Role(ui.RoleButton).Label(s.Title).Focusable()
+	bg, _ := sidebarCardColor(c, row, selected)
+	row.Background(bg)
+	row.Children(func() {
+		// 第一行：渠道图标 + 会话标题 + 未读/耗时/状态灯
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			if s.Lark {
+				larkIcon(c, smallIcon(), m.BotsLarkDmBadge())
+			} else {
+				ui.Icon(c, iconDiscussion).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+			}
+			ui.Text(c, s.Title).FontSize(fsBody).FontWeight(fwMedium).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+			if unread > 0 {
+				unreadBadge(c, unread).Tooltip(m.DiscUnreadTip(unread))
+			}
+			switch {
+			case s.Questions > 0:
+				statusGlyph(c, agent.StatusWaiting, fsSmall)
+			case s.Active > 0:
+				statusGlyph(c, agent.StatusWorking, fsSmall)
+			default:
+				at := s.CreatedAt
+				if s.Last != nil {
+					at = s.Last.CreatedAt
+				}
+				if !at.IsZero() {
+					ui.Text(c, elapsed(m, at)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine().Shrink(0)
+				}
+			}
+		})
+		// 第二行：工作项目标签 + 消息预览
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			if wsLabel != "" {
+				ui.Row(c).Gap(4).Padding(2, 6).Radius(rSmall).Background(p.fill).AlignItems(ui.Center).Shrink(0).Children(func() {
+					ui.Icon(c, a.projectDefaultIcon(s.ProjectID)).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+					ui.Text(c, wsLabel).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().MaxWidth(sz(110))
+				})
+			}
+			sub, subColor := "", t.TextMuted
+			switch {
+			case s.Questions > 0:
+				sub, subColor = m.DiscQuestionsWaiting(s.Questions), p.honey
+			case s.Last != nil:
+				sub = discPreview(m, *s.Last, a.disc.self)
+			default:
+				sub = m.DiscNoMessages()
+			}
+			ui.Text(c, sub).FontSize(fsSmall).TextColor(subColor).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+		})
+	})
+	if row.Clicked() {
+		a.openDiscTab(s.Key)
+	}
+	contextMenu(c, row, func(pm *popMenu) {
+		if pm.Item(m.DiscEditEllipsis()).Icon(iconPencil).Chosen() {
+			a.openDiscTab(s.Key)
+			a.disc.edit = discEditForm{open: true, title: s.Title, desc: s.Description, ws: a.wsLabel(s.WorkspaceID)}
+		}
+		if len(a.workspaces) > 0 {
+			pm.Submenu(m.BotsSwitchWorkspace(), func(sub *popMenu) {
+				a.populateBotWorkspaceMenu(sub, m, s.WorkspaceID, r.DefaultWorkspaceID, false, func(wsID string) {
+					a.switchBotChatWorkspace(s.Key, wsID)
+				})
+			}).Icon(iconFolder)
+		}
+		if pm.Item(m.BotsResetThisChat()).Icon(iconRefresh).Chosen() {
+			a.resetBotDirectChat(r.ID, s.Key)
+		}
+		pm.Separator()
+		if pm.Item(m.DiscArchive()).Icon(iconArchive).Chosen() {
+			a.askArchiveSummary(m, s)
+		}
+	})
+	if a.revealSel && selected {
+		row.ScrollIntoView()
+		a.revealSel = false
+	}
 }
 
 func (a *app) botLarkSubRow(c *ui.Context, m locales.Messages, s discSummary, selected bool) {
 	t := c.Theme()
 	unread := a.discUnread(s)
-	row := ui.Row(c.Key("bot-lark-sub-"+s.Key)).Padding(4, navPad, 4, navIndent).Gap(6).Radius(rSmall).
+	row := ui.Row(c.Key("bot-lark-sub-"+s.Key)).Padding(6, navPad).Gap(6).Radius(rSmall).
 		AlignItems(ui.Center).Role(ui.RoleButton).Label(s.Title).Focusable()
 	bg, _ := sidebarCardColor(c, row, selected)
 	row.Background(bg)
@@ -370,6 +540,10 @@ func (a *app) botLarkSubRow(c *ui.Context, m locales.Messages, s discSummary, se
 	})
 	if row.Clicked() {
 		a.openDiscTab(s.Key)
+	}
+	if a.revealSel && selected {
+		row.ScrollIntoView()
+		a.revealSel = false
 	}
 }
 
@@ -494,8 +668,8 @@ func (a *app) discTabTitle(m locales.Messages, roomKey string) (string, bool, bo
 	return m.GroupChatTitle(), false, false
 }
 
-// groupChatPage 是从工作区侧栏点开群聊后的独立单顶栏主视图：
-// 顶部仅呈现群聊自己的单层标题栏（标题、项目/协作信息、成员数、更多、最右侧详情开关），不混入项目会话标签栏。
+// groupChatPage 是从工作区侧栏点开机器人/群聊后的独立单顶栏工作台视图：
+// 顶部提供类似项目区的 Tab 栏（主「对话」Tab + 可关闭的终端/文件/Diff Tab），右侧复用文件栏并在独立页签中承载会话详情。
 func (a *app) groupChatPage(c *ui.Context, roomKey string) {
 	b, m := &a.disc, L(c)
 	if b.sel != roomKey {
@@ -509,10 +683,17 @@ func (a *app) groupChatPage(c *ui.Context, roomKey string) {
 		}
 		a.setWantedDisc(roomKey, rev)
 	}
+	discWS := a.discWorkspaceObj(d)
+	if discWS != nil && !discWS.Missing {
+		if a.discFilesShown(d, discWS) {
+			a.filesTick(c, discWS)
+		} else {
+			a.pollReposBackground(c, discWS)
+		}
+	}
 	a.band(c, func() {
 		if d != nil {
-			a.discHeaderInfo(c, d)
-			a.discHeaderActions(c, d)
+			a.discTabBar(c, d, discWS)
 		} else {
 			title, _, _ := a.discTabTitle(m, roomKey)
 			titleText(c, title, fsTitle).MaxLines(1).Shrink(1).MinWidth(0)
@@ -524,11 +705,11 @@ func (a *app) groupChatPage(c *ui.Context, roomKey string) {
 
 // --- 工作区侧栏默认折叠群聊后台终端 + 终端顶部回跳条 ---
 
-// workspaceSessionRows 在工作区侧栏先列出常规会话，再把群聊后台 worker 终端折叠在下方。
+// workspaceSessionRows 在工作区侧栏仅列出常规会话（含用户手动置顶的终端）；
+// 机器人后台 worker 终端已收口到机器人会话页内以 Tab 方式查看，不再在项目侧栏重复暴露。
 func (a *app) workspaceSessionRows(c *ui.Context, w workspace, sessions []terminalInfo, links *remoteLinks) {
-	regular, discWorkers := splitWorkspaceSessions(sessions)
+	regular, _ := splitWorkspaceSessions(sessions)
 	a.sessionRows(c, w, regular, links)
-	a.discWorkersGroup(c, w, discWorkers, links)
 }
 
 // splitWorkspaceSessions 将工作区终端拆分为常规会话与群聊后台 worker 终端；

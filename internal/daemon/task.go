@@ -18,6 +18,7 @@ import (
 
 	"posse/internal/agent"
 	"posse/internal/gitx"
+	"posse/internal/nativechat"
 	"posse/internal/rpc"
 	"posse/internal/store"
 )
@@ -1053,7 +1054,11 @@ func (d *Daemon) deliver(terminalID string) {
 		return
 	}
 	name := s.agentName()
-	if !slices.Contains(agent.Known, name) || s.Agent().Status != agent.StatusIdle && !agent.Parked(s.Agent()) && !s.discussionDelivery() {
+	st := s.Agent()
+	ready := st.Status == agent.StatusIdle || agent.Parked(st) || s.discussionDelivery()
+	nativeScreenReady := !ready && (st.Status == "" || st.Status == agent.StatusStarting) &&
+		time.Since(s.CreatedAt) >= 800*time.Millisecond && nativechat.InputReady(name, s.Screen())
+	if !slices.Contains(agent.Known, name) || (!ready && !nativeScreenReady) {
 		return
 	}
 	if wait := nudgeQuiet - time.Since(s.LastInput()); wait > 0 {
@@ -1061,11 +1066,15 @@ func (d *Daemon) deliver(terminalID string) {
 		return
 	}
 	// 取提醒和记已提醒在锁里，hook 就不会再交同一条；打字在锁外，免得别的终端的 hook 跟着等
-	text, ids := d.takeNudge(terminalID)
+	text, ids, isNative := d.takeNudgeFor(terminalID, false, nativeScreenReady)
 	if text == "" {
 		return
 	}
-	if err := s.Inject([]byte(text)); err != nil {
+	payload := []byte(text)
+	if isNative {
+		payload = pasteNativeText(text, s.BracketedPaste())
+	}
+	if err := s.Inject(payload); err != nil {
 		d.store.UnmarkNudged(ids)
 		return
 	}
@@ -1078,23 +1087,33 @@ func (d *Daemon) deliver(terminalID string) {
 
 // nudgeText 是给这个终端里的 agent 的一行提醒和它涵盖的消息；没有未提醒过的消息时为空。调用方持有 nudgeMu。
 func (d *Daemon) nudgeText(terminalID string) (text string, ids []string) {
+	text, ids, _ = d.nudgeTextFor(terminalID, false, false)
+	return text, ids
+}
+
+// nudgeTextFor 与 nudgeText 相同；viaHook 为 true 时跳过原生机器人会话的用户直接输入
+// （native_prompt 只通过 PTY 键盘注入，不走 Stop/PostToolUse hook 回包）；
+// nativeOnly 为 true 时仅取原生用户提示（供 --resume 屏幕就绪兜底投递）。
+func (d *Daemon) nudgeTextFor(terminalID string, viaHook, nativeOnly bool) (text string, ids []string, isNative bool) {
 	var notes []string
-	msgs, _ := d.store.Inbox(store.Inbox{Coordinator: &terminalID, Unread: true, Unnudged: true})
-	for _, m := range msgs {
-		ids = append(ids, m.ID)
-		switch m.Kind {
-		case "done":
-			status := "finished"
-			if m.Outcome == store.TaskFailed {
-				status = "failed"
-			} else if t, err := d.store.Task(m.TaskID); m.Outcome == "" && err == nil && t.Status == store.TaskFailed {
-				status = "failed"
+	if !nativeOnly {
+		msgs, _ := d.store.Inbox(store.Inbox{Coordinator: &terminalID, Unread: true, Unnudged: true})
+		for _, m := range msgs {
+			ids = append(ids, m.ID)
+			switch m.Kind {
+			case "done":
+				status := "finished"
+				if m.Outcome == store.TaskFailed {
+					status = "failed"
+				} else if t, err := d.store.Task(m.TaskID); m.Outcome == "" && err == nil && t.Status == store.TaskFailed {
+					status = "failed"
+				}
+				notes = append(notes, m.TaskID+" "+status)
+			case "question":
+				notes = append(notes, m.TaskID+" asked a question")
+			case "exit":
+				notes = append(notes, m.TaskID+"'s worker exited")
 			}
-			notes = append(notes, m.TaskID+" "+status)
-		case "question":
-			notes = append(notes, m.TaskID+" asked a question")
-		case "exit":
-			notes = append(notes, m.TaskID+"'s worker exited")
 		}
 	}
 	if len(notes) > 0 {
@@ -1104,14 +1123,30 @@ func (d *Daemon) nudgeText(terminalID string) (text string, ids []string) {
 		text = "Posse: " + strings.Join(notes, ", ") + ". Run `posse task inbox` to read."
 	} else {
 		ts, _ := d.store.Tasks(store.TaskFilter{Worker: terminalID, Running: true})
+		var nativeParts []string
+		var nativeIDs []string
 		for _, t := range ts {
 			msgs, _ := d.store.Inbox(store.Inbox{TaskID: t.ID, Unread: true, Unnudged: true})
-			for _, m := range msgs {
-				ids = append(ids, m.ID)
-			}
 			if len(msgs) == 0 {
 				continue
 			}
+			var regularIDs []string
+			for _, m := range msgs {
+				if m.Kind == store.MsgKindNativePrompt {
+					if !viaHook && strings.TrimSpace(m.Body) != "" {
+						nativeParts = append(nativeParts, strings.TrimSpace(m.Body))
+						nativeIDs = append(nativeIDs, m.ID)
+					}
+					continue
+				}
+				if !nativeOnly {
+					regularIDs = append(regularIDs, m.ID)
+				}
+			}
+			if len(regularIDs) == 0 {
+				continue
+			}
+			ids = append(ids, regularIDs...)
 			text = fmt.Sprintf("Posse: your coordinator sent a message for task %s. Run `posse task check %s`.", t.ID, t.ID)
 			if t.DiscussionID != "" {
 				// 讨论任务的 check 要带当前轮次；没有进行中的轮次时让它去领取，不给会被拒的命令
@@ -1121,19 +1156,28 @@ func (d *Daemon) nudgeText(terminalID string) (text string, ids []string) {
 				}
 			}
 		}
+		if text == "" && len(nativeParts) > 0 {
+			return strings.Join(nativeParts, "\n\n"), nativeIDs, true
+		}
 	}
+	return text, ids, false
+}
+
+// takeNudge 取走给这个终端的提醒并记为已提醒，返回它涵盖的消息（供 hook 调用，自动跳过 native_prompt）。
+func (d *Daemon) takeNudge(terminalID string) (string, []string) {
+	text, ids, _ := d.takeNudgeFor(terminalID, true, false)
 	return text, ids
 }
 
-// takeNudge 取走给这个终端的提醒并记为已提醒，返回它涵盖的消息。
-func (d *Daemon) takeNudge(terminalID string) (string, []string) {
+// takeNudgeFor 取走给这个终端的提醒并记为已提醒，并标明是否原生用户提示。
+func (d *Daemon) takeNudgeFor(terminalID string, viaHook, nativeOnly bool) (string, []string, bool) {
 	d.nudgeMu.Lock()
 	defer d.nudgeMu.Unlock()
-	text, ids := d.nudgeText(terminalID)
+	text, ids, isNative := d.nudgeTextFor(terminalID, viaHook, nativeOnly)
 	if text != "" {
 		d.store.MarkNudged(ids, time.Now())
 	}
-	return text, ids
+	return text, ids, isNative
 }
 
 // stopDeliveryGrace 是本轮结束时交了提醒后，等 agent 接着做（发出下一个 hook 事件）的时间。测试里改短。

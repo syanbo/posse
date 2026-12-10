@@ -139,8 +139,8 @@ func TestGroupChatVirtualWorkspaceFallbackAndMigration(t *testing.T) {
 	}
 }
 
-// TestGroupChatWorkersFoldAndWaitingReveal 验证项目侧栏默认折叠群聊后台 worker 终端、
-// 固定项留在常规区、waiting 或选中时自动展开，且终端顶部显示回跳条并支持一键跳回群聊。
+// TestGroupChatWorkersFoldAndWaitingReveal 验证项目侧栏彻底隐藏未置顶的机器人后台 worker 终端、
+// 仅保留常规会话与用户主动置顶的终端，且托管终端顶部仍保留一键「打开对话」回跳条。
 func TestGroupChatWorkersFoldAndWaitingReveal(t *testing.T) {
 	a := previewApp(t)
 	offlineClient(t, a)
@@ -166,18 +166,15 @@ func TestGroupChatWorkersFoldAndWaitingReveal(t *testing.T) {
 	}, 320, 900)
 	settle(tt)
 
-	// 默认状态：常规会话与已固定项可见；后台群聊终端折叠在「群聊终端 (1)」里
+	// 常规会话与已固定项可见；未置顶的后台机器人终端彻底收口到会话内 Tab，不再出现在项目侧栏
 	if !tt.HasText("常规开发会话") || !tt.HasText("固定群聊终端") {
 		t.Fatal("regular or pinned session missing")
 	}
-	if !tt.HasText("机器人后台终端 (1)") {
-		t.Fatal("collapsed bot workers header missing")
-	}
-	if tt.HasText("群聊后台执行") {
-		t.Fatal("non-waiting group chat worker should be collapsed by default")
+	if tt.HasText("机器人后台终端 (1)") || tt.HasText("群聊后台执行") {
+		t.Fatal("unpinned bot background worker should be hidden from workspace sidebar")
 	}
 
-	// 当后台 worker 进入 waiting 状态时，边沿自动透出展开避免审批卡点隐身
+	// 即使后台 worker 进入 waiting 状态，也不再在项目侧栏冒出冗余的后台终端分组
 	for i := range a.workspaces {
 		if a.workspaces[i].ID == "w1" {
 			a.workspaces[i].Terminals[1].AgentState = state("waiting")
@@ -185,19 +182,11 @@ func TestGroupChatWorkersFoldAndWaitingReveal(t *testing.T) {
 	}
 	a.indexWorkspaces()
 	settle(tt)
-	if !tt.HasText("群聊后台执行") {
-		t.Fatal("waiting group chat worker did not auto-expand")
-	}
-	// 自动展开后用户仍应可以手动点击折叠收起，不再变成点不动的假开关
-	if err := tt.Click("机器人后台终端 (1)"); err != nil {
-		t.Fatal(err)
-	}
-	settle(tt)
-	if tt.HasText("群聊后台执行") {
-		t.Fatal("clicking collapsed header did not fold waiting group chat workers")
+	if tt.HasText("机器人后台终端 (1)") || tt.HasText("群聊后台执行") {
+		t.Fatal("waiting bot background worker should stay inside chat tabs instead of workspace sidebar")
 	}
 
-	// 测试终端顶部托管条与一键「打开群聊」跳转
+	// 测试终端顶部托管条与一键「打开对话」跳转
 	term := a.workspaces[0].Terminals[1]
 	barTester := newTester(func(c *ui.Context) {
 		ui.Column(c).Fill().Children(func() { a.discTerminalBar(c, &a.workspaces[0], term) })
@@ -211,7 +200,7 @@ func TestGroupChatWorkersFoldAndWaitingReveal(t *testing.T) {
 	}
 	settle(barTester)
 	if a.activeDiscKey() != "fp/d_1" {
-		t.Fatalf("clicking 打开群聊 did not focus discussion tab, got %q", a.activeDiscKey())
+		t.Fatalf("clicking 打开对话 did not focus discussion tab, got %q", a.activeDiscKey())
 	}
 }
 
@@ -256,7 +245,8 @@ func TestGroupChatRightPanelMutualExclusion(t *testing.T) {
 	}
 }
 
-// TestGroupChatOpenWorkerSplitsSideBySide 验证从群聊点「打开终端」时直接切到目标后台 worker 终端，不强行分屏。
+// TestGroupChatOpenWorkerSplitsSideBySide 验证从会话内点「打开终端」时留在当前会话页并在顶栏打开终端 Tab，
+// 关闭终端 Tab 后回到主「对话」Tab，不再强行跳走去项目工作区。
 func TestGroupChatOpenWorkerSplitsSideBySide(t *testing.T) {
 	a := previewApp(t)
 	offlineClient(t, a)
@@ -272,11 +262,16 @@ func TestGroupChatOpenWorkerSplitsSideBySide(t *testing.T) {
 	a.indexWorkspaces()
 
 	a.openDiscWorkerTerminal("w5", "t_worker_split_1")
-	if a.selected != "w5" || a.activeTerm["w5"] != "t_worker_split_1" {
-		t.Fatalf("openDiscWorkerTerminal selected=%q activeTerm=%q, want w5 / t_worker_split_1", a.selected, a.activeTerm["w5"])
+	if a.activeDiscKey() != "fp/d_1" {
+		t.Fatalf("openDiscWorkerTerminal should stay in discussion fp/d_1, got selected=%q", a.selected)
 	}
-	if a.splitShown() {
-		t.Fatal("opening worker terminal from group chat should not force split view")
+	st := a.discTabsFor("fp/d_1")
+	if st.active != discTermTabKey("t_worker_split_1") || len(st.tabs) != 1 {
+		t.Fatalf("expected active embedded terminal tab, got active=%q tabs=%+v", st.active, st.tabs)
+	}
+	a.closeDiscSubTab("fp/d_1", st.active)
+	if st.active != "" || len(st.tabs) != 0 {
+		t.Fatalf("closing embedded terminal tab should return to chat, got active=%q tabs=%+v", st.active, st.tabs)
 	}
 }
 
@@ -392,57 +387,54 @@ func TestGroupChatAtGlobalRolesAndLarkBadge(t *testing.T) {
 	if got, want := cardRect.X+cardRect.W, headRect.X+headRect.W; got != want {
 		t.Fatalf("bot card right edge = %g, want %g", got, want)
 	}
-	workersRect, ok := tt.Find("机器人后台终端 (1)")
-	if !ok {
-		t.Fatal("bot background workers row missing")
-	}
-	if got, want := workersRect.X, headRect.X+navIndent+navPad+smallIcon()+8; got != want {
-		t.Fatalf("group chat workers label X = %g, want %g (aligned with session titles)", got, want)
+	if tt.HasText("机器人后台终端 (1)") {
+		t.Fatal("workspace sidebar should not render redundant bot background workers row")
 	}
 }
 
-// TestDiscWorkersCollapsedStatusBadge 验证收起的「群聊后台终端」汇总展示未读/运行/待处理标识，
-// 展开后由各终端行自行显示，不重复挂在折叠行尾。
+// TestDiscWorkersCollapsedStatusBadge 验证项目侧栏汇总计数与状态仅统计常规终端，不被后台讨论 worker 污染；
+// 同时验证机器人会话右侧复用侧边栏可自由切换「会话 / 文件」页签，点击文件可原地挂入会话 Tab 栏。
 func TestDiscWorkersCollapsedStatusBadge(t *testing.T) {
 	a := previewApp(t)
 	offlineClient(t, a)
-	// 只留一个工作区与单个后台终端，避免其他会话的「已完成/待处理」干扰断言
 	a.projects = a.projects[:1]
 	a.workspaces = []workspace{{
 		ID: "w1", ProjectID: a.projects[0].ID, Name: "main", Label: a.projects[0].Name + "/main", Kind: "main", Path: "/Users/x/Apps",
 		Terminals: []terminalInfo{
 			{ID: "t_reg", WorkspaceID: "w1", Agent: "claude", Title: "常规会话", Running: true, AgentState: state("idle")},
-			{ID: "t_gc_u", WorkspaceID: "w1", Agent: "codex", Title: "Codex 审查", Running: true, Unread: true, AgentState: state("idle"), DiscussionID: "fp/d_1"},
+			{ID: "t_gc_u", WorkspaceID: "w1", Agent: "codex", Title: "Codex 审查", Running: true, Unread: true, AgentState: state("waiting"), DiscussionID: "fp/d_1"},
 		},
 	}}
 	a.indexWorkspaces()
-	a.selected = "w1"
-	a.activeTerm["w1"] = "t_reg"
-	tt := newTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { a.sidebar(c) })
-	}, 320, 600)
-	settle(tt)
-	if !tt.HasText("机器人后台终端 (1)") || !tt.HasText("已完成") {
-		t.Fatalf("collapsed workers row should surface unread done badge: %v", tt.Texts())
+	running, status := a.terminalSummary(a.workspaces[0].Terminals)
+	if running != 1 || status != "" {
+		t.Fatalf("terminalSummary should ignore unpinned discussion workers: running=%d status=%q", running, status)
 	}
 
-	// 展开后折叠行尾不再重复，改由子行显示；手动收起带 waiting 的后台终端仍保留「待处理」标识
-	if err := tt.Click("机器人后台终端 (1)"); err != nil {
-		t.Fatalf("expand workers group: %v", err)
-	}
+	// 验证会话页复用右侧侧边栏：默认「会话」页签，切到「文件」页签展示文件/改动分段，打开文件后留在当前会话 Tab 栏
+	previewDiscussion(a)
+	a.disc.d.info.BotID = "bot_dev"
+	a.disc.d.info.WorkspaceID = "w1"
+	a.disc.list[0].BotID = "bot_dev"
+	a.disc.list[0].WorkspaceID = "w1"
+	a.disc.panel = true
+	a.disc.rightTab = discRightInfo
+	a.openDiscTab("fp/d_1")
+	tt := newPreviewTesterSize(a, true, 1280, 760)
 	settle(tt)
-	if !tt.HasText("Codex 审查") {
-		t.Fatalf("expanded worker missing: %v", tt.Texts())
+	if !tt.HasText("搜索这个讨论") {
+		t.Fatal("expected chat info tab content by default in right sidebar")
 	}
-	a.workspaces[0].Terminals[1].AgentState = state("waiting")
-	a.workspaces[0].Terminals[1].Unread = false
-	a.indexWorkspaces()
-	open := false
-	a.discWorkersOpen["w1"] = &open
-	a.discWorkersAuto["w1"] = true
+	a.disc.rightTab = discRightFiles
 	settle(tt)
-	if !tt.HasText("待处理") {
-		t.Fatalf("manually collapsed waiting worker should keep pending badge: %v", tt.Texts())
+	if !tt.HasText("改动") {
+		t.Fatal("expected shared files/changes panel when switching right sidebar to Files tab")
+	}
+	w1 := a.workspace("w1")
+	a.openDoc(w1, "/Users/x/Apps/README.md", 0, [2]int{}, false)
+	st := a.discTabsFor("fp/d_1")
+	if a.activeDiscKey() != "fp/d_1" || len(st.tabs) != 1 || st.active != st.tabs[0].key {
+		t.Fatalf("opening file from bot chat should attach file tab in-place: selected=%q active=%q tabs=%+v", a.selected, st.active, st.tabs)
 	}
 }
 
@@ -928,5 +920,95 @@ func TestGroupChatCollapsedCountMatchesDraftStyle(t *testing.T) {
 	}
 	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
 		savePNG(t, tt, "groupchat-collapsed-count-dark.png")
+	}
+}
+
+func TestBotParallelChatTreeAndWorkspaceHeader(t *testing.T) {
+	a := previewApp(t)
+	offlineClient(t, a)
+	previewDiscussion(a)
+	a.chatDir = "/Users/x/Chat"
+	a.indexWorkspaces()
+	a.roles.loaded = true
+	a.roles.list = []store.Bot{{
+		ID:                 "bot_dev",
+		Name:               "研发搭档",
+		Description:        "处理多项目开发任务",
+		Agent:              "claude",
+		Permission:         store.BotPermAsk,
+		DefaultWorkspaceID: "w1",
+	}}
+	a.setGroupChatsOpen(true)
+	a.disc.list = []discSummary{
+		{
+			Key: "fp/chat_a", Title: "修复登录鉴权", Status: "active", BotID: "bot_dev",
+			ProjectID: "p1", ProjectName: a.projects[0].Name, WorkspaceID: "w1",
+			Changed: 20, MsgSeq: 2, Members: 1,
+			Last: &discMessage{Kind: "reply", AuthorName: "研发搭档", Body: "已定位鉴权中间件"},
+		},
+		{
+			Key: "fp/chat_b", Title: "优化打包脚本", Status: "active", BotID: "bot_dev",
+			ProjectID: "p2", ProjectName: a.projects[1].Name, WorkspaceID: "w5",
+			Changed: 10, MsgSeq: 1, Members: 1, WorkspacePinned: true,
+			Last: &discMessage{Kind: "user", Body: "检查一下 release 构建速度"},
+		},
+	}
+	now := time.Now()
+	a.disc.d = &discDetail{
+		key:  "fp/chat_a",
+		info: a.disc.list[0],
+		members: []discMember{{
+			ID: "mb_dev", Discussion: "fp/chat_a", Name: "研发搭档", Agent: "claude",
+			BotID: "bot_dev", WorkspaceID: "w1", WorkspaceLabel: a.wsLabel("w1"), Permission: store.BotPermAsk,
+		}},
+		msgs: []discMessage{{
+			ID: "dm_1", Discussion: "fp/chat_a", Seq: 1, Kind: "user",
+			Body: "看一下登录鉴权逻辑", Target: "mb_dev", TargetName: "研发搭档", CreatedAt: now,
+		}},
+		execs: map[string]discExec{
+			"x_live": {
+				ID: "x_live", Discussion: "fp/chat_a", Member: "mb_dev", Message: "dm_1",
+				State: "running", Agent: "claude", Worker: "t_live", WorkspaceID: "w1",
+				WorkspaceLabel: a.wsLabel("w1"), CreatedAt: now, StartedAt: &now,
+			},
+		},
+		progress: map[string]discProgress{
+			"x_live": {
+				Phase: "Thinking…",
+				Draft: "正在流式输出：登录鉴权在 middleware.go 处理。",
+			},
+		},
+	}
+	a.disc.details = map[string]*discDetail{"fp/chat_a": a.disc.d}
+	a.openDiscTab("fp/chat_a")
+
+	tt := newPreviewTesterSize(a, true, 1280, 760)
+	settle(tt)
+
+	// 1. 侧栏应同时展示机器人分组头与两条并行会话标题
+	if !tt.HasText("研发搭档") {
+		t.Fatal("expected bot header '研发搭档' in sidebar")
+	}
+	if !tt.HasText("修复登录鉴权") {
+		t.Fatal("expected parallel chat #1 '修复登录鉴权' in sidebar tree")
+	}
+	if !tt.HasText("优化打包脚本") {
+		t.Fatal("expected parallel chat #2 '优化打包脚本' in sidebar tree")
+	}
+	// 2. 顶栏保持清爽（新建并行会话与切换工作项目收进「更多」菜单与侧栏 + 号），进行中的执行卡实时展示流式草稿
+	if r, ok := tt.Find("新建并行会话"); ok && r.X > 320 {
+		t.Fatalf("expected '新建并行会话' button folded out of top tab bar, found at %+v", r)
+	}
+	if _, ok := tt.Find("切换工作项目"); ok {
+		t.Fatal("expected workspace switcher dropdown folded out of top tab bar")
+	}
+	if !tt.HasText("正在流式输出：登录鉴权在 middleware.go 处理。") {
+		t.Fatal("expected live streaming draft inside active execution card")
+	}
+	// 3. 折叠该机器人节点后，两条并行子会话应隐藏
+	*a.botTreeOpenPtr("bot_dev") = false
+	settle(tt)
+	if tt.HasText("优化打包脚本") {
+		t.Fatal("expected parallel chat #2 to be hidden when bot tree is collapsed")
 	}
 }
