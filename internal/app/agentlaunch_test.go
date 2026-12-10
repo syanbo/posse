@@ -549,7 +549,6 @@ func TestAgentLaunchLegacyRemoteFallback(t *testing.T) {
 func TestAgentLaunchNewWorkspaceAndDispatch(t *testing.T) {
 	var mu sync.Mutex
 	var wsCreateParams map[string]any
-	var taskStartParams []map[string]any
 	c := startLaunchTestServer(t, func(method string, raw json.RawMessage) (any, error) {
 		switch method {
 		case "agent.models":
@@ -561,13 +560,6 @@ func TestAgentLaunchNewWorkspaceAndDispatch(t *testing.T) {
 			wsCreateParams = p
 			mu.Unlock()
 			return map[string]any{"id": "w-created"}, nil
-		case "task.start":
-			var p map[string]any
-			_ = json.Unmarshal(raw, &p)
-			mu.Lock()
-			taskStartParams = append(taskStartParams, p)
-			mu.Unlock()
-			return map[string]any{"id": "k-new"}, nil
 		default:
 			return map[string]any{}, nil
 		}
@@ -615,30 +607,6 @@ func TestAgentLaunchNewWorkspaceAndDispatch(t *testing.T) {
 	}
 	if got := a.agentPref("claude"); got.Effort != "high" || got.Fast == nil || !*got.Fast {
 		t.Fatalf("create workspace did not persist global pref: %+v", got)
-	}
-
-	// 3. 派发任务：局部覆写模型/档位随 task.start 发送，但绝不覆盖全局日常记忆
-	a.openDispatch()
-	a.dAgents = map[string]bool{"claude": true}
-	a.dSpec = "run checks"
-	a.dLaunch["claude"] = agentLaunchPref{Model: "claude-sonnet-5-5", ModelLabel: "Sonnet 5.5", Effort: "low"}
-	tt.Frame()
-	if err := tt.Click("派发"); err != nil {
-		t.Fatal(err)
-	}
-	until(t, tt, "task.start RPC", func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return len(taskStartParams) == 1
-	})
-	mu.Lock()
-	gotTask := taskStartParams[0]
-	mu.Unlock()
-	if gotTask["model"] != "claude-sonnet-5-5" || gotTask["effort"] != "low" || gotTask["fast"] != nil {
-		t.Fatalf("task.start params = %+v", gotTask)
-	}
-	if got := a.agentPref("claude"); got.Model != "claude-opus-5-5" || got.Effort != "high" {
-		t.Fatalf("dispatch unexpectedly overwrote global pref: %+v", got)
 	}
 }
 
@@ -856,9 +824,9 @@ func TestAgentLaunchReviewRegressions(t *testing.T) {
 		if a.creating {
 			t.Fatal("viewer was allowed to open newWorkspaceDialog")
 		}
-		a.openDispatch()
-		if a.dispatching {
-			t.Fatal("viewer was allowed to open dispatchDialog")
+		a.openScheduleDialog(nil)
+		if a.sched.editing {
+			t.Fatal("viewer was allowed to open scheduleDialog")
 		}
 		// 即使模拟已被提前打开的新建工作区弹窗，viewer 提交也绝不能污染全局记忆
 		a.creating = true
@@ -1001,13 +969,13 @@ func TestAgentLaunchReviewRegressions(t *testing.T) {
 		}
 	})
 
-	// 7. Round 2 P2-2: 派发弹窗打开期间失去控制权，点击派发静默禁用且不弹错误横幅
-	t.Run("dispatch-lose-control-while-open-no-banner", func(t *testing.T) {
-		a, f := requestTestApp(t, "dispatch-lose-ctrl")
+	// 7. Round 2 P2-2: 定时任务弹窗打开期间失去控制权，点击保存静默禁用且不弹错误横幅
+	t.Run("schedule-lose-control-while-open-no-banner", func(t *testing.T) {
+		a, f := requestTestApp(t, "sched-lose-ctrl")
 		var writes atomic.Int32
 		f.mu.Lock()
 		f.desktopCall = func(_ context.Context, p rpc.DesktopCall) (any, error) {
-			if p.Method == "task.start" {
+			if p.Method == "schedule.create" {
 				writes.Add(1)
 			}
 			return nil, nil
@@ -1017,22 +985,22 @@ func TestAgentLaunchReviewRegressions(t *testing.T) {
 		a.loaded = true
 		a.workspaces = []workspace{{ID: "w1", Name: "Demo", Label: "Demo"}}
 		a.selected = "w1"
-		a.openDispatch()
-		a.dAgents = map[string]bool{"claude": true}
-		a.dSpec = "run tests"
+		a.openScheduleDialog(nil)
+		a.sched.fName = "daily check"
+		a.sched.fPrompt = "run tests"
 		// 模拟弹窗开着期间失去控制权（切回 viewer）
 		a.host.mu.Lock()
 		a.host.current.Controlled = false
 		a.host.mu.Unlock()
 		tt := newTester(func(c *ui.Context) {
-			ui.Box(c).Size(1000, 640).Children(func() { a.dispatchDialog(c) })
+			ui.Box(c).Size(1000, 640).Children(func() { a.scheduleDialog(c) })
 		}, 1000, 640)
 		tt.Frame()
-		_ = tt.Click("派发")
+		_ = tt.Click("保存并试跑")
 		tt.Frame()
 		a.runPending()
 		if a.err != "" || writes.Load() != 0 {
-			t.Fatalf("dispatch after losing control: err=%q writes=%d", a.err, writes.Load())
+			t.Fatalf("schedule submit after losing control: err=%q writes=%d", a.err, writes.Load())
 		}
 	})
 

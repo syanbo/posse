@@ -114,24 +114,18 @@ func TestSchedulesBoardAndReadOnlyGuard(t *testing.T) {
 	a := previewApp(t)
 	list, detail := sampleSchedules()
 	a.selected = taskBoardID
-	a.taskTab = 1
 	a.sched.list = list
 	a.sched.sel = list[0].ID
 	a.sched.detail = detail
 
-	// 1. 本机控制态：应看到分段切换（定时任务在左、派发任务在右）、运行历史和写按钮
+	// 1. 本机控制态：直接展示纯定时任务模块（不再有派发任务分段）、运行历史和写按钮
 	tt := newPreviewTester(a, false)
 	tt.Frame()
-	schedRect, ok := tt.Find("定时任务")
-	if !ok {
-		t.Fatalf("expected schedules tab button")
+	if _, ok := tt.Find("定时任务"); !ok {
+		t.Fatalf("expected schedules module title")
 	}
-	dispRect, ok := tt.Find("派发任务")
-	if !ok {
-		t.Fatalf("expected dispatched tab button")
-	}
-	if schedRect.X >= dispRect.X {
-		t.Fatalf("expected 定时任务 on the left of 派发任务, got sched=%+v disp=%+v", schedRect, dispRect)
+	if _, ok := tt.Find("派发任务"); ok {
+		t.Fatalf("dispatched tasks tab must not exist")
 	}
 	if _, ok := tt.Find("立即试跑"); !ok {
 		t.Fatalf("expected run-now button in writable mode")
@@ -157,12 +151,15 @@ func TestSchedulesBoardAndReadOnlyGuard(t *testing.T) {
 		t.Fatalf("read-only viewer should still display schedule details")
 	}
 
-	// 3. 旧远端节点不宣告 schedules.v1 时自动隐藏定时任务分段
+	// 3. 旧远端节点不宣告 schedules.v1 时展示不支持提示且隐藏新建/写操作
 	a.remoteInfo = &rpc.RemoteInfo{Features: []string{"models.v1"}}
 	ttOld := newPreviewTester(a, false)
 	ttOld.Frame()
-	if _, ok := ttOld.Find("定时任务"); ok {
-		t.Errorf("legacy remote daemon without schedules.v1 should hide schedules tab")
+	if !ttOld.HasText("暂不支持定时任务") {
+		t.Errorf("legacy remote daemon without schedules.v1 should display unsupported hint")
+	}
+	if _, ok := ttOld.Find("新建定时任务…"); ok {
+		t.Errorf("legacy remote daemon without schedules.v1 must not render create button")
 	}
 }
 
@@ -188,7 +185,6 @@ func TestScheduleShellModeUI(t *testing.T) {
 		UnreadCount:   1,
 	}
 	a.selected = taskBoardID
-	a.taskTab = 1
 	a.sched.list = []scheduleInfo{sh}
 	a.sched.sel = sh.ID
 	a.sched.detail = &scheduleDetail{
@@ -238,7 +234,6 @@ func TestScheduleShellModeUI(t *testing.T) {
 func TestScheduleDialogRender(t *testing.T) {
 	a := previewApp(t)
 	a.selected = taskBoardID
-	a.taskTab = 1
 	a.openScheduleDialog(nil)
 	tt := newPreviewTester(a, false)
 	tt.Frame()
@@ -285,11 +280,10 @@ func TestScheduleOpenTaskAutoReadAndMarkUnreadToggle(t *testing.T) {
 
 	a := previewApp(t)
 	a.c = &client.Client{Socket: sock}
-	a.tasks = append(a.tasks, taskInfo{ID: "k_demo", Title: "[Schedule] 工作日早间单测巡检", Status: "done", Agent: "claude", WorkspaceID: "w1", Workspace: "posse / main"})
+	a.tasks = append(a.tasks, taskInfo{ID: "k_demo", Title: "[Schedule] 工作日早间单测巡检", Status: "done", Worker: "t2"})
 	a.indexTasks()
 	list, detail := sampleSchedules()
 	a.selected = taskBoardID
-	a.taskTab = 1
 	a.sched.list = list
 	a.sched.sel = list[0].ID
 	a.sched.detail = detail
@@ -305,29 +299,29 @@ func TestScheduleOpenTaskAutoReadAndMarkUnreadToggle(t *testing.T) {
 		t.Fatalf("skipped_precheck run must not show 标为未读")
 	}
 
-	// 1. 点击「打开任务」应自动标为已读、清零本地未读数并切换到对应任务
-	if err := tt.Click("打开任务"); err != nil {
-		t.Fatalf("click 打开任务: %v", err)
+	// 1. 点击「打开终端」应自动标为已读、清零本地未读数并直达关联 worker 终端
+	if err := tt.Click("打开终端"); err != nil {
+		t.Fatalf("click 打开终端: %v", err)
 	}
 	tt.Frame()
-	if a.taskTab != 0 || a.taskSel != "k_demo" {
-		t.Fatalf("expected switched to task k_demo, got tab=%d taskSel=%q", a.taskTab, a.taskSel)
+	if a.selected != "w1" || a.activeTerm["w1"] != "t2" {
+		t.Fatalf("expected switched to worker terminal w1/t2, got selected=%q active=%q", a.selected, a.activeTerm["w1"])
 	}
 	if a.sched.list[0].UnreadCount != 0 || a.sched.detail.Runs[0].Unread {
-		t.Fatalf("expected local unread cleared immediately on Open Task: count=%d runUnread=%v",
+		t.Fatalf("expected local unread cleared immediately on Open Terminal: count=%d runUnread=%v",
 			a.sched.list[0].UnreadCount, a.sched.detail.Runs[0].Unread)
 	}
 	select {
 	case c := <-calls:
 		if c.RunID != "sr_1" || (c.Unread != nil && *c.Unread) {
-			t.Fatalf("unexpected schedule.markRead payload on Open Task: %+v", c)
+			t.Fatalf("unexpected schedule.markRead payload on Open Terminal: %+v", c)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatalf("timed out waiting schedule.markRead RPC on Open Task")
+		t.Fatalf("timed out waiting schedule.markRead RPC on Open Terminal")
 	}
 
 	// 2. 切回定时任务详情：已读的 needs_review 卡片应显示「标为未读」，点击后恢复未读并发送 unread=true
-	a.taskTab = 1
+	a.selected = taskBoardID
 	tt.Frame()
 	if _, ok := tt.Find("标为未读"); !ok {
 		t.Fatalf("expected 标为未读 on read needs_review run card")
@@ -347,6 +341,27 @@ func TestScheduleOpenTaskAutoReadAndMarkUnreadToggle(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatalf("timed out waiting schedule.markRead(unread=true) RPC")
+	}
+
+	// 2b. 当 worker 终端已关闭但保留了隔离 worktree 工作区时，运行卡片提供「打开工作区」并同样自动标为已读
+	a.tasks[len(a.tasks)-1].Worker = "t_closed"
+	a.sched.detail.Runs[0].WorkspaceID = "w6"
+	a.sched.detail.Runs[0].OwnedWorkspace = true
+	tt.Frame()
+	if err := tt.Click("打开工作区"); err != nil {
+		t.Fatalf("click 打开工作区: %v", err)
+	}
+	tt.Frame()
+	if a.selected != "w6" || a.sched.list[0].UnreadCount != 0 || a.sched.detail.Runs[0].Unread {
+		t.Fatalf("expected switched to workspace w6 and cleared unread: selected=%q count=%d", a.selected, a.sched.list[0].UnreadCount)
+	}
+	select {
+	case c := <-calls:
+		if c.RunID != "sr_1" || (c.Unread != nil && *c.Unread) {
+			t.Fatalf("unexpected schedule.markRead payload on Open Workspace: %+v", c)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting schedule.markRead RPC on Open Workspace")
 	}
 
 	// 3. Nit-2：detail 未加载时，applyScheduleUnreadLocal 仍应按 list.LastRun 同步更新 UnreadCount
@@ -397,7 +412,6 @@ func TestPreviewSchedules(t *testing.T) {
 		a := previewApp(t)
 		list, detail := sampleSchedules()
 		a.selected = taskBoardID
-		a.taskTab = 1
 		a.sched.list = list
 		a.sched.sel = list[0].ID
 		a.sched.detail = detail

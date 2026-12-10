@@ -36,50 +36,51 @@ func TestApplyKeepsSelection(t *testing.T) {
 	}
 }
 
-// 点侧栏「任务」回到总览，不留在上次打开的任务里；↑↓ 换选中的任务。
-// worker 终端右上角的会话按钮里有「返回任务」。
-func TestTaskHome(t *testing.T) {
+// 点侧栏「定时任务」回到总览，不留在上次打开的条目里；↑↓ 换选中的定时任务。
+func TestScheduleHome(t *testing.T) {
 	a := previewApp(t)
 	offlineClient(t, a)
-	a.taskSel = "k2"
+	list, _ := sampleSchedules()
+	a.sched.list = list
+	a.sched.sel = list[1].ID
 	tt := newTester(a.build, 1200, 760)
 	tt.Frame()
-	if err := tt.Click("任务"); err != nil {
+	if err := tt.Click("定时任务"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if a.selected != taskBoardID || !a.taskHome || a.taskSel != "" {
-		t.Fatalf("after sidebar: selected %q home %v sel %q", a.selected, a.taskHome, a.taskSel)
+	if a.selected != taskBoardID || !a.sched.home || a.sched.sel != "" {
+		t.Fatalf("after sidebar: selected %q home %v sel %q", a.selected, a.sched.home, a.sched.sel)
 	}
 	tt.Frame()
-	if a.taskSel != "" || !a.taskHome {
-		t.Fatalf("overview reselected %q home %v", a.taskSel, a.taskHome)
+	if a.sched.sel != "" || !a.sched.home {
+		t.Fatalf("overview reselected %q home %v", a.sched.sel, a.sched.home)
 	}
-	if _, ok := tt.Find("把活儿派给其他 agent，在这里看进度、回答它们的问题、合入结果。从左边选一个任务看详情。"); !ok {
-		t.Fatal("overview hint missing")
+	if _, ok := tt.Find("在左侧选一个定时任务，查看运行收件箱、跨次记忆，或手动试跑验证。"); !ok {
+		t.Fatal("schedule overview hint missing")
 	}
 
-	// ↑↓ 换选中的任务：总览里下键选第一个，到头不动
+	// ↑↓ 换选中的定时任务：总览里下键选第一个，到头不动
 	key := func(k ui.Key) {
 		tt.Key(0, k)
 		tt.Frame()
 	}
 	key(ui.KeyDown)
-	if a.taskHome || a.taskSel != a.sorted[0].ID {
-		t.Fatalf("↓ from overview: home %v sel %q", a.taskHome, a.taskSel)
+	if a.sched.home || a.sched.sel != a.sched.list[0].ID {
+		t.Fatalf("↓ from overview: home %v sel %q", a.sched.home, a.sched.sel)
 	}
 	key(ui.KeyDown)
-	if a.taskSel != a.sorted[1].ID {
-		t.Fatalf("↓: sel %q want %q", a.taskSel, a.sorted[1].ID)
+	if a.sched.sel != a.sched.list[1].ID {
+		t.Fatalf("↓: sel %q want %q", a.sched.sel, a.sched.list[1].ID)
 	}
 	key(ui.KeyUp)
 	key(ui.KeyUp)
-	if a.taskSel != a.sorted[0].ID {
-		t.Fatalf("↑ past the top: sel %q", a.taskSel)
+	if a.sched.sel != a.sched.list[0].ID {
+		t.Fatalf("↑ past the top: sel %q", a.sched.sel)
 	}
-	// 写了一半的草稿、开着的确认框：方向键不换任务
+	// 开着对话框或确认框时：方向键不换选中的定时任务
 	for _, block := range []func(on bool){
-		func(on bool) { a.noteText = map[bool]string{true: "还没发"}[on] },
+		func(on bool) { a.sched.editing = on },
 		func(on bool) { a.confirming = on },
 	} {
 		block(true)
@@ -87,60 +88,27 @@ func TestTaskHome(t *testing.T) {
 		block(false)
 		tt.Frame()
 		tt.Frame()
-		if a.taskSel != a.sorted[0].ID {
-			t.Fatalf("↓ changed the task to %q while blocked", a.taskSel)
+		if a.sched.sel != a.sched.list[0].ID {
+			t.Fatalf("↓ changed schedule to %q while modal open", a.sched.sel)
 		}
 	}
-	// 拦着的都去掉后照常能换（证明上面没换不是因为焦点还在回复框里）
 	key(ui.KeyDown)
-	if a.taskSel != a.sorted[1].ID {
-		t.Fatalf("↓ after unblocking: sel %q", a.taskSel)
-	}
-	key(ui.KeyUp)
-	// 焦点在回复框里时 ↑↓ 归输入框，不换任务
-	if !needsUser(a.sorted[0]) {
-		t.Fatalf("first task %q should be waiting for a reply", a.sorted[0].ID)
-	}
-	a.detail = &taskDetail{taskInfo: a.sorted[0], Messages: []taskMessage{{ID: "m1", Kind: "question", Body: "要不要补用例？", CreatedAt: time.Now()}}}
-	tt.Frame()
-	if err := tt.Click("回答 worker 的提问"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	key(ui.KeyDown)
-	if a.taskSel != a.sorted[0].ID {
-		t.Fatalf("↓ in the reply box changed the task to %q", a.taskSel)
-	}
-	// 空的单行补充说明框有焦点时也不换（单行输入框本身不用 ↑↓，键会落到页面上）
-	a.detail = &taskDetail{taskInfo: a.sorted[0]}
-	a.detail.Questions = 0
-	tt.Frame()
-	if err := tt.Click("补充说明：worker 会在下一个检查点读到"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	key(ui.KeyDown)
-	if a.taskSel != a.sorted[0].ID {
-		t.Fatalf("↓ in the empty note box changed the task to %q", a.taskSel)
-	}
-	// 详情上面不再有「总览」按钮
-	if _, ok := tt.Find("总览"); ok {
-		t.Fatal("overview button still shown")
+	if a.sched.sel != a.sched.list[1].ID {
+		t.Fatalf("↓ after unblocking: sel %q", a.sched.sel)
 	}
 }
 
-// worker 终端右上角的按钮：agent 派发的回到派发方的会话，用户派发的回任务页。
-func TestWorkerReturnsToTask(t *testing.T) {
+// worker 终端右上角的按钮：agent 派发的回到派发方的会话，定时任务的回到对应定时任务详情。
+func TestWorkerReturnsToOwner(t *testing.T) {
 	a := previewApp(t)
 	offlineClient(t, a)
+	list, _ := sampleSchedules()
+	a.sched.list = list
 	// t6 是 t1 派发的 k1 的 worker
 	a.activeTerm["w1"] = "t6"
 	a.panes[0].id = "t6"
 	tt := newTester(a.build, 1200, 760)
 	tt.Frame()
-	if _, ok := tt.Find("返回任务"); ok {
-		t.Fatal("agent-dispatched worker should not offer the task page")
-	}
 	if err := tt.Click("返回派发方"); err != nil {
 		t.Fatal(err)
 	}
@@ -149,20 +117,21 @@ func TestWorkerReturnsToTask(t *testing.T) {
 		t.Fatalf("return to dispatcher: selected %q term %q", a.selected, a.activeTerm["w1"])
 	}
 
-	// 用户派发的：没有派发方会话，回任务页
+	// 定时任务 worker：回到对应定时任务详情
 	a.tasks[0].Coordinator = ""
+	a.tasks[0].ScheduleID = list[0].ID
 	a.indexTasks()
 	a.activeTerm["w1"] = "t6"
 	tt.Frame()
 	if _, ok := tt.Find("返回派发方"); ok {
-		t.Fatal("user-dispatched worker should not offer a dispatcher")
+		t.Fatal("schedule worker should not offer a dispatcher")
 	}
-	if err := tt.Click("返回任务"); err != nil {
+	if err := tt.Click("定时任务"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if a.selected != taskBoardID {
-		t.Fatalf("return to task: selected %q", a.selected)
+		t.Fatalf("return to schedule: selected %q", a.selected)
 	}
 }
 

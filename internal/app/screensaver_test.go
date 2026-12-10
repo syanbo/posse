@@ -40,8 +40,6 @@ func newTestScreenSaverApp(t *testing.T, now *time.Time) *app {
 		activeTerm:   map[string]string{},
 		sectionsOpen: map[string]*bool{},
 		lastStatus:   map[string]string{},
-		lastTask:     map[string]string{},
-		diffs:        map[string]*worktreeDiff{},
 		fontSize:     defaultFontSize,
 		editorSize:   defaultEditorFontSize,
 		loaded:       true,
@@ -1261,7 +1259,7 @@ func TestScreenSaverPassthroughAuxWindowsAndMenu(t *testing.T) {
 		t.Fatalf("expected tickActive=false on local view with ScreenSaverAuto=off")
 	}
 	views := newHostViews(a)
-	remoteApp := &app{activeTerm: map[string]string{}, sectionsOpen: map[string]*bool{}, lastStatus: map[string]string{}, lastTask: map[string]string{}, diffs: map[string]*worktreeDiff{}}
+	remoteApp := &app{activeTerm: map[string]string{}, sectionsOpen: map[string]*bool{}, lastStatus: map[string]string{}}
 	views.add("remote-1", remoteApp)
 	views.target = remoteApp
 	views.show("remote-1")

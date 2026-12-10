@@ -39,8 +39,6 @@ func newWebHistoryTestApp(t *testing.T, home string) *app {
 		activeTerm:   map[string]string{},
 		sectionsOpen: map[string]*bool{},
 		lastStatus:   map[string]string{},
-		lastTask:     map[string]string{},
-		diffs:        map[string]*worktreeDiff{},
 		fontSize:     defaultFontSize,
 		editorSize:   defaultEditorFontSize,
 	}

@@ -566,30 +566,10 @@ func TestLightweightRolePickersAcrossCallSites(t *testing.T) {
 		t.Fatalf("lark draft BotID = %q, want role_arch", a.lark.draft.TargetBotID)
 	}
 
-	// 2. 派发任务弹框中的轻量角色选择：打开菜单后选角色，且菜单开启时 Escape 不误关外层派发弹框
-	a.dispatching = true
-	a.dWorkspace = a.workspaceLabel(locales.In("zh-Hans"), a.workspaces[0])
-	ttMain := newPreviewTesterSize(a, false, 1180, 760)
-	if err := ttMain.Click(locales.In("zh-Hans").TasksRoleNone()); err != nil {
-		t.Fatalf("click dispatch roleSelectButton: %v", err)
-	}
-	ttMain.Frame()
-	if !ttMain.HasText("审查官") {
-		t.Fatal("dispatch roleSelectButton did not open popover")
-	}
-	if err := ttMain.Click("审查官"); err != nil {
-		t.Fatalf("select role in dispatch popover: %v", err)
-	}
-	ttMain.Frame()
-	if a.dBotID != "role_rev" || !a.dispatching {
-		t.Fatalf("after selecting dispatch role: dBotID=%q dispatching=%v", a.dBotID, a.dispatching)
-	}
-
-	// 3. 定时任务弹框中的轻量角色选择
-	a.dispatching = false
+	// 2. 定时任务弹框中的轻量角色选择：打开菜单后选角色，且菜单开启时 Escape 不误关外层弹框
 	a.sched.editing = true
 	a.sched.fWorkspace = a.workspaceLabel(locales.In("zh-Hans"), a.workspaces[0])
-	ttMain.Frame()
+	ttMain := newPreviewTesterSize(a, false, 1180, 760)
 	if err := ttMain.Click(locales.In("zh-Hans").SchedRoleNone()); err != nil {
 		t.Fatalf("click schedule roleSelectButton: %v", err)
 	}
@@ -598,8 +578,8 @@ func TestLightweightRolePickersAcrossCallSites(t *testing.T) {
 		t.Fatalf("select role in schedule popover: %v", err)
 	}
 	ttMain.Frame()
-	if a.sched.fBotID != "role_fe" || a.sched.fAgent != "claude" {
-		t.Fatalf("after selecting schedule role: fBotID=%q fAgent=%q", a.sched.fBotID, a.sched.fAgent)
+	if a.sched.fBotID != "role_fe" || a.sched.fAgent != "claude" || !a.sched.editing {
+		t.Fatalf("after selecting schedule role: fBotID=%q fAgent=%q editing=%v", a.sched.fBotID, a.sched.fAgent, a.sched.editing)
 	}
 
 	// 4. 群聊接收人紧凑多选 popover（roleMultiPickerDialog）

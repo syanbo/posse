@@ -8592,10 +8592,6 @@
   "@tabBackToDispatcher": {
     "description": "Top right of a worker terminal dispatched by another agent: button that switches to the dispatcher's session."
   },
-  "tabBackToTask": "Back to Task",
-  "@tabBackToTask": {
-    "description": "Top right of a worker terminal dispatched by the user (or whose dispatcher terminal is gone): button that opens its task."
-  },
   "tabCheatSheet": "Cheat Sheet",
   "@tabCheatSheet": {
     "description": "Top right of an agent terminal: button that opens the Cheat Sheet panel."
@@ -8944,382 +8940,27 @@
   },
   "tasksAssignTo": "Assign to",
   "@tasksAssignTo": {
-    "description": "Dispatch Task dialog: label before the agent checkboxes."
-  },
-  "tasksRoleLabel": "Role",
-  "@tasksRoleLabel": {
-    "description": "Dispatch Task dialog: label for optional global role selector."
-  },
-  "tasksRoleNone": "Custom agents",
-  "@tasksRoleNone": {
-    "description": "Dispatch Task dialog: option to pick agents directly without binding a role."
-  },
-  "tasksBranchNote": "With several agents selected, the branch name gets a suffix such as -claude.",
-  "@tasksBranchNote": {
-    "description": "Dispatch Task dialog: note under the branch field."
+    "description": "Schedule dialog: label before the agent picker."
   },
   "tasksBranchPlaceholder": "Branch name",
   "@tasksBranchPlaceholder": {
-    "description": "Dispatch Task dialog: placeholder of the branch field."
-  },
-  "tasksBranchVsBase": "{branch} vs {base}",
-  "@tasksBranchVsBase": {
-    "description": "Task detail diff line: the worker branch compared with its base branch.",
-    "placeholders": {
-      "branch": {
-        "type": "String"
-      },
-      "base": {
-        "type": "String"
-      }
-    }
-  },
-  "tasksByAgent": "Dispatched by {agent}",
-  "@tasksByAgent": {
-    "description": "Task detail meta row: an agent session dispatched the task. agent is its name.",
-    "placeholders": {
-      "agent": {
-        "type": "String"
-      }
-    }
-  },
-  "tasksByAnyAgent": "Dispatched by an agent",
-  "@tasksByAnyAgent": {
-    "description": "Task detail meta row: an agent whose terminal is gone dispatched the task."
-  },
-  "tasksByYou": "Dispatched by you",
-  "@tasksByYou": {
-    "description": "Task detail meta row: who dispatched the task."
-  },
-  "tasksClearEnded": "Clear Ended",
-  "@tasksClearEnded": {
-    "description": "Tasks page header button: removes ended tasks from the list."
-  },
-  "tasksCloseBody": "The worker terminal will be closed.",
-  "@tasksCloseBody": {
-    "description": "Confirmation body before closing a finished task’s worker."
-  },
-  "tasksCloseConfirm": "Close {agent} worker?",
-  "@tasksCloseConfirm": {
-    "description": "Confirmation title before closing a task’s worker. agent is the agent name.",
-    "placeholders": {
-      "agent": {
-        "type": "String"
-      }
-    }
-  },
-  "tasksCloseRunningBody": "The task hasn’t reported yet. Closing marks it as stopped and interrupts what the worker is doing.",
-  "@tasksCloseRunningBody": {
-    "description": "Confirmation body before closing a running task’s worker."
-  },
-  "tasksCloseWorker": "Close Worker",
-  "@tasksCloseWorker": {
-    "description": "Task detail button."
-  },
-  "tasksCommits": "{count, plural, one {# commit} other {# commits}}",
-  "@tasksCommits": {
-    "description": "Task detail diff line: number of commits on the worker branch.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "tasksCountEnded": "Ended {count}",
-  "@tasksCountEnded": {
-    "description": "Tasks page overview card: number of ended tasks.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "tasksCountPending": "Needs You {count}",
-  "@tasksCountPending": {
-    "description": "Tasks page overview card: number of tasks waiting for you.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "tasksCountRunning": "In Progress {count}",
-  "@tasksCountRunning": {
-    "description": "Tasks page overview card: number of running tasks.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "tasksCounting": "Counting changes…",
-  "@tasksCounting": {
-    "description": "Task detail diff line: shown while the diff is computed."
-  },
-  "tasksDiffDirty": "{summary}. There are uncommitted changes; commit them before merging",
-  "@tasksDiffDirty": {
-    "description": "Task detail diff line when the worktree has uncommitted changes. summary is the rest of the line.",
-    "placeholders": {
-      "summary": {
-        "type": "String"
-      }
-    }
-  },
-  "tasksDiffSeparator": ", ",
-  "@tasksDiffSeparator": {
-    "description": "Task detail diff line: separator between the commit, file and unversioned parts."
-  },
-  "tasksDirHint": "The worker works in this workspace’s folder.",
-  "@tasksDirHint": {
-    "description": "Dispatch Task dialog: note under the workspace picker."
-  },
-  "tasksDispatch": "Dispatch",
-  "@tasksDispatch": {
-    "description": "Dispatch Task dialog: default button with one agent selected."
-  },
-  "tasksDispatchEllipsis": "Dispatch Task…",
-  "@tasksDispatchEllipsis": {
-    "description": "Sidebar footer New menu item and Tasks page button: opens the Dispatch Task dialog."
-  },
-  "tasksDispatchTitle": "Dispatch Task",
-  "@tasksDispatchTitle": {
-    "description": "Dispatch Task dialog: title."
-  },
-  "tasksDispatchTo": "{count, plural, one {Dispatch to # Agent} other {Dispatch to # Agents}}",
-  "@tasksDispatchTo": {
-    "description": "Dispatch Task dialog: default button with several agents selected.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "tasksDispatcher": "Dispatcher",
-  "@tasksDispatcher": {
-    "description": "Task detail messages: sender of answers and notes (the user or the dispatching agent)."
-  },
-  "tasksEmptyBody": "Hand something to Claude, Codex or Grok. They report here when they’re done, and ask you here when they have questions. An agent can also act as a coordinator and dispatch work to other agents.",
-  "@tasksEmptyBody": {
-    "description": "Tasks page: empty state body."
-  },
-  "tasksEmptyTitle": "No Tasks Yet",
-  "@tasksEmptyTitle": {
-    "description": "Tasks page: empty state title."
-  },
-  "tasksFilesChanged": "{count, plural, one {# file changed} other {# files changed}}, +{insertions} −{deletions}",
-  "@tasksFilesChanged": {
-    "description": "Task detail diff line: files changed with added and removed lines.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      },
-      "insertions": {
-        "type": "int"
-      },
-      "deletions": {
-        "type": "int"
-      }
-    }
-  },
-  "tasksFollowUpPlaceholder": "Follow-up: give the same worker more to do",
-  "@tasksFollowUpPlaceholder": {
-    "description": "Task detail: placeholder of the follow-up box after the task reported."
-  },
-  "tasksGuideNote": "How agents use tasks",
-  "@tasksGuideNote": {
-    "description": "Tasks page empty state: caption next to the command “posse task guide”."
-  },
-  "tasksHomeNote": "Hand work to other agents, then follow their progress, answer their questions and merge the results here. Select a task on the left to see its details.",
-  "@tasksHomeNote": {
-    "description": "Tasks page: overview card body when no task is selected."
-  },
-  "tasksInWorkspace": "In Workspace Folder",
-  "@tasksInWorkspace": {
-    "description": "Dispatch Task dialog: working directory option."
-  },
-  "tasksLastReport": "Previous Report",
-  "@tasksLastReport": {
-    "description": "Task detail: title of the report card while follow-up work is still running."
-  },
-  "tasksList": "Task List",
-  "@tasksList": {
-    "description": "Tasks page: accessibility label of the task list."
-  },
-  "tasksMergeInto": "Merge into {branch}",
-  "@tasksMergeInto": {
-    "description": "Task detail button: merges the worker’s branch into its base branch.",
-    "placeholders": {
-      "branch": {
-        "type": "String"
-      }
-    }
-  },
-  "tasksMergeRepos": "Merge into Each Repository",
-  "@tasksMergeRepos": {
-    "description": "Task detail button for a worker whose workspace has worktrees in several repositories."
-  },
-  "tasksMessages": "Messages",
-  "@tasksMessages": {
-    "description": "Task detail: title of the message thread card."
-  },
-  "tasksMsgAnswer": "Reply",
-  "@tasksMsgAnswer": {
-    "description": "Task detail messages: label of an answer to the worker."
-  },
-  "tasksMsgExit": "Exited",
-  "@tasksMsgExit": {
-    "description": "Task detail messages: label of the worker exiting."
-  },
-  "tasksMsgNote": "Note",
-  "@tasksMsgNote": {
-    "description": "Task detail messages: label of a note sent to the worker."
-  },
-  "tasksMsgQuestion": "Question",
-  "@tasksMsgQuestion": {
-    "description": "Task detail messages: label of a question from the worker."
-  },
-  "tasksNewWorktrees": "New Worktree Each",
-  "@tasksNewWorktrees": {
-    "description": "Dispatch Task dialog: working directory option; each agent gets a new git worktree."
+    "description": "Placeholder of a git worktree branch field."
   },
   "tasksNoAgents": "No Claude, Codex, Grok or Antigravity found on this Mac",
   "@tasksNoAgents": {
-    "description": "Dispatch Task dialog: shown instead of the agent checkboxes."
-  },
-  "tasksNoChanges": "No changes yet",
-  "@tasksNoChanges": {
-    "description": "Task detail diff line: the worker hasn’t changed anything."
-  },
-  "tasksNotePlaceholder": "Add a note: the worker reads it at its next checkpoint",
-  "@tasksNotePlaceholder": {
-    "description": "Task detail: placeholder of the note box while the task runs."
-  },
-  "tasksNoticeDone": "Task finished",
-  "@tasksNoticeDone": {
-    "description": "System notification title: a task you dispatched reported done."
-  },
-  "tasksNoticeExited": "The worker exited without reporting",
-  "@tasksNoticeExited": {
-    "description": "System notification title: a task’s worker exited before reporting."
-  },
-  "tasksNoticeFailed": "Task failed",
-  "@tasksNoticeFailed": {
-    "description": "System notification title: a task you dispatched reported failure."
-  },
-  "tasksNoticeQuestion": "{agent} is waiting for your reply",
-  "@tasksNoticeQuestion": {
-    "description": "System notification title: a worker of a task you dispatched asked a question. agent is the agent name.",
-    "placeholders": {
-      "agent": {
-        "type": "String"
-      }
-    }
-  },
-  "tasksOpenWorker": "Open Worker Terminal",
-  "@tasksOpenWorker": {
-    "description": "Task detail button."
+    "description": "Shown instead of agent choices when no supported CLI agents are installed."
   },
   "tasksReplyButton": "Reply",
   "@tasksReplyButton": {
-    "description": "Task detail: button that sends the answer."
-  },
-  "tasksReplyForDispatcher": "Answer for the dispatcher (it may also answer itself)",
-  "@tasksReplyForDispatcher": {
-    "description": "Task detail: placeholder of the reply box when an agent dispatched the task."
-  },
-  "tasksReplyPlaceholder": "Answer the worker’s question",
-  "@tasksReplyPlaceholder": {
-    "description": "Task detail: placeholder of the reply box under an open question."
-  },
-  "tasksReport": "Report",
-  "@tasksReport": {
-    "description": "Task detail: title of the worker’s report card; also the label of a report in the message list."
-  },
-  "tasksRunningTip": "{count, plural, one {# task in progress} other {# tasks in progress}}",
-  "@tasksRunningTip": {
-    "description": "Sidebar Tasks tile: tooltip of the running-task count.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "tasksSectionEnded": "Ended",
-  "@tasksSectionEnded": {
-    "description": "Tasks page list: section header for ended tasks."
-  },
-  "tasksSectionNeedsReply": "Needs Your Reply",
-  "@tasksSectionNeedsReply": {
-    "description": "Tasks page list: section header for tasks waiting for your reply."
-  },
-  "tasksSend": "Send",
-  "@tasksSend": {
-    "description": "Task detail: button that sends a note or follow-up."
-  },
-  "tasksSpec": "Task Description",
-  "@tasksSpec": {
-    "description": "Task detail: title of the card showing the task spec."
-  },
-  "tasksSpecPlaceholder": "What to do, the scope, what not to touch, and when it’s done. The worker can’t see your conversations with other agents, so write everything here.",
-  "@tasksSpecPlaceholder": {
-    "description": "Dispatch Task dialog: placeholder of the spec field."
-  },
-  "tasksStatusAwaitDispatcher": "Waiting for the dispatcher’s reply",
-  "@tasksStatusAwaitDispatcher": {
-    "description": "Tasks page: status of a running task whose worker asked the dispatching agent a question."
-  },
-  "tasksStatusBackground": "Background Wait",
-  "@tasksStatusBackground": {
-    "description": "Tasks page: status of a running task whose worker is idle while scheduled or background tasks remain active."
-  },
-  "tasksStatusExited": "Exited without reporting",
-  "@tasksStatusExited": {
-    "description": "Tasks page: status of a task whose worker exited before reporting."
-  },
-  "tasksStatusLost": "Interrupted when the daemon restarted",
-  "@tasksStatusLost": {
-    "description": "Tasks page: status of a task cut off by a daemon restart."
-  },
-  "tasksStatusNeedsApproval": "Needs You: the worker is waiting for your approval",
-  "@tasksStatusNeedsApproval": {
-    "description": "Tasks page: status of a running task whose worker waits for a permission prompt."
-  },
-  "tasksStatusNeedsReply": "Needs your reply",
-  "@tasksStatusNeedsReply": {
-    "description": "Tasks page: status of a running task whose worker asked you a question."
+    "description": "Button that sends an answer to a pending question."
   },
   "tasksStatusStopped": "Stopped",
   "@tasksStatusStopped": {
-    "description": "Tasks page: status of a task closed before it reported."
-  },
-  "tasksTitle": "Tasks",
-  "@tasksTitle": {
-    "description": "Sidebar tile name, Tasks page title and the title of its overview card."
-  },
-  "tasksTitlePlaceholder": "Title, e.g. Fix login page crash",
-  "@tasksTitlePlaceholder": {
-    "description": "Dispatch Task dialog: placeholder of the title field."
-  },
-  "tasksUntracked": "{count, plural, one {# unversioned new file} other {# unversioned new files}}",
-  "@tasksUntracked": {
-    "description": "Task detail diff line: new files not added to git.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "tasksViewChanges": "View Changes",
-  "@tasksViewChanges": {
-    "description": "Task detail button: opens a terminal showing the worktree diff."
+    "description": "Status of an execution or task closed before finishing."
   },
   "tasksWorkDir": "Working Directory",
   "@tasksWorkDir": {
-    "description": "Dispatch Task dialog: accessibility label of the working directory picker."
-  },
-  "tasksWorktreeHint": "Each agent gets its own git worktree and branch, so changes don’t interfere. Compare and merge when they’re done.",
-  "@tasksWorktreeHint": {
-    "description": "Dispatch Task dialog: note under the workspace picker when each agent gets a new worktree."
+    "description": "Accessibility label of the working directory mode picker."
   },
   "termClear": "Clear",
   "@termClear": {
@@ -11266,10 +10907,6 @@
         "type": "int"
       }
     }
-  },
-  "discViewTask": "View Task",
-  "@discViewTask": {
-    "description": "Discussion request card: open the worker's task."
   },
   "discWorkDir": "Works in",
   "@discWorkDir": {
@@ -13786,14 +13423,6 @@
   "@screenSaverUnlockAction": {
     "description": "Subtle local button shown on the screen saver overlay in shortcut unlock mode as a fallback when a global shortcut is intercepted."
   },
-  "tasksTabDispatched": "Tasks",
-  "@tasksTabDispatched": {
-    "description": "Tasks sidebar segmented control: dispatched tasks tab."
-  },
-  "tasksTabSchedules": "Schedules",
-  "@tasksTabSchedules": {
-    "description": "Tasks sidebar segmented control: scheduled background tasks tab."
-  },
   "schedTitle": "Scheduled Tasks",
   "@schedTitle": {
     "description": "Scheduled tasks overview title and empty card heading."
@@ -13879,9 +13508,13 @@
   "@schedMarkUnread": {
     "description": "Button on a read run card to mark it unread again for later follow-up."
   },
-  "schedOpenTask": "Open Task",
-  "@schedOpenTask": {
-    "description": "Button on a run card to jump to the underlying task and worker terminal."
+  "schedOpenWorkspace": "Open Workspace",
+  "@schedOpenWorkspace": {
+    "description": "Schedules: button on a run card to open its retained isolated worktree workspace when the worker terminal has already closed."
+  },
+  "schedUnsupported": "The daemon on this host is older and does not support scheduled tasks yet.",
+  "@schedUnsupported": {
+    "description": "Schedules: shown when the connected daemon does not advertise schedules.v1."
   },
   "schedNextRun": "Next: {at, date, ::MMMd} {at, date, ::jm}",
   "@schedNextRun": {

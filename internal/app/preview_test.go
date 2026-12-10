@@ -44,8 +44,6 @@ func previewApp(t *testing.T) *app {
 		activeTerm:   map[string]string{},
 		sectionsOpen: map[string]*bool{},
 		lastStatus:   map[string]string{},
-		lastTask:     map[string]string{},
-		diffs:        map[string]*worktreeDiff{},
 		fontSize:     defaultFontSize,
 		editorSize:   defaultEditorFontSize,
 		loaded:       true,
@@ -82,22 +80,14 @@ func previewApp(t *testing.T) *app {
 	now := time.Now()
 	a.daemon.Usage = previewPlan(now)
 	a.workspaces[0].Terminals = append(a.workspaces[0].Terminals, terminalInfo{ID: "t6", Agent: "grok", Title: "⠹ - Running tool - grok", Running: true, AgentState: state("working")})
-	ended := now.Add(-3 * time.Minute)
 	a.tasks = []taskInfo{
-		{ID: "k1", Title: "真机验证动图帧回调空指针修复", Agent: "grok", Workspace: "Apps/main", WorkspaceID: "w1", Worker: "t6", Status: "running",
-			Coordinator: "t1", CreatedAt: now.Add(-12 * time.Minute), Terminal: &terminalInfo{ID: "t6", Agent: "grok", Running: true, AgentState: state("working")}},
-		{ID: "k2", Title: "给登录页加上记住密码", Agent: "codex", Workspace: "Skill/feat-login", WorkspaceID: "w6", WorkspaceKind: "worktree", Branch: "feat-login", BaseRef: "main",
-			Worker: "t5", Status: "running", Questions: 1, CreatedAt: now.Add(-25 * time.Minute), Terminal: &terminalInfo{ID: "t5", Agent: "codex", Running: true, AgentState: state("working")},
-			Spec: "# 登录页记住密码\n\n在登录页加一个“记住密码”开关，密码存进系统钥匙串。\n\n## 约束\n- 不要改注册流程\n- 只改 `LoginView.swift` 和 `Keychain.swift`\n\n## 完成标准\n1. 单测通过：`swift test`\n2. 手动登录两次，第二次免输密码"},
-		{ID: "k3", Title: "统计 IM 模块的重连路径", Agent: "claude", Workspace: "Apps/main", WorkspaceID: "w1", Worker: "t9", Status: "done", Coordinator: "t1",
-			Summary: "梳理了 4 条重连路径，其中飞行模式恢复后会重复建连。已在报告里附上日志位置和复现步骤，剩下服务端超时参数待确认。",
-			Report:  "/tmp/im-reconnect/report.md", CreatedAt: now.Add(-2 * time.Hour), EndedAt: &ended},
-		{ID: "k4", Title: "打 qa 包并安装到两台安卓机", Agent: "grok", Workspace: "Works/app", WorkspaceID: "w7", Status: "failed", Coordinator: "t1",
-			Summary: "打包在 resguardArmQa 失败，原因是 JDK 版本不对。没有改构建配置。", CreatedAt: now.Add(-5 * time.Hour), EndedAt: &ended},
+		{ID: "k1", Title: "真机验证动图帧回调空指针修复", Worker: "t6", Status: "running", Coordinator: "t1"},
+		{ID: "k2", Title: "给登录页加上记住密码", Worker: "t5", Status: "running"},
+		{ID: "k3", Title: "统计 IM 模块的重连路径", Worker: "t9", Status: "done", Coordinator: "t1"},
+		{ID: "k4", Title: "打 qa 包并安装到两台安卓机", Status: "failed", Coordinator: "t1"},
 	}
 	a.indexWorkspaces()
 	a.indexTasks()
-	a.diffs["w6"] = &worktreeDiff{Commits: 2, Files: 3, Insertions: 86, Deletions: 7, Dirty: true}
 	a.selected = "w1"
 	a.activeTerm["w1"] = "t1"
 	done := make(chan struct{})
@@ -566,15 +556,6 @@ func previewUsagePanel(a *app) {
 	}}
 }
 
-// previewTaskDetail 选中一个跑着的任务，详情里有一条备注和一个等回复的问题。
-func previewTaskDetail(a *app) {
-	a.selected, a.taskSel = taskBoardID, "k2"
-	a.detail = &taskDetail{taskInfo: *a.task("k2"), Messages: []taskMessage{
-		{ID: "m1", Kind: "note", Body: "钥匙串的 service 名用 com.example.skill。", CreatedAt: time.Now().Add(-20 * time.Minute)},
-		{ID: "m2", Kind: "question", Body: "现在的单测用的是内存版钥匙串，要不要给它补一个“记住密码”的用例？还是只测登录流程？", CreatedAt: time.Now().Add(-2 * time.Minute)},
-	}}
-}
-
 func savePNG(t *testing.T, tt *ui.Tester, name string) {
 	dir := os.Getenv("POSSE_PREVIEW_DIR")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -704,9 +685,9 @@ func TestPreview(t *testing.T) {
 			terminalInfo{ID: "t8", Agent: "codex", Name: "压一遍动图帧", Running: true, AgentState: state("waiting")},
 			terminalInfo{ID: "t10", Agent: "grok", Name: "补单元测试", Running: true, AgentState: state("working")})
 		a.tasks = append(a.tasks,
-			taskInfo{ID: "k5", Title: "整理图片方案", Agent: "claude", WorkspaceID: "w1", Worker: "t7", Status: "running", Coordinator: "t1", CreatedAt: time.Now()},
-			taskInfo{ID: "k6", Title: "压一遍动图帧", Agent: "codex", WorkspaceID: "w1", Worker: "t8", Status: "running", Coordinator: "t7", CreatedAt: time.Now()},
-			taskInfo{ID: "k7", Title: "补单元测试", Agent: "grok", WorkspaceID: "w1", Worker: "t10", Status: "running", Coordinator: "t7", CreatedAt: time.Now()})
+			taskInfo{ID: "k5", Title: "整理图片方案", Worker: "t7", Status: "running", Coordinator: "t1"},
+			taskInfo{ID: "k6", Title: "压一遍动图帧", Worker: "t8", Status: "running", Coordinator: "t7"},
+			taskInfo{ID: "k7", Title: "补单元测试", Worker: "t10", Status: "running", Coordinator: "t7"})
 		// 派到 worktree 的 k2 在派发方下面有一行影子，写着它在哪个工作区
 		a.tasks[1].Coordinator = "t1"
 		a.indexWorkspaces()
@@ -718,7 +699,7 @@ func TestPreview(t *testing.T) {
 		a.workspaces = slices.Insert(a.workspaces, 1, workspace{ID: "w10", ProjectID: "p1", Name: "desk-password", Kind: "worktree", Project: "Apps",
 			Label: "Apps/desk-password", Branch: "desk-password", Path: "/Users/x/.posse/worktrees/Apps/desk-password",
 			Terminals: []terminalInfo{{ID: "t12", Agent: "claude", Name: "看桌面解锁", Running: true, AgentState: state("working")}}})
-		a.tasks = append(a.tasks, taskInfo{ID: "k8", Title: "看桌面解锁", Agent: "claude", WorkspaceID: "w10", Worker: "t12", Status: "running", Coordinator: "t1", CreatedAt: time.Now()})
+		a.tasks = append(a.tasks, taskInfo{ID: "k8", Title: "看桌面解锁", Worker: "t12", Status: "running", Coordinator: "t1"})
 		a.tasks[1].Coordinator = "t1"
 		a.indexWorkspaces()
 		a.indexTasks()
@@ -731,7 +712,7 @@ func TestPreview(t *testing.T) {
 		a.workspaces[0].Terminals = append(a.workspaces[0].Terminals,
 			terminalInfo{ID: "t7", Agent: "codex", Name: "整理图片方案", Running: true, AgentState: state("idle")})
 		a.tasks[0].Status = "done"
-		a.tasks = append(a.tasks, taskInfo{ID: "k5", Title: "整理图片方案", Agent: "codex", WorkspaceID: "w1", Worker: "t7", Status: "done", Coordinator: "t1", CreatedAt: time.Now()})
+		a.tasks = append(a.tasks, taskInfo{ID: "k5", Title: "整理图片方案", Worker: "t7", Status: "done", Coordinator: "t1"})
 		a.indexWorkspaces()
 		a.indexTasks()
 		savePNG(t, newPreviewTester(a, dark), "sidebar-worker-head-"+suffix+".png")
@@ -779,11 +760,11 @@ func TestPreview(t *testing.T) {
 		a = previewApp(t)
 		a.state.ProjectMetaHidden, a.state.WorkspaceMetaHidden = true, true
 		savePNG(t, newPreviewTester(a, dark), "sidebar-no-meta-"+suffix+".png")
-		// 拖全局导航：「历史」拖到「任务」那格，它原来的格子收拢，后面的往后让
+		// 拖全局导航：「历史」拖到「定时任务」那格，它原来的格子收拢，后面的往后让
 		a = previewApp(t)
 		tt = newPreviewTester(a, dark)
 		if h, ok := tt.Find("历史"); ok {
-			k, _ := tt.Find("任务")
+			k, _ := tt.Find("定时任务")
 			tt.Press(h.X+h.W/2, h.Y+h.H/2)
 			tt.Frame()
 			for i := 1; i <= 5; i++ {
@@ -1024,20 +1005,6 @@ func TestPreview(t *testing.T) {
 		a.newProject = "Skill"
 		savePNG(t, newPreviewTester(a, dark), "new-workspace-"+suffix+".png")
 
-		a = previewApp(t)
-		previewTaskDetail(a)
-		savePNG(t, newPreviewTester(a, dark), "tasks-"+suffix+".png")
-
-		a = previewApp(t)
-		a.selected, a.taskSel = taskBoardID, "k3"
-		a.detail = &taskDetail{taskInfo: *a.task("k3")}
-		savePNG(t, newPreviewTester(a, dark), "task-done-"+suffix+".png")
-
-		a = previewApp(t)
-		a.selected, a.tasks = taskBoardID, nil
-		a.indexTasks()
-		savePNG(t, newPreviewTester(a, dark), "tasks-empty-"+suffix+".png")
-
 		// 讨论页：列表、消息、执行卡、输入区、右边一栏（含摘要），窄窗口、回答和搜索、带选项的问题、长消息、归档、对话框（preview_disc_test.go）
 		renderDiscussionPreviews(t, dark, suffix)
 		renderCollabPreviews(t, dark, suffix)
@@ -1082,13 +1049,6 @@ func TestPreview(t *testing.T) {
 		previewHistory(a, "")
 		previewMermaid(a)
 		savePNG(t, mermaidTester(t, a, dark), "history-mermaid-"+suffix+".png")
-
-		a = previewApp(t)
-		a.openDispatch()
-		a.dWorkspace, a.dMode = "Skill/main", 1
-		a.dAgents = map[string]bool{"claude": true, "codex": true}
-		a.dTitle, a.dSpec = "给登录页加上记住密码", "在登录页加一个“记住密码”开关，密码存进系统钥匙串。"
-		savePNG(t, newPreviewTester(a, dark), "dispatch-"+suffix+".png")
 
 		// 嵌套分栏：左边 Claude，右边上下分成 zsh 和打开的文件
 		// 打开文件时只有一栏、选中的是文件，终端会断开：文件在另一个 app 里开好再搬过来
@@ -1651,7 +1611,10 @@ func TestPreviewHour12(t *testing.T) {
 		{"git-log", func(a *app) { previewLog(t, a) }},
 		{"git-console", func(a *app) { previewConsole(t, a) }},
 		{"git-compare", func(a *app) { previewCompare(t, a) }},
-		{"tasks", previewTaskDetail},
+		{"schedules", func(a *app) {
+			list, detail := sampleSchedules()
+			a.selected, a.sched.list, a.sched.sel, a.sched.detail = taskBoardID, list, list[0].ID, detail
+		}},
 		{"discussions", previewDiscussion},
 		{"history", func(a *app) { previewHistory(a, ""); previewMarkdown(a) }},
 		{"plan", func(a *app) { a.planOpen = true }},

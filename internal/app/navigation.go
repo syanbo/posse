@@ -96,7 +96,7 @@ func (a *app) showModuleReady(id string, onReady func(*app)) *app {
 func (a *app) openBoard(id string) {
 	owner := a.showModule(id)
 	if id == taskBoardID {
-		owner.showTaskHome()
+		owner.showScheduleHome()
 	}
 	owner.selected, owner.revealSel = id, true
 }
@@ -214,7 +214,7 @@ func (a *app) navigationItems(c *ui.Context, local, target *app) {
 				slot := ui.Box(c.Key("navigation-slot-"+id)).Padding(4, 0).Shrink(0).Children(func() {
 					switch id {
 					case taskBoardID:
-						item = target.taskSidebarItem(c)
+						item = target.scheduleSidebarItem(c)
 					case historyBoardID:
 						item = target.historySidebarItem(c)
 					case rolesBoardID:
@@ -503,11 +503,6 @@ func (a *app) newMenu(c *ui.Context, m *popMenu) {
 			target.openNewWorkspace()
 		})
 	}
-	if m.Item(l.TasksDispatchEllipsis()).Disabled(remoteDisabled).Chosen() {
-		a.showModuleReady(taskBoardID, func(target *app) {
-			target.openDispatch()
-		})
-	}
 	if m.Item(l.SidebarNewBot()).Chosen() {
 		a.openRolesWindowNewBot()
 	}
@@ -535,7 +530,7 @@ func (a *app) sidebarNotices(c *ui.Context) {
 	a.errorBar(c)
 }
 
-// moduleHeader 是工作区、聊天、讨论、任务、历史这几个模块侧栏顶上的标题行，右边放这个模块的操作；
+// moduleHeader 是工作区、群聊、定时任务、历史这几个模块侧栏顶上的标题行，右边放这个模块的操作；
 // 远端主机时把主机名标签紧跟在标题右侧并垂直居中对齐。
 // 操作按钮有 buttonBox 和 compactBox 两种大小，行高按大的定，切换模块时标题和下面的列表不跳。
 func (a *app) moduleHeader(c *ui.Context, title string, actions func()) ui.Element {

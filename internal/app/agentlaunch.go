@@ -920,12 +920,12 @@ func drawChip(c *ui.Context, key, label string, active bool, icon *ui.SVG, onCli
 	}
 }
 
-// dialogModelChip 在新建工作区/派发对话框里画一枚可点开选模型浮层的摘要按钮。
+// dialogModelChip 在新建工作区对话框里画一枚可点开选模型浮层的摘要按钮。
 func (a *app) dialogModelChip(c *ui.Context, key, ag string, pref *agentLaunchPref, open *bool) (escaped bool) {
 	return a.dialogModelChipWith(c, key, ag, pref, open, modelChipOpts{})
 }
 
-// dialogModelChipWith 是桌面端统一的表单模型选择基础组件（供新建工作区、派发任务、讨论成员与飞书配置共用）。
+// dialogModelChipWith 是桌面端统一的表单模型选择基础组件（供新建工作区、讨论成员与飞书配置共用）。
 func (a *app) dialogModelChipWith(c *ui.Context, key, ag string, pref *agentLaunchPref, open *bool, opts modelChipOpts) (escaped bool) {
 	t, p, m := c.Theme(), colors(c.Theme()), L(c)
 	name := agent.NormalizeName(ag)

@@ -214,7 +214,7 @@ func TestSidebarToggleAndResize(t *testing.T) {
 	if !a.state.SidebarHidden {
 		t.Fatal("sidebar not hidden")
 	}
-	if _, ok := tt.Find("任务"); !ok {
+	if _, ok := tt.Find("定时任务"); !ok {
 		t.Fatal("global navigation hidden with sidebar")
 	}
 	if _, ok := tt.Find("工作台"); !ok {
@@ -308,7 +308,7 @@ func TestCloseBoard(t *testing.T) {
 			a.selected = historyBoardID
 			a.history.setSessions([]history.Session{{ID: "s"}})
 		},
-		func() { a.tasks, a.sorted, a.selected = nil, nil, taskBoardID },
+		func() { a.sched.list, a.selected = nil, taskBoardID },
 	} {
 		open()
 		tt.Frame()
@@ -323,7 +323,7 @@ func TestCloseBoard(t *testing.T) {
 	if a.history.sessions != nil {
 		t.Fatal("history sessions kept after close")
 	}
-	a.tasks, a.sorted, a.selected = nil, nil, taskBoardID
+	a.sched.list, a.selected = nil, taskBoardID
 	tt.Frame()
 	tt.Key(ui.Cmd, ui.KeyW)
 	tt.Frame()

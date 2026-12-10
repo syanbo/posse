@@ -42,6 +42,7 @@ type scheduleLarkTarget struct {
 type schedulesView struct {
 	list        []scheduleInfo
 	sel         string
+	scroll      string
 	home        bool
 	detail      *scheduleDetail
 	listState   ui.ListState
@@ -111,8 +112,14 @@ func (a *app) setWantedSchedule(id string) {
 }
 
 func (a *app) openSchedule(id string) {
-	a.selected, a.taskTab, a.revealSel = taskBoardID, 1, true
+	a.selected, a.revealSel = taskBoardID, true
 	a.selectSchedule(id)
+}
+
+func (a *app) showScheduleHome() {
+	a.sched.home = true
+	a.sched.sel, a.sched.scroll, a.sched.detail = "", "", nil
+	a.setWantedSchedule("")
 }
 
 func (a *app) selectSchedule(id string) {
@@ -165,7 +172,7 @@ func (a *app) applySchedules(list []scheduleInfo, detail *scheduleDetail) {
 		default:
 			continue
 		}
-		if a.state.NotifyOff || a.screenSaverActive() || (a.win.IsFocused() && a.selected == taskBoardID && a.taskTab == 1 && a.sched.sel == sc.ID) {
+		if a.state.NotifyOff || a.screenSaverActive() || (a.win.IsFocused() && a.selected == taskBoardID && !a.sched.home && a.sched.sel == sc.ID) {
 			continue
 		}
 		n := mygo.NewNotification(mygo.NotificationOptions{ID: "posse-sched:" + sc.ID + ":" + sc.LastRun.ID, Title: title, Body: sc.Name, Group: "tasks"})
@@ -180,7 +187,7 @@ func (a *app) applySchedules(list []scheduleInfo, detail *scheduleDetail) {
 // --- 动作
 
 func (a *app) openScheduleDialog(edit *scheduleInfo) {
-	if !a.request().canWrite() {
+	if !a.schedulesSupported() || !a.request().canWrite() {
 		return
 	}
 	s := &a.sched
@@ -387,7 +394,6 @@ func (a *app) submitScheduleDialog(runTest bool) {
 		r.update(func() {
 			a.refreshSelectedRoleUsage()
 			if saved.ID != "" {
-				a.taskTab = 1
 				a.selectSchedule(saved.ID)
 			}
 		})
@@ -528,12 +534,76 @@ func (a *app) askDeleteSchedule(m locales.Messages, sc scheduleInfo) {
 
 // --- 侧栏与主区界面
 
+func (a *app) scheduleSidebarItem(c *ui.Context) ui.Element {
+	schedUnread := a.scheduleUnreadCount()
+	var badge func()
+	if schedUnread > 0 {
+		badge = func() {
+			statusGlyph(c, agent.StatusWaiting, smallIcon())
+		}
+	}
+	item := a.navTile(c, taskBoardID, iconSchedule, L(c).SchedTitle(), badge)
+	if a.revealSel && a.selected == taskBoardID {
+		item.ScrollIntoView()
+		a.revealSel = false
+	}
+	return item
+}
+
+func (a *app) scheduleSidebar(c *ui.Context) {
+	t, m := c.Theme(), L(c)
+	a.moduleHeader(c, a.moduleLabel(c, taskBoardID, m.SchedTitle()), func() {
+		if a.schedulesSupported() && a.request().canWrite() {
+			if iconButton(c, iconPlus, m.SchedNewEllipsis()).Clicked() {
+				a.openScheduleDialog(nil)
+			}
+		}
+	})
+	if !a.schedulesSupported() {
+		ui.Text(c, m.SchedUnsupported()).FontSize(fsSmall).TextColor(t.TextMuted).Padding(4, 20)
+		return
+	}
+	ui.Column(c).Grow(1).MinHeight(0).Focusable().FocusRing(false).Label(m.SchedList()).Children(func() {
+		a.scheduleSidebarList(c)
+	})
+}
+
+func (a *app) stepSchedule(step int) {
+	if len(a.sched.list) == 0 {
+		return
+	}
+	i := -1
+	if !a.sched.home {
+		i = slices.IndexFunc(a.sched.list, func(s scheduleInfo) bool { return s.ID == a.sched.sel })
+	}
+	j := i + step
+	if i < 0 {
+		j = 0
+		if step < 0 {
+			j = len(a.sched.list) - 1
+		}
+	}
+	if j >= 0 && j < len(a.sched.list) {
+		a.sched.scroll = a.sched.list[j].ID
+		a.selectSchedule(a.sched.list[j].ID)
+	}
+}
+
 func (a *app) scheduleSidebarList(c *ui.Context) {
 	t, m := c.Theme(), L(c)
 	c.After(30 * time.Second)
 	if len(a.sched.list) == 0 {
 		ui.Text(c, m.SchedEmptyTitle()).FontSize(fsSmall).TextColor(t.TextMuted).Padding(4, 20)
 		return
+	}
+	if a.sched.scroll != "" {
+		for i, sc := range a.sched.list {
+			if sc.ID == a.sched.scroll {
+				a.sched.listState.ScrollIntoView(i)
+				break
+			}
+		}
+		a.sched.scroll = ""
 	}
 	a.sched.listState.Key = func(i int) any { return a.sched.list[i].ID }
 	fadeEdges(ui.List(c, &a.sched.listState, len(a.sched.list), func(i int) {
@@ -579,12 +649,22 @@ func (a *app) scheduleRow(c *ui.Context, sc scheduleInfo) {
 }
 
 func (a *app) scheduleBoard(c *ui.Context) {
+	m := L(c)
+	if !a.schedulesSupported() {
+		a.setWantedSchedule("")
+		a.band(c, func() {
+			titleText(c, m.SchedTitle(), fsTitle).MaxLines(1).Shrink(1).MinWidth(0)
+			ui.Spacer(c)
+			a.closeBoardButton(c)
+		})
+		a.scheduleUnsupportedBoard(c)
+		return
+	}
 	if a.sched.home {
 		a.setWantedSchedule("")
 	} else {
 		a.setWantedSchedule(a.sched.sel)
 	}
-	m := L(c)
 	sel := a.scheduleByID(a.sched.sel)
 	if !a.sched.home && sel == nil && len(a.sched.list) > 0 {
 		a.selectSchedule(a.sched.list[0].ID)
@@ -635,13 +715,35 @@ func (a *app) scheduleBoard(c *ui.Context) {
 		}
 		a.scheduleOverviewCard(c)
 	})
+	if a.sched.editing || a.confirming {
+		return
+	}
+	switch {
+	case c.Shortcut(0, ui.KeyDown):
+		a.stepSchedule(1)
+	case c.Shortcut(0, ui.KeyUp):
+		a.stepSchedule(-1)
+	}
+}
+
+func (a *app) scheduleUnsupportedBoard(c *ui.Context) {
+	t, m := c.Theme(), L(c)
+	ui.Column(c).Grow(1).Center().Padding(pageGap).Children(func() {
+		emptyCard(c).MaxWidth(440).Padding(24).Gap(12).Children(func() {
+			tile(c, iconSchedule, 48, colors(t).tint, t.Accent)
+			ui.Column(c).Gap(6).Children(func() {
+				titleText(c, m.SchedTitle(), fsPage)
+				ui.Text(c, m.SchedUnsupported()).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.5)
+			})
+		})
+	})
 }
 
 func (a *app) scheduleEmptyBoard(c *ui.Context) {
 	t, m := c.Theme(), L(c)
 	ui.Column(c).Grow(1).Center().Padding(pageGap).Children(func() {
 		emptyCard(c).MaxWidth(440).Padding(24).Gap(12).Children(func() {
-			tile(c, iconTasks, 48, colors(t).tint, t.Accent)
+			tile(c, iconSchedule, 48, colors(t).tint, t.Accent)
 			ui.Column(c).Gap(6).Children(func() {
 				titleText(c, m.SchedEmptyTitle(), fsPage)
 				ui.Text(c, m.SchedEmptyBody()).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.5)
@@ -659,7 +761,7 @@ func (a *app) scheduleOverviewCard(c *ui.Context) {
 	t, m := c.Theme(), L(c)
 	ui.Column(c).Grow(1).Center().Children(func() {
 		emptyCard(c).MaxWidth(440).Padding(24).Gap(12).Children(func() {
-			tile(c, iconTasks, 48, colors(t).tint, t.Accent)
+			tile(c, iconSchedule, 48, colors(t).tint, t.Accent)
 			ui.Column(c).Gap(6).Children(func() {
 				titleText(c, m.SchedTitle(), fsPage)
 				ui.Text(c, m.SchedHomeNote()).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.5)
@@ -766,9 +868,26 @@ func scheduleRunCanMarkUnread(run store.ScheduleRun) bool {
 	return store.ScheduleRunCanMarkUnread(run.Status)
 }
 
+func (a *app) scheduleRunTarget(sc scheduleInfo, run store.ScheduleRun) (wsID, termID string) {
+	if run.TaskID != "" {
+		if t := a.task(run.TaskID); t != nil && t.Worker != "" {
+			if ws, term := a.findTerminal(t.Worker); ws != nil && term != nil {
+				return ws.ID, term.ID
+			}
+		}
+	}
+	if run.WorkspaceID != "" && (run.OwnedWorkspace || sc.WorkspaceMode == store.ScheduleWSNewPerRun) {
+		if w := a.workspace(run.WorkspaceID); w != nil {
+			return w.ID, ""
+		}
+	}
+	return "", ""
+}
+
 func (a *app) scheduleRunCard(c *ui.Context, sc scheduleInfo, run store.ScheduleRun) {
 	t, m := c.Theme(), L(c)
 	lbl, col := scheduleRunStatus(m, t, run.Status)
+	wsID, termID := a.scheduleRunTarget(sc, run)
 	ui.Column(c.Key(run.ID)).Background(colors(t).code).Radius(rControl).Padding(12).Gap(6).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
 			if run.Unread {
@@ -783,13 +902,19 @@ func (a *app) scheduleRunCard(c *ui.Context, sc scheduleInfo, run store.Schedule
 				ui.Text(c, dur.String()).FontSize(fsSmall).Font(monoFont).FontFeatures("tnum").TextColor(t.TextMuted)
 			}
 			ui.Spacer(c)
-			if run.TaskID != "" {
-				if pressable(textButton(c, m.SchedOpenTask())).Clicked() {
+			if termID != "" {
+				if pressable(textButton(c, m.DiscOpenTerminal())).Clicked() {
 					if run.Unread && a.request().canWrite() {
 						a.setScheduleRunUnread(sc.ID, run.ID, false)
 					}
-					a.taskTab = 0
-					a.openTask(run.TaskID)
+					a.openTerminal(wsID, termID)
+				}
+			} else if wsID != "" {
+				if pressable(textButton(c, m.SchedOpenWorkspace())).Clicked() {
+					if run.Unread && a.request().canWrite() {
+						a.setScheduleRunUnread(sc.ID, run.ID, false)
+					}
+					a.selected, a.revealSel = wsID, true
 				}
 			}
 			if a.request().canWrite() {

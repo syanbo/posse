@@ -254,14 +254,6 @@ func renderDiscussionPreviews(t *testing.T, dark bool, suffix string) {
 	a.openMemberForm(a.disc.d, "mb1")
 	a.disc.form.mode = 1
 	savePNG(t, newPreviewTester(a, dark), "discussions-member-"+suffix+".png")
-
-	// 讨论 worker 的任务详情：给「打开讨论」，不给追加
-	a = previewApp(t)
-	previewTaskDetail(a)
-	a.tasks[1].DiscussionID = "fp/d_1"
-	a.indexTasks()
-	a.detail.DiscussionID = "fp/d_1"
-	savePNG(t, newPreviewTester(a, dark), "task-discussion-"+suffix+".png")
 }
 
 // previewCollab 把预览的讨论变成局域网协作：host 为真时本机是房主、开着分享、有一个待批准的申请；

@@ -344,7 +344,7 @@ func (a *app) permissionSettings(c *ui.Context) {
 
 type agentOrderDrag struct{ name string }
 
-// agentSettings 是各家 agent 的开关与顺序：支持上下拖动调整默认优先顺序，关掉的不出现在新建会话、派发任务和手机里。
+// agentSettings 是各家 agent 的开关与顺序：支持上下拖动调整默认优先顺序，关掉的不出现在新建会话、定时任务和手机里。
 func (a *app) agentSettings(c *ui.Context) {
 	p, m := colors(c.Theme()), L(c)
 	installed := a.installedAgents()

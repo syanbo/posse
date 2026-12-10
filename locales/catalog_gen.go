@@ -23601,22 +23601,6 @@ func (msgs Messages) TabBackToDispatcher() string {
 	return Catalog.Format(msgs.locale, "tabBackToDispatcher", nil)
 }
 
-// TabBackToTask says "Back to Task"
-// in the language the app shows.
-//
-// Top right of a worker terminal dispatched by the user (or whose
-// dispatcher terminal is gone): button that opens its task.
-func TabBackToTask() string { return In(i18n.Locale()).TabBackToTask() }
-
-// TabBackToTask says "Back to Task"
-// in the language of msgs.
-//
-// Top right of a worker terminal dispatched by the user (or whose
-// dispatcher terminal is gone): button that opens its task.
-func (msgs Messages) TabBackToTask() string {
-	return Catalog.Format(msgs.locale, "tabBackToTask", nil)
-}
-
 // TabCheatSheet says "Cheat Sheet"
 // in the language the app shows.
 //
@@ -24778,1095 +24762,87 @@ func (msgs Messages) TailscaleTitleState(state string) string {
 // TasksAssignTo says "Assign to"
 // in the language the app shows.
 //
-// Dispatch Task dialog: label before the agent checkboxes.
+// Schedule dialog: label before the agent picker.
 func TasksAssignTo() string { return In(i18n.Locale()).TasksAssignTo() }
 
 // TasksAssignTo says "Assign to"
 // in the language of msgs.
 //
-// Dispatch Task dialog: label before the agent checkboxes.
+// Schedule dialog: label before the agent picker.
 func (msgs Messages) TasksAssignTo() string {
 	return Catalog.Format(msgs.locale, "tasksAssignTo", nil)
-}
-
-// TasksRoleLabel says "Role"
-// in the language the app shows.
-//
-// Dispatch Task dialog: label for optional global role selector.
-func TasksRoleLabel() string { return In(i18n.Locale()).TasksRoleLabel() }
-
-// TasksRoleLabel says "Role"
-// in the language of msgs.
-//
-// Dispatch Task dialog: label for optional global role selector.
-func (msgs Messages) TasksRoleLabel() string {
-	return Catalog.Format(msgs.locale, "tasksRoleLabel", nil)
-}
-
-// TasksRoleNone says "Custom agents"
-// in the language the app shows.
-//
-// Dispatch Task dialog: option to pick agents directly without binding a
-// role.
-func TasksRoleNone() string { return In(i18n.Locale()).TasksRoleNone() }
-
-// TasksRoleNone says "Custom agents"
-// in the language of msgs.
-//
-// Dispatch Task dialog: option to pick agents directly without binding a
-// role.
-func (msgs Messages) TasksRoleNone() string {
-	return Catalog.Format(msgs.locale, "tasksRoleNone", nil)
-}
-
-// TasksBranchNote says "With several agents selected, the branch name gets a suffix such as -claude."
-// in the language the app shows.
-//
-// Dispatch Task dialog: note under the branch field.
-func TasksBranchNote() string { return In(i18n.Locale()).TasksBranchNote() }
-
-// TasksBranchNote says "With several agents selected, the branch name gets a suffix such as -claude."
-// in the language of msgs.
-//
-// Dispatch Task dialog: note under the branch field.
-func (msgs Messages) TasksBranchNote() string {
-	return Catalog.Format(msgs.locale, "tasksBranchNote", nil)
 }
 
 // TasksBranchPlaceholder says "Branch name"
 // in the language the app shows.
 //
-// Dispatch Task dialog: placeholder of the branch field.
+// Placeholder of a git worktree branch field.
 func TasksBranchPlaceholder() string { return In(i18n.Locale()).TasksBranchPlaceholder() }
 
 // TasksBranchPlaceholder says "Branch name"
 // in the language of msgs.
 //
-// Dispatch Task dialog: placeholder of the branch field.
+// Placeholder of a git worktree branch field.
 func (msgs Messages) TasksBranchPlaceholder() string {
 	return Catalog.Format(msgs.locale, "tasksBranchPlaceholder", nil)
-}
-
-// TasksBranchVsBase says "{branch} vs {base}"
-// in the language the app shows.
-//
-// Task detail diff line: the worker branch compared with its base branch.
-func TasksBranchVsBase(branch string, base string) string {
-	return In(i18n.Locale()).TasksBranchVsBase(branch, base)
-}
-
-// TasksBranchVsBase says "{branch} vs {base}"
-// in the language of msgs.
-//
-// Task detail diff line: the worker branch compared with its base branch.
-func (msgs Messages) TasksBranchVsBase(branch string, base string) string {
-	return Catalog.Format(msgs.locale, "tasksBranchVsBase", map[string]any{"branch": branch, "base": base})
-}
-
-// TasksByAgent says "Dispatched by {agent}"
-// in the language the app shows.
-//
-// Task detail meta row: an agent session dispatched the task. agent is its
-// name.
-func TasksByAgent(agent string) string { return In(i18n.Locale()).TasksByAgent(agent) }
-
-// TasksByAgent says "Dispatched by {agent}"
-// in the language of msgs.
-//
-// Task detail meta row: an agent session dispatched the task. agent is its
-// name.
-func (msgs Messages) TasksByAgent(agent string) string {
-	return Catalog.Format(msgs.locale, "tasksByAgent", map[string]any{"agent": agent})
-}
-
-// TasksByAnyAgent says "Dispatched by an agent"
-// in the language the app shows.
-//
-// Task detail meta row: an agent whose terminal is gone dispatched the
-// task.
-func TasksByAnyAgent() string { return In(i18n.Locale()).TasksByAnyAgent() }
-
-// TasksByAnyAgent says "Dispatched by an agent"
-// in the language of msgs.
-//
-// Task detail meta row: an agent whose terminal is gone dispatched the
-// task.
-func (msgs Messages) TasksByAnyAgent() string {
-	return Catalog.Format(msgs.locale, "tasksByAnyAgent", nil)
-}
-
-// TasksByYou says "Dispatched by you"
-// in the language the app shows.
-//
-// Task detail meta row: who dispatched the task.
-func TasksByYou() string { return In(i18n.Locale()).TasksByYou() }
-
-// TasksByYou says "Dispatched by you"
-// in the language of msgs.
-//
-// Task detail meta row: who dispatched the task.
-func (msgs Messages) TasksByYou() string {
-	return Catalog.Format(msgs.locale, "tasksByYou", nil)
-}
-
-// TasksClearEnded says "Clear Ended"
-// in the language the app shows.
-//
-// Tasks page header button: removes ended tasks from the list.
-func TasksClearEnded() string { return In(i18n.Locale()).TasksClearEnded() }
-
-// TasksClearEnded says "Clear Ended"
-// in the language of msgs.
-//
-// Tasks page header button: removes ended tasks from the list.
-func (msgs Messages) TasksClearEnded() string {
-	return Catalog.Format(msgs.locale, "tasksClearEnded", nil)
-}
-
-// TasksCloseBody says "The worker terminal will be closed."
-// in the language the app shows.
-//
-// Confirmation body before closing a finished task’s worker.
-func TasksCloseBody() string { return In(i18n.Locale()).TasksCloseBody() }
-
-// TasksCloseBody says "The worker terminal will be closed."
-// in the language of msgs.
-//
-// Confirmation body before closing a finished task’s worker.
-func (msgs Messages) TasksCloseBody() string {
-	return Catalog.Format(msgs.locale, "tasksCloseBody", nil)
-}
-
-// TasksCloseConfirm says "Close {agent} worker?"
-// in the language the app shows.
-//
-// Confirmation title before closing a task’s worker. agent is the agent
-// name.
-func TasksCloseConfirm(agent string) string { return In(i18n.Locale()).TasksCloseConfirm(agent) }
-
-// TasksCloseConfirm says "Close {agent} worker?"
-// in the language of msgs.
-//
-// Confirmation title before closing a task’s worker. agent is the agent
-// name.
-func (msgs Messages) TasksCloseConfirm(agent string) string {
-	return Catalog.Format(msgs.locale, "tasksCloseConfirm", map[string]any{"agent": agent})
-}
-
-// TasksCloseRunningBody says "The task hasn’t reported yet. Closing marks it as stopped and interrupts what the worker is doing."
-// in the language the app shows.
-//
-// Confirmation body before closing a running task’s worker.
-func TasksCloseRunningBody() string { return In(i18n.Locale()).TasksCloseRunningBody() }
-
-// TasksCloseRunningBody says "The task hasn’t reported yet. Closing marks it as stopped and interrupts what the worker is doing."
-// in the language of msgs.
-//
-// Confirmation body before closing a running task’s worker.
-func (msgs Messages) TasksCloseRunningBody() string {
-	return Catalog.Format(msgs.locale, "tasksCloseRunningBody", nil)
-}
-
-// TasksCloseWorker says "Close Worker"
-// in the language the app shows.
-//
-// Task detail button.
-func TasksCloseWorker() string { return In(i18n.Locale()).TasksCloseWorker() }
-
-// TasksCloseWorker says "Close Worker"
-// in the language of msgs.
-//
-// Task detail button.
-func (msgs Messages) TasksCloseWorker() string {
-	return Catalog.Format(msgs.locale, "tasksCloseWorker", nil)
-}
-
-// TasksCommits says "{count, plural, one {# commit} other {# commits}}"
-// in the language the app shows.
-//
-// Task detail diff line: number of commits on the worker branch.
-func TasksCommits(count int) string { return In(i18n.Locale()).TasksCommits(count) }
-
-// TasksCommits says "{count, plural, one {# commit} other {# commits}}"
-// in the language of msgs.
-//
-// Task detail diff line: number of commits on the worker branch.
-func (msgs Messages) TasksCommits(count int) string {
-	return Catalog.Format(msgs.locale, "tasksCommits", map[string]any{"count": count})
-}
-
-// TasksCountEnded says "Ended {count}"
-// in the language the app shows.
-//
-// Tasks page overview card: number of ended tasks.
-func TasksCountEnded(count int) string { return In(i18n.Locale()).TasksCountEnded(count) }
-
-// TasksCountEnded says "Ended {count}"
-// in the language of msgs.
-//
-// Tasks page overview card: number of ended tasks.
-func (msgs Messages) TasksCountEnded(count int) string {
-	return Catalog.Format(msgs.locale, "tasksCountEnded", map[string]any{"count": count})
-}
-
-// TasksCountPending says "Needs You {count}"
-// in the language the app shows.
-//
-// Tasks page overview card: number of tasks waiting for you.
-func TasksCountPending(count int) string { return In(i18n.Locale()).TasksCountPending(count) }
-
-// TasksCountPending says "Needs You {count}"
-// in the language of msgs.
-//
-// Tasks page overview card: number of tasks waiting for you.
-func (msgs Messages) TasksCountPending(count int) string {
-	return Catalog.Format(msgs.locale, "tasksCountPending", map[string]any{"count": count})
-}
-
-// TasksCountRunning says "In Progress {count}"
-// in the language the app shows.
-//
-// Tasks page overview card: number of running tasks.
-func TasksCountRunning(count int) string { return In(i18n.Locale()).TasksCountRunning(count) }
-
-// TasksCountRunning says "In Progress {count}"
-// in the language of msgs.
-//
-// Tasks page overview card: number of running tasks.
-func (msgs Messages) TasksCountRunning(count int) string {
-	return Catalog.Format(msgs.locale, "tasksCountRunning", map[string]any{"count": count})
-}
-
-// TasksCounting says "Counting changes…"
-// in the language the app shows.
-//
-// Task detail diff line: shown while the diff is computed.
-func TasksCounting() string { return In(i18n.Locale()).TasksCounting() }
-
-// TasksCounting says "Counting changes…"
-// in the language of msgs.
-//
-// Task detail diff line: shown while the diff is computed.
-func (msgs Messages) TasksCounting() string {
-	return Catalog.Format(msgs.locale, "tasksCounting", nil)
-}
-
-// TasksDiffDirty says "{summary}. There are uncommitted changes; commit them before merging"
-// in the language the app shows.
-//
-// Task detail diff line when the worktree has uncommitted changes. summary
-// is the rest of the line.
-func TasksDiffDirty(summary string) string { return In(i18n.Locale()).TasksDiffDirty(summary) }
-
-// TasksDiffDirty says "{summary}. There are uncommitted changes; commit them before merging"
-// in the language of msgs.
-//
-// Task detail diff line when the worktree has uncommitted changes. summary
-// is the rest of the line.
-func (msgs Messages) TasksDiffDirty(summary string) string {
-	return Catalog.Format(msgs.locale, "tasksDiffDirty", map[string]any{"summary": summary})
-}
-
-// TasksDiffSeparator says ", "
-// in the language the app shows.
-//
-// Task detail diff line: separator between the commit, file and unversioned
-// parts.
-func TasksDiffSeparator() string { return In(i18n.Locale()).TasksDiffSeparator() }
-
-// TasksDiffSeparator says ", "
-// in the language of msgs.
-//
-// Task detail diff line: separator between the commit, file and unversioned
-// parts.
-func (msgs Messages) TasksDiffSeparator() string {
-	return Catalog.Format(msgs.locale, "tasksDiffSeparator", nil)
-}
-
-// TasksDirHint says "The worker works in this workspace’s folder."
-// in the language the app shows.
-//
-// Dispatch Task dialog: note under the workspace picker.
-func TasksDirHint() string { return In(i18n.Locale()).TasksDirHint() }
-
-// TasksDirHint says "The worker works in this workspace’s folder."
-// in the language of msgs.
-//
-// Dispatch Task dialog: note under the workspace picker.
-func (msgs Messages) TasksDirHint() string {
-	return Catalog.Format(msgs.locale, "tasksDirHint", nil)
-}
-
-// TasksDispatch says "Dispatch"
-// in the language the app shows.
-//
-// Dispatch Task dialog: default button with one agent selected.
-func TasksDispatch() string { return In(i18n.Locale()).TasksDispatch() }
-
-// TasksDispatch says "Dispatch"
-// in the language of msgs.
-//
-// Dispatch Task dialog: default button with one agent selected.
-func (msgs Messages) TasksDispatch() string {
-	return Catalog.Format(msgs.locale, "tasksDispatch", nil)
-}
-
-// TasksDispatchEllipsis says "Dispatch Task…"
-// in the language the app shows.
-//
-// Sidebar footer New menu item and Tasks page button: opens the Dispatch
-// Task dialog.
-func TasksDispatchEllipsis() string { return In(i18n.Locale()).TasksDispatchEllipsis() }
-
-// TasksDispatchEllipsis says "Dispatch Task…"
-// in the language of msgs.
-//
-// Sidebar footer New menu item and Tasks page button: opens the Dispatch
-// Task dialog.
-func (msgs Messages) TasksDispatchEllipsis() string {
-	return Catalog.Format(msgs.locale, "tasksDispatchEllipsis", nil)
-}
-
-// TasksDispatchTitle says "Dispatch Task"
-// in the language the app shows.
-//
-// Dispatch Task dialog: title.
-func TasksDispatchTitle() string { return In(i18n.Locale()).TasksDispatchTitle() }
-
-// TasksDispatchTitle says "Dispatch Task"
-// in the language of msgs.
-//
-// Dispatch Task dialog: title.
-func (msgs Messages) TasksDispatchTitle() string {
-	return Catalog.Format(msgs.locale, "tasksDispatchTitle", nil)
-}
-
-// TasksDispatchTo says "{count, plural, one {Dispatch to # Agent} other {Dispatch to # Agents}}"
-// in the language the app shows.
-//
-// Dispatch Task dialog: default button with several agents selected.
-func TasksDispatchTo(count int) string { return In(i18n.Locale()).TasksDispatchTo(count) }
-
-// TasksDispatchTo says "{count, plural, one {Dispatch to # Agent} other {Dispatch to # Agents}}"
-// in the language of msgs.
-//
-// Dispatch Task dialog: default button with several agents selected.
-func (msgs Messages) TasksDispatchTo(count int) string {
-	return Catalog.Format(msgs.locale, "tasksDispatchTo", map[string]any{"count": count})
-}
-
-// TasksDispatcher says "Dispatcher"
-// in the language the app shows.
-//
-// Task detail messages: sender of answers and notes (the user or the
-// dispatching agent).
-func TasksDispatcher() string { return In(i18n.Locale()).TasksDispatcher() }
-
-// TasksDispatcher says "Dispatcher"
-// in the language of msgs.
-//
-// Task detail messages: sender of answers and notes (the user or the
-// dispatching agent).
-func (msgs Messages) TasksDispatcher() string {
-	return Catalog.Format(msgs.locale, "tasksDispatcher", nil)
-}
-
-// TasksEmptyBody says "Hand something to Claude, Codex or Grok. They report here when they’re done, and ask you here when they have questi…"
-// in the language the app shows.
-//
-// Tasks page: empty state body.
-func TasksEmptyBody() string { return In(i18n.Locale()).TasksEmptyBody() }
-
-// TasksEmptyBody says "Hand something to Claude, Codex or Grok. They report here when they’re done, and ask you here when they have questi…"
-// in the language of msgs.
-//
-// Tasks page: empty state body.
-func (msgs Messages) TasksEmptyBody() string {
-	return Catalog.Format(msgs.locale, "tasksEmptyBody", nil)
-}
-
-// TasksEmptyTitle says "No Tasks Yet"
-// in the language the app shows.
-//
-// Tasks page: empty state title.
-func TasksEmptyTitle() string { return In(i18n.Locale()).TasksEmptyTitle() }
-
-// TasksEmptyTitle says "No Tasks Yet"
-// in the language of msgs.
-//
-// Tasks page: empty state title.
-func (msgs Messages) TasksEmptyTitle() string {
-	return Catalog.Format(msgs.locale, "tasksEmptyTitle", nil)
-}
-
-// TasksFilesChanged says "{count, plural, one {# file changed} other {# files changed}}, +{insertions} −{deletions}"
-// in the language the app shows.
-//
-// Task detail diff line: files changed with added and removed lines.
-func TasksFilesChanged(count int, insertions int, deletions int) string {
-	return In(i18n.Locale()).TasksFilesChanged(count, insertions, deletions)
-}
-
-// TasksFilesChanged says "{count, plural, one {# file changed} other {# files changed}}, +{insertions} −{deletions}"
-// in the language of msgs.
-//
-// Task detail diff line: files changed with added and removed lines.
-func (msgs Messages) TasksFilesChanged(count int, insertions int, deletions int) string {
-	return Catalog.Format(msgs.locale, "tasksFilesChanged", map[string]any{"count": count, "insertions": insertions, "deletions": deletions})
-}
-
-// TasksFollowUpPlaceholder says "Follow-up: give the same worker more to do"
-// in the language the app shows.
-//
-// Task detail: placeholder of the follow-up box after the task reported.
-func TasksFollowUpPlaceholder() string { return In(i18n.Locale()).TasksFollowUpPlaceholder() }
-
-// TasksFollowUpPlaceholder says "Follow-up: give the same worker more to do"
-// in the language of msgs.
-//
-// Task detail: placeholder of the follow-up box after the task reported.
-func (msgs Messages) TasksFollowUpPlaceholder() string {
-	return Catalog.Format(msgs.locale, "tasksFollowUpPlaceholder", nil)
-}
-
-// TasksGuideNote says "How agents use tasks"
-// in the language the app shows.
-//
-// Tasks page empty state: caption next to the command “posse task
-// guide”.
-func TasksGuideNote() string { return In(i18n.Locale()).TasksGuideNote() }
-
-// TasksGuideNote says "How agents use tasks"
-// in the language of msgs.
-//
-// Tasks page empty state: caption next to the command “posse task
-// guide”.
-func (msgs Messages) TasksGuideNote() string {
-	return Catalog.Format(msgs.locale, "tasksGuideNote", nil)
-}
-
-// TasksHomeNote says "Hand work to other agents, then follow their progress, answer their questions and merge the results here. Select a ta…"
-// in the language the app shows.
-//
-// Tasks page: overview card body when no task is selected.
-func TasksHomeNote() string { return In(i18n.Locale()).TasksHomeNote() }
-
-// TasksHomeNote says "Hand work to other agents, then follow their progress, answer their questions and merge the results here. Select a ta…"
-// in the language of msgs.
-//
-// Tasks page: overview card body when no task is selected.
-func (msgs Messages) TasksHomeNote() string {
-	return Catalog.Format(msgs.locale, "tasksHomeNote", nil)
-}
-
-// TasksInWorkspace says "In Workspace Folder"
-// in the language the app shows.
-//
-// Dispatch Task dialog: working directory option.
-func TasksInWorkspace() string { return In(i18n.Locale()).TasksInWorkspace() }
-
-// TasksInWorkspace says "In Workspace Folder"
-// in the language of msgs.
-//
-// Dispatch Task dialog: working directory option.
-func (msgs Messages) TasksInWorkspace() string {
-	return Catalog.Format(msgs.locale, "tasksInWorkspace", nil)
-}
-
-// TasksLastReport says "Previous Report"
-// in the language the app shows.
-//
-// Task detail: title of the report card while follow-up work is still
-// running.
-func TasksLastReport() string { return In(i18n.Locale()).TasksLastReport() }
-
-// TasksLastReport says "Previous Report"
-// in the language of msgs.
-//
-// Task detail: title of the report card while follow-up work is still
-// running.
-func (msgs Messages) TasksLastReport() string {
-	return Catalog.Format(msgs.locale, "tasksLastReport", nil)
-}
-
-// TasksList says "Task List"
-// in the language the app shows.
-//
-// Tasks page: accessibility label of the task list.
-func TasksList() string { return In(i18n.Locale()).TasksList() }
-
-// TasksList says "Task List"
-// in the language of msgs.
-//
-// Tasks page: accessibility label of the task list.
-func (msgs Messages) TasksList() string {
-	return Catalog.Format(msgs.locale, "tasksList", nil)
-}
-
-// TasksMergeInto says "Merge into {branch}"
-// in the language the app shows.
-//
-// Task detail button: merges the worker’s branch into its base branch.
-func TasksMergeInto(branch string) string { return In(i18n.Locale()).TasksMergeInto(branch) }
-
-// TasksMergeInto says "Merge into {branch}"
-// in the language of msgs.
-//
-// Task detail button: merges the worker’s branch into its base branch.
-func (msgs Messages) TasksMergeInto(branch string) string {
-	return Catalog.Format(msgs.locale, "tasksMergeInto", map[string]any{"branch": branch})
-}
-
-// TasksMergeRepos says "Merge into Each Repository"
-// in the language the app shows.
-//
-// Task detail button for a worker whose workspace has worktrees in several
-// repositories.
-func TasksMergeRepos() string { return In(i18n.Locale()).TasksMergeRepos() }
-
-// TasksMergeRepos says "Merge into Each Repository"
-// in the language of msgs.
-//
-// Task detail button for a worker whose workspace has worktrees in several
-// repositories.
-func (msgs Messages) TasksMergeRepos() string {
-	return Catalog.Format(msgs.locale, "tasksMergeRepos", nil)
-}
-
-// TasksMessages says "Messages"
-// in the language the app shows.
-//
-// Task detail: title of the message thread card.
-func TasksMessages() string { return In(i18n.Locale()).TasksMessages() }
-
-// TasksMessages says "Messages"
-// in the language of msgs.
-//
-// Task detail: title of the message thread card.
-func (msgs Messages) TasksMessages() string {
-	return Catalog.Format(msgs.locale, "tasksMessages", nil)
-}
-
-// TasksMsgAnswer says "Reply"
-// in the language the app shows.
-//
-// Task detail messages: label of an answer to the worker.
-func TasksMsgAnswer() string { return In(i18n.Locale()).TasksMsgAnswer() }
-
-// TasksMsgAnswer says "Reply"
-// in the language of msgs.
-//
-// Task detail messages: label of an answer to the worker.
-func (msgs Messages) TasksMsgAnswer() string {
-	return Catalog.Format(msgs.locale, "tasksMsgAnswer", nil)
-}
-
-// TasksMsgExit says "Exited"
-// in the language the app shows.
-//
-// Task detail messages: label of the worker exiting.
-func TasksMsgExit() string { return In(i18n.Locale()).TasksMsgExit() }
-
-// TasksMsgExit says "Exited"
-// in the language of msgs.
-//
-// Task detail messages: label of the worker exiting.
-func (msgs Messages) TasksMsgExit() string {
-	return Catalog.Format(msgs.locale, "tasksMsgExit", nil)
-}
-
-// TasksMsgNote says "Note"
-// in the language the app shows.
-//
-// Task detail messages: label of a note sent to the worker.
-func TasksMsgNote() string { return In(i18n.Locale()).TasksMsgNote() }
-
-// TasksMsgNote says "Note"
-// in the language of msgs.
-//
-// Task detail messages: label of a note sent to the worker.
-func (msgs Messages) TasksMsgNote() string {
-	return Catalog.Format(msgs.locale, "tasksMsgNote", nil)
-}
-
-// TasksMsgQuestion says "Question"
-// in the language the app shows.
-//
-// Task detail messages: label of a question from the worker.
-func TasksMsgQuestion() string { return In(i18n.Locale()).TasksMsgQuestion() }
-
-// TasksMsgQuestion says "Question"
-// in the language of msgs.
-//
-// Task detail messages: label of a question from the worker.
-func (msgs Messages) TasksMsgQuestion() string {
-	return Catalog.Format(msgs.locale, "tasksMsgQuestion", nil)
-}
-
-// TasksNewWorktrees says "New Worktree Each"
-// in the language the app shows.
-//
-// Dispatch Task dialog: working directory option; each agent gets a new git
-// worktree.
-func TasksNewWorktrees() string { return In(i18n.Locale()).TasksNewWorktrees() }
-
-// TasksNewWorktrees says "New Worktree Each"
-// in the language of msgs.
-//
-// Dispatch Task dialog: working directory option; each agent gets a new git
-// worktree.
-func (msgs Messages) TasksNewWorktrees() string {
-	return Catalog.Format(msgs.locale, "tasksNewWorktrees", nil)
 }
 
 // TasksNoAgents says "No Claude, Codex, Grok or Antigravity found on this Mac"
 // in the language the app shows.
 //
-// Dispatch Task dialog: shown instead of the agent checkboxes.
+// Shown instead of agent choices when no supported CLI agents are
+// installed.
 func TasksNoAgents() string { return In(i18n.Locale()).TasksNoAgents() }
 
 // TasksNoAgents says "No Claude, Codex, Grok or Antigravity found on this Mac"
 // in the language of msgs.
 //
-// Dispatch Task dialog: shown instead of the agent checkboxes.
+// Shown instead of agent choices when no supported CLI agents are
+// installed.
 func (msgs Messages) TasksNoAgents() string {
 	return Catalog.Format(msgs.locale, "tasksNoAgents", nil)
-}
-
-// TasksNoChanges says "No changes yet"
-// in the language the app shows.
-//
-// Task detail diff line: the worker hasn’t changed anything.
-func TasksNoChanges() string { return In(i18n.Locale()).TasksNoChanges() }
-
-// TasksNoChanges says "No changes yet"
-// in the language of msgs.
-//
-// Task detail diff line: the worker hasn’t changed anything.
-func (msgs Messages) TasksNoChanges() string {
-	return Catalog.Format(msgs.locale, "tasksNoChanges", nil)
-}
-
-// TasksNotePlaceholder says "Add a note: the worker reads it at its next checkpoint"
-// in the language the app shows.
-//
-// Task detail: placeholder of the note box while the task runs.
-func TasksNotePlaceholder() string { return In(i18n.Locale()).TasksNotePlaceholder() }
-
-// TasksNotePlaceholder says "Add a note: the worker reads it at its next checkpoint"
-// in the language of msgs.
-//
-// Task detail: placeholder of the note box while the task runs.
-func (msgs Messages) TasksNotePlaceholder() string {
-	return Catalog.Format(msgs.locale, "tasksNotePlaceholder", nil)
-}
-
-// TasksNoticeDone says "Task finished"
-// in the language the app shows.
-//
-// System notification title: a task you dispatched reported done.
-func TasksNoticeDone() string { return In(i18n.Locale()).TasksNoticeDone() }
-
-// TasksNoticeDone says "Task finished"
-// in the language of msgs.
-//
-// System notification title: a task you dispatched reported done.
-func (msgs Messages) TasksNoticeDone() string {
-	return Catalog.Format(msgs.locale, "tasksNoticeDone", nil)
-}
-
-// TasksNoticeExited says "The worker exited without reporting"
-// in the language the app shows.
-//
-// System notification title: a task’s worker exited before reporting.
-func TasksNoticeExited() string { return In(i18n.Locale()).TasksNoticeExited() }
-
-// TasksNoticeExited says "The worker exited without reporting"
-// in the language of msgs.
-//
-// System notification title: a task’s worker exited before reporting.
-func (msgs Messages) TasksNoticeExited() string {
-	return Catalog.Format(msgs.locale, "tasksNoticeExited", nil)
-}
-
-// TasksNoticeFailed says "Task failed"
-// in the language the app shows.
-//
-// System notification title: a task you dispatched reported failure.
-func TasksNoticeFailed() string { return In(i18n.Locale()).TasksNoticeFailed() }
-
-// TasksNoticeFailed says "Task failed"
-// in the language of msgs.
-//
-// System notification title: a task you dispatched reported failure.
-func (msgs Messages) TasksNoticeFailed() string {
-	return Catalog.Format(msgs.locale, "tasksNoticeFailed", nil)
-}
-
-// TasksNoticeQuestion says "{agent} is waiting for your reply"
-// in the language the app shows.
-//
-// System notification title: a worker of a task you dispatched asked a
-// question. agent is the agent name.
-func TasksNoticeQuestion(agent string) string { return In(i18n.Locale()).TasksNoticeQuestion(agent) }
-
-// TasksNoticeQuestion says "{agent} is waiting for your reply"
-// in the language of msgs.
-//
-// System notification title: a worker of a task you dispatched asked a
-// question. agent is the agent name.
-func (msgs Messages) TasksNoticeQuestion(agent string) string {
-	return Catalog.Format(msgs.locale, "tasksNoticeQuestion", map[string]any{"agent": agent})
-}
-
-// TasksOpenWorker says "Open Worker Terminal"
-// in the language the app shows.
-//
-// Task detail button.
-func TasksOpenWorker() string { return In(i18n.Locale()).TasksOpenWorker() }
-
-// TasksOpenWorker says "Open Worker Terminal"
-// in the language of msgs.
-//
-// Task detail button.
-func (msgs Messages) TasksOpenWorker() string {
-	return Catalog.Format(msgs.locale, "tasksOpenWorker", nil)
 }
 
 // TasksReplyButton says "Reply"
 // in the language the app shows.
 //
-// Task detail: button that sends the answer.
+// Button that sends an answer to a pending question.
 func TasksReplyButton() string { return In(i18n.Locale()).TasksReplyButton() }
 
 // TasksReplyButton says "Reply"
 // in the language of msgs.
 //
-// Task detail: button that sends the answer.
+// Button that sends an answer to a pending question.
 func (msgs Messages) TasksReplyButton() string {
 	return Catalog.Format(msgs.locale, "tasksReplyButton", nil)
-}
-
-// TasksReplyForDispatcher says "Answer for the dispatcher (it may also answer itself)"
-// in the language the app shows.
-//
-// Task detail: placeholder of the reply box when an agent dispatched the
-// task.
-func TasksReplyForDispatcher() string { return In(i18n.Locale()).TasksReplyForDispatcher() }
-
-// TasksReplyForDispatcher says "Answer for the dispatcher (it may also answer itself)"
-// in the language of msgs.
-//
-// Task detail: placeholder of the reply box when an agent dispatched the
-// task.
-func (msgs Messages) TasksReplyForDispatcher() string {
-	return Catalog.Format(msgs.locale, "tasksReplyForDispatcher", nil)
-}
-
-// TasksReplyPlaceholder says "Answer the worker’s question"
-// in the language the app shows.
-//
-// Task detail: placeholder of the reply box under an open question.
-func TasksReplyPlaceholder() string { return In(i18n.Locale()).TasksReplyPlaceholder() }
-
-// TasksReplyPlaceholder says "Answer the worker’s question"
-// in the language of msgs.
-//
-// Task detail: placeholder of the reply box under an open question.
-func (msgs Messages) TasksReplyPlaceholder() string {
-	return Catalog.Format(msgs.locale, "tasksReplyPlaceholder", nil)
-}
-
-// TasksReport says "Report"
-// in the language the app shows.
-//
-// Task detail: title of the worker’s report card; also the label of a
-// report in the message list.
-func TasksReport() string { return In(i18n.Locale()).TasksReport() }
-
-// TasksReport says "Report"
-// in the language of msgs.
-//
-// Task detail: title of the worker’s report card; also the label of a
-// report in the message list.
-func (msgs Messages) TasksReport() string {
-	return Catalog.Format(msgs.locale, "tasksReport", nil)
-}
-
-// TasksRunningTip says "{count, plural, one {# task in progress} other {# tasks in progress}}"
-// in the language the app shows.
-//
-// Sidebar Tasks tile: tooltip of the running-task count.
-func TasksRunningTip(count int) string { return In(i18n.Locale()).TasksRunningTip(count) }
-
-// TasksRunningTip says "{count, plural, one {# task in progress} other {# tasks in progress}}"
-// in the language of msgs.
-//
-// Sidebar Tasks tile: tooltip of the running-task count.
-func (msgs Messages) TasksRunningTip(count int) string {
-	return Catalog.Format(msgs.locale, "tasksRunningTip", map[string]any{"count": count})
-}
-
-// TasksSectionEnded says "Ended"
-// in the language the app shows.
-//
-// Tasks page list: section header for ended tasks.
-func TasksSectionEnded() string { return In(i18n.Locale()).TasksSectionEnded() }
-
-// TasksSectionEnded says "Ended"
-// in the language of msgs.
-//
-// Tasks page list: section header for ended tasks.
-func (msgs Messages) TasksSectionEnded() string {
-	return Catalog.Format(msgs.locale, "tasksSectionEnded", nil)
-}
-
-// TasksSectionNeedsReply says "Needs Your Reply"
-// in the language the app shows.
-//
-// Tasks page list: section header for tasks waiting for your reply.
-func TasksSectionNeedsReply() string { return In(i18n.Locale()).TasksSectionNeedsReply() }
-
-// TasksSectionNeedsReply says "Needs Your Reply"
-// in the language of msgs.
-//
-// Tasks page list: section header for tasks waiting for your reply.
-func (msgs Messages) TasksSectionNeedsReply() string {
-	return Catalog.Format(msgs.locale, "tasksSectionNeedsReply", nil)
-}
-
-// TasksSend says "Send"
-// in the language the app shows.
-//
-// Task detail: button that sends a note or follow-up.
-func TasksSend() string { return In(i18n.Locale()).TasksSend() }
-
-// TasksSend says "Send"
-// in the language of msgs.
-//
-// Task detail: button that sends a note or follow-up.
-func (msgs Messages) TasksSend() string {
-	return Catalog.Format(msgs.locale, "tasksSend", nil)
-}
-
-// TasksSpec says "Task Description"
-// in the language the app shows.
-//
-// Task detail: title of the card showing the task spec.
-func TasksSpec() string { return In(i18n.Locale()).TasksSpec() }
-
-// TasksSpec says "Task Description"
-// in the language of msgs.
-//
-// Task detail: title of the card showing the task spec.
-func (msgs Messages) TasksSpec() string {
-	return Catalog.Format(msgs.locale, "tasksSpec", nil)
-}
-
-// TasksSpecPlaceholder says "What to do, the scope, what not to touch, and when it’s done. The worker can’t see your conversations with other …"
-// in the language the app shows.
-//
-// Dispatch Task dialog: placeholder of the spec field.
-func TasksSpecPlaceholder() string { return In(i18n.Locale()).TasksSpecPlaceholder() }
-
-// TasksSpecPlaceholder says "What to do, the scope, what not to touch, and when it’s done. The worker can’t see your conversations with other …"
-// in the language of msgs.
-//
-// Dispatch Task dialog: placeholder of the spec field.
-func (msgs Messages) TasksSpecPlaceholder() string {
-	return Catalog.Format(msgs.locale, "tasksSpecPlaceholder", nil)
-}
-
-// TasksStatusAwaitDispatcher says "Waiting for the dispatcher’s reply"
-// in the language the app shows.
-//
-// Tasks page: status of a running task whose worker asked the dispatching
-// agent a question.
-func TasksStatusAwaitDispatcher() string { return In(i18n.Locale()).TasksStatusAwaitDispatcher() }
-
-// TasksStatusAwaitDispatcher says "Waiting for the dispatcher’s reply"
-// in the language of msgs.
-//
-// Tasks page: status of a running task whose worker asked the dispatching
-// agent a question.
-func (msgs Messages) TasksStatusAwaitDispatcher() string {
-	return Catalog.Format(msgs.locale, "tasksStatusAwaitDispatcher", nil)
-}
-
-// TasksStatusBackground says "Background Wait"
-// in the language the app shows.
-//
-// Tasks page: status of a running task whose worker is idle while scheduled
-// or background tasks remain active.
-func TasksStatusBackground() string { return In(i18n.Locale()).TasksStatusBackground() }
-
-// TasksStatusBackground says "Background Wait"
-// in the language of msgs.
-//
-// Tasks page: status of a running task whose worker is idle while scheduled
-// or background tasks remain active.
-func (msgs Messages) TasksStatusBackground() string {
-	return Catalog.Format(msgs.locale, "tasksStatusBackground", nil)
-}
-
-// TasksStatusExited says "Exited without reporting"
-// in the language the app shows.
-//
-// Tasks page: status of a task whose worker exited before reporting.
-func TasksStatusExited() string { return In(i18n.Locale()).TasksStatusExited() }
-
-// TasksStatusExited says "Exited without reporting"
-// in the language of msgs.
-//
-// Tasks page: status of a task whose worker exited before reporting.
-func (msgs Messages) TasksStatusExited() string {
-	return Catalog.Format(msgs.locale, "tasksStatusExited", nil)
-}
-
-// TasksStatusLost says "Interrupted when the daemon restarted"
-// in the language the app shows.
-//
-// Tasks page: status of a task cut off by a daemon restart.
-func TasksStatusLost() string { return In(i18n.Locale()).TasksStatusLost() }
-
-// TasksStatusLost says "Interrupted when the daemon restarted"
-// in the language of msgs.
-//
-// Tasks page: status of a task cut off by a daemon restart.
-func (msgs Messages) TasksStatusLost() string {
-	return Catalog.Format(msgs.locale, "tasksStatusLost", nil)
-}
-
-// TasksStatusNeedsApproval says "Needs You: the worker is waiting for your approval"
-// in the language the app shows.
-//
-// Tasks page: status of a running task whose worker waits for a permission
-// prompt.
-func TasksStatusNeedsApproval() string { return In(i18n.Locale()).TasksStatusNeedsApproval() }
-
-// TasksStatusNeedsApproval says "Needs You: the worker is waiting for your approval"
-// in the language of msgs.
-//
-// Tasks page: status of a running task whose worker waits for a permission
-// prompt.
-func (msgs Messages) TasksStatusNeedsApproval() string {
-	return Catalog.Format(msgs.locale, "tasksStatusNeedsApproval", nil)
-}
-
-// TasksStatusNeedsReply says "Needs your reply"
-// in the language the app shows.
-//
-// Tasks page: status of a running task whose worker asked you a question.
-func TasksStatusNeedsReply() string { return In(i18n.Locale()).TasksStatusNeedsReply() }
-
-// TasksStatusNeedsReply says "Needs your reply"
-// in the language of msgs.
-//
-// Tasks page: status of a running task whose worker asked you a question.
-func (msgs Messages) TasksStatusNeedsReply() string {
-	return Catalog.Format(msgs.locale, "tasksStatusNeedsReply", nil)
 }
 
 // TasksStatusStopped says "Stopped"
 // in the language the app shows.
 //
-// Tasks page: status of a task closed before it reported.
+// Status of an execution or task closed before finishing.
 func TasksStatusStopped() string { return In(i18n.Locale()).TasksStatusStopped() }
 
 // TasksStatusStopped says "Stopped"
 // in the language of msgs.
 //
-// Tasks page: status of a task closed before it reported.
+// Status of an execution or task closed before finishing.
 func (msgs Messages) TasksStatusStopped() string {
 	return Catalog.Format(msgs.locale, "tasksStatusStopped", nil)
-}
-
-// TasksTitle says "Tasks"
-// in the language the app shows.
-//
-// Sidebar tile name, Tasks page title and the title of its overview card.
-func TasksTitle() string { return In(i18n.Locale()).TasksTitle() }
-
-// TasksTitle says "Tasks"
-// in the language of msgs.
-//
-// Sidebar tile name, Tasks page title and the title of its overview card.
-func (msgs Messages) TasksTitle() string {
-	return Catalog.Format(msgs.locale, "tasksTitle", nil)
-}
-
-// TasksTitlePlaceholder says "Title, e.g. Fix login page crash"
-// in the language the app shows.
-//
-// Dispatch Task dialog: placeholder of the title field.
-func TasksTitlePlaceholder() string { return In(i18n.Locale()).TasksTitlePlaceholder() }
-
-// TasksTitlePlaceholder says "Title, e.g. Fix login page crash"
-// in the language of msgs.
-//
-// Dispatch Task dialog: placeholder of the title field.
-func (msgs Messages) TasksTitlePlaceholder() string {
-	return Catalog.Format(msgs.locale, "tasksTitlePlaceholder", nil)
-}
-
-// TasksUntracked says "{count, plural, one {# unversioned new file} other {# unversioned new files}}"
-// in the language the app shows.
-//
-// Task detail diff line: new files not added to git.
-func TasksUntracked(count int) string { return In(i18n.Locale()).TasksUntracked(count) }
-
-// TasksUntracked says "{count, plural, one {# unversioned new file} other {# unversioned new files}}"
-// in the language of msgs.
-//
-// Task detail diff line: new files not added to git.
-func (msgs Messages) TasksUntracked(count int) string {
-	return Catalog.Format(msgs.locale, "tasksUntracked", map[string]any{"count": count})
-}
-
-// TasksViewChanges says "View Changes"
-// in the language the app shows.
-//
-// Task detail button: opens a terminal showing the worktree diff.
-func TasksViewChanges() string { return In(i18n.Locale()).TasksViewChanges() }
-
-// TasksViewChanges says "View Changes"
-// in the language of msgs.
-//
-// Task detail button: opens a terminal showing the worktree diff.
-func (msgs Messages) TasksViewChanges() string {
-	return Catalog.Format(msgs.locale, "tasksViewChanges", nil)
 }
 
 // TasksWorkDir says "Working Directory"
 // in the language the app shows.
 //
-// Dispatch Task dialog: accessibility label of the working directory
-// picker.
+// Accessibility label of the working directory mode picker.
 func TasksWorkDir() string { return In(i18n.Locale()).TasksWorkDir() }
 
 // TasksWorkDir says "Working Directory"
 // in the language of msgs.
 //
-// Dispatch Task dialog: accessibility label of the working directory
-// picker.
+// Accessibility label of the working directory mode picker.
 func (msgs Messages) TasksWorkDir() string {
 	return Catalog.Format(msgs.locale, "tasksWorkDir", nil)
-}
-
-// TasksWorktreeHint says "Each agent gets its own git worktree and branch, so changes don’t interfere. Compare and merge when they’re done."
-// in the language the app shows.
-//
-// Dispatch Task dialog: note under the workspace picker when each agent
-// gets a new worktree.
-func TasksWorktreeHint() string { return In(i18n.Locale()).TasksWorktreeHint() }
-
-// TasksWorktreeHint says "Each agent gets its own git worktree and branch, so changes don’t interfere. Compare and merge when they’re done."
-// in the language of msgs.
-//
-// Dispatch Task dialog: note under the workspace picker when each agent
-// gets a new worktree.
-func (msgs Messages) TasksWorktreeHint() string {
-	return Catalog.Format(msgs.locale, "tasksWorktreeHint", nil)
 }
 
 // TermClear says "Clear"
@@ -31081,20 +30057,6 @@ func DiscUnreadTip(count int) string { return In(i18n.Locale()).DiscUnreadTip(co
 // Tooltip of an unread count.
 func (msgs Messages) DiscUnreadTip(count int) string {
 	return Catalog.Format(msgs.locale, "discUnreadTip", map[string]any{"count": count})
-}
-
-// DiscViewTask says "View Task"
-// in the language the app shows.
-//
-// Discussion request card: open the worker's task.
-func DiscViewTask() string { return In(i18n.Locale()).DiscViewTask() }
-
-// DiscViewTask says "View Task"
-// in the language of msgs.
-//
-// Discussion request card: open the worker's task.
-func (msgs Messages) DiscViewTask() string {
-	return Catalog.Format(msgs.locale, "discViewTask", nil)
 }
 
 // DiscWorkDir says "Works in"
@@ -39043,34 +38005,6 @@ func (msgs Messages) ScreenSaverUnlockAction() string {
 	return Catalog.Format(msgs.locale, "screenSaverUnlockAction", nil)
 }
 
-// TasksTabDispatched says "Tasks"
-// in the language the app shows.
-//
-// Tasks sidebar segmented control: dispatched tasks tab.
-func TasksTabDispatched() string { return In(i18n.Locale()).TasksTabDispatched() }
-
-// TasksTabDispatched says "Tasks"
-// in the language of msgs.
-//
-// Tasks sidebar segmented control: dispatched tasks tab.
-func (msgs Messages) TasksTabDispatched() string {
-	return Catalog.Format(msgs.locale, "tasksTabDispatched", nil)
-}
-
-// TasksTabSchedules says "Schedules"
-// in the language the app shows.
-//
-// Tasks sidebar segmented control: scheduled background tasks tab.
-func TasksTabSchedules() string { return In(i18n.Locale()).TasksTabSchedules() }
-
-// TasksTabSchedules says "Schedules"
-// in the language of msgs.
-//
-// Tasks sidebar segmented control: scheduled background tasks tab.
-func (msgs Messages) TasksTabSchedules() string {
-	return Catalog.Format(msgs.locale, "tasksTabSchedules", nil)
-}
-
 // SchedTitle says "Scheduled Tasks"
 // in the language the app shows.
 //
@@ -39351,18 +38285,36 @@ func (msgs Messages) SchedMarkUnread() string {
 	return Catalog.Format(msgs.locale, "schedMarkUnread", nil)
 }
 
-// SchedOpenTask says "Open Task"
+// SchedOpenWorkspace says "Open Workspace"
 // in the language the app shows.
 //
-// Button on a run card to jump to the underlying task and worker terminal.
-func SchedOpenTask() string { return In(i18n.Locale()).SchedOpenTask() }
+// Schedules: button on a run card to open its retained isolated worktree
+// workspace when the worker terminal has already closed.
+func SchedOpenWorkspace() string { return In(i18n.Locale()).SchedOpenWorkspace() }
 
-// SchedOpenTask says "Open Task"
+// SchedOpenWorkspace says "Open Workspace"
 // in the language of msgs.
 //
-// Button on a run card to jump to the underlying task and worker terminal.
-func (msgs Messages) SchedOpenTask() string {
-	return Catalog.Format(msgs.locale, "schedOpenTask", nil)
+// Schedules: button on a run card to open its retained isolated worktree
+// workspace when the worker terminal has already closed.
+func (msgs Messages) SchedOpenWorkspace() string {
+	return Catalog.Format(msgs.locale, "schedOpenWorkspace", nil)
+}
+
+// SchedUnsupported says "The daemon on this host is older and does not support scheduled tasks yet."
+// in the language the app shows.
+//
+// Schedules: shown when the connected daemon does not advertise
+// schedules.v1.
+func SchedUnsupported() string { return In(i18n.Locale()).SchedUnsupported() }
+
+// SchedUnsupported says "The daemon on this host is older and does not support scheduled tasks yet."
+// in the language of msgs.
+//
+// Schedules: shown when the connected daemon does not advertise
+// schedules.v1.
+func (msgs Messages) SchedUnsupported() string {
+	return Catalog.Format(msgs.locale, "schedUnsupported", nil)
 }
 
 // SchedNextRun says "Next: {at, date, ::MMMd} {at, date, ::jm}"

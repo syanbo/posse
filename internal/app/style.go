@@ -483,7 +483,7 @@ var spaceScale = []float32{0, 2, 4, 6, 8, 12, 16, 20, 24, 32}
 
 const (
 	cardPad       = 16
-	pageGap       = 12 // 任务页的外边距、栏间距与卡片间距一致
+	pageGap       = 12 // 定时任务、历史等页面的外边距、栏间距与卡片间距一致
 	treeIndent    = 16
 	hairline      = 0.5 // 分隔线的粗细：2 倍屏上一个物理像素，1pt 显粗；对齐时要让出它
 	focusRing     = 1   // 聚焦框的粗细：要一眼看得见，不跟着分隔线变细
@@ -1221,48 +1221,6 @@ func vline(c *ui.Context) ui.Element {
 	return ui.Box(c).Width(hairline).Shrink(0).Background(colors(c.Theme()).line)
 }
 
-// composer 是一体的输入区：圆角框里是输入，右下角是发送按钮，sendMessage 的键（⌘↩）也能发送；聚焦时描边换成焦点色。
-// 它自己就是框，外面不再套卡片。返回这一帧是否要发送（内容不为空）。
-func (a *app) composer(c *ui.Context, value *string, placeholder, verb string, multiline bool) bool {
-	t := c.Theme()
-	box := ui.Column(c).Radius(rComposer).Background(colors(t).card).Padding(12, 12, 12, 16).Gap(6)
-	sent := false
-	var in ui.Element
-	box.Children(func() {
-		if multiline {
-			in = ui.TextAreaBase(c, value).Placeholder(placeholder).Label(placeholder).Height(sz(64)).FontSize(fsBody)
-		} else {
-			in = ui.TextInputBase(c, value).Placeholder(placeholder).Label(placeholder).FontSize(fsBody).Padding(4, 0)
-			sent = in.Submitted()
-			// 单行输入框自己不用 ↑↓，没人接时会落到页面上（任务页拿它换任务）：在框里打字时按到不该换走页面
-			in.Shortcut(0, ui.KeyUp)
-			in.Shortcut(0, ui.KeyDown)
-		}
-		// 中文输入法拼字时的回车是确认拼写，不是发送
-		sent = (sent || a.pressedIn(in, "sendMessage")) && !in.Composing()
-		ui.Row(c).Justify(ui.End).Children(func() {
-			empty := strings.TrimSpace(*value) == ""
-			if discSendButton(c, verb, a.withKey(verb, "sendMessage"), empty).Clicked() && !empty {
-				sent = true
-			}
-		})
-	})
-	composerFocus(c, box, in.Focused())
-	return sent && strings.TrimSpace(*value) != ""
-}
-
-// composerFocus 画独立发送框的聚焦描边。
-func composerFocus(c *ui.Context, box ui.Element, focused bool) {
-	t := c.Theme()
-	if focused {
-		// 外框和平时一样宽（不挤动内容），再往里描一圈，合起来是 focusRing
-		box.Border(hairline, t.Focus).InsetShadow(0, 0, 0, focusRing-hairline, t.Focus)
-	} else {
-		// 平时画一圈和底同色、看不见的框，和聚焦时一样大
-		elevCard(c, box).Border(hairline, colors(t).card)
-	}
-}
-
 // discComposerSurface 是群聊底部圆角输入卡：深色用 raised 轻抬，浅色用 band 柔底，聚焦时等宽切换焦点色不挤动布局。
 func discComposerSurface(c *ui.Context, box ui.Element, focused bool) {
 	t, p := c.Theme(), colors(c.Theme())
@@ -1336,14 +1294,6 @@ func (a *app) wsIcon(w *workspace) *ui.SVG {
 		return iconScratch
 	}
 	if a.isWorktree(w) {
-		return iconBranch
-	}
-	return iconFolder
-}
-
-// workspaceIcon 是工作区的图标：worktree 是分支，其余是文件夹。
-func workspaceIcon(kind string) *ui.SVG {
-	if kind == "worktree" {
 		return iconBranch
 	}
 	return iconFolder

@@ -33,8 +33,8 @@ func TestHostNavigationModuleOwners(t *testing.T) {
 			}
 			b.openBoard(id)
 			a.openBoard(taskBoardID)
-			if v.active.Load() != b || !b.taskHome || b.selected != taskBoardID || a.taskHome {
-				t.Fatal("tasks changed the wrong host")
+			if v.active.Load() != b || !b.sched.home || b.selected != taskBoardID || a.sched.home {
+				t.Fatal("schedules changed the wrong host")
 			}
 			b.openBoard(id)
 			a.openChat(appL(), false)
@@ -249,7 +249,7 @@ func TestHostNavigationLocalDevicePageRoundTrip(t *testing.T) {
 }
 
 func TestHostNavigationNewMenu(t *testing.T) {
-	for _, label := range []string{"新建工作区…", "派发任务…", "连接手机…"} {
+	for _, label := range []string{"新建工作区…", "连接手机…"} {
 		t.Run(label, func(t *testing.T) {
 			k, a, b, _, _, _ := connectionFixture(t)
 			v := k.views
@@ -270,6 +270,9 @@ func TestHostNavigationNewMenu(t *testing.T) {
 				t.Fatal(err)
 			}
 			settle(tt)
+			if _, ok := tt.Find("派发任务…"); ok {
+				t.Fatal("dispatch task item must be removed from New menu")
+			}
 			if v.active.Load() != a {
 				t.Fatal("collecting menu items switched host")
 			}
@@ -285,10 +288,6 @@ func TestHostNavigationNewMenu(t *testing.T) {
 			case "新建工作区…":
 				if v.active.Load() != b || !b.creating || b.newRequest.app != b || b.newProject != "Remote project" || a.creating {
 					t.Fatal("workspace form used local host")
-				}
-			case "派发任务…":
-				if v.active.Load() != b || !b.dispatching || b.dWorkspace != "Remote project/main" || a.dispatching {
-					t.Fatal("dispatch form used local host")
 				}
 			case "连接手机…":
 				if !a.settingsOpen() || a.settingsRoute() != settingsRouteMobile || v.target != b {

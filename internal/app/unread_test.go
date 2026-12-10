@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"posse/internal/agent"
-	"posse/locales"
 )
 
 func TestUnreadStatus(t *testing.T) {
@@ -93,18 +92,5 @@ func TestBackgroundWaitStatusAndTaskGlyph(t *testing.T) {
 	if runRank(agent.StatusWorking) <= runRank(statusBackground) || runRank(statusBackground) <= runRank(agent.StatusStarting) {
 		t.Fatalf("unexpected runRank order: working=%d bg=%d starting=%d",
 			runRank(agent.StatusWorking), runRank(statusBackground), runRank(agent.StatusStarting))
-	}
-	// 运行中的任务 worker 挂起定时器时：未读先显示铃铛，已读显示时钟与「后台等待」短文案。
-	unreadBG := bgTerm
-	unreadBG.Unread = true
-	if g := taskGlyph(taskInfo{Status: "running", Terminal: &unreadBG}); g != statusUnread {
-		t.Fatalf("taskGlyph(unread running bg worker) = %q, want unread", g)
-	}
-	if g := taskGlyph(taskInfo{Status: "running", Terminal: &bgTerm}); g != statusBackground {
-		t.Fatalf("taskGlyph(running bg worker) = %q, want background", g)
-	}
-	m := locales.In("zh-Hans")
-	if got := taskStatusText(m, taskInfo{Status: "running", Terminal: &bgTerm}); got != m.TasksStatusBackground() {
-		t.Fatalf("taskStatusText(read bg worker) = %q, want %q", got, m.TasksStatusBackground())
 	}
 }

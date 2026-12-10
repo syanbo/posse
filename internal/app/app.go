@@ -90,17 +90,6 @@ type navTarget struct{ ws, term string }
 // wsRepo 是多仓库 worktree 工作区里的一个仓库：在工作区里的相对路径和它的基准分支。
 type wsRepo struct{ Path, Base string }
 
-// repoBases 是各仓库的基准分支，去重后连起来，写在"相对 …"里。
-func repoBases(repos []wsRepo) string {
-	var bases []string
-	for _, r := range repos {
-		if !slices.Contains(bases, r.Base) {
-			bases = append(bases, r.Base)
-		}
-	}
-	return strings.Join(bases, ", ")
-}
-
 type workspace struct {
 	ID, ProjectID, Name, Path, Kind, Branch, BaseRef, Project, Label string
 	Terminals                                                        []terminalInfo
@@ -114,32 +103,9 @@ type workspace struct {
 }
 
 type taskInfo struct {
-	ID, Title, Spec, Coordinator, WorkspaceID, Worker, Agent, BotID, RoleName, Permission, Status, Summary, Report string
-	DiscussionID                                                                                                   string // 讨论成员的专用 worker：在讨论里追加，不在任务页
-	ScheduleID                                                                                                     string // 定时任务专属 worker：由定时收件箱统一通知
-	Workspace, WorkspaceKind, Branch, BaseRef                                                                      string
-	Repos                                                                                                          []wsRepo
-	CreatedAt                                                                                                      time.Time
-	EndedAt                                                                                                        *time.Time
-	Terminal                                                                                                       *terminalInfo
-	Questions                                                                                                      int
-}
-
-type taskMessage struct {
-	ID, TaskID, Kind, Body, ReplyTo string
-	CreatedAt                       time.Time
-}
-
-// taskDetail 是选中任务的完整内容。
-type taskDetail struct {
-	taskInfo
-	Messages []taskMessage
-}
-
-// worktreeDiff 是 worktree 相对基准分支的改动统计。
-type worktreeDiff struct {
-	Commits, Files, Insertions, Deletions, Untracked int
-	Dirty                                            bool
+	ID, Title, Coordinator, Worker, Status string
+	DiscussionID                           string // 讨论成员的专用 worker
+	ScheduleID                             string // 定时任务专属 worker：由定时收件箱统一通知
 }
 
 type daemonStatus struct {
@@ -249,7 +215,6 @@ type app struct {
 	// linkHandles 是跨工作区连线要定位的行（会话按终端 ID，工作区列表按 "list:"+项目 ID）。
 	// 一直复用同一个：Handle 每绑定一次就在窗口里登记一条、窗口关了才清，每帧新建会越积越多
 	linkHandles map[string]*ui.Handle
-	sorted      []taskInfo        // 任务总览的顺序，见 sortTasks
 	workerTitle map[string]string // worker 终端 ID → 任务标题，标签页和侧栏上显示
 	coordOf     map[string]string // worker 终端 ID → 派发它的终端（用户派发的没有），侧栏把 worker 排在它下面
 	runningFor  map[string]int    // 派发方终端 ID → 它还在进行中的任务数
@@ -276,19 +241,17 @@ type app struct {
 	lastStatus     map[string]string     // 终端 ID → 上次看到的 agent 状态，用于通知
 	badge          int                   // Dock 角标现在显示的数，只由窗口 owner 持有
 	setBadge       func(int)             // 测试替换系统角标输出，nil 时调用 MyGo
-	lastTask       map[string]string     // 任务 ID → 上次看到的状态和待回复数，用于通知
 	// 轮询上次交给界面的数据，没变就不更新界面；refreshMu 保护
 	workspaceHeads workspaceHeadCache
 	lastPoll       *pollResult
 	lastPollClient *client.Client       // 换身份后的首轮必须重新提交，旧回调可能在主线程排队时失效
-	diffAt         map[string]time.Time // worktree 工作区 ID → 上次统计改动的时间
 	paneGone       map[string]time.Time // 分栏里记着、列表里不见了的终端 → 第一次不见的时间（prunePanes）
 	paneDue        atomic.Bool          // paneGone 里有等着到期的：轮询结果没变、不走 apply 时轮询也在界面线程上跑一次 prunePanes
 	termAt         time.Time            // 上次统计终端内存的时间（轮询协程里用）
 	lastTerm       int64
 	pollForce      atomic.Bool   // 下一次轮询无论有没有变化都交给界面
 	pollWake       chan struct{} // 切回本机或热交接后立刻唤醒轮询，不等下一个 1 秒周期
-	refreshQueued  atomic.Bool   // selectTask 排的那次轮询还没开始
+	refreshQueued  atomic.Bool   // selectSchedule 排的那次轮询还没开始
 	// shade 是窗口上一帧的深浅：0 还没画过，1 浅色，2 深色；轮询报给常驻进程（statusParams）
 	shade atomic.Int32
 	// panes 是主区域每格接入的终端（下标同 cols，选中的不是终端的格为 nil）；pane 是焦点所在的格
@@ -332,25 +295,11 @@ type app struct {
 	state        uiState         // 写进 ui.json 的界面状态
 	webHist      webHistoryStore // 网页与本地 HTML 访问历史（$POSSE_HOME/web-history.json）
 
-	// 任务总览
-	taskHome bool // 只要总览：不自动打开上次看的任务
-	taskTab  int  // 任务页顶部分段：0 派发任务，1 定时任务
-	sched    schedulesView
-	specMD   struct {
-		src    string
-		blocks []mdBlock
-	} // 任务说明解析好的 Markdown，见 specMarkdown
-	taskListState ui.ListState             // 任务侧栏的虚拟列表
-	taskScroll    string                   // 方向键换到的任务：列表建到它时滚进视野
-	taskSel       string                   // 选中的任务 ID
-	lastWS        string                   // 上次选中的工作区：关掉任务、历史等页面后回到这里
-	detail        *taskDetail              // 选中任务的消息等完整内容
-	diffs         map[string]*worktreeDiff // worktree 工作区 ID → 改动统计
-	replyText     string
-	noteText      string
-	// wantTask 由界面线程写、轮询协程读：总览里正在看哪个任务
+	// 定时任务
+	sched  schedulesView
+	lastWS string // 上次选中的工作区：关掉定时任务、历史等页面后回到这里
+	// wantSched 由界面线程写、轮询协程读：当前正在看哪个定时任务详情
 	wantMu    sync.Mutex
-	wantTask  string
 	wantSched string
 
 	history            historyView
@@ -517,18 +466,6 @@ type app struct {
 	// overBranchButton 是指针是否在状态栏的分支按钮上，作用同 overPanelButton
 	overBranchButton bool
 
-	// 派发任务对话框
-	dispatching  bool
-	dWorkspace   string // 工作区显示名
-	dTitle       string
-	dSpec        string
-	dBotID       string                     // 可选：绑定的全局角色 ID（空为自选引擎）
-	dAgents      map[string]bool            // 勾选了的 agent
-	dLaunch      map[string]agentLaunchPref // 派发弹窗按 agent 暂存的本次模型/档位/快速覆写（不回写全局记忆）
-	dLaunchAgent string                     // 派发弹窗当前打开配置浮层的 agent
-	dMode        int                        // 0 当前目录，1 各自新建 worktree
-	dBranch      string
-
 	// 新建工作区对话框
 	creating      bool
 	newRequest    appRequest
@@ -633,7 +570,7 @@ func agentTitles(agents []string) []string {
 	return out
 }
 
-// taskBoardID 是侧栏里"任务"一项的 ID；工作区 ID 都以 w_ 开头，不会冲突。
+// taskBoardID 是侧栏里"定时任务"模块在 ui.json 中的持久化 ID（保留历史键值 "tasks" 兼容已有排序）；工作区 ID 都以 w_ 开头，不会冲突。
 const taskBoardID = "tasks"
 
 const defaultFontSize = 14
@@ -755,13 +692,11 @@ func Run(c *client.Client) error {
 			if a.screenSaverActive() {
 				return
 			}
-			// 通知 ID 形如 posse:<工作区>:<终端>、posse-task:<任务> 或 posse-disc:<讨论>
+			// 通知 ID 形如 posse:<工作区>:<终端>、posse-sched:<定时任务>:<运行> 或 posse-disc:<讨论>
 			parts := strings.Split(id, ":")
 			switch {
 			case len(parts) == 3 && parts[0] == "posse":
 				a.win.Update(func() { a.openTerminal(parts[1], parts[2]) })
-			case len(parts) == 2 && parts[0] == "posse-task":
-				a.win.Update(func() { a.openTask(parts[1]) })
 			case len(parts) == 3 && parts[0] == "posse-sched":
 				a.win.Update(func() { a.openSchedule(parts[1]) })
 			case len(parts) == 2 && parts[0] == "posse-disc":
@@ -897,9 +832,6 @@ type pollResult struct {
 	daemonMB    string
 	selfMB      string
 	totalMB     string
-	detail      *taskDetail
-	diff        *worktreeDiff
-	diffFor     string
 	daemonKB    int64
 	selfKB      int64
 	termKB      int64
@@ -991,23 +923,6 @@ func (a *app) refreshRequest(q appRequest) {
 	if err == nil {
 		a.pollGitTraceRequest(ctx, st.GitTraceSeq, q)
 	}
-	// 总览里选中的任务：拉完整内容，worktree 的改动统计每 5 秒更新一次
-	if id := a.wantedTask(); err == nil && id != "" {
-		var d taskDetail
-		if q.invoke(ctx, "task.show", map[string]any{"task": id}, &d) == nil {
-			r.detail = &d
-			if d.WorkspaceKind == "worktree" && time.Since(a.diffAt[d.WorkspaceID]) > 5*time.Second {
-				var w worktreeDiff
-				if q.invoke(ctx, "workspace.diff", map[string]any{"workspace": d.WorkspaceID}, &w) == nil {
-					if a.diffAt == nil {
-						a.diffAt = map[string]time.Time{}
-					}
-					a.diffAt[d.WorkspaceID] = time.Now()
-					r.diff, r.diffFor = &w, d.WorkspaceID
-				}
-			}
-		}
-	}
 	if !q.current() {
 		return
 	}
@@ -1021,11 +936,6 @@ func (a *app) refreshRequest(q appRequest) {
 			r.err = a.staleDaemonError(appL(), r.daemonInfo, err)
 		}
 	} else {
-		for id := range a.diffAt {
-			if !slices.ContainsFunc(r.workspaces, func(w workspace) bool { return w.ID == id }) {
-				delete(a.diffAt, id)
-			}
-		}
 		self := int64(procmem.Footprint(os.Getpid()) >> 10)
 		// 终端的进程树每 5 秒统计一次：几十个进程，几毫秒。窗口隐藏或最小化时底栏看不见，不统计；
 		// 问窗口状态要切到主线程等它，所以也是 5 秒才问一次
@@ -1042,10 +952,6 @@ func (a *app) refreshRequest(q appRequest) {
 		if !q.client.Remote {
 			a.autoUpgrade(r.daemonInfo)
 		}
-	}
-	// 改动统计只在拉到时才有，没拉到时沿用上次的，不算变化
-	if r.diff == nil && a.lastPoll != nil && a.lastPoll.diffFor != "" {
-		r.diff, r.diffFor = a.lastPoll.diff, a.lastPoll.diffFor
 	}
 	if !q.current() {
 		return
@@ -1098,13 +1004,6 @@ func (a *app) refreshRequest(q appRequest) {
 		if r.schedOK {
 			a.applySchedules(slices.Clone(r.schedules), r.schedDetail)
 		}
-		if r.detail != nil && r.detail.ID == a.taskSel {
-			a.detail = r.detail
-		}
-		if r.diff != nil {
-			a.diffs[r.diffFor] = r.diff
-		}
-		a.pruneDiffs()
 		if !a.remoteHost() {
 			a.invalidatePluginDeviceWindows()
 			if a == a.windowOwner() {
@@ -1127,18 +1026,6 @@ func samePoll(x, y *pollResult) bool {
 func isDialError(err error) bool {
 	var op *net.OpError
 	return errors.As(err, &op) && op.Op == "dial"
-}
-
-func (a *app) wantedTask() string {
-	a.wantMu.Lock()
-	defer a.wantMu.Unlock()
-	return a.wantTask
-}
-
-func (a *app) setWantedTask(id string) {
-	a.wantMu.Lock()
-	a.wantTask = id
-	a.wantMu.Unlock()
 }
 
 // apply 在主线程更新状态，并为状态变化发通知。
@@ -1219,7 +1106,7 @@ func (a *app) apply(ps []project, ws []workspace) {
 	for _, p := range ps {
 		a.sectionOpenPtr(p.ID)
 	}
-	// 只在选中的工作区被删掉时换到第一个；任务、历史、手机、设置、群聊和尚未建盘的虚拟草稿页不是工作区，要保留
+	// 只在选中的工作区被删掉时换到第一个；定时任务、历史、手机、设置、群聊和尚未建盘的虚拟草稿页不是工作区，要保留
 	if a.selected == chatVirtualID {
 		if w := a.chatWorkspace(); w != nil {
 			a.selected = w.ID
@@ -1276,15 +1163,6 @@ func (a *app) indexWorkspaces() {
 	}
 	a.indexRemoteWorkers()
 	a.pruneLinkHandles()
-}
-
-// pruneDiffs 去掉已经不在的工作区的改动统计。
-func (a *app) pruneDiffs() {
-	for id := range a.diffs {
-		if a.workspace(id) == nil {
-			delete(a.diffs, id)
-		}
-	}
 }
 
 func (a *app) noticeStatus(w workspace, t terminalInfo) {

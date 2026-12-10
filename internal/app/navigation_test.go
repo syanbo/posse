@@ -91,28 +91,27 @@ func TestNavigationConnectionErrorWithoutSidebar(t *testing.T) {
 	}
 }
 
-func TestTaskListVirtualized(t *testing.T) {
+func TestScheduleListVirtualized(t *testing.T) {
 	a := previewApp(t)
 	now := time.Now()
-	a.tasks = nil
+	a.sched.list = nil
 	for i := range 80 {
-		a.tasks = append(a.tasks, taskInfo{
-			ID:        fmt.Sprintf("bulk-%03d", i),
-			Title:     fmt.Sprintf("bulk-task-%03d", i),
-			Agent:     "codex",
-			Workspace: "Apps/main",
-			Status:    "done",
-			CreatedAt: now.Add(-time.Duration(i) * time.Minute),
-		})
+		var s scheduleInfo
+		s.ID = fmt.Sprintf("bulk-%03d", i)
+		s.Name = fmt.Sprintf("bulk-sched-%03d", i)
+		s.Expr = "0 9 * * *"
+		s.Agent = "codex"
+		s.CreatedAt = now.Add(-time.Duration(i) * time.Minute)
+		s.WorkspaceName = "Apps/main"
+		a.sched.list = append(a.sched.list, s)
 	}
-	a.indexTasks()
-	a.selected, a.taskHome = taskBoardID, true
+	a.selected, a.sched.home = taskBoardID, true
 	tt := newPreviewTesterSize(a, true, 900, 700)
-	if _, ok := tt.Find("bulk-task-000"); !ok {
-		t.Fatal("first task missing")
+	if _, ok := tt.Find("bulk-sched-000"); !ok {
+		t.Fatal("first schedule missing")
 	}
-	if _, ok := tt.Find("bulk-task-079"); ok {
-		t.Fatal("offscreen task was built")
+	if _, ok := tt.Find("bulk-sched-079"); ok {
+		t.Fatal("offscreen schedule was built")
 	}
 }
 
@@ -168,11 +167,11 @@ func TestModuleSwitchSidebarNoSlide(t *testing.T) {
 	}
 }
 
-// 任务、历史和工作区一样有模块侧栏：列表在侧栏里，开关能收起，切过去不滑动。
+// 定时任务、历史和工作区一样有模块侧栏：列表在侧栏里，开关能收起，切过去不滑动。
 func TestTaskAndHistorySidebar(t *testing.T) {
 	a := previewApp(t)
 	tt := newPreviewTester(a, true)
-	for _, page := range []string{"任务", "历史"} {
+	for _, page := range []string{"定时任务", "历史"} {
 		if err := tt.Click(page); err != nil {
 			t.Fatal(err)
 		}
@@ -301,10 +300,10 @@ func TestNavigationDragReorderAndGaplessDrop(t *testing.T) {
 		tt.Frame()
 	}
 
-	// 1. 主分组内向下拖：把「任务」拖到「历史」下方 2px 的边缘里，应成功换位
-	task, ok := tt.Find("任务")
+	// 1. 主分组内向下拖：把「定时任务」拖到「历史」下方 2px 的边缘里，应成功换位
+	task, ok := tt.Find("定时任务")
 	if !ok {
-		t.Fatal("task tile missing")
+		t.Fatal("schedule tile missing")
 	}
 	hist, ok := tt.Find("历史")
 	if !ok {
@@ -316,22 +315,22 @@ func TestNavigationDragReorderAndGaplessDrop(t *testing.T) {
 		t.Fatalf("after gap drop NavigationOrder = %v, want %v", a.state.NavigationOrder, wantMain)
 	}
 
-	// 1b. 主分组内向上拖：把「任务」拖回「历史」上，不能在同帧重复构建目标或排错，且渲染位置立刻生效
-	task, _ = tt.Find("任务")
+	// 1b. 主分组内向上拖：把「定时任务」拖回「历史」上，不能在同帧重复构建目标或排错，且渲染位置立刻生效
+	task, _ = tt.Find("定时任务")
 	hist, _ = tt.Find("历史")
 	drag(task.X+task.W/2, task.Y+task.H/2, hist.X+hist.W/2, hist.Y-2)
 	wantMainUp := []string{taskBoardID, historyBoardID, rolesBoardID, skillsBoardID}
 	if !slices.Equal(a.state.NavigationOrder, wantMainUp) {
 		t.Fatalf("after upward drop NavigationOrder = %v, want %v", a.state.NavigationOrder, wantMainUp)
 	}
-	taskAfter, _ := tt.Find("任务")
+	taskAfter, _ := tt.Find("定时任务")
 	histAfter, _ := tt.Find("历史")
 	if !(taskAfter.Y < histAfter.Y) {
-		t.Fatalf("after upward drop expected 任务 above 历史: task=%v hist=%v", taskAfter, histAfter)
+		t.Fatalf("after upward drop expected 定时任务 above 历史: task=%v hist=%v", taskAfter, histAfter)
 	}
 
 	// 2. 跨分组（主分组拖到次级分组「技能」）：不应改变顺序
-	task, _ = tt.Find("任务")
+	task, _ = tt.Find("定时任务")
 	skills, ok := tt.Find("技能")
 	if !ok {
 		t.Fatal("skills tile missing")

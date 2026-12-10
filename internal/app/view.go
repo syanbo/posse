@@ -48,7 +48,6 @@ func (a *app) build(c *ui.Context) {
 	sideBg, _, canvasBg := chromeColors(c, owner.state.ThemeMaterial)
 	board := a.selected == taskBoardID
 	if !board {
-		a.setWantedTask("")
 		a.setWantedSchedule("")
 	}
 	if a.activeDiscKey() == "" {
@@ -213,7 +212,7 @@ func (a *app) build(c *ui.Context) {
 			contentCol.Children(func() {
 				switch {
 				case board:
-					a.taskBoard(c)
+					a.scheduleBoard(c)
 				case a.selected == historyBoardID:
 					a.historyBoard(c)
 				case isDiscKey(a.selected):
@@ -292,7 +291,6 @@ func (a *app) build(c *ui.Context) {
 	}
 	a.newWorkspaceDialog(c)
 	a.historyResumeDialog(c)
-	a.dispatchDialog(c)
 	a.scheduleDialog(c)
 	a.newDiscussionDialog(c)
 	a.editDiscussionDialog(c)
@@ -584,7 +582,7 @@ func (a *app) zoomActiveView(w *workspace, step float32) {
 		}
 	}
 	size, def, setSize := a.fontSize, float32(defaultFontSize), a.setFontSize
-	if a.activeFilesView(w) != nil || a.skillFileActive() || a.selected == historyBoardID && a.history.detail != nil || a.selected == taskBoardID && a.task(a.taskSel) != nil && !a.taskHome || a.parkedPreviewFocused(w) && a.parkedPreview.detail != nil {
+	if a.activeFilesView(w) != nil || a.skillFileActive() || a.selected == historyBoardID && a.history.detail != nil || a.parkedPreviewFocused(w) && a.parkedPreview.detail != nil {
 		size, def, setSize = a.editorSize, defaultEditorFontSize, a.setEditorFontSize
 	}
 	if step == 0 {
@@ -594,19 +592,20 @@ func (a *app) zoomActiveView(w *workspace, step float32) {
 	}
 }
 
-// isBoard 报告选中的是不是任务、历史、技能或临时预览这几个不属于工作区的页面。
+// isBoard 报告选中的是不是定时任务、历史、技能或临时预览这几个不属于工作区的页面。
 func isBoard(id string) bool {
 	return id == taskBoardID || id == historyBoardID || id == skillsBoardID || id == previewBoardID
 }
 
-// closeBoard 关掉当前的任务、历史、群聊或临时预览页，回到上次看的工作区，放掉页面读进来的内容；
+// closeBoard 关掉当前的定时任务、历史、群聊或临时预览页，回到上次看的工作区，放掉页面读进来的内容；
 // 再打开时重新读。
 func (a *app) closeBoard() {
 	switch a.selected {
 	case historyBoardID:
 		a.releaseHistory()
 	case taskBoardID:
-		a.detail, a.taskSel, a.taskHome, a.taskScroll = nil, "", false, ""
+		a.sched.detail, a.sched.sel, a.sched.home, a.sched.scroll = nil, "", false, ""
+		a.setWantedSchedule("")
 	case skillsBoardID:
 		a.releaseSkills()
 	}
@@ -817,7 +816,7 @@ func (a *app) sidebarWithOpacity(c *ui.Context, opacity float32) {
 		defer a.sidebarNotices(c)
 		switch a.selected {
 		case taskBoardID:
-			a.taskSidebar(c)
+			a.scheduleSidebar(c)
 			return
 		case historyBoardID:
 			a.historySidebar(c)
@@ -876,7 +875,7 @@ func (a *app) sidebarKeys(nav ui.Element) {
 		}
 		if to >= 0 {
 			if a.navOrder[to].ws == taskBoardID {
-				a.showTaskHome()
+				a.showScheduleHome()
 			}
 			a.selected = a.navOrder[to].ws
 			if term := a.navOrder[to].term; term != "" {
@@ -2387,14 +2386,20 @@ func (a *app) sessionButtons(c *ui.Context, cur *terminalInfo, rightmost bool) {
 	col.Opacity(col.AnimateTo("fade", opacity, ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut}))
 	col.Children(func() {
 		// 这一列的按钮不带悬停提示：它们贴着终端内容，提示会盖住旁边的字
-		// agent 派发的 worker 回到派发方的会话，派发方终端不在了才回任务页；用户派发的回任务页
+		// worker 按来源返回：agent 派发的回到派发方会话，群聊成员回到群聊，定时任务回到对应定时任务
 		if task != nil {
 			if w, coord := a.coordinatorTerminal(task); coord != nil {
 				if quietIconButton(c.Key("back-to-task"), iconTasks, L(c).TabBackToDispatcher(), buttonBox(), iconSize).Clicked() {
 					a.openTerminal(w.ID, coord.ID)
 				}
-			} else if quietIconButton(c.Key("back-to-task"), iconTasks, L(c).TabBackToTask(), buttonBox(), iconSize).Clicked() {
-				a.openTask(task.ID)
+			} else if task.DiscussionID != "" && a == a.windowOwner() {
+				if quietIconButton(c.Key("back-to-task"), iconDiscussion, L(c).DiscOpen(), buttonBox(), iconSize).Clicked() {
+					a.openDiscussion(task.DiscussionID)
+				}
+			} else if task.ScheduleID != "" {
+				if quietIconButton(c.Key("back-to-task"), iconSchedule, L(c).SchedTitle(), buttonBox(), iconSize).Clicked() {
+					a.openSchedule(task.ScheduleID)
+				}
 			}
 		}
 		if media.Supported(cur.Agent) {

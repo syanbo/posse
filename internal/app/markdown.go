@@ -98,7 +98,7 @@ type mdItem struct {
 	check  int8 // 任务列表：0 不是任务项，1 未完成，2 已完成
 }
 
-// parseMarkdown 解析历史页、任务页里 agent 写的 Markdown：其中的 HTML 照原文显示，agent 在正文里提到的标签不会被吃掉。
+// parseMarkdown 解析历史页、群聊里 agent 写的 Markdown：其中的 HTML 照原文显示，agent 在正文里提到的标签不会被吃掉。
 func parseMarkdown(src string) []mdBlock { return parseMarkdownWith(src, false) }
 
 // parseMarkdownDoc 解析文件预览的 Markdown：照 GitHub 解释其中的 HTML（README 常用它居中、排图、做表格）。

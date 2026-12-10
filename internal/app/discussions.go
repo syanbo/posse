@@ -2079,9 +2079,6 @@ func (a *app) execCard(c *ui.Context, d *discDetail, x discExec, showMember bool
 				if d.alive(x) && pressable(compactButton(c, m.DiscOpenTerminal())).Clicked() {
 					a.openDiscWorkerTerminal(x.WorkspaceID, x.Worker)
 				}
-				if x.TaskID != "" && a.task(x.TaskID) != nil && pressable(compactButton(c, m.DiscViewTask())).Clicked() {
-					a.openTask(x.TaskID)
-				}
 				switch x.State {
 				case "queued", "blocked":
 					if x.State == "queued" && (!d.info.Mirror || accept == "accepted") && d.isFirstPendingForMember(x.Member, x.ID) {
@@ -2124,7 +2121,7 @@ func (a *app) execCard(c *ui.Context, d *discDetail, x discExec, showMember bool
 	})
 }
 
-// execLine 是收成一行的执行状态：状态、耗时，后面跟着能点的过程、打开终端、查看任务（文字链接，不是按钮）。
+// execLine 是收成一行的执行状态：状态、耗时，后面跟着能点的过程与打开终端（文字链接，不是按钮）。
 func (a *app) execLine(c *ui.Context, d *discDetail, x discExec, name, text, glyph string, mine, showMember bool) {
 	t, m := c.Theme(), L(c)
 	b := &a.disc
@@ -2175,9 +2172,6 @@ func (a *app) execLine(c *ui.Context, d *discDetail, x discExec, name, text, gly
 			}
 			if d.alive(x) && link("open-", m.DiscOpenTerminal()) {
 				a.openDiscWorkerTerminal(x.WorkspaceID, x.Worker)
-			}
-			if x.TaskID != "" && a.task(x.TaskID) != nil && link("task-", m.DiscViewTask()) {
-				a.openTask(x.TaskID)
 			}
 		})
 		if traceOpen {

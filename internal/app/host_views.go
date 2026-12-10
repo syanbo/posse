@@ -21,8 +21,7 @@ func newHostApp(c *client.Client, home string) *app {
 	a := &app{
 		c: c, home: home, state: loadUIState(home),
 		activeTerm: map[string]string{}, sectionsOpen: map[string]*bool{},
-		lastStatus: map[string]string{}, lastTask: map[string]string{},
-		diffs: map[string]*worktreeDiff{}, fontSize: defaultFontSize,
+		lastStatus: map[string]string{}, fontSize: defaultFontSize,
 		pollWake: make(chan struct{}, 1),
 	}
 	a.selected, a.revealSel = a.state.Selected, true
@@ -177,7 +176,7 @@ func (v *hostViews) show(id string) bool {
 	old.detachSkillRun()
 	old.unsavedSeq++
 	old.cancelConfirmation()
-	old.confirming, old.creating = false, false
+	old.confirming, old.creating, old.sched.editing = false, false, false
 	old.confirmDo, old.confirmAltDo = nil, nil
 	old.promptDlg, old.unsaved, old.branchPop = nil, nil, nil
 	old.chatPicker = nil
@@ -189,7 +188,7 @@ func (v *hostViews) show(id string) bool {
 	old.closeTargetDirectory()
 	old.closeImages()
 	old.closeDockedPluginSurface()
-	old.setWantedTask("")
+	old.setWantedSchedule("")
 	old.setWantedDisc("", 0)
 	old.setHistoryVisible(false)
 	old.mobile.statusPopOpen = false

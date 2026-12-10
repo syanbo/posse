@@ -10,44 +10,6 @@ import (
 	"posse/internal/history"
 )
 
-// 一体输入区：拼字过程中、确认候选字都不发送，⌘↩ 发送，空的不发送。
-// 拼字时按的回车在 macOS 上由输入法拿去确认候选字（见 mygo 的 Element.Composing），不会到这里。
-func TestComposer(t *testing.T) {
-	for _, multiline := range []bool{false, true} {
-		var value string
-		sent := 0
-		a := &app{}
-		tt := newTester(func(c *ui.Context) {
-			if a.composer(c, &value, "说点什么", "发送", multiline) {
-				sent++
-				value = ""
-			}
-		}, 600, 200)
-		tt.Frame()
-		if err := tt.Click("说点什么"); err != nil {
-			t.Fatal(err)
-		}
-		tt.Compose("ni", 2)
-		tt.Frame()
-		tt.Type("你")
-		tt.Type("好")
-		tt.Frame()
-		if sent != 0 || value != "你好" {
-			t.Fatalf("multiline=%v: sent=%d value=%q while typing", multiline, sent, value)
-		}
-		tt.Key(ui.Cmd, ui.KeyEnter)
-		tt.Frame()
-		if sent != 1 || value != "" {
-			t.Fatalf("multiline=%v: ⌘↩ sent=%d value=%q", multiline, sent, value)
-		}
-		tt.Key(ui.Cmd, ui.KeyEnter)
-		tt.Frame()
-		if sent != 1 {
-			t.Fatalf("multiline=%v: sent empty", multiline)
-		}
-	}
-}
-
 // 连续的工具调用折成一行，点开后逐条列出；命中搜索的工具消息所在的组自动展开
 func TestTranscriptToolRuns(t *testing.T) {
 	d := &historyDetail{Messages: []history.Message{
@@ -266,7 +228,7 @@ func TestPointerCursor(t *testing.T) {
 	if c := at("zsh"); c != ui.CursorPointer {
 		t.Errorf("tab cursor = %v", c)
 	}
-	if c := at("任务"); c != ui.CursorPointer {
+	if c := at("定时任务"); c != ui.CursorPointer {
 		t.Errorf("sidebar row cursor = %v", c)
 	}
 	// 拖项目排序时是抓握的手
