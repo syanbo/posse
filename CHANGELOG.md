@@ -3,6 +3,16 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.78
+
+- 升级飞书免 `@` 群聊自主判断能力：多人免 `@` 群支持接收其他机器人发送的消息与互动卡片（如多维表格报障卡片），自动拉取渲染后的完整卡片正文并保留 `@` 信息，同时通过多重身份与自发卡片校验防自循环、禁止外部机器人触发斜杠命令。
+- 新增免 `@` 群静默自主判断与按需发卡机制：未显式 `@` 机器人的群消息不再预先弹出进度卡，由机器人结合职责自主判断，无需回复时返回 `NO_REPLY` 全程静默零打扰；确认需要处理并开始实质工具调用时自动补发进度卡，完成后原地更新为最终结果。
+
+### English
+
+- Upgraded Feishu direct-mode (no-@) group handling: multi-user direct-mode groups can now receive messages and interactive cards from other bots (such as Base alert cards), automatically fetching readable card content while preserving `@mentions`, with multi-layer self-loop protection and command isolation.
+- Added silent auto-triage with on-demand progress cards: unmentioned group messages no longer pre-post a progress card; the bot decides based on its role and replies `NO_REPLY` to stay completely silent when no response is needed, or automatically posts a progress card once substantive tool work begins and updates it in place with the final result.
+
 ## 0.1.77
 
 - 升级「机器人（Bots）」体验并收口飞书应用：将飞书应用配置从设置迁入独立「机器人」管理窗，主侧栏聚焦机器人 1:1 直聊与飞书同事群会话并换用全新机器人图标；1:1 直聊与单机器人飞书会话支持免 `@` 直接发送与 `/new 换新` 重置上下文（保留 `SOUL.md` 与 `MEMORY.md`），自动将旧版角色数据平滑无损迁移至 `bots/` 与 `bot-policies.json` 并修复冷启加载重试问题，配合手机端 `0.1.60` 同步支持机器人直聊。
