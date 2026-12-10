@@ -456,10 +456,6 @@ func planFacts(m locales.Messages, u usage.Usage) []string {
 		return ""
 	}
 	var out []string
-	if sp := u.Spend; sp != nil && sp.Limit > 0 {
-		// Cursor 的套餐内用量按 API 价折成金额（Ultra 月费 $200，含 $400），和两池的百分比分母不同
-		out = append(out, m.UsageIncludedSpend(money(sp.Used), money(sp.Limit), percentText(sp.Used/sp.Limit*100)))
-	}
 	if od := u.OnDemand; od != nil {
 		line := m.UsageOnDemand(money(od.Used), stale(od.At))
 		if od.Limit > 0 {

@@ -59,9 +59,6 @@ func cmdUsage(e *env, args []string) error {
 				}
 				fmt.Fprintln(e.out, line)
 			}
-			if u.Spend != nil {
-				fmt.Fprintf(e.out, "  plan spend   $%.2f of $%.2f\n", u.Spend.Used/100, u.Spend.Limit/100)
-			}
 			if u.OnDemand != nil {
 				fmt.Fprintf(e.out, "  on-demand    $%.2f\n", u.OnDemand.Used/100)
 			}

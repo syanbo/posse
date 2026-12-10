@@ -3457,21 +3457,6 @@
   "@usageGrokModelsShort": {
     "description": "Plan Usage home card: compact label for Grok’s Auto pool on a cursor.com subscription."
   },
-  "usageIncludedSpend": "Included usage {used} / {limit} ({percent})",
-  "@usageIncludedSpend": {
-    "description": "Plan Usage sheet: money used of the included amount.",
-    "placeholders": {
-      "used": {
-        "type": "String"
-      },
-      "limit": {
-        "type": "String"
-      },
-      "percent": {
-        "type": "String"
-      }
-    }
-  },
   "usageListSeparator": ", ",
   "@usageListSeparator": {
     "description": "Plan Usage sheet: separator between items in usageShares."

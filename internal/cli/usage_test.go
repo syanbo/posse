@@ -92,6 +92,12 @@ func TestCmdUsagePrintsAccount(t *testing.T) {
 			"usages": []plan.Usage{
 				{Agent: "antigravity", Plan: "Google AI Ultra", Account: "alice@gmail.com", UpdatedAt: time.Now().UnixMilli(), Windows: []plan.Window{{Minutes: 300, Percent: 12}}},
 				{Agent: "codex", Account: "codex@example.com", UpdatedAt: time.Now().UnixMilli(), Windows: []plan.Window{{Minutes: 300, Percent: 5}}},
+				{
+					Agent: "grok", Plan: "Team $40/mo", UpdatedAt: time.Now().UnixMilli(),
+					Windows:  []plan.Window{{Name: "Auto", Minutes: 43200, Percent: 0.2}},
+					Spend:    &plan.Spend{Used: 220, Limit: 2000},
+					OnDemand: &plan.Spend{Used: 1234, Limit: 5000},
+				},
 			},
 		}, nil
 	})
@@ -105,5 +111,11 @@ func TestCmdUsagePrintsAccount(t *testing.T) {
 	text := out.String()
 	if !strings.Contains(text, "antigravity (Google AI Ultra, alice@gmail.com)") || !strings.Contains(text, "codex (codex@example.com)") {
 		t.Fatalf("unexpected usage output:\n%s", text)
+	}
+	if strings.Contains(text, "plan spend") || strings.Contains(text, "$2.20") {
+		t.Fatalf("cmdUsage should not print included plan spend:\n%s", text)
+	}
+	if !strings.Contains(text, "on-demand    $12.34") {
+		t.Fatalf("cmdUsage missing on-demand output:\n%s", text)
 	}
 }

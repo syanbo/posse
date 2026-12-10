@@ -4406,12 +4406,6 @@ abstract class AppLocalizations {
   /// **'Grok'**
   String get usageGrokModelsShort;
 
-  /// Plan Usage sheet: money used of the included amount.
-  ///
-  /// In en, this message translates to:
-  /// **'Included usage {used} / {limit} ({percent})'**
-  String usageIncludedSpend(String used, String limit, String percent);
-
   /// Plan Usage sheet: separator between items in usageShares.
   ///
   /// In en, this message translates to:

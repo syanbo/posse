@@ -9454,21 +9454,6 @@
   "@usageEmpty": {
     "description": "Plan Usage settings or status popover: label for Empty."
   },
-  "usageIncludedSpend": "Included usage {used} / {limit} ({percent})",
-  "@usageIncludedSpend": {
-    "description": "Plan Usage settings or status popover: label for IncludedSpend. Values: used, limit, percent.",
-    "placeholders": {
-      "used": {
-        "type": "String"
-      },
-      "limit": {
-        "type": "String"
-      },
-      "percent": {
-        "type": "String"
-      }
-    }
-  },
   "usageListSeparator": ", ",
   "@usageListSeparator": {
     "description": "Plan Usage settings or status popover: label for ListSeparator."

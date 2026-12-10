@@ -718,7 +718,6 @@
   "uploadSendingImage": "{count, plural, =0 {正在发送图片} =1 {正在发送图片} other {正在发送图片 {index}/{count}}}",
   "usageGrokModels": "Grok 模型",
   "usageGrokModelsShort": "Grok",
-  "usageIncludedSpend": "套餐内用量 {used} / {limit}（{percent}）",
   "usageListSeparator": "，",
   "usageNamedWindow": "{name} {window}",
   "usageNotConnected": "电脑没有连上",

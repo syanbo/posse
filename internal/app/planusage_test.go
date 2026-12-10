@@ -454,3 +454,34 @@ func TestCodexAndClaudeHeadWindows(t *testing.T) {
 		t.Fatal("status bar leaked Claude named pool percentage")
 	}
 }
+
+func TestPlanFactsOmitsIncludedSpend(t *testing.T) {
+	now := time.Now()
+	u := usage.Usage{
+		Agent:     "grok",
+		Plan:      "Team $40/mo",
+		UpdatedAt: now.UnixMilli(),
+		Windows: []usage.Window{
+			{Name: "Auto", Minutes: 43200, Percent: 0.2},
+			{Name: "API", Minutes: 43200, Percent: 0.1},
+		},
+		Spend:    &usage.Spend{Used: 220, Limit: 2000},
+		OnDemand: &usage.Spend{Used: 845223, Limit: 2093300},
+	}
+	facts := planFacts(locales.In("zh-Hans"), u)
+	if len(facts) != 1 || !strings.Contains(facts[0], "按需用量 $8452.23") {
+		t.Fatalf("planFacts = %v, want only on-demand spend", facts)
+	}
+	a := previewApp(t)
+	a.daemon.Usage = &planStatus{Usages: []usage.Usage{u}}
+	tt := newTester(func(c *ui.Context) { a.planPanel(c, a.daemon.Usage.Usages) }, 900, 560)
+	tt.Frame()
+	for _, txt := range tt.Texts() {
+		if strings.Contains(txt, "套餐内用量") || strings.Contains(txt, "$2.20") {
+			t.Fatalf("usage panel should not show included spend line, got %q", txt)
+		}
+	}
+	if !tt.HasText("按需用量 $8452.23，上限 $20933.00") {
+		t.Fatalf("usage panel missing on-demand line: %v", tt.Texts())
+	}
+}

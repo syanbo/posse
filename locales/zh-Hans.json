@@ -1759,7 +1759,6 @@
   "usageDaemonRequired": "更新常驻进程后可用。",
   "usageDisplayLabel": "套餐用量显示",
   "usageEmpty": "Agent 运行后在这里显示套餐用量",
-  "usageIncludedSpend": "套餐内用量 {used} / {limit}（{percent}）",
   "usageListSeparator": "，",
   "usageNamedWindow": "{name} {window}",
   "usageOldDaemonError": "常驻进程版本较旧，不支持刷新套餐用量：到设置页更新常驻进程后再试。",

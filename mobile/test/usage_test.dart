@@ -477,6 +477,7 @@ void main() {
                 ],
                 updatedAt: now,
                 spend: const UsageMoney(used: 8452, limit: 40000),
+                onDemand: const UsageMoney(used: 250, limit: 2000),
               ),
             ],
           ),
@@ -491,12 +492,13 @@ void main() {
     await tester.pump();
     expect(find.text('每周'), findsOneWidget);
     expect(find.text('Ultra'), findsOneWidget);
-    // Grok（cursor.com 账号）有分池时只列两池，不写总的百分比
+    // Grok（cursor.com 账号）有分池时只列两池，不写总的百分比和套餐内金额
     expect(find.text('Grok 模型'), findsOneWidget);
     expect(find.text('其他模型'), findsOneWidget);
     expect(find.text('已用 77%'), findsOneWidget);
     expect(find.text('已用 3%'), findsNothing);
-    expect(find.text('套餐内用量 \$84.52 / \$400.00（21%）'), findsOneWidget);
+    expect(find.textContaining('套餐内用量'), findsNothing);
+    expect(find.text('按需用量 \$2.50，上限 \$20.00'), findsOneWidget);
   });
 
   testWidgets('a tall usage sheet still closes', (tester) async {

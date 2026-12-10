@@ -2462,11 +2462,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get usageGrokModelsShort => 'Grok';
 
   @override
-  String usageIncludedSpend(String used, String limit, String percent) {
-    return '套餐内用量 $used / $limit（$percent）';
-  }
-
-  @override
   String get usageListSeparator => '，';
 
   @override

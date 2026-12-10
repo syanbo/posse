@@ -335,16 +335,6 @@ List<String> usageFacts(
       ? l.usageStaleReading(agoText(l, at, now))
       : '';
   final out = <String>[];
-  final sp = u.spend;
-  if (sp != null && sp.limit > 0) {
-    out.add(
-      l.usageIncludedSpend(
-        _money(sp.used),
-        _money(sp.limit),
-        '${(sp.used / sp.limit * 100).round()}%',
-      ),
-    );
-  }
   final od = u.onDemand;
   if (od != null) {
     out.add(

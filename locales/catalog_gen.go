@@ -26155,24 +26155,6 @@ func (msgs Messages) UsageEmpty() string {
 	return Catalog.Format(msgs.locale, "usageEmpty", nil)
 }
 
-// UsageIncludedSpend says "Included usage {used} / {limit} ({percent})"
-// in the language the app shows.
-//
-// Plan Usage settings or status popover: label for IncludedSpend. Values:
-// used, limit, percent.
-func UsageIncludedSpend(used string, limit string, percent string) string {
-	return In(i18n.Locale()).UsageIncludedSpend(used, limit, percent)
-}
-
-// UsageIncludedSpend says "Included usage {used} / {limit} ({percent})"
-// in the language of msgs.
-//
-// Plan Usage settings or status popover: label for IncludedSpend. Values:
-// used, limit, percent.
-func (msgs Messages) UsageIncludedSpend(used string, limit string, percent string) string {
-	return Catalog.Format(msgs.locale, "usageIncludedSpend", map[string]any{"used": used, "limit": limit, "percent": percent})
-}
-
 // UsageListSeparator says ", "
 // in the language the app shows.
 //
