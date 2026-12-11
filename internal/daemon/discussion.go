@@ -828,7 +828,7 @@ func (d *Daemon) checkDiscWorkerIdle(s *session, gen uint64, idleAt time.Time) {
 			return
 		}
 	}
-	if cur.BackgroundWait || len(cur.Subagents) > 0 {
+	if len(cur.Subagents) > 0 {
 		return
 	}
 	curIdle := s.lastIdle()
@@ -905,6 +905,8 @@ func (d *Daemon) checkDiscWorkerIdle(s *session, gen uint64, idleAt time.Time) {
 			}
 		}
 		// 原生机器人会话正常结束（非用户按 Esc/Ctrl+C 主动中断）：从原生会话日志提取本轮回复并自动定稿。
+		// 当主线程已正常停下且无子 agent、仅遗留后台命令（BackgroundWait=true）时，若已写出本轮回复仍允许直接定稿；
+		// 尚未写出回复或非原生讨论 worker 处于后台等待时，绝不按「未汇报停下」误杀。
 		if !intrActive {
 			if disc, derr := d.store.Discussion(t.DiscussionID); derr == nil {
 				if m, merr := d.store.Member(x.Member); merr == nil && d.isNativeBotSession(disc, m) {
@@ -913,6 +915,9 @@ func (d *Daemon) checkDiscWorkerIdle(s *session, gen uint64, idleAt time.Time) {
 					}
 				}
 			}
+		}
+		if cur.BackgroundWait {
+			continue
 		}
 		reason := "worker stopped without reporting"
 		if intrActive {
@@ -950,7 +955,7 @@ func (d *Daemon) sweepIdleRunningExecutions() {
 			continue
 		}
 		cur := s.Agent()
-		if cur.BackgroundWait || len(cur.Subagents) > 0 {
+		if len(cur.Subagents) > 0 {
 			continue
 		}
 		// 懒恢复 --resume 或续轮时若有尚未注入的原生用户提示，趁巡检兜底补投（含 Codex/Antigravity 无 SessionStart Hook 的场景）。

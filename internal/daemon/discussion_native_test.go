@@ -378,3 +378,208 @@ func TestNativeBotInterruptDoesNotAutoComplete(t *testing.T) {
 		t.Fatalf("expected ExecInterrupted, got %s", string(b))
 	}
 }
+
+// Antigravity 原生机器人冷启动期间发出的初始化 OSC working -> idle 抖动绝不能提前误判为 worker stopped without reporting；
+// 待真正 PreInvocation 触发并完成回复后，应自动定稿。
+func TestNativeBotAntigravityColdStartOSCNotInterrupted(t *testing.T) {
+	oldGrace := discIdleInterruptGrace
+	oldWaits := nativeReplyRetryWaits
+	discIdleInterruptGrace = 20 * time.Millisecond
+	nativeReplyRetryWaits = []time.Duration{5 * time.Millisecond}
+	t.Cleanup(func() {
+		discIdleInterruptGrace = oldGrace
+		nativeReplyRetryWaits = oldWaits
+	})
+
+	const sid = "44444444-4444-4444-4444-444444444444"
+	d, w1 := newTestDaemon(t)
+	d.disc.settle = 0
+
+	bot, err := d.store.SaveBot(store.Bot{
+		Name: "荷光者", Agent: "antigravity", DefaultWorkspaceID: w1.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	openRaw, err := d.roleChatOpen(context.Background(), mustJSON(map[string]any{"id": bot.ID}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	disc := openRaw.(map[string]any)["discussion"].(store.Discussion)
+	member := openRaw.(map[string]any)["member"].(store.Member)
+
+	transcript := filepath.Join(t.TempDir(), "agy-cold.jsonl")
+	d.disc.launch = func(w store.Workspace, name string, m agent.Model, prompt string, env ...string) (*session, error) {
+		return startFakeAntigravityWithLock(t, d, w, sid), nil
+	}
+
+	if _, err := d.discPost(context.Background(), mustJSON(map[string]any{
+		"discussion": disc.Key,
+		"body":       "检查一下什么原因",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	d.dispatchAll()
+
+	m, err := d.store.Member(member.ID)
+	if err != nil || m.Worker == "" {
+		t.Fatalf("member worker not bound: %+v err=%v", m, err)
+	}
+	s := d.liveSession(m.Worker)
+	if s == nil {
+		t.Fatal("missing live worker session")
+	}
+
+	// 模拟冷启动初始化期的 OSC working -> idle 抖动，并度过宽限期与兜底巡检：绝不能误杀。
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "working", App: "antigravity"})
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "idle", App: "antigravity"})
+	time.Sleep(discIdleInterruptGrace + 20*time.Millisecond)
+	d.sweepIdleRunningExecutions()
+
+	active, _ := d.store.ActiveExecutions()
+	if len(active) != 1 || active[0].State != store.ExecRunning {
+		t.Fatalf("cold-start OSC jitter wrongly ended execution: active=%+v", active)
+	}
+
+	// 随后真正触发 PreInvocation、写出回复并正常结束，应自动定稿为 ExecDone。
+	call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "antigravity", "event": "PreInvocation",
+		"payload": map[string]any{"conversationId": sid},
+	})
+	s.UpdateAgent(func(cur host.AgentState) (host.AgentState, bool) {
+		cur.SessionID = sid
+		cur.TranscriptPath = transcript
+		return cur, true
+	})
+	if err := os.WriteFile(transcript, []byte(
+		`{"step_index":0,"type":"USER_INPUT","status":"DONE","created_at":"2026-12-11T04:08:44Z","content":"检查一下什么原因"}`+"\n"+
+			`{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-11T04:08:50Z","content":"已定位到根因：lark-cli 不在 PATH 中。"}`+"\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(5 * time.Millisecond)
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "done", App: "antigravity"})
+	time.Sleep(discIdleInterruptGrace + 30*time.Millisecond)
+	d.sweepIdleRunningExecutions()
+
+	msgs, _ := d.store.DiscMessages(disc.Key, 0, 20)
+	var gotReply string
+	for _, msg := range msgs {
+		if msg.Kind == store.DiscReply {
+			gotReply = msg.Body
+		}
+	}
+	if gotReply != "已定位到根因：lark-cli 不在 PATH 中。" {
+		t.Fatalf("cold-start round reply = %q", gotReply)
+	}
+}
+
+// 原生机器人主线程已正常停下且无子 agent、仅遗留普通后台命令（BackgroundWait=true）时：
+// 尚未写出正文前不得误判中断；写出本轮最终正文后应直接定稿，避免界面永久卡在「进行中」。
+func TestNativeBotBackgroundWaitCompletesWithReply(t *testing.T) {
+	oldGrace := discIdleInterruptGrace
+	oldWaits := nativeReplyRetryWaits
+	discIdleInterruptGrace = 20 * time.Millisecond
+	nativeReplyRetryWaits = []time.Duration{5 * time.Millisecond}
+	t.Cleanup(func() {
+		discIdleInterruptGrace = oldGrace
+		nativeReplyRetryWaits = oldWaits
+	})
+
+	d, w1 := newTestDaemon(t)
+	d.disc.settle = 0
+
+	bot, err := d.store.SaveBot(store.Bot{
+		Name: "荷光者", Agent: "antigravity", DefaultWorkspaceID: w1.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	openRaw, err := d.roleChatOpen(context.Background(), mustJSON(map[string]any{"id": bot.ID}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	disc := openRaw.(map[string]any)["discussion"].(store.Discussion)
+	member := openRaw.(map[string]any)["member"].(store.Member)
+
+	const sid = "bgwait-native-sid"
+	transcript := filepath.Join(t.TempDir(), "bgwait-agy.jsonl")
+	d.disc.launch = func(w store.Workspace, name string, m agent.Model, prompt string, env ...string) (*session, error) {
+		s, err := d.launchTerminalLocked(w, []string{"/bin/sh"}, name, 80, 24, store.Terminal{Cwd: w.Path, BotID: bot.ID}, env...)
+		if err != nil {
+			return nil, err
+		}
+		s.SetAgent(host.AgentState{
+			Status:         agent.StatusWorking,
+			SessionID:      sid,
+			TranscriptPath: transcript,
+			At:             time.Now(),
+		})
+		return s, nil
+	}
+
+	if _, err := d.discPost(context.Background(), mustJSON(map[string]any{
+		"discussion": disc.Key,
+		"body":       "这个问题也一起看下",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	d.dispatchAll()
+
+	m, _ := d.store.Member(member.ID)
+	s := d.liveSession(m.Worker)
+	if s == nil {
+		t.Fatal("missing live worker session")
+	}
+
+	// 1. 尚无最终正文但进入 BackgroundWait=true：度过宽限期后绝不误杀为 interrupted。
+	s.noteBusy(time.Now())
+	time.Sleep(5 * time.Millisecond)
+	d.setAgent(s, host.AgentState{
+		Status:         agent.StatusIdle,
+		Event:          "Stop",
+		SessionID:      sid,
+		TranscriptPath: transcript,
+		BackgroundWait: true,
+		At:             time.Now(),
+	})
+	time.Sleep(discIdleInterruptGrace + 30*time.Millisecond)
+	d.sweepIdleRunningExecutions()
+	if active, _ := d.store.ActiveExecutions(); len(active) != 1 || active[0].State != store.ExecRunning {
+		t.Fatalf("empty BackgroundWait wrongly terminated: active=%+v", active)
+	}
+
+	// 2. 主线程写出本轮完整正文并再次以 BackgroundWait=true 停下：应自动定稿为 ExecDone。
+	if err := os.WriteFile(transcript, []byte(
+		`{"step_index":0,"type":"USER_INPUT","status":"DONE","created_at":"2026-12-11T04:14:23Z","content":"这个问题也一起看下"}`+"\n"+
+			`{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-11T04:19:02Z","content":"已定位到冷启动误杀 Bug。"}`+"\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.noteBusy(time.Now())
+	time.Sleep(5 * time.Millisecond)
+	d.setAgent(s, host.AgentState{
+		Status:         agent.StatusIdle,
+		Event:          "Stop",
+		SessionID:      sid,
+		TranscriptPath: transcript,
+		BackgroundWait: true,
+		At:             time.Now(),
+	})
+	time.Sleep(discIdleInterruptGrace + 30*time.Millisecond)
+	d.sweepIdleRunningExecutions()
+
+	msgs, _ := d.store.DiscMessages(disc.Key, 0, 20)
+	var gotReply string
+	for _, msg := range msgs {
+		if msg.Kind == store.DiscReply {
+			gotReply = msg.Body
+		}
+	}
+	if gotReply != "已定位到冷启动误杀 Bug。" {
+		t.Fatalf("BackgroundWait native round did not auto-complete: reply=%q", gotReply)
+	}
+	if active, _ := d.store.ActiveExecutions(); len(active) != 0 {
+		t.Fatalf("expected no active executions after auto-complete, got %+v", active)
+	}
+}

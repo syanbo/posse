@@ -423,6 +423,9 @@ func (d *Daemon) antigravityWakeWorking(s *session, sid, event string, fromPreIn
 	if fromPreInvocation {
 		s.agyPreInvocationSeen = true
 		s.agyTurnAt = time.Now()
+		if s.osc == "antigravity" {
+			s.oscTurn = true
+		}
 	}
 	s.agyStatuslineClearToken++
 	if s.agyDelivery.SessionID == "" || s.agyDelivery.SessionID == sid {
@@ -433,8 +436,9 @@ func (d *Daemon) antigravityWakeWorking(s *session, sid, event string, fromPreIn
 	s.agyPlanFromWorking = false
 
 	cur := s.Agent()
-	shouldWake := cur.Status == agent.StatusIdle && (fromPreInvocation || cur.BackgroundWait) ||
-		(fromPreInvocation && isAntigravityApprovePlanWaiting(cur))
+	shouldWake := fromPreInvocation && (cur.Status == "" || cur.Status == agent.StatusStarting ||
+		cur.Status == agent.StatusIdle || isAntigravityApprovePlanWaiting(cur)) ||
+		(!fromPreInvocation && cur.Status == agent.StatusIdle && cur.BackgroundWait)
 	if shouldWake {
 		if s.osc == "antigravity" {
 			s.oscStatus, s.oscMsg, s.oscTurn = agent.StatusWorking, "", true

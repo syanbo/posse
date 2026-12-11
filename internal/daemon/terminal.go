@@ -1884,7 +1884,7 @@ func (d *Daemon) afterAgent(s *session, prev host.AgentState, st host.AgentState
 		// 讨论 worker 汇报后停到输入框，下一轮这时才能派
 		d.discKick()
 		if (prev.Status == agent.StatusWorking || prev.Status == agent.StatusWaiting) &&
-			!st.BackgroundWait && len(st.Subagents) == 0 {
+			len(st.Subagents) == 0 {
 			_, gen := s.agentIdentity()
 			time.AfterFunc(discIdleInterruptGrace, func() {
 				d.checkDiscWorkerIdle(s, gen, idleAt)

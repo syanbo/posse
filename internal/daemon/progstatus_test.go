@@ -40,6 +40,21 @@ func wantStatus(t *testing.T, s *session, status string) host.AgentState {
 
 func TestAntigravityOSCStatus(t *testing.T) {
 	d, s, _ := oscTerminal(t, "antigravity")
+	// 冷启动初始化期（未见 PreInvocation 也无用户输入）的 working -> idle 抖动不得算作有效回合。
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "working", App: "antigravity"})
+	if st := s.Agent(); st.Status == agent.StatusWorking {
+		t.Fatalf("startup OSC working should be ignored before turn begins: %+v", st)
+	}
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "idle", App: "antigravity"})
+	if s.isUnread() {
+		t.Fatal("startup OSC working -> idle left terminal unread")
+	}
+
+	// 用户键入后开启一轮，后续 working / blocked / done 正常流转。
+	time.Sleep(time.Millisecond)
+	if err := s.Send([]byte("\r")); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct{ state, want, msg string }{
 		{"working", agent.StatusWorking, ""},
 		{"blocked", agent.StatusWaiting, "Choose a workspace"},
@@ -262,6 +277,10 @@ func TestAntigravityApprovePlanIdleFallbackDeliversTaskMessage(t *testing.T) {
 		cur.NativeTitle = "Plan Session"
 		return cur, true
 	})
+	// 模拟已开启本轮（不经 Write 触发 nudgeQuiet，保持快速单测）。
+	coord.mu.Lock()
+	coord.osc, coord.oscTurn = "antigravity", true
+	coord.mu.Unlock()
 
 	d.onProgramStatus(coord.ID, host.ProgramStatus{State: "working", App: "antigravity"})
 	d.onProgramStatus(coord.ID, host.ProgramStatus{State: "blocked", App: "antigravity", Msg: "Approve plan"})

@@ -365,10 +365,10 @@ func TitleStatus(agentName, title, current string) (string, bool) {
 	return "", false
 }
 
-// HasHooks 报告这家 agent 是否用 hooks 跟踪状态。agy 的 hooks 只用于交接和文件痕迹。
+// HasHooks 报告这家 agent 是否用 hooks 跟踪状态。
 func HasHooks(agentName string) bool {
 	switch agentName {
-	case "claude", "codex":
+	case "claude", "codex", "antigravity":
 		return true
 	}
 	return false

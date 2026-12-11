@@ -396,12 +396,12 @@ func (s *session) setOSCLocked(name, status, msg string) (prev, prevMsg string) 
 	return prev, prevMsg
 }
 
-// oscTurnBegunLocked 报告 7501 报的工作中能不能算数：没有 hooks 的 agent（Grok，posse 派的、没人键入也一样）只有 7501；有 hooks 的和 Codex
-// 要等 hook 报过工作中，或者开始以 7501 为准之后有人往终端里输入过（Codex 启动时先报两秒工作中）。
+// oscTurnBegunLocked 报告 7501 报的工作中能不能算数：没有 hooks 的 agent（Grok，posse 派的、没人键入也一样）只有 7501；
+// 有 hooks 的、Codex 与 Antigravity 要等 hook 报过工作中，或者开始以 7501 为准之后有人往终端里输入过（Codex 与 Antigravity 冷启动时会先报短暂工作中）。
 func (s *session) oscTurnBegunLocked() bool {
 	// 看的是这家有没有 hooks，不是 session.hooked：posse 启动的 Grok 也记成 hooked，但永远等不到 hook；
-	// Codex 不论带没带都这样，手动启动的要到第一个 hook 才记成带 hooks，没经同名脚本启动的根本没有
-	needsTurn := s.agent == "codex" || s.hooked && agent.HasHooks(s.agent)
+	// Codex 与 Antigravity 不论带没带都这样，手动启动的要到第一个 hook 才记成带 hooks，没经同名脚本启动的根本没有
+	needsTurn := s.agent == "codex" || s.agent == "antigravity" || s.hooked && agent.HasHooks(s.agent)
 	return !needsTurn || s.oscTurn || s.LastInput().After(s.oscAt)
 }
 

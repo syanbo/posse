@@ -321,7 +321,18 @@ func TestAntigravityStopHookApprovePlanAndDeliver(t *testing.T) {
 		return res.(hookEventResult)
 	}
 
+	preInv := func() {
+		t.Helper()
+		call(t, d.hookEvent, map[string]any{
+			"terminalId": s.ID,
+			"agent":      "antigravity",
+			"event":      "PreInvocation",
+			"payload":    map[string]any{"conversationId": sid},
+		})
+	}
+
 	// 1. 正常顺序（实测 agy 1.5.20）：Stop 先到，5~15ms 后 OSC blocked ("Approve plan") 到达，直接折算为 idle 且记未读，不闪 waiting。
+	preInv()
 	d.onProgramStatus(s.ID, host.ProgramStatus{State: "working", App: "antigravity"})
 	if res := stopHook("NO_TOOL_CALL", true); res.Deliver != "" {
 		t.Fatalf("unexpected deliver with empty inbox: %+v", res)
@@ -428,6 +439,10 @@ func TestAntigravityStopDeliveryRecoveryAndGuards(t *testing.T) {
 		} {
 			d, w := newTestDaemon(t)
 			s := startFakeAntigravityWithLock(t, d, w, sid)
+			call(t, d.hookEvent, map[string]any{
+				"terminalId": s.ID, "agent": "antigravity", "event": "PreInvocation",
+				"payload": map[string]any{"conversationId": sid},
+			})
 			d.onProgramStatus(s.ID, host.ProgramStatus{State: "working", App: "antigravity"})
 			task := call(t, d.taskStart, map[string]any{
 				"caller": s.ID, "workspace": w.ID, "title": "lost-rpc", "spec": "do it", "command": []string{"/bin/cat"},
@@ -454,6 +469,10 @@ func TestAntigravityStopDeliveryRecoveryAndGuards(t *testing.T) {
 	t.Run("timeout fallback reschedules on output and respects real waiting or agent change", func(t *testing.T) {
 		d, w := newTestDaemon(t)
 		s := startFakeAntigravityWithLock(t, d, w, sid)
+		call(t, d.hookEvent, map[string]any{
+			"terminalId": s.ID, "agent": "antigravity", "event": "PreInvocation",
+			"payload": map[string]any{"conversationId": sid},
+		})
 		d.onProgramStatus(s.ID, host.ProgramStatus{State: "working", App: "antigravity"})
 		task := call(t, d.taskStart, map[string]any{
 			"caller": s.ID, "workspace": w.ID, "title": "timeout", "spec": "do it", "command": []string{"/bin/cat"},
@@ -499,6 +518,10 @@ func TestAntigravityStopDeliveryRecoveryAndGuards(t *testing.T) {
 		setFastAntigravityApprovePlanQuiet(t, 40*time.Millisecond)
 		d, w := newTestDaemon(t)
 		s := startFakeAntigravityWithLock(t, d, w, sid)
+		call(t, d.hookEvent, map[string]any{
+			"terminalId": s.ID, "agent": "antigravity", "event": "PreInvocation",
+			"payload": map[string]any{"conversationId": sid},
+		})
 		d.onProgramStatus(s.ID, host.ProgramStatus{State: "working", App: "antigravity"})
 		task := call(t, d.taskStart, map[string]any{
 			"caller": s.ID, "workspace": w.ID, "title": "handoff", "spec": "do it", "command": []string{"/bin/cat"},
@@ -541,6 +564,10 @@ func TestAntigravityBackgroundWait(t *testing.T) {
 	sid := "22222222-2222-2222-2222-222222222222"
 	d, w := newTestDaemon(t)
 	s := startFakeAntigravityWithLock(t, d, w, sid)
+	// 存量旧 agy 进程（尚未收到 PreInvocation）由用户输入/已开启回合进入 working。
+	s.mu.Lock()
+	s.osc, s.oscTurn = "antigravity", true
+	s.mu.Unlock()
 	d.onProgramStatus(s.ID, host.ProgramStatus{State: "working", App: "antigravity"})
 
 	reportStatus := func(at time.Time, tasks int, subs []map[string]any) {
@@ -726,5 +753,45 @@ func emitToScreen(t *testing.T, s *session, text string) {
 	// 测试里的假 worker 跑 /bin/cat，回显写入的内容作为终端屏幕输出。
 	if err := s.Inject([]byte(text)); err != nil {
 		t.Fatalf("inject screen text: %v", err)
+	}
+}
+
+// Antigravity 冷启动初始化阶段的 OSC working -> idle 抖动不得计入有效回合或标未读；
+// 真正收到 PreInvocation hook 后（无论 OSC working 先到还是后到）才进入 working，完成时正常标未读。
+func TestOSCIgnoresAntigravityStartupWork(t *testing.T) {
+	const sid = "33333333-3333-3333-3333-333333333333"
+	d, w := newTestDaemon(t)
+	s := startFakeAntigravityWithLock(t, d, w, sid)
+	osc := func(state string) { d.onProgramStatus(s.ID, host.ProgramStatus{State: state, App: "antigravity"}) }
+
+	// 1. 冷启动初始化抖动：working -> idle 均不进入 working，不记 lastBusyAt，也不留未读。
+	osc("working")
+	if st := s.Agent(); st.Status == agent.StatusWorking {
+		t.Fatalf("startup working counted as real turn: %+v", st)
+	}
+	osc("idle")
+	if s.isUnread() {
+		t.Fatal("startup working -> idle left terminal unread")
+	}
+	if !s.lastBusy().IsZero() {
+		t.Fatalf("startup working polluted lastBusyAt: %v", s.lastBusy())
+	}
+
+	// 2. 真实回合开始前若 OSC working 略早于 PreInvocation 到达，随后 PreInvocation 仍应立刻拉进 working。
+	osc("working")
+	if st := s.Agent(); st.Status == agent.StatusWorking {
+		t.Fatalf("working before PreInvocation should remain gated: %+v", st)
+	}
+	call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID,
+		"agent":      "antigravity",
+		"event":      "PreInvocation",
+		"payload":    map[string]any{"conversationId": sid},
+	})
+	wantStatus(t, s, agent.StatusWorking)
+	osc("done")
+	wantStatus(t, s, agent.StatusIdle)
+	if !s.isUnread() {
+		t.Fatal("finished real turn not marked unread")
 	}
 }
