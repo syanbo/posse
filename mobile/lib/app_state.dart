@@ -631,12 +631,17 @@ class AppSettings {
       final bar = map['barKeys'];
       final custom = map['customKeys'];
       if (bar is List) {
-        // 版本 2 之前存的立即发送是读旧设置时补在最后的，不是自己挪的：丢掉让它回到 Enter 后面
-        final placed = map['barKeysVersion'] == barKeysVersion;
+        final version = map['barKeysVersion'] is num
+            ? (map['barKeysVersion'] as num).toInt()
+            : 0;
+        // 版本 2 之前存的立即发送是读旧设置时补在最后的：丢掉让它回到 Enter 后面；
+        // 版本 3 之前存的快捷命令键可能由旧 Exit 原地迁来停在靠后位置：丢掉让它回到最前默认位
         out.barKeys = normalizeBarKeys([
           for (final k in bar)
             if (BarKey.fromJson(k) case final key?)
-              if (placed || key.builtin != sendNowLabel) key,
+              if ((version >= 2 || key.builtin != sendNowLabel) &&
+                  (version >= 3 || key.builtin != quickCommandsKey))
+                key,
         ]);
       } else if (custom is List) {
         out.barKeys = defaultBarKeys([

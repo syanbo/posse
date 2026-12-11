@@ -112,9 +112,9 @@ void main() {
           lessThan(tester.getCenter(find.text('发送文件（照片、视频、文件）')).dy),
         );
         final handles = find.byReicon(Reicons.dragHandle);
-        // 设置里把粘贴放到最前，返回的工具条实例未被替换。
+        // 设置里把粘贴（索引 3：Esc, commands, image, paste）放到最前，返回的工具条实例未被替换。
         await drag(
-          tester.getCenter(handles.at(2)),
+          tester.getCenter(handles.at(3)),
           tester.getCenter(handles.at(0)) - const Offset(0, 30),
           hold: false,
         );

@@ -61,8 +61,9 @@ void main() {
       }),
     );
     final names = [for (final k in back.barKeys) k.builtin ?? k.custom!.shown];
-    // 存下的顺序不变，重复的 Esc 去掉；没存的内置键插在默认顺序里它前面那个键后面
+    // 存下的顺序不变，重复的 Esc 去掉；没存的内置键插在默认顺序里它前面那个键后面（quickCommandsKey 排在最前）
     expect(names, [
+      quickCommandsKey,
       'Esc',
       'Tab',
       'Enter',
@@ -79,7 +80,6 @@ void main() {
       'image',
       'paste',
       'voice',
-      quickCommandsKey,
       '搜索',
     ]);
     expect(back.customKeys.map((k) => k.bytes), [
@@ -99,7 +99,7 @@ void main() {
     );
     expect(
       [for (final k in back.barKeys) k.builtin ?? k.custom!.shown].take(6),
-      ['image', 'paste', 'voice', quickCommandsKey, '/compact', 'Esc'],
+      [quickCommandsKey, 'image', 'paste', 'voice', '/compact', 'Esc'],
     );
     expect([
       for (final k in AppSettings.decode(null).barKeys) k.builtin,
@@ -127,10 +127,10 @@ void main() {
     ];
     final names = [for (final k in normalizeBarKeys(keys)) k.builtin];
     expect(names, [
+      quickCommandsKey,
       'image',
       'paste',
       'voice',
-      quickCommandsKey,
       'Esc',
       'Tab',
       'Enter',
@@ -198,15 +198,53 @@ void main() {
   // 「清空」原来拿键帽文字当代号存盘：旧设置里存的留在原来的位置上，键帽照样写「清空」
   test('clear key saved under its label keeps its place', () {
     final keys = [
-      for (final name in ['清空', 'Esc', 'image'])
+      for (final name in [quickCommandsKey, '清空', 'Esc', 'image'])
         ?BarKey.fromJson({'builtin': name}),
     ];
     final norm = normalizeBarKeys(keys);
-    expect(norm.first.builtin, clearInputKey);
+    expect(norm[1].builtin, clearInputKey);
     expect(
-      norm.first.termKey?.label(lookupAppLocalizations(const Locale('zh'))),
+      norm[1].termKey?.label(lookupAppLocalizations(const Locale('zh'))),
       '清空',
     );
     expect(norm.where((k) => k.builtin == clearInputKey).length, 1);
+  });
+
+  // 版本 3 之前从旧 Exit 迁来的快捷命令键掉在靠后位置：升级后默认回到最前；版本 3 之后手动挪走的不动
+  test('quick commands key in barKeysVersion < 3 migrates to front, v3 preserves custom order', () {
+    List<String?> load(Object? version, String keyName) {
+      final names = [
+        'image',
+        'paste',
+        'voice',
+        'Esc',
+        'Tab',
+        'Enter',
+        sendNowLabel,
+        '⇧Tab',
+        '⌥M',
+        '^C',
+        clearInputKey,
+        keyName,
+        '↑',
+        '↓',
+        '←',
+        '→',
+      ];
+      final s = AppSettings.decode(
+        jsonEncode({
+          'barKeys': [
+            for (final n in names) {'builtin': n},
+          ],
+          'barKeysVersion': ?version,
+        }),
+      );
+      return [for (final k in s.barKeys) k.builtin];
+    }
+
+    expect(load(2, quickCommandsKey).first, quickCommandsKey);
+    expect(load(2, exitAgentLabel).first, quickCommandsKey);
+    final v3 = load(barKeysVersion, quickCommandsKey);
+    expect(v3.indexOf(quickCommandsKey), v3.indexOf(clearInputKey) + 1);
   });
 }

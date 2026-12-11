@@ -171,10 +171,15 @@ void main() {
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
 
-    // 无搜索框，仅「命令 / 技能」两栏平铺，默认 /exit 排在最前
+    // 无搜索框、无底部提示文案，仅「命令 / 技能」两栏平铺，默认 /exit 排在最前
     expect(find.byType(TextField), findsNothing);
+    expect(find.text('长按拖动排序'), findsNothing);
     expect(find.byKey(const Key('quick-commands-tab-commands')), findsOneWidget);
     expect(find.byKey(const Key('quick-commands-tab-skills')), findsOneWidget);
+    final listWidget = tester.widget<ReorderableListView>(
+      find.byType(ReorderableListView),
+    );
+    expect((listWidget.padding as EdgeInsets).bottom, greaterThanOrEqualTo(12));
     final exitPos = tester.getTopLeft(find.text('/exit')).dy;
     final compactPos = tester.getTopLeft(find.text('/compact')).dy;
     expect(exitPos, lessThan(compactPos));

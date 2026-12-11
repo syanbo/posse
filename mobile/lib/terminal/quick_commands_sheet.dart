@@ -398,7 +398,12 @@ class _QuickCommandsSheetState extends State<_QuickCommandsSheet> {
               child: shown.isEmpty
                   ? Center(
                       child: Padding(
-                        padding: const EdgeInsets.all(24),
+                        padding: EdgeInsets.fromLTRB(
+                          24,
+                          24,
+                          24,
+                          bottomInset + 24,
+                        ),
                         child: Text(
                           _skillsTab
                               ? l.quickCommandsEmptySkills
@@ -412,9 +417,41 @@ class _QuickCommandsSheetState extends State<_QuickCommandsSheet> {
                     )
                   : ReorderableListView.builder(
                       key: ValueKey(_skillsTab),
-                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+                      // 不放底部固定栏，让列表内容直接滚动延伸到安全区，末尾留出 bottomInset 避让 Home Indicator
+                      padding: EdgeInsets.fromLTRB(12, 8, 12, bottomInset + 12),
                       buildDefaultDragHandles: false,
                       itemCount: shown.length,
+                      footer: hasCustom
+                          ? Padding(
+                              padding: const EdgeInsets.only(top: 10),
+                              child: Center(
+                                child: Semantics(
+                                  button: true,
+                                  child: GestureDetector(
+                                    key: const Key(
+                                      'quick-commands-reset-order',
+                                    ),
+                                    behavior: HitTestBehavior.opaque,
+                                    onTap: _resetOrder,
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                        vertical: 6,
+                                      ),
+                                      child: Text(
+                                        l.quickCommandsResetOrder,
+                                        style: TextStyle(
+                                          fontSize: Fs.small,
+                                          fontWeight: Fw.medium,
+                                          color: c.accent,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            )
+                          : null,
                       onReorderStart: (_) {
                         _dragToken++;
                         _dragging = true;
@@ -460,46 +497,6 @@ class _QuickCommandsSheetState extends State<_QuickCommandsSheet> {
                         );
                       },
                     ),
-            ),
-            Container(
-              decoration: BoxDecoration(
-                color: c.band,
-                border: Border(top: BorderSide(color: c.line)),
-              ),
-              padding: EdgeInsets.fromLTRB(14, 8, 14, bottomInset + 8),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      l.quickCommandsDragHint,
-                      style: TextStyle(fontSize: Fs.small, color: c.faint),
-                    ),
-                  ),
-                  if (hasCustom)
-                    Semantics(
-                      button: true,
-                      child: GestureDetector(
-                        key: const Key('quick-commands-reset-order'),
-                        behavior: HitTestBehavior.opaque,
-                        onTap: _resetOrder,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 2,
-                          ),
-                          child: Text(
-                            l.quickCommandsResetOrder,
-                            style: TextStyle(
-                              fontSize: Fs.small,
-                              fontWeight: Fw.medium,
-                              color: c.accent,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
             ),
           ],
         );
