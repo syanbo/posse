@@ -166,13 +166,28 @@ func TestGroupChatWorkersFoldAndWaitingReveal(t *testing.T) {
 	}, 320, 900)
 	settle(tt)
 
-	// 常规会话与已固定项可见；未置顶的后台机器人终端彻底收口到会话内 Tab，不再出现在项目侧栏
+	// 常规会话与已固定项可见；未置顶的后台机器人终端彻底收口到会话内 Tab，不再出现在项目侧栏与项目标签栏
 	if !tt.HasText("常规开发会话") || !tt.HasText("固定群聊终端") {
 		t.Fatal("regular or pinned session missing")
 	}
 	if tt.HasText("机器人后台终端 (1)") || tt.HasText("群聊后台执行") {
 		t.Fatal("unpinned bot background worker should be hidden from workspace sidebar")
 	}
+	w1 := a.workspace("w1")
+	gotTabs := a.tabKeys(w1)
+	if !slices.Contains(gotTabs, "t_reg") || !slices.Contains(gotTabs, "t_gc_pin") || slices.Contains(gotTabs, "t_gc_bg") {
+		t.Fatalf("workspace tabKeys = %v, want t_reg & t_gc_pin without unpinned bot worker t_gc_bg", gotTabs)
+	}
+	// 跨入口直接 openTerminal 未固定的机器人后台终端时，应切到所属会话的内置终端 Tab，而不是切回项目工作区
+	a.openTerminal("w1", "t_gc_bg")
+	if a.activeDiscKey() != "fp/d_1" {
+		t.Fatalf("openTerminal on unpinned bot worker did not route to discussion tab, activeDiscKey=%q selected=%q", a.activeDiscKey(), a.selected)
+	}
+	if st := a.discTabsFor("fp/d_1"); st.active != discTermTabKey("t_gc_bg") {
+		t.Fatalf("openTerminal did not activate discussion sub-tab, active=%q", st.active)
+	}
+	a.selected = "w1"
+	a.activeTerm["w1"] = "t_reg"
 
 	// 即使后台 worker 进入 waiting 状态，也不再在项目侧栏冒出冗余的后台终端分组
 	for i := range a.workspaces {

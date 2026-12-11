@@ -1329,7 +1329,20 @@ func (a *app) findTerminal(id string) (*workspace, *terminalInfo) {
 }
 
 // openTerminal 选中工作区并切到其中的终端，侧栏滚到它。
+// 未固定的机器人/讨论后台终端收口在所属机器人会话内 Tab，不混入项目标签栏。
 func (a *app) openTerminal(workspaceID, terminalID string) {
+	if !a.remoteHost() {
+		if _, term := a.findTerminal(terminalID); term != nil && term.DiscussionID != "" && !term.Pinned {
+			wsID := workspaceID
+			if wsID == "" {
+				wsID = term.WorkspaceID
+			}
+			owner := a.windowOwner()
+			owner.openDiscTab(term.DiscussionID)
+			owner.openDiscTabTerm(term.DiscussionID, wsID, terminalID)
+			return
+		}
+	}
 	w := a.workspace(workspaceID)
 	if workspaceID == a.selected {
 		a.clearParkedPreviewForKey(w, terminalID)
@@ -1736,12 +1749,13 @@ func (a *app) supportsTargetFeature(feature string) bool {
 	return !a.remoteHost()
 }
 
-// isOpenTab 报告终端是否应显示在标签栏和分屏里：休眠中的固定项只在侧栏展示。
+// isOpenTab 报告终端是否应显示在项目工作区的标签栏和分屏里：
+// 休眠中的固定项只在侧栏展示；未固定的机器人/讨论后台终端收口在机器人会话内 Tab，不混入项目标签栏。
 func (a *app) isOpenTab(t terminalInfo) bool {
-	return !t.Parked
+	return !t.Parked && (t.DiscussionID == "" || t.Pinned)
 }
 
-// openTerminals 返回工作区里显示在标签栏上的终端（不含侧栏里休眠中的固定项）。
+// openTerminals 返回工作区里显示在标签栏上的终端（不含侧栏休眠项与未固定的机器人后台终端）。
 func (a *app) openTerminals(w *workspace) []terminalInfo {
 	if w == nil || len(w.Terminals) == 0 {
 		return nil
