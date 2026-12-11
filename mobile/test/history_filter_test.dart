@@ -164,14 +164,14 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
-    final agy = find.text('Antigravity');
-    expect(tester.getRect(agy).right, greaterThan(300));
-    await tester.drag(find.text('Codex'), const Offset(-1000, 0));
+    final grok = find.text('Grok');
+    expect(tester.getRect(grok).right, greaterThan(300));
+    await tester.drag(find.text('Claude'), const Offset(-1000, 0));
     await tester.pumpAndSettle();
-    expect(tester.getRect(agy).right, lessThanOrEqualTo(300));
-    await tester.tap(agy);
+    expect(tester.getRect(grok).right, lessThanOrEqualTo(300));
+    await tester.tap(grok);
     await tester.pumpAndSettle();
-    expect(rpc.asked.last.$2['agent'], 'antigravity');
+    expect(rpc.asked.last.$2['agent'], 'grok');
   });
 
   testWidgets('project page history tab only lists its own directory', (

@@ -515,6 +515,11 @@ void main() {
         final rpc = DiscRpc();
         var attempts = 0;
         rpc.handler = (method, p) async {
+          if (method == 'preflight.detectAgents') {
+            return {
+              'agents': ['claude'],
+            };
+          }
           if (attempts++ == 0) {
             throw RpcException(
               'conflict',
@@ -573,7 +578,9 @@ void main() {
         await t.tap(find.text('添加'));
         await t.pumpAndSettle();
         expect(t.widget<TextField>(name).enabled, !unknown);
-        final id = rpc.calls.single.params['clientId'];
+        Iterable<({String method, DiscJson params})> addCalls() =>
+            rpc.calls.where((c) => c.method != 'preflight.detectAgents');
+        final id = addCalls().single.params['clientId'];
         if (unknown) {
           await t.pageBack();
           await t.pumpAndSettle();
@@ -587,8 +594,8 @@ void main() {
           await t.tap(find.text('重试'));
         }
         await t.pumpAndSettle();
-        expect(rpc.calls.last.params['workspace'], 'project::w2');
-        expect(rpc.calls.last.params['clientId'] == id, unknown);
+        expect(addCalls().last.params['workspace'], 'project::w2');
+        expect(addCalls().last.params['clientId'] == id, unknown);
         await t.pumpWidget(const SizedBox());
         await t.pumpAndSettle();
         model.dispose();

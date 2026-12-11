@@ -770,7 +770,7 @@ void main() {
       await tester.pumpAndSettle();
       final buttons = find.byType(IconButton);
       final discussion = find.ancestor(
-        of: find.byReicon(Reicons.forum),
+        of: find.byReicon(Reicons.bot),
         matching: buttons,
       );
       final history = find.ancestor(
