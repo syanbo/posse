@@ -3,6 +3,16 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.81
+
+- 修复 Antigravity 机器人冷启动与 `--resume` 懒恢复误判中断：本轮尚未开启前收到的瞬态 OSC `blocked`（如登录态加载期闪过的 `Sign in required` 或首次目录信任提示）保留界面等待状态但不计入工作起点，避免约 4 秒后误判为「worker 未汇报就停止了」。
+- 精简桌面端机器人侧栏与飞书结果卡展示：移除侧栏机器人区冗余的「正在活跃 (N)」微标题，并将飞书结果卡中的系统失败与中断原因自动翻译为中文。
+
+### English
+
+- Fixed false interrupts on Antigravity bot cold start and lazy `--resume`: pre-turn OSC `blocked` states (such as transient `Sign in required` checks during auth initialization or initial folder trust prompts) still surface as waiting in the UI without marking the round as busy, preventing false "worker stopped without reporting" interrupts ~4s after launch.
+- Refined the Bots sidebar and Feishu result cards: removed the redundant "Active (N)" micro-header from the desktop Bots sidebar and localized single-line system failure/interrupt reasons on Feishu result cards.
+
 ## 0.1.80
 
 - 重构机器人侧栏与会话顶栏交互：超过 3 个机器人时自动切分上方活跃区与底部叠放头像折叠抽屉（展开 2 列紧凑卡片）；机器人会话顶栏自动并排挂载存活的 Agent 终端标签并移除冗余分屏，同步优化顶栏垂直居中与间距；讨论输入框改为回车发送、`Shift+Enter` 换行；项目侧栏与手机端工作区列表统一隐藏未固定的机器人后台终端。
