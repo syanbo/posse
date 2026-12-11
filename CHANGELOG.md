@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.80
+
+- 重构机器人侧栏与会话顶栏交互：超过 3 个机器人时自动切分上方活跃区与底部叠放头像折叠抽屉（展开 2 列紧凑卡片）；机器人会话顶栏自动并排挂载存活的 Agent 终端标签并移除冗余分屏，同步优化顶栏垂直居中与间距；讨论输入框改为回车发送、`Shift+Enter` 换行；项目侧栏与手机端工作区列表统一隐藏未固定的机器人后台终端。
+- 升级用量展示与配对协议：支持 Grok 双分池用量展示，移除桌面端、手机端与 CLI 的套餐内金额显示；手机配对二维码统一改为 `posse://pair?code=…`（手机端同时向后兼容旧 `orca://`），配合手机端 `0.1.61` 同步机器人并行会话、折叠抽屉、流式草稿与首页关联会话树形展示。
+- 修复 Antigravity 稳定性问题：修复向机器人终端注入提示词后工作态被冷启动门控吞掉、冷启动误判中断、后台等待卡住定稿及无边沿回复无法自动定稿等问题。
+
+### English
+
+- Redesigned the Bots sidebar and chat header: automatically splits more than 3 bots into an active top section and a collapsible stacked-avatar drawer (expanding into a 2-column compact card grid); auto-attaches the live Agent terminal tab alongside the chat in the top bar, removes the redundant split view, and refines top-bar alignment and padding; switches the discussion composer to Enter to send (`Shift+Enter` for newline); hides unpinned bot background worker terminals from both desktop project tabs and mobile workspace lists.
+- Updated Plan Usage and pairing links: added dual-pool usage display for Grok and removed in-plan dollar amounts across desktop, mobile, and CLI; migrated pairing QR URLs to `posse://pair?code=…` (keeping backward compatibility for legacy `orca://`), pairing with mobile `0.1.61` for parallel bot chats, standby drawer, live streaming drafts, and linked session trees.
+- Improved Antigravity stability: fixed injected prompts having their working state swallowed by cold-start gating, false cold-start interrupts, stuck background-wait finalization, and missing turn-completion edges.
+
 ## 0.1.79
 
 - 升级机器人为多条并行会话树与原生流式对话模式：每个机器人支持创建多条独立并行会话并按会话指定或跨项目切换工作区；1:1 机器人会话与单机器人飞书会话改由原生交互式 PTY 直接驱动，支持实时流式草稿展示、回合自动定稿以及空闲 PTY 回收后 `--resume` 无感懒恢复，同时完整保留原有只读与路径权限沙盒及审批流。
