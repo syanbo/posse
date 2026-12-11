@@ -6,6 +6,8 @@ import 'package:flutter/widgets.dart';
 import 'package:posse_quic/posse_quic.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'discussions/api.dart';
+import 'discussions/models.dart';
 import 'files/file_cache.dart';
 import 'host/remote_pair.dart';
 import 'l10n/l10n.dart';
@@ -1160,6 +1162,29 @@ class PosseAppModel extends ChangeNotifier {
   /// 首页「运行中」里会话的顺序（终端 ID），null 表示下次按状态重排。只在内存里，见 [updateRunOrder]。
   List<String>? runOrder;
 
+  /// 首页派发树被用户手动折叠的父会话终端 ID（仅内存态，切电脑或断开时清空）。
+  final Set<String> _collapsedSessionTrees = {};
+
+  /// 首页「机器人」卡片数据（优先 bot.chat.list，旧桌面端降级 discussion.list）。
+  bool botChatsLoaded = false;
+  bool botChatsMode = true;
+  List<DiscJson> botChatItems = const [];
+  List<DiscJson> botOrphanLark = const [];
+  List<DiscJson> legacyDiscussions = const [];
+  Map<String, int> botChatReads = const {};
+  String botSelf = '';
+  bool _botListUnsupported = false;
+  int _botSeq = 0;
+  int _botLoadSeq = 0;
+  bool _botRefreshing = false;
+
+  /// 是否在首页「项目」顶部显示「机器人」卡片。
+  bool get hasHomeBots =>
+      botChatsLoaded ||
+      botChatItems.isNotEmpty ||
+      botOrphanLark.isNotEmpty ||
+      legacyDiscussions.isNotEmpty;
+
   /// 断过线、重连后还没拉到新的会话列表：[tabs] 里的状态是断线前的，「运行中」先不按它排。
   bool tabsStale = false;
   var connecting = false;
@@ -1243,6 +1268,136 @@ class PosseAppModel extends ChangeNotifier {
       }
     }
     return null;
+  }
+
+  void _clearBotChats() {
+    _botLoadSeq++;
+    botChatsLoaded = false;
+    botChatsMode = true;
+    botChatItems = const [];
+    botOrphanLark = const [];
+    legacyDiscussions = const [];
+    botChatReads = const {};
+    botSelf = '';
+    _botListUnsupported = false;
+    _botSeq = 0;
+    _botRefreshing = false;
+  }
+
+  /// 拉取当前电脑的机器人会话清单（供首页置顶「机器人」卡片展示）；
+  /// 优先走新版 `bot.chat.list`，旧桌面端不支持时降级到 `discussion.list`。
+  Future<void> refreshBotChats() async {
+    final targetRpc = rpc;
+    final computerId = activeId;
+    final gen = _connectGen;
+    if (_disposed || targetRpc == null || _botRefreshing) return;
+    _botRefreshing = true;
+    final seq = ++_botLoadSeq;
+    try {
+      Future<int> readProgress(String key) async {
+        if (key.isEmpty || computerId == null) return 0;
+        try {
+          final saved = await DiscussionStorage(computerId, key).read();
+          return discInt(saved, 'read');
+        } catch (_) {
+          return 0;
+        }
+      }
+
+      if (!_botListUnsupported) {
+        try {
+          final res = await targetRpc.call('bot.chat.list', const {});
+          if (_disposed ||
+              seq != _botLoadSeq ||
+              gen != _connectGen ||
+              !identical(rpc, targetRpc)) {
+            return;
+          }
+          if (res.containsKey('items')) {
+            final bots = discList(res['items']);
+            final orphans = discList(res['unassignedLark']);
+            final readsNext = <String, int>{};
+            Future<void> collect(DiscJson d) async {
+              final key = discText(d, 'key');
+              if (key.isEmpty || readsNext.containsKey(key)) return;
+              readsNext[key] = await readProgress(key);
+            }
+
+            for (final it in bots) {
+              await collect(discMap(it['directChat']));
+              for (final ch in discList(it['chats'])) {
+                await collect(ch);
+              }
+              for (final g in discList(it['larkGroups'])) {
+                await collect(discMap(g['discussion']));
+              }
+            }
+            for (final o in orphans) {
+              await collect(o);
+            }
+            if (_disposed ||
+                seq != _botLoadSeq ||
+                gen != _connectGen ||
+                !identical(rpc, targetRpc)) {
+              return;
+            }
+            botChatsLoaded = true;
+            botChatsMode = true;
+            botChatItems = bots;
+            botOrphanLark = orphans;
+            legacyDiscussions = const [];
+            botChatReads = readsNext;
+            botSelf = discText(res, 'self');
+            _botSeq = discInt(res, 'seq');
+            notifyListeners();
+            return;
+          }
+          return;
+        } on RpcException catch (e) {
+          if (!e.missingMethod) return;
+          _botListUnsupported = true;
+        }
+      }
+
+      final res = await targetRpc.call('discussion.list', {'since': _botSeq});
+      if (_disposed ||
+          seq != _botLoadSeq ||
+          gen != _connectGen ||
+          !identical(rpc, targetRpc)) {
+        return;
+      }
+      if (!res.containsKey('items') && !botChatsLoaded) return;
+      final next = res.containsKey('items')
+          ? discList(res['items'])
+          : legacyDiscussions;
+      final readsNext = <String, int>{};
+      for (final item in next) {
+        final key = discText(item, 'key');
+        if (key.isEmpty) continue;
+        readsNext[key] = await readProgress(key);
+      }
+      if (_disposed ||
+          seq != _botLoadSeq ||
+          gen != _connectGen ||
+          !identical(rpc, targetRpc)) {
+        return;
+      }
+      botChatsLoaded = true;
+      botChatsMode = false;
+      botChatItems = const [];
+      botOrphanLark = const [];
+      legacyDiscussions = next;
+      botChatReads = readsNext;
+      botSelf = discText(res, 'self');
+      _botSeq = discInt(res, 'seq');
+      notifyListeners();
+    } catch (_) {
+      // 首页机器人卡片刷新失败静默忽略，不覆盖工作区主报错。
+    } finally {
+      if (seq == _botLoadSeq) {
+        _botRefreshing = false;
+      }
+    }
   }
 
   /// 从当前支持 `posse.remote.v1` 的主 Mac 拉取只读 SSH 远程机清单（按请求代次防乱序覆盖）。
@@ -1517,6 +1672,7 @@ class PosseAppModel extends ChangeNotifier {
           unawaited(refreshWorktrees());
           unawaited(registerPush());
           unawaited(refreshAgents());
+          unawaited(refreshBotChats());
         }
         seen = now;
         notifyListeners();
@@ -1640,6 +1796,8 @@ class PosseAppModel extends ChangeNotifier {
         worktrees = const [];
         tabs = const {};
         runOrder = null;
+        _collapsedSessionTrees.clear();
+        _clearBotChats();
         remoteHosts = const [];
         remoteHostsError = null;
         _remoteHostsSeq++;
@@ -1658,12 +1816,16 @@ class PosseAppModel extends ChangeNotifier {
       }
       unawaited(registerPush());
       unawaited(refreshAgents());
+      unawaited(refreshBotChats());
       await refreshWorktrees();
       // 等的时候用户断开了：不再起轮询
       if (gen != _connectGen) return false;
       _poll?.cancel();
       _poll = Timer.periodic(const Duration(seconds: 3), (_) {
-        if (!appAway) unawaited(refreshWorktrees(poll: true));
+        if (!appAway) {
+          unawaited(refreshWorktrees(poll: true));
+          unawaited(refreshBotChats());
+        }
       });
       return true;
     } catch (caught) {
@@ -1692,6 +1854,7 @@ class PosseAppModel extends ChangeNotifier {
     if (disconnected) return;
     await link?.wake();
     // 在后台时轮询停着，列表停在离开时的样子：回来马上拉一次。连接死了的话重连上之后会拉
+    unawaited(refreshBotChats());
     await refreshWorktrees();
   }
 
@@ -2104,6 +2267,8 @@ class PosseAppModel extends ChangeNotifier {
     worktrees = const [];
     tabs = const {};
     runOrder = null;
+    _collapsedSessionTrees.clear();
+    _clearBotChats();
     hostStatus = null;
     hostBattery = null;
     _resetModelCatalogs(null);
@@ -2145,6 +2310,18 @@ class PosseAppModel extends ChangeNotifier {
 
   bool isWorkspaceCollapsed(String id) =>
       current?.collapsedWorkspaces.contains(id) ?? false;
+
+  /// 首页派发树的折叠状态（默认展开）。
+  bool isSessionTreeCollapsed(String terminalId) =>
+      _collapsedSessionTrees.contains(terminalId);
+
+  /// 切换指定派发方终端的子会话树折叠态。
+  void toggleSessionTree(String terminalId) {
+    if (!_collapsedSessionTrees.remove(terminalId)) {
+      _collapsedSessionTrees.add(terminalId);
+    }
+    notifyListeners();
+  }
 
   /// 展开或收起首页的一个工作区，按电脑分别记住。
   void toggleWorkspace(String id) {

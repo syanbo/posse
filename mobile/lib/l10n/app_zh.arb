@@ -717,6 +717,7 @@
   "uploadSendingFile": "{count, plural, =0 {正在发送文件} =1 {正在发送文件} other {正在发送文件 {index}/{count}}}",
   "uploadSendingImage": "{count, plural, =0 {正在发送图片} =1 {正在发送图片} other {正在发送图片 {index}/{count}}}",
   "usageGrokModels": "Grok 模型",
+  "usageGrokModelsShort": "Grok",
   "usageIncludedSpend": "套餐内用量 {used} / {limit}（{percent}）",
   "usageListSeparator": "，",
   "usageNamedWindow": "{name} {window}",
@@ -727,6 +728,7 @@
   "usageOnDemand": "按需用量 {used}{stale}",
   "usageOnDemandLimited": "按需用量 {used}，上限 {limit}{stale}",
   "usageOtherModels": "其他模型",
+  "usageOtherModelsShort": "其他",
   "usagePerMonth": "/月",
   "usageOldValue": "旧值",
   "usagePendingUpdate": "待更新",
@@ -1064,5 +1066,9 @@
   "quickCmdUsageDesc": "查看用量与额度",
   "quickCmdSkillsDesc": "查看可用技能",
   "quickCmdReviewDesc": "审查当前改动",
-  "quickCmdTasksDesc": "查看后台任务"
+  "quickCmdTasksDesc": "查看后台任务",
+  "homeLinkedWaitingBadge": "{total} · {waiting}待",
+  "homeLinkedExpandTip": "展开 {count} 个关联会话",
+  "homeLinkedCollapseTip": "收起 {count} 个关联会话",
+  "homeLinkedFromProject": "来自 {project}"
 }

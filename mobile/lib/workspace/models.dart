@@ -57,6 +57,7 @@ class SessionTab {
     this.pinned = false,
     this.parked = false,
     this.lark = false,
+    this.coordinatorId,
   });
 
   final String worktreeId;
@@ -76,6 +77,9 @@ class SessionTab {
   final bool pinned;
   final bool parked;
   final bool lark;
+
+  /// 派发这个 worker 会话的父终端 ID（与桌面端 coordOf 同源），非 agent 派发或旧常驻进程为空。
+  final String? coordinatorId;
 
   /// 首页和会话顶栏画的状态。
   AgentState get shown => shownStateOf(state, posse);
@@ -177,6 +181,10 @@ List<SessionTab> parseTabs(String worktreeId, Object? raw) {
         pinned: item['pinned'] == true,
         parked: item['parked'] == true || item['posseStatus'] == 'parked',
         lark: item['lark'] == true,
+        coordinatorId: switch (item['coordinatorId']) {
+          final String id when id.isNotEmpty => id,
+          _ => null,
+        },
       ),
     );
   }

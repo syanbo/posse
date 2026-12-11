@@ -993,3 +993,56 @@ func TestSnapshotViewAtomicDuringAgentSwitch(t *testing.T) {
 		t.Fatalf("post-switch desktop info = %+v", info)
 	}
 }
+
+// 手机端 State 透出 worker 的派发方终端 ID；同终端后续被复用于无派发方任务时清掉旧派发方。
+func TestMobileStateExportsWorkerCoordinator(t *testing.T) {
+	d, w := newTestDaemon(t)
+	coord, err := d.startTerminal(w, []string{"/bin/cat"}, "antigravity", 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, err := d.startTerminal(w, []string{"/bin/cat"}, "claude", 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	find := func(id string) mobile.Terminal {
+		t.Helper()
+		for _, mw := range (mobileHost{d}).State().Workspaces {
+			for _, mt := range mw.Terminals {
+				if mt.ID == id {
+					return mt
+				}
+			}
+		}
+		t.Fatalf("terminal %s not in mobile state", id)
+		return mobile.Terminal{}
+	}
+
+	now := time.Now()
+	if err := d.store.AddTask(store.Task{
+		ID: store.NewID("k_"), Title: "排查死锁", Spec: "check",
+		WorkspaceID: w.ID, Coordinator: coord.ID, Worker: worker.ID, Agent: "claude",
+		Status: store.TaskRunning, CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := find(worker.ID)
+	if got.Coordinator != coord.ID {
+		t.Fatalf("worker Coordinator = %q, want %q", got.Coordinator, coord.ID)
+	}
+	if find(coord.ID).Coordinator != "" {
+		t.Fatalf("coordinator should not have parent coordinator: %q", find(coord.ID).Coordinator)
+	}
+
+	// 同一 worker 终端随后承担一个无派发方的任务时，派发方应被清掉（与桌面 indexTasks 一致）
+	if err := d.store.AddTask(store.Task{
+		ID: store.NewID("k_"), Title: "独立任务", Spec: "standalone",
+		WorkspaceID: w.ID, Coordinator: "", Worker: worker.ID, Agent: "claude",
+		Status: store.TaskRunning, CreatedAt: now.Add(time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := find(worker.ID); got.Coordinator != "" {
+		t.Fatalf("reused standalone worker Coordinator = %q, want empty", got.Coordinator)
+	}
+}

@@ -4400,6 +4400,12 @@ abstract class AppLocalizations {
   /// **'Grok Models'**
   String get usageGrokModels;
 
+  /// Plan Usage home card: compact label for Grok’s Auto pool on a cursor.com subscription.
+  ///
+  /// In en, this message translates to:
+  /// **'Grok'**
+  String get usageGrokModelsShort;
+
   /// Plan Usage sheet: money used of the included amount.
   ///
   /// In en, this message translates to:
@@ -4459,6 +4465,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Other Models'**
   String get usageOtherModels;
+
+  /// Plan Usage home card: compact label for Grok’s API pool on a cursor.com subscription.
+  ///
+  /// In en, this message translates to:
+  /// **'Other'**
+  String get usageOtherModelsShort;
 
   /// Plan Usage: replaces “/mo” in a plan’s monthly price.
   ///
@@ -6487,6 +6499,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'View background tasks'**
   String get quickCmdTasksDesc;
+
+  /// Home list: compact badge on a collapsed parent session showing total linked sessions and how many are waiting.
+  ///
+  /// In en, this message translates to:
+  /// **'{total} · {waiting} waiting'**
+  String homeLinkedWaitingBadge(int total, int waiting);
+
+  /// Home list: tooltip for expanding linked child sessions under a dispatcher.
+  ///
+  /// In en, this message translates to:
+  /// **'Expand {count} linked sessions'**
+  String homeLinkedExpandTip(int count);
+
+  /// Home list: tooltip for collapsing linked child sessions under a dispatcher.
+  ///
+  /// In en, this message translates to:
+  /// **'Collapse {count} linked sessions'**
+  String homeLinkedCollapseTip(int count);
+
+  /// Home list: subtle subtitle tag on a session dispatched from another project.
+  ///
+  /// In en, this message translates to:
+  /// **'From {project}'**
+  String homeLinkedFromProject(String project);
 }
 
 class _AppLocalizationsDelegate

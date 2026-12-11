@@ -214,41 +214,55 @@ func (s *Store) TasksContext(ctx context.Context, f TaskFilter) ([]Task, error) 
 }
 
 // WorkerTitles 返回指定终端各自最新一条任务的非空标题（按创建时间排序，后创建的覆盖先创建的）。
+// WorkerTitles 返回给定终端列表中每个 worker 对应的最新非空任务标题。
 func (s *Store) WorkerTitles(workers []string) (map[string]string, error) {
+	titles, _, err := s.WorkerMeta(workers)
+	return titles, err
+}
+
+// WorkerMeta 一次查出给定 worker 终端的最新非空任务标题与派发方终端 ID（与桌面 indexTasks 口径一致：
+// 同终端后续无派发方的新任务会覆盖清掉旧派发方）。
+func (s *Store) WorkerMeta(workers []string) (titles map[string]string, coords map[string]string, err error) {
 	if len(workers) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
-	out := make(map[string]string, len(workers))
+	titles = make(map[string]string, len(workers))
+	coords = make(map[string]string, len(workers))
 	for start := 0; start < len(workers); start += 500 {
 		batch := workers[start:min(start+500, len(workers))]
 		args := make([]any, len(batch))
 		for i, id := range batch {
 			args[i] = id
 		}
-		rows, err := s.reader().Query(
-			`SELECT worker, title FROM tasks WHERE worker IN (?`+strings.Repeat(",?", len(batch)-1)+`) ORDER BY created_at, rowid`,
+		rows, qerr := s.reader().Query(
+			`SELECT worker, title, coordinator FROM tasks WHERE worker IN (?`+strings.Repeat(",?", len(batch)-1)+`) ORDER BY created_at, rowid`,
 			args...,
 		)
-		if err != nil {
-			return nil, err
+		if qerr != nil {
+			return nil, nil, qerr
 		}
 		for rows.Next() {
-			var worker, title string
-			if err := rows.Scan(&worker, &title); err != nil {
+			var worker, title, coord string
+			if serr := rows.Scan(&worker, &title, &coord); serr != nil {
 				rows.Close()
-				return nil, err
+				return nil, nil, serr
 			}
 			if title != "" {
-				out[worker] = title
+				titles[worker] = title
+			}
+			if coord != "" {
+				coords[worker] = coord
+			} else {
+				delete(coords, worker)
 			}
 		}
-		if err := rows.Err(); err != nil {
+		if rerr := rows.Err(); rerr != nil {
 			rows.Close()
-			return nil, err
+			return nil, nil, rerr
 		}
 		rows.Close()
 	}
-	return out, nil
+	return titles, coords, nil
 }
 
 // FinishTask 只结束仍在运行的任务，返回是否真的改了状态；重复汇报因此不会覆盖第一次的结果。

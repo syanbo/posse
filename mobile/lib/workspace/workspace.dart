@@ -1,4 +1,7 @@
+import '../discussions/api.dart';
 import '../discussions/discussions.dart';
+import '../discussions/models.dart';
+import '../discussions/room.dart';
 import '../history/history.dart';
 import '../history/models.dart';
 import '../host/host_details_screen.dart';
@@ -34,6 +37,7 @@ import '../ui/widgets.dart';
 import 'models.dart';
 import 'new_session.dart';
 import 'session_actions.dart';
+import 'session_tree.dart';
 import 'swipe_action_row.dart';
 import '../ui/reicon.dart';
 
@@ -304,6 +308,7 @@ String? hostOf(AppLocalizations l, String? url) {
 const virtualChatWorktreeId = '__posse_virtual_chat__';
 
 const _draftsCollapseKey = '__posse_chat__';
+const _botsCollapseKey = '__posse_bots__';
 
 /// 工作区在列表里的名字：主工作区和项目同名时只写项目名，草稿工作区固定显示本地化的「草稿」。
 String worktreeLabel(WorktreeRow row, [AppLocalizations? l]) {
@@ -489,6 +494,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   void initState() {
     super.initState();
     _lastActiveId = model.activeId;
+    if (model.rpc != null && !model.botChatsLoaded) {
+      unawaited(model.refreshBotChats());
+    }
   }
 
   @override
@@ -553,10 +561,33 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     return (model.tabs[chatRow.id] ?? const <SessionTab>[]).length;
   }
 
+  int _botDisplayRowCount() {
+    if (model.botChatsMode) {
+      var count = 0;
+      for (final item in model.botChatItems) {
+        count++;
+        for (final g in discList(item['larkGroups'])) {
+          final d = discMap(g['discussion']);
+          if (d.isNotEmpty && discText(d, 'key').isNotEmpty) count++;
+        }
+      }
+      return count + model.botOrphanLark.length;
+    }
+    return model.legacyDiscussions
+        .where((x) => x['status'] != 'archived')
+        .length;
+  }
+
+  int _expandedBotRows(bool showBots) {
+    if (!showBots || model.isCollapsed(_botsCollapseKey)) return 0;
+    return _botDisplayRowCount();
+  }
+
   int _prepareProjectDrag(
     BuildContext headerContext,
     int projectIndex, {
     required bool showDrafts,
+    required bool showBots,
     required WorktreeRow? chatRow,
     required List<String> names,
     required Map<String, List<WorktreeRow>> projects,
@@ -564,7 +595,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   }) {
     _closeSwipe();
     unawaited(HapticFeedback.mediumImpact());
-    var totalExpanded = _expandedDraftRows(chatRow, showDrafts);
+    var totalExpanded =
+        _expandedDraftRows(chatRow, showDrafts) + _expandedBotRows(showBots);
     var aboveExpanded = totalExpanded;
     for (var i = 0; i < names.length; i++) {
       final rows = projects[names[i]];
@@ -727,6 +759,69 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     );
   }
 
+  var _openingBot = false;
+
+  Future<void> _openBotsList(BuildContext context) async {
+    _closeSwipe();
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => DiscussionsScreen(model: model)),
+    );
+    if (mounted) unawaited(model.refreshBotChats());
+  }
+
+  Future<void> _openDiscussionRoom(BuildContext context, DiscJson disc) async {
+    final key = discText(disc, 'key');
+    if (key.isEmpty) return;
+    _closeSwipe();
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => DiscussionRoom(
+          api: DiscussionApi(model),
+          room: key,
+          self: model.botSelf,
+        ),
+      ),
+    );
+    if (mounted) unawaited(model.refreshBotChats());
+  }
+
+  Future<void> _openBotDirect(BuildContext context, DiscJson item) async {
+    if (_openingBot) return;
+    final dm = discMap(item['directChat']);
+    if (dm.isNotEmpty && discText(dm, 'key').isNotEmpty) {
+      await _openDiscussionRoom(context, dm);
+      return;
+    }
+    final bot = discMap(item['bot']).isNotEmpty
+        ? discMap(item['bot'])
+        : discMap(item['role']);
+    final id = discText(bot, 'id');
+    if (id.isEmpty) return;
+    final startRpc = model.rpc;
+    if (startRpc == null) return;
+    _openingBot = true;
+    final l = context.l10n;
+    try {
+      final res = await DiscussionApi(model).callRpc('bot.chat.open', {
+        'id': id,
+      });
+      final disc = discMap(res['discussion']);
+      if (!context.mounted ||
+          !identical(model.rpc, startRpc) ||
+          discText(disc, 'key').isEmpty) {
+        return;
+      }
+      await _openDiscussionRoom(context, disc);
+    } catch (error) {
+      if (!context.mounted || !identical(model.rpc, startRpc)) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(friendlyError(error, l))));
+    } finally {
+      _openingBot = false;
+    }
+  }
+
   Future<void> _openDraftsDetail(BuildContext context) async {
     final startRpc = model.rpc;
     if (startRpc == null || model.isOpeningDraftsFor(startRpc)) return;
@@ -783,7 +878,25 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             !model.connecting &&
             model.error == null &&
             model.supportsChat);
+    final showBots = model.hasHomeBots;
     final names = model.orderProjects(projects.keys.toList());
+    final orderedWorktrees = <WorktreeRow>[
+      ?chatRow,
+      for (final name in names) ...projects[name]!,
+    ];
+    final orderedTabs = <String, List<SessionTab>>{
+      for (final row in orderedWorktrees)
+        row.id: model.orderSessions(
+          row.id,
+          model.tabs[row.id] ?? const <SessionTab>[],
+        ),
+    };
+    final treeIndex = HomeSessionIndex(
+      worktrees: orderedWorktrees,
+      orderedTabs: orderedTabs,
+      draftsLabel: l.homeDrafts,
+      mainLabel: l.workspaceMain,
+    );
     final byStatus = model.settings.homeByStatus;
     var waiting = 0;
     for (final list in model.tabs.values) {
@@ -867,11 +980,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                       IconButton(
                         tooltip: l.discTitle,
                         visualDensity: VisualDensity.compact,
-                        onPressed: () => Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) => DiscussionsScreen(model: model),
-                          ),
-                        ),
+                        onPressed: () => unawaited(_openBotsList(context)),
                         icon: const ReiconView(Reicons.bot),
                       ),
                       IconButton(
@@ -918,7 +1027,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         ],
       ),
       body: SideSafe(
-        child: model.worktrees.isEmpty && !showDrafts
+        child: model.worktrees.isEmpty && !showDrafts && !showBots
             // 断线重连时还不知道电脑上有没有工作区，不说「还没有工作区」
             ? (model.connecting || (model.rpc == null && model.link != null)
                   ? const Center(child: PosseLoader())
@@ -993,7 +1102,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                         ),
                         if (byStatus)
                           SliverToBoxAdapter(
-                            child: _running(context, chatRow, names, projects),
+                            child: _running(context, treeIndex),
                           )
                         else ...[
                           if (showDrafts)
@@ -1010,7 +1119,29 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                                     _dragFoldProjects ||
                                     model.isCollapsed(_draftsCollapseKey),
                                 foldInstant: _dragFoldProjects,
-                                children: _draftsSection(context, chatRow),
+                                children: _draftsSection(
+                                  context,
+                                  chatRow,
+                                  treeIndex,
+                                ),
+                              ),
+                            ),
+                          if (showBots)
+                            SliverToBoxAdapter(
+                              child: Section(
+                                key: const ValueKey('home-bots-section'),
+                                inset: _dividerInset,
+                                margin: const EdgeInsets.fromLTRB(
+                                  10,
+                                  0,
+                                  10,
+                                  10,
+                                ),
+                                folded:
+                                    _dragFoldProjects ||
+                                    model.isCollapsed(_botsCollapseKey),
+                                foldInstant: _dragFoldProjects,
+                                children: _botsSection(context),
                               ),
                             ),
                           SliverReorderableList(
@@ -1045,7 +1176,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                                 names[i],
                                 projects[names[i]]!,
                                 i,
+                                treeIndex: treeIndex,
                                 showDrafts: showDrafts,
+                                showBots: showBots,
                                 chatRow: chatRow,
                                 names: names,
                                 projects: projects,
@@ -1099,11 +1232,17 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     );
   }
 
-  List<Widget> _draftsSection(BuildContext context, WorktreeRow? row) {
+  List<Widget> _draftsSection(
+    BuildContext context,
+    WorktreeRow? row,
+    HomeSessionIndex treeIndex,
+  ) {
     final c = PosseColors.of(context);
     final l = context.l10n;
     final collapsed = _dragFoldProjects || model.isCollapsed(_draftsCollapseKey);
-    final sessionList = row == null ? null : _sessionsWidget(context, row, indent: 48);
+    final sessionList = row == null
+        ? null
+        : _sessionsWidget(context, row, treeIndex);
     final addAction = _newSessionButton(
       context,
       key: const ValueKey('new-session-drafts'),
@@ -1136,12 +1275,295 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     ];
   }
 
+  bool _discUnread(DiscJson disc) {
+    final key = discText(disc, 'key');
+    if (key.isEmpty) return false;
+    final read = model.botChatReads[key] ?? 0;
+    return discInt(disc, 'msgSeq') > read;
+  }
+
+  AgentState _botsState() {
+    var hasUnread = false;
+    bool checkDisc(DiscJson disc) {
+      if (disc.isEmpty || discText(disc, 'key').isEmpty) return false;
+      if (discInt(disc, 'questions') > 0) return true;
+      if (_discUnread(disc)) hasUnread = true;
+      return false;
+    }
+
+    if (model.botChatsMode) {
+      for (final item in model.botChatItems) {
+        if (checkDisc(discMap(item['directChat']))) return AgentState.waiting;
+        for (final g in discList(item['larkGroups'])) {
+          if (checkDisc(discMap(g['discussion']))) return AgentState.waiting;
+        }
+      }
+      for (final o in model.botOrphanLark) {
+        if (checkDisc(o)) return AgentState.waiting;
+      }
+    } else {
+      for (final item in model.legacyDiscussions) {
+        if (item['status'] == 'archived') continue;
+        if (checkDisc(item)) return AgentState.waiting;
+      }
+    }
+    return hasUnread ? AgentState.unread : AgentState.none;
+  }
+
+  List<Widget> _botsSection(BuildContext context) {
+    final c = PosseColors.of(context);
+    final l = context.l10n;
+    final collapsed = _dragFoldProjects || model.isCollapsed(_botsCollapseKey);
+    final rows = <Widget>[];
+    var count = 0;
+    if (model.botChatsMode) {
+      count = model.botChatItems.length + model.botOrphanLark.length;
+      for (final item in model.botChatItems) {
+        rows.add(_homeBotRow(context, item));
+        for (final g in discList(item['larkGroups'])) {
+          final d = discMap(g['discussion']);
+          if (d.isNotEmpty && discText(d, 'key').isNotEmpty) {
+            rows.add(_homeBotGroupRow(context, g));
+          }
+        }
+      }
+      for (final o in model.botOrphanLark) {
+        rows.add(_homeLegacyDiscRow(context, o));
+      }
+    } else {
+      final active = model.legacyDiscussions
+          .where((x) => x['status'] != 'archived')
+          .toList();
+      count = active.length;
+      for (final item in active) {
+        rows.add(_homeLegacyDiscRow(context, item));
+      }
+    }
+    return [
+      _ProjectHeader(
+        name: l.discTitle,
+        icon: ReiconView(Reicons.bot, size: Ic.button, color: c.accent),
+        count: count,
+        expandable: rows.isNotEmpty,
+        collapsed: collapsed,
+        state: _botsState(),
+        onToggle: () {
+          _closeSwipe();
+          model.toggleProject(_botsCollapseKey);
+        },
+        onOpen: () => unawaited(_openBotsList(context)),
+      ),
+      ...rows,
+    ];
+  }
+
+  Widget _homeBotRow(BuildContext context, DiscJson item) {
+    final c = PosseColors.of(context);
+    final l = context.l10n;
+    final bot = discMap(item['bot']).isNotEmpty
+        ? discMap(item['bot'])
+        : discMap(item['role']);
+    final dm = discMap(item['directChat']);
+    final hasDm = dm.isNotEmpty && discText(dm, 'key').isNotEmpty;
+    final last = hasDm ? discMap(dm['last']) : <String, Object?>{};
+    final unread = hasDm && _discUnread(dm);
+    final questions = hasDm && discInt(dm, 'questions') > 0;
+    final larkDmName = discText(item, 'larkDmAppName');
+    final agentName = discText(bot, 'agent');
+    final body = discText(last, 'body').replaceAll('\n', ' ');
+    final desc = discText(bot, 'description');
+    final preview = questions
+        ? l.discWaiting
+        : body.isNotEmpty
+        ? body
+        : desc.isNotEmpty
+        ? desc
+        : l.botStartChat;
+    final state = questions
+        ? AgentState.waiting
+        : unread
+        ? AgentState.unread
+        : AgentState.none;
+    final leading = agentName.isNotEmpty
+        ? AgentTile(
+            agent: agentName,
+            size: _sessionTile,
+            lark: larkDmName.isNotEmpty,
+          )
+        : SizedBox.square(
+            dimension: _sessionTile,
+            child: ReiconView(Reicons.bot, size: Ic.medium, color: c.accent),
+          );
+    final titleWidget = agentName.isEmpty && larkDmName.isNotEmpty
+        ? Row(
+            children: [
+              Flexible(
+                child: Text(
+                  discText(bot, 'name'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontWeight: unread ? Fw.bold : Fw.medium),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: c.soft(c.sage),
+                  borderRadius: BorderRadius.circular(Rd.small),
+                ),
+                child: Text(
+                  l.botLarkDm,
+                  style: TextStyle(fontSize: Fs.tiny, color: c.sage),
+                ),
+              ),
+            ],
+          )
+        : Text(
+            discText(bot, 'name'),
+            style: TextStyle(fontWeight: unread ? Fw.bold : Fw.medium),
+          );
+    return RowTile(
+      indent: _dividerInset - 14,
+      highlight: false,
+      leading: leading,
+      title: titleWidget,
+      subtitle: Text(
+        preview,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(color: questions ? c.honey : null),
+      ),
+      trailing: state == AgentState.none
+          ? null
+          : _botStateTrailing(context, state),
+      onTap: () => unawaited(_openBotDirect(context, item)),
+    );
+  }
+
+  Widget _homeBotGroupRow(BuildContext context, DiscJson grp) {
+    final c = PosseColors.of(context);
+    final l = context.l10n;
+    final disc = discMap(grp['discussion']);
+    final last = discMap(disc['last']);
+    final unread = _discUnread(disc);
+    final questions = discInt(disc, 'questions') > 0;
+    final body = discText(last, 'body').replaceAll('\n', ' ');
+    final state = questions
+        ? AgentState.waiting
+        : unread
+        ? AgentState.unread
+        : AgentState.none;
+    return RowTile(
+      indent: _dividerInset,
+      highlight: false,
+      leading: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        decoration: BoxDecoration(
+          color: c.soft(c.accent),
+          borderRadius: BorderRadius.circular(Rd.small),
+        ),
+        child: Text(
+          l.botLarkGroup,
+          style: TextStyle(fontSize: Fs.tiny, color: c.accent),
+        ),
+      ),
+      title: Text(
+        discText(grp, 'chatName'),
+        style: TextStyle(
+          fontSize: Fs.small,
+          fontWeight: unread ? Fw.bold : Fw.medium,
+        ),
+      ),
+      subtitle: questions || body.isNotEmpty
+          ? Text(
+              questions ? l.discWaiting : body,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: questions ? c.honey : null),
+            )
+          : null,
+      trailing: state == AgentState.none
+          ? null
+          : _botStateTrailing(context, state),
+      onTap: () => unawaited(_openDiscussionRoom(context, disc)),
+    );
+  }
+
+  Widget _homeLegacyDiscRow(BuildContext context, DiscJson disc) {
+    final c = PosseColors.of(context);
+    final l = context.l10n;
+    final last = discMap(disc['last']);
+    final unread = _discUnread(disc);
+    final questions = discInt(disc, 'questions') > 0;
+    final author = discText(last, 'authorName');
+    final body = discText(last, 'body').replaceAll('\n', ' ');
+    final preview = questions
+        ? l.discWaiting
+        : author.isEmpty
+        ? body
+        : '$author: $body';
+    final state = questions
+        ? AgentState.waiting
+        : unread
+        ? AgentState.unread
+        : AgentState.none;
+    return RowTile(
+      indent: _dividerInset - 14,
+      highlight: false,
+      leading: SizedBox.square(
+        dimension: _sessionTile,
+        child: ReiconView(Reicons.bot, size: Ic.medium, color: c.accent),
+      ),
+      title: Text(
+        discText(disc, 'title'),
+        style: TextStyle(fontWeight: unread ? Fw.bold : Fw.medium),
+      ),
+      subtitle: preview.isEmpty
+          ? null
+          : Text(
+              preview,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: questions ? c.honey : null),
+            ),
+      trailing: state == AgentState.none
+          ? null
+          : _botStateTrailing(context, state),
+      onTap: () => unawaited(_openDiscussionRoom(context, disc)),
+    );
+  }
+
+  Widget _botStateTrailing(BuildContext context, AgentState state) {
+    final c = PosseColors.of(context);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (state == AgentState.waiting)
+          Padding(
+            padding: const EdgeInsets.only(right: 6),
+            child: Text(
+              context.l10n.sessionStateWaiting,
+              style: TextStyle(
+                fontSize: Fs.small,
+                fontWeight: Fw.medium,
+                color: c.honey,
+              ),
+            ),
+          ),
+        StatusHex(state: state),
+      ],
+    );
+  }
+
   List<Widget> _project(
     BuildContext context,
     String name,
     List<WorktreeRow> rows,
     int projectIndex, {
+    required HomeSessionIndex treeIndex,
     required bool showDrafts,
+    required bool showBots,
     required WorktreeRow? chatRow,
     required List<String> names,
     required Map<String, List<WorktreeRow>> projects,
@@ -1158,6 +1580,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           headerContext,
           projectIndex,
           showDrafts: showDrafts,
+          showBots: showBots,
           chatRow: chatRow,
           names: names,
           projects: projects,
@@ -1170,7 +1593,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     // 只有主工作区：项目这一行就是工作区，会话直接挂在下面
     if (rows.length == 1) {
       final row = rows.single;
-      final sessionList = _sessionsWidget(context, row, indent: 48);
+      final sessionList = _sessionsWidget(context, row, treeIndex);
       return [
         // 仅在项目标题行挂项目拖拽，避免与下方会话行的长按排序抢手势。
         wrapProjectDrag(
@@ -1234,7 +1657,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           },
         ),
       ),
-      for (final row in rows) _workspace(context, row),
+      for (final row in rows) _workspace(context, row, treeIndex),
     ];
   }
 
@@ -1286,19 +1709,26 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     );
   }
 
-  /// 项目下面的一个工作区，名字和分支照桌面侧栏：分支和名字一样时不再写一遍。
-  /// 和项目行一样点这一行展开收起下面的会话，点右边的圆按钮进工作区页。
-  /// 工作区行和它的会话合成 Section 里的一行，分隔线跟着会话一起收起。
-  Widget _workspace(BuildContext context, WorktreeRow row) {
+  /// 项目下面的一个工作区，与项目卡片共用纯底，靠轻微缩进与细分隔线区分层级；
+  /// 名字和分支照桌面侧栏：分支和名字一样时不再写一遍；点这一行展开收起下面的会话，点右边的圆按钮进工作区页。
+  Widget _workspace(
+    BuildContext context,
+    WorktreeRow row,
+    HomeSessionIndex treeIndex,
+  ) {
     final c = PosseColors.of(context);
     final l = context.l10n;
     final title = row.isMain ? l.workspaceMain : row.name;
     final branch = model.settings.workspaceMetaHidden || row.branch == title
         ? ''
         : row.branch;
-    final sessionList = _sessionsWidget(context, row, indent: 82);
+    final sessionList = _sessionsWidget(
+      context,
+      row,
+      treeIndex,
+      treeBaseIndent: _workspaceIndent,
+    );
     final collapsed = model.isWorkspaceCollapsed(row.id);
-    // 和项目卡片 Section 画的分隔线一致
     final divider = Padding(
       padding: const EdgeInsets.only(left: _dividerInset),
       child: Divider(height: 1, thickness: 1, color: c.line),
@@ -1306,7 +1736,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     return Column(
       children: [
         _ProjectHeader(
-          indent: 34,
+          indent: _workspaceIndent,
           name: title,
           // 照桌面侧栏：主工作区是房子，git worktree 是分支，同一目录上的文件夹工作区是文件夹
           icon: ReiconView(
@@ -1398,38 +1828,102 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   /// 项目卡片里分隔线左边留出的宽度，对齐项目名。
   static const _dividerInset = 48.0;
 
-  /// 工作区下的会话列表：按本地已存顺序排列（支持 Agent 与普通终端混排），
-  /// 多于一条时支持长按拖拽排序，所有行支持向左滑动露出操作按钮。
+  /// 多工作区下子工作区行的轻缩进：清晰区隔项目与工作区，同时为下方树线留足宽度。
+  static const _workspaceIndent = 16.0;
+
+  /// 工作区下的会话列表：按本地已存顺序建派发树，顶层会话多于一条时支持长按拖拽排序，
+  /// 所有会话行（含子会话与跨工作区影子行）支持向左滑动露出操作按钮。
   Widget? _sessionsWidget(
     BuildContext context,
-    WorktreeRow row, {
-    required double indent,
+    WorktreeRow row,
+    HomeSessionIndex treeIndex, {
+    double treeBaseIndent = _workspaceIndent,
   }) {
-    final ordered = model.orderSessions(
-      row.id,
-      model.tabs[row.id] ?? const <SessionTab>[],
+    final tree = treeIndex.buildWorkspace(
+      row,
+      isCollapsed: model.isSessionTreeCollapsed,
+      stateOf: _stateOf,
     );
-    if (ordered.isEmpty) return null;
-    final rowIndent = indent - 14;
-    Widget buildRow(SessionTab tab) => _swipeableSessionRow(
-      context,
-      tab,
-      actionKey: '${row.id}::${tab.terminalId}',
-      indent: rowIndent,
-    );
-    // 拖拽浮层直接渲染无侧滑、无分隔线的纯净会话行，既不带分隔线也不与列表项键冲突。
-    Widget buildProxyRow(SessionTab tab) =>
-        _sessionRow(context, tab, indent: rowIndent);
+    // 若同项目 worktree 的会话已全部作为影子行归入上方派发树，工作区保持简洁单行，不再拖出多余占位文字。
+    if (tree.groups.isEmpty) return null;
+
+    final roots = [for (final g in tree.groups) g.root];
+    final groupByRoot = {for (final g in tree.groups) g.root.terminalId: g};
+    // 存在派发树时启用紧凑层级起排（对齐工作区轻缩进），无派发树时保持原有项目名对齐。
+    final baseIndent = tree.hasAnyTree ? treeBaseIndent : _dividerInset - 14;
+
+    Widget buildGroup(SessionTab rootTab) {
+      final group = groupByRoot[rootTab.terminalId];
+      if (group == null) {
+        return _swipeableSessionEntry(
+          context,
+          SessionTreeEntry(
+            tab: rootTab,
+            depth: 0,
+            ancestorMore: const [],
+            hasVisibleChildren: false,
+          ),
+          actionKey: '${row.id}::${rootTab.terminalId}',
+          baseIndent: baseIndent,
+        );
+      }
+      return _sessionTreeGroupWidget(
+        context,
+        group,
+        keyPrefix: row.id,
+        baseIndent: baseIndent,
+      );
+    }
+
+    // 拖拽浮层直接渲染无侧滑、无树线的纯净主会话行，避免浮层拉高与组件键冲突。
+    Widget buildProxyRow(SessionTab rootTab) {
+      final group = groupByRoot[rootTab.terminalId];
+      final entry =
+          group?.entries.first ??
+          SessionTreeEntry(
+            tab: rootTab,
+            depth: 0,
+            ancestorMore: const [],
+            hasVisibleChildren: false,
+          );
+      return _sessionRow(
+        context,
+        SessionTreeEntry(
+          tab: entry.tab,
+          depth: 0,
+          ancestorMore: const [],
+          hasVisibleChildren: false,
+          totalDescendants: entry.totalDescendants,
+          waitingDescendants: entry.waitingDescendants,
+          fromProjectLabel: entry.fromProjectLabel,
+        ),
+        baseIndent: baseIndent,
+        showTreeGuides: false,
+      );
+    }
 
     return _SessionReorderList(
       activeId: model.activeId ?? '',
       worktreeId: row.id,
-      tabs: ordered,
+      tabs: roots,
       dividerInset: _dividerInset,
       openSwipe: _openSwipe,
       outerScroll: _scroll,
-      onReorder: (ids) => model.setSessionOrder(row.id, ids),
-      rowBuilder: buildRow,
+      onReorder: (rootIds) {
+        // 保存顶层会话顺序的同时，把同工作区被挂在树下的子会话附在后面保留下来。
+        final allLocal = model.orderSessions(
+          row.id,
+          model.tabs[row.id] ?? const <SessionTab>[],
+        );
+        final seen = rootIds.toSet();
+        final merged = [
+          ...rootIds,
+          for (final t in allLocal)
+            if (seen.add(t.terminalId)) t.terminalId,
+        ];
+        model.setSessionOrder(row.id, merged);
+      },
+      rowBuilder: buildGroup,
       proxyRowBuilder: buildProxyRow,
     );
   }
@@ -1519,32 +2013,61 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     );
   }
 
-  Widget _swipeableSessionRow(
+  Widget _sessionTreeGroupWidget(
     BuildContext context,
-    SessionTab tab, {
-    required String actionKey,
-    double indent = 0,
-    String? where,
+    SessionTreeGroup group, {
+    required String keyPrefix,
+    double baseIndent = 0.0,
   }) {
-    final child = _sessionRow(context, tab, indent: indent, where: where);
+    if (group.entries.length == 1) {
+      final entry = group.entries.single;
+      return _swipeableSessionEntry(
+        context,
+        entry,
+        actionKey: '$keyPrefix::${entry.tab.terminalId}',
+        baseIndent: baseIndent,
+      );
+    }
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final entry in group.entries)
+          _swipeableSessionEntry(
+            context,
+            entry,
+            actionKey:
+                '$keyPrefix::${entry.isShadow ? 'shadow:' : ''}${entry.tab.terminalId}',
+            baseIndent: baseIndent,
+          ),
+      ],
+    );
+  }
+
+  Widget _swipeableSessionEntry(
+    BuildContext context,
+    SessionTreeEntry entry, {
+    required String actionKey,
+    double baseIndent = 0.0,
+  }) {
+    final child = _sessionRow(context, entry, baseIndent: baseIndent);
     // 用包含电脑、工作区与终端 ID 的 Key 绑定行状态，避免列表刷新复用同位置组件导致按钮回调串台。
     return SwipeActionRow(
       key: ValueKey('swipe::${model.activeId ?? ''}::$actionKey'),
       actionKey: actionKey,
       openKey: _openSwipe,
-      actions: _sessionSwipeActions(context, tab),
+      actions: _sessionSwipeActions(context, entry.tab),
       child: child,
     );
   }
 
-  /// 一个会话占一行。普通终端和 agent 会话一样各占一行，标题是标签名（桌面改过名的用改的名字）。
-  /// where 是「运行中」里写在状态前面的项目和工作区。
+  /// 一个会话占一行；有派发树时左绘圆角连接线、副标题行首显示跨区/来源微标、主会话行尾附带折叠胶囊。
   Widget _sessionRow(
     BuildContext context,
-    SessionTab tab, {
-    double indent = 0,
-    String? where,
+    SessionTreeEntry entry, {
+    double baseIndent = 0.0,
+    bool showTreeGuides = true,
   }) {
+    final tab = entry.tab;
     final c = PosseColors.of(context);
     final l = context.l10n;
     final String detail;
@@ -1555,12 +2078,63 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     } else {
       detail = tab.posse == 'lost' ? l.sessionDetailLost : l.sessionTerminal;
     }
-    return RowTile(
-      indent: indent,
+    final waitingTextColor =
+        tab.agent != null && _stateOf(tab) == AgentState.waiting
+        ? c.honey
+        : null;
+    final subtitleText = entry.whereLabel == null
+        ? detail
+        : '${entry.whereLabel} · $detail';
+    final Widget subtitle = switch ((
+      entry.remoteLabel,
+      entry.fromProjectLabel,
+    )) {
+      (final String tag, _) => _subtitleWithTag(
+        context,
+        tag: tag,
+        icon: Reicons.branch,
+        text: subtitleText,
+        textColor: waitingTextColor,
+      ),
+      (_, final String fromProj) => _subtitleWithTag(
+        context,
+        tag: l.homeLinkedFromProject(fromProj),
+        text: subtitleText,
+        textColor: waitingTextColor,
+      ),
+      _ => Text(subtitleText, style: TextStyle(color: waitingTextColor)),
+    };
+
+    final stateTrailing = tab.agent == null || tab.parked
+        ? null
+        : _sessionState(context, tab);
+    final foldChip = entry.totalDescendants > 0
+        ? _linkedTreeChip(
+            context,
+            terminalId: tab.terminalId,
+            total: entry.totalDescendants,
+            waiting: entry.waitingDescendants,
+          )
+        : null;
+    final Widget? trailing = switch ((foldChip, stateTrailing)) {
+      (final Widget chip, final Widget st) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [chip, const SizedBox(width: 6), st],
+      ),
+      (final Widget chip, null) => chip,
+      (null, final Widget st) => st,
+      (null, null) => null,
+    };
+
+    final row = RowTile(
+      indent: SessionTreeMetrics.indentForDepth(
+        entry.depth,
+        baseIndent: baseIndent,
+      ),
       highlight: false,
       leading: AgentTile(
         agent: tab.agent,
-        size: _sessionTile,
+        size: entry.depth == 0 ? _sessionTile : Ic.medium,
         pinned: tab.pinned,
         parked: tab.parked,
         lark: tab.lark,
@@ -1569,75 +2143,167 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         cleanTitle(tab.title),
         style: tab.parked ? TextStyle(color: c.muted) : null,
       ),
-      subtitle: Text(
-        where == null ? detail : '$where · $detail',
-        style: TextStyle(
-          color: tab.agent != null && _stateOf(tab) == AgentState.waiting
-              ? c.honey
-              : null,
-        ),
-      ),
-      trailing: tab.agent == null || tab.parked
-          ? null
-          : _sessionState(context, tab),
+      subtitle: subtitle,
+      trailing: trailing,
       onTap: () {
         _closeSwipe();
         openSession(context, model, tab);
       },
     );
+    if (!showTreeGuides || (entry.depth == 0 && !entry.hasVisibleChildren)) {
+      return row;
+    }
+    return CustomPaint(
+      painter: SessionTreeGuidePainter(
+        depth: entry.depth,
+        ancestorMore: entry.ancestorMore,
+        hasVisibleChildren: entry.hasVisibleChildren,
+        // 预混合成不透明实色，避免分支交叉点叠色发亮。
+        color: Color.alphaBlend(
+          c.faint.withValues(alpha: c.dark ? 0.36 : 0.42),
+          c.card,
+        ),
+        baseIndent: baseIndent,
+      ),
+      child: row,
+    );
   }
 
-  /// 「运行中」：所有项目的 agent 会话平铺在一张卡片里，置顶草稿排在最前，顺序见 [updateRunOrder]。
-  Widget _running(
-    BuildContext context,
-    WorktreeRow? chatRow,
-    List<String> names,
-    Map<String, List<WorktreeRow>> projects,
-  ) {
+  Widget _subtitleWithTag(
+    BuildContext context, {
+    required String tag,
+    ReiconData? icon,
+    required String text,
+    Color? textColor,
+  }) {
+    final c = PosseColors.of(context);
+    return Row(
+      children: [
+        Flexible(
+          flex: 0,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              color: c.fill,
+              borderRadius: BorderRadius.circular(Rd.small),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (icon != null) ...[
+                  ReiconView(icon, size: Ic.glyph, color: c.muted),
+                  const SizedBox(width: 2),
+                ],
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 112),
+                  child: Text(
+                    tag,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: mono(Fs.tiny, color: c.muted),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text(
+            text,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: textColor),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _linkedTreeChip(
+    BuildContext context, {
+    required String terminalId,
+    required int total,
+    required int waiting,
+  }) {
     final c = PosseColors.of(context);
     final l = context.l10n;
-    final byId = <String, (SessionTab, String)>{};
-    final natural = <String>[];
-    if (chatRow != null) {
-      for (final tab in model.orderSessions(
-        chatRow.id,
-        model.tabs[chatRow.id] ?? const <SessionTab>[],
-      )) {
-        if (tab.agent == null || tab.parked) continue;
-        byId[tab.terminalId] = (tab, l.homeDrafts);
-        natural.add(tab.terminalId);
-      }
+    final collapsed = model.isSessionTreeCollapsed(terminalId);
+    final hasAlert = waiting > 0;
+    final fg = hasAlert ? c.honey : c.muted;
+    final bg = hasAlert ? c.soft(c.honey) : c.fill;
+    final label = collapsed && hasAlert
+        ? l.homeLinkedWaitingBadge(total, waiting)
+        : '$total';
+    return Tooltip(
+      message: collapsed
+          ? l.homeLinkedExpandTip(total)
+          : l.homeLinkedCollapseTip(total),
+      child: Material(
+        color: bg,
+        borderRadius: BorderRadius.circular(Rd.pill),
+        child: InkWell(
+          key: ValueKey('linked-tree-toggle-$terminalId'),
+          borderRadius: BorderRadius.circular(Rd.pill),
+          onTap: () {
+            _closeSwipe();
+            model.toggleSessionTree(terminalId);
+          },
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ReiconView(Reicons.branch, size: Ic.glyph, color: fg),
+                const SizedBox(width: 4),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: Fs.tiny,
+                    fontWeight: Fw.bold,
+                    color: fg,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+                const SizedBox(width: 2),
+                AnimatedRotation(
+                  turns: collapsed ? -0.25 : 0,
+                  duration: reduceMotionOf(context)
+                      ? Duration.zero
+                      : const Duration(milliseconds: 160),
+                  child: ReiconView(
+                    Reicons.chevronDown,
+                    size: Ic.glyph,
+                    color: fg,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 「运行中」：所有项目的 agent 会话按派发树整组聚合在一张卡片里，整棵树按组内最高紧急度排序，
+  /// 父子永不拆散，顺序稳定性见 [updateRunOrder]。
+  Widget _running(BuildContext context, HomeSessionIndex treeIndex) {
+    final c = PosseColors.of(context);
+    final result = treeIndex.buildRunning(
+      prevRootOrder: model.runOrder,
+      stale: model.rpc == null || model.tabsStale,
+      isCollapsed: model.isSessionTreeCollapsed,
+      stateOf: _stateOf,
+      rankOf: runRank,
+      orderUpdater: updateRunOrder,
+    );
+    if (!(model.rpc == null || model.tabsStale) || model.runOrder != null) {
+      model.runOrder = result.rootOrder;
     }
-    for (final name in names) {
-      final rows = projects[name]!;
-      final projTitle = rows.any((r) => r.isChat) ? l.homeDrafts : name;
-      for (final row in rows) {
-        final where = rows.length == 1
-            ? projTitle
-            : '$projTitle · ${row.isMain ? l.workspaceMain : row.name}';
-        for (final tab in model.orderSessions(
-          row.id,
-          model.tabs[row.id] ?? const <SessionTab>[],
-        )) {
-          if (tab.agent == null || tab.parked) continue;
-          byId[tab.terminalId] = (tab, where);
-          natural.add(tab.terminalId);
-        }
-      }
-    }
-    // 断线时和重连后还没拉到新列表时状态都不可信，先照项目的先后排，拉到了再按状态排
-    final order =
-        (model.rpc == null || model.tabsStale) && model.runOrder == null
-        ? natural
-        : model.runOrder = updateRunOrder(
-            model.runOrder,
-            natural,
-            (id) => runRank(_stateOf(byId[id]!.$1)),
-          );
     return Section(
       inset: _dividerInset,
       margin: const EdgeInsets.fromLTRB(10, 0, 10, 10),
-      children: order.isEmpty
+      children: result.groups.isEmpty
           ? [
               Padding(
                 padding: const EdgeInsets.all(16),
@@ -1648,13 +2314,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
               ),
             ]
           : [
-              for (final id in order)
-                _swipeableSessionRow(
-                  context,
-                  byId[id]!.$1,
-                  actionKey: 'run:$id',
-                  where: byId[id]!.$2,
-                ),
+              for (final group in result.groups)
+                _sessionTreeGroupWidget(context, group, keyPrefix: 'run'),
             ],
     );
   }

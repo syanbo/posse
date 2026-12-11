@@ -122,3 +122,27 @@ func TestSessionTabsLarkFlagAndVersion(t *testing.T) {
 		t.Fatalf("lark tab missing lark=true: %+v", res2["tabs"])
 	}
 }
+
+// 派发方终端 ID 随标签快照透出，派发关系建立或清除时递增快照版本。
+func TestSessionTabsCoordinatorIdAndVersion(t *testing.T) {
+	srv := &Server{tabs: map[string]*tabState{}}
+	w := Workspace{ID: "w1", ProjectID: "p1", Terminals: []Terminal{
+		{ID: "t1", Title: "主会话", Agent: "antigravity", Running: true},
+		{ID: "t2", Title: "排查死锁", Agent: "claude", Running: true},
+	}}
+	res1 := srv.sessionTabs(State{}, w)
+	v1 := res1["snapshotVersion"].(int)
+	if res1["tabs"].([]map[string]any)[1]["coordinatorId"] != nil {
+		t.Fatalf("plain tab should omit coordinatorId: %+v", res1["tabs"])
+	}
+
+	w.Terminals[1].Coordinator = "t1"
+	res2 := srv.sessionTabs(State{}, w)
+	v2 := res2["snapshotVersion"].(int)
+	if v2 == v1 {
+		t.Fatalf("snapshotVersion did not change when coordinatorId set: v1=%d v2=%d", v1, v2)
+	}
+	if res2["tabs"].([]map[string]any)[1]["coordinatorId"] != "t1" {
+		t.Fatalf("worker tab missing coordinatorId=t1: %+v", res2["tabs"])
+	}
+}

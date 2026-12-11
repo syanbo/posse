@@ -3453,6 +3453,10 @@
   "@usageGrokModels": {
     "description": "Plan Usage: Grok’s Auto pool on a cursor.com subscription."
   },
+  "usageGrokModelsShort": "Grok",
+  "@usageGrokModelsShort": {
+    "description": "Plan Usage home card: compact label for Grok’s Auto pool on a cursor.com subscription."
+  },
   "usageIncludedSpend": "Included usage {used} / {limit} ({percent})",
   "@usageIncludedSpend": {
     "description": "Plan Usage sheet: money used of the included amount.",
@@ -3538,6 +3542,10 @@
   "usageOtherModels": "Other Models",
   "@usageOtherModels": {
     "description": "Plan Usage: Grok’s API pool on a cursor.com subscription."
+  },
+  "usageOtherModelsShort": "Other",
+  "@usageOtherModelsShort": {
+    "description": "Plan Usage home card: compact label for Grok’s API pool on a cursor.com subscription."
   },
   "usagePerMonth": "/mo",
   "@usagePerMonth": {
@@ -5067,5 +5075,44 @@
   "quickCmdTasksDesc": "View background tasks",
   "@quickCmdTasksDesc": {
     "description": "Fallback description for /tasks."
+  },
+  "homeLinkedWaitingBadge": "{total} · {waiting} waiting",
+  "@homeLinkedWaitingBadge": {
+    "description": "Home list: compact badge on a collapsed parent session showing total linked sessions and how many are waiting.",
+    "placeholders": {
+      "total": {
+        "type": "int"
+      },
+      "waiting": {
+        "type": "int"
+      }
+    }
+  },
+  "homeLinkedExpandTip": "Expand {count} linked sessions",
+  "@homeLinkedExpandTip": {
+    "description": "Home list: tooltip for expanding linked child sessions under a dispatcher.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "homeLinkedCollapseTip": "Collapse {count} linked sessions",
+  "@homeLinkedCollapseTip": {
+    "description": "Home list: tooltip for collapsing linked child sessions under a dispatcher.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "homeLinkedFromProject": "From {project}",
+  "@homeLinkedFromProject": {
+    "description": "Home list: subtle subtitle tag on a session dispatched from another project.",
+    "placeholders": {
+      "project": {
+        "type": "String"
+      }
+    }
   }
 }

@@ -2586,6 +2586,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get usageGrokModels => 'Grok Models';
 
   @override
+  String get usageGrokModelsShort => 'Grok';
+
+  @override
   String usageIncludedSpend(String used, String limit, String percent) {
     return 'Included usage $used / $limit ($percent)';
   }
@@ -2625,6 +2628,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get usageOtherModels => 'Other Models';
+
+  @override
+  String get usageOtherModelsShort => 'Other';
 
   @override
   String get usagePerMonth => '/mo';
@@ -3789,4 +3795,24 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get quickCmdTasksDesc => 'View background tasks';
+
+  @override
+  String homeLinkedWaitingBadge(int total, int waiting) {
+    return '$total · $waiting waiting';
+  }
+
+  @override
+  String homeLinkedExpandTip(int count) {
+    return 'Expand $count linked sessions';
+  }
+
+  @override
+  String homeLinkedCollapseTip(int count) {
+    return 'Collapse $count linked sessions';
+  }
+
+  @override
+  String homeLinkedFromProject(String project) {
+    return 'From $project';
+  }
 }

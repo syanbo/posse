@@ -2459,6 +2459,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get usageGrokModels => 'Grok 模型';
 
   @override
+  String get usageGrokModelsShort => 'Grok';
+
+  @override
   String usageIncludedSpend(String used, String limit, String percent) {
     return '套餐内用量 $used / $limit（$percent）';
   }
@@ -2497,6 +2500,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get usageOtherModels => '其他模型';
+
+  @override
+  String get usageOtherModelsShort => '其他';
 
   @override
   String get usagePerMonth => '/月';
@@ -3597,4 +3603,24 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get quickCmdTasksDesc => '查看后台任务';
+
+  @override
+  String homeLinkedWaitingBadge(int total, int waiting) {
+    return '$total · $waiting待';
+  }
+
+  @override
+  String homeLinkedExpandTip(int count) {
+    return '展开 $count 个关联会话';
+  }
+
+  @override
+  String homeLinkedCollapseTip(int count) {
+    return '收起 $count 个关联会话';
+  }
+
+  @override
+  String homeLinkedFromProject(String project) {
+    return '来自 $project';
+  }
 }
