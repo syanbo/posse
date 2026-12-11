@@ -1352,8 +1352,6 @@
   "settingsRestoreAll": "启动时恢复全部终端",
   "settingsRestoreNote": "关闭时重启后按需恢复；开启后启动即恢复全部终端，会增加内存占用。",
   "settingsRestoreTitle": "恢复终端",
-  "settingsSelectTitle": "终端选区",
-  "settingsTabAbout": "关于",
   "settingsTabAgent": "Agent",
   "settingsTabAppearance": "外观",
   "settingsTabGeneral": "通用",

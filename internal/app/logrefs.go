@@ -42,7 +42,7 @@ func (a *app) logRefs(c *ui.Context, v *filesView, d *fileDoc) {
 		default:
 			sel = []string{ref}
 		}
-		ld.filter.Branches = sel
+		ld.filter.Branches, ld.head = sel, false
 		a.loadLog(v, d, false)
 	}
 	picked := func(ref string) bool { return slices.Contains(ld.filter.Branches, ref) }
@@ -202,7 +202,7 @@ func (a *app) refKeys(c *ui.Context, v *filesView, d *fileDoc, items []refItem) 
 			return
 		}
 		if it.ref != "" && !(len(ld.filter.Branches) == 1 && ld.filter.Branches[0] == it.ref) {
-			ld.filter.Branches = []string{it.ref}
+			ld.filter.Branches, ld.head = []string{it.ref}, false
 			a.loadLog(v, d, false)
 		}
 	}
@@ -246,9 +246,9 @@ func (a *app) refKeys(c *ui.Context, v *filesView, d *fileDoc, items []refItem) 
 			break
 		}
 		if len(ld.filter.Branches) == 1 && ld.filter.Branches[0] == it.ref {
-			ld.filter.Branches = nil
+			ld.filter.Branches, ld.head = nil, false
 		} else {
-			ld.filter.Branches = []string{it.ref}
+			ld.filter.Branches, ld.head = []string{it.ref}, false
 		}
 		a.loadLog(v, d, false)
 	}

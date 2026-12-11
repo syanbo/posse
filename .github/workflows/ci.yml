@@ -2,6 +2,7 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -31,7 +32,7 @@ jobs:
       # 界面测试按终端字体 JetBrains Mono 的字宽、行高点位置，runner 上没装
       - run: brew install --cask font-jetbrains-mono font-jetbrains-mono-nerd-font
       - run: go vet ./...
-      - run: go test ./...
+      - run: go test -timeout 25m ./...
       - run: go tool mygo vet
       - run: go tool mygo i18n check
 

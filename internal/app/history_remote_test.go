@@ -144,8 +144,8 @@ func TestHostHistorySync(t *testing.T) {
 			return historyStatus{Indexing: true}, nil
 		case "history.search":
 			var params struct{ Query, Agent string }
-			if err := rpc.Decode(p.Params, &params); err != nil || params.Query != "new query" || params.Agent != "claude" {
-				t.Errorf("search after sync = %s", p.Params)
+			if err := rpc.Decode(p.Params, &params); err != nil || params.Query != "new query" || params.Agent != historyAgents[1] {
+				t.Errorf("search after sync = %s (want agent %s)", p.Params, historyAgents[1])
 			}
 			return map[string]any{"hits": []history.Hit{{Session: session}}, "status": historyStatus{Sessions: 2}}, nil
 		case "history.show":

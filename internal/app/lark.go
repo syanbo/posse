@@ -1059,7 +1059,7 @@ func (a *app) larkAllowlistEditor(c *ui.Context, key string, items *[]string, in
 		}
 	}
 
-	ui.Column(c).Padding(8, 12).Gap(8).Radius(rControl).Border(1, t.Border).Children(func() {
+	ui.Column(c).Padding(8, 12).Gap(8).Radius(rControl).BorderWidth(hairline).BorderColor(colors(t).line).Children(func() {
 		if hint != "" {
 			ui.Text(c, hint).FontSize(fsSmall).TextColor(t.TextMuted)
 		}

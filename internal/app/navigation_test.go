@@ -145,12 +145,11 @@ func TestPreviewNavigation(t *testing.T) {
 func TestModuleSwitchSidebarNoSlide(t *testing.T) {
 	a := previewApp(t)
 	tt := newPreviewTester(a, true)
-	if err := tt.Click(a.withKey("设置", "settings")); err != nil {
-		t.Fatal(err)
-	}
+	// 切到无侧栏板位（previewBoardID）验证切回工作台时不走滑入动画。
+	a.selected = previewBoardID
 	settle(tt)
 	if a.sidebarShown != 0 {
-		t.Fatalf("sidebar shown on settings page: %v", a.sidebarShown)
+		t.Fatalf("sidebar shown on sidebarless board: %v", a.sidebarShown)
 	}
 	if err := tt.Click("工作台"); err != nil {
 		t.Fatal(err)

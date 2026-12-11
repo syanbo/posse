@@ -20023,34 +20023,6 @@ func (msgs Messages) SettingsRestoreTitle() string {
 	return Catalog.Format(msgs.locale, "settingsRestoreTitle", nil)
 }
 
-// SettingsSelectTitle says "Terminal Selection"
-// in the language the app shows.
-//
-// Title of the Terminal Selection card.
-func SettingsSelectTitle() string { return In(i18n.Locale()).SettingsSelectTitle() }
-
-// SettingsSelectTitle says "Terminal Selection"
-// in the language of msgs.
-//
-// Title of the Terminal Selection card.
-func (msgs Messages) SettingsSelectTitle() string {
-	return Catalog.Format(msgs.locale, "settingsSelectTitle", nil)
-}
-
-// SettingsTabAbout says "About"
-// in the language the app shows.
-//
-// Settings category in the left column.
-func SettingsTabAbout() string { return In(i18n.Locale()).SettingsTabAbout() }
-
-// SettingsTabAbout says "About"
-// in the language of msgs.
-//
-// Settings category in the left column.
-func (msgs Messages) SettingsTabAbout() string {
-	return Catalog.Format(msgs.locale, "settingsTabAbout", nil)
-}
-
 // SettingsTabAgent says "Agents"
 // in the language the app shows.
 //
@@ -39809,13 +39781,13 @@ func (msgs Messages) ThemeDescTokyoNight() string {
 	return Catalog.Format(msgs.locale, "themeDescTokyoNight", nil)
 }
 
-// ThemeDescClaude says "Ivory and near-black, with Claude's orange"
+// ThemeDescClaude says "Ivory and near-black, with Claude’s orange"
 // in the language the app shows.
 //
 // Short description for the built-in Claude color theme.
 func ThemeDescClaude() string { return In(i18n.Locale()).ThemeDescClaude() }
 
-// ThemeDescClaude says "Ivory and near-black, with Claude's orange"
+// ThemeDescClaude says "Ivory and near-black, with Claude’s orange"
 // in the language of msgs.
 //
 // Short description for the built-in Claude color theme.
@@ -39837,13 +39809,13 @@ func (msgs Messages) ThemeDescCoastalLinen() string {
 	return Catalog.Format(msgs.locale, "themeDescCoastalLinen", nil)
 }
 
-// ThemeDescGrokBot says "Grok Bot's Sand: monochrome, with its blue"
+// ThemeDescGrokBot says "Grok Bot’s Sand: monochrome, with its blue"
 // in the language the app shows.
 //
 // Short description for the built-in Grok Bot color theme.
 func ThemeDescGrokBot() string { return In(i18n.Locale()).ThemeDescGrokBot() }
 
-// ThemeDescGrokBot says "Grok Bot's Sand: monochrome, with its blue"
+// ThemeDescGrokBot says "Grok Bot’s Sand: monochrome, with its blue"
 // in the language of msgs.
 //
 // Short description for the built-in Grok Bot color theme.

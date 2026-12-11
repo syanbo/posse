@@ -1600,7 +1600,14 @@ func (a *app) discMessageRow(c *ui.Context, d *discDetail, msg discMessage) {
 			}
 		})
 	})
-	contextMenu(c, row, func(pm *popMenu) {
+	a.discMessageContextMenu(c, row, d, msg, archived)
+}
+
+// discMessageContextMenu 为消息行及可选正文挂统一右键菜单（有选区时复制选区，否则复制整条正文），
+// 避免 Selectable() 内置菜单拦截正文右键导致找不到「引用 / 标为关键」。
+func (a *app) discMessageContextMenu(c *ui.Context, target ui.Element, d *discDetail, msg discMessage, archived bool) {
+	m := L(c)
+	contextMenu(c, target, func(pm *popMenu) {
 		if !archived && pm.Item(m.DiscQuote()).Icon(iconQuote).Chosen() {
 			a.quoteDiscMessage(d, msg)
 		}
@@ -1612,7 +1619,19 @@ func (a *app) discMessageRow(c *ui.Context, d *discDetail, msg discMessage) {
 			go a.discussionRequest().discCall("discussion.key", map[string]any{"message": msg.ID, "on": msg.KeyAt == nil})
 		}
 		if pm.Item(m.CommonCopy()).Icon(iconCopy).Chosen() {
-			mygo.Clipboard.WriteText(msg.Body)
+			text := msg.Body
+			if sels := target.SelectedTexts(); len(sels) > 0 {
+				var parts []string
+				for _, s := range sels {
+					if s.Text != "" {
+						parts = append(parts, s.Text)
+					}
+				}
+				if len(parts) > 0 {
+					text = strings.Join(parts, "\n")
+				}
+			}
+			mygo.Clipboard.WriteText(text)
 		}
 		if pm.Item(m.DiscCopyID()).Chosen() {
 			mygo.Clipboard.WriteText(msg.ID)
@@ -1699,15 +1718,18 @@ func (a *app) discMessageBody(c *ui.Context, d *discDetail, msg discMessage, inB
 		a.quoteBlock(c, d, msg.Quote, inBubble)
 	}
 	if strings.TrimSpace(msg.Body) != "" {
+		archived := !d.writable()
 		if msg.Kind == "reply" || msg.Kind == "delegate" {
 			blocks, ok := d.md[msg.ID]
 			if !ok {
 				blocks = parseMarkdown(strings.TrimSpace(msg.Body))
 				d.md[msg.ID] = blocks
 			}
-			ui.Column(c).Selectable().Children(func() { mdView{size: a.mdSize()}.page(c, blocks) })
+			bodyEl := ui.Column(c.Key("body-md-" + msg.ID)).Selectable().Children(func() { mdView{size: a.mdSize()}.page(c, blocks) })
+			a.discMessageContextMenu(c, bodyEl, d, msg, archived)
 		} else {
-			ui.Text(c, msg.Body).FontSize(fsBody).LineHeight(1.55).Selectable()
+			bodyEl := ui.Text(c.Key("body-txt-"+msg.ID), msg.Body).FontSize(fsBody).LineHeight(1.55).Selectable()
+			a.discMessageContextMenu(c, bodyEl, d, msg, archived)
 		}
 	}
 	if msg.Report != "" {

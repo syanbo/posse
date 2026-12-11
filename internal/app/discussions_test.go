@@ -460,15 +460,13 @@ func TestDiscussionExecCardButtons(t *testing.T) {
 // 右键引用一条消息，再发送：请求带着引用；有进行中的请求时归档先列出要处理的请求，不发归档。
 func TestDiscussionQuoteAndArchiveBlocked(t *testing.T) {
 	a, tt, f := discTester(t)
-	// 不悬停时没有引用按钮（不留看不见又点不动的按钮）；悬停在这条消息上才出现它自己的那一个
+	// 不弹悬停浮条，右键消息后在上下文菜单里点引用。
 	if tt.HasText("引用") {
-		t.Fatal("hover buttons exist without hover")
+		t.Fatal("quote button should not exist before opening context menu")
 	}
-	r, ok := tt.Find("先读一下 LoginView.swift，列出要改的地方。")
-	if !ok {
-		t.Fatal("message not shown")
+	if err := tt.RightClick("先读一下 LoginView.swift，列出要改的地方。"); err != nil {
+		t.Fatal(err)
 	}
-	tt.Move(r.X+20, r.Y+r.H/2)
 	tt.Frame()
 	if err := tt.Click("引用"); err != nil {
 		t.Fatalf("%v; texts %v", err, tt.Texts())

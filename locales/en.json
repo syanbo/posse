@@ -7237,14 +7237,6 @@
   "@settingsRestoreTitle": {
     "description": "Title of the Restore Terminals card."
   },
-  "settingsSelectTitle": "Terminal Selection",
-  "@settingsSelectTitle": {
-    "description": "Title of the Terminal Selection card."
-  },
-  "settingsTabAbout": "About",
-  "@settingsTabAbout": {
-    "description": "Settings category in the left column."
-  },
   "settingsTabAgent": "Agents",
   "@settingsTabAgent": {
     "description": "Settings category in the left column."
@@ -14023,7 +14015,7 @@
   "@themeDescTokyoNight": {
     "description": "Short description for the built-in Tokyo Night color theme."
   },
-  "themeDescClaude": "Ivory and near-black, with Claude's orange",
+  "themeDescClaude": "Ivory and near-black, with Claude’s orange",
   "@themeDescClaude": {
     "description": "Short description for the built-in Claude color theme."
   },
@@ -14031,7 +14023,7 @@
   "@themeDescCoastalLinen": {
     "description": "Short description for the built-in Coastal Linen color theme."
   },
-  "themeDescGrokBot": "Grok Bot's Sand: monochrome, with its blue",
+  "themeDescGrokBot": "Grok Bot’s Sand: monochrome, with its blue",
   "@themeDescGrokBot": {
     "description": "Short description for the built-in Grok Bot color theme."
   },

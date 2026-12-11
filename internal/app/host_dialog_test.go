@@ -218,8 +218,8 @@ func TestHostDialogEscapeAndMinWindowButtons(t *testing.T) {
 func TestSelectLocalHostFromLocalDevicePageResetsRemoteTarget(t *testing.T) {
 	v, a, b := hostViewsFixture(t)
 	v.activate(b.viewID)
-	// 从远端跳到本机设备页（如设置页）：active 是本机 a，但 target 仍是远端 b
-	b.openBoard(settingsBoardID)
+	// 从远端跳到本机设备页（如技能页）：active 是本机 a，但 target 仍是远端 b
+	b.openBoard(skillsBoardID)
 	if v.active.Load() != a || v.target != b {
 		t.Fatalf("setup unexpected: active=%s target=%s", v.active.Load().viewID, v.target.viewID)
 	}

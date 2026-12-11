@@ -654,7 +654,7 @@ func TestReloadBlameClearsLoading(t *testing.T) {
 	a.reloadBlame(v, d)
 	tt := newTester(a.build, 400, 300)
 	until(t, tt, "blame", func() bool {
-		return d.blame != nil && !d.blame.loading && d.blame.err == "" && len(d.blame.lines) > 0
+		return d.blame != nil && !d.blame.loading && d.blame.err == "" && len(d.blame.lines) > 0 && !v.git.poll.busy && !v.repos.scanning
 	})
 }
 
@@ -2786,7 +2786,7 @@ func TestStashEdgeCases(t *testing.T) {
 				}
 			}
 		}
-		tt.Frame()
+		settle(tt)
 		if err := tt.Click("查看储藏"); err != nil {
 			t.Fatal(err)
 		}
@@ -3229,6 +3229,7 @@ func TestFileTreeGitMarks(t *testing.T) {
 	tt := newTester(a.build, 1200, 760)
 	v := a.openFilesPanel(&a.workspaces[0], sideFiles)
 	until(t, tt, "git status", func() bool { return v.git.status != nil && tt.HasText("main.go") })
+	settle(tt)
 	m := v.git.treeMarks()
 	want := map[string]byte{"main.go": 'M', "notes.txt": '?', "pkg": 'M', "pkg/sub": 'M', "pkg/sub/new.go": 'A'}
 	for rel, mark := range want {

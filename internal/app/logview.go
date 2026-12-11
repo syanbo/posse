@@ -355,7 +355,7 @@ func (a *app) readLog(v *filesView, d *fileDoc, more bool, limit int, follow boo
 	}
 	f, root := ld.filter, ld.root
 	head := ld.head
-	ld.head, ld.readGen = false, gen
+	ld.readGen = gen
 	go func() {
 		ctx := context.Background()
 		if head && root != "" {
@@ -373,10 +373,6 @@ func (a *app) readLog(v *filesView, d *fileDoc, more bool, limit int, follow boo
 		}
 		a.update(func() {
 			if ld.gen != gen {
-				// 只是输入筛选文字的停顿把 gen 加了一、还没开始新的读：默认选中当前分支留给那一次
-				if head && ld.readGen == gen {
-					ld.head = true
-				}
 				return
 			}
 			ld.loading = false
@@ -385,6 +381,7 @@ func (a *app) readLog(v *filesView, d *fileDoc, more bool, limit int, follow boo
 			}
 			if head {
 				ld.filter.Branches = f.Branches
+				ld.head = false
 			}
 			// 出错时筛选栏和分支树照样画，错误写在列表里，改了筛选再读；不是 git 仓库才整页报错
 			if root == "" {
@@ -665,7 +662,7 @@ func (a *app) logFilterBar(c *ui.Context, v *filesView, d *fileDoc) {
 		})
 		menuButton(c, filter, func(m *popMenu) {
 			if m.Item(L(c).LogAllBranches()).Checked(len(ld.filter.Branches) == 0).Chosen() {
-				ld.filter.Branches = nil
+				ld.filter.Branches, ld.head = nil, false
 				a.loadLog(v, d, false)
 			}
 			g := v.repoOrGone(ld.root)
@@ -675,7 +672,7 @@ func (a *app) logFilterBar(c *ui.Context, v *filesView, d *fileDoc) {
 			m.Separator()
 			for _, b := range g.branches.list {
 				if m.Item(b.Name).Checked(slices.Contains(ld.filter.Branches, branchRef(b))).Chosen() {
-					ld.filter.Branches = []string{branchRef(b)}
+					ld.filter.Branches, ld.head = []string{branchRef(b)}, false
 					a.loadLog(v, d, false)
 				}
 			}
@@ -712,7 +709,7 @@ func (ld *logDoc) filtered() bool {
 func (a *app) clearLogFilter(v *filesView, d *fileDoc) {
 	ld := d.log
 	ld.text, ld.author = "", ""
-	ld.filter.Text, ld.filter.Author, ld.filter.Branches = "", "", nil
+	ld.filter.Text, ld.filter.Author, ld.filter.Branches, ld.head = "", "", nil, false
 	a.loadLog(v, d, false)
 }
 
