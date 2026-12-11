@@ -1863,10 +1863,14 @@ func keepWorking(st, cur host.AgentState) host.AgentState {
 
 // afterAgent 是非退出状态记下之后的后续：未读、推送、防休眠、投递提醒。
 func (d *Daemon) afterAgent(s *session, prev host.AgentState, st host.AgentState) {
+	d.afterAgentWithBusy(s, prev, st, true)
+}
+
+func (d *Daemon) afterAgentWithBusy(s *session, prev host.AgentState, st host.AgentState, recordBusy bool) {
 	if st.SessionID != "" && (st.SessionID != prev.SessionID || st.TranscriptPath != prev.TranscriptPath) {
 		go d.syncMemberNativeSession(s)
 	}
-	if st.Status == agent.StatusWorking || st.Status == agent.StatusWaiting {
+	if recordBusy && (st.Status == agent.StatusWorking || st.Status == agent.StatusWaiting) {
 		s.noteBusy(st.At)
 	}
 	s.noteStatus(prev.Status, st.Status)

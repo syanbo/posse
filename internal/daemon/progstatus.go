@@ -178,7 +178,8 @@ func (d *Daemon) onProgramStatus(id string, ps host.ProgramStatus) {
 		status = agent.StatusIdle
 	}
 	// 一轮的开始以 hook 或键入为准（见 oscTurnBegun）：Codex 启动时会先报两秒工作中，当成一轮的话刚开的终端就成了未读、还会推送
-	if status == agent.StatusWorking && !s.oscTurnBegunLocked() {
+	turnBegun := s.oscTurnBegunLocked()
+	if status == agent.StatusWorking && !turnBegun {
 		s.oscWorkingIgnored = true
 		s.mu.Unlock()
 		if len(unmarkIDs) > 0 {
@@ -263,7 +264,9 @@ func (d *Daemon) onProgramStatus(id string, ps host.ProgramStatus) {
 	}
 	if ok {
 		if prev.Status != next.Status || next.Status == agent.StatusWaiting {
-			d.afterAgent(s, prev, next)
+			// 本轮尚未开启前收到的 OSC blocked（如 Antigravity 冷启动瞬态 "Sign in required" 或首次目录信任提示）
+			// 仍保持界面 waiting 提示，但不计入 lastBusyAt，避免紧随其后的 idle 触发「未汇报就停止」误杀。
+			d.afterAgentWithBusy(s, prev, next, next.Status != agent.StatusWaiting || turnBegun)
 		} else if len(unmarkIDs) > 0 && next.Status == agent.StatusIdle {
 			go d.deliver(s.ID)
 		}

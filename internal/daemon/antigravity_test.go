@@ -795,3 +795,36 @@ func TestOSCIgnoresAntigravityStartupWork(t *testing.T) {
 		t.Fatal("finished real turn not marked unread")
 	}
 }
+
+// Antigravity 冷启动加载登录态/目录信任期间发出的 OSC blocked ("Sign in required") -> idle 仍向界面展示 waiting，
+// 但绝不能在回合未开启前污染 lastBusyAt；待 PreInvocation 开启正式回合后，真实 blocked 才计入 lastBusyAt。
+func TestOSCAntigravityStartupBlockedDoesNotRecordBusy(t *testing.T) {
+	const sid = "33333333-3333-3333-3333-333333333334"
+	d, w := newTestDaemon(t)
+	s := startFakeAntigravityWithLock(t, d, w, sid)
+
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "blocked", App: "antigravity", Msg: "Sign in required"})
+	if st := wantStatus(t, s, agent.StatusWaiting); st.Message != "Sign in required" {
+		t.Fatalf("startup blocked message = %q, want Sign in required", st.Message)
+	}
+	if !s.lastBusy().IsZero() {
+		t.Fatalf("startup blocked polluted lastBusyAt: %v", s.lastBusy())
+	}
+
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "idle", App: "antigravity"})
+	wantStatus(t, s, agent.StatusIdle)
+	if !s.lastBusy().IsZero() {
+		t.Fatalf("startup blocked -> idle polluted lastBusyAt: %v", s.lastBusy())
+	}
+	if s.isUnread() {
+		t.Fatal("startup blocked -> idle left terminal unread")
+	}
+
+	// 回合开启后再进入 blocked（例如真实授权提示），应正常记录 lastBusyAt。
+	s.markOSCTurnBegun()
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "blocked", App: "antigravity", Msg: "Approve Bash: ls"})
+	wantStatus(t, s, agent.StatusWaiting)
+	if s.lastBusy().IsZero() {
+		t.Fatal("post-turn blocked did not record lastBusyAt")
+	}
+}

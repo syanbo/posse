@@ -474,6 +474,105 @@ func TestNativeBotAntigravityColdStartOSCNotInterrupted(t *testing.T) {
 	}
 }
 
+// Antigravity 原生机器人冷启动加载认证期间发出的 OSC blocked ("Sign in required") -> idle 抖动
+// 绝不能污染 lastBusyAt 或在 2s 宽限后误判为 worker stopped without reporting；
+// 待真正 PreInvocation 触发并写出回复后，应自动定稿。
+func TestNativeBotAntigravityColdStartBlockedOSCNotInterrupted(t *testing.T) {
+	oldGrace := discIdleInterruptGrace
+	oldWaits := nativeReplyRetryWaits
+	discIdleInterruptGrace = 20 * time.Millisecond
+	nativeReplyRetryWaits = []time.Duration{5 * time.Millisecond}
+	t.Cleanup(func() {
+		discIdleInterruptGrace = oldGrace
+		nativeReplyRetryWaits = oldWaits
+	})
+
+	const sid = "44444444-4444-4444-4444-444444444445"
+	d, w1 := newTestDaemon(t)
+	d.disc.settle = 0
+
+	bot, err := d.store.SaveBot(store.Bot{
+		Name: "荷光者", Agent: "antigravity", DefaultWorkspaceID: w1.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	openRaw, err := d.roleChatOpen(context.Background(), mustJSON(map[string]any{"id": bot.ID}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	disc := openRaw.(map[string]any)["discussion"].(store.Discussion)
+	member := openRaw.(map[string]any)["member"].(store.Member)
+
+	transcript := filepath.Join(t.TempDir(), "agy-cold-blocked.jsonl")
+	d.disc.launch = func(w store.Workspace, name string, m agent.Model, prompt string, env ...string) (*session, error) {
+		return startFakeAntigravityWithLock(t, d, w, sid), nil
+	}
+
+	if _, err := d.discPost(context.Background(), mustJSON(map[string]any{
+		"discussion": disc.Key,
+		"body":       "审查 2 个提交",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	d.dispatchAll()
+
+	m, err := d.store.Member(member.ID)
+	if err != nil || m.Worker == "" {
+		t.Fatalf("member worker not bound: %+v err=%v", m, err)
+	}
+	s := d.liveSession(m.Worker)
+	if s == nil {
+		t.Fatal("missing live worker session")
+	}
+
+	// 模拟真实 agy 冷启动认证闪态：blocked ("Sign in required") -> idle，并度过宽限期与兜底巡检。
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "blocked", App: "antigravity", Msg: "Sign in required"})
+	if got := s.Agent().Status; got != agent.StatusWaiting {
+		t.Fatalf("startup blocked status = %q, want waiting", got)
+	}
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "idle", App: "antigravity"})
+	time.Sleep(discIdleInterruptGrace + 25*time.Millisecond)
+	d.sweepIdleRunningExecutions()
+
+	active, _ := d.store.ActiveExecutions()
+	if len(active) != 1 || active[0].State != store.ExecRunning {
+		t.Fatalf("cold-start blocked -> idle wrongly ended execution: active=%+v", active)
+	}
+
+	// 随后真正触发 PreInvocation、写出回复并正常结束，应自动定稿为 ExecDone。
+	call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "antigravity", "event": "PreInvocation",
+		"payload": map[string]any{"conversationId": sid},
+	})
+	s.UpdateAgent(func(cur host.AgentState) (host.AgentState, bool) {
+		cur.SessionID = sid
+		cur.TranscriptPath = transcript
+		return cur, true
+	})
+	if err := os.WriteFile(transcript, []byte(
+		`{"step_index":0,"type":"USER_INPUT","status":"DONE","created_at":"2026-12-11T11:35:54Z","content":"审查 2 个提交"}`+"\n"+
+			`{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-11T11:36:10Z","content":"两笔提交均已核验通过。"}`+"\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(5 * time.Millisecond)
+	d.onProgramStatus(s.ID, host.ProgramStatus{State: "done", App: "antigravity"})
+	time.Sleep(discIdleInterruptGrace + 30*time.Millisecond)
+	d.sweepIdleRunningExecutions()
+
+	msgs, _ := d.store.DiscMessages(disc.Key, 0, 20)
+	var gotReply string
+	for _, msg := range msgs {
+		if msg.Kind == store.DiscReply {
+			gotReply = msg.Body
+		}
+	}
+	if gotReply != "两笔提交均已核验通过。" {
+		t.Fatalf("cold-start blocked round reply = %q", gotReply)
+	}
+}
+
 // 原生机器人主线程已正常停下且无子 agent、仅遗留普通后台命令（BackgroundWait=true）时：
 // 尚未写出正文前不得误判中断；写出本轮最终正文后应直接定稿，避免界面永久卡在「进行中」。
 func TestNativeBotBackgroundWaitCompletesWithReply(t *testing.T) {
