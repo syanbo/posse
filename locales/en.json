@@ -10738,11 +10738,11 @@
       }
     }
   },
-  "discPlaceholder": "Message (⌘↩ to send)",
+  "discPlaceholder": "Message (↩ to send, ⇧↩ for newline)",
   "@discPlaceholder": {
     "description": "Discussion input placeholder for a plain message."
   },
-  "discPlaceholderTo": "Request for {name} (⌘↩ to send)",
+  "discPlaceholderTo": "Request for {name} (↩ to send, ⇧↩ for newline)",
   "@discPlaceholderTo": {
     "description": "Discussion input placeholder with a member @-mentioned.",
     "placeholders": {
@@ -11569,7 +11569,7 @@
       }
     }
   },
-  "discPlaceholderToMany": "Request for {first} and {count, plural, one {1 other} other {# others}} (⌘↩ to send)",
+  "discPlaceholderToMany": "Request for {first} and {count, plural, one {1 other} other {# others}} (↩ to send, ⇧↩ for newline)",
   "@discPlaceholderToMany": {
     "description": "Discussion composer placeholder when multiple agent members are selected as recipients.",
     "placeholders": {
@@ -14391,5 +14391,49 @@
   "discTabChat": "Chat",
   "@discTabChat": {
     "description": "Main conversation tab label inside a bot chat workspace."
+  },
+  "botsSidebarActive": "Active ({count})",
+  "@botsSidebarActive": {
+    "description": "Section micro-header above active bots in the workspace sidebar.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "botsSidebarOtherDrawer": "{count, plural, one {1 other bot} other {# other bots}}",
+  "@botsSidebarOtherDrawer": {
+    "description": "Collapsed drawer label for inactive bots in the workspace sidebar.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "botsSidebarChatCount": "{count, plural, one {1 chat} other {# chats}}",
+  "@botsSidebarChatCount": {
+    "description": "Compact session count caption on a standby bot card inside the sidebar drawer.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "botsSidebarClickToStart": "Start chat",
+  "@botsSidebarClickToStart": {
+    "description": "Compact caption on a standby bot card with no chats yet inside the sidebar drawer."
+  },
+  "botsSidebarDefaultProject": "Default: {name}",
+  "@botsSidebarDefaultProject": {
+    "description": "Default project segment inside the sidebar bot hover tooltip.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "botsSidebarLarkLinked": "Feishu linked",
+  "@botsSidebarLarkLinked": {
+    "description": "Feishu integration segment inside the sidebar bot hover tooltip."
   }
 }

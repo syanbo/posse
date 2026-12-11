@@ -329,7 +329,7 @@ func renderCollabPreviews(t *testing.T, dark bool, suffix string) {
 	a.disc.panel, a.disc.targets, a.disc.quote = false, nil, ""
 	a.disc.stickBottom()
 	tt := newPreviewTester(a, dark)
-	if err := tt.Click("消息（⌘↩ 发送）"); err != nil {
+	if err := tt.Click("消息（↩ 发送，⇧↩ 换行）"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Type("@")

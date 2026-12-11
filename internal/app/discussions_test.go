@@ -393,7 +393,7 @@ func TestDiscussionComposerSendsToMember(t *testing.T) {
 	if !slices.Equal(a.disc.targets, []string{"mb2"}) {
 		t.Fatalf("targets %v", a.disc.targets)
 	}
-	if err := tt.Click("给 Codex 复核 的请求（⌘↩ 发送）"); err != nil {
+	if err := tt.Click("给 Codex 复核 的请求（↩ 发送，⇧↩ 换行）"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Type("请复核方案")
@@ -407,6 +407,49 @@ func TestDiscussionComposerSendsToMember(t *testing.T) {
 	}
 	if a.disc.text != "" || a.disc.clientID != "" {
 		t.Fatalf("draft not cleared after send: %q %q", a.disc.text, a.disc.clientID)
+	}
+}
+
+// 纯 Enter 直接发送、Shift+Enter 换行，空内容按 Enter 不插入空行也不误发。
+func TestDiscussionComposerEnterSendsAndShiftEnterNewlines(t *testing.T) {
+	a, tt, f := discTester(t)
+	if err := tt.Click("消息（↩ 发送，⇧↩ 换行）"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	// 1. 空内容按 Enter：拦截不插入换行，也不触发发送
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if a.disc.text != "" {
+		t.Fatalf("empty enter inserted text: %q", a.disc.text)
+	}
+	if _, ok := f.find("discussion.post"); ok {
+		t.Fatal("empty enter should not post message")
+	}
+
+	// 2. Shift+Enter 正常换行，不发送
+	tt.Type("第一行")
+	tt.Key(ui.Shift, ui.KeyEnter)
+	tt.Type("第二行")
+	tt.Frame()
+	if a.disc.text != "第一行\n第二行" {
+		t.Fatalf("Shift+Enter did not insert newline: %q", a.disc.text)
+	}
+	if _, ok := f.find("discussion.post"); ok {
+		t.Fatal("Shift+Enter should not post message")
+	}
+
+	// 3. 纯 Enter 直接发送包含换行的正文
+	tt.Key(0, ui.KeyEnter)
+	p := waitCall(t, tt, f, "discussion.post")
+	if p["body"] != "第一行\n第二行" {
+		t.Fatalf("enter send body = %q, want %q", p["body"], "第一行\n第二行")
+	}
+	for range 5 {
+		tt.Frame()
+	}
+	if a.disc.text != "" {
+		t.Fatalf("draft not cleared after enter send: %q", a.disc.text)
 	}
 }
 
@@ -475,7 +518,7 @@ func TestDiscussionQuoteAndArchiveBlocked(t *testing.T) {
 	if a.disc.quote != "m2" {
 		t.Fatalf("quote %q", a.disc.quote)
 	}
-	if err := tt.Click("消息（⌘↩ 发送）"); err != nil {
+	if err := tt.Click("消息（↩ 发送，⇧↩ 换行）"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Type("同意")
@@ -919,7 +962,7 @@ func TestDiscussionMemberFormLockedWhileSubmitting(t *testing.T) {
 // 在输入框里打 @ 弹出候选：上下选、回车选中自己的 Agent，@ 和打的字从正文里去掉、接收者换成它；Esc 关掉后不再弹。
 func TestDiscussionAtSuggestions(t *testing.T) {
 	a, tt, f := discTester(t)
-	if err := tt.Click("消息（⌘↩ 发送）"); err != nil {
+	if err := tt.Click("消息（↩ 发送，⇧↩ 换行）"); err != nil {
 		t.Fatal(err)
 	}
 	// 候选弹出来时名字比平时多出现一次
@@ -970,7 +1013,7 @@ func TestDiscussionAtOthersAgent(t *testing.T) {
 	for range 2 {
 		tt.Frame()
 	}
-	if err := tt.Click("消息（⌘↩ 发送）"); err != nil {
+	if err := tt.Click("消息（↩ 发送，⇧↩ 换行）"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Type("@Codex")
@@ -1067,7 +1110,7 @@ func TestDiscussionMemberFormKeepsUnlistedAgent(t *testing.T) {
 // 连续打 @ 追加多个成员，发送时带上 targets；引用成员消息自动预选、取消引用恢复。
 func TestDiscussionMultiTargetAndQuoteAutoSelect(t *testing.T) {
 	a, tt, f := discTester(t)
-	if err := tt.Click("消息（⌘↩ 发送）"); err != nil {
+	if err := tt.Click("消息（↩ 发送，⇧↩ 换行）"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Type("@Claude")

@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -53,6 +54,7 @@ func (a *app) focusWorkspaceSurface(w *workspace) {
 	}
 	a.clearParkedPreview()
 	a.selected = w.ID
+	a.releaseInactiveDiscTermViews()
 }
 
 // openDiscTab 打开并聚焦指定群聊的独立单顶栏视图（本机模块）：
@@ -82,10 +84,12 @@ func (a *app) openDiscTab(roomKey string) {
 			owner.discArchivedOpen = true
 		}
 		if s.BotID != "" {
+			owner.pinHotBot(s.BotID)
 			*owner.botTreeOpenPtr(s.BotID) = true
 		} else if s.Lark {
 			for _, mb := range s.MemberList {
 				if mb.BotID != "" {
+					owner.pinHotBot(mb.BotID)
 					*owner.botTreeOpenPtr(mb.BotID) = true
 					break
 				}
@@ -274,141 +278,318 @@ func (a *app) groupChatsSidebar(c *ui.Context) bool {
 				})
 				return
 			}
-			ui.Column(c).Gap(2).Padding(0, 0, 0, navIndent).Children(func() {
-				for i, r := range roles {
-					if i > 0 {
-						hline(c).Margin(2, navPad)
+			hotRoles, standbyRoles := a.partitionSidebarRoles(roles, roleChats, roleGroups, curKey)
+			if len(hotRoles) > 0 {
+				// 方案 C：仅当存在折叠抽屉时显示「正在活跃」分区微标题，左缘统一对齐顶层图标（navPad）
+				ui.Column(c).Gap(2).Padding(0, 0, 0, 4).Children(func() {
+					if len(standbyRoles) > 0 {
+						ui.Row(c).Padding(4, navPad, 2, 6).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, m.BotsSidebarActive(len(hotRoles))).FontSize(fsSmall).FontWeight(fwMedium).TextColor(p.faint).SingleLine()
+						})
 					}
-					chats := roleChats[r.ID]
-					groups := roleGroups[r.ID]
-					a.botTreeSection(c, m, r, chats, groups, curKey)
-				}
-				for _, os := range orphanLark {
-					hline(c).Margin(2, navPad)
-					a.groupChatSidebarRow(c, m, os, curKey == os.Key)
-				}
-			})
+					for _, r := range hotRoles {
+						a.botTreeSection(c, m, r, roleChats[r.ID], roleGroups[r.ID], curKey)
+					}
+				})
+			}
+			if len(standbyRoles) > 0 {
+				a.botStandbyDrawer(c, m, standbyRoles, roleChats, roleGroups)
+			}
+			if len(orphanLark) > 0 {
+				ui.Column(c).Gap(2).Padding(0, 0, 0, navIndent).Children(func() {
+					for i, os := range orphanLark {
+						if len(roles) > 0 || i > 0 {
+							hline(c).Margin(2, navPad)
+						}
+						a.groupChatSidebarRow(c, m, os, curKey == os.Key)
+					}
+				})
+			}
 		})
 	})
 	return true
 }
 
-// botTreeSection 渲染单个机器人的并行会话树：顶部为机器人分组头（含「+」选工作项目新建并行会话），
-// 展开后依次列出名下全部并行 1:1 会话与飞书同事群分身。
-func (a *app) botTreeSection(c *ui.Context, m locales.Messages, r store.Bot, chats, groups []discSummary, curKey string) {
-	t, p := c.Theme(), colors(c.Theme())
-	open := a.botTreeOpenPtr(r.ID)
-	hasChildren := len(chats) > 0 || len(groups) > 0
+const (
+	botSidebarSplitThreshold = 3
+	// botTreeGuideLeft 是机器人展开子树左侧竖向引导线的偏移（对齐折叠箭头槽中线）。
+	botTreeGuideLeft = 13
+	// botChatSubTextIndent 是子会话第二行相对图标的左对齐缩进（对齐第一行标题文字左缘）。
+	botChatSubTextIndent = 18
+)
 
-	// 汇总该机器人名下全部会话的未读、提问与运行状态（折叠时在分组头展示）
-	totalUnread, totalQuestions, totalActive := 0, 0, 0
+// botSidebarStats 汇总单个机器人在侧栏展示所需的未读、活跃与最新时间戳。
+type botSidebarStats struct {
+	unread      int
+	questions   int
+	active      int
+	hasSelected bool
+	hasChildren bool
+	latestAt    time.Time
+}
+
+func (a *app) computeBotSidebarStats(chats, groups []discSummary, curKey string) botSidebarStats {
+	var st botSidebarStats
+	st.hasChildren = len(chats) > 0 || len(groups) > 0
+	accum := func(s discSummary) {
+		st.unread += a.discUnread(s)
+		st.questions += s.Questions
+		st.active += s.Active
+		if curKey != "" && s.Key == curKey {
+			st.hasSelected = true
+		}
+		at := s.CreatedAt
+		if s.Last != nil && !s.Last.CreatedAt.IsZero() {
+			at = s.Last.CreatedAt
+		}
+		if at.After(st.latestAt) {
+			st.latestAt = at
+		}
+	}
 	for _, s := range chats {
-		totalUnread += a.discUnread(s)
-		totalQuestions += s.Questions
-		totalActive += s.Active
+		accum(s)
 	}
 	for _, s := range groups {
-		totalUnread += a.discUnread(s)
-		totalQuestions += s.Questions
-		totalActive += s.Active
+		accum(s)
 	}
+	return st
+}
 
-	var plus ui.Element
-	plusClicked := false
-	// 分组头使用 RoleGroup 容器，避免外层吞掉右侧「+」新建按钮的点击与无障碍语义
-	head := ui.Row(c.Key("bot-sb-"+r.ID)).Height(sz(32)).Padding(0, navPad).Gap(6).Radius(rControl).
-		AlignItems(ui.Center).Label(r.Name).Role(ui.RoleGroup)
+// partitionSidebarRoles 将机器人拆分为上方「活跃区」与底部「折叠抽屉」：
+// 总数不超过 3 个时直接全部平铺；超过 3 个时把有未读/待确认/工作中/当前选中/已展开/已点开的机器人留在活跃区，
+// 若全部静默则兜底展示最近活跃的前 3 个，其余收拢进抽屉以释放首屏高度。
+func (a *app) partitionSidebarRoles(roles []store.Bot, roleChats, roleGroups map[string][]discSummary, curKey string) (hot, standby []store.Bot) {
+	if len(roles) <= botSidebarSplitThreshold {
+		return roles, nil
+	}
+	stats := make(map[string]botSidebarStats, len(roles))
+	isHot := make(map[string]bool, len(roles))
+	hotCount := 0
+	for _, r := range roles {
+		st := a.computeBotSidebarStats(roleChats[r.ID], roleGroups[r.ID], curKey)
+		stats[r.ID] = st
+		expanded := a.botTreeOpen != nil && a.botTreeOpen[r.ID] != nil && *a.botTreeOpen[r.ID]
+		pinned := a.botHotPinned != nil && a.botHotPinned[r.ID]
+		if st.unread > 0 || st.questions > 0 || st.active > 0 || st.hasSelected || expanded || pinned {
+			isHot[r.ID] = true
+			hotCount++
+		}
+	}
+	if hotCount == 0 {
+		// 全部静默时优先取有会话且最近活跃的前 3 个，避免活跃区一片空白
+		type cand struct {
+			id       string
+			hasChild bool
+			at       time.Time
+			idx      int
+		}
+		cands := make([]cand, len(roles))
+		for i, r := range roles {
+			st := stats[r.ID]
+			cands[i] = cand{id: r.ID, hasChild: st.hasChildren, at: st.latestAt, idx: i}
+		}
+		slices.SortStableFunc(cands, func(x, y cand) int {
+			if x.hasChild != y.hasChild {
+				if x.hasChild {
+					return -1
+				}
+				return 1
+			}
+			if !x.at.Equal(y.at) {
+				if x.at.After(y.at) {
+					return -1
+				}
+				return 1
+			}
+			return x.idx - y.idx
+		})
+		for i := 0; i < min(botSidebarSplitThreshold, len(cands)); i++ {
+			isHot[cands[i].id] = true
+		}
+	}
+	for _, r := range roles {
+		if isHot[r.ID] {
+			hot = append(hot, r)
+		} else {
+			standby = append(standby, r)
+		}
+	}
+	return hot, standby
+}
+
+func rolePermText(m locales.Messages, perm string) string {
+	switch perm {
+	case store.BotPermReadOnly:
+		return m.BotsPermReadOnly()
+	case store.BotPermSkip:
+		return m.BotsPermSkip()
+	default:
+		return m.BotsPermAsk()
+	}
+}
+
+// botSidebarTooltip 汇总机器人的权限、引擎、默认项目与飞书状态，供侧栏悬停查看而不在行内堆砌色块。
+func (a *app) botSidebarTooltip(m locales.Messages, r store.Bot, hasLark bool) string {
+	parts := []string{r.Name, rolePermText(m, r.Permission)}
+	if r.Agent != "" {
+		parts = append(parts, agentTitle(r.Agent))
+	}
+	if r.DefaultWorkspaceID != "" {
+		if w := a.workspace(r.DefaultWorkspaceID); w != nil {
+			parts = append(parts, m.BotsSidebarDefaultProject(a.botWorkspaceOptionLabel(m, *w)))
+		}
+	}
+	if hasLark {
+		parts = append(parts, m.BotsSidebarLarkLinked())
+	}
+	return strings.Join(parts, " · ")
+}
+
+func (a *app) buildBotContextMenu(pm *popMenu, m locales.Messages, r store.Bot) {
+	if pm.Item(m.BotsNewParallelChat()).Icon(iconPlus).Chosen() {
+		a.createBotChat(r.ID, "")
+	}
+	if len(a.workspaces) > 0 {
+		pm.Submenu(m.BotsNewParallelChatInWS(), func(sub *popMenu) {
+			a.populateBotWorkspaceMenu(sub, m, "", r.DefaultWorkspaceID, false, func(wsID string) {
+				a.createBotChat(r.ID, wsID)
+			})
+		}).Icon(iconFolder)
+	}
+	pm.Separator()
+	if pm.Item(m.BotsManageMenu()).Icon(iconRole).Chosen() {
+		a.openRolesWindowToRole(r.ID)
+	}
+}
+
+// botTreeSection 渲染活跃区单个机器人的并行会话树：固定左侧折叠槽消除错位，飞书标收敛到头像角标，
+// 权限与详情收进悬停提示，右侧静止态只保留未读/状态灯，悬停无缝显露「+ / ···」快捷动作。
+func (a *app) botTreeSection(c *ui.Context, m locales.Messages, r store.Bot, chats, groups []discSummary, curKey string) {
+	ui.Column(c.Key("bot-sec-" + r.ID)).Children(func() {
+		a.botTreeSectionInner(c, m, r, chats, groups, curKey)
+	})
+}
+
+func (a *app) botTreeSectionInner(c *ui.Context, m locales.Messages, r store.Bot, chats, groups []discSummary, curKey string) {
+	t, p := c.Theme(), colors(c.Theme())
+	open := a.botTreeOpenPtr(r.ID)
+	st := a.computeBotSidebarStats(chats, groups, curKey)
+	hasChildren := st.hasChildren
+	hasLark := a.roleHasLarkDM(r.ID) || len(groups) > 0
+	tip := a.botSidebarTooltip(m, r, hasLark)
+
+	var plus, more ui.Element
+	plusClicked, moreClicked := false, false
+	// 分组头使用 RoleGroup 容器，避免外层吞掉右侧悬停按钮的点击与无障碍语义
+	head := ui.Row(c.Key("bot-sb-"+r.ID)).Height(sz(30)).Padding(0, navPad, 0, 6).Gap(6).Radius(rControl).
+		AlignItems(ui.Center).Label(r.Name).Tooltip(tip).Role(ui.RoleGroup)
+	menuOpen := ui.Local(head, "bot-head-menu-open", func() bool { return false })
+	hovered := head.Hovered()
+	showActions := hovered || *menuOpen
 	headBg := ui.Transparent
-	if head.Hovered() {
+	if showActions {
 		headBg = p.wash
 	}
+	ringBg := headBg.Over(p.side)
 	head.Background(head.AnimateColor("bg", headBg, hover))
 	head.Children(func() {
 		toggle := ui.Row(c.Key("bot-sb-toggle-" + r.ID)).Grow(1).Shrink(1).Basis(0).MinWidth(0).Gap(6).
 			AlignItems(ui.Center).Role(ui.RoleButton).Label(r.Name).Focusable()
 		toggle.Children(func() {
-			if hasChildren {
-				chev := iconChevron
-				if *open {
-					chev = iconDown
+			// 固定宽度折叠槽，保证有无子会话的机器人头像严格垂直对齐
+			ui.Box(c).Width(sz(14)).Height(sz(14)).Center().Shrink(0).Children(func() {
+				if hasChildren {
+					chev := iconChevron
+					chevColor := p.faint
+					if *open {
+						chev = iconDown
+					}
+					if hovered {
+						chevColor = t.TextMuted
+					}
+					ui.Icon(c, chev).FontSize(fsSmall).TextColor(chevColor)
 				}
-				ui.Icon(c, chev).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
-			}
-			a.roleAvatar(c, r, smallIcon())
+			})
+			sessionTileWithBadges(c, smallIcon(), false, false, hasLark, ringBg, func() ui.Element {
+				return a.roleAvatar(c, r, smallIcon())
+			})
 			ui.Text(c, r.Name).FontSize(fsBody).FontWeight(fwMedium).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-			rolePermBadge(c, m, r.Permission)
-			if a.roleHasLarkDM(r.ID) {
-				larkIcon(c, smallIcon(), m.BotsLarkDmBadge())
-			}
 		})
 		if toggle.Clicked() {
 			if hasChildren {
 				*open = !*open
+				if !*open {
+					delete(a.botHotPinned, r.ID)
+				}
 			} else {
 				a.createBotChat(r.ID, "")
 			}
 		}
 
-		// 折叠态或存在待处理项时在右侧显示聚合状态
-		if !*open {
-			if totalQuestions > 0 {
-				statusGlyph(c, agent.StatusWaiting, fsSmall)
-			} else if totalActive > 0 {
-				statusGlyph(c, agent.StatusWorking, fsSmall)
+		if showActions {
+			// 悬停或菜单展开时无缝显露「+ 新建并行会话」与「··· 更多」
+			plus = ui.Box(c.Key("bot-sb-new-"+r.ID)).Size(miniBox(), miniBox()).Radius(rSmall).Center().Shrink(0).
+				Label(m.BotsNewParallelChat()).Tooltip(m.BotsNewParallelChat()).Role(ui.RoleButton).Focusable()
+			plusBg, plusFg := ui.Transparent, t.TextMuted
+			if plus.Hovered() {
+				plusBg, plusFg = p.fill, t.Text
 			}
-			if totalUnread > 0 {
-				unreadBadge(c, totalUnread).Tooltip(m.DiscUnreadTip(totalUnread))
-			}
-		}
-
-		// 右侧「+」按钮：点击弹出工作项目菜单新建并行会话（无项目时直接按默认新建）
-		plus = ui.Box(c.Key("bot-sb-new-"+r.ID)).Size(miniBox(), miniBox()).Radius(rSmall).Center().Shrink(0).
-			Label(m.BotsNewParallelChat()).Tooltip(m.BotsNewParallelChat()).Role(ui.RoleButton).Focusable()
-		plusBg, plusFg := ui.Transparent, t.TextMuted
-		if plus.Hovered() {
-			plusBg, plusFg = p.wash, t.Text
-		}
-		plus.Background(plus.AnimateColor("bg", plusBg, hover))
-		pressable(plus)
-		plus.Children(func() {
-			ui.Icon(c, iconPlus).FontSize(fsSmall).TextColor(plusFg)
-		})
-		if len(a.workspaces) > 0 {
-			if plus.Clicked() {
-				plusClicked = true
-			}
-			menuButton(c, plus, func(pm *popMenu) {
-				a.populateBotWorkspaceMenu(pm, m, "", r.DefaultWorkspaceID, true, func(wsID string) {
-					a.createBotChat(r.ID, wsID)
-				})
+			plus.Background(plus.AnimateColor("bg", plusBg, hover))
+			pressable(plus)
+			plus.Children(func() {
+				ui.Icon(c, iconPlus).FontSize(fsSmall).TextColor(plusFg)
 			})
-		} else if plus.Clicked() {
-			plusClicked = true
-			a.createBotChat(r.ID, "")
+			plusMenuOpen := false
+			if len(a.workspaces) > 0 {
+				if plus.Clicked() {
+					plusClicked = true
+				}
+				menuButton(c, plus, func(pm *popMenu) {
+					a.populateBotWorkspaceMenu(pm, m, "", r.DefaultWorkspaceID, true, func(wsID string) {
+						a.createBotChat(r.ID, wsID)
+					})
+				})
+				plusMenuOpen = menuStateOf(plus).open
+			} else if plus.Clicked() {
+				plusClicked = true
+				a.createBotChat(r.ID, "")
+			}
+
+			more = pressable(iconButtonSized(c.Key("bot-sb-more-"+r.ID), iconMore, m.DiscMore(), miniBox(), fsSmall))
+			if more.Clicked() {
+				moreClicked = true
+			}
+			menuButton(c, more, func(pm *popMenu) {
+				a.buildBotContextMenu(pm, m, r)
+			})
+			*menuOpen = plusMenuOpen || menuStateOf(more).open
+		} else {
+			*menuOpen = false
+			// 静止折叠态右侧仅呈现真正需要关注的动态信号（待确认 / 工作中 / 未读数）
+			if !*open {
+				if st.questions > 0 {
+					statusGlyph(c, agent.StatusWaiting, fsSmall)
+				} else if st.active > 0 {
+					statusGlyph(c, agent.StatusWorking, fsSmall)
+				}
+				if st.unread > 0 {
+					unreadBadge(c, st.unread).Tooltip(m.DiscUnreadTip(st.unread))
+				}
+			}
 		}
 	})
-	if head.Clicked() && !plusClicked && !plus.Hovered() {
+	if head.Clicked() && !plusClicked && !moreClicked && !(showActions && (plus.Hovered() || more.Hovered())) {
 		if hasChildren {
 			*open = !*open
+			if !*open {
+				delete(a.botHotPinned, r.ID)
+			}
 		} else {
 			a.createBotChat(r.ID, "")
 		}
 	}
 	contextMenu(c, head, func(pm *popMenu) {
-		if pm.Item(m.BotsNewParallelChat()).Icon(iconPlus).Chosen() {
-			a.createBotChat(r.ID, "")
-		}
-		if len(a.workspaces) > 0 {
-			pm.Submenu(m.BotsNewParallelChatInWS(), func(sub *popMenu) {
-				a.populateBotWorkspaceMenu(sub, m, "", r.DefaultWorkspaceID, false, func(wsID string) {
-					a.createBotChat(r.ID, wsID)
-				})
-			}).Icon(iconFolder)
-		}
-		pm.Separator()
-		if pm.Item(m.BotsManageMenu()).Icon(iconRole).Chosen() {
-			a.openRolesWindowToRole(r.ID)
-		}
+		a.buildBotContextMenu(pm, m, r)
 	})
 
 	if !hasChildren {
@@ -420,7 +601,9 @@ func (a *app) botTreeSection(c *ui.Context, m locales.Messages, r store.Bot, cha
 	}
 	shown := head.AnimateTo("bot-tree-"+r.ID, target, ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut})
 	collapsible(c, shown, func() {
-		ui.Column(c).Gap(2).Padding(2, 0, 2, navIndent).Children(func() {
+		// 左侧 1px 竖向树引导线垂直对准折叠槽中线，右侧与分组头 navPad 对齐，同时释放标题与预览宽度
+		ui.Column(c).Gap(2).Margin(2, 2, 4, sz(botTreeGuideLeft)).Padding(0, 0, 0, 8).
+			BorderWidth(0, 0, 0, hairline).BorderColor(p.line).Children(func() {
 			for _, s := range chats {
 				a.botChatSubRow(c, m, r, s, curKey == s.Key)
 			}
@@ -431,26 +614,162 @@ func (a *app) botTreeSection(c *ui.Context, m locales.Messages, r store.Bot, cha
 	})
 }
 
-// botChatSubRow 渲染机器人子树下的单条并行 1:1 会话：展示标题、工作项目标签、最新预览与状态灯。
+// botStandbyDrawer 渲染底部「其他 N 个机器人」折叠抽屉：收起时以叠放小头像预告，
+// 展开后以 2 列紧凑卡片呈现，已有会话点即置入活跃区并打开，无会话点即选项目发起对话。
+func (a *app) botStandbyDrawer(c *ui.Context, m locales.Messages, standby []store.Bot, roleChats, roleGroups map[string][]discSummary) {
+	ui.Column(c.Key("bot-standby-sec")).Children(func() {
+		a.botStandbyDrawerInner(c, m, standby, roleChats, roleGroups)
+	})
+}
+
+func (a *app) botStandbyDrawerInner(c *ui.Context, m locales.Messages, standby []store.Bot, roleChats, roleGroups map[string][]discSummary) {
+	t, p := c.Theme(), colors(c.Theme())
+	open := a.botDrawerOpenPtr()
+
+	bar := ui.Row(c.Key("bot-standby-drawer")).Margin(6, navPad, 2, navPad).Padding(6, 8).Gap(8).
+		Radius(rControl).AlignItems(ui.Center).Role(ui.RoleButton).Label(m.BotsSidebarOtherDrawer(len(standby))).Focusable()
+	bg := p.wash
+	if bar.Hovered() {
+		bg = p.fill
+	}
+	ringBg := bg.Over(p.side)
+	bar.Background(bar.AnimateColor("bg", bg, hover)).BorderWidth(hairline).BorderColor(p.line)
+	bar.Children(func() {
+		a.botDrawerAvatarStack(c, standby, ringBg)
+		ui.Text(c, m.BotsSidebarOtherDrawer(len(standby))).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+		chev := iconChevron
+		if *open {
+			chev = iconDown
+		}
+		ui.Icon(c, chev).FontSize(fsSmall).TextColor(p.faint).Shrink(0)
+	})
+	if bar.Clicked() {
+		*open = !*open
+	}
+
+	target := float32(0)
+	if *open {
+		target = 1
+	}
+	shown := bar.AnimateTo("bot-drawer-open", target, ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut})
+	collapsible(c, shown, func() {
+		ui.Column(c).Gap(4).Margin(4, navPad, 4, navPad).Children(func() {
+			for i := 0; i < len(standby); i += 2 {
+				ui.Row(c).Gap(6).AlignItems(ui.Stretch).Children(func() {
+					a.botStandbyCard(c, m, standby[i], roleChats[standby[i].ID], roleGroups[standby[i].ID])
+					if i+1 < len(standby) {
+						a.botStandbyCard(c, m, standby[i+1], roleChats[standby[i+1].ID], roleGroups[standby[i+1].ID])
+					} else {
+						ui.Box(c).Grow(1).Shrink(1).Basis(0).MinWidth(0)
+					}
+				})
+			}
+		})
+	})
+}
+
+// botDrawerAvatarStack 绘制抽屉条左侧最多 4 个叠放圆形机器人小头像（带抠边外圈）。
+func (a *app) botDrawerAvatarStack(c *ui.Context, roles []store.Bot, ringBg ui.Color) {
+	const maxShown = 4
+	shown := min(len(roles), maxShown)
+	if shown == 0 {
+		return
+	}
+	tileSz := max(float32(14), smallIcon()-2)
+	ringPad := float32(1.5)
+	outer := tileSz + 2*ringPad
+	step := tileSz - 2
+	stackW := outer + float32(shown-1)*step
+	ui.Box(c).Size(stackW, outer).Shrink(0).Children(func() {
+		for i := range shown {
+			r := roles[i]
+			ui.Box(c.Key(fmt.Sprint("bds-", i, "-", r.ID))).Absolute().Top(0).Left(float32(i)*step).
+				Size(outer, outer).Radius(full(outer)).Background(ringBg).Center().Children(func() {
+				a.roleAvatarView(c, nil, r.Avatar, r.Name, r.Color, tileSz, &ringBg)
+			})
+		}
+	})
+}
+
+func (a *app) botStandbyCard(c *ui.Context, m locales.Messages, r store.Bot, chats, groups []discSummary) {
+	p := colors(c.Theme())
+	totalChats := len(chats) + len(groups)
+	hasLark := a.roleHasLarkDM(r.ID) || len(groups) > 0
+	tip := a.botSidebarTooltip(m, r, hasLark)
+
+	card := ui.Row(c.Key("bot-drawer-card-"+r.ID)).Grow(1).Shrink(1).Basis(0).MinWidth(0).
+		Padding(6, 8).Gap(6).Radius(rSmall).AlignItems(ui.Center).
+		Role(ui.RoleButton).Label(r.Name).Tooltip(tip).Focusable()
+	bg := p.wash
+	border := ui.Transparent
+	if card.Hovered() {
+		bg = p.fill
+		border = p.line
+	}
+	ringBg := bg.Over(p.side)
+	card.Background(card.AnimateColor("bg", bg, hover)).BorderWidth(hairline).BorderColor(border)
+	card.Children(func() {
+		sessionTileWithBadges(c, smallIcon(), false, false, hasLark, ringBg, func() ui.Element {
+			return a.roleAvatar(c, r, smallIcon())
+		})
+		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+			ui.Text(c, r.Name).FontSize(fsSmall).FontWeight(fwMedium).SingleLine().MinWidth(0)
+			sub := m.BotsSidebarClickToStart()
+			if totalChats > 0 {
+				sub = m.BotsSidebarChatCount(totalChats)
+			}
+			ui.Text(c, sub).FontSize(fsSmall).TextColor(p.faint).SingleLine().MinWidth(0)
+		})
+	})
+
+	if totalChats > 0 {
+		if card.Clicked() {
+			a.pinHotBot(r.ID)
+			*a.botTreeOpenPtr(r.ID) = true
+			if len(chats) > 0 {
+				a.openDiscTab(chats[0].Key)
+			} else if len(groups) > 0 {
+				a.openDiscTab(groups[0].Key)
+			}
+		}
+	} else if len(a.workspaces) > 0 {
+		menuButton(c, card, func(pm *popMenu) {
+			a.populateBotWorkspaceMenu(pm, m, "", r.DefaultWorkspaceID, true, func(wsID string) {
+				a.createBotChat(r.ID, wsID)
+			})
+		})
+	} else if card.Clicked() {
+		a.createBotChat(r.ID, "")
+	}
+
+	contextMenu(c, card, func(pm *popMenu) {
+		a.buildBotContextMenu(pm, m, r)
+	})
+}
+
+// botChatSubRow 渲染机器人子树下的单条并行 1:1 会话：展示标题、紧凑项目标签、最新预览与状态灯。
 func (a *app) botChatSubRow(c *ui.Context, m locales.Messages, r store.Bot, s discSummary, selected bool) {
 	t, p := c.Theme(), colors(c.Theme())
 	c.After(30 * time.Second)
 	unread := a.discUnread(s)
 	wsLabel := a.botChatWorkspaceDisplay(m, s)
 
-	row := ui.Column(c.Key("bot-chat-"+s.Key)).Padding(6, navPad).Gap(4).Radius(rSmall).
+	row := ui.Column(c.Key("bot-chat-"+s.Key)).Padding(6, 8).Gap(4).Radius(rSmall).
 		AlignItems(ui.Stretch).Role(ui.RoleButton).Label(s.Title).Focusable()
 	bg, _ := sidebarCardColor(c, row, selected)
 	row.Background(bg)
 	row.Children(func() {
-		// 第一行：渠道图标 + 会话标题 + 未读/耗时/状态灯
+		// 第一行：渠道图标 + 会话标题 + 未读/状态灯/耗时
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			if s.Lark {
-				larkIcon(c, smallIcon(), m.BotsLarkDmBadge())
+				larkIcon(c, smallIcon()-2, m.BotsLarkDmBadge())
 			} else {
 				ui.Icon(c, iconDiscussion).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
 			}
-			ui.Text(c, s.Title).FontSize(fsBody).FontWeight(fwMedium).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+			title := ui.Text(c, s.Title).FontSize(fsBody).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+			if selected {
+				title.FontWeight(fwMedium)
+			}
 			if unread > 0 {
 				unreadBadge(c, unread).Tooltip(m.DiscUnreadTip(unread))
 			}
@@ -465,19 +784,18 @@ func (a *app) botChatSubRow(c *ui.Context, m locales.Messages, r store.Bot, s di
 					at = s.Last.CreatedAt
 				}
 				if !at.IsZero() {
-					ui.Text(c, elapsed(m, at)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine().Shrink(0)
+					ui.Text(c, elapsed(m, at)).FontSize(fsSmall).FontFeatures("tnum").TextColor(p.faint).SingleLine().Shrink(0)
 				}
 			}
 		})
-		// 第二行：工作项目标签 + 消息预览
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		// 第二行：与标题左缘对齐的紧凑工作项目标签 + 消息预览
+		ui.Row(c).Gap(6).Padding(0, 0, 0, sz(botChatSubTextIndent)).AlignItems(ui.Center).Children(func() {
 			if wsLabel != "" {
-				ui.Row(c).Gap(4).Padding(2, 6).Radius(rSmall).Background(p.fill).AlignItems(ui.Center).Shrink(0).Children(func() {
-					ui.Icon(c, a.projectDefaultIcon(s.ProjectID)).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
-					ui.Text(c, wsLabel).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().MaxWidth(sz(110))
+				ui.Box(c).Padding(2, 6).Radius(rSmall).Background(p.fill).Shrink(0).Children(func() {
+					ui.Text(c, wsLabel).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().MaxWidth(sz(96))
 				})
 			}
-			sub, subColor := "", t.TextMuted
+			sub, subColor := "", p.faint
 			switch {
 			case s.Questions > 0:
 				sub, subColor = m.DiscQuestionsWaiting(s.Questions), p.honey
@@ -519,15 +837,19 @@ func (a *app) botChatSubRow(c *ui.Context, m locales.Messages, r store.Bot, s di
 }
 
 func (a *app) botLarkSubRow(c *ui.Context, m locales.Messages, s discSummary, selected bool) {
-	t := c.Theme()
+	t, p := c.Theme(), colors(c.Theme())
 	unread := a.discUnread(s)
-	row := ui.Row(c.Key("bot-lark-sub-"+s.Key)).Padding(6, navPad).Gap(6).Radius(rSmall).
+	row := ui.Row(c.Key("bot-lark-sub-"+s.Key)).Padding(6, 8).Gap(6).Radius(rSmall).
 		AlignItems(ui.Center).Role(ui.RoleButton).Label(s.Title).Focusable()
 	bg, _ := sidebarCardColor(c, row, selected)
 	row.Background(bg)
 	row.Children(func() {
-		larkIcon(c, smallIcon(), m.BotsLarkGroupBadge())
-		ui.Text(c, s.Title).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+		larkIcon(c, smallIcon()-2, m.BotsLarkGroupBadge())
+		fg := t.TextMuted
+		if selected {
+			fg = t.Text
+		}
+		ui.Text(c, s.Title).FontSize(fsBody).TextColor(fg).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 		if unread > 0 {
 			unreadBadge(c, unread).Tooltip(m.DiscUnreadTip(unread))
 		}
@@ -536,11 +858,30 @@ func (a *app) botLarkSubRow(c *ui.Context, m locales.Messages, s discSummary, se
 			statusGlyph(c, agent.StatusWaiting, fsSmall)
 		case s.Active > 0:
 			statusGlyph(c, agent.StatusWorking, fsSmall)
+		default:
+			at := s.CreatedAt
+			if s.Last != nil {
+				at = s.Last.CreatedAt
+			}
+			if !at.IsZero() {
+				ui.Text(c, elapsed(m, at)).FontSize(fsSmall).FontFeatures("tnum").TextColor(p.faint).SingleLine().Shrink(0)
+			}
 		}
 	})
 	if row.Clicked() {
 		a.openDiscTab(s.Key)
 	}
+	contextMenu(c, row, func(pm *popMenu) {
+		if pm.Item(m.GroupChatOpen()).Icon(iconDiscussion).Chosen() {
+			a.openDiscTab(s.Key)
+		}
+		if !s.Mirror {
+			pm.Separator()
+			if pm.Item(m.DiscArchive()).Icon(iconArchive).Chosen() {
+				a.askArchiveSummary(m, s)
+			}
+		}
+	})
 	if a.revealSel && selected {
 		row.ScrollIntoView()
 		a.revealSel = false
@@ -671,7 +1012,7 @@ func (a *app) discTabTitle(m locales.Messages, roomKey string) (string, bool, bo
 // groupChatPage 是从工作区侧栏点开机器人/群聊后的独立单顶栏工作台视图：
 // 顶部提供类似项目区的 Tab 栏（主「对话」Tab + 可关闭的终端/文件/Diff Tab），右侧复用文件栏并在独立页签中承载会话详情。
 func (a *app) groupChatPage(c *ui.Context, roomKey string) {
-	b, m := &a.disc, L(c)
+	b := &a.disc
 	if b.sel != roomKey {
 		a.selectDiscussion(roomKey)
 	}
@@ -691,15 +1032,7 @@ func (a *app) groupChatPage(c *ui.Context, roomKey string) {
 			a.pollReposBackground(c, discWS)
 		}
 	}
-	a.band(c, func() {
-		if d != nil {
-			a.discTabBar(c, d, discWS)
-		} else {
-			title, _, _ := a.discTabTitle(m, roomKey)
-			titleText(c, title, fsTitle).MaxLines(1).Shrink(1).MinWidth(0)
-			ui.Spacer(c)
-		}
-	})
+	a.discTopBar(c, d, discWS, roomKey)
 	a.discContentBody(c, roomKey)
 }
 

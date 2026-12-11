@@ -29611,13 +29611,13 @@ func (msgs Messages) DiscPaused(name string, count int) string {
 	return Catalog.Format(msgs.locale, "discPaused", map[string]any{"name": name, "count": count})
 }
 
-// DiscPlaceholder says "Message (⌘↩ to send)"
+// DiscPlaceholder says "Message (↩ to send, ⇧↩ for newline)"
 // in the language the app shows.
 //
 // Discussion input placeholder for a plain message.
 func DiscPlaceholder() string { return In(i18n.Locale()).DiscPlaceholder() }
 
-// DiscPlaceholder says "Message (⌘↩ to send)"
+// DiscPlaceholder says "Message (↩ to send, ⇧↩ for newline)"
 // in the language of msgs.
 //
 // Discussion input placeholder for a plain message.
@@ -29625,13 +29625,13 @@ func (msgs Messages) DiscPlaceholder() string {
 	return Catalog.Format(msgs.locale, "discPlaceholder", nil)
 }
 
-// DiscPlaceholderTo says "Request for {name} (⌘↩ to send)"
+// DiscPlaceholderTo says "Request for {name} (↩ to send, ⇧↩ for newline)"
 // in the language the app shows.
 //
 // Discussion input placeholder with a member @-mentioned.
 func DiscPlaceholderTo(name string) string { return In(i18n.Locale()).DiscPlaceholderTo(name) }
 
-// DiscPlaceholderTo says "Request for {name} (⌘↩ to send)"
+// DiscPlaceholderTo says "Request for {name} (↩ to send, ⇧↩ for newline)"
 // in the language of msgs.
 //
 // Discussion input placeholder with a member @-mentioned.
@@ -31867,7 +31867,7 @@ func (msgs Messages) HistoryContextTokens(used int) string {
 	return Catalog.Format(msgs.locale, "historyContextTokens", map[string]any{"used": used})
 }
 
-// DiscPlaceholderToMany says "Request for {first} and {count, plural, one {1 other} other {# others}} (⌘↩ to send)"
+// DiscPlaceholderToMany says "Request for {first} and {count, plural, one {1 other} other {# others}} (↩ to send, ⇧↩ for newline)"
 // in the language the app shows.
 //
 // Discussion composer placeholder when multiple agent members are selected
@@ -31876,7 +31876,7 @@ func DiscPlaceholderToMany(first string, count int) string {
 	return In(i18n.Locale()).DiscPlaceholderToMany(first, count)
 }
 
-// DiscPlaceholderToMany says "Request for {first} and {count, plural, one {1 other} other {# others}} (⌘↩ to send)"
+// DiscPlaceholderToMany says "Request for {first} and {count, plural, one {1 other} other {# others}} (↩ to send, ⇧↩ for newline)"
 // in the language of msgs.
 //
 // Discussion composer placeholder when multiple agent members are selected
@@ -41085,4 +41085,94 @@ func DiscTabChat() string { return In(i18n.Locale()).DiscTabChat() }
 // Main conversation tab label inside a bot chat workspace.
 func (msgs Messages) DiscTabChat() string {
 	return Catalog.Format(msgs.locale, "discTabChat", nil)
+}
+
+// BotsSidebarActive says "Active ({count})"
+// in the language the app shows.
+//
+// Section micro-header above active bots in the workspace sidebar.
+func BotsSidebarActive(count int) string { return In(i18n.Locale()).BotsSidebarActive(count) }
+
+// BotsSidebarActive says "Active ({count})"
+// in the language of msgs.
+//
+// Section micro-header above active bots in the workspace sidebar.
+func (msgs Messages) BotsSidebarActive(count int) string {
+	return Catalog.Format(msgs.locale, "botsSidebarActive", map[string]any{"count": count})
+}
+
+// BotsSidebarOtherDrawer says "{count, plural, one {1 other bot} other {# other bots}}"
+// in the language the app shows.
+//
+// Collapsed drawer label for inactive bots in the workspace sidebar.
+func BotsSidebarOtherDrawer(count int) string { return In(i18n.Locale()).BotsSidebarOtherDrawer(count) }
+
+// BotsSidebarOtherDrawer says "{count, plural, one {1 other bot} other {# other bots}}"
+// in the language of msgs.
+//
+// Collapsed drawer label for inactive bots in the workspace sidebar.
+func (msgs Messages) BotsSidebarOtherDrawer(count int) string {
+	return Catalog.Format(msgs.locale, "botsSidebarOtherDrawer", map[string]any{"count": count})
+}
+
+// BotsSidebarChatCount says "{count, plural, one {1 chat} other {# chats}}"
+// in the language the app shows.
+//
+// Compact session count caption on a standby bot card inside the sidebar
+// drawer.
+func BotsSidebarChatCount(count int) string { return In(i18n.Locale()).BotsSidebarChatCount(count) }
+
+// BotsSidebarChatCount says "{count, plural, one {1 chat} other {# chats}}"
+// in the language of msgs.
+//
+// Compact session count caption on a standby bot card inside the sidebar
+// drawer.
+func (msgs Messages) BotsSidebarChatCount(count int) string {
+	return Catalog.Format(msgs.locale, "botsSidebarChatCount", map[string]any{"count": count})
+}
+
+// BotsSidebarClickToStart says "Start chat"
+// in the language the app shows.
+//
+// Compact caption on a standby bot card with no chats yet inside the
+// sidebar drawer.
+func BotsSidebarClickToStart() string { return In(i18n.Locale()).BotsSidebarClickToStart() }
+
+// BotsSidebarClickToStart says "Start chat"
+// in the language of msgs.
+//
+// Compact caption on a standby bot card with no chats yet inside the
+// sidebar drawer.
+func (msgs Messages) BotsSidebarClickToStart() string {
+	return Catalog.Format(msgs.locale, "botsSidebarClickToStart", nil)
+}
+
+// BotsSidebarDefaultProject says "Default: {name}"
+// in the language the app shows.
+//
+// Default project segment inside the sidebar bot hover tooltip.
+func BotsSidebarDefaultProject(name string) string {
+	return In(i18n.Locale()).BotsSidebarDefaultProject(name)
+}
+
+// BotsSidebarDefaultProject says "Default: {name}"
+// in the language of msgs.
+//
+// Default project segment inside the sidebar bot hover tooltip.
+func (msgs Messages) BotsSidebarDefaultProject(name string) string {
+	return Catalog.Format(msgs.locale, "botsSidebarDefaultProject", map[string]any{"name": name})
+}
+
+// BotsSidebarLarkLinked says "Feishu linked"
+// in the language the app shows.
+//
+// Feishu integration segment inside the sidebar bot hover tooltip.
+func BotsSidebarLarkLinked() string { return In(i18n.Locale()).BotsSidebarLarkLinked() }
+
+// BotsSidebarLarkLinked says "Feishu linked"
+// in the language of msgs.
+//
+// Feishu integration segment inside the sidebar bot hover tooltip.
+func (msgs Messages) BotsSidebarLarkLinked() string {
+	return Catalog.Format(msgs.locale, "botsSidebarLarkLinked", nil)
 }

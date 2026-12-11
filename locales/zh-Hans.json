@@ -1994,8 +1994,8 @@
   "discOpen": "打开讨论",
   "discOpenTerminal": "打开终端",
   "discPaused": "{name} 的队列已暂停（{count} 个请求在等），它的 worker 已停止或常驻进程重启过。",
-  "discPlaceholder": "消息（⌘↩ 发送）",
-  "discPlaceholderTo": "给 {name} 的请求（⌘↩ 发送）",
+  "discPlaceholder": "消息（↩ 发送，⇧↩ 换行）",
+  "discPlaceholderTo": "给 {name} 的请求（↩ 发送，⇧↩ 换行）",
   "discProject": "项目",
   "discQuestionLabel": "提问",
   "discQuestionsWaiting": "{count} 个问题等你回答",
@@ -2150,7 +2150,7 @@
   "memoryRemoteDaemon": "常驻进程（{host}）",
   "memoryRemoteNote": "升级 {host} 上的 Posse 服务端后可查看远端终端进程树内存明细。",
   "historyContextTokens": "上下文 {used} token",
-  "discPlaceholderToMany": "给 {first} 和另外 {count} 位成员的请求（⌘↩ 发送）",
+  "discPlaceholderToMany": "给 {first} 和另外 {count} 位成员的请求（↩ 发送，⇧↩ 换行）",
   "discAddTarget": "添加接收成员",
   "discTrace": "过程",
   "discTraceCount": "过程 ({count})",
@@ -2780,5 +2780,11 @@
   "botsResetThisChat": "重置当前会话",
   "botsWorkspaceSwitchedPending": "已切换工作项目，当前轮次结束后生效",
   "discPanelInfoTab": "会话",
-  "discTabChat": "对话"
+  "discTabChat": "对话",
+  "botsSidebarActive": "正在活跃 ({count})",
+  "botsSidebarOtherDrawer": "其他 {count} 个机器人",
+  "botsSidebarChatCount": "{count} 条会话",
+  "botsSidebarClickToStart": "点击发起",
+  "botsSidebarDefaultProject": "默认项目 {name}",
+  "botsSidebarLarkLinked": "已接入飞书"
 }

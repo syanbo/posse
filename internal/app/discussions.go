@@ -513,8 +513,10 @@ type discBoard struct {
 
 	// 输入区：当前草稿内嵌，切换后留在 drafts 中。
 	discDraft
-	drafts     map[string]discDraft
-	focusInput string // 切回群聊标签时一次性把键盘焦点交给对应群聊输入框
+	drafts        map[string]discDraft
+	focusInput    string // 切回群聊标签时一次性把键盘焦点交给对应群聊输入框
+	enterSendKey  string // 纯回车拦截后在下一帧触发对应群聊发送（避免与 Shift+Enter 换行和 @ 选人冲突）
+	enterSendText string // 纯回车瞬间从 k.Text() 捕获的正文快照，防止同帧后续输入混入
 
 	panel     bool // 右边一栏开着
 	search    string
@@ -875,8 +877,10 @@ func (a *app) selectDiscussion(key string) {
 	b.saveDraft()
 	cached := b.details[key]
 	*b = discBoard{list: b.list, d: cached, details: b.details, panel: b.panel, newOpen: b.newOpen, self: b.self, join: b.join, invite: b.invite,
-		discDraft: b.drafts[key], drafts: b.drafts, searchSeq: b.searchSeq}
+		discDraft: b.drafts[key], drafts: b.drafts, searchSeq: b.searchSeq,
+		tabStates: b.tabStates, termViews: b.termViews, rightTab: b.rightTab}
 	b.sel = key
+	a.releaseInactiveDiscTermViews()
 	var rev int64
 	if cached != nil {
 		rev = cached.rev
@@ -948,6 +952,7 @@ func (a *app) discContentBody(c *ui.Context, roomKey string) {
 		covered := compact && hasPanel
 		discWS := a.discWorkspaceObj(d)
 		st := a.discTabsFor(d.key)
+		a.syncDiscLiveWorkerTabs(d, st)
 		a.pruneDiscSubTabs(d.key, st)
 		subTab, hasSub := a.activeDiscSubTab(st)
 		if !covered || shown < 1 || !panelOpen {
@@ -956,22 +961,15 @@ func (a *app) discContentBody(c *ui.Context, roomKey string) {
 				mainArea.Margin(0, slotW, 0, 0)
 			}
 			mainArea.Children(func() {
-				switch {
-				case hasSub && st.split:
-					// 分屏对照模式：左半对话 + 右半终端或文件/Diff
-					ui.Column(c.Key("disc-thread")).Grow(1).Shrink(1).Basis(0).MinWidth(0).Children(func() {
-						a.discDetailView(c, d, !covered)
-					})
-					vline(c)
-					ui.Column(c.Key("disc-sub-pane")).Grow(1).Shrink(1).Basis(0).MinWidth(0).Children(func() {
-						a.discSubTabBody(c, d, subTab)
-					})
-				case hasSub && st.active != "":
+				if hasSub {
+					// 切到终端或文件子 Tab 时立即作废未消费的回车发送标记，防止回到对话时延后误发
+					a.disc.enterSendKey = ""
+					a.disc.enterSendText = ""
 					// 单栏全宽显示当前激活的终端或文件/Diff 标签
 					ui.Column(c.Key("disc-sub-pane")).Grow(1).Shrink(1).Basis(0).MinWidth(0).Children(func() {
 						a.discSubTabBody(c, d, subTab)
 					})
-				default:
+				} else {
 					ui.Column(c.Key("disc-thread")).Grow(1).Shrink(1).Basis(0).MinWidth(0).Children(func() {
 						a.discDetailView(c, d, !covered)
 					})
@@ -2334,7 +2332,7 @@ func (a *app) discPipelineHandoffBar(c *ui.Context, d *discDetail) {
 	})
 }
 
-// discComposer 是输入区：接收者、引用、附件、正文，⌘↩ 发送。回答问题时换成回答模式。
+// discComposer 是输入区：接收者、引用、附件、正文，↩ 发送、⇧↩ 换行（兼容 ⌘↩）。回答问题时换成回答模式。
 func (a *app) discComposer(c *ui.Context, d *discDetail) {
 	t, m := c.Theme(), L(c)
 	b := &a.disc
@@ -2465,6 +2463,14 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 				in.Focus()
 			}
 			sent = a.pressedIn(in, "sendMessage") && !in.Composing()
+			if b.enterSendKey != "" {
+				if b.enterSendKey == d.key {
+					b.text = b.enterSendText
+					sent = true
+				}
+				b.enterSendKey = ""
+				b.enterSendText = ""
+			}
 			// 打 @ 弹出候选（回答问题时不弹）：光标前是 @ 加没打完的名字，没按 Esc 关掉过
 			if b.at.caretTo >= 0 && b.at.focus {
 				in.SetTextSelection(b.at.caretTo, b.at.caretTo)
@@ -2490,7 +2496,38 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 			} else {
 				b.at.hot = min(b.at.hot, len(cands)-1)
 			}
-			in.OnTextKey(func(k ui.TextKey) bool { return atPos >= 0 && a.atKeys(k, cands, atPos, atQuery) })
+			hasSendPayload := question == nil && len(b.atts) > 0
+			roomKey := d.key
+			in.OnTextKey(func(k ui.TextKey) bool {
+				txt := k.Text()
+				if question == nil {
+					// 基于当前实时文本与光标重算 @ 候选，避免同帧快速输入 "@名字 + Enter" 读到上一帧过期快照误发原文
+					_, liveCaret := k.Selection()
+					liveAtPos, liveAtQuery := atToken(txt, liveCaret)
+					if b.at.skip == liveAtPos+1 {
+						liveAtPos = -1
+					}
+					if liveAtPos >= 0 {
+						liveCands := atCandidatesWithRoles(d, members, globalRoles, liveAtQuery)
+						if len(liveCands) > 0 {
+							b.at.hot = min(b.at.hot, len(liveCands)-1)
+							if a.atKeys(k, liveCands, liveAtPos, liveAtQuery) {
+								return true
+							}
+						}
+					}
+				}
+				if k.Key == ui.KeyEnter && k.Mods == 0 {
+					// OnTextKey 在 IME 组合输入时不会触发，中文选词按回车不会误发；Shift+Enter 放行换行；发送中不重复排队
+					if !b.sending && (strings.TrimSpace(txt) != "" || hasSendPayload) {
+						b.text = txt
+						b.enterSendKey = roomKey
+						b.enterSendText = txt
+					}
+					return true
+				}
+				return false
+			})
 			if atPos >= 0 {
 				defer a.atPopup(c, d, box, cands, atPos, atQuery)
 			}

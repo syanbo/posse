@@ -1027,3 +1027,249 @@ func TestBotParallelChatTreeAndWorkspaceHeader(t *testing.T) {
 		t.Fatal("expected parallel chat #2 to be hidden when bot tree is collapsed")
 	}
 }
+
+// TestBotSidebarActivePartitionDrawerAndHoverMenu 验证方案 C 侧栏双分区与折叠抽屉核心行为：
+// 1. 超过 3 个机器人时，按活跃信号（未读/工作中/当前选中/展开）分流至「正在活跃」区，其余收进「其他 N 个机器人」抽屉；
+// 2. 侧栏静止态不铺满「自动/只读/需审批」权限色块，悬停分组头显露「新建并行会话」与「更多」菜单且移入菜单不闪退；
+// 3. 展开抽屉后以 2 列紧凑卡片展示其余机器人，点击已有会话的卡片自动置入活跃区并打开会话；
+// 4. 所有机器人均静默时，兜底保留最近活跃的前 3 个在上方，其余留在抽屉。
+func TestBotSidebarActivePartitionDrawerAndHoverMenu(t *testing.T) {
+	a := previewApp(t)
+	offlineClient(t, a)
+	previewDiscussion(a)
+	a.chatDir = "/Users/x/Chat"
+	a.indexWorkspaces()
+	a.roles.loaded = true
+	now := time.Now()
+	a.roles.list = []store.Bot{
+		{ID: "b_keke", Name: "Keke", Agent: "claude", Permission: store.BotPermSkip, Color: 0, DefaultWorkspaceID: "w1"},
+		{ID: "b_box", Name: "AI 万宝箱", Agent: "claude", Permission: store.BotPermSkip, Color: 1},
+		{ID: "b_iter", Name: "Posse 迭代", Agent: "claude", Permission: store.BotPermSkip, Color: 2, DefaultWorkspaceID: "w1"},
+		{ID: "b_arch", Name: "架构师", Agent: "codex", Permission: store.BotPermReadOnly, Color: 3},
+		{ID: "b_fe", Name: "前端", Agent: "claude", Permission: store.BotPermAsk, Color: 4},
+		{ID: "b_be", Name: "后端", Agent: "codex", Permission: store.BotPermAsk, Color: 5},
+		{ID: "b_hg", Name: "荷光者", Agent: "claude", Permission: store.BotPermReadOnly, Color: 6, DefaultWorkspaceID: "w1"},
+	}
+	a.state.DiscRead = map[string]int64{
+		"fp/c_keke": 1,
+		"fp/c_arch": 1,
+		"fp/c_hg":   1,
+	}
+	a.disc.list = []discSummary{
+		{Key: "fp/c_keke", Title: "日常协助", Status: "active", BotID: "b_keke", MsgSeq: 1, Members: 1, CreatedAt: now.Add(-2 * time.Hour),
+			Last: &discMessage{Kind: "reply", AuthorName: "Keke", Body: "已整理完 PR 描述", CreatedAt: now.Add(-2 * time.Hour)}},
+		{Key: "fp/c_box", Title: "整理调研笔记", Status: "active", BotID: "b_box", MsgSeq: 3, Members: 1, CreatedAt: now.Add(-15 * time.Minute),
+			Last: &discMessage{Kind: "reply", AuthorName: "AI 万宝箱", Body: "已提炼核心结论", CreatedAt: now.Add(-15 * time.Minute)}},
+		{Key: "fp/c_iter", Title: "侧边栏重构", Status: "active", BotID: "b_iter", Active: 1, MsgSeq: 2, Members: 1, WorkspaceID: "w1", ProjectID: "p1", ProjectName: a.projects[0].Name, CreatedAt: now.Add(-5 * time.Minute),
+			Last: &discMessage{Kind: "reply", AuthorName: "Posse 迭代", Body: "正在检查布局", CreatedAt: now.Add(-5 * time.Minute)}},
+		{Key: "fp/c_arch", Title: "架构评审", Status: "active", BotID: "b_arch", MsgSeq: 1, Members: 1, CreatedAt: now.Add(-24 * time.Hour),
+			Last: &discMessage{Kind: "reply", AuthorName: "架构师", Body: "建议单向数据流", CreatedAt: now.Add(-24 * time.Hour)}},
+		{Key: "fp/c_hg", Title: "检查一下什么原因", Status: "active", BotID: "b_hg", MsgSeq: 1, Members: 1, WorkspaceID: "w1", ProjectID: "p1", ProjectName: a.projects[0].Name, CreatedAt: now.Add(-36 * time.Minute),
+			Last: &discMessage{Kind: "user", Body: "这是什么触发的冷启动？", CreatedAt: now.Add(-36 * time.Minute)}},
+	}
+	a.disc.details = map[string]*discDetail{
+		"fp/c_hg":   {key: "fp/c_hg", info: a.disc.list[4], md: map[string][]mdBlock{}},
+		"fp/c_arch": {key: "fp/c_arch", info: a.disc.list[3], md: map[string][]mdBlock{}},
+	}
+	a.setGroupChatsOpen(true)
+	a.openDiscTab("fp/c_hg")
+
+	tt := newTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() { a.sidebar(c) })
+	}, 300, 760)
+	settle(tt)
+
+	// 1. 活跃区包含未读(AI 万宝箱)、工作中(Posse 迭代)、当前选中(荷光者)共 3 个；其余 4 个收进折叠抽屉
+	if !tt.HasText("正在活跃 (3)") {
+		t.Fatalf("expected active header '正在活跃 (3)', texts=%v", tt.Texts())
+	}
+	if !tt.HasText("其他 4 个机器人") {
+		t.Fatalf("expected standby drawer '其他 4 个机器人', texts=%v", tt.Texts())
+	}
+	if tt.HasText("前端") || tt.HasText("后端") {
+		t.Fatal("standby bots should stay folded inside drawer before expanding")
+	}
+	// 静止态不应再铺满彩色权限徽章文字
+	if tt.HasText("只读") || tt.HasText("需审批") || tt.HasText("自动") {
+		t.Fatalf("sidebar should not clutter rows with static permission badges, texts=%v", tt.Texts())
+	}
+
+	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
+		savePNG(t, tt, "bot-sidebar-plan-c-collapsed.png")
+	}
+
+	// 2. 悬停活跃机器人分组头，显露「新建并行会话」与「更多」按钮，且点击更多后移入菜单项不消失
+	iterRect, ok := tt.Find("Posse 迭代")
+	if !ok {
+		t.Fatal("active bot row 'Posse 迭代' missing")
+	}
+	tt.Move(iterRect.X+iterRect.W/2, iterRect.Y+iterRect.H/2)
+	settle(tt)
+	if _, ok := tt.Find("新建并行会话"); !ok {
+		t.Fatal("expected hover '+' new parallel chat button")
+	}
+	moreRect, ok := tt.Find("更多")
+	if !ok {
+		t.Fatal("expected hover '···' more button")
+	}
+	tt.ClickAt(moreRect.X+moreRect.W/2, moreRect.Y+moreRect.H/2)
+	settle(tt)
+	manageRect, ok := tt.Find("管理机器人…")
+	if !ok {
+		t.Fatal("bot hover more menu did not open")
+	}
+	tt.Move(manageRect.X+manageRect.W/2, manageRect.Y+manageRect.H/2)
+	settle(tt)
+	if _, ok := tt.Find("管理机器人…"); !ok {
+		t.Fatal("bot hover more menu vanished when moving pointer onto menu item")
+	}
+	// 点击空白关闭菜单
+	tt.ClickAt(4, 4)
+	settle(tt)
+
+	// 3. 展开底部抽屉，显示 2 列紧凑卡片（含「1 条会话」和「点击发起」）
+	if err := tt.Click("其他 4 个机器人"); err != nil {
+		t.Fatalf("click standby drawer failed: %v", err)
+	}
+	settle(tt)
+	if !tt.HasText("架构师") || !tt.HasText("前端") || !tt.HasText("1 条会话") || !tt.HasText("点击发起") {
+		t.Fatalf("expanded drawer cards missing expected content, texts=%v", tt.Texts())
+	}
+	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
+		savePNG(t, tt, "bot-sidebar-plan-c-expanded.png")
+	}
+
+	// 点击抽屉里已有会话的「架构师」，应自动置入活跃区并打开其会话
+	if err := tt.Click("架构师"); err != nil {
+		t.Fatalf("click standby bot card '架构师' failed: %v", err)
+	}
+	settle(tt)
+	if a.activeDiscKey() != "fp/c_arch" {
+		t.Fatalf("clicking standby bot with chats should open its chat, got activeDiscKey=%q", a.activeDiscKey())
+	}
+	if !tt.HasText("正在活跃 (4)") || !tt.HasText("其他 3 个机器人") {
+		t.Fatalf("expected '架构师' promoted to active section, texts=%v", tt.Texts())
+	}
+
+	// 4. 全静默兜底分流测试：全部已读、无运行、未选中、未展开时，取最近活跃的前 3 个进活跃区
+	a2 := previewApp(t)
+	a2.state.DiscRead = map[string]int64{"fp/c_keke": 1, "fp/c_box": 3, "fp/c_iter": 2, "fp/c_arch": 1, "fp/c_hg": 1}
+	roleChats := map[string][]discSummary{
+		"b_keke": {a.disc.list[0]},
+		"b_box":  {a.disc.list[1]},
+		"b_iter": {a.disc.list[2]},
+		"b_arch": {a.disc.list[3]},
+		"b_hg":   {a.disc.list[4]},
+	}
+	roleChats["b_iter"][0].Active = 0
+	hot, standby := a2.partitionSidebarRoles(a.roles.list, roleChats, nil, "")
+	if len(hot) != 3 || len(standby) != 4 {
+		t.Fatalf("quiet fallback partition = (%d, %d), want (3, 4)", len(hot), len(standby))
+	}
+	// 最近活跃的 3 个应为 b_iter (-5m), b_box (-15m), b_hg (-36m)，并保持原始角色顺序
+	gotHot := []string{hot[0].ID, hot[1].ID, hot[2].ID}
+	wantHot := []string{"b_box", "b_iter", "b_hg"}
+	if !slices.Equal(gotHot, wantHot) {
+		t.Fatalf("quiet fallback hot IDs = %v, want %v", gotHot, wantHot)
+	}
+}
+
+// TestDiscLiveWorkerAutoTabAndSwitchBack 验证方案 2 顶栏终端标签行为：
+// 1. 会话存在存活的后台 worker 时，顶栏默认展示「对话」与「Agent 终端」双 Tab，不抢夺焦点且无冗余分屏按钮；
+// 2. 点击顶栏 Agent 终端 Tab 切入终端，再点主「对话」Tab 一键切回；
+// 3. worker 退出后且未停留在终端 Tab 上时，终端 Tab 自动收起保持顶栏克制。
+func TestDiscLiveWorkerAutoTabAndSwitchBack(t *testing.T) {
+	a := previewApp(t)
+	offlineClient(t, a)
+	previewDiscussion(a)
+	a.roles.loaded = true
+	a.roles.list = []store.Bot{{ID: "b_arch", Name: "Architect", Agent: "antigravity", Permission: store.BotPermReadOnly}}
+	a.disc.list[0].BotID = "b_arch"
+	a.disc.list[0].WorkspaceID = "w1"
+	a.disc.d.info = a.disc.list[0]
+	a.disc.d.members = []discMember{{
+		ID: "mb_arch", Discussion: "fp/d_1", Name: "Architect", Agent: "antigravity",
+		BotID: "b_arch", Worker: "t_live_arch", WorkspaceID: "w1",
+	}}
+	a.disc.d.live = map[string]string{"t_live_arch": "idle"}
+	w1 := a.workspace("w1")
+	w1.Terminals = append(w1.Terminals, terminalInfo{
+		ID: "t_live_arch", WorkspaceID: "w1", Agent: "antigravity", Title: "Architect 终端",
+		MemberName: "Architect", DiscussionID: "fp/d_1", Running: true, AgentState: state("idle"),
+	})
+	a.indexWorkspaces()
+	a.disc.panel = false
+	a.openDiscTab("fp/d_1")
+
+	tt := newTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() { a.groupChatPage(c, "fp/d_1") })
+	}, 960, 720)
+	settle(tt)
+
+	// 1. 存活 worker 自动挂在顶栏，默认仍停留在主「对话」Tab，且不再有冗余分屏按钮
+	st := a.discTabsFor("fp/d_1")
+	if st.active != "" || len(st.tabs) != 1 || st.tabs[0].termID != "t_live_arch" {
+		t.Fatalf("expected live worker auto-attached without stealing focus, got active=%q tabs=%+v", st.active, st.tabs)
+	}
+	if _, ok := tt.Find("分屏对照"); ok {
+		t.Fatal("split view toggle button should be removed from discussion tab bar")
+	}
+	// 验证顶栏 Tab 垂直居中（不再贴顶偏移）
+	chatTabRect, ok := tt.Find(a.disc.list[0].Title)
+	if !ok {
+		t.Fatal("chat tab missing")
+	}
+	if chatTabRect.Y < 4 || chatTabRect.Y > 14 {
+		t.Fatalf("expected chat tab vertically centered in title bar, got rect=%+v", chatTabRect)
+	}
+	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
+		savePNG(t, tt, "disc-topbar-plan2.png")
+	}
+
+	// 2. 点击顶栏的 Agent 终端 Tab 切入终端，再点主对话 Tab 一键切回
+	topTermTab, ok := tt.Find("Architect")
+	if !ok || topTermTab.Y > 60 {
+		t.Fatalf("expected top tab for live worker 'Architect', got ok=%v rect=%+v", ok, topTermTab)
+	}
+	tt.ClickAt(topTermTab.X+topTermTab.W/2, topTermTab.Y+topTermTab.H/2)
+	settle(tt)
+	if st.active != discTermTabKey("t_live_arch") {
+		t.Fatalf("clicking top worker tab did not activate it, got active=%q", st.active)
+	}
+
+	topChatTab, ok := tt.Find(a.disc.list[0].Title)
+	if !ok || topChatTab.Y > 60 {
+		t.Fatalf("expected top chat tab %q, got ok=%v rect=%+v", a.disc.list[0].Title, ok, topChatTab)
+	}
+	tt.ClickAt(topChatTab.X+topChatTab.W/2, topChatTab.Y+topChatTab.H/2)
+	settle(tt)
+	if st.active != "" {
+		t.Fatalf("clicking top chat tab did not switch back to conversation, got active=%q", st.active)
+	}
+
+	// 3. 切换会话时保留各房间的 tabStates，并释放不再激活的内嵌 termViews；
+	// 随后 worker 退出时自动收起终端 Tab 并释放关联视图避免泄漏。
+	a.disc.termViews = map[string]*termView{"t_live_arch": {id: "t_live_arch"}}
+	a.selectDiscussion("fp/other")
+	if a.disc.tabStates["fp/d_1"] == nil {
+		t.Fatal("selectDiscussion dropped cached tabStates")
+	}
+	if _, leaked := a.disc.termViews["t_live_arch"]; leaked {
+		t.Fatal("selectDiscussion leaked inactive termView")
+	}
+	a.selectDiscussion("fp/d_1")
+	a.disc.termViews = map[string]*termView{"t_live_arch": {id: "t_live_arch"}}
+	for i := range w1.Terminals {
+		if w1.Terminals[i].ID == "t_live_arch" {
+			w1.Terminals[i].Running = false
+		}
+	}
+	a.indexWorkspaces()
+	settle(tt)
+	if len(st.tabs) != 0 {
+		t.Fatalf("expected exited inactive worker tab to auto-prune, got tabs=%+v", st.tabs)
+	}
+	if _, leaked := a.disc.termViews["t_live_arch"]; leaked {
+		t.Fatal("expected pruned worker termView to be released without leak")
+	}
+}
