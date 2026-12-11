@@ -11,10 +11,11 @@ import (
 	"sync"
 )
 
-// Icon 是一个项目的图标。Text 和 Image 只有一个不空；都空就是默认的文件夹。
+// Icon 是一个项目的图标。Text、Image、Avatar 至多有一个不空；都空时使用默认图标。
 type Icon struct {
-	Text  string `json:"text,omitempty"`  // 文字或 emoji
-	Image string `json:"image,omitempty"` // Dir 下的 PNG 文件名，每次导入都不同，可以按名字缓存
+	Text   string `json:"text,omitempty"`   // 文字或 emoji
+	Image  string `json:"image,omitempty"`  // Dir 下的 PNG 文件名，每次导入都不同，可以按名字缓存
+	Avatar string `json:"avatar,omitempty"` // 内置 Winkfold 头像引用（wf:<pack>/<slug>）
 }
 
 // Dir 放导入的图片和 icons.json。

@@ -3609,4 +3609,31 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get botsOpenTerminal => 'Agent 终端';
+
+  @override
+  String get avatarPresetChoose => '选择内置头像';
+
+  @override
+  String get avatarPresetRandom => '随机换一个';
+
+  @override
+  String get avatarPresetTitle => '选择内置头像';
+
+  @override
+  String get avatarPackDoodles => '涂鸦';
+
+  @override
+  String get avatarPackBlocks => '积木';
+
+  @override
+  String get avatarPackProfiles => '肖像';
+
+  @override
+  String get avatarPackBloom => '水彩';
+
+  @override
+  String get avatarPackStamps => '邮票';
+
+  @override
+  String get avatarPackPixels => '像素';
 }

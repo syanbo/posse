@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"io"
@@ -8,12 +9,12 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/remote"
+	"posse/internal/winkfold"
 	"posse/locales"
 )
 
@@ -151,7 +152,7 @@ func (a *app) pickHostIcon(m locales.Messages, home string, gen uint64, label st
 			d.err = iconErrorText(m, err)
 		case name != "" && d.open:
 			owner.dropHostIconFile(d.iconImage, d.editing.IconImage)
-			d.iconImage, d.icon = name, ""
+			d.iconImage, d.icon, d.avatar = name, "", ""
 			d.err = ""
 		case name != "":
 			removeHostIconInDir(home, name)
@@ -160,7 +161,7 @@ func (a *app) pickHostIcon(m locales.Messages, home string, gen uint64, label st
 }
 
 // hostTileGlyph 画左侧导航栏及编辑预览里的远端主机磁贴主体：
-// 支持自定义文字/Emoji、自定义图片，未设置时画精致缩放的缩略字母。
+// 支持自定义文字/Emoji、自定义图片、选中的内置 Winkfold 头像，未设置时按主机 ID 确定性分配内置头像。
 func (a *app) hostTileGlyph(c *ui.Context, h remote.Host, monogram string, fg ui.Color) {
 	if txt := strings.TrimSpace(h.Icon); txt != "" {
 		size := navigationIcon()
@@ -177,15 +178,8 @@ func (a *app) hostTileGlyph(c *ui.Context, h remote.Host, monogram string, fg ui
 			return
 		}
 	}
-	size := fsCode
-	if utf8.RuneCountInString(monogram) <= 1 {
-		size = fsBody
-	}
-	maxW := navigationBox() - 12
-	if w, _ := c.MeasureText(0, ui.Span{Text: monogram, Size: size, Weight: fwBold}); w > maxW && w > 0 {
-		size *= maxW / w
-	}
-	ui.Text(c, monogram).FontSize(size).FontWeight(fwBold).TextColor(fg).SingleLine()
+	it := winkfold.Resolve(h.Avatar, winkfold.DefaultPackHost, cmp.Or(h.ID, h.Target, h.Name, monogram))
+	winkfoldAvatarImage(c, it, navigationIcon(), rSmall)
 }
 
 // hostMiniGlyph 画侧栏标题行主机标签里的小图标，与左侧导航栏自定义图标保持一致。
@@ -207,5 +201,6 @@ func (a *app) hostMiniGlyph(c *ui.Context, h remote.Host) {
 			return
 		}
 	}
-	ui.Icon(c, iconHost).FontSize(fsSmall).TextColor(t.Accent).Shrink(0)
+	it := winkfold.Resolve(h.Avatar, winkfold.DefaultPackHost, cmp.Or(h.ID, h.Target, h.Name))
+	winkfoldAvatarImage(c, it, fsSmall, rSmall)
 }

@@ -1410,7 +1410,7 @@ func (a *app) memberAvatarStack(c *ui.Context, members []discMemberBrief, total 
 				ui.Box(c.Key(fmt.Sprint("ms-", i, "-", mb.ID))).Absolute().Top(0).Left(float32(i)*step).
 					Size(outer, outer).Radius(outerRadius).Background(ringBg).Center().Children(func() {
 					if useRole {
-						a.roleAvatarView(c, nil, mb.Avatar, mb.Name, mb.Color, tileSz, &ringBg)
+						a.roleAvatarView(c, nil, mb.Avatar, cmp.Or(mb.BotID, mb.ID), mb.Name, mb.Color, tileSz, &ringBg)
 					} else {
 						agentIcon(c, mb.Agent, tileSz)
 					}

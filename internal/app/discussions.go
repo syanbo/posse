@@ -1469,7 +1469,7 @@ func (a *app) discMessageRow(c *ui.Context, d *discDetail, msg discMessage) {
 			if p := d.person(msg.AuthorID); p != nil {
 				author, avatar = cmp.Or(p.Name, author), p.Avatar
 			}
-			a.personAvatar(c, avatar, author, tileMedium())
+			a.personAvatar(c, avatar, msg.AuthorID, author, tileMedium())
 		}
 		ui.Column(c).Grow(1).Shrink(1).Basis(0).MinWidth(0).Gap(6).Children(func() {
 			// 行高固定为 compactBox()；悬停操作条采用绝对定位浮在右上角，出现与消失零高度变化。
@@ -1650,7 +1650,7 @@ func (a *app) discOwnMessage(c *ui.Context, d *discDetail, msg discMessage) {
 					a.discMessageBody(c, d, msg, true)
 				})
 			})
-			a.personAvatar(c, a.selfAvatar(), cmp.Or(a.selfName(d), m.DiscYou()), tileMedium())
+			a.personAvatar(c, a.selfAvatar(), a.selfID(d), cmp.Or(a.selfName(d), m.DiscYou()), tileMedium())
 		})
 		if msg.Kind == "user" {
 			if xs := d.execsFor(msg.ID, msg.targetList()); len(xs) > 0 {

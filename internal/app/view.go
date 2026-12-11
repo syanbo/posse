@@ -1079,7 +1079,7 @@ func (a *app) projectHeader(c *ui.Context, p project, ws []workspace, open *bool
 			a.setSectionOpen(p.ID, *open)
 		}
 	}
-	icon := func() { a.projectGlyph(c, a.projIcons[p.ID], a.projectDefaultIcon(p.ID)) }
+	icon := func() { a.projectGlyph(c, p.ID, a.projIcons[p.ID], a.projectDefaultIcon(p.ID)) }
 	sub := shortPath(ws[0].Path)
 	if a.state.ProjectMetaHidden {
 		sub = ""
@@ -1256,7 +1256,7 @@ func (a *app) sidebarItem(c *ui.Context, w workspace, label string, nested, coll
 	icon := func() { ui.Icon(c, glyph).FontSize(iconSize).TextColor(t.Accent).Shrink(0) }
 	if !nested {
 		// 没有其他工作区时这一行就是项目行，用项目的图标
-		icon = func() { a.projectGlyph(c, a.projIcons[w.ProjectID], a.wsIcon(&w)) }
+		icon = func() { a.projectGlyph(c, w.ProjectID, a.projIcons[w.ProjectID], a.wsIcon(&w)) }
 	}
 	item := a.navRowAt(c, w.ID, selected, icon, label, sub, branch, trailing)
 	if item.Clicked() {

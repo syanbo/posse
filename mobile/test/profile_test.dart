@@ -7,6 +7,7 @@ import 'package:posse_mobile/discussions/api.dart';
 import 'package:posse_mobile/discussions/models.dart';
 import 'package:posse_mobile/discussions/profile.dart';
 import 'package:posse_mobile/protocol/rpc.dart';
+import 'package:posse_mobile/ui/winkfold.dart';
 
 // 1x1 的 PNG
 final png = base64Decode(
@@ -123,7 +124,7 @@ void main() {
     expect(DiscAvatars.peek('a'), png);
   });
 
-  testWidgets('avatar falls back to the initial without a usable image', (
+  testWidgets('avatar falls back to built-in Winkfold without a usable image', (
     t,
   ) async {
     Future<DiscJson> missing(String method, DiscJson params) async =>
@@ -136,13 +137,13 @@ void main() {
     await t.pumpWidget(
       host(const PersonAvatar(call: null, sha: '', name: 'ada', size: 20)),
     );
-    expect(find.text('A'), findsOneWidget);
+    expect(find.byType(WinkfoldAvatar), findsOneWidget);
 
     await t.pumpWidget(
       host(PersonAvatar(call: missing, sha: 'x', name: 'bob', size: 20)),
     );
     await t.pumpAndSettle();
-    expect(find.text('B'), findsOneWidget);
+    expect(find.byType(WinkfoldAvatar), findsOneWidget);
     expect(find.byType(Image), findsNothing);
 
     await t.pumpWidget(
@@ -151,7 +152,7 @@ void main() {
     await t.runAsync(() => Future<void>.delayed(Duration.zero));
     await t.pump();
     expect(find.byType(Image), findsOneWidget);
-    expect(find.text('B'), findsNothing);
+    expect(find.byType(WinkfoldAvatar), findsNothing);
   });
 
   testWidgets('profile screen shows pending rooms and saves a trimmed name', (

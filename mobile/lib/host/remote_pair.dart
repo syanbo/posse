@@ -14,6 +14,8 @@ class RemoteHostSummary {
     required this.target,
     this.user = '',
     this.port = 0,
+    this.icon = '',
+    this.avatar = '',
     this.remotePublicKey = '',
   });
 
@@ -22,6 +24,8 @@ class RemoteHostSummary {
   final String target;
   final String user;
   final int port;
+  final String icon;
+  final String avatar;
   final String remotePublicKey;
 
   String get displayName => name.isNotEmpty ? name : target;
@@ -51,6 +55,8 @@ class RemoteHostSummary {
       target: target,
       user: raw['user'] as String? ?? '',
       port: portRaw is num ? portRaw.toInt() : 0,
+      icon: raw['icon'] as String? ?? '',
+      avatar: raw['avatar'] as String? ?? '',
       remotePublicKey: raw['remotePublicKey'] as String? ?? '',
     );
   }

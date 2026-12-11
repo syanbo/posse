@@ -15,6 +15,8 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
+
+	"posse/internal/winkfold"
 )
 
 type Host struct {
@@ -27,6 +29,7 @@ type Host struct {
 	Home       string `json:"home,omitempty"`
 	Icon       string `json:"icon,omitempty"`
 	IconImage  string `json:"iconImage,omitempty"`
+	Avatar     string `json:"avatar,omitempty"`
 }
 
 // SameConnection 判断两条主机记录的连接传输参数是否一致（忽略仅用于界面展示的名称与自定义图标）。
@@ -65,6 +68,9 @@ func (h Host) Validate() error {
 	}
 	if h.IconImage != "" && (filepath.Base(h.IconImage) != h.IconImage || h.IconImage == "." || h.IconImage == ".." || strings.ContainsAny(h.IconImage, "/\\\x00\r\n")) {
 		return errors.New("invalid host icon image")
+	}
+	if h.Avatar != "" && !winkfold.ValidRef(h.Avatar) {
+		return errors.New("invalid host avatar")
 	}
 	return nil
 }

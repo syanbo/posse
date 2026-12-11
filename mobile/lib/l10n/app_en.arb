@@ -5112,5 +5112,41 @@
   "botsOpenTerminal": "Agent terminal",
   "@botsOpenTerminal": {
     "description": "Tooltip for the live agent terminal button in the discussion room AppBar."
+  },
+  "avatarPresetChoose": "Built-in avatar",
+  "@avatarPresetChoose": {
+    "description": "Action label to open the built-in Winkfold avatar picker."
+  },
+  "avatarPresetRandom": "Random avatar",
+  "@avatarPresetRandom": {
+    "description": "Action label to pick a random built-in Winkfold avatar."
+  },
+  "avatarPresetTitle": "Choose Built-in Avatar",
+  "@avatarPresetTitle": {
+    "description": "Title of the built-in Winkfold avatar picker sheet."
+  },
+  "avatarPackDoodles": "Doodles",
+  "@avatarPackDoodles": {
+    "description": "Name of the Doodles built-in avatar pack."
+  },
+  "avatarPackBlocks": "Blocks",
+  "@avatarPackBlocks": {
+    "description": "Name of the Blocks built-in avatar pack."
+  },
+  "avatarPackProfiles": "Profiles",
+  "@avatarPackProfiles": {
+    "description": "Name of the Profiles built-in avatar pack."
+  },
+  "avatarPackBloom": "Bloom",
+  "@avatarPackBloom": {
+    "description": "Name of the Bloom built-in avatar pack."
+  },
+  "avatarPackStamps": "Stamps",
+  "@avatarPackStamps": {
+    "description": "Name of the Stamps built-in avatar pack."
+  },
+  "avatarPackPixels": "Pixels",
+  "@avatarPackPixels": {
+    "description": "Name of the Pixels built-in avatar pack."
   }
 }

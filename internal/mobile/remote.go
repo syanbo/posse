@@ -24,6 +24,8 @@ type RemoteHostSummary struct {
 	Target          string `json:"target"`
 	User            string `json:"user,omitempty"`
 	Port            int    `json:"port,omitempty"`
+	Icon            string `json:"icon,omitempty"`
+	Avatar          string `json:"avatar,omitempty"`
 	RemotePublicKey string `json:"remotePublicKey,omitempty"`
 }
 

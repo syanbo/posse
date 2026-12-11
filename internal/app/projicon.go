@@ -19,6 +19,7 @@ import (
 	"posse/internal/errtext"
 	"posse/internal/media"
 	"posse/internal/projicon"
+	"posse/internal/winkfold"
 	"posse/locales"
 )
 
@@ -30,8 +31,9 @@ const projectIconPx = 96
 
 func projectIconDir(home string) string { return projicon.Dir(home) }
 
-// projectGlyph 画项目行首的图标：自定义过就画自定义的，图片读不了时退回 def。
-func (a *app) projectGlyph(c *ui.Context, pi projectIcon, def *ui.SVG) {
+// projectGlyph 画项目行首的图标：优先文字/Emoji、自定义图片、选中的内置 Winkfold 头像，
+// 普通项目未自定义时按项目 ID 确定性分配内置 Winkfold 头像，草稿项目退回 def。
+func (a *app) projectGlyph(c *ui.Context, projectID string, pi projectIcon, def *ui.SVG) {
 	t := c.Theme()
 	if pi.Text != "" {
 		size := smallIcon()
@@ -49,6 +51,14 @@ func (a *app) projectGlyph(c *ui.Context, pi projectIcon, def *ui.SVG) {
 			ui.Image(c, img).Size(iconSize, iconSize).Fit(ui.Contain).Radius(rSmall).Shrink(0)
 			return
 		}
+	}
+	if it, ok := winkfold.ParseRef(pi.Avatar); ok {
+		winkfoldAvatarImage(c, it, iconSize, rSmall)
+		return
+	}
+	if projectID != "" && !a.isChatProject(projectID) {
+		winkfoldAvatarImage(c, winkfold.Default(winkfold.DefaultPackProject, projectID), iconSize, rSmall)
+		return
 	}
 	ui.Icon(c, def).FontSize(iconSize).TextColor(t.Accent).Shrink(0)
 }
@@ -145,13 +155,15 @@ func rasterSVG(svg *ui.SVG, px int) *image.NRGBA {
 	return out
 }
 
-// iconEditor 是"更换图标"对话框的状态。text 和 image 分开记：写了字时用字，
-// 字删空了又回到选过的图片，只有"恢复默认"才把两样都清掉。
+// iconEditor 是"更换图标"对话框的状态。text、image、avatar 分开记：写了字时用字，
+// 字删空了回到图片或内置头像，只有"恢复默认"才全部清掉。
 type iconEditor struct {
 	open    bool
 	project project
 	text    string
 	image   string // 存着的或刚导入的图片
+	avatar  string // 选中的内置 Winkfold 头像引用
+	picker  winkfoldPickerState
 	picking bool
 }
 
@@ -160,7 +172,10 @@ func (e *iconEditor) draft() projectIcon {
 	if t := strings.TrimSpace(e.text); t != "" {
 		return projectIcon{Text: t}
 	}
-	return projectIcon{Image: e.image}
+	if e.image != "" {
+		return projectIcon{Image: e.image}
+	}
+	return projectIcon{Avatar: e.avatar}
 }
 
 // iconReadError 是选的文件读不出图片：说明由界面按语言写（iconErrorText）。
@@ -187,7 +202,7 @@ func iconErrorText(m locales.Messages, err error) string {
 // editProjectIcon 打开项目 p 的图标对话框。
 func (a *app) editProjectIcon(p project) {
 	cur := a.projIcons[p.ID]
-	a.iconEdit = iconEditor{open: true, project: p, text: cur.Text, image: cur.Image}
+	a.iconEdit = iconEditor{open: true, project: p, text: cur.Text, image: cur.Image, avatar: cur.Avatar}
 }
 
 // pickProjectIcon 让用户选一张图片导入成草稿；在后台调用，系统对话框会等用户选完。
@@ -206,7 +221,7 @@ func (a *app) pickProjectIcon(m locales.Messages, p project, displayName string)
 			a.err = iconErrorText(m, err)
 		case name != "" && e.open && e.project.ID == p.ID:
 			a.dropIconFile(e.image, e.project.ID)
-			e.image, e.text = name, ""
+			e.image, e.text, e.avatar = name, "", ""
 		case name != "":
 			os.Remove(filepath.Join(projectIconDir(a.home), name))
 		}
@@ -280,29 +295,48 @@ func (a *app) projectIconDialog(c *ui.Context) {
 	}
 	open := true
 	ui.Modal(c, &open, func() {
-		ui.Column(c).Width(360).Gap(12).Children(func() {
+		ui.Column(c).Width(420).Gap(12).Children(func() {
 			titleText(c, m.ProjectIconTitle(), fsTitle)
 			// 照侧栏项目行的样子预览
 			ui.Row(c).Height(sz(32)).Padding(0, navPad).Gap(8).Radius(rControl).Background(colors(t).fill).AlignItems(ui.Center).Children(func() {
-				a.projectGlyph(c, e.draft(), defaultIcon)
+				a.projectGlyph(c, e.project.ID, e.draft(), defaultIcon)
 				ui.Text(c, displayName).FontSize(fsBody).SingleLine()
 			})
 			submitted := fieldInput(c, &e.text, m.ProjectIconTextPlaceholder()).AutoFocus().Submitted()
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			curRef := ""
+			if strings.TrimSpace(e.text) == "" && e.image == "" {
+				curRef = e.avatar
+			}
+			ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
+				if pressable(textButton(c.Key("proj-icon-preset"), m.AvatarPresetChoose())).Clicked() {
+					e.picker.toggle(curRef, winkfold.DefaultPackProject)
+				}
+				if pressable(textButton(c.Key("proj-icon-random"), m.AvatarPresetRandom())).Clicked() {
+					pack := e.picker.activePack(curRef, winkfold.DefaultPackProject)
+					a.dropIconFile(e.image, e.project.ID)
+					e.image, e.text = "", ""
+					e.avatar = winkfold.Random(pack, curRef).Ref()
+				}
 				label := m.ProjectIconChooseImage()
 				if e.picking {
 					label = m.ProjectIconChoosing()
 				}
 				if pressable(textButton(c, label)).Clicked() && !e.picking {
 					e.picking = true
+					e.picker.open = false
 					go a.pickProjectIcon(m, e.project, displayName)
 				}
 				if e.draft() != (projectIcon{}) && pressable(textButton(c, m.CommonResetToDefault())).Clicked() {
 					a.dropIconFile(e.image, e.project.ID)
-					e.image, e.text = "", ""
+					e.image, e.text, e.avatar = "", "", ""
 				}
 			})
-			ui.Text(c, m.ProjectIconCopyNote()).FontSize(fsSmall).TextColor(t.TextMuted)
+			winkfoldPickerPanel(c, "proj-icon-wf", &e.picker, curRef, winkfold.DefaultPackProject, false, func(ref string) {
+				a.dropIconFile(e.image, e.project.ID)
+				e.image, e.text = "", ""
+				e.avatar = ref
+			})
+			ui.Text(c, m.ProjectIconCopyNote()).FontSize(fsSmall).TextColor(t.TextMuted).Wrap()
 			ui.Row(c).Gap(8).Justify(ui.End).Padding(8, 0, 0, 0).Children(func() {
 				if pressable(textButton(c, m.CommonCancel())).Clicked() {
 					cancel()

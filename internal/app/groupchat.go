@@ -679,7 +679,7 @@ func (a *app) botDrawerAvatarStack(c *ui.Context, roles []store.Bot, ringBg ui.C
 			r := roles[i]
 			ui.Box(c.Key(fmt.Sprint("bds-", i, "-", r.ID))).Absolute().Top(0).Left(float32(i)*step).
 				Size(outer, outer).Radius(full(outer)).Background(ringBg).Center().Children(func() {
-				a.roleAvatarView(c, nil, r.Avatar, r.Name, r.Color, tileSz, &ringBg)
+				a.roleAvatarView(c, nil, r.Avatar, r.ID, r.Name, r.Color, tileSz, &ringBg)
 			})
 		}
 	})

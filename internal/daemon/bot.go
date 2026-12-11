@@ -17,6 +17,7 @@ import (
 	"posse/internal/lark"
 	"posse/internal/rpc"
 	"posse/internal/store"
+	"posse/internal/winkfold"
 )
 
 const (
@@ -302,15 +303,19 @@ func (d *Daemon) roleSave(ctx context.Context, raw json.RawMessage) (any, error)
 		}
 		role.Avatar = sha
 	case strings.TrimSpace(p.Avatar) != "":
-		sha := strings.TrimSpace(p.Avatar)
-		if !botavatar.ValidSHA(sha) {
+		av := strings.TrimSpace(p.Avatar)
+		switch {
+		case winkfold.ValidRef(av):
+			role.Avatar = av
+		case botavatar.ValidSHA(av):
+			if botavatar.Has(d.cfg.Home, av) {
+				role.Avatar = av
+			} else {
+				role.Avatar = ""
+			}
+		default:
 			d.avatarMu.Unlock()
 			return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid role avatar")
-		}
-		if botavatar.Has(d.cfg.Home, sha) {
-			role.Avatar = sha
-		} else {
-			role.Avatar = ""
 		}
 	case hasPrev:
 		// 未传入新图、未清除且未显式指定摘要时保留现有头像，兼容旧客户端与仅改其他字段的调用
@@ -354,6 +359,21 @@ func (d *Daemon) roleSave(ctx context.Context, raw json.RawMessage) (any, error)
 		return nil, fileErr
 	}
 	return roleSaveResult{Bot: saved, PendingMembers: pending}, nil
+}
+
+// roleAvatar 给手机端按内容摘要读取机器人自定义 PNG 头像（内置 wf: 头像由双端本地直接渲染）。
+func (d *Daemon) roleAvatar(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		SHA string `json:"sha"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	b, err := botavatar.Read(d.cfg.Home, p.SHA)
+	if err != nil {
+		return nil, rpc.Errorf(rpc.CodeNotFound, "avatar not found")
+	}
+	return map[string]any{"sha": p.SHA, "data": b}, nil
 }
 
 // pruneRoleAvatarsLocked 清理不再被任何角色引用的头像文件；调用方须持有 d.avatarMu。

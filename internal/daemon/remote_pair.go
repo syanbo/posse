@@ -211,6 +211,8 @@ func (d *Daemon) listRemoteHosts() ([]mobile.RemoteHostSummary, error) {
 			Target:          h.Target,
 			User:            h.User,
 			Port:            h.Port,
+			Icon:            h.Icon,
+			Avatar:          h.Avatar,
 			RemotePublicKey: keys[h.ID],
 		})
 	}

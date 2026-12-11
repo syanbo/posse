@@ -1064,5 +1064,14 @@
   "botsAutoWorkspace": "自动选择工作项目",
   "botsWorkspaceUpdated": "已切换工作项目",
   "botsWorkspacePending": "已切换工作项目，当前轮次结束后生效",
-  "botsOpenTerminal": "Agent 终端"
+  "botsOpenTerminal": "Agent 终端",
+  "avatarPresetChoose": "选择内置头像",
+  "avatarPresetRandom": "随机换一个",
+  "avatarPresetTitle": "选择内置头像",
+  "avatarPackDoodles": "涂鸦",
+  "avatarPackBlocks": "积木",
+  "avatarPackProfiles": "肖像",
+  "avatarPackBloom": "水彩",
+  "avatarPackStamps": "邮票",
+  "avatarPackPixels": "像素"
 }

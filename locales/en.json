@@ -14417,5 +14417,41 @@
   "botsSidebarLarkLinked": "Feishu linked",
   "@botsSidebarLarkLinked": {
     "description": "Feishu integration segment inside the sidebar bot hover tooltip."
+  },
+  "avatarPresetChoose": "Built-in",
+  "@avatarPresetChoose": {
+    "description": "Button label to open the built-in Winkfold avatar picker."
+  },
+  "avatarPresetRandom": "Random",
+  "@avatarPresetRandom": {
+    "description": "Button label to pick a random built-in Winkfold avatar."
+  },
+  "avatarPresetTitle": "Choose Built-in Avatar",
+  "@avatarPresetTitle": {
+    "description": "Heading of the built-in Winkfold avatar picker panel."
+  },
+  "avatarPackDoodles": "Doodles",
+  "@avatarPackDoodles": {
+    "description": "Name of the Doodles built-in avatar pack."
+  },
+  "avatarPackBlocks": "Blocks",
+  "@avatarPackBlocks": {
+    "description": "Name of the Blocks built-in avatar pack."
+  },
+  "avatarPackProfiles": "Profiles",
+  "@avatarPackProfiles": {
+    "description": "Name of the Profiles built-in avatar pack."
+  },
+  "avatarPackBloom": "Bloom",
+  "@avatarPackBloom": {
+    "description": "Name of the Bloom built-in avatar pack."
+  },
+  "avatarPackStamps": "Stamps",
+  "@avatarPackStamps": {
+    "description": "Name of the Stamps built-in avatar pack."
+  },
+  "avatarPackPixels": "Pixels",
+  "@avatarPackPixels": {
+    "description": "Name of the Pixels built-in avatar pack."
   }
 }

@@ -76,6 +76,12 @@ func TestHostValidation(t *testing.T) {
 	if err := (Host{Name: "Mac", Target: "mac", IconImage: "host-1.png"}).Validate(); err != nil {
 		t.Fatalf("valid iconImage rejected: %v", err)
 	}
+	if err := (Host{Name: "Mac", Target: "mac", Avatar: "wf:stamps/beaming"}).Validate(); err != nil {
+		t.Fatalf("valid winkfold avatar rejected: %v", err)
+	}
+	if err := (Host{Name: "Mac", Target: "mac", Avatar: "wf:stamps/nonexistent"}).Validate(); err == nil {
+		t.Fatal("invalid winkfold avatar accepted")
+	}
 }
 
 func TestPutUniqueAndRemoveIf(t *testing.T) {

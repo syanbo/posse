@@ -11,6 +11,7 @@ import '../protocol/rpc.dart';
 import '../ui/loading.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
+import '../ui/winkfold.dart';
 import 'api.dart';
 import 'models.dart';
 import '../ui/reicon.dart';
@@ -63,7 +64,7 @@ abstract final class DiscAvatars {
   }
 }
 
-/// 人的圆形头像：有头像画图，没有（或取不到）画名字的第一个字。
+/// 人的圆形头像：支持内置 Winkfold 引用、自定义上传 JPEG，未自定义或待拉取时按 seed 画确定性 Winkfold 头像。
 class PersonAvatar extends StatefulWidget {
   const PersonAvatar({
     super.key,
@@ -71,12 +72,13 @@ class PersonAvatar extends StatefulWidget {
     required this.sha,
     required this.name,
     required this.size,
+    this.seed = '',
     this.bytes,
   });
 
-  /// 取头像用的讨论接口；为 null 时只画首字。
+  /// 取头像用的讨论接口；为 null 时不发远端拉图请求。
   final DiscCall? call;
-  final String sha, name;
+  final String sha, name, seed;
   final double size;
 
   /// 还没保存的预览图，优先于 [sha]。
@@ -88,6 +90,8 @@ class PersonAvatar extends StatefulWidget {
 
 class _PersonAvatarState extends State<PersonAvatar> {
   Uint8List? data;
+
+  bool get _isCustomSha => widget.sha.isNotEmpty && !Winkfold.validRef(widget.sha);
 
   @override
   void initState() {
@@ -102,9 +106,13 @@ class _PersonAvatarState extends State<PersonAvatar> {
   }
 
   void fetch() {
+    if (!_isCustomSha) {
+      data = null;
+      return;
+    }
     final sha = widget.sha, call = widget.call;
-    data = sha.isEmpty ? null : DiscAvatars.peek(sha);
-    if (sha.isEmpty || call == null || data != null) return;
+    data = DiscAvatars.peek(sha);
+    if (call == null || data != null) return;
     unawaited(
       DiscAvatars.get(call, sha).then((b) {
         if (mounted && widget.sha == sha) setState(() => data = b);
@@ -114,9 +122,18 @@ class _PersonAvatarState extends State<PersonAvatar> {
 
   @override
   Widget build(BuildContext context) {
-    final initial = DiscInitial(name: widget.name, size: widget.size);
-    final bytes = widget.bytes ?? data;
-    if (bytes == null) return initial;
+    final fallbackSeed = widget.seed.isNotEmpty ? widget.seed : widget.name;
+    final preset = WinkfoldAvatar(
+      item: Winkfold.resolve(
+        widget.sha,
+        WinkfoldPack.defaultPerson,
+        fallbackSeed,
+      ),
+      size: widget.size,
+      round: true,
+    );
+    final bytes = widget.bytes ?? (_isCustomSha ? data : null);
+    if (bytes == null) return preset;
     return ClipOval(
       child: Image.memory(
         bytes,
@@ -124,7 +141,7 @@ class _PersonAvatarState extends State<PersonAvatar> {
         height: widget.size,
         fit: BoxFit.cover,
         gaplessPlayback: true,
-        errorBuilder: (_, _, _) => initial,
+        errorBuilder: (_, _, _) => preset,
       ),
     );
   }
@@ -187,6 +204,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   final name = TextEditingController();
   DiscJson profile = {};
   Uint8List? picked;
+  String? pickedPreset;
   bool remove = false, loading = true, saving = false, invalid = false;
   Object? error;
 
@@ -232,12 +250,45 @@ class _ProfileScreenState extends State<ProfileScreen> {
       }
       setState(() {
         picked = bytes;
+        pickedPreset = null;
         remove = false;
         error = null;
       });
     } catch (e) {
       if (mounted) setState(() => error = e);
     }
+  }
+
+  Future<void> choosePreset() async {
+    final curRef = pickedPreset ??
+        (remove ? '' : discText(profile, 'avatar'));
+    final pickedRef = await showWinkfoldPickerSheet(
+      context,
+      currentRef: curRef,
+      defaultPack: WinkfoldPack.defaultPerson,
+      round: true,
+    );
+    if (pickedRef == null || !mounted) return;
+    setState(() {
+      pickedPreset = pickedRef;
+      picked = null;
+      remove = false;
+      error = null;
+    });
+  }
+
+  void randomPreset() {
+    final curRef = pickedPreset ??
+        (remove ? '' : discText(profile, 'avatar'));
+    final pack =
+        Winkfold.parseRef(curRef)?.pack ?? WinkfoldPack.defaultPerson;
+    final next = Winkfold.random(pack, excludeRef: curRef);
+    setState(() {
+      pickedPreset = next.ref;
+      picked = null;
+      remove = false;
+      error = null;
+    });
   }
 
   Future<void> save() async {
@@ -254,8 +305,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
     try {
       final r = await widget.api.call('profile.set', {
         if (text != discText(profile, 'name')) 'name': text,
-        if (picked case final bytes?) 'data': base64Encode(bytes),
-        if (picked == null && remove) 'remove': true,
+        'avatar': ?pickedPreset,
+        if (pickedPreset == null && picked != null)
+          'data': base64Encode(picked!),
+        if (picked == null && pickedPreset == null && remove) 'remove': true,
       });
       if (!mounted) return;
       if (discList(r['pending']).isEmpty) {
@@ -267,6 +320,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         profile = r;
         name.text = discText(r, 'name');
         picked = null;
+        pickedPreset = null;
         remove = false;
       });
     } catch (e) {
@@ -294,7 +348,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final model = widget.api.model;
     final shownError = error;
     final hasAvatar =
-        picked != null || !remove && discText(profile, 'avatar').isNotEmpty;
+        picked != null ||
+        pickedPreset != null ||
+        !remove && discText(profile, 'avatar').isNotEmpty;
     final pending = discList(profile['pending']);
     return Scaffold(
       appBar: AppBar(
@@ -327,7 +383,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           valueListenable: name,
                           builder: (_, value, _) => PersonAvatar(
                             call: widget.api.call,
-                            sha: remove ? '' : discText(profile, 'avatar'),
+                            sha: pickedPreset ??
+                                (remove ? '' : discText(profile, 'avatar')),
+                            seed: discText(profile, 'id'),
                             name: value.text,
                             size: _preview,
                             bytes: picked,
@@ -346,6 +404,25 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       ),
                     Section(
                       children: [
+                        RowTile(
+                          leading: ReiconView(
+                            Reicons.sparkle,
+                            size: Ic.medium,
+                            color: c.accent,
+                          ),
+                          title: Text(l.avatarPresetChoose),
+                          onTap: saving ? null : choosePreset,
+                        ),
+                        RowTile(
+                          leading: ReiconView(
+                            Reicons.refresh,
+                            size: Ic.medium,
+                            color: c.accent,
+                          ),
+                          title: Text(l.avatarPresetRandom),
+                          chevron: false,
+                          onTap: saving ? null : randomPreset,
+                        ),
                         RowTile(
                           leading: ReiconView(
                             Reicons.photoLibrary,
@@ -372,6 +449,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                 ? null
                                 : () => setState(() {
                                     picked = null;
+                                    pickedPreset = null;
                                     remove = true;
                                   }),
                           ),
@@ -541,6 +619,7 @@ class _ProfileSectionState extends State<ProfileSection> {
           leading: PersonAvatar(
             call: a.call,
             sha: discText(profile, 'avatar'),
+            seed: discText(profile, 'id'),
             name: discText(profile, 'name'),
             size: Ic.large,
           ),

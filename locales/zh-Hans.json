@@ -2784,5 +2784,14 @@
   "botsSidebarChatCount": "{count} 条会话",
   "botsSidebarClickToStart": "点击发起",
   "botsSidebarDefaultProject": "默认项目 {name}",
-  "botsSidebarLarkLinked": "已接入飞书"
+  "botsSidebarLarkLinked": "已接入飞书",
+  "avatarPresetChoose": "内置头像",
+  "avatarPresetRandom": "随机",
+  "avatarPresetTitle": "选择内置头像",
+  "avatarPackDoodles": "涂鸦",
+  "avatarPackBlocks": "积木",
+  "avatarPackProfiles": "肖像",
+  "avatarPackBloom": "水彩",
+  "avatarPackStamps": "邮票",
+  "avatarPackPixels": "像素"
 }

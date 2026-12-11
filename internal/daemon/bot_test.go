@@ -357,3 +357,60 @@ func TestTerminalCreateWithRoleAndBrief(t *testing.T) {
 		t.Fatalf("unexpected role SessionStart brief: %q", brief)
 	}
 }
+
+func TestRoleBuiltInWinkfoldAvatarAndFetchRPC(t *testing.T) {
+	d, _ := newTestDaemon(t)
+	ctx := context.Background()
+
+	const ref = "wf:blocks/cheeky-bleb"
+	b, _ := json.Marshal(roleSaveParams{
+		Name:       "Block Bot",
+		Permission: store.BotPermAsk,
+		Color:      0,
+		Avatar:     ref,
+	})
+	res, err := d.roleSave(ctx, b)
+	if err != nil {
+		t.Fatalf("save built-in avatar: %v", err)
+	}
+	bot := res.(roleSaveResult).Bot
+	if bot.Avatar != ref {
+		t.Fatalf("bot.Avatar = %q, want %q", bot.Avatar, ref)
+	}
+
+	// 非法内置引用应被拒绝
+	bad, _ := json.Marshal(roleSaveParams{
+		ID:         bot.ID,
+		Name:       "Block Bot",
+		Permission: store.BotPermAsk,
+		Color:      0,
+		Avatar:     "wf:blocks/does-not-exist",
+	})
+	if _, err := d.roleSave(ctx, bad); err == nil {
+		t.Fatal("invalid built-in avatar accepted")
+	}
+
+	// 切换到自定义 PNG 后，bot.avatar RPC 应能按 sha 返回图片字节
+	img := makeTestRolePNG(t, color.NRGBA{R: 12, G: 180, B: 90, A: 255})
+	b, _ = json.Marshal(roleSaveParams{
+		ID:         bot.ID,
+		Name:       "Block Bot",
+		Permission: store.BotPermAsk,
+		Color:      0,
+		AvatarData: img,
+	})
+	res, err = d.roleSave(ctx, b)
+	if err != nil {
+		t.Fatalf("replace with png: %v", err)
+	}
+	sha := res.(roleSaveResult).Bot.Avatar
+	req, _ := json.Marshal(map[string]any{"sha": sha})
+	fetched, err := d.roleAvatar(ctx, req)
+	if err != nil {
+		t.Fatalf("roleAvatar(%q): %v", sha, err)
+	}
+	gotMap := fetched.(map[string]any)
+	if len(gotMap["data"].([]byte)) == 0 {
+		t.Fatal("roleAvatar returned empty data")
+	}
+}

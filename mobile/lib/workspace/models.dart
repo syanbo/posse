@@ -17,6 +17,7 @@ class WorktreeRow {
     this.lastActivityAt = 0,
     this.iconText = '',
     this.iconImage = '',
+    this.iconAvatar = '',
   });
 
   final String id;
@@ -37,9 +38,16 @@ class WorktreeRow {
   final bool isChat;
   final int lastActivityAt;
 
-  /// 桌面侧栏给项目设的图标：文字或 emoji，或者一张图片的文件名（经 posse.projectIcon 取）。都空是默认的文件夹。
+  /// 桌面侧栏给项目设的图标：文字/Emoji、图片文件名或内置 Winkfold 头像引用。
   final String iconText;
   final String iconImage;
+  final String iconAvatar;
+
+  /// 提取 `<projectId>::<workspaceId>` 中的项目 ID（供默认 Winkfold 头像确定性分配）。
+  String get projectId {
+    final idx = id.indexOf('::');
+    return idx >= 0 ? id.substring(0, idx) : repo;
+  }
 
   /// 剥离 `<projectId>::` 前缀后的原始工作区 ID（供 bot.chat.create / bot.chat.workspace 等接口使用）。
   String get workspaceId {
@@ -130,6 +138,10 @@ WorktreeRow? parseWorktree(Object? item) {
     },
     iconImage: switch (item['repoIcon']) {
       {'image': final String image} => image,
+      _ => '',
+    },
+    iconAvatar: switch (item['repoIcon']) {
+      {'avatar': final String avatar} => avatar,
       _ => '',
     },
   );

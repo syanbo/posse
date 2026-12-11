@@ -146,13 +146,6 @@ func (d *discDetail) personName(fp, snapshot string) string {
 	return snapshot
 }
 
-func initial(name string) string {
-	for _, r := range name {
-		return strings.ToUpper(string(r))
-	}
-	return "?"
-}
-
 // --- 顶栏、横幅
 
 // collabMeta 是顶栏元信息里协作的一项：房主写已分享，加入者写房主和连接状态。
@@ -326,7 +319,7 @@ func (a *app) personRow(c *ui.Context, d *discDetail, p discPerson) {
 	}
 	row.Background(row.AnimateColor("bg", bg, hover))
 	row.Children(func() {
-		a.personAvatar(c, p.Avatar, p.Name, tileMedium())
+		a.personAvatar(c, p.Avatar, p.FP, p.Name, tileMedium())
 		ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, p.Name).FontSize(fsBody).FontWeight(fwMedium).MaxLines(1).Shrink(1)

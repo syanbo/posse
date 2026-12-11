@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"posse/internal/collaboration"
 	"posse/internal/errtext"
+	"posse/internal/winkfold"
 	"posse/locales"
 )
 
@@ -29,15 +31,17 @@ type profileState struct {
 	loading bool
 	at      time.Time
 
-	// 设置页里的草稿：改名、选了图（预览）或要去掉头像，点保存才交给常驻进程
-	name    string
-	edited  bool
-	pick    string
-	preview ui.ImageSource
-	remove  bool
-	picking bool
-	saving  bool
-	err     string // 选图、保存失败：写在卡片里，侧栏底部的错误条离得太远，收起侧栏时还看不到
+	// 设置页里的草稿：改名、选了图（预览）、选了内置头像或要去掉头像，点保存才交给常驻进程
+	name      string
+	edited    bool
+	pick      string
+	avatarRef string
+	preview   ui.ImageSource
+	remove    bool
+	picking   bool
+	saving    bool
+	picker    winkfoldPickerState
+	err       string // 选图、保存失败：写在卡片里，侧栏底部的错误条离得太远，收起侧栏时还看不到
 }
 
 type avatarEntry struct {
@@ -90,7 +94,18 @@ func (a *app) selfAvatar() string {
 	return a.profile.info.Avatar
 }
 
-// selfName 是自己的名字（头像没有时画它的首字）。
+// selfID 是自己的安装指纹（用于默认头像确定性分配）。
+func (a *app) selfID(d *discDetail) string {
+	if a.profile.loaded && a.profile.info.ID != "" {
+		return a.profile.info.ID
+	}
+	if d != nil && d.collab != nil {
+		return d.collab.Self
+	}
+	return ""
+}
+
+// selfName 是自己的名字（没有 ID 时作为默认头像兜底种子）。
 func (a *app) selfName(d *discDetail) string {
 	if a.profile.loaded {
 		return a.profile.info.Name
@@ -123,8 +138,12 @@ func (a *app) avatarImage(sha string) ui.ImageSource {
 	return e.img
 }
 
-// personAvatar 画一个人的圆形头像；没有头像（或还没取到）画名字的首字。
-func (a *app) personAvatar(c *ui.Context, sha, name string, size float32) {
+// personAvatar 画一个人的圆形头像：支持内置 Winkfold 引用、自定义上传 JPEG，未设置或待拉取时按 seed 画确定性 Winkfold 头像。
+func (a *app) personAvatar(c *ui.Context, sha, seed, name string, size float32) {
+	if it, ok := winkfold.ParseRef(sha); ok {
+		winkfoldAvatarImage(c, it, size, full(size))
+		return
+	}
 	if img := a.avatarImage(sha); img != nil {
 		ui.Image(c, img).Size(size, size).Fit(ui.Cover).Radius(full(size)).Shrink(0)
 		return
@@ -132,14 +151,7 @@ func (a *app) personAvatar(c *ui.Context, sha, name string, size float32) {
 	if sha != "" {
 		c.After(3 * time.Second)
 	}
-	avatarInitial(c, name, size)
-}
-
-func avatarInitial(c *ui.Context, name string, size float32) {
-	t := c.Theme()
-	ui.Box(c).Size(size, size).Radius(full(size)).Background(colors(t).tint).Center().Shrink(0).Children(func() {
-		ui.Text(c, initial(name)).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent)
-	})
+	winkfoldAvatarImage(c, winkfold.Default(winkfold.DefaultPackPerson, cmp.Or(seed, name)), size, full(size))
 }
 
 // profileSettings 是设置页「个人资料」：头像（预览、换、去掉）和名字，保存后各讨论一起更新。
@@ -156,28 +168,53 @@ func (a *app) profileSettings(c *ui.Context) {
 		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
 			size := tileLarge()
 			name := strings.TrimSpace(p.name)
+			seed := cmp.Or(p.info.ID, name)
+			curRef := p.avatarRef
+			if curRef == "" && !p.remove && p.preview == nil && winkfold.ValidRef(p.info.Avatar) {
+				curRef = p.info.Avatar
+			}
 			switch {
 			case p.preview != nil:
 				ui.Image(c, p.preview).Size(size, size).Fit(ui.Cover).Radius(full(size)).Shrink(0)
+			case p.avatarRef != "":
+				a.personAvatar(c, p.avatarRef, seed, name, size)
 			case p.remove:
-				avatarInitial(c, name, size)
+				a.personAvatar(c, "", seed, name, size)
 			default:
-				a.personAvatar(c, p.info.Avatar, name, size)
+				a.personAvatar(c, p.info.Avatar, seed, name, size)
 			}
 			ui.Column(c).Gap(8).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
+					if pressable(textButton(c.Key("profile-preset"), m.AvatarPresetChoose())).Clicked() {
+						p.picker.toggle(curRef, winkfold.DefaultPackPerson)
+					}
+					if pressable(textButton(c.Key("profile-random"), m.AvatarPresetRandom())).Clicked() {
+						pack := p.picker.activePack(curRef, winkfold.DefaultPackPerson)
+						p.avatarRef = winkfold.Random(pack, curRef).Ref()
+						p.pick, p.preview, p.remove, p.err = "", nil, false, ""
+					}
 					if pressable(textButton(c.Key("profile-pick"), m.SettingsProfileChoose())).Clicked() && !p.picking {
 						p.picking = true
+						p.picker.open = false
 						go a.pickAvatar(m)
 					}
-					if (p.preview != nil || p.info.Avatar != "" && !p.remove) && pressable(textButton(c.Key("profile-remove"), m.SettingsProfileRemove())).Clicked() {
-						p.pick, p.preview, p.remove = "", nil, true
+					hasCustom := p.preview != nil || p.avatarRef != "" || (p.info.Avatar != "" && !p.remove)
+					if hasCustom && pressable(textButton(c.Key("profile-remove"), m.SettingsProfileRemove())).Clicked() {
+						p.pick, p.preview, p.avatarRef, p.remove = "", nil, "", true
 					}
 				})
 				if p.preview != nil {
 					ui.Text(c, m.SettingsProfileCrop()).FontSize(fsSmall).TextColor(t.TextMuted)
 				}
 			})
+		})
+		curRef := p.avatarRef
+		if curRef == "" && !p.remove && p.preview == nil && winkfold.ValidRef(p.info.Avatar) {
+			curRef = p.info.Avatar
+		}
+		winkfoldPickerPanel(c, "profile-wf", &p.picker, curRef, winkfold.DefaultPackPerson, true, func(ref string) {
+			p.avatarRef = ref
+			p.pick, p.preview, p.remove, p.err = "", nil, false, ""
 		})
 		// 不用 settingsRow：窄的时候让输入框缩，标签不折成一字一行
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -190,13 +227,13 @@ func (a *app) profileSettings(c *ui.Context) {
 			}
 		})
 		name := strings.TrimSpace(p.name)
-		dirty := p.loaded && (name != p.info.Name || p.pick != "" || p.remove && p.info.Avatar != "")
+		dirty := p.loaded && (name != p.info.Name || p.pick != "" || (p.avatarRef != "" && p.avatarRef != p.info.Avatar) || p.remove && p.info.Avatar != "")
 		valid := name != "" && len([]rune(name)) <= 60
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Spacer(c)
 			if dirty && valid && !p.saving && pressable(accentButton(c.Key("profile-save"), m.CommonSave())).Clicked() {
 				p.saving = true
-				go a.saveProfile(name, p.pick, p.remove)
+				go a.saveProfile(name, p.avatarRef, p.pick, p.remove)
 			}
 		})
 		if p.err != "" {
@@ -243,13 +280,13 @@ func (a *app) pickAvatar(m locales.Messages) {
 		case err != nil:
 			p.err = m.SettingsProfileImageError()
 		case preview != nil:
-			p.pick, p.preview, p.remove, p.err = path, preview, false, ""
+			p.pick, p.preview, p.avatarRef, p.remove, p.err = path, preview, "", false, ""
 		}
 	})
 }
 
-func (a *app) saveProfile(name, path string, remove bool) {
-	params := map[string]any{"name": name, "path": path, "remove": remove}
+func (a *app) saveProfile(name, avatarRef, path string, remove bool) {
+	params := map[string]any{"name": name, "avatar": avatarRef, "path": path, "remove": remove}
 	var r profileData
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	err := a.c.Call(ctx, "profile.set", params, &r)
@@ -263,7 +300,8 @@ func (a *app) saveProfile(name, path string, remove bool) {
 		}
 		p.err = ""
 		p.info, p.loaded, p.at = r, true, time.Now()
-		p.name, p.edited, p.pick, p.preview, p.remove = r.Name, false, "", nil, false
+		p.name, p.edited, p.pick, p.avatarRef, p.preview, p.remove = r.Name, false, "", "", nil, false
+		p.picker.open = false
 	})
 	a.refresh()
 }

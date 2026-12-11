@@ -34,6 +34,7 @@ import '../chat/latency_label.dart';
 import '../ui/theme.dart';
 import '../update/update.dart';
 import '../ui/widgets.dart';
+import '../ui/winkfold.dart';
 import 'models.dart';
 import 'new_session.dart';
 import 'session_actions.dart';
@@ -770,14 +771,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   var _botDrawerExpanded = false;
   final _pinnedHotBots = <String>{};
 
-  Future<void> _openBotsList(BuildContext context) async {
-    _closeSwipe();
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => DiscussionsScreen(model: model)),
-    );
-    if (mounted) unawaited(model.refreshBotChats());
-  }
-
   Future<void> _openDiscussionRoom(BuildContext context, DiscJson disc) async {
     final key = discText(disc, 'key');
     if (key.isEmpty) return;
@@ -990,40 +983,21 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       // 延迟排在按钮这一组最前面，左右各空 8，和图标按钮之间看着一样宽；
-                      // 胶囊里的连接状态变宽变窄它不挪，断线重连时不显示
+                      // 点击可原位切换显示「直连/中转」，槽位宽锁定不抖动；断线重连时不显示
                       if (!model.connecting)
                         Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 8),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              LatencyLabel(
-                                latency: model.latency,
-                                unresponsive: model.unresponsive,
-                                gap: 0,
-                                size: Ic.small,
-                              ),
-                              if (nonDirectRouteLabel(
-                                    l,
-                                    model.connectedUrl,
-                                    peerRoute: model.tailscalePeerRoute,
-                                  )
-                                  case final route?)
-                                Padding(
-                                  padding: const EdgeInsets.only(left: 4),
-                                  child: ConstrainedBox(
-                                    constraints: const BoxConstraints(
-                                      maxWidth: 84,
-                                    ),
-                                    child: Text(
-                                      '· $route',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: statusLineStyle(c.muted),
-                                    ),
-                                  ),
-                                ),
-                            ],
+                          child: LatencyLabel(
+                            latency: model.latency,
+                            unresponsive: model.unresponsive,
+                            route: shortRouteLabel(
+                              l,
+                              model.connectedUrl,
+                              peerRoute: model.tailscalePeerRoute,
+                            ),
+                            alignment: AlignmentDirectional.centerEnd,
+                            gap: 0,
+                            size: Ic.small,
                           ),
                         ),
                       IconButton(
@@ -1510,7 +1484,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           _closeSwipe();
           model.toggleProject(_botsCollapseKey);
         },
-        onOpen: () => unawaited(_openBotsList(context)),
       ),
       ...rows,
     ];
@@ -1574,16 +1547,17 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         : unread
         ? AgentState.unread
         : AgentState.none;
-    final leading = agentName.isNotEmpty
-        ? AgentTile(
-            agent: agentName,
-            size: _sessionTile,
-            lark: larkDmName.isNotEmpty,
-          )
-        : SizedBox.square(
-            dimension: _sessionTile,
-            child: ReiconView(Reicons.bot, size: Ic.medium, color: c.accent),
-          );
+    final rpcCall = model.rpc != null
+        ? (String m, Map<String, Object?> p) => model.rpc!.call(m, p)
+        : null;
+    final leading = BotAvatar(
+      botId: botId,
+      name: discText(bot, 'name'),
+      avatar: discText(bot, 'avatar'),
+      size: _sessionTile,
+      call: rpcCall,
+      lark: larkDmName.isNotEmpty,
+    );
     final boldName = multi ? anyUnread : unread;
     final titleWidget = agentName.isEmpty && larkDmName.isNotEmpty
         ? Row(
@@ -1748,7 +1722,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       final bot = discMap(item['bot']).isNotEmpty
           ? discMap(item['bot'])
           : discMap(item['role']);
-      final agentName = discText(bot, 'agent');
+      final rpcCall = model.rpc != null
+          ? (String m, Map<String, Object?> p) => model.rpc!.call(m, p)
+          : null;
       return Container(
         width: avatarSize,
         height: avatarSize,
@@ -1757,18 +1733,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           shape: BoxShape.circle,
           border: Border.all(color: c.card, width: 1.5),
         ),
-        child: ClipOval(
-          child: agentName.isNotEmpty
-              ? AgentTile(agent: agentName, size: avatarSize - 3)
-              : Container(
-                  color: c.wash,
-                  alignment: Alignment.center,
-                  child: ReiconView(
-                    Reicons.bot,
-                    size: Ic.glyph,
-                    color: c.accent,
-                  ),
-                ),
+        child: BotAvatar(
+          botId: discText(bot, 'id'),
+          name: discText(bot, 'name'),
+          avatar: discText(bot, 'avatar'),
+          size: avatarSize - 3,
+          call: rpcCall,
         ),
       );
     }
@@ -1778,12 +1748,14 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           ? discMap(item['bot'])
           : discMap(item['role']);
       final botId = discText(bot, 'id');
-      final agentName = discText(bot, 'agent');
       final chats = botChatsOf(item);
       final desc = discText(bot, 'description');
       final sub = chats.isNotEmpty
           ? l.botsChatCount(chats.length)
           : (desc.isNotEmpty ? desc : l.botStartChat);
+      final rpcCall = model.rpc != null
+          ? (String m, Map<String, Object?> p) => model.rpc!.call(m, p)
+          : null;
       return Expanded(
         child: Material(
           key: ValueKey('home-bot-standby-$botId'),
@@ -1801,9 +1773,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
               ),
               child: Row(
                 children: [
-                  agentName.isNotEmpty
-                      ? AgentTile(agent: agentName, size: Ic.medium)
-                      : ReiconView(Reicons.bot, size: Ic.small, color: c.accent),
+                  BotAvatar(
+                    botId: botId,
+                    name: discText(bot, 'name'),
+                    avatar: discText(bot, 'avatar'),
+                    size: Ic.medium,
+                    call: rpcCall,
+                  ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Column(
@@ -2175,6 +2151,24 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             fit: BoxFit.contain,
             gaplessPlayback: true,
           ),
+        );
+      }
+    }
+    if (row != null) {
+      if (Winkfold.parseRef(row.iconAvatar) case final it?) {
+        return WinkfoldAvatar(
+          item: it,
+          size: Ic.button,
+          round: false,
+          radius: Rd.small,
+        );
+      }
+      if (!row.isChat && row.projectId.isNotEmpty) {
+        return WinkfoldAvatar(
+          item: Winkfold.defaultFor(WinkfoldPack.defaultProject, row.projectId),
+          size: Ic.button,
+          round: false,
+          radius: Rd.small,
         );
       }
     }
@@ -3249,7 +3243,7 @@ class _ProjectHeader extends StatelessWidget {
     this.indent = 0,
     this.extraAction,
     required this.onToggle,
-    required this.onOpen,
+    this.onOpen,
   });
 
   final String name;
@@ -3264,7 +3258,7 @@ class _ProjectHeader extends StatelessWidget {
   final double indent;
   final Widget? extraAction;
   final VoidCallback onToggle;
-  final VoidCallback onOpen;
+  final VoidCallback? onOpen;
 
   @override
   Widget build(BuildContext context) {
@@ -3343,24 +3337,26 @@ class _ProjectHeader extends StatelessWidget {
                 const SizedBox(width: 8),
                 action,
               ],
-              const SizedBox(width: 8),
-              // 进详情的按钮单独一块点击区，和展开收起分开
-              Material(
-                color: c.fill,
-                shape: const CircleBorder(),
-                child: InkWell(
-                  customBorder: const CircleBorder(),
-                  onTap: onOpen,
-                  child: SizedBox.square(
-                    dimension: 32,
-                    child: ReiconView(
-                      Reicons.chevronRight,
-                      size: Ic.medium,
-                      color: c.muted,
+              if (onOpen case final open?) ...[
+                const SizedBox(width: 8),
+                // 进详情的按钮单独一块点击区，和展开收起分开
+                Material(
+                  color: c.fill,
+                  shape: const CircleBorder(),
+                  child: InkWell(
+                    customBorder: const CircleBorder(),
+                    onTap: open,
+                    child: SizedBox.square(
+                      dimension: 32,
+                      child: ReiconView(
+                        Reicons.chevronRight,
+                        size: Ic.medium,
+                        color: c.muted,
+                      ),
                     ),
                   ),
                 ),
-              ),
+              ],
             ],
           ),
         ),
@@ -3837,10 +3833,13 @@ class _ComputerSheet extends StatelessWidget {
                                 : host.displayTarget;
                             return RowTile(
                               chevron: false,
-                              leading: ReiconView(
-                                Reicons.server,
+                              leading: RemoteHostAvatar(
+                                id: host.id,
+                                name: host.name,
+                                target: host.target,
+                                icon: host.icon,
+                                avatar: host.avatar,
                                 size: Ic.button,
-                                color: c.muted,
                               ),
                               title: Text(host.displayName),
                               subtitle: Text(
@@ -3862,10 +3861,13 @@ class _ComputerSheet extends StatelessWidget {
                             );
                           }
                           return RowTile(
-                            leading: ReiconView(
-                              Reicons.server,
+                            leading: RemoteHostAvatar(
+                              id: host.id,
+                              name: host.name,
+                              target: host.target,
+                              icon: host.icon,
+                              avatar: host.avatar,
                               size: Ic.button,
-                              color: c.accent,
                             ),
                             title: Text(host.displayName),
                             subtitle: Text(

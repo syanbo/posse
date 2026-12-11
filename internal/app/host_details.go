@@ -69,6 +69,7 @@ func (a *app) hostDialogDirty(d *hostDialogState) bool {
 		strings.TrimSpace(d.name) != d.editing.Name ||
 		strings.TrimSpace(d.icon) != d.editing.Icon ||
 		d.iconImage != d.editing.IconImage ||
+		d.avatar != d.editing.Avatar ||
 		strings.TrimSpace(d.user) != d.editing.User ||
 		strings.TrimSpace(d.port) != portStr ||
 		strings.TrimSpace(d.home) != d.editing.Home ||

@@ -13,6 +13,7 @@ import (
 	"posse/internal/collaboration"
 	"posse/internal/rpc"
 	"posse/internal/store"
+	"posse/internal/winkfold"
 )
 
 // 个人资料：名字和头像跟着安装身份走（collab.json），本机所有讨论、配对的手机都用这一份。
@@ -73,11 +74,12 @@ func (d *Daemon) profileGet(ctx context.Context, raw json.RawMessage) (any, erro
 	return d.profileInfo(id), nil
 }
 
-// profileSet 改名字、头像。头像三选一：path（本机文件，窗口和 CLI）、data（图片字节，手机）、
+// profileSet 改名字、头像。头像四选一：avatar（内置 wf: 引用）、path（本机文件，窗口和 CLI）、data（图片字节，手机）、
 // remove；都不带就不动头像。
 func (d *Daemon) profileSet(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
 		Name   *string `json:"name"`
+		Avatar string  `json:"avatar"`
 		Path   string  `json:"path"`
 		Data   []byte  `json:"data"`
 		Remove bool    `json:"remove"`
@@ -102,6 +104,10 @@ func (d *Daemon) profileSet(ctx context.Context, raw json.RawMessage) (any, erro
 			name = &v
 		}
 	}
+	refAvatar := strings.TrimSpace(p.Avatar)
+	if refAvatar != "" && !p.Remove && !winkfold.ValidRef(refAvatar) {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid built-in avatar")
+	}
 	src := p.Data
 	if p.Path != "" {
 		st, err := os.Stat(p.Path)
@@ -113,7 +119,7 @@ func (d *Daemon) profileSet(ctx context.Context, raw json.RawMessage) (any, erro
 		}
 	}
 	var img []byte
-	if len(src) > 0 && !p.Remove {
+	if len(src) > 0 && !p.Remove && refAvatar == "" {
 		// 解码、缩放在锁外做：原图可能很大
 		if img, err = collaboration.NormalizeAvatar(src); err != nil {
 			return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
@@ -124,6 +130,10 @@ func (d *Daemon) profileSet(ctx context.Context, raw json.RawMessage) (any, erro
 	switch {
 	case p.Remove && cur.Avatar != "":
 		avatar = new(string)
+	case refAvatar != "":
+		if refAvatar != cur.Avatar {
+			avatar = &refAvatar
+		}
 	case img != nil:
 		sha, err := collaboration.SaveAvatar(d.cfg.Home, img)
 		if err != nil {
@@ -235,7 +245,7 @@ func (h collabHost) serveProfile(s *collaboration.Session, room string, gen int6
 	// 看文件在不在要和回收在同一把锁里
 	d.avatarMu.Lock()
 	defer d.avatarMu.Unlock()
-	if p.Avatar != "" && !collaboration.HasAvatar(d.cfg.Home, p.Avatar) {
+	if p.Avatar != "" && !winkfold.ValidRef(p.Avatar) && !collaboration.HasAvatar(d.cfg.Home, p.Avatar) {
 		if len(p.Data) == 0 {
 			return nil, collaboration.Errorf(collaboration.CodeBadRequest, "avatar data required")
 		}
@@ -290,7 +300,7 @@ func (rc *roomConn) profileLocked(ctx context.Context) error {
 		return nil
 	}
 	p := profileParams{Name: id.Name, Avatar: id.Avatar, Rev: id.ProfileRev}
-	if id.Avatar != "" {
+	if id.Avatar != "" && !winkfold.ValidRef(id.Avatar) {
 		if p.Data, err = collaboration.ReadAvatar(rc.d.cfg.Home, id.Avatar); err != nil {
 			p.Avatar = "" // 头像文件丢了：只交名字
 		}

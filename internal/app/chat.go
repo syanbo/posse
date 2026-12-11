@@ -374,7 +374,7 @@ func (a *app) scratchItem(c *ui.Context) bool {
 				}
 			}
 		}
-		icon := func() { a.projectGlyph(c, a.projIcons[w.ProjectID], iconScratch) }
+		icon := func() { a.projectGlyph(c, w.ProjectID, a.projIcons[w.ProjectID], iconScratch) }
 		wasSelected := a.selected == w.ID && a.activeDiscKey() == ""
 		row := a.navRowAt(c, w.ID, selected, icon, l.ChatTitle(), "", "", trailing)
 		if row.Clicked() && !plusClicked && !discToggled {

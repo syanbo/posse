@@ -4,6 +4,8 @@ import 'dart:typed_data';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:posse_quic/posse_quic.dart';
+import 'package:posse_mobile/l10n/l10n.dart';
 import 'package:posse_mobile/ui/theme.dart';
 import 'package:posse_mobile/chat/latency_label.dart';
 import 'package:posse_mobile/protocol/e2ee.dart';
@@ -397,4 +399,82 @@ void main() {
       Reicons.signalNone,
     );
   });
+
+  test('shortRouteLabel condenses direct and relay cleanly', () {
+    final zh = lookupAppLocalizations(const Locale('zh'));
+    final en = lookupAppLocalizations(const Locale('en'));
+    const direct = TailscalePeerRoute(kind: 'direct');
+    const derp = TailscalePeerRoute(kind: 'derp', relay: 'tok');
+    const unknown = TailscalePeerRoute();
+
+    expect(shortRouteLabel(zh, null), isNull);
+    expect(shortRouteLabel(zh, 'hquic://192.168.1.2:6789'), '直连');
+    expect(shortRouteLabel(zh, 'hquic://relay.example:443?relay=abc'), '中转');
+    expect(
+      shortRouteLabel(zh, 'tsquic://100.64.0.2:6789', peerRoute: direct),
+      '直连',
+    );
+    expect(
+      shortRouteLabel(zh, 'tsquic://100.64.0.2:6789', peerRoute: derp),
+      '中转',
+    );
+    expect(
+      shortRouteLabel(zh, 'tsquic://100.64.0.2:6789', peerRoute: unknown),
+      'Tailscale',
+    );
+    expect(shortRouteLabel(en, 'hquic://192.168.1.2:6789'), 'Direct');
+    expect(shortRouteLabel(en, 'hquic://relay.example:443?relay=abc'), 'Relay');
+  });
+
+  testWidgets(
+    'tapping LatencyLabel toggles route text in place without changing size',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: const Locale('zh'),
+          home: const Scaffold(
+            body: Center(
+              child: LatencyLabel(
+                latency: Duration(milliseconds: 18),
+                route: '直连',
+                gap: 0,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final sizeBefore = tester.getSize(find.byType(LatencyLabel));
+      final opacitiesBefore = tester
+          .widgetList<AnimatedOpacity>(find.byType(AnimatedOpacity))
+          .map((w) => w.opacity)
+          .toList();
+      expect(opacitiesBefore, [1.0, 0.0]);
+
+      await tester.tap(find.byType(LatencyLabel));
+      await tester.pumpAndSettle();
+
+      final sizeAfter = tester.getSize(find.byType(LatencyLabel));
+      final opacitiesAfter = tester
+          .widgetList<AnimatedOpacity>(find.byType(AnimatedOpacity))
+          .map((w) => w.opacity)
+          .toList();
+      expect(opacitiesAfter, [0.0, 1.0]);
+      expect(sizeAfter, sizeBefore);
+
+      // 再次点击切回延迟
+      await tester.tap(find.byType(LatencyLabel));
+      await tester.pumpAndSettle();
+      final opacitiesBack = tester
+          .widgetList<AnimatedOpacity>(find.byType(AnimatedOpacity))
+          .map((w) => w.opacity)
+          .toList();
+      expect(opacitiesBack, [1.0, 0.0]);
+      expect(tester.getSize(find.byType(LatencyLabel)), sizeBefore);
+    },
+  );
 }

@@ -16,6 +16,7 @@ import (
 
 	"posse/internal/agent"
 	"posse/internal/store"
+	"posse/internal/winkfold"
 	"posse/locales"
 )
 
@@ -895,7 +896,11 @@ func (a *app) rolesMasterRoleList(c *ui.Context, m locales.Messages) {
 		row := ui.Row(c.Key("rw-role-draft")).Padding(8, 8).Gap(8).Radius(rControl).AlignItems(ui.Center).
 			Background(p.tint).BorderWidth(hairline).BorderColor(t.Accent).Role(ui.RoleTab).Checked(true).Focusable()
 		row.Children(func() {
-			owner.roleAvatarView(c, f.avatarPreview, "", draftName, f.color, compactBox(), nil)
+			draftAvatar := f.avatar
+			if f.avatarRemove {
+				draftAvatar = ""
+			}
+			owner.roleAvatarView(c, f.avatarPreview, draftAvatar, f.id, draftName, f.color, compactBox(), nil)
 			ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 				ui.Text(c, draftName).FontSize(fsBody).FontWeight(fwMedium).SingleLine()
 				ui.Text(c, rolesDraftSubLabel(m, f.agent)).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
@@ -1095,7 +1100,7 @@ func (a *app) rolesDetailRolePane(c *ui.Context, m locales.Messages) {
 		if titleName == "" {
 			titleName = m.BotsNewTitle()
 		}
-		owner.roleAvatarView(c, f.avatarPreview, previewSHA, titleName, f.color, tileMedium(), nil)
+		owner.roleAvatarView(c, f.avatarPreview, previewSHA, f.id, titleName, f.color, tileMedium(), nil)
 		ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				titleText(c, titleName, fsTitle)
@@ -1811,15 +1816,27 @@ func (a *app) roleEditorBasicFields(c *ui.Context, m locales.Messages, f *roleFo
 			if f.avatarRemove {
 				previewSHA = ""
 			}
-			owner.roleAvatarView(c, f.avatarPreview, previewSHA, f.name, f.color, tileLarge(), nil)
+			owner.roleAvatarView(c, f.avatarPreview, previewSHA, f.id, f.name, f.color, tileLarge(), nil)
 			ui.Column(c).Gap(6).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
+					if pressable(textButton(c.Key("role-avatar-preset"), m.AvatarPresetChoose())).Clicked() {
+						f.avatarPicker.toggle(previewSHA, winkfold.DefaultPackBot)
+					}
+					if pressable(textButton(c.Key("role-avatar-random"), m.AvatarPresetRandom())).Clicked() {
+						pack := f.avatarPicker.activePack(previewSHA, winkfold.DefaultPackBot)
+						f.avatar = winkfold.Random(pack, previewSHA).Ref()
+						f.avatarData = nil
+						f.avatarPreview = nil
+						f.avatarRemove = false
+					}
 					if pressable(textButton(c.Key("role-avatar-pick"), m.BotsAvatarChoose())).Disabled(f.avatarPicking).Clicked() {
 						f.avatarPicking = true
+						f.avatarPicker.open = false
 						go owner.pickRoleAvatar(m, f.seq)
 					}
 					hasCustom := f.avatarPreview != nil || (f.avatar != "" && !f.avatarRemove)
 					if hasCustom && pressable(textButton(c.Key("role-avatar-remove"), m.BotsAvatarRemove())).Clicked() {
+						f.avatar = ""
 						f.avatarData = nil
 						f.avatarPreview = nil
 						f.avatarRemove = true
@@ -1827,6 +1844,16 @@ func (a *app) roleEditorBasicFields(c *ui.Context, m locales.Messages, f *roleFo
 				})
 				ui.Text(c, m.BotsAvatarHint()).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.45)
 			})
+		})
+		previewRef := f.avatar
+		if f.avatarRemove || f.avatarPreview != nil {
+			previewRef = ""
+		}
+		winkfoldPickerPanel(c, "role-avatar-wf", &f.avatarPicker, previewRef, winkfold.DefaultPackBot, true, func(ref string) {
+			f.avatar = ref
+			f.avatarData = nil
+			f.avatarPreview = nil
+			f.avatarRemove = false
 		})
 
 		ui.Row(c).Gap(12).Children(func() {

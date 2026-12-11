@@ -41146,3 +41146,129 @@ func BotsSidebarLarkLinked() string { return In(i18n.Locale()).BotsSidebarLarkLi
 func (msgs Messages) BotsSidebarLarkLinked() string {
 	return Catalog.Format(msgs.locale, "botsSidebarLarkLinked", nil)
 }
+
+// AvatarPresetChoose says "Built-in"
+// in the language the app shows.
+//
+// Button label to open the built-in Winkfold avatar picker.
+func AvatarPresetChoose() string { return In(i18n.Locale()).AvatarPresetChoose() }
+
+// AvatarPresetChoose says "Built-in"
+// in the language of msgs.
+//
+// Button label to open the built-in Winkfold avatar picker.
+func (msgs Messages) AvatarPresetChoose() string {
+	return Catalog.Format(msgs.locale, "avatarPresetChoose", nil)
+}
+
+// AvatarPresetRandom says "Random"
+// in the language the app shows.
+//
+// Button label to pick a random built-in Winkfold avatar.
+func AvatarPresetRandom() string { return In(i18n.Locale()).AvatarPresetRandom() }
+
+// AvatarPresetRandom says "Random"
+// in the language of msgs.
+//
+// Button label to pick a random built-in Winkfold avatar.
+func (msgs Messages) AvatarPresetRandom() string {
+	return Catalog.Format(msgs.locale, "avatarPresetRandom", nil)
+}
+
+// AvatarPresetTitle says "Choose Built-in Avatar"
+// in the language the app shows.
+//
+// Heading of the built-in Winkfold avatar picker panel.
+func AvatarPresetTitle() string { return In(i18n.Locale()).AvatarPresetTitle() }
+
+// AvatarPresetTitle says "Choose Built-in Avatar"
+// in the language of msgs.
+//
+// Heading of the built-in Winkfold avatar picker panel.
+func (msgs Messages) AvatarPresetTitle() string {
+	return Catalog.Format(msgs.locale, "avatarPresetTitle", nil)
+}
+
+// AvatarPackDoodles says "Doodles"
+// in the language the app shows.
+//
+// Name of the Doodles built-in avatar pack.
+func AvatarPackDoodles() string { return In(i18n.Locale()).AvatarPackDoodles() }
+
+// AvatarPackDoodles says "Doodles"
+// in the language of msgs.
+//
+// Name of the Doodles built-in avatar pack.
+func (msgs Messages) AvatarPackDoodles() string {
+	return Catalog.Format(msgs.locale, "avatarPackDoodles", nil)
+}
+
+// AvatarPackBlocks says "Blocks"
+// in the language the app shows.
+//
+// Name of the Blocks built-in avatar pack.
+func AvatarPackBlocks() string { return In(i18n.Locale()).AvatarPackBlocks() }
+
+// AvatarPackBlocks says "Blocks"
+// in the language of msgs.
+//
+// Name of the Blocks built-in avatar pack.
+func (msgs Messages) AvatarPackBlocks() string {
+	return Catalog.Format(msgs.locale, "avatarPackBlocks", nil)
+}
+
+// AvatarPackProfiles says "Profiles"
+// in the language the app shows.
+//
+// Name of the Profiles built-in avatar pack.
+func AvatarPackProfiles() string { return In(i18n.Locale()).AvatarPackProfiles() }
+
+// AvatarPackProfiles says "Profiles"
+// in the language of msgs.
+//
+// Name of the Profiles built-in avatar pack.
+func (msgs Messages) AvatarPackProfiles() string {
+	return Catalog.Format(msgs.locale, "avatarPackProfiles", nil)
+}
+
+// AvatarPackBloom says "Bloom"
+// in the language the app shows.
+//
+// Name of the Bloom built-in avatar pack.
+func AvatarPackBloom() string { return In(i18n.Locale()).AvatarPackBloom() }
+
+// AvatarPackBloom says "Bloom"
+// in the language of msgs.
+//
+// Name of the Bloom built-in avatar pack.
+func (msgs Messages) AvatarPackBloom() string {
+	return Catalog.Format(msgs.locale, "avatarPackBloom", nil)
+}
+
+// AvatarPackStamps says "Stamps"
+// in the language the app shows.
+//
+// Name of the Stamps built-in avatar pack.
+func AvatarPackStamps() string { return In(i18n.Locale()).AvatarPackStamps() }
+
+// AvatarPackStamps says "Stamps"
+// in the language of msgs.
+//
+// Name of the Stamps built-in avatar pack.
+func (msgs Messages) AvatarPackStamps() string {
+	return Catalog.Format(msgs.locale, "avatarPackStamps", nil)
+}
+
+// AvatarPackPixels says "Pixels"
+// in the language the app shows.
+//
+// Name of the Pixels built-in avatar pack.
+func AvatarPackPixels() string { return In(i18n.Locale()).AvatarPackPixels() }
+
+// AvatarPackPixels says "Pixels"
+// in the language of msgs.
+//
+// Name of the Pixels built-in avatar pack.
+func (msgs Messages) AvatarPackPixels() string {
+	return Catalog.Format(msgs.locale, "avatarPackPixels", nil)
+}

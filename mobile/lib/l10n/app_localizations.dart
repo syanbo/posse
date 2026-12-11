@@ -6487,6 +6487,60 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Agent terminal'**
   String get botsOpenTerminal;
+
+  /// Action label to open the built-in Winkfold avatar picker.
+  ///
+  /// In en, this message translates to:
+  /// **'Built-in avatar'**
+  String get avatarPresetChoose;
+
+  /// Action label to pick a random built-in Winkfold avatar.
+  ///
+  /// In en, this message translates to:
+  /// **'Random avatar'**
+  String get avatarPresetRandom;
+
+  /// Title of the built-in Winkfold avatar picker sheet.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose Built-in Avatar'**
+  String get avatarPresetTitle;
+
+  /// Name of the Doodles built-in avatar pack.
+  ///
+  /// In en, this message translates to:
+  /// **'Doodles'**
+  String get avatarPackDoodles;
+
+  /// Name of the Blocks built-in avatar pack.
+  ///
+  /// In en, this message translates to:
+  /// **'Blocks'**
+  String get avatarPackBlocks;
+
+  /// Name of the Profiles built-in avatar pack.
+  ///
+  /// In en, this message translates to:
+  /// **'Profiles'**
+  String get avatarPackProfiles;
+
+  /// Name of the Bloom built-in avatar pack.
+  ///
+  /// In en, this message translates to:
+  /// **'Bloom'**
+  String get avatarPackBloom;
+
+  /// Name of the Stamps built-in avatar pack.
+  ///
+  /// In en, this message translates to:
+  /// **'Stamps'**
+  String get avatarPackStamps;
+
+  /// Name of the Pixels built-in avatar pack.
+  ///
+  /// In en, this message translates to:
+  /// **'Pixels'**
+  String get avatarPackPixels;
 }
 
 class _AppLocalizationsDelegate

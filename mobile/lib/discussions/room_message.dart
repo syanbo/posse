@@ -324,6 +324,9 @@ extension _MessageViews on _DiscussionRoomState {
       PersonAvatar(
         call: widget.api.call,
         sha: discText(person, 'avatar'),
+        seed: discText(person, 'fp').isNotEmpty
+            ? discText(person, 'fp')
+            : discText(person, 'id'),
         name: name,
         size: size,
       );

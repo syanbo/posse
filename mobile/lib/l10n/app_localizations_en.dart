@@ -3814,4 +3814,31 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get botsOpenTerminal => 'Agent terminal';
+
+  @override
+  String get avatarPresetChoose => 'Built-in avatar';
+
+  @override
+  String get avatarPresetRandom => 'Random avatar';
+
+  @override
+  String get avatarPresetTitle => 'Choose Built-in Avatar';
+
+  @override
+  String get avatarPackDoodles => 'Doodles';
+
+  @override
+  String get avatarPackBlocks => 'Blocks';
+
+  @override
+  String get avatarPackProfiles => 'Profiles';
+
+  @override
+  String get avatarPackBloom => 'Bloom';
+
+  @override
+  String get avatarPackStamps => 'Stamps';
+
+  @override
+  String get avatarPackPixels => 'Pixels';
 }

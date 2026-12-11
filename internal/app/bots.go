@@ -1,13 +1,13 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -15,6 +15,7 @@ import (
 	"posse/internal/botavatar"
 	"posse/internal/errtext"
 	"posse/internal/store"
+	"posse/internal/winkfold"
 	"posse/locales"
 )
 
@@ -42,6 +43,7 @@ type roleFormState struct {
 	avatarPreview  ui.ImageSource
 	avatarRemove   bool
 	avatarPicking  bool
+	avatarPicker   winkfoldPickerState
 	wsID           string
 	readOnlyHosts  []string
 	trustedScripts []string
@@ -321,6 +323,7 @@ func (a *app) saveRoleForm() {
 			owner.roles.form.avatarData = nil
 			owner.roles.form.avatarPreview = nil
 			owner.roles.form.avatarRemove = false
+			owner.roles.form.avatarPicker.open = false
 			owner.roles.form.soulDirty = false
 			owner.roles.form.memoryDirty = false
 			owner.roles.form.legacyMigrated = false
@@ -506,15 +509,6 @@ func (a *app) importRolePresets(m locales.Messages) {
 	}()
 }
 
-func roleInitial(name string) string {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return "?"
-	}
-	r, _ := utf8.DecodeRuneInString(name)
-	return strings.ToUpper(string(r))
-}
-
 // roleAvatarImage 从 $POSSE_HOME/role-avatars/<sha>.png 读取并缓存角色自定义头像位图。
 func (a *app) roleAvatarImage(sha string) ui.ImageSource {
 	if sha == "" {
@@ -541,8 +535,9 @@ func (a *app) roleAvatarImage(sha string) ui.ImageSource {
 	return e.img
 }
 
-// roleAvatarView 绘制统一风格的圆形角色头像：有自定义图片时保留透明底并铺在色标淡底圆内，否则绘制圆形色标首字。
-func (a *app) roleAvatarView(c *ui.Context, preview ui.ImageSource, sha, name string, colorIdx int, size float32, bgOver *ui.Color) ui.Element {
+// roleAvatarView 绘制统一风格的圆形角色头像：优先使用预览图、自定义上传图或选中的内置 Winkfold 头像，
+// 未自定义时按机器人 ID 确定性分配内置 Winkfold 头像。
+func (a *app) roleAvatarView(c *ui.Context, preview ui.ImageSource, avatarRef, seed, name string, colorIdx int, size float32, bgOver *ui.Color) ui.Element {
 	t := c.Theme()
 	accent := dataColor(t, store.NormalizeBotColor(colorIdx))
 	bg := soft(t, accent)
@@ -550,8 +545,8 @@ func (a *app) roleAvatarView(c *ui.Context, preview ui.ImageSource, sha, name st
 		bg = bg.Over(*bgOver)
 	}
 	img := preview
-	if img == nil && sha != "" {
-		img = a.roleAvatarImage(sha)
+	if img == nil && avatarRef != "" && !winkfold.ValidRef(avatarRef) {
+		img = a.roleAvatarImage(avatarRef)
 	}
 	box := ui.Box(c).Size(size, size).Radius(full(size)).Background(bg).Center().Shrink(0)
 	if img != nil {
@@ -559,24 +554,14 @@ func (a *app) roleAvatarView(c *ui.Context, preview ui.ImageSource, sha, name st
 			ui.Image(c, img).Size(size, size).Fit(ui.Cover).Radius(full(size))
 		})
 	}
-	ch := roleInitial(name)
-	fontSize, weight := fsSmall, fwMedium
-	switch {
-	case size >= tileLarge():
-		fontSize, weight = fsPage, fwBold
-	case size >= tileMedium():
-		fontSize, weight = fsTitle, fwBold
-	}
-	if w, _ := c.MeasureText(0, ui.Span{Text: ch, Size: fontSize, Weight: weight}); w > size*0.72 {
-		fontSize *= size * 0.72 / w
-	}
+	it := winkfold.Resolve(avatarRef, winkfold.DefaultPackBot, cmp.Or(seed, name))
 	return box.Children(func() {
-		ui.Text(c, ch).FontSize(fontSize).FontWeight(weight).TextColor(accent).SingleLine()
+		winkfoldAvatarImage(c, it, size, full(size))
 	})
 }
 
 func (a *app) roleAvatar(c *ui.Context, r store.Bot, size float32) ui.Element {
-	return a.roleAvatarView(c, nil, r.Avatar, r.Name, r.Color, size, nil)
+	return a.roleAvatarView(c, nil, r.Avatar, r.ID, r.Name, r.Color, size, nil)
 }
 
 func (a *app) memberRoleAvatar(c *ui.Context, roleID, fallbackAgent string, size float32) ui.Element {

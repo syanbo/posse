@@ -114,6 +114,7 @@ func (h mobileHost) Discussions(ctx context.Context, device, method string, raw 
 		"discussion.person.remove": d.collabRemovePerson, "discussion.join": d.collabJoin, "discussion.leave": d.collabLeave,
 		"discussion.profile.get": d.profileGet, "discussion.profile.set": d.profileSet, "discussion.profile.avatar": d.profileAvatar,
 		"discussion.summary.clear": d.discSummaryClear, "discussion.execution.trace": d.discExecTrace,
+		"bot.avatar": d.roleAvatar, "role.avatar": d.roleAvatar,
 		"bot.chat.list": d.roleChatList, "bot.chat.open": d.roleChatOpen, "bot.chat.create": d.roleChatCreate, "bot.chat.workspace": d.roleChatWorkspace, "bot.chat.reset": d.roleChatReset,
 		"role.chat.list": d.roleChatList, "role.chat.open": d.roleChatOpen, "role.chat.create": d.roleChatCreate, "role.chat.workspace": d.roleChatWorkspace, "role.chat.reset": d.roleChatReset,
 	}

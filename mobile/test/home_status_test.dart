@@ -7,6 +7,7 @@ import 'package:posse_mobile/protocol/link.dart';
 import 'package:posse_mobile/protocol/pairing.dart';
 import 'package:posse_mobile/protocol/rpc.dart';
 import 'package:posse_mobile/ui/theme.dart';
+import 'package:posse_mobile/ui/winkfold.dart';
 import 'package:posse_mobile/workspace/models.dart';
 import 'package:posse_mobile/workspace/workspace.dart';
 import 'package:posse_mobile/ui/reicon.dart';
@@ -85,12 +86,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('🚀'), findsOneWidget);
-    expect(
-      find.byWidgetPredicate(
-        (w) => w is ReiconView && w.icon == Reicons.folder,
-      ),
-      findsOneWidget,
-    );
+    expect(find.byType(WinkfoldAvatar), findsOneWidget);
   });
 
   testWidgets('disconnect status lives in the computer pill, list stays put', (

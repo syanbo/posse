@@ -173,6 +173,12 @@ extension on SessionTitle {
                     LatencyLabel(
                       latency: model.latency,
                       unresponsive: model.unresponsive,
+                      route: shortRouteLabel(
+                        l,
+                        model.connectedUrl,
+                        peerRoute: model.tailscalePeerRoute,
+                      ),
+                      alignment: AlignmentDirectional.centerStart,
                       gap: 0,
                       size: Ic.inline,
                     ),
@@ -181,13 +187,6 @@ extension on SessionTitle {
                       gap: 0,
                       size: Ic.inline,
                     ),
-                    if (nonDirectRouteLabel(
-                          l,
-                          model.connectedUrl,
-                          peerRoute: model.tailscalePeerRoute,
-                        )
-                        case final route?)
-                      Text('· $route', style: statusLineStyle(c.muted)),
                   ],
                 ),
               ),

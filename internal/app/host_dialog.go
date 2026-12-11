@@ -10,38 +10,41 @@ import (
 
 	"posse/internal/errtext"
 	"posse/internal/remote"
+	"posse/internal/winkfold"
 	"posse/locales"
 )
 
 type hostDialogState struct {
-	open        bool
-	gen         uint64
-	tab         int         // hostTabOverview / hostTabMobile / hostTabSettings（仅编辑已有主机时有效）
-	editing     remote.Host // ID 为空表示添加
-	target      string
-	name        string
-	icon        string
-	iconImage   string
-	pickingIcon bool
-	user        string
-	port        string
-	home        string
-	exe         string
-	nameTouched bool
-	portAuto    bool // 端口由粘贴的 ssh 命令自动填入，替换目标时自动清理
-	advanced    bool
-	submitted   bool
-	saving      bool
-	hints       []string
-	fieldErr    map[string]string
-	err         string
-	aliases     []remote.Alias
-	aliasesDone bool
-	overviewH   float32 // 概览页签的滚动区高度，供其余页签对齐以避免切换抖动
-	lastTab     int
-	tabScroll   [3]ui.ScrollState
-	detail      hostDetailState
-	mobile      hostMobileState
+	open         bool
+	gen          uint64
+	tab          int         // hostTabOverview / hostTabMobile / hostTabSettings（仅编辑已有主机时有效）
+	editing      remote.Host // ID 为空表示添加
+	target       string
+	name         string
+	icon         string
+	iconImage    string
+	avatar       string
+	avatarPicker winkfoldPickerState
+	pickingIcon  bool
+	user         string
+	port         string
+	home         string
+	exe          string
+	nameTouched  bool
+	portAuto     bool // 端口由粘贴的 ssh 命令自动填入，替换目标时自动清理
+	advanced     bool
+	submitted    bool
+	saving       bool
+	hints        []string
+	fieldErr     map[string]string
+	err          string
+	aliases      []remote.Alias
+	aliasesDone  bool
+	overviewH    float32 // 概览页签的滚动区高度，供其余页签对齐以避免切换抖动
+	lastTab      int
+	tabScroll    [3]ui.ScrollState
+	detail       hostDetailState
+	mobile       hostMobileState
 }
 
 func (a *app) openHostDialog(editing remote.Host) {
@@ -73,6 +76,7 @@ func (a *app) openHostDialogTab(editing remote.Host, tab int) {
 		name:        editing.Name,
 		icon:        editing.Icon,
 		iconImage:   editing.IconImage,
+		avatar:      editing.Avatar,
 		user:        editing.User,
 		home:        editing.Home,
 		exe:         editing.Executable,
@@ -269,8 +273,8 @@ func (a *app) hostDialog(c *ui.Context) {
 						}
 					})
 
-					// 图标（自定义 Emoji/文字或图片，留空则显示名称缩略）
-					ui.Column(c).Gap(4).Children(func() {
+					// 图标（自定义 Emoji/文字、内置头像或图片，留空则按主机 ID 自动分配内置头像）
+					ui.Column(c).Gap(6).Children(func() {
 						ui.Text(c, m.HostFieldIcon()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
 						draftHost, _, _ := a.buildHostFromDialog(d)
 						previewMono := "SH"
@@ -288,20 +292,45 @@ func (a *app) hostDialog(c *ui.Context) {
 									submit = true
 								}
 							})
+						})
+						ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
+							curRef := ""
+							if strings.TrimSpace(d.icon) == "" && d.iconImage == "" {
+								curRef = d.avatar
+							}
+							if pressable(textButton(c.Key("host-icon-preset"), m.AvatarPresetChoose()).Disabled(d.saving)).Clicked() && !d.saving {
+								d.avatarPicker.toggle(curRef, winkfold.DefaultPackHost)
+							}
+							if pressable(textButton(c.Key("host-icon-random"), m.AvatarPresetRandom()).Disabled(d.saving)).Clicked() && !d.saving {
+								pack := d.avatarPicker.activePack(curRef, winkfold.DefaultPackHost)
+								owner.dropHostIconFile(d.iconImage, d.editing.IconImage)
+								d.icon, d.iconImage = "", ""
+								d.avatar = winkfold.Random(pack, curRef).Ref()
+							}
 							pickLabel := m.ProjectIconChooseImage()
 							if d.pickingIcon {
 								pickLabel = m.ProjectIconChoosing()
 							}
 							if pressable(textButton(c.Key("host-icon-pick"), pickLabel).Disabled(d.pickingIcon || d.saving)).Clicked() && !d.pickingIcon && !d.saving {
 								d.pickingIcon = true
+								d.avatarPicker.open = false
 								go a.pickHostIcon(m, owner.home, d.gen, draftHost.Name)
 							}
-							if strings.TrimSpace(d.icon) != "" || d.iconImage != "" {
+							if strings.TrimSpace(d.icon) != "" || d.iconImage != "" || d.avatar != "" {
 								if pressable(textButton(c.Key("host-icon-reset"), m.CommonResetToDefault()).Disabled(d.saving)).Clicked() && !d.saving {
 									owner.dropHostIconFile(d.iconImage, d.editing.IconImage)
-									d.icon, d.iconImage = "", ""
+									d.icon, d.iconImage, d.avatar = "", "", ""
 								}
 							}
+						})
+						curRef := ""
+						if strings.TrimSpace(d.icon) == "" && d.iconImage == "" {
+							curRef = d.avatar
+						}
+						winkfoldPickerPanel(c, "host-icon-wf", &d.avatarPicker, curRef, winkfold.DefaultPackHost, false, func(ref string) {
+							owner.dropHostIconFile(d.iconImage, d.editing.IconImage)
+							d.icon, d.iconImage = "", ""
+							d.avatar = ref
 						})
 					})
 
@@ -485,8 +514,12 @@ func (a *app) buildHostFromDialog(d *hostDialogState) (remote.Host, int, bool) {
 	}
 	iconText := strings.TrimSpace(d.icon)
 	iconImg := ""
+	avatar := ""
 	if iconText == "" {
 		iconImg = d.iconImage
+		if iconImg == "" {
+			avatar = d.avatar
+		}
 	}
 	h := remote.Host{
 		ID:         d.editing.ID,
@@ -498,6 +531,7 @@ func (a *app) buildHostFromDialog(d *hostDialogState) (remote.Host, int, bool) {
 		Executable: strings.TrimSpace(d.exe),
 		Icon:       iconText,
 		IconImage:  iconImg,
+		Avatar:     avatar,
 	}
 	return h, portVal, portOK
 }

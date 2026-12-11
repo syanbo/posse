@@ -186,3 +186,26 @@ func TestProfileRenameUpdatesListPreview(t *testing.T) {
 	call(t, m.profileSet, map[string]any{"name": "New Name"})
 	waitFor(t, "preview uses the new name", func() bool { return last() == "New Name" })
 }
+
+// 内置 Winkfold 头像引用无需传输图片字节即可保存并同步到协作讨论房主与成员。
+func TestProfileBuiltInWinkfoldAvatarSync(t *testing.T) {
+	p := newCollabPair(t)
+	h, m := p.host, p.member
+	room, memberFP := p.disc.Key, m.store.Self()
+
+	if _, err := callErr(m.profileSet, map[string]any{"avatar": "wf:bad/nope"}); err == nil {
+		t.Fatal("invalid built-in avatar accepted")
+	}
+	const ref = "wf:profiles/tabby-cat"
+	res := call(t, m.profileSet, map[string]any{"avatar": ref}).(profileInfo)
+	if res.Avatar != ref {
+		t.Fatalf("profileSet avatar = %q, want %q", res.Avatar, ref)
+	}
+	waitFor(t, "host receives built-in avatar", func() bool {
+		return person(t, h, room, memberFP).Avatar == ref
+	})
+	call(t, m.profileSet, map[string]any{"remove": true})
+	waitFor(t, "host clears built-in avatar", func() bool {
+		return person(t, h, room, memberFP).Avatar == ""
+	})
+}
