@@ -73,6 +73,7 @@ func (d *Daemon) onProgramStatus(id string, ps host.ProgramStatus) {
 		s.mu.Lock()
 		if s.agent == name && s.agentGen == gen {
 			s.setOSCLocked("", "", "")
+			s.oscTurn = false
 			s.agyStoppedAt, s.agyStoppedGen, s.agyStoppedNormal, s.agyStoppedBG = time.Time{}, 0, false, false
 			s.agyBackgroundBusy, s.agyBusyAt = false, time.Time{}
 			s.agyPlanFromWorking = false
@@ -176,6 +177,8 @@ func (d *Daemon) onProgramStatus(id string, ps host.ProgramStatus) {
 	}
 	// 一轮的开始以 hook 或键入为准（见 oscTurnBegun）：Codex 启动时会先报两秒工作中，当成一轮的话刚开的终端就成了未读、还会推送
 	if status == agent.StatusWorking && !s.oscTurnBegunLocked() {
+		// 恢复 prevOSC，避免本次冷启动 working 被忽略后把后续真正回合的 working 误判为同态去重
+		s.oscStatus, s.oscMsg = prevOSC, prevMsg
 		s.mu.Unlock()
 		if len(unmarkIDs) > 0 {
 			d.store.UnmarkNudged(unmarkIDs)
@@ -386,14 +389,43 @@ func (d *Daemon) titleWaiting(s *session, name string, gen uint64, title string)
 }
 
 func (s *session) setOSCLocked(name, status, msg string) (prev, prevMsg string) {
+	if name == "" {
+		prev, prevMsg = s.oscStatus, s.oscMsg
+		s.osc, s.oscStatus, s.oscMsg, s.oscTurn = "", "", "", false
+		return prev, prevMsg
+	}
 	if s.osc == name && s.osc == s.agent {
 		prev, prevMsg = s.oscStatus, s.oscMsg
 	} else {
-		// hook 已经开了一轮（比如交接后的新常驻进程在一轮中间才收到第一条报告）就接着算
-		s.oscAt, s.oscTurn = time.Now(), s.Agent().Status == agent.StatusWorking
+		// hook 或 daemon 注入已经开了一轮（如交接后或 --resume 屏幕就绪投递后首帧 OSC 才到）就保留 oscTurn
+		s.oscAt = time.Now()
+		s.oscTurn = s.oscTurn || s.Agent().Status == agent.StatusWorking
 	}
 	s.osc, s.oscStatus, s.oscMsg = name, status, msg
 	return prev, prevMsg
+}
+
+// markOSCTurnBegun 标记 daemon 即将向终端注入正式输入（如讨论提示词或任务提醒），
+// 放行紧随其后的 OSC 7501 working 信号，避免因 s.Inject 不更新人手 LastInput 而把本轮 working 误当冷启动抖动吞掉。
+// 返回调用前的旧值，供注入失败时恢复。
+func (s *session) markOSCTurnBegun() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	prev := s.oscTurn
+	s.oscTurn = true
+	s.mu.Unlock()
+	return prev
+}
+
+func (s *session) restoreOSCTurn(prev bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.oscTurn = prev
+	s.mu.Unlock()
 }
 
 // oscTurnBegunLocked 报告 7501 报的工作中能不能算数：没有 hooks 的 agent（Grok，posse 派的、没人键入也一样）只有 7501；

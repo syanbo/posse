@@ -24,6 +24,7 @@ import (
 
 	"posse/internal/agent"
 	"posse/internal/collaboration"
+	"posse/internal/nativechat"
 	"posse/internal/rpc"
 	"posse/internal/store"
 )
@@ -883,6 +884,24 @@ func (d *Daemon) checkDiscWorkerIdle(s *session, gen uint64, idleAt time.Time) {
 			cur.Event == eventAntigravityApprovePlanIdle || codexStopped
 		endedAfterStart := endedEvent && !curIdle.IsZero() && curIdle.After(roundStart) && time.Since(curIdle) >= discIdleInterruptGrace
 		if !busyThenIdle && !interruptedInRound && !endedAfterStart {
+			// 原生机器人会话兜底：若漏收了本轮 working / Stop 边沿信号，但本轮输入已投递、终端在轮次开始后有输出
+			// 且已静默停回无忙碌状态行的空输入提示符，仅在原生日志已严格落盘纯文本终态回复时定稿，绝不误判为中断。
+			if !cur.BackgroundWait && cur.Status == agent.StatusIdle {
+				lastOut := s.LastOutput()
+				if !lastOut.IsZero() && lastOut.After(roundStart) && time.Since(lastOut) >= discIdleInterruptGrace {
+					if pending, ierr := d.store.Inbox(store.Inbox{TaskID: t.ID, Unread: true, Unnudged: true}); ierr == nil && len(pending) == 0 {
+						if nativechat.IdleEmptyInput(s.agentName(), s.Screen()) {
+							if disc, derr := d.store.Discussion(t.DiscussionID); derr == nil {
+								if m, merr := d.store.Member(x.Member); merr == nil && d.isNativeBotSession(disc, m) {
+									if d.completeNativeBotRoundFromTranscript(s, disc, m, t, x) {
+										continue
+									}
+								}
+							}
+						}
+					}
+				}
+			}
 			// 若定时器比单调时钟早到微秒级，补排一次剩余宽限时间避免丢复核。
 			var rem time.Duration
 			if intrActive {

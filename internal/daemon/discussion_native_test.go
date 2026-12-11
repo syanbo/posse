@@ -583,3 +583,136 @@ func TestNativeBotBackgroundWaitCompletesWithReply(t *testing.T) {
 		t.Fatalf("expected no active executions after auto-complete, got %+v", active)
 	}
 }
+
+// 回归验证：
+//  1. Antigravity 冷启动期发出的 OSC working 仍被忽略且不污染 oscStatus，而在 daemon 经 deliver 注入输入（markOSCTurnBegun）后，
+//     即使没有人手键盘 LastInput，紧随其后的 OSC working 也能正常进入 working 并记 lastBusyAt；
+//  2. 若某轮因异常丢失了 working / Stop 边沿信号，但本轮原生 transcript 已落盘最终回复且终端已回到空输入提示符并静默满宽限期，
+//     巡检兜底应直接定稿为 ExecDone，且在回复尚未落盘时绝不误判中断。
+func TestNativeBotAntigravityDeliveredWorkingAndTranscriptFallback(t *testing.T) {
+	oldGrace := discIdleInterruptGrace
+	oldWaits := nativeReplyRetryWaits
+	discIdleInterruptGrace = 20 * time.Millisecond
+	nativeReplyRetryWaits = []time.Duration{5 * time.Millisecond}
+	t.Cleanup(func() {
+		discIdleInterruptGrace = oldGrace
+		nativeReplyRetryWaits = oldWaits
+	})
+
+	d, w1 := newTestDaemon(t)
+	d.disc.settle = 0
+
+	bot, err := d.store.SaveBot(store.Bot{
+		Name: "Architect", Agent: "antigravity", DefaultWorkspaceID: w1.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	openRaw, err := d.roleChatOpen(context.Background(), mustJSON(map[string]any{"id": bot.ID}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	disc := openRaw.(map[string]any)["discussion"].(store.Discussion)
+	member := openRaw.(map[string]any)["member"].(store.Member)
+
+	const sid = "a7c56a48-c1db-4b5e-91a8-3720a40a6910"
+	transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
+	d.disc.launch = func(w store.Workspace, name string, m agent.Model, prompt string, env ...string) (*session, error) {
+		s := startFakeAntigravityWithLock(t, d, w, sid)
+		s.SetAgent(host.AgentState{
+			Status:         agent.StatusIdle,
+			Event:          eventOSCStopped,
+			SessionID:      sid,
+			TranscriptPath: transcript,
+			At:             time.Now(),
+		})
+		return s, nil
+	}
+
+	if _, err := d.discPost(context.Background(), mustJSON(map[string]any{
+		"discussion": disc.Key,
+		"body":       "帮我看下今天天气",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	d.dispatchAll()
+
+	m, _ := d.store.Member(member.ID)
+	s := d.liveSession(m.Worker)
+	if s == nil {
+		t.Fatal("missing live worker session")
+	}
+	emitToScreen(t, s, "────────────────────────────────────────\n> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n────────────────────────────────────────\n")
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if !s.LastOutput().IsZero() && len(s.Screen()) > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// 场景 A：冷启动未 markOSCTurnBegun 前的 OSC working 被忽略且不污染 oscStatus；
+	// 且在首帧 OSC 尚未到达前（s.osc == ""）先 markOSCTurnBegun，首帧 OSC working 不得被 setOSCLocked 覆盖清零。
+	d.onProgramStatus(s.ID, host.ProgramStatus{App: "antigravity", State: "working"})
+	if got := s.Agent().Status; got != agent.StatusIdle {
+		t.Fatalf("cold-start OSC working before deliver should be ignored, got %q", got)
+	}
+	if !s.lastBusy().IsZero() {
+		t.Fatalf("cold-start OSC working polluted lastBusyAt: %v", s.lastBusy())
+	}
+	// 模拟首次 OSC 尚未建立（s.osc == ""）时 deliver 预先 markOSCTurnBegun
+	s.mu.Lock()
+	s.osc, s.oscStatus, s.oscMsg, s.oscTurn = "", "", "", false
+	s.mu.Unlock()
+	s.markOSCTurnBegun()
+	d.onProgramStatus(s.ID, host.ProgramStatus{App: "antigravity", State: "working"})
+	if got := s.Agent().Status; got != agent.StatusWorking {
+		t.Fatalf("first OSC working after markOSCTurnBegun was swallowed, got %q", got)
+	}
+	if s.lastBusy().IsZero() {
+		t.Fatal("expected lastBusyAt recorded after delivered turn entered working")
+	}
+
+	// 场景 B：模拟漏收 working/Stop 边沿信号（回到初始 osc-stop idle 且无 lastBusyAt），
+	// 仅在 transcript 落盘本轮回复且终端回到提示符静默满宽限期后才自动定稿，无回复时不误杀。
+	s.mu.Lock()
+	s.lastBusyAt = time.Time{}
+	s.oscTurn = false
+	s.mu.Unlock()
+	s.SetAgent(host.AgentState{
+		Status:         agent.StatusIdle,
+		Event:          eventOSCStopped,
+		SessionID:      sid,
+		TranscriptPath: transcript,
+		At:             time.Now().Add(-time.Second),
+	})
+	// 消费掉未读 inbox（模拟本轮消息已送进终端）
+	_, _ = d.takeNudge(s.ID)
+	time.Sleep(discIdleInterruptGrace + 30*time.Millisecond)
+	d.sweepIdleRunningExecutions()
+	if active, _ := d.store.ActiveExecutions(); len(active) != 1 || active[0].State != store.ExecRunning {
+		t.Fatalf("without transcript reply, idle worker should stay running instead of interrupting: active=%+v", active)
+	}
+
+	// 写入本轮完整回复后再次巡检：应直接定稿为 ExecDone
+	if err := os.WriteFile(transcript, []byte(
+		`{"step_index":0,"type":"USER_INPUT","status":"DONE","created_at":"2026-12-11T07:45:15Z","content":"帮我看下今天天气"}`+"\n"+
+			`{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-11T07:45:32Z","content":"请问你在哪个城市？告诉我城市名称后我立刻帮你查今天的天气。"}`+"\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.sweepIdleRunningExecutions()
+
+	msgs, _ := d.store.DiscMessages(disc.Key, 0, 20)
+	var gotReply string
+	for _, msg := range msgs {
+		if msg.Kind == store.DiscReply {
+			gotReply = msg.Body
+		}
+	}
+	if gotReply != "请问你在哪个城市？告诉我城市名称后我立刻帮你查今天的天气。" {
+		t.Fatalf("transcript fallback did not complete round: reply=%q", gotReply)
+	}
+	if active, _ := d.store.ActiveExecutions(); len(active) != 0 {
+		t.Fatalf("expected no active executions after transcript fallback, got %+v", active)
+	}
+}

@@ -68,4 +68,70 @@ func TestReadRoundReplyDeltaAndTail(t *testing.T) {
 	if got, _, _ := ReadRoundReply("claude", "sid", path, offset); got != "reply two" {
 		t.Fatalf("round 2 reply = %q, want %q", got, "reply two")
 	}
+
+	// 追加仅非对话元数据行时，fromOffset 增量读取不得跌落 ReadChatTail 误读上一轮旧回复
+	fi2, _ := os.Stat(path)
+	offset2 := fi2.Size()
+	f2, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f2.WriteString(`{"type":"file-history-snapshot","snapshot":{}}` + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	_ = f2.Close()
+	if got, _, _ := ReadRoundReply("claude", "sid", path, offset2); got != "" {
+		t.Fatalf("metadata-only append leaked old reply %q", got)
+	}
+}
+
+func TestInputReadyIdleEmptyAndTerminalRoundReply(t *testing.T) {
+	// 1. InputReady 不得在无提示符屏幕下对 claude/codex 恒返 true
+	blank := []string{"loading...", "still booting"}
+	if InputReady("claude", blank) || InputReady("codex", blank) || InputReady("antigravity", blank) {
+		t.Fatal("InputReady returned true on screen without input prompt")
+	}
+	// 2. IdleEmptyInput 必须排除忙碌态和未提交草稿
+	agyIdle := []string{
+		"────────────────────────────────────────",
+		"> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+		"────────────────────────────────────────",
+	}
+	if !IdleEmptyInput("antigravity", agyIdle) {
+		t.Fatal("expected IdleEmptyInput true for clean antigravity placeholder")
+	}
+	agyBusy := []string{
+		"● Running command (esc to cancel)",
+		"────────────────────────────────────────",
+		"> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+		"────────────────────────────────────────",
+	}
+	if IdleEmptyInput("antigravity", agyBusy) {
+		t.Fatal("expected IdleEmptyInput false while antigravity is busy")
+	}
+	claudeDraft := []string{"────────", "❯ 还没发出去的草稿"}
+	if IdleEmptyInput("claude", claudeDraft) {
+		t.Fatal("expected IdleEmptyInput false when claude prompt has draft text")
+	}
+	claudeIdle := []string{"────────", "❯ "}
+	if !IdleEmptyInput("claude", claudeIdle) {
+		t.Fatal("expected IdleEmptyInput true for empty claude prompt")
+	}
+
+	// 3. TerminalRoundReply 拦截未完结 tool-call 与末尾 tool 记录，仅放行纯文本终态 assistant 回复
+	midTool := []history.ChatMessage{
+		{Role: "user", Blocks: []history.ChatBlock{{Type: "text", Text: "查一下"}}},
+		{Role: "assistant", Blocks: []history.ChatBlock{{Type: "text", Text: "先查下文件"}, {Type: "tool-call", Name: "read_file"}}},
+	}
+	if _, ok := TerminalRoundReply(midTool, true); ok {
+		t.Fatal("TerminalRoundReply wrongly accepted assistant message with tool-call")
+	}
+	afterTool := append(midTool, history.ChatMessage{Role: "tool", Blocks: []history.ChatBlock{{Type: "tool-result", Output: "ok"}}})
+	if _, ok := TerminalRoundReply(afterTool, true); ok {
+		t.Fatal("TerminalRoundReply wrongly accepted turn ending in tool-result")
+	}
+	finalTurn := append(afterTool, history.ChatMessage{Role: "assistant", Blocks: []history.ChatBlock{{Type: "text", Text: "最终结论"}}})
+	if reply, ok := TerminalRoundReply(finalTurn, true); !ok || reply == "" {
+		t.Fatalf("TerminalRoundReply rejected clean final reply: ok=%v reply=%q", ok, reply)
+	}
 }

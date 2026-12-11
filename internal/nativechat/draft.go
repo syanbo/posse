@@ -234,9 +234,44 @@ func replyBlock(agentName string, screen []string) (body []string, start, ok boo
 func InputReady(agentName string, screen []string) bool {
 	switch agentName {
 	case "claude", "codex":
-		return inputTop(agentName, screen) >= 0
+		top := inputTop(agentName, screen)
+		return top >= 0 && top < len(screen)
 	case "antigravity":
 		return antigravityInputTop(screen) >= 0
+	default:
+		return false
+	}
+}
+
+// IdleEmptyInput 严格判断屏幕是否处于「无运行/忙碌状态行 + 底部存在空输入提示符」，
+// 避免在模型思考或执行工具期间底部输入框常驻屏幕时被误判为回合空闲。
+func IdleEmptyInput(agentName string, screen []string) bool {
+	if !InputReady(agentName, screen) {
+		return false
+	}
+	switch agentName {
+	case "antigravity":
+		return agent.AntigravityIdleEmptyPrompt(screen)
+	case "claude":
+		if agent.ParseStatusLine(screen) != "" {
+			return false
+		}
+		top := inputTop("claude", screen)
+		if top < 0 || top+1 >= len(screen) {
+			return false
+		}
+		rest := strings.TrimSpace(strings.TrimPrefix(screen[top+1], "❯"))
+		return rest == ""
+	case "codex":
+		if agent.ParseStatusLine(screen) != "" {
+			return false
+		}
+		top := inputTop("codex", screen)
+		if top < 0 || top >= len(screen) {
+			return false
+		}
+		rest := strings.TrimSpace(strings.TrimPrefix(screen[top], "›"))
+		return rest == ""
 	default:
 		return false
 	}

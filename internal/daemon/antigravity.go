@@ -616,9 +616,26 @@ func (d *Daemon) antigravityStopHook(s *session, pg int, sid, reason string, ful
 					return cur, false
 				}
 				idle := cur
+				idle.Status, idle.Event, idle.At = agent.StatusIdle, "Stop", now
 				idle.SessionID = cmp.Or(cur.SessionID, sid)
 				idle.BackgroundWait = false
-				idle.At = now
+				return idle, true
+			})
+			if changed {
+				clearedIdleAt = s.noteIdleLocked(now)
+				clearedBGWait = true
+			}
+		case explicitIdle && !cur.BackgroundWait && (cur.Status == agent.StatusIdle || cur.Status == "" || cur.Status == agent.StatusStarting):
+			// OSC 已先回空闲（或未收到 OSC / 极短回合未观测到 working）时，收到原生 Stop(fullyIdle=true) 仍收敛到 idle 并刷新空闲起点，
+			// 确保讨论轮次在宽限窗口后能可靠完成原生回复定稿。
+			now := time.Now()
+			prev, next, changed = s.UpdateAgent(func(cur host.AgentState) (host.AgentState, bool) {
+				if cur.BackgroundWait || (cur.Status != agent.StatusIdle && cur.Status != "" && cur.Status != agent.StatusStarting) {
+					return cur, false
+				}
+				idle := cur
+				idle.Status, idle.Event, idle.At = agent.StatusIdle, "Stop", now
+				idle.SessionID = cmp.Or(cur.SessionID, sid)
 				return idle, true
 			})
 			if changed {

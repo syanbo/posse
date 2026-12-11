@@ -1078,10 +1078,14 @@ func (d *Daemon) deliver(terminalID string) {
 		d.store.UnmarkNudged(ids)
 		return
 	}
-	// 和 terminal send 一样：回车与文本分开到达，TUI 才会当作提交；回车写入失败同样回滚已提醒标记
+	// 和 terminal send 一样：回车与文本分开到达，TUI 才会当作提交；
+	// 在发送回车之前先置位 oscTurn（失败时回滚），避免多核下子进程先发出 OSC 7501 working 被误当冷启动吞掉。
 	time.Sleep(150 * time.Millisecond)
+	prevTurn := s.markOSCTurnBegun()
 	if err := s.Inject([]byte("\r")); err != nil {
+		s.restoreOSCTurn(prevTurn)
 		d.store.UnmarkNudged(ids)
+		return
 	}
 }
 

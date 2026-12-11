@@ -283,6 +283,42 @@ func (d *Daemon) completeNativeBotRound(s *session, disc store.Discussion, m sto
 	if reply == "" {
 		return false
 	}
+	return d.finalizeNativeBotRound(s, disc, t, x, reply)
+}
+
+// completeNativeBotRoundFromTranscript 专供无 working/Stop 边沿信号的巡检兜底使用：
+// 不做阻塞重试、不回退半截屏幕草稿，仅当原生会话日志本轮增量已严格落盘纯文本终态 assistant 回复（无未完结工具调用）时定稿。
+func (d *Daemon) completeNativeBotRoundFromTranscript(s *session, disc store.Discussion, m store.Member, t store.Task, x store.Execution) bool {
+	d.syncMemberNativeSessionFor(m, s)
+	var startOffset int64
+	var traceAgent, traceSID, tracePath string
+	if tr, err := d.store.ExecTrace(x.ID); err == nil {
+		startOffset = tr.StartOffset
+		traceAgent, traceSID, tracePath = tr.Agent, tr.SessionID, tr.TranscriptPath
+	}
+	a := s.Agent()
+	agentName := agent.NormalizeName(cmp.Or(s.agentName(), traceAgent, m.NativeAgent, m.Agent))
+	sid := cmp.Or(a.SessionID, traceSID, m.NativeSessionID)
+	reported := cmp.Or(a.TranscriptPath, tracePath, m.NativeTranscriptPath)
+	if agentName == "antigravity" && sid == "" {
+		d.syncAntigravity(s)
+		a = s.Agent()
+		sid = cmp.Or(a.SessionID, sid)
+		reported = cmp.Or(a.TranscriptPath, reported)
+	}
+	_, msgs, watch := nativechat.ReadRoundReply(agentName, sid, reported, startOffset)
+	if watch != "" && sid != "" {
+		_ = d.store.UpdateMemberNativeSession(m.ID, agentName, sid, watch, cmp.Or(s.origDir, s.Dir))
+	}
+	// 无边沿信号兜底要求本轮日志已严格出现 user 输入且以纯文本终态 assistant 收尾
+	reply, ok := nativechat.TerminalRoundReply(msgs, startOffset == 0 || agentName == "grok")
+	if !ok {
+		return false
+	}
+	return d.finalizeNativeBotRound(s, disc, t, x, reply)
+}
+
+func (d *Daemon) finalizeNativeBotRound(s *session, disc store.Discussion, t store.Task, x store.Execution, reply string) bool {
 	now := time.Now()
 	summary := trimOneLine(reply, 120)
 	doneMsg := store.Message{

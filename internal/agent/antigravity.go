@@ -429,21 +429,29 @@ var (
 // 且能看到标准格式的产物审阅提示（如 "1 artifact · /artifact to review"）、没有正在运行或交互确认提示。
 // 不依赖状态栏的 reviewing 文案，也不读取计划文件元数据。
 func AntigravityApprovePlanIdlePrompt(screen []string) bool {
+	foundPrompt, promptEmpty, hasArtifactReview := scanAntigravityIdlePrompt(screen)
+	return foundPrompt && promptEmpty && hasArtifactReview
+}
+
+// AntigravityIdleEmptyPrompt 判断 Antigravity 屏幕底部是否已停在空输入框且无任何运行中/交互阻塞提示。
+func AntigravityIdleEmptyPrompt(screen []string) bool {
+	foundPrompt, promptEmpty, _ := scanAntigravityIdlePrompt(screen)
+	return foundPrompt && promptEmpty
+}
+
+func scanAntigravityIdlePrompt(screen []string) (foundPrompt, promptEmpty, hasArtifactReview bool) {
 	end := len(screen)
 	for end > 0 && strings.TrimSpace(screen[end-1]) == "" {
 		end--
 	}
 	if end == 0 {
-		return false
+		return false, false, false
 	}
 	start := max(end-antigravityPromptLines, 0)
-	hasArtifactReview := false
-	foundPrompt := false
-	promptEmpty := false
 	for i := end - 1; i >= start; i-- {
 		line := screen[i]
 		if isAntigravityBusyLine(line) {
-			return false
+			return false, false, false
 		}
 		trimmed := trimAntigravityPromptFrame(line)
 		if isAntigravityArtifactHintLine(trimmed) {
@@ -454,7 +462,7 @@ func AntigravityApprovePlanIdlePrompt(screen []string) bool {
 			promptEmpty = isAntigravityEmptyPromptLine(trimmed)
 		}
 	}
-	return foundPrompt && promptEmpty && hasArtifactReview
+	return foundPrompt, promptEmpty, hasArtifactReview
 }
 
 func trimAntigravityPromptFrame(line string) string {

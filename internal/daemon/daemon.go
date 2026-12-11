@@ -303,7 +303,7 @@ func (s *session) markHooked(name, sessionID string) uint64 {
 	defer s.mu.Unlock()
 	if name != s.agent || (isAgent && s.agentPg != 0 && s.agentPg != pg) {
 		s.agentGen++
-		s.agentPg, s.osc, s.oscStatus, s.oscMsg = 0, "", "", ""
+		s.agentPg, s.osc, s.oscStatus, s.oscMsg, s.oscTurn = 0, "", "", "", false
 		s.model, s.effort, s.fast = "", "", nil
 		s.agentTitle, s.grokName = "", ""
 		s.exitedAgent, s.exitedSessionTitle, s.exitedTitle = "", "", ""
@@ -357,7 +357,7 @@ func (s *session) clearAgentWithState(pg int, wantGen uint64, wantSessionID stri
 	s.exitedSessionTitle = prev.Title
 	s.exitedTitle = exitedAgentTitle(s.agent, s.grokName, s.agentTitle)
 	s.agentGen++
-	s.agent, s.hooked, s.agentPg, s.osc, s.oscStatus, s.oscMsg = "", false, 0, "", "", ""
+	s.agent, s.hooked, s.agentPg, s.osc, s.oscStatus, s.oscMsg, s.oscTurn = "", false, 0, "", "", "", false
 	s.model, s.effort, s.fast = "", "", nil
 	s.agentTitle, s.grokName = "", ""
 	s.agyDir, s.agyDirs = "", nil
@@ -572,7 +572,7 @@ func (s *session) detectAgent() (name string, hooked, changed bool, sid string, 
 		s.agentPg = pg
 	case found != s.agent || s.hooked || (s.agentPg != 0 && s.agentPg != pg):
 		s.agentGen++
-		s.agent, s.hooked, s.agentPg, s.osc, s.oscStatus, s.oscMsg, changed = found, false, pg, "", "", "", true
+		s.agent, s.hooked, s.agentPg, s.osc, s.oscStatus, s.oscMsg, s.oscTurn, changed = found, false, pg, "", "", "", false, true
 		s.model, s.effort, s.fast = "", "", nil
 		s.agentTitle, s.grokName = "", ""
 		s.exitedAgent, s.exitedSessionTitle, s.exitedTitle = "", "", ""
