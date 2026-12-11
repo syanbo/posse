@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.1.61
+
+- 配合桌面端 `0.1.80` 升级首页机器人体验：首页置顶机器人卡片支持活跃展示与底部叠放头像折叠抽屉（展开 2 列紧凑卡片），支持多条并行会话展示、工作项目标签与新建并行会话，移除顶栏重复的机器人图标；新增首页派发关联会话树形展示。
+- 升级机器人会话页：进行中执行卡片实时渲染原生流式草稿，顶栏为存活后台 Agent 提供一键终端入口，详情页支持切换绑定工作项目。
+- 优化终端快捷体验与用量/配对：终端快捷命令键 `/` 默认前移至最前，命令与技能面板移除底部提示栏并延伸至底部安全区；支持 Grok 双分池用量展示并移除套餐内金额显示；配对码统一升级为 `posse://pair?code=…`（兼容旧 `orca://`）。
+
+### English
+
+- Upgraded Home Bots alongside desktop `0.1.80`: added a pinned Home Bots card with a collapsible stacked-avatar drawer (expanding into a 2-column card grid), multi-chat parallel session lists with workspace badges and new-chat creation, removed the redundant top-bar bot button, and added linked sub-session tree views on Home.
+- Enhanced Bot Chat rooms: live streaming drafts now render inside active execution cards, the header provides a quick terminal button for live Agent workers, and room details support switching the bound workspace.
+- Refined terminal quick commands, usage, and pairing: moved the `/` quick commands key to the front by default, removed the footer hint so the command/skills sheet extends into the bottom safe area, added Grok dual-pool usage without in-plan dollar amounts, and migrated pairing codes to `posse://pair?code=…` (with legacy `orca://` compatibility).
+
 ## 0.1.60
 
 - 配合桌面端 `0.1.77` 上线「机器人（Bots）」1:1 直聊：原讨论列表升级为机器人直聊与飞书同事群视图并换用全新机器人图标，1:1 直聊与单机器人飞书会话支持免 `@` 直接发送与顶栏 `/new 换新` 重置上下文。
