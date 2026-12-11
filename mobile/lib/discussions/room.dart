@@ -228,6 +228,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       restored = true;
     });
     await state.page();
+    markReadIfLatest();
     await bottom();
   }
 
@@ -325,7 +326,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     foreground = s == AppLifecycleState.resumed;
     if (foreground) {
       unawaited(poll());
-    } else {
+    } else if (restored) {
       unawaited(save());
     }
   }
@@ -335,7 +336,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     timer?.cancel();
     saveTimer?.cancel();
     clockTimer?.cancel();
-    unawaited(save());
+    if (restored) unawaited(save());
     WidgetsBinding.instance.removeObserver(this);
     input.removeListener(scheduleSave);
     input.dispose();
@@ -370,18 +371,33 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     'attachments': attachments,
     if (pending != null) 'pending': pending,
   });
+  int get _latestReadSeq => max(state.last, discInt(state.discussion, 'msgSeq'));
+
+  /// 将已读游标推进到当前最新 msgSeq，并立刻同步内存模型与持久化存储，
+  /// 避免长消息未滚到底、msgSeq > state.last 或 300ms 防抖与退出页面竞态导致未读红点消不掉。
+  void markReadIfLatest({bool requireBottom = false}) {
+    if (!mounted || !restored || !state.latest || state.discussion.isEmpty) {
+      return;
+    }
+    if (!foreground || ModalRoute.of(context)?.isCurrent != true) return;
+    if (requireBottom && !atBottom) return;
+    final target = _latestReadSeq;
+    if (target <= read) return;
+    read = target;
+    widget.api.model.markBotChatRead(
+      widget.room,
+      read,
+      computerId: widget.api.computer,
+    );
+    saveTimer?.cancel();
+    unawaited(save());
+  }
+
   void scrolled() {
     if (mounted && wasAtBottom != atBottom) {
       setState(() => wasAtBottom = atBottom);
     }
-    if (atBottom &&
-        state.latest &&
-        foreground &&
-        ModalRoute.of(context)?.isCurrent == true &&
-        read < state.last) {
-      read = state.last;
-      scheduleSave();
-    }
+    markReadIfLatest(requireBottom: true);
   }
 
   Future<void> poll() async {
@@ -403,13 +419,22 @@ class _DiscussionRoomState extends State<DiscussionRoom>
         unawaited(loadTrace(id));
       }
     }
-    if (follow && state.latest) await bottom();
+    if (follow && state.latest) {
+      markReadIfLatest();
+      await bottom();
+    } else {
+      markReadIfLatest(requireBottom: true);
+    }
   }
 
   Future<void> bottom() async {
     if (!mounted) return;
     await WidgetsBinding.instance.endOfFrame;
-    if (!mounted || !scroll.hasClients) return;
+    if (!mounted) return;
+    if (!scroll.hasClients) {
+      markReadIfLatest();
+      return;
+    }
     if (state.messages.isNotEmpty) {
       final index = state.messages.length - 1 + (state.more ? 1 : 0);
       // 尾项已布局时直接对齐底部，避免轮询先跳到消息顶部再跳回来。
@@ -426,6 +451,7 @@ class _DiscussionRoomState extends State<DiscussionRoom>
 
   Future<void> latest() async {
     await state.page();
+    markReadIfLatest();
     await bottom();
   }
 

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/material.dart';
 
@@ -282,6 +283,11 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
     }
   }
 
+  int _readOf(String key) {
+    if (key.isEmpty) return 0;
+    return max(reads[key] ?? 0, widget.model.botChatReads[key] ?? 0);
+  }
+
   Future<void> open(DiscJson item) async {
     await Navigator.push<void>(
       context,
@@ -290,6 +296,7 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
             DiscussionRoom(api: api, room: discText(item, 'key'), self: self),
       ),
     );
+    if (mounted) setState(() {});
     await load();
   }
 
@@ -311,7 +318,7 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
     final c = PosseColors.of(context);
     final l = context.l10n;
     final last = discMap(row['last']);
-    final read = reads[discText(row, 'key')] ?? 0;
+    final read = _readOf(discText(row, 'key'));
     final unread = discInt(row, 'msgSeq') > read;
     final mentioned = discInt(row, 'mentionSeq') > read;
     final questions = discInt(row, 'questions') > 0;
@@ -429,11 +436,11 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
     final dm = chats.isNotEmpty ? chats.first : <String, Object?>{};
     final hasDm = dm.isNotEmpty;
     final last = hasDm ? discMap(dm['last']) : <String, Object?>{};
-    final read = hasDm ? (reads[discText(dm, 'key')] ?? 0) : 0;
+    final read = hasDm ? _readOf(discText(dm, 'key')) : 0;
     final unread =
         !multi && hasDm && discInt(dm, 'msgSeq') > read;
     final anyUnread = chats.any(
-      (ch) => discInt(ch, 'msgSeq') > (reads[discText(ch, 'key')] ?? 0),
+      (ch) => discInt(ch, 'msgSeq') > _readOf(discText(ch, 'key')),
     );
     final questions = !multi && hasDm && discInt(dm, 'questions') > 0;
     final larkDmName = discText(item, 'larkDmAppName');
@@ -581,7 +588,7 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
     final l = context.l10n;
     final key = discText(chat, 'key');
     final last = discMap(chat['last']);
-    final read = reads[key] ?? 0;
+    final read = _readOf(key);
     final unread = discInt(chat, 'msgSeq') > read;
     final questions = discInt(chat, 'questions') > 0;
     final wsLabel = botChatWorkspaceLabel(chat);
@@ -661,7 +668,7 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
     final l = context.l10n;
     final disc = discMap(grp['discussion']);
     final key = discText(disc, 'key');
-    final read = reads[key] ?? 0;
+    final read = _readOf(key);
     final unread = discInt(disc, 'msgSeq') > read;
     final name = discText(grp, 'chatName');
     return InkWell(

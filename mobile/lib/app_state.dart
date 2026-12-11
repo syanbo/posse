@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
@@ -1182,6 +1183,7 @@ class PosseAppModel extends ChangeNotifier {
   int _botSeq = 0;
   int _botLoadSeq = 0;
   bool _botRefreshing = false;
+  bool _botRefreshPending = false;
 
   /// 是否在首页「项目」顶部显示「机器人」卡片。
   bool get hasHomeBots =>
@@ -1287,6 +1289,17 @@ class PosseAppModel extends ChangeNotifier {
     _botListUnsupported = false;
     _botSeq = 0;
     _botRefreshing = false;
+    _botRefreshPending = false;
+  }
+
+  /// 同步推进某条机器人/讨论会话的内存已读游标（单调递增，避免退出会话与在途轮询竞态导致未读红点消不掉）。
+  void markBotChatRead(String key, int seq, {String? computerId}) {
+    if (_disposed || key.isEmpty || seq <= 0) return;
+    if (computerId != null && computerId != activeId) return;
+    final cur = botChatReads[key] ?? 0;
+    if (seq <= cur) return;
+    botChatReads = {...botChatReads, key: seq};
+    notifyListeners();
   }
 
   /// 拉取当前电脑的机器人会话清单（供首页置顶「机器人」卡片展示）；
@@ -1295,8 +1308,13 @@ class PosseAppModel extends ChangeNotifier {
     final targetRpc = rpc;
     final computerId = activeId;
     final gen = _connectGen;
-    if (_disposed || targetRpc == null || _botRefreshing) return;
+    if (_disposed || targetRpc == null) return;
+    if (_botRefreshing) {
+      _botRefreshPending = true;
+      return;
+    }
     _botRefreshing = true;
+    _botRefreshPending = false;
     final seq = ++_botLoadSeq;
     try {
       Future<int> readProgress(String key) async {
@@ -1325,7 +1343,10 @@ class PosseAppModel extends ChangeNotifier {
             Future<void> collect(DiscJson d) async {
               final key = discText(d, 'key');
               if (key.isEmpty || readsNext.containsKey(key)) return;
-              readsNext[key] = await readProgress(key);
+              readsNext[key] = max(
+                await readProgress(key),
+                botChatReads[key] ?? 0,
+              );
             }
 
             for (final it in bots) {
@@ -1345,6 +1366,11 @@ class PosseAppModel extends ChangeNotifier {
                 gen != _connectGen ||
                 !identical(rpc, targetRpc)) {
               return;
+            }
+            // 读取磁盘期间房间内可能再次推进了内存游标，落盘前再做一次单调合并
+            for (final entry in botChatReads.entries) {
+              final cur = readsNext[entry.key] ?? 0;
+              if (entry.value > cur) readsNext[entry.key] = entry.value;
             }
             botChatsLoaded = true;
             botChatsMode = true;
@@ -1379,13 +1405,17 @@ class PosseAppModel extends ChangeNotifier {
       for (final item in next) {
         final key = discText(item, 'key');
         if (key.isEmpty) continue;
-        readsNext[key] = await readProgress(key);
+        readsNext[key] = max(await readProgress(key), botChatReads[key] ?? 0);
       }
       if (_disposed ||
           seq != _botLoadSeq ||
           gen != _connectGen ||
           !identical(rpc, targetRpc)) {
         return;
+      }
+      for (final entry in botChatReads.entries) {
+        final cur = readsNext[entry.key] ?? 0;
+        if (entry.value > cur) readsNext[entry.key] = entry.value;
       }
       botChatsLoaded = true;
       botChatsMode = false;
@@ -1401,6 +1431,10 @@ class PosseAppModel extends ChangeNotifier {
     } finally {
       if (seq == _botLoadSeq) {
         _botRefreshing = false;
+        if (_botRefreshPending && !_disposed && identical(rpc, targetRpc)) {
+          _botRefreshPending = false;
+          unawaited(refreshBotChats());
+        }
       }
     }
   }
