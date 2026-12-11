@@ -36943,22 +36943,6 @@ func (msgs Messages) GroupChatHide() string {
 	return Catalog.Format(msgs.locale, "groupChatHide", nil)
 }
 
-// GroupChatWorkers says "{count, plural, one {1 group chat worker} other {# group chat workers}}"
-// in the language the app shows.
-//
-// Collapsible row label in a workspace sidebar grouping background
-// discussion worker terminals.
-func GroupChatWorkers(count int) string { return In(i18n.Locale()).GroupChatWorkers(count) }
-
-// GroupChatWorkers says "{count, plural, one {1 group chat worker} other {# group chat workers}}"
-// in the language of msgs.
-//
-// Collapsible row label in a workspace sidebar grouping background
-// discussion worker terminals.
-func (msgs Messages) GroupChatWorkers(count int) string {
-	return Catalog.Format(msgs.locale, "groupChatWorkers", map[string]any{"count": count})
-}
-
 // GroupChatHostedBy says "Managed by group chat “{title}”"
 // in the language the app shows.
 //

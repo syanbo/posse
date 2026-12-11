@@ -13088,15 +13088,6 @@
   "@groupChatHide": {
     "description": "Accessibility label and tooltip to collapse the bots sidebar section."
   },
-  "groupChatWorkers": "{count, plural, one {1 group chat worker} other {# group chat workers}}",
-  "@groupChatWorkers": {
-    "description": "Collapsible row label in a workspace sidebar grouping background discussion worker terminals.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
   "groupChatHostedBy": "Managed by group chat “{title}”",
   "@groupChatHostedBy": {
     "description": "Banner text above a group chat worker terminal when member name is unavailable.",

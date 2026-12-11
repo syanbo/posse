@@ -311,9 +311,6 @@ type app struct {
 	roles              rolesView             // 侧栏的「角色」页
 	groupChatsOpen     *bool                 // 工作区侧栏置顶「群聊」分组是否展开
 	discArchivedOpen   bool                  // 群聊分组内「已归档」子项是否展开
-	discFilter         int                   // 群聊侧栏来源筛选：0=全部 | 1=协作群 | 2=飞书
-	discWorkersOpen    map[string]*bool      // 各工作区底部「群聊后台终端」折叠状态
-	discWorkersAuto    map[string]bool       // 各工作区上一帧是否存在 waiting 群聊终端（边沿触发自动展开）
 	botTreeOpen        map[string]*bool      // 侧栏各机器人并行会话树的展开状态（默认收起，打开/新建会话时自动展开）
 	botDrawerOpen      *bool                 // 侧栏「其他 N 个机器人」折叠抽屉是否展开
 	botHotPinned       map[string]bool       // 本次窗口生命周期内由用户从抽屉点开或新建过会话的机器人（保留在活跃区）

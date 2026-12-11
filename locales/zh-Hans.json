@@ -2502,7 +2502,6 @@
   "groupChatEmpty": "还没有机器人",
   "groupChatShow": "展开机器人",
   "groupChatHide": "收起机器人",
-  "groupChatWorkers": "{count, plural, other {机器人后台终端 (#)}}",
   "groupChatHostedBy": "由机器人「{title}」托管",
   "groupChatHostedByMember": "由机器人「{title}」（{member}）托管",
   "groupChatOpen": "打开对话",
