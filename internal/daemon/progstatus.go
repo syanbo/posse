@@ -129,7 +129,9 @@ func (d *Daemon) onProgramStatus(id string, ps host.ProgramStatus) {
 	hasFreshStop := isAgy && s.agyStoppedGen == gen && !s.agyStoppedAt.IsZero() && time.Since(s.agyStoppedAt) <= antigravityStopGrace
 	hasPendingDelivery := isAgy && len(s.agyDelivery.IDs) > 0 && s.agyDelivery.gen == gen
 
-	if prevOSC == rawStatus && !crossBlockedKind {
+	// 若此前冷启动阶段收到的 working 被 oscTurnBegun 门控忽略，现在一轮已正式开启，不能按同态去重。
+	allowIgnoredWorking := rawStatus == agent.StatusWorking && s.oscWorkingIgnored && s.oscTurnBegunLocked()
+	if prevOSC == rawStatus && !crossBlockedKind && !allowIgnoredWorking {
 		// Approve plan 已折算/降回空闲后重发继续忽略；若此前有未消费的 Stop/待确认续跑则继续流转处理。
 		if !(isApprovePlan && (hasFreshStop || hasPendingDelivery)) {
 			s.mu.Unlock()
@@ -177,14 +179,14 @@ func (d *Daemon) onProgramStatus(id string, ps host.ProgramStatus) {
 	}
 	// 一轮的开始以 hook 或键入为准（见 oscTurnBegun）：Codex 启动时会先报两秒工作中，当成一轮的话刚开的终端就成了未读、还会推送
 	if status == agent.StatusWorking && !s.oscTurnBegunLocked() {
-		// 恢复 prevOSC，避免本次冷启动 working 被忽略后把后续真正回合的 working 误判为同态去重
-		s.oscStatus, s.oscMsg = prevOSC, prevMsg
+		s.oscWorkingIgnored = true
 		s.mu.Unlock()
 		if len(unmarkIDs) > 0 {
 			d.store.UnmarkNudged(unmarkIDs)
 		}
 		return
 	}
+	s.oscWorkingIgnored = false
 
 	wantBG := false
 	switch {
@@ -391,7 +393,7 @@ func (d *Daemon) titleWaiting(s *session, name string, gen uint64, title string)
 func (s *session) setOSCLocked(name, status, msg string) (prev, prevMsg string) {
 	if name == "" {
 		prev, prevMsg = s.oscStatus, s.oscMsg
-		s.osc, s.oscStatus, s.oscMsg, s.oscTurn = "", "", "", false
+		s.osc, s.oscStatus, s.oscMsg, s.oscTurn, s.oscWorkingIgnored = "", "", "", false, false
 		return prev, prevMsg
 	}
 	if s.osc == name && s.osc == s.agent {

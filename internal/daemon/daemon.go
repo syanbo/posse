@@ -138,11 +138,12 @@ type session struct {
 	viewers            int       // 正看着它的手机页面数
 	runtime            string    // 拉起这个终端的常驻进程所在的副本目录，不在副本里运行时为空；它活着副本就不能删
 	// osc 是经 OSC 7501 报过状态的 agent（不是当前 agent 时不算），oscStatus/oscMsg 是它最近报的状态与说明（progstatus.go）
-	osc       string
-	oscStatus string
-	oscMsg    string
-	oscAt     time.Time // 开始以 7501 为准的时间
-	oscTurn   bool      // 这之后 hook 报过工作中
+	osc               string
+	oscStatus         string
+	oscMsg            string
+	oscAt             time.Time // 开始以 7501 为准的时间
+	oscTurn           bool      // 这之后 hook 或 daemon 注入已开启一轮
+	oscWorkingIgnored bool      // 最近一次 OSC working 因未开启一轮被门控忽略
 
 	discussionTurn discussionTurn
 
@@ -303,7 +304,7 @@ func (s *session) markHooked(name, sessionID string) uint64 {
 	defer s.mu.Unlock()
 	if name != s.agent || (isAgent && s.agentPg != 0 && s.agentPg != pg) {
 		s.agentGen++
-		s.agentPg, s.osc, s.oscStatus, s.oscMsg, s.oscTurn = 0, "", "", "", false
+		s.agentPg, s.osc, s.oscStatus, s.oscMsg, s.oscTurn, s.oscWorkingIgnored = 0, "", "", "", false, false
 		s.model, s.effort, s.fast = "", "", nil
 		s.agentTitle, s.grokName = "", ""
 		s.exitedAgent, s.exitedSessionTitle, s.exitedTitle = "", "", ""
@@ -357,7 +358,7 @@ func (s *session) clearAgentWithState(pg int, wantGen uint64, wantSessionID stri
 	s.exitedSessionTitle = prev.Title
 	s.exitedTitle = exitedAgentTitle(s.agent, s.grokName, s.agentTitle)
 	s.agentGen++
-	s.agent, s.hooked, s.agentPg, s.osc, s.oscStatus, s.oscMsg, s.oscTurn = "", false, 0, "", "", "", false
+	s.agent, s.hooked, s.agentPg, s.osc, s.oscStatus, s.oscMsg, s.oscTurn, s.oscWorkingIgnored = "", false, 0, "", "", "", false, false
 	s.model, s.effort, s.fast = "", "", nil
 	s.agentTitle, s.grokName = "", ""
 	s.agyDir, s.agyDirs = "", nil
@@ -572,7 +573,7 @@ func (s *session) detectAgent() (name string, hooked, changed bool, sid string, 
 		s.agentPg = pg
 	case found != s.agent || s.hooked || (s.agentPg != 0 && s.agentPg != pg):
 		s.agentGen++
-		s.agent, s.hooked, s.agentPg, s.osc, s.oscStatus, s.oscMsg, s.oscTurn, changed = found, false, pg, "", "", "", false, true
+		s.agent, s.hooked, s.agentPg, s.osc, s.oscStatus, s.oscMsg, s.oscTurn, s.oscWorkingIgnored, changed = found, false, pg, "", "", "", false, false, true
 		s.model, s.effort, s.fast = "", "", nil
 		s.agentTitle, s.grokName = "", ""
 		s.exitedAgent, s.exitedSessionTitle, s.exitedTitle = "", "", ""
