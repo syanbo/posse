@@ -1753,6 +1753,7 @@
   "upgradeTooOld": "常驻进程的版本太旧，读不到项目，也不支持不断开终端的更新：到设置 › 关于 重启常驻进程。（{error}）",
   "usageCodexQuery": "查询 Codex 套餐用量",
   "usageGrokModels": "Grok 模型",
+  "usageGrokModelsShort": "Grok",
   "usageGrokQuery": "查询 Grok 用量",
   "usageDaemonRequired": "更新常驻进程后可用。",
   "usageDisplayLabel": "套餐用量显示",
@@ -1765,6 +1766,7 @@
   "usageOnDemand": "按需用量 {used}{stale}",
   "usageOnDemandLimited": "按需用量 {used}，上限 {limit}{stale}",
   "usageOtherModels": "其他模型",
+  "usageOtherModelsShort": "其他",
   "usagePerMonth": "/月",
   "usageReadAt": "读数来自 agent 最近一次运行：{time}",
   "usageReadingAge": "{time}的读数",
@@ -2778,7 +2780,5 @@
   "botsResetThisChat": "重置当前会话",
   "botsWorkspaceSwitchedPending": "已切换工作项目，当前轮次结束后生效",
   "discPanelInfoTab": "会话",
-  "discTabChat": "对话",
-  "discSplitToggle": "分屏对照",
-  "discSplitClose": "取消分屏"
+  "discTabChat": "对话"
 }

@@ -187,7 +187,8 @@ class AgentUsage {
 
   /// 首页卡片代表这一家的窗口列表，和桌面端 headWindows 一致：
   /// Antigravity 取主力模型池，Codex / Claude 取总额度（不含命名分池），
-  /// 均按「短期（天/5h）在前、长期（周/月）在后」并排展示最多两个窗口；其余 agent 维持单窗。
+  /// 均按「短期（天/5h）在前、长期（周/月）在后」并排展示最多两个窗口；
+  /// Grok（cursor.com 账号）有分池时并排展示 Grok 模型（Auto）和其他模型（API）两档；其余 agent 维持单窗。
   List<UsageWindow> get headWindows {
     if (agent == 'antigravity') {
       final primary = _antigravityPrimaryWindows(shownWindows);
@@ -212,9 +213,26 @@ class AgentUsage {
       }
       return out.isEmpty ? [headWindow] : out;
     }
+    if (agent == 'grok') {
+      final pools = _grokPoolWindows(shownWindows);
+      return pools.isEmpty ? [headWindow] : pools;
+    }
     if (windows.isEmpty && aiCredits != null) return const [];
     return [headWindow];
   }
+}
+
+List<UsageWindow> _grokPoolWindows(List<UsageWindow> ws) {
+  UsageWindow? autoW;
+  UsageWindow? apiW;
+  for (final w in ws) {
+    if (w.name == 'Auto' && autoW == null) {
+      autoW = w;
+    } else if (w.name == 'API' && apiW == null) {
+      apiW = w;
+    }
+  }
+  return [?autoW, ?apiW];
 }
 
 List<UsageWindow> _shortLongWindows(List<UsageWindow> ws) {
@@ -223,8 +241,7 @@ List<UsageWindow> _shortLongWindows(List<UsageWindow> ws) {
   for (final w in ws) {
     switch (WindowKind.of(w.minutes)) {
       case WindowKind.day:
-        if (shortW == null ||
-            WindowKind.of(shortW.minutes) != WindowKind.day) {
+        if (shortW == null || WindowKind.of(shortW.minutes) != WindowKind.day) {
           shortW = w;
         }
       case WindowKind.fiveHours:
@@ -301,6 +318,13 @@ List<UsageWindowGroup> groupAntigravityWindows(List<UsageWindow> ws) {
 String? _grokPool(AppLocalizations l, String name) => switch (name) {
   'Auto' => l.usageGrokModels,
   'API' => l.usageOtherModels,
+  _ => null,
+};
+
+/// 首页卡片摘要里 Grok 两池的紧凑简称。
+String? _grokPoolShort(AppLocalizations l, String name) => switch (name) {
+  'Auto' => l.usageGrokModelsShort,
+  'API' => l.usageOtherModelsShort,
   _ => null,
 };
 
@@ -862,7 +886,7 @@ class _UsageChipWindow extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         Text(
-          windowShort(context.l10n, window.minutes),
+          windowChipShort(context.l10n, window),
           style: TextStyle(fontSize: Fs.small, color: c.muted),
         ),
         const SizedBox(width: 4),
@@ -881,6 +905,10 @@ class _UsageChipWindow extends StatelessWidget {
     );
   }
 }
+
+/// 卡片摘要里单个窗口的简称，和桌面状态栏一致：Grok 分池写池简称，其余写窗口时长简称。
+String windowChipShort(AppLocalizations l, UsageWindow w) =>
+    _grokPoolShort(l, w.name) ?? windowShort(l, w.minutes);
 
 /// 窗口简称，和桌面状态栏一致：5h、天、周、月。
 String windowShort(AppLocalizations l, int minutes) =>

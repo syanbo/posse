@@ -734,11 +734,16 @@ void main() {
           home: Scaffold(body: UsageCardView(usages: [grok, agy])),
         ),
       );
-      // 首页卡片优先展示 Grok Auto 池（34%）和 Antigravity 主力的天+周，不泄露其他模型 100% / 额外池 92% / 41%。
+      // 首页卡片展示 Grok 两档（Grok 34%、其他 100%）和 Antigravity 主力的天+周，不泄露 Antigravity 额外池 92% / 41%。
       expect(grok.headWindow.name, 'Auto');
-      expect(find.text('月'), findsOneWidget);
+      expect(grok.headWindows.map((w) => (w.name, w.percent)).toList(), [
+        ('Auto', 34.0),
+        ('API', 100.0),
+      ]);
+      expect(find.text('Grok'), findsOneWidget);
       expect(find.text('34%'), findsOneWidget);
-      expect(find.text('100%'), findsNothing);
+      expect(find.text('其他'), findsOneWidget);
+      expect(find.text('100%'), findsOneWidget);
       expect(find.text('天'), findsOneWidget);
       expect(find.text('35%'), findsOneWidget);
       expect(find.text('周'), findsOneWidget);
@@ -842,6 +847,53 @@ void main() {
       expect(find.text('15%'), findsOneWidget);
       expect(find.text('82%'), findsOneWidget);
       expect(find.text('95%'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Grok card splits Auto and API pools and falls back for plain windows',
+    (tester) async {
+      final now = DateTime.now();
+      final grokReversed = AgentUsage.fromJson({
+        'agent': 'grok',
+        'updatedAt': now.millisecondsSinceEpoch,
+        'windows': [
+          {'minutes': 44640, 'percent': 2.7},
+          {'name': 'API', 'minutes': 44640, 'percent': 31},
+          {'name': 'Auto', 'minutes': 44640, 'percent': 0},
+        ],
+      });
+      expect(
+        grokReversed.headWindows.map((w) => (w.name, w.percent)).toList(),
+        [('Auto', 0.0), ('API', 31.0)],
+      );
+      expect(windowChipShort(zh, grokReversed.headWindows[0]), 'Grok');
+      expect(windowChipShort(zh, grokReversed.headWindows[1]), '其他');
+      expect(windowChipShort(en, grokReversed.headWindows[0]), 'Grok');
+      expect(windowChipShort(en, grokReversed.headWindows[1]), 'Other');
+
+      final grokPlain = AgentUsage.fromJson({
+        'agent': 'grok',
+        'updatedAt': now.millisecondsSinceEpoch,
+        'windows': [
+          {'minutes': 10080, 'percent': 12},
+        ],
+      });
+      expect(grokPlain.headWindows.map((w) => (w.name, w.percent)).toList(), [
+        ('', 12.0),
+      ]);
+      expect(windowChipShort(zh, grokPlain.headWindows.single), '周');
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.light),
+          home: Scaffold(body: UsageCardView(usages: [grokReversed])),
+        ),
+      );
+      expect(find.text('Grok'), findsOneWidget);
+      expect(find.text('0%'), findsOneWidget);
+      expect(find.text('其他'), findsOneWidget);
+      expect(find.text('31%'), findsOneWidget);
     },
   );
 }

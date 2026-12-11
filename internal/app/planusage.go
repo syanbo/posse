@@ -232,7 +232,7 @@ func (a *app) planButton(c *ui.Context, st *planStatus) {
 							cell.Margin(0, 0, 0, 4)
 						}
 						cell.Children(func() {
-							ui.Text(c, windowShort(L(c), w.Minutes)).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
+							ui.Text(c, windowChipShort(L(c), w)).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
 							ui.Text(c, planPercent(L(c), a, w)).FontSize(fsSmall).FontFeatures("tnum").TextColor(color).SingleLine()
 						})
 					}
@@ -342,10 +342,37 @@ func shortLongWindows(ws []usage.Window) []usage.Window {
 	return out
 }
 
+// grokPoolWindows 从 Grok（cursor.com 账号）分池里按「Grok 模型（Auto）在前、其他模型（API）在后」挑出两档。
+func grokPoolWindows(ws []usage.Window) []usage.Window {
+	var autoW, apiW *usage.Window
+	for i := range ws {
+		w := &ws[i]
+		switch w.Name {
+		case "Auto":
+			if autoW == nil {
+				autoW = w
+			}
+		case "API":
+			if apiW == nil {
+				apiW = w
+			}
+		}
+	}
+	var out []usage.Window
+	if autoW != nil {
+		out = append(out, *autoW)
+	}
+	if apiW != nil {
+		out = append(out, *apiW)
+	}
+	return out
+}
+
 // headWindows 是状态栏里代表这一家的窗口列表：
 //   - Antigravity 只取主力模型池，按「短期（天/5h）在前、长期（周/月）在后」并排展示最多两个窗口，不展示三方额外池；
 //   - Codex、Claude 取总额度（不含命名分池），同样按「短期在前、长期在后」并排展示，避免 5h 为 0% 时掩盖已满的周额度；
-//   - 其余 agent（如 Grok）维持单窗。
+//   - Grok（cursor.com 账号）有分池时并排展示 Grok 模型（Auto）和其他模型（API）两档，无分池时维持单窗；
+//   - 其余 agent 维持单窗。
 func headWindows(u usage.Usage) []usage.Window {
 	switch u.Agent {
 	case "antigravity":
@@ -374,6 +401,11 @@ func headWindows(u usage.Usage) []usage.Window {
 		}
 		if len(out) > 0 {
 			return out
+		}
+		return []usage.Window{headWindow(u)}
+	case "grok":
+		if pools := grokPoolWindows(planWindows(u)); len(pools) > 0 {
+			return pools
 		}
 		return []usage.Window{headWindow(u)}
 	default:
@@ -430,6 +462,9 @@ func isAntigravityExtraWindow(w usage.Window) bool {
 // grokPools 是 Grok（cursor.com 账号）两池的叫法：Auto 池含 Grok/Composer/Auto，API 池是其余模型。
 var grokPools = map[string]func(locales.Messages) string{"Auto": locales.Messages.UsageGrokModels, "API": locales.Messages.UsageOtherModels}
 
+// grokPoolsShort 是状态栏摘要里 Grok 两池的紧凑简称。
+var grokPoolsShort = map[string]func(locales.Messages) string{"Auto": locales.Messages.UsageGrokModelsShort, "API": locales.Messages.UsageOtherModelsShort}
+
 // windowName 是详情里窗口的名字：分池带上池名，"Fable 每周"；Cursor 的两池只写池名，重置时间在同一行。
 func windowName(m locales.Messages, w usage.Window) string {
 	if w.Name == "" {
@@ -481,6 +516,14 @@ func planFacts(m locales.Messages, u usage.Usage) []string {
 		out = append(out, m.UsageAICreditBalance(int(credits.Remaining), stale(credits.At)))
 	}
 	return out
+}
+
+// windowChipShort 是状态栏摘要里单个窗口的简称：Grok 分池写池简称，其余写窗口时长简称。
+func windowChipShort(m locales.Messages, w usage.Window) string {
+	if n, ok := grokPoolsShort[w.Name]; ok {
+		return n(m)
+	}
+	return windowShort(m, w.Minutes)
 }
 
 // windowShort 是状态栏里的窗口名，比 windowLabel 短。

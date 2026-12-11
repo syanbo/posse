@@ -134,7 +134,7 @@ func TestAntigravityHeadWindows(t *testing.T) {
 	if hs := headWindows(extraOnly); len(hs) != 0 {
 		t.Fatalf("extra-only should not appear in status bar: %+v", hs)
 	}
-	// 状态栏渲染核对：展示主力天与周，不展示三方 95%；Grok 优先展示自家 Auto 池（41%），不展示其他模型 100%。
+	// 状态栏渲染核对：Antigravity 展示主力天与周，不展示三方 95%；Grok 分两档展示 Grok（41%）和其他（100%）。
 	a := previewApp(t)
 	a.daemon.Usage = &planStatus{Usages: []usage.Usage{
 		{Agent: "grok", UpdatedAt: now.UnixMilli(), Windows: []usage.Window{
@@ -145,13 +145,10 @@ func TestAntigravityHeadWindows(t *testing.T) {
 	}}
 	tt := newTester(func(c *ui.Context) { a.planButton(c, a.daemon.Usage) }, 600, 80)
 	tt.Frame()
-	for _, want := range []string{"月", "41%", "天", "35%", "周", "22%"} {
+	for _, want := range []string{"Grok", "41%", "其他", "100%", "天", "35%", "周", "22%"} {
 		if _, ok := tt.Find(want); !ok {
-			t.Fatalf("status bar missing %q", want)
+			t.Fatalf("status bar missing %q: %v", want, tt.Texts())
 		}
-	}
-	if _, ok := tt.Find("100%"); ok {
-		t.Fatal("status bar leaked Grok API pool percentage")
 	}
 	if _, ok := tt.Find("95%"); ok {
 		t.Fatal("status bar leaked extra 3p pool percentage")
@@ -483,5 +480,47 @@ func TestPlanFactsOmitsIncludedSpend(t *testing.T) {
 	}
 	if !tt.HasText("按需用量 $8452.23，上限 $20933.00") {
 		t.Fatalf("usage panel missing on-demand line: %v", tt.Texts())
+	}
+}
+
+func TestGrokHeadWindows(t *testing.T) {
+	// 有 Auto 和 API 分池时，不论输入顺序均按 Grok 模型（Auto）在前、其他模型（API）在后分两档展示。
+	grok := usage.Usage{
+		Agent: "grok",
+		Windows: []usage.Window{
+			{Percent: 2.7, Minutes: 44640},
+			{Name: "API", Percent: 31, Minutes: 44640},
+			{Name: "Auto", Percent: 0, Minutes: 44640},
+		},
+	}
+	hs := headWindows(grok)
+	if len(hs) != 2 || hs[0].Name != "Auto" || hs[0].Percent != 0 || hs[1].Name != "API" || hs[1].Percent != 31 {
+		t.Fatalf("grok pool heads = %+v", hs)
+	}
+	zh := locales.In("zh-Hans")
+	en := locales.In("en")
+	if got := windowChipShort(zh, hs[0]); got != "Grok" {
+		t.Fatalf("zh auto chip short = %q", got)
+	}
+	if got := windowChipShort(zh, hs[1]); got != "其他" {
+		t.Fatalf("zh api chip short = %q", got)
+	}
+	if got := windowChipShort(en, hs[0]); got != "Grok" {
+		t.Fatalf("en auto chip short = %q", got)
+	}
+	if got := windowChipShort(en, hs[1]); got != "Other" {
+		t.Fatalf("en api chip short = %q", got)
+	}
+	// 无分池（本地日志读数或未分池套餐）维持单窗并显示周期简称。
+	plain := usage.Usage{
+		Agent:   "grok",
+		Windows: []usage.Window{{Percent: 12, Minutes: 10080}},
+	}
+	hs = headWindows(plain)
+	if len(hs) != 1 || hs[0].Name != "" || hs[0].Percent != 12 {
+		t.Fatalf("grok plain heads = %+v", hs)
+	}
+	if got := windowChipShort(zh, hs[0]); got != "周" {
+		t.Fatalf("zh plain chip short = %q", got)
 	}
 }

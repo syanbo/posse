@@ -9430,6 +9430,10 @@
   "@usageGrokModels": {
     "description": "Plan Usage settings or status popover: label for Grok Auto/included model pool."
   },
+  "usageGrokModelsShort": "Grok",
+  "@usageGrokModelsShort": {
+    "description": "Plan Usage status bar: compact label for Grok Auto/included model pool."
+  },
   "usageGrokQuery": "Query Grok Usage",
   "@usageGrokQuery": {
     "description": "Plan Usage settings: switch label for querying online Grok (cursor.com) usage."
@@ -9512,6 +9516,10 @@
   "usageOtherModels": "Other Models",
   "@usageOtherModels": {
     "description": "Plan Usage settings or status popover: label for OtherModels."
+  },
+  "usageOtherModelsShort": "Other",
+  "@usageOtherModelsShort": {
+    "description": "Plan Usage status bar: compact label for Grok API/other models pool."
   },
   "usagePerMonth": "/mo",
   "@usagePerMonth": {
@@ -14383,13 +14391,5 @@
   "discTabChat": "Chat",
   "@discTabChat": {
     "description": "Main conversation tab label inside a bot chat workspace."
-  },
-  "discSplitToggle": "Split view",
-  "@discSplitToggle": {
-    "description": "Tooltip for splitting the conversation side-by-side with the open terminal or file tab."
-  },
-  "discSplitClose": "Single view",
-  "@discSplitClose": {
-    "description": "Tooltip for returning from split view back to single-pane tab view."
   }
 }

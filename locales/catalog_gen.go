@@ -26069,6 +26069,20 @@ func (msgs Messages) UsageGrokModels() string {
 	return Catalog.Format(msgs.locale, "usageGrokModels", nil)
 }
 
+// UsageGrokModelsShort says "Grok"
+// in the language the app shows.
+//
+// Plan Usage status bar: compact label for Grok Auto/included model pool.
+func UsageGrokModelsShort() string { return In(i18n.Locale()).UsageGrokModelsShort() }
+
+// UsageGrokModelsShort says "Grok"
+// in the language of msgs.
+//
+// Plan Usage status bar: compact label for Grok Auto/included model pool.
+func (msgs Messages) UsageGrokModelsShort() string {
+	return Catalog.Format(msgs.locale, "usageGrokModelsShort", nil)
+}
+
 // UsageGrokQuery says "Query Grok Usage"
 // in the language the app shows.
 //
@@ -26255,6 +26269,20 @@ func UsageOtherModels() string { return In(i18n.Locale()).UsageOtherModels() }
 // Plan Usage settings or status popover: label for OtherModels.
 func (msgs Messages) UsageOtherModels() string {
 	return Catalog.Format(msgs.locale, "usageOtherModels", nil)
+}
+
+// UsageOtherModelsShort says "Other"
+// in the language the app shows.
+//
+// Plan Usage status bar: compact label for Grok API/other models pool.
+func UsageOtherModelsShort() string { return In(i18n.Locale()).UsageOtherModelsShort() }
+
+// UsageOtherModelsShort says "Other"
+// in the language of msgs.
+//
+// Plan Usage status bar: compact label for Grok API/other models pool.
+func (msgs Messages) UsageOtherModelsShort() string {
+	return Catalog.Format(msgs.locale, "usageOtherModelsShort", nil)
 }
 
 // UsagePerMonth says "/mo"
@@ -41057,34 +41085,4 @@ func DiscTabChat() string { return In(i18n.Locale()).DiscTabChat() }
 // Main conversation tab label inside a bot chat workspace.
 func (msgs Messages) DiscTabChat() string {
 	return Catalog.Format(msgs.locale, "discTabChat", nil)
-}
-
-// DiscSplitToggle says "Split view"
-// in the language the app shows.
-//
-// Tooltip for splitting the conversation side-by-side with the open
-// terminal or file tab.
-func DiscSplitToggle() string { return In(i18n.Locale()).DiscSplitToggle() }
-
-// DiscSplitToggle says "Split view"
-// in the language of msgs.
-//
-// Tooltip for splitting the conversation side-by-side with the open
-// terminal or file tab.
-func (msgs Messages) DiscSplitToggle() string {
-	return Catalog.Format(msgs.locale, "discSplitToggle", nil)
-}
-
-// DiscSplitClose says "Single view"
-// in the language the app shows.
-//
-// Tooltip for returning from split view back to single-pane tab view.
-func DiscSplitClose() string { return In(i18n.Locale()).DiscSplitClose() }
-
-// DiscSplitClose says "Single view"
-// in the language of msgs.
-//
-// Tooltip for returning from split view back to single-pane tab view.
-func (msgs Messages) DiscSplitClose() string {
-	return Catalog.Format(msgs.locale, "discSplitClose", nil)
 }
