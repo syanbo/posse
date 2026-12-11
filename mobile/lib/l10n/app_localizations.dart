@@ -2978,12 +2978,6 @@ abstract class AppLocalizations {
   /// **'Esc: interrupt, exit'**
   String get keysEsc;
 
-  /// Key bar settings: built-in Exit key.
-  ///
-  /// In en, this message translates to:
-  /// **'Exit Agent (/exit)'**
-  String get keysExit;
-
   /// Key bar settings: built-in Send File key.
   ///
   /// In en, this message translates to:
@@ -4232,12 +4226,6 @@ abstract class AppLocalizations {
   /// **'Clear'**
   String get terminalKeyClear;
 
-  /// Terminal: notice after tapping Exit with no agent running.
-  ///
-  /// In en, this message translates to:
-  /// **'No agent is running in this terminal'**
-  String get terminalNoAgent;
-
   /// Terminal: notice after tapping a path outside the workspace.
   ///
   /// In en, this message translates to:
@@ -4706,18 +4694,6 @@ abstract class AppLocalizations {
   /// **'Bots'**
   String get discTitle;
 
-  /// Mobile bots: New chat
-  ///
-  /// In en, this message translates to:
-  /// **'New chat'**
-  String get discNew;
-
-  /// Mobile discussions: Join discussion
-  ///
-  /// In en, this message translates to:
-  /// **'Join discussion'**
-  String get discJoin;
-
   /// Mobile bots: empty state text
   ///
   /// In en, this message translates to:
@@ -4801,12 +4777,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Close'**
   String get discClose;
-
-  /// Mobile discussions: Invitation
-  ///
-  /// In en, this message translates to:
-  /// **'Invitation'**
-  String get discInviteCode;
 
   /// Mobile discussions: Search messages
   ///
@@ -4975,24 +4945,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'People'**
   String get discPeople;
-
-  /// Mobile discussions: Share on LAN
-  ///
-  /// In en, this message translates to:
-  /// **'Share on LAN'**
-  String get discShare;
-
-  /// Mobile discussions: Stop LAN sharing
-  ///
-  /// In en, this message translates to:
-  /// **'Stop LAN sharing'**
-  String get discUnshare;
-
-  /// Mobile discussions: Create invitation
-  ///
-  /// In en, this message translates to:
-  /// **'Create invitation'**
-  String get discInvite;
 
   /// Mobile discussions: Leave discussion
   ///
@@ -5504,30 +5456,6 @@ abstract class AppLocalizations {
   /// **'Worktree name'**
   String get discWorktreeName;
 
-  /// Mobile discussions: confirm button of the new discussion dialog
-  ///
-  /// In en, this message translates to:
-  /// **'Create'**
-  String get discCreate;
-
-  /// Mobile discussions: confirm button of the join-by-invite dialog
-  ///
-  /// In en, this message translates to:
-  /// **'Join'**
-  String get discJoinConfirm;
-
-  /// Mobile discussions: confirm button when turning on LAN sharing
-  ///
-  /// In en, this message translates to:
-  /// **'Share'**
-  String get discShareConfirm;
-
-  /// Mobile discussions: confirm button when turning off LAN sharing
-  ///
-  /// In en, this message translates to:
-  /// **'Stop'**
-  String get discUnshareConfirm;
-
   /// Mobile discussions: details section showing the summary an agent wrote
   ///
   /// In en, this message translates to:
@@ -5563,12 +5491,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'view only'**
   String get discGuest;
-
-  /// Mobile discussions: details action and dialog title for an invitation whose holder can only read
-  ///
-  /// In en, this message translates to:
-  /// **'Invite a viewer'**
-  String get discInviteGuest;
 
   /// Mobile discussions: shown in place of the input when this computer joined the discussion as a read-only viewer
   ///
@@ -6398,12 +6320,6 @@ abstract class AppLocalizations {
   /// **'Workspace'**
   String get quickCommandsSkillWorkspace;
 
-  /// Footer hint explaining that items can be reordered by long-pressing.
-  ///
-  /// In en, this message translates to:
-  /// **'Long-press to reorder'**
-  String get quickCommandsDragHint;
-
   /// Button label to reset custom command or skill ordering back to defaults.
   ///
   /// In en, this message translates to:
@@ -6517,6 +6433,60 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'From {project}'**
   String homeLinkedFromProject(String project);
+
+  /// Home bots card: collapsed drawer row showing how many standby bots are folded.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 other bot} other{{count} other bots}}'**
+  String botsOtherDrawer(int count);
+
+  /// Home bots drawer: compact session count on a standby bot card.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 chat} other{{count} chats}}'**
+  String botsChatCount(int count);
+
+  /// Action to create a new parallel chat session under a bot.
+  ///
+  /// In en, this message translates to:
+  /// **'New chat'**
+  String get botsNewParallelChat;
+
+  /// Action inside bot chat details to change the bound workspace.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch workspace'**
+  String get botsSwitchWorkspace;
+
+  /// Workspace picker option using the bot's configured default workspace.
+  ///
+  /// In en, this message translates to:
+  /// **'Default ({name})'**
+  String botsDefaultWorkspace(String name);
+
+  /// Workspace picker option letting the daemon pick a workspace automatically.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto workspace'**
+  String get botsAutoWorkspace;
+
+  /// Confirmation snackbar after switching a bot chat workspace.
+  ///
+  /// In en, this message translates to:
+  /// **'Workspace updated'**
+  String get botsWorkspaceUpdated;
+
+  /// Confirmation snackbar when switching a bot chat workspace during an active turn.
+  ///
+  /// In en, this message translates to:
+  /// **'Workspace updated; takes effect on next turn'**
+  String get botsWorkspacePending;
+
+  /// Tooltip for the live agent terminal button in the discussion room AppBar.
+  ///
+  /// In en, this message translates to:
+  /// **'Agent terminal'**
+  String get botsOpenTerminal;
 }
 
 class _AppLocalizationsDelegate

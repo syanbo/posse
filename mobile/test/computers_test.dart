@@ -15,7 +15,7 @@ String pairCode(String key, String endpoint) {
     'publicKeyB64': key,
     'v': 2,
   });
-  return 'orca://pair?code=${base64Url.encode(utf8.encode(json))}';
+  return 'posse://pair?code=${base64Url.encode(utf8.encode(json))}';
 }
 
 void main() {

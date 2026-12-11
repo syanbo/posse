@@ -44,7 +44,9 @@ class PairingOffer {
     var text = raw.trim();
     final uri = Uri.tryParse(text);
     if (uri != null &&
-        (uri.scheme == 'orca' || uri.queryParameters.containsKey('code'))) {
+        (uri.scheme == 'posse' ||
+            uri.scheme == 'orca' ||
+            uri.queryParameters.containsKey('code'))) {
       final code = uri.queryParameters['code'];
       if (code != null && code.isNotEmpty) text = code;
     }

@@ -769,16 +769,16 @@ void main() {
       );
       await tester.pumpAndSettle();
       final buttons = find.byType(IconButton);
-      final discussion = find.ancestor(
-        of: find.byReicon(Reicons.bot),
-        matching: buttons,
-      );
       final history = find.ancestor(
         of: find.byReicon(Reicons.clock),
         matching: buttons,
       );
-      expect(tester.getSize(discussion), tester.getSize(history));
-      expect(tester.getCenter(discussion).dy, tester.getCenter(history).dy);
+      final add = find.ancestor(
+        of: find.byReicon(Reicons.addCircle),
+        matching: buttons,
+      );
+      expect(tester.getSize(history), tester.getSize(add));
+      expect(tester.getCenter(history).dy, tester.getCenter(add).dy);
       pushCount = 0;
 
       // 点草稿发起异步 ensure，响应前先进入 posse 项目

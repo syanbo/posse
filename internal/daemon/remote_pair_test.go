@@ -112,7 +112,7 @@ func TestRemotePairFullFlowOrderingAndAuthURLRedaction(t *testing.T) {
 			pairCalls.Add(1)
 			_ = json.Unmarshal(raw, &gotPairParams)
 			return mobile.PairInfo{
-				URL:       "orca://pair?code=" + codeBeta,
+				URL:       "posse://pair?code=" + codeBeta,
 				Code:      codeBeta,
 				Endpoint:  mobile.RelayPlaceholderEndpoint,
 				PublicKey: pubBeta,

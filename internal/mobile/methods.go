@@ -139,6 +139,20 @@ type Terminal struct {
 	Tasks, Unread, BackgroundWait, Lost, Pinned, Parked, Lark bool
 	// Coordinator 是派发这个 worker 的终端 ID（与桌面 coordOf 同源），非 agent 派发为空。
 	Coordinator string
+	// DiscussionID 是该终端归属的机器人/讨论会话键；未固定（!Pinned）的后台 worker 不在项目工作区列表中重复露出。
+	DiscussionID string
+}
+
+// regularMobileTerminals 过滤掉未手动固定的机器人/讨论后台 worker 终端（与桌面端 splitWorkspaceSessions 同口径）。
+func regularMobileTerminals(ts []Terminal) []Terminal {
+	out := make([]Terminal, 0, len(ts))
+	for _, t := range ts {
+		if t.DiscussionID != "" && !t.Pinned {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
 }
 
 func ms(t time.Time) int64 {
@@ -286,11 +300,13 @@ func nilIfEmpty(s string) any {
 
 func worktreeRow(st State, w Workspace, now time.Time) map[string]any {
 	// liveTerminalCount 只数在跑的（Orca 协议的字段）；posseTerminalCount 连还没恢复的也算，
-	// 手机据此决定拉不拉这个工作区的会话列表，全是未恢复的终端时也能列出来
+	// 手机据此决定拉不拉这个工作区的会话列表，全是未恢复的终端时也能列出来。
+	// 未固定的机器人后台 worker 终端已收口到机器人会话内，不再计入项目工作区计数与状态。
+	regular := regularMobileTerminals(w.Terminals)
 	var agents []map[string]any
 	live, waiting, working, done := 0, false, false, false
 	var last time.Time
-	for _, t := range w.Terminals {
+	for _, t := range regular {
 		if t.Running {
 			live++
 		}
@@ -333,7 +349,7 @@ func worktreeRow(st State, w Workspace, now time.Time) map[string]any {
 	return map[string]any{
 		"worktreeId": worktreeID(w), "repoId": w.ProjectID, "repo": projectName(st, w.ProjectID),
 		"path": w.Path, "branch": w.Branch, "displayName": displayName(st, w),
-		"liveTerminalCount": live, "posseTerminalCount": len(w.Terminals), "hasAttachedPty": live > 0, "unread": false, "isPinned": false,
+		"liveTerminalCount": live, "posseTerminalCount": len(regular), "hasAttachedPty": live > 0, "unread": false, "isPinned": false,
 		"linkedPR": nil, "linkedIssue": nil, "linkedLinearIssue": nil, "linkedGitLabMR": nil, "linkedGitLabIssue": nil,
 		"status": status, "agents": agents, "isActive": false, "workspaceKind": kind,
 		"isMainWorktree": w.Kind == "main", "isWorktree": w.Kind == "worktree" || w.Attached, "isChat": w.Chat, "isArchived": false, "hasHostSidebarActivity": live > 0,
@@ -368,18 +384,19 @@ func (s *Server) sessionTabs(st State, w Workspace) map[string]any {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
 	now := time.Now()
+	regular := regularMobileTerminals(w.Terminals)
 	tabs := []map[string]any{}
 	var order []string
 	active := ""
-	for _, t := range w.Terminals {
+	for _, t := range regular {
 		if t.ID == ts.active {
 			active = t.ID
 		}
 	}
-	if active == "" && len(w.Terminals) > 0 {
-		active = w.Terminals[len(w.Terminals)-1].ID
+	if active == "" && len(regular) > 0 {
+		active = regular[len(regular)-1].ID
 	}
-	for _, t := range w.Terminals {
+	for _, t := range regular {
 		tab := map[string]any{
 			"type": "terminal", "id": surfaceID(t.ID), "title": tabTitle(t),
 			"parentTabId": parentTab(t.ID), "leafId": leafID(t.ID), "status": "ready",

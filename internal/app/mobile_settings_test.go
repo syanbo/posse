@@ -42,7 +42,7 @@ func TestSettingsWindowMobileNavigationAndLifecycle(t *testing.T) {
 	}
 
 	// 3. 离开手机页应释放 shown 与二维码位图
-	img, err := qrImage("orca://pair?code=test")
+	img, err := qrImage("posse://pair?code=test")
 	if err != nil {
 		t.Fatal(err)
 	}

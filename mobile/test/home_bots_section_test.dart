@@ -247,4 +247,132 @@ void main() {
     expect(find.text('Claude: 已完成分析'), findsOneWidget);
     expect(find.text('已归档讨论'), findsNothing);
   });
+
+  testWidgets(
+    'home bots card partitions >3 bots into active + collapsible drawer, lists parallel chats and creates new chat',
+    (tester) async {
+      final rpc = _BotHomeRpc((method, params) async {
+        if (method == 'bot.chat.list') {
+          return {
+            'self': 'me',
+            'seq': 5,
+            'items': [
+              {
+                'bot': {
+                  'id': 'b1',
+                  'name': '架构师',
+                  'description': '方案评审',
+                  'agent': 'claude',
+                  'defaultWorkspaceId': 'w1',
+                },
+                'chats': [
+                  {
+                    'key': 'dm_b1_1',
+                    'title': '重构认证',
+                    'projectName': 'posse',
+                    'workspaceId': 'w1',
+                    'msgSeq': 3,
+                    'active': 1,
+                    'last': {'body': '正在梳理鉴权流'},
+                  },
+                  {
+                    'key': 'dm_b1_2',
+                    'title': '数据库索引',
+                    'projectName': 'backend',
+                    'workspaceId': 'w2',
+                    'msgSeq': 1,
+                    'last': {'body': '建议加联合索引'},
+                  },
+                ],
+              },
+              {
+                'bot': {'id': 'b2', 'name': '前端', 'agent': 'codex'},
+              },
+              {
+                'bot': {'id': 'b3', 'name': '后端', 'agent': 'codex'},
+              },
+              {
+                'bot': {'id': 'b4', 'name': '测试官', 'agent': 'claude'},
+              },
+            ],
+            'unassignedLark': const <Object>[],
+          };
+        }
+        if (method == 'bot.chat.create') {
+          return {
+            'discussion': {
+              'key': 'dm_b1_new',
+              'title': '新并行会话',
+              'workspaceId': params['workspaceId'] ?? 'w1',
+            },
+          };
+        }
+        if (method == 'discussion.show') {
+          final key = params['discussion'] as String? ?? 'dm_b1_new';
+          return {
+            'discussion': {'key': key, 'title': '新并行会话', 'status': 'active'},
+            'messages': const <Object>[],
+            'members': const <Object>[],
+            'executions': const <Object>[],
+            'rev': 1,
+          };
+        }
+        return const {};
+      });
+
+      final model = _BotHomeModel(rpc)
+        ..worktrees = parseWorktrees([
+          {
+            'worktreeId': 'p1::w1',
+            'repo': 'posse',
+            'displayName': 'posse',
+            'path': '/Users/x/posse',
+            'isMainWorktree': true,
+          },
+          {
+            'worktreeId': 'p2::w2',
+            'repo': 'backend',
+            'displayName': 'backend',
+            'path': '/Users/x/backend',
+            'isMainWorktree': true,
+          },
+        ]);
+
+      await tester.pumpWidget(_wrap(model));
+      await tester.pumpAndSettle();
+
+      // 超过 3 个机器人：活跃区仅展示活跃的架构师及其两条并行会话，其余 3 个折叠进底部抽屉
+      expect(find.text('重构认证'), findsOneWidget);
+      expect(find.text('数据库索引'), findsOneWidget);
+      expect(find.byKey(const ValueKey('home-bots-drawer')), findsOneWidget);
+      expect(find.text('其他 3 个机器人'), findsOneWidget);
+      expect(find.text('测试官'), findsNothing);
+
+      // 展开抽屉看到其余 3 个机器人卡片
+      await tester.tap(find.byKey(const ValueKey('home-bots-drawer')));
+      await tester.pumpAndSettle();
+      expect(find.text('前端'), findsOneWidget);
+      expect(find.text('后端'), findsOneWidget);
+      expect(find.text('测试官'), findsOneWidget);
+
+      // 点架构师的 + 新建并行会话，选择 backend 工作项目调用 bot.chat.create
+      await tester.tap(find.byKey(const ValueKey('home-bot-new-b1')));
+      await tester.pumpAndSettle();
+      expect(find.text('新建并行会话'), findsOneWidget);
+      await tester.tap(find.text('backend').last);
+      await tester.pumpAndSettle();
+      expect(
+        rpc.calls.any(
+          (c) =>
+              c.$1 == 'bot.chat.create' &&
+              c.$2['id'] == 'b1' &&
+              c.$2['workspaceId'] == 'w2',
+        ),
+        isTrue,
+      );
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+    },
+  );
 }

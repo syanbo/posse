@@ -225,6 +225,7 @@ func (h mobileHost) State() mobile.State {
 		}
 	}
 	workerTitles, workerCoords, _ := d.store.WorkerMeta(termIDs)
+	discMeta := d.discussionTerminals()
 	larkIDs := d.larkTerminalIDs()
 	// 和桌面侧栏一样：有进行中的任务、又阻塞在 posse task wait 上或停着，是在等派出去的任务
 	coordinating := map[string]bool{}
@@ -278,6 +279,7 @@ func (h mobileHost) State() mobile.State {
 				Pinned:         v.pinned,
 				Lark:           larkIDs[s.ID],
 				Coordinator:    workerCoords[s.ID],
+				DiscussionID:   discMeta[s.ID].DiscussionID,
 			})
 		}
 		// 还没恢复或已固定休眠的终端也列出来，按 ID 去重；lost 点开时拉起，parked 须经 terminal.resume 显式唤醒。
@@ -290,7 +292,7 @@ func (h mobileHost) State() mobile.State {
 			mw.Terminals = append(mw.Terminals, mobile.Terminal{
 				ID: t.ID, Title: title, Agent: t.Agent, SessionID: t.SessionID, CreatedAt: t.CreatedAt,
 				Lost: t.State == "lost", Pinned: t.Pinned, Parked: t.State == "parked", Lark: larkIDs[t.ID],
-				Coordinator: workerCoords[t.ID],
+				Coordinator: workerCoords[t.ID], DiscussionID: discMeta[t.ID].DiscussionID,
 			})
 		}
 		if len(lost[w.ID]) > 0 {

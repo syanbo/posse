@@ -624,7 +624,7 @@ void main() {
     tester,
   ) async {
     final code =
-        'orca://pair?code=${base64Url.encode(utf8.encode(jsonEncode({'deviceToken': 't', 'endpoint': 'ws://a:1', 'publicKeyB64': 'k1', 'v': 2})))}';
+        'posse://pair?code=${base64Url.encode(utf8.encode(jsonEncode({'deviceToken': 't', 'endpoint': 'ws://a:1', 'publicKeyB64': 'k1', 'v': 2})))}';
     final offer = PairingOffer.parse(code);
     SharedPreferences.setMockInitialValues({
       'usage.cache.${computerId(offer)}': jsonEncode({

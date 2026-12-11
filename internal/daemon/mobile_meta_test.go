@@ -53,7 +53,7 @@ func TestDesktopCallMobilePairNeverCachesOrReplaysSecret(t *testing.T) {
 	srv := rpc.NewServer()
 	srv.Handle("mobile.pair", func(ctx context.Context, raw json.RawMessage) (any, error) {
 		return map[string]any{
-			"url":      "orca://pair?code=DUMMY_SECRET_TOKEN_XYZ",
+			"url":      "posse://pair?code=DUMMY_SECRET_TOKEN_XYZ",
 			"code":     "DUMMY_SECRET_TOKEN_XYZ",
 			"endpoint": "ws://100.64.0.9:6788",
 		}, nil

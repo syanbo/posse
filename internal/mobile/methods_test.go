@@ -146,3 +146,27 @@ func TestSessionTabsCoordinatorIdAndVersion(t *testing.T) {
 		t.Fatalf("worker tab missing coordinatorId=t1: %+v", res2["tabs"])
 	}
 }
+
+// 机器人/讨论后台 worker 终端未固定时不进入手机端项目工作区计数与会话列表，固定后仍保留。
+func TestDiscussionWorkerHiddenUnlessPinned(t *testing.T) {
+	srv := &Server{tabs: map[string]*tabState{}}
+	w := Workspace{ID: "w1", ProjectID: "p1", Terminals: []Terminal{
+		{ID: "t_regular", Title: "普通会话", Agent: "claude", Running: true},
+		{ID: "t_bot_bg", Title: "机器人后台", Agent: "codex", Running: true, DiscussionID: "d_1"},
+		{ID: "t_bot_pin", Title: "已固定机器人", Agent: "codex", Running: true, DiscussionID: "d_2", Pinned: true},
+	}}
+	row := worktreeRow(State{}, w, time.Now())
+	if row["liveTerminalCount"] != 2 || row["posseTerminalCount"] != 2 {
+		t.Fatalf("counts = live:%v posse:%v, want 2/2", row["liveTerminalCount"], row["posseTerminalCount"])
+	}
+	res := srv.sessionTabs(State{}, w)
+	tabs := res["tabs"].([]map[string]any)
+	if len(tabs) != 2 {
+		t.Fatalf("tabs len = %d, want 2: %+v", len(tabs), tabs)
+	}
+	for _, tab := range tabs {
+		if tab["terminal"] == "t_bot_bg" {
+			t.Fatalf("unpinned discussion worker leaked into sessionTabs: %+v", tabs)
+		}
+	}
+}

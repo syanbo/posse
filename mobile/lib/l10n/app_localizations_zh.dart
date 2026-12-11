@@ -1640,9 +1640,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get keysEsc => 'Esc：中断、退出';
 
   @override
-  String get keysExit => '退出 agent（/exit）';
-
-  @override
   String get keysImage => '发送文件（照片、视频、文件）';
 
   @override
@@ -2325,9 +2322,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get terminalKeyClear => '清空';
 
   @override
-  String get terminalNoAgent => '这个终端里没有在运行的 agent';
-
-  @override
   String get terminalNotInWorkspace => '这个文件不在当前工作区里，手机上打不开';
 
   @override
@@ -2659,12 +2653,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get discTitle => '机器人';
 
   @override
-  String get discNew => '新建对话';
-
-  @override
-  String get discJoin => '加入讨论';
-
-  @override
   String get discEmpty => '还没有机器人，请在电脑端创建';
 
   @override
@@ -2706,9 +2694,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get discClose => '关闭';
-
-  @override
-  String get discInviteCode => '邀请';
 
   @override
   String get discSearch => '搜索消息';
@@ -2793,15 +2778,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get discPeople => '参与的人';
-
-  @override
-  String get discShare => '在局域网分享';
-
-  @override
-  String get discUnshare => '停止局域网分享';
-
-  @override
-  String get discInvite => '生成邀请';
 
   @override
   String get discLeave => '退出讨论';
@@ -3073,18 +3049,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get discWorktreeName => 'worktree 名称';
 
   @override
-  String get discCreate => '创建';
-
-  @override
-  String get discJoinConfirm => '加入';
-
-  @override
-  String get discShareConfirm => '分享';
-
-  @override
-  String get discUnshareConfirm => '停止分享';
-
-  @override
   String get discSummary => '摘要';
 
   @override
@@ -3102,9 +3066,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get discGuest => '只读';
-
-  @override
-  String get discInviteGuest => '邀请只读访客';
 
   @override
   String get discGuestNote => '你是以只读身份加入的，不能在这里发言。';
@@ -3552,9 +3513,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get quickCommandsSkillWorkspace => '工作区';
 
   @override
-  String get quickCommandsDragHint => '长按拖动排序';
-
-  @override
   String get quickCommandsResetOrder => '恢复默认';
 
   @override
@@ -3618,4 +3576,37 @@ class AppLocalizationsZh extends AppLocalizations {
   String homeLinkedFromProject(String project) {
     return '来自 $project';
   }
+
+  @override
+  String botsOtherDrawer(int count) {
+    return '其他 $count 个机器人';
+  }
+
+  @override
+  String botsChatCount(int count) {
+    return '$count 条会话';
+  }
+
+  @override
+  String get botsNewParallelChat => '新建并行会话';
+
+  @override
+  String get botsSwitchWorkspace => '切换工作项目';
+
+  @override
+  String botsDefaultWorkspace(String name) {
+    return '默认（$name）';
+  }
+
+  @override
+  String get botsAutoWorkspace => '自动选择工作项目';
+
+  @override
+  String get botsWorkspaceUpdated => '已切换工作项目';
+
+  @override
+  String get botsWorkspacePending => '已切换工作项目，当前轮次结束后生效';
+
+  @override
+  String get botsOpenTerminal => 'Agent 终端';
 }

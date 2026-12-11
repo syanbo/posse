@@ -35,7 +35,7 @@ void main() {
     final code = base64Url
         .encode(utf8.encode(jsonEncode(payload)))
         .replaceAll('=', '');
-    final offer = PairingOffer.parse('orca://pair?code=$code');
+    final offer = PairingOffer.parse('posse://pair?code=$code');
     expect(offer.endpoint, 'ws://127.0.0.1:6788');
     expect(offer.dialUrls, [
       'ws://127.0.0.1:6788',
@@ -43,6 +43,8 @@ void main() {
       'wss://tun.example/posse',
     ]);
     expect(offer.deviceToken, 'tok');
+    // 兼容旧版桌面端生成的 orca:// 配对码
+    expect(PairingOffer.parse('orca://pair?code=$code').deviceToken, 'tok');
   });
 
   test('happy eyeballs keeps the first ready handshake', () async {

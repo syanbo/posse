@@ -71,6 +71,22 @@ String discFormatDuration(Duration d) {
   return m == 0 ? '${hours}h' : '${hours}h ${m}m';
 }
 
+/// 从 bot.chat.list 的单项提取该机器人的全部并行 1:1 会话：
+/// 优先读 chats 数组（按最近活跃倒序），旧桌面端仅返回 directChat 时优雅回退。
+List<DiscJson> botChatsOf(DiscJson item) {
+  final list = discList(
+    item['chats'],
+  ).where((c) => discText(c, 'key').isNotEmpty).toList();
+  if (list.isNotEmpty) return list;
+  final dm = discMap(item['directChat']);
+  if (dm.isNotEmpty && discText(dm, 'key').isNotEmpty) return [dm];
+  return const [];
+}
+
+/// 讨论的紧凑工作项目名（优先 projectName）。
+String botChatWorkspaceLabel(DiscJson disc) =>
+    discText(disc, 'projectName').trim();
+
 /// 消息窗口与讨论版本分开：读旧历史时只更新状态，不把新增消息拼到旧页后面。
 class DiscussionState extends ChangeNotifier {
   DiscussionState(this.call, this.room);

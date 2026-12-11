@@ -136,6 +136,26 @@ extension _DetailsViews on _DiscussionRoomState {
                       ),
                     ),
                   ),
+                  if (editable &&
+                      (discText(disc, 'botId').isNotEmpty ||
+                          discText(disc, 'botRoleId').isNotEmpty) &&
+                      widget.api.model.worktrees.any((w) => !w.isChat))
+                    RowTile(
+                      leading: ReiconView(
+                        Reicons.folder,
+                        size: Ic.medium,
+                        color: c.muted,
+                      ),
+                      title: Text(l.botsSwitchWorkspace),
+                      trailing: Text(
+                        botChatWorkspaceLabel(disc).isEmpty
+                            ? l.botsAutoWorkspace
+                            : botChatWorkspaceLabel(disc),
+                        style: TextStyle(fontSize: Fs.small, color: c.muted),
+                      ),
+                      chevron: true,
+                      onTap: () => unawaited(switchBotWorkspace(sheet)),
+                    ),
                 ],
               ),
               if (discText(disc, 'summary').isNotEmpty)

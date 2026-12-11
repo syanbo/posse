@@ -1092,6 +1092,102 @@ class _DiscussionRoomState extends State<DiscussionRoom>
     }
   }
 
+  /// 是否为机器人管理的会话（1:1 机器人直聊或单机器人飞书群分身）。
+  bool get isBotManagedRoom {
+    final disc = state.discussion;
+    if (discText(disc, 'botId').isNotEmpty ||
+        discText(disc, 'botRoleId').isNotEmpty) {
+      return true;
+    }
+    if (disc['lark'] == true) {
+      final ms = activeMembers;
+      return ms.length == 1 && discText(ms.first, 'botId').isNotEmpty;
+    }
+    return false;
+  }
+
+  /// 返回当前机器人会话中本机存活的后台 worker 成员（用于顶栏一键切终端）。
+  DiscJson? liveBotWorkerMember() {
+    if (!isBotManagedRoom) return null;
+    for (final m in activeMembers) {
+      if (!discMine(m, widget.self)) continue;
+      final wid = discText(m, 'worker');
+      final wsId = discText(m, 'workspaceId');
+      if (wid.isEmpty || wsId.isEmpty) continue;
+      if (['gone', 'shell', null].contains(state.live[wid])) continue;
+      return m;
+    }
+    return null;
+  }
+
+  /// 切换当前机器人并行会话绑定的工作项目/工作区（调用 bot.chat.workspace）。
+  Future<void> switchBotWorkspace(BuildContext hostContext) async {
+    final l = hostContext.l10n;
+    final c = PosseColors.of(hostContext);
+    final worktrees = widget.api.model.worktrees
+        .where((w) => !w.isChat)
+        .toList();
+    if (worktrees.isEmpty) return;
+    final curWsId = discText(state.discussion, 'workspaceId');
+    final picked = await showModalBottomSheet<String>(
+      context: hostContext,
+      showDragHandle: true,
+      builder: (sheetCtx) {
+        return SafeArea(
+          child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.only(bottom: 16),
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                child: Text(
+                  l.botsSwitchWorkspace,
+                  style: TextStyle(
+                    fontSize: Fs.title,
+                    fontWeight: Fw.bold,
+                    color: c.text,
+                  ),
+                ),
+              ),
+              for (final w in worktrees)
+                ListTile(
+                  leading: ReiconView(
+                    Reicons.folder,
+                    size: Ic.medium,
+                    color: w.workspaceId == curWsId ? c.accent : c.muted,
+                  ),
+                  title: Text(worktreeLabel(w, l)),
+                  trailing: w.workspaceId == curWsId
+                      ? ReiconView(Reicons.check, size: Ic.small, color: c.accent)
+                      : null,
+                  onTap: () => Navigator.of(sheetCtx).pop(w.workspaceId),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+    if (picked == null || picked.isEmpty || picked == curWsId) return;
+    try {
+      final res = await widget.api.callRpc('bot.chat.workspace', {
+        'discussion': widget.room,
+        'workspaceId': picked,
+      });
+      await state.poll();
+      if (!hostContext.mounted) return;
+      final pending = res['pending'] == true;
+      ScaffoldMessenger.of(hostContext).showSnackBar(
+        SnackBar(
+          content: Text(
+            pending ? l.botsWorkspacePending : l.botsWorkspaceUpdated,
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) setState(() => error = e);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
@@ -1137,6 +1233,41 @@ class _DiscussionRoomState extends State<DiscussionRoom>
         : AppBar(
             title: Text(title.isEmpty ? l.discTitle : title),
             actions: [
+              if (liveBotWorkerMember() case final liveMem?)
+                Builder(
+                  builder: (_) {
+                    final st = state.live[discText(liveMem, 'worker')];
+                    final dotColor = st == 'waiting'
+                        ? c.honey
+                        : st == 'working'
+                        ? c.accent
+                        : null;
+                    return IconButton(
+                      key: const ValueKey('disc-topbar-terminal'),
+                      tooltip: l.botsOpenTerminal,
+                      onPressed: () => worker(liveMem),
+                      icon: Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          const ReiconView(Reicons.terminal),
+                          if (dotColor != null)
+                            Positioned(
+                              right: -2,
+                              top: -2,
+                              child: Container(
+                                width: 7,
+                                height: 7,
+                                decoration: BoxDecoration(
+                                  color: dotColor,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
               if (writable &&
                   (discText(state.discussion, 'botId').isNotEmpty ||
                       discText(state.discussion, 'botRoleId').isNotEmpty ||

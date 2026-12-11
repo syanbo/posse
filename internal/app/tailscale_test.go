@@ -88,7 +88,7 @@ func TestTailscaleToggleAndPairRefresh(t *testing.T) {
 		"mobile.pair": func(ctx context.Context, raw json.RawMessage) (any, error) {
 			pairCalled.Add(1)
 			return map[string]any{
-				"url":      "orca://pair?code=abc",
+				"url":      "posse://pair?code=abc",
 				"code":     "abc",
 				"endpoint": "ws://100.64.0.9:6789",
 			}, nil
@@ -340,7 +340,7 @@ func TestTailscaleSelectedAddressTracksIPAndResetsOnOffline(t *testing.T) {
 			mu.Lock()
 			pairAddrs = append(pairAddrs, p.Address)
 			mu.Unlock()
-			return map[string]any{"url": "orca://pair?code=x", "code": "x", "endpoint": "ws://127.0.0.1:6789"}, nil
+			return map[string]any{"url": "posse://pair?code=x", "code": "x", "endpoint": "ws://127.0.0.1:6789"}, nil
 		},
 		"mobile.devices": func(ctx context.Context, raw json.RawMessage) (any, error) {
 			return []mobileDevice{}, nil
@@ -426,7 +426,7 @@ func TestTailscaleDefersPairRefreshWhilePairInFlight(t *testing.T) {
 				close(firstStarted)
 				<-releaseFirst
 			}
-			return map[string]any{"url": "orca://pair?code=x", "code": "x", "endpoint": "ws://127.0.0.1:6789"}, nil
+			return map[string]any{"url": "posse://pair?code=x", "code": "x", "endpoint": "ws://127.0.0.1:6789"}, nil
 		},
 		"mobile.devices": func(ctx context.Context, raw json.RawMessage) (any, error) {
 			return []mobileDevice{}, nil
@@ -487,7 +487,7 @@ func TestTailscaleColdRestartBuiltInAddressFallbackAndUpgradeRetry(t *testing.T)
 			mu.Lock()
 			pairAddrs = append(pairAddrs, p.Address)
 			mu.Unlock()
-			return map[string]any{"url": "orca://pair?code=x", "code": "x", "endpoint": "ws://127.0.0.1:6789"}, nil
+			return map[string]any{"url": "posse://pair?code=x", "code": "x", "endpoint": "ws://127.0.0.1:6789"}, nil
 		},
 		"mobile.devices": func(ctx context.Context, raw json.RawMessage) (any, error) {
 			return []mobileDevice{}, nil
@@ -560,7 +560,7 @@ func TestTailscaleOldDowngradeInvalidatesInFlightPairAndShowsFallbackError(t *te
 			if n == 1 {
 				close(firstStarted)
 				<-releaseFirst
-				return map[string]any{"url": "orca://pair?code=stale", "code": "stale", "endpoint": "ws://100.64.0.9:6789"}, nil
+				return map[string]any{"url": "posse://pair?code=stale", "code": "stale", "endpoint": "ws://100.64.0.9:6789"}, nil
 			}
 			// 模拟回退到自动后无可用局域网/Tailscale 地址
 			return nil, rpc.Errorf(rpc.CodeInternal, "no LAN or Tailscale address found; connect to a network first")
@@ -578,7 +578,7 @@ func TestTailscaleOldDowngradeInvalidatesInFlightPairAndShowsFallbackError(t *te
 	a.state.MobileAddressBuiltIn = true
 	a.mobile = mobileView{
 		shown:    true,
-		url:      "orca://pair?code=old",
+		url:      "posse://pair?code=old",
 		code:     "old",
 		endpoint: "ws://100.64.0.9:6789",
 		tailscale: tailscaleView{

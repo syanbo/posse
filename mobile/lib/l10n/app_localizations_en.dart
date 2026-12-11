@@ -1720,9 +1720,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get keysEsc => 'Esc: interrupt, exit';
 
   @override
-  String get keysExit => 'Exit Agent (/exit)';
-
-  @override
   String get keysImage => 'Send File (photos, videos, files)';
 
   @override
@@ -2447,9 +2444,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get terminalKeyClear => 'Clear';
 
   @override
-  String get terminalNoAgent => 'No agent is running in this terminal';
-
-  @override
   String get terminalNotInWorkspace =>
       'This file isn’t in the current workspace and can’t be opened on the phone';
 
@@ -2814,12 +2808,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get discTitle => 'Bots';
 
   @override
-  String get discNew => 'New chat';
-
-  @override
-  String get discJoin => 'Join discussion';
-
-  @override
   String get discEmpty => 'No bots yet. Create one on your Mac.';
 
   @override
@@ -2861,9 +2849,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get discClose => 'Close';
-
-  @override
-  String get discInviteCode => 'Invitation';
 
   @override
   String get discSearch => 'Search messages';
@@ -2948,15 +2933,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get discPeople => 'People';
-
-  @override
-  String get discShare => 'Share on LAN';
-
-  @override
-  String get discUnshare => 'Stop LAN sharing';
-
-  @override
-  String get discInvite => 'Create invitation';
 
   @override
   String get discLeave => 'Leave discussion';
@@ -3235,18 +3211,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get discWorktreeName => 'Worktree name';
 
   @override
-  String get discCreate => 'Create';
-
-  @override
-  String get discJoinConfirm => 'Join';
-
-  @override
-  String get discShareConfirm => 'Share';
-
-  @override
-  String get discUnshareConfirm => 'Stop';
-
-  @override
   String get discSummary => 'Summary';
 
   @override
@@ -3264,9 +3228,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get discGuest => 'view only';
-
-  @override
-  String get discInviteGuest => 'Invite a viewer';
 
   @override
   String get discGuestNote => 'You joined as a viewer and can’t post here.';
@@ -3744,9 +3705,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get quickCommandsSkillWorkspace => 'Workspace';
 
   @override
-  String get quickCommandsDragHint => 'Long-press to reorder';
-
-  @override
   String get quickCommandsResetOrder => 'Reset';
 
   @override
@@ -3810,4 +3768,50 @@ class AppLocalizationsEn extends AppLocalizations {
   String homeLinkedFromProject(String project) {
     return 'From $project';
   }
+
+  @override
+  String botsOtherDrawer(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count other bots',
+      one: '1 other bot',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String botsChatCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count chats',
+      one: '1 chat',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get botsNewParallelChat => 'New chat';
+
+  @override
+  String get botsSwitchWorkspace => 'Switch workspace';
+
+  @override
+  String botsDefaultWorkspace(String name) {
+    return 'Default ($name)';
+  }
+
+  @override
+  String get botsAutoWorkspace => 'Auto workspace';
+
+  @override
+  String get botsWorkspaceUpdated => 'Workspace updated';
+
+  @override
+  String get botsWorkspacePending =>
+      'Workspace updated; takes effect on next turn';
+
+  @override
+  String get botsOpenTerminal => 'Agent terminal';
 }

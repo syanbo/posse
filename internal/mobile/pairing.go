@@ -680,7 +680,7 @@ func (p *pairing) remove(id string) ([]string, error) {
 	return removed, nil
 }
 
-// offerCode 是二维码里 orca://pair?code= 后面的部分（前缀和字段沿用 Orca 协议的配对码），base64url 不补位。
+// offerCode 是二维码里 posse://pair?code= 后面的部分，base64url 不补位。
 // endpoints 是手机并发握手用的地址列表，主 endpoint 放在第一位。
 func offerCode(endpoint string, endpoints []string, token string, pub [32]byte, deviceID string) string {
 	b, _ := json.Marshal(map[string]any{

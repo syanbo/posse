@@ -40,6 +40,12 @@ class WorktreeRow {
   /// 桌面侧栏给项目设的图标：文字或 emoji，或者一张图片的文件名（经 posse.projectIcon 取）。都空是默认的文件夹。
   final String iconText;
   final String iconImage;
+
+  /// 剥离 `<projectId>::` 前缀后的原始工作区 ID（供 bot.chat.create / bot.chat.workspace 等接口使用）。
+  String get workspaceId {
+    final idx = id.indexOf('::');
+    return idx >= 0 ? id.substring(idx + 2) : id;
+  }
 }
 
 class SessionTab {

@@ -11,7 +11,7 @@ import 'package:posse_mobile/workspace/workspace.dart';
 void main() {
   test('a pairing url or raw code connects once; other codes do not', () {
     final code = _pairCode();
-    final url = 'orca://pair?code=$code';
+    final url = 'posse://pair?code=$code';
     expect(_run(url), [url]);
     expect(_run('  $url  '), [url]);
     expect(_run(code), [code]);
@@ -22,10 +22,10 @@ void main() {
 
     final watched = _watch();
     watched.onCode('https://example.com?code=nope');
-    watched.onCode('orca://pair?code=$code');
-    watched.onCode('orca://pair?code=$code');
+    watched.onCode('posse://pair?code=$code');
+    watched.onCode('posse://pair?code=$code');
     watched.onCode(_pairCode(token: 'other'));
-    expect(watched.connected, ['orca://pair?code=$code']);
+    expect(watched.connected, ['posse://pair?code=$code']);
     expect(watched.stops, 1);
   });
 

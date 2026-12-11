@@ -24,7 +24,11 @@
   "chatCompactBodyGeneral": "{agent} will summarize the conversation so far to free up context.",
   "@chatCompactBodyGeneral": {
     "description": "Chat: confirmation when the context window percentage is unknown.",
-    "placeholders": {"agent": {"type": "String"}}
+    "placeholders": {
+      "agent": {
+        "type": "String"
+      }
+    }
   },
   "chatCompactBody": "{percent}% of the context is used. {agent} will condense the conversation so far into a summary (/compact) to make room to keep going.",
   "@chatCompactBody": {
@@ -2335,10 +2339,6 @@
   "@keysEsc": {
     "description": "Key bar settings: built-in Esc key."
   },
-  "keysExit": "Exit Agent (/exit)",
-  "@keysExit": {
-    "description": "Key bar settings: built-in Exit key."
-  },
   "keysImage": "Send File (photos, videos, files)",
   "@keysImage": {
     "description": "Key bar settings: built-in Send File key."
@@ -2975,11 +2975,17 @@
     "description": "Settings › Notifications: note when push is working."
   },
   "settingsPushBadge": "App Icon Badge",
-  "@settingsPushBadge": {"description": "Settings \u203a Notifications: independent app icon badge switch."},
+  "@settingsPushBadge": {
+    "description": "Settings › Notifications: independent app icon badge switch."
+  },
   "settingsPushOldRelay": "Relay doesn’t support badge-only updates yet. Update or reconnect.",
-  "@settingsPushOldRelay": {"description": "Settings \u203a Notifications: relay does not support badge-only pushes."},
+  "@settingsPushOldRelay": {
+    "description": "Settings › Notifications: relay does not support badge-only pushes."
+  },
   "settingsPushSystemSettings": "Open System Settings",
-  "@settingsPushSystemSettings": {"description": "Settings \u203a Notifications: open the iOS notification settings."},
+  "@settingsPushSystemSettings": {
+    "description": "Settings › Notifications: open the iOS notification settings."
+  },
   "settingsPushTitle": "Notifications",
   "@settingsPushTitle": {
     "description": "Settings: section title for push notifications."
@@ -3279,10 +3285,6 @@
   "@terminalKeyClear": {
     "description": "Terminal key bar: key cap of the key that clears the input."
   },
-  "terminalNoAgent": "No agent is running in this terminal",
-  "@terminalNoAgent": {
-    "description": "Terminal: notice after tapping Exit with no agent running."
-  },
   "terminalNotInWorkspace": "This file isn’t in the current workspace and can’t be opened on the phone",
   "@terminalNotInWorkspace": {
     "description": "Terminal: notice after tapping a path outside the workspace."
@@ -3549,13 +3551,21 @@
     "description": "Plan Usage: Codex usage is being read."
   },
   "usageQueryDisabled": "Online queries are off. Showing the last reading.",
-  "@usageQueryDisabled": {"description": "Plan Usage: Codex online queries are disabled on the computer."},
+  "@usageQueryDisabled": {
+    "description": "Plan Usage: Codex online queries are disabled on the computer."
+  },
   "usageCodexLoginRequired": "On your computer, run codex login and sign in with ChatGPT, then refresh usage.",
-  "@usageCodexLoginRequired": {"description": "Plan Usage: Codex login is missing, expired or unsupported; directs the user to log in again."},
+  "@usageCodexLoginRequired": {
+    "description": "Plan Usage: Codex login is missing, expired or unsupported; directs the user to log in again."
+  },
   "usageCodexFileStorageRequired": "Codex usage requires file login storage. Set cli_auth_credentials_store to file on your computer, then run codex login again.",
-  "@usageCodexFileStorageRequired": {"description": "Plan Usage: Codex keyring, auto and ephemeral credential storage cannot be read."},
+  "@usageCodexFileStorageRequired": {
+    "description": "Plan Usage: Codex keyring, auto and ephemeral credential storage cannot be read."
+  },
   "usageCodexDetailsFailed": "Usage updated, but reset card details couldn’t be read. Showing the last card reading; try refreshing later.",
-  "@usageCodexDetailsFailed": {"description": "Plan Usage: main Codex usage succeeded but reset credit details failed."},
+  "@usageCodexDetailsFailed": {
+    "description": "Plan Usage: main Codex usage succeeded but reset credit details failed."
+  },
   "usageCodexReadFailed": "Couldn’t update Codex usage. Try again later.",
   "@usageCodexReadFailed": {
     "description": "Plan Usage: Codex usage read failed; previous readings remain visible if available."
@@ -3767,14 +3777,6 @@
   "@discTitle": {
     "description": "Mobile bots list title and toolbar button tooltip."
   },
-  "discNew": "New chat",
-  "@discNew": {
-    "description": "Mobile bots: New chat"
-  },
-  "discJoin": "Join discussion",
-  "@discJoin": {
-    "description": "Mobile discussions: Join discussion"
-  },
   "discEmpty": "No bots yet. Create one on your Mac.",
   "@discEmpty": {
     "description": "Mobile bots: empty state text"
@@ -3830,10 +3832,6 @@
   "discClose": "Close",
   "@discClose": {
     "description": "Mobile discussions: Close"
-  },
-  "discInviteCode": "Invitation",
-  "@discInviteCode": {
-    "description": "Mobile discussions: Invitation"
   },
   "discSearch": "Search messages",
   "@discSearch": {
@@ -3946,18 +3944,6 @@
   "discPeople": "People",
   "@discPeople": {
     "description": "Mobile discussions: People"
-  },
-  "discShare": "Share on LAN",
-  "@discShare": {
-    "description": "Mobile discussions: Share on LAN"
-  },
-  "discUnshare": "Stop LAN sharing",
-  "@discUnshare": {
-    "description": "Mobile discussions: Stop LAN sharing"
-  },
-  "discInvite": "Create invitation",
-  "@discInvite": {
-    "description": "Mobile discussions: Create invitation"
   },
   "discLeave": "Leave discussion",
   "@discLeave": {
@@ -4337,22 +4323,6 @@
   "@discWorktreeName": {
     "description": "Mobile discussions: label of the new worktree's name on the agent member page"
   },
-  "discCreate": "Create",
-  "@discCreate": {
-    "description": "Mobile discussions: confirm button of the new discussion dialog"
-  },
-  "discJoinConfirm": "Join",
-  "@discJoinConfirm": {
-    "description": "Mobile discussions: confirm button of the join-by-invite dialog"
-  },
-  "discShareConfirm": "Share",
-  "@discShareConfirm": {
-    "description": "Mobile discussions: confirm button when turning on LAN sharing"
-  },
-  "discUnshareConfirm": "Stop",
-  "@discUnshareConfirm": {
-    "description": "Mobile discussions: confirm button when turning off LAN sharing"
-  },
   "discSummary": "Summary",
   "@discSummary": {
     "description": "Mobile discussions: details section showing the summary an agent wrote"
@@ -4376,10 +4346,6 @@
   "discGuest": "view only",
   "@discGuest": {
     "description": "Mobile discussions: tag after the name of a person who joined, or asks to join, as a read-only viewer"
-  },
-  "discInviteGuest": "Invite a viewer",
-  "@discInviteGuest": {
-    "description": "Mobile discussions: details action and dialog title for an invitation whose holder can only read"
   },
   "discGuestNote": "You joined as a viewer and can’t post here.",
   "@discGuestNote": {
@@ -4997,10 +4963,6 @@
   "@quickCommandsSkillWorkspace": {
     "description": "Badge label for a skill discovered in the workspace or user directory."
   },
-  "quickCommandsDragHint": "Long-press to reorder",
-  "@quickCommandsDragHint": {
-    "description": "Footer hint explaining that items can be reordered by long-pressing."
-  },
   "quickCommandsResetOrder": "Reset",
   "@quickCommandsResetOrder": {
     "description": "Button label to reset custom command or skill ordering back to defaults."
@@ -5099,5 +5061,56 @@
         "type": "String"
       }
     }
+  },
+  "botsOtherDrawer": "{count, plural, =1{1 other bot} other{{count} other bots}}",
+  "@botsOtherDrawer": {
+    "description": "Home bots card: collapsed drawer row showing how many standby bots are folded.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "botsChatCount": "{count, plural, =1{1 chat} other{{count} chats}}",
+  "@botsChatCount": {
+    "description": "Home bots drawer: compact session count on a standby bot card.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "botsNewParallelChat": "New chat",
+  "@botsNewParallelChat": {
+    "description": "Action to create a new parallel chat session under a bot."
+  },
+  "botsSwitchWorkspace": "Switch workspace",
+  "@botsSwitchWorkspace": {
+    "description": "Action inside bot chat details to change the bound workspace."
+  },
+  "botsDefaultWorkspace": "Default ({name})",
+  "@botsDefaultWorkspace": {
+    "description": "Workspace picker option using the bot's configured default workspace.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "botsAutoWorkspace": "Auto workspace",
+  "@botsAutoWorkspace": {
+    "description": "Workspace picker option letting the daemon pick a workspace automatically."
+  },
+  "botsWorkspaceUpdated": "Workspace updated",
+  "@botsWorkspaceUpdated": {
+    "description": "Confirmation snackbar after switching a bot chat workspace."
+  },
+  "botsWorkspacePending": "Workspace updated; takes effect on next turn",
+  "@botsWorkspacePending": {
+    "description": "Confirmation snackbar when switching a bot chat workspace during an active turn."
+  },
+  "botsOpenTerminal": "Agent terminal",
+  "@botsOpenTerminal": {
+    "description": "Tooltip for the live agent terminal button in the discussion room AppBar."
   }
 }

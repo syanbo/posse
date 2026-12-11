@@ -225,7 +225,7 @@ class _PairScreenState extends State<PairScreen> {
                 maxLines: 6,
                 style: mono(Fs.small, color: c.text),
                 decoration: const InputDecoration(
-                  hintText: 'orca://pair?code=…',
+                  hintText: 'posse://pair?code=…',
                 ),
               ),
               const SizedBox(height: 10),
@@ -563,13 +563,20 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
 
   int _botDisplayRowCount() {
     if (model.botChatsMode) {
+      final (hot, standby) = _partitionHomeBots(model.botChatItems);
       var count = 0;
-      for (final item in model.botChatItems) {
+      for (final item in hot) {
         count++;
+        final chats = botChatsOf(item);
+        if (chats.length > 1) count += chats.length;
         for (final g in discList(item['larkGroups'])) {
           final d = discMap(g['discussion']);
           if (d.isNotEmpty && discText(d, 'key').isNotEmpty) count++;
         }
+      }
+      if (standby.isNotEmpty) {
+        count++;
+        if (_botDrawerExpanded) count += (standby.length + 1) ~/ 2;
       }
       return count + model.botOrphanLark.length;
     }
@@ -760,6 +767,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   }
 
   var _openingBot = false;
+  var _botDrawerExpanded = false;
+  final _pinnedHotBots = <String>{};
 
   Future<void> _openBotsList(BuildContext context) async {
     _closeSwipe();
@@ -785,17 +794,24 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     if (mounted) unawaited(model.refreshBotChats());
   }
 
-  Future<void> _openBotDirect(BuildContext context, DiscJson item) async {
+  Future<void> _openBotDirect(
+    BuildContext context,
+    DiscJson item, {
+    bool pinHot = false,
+  }) async {
     if (_openingBot) return;
-    final dm = discMap(item['directChat']);
-    if (dm.isNotEmpty && discText(dm, 'key').isNotEmpty) {
-      await _openDiscussionRoom(context, dm);
-      return;
-    }
     final bot = discMap(item['bot']).isNotEmpty
         ? discMap(item['bot'])
         : discMap(item['role']);
     final id = discText(bot, 'id');
+    if (pinHot && id.isNotEmpty && !_pinnedHotBots.contains(id)) {
+      setState(() => _pinnedHotBots.add(id));
+    }
+    final chats = botChatsOf(item);
+    if (chats.isNotEmpty) {
+      await _openDiscussionRoom(context, chats.first);
+      return;
+    }
     if (id.isEmpty) return;
     final startRpc = model.rpc;
     if (startRpc == null) return;
@@ -810,6 +826,39 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           !identical(model.rpc, startRpc) ||
           discText(disc, 'key').isEmpty) {
         return;
+      }
+      await _openDiscussionRoom(context, disc);
+    } catch (error) {
+      if (!context.mounted || !identical(model.rpc, startRpc)) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(friendlyError(error, l))));
+    } finally {
+      _openingBot = false;
+    }
+  }
+
+  Future<void> _createBotParallelChat(
+    BuildContext context,
+    DiscJson item,
+  ) async {
+    if (_openingBot) return;
+    final bot = discMap(item['bot']).isNotEmpty
+        ? discMap(item['bot'])
+        : discMap(item['role']);
+    final id = discText(bot, 'id');
+    if (id.isEmpty) return;
+    final startRpc = model.rpc;
+    if (startRpc == null) return;
+    _openingBot = true;
+    final l = context.l10n;
+    try {
+      final disc = await createBotParallelChat(context, model, bot);
+      if (!context.mounted || !identical(model.rpc, startRpc) || disc == null) {
+        return;
+      }
+      if (!_pinnedHotBots.contains(id)) {
+        setState(() => _pinnedHotBots.add(id));
       }
       await _openDiscussionRoom(context, disc);
     } catch (error) {
@@ -977,12 +1026,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                             ],
                           ),
                         ),
-                      IconButton(
-                        tooltip: l.discTitle,
-                        visualDensity: VisualDensity.compact,
-                        onPressed: () => unawaited(_openBotsList(context)),
-                        icon: const ReiconView(Reicons.bot),
-                      ),
                       IconButton(
                         tooltip: l.homeHistoryTip,
                         visualDensity: VisualDensity.compact,
@@ -1282,18 +1325,123 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     return discInt(disc, 'msgSeq') > read;
   }
 
+  static const _botSplitThreshold = 3;
+
+  ({
+    bool unread,
+    bool waiting,
+    bool working,
+    bool hasChildren,
+    DateTime? latestAt,
+  })
+  _botItemStats(DiscJson item) {
+    var unread = false;
+    var waiting = false;
+    var working = false;
+    DateTime? latestAt;
+    final chats = botChatsOf(item);
+    final groups = <DiscJson>[];
+    for (final g in discList(item['larkGroups'])) {
+      final d = discMap(g['discussion']);
+      if (d.isNotEmpty && discText(d, 'key').isNotEmpty) groups.add(d);
+    }
+    void accum(DiscJson d) {
+      if (discInt(d, 'questions') > 0) waiting = true;
+      if (discInt(d, 'active') > 0) working = true;
+      if (_discUnread(d)) unread = true;
+      final last = discMap(d['last']);
+      final raw = discText(last, 'createdAt').isNotEmpty
+          ? discText(last, 'createdAt')
+          : discText(d, 'createdAt');
+      final at = DateTime.tryParse(raw);
+      if (at != null && (latestAt == null || at.isAfter(latestAt!))) {
+        latestAt = at;
+      }
+    }
+
+    for (final ch in chats) {
+      accum(ch);
+    }
+    for (final gd in groups) {
+      accum(gd);
+    }
+    return (
+      unread: unread,
+      waiting: waiting,
+      working: working,
+      hasChildren: chats.isNotEmpty || groups.isNotEmpty,
+      latestAt: latestAt,
+    );
+  }
+
+  /// 对齐桌面端方案 C：不超过 3 个机器人直接平铺；超过 3 个时将有未读/待确认/工作中/手动点开的留在活跃区，
+  /// 全部静默时兜底保留最近活跃的前 3 个，其余收拢至底部折叠抽屉。
+  (List<DiscJson>, List<DiscJson>) _partitionHomeBots(List<DiscJson> items) {
+    if (items.length <= _botSplitThreshold) return (items, const []);
+    final stats = <int, ({bool unread, bool waiting, bool working, bool hasChildren, DateTime? latestAt})>{};
+    final hotIdx = <int>{};
+    for (var i = 0; i < items.length; i++) {
+      final st = _botItemStats(items[i]);
+      stats[i] = st;
+      final bot = discMap(items[i]['bot']).isNotEmpty
+          ? discMap(items[i]['bot'])
+          : discMap(items[i]['role']);
+      final id = discText(bot, 'id');
+      if (st.unread ||
+          st.waiting ||
+          st.working ||
+          (id.isNotEmpty && _pinnedHotBots.contains(id))) {
+        hotIdx.add(i);
+      }
+    }
+    if (hotIdx.isEmpty) {
+      final order = List<int>.generate(items.length, (i) => i);
+      order.sort((a, b) {
+        final sa = stats[a]!;
+        final sb = stats[b]!;
+        if (sa.hasChildren != sb.hasChildren) return sa.hasChildren ? -1 : 1;
+        final ta = sa.latestAt;
+        final tb = sb.latestAt;
+        if (ta != null && tb != null) {
+          final cmp = tb.compareTo(ta);
+          if (cmp != 0) return cmp;
+        } else if (ta != null || tb != null) {
+          return ta != null ? -1 : 1;
+        }
+        return a.compareTo(b);
+      });
+      for (final idx in order.take(_botSplitThreshold)) {
+        hotIdx.add(idx);
+      }
+    }
+    final hot = <DiscJson>[];
+    final standby = <DiscJson>[];
+    for (var i = 0; i < items.length; i++) {
+      if (hotIdx.contains(i)) {
+        hot.add(items[i]);
+      } else {
+        standby.add(items[i]);
+      }
+    }
+    return (hot, standby);
+  }
+
   AgentState _botsState() {
+    var hasWorking = false;
     var hasUnread = false;
     bool checkDisc(DiscJson disc) {
       if (disc.isEmpty || discText(disc, 'key').isEmpty) return false;
       if (discInt(disc, 'questions') > 0) return true;
+      if (discInt(disc, 'active') > 0) hasWorking = true;
       if (_discUnread(disc)) hasUnread = true;
       return false;
     }
 
     if (model.botChatsMode) {
       for (final item in model.botChatItems) {
-        if (checkDisc(discMap(item['directChat']))) return AgentState.waiting;
+        for (final ch in botChatsOf(item)) {
+          if (checkDisc(ch)) return AgentState.waiting;
+        }
         for (final g in discList(item['larkGroups'])) {
           if (checkDisc(discMap(g['discussion']))) return AgentState.waiting;
         }
@@ -1307,6 +1455,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         if (checkDisc(item)) return AgentState.waiting;
       }
     }
+    if (hasWorking) return AgentState.working;
     return hasUnread ? AgentState.unread : AgentState.none;
   }
 
@@ -1318,14 +1467,24 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     var count = 0;
     if (model.botChatsMode) {
       count = model.botChatItems.length + model.botOrphanLark.length;
-      for (final item in model.botChatItems) {
-        rows.add(_homeBotRow(context, item));
+      final (hot, standby) = _partitionHomeBots(model.botChatItems);
+      for (final item in hot) {
+        final chats = botChatsOf(item);
+        rows.add(_homeBotRow(context, item, chats: chats));
+        if (chats.length > 1) {
+          for (final ch in chats) {
+            rows.add(_homeBotChatSubRow(context, ch));
+          }
+        }
         for (final g in discList(item['larkGroups'])) {
           final d = discMap(g['discussion']);
           if (d.isNotEmpty && discText(d, 'key').isNotEmpty) {
             rows.add(_homeBotGroupRow(context, g));
           }
         }
+      }
+      if (standby.isNotEmpty) {
+        rows.add(_homeBotStandbyDrawer(context, standby));
       }
       for (final o in model.botOrphanLark) {
         rows.add(_homeLegacyDiscRow(context, o));
@@ -1357,30 +1516,61 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     ];
   }
 
-  Widget _homeBotRow(BuildContext context, DiscJson item) {
+  Widget _homeBotWorkspacePill(PosseColors c, String label) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+    decoration: BoxDecoration(
+      color: c.wash,
+      borderRadius: BorderRadius.circular(Rd.small),
+    ),
+    child: Text(
+      label,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(fontSize: Fs.tiny, color: c.muted),
+    ),
+  );
+
+  Widget _homeBotRow(
+    BuildContext context,
+    DiscJson item, {
+    required List<DiscJson> chats,
+  }) {
     final c = PosseColors.of(context);
     final l = context.l10n;
     final bot = discMap(item['bot']).isNotEmpty
         ? discMap(item['bot'])
         : discMap(item['role']);
-    final dm = discMap(item['directChat']);
-    final hasDm = dm.isNotEmpty && discText(dm, 'key').isNotEmpty;
+    final botId = discText(bot, 'id');
+    final multi = chats.length > 1;
+    final dm = chats.isNotEmpty ? chats.first : <String, Object?>{};
+    final hasDm = dm.isNotEmpty;
     final last = hasDm ? discMap(dm['last']) : <String, Object?>{};
-    final unread = hasDm && _discUnread(dm);
-    final questions = hasDm && discInt(dm, 'questions') > 0;
+    final unread = !multi && hasDm && _discUnread(dm);
+    final anyUnread = chats.any(_discUnread);
+    final questions = !multi && hasDm && discInt(dm, 'questions') > 0;
+    final working = !multi && hasDm && discInt(dm, 'active') > 0;
     final larkDmName = discText(item, 'larkDmAppName');
     final agentName = discText(bot, 'agent');
+    final wsLabel = !multi && hasDm ? botChatWorkspaceLabel(dm) : '';
     final body = discText(last, 'body').replaceAll('\n', ' ');
     final desc = discText(bot, 'description');
-    final preview = questions
+    final preview = multi
+        ? (desc.isNotEmpty
+              ? '${l.botsChatCount(chats.length)} · $desc'
+              : l.botsChatCount(chats.length))
+        : questions
         ? l.discWaiting
         : body.isNotEmpty
         ? body
         : desc.isNotEmpty
         ? desc
         : l.botStartChat;
-    final state = questions
+    final state = multi
+        ? AgentState.none
+        : questions
         ? AgentState.waiting
+        : working
+        ? AgentState.working
         : unread
         ? AgentState.unread
         : AgentState.none;
@@ -1394,6 +1584,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             dimension: _sessionTile,
             child: ReiconView(Reicons.bot, size: Ic.medium, color: c.accent),
           );
+    final boldName = multi ? anyUnread : unread;
     final titleWidget = agentName.isEmpty && larkDmName.isNotEmpty
         ? Row(
             children: [
@@ -1402,7 +1593,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                   discText(bot, 'name'),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontWeight: unread ? Fw.bold : Fw.medium),
+                  style: TextStyle(fontWeight: boldName ? Fw.bold : Fw.medium),
                 ),
               ),
               const SizedBox(width: 6),
@@ -1421,23 +1612,316 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           )
         : Text(
             discText(bot, 'name'),
-            style: TextStyle(fontWeight: unread ? Fw.bold : Fw.medium),
+            style: TextStyle(fontWeight: boldName ? Fw.bold : Fw.medium),
+          );
+    final subtitleWidget = wsLabel.isNotEmpty
+        ? Row(
+            children: [
+              _homeBotWorkspacePill(c, wsLabel),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  preview,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: questions ? c.honey : null),
+                ),
+              ),
+            ],
+          )
+        : Text(
+            preview,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: questions ? c.honey : null),
+          );
+    final newBtn = botId.isEmpty
+        ? null
+        : IconButton(
+            key: ValueKey('home-bot-new-$botId'),
+            tooltip: l.botsNewParallelChat,
+            padding: const EdgeInsets.all(6),
+            constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+            onPressed: () => unawaited(_createBotParallelChat(context, item)),
+            icon: ReiconView(Reicons.add, size: Ic.small, color: c.muted),
+          );
+    final trailingWidget = state == AgentState.none
+        ? newBtn
+        : Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _botStateTrailing(context, state),
+              if (newBtn != null) ...[const SizedBox(width: 2), newBtn],
+            ],
           );
     return RowTile(
       indent: _dividerInset - 14,
       highlight: false,
+      chevron: false,
       leading: leading,
       title: titleWidget,
-      subtitle: Text(
-        preview,
+      subtitle: subtitleWidget,
+      trailing: trailingWidget,
+      onTap: () => unawaited(_openBotDirect(context, item)),
+    );
+  }
+
+  Widget _homeBotChatSubRow(BuildContext context, DiscJson chat) {
+    final c = PosseColors.of(context);
+    final l = context.l10n;
+    final last = discMap(chat['last']);
+    final unread = _discUnread(chat);
+    final questions = discInt(chat, 'questions') > 0;
+    final working = discInt(chat, 'active') > 0;
+    final wsLabel = botChatWorkspaceLabel(chat);
+    final body = discText(last, 'body').replaceAll('\n', ' ');
+    final preview = questions ? l.discWaiting : body;
+    final state = questions
+        ? AgentState.waiting
+        : working
+        ? AgentState.working
+        : unread
+        ? AgentState.unread
+        : AgentState.none;
+    return RowTile(
+      indent: _dividerInset,
+      highlight: false,
+      leading: SizedBox(
+        width: 18,
+        height: 18,
+        child: Center(
+          child: Container(
+            width: 5,
+            height: 5,
+            decoration: BoxDecoration(
+              color: unread || questions || working ? c.accent : c.faint,
+              shape: BoxShape.circle,
+            ),
+          ),
+        ),
+      ),
+      title: Text(
+        discText(chat, 'title'),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
-        style: TextStyle(color: questions ? c.honey : null),
+        style: TextStyle(
+          fontSize: Fs.small,
+          fontWeight: unread ? Fw.bold : Fw.medium,
+        ),
       ),
+      subtitle: wsLabel.isNotEmpty || preview.isNotEmpty
+          ? Row(
+              children: [
+                if (wsLabel.isNotEmpty) ...[
+                  _homeBotWorkspacePill(c, wsLabel),
+                  const SizedBox(width: 6),
+                ],
+                Expanded(
+                  child: Text(
+                    preview,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: questions ? c.honey : null),
+                  ),
+                ),
+              ],
+            )
+          : null,
       trailing: state == AgentState.none
           ? null
           : _botStateTrailing(context, state),
-      onTap: () => unawaited(_openBotDirect(context, item)),
+      onTap: () => unawaited(_openDiscussionRoom(context, chat)),
+    );
+  }
+
+  Widget _homeBotStandbyDrawer(BuildContext context, List<DiscJson> standby) {
+    final c = PosseColors.of(context);
+    final l = context.l10n;
+    final previewCount = standby.length > 4 ? 4 : standby.length;
+    const avatarSize = 20.0;
+    const step = 13.0;
+    final stackWidth = previewCount == 0
+        ? 0.0
+        : avatarSize + (previewCount - 1) * step;
+
+    Widget miniAvatar(DiscJson item) {
+      final bot = discMap(item['bot']).isNotEmpty
+          ? discMap(item['bot'])
+          : discMap(item['role']);
+      final agentName = discText(bot, 'agent');
+      return Container(
+        width: avatarSize,
+        height: avatarSize,
+        decoration: BoxDecoration(
+          color: c.card,
+          shape: BoxShape.circle,
+          border: Border.all(color: c.card, width: 1.5),
+        ),
+        child: ClipOval(
+          child: agentName.isNotEmpty
+              ? AgentTile(agent: agentName, size: avatarSize - 3)
+              : Container(
+                  color: c.wash,
+                  alignment: Alignment.center,
+                  child: ReiconView(
+                    Reicons.bot,
+                    size: Ic.glyph,
+                    color: c.accent,
+                  ),
+                ),
+        ),
+      );
+    }
+
+    Widget standbyCard(DiscJson item) {
+      final bot = discMap(item['bot']).isNotEmpty
+          ? discMap(item['bot'])
+          : discMap(item['role']);
+      final botId = discText(bot, 'id');
+      final agentName = discText(bot, 'agent');
+      final chats = botChatsOf(item);
+      final desc = discText(bot, 'description');
+      final sub = chats.isNotEmpty
+          ? l.botsChatCount(chats.length)
+          : (desc.isNotEmpty ? desc : l.botStartChat);
+      return Expanded(
+        child: Material(
+          key: ValueKey('home-bot-standby-$botId'),
+          color: c.wash,
+          borderRadius: BorderRadius.circular(Rd.button),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(Rd.button),
+            onTap: () =>
+                unawaited(_openBotDirect(context, item, pinHot: true)),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(Rd.button),
+                border: Border.all(color: c.line, width: 0.5),
+              ),
+              child: Row(
+                children: [
+                  agentName.isNotEmpty
+                      ? AgentTile(agent: agentName, size: Ic.medium)
+                      : ReiconView(Reicons.bot, size: Ic.small, color: c.accent),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          discText(bot, 'name'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: Fs.small,
+                            fontWeight: Fw.medium,
+                            color: c.text,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          sub,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: Fs.tiny,
+                            color: c.muted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 6, 14, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Material(
+            key: const ValueKey('home-bots-drawer'),
+            color: c.wash,
+            borderRadius: BorderRadius.circular(Rd.button),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(Rd.button),
+              onTap: () =>
+                  setState(() => _botDrawerExpanded = !_botDrawerExpanded),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(Rd.button),
+                  border: Border.all(color: c.line, width: 0.5),
+                ),
+                child: Row(
+                  children: [
+                    if (previewCount > 0) ...[
+                      SizedBox(
+                        width: stackWidth,
+                        height: avatarSize,
+                        child: Stack(
+                          children: [
+                            for (var i = 0; i < previewCount; i++)
+                              Positioned(
+                                left: i * step,
+                                child: miniAvatar(standby[i]),
+                              ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                    Expanded(
+                      child: Text(
+                        l.botsOtherDrawer(standby.length),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: Fs.small,
+                          color: c.muted,
+                        ),
+                      ),
+                    ),
+                    ReiconView(
+                      _botDrawerExpanded
+                          ? Reicons.chevronDown
+                          : Reicons.chevronRight,
+                      size: Ic.small,
+                      color: c.faint,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (_botDrawerExpanded) ...[
+            const SizedBox(height: 8),
+            for (var i = 0; i < standby.length; i += 2) ...[
+              if (i > 0) const SizedBox(height: 6),
+              Row(
+                children: [
+                  standbyCard(standby[i]),
+                  const SizedBox(width: 6),
+                  if (i + 1 < standby.length)
+                    standbyCard(standby[i + 1])
+                  else
+                    const Expanded(child: SizedBox()),
+                ],
+              ),
+            ],
+          ],
+        ],
+      ),
     );
   }
 

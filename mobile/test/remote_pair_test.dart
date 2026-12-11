@@ -33,7 +33,7 @@ String _makeOfferCode({
     'publicKeyB64': publicKeyB64,
   };
   final raw = base64Url.encode(utf8.encode(jsonEncode(payload))).replaceAll('=', '');
-  return 'orca://pair?code=$raw';
+  return 'posse://pair?code=$raw';
 }
 
 typedef _RpcResponder = Future<void> Function(

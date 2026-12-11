@@ -8,10 +8,92 @@ import '../protocol/rpc.dart';
 import '../ui/loading.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
+import '../workspace/models.dart';
 import 'api.dart';
 import 'models.dart';
 import 'room.dart';
 import '../ui/reicon.dart';
+
+String _pickerWorktreeLabel(WorktreeRow row) {
+  if (row.repo.isEmpty || row.name == row.repo) return row.name;
+  return '${row.repo} / ${row.name}';
+}
+
+/// 为指定机器人选择工作项目并创建一条新的并行 1:1 会话（bot.chat.create）。
+/// 取消选择返回 null；若当前无非草稿工作区则直接按默认工作区创建。
+Future<DiscJson?> createBotParallelChat(
+  BuildContext context,
+  PosseAppModel model,
+  DiscJson bot,
+) async {
+  final botId = discText(bot, 'id');
+  if (botId.isEmpty) return null;
+  final worktrees = model.worktrees.where((w) => !w.isChat).toList();
+  String? pickedWs = '';
+  if (worktrees.isNotEmpty) {
+    final l = context.l10n;
+    final c = PosseColors.of(context);
+    final defWsId = discText(bot, 'defaultWorkspaceId');
+    final defRow = defWsId.isEmpty
+        ? null
+        : worktrees.where((w) => w.workspaceId == defWsId).firstOrNull;
+    final defLabel = defRow != null
+        ? l.botsDefaultWorkspace(_pickerWorktreeLabel(defRow))
+        : l.botsAutoWorkspace;
+    pickedWs = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetCtx) {
+        return SafeArea(
+          child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.only(bottom: 16),
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                child: Text(
+                  l.botsNewParallelChat,
+                  style: TextStyle(
+                    fontSize: Fs.title,
+                    fontWeight: Fw.bold,
+                    color: c.text,
+                  ),
+                ),
+              ),
+              ListTile(
+                key: const ValueKey('bot-new-chat-default-ws'),
+                leading: ReiconView(
+                  Reicons.bot,
+                  size: Ic.medium,
+                  color: c.accent,
+                ),
+                title: Text(defLabel),
+                onTap: () => Navigator.of(sheetCtx).pop(''),
+              ),
+              for (final w in worktrees)
+                ListTile(
+                  leading: ReiconView(
+                    Reicons.folder,
+                    size: Ic.medium,
+                    color: c.muted,
+                  ),
+                  title: Text(_pickerWorktreeLabel(w)),
+                  onTap: () => Navigator.of(sheetCtx).pop(w.workspaceId),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+    if (pickedWs == null || !context.mounted) return null;
+  }
+  final res = await DiscussionApi(model).callRpc('bot.chat.create', {
+    'id': botId,
+    if (pickedWs.isNotEmpty) 'workspaceId': pickedWs,
+  });
+  final disc = discMap(res['discussion']);
+  return discText(disc, 'key').isEmpty ? null : disc;
+}
 
 class DiscussionsScreen extends StatefulWidget {
   const DiscussionsScreen({
@@ -97,7 +179,9 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
             }
 
             for (final it in bots) {
-              await readKey(discMap(it['directChat']));
+              for (final chat in botChatsOf(it)) {
+                await readKey(chat);
+              }
               for (final g in discList(it['larkGroups'])) {
                 await readKey(discMap(g['discussion']));
               }
@@ -157,9 +241,9 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
 
   Future<void> openBotDirect(DiscJson item) async {
     if (openingBot) return;
-    final dm = discMap(item['directChat']);
-    if (dm.isNotEmpty && discText(dm, 'key').isNotEmpty) {
-      await open(dm);
+    final chats = botChatsOf(item);
+    if (chats.isNotEmpty) {
+      await open(chats.first);
       return;
     }
     final bot = discMap(item['bot']).isNotEmpty
@@ -172,6 +256,24 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
       final res = await api.callRpc('bot.chat.open', {'id': id});
       final disc = discMap(res['discussion']);
       if (!mounted || discText(disc, 'key').isEmpty) return;
+      await open(disc);
+    } catch (e) {
+      if (mounted) setState(() => error = e);
+    } finally {
+      openingBot = false;
+    }
+  }
+
+  Future<void> newBotChat(DiscJson item) async {
+    if (openingBot) return;
+    final bot = discMap(item['bot']).isNotEmpty
+        ? discMap(item['bot'])
+        : discMap(item['role']);
+    if (discText(bot, 'id').isEmpty) return;
+    openingBot = true;
+    try {
+      final disc = await createBotParallelChat(context, widget.model, bot);
+      if (!mounted || disc == null) return;
       await open(disc);
     } catch (e) {
       if (mounted) setState(() => error = e);
@@ -301,19 +403,41 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
     );
   }
 
+  Widget _workspacePill(PosseColors c, String label) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+    decoration: BoxDecoration(
+      color: c.wash,
+      borderRadius: BorderRadius.circular(Rd.small),
+    ),
+    child: Text(
+      label,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(fontSize: Fs.tiny, color: c.muted),
+    ),
+  );
+
   Widget botRow(DiscJson item) {
     final c = PosseColors.of(context);
     final l = context.l10n;
     final role = discMap(item['bot']).isNotEmpty
         ? discMap(item['bot'])
         : discMap(item['role']);
-    final dm = discMap(item['directChat']);
-    final hasDm = dm.isNotEmpty && discText(dm, 'key').isNotEmpty;
+    final botId = discText(role, 'id');
+    final chats = botChatsOf(item);
+    final multi = chats.length > 1;
+    final dm = chats.isNotEmpty ? chats.first : <String, Object?>{};
+    final hasDm = dm.isNotEmpty;
     final last = hasDm ? discMap(dm['last']) : <String, Object?>{};
     final read = hasDm ? (reads[discText(dm, 'key')] ?? 0) : 0;
-    final unread = hasDm && discInt(dm, 'msgSeq') > read;
-    final questions = hasDm && discInt(dm, 'questions') > 0;
+    final unread =
+        !multi && hasDm && discInt(dm, 'msgSeq') > read;
+    final anyUnread = chats.any(
+      (ch) => discInt(ch, 'msgSeq') > (reads[discText(ch, 'key')] ?? 0),
+    );
+    final questions = !multi && hasDm && discInt(dm, 'questions') > 0;
     final larkDmName = discText(item, 'larkDmAppName');
+    final wsLabel = !multi && hasDm ? botChatWorkspaceLabel(dm) : '';
     final body = discText(last, 'body').replaceAll('\n', ' ');
     final desc = discText(role, 'description');
     final preview = questions
@@ -328,7 +452,7 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
       onTap: () => openBotDirect(item),
       highlightColor: c.wash,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 12, 14, 12),
+        padding: const EdgeInsets.fromLTRB(16, 12, 8, 12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -344,7 +468,9 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: Fs.body,
-                            fontWeight: unread ? Fw.bold : Fw.medium,
+                            fontWeight: (multi ? anyUnread : unread)
+                                ? Fw.bold
+                                : Fw.medium,
                             color: c.text,
                           ),
                         ),
@@ -370,47 +496,160 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
                             ),
                           ),
                         ),
+                      if (multi)
+                        Padding(
+                          padding: const EdgeInsets.only(left: 6),
+                          child: _workspacePill(
+                            c,
+                            l.botsChatCount(chats.length),
+                          ),
+                        ),
                     ],
                   ),
                 ),
-                if (hasDm) ...[
+                if (!multi && hasDm) ...[
                   const SizedBox(width: 8),
                   Text(
                     stamp(last),
                     style: TextStyle(fontSize: Fs.small, color: c.faint),
                   ),
                 ],
+                if (botId.isNotEmpty)
+                  IconButton(
+                    key: ValueKey('disc-bot-new-$botId'),
+                    tooltip: l.botsNewParallelChat,
+                    padding: const EdgeInsets.all(6),
+                    constraints: const BoxConstraints(
+                      minWidth: 32,
+                      minHeight: 32,
+                    ),
+                    onPressed: () => unawaited(newBotChat(item)),
+                    icon: ReiconView(
+                      Reicons.add,
+                      size: Ic.small,
+                      color: c.muted,
+                    ),
+                  ),
               ],
             ),
-            const SizedBox(height: 4),
+            if (!multi) ...[
+              const SizedBox(height: 4),
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: Row(
+                  children: [
+                    if (wsLabel.isNotEmpty) ...[
+                      _workspacePill(c, wsLabel),
+                      const SizedBox(width: 6),
+                    ],
+                    Expanded(
+                      child: Text(
+                        preview,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: Fs.small,
+                          height: Lh.body,
+                          color: questions ? c.honey : c.muted,
+                        ),
+                      ),
+                    ),
+                    if (unread)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 8),
+                        child: Container(
+                          width: 8,
+                          height: 8,
+                          decoration: BoxDecoration(
+                            color: c.accent,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget botChatRow(DiscJson chat) {
+    final c = PosseColors.of(context);
+    final l = context.l10n;
+    final key = discText(chat, 'key');
+    final last = discMap(chat['last']);
+    final read = reads[key] ?? 0;
+    final unread = discInt(chat, 'msgSeq') > read;
+    final questions = discInt(chat, 'questions') > 0;
+    final wsLabel = botChatWorkspaceLabel(chat);
+    final body = discText(last, 'body').replaceAll('\n', ' ');
+    final preview = questions ? l.discWaiting : body;
+    return InkWell(
+      onTap: () => open(chat),
+      highlightColor: c.wash,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(32, 8, 14, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
             Row(
               children: [
                 Expanded(
                   child: Text(
-                    preview,
-                    maxLines: 2,
+                    discText(chat, 'title'),
+                    maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: Fs.small,
-                      height: Lh.body,
-                      color: questions ? c.honey : c.muted,
+                      fontWeight: unread ? Fw.bold : Fw.medium,
+                      color: c.text,
                     ),
                   ),
                 ),
-                if (unread)
-                  Padding(
-                    padding: const EdgeInsets.only(left: 8),
-                    child: Container(
-                      width: 8,
-                      height: 8,
-                      decoration: BoxDecoration(
-                        color: c.accent,
-                        shape: BoxShape.circle,
+                const SizedBox(width: 8),
+                Text(
+                  stamp(last),
+                  style: TextStyle(fontSize: Fs.tiny, color: c.faint),
+                ),
+              ],
+            ),
+            if (wsLabel.isNotEmpty || preview.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Row(
+                children: [
+                  if (wsLabel.isNotEmpty) ...[
+                    _workspacePill(c, wsLabel),
+                    const SizedBox(width: 6),
+                  ],
+                  Expanded(
+                    child: Text(
+                      preview,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: Fs.small,
+                        color: questions ? c.honey : c.muted,
                       ),
                     ),
                   ),
-              ],
-            ),
+                  if (unread)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 8),
+                      child: Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          color: c.accent,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
           ],
         ),
       ),
@@ -481,6 +720,12 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
     if (botMode) {
       for (final item in botItems) {
         botEntries.add(botRow(item));
+        final chats = botChatsOf(item);
+        if (chats.length > 1) {
+          for (final ch in chats) {
+            botEntries.add(botChatRow(ch));
+          }
+        }
         for (final g in discList(item['larkGroups'])) {
           final d = discMap(g['discussion']);
           if (d.isNotEmpty && discText(d, 'key').isNotEmpty) {

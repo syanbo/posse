@@ -52,7 +52,7 @@ func TestHostMobileTabControlViewOnlyAndCleanup(t *testing.T) {
 					ep = "ws://" + mp.Address + ":6788"
 				}
 				return client.MobilePairResult{
-					URL:       "orca://pair?code=REMOTE_CODE_" + mp.Address,
+					URL:       "posse://pair?code=REMOTE_CODE_" + mp.Address,
 					Code:      "REMOTE_CODE_" + mp.Address,
 					Endpoint:  ep,
 					Endpoints: []string{ep},
@@ -187,7 +187,7 @@ func TestHostMobilePollReadOnlyStaleConfirmAndDialogReopenRace(t *testing.T) {
 			case "mobile.pair":
 				pairCalls.Add(1)
 				return client.MobilePairResult{
-					URL: "orca://pair?code=CODE1", Code: "CODE1",
+					URL: "posse://pair?code=CODE1", Code: "CODE1",
 					Endpoint: "ws://100.64.0.9:6788", Locals: []string{"100.64.0.9"},
 				}, nil
 			case "mobile.devices":

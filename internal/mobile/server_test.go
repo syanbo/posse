@@ -393,7 +393,7 @@ func TestPhoneSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(info.URL, "orca://pair?code=") {
+	if !strings.HasPrefix(info.URL, "posse://pair?code=") {
 		t.Fatalf("url %s", info.URL)
 	}
 	p := dialPhone(t, srv, info)

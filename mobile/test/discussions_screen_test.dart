@@ -1119,4 +1119,129 @@ void main() {
     await t.pumpAndSettle();
     model.dispose();
   });
+
+  testWidgets(
+    'room renders streaming draft, topbar live worker terminal button, and switches bot workspace',
+    (t) async {
+      final rpc = DiscRpc();
+      String? switchedWs;
+      rpc.handler = (method, params) async {
+        if (method == 'discussion.show') {
+          return {
+            'discussion': {
+              'key': 'self/d_bot',
+              'title': '架构师',
+              'status': 'active',
+              'botId': 'bot_arch',
+              'projectName': 'posse',
+              'workspaceId': 'w1',
+              'rev': 2,
+              'msgSeq': 1,
+            },
+            'live': {'term_worker_1': 'working'},
+            'progress': {
+              'ex_1': {
+                'stage': 'responding',
+                'draft': '这是正在流式输出的回复草稿',
+              },
+            },
+            'members': [
+              {
+                'id': 'mb_1',
+                'name': '架构师',
+                'agent': 'claude',
+                'botId': 'bot_arch',
+                'worker': 'term_worker_1',
+                'workspaceId': 'w1',
+                'owner': 'self',
+              },
+            ],
+            'messages': [
+              {
+                'id': 'm1',
+                'seq': 1,
+                'kind': 'chat',
+                'authorName': '我',
+                'body': '分析下方案',
+                'createdAt': '2026-12-11T08:00:00Z',
+              },
+            ],
+            'executions': [
+              {
+                'id': 'ex_1',
+                'message': 'm1',
+                'member': 'mb_1',
+                'memberName': '架构师',
+                'agent': 'claude',
+                'state': 'running',
+                'owner': 'self',
+              },
+            ],
+            'more': false,
+            'moreAfter': false,
+          };
+        }
+        if (method == 'bot.chat.workspace') {
+          switchedWs = params['workspaceId'] as String?;
+          return {'pending': false};
+        }
+        return {};
+      };
+
+      final model = DiscModel(rpc)
+        ..worktrees = [
+          const WorktreeRow(
+            id: 'p1::w1',
+            repo: 'posse',
+            name: 'posse',
+            path: '/posse',
+            branch: 'main',
+            live: 0,
+            isMain: true,
+          ),
+          const WorktreeRow(
+            id: 'p2::w2',
+            repo: 'backend',
+            name: 'backend',
+            path: '/backend',
+            branch: 'main',
+            live: 0,
+            isMain: true,
+          ),
+        ];
+
+      await t.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: DiscussionRoom(
+            api: DiscussionApi(model),
+            room: 'self/d_bot',
+            self: 'self',
+          ),
+        ),
+      );
+      await settle(t);
+
+      // 流式草稿和顶栏 Agent 终端快捷按钮均可见
+      expect(find.text('这是正在流式输出的回复草稿'), findsOneWidget);
+      expect(find.byKey(const ValueKey('disc-topbar-terminal')), findsOneWidget);
+
+      // 打开详情页点击切换工作项目并选择 backend（应传原始 workspaceId w2）
+      await t.tap(find.byTooltip('讨论详情'));
+      await settle(t);
+      expect(find.text('切换工作项目'), findsOneWidget);
+      await t.tap(find.text('切换工作项目'));
+      await settle(t);
+      await t.tap(find.text('backend'));
+      await settle(t);
+      expect(switchedWs, 'w2');
+
+      await t.pumpWidget(const SizedBox());
+      await settle(t);
+      model.dispose();
+    },
+  );
 }

@@ -98,7 +98,7 @@ type PairOptions struct {
 
 // PairInfo 是给界面和 CLI 显示的配对信息。
 type PairInfo struct {
-	URL        string    `json:"url"` // orca://pair?code=…，二维码内容
+	URL        string    `json:"url"` // posse://pair?code=…，二维码内容
 	Code       string    `json:"code"`
 	Endpoint   string    `json:"endpoint"`
 	Endpoints  []string  `json:"endpoints,omitempty"`
@@ -430,7 +430,7 @@ func (s *Server) PairWithOptions(ctx context.Context, opts PairOptions) (PairInf
 
 	code := offerCode(primary, eps, d.Token, s.pair.pub, d.ID)
 	return PairInfo{
-		URL:        "orca://pair?code=" + code,
+		URL:        "posse://pair?code=" + code,
 		Code:       code,
 		Endpoint:   primary,
 		Endpoints:  eps,

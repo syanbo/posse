@@ -543,6 +543,29 @@ extension _MessageViews on _DiscussionRoomState {
     );
   }
 
+  Widget execDraftCard(DiscJson x, bool mine) {
+    final c = PosseColors.of(context);
+    final p = discMap(state.progress[discText(x, 'id')]);
+    final draft = discText(p, 'draft').trim();
+    if (draft.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: EdgeInsets.only(left: mine ? 0 : Ic.inline + 6, top: 6),
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 320),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: c.fill,
+          borderRadius: BorderRadius.circular(Rd.button),
+          border: Border.all(color: c.line, width: 0.5),
+        ),
+        child: Text(
+          draft,
+          style: TextStyle(fontSize: Fs.small, height: Lh.body, color: c.text),
+        ),
+      ),
+    );
+  }
+
   Widget execTracePanel(String execId, bool mine) {
     final c = PosseColors.of(context);
     final l = context.l10n;
@@ -775,6 +798,7 @@ extension _MessageViews on _DiscussionRoomState {
           ],
         ),
         if (isActive && discMine(x, widget.self)) execProgressLine(x, mine),
+        if (isActive && discMine(x, widget.self)) execDraftCard(x, mine),
         if (actions.isNotEmpty || showTrace)
           Padding(
             padding: EdgeInsets.only(left: mine ? 0 : Ic.inline + 6, top: 2),
