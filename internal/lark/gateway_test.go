@@ -2745,10 +2745,14 @@ func TestBuildResultCardActionsAndStates(t *testing.T) {
 		t.Fatalf("archived card should remove buttons and hide internal sentinel: %s", archCard)
 	}
 
-	// 6. 失败态仍只渲染 Retry，不渲染快捷后续按钮
+	// 6. 失败态仍只渲染 Retry，不渲染快捷后续按钮；系统英文原因经 errtext 本地化展示
 	failCard, _ := BuildResultCard("b1", "Bot", "agy", "Works/main", "x_1", "failed", "5s", 0, "出错", []string{"确认回填"}, "")
 	if !strings.Contains(failCard, `"action":"exec_retry"`) || strings.Contains(failCard, `"action":"result_action"`) {
 		t.Fatalf("failed card should only show retry button: %s", failCard)
+	}
+	intrCard, _ := BuildResultCard("b1", "Bot", "agy", "Works/main", "x_1", "interrupted", "4s", 0, "worker stopped without reporting", nil, "")
+	if !strings.Contains(intrCard, tr("worker stopped without reporting")) {
+		t.Fatalf("interrupted card should translate known system reason: %s", intrCard)
 	}
 }
 

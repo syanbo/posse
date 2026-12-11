@@ -288,6 +288,10 @@ func BuildResultCard(botID, botName, agentName, wsLabel, execID, outcome, elapse
 		label = tr("Stopped")
 	}
 	body = strings.TrimSpace(body)
+	// 仅对单行短系统失败/中断原因走 errtext 本地化，避免误改多行 Markdown 失败报告正文。
+	if outcome != "done" && body != "" && !strings.Contains(body, "\n") && len(body) <= 256 {
+		body = tr(body)
+	}
 	if body == "" {
 		body = "(" + label + ")"
 	}
