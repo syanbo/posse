@@ -14383,15 +14383,6 @@
   "@discTabChat": {
     "description": "Main conversation tab label inside a bot chat workspace."
   },
-  "botsSidebarActive": "Active ({count})",
-  "@botsSidebarActive": {
-    "description": "Section micro-header above active bots in the workspace sidebar.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
   "botsSidebarOtherDrawer": "{count, plural, one {1 other bot} other {# other bots}}",
   "@botsSidebarOtherDrawer": {
     "description": "Collapsed drawer label for inactive bots in the workspace sidebar.",

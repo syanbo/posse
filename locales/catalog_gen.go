@@ -41071,20 +41071,6 @@ func (msgs Messages) DiscTabChat() string {
 	return Catalog.Format(msgs.locale, "discTabChat", nil)
 }
 
-// BotsSidebarActive says "Active ({count})"
-// in the language the app shows.
-//
-// Section micro-header above active bots in the workspace sidebar.
-func BotsSidebarActive(count int) string { return In(i18n.Locale()).BotsSidebarActive(count) }
-
-// BotsSidebarActive says "Active ({count})"
-// in the language of msgs.
-//
-// Section micro-header above active bots in the workspace sidebar.
-func (msgs Messages) BotsSidebarActive(count int) string {
-	return Catalog.Format(msgs.locale, "botsSidebarActive", map[string]any{"count": count})
-}
-
 // BotsSidebarOtherDrawer says "{count, plural, one {1 other bot} other {# other bots}}"
 // in the language the app shows.
 //

@@ -1028,8 +1028,8 @@ func TestBotParallelChatTreeAndWorkspaceHeader(t *testing.T) {
 	}
 }
 
-// TestBotSidebarActivePartitionDrawerAndHoverMenu 验证方案 C 侧栏双分区与折叠抽屉核心行为：
-// 1. 超过 3 个机器人时，按活跃信号（未读/工作中/当前选中/展开）分流至「正在活跃」区，其余收进「其他 N 个机器人」抽屉；
+// TestBotSidebarActivePartitionDrawerAndHoverMenu 验证侧栏活跃分区与折叠抽屉核心行为：
+// 1. 超过 3 个机器人时，按活跃信号（未读/工作中/当前选中/展开）直接展示在上方，其余收进「其他 N 个机器人」抽屉（不额外渲染「正在活跃」小标题）；
 // 2. 侧栏静止态不铺满「自动/只读/需审批」权限色块，悬停分组头显露「新建并行会话」与「更多」菜单且移入菜单不闪退；
 // 3. 展开抽屉后以 2 列紧凑卡片展示其余机器人，点击已有会话的卡片自动置入活跃区并打开会话；
 // 4. 所有机器人均静默时，兜底保留最近活跃的前 3 个在上方，其余留在抽屉。
@@ -1079,9 +1079,12 @@ func TestBotSidebarActivePartitionDrawerAndHoverMenu(t *testing.T) {
 	}, 300, 760)
 	settle(tt)
 
-	// 1. 活跃区包含未读(AI 万宝箱)、工作中(Posse 迭代)、当前选中(荷光者)共 3 个；其余 4 个收进折叠抽屉
-	if !tt.HasText("正在活跃 (3)") {
-		t.Fatalf("expected active header '正在活跃 (3)', texts=%v", tt.Texts())
+	// 1. 活跃区直接展示未读(AI 万宝箱)、工作中(Posse 迭代)、当前选中(荷光者)共 3 个，不渲染冗余的「正在活跃」微标题；其余 4 个收进折叠抽屉
+	if tt.HasText("正在活跃 (3)") {
+		t.Fatalf("unexpected redundant active header in sidebar, texts=%v", tt.Texts())
+	}
+	if !tt.HasText("AI 万宝箱") || !tt.HasText("Posse 迭代") || !tt.HasText("荷光者") {
+		t.Fatalf("expected active bots directly visible in sidebar, texts=%v", tt.Texts())
 	}
 	if !tt.HasText("其他 4 个机器人") {
 		t.Fatalf("expected standby drawer '其他 4 个机器人', texts=%v", tt.Texts())
@@ -1147,7 +1150,7 @@ func TestBotSidebarActivePartitionDrawerAndHoverMenu(t *testing.T) {
 	if a.activeDiscKey() != "fp/c_arch" {
 		t.Fatalf("clicking standby bot with chats should open its chat, got activeDiscKey=%q", a.activeDiscKey())
 	}
-	if !tt.HasText("正在活跃 (4)") || !tt.HasText("其他 3 个机器人") {
+	if !tt.HasText("其他 3 个机器人") || !tt.HasText("架构师") {
 		t.Fatalf("expected '架构师' promoted to active section, texts=%v", tt.Texts())
 	}
 

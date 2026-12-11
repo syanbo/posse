@@ -2780,7 +2780,6 @@
   "botsWorkspaceSwitchedPending": "已切换工作项目，当前轮次结束后生效",
   "discPanelInfoTab": "会话",
   "discTabChat": "对话",
-  "botsSidebarActive": "正在活跃 ({count})",
   "botsSidebarOtherDrawer": "其他 {count} 个机器人",
   "botsSidebarChatCount": "{count} 条会话",
   "botsSidebarClickToStart": "点击发起",

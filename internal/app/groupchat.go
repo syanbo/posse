@@ -280,13 +280,7 @@ func (a *app) groupChatsSidebar(c *ui.Context) bool {
 			}
 			hotRoles, standbyRoles := a.partitionSidebarRoles(roles, roleChats, roleGroups, curKey)
 			if len(hotRoles) > 0 {
-				// 方案 C：仅当存在折叠抽屉时显示「正在活跃」分区微标题，左缘统一对齐顶层图标（navPad）
 				ui.Column(c).Gap(2).Padding(0, 0, 0, 4).Children(func() {
-					if len(standbyRoles) > 0 {
-						ui.Row(c).Padding(4, navPad, 2, 6).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, m.BotsSidebarActive(len(hotRoles))).FontSize(fsSmall).FontWeight(fwMedium).TextColor(p.faint).SingleLine()
-						})
-					}
 					for _, r := range hotRoles {
 						a.botTreeSection(c, m, r, roleChats[r.ID], roleGroups[r.ID], curKey)
 					}
