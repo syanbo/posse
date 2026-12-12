@@ -1,8 +1,10 @@
 package app
 
 import (
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -14,9 +16,9 @@ import (
 var launchPanelSeq atomic.Uint64
 
 // popMenu 是 Posse 自己画的菜单，代替系统菜单（NSMenu）：系统菜单的悬停高亮是系统强调色、底板是毛玻璃，都改不了。
-// 用法照 ui.Menu：build 里 Item(...).Shortcut().Disabled().Checked().Chosen()、Separator、Submenu。
-// build 每帧先跑一遍收集菜单项（Chosen 都是 false），画出来；点了某一项后同一帧再跑一遍，那一项的 Chosen 报告 true。
-// 所以 build 前后两遍加的项要一样，动作只写在 Chosen 里。
+// build 里可用 Item(...).Shortcut().Disabled().Checked().Chosen() / OnClick(...)、Separator、Submenu。
+// 打开时先跑一遍收集菜单项（Chosen 都是 false）画出列表；用户选中某一项后以 chosen = seq 再跑一遍，那一项的 Chosen 报告 true（并执行可选的 OnClick）。
+// 所以 build 前后两遍加的项要一致，动作写在 Chosen 或 OnClick 里。
 type popMenu struct {
 	items  []*menuItem
 	seq    *int // 所有层共用的编号，认出选中的是哪一项
@@ -41,6 +43,7 @@ type menuItem struct {
 	danger    bool  // 文字和图标用警示色（关闭这类要确认的操作）
 	checked   *bool // 不为 nil 时是可勾选的项
 	sub       *popMenu
+	onClick   func() // 可选的点击回调，与两遍 Chosen() 模式并存
 }
 
 func newPopMenu(seq *int, chosen int) *popMenu { return &popMenu{seq: seq, chosen: chosen} }
@@ -62,8 +65,7 @@ func (m *popMenu) Separator() { m.add(&menuItem{sep: true}) }
 func (m *popMenu) Submenu(label string, build func(m *popMenu)) *menuItem {
 	it := m.add(&menuItem{label: label})
 	it.sub = newPopMenu(m.seq, m.chosen)
-	// TODO(mygo 1.0): build reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
-	build()
+	build(it.sub)
 	return it
 }
 
@@ -85,6 +87,12 @@ func (it *menuItem) Tooltip(tip string) *menuItem {
 	return it
 }
 
+// OnClick 绑定该菜单项被选中时的回调，可替代或配合 Chosen() 使用。
+func (it *menuItem) OnClick(fn func()) *menuItem {
+	it.onClick = fn
+	return it
+}
+
 // Shortcut 只在右边写出快捷键，不绑定：快捷键本身由界面别处处理。
 func (it *menuItem) Shortcut(mods ui.Modifiers, key ui.Key) *menuItem {
 	it.keys = shortcutText(mods, key)
@@ -97,7 +105,7 @@ func (it *menuItem) Keys(text string) *menuItem {
 	return it
 }
 
-// Chosen 报告用户选了这一项（在点下去的那一帧的第二遍）。
+// Chosen 报告用户选了这一项（在点击/回车触发的第二遍中为 true）。
 func (it *menuItem) Chosen() bool { return it.seq == it.m.chosen && !it.disabled }
 
 // shortcutText 照 macOS 菜单的写法：⌃⌥⇧⌘ 加键名。
@@ -138,36 +146,200 @@ const (
 	menuPanelSwitchDelay = 60 * time.Millisecond
 )
 
-// menuState 是一个菜单开着时的状态，挂在打开它的元素上（ui.Local）。
+// menuState 是一个菜单开着时的状态，由组件局部信号驱动，同时保留普通字段以兼容过渡期调用方。
 type menuState struct {
 	open           bool
 	focused        bool      // 已经把焦点交给菜单：终端开着时方向键要给菜单
 	x, y           float32   // 右键菜单弹出的位置（窗口坐标）
-	dx, dy         float32   // 相对触发元素左上角的偏移（用于挂在触发元素上，保留外层 Popover 的锚点归属）
+	dx, dy         float32   // 相对触发元素左上角的偏移（用于跟随触发元素定位）
 	hot            int       // 第一层高亮的项（编号），0 是没有
-	ptr            int       // 上一帧指针停着的第一层项，指针换了项才改 hot，免得盖掉方向键
+	ptr            int       // 当前指针停着的第一层项，指针换了项才改 hot，免得盖掉方向键
 	sub            int       // 展开着子菜单的项
 	subHot         int       // 子菜单里高亮的项
 	panelSeq       int       // 展开着自定义右栏面板的项（如模型/档位浮层）
 	panelInst      uint64    // 每次切换或关闭右栏面板时全局递增，用于隔离重开或同工作区分栏间的临时输入态
 	panelLocked    bool      // 右栏面板内输入框聚焦或有内容时锁定当前项，不随左栏悬停切换
 	panelHovered   bool      // 指针停在右栏面板里，取消左栏待切换计时
-	panelEscaped   bool      // 这一帧由右栏消费了 Esc，外层菜单本帧不关闭
+	panelEscaped   bool      // 右栏刚消费过 Esc
 	panelOpenedAt  time.Time // 右栏由悬停打开的时刻，防止刚悬停到「>」随即点击时误关
 	hoverSeq       int       // 悬停计时针对的左栏项（-1 表示无面板项待收起）
-	hoverSince     time.Time // 悬停开始时刻，配合 c.After 预约重绘
+	hoverSince     time.Time // 悬停开始时刻
 	hoverDismissed int       // 由 Esc 或 ← 手动收起面板的项；指针未离开该项前不再自动悬停重开
+
+	// 1.0 响应式信号与定时器控制（惰性初始化，兼容零值与字面量构造 menuState{open: true, x: x, y: y}）
+	openGen     uint64
+	openGenSig  *ui.Signal[uint64] // 0 表示关闭，>0 表示本次打开的代次（屏蔽重开瞬间的旧 OnPressOutside）
+	posSig      *ui.Signal[ui.Point]
+	hotSig      *ui.Signal[int]
+	subSig      *ui.Signal[int]
+	subHotSig   *ui.Signal[int]
+	panelSeqSig *ui.Signal[int]
+	itemsRev    *ui.Signal[uint64] // Keep() 项执行后递增，原地刷新菜单项而不重建面板
+	hoverCancel func()
+	escaped     bool
 }
 
+var (
+	menuStatesMu sync.Mutex
+	menuStates   = map[ui.Element]*menuState{}
+)
+
+// menuStateOf 返回挂在元素 e 上的菜单状态；组件卸载时自动取消定时器并回收条目。
 func menuStateOf(e ui.Element) *menuState {
-	// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
-	return ui.Local(e, "posse-menu", func() menuState { return menuState{} })
+	if e == (ui.Element{}) {
+		st := &menuState{}
+		st.ensure()
+		return st
+	}
+	menuStatesMu.Lock()
+	if st, ok := menuStates[e]; ok {
+		menuStatesMu.Unlock()
+		return st
+	}
+	st := &menuState{}
+	st.ensure()
+	menuStates[e] = st
+	menuStatesMu.Unlock()
+	ui.OnCleanup(func() {
+		st.cancelHoverTimer()
+		menuStatesMu.Lock()
+		delete(menuStates, e)
+		menuStatesMu.Unlock()
+	})
+	return st
 }
 
-// menuButton 让按钮点一下在下面弹出菜单（代替 Element.Menu）。
+func (st *menuState) ensure() {
+	if st.openGenSig != nil {
+		return
+	}
+	initGen := uint64(0)
+	if st.open {
+		if st.openGen == 0 {
+			st.openGen = 1
+		}
+		initGen = st.openGen
+	}
+	st.openGenSig = ui.NewSignal(initGen).OwnedWrite()
+	st.posSig = ui.NewSignal(ui.Point{X: st.x, Y: st.y}).OwnedWrite()
+	st.hotSig = ui.NewSignal(st.hot).OwnedWrite()
+	st.subSig = ui.NewSignal(st.sub).OwnedWrite()
+	st.subHotSig = ui.NewSignal(st.subHot).OwnedWrite()
+	st.panelSeqSig = ui.NewSignal(st.panelSeq).OwnedWrite()
+	st.itemsRev = ui.NewSignal(uint64(0)).OwnedWrite()
+}
+
+// syncOpen 把外部直接写入的 st.open / st.x / st.y 同步到内部信号，供过渡期调用方无缝工作。
+func (st *menuState) syncOpen() {
+	st.ensure()
+	if st.open {
+		if st.openGenSig.Peek() == 0 {
+			st.openGen++
+			st.openGenSig.Set(st.openGen)
+		}
+	} else if st.openGenSig.Peek() != 0 {
+		st.cancelHoverTimer()
+		st.openGenSig.Set(0)
+	}
+	pos := ui.Point{X: st.x, Y: st.y}
+	if st.posSig.Peek() != pos {
+		st.posSig.Set(pos)
+	}
+}
+
+func (st *menuState) setHot(seq int) {
+	st.ensure()
+	st.hot = seq
+	st.hotSig.Set(seq)
+}
+
+func (st *menuState) setSub(seq int) {
+	st.ensure()
+	st.sub = seq
+	st.subSig.Set(seq)
+	if seq == 0 {
+		st.setSubHot(0)
+	}
+}
+
+func (st *menuState) setSubHot(seq int) {
+	st.ensure()
+	st.subHot = seq
+	st.subHotSig.Set(seq)
+}
+
+func (st *menuState) setPanel(seq int) {
+	st.ensure()
+	if st.panelSeq != seq {
+		st.panelSeq = seq
+		st.panelInst = launchPanelSeq.Add(1)
+	}
+	st.panelSeqSig.Set(seq)
+}
+
+func (st *menuState) cancelHoverTimer() {
+	if st.hoverCancel != nil {
+		st.hoverCancel()
+		st.hoverCancel = nil
+	}
+	st.hoverSeq, st.hoverSince = 0, time.Time{}
+}
+
+func (st *menuState) scheduleHover(seq int, d time.Duration, fn func()) {
+	st.cancelHoverTimer()
+	st.hoverSeq, st.hoverSince = seq, time.Now()
+	st.hoverCancel = afterUI(d, func() {
+		st.hoverCancel = nil
+		st.hoverSeq, st.hoverSince = 0, time.Time{}
+		fn()
+	})
+}
+
+func (st *menuState) closePanel(prev int, leftPanel ui.Element) {
+	st.cancelHoverTimer()
+	st.setPanel(0)
+	st.panelLocked, st.panelHovered, st.panelEscaped = false, false, true
+	st.hoverDismissed = prev
+	leftPanel.Focus()
+}
+
+func (st *menuState) close(escaped bool) {
+	st.ensure()
+	st.cancelHoverTimer()
+	st.open = false
+	st.escaped = escaped
+	st.panelLocked, st.panelHovered, st.panelEscaped = false, false, false
+	st.setHot(0)
+	st.setSub(0)
+	st.setSubHot(0)
+	st.setPanel(0)
+	st.openGenSig.Set(0)
+}
+
+func (st *menuState) reset() {
+	st.ensure()
+	st.cancelHoverTimer()
+	st.focused, st.ptr = false, 0
+	st.escaped = false
+	st.panelLocked, st.panelHovered, st.panelEscaped = false, false, false
+	st.panelOpenedAt = time.Time{}
+	st.hoverDismissed = 0
+	st.setHot(0)
+	st.setSub(0)
+	st.setSubHot(0)
+	st.setPanel(0)
+	st.posSig.Set(ui.Point{X: st.x, Y: st.y})
+	if st.open {
+		st.openGen++
+		st.openGenSig.Set(st.openGen)
+	} else {
+		st.openGenSig.Set(0)
+	}
+}
+
+// menuButton 让按钮点一下在下面弹出菜单（代替原生菜单按钮）。
 func menuButton(b ui.Element, build func(m *popMenu)) {
 	st := menuStateOf(b)
-	// TODO(mygo 1.0): this handler changes st.open, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 	b.OnClick(func() {
 		st.open = !st.open
 		st.reset()
@@ -181,61 +353,55 @@ func menuAt(anchor ui.Element, st *menuState, build func(m *popMenu)) ui.Element
 	return panel
 }
 
-// menuAtEscaped 与 menuAt 相同，但额外报告本帧菜单是否因按 Escape 关闭，便于外层 ui.Modal 阻止联动关闭。
+// menuAtEscaped 与 menuAt 相同，但额外报告菜单是否刚因按 Escape 关闭，便于外层弹窗阻止联动关闭。
 func menuAtEscaped(anchor ui.Element, st *menuState, build func(m *popMenu)) (ui.Element, bool) {
+	st.syncOpen()
+	escaped := st.escaped
+	st.escaped = false
 	var panel ui.Element
-	escaped := false
-	if !st.open {
-		return panel, false
-	}
-	ui.Overlay(func() {
-		// TODO(mygo 1.0): .AttachTo is not in 1.0: see docs/ui/migration.md
-		panel = ui.Box().Key("posse-menu-pop").Role(ui.RolePopup).AttachTo(anchor, style.AnchorBottomStart, style.AnchorTopStart).Style(style.Margin(4, 0, 0, 0), style.Cursor(style.CursorDefault))
-		fresh := !st.focused
-		showMenu(panel, st, build)
-		// TODO(mygo 1.0): an element's shortcuts are .OnShortcut(mods, key, fn) in 1.0, or .OnKey(func(ev ui.KeyEvent) bool { … }) returning whether it took the key; window-wide, ui.Shortcut(mods, key, fn)
-		hitEsc := !st.panelEscaped && (panel.Shortcut(0, ui.KeyEscape) || panel.OverlayShortcut(0, ui.KeyEscape))
-		// TODO(mygo 1.0): PressedOutside() is gone: run the code in .OnPressOutside(func() { … })
-		if (!fresh && panel.PressedOutside()) || hitEsc {
-			st.open = false
-			st.setPanel(0)
-			if hitEsc {
-				escaped = true
-			}
+	ui.DynamicOn(st.openGenSig.Get, func(gen uint64) {
+		if gen == 0 {
+			return
 		}
+		ui.AttachTo(anchor, ui.Placement{Side: ui.SideBottom, Align: style.Start, Offset: 4}, func(p ui.Element) {
+			p.Key("posse-menu-pop").Role(ui.RolePopup).Style(style.Cursor(style.CursorDefault))
+			panel = p
+			mountMenuPanel(p, st, build, gen)
+		})
 	})
 	return panel, escaped
 }
 
 // menuAtRight 把菜单锚定到指定元素的右侧弹出（不遮挡左侧导航栏下方磁贴）。
 func menuAtRight(anchor ui.Element, st *menuState, build func(m *popMenu)) {
-	if !st.open {
-		return
-	}
-	ui.Overlay(func() {
-		// TODO(mygo 1.0): .AttachTo is not in 1.0: see docs/ui/migration.md
-		panel := ui.Box().Key("posse-menu-right").Role(ui.RolePopup).AttachTo(anchor, style.AnchorTopLeft, style.AnchorTopRight).Style(style.Margin(0, 0, 0, 4), style.Cursor(style.CursorDefault))
-		fresh := !st.focused
-		showMenu(panel, st, build)
-		// TODO(mygo 1.0): PressedOutside() is gone: run the code in .OnPressOutside(func() { … })
-		// TODO(mygo 1.0): an element's shortcuts are .OnShortcut(mods, key, fn) in 1.0, or .OnKey(func(ev ui.KeyEvent) bool { … }) returning whether it took the key; window-wide, ui.Shortcut(mods, key, fn)
-		if !fresh && panel.PressedOutside() || !st.panelEscaped && (panel.Shortcut(0, ui.KeyEscape) || panel.OverlayShortcut(0, ui.KeyEscape)) {
-			st.open = false
-			st.setPanel(0)
+	st.syncOpen()
+	ui.DynamicOn(st.openGenSig.Get, func(gen uint64) {
+		if gen == 0 {
+			return
 		}
+		ui.AttachTo(anchor, ui.Placement{Side: ui.SideRight, Align: style.Start, Offset: 4}, func(p ui.Element) {
+			p.Key("posse-menu-right").Role(ui.RolePopup).Style(style.Cursor(style.CursorDefault))
+			mountMenuPanel(p, st, build, gen)
+		})
 	})
 }
 
-// contextMenu 让元素右键时在指针处弹出菜单（代替 Element.ContextMenu）。
+// contextMenu 让元素右键（或 macOS 下 Control+左键）时在指针处弹出菜单（代替原生右键菜单）。
 func contextMenu(e ui.Element, build func(m *popMenu)) {
 	st := menuStateOf(e)
-	// TODO(mygo 1.0): .ContextMenuAsked is not in 1.0: see docs/ui/migration.md
-	if x, y, ok := e.ContextMenuAsked(); ok {
+	e.OnPointer(func(ev ui.PointerEvent) {
+		if ev.Kind != ui.PointerPress {
+			return
+		}
+		secondary := ev.Button == 1 || (ev.Button == 0 && ev.Mods&ui.Ctrl != 0 && runtime.GOOS == "darwin")
+		if !secondary {
+			return
+		}
 		b := e.Bounds()
-		st.open, st.x, st.y = true, x, y
-		st.dx, st.dy = x-b.X, y-b.Y
+		st.open, st.x, st.y = true, ev.Window.X, ev.Window.Y
+		st.dx, st.dy = ev.Window.X-b.X, ev.Window.Y-b.Y
 		st.reset()
-	}
+	})
 	contextMenuOverlay(&e, st, build)
 }
 
@@ -244,100 +410,99 @@ func contextMenuAt(st *menuState, build func(m *popMenu)) {
 	contextMenuOverlay(nil, st, build)
 }
 
+func contextAnchorPos(owner *ui.Element, st *menuState) ui.Point {
+	p := st.posSig.Get()
+	if owner != nil {
+		b := owner.Bounds()
+		if b.W > 0 || b.H > 0 || b.X != 0 || b.Y != 0 {
+			return ui.Point{X: b.X + st.dx, Y: b.Y + st.dy}
+		}
+	}
+	return p
+}
+
 func contextMenuOverlay(owner *ui.Element, st *menuState, build func(m *popMenu)) {
-	if !st.open {
-		return
-	}
-	ui.Overlay(func() {
-		// 挂在触发元素上时用 AttachTo(owner) 保持锚点链可回溯到外层 Popover，
-		// 避免点击菜单项被外层 Popover 的 PressedOutside 误判为点击外部而提前关闭。
-		var anchor ui.Element
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if owner != nil {
-			// TODO(mygo 1.0): .Margin(st.dy) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Margin(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .AttachTo is not in 1.0: see docs/ui/migration.md
-			anchor = ui.Box().Key("posse-menu-at").Style(style.Width(0), style.Height(0), style.Margin(st.dy, 0, 0, st.dx)).AttachTo(*owner, style.AnchorTopLeft, style.AnchorTopLeft)
-		} else {
-			// TODO(mygo 1.0): .Left(st.x) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Top(st.y) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			anchor = ui.Box().Key("posse-menu-at").Style(style.Position(style.Absolute), style.Left(st.x), style.Top(st.y), style.Width(0), style.Height(0))
+	st.syncOpen()
+	ui.DynamicOn(st.openGenSig.Get, func(gen uint64) {
+		if gen == 0 {
+			return
 		}
-		panel := ui.Box().Key("posse-menu").Role(ui.RolePopup).AttachTo(anchor, style.AnchorTopLeft, style.AnchorTopLeft).Style(style.Cursor(style.CursorDefault))
-		// 弹出菜单的那一下右键也算"在菜单外面按下"，弹出的这一帧不能据此关掉它
-		fresh := !st.focused
-		showMenu(panel, st, build)
-		// TODO(mygo 1.0): PressedOutside() is gone: run the code in .OnPressOutside(func() { … })
-		// TODO(mygo 1.0): an element's shortcuts are .OnShortcut(mods, key, fn) in 1.0, or .OnKey(func(ev ui.KeyEvent) bool { … }) returning whether it took the key; window-wide, ui.Shortcut(mods, key, fn)
-		if !fresh && panel.PressedOutside() || !st.panelEscaped && (panel.Shortcut(0, ui.KeyEscape) || panel.OverlayShortcut(0, ui.KeyEscape)) {
-			st.open = false
-			st.setPanel(0)
-		}
+		// 在窗口级 Overlay 内放置 0×0 绝对锚点并用 AttachTo 挂出菜单：
+		// 既保留 Overlay.from 回溯到外层 Popover 的锚点链，又由 AttachTo 自动翻转并贴边避让。
+		ui.Overlay(func() {
+			anchor := ui.Box().Key("posse-menu-at").Style(
+				style.Position(style.Absolute),
+				style.Left(func() float32 { return contextAnchorPos(owner, st).X }),
+				style.Top(func() float32 { return contextAnchorPos(owner, st).Y }),
+				style.Width(0),
+				style.Height(0),
+			).PassThrough(true)
+			ui.AttachTo(anchor, ui.Placement{Side: ui.SideBottom, Align: style.Start}, func(panel ui.Element) {
+				panel.Key("posse-menu").Role(ui.RolePopup).Style(style.Cursor(style.CursorDefault))
+				mountMenuPanel(panel, st, build, gen)
+			})
+		})
 	})
 }
 
-func (st *menuState) setPanel(seq int) {
-	if st.panelSeq != seq {
-		st.panelSeq = seq
-		st.panelInst = launchPanelSeq.Add(1)
-	}
-}
+// mountMenuPanel 挂载菜单浮层：配置样式、焦点、外部点击、键盘导航，并在信号驱动下渲染菜单项。
+func mountMenuPanel(panel ui.Element, st *menuState, build func(m *popMenu), gen uint64) {
+	floating(panel).Style(style.Padding(4), style.MinWidth(200), style.MaxWidth(360)).Role(ui.RoleMenu).Focusable().AutoFocus()
 
-func (st *menuState) reset() {
-	st.focused, st.hot, st.ptr, st.sub, st.subHot = false, 0, 0, 0, 0
-	st.setPanel(0)
-	st.panelLocked, st.panelHovered, st.panelEscaped = false, false, false
-	st.panelOpenedAt = time.Time{}
-	st.hoverSeq, st.hoverSince, st.hoverDismissed = 0, time.Time{}, 0
-}
-
-// showMenu 收集菜单项、画在 panel 里、处理键盘，点了哪一项就在这一帧执行它。
-func showMenu(panel ui.Element, st *menuState, build func(m *popMenu)) {
-	st.panelEscaped = false
-	seq := 0
-	m := newPopMenu(&seq, -1)
-	// TODO(mygo 1.0): build reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
-	build()
-	if st.panelSeq != 0 {
-		if it := findItem(m.items, st.panelSeq); it == nil || it.panel == nil || it.disabled {
-			st.setPanel(0)
-			st.panelLocked, st.panelHovered = false, false
+	var current *popMenu
+	pick := func(picked int) {
+		if picked == 0 {
+			return
 		}
-	}
-	floating(panel).Style(style.Padding(4), style.MinWidth(200), style.MaxWidth(360)).Role(ui.RoleMenu).Focusable()
-	if !st.focused {
-		// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
-		panel.Focus()
-		st.focused = true
-	}
-	picked := menuKeys(panel, st, m)
-	hover := 0
-	panel.Children(func() {
-		if p := drawMenuItems(panel, m, st, 0, &hover); p != 0 {
-			picked = p
-		}
-	})
-	if hover != st.ptr {
-		st.ptr = hover
-		if hover != 0 {
-			st.hot = hover
-		}
-	}
-	if hover == 0 && !st.panelHovered {
-		st.hoverSeq, st.hoverSince = 0, time.Time{}
-	}
-	if st.hoverDismissed != 0 && hover != st.hoverDismissed {
-		st.hoverDismissed = 0
-	}
-	if picked != 0 {
-		seq = 0
+		seq := 0
 		acted := newPopMenu(&seq, picked)
-		// TODO(mygo 1.0): build reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
-		build()
+		build(acted)
+		if it := findItemDeep(acted.items, picked); it != nil && !it.disabled && it.onClick != nil {
+			it.onClick()
+		}
 		if !menuKeepsOpen(acted, picked) {
-			st.open = false
-			st.setPanel(0)
+			st.close(false)
+		} else {
+			st.itemsRev.Update(func(n uint64) uint64 { return n + 1 })
 		}
 	}
+
+	panel.OnPressOutside(func() {
+		if st.openGenSig.Peek() != gen {
+			return
+		}
+		st.close(false)
+	})
+	panel.OverlayShortcut(0, ui.KeyEscape, func() {
+		if st.openGenSig.Peek() != gen {
+			return
+		}
+		if st.panelSeq != 0 {
+			st.closePanel(st.panelSeq, panel)
+			return
+		}
+		st.close(true)
+	})
+	bindMenuKeys(panel, st, func() *popMenu { return current }, pick)
+	ui.OnCleanup(func() {
+		st.cancelHoverTimer()
+	})
+
+	ui.Dynamic(func() {
+		st.itemsRev.Get()
+		seq := 0
+		m := newPopMenu(&seq, -1)
+		build(m)
+		current = m
+		st.focused = true
+		if pseq := st.panelSeqSig.Peek(); pseq != 0 {
+			if it := findItem(m.items, pseq); it == nil || it.panel == nil || it.disabled {
+				st.setPanel(0)
+				st.panelLocked, st.panelHovered = false, false
+			}
+		}
+		drawMenuItems(panel, m, st, 0, pick)
+	})
 }
 
 // menuKeepsOpen 报告选中的那一项要求菜单留着（更新时转圈留在「更新」上）。
@@ -353,92 +518,115 @@ func menuKeepsOpen(m *popMenu, seq int) bool {
 	return false
 }
 
-// menuKeys 处理方向键和回车：↑↓ 在第一层或展开的子菜单里移动，→ 展开子菜单或自定义面板、← 收起，回车选中。返回选中的项。
-func menuKeys(panel ui.Element, st *menuState, m *popMenu) int {
-	// 左栏持有焦点且右栏展开时，优先消费 Esc 仅收起右栏，避免穿透关掉整张外层菜单
-	// TODO(mygo 1.0): an element's shortcuts are .OnShortcut(mods, key, fn) in 1.0, or .OnKey(func(ev ui.KeyEvent) bool { … }) returning whether it took the key; window-wide, ui.Shortcut(mods, key, fn)
-	if st.panelSeq != 0 && panel.Shortcut(0, ui.KeyEscape) {
-		prev := st.panelSeq
-		st.setPanel(0)
-		st.panelLocked, st.panelHovered, st.panelEscaped = false, false, true
-		st.hoverSeq, st.hoverSince, st.hoverDismissed = 0, time.Time{}, prev
-		// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
-		panel.Focus()
-		return 0
-	}
-	// 右栏自定义面板聚焦输入框或锁定时，不抢占任何菜单级快捷键（空格、方向键、回车留给输入框）
-	if st.panelSeq != 0 && (st.panelLocked || !panel.Focused()) {
-		return 0
-	}
-	items, hot := m.items, &st.hot
-	if st.sub != 0 {
-		if it := findItem(m.items, st.sub); it != nil && it.sub != nil {
-			items, hot = it.sub.items, &st.subHot
+// bindMenuKeys 处理方向键、回车、空格和 Esc：↑↓ 在第一层或展开的子菜单里移动，→ 展开子菜单或自定义面板、← 收起，回车/空格选中。
+func bindMenuKeys(panel ui.Element, st *menuState, getMenu func() *popMenu, pick func(seq int)) {
+	panel.OnKey(func(ev ui.KeyEvent) bool {
+		if ev.Mods != 0 {
+			return false
 		}
-	}
-	move := func(d int) {
-		var on []int
-		for _, it := range items {
-			if !it.sep && !it.disabled {
-				on = append(on, it.seq)
+		if ev.Key == ui.KeyEscape {
+			if st.panelSeq != 0 {
+				// 左栏持有焦点且右栏展开时，优先消费 Esc 仅收起右栏，避免穿透关掉整张外层菜单
+				st.closePanel(st.panelSeq, panel)
+				return true
+			}
+			st.close(true)
+			return true
+		}
+		// 右栏自定义面板聚焦输入框或锁定时，不抢占任何菜单级快捷键（空格、方向键、回车留给输入框）
+		if st.panelSeq != 0 && (st.panelLocked || !panel.Focused()) {
+			return false
+		}
+		m := getMenu()
+		if m == nil {
+			return false
+		}
+		items := m.items
+		getHot := func() int { return st.hot }
+		setHot := st.setHot
+		if st.sub != 0 {
+			if it := findItem(m.items, st.sub); it != nil && it.sub != nil {
+				items = it.sub.items
+				getHot = func() int { return st.subHot }
+				setHot = st.setSubHot
 			}
 		}
-		if len(on) == 0 {
-			return
-		}
-		i := -1
-		for k, s := range on {
-			if s == *hot {
-				i = k
+		move := func(d int) {
+			var on []int
+			for _, it := range items {
+				if !it.sep && !it.disabled {
+					on = append(on, it.seq)
+				}
 			}
+			if len(on) == 0 {
+				return
+			}
+			cur := getHot()
+			i := -1
+			for k, s := range on {
+				if s == cur {
+					i = k
+				}
+			}
+			switch {
+			case i < 0 && d > 0:
+				i = 0
+			case i < 0:
+				i = len(on) - 1
+			default:
+				i = (i + d + len(on)) % len(on)
+			}
+			setHot(on[i])
 		}
-		switch {
-		case i < 0 && d > 0:
-			i = 0
-		case i < 0:
-			i = len(on) - 1
+		switch ev.Key {
+		case ui.KeyDown:
+			move(1)
+			return true
+		case ui.KeyUp:
+			move(-1)
+			return true
+		case ui.KeyLeft:
+			if st.panelSeq != 0 {
+				prev := st.panelSeq
+				st.cancelHoverTimer()
+				st.setPanel(0)
+				st.panelLocked, st.hoverDismissed = false, prev
+			} else {
+				st.setSub(0)
+			}
+			return true
+		case ui.KeyRight:
+			it := findItem(items, getHot())
+			switch {
+			case it == nil || it.disabled:
+			case it.sub != nil:
+				st.setSub(it.seq)
+				st.setSubHot(0)
+			case it.panel != nil:
+				st.cancelHoverTimer()
+				st.setPanel(it.seq)
+				st.hoverDismissed = 0
+			}
+			return true
+		case ui.KeyEnter, ui.KeySpace:
+			it := findItem(items, getHot())
+			switch {
+			case it == nil || it.disabled:
+			case it.sub != nil:
+				st.setSub(it.seq)
+				st.setSubHot(0)
+			case it.panelOnly:
+				st.cancelHoverTimer()
+				st.setPanel(it.seq)
+				st.hoverDismissed = 0
+			default:
+				pick(it.seq)
+			}
+			return true
 		default:
-			i = (i + d + len(on)) % len(on)
+			return false
 		}
-		*hot = on[i]
-	}
-	switch {
-	case panel.Shortcut(0, ui.KeyDown):
-		move(1)
-	case panel.Shortcut(0, ui.KeyUp):
-		move(-1)
-	case panel.Shortcut(0, ui.KeyLeft):
-		if st.panelSeq != 0 {
-			prev := st.panelSeq
-			st.setPanel(0)
-			st.panelLocked, st.hoverSeq, st.hoverDismissed = false, 0, prev
-		} else {
-			st.sub, st.subHot = 0, 0
-		}
-	case panel.Shortcut(0, ui.KeyRight):
-		it := findItem(items, *hot)
-		switch {
-		case it == nil || it.disabled:
-		case it.sub != nil:
-			st.sub, st.subHot = it.seq, 0
-		case it.panel != nil:
-			st.setPanel(it.seq)
-			st.hoverSeq, st.hoverDismissed = 0, 0
-		}
-	case panel.Shortcut(0, ui.KeyEnter), panel.Shortcut(0, ui.KeySpace):
-		it := findItem(items, *hot)
-		switch {
-		case it == nil || it.disabled:
-		case it.sub != nil:
-			st.sub, st.subHot = it.seq, 0
-		case it.panelOnly:
-			st.setPanel(it.seq)
-			st.hoverSeq, st.hoverDismissed = 0, 0
-		default:
-			return it.seq
-		}
-	}
-	return 0
+	})
 }
 
 func findItem(items []*menuItem, seq int) *menuItem {
@@ -450,11 +638,22 @@ func findItem(items []*menuItem, seq int) *menuItem {
 	return nil
 }
 
-// drawMenuItems 画一层菜单项，返回这一帧点了的项。level 0 是第一层，1 是子菜单。
-func drawMenuItems(leftPanel ui.Element, m *popMenu, st *menuState, level int, pointed *int) int {
-	c := ui.Current()
-	t := c.Theme()
-	p := colors(t)
+func findItemDeep(items []*menuItem, seq int) *menuItem {
+	for _, it := range items {
+		if it.seq == seq {
+			return it
+		}
+		if it.sub != nil {
+			if found := findItemDeep(it.sub.items, seq); found != nil {
+				return found
+			}
+		}
+	}
+	return nil
+}
+
+// drawMenuItems 画一层菜单项。level 0 是第一层，1 是子菜单。
+func drawMenuItems(leftPanel ui.Element, m *popMenu, st *menuState, level int, pick func(seq int)) {
 	// 勾选标记与图标共用行首槽；只有同一项兼有两者时才另外留出勾选列。
 	var checks, icons, separateChecks bool
 	for _, it := range m.items {
@@ -462,108 +661,151 @@ func drawMenuItems(leftPanel ui.Element, m *popMenu, st *menuState, level int, p
 		icons = icons || it.icon != nil || it.lead != nil || it.spin
 		separateChecks = separateChecks || it.checked != nil && (it.icon != nil || it.lead != nil)
 	}
-	hot := st.hot
-	if level > 0 {
-		hot = st.subHot
-	}
-	picked := 0
+	faintColor := func() style.Color { return colors(ui.Current().Theme()).faint }
+	fillColor := func() style.Color { return colors(ui.Current().Theme()).fill }
+
 	prevSep := true
-	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	for i, it := range m.items {
 		if it.sep {
 			// 开头、结尾和连着的分隔线不画
 			if !prevSep && i < len(m.items)-1 {
-				// TODO(mygo 1.0): hline no longer takes a context: give the key to the element it makes with .Key
-				hline().Style(style.Margin(4, 6))
+				hline().Key(it.seq).Style(style.Margin(4, 6))
 				prevSep = true
 			}
 			continue
 		}
 		prevSep = false
-		row := ui.Row().Key(it.seq).Style(style.Height(sz(28)), style.Margin(2, 0, 0, 0), style.Padding(0, 8, 0, 8), style.Gap(8), style.Radius(rRow), style.Align(style.Center)).
-			Role(ui.RoleMenuItem).Label(it.label)
-		if it.tip != "" {
-			row.Tooltip(it.tip)
+		item := it
+		itemSeq := item.seq
+		hasSub := item.sub != nil
+		hasPanel := item.panel != nil
+
+		row := ui.Row().Key(itemSeq).Style(
+			style.Height(sz(28)),
+			style.Margin(2, 0, 0, 0),
+			style.Padding(0, 8, 0, 8),
+			style.Gap(8),
+			style.Radius(rRow),
+			style.Align(style.Center),
+		).Role(ui.RoleMenuItem).Label(item.label)
+		if item.tip != "" {
+			row.Tooltip(item.tip)
 		}
-		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-		if it.disabled {
-			// TODO(mygo 1.0): .Cursor is an attribute now: put s.Cursor(…) in the element's Style, given a signal or a function of the state
-			row.Cursor(style.CursorDefault)
-		} else if row.Hovered() {
-			if level == 0 {
-				*pointed = it.seq
-				if it.sub != nil {
-					st.sub = it.seq
+		if item.disabled {
+			row.Style(style.Cursor(style.CursorDefault))
+		} else {
+			row.Style(
+				hoverColorTransition,
+				style.Background(func() style.Color {
+					pal := colors(ui.Current().Theme())
+					hot := st.hotSig.Get()
+					if level > 0 {
+						hot = st.subHotSig.Get()
+					}
+					if hasPanel && st.panelSeqSig.Get() == itemSeq {
+						return pal.fill
+					}
+					if itemSeq == hot || (hasSub && st.subSig.Get() == itemSeq) {
+						return pal.wash
+					}
+					return style.Transparent
+				}),
+			)
+			row.OnHover(func(in bool) {
+				if level > 0 {
+					if in {
+						st.setSubHot(itemSeq)
+					}
+					return
+				}
+				if !in {
+					if st.ptr == itemSeq {
+						st.ptr = 0
+					}
+					if st.hoverSeq == itemSeq || st.hoverSeq == -1 {
+						st.cancelHoverTimer()
+					}
+					if st.hoverDismissed == itemSeq {
+						st.hoverDismissed = 0
+					}
+					return
+				}
+				st.ptr = itemSeq
+				st.setHot(itemSeq)
+				if st.hoverDismissed != 0 && st.hoverDismissed != itemSeq {
+					st.hoverDismissed = 0
+				}
+				if hasSub {
+					st.setSub(itemSeq)
+					st.cancelHoverTimer()
 					st.setPanel(0)
 				} else if st.sub != 0 {
-					st.sub, st.subHot = 0, 0
+					st.setSub(0)
 				}
-				if it.panel != nil {
-					if st.panelSeq == it.seq {
-						st.hoverSeq = 0
-					} else if !st.panelLocked && st.hoverDismissed != it.seq {
-						// row.Hovered() 与右栏面板 Overlay 命中互斥，此处不必受上一帧残留的 st.panelHovered 阻塞
+				if hasPanel {
+					if st.panelSeq == itemSeq {
+						st.cancelHoverTimer()
+					} else if !st.panelLocked && st.hoverDismissed != itemSeq {
 						delay := menuPanelOpenDelay
 						if st.panelSeq != 0 {
 							delay = menuPanelSwitchDelay
 						}
-						if st.hoverSeq != it.seq {
-							st.hoverSeq, st.hoverSince = it.seq, time.Now()
-							// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-							c.After(delay)
-						} else if rem := delay - time.Since(st.hoverSince); rem > 0 {
-							// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-							c.After(rem)
-						} else {
-							st.setPanel(it.seq)
-							st.hoverSeq = 0
-						}
+						st.scheduleHover(itemSeq, delay, func() {
+							if st.open && st.ptr == itemSeq && !st.panelLocked && st.hoverDismissed != itemSeq {
+								st.setPanel(itemSeq)
+								st.panelOpenedAt = time.Now()
+							}
+						})
 					}
 				} else if st.panelSeq != 0 && !st.panelLocked {
-					if st.hoverSeq != -1 {
-						st.hoverSeq, st.hoverSince = -1, time.Now()
-						// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-						c.After(menuPanelSwitchDelay)
-					} else if rem := menuPanelSwitchDelay - time.Since(st.hoverSince); rem > 0 {
-						// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-						c.After(rem)
-					} else {
-						st.setPanel(0)
-						st.hoverSeq = 0
-					}
+					st.scheduleHover(-1, menuPanelSwitchDelay, func() {
+						if st.open && st.ptr == itemSeq && !st.panelLocked && !st.panelHovered {
+							st.setPanel(0)
+						}
+					})
 				}
+			})
+			if hasSub {
+				row.OnClick(func() {
+					st.cancelHoverTimer()
+					st.setPanel(0)
+					st.setSub(itemSeq)
+				})
 			} else {
-				st.subHot = it.seq
+				panelOnly := item.panelOnly
+				row.OnClick(func() {
+					if panelOnly {
+						st.cancelHoverTimer()
+						st.setPanel(itemSeq)
+						st.hoverDismissed = 0
+					} else {
+						pick(itemSeq)
+					}
+				})
 			}
 		}
-		bg := style.Transparent
-		if !it.disabled {
-			switch {
-			case it.panel != nil && st.panelSeq == it.seq:
-				bg = p.fill
-			case it.seq == hot || it.sub != nil && st.sub == it.seq:
-				bg = p.wash
-			}
-		}
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-		row.Background(row.AnimateColor("bg", bg, hover))
-		fg, muted, iconFg := style.Palette.Text, p.faint, style.Palette.TextMuted
+
+		var fgAttr, iconAttr, checkAttr style.Attr
 		switch {
-		case it.disabled:
-			fg, muted, iconFg = p.faint, p.faint, p.faint
-		case it.danger:
-			fg, iconFg = style.Palette.Danger, style.Palette.Danger
+		case item.disabled:
+			fgAttr = style.TextColor(faintColor)
+			iconAttr = style.TextColor(faintColor)
+			checkAttr = style.TextColor(faintColor)
+		case item.danger:
+			fgAttr = style.TextColor(style.Palette.Danger)
+			iconAttr = style.TextColor(style.Palette.Danger)
+			checkAttr = style.TextColor(style.Palette.Accent)
+		default:
+			fgAttr = style.TextColor(style.Palette.Text)
+			iconAttr = style.TextColor(style.Palette.TextMuted)
+			checkAttr = style.TextColor(style.Palette.Accent)
 		}
-		chevronClicked := false
+		mutedAttr := style.TextColor(faintColor)
+
 		row.Children(func() {
 			drawCheck := func() {
-				if it.checked != nil && *it.checked {
-					color := style.Palette.Accent
-					if it.disabled {
-						color = p.faint
-					}
-					ui.Icon(iconCheck).Style(style.FontSize(iconSize), style.TextColor(color))
+				if item.checked != nil && *item.checked {
+					ui.Icon(iconCheck).Style(style.FontSize(iconSize), checkAttr)
 				}
 			}
 			if separateChecks {
@@ -572,105 +814,86 @@ func drawMenuItems(leftPanel ui.Element, m *popMenu, st *menuState, level int, p
 			if icons || checks && !separateChecks {
 				ui.Box().Style(style.Width(iconSize), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 					switch {
-					case it.lead != nil:
-						it.lead()
-					case it.spin:
+					case item.lead != nil:
+						item.lead()
+					case item.spin:
 						hexSpinner(iconSize, style.Palette.Accent, "")
-					case it.icon != nil:
-						ui.Icon(it.icon).Style(style.FontSize(iconSize), style.TextColor(iconFg))
+					case item.icon != nil:
+						ui.Icon(item.icon).Style(style.FontSize(iconSize), iconAttr)
 					case !separateChecks:
 						drawCheck()
 					}
 				})
 			}
-			ui.Text(it.label).Style(style.FontSize(fsBody), style.TextColor(fg), style.Grow(1), style.Shrink(1), style.SingleLine(true))
-			if it.tail != nil {
-				it.tail()
+			ui.Text(item.label).Style(style.FontSize(fsBody), fgAttr, style.Grow(1), style.Shrink(1), style.SingleLine(true))
+			if item.tail != nil {
+				item.tail()
 			}
-			if it.keys != "" {
-				// TODO(mygo 1.0): .TextColor(muted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Text(it.keys).Style(style.FontSize(fsSmall), style.TextColor(muted), style.NoShrink(true))
+			if item.keys != "" {
+				ui.Text(item.keys).Style(style.FontSize(fsSmall), mutedAttr, style.NoShrink(true))
 			}
-			if it.sub != nil {
-				// 与 it.panel 的 miniBox 居中容器同宽，确保同菜单内子菜单箭头与面板箭头严格纵向对齐
+			if hasSub {
+				// 与 item.panel 的 miniBox 居中容器同宽，确保同菜单内子菜单箭头与面板箭头严格纵向对齐
 				ui.Box().Style(style.Width(miniBox()), style.Height(miniBox()), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
-					// TODO(mygo 1.0): .TextColor(muted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-					ui.Icon(iconChevron).Style(style.FontSize(fsSmall), style.TextColor(muted))
+					ui.Icon(iconChevron).Style(style.FontSize(fsSmall), mutedAttr)
 				})
-			} else if it.panel != nil {
+			} else if hasPanel {
 				ch := ui.Box().Key("chev").Style(style.Width(miniBox()), style.Height(miniBox()), style.Radius(rSmall), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true))
-				if !it.disabled {
-					// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-					if ch.Hovered() {
-						// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-						ch.Background(p.fill)
-						if !st.panelLocked && st.panelSeq != it.seq && st.hoverDismissed != it.seq {
-							st.setPanel(it.seq)
-							st.hoverSeq, st.panelOpenedAt = 0, time.Now()
+				if !item.disabled {
+					ch.Style(hoverColorTransition, style.Hover(style.Background(fillColor)))
+					ch.OnHover(func(in bool) {
+						if in && !st.panelLocked && st.panelSeq != itemSeq && st.hoverDismissed != itemSeq {
+							st.cancelHoverTimer()
+							st.setPanel(itemSeq)
+							st.panelOpenedAt = time.Now()
 						}
-					}
-					// TODO(mygo 1.0): this handler changes chevronClicked, st.panelLocked, st.hoverSeq, st.hoverDismissed, st.panelOpenedAt, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+					})
 					ch.OnClick(func() {
-						chevronClicked = true
-						if st.panelSeq == it.seq && time.Since(st.panelOpenedAt) >= 400*time.Millisecond {
+						st.cancelHoverTimer()
+						if st.panelSeq == itemSeq && time.Since(st.panelOpenedAt) >= 400*time.Millisecond {
 							st.setPanel(0)
-							st.panelLocked, st.hoverSeq, st.hoverDismissed = false, 0, it.seq
+							st.panelLocked, st.hoverDismissed = false, itemSeq
 						} else {
-							st.setPanel(it.seq)
-							st.panelLocked, st.hoverSeq, st.hoverDismissed, st.panelOpenedAt = false, 0, 0, time.Time{}
+							st.setPanel(itemSeq)
+							st.panelLocked, st.hoverDismissed, st.panelOpenedAt = false, 0, time.Time{}
 						}
 					})
 				}
 				ch.Children(func() {
-					// TODO(mygo 1.0): .TextColor(muted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-					ui.Icon(iconChevron).Style(style.FontSize(fsSmall), style.TextColor(muted))
+					ui.Icon(iconChevron).Style(style.FontSize(fsSmall), mutedAttr)
 				})
 			}
 		})
-		if it.sub != nil && st.sub == it.seq {
-			ui.Overlay(func() {
-				// TODO(mygo 1.0): .AttachTo is not in 1.0: see docs/ui/migration.md
-				panel := ui.Column().Key("posse-submenu").Role(ui.RoleMenu).AttachTo(row, style.AnchorTopRight, style.AnchorTopLeft).Style(style.Margin(-4, 0, 0, 2), style.Cursor(style.CursorDefault))
-				floating(panel).Style(style.Padding(4), style.MinWidth(180), style.MaxWidth(360))
-				panel.Children(func() {
-					if p := drawMenuItems(leftPanel, it.sub, st, 1, pointed); p != 0 {
-						picked = p
-					}
+
+		if hasSub && !item.disabled {
+			subMenu := item.sub
+			ui.Show(func() bool { return st.subSig.Get() == itemSeq }, func() {
+				ui.AttachTo(row, ui.Placement{Side: ui.SideRight, Align: style.Start, Offset: 2}, func(subPanel ui.Element) {
+					subPanel.Key("posse-submenu").Role(ui.RoleMenu).Style(style.Cursor(style.CursorDefault))
+					floating(subPanel).Style(style.Padding(4), style.MinWidth(180), style.MaxWidth(360))
+					drawMenuItems(leftPanel, subMenu, st, 1, pick)
 				})
 			})
 		}
-		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-		if !it.disabled && it.sub == nil && !chevronClicked && row.Clicked() {
-			if it.panelOnly {
-				st.setPanel(it.seq)
-				st.hoverSeq, st.hoverDismissed = 0, 0
-			} else {
-				picked = it.seq
-			}
-		}
-		if it.panel != nil && st.panelSeq == it.seq && !it.disabled {
-			seq := it.seq
-			locked, hovered := it.panel(row, st.panelInst, func() {
-				st.setPanel(0)
-				st.panelLocked, st.panelHovered, st.panelEscaped = false, false, true
-				st.hoverSeq, st.hoverSince, st.hoverDismissed = 0, time.Time{}, seq
-				// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
-				leftPanel.Focus()
-			}, func() {
-				st.open = false
-				st.setPanel(0)
+
+		if hasPanel && !item.disabled {
+			panelDraw := item.panel
+			ui.Show(func() bool { return st.panelSeqSig.Get() == itemSeq }, func() {
+				locked, hovered := panelDraw(row, st.panelInst, func() {
+					st.closePanel(itemSeq, leftPanel)
+				}, func() {
+					st.close(false)
+				})
+				st.panelLocked = locked
+				st.panelHovered = hovered
+				if hovered {
+					st.cancelHoverTimer()
+				}
 			})
-			st.panelLocked = locked
-			st.panelHovered = hovered
-			if hovered {
-				st.hoverSeq = 0
-			}
 		}
 	}
-	return picked
 }
 
-// TODO(mygo 1.0): ui.MenuEntry is not in 1.0: see docs/ui/migration.md
 // sysMenu 是 mygo 自己的菜单（文字输入框、可选文字、编辑器的编辑菜单）：经 PresentMenus 交给 Posse，照样自绘。
 type sysMenu struct {
 	items  []ui.MenuEntry
@@ -678,28 +901,73 @@ type sysMenu struct {
 	st     menuState
 }
 
-// TODO(mygo 1.0): ui.MenuEntry is not in 1.0: see docs/ui/migration.md
+var (
+	sysMenuSigsMu sync.Mutex
+	sysMenuSigs   = map[*app]*sysMenuSigEntry{}
+)
+
+type sysMenuSigEntry struct {
+	rev  *ui.Signal[uint64]
+	refs int
+}
+
+func (a *app) watchSysMenu() *ui.Signal[uint64] {
+	sysMenuSigsMu.Lock()
+	entry := sysMenuSigs[a]
+	if entry == nil {
+		entry = &sysMenuSigEntry{rev: ui.NewSignal(uint64(0))}
+		sysMenuSigs[a] = entry
+	}
+	entry.refs++
+	rev := entry.rev
+	sysMenuSigsMu.Unlock()
+	ui.OnCleanup(func() {
+		sysMenuSigsMu.Lock()
+		if cur := sysMenuSigs[a]; cur == entry {
+			cur.refs--
+			if cur.refs <= 0 {
+				delete(sysMenuSigs, a)
+			}
+		}
+		sysMenuSigsMu.Unlock()
+	})
+	return rev
+}
+
+func (a *app) bumpSysMenu() {
+	sysMenuSigsMu.Lock()
+	entry := sysMenuSigs[a]
+	sysMenuSigsMu.Unlock()
+	if entry != nil {
+		entry.rev.Update(func(n uint64) uint64 { return n + 1 })
+	}
+}
+
 // presentMenu 是交给 mygo 的菜单呈现器，在主线程、帧外调用。
 func (a *app) presentMenu(items []ui.MenuEntry, x, y float32, choose func(id int)) {
 	a.sysMenu = sysMenu{items: items, choose: choose, st: menuState{open: true, x: x, y: y}}
+	a.bumpSysMenu()
 }
 
 // sysMenuView 画 mygo 交来的菜单；最后画，压在对话框上面。
 func (a *app) sysMenuView() {
-	sm := &a.sysMenu
-	if !sm.st.open {
-		return
-	}
-	choose := sm.choose
-	contextMenuAt(&sm.st, func(m *popMenu) {
-		addEntries(m, sm.items, func(id int) {
-			// 交回 mygo 时不能在建界面的过程中
-			a.update(func() { choose(id) })
+	rev := a.watchSysMenu()
+	ui.DynamicOn(rev.Get, func(_ uint64) {
+		sm := &a.sysMenu
+		if !sm.st.open {
+			return
+		}
+		choose := sm.choose
+		items := sm.items
+		contextMenuAt(&sm.st, func(m *popMenu) {
+			addEntries(m, items, func(id int) {
+				// 交回 mygo 时不能在建界面的过程中
+				a.update(func() { choose(id) })
+			})
 		})
 	})
 }
 
-// TODO(mygo 1.0): ui.MenuEntry is not in 1.0: see docs/ui/migration.md
 func addEntries(m *popMenu, items []ui.MenuEntry, chosen func(id int)) {
 	for _, e := range items {
 		switch {

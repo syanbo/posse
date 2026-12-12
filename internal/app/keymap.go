@@ -265,33 +265,36 @@ func (a *app) keysFor(id string) []keyCombo {
 	return nil
 }
 
-// pressed 报告这一帧按下了 id 的某组键（窗口级，c.Shortcut）。录新快捷键时一律不认，键交给录制框。
-func (a *app) pressed(id string) bool {
-	c := ui.Current()
-	if a.keyRec != nil {
-		return false
-	}
+// bindShortcut 为窗口级快捷键 id 绑定 1.0 回调（录新快捷键时自动忽略）。
+func (a *app) bindShortcut(id string, fn func()) {
 	for _, kc := range a.keysFor(id) {
-		// TODO(mygo 1.0): c.Shortcut is gone: use ui.Shortcut(mods, key, func() { … })
-		if kc.thenKey == 0 && c.Shortcut(kc.mods, kc.key) {
-			return true
+		if kc.thenKey != 0 {
+			continue
 		}
+		ui.Shortcut(kc.mods, kc.key, func() {
+			if a.keyRec != nil {
+				return
+			}
+			fn()
+			a.markDirty()
+		})
 	}
-	return false
 }
 
-// pressedIn 和 pressed 一样，问的是某个元素（焦点在它里面时）。
-func (a *app) pressedIn(e ui.Element, id string) bool {
-	if a.keyRec != nil {
-		return false
-	}
+// bindShortcutIn 为元素级快捷键 id 绑定 1.0 回调（焦点在 e 内时触发，录新快捷键时忽略）。
+func (a *app) bindShortcutIn(e ui.Element, id string, fn func()) {
 	for _, kc := range a.keysFor(id) {
-		// TODO(mygo 1.0): an element's shortcuts are .OnShortcut(mods, key, fn) in 1.0, or .OnKey(func(ev ui.KeyEvent) bool { … }) returning whether it took the key; window-wide, ui.Shortcut(mods, key, fn)
-		if kc.thenKey == 0 && e.Shortcut(kc.mods, kc.key) {
-			return true
+		if kc.thenKey != 0 {
+			continue
 		}
+		e.OnShortcut(kc.mods, kc.key, func() {
+			if a.keyRec != nil {
+				return
+			}
+			fn()
+			a.markDirty()
+		})
 	}
-	return false
 }
 
 // keyIs 报告 mods+key 是不是 id 的某组键：终端的 OnKey 收到的是单个按键，在这里比。

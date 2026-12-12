@@ -1,0 +1,104 @@
+package app
+
+import (
+	"sync"
+	"time"
+
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+// appSignals 持有 mygo 1.0 保留式引擎驱动窗口刷新的版本信号。
+// 过渡期用于替代即时模式的 win.Invalidate()，随着各功能域完成细粒度信号化可逐步拆解。
+type appSignals struct {
+	once sync.Once
+	rev  *ui.Signal[uint64]
+}
+
+func (g *appSignals) ensure() *ui.Signal[uint64] {
+	g.once.Do(func() {
+		g.rev = ui.NewSignal(uint64(1))
+	})
+	return g.rev
+}
+
+func (g *appSignals) bump() {
+	sig := g.ensure()
+	sig.Update(func(n uint64) uint64 { return n + 1 })
+}
+
+func (g *appSignals) track() uint64 {
+	return g.ensure().Get()
+}
+
+// markDirty 通知本机主窗口及挂载到该 app 的保留式子树刷新。
+// 只在界面线程（或测试直接驱动）调用。
+func (a *app) markDirty() {
+	if a == nil {
+		return
+	}
+	a.sigs.bump()
+	if owner := a.windowOwner(); owner != nil && owner != a {
+		owner.sigs.bump()
+	}
+}
+
+// invalidateWin 同时推进保留式信号并触发窗口重绘（用于替代 1.0 中仅重绘的 win.Invalidate）。
+func (a *app) invalidateWin(win *mygo.Window) {
+	a.markDirty()
+	if win != nil {
+		win.Invalidate()
+	}
+}
+
+// reactive 在过渡期用 ui.Dynamic 绑定 app 级脏信号，确保依赖普通结构体字段的子树在状态变更时重建。
+// 注意：终端、编辑器、WebView、输入框等持久态控件不应放在高频重建的 reactive 内。
+func (a *app) reactive(fn func()) {
+	ui.Dynamic(func() {
+		a.sigs.track()
+		fn()
+	})
+}
+
+// measureText 用 1.0 的 ui.ShapeText 测量纯文本宽高（替代已移除的 c.MeasureText / p.MeasureText）。
+func measureText(text string, attr s.Attr, maxWidth float32) (float32, float32) {
+	l := ui.ShapeText(text, attr, maxWidth)
+	return l.Width, l.Height
+}
+
+// measureSpans 用 1.0 的 ui.ShapeRichText 测量富文本段宽高（替代 c.MeasureText(w, spans...)）。
+func measureSpans(maxWidth float32, spans ...ui.Span) (float32, float32) {
+	l := ui.ShapeRichText(spans, s.Attr{}, maxWidth)
+	return l.Width, l.Height
+}
+
+// hoverColorTransition 是按钮与列表行悬停变色的统一 1.0 动画属性。
+var hoverColorTransition = ui.Animate(&ui.Transition{Animation: hover, Colors: true})
+
+// after 在延迟 d 后于主线程执行 fn（若当前存在窗口上下文则用 c.After，否则返回空取消函数）。
+func afterUI(d time.Duration, fn func()) func() {
+	c := ui.Current()
+	if c == nil {
+		return func() {}
+	}
+	return c.After(d, fn)
+}
+
+// ptrSignal 为过渡期的指针字段创建局部 Signal，在用户编辑或信号变化时自动写回 *ptr 并回调 onChange。
+func ptrSignal[T comparable](ptr *T, onChange func()) *ui.Signal[T] {
+	var init T
+	if ptr != nil {
+		init = *ptr
+	}
+	sig := ui.NewSignal(init)
+	ui.Watch(sig.Get, func(v, _ T) {
+		if ptr != nil && *ptr != v {
+			*ptr = v
+			if onChange != nil {
+				onChange()
+			}
+		}
+	})
+	return sig
+}

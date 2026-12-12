@@ -118,6 +118,7 @@ func paintScreenSaverDot(p *ui.Painter, cell ui.Rect, radius, blur, light float3
 
 // paintUpdateProgressDot 按亮度（0..1）绘制设置页更新进度点阵的单颗圆点（Charging 风格：暗底点阵、双层柔光与亮核）。
 func paintUpdateProgressDot(p *ui.Painter, cell ui.Rect, radius, pitch float32, dark bool, accent style.Color, light float32) {
+	accent = p.Theme().Resolve(accent)
 	floorAlpha := float32(0.14)
 	if dark {
 		floorAlpha = 0.16
@@ -181,8 +182,6 @@ func themeEditorPreviewChipSize() float32   { return sz(18) }
 func settingsGroupCard() ui.Element {
 	c := ui.Current()
 	p := colors(c.Theme())
-	// TODO(mygo 1.0): .Background(p.card) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Border(p.line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	return ui.Column().Style(style.Background(p.card), style.Radius(rCard), style.BorderWidth(hairline), style.BorderColor(p.line))
 }
 
@@ -191,33 +190,26 @@ func settingsGroupCard() ui.Element {
 func settingsServiceHeroRow(row ui.Element, selected bool) ui.Element {
 	c := ui.Current()
 	t, p := c.Theme(), colors(c.Theme())
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	row.Background(selectedColor(row, selected))
-	still := c.Preferences().ReduceMotion
-	selTarget := float32(0)
-	if selected {
-		selTarget = 1
-	}
-	sel := selTarget
-	if !still {
-		// TODO(mygo 1.0): animations keyed on an element are gone: make an animated value once (ui.AnimateTo, ui.Spring) or animate the element's style with ui.Animate(…)
-		sel = row.AnimateTo("hero-sel", selTarget, hover)
-	}
 	strokeAlpha := float32(0.24)
 	if t.Dark {
 		strokeAlpha = 0.34
 	}
-	strokeCol := style.Palette.Accent.Alpha(strokeAlpha * sel)
-	idleLine := p.line.Alpha(0.55)
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	hovered := row.Hovered()
-	return row.DrawOver(func(painter *ui.Painter, r ui.Rect) {
-		if sel > 0.01 {
-			painter.Border(r, strokeCol, hairline, rControl)
-		} else if hovered {
-			painter.Border(r, idleLine, hairline, rControl)
-		}
-	})
+	tr := ui.Animate(&ui.Transition{Animation: hover, Colors: true, Shadow: true})
+	if selected {
+		return row.Style(
+			style.Background(p.tint),
+			style.Shadow(style.BoxShadow{Spread: hairline, Color: t.Accent.Alpha(strokeAlpha), Inset: true}),
+			tr,
+		)
+	}
+	return row.Style(
+		style.Background(style.Transparent),
+		style.Hover(
+			style.Background(p.wash),
+			style.Shadow(style.BoxShadow{Spread: hairline, Color: p.line.Alpha(0.55), Inset: true}),
+		),
+		tr,
+	)
 }
 
 // settingsServiceSubColor 返回「Posse 服务」侧栏副标题字色：选中态略提亮，保证在淡强调底上清晰可读。
@@ -233,10 +225,6 @@ func settingsHistoryPill() ui.Element {
 	c := ui.Current()
 	p := colors(c.Theme())
 	h := buttonBox()
-	// TODO(mygo 1.0): .Height(h) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Radius(full(h)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Radius(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Background(p.fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Border(p.line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	return ui.Row().Style(style.Height(h), style.Radius(full(h)), style.Background(p.fill), style.BorderWidth(hairline), style.BorderColor(p.line), style.Align(style.Center), style.NoShrink(true))
 }
 
@@ -244,57 +232,49 @@ func settingsHistoryPill() ui.Element {
 // 参考 Mayoi 的选中手感——悬停微亮描边与轻抬、选中态 2pt 强调描边 + 柔光 + 右上角弹出式圆形勾选徽标（✓）。
 func settingsSelectRing(e ui.Element, selected bool) ui.Element {
 	c := ui.Current()
-	t, p := c.Theme(), colors(c.Theme())
-	still := c.Preferences().ReduceMotion
-	hovTarget := float32(0)
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if !selected && e.Hovered() {
-		hovTarget = 1
-	}
-	selTarget := float32(0)
-	if selected {
-		selTarget = 1
-	}
-	hov := hovTarget
-	sel := selTarget
-	if !still {
-		// TODO(mygo 1.0): animations keyed on an element are gone: make an animated value once (ui.AnimateTo, ui.Spring) or animate the element's style with ui.Animate(…)
-		hov = e.AnimateTo("ring-hov", hovTarget, hover)
-		sel = e.AnimateTo("ring-sel", selTarget, ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut})
-	}
-	if hov > 0.01 && !selected {
-		// TODO(mygo 1.0): an element's transform is attributes in 1.0 (s.X, s.Y, s.Scale, s.Rotate, s.Skew…, or s.Pose(s.Transform{…}), or ui.Transforms([]s.Transform{…}) in the order given); painting takes a ui.Matrix (p.Transform)
-		e.Transform(ui.Translation(0, -1*hov))
-	}
-	borderCol := p.line.Mix(style.Palette.TextMuted.Alpha(0.45), hov)
-	accent := style.Palette.Accent
-	accentText := style.Palette.AccentText
+	t := c.Theme()
+	p := colors(t)
+	accent := t.Accent
+	accentText := t.AccentText
 	cardBg := p.card
-	glowCol := style.Palette.Accent.Alpha(0.28 * sel)
+	baseBorder := p.line
+	hoverBorder := t.TextMuted.Alpha(0.45)
+	var hov *ui.Animated
+	if !selected {
+		hov = ui.NewAnimated(0, hover)
+		e.Style(
+			style.Hover(style.Y(-1)),
+			ui.Animate(&ui.Transition{Animation: hover, Pose: true}),
+		).OnHover(func(in bool) {
+			if in {
+				hov.Set(1)
+			} else {
+				hov.Set(0)
+			}
+		})
+		ui.Watch(hov.Get, func(_, _ float32) { e.Repaint() })
+	}
 	return e.DrawOver(func(painter *ui.Painter, r ui.Rect) {
-		if sel > 0.01 {
-			painter.Shadow(r, rControl, 0, 0, 8, 0, glowCol)
-			// MyGo 的 Painter.Stroke 按 border-box 从外缘向内描边，直接传 r 避免外侧露出底色白边。
-			painter.Border(r, borderCol.Mix(accent, sel), hairline+(2-hairline)*sel, rControl)
-		} else {
-			painter.Border(r, borderCol, hairline, rControl)
-		}
-		if sel > 0.05 {
+		if selected {
+			painter.Shadow(r, rControl, 0, 0, 8, 0, accent.Alpha(0.28))
+			// MyGo 的 Painter.Border 按 border-box 从外缘向内描边，直接传 r 避免外侧露出底色白边。
+			painter.Border(r, accent, 2, rControl)
 			// 右上角圆形强调色勾选徽标（✓），外圈用 p.card 抠边与描边利落分层，按界面字号等比缩放。
-			baseR := sz(7.5)
-			rad := baseR * (0.65 + 0.35*sel)
+			rad := sz(7.5)
 			cx := r.X + r.W - sz(2)
 			cy := r.Y + sz(2)
 			cutoutR := rad + sz(1.5)
 			painter.Fill(ui.Rect{X: cx - cutoutR, Y: cy - cutoutR, W: cutoutR * 2, H: cutoutR * 2}, cardBg, cutoutR)
-			painter.Fill(ui.Rect{X: cx - rad, Y: cy - rad, W: rad * 2, H: rad * 2}, accent.Alpha(sel), rad)
+			painter.Fill(ui.Rect{X: cx - rad, Y: cy - rad, W: rad * 2, H: rad * 2}, accent, rad)
 			var check ui.Path
 			s := rad / 7.5
 			check.MoveTo(cx-3.1*s, cy+0.1*s)
 			check.LineTo(cx-0.8*s, cy+2.4*s)
 			check.LineTo(cx+3.4*s, cy-2.1*s)
-			painter.StrokePath(&check, 1.6*s, accentText.Alpha(sel))
+			painter.StrokePath(&check, 1.6*s, accentText)
+			return
 		}
+		painter.Border(r, baseBorder.Mix(hoverBorder, hov.Peek()), hairline, rControl)
 	})
 }
 
@@ -430,8 +410,7 @@ func paintThemeSwatch(p *ui.Painter, r ui.Rect, bg, fg, accent style.Color, dots
 	p.Fill(pillR, accent.Alpha(0.18), rSmall)
 	mf := ui.Font{Family: monoFont, Size: fsSmall, Weight: fwMedium}
 	mg := ui.Shape("~/", mf)
-	// TODO(mygo 1.0): MeasureText is gone: lay the text out with ui.ShapeText (p.ShapeText in a Draw), or its spans with ui.ShapeRichText, and read its Width and Height
-	mw, _ := p.MeasureText(0, ui.Span{Text: "~/", Style: style.Of(style.Font(monoFont), style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)))})
+	mw, _ := measureText("~/", style.Of(style.Font(monoFont), style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium))), 0)
 	mm := mf.Metrics()
 	p.Glyphs(mg, pillR.X+(pillW-mw)/2, pillR.Y+(pillH-(mm.Ascent+mm.Descent))/2+mm.Ascent, accent)
 
@@ -689,8 +668,7 @@ func applyPluginThemeSet(light, dark *plugin.ResolvedTheme, accentOverride ...st
 }
 
 func pluginColor(c plugin.RGBA) style.Color {
-	// TODO(mygo 1.0): style.Color{…} literals are ignored by style attributes in 1.0 (unexported set flag): use s.RGB, s.RGBA or s.Hex
-	return style.Color{R: c.R, G: c.G, B: c.B, A: c.A}
+	return style.RGBA(c.R, c.G, c.B, float32(c.A)/255)
 }
 
 func buildThemeSet(customLight, customDark *plugin.ResolvedTheme) *resolvedThemeSet {
@@ -1014,8 +992,7 @@ func chromeColors(mat string) (sideBg, bandBg, canvasBg style.Color) {
 	t := c.Theme()
 	p := colors(t)
 	m := normalizeThemeMaterial(mat)
-	// TODO(mygo 1.0): c.Vibrancy() returns a ui.Reader[bool] in 1.0: read it with Get in a binding to follow it
-	if !c.Vibrancy() || m == themeMaterialSolid {
+	if !c.Vibrancy().Get() || m == themeMaterialSolid {
 		return p.side, p.band, p.canvas
 	}
 	switch m {
@@ -1064,123 +1041,150 @@ func activePaneBorderColor(t *ui.Theme) style.Color {
 // 之后再设 Opacity、Transform 会盖掉这里的。
 func floating(e ui.Element) ui.Element {
 	c := ui.Current()
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.Keyframes(frames, options…), made once; play again with its Play (see docs/ui/migration.md#animation)
-	k := e.Keyframes("pop-in", popInFrames)
-	// TODO(mygo 1.0): transforms are attributes in 1.0 (s.X, s.Y, s.Scale, s.Rotate…, or s.Pose(s.Transform{…})), animated with ui.Animate(…); ui.Transforms([]s.Transform{…}) composes them in the order given, as the calls did
-	// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): .Radius is an attribute now: put s.Radius(…) in the element's Style, given a signal or a function of the state
-	e.Radius(rCard).Background(colors(c.Theme()).raised).Style(ui.LiveOpacity(k)).Scale(0.97+0.03*k, 0.97+0.03*k)
+	opacity := ui.Keyframes(popInFrames, ui.KeyframeOptions{NonMotion: true})
+	scale := ui.Keyframes(popInScaleFrames)
+	e.Style(
+		style.Radius(rCard),
+		style.Background(colors(c.Theme()).raised),
+		ui.LiveOpacity(opacity),
+		ui.LivePose(ui.AnimatedPose{Scale: scale}),
+	)
 	return elevFloat(e)
 }
 
-var popInFrames = []ui.Keyframe{{At: 0, Value: 0}, {At: 160 * time.Millisecond, Value: 1, Ease: ui.EaseOut}}
+var (
+	popInFrames      = []ui.Keyframe{{At: 0, Value: 0}, {At: 160 * time.Millisecond, Value: 1, Ease: ui.EaseOut}}
+	popInScaleFrames = []ui.Keyframe{{At: 0, Value: 0.97}, {At: 160 * time.Millisecond, Value: 1, Ease: ui.EaseOut}}
+)
 
 // fieldInput 是放在框里（浮层、对话框、卡片）的单行输入：填充底、不加框，聚焦时描焦点色。
-// 返回里面的输入框，调用方照常问 Submitted、Changed、Shortcut。
-func fieldInput(value *string, placeholder string) ui.Element {
+// 返回里面的输入框，调用方直接挂 OnSubmit、OnChange、Placeholder、Focus 等方法。
+func fieldInput(value *string, placeholder string) *ui.TextInputElement {
 	return fieldInputWidth(value, placeholder, 0)
+}
+
+// fieldInputSig 是绑定信号的单行输入框，供 1.0 细粒度信号化界面直接使用。
+func fieldInputSig(sig *ui.Signal[string], placeholder string) *ui.TextInputElement {
+	return fieldBox(sig, nil, placeholder, 0, 0, false, nil)
 }
 
 // fieldInputWidth 是定宽的 fieldInput，放在一行里用；width 为 0 时随父容器。
 // 所有输入框都是这一种样子（填充底、不画框，聚焦时一圈强调色），和标签改名的输入框一致，
 // 不用 mygo 自带的 TextInput、TextArea（白底灰框、聚焦时整条强调色框）。
-func fieldInputWidth(value *string, placeholder string, width float32) ui.Element {
+func fieldInputWidth(value *string, placeholder string, width float32) *ui.TextInputElement {
 	return fieldInputSized(value, placeholder, width, width)
 }
 
 // fieldInputSized 平时 width 宽，一行放不下时最窄缩到 minWidth，让同一行里的标题不被挤得折行。
-func fieldInputSized(value *string, placeholder string, width, minWidth float32) ui.Element {
-	in, _ := fieldBox(value, placeholder, width, minWidth, false, nil)
-	return in
+func fieldInputSized(value *string, placeholder string, width, minWidth float32) *ui.TextInputElement {
+	return fieldBox(ptrSignal(value, nil), value, placeholder, width, minWidth, false, nil)
 }
 
-// clearableField 是有内容时尾部带清空按钮的 fieldInput（检索框）；cleared 报告这一帧点了清空，
-// 值已经清掉、焦点放回输入框，调用方照按 Esc 清空那样处理。
-func clearableField(value *string, placeholder string) (in ui.Element, cleared bool) {
-	return fieldBox(value, placeholder, 0, 0, true, nil)
+// clearableField 是有内容时尾部带清空按钮的 fieldInput（检索框）；点击清空后自动清值、触发 OnChange、
+// 归还焦点并依次调用 onClear。
+func clearableField(value *string, placeholder string, onClear ...func()) *ui.TextInputElement {
+	return fieldBox(ptrSignal(value, nil), value, placeholder, 0, 0, true, nil, onClear...)
 }
 
 // searchField 是 clearableField 在 × 后面再放几个常驻的小按钮（检索框的大小写、正则、筛选），trailing 画它们。
-func searchField(value *string, placeholder string, trailing func()) (in ui.Element, cleared bool) {
-	return fieldBox(value, placeholder, 0, 0, true, trailing)
+func searchField(value *string, placeholder string, trailing func(), onClear ...func()) *ui.TextInputElement {
+	return fieldBox(ptrSignal(value, nil), value, placeholder, 0, 0, true, trailing, onClear...)
 }
 
-func fieldBox(value *string, placeholder string, width, minWidth float32, clearable bool, trailing func()) (ui.Element, bool) {
+func fieldBox(sig *ui.Signal[string], value *string, placeholder string, width, minWidth float32, clearable bool, trailing func(), onClear ...func()) *ui.TextInputElement {
 	c := ui.Current()
-	t := c.Theme()
-	// TODO(mygo 1.0): .Height(sz(30)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Background(colors(t).fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	box := ui.Row().Style(style.Height(sz(30)), style.Padding(0, 12), style.Radius(rControl), style.Background(colors(t).fill), style.Align(style.Center))
+	p := colors(c.Theme())
+	attrs := []style.Attr{
+		style.Height(sz(30)),
+		style.Radius(rControl),
+		style.Background(p.fill),
+		style.Align(style.Center),
+	}
 	if clearable {
 		// 清空按钮自带留白，右边距收窄，× 和左边的文字离边一样远
-		// TODO(mygo 1.0): .Gap is an attribute now: put s.Gap(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Padding is an attribute now: put s.Padding(…) in the element's Style, given a signal or a function of the state
-		box.Padding(0, 4, 0, 12).Gap(2)
+		attrs = append(attrs, style.Padding(0, 4, 0, 12), style.Gap(2))
+	} else {
+		attrs = append(attrs, style.Padding(0, 12))
 	}
 	if width > 0 {
-		// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
-		box.Width(width)
+		attrs = append(attrs, style.Width(width))
 		if minWidth < width {
-			// TODO(mygo 1.0): .MinWidth is an attribute now: put s.MinWidth(…) in the element's Style, given a signal or a function of the state
-			// TODO(mygo 1.0): .Shrink is an attribute now: put s.Shrink(…) in the element's Style, given a signal or a function of the state
-			box.Shrink(1).MinWidth(minWidth)
+			attrs = append(attrs, style.Shrink(1), style.MinWidth(minWidth))
 		} else {
-			// TODO(mygo 1.0): .Shrink is an attribute now: put s.Shrink(…) in the element's Style, given a signal or a function of the state
-			box.Shrink(0)
+			attrs = append(attrs, style.Shrink(0))
 		}
 	}
-	var in ui.Element
-	cleared := false
+	box := ui.Row().Style(attrs...)
+	var in *ui.TextInputElement
 	box.Children(func() {
-		in = ui.TextInputBase(value).Placeholder(placeholder).Label(placeholder).Style(style.FontSize(fsBody), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-		// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
-		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-		if clearable && *value != "" && iconButtonSized(iconClose, L().FieldClear(), compactBox(), smallIcon()).Style(style.NoShrink(true)).Clicked() {
-			*value = ""
-			cleared = true
-			// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
-			in.Focus()
+		in = ui.TextInputBase(sig).Placeholder(placeholder)
+		in.Element.Label(placeholder).Style(style.FontSize(fsBody), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+		if clearable {
+			ui.Show(func() bool { return sig.Get() != "" }, func() {
+				iconButtonSized(iconClose, L().FieldClear(), compactBox(), smallIcon()).Style(style.NoShrink(true)).OnClick(func() {
+					sig.Set("")
+					if value != nil {
+						*value = ""
+					}
+					in.SetChanged()
+					in.Focus()
+					for _, fn := range onClear {
+						if fn != nil {
+							fn()
+						}
+					}
+				})
+			})
 		}
 		if trailing != nil {
 			trailing()
 		}
 	})
 	// 边框算在高度里。聚焦才加上时框会高 2px，包着它的对话框跟着居中，整块跳一下。
-	fieldBorder(box, in.Focused(), colors(t).fill, style.Palette.Focus)
-	return in, cleared
-}
-
-// fieldArea 是多行的 fieldInput，height 是文字区的高度。
-func fieldArea(value *string, placeholder string, height float32) ui.Element {
-	c := ui.Current()
-	t := c.Theme()
-	// TODO(mygo 1.0): .Background(colors(t).fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	box := ui.Column().Style(style.Padding(8, 12), style.Radius(rControl), style.Background(colors(t).fill))
-	var in ui.Element
-	box.Children(func() {
-		in = ui.TextAreaBase(value).Placeholder(placeholder).Label(placeholder).Style(style.FontSize(fsBody), style.Height(height))
-	})
-	fieldBorder(box, in.Focused(), colors(t).fill, style.Palette.Focus)
+	fieldBorder(box, false, p.fill, style.Palette.Focus)
 	return in
 }
 
-// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
+// fieldArea 是多行的 fieldInput，height 是文字区的高度。
+func fieldArea(value *string, placeholder string, height float32) *ui.TextAreaElement {
+	return fieldAreaSig(ptrSignal(value, nil), placeholder, height)
+}
+
+// fieldAreaSig 是绑定信号的多行输入框，供 1.0 细粒度信号化界面直接使用。
+func fieldAreaSig(sig *ui.Signal[string], placeholder string, height float32) *ui.TextAreaElement {
+	c := ui.Current()
+	p := colors(c.Theme())
+	box := ui.Column().Style(style.Padding(8, 12), style.Radius(rControl), style.Background(p.fill))
+	var in *ui.TextAreaElement
+	box.Children(func() {
+		in = ui.TextAreaBase(sig).Placeholder(placeholder)
+		in.Element.Label(placeholder).Style(style.FontSize(fsBody), style.Height(height))
+	})
+	fieldBorder(box, false, p.fill, style.Palette.Focus)
+	return in
+}
+
 // fadeEdges 在可滚动列表的上下边各叠一条 24pt 的渐隐，提示那边还有内容；滚到头的那边不画。
 // 在绘制时判断，滚动时不必重建界面也跟得上。bg 是列表所在的底色。
-func fadeEdges(list ui.Element, s *ui.ListState, bg style.Color) ui.Element {
-	const h = 24
+func fadeEdges(list ui.Element, s *ui.ScrollState, bg style.Color) ui.Element {
+	const (
+		h   = 24
+		eps = 0.5
+	)
 	return list.DrawOver(func(p *ui.Painter, r ui.Rect) {
-		if first, last := s.Visible(); last >= 0 && first > 0 {
-			p.FillGradient(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: h}, ui.LinearGradient{From: bg, To: bg.Alpha(0), Angle: 180}, 0)
+		if s == nil || s.MaxY() <= eps || r.W <= 0 || r.H <= 0 {
+			return
 		}
-		if first, last := s.Visible(); last >= first && !s.AtEnd() {
-			p.FillGradient(ui.Rect{X: r.X, Y: r.Y + r.H - h, W: r.W, H: h}, ui.LinearGradient{From: bg.Alpha(0), To: bg, Angle: 180}, 0)
+		c := p.Theme().Resolve(bg)
+		if s.Y() > eps {
+			p.FillGradient(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: h}, ui.LinearGradient{From: c, To: c.Alpha(0), Angle: 180}, 0)
+		}
+		if s.MaxY()-s.Y() > eps {
+			p.FillGradient(ui.Rect{X: r.X, Y: r.Y + r.H - h, W: r.W, H: h}, ui.LinearGradient{From: c.Alpha(0), To: c, Angle: 180}, 0)
 		}
 	})
 }
 
-// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 // fadeHorizontalEdges 在横向滚动条（标签栏等）还有溢出内容的一侧叠一层缓动渐隐，
 // 宽度随可滚余量平滑收放，避免标签在左缘或右侧按钮旁被硬截断。
 func fadeHorizontalEdges(scroll ui.Element, s *ui.ScrollState, bg style.Color) ui.Element {
@@ -1189,31 +1193,32 @@ func fadeHorizontalEdges(scroll ui.Element, s *ui.ScrollState, bg style.Color) u
 		eps     = 0.5
 	)
 	return scroll.DrawOver(func(p *ui.Painter, r ui.Rect) {
-		if s == nil || s.MaxX <= eps || r.W <= 0 || r.H <= 0 {
+		if s == nil || s.MaxX() <= eps || r.W <= 0 || r.H <= 0 {
 			return
 		}
+		c := p.Theme().Resolve(bg)
 		capW := min(float32(maxFade), r.W/3)
-		if s.X > eps {
-			w := min(capW, s.X*1.5)
+		if x := s.X(); x > eps {
+			w := min(capW, x*1.5)
 			p.FillGradient(ui.Rect{X: r.X, Y: r.Y, W: w, H: r.H}, ui.LinearGradient{
 				Angle: 90,
 				Stops: []ui.GradientStop{
-					{Color: bg, At: 0},
-					{Color: bg.Alpha(0.62), At: 0.35},
-					{Color: bg.Alpha(0.2), At: 0.7},
-					{Color: bg.Alpha(0), At: 1},
+					{Color: c, At: 0},
+					{Color: c.Alpha(0.62), At: 0.35},
+					{Color: c.Alpha(0.2), At: 0.7},
+					{Color: c.Alpha(0), At: 1},
 				},
 			}, 0)
 		}
-		if rem := s.MaxX - s.X; rem > eps {
+		if rem := s.MaxX() - s.X(); rem > eps {
 			w := min(capW, rem*1.5)
 			p.FillGradient(ui.Rect{X: r.X + r.W - w, Y: r.Y, W: w, H: r.H}, ui.LinearGradient{
 				Angle: 90,
 				Stops: []ui.GradientStop{
-					{Color: bg.Alpha(0), At: 0},
-					{Color: bg.Alpha(0.2), At: 0.3},
-					{Color: bg.Alpha(0.62), At: 0.65},
-					{Color: bg, At: 1},
+					{Color: c.Alpha(0), At: 0},
+					{Color: c.Alpha(0.2), At: 0.3},
+					{Color: c.Alpha(0.62), At: 0.65},
+					{Color: c, At: 1},
 				},
 			}, 0)
 		}
@@ -1226,9 +1231,10 @@ func fadeIn(p *ui.Painter, r ui.Rect, bgs ...style.Color) {
 	if len(bgs) == 0 {
 		return
 	}
-	bg := bgs[0]
+	t := p.Theme()
+	bg := t.Resolve(bgs[0])
 	for _, c := range bgs[1:] {
-		bg = c.Over(bg)
+		bg = t.Resolve(c).Over(bg)
 	}
 	p.FillGradient(r, ui.LinearGradient{From: bg.Alpha(0), To: bg, Angle: 90}, 0)
 }
@@ -1244,34 +1250,33 @@ func elevFloat(e ui.Element) ui.Element {
 	c := ui.Current()
 	p := colors(c.Theme())
 	if c.Theme().Dark {
-		// TODO(mygo 1.0): .Shadow is an attribute now: put s.Shadow(s.BoxShadow{X, Y, Blur, Spread, Color}) in the element's Style, given a signal or a function of the state; an element's shadows, outer and inset, are one s.Shadow(first, more…), in their order
-		// TODO(mygo 1.0): .InsetShadow is an attribute now: put s.Shadow(s.BoxShadow{X, Y, Blur, Spread, Color, Inset: true}) in the element's Style, given a signal or a function of the state; an element's shadows, outer and inset, are one s.Shadow(first, more…), in their order
-		return e.InsetShadow(0, 0, 0, hairline, p.line).Shadow(0, 6, 20, 0, p.shadow)
+		return e.Style(style.Shadow(
+			style.BoxShadow{Spread: hairline, Color: p.line, Inset: true},
+			style.BoxShadow{Y: 6, Blur: 20, Color: p.shadow},
+		))
 	}
-	// TODO(mygo 1.0): .Shadow is an attribute now: put s.Shadow(s.BoxShadow{X, Y, Blur, Spread, Color}) in the element's Style, given a signal or a function of the state; an element's shadows, outer and inset, are one s.Shadow(first, more…), in their order
-	// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
-	return e.Border(hairline, p.line).Shadow(0, 4, 16, 0, p.shadow)
+	return e.Style(
+		style.BorderWidth(hairline),
+		style.BorderColor(p.line),
+		style.Shadow(style.BoxShadow{Y: 4, Blur: 16, Color: p.shadow}),
+	)
 }
 
 // elevSheet 是从窗口底边升起的面板（Git 日志）：顶边一条线，不投影。
 func elevSheet(e ui.Element) ui.Element {
 	c := ui.Current()
-	// TODO(mygo 1.0): .BorderColor is an attribute now: put s.BorderColor(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): .BorderWidth is an attribute now: put s.BorderWidth(…) in the element's Style, given a signal or a function of the state
-	return e.BorderWidth(hairline, 0, 0, 0).BorderColor(colors(c.Theme()).line)
+	return e.Style(style.BorderWidth(hairline, 0, 0, 0), style.BorderColor(colors(c.Theme()).line))
 }
 
 // hline、vline 是兄弟元素之间的分隔线；容器自己的上下左右边界用 BorderWidth(hairline, …)。
 // 列表、菜单里两组之间的线左右缩 6、上下留 4（Margin(4, 6)），和列表行的外边距对齐。
 func hline() ui.Element {
 	c := ui.Current()
-	// TODO(mygo 1.0): .Background(colors(c.Theme()).line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	return ui.Box().Style(style.Height(hairline), style.NoShrink(true), style.Background(colors(c.Theme()).line))
 }
 
 func vline() ui.Element {
 	c := ui.Current()
-	// TODO(mygo 1.0): .Background(colors(c.Theme()).line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	return ui.Box().Style(style.Width(hairline), style.NoShrink(true), style.Background(colors(c.Theme()).line))
 }
 
@@ -1283,17 +1288,21 @@ func discComposerSurface(box ui.Element, focused bool) {
 	if t.Dark {
 		bg = p.raised
 	}
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): .Radius is an attribute now: put s.Radius(…) in the element's Style, given a signal or a function of the state
-	box.Radius(rComposer).Background(bg)
+	focusRingStyle := style.Of(
+		style.BorderColor(style.Palette.Focus),
+		style.Shadow(style.BoxShadow{Spread: focusRing - hairline, Color: style.Palette.Focus, Inset: true}),
+	)
 	if focused {
-		// TODO(mygo 1.0): .InsetShadow is an attribute now: put s.Shadow(s.BoxShadow{X, Y, Blur, Spread, Color, Inset: true}) in the element's Style, given a signal or a function of the state; an element's shadows, outer and inset, are one s.Shadow(first, more…), in their order
-		// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
-		box.Border(hairline, style.Palette.Focus).InsetShadow(0, 0, 0, focusRing-hairline, style.Palette.Focus)
-	} else {
-		// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
-		box.Border(hairline, p.line)
+		box.Style(style.Radius(rComposer), style.Background(bg), style.BorderWidth(hairline), focusRingStyle)
+		return
 	}
+	box.Style(
+		style.Radius(rComposer),
+		style.Background(bg),
+		style.BorderWidth(hairline),
+		style.BorderColor(p.line),
+		style.FocusWithin(focusRingStyle),
+	)
 }
 
 // imageOutline 给图片加一层极淡的纯黑/纯白内描边，避免带色偏的中性灰让白底/黑底图边缘显脏。
@@ -1303,8 +1312,7 @@ func imageOutline(radius float32) ui.Element {
 	if c.Theme().Dark {
 		stroke = white.Alpha(0.1)
 	}
-	// TODO(mygo 1.0): .InsetShadow(stroke) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Shadow(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	return ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Right(0), style.Bottom(0), style.Left(0), style.Radius(radius), style.Shadow(style.BoxShadow{X: 0, Y: 0, Blur: 0, Spread: hairline, Color: stroke, Inset: true})).PassThrough(true)
+	return ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Right(0), style.Bottom(0), style.Left(0), style.Radius(radius), style.Shadow(style.BoxShadow{Spread: hairline, Color: stroke, Inset: true})).PassThrough(true)
 }
 
 // unreadBadge 是侧栏与列表里统一的未读数字胶囊（等宽数字、强调色淡底，随字号撑开高度防大字裁切）。
@@ -1312,10 +1320,6 @@ func unreadBadge(n int) ui.Element {
 	c := ui.Current()
 	t := c.Theme()
 	h := max(float32(16), sz(16))
-	// TODO(mygo 1.0): .MinHeight(h) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.MinHeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .MinWidth(h) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.MinWidth(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Radius(full(h)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Radius(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Background(colors(t).tint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	return ui.Box().Style(style.MinHeight(h), style.MinWidth(h), style.Padding(0, 4), style.Radius(full(h)), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true), style.Background(colors(t).tint)).Children(func() {
 		ui.Text(fmt.Sprint(n)).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.FontFeatures("tnum"), style.TextColor(style.Palette.Accent), style.SingleLine(true))
 	})
@@ -1323,18 +1327,20 @@ func unreadBadge(n int) ui.Element {
 
 // fieldBorder 画聚焦框。没聚焦时用和底一样的颜色，看着没有框，尺寸却和聚焦时相同。
 func fieldBorder(box ui.Element, focused bool, fill, focus style.Color) {
-	color := fill
 	if focused {
-		color = focus
+		box.Style(style.BorderWidth(focusRing), style.BorderColor(focus))
+		return
 	}
-	// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
-	box.Border(focusRing, color)
+	box.Style(
+		style.BorderWidth(focusRing),
+		style.BorderColor(fill),
+		style.FocusWithin(style.BorderColor(focus)),
+	)
 }
 
 // pendingLabel 是"待处理"三个字：界面上唯一用琥珀色的文字。
 func pendingLabel() ui.Element {
 	c := ui.Current()
-	// TODO(mygo 1.0): .TextColor(colors(c.Theme()).honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	return ui.Text(L().TermPending()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwBold)), style.TextColor(colors(c.Theme()).honey))
 }
 
@@ -1375,7 +1381,8 @@ func markSpans(text string, marks [][2]int, base ui.Span, mark style.Color) []ui
 		s := base
 		s.Text = text[last:m[0]]
 		out = append(out, s)
-		s.Text, s.Background = text[m[0]:m[1]], mark
+		s.Text = text[m[0]:m[1]]
+		s.Style = style.Of(base.Style, style.Background(mark))
 		out = append(out, s)
 		last = m[1]
 	}
@@ -1397,14 +1404,12 @@ func shortPath(p string) string {
 func card() ui.Element {
 	c := ui.Current()
 	p := colors(c.Theme())
-	// TODO(mygo 1.0): .Background(p.card) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	return elevCard(ui.Column().Style(style.Background(p.card), style.Radius(rCard)))
 }
 
 // emptyCard 是页面没有内容时居中的说明卡片：只靠底色和画布分开，不描边。
 func emptyCard() ui.Element {
 	c := ui.Current()
-	// TODO(mygo 1.0): .Background(colors(c.Theme()).card) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	return ui.Column().Style(style.Background(colors(c.Theme()).card), style.Radius(rCard))
 }
 
@@ -1423,35 +1428,49 @@ func (a *app) band(fn func()) ui.Element {
 	c := ui.Current()
 	p := colors(c.Theme())
 	_, bandBg, _ := chromeColors(a.windowOwner().state.ThemeMaterial)
-	// TODO(mygo 1.0): .Padding(20 + a.barInset()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Background(bandBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .BorderColor(p.line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	return ui.Row().Style(style.Height(titleHeight()), style.NoShrink(true), style.Padding(0, 16, 0, 20+a.barInset()), style.Gap(8), style.Background(bandBg), style.BorderColor(p.line), style.BorderWidth(0, 0, hairline, 0)).DragWindow().Children(fn)
 }
 
 // selectedBg 给列表里的一行加选中和悬停的底：选中是强调色淡底，不画竖条。
 func selectedBg(row ui.Element, selected bool) ui.Element {
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	return row.Background(selectedColor(row, selected))
+	c := ui.Current()
+	p := colors(c.Theme())
+	if selected {
+		return row.Style(style.Background(p.tint), hoverColorTransition)
+	}
+	return row.Style(style.Background(style.Transparent), style.Hover(style.Background(p.wash)), hoverColorTransition)
 }
 
-// selectedColor 是 selectedBg 这一帧的底色（含动画），给要自己画底色的行用。
+// selectedColor 返回选中/静息态对应的列表行底色；需要随悬停动画自绘底色时用 selectedColorAnim。
 func selectedColor(row ui.Element, selected bool) style.Color {
 	c := ui.Current()
 	p := colors(c.Theme())
-	bg := style.Transparent
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	switch {
-	case selected:
-		bg = p.tint
-	case row.Hovered():
-		bg = p.wash
+	if selected {
+		return p.tint
 	}
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	return row.AnimateColor("bg", bg, hover)
+	return style.Transparent
 }
 
-// sidebarCardColor 是侧栏群聊列表项的动态底色与对应不透明抠边色：
+// selectedColorAnim 返回跟踪 row 悬停态的平滑动画底色，供自绘底色的列表行使用。
+func selectedColorAnim(row ui.Element, selected bool) *ui.AnimatedColor {
+	c := ui.Current()
+	p := colors(c.Theme())
+	if selected {
+		return ui.NewAnimatedColor(p.tint, hover)
+	}
+	col := ui.NewAnimatedColor(style.Transparent, hover)
+	row.OnHover(func(in bool) {
+		if in {
+			col.Set(p.wash)
+		} else {
+			col.Set(style.Transparent)
+		}
+	})
+	ui.Watch(col.Get, func(_, _ style.Color) { row.Repaint() })
+	return col
+}
+
+// sidebarCardColor 是侧栏群聊列表项的底色与对应不透明抠边色：
 // 与侧栏项目、会话及归档项一致——静息透明无底色、悬停 wash、选中强调色淡底 tint。
 func sidebarCardColor(row ui.Element, selected bool) (bg, ring style.Color) {
 	c := ui.Current()
@@ -1463,9 +1482,8 @@ func sidebarCardColor(row ui.Element, selected bool) (bg, ring style.Color) {
 // memberAvatarStack 画 Orca 风格的叠放成员/角色头像组（图标尺寸与侧栏会话 iconSize 一致，最多展示 4 个，外圈抠边，超出显示 +N）。
 func (a *app) memberAvatarStack(members []discMemberBrief, total int, ringBg style.Color) {
 	c := ui.Current()
-	t, p := c.Theme(), colors(c.Theme())
+	p := colors(c.Theme())
 	if len(members) == 0 {
-		// TODO(mygo 1.0): .TextColor(p.faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Icon(iconDiscussion).Style(style.FontSize(fsSmall), style.TextColor(p.faint), style.NoShrink(true))
 		return
 	}
@@ -1479,7 +1497,6 @@ func (a *app) memberAvatarStack(members []discMemberBrief, total int, ringBg sty
 	overflow := max(total, len(members)) - shown
 
 	ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-		// TODO(mygo 1.0): .Size(stackW) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Box().Style(style.Width(stackW), style.Height(outer), style.NoShrink(true)).Children(func() {
 			for i := range shown {
 				mb := members[i]
@@ -1490,9 +1507,6 @@ func (a *app) memberAvatarStack(members []discMemberBrief, total int, ringBg sty
 					outerRadius = full(outer)
 				}
 				// 按顺序向右错开叠放，外圈用 ringBg 抠边，头像紧挨也不糊成一团
-				// TODO(mygo 1.0): .Left(float32(i) * step) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				// TODO(mygo 1.0): .Size(outer) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				// TODO(mygo 1.0): .Radius(outerRadius) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Radius(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Box().Key(fmt.Sprint("ms-", i, "-", mb.ID)).Style(style.Position(style.Absolute), style.Top(0), style.Left(float32(i)*step), style.Width(outer), style.Height(outer), style.Radius(outerRadius), style.Background(ringBg), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 					if useRole {
 						a.roleAvatarView(nil, mb.Avatar, cmp.Or(mb.BotID, mb.ID), mb.Name, mb.Color, tileSz, &ringBg)
@@ -1503,10 +1517,6 @@ func (a *app) memberAvatarStack(members []discMemberBrief, total int, ringBg sty
 			}
 		})
 		if overflow > 0 {
-			// TODO(mygo 1.0): .Height(tileSz) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .MinWidth(tileSz) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.MinWidth(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Radius(full(tileSz)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Radius(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Background(p.fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Box().Style(style.Height(tileSz), style.MinWidth(tileSz), style.Padding(0, 4), style.Radius(full(tileSz)), style.Background(p.fill), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
 				ui.Textf("+%d", overflow).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 			})
@@ -1570,14 +1580,8 @@ func sessionTileWithBadges(size float32, pinned, parked, lark bool, ringBg style
 			badge := min(max(float32(7), size*0.42), float32(16))
 			ring := badge + 1.5
 			offset := -ring * 0.26
-			// TODO(mygo 1.0): .Top(offset) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Right(offset) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Right(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Size(ring) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Radius(full(ring)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Radius(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Box().Style(style.Position(style.Absolute), style.Top(offset), style.Right(offset), style.Width(ring), style.Height(ring), style.Radius(full(ring)), style.Background(ringBg), style.Align(style.Center), style.Justify(style.Center)).PassThrough(true).Children(func() {
-				// TODO(mygo 1.0): .Radius(full(badge)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Radius(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Box().Style(style.Width(badge), style.Height(badge), style.Radius(full(badge)), style.Background(style.Palette.Accent), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-					// TODO(mygo 1.0): .FontSize(badge * 0.72) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					ui.Icon(iconPinBadge).Style(style.FontSize(badge*0.72), style.TextColor(style.Palette.AccentText))
 				})
 			})
@@ -1588,19 +1592,12 @@ func sessionTileWithBadges(size float32, pinned, parked, lark bool, ringBg style
 			larkRing := larkSize + 1.5
 			larkOffset := -larkRing * 0.28
 			glyph := larkSize * 0.76
-			// TODO(mygo 1.0): .Bottom(larkOffset) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Bottom(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Left(larkOffset) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Size(larkRing) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Radius(full(larkRing)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Radius(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Box().Style(style.Position(style.Absolute), style.Bottom(larkOffset), style.Left(larkOffset), style.Width(larkRing), style.Height(larkRing), style.Radius(full(larkRing)), style.Background(ringBg), style.Align(style.Center), style.Justify(style.Center)).PassThrough(true).Children(func() {
-				// TODO(mygo 1.0): .Radius(full(larkSize)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Radius(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				dot := ui.Box().Style(style.Width(larkSize), style.Height(larkSize), style.Radius(full(larkSize)), style.Background(white), style.Align(style.Center), style.Justify(style.Center))
 				if !t.Dark {
-					// TODO(mygo 1.0): .InsetShadow is an attribute now: put s.Shadow(s.BoxShadow{X, Y, Blur, Spread, Color, Inset: true}) in the element's Style, given a signal or a function of the state; an element's shadows, outer and inset, are one s.Shadow(first, more…), in their order
-					dot.InsetShadow(0, 0, 0, hairline, black.Alpha(0.14))
+					dot.Style(style.Shadow(style.BoxShadow{Spread: hairline, Color: black.Alpha(0.14), Inset: true}))
 				}
 				dot.Children(func() {
-					// TODO(mygo 1.0): .Size(glyph) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					ui.Image(iconLarkBadge).Fit(ui.Contain).Style(style.Width(glyph), style.Height(glyph))
 				})
 			})
@@ -1630,8 +1627,7 @@ func agentIcon(agent string, size float32) ui.Element {
 	e := tile(icon, size, bg, fg)
 	if agent == "codex" {
 		// 白底在浅色卡片上会融掉，描一圈细边
-		// TODO(mygo 1.0): .InsetShadow is an attribute now: put s.Shadow(s.BoxShadow{X, Y, Blur, Spread, Color, Inset: true}) in the element's Style, given a signal or a function of the state; an element's shadows, outer and inset, are one s.Shadow(first, more…), in their order
-		e.InsetShadow(0, 0, 0, hairline, black.Alpha(0.12))
+		e.Style(style.Shadow(style.BoxShadow{Spread: hairline, Color: black.Alpha(0.12), Inset: true}))
 	}
 	return e
 }
@@ -1642,17 +1638,16 @@ const cjkLift = 1
 // textButton 是次级按钮：无边框的填充底。它常放在卡片、对话框这些有框的容器里，再加框就是框里套框。
 func textButton(label string) ui.Element {
 	c := ui.Current()
-	t := c.Theme()
-	// TODO(mygo 1.0): .Height(sz(28)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	b := ui.ButtonBase().Style(style.Height(sz(28)), style.Padding(0, 12), style.Radius(rControl), style.NoShrink(true)).Label(label)
-	bg := colors(t).fill
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if b.Hovered() {
-		bg = colors(t).fillHi
-	}
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	b.Background(b.AnimateColor("bg", bg, hover))
+	p := colors(c.Theme())
+	b := ui.ButtonBase().Style(
+		style.Height(sz(28)),
+		style.Padding(0, 12),
+		style.Radius(rControl),
+		style.Background(p.fill),
+		style.Hover(style.Background(p.fillHi)),
+		hoverColorTransition,
+		style.NoShrink(true),
+	).Label(label)
 	b.Children(func() {
 		ui.Text(label).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.Margin(0, 0, 2*cjkLift, 0), style.SingleLine(true))
 	})
@@ -1664,24 +1659,26 @@ func textButton(label string) ui.Element {
 func accentButton(label string) ui.Element {
 	c := ui.Current()
 	p := colors(c.Theme())
-	// TODO(mygo 1.0): .DisabledStyle is not in 1.0: see docs/ui/migration.md
-	return liftButton(ui.PrimaryButton(label)).Style(style.Radius(rControl)).DisabledStyle(p.fill, p.faint)
+	return liftButton(ui.PrimaryButton(label)).Style(
+		style.Radius(rControl),
+		style.Disabled(style.Background(p.fill), style.TextColor(p.faint), style.Opacity(1)),
+		hoverColorTransition,
+	)
 }
 
 // compactButton 是放在 rCard 卡片或紧凑工具条里的次级按钮（高度 sz(24)、圆角 rRow 与外层 rCard 同心）。
 func compactButton(label string) ui.Element {
 	c := ui.Current()
-	t := c.Theme()
-	// TODO(mygo 1.0): .Height(sz(24)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	b := ui.ButtonBase().Style(style.Height(sz(24)), style.Padding(0, 8), style.Radius(rRow), style.NoShrink(true)).Label(label)
-	bg := colors(t).fill
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if b.Hovered() {
-		bg = colors(t).fillHi
-	}
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	b.Background(b.AnimateColor("bg", bg, hover))
+	p := colors(c.Theme())
+	b := ui.ButtonBase().Style(
+		style.Height(sz(24)),
+		style.Padding(0, 8),
+		style.Radius(rRow),
+		style.Background(p.fill),
+		style.Hover(style.Background(p.fillHi)),
+		hoverColorTransition,
+		style.NoShrink(true),
+	).Label(label)
 	b.Children(func() {
 		ui.Text(label).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.Margin(0, 0, 2*cjkLift, 0), style.SingleLine(true))
 	})
@@ -1693,20 +1690,19 @@ func compactTintButton(label string) ui.Element {
 	c := ui.Current()
 	t := c.Theme()
 	p := colors(t)
-	// TODO(mygo 1.0): .Height(sz(24)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	b := ui.ButtonBase().Style(style.Height(sz(24)), style.Padding(0, 8), style.Radius(rRow), style.NoShrink(true)).Label(label)
-	bg := p.tint
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if b.Hovered() {
-		if t.Dark {
-			bg = style.Palette.Accent.Alpha(0.28)
-		} else {
-			bg = style.Palette.Accent.Alpha(0.18)
-		}
+	hoverBg := style.Palette.Accent.Alpha(0.18)
+	if t.Dark {
+		hoverBg = style.Palette.Accent.Alpha(0.28)
 	}
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	b.Background(b.AnimateColor("bg", bg, hover))
+	b := ui.ButtonBase().Style(
+		style.Height(sz(24)),
+		style.Padding(0, 8),
+		style.Radius(rRow),
+		style.Background(p.tint),
+		style.Hover(style.Background(hoverBg)),
+		hoverColorTransition,
+		style.NoShrink(true),
+	).Label(label)
 	b.Children(func() {
 		ui.Text(label).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.Accent), style.Margin(0, 0, 2*cjkLift, 0), style.SingleLine(true))
 	})
@@ -1717,20 +1713,19 @@ func compactTintButton(label string) ui.Element {
 func compactDangerButton(label string) ui.Element {
 	c := ui.Current()
 	t := c.Theme()
-	// TODO(mygo 1.0): .Height(sz(24)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	b := ui.ButtonBase().Style(style.Height(sz(24)), style.Padding(0, 8), style.Radius(rRow), style.NoShrink(true)).Label(label)
-	bg := soft(t, style.Palette.Danger)
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if b.Hovered() {
-		if t.Dark {
-			bg = style.Palette.Danger.Alpha(0.28)
-		} else {
-			bg = style.Palette.Danger.Alpha(0.18)
-		}
+	hoverBg := style.Palette.Danger.Alpha(0.18)
+	if t.Dark {
+		hoverBg = style.Palette.Danger.Alpha(0.28)
 	}
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	b.Background(b.AnimateColor("bg", bg, hover))
+	b := ui.ButtonBase().Style(
+		style.Height(sz(24)),
+		style.Padding(0, 8),
+		style.Radius(rRow),
+		style.Background(soft(t, style.Palette.Danger)),
+		style.Hover(style.Background(hoverBg)),
+		hoverColorTransition,
+		style.NoShrink(true),
+	).Label(label)
 	b.Children(func() {
 		ui.Text(label).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.Danger), style.Margin(0, 0, 2*cjkLift, 0), style.SingleLine(true))
 	})
@@ -1740,17 +1735,18 @@ func compactDangerButton(label string) ui.Element {
 // compactIconButton 是带前置小图标的紧凑按钮（与 compactButton 同高同圆角，用于 "+ 新建" 等顶栏动作）。
 func compactIconButton(ic *ui.SVG, label string) ui.Element {
 	c := ui.Current()
-	t := c.Theme()
-	// TODO(mygo 1.0): .Height(sz(24)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	b := ui.ButtonBase().Style(style.Height(sz(24)), style.Padding(0, 8, 0, 6), style.Gap(4), style.Radius(rRow), style.Align(style.Center), style.NoShrink(true)).Label(label)
-	bg := colors(t).fill
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if b.Hovered() {
-		bg = colors(t).fillHi
-	}
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	b.Background(b.AnimateColor("bg", bg, hover))
+	p := colors(c.Theme())
+	b := ui.ButtonBase().Style(
+		style.Height(sz(24)),
+		style.Padding(0, 8, 0, 6),
+		style.Gap(4),
+		style.Radius(rRow),
+		style.Background(p.fill),
+		style.Hover(style.Background(p.fillHi)),
+		hoverColorTransition,
+		style.Align(style.Center),
+		style.NoShrink(true),
+	).Label(label)
 	b.Children(func() {
 		ui.Icon(ic).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 		ui.Text(label).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.Margin(0, 0, 2*cjkLift, 0), style.SingleLine(true))
@@ -1827,13 +1823,9 @@ func themeEditorHSVFromRGBA(c plugin.RGBA) (h, s, v float64) {
 // themeEditorBadge 是主题编辑器顶栏左上角的调色板圆角徽标容器。
 func themeEditorBadge() ui.Element {
 	c := ui.Current()
-	t, p := c.Theme(), colors(c.Theme())
+	p := colors(c.Theme())
 	s := themeEditorBadgeSize()
-	// TODO(mygo 1.0): .Size(s) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Background(p.tint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Border(style.Palette.Accent.Alpha(0.24)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	return ui.Box().Style(style.Width(s), style.Height(s), style.Radius(rControl), style.Background(p.tint), style.BorderWidth(hairline), style.BorderColor(style.Palette.Accent.Alpha(0.24)), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
-		// TODO(mygo 1.0): .FontSize(navigationIcon()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Icon(iconPalette).Style(style.FontSize(navigationIcon()), style.TextColor(style.Palette.Accent))
 	})
 }
@@ -1843,21 +1835,23 @@ func themeEditorAppearancePill(ic *ui.SVG, label string) ui.Element {
 	c := ui.Current()
 	t, p := c.Theme(), colors(c.Theme())
 	h := themeEditorPillHeight()
-	// TODO(mygo 1.0): .Height(h) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Radius(full(h)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Radius(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Border(p.line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	pill := ui.ButtonBase().Style(style.Height(h), style.Padding(0, 12), style.Gap(6), style.Radius(full(h)), style.BorderWidth(hairline), style.BorderColor(p.line), style.Align(style.Center), style.NoShrink(true)).Label(label)
 	bg := p.card
 	if t.Dark {
 		bg = p.fill
 	}
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if pill.Hovered() {
-		bg = p.fillHi
-	}
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	pill.Background(pill.AnimateColor("bg", bg, hover))
+	pill := ui.ButtonBase().Style(
+		style.Height(h),
+		style.Padding(0, 12),
+		style.Gap(6),
+		style.Radius(full(h)),
+		style.Background(bg),
+		style.Hover(style.Background(p.fillHi)),
+		hoverColorTransition,
+		style.BorderWidth(hairline),
+		style.BorderColor(p.line),
+		style.Align(style.Center),
+		style.NoShrink(true),
+	).Label(label)
 	pill.Children(func() {
 		ui.Icon(ic).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 		ui.Text(label).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.Margin(0, 0, 2*cjkLift, 0), style.SingleLine(true))
@@ -1873,9 +1867,6 @@ func themeEditorPreviewChip(col plugin.RGBA) ui.Element {
 	if c.Theme().Dark {
 		border = white.Alpha(0.18)
 	}
-	// TODO(mygo 1.0): .Size(s) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Background(pluginColor(col)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Border(border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	return ui.Box().Style(style.Width(s), style.Height(s), style.Radius(rRow), style.Background(pluginColor(col)), style.BorderWidth(hairline), style.BorderColor(border), style.NoShrink(true))
 }
 
@@ -1885,43 +1876,49 @@ func themeEditorSliderThumbRadius() float32 { return sz(6.5) }
 // themeEditorNameBox 为主题编辑器顶部标题输入盒提供常规细框与聚焦柔光描边，避免聚焦时挤动内容。
 func themeEditorNameBox(box ui.Element, focused bool) {
 	c := ui.Current()
-	t, p := c.Theme(), colors(c.Theme())
+	p := colors(c.Theme())
+	focusStyle := style.Of(
+		style.BorderColor(style.Palette.Focus),
+		style.Shadow(
+			style.BoxShadow{Spread: focusRing - hairline, Color: style.Palette.Focus, Inset: true},
+			style.BoxShadow{Blur: 6, Color: style.Palette.Focus.Alpha(0.28)},
+		),
+	)
 	if focused {
-		// TODO(mygo 1.0): .Shadow is an attribute now: put s.Shadow(s.BoxShadow{X, Y, Blur, Spread, Color}) in the element's Style, given a signal or a function of the state; an element's shadows, outer and inset, are one s.Shadow(first, more…), in their order
-		// TODO(mygo 1.0): .InsetShadow is an attribute now: put s.Shadow(s.BoxShadow{X, Y, Blur, Spread, Color, Inset: true}) in the element's Style, given a signal or a function of the state; an element's shadows, outer and inset, are one s.Shadow(first, more…), in their order
-		// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
-		box.Border(hairline, style.Palette.Focus).InsetShadow(0, 0, 0, focusRing-hairline, style.Palette.Focus).Shadow(0, 0, 6, 0, style.Palette.Focus.Alpha(0.28))
+		box.Style(style.BorderWidth(hairline), focusStyle)
 		return
 	}
-	// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
-	box.Border(hairline, p.line)
+	box.Style(
+		style.BorderWidth(hairline),
+		style.BorderColor(p.line),
+		style.FocusWithin(focusStyle),
+	)
 }
 
 // themeEditorSwatchCard 用 DrawOver 给主题编辑器单张 22 色卡画零抖动描边：
 // 常规 1px 细线，悬停微亮，选中 1.8pt 强调描边+淡辉光，错误态危险红描边。
 func themeEditorSwatchCard(card ui.Element, active, invalid bool) {
 	c := ui.Current()
-	t, p := c.Theme(), colors(c.Theme())
-	still := c.Preferences().ReduceMotion
-	hovTarget := float32(0)
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if !active && !invalid && card.Hovered() {
-		hovTarget = 1
-	}
-	hov := hovTarget
-	if !still {
-		// TODO(mygo 1.0): animations keyed on an element are gone: make an animated value once (ui.AnimateTo, ui.Spring) or animate the element's style with ui.Animate(…)
-		hov = card.AnimateTo("sw-hov", hovTarget, hover)
-	}
-	baseLine := p.line
+	t := c.Theme()
+	baseLine := black.Alpha(0.11)
 	if t.Dark {
 		baseLine = white.Alpha(0.12)
-	} else {
-		baseLine = black.Alpha(0.11)
 	}
-	borderCol := baseLine.Mix(style.Palette.TextMuted.Alpha(0.45), hov)
-	accent := style.Palette.Accent
-	danger := style.Palette.Danger
+	hoverBorder := t.TextMuted.Alpha(0.45)
+	accent := t.Accent
+	danger := t.Danger
+	var hov *ui.Animated
+	if !active && !invalid {
+		hov = ui.NewAnimated(0, hover)
+		card.OnHover(func(in bool) {
+			if in {
+				hov.Set(1)
+			} else {
+				hov.Set(0)
+			}
+		})
+		ui.Watch(hov.Get, func(_, _ float32) { card.Repaint() })
+	}
 	card.DrawOver(func(painter *ui.Painter, r ui.Rect) {
 		switch {
 		case invalid:
@@ -1931,7 +1928,7 @@ func themeEditorSwatchCard(card ui.Element, active, invalid bool) {
 			painter.Shadow(r, rRow, 0, 0, 6, 0, accent.Alpha(0.28))
 			painter.Border(r, accent, 1.8, rRow)
 		default:
-			painter.Border(r, borderCol, hairline, rRow)
+			painter.Border(r, baseLine.Mix(hoverBorder, hov.Peek()), hairline, rRow)
 		}
 	})
 }
@@ -1944,7 +1941,6 @@ func themeEditorSwatchDivider() ui.Element {
 	if c.Theme().Dark {
 		col = white.Alpha(0.10)
 	}
-	// TODO(mygo 1.0): .Background(col) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	return ui.Box().Style(style.Height(hairline), style.NoShrink(true), style.Background(col))
 }
 
@@ -1953,18 +1949,17 @@ func pillButton(label string) ui.Element {
 	c := ui.Current()
 	p := colors(c.Theme())
 	h := sz(30)
-	// TODO(mygo 1.0): .Height(h) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Radius(full(h)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Radius(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Border(p.line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	b := ui.ButtonBase().Style(style.Height(h), style.Padding(0, 16), style.Radius(full(h)), style.BorderWidth(hairline), style.BorderColor(p.line), style.NoShrink(true)).Label(label)
-	bg := p.fill
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if b.Hovered() {
-		bg = p.fillHi
-	}
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	b.Background(b.AnimateColor("bg", bg, hover))
+	b := ui.ButtonBase().Style(
+		style.Height(h),
+		style.Padding(0, 16),
+		style.Radius(full(h)),
+		style.Background(p.fill),
+		style.Hover(style.Background(p.fillHi)),
+		hoverColorTransition,
+		style.BorderWidth(hairline),
+		style.BorderColor(p.line),
+		style.NoShrink(true),
+	).Label(label)
 	b.Children(func() {
 		ui.Text(label).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.Margin(0, 0, 2*cjkLift, 0), style.SingleLine(true))
 	})
@@ -1974,27 +1969,21 @@ func pillButton(label string) ui.Element {
 // pillGhostButton 是主题编辑器底栏左端轻柔动作按钮（如还原），不抢主按钮视觉重心。
 func pillGhostButton(label string, disabled bool) ui.Element {
 	c := ui.Current()
-	t, p := c.Theme(), colors(c.Theme())
+	p := colors(c.Theme())
 	h := sz(30)
-	// TODO(mygo 1.0): .Height(h) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Radius(full(h)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Radius(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	b := ui.ButtonBase().Style(style.Height(h), style.Padding(0, 16), style.Radius(full(h)), style.NoShrink(true)).Label(label).Disabled(disabled)
-	bg := p.fill
-	fg := style.Palette.TextMuted
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if !disabled && b.Hovered() {
-		bg = p.fillHi
-		fg = style.Palette.Text
-	}
-	if disabled {
-		bg = p.fill.Alpha(0.65)
-		fg = style.Palette.TextMuted.Alpha(0.55)
-	}
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	b.Background(b.AnimateColor("bg", bg, hover))
+	b := ui.ButtonBase().Style(
+		style.Height(h),
+		style.Padding(0, 16),
+		style.Radius(full(h)),
+		style.Background(p.fill),
+		style.TextColor(style.Palette.TextMuted),
+		style.Hover(style.Background(p.fillHi), style.TextColor(style.Palette.Text)),
+		style.Disabled(style.Background(p.fill.Alpha(0.65)), style.TextColor(style.Palette.TextMuted.Alpha(0.55)), style.Opacity(1)),
+		hoverColorTransition,
+		style.NoShrink(true),
+	).Label(label).Disabled(disabled)
 	b.Children(func() {
-		ui.Text(label).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.TextColor(fg), style.Margin(0, 0, 2*cjkLift, 0), style.SingleLine(true))
+		ui.Text(label).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.Margin(0, 0, 2*cjkLift, 0), style.SingleLine(true))
 	})
 	return b
 }
@@ -2004,22 +1993,21 @@ func pillDangerButton(label string) ui.Element {
 	c := ui.Current()
 	t := c.Theme()
 	h := sz(30)
-	// TODO(mygo 1.0): .Height(h) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Radius(full(h)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Radius(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Border(style.Palette.Danger.Alpha(0.28)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	b := ui.ButtonBase().Style(style.Height(h), style.Padding(0, 16), style.Radius(full(h)), style.BorderWidth(hairline), style.BorderColor(style.Palette.Danger.Alpha(0.28)), style.NoShrink(true)).Label(label)
-	bg := soft(t, style.Palette.Danger)
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if b.Hovered() {
-		if t.Dark {
-			bg = style.Palette.Danger.Alpha(0.28)
-		} else {
-			bg = style.Palette.Danger.Alpha(0.18)
-		}
+	hoverBg := style.Palette.Danger.Alpha(0.18)
+	if t.Dark {
+		hoverBg = style.Palette.Danger.Alpha(0.28)
 	}
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	b.Background(b.AnimateColor("bg", bg, hover))
+	b := ui.ButtonBase().Style(
+		style.Height(h),
+		style.Padding(0, 16),
+		style.Radius(full(h)),
+		style.Background(soft(t, style.Palette.Danger)),
+		style.Hover(style.Background(hoverBg)),
+		hoverColorTransition,
+		style.BorderWidth(hairline),
+		style.BorderColor(style.Palette.Danger.Alpha(0.28)),
+		style.NoShrink(true),
+	).Label(label)
 	b.Children(func() {
 		ui.Text(label).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.Danger), style.Margin(0, 0, 2*cjkLift, 0), style.SingleLine(true))
 	})
@@ -2029,24 +2017,20 @@ func pillDangerButton(label string) ui.Element {
 // pillAccentButton 是主题编辑器底栏唯一的主操作全圆角强调胶囊按钮。
 func pillAccentButton(label string) ui.Element {
 	c := ui.Current()
-	t := c.Theme()
-	p := colors(t)
+	p := colors(c.Theme())
 	h := sz(30)
-	// TODO(mygo 1.0): .Height(h) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Radius(full(h)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Radius(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	b := ui.ButtonBase().Style(style.Height(h), style.Padding(0, 16), style.Radius(full(h)), style.TextColor(style.Palette.AccentText), style.NoShrink(true)).Label(label)
-	bg := style.Palette.Accent
-	// TODO(mygo 1.0): Pressed() is gone: style the press with s.Pressed(…), or use .OnPointer
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if b.Pressed() {
-		bg = style.Palette.AccentPressed
-	} else if b.Hovered() {
-		bg = style.Palette.AccentHover
-	}
-	// TODO(mygo 1.0): .DisabledStyle is not in 1.0: see docs/ui/migration.md
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	b.Background(b.AnimateColor("bg", bg, hover)).DisabledStyle(p.fill, p.faint)
+	b := ui.ButtonBase().Style(
+		style.Height(h),
+		style.Padding(0, 16),
+		style.Radius(full(h)),
+		style.Background(style.Palette.Accent),
+		style.TextColor(style.Palette.AccentText),
+		style.Hover(style.Background(style.Palette.AccentHover)),
+		style.Pressed(style.Background(style.Palette.AccentPressed)),
+		style.Disabled(style.Background(p.fill), style.TextColor(p.faint), style.Opacity(1)),
+		hoverColorTransition,
+		style.NoShrink(true),
+	).Label(label)
 	b.Children(func() {
 		ui.Text(label).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.Margin(0, 0, 2*cjkLift, 0), style.SingleLine(true))
 	})
@@ -2142,22 +2126,19 @@ func paintThemeEditorBrightnessBar(p *ui.Painter, r ui.Rect, hue, sat, val float
 // compactAccentButton 是紧凑主按钮，用于执行卡里唯一需要用户拍板的主动作。
 func compactAccentButton(label string) ui.Element {
 	c := ui.Current()
-	t := c.Theme()
-	p := colors(t)
-	// TODO(mygo 1.0): .Height(sz(24)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	b := ui.ButtonBase().Style(style.Height(sz(24)), style.Padding(0, 8), style.Radius(rRow), style.TextColor(style.Palette.AccentText), style.NoShrink(true)).Label(label)
-	bg := style.Palette.Accent
-	// TODO(mygo 1.0): Pressed() is gone: style the press with s.Pressed(…), or use .OnPointer
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if b.Pressed() {
-		bg = style.Palette.AccentPressed
-	} else if b.Hovered() {
-		bg = style.Palette.AccentHover
-	}
-	// TODO(mygo 1.0): .DisabledStyle is not in 1.0: see docs/ui/migration.md
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	b.Background(b.AnimateColor("bg", bg, hover)).DisabledStyle(p.fill, p.faint)
+	p := colors(c.Theme())
+	b := ui.ButtonBase().Style(
+		style.Height(sz(24)),
+		style.Padding(0, 8),
+		style.Radius(rRow),
+		style.Background(style.Palette.Accent),
+		style.TextColor(style.Palette.AccentText),
+		style.Hover(style.Background(style.Palette.AccentHover)),
+		style.Pressed(style.Background(style.Palette.AccentPressed)),
+		style.Disabled(style.Background(p.fill), style.TextColor(p.faint), style.Opacity(1)),
+		hoverColorTransition,
+		style.NoShrink(true),
+	).Label(label)
 	b.Children(func() {
 		ui.Text(label).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.Margin(0, 0, 2*cjkLift, 0), style.SingleLine(true))
 	})
@@ -2173,47 +2154,52 @@ func liftButton(b ui.Element) ui.Element {
 	c := ui.Current()
 	t := c.Theme()
 	v, h := t.Space(1.5), t.Space(3.5) // mygo 按钮的默认内边距
-	// TODO(mygo 1.0): .Padding is an attribute now: put s.Padding(…) in the element's Style, given a signal or a function of the state
-	return b.Padding(v-cjkLift, h, v+cjkLift, h)
+	return b.Style(style.Padding(v-cjkLift, h, v+cjkLift, h))
 }
 
-// segmented 是分段选择：轨道是一层淡底，选中的一段填强调色；返回这一帧是否换了选择。
-func segmented(sel *int, label string, options ...string) bool {
+// segmented 是分段选择：轨道是一层淡底，选中的一段填强调色；通过返回元素的 OnChange 监听选择变化。
+func segmented(sel *int, label string, options ...string) ui.Element {
 	return segmentedPad(sel, label, nil, 12, options...)
 }
 
+// segmentedSig 是绑定信号的分段选择，供 1.0 细粒度信号化界面直接使用。
+func segmentedSig(sig *ui.Signal[int], label string, options ...string) ui.Element {
+	return segmentedLeadsSig(sig, nil, label, nil, 12, nil, options...)
+}
+
 // segmentedTight 同 segmented，每段两侧的留白窄一些：面板宽度里要放下四个页签（命令速查）。
-func segmentedTight(sel *int, label string, options ...string) bool {
+func segmentedTight(sel *int, label string, options ...string) ui.Element {
 	return segmentedPad(sel, label, nil, 6, options...)
 }
 
 // segmentedBadges 是带计数的分段：badges[i] 大于 0 时在第 i 段文字后面画强调色的数（文件栏"改动"的改动文件数）。
-func segmentedBadges(sel *int, label string, badges []int, options ...string) bool {
+func segmentedBadges(sel *int, label string, badges []int, options ...string) ui.Element {
 	return segmentedPad(sel, label, badges, 12, options...)
 }
 
 // segmentedPad 是分段的实现，pad 是每段两侧的留白。
-func segmentedPad(sel *int, label string, badges []int, pad float32, options ...string) bool {
+func segmentedPad(sel *int, label string, badges []int, pad float32, options ...string) ui.Element {
 	return segmentedLeads(sel, label, badges, pad, nil, options...)
 }
 
 // segmentedIcons 是带前置图标的分段选择（用于定时任务、新建工作区等 agent 选择条）。
-func segmentedIcons(sel *int, label string, pad float32, leads []func(), options ...string) bool {
+func segmentedIcons(sel *int, label string, pad float32, leads []func(), options ...string) ui.Element {
 	return segmentedLeads(sel, label, nil, pad, leads, options...)
 }
 
-func segmentedLeads(sel *int, label string, badges []int, pad float32, leads []func(), options ...string) bool {
+func segmentedLeads(sel *int, label string, badges []int, pad float32, leads []func(), options ...string) ui.Element {
+	return segmentedLeadsSig(ptrSignal(sel, nil), sel, label, badges, pad, leads, options...)
+}
+
+func segmentedLeadsSig(sig *ui.Signal[int], sel *int, label string, badges []int, pad float32, leads []func(), options ...string) ui.Element {
 	c := ui.Current()
-	t := c.Theme()
-	p := colors(t)
-	changed := false
-	// TODO(mygo 1.0): .Background(p.fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	ui.Row().Style(style.Padding(2), style.Gap(2), style.Radius(rControl), style.Background(p.fill), style.NoShrink(true)).Label(label).Role(ui.RoleRadioGroup).Children(func() {
+	p := colors(c.Theme())
+	group := ui.Row().Style(style.Padding(2), style.Gap(2), style.Radius(rControl), style.Background(p.fill), style.NoShrink(true)).Label(label).Role(ui.RoleRadioGroup)
+	group.Children(func() {
 		for i, o := range options {
 			// 被拉宽时（对话框里）各段平分多出来的宽度；Grow 会把起始宽度设成 0，
 			// 字长的一段（"只建工作区"）要按字宽给够，不然被截成省略号
-			// TODO(mygo 1.0): c.MeasureText is gone: lay the text out with ui.ShapeText, or its spans with ui.ShapeRichText, and read its Width and Height
-			tw, _ := c.MeasureText(0, ui.Span{Text: o, Style: style.FontSize(fsSmall)})
+			tw, _ := measureText(o, style.FontSize(fsSmall), 0)
 			var lead func()
 			if i < len(leads) {
 				lead = leads[i]
@@ -2227,51 +2213,62 @@ func segmentedLeads(sel *int, label string, badges []int, pad float32, leads []f
 			}
 			name := o
 			if n > 0 {
-				bw, _ := c.MeasureText(0, ui.Span{Text: fmt.Sprint(n), Style: style.FontSize(fsSmall)})
+				bw, _ := measureText(fmt.Sprint(n), style.FontSize(fsSmall), 0)
 				tw += max(bw+10, 16) + 5
 				name = fmt.Sprintf("%s %d", o, n)
 			}
-			// TODO(mygo 1.0): .Height(sz(24)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .MinWidth(tw + 2*pad + 2) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.MinWidth(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			seg := ui.Box().Key(fmt.Sprint("seg-", i)).Style(style.Height(sz(24)), style.Padding(0, pad), style.Grow(1), style.NoShrink(true), style.MinWidth(tw+2*pad+2), style.Radius(rRow), style.Align(style.Center), style.Justify(style.Center)).Label(name).Role(ui.RoleRadio).Checked(i == *sel)
-			bg, fg := style.Transparent, style.Palette.TextMuted
-			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-			switch {
-			case i == *sel:
-				// 和列表选中项同一种强调色淡底，实心橙只留给主按钮
-				bg, fg = p.tint, style.Palette.Text
-			case seg.Hovered():
-				fg = style.Palette.Text
-			}
-			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-			// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-			seg.Background(seg.AnimateColor("bg", bg, hover))
+			// 和列表选中项同一种强调色淡底，实心橙只留给主按钮
+			seg := ui.Box().Key(fmt.Sprint("seg-", i)).Style(
+				style.Height(sz(24)),
+				style.Padding(0, pad),
+				style.Grow(1),
+				style.NoShrink(true),
+				style.MinWidth(tw+2*pad+2),
+				style.Radius(rRow),
+				style.Align(style.Center),
+				style.Justify(style.Center),
+				style.Cursor(style.CursorPointer),
+				style.Background(style.Transparent),
+				style.TextColor(style.Palette.TextMuted),
+				style.Hover(style.TextColor(style.Palette.Text)),
+				style.Checked(style.Background(p.tint), style.TextColor(style.Palette.Text)),
+				hoverColorTransition,
+			).Label(name).Role(ui.RoleRadio).Checked(func() bool { return sig.Get() == i }).OnClick(func() {
+				if sig.Peek() != i {
+					sig.Set(i)
+					if sel != nil {
+						*sel = i
+					}
+					group.SetChanged()
+				}
+			})
 			seg.Children(func() {
 				ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
 					if lead != nil {
 						lead()
 					}
-					text := ui.Text(o).Style(style.FontSize(fsSmall), style.TextColor(fg), style.Margin(0, 0, 2*cjkLift, 0), style.NoShrink(true), style.SingleLine(true))
-					if i == *sel {
-						// TODO(mygo 1.0): .FontWeight is an attribute now: put s.FontWeight(…) in the element's Style, given a signal or a function of the state
-						text.FontWeight(fwMedium)
-					}
+					ui.Text(o).Style(
+						style.FontSize(fsSmall),
+						style.FontWeight(func() style.Weight {
+							if sig.Get() == i {
+								return style.Weight(fwMedium)
+							}
+							return style.Weight(fwBody)
+						}),
+						style.Margin(0, 0, 2*cjkLift, 0),
+						style.NoShrink(true),
+						style.SingleLine(true),
+					)
 					if n > 0 {
-						// TODO(mygo 1.0): .Radius(full(16)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Radius(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-						// TODO(mygo 1.0): .Background(colors(t).tint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-						ui.Box().Style(style.Height(16), style.MinWidth(16), style.Padding(0, 4), style.Margin(0, 0, 0, 4), style.Radius(full(16)), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true), style.Background(colors(t).tint)).Children(func() {
+						ui.Box().Style(style.Height(16), style.MinWidth(16), style.Padding(0, 4), style.Margin(0, 0, 0, 4), style.Radius(full(16)), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true), style.Background(p.tint)).Children(func() {
 							ui.Text(fmt.Sprint(n)).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.FontFeatures("tnum"), style.TextColor(style.Palette.Accent), style.SingleLine(true))
 						})
 					}
 				})
 			})
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-			if seg.Clicked() && i != *sel {
-				*sel, changed = i, true
-			}
 		}
 	})
-	return changed
+	return group
 }
 
 // metaRow 是标题下面的次要信息，靠间距和图标分开，不用中点串起来；放不下时整项折到下一行。

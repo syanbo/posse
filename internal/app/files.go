@@ -1676,9 +1676,9 @@ func (a *app) update(fn func()) {
 		owner := a.windowOwner()
 		a.win.Update(func() {
 			fn()
+			a.markDirty()
 			if owner != nil {
 				if owner.settings.win != nil {
-					// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 					owner.settings.win.Invalidate()
 				}
 				if owner.rolesWin.win != nil {
@@ -1698,9 +1698,13 @@ func (a *app) runPending() {
 	fns := a.pending
 	a.pending = nil
 	a.pendingMu.Unlock()
+	if len(fns) == 0 {
+		return
+	}
 	for _, fn := range fns {
 		fn()
 	}
+	a.markDirty()
 }
 
 // watchClose 拦住有未保存改动时的关窗口和退出（退出会先关窗口，同一个钩子就够了）。

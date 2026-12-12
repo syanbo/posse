@@ -216,8 +216,7 @@ type app struct {
 	byProject     map[string][]workspace   // 项目 ID → 它的工作区，主工作区在前
 	remoteWorkers map[string][]sessionNode // 派发方终端 ID → 它派到别的工作区的 worker（影子行），indexRemoteWorkers 算
 	// linkHandles 是跨工作区连线要定位的行（会话按终端 ID，工作区列表按 "list:"+项目 ID）。
-	// 一直复用同一个：Handle 每绑定一次就在窗口里登记一条、窗口关了才清，每帧新建会越积越多
-	linkHandles map[string]*ui.Handle
+	linkHandles map[string]ui.Element
 	workerTitle map[string]string // worker 终端 ID → 任务标题，标签页和侧栏上显示
 	coordOf     map[string]string // worker 终端 ID → 派发它的终端（用户派发的没有），侧栏把 worker 排在它下面
 	runningFor  map[string]int    // 派发方终端 ID → 它还在进行中的任务数
@@ -264,8 +263,9 @@ type app struct {
 	tree  *nodeView // 这一帧显示的分割树
 	// cellSize 是各格内容区上一帧的大小，判断还分不分得开
 	cellSize [maxColumns]ui.Point
-	// paneRef 是各分栏格内容区的句柄，用于判断键盘焦点是否在其它分栏格中
-	paneRef [maxColumns]ui.Ref
+	// paneRef 是各分栏格内容区的元素引用，用于判断键盘焦点是否在其它分栏格中
+	paneRef [maxColumns]ui.Element
+	sigs    appSignals
 	// docFocusPane 是正在画的文件所在格是否为焦点格（columnBody 设，docArea / docFind 用）
 	docFocusPane bool
 	// frameSeq 每帧 build 递增，用于识别本帧未渲染的视频并自动暂停。
@@ -387,10 +387,10 @@ type app struct {
 	consoleOnce           sync.Once
 	traceSeq              int64 // 已经取到的终端 git 命令序号（git.trace），只在轮询协程里用
 	traceLoaded           bool
-	filesPanelRef         ui.Ref
-	doubleTaps            uint64             // 上一帧看到的 mygo 双击修饰键计数（c.DoubleTap）
-	quickGen              int                // 随处搜索里文本、符号检索的编号（nextQuickGen）
-	termAreaRef           [maxColumns]ui.Ref // 每一栏的终端内容区（终端和它上面的查找栏）
+	filesPanelRef         ui.Element
+	doubleTaps            uint64                 // 上一帧看到的 mygo 双击修饰键计数（c.DoubleTap）
+	quickGen              int                    // 随处搜索里文本、符号检索的编号（nextQuickGen）
+	termAreaRef           [maxColumns]ui.Element // 每一栏的终端内容区（终端和它上面的查找栏）
 	// 文件栏展开的进度：0 收起，1 打开，中间是动画
 	filesPanelShown     float32
 	filesPanelSlotW     float32 // 本帧文件栏实际占位宽度
@@ -2674,8 +2674,7 @@ func (a *app) dropGoneWorktreesRequest(ctx context.Context, ws []workspace, q ap
 			names := make([]string, 0, len(removed))
 			for _, w := range removed {
 				root := mainPath[w.ProjectID]
-				// TODO(mygo 1.0): title reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
-				names = append(names, w.title(root != "" && filepath.Clean(root) == chatDir))
+				names = append(names, w.title(m, root != "" && filepath.Clean(root) == chatDir))
 			}
 			a.notify(m.AppWorkspacesRemoved(strings.Join(names, m.AppListSeparator())), "", nil)
 		})
