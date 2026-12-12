@@ -4,7 +4,7 @@
 
 ## 升级步骤（三方合并）
 
-1. 拉取上游新 tag 到临时目录，删去裁剪项：`website/`、`examples/`、`docs/`、`docs-zh/`、`benchmarks/`、`native/internal/roundtrip/`、隐藏配置、上游 `*_test.go` / `*.test.ts` 与 `testdata/`。
+1. 拉取上游新 tag 到临时目录，删去裁剪项：`website/`、`examples/`、`docs/`、`docs-zh/`、`benchmarks/`、`packages/`、`scripts/`、`.github/`、`native/`、`apptest/`、`ffi/`、除 `plugins/terminal` 外的 `plugins/*`、未引用的 `audio/*`/`ui/{chart,command,golden,markdown,mobile,netimage,richtext,shader,video}`/`internal/{shader*,mobile,mobile/wire*,automationcli,gpu/gputest}`、隐藏配置、上游 `*_test.go` / `*.test.ts` 与 `testdata/`。
 2. 以旧基线、新上游、当前 `third_party/mygo` 做三方合并；保留所有 `Posse` 注释改动与 `posse_*_test.go`。
 3. 跑全量 `go test ./...`、`go tool mygo vet && go tool mygo i18n check`、离屏预览 `POSSE_PREVIEW_DIR=/tmp/posse-preview go test ./internal/app -run TestPreview` 及 `footprint` 内存核对。
 
